@@ -2531,7 +2531,7 @@ NtSetInformationThread(
                 break;
 
             /* Get the process */
-            Process = Thread->ThreadsProcess;
+            Process = (PEPROCESS)Thread->ThreadsProcess;
 
             /* Try to acquire rundown */
             if (ExAcquireRundownProtection(&Process->RundownProtect))
@@ -2807,7 +2807,7 @@ NtSetInformationThread(
             }
 
             /* Get the process */
-            Process = Thread->ThreadsProcess;
+            Process = (PEPROCESS)Thread->ThreadsProcess;
 
             /* Loop the threads */
             ProcThread = PsGetNextProcessThread(Process, NULL);
@@ -3113,7 +3113,11 @@ NtQueryInformationThread(
                 ThreadBasicInfo->ExitStatus = Thread->ExitStatus;
                 ThreadBasicInfo->TebBaseAddress = (PVOID)Thread->Tcb.Teb;
                 ThreadBasicInfo->ClientId = Thread->Cid;
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+                ThreadBasicInfo->AffinityMask = Thread->Tcb.Affinity.Mask;
+#else
                 ThreadBasicInfo->AffinityMask = Thread->Tcb.Affinity;
+#endif
                 ThreadBasicInfo->Priority = Thread->Tcb.Priority;
                 ThreadBasicInfo->BasePriority = KeQueryBasePriorityThread(&Thread->Tcb);
             }

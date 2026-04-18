@@ -5,7 +5,6 @@ add_definitions(
     -D__WINE_COMCTL32_VERSION=5
     -D__WINE_COMCTL32_VERSION_MINOR=82)
 
-remove_definitions(-D_WIN32_WINNT=0x502 -DWINVER=0x502)
 add_definitions(-D_WIN32_WINNT=0x600 -DWINVER=0x600)
 
 spec2def(comctl32.dll comctl32.spec ADD_IMPORTLIB)

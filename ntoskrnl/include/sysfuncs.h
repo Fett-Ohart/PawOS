@@ -310,4 +310,9 @@
     SVC_(GetNlsSectionPtr, 5)
     SVC_(CancelIoFileEx, 3)
     SVC_(QueryLicenseValue, 5)
+/* NTDDI_VISTA = 0x06000000. Use the literal so the assembler preprocessor
+ * (which doesn't include sdkddkver.h) gates this correctly too. */
+#if (NTDDI_VERSION >= 0x06000000)
+    SVC_(CreateUserProcess, 11)
+#endif
 #endif
