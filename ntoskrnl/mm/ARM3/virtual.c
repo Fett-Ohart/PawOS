@@ -2172,6 +2172,7 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
     PMMPFN Pfn1;
     ULONG ProtectionMask, OldProtect;
     BOOLEAN Committed;
+    BOOLEAN FlushTlb = FALSE;
     NTSTATUS Status = STATUS_SUCCESS;
     PETHREAD Thread = PsGetCurrentThread();
     TABLE_SEARCH_RESULT Result;
@@ -2386,11 +2387,13 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
                     MiDecrementShareCount(Pfn1, PFN_FROM_PTE(&PteContents));
                     // FIXME: remove the page from the WS
                     MI_WRITE_INVALID_PTE(PointerPte, PteContents);
-#ifdef CONFIG_SMP
-                    // FIXME: Should invalidate entry in every CPU TLB
-                    ASSERT(KeNumberProcessors == 1);
-#endif
-                    KeInvalidateTlbEntry(MiPteToAddress(PointerPte));
+
+                    /* The page is no longer mapped: its TLB entry must be
+                     * invalidated on every processor.  Defer that to a single
+                     * all-CPU flush after the loop (as MiDeleteSystemPagableVm
+                     * does) instead of a local-only invalidate that would leave
+                     * stale entries on other CPUs. */
+                    FlushTlb = TRUE;
 
                     /* We are done for this PTE */
                     MiReleasePfnLock(OldIrql);
@@ -2424,6 +2427,9 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
 
         /* Unlock the working set */
         MiUnlockProcessWorkingSetUnsafe(Process, Thread);
+
+        /* If we invalidated any mapping above, flush the TLB on all processors */
+        if (FlushTlb) KeFlushEntireTb(TRUE, TRUE);
     }
 
     /* Unlock the address space */
