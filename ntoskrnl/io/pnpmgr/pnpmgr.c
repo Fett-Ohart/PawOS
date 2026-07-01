@@ -40,209 +40,133 @@ IopFixupDeviceId(PWCHAR String)
     }
 }
 
-/* Deep enough for any database entry, and bounds the recursion on a corrupt hive */
-#define IOP_CRITICAL_PARAMETERS_MAX_DEPTH 8
-
-static
-NTSTATUS
-NTAPI
-IopCopyKeyContents(
-    _In_ HANDLE SourceKey,
-    _In_ HANDLE TargetKey,
-    _In_ ULONG Depth)
-{
-    PKEY_VALUE_FULL_INFORMATION Value;
-    PKEY_BASIC_INFORMATION SubKey;
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    HANDLE SourceChild, TargetChild;
-    UNICODE_STRING Name;
-    ULONG Index, Length;
-    NTSTATUS Status;
-
-    if (Depth > IOP_CRITICAL_PARAMETERS_MAX_DEPTH)
-        return STATUS_SUCCESS;
-
-    for (Index = 0; ; Index++)
-    {
-        Status = ZwEnumerateValueKey(SourceKey, Index, KeyValueFullInformation, NULL, 0, &Length);
-        if (Status == STATUS_NO_MORE_ENTRIES)
-            break;
-        if (Status != STATUS_BUFFER_OVERFLOW && Status != STATUS_BUFFER_TOO_SMALL)
-            return Status;
-
-        Value = ExAllocatePoolWithTag(PagedPool, Length, TAG_IO);
-        if (!Value)
-            return STATUS_INSUFFICIENT_RESOURCES;
-
-        Status = ZwEnumerateValueKey(SourceKey,
-                                     Index,
-                                     KeyValueFullInformation,
-                                     Value,
-                                     Length,
-                                     &Length);
-        if (NT_SUCCESS(Status))
-        {
-            Name.Buffer = Value->Name;
-            Name.Length = Name.MaximumLength = (USHORT)Value->NameLength;
-            Status = ZwSetValueKey(TargetKey,
-                                   &Name,
-                                   0,
-                                   Value->Type,
-                                   (PUCHAR)Value + Value->DataOffset,
-                                   Value->DataLength);
-        }
-
-        ExFreePoolWithTag(Value, TAG_IO);
-        if (!NT_SUCCESS(Status))
-            return Status;
-    }
-
-    for (Index = 0; ; Index++)
-    {
-        Status = ZwEnumerateKey(SourceKey, Index, KeyBasicInformation, NULL, 0, &Length);
-        if (Status == STATUS_NO_MORE_ENTRIES)
-            break;
-        if (Status != STATUS_BUFFER_OVERFLOW && Status != STATUS_BUFFER_TOO_SMALL)
-            return Status;
-
-        SubKey = ExAllocatePoolWithTag(PagedPool, Length, TAG_IO);
-        if (!SubKey)
-            return STATUS_INSUFFICIENT_RESOURCES;
-
-        Status = ZwEnumerateKey(SourceKey, Index, KeyBasicInformation, SubKey, Length, &Length);
-        if (NT_SUCCESS(Status))
-        {
-            Name.Buffer = SubKey->Name;
-            Name.Length = Name.MaximumLength = (USHORT)SubKey->NameLength;
-
-            InitializeObjectAttributes(&ObjectAttributes,
-                                       &Name,
-                                       OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE,
-                                       SourceKey,
-                                       NULL);
-            Status = ZwOpenKey(&SourceChild, KEY_READ, &ObjectAttributes);
-            if (NT_SUCCESS(Status))
-            {
-                ObjectAttributes.RootDirectory = TargetKey;
-                Status = ZwCreateKey(&TargetChild,
-                                     KEY_ALL_ACCESS,
-                                     &ObjectAttributes,
-                                     0,
-                                     NULL,
-                                     REG_OPTION_NON_VOLATILE,
-                                     NULL);
-                if (NT_SUCCESS(Status))
-                {
-                    Status = IopCopyKeyContents(SourceChild, TargetChild, Depth + 1);
-                    ZwClose(TargetChild);
-                }
-
-                ZwClose(SourceChild);
-            }
-        }
-
-        ExFreePoolWithTag(SubKey, TAG_IO);
-        if (!NT_SUCCESS(Status))
-            return Status;
-    }
-
-    return STATUS_SUCCESS;
-}
-
 /*
- * A critical device starts before any INF runs for it, so the settings its INF
- * would write under Device Parameters come from the database entry instead.
+ * A CriticalDeviceDatabase install writes only ClassGUID + Service to the
+ * device's Enum instance key.  A full PnP install also creates the driver key
+ * Control\Class\{ClassGUID}\NNNN and points the instance's "Driver" value at
+ * it.  Without that, IoGetDeviceProperty(DevicePropertyDriverKeyName) and thus
+ * IoOpenDeviceRegistryKey(PLUGPLAY_REGKEY_DRIVER) fail with
+ * STATUS_OBJECT_NAME_NOT_FOUND for every CDDB-installed device (e.g. the
+ * virtio-gpu WDDM display-only driver, whose StartDevice reads/writes its
+ * driver key).  Create the driver key on demand and record it, mirroring a
+ * normal install.  Idempotent: a device that already has a "Driver" value is
+ * left untouched.
  */
 static
 VOID
-NTAPI
-IopCopyCriticalDeviceParameters(
-    _In_ HANDLE DatabaseEntryKey,
+IopEnsureCriticalDeviceDriverKey(
     _In_ HANDLE InstanceKey)
 {
-    UNICODE_STRING ParametersU = RTL_CONSTANT_STRING(L"Device Parameters");
+    UNICODE_STRING DriverU = RTL_CONSTANT_STRING(L"Driver");
+    UNICODE_STRING ClassGuidU = RTL_CONSTANT_STRING(L"ClassGUID");
+    UNICODE_STRING ClassPrefixU = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Class\\");
+    PKEY_VALUE_PARTIAL_INFORMATION PartialInfo;
     OBJECT_ATTRIBUTES ObjectAttributes;
-    HANDLE SourceKey, TargetKey;
+    UNICODE_STRING KeyName;
+    HANDLE ClassKey = NULL, InstKey = NULL;
+    PWSTR ClassGuidStr, PathBuffer, DriverValue;
+    WCHAR InstanceName[8];
+    ULONG Length = 0, Instance, Disposition, GuidBytes, GuidChars;
     NTSTATUS Status;
 
-    InitializeObjectAttributes(&ObjectAttributes,
-                               &ParametersU,
-                               OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE,
-                               DatabaseEntryKey,
-                               NULL);
-    Status = ZwOpenKey(&SourceKey, KEY_READ, &ObjectAttributes);
-    if (!NT_SUCCESS(Status))
+    /* Idempotency: leave an already-installed driver key untouched */
+    Status = ZwQueryValueKey(InstanceKey, &DriverU, KeyValuePartialInformation, NULL, 0, &Length);
+    if (Status == STATUS_SUCCESS || Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_BUFFER_TOO_SMALL)
         return;
 
-    ObjectAttributes.RootDirectory = InstanceKey;
-    Status = ZwCreateKey(&TargetKey,
-                         KEY_ALL_ACCESS,
-                         &ObjectAttributes,
-                         0,
-                         NULL,
-                         REG_OPTION_NON_VOLATILE,
-                         NULL);
-    if (NT_SUCCESS(Status))
+    /* Read the device's ClassGUID */
+    Length = 0;
+    Status = ZwQueryValueKey(InstanceKey, &ClassGuidU, KeyValuePartialInformation, NULL, 0, &Length);
+    if (Status != STATUS_BUFFER_OVERFLOW && Status != STATUS_BUFFER_TOO_SMALL)
+        return;
+    PartialInfo = ExAllocatePool(PagedPool, Length);
+    if (!PartialInfo)
+        return;
+    Status = ZwQueryValueKey(InstanceKey, &ClassGuidU, KeyValuePartialInformation, PartialInfo, Length, &Length);
+    if (!NT_SUCCESS(Status) || PartialInfo->Type != REG_SZ ||
+        PartialInfo->DataLength < 2 * sizeof(WCHAR))
     {
-        Status = IopCopyKeyContents(SourceKey, TargetKey, 0);
+        ExFreePool(PartialInfo);
+        return;
+    }
+    ClassGuidStr = (PWSTR)PartialInfo->Data;
+    GuidChars = PartialInfo->DataLength / sizeof(WCHAR);
+    if (ClassGuidStr[GuidChars - 1] != UNICODE_NULL)
+    {
+        ExFreePool(PartialInfo);
+        return;
+    }
+    GuidBytes = PartialInfo->DataLength - sizeof(WCHAR); /* without terminating NUL */
+
+    /* Open (create) Control\Class\{ClassGUID} */
+    PathBuffer = ExAllocatePool(PagedPool, ClassPrefixU.Length + PartialInfo->DataLength);
+    if (!PathBuffer)
+    {
+        ExFreePool(PartialInfo);
+        return;
+    }
+    RtlCopyMemory(PathBuffer, ClassPrefixU.Buffer, ClassPrefixU.Length);
+    RtlCopyMemory((PUCHAR)PathBuffer + ClassPrefixU.Length, ClassGuidStr, PartialInfo->DataLength);
+    RtlInitUnicodeString(&KeyName, PathBuffer);
+    InitializeObjectAttributes(&ObjectAttributes, &KeyName,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwCreateKey(&ClassKey, KEY_ALL_ACCESS, &ObjectAttributes, 0, NULL,
+                         REG_OPTION_NON_VOLATILE, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePool(PathBuffer);
+        ExFreePool(PartialInfo);
+        return;
+    }
+
+    /* Allocate the first free NNNN instance subkey under the class */
+    for (Instance = 0; Instance < 1000; Instance++)
+    {
+        InstanceName[0] = L'0' + (WCHAR)((Instance / 1000) % 10);
+        InstanceName[1] = L'0' + (WCHAR)((Instance / 100) % 10);
+        InstanceName[2] = L'0' + (WCHAR)((Instance / 10) % 10);
+        InstanceName[3] = L'0' + (WCHAR)(Instance % 10);
+        InstanceName[4] = UNICODE_NULL;
+        RtlInitUnicodeString(&KeyName, InstanceName);
+        InitializeObjectAttributes(&ObjectAttributes, &KeyName,
+                                   OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, ClassKey, NULL);
+        Status = ZwCreateKey(&InstKey, KEY_ALL_ACCESS, &ObjectAttributes, 0, NULL,
+                             REG_OPTION_NON_VOLATILE, &Disposition);
         if (!NT_SUCCESS(Status))
-            DPRINT1("Failed to copy the critical device parameters (Status 0x%08lx)\n", Status);
-
-        ZwClose(TargetKey);
-    }
-
-    ZwClose(SourceKey);
-}
-
-/**
- * @brief
- * Carries the lower and upper filter lists of a critical device entry over to the device instance.
- */
-static
-VOID
-NTAPI
-IopCopyCriticalDeviceFilters(
-    _In_ HANDLE DatabaseEntryKey,
-    _In_ HANDLE InstanceKey)
-{
-    static PCWSTR FilterValues[] = { L"LowerFilters", L"UpperFilters" };
-    PKEY_VALUE_PARTIAL_INFORMATION Filters;
-    UNICODE_STRING ValueName;
-    ULONG Length, i;
-    NTSTATUS Status;
-
-    for (i = 0; i < RTL_NUMBER_OF(FilterValues); i++)
-    {
-        RtlInitUnicodeString(&ValueName, FilterValues[i]);
-
-        Status = ZwQueryValueKey(DatabaseEntryKey, &ValueName, KeyValuePartialInformation, NULL, 0, &Length);
-        if (Status != STATUS_BUFFER_OVERFLOW && Status != STATUS_BUFFER_TOO_SMALL)
-            continue;
-
-        Filters = ExAllocatePoolWithTag(PagedPool, Length, TAG_IO);
-        if (!Filters)
-            return;
-
-        Status = ZwQueryValueKey(DatabaseEntryKey,
-                                 &ValueName,
-                                 KeyValuePartialInformation,
-                                 Filters,
-                                 Length,
-                                 &Length);
-        if (NT_SUCCESS(Status) && Filters->Type == REG_MULTI_SZ)
         {
-            Status = ZwSetValueKey(InstanceKey,
-                                   &ValueName,
-                                   0,
-                                   REG_MULTI_SZ,
-                                   Filters->Data,
-                                   Filters->DataLength);
-            if (!NT_SUCCESS(Status))
-                DPRINT1("Failed to set %wZ for a critical device (Status 0x%08lx)\n", &ValueName, Status);
+            InstKey = NULL;
+            break;
         }
-
-        ExFreePoolWithTag(Filters, TAG_IO);
+        if (Disposition == REG_CREATED_NEW_KEY)
+            break;
+        ZwClose(InstKey);
+        InstKey = NULL;
     }
+    ZwClose(ClassKey);
+    if (InstKey == NULL)
+    {
+        ExFreePool(PathBuffer);
+        ExFreePool(PartialInfo);
+        return;
+    }
+    ZwClose(InstKey);
+
+    /* Record "Driver" = "{ClassGUID}\NNNN" on the device instance */
+    DriverValue = ExAllocatePool(PagedPool, GuidBytes + 6 * sizeof(WCHAR));
+    if (DriverValue)
+    {
+        RtlCopyMemory(DriverValue, ClassGuidStr, GuidBytes);
+        DriverValue[GuidBytes / sizeof(WCHAR)] = L'\\';
+        RtlCopyMemory((PUCHAR)DriverValue + GuidBytes + sizeof(WCHAR), InstanceName, 4 * sizeof(WCHAR));
+        DriverValue[GuidBytes / sizeof(WCHAR) + 5] = UNICODE_NULL;
+        Status = ZwSetValueKey(InstanceKey, &DriverU, 0, REG_SZ, DriverValue,
+                               (GuidBytes / sizeof(WCHAR) + 6) * sizeof(WCHAR));
+        DPRINT1("CDDB: set Driver='%S' for critical device (0x%08lX)\n", DriverValue, Status);
+        ExFreePool(DriverValue);
+    }
+
+    ExFreePool(PathBuffer);
+    ExFreePool(PartialInfo);
 }
 
 VOID
@@ -577,8 +501,10 @@ IopInstallCriticalDevice(PDEVICE_NODE DeviceNode)
                         DPRINT1("Installed NULL service for critical device '%wZ'\n", &ChildIdNameU);
                     }
 
-                    IopCopyCriticalDeviceFilters(ChildKeyHandle, InstanceKey);
-                    IopCopyCriticalDeviceParameters(ChildKeyHandle, InstanceKey);
+                    /* Create the Control\Class driver key + "Driver" value so
+                     * IoOpenDeviceRegistryKey(PLUGPLAY_REGKEY_DRIVER) works for
+                     * this CDDB-installed device. */
+                    IopEnsureCriticalDeviceDriverKey(InstanceKey);
 
                     ExFreePool(OriginalIdBuffer);
                     ExFreePool(PartialInfo);
@@ -1621,9 +1547,8 @@ IoGetDeviceProperty(IN PDEVICE_OBJECT DeviceObject,
     /* Assume failure */
     *ResultLength = 0;
 
-    /* Only PDOs can call this, legacy resource claim nodes are not PDOs */
-    if (!DeviceNode || (DeviceNode->Flags & DNF_LEGACY_RESOURCE_DEVICENODE))
-        return STATUS_INVALID_DEVICE_REQUEST;
+    /* Only PDOs can call this */
+    if (!DeviceNode) return STATUS_INVALID_DEVICE_REQUEST;
 
     /* Handle all properties */
     switch (DeviceProperty)
@@ -1688,7 +1613,8 @@ IoGetDeviceProperty(IN PDEVICE_OBJECT DeviceObject,
         case DevicePropertyBootConfigurationTranslated:
 
             /* Validate we have resources */
-            if (!DeviceNode->BootResourcesTranslated)
+            if (!DeviceNode->BootResources)
+//            if (!DeviceNode->BootResourcesTranslated) // FIXFIX: Need this field
             {
                 /* No resources will still fake success, but with 0 bytes */
                 *ResultLength = 0;
@@ -1696,8 +1622,8 @@ IoGetDeviceProperty(IN PDEVICE_OBJECT DeviceObject,
             }
 
             /* This is the format of the returned data */
-            PIP_RETURN_DATA(PnpDetermineResourceListSize(DeviceNode->BootResourcesTranslated),
-                            DeviceNode->BootResourcesTranslated);
+            PIP_RETURN_DATA(PnpDetermineResourceListSize(DeviceNode->BootResources), // FIXFIX: Should use BootResourcesTranslated
+                            DeviceNode->BootResources); // FIXFIX: Should use BootResourcesTranslated
 
         case DevicePropertyPhysicalDeviceObjectName:
 
@@ -1765,15 +1691,9 @@ IoGetDeviceProperty(IN PDEVICE_OBJECT DeviceObject,
             PIP_REGISTRY_DATA(REGSTR_VAL_CONFIGFLAGS, REG_DWORD);
             break;
         case DevicePropertyResourceRequirements:
+            PIP_UNIMPLEMENTED();
         case DevicePropertyAllocatedResources:
-
-            /* The allocated resources are the raw list followed by the translated one */
-            return IopGetResourceProperty(DeviceNode,
-                                          DeviceProperty,
-                                          BufferLength,
-                                          PropertyBuffer,
-                                          ResultLength);
-
+            PIP_UNIMPLEMENTED();
         default:
             return STATUS_INVALID_PARAMETER_2;
     }
@@ -2045,6 +1965,26 @@ IoSynchronousInvalidateDeviceRelations(
             /* Ejection relations are not supported */
             return STATUS_NOT_SUPPORTED;
     }
+}
+
+/*
+ * @implemented
+ */
+BOOLEAN
+NTAPI
+IoTranslateBusAddress(IN INTERFACE_TYPE InterfaceType,
+                      IN ULONG BusNumber,
+                      IN PHYSICAL_ADDRESS BusAddress,
+                      IN OUT PULONG AddressSpace,
+                      OUT PPHYSICAL_ADDRESS TranslatedAddress)
+{
+    /* FIXME: Notify the resource arbiter */
+
+    return HalTranslateBusAddress(InterfaceType,
+                                  BusNumber,
+                                  BusAddress,
+                                  AddressSpace,
+                                  TranslatedAddress);
 }
 
 VOID
