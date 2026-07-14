@@ -78,6 +78,15 @@ MiMapPageInHyperSpace(IN PEPROCESS Process,
     // Write the current PTE
     //
     PointerPte += Offset;
+#ifdef CONFIG_SMP
+    //
+    // A slot can have a stale translation on the processor that reserved it
+    // during an earlier FIFO pass.  Invalidate locally before publishing the
+    // new mapping; the returned address is only used on this processor while
+    // IRQL remains raised.
+    //
+    KeInvalidateTlbEntry(MiPteToAddress(PointerPte));
+#endif
     MI_WRITE_VALID_PTE(PointerPte, TempPte);
 
     //
@@ -98,6 +107,9 @@ MiUnmapPageInHyperSpace(IN PEPROCESS Process,
     // Blow away the mapping
     //
     MiAddressToPte(Address)->u.Long = 0;
+#ifdef CONFIG_SMP
+    KeInvalidateTlbEntry(Address);
+#endif
 
     //
     // Release the hyperlock
@@ -138,7 +150,13 @@ MiMapPagesInZeroSpace(IN PMMPFN Pfn1,
         //
         Offset = MI_ZERO_PTES;
         PointerPte->u.Hard.PageFrameNumber = Offset;
+#ifdef CONFIG_SMP
+        /* The thread that zeroes pages can move between processors, so each of
+         * them may still have translations from the last pass */
+        KeFlushEntireTb(TRUE, TRUE);
+#else
         KeFlushProcessTb();
+#endif
     }
 
     //
@@ -205,4 +223,3 @@ MiUnmapPagesInZeroSpace(IN PVOID VirtualAddress,
     //
     RtlZeroMemory(PointerPte, NumberOfPages * sizeof(MMPTE));
 }
-
