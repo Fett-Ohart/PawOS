@@ -289,8 +289,9 @@ AfdGetSockName( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                     Status = STATUS_BUFFER_TOO_SMALL;
                 }
             }
-        } else
+        } else {
             IoFreeMdl(Mdl);
+        }
     } else
         Status = STATUS_INSUFFICIENT_RESOURCES;
 

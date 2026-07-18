@@ -711,6 +711,11 @@ NTSTATUS TdiQueryInformation(
  *                          It is always unlocked and freed on return
  *
  * @return   Status of operation
+ *
+ * @remarks  The MDL is always consumed: on success or query failure it is
+ *           attached to the query IRP and the I/O manager unlocks and frees
+ *           it on IRP completion; on early failure it is unlocked and freed
+ *           here. The caller must not touch it afterwards.
  */
 {
     PDEVICE_OBJECT DeviceObject;
