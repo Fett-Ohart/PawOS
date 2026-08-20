@@ -55,13 +55,20 @@ ULONG HalpMaxGsi;
  */
 IOAPIC_REDIRECTION_REGISTER HalpIoApicShadow[HALP_MAX_INPUTS];
 
-/* Guards the vector tables, the shadow table and the IOREGSEL/IOWIN window */
-static KSPIN_LOCK HalpVectorLock;
-
-/* Vectors handed to the ACPI driver, kept out of the HAL's own allocations */
-static BOOLEAN HalpAcpiGrantedVector[256];
 /* Serializes the IOREGSEL/IOWIN pairs of all I/O APICs */
 volatile LONG HalpIoApicLock;
+
+#define HALP_IOAPIC_POLICY_POLARITY_VALID  0x01
+#define HALP_IOAPIC_POLICY_ACTIVE_LOW      0x02
+#define HALP_IOAPIC_POLICY_TRIGGER_VALID   0x04
+#define HALP_IOAPIC_POLICY_LEVEL_TRIGGERED 0x08
+#define HALP_IOAPIC_POLICY_LOGGED          0x10
+
+/* Polarity and trigger mode each input must be programmed with */
+static volatile LONG
+HalpIoApicInputPolicy[HALP_MAX_INPUTS];
+volatile LONG HalpIoApicPolicyLock;
+static BOOLEAN HalpIoApicInitialized;
 
 #ifndef _M_AMD64
 const UCHAR
@@ -124,6 +131,30 @@ HalVectorToIRQL[16] =
 #endif
 
 /* PRIVATE FUNCTIONS **********************************************************/
+
+FORCEINLINE
+ULONG_PTR
+HalpAcquireIoApicPolicyLock(VOID)
+{
+    ULONG_PTR Flags;
+
+    Flags = __readeflags();
+    _disable();
+    while (InterlockedCompareExchange(&HalpIoApicPolicyLock, 1, 0) != 0)
+        YieldProcessor();
+
+    return Flags;
+}
+
+FORCEINLINE
+VOID
+HalpReleaseIoApicPolicyLock(
+    _In_ ULONG_PTR Flags)
+{
+    InterlockedExchange(&HalpIoApicPolicyLock, 0);
+    if (Flags & EFLAGS_INTERRUPT_MASK)
+        _enable();
+}
 
 FORCEINLINE
 ULONG
@@ -517,59 +548,151 @@ ApicInitializeLocalApic(
 #endif
 }
 
-/* Raises to HIGH_LEVEL, since HalEnableSystemInterrupt runs above DISPATCH_LEVEL */
-KIRQL
-NTAPI
-HalpAcquireVectorLock(VOID)
-{
-    KIRQL OldIrql;
-
-    KeRaiseIrql(HIGH_LEVEL, &OldIrql);
-    KeAcquireSpinLockAtDpcLevel(&HalpVectorLock);
-    return OldIrql;
-}
-
-VOID
-NTAPI
-HalpReleaseVectorLock(
-    _In_ KIRQL OldIrql)
-{
-    KeReleaseSpinLockFromDpcLevel(&HalpVectorLock);
-    KeLowerIrql(OldIrql);
-}
-
-/**
- * @brief
- * Tells whether a vector can go to the ACPI driver. It can when the HAL has not
- * handed it out, or when the ACPI driver already holds it from an earlier query.
- */
 BOOLEAN
 NTAPI
-HalpIsVectorGrantable(
-    _In_ ULONG Vector)
+HalpSetIoApicInterruptAttributes(
+    _In_ ULONG Gsi,
+    _In_ BOOLEAN PolarityValid,
+    _In_ BOOLEAN ActiveLow,
+    _In_ BOOLEAN TriggerValid,
+    _In_ BOOLEAN LevelTriggered)
 {
-    if (Vector > 0xFF)
+    IOAPIC_REDIRECTION_REGISTER ReDirReg;
+    ULONG_PTR Flags;
+    LONG OldPolicy;
+    LONG NewPolicy;
+    PHALP_IOAPIC_UNIT Unit;
+
+    /* Attributes can be recorded before the I/O APICs are mapped,
+       afterwards the input has to be served by one of them */
+    if ((Gsi >= HALP_MAX_INPUTS) ||
+        (HalpIoApicInitialized && !HalpFindIoApicInput(Gsi, &Unit)))
+    {
+        DPRINT1("IOAPIC: no I/O APIC serves GSI %lu\n", Gsi);
         return FALSE;
+    }
 
-    return HalpAcpiGrantedVector[Vector] || (HalpVectorToIndex[Vector] == APIC_FREE_VECTOR);
+    Flags = HalpAcquireIoApicPolicyLock();
+    OldPolicy = HalpIoApicInputPolicy[Gsi];
+
+    if ((PolarityValid &&
+         (OldPolicy & HALP_IOAPIC_POLICY_POLARITY_VALID) &&
+         (!!(OldPolicy & HALP_IOAPIC_POLICY_ACTIVE_LOW) != !!ActiveLow)) ||
+        (TriggerValid &&
+         (OldPolicy & HALP_IOAPIC_POLICY_TRIGGER_VALID) &&
+         (!!(OldPolicy & HALP_IOAPIC_POLICY_LEVEL_TRIGGERED) !=
+          !!LevelTriggered)))
+    {
+        HalpReleaseIoApicPolicyLock(Flags);
+        DPRINT1("IOAPIC: conflicting attributes for GSI %lu\n", Gsi);
+        return FALSE;
+    }
+
+    NewPolicy = OldPolicy & ~HALP_IOAPIC_POLICY_LOGGED;
+    if (PolarityValid)
+    {
+        NewPolicy |= HALP_IOAPIC_POLICY_POLARITY_VALID;
+        if (ActiveLow)
+            NewPolicy |= HALP_IOAPIC_POLICY_ACTIVE_LOW;
+        else
+            NewPolicy &= ~HALP_IOAPIC_POLICY_ACTIVE_LOW;
+    }
+
+    if (TriggerValid)
+    {
+        NewPolicy |= HALP_IOAPIC_POLICY_TRIGGER_VALID;
+        if (LevelTriggered)
+            NewPolicy |= HALP_IOAPIC_POLICY_LEVEL_TRIGGERED;
+        else
+            NewPolicy &= ~HALP_IOAPIC_POLICY_LEVEL_TRIGGERED;
+    }
+
+    if (HalpIoApicInitialized)
+    {
+        ReDirReg = ApicReadIORedirectionEntry(Gsi);
+        if (!ReDirReg.Mask &&
+            (((NewPolicy & HALP_IOAPIC_POLICY_POLARITY_VALID) &&
+              (ReDirReg.Polarity !=
+               !!(NewPolicy & HALP_IOAPIC_POLICY_ACTIVE_LOW))) ||
+             ((NewPolicy & HALP_IOAPIC_POLICY_TRIGGER_VALID) &&
+              (ReDirReg.TriggerMode !=
+               !!(NewPolicy & HALP_IOAPIC_POLICY_LEVEL_TRIGGERED)))))
+        {
+            HalpReleaseIoApicPolicyLock(Flags);
+            DPRINT1("IOAPIC: GSI %lu is already enabled with different attributes\n",
+                    Gsi);
+            return FALSE;
+        }
+    }
+
+    InterlockedExchange(&HalpIoApicInputPolicy[Gsi], NewPolicy);
+    HalpReleaseIoApicPolicyLock(Flags);
+    return TRUE;
 }
 
+static
+LONG
+HalpGetIoApicInterruptPolicy(
+    _In_ ULONG Gsi)
+{
+    /* Aligned LONG loads are atomic and acquire-ordered on x86/x64. */
+    ASSERT(Gsi < HALP_MAX_INPUTS);
+    return HalpIoApicInputPolicy[Gsi];
+}
+
+static
 VOID
-NTAPI
-HalpGrantVector(
-    _In_ ULONG Vector)
+HalpApplyIoApicInterruptAttributes(
+    _In_ ULONG Gsi,
+    _Inout_ IOAPIC_REDIRECTION_REGISTER *ReDirReg)
 {
-    if (Vector <= 0xFF)
-        HalpAcpiGrantedVector[Vector] = TRUE;
+    LONG Policy = HalpGetIoApicInterruptPolicy(Gsi);
+
+    if (Policy & HALP_IOAPIC_POLICY_POLARITY_VALID)
+    {
+        ReDirReg->Polarity = !!(Policy & HALP_IOAPIC_POLICY_ACTIVE_LOW);
+    }
+
+    if (Policy & HALP_IOAPIC_POLICY_TRIGGER_VALID)
+    {
+        ReDirReg->TriggerMode =
+            (Policy & HALP_IOAPIC_POLICY_LEVEL_TRIGGERED) ?
+            APIC_TGM_Level : APIC_TGM_Edge;
+    }
 }
 
-BOOLEAN
-NTAPI
-HalpIsVectorGranted(
-    _In_ ULONG Vector)
+#if DBG
+static
+VOID
+HalpLogIoApicInterruptAttributes(
+    _In_ ULONG Gsi,
+    _In_ IOAPIC_REDIRECTION_REGISTER ReDirReg)
 {
-    return (Vector <= 0xFF) && HalpAcpiGrantedVector[Vector];
+    LONG Policy;
+
+    Policy = HalpGetIoApicInterruptPolicy(Gsi);
+    if (Policy & HALP_IOAPIC_POLICY_LOGGED)
+        return;
+
+    Policy = InterlockedOr(&HalpIoApicInputPolicy[Gsi],
+                           HALP_IOAPIC_POLICY_LOGGED);
+    if (Policy & HALP_IOAPIC_POLICY_LOGGED)
+        return;
+
+    DPRINT1("IOAPIC: GSI %lu vector 0x%02x RTE %08lx:%08lx "
+            "polarity=%s trigger=%s policy=%u/%u\n",
+            Gsi,
+            (ULONG)ReDirReg.Vector,
+            ReDirReg.Long1,
+            ReDirReg.Long0,
+            ReDirReg.Polarity ? "low" : "high",
+            ReDirReg.TriggerMode ? "level" : "edge",
+            !!(Policy & HALP_IOAPIC_POLICY_POLARITY_VALID),
+            !!(Policy & HALP_IOAPIC_POLICY_TRIGGER_VALID));
 }
+#else
+#define HalpLogIoApicInterruptAttributes(Gsi, ReDirReg) do { } while (0)
+#endif
 
 UCHAR
 NTAPI
@@ -594,6 +717,8 @@ HalpAllocateSystemInterrupt(
     ReDirReg.Reserved = 0;
     ReDirReg.Destination = ApicRead(APIC_ID) >> 24;
 
+    HalpApplyIoApicInterruptAttributes(Irq, &ReDirReg);
+
     /* Initialize entry */
     ApicWriteIORedirectionEntry(Irq, ReDirReg);
 
@@ -614,7 +739,7 @@ HalpGetRootInterruptVector(
 {
     PHALP_IOAPIC_UNIT Unit;
     UCHAR Vector;
-    KIRQL Irql, OldIrql;
+    KIRQL Irql;
 
     /* Resources that already hold a system vector are translated here too, so stay quiet */
     if (!HalpFindIoApicInput(BusInterruptLevel, &Unit))
@@ -625,10 +750,8 @@ HalpGetRootInterruptVector(
         return 0;
     }
 
-    OldIrql = HalpAcquireVectorLock();
-
     /* Get the vector currently registered */
-    Vector = HalpIrqToVector(BusInterruptLevel);
+    Vector = HalpIrqToVector((UCHAR)BusInterruptLevel);
 
     /* Check if it's used */
     if (Vector != APIC_FREE_VECTOR)
@@ -658,20 +781,18 @@ HalpGetRootInterruptVector(
                 /* Calculate the vactor */
                 Vector = IrqlToTpr(Irql) + Offset;
 
-                /* Check if the vector is free, granted ones are the ACPI driver's to hand out */
-                if ((HalpVectorToIrq(Vector) == APIC_FREE_VECTOR) &&
-                    !HalpAcpiGrantedVector[Vector])
+                /* Check if the vector is free */
+                if (HalpVectorToIrq(Vector) == APIC_FREE_VECTOR)
                 {
                     /* Found one, allocate the interrupt. The IRQL is the one
                        the vector's priority maps to, as later lookups report */
-                    Vector = HalpAllocateSystemInterrupt(BusInterruptLevel, Vector);
+                    Vector = HalpAllocateSystemInterrupt((UCHAR)BusInterruptLevel, Vector);
                     *OutIrql = HalpVectorToIrql(Vector);
                     goto Exit;
                 }
             }
         }
 
-        HalpReleaseVectorLock(OldIrql);
         DPRINT1("Failed to get an interrupt vector for IRQ %lu\n", BusInterruptLevel);
         *OutAffinity = 0;
         *OutIrql = 0;
@@ -679,7 +800,6 @@ HalpGetRootInterruptVector(
     }
 
 Exit:
-    HalpReleaseVectorLock(OldIrql);
 
     *OutAffinity = HalpDefaultInterruptAffinity;
     ASSERT(HalpDefaultInterruptAffinity);
@@ -764,8 +884,6 @@ ApicInitializeIOApic(VOID)
     ULONG Index, Vector, Input;
     UCHAR Register;
 
-    KeInitializeSpinLock(&HalpVectorLock);
-
     /* Use the I/O APICs from the MADT, or the default one without it */
     for (Index = 0; Index < HALP_APIC_INFO_TABLE_IOAPIC_NUMBER; Index++)
     {
@@ -823,6 +941,8 @@ ApicInitializeIOApic(VOID)
     ReDirReg.Mask = 1;
     ReDirReg.Destination = ApicRead(APIC_ID) >> 24;
     ApicWriteIORedirectionEntry(APIC_CLOCK_INDEX, ReDirReg);
+
+    HalpIoApicInitialized = TRUE;
 }
 
 VOID
@@ -886,31 +1006,25 @@ HalpApcInterruptHandler(IN PKTRAP_FRAME TrapFrame)
     KIRQL OldIrql;
     ASSERT(ApicGetProcessorIrql() == APC_LEVEL);
 
-    /* Enter trap */
+   /* Enter trap */
     KiEnterInterruptTrap(TrapFrame);
 
-    /* Save the old IRQL */
-    OldIrql = ApicGetCurrentIrql();
-
 #ifdef APIC_LAZY_IRQL
-    if (OldIrql >= APC_LEVEL)
+    if (!HalBeginSystemInterrupt(APC_LEVEL, APC_VECTOR, &OldIrql))
     {
-        HalBeginSystemInterrupt(APC_LEVEL, APC_VECTOR, &OldIrql);
-
         /* "Spurious" interrupt, exit the interrupt */
         KiEoiHelper(TrapFrame);
     }
 #else
+    /* Save the old IRQL */
+    OldIrql = ApicGetCurrentIrql();
     ASSERT(OldIrql < APC_LEVEL);
 #endif
 
     /* Raise to APC_LEVEL */
     ApicRaiseIrql(APC_LEVEL);
 
-    /*
-     * Keep interrupts disabled until EOI to prevent a cswitch while the
-     * APC vector is still in service
-     */
+    /* End the interrupt */
     ApicSendEOI();
 
     /* Kernel or user APC? */
@@ -1024,6 +1138,10 @@ HalpQueryVectorInput(
 {
     PHALP_IOAPIC_UNIT Unit;
     NTSTATUS Status;
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    GROUP_AFFINITY Affinity;
+    INTERRUPT_REMAPPING_INFO RemapInfo;
+#endif
 
     *Input = 0;
     *Polarity = InterruptPolarityUnknown;
@@ -1031,7 +1149,14 @@ HalpQueryVectorInput(
     if (HalGetVectorInputOverride == NULL)
         return STATUS_NOT_FOUND;
 
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    RtlZeroMemory(&Affinity, sizeof(Affinity));
+    Affinity.Mask = HalpDefaultInterruptAffinity;
+    RtlZeroMemory(&RemapInfo, sizeof(RemapInfo));
+    Status = HalGetVectorInputOverride(Vector, &Affinity, Input, Polarity, &RemapInfo);
+#else
     Status = HalGetVectorInputOverride(Vector, HalpDefaultInterruptAffinity, Input, Polarity);
+#endif
     if (NT_SUCCESS(Status) && !HalpFindIoApicInput(*Input, &Unit))
     {
         DPRINT1("No I/O APIC serves input %lu of vector 0x%lx\n", *Input, Vector);
@@ -1095,9 +1220,10 @@ HalEnableSystemInterrupt(
     KINTERRUPT_POLARITY Polarity;
     NTSTATUS Status;
     ULONG Input;
+    ULONG_PTR Flags;
+    LONG Policy;
+    BOOLEAN RequestedLevel;
     UCHAR Index;
-    UCHAR Previous;
-    KIRQL OldIrql;
     ASSERT(Irql <= HIGH_LEVEL);
     ASSERT((IrqlToTpr(Irql) & 0xF0) == (Vector & 0xF0));
 
@@ -1110,44 +1236,20 @@ HalEnableSystemInterrupt(
         return TRUE;
     }
 
-    /* The ACPI driver allocates vectors itself when it arbitrates interrupts.
-       Ask it before taking the lock, since this calls out of the HAL */
+    /* The ACPI driver allocates vectors itself when it arbitrates interrupts */
     Polarity = InterruptPolarityUnknown;
-    Status = STATUS_NOT_FOUND;
-    Input = 0;
     if (Index == APIC_FREE_VECTOR)
     {
         Status = HalpQueryVectorInput(Vector, &Input, &Polarity);
-    }
-
-    OldIrql = HalpAcquireVectorLock();
-
-    /* Another processor may have claimed the vector while the lock was not held */
-    Index = HalpVectorToIndex[Vector];
-    if (Index == APIC_FREE_VECTOR)
-    {
         if (Status == STATUS_INVALID_PARAMETER)
         {
             HalpVectorToIndex[Vector] = APIC_MSI_VECTOR;
-            HalpReleaseVectorLock(OldIrql);
             return TRUE;
         }
 
-        /* The ACPI driver owns the input, so drop a vector the HAL gave it and never enabled */
-        if (NT_SUCCESS(Status))
-        {
-            Previous = HalpGsivToVector[Input];
-            if ((Previous != APIC_FREE_VECTOR) && ApicReadIORedirectionEntry(Input).Mask)
-            {
-                HalpVectorToIndex[Previous] = APIC_FREE_VECTOR;
-                HalpGsivToVector[Input] = APIC_FREE_VECTOR;
-            }
-        }
-
-        /* Don't take over an input another vector is using */
+        /* Don't take over an input that belongs to another vector */
         if (!NT_SUCCESS(Status) || (HalpGsivToVector[Input] != APIC_FREE_VECTOR))
         {
-            HalpReleaseVectorLock(OldIrql);
             DPRINT1("No free input for vector 0x%lx, status 0x%lx\n", Vector, Status);
             return FALSE;
         }
@@ -1159,9 +1261,32 @@ HalEnableSystemInterrupt(
     /* Check if its valid */
     if (Index >= HalpMaxGsi)
     {
-        /* Message-signaled vectors have nothing to unmask, others are not in use */
-        HalpReleaseVectorLock(OldIrql);
-        return (Index == APIC_MSI_VECTOR);
+        /* Interrupt is not in use */
+        return FALSE;
+    }
+
+    Flags = HalpAcquireIoApicPolicyLock();
+    Policy = HalpIoApicInputPolicy[Index];
+    RequestedLevel = (InterruptMode == LevelSensitive);
+
+    if ((Policy & HALP_IOAPIC_POLICY_TRIGGER_VALID) &&
+        (!!(Policy & HALP_IOAPIC_POLICY_LEVEL_TRIGGERED) != RequestedLevel))
+    {
+        HalpReleaseIoApicPolicyLock(Flags);
+        DPRINT1("IOAPIC: GSI %u trigger policy conflicts with mode %u\n",
+                Index, InterruptMode);
+        return FALSE;
+    }
+
+    /* The polarity the ACPI driver arbitrated has to agree as well */
+    if ((Polarity != InterruptPolarityUnknown) &&
+        (Policy & HALP_IOAPIC_POLICY_POLARITY_VALID) &&
+        (!!(Policy & HALP_IOAPIC_POLICY_ACTIVE_LOW) != (Polarity == InterruptActiveLow)))
+    {
+        HalpReleaseIoApicPolicyLock(Flags);
+        DPRINT1("IOAPIC: GSI %u polarity policy conflicts with polarity %u\n",
+                Index, Polarity);
+        return FALSE;
     }
 
     /* Read the redirection entry */
@@ -1170,10 +1295,27 @@ HalEnableSystemInterrupt(
     /* Check if the interrupt is already enabled */
     if (ReDirReg.Mask == FALSE)
     {
-        /* If the vector matches, there is nothing more to do,
-           otherwise something is wrong. */
-        HalpReleaseVectorLock(OldIrql);
-        return (ReDirReg.Vector == Vector);
+        if (ReDirReg.Vector != Vector)
+        {
+            HalpReleaseIoApicPolicyLock(Flags);
+            return FALSE;
+        }
+
+        if (((Policy & HALP_IOAPIC_POLICY_POLARITY_VALID) &&
+             (ReDirReg.Polarity !=
+              !!(Policy & HALP_IOAPIC_POLICY_ACTIVE_LOW))) ||
+            ((Policy & HALP_IOAPIC_POLICY_TRIGGER_VALID) &&
+             (ReDirReg.TriggerMode !=
+              !!(Policy & HALP_IOAPIC_POLICY_LEVEL_TRIGGERED))))
+        {
+            HalpReleaseIoApicPolicyLock(Flags);
+            DPRINT1("IOAPIC: refusing to repolarize enabled GSI %u\n", Index);
+            return FALSE;
+        }
+
+        HalpReleaseIoApicPolicyLock(Flags);
+        HalpLogIoApicInterruptAttributes(Index, ReDirReg);
+        return TRUE;
     }
 
     /* Set up the redirection entry */
@@ -1181,16 +1323,19 @@ HalEnableSystemInterrupt(
     ReDirReg.MessageType = APIC_MT_Fixed;
     ReDirReg.DestinationMode = APIC_DM_Physical;
     ReDirReg.Destination = ApicRead(APIC_ID) >> 24;
-    ReDirReg.TriggerMode = (InterruptMode == LevelSensitive) ?
-        APIC_TGM_Level : APIC_TGM_Edge;
+    ReDirReg.TriggerMode = RequestedLevel ? APIC_TGM_Level : APIC_TGM_Edge;
     ReDirReg.Polarity =
         (HalpGetInputPolarity(Index, InterruptMode, Polarity) == InterruptActiveLow);
+
+    /* Recorded attributes take precedence over the defaults */
+    HalpApplyIoApicInterruptAttributes(Index, &ReDirReg);
     ReDirReg.Mask = FALSE;
 
     /* Write back the entry */
     ApicWriteIORedirectionEntry(Index, ReDirReg);
+    HalpReleaseIoApicPolicyLock(Flags);
+    HalpLogIoApicInterruptAttributes(Index, ReDirReg);
 
-    HalpReleaseVectorLock(OldIrql);
     return TRUE;
 }
 
@@ -1202,26 +1347,19 @@ HalDisableSystemInterrupt(
 {
     IOAPIC_REDIRECTION_REGISTER ReDirReg;
     UCHAR Index;
-    KIRQL OldIrql;
     ASSERT(Irql <= HIGH_LEVEL);
     ASSERT(Vector < RTL_NUMBER_OF(HalpVectorToIndex));
 
-    OldIrql = HalpAcquireVectorLock();
+    Index = HalpVectorToIndex[Vector];
 
     /* Message-signaled and reserved vectors have no entry to mask */
-    Index = HalpVectorToIndex[Vector];
-    if (Index < HalpMaxGsi)
-    {
-        ReDirReg = ApicReadIORedirectionEntry(Index);
-        ReDirReg.Mask = 1;
-        ApicWriteIORedirectionEntry(Index, ReDirReg);
-    }
-    else
-    {
-        HalpReleaseMessageMark(Vector);
-    }
+    if (Index >= HalpMaxGsi)
+        return;
 
-    HalpReleaseVectorLock(OldIrql);
+    /* Mask the redirection entry */
+    ReDirReg = ApicReadIORedirectionEntry(Index);
+    ReDirReg.Mask = 1;
+    ApicWriteIORedirectionEntry(Index, ReDirReg);
 }
 
 BOOLEAN
@@ -1286,381 +1424,6 @@ HalEndSystemInterrupt(
 
     /* Restore the old IRQL */
     ApicLowerIrql(OldIrql);
-}
-
-
-/* INTERRUPT CONNECTION *******************************************************/
-
-/* Physical mode names one processor, so a line settles for the lowest of the set */
-static
-NTSTATUS
-NTAPI
-HalpBuildLineDestination(
-    _In_ KAFFINITY TargetProcessors,
-    _Out_ PBOOLEAN Logical,
-    _Out_ PUCHAR Destination)
-{
-    NTSTATUS Status;
-
-    Status = HalpBuildInterruptDestination(TargetProcessors, Logical, Destination);
-    if (!NT_SUCCESS(Status) && (TargetProcessors & (TargetProcessors - 1)))
-    {
-        TargetProcessors &= (0 - TargetProcessors);
-        Status = HalpBuildInterruptDestination(TargetProcessors, Logical, Destination);
-    }
-
-    return Status;
-}
-
-/**
- * @brief
- * Points an I/O APIC input at a vector and unmasks it. The caller holds the
- * vector lock.
- *
- * @param[in] Input
- * Global system interrupt to program.
- *
- * @param[in] Vector
- * Vector the input delivers.
- *
- * @param[in] Mode
- * Level or edge triggered.
- *
- * @param[in] Polarity
- * Polarity of the input. InterruptPolarityUnknown takes active low for a level
- * input and active high for an edge one.
- *
- * @param[in] Logical
- * TRUE when Destination holds logical IDs.
- *
- * @param[in] Destination
- * Destination field of the redirection entry.
- */
-static
-VOID
-NTAPI
-HalpProgramInterruptInput(
-    _In_ ULONG Input,
-    _In_ ULONG Vector,
-    _In_ KINTERRUPT_MODE Mode,
-    _In_ KINTERRUPT_POLARITY Polarity,
-    _In_ BOOLEAN Logical,
-    _In_ UCHAR Destination)
-{
-    IOAPIC_REDIRECTION_REGISTER ReDirReg;
-
-    Polarity = HalpGetInputPolarity(Input, Mode, Polarity);
-
-    ReDirReg = ApicReadIORedirectionEntry(Input);
-    ReDirReg.Vector = Vector;
-    ReDirReg.Destination = Destination;
-    if (Logical)
-    {
-        ReDirReg.MessageType = APIC_MT_LowestPriority;
-        ReDirReg.DestinationMode = APIC_DM_Logical;
-    }
-    else
-    {
-        ReDirReg.MessageType = APIC_MT_Fixed;
-        ReDirReg.DestinationMode = APIC_DM_Physical;
-    }
-    ReDirReg.TriggerMode = (Mode == LevelSensitive) ? APIC_TGM_Level : APIC_TGM_Edge;
-    ReDirReg.Polarity = (Polarity == InterruptActiveLow);
-    ReDirReg.Mask = 0;
-    ApicWriteIORedirectionEntry(Input, ReDirReg);
-}
-
-/**
- * @brief
- * Enables the interrupt a connection data block describes. Only blocks holding
- * a single vector are accepted.
- */
-NTSTATUS
-NTAPI
-HalEnableInterrupt(
-    _In_ PINTERRUPT_CONNECTION_DATA ConnectionData)
-{
-    PINTERRUPT_VECTOR_DATA VectorData;
-    PHALP_IOAPIC_UNIT Unit;
-    ULONG Vector, Input;
-    UCHAR Index, Previous, Destination;
-    KAFFINITY Targets;
-    BOOLEAN Logical;
-    NTSTATUS Status;
-    KIRQL OldIrql;
-
-    if ((ConnectionData == NULL) || (ConnectionData->Count != 1))
-    {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    VectorData = &ConnectionData->Vectors[0];
-    Vector = VectorData->Vector;
-    if (Vector > 0xFF)
-    {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    /* The vector alone decides the IRQL, so the caller cannot ask for another */
-    if (VectorData->Irql != HalpVectorToIrql((UCHAR)Vector))
-    {
-        DPRINT1("Vector 0x%lx cannot run at IRQL %u\n", Vector, VectorData->Irql);
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    switch (VectorData->Type)
-    {
-        case InterruptTypeXapicMessage:
-        case InterruptTypeHypertransport:
-        case InterruptTypeMessageRequest:
-        {
-            /* The vector has to be free or already carrying messages */
-            Status = STATUS_SUCCESS;
-            OldIrql = HalpAcquireVectorLock();
-            Index = HalpVectorToIndex[Vector];
-            if (Index == APIC_FREE_VECTOR)
-                HalpVectorToIndex[Vector] = APIC_MSI_VECTOR;
-            else if (Index != APIC_MSI_VECTOR)
-                Status = STATUS_INVALID_PARAMETER;
-            HalpReleaseVectorLock(OldIrql);
-            return Status;
-        }
-
-        case InterruptTypeControllerInput:
-        {
-            Input = VectorData->ControllerInput.Gsiv;
-            if (!HalpFindIoApicInput(Input, &Unit))
-                return STATUS_INVALID_PARAMETER;
-
-#if (NTDDI_VERSION >= NTDDI_WIN7)
-            if (VectorData->TargetProcessors.Group != 0)
-                return STATUS_INVALID_PARAMETER;
-
-            Targets = VectorData->TargetProcessors.Mask;
-#else
-            Targets = VectorData->TargetProcessors;
-#endif
-
-            /* Settle the destination before anything is committed */
-            Status = HalpBuildLineDestination(Targets, &Logical, &Destination);
-            if (!NT_SUCCESS(Status))
-                return Status;
-
-            OldIrql = HalpAcquireVectorLock();
-
-            Index = HalpVectorToIndex[Vector];
-            if (Index == APIC_FREE_VECTOR)
-            {
-                /* Give up the vector this input was handed earlier */
-                Previous = HalpIrqToVector((UCHAR)Input);
-                if (Previous != APIC_FREE_VECTOR)
-                    HalpVectorToIndex[Previous] = APIC_FREE_VECTOR;
-
-                HalpVectorToIndex[Vector] = (UCHAR)Input;
-                HalpGsivToVector[Input] = (UCHAR)Vector;
-            }
-            else if (Index != Input)
-            {
-                HalpReleaseVectorLock(OldIrql);
-                return STATUS_INVALID_PARAMETER;
-            }
-
-            HalpProgramInterruptInput(Input,
-                                      Vector,
-                                      VectorData->Mode,
-                                      VectorData->Polarity,
-                                      Logical,
-                                      Destination);
-
-            HalpReleaseVectorLock(OldIrql);
-            return STATUS_SUCCESS;
-        }
-
-        default:
-            return STATUS_INVALID_PARAMETER;
-    }
-}
-
-/**
- * @brief
- * Turns off an interrupt enabled through HalEnableInterrupt. A message vector
- * from a HAL message block stays allocated until its owner gives it back.
- */
-NTSTATUS
-NTAPI
-HalDisableInterrupt(
-    _In_ PINTERRUPT_CONNECTION_DATA ConnectionData)
-{
-    PINTERRUPT_VECTOR_DATA VectorData;
-    IOAPIC_REDIRECTION_REGISTER ReDirReg;
-    PHALP_IOAPIC_UNIT Unit;
-    ULONG Vector, Input;
-    NTSTATUS Status;
-    KIRQL OldIrql;
-
-    if ((ConnectionData == NULL) || (ConnectionData->Count != 1))
-    {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    VectorData = &ConnectionData->Vectors[0];
-    Vector = VectorData->Vector;
-    if (Vector > 0xFF)
-    {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    switch (VectorData->Type)
-    {
-        case InterruptTypeXapicMessage:
-        case InterruptTypeHypertransport:
-        case InterruptTypeMessageRequest:
-            OldIrql = HalpAcquireVectorLock();
-            HalpReleaseMessageMark(Vector);
-            HalpReleaseVectorLock(OldIrql);
-            return STATUS_SUCCESS;
-
-        case InterruptTypeControllerInput:
-        {
-            Input = VectorData->ControllerInput.Gsiv;
-            if (!HalpFindIoApicInput(Input, &Unit))
-            {
-                return STATUS_INVALID_PARAMETER;
-            }
-
-            Status = STATUS_INVALID_PARAMETER;
-            OldIrql = HalpAcquireVectorLock();
-            if (HalpVectorToIndex[Vector] == Input)
-            {
-                ReDirReg = ApicReadIORedirectionEntry(Input);
-                ReDirReg.Mask = 1;
-                ApicWriteIORedirectionEntry(Input, ReDirReg);
-                Status = STATUS_SUCCESS;
-            }
-            HalpReleaseVectorLock(OldIrql);
-            return Status;
-        }
-
-        default:
-            return STATUS_INVALID_PARAMETER;
-    }
-}
-
-/**
- * @brief
- * Reports the input a vector arrives on and the polarity that input carries.
- * The private dispatch override answers instead when one is installed.
- */
-NTSTATUS
-NTAPI
-HalGetVectorInput(
-    _In_ ULONG Vector,
-    _In_ KAFFINITY Affinity,
-    _Out_ PULONG Input,
-    _Out_ PKINTERRUPT_POLARITY Polarity)
-{
-    IOAPIC_REDIRECTION_REGISTER ReDirReg;
-    UCHAR Index;
-    KIRQL OldIrql;
-
-    /* The override calls out of the HAL, so it runs without the lock */
-    if (HalGetVectorInputOverride != NULL)
-    {
-        return HalGetVectorInputOverride(Vector, Affinity, Input, Polarity);
-    }
-
-    *Input = 0;
-    *Polarity = InterruptPolarityUnknown;
-
-    if (Vector > 0xFF)
-    {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    OldIrql = HalpAcquireVectorLock();
-    Index = HalpVectorToIndex[Vector];
-    if (Index >= HalpMaxGsi)
-    {
-        HalpReleaseVectorLock(OldIrql);
-        return STATUS_NOT_FOUND;
-    }
-
-    ReDirReg = ApicReadIORedirectionEntry(Index);
-    HalpReleaseVectorLock(OldIrql);
-
-    *Input = Index;
-    *Polarity = ReDirReg.Polarity ? InterruptActiveLow : InterruptActiveHigh;
-    return STATUS_SUCCESS;
-}
-
-/* ACPI POWER MANAGEMENT ******************************************************/
-
-/**
- * @brief
- * Returns the version register of the I/O APIC whose first input is
- * InterruptBase, or zero when no I/O APIC starts there. The reserved high byte
- * carries the number of inputs instead.
- */
-ULONG
-NTAPI
-HalpGetInterruptControllerVersion(
-    _In_ ULONG InterruptBase)
-{
-    PHALP_IOAPIC_UNIT Unit;
-    ULONG Version;
-    KIRQL OldIrql;
-
-    for (Unit = HalpIoApics; Unit < HalpIoApics + HalpIoApicCount; Unit++)
-    {
-        if (Unit->InputBase != InterruptBase)
-        {
-            continue;
-        }
-
-        OldIrql = HalpAcquireVectorLock();
-        Version = IOApicRead(Unit->Base, IOAPIC_VER);
-        HalpReleaseVectorLock(OldIrql);
-
-        /* Report the inputs in use, which may be fewer than the unit has */
-        Version &= 0xFF;
-        Version |= (Unit->InputCount - 1) << 16;
-        Version |= Unit->InputCount << 24;
-        return Version;
-    }
-
-    return 0;
-}
-
-BOOLEAN
-NTAPI
-HalpIsInterruptInputValid(
-    _In_ ULONG Input)
-{
-    PHALP_IOAPIC_UNIT Unit;
-
-    return HalpFindIoApicInput(Input, &Unit);
-}
-
-/* Writes every redirection entry back from the shadow table */
-VOID
-NTAPI
-HalpRestoreInterruptController(VOID)
-{
-    PHALP_IOAPIC_UNIT Unit;
-    ULONG Input;
-    KIRQL OldIrql;
-
-    OldIrql = HalpAcquireVectorLock();
-
-    for (Unit = HalpIoApics; Unit < HalpIoApics + HalpIoApicCount; Unit++)
-    {
-        for (Input = Unit->InputBase; Input < Unit->InputBase + Unit->InputCount; Input++)
-        {
-            ApicWriteIORedirectionEntry(Input, HalpIoApicShadow[Input]);
-        }
-    }
-
-    HalpReleaseVectorLock(OldIrql);
 }
 
 
