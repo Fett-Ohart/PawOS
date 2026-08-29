@@ -285,7 +285,7 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     add_subdirectory(avrt)
     add_subdirectory(bcryptprimitives)
     add_subdirectory(dwmapi)
-    add_subdirectory(dxgi)
+    #add_subdirectory(dxgi) #disabled, see dll/directx/wine
     add_subdirectory(ncrypt)
     add_subdirectory(tbs)
     add_subdirectory(wevtapi)
@@ -298,7 +298,7 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x603)
 endif()
 
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x601)
-    add_subdirectory(d3d11)
-    add_subdirectory(d3d12)
-    add_subdirectory(dwrite)
+    #add_subdirectory(d3d11) #disabled, see dll/directx/wine
+    #add_subdirectory(d3d12) #disabled, see dll/directx/wine
+    #add_subdirectory(dwrite) #disabled, see dll/directx/wine
 endif()
