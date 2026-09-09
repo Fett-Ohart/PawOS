@@ -52,9 +52,8 @@ typedef struct _ACPI_BIOS_MULTI_NODE
 //
 // FADT Flags
 //
-#ifndef ACPI_TMR_VAL_EXT
 #define ACPI_TMR_VAL_EXT        0x100
-#endif
+#define ACPI_RESET_REG_SUP      0x400
 
 //
 // BGRT Flags
