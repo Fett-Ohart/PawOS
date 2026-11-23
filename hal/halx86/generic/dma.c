@@ -1638,6 +1638,17 @@ HalAllocateAdapterChannel(IN PADAPTER_OBJECT AdapterObject,
 
     ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
 
+    /*
+     * A request for more map registers than one transfer may use is refused
+     * whether or not the channel is free: IoFreeAdapterChannel starts the
+     * requests queued on the channel without checking them again.
+     */
+    if ((NumberOfMapRegisters) && (AdapterObject->NeedsMapRegisters) &&
+        (NumberOfMapRegisters > AdapterObject->MapRegistersPerChannel))
+    {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
     /* Set up the wait context block in case we can't run right away. */
     WaitContextBlock->DeviceRoutine = ExecutionRoutine;
     WaitContextBlock->NumberOfMapRegisters = NumberOfMapRegisters;
@@ -1656,13 +1667,6 @@ HalAllocateAdapterChannel(IN PADAPTER_OBJECT AdapterObject,
 
     if ((NumberOfMapRegisters) && (AdapterObject->NeedsMapRegisters))
     {
-        if (NumberOfMapRegisters > AdapterObject->MapRegistersPerChannel)
-        {
-            AdapterObject->NumberOfMapRegisters = 0;
-            IoFreeAdapterChannel(AdapterObject);
-            return STATUS_INSUFFICIENT_RESOURCES;
-        }
-
         /*
          * Get the map registers. This is partly complicated by the fact
          * that new map registers can only be allocated at PASSIVE_LEVEL
@@ -1841,6 +1845,9 @@ IoFreeAdapterChannel(IN PADAPTER_OBJECT AdapterObject)
 
         if ((WaitContextBlock->NumberOfMapRegisters) && (AdapterObject->MasterAdapter))
         {
+            ASSERT(MasterAdapter != NULL);
+            ASSERT(WaitContextBlock->NumberOfMapRegisters <= AdapterObject->MapRegistersPerChannel);
+
             KeAcquireSpinLock(&MasterAdapter->SpinLock, &OldIrql);
 
             if (IsListEmpty(&MasterAdapter->AdapterQueue))
