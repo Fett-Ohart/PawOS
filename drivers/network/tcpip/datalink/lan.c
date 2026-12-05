@@ -14,8 +14,14 @@
 #include <receive.h>
 #include <wait.h>
 
-UINT TransferDataCalled = 0;
-UINT TransferDataCompleteCalled = 0;
+/* Receives from different adapters are indicated on different processors at
+ * the same time, so these are only ever changed with interlocked operations:
+ * a lost increment of TransferDataCalled fails the assertion in
+ * ProtocolTransferDataComplete for every frame received after it */
+#if DBG
+static LONG TransferDataCalled = 0;
+static LONG TransferDataCompleteCalled = 0;
+#endif
 
 #define CCS_ROOT L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet"
 #define TCPIP_GUID L"{4D36E972-E325-11CE-BFC1-08002BE10318}"
@@ -428,8 +434,13 @@ VOID NTAPI ProtocolTransferDataComplete(
 
     TI_DbgPrint(DEBUG_DATALINK,("called\n"));
 
-    TransferDataCompleteCalled++;
-    ASSERT(TransferDataCompleteCalled <= TransferDataCalled);
+#if DBG
+    {
+        LONG Completed = InterlockedIncrement(&TransferDataCompleteCalled);
+
+        ASSERT(Completed <= TransferDataCalled);
+    }
+#endif
 
     if( Status != NDIS_STATUS_SUCCESS ) return;
 
@@ -523,7 +534,9 @@ NDIS_STATUS NTAPI ProtocolReceive(
 
     GetDataPtr( NdisPacket, 0, &BufferData, &PacketSize );
 
-    TransferDataCalled++;
+#if DBG
+    InterlockedIncrement(&TransferDataCalled);
+#endif
 
     if (LookaheadBufferSize == PacketSize)
     {
