@@ -5,12 +5,17 @@
  *              packages, asynchronous name resolution, and the security
  *              descriptor of the crash handler's pipe
  */
+#define COBJMACROS
 #include <apitest.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <aclapi.h>
 #include <sddl.h>
 #include <appmodel.h>
+#include <mmsystem.h>
+#include <iphlpapi.h>
+#include <netioapi.h>
+#include <shobjidl.h>
 
 #if (DLL_EXPORT_VERSION >= 0xA00)
 
@@ -712,6 +717,25 @@ START_TEST(chromepipechild)
     HANDLE Pipe, Port;
     char Buffer[16];
     DWORD Done;
+    WCHAR Handles[128], *Next;
+
+    /* For test_handle_list_attribute: bit i of the exit code is set if
+     * handle i of the list is an inherited, signaled event */
+    if (GetEnvironmentVariableW(L"CHROMEAPI_HANDLES", Handles, ARRAYSIZE(Handles)))
+    {
+        DWORD Mask = 0, Flags, i;
+
+        for (Next = Handles, i = 0; *Next; i++)
+        {
+            HANDLE Handle = (HANDLE)(ULONG_PTR)wcstoul(Next, &Next, 16);
+
+            if (GetHandleInformation(Handle, &Flags) && (WaitForSingleObject(Handle, 0) == WAIT_OBJECT_0))
+                Mask |= 1 << i;
+            while (*Next == L' ')
+                Next++;
+        }
+        ExitProcess(Mask);
+    }
 
     if (!GetEnvironmentVariableW(L"CHROMEAPI_PIPE", Value, ARRAYSIZE(Value)) ||
         !(Pipe = (HANDLE)(ULONG_PTR)wcstoul(Value, NULL, 16)))
@@ -859,8 +883,878 @@ Cleanup:
     CloseHandle(Section);
 }
 
+static volatile LONG TimerStop;
+
+static DWORD WINAPI TimerPeriodThread(PVOID Param)
+{
+    while (!TimerStop)
+    {
+        timeBeginPeriod(1);
+        timeEndPeriod(1);
+    }
+    return 0;
+}
+
+/* Chromium raises and lowers the timer resolution on one thread while others
+ * read timeGetTime: the value must not change clocks or fault under them */
+static void test_time_get_time(void)
+{
+    HANDLE Thread;
+    DWORD Previous, Now, Start, Backwards = 0, i;
+
+    Thread = CreateThread(NULL, 0, TimerPeriodThread, NULL, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed: %lu\n", GetLastError());
+    Start = Previous = timeGetTime();
+    for (i = 0; i < 2000000; i++)
+    {
+        Now = timeGetTime();
+        if ((LONG)(Now - Previous) < 0)
+            Backwards++;
+        Previous = Now;
+    }
+    InterlockedExchange(&TimerStop, 1);
+    WaitForSingleObject(Thread, INFINITE);
+    CloseHandle(Thread);
+    ok_long(Backwards, 0);
+
+    /* Milliseconds since boot, like GetTickCount */
+    Now = timeGetTime();
+    ok((LONG)(Now - Start) >= 0, "Time went backwards: %lu -> %lu\n", Start, Now);
+    ok(abs((LONG)(Now - GetTickCount())) < 1000, "timeGetTime %lu, GetTickCount %lu\n", Now, GetTickCount());
+    Start = timeGetTime();
+    Sleep(100);
+    Now = timeGetTime() - Start;
+    ok(Now >= 80 && Now < 1000, "Slept 100 ms, timeGetTime advanced %lu\n", Now);
+}
+
+/* Chromium's databases write a few pages here and there and flush: what
+ * FlushFileBuffers returns for must be on the disk, read back past the cache */
+static void test_flush_scattered_writes(void)
+{
+    static const LONG Offsets[] = { 0, 300 * 1024, 1024 * 1024 + 4096, 5 * 1024 * 1024 };
+    char Path[MAX_PATH], *Buffer;
+    HANDLE File, Raw;
+    DWORD Done, i;
+    BOOL Ok;
+
+    GetTempPathA(sizeof(Path), Path);
+    lstrcatA(Path, "chromeapi_flush.tmp");
+    File = CreateFileA(Path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "CreateFile failed: %lu\n", GetLastError());
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+    Buffer = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_READWRITE);
+
+    /* A clean file first, so the writes below dirty separate cache views */
+    SetFilePointer(File, 6 * 1024 * 1024, NULL, FILE_BEGIN);
+    SetEndOfFile(File);
+    ok(FlushFileBuffers(File), "FlushFileBuffers failed: %lu\n", GetLastError());
+    for (i = 0; i < ARRAYSIZE(Offsets); i++)
+    {
+        memset(Buffer, 'a' + i, 4096);
+        SetFilePointer(File, Offsets[i], NULL, FILE_BEGIN);
+        Ok = WriteFile(File, Buffer, 4096, &Done, NULL);
+        ok(Ok && Done == 4096, "WriteFile %lu failed: %lu\n", i, GetLastError());
+    }
+    ok(FlushFileBuffers(File), "FlushFileBuffers failed: %lu\n", GetLastError());
+
+    Raw = CreateFileA(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                      FILE_FLAG_NO_BUFFERING, NULL);
+    ok(Raw != INVALID_HANDLE_VALUE, "CreateFile (no buffering) failed: %lu\n", GetLastError());
+    for (i = 0; Raw != INVALID_HANDLE_VALUE && i < ARRAYSIZE(Offsets); i++)
+    {
+        memset(Buffer, 0, 4096);
+        SetFilePointer(Raw, Offsets[i], NULL, FILE_BEGIN);
+        Ok = ReadFile(Raw, Buffer, 4096, &Done, NULL);
+        ok(Ok && Done == 4096, "ReadFile %lu failed: %lu\n", i, GetLastError());
+        ok(Buffer[0] == 'a' + i && Buffer[4095] == 'a' + i, "Data at %ld: %c %c\n", Offsets[i], Buffer[0], Buffer[4095]);
+    }
+    if (Raw != INVALID_HANDLE_VALUE)
+        CloseHandle(Raw);
+    VirtualFree(Buffer, 0, MEM_RELEASE);
+    CloseHandle(File);
+    DeleteFileA(Path);
+}
+
+static HANDLE CloseTestFile, CloseTestDuplicate;
+
+static DWORD WINAPI CloseTestLocker(PVOID Param)
+{
+    OVERLAPPED Ov = { 0 };
+
+    Ov.Offset = 100;
+    return LockFileEx(CloseTestFile, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &Ov) ? 1 : 2;
+}
+
+static DWORD WINAPI CloseTestReader(PVOID Param)
+{
+    char Byte;
+    DWORD Done;
+
+    return ReadFile(CloseTestFile, &Byte, 1, &Done, NULL);
+}
+
+static DWORD WINAPI CloseTestCloser(PVOID Param)
+{
+    return DuplicateHandle((HANDLE)Param, CloseTestDuplicate, NULL, NULL, 0, FALSE, DUPLICATE_CLOSE_SOURCE);
+}
+
+/* Crashpad duplicates a client's file handles into its own process and closes
+ * them while the client is suspended, possibly inside a synchronous I/O that
+ * holds the file object's lock. As on Windows, closing a handle that is not
+ * the last one must not wait for that lock, nor disturb the waiting I/O. */
+static void test_close_during_synchronous_io(void)
+{
+    STARTUPINFOW Si = { sizeof(Si) };
+    PROCESS_INFORMATION Pi;
+    WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 32], FileName[MAX_PATH];
+    HANDLE Other, Locker, Reader, Closer;
+    DWORD Code;
+
+    GetTempPathW(ARRAYSIZE(FileName), FileName);
+    wcscat(FileName, L"chromeapi_close.bin");
+    CloseTestFile = CreateFileW(FileName, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    ok(CloseTestFile != INVALID_HANDLE_VALUE, "CreateFile failed: %lu\n", GetLastError());
+    Other = CreateFileW(FileName, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        NULL, OPEN_EXISTING, 0, NULL);
+    ok(Other != INVALID_HANDLE_VALUE, "CreateFile failed: %lu\n", GetLastError());
+    if (CloseTestFile == INVALID_HANDLE_VALUE || Other == INVALID_HANDLE_VALUE)
+        return;
+    ok(LockFile(CloseTestFile, 0, 0, 1, 0), "LockFile failed: %lu\n", GetLastError());
+    ok(LockFile(Other, 100, 0, 1, 0), "LockFile failed: %lu\n", GetLastError());
+
+    /* The locker waits for the other handle's lock, inside the file object's lock */
+    Locker = CreateThread(NULL, 0, CloseTestLocker, NULL, 0, NULL);
+    ok_long(WaitForSingleObject(Locker, 300), WAIT_TIMEOUT);
+    Reader = CreateThread(NULL, 0, CloseTestReader, NULL, 0, NULL);
+    ok_long(WaitForSingleObject(Reader, 300), WAIT_TIMEOUT);
+    ok_long(SuspendThread(Locker), 0);
+
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    _snwprintf(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" chromepipechild", Path);
+    if (CreateProcessW(Path, CommandLine, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &Si, &Pi))
+    {
+        ok(DuplicateHandle(GetCurrentProcess(), CloseTestFile, Pi.hProcess, &CloseTestDuplicate, 0, FALSE,
+                           DUPLICATE_SAME_ACCESS), "DuplicateHandle failed: %lu\n", GetLastError());
+        Closer = CreateThread(NULL, 0, CloseTestCloser, Pi.hProcess, 0, NULL);
+        ok_long(WaitForSingleObject(Closer, 3000), WAIT_OBJECT_0);
+        ok(GetExitCodeThread(Closer, &Code) && Code == TRUE, "The close failed\n");
+        CloseHandle(Closer);
+        TerminateProcess(Pi.hProcess, 0);
+        CloseHandle(Pi.hThread);
+        CloseHandle(Pi.hProcess);
+    }
+    else
+    {
+        ok(0, "CreateProcess failed: %lu\n", GetLastError());
+    }
+
+    /* The waiting lock request is still pending, and is granted once possible */
+    ResumeThread(Locker);
+    ok_long(WaitForSingleObject(Locker, 300), WAIT_TIMEOUT);
+    ok(UnlockFile(Other, 100, 0, 1, 0), "UnlockFile failed: %lu\n", GetLastError());
+    ok_long(WaitForSingleObject(Locker, 3000), WAIT_OBJECT_0);
+    ok(GetExitCodeThread(Locker, &Code) && Code == 1, "LockFileEx failed\n");
+    ok_long(WaitForSingleObject(Reader, 3000), WAIT_OBJECT_0);
+    CloseHandle(Locker);
+    CloseHandle(Reader);
+    CloseHandle(Other);
+    CloseHandle(CloseTestFile);
+}
+
+/* The sandbox gives each target only the handles it lists in
+ * PROC_THREAD_ATTRIBUTE_HANDLE_LIST */
+static DWORD HandleListChild(BOOL Inherit, HANDLE *List, SIZE_T ListCount, DWORD *Error)
+{
+    STARTUPINFOEXW Si = { { sizeof(Si) } };
+    PROCESS_INFORMATION Pi;
+    WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 32];
+    SIZE_T Size = 0;
+    DWORD Code = 0xffffffff;
+
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    _snwprintf(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" chromepipechild", Path);
+    InitializeProcThreadAttributeList(NULL, 1, 0, &Size);
+    Si.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, Size);
+    InitializeProcThreadAttributeList(Si.lpAttributeList, 1, 0, &Size);
+    ok(UpdateProcThreadAttribute(Si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, List,
+                                 ListCount * sizeof(HANDLE), NULL, NULL), "Update failed: %lu\n", GetLastError());
+    SetLastError(0xdeadbeef);
+    if (CreateProcessW(Path, CommandLine, NULL, NULL, Inherit, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL,
+                       &Si.StartupInfo, &Pi))
+    {
+        *Error = 0;
+        WaitForSingleObject(Pi.hProcess, INFINITE);
+        GetExitCodeProcess(Pi.hProcess, &Code);
+        CloseHandle(Pi.hThread);
+        CloseHandle(Pi.hProcess);
+    }
+    else
+    {
+        *Error = GetLastError();
+    }
+    DeleteProcThreadAttributeList(Si.lpAttributeList);
+    HeapFree(GetProcessHeap(), 0, Si.lpAttributeList);
+    return Code;
+}
+
+static void test_handle_list_attribute(void)
+{
+    HANDLE A, B, C, List[2], Thread;
+    WCHAR Handles[128];
+    LPPROC_THREAD_ATTRIBUTE_LIST AttributeList;
+    SIZE_T Size = 0;
+    DWORD Error;
+
+    A = CreateEventW(NULL, TRUE, TRUE, NULL);
+    B = CreateEventW(NULL, TRUE, TRUE, NULL);
+    C = CreateEventW(NULL, TRUE, TRUE, NULL);
+    SetHandleInformation(A, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    SetHandleInformation(B, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    _snwprintf(Handles, ARRAYSIZE(Handles), L"%Ix %Ix %Ix", (ULONG_PTR)A, (ULONG_PTR)B, (ULONG_PTR)C);
+    SetEnvironmentVariableW(L"CHROMEAPI_HANDLES", Handles);
+
+    /* Only the listed handles are inherited */
+    List[0] = A;
+    ok_hex(HandleListChild(TRUE, List, 1, &Error), 1);
+    ok_long(Error, 0);
+    List[1] = B;
+    ok_hex(HandleListChild(TRUE, List, 2, &Error), 3);
+    ok_long(Error, 0);
+    Thread = OpenThread(SYNCHRONIZE, TRUE, GetCurrentThreadId());
+    List[1] = Thread;
+    ok_hex(HandleListChild(TRUE, List, 2, &Error), 1);
+    ok_long(Error, 0);
+    CloseHandle(Thread);
+
+    /* A NULL entry leaves the process without any handle */
+    List[0] = NULL;
+    List[1] = A;
+    ok_hex(HandleListChild(TRUE, List, 2, &Error), 0);
+    ok_long(Error, 0);
+
+    /* The list must name distinct inheritable handles, and the process must inherit */
+    List[0] = A;
+    ok_hex(HandleListChild(FALSE, List, 1, &Error), 0xffffffff);
+    ok_long(Error, ERROR_INVALID_PARAMETER);
+    List[0] = C;
+    ok_hex(HandleListChild(TRUE, List, 1, &Error), 0xffffffff);
+    ok_long(Error, ERROR_INVALID_PARAMETER);
+    List[0] = A;
+    List[1] = A;
+    ok_hex(HandleListChild(TRUE, List, 2, &Error), 0xffffffff);
+    ok_long(Error, ERROR_INVALID_PARAMETER);
+    List[1] = (HANDLE)(ULONG_PTR)0x1234;
+    ok_hex(HandleListChild(TRUE, List, 2, &Error), 0xffffffff);
+    ok_long(Error, ERROR_INVALID_PARAMETER);
+    List[1] = GetCurrentProcess();
+    ok_hex(HandleListChild(TRUE, List, 2, &Error), 0xffffffff);
+    ok_long(Error, ERROR_INVALID_PARAMETER);
+
+    /* An empty list is refused */
+    InitializeProcThreadAttributeList(NULL, 1, 0, &Size);
+    AttributeList = HeapAlloc(GetProcessHeap(), 0, Size);
+    InitializeProcThreadAttributeList(AttributeList, 1, 0, &Size);
+    SetLastError(0xdeadbeef);
+    ok(!UpdateProcThreadAttribute(AttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, List, 0, NULL, NULL),
+       "An empty list was accepted\n");
+    ok_long(GetLastError(), ERROR_BAD_LENGTH);
+    DeleteProcThreadAttributeList(AttributeList);
+    HeapFree(GetProcessHeap(), 0, AttributeList);
+
+    /* Without a list, every inheritable handle is inherited */
+    {
+        STARTUPINFOW Si = { sizeof(Si) };
+        PROCESS_INFORMATION Pi;
+        WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 32];
+        DWORD Code = 0;
+
+        GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+        _snwprintf(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" chromepipechild", Path);
+        ok(CreateProcessW(Path, CommandLine, NULL, NULL, TRUE, 0, NULL, NULL, &Si, &Pi), "CreateProcess failed: %lu\n", GetLastError());
+        WaitForSingleObject(Pi.hProcess, INFINITE);
+        GetExitCodeProcess(Pi.hProcess, &Code);
+        ok_hex(Code, 3);
+        CloseHandle(Pi.hThread);
+        CloseHandle(Pi.hProcess);
+    }
+
+    SetEnvironmentVariableW(L"CHROMEAPI_HANDLES", NULL);
+    CloseHandle(A);
+    CloseHandle(B);
+    CloseHandle(C);
+}
+
+/* The sandbox starts its targets with PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY */
+static BOOL MitigationChild(DWORD64 Policy, DWORD64 Policy2, PROCESS_INFORMATION *Pi)
+{
+    STARTUPINFOEXW Si = { { sizeof(Si) } };
+    WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 32];
+    DWORD64 Value[2];
+    SIZE_T Size = 0;
+    BOOL Ok;
+
+    Value[0] = Policy;
+    Value[1] = Policy2;
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    _snwprintf(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" chromepipechild", Path);
+    InitializeProcThreadAttributeList(NULL, 1, 0, &Size);
+    Si.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, Size);
+    InitializeProcThreadAttributeList(Si.lpAttributeList, 1, 0, &Size);
+    ok(UpdateProcThreadAttribute(Si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, Value,
+                                 Policy2 ? sizeof(Value) : sizeof(Value[0]), NULL, NULL),
+       "Update failed: %lu\n", GetLastError());
+    SetLastError(0xdeadbeef);
+    Ok = CreateProcessW(Path, CommandLine, NULL, NULL, FALSE, CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                        NULL, NULL, &Si.StartupInfo, Pi);
+    DeleteProcThreadAttributeList(Si.lpAttributeList);
+    HeapFree(GetProcessHeap(), 0, Si.lpAttributeList);
+    return Ok;
+}
+
+static void test_mitigation_policy_attribute(void)
+{
+    static const struct
+    {
+        DWORD64 Policy;
+        PROCESS_MITIGATION_POLICY Queried;
+        DWORD Flags;
+    } Tests[] =
+    {
+        { PROCESS_CREATION_MITIGATION_POLICY_STRICT_HANDLE_CHECKS_ALWAYS_ON, ProcessStrictHandleCheckPolicy, 3 },
+        { PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON, ProcessSystemCallDisablePolicy, 1 },
+        { PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON, ProcessExtensionPointDisablePolicy, 1 },
+        { PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON, ProcessDynamicCodePolicy, 1 },
+        { PROCESS_CREATION_MITIGATION_POLICY_FONT_DISABLE_ALWAYS_ON, ProcessFontDisablePolicy, 1 },
+        { PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON |
+          PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON |
+          PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON, ProcessImageLoadPolicy, 7 },
+        { PROCESS_CREATION_MITIGATION_POLICY_BOTTOM_UP_ASLR_ALWAYS_ON |
+          PROCESS_CREATION_MITIGATION_POLICY_HIGH_ENTROPY_ASLR_ALWAYS_ON |
+          PROCESS_CREATION_MITIGATION_POLICY_FORCE_RELOCATE_IMAGES_ALWAYS_ON_REQ_RELOCS, ProcessASLRPolicy, 0xF },
+    };
+    static const DWORD64 Invalid[][2] =
+    {
+        { 0x10, 0 }, { 0x400, 0 }, { 0x4000000000000000ULL, 0 }, { 0, 0x1 }, { 0, 0x40 }, { 0, 0x0400000000000000ULL },
+    };
+    PROCESS_INFORMATION Pi;
+    DWORD Flags, i;
+
+    for (i = 0; i < ARRAYSIZE(Tests); i++)
+    {
+        if (!MitigationChild(Tests[i].Policy, 0, &Pi))
+        {
+            ok(0, "%lu: CreateProcess failed: %lu\n", i, GetLastError());
+            continue;
+        }
+        Flags = 0;
+        ok(GetProcessMitigationPolicy(Pi.hProcess, Tests[i].Queried, &Flags, sizeof(Flags)),
+           "%lu: GetProcessMitigationPolicy failed: %lu\n", i, GetLastError());
+        ok(Flags == Tests[i].Flags, "%lu: flags %lx, not %lx\n", i, Flags, Tests[i].Flags);
+        TerminateProcess(Pi.hProcess, 0);
+        CloseHandle(Pi.hThread);
+        CloseHandle(Pi.hProcess);
+    }
+
+    /* Options Windows defines but doesn't report are accepted */
+    ok(MitigationChild(PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE | PROCESS_CREATION_MITIGATION_POLICY_SEHOP_ENABLE |
+                       PROCESS_CREATION_MITIGATION_POLICY_HEAP_TERMINATE_ALWAYS_ON,
+                       PROCESS_CREATION_MITIGATION_POLICY2_RESTRICT_INDIRECT_BRANCH_PREDICTION_ALWAYS_ON, &Pi),
+       "CreateProcess failed: %lu\n", GetLastError());
+    TerminateProcess(Pi.hProcess, 0);
+    CloseHandle(Pi.hThread);
+    CloseHandle(Pi.hProcess);
+
+    /* Others fail creation */
+    for (i = 0; i < ARRAYSIZE(Invalid); i++)
+    {
+        ok(!MitigationChild(Invalid[i][0], Invalid[i][1], &Pi), "%lu: CreateProcess succeeded\n", i);
+        ok(GetLastError() == ERROR_INVALID_PARAMETER, "%lu: error %lu\n", i, GetLastError());
+    }
+}
+
+/* An interrupt's DPC runs when the interrupt ends, not on the next clock
+ * tick: a disk read the device answers from its cache takes well under a
+ * tick (15.6 ms) */
+static void test_disk_read_latency(void)
+{
+    HANDLE Disk;
+    PVOID Buffer;
+    LARGE_INTEGER Frequency, Start, End, Offset;
+    DWORD Done, i;
+    double Average;
+
+    Disk = CreateFileW(L"\\\\.\\PhysicalDrive0", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                       OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, NULL);
+    if (Disk == INVALID_HANDLE_VALUE)
+    {
+        skip("Cannot open the disk: %lu\n", GetLastError());
+        return;
+    }
+    Buffer = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_READWRITE);
+    QueryPerformanceFrequency(&Frequency);
+    Offset.QuadPart = 0;
+    ok(SetFilePointerEx(Disk, Offset, NULL, FILE_BEGIN), "SetFilePointerEx failed: %lu\n", GetLastError());
+    ok(ReadFile(Disk, Buffer, 4096, &Done, NULL), "ReadFile failed: %lu\n", GetLastError());
+    QueryPerformanceCounter(&Start);
+    for (i = 0; i < 50; i++)
+    {
+        SetFilePointerEx(Disk, Offset, NULL, FILE_BEGIN);
+        if (!ReadFile(Disk, Buffer, 4096, &Done, NULL))
+            break;
+    }
+    QueryPerformanceCounter(&End);
+    ok_long(i, 50);
+    Average = (End.QuadPart - Start.QuadPart) * 1000.0 / Frequency.QuadPart / 50;
+    ok(Average < 5.0, "A disk read took %.2f ms on average\n", Average);
+    trace("A disk read took %.2f ms on average\n", Average);
+    VirtualFree(Buffer, 0, MEM_RELEASE);
+    CloseHandle(Disk);
+}
+
+/* Chromium prefetches the mapped files it is about to read with
+ * PrefetchVirtualMemory (NtSetInformationVirtualMemory) */
+static void test_prefetch_virtual_memory(void)
+{
+    LONG (NTAPI *pNtSetInformationVirtualMemory)(HANDLE, ULONG, ULONG_PTR, PVOID, PVOID, ULONG);
+    BOOL (WINAPI *pPrefetchVirtualMemory)(HANDLE, ULONG_PTR, PVOID, ULONG);
+    struct { PVOID VirtualAddress; SIZE_T NumberOfBytes; } Ranges[2], Range;
+    WCHAR Path[MAX_PATH];
+    HANDLE File, Mapping, Process;
+    PBYTE View;
+    ULONG Flags = 0, i, Sum = 0;
+
+    pPrefetchVirtualMemory = (void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "PrefetchVirtualMemory");
+    pNtSetInformationVirtualMemory = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetInformationVirtualMemory");
+    ok(pPrefetchVirtualMemory != NULL, "No PrefetchVirtualMemory\n");
+    ok(pNtSetInformationVirtualMemory != NULL, "No NtSetInformationVirtualMemory\n");
+    if (!pPrefetchVirtualMemory || !pNtSetInformationVirtualMemory)
+        return;
+
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    Mapping = CreateFileMappingW(File, NULL, PAGE_READONLY, 0, 0, NULL);
+    View = MapViewOfFile(Mapping, FILE_MAP_READ, 0, 0, 0);
+    ok(View != NULL, "MapViewOfFile failed: %lu\n", GetLastError());
+    if (!View)
+        return;
+    Ranges[0].VirtualAddress = View;
+    Ranges[0].NumberOfBytes = 8192;
+    Ranges[1].VirtualAddress = GetModuleHandleW(NULL);
+    Ranges[1].NumberOfBytes = 4096;
+
+    /* File views and images are brought in; the pages read as before */
+    ok(pPrefetchVirtualMemory(GetCurrentProcess(), 2, Ranges, 0), "Prefetch failed: %lu\n", GetLastError());
+    ok(View[0] == 'M' && View[1] == 'Z', "Wrong data in the view\n");
+    for (i = 0; i < 8192; i++)
+        Sum += View[i];
+    ok(Sum != 0, "The view reads as zero\n");
+    ok(pPrefetchVirtualMemory(GetCurrentProcess(), 1, Ranges, 1), "Prefetch with flag 1 failed: %lu\n", GetLastError());
+
+    /* Ranges with nothing to bring in are accepted */
+    Range.VirtualAddress = (PVOID)0x10000;
+    Range.NumberOfBytes = 4096;
+    ok(pPrefetchVirtualMemory(GetCurrentProcess(), 1, &Range, 0), "Prefetch of free memory failed: %lu\n", GetLastError());
+    Range.VirtualAddress = VirtualAlloc(NULL, 65536, MEM_COMMIT, PAGE_READWRITE);
+    Range.NumberOfBytes = 65536;
+    ok(pPrefetchVirtualMemory(GetCurrentProcess(), 1, &Range, 0), "Prefetch of private memory failed: %lu\n", GetLastError());
+    VirtualFree(Range.VirtualAddress, 0, MEM_RELEASE);
+
+    /* Invalid ranges, flags and handles */
+    SetLastError(0xdeadbeef);
+    ok(!pPrefetchVirtualMemory(GetCurrentProcess(), 0, Ranges, 0), "Prefetch of no range succeeded\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+    SetLastError(0xdeadbeef);
+    ok(!pPrefetchVirtualMemory(GetCurrentProcess(), 1, NULL, 0), "Prefetch of NULL ranges succeeded\n");
+    ok_long(GetLastError(), ERROR_NOACCESS);
+    Range.VirtualAddress = View;
+    Range.NumberOfBytes = 0;
+    SetLastError(0xdeadbeef);
+    ok(!pPrefetchVirtualMemory(GetCurrentProcess(), 1, &Range, 0), "Prefetch of 0 bytes succeeded\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+    Range.VirtualAddress = (PVOID)(ULONG_PTR)0xFFFF800000000000ULL;
+    Range.NumberOfBytes = 4096;
+    SetLastError(0xdeadbeef);
+    ok(!pPrefetchVirtualMemory(GetCurrentProcess(), 1, &Range, 0), "Prefetch of kernel memory succeeded\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+    SetLastError(0xdeadbeef);
+    ok(!pPrefetchVirtualMemory(GetCurrentProcess(), 1, Ranges, 2), "Prefetch with flag 2 succeeded\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+    SetLastError(0xdeadbeef);
+    ok(!pPrefetchVirtualMemory(NULL, 1, Ranges, 0), "Prefetch with no process succeeded\n");
+    ok_long(GetLastError(), ERROR_INVALID_HANDLE);
+    Process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION, FALSE, GetCurrentProcessId());
+    SetLastError(0xdeadbeef);
+    ok(!pPrefetchVirtualMemory(Process, 1, Ranges, 0), "Prefetch without PROCESS_VM_OPERATION succeeded\n");
+    ok_long(GetLastError(), ERROR_ACCESS_DENIED);
+    CloseHandle(Process);
+    Process = OpenProcess(PROCESS_VM_OPERATION, FALSE, GetCurrentProcessId());
+    ok(pPrefetchVirtualMemory(Process, 1, Ranges, 0), "Prefetch with PROCESS_VM_OPERATION failed: %lu\n", GetLastError());
+    CloseHandle(Process);
+
+    /* The native call takes one ULONG of flags for the prefetch class only */
+    ok_hex(pNtSetInformationVirtualMemory(GetCurrentProcess(), 0, 1, Ranges, &Flags, sizeof(Flags)), 0);
+    ok_hex(pNtSetInformationVirtualMemory(GetCurrentProcess(), 99, 1, Ranges, &Flags, sizeof(Flags)), 0xC00000F0);
+    ok_hex(pNtSetInformationVirtualMemory(GetCurrentProcess(), 0, 0, Ranges, &Flags, sizeof(Flags)), 0xC00000F1);
+    ok_hex(pNtSetInformationVirtualMemory(GetCurrentProcess(), 0, 1, Ranges, NULL, sizeof(Flags)), 0xC00000F3);
+    ok_hex(pNtSetInformationVirtualMemory(GetCurrentProcess(), 0, 1, Ranges, &Flags, 8), 0xC00000F4);
+    ok_hex(pNtSetInformationVirtualMemory(GetCurrentProcess(), 0, 1, Ranges, &Flags, 0), 0xC00000F4);
+
+    UnmapViewOfFile(View);
+    CloseHandle(Mapping);
+    CloseHandle(File);
+}
+
+/* The sandbox puts its targets in their job with PROC_THREAD_ATTRIBUTE_JOB_LIST:
+ * the process is in the job before any of its code runs */
+static void test_job_list_attribute(void)
+{
+    STARTUPINFOEXW Si = { { sizeof(Si) } };
+    PROCESS_INFORMATION Pi;
+    WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 32];
+    HANDLE Job;
+    SIZE_T Size = 0;
+    BOOL InJob;
+
+    Job = CreateJobObjectW(NULL, NULL);
+    ok(Job != NULL, "CreateJobObject failed: %lu\n", GetLastError());
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    _snwprintf(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" chromepipechild", Path);
+
+    InitializeProcThreadAttributeList(NULL, 1, 0, &Size);
+    Si.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, Size);
+    ok(InitializeProcThreadAttributeList(Si.lpAttributeList, 1, 0, &Size), "Initialize failed: %lu\n", GetLastError());
+    ok(UpdateProcThreadAttribute(Si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &Job, sizeof(Job), NULL, NULL),
+       "Update failed: %lu\n", GetLastError());
+    if (CreateProcessW(Path, CommandLine, NULL, NULL, FALSE, CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                       NULL, NULL, &Si.StartupInfo, &Pi))
+    {
+        InJob = FALSE;
+        ok(IsProcessInJob(Pi.hProcess, Job, &InJob), "IsProcessInJob failed: %lu\n", GetLastError());
+        ok(InJob, "The process is not in the job\n");
+        TerminateProcess(Pi.hProcess, 0);
+        CloseHandle(Pi.hThread);
+        CloseHandle(Pi.hProcess);
+    }
+    else
+    {
+        ok(0, "CreateProcess failed: %lu\n", GetLastError());
+    }
+
+    /* Without the attribute the process is in no job */
+    if (CreateProcessW(Path, CommandLine, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &Si.StartupInfo, &Pi))
+    {
+        InJob = TRUE;
+        ok(IsProcessInJob(Pi.hProcess, Job, &InJob), "IsProcessInJob failed: %lu\n", GetLastError());
+        ok(!InJob, "The process is in the job\n");
+        TerminateProcess(Pi.hProcess, 0);
+        CloseHandle(Pi.hThread);
+        CloseHandle(Pi.hProcess);
+    }
+    DeleteProcThreadAttributeList(Si.lpAttributeList);
+    HeapFree(GetProcessHeap(), 0, Si.lpAttributeList);
+    CloseHandle(Job);
+}
+
+/* Chromium's media router maps interface GUIDs to MAC addresses with
+ * GetIfTable2: the table must be returned, one row per interface */
+static void test_if_table2(void)
+{
+    PMIB_IF_TABLE2 Table = NULL;
+    PMIB_IFTABLE OldTable;
+    MIB_IF_ROW2 Row;
+    ULONG Size = 0, i;
+    NET_IFINDEX Index;
+    BOOL Loopback = FALSE;
+
+    ok_long(GetIfTable2(&Table), NO_ERROR);
+    ok(Table != NULL, "No table\n");
+    if (!Table)
+        return;
+    ok_long(GetIfTable(NULL, &Size, FALSE), ERROR_INSUFFICIENT_BUFFER);
+    OldTable = HeapAlloc(GetProcessHeap(), 0, Size);
+    ok_long(GetIfTable(OldTable, &Size, FALSE), NO_ERROR);
+    ok_long(Table->NumEntries, OldTable->dwNumEntries);
+    for (i = 0; i < Table->NumEntries; i++)
+    {
+        ok(Table->Table[i].InterfaceLuid.Value != 0, "Row %lu has no LUID\n", i);
+        Index = 0;
+        ok_long(ConvertInterfaceLuidToIndex(&Table->Table[i].InterfaceLuid, &Index), NO_ERROR);
+        ok_long(Index, Table->Table[i].InterfaceIndex);
+        if (Table->Table[i].Type == IF_TYPE_SOFTWARE_LOOPBACK)
+            Loopback = TRUE;
+        else
+            ok(Table->Table[i].PhysicalAddressLength != 0, "Row %lu has no MAC address\n", i);
+    }
+    ok(Loopback, "No loopback interface\n");
+
+    /* One row, by index */
+    ZeroMemory(&Row, sizeof(Row));
+    Row.InterfaceLuid = Table->Table[0].InterfaceLuid;
+    ok_long(GetIfEntry2(&Row), NO_ERROR);
+    ok_long(Row.InterfaceIndex, Table->Table[0].InterfaceIndex);
+    if (Table->Table[0].InterfaceIndex != 0)
+    {
+        ZeroMemory(&Row, sizeof(Row));
+        Row.InterfaceIndex = Table->Table[0].InterfaceIndex;
+        ok_long(GetIfEntry2(&Row), NO_ERROR);
+        ok(Row.InterfaceLuid.Value == Table->Table[0].InterfaceLuid.Value, "Wrong row\n");
+    }
+    trace("First interface: index %lu, type %lu, %S\n", Table->Table[0].InterfaceIndex,
+          Table->Table[0].Type, Table->Table[0].Alias);
+    ZeroMemory(&Row, sizeof(Row));
+    Row.InterfaceIndex = 0xfffffff0;
+    ok_long(GetIfEntry2(&Row), ERROR_FILE_NOT_FOUND);
+    ok_long(GetIfTable2(NULL), ERROR_INVALID_PARAMETER);
+
+    HeapFree(GetProcessHeap(), 0, OldTable);
+    FreeMibTable(Table);
+}
+
+/* Chromium asks which programs handle http and its files at startup */
+static void test_association_registration(void)
+{
+    HRESULT (WINAPI *pSHCreateAssociationRegistration)(REFIID, void **);
+    IApplicationAssociationRegistration *Registration = NULL;
+    LPWSTR Association;
+    HRESULT hr;
+
+    pSHCreateAssociationRegistration = (void *)GetProcAddress(LoadLibraryW(L"shell32.dll"),
+                                                              "SHCreateAssociationRegistration");
+    ok(pSHCreateAssociationRegistration != NULL, "No SHCreateAssociationRegistration\n");
+    if (!pSHCreateAssociationRegistration)
+        return;
+    hr = pSHCreateAssociationRegistration(&IID_IApplicationAssociationRegistration, (void **)&Registration);
+    ok_hex(hr, S_OK);
+    if (FAILED(hr))
+        return;
+
+    Association = NULL;
+    hr = IApplicationAssociationRegistration_QueryCurrentDefault(Registration, L".txt", AT_FILEEXTENSION,
+                                                                 AL_EFFECTIVE, &Association);
+    ok_hex(hr, S_OK);
+    ok(Association && Association[0], "No association for .txt\n");
+    CoTaskMemFree(Association);
+
+    Association = (LPWSTR)0xdeadbeef;
+    hr = IApplicationAssociationRegistration_QueryCurrentDefault(Registration, L"http", AT_URLPROTOCOL,
+                                                                 AL_EFFECTIVE, &Association);
+    ok(hr == S_OK || hr == HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION), "hr %lx\n", hr);
+    if (hr == S_OK)
+        CoTaskMemFree(Association);
+    else
+        ok(Association == NULL, "Association %p\n", Association);
+
+    hr = IApplicationAssociationRegistration_QueryCurrentDefault(Registration, L"txt", AT_FILEEXTENSION,
+                                                                 AL_EFFECTIVE, &Association);
+    ok_hex(hr, E_INVALIDARG);
+    ok_long(IApplicationAssociationRegistration_Release(Registration), 0);
+}
+
+/* The sandbox writes into a suspended target's PEB, and sets the protection it
+ * already has */
+static void test_protect_peb(void)
+{
+    struct
+    {
+        LONG ExitStatus;
+        PVOID PebBaseAddress;
+        ULONG_PTR Reserved[4];
+    } Basic;
+    struct
+    {
+        LONG ExitStatus;
+        PVOID TebBaseAddress;
+        ULONG_PTR Reserved[4];
+    } ThreadBasic;
+    LONG (NTAPI *pNtQueryInformationProcess)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    LONG (NTAPI *pNtQueryInformationThread)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    STARTUPINFOW Si = { sizeof(Si) };
+    PROCESS_INFORMATION Pi;
+    WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 32];
+    static const DWORD Others[] = { PAGE_READONLY, PAGE_EXECUTE_READWRITE, PAGE_WRITECOPY, PAGE_NOACCESS };
+    static const DWORD Allocated[] = { PAGE_READONLY, PAGE_NOACCESS, PAGE_EXECUTE_READ };
+    MEMORY_BASIC_INFORMATION Info;
+    char Bytes[8] = { 0 };
+    SIZE_T Done;
+    PVOID Addresses[2];
+    DWORD Old, i, j;
+    LONG Status;
+
+    pNtQueryInformationProcess = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+    pNtQueryInformationThread = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread");
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    _snwprintf(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" chromepipechild", Path);
+    if (!CreateProcessW(Path, CommandLine, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &Si, &Pi))
+    {
+        ok(0, "CreateProcess failed: %lu\n", GetLastError());
+        return;
+    }
+    Status = pNtQueryInformationProcess(Pi.hProcess, 0 /* ProcessBasicInformation */, &Basic, sizeof(Basic), NULL);
+    ok_hex(Status, 0);
+    Status = pNtQueryInformationThread(Pi.hThread, 0 /* ThreadBasicInformation */, &ThreadBasic, sizeof(ThreadBasic), NULL);
+    ok_hex(Status, 0);
+    Addresses[0] = Basic.PebBaseAddress;
+    Addresses[1] = ThreadBasic.TebBaseAddress;
+    /* It writes there, which needs no change of protection */
+    for (i = 0; i < ARRAYSIZE(Addresses); i++)
+    {
+        ok(ReadProcessMemory(Pi.hProcess, Addresses[i], Bytes, sizeof(Bytes), NULL), "Read failed: %lu\n", GetLastError());
+        Done = 0;
+        ok(WriteProcessMemory(Pi.hProcess, Addresses[i], Bytes, sizeof(Bytes), &Done),
+           "WriteProcessMemory(%p) failed: %lu\n", Addresses[i], GetLastError());
+        ok_size_t(Done, sizeof(Bytes));
+        ok(VirtualQueryEx(Pi.hProcess, Addresses[i], &Info, sizeof(Info)) && Info.Protect == PAGE_READWRITE,
+           "Protection %lx\n", Info.Protect);
+    }
+    for (i = 0; i < ARRAYSIZE(Allocated); i++)
+    {
+        PVOID Memory = VirtualAllocEx(Pi.hProcess, NULL, 4096, MEM_COMMIT, Allocated[i]);
+
+        ok(Memory != NULL, "VirtualAllocEx failed: %lu\n", GetLastError());
+        SetLastError(0xdeadbeef);
+        Done = 0;
+        if (Allocated[i] == PAGE_EXECUTE_READ)
+        {
+            ok(WriteProcessMemory(Pi.hProcess, Memory, Bytes, sizeof(Bytes), &Done), "WriteProcessMemory failed: %lu\n", GetLastError());
+            ok_size_t(Done, sizeof(Bytes));
+        }
+        else
+        {
+            ok_long(WriteProcessMemory(Pi.hProcess, Memory, Bytes, sizeof(Bytes), &Done), FALSE);
+            ok_long(GetLastError(), ERROR_NOACCESS);
+        }
+        ok(VirtualQueryEx(Pi.hProcess, Memory, &Info, sizeof(Info)) && Info.Protect == Allocated[i],
+           "Protection %lx, not %lx\n", Info.Protect, Allocated[i]);
+    }
+
+    for (i = 0; i < ARRAYSIZE(Addresses); i++)
+    {
+        Old = 0;
+        ok(VirtualProtectEx(Pi.hProcess, Addresses[i], 1, PAGE_READWRITE, &Old),
+           "VirtualProtectEx(%p) failed: %lu\n", Addresses[i], GetLastError());
+        ok_long(Old, PAGE_READWRITE);
+        for (j = 0; j < ARRAYSIZE(Others); j++)
+        {
+            SetLastError(0xdeadbeef);
+            ok(!VirtualProtectEx(Pi.hProcess, Addresses[i], 1, Others[j], &Old),
+               "VirtualProtectEx(%p, %lx) succeeded\n", Addresses[i], Others[j]);
+            ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+        }
+    }
+    TerminateProcess(Pi.hProcess, 0);
+    CloseHandle(Pi.hThread);
+    CloseHandle(Pi.hProcess);
+}
+
+/* Chromium's sampling profiler unwinds a copy of a thread's stack, so a frame
+ * can have saved an XMM register at an address that is not 16 aligned */
+#ifdef _M_AMD64
+/* Unwinding a frame that saved an XMM register at an address that is not 16 aligned */
+static void test_unwind_unaligned_xmm(void)
+{
+    BYTE *Base;
+    RUNTIME_FUNCTION *Function;
+    BYTE *Info;
+    CONTEXT Context;
+    PVOID HandlerData;
+    ULONG64 EstablisherFrame;
+    ULONG Offset = 0x28, i;
+
+    Base = VirtualAlloc(NULL, 0x2000, MEM_COMMIT, PAGE_READWRITE);
+    ok(Base != NULL, "VirtualAlloc failed: %lu\n", GetLastError());
+    if (!Base)
+        return;
+    memset(Base + 0x100, 0xCC, 0x100);
+    Function = (RUNTIME_FUNCTION *)(Base + 0x40);
+    Function->BeginAddress = 0x100;
+    Function->EndAddress = 0x200;
+    Function->UnwindData = 0x60;
+    Info = Base + 0x60;
+    Info[0] = 1;            /* Version 1, no flags */
+    Info[1] = 0x10;         /* SizeOfProlog */
+    Info[2] = 3;            /* CountOfCodes */
+    Info[3] = 0;            /* No frame register */
+    Info[4] = 0x10;         /* CodeOffset */
+    Info[5] = 9 | (6 << 4); /* UWOP_SAVE_XMM128_FAR, xmm6 */
+    memcpy(Info + 6, &Offset, sizeof(Offset));
+
+    *(ULONG64 *)(Base + 0x1000) = 0x1234;
+    for (i = 0; i < 16; i++)
+        Base[0x1000 + Offset + i] = (BYTE)(0xA0 + i);
+
+    memset(&Context, 0, sizeof(Context));
+    Context.Rip = (ULONG64)Base + 0x150;
+    Context.Rsp = (ULONG64)Base + 0x1000;
+    RtlVirtualUnwind(UNW_FLAG_NHANDLER, (ULONG64)Base, Context.Rip, Function, &Context,
+                     &HandlerData, &EstablisherFrame, NULL);
+    ok(!memcmp(&Context.Xmm6, Base + 0x1000 + Offset, 16), "Xmm6 not restored\n");
+    ok(Context.Rip == 0x1234, "Rip %I64x\n", Context.Rip);
+    ok(Context.Rsp == (ULONG64)Base + 0x1008, "Rsp %I64x\n", Context.Rsp);
+    VirtualFree(Base, 0, MEM_RELEASE);
+}
+#endif
+
+/* base::FileEnumerator, which leveldb lists its directories with, asks for
+ * large fetches */
+static void test_find_large_fetch(void)
+{
+    WCHAR Directory[MAX_PATH], Pattern[MAX_PATH];
+    WIN32_FIND_DATAW Data;
+    HANDLE Find;
+    BOOL SawDot = FALSE;
+
+    GetTempPathW(ARRAYSIZE(Directory), Directory);
+    wcscat(Directory, L"chromeapi_find");
+    RemoveDirectoryW(Directory);
+    ok(CreateDirectoryW(Directory, NULL), "CreateDirectory failed: %lu\n", GetLastError());
+    _snwprintf(Pattern, ARRAYSIZE(Pattern), L"%s\\*", Directory);
+
+    Find = FindFirstFileExW(Pattern, FindExInfoBasic, &Data, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    ok(Find != INVALID_HANDLE_VALUE, "FindFirstFileEx failed: %lu\n", GetLastError());
+    if (Find != INVALID_HANDLE_VALUE)
+    {
+        do
+            SawDot |= !wcscmp(Data.cFileName, L".");
+        while (FindNextFileW(Find, &Data));
+        ok_long(GetLastError(), ERROR_NO_MORE_FILES);
+        FindClose(Find);
+    }
+    ok(SawDot, "No . entry\n");
+
+    Find = FindFirstFileExW(Pattern, FindExInfoStandard, &Data, FindExSearchNameMatch, NULL,
+                            FIND_FIRST_EX_CASE_SENSITIVE | FIND_FIRST_EX_LARGE_FETCH | 4 /* ON_DISK_ENTRIES_ONLY */);
+    ok(Find != INVALID_HANDLE_VALUE, "FindFirstFileEx failed: %lu\n", GetLastError());
+    if (Find != INVALID_HANDLE_VALUE)
+        FindClose(Find);
+
+    SetLastError(0xdeadbeef);
+    Find = FindFirstFileExW(Pattern, FindExInfoBasic, &Data, FindExSearchNameMatch, NULL, 8);
+    ok(Find == INVALID_HANDLE_VALUE, "FindFirstFileEx accepted an unknown flag\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+    if (Find != INVALID_HANDLE_VALUE)
+        FindClose(Find);
+    RemoveDirectoryW(Directory);
+}
+
 START_TEST(chromeapi)
 {
+    test_prefetch_virtual_memory();
+    test_disk_read_latency();
+    test_mitigation_policy_attribute();
+    test_handle_list_attribute();
+#ifdef _M_AMD64
+    test_unwind_unaligned_xmm();
+#endif
+    test_protect_peb();
+    test_find_large_fetch();
+    test_close_during_synchronous_io();
+    test_association_registration();
+    test_if_table2();
+    test_job_list_attribute();
+    test_flush_scattered_writes();
+    test_time_get_time();
     test_dib_on_section();
     test_mojo_pipe_child();
     test_unregister_wait();
