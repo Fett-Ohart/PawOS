@@ -612,12 +612,6 @@ HANDLE WINAPI GetWindowDpiAwarenessContext(HWND hwnd)
     return (HANDLE)(LONG_PTR)-1;
 }
 
-UINT_PTR WINAPI SetCoalescableTimer(HWND hwnd, UINT_PTR id, UINT msec, TIMERPROC proc, ULONG tolerance)
-{
-    UNREFERENCED_PARAMETER(tolerance);
-    return SetTimer(hwnd, id, msec, proc);
-}
-
 BOOL WINAPI SystemParametersInfoForDpi(UINT uiAction, UINT uiParam, PVOID pvParam, UINT fWinIni, UINT dpi)
 {
     UNREFERENCED_PARAMETER(dpi);
