@@ -59,11 +59,15 @@ HalInitializeProcessor(
     IN ULONG ProcessorNumber,
     IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 {
+    /* Default stall count, for a HAL that calibrates only in phase 0. The
+     * APIC HAL calibrates this processor in HalpInitProcessor. */
+    KeGetPcr()->StallScaleFactor = INITIAL_STALL_COUNT;
+
+    /* Set default stall count, the call below can replace it by a measured one */
+    KeGetPcr()->StallScaleFactor = INITIAL_STALL_COUNT;
+
     /* Hal specific initialization for this cpu */
     HalpInitProcessor(ProcessorNumber, LoaderBlock);
-
-    /* Set default stall count */
-    KeGetPcr()->StallScaleFactor = INITIAL_STALL_COUNT;
 
     /* Update the interrupt affinity and processor mask */
     InterlockedBitTestAndSetAffinity(&HalpActiveProcessors, ProcessorNumber);
