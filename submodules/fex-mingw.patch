@@ -1,0 +1,214 @@
+diff --git a/Source/Windows/ARM64EC/Module.S b/Source/Windows/ARM64EC/Module.S
+index 75bccd6..1551184 100644
+--- a/Source/Windows/ARM64EC/Module.S
++++ b/Source/Windows/ARM64EC/Module.S
+@@ -1 +1,2 @@
++#define __REACTOS__ 1
+ .text
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 50c2124..84280f7 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1 +1,3 @@
++// Use ReactOS native dispatch while building against the LLVM-MinGW SDK.
++#define FEX_NATIVE_ARM64_NTDLL 1
+ // SPDX-License-Identifier: MIT
+@@ -86,3 +88,3 @@ void* X64ReturnInstr; // See Module.S
+ uintptr_t NtDllBase;
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+ uintptr_t NtDllEnd;
+@@ -229,3 +231,3 @@ void FillNtDllLUTs(HMODULE NtDll) {
+     reinterpret_cast<_IMAGE_LOAD_CONFIG_DIRECTORY64*>(RtlImageDirectoryEntryToData(NtDll, true, IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG, &Size));
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+
+@@ -242,3 +244,3 @@ void FillNtDllLUTs(HMODULE NtDll) {
+   const auto* CHPEMetadata = reinterpret_cast<IMAGE_ARM64EC_METADATA*>(LoadConfig->CHPEMetadataPointer);
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+
+@@ -257,3 +259,3 @@ void FillNtDllLUTs(HMODULE NtDll) {
+   SIZE_T AllocSize = NtDllRedirectionLUTSize * sizeof(uint32_t);
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+   if (NtAllocateVirtualMemoryNative(NtCurrentProcess(), reinterpret_cast<void**>(&NtDllRedirectionLUT), 0, &AllocSize, MEM_COMMIT | MEM_RESERVE,
+@@ -282,3 +284,3 @@ void WriteModuleRVA(HMODULE Module, LONG RVA, T Data) {
+   SIZE_T ProtSize = sizeof(T);
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+   // Nothing patches ntdll before FEX loads on ReactOS, so the regular export is safe here and does not depend on the
+@@ -311,3 +313,3 @@ void PatchCallChecker() {
+   const auto* CHPEMetadata = reinterpret_cast<IMAGE_ARM64EC_METADATA*>(LoadConfig->CHPEMetadataPointer);
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+   // Remember the loader-installed call checker so CheckCall can fall back to it for non-ntdll targets.
+@@ -366,3 +368,3 @@ void ParseWineSyscallNumbers(HMODULE NtDll) {
+ }
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+
+@@ -397,3 +399,3 @@ void InitSyscalls() {
+   NtDllBase = reinterpret_cast<uintptr_t>(NtDll);
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+
+@@ -746,3 +748,3 @@ NTSTATUS ProcessInit() {
+   OvercommitTracker.emplace(IsWine);
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+   if (const auto EcCodeBitmap = *reinterpret_cast<uint64_t*>(reinterpret_cast<uintptr_t>(reinterpret_cast<__TEB*>(NtCurrentTeb())->Peb) + 0x368)) {
+@@ -761,3 +763,3 @@ NTSTATUS ProcessInit() {
+   }
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+
+@@ -770,3 +772,3 @@ NTSTATUS ProcessInit() {
+   CTX->SetSyscallHandler(SyscallHandler.get());
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+   if (!CTX->InitCore()) {
+@@ -788,3 +790,3 @@ NTSTATUS ProcessInit() {
+
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+   // With kernel-managed executable writes enabled by the tracker, writing into a fresh RWX page would trap before any
+@@ -811,3 +813,3 @@ NTSTATUS ProcessInit() {
+   const uintptr_t KiUserExceptionDispatcherFFS = reinterpret_cast<uintptr_t>(GetProcAddress(NtDll, "KiUserExceptionDispatcher"));
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+   if (!KiUserExceptionDispatcherFFS) {
+diff --git a/Source/Windows/Common/CPUFeatures.cpp b/Source/Windows/Common/CPUFeatures.cpp
+index 5cab142..6b9165e 100644
+--- a/Source/Windows/Common/CPUFeatures.cpp
++++ b/Source/Windows/Common/CPUFeatures.cpp
+@@ -82,2 +82,4 @@ FEXCore::HostFeatures CPUFeatures::FetchHostFeatures(bool IsWine, FEXCore::HostF
+   HostFeatures.SupportsSVE256 = false;
++  // ReactOS does not enable EL0 MOPS or handle interrupted MOPS sequences.
++  HostFeatures.SupportsMOPS = false;
+
+diff --git a/Source/Windows/Common/CRT/String.cpp b/Source/Windows/Common/CRT/String.cpp
+index 201976f..6a99530 100644
+--- a/Source/Windows/Common/CRT/String.cpp
++++ b/Source/Windows/Common/CRT/String.cpp
+@@ -95,3 +95,3 @@ DLLEXPORT_FUNC(int, __mingw_vsnwprintf, (wchar_t* __restrict__ Dest, size_t Coun
+
+-DLLEXPORT_FUNC(int, __mingw_vsprintf, (char* __restrict__ Dest, const char* __restrict__ Format, va_list Args)) {
++DLLEXPORT_FUNC(int, __mingw_vsprintf, (char* __restrict__ Dest, const char* __restrict__ Format, va_list Args) noexcept) {
+   int ret = vsprintf(Dest, Format, Args);
+diff --git a/Source/Windows/Common/FEXUnixLib.cpp b/Source/Windows/Common/FEXUnixLib.cpp
+index 493d1f5..ff4badc 100644
+--- a/Source/Windows/Common/FEXUnixLib.cpp
++++ b/Source/Windows/Common/FEXUnixLib.cpp
+@@ -21,2 +21,3 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
+
++#define __REACTOS__ 1
+ namespace FEX::Windows::UnixLib {
+diff --git a/Source/Windows/Common/WinAPI/Alloc.cpp b/Source/Windows/Common/WinAPI/Alloc.cpp
+index e91d25a..6943ba5 100644
+--- a/Source/Windows/Common/WinAPI/Alloc.cpp
++++ b/Source/Windows/Common/WinAPI/Alloc.cpp
+@@ -10,2 +10,3 @@
+ #include <malloc.h>
++#include <ntstatus.h>
+ #include <winternl.h>
+@@ -73,2 +74,11 @@ DLLEXPORT_FUNC(WINBOOL, VirtualProtect, (void* lpAddress, SIZE_T dwSize, DWORD f
+
++#ifdef _M_ARM64EC
++// ReactOS owns the sparse CHPE bitmap in native NTDLL.
++static NTSTATUS SetEcRange(void* Base, SIZE_T Size, BOOLEAN Mark) {
++  using Update = NTSTATUS (*)(void*, SIZE_T, BOOLEAN);
++  auto Fn = reinterpret_cast<Update>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlWow64SetEcCodeRange"));
++  return Fn ? Fn(Base, Size, Mark) : STATUS_NOT_SUPPORTED;
++}
++#endif
++
+ DLLEXPORT_FUNC(void*, VirtualAlloc2,
+@@ -77,3 +87,21 @@ DLLEXPORT_FUNC(void*, VirtualAlloc2,
+   NTSTATUS Status;
+-#ifndef _M_ARM64EC
++#ifdef _M_ARM64EC
++  if ((!Process || Process == NtCurrentProcess()) && ParameterCount == 1 && ExtendedParameters &&
++      ExtendedParameters[0].Type == MemExtendedParameterAttributeFlags &&
++      ExtendedParameters[0].ULong64 == MEM_EXTENDED_PARAMETER_EC_CODE && (AllocationType & MEM_RESERVE)) {
++    Status = NtAllocateVirtualMemory(NtCurrentProcess(), &BaseAddress, 0, &Size, AllocationType, PageProtection);
++    if (!Status) {
++      Status = SetEcRange(BaseAddress, Size, TRUE);
++      if (Status) {
++        SIZE_T Zero = 0;
++        NtFreeVirtualMemory(NtCurrentProcess(), &BaseAddress, &Zero, MEM_RELEASE);
++      }
++    }
++    if (Status) {
++      SetLastError(RtlNtStatusToDosError(Status));
++      return nullptr;
++    }
++    return BaseAddress;
++  }
++#else
+   if (!BaseAddress) {
+@@ -107,2 +135,15 @@ DLLEXPORT_FUNC(void*, VirtualAlloc2,
+ DLLEXPORT_FUNC(WINBOOL, VirtualFree, (void* lpAddress, SIZE_T dwSize, DWORD dwFreeType)) {
++#ifdef _M_ARM64EC
++  if (dwFreeType == MEM_RELEASE && !dwSize) {
++    MEMORY_BASIC_INFORMATION Info {};
++    if (VirtualQuery(lpAddress, &Info, sizeof(Info)) && Info.AllocationBase == lpAddress &&
++        Info.AllocationProtect == PAGE_EXECUTE_READWRITE) {
++      SIZE_T Total = 0;
++      do {
++        Total += Info.RegionSize;
++      } while (VirtualQuery(static_cast<char*>(lpAddress) + Total, &Info, sizeof(Info)) && Info.AllocationBase == lpAddress);
++      SetEcRange(lpAddress, Total, FALSE);
++    }
++  }
++#endif
+   return WinAPIReturn(NtFreeVirtualMemory(NtCurrentProcess(), &lpAddress, &dwSize, dwFreeType));
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index bb45d1d..13571f0 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -1,2 +1,3 @@
+ // SPDX-License-Identifier: MIT
++#define FEX_NATIVE_WOW64 1
+ /*
+@@ -77,3 +78,3 @@ static constexpr uint32_t PAUSED {1U << 1};
+ static constexpr uint32_t WOW_CPU_AREA_DIRTY {1U << 2};
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
+ static constexpr uint32_t RAISING_GUEST_EXCEPTION {1U << 3};
+@@ -455,3 +456,4 @@ __attribute__((naked)) extern "C" uint64_t SEHFrameTrampoline2Args(void* Arg0, v
+
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
++extern "C" NTSTATUS WINAPI NtRaiseException(PEXCEPTION_RECORD, PCONTEXT, BOOLEAN);
+ static void RaiseGuestException(FEXCore::Core::CpuStateFrame* Frame);
+@@ -536,3 +538,3 @@ public:
+   }
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
+   uint64_t GetGuestExceptionThunk() override {
+@@ -927,3 +929,3 @@ NTSTATUS BTCpuSuspendLocalThread(HANDLE Thread, ULONG* Count) {
+
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
+ static uint32_t HandleDebugService(const WOW64_CONTEXT& Context) {
+@@ -934,3 +936,3 @@ static uint32_t HandleDebugService(const WOW64_CONTEXT& Context) {
+   register uint64_t Argument4 asm("x4") = Context.Edi;
+-  asm volatile("brk #0xf002"
++  asm volatile("brk #0xf003"
+                : "+r"(Service)
+@@ -943,3 +945,3 @@ static uint32_t HandleDebugService(const WOW64_CONTEXT& Context) {
+ // Returns true if exception dispatch should be halted and the execution context restored to Ptrs->Context
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
+ static void RaiseGuestException(FEXCore::Core::CpuStateFrame* Frame) {
+@@ -996,3 +998,3 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
+   FEXCORE_PROFILE_ACCUMULATION(Thread, AccumulatedSignalTime);
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
+   if (TLS.ControlWord().load(std::memory_order::relaxed) & ControlBits::RAISING_GUEST_EXCEPTION) {
+@@ -1081,3 +1083,3 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
+   auto& Fault = Thread->CurrentFrame->SynchronousFaultData;
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
+   if (Fault.FaultToTopAndGeneratedException && Fault.Signal == FEXCore::Core::FAULT_SIGSEGV &&
