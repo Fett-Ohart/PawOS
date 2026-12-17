@@ -653,8 +653,11 @@ LdrpInitializeThread(IN PCONTEXT Context)
             ASSERT(FALSE);
         }
         
+        /* The 32-bit thread does not come back: do not keep the loader
+           lock, or no other thread of the process gets initialized. */
+        RtlLeaveCriticalSection(&LdrpLoaderLock);
         LdrpWow64LdrpInitialize(Context);
-        goto Exit;
+        return;
     }
 #endif
 
