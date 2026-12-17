@@ -54,6 +54,7 @@ list(APPEND SOURCE
     TunnelCache.c
     UEFIFirmware.c
     WideCharToMultiByte.c
+    Wow64Services.c
     WriteFile.c
 )
 
