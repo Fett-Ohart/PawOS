@@ -310,9 +310,9 @@ VOID NTAPI ProtocolSendComplete(
     FreeNdisPacket(Packet);
 }
 
-VOID LanReceiveWorker( PVOID Context ) {
+static VOID LanReceiveWorker( PLIST_ENTRY Entry ) {
     ULONG PacketType;
-    PLAN_WQ_ITEM WorkItem = (PLAN_WQ_ITEM)Context;
+    PLAN_WQ_ITEM WorkItem = CONTAINING_RECORD(Entry, LAN_WQ_ITEM, ListEntry);
     PNDIS_PACKET Packet;
     PLAN_ADAPTER Adapter;
     UINT BytesTransferred;
@@ -409,7 +409,8 @@ VOID LanSubmitReceiveWork(
     WQItem->BytesTransferred = BytesTransferred;
     WQItem->LegacyReceive = LegacyReceive;
 
-    if (!ChewCreate( LanReceiveWorker, WQItem ))
+    /* In order: TCP takes a packet that others overtake for a lost one */
+    if (!ChewQueueInsert(&Adapter->ReceiveQueue, &WQItem->ListEntry))
         ExFreePoolWithTag(WQItem, WQ_CONTEXT_TAG);
 }
 
@@ -1497,6 +1498,8 @@ NDIS_STATUS LANRegisterAdapter(
     /* Initialize protecting spin lock */
     KeInitializeSpinLock(&IF->Lock);
 
+    ChewQueueInit(&IF->ReceiveQueue, LanReceiveWorker);
+
     KeInitializeEvent(&IF->Event, SynchronizationEvent, FALSE);
 
     /* Initialize array with media IDs we support */
@@ -1609,6 +1612,9 @@ NDIS_STATUS LANUnregisterAdapter(
 
     /* Unlink the adapter from the list */
     RemoveEntryList(&Adapter->ListEntry);
+
+    /* Received packets need the adapter and its IP interface */
+    ChewQueueStop(&Adapter->ReceiveQueue);
 
     /* Unbind adapter from IP layer */
     UnbindAdapter(Adapter);
