@@ -95,6 +95,11 @@ KdPollBreakIn(VOID)
             KIRQL OldIrql;
             /* Try to acquire the lock */
             KeRaiseIrql(HIGH_LEVEL, &OldIrql);
+#if defined(_M_AMD64) && defined(CONFIG_SMP)
+            /* A freeze in the middle of this would hand the port to the
+             * debugger of another processor with a packet half received */
+            KiDeferFreeze();
+#endif
             if (KeTryToAcquireSpinLockAtDpcLevel(&KdpDebuggerLock))
             {
                 /* Now get a packet */
@@ -112,6 +117,9 @@ KdPollBreakIn(VOID)
                 /* Let go of the port */
                 KdpPortUnlock();
             }
+#if defined(_M_AMD64) && defined(CONFIG_SMP)
+            KiAllowFreeze();
+#endif
             KeLowerIrql(OldIrql);
         }
 
