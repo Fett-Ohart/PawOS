@@ -1786,7 +1786,6 @@ KdbpCmdThread(
     PLIST_ENTRY Entry;
     PETHREAD Thread = NULL;
     PEPROCESS Process = NULL;
-    BOOLEAN ReferencedThread = FALSE, ReferencedProcess = FALSE;
     PULONG_PTR Stack;
     PULONG_PTR Frame;
     ULONG_PTR Pc;
@@ -1814,14 +1813,12 @@ KdbpCmdThread(
                 return TRUE;
             }
 
-            if (!NT_SUCCESS(PsLookupProcessByProcessId((PVOID)ul, &Process)))
+            Process = KdbpFindProcess((HANDLE)ul);
+            if (!Process)
             {
                 KdbpPrint("thread: Invalid process id!\n");
                 return TRUE;
             }
-
-            /* Remember our reference */
-            ReferencedProcess = TRUE;
         }
 
         Entry = Process->ThreadListHead.Flink;
@@ -1831,9 +1828,6 @@ KdbpCmdThread(
                 KdbpPrint("No threads in process 0x%px!\n", (PVOID)ul);
             else
                 KdbpPrint("No threads in current process!\n");
-
-            if (ReferencedProcess)
-                ObDereferenceObject(Process);
 
             return TRUE;
         }
@@ -1869,7 +1863,8 @@ KdbpCmdThread(
             else
             {
                 Stack = (PULONG_PTR)Thread->Tcb.KernelStack;
-                Frame = (PULONG_PTR)Stack[4];
+                Frame = NULL; /* The stack can be paged out */
+                KdbpSafeReadMemory(&Frame, &Stack[4], sizeof(Frame));
                 Pc = 0;
 
                 if (Frame) /* FIXME: Should we attach to the process to read Ebp[1]? */
@@ -1894,10 +1889,6 @@ KdbpCmdThread(
             Entry = Entry->Flink;
         }
         while (Entry != &Process->ThreadListHead);
-
-        /* Release our reference, if any */
-        if (ReferencedProcess)
-            ObDereferenceObject(Process);
     }
     else if (Argc >= 2 && _stricmp(Argv[1], "attach") == 0)
     {
@@ -1934,14 +1925,12 @@ KdbpCmdThread(
                 return TRUE;
             }
 
-            if (!NT_SUCCESS(PsLookupThreadByThreadId((PVOID)ul, &Thread)))
+            Thread = KdbpFindThread((HANDLE)ul);
+            if (!Thread)
             {
                 KdbpPrint("thread: Invalid thread id!\n");
                 return TRUE;
             }
-
-            /* Remember our reference */
-            ReferencedThread = TRUE;
         }
 
         if (Thread->Tcb.State < (DeferredReady + 1))
@@ -1976,10 +1965,6 @@ KdbpCmdThread(
                   , NPX_STATE_TO_STRING(Thread->Tcb.NpxState), Thread->Tcb.NpxState
 #endif
             );
-
-        /* Release our reference if we had one */
-        if (ReferencedThread)
-            ObDereferenceObject(Thread);
     }
 
     return TRUE;
@@ -1994,7 +1979,6 @@ KdbpCmdProc(
 {
     PLIST_ENTRY Entry;
     PEPROCESS Process;
-    BOOLEAN ReferencedProcess = FALSE;
     PCHAR State, pend, str1, str2;
     ULONG_PTR ul;
     extern LIST_ENTRY PsActiveProcessHead;
@@ -2074,14 +2058,12 @@ KdbpCmdProc(
                 return TRUE;
             }
 
-            if (!NT_SUCCESS(PsLookupProcessByProcessId((PVOID)ul, &Process)))
+            Process = KdbpFindProcess((HANDLE)ul);
+            if (!Process)
             {
                 KdbpPrint("proc: Invalid process id!\n");
                 return TRUE;
             }
-
-            /* Remember our reference */
-            ReferencedProcess = TRUE;
         }
 
         State = ((Process->Pcb.State == ProcessInMemory) ? "In Memory" :
@@ -2094,10 +2076,6 @@ KdbpCmdProc(
                   Process->UniqueProcessId,
                   State, Process->Pcb.State,
                   Process->ImageFileName);
-
-        /* Release our reference, if any */
-        if (ReferencedProcess)
-            ObDereferenceObject(Process);
     }
 
     return TRUE;
