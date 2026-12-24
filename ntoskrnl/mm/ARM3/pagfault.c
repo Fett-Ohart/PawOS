@@ -2481,7 +2481,7 @@ UserFault:
      * dirties memory faster than it can be written out has to be made to
      * wait somewhere, and this is the only place where waiting is free of
      * consequence. */
-    MmThrottleForPager();
+    MmThrottleForPager(FALSE);
 
     /* Lock the working set */
     MiLockProcessWorkingSet(CurrentProcess, CurrentThread);

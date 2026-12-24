@@ -2080,6 +2080,8 @@ MiRemoveFromWorkingSetListPfnHeld(
     _Inout_ PMMSUPPORT Vm,
     _In_ PVOID Address);
 
+extern BOOLEAN MmPagerFreesConsumers;
+
 /* Returns the number of pages actually written out to the page file */
 ULONG
 NTAPI
@@ -2107,14 +2109,20 @@ MmPagerGoal(VOID);
 #define MI_PAGER_HARD_RESERVE_MIN_PAGES 1024  /*   4 MB */
 #define MI_PAGER_HARD_RESERVE_MAX_PAGES 8192  /*  32 MB */
 
+/* A process that holds more than this fraction of RAM waits at the raised level.
+ * It has to be small: the pages of others leave only that much to use up before
+ * the lower level is reached, where everybody waits alike. */
+#define MI_THROTTLE_LARGE_RATIO 16
+
 /* How many 10ms rounds a throttled thread waits before giving up */
 #define MI_THROTTLE_MAX_ROUNDS 500            /*   5 s  */
 
 /* Waits, if need be, until the pager's reserve is back. Must be called with no
- * memory management lock held, below DISPATCH_LEVEL. */
+ * memory management lock held, below DISPATCH_LEVEL. DirtiesFile: the page is
+ * for a writable view of a file. */
 VOID
 NTAPI
-MmThrottleForPager(VOID);
+MmThrottleForPager(_In_ BOOLEAN DirtiesFile);
 
 #ifdef __cplusplus
 } // extern "C"
