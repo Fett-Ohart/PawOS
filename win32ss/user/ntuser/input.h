@@ -96,6 +96,7 @@ VOID FASTCALL DoTheScreenSaver(VOID);
 /* Keyboard */
 CODE_SEG("INIT") NTSTATUS NTAPI InitKeyboardImpl(VOID);
 VOID NTAPI UserInitKeyboard(HANDLE hKeyboardDevice);
+NTSTATUS IntWaitForInputDevice(_In_ HANDLE Handle, _In_ PIO_STATUS_BLOCK Iosb, _In_ NTSTATUS Status);
 PKL W32kGetDefaultKeyLayout(VOID);
 VOID NTAPI UserProcessKeyboardInput(PINPUT_DEVICE_INFO pDeviceInfo, PKEYBOARD_INPUT_DATA pKeyInput);
 BOOL NTAPI UserSendKeyboardInput(KEYBDINPUT *pKbdInput, BOOL bInjected);
