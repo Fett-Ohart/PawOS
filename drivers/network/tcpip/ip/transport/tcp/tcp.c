@@ -542,6 +542,10 @@ NTSTATUS TCPReceiveData
     TI_DbgPrint(DEBUG_TCP,("[IP, TCPReceiveData] Called for %d bytes (on socket %x)\n",
                            ReceiveLength, Connection->SocketContext));
 
+    /* Data that arrives after the look into the queue must find the request, or
+     * it waits there until more comes: nothing may get between the two */
+    LockObject(Connection);
+
     NdisQueryBuffer(Buffer, &DataBuffer, &DataLen);
 
     Status = LibTCPGetDataFromConnectionQueue(Connection, DataBuffer, DataLen, &Received);
@@ -552,6 +556,7 @@ NTSTATUS TCPReceiveData
         if (!Bucket)
         {
             TI_DbgPrint(DEBUG_TCP,("[IP, TCPReceiveData] Failed to allocate bucket\n"));
+            UnlockObject(Connection);
 
             return STATUS_NO_MEMORY;
         }
@@ -559,9 +564,7 @@ NTSTATUS TCPReceiveData
         Bucket->Request.RequestNotifyObject = Complete;
         Bucket->Request.RequestContext = Context;
 
-        LockObject(Connection);
         InsertTailList( &Connection->ReceiveRequest, &Bucket->Entry );
-        UnlockObject(Connection);
         TI_DbgPrint(DEBUG_TCP,("[IP, TCPReceiveData] Queued read irp\n"));
 
         TI_DbgPrint(DEBUG_TCP,("[IP, TCPReceiveData] Leaving. Status = STATUS_PENDING\n"));
@@ -572,6 +575,8 @@ NTSTATUS TCPReceiveData
     {
         (*BytesReceived) = Received;
     }
+
+    UnlockObject(Connection);
 
     return Status;
 }
