@@ -536,6 +536,7 @@ typedef struct _MMPAGING_FILE
     PFN_NUMBER MinimumSize;
     PFN_NUMBER FreeSpace;
     PFN_NUMBER CurrentUsage;
+    PFN_NUMBER PeakUsage;
     PFILE_OBJECT FileObject;
     UNICODE_STRING PageFileName;
     PRTL_BITMAP Bitmap;
@@ -775,6 +776,17 @@ MmInitPagingFile(VOID);
 BOOLEAN
 NTAPI
 MmIsFileObjectAPagingFile(PFILE_OBJECT FileObject);
+
+NTSTATUS
+NTAPI
+MmQueryPagingFiles(
+    _Out_writes_bytes_to_(Length, *ReturnLength) PVOID Buffer,
+    _In_ ULONG Length,
+    _Out_ PULONG ReturnLength);
+
+VOID
+NTAPI
+MmFreePagingFileNames(VOID);
 
 NTSTATUS
 NTAPI
