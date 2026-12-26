@@ -83,7 +83,7 @@ MiCalculatePageCommitment(IN ULONG_PTR StartingAddress,
             if (PointerPxe->u.Long == 0)
             {
                 PointerPxe++;
-                PointerPte = MiPxeToPte(PointerPde);
+                PointerPte = MiPxeToPte(PointerPxe);
                 continue;
             }
 
@@ -5682,7 +5682,9 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
 
     //
     // Charge the newly committed pages against the system-wide commit limit
-    // before promising them to the caller.
+    // before promising them to the caller. Committing a page again is allowed
+    // and costs nothing, so the pages that are committed already are left out.
+    // The address space lock keeps that number from changing.
     //
     // The stack of a critical process is not refused: this is a fault on a
     // guard page (MiCheckForUserStackOverflow), nobody is there to handle the
@@ -5691,7 +5693,14 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     // these few pages.
     //
     CommitCharge = 1 + LastPte - PointerPte;
-    if (!MiChargeCommitment(CommitCharge,
+    MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
+    CommitCharge -= MiCalculatePageCommitment(StartingAddress,
+                                              EndingAddress,
+                                              FoundVad,
+                                              Process);
+    MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
+    if ((CommitCharge != 0) &&
+        !MiChargeCommitment(CommitCharge,
                             ((PreviousMode == KernelMode) &&
                              (Protect & PAGE_GUARD) &&
                              Process->BreakOnTermination) ? MiCommitForce : MiCommitUser))
@@ -5708,8 +5717,8 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     // if this commit charge was now higher than the last recorded peak, in which
     // case we also update the peak
     //
-    FoundVad->u.VadFlags.CommitCharge += (1 + LastPte - PointerPte);
-    Process->CommitCharge += (1 + LastPte - PointerPte);
+    FoundVad->u.VadFlags.CommitCharge += CommitCharge;
+    Process->CommitCharge += CommitCharge;
     if (Process->CommitCharge > Process->CommitChargePeak)
     {
         Process->CommitChargePeak = Process->CommitCharge;
