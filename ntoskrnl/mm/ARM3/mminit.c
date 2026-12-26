@@ -2677,6 +2677,9 @@ MmArmInitSystem(IN ULONG Phase,
         MmTotalCommitLimit = MmAvailablePages;
         if (MmTotalCommitLimit > 1024) MmTotalCommitLimit -= 1024;
         if (MmTotalCommitLimit > MmPagerReserve) MmTotalCommitLimit -= MmPagerReserve;
+
+        /* What is charged already is not among the available pages */
+        MmTotalCommitLimit += MmTotalCommittedPages;
         MmTotalCommitLimitMaximum = MmTotalCommitLimit;
 
         /* Size up paged pool and build the shadow system page directory */

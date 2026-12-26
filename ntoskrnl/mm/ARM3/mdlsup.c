@@ -648,6 +648,7 @@ MmFreePagesFromMdl(IN PMDL Mdl)
     // Release the lock
     //
     MiReleasePfnLock(OldIrql);
+    MiReleaseCommitment(PagesFreed);
 
     //
     // Remove the pages locked flag
