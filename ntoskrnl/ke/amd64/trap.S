@@ -14,6 +14,7 @@
 EXTERN KiDispatchException:PROC
 EXTERN KeBugCheckWithTf:PROC
 EXTERN MmAccessFault:PROC
+EXTERN KiCheckForSListFault:PROC
 EXTERN KiSystemFatalException:PROC
 EXTERN KiNpxNotAvailableFaultHandler:PROC
 EXTERN KiGeneralProtectionFaultHandler:PROC
@@ -444,9 +445,15 @@ FUNC KiPageFault
 
 IntsDisabled:
 
-    /* Call page fault handler */
+    /* An interlocked pop may have read an entry that is gone by now */
+    mov rcx, rbp
+    call KiCheckForSListFault
+    test al, al
+    jnz PageFaultReturn
+
+    /* Call page fault handler at the IRQL of the fault */
     mov ecx, [rbp + KTRAP_FRAME_ErrorCode] // FaultCode
-    // rdx == Address
+    mov rdx, [rbp + KTRAP_FRAME_FaultAddress] // Address
     mov r8b, [rbp + KTRAP_FRAME_SegCs] // Mode
     and r8b, 1
     mov r9, rbp // TrapInformation
