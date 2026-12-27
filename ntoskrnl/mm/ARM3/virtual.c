@@ -5388,27 +5388,14 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
                                PRegionSize,
                                HighestAddress,
                                MM_VIRTMEM_GRANULARITY,
-                               AllocationType);
+                               AllocationType,
+                               CommitCharge);
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("Failed to insert the VAD!\n");
             if (CommitCharge) MiReleaseCommitment(CommitCharge);
             ExFreePoolWithTag(Vad, 'SdaV');
             goto FailPathNoLock;
-        }
-
-        //
-        // The commitment is now owned by the process, so account for it there
-        // too. This used to be missed entirely on this path, which left the
-        // matching subtraction in the free path taking the counter negative.
-        //
-        if (CommitCharge)
-        {
-            Process->CommitCharge += CommitCharge;
-            if (Process->CommitCharge > Process->CommitChargePeak)
-            {
-                Process->CommitChargePeak = Process->CommitCharge;
-            }
         }
 
         //

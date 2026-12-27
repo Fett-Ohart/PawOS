@@ -1424,7 +1424,8 @@ MiMapViewOfDataSection(
                            ViewSizeInPages * PAGE_SIZE,
                            HighestVadAddress,
                            Granularity,
-                           AllocationType);
+                           AllocationType,
+                           0);
     if (!NT_SUCCESS(Status))
     {
         /* The prototype PTEs committed above stay committed (and charged)
