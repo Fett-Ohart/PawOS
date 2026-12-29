@@ -12,7 +12,8 @@ list(APPEND SOURCE
     ioprop.c
     po.c
     pofx.c
-    ke.c)
+    ke.c
+    keaffinity.c)
 
 # IoOpenDriverRegistryKey is a Windows 10 1803 API
 set_source_files_properties(io.c PROPERTIES COMPILE_DEFINITIONS NTDDI_VERSION=0x0A000005)
