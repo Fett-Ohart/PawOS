@@ -14,6 +14,7 @@
 EXTERN KiDispatchException:PROC
 EXTERN KeBugCheckWithTf:PROC
 EXTERN MmAccessFault:PROC
+EXTERN KiCheckForUserGsFault:PROC
 EXTERN KiSystemFatalException:PROC
 EXTERN KiNpxNotAvailableFaultHandler:PROC
 EXTERN KiGeneralProtectionFaultHandler:PROC
@@ -464,6 +465,13 @@ FUNC KiPageFault
     /* Save page fault address */
     mov rdx, cr2
     mov [rbp  + KTRAP_FRAME_FaultAddress], rdx
+
+    /* 32-bit code may have loaded GS. Check that before anything else can run
+       on this processor: a thread switch restores the GS base, too */
+    mov rcx, rbp
+    call KiCheckForUserGsFault
+    test al, al
+    jnz PageFaultReturn
 
     /* If interrupts are off, do not enable them */
     test dword ptr [rbp + KTRAP_FRAME_EFlags], EFLAGS_IF_MASK

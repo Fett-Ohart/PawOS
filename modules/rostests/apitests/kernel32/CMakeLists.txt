@@ -82,6 +82,7 @@ list(APPEND SOURCE
     RenameShortName.c
     ScsiAdapter.c
     ScsiConcurrentInquiry.c
+    SegmentGs.c
     SetComputerNameExW.c
     SetConsoleWindowInfo.c
     SetCurrentDirectory.c
