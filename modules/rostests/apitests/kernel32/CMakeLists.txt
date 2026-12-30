@@ -4,32 +4,59 @@ add_subdirectory(redirptest)
 add_message_headers(ANSI FormatMessage.mc)
 
 list(APPEND SOURCE
+    ConditionVariable.c
     ConsoleCP.c
+    ConsoleFont.c
+    ConsoleCtrlHandler.c
     CreateProcess.c
+    CreateProcessDos.c
+    CreateProcessWow64.c
+    CreateRemoteThreadEx.c
+    AppContainerPath.c
+    CdRomMedia.c
+    CommitTwice.c
+    DebugActiveProcessStop.c
+    DebugFreeze.c
+    DebugSetContext.c
     DefaultActCtx.c
     DeviceIoControl.c
+    DiskFlush.c
+    DiskLargeTransfer.c
     DnsHostnameToComputerName.c
+    DynamicTimeZone.c
     dosdev.c
     EnumSystemCodePages.c
+    ExceptionFpuState.c
+    FiberActCtx.c
+    EndedProcessMemory.c
     FindActCtxSectionStringW.c
+    DeleteWhileEnum.c
+    FileNameInfo.c
     FindFiles.c
     FLS.c
     FormatMessage.c
+    FullMemory.c
     GetComputerNameEx.c
     GetCPInfo.c
     GetCurrentDirectory.c
     GetDriveType.c
     GetEnvironmentVariable.c
+    GetFileSize.c
     GetFinalPathNameByHandle.c
     GetLocaleInfo.c
     GetModuleFileName.c
     GetOverlappedResultEx.c
+    GetSystemWow64Directory.c
     GetVolumeInformation.c
+    HighestAddress.c
+    HeapValidate.c
+    ILOnlyImage.c
     InitOnce.c
     interlck.c
     IsDBCSLeadByteEx.c
     JapaneseCalendar.c
     JobObject.c
+    JobSelfTerminate.c
     LCMapString.c
     LoadLibraryExW.c
     LocaleNameToLCID.c
@@ -37,26 +64,60 @@ list(APPEND SOURCE
     lstrlen.c
     Mailslot.c
     MultiByteToWideChar.c
+    NewThreadContext.c
     ObjectLabel.c
+    Oplock.c
+    PagerIdle.c
+    CrashHelperPipe.c
     Pipes.c
     PrivateNamespace.c
     PrivMoveFileIdentityW.c
+    ProtectPagedOut.c
+    ProtectThreads.c
+    QueryPerformanceCounter.c
     QueueUserAPC.c
     ReadFile.c
+    RenameShortName.c
+    ScsiAdapter.c
+    ScsiConcurrentInquiry.c
     SetComputerNameExW.c
     SetConsoleWindowInfo.c
     SetCurrentDirectory.c
     SetSearchPathMode.c
     SetUnhandledExceptionFilter.c
+    ShareAccess.c
+    SRWLock.c
     SuspendThread.c
     SystemFirmware.c
     TerminateProcess.c
+    ThreadProcessor.c
+    SyscallStackSegment.c
+    ThreadStackFree.c
+    ThreadpoolCallback.c
+    Toolhelp.c
+    TrapExitApc.c
+    FileRecordRace.c
+    TimeSlice.c
     TunnelCache.c
     UEFIFirmware.c
+    UsbConcurrentDevices.c
+    UsbDiskDescriptor.c
+    UsbDiskQueue.c
+    UsbDiskRemoval.c
+    UsbDiskVerify.c
+    VirtualAlloc2.c
+    VirtualFreeHoles.c
+    ViewProtection.c
+    VirtualUnlock.c
     WideCharToMultiByte.c
     Wow64Services.c
     WriteFile.c
+    XState.c
 )
+
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
+    list(APPEND SOURCE PseudoConsole.c)
+endif()
 
 list(APPEND PCH_SKIP_SOURCE
     testlist.c)
@@ -68,7 +129,7 @@ add_executable(kernel32_apitest
 
 target_link_libraries(kernel32_apitest wine ${PSEH_LIB})
 set_module_type(kernel32_apitest win32cui)
-add_delay_importlibs(kernel32_apitest advapi32 shlwapi)
+add_delay_importlibs(kernel32_apitest advapi32 shlwapi user32)
 add_importlibs(kernel32_apitest netapi32 msvcrt kernel32 ntdll)
 add_dependencies(kernel32_apitest FormatMessage)
 add_pch(kernel32_apitest precomp.h "${PCH_SKIP_SOURCE}")

@@ -5317,6 +5317,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
                     Status = STATUS_INVALID_PARAMETER_3;
                     goto FailPathNoLock;
                 }
+                HighestAddress = MiLimitHighestAddress(Process, HighestAddress);
             }
         }
         else
