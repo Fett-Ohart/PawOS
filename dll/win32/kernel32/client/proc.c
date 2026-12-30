@@ -2061,8 +2061,9 @@ GetProcessVersion(IN DWORD ProcessId)
                                        NULL);
             if (!Result) goto Error;
 
-            /* Get the version straight out of the NT header */
-            Version = MAKELONG(VersionData[0], VersionData[1]);
+            /* Get the version straight out of the NT header. The major
+               version comes first there. */
+            Version = MAKELONG(VersionData[1], VersionData[0]);
 
 Error:
             /* If there was an error anywhere, set the last error */
@@ -2540,12 +2541,13 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     PPEB RemotePeb;
     PRTL_USER_PROCESS_PARAMETERS ProcessParameters;
     PVOID TibValue;
-    PTEB Teb;
 #else
     UINT64 ProcessParameters;
     UINT64 RemotePeb;
     UINT64 TibValue;
+    PVOID TibValue32;
 #endif
+    PTEB Teb;
     PPEB Peb;
     INITIAL_TEB InitialTeb;
     PIMAGE_NT_HEADERS NtHeaders;
@@ -2706,9 +2708,7 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     DPRINT("CreateProcessInternalW: '%S' '%S' %lx\n", lpApplicationName, lpCommandLine, dwCreationFlags);
 
     /* Finally, set our TEB and PEB */
-#ifndef BUILD_WOW6432
     Teb = NtCurrentTeb();
-#endif
     Peb = NtCurrentPeb();
 
     /* This combination is illegal (see MSDN) */
@@ -4142,6 +4142,7 @@ StartScan:
     TibValue = Teb->NtTib.ArbitraryUserPointer;
 #else
     TibValue = NtCurrentTeb64()->NtTib.ArbitraryUserPointer;
+    TibValue32 = Teb->NtTib.ArbitraryUserPointer;
 #endif
 
     /* Tell the kernel to create the process */
@@ -4164,6 +4165,7 @@ StartScan:
 #else
     RemotePeb = NtCurrentTeb64()->NtTib.ArbitraryUserPointer;
     NtCurrentTeb64()->NtTib.ArbitraryUserPointer = TibValue;
+    Teb->NtTib.ArbitraryUserPointer = TibValue32;
 #endif
 
     /* Release the large page privilege if we had acquired it */
