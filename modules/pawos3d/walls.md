@@ -7,7 +7,7 @@ State: December 31, 2026. "Seen" means tried in PawOS. "Read" means looked up in
 | Step | State | What breaks first |
 |---|---|---|
 | 1. `SteamSetup.exe` runs (32-bit) | seen: runs to its last page on an installed PawOS | done |
-| 2. `Steam.exe` starts and updates itself (about 66 64-bit and 29 32-bit files) | seen: it starts, reaches Valve's server and downloads its update | two bugs of ours, both fixed, see "What stopped Steam" |
+| 2. `Steam.exe` starts and updates itself (about 66 64-bit and 29 32-bit files) | seen: it starts, reaches Valve's server and downloads its update | four bugs of ours, all fixed, see "What stopped Steam" |
 | 3. The client's main window | not tried | read: its libraries ask for 24 functions PawOS doesn't have; a missing name stops a program before it starts. The full list is below |
 | 4. The built-in web browser (Chromium, `steamwebhelper.exe`), which draws nearly everything | not tried | read: its sandbox wants process rules, app containers and event tracing. Then drawing: it can use software drawing (guess) |
 | 5. Signing in, buying, downloading 50 GB or more | **the owner's own step, on their own account** | needs a drive that holds up under long writing. FAT32 can't hold files over 4 GB, so NTFS or Btrfs |
@@ -21,6 +21,11 @@ Steam's own program has been 64-bit since December 2025, so 32-bit programs matt
   never noticed that its connection was up. `tests/netcheck.c`, 32-bit: 7 wrong before, 1 after; the 64-bit one always had 1. The one left: an extra "you can write" event after sending.
   The two accept requests are only built, not tested.
 - **Certificates.** `crypt32` didn't tell `bcrypt` which RSA padding to expect, so every certificate signed with RSA and SHA-2 counted as forged. `tests/certcheck.c` shows it.
+- **Moving the unpacked files into place.** Steam lists the unpacked folder with `FindFirstFileEx` and the "large fetch" hint. Our kernel32 refused the hint, Steam saw an empty folder,
+  moved nothing and started over, forever. `tests/filecheck.c` asks that way now. It also wants `ktmw32.dll` and `MoveFileTransacted`: our versions change files right away
+  and can't undo, `dll/win32/ktmw32/ktmw32.c` says what that means.
+- **One file missing from a big folder's listing.** `FindNextFile` dropped a file when its name ended on the very last byte of the 16 KB buffer (`<=` where `<` was right, `dll/win32/kernel32/client/file/find.c`).
+  Steam missed one of its 6,923 files, a different one each time, and installed everything again. `tests/listcheck.c` finds it. The line came from ReactOS, so any program there can meet it.
 
 In the sandbox where this was tested all secure traffic is re-signed by a gateway, so its certificate was added to the test VM by hand. A normal PC doesn't need that.
 

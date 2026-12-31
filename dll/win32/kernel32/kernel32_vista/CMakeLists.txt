@@ -21,6 +21,7 @@ list(APPEND SOURCE
     GetTickCount64.c
     InitOnce.c
     modern.c
+    transact.c
     PrefetchVirtualMemory.c
     QueryUnbiasedInterruptTime.c
     SetThreadGroupAffinity.c
