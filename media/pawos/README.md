@@ -4,7 +4,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 
 | Folder | What it makes |
 |---|---|
-| `theme` | The themes in `media/themes`: `python3 make_theme.py moon-glass` (dark, thin bars, round buttons, drawn by `glass.py`) and `python3 make_theme.py midnight-rune` (light). Seven more looks go through `glass.py` too: `sunny-hills`, `deep-blue`, `clockwork-cabin`, `cassette-sunset`, `rainy-window`, `copper-coat`, `fresh-tracks`. `python3 make_theme.py check` measures if every text can be read on what's behind it |
+| `theme` | The themes in `media/themes`: `python3 make_theme.py moon-glass` (dark, thin bars, round buttons, drawn by `glass.py`) and `python3 make_theme.py midnight-rune` (light). Seven more looks go through `glass.py` too: `sunny-hills`, `deep-blue`, `clockwork-cabin`, `cassette-sunset`, `rainy-window`, `copper-coat`, `fresh-tracks`. `python3 make_theme.py check` measures if every text can be read on what's behind it. [Pictures of all of them](theme/looks.jpg) |
 | `boot` | The loading, shutdown and setup text screens in `ntoskrnl/inbv/resources`: `python3 make_boot.py` |
 | `shell` | `python3 make_shell.py`: the banner beside the classic Start menu and the user's paw picture. `python3 make_toolbars.py`: the pictures on toolbar buttons |
 | `logos` | The PawOS name and badge in dialogs: "Please wait", log on, shut down, log off, About, the live CD window, Setup: `python3 make_logos.py`. The pictures of the installer and the other wizards: `python3 make_wizards.py` |
