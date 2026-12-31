@@ -334,7 +334,7 @@ EnumDeviceDrivers(LPVOID *lpImageBase,
             /* Compute new size length */
             ASSERT(Size >= sizeof(RTL_PROCESS_MODULES));
             NewSize *= sizeof(RTL_PROCESS_MODULE_INFORMATION);
-            NewSize += sizeof(ULONG);
+            NewSize += FIELD_OFFSET(RTL_PROCESS_MODULES, Modules);
             ASSERT(NewSize >= sizeof(RTL_PROCESS_MODULES));
             /* Check whether it is really bigger - otherwise, leave */
             if (NewSize < Size)

@@ -454,3 +454,6 @@ chip*: chip
 shield*: shield
 brush*: brush
 app*: app
+
+[base/applications/pawtest]
+computer+find: pawtest
