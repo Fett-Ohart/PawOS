@@ -1851,6 +1851,17 @@ IntCalcWallpaperCoordinates(
     szDesk.cx = pwndDesktop->rcWindow.right - pwndDesktop->rcWindow.left;
     szDesk.cy = pwndDesktop->rcWindow.bottom - pwndDesktop->rcWindow.top;
 
+    /*
+     * A desktop gets its size when it is switched to. While that happens, the
+     * lock is let go for a moment, and userinit can set the wallpaper with the
+     * desktop still at 0 x 0. Take the size that it is about to get.
+     */
+    if (szDesk.cx <= 0 || szDesk.cy <= 0)
+    {
+        szDesk.cx = UserGetSystemMetrics(SM_CXSCREEN);
+        szDesk.cy = UserGetSystemMetrics(SM_CYSCREEN);
+    }
+
     if (gspv.WallpaperMode == wmFit ||
         gspv.WallpaperMode == wmFill)
     {
@@ -1934,7 +1945,7 @@ IntCalcWallpaperCoordinates(
         ptSrc.x = 0;
         ptSrc.y = 0;
     }
-    else if (gspv.WallpaperMode == wmFill)
+    else if (gspv.WallpaperMode == wmFill && scaledWidth > 0 && scaledHeight > 0)
     {
         int wallpaperX = (((scaledWidth - szDesk.cx) * gspv.cxWallpaper) / (2 * scaledWidth));
         int wallpaperY = (((scaledHeight - szDesk.cy) * gspv.cyWallpaper) / (2 * scaledHeight));
@@ -1946,7 +1957,7 @@ IntCalcWallpaperCoordinates(
         ptSrc.x = wallpaperX;
         ptSrc.y = wallpaperY;
     }
-    else if (gspv.WallpaperMode == wmCenter)
+    else /* wmCenter, or no screen to fill */
     {
         szSrc.cx = 0; // not used
         szSrc.cy = 0; // not used

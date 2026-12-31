@@ -537,4 +537,5 @@ def main():
     paint(look, dest / 'bitmaps')
 
 
-main()
+if __name__ == '__main__':
+    main()

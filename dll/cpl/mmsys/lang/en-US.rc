@@ -230,8 +230,8 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_CPLNAME "Sound and Audio Devices"
-    IDS_CPLDESCRIPTION "Changes the sound scheme for your computer, or configure the settings for your speakers and recording devices."
+    IDS_CPLNAME "Sounds and Audio Devices"
+    IDS_CPLDESCRIPTION "Volume, speakers, headphones and microphone."
     IDS_NO_SOUND "(None)"
     IDS_NO_DEVICES "No Devices"
     IDS_SPEAKER_VOLUME "Speaker Volume"

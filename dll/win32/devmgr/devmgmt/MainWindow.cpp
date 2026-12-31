@@ -168,8 +168,8 @@ CDeviceManager::Initialize(_In_z_ LPCTSTR lpCaption,
                                      WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                                      CW_USEDEFAULT,
                                      CW_USEDEFAULT,
-                                     550,
-                                     500,
+                                     860,
+                                     640,
                                      NULL,
                                      NULL,
                                      g_hThisInstance,
@@ -246,6 +246,8 @@ CDeviceManager::RefreshView(_In_ ViewType Type,
                             _In_ bool ScanForChanges)
 {
     UINT CheckId = 0;
+
+    m_Panes.Loading();
 
     // Refreshed the cached view
     m_DeviceView->Refresh(Type, ScanForChanges, true);
@@ -368,6 +370,10 @@ void CDeviceManager::UpdateToolbar()
 
     CNode *Node = m_DeviceView->GetSelectedNode();
 
+    m_Panes.Show(Node);
+    if (Node == NULL)
+        return;
+
     // properties button
     if (Node->HasProperties())
     {
@@ -441,7 +447,7 @@ CDeviceManager::OnCreate(_In_ HWND hwnd)
     m_hMenu = GetMenu(m_hMainWnd);
 
     // Create the toolbar and statusbar
-    if (CreateToolBar() && CreateStatusBar())
+    if (CreateToolBar() && CreateStatusBar() && m_Panes.Create(hwnd))
     {
         // Create the device view object
         m_DeviceView = new CDeviceView(m_hMainWnd);
@@ -486,12 +492,22 @@ CDeviceManager::OnSize(void)
     lvHeight = rcClient.bottom - iToolHeight - iStatusHeight;
 
     // Resize the device view
+    m_Panes.Move(iToolHeight, rcClient.right, lvHeight);
     m_DeviceView->OnSize(0,
-                         iToolHeight,
-                         rcClient.right,
-                         lvHeight);
+                         iToolHeight + m_Panes.TopHeight(),
+                         rcClient.right - m_Panes.SideWidth(rcClient.right),
+                         max(lvHeight - m_Panes.TopHeight(), 0));
 
     return 0;
+}
+
+void
+CDeviceManager::UpdateSummary(void)
+{
+    DEVICE_SUMMARY Summary;
+
+    m_DeviceView->GetSummary(Summary);
+    m_Panes.Summary(Summary);
 }
 
 LRESULT
@@ -593,6 +609,18 @@ CDeviceManager::OnCommand(_In_ WPARAM wParam,
         case IDM_ADD_HARDWARE:
         {
             m_DeviceView->OnAction(Msg);
+            break;
+        }
+
+        case IDM_PAW_SHOWPROBLEM:
+        {
+            DEVICE_SUMMARY Summary;
+            if (!m_DeviceView->IsRefreshing())
+            {
+                m_DeviceView->GetSummary(Summary);
+                if (Summary.First)
+                    m_DeviceView->ShowDevice(Summary.First);
+            }
             break;
         }
 
@@ -839,10 +867,22 @@ CDeviceManager::MainWndProc(_In_ HWND hwnd,
         case WM_REFRESH_COMPLETE:
         {
             This->m_DeviceView->OnRefreshComplete();
+            if (!This->m_DeviceView->IsRefreshing())
+                This->UpdateSummary();
 
             if (This->m_ClosePending && !This->m_DeviceView->IsRefreshing())
                 DestroyWindow(hwnd);
             break;
+        }
+
+        case WM_THEMECHANGED:
+        case WM_SYSCOLORCHANGE:
+        case WM_SETTINGCHANGE:
+        {
+            This->m_Panes.LoadLook();
+            if (msg == WM_THEMECHANGED)
+                This->OnSize();
+            goto HandleDefaultMessage;
         }
 
         case WM_ENTERMENULOOP:

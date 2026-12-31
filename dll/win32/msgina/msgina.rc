@@ -21,9 +21,12 @@ IDI_LOCKICON ICON "resources/115.ico"
 IDI_ROSLOGO_FLAG BITMAP "resources/reactos_flag.bmp"
 IDI_DLG_BG BITMAP "resources/dlg_bg.bmp"
 IDB_IMAGE_STRIP BITMAP "resources/image_strip.bmp"
+IDB_WELCOME_USER BITMAP "../../../base/shell/explorer/res/bmp/pawuser.bmp"
 
 /* UTF-8 */
 #pragma code_page(65001)
+
+#include "lang/paw.rc"
 
 #ifdef LANGUAGE_BG_BG
     #include "lang/bg-BG.rc"

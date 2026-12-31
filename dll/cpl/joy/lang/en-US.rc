@@ -78,7 +78,7 @@ END
 STRINGTABLE
 BEGIN
     IDS_CPLSYSTEMNAME "Game Controllers"
-    IDS_CPLSYSTEMDESCRIPTION "Add, remove, and configure game controller hardware such as joysticks and gamepads."
+    IDS_CPLSYSTEMDESCRIPTION "Check and set up gamepads and joysticks."
     IDS_CONTROLLER "Controller"
     IDS_STATUS "Status"
     IDS_NONE "(None)"

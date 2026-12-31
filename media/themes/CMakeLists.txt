@@ -14,3 +14,8 @@ add_subdirectory(Modern)
 add_subdirectory(MoonGlass)
 add_subdirectory(RainyWindow)
 add_subdirectory(SunnyHills)
+
+# The small pictures on the Themes page of Display Properties (media/pawos/theme/make_previews.py)
+foreach(_look CassetteSunset ClockworkCabin CopperCoat DeepBlue FreshTracks MidnightRune MoonGlass RainyWindow SunnyHills)
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/${_look}/preview.jpg DESTINATION reactos/Resources/Themes/${_look} FOR all)
+endforeach()
