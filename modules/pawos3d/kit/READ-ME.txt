@@ -10,7 +10,7 @@ What it is: the open parts that turn DirectX, Vulkan and OpenGL into pictures. T
 4. Whatever happens, double-click 3-save-logs. It makes the folder logs-for-claude. Zip it and drop it in the chat.
 5. The long shot, only on a PC with an AMD chip and with your files saved elsewhere: first start-amd in the folder paw-amd, then 4-try-the-amd-chip. If both cubes spin, do step 3 again. If the PC froze, restart it and run 1-get-ready, then 3-save-logs. This has never run on a real chip.
 
-The Sims 2 (Legacy Collection, 17 GB, a 32-bit game with DirectX 9): never tried here, because nobody here owns it. Other 32-bit DirectX 9 programs draw correctly.
+The Sims 2 (Legacy Collection, 17 GB, a 32-bit game with DirectX 9): never tried yet, because Claude has no copy to test with. Other 32-bit DirectX 9 programs draw correctly.
 - Start it with 2-play the first time. The kit then asks for a small window (800x600) by itself.
 - In the game's options, put every graphics setting on the lowest first. The game may believe it has a much stronger card than it has.
 - Be patient: loading can take many minutes. If nothing at all changes for 15 minutes, close it and do step 4.

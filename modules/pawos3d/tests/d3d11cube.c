@@ -20,5 +20,5 @@ int main(int ac,char**av){int secs=ac>1?atoi(av[1]):0;AddVectoredExceptionHandle
  D3D11_VIEWPORT vp={0,0,480,360,0,1};UINT st=24,of=0;float bg[4]={.03f,.04f,.10f,1},m[16];double t0=now();int frames=0;
  while(!quit&&(!secs||now()-t0<secs)){pump();matrix(m,now()-t0,480.f/360,1);ID3D11DeviceContext_UpdateSubresource(c,(ID3D11Resource*)cb,0,0,m,0,0);ID3D11DeviceContext_OMSetRenderTargets(c,1,&rt,0);ID3D11DeviceContext_ClearRenderTargetView(c,rt,bg);
   ID3D11DeviceContext_IASetInputLayout(c,il);ID3D11DeviceContext_IASetPrimitiveTopology(c,D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);ID3D11DeviceContext_IASetVertexBuffers(c,0,1,&b,&st,&of);ID3D11DeviceContext_VSSetShader(c,vs,0,0);ID3D11DeviceContext_VSSetConstantBuffers(c,0,1,&cb);ID3D11DeviceContext_PSSetShader(c,ps,0,0);ID3D11DeviceContext_RSSetState(c,rs);ID3D11DeviceContext_RSSetViewports(c,1,&vp);
-  ID3D11DeviceContext_Draw(c,36,0);T(IDXGISwapChain_Present(sw,0,0));if(!frames++)say("first frame shown");timing(w,"DirectX 11 cube");}
+  ID3D11DeviceContext_Draw(c,36,0);T(IDXGISwapChain_Present(sw,0,0));if(!frames++){say("first frame shown after %.1f s",now()-t0);t0=now();}timing(w,"DirectX 11 cube");}
  say("d3d11cube: %d frames, bye",frames);return 0;}
