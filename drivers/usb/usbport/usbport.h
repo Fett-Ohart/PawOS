@@ -274,6 +274,8 @@ typedef struct _USBPORT_TRANSFER {
   LIST_ENTRY SplitLink; // for splitted transfers
   ULONG Period;
   PUSBPORT_ISO_BLOCK IsoBlockPtr; // pointer on IsoBlock
+  LIST_ENTRY ReportLink; // ReportedTransferList, guarded by DoneTransferSpinLock
+  BOOLEAN IsReported; // an xHCI miniport has finished it, TransferList still has it
   // SgList should be LAST field
   USBPORT_SCATTER_GATHER_LIST SgList; // variable length
   //USBPORT_ISO_BLOCK IsoBlock; // variable length
@@ -348,6 +350,7 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
   KSPIN_LOCK MapTransferSpinLock;
   LIST_ENTRY DoneTransferList;
   KSPIN_LOCK DoneTransferSpinLock;
+  LIST_ENTRY ReportedTransferList;
   KDPC TransferFlushDpc;
   KSPIN_LOCK FlushTransferSpinLock;
   KSPIN_LOCK FlushPendingTransferSpinLock;
@@ -400,9 +403,9 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
 
   /* Miniport extension should be aligned on 0x100 */
 #ifndef _WIN64
-  ULONG Padded[64];
+  ULONG Padded[62];
 #else
-  ULONG Padded[30];
+  ULONG Padded[26];
 #endif
 
 } USBPORT_DEVICE_EXTENSION, *PUSBPORT_DEVICE_EXTENSION;

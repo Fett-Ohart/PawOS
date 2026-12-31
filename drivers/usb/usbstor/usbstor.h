@@ -323,10 +323,9 @@ USBSTOR_QueueAddIrp(
     IN PIRP Irp);
 
 VOID
-NTAPI
-USBSTOR_CancelIo(
-    IN  PDEVICE_OBJECT DeviceObject,
-    IN  PIRP Irp);
+USBSTOR_StartRequest(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp);
 
 VOID
 USBSTOR_QueueInitialize(

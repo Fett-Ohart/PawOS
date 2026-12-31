@@ -899,6 +899,41 @@ USBPORT_DoneTransfer(IN PUSBPORT_TRANSFER Transfer)
     DPRINT_CORE("USBPORT_DoneTransfer: exit\n");
 }
 
+static
+VOID
+USBPORT_FinishMiniportTransfer(IN PUSBPORT_TRANSFER Transfer,
+                               IN USBD_STATUS USBDStatus,
+                               IN ULONG TransferLength);
+
+/* An xHCI miniport reports finished transfers from its event ring, on any
+ * processor and without the lock of the endpoint. The transfer list belongs to
+ * that lock, so the transfers are taken off the list here, where it can be
+ * acquired. */
+static
+VOID
+USBPORT_FlushReportedTransfers(IN PUSBPORT_DEVICE_EXTENSION FdoExtension)
+{
+    PUSBPORT_TRANSFER Transfer;
+    PUSBPORT_ENDPOINT Endpoint;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    while ((Entry = ExInterlockedRemoveHeadList(&FdoExtension->ReportedTransferList,
+                                                &FdoExtension->DoneTransferSpinLock)))
+    {
+        Transfer = CONTAINING_RECORD(Entry, USBPORT_TRANSFER, ReportLink);
+
+        /* The endpoint stays as long as the transfer is on its list */
+        Endpoint = Transfer->Endpoint;
+
+        KeAcquireSpinLock(&Endpoint->EndpointSpinLock, &OldIrql);
+        USBPORT_FinishMiniportTransfer(Transfer,
+                                       Transfer->USBDStatus,
+                                       Transfer->CompletedTransferLen);
+        KeReleaseSpinLock(&Endpoint->EndpointSpinLock, OldIrql);
+    }
+}
+
 VOID
 NTAPI
 USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
@@ -915,6 +950,8 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
 
     FdoExtension = FdoDevice->DeviceExtension;
     DoneTransferList = &FdoExtension->DoneTransferList;
+
+    USBPORT_FlushReportedTransfers(FdoExtension);
 
     while (TRUE)
     {
@@ -2504,6 +2541,7 @@ USBPORT_AddDevice(IN PDRIVER_OBJECT DriverObject,
 
     InitializeListHead(&FdoExtension->EndpointList);
     InitializeListHead(&FdoExtension->DoneTransferList);
+    InitializeListHead(&FdoExtension->ReportedTransferList);
     InitializeListHead(&FdoExtension->WorkerList);
     InitializeListHead(&FdoExtension->EpStateChangeList);
     InitializeListHead(&FdoExtension->MapTransferList);
@@ -2546,10 +2584,8 @@ USBPORT_MiniportCompleteTransfer(IN PVOID MiniPortExtension,
                                  IN ULONG TransferLength)
 {
     PUSBPORT_TRANSFER Transfer;
-    PUSBPORT_TRANSFER ParentTransfer;
-    PUSBPORT_TRANSFER SplitTransfer;
-    PLIST_ENTRY SplitHead;
-    PLIST_ENTRY Entry;
+    PUSBPORT_DEVICE_EXTENSION FdoExtension;
+    BOOLEAN IsNew;
     KIRQL OldIrql;
 
     DPRINT_CORE("USBPORT_MiniportCompleteTransfer: USBDStatus - %x, TransferLength - %x\n",
@@ -2559,6 +2595,46 @@ USBPORT_MiniportCompleteTransfer(IN PVOID MiniPortExtension,
     Transfer = CONTAINING_RECORD(TransferParameters,
                                  USBPORT_TRANSFER,
                                  TransferParameters);
+
+    FdoExtension = Transfer->Endpoint->FdoDevice->DeviceExtension;
+
+    if (!(FdoExtension->MiniPortInterface->Packet.MiniPortFlags & USB_MINIPORT_FLAGS_USB3))
+    {
+        /* Called by PollEndpoint, which holds the lock of the endpoint */
+        USBPORT_FinishMiniportTransfer(Transfer, USBDStatus, TransferLength);
+        return;
+    }
+
+    KeAcquireSpinLock(&FdoExtension->DoneTransferSpinLock, &OldIrql);
+
+    IsNew = !Transfer->IsReported;
+
+    if (IsNew)
+    {
+        Transfer->IsReported = TRUE;
+        Transfer->USBDStatus = USBDStatus;
+        Transfer->CompletedTransferLen = TransferLength;
+        InsertTailList(&FdoExtension->ReportedTransferList, &Transfer->ReportLink);
+    }
+
+    KeReleaseSpinLock(&FdoExtension->DoneTransferSpinLock, OldIrql);
+
+    if (IsNew && !KeInsertQueueDpc(&FdoExtension->TransferFlushDpc, NULL, NULL))
+        KeInsertQueueDpc(&FdoExtension->WorkerRequestDpc, NULL, NULL);
+}
+
+/* The caller holds the lock of the endpoint */
+static
+VOID
+USBPORT_FinishMiniportTransfer(IN PUSBPORT_TRANSFER Transfer,
+                               IN USBD_STATUS USBDStatus,
+                               IN ULONG TransferLength)
+{
+    PUSBPORT_TRANSFER ParentTransfer;
+    PUSBPORT_TRANSFER SplitTransfer;
+    PLIST_ENTRY SplitHead;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
 
     Transfer->Flags |= TRANSFER_FLAG_COMPLETED;
     Transfer->CompletedTransferLen = TransferLength;

@@ -263,6 +263,9 @@ USBPORT_EndpointHasQueuedTransfers(IN PDEVICE_OBJECT FdoDevice,
 
     KeAcquireSpinLock(&Endpoint->EndpointSpinLock, &Endpoint->EndpointOldIrql);
 
+    if (TransferCount)
+        *TransferCount = 0;
+
     if (!IsListEmpty(&Endpoint->PendingTransferList))
         Result = TRUE;
 
@@ -272,8 +275,6 @@ USBPORT_EndpointHasQueuedTransfers(IN PDEVICE_OBJECT FdoDevice,
 
         if (TransferCount)
         {
-            *TransferCount = 0;
-
             for (Entry = Endpoint->TransferList.Flink;
                  Entry && Entry != &Endpoint->TransferList;
                  Entry = Transfer->TransferLink.Flink)
@@ -1537,7 +1538,13 @@ USBPORT_DmaEndpointPaused(IN PDEVICE_OBJECT FdoDevice,
                                      USBPORT_TRANSFER,
                                      TransferLink);
 
-        if (Transfer->Flags & (TRANSFER_FLAG_CANCELED | TRANSFER_FLAG_ABORTED))
+        if (Transfer->IsReported)
+        {
+            /* The controller was faster than the cancel request and
+             * USBPORT_FlushReportedTransfers is about to complete it */
+            Entry = Transfer->TransferLink.Flink;
+        }
+        else if (Transfer->Flags & (TRANSFER_FLAG_CANCELED | TRANSFER_FLAG_ABORTED))
         {
             if (Transfer->Flags & TRANSFER_FLAG_ISO &&
                 Transfer->Flags & TRANSFER_FLAG_SUBMITED &&
@@ -1569,6 +1576,13 @@ USBPORT_DmaEndpointPaused(IN PDEVICE_OBJECT FdoDevice,
                                       &CompletedLen);
 
                 KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, OldIrql);
+
+                if (Transfer->IsReported)
+                {
+                    /* It finished on another processor in the meantime */
+                    Entry = Transfer->TransferLink.Flink;
+                    continue;
+                }
 
                 if (Transfer->Flags & TRANSFER_FLAG_ISO)
                 {
