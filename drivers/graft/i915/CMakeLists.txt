@@ -5,4 +5,6 @@
 if(GRAFT_I915)
     set_source_files_properties(${GRAFT_I915} PROPERTIES EXTERNAL_OBJECT TRUE)
     add_grafted_driver(lxi915 plain/plain_glue.c ${GRAFT_I915} lxi915.rc "Intel graphics, up to 2024 (Linux i915 driver, grafted)")
+    # the same as a graphics driver for NT's desktop
+    add_grafted_driver(lxi915v video/video_glue.c ${GRAFT_I915} lxi915.rc "Intel graphics, up to 2024 (Linux i915 driver, grafted)" videoprt)
 endif()

@@ -191,7 +191,7 @@ function(add_grafted_driver _name _glue _obj _rc _description)
     else()
         set(_door ${GRAFT_DIR}/door/door_nt.c)
     endif()
-    add_library(${_name}_host OBJECT ${GRAFT_DIR}/core/host_nt.c ${_door})
+    add_library(${_name}_host OBJECT ${GRAFT_DIR}/core/host_nt.c ${GRAFT_DIR}/core/interrupt_nt.c ${_door})
     target_include_directories(${_name}_host PRIVATE ${GRAFT_DIR}/include)
     target_compile_definitions(${_name}_host PRIVATE GRAFT_KERNEL)
     target_link_libraries(${_name}_host PRIVATE ${PSEH_LIB}) # brings the compiler's helper for _SEH2_TRY; without it the "catch" is silently left out

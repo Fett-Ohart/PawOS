@@ -63,9 +63,9 @@ out:
 	return NULL;
 }
 
-BORDER void *kpi_drm_probe(const struct kpi_pci_info *info, void *host)
+BORDER void *kpi_drm_probe(const struct kpi_pci_info *info, void **dev)
 {
-	struct pci_dev *pci = graft_pci_probe(info, NULL);
+	struct pci_dev *pci = graft_pci_probe(info, dev);
 	if (!IS_ERR(pci)) return look(pci);
 	printk("graft: no Linux driver took the card %04x:%04x (%ld)\n", info->vendor, info->device, PTR_ERR(pci));
 	return NULL;

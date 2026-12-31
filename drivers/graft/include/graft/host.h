@@ -52,6 +52,10 @@ BORDER void  host_log(const char *line);
 void host_log_open(void *registry_path); /* DriverEntry's second parameter; the value LogFile there names the file */
 void host_log_close(void);
 int host_registry_text(void *registry_path, const unsigned short *name, char *text, size_t size); /* 1: found */
+struct kpi_pci_info;
+void *host_irq_start(void *owner, struct kpi_pci_info *info, int number, void **dev); /* core/interrupt_nt.c. Interrupts reach Linux once *dev is filled */
+void host_irq_stop(void *irq);
+void *host_first_device(void *driver);
 #endif
 
 /* Nonpaged and zeroed. Up to DISPATCH_LEVEL. */
@@ -190,7 +194,7 @@ BORDER void host_panic(const char *why);
 struct kpi_mode { h_u32 width, height, hz, pitch; };
 struct kpi_screen { h_u32 width, height, pitch, bpp; h_u64 phys, size; void *virt; }; /* virt: the picture isn't in one piece of real memory, but it is here */
 BORDER int kpi_start(void);                                          /* once, before anything else here */
-BORDER void *kpi_drm_probe(const struct kpi_pci_info *info, void *host);
+BORDER void *kpi_drm_probe(const struct kpi_pci_info *info, void **dev); /* *dev: as for kpi_pci_probe */
 BORDER int kpi_drm_modes(void *kpi, struct kpi_mode *list, int max);  /* returns how many */
 BORDER int kpi_drm_set_mode(void *kpi, h_u32 width, h_u32 height, h_u32 bpp, struct kpi_screen *out);
 BORDER void kpi_drm_off(void *kpi);
