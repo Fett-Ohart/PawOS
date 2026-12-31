@@ -639,3 +639,211 @@ GetPackageFamilyName(
     *packageFamilyNameLength = 0;
     return 15700; /* APPMODEL_ERROR_NO_PACKAGE */
 }
+
+#ifdef _M_AMD64
+
+/*
+ * Contexts with room for the wide registers. The kernel only hands out the
+ * classic ones (x87 and SSE), and that is what we say: .NET and others then
+ * leave the wide registers alone while they look at a stopped thread.
+ */
+#define XSTATE_CLASSIC 3
+
+DWORD64
+WINAPI
+GetEnabledXStateFeatures(VOID)
+{
+    return XSTATE_CLASSIC;
+}
+
+BOOL
+WINAPI
+InitializeContext(
+    _Out_writes_bytes_opt_(*ContextLength) PVOID Buffer,
+    _In_ DWORD ContextFlags,
+    _Out_ PCONTEXT *Context,
+    _Inout_ PDWORD ContextLength)
+{
+    const DWORD Needed = sizeof(CONTEXT) + 15;
+    PCONTEXT Aligned;
+
+    if (!Buffer || *ContextLength < Needed)
+    {
+        *ContextLength = Needed;
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+    if ((ContextFlags & CONTEXT_XSTATE) == CONTEXT_XSTATE)
+        ContextFlags &= ~(CONTEXT_XSTATE & ~CONTEXT_AMD64);
+
+    Aligned = (PCONTEXT)(((ULONG_PTR)Buffer + 15) & ~(ULONG_PTR)15);
+    ZeroMemory(Aligned, sizeof(*Aligned));
+    Aligned->ContextFlags = ContextFlags;
+    *Context = Aligned;
+    return TRUE;
+}
+
+BOOL
+WINAPI
+CopyContext(
+    _Inout_ PCONTEXT Destination,
+    _In_ DWORD ContextFlags,
+    _In_ PCONTEXT Source)
+{
+    ContextFlags &= ~CONTEXT_AMD64;
+    if (!(Destination->ContextFlags & CONTEXT_AMD64) || !(Source->ContextFlags & CONTEXT_AMD64) ||
+        (ContextFlags & 0x40))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (ContextFlags & CONTEXT_CONTROL)
+    {
+        Destination->SegCs = Source->SegCs;
+        Destination->SegSs = Source->SegSs;
+        Destination->EFlags = Source->EFlags;
+        Destination->Rsp = Source->Rsp;
+        Destination->Rip = Source->Rip;
+    }
+    if (ContextFlags & CONTEXT_INTEGER & ~CONTEXT_AMD64)
+    {
+        Destination->Rax = Source->Rax;
+        Destination->Rcx = Source->Rcx;
+        Destination->Rdx = Source->Rdx;
+        Destination->Rbx = Source->Rbx;
+        Destination->Rbp = Source->Rbp;
+        Destination->Rsi = Source->Rsi;
+        Destination->Rdi = Source->Rdi;
+        Destination->R8 = Source->R8;
+        Destination->R9 = Source->R9;
+        Destination->R10 = Source->R10;
+        Destination->R11 = Source->R11;
+        Destination->R12 = Source->R12;
+        Destination->R13 = Source->R13;
+        Destination->R14 = Source->R14;
+        Destination->R15 = Source->R15;
+    }
+    if (ContextFlags & CONTEXT_SEGMENTS & ~CONTEXT_AMD64)
+    {
+        Destination->SegDs = Source->SegDs;
+        Destination->SegEs = Source->SegEs;
+        Destination->SegFs = Source->SegFs;
+        Destination->SegGs = Source->SegGs;
+    }
+    if (ContextFlags & CONTEXT_FLOATING_POINT & ~CONTEXT_AMD64)
+    {
+        Destination->MxCsr = Source->MxCsr;
+        Destination->FltSave = Source->FltSave;
+    }
+    if (ContextFlags & CONTEXT_DEBUG_REGISTERS & ~CONTEXT_AMD64)
+    {
+        Destination->Dr0 = Source->Dr0;
+        Destination->Dr1 = Source->Dr1;
+        Destination->Dr2 = Source->Dr2;
+        Destination->Dr3 = Source->Dr3;
+        Destination->Dr6 = Source->Dr6;
+        Destination->Dr7 = Source->Dr7;
+    }
+    Destination->ContextFlags |= CONTEXT_AMD64 | ContextFlags;
+    return TRUE;
+}
+
+BOOL
+WINAPI
+GetXStateFeaturesMask(
+    _In_ PCONTEXT Context,
+    _Out_ PDWORD64 FeatureMask)
+{
+    *FeatureMask = (Context->ContextFlags & CONTEXT_FLOATING_POINT & ~CONTEXT_AMD64) ? XSTATE_CLASSIC : 0;
+    return (Context->ContextFlags & CONTEXT_AMD64) != 0;
+}
+
+BOOL
+WINAPI
+SetXStateFeaturesMask(
+    _Inout_ PCONTEXT Context,
+    _In_ DWORD64 FeatureMask)
+{
+    if (!(Context->ContextFlags & CONTEXT_AMD64) || (FeatureMask & ~(DWORD64)XSTATE_CLASSIC))
+        return FALSE;
+    if (FeatureMask)
+        Context->ContextFlags |= CONTEXT_FLOATING_POINT;
+    return TRUE;
+}
+
+PVOID
+WINAPI
+LocateXStateFeature(
+    _In_ PCONTEXT Context,
+    _In_ DWORD FeatureId,
+    _Out_opt_ PDWORD Length)
+{
+    if (!(Context->ContextFlags & CONTEXT_AMD64) || FeatureId > 1)
+        return NULL;
+    if (Length)
+        *Length = FeatureId ? sizeof(Context->FltSave.XmmRegisters) : FIELD_OFFSET(XMM_SAVE_AREA32, XmmRegisters);
+    return FeatureId ? (PVOID)Context->FltSave.XmmRegisters : (PVOID)&Context->FltSave;
+}
+
+#endif /* _M_AMD64 */
+
+/* PawOS has one group of processors */
+BOOL
+WINAPI
+SetThreadIdealProcessorEx(
+    _In_ HANDLE hThread,
+    _In_ PPROCESSOR_NUMBER lpIdealProcessor,
+    _Out_opt_ PPROCESSOR_NUMBER lpPreviousIdealProcessor)
+{
+    DWORD Previous;
+
+    if (lpIdealProcessor->Group || lpIdealProcessor->Reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    Previous = SetThreadIdealProcessor(hThread, lpIdealProcessor->Number);
+    if (Previous == (DWORD)-1)
+        return FALSE;
+    if (lpPreviousIdealProcessor)
+    {
+        ZeroMemory(lpPreviousIdealProcessor, sizeof(*lpPreviousIdealProcessor));
+        lpPreviousIdealProcessor->Number = (BYTE)Previous;
+    }
+    return TRUE;
+}
+
+BOOL
+WINAPI
+GetThreadIdealProcessorEx(
+    _In_ HANDLE hThread,
+    _Out_ PPROCESSOR_NUMBER lpIdealProcessor)
+{
+    /* This number changes nothing and only asks */
+    DWORD Current = SetThreadIdealProcessor(hThread, MAXIMUM_PROCESSORS);
+
+    if (Current == (DWORD)-1)
+        return FALSE;
+    ZeroMemory(lpIdealProcessor, sizeof(*lpIdealProcessor));
+    lpIdealProcessor->Number = (BYTE)Current;
+    return TRUE;
+}
+
+BOOL
+WINAPI
+GetNumaProcessorNodeEx(
+    _In_ PPROCESSOR_NUMBER Processor,
+    _Out_ PUSHORT NodeNumber)
+{
+    UCHAR Node;
+
+    if (Processor->Group || Processor->Reserved || !GetNumaProcessorNode(Processor->Number, &Node))
+    {
+        *NodeNumber = 0xFFFF;
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    *NodeNumber = Node;
+    return TRUE;
+}
