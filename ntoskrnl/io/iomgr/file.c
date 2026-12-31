@@ -329,18 +329,18 @@ IopCheckTopDeviceHint(IN OUT PDEVICE_OBJECT * DeviceObject,
     return STATUS_INVALID_DEVICE_OBJECT_PARAMETER;
 }
 
+static
 NTSTATUS
-NTAPI
-IopParseDevice(IN PVOID ParseObject,
-               IN PVOID ObjectType,
-               IN OUT PACCESS_STATE AccessState,
-               IN KPROCESSOR_MODE AccessMode,
-               IN ULONG Attributes,
-               IN OUT PUNICODE_STRING CompleteName,
-               IN OUT PUNICODE_STRING RemainingName,
-               IN OUT PVOID Context,
-               IN PSECURITY_QUALITY_OF_SERVICE SecurityQos OPTIONAL,
-               OUT PVOID *Object)
+IopOpenOnDevice(IN PVOID ParseObject,
+                IN PVOID ObjectType,
+                IN OUT PACCESS_STATE AccessState,
+                IN KPROCESSOR_MODE AccessMode,
+                IN ULONG Attributes,
+                IN OUT PUNICODE_STRING CompleteName,
+                IN OUT PUNICODE_STRING RemainingName,
+                IN OUT PVOID Context,
+                IN PSECURITY_QUALITY_OF_SERVICE SecurityQos OPTIONAL,
+                OUT PVOID *Object)
 {
     POPEN_PACKET OpenPacket = (POPEN_PACKET)Context;
     PDEVICE_OBJECT OriginalDeviceObject = (PDEVICE_OBJECT)ParseObject;
@@ -1322,6 +1322,68 @@ IopParseDevice(IN PVOID ParseObject,
         OpenPacket->ParseCheck = TRUE;
         return Status;
     }
+}
+
+NTSTATUS
+NTAPI
+IopParseDevice(IN PVOID ParseObject,
+               IN PVOID ObjectType,
+               IN OUT PACCESS_STATE AccessState,
+               IN KPROCESSOR_MODE AccessMode,
+               IN ULONG Attributes,
+               IN OUT PUNICODE_STRING CompleteName,
+               IN OUT PUNICODE_STRING RemainingName,
+               IN OUT PVOID Context,
+               IN PSECURITY_QUALITY_OF_SERVICE SecurityQos OPTIONAL,
+               OUT PVOID *Object)
+{
+    POPEN_PACKET OpenPacket = (POPEN_PACKET)Context;
+    PFILE_OBJECT Folder;
+    PDEVICE_OBJECT Volume = ParseObject;
+    UNICODE_STRING NewName;
+    NTSTATUS Status;
+
+    /* PawOS: a stubborn program's file may have a tidier place (see pawpath.c) */
+    if (IopValidateOpenPacket(OpenPacket) &&
+        OpenPacket->CreateFileType == CreateFileTypeNone &&
+        !OpenPacket->TraversedMountPoint &&
+        !(OpenPacket->CreateOptions & FILE_OPEN_BY_FILE_ID))
+    {
+        Folder = OpenPacket->RelatedFileObject;
+        if (Folder)
+            Volume = Folder->DeviceObject;
+
+        if (IopAskPathGate(Volume, Folder, RemainingName, &NewName))
+        {
+            /* The new name is a full one, so it doesn't start from that folder any more */
+            OpenPacket->RelatedFileObject = NULL;
+            Status = IopOpenOnDevice(Volume,
+                                     ObjectType,
+                                     AccessState,
+                                     AccessMode,
+                                     Attributes,
+                                     CompleteName,
+                                     &NewName,
+                                     Context,
+                                     SecurityQos,
+                                     Object);
+            if (Status != STATUS_REPARSE)
+                OpenPacket->RelatedFileObject = Folder;
+            ExFreePool(NewName.Buffer);
+            return Status;
+        }
+    }
+
+    return IopOpenOnDevice(ParseObject,
+                           ObjectType,
+                           AccessState,
+                           AccessMode,
+                           Attributes,
+                           CompleteName,
+                           RemainingName,
+                           Context,
+                           SecurityQos,
+                           Object);
 }
 
 NTSTATUS

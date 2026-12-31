@@ -1,0 +1,49 @@
+# PawOS tidy folders
+#
+# Folders that games make in My Documents. PawOS gives each of them the same name in Saved Games
+# instead, for every program alike, so tools and mod managers find them too. A folder that is
+# already in My Documents stays there.
+#
+# folder in My Documents = the game, or * for many games
+# Written from memory by us, not copied from a list of somebody else. Add your own in the
+# registry: HKCU\Software\Rune Paw\PawOS\Tidy, a text value with the folder as its name and the
+# game as its text. An empty text switches a line of this file off.
+
+My Games = *
+4A Games = *
+Assetto Corsa = Assetto Corsa
+American Truck Simulator = American Truck Simulator
+Avalanche Studios = *
+Baldur's Gate - Enhanced Edition = Baldur's Gate: Enhanced Edition
+Baldur's Gate II - Enhanced Edition = Baldur's Gate II: Enhanced Edition
+Battlefield 3 = Battlefield 3
+Battlefield 4 = Battlefield 4
+Battlefield 1 = Battlefield 1
+BioWare = *
+Bioshock = BioShock
+Bioshock2 = BioShock 2
+Diablo III = Diablo III
+EA Games = *
+Egosoft = *
+Electronic Arts = *
+Euro Truck Simulator 2 = Euro Truck Simulator 2
+Guild Wars 2 = Guild Wars 2
+Heroes of the Storm = Heroes of the Storm
+Icewind Dale - Enhanced Edition = Icewind Dale: Enhanced Edition
+Klei = *
+Larian Studios = *
+Mount and Blade II Bannerlord = Mount & Blade II: Bannerlord
+NBGI = *
+Overwatch = Overwatch
+Paradox Interactive = *
+Planescape Torment - Enhanced Edition = Planescape: Torment: Enhanced Edition
+Rockstar Games = *
+Square Enix = *
+StarCraft II = StarCraft II
+Telltale Games = *
+The Witcher = The Witcher: Enhanced Edition
+The Witcher 3 = The Witcher 3: Wild Hunt
+Ubisoft = *
+Warcraft III = Warcraft III
+WB Games = *
+Witcher 2 = The Witcher 2: Assassins of Kings

@@ -1,0 +1,286 @@
+/*
+ * PROJECT:     PawOS Games folder
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Tells games from other programs and finds the folder that belongs to one
+ * COPYRIGHT:   Copyright 2026 Rune Paw
+ *
+ * No Windows headers in here, so tests/shelf_test.cpp can run on any computer.
+ */
+
+#pragma once
+
+#include <string>
+#include <vector>
+#include <wctype.h>
+
+namespace Shelf
+{
+
+typedef std::wstring Text;
+typedef std::vector<Text> Texts;
+
+inline Text Lower(Text text)
+{
+    for (size_t i = 0; i < text.size(); i++)
+        text[i] = (wchar_t)towlower(text[i]);
+    return text;
+}
+
+inline bool Same(const Text &a, const Text &b)
+{
+    return Lower(a) == Lower(b);
+}
+
+inline Text Trim(const Text &text)
+{
+    size_t from = 0, to = text.size();
+    while (from < to && (iswspace(text[from]) || text[from] == 0xFEFF))
+        from++;
+    while (to > from && iswspace(text[to - 1]))
+        to--;
+    return text.substr(from, to - from);
+}
+
+/* "The Witcher(R) 3: Wild Hunt" -> "thewitcher3wildhunt" */
+inline Text Plain(const Text &name)
+{
+    Text out;
+    for (size_t i = 0; i < name.size(); i++)
+    {
+        if (name[i] == L'&')
+            out += L"and";
+        else if (iswalnum(name[i]))
+            out += (wchar_t)towlower(name[i]);
+    }
+    return out;
+}
+
+/* "Some Game version 1.2" and "Some Game 1.2.3" -> "Some Game". A number without a dot belongs to the name */
+inline Text WithoutVersion(const Text &name)
+{
+    for (size_t i = 1; i < name.size(); i++)
+    {
+        if (name[i - 1] != L' ')
+            continue;
+        size_t at = i;
+        if (Lower(name.substr(at, 8)) == L"version ")
+            return Trim(name.substr(0, i));
+        if (towlower(name[at]) == L'v')
+            at++;
+        size_t digits = at;
+        while (digits < name.size() && iswdigit(name[digits]))
+            digits++;
+        if (digits > at && digits + 1 < name.size() && name[digits] == L'.' && iswdigit(name[digits + 1]))
+            return Trim(name.substr(0, i));
+    }
+    return Trim(name);
+}
+
+/* A title as the name of a folder: "Baldur's Gate: II?" -> "Baldur's Gate - II" */
+inline Text FolderName(const Text &title)
+{
+    Text out;
+    for (size_t i = 0; i < title.size() && out.size() < 80; i++)
+    {
+        wchar_t c = title[i];
+        if (c == 0xAE || c == 0xA9 || c == 0x2122 || c < L' ')
+            continue;
+        if (c == L':')
+            out += (!out.empty() && out[out.size() - 1] != L' ') ? L" -" : L"-";
+        else if (c == L'/' || c == L'\\' || c == L'|')
+            out += L'-';
+        else if (c == L'*' || c == L'?' || c == L'"' || c == L'<' || c == L'>')
+            continue;
+        else
+            out += c;
+    }
+    out = Trim(out);
+    while (!out.empty() && (out[out.size() - 1] == L'.' || out[out.size() - 1] == L' '))
+        out.erase(out.size() - 1);
+    /* the names Windows keeps for itself */
+    static const wchar_t *const taken[] = { L"con", L"prn", L"aux", L"nul", L"com1", L"com2", L"com3", L"com4", L"lpt1", L"lpt2" };
+    for (size_t i = 0; i < sizeof(taken) / sizeof(taken[0]); i++)
+        if (Lower(out) == taken[i])
+            out += L" game";
+    return out;
+}
+
+/* All values with this key in one of Steam's text files:  "key"  "value" */
+inline Texts VdfValues(const Text &file, const Text &key)
+{
+    Texts found;
+    Text last;
+    bool haveKey = false;
+    for (size_t i = 0; i < file.size(); i++)
+    {
+        if (file[i] == L'{' || file[i] == L'}')
+            haveKey = false;
+        if (file[i] != L'"')
+            continue;
+        Text word;
+        for (i++; i < file.size() && file[i] != L'"'; i++)
+        {
+            if (file[i] == L'\\' && i + 1 < file.size())
+                i++;
+            word += file[i];
+        }
+        if (haveKey && Same(last, key))
+            found.push_back(word);
+        haveKey = !haveKey;
+        last = word;
+    }
+    return found;
+}
+
+/* The text of "key": "text" in Epic's flat JSON files. Letters written as \u.... are left out */
+inline Text JsonText(const Text &file, const Text &key)
+{
+    size_t at = file.find(L"\"" + key + L"\"");
+    if (at == Text::npos)
+        return Text();
+    at += key.size() + 2;
+    while (at < file.size() && iswspace(file[at]))
+        at++;
+    if (at >= file.size() || file[at] != L':')
+        return Text();
+    for (at++; at < file.size() && iswspace(file[at]); at++)
+        ;
+    if (at >= file.size() || file[at] != L'"')
+        return Text();
+    Text out;
+    for (at++; at < file.size() && file[at] != L'"'; at++)
+    {
+        if (file[at] == L'\\' && at + 1 < file.size())
+        {
+            at++;
+            if (file[at] == L'u')
+            {
+                at += 4;
+                continue;
+            }
+        }
+        out += file[at];
+    }
+    return out;
+}
+
+/* Things a shop installs that nobody plays */
+inline bool IsTool(const Text &title)
+{
+    static const wchar_t *const starts[] =
+    {
+        L"steamworkscommon", L"steamlinuxruntime", L"proton", L"directx", L"microsoftvisual", L"epiconlineservices",
+        L"unrealengine", L"goggalaxy", L"steamvr"
+    };
+    Text plain = Plain(title);
+    for (size_t i = 0; i < sizeof(starts) / sizeof(starts[0]); i++)
+        if (plain.compare(0, wcslen(starts[i]), starts[i]) == 0)
+            return true;
+    return plain.empty();
+}
+
+/* Files that come with games and hardly with anything else. Careful rather than complete: a
+ * game that is missed can be added by hand, a text editor among the games looks silly */
+inline bool IsGameFile(const Text &name)
+{
+    static const wchar_t *const names[] =
+    {
+        L"steam_api.dll", L"steam_api64.dll", L"steam_appid.txt", L"galaxy.dll", L"galaxy64.dll", L"unityplayer.dll",
+        L"binkw32.dll", L"binkw64.dll", L"bink2w32.dll", L"bink2w64.dll", L"eossdk-win64-shipping.dll",
+        L"eossdk-win32-shipping.dll", L"mss32.dll", L"physxloader.dll", L"physxcore.dll"
+    };
+    Text lower = Lower(name);
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (lower == names[i])
+            return true;
+    return lower.compare(0, 8, L"goggame-") == 0;
+}
+
+/* Programs beside a game that don't start it */
+inline bool IsHelper(const Text &exe)
+{
+    static const wchar_t *const parts[] =
+    {
+        L"unins", L"setup", L"install", L"crash", L"redist", L"report", L"updat", L"dxweb", L"dotnet", L"helper",
+        L"cefprocess", L"subprocess", L"config", L"editor", L"server", L"benchmark"
+    };
+    Text lower = Lower(exe);
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
+        if (lower.find(parts[i]) != Text::npos)
+            return true;
+    return false;
+}
+
+/* What a game's own folder of saves may be called. Only whole names count */
+inline Texts SaveNames(const Text &title, const Text &installFolder)
+{
+    static const wchar_t *const vague[] =
+    {
+        L"game", L"games", L"bin", L"data", L"app", L"program", L"programs", L"saves", L"microsoft", L"temp", L"windows",
+        L"enhancededition", L"specialedition", L"definitiveedition", L"goldedition", L"gameoftheyearedition", L"remastered",
+        L"complete", L"system", L"steam", L"unity", L"publisher"
+    };
+    Texts all, names;
+    all.push_back(Plain(title));
+    size_t colon = title.rfind(L':');
+    if (colon != Text::npos)
+        all.push_back(Plain(title.substr(colon + 1)));
+    all.push_back(Plain(installFolder));
+    for (size_t i = 0; i < all.size(); i++)
+    {
+        bool usable = all[i].size() >= 3;
+        for (size_t j = 0; j < sizeof(vague) / sizeof(vague[0]); j++)
+            usable = usable && all[i] != vague[j];
+        for (size_t j = 0; j < names.size(); j++)
+            usable = usable && names[j] != all[i];
+        if (usable)
+            names.push_back(all[i]);
+    }
+    return names;
+}
+
+inline bool Matches(const Texts &saveNames, const Text &folder)
+{
+    Text plain = Plain(folder);
+    for (size_t i = 0; i < saveNames.size(); i++)
+        if (saveNames[i] == plain)
+            return true;
+    return false;
+}
+
+struct TidyLine
+{
+    Text Folder, Game;
+};
+
+/* One line of tidy.txt. False for notes, empty lines and names that aren't one plain folder */
+inline bool ReadTidyLine(const Text &line, TidyLine &out)
+{
+    Text text = Trim(line);
+    if (text.empty() || text[0] == L'#')
+        return false;
+    size_t equal = text.find(L'=');
+    if (equal == Text::npos)
+        return false;
+    out.Folder = Trim(text.substr(0, equal));
+    out.Game = Trim(text.substr(equal + 1));
+    return !out.Folder.empty() && out.Folder.find_first_of(L"\\/:*?\"<>|") == Text::npos &&
+           out.Folder[out.Folder.size() - 1] != L'.';
+}
+
+inline Texts Lines(const Text &file)
+{
+    Texts lines;
+    size_t from = 0;
+    while (from <= file.size())
+    {
+        size_t to = file.find(L'\n', from);
+        if (to == Text::npos)
+            to = file.size();
+        lines.push_back(file.substr(from, to - from));
+        from = to + 1;
+    }
+    return lines;
+}
+
+}

@@ -1928,6 +1928,8 @@ HKCU,"SOFTWARE\Microsoft\Windows\CurrentVersion\Run","kbswitch.exe",0x00020002,"
 
 ; PawOS Kit: the search box and other small comforts
 HKCU,"SOFTWARE\Microsoft\Windows\CurrentVersion\Run","pawkit.exe",0x00020002,"%SystemRoot%\system32\pawkit.exe"
+; the Games folder, and game saves out of My Documents
+HKCU,"SOFTWARE\Microsoft\Windows\CurrentVersion\Run","pawshelf.exe",0x00020002,"%SystemRoot%\system32\pawshelf.exe"
 
 HKCU,"SOFTWARE\Microsoft\Windows NT",,0x00000012
 HKCU,"SOFTWARE\Microsoft\Windows NT\CurrentVersion",,0x00000012
