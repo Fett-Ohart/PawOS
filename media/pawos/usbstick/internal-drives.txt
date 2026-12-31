@@ -6,7 +6,6 @@ uniata.sys
 uniata_comm.inf
 buslogic.sys
 scsiport.sys
-scsi.inf
 sdport.sys
 sdbus.sys
 sdbus.inf

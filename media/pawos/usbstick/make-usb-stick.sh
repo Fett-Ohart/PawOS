@@ -35,6 +35,15 @@ for line in open(lst):
     elif up.lower() == 'reactos/system32/config' and os.path.exists(w + '/hives/' + name):
         src = w + '/hives/' + name
     to = folder(up) + '/' + name
+    if up.lower() == 'reactos/inf' and name.lower() in ('scsi.inf', 'hdc.inf'):
+        # Setup wants these lists of drive controllers. Give it empty ones.
+        raw = open(src, 'rb').read(); enc = 'utf-16' if raw[:2] == b'\xff\xfe' else 'latin-1'
+        out, skip = [], False
+        for l in raw.decode(enc).splitlines():
+            if l.startswith('['): skip = l.lower().startswith('[manufacturer]')
+            if not skip or l.startswith('['): out.append(l)
+        src = w + '/' + name.lower()
+        open(src, 'w', encoding=enc, newline='\r\n').write('\n'.join(out) + '\n')
     if os.path.lexists(to): os.unlink(to)
     os.symlink(src, to)
 print('Left off the stick:', ' '.join(sorted(gone)))

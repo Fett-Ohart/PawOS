@@ -366,6 +366,7 @@ USBPORT_SetEndpointState(IN PUSBPORT_ENDPOINT Endpoint,
     PDEVICE_OBJECT FdoDevice;
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
     PUSBPORT_REGISTRATION_PACKET Packet;
+    BOOLEAN IsImmediate;
     KIRQL OldIrql;
 
     DPRINT("USBPORT_SetEndpointState: Endpoint - %p, State - %x\n",
@@ -410,6 +411,16 @@ USBPORT_SetEndpointState(IN PUSBPORT_ENDPOINT Endpoint,
         Endpoint->FrameNumber = Packet->Get32BitFrameNumber(FdoExtension->MiniPortExt);
         KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, OldIrql);
 
+        /* An xHCI controller has no schedule in memory that it walks once per
+         * frame: an endpoint is active as soon as the miniport says so. Waiting
+         * for the next frame costs two clock ticks (31 ms) for every transfer
+         * that starts on an idle endpoint, three times per disk request. */
+        IsImmediate = (Packet->MiniPortFlags & USB_MINIPORT_FLAGS_USB3) &&
+                      State == USBPORT_ENDPOINT_ACTIVE &&
+                      Endpoint->FrameNumber != 0;
+        if (IsImmediate)
+            Endpoint->FrameNumber--;
+
         KIRQL StateChangeOldIrql;
         KeAcquireSpinLock(&FdoExtension->EpStateChangeSpinLock, &StateChangeOldIrql);
 
@@ -421,6 +432,12 @@ USBPORT_SetEndpointState(IN PUSBPORT_ENDPOINT Endpoint,
         }
 
         KeReleaseSpinLock(&FdoExtension->EpStateChangeSpinLock, StateChangeOldIrql);
+
+        if (IsImmediate)
+        {
+            KeInsertQueueDpc(&FdoExtension->IsrDpc, NULL, NULL);
+            return;
+        }
 
         KeAcquireSpinLock(&FdoExtension->MiniportSpinLock, &OldIrql);
         Packet->InterruptNextSOF(FdoExtension->MiniPortExt);

@@ -197,7 +197,14 @@ MiMapPagesInZeroSpace(IN PMMPFN Pfn1,
         //
         Offset = MI_ZERO_PTES;
         PointerPte->u.Hard.PageFrameNumber = Offset;
+#ifdef CONFIG_SMP
+        /* The thread that zeroes pages can move between processors, so each of
+         * them may still have translations from the last pass. It would then
+         * zero the pages of that pass again, which others use by now. */
+        KeFlushEntireTb(TRUE, TRUE);
+#else
         KeFlushProcessTb();
+#endif
     }
 
     //
