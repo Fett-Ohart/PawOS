@@ -9,6 +9,8 @@
 
 #include <wlanapi.h>
 #include <shlwapi.h>
+#include <winioctl.h>
+#include <reactos/pawwifi.h>
 
 /*
  * The wireless icon is the only entry point to the wireless UI that a user who
@@ -28,6 +30,7 @@ static HANDLE g_hWlan = NULL;
 static int g_nLevel = -1;             /* Level currently displayed, -1 = none */
 static BOOL g_bVisible = FALSE;
 static CString g_strWirelessTooltip;
+static BOOL g_bPawWifi = FALSE;       /* The card has a driver of PawOS's own kind, with its own window */
 
 /* Signal quality (0-100) to the number of bars we light up */
 #define WIRELESS_LEVEL_HIDDEN       (-1)
@@ -89,6 +92,49 @@ CloseWlanHandle(VOID)
 }
 
 /*++
+* @name QueryPawWifi
+*
+* Cards with a driver from Linux don't go through wlansvc yet, see reactos/pawwifi.h
+*
+* @return TRUE if there is such a card, the parameters are filled in then.
+*
+*--*/
+static BOOL
+QueryPawWifi(_Out_ int *pnLevel, _Out_ CString &strTooltip)
+{
+    PAWWIFI_STATE State;
+    DWORD dwGot;
+    BOOL bOk;
+    HANDLE hCard = CreateFileW(PAWWIFI_DEVICE, GENERIC_READ | GENERIC_WRITE,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+
+    /* Opened anew each time, so the driver can stop whenever it has to */
+    if (hCard == INVALID_HANDLE_VALUE)
+        return FALSE;
+    bOk = DeviceIoControl(hCard, IOCTL_PAWWIFI_STATE, NULL, 0, &State, sizeof(State), &dwGot, NULL);
+    CloseHandle(hCard);
+    if (!bOk || dwGot < sizeof(State) || State.Name.Length > sizeof(State.Name.Name))
+        return FALSE;
+
+    *pnLevel = WIRELESS_LEVEL_DISCONNECTED;
+    strTooltip.LoadStringW(IDS_WIRELESS_NOT_CONNECTED);
+    if (State.State == PAWWIFI_ON)
+    {
+        /* -50 dBm and better is all one can wish for, at -100 there's nothing left */
+        int nQuality = State.Signal ? max(1, min(100, 2 * ((int)State.Signal + 100))) : 100;
+        WCHAR szName[sizeof(State.Name.Name) + 1];
+        int cch = MultiByteToWideChar(CP_UTF8, 0, (LPCSTR)State.Name.Name, State.Name.Length, szName, _countof(szName) - 1);
+        CStringW strFormat;
+
+        szName[cch] = UNICODE_NULL;
+        *pnLevel = nQuality >= 75 ? 4 : nQuality >= 50 ? 3 : nQuality >= 25 ? 2 : 1;
+        strFormat.LoadStringW(IDS_WIRELESS_CONNECTED_TO);
+        strTooltip.Format(strFormat, szName, nQuality);
+    }
+    return TRUE;
+}
+
+/*++
 * @name QueryWirelessState
 *
 * Works out what the icon should show: whether there is a wireless adapter at
@@ -112,6 +158,10 @@ QueryWirelessState(_Out_ int *pnLevel, _Out_ CString &strTooltip)
     WLAN_OPCODE_VALUE_TYPE opCode;
 
     *pnLevel = WIRELESS_LEVEL_HIDDEN;
+
+    g_bPawWifi = QueryPawWifi(pnLevel, strTooltip);
+    if (g_bPawWifi)
+        return;
 
     if (!OpenWlanHandle())
         return;
@@ -223,7 +273,7 @@ QueryWirelessState(_Out_ int *pnLevel, _Out_ CString &strTooltip)
 static VOID
 _RunWirelessUI(_In_ CSysTray * pSysTray)
 {
-    ShellExecuteW(pSysTray->GetHWnd(), L"open", L"wlanui.exe", NULL, NULL, SW_SHOWNORMAL);
+    ShellExecuteW(pSysTray->GetHWnd(), L"open", g_bPawWifi ? L"pawwifi.exe" : L"wlanui.exe", NULL, NULL, SW_SHOWNORMAL);
 }
 
 static VOID
