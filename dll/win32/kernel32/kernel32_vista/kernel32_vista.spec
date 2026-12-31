@@ -54,6 +54,11 @@
 @ stdcall QueryFullProcessImageNameW(ptr long ptr ptr)
 @ stdcall RegisterApplicationRecoveryCallback(ptr ptr long long)
 @ stdcall RegisterApplicationRestart(wstr long)
+@ stdcall GetApplicationRestartSettings(ptr ptr ptr ptr)
+@ stdcall UnregisterApplicationRestart()
+@ stdcall WerGetFlags(ptr ptr)
+@ stdcall WerSetFlags(long)
+@ stdcall SetFileInformationByHandle(ptr long ptr long)
 @ stdcall SetFileBandwidthReservation(ptr long long long ptr ptr)
 @ stdcall CompareStringOrdinal(ptr long ptr long long)
 
