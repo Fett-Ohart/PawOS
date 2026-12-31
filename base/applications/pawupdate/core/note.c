@@ -310,7 +310,7 @@ int pu_good_path(const char *path)
 {
     static const char *const Never[] =
     {
-        "w\\system32\\config\\", "w\\pawupdate\\", "s\\$", "s\\freeldr", "s\\loader\\", "s\\efi\\", "s\\documents and settings\\",
+        "w\\system32\\config\\", "w\\updatefiles\\", "s\\$", "s\\freeldr", "s\\loader\\", "s\\efi\\", "s\\documents and settings\\",
         "s\\users\\", "s\\system volume information\\", "s\\pagefile.sys", "s\\boot"
     };
     const char *p, *start;
