@@ -1,6 +1,6 @@
 # What the translator really does
 
-Claudio's rule: every word the translator knows is either **real**, **enough** (does less than Linux, on purpose, and
+The rule: every word the translator knows is either **real**, **enough** (does less than Linux, on purpose, and
 here is why that's fine) or **nods** (says "fine" and does nothing). Update this list with every new driver.
 Last checked: December 31, 2026, with `e100`.
 
