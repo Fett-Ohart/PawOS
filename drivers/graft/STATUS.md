@@ -90,7 +90,11 @@ All in QEMU without hardware acceleration, one processor core. Most ran on React
   At 800x600 the icons, start button and background are the same, pixel for pixel, as with ReactOS's own driver.
 - `tests/setmode.c`: all 13 sizes from 640x480 to 1920x1080, three rounds, 40 squares drawn and read back in each. 39 changes, 0 bad.
 - Then four more rounds while `nettest` ran on the grafted network driver: 10 MB each way, all correct.
+- PawOS built whole by us with `GRAFT_BOCHS=ON`: starts on both grafted drivers, 26 size changes with 0 bad, then 10 MB each way correct.
 - Found on the way: the card's 16 MB hold only one full-HD picture. So all sizes now share one piece of picture memory.
+- After many quick size changes ReactOS's taskbar can end up in the wrong place or vanish. The same test with ReactOS's own driver
+  does that too, so it isn't the graft. That run also had 2 of 38 changes with one wrong square, probably a window repainting over
+  the square between drawing and reading. So one stray square from this test means "run it again", not "broken driver".
 - Never on a real PC, never on several cores.
 
 ## Open questions
