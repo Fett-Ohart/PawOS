@@ -9,6 +9,7 @@
  */
 
 #include "k32_vista.h"
+#include <wincon.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -538,4 +539,103 @@ CreateFile2(
                        dwCreationDisposition,
                        Params->dwFileAttributes | Params->dwFileFlags | Params->dwSecurityQosFlags,
                        Params->hTemplateFile);
+}
+
+/* PawOS has no pseudo consoles yet: a program that wants to show another one's
+ * console inside its own window is told so, and uses ordinary pipes instead. */
+HRESULT
+WINAPI
+CreatePseudoConsole(
+    _In_ COORD Size,
+    _In_ HANDLE hInput,
+    _In_ HANDLE hOutput,
+    _In_ DWORD dwFlags,
+    _Out_ PVOID *phPC)
+{
+    if (!phPC || Size.X <= 0 || Size.Y <= 0)
+        return E_INVALIDARG;
+
+    *phPC = NULL;
+    return HRESULT_FROM_WIN32(ERROR_CALL_NOT_IMPLEMENTED);
+}
+
+HRESULT
+WINAPI
+ResizePseudoConsole(
+    _In_ PVOID hPC,
+    _In_ COORD Size)
+{
+    return E_INVALIDARG;
+}
+
+VOID
+WINAPI
+ClosePseudoConsole(
+    _In_ PVOID hPC)
+{
+}
+
+/* There are no app containers, so there is no name for one's objects */
+BOOL
+WINAPI
+GetAppContainerNamedObjectPath(
+    _In_opt_ HANDLE Token,
+    _In_opt_ PSID AppContainerSid,
+    _In_ ULONG ObjectPathLength,
+    _Out_writes_opt_(ObjectPathLength) LPWSTR ObjectPath,
+    _Out_ PULONG ReturnLength)
+{
+    if (ReturnLength)
+        *ReturnLength = 0;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
+BOOL
+WINAPI
+DeriveCapabilitySidsFromName(
+    _In_ LPCWSTR CapName,
+    _Out_ PSID **CapabilityGroupSids,
+    _Out_ DWORD *CapabilityGroupSidCount,
+    _Out_ PSID **CapabilitySids,
+    _Out_ DWORD *CapabilitySidCount)
+{
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
+/* Is there a DLL behind a name like "api-ms-win-core-file-l1-1-0"? */
+BOOL
+WINAPI
+IsApiSetImplemented(
+    _In_ PCSTR Contract)
+{
+    HMODULE hModule;
+
+    if (!Contract || (_strnicmp(Contract, "api-", 4) && _strnicmp(Contract, "ext-", 4)))
+        return FALSE;
+
+    hModule = LoadLibraryExA(Contract, NULL, 0);
+    if (!hModule)
+        return FALSE;
+
+    FreeLibrary(hModule);
+    return TRUE;
+}
+
+/* No process belongs to a package from the Store */
+LONG
+WINAPI
+GetPackageFamilyName(
+    _In_ HANDLE hProcess,
+    _Inout_ UINT32 *packageFamilyNameLength,
+    _Out_opt_ PWSTR packageFamilyName)
+{
+    UNREFERENCED_PARAMETER(packageFamilyName);
+
+    if (!hProcess || !packageFamilyNameLength)
+        return ERROR_INVALID_PARAMETER;
+
+    *packageFamilyNameLength = 0;
+    return 15700; /* APPMODEL_ERROR_NO_PACKAGE */
 }

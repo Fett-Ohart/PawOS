@@ -1,0 +1,83 @@
+/*
+ * PROJECT:     PawOS file guard
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     What the parts of the checker share
+ */
+
+#pragma once
+
+#define WIN32_NO_STATUS
+#include <stdarg.h>
+#include <stdlib.h>
+#include <windef.h>
+#include <winbase.h>
+#include <winreg.h>
+#include <winnls.h>
+#include <winsvc.h>
+#include <winioctl.h>
+#include <strsafe.h>
+#define NTOS_MODE_USER
+#include <ndk/iofuncs.h>
+#include <ndk/obfuncs.h>
+#include <ndk/rtlfuncs.h>
+
+#include <drivers/pawguard/pawguard.h>
+#include "odd.h"
+
+#define PG_HASH_SIZE    32
+#define PG_KEY          L"SYSTEM\\CurrentControlSet\\Services\\PawGuard\\Parameters"
+
+typedef struct _PG_FINDING
+{
+    ULONG Level;
+    WCHAR Name[PAWGUARD_MAX_NAME];
+    BYTE Hash[PG_HASH_SIZE];
+    LONG Status;                    /* why it is unreadable */
+    BOOL bByHand;                   /* the user wants it locked up, the scanner needn't agree */
+} PG_FINDING, *PPG_FINDING;
+
+/* A file to look at: one of our own handles, or a program that waits at the door */
+typedef struct _PG_SOURCE
+{
+    HANDLE hFile;
+    HANDLE hDevice;                 /* and if this isn't NULL, the request with this Id */
+    ULONGLONG Id;
+} PG_SOURCE, *PPG_SOURCE;
+
+/* scan.c: looks inside files */
+VOID PgInitScan(VOID);
+VOID PgLoadWanted(VOID);
+ULONG PgKnownCount(VOID);
+VOID PgHashToText(const BYTE *Hash, WCHAR Text[PG_HASH_SIZE * 2 + 1]);
+/* Returns a PAWGUARD_VERDICT. Finding is only filled in for a bad file. */
+ULONG PgScan(const PG_SOURCE *Source, PPG_FINDING Finding);
+/* Trusts a file from now on, although it is on the wanted list */
+BOOL PgTrust(const BYTE *Hash);
+
+/* locker.c: where bad files are locked up */
+BOOL PgInitLocker(VOID);
+/* Takes the file away if it still is the one with this hash. Path is an NT path. */
+BOOL PgLockUp(PCWSTR Path, const PG_FINDING *Finding, PPAWGUARD_ITEM Item);
+DWORD PgGetLocked(ULONG Index, PPAWGUARD_ITEM Item);
+DWORD PgGiveBack(ULONGLONG Id);
+DWORD PgDeleteLocked(ULONGLONG Id);
+/* A folder in %SystemRoot%\PawGuard that only the system and administrators may open */
+BOOL PgPrivateFolder(PCWSTR Name, PWSTR Out, SIZE_T cchOut);
+HANDLE PgOpenNtPath(PCWSTR Path, ACCESS_MASK Access, ULONG Share, ULONG Disposition);
+VOID PgFriendlyPath(PCWSTR NtPath, PWSTR Out, SIZE_T cchOut);
+
+/* dog.c: the guard dog, watches what programs do */
+VOID PgInitDog(VOID);
+VOID PgSetDog(BOOL bOn);
+VOID PgSetLearn(BOOL bLearn);
+VOID PgDogStatus(PPAWGUARD_REPLY Reply);
+DWORD PgGetNote(ULONG Index, PPAWGUARD_ITEM Item);
+DWORD PgForgetNotes(PCWSTR Path);
+DWORD PgNextBark(PPAWGUARD_ITEM Item);
+DWORD PgAnswerBark(ULONGLONG Id, BOOL bStopIt, PPAWGUARD_ITEM Item);
+/* Not another word about this program */
+VOID PgItsFine(PCWSTR Path);
+
+/* service.c: numbers under PG_KEY */
+DWORD PgReadValue(PCWSTR Name, DWORD dwDefault);
+DWORD PgWriteValue(PCWSTR Name, DWORD dwValue);

@@ -5,6 +5,7 @@ if not exist C:\GameKit md C:\GameKit
 xcopy "%~dp0*.*" C:\GameKit\ /E /I /Y /Q
 if not exist C:\GameKit\3d\d3d11.dll goto bad
 call C:\GameKit\0-settings.cmd
+reg delete HKLM\SOFTWARE\Khronos\Vulkan\Drivers /v C:\GameKit\3d\amd_icd.json /f > nul 2>&1
 reg add HKLM\SOFTWARE\Khronos\Vulkan\Drivers /v C:\GameKit\3d\lvp_icd.json /t REG_DWORD /d 0 /f > nul
 echo.
 echo Checking the parts games need ...

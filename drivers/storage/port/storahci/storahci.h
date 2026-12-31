@@ -19,7 +19,8 @@
 #endif
 
 #define MAXIMUM_AHCI_PORT_COUNT             32
-#define MAXIMUM_AHCI_PRDT_ENTRIES           32
+// 128 KB that do not start at a page touch 33 pages. 40 keeps the command table a multiple of 128 bytes
+#define MAXIMUM_AHCI_PRDT_ENTRIES           40
 #define MAXIMUM_AHCI_PORT_NCS               30
 #define MAXIMUM_QUEUE_BUFFER_SIZE           255
 #define MAXIMUM_TRANSFER_LENGTH             (128*1024) // 128 KB
@@ -365,7 +366,7 @@ typedef struct _AHCI_PRDT
 // 4.2.3 Command Table
 typedef struct _AHCI_COMMAND_TABLE
 {
-    // (16 * 32) + 64 + 16 + 48 = 648
+    // (16 * 40) + 64 + 16 + 48 = 768
     // 128 byte aligned :D
     UCHAR CFIS[64];
     UCHAR ACMD[16];

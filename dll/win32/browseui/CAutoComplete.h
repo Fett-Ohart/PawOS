@@ -221,6 +221,7 @@ protected:
     EDITWORDBREAKPROCW m_fnOldWordBreakProc;
     HANDLE m_hThread;
     PAC_THREAD m_pThread;
+    CComAutoCriticalSection m_csEnum; // held while m_pEnum, m_pACList or m_innerList is used
 
     // The following variables are non-POD:
     CStringW m_strText; // internal text (used in selecting item and reverting text)
