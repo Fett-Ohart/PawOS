@@ -225,6 +225,12 @@ ExpReleaseOrWaitForKeyedEvent(
             RemoveEntryList(&CurrentThread->KeyedWaitChain);
             InitializeListHead(&CurrentThread->KeyedWaitChain);
         }
+        else
+        {
+            /* Another thread matched us just as the wait ended. It counts on
+               that and won't come again, so this is a success. */
+            Status = STATUS_SUCCESS;
+        }
 
         /* Unlock the list */
         ExReleasePushLockExclusive(&KeyedEvent->HashTable[HashIndex].Lock);

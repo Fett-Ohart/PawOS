@@ -22,13 +22,26 @@ BOOL CZipEnumerator::Initialize(IZip* zip)
     return Reset();
 }
 
+void CZipEnumerator::ForgetReturned()
+{
+    for (INT i = 0; i < BUCKETS; ++i)
+        m_Returned[i].RemoveAll();
+}
+
 BOOL CZipEnumerator::Reset()
 {
-    unzFile uf = m_Zip->getZip();
     m_First = TRUE;
+    m_Index = 0;
+    if (m_Zip->getListing())
+    {
+        ForgetReturned();
+        return TRUE;
+    }
+
+    unzFile uf = m_Zip->getZip();
     if (unzGoToFirstFile(uf) != UNZ_OK)
         return FALSE;
-    m_Returned.RemoveAll();
+    ForgetReturned();
     return TRUE;
 }
 
@@ -94,6 +107,10 @@ CZipEnumerator::GetUtf8Name(
 BOOL CZipEnumerator::Next(CStringW& name, unz_file_info64& info)
 {
     INT err;
+
+    if (CArchiveListing* listing = m_Zip->getListing())
+        return listing->GetItem(m_Index++, name, info);
+
     unzFile uf = m_Zip->getZip();
 
     if (!m_First)
@@ -152,10 +169,13 @@ BOOL CZipEnumerator::NextUnique(PCWSTR prefix, CStringW& name, bool& folder, unz
         tmp = name = (folder ? tmp.Mid(cchPrefix, ichSlash - cchPrefix) : tmp.Mid(cchPrefix));
         tmp.MakeLower();
 
-        POSITION it = m_Returned.Find(tmp);
-        if (!name.IsEmpty() && !it)
+        UINT hash = 0;
+        for (INT i = 0; i < tmp.GetLength(); ++i)
+            hash = hash * 31 + tmp[i];
+        CAtlList<CStringW>& bucket = m_Returned[(hash ^ (hash >> 16)) % BUCKETS];
+        if (!name.IsEmpty() && !bucket.Find(tmp))
         {
-            m_Returned.AddTail(tmp);
+            bucket.AddTail(tmp);
             return TRUE;
         }
     }

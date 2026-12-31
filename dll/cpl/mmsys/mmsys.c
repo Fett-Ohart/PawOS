@@ -68,7 +68,7 @@ static SYSTEM_SCHEME_ITEM SystemSchemes[] =
 {
     {
         L".Default",
-        L"ReactOS Standard",
+        L"PawOS Standard",
         IDS_REACTOS_DEFAULT_SCHEME
     },
     {

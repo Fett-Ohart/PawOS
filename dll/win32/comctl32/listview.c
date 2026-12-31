@@ -1913,7 +1913,12 @@ static INT LISTVIEW_ProcessLetterKeys(LISTVIEW_INFO *infoPtr, WPARAM charCode, L
         charCode != '=' && charCode != '\\'&& charCode != ']' &&
         charCode != '}' && charCode != '[' && charCode != '{' &&
         charCode != '/' && charCode != '?' && charCode != '>' &&
-        charCode != '<' && charCode != ',' && charCode != '~')
+        charCode != '<' && charCode != ',' && charCode != '~' &&
+#ifdef __REACTOS__
+        /* a space inside a name, but not as its first letter */
+        !(charCode == ' ' && GetTickCount() - infoPtr->lastKeyPressTimestamp < KEY_DELAY) &&
+#endif
+        TRUE)
         return 0;
 
     /* update the search parameters */

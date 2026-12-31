@@ -710,6 +710,9 @@ typedef struct _SBINFOEX
 #define WS_EX2_HASOVERLAY               0X00000200
 #define WS_EX2_CONSOLEWINDOW            0X00000400
 #define WS_EX2_CHILDNOACTIVATE          0X00000800
+/* PawOS: with one of the VERTICALLYMAXIMIZED flags, the window is in that corner */
+#define WS_EX2_PAWSNAPTOP               0X10000000
+#define WS_EX2_PAWSNAPBOTTOM            0X20000000
 
 #define WPF_MININIT 0x0008
 #define WPF_MAXINIT 0x0010

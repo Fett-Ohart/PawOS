@@ -37,6 +37,7 @@ TODO:
 
 #include <atlwin.h>
 #include <ui/rosctrls.h>
+#include "PawPeek.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -275,6 +276,7 @@ private:
     CComPtr<IContextMenu>     m_pFileMenu;
 
     BOOL                      m_isEditing;
+    CPawPeek                  m_Peek;
     signed char               m_SpecialFolder;
     bool                      m_isFullStatusBar;
     bool                      m_ScheduledStatusbarUpdate;
@@ -2764,6 +2766,8 @@ LRESULT CDefView::OnNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandl
                     PostMessage(SHV_UPDATESTATUSBAR, 0, 0);
                 }
                 _DoFolderViewCB(SFVM_SELECTIONCHANGED, NULL/* FIXME */, NULL/* FIXME */);
+                if ((lpnmlv->uNewState & LVIS_SELECTED) && !(lpnmlv->uOldState & LVIS_SELECTED))
+                    PawPeek_Selected(&m_Peek, m_hWnd, m_pidlParent, _PidlByItem(lpnmlv->iItem));
             }
             break;
         case LVN_BEGINDRAG:
@@ -3148,6 +3152,15 @@ HRESULT WINAPI CDefView::TranslateAccelerator(LPMSG lpmsg)
 {
     if (m_isEditing)
         return S_FALSE;
+
+    if (lpmsg->message == WM_KEYDOWN && m_ListView && lpmsg->hwnd == m_ListView.m_hWnd)
+    {
+        INT iItem = m_ListView.GetNextItem(-1, LVNI_SELECTED | LVNI_FOCUSED);
+        if (iItem < 0)
+            iItem = m_ListView.GetNextItem(-1, LVNI_SELECTED);
+        if (PawPeek_Key(&m_Peek, m_hWnd, m_pidlParent, iItem < 0 ? NULL : _PidlByItem(iItem), lpmsg))
+            return S_OK;
+    }
 
     if (lpmsg->message >= WM_KEYFIRST && lpmsg->message <= WM_KEYLAST)
     {
