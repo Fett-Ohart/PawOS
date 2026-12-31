@@ -17,6 +17,7 @@ const METRIC Metrics[M_COUNT] = {
 
 CARD Cards[MAX_CARDS];
 int CardCount, CardNow = -1;
+BOOL Aside;
 float History[M_COUNT][HISTORY];
 TEST Test;
 
@@ -74,9 +75,32 @@ static int save(void *ctx, const SAVED *s)
     return ini_put(sec, L"Saved", s->there) && ini_put(sec, L"HeldBack", s->held_back) && ini_put(sec, L"AtStart", s->at_start) && ini_flush();
 }
 
+/* A maker's driver has no such files; its answers come from maker.c. */
+static int no_read(void *ctx, const char *name, char *buf, int size)
+{
+    return -1;
+}
+
+static void refresh(CARD *c)
+{
+    if (!c->maker)
+        card_read(&c->files, &c->r);
+    else if (maker_told(c->vendor, c->bus, &c->told))
+        c->r = c->told.r;
+    else
+    {
+        double *v = (double *)&c->r;
+        int i;
+        for (i = 0; i < sizeof(c->r) / sizeof(double); i++)
+            v[i] = NONE;
+        c->told.count = 0;
+    }
+}
+
 static void add(CARD *c)
 {
-    c->vendor = card_vendor(&c->files);
+    if (!c->maker)
+        c->vendor = card_vendor(&c->files);
     c->store.marked = marked;
     c->store.mark = mark;
     c->store.load = load;
@@ -91,6 +115,8 @@ void cards_start(BOOL pretend)
     static const char *const names[] = {"Pretend Radeon RX 6800", "Pretend GeForce (GTX kind)", "Pretend GeForce (RTX kind)"};
     int i;
 
+    if (!pretend)
+        drivers_look();
     for (i = 0; i < MAX_CARDS && !pretend; i++)
     {
         CARD *c = &Cards[CardCount];
@@ -113,7 +139,27 @@ void cards_start(BOOL pretend)
         wsprintfW(c->section, L"Card%d %S", i, who);
         add(c);
     }
-    for (i = 0; i < 3 && pretend; i++)
+    for (i = 0; i < FoundCount && CardCount < MAX_CARDS && !pretend; i++)
+    {
+        CARD *c = &Cards[CardCount];
+        /* Whoever wants the maker's app gets it alone. */
+        if (Found[i].driver != DRIVER_MAKER || app_in_charge(Found[i].vendor))
+            continue;
+        ZeroMemory(c, sizeof(*c));
+        c->maker = TRUE;
+        c->device = INVALID_HANDLE_VALUE;
+        c->vendor = Found[i].vendor;
+        c->bus = Found[i].bus;
+        lstrcpynA(c->name, Found[i].name, sizeof(c->name));
+        c->files.read = no_read;
+        c->files.write = real_write;
+        c->files.ctx = c;
+        wsprintfW(c->section, L"Maker%04x %d", c->vendor, c->bus);
+        add(c);
+        maker_start(c->vendor);
+    }
+    Aside = !pretend && !CardCount && app_in_charge(0);
+    for (i = 0; i < 3 && CardCount < MAX_CARDS && pretend; i++)
     {
         CARD *c = &Cards[CardCount];
         ZeroMemory(c, sizeof(*c));
@@ -140,7 +186,7 @@ void cards_show(int i)
             History[m][k] = (float)NONE;
     sets_load();
     if (i >= 0)
-        card_read(&Cards[i].files, &Cards[i].r);
+        refresh(&Cards[i]);
 }
 
 double metric_now(int m)
@@ -176,6 +222,9 @@ BOOL card_tunable(const CARD *c, const char **why)
     const LIMITS *l;
     if (!c)
         *why = "There is no card here that Overpaw can talk to yet.";
+    else if (c->maker)
+        *why = c->vendor == VENDOR_NVIDIA ? "NVIDIA's own driver runs this card. This version shows everything it tells; changing its settings comes together with the helper that puts everything back if Overpaw itself crashes."
+                                          : "AMD's own driver runs this card. This version shows everything it tells; changing its settings comes together with the helper that puts everything back if Overpaw itself crashes.";
     else if (!c->pretend)
         *why = "This version only looks at a real card. Changing one comes together with the helper that puts everything back if Overpaw itself crashes.";
     else
@@ -239,7 +288,7 @@ void cards_tick(void)
     if (c)
     {
         READING *r = &c->r;
-        card_read(&c->files, r);
+        refresh(c);
         v[M_TEMP] = HAVE(r->hotspot) ? r->hotspot : r->edge;
         v[M_MEMTEMP] = r->memtemp;
         v[M_BUSY] = r->busy;
@@ -277,6 +326,27 @@ void cards_tick(void)
     }
 }
 
+BOOL cards_again(void)
+{
+    static int apps = -1;
+    int i, now, changed;
+
+    if (Test.on || (CardNow >= 0 && Cards[0].pretend))
+        return FALSE;
+    app_new();
+    for (now = i = 0; i < 2; i++)
+        now = now * 4 + (Apps[i].there ? 2 : 0) + (Apps[i].on ? 1 : 0);
+    changed = drivers_look() || (apps >= 0 && now != apps);
+    apps = now;
+    if (!changed)
+        return FALSE;
+    cards_finish();
+    CardCount = 0;
+    CardNow = -1;
+    cards_start(FALSE);
+    return TRUE;
+}
+
 void cards_finish(void)
 {
     int i;
@@ -288,4 +358,5 @@ void cards_finish(void)
         if (Cards[i].device != INVALID_HANDLE_VALUE)
             CloseHandle(Cards[i].device);
     }
+    maker_stop();
 }

@@ -11,12 +11,15 @@ list(APPEND SOURCE
     card.c
     engine.c
     pretend.c
+    driver.c
+    maker.c
+    makerapp.c
     overpaw.h)
 
 file(GLOB overpaw_rc_deps res/*.*)
 add_rc_deps(overpaw.rc ${overpaw_rc_deps})
 add_executable(overpaw ${SOURCE} overpaw.rc)
 set_module_type(overpaw win32gui UNICODE)
-target_link_libraries(overpaw pawui)
-add_importlibs(overpaw uxtheme gdiplus ole32 advapi32 comdlg32 shell32 user32 gdi32 msvcrt kernel32 ntdll)
+target_link_libraries(overpaw pawui uuid ${PSEH_LIB})
+add_importlibs(overpaw setupapi uxtheme gdiplus ole32 advapi32 comdlg32 shell32 user32 gdi32 msvcrt kernel32 ntdll)
 add_cd_file(TARGET overpaw DESTINATION reactos/system32 FOR all)

@@ -24,6 +24,7 @@
 #include "card.h"
 #include "draw.h"
 #include "engine.h"
+#include "maker.h"
 #include "pretend.h"
 #include "resource.h"
 
@@ -42,14 +43,15 @@ enum { M_TEMP, M_MEMTEMP, M_BUSY, M_POWER, M_CORE, M_MEM, M_FAN, M_VRAM, M_VOLT,
 typedef struct CARD
 {
     char name[64];
-    BOOL pretend;
-    int vendor;
+    BOOL pretend, maker; /* maker: runs on AMD's or NVIDIA's own driver */
+    int vendor, bus;
     HANDLE device;
     FILES files;
     STORE store;
     ENGINE engine;
     PRETEND p;
     READING r;
+    TOLD told; /* maker: everything else that driver says */
     WCHAR section[32];
 } CARD;
 
@@ -68,6 +70,9 @@ extern float History[M_COUNT][HISTORY]; /* of the card on show; newest last, NON
 void cards_start(BOOL pretend);
 void cards_show(int i);
 void cards_tick(void);
+BOOL cards_again(void); /* looks for other cards and drivers; TRUE when something has changed */
+/* The person uses the maker's app, and there is no other card to look after: Overpaw does nothing at all. */
+extern BOOL Aside;
 void cards_finish(void);
 double metric_now(int m);
 double metric_top(int m); /* the top of its graph */
@@ -203,6 +208,7 @@ void ui_note(const char *title, const char *text, COLOR col);
 /* ---- pages.c and main.c ---- */
 
 enum { PAGE_HOME, PAGE_GAMES, PAGE_LIVE, PAGE_TUNING, PAGE_TESTING, PAGE_GRAPHICS, PAGE_DISPLAY, PAGE_CAPTURE, PAGE_SETTINGS, PAGE_COUNT };
+void page_aside(void);
 extern int Page;
 extern HWND Window;
 extern char Said[200]; /* one line about what just happened */
@@ -211,6 +217,7 @@ void say(const char *format, ...);
 void page_draw(int page);
 void page_typed(WCHAR ch);
 #define WM_ADDGAME (WM_APP + 2)
+#define WM_APPSWITCH (WM_APP + 3)
 void game_ask(void);
 void overlay_draw(CANVAS *c);
 void overlay_show(BOOL on);

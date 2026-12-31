@@ -4,8 +4,11 @@
  * PURPOSE:     The window, its keys and its clock
  * COPYRIGHT:   Copyright 2026 Rune Paw
  *
- * overpaw.exe [/pretend] [/page:NUMBER]
+ * overpaw.exe [/pretend] [/page:NUMBER] [/graphics] [/check]
  *   /pretend  starts with the pretend cards
+ *   /graphics from the Graphics button in Control Panel: opens the maker's app instead, if the person switched that on
+ *   /check    from the desktop at every logon, before the programs start: keeps a maker's app from starting that nobody
+ *             asked for, and ends. /note then says so, once
  *   /page     opens a page, counted from 0
  */
 #include "overpaw.h"
@@ -100,6 +103,19 @@ static void draw(void)
 
     draw_pic(&Canvas, PIC_ORB, 18, 16, 38, 1);
     draw_text(&Canvas, 66, 20, 22 | BOLD, Skin.text, LEFT, 0, "Overpaw");
+    if (Aside)
+    {
+        /* Only the way back is left. */
+        foot = bar(w, h);
+        canvas_clip(&Canvas, 0, 62, w, h - foot - 62);
+        Ui.left = 28;
+        Ui.width = min(w - 56, 900);
+        Ui.y = Ui.top = HEAD - Scroll;
+        page_aside();
+        Scroll = min(Scroll, max(0, Ui.y + Scroll + 20 - (h - foot)));
+        canvas_unclip(&Canvas);
+        return;
+    }
     step = (h - 78 - 46) / PAGE_COUNT;
     step = step > 48 ? 48 : step < 34 ? 34 : step;
     for (i = 0; i < PAGE_COUNT; i++)
@@ -230,6 +246,36 @@ void overlay_show(BOOL on)
     strip_tick();
 }
 
+static void keys(BOOL on)
+{
+    static const int letters[] = {'P', 'S', 'O'};
+    int i;
+    for (i = 0; i < 3; i++)
+        if (on)
+            RegisterHotKey(Window, i + 1, MOD_CONTROL | MOD_SHIFT, letters[i]);
+        else
+            UnregisterHotKey(Window, i + 1);
+}
+
+/* Gets out of the way when the person uses the maker's app, and comes back when they don't. */
+static void aside_or_not(void)
+{
+    static int was = -1;
+    if (was == Aside)
+        return;
+    was = Aside;
+    keys(!Aside);
+    overlay_show(!Aside && Options.overlay);
+    if (Aside)
+    {
+        if (ModeBack)
+            mode_back();
+        log_stop();
+    }
+    Scroll = 0;
+    Ui.focus = 0;
+}
+
 static void focus_into_view(void)
 {
     float h = Canvas.h / Canvas.s - 70;
@@ -252,9 +298,6 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_CREATE:
             Window = hwnd;
             SetTimer(hwnd, 1, 1000, NULL);
-            RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_SHIFT, 'P');
-            RegisterHotKey(hwnd, 2, MOD_CONTROL | MOD_SHIFT, 'S');
-            RegisterHotKey(hwnd, 3, MOD_CONTROL | MOD_SHIFT, 'O');
             return 0;
         case WM_SIZE:
             if (wp != SIZE_MINIMIZED)
@@ -274,6 +317,16 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case WM_TIMER:
             second++;
+            if (second % 10 == 0 && cards_again())
+                aside_or_not();
+            if (Aside)
+            {
+                if (!IsWindowVisible(hwnd))
+                    DestroyWindow(hwnd);
+                else if (!IsIconic(hwnd))
+                    frame(FALSE);
+                return 0;
+            }
             cards_tick();
             games_tick(second);
             if (ModeBack && seconds() >= ModeBack)
@@ -388,7 +441,12 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return 0;
         case WM_HOTKEY:
-            if (wp == 1)
+            if (wp == 4 && Aside)
+            {
+                app_open(app_in_charge(0));
+                return 0;
+            }
+            if (wp == 1 || wp == 4)
                 come_back();
             if (wp == 2)
             {
@@ -406,6 +464,11 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case WM_ADDGAME:
             game_ask();
+            frame(FALSE);
+            return 0;
+        case WM_APPSWITCH:
+            if (cards_again())
+                aside_or_not();
             frame(FALSE);
             return 0;
         case WM_TRAY:
@@ -446,7 +509,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             frame(FALSE);
             return 0;
         case WM_CLOSE:
-            if (Options.tray && !Leaving)
+            if (Options.tray && !Leaving && !Aside)
             {
                 tray(TRUE);
                 ShowWindow(hwnd, SW_HIDE);
@@ -486,10 +549,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
     int w, h;
 
     Inst = inst;
+    if (wcsstr(cmd, L"/check"))
+        return app_check();
+    if (wcsstr(cmd, L"/note"))
+        return app_note(inst);
     other = FindWindowW(L"Overpaw", NULL);
     if (other)
     {
-        PostMessageW(other, WM_HOTKEY, 1, 0);
+        PostMessageW(other, WM_HOTKEY, wcsstr(cmd, L"/graphics") ? 4 : 1, 0);
         return 0;
     }
     CoInitialize(NULL);
@@ -497,7 +564,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
     if (!draw_start(inst))
         return 1;
     settings_load();
+    app_new();
     cards_start(wcsstr(cmd, L"/pretend") != NULL);
+    if (Aside && wcsstr(cmd, L"/graphics"))
+    {
+        app_open(app_in_charge(0));
+        return 0;
+    }
     modes_load();
     cards_tick();
     arg = wcsstr(cmd, L"/page:");
@@ -522,11 +595,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     w = min(r.right - r.left, area.right - area.left);
     h = min(r.bottom - r.top, area.bottom - area.top);
-    if (!CreateWindowExW(0, L"Overpaw", L"Overpaw", WS_OVERLAPPEDWINDOW, area.left + (area.right - area.left - w) / 2, area.top + (area.bottom - area.top - h) / 2, w, h, NULL, NULL, inst, NULL))
+    if (!CreateWindowExW(0, L"Overpaw", L"Overpaw (Graphics)", WS_OVERLAPPEDWINDOW, area.left + (area.right - area.left - w) / 2, area.top + (area.bottom - area.top - h) / 2, w, h, NULL, NULL, inst, NULL))
         return 1;
+    cards_again(); /* remembers how things stand */
+    aside_or_not();
     ShowWindow(Window, show);
-    if (Options.overlay)
-        overlay_show(TRUE);
 
     while (GetMessageW(&msg, NULL, 0, 0) > 0)
     {

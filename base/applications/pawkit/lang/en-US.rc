@@ -55,6 +55,7 @@ BEGIN
     IDS_SETTING+20 "Services|services background"
     IDS_SETTING+21 "Printers|printer print"
     IDS_SETTING+22 "Updates|update updates new version newer upgrade check"
+    IDS_SETTING+23 "Graphics|overpaw graphics card gpu radeon geforce nvidia amd fan fps temperature"
 END
 
 STRINGTABLE

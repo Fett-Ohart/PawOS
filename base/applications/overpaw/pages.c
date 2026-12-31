@@ -42,9 +42,143 @@ static void waits(float right, float y)
     draw_text(Ui.c, right, y, 13, Skin.warn, RIGHT, 0, "waits for the driver");
 }
 
+/*
+ * The app that came with the maker's driver. A real box, although the style guide knows none: this one has to be big and
+ * clear, with the switch at its top.
+ */
+static void app_box(MAKERAPP *a)
+{
+    const char *says = a->vendor == VENDOR_AMD ? AMD_SAYS : NVIDIA_SAYS, *words;
+    float x = Ui.left + 20, w = Ui.width - 40, top = Ui.y, y, h, b;
+    char on_words[256];
+    int on = a->on;
+    BOOL used;
+
+    _snprintf(on_words, sizeof(on_words) - 1, "%s", Aside ? "Overpaw is out of the way: it changes nothing and runs nothing. The Graphics button in Control Panel opens that app now."
+                                                         : "Overpaw keeps its paws off this maker's card and only looks after the other one.");
+    on_words[sizeof(on_words) - 1] = 0;
+    words = a->on ? on_words : APP_OFF_WORDS;
+    h = 82 + draw_words(Ui.c, 0, 0, w, 14, Skin.text, words, FALSE);
+    if (!a->on)
+        h += 24 + draw_words(Ui.c, 0, 0, w, 13, Skin.dim, says, FALSE) + draw_words(Ui.c, 0, 0, w, 13, Skin.dim, APP_OFF_STAR, FALSE);
+    if (a->failed && !a->on)
+        h += 26;
+    h += 58;
+    draw_edge(Ui.c, Ui.left, top, Ui.width, h, 12, 2, Skin.warn);
+
+    y = top + 18;
+    draw_text(Ui.c, x, y, 15 | BOLD, Skin.text, LEFT, w - 60, a->name);
+    draw_text(Ui.c, x + w - 56, y + 1, 14, Skin.dim, RIGHT, 0, a->on ? "on" : "switched off");
+    used = ui_switch(x + w - 46, y - 1, &on);
+    y += 32;
+    draw_words(Ui.c, x, y, w, 14 | BOLD, Skin.heading, a->on ? "You switched it on, and that's fine" : APP_OFF_HEAD, TRUE);
+    y += 24;
+    y += draw_words(Ui.c, x, y, w, 14, Skin.text, words, TRUE) + 10;
+    if (!a->on)
+    {
+        y += draw_words(Ui.c, x, y, w, 13, Skin.dim, says, TRUE) + 10;
+        y += draw_words(Ui.c, x, y, w, 13, Skin.dim, APP_OFF_STAR, TRUE) + 4;
+        if (a->failed)
+        {
+            draw_text(Ui.c, x, y + 4, 13, Skin.bad, LEFT, w, "Not everything could be switched off. That takes an administrator's account.");
+            y += 26;
+        }
+    }
+    y = top + h - 48;
+    if (a->on)
+    {
+        b = ui_button_width("Open it");
+        if (ui_button(x, y, b, "Open it", MAIN))
+            app_open(a);
+        x += b + 10;
+    }
+    b = ui_button_width(a->on ? "Switch it off again" : "Turn it back on");
+    if (ui_button(x, y, b, a->on ? "Switch it off again" : "Turn it back on", PLAIN))
+    {
+        on = !a->on;
+        used = TRUE;
+    }
+    if (!a->on)
+    {
+        float k = ui_button_width("Read the maker's page");
+        if (ui_button(x + b + 10, y, k, "Read the maker's page", PLAIN) &&
+            (INT_PTR)ShellExecuteW(Window, L"open", a->vendor == VENDOR_AMD ? AMD_PAGE : NVIDIA_PAGE, NULL, NULL, SW_SHOWNORMAL) <= 32)
+            say("The page didn't open.");
+    }
+    Ui.y = top + h + 24;
+    if (used)
+    {
+        if (!app_switch(a, on))
+            say("PawOS didn't allow all of that. It takes an administrator's account.");
+        PostMessageW(Window, WM_APPSWITCH, 0, 0); /* the cards change, so not while a page is drawn */
+    }
+}
+
+static void app_boxes(void)
+{
+    int i;
+    for (i = 0; i < 2; i++)
+        if (Apps[i].there)
+            app_box(&Apps[i]);
+}
+
+void page_aside(void)
+{
+    app_boxes();
+}
+
+/* What runs this card, for the line under its name. */
+static const char *runs_on(const CARD *c)
+{
+    int i;
+    if (c->pretend)
+        return "A pretend card: nothing here touches a real one";
+    for (i = 0; i < FoundCount && c->maker; i++)
+        if (Found[i].vendor == c->vendor && Found[i].bus == c->bus)
+            return f("Runs on %s", driver_words(&Found[i]));
+    return c->vendor == VENDOR_AMD ? "AMD's open Linux driver, running in PawOS" : "The open NVIDIA driver, running in PawOS";
+}
+
+/* Cards that Overpaw can't talk to, and why. */
+static void silent_cards(void)
+{
+    int i;
+    for (i = 0; i < FoundCount; i++)
+    {
+        const FOUND *d = &Found[i];
+        if (d->driver == DRIVER_ASLEEP)
+            ui_note(f("%s: %s's own driver is installed, but it isn't running", d->name, maker_name(d->vendor)),
+                    d->problem ? f("PawOS couldn't start it (code %d). Right after installing, a restart often helps. The screen works through the plain driver until then.", d->problem)
+                               : "Right after installing, a restart often helps. The screen works through the plain driver until then.", Skin.warn);
+        else if (d->driver == DRIVER_NONE)
+            ui_note(d->name, "It's in this PC, but no driver for it runs yet.", Skin.info);
+    }
+}
+
+/* Everything the maker's driver says beyond the graphs. */
+static void other_facts(const CARD *c)
+{
+    BOOL two = Ui.width > 560;
+    float w = two ? (Ui.width - 28) / 2 : Ui.width, y0;
+    int i, rows = two ? (c->told.count + 1) / 2 : c->told.count;
+
+    if (!c->maker || !c->told.count)
+        return;
+    ui_heading(f("Everything else %s's driver says", maker_name(c->vendor)));
+    y0 = Ui.y;
+    for (i = 0; i < c->told.count; i++)
+    {
+        float x = Ui.left + (i >= rows ? w + 28 : 0), y = y0 + i % rows * 24;
+        float used = draw_text(Ui.c, x, y, 13, Skin.dim, LEFT, 0, c->told.facts[i].name);
+        draw_text(Ui.c, x + w, y, 13 | BOLD, Skin.text, RIGHT, w - used - 10, c->told.facts[i].value);
+    }
+    Ui.y = y0 + rows * 24 + 12;
+}
+
 static void no_card(void)
 {
     float w = ui_button_width("Try a pretend card");
+    silent_cards();
     ui_note("No graphics driver for AMD or NVIDIA is running yet",
             "PawOS is still learning to run them. Everything about this PC and its screen works today; the card's own pages fill up "
             "by themselves once a driver answers.", Skin.warn);
@@ -72,6 +206,13 @@ static void switcher(void)
 
 static void nothing_to_see(const CARD *c)
 {
+    if (c->maker)
+    {
+        const char *why = maker_state(c->vendor);
+        if (!c->told.count)
+            ui_note("No answer from the card's driver yet", why[0] ? why : "Overpaw has just asked. This takes a few seconds.", Skin.info);
+        return;
+    }
     if (c->vendor == VENDOR_NVIDIA && !HAVE(c->r.edge))
         ui_note("This card keeps quiet", "From the RTX 20 series on, the open NVIDIA driver doesn't pass on temperature, fan, power or speed yet. "
                 "Work on that has begun in Linux. When a driver has it, it shows up here by itself.", Skin.info);
@@ -98,12 +239,13 @@ static void home(void)
 
     if (!CanSave)
         ui_note("Nothing can be saved here", "Overpaw found no disk it can write to. That's normal when PawOS runs from the disc: look around, and install PawOS to keep things.", Skin.warn);
+    app_boxes();
     if (c)
     {
         draw_pic(Ui.c, PIC_CARD, Ui.left, Ui.y, 58, 1);
         draw_text(Ui.c, Ui.left + 74, Ui.y + 6, 20 | BOLD, Skin.text, LEFT, Ui.width - 80, c->name);
         draw_text(Ui.c, Ui.left + 74, Ui.y + 34, 13, Skin.dim, LEFT, Ui.width - 80,
-                  c->pretend ? "A pretend card: nothing here touches a real one" : c->vendor == VENDOR_AMD ? "AMD's open Linux driver, running in PawOS" : "The open NVIDIA driver, running in PawOS");
+                  runs_on(c));
         Ui.y += 78;
         switcher();
         nothing_to_see(c);
@@ -369,6 +511,8 @@ static void live(void)
     Ui.y = y0 + (two ? (n + 1) / 2 : n) * 138;
     if (!c)
         no_card();
+    else
+        other_facts(c);
 }
 
 /* ---- Tuning ---- */
@@ -819,7 +963,7 @@ static void capture(void)
 static void options(void)
 {
     static char cpu[128], ram[128], adapter[128], driver[128];
-    const char *rows[7][2];
+    const char *rows[12][2];
     int i, n = 0;
 
     if (!cpu[0])
@@ -843,7 +987,10 @@ static void options(void)
     rows[n][0] = "Processor", rows[n++][1] = cpu;
     rows[n][0] = "Memory", rows[n++][1] = ram;
     rows[n][0] = "Screen driver", rows[n++][1] = f("%s (%s)", adapter, driver);
-    rows[n][0] = "Graphics card", rows[n++][1] = CardNow < 0 ? "No AMD or NVIDIA driver answers yet" : Cards[CardNow].name;
+    if (!FoundCount)
+        rows[n][0] = "Graphics card", rows[n++][1] = CardNow < 0 ? "No AMD or NVIDIA card found" : Cards[CardNow].name;
+    for (i = 0; i < FoundCount && i < 4; i++)
+        rows[n][0] = i ? "" : "Graphics card", rows[n++][1] = f("%s: %s", Found[i].name, driver_words(&Found[i]));
     rows[n][0] = "Overpaw", rows[n++][1] = VERSION " by Rune Paw";
     for (i = 0; i < n; i++, Ui.y += 26)
     {
