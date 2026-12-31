@@ -2977,13 +2977,25 @@ LRESULT CDefView::OnChangeNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &
             break;
         case SHCNE_RENAMEFOLDER:
         case SHCNE_RENAMEITEM:
-            if (child0 && child1)
+        {
+            // PawOS: the new name can be in the list already, when the program that renamed the item
+            // also told the shell about it. Don't show it twice.
+            int iOld = child0 ? LV_FindItemByPidl(child0) : -1;
+            int iNew = child1 ? LV_FindItemByPidl(child1) : -1;
+            if (iNew >= 0 && iNew != iOld)
+            {
+                LV_UpdateItem(child1);
+                if (iOld >= 0)
+                    LV_DeleteItem(child0);
+            }
+            else if (child0 && child1)
                 LV_RenameItem(child0, child1);
             else if (child0)
                 LV_DeleteItem(child0);
             else if (child1)
                 LV_AddItem(child1);
             break;
+        }
         case SHCNE_UPDATEITEM:
             if (child0)
                 LV_UpdateItem(child0);
