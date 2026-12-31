@@ -8,6 +8,7 @@
 
 #include "precomp.h"
 #include <compat_undoc.h>
+#include "PawPeek.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dmenu);
 
@@ -962,6 +963,7 @@ CDefaultContextMenu::QueryContextMenu(
     UINT idCmdLast,
     UINT uFlags)
 {
+    const UINT FirstItem = IndexMenu;
     HRESULT hr;
     UINT idCmdNext = m_iIdQCMFirst = idCmdFirst;
     UINT cIds = 0;
@@ -1030,9 +1032,32 @@ CDefaultContextMenu::QueryContextMenu(
             DeleteMenu(hmenuDefault, IDM_RENAME, MF_BYCOMMAND);
         if (!(rfg & SFGAO_HASPROPSHEET))
             DeleteMenu(hmenuDefault, IDM_PROPERTIES, MF_BYCOMMAND);
+        if ((rfg & SFGAO_FILESYSTEM) && !(rfg & SFGAO_FOLDER) && m_pidlFolder && PawKit_ArePictures(m_pidlFolder, m_cidl, m_apidl))
+        {
+            WCHAR text[80];
+            HMENU hmenuSub = GetSubMenu(hmenuDefault, 0);
+            if (LoadStringW(_AtlBaseModule.GetResourceInstance(), IDS_PAWSMALLER, text, _countof(text)))
+            {
+                InsertMenuW(hmenuSub, 0, MF_BYPOSITION | MF_STRING, IDM_PAWSMALLER, text);
+                InsertMenuW(hmenuSub, 0, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+            }
+        }
 
         idDefaultOffset = idCmdNext;
         UINT idMax = Shell_MergeMenus(hMenu, GetSubMenu(hmenuDefault, 0), IndexMenu, idCmdNext, idCmdLast, 0);
+
+        /* Folders in tabs: right below the first line, which opens the folder */
+        SFGAOF folders = SFGAO_FOLDER | SFGAO_STREAM;
+        WCHAR tabText[80];
+        if (m_pidlFolder && idCmdNext + IDM_PAWTAB <= idCmdLast && PawTab_Can(m_site) &&
+            SUCCEEDED(m_psf->GetAttributesOf(m_cidl, m_apidl, &folders)) &&
+            (folders & (SFGAO_FOLDER | SFGAO_STREAM)) == SFGAO_FOLDER &&
+            LoadStringW(_AtlBaseModule.GetResourceInstance(), IDS_PAWTAB, tabText, _countof(tabText)) &&
+            InsertMenuW(hMenu, FirstItem + 1, MF_BYPOSITION | MF_STRING, idCmdNext + IDM_PAWTAB, tabText))
+        {
+            idMax = max(idMax, idCmdNext + IDM_PAWTAB + 1);
+        }
+
         m_iIdDfltFirst = cIds;
         cIds += idMax - idCmdNext;
         m_iIdDfltLast = cIds;
@@ -1189,6 +1214,9 @@ HRESULT CDefaultContextMenu::DoRename(LPCMINVOKECOMMANDINFOEX lpcmi)
 
     if (!m_site || !m_cidl)
         return E_FAIL;
+
+    if (m_cidl > 1 && m_pidlFolder && PawKit_Rename(m_pidlFolder, m_cidl, m_apidl))
+        return S_OK;
 
     /* Get a pointer to the shell browser */
     hr = IUnknown_QueryService(m_site, SID_IShellBrowser, IID_PPV_ARG(IShellBrowser, &psb));
@@ -1713,6 +1741,12 @@ CDefaultContextMenu::InvokeCommand(
         break;
     case FCIDM_SHVIEW_RENAME:
         Result = DoRename(&LocalInvokeInfo);
+        break;
+    case FCIDM_SHVIEW_PAWSMALLER:
+        Result = PawKit_MakeSmaller(m_pidlFolder, m_cidl, m_apidl) ? S_OK : E_FAIL;
+        break;
+    case FCIDM_SHVIEW_PAWTAB:
+        Result = PawTab_Open(m_site, m_pidlFolder, m_cidl, m_apidl) ? S_OK : E_FAIL;
         break;
     case FCIDM_SHVIEW_PROPERTIES:
         Result = DoProperties(&LocalInvokeInfo);

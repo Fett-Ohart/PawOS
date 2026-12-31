@@ -1079,3 +1079,9 @@ BEGIN
     IDS_LOG_OFF_TITLE "Log Off"
     IDS_SWITCH_USER_TITLE "Switch User"
 END
+
+STRINGTABLE
+BEGIN
+    IDS_PAWSMALLER "&Make smaller copies..."
+    IDS_PAWTAB "Open in new &tab"
+END

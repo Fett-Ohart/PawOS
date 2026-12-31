@@ -2977,13 +2977,25 @@ LRESULT CDefView::OnChangeNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &
             break;
         case SHCNE_RENAMEFOLDER:
         case SHCNE_RENAMEITEM:
-            if (child0 && child1)
+        {
+            // PawOS: the new name can be in the list already, when the program that renamed the item
+            // also told the shell about it. Don't show it twice.
+            int iOld = child0 ? LV_FindItemByPidl(child0) : -1;
+            int iNew = child1 ? LV_FindItemByPidl(child1) : -1;
+            if (iNew >= 0 && iNew != iOld)
+            {
+                LV_UpdateItem(child1);
+                if (iOld >= 0)
+                    LV_DeleteItem(child0);
+            }
+            else if (child0 && child1)
                 LV_RenameItem(child0, child1);
             else if (child0)
                 LV_DeleteItem(child0);
             else if (child1)
                 LV_AddItem(child1);
             break;
+        }
         case SHCNE_UPDATEITEM:
             if (child0)
                 LV_UpdateItem(child0);
@@ -3152,6 +3164,21 @@ HRESULT WINAPI CDefView::TranslateAccelerator(LPMSG lpmsg)
 {
     if (m_isEditing)
         return S_FALSE;
+
+    /* The middle button opens a folder in a tab behind this one */
+    if (lpmsg->message == WM_MBUTTONUP && m_ListView && lpmsg->hwnd == m_ListView.m_hWnd && m_pShellBrowser)
+    {
+        LVHITTESTINFO hit = { { GET_X_LPARAM(lpmsg->lParam), GET_Y_LPARAM(lpmsg->lParam) } };
+        INT iItem = m_ListView.HitTest(&hit);
+        PCUITEMID_CHILD pidl = iItem >= 0 && (hit.flags & LVHT_ONITEM) ? _PidlByItem(iItem) : NULL;
+        SFGAOF folders = SFGAO_FOLDER | SFGAO_STREAM;
+        if (pidl && m_pSFParent && SUCCEEDED(m_pSFParent->GetAttributesOf(1, &pidl, &folders)) &&
+            (folders & (SFGAO_FOLDER | SFGAO_STREAM)) == SFGAO_FOLDER &&
+            PawTab_Open(m_pShellBrowser, m_pidlParent, 1, &pidl))
+        {
+            return S_OK;
+        }
+    }
 
     if (lpmsg->message == WM_KEYDOWN && m_ListView && lpmsg->hwnd == m_ListView.m_hWnd)
     {

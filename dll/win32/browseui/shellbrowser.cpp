@@ -19,6 +19,8 @@
  */
 
 #include "precomp.h"
+#include <pawtabcmd.h>
+#include "pawtabs.h"
 
 #include <shellapi.h>
 #include <htiframe.h>
@@ -274,7 +276,8 @@ class CShellBrowser :
     public IBrowserService2,
     public IConnectionPointContainerImpl<CShellBrowser>,
     public MyIConnectionPointImpl<CShellBrowser, &DIID_DWebBrowserEvents2>,
-    public MyIConnectionPointImpl<CShellBrowser, &DIID_DWebBrowserEvents>
+    public MyIConnectionPointImpl<CShellBrowser, &DIID_DWebBrowserEvents>,
+    public IPawTabsOwner
 {
 private:
     enum { BSF_ROS_REGBROWSER = 0x04, BSF_ROS_KIOSK = 0x08 }; // Custom values
@@ -318,6 +321,9 @@ private:
     DWORD m_BrowserSvcFlags;
     bool m_Destroyed;
     BYTE m_NonFullscreenState;
+    CPawTabs m_Tabs;
+    BOOL m_TabBusy;                                                      // a tab is being changed right now
+    CSimpleArray<LPITEMIDLIST> m_ClosedTabs;                             // for Ctrl+Shift+T, the last one closed is last
 
     enum { FSF_MBAR = 0x1, FSF_SBAR = 0x2, FSF_RESIZE = 0x4, FSF_MAXIMIZED = 0x8 };
 
@@ -662,6 +668,18 @@ public:
     LRESULT OnAppCommand(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     HRESULT OnSearch();
 
+    // Folder tabs
+    void TabStore();
+    BOOL TabOpen(LPCITEMIDLIST pidl, BOOL show);
+    BOOL TabKey(const MSG *msg);
+    void TabRemember(LPCITEMIDLIST pidl);
+    void TabReopen();
+    LRESULT OnNewTab(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL &bHandled) { TabNew(); return 0; }
+    void TabShow(INT tab) override;
+    void TabClose(INT tab) override;
+    void TabNew() override;
+    void TabMenu(INT tab, POINT pt) override;
+
     static ATL::CWndClassInfo& GetWndClassInfo()
     {
         static ATL::CWndClassInfo wc =
@@ -688,6 +706,7 @@ public:
         MESSAGE_HANDLER(WM_DISPLAYCHANGE, OnDisplayChange)
         MESSAGE_HANDLER(BWM_ONDISPLAYCHANGEDELAYED, OnDisplayChangeDelayed)
         COMMAND_ID_HANDLER(IDM_FILE_CLOSE, OnClose)
+        COMMAND_ID_HANDLER(IDM_FILE_NEWTAB, OnNewTab)
         COMMAND_ID_HANDLER(IDM_TOOLS_FOLDEROPTIONS, OnFolderOptions)
         COMMAND_ID_HANDLER(IDM_TOOLS_MAPNETWORKDRIVE, OnMapNetworkDrive)
         COMMAND_ID_HANDLER(IDM_TOOLS_DISCONNECTNETWORKDRIVE, OnDisconnectNetworkDrive)
@@ -754,6 +773,7 @@ CShellBrowser::CShellBrowser()
 {
     m_BrowserSvcFlags = BSF_RESIZABLE | BSF_CANMAXIMIZE;
     m_Destroyed = false;
+    m_TabBusy = FALSE;
     fCurrentShellViewWindow = NULL;
     fCurrentDirectoryPIDL = NULL;
     fStatusBar = NULL;
@@ -1174,6 +1194,12 @@ HRESULT CShellBrowser::BrowseToPath(IShellFolder *newShellFolder,
     {
         FireNavigateComplete(L"ERROR");
     }
+
+    if (!m_Tabs.Count())
+        m_Tabs.Insert(0, new CPawTab(fCurrentDirectoryPIDL));
+    else if (!ILIsEqual(m_Tabs.Get(m_Tabs.Active())->Pidl, fCurrentDirectoryPIDL))
+        m_Tabs.Get(m_Tabs.Active())->SetFolder(fCurrentDirectoryPIDL);
+    m_Tabs.Redraw();
 
     UpdateWindowTitle();
 
@@ -1622,6 +1648,18 @@ void CShellBrowser::RepositionBars()
                 clientRect.right = toolbarRect.left;
             }
         }
+    }
+
+    INT tabs = m_Tabs.Height();
+    if (tabs)
+    {
+        ::SetWindowPos(m_Tabs, NULL, clientRect.left, clientRect.top, clientRect.right - clientRect.left, tabs,
+                       SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        clientRect.top += tabs;
+    }
+    else if (m_Tabs.m_hWnd)
+    {
+        m_Tabs.ShowWindow(SW_HIDE);
     }
 
     if (!fCurrentShellViewWindow)
@@ -2120,6 +2158,11 @@ HRESULT STDMETHODCALLTYPE CShellBrowser::QueryStatus(const GUID *pguidCmdGroup,
             cCmds--;
         }
     }
+    else if (IsEqualIID(*pguidCmdGroup, CGID_PawTabs))
+    {
+        for (; cCmds != 0; prgCmds++, cCmds--)
+            prgCmds->cmdf = prgCmds->cmdID == PAWTAB_OPEN ? OLECMDF_SUPPORTED | OLECMDF_ENABLED : 0;
+    }
     else if (IsEqualIID(*pguidCmdGroup, CGID_ShellBrowser))
     {
         while (cCmds != 0)
@@ -2146,6 +2189,12 @@ HRESULT STDMETHODCALLTYPE CShellBrowser::Exec(const GUID *pguidCmdGroup, DWORD n
     {
         TRACE("Unhandled null CGID %d %d %p %p\n", nCmdID, nCmdexecopt, pvaIn, pvaOut);
         return E_NOTIMPL;
+    }
+    if (IsEqualIID(*pguidCmdGroup, CGID_PawTabs))
+    {
+        if (nCmdID != PAWTAB_OPEN || !pvaIn || V_VT(pvaIn) != VT_BYREF || !V_BYREF(pvaIn))
+            return E_INVALIDARG;
+        return TabOpen((LPCITEMIDLIST)V_BYREF(pvaIn), FALSE) ? S_OK : E_FAIL;
     }
     if (IsEqualIID(*pguidCmdGroup, CGID_Explorer))
     {
@@ -3148,6 +3197,9 @@ HRESULT STDMETHODCALLTYPE CShellBrowser::_SetFocus(LPTOOLBARITEM ptbi, HWND hwnd
 
 HRESULT STDMETHODCALLTYPE CShellBrowser::v_MayTranslateAccelerator(MSG *pmsg)
 {
+    if (TabKey(pmsg))
+        return S_OK;
+
     for (int i = 0; i < 3; i++)
     {
         if (IUnknown_TranslateAcceleratorIO(fClientBars[i].clientBar, pmsg) == S_OK)
@@ -3775,6 +3827,10 @@ LRESULT CShellBrowser::OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &
         fCurrentShellView->UIActivate(SVUIA_DEACTIVATE);
         fToolbarProxy.Destroy();
         fCurrentShellView->DestroyViewWindow();
+        m_Tabs.Close();
+        for (int i = 0; i < m_ClosedTabs.GetSize(); i++)
+            ILFree(m_ClosedTabs[i]);
+        m_ClosedTabs.RemoveAll();
 
         for (int i = 0; i < 3; i++)
         {
@@ -4293,6 +4349,225 @@ LRESULT CShellBrowser::OnDisplayChangeDelayed(UINT uMsg, WPARAM wParam, LPARAM l
         ::SetWindowPos(hWnd, HWND_TOPMOST, x, y, w, h, SWP_NOZORDER | SWP_NOCOPYBITS);
     }
     return 0;
+}
+
+/***** folder tabs *****/
+
+#define MAX_TABS        30
+#define MAX_CLOSED_TABS 10
+
+/* Keeps what the tab in front looks like before another one takes its place */
+void CShellBrowser::TabStore()
+{
+    CPawTab *tab = m_Tabs.Get(m_Tabs.Active());
+    if (!tab || !fCurrentShellView)
+        return;
+    if (fTravelLog && fTravelLog->CountEntries(static_cast<IDropTarget *>(this)) > 0)
+        fTravelLog->UpdateEntry(static_cast<IDropTarget *>(this), FALSE);
+    tab->Log = fTravelLog;
+    tab->HasLook = SUCCEEDED(fCurrentShellView->GetCurrentInfo(&tab->Look));
+
+    ILFree(tab->Focused);
+    tab->Focused = NULL;
+    CComPtr<IFolderView> view;
+    int item, selected = 0;
+    if (SUCCEEDED(fCurrentShellView->QueryInterface(IID_PPV_ARG(IFolderView, &view))) &&
+        view->GetFocusedItem(&item) == S_OK && item >= 0)
+    {
+        view->Item(item, &tab->Focused);
+        tab->Selected = SUCCEEDED(view->ItemCount(SVGIO_SELECTION, &selected)) && selected > 0;
+    }
+}
+
+void CShellBrowser::TabShow(INT index)
+{
+    CPawTab *tab = m_Tabs.Get(index);
+    if (!tab || index == m_Tabs.Active() || m_TabBusy || m_Destroyed)
+        return;
+
+    m_TabBusy = TRUE;
+    TabStore();
+    fTravelLog = tab->Log;
+    m_Tabs.SetActive(index);
+
+    long flags = fTravelLog ? 0 : BTP_UPDATE_NEXT_HISTORY;
+    FOLDERSETTINGS look = tab->HasLook ? tab->Look : m_deffoldersettings.FolderSettings;
+    CComHeapPtr<ITEMIDLIST> focused(ILClone(tab->Focused));
+    UINT select = SVSI_FOCUSED | SVSI_ENSUREVISIBLE | (tab->Selected ? SVSI_SELECT : 0);
+    CComPtr<IShellFolder> folder;
+    HRESULT hr = SHBindToFolder(tab->Pidl, &folder);
+    WCHAR path[MAX_PATH];
+    /* a folder that was deleted can still be opened, and looks empty */
+    if (SUCCEEDED(hr) && SHGetPathFromIDListW(tab->Pidl, path) && !PathIsRootW(path) && !PathFileExistsW(path))
+        hr = HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+    if (SUCCEEDED(hr))
+        hr = BrowseToPath(folder, tab->Pidl, &look, flags);
+    if (FAILED(hr))
+    {
+        /* its folder is gone, such as on a USB stick that was taken out */
+        CComHeapPtr<ITEMIDLIST> drives;
+        MessageBeep(MB_ICONWARNING);
+        if (SUCCEEDED(SHGetSpecialFolderLocation(NULL, CSIDL_DRIVES, &drives)))
+            BrowseToPIDL(drives, BTP_UPDATE_NEXT_HISTORY);
+    }
+    else if (focused && fCurrentShellView)
+    {
+        fCurrentShellView->SelectItem(focused, select);
+    }
+    m_TabBusy = FALSE;
+}
+
+BOOL CShellBrowser::TabOpen(LPCITEMIDLIST pidl, BOOL show)
+{
+    if (!m_Tabs.Count() || m_Tabs.Count() >= MAX_TABS || m_TabBusy || m_Destroyed || !m_Tabs.Open(m_hWnd, this))
+    {
+        MessageBeep(MB_ICONWARNING);
+        return FALSE;
+    }
+    /* beside the tab in front when it comes to the front too, else behind the last one */
+    INT at = show ? m_Tabs.Active() + 1 : m_Tabs.Count();
+    CPawTab *tab = new CPawTab(pidl);
+    if (!m_Tabs.Insert(at, tab))
+    {
+        delete tab;
+        return FALSE;
+    }
+    if (m_Tabs.Count() == 2)
+        RepositionBars();
+    if (show)
+        TabShow(at);
+    return TRUE;
+}
+
+void CShellBrowser::TabNew()
+{
+    CComHeapPtr<ITEMIDLIST> drives;
+    if (SUCCEEDED(SHGetSpecialFolderLocation(NULL, CSIDL_DRIVES, &drives)))
+        TabOpen(drives, TRUE);
+}
+
+void CShellBrowser::TabRemember(LPCITEMIDLIST pidl)
+{
+    LPITEMIDLIST copy = ILClone(pidl);
+    if (m_ClosedTabs.GetSize() >= MAX_CLOSED_TABS)
+    {
+        ILFree(m_ClosedTabs[0]);
+        m_ClosedTabs.RemoveAt(0);
+    }
+    if (copy && !m_ClosedTabs.Add(copy))
+        ILFree(copy);
+}
+
+void CShellBrowser::TabReopen()
+{
+    INT last = m_ClosedTabs.GetSize() - 1;
+    if (last < 0 || m_TabBusy)
+        return;
+    CComHeapPtr<ITEMIDLIST> pidl(m_ClosedTabs[last]);
+    m_ClosedTabs.RemoveAt(last);
+    TabOpen(pidl, TRUE);
+}
+
+void CShellBrowser::TabClose(INT index)
+{
+    CPawTab *tab = m_Tabs.Get(index);
+    if (!tab || m_TabBusy)
+        return;
+    if (m_Tabs.Count() < 2)
+    {
+        PostMessage(WM_CLOSE);
+        return;
+    }
+    if (index == m_Tabs.Active())
+        TabShow(index + 1 < m_Tabs.Count() ? index + 1 : index - 1);
+    TabRemember(tab->Pidl);
+    m_Tabs.Remove(index);
+    if (m_Tabs.Count() < 2)
+        RepositionBars();
+}
+
+void CShellBrowser::TabMenu(INT index, POINT pt)
+{
+    static const struct { UINT Command, Text; } Items[] =
+    {
+        { IDM_FILE_NEWTAB, IDS_TAB_NEW }, { IDM_TAB_COPY, IDS_TAB_COPY }, { IDM_TAB_WINDOW, IDS_TAB_WINDOW },
+        { 0, 0 }, { IDM_TAB_CLOSE, IDS_TAB_CLOSE }, { IDM_TAB_CLOSEOTHERS, IDS_TAB_CLOSEOTHERS },
+        { IDM_TAB_REOPEN, IDS_TAB_REOPEN }
+    };
+    HMENU menu = CreatePopupMenu();
+    for (UINT i = 0; i < _countof(Items); i++)
+    {
+        WCHAR text[100];
+        BOOL needsTab = Items[i].Command != IDM_FILE_NEWTAB && Items[i].Command != IDM_TAB_REOPEN;
+        if (needsTab && index < 0)
+            continue;
+        if (!Items[i].Command)
+            AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+        else if (LoadStringW(_AtlBaseModule.GetResourceInstance(), Items[i].Text, text, _countof(text)))
+            AppendMenuW(menu, Items[i].Command == IDM_TAB_REOPEN && !m_ClosedTabs.GetSize() ? MF_GRAYED : MF_STRING,
+                        Items[i].Command, text);
+    }
+    UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, m_hWnd, NULL);
+    DestroyMenu(menu);
+
+    CPawTab *tab = m_Tabs.Get(index);
+    switch (command)
+    {
+        case IDM_FILE_NEWTAB:
+            TabNew();
+            break;
+        case IDM_TAB_REOPEN:
+            TabReopen();
+            break;
+        case IDM_TAB_COPY:
+            if (tab)
+                TabOpen(tab->Pidl, TRUE);
+            break;
+        case IDM_TAB_WINDOW:
+            if (tab && SUCCEEDED(OpenNewBrowserWindow(tab->Pidl, 0)))
+                TabClose(index);
+            break;
+        case IDM_TAB_CLOSE:
+            TabClose(index);
+            break;
+        case IDM_TAB_CLOSEOTHERS:
+            TabShow(index);
+            for (INT i = m_Tabs.Count() - 1; i >= 0; i--)
+            {
+                if (i != m_Tabs.Active())
+                    TabClose(i);
+            }
+            break;
+    }
+}
+
+/* Ctrl+T, Ctrl+Shift+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+1 to Ctrl+9 */
+BOOL CShellBrowser::TabKey(const MSG *msg)
+{
+    if (msg->message != WM_KEYDOWN || GetKeyState(VK_CONTROL) >= 0 || GetKeyState(VK_MENU) < 0 || !m_Tabs.Count())
+        return FALSE;
+
+    BOOL shift = GetKeyState(VK_SHIFT) < 0;
+    INT count = m_Tabs.Count(), active = m_Tabs.Active();
+    if (msg->wParam == 'T')
+    {
+        if (shift)
+            TabReopen();
+        else
+            TabNew();
+        return TRUE;
+    }
+    if (count < 2)
+        return FALSE;       /* one tab: every key does what it always did */
+    if (msg->wParam == 'W' && !shift)
+        TabClose(active);
+    else if (msg->wParam == VK_TAB)
+        TabShow((active + (shift ? count - 1 : 1)) % count);
+    else if (msg->wParam >= '1' && msg->wParam <= '9' && !shift)
+        TabShow(msg->wParam == '9' ? count - 1 : (INT)(msg->wParam - '1'));
+    else
+        return FALSE;
+    return TRUE;
 }
 
 HRESULT CShellBrowser_CreateInstance(REFIID riid, void **ppv)
