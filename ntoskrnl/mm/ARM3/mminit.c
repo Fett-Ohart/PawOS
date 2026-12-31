@@ -450,8 +450,8 @@ ULONG MiNumberDescriptors = 0;
 /* Number of free pages in the loader block */
 PFN_NUMBER MiNumberOfFreePages = 0;
 
-/* Timeout value for critical sections (2.5 minutes) */
-ULONG MmCritsectTimeoutSeconds = 150; // NT value: 720 * 60 * 60; (30 days)
+/* Timeout value for critical sections */
+ULONG MmCritsectTimeoutSeconds = 720 * 60 * 60; // 30 days: on a busy PC a long wait is no deadlock
 LARGE_INTEGER MmCriticalSectionTimeout;
 
 //
