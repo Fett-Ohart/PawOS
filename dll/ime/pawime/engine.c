@@ -556,6 +556,15 @@ static void AddUnknown(LATTICE *Lattice, int Start)
     AddNode(Lattice, Start, Start + 1, &Word, COST_UNKNOWN, NULL);
 }
 
+/* No Japanese word begins with a small letter, or with the line that makes a vowel long */
+static BOOL CanBegin(const ENGINE *Engine, WCHAR ch)
+{
+    if (Engine->Kind != ENGINE_JAPANESE)
+        return TRUE;
+    return !(ch == 0x3041 || ch == 0x3043 || ch == 0x3045 || ch == 0x3047 || ch == 0x3049 ||
+             ch == 0x3063 || ch == 0x3083 || ch == 0x3085 || ch == 0x3087 || ch == 0x30FC);
+}
+
 static void Lattice_Fill(LATTICE *Lattice)
 {
     ENGINE *Engine = Lattice->Engine;
@@ -583,6 +592,8 @@ static void Lattice_Fill(LATTICE *Lattice)
             if (!n)
                 break;
             cb += n;
+            if (End + 1 < Lattice->cch && !CanBegin(Engine, Lattice->Input[End + 1]))
+                continue;
             AddUserWords(Lattice, Start, End + 1, Key, cb, 0);
             if (!FindKey(Engine, Key, cb, &Found) || !HasPrefix(&Found, Key, cb))
             {
@@ -927,6 +938,8 @@ int Engine_Candidates(ENGINE *Engine, const WCHAR *Input, int cch, int Start, in
     /* "kisha" + "ga": other words for the first part, with the same ending */
     for (i = Length - 1; i > 0; i--)
     {
+        if (!CanBegin(Engine, Input[i]))
+            continue;
         cb = TextToKey(Engine, Input, i, Key);
         if (!cb || !FindKey(Engine, Key, cb, &Found) || !IsKey(&Found, Key, cb))
             continue;

@@ -51,6 +51,27 @@ AddUILanguageProc(HMODULE hModule, LPCWSTR lpType, LPCWSTR lpName, WORD wLanguag
         return TRUE;
     CharUpperBuffW(szName, 1);
 
+    /* Two of the same: the country tells them apart */
+    if (wLanguage == MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_UK) || PRIMARYLANGID(wLanguage) == LANG_PORTUGUESE ||
+        wLanguage == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_HONGKONG))
+    {
+        WCHAR szCountry[64], *pch = wcschr(szName, L'(');
+
+        /* The Chinese name has the kind of writing there, which is the same as in Taiwan */
+        if (pch)
+        {
+            while (pch > szName && pch[-1] == L' ')
+                pch--;
+            *pch = UNICODE_NULL;
+        }
+        if (GetLocaleInfoW(MAKELCID(wLanguage, SORT_DEFAULT), LOCALE_SNATIVECTRYNAME, szCountry, _countof(szCountry)))
+        {
+            StringCchCatW(szName, _countof(szName), L" (");
+            StringCchCatW(szName, _countof(szName), szCountry);
+            StringCchCatW(szName, _countof(szName), L")");
+        }
+    }
+
     for (iItem = (INT)SendMessageW(hwndCombo, CB_GETCOUNT, 0, 0) - 1; iItem >= 0; --iItem)
     {
         if (SendMessageW(hwndCombo, CB_GETITEMDATA, iItem, 0) == wLanguage)

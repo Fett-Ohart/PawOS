@@ -1470,7 +1470,7 @@ BOOL WINAPI ImeInquire(LPIMEINFO Info, LPWSTR Class, DWORD Flags)
     ZeroMemory(Info, sizeof(*Info));
     Info->dwPrivateDataSize = sizeof(STATE);
     Info->fdwProperty = IME_PROP_UNICODE | IME_PROP_AT_CARET | IME_PROP_CANDLIST_START_FROM_1 |
-                        IME_PROP_NEED_ALTKEY;
+                        IME_PROP_NEED_ALTKEY | IME_PROP_COMPLETE_ON_UNSELECT;
     Info->fdwConversionCaps = IME_CMODE_NATIVE;
     if (PRIMARYLANGID(CurrentLanguage()) == LANG_JAPANESE)
         Info->fdwConversionCaps |= IME_CMODE_FULLSHAPE | IME_CMODE_ROMAN;

@@ -1271,6 +1271,7 @@ FontLink_Chain_Init(
 
 // The default FontLink data
 static const WCHAR s_szzDefFontLink[] =
+    L"arial.ttf,Arial\0" // not Tahoma: ours has bitmaps at small sizes, which look odd in a smooth text
     L"tahoma.ttf,Tahoma\0"
     L"msgothic.ttc,MS UI Gothic\0"
     L"mingliu.ttc,PMingLiU\0"
@@ -2943,11 +2944,9 @@ IntGetFontRenderMode(LOGFONTW *logfont)
     case DRAFT_QUALITY:
         return FT_RENDER_MODE_LIGHT;
     case CLEARTYPE_QUALITY:
-        if (!gspv.bFontSmoothing)
-            break;
-        if (!gspv.uiFontSmoothingType)
-            break;
-        return FT_RENDER_MODE_LCD;
+        /* FIXME: FT_RENDER_MODE_LCD gives three values for each pixel, side by side, and nothing here
+           puts them together to one color again: the letters came out three times as wide. */
+        break;
     }
     return FT_RENDER_MODE_NORMAL;
 }

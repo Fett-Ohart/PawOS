@@ -595,6 +595,7 @@ LpkGetTextExtentExPoint(
     SCRIPT_STRING_ANALYSIS ssa;
     HRESULT hr;
     INT i, extent, *Dx;
+    const SIZE *size;
     TEXTMETRICW tm;
 
     UNREFERENCED_PARAMETER(dwUnused);
@@ -644,6 +645,17 @@ LpkGetTextExtentExPoint(
     }
 
     HeapFree(GetProcessHeap(), 0, Dx);
+
+    /* The widths of the characters are rounded, and marks can add to them: this is what gets drawn */
+    size = ScriptString_pSize(ssa);
+    if (size && size->cx > extent)
+    {
+        extent = size->cx;
+        if (lpnDx)
+            lpnDx[cString - 1] = extent;
+        if (lpnFit && *lpnFit == cString && extent > nMaxExtent)
+            *lpnFit = cString - 1;
+    }
     ScriptStringFree(&ssa);
 
     if (!GetTextMetricsW(hdc, &tm))

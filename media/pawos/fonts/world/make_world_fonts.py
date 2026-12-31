@@ -71,6 +71,15 @@ def world(folder, out, tmp):
     print('  ', len(m.getBestCmap()), 'characters')
 
 
+def lighter_paw(f):
+    """Dark brown paw prints can't be seen on a dark window, and PawOS likes to show its paws."""
+    glyph = f.getBestCmap()[0x1F43E]
+    palette = f['CPAL'].palettes[0]
+    color = next(i for i, c in enumerate(palette) if (c.red, c.green, c.blue) == (0xC1, 0x69, 0x4F))
+    for layer in f['COLR'].ColorLayers[glyph]:
+        layer.colorID = color
+
+
 def emoji(src, out):
     f = TTFont(src)
     f.flavor = None
@@ -80,9 +89,10 @@ def emoji(src, out):
     for g in f['glyf'].glyphs.values():
         g.removeHinting()
     f['OS/2'].recalcUnicodeRanges(f)
+    lighter_paw(f)
     rename(f, 'Paw Emoji', '1.0', {
         0: 'Emoji art: Twemoji, Copyright 2020 Twitter, Inc and other contributors, CC BY 4.0. '
-           'Font: Copyright 2016-2018 Mozilla Foundation, Apache License 2.0. Renamed for PawOS.',
+           'Font: Copyright 2016-2018 Mozilla Foundation, Apache License 2.0. Renamed for PawOS, paw prints in a lighter brown.',
         13: 'Emoji art CC BY 4.0, font code Apache License 2.0',
         14: 'https://creativecommons.org/licenses/by/4.0/'})
     f.save(out)
@@ -101,4 +111,5 @@ def main():
         emoji(emoji_src, os.path.join(outdir, 'pawemoji.ttf'))
 
 
-main()
+if __name__ == '__main__':
+    main()

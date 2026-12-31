@@ -22,3 +22,15 @@ German dates work.
 
 **Stays in the language of the installation:** names that Setup wrote once, such as "Accessories" in the Start menu.
 **English only:** windows whose texts are in a `lang/paw.rc`, until somebody translates them.
+
+## How a letter finds its font
+
+- win32k (`win32ss/gdi/ntgdi/freetype.c`, "FontLink") draws a text and takes each letter that the font doesn't have from
+  the linked fonts (`FontLink\SystemLink` in the registry, else `s_szzDefFontLink`). Color emoji come from there too, also
+  those made of several characters: flags, families, skin colors.
+- Scripts whose letters change shape (Hindi, Arabic, Thai) go through `usp10`. `ScriptStringAnalyse` picks another font
+  for what's missing and hands emoji, Chinese, Japanese and Korean to win32k. `lpk` brings plain `TextOut`, `DrawText`
+  and `GetTextExtentPoint32` there, so labels are measured as they are drawn.
+- `dwrite` has its own table for browsers and the like. GDI+ draws emoji in one color.
+- The two Edit controls (`user32` and `comctl32_v6`) are copies of each other: change both. An emoji of several parts is
+  one step for the caret and for Backspace; a click ends the word that is being typed.

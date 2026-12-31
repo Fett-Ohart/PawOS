@@ -4,7 +4,7 @@
 |---|---|---|---|
 | `notocjk.ttc` | Chinese (mainland, Taiwan, Hong Kong), Japanese, Korean | Noto Sans CJK Regular (Ubuntu's fonts-noto-cjk 20230817) | OFL 1.1 |
 | `pawworld.ttf` | "Paw World": Arabic, Hebrew, Hindi, Thai and 18 more scripts | Noto Sans fonts (Ubuntu's fonts-noto-core 20201225) | OFL 1.1 |
-| `pawemoji.ttf` | "Paw Emoji": all emoji, in color | npm package @sableclient/twemoji-font 1.1.2 | pictures CC BY 4.0 (Twemoji), font Apache 2.0 |
+| `pawemoji.ttf` | "Paw Emoji": all emoji, in color (paw prints in a lighter brown) | npm package @sableclient/twemoji-font 1.1.2 | pictures CC BY 4.0 (Twemoji), font Apache 2.0 |
 
 `make_world_fonts.py` makes all three from those sources. The full licenses are in the Credits window
 (`base/applications/credits/projects/`: noto-cjk, noto, twemoji).

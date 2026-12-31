@@ -3572,6 +3572,20 @@ static LRESULT EDIT_WM_LButtonDown(EDITSTATE *es, DWORD keys, INT x, INT y)
 {
 	INT e;
 	BOOL after_wrap;
+#ifdef __REACTOS__
+	HIMC hIMC = ImmGetContext(es->hwndSelf);
+
+	/* A word that is still being typed is done now, and stays where it was */
+	if (hIMC)
+	{
+		/* At once: as WM_CHAR it would come after the click, to the wrong place */
+		UINT old_status = es->ime_status;
+		es->ime_status |= EIMES_GETCOMPSTRATONCE;
+		ImmNotifyIME(hIMC, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
+		es->ime_status = old_status;
+		ImmReleaseContext(es->hwndSelf, hIMC);
+	}
+#endif
 
 	es->bCaptureState = TRUE;
 	SetCapture(es->hwndSelf);
@@ -4401,9 +4415,7 @@ static void EDIT_GetResultStr(HIMC hIMC, EDITSTATE *es)
     }
 
     ImmGetCompositionStringW(hIMC, GCS_RESULTSTR, lpResultStr, buflen);
-#ifndef __REACTOS__
     EDIT_EM_ReplaceSel(es, TRUE, lpResultStr, buflen / sizeof(WCHAR), TRUE, TRUE);
-#endif
 
     Free(lpResultStr);
 }
