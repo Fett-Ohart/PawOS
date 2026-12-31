@@ -73,9 +73,13 @@ PciIdeXPdoInitDma(
         return FALSE;
     }
 
-    /* See what transfer length we actually got. Round down in case we have some extra pages */
+    /*
+     * See what transfer length we actually got. One page is set aside,
+     * because a buffer that does not start on a page boundary touches one page more.
+     */
+    ASSERT(ChanData->MaximumPhysicalPages > 1);
     ChanData->Current.MaximumTransferLength = min(ChanData->Current.MaximumTransferLength,
-                                                 ChanData->MaximumPhysicalPages << PAGE_SHIFT);
+                                                 (ChanData->MaximumPhysicalPages - 1) << PAGE_SHIFT);
     INFO("CH %lu: Allocated %lu PRD pages, maximum transfer length 0x%lx\n",
          ChanData->Channel,
          ChanData->MaximumPhysicalPages,
