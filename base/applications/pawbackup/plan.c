@@ -687,9 +687,12 @@ static LONG OpenHive(LPCWSTR live, LPCWSTR name, HKEY *hive)
 static void CloseHive(HKEY hive)
 {
     LONG error;
+    UINT i;
     RegFlushKey(hive);
     RegCloseKey(hive);
-    error = RegUnLoadKeyW(HKEY_LOCAL_MACHINE, L"PawOSBackupHive");
+    /* Another program may be looking at it just now */
+    for (i = 0; (error = RegUnLoadKeyW(HKEY_LOCAL_MACHINE, L"PawOSBackupHive")) && i < 20; i++)
+        Sleep(100);
     if (error)
         Say(L"The other registry could not be closed: error %ld", error);
 }

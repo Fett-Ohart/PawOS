@@ -58,15 +58,18 @@ def draw(spec, size):
 
 @lru_cache(None)
 def ico(spec):
+    # a star behind the picture's name: a window draws it large, so it gets a large size too
+    sizes = (128,) + SIZES if spec.endswith('*') else SIZES
+    spec = spec.rstrip('*')
     parts = []
-    for s in SIZES:
+    for s in sizes:
         a = np.asarray(draw(spec, s))[::-1]
         mask = np.packbits(a[..., 3] < 128, axis=1)
         mask = np.pad(mask, ((0, 0), (0, -mask.shape[1] % 4)))
         head = struct.pack('<IiiHHIIiiII', 40, s, s * 2, 1, 32, 0, s * s * 4 + mask.size, 0, 0, 0, 0)
         parts.append(head + a[..., [2, 1, 0, 3]].tobytes() + mask.tobytes())
-    out, at = struct.pack('<HHH', 0, 1, len(SIZES)), 6 + 16 * len(SIZES)
-    for s, p in zip(SIZES, parts):
+    out, at = struct.pack('<HHH', 0, 1, len(sizes)), 6 + 16 * len(sizes)
+    for s, p in zip(sizes, parts):
         out += struct.pack('<BBBBHHII', s, s, 0, 0, 1, 32, len(p), at)
         at += len(p)
     return out + b''.join(parts)
@@ -90,7 +93,7 @@ def table():
 def main():
     jobs = list(table())
     if '--sheet' in sys.argv:
-        specs = sorted({s for s, _ in jobs})
+        specs = sorted({s.rstrip('*') for s, _ in jobs})
         sheet = Image.new('RGB', (16 * 100, (len(specs) + 15) // 16 * 56), (236, 232, 245))
         for i, s in enumerate(specs):
             x, y = i % 16 * 100 + 4, i // 16 * 56 + 4

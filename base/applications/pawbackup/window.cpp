@@ -496,6 +496,8 @@ static void DrawDisk()
         RECT rc = Box(x + width - 64, y, 64, 20);
         if (s_Doing == DO_NOTHING)
             Hit(HIT_CHOOSE, rc);
+        if (s_Focus == HIT_CHOOSE)
+            PawUi_Row(&s_Ui, c.hdc, &rc, PAWUI_FOCUS);
         PawUi_Text(&s_Ui, c.hdc, s_Ui.Bold, s_Hot == HIT_CHOOSE || s_Focus == HIT_CHOOSE ? s_Ui.Text : s_Ui.Accent, CStr(IDS_CHANGE), &rc,
                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         if (s_DiskThere)
@@ -572,7 +574,7 @@ static void Look(HWND hwnd, BOOL first)
     PawUi_Load(&s_Ui, hwnd);
     Fit(hwnd, first);
     s_Canvas.Plain(s_Canvas.S(s_CX), s_Canvas.S(s_CY), s_Ui.Face);
-    HICON hIcon = (HICON)LoadImageW(g_hInstance, MAKEINTRESOURCEW(IDI_BACKUP), IMAGE_ICON, 256, 256, 0);
+    HICON hIcon = (HICON)LoadImageW(g_hInstance, MAKEINTRESOURCEW(IDI_BACKUP), IMAGE_ICON, 128, 128, 0);
     s_Box.FromIcon(hIcon, s_Canvas.S(58));
     DestroyIcon(hIcon);
     DrivePicture();
@@ -788,7 +790,8 @@ static INT_PTR CALLBACK GoBackProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
     if (message == WM_INITDIALOG)
     {
         SetDlgItemTextW(hwnd, IDC_TEXT, CStr(IDS_GOBACK_TEXT, (LPCWSTR)lParam));
-        return TRUE;
+        SetFocus(GetDlgItem(hwnd, IDOK));
+        return FALSE;
     }
     if (message == WM_COMMAND && (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL))
     {

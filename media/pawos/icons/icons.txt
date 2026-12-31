@@ -441,3 +441,6 @@ paws: 257
 
 [base/applications/pawkit]
 paws: pack
+
+[base/applications/pawbackup]
+backup*: backup

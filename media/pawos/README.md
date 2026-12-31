@@ -16,7 +16,8 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 | `fonts` | Nunito (SIL Open Font License, see `Nunito-OFL.txt`): the letters in windows and in the word PawOS. `make_fonts.py` cut the normal and bold files that go on the CD |
 | `sounds` | The system sounds in `media/sounds`, made from scratch in code, no recordings: `python3 make_sounds.py`. `PICKS` says which flavor each one uses. `boot/bootdata/hivedef.inf` and `dll/win32/syssetup/wizard.c` say when they play |
 
-[DRIVES.md](DRIVES.md) is about something else: several drives that work as one.
+[DRIVES.md](DRIVES.md) is about something else: several drives that work as one. [BACKUP.md](BACKUP.md) is about Backup and going
+back to an earlier day.
 
 The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.
 After changing a picture, touch the `.rc` file that names it, or the build keeps the old one.

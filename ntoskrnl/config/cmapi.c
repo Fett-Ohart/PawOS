@@ -2346,7 +2346,8 @@ CmpEnumerateOpenSubKeys(
     PCM_KEY_CONTROL_BLOCK ParentKcb;
     ULONG ParentKeyCount;
     ULONG i, j;
-    ULONG SubKeys = 0;
+    ULONG SubKeys;
+    BOOLEAN Removed;
 
     DPRINT("CmpEnumerateOpenSubKeys() called\n");
 
@@ -2359,6 +2360,10 @@ CmpEnumerateOpenSubKeys(
         DPRINT("Open sub keys: 0\n");
         return 0;
     }
+
+Again:
+    SubKeys = 0;
+    Removed = FALSE;
 
     /* Enumerate all hash lists */
     for (i = 0; i < CmpHashTableSize; i++)
@@ -2432,6 +2437,7 @@ CmpEnumerateOpenSubKeys(
 
                         /* Remove the current cache entry */
                         CmpCleanUpKcbCacheWithLock(CachedKcb, TRUE);
+                        Removed = TRUE;
 
                         /* Restart, because the hash list has changed */
                         Entry = CmpCacheTable[i].Entry;
@@ -2444,6 +2450,11 @@ CmpEnumerateOpenSubKeys(
             Entry = Entry->NextHash;
         }
     }
+
+    /* A cached key holds a reference to its parent. If the parent came first, it was counted
+     * as in use although nobody but that key had it, so look again. */
+    if (Removed && SubKeys > 0)
+        goto Again;
 
     if (SubKeys > 0)
         DPRINT1("Open sub keys: %u\n", SubKeys);

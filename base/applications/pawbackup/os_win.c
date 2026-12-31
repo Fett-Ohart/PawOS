@@ -34,7 +34,8 @@ static BOOL to_wide(const char *path, WCHAR *wide, int room)
 
 static PB_STATUS why(void)
 {
-    switch (GetLastError())
+    DWORD error = GetLastError();
+    switch (error)
     {
         case ERROR_FILE_NOT_FOUND:
         case ERROR_PATH_NOT_FOUND:
@@ -50,6 +51,7 @@ static PB_STATUS why(void)
         case ERROR_NO_SYSTEM_RESOURCES:
             return PB_NOMEM;
         default:
+            Say(L"The backup disk says no: error %lu", error);
             return PB_IO;
     }
 }
@@ -113,7 +115,8 @@ PB_STATUS os_open(const char *path, int fromdisk, OS_FILE **file)
 
 PB_STATUS os_lock(const char *path, OS_FILE **file)
 {
-    return open_file(path, GENERIC_READ | GENERIC_WRITE, 0, OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, file);
+    /* The empty file stays. If it went away each time, the next one could come while it is still going. */
+    return open_file(path, GENERIC_READ | GENERIC_WRITE, 0, OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN, file);
 }
 
 static PB_STATUS write_out(OS_FILE *file)
