@@ -36,6 +36,7 @@ struct job { /* one urb under way */
 	struct urb *urb;
 	struct seat *s;
 	struct work_struct work;
+	struct list_head ending;
 	refcount_t ref;      /* one for the urb, one for each call into PawOS that may still look at t */
 	bool sent, stop, done, tail;
 	struct delayed_work later;
@@ -105,9 +106,35 @@ static void finish(struct job *j) /* the urb goes back to its driver */
 	local_irq_restore(flags);
 }
 
-static void over(struct job *j)
+/* Whoever hands in an urb may hold the lock that the urb's own end takes (usbnet does), so nothing ends while it is being handed in */
+static LIST_HEAD(ending);
+static void end_them(struct tasklet_struct *t)
 {
-	if (!j->tail || j->result || j->stop) { finish(j); return; }
+	unsigned long flags;
+	struct job *j;
+
+	for (;;) {
+		spin_lock_irqsave(&lock, flags);
+		j = list_first_entry_or_null(&ending, struct job, ending);
+		if (j) list_del(&j->ending);
+		spin_unlock_irqrestore(&lock, flags);
+		if (!j) return;
+		finish(j);
+	}
+}
+static DECLARE_TASKLET(ender, end_them);
+static void finish_soon(struct job *j)
+{
+	unsigned long flags;
+	spin_lock_irqsave(&lock, flags);
+	list_add_tail(&j->ending, &ending);
+	spin_unlock_irqrestore(&lock, flags);
+	tasklet_schedule(&ender);
+}
+
+static void over(struct job *j, void (*end)(struct job *))
+{
+	if (!j->tail || j->result || j->stop) { end(j); return; }
 	j->tail = false; /* a packet of nothing says "that was all" */
 	j->t.length = j->t.actual = 0;
 	queue_work(system_percpu_wq, &j->work);
@@ -148,7 +175,7 @@ static void send(struct job *j)
 	spin_unlock_irqrestore(&lock, flags);
 	if (stop) host_usb_cancel(host, &j->t); /* not under the lock, the answer may come from in there */
 	if (done && j->result) refuse(j, j->result);
-	else if (done) over(j);
+	else if (done) over(j, finish_soon);
 	put_job(j);
 }
 
@@ -164,7 +191,7 @@ BORDER void kpi_usb_done(struct host_usb_transfer *t)
 	j->done = true;
 	sent = j->sent;
 	spin_unlock_irqrestore(&lock, flags);
-	if (sent) over(j);
+	if (sent) over(j, finish);
 }
 
 /* Requests that PawOS has a call of its own for, and that wait. Everything else in here is a second round of send() */
@@ -260,7 +287,7 @@ static int paw_enqueue(struct usb_hcd *hcd, struct urb *urb, gfp_t gfp)
 
 	if (j->t.type == HOST_USB_CONTROL) {
 		const struct usb_ctrlrequest *r = (void *)j->t.setup;
-		if (only_nod(r)) { j->moved = j->t.length; finish(j); return 0; }
+		if (only_nod(r)) { j->moved = j->t.length; finish_soon(j); return 0; }
 		if (for_pawos(r)) { queue_work(system_percpu_wq, &j->work); return 0; }
 	}
 	send(j);

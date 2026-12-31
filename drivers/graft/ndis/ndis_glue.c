@@ -8,9 +8,13 @@
 #include <graft/host.h>
 #ifdef GRAFT_KERNEL
 #include "../core/message_irq.h"
+#include <graft/guard.h>
 #endif
 #ifdef GRAFT_WIFI
 #include "wifi_door.h"
+#endif
+#ifdef GRAFT_USB_NET
+#include <graft/host_usb.h>
 #endif
 
 #define GLUE_TAG        'dGrG'
@@ -32,6 +36,9 @@ typedef struct _ADAPTER
     NDIS_MINIPORT_INTERRUPT Interrupt;
 #ifdef GRAFT_KERNEL
     MESSAGE_IRQ Message;        /* used instead of all that when card and PawOS can */
+#endif
+#ifdef GRAFT_USB_NET
+    void *Usb;                  /* no interrupts at all: usb/usb_glue.c moves everything */
 #endif
 
     volatile BOOLEAN Ready;     /* MiniportInitialize is done */
@@ -439,6 +446,9 @@ static void StopAdapter(PADAPTER a)
 #ifdef GRAFT_KERNEL
     MessageIrqStop(&a->Message);
 #endif
+#ifdef GRAFT_USB_NET
+    if (a->Usb) host_usb_close(a->Usb);
+#endif
     host_dpc_flush();
     if (a->RxBufferPool) NdisFreeBufferPool(a->RxBufferPool);
     if (a->RxPacketPool) NdisFreePacketPool(a->RxPacketPool);
@@ -459,12 +469,18 @@ static VOID NTAPI MiniportHalt(NDIS_HANDLE Context)
 
     host_log("graft: stopping " GRAFT_DESCRIPTION "\n");
     a->Ready = FALSE;
+#ifdef GRAFT_KERNEL
+    NdisMDeregisterAdapterShutdownHandler(a->Handle);
+#endif
 #ifdef GRAFT_WIFI
     WifiDoorStop(a);
 #endif
     a->Gone = TRUE;
     MemoryBarrier();
     while (a->Inside > 0) NdisMSleep(1000);
+#ifdef GRAFT_USB_NET
+    if (!host_usb_here(a->Usb)) kpi_net_unplugged(kpi);
+#endif
     kpi_net_stop(kpi);
     a->Kpi = NULL;
     kpi_remove(kpi);
@@ -473,6 +489,7 @@ static VOID NTAPI MiniportHalt(NDIS_HANDLE Context)
     while (InterlockedCompareExchangePointer((PVOID *)&GoneAdapters, a, a->NextGone) != a->NextGone);
 }
 
+#ifndef GRAFT_USB_NET
 /* Reads the card's own address registers and looks up how long each region is */
 static NDIS_STATUS ReadResources(PADAPTER a, NDIS_HANDLE ConfigContext, struct kpi_pci_info *info)
 {
@@ -527,15 +544,24 @@ Done:
     ExFreePoolWithTag(list, GLUE_TAG);
     return s;
 }
+#endif
 
+#ifdef GRAFT_KERNEL
+static VOID NTAPI MiniportShutdown(NDIS_HANDLE Context);
+#endif
 static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT Selected, PNDIS_MEDIUM Media,
                                             UINT MediaCount, NDIS_HANDLE Handle, NDIS_HANDLE ConfigContext)
 {
     PADAPTER a;
+#ifdef GRAFT_USB_NET
+    PDEVICE_OBJECT Pdo, Fdo, Next;
+    int Speed;
+#else
     struct kpi_pci_info info;
     ULONG id[4];
 #ifdef GRAFT_KERNEL
     PDEVICE_OBJECT Pdo;
+#endif
 #endif
     NDIS_STATUS s;
     UINT i;
@@ -555,12 +581,23 @@ static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT 
     host_dpc_init(&a->DoneDpc, DoneRun, a);
     host_dpc_init(&a->LinkDpc, LinkRun, a);
 
+#ifdef GRAFT_USB_NET
+    NdisMSetAttributesEx(Handle, a, 0, NDIS_ATTRIBUTE_DESERIALIZE | NDIS_ATTRIBUTE_SURPRISE_REMOVE_OK, NdisInterfaceInternal);
+#else
     NdisMSetAttributesEx(Handle, a, 0, NDIS_ATTRIBUTE_DESERIALIZE | NDIS_ATTRIBUTE_BUS_MASTER, NdisInterfacePci);
+#endif
 
     NdisAllocatePacketPool(&s, &a->RxPacketPool, RX_PACKETS, PROTOCOL_RESERVED_SIZE_IN_PACKET);
     if (s == NDIS_STATUS_SUCCESS) NdisAllocateBufferPool(&s, &a->RxBufferPool, RX_PACKETS);
     if (s != NDIS_STATUS_SUCCESS) goto Fail;
 
+#ifdef GRAFT_USB_NET
+    s = NDIS_STATUS_FAILURE;
+    NdisMGetDeviceProperty(Handle, &Pdo, &Fdo, &Next, NULL, NULL);
+    a->Usb = host_usb_open(Fdo, Next, &Speed);
+    if (!a->Usb) goto Fail;
+    a->Kpi = kpi_net_probe_usb(a->Usb, Speed, a);
+#else
     RtlZeroMemory(&info, sizeof(info));
     NdisReadPciSlotInformation(Handle, 0, 0, id, sizeof(id));
     info.vendor = (USHORT)id[0];
@@ -610,6 +647,7 @@ static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT 
     host_log("graft: started and stopped 20 times\n");
 #endif
     a->Kpi = kpi_probe(&info, a);
+#endif
     if (!a->Kpi) goto Fail;
     err = kpi_net_open(a->Kpi);
     if (err)
@@ -623,6 +661,9 @@ static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT 
 
     a->LinkShown = a->Link;
     a->Ready = TRUE;
+#ifdef GRAFT_KERNEL
+    NdisMRegisterAdapterShutdownHandler(Handle, a, MiniportShutdown);
+#endif
 #ifdef GRAFT_WIFI
     WifiDoorStart(a, a->Kpi);
 #endif
@@ -637,6 +678,9 @@ Fail:
 static VOID NTAPI Unload(PDRIVER_OBJECT DriverObject)
 {
     UNREFERENCED_PARAMETER(DriverObject);
+#ifdef GRAFT_USB_NET
+    kpi_usb_end();
+#endif
     host_dpc_flush();
     while (GoneAdapters)
     {
@@ -647,40 +691,31 @@ static VOID NTAPI Unload(PDRIVER_OBJECT DriverObject)
     }
     kpi_exit();
 #ifdef GRAFT_KERNEL
+    host_guard_close();
     host_threads_wait();
     host_log_close();
 #endif
 }
 
-#ifdef GRAFT_KERNEL
-/* A driver that has never met this card must not freeze the PC again at every start. With the registry value Careful
- * it starts once: 1 = go, then it's 2 = not again until somebody asks (tests/start-wifi.c), 0 = always. Without the
- * value a driver built with GRAFT_CAREFUL stays off: NT may put a driver in again from its .inf at any start. */
-static BOOLEAN MayStart(PUNICODE_STRING RegistryPath)
-{
-    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"Careful");
-    OBJECT_ATTRIBUTES oa;
-    ULONG_PTR Room[8];
-    PKEY_VALUE_PARTIAL_INFORMATION v = (PVOID)Room;
 #ifdef GRAFT_CAREFUL
-    ULONG n, State = 2;
+#define NEVER_MET_A_CHIP 1
 #else
-    ULONG n, State = 0;
+#define NEVER_MET_A_CHIP 0
 #endif
-    HANDLE Key;
-
-    InitializeObjectAttributes(&oa, RegistryPath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_READ | KEY_WRITE, &oa))) return State != 2;
-    if (NT_SUCCESS(ZwQueryValueKey(Key, &Name, KeyValuePartialInformation, v, sizeof(Room), &n)) && v->Type == REG_DWORD)
-        State = *(PULONG)v->Data;
-    if (State == 1)
-    {
-        n = 2;
-        ZwSetValueKey(Key, &Name, 0, REG_DWORD, &n, sizeof(n));
-        ZwFlushKey(Key);
-    }
-    ZwClose(Key);
-    return State != 2;
+#ifdef GRAFT_KERNEL
+static VOID NTAPI MiniportShutdown(NDIS_HANDLE Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+    host_guard_shutdown();
+}
+static NDIS_STATUS NTAPI GuardedInitialize(PNDIS_STATUS OpenErrorStatus, PUINT Selected, PNDIS_MEDIUM Media,
+                                           UINT MediaCount, NDIS_HANDLE Handle, NDIS_HANDLE ConfigContext)
+{
+    NDIS_STATUS s;
+    host_guard_busy(1);
+    s = MiniportInitialize(OpenErrorStatus, Selected, Media, MediaCount, Handle, ConfigContext);
+    host_guard_busy(0);
+    return s;
 }
 #endif
 
@@ -690,20 +725,34 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING Registry
     NDIS_STATUS s;
 
 #ifdef GRAFT_KERNEL
-    if (!MayStart(RegistryPath)) return STATUS_UNSUCCESSFUL;
+    if (!host_guard_open(RegistryPath, NEVER_MET_A_CHIP)) return STATUS_UNSUCCESSFUL;
 #endif
     NdisMInitializeWrapper(&WrapperHandle, DriverObject, RegistryPath, NULL);
-    if (!WrapperHandle) return STATUS_UNSUCCESSFUL;
+    if (!WrapperHandle)
+    {
+#ifdef GRAFT_KERNEL
+        host_guard_close();
+#endif
+        return STATUS_UNSUCCESSFUL;
+    }
 
 #ifdef GRAFT_KERNEL
     {
-        char options[256];
+#ifndef GRAFT_OPTIONS
+#define GRAFT_OPTIONS ""
+#endif
+        char options[256] = GRAFT_OPTIONS;
+        const ULONG ours = sizeof(GRAFT_OPTIONS) - 1;
         host_log_open(RegistryPath);
-        if (host_registry_text(RegistryPath, L"Options", options, sizeof(options))) kpi_options(options);
+        if (!host_registry_text(RegistryPath, L"Options", options + ours, sizeof(options) - ours)) options[ours] = 0;
+        kpi_options(options);
     }
 #endif
     if (kpi_init())
     {
+#ifdef GRAFT_KERNEL
+        host_guard_close();
+#endif
         NdisTerminateWrapper(WrapperHandle, NULL);
         return STATUS_UNSUCCESSFUL;
     }
@@ -711,7 +760,11 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING Registry
     RtlZeroMemory(&c, sizeof(c));
     c.MajorNdisVersion = 5;
     c.MinorNdisVersion = 0;
+#ifdef GRAFT_KERNEL
+    c.InitializeHandler = GuardedInitialize;
+#else
     c.InitializeHandler = MiniportInitialize;
+#endif
     c.HaltHandler = MiniportHalt;
     c.ISRHandler = MiniportISR;
     c.HandleInterruptHandler = MiniportHandleInterrupt;
@@ -726,6 +779,9 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING Registry
     if (s != NDIS_STATUS_SUCCESS)
     {
         kpi_exit();
+#ifdef GRAFT_KERNEL
+        host_guard_close();
+#endif
         NdisTerminateWrapper(WrapperHandle, NULL);
         return STATUS_UNSUCCESSFUL;
     }

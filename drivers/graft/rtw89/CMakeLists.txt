@@ -2,6 +2,7 @@ add_grafted_wifi_driver(lxrtw89
     DESCRIPTION "Realtek Wi-Fi 6 and 7 (Linux rtw89), grafted"
     RC lxrtw89.rc
     INF netlxrtw89.inf
+    OPTIONS "disable_ps_mode=1 disable_aspm_l1=1 disable_aspm_l1ss=1 disable_clkreq=1"
     FAMILY net wifi wifi-chips
     LINUX
     drivers/net/wireless/realtek/rtw89/acpi.c

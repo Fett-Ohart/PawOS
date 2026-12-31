@@ -470,6 +470,50 @@ static void LetGo(GADGET *g)
     if (g->HaveCalls) { g->HaveCalls = FALSE; g->Calls.InterfaceDereference(g->Calls.BusContext); }
 }
 
+#ifdef GRAFT_USB_NET /* a network card: NDIS has the device, ndis/ndis_glue.c asks */
+
+void *host_usb_open(void *Device, void *Below, int *HowFast)
+{
+    GADGET *g = ExAllocatePoolWithTag(NonPagedPool, sizeof(*g), TAG);
+    C_ASSERT(sizeof(SHOT *) <= sizeof(host_opaque));
+    if (!g) return NULL;
+    RtlZeroMemory(g, sizeof(*g));
+    g->Self = Device;
+    g->Below = Below;
+    KeInitializeSpinLock(&g->Lock);
+    IoInitializeRemoveLock(&g->Busy, TAG, 0, 0);
+    *HowFast = Speed(g);
+    return g;
+}
+int host_usb_here(void *host)
+{
+    GADGET *g = host;
+    PIRP Irp = IoAllocateIrp(g->Below->StackSize, FALSE);
+    PIO_STACK_LOCATION Next;
+    ULONG Port = 0;
+    NTSTATUS Status;
+    if (!Irp) return 1;
+    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    Next = IoGetNextIrpStackLocation(Irp);
+    Next->MajorFunction = IRP_MJ_INTERNAL_DEVICE_CONTROL;
+    Next->Parameters.DeviceIoControl.IoControlCode = IOCTL_INTERNAL_USB_GET_PORT_STATUS;
+    Next->Parameters.Others.Argument1 = &Port;
+    Status = SendAndWait(g->Below, Irp);
+    IoFreeIrp(Irp);
+    if (Status == STATUS_NOT_SUPPORTED || Status == STATUS_NOT_IMPLEMENTED) return 1; /* can't tell */
+    return NT_SUCCESS(Status) && (Port & USBD_PORT_CONNECTED);
+}
+void host_usb_close(void *host)
+{
+    GADGET *g = host;
+    LetGo(g);
+    if (NT_SUCCESS(IoAcquireRemoveLock(&g->Busy, g))) IoReleaseRemoveLockAndWait(&g->Busy, g);
+    if (g->Descriptor) ExFreePoolWithTag(g->Descriptor, TAG);
+    ExFreePoolWithTag(g, TAG);
+}
+
+#else
+
 static NTSTATUS NTAPI Pnp(PDEVICE_OBJECT Device, PIRP Irp)
 {
     GADGET *g = Device->DeviceExtension;
@@ -708,3 +752,5 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
     if (e) EndWatch();
     return e ? STATUS_DRIVER_UNABLE_TO_LOAD : STATUS_SUCCESS;
 }
+
+#endif

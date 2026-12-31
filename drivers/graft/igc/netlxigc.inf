@@ -9,7 +9,8 @@ LayoutFile = layout.inf
 Class      = Net
 ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
 Provider   = %PawOS%
-DriverVer  = 12/31/2026,1.00
+DriverVer  = 01/01/2001,1.00
+PawOS      = 1
 
 [DestinationDirs]
 DefaultDestDir = 12
@@ -18,22 +19,22 @@ DefaultDestDir = 12
 %PawOS% = Cards
 
 [Cards]
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_0D9F
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_125B
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_125C
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_125D
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_125E
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_125F
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_15F2
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_15F3
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_15F7
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_15F8
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_15FD
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_3100
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_3101
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_3102
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_5502
-%Card% = LXIGC_Inst.ndi,PCI\VEN_8086&DEV_5503
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_0D9F
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_125B
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_125C
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_125D
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_125E
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_125F
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_15F2
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_15F3
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_15F7
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_15F8
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_15FD
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_3100
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_3101
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_3102
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_5502
+%Card% = LXIGC_Inst.ndi,,PCI\VEN_8086&DEV_5503
 
 [LXIGC_Inst.ndi.NT]
 Characteristics = 0x4 ; NCF_PHYSICAL

@@ -1,0 +1,76 @@
+;
+; PawOS driver graft: Broadcom Wi-Fi 5 and 6 (Linux driver graft), run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 01/01/2001,1.00
+PawOS      = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_4354
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43A3
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43BA
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43BB
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43BC
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43C3
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43C4
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43C5
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43CA
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43CB
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43CC
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43D3
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43D9
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43DC
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43E9
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43EC
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_43EF
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_440D
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_4415
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_4417
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_4425
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_4433
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_4464
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_4488
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_449D
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_AA31
+%Card% = LXBRCMFMAC_Inst.ndi,,PCI\VEN_14E4&DEV_AA52
+
+[LXBRCMFMAC_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 5 ; PCIBus
+AddReg = LXBRCMFMAC_AddReg.NT
+CopyFiles = LXBRCMFMAC_CopyFiles.NT
+
+[LXBRCMFMAC_CopyFiles.NT]
+lxbrcmfmac.sys
+
+[LXBRCMFMAC_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxbrcmfmac"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXBRCMFMAC_Inst.ndi.NT.Services]
+AddService = lxbrcmfmac, 0x00000002, LXBRCMFMAC_Service_Inst
+
+[LXBRCMFMAC_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxbrcmfmac.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "Broadcom Wi-Fi 5 and 6 (Linux driver graft)"

@@ -9,7 +9,8 @@ LayoutFile = layout.inf
 Class      = Net
 ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
 Provider   = %PawOS%
-DriverVer  = 12/31/2026,1.00
+DriverVer  = 01/01/2001,1.00
+PawOS      = 1
 
 [DestinationDirs]
 DefaultDestDir = 12
@@ -18,18 +19,18 @@ DefaultDestDir = 12
 %PawOS% = Cards
 
 [Cards]
-%Card% = LXRTW89_Inst.ndi,PCI\VEN_10EC&DEV_882D
-%Card% = LXRTW89_Inst.ndi,PCI\VEN_10EC&DEV_8852
-%Card% = LXRTW89_Inst.ndi,PCI\VEN_10EC&DEV_8922
-%Card% = LXRTW89_Inst.ndi,PCI\VEN_10EC&DEV_892B
-%Card% = LXRTW89_Inst.ndi,PCI\VEN_10EC&DEV_892D
-%Card% = LXRTW89_Inst.ndi,PCI\VEN_10EC&DEV_895D
-%Card% = LXRTW89_Inst.ndi,PCI\VEN_10EC&DEV_A85A
-%Card% = LXRTW89_Inst.ndi,PCI\VEN_10EC&DEV_B520
-%Card% = LXRTW89_Inst.ndi,PCI\VEN_10EC&DEV_B851
-%Card% = LXRTW89_Inst.ndi,PCI\VEN_10EC&DEV_B852
-%Card% = LXRTW89_Inst.ndi,PCI\VEN_10EC&DEV_B85B
-%Card% = LXRTW89_Inst.ndi,PCI\VEN_10EC&DEV_C852
+%Card% = LXRTW89_Inst.ndi,,PCI\VEN_10EC&DEV_882D
+%Card% = LXRTW89_Inst.ndi,,PCI\VEN_10EC&DEV_8852
+%Card% = LXRTW89_Inst.ndi,,PCI\VEN_10EC&DEV_8922
+%Card% = LXRTW89_Inst.ndi,,PCI\VEN_10EC&DEV_892B
+%Card% = LXRTW89_Inst.ndi,,PCI\VEN_10EC&DEV_892D
+%Card% = LXRTW89_Inst.ndi,,PCI\VEN_10EC&DEV_895D
+%Card% = LXRTW89_Inst.ndi,,PCI\VEN_10EC&DEV_A85A
+%Card% = LXRTW89_Inst.ndi,,PCI\VEN_10EC&DEV_B520
+%Card% = LXRTW89_Inst.ndi,,PCI\VEN_10EC&DEV_B851
+%Card% = LXRTW89_Inst.ndi,,PCI\VEN_10EC&DEV_B852
+%Card% = LXRTW89_Inst.ndi,,PCI\VEN_10EC&DEV_B85B
+%Card% = LXRTW89_Inst.ndi,,PCI\VEN_10EC&DEV_C852
 
 [LXRTW89_Inst.ndi.NT]
 Characteristics = 0x4 ; NCF_PHYSICAL
