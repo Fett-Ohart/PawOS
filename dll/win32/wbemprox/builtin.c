@@ -3471,7 +3471,15 @@ done:
 
 static WCHAR *get_processor_manufacturer( UINT index, const char *buf, UINT len )
 {
+#ifdef __REACTOS__
+    /* Windows gives the processor's own name here ("AuthenticAMD", "GenuineIntel"), which programs compare with */
+    WCHAR name[64], *ret;
+    swprintf( name, ARRAY_SIZE(name), L"Hardware\\Description\\System\\CentralProcessor\\%u", index );
+    ret = get_reg_str( HKEY_LOCAL_MACHINE, name, L"VendorIdentifier" );
+    if (!ret) ret = get_smbios_string( SMBIOS_TYPE_PROCESSOR, index, offsetof(struct smbios_processor, vendor), buf, len );
+#else
     WCHAR *ret = get_smbios_string( SMBIOS_TYPE_PROCESSOR, index, offsetof(struct smbios_processor, vendor), buf, len );
+#endif
     if (!ret) ret = wcsdup( L"Unknown" );
     return ret;
 }
