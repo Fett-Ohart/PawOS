@@ -130,3 +130,86 @@ void PawPeek_Selected(CPawPeek *peek, HWND hwndOwner, LPCITEMIDLIST pidlFolder, 
     else if (GetFilePath(pidlFolder, pidl, path))
         Show(hwndOwner, path);
 }
+
+/* The paths of all of them, each with a zero at its end, and one more zero. *count is in letters. */
+static BOOL GetPaths(LPCITEMIDLIST pidlFolder, UINT cidl, PCUITEMID_CHILD_ARRAY apidl, CComHeapPtr<WCHAR> &paths, SIZE_T *count)
+{
+    if (cidl > 100000 || !paths.Allocate((SIZE_T)cidl * MAX_PATH + 1))
+        return FALSE;
+    LPWSTR p = paths;
+    for (UINT i = 0; i < cidl; i++)
+    {
+        if (!GetFilePath(pidlFolder, apidl[i], p))
+            return FALSE;
+        p += wcslen(p) + 1;
+    }
+    *p++ = 0;
+    *count = p - (LPWSTR)paths;
+    return TRUE;
+}
+
+/* More than one file is to be renamed. FALSE: the usual way, one of them in the folder itself */
+BOOL PawKit_Rename(LPCITEMIDLIST pidlFolder, UINT cidl, PCUITEMID_CHILD_ARRAY apidl)
+{
+    HWND hwnd = FindWindowW(PAWKIT_CLASS, NULL);
+    CComHeapPtr<WCHAR> paths;
+    SIZE_T count;
+    if (!hwnd || cidl < 2 || !GetPaths(pidlFolder, cidl, apidl, paths, &count))
+        return FALSE;
+    COPYDATASTRUCT data = { PAWKIT_RENAME, (DWORD)(count * sizeof(WCHAR)), (LPWSTR)paths };
+    DWORD_PTR result = 0;
+    DWORD pid;
+    GetWindowThreadProcessId(hwnd, &pid);
+    AllowSetForegroundWindow(pid);
+    return SendMessageTimeoutW(hwnd, WM_COPYDATA, 0, (LPARAM)&data, SMTO_NORMAL, 5000, &result) && result;
+}
+
+/* For the menu, so it only looks at the names, and at not too many of them */
+BOOL PawKit_ArePictures(LPCITEMIDLIST pidlFolder, UINT cidl, PCUITEMID_CHILD_ARRAY apidl)
+{
+    static const WCHAR endings[][6] = { L".jpg", L".jpeg", L".png", L".bmp", L".gif", L".tif", L".tiff" };
+    WCHAR path[MAX_PATH];
+    for (UINT i = 0; i < min(cidl, 200u); i++)
+    {
+        BOOL found = FALSE;
+        if (!GetFilePath(pidlFolder, apidl[i], path))
+            return FALSE;
+        for (UINT j = 0; j < _countof(endings) && !found; j++)
+            found = !_wcsicmp(PathFindExtensionW(path), endings[j]);
+        if (!found)
+            return FALSE;
+    }
+    return cidl > 0;
+}
+
+BOOL PawKit_MakeSmaller(LPCITEMIDLIST pidlFolder, UINT cidl, PCUITEMID_CHILD_ARRAY apidl)
+{
+    CComHeapPtr<WCHAR> paths;
+    SIZE_T count;
+    HANDLE hRead, hWrite;
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    if (!GetPaths(pidlFolder, cidl, apidl, paths, &count) || !CreatePipe(&hRead, &hWrite, &sa, 0))
+        return FALSE;
+    SetHandleInformation(hWrite, HANDLE_FLAG_INHERIT, 0);
+
+    WCHAR exe[MAX_PATH], cmdLine[MAX_PATH + 32];
+    GetSystemDirectoryW(exe, _countof(exe));
+    PathAppendW(exe, PAWPEEK_EXE);
+    StringCchPrintfW(cmdLine, _countof(cmdLine), L"\"%s\" %s", exe, PAWPEEK_SMALLER);
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = hRead;
+    BOOL done = CreateProcessW(exe, cmdLine, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    CloseHandle(hRead);
+    if (done)
+    {
+        DWORD written;
+        AllowSetForegroundWindow(pi.dwProcessId);
+        done = WriteFile(hWrite, paths, (DWORD)(count * sizeof(WCHAR)), &written, NULL);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    CloseHandle(hWrite);
+    return done;
+}

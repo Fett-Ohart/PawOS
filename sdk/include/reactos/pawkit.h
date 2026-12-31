@@ -23,6 +23,10 @@
 #define PAWKIT_ANSWER       0x41574150
 #define PAWKIT_MAX_ANSWER   20
 
+/* WM_COPYDATA: opens the window for renaming many files of one folder. The data is their paths, each with a zero at its
+ * end, and one more zero. Returns FALSE when it can't, for instance because they lie in several folders. */
+#define PAWKIT_RENAME       0x4E574150
+
 typedef struct _PAWKITASK
 {
     DWORD Id;
@@ -60,6 +64,10 @@ static __inline BOOL PawKit_AskFiles(HWND hwndAnswer, DWORD Id, LPCWSTR Text, DW
 
 #define PAWPEEK_CLASS       L"PawPeek"
 #define PAWPEEK_EXE         L"pawpeek.exe"      /* pawpeek.exe OWNER PATH, the owner's window as a hex number */
+
+/* pawpeek.exe /smaller: makes smaller copies of pictures. Their paths come through the standard input, as wide letters,
+ * each with a zero at its end, and one more zero. */
+#define PAWPEEK_SMALLER     L"/smaller"
 
 #define PAWPEEK_SHOW        0x4B455050          /* WM_COPYDATA: wParam is the owner, the data is the path */
 #define PAWPEEK_HIDE        (WM_APP + 1)

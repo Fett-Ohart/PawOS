@@ -20,7 +20,6 @@
 #include <shlwapi.h>
 #include <commctrl.h>
 #include <strsafe.h>
-#include <math.h>
 
 #include "resource.h"
 

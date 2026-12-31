@@ -48,4 +48,47 @@
 #define IDS_ZONES_NONE      185
 #define IDS_ZONES_NONELINE  186
 
+#define IDS_NAME_TITLE      188
+#define IDS_NAME_CHANGE     189
+#define IDS_NAME_WRONG      190
+#define IDS_NAME_FAILED     191
+#define IDS_NAME_DONE       192
+#define IDS_NAME_UNDONE     193
+#define IDS_NAME_CLOSE      194
+#define IDS_NAME_OLD        195
+#define IDS_NAME_NEW        196
+#define IDS_NAME_BAD        197
+#define IDS_NAME_TWICE      198
+#define IDS_NAME_TAKEN      199
+#define IDS_NAME_LETTERS    300     /* four of them */
+
+#define IDS_SMALL_TITLE     310
+#define IDS_SMALL_COUNT     311
+#define IDS_SMALL_WORKING   312
+#define IDS_SMALL_DONE      313
+#define IDS_SMALL_SOME      314
+#define IDS_SMALL_FOLDER    315
+#define IDS_SMALL_SHOW      316
+#define IDS_SMALL_CLOSE     317
+
+#define IDD_SMALLER         420
+#define IDC_SMALL_800       421     /* these four in this order */
+#define IDC_SMALL_1280      422
+#define IDC_SMALL_1920      423
+#define IDC_SMALL_OWN       424
+#define IDC_SMALL_SIZE      425
+#define IDC_SMALL_BAR       426
+#define IDC_SMALL_STATUS    427
+
+#define IDD_RENAME          400
+#define IDC_NAME_PATTERN    401
+#define IDC_NAME_START      402
+#define IDC_NAME_FIND       403
+#define IDC_NAME_REPLACE    404
+#define IDC_NAME_CASE       405
+#define IDC_NAME_LETTERS    406
+#define IDC_NAME_LIST       407
+#define IDC_NAME_STATUS     408
+#define IDC_NAME_UNDO       409
+
 #define IDS_SETTING         200     /* name, a line, other words for it: one for each entry in s_Settings */

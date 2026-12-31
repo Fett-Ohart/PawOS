@@ -14,5 +14,8 @@ struct CPawPeek
     CPawPeek() : Open(FALSE), Typing(FALSE), TypedAt(0) {}
 };
 
+BOOL PawKit_ArePictures(LPCITEMIDLIST pidlFolder, UINT cidl, PCUITEMID_CHILD_ARRAY apidl);
+BOOL PawKit_MakeSmaller(LPCITEMIDLIST pidlFolder, UINT cidl, PCUITEMID_CHILD_ARRAY apidl);
+BOOL PawKit_Rename(LPCITEMIDLIST pidlFolder, UINT cidl, PCUITEMID_CHILD_ARRAY apidl);
 BOOL PawPeek_Key(CPawPeek *peek, HWND hwndOwner, LPCITEMIDLIST pidlFolder, PCUITEMID_CHILD pidl, const MSG *msg);
 void PawPeek_Selected(CPawPeek *peek, HWND hwndOwner, LPCITEMIDLIST pidlFolder, PCUITEMID_CHILD pidl);

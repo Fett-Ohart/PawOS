@@ -10,11 +10,13 @@ Small comforts, in two programs. All of it is our own code, and nothing here goe
 | Win+Shift+S | Screenshot: drag a box, click a window, or Enter for everything. Copies it and saves a PNG in My Pictures\Screenshots. |
 | Win+Z | Window layouts: pick a place for the window you are using, or save how the windows lie now as a layout of your own (up to four). |
 | Shift while dragging a window | Drops it into the layout used last. |
+| F2 with several files selected | Renames them all: a pattern with numbers, replacing words, big and small letters. Shows every new name first and can undo. |
+| Right-click pictures, "Make smaller copies" | Copies with fewer dots in a folder beside them, without the notes a camera hides in photos. |
 
 Dragging a window to an edge or corner, and Win+arrows, work without the kit: that part is in win32k (`IntGetNextSnapEdge`, `GetSnapActivationPoint`). The kit only draws the pink outline that shows where the window will land, so `EdgePlace` in `zones.cpp` has to know the same places.
 
 - `pawkit.exe` starts with the user's session (Run key in `boot/bootdata/hivedef.inf`) and owns the keys.
-- `pawpeek.exe` shows the peek window. It is a program of its own, so a broken file can't take the desktop down. The Space key itself is in `dll/win32/shell32/PawPeek.cpp`; the switch is in Folder Options, View.
+- `pawpeek.exe` shows the peek window. It is a program of its own, so a broken file can't take the desktop down. The Space key itself is in `dll/win32/shell32/PawPeek.cpp`, which also starts the renaming and the smaller copies; the switch is in Folder Options, View.
 - Other programs ask for files or open the box through `sdk/include/reactos/pawkit.h`.
 
 ## How the search works
@@ -22,6 +24,8 @@ Dragging a window to an edge or corner, and Win+arrows, work without the kit: th
 `drives.cpp` reads every file name once at start and then listens for changes. Names stay in memory and are never written to disk. USB sticks, network drives and recycle bins are left out. `names.h` holds the list and the ranking, `sums.h` the sums; both build on any computer:
 
     g++ -O2 -Wall -Wextra tests/names_test.cpp -o /tmp/names_test && /tmp/names_test
+
+The renaming rules (`rename.h`) and the shrinking (`shrink.h`) have tests of the same kind beside it.
 
 ## Clipboard and privacy
 
