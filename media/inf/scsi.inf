@@ -76,6 +76,7 @@ AddReg = StorNvme_AddReg.HW
 HKR, Interrupt Management,, 0x00000010
 HKR, Interrupt Management\MessageSignaledInterruptProperties,, 0x00000010
 HKR, Interrupt Management\MessageSignaledInterruptProperties, MSISupported, 0x00010001, 1
+HKR, Interrupt Management\MessageSignaledInterruptProperties, MessageNumberLimit, 0x00010001, 1
 
 [StorNvme_Inst.NT.Services]
 AddService = stornvme, 0x00000002, StorNvme_Service_Inst
