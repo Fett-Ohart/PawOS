@@ -541,6 +541,26 @@ CreateFile2(
                        Params->hTemplateFile);
 }
 
+/* Windows sends SYSTEM's services to a folder of their own here.
+ * PawOS has none, so everybody gets the usual one. */
+DWORD
+WINAPI
+GetTempPath2W(
+    _In_ DWORD BufferLength,
+    _Out_ LPWSTR Buffer)
+{
+    return GetTempPathW(BufferLength, Buffer);
+}
+
+DWORD
+WINAPI
+GetTempPath2A(
+    _In_ DWORD BufferLength,
+    _Out_ LPSTR Buffer)
+{
+    return GetTempPathA(BufferLength, Buffer);
+}
+
 /* PawOS has no pseudo consoles yet: a program that wants to show another one's
  * console inside its own window is told so, and uses ordinary pipes instead. */
 HRESULT
@@ -638,6 +658,19 @@ GetPackageFamilyName(
 
     *packageFamilyNameLength = 0;
     return 15700; /* APPMODEL_ERROR_NO_PACKAGE */
+}
+
+LONG
+WINAPI
+GetApplicationUserModelId(
+    _In_ HANDLE hProcess,
+    _Inout_ UINT32 *applicationUserModelIdLength,
+    _Out_opt_ PWSTR applicationUserModelId)
+{
+    if (!applicationUserModelIdLength || (*applicationUserModelIdLength && !applicationUserModelId))
+        return ERROR_INVALID_PARAMETER;
+
+    return APPMODEL_ERROR_NO_APPLICATION;
 }
 
 #ifdef _M_AMD64

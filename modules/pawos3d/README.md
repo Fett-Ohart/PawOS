@@ -17,12 +17,14 @@ Seen in QEMU, one processor core, no graphics card. The processor draws everythi
 | `tlscheck` | thread local variables of DLLs loaded later | 0 wrong |
 
 The numbers say little: QEMU also imitates the processor there. The same DirectX 11 cube makes about 500 frames a second under Wine on the same computer.
-| SuperTuxKart 64-bit, four cores | PawOS's own OpenGL (the processor draws) | loads and drives a race, in slow motion |
+| SuperTuxKart 64-bit, four cores | PawOS's own OpenGL, and Vulkan → lavapipe | loads and drives a race, in slow motion |
+| OpenTTD 16, Battle for Wesnoth 1.18 (64-bit, four cores) | DirectX 11 → DXVK → lavapipe | menus and mouse work; in OpenTTD a new game runs |
 | `vkcube`, `d3d11cube` on AMD's driver | RADV → libdrm + `pawdrm/` → a pretend Raven chip | run, pictures black: the pretend chip answers but doesn't draw |
 
 **Not tried:** a real graphics card, 32-bit 3D programs.
 
-`kit/` is the GameKit: four double-click steps for trying a DirectX 11 game on a real PC (get ready, play, save the logs, try the AMD chip).
+`kit/` is the GameKit: double-click steps for trying any 64-bit Steam game on a real PC (get ready, play, save the logs, try the AMD chip, take the parts out again).
+`play.c` finds the installed games and puts the parts next to the chosen one.
 `pawdrm/` lets libdrm talk to the graft's `\\.\PawCard0`; `tools/build-radv.sh MESA LIBDRM OUT` builds AMD's Vulkan driver on top.
 
 ## What PawOS was missing
