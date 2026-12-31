@@ -2020,6 +2020,33 @@ AddAuditAccessAce(PACL pAcl,
  * @implemented
  */
 BOOL WINAPI
+AddMandatoryAce(PACL pAcl,
+                DWORD dwAceRevision,
+                DWORD AceFlags,
+                DWORD MandatoryPolicy,
+                PSID pLabelSid)
+{
+    NTSTATUS Status;
+
+    Status = RtlAddMandatoryAce(pAcl,
+                                dwAceRevision,
+                                AceFlags,
+                                MandatoryPolicy,
+                                SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+                                pLabelSid);
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL WINAPI
 AddAuditAccessAceEx(PACL pAcl,
                     DWORD dwAceRevision,
                     DWORD AceFlags,

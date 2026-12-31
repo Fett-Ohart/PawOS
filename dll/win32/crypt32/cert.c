@@ -2902,7 +2902,15 @@ static BOOL CNG_VerifySignature(HCRYPTPROV_LEGACY hCryptProv, DWORD dwCertEncodi
             ret = CNG_PrepareCertSignature(pubKeyInfo, signedCert, &sig_value, &sig_len);
             if (ret)
             {
-                status = BCryptVerifySignature(key, NULL, hash_value, hash_len, sig_value, sig_len, 0);
+                /* RSA needs to be told which padding to expect, elliptic curves have none */
+                if (!strcmp(pubKeyInfo->Algorithm.pszObjId, szOID_RSA_RSA))
+                {
+                    BCRYPT_PKCS1_PADDING_INFO padding = { info->pwszCNGAlgid };
+
+                    status = BCryptVerifySignature(key, &padding, hash_value, hash_len, sig_value, sig_len, BCRYPT_PAD_PKCS1);
+                }
+                else
+                    status = BCryptVerifySignature(key, NULL, hash_value, hash_len, sig_value, sig_len, 0);
                 if (status)
                 {
                     FIXME("Failed to verify signature: %08lx\n", status);

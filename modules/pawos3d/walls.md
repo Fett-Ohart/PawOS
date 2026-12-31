@@ -6,8 +6,8 @@ State: December 31, 2026. "Seen" means tried in PawOS. "Read" means looked up in
 
 | Step | State | What breaks first |
 |---|---|---|
-| 1. `SteamSetup.exe` runs (32-bit) | being tried | see below |
-| 2. `Steam.exe` starts and updates itself (about 66 64-bit and 29 32-bit files) | not tried | read: secure connections and big downloads over our network code (guess: this is the first real stop) |
+| 1. `SteamSetup.exe` runs (32-bit) | seen: runs to its last page on an installed PawOS | done |
+| 2. `Steam.exe` starts and updates itself (about 66 64-bit and 29 32-bit files) | seen: it starts, reaches Valve's server and downloads its update | two bugs of ours, both fixed, see "What stopped Steam" |
 | 3. The client's main window | not tried | read: its libraries ask for 24 functions PawOS doesn't have; a missing name stops a program before it starts. The full list is below |
 | 4. The built-in web browser (Chromium, `steamwebhelper.exe`), which draws nearly everything | not tried | read: its sandbox wants process rules, app containers and event tracing. Then drawing: it can use software drawing (guess) |
 | 5. Signing in, buying, downloading 50 GB or more | **the owner's own step, on their own account** | needs a drive that holds up under long writing. FAT32 can't hold files over 4 GB, so NTFS or Btrfs |
@@ -15,13 +15,25 @@ State: December 31, 2026. "Seen" means tried in PawOS. "Read" means looked up in
 
 Steam's own program has been 64-bit since December 2025, so 32-bit programs matter for its installer, service and helpers, not for its window.
 
-Missing for the client's 64-bit files, checked against the test disc of `claude/pawos-clean` (77b59c6b):
+### What stopped Steam
 
-- advapi32: `EventRegister`, `EventUnregister`, `EventWriteTransfer`, `EventSetInformation`, `AddMandatoryAce`
-- kernel32: the first three of those too, `CreateRemoteThreadEx`, `DiscardVirtualMemory`, `Get`/`SetProcessMitigationPolicy`, `SetProcessInformation`,
-  `PowerCreateRequest`, `PowerSetRequest`, `PowerClearRequest`, `WerRegisterRuntimeExceptionModule`, `RegOpenKeyExA/W`, `RegQueryValueExA/W`, `RegCloseKey`
-- userenv: `CreateAppContainerProfile`, `DeriveAppContainerSidFromAppContainerName`
-- whole DLLs: `mf`, `mfplat`, `mfreadwrite` (only for the video helper `winh264.dll`), `msvcr120` (only for `gldriverquery64.exe`)
+- **32-bit sockets.** `afd.sys` answered 32-bit programs in the 64-bit shape for five requests (socket state, connection handles, event select, event list, accept). A 32-bit program
+  never noticed that its connection was up. `tests/netcheck.c`, 32-bit: 7 wrong before, 1 after; the 64-bit one always had 1. The one left: an extra "you can write" event after sending.
+  The two accept requests are only built, not tested.
+- **Certificates.** `crypt32` didn't tell `bcrypt` which RSA padding to expect, so every certificate signed with RSA and SHA-2 counted as forged. `tests/certcheck.c` shows it.
+
+In the sandbox where this was tested all secure traffic is re-signed by a gateway, so its certificate was added to the test VM by hand. A normal PC doesn't need that.
+
+### What the client's files ask for
+
+The first check against `claude/pawos-clean` (77b59c6b) found 24 functions missing. They exist now, most of them small and honest: event tracing (`Event*`) with nobody listening,
+`AddMandatoryAce`, `CreateRemoteThreadEx`, `DiscardVirtualMemory`, `PowerCreateRequest` and its two friends, registry calls by way of kernel32. Three to know about:
+
+- `SetProcessMitigationPolicy` says yes but enforces nothing. Chromium's sandbox is weaker here than on Windows.
+- `CreateAppContainerProfile` and `DeriveAppContainerSidFromAppContainerName` say "not implemented": there are no app containers.
+- `WerRegisterRuntimeExceptionModule` says "not implemented" too.
+
+Still missing as whole DLLs: `mf`, `mfplat`, `mfreadwrite` (only for the video helper `winh264.dll`), `msvcr120` (only for `gldriverquery64.exe`).
 
 ## B. The game
 
