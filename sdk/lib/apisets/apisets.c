@@ -28,6 +28,67 @@ WORD ExtensionSize = sizeof(L".dll") - sizeof(WCHAR);
 //    );
 
 
+// Length in bytes of an apiset name without its last number, "-0" in "api-ms-win-core-synch-l1-2-0"
+static USHORT
+ApiSetpContractLength(
+    _In_ PCUNICODE_STRING Name
+)
+{
+    USHORT Chars = Name->Length / sizeof(WCHAR);
+
+    while (Chars > 0 && Name->Buffer[Chars - 1] != L'-')
+        Chars--;
+
+    return Chars ? (Chars - 1) * sizeof(WCHAR) : 0;
+}
+
+// Windows 10 ignores the last number of an apiset name: a program that asks for l1-2-0 gets the
+// host of l1-2-1. The names are sorted, so the candidates are all next to each other.
+static BOOLEAN
+ApiSetpResolveContract(
+    _In_ DWORD ApisetVersion,
+    _In_ PCUNICODE_STRING Name,
+    _In_ LONG Near,
+    _Out_ PUNICODE_STRING Output
+)
+{
+    UNICODE_STRING Contract = *Name;
+    LONG Step, Index;
+
+    // A name past the end of the table has its neighbors before it
+    if (Near >= g_ApisetsCount)
+        Near = g_ApisetsCount - 1;
+
+    Contract.Length = ApiSetpContractLength(Name);
+    if (Contract.Length == 0)
+        return FALSE;
+
+    for (Step = -1; Step <= 1; Step += 2)
+    {
+        for (Index = (Step < 0) ? Near : Near + 1; Index >= 0 && Index < g_ApisetsCount; Index += Step)
+        {
+            UNICODE_STRING Other = g_Apisets[Index].Name;
+
+            Other.Length = ApiSetpContractLength(&Other);
+            if (!RtlEqualUnicodeString(&Contract, &Other, TRUE))
+            {
+                // Near itself may be the neighbor of the first candidate
+                if (Index == Near)
+                    continue;
+                break;
+            }
+
+            if (g_Apisets[Index].dwOsVersions & ApisetVersion)
+            {
+                *Output = g_Apisets[Index].Target;
+                return TRUE;
+            }
+        }
+    }
+
+    return FALSE;
+}
+
 NTSTATUS
 ApiSetResolveToHost(
     _In_ DWORD ApisetVersion,
@@ -81,8 +142,10 @@ ApiSetResolveToHost(
                 // Return a static string (does not have to be freed)
                 *Resolved = TRUE;
                 *Output = g_Apisets[Index].Target;
+                return STATUS_SUCCESS;
             }
-            return STATUS_SUCCESS;
+            LBnd = Index;
+            break;
         }
         else if (result < 0)
         {
@@ -93,6 +156,9 @@ ApiSetResolveToHost(
             LBnd = Index + 1;
         }
     }
-    *Resolved = FALSE;
+
+    // LBnd is now the entry itself, or the place where it would have been
+    *Resolved = (ApisetVersion & APISET_WIN10) &&
+                ApiSetpResolveContract(ApisetVersion, &Tmp, LBnd, Output);
     return STATUS_SUCCESS;
 }
