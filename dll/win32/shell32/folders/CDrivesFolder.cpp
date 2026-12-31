@@ -712,6 +712,29 @@ static HRESULT GetDriveLabel(PCWSTR DrivePath, LPWSTR szLabel, UINT cchMax)
     return Cache->LabelResult;
 }
 
+/* PawOS: for the tiles and the side bar, PawSide.cpp */
+UINT PawDrive_Type(PCUITEMID_CHILD pidl)
+{
+    WCHAR szDrive[8];
+    if (!pidl || !_ILIsDrive(pidl))
+        return DRIVE_UNKNOWN;
+    INT8 DriveNum = GetDrivePath(pidl, szDrive);
+    return DriveNum < 0 ? DRIVE_UNKNOWN : GetCachedDriveType(DriveNum);
+}
+
+BOOL PawDrive_Space(PCUITEMID_CHILD pidl, ULONGLONG *free, ULONGLONG *total)
+{
+    WCHAR szDrive[8];
+    if (!pidl || !_ILIsDrive(pidl) || GetDrivePath(pidl, szDrive) < 0)
+        return FALSE;
+    DRIVE_DETAILS_CACHE *Cache = GetDriveDetailsAsync(szDrive, DRIVE_DETAIL_SPACE);
+    if (!Cache || !Cache->SpaceValid)
+        return FALSE;
+    *free = Cache->FreeBytes.QuadPart;
+    *total = Cache->TotalBytes.QuadPart;
+    return TRUE;
+}
+
 static void InvalidateDriveDetails(PCIDLIST_ABSOLUTE Pidl)
 {
     INT8 Drive = GetDriveNumber(Pidl);
@@ -1639,11 +1662,9 @@ STDMETHODIMP CDrivesFolder::MessageSFVCB(UINT uMsg, WPARAM wParam, LPARAM lParam
                 g_IsFloppyCache = 0;
             }
             break;
-        #if ROSPOLICY_DRIVESFOLDER_DEFLARGEICONS
-        case SFVM_DEFVIEWMODE:
-            *((FOLDERVIEWMODE*)lParam) = FVM_ICON;
+        case SFVM_DEFVIEWMODE: /* PawOS: tiles, like Windows XP */
+            *((FOLDERVIEWMODE*)lParam) = FVM_TILE;
             return S_OK;
-        #endif
     }
     return E_NOTIMPL;
 }

@@ -212,7 +212,7 @@ END
 STRINGTABLE
 BEGIN
     IDS_CPLNAME "Power Options"
-    IDS_CPLDESCRIPTION "Configure energy-saving settings for your computer."
+    IDS_CPLDESCRIPTION "Save power, or decide when to sleep."
     IDS_PERCENT "%i%%"
     IDS_SOUND "Sound"
     IDS_TEXT "Text"
