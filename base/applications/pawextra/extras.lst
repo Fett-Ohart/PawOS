@@ -1,0 +1,3 @@
+# Made by media/pawos/extras/make_list.py. What the columns are: list.c
+video	openh264.dll	975352	0ef5e7f3b38753b15c13afa0418d4d7805fa228e6adfd3e425bbf758cff1c288	*	456237	7073fda55e904ac515f787d9728c4bcf9965ec7c91c9f84eae3f260ef9b9b37c	Cisco's binary licence, see below	http://ciscobinary.openh264.org/openh264-2.7.0-win64.dll.bz2
+video	dav1d.dll	1925581	c5800b1ec8d1583c72b9b1d3ccd3541dcdfb7c9a34817baf6a53e72aedfaec5b	mingw64/bin/libdav1d-7.dll	1676878	d4db07a56d87f3ab63b878d0239efae0042c39de73ee8606f682dc43c2b1e1ad	BSD-2-Clause	https://mirror.msys2.org/mingw/mingw64/mingw-w64-x86_64-dav1d-1.6.0-1-any.pkg.tar.zst
