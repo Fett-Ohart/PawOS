@@ -22,6 +22,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 [LAPTOPS.md](LAPTOPS.md) is about touchpads, batteries and what else laptops need.
 [DRIVES.md](DRIVES.md) is about something else: several drives that work as one.
 [BESIDE.md](BESIDE.md) is about installing next to another system on the same drive.
+[TASKS.md](TASKS.md) is about Scheduled Tasks: programs that run by themselves.
 
 The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.
 After changing a picture, touch the `.rc` file that names it, or the build keeps the old one.

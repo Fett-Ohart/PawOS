@@ -51,6 +51,7 @@ endif()
 
 add_subdirectory(runas)
 add_subdirectory(sc)
+add_subdirectory(schedtasks)
 add_subdirectory(screensavers)
 add_subdirectory(sdbinst)
 add_subdirectory(setup16)
