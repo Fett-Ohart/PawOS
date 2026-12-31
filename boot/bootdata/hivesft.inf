@@ -140,6 +140,12 @@ HKLM,"SOFTWARE\Classes\https\shell\open\command","",0x00020000,"""%programfiles%
 
 ; Register system default web browser
 HKLM,"SOFTWARE\Clients\StartMenuInternet","",0x00000000,"IEXPLORE.EXE"
+; Installers read this to see that a web page control is there (same number as Wine)
+HKLM,"SOFTWARE\Microsoft\Internet Explorer","Version",0x00000000,"8.0.7601.17514"
+HKLM,"SOFTWARE\Microsoft\Internet Explorer","Build",0x00000000,"87601"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Internet Explorer","Version",0x00000000,"8.0.7601.17514"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Internet Explorer","Build",0x00000000,"87601"
+
 HKLM,"SOFTWARE\Clients\StartMenuInternet\IEXPLORE.EXE","",0x00000000,"Internet Explorer"
 HKLM,"SOFTWARE\Clients\StartMenuInternet\IEXPLORE.EXE\DefaultIcon","",0x00020000,"%programfiles%\Internet Explorer\iexplore.exe,-7"
 HKLM,"SOFTWARE\Clients\StartMenuInternet\IEXPLORE.EXE\shell\open\command","",0x00020000,"%programfiles%\Internet Explorer\iexplore.exe"
