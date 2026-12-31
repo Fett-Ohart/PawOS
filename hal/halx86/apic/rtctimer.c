@@ -176,8 +176,12 @@ HalpClockInterruptHandler(IN PKTRAP_FRAME TrapFrame)
         return;
     }
 
-    /* Read register C, so that the next interrupt can happen */
+    /* Read register C, so that the next interrupt can happen. Reading a CMOS
+     * register takes two port accesses, so another processor must not get in
+     * between: hold the lock, as everywhere else in this file. */
+    HalpAcquireCmosSpinLock();
     HalpReadCmos(RTC_REGISTER_C);
+    HalpReleaseCmosSpinLock();
 
     /* Save increment */
     LastIncrement = HalpCurrentTimeIncrement;
