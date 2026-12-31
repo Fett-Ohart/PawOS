@@ -267,7 +267,7 @@ static DWORD WINAPI LoadThread(LPVOID param)
         else
         {
             StrFormatByteSizeW(((LONGLONG)fad.nFileSizeHigh << 32) | fad.nFileSizeLow, file->Side, _countof(file->Side));
-            if (IsOneOf(file->Path, L".jpg\0.jpeg\0.jpe\0.jfif\0.png\0.gif\0.bmp\0.dib\0.tif\0.tiff\0.wmf\0.emf\0.webp\0.heic\0.heif\0"))
+            if (IsOneOf(file->Path, L".jpg\0.jpeg\0.jpe\0.jfif\0.png\0.gif\0.bmp\0.dib\0.tif\0.tiff\0.wmf\0.emf\0.webp\0.avif\0.heic\0.heif\0"))
                 LoadPicture(file);
             else if (IsOneOf(file->Path, L".exe\0.dll\0.scr\0.cpl\0.sys\0.ocx\0"))
                 LoadVersion(file);

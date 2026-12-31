@@ -266,6 +266,12 @@ Used Version: 1.26.1
 License: LGPL-2.1 (https://spdx.org/licenses/LGPL-2.1.html)
 URL: http://www.mpg123.de/
 
+Title: libavif (reading half, with changes)
+Path: sdk/lib/3rdparty/libavif
+Used Version: 1.4.2, with headers of dav1d 1.6.0
+License: BSD-2-Clause and others (sdk/lib/3rdparty/libavif/LICENSE)
+URL: https://github.com/AOMediaCodec/libavif
+
 Title: libwebp (reading half)
 Path: sdk/lib/3rdparty/libwebp
 Used Version: 1.6.0

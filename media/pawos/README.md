@@ -22,7 +22,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 [LAPTOPS.md](LAPTOPS.md) is about touchpads, batteries and what else laptops need.
 [DRIVES.md](DRIVES.md) is about something else: several drives that work as one.
 [BESIDE.md](BESIDE.md) is about installing next to another system on the same drive.
-[PICTURES.md](PICTURES.md) is about WebP pictures, and why iPhone pictures (HEIC) are still waiting.
+[PICTURES.md](PICTURES.md) is about WebP, AVIF and iPhone (HEIC) pictures, and why two of them need the extras.
 
 The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.
 After changing a picture, touch the `.rc` file that names it, or the build keeps the old one.

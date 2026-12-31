@@ -2850,6 +2850,7 @@ static const struct image_format_dimension image_format_dimensions[] =
     {&ImageFormatGIF, &FrameDimensionTime},
     {&ImageFormatIcon, &FrameDimensionResolution},
 #ifdef __REACTOS__
+    {&ImageFormatHEIF, &FrameDimensionTime},
     {&ImageFormatWEBP, &FrameDimensionTime},
 #endif
     {NULL}
@@ -4236,12 +4237,40 @@ static GpStatus decode_image_tiff(IStream* stream, GpImage **image)
 }
 
 #ifdef __REACTOS__
-/* How long each frame of a moving WebP picture stays, and how often it all repeats.
- * GDI+ tells programs both in the same way as for GIF. */
+/* How long each frame of a moving picture stays (one LONG per frame behind the item, in hundredths of a second),
+ * and how often it all repeats. GDI+ tells programs both in the same way as for GIF. */
+static PropertyItem *new_frame_times(UINT frame_count)
+{
+    PropertyItem *delay = calloc(1, sizeof(*delay) + frame_count * sizeof(LONG));
+
+    if (delay)
+    {
+        delay->id = PropertyTagFrameDelay;
+        delay->type = PropertyTagTypeLong;
+        delay->length = frame_count * sizeof(LONG);
+        delay->value = delay + 1;
+    }
+    return delay;
+}
+
+static void add_frame_times(GpBitmap *bitmap, PropertyItem *delay, WORD loop_count)
+{
+    PropertyItem loop;
+
+    add_property(bitmap, delay);
+    free(delay);
+
+    loop.id = PropertyTagLoopCount;
+    loop.type = PropertyTagTypeShort;
+    loop.length = sizeof(loop_count);
+    loop.value = &loop_count;
+    add_property(bitmap, &loop);
+}
+
 static void webp_read_times(IStream *stream, GpBitmap *bitmap)
 {
     const UINT frame_count = bitmap->image.frame_count;
-    PropertyItem *delay, loop;
+    PropertyItem *delay;
     WORD loop_count = 0;
     UINT found = 0;
     LONG *value;
@@ -4251,10 +4280,10 @@ static void webp_read_times(IStream *stream, GpBitmap *bitmap)
     if (frame_count < 2)
         return;
 
-    delay = calloc(1, sizeof(*delay) + frame_count * sizeof(LONG));
+    delay = new_frame_times(frame_count);
     if (!delay)
         return;
-    value = (LONG *)(delay + 1);
+    value = delay->value;
 
     while (found < frame_count)
     {
@@ -4278,18 +4307,7 @@ static void webp_read_times(IStream *stream, GpBitmap *bitmap)
         pos += 8 + (ULONGLONG)size + (size & 1);
     }
 
-    delay->id = PropertyTagFrameDelay;
-    delay->type = PropertyTagTypeLong;
-    delay->length = frame_count * sizeof(LONG);
-    delay->value = value;
-    add_property(bitmap, delay);
-    free(delay);
-
-    loop.id = PropertyTagLoopCount;
-    loop.type = PropertyTagTypeShort;
-    loop.length = sizeof(loop_count);
-    loop.value = &loop_count;
-    add_property(bitmap, &loop);
+    add_frame_times(bitmap, delay, loop_count);
 }
 
 static GpStatus decode_image_webp(IStream *stream, GpImage **image)
@@ -4300,7 +4318,7 @@ static GpStatus decode_image_webp(IStream *stream, GpImage **image)
     return status;
 }
 
-static GpStatus select_frame_webp(GpImage *image, UINT active_frame)
+static GpStatus select_frame_timed(GpImage *image, UINT active_frame)
 {
     GpBitmap *bitmap = (GpBitmap *)image;
     const UINT prop_count = bitmap->prop_count;
@@ -4316,8 +4334,120 @@ static GpStatus select_frame_webp(GpImage *image, UINT active_frame)
     return status;
 }
 
-/* PawOS has no reader for iPhone pictures itself (see media/pawos/PICTURES.md),
- * but uses the one that a program has added to WIC. */
+static UINT heif_u32(const BYTE *p)
+{
+    return ((UINT)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
+}
+
+/* AVIF and HEIC are made of boxes with a size and a name, boxes in boxes.
+ * Looks for one between *pos and *end, and moves both to what's inside. */
+static BOOL heif_enter_box(IStream *stream, const char *name, ULONGLONG *pos, ULONGLONG *end)
+{
+    ULONGLONG at = *pos;
+
+    while (at < *end)
+    {
+        LARGE_INTEGER seek;
+        ULONGLONG size;
+        BYTE header[16];
+        ULONG got, header_size = 8;
+
+        seek.QuadPart = at;
+        if (FAILED(IStream_Seek(stream, seek, STREAM_SEEK_SET, NULL)) ||
+            FAILED(IStream_Read(stream, header, sizeof(header), &got)) || got < 8)
+            return FALSE;
+
+        size = heif_u32(header);
+        if (size == 1 && got == 16)
+        {
+            size = ((ULONGLONG)heif_u32(header + 8) << 32) | heif_u32(header + 12);
+            header_size = 16;
+        }
+        else if (size == 0)
+            size = *end - at;
+        if (size < header_size || size > *end - at)
+            return FALSE;
+
+        if (!memcmp(header + 4, name, 4))
+        {
+            *pos = at + header_size;
+            *end = at + size;
+            return TRUE;
+        }
+        at += size;
+    }
+    return FALSE;
+}
+
+/* The times of a moving AVIF picture. WIC has no place where a program could ask for them. */
+static void heif_read_times(IStream *stream, GpBitmap *bitmap)
+{
+    const UINT frame_count = bitmap->image.frame_count;
+    ULONGLONG media, media_end, pos, end;
+    UINT found = 0, runs, scale;
+    PropertyItem *delay;
+    LARGE_INTEGER seek;
+    BYTE data[24];
+    LONG *value;
+    STATSTG stat;
+    ULONG got;
+
+    if (frame_count < 2 || FAILED(IStream_Stat(stream, &stat, STATFLAG_NONAME)))
+        return;
+
+    media = 0;
+    media_end = stat.cbSize.QuadPart;
+    if (!heif_enter_box(stream, "moov", &media, &media_end) || !heif_enter_box(stream, "trak", &media, &media_end) ||
+        !heif_enter_box(stream, "mdia", &media, &media_end))
+        return;
+
+    /* how many ticks a second has */
+    pos = media;
+    end = media_end;
+    if (!heif_enter_box(stream, "mdhd", &pos, &end))
+        return;
+    seek.QuadPart = pos;
+    if (FAILED(IStream_Seek(stream, seek, STREAM_SEEK_SET, NULL)) ||
+        FAILED(IStream_Read(stream, data, 24, &got)) || got < 24)
+        return;
+    scale = heif_u32(data + (data[0] == 1 ? 20 : 12));
+    if (!scale)
+        return;
+
+    /* so many frames with so many ticks each, and so on */
+    pos = media;
+    end = media_end;
+    if (!heif_enter_box(stream, "minf", &pos, &end) || !heif_enter_box(stream, "stbl", &pos, &end) ||
+        !heif_enter_box(stream, "stts", &pos, &end))
+        return;
+    seek.QuadPart = pos;
+    if (FAILED(IStream_Seek(stream, seek, STREAM_SEEK_SET, NULL)) ||
+        FAILED(IStream_Read(stream, data, 8, &got)) || got < 8)
+        return;
+    runs = heif_u32(data + 4);
+
+    delay = new_frame_times(frame_count);
+    if (!delay)
+        return;
+    value = delay->value;
+    while (runs-- && found < frame_count)
+    {
+        UINT count;
+        ULONGLONG time;
+
+        if (FAILED(IStream_Read(stream, data, 8, &got)) || got < 8)
+            break;
+        time = ((ULONGLONG)heif_u32(data + 4) * 100 + scale / 2) / scale;
+        for (count = heif_u32(data); count && found < frame_count; count--)
+            value[found++] = (LONG)min(time, 360000);
+    }
+
+    /* 0: forever, as browsers play them */
+    add_frame_times(bitmap, delay, 0);
+}
+
+/* WIC reads AVIF, in builds that have it. PawOS has no reader for iPhone pictures itself
+ * (see media/pawos/PICTURES.md), but uses the one that a program has added to WIC. */
 static GpStatus decode_image_heif(IStream *stream, GpImage **image)
 {
     IWICImagingFactory *factory;
@@ -4333,6 +4463,8 @@ static GpStatus decode_image_heif(IStream *stream, GpImage **image)
 
     status = decode_frame_wic(decoder, FALSE, 0, NULL, image);
     IWICBitmapDecoder_Release(decoder);
+    if (status == Ok)
+        heif_read_times(stream, (GpBitmap *)*image);
     return status;
 }
 #endif
@@ -5200,14 +5332,15 @@ static const BYTE ico_sig_mask[] = { 0xFF, 0xFF, 0xFF, 0xFF };
 
 #ifdef __REACTOS__
 static const WCHAR heif_codecname[] = L"Built-in HEIF";
-static const WCHAR heif_extension[] = L"*.HEIC;*.HEIF";
+static const WCHAR heif_extension[] = L"*.HEIC;*.HEIF;*.AVIF";
 static const WCHAR heif_mimetype[] = L"image/heif";
 static const WCHAR heif_format[] = L"HEIF";
 #define HEIF_BRAND(a,b,c,d) 0,0,0,0,'f','t','y','p',a,b,c,d
 #define HEIF_MASK 0,0,0,0,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
 static const BYTE heif_sig_pattern[] = { HEIF_BRAND('h','e','i','c'), HEIF_BRAND('h','e','i','x'),
-    HEIF_BRAND('h','e','v','c'), HEIF_BRAND('h','e','i','m'), HEIF_BRAND('m','i','f','1'), HEIF_BRAND('m','s','f','1') };
-static const BYTE heif_sig_mask[] = { HEIF_MASK, HEIF_MASK, HEIF_MASK, HEIF_MASK, HEIF_MASK, HEIF_MASK };
+    HEIF_BRAND('h','e','v','c'), HEIF_BRAND('h','e','i','m'), HEIF_BRAND('m','i','f','1'), HEIF_BRAND('m','s','f','1'),
+    HEIF_BRAND('a','v','i','f'), HEIF_BRAND('a','v','i','s') };
+static const BYTE heif_sig_mask[] = { HEIF_MASK, HEIF_MASK, HEIF_MASK, HEIF_MASK, HEIF_MASK, HEIF_MASK, HEIF_MASK, HEIF_MASK };
 
 static const WCHAR webp_codecname[] = L"Built-in WEBP";
 static const WCHAR webp_extension[] = L"*.WEBP";
@@ -5397,7 +5530,7 @@ static const struct image_codec codecs[NUM_CODECS] = {
         },
         NULL,
         decode_image_heif,
-        select_frame_wic
+        select_frame_timed
     },
     {
         { /* WEBP */
@@ -5417,7 +5550,7 @@ static const struct image_codec codecs[NUM_CODECS] = {
         },
         NULL,
         decode_image_webp,
-        select_frame_webp
+        select_frame_timed
     },
 #endif
 };

@@ -168,7 +168,7 @@ BOOL PawKit_Rename(LPCITEMIDLIST pidlFolder, UINT cidl, PCUITEMID_CHILD_ARRAY ap
 /* For the menu, so it only looks at the names, and at not too many of them */
 BOOL PawKit_ArePictures(LPCITEMIDLIST pidlFolder, UINT cidl, PCUITEMID_CHILD_ARRAY apidl)
 {
-    static const WCHAR endings[][6] = { L".jpg", L".jpeg", L".png", L".bmp", L".gif", L".tif", L".tiff", L".webp" };
+    static const WCHAR endings[][6] = { L".jpg", L".jpeg", L".png", L".bmp", L".gif", L".tif", L".tiff", L".webp", L".avif" };
     WCHAR path[MAX_PATH];
     for (UINT i = 0; i < min(cidl, 200u); i++)
     {
