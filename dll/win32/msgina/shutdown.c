@@ -452,6 +452,9 @@ DrawIconOnOwnerDrawnButtons(
         }
     }
 
+    /* The picture leaves a rim, which would show the button color of the look */
+    FillRect(pdis->hDC, &rect, pContext->hBrush);
+
     /* Draw it on the required button */
     bRet = BitBlt(pdis->hDC,
                   (rect.right - rect.left - CX_BITMAP) / 2,
@@ -1202,6 +1205,28 @@ ShutdownDialogProc(
                     break;
             }
             break;
+
+        case WM_ERASEBKGND:
+        {
+            /* The see-through corners of the Cancel button ask for what is behind them: our picture */
+            HWND hwndBack = pContext && pContext->bFriendlyUI ? GetDlgItem(hDlg, IDC_DLG_BG) : NULL;
+            HBITMAP hbmBack = hwndBack ? (HBITMAP)SendMessageW(hwndBack, STM_GETIMAGE, IMAGE_BITMAP, 0) : NULL;
+            BITMAP bm;
+            RECT rcBack;
+            HDC hdcMem;
+
+            if (!hbmBack || !GetObjectW(hbmBack, sizeof(bm), &bm))
+                return FALSE;
+
+            GetClientRect(hwndBack, &rcBack);
+            hdcMem = CreateCompatibleDC((HDC)wParam);
+            hbmBack = SelectObject(hdcMem, hbmBack);
+            StretchBlt((HDC)wParam, 0, 0, rcBack.right, rcBack.bottom, hdcMem, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
+            SelectObject(hdcMem, hbmBack);
+            DeleteDC(hdcMem);
+            SetWindowLongPtrW(hDlg, DWLP_MSGRESULT, TRUE);
+            return TRUE;
+        }
 
         case WM_CTLCOLORSTATIC:
         {
