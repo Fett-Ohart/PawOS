@@ -2658,6 +2658,8 @@ BOOL WINAPI SetupCopyOEMInfW(
                 TRACE("CopyFileW() failed with error 0x%lx\n", GetLastError());
                 goto cleanup;
             }
+            /* A copy from a CD would stay read-only and could not be removed again */
+            SetFileAttributesW(pFullFileName, FILE_ATTRIBUTE_NORMAL);
         }
 
         /* Devices get the files of the package from the driver store */
