@@ -1,5 +1,6 @@
 
 add_subdirectory(arp)
+add_subdirectory(curl)
 add_subdirectory(dwnl)
 add_subdirectory(finger)
 add_subdirectory(ftp)
