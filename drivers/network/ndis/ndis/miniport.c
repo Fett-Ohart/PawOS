@@ -253,6 +253,26 @@ MiniIndicateData(
 }
 
 /*
+ * How many hold a received packet. A protocol may give it back from another processor
+ * before its ReceivePacket handler has even said that it keeps it. So this changes only
+ * with interlocked functions, and until all handlers have returned, there are so many
+ * references of our own in it that it can't come down to zero.
+ */
+#define NDIS_PACKET_REFERENCES(Packet) ((volatile LONG *)&(Packet)->WrapperReserved[0])
+#define NDIS_PACKET_OWN_REFERENCES     0x10000
+
+extern VOID Ndis6RxReturnLegacyPacket(PNDIS_PACKET);
+
+/* Gives our own references back. TRUE if nobody holds the packet any more. */
+static BOOLEAN
+MiniReleaseIndicatedPacket(
+    PNDIS_PACKET Packet)
+{
+    return InterlockedExchangeAdd(NDIS_PACKET_REFERENCES(Packet),
+                                  -NDIS_PACKET_OWN_REFERENCES) == NDIS_PACKET_OWN_REFERENCES;
+}
+
+/*
  * @implemented
  */
 VOID
@@ -275,8 +295,7 @@ NdisReturnPackets(
 
     for (i = 0; i < NumberOfPackets; i++)
     {
-        PacketsToReturn[i]->WrapperReserved[0]--;
-        if (PacketsToReturn[i]->WrapperReserved[0] == 0)
+        if (InterlockedDecrement(NDIS_PACKET_REFERENCES(PacketsToReturn[i])) == 0)
         {
             Adapter = (PVOID)(ULONG_PTR)PacketsToReturn[i]->Reserved[1];
 
@@ -288,7 +307,6 @@ NdisReturnPackets(
              * refcount and possibly returns the NBL to the miniport. */
             if (Adapter->IsNdis6)
             {
-                extern VOID Ndis6RxReturnLegacyPacket(PNDIS_PACKET);
                 Ndis6RxReturnLegacyPacket(PacketsToReturn[i]);
                 continue;
             }
@@ -322,6 +340,14 @@ MiniIndicateReceivePacket(
     KIRQL OldIrql;
     UINT i;
 
+    for (i = 0; i < NumberOfPackets; i++)
+    {
+        /* Store the indicating miniport in the packet */
+        PacketArray[i]->Reserved[1] = (ULONG_PTR)Adapter;
+
+        *NDIS_PACKET_REFERENCES(PacketArray[i]) = NDIS_PACKET_OWN_REFERENCES;
+    }
+
     KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
 
     CurrentEntry = Adapter->ProtocolListHead.Flink;
@@ -332,17 +358,14 @@ MiniIndicateReceivePacket(
 
         for (i = 0; i < NumberOfPackets; i++)
         {
-            /* Store the indicating miniport in the packet */
-            PacketArray[i]->Reserved[1] = (ULONG_PTR)Adapter;
-
             if (AdapterBinding->ProtocolBinding->Chars.ReceivePacketHandler &&
                 NDIS_GET_PACKET_STATUS(PacketArray[i]) != NDIS_STATUS_RESOURCES)
             {
                 NDIS_DbgPrint(MID_TRACE, ("Indicating packet to protocol's ReceivePacket handler\n"));
-                PacketArray[i]->WrapperReserved[0] += (*AdapterBinding->ProtocolBinding->Chars.ReceivePacketHandler)(
-                                                       AdapterBinding->NdisOpenBlock.ProtocolBindingContext,
-                                                       PacketArray[i]);
-                NDIS_DbgPrint(MID_TRACE, ("Protocol is holding %d references to the packet\n", PacketArray[i]->WrapperReserved[0]));
+                InterlockedExchangeAdd(NDIS_PACKET_REFERENCES(PacketArray[i]),
+                                       (*AdapterBinding->ProtocolBinding->Chars.ReceivePacketHandler)(
+                                           AdapterBinding->NdisOpenBlock.ProtocolBindingContext,
+                                           PacketArray[i]));
             }
             else
             {
@@ -364,8 +387,7 @@ MiniIndicateReceivePacket(
                 if (!LookAheadBuffer)
                 {
                     NDIS_DbgPrint(MIN_TRACE, ("Failed to allocate lookahead buffer!\n"));
-                    KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
-                    return;
+                    continue;
                 }
 
                 CopyBufferChainToBuffer(LookAheadBuffer,
@@ -390,6 +412,23 @@ MiniIndicateReceivePacket(
         CurrentEntry = CurrentEntry->Flink;
     }
 
+    /* These packets are wrappers around NDIS 6 data, without a ReturnPacketHandler */
+    if (Adapter->IsNdis6)
+    {
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+        for (i = 0; i < NumberOfPackets; i++)
+        {
+            /* With NDIS_STATUS_RESOURCES, whoever made the wrapper frees it */
+            if (NDIS_GET_PACKET_STATUS(PacketArray[i]) != NDIS_STATUS_RESOURCES &&
+                MiniReleaseIndicatedPacket(PacketArray[i]))
+            {
+                Ndis6RxReturnLegacyPacket(PacketArray[i]);
+            }
+        }
+        return;
+    }
+
     /* Loop the packet array to get everything
      * set up for return the packets to the miniport */
     for (i = 0; i < NumberOfPackets; i++)
@@ -406,7 +445,7 @@ MiniIndicateReceivePacket(
         if (Adapter->NdisMiniportBlock.Flags & NDIS_ATTRIBUTE_DESERIALIZE)
         {
             /* We need to check the reference count */
-            if (PacketArray[i]->WrapperReserved[0] == 0)
+            if (MiniReleaseIndicatedPacket(PacketArray[i]))
             {
                 /* NOTE: Unlike serialized miniports, this is REQUIRED to be called for each
                  * packet received that can be reused immediately, it is not implied! */
@@ -423,8 +462,11 @@ MiniIndicateReceivePacket(
         }
         else
         {
-            /* Check the reference count */
-            if (PacketArray[i]->WrapperReserved[0] == 0)
+            /* NDIS_STATUS_PENDING means the miniport needs to wait for MiniportReturnPacket.
+             * It has to be there before a protocol can give the packet back. */
+            NDIS_SET_PACKET_STATUS(PacketArray[i], NDIS_STATUS_PENDING);
+
+            if (MiniReleaseIndicatedPacket(PacketArray[i]))
             {
                 /* NDIS_STATUS_SUCCESS means the miniport can have the packet back immediately */
                 NDIS_SET_PACKET_STATUS(PacketArray[i], NDIS_STATUS_SUCCESS);
@@ -433,9 +475,6 @@ MiniIndicateReceivePacket(
             }
             else
             {
-                /* NDIS_STATUS_PENDING means the miniport needs to wait for MiniportReturnPacket */
-                NDIS_SET_PACKET_STATUS(PacketArray[i], NDIS_STATUS_PENDING);
-
                 NDIS_DbgPrint(MID_TRACE, ("Packet will be returned to miniport later (Serialized)\n"));
             }
         }
