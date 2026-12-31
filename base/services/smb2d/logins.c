@@ -13,6 +13,8 @@
 #include <ntsecapi.h>
 #include <sddl.h>
 
+ULONG __cdecl DbgPrint(PCCH Format, ...);
+
 typedef struct _SAVED {
     struct _SAVED *next;
     uint64_t owner;
@@ -61,6 +63,8 @@ SecretWrite(PCWSTR name, PCWSTR text, USHORT bytes)
     data.Length = data.MaximumLength = bytes;
     status = LsaStorePrivateData(policy, &key, text ? &data : NULL);
     LsaClose(policy);
+    if (status < 0)
+        DbgPrint("smb2d: remembering a password failed, %08lx\n", status);
     return status >= 0;
 }
 
@@ -79,23 +83,20 @@ SecretRead(PCWSTR name, smbfs_login *login)
     key.Buffer = (PWSTR)name;
     key.Length = (USHORT)(wcslen(name) * sizeof(WCHAR));
     key.MaximumLength = key.Length + sizeof(WCHAR);
-    if (LsaRetrievePrivateData(policy, &key, &data) >= 0 && data) {
-        /* user, domain, password, each with its end */
-        PWSTR p = data->Buffer, end = p + data->Length / sizeof(WCHAR), part[3];
-        int i;
-        for (i = 0; i < 3; i++) {
-            part[i] = p;
-            while (p < end && *p)
-                p++;
-            if (p++ >= end)
-                break;
-        }
-        if (i == 3) {
-            ToUtf8(part[0], login->user, sizeof(login->user));
-            ToUtf8(part[1], login->domain, sizeof(login->domain));
-            ToUtf8(part[2], login->password, sizeof(login->password));
-            ok = TRUE;
-        }
+    NTSTATUS status = LsaRetrievePrivateData(policy, &key, &data);
+    if (status >= 0 && data) {
+        /* user, domain, password. LSA may cut off the end of the last one. */
+        WCHAR text[600] = { 0 };
+        PCWSTR user = text, domain, password;
+
+        memcpy(text, data->Buffer, min(data->Length, sizeof(text) - 3 *
+                                                     sizeof(WCHAR)));
+        domain = user + wcslen(user) + 1;
+        password = domain + wcslen(domain) + 1;
+        ok = ToUtf8(user, login->user, sizeof(login->user)) &&
+             ToUtf8(domain, login->domain, sizeof(login->domain)) &&
+             ToUtf8(password, login->password, sizeof(login->password));
+        SecureZeroMemory(text, sizeof(text));
         SecureZeroMemory(data->Buffer, data->Length);
         LsaFreeMemory(data);
     }
@@ -111,8 +112,12 @@ SidOfOwner(uint64_t owner, PWSTR text, DWORD count)
     PSECURITY_LOGON_SESSION_DATA data = NULL;
     PWSTR sid = NULL;
 
-    if (LsaGetLogonSessionData(&id, &data) < 0 || !data)
+    NTSTATUS status = LsaGetLogonSessionData(&id, &data);
+
+    if (status < 0 || !data) {
+        DbgPrint("smb2d: whose session is %lx? %08lx\n", id.LowPart, status);
         return FALSE;
+    }
     if (data->Sid)
         ConvertSidToStringSidW(data->Sid, &sid);
     if (sid) {

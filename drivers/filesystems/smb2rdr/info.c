@@ -72,15 +72,25 @@ PutName(
     _In_ ULONG Room,
     _Out_ PULONG Used)
 {
-    ULONG Header = FIELD_OFFSET(FILE_NAME_INFORMATION, FileName), Part;
+    ULONG Header = FIELD_OFFSET(FILE_NAME_INFORMATION, FileName), Part, Full;
 
     if (Room < Header)
         return STATUS_INFO_LENGTH_MISMATCH;
-    Info->FileNameLength = Fcb->Name.Length;
+    /* The share itself ends with a backslash like any other root: that's how
+     * GetVolumeInformation tells */
+    Full = Fcb->Name.Length;
+    if (Full <= Fcb->ShareLength)
+        Full += sizeof(WCHAR);
+    Info->FileNameLength = Full;
     Part = min(Fcb->Name.Length, Room - Header);
     RtlCopyMemory(Info->FileName, Fcb->Name.Buffer, Part);
+    if (Full > Fcb->Name.Length && Room - Header >= Full)
+    {
+        Info->FileName[Part / sizeof(WCHAR)] = L'\\';
+        Part = Full;
+    }
     *Used = Header + Part;
-    return Part < Fcb->Name.Length ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
+    return Part < Full ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -213,6 +223,15 @@ Rename(
             goto Out;
         }
         RtlCopyUnicodeString(&New, &Other->Name);
+        /* c.txt to C.TXT: both lead to the same FCB, with the old letters.
+         * What the caller wrote counts. */
+        for (i = Info->FileNameLength / sizeof(WCHAR), Prefix = 0;
+             i > 0 && Info->FileName[i - 1] != L'\\'; i--)
+            Prefix += sizeof(WCHAR);
+        if (Prefix && Prefix <= New.Length &&
+            New.Buffer[(New.Length - Prefix) / sizeof(WCHAR) - 1] == L'\\')
+            RtlCopyMemory((PUCHAR)New.Buffer + New.Length - Prefix,
+                          &Info->FileName[i], Prefix);
     }
     else
     {
