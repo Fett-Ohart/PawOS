@@ -2254,6 +2254,11 @@ LdrpInitializeProcess(IN PCONTEXT Context,
                                               IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG,
                                               &ConfigSize);
 
+    /* A 32-bit image in a 64-bit process has the 32-bit layout; the 32-bit ntdll
+     * applies it. Read with our layout, pointers would end up as heap flags. */
+    if (NtHeader->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC)
+        LoadConfig = NULL;
+
     /* Setup the Heap Parameters */
     RtlZeroMemory(&HeapParameters, sizeof(HeapParameters));
     HeapFlags = HEAP_GROWABLE;
