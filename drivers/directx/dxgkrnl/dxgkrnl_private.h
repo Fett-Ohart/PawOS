@@ -276,6 +276,9 @@ typedef struct _DXGKARGCB_UNMAP_PHYSICAL_MEMORY
  * validating a miniport-supplied DriverInitDataSize: if the size is at
  * least this large the miniport has declared all WDDM 1.0 callbacks.
  */
+/* DRIVER_INITIALIZATION_DATA of WDDM 3.2: the version and 192 functions */
+#define DXGKRNL_INIT_DATA_SLOTS 193
+
 #define DXGKRNL_DRIVER_INIT_DATA_MIN_SIZE \
     (FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiSetDisplayPrivateDriverFormat) + \
      sizeof(PDXGKDDI_SET_DISPLAY_PRIVATE_DRIVER_FORMAT))
@@ -311,7 +314,7 @@ struct _DXGKRNL_MINIPORT_CONTEXT
     union {
         DRIVER_INITIALIZATION_DATA      s;      /* Full WDDM driver layout */
         KMDDOD_INITIALIZATION_DATA      dod;    /* DOD driver layout */
-        UCHAR                           Raw[1024];
+        PVOID                           Slot[DXGKRNL_INIT_DATA_SLOTS]; /* everything up to WDDM 3.2 */
     } InitData;
 
     /* Byte count actually provided by the miniport (for version tracking). */

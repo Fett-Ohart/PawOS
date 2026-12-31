@@ -1134,9 +1134,8 @@ DxgkpPresentShadowFbInternal(
         return STATUS_UNSUCCESSFUL;
 
     /*
-     * DxgkDdiPresentDisplayOnly is a Win8+ (WDDM 1.2) field.
-     * For DOD drivers, it's in the KMDDOD_INITIALIZATION_DATA struct.
-     * For full WDDM drivers, it's after the Win7 extension fields.
+     * DxgkDdiPresentDisplayOnly only exists in KMDDOD_INITIALIZATION_DATA,
+     * the table of display-only drivers.
      */
     if (Adapter->MiniportContext->IsDisplayOnlyDriver)
     {
@@ -1155,23 +1154,8 @@ DxgkpPresentShadowFbInternal(
     }
     else
     {
-#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
-        SIZE_T Offset = FIELD_OFFSET(DRIVER_INITIALIZATION_DATA,
-                                     DxgkDdiPresentDisplayOnly);
-
-        if (Adapter->MiniportContext->InitDataSize >= Offset + sizeof(PVOID))
-        {
-            PfnPresent = *(PFN_PRESENT_DISPLAY_ONLY *)
-                ((PUCHAR)&Adapter->MiniportContext->InitData + Offset);
-        }
-        else
-        {
-            PfnPresent = NULL;
-        }
-#else
-        /* Win7 full WDDM miniports do not expose PresentDisplayOnly. */
+        /* Full WDDM miniports have no DxgkDdiPresentDisplayOnly. */
         PfnPresent = NULL;
-#endif
     }
 
     /*

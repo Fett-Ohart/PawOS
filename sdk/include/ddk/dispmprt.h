@@ -1547,7 +1547,6 @@ typedef struct _DRIVER_INITIALIZATION_DATA
     PVOID                                       DxgkDdiPowerRuntimeControlRequest;
     PVOID                                       DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay;
     PVOID                                       DxgkDdiNotifySurpriseRemoval;
-    PVOID                                       DxgkDdiPresentDisplayOnly;
 #endif
 
     /* ---- WDDM 1.3 / Win8.1 additions ------------------------------------ */
@@ -1588,7 +1587,7 @@ typedef struct _DRIVER_INITIALIZATION_DATA
  * This layout matches the Windows 8+ public dispmprt.h definition for KMDOD.
  * It is NOT a trimmed copy of DRIVER_INITIALIZATION_DATA with fields removed
  * mechanically.  The order diverges after QueryAdapterInfo and, critically,
- * DxgkDdiPresentDisplayOnly appears much earlier than in the full WDDM table.
+ * DxgkDdiPresentDisplayOnly only exists here, not in the full WDDM table.
  *
  * Matching the Windows layout is required for prebuilt DOD miniports such as
  * viogpudo, which pass this structure to DxgkInitializeDisplayOnlyDriver.

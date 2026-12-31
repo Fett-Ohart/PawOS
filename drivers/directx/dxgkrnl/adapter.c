@@ -1249,6 +1249,122 @@ DxgkCbEvalAcpiMethodStub(
 }
 
 /*
+ * Placeholders for callbacks dxgkrnl doesn't have yet. A miniport takes for
+ * granted that every function of its interface version exists; a NULL there
+ * would be a jump to nowhere. These say who was asked for and refuse.
+ */
+#define DXGKP_CALLBACK_COUNT \
+    ((sizeof(DXGK_INTERFACE) - FIELD_OFFSET(DXGK_INTERFACE, DxgkCbEvalAcpiMethod)) / sizeof(PVOID))
+
+static const PCSTR DxgkpCallbackNames[] =
+{
+    "DxgkCbEvalAcpiMethod",
+    "DxgkCbGetDeviceInformation",
+    "DxgkCbIndicateChildStatus",
+    "DxgkCbMapMemory",
+    "DxgkCbQueueDpc",
+    "DxgkCbQueryServices",
+    "DxgkCbReadDeviceSpace",
+    "DxgkCbSynchronizeExecution",
+    "DxgkCbUnmapMemory",
+    "DxgkCbWriteDeviceSpace",
+    "DxgkCbIsDevicePresent",
+    "DxgkCbGetHandleData",
+    "DxgkCbGetHandleParent",
+    "DxgkCbEnumHandleChildren",
+    "DxgkCbNotifyInterrupt",
+    "DxgkCbNotifyDpc",
+    "DxgkCbQueryVidPnInterface",
+    "DxgkCbQueryMonitorInterface",
+    "DxgkCbGetCaptureAddress",
+    "DxgkCbLogEtwEvent",
+    "DxgkCbExcludeAdapterAccess",
+    "DxgkCbCreateContextAllocation",
+    "DxgkCbDestroyContextAllocation",
+    "DxgkCbSetPowerComponentActive",
+    "DxgkCbSetPowerComponentIdle",
+    "DxgkCbAcquirePostDisplayOwnership",
+    "DxgkCbPowerRuntimeControlRequest",
+    "DxgkCbSetPowerComponentLatency",
+    "DxgkCbSetPowerComponentResidency",
+    "DxgkCbCompleteFStateTransition",
+    "DxgkCbCompletePStateTransition",
+    "DxgkCbMapContextAllocation",
+    "DxgkCbUpdateContextAllocation",
+    "DxgkCbReserveGpuVirtualAddressRange",
+    "DxgkCbAcquireHandleData",
+    "DxgkCbReleaseHandleData",
+    "DxgkCbHardwareContentProtectionTeardown",
+    "DxgkCbMultiPlaneOverlayDisabled",
+    "DxgkCbMitigatedRangeUpdate",
+    "DxgkCbInvalidateHwContext",
+    "DxgkCbIndicateConnectorChange",
+    "DxgkCbUnblockUEFIFrameBufferRanges",
+    "DxgkCbAcquirePostDisplayOwnership2",
+    "DxgkCbSetProtectedSessionStatus",
+    "DxgkCbAllocateContiguousMemory",
+    "DxgkCbFreeContiguousMemory",
+    "DxgkCbAllocatePagesForMdl",
+    "DxgkCbFreePagesFromMdl",
+    "DxgkCbPinFrameBufferForSave",
+    "DxgkCbUnpinFrameBufferForSave",
+    "DxgkCbMapFrameBufferPointer",
+    "DxgkCbUnmapFrameBufferPointer",
+    "DxgkCbMapMdlToIoMmu",
+    "DxgkCbUnmapMdlFromIoMmu",
+    "DxgkCbReportDiagnostic",
+    "DxgkCbSignalEvent",
+    "DxgkCbIsFeatureEnabled",
+    "DxgkCbSaveMemoryForHotUpdate",
+    "DxgkCbNotifyCursorSupportChange",
+    "DxgkCbQueryFeatureSupport",
+    "DxgkCbCreatePhysicalMemoryObject",
+    "DxgkCbDestroyPhysicalMemoryObject",
+    "DxgkCbMapPhysicalMemory",
+    "DxgkCbUnmapPhysicalMemory",
+    "DxgkCbAllocateAdl",
+    "DxgkCbFreeAdl",
+    "DxgkCbOpenPhysicalMemoryObject",
+    "DxgkCbClosePhysicalMemoryObject",
+    "DxgkCbPinFrameBufferForSave2",
+    "DxgkCbDisconnectDoorbell",
+};
+C_ASSERT(RTL_NUMBER_OF(DxgkpCallbackNames) == DXGKP_CALLBACK_COUNT);
+
+static
+NTSTATUS
+DxgkpMissingCallback(
+    _In_ ULONG Index,
+    _In_ PVOID Argument1,
+    _In_ PVOID Argument2,
+    _In_ PVOID Caller)
+{
+    DXGKRNL_WARN("%s(%p, %p) called from %p: not implemented\n",
+                 DxgkpCallbackNames[Index], Argument1, Argument2, Caller);
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+#define MISSING(n) \
+    static NTSTATUS APIENTRY DxgkpMissing##n(PVOID Argument1, PVOID Argument2) \
+    { return DxgkpMissingCallback(n, Argument1, Argument2, _ReturnAddress()); }
+#define MISSING10(t) MISSING(t##0) MISSING(t##1) MISSING(t##2) MISSING(t##3) MISSING(t##4) \
+                     MISSING(t##5) MISSING(t##6) MISSING(t##7) MISSING(t##8) MISSING(t##9)
+MISSING10() MISSING10(1) MISSING10(2) MISSING10(3) MISSING10(4) MISSING10(5) MISSING10(6)
+#undef MISSING10
+#undef MISSING
+
+#define MISSING10(t) DxgkpMissing##t##0, DxgkpMissing##t##1, DxgkpMissing##t##2, \
+                     DxgkpMissing##t##3, DxgkpMissing##t##4, DxgkpMissing##t##5, \
+                     DxgkpMissing##t##6, DxgkpMissing##t##7, DxgkpMissing##t##8, \
+                     DxgkpMissing##t##9
+static const PVOID DxgkpMissingCallbacks[] =
+{
+    MISSING10(), MISSING10(1), MISSING10(2), MISSING10(3), MISSING10(4), MISSING10(5), MISSING10(6)
+};
+#undef MISSING10
+C_ASSERT(RTL_NUMBER_OF(DxgkpMissingCallbacks) == DXGKP_CALLBACK_COUNT);
+
+/*
  * DxgkpFillInterface
  *
  * Populate a DXGK_INTERFACE (DXGKRNL_INTERFACE) structure with the callbacks
@@ -1335,6 +1451,19 @@ DxgkpFillInterface(
             DxgkCbUnmapPhysicalMemory; /* 0x208 */
     }
 #endif
+
+    /* The rest of what the miniport's version knows, see DxgkpMissingCallback */
+    if (Interface->Version > DXGKDDI_INTERFACE_VERSION_WIN8)
+    {
+        PVOID *Callbacks = (PVOID *)&Interface->DxgkCbEvalAcpiMethod;
+        ULONG i;
+
+        for (i = 0; i < DXGKP_CALLBACK_COUNT; i++)
+        {
+            if (Callbacks[i] == NULL)
+                Callbacks[i] = DxgkpMissingCallbacks[i];
+        }
+    }
 }
 
 /*
@@ -4550,10 +4679,52 @@ DxgkInitializeEx(
 }
 
 /*
+ * DxgkpInitDataSize
+ *
+ * How long is a miniport's DRIVER_INITIALIZATION_DATA? The structure has no
+ * size field; the documentation says for every member with which interface
+ * version it arrived. Reading further than that would take whatever lies
+ * behind the table for functions.
+ */
+static
+ULONG
+DxgkpInitDataSize(
+    _In_ ULONG Version)
+{
+    static const struct { ULONG Version; ULONG Slots; } Known[] =
+    {
+        { 0x11000, 193 }, /* WDDM 3.2: DxgkDdiCreateMemoryBasis and on */
+        { 0x10000, 172 }, /* WDDM 3.1: DxgkDdiCreateNativeFence */
+        { 0x0F000, 162 }, /* WDDM 3.0: DxgkDdiSetAllocationBackingStore */
+        { 0x0E000, 158 }, /* WDDM 2.9: DxgkDdiSetFlipQueueLogBuffer */
+        { 0x0C000, 154 }, /* WDDM 2.7: DxgkDdiControlInterrupt3 */
+        { 0x0B000, 153 }, /* WDDM 2.6: DxgkDdiSaveMemoryForHotUpdate */
+        { 0x0A000, 149 }, /* WDDM 2.5: DxgkDdiSignalMonitoredFence */
+        { 0x09000, 144 }, /* WDDM 2.4: DxgkDdiSetSchedulingLogBuffer */
+        { 0x08000, 132 }, /* WDDM 2.3: DxgkDdiUpdateHwContextState */
+        { 0x07000, 129 }, /* WDDM 2.2: DxgkDdiCreateHwContext */
+        { 0x06000, 110 }, /* WDDM 2.1: DxgkDdiCheckMultiPlaneOverlaySupport3 */
+        { 0x05000, 104 }, /* WDDM 2.0: DxgkDdiRenderGdi */
+        { 0x04000,  89 }, /* WDDM 1.3: DxgkDdiGetNodeMetadata */
+        { 0x03000,  83 }, /* WDDM 1.2: DxgkDdiSetPowerComponentFState */
+        { 0x02000,  71 }, /* WDDM 1.1: DxgkDdiRenderKm */
+    };
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Known); i++)
+    {
+        if (Version >= Known[i].Version)
+            return Known[i].Slots * sizeof(PVOID);
+    }
+
+    return DXGKRNL_DRIVER_INIT_DATA_MIN_SIZE;
+}
+
+/*
  * DxgkInitialize
  *
- * Simplified wrapper around DxgkInitializeEx.  Passes sizeof of the local
- * DRIVER_INITIALIZATION_DATA definition as the size parameter.
+ * Simplified wrapper around DxgkInitializeEx.  The table's size comes from
+ * the interface version the miniport was built for.
  * Exported by dxgkrnl.sys; called from WDDM miniport DriverEntry routines
  * that do not know about DxgkInitializeEx.
  *
@@ -4568,7 +4739,8 @@ DxgkInitialize(
 {
     return DxgkInitializeEx(DriverObject,
                             RegistryPath,
-                            sizeof(DRIVER_INITIALIZATION_DATA),
+                            DriverInitializationData ?
+                                DxgkpInitDataSize(DriverInitializationData->Version) : 0,
                             DriverInitializationData);
 }
 
