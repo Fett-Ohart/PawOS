@@ -1649,6 +1649,24 @@ static BOOL PROPSHEET_CreatePage(HWND hwndParent,
   return TRUE;
 }
 
+#ifdef __REACTOS__
+/* Does this picture have see-through parts? Many 32-bit pictures leave the fourth byte at zero. */
+static BOOL PROPSHEET_HasAlpha(const BITMAP *bm)
+{
+  const DWORD *bits = bm->bmBits;
+  LONG i;
+
+  if (!bits || bm->bmBitsPixel != 32)
+    return FALSE;
+  for (i = 0; i < bm->bmWidth * bm->bmHeight; i++)
+  {
+    if (bits[i] >> 24)
+      return TRUE;
+  }
+  return FALSE;
+}
+#endif
+
 /******************************************************************************
  *            PROPSHEET_LoadWizardBitmaps
  *
@@ -1672,6 +1690,19 @@ static VOID PROPSHEET_LoadWizardBitmaps(PropSheetInfo *psInfo)
     if ((psInfo->ppshheader.dwFlags & PSH_HEADER) &&
         !(psInfo->ppshheader.dwFlags & PSH_USEHBMHEADER))
     {
+#ifdef __REACTOS__
+      /* PawOS: a 32-bit picture keeps its see-through parts */
+      BITMAP bm;
+      psInfo->ppshheader.hbmHeader =
+        LoadImageW(psInfo->ppshheader.hInstance, psInfo->ppshheader.pszbmHeader,
+                   IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+      if (psInfo->ppshheader.hbmHeader)
+      {
+        if (GetObjectW(psInfo->ppshheader.hbmHeader, sizeof(bm), &bm) && PROPSHEET_HasAlpha(&bm))
+          return;
+        DeleteObject(psInfo->ppshheader.hbmHeader);
+      }
+#endif
       psInfo->ppshheader.hbmHeader =
         CreateMappedBitmap(psInfo->ppshheader.hInstance, (INT_PTR)psInfo->ppshheader.pszbmHeader, 0, NULL, 0);
     }
@@ -3494,12 +3525,27 @@ static LRESULT PROPSHEET_Paint(HWND hwnd, HDC hdcParam)
             else
             {
                 int margin;
+#ifdef __REACTOS__
+                /* PawOS: the heading stands on the window itself, no strip behind it */
+                hbr = GetSysColorBrush(COLOR_3DFACE);
+#else
                 hbr = GetSysColorBrush(COLOR_WINDOW);
+#endif
                 FillRect(hdc, &rzone, hbr);
 
                 /* Draw the header bitmap. It's always centered like a
                  * common 49 x 49 bitmap. */
                 margin = (rzone.bottom - 49) / 2;
+#ifdef __REACTOS__
+                if (psInfo->ppshheader.hbmHeader && PROPSHEET_HasAlpha(&bm))
+                {
+                    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+                    GdiAlphaBlend(hdc, rzone.right - 49 - margin, margin,
+                                  min(bm.bmWidth, 49), min(bm.bmHeight, 49), hdcSrc, 0, 0,
+                                  min(bm.bmWidth, 49), min(bm.bmHeight, 49), bf);
+                }
+                else
+#endif
                 BitBlt(hdc, rzone.right - 49 - margin, margin,
                         min(bm.bmWidth, 49), min(bm.bmHeight, 49),
                         hdcSrc, 0, 0, SRCCOPY);
@@ -3513,7 +3559,12 @@ static LRESULT PROPSHEET_Paint(HWND hwnd, HDC hdcParam)
             SelectObject(hdcSrc, hbmp);
         }
 
+#ifdef __REACTOS__
+	clrOld = SetTextColor (hdc, GetSysColor(
+	    (psInfo->ppshheader.dwFlags & PSH_WIZARD97_OLD) ? COLOR_WINDOWTEXT : COLOR_BTNTEXT));
+#else
 	clrOld = SetTextColor (hdc, GetSysColor(COLOR_WINDOWTEXT));
+#endif
 	oldBkMode = SetBkMode (hdc, TRANSPARENT); 
 
 	if (flags & PSP_USEHEADERTITLE) {

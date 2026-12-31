@@ -13,7 +13,58 @@ add_compile_definitions(
     CRTDLL
 )
 
+# Math that Microsoft's sources come without: musl's, MIT licence
+list(APPEND MUSL_SOURCE
+    musl/__cos.c
+    musl/__cosdf.c
+    musl/__sin.c
+    musl/__sindf.c
+    musl/acosh.c
+    musl/acoshf.c
+    musl/asinh.c
+    musl/asinhf.c
+    musl/atanh.c
+    musl/atanhf.c
+    musl/cbrt.c
+    musl/cbrtf.c
+    musl/erf.c
+    musl/erff.c
+    musl/expm1.c
+    musl/expm1f.c
+    musl/fdim.c
+    musl/fdimf.c
+    musl/ilogb.c
+    musl/ilogbf.c
+    musl/lgamma_r.c
+    musl/lgammaf_r.c
+    musl/llrint.c
+    musl/llrintf.c
+    musl/llround.c
+    musl/llroundf.c
+    musl/log1p.c
+    musl/log1pf.c
+    musl/logb.c
+    musl/logbf.c
+    musl/lround.c
+    musl/lroundf.c
+    musl/modff.c
+    musl/nearbyint.c
+    musl/nearbyintf.c
+    musl/remainder.c
+    musl/remainderf.c
+    musl/remquo.c
+    musl/remquof.c
+    musl/rint.c
+    musl/rintf.c
+    musl/tgamma.c
+    musl/tgammaf.c)
+if(NOT MSVC)
+    set_source_files_properties(${MUSL_SOURCE} c99math.c PROPERTIES COMPILE_OPTIONS "-fno-builtin;-Wno-unknown-pragmas;-Wno-maybe-uninitialized;-Wno-parentheses")
+endif()
+
 add_library(ucrtbase SHARED
+    ${MUSL_SOURCE}
+    c99math.c
     cxxguard.cpp
     printf.c
     stubs.c

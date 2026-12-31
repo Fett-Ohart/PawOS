@@ -96,3 +96,6 @@
 @ stdcall -version=0x600+ DrawThemeTextEx(ptr ptr long long wstr long long ptr ptr)
 @ stdcall -version=0x600+ GetThemeTransitionDuration(ptr long long long long ptr)
 @ stdcall -version=0x600+ SetWindowThemeAttribute(ptr long ptr long)
+@ stdcall -version=0x601+ BeginPanningFeedback(ptr)
+@ stdcall -version=0x601+ EndPanningFeedback(ptr long)
+@ stdcall -version=0x601+ UpdatePanningFeedback(ptr long long long)

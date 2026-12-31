@@ -13,6 +13,9 @@
 #define NDEBUG
 #include <debug.h>
 
+/* Not in the headers at the level this folder is built for */
+BOOL WINAPI GetLogicalProcessorInformation(PSYSTEM_LOGICAL_PROCESSOR_INFORMATION, PDWORD);
+
 #define FSCTL_PIPE_GET_PIPE_ATTRIBUTE CTL_CODE(FILE_DEVICE_NAMED_PIPE, 10, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 static
@@ -281,4 +284,258 @@ CancelSynchronousIo(
     UNREFERENCED_PARAMETER(hThread);
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
+}
+
+/* Programs from an app store ("packages") don't exist in PawOS, so nothing is
+ * ever part of one. These are the answers Windows gives for such programs. */
+LONG
+WINAPI
+GetCurrentApplicationUserModelId(
+    _Inout_ UINT32 *applicationUserModelIdLength,
+    _Out_opt_ PWSTR applicationUserModelId)
+{
+    UNREFERENCED_PARAMETER(applicationUserModelId);
+
+    if (!applicationUserModelIdLength)
+        return ERROR_INVALID_PARAMETER;
+
+    *applicationUserModelIdLength = 0;
+    return APPMODEL_ERROR_NO_APPLICATION;
+}
+
+LONG
+WINAPI
+GetPackagePathByFullName(
+    _In_ PCWSTR packageFullName,
+    _Inout_ UINT32 *pathLength,
+    _Out_opt_ PWSTR path)
+{
+    UNREFERENCED_PARAMETER(path);
+
+    if (!packageFullName || !pathLength)
+        return ERROR_INVALID_PARAMETER;
+
+    *pathLength = 0;
+    return ERROR_NOT_FOUND;
+}
+
+LONG
+WINAPI
+GetPackagesByPackageFamily(
+    _In_ PCWSTR packageFamilyName,
+    _Inout_ UINT32 *count,
+    _Out_opt_ PWSTR *packageFullNames,
+    _Inout_ UINT32 *bufferLength,
+    _Out_opt_ WCHAR *buffer)
+{
+    UNREFERENCED_PARAMETER(packageFullNames);
+    UNREFERENCED_PARAMETER(buffer);
+
+    if (!packageFamilyName || !count || !bufferLength)
+        return ERROR_INVALID_PARAMETER;
+
+    *count = 0;
+    *bufferLength = 0;
+    return ERROR_SUCCESS;
+}
+
+/* Only what the system really knows gets an answer */
+BOOL
+WINAPI
+GetProcessInformation(
+    _In_ HANDLE hProcess,
+    _In_ DWORD ProcessInformationClass,
+    _Out_writes_bytes_(ProcessInformationSize) LPVOID ProcessInformation,
+    _In_ DWORD ProcessInformationSize)
+{
+    PROCESS_BASIC_INFORMATION Basic;
+
+    if (!ProcessInformation)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!K32pResult(NtQueryInformationProcess(hProcess, ProcessBasicInformation, &Basic, sizeof(Basic), NULL)))
+        return FALSE;
+
+    switch (ProcessInformationClass)
+    {
+        case ProcessMemoryPriority:
+            if (ProcessInformationSize != sizeof(ULONG))
+                break;
+            *(PULONG)ProcessInformation = 5; /* MEMORY_PRIORITY_NORMAL */
+            return TRUE;
+
+        case ProcessPowerThrottling:
+        {
+            /* Version, ControlMask, StateMask: nothing is throttled */
+            PULONG State = ProcessInformation;
+            if (ProcessInformationSize != 3 * sizeof(ULONG))
+                break;
+            State[0] = 1;
+            State[1] = 0;
+            State[2] = 0;
+            return TRUE;
+        }
+    }
+
+    SetLastError(ERROR_INVALID_PARAMETER);
+    return FALSE;
+}
+
+BOOL
+WINAPI
+IsEnclaveTypeSupported(
+    _In_ DWORD flEnclaveType)
+{
+    UNREFERENCED_PARAMETER(flEnclaveType);
+    return FALSE;
+}
+
+/* One entry per processor. Shared caches aren't looked up: every processor
+ * of a node counts as sharing the last one. */
+BOOL
+WINAPI
+GetSystemCpuSetInformation(
+    _Out_writes_bytes_to_opt_(BufferLength, *ReturnedLength) PVOID Information,
+    _In_ ULONG BufferLength,
+    _Out_ PULONG ReturnedLength,
+    _In_opt_ HANDLE Process,
+    _Reserved_ ULONG Flags)
+{
+    SYSTEM_LOGICAL_PROCESSOR_INFORMATION Processors[256];
+    PUCHAR Entry = Information;
+    DWORD Length = sizeof(Processors), Item, Count;
+    SYSTEM_INFO System;
+    ULONG Index;
+
+    UNREFERENCED_PARAMETER(Process);
+
+    if (!ReturnedLength || Flags)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    GetSystemInfo(&System);
+    *ReturnedLength = System.dwNumberOfProcessors * sizeof(SYSTEM_CPU_SET_INFORMATION);
+    if (!Information || BufferLength < *ReturnedLength)
+    {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+
+    if (!GetLogicalProcessorInformation(Processors, &Length))
+        Length = 0;
+    Count = Length / sizeof(Processors[0]);
+
+    for (Index = 0; Index < System.dwNumberOfProcessors; Index++)
+    {
+        SYSTEM_CPU_SET_INFORMATION Set;
+
+        RtlZeroMemory(&Set, sizeof(Set));
+        Set.Size = sizeof(Set);
+        Set.Type = CpuSetInformation;
+        Set.CpuSet.Id = 0x100 + Index;
+        Set.CpuSet.LogicalProcessorIndex = (UCHAR)Index;
+        Set.CpuSet.CoreIndex = (UCHAR)Index;
+
+        for (Item = 0; Item < Count; Item++)
+        {
+            DWORD First;
+
+            if (!(Processors[Item].ProcessorMask & ((ULONG_PTR)1 << Index)))
+                continue;
+
+            if (Processors[Item].Relationship == RelationProcessorCore)
+            {
+                /* A core is known by its first processor */
+                for (First = 0; !(Processors[Item].ProcessorMask & ((ULONG_PTR)1 << First)); First++);
+                Set.CpuSet.CoreIndex = (UCHAR)First;
+            }
+            else if (Processors[Item].Relationship == RelationNumaNode)
+            {
+                Set.CpuSet.NumaNodeIndex = (UCHAR)Processors[Item].NumaNode.NodeNumber;
+            }
+        }
+
+        RtlCopyMemory(Entry, &Set, sizeof(Set));
+        Entry += sizeof(Set);
+    }
+
+    return TRUE;
+}
+
+/* See WerRegisterRuntimeExceptionModule: none is ever registered */
+HRESULT
+WINAPI
+WerUnregisterRuntimeExceptionModule(
+    _In_ PCWSTR pwszOutOfProcessCallbackDll,
+    _In_ PVOID pContext)
+{
+    UNREFERENCED_PARAMETER(pwszOutOfProcessCallbackDll);
+    UNREFERENCED_PARAMETER(pContext);
+    return E_NOTIMPL;
+}
+
+/* Since Windows 7 kernel32 has these too, not only advapi32 */
+BOOL
+WINAPI
+K32pOpenProcessToken(
+    _In_ HANDLE ProcessHandle,
+    _In_ DWORD DesiredAccess,
+    _Out_ PHANDLE TokenHandle)
+{
+    return K32pResult(NtOpenProcessToken(ProcessHandle, DesiredAccess, TokenHandle));
+}
+
+BOOL
+WINAPI
+K32pOpenThreadToken(
+    _In_ HANDLE ThreadHandle,
+    _In_ DWORD DesiredAccess,
+    _In_ BOOL OpenAsSelf,
+    _Out_ PHANDLE TokenHandle)
+{
+    return K32pResult(NtOpenThreadToken(ThreadHandle, DesiredAccess, (BOOLEAN)!!OpenAsSelf, TokenHandle));
+}
+
+/* CreateFileW with its last arguments in a structure */
+HANDLE
+WINAPI
+CreateFile2(
+    _In_ LPCWSTR lpFileName,
+    _In_ DWORD dwDesiredAccess,
+    _In_ DWORD dwShareMode,
+    _In_ DWORD dwCreationDisposition,
+    _In_opt_ PVOID pCreateExParams)
+{
+    typedef struct _K32P_CREATEFILE2
+    {
+        DWORD dwSize;
+        DWORD dwFileAttributes;
+        DWORD dwFileFlags;
+        DWORD dwSecurityQosFlags;
+        LPSECURITY_ATTRIBUTES lpSecurityAttributes;
+        HANDLE hTemplateFile;
+    } K32P_CREATEFILE2;
+    const K32P_CREATEFILE2 *Params = pCreateExParams;
+
+    if (!Params)
+    {
+        return CreateFileW(lpFileName, dwDesiredAccess, dwShareMode, NULL,
+                           dwCreationDisposition, FILE_ATTRIBUTE_NORMAL, NULL);
+    }
+
+    if (Params->dwSize < sizeof(*Params))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    return CreateFileW(lpFileName, dwDesiredAccess, dwShareMode, Params->lpSecurityAttributes,
+                       dwCreationDisposition,
+                       Params->dwFileAttributes | Params->dwFileFlags | Params->dwSecurityQosFlags,
+                       Params->hTemplateFile);
 }

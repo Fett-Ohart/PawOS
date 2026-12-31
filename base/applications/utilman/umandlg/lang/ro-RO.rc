@@ -30,6 +30,7 @@ STRINGTABLE
 BEGIN
     IDS_OSK "Tastatură virtuală"
     IDS_MAGNIFIER "Lupă"
+    IDS_READALOUD "Read Aloud"
 END
 
 STRINGTABLE

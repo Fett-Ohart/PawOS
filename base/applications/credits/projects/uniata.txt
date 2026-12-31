@@ -1,0 +1,9 @@
+Name: UniATA
+By: Alexander A. Telyatnikov (Alter)
+For: Driver for SATA and IDE drives.
+Web: https://alter.org.ua/soft/win/uni_ata
+License: GNU General Public License, version 2
+Text: GPL-2.0.txt
+
+Copyright (c) 2002-2018 Alexandr A. Telyatnikov (Alter)
+Some parts from the FreeBSD ATA driver, Copyright (c) 1998-2007 Soren Schmidt
