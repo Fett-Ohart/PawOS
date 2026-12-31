@@ -77,9 +77,14 @@ VOID SignalSocket(PAFD_ACTIVE_POLL Poll OPTIONAL,
     {
         ASSERT(Poll->AfdHandles == AfdHandles);
         
-        KeCancelTimer( &Poll->Timer );
         RemoveEntryList( &Poll->ListEntry );
-        ExFreePoolWithTag(Poll, TAG_AFD_ACTIVE_POLL);
+
+        /* When the time is up already, SelectTimeout() is on its way, perhaps
+         * waiting for our lock on another processor. It still needs the poll,
+         * so it gets to free it. No IRP means that nothing is left to do. */
+        Poll->Irp = NULL;
+        if (KeCancelTimer( &Poll->Timer ))
+            ExFreePoolWithTag(Poll, TAG_AFD_ACTIVE_POLL);
     }
 
     Irp->IoStatus.Status = Status;
@@ -139,7 +144,7 @@ static VOID NTAPI SelectTimeout( PKDPC Dpc,
     PAFD_POLL_INFO PollReq;
     PIRP Irp;
     KIRQL OldIrql;
-    PAFD_DEVICE_EXTENSION DeviceExt;
+    PAFD_DEVICE_EXTENSION DeviceExt = Poll->DeviceExt;
 
     UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(SystemArgument1);
@@ -147,15 +152,21 @@ static VOID NTAPI SelectTimeout( PKDPC Dpc,
 
     AFD_DbgPrint(MID_TRACE,("Called\n"));
 
-    Irp = Poll->Irp;
-    DeviceExt = Poll->DeviceExt;
-    PollReq = Irp->AssociatedIrp.SystemBuffer;
-
-    ZeroEvents(PollReq, IoIs32bitProcess(Irp));
-
     KeAcquireSpinLock( &DeviceExt->Lock, &OldIrql );
-    SignalSocket(Poll, NULL, Poll->AfdHandles, PollReq, STATUS_TIMEOUT);
+
+    /* Somebody else may have answered the poll while we waited for the lock */
+    Irp = Poll->Irp;
+    if (Irp)
+    {
+        PollReq = Irp->AssociatedIrp.SystemBuffer;
+        ZeroEvents(PollReq, IoIs32bitProcess(Irp));
+        SignalSocket(Poll, NULL, Poll->AfdHandles, PollReq, STATUS_TIMEOUT);
+    }
+
     KeReleaseSpinLock( &DeviceExt->Lock, OldIrql );
+
+    /* The timer has run out, so SignalSocket() left this to us */
+    ExFreePoolWithTag(Poll, TAG_AFD_ACTIVE_POLL);
 
     AFD_DbgPrint(MID_TRACE,("Timeout\n"));
 }
@@ -190,6 +201,7 @@ VOID KillSelectsForFCB( PAFD_DEVICE_EXTENSION DeviceExt,
                 (!OnlyExclusive || (OnlyExclusive && Poll->Exclusive)) ) {
                 ZeroEvents(PollReq, IoIs32bitProcess(Irp));
                 SignalSocket( Poll, NULL, Poll->AfdHandles, PollReq, STATUS_CANCELLED );
+                break; /* the poll and its handles are gone */
             }
         }
     }
@@ -346,9 +358,17 @@ AfdSelect( PDEVICE_OBJECT DeviceObject, PIRP Irp,
           Status = STATUS_PENDING;
           IoMarkIrpPending( Irp );
           (void)IoSetCancelRoutine(Irp, AfdCancelHandler);
+
+          /* Cancelled before the routine was there: nobody else will do it */
+          if (Irp->Cancel && IoSetCancelRoutine(Irp, NULL))
+          {
+              ZeroEvents(PollReq, IoIs32bitProcess(Irp));
+              SignalSocket(Poll, NULL, AfdHandles, PollReq, STATUS_CANCELLED);
+          }
        } else {
-          AFD_DbgPrint(MAX_TRACE, ("FIXME: do something with the IRP!\n"));
           Status = STATUS_NO_MEMORY;
+          ZeroEvents(PollReq, IoIs32bitProcess(Irp));
+          SignalSocket(NULL, Irp, AfdHandles, PollReq, Status);
        }
     }
 
