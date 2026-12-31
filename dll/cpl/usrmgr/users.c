@@ -600,6 +600,12 @@ OnNotify(HWND hwndDlg, PUSER_DATA pUserData, NMHDR *phdr)
                                    TPM_LEFTALIGN, lpnmlv->ptAction.x, lpnmlv->ptAction.y, 0, hwndDlg, NULL);
                     break;
 
+                case LVN_ITEMCHANGED:
+                    /* A password can only be reset for a chosen user */
+                    EnableWindow(GetDlgItem(hwndDlg, IDC_USERS_RESET),
+                                 ListView_GetSelectedCount(phdr->hwndFrom) != 0);
+                    break;
+
                 case LVN_BEGINLABELEDIT:
                     return OnBeginLabelEdit((LPNMLVDISPINFO)phdr);
 
@@ -754,6 +760,7 @@ UsersPageProc(HWND hwndDlg,
             switch (LOWORD(wParam))
             {
                 case IDM_USER_CHANGE_PASSWORD:
+                case IDC_USERS_RESET:
                     UserChangePassword(hwndDlg);
                     break;
 
