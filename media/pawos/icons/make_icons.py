@@ -58,7 +58,7 @@ def draw(spec, size):
 
 @lru_cache(None)
 def ico(spec):
-    # a star behind the picture's name: a window draws it large, so it gets a large size too
+    # name@48: only that size. name*: a window draws it large, so it gets a large size too
     big = spec.endswith('*')
     spec, _, only = spec.rstrip('*').partition('@')
     sizes = (int(only),) if only else (128,) + SIZES if big else SIZES
