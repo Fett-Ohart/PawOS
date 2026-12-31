@@ -98,6 +98,7 @@ typedef struct _LOGICAL_ADAPTER
     PMINIPORT_BUGCHECK_CONTEXT  BugcheckContext;        /* Adapter's shutdown handler */
     BUS_INTERFACE_STANDARD     BusInterface;
     BOOLEAN                    BusInterfaceQueried;
+    volatile LONG              SendsCompleted;         /* Counts up when the miniport may have room again */
 } LOGICAL_ADAPTER, *PLOGICAL_ADAPTER;
 
 #define GET_LOGICAL_ADAPTER(Handle)((PLOGICAL_ADAPTER)Handle)
@@ -141,6 +142,13 @@ MiniQueryInformation(
     ULONG               Size,
     PVOID               Buffer,
     PULONG              BytesWritten);
+
+VOID
+MiniQueueSend(
+    PLOGICAL_ADAPTER    Adapter,
+    PNDIS_PACKET        Packet,
+    BOOLEAN             Refused,
+    LONG                SendsCompleted);
 
 VOID
 FASTCALL

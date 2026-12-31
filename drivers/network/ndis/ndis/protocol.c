@@ -394,13 +394,14 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
 #else
    KIRQL RaiseOldIrql;
    NDIS_STATUS NdisStatus;
+   LONG SendsCompleted = InterlockedCompareExchange(&Adapter->SendsCompleted, 0, 0);
 
    NDIS_DbgPrint(MAX_TRACE, ("Called.\n"));
 
    if(MiniIsBusy(Adapter, NdisWorkItemSend)) {
       NDIS_DbgPrint(MID_TRACE, ("Busy: NdisWorkItemSend.\n"));
 
-      MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, FALSE);
+      MiniQueueSend(Adapter, Packet, FALSE, SendsCompleted);
       return NDIS_STATUS_PENDING;
    }
 
@@ -428,7 +429,7 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
 
             NdisStatus = NDIS_GET_PACKET_STATUS(Packet);
             if (NdisStatus == NDIS_STATUS_RESOURCES) {
-                MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, TRUE);
+                MiniQueueSend(Adapter, Packet, TRUE, SendsCompleted);
                 NdisStatus = NDIS_STATUS_PENDING;
             }
         }
@@ -455,7 +456,7 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
             KeLowerIrql(RaiseOldIrql);
 
             if (NdisStatus == NDIS_STATUS_RESOURCES) {
-                MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, TRUE);
+                MiniQueueSend(Adapter, Packet, TRUE, SendsCompleted);
                 NdisStatus = NDIS_STATUS_PENDING;
             }
         }

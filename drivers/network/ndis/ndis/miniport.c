@@ -575,7 +575,34 @@ MiniSendComplete(
 
     KeLowerIrql(OldIrql);
 
+    InterlockedIncrement(&Adapter->SendsCompleted);
     MiniWorkItemComplete(Adapter, NdisWorkItemSend);
+}
+
+VOID
+MiniQueueSend(
+    PLOGICAL_ADAPTER Adapter,
+    PNDIS_PACKET     Packet,
+    BOOLEAN          Refused,
+    LONG             SendsCompleted)
+/*
+ * FUNCTION: Queues a packet until the miniport has completed another one
+ * ARGUMENTS:
+ *     Adapter        = Pointer to the logical adapter object
+ *     Packet         = Pointer to NDIS packet descriptor
+ *     Refused        = TRUE if the miniport had no room, FALSE if others wait already
+ *     SendsCompleted = Adapter->SendsCompleted from before the miniport or the queue was asked
+ */
+{
+    MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, Refused);
+
+    /*
+     * The completion of another packet starts the worker that takes this one out again.
+     * If one came in on another processor before the packet was in the queue, it saw an
+     * empty queue. It may have been the last one, so start the worker ourselves.
+     */
+    if (InterlockedCompareExchange(&Adapter->SendsCompleted, 0, 0) != SendsCompleted)
+        MiniWorkItemComplete(Adapter, NdisWorkItemSend);
 }
 
 
@@ -584,6 +611,7 @@ MiniSendResourcesAvailable(
     IN  NDIS_HANDLE MiniportAdapterHandle)
 {
     /* Run the work if anything is waiting */
+    InterlockedIncrement(&((PLOGICAL_ADAPTER)MiniportAdapterHandle)->SendsCompleted);
     MiniWorkItemComplete((PLOGICAL_ADAPTER)MiniportAdapterHandle, NdisWorkItemSend);
 }
 
@@ -1000,20 +1028,13 @@ MiniQueueWorkItem(
     NDIS_DbgPrint(MAX_TRACE, ("Called.\n"));
 
     ASSERT(Adapter);
+    ASSERT(!Top || WorkItemType == NdisWorkItemSend);
 
     KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
-    if (Top)
+    if (Top && !Adapter->NdisMiniportBlock.FirstPendingPacket)
     {
-        if (WorkItemType == NdisWorkItemSend)
-        {
-            NDIS_DbgPrint(MIN_TRACE, ("Requeuing failed packet (%x).\n", WorkItemContext));
-            Adapter->NdisMiniportBlock.FirstPendingPacket = WorkItemContext;
-        }
-        else
-        {
-            //This should never happen
-            ASSERT(FALSE);
-        }
+        NDIS_DbgPrint(MID_TRACE, ("Requeuing failed packet (%x).\n", WorkItemContext));
+        Adapter->NdisMiniportBlock.FirstPendingPacket = WorkItemContext;
     }
     else
     {
@@ -1034,6 +1055,12 @@ MiniQueueWorkItem(
         {
             Adapter->WorkQueueHead = MiniportWorkItem;
             Adapter->WorkQueueTail = MiniportWorkItem;
+        }
+        else if (Top)
+        {
+            /* Another processor's packet was refused at the same time. Both go first */
+            MiniportWorkItem->Link.Next = (PSINGLE_LIST_ENTRY)Adapter->WorkQueueHead;
+            Adapter->WorkQueueHead = MiniportWorkItem;
         }
         else
         {
@@ -1228,6 +1255,7 @@ MiniportWorker(IN PDEVICE_OBJECT DeviceObject, IN PVOID Context)
   PVOID WorkItemContext;
   NDIS_WORK_ITEM_TYPE WorkItemType;
   BOOLEAN AddressingReset;
+  LONG SendsCompleted;
 
   IoFreeWorkItem((PIO_WORKITEM)Context);
 
@@ -1247,6 +1275,7 @@ MiniportWorker(IN PDEVICE_OBJECT DeviceObject, IN PVOID Context)
             /*
              * called by ProSend when protocols want to send packets to the miniport
              */
+            SendsCompleted = InterlockedCompareExchange(&Adapter->SendsCompleted, 0, 0);
 
             if(Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.SendPacketsHandler)
               {
@@ -1270,7 +1299,7 @@ MiniportWorker(IN PDEVICE_OBJECT DeviceObject, IN PVOID Context)
 
                     NdisStatus = NDIS_GET_PACKET_STATUS((PNDIS_PACKET)WorkItemContext);
                     if( NdisStatus == NDIS_STATUS_RESOURCES ) {
-                        MiniQueueWorkItem(Adapter, WorkItemType, WorkItemContext, TRUE);
+                        MiniQueueSend(Adapter, WorkItemContext, TRUE, SendsCompleted);
                         break;
                     }
                 }
@@ -1296,7 +1325,7 @@ MiniportWorker(IN PDEVICE_OBJECT DeviceObject, IN PVOID Context)
                   NDIS_DbgPrint(MAX_TRACE, ("back from miniport's send handler\n"));
                   KeLowerIrql(RaiseOldIrql);
                   if( NdisStatus == NDIS_STATUS_RESOURCES ) {
-                      MiniQueueWorkItem(Adapter, WorkItemType, WorkItemContext, TRUE);
+                      MiniQueueSend(Adapter, WorkItemContext, TRUE, SendsCompleted);
                       break;
                   }
                 }

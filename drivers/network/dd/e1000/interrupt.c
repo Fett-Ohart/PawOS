@@ -153,18 +153,26 @@ NextReceiveDescriptor:
     /* Handling transmit interrupts */
     if (InterruptPending & (E1000_IMS_TXD_LOW | E1000_IMS_TXDW | E1000_IMS_TXQE))
     {
-        PNDIS_PACKET AckPackets[40] = {0};
-        ULONG NumPackets = 0, i;
+        PNDIS_PACKET AckPackets[40];
+        ULONG NumPackets, i;
 
         /* Clear out these interrupts */
         InterruptPending &= ~(E1000_IMS_TXD_LOW | E1000_IMS_TXDW | E1000_IMS_TXQE);
 
-        while ((Adapter->TxFull || Adapter->LastTxDesc != Adapter->CurrentTxDesc) && NumPackets < ARRAYSIZE(AckPackets))
+        /* No other interrupt may come for these, so go on until there are none left */
+        do
         {
-            TransmitDescriptor = Adapter->TransmitDescriptors + Adapter->LastTxDesc;
+            NumPackets = 0;
 
-            if (TransmitDescriptor->Status & E1000_TDESC_STATUS_DD)
+            NdisDprAcquireSpinLock(&Adapter->TransmitLock);
+
+            while ((Adapter->TxFull || Adapter->LastTxDesc != Adapter->CurrentTxDesc) && NumPackets < ARRAYSIZE(AckPackets))
             {
+                TransmitDescriptor = Adapter->TransmitDescriptors + Adapter->LastTxDesc;
+
+                if (!(TransmitDescriptor->Status & E1000_TDESC_STATUS_DD))
+                    break;
+
                 if (Adapter->TransmitPackets[Adapter->LastTxDesc])
                 {
                     AckPackets[NumPackets++] = Adapter->TransmitPackets[Adapter->LastTxDesc];
@@ -175,22 +183,15 @@ NextReceiveDescriptor:
                 Adapter->LastTxDesc = (Adapter->LastTxDesc + 1) % NUM_TRANSMIT_DESCRIPTORS;
                 Adapter->TxFull = FALSE;
             }
-            else
-            {
-                break;
-            }
-        }
 
-        if (NumPackets)
-        {
-            NDIS_DbgPrint(MAX_TRACE, ("Tx: (TDH: %u, TDT: %u)\n", Adapter->CurrentTxDesc, Adapter->LastTxDesc));
-            NDIS_DbgPrint(MAX_TRACE, ("Tx Done: %u packets to ack\n", NumPackets));
+            NdisDprReleaseSpinLock(&Adapter->TransmitLock);
 
+            /* NDIS may send the next packet from here, so the lock must be free */
             for (i = 0; i < NumPackets; ++i)
             {
                 NdisMSendComplete(Adapter->AdapterHandle, AckPackets[i], NDIS_STATUS_SUCCESS);
             }
-        }
+        } while (NumPackets == ARRAYSIZE(AckPackets));
     }
 
     ASSERT(InterruptPending == 0);

@@ -42,6 +42,7 @@ MiniportHalt(
     NICReleaseIoResources(Adapter);
 
     /* Destroy the adapter context */
+    NdisFreeSpinLock(&Adapter->TransmitLock);
     NdisFreeMemory(Adapter, sizeof(*Adapter), 0);
 }
 
@@ -93,6 +94,8 @@ MiniportInitialize(
 
     RtlZeroMemory(Adapter, sizeof(*Adapter));
     Adapter->AdapterHandle = MiniportAdapterHandle;
+
+    NdisAllocateSpinLock(&Adapter->TransmitLock);
 
     /* Notify NDIS of some characteristics of our NIC */
     NdisMSetAttributesEx(MiniportAdapterHandle,

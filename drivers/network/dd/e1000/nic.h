@@ -31,8 +31,6 @@ typedef struct _E1000_ADAPTER
     NDIS_PHYSICAL_ADDRESS IoAddress;
     ULONG IoLength;
 
-    // NDIS_SPIN_LOCK AdapterLock;
-
     NDIS_HANDLE AdapterHandle;
     USHORT VendorID;
     USHORT DeviceID;
@@ -79,6 +77,7 @@ typedef struct _E1000_ADAPTER
     ULONG CurrentTxDesc;
     ULONG LastTxDesc;
     BOOLEAN TxFull;
+    NDIS_SPIN_LOCK TransmitLock; /* Guards the four fields above: any processor may send */
 
 
     /* Receive */
