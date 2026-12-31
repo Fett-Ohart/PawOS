@@ -46,7 +46,7 @@ A folder the installer made is one line, whatever is in it. If one installer bri
 
 ## How a game is told from another program
 
-Steam's, GOG's and Epic's own lists of installed games, and for everything else in "Add or Remove Programs" a look into the folder for files that hardly anything but games brings along (`IsGameFile` in `shelf.h`). Saves are found by name: the whole title, the part after the colon, or the name of the game's folder. No match means no *Saves* link rather than a wrong one.
+Steam's, GOG's and Epic's own lists of installed games, and for everything else in "Add or Remove Programs" a look into the folder for files that hardly anything but games brings along (`IsGameFile` in `shelf.h`). Free games such as OpenTTD bring none of them, so `IsKnownGame` has a short list of their names. Saves are found by name: the whole title, the part after the colon, or the name of the game's folder. No match means no *Saves* link rather than a wrong one.
 
 `shelf.h` has no Windows in it and a test that runs anywhere:
 

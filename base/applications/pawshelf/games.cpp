@@ -326,7 +326,7 @@ static void FindInstalled(Games &games)
         if (program.Folder.empty() || Same(program.Folder, steam))
             continue;
         Look look = LookAt(program.Folder);
-        if (!look.IsGame)
+        if (!look.IsGame && !IsKnownGame(WithoutVersion(program.Title)))
             continue;
         Game game;
         game.Title = WithoutVersion(program.Title);

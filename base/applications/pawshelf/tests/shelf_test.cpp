@@ -44,6 +44,8 @@ int main(int argc, char **argv)
 
     CHECK(IsTool(L"Steamworks Common Redistributables") && IsTool(L"Proton 9.0") && !IsTool(L"Portal 2"));
     CHECK(IsGameFile(L"Steam_API64.dll") && IsGameFile(L"goggame-1207664643.info") && !IsGameFile(L"notepad++.exe"));
+    CHECK(IsKnownGame(L"OpenTTD 14.1") && IsKnownGame(L"The Battle for Wesnoth") && IsKnownGame(L"0 A.D.") &&
+          !IsKnownGame(L"OpenMW Mod Manager") && !IsKnownGame(L"Osu Notes") && !IsKnownGame(L"Wrye Bash"));
     CHECK(IsHelper(L"unins000.exe") && IsHelper(L"UnityCrashHandler64.exe") && !IsHelper(L"witcher3.exe"));
 
     TidyLine line;

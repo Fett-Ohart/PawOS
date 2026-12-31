@@ -34,6 +34,7 @@ Klei = *
 Larian Studios = *
 Mount and Blade II Bannerlord = Mount & Blade II: Bannerlord
 NBGI = *
+OpenTTD = OpenTTD
 Overwatch = Overwatch
 Paradox Interactive = *
 Planescape Torment - Enhanced Edition = Planescape: Torment: Enhanced Edition

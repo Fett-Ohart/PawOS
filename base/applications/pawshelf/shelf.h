@@ -187,13 +187,42 @@ inline bool IsGameFile(const Text &name)
     {
         L"steam_api.dll", L"steam_api64.dll", L"steam_appid.txt", L"galaxy.dll", L"galaxy64.dll", L"unityplayer.dll",
         L"binkw32.dll", L"binkw64.dll", L"bink2w32.dll", L"bink2w64.dll", L"eossdk-win64-shipping.dll",
-        L"eossdk-win32-shipping.dll", L"mss32.dll", L"physxloader.dll", L"physxcore.dll"
+        L"eossdk-win32-shipping.dll", L"mss32.dll", L"physxloader.dll", L"physxcore.dll",
+        L"sdl_mixer.dll", L"sdl2_mixer.dll", L"sdl3_mixer.dll", L"fmod.dll", L"fmod64.dll", L"fmodex.dll", L"fmodex64.dll"
     };
     Text lower = Lower(name);
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
         if (lower == names[i])
             return true;
     return lower.compare(0, 8, L"goggame-") == 0;
+}
+
+/* Free games that bring none of those files. Whole names, or the start of one with a version after it */
+inline bool IsKnownGame(const Text &title)
+{
+    static const wchar_t *const names[] =
+    {
+        L"0ad", L"alienarena", L"armagetronadvanced", L"assaultcube", L"battleforwesnoth", L"cataclysmdarkdaysahead",
+        L"dungeoncrawlstonesoup", L"dwarffortress", L"endlesssky", L"flightgear", L"freeciv", L"freecol", L"freedoom",
+        L"freedroidrpg", L"frozenbubble", L"gzdoom", L"hedgewars", L"lincity", L"luanti", L"megaglest", L"mindustry",
+        L"minetest", L"minecraft", L"minecraftlauncher", L"naev", L"nethack", L"openarena", L"openmw", L"openra",
+        L"openrct2", L"openttd", L"osu", L"pingus", L"pokerth", L"redeclipse", L"sauerbraten", L"simutrans",
+        L"speeddreams", L"stuntrally", L"supertux", L"supertux2", L"supertuxkart", L"teeworlds", L"torcs", L"triplea",
+        L"unknownhorizons", L"warsow", L"warzone2100", L"wesnoth", L"widelands", L"xonotic", L"zeroad", L"beyondallreason"
+    };
+    Text plain = Plain(title);
+    if (plain.compare(0, 3, L"the") == 0)
+        plain = plain.substr(3);
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+    {
+        size_t length = wcslen(names[i]);
+        if (plain.compare(0, length, names[i]) == 0 &&
+            plain.find_first_not_of(L"0123456789", length) == Text::npos)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* Programs beside a game that don't start it */
