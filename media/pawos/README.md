@@ -10,6 +10,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 | `logos` | The PawOS name and badge in dialogs: "Please wait", log on, shut down, About, the live CD window, Setup: `python3 make_logos.py` |
 | `wallpaper` | The wallpapers, always on the CD. `src` has the scripts that drew them (Blender's `bpy`, numpy, Pillow, scipy) |
 | `names` | Puts "PawOS" where people read ReactOS: `python3 rename.py`, after every merge from ReactOS |
+| `icons` | The system's icons. `render.py` draws the pictures in 3D (Blender's `bpy`), `icons.txt` says which picture goes on which icon, `python3 make_icons.py` puts them there |
 | `art` | The 3D paw badge that the others use |
 | `fonts` | Nunito, for the word PawOS (SIL Open Font License, see `Nunito-OFL.txt`) |
 
@@ -20,7 +21,7 @@ After changing a picture, touch the `.rc` file that names it, or the build keeps
 both `sdk/cmake/CMakeMacros.cmake` and `boot/bootdata/packages/reactos.dff.in` (numbers from 100 on are ours).
 
 **Which theme PawOS starts with** is in `boot/bootdata/bootcd/unattend.inf` and `boot/bootdata/livecd/unattend.inf`,
-the wallpaper in `boot/bootdata/hivedef.inf`: Midnight Rune (the paw in the stars). Midnight Rune Hills comes along as a second choice.
+the wallpaper in `boot/bootdata/hivedef.inf`: Midnight Rune (the paw in the stars, 1920x1080, filling the screen without stretching). Midnight Rune Hills comes along as a second choice.
 
 The theme is based on Lautus, the grey theme that comes with ReactOS (by Pisarz, GPL 2.0). The pictures are by Rune Paw.
 The loading screen has 16 colors in all, shared by every picture on it. From December 20 to 31 the badge wears a hat.
