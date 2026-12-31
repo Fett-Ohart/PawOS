@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws the paw for the Start button and the banner beside the Start menu.
+"""Draws the banner beside the Start menu.
 
     python3 make_shell.py
 
@@ -25,16 +25,21 @@ def save32(path, rgb, alpha):
 
 
 def main():
-    # Start button paw: 22 pixels, with room to the right so the word Start stands clear of the badge
+    # The paw is part of each theme's Start button; this empty picture only keeps the word Start clear of it
+    save32(RES / '143.bmp', np.zeros((20, 31, 3)), np.zeros((20, 31)))
     night = np.array(boot.NIGHT, float)
-    p = np.asarray(boot.paw(22, (255, 255, 255))).astype(float)
-    a = ((p - night) / (255 - night)).mean(-1).clip(0, 1)
-    y = np.linspace(0, 1, 22)[:, None, None]
-    col = np.array((150, 255, 238)) * (1 - y) + np.array((38, 196, 178)) * y
-    img, al = np.zeros((20, 31, 3)), np.zeros((20, 31))
-    al[:, 1:23] = a[1:21] * 255
-    img[:, 1:23] = np.repeat(col, 22, 1)[1:21]
-    save32(RES / '143.bmp', img, al)
+
+    # the picture beside the user's name in the Start menu: a white paw on a teal tile
+    k = 4
+    y = np.linspace(0, 1, 88 * k)[:, None, None]
+    tile = Image.fromarray(np.repeat(np.array((52, 150, 156)) * (1 - y) + np.array((24, 88, 104)) * y, 88 * k, 1).round().astype('uint8'), 'RGB')
+    shape = Image.new('L', tile.size)
+    ImageDraw.Draw(shape).rounded_rectangle((0, 0, 88 * k - 1, 88 * k - 1), 14 * k, 255)
+    m = np.asarray(boot.paw(66 * k, (255, 255, 255))).astype(float)
+    m = Image.fromarray((((m - night) / (255 - night)).mean(-1).clip(0, 1) * 255).astype('uint8'))
+    tile.paste((244, 239, 255), ((tile.width - m.width) // 2, (tile.height - m.height) // 2), m)
+    ImageDraw.Draw(tile).rounded_rectangle((k, k, 87 * k, 87 * k), 13 * k, None, (120, 214, 214), 2 * k)
+    save32(RES / 'pawuser.bmp', tile.resize((88, 88), Image.LANCZOS), shape.resize((88, 88), Image.LANCZOS))
 
     # Start menu banner, drawn lying down and then stood up
     w, h, k = 233, 21, 4

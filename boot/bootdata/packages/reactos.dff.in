@@ -110,6 +110,7 @@ Signature = "$Windows NT$"
 
 ; PawOS themes
 100 = Resources\Themes\MidnightRune
+101 = Resources\Themes\MoonGlass
 
 .InfEnd
 

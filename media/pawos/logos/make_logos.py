@@ -68,7 +68,7 @@ def main():
     save(line(413, 5), 'dll', 'branding', 'rosbrand', 'resources', 'bmp', 'brand_bannerline.bmp')
 
     # Live CD window and System settings: a picture and its see-through mask, on a light background
-    im = np.asarray(name(Image.new('RGBA', (320, 159), PLUM + (0,)), None, 32, 96, 58, PLUM))
+    im = np.asarray(name(Image.new('RGBA', (320, 159), PLUM + (0,)), None, 32, 96, 58))
     alpha = Image.fromarray(im[..., 3])
     for res in (('base', 'system', 'userinit', 'res'), ('dll', 'cpl', 'sysdm', 'resources')):
         save(Image.fromarray(im[..., :3]), *res, 'rosbitmap.bmp')

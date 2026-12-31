@@ -16,4 +16,4 @@ LocaleID = 409
 ; The theme PawOS starts with. Set DefaultThemesOff to yes for the classic look.
 [Shell]
 DefaultThemesOff = no
-CustomDefaultThemeFile = "%WINDIR%\Resources\Themes\MidnightRune\midnightrune.msstyles"
+CustomDefaultThemeFile = "%WINDIR%\Resources\Themes\MoonGlass\moonglass.msstyles"

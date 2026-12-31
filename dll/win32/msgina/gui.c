@@ -113,7 +113,15 @@ DrawBrandingBitmap(
 
     GetObject(*BitmapHandle, sizeof(bm), &bm);
     hOld = SelectObject(hdcMem, *BitmapHandle);
-    BitBlt(DrawItem->hDC, 0, 0, bm.bmWidth, bm.bmHeight, hdcMem, 0, 0, SRCCOPY);
+    /* PawOS: in the middle, with its edges stretched to the control's */
+    int x = max(0, (DrawItem->rcItem.right - bm.bmWidth) / 2);
+    if (x > 0)
+    {
+        StretchBlt(DrawItem->hDC, 0, 0, x, bm.bmHeight, hdcMem, 0, 0, 1, bm.bmHeight, SRCCOPY);
+        StretchBlt(DrawItem->hDC, x + bm.bmWidth, 0, DrawItem->rcItem.right - x - bm.bmWidth, bm.bmHeight,
+                   hdcMem, bm.bmWidth - 1, 0, 1, bm.bmHeight, SRCCOPY);
+    }
+    BitBlt(DrawItem->hDC, x, 0, bm.bmWidth, bm.bmHeight, hdcMem, 0, 0, SRCCOPY);
     SelectObject(hdcMem, hOld);
     DeleteDC(hdcMem);
     return TRUE;
