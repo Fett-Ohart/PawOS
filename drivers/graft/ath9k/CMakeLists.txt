@@ -40,5 +40,11 @@ add_grafted_wifi_driver(lxath9k
     drivers/net/wireless/ath/ath9k/mac.c
     drivers/net/wireless/ath/ath9k/main.c
     drivers/net/wireless/ath/ath9k/recv.c
+    drivers/net/wireless/ath/ath9k/pci.c
+    drivers/net/wireless/ath/ath9k/mci.c
+    drivers/net/wireless/ath/ath9k/btcoex.c
+    drivers/net/wireless/ath/ath9k/ar9003_mci.c
+    drivers/net/wireless/ath/ath9k/ar9003_aic.c
+    drivers/net/wireless/ath/ath9k/ar9003_rtt.c
     drivers/net/wireless/ath/ath9k/xmit.c
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/messages.c)

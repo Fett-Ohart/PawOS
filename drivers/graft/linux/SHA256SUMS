@@ -617,6 +617,8 @@ dbc3e33788d7a3630489bde3467f7a8cd77fc1e89b34ef78271dfbad3ea0fcb1  ./drivers/net/
 a4fe2b040163d5700607657d9c14d200d046b90ca20a39eeda1c0ba6838abe5b  ./drivers/net/wireless/ath/ath9k/ar9002_phy.c
 d2cceaa4340087d8bd961f9704d4361d9e22e737d038076294f1b172deb8f5fd  ./drivers/net/wireless/ath/ath9k/ar9002_phy.h
 845fb3d65a398f40deab795344a7d1d9588eb66c1b8d9c15d9632c899d05dfe2  ./drivers/net/wireless/ath/ath9k/ar9003_2p2_initvals.h
+30540df4dfa04c13ff503e552264cde03716f9fe9589dc38d828c00f5124d369  ./drivers/net/wireless/ath/ath9k/ar9003_aic.c
+003ac0277f254f9286f31fdae57b32cb7768a4d869266c557f906e8ff0805e79  ./drivers/net/wireless/ath/ath9k/ar9003_aic.h
 35f54b765c2e74875d56bba22d70a9901f178b90a43456c92e88b0120bbbe1d6  ./drivers/net/wireless/ath/ath9k/ar9003_buffalo_initvals.h
 146225e706fc57c258a2048df2eb93bcdf52b80e98208952d14a425a128e7373  ./drivers/net/wireless/ath/ath9k/ar9003_calib.c
 9af461f68c73fdbe553619534f0474dca637a7c5191729251fa479af2ad75dc6  ./drivers/net/wireless/ath/ath9k/ar9003_eeprom.c
@@ -624,10 +626,12 @@ d2cceaa4340087d8bd961f9704d4361d9e22e737d038076294f1b172deb8f5fd  ./drivers/net/
 cb47761c87b8594bac2b25fe516cdc6c7a1df9faba721c6649e005f600f77402  ./drivers/net/wireless/ath/ath9k/ar9003_hw.c
 a99f8fb18052510161232331e5fc98757619713e6f2ad69d1897f77597c0188b  ./drivers/net/wireless/ath/ath9k/ar9003_mac.c
 47ada2b3a635aaf3cadb7b9f93bbff676da27bdc566e4a332124f21bbf0c7461  ./drivers/net/wireless/ath/ath9k/ar9003_mac.h
+53b2d2f28553db5904da2cfeb712079cec57ff92494ffa3f870ffa2a2897c9e1  ./drivers/net/wireless/ath/ath9k/ar9003_mci.c
 9f56b2d337b797441f2eccdd5874dd9c65e5f9b44c60ae7b254bee3207c08aa5  ./drivers/net/wireless/ath/ath9k/ar9003_mci.h
 4d28477aa40323e93a94208c85e96c24823e66fa5cf262e795f40834bc4ac8d0  ./drivers/net/wireless/ath/ath9k/ar9003_paprd.c
 8bbfa914493560c6e46a5a8803844dadea91ad7c1399e61ad5d01b1b2115c9aa  ./drivers/net/wireless/ath/ath9k/ar9003_phy.c
 34dbc16e7aaa2302e8aae10da4155c45b4d64ac293b9be766ba0cbc1a2feb670  ./drivers/net/wireless/ath/ath9k/ar9003_phy.h
+16f8a114750848a80db2d8c6bca4b51a942d30706698c74830b8c20a8df7a29d  ./drivers/net/wireless/ath/ath9k/ar9003_rtt.c
 b7f835874e216b1fab846b42e82c27f78d7f11dc007e263af130ad9135d23004  ./drivers/net/wireless/ath/ath9k/ar9003_rtt.h
 79ce15d3984e50953cc8a438889c8e6ca3192a97efdd95d95bb74019ca3850c1  ./drivers/net/wireless/ath/ath9k/ar9330_1p1_initvals.h
 c4df0779cc1a0a6a4dcd02cb674401ba148b10c496feb1006c15e407e8a07bde  ./drivers/net/wireless/ath/ath9k/ar9330_1p2_initvals.h
@@ -643,6 +647,7 @@ ff35bc159e4aa9c5ff062ff1632eba5ff467029b4eedc8c92afda28729fa7792  ./drivers/net/
 c85f8f22ac4676f4794a2c1f68f227d28577f28792c26a638ffcface8f562c9d  ./drivers/net/wireless/ath/ath9k/ar9580_1p0_initvals.h
 13c5cbe331e3fe693fcece462fcc6775e07b40e67d54c973a5dc1c30653b5cd1  ./drivers/net/wireless/ath/ath9k/ath9k.h
 3136dc5cc240975427df8dea952318a415406cdec6faa822329622bb58869e45  ./drivers/net/wireless/ath/ath9k/beacon.c
+0c7114e6babef24edf3dcafc6613799487dc2456b3cc01dd0278b7fd355934af  ./drivers/net/wireless/ath/ath9k/btcoex.c
 8d725ef49597c12c3df7ae66b20d6635933f89b8457f7a4617d5ccb4429bdf94  ./drivers/net/wireless/ath/ath9k/btcoex.h
 bfd4fbf08710688bcd11e3230458da8b70fbf087ab45e67522dd2b06f2b0b8a9  ./drivers/net/wireless/ath/ath9k/calib.c
 f4316b58727cb50f7ce6d7c2ad827700a899cb329857c0d44b0e9f5e69d2121d  ./drivers/net/wireless/ath/ath9k/calib.h
@@ -673,10 +678,13 @@ c6b970eb80912ea62a8244e3c03b06f882f7dca032fb8dde26aec337a5f5272e  ./drivers/net/
 58267e6ca24c00e4fe0b15bdbbbe9b708c0a8e5dc9a1865f3e94a64225df3b9f  ./drivers/net/wireless/ath/ath9k/mac.c
 10025cb48d6443f8c21a841326742562b6394a6df820c1499a5370f059ed9cd9  ./drivers/net/wireless/ath/ath9k/mac.h
 ec14395a03b376591d9813ca9abdc5a3340fe7822b9cb9dbd3a9404074564f0c  ./drivers/net/wireless/ath/ath9k/main.c
+74105cb92c342d4bbae425ea846e9948600001c86bb9daa4c01c76bd20e973ab  ./drivers/net/wireless/ath/ath9k/mci.c
 5506e4713cc4078e50f3bb6d8070aec4db19d765d7c8511e1f8c0fd960edae17  ./drivers/net/wireless/ath/ath9k/mci.h
+c90324177f6e4f15fbdef18e8d207d62a5726c01249dc8412161f5417d02dd43  ./drivers/net/wireless/ath/ath9k/pci.c
 edab45a51cfa37c1226a90d59d1f7474a65758802518b0d00f6e34fd93ddddf2  ./drivers/net/wireless/ath/ath9k/phy.h
 055ec6827ac7251cf97f9af216b3c408a4c39bdfcbbaee3c6084e33a62bf5c49  ./drivers/net/wireless/ath/ath9k/recv.c
 629a6df177d63b2a99202ab97a3641c488b5f1ac738f6f15612c7b4ebacebade  ./drivers/net/wireless/ath/ath9k/reg.h
+d26e449fcedaa46ac0d2bf56b972ece7e1b75f77053a8ff72b5e89acdc701926  ./drivers/net/wireless/ath/ath9k/reg_aic.h
 11bc4e2a71f93d951fbad7040b76dddceecdb699263f9bd9ce61bd98a1bf5b73  ./drivers/net/wireless/ath/ath9k/reg_mci.h
 72de560d44c97c6ceb7231e4c9b36f6fc0e23ba0a1a9ce9f609bc7a3519900fa  ./drivers/net/wireless/ath/ath9k/xmit.c
 dc772831bee167129a605a1e983ca732a72a2143df3bfb31f7894e411f6809ae  ./drivers/net/wireless/ath/dfs_pattern_detector.c
