@@ -17,6 +17,9 @@
 #include <fpdf_doc.h>
 #include <fpdf_text.h>
 #include <fpdf_formfill.h>
+#include <fpdf_annot.h>
+#include <fpdf_fwlevent.h>
+#include <fpdf_save.h>
 #include "ui.h"
 
 #define READER_CLASS    L"PawOS Reader"
@@ -24,10 +27,14 @@
 #define GAP             12
 #define MAX_PIXELS      (24.0 * 1024 * 1024)
 #define WM_PAGE_READY   (WM_APP + 1)
-#define TIMER_SHARP     1
+#define WM_FORM_ACTION  (WM_APP + 2)
+#define TIMER_FORM      100     /* and up */
+#define FORM_COLOR      0xFF7D4A     /* blue, green, red */
+#define FORM_ALPHA      34
 
 enum { ID_PAGE = 100, ID_FIND };
-enum Button { B_OPEN, B_PRINT, B_MINUS, B_PLUS, B_WIDTH, B_PAGE, B_TURN, B_UP, B_DOWN, B_COUNT, B_NONE };
+enum Button { B_OPEN, B_PRINT, B_MINUS, B_PLUS, B_WIDTH, B_PAGE, B_TURN, B_UP, B_DOWN, B_SAVE, B_COUNT, B_NONE };
+enum { FORM_CHANGED, FORM_PRINT, FORM_NEXT, FORM_PREVIOUS, FORM_FIRST, FORM_LAST, FORM_SAVE, FORM_ADDRESS };
 enum Fit { FIT_NONE, FIT_WIDTH, FIT_PAGE };
 
 HINSTANCE g_hInstance;
@@ -37,6 +44,8 @@ struct CPage
     float w, h;             /* points, as the file has it */
     HBITMAP hbm;
     INT cx, cy, Turn;       /* what hbm was made for */
+    BOOL Changed;           /* this part of it, by filling in a form */
+    double Left, Right, Bottom, Top;
 };
 
 struct CSpot
@@ -58,7 +67,9 @@ static HANDLE s_File = INVALID_HANDLE_VALUE;
 static FPDF_FILEACCESS s_Access;
 static std::vector<CPage> s_Pages;
 static std::map<INT, std::pair<FPDF_PAGE, FPDF_TEXTPAGE> > s_Texts;
-static std::wstring s_Text, s_Path;
+static std::wstring s_Text, s_Path, s_Password;
+static BOOL s_Changed;                  /* a form was filled in and not saved */
+static BOOL s_MayReplace;               /* the user has already said where to save */
 static double s_Zoom = 1;               /* 1: as big as on paper */
 static Fit s_Fit = FIT_WIDTH;
 static INT s_Turn, s_X, s_Y, s_FullX, s_FullY;
@@ -281,16 +292,152 @@ static void GoToPage(INT page)
 
 /***** forms *****/
 
-/* PDFium only draws what is filled in when it has a form to talk to. Nobody types here (yet), so it has nothing to ask */
-static void FormNothing(FPDF_FORMFILLINFO *) {}
-static void FormArea(FPDF_FORMFILLINFO *, FPDF_PAGE, double, double, double, double) {}
+/* Text boxes, ticks and lists are drawn and edited by PDFium itself. It wants the same page handle every time, so the
+   pages of a file with a form stay open for a while. All of this happens with s_Lock held */
+static std::map<INT, FPDF_PAGE> s_FormPages;
+static std::map<INT, TimerCallback> s_Timers;
+static std::vector<FS_RECTF> s_FormChosen;     /* chosen text in a field, told while drawing */
+static BOOL s_FormDrawing, s_FormMouse;     /* PDFium is only drawing; the mouse button went down in a field */
+
+static INT FormFocusPage()
+{
+    INT page = -1;
+    FPDF_ANNOTATION annot = NULL;
+    if (!s_Form || !FORM_GetFocusedAnnot(s_Form, &page, &annot) || !annot)
+        return -1;
+    FPDFPage_CloseAnnot(annot);
+    return page;
+}
+
+static void CloseFormPages(BOOL all)
+{
+    INT focus = all ? -1 : FormFocusPage();
+    for (std::map<INT, FPDF_PAGE>::iterator i = s_FormPages.begin(); i != s_FormPages.end();)
+    {
+        if (!all && (i->first == focus || (i->first >= s_First - 1 && i->first <= s_Last + 1)))
+        {
+            ++i;
+            continue;
+        }
+        FORM_OnBeforeClosePage(i->second, s_Form);
+        FPDF_ClosePage(i->second);
+        s_FormPages.erase(i++);
+    }
+}
+
+static FPDF_PAGE FormPageOf(INT page)
+{
+    std::map<INT, FPDF_PAGE>::iterator found = s_FormPages.find(page);
+    if (found != s_FormPages.end())
+        return found->second;
+    if (s_FormPages.size() >= 12)
+        CloseFormPages(FALSE);
+    FPDF_PAGE handle = FPDF_LoadPage(s_Doc, page);
+    if (handle)
+    {
+        s_FormPages[page] = handle;
+        FORM_OnAfterLoadPage(handle, s_Form);
+    }
+    return handle;
+}
+
+/* Something on a page looks different now. The drawing thread draws that part again */
+static void FormArea(FPDF_FORMFILLINFO *, FPDF_PAGE handle, double left, double top, double right, double bottom)
+{
+    if (s_FormDrawing)
+        return;
+    for (std::map<INT, FPDF_PAGE>::iterator i = s_FormPages.begin(); i != s_FormPages.end(); ++i)
+    {
+        if (i->second != handle)
+            continue;
+        CLock lock(s_PageLock);
+        CPage &page = s_Pages[i->first];
+        double l = min(left, right), r = max(left, right), b = min(top, bottom), t = max(top, bottom);
+        if (page.Changed)
+        {
+            l = min(l, page.Left);
+            r = max(r, page.Right);
+            b = min(b, page.Bottom);
+            t = max(t, page.Top);
+        }
+        page.Changed = TRUE;
+        page.Left = l;
+        page.Right = r;
+        page.Bottom = b;
+        page.Top = t;
+        SetEvent(s_Work);
+        break;
+    }
+}
+
+static void FormChanged(FPDF_FORMFILLINFO *)
+{
+    if (!s_FormDrawing && !s_Changed)
+    {
+        s_Changed = TRUE;
+        PostMessageW(s_hwnd, WM_FORM_ACTION, FORM_CHANGED, 0);
+    }
+}
+
+static int FormSetTimer(FPDF_FORMFILLINFO *, int elapse, TimerCallback callback)
+{
+    INT id = TIMER_FORM;
+    while (s_Timers.count(id))
+        id++;
+    if (!SetTimer(s_hwnd, id, elapse, NULL))
+        return 0;
+    s_Timers[id] = callback;
+    return id;
+}
+
+static void FormKillTimer(FPDF_FORMFILLINFO *, int id)
+{
+    if (s_Timers.erase(id))
+        KillTimer(s_hwnd, id);
+}
+
+static FPDF_SYSTEMTIME FormTime(FPDF_FORMFILLINFO *)
+{
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    FPDF_SYSTEMTIME time = { now.wYear, now.wMonth, now.wDayOfWeek, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds };
+    return time;
+}
+
+/* A button of the form. What it wants happens later, when PDFium is done with the click */
+static void FormAction(FPDF_FORMFILLINFO *, FPDF_BYTESTRING name)
+{
+    static const struct { LPCSTR Name; INT Action; } known[] =
+    {
+        { "Print", FORM_PRINT }, { "NextPage", FORM_NEXT }, { "PrevPage", FORM_PREVIOUS }, { "FirstPage", FORM_FIRST },
+        { "LastPage", FORM_LAST }, { "SaveAs", FORM_SAVE }, { "Save", FORM_SAVE }
+    };
+    for (size_t i = 0; i < _countof(known); i++)
+    {
+        if (!lstrcmpiA(name, known[i].Name))
+            PostMessageW(s_hwnd, WM_FORM_ACTION, known[i].Action, 0);
+    }
+}
+
+static void FormAddress(FPDF_FORMFILLINFO *, FPDF_BYTESTRING address)
+{
+    LPSTR copy = StrDupA(address);
+    if (copy && !PostMessageW(s_hwnd, WM_FORM_ACTION, FORM_ADDRESS, (LPARAM)copy))
+        LocalFree(copy);
+}
+
+static void FormSelected(FPDF_FORMFILLINFO *, FPDF_PAGE, double left, double top, double right, double bottom)
+{
+    FS_RECTF box = { (float)left, (float)top, (float)right, (float)bottom };
+    if (s_FormDrawing)
+        s_FormChosen.push_back(box);
+}
+
+/* what PDFium asks that needs no answer here */
 static void FormCursor(FPDF_FORMFILLINFO *, int) {}
-static int FormSetTimer(FPDF_FORMFILLINFO *, int, TimerCallback) { return 0; }
-static FPDF_SYSTEMTIME FormTime(FPDF_FORMFILLINFO *) { return FPDF_SYSTEMTIME(); }
-static FPDF_PAGE FormPage(FPDF_FORMFILLINFO *, FPDF_DOCUMENT, int) { return NULL; }
-static FPDF_PAGE FormCurrentPage(FPDF_FORMFILLINFO *, FPDF_DOCUMENT) { return NULL; }
+static FPDF_PAGE FormPage(FPDF_FORMFILLINFO *, FPDF_DOCUMENT, int page) { return FormPageOf(page); }
+static FPDF_PAGE FormCurrentPage(FPDF_FORMFILLINFO *, FPDF_DOCUMENT) { return FormPageOf(max(0, s_First)); }
 static int FormTurn(FPDF_FORMFILLINFO *, FPDF_PAGE) { return 0; }
-static void FormAction(FPDF_FORMFILLINFO *, FPDF_BYTESTRING) {}
 static void FormFocus(FPDF_FORMFILLINFO *, FPDF_WIDESTRING, FPDF_DWORD, FPDF_BOOL) {}
 
 static void OpenForm()
@@ -298,46 +445,101 @@ static void OpenForm()
     static FPDF_FORMFILLINFO info;
     info.version = 1;
     info.FFI_Invalidate = FormArea;
-    info.FFI_OutputSelectedRect = FormArea;
+    info.FFI_OutputSelectedRect = FormSelected;
     info.FFI_SetCursor = FormCursor;
     info.FFI_SetTimer = FormSetTimer;
-    info.FFI_KillTimer = FormCursor;
+    info.FFI_KillTimer = FormKillTimer;
     info.FFI_GetLocalTime = FormTime;
-    info.FFI_OnChange = FormNothing;
+    info.FFI_OnChange = FormChanged;
     info.FFI_GetPage = FormPage;
     info.FFI_GetCurrentPage = FormCurrentPage;
     info.FFI_GetRotation = FormTurn;
     info.FFI_ExecuteNamedAction = FormAction;
     info.FFI_SetTextFieldFocus = FormFocus;
+    info.FFI_DoURIAction = FormAddress;
     s_Form = FPDFDOC_InitFormFillEnvironment(s_Doc, &info);
     if (s_Form)
-        FPDF_SetFormFieldHighlightAlpha(s_Form, 0);
+    {
+        FPDF_SetFormFieldHighlightColor(s_Form, FPDF_FORMFIELD_UNKNOWN, FORM_COLOR);
+        FPDF_SetFormFieldHighlightAlpha(s_Form, FORM_ALPHA);
+    }
+}
+
+static void CloseForm()
+{
+    if (s_Form)
+    {
+        FORM_ForceToKillFocus(s_Form);
+        CloseFormPages(TRUE);
+        FPDFDOC_ExitFormFillEnvironment(s_Form);
+    }
+    s_Form = NULL;
+    while (!s_Timers.empty())
+        FormKillTimer(NULL, s_Timers.begin()->first);
+    s_FormMouse = FALSE;
+}
+
+/* Finishes what is being typed, as if the user had clicked somewhere else */
+static void LeaveField()
+{
+    CLock lock(s_Lock);
+    if (s_Form)
+        FORM_ForceToKillFocus(s_Form);
 }
 
 /***** drawing the pages, on a thread of their own *****/
 
-static HBITMAP DrawPage(INT page, INT cx, INT cy, INT turn, UINT extra)
+/* part: only that much of the page, in pixels */
+static HBITMAP DrawPage(INT page, INT cx, INT cy, INT turn, UINT extra, const RECT *part = NULL)
 {
-    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), cx, -cy, 1, 32, BI_RGB } };
+    RECT all = { 0, 0, cx, cy };
+    if (!part)
+        part = &all;
+    INT w = part->right - part->left, h = part->bottom - part->top;
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB } };
     void *bits;
     HBITMAP hbm = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
     if (!hbm)
         return NULL;
-    memset(bits, 0xFF, (size_t)cx * cy * 4);
-    FPDF_PAGE handle = FPDF_LoadPage(s_Doc, page);
-    FPDF_BITMAP bitmap = handle ? FPDFBitmap_CreateEx(cx, cy, FPDFBitmap_BGRx, bits, cx * 4) : NULL;
+    memset(bits, 0xFF, (size_t)w * h * 4);
+    s_FormDrawing = TRUE;
+    FPDF_PAGE handle = s_Form ? FormPageOf(page) : FPDF_LoadPage(s_Doc, page);
+    FPDF_BITMAP bitmap = handle ? FPDFBitmap_CreateEx(w, h, FPDFBitmap_BGRx, bits, w * 4) : NULL;
     if (bitmap)
     {
-        FPDF_RenderPageBitmap(bitmap, handle, 0, 0, cx, cy, turn, FPDF_ANNOT | extra);
+        FPDF_RenderPageBitmap(bitmap, handle, -part->left, -part->top, cx, cy, turn, FPDF_ANNOT | extra);
         if (s_Form)
         {
-            FPDF_FFLDraw(s_Form, bitmap, handle, 0, 0, cx, cy, turn, FPDF_ANNOT | extra);
-            FORM_OnBeforeClosePage(handle, s_Form);
+            /* the color that shows where one can type isn't for paper */
+            if (extra & FPDF_PRINTING)
+                FPDF_SetFormFieldHighlightAlpha(s_Form, 0);
+            s_FormChosen.clear();
+            FPDF_FFLDraw(s_Form, bitmap, handle, -part->left, -part->top, cx, cy, turn, FPDF_ANNOT | extra);
+            FPDF_SetFormFieldHighlightAlpha(s_Form, FORM_ALPHA);
+            for (size_t i = 0; i < s_FormChosen.size() && !(extra & FPDF_PRINTING); i++)
+            {
+                const FS_RECTF &box = s_FormChosen[i];
+                int x1, y1, x2, y2;
+                if (!FPDF_PageToDevice(handle, -part->left, -part->top, cx, cy, turn, box.left, box.top, &x1, &y1) ||
+                    !FPDF_PageToDevice(handle, -part->left, -part->top, cx, cy, turn, box.right, box.bottom, &x2, &y2))
+                    continue;
+                for (INT y = max(0, min(y1, y2)); y < min(h, max(y1, y2)); y++)
+                {
+                    BYTE *at = (BYTE *)bits + ((size_t)y * w + max(0, min(x1, x2))) * 4;
+                    for (INT x = max(0, min(x1, x2)); x < min(w, max(x1, x2)); x++, at += 4)
+                    {
+                        at[0] = (BYTE)((at[0] * 166 + 255 * 90) >> 8);
+                        at[1] = (BYTE)((at[1] * 166 + 110 * 90) >> 8);
+                        at[2] = (BYTE)((at[2] * 166 + 70 * 90) >> 8);
+                    }
+                }
+            }
         }
         FPDFBitmap_Destroy(bitmap);
     }
-    if (handle)
+    if (handle && !s_Form)
         FPDF_ClosePage(handle);
+    s_FormDrawing = FALSE;
     return hbm;
 }
 
@@ -352,6 +554,8 @@ static DWORD WINAPI DrawThread(LPVOID)
                 return 0;
             INT todo = -1, cx = 0, cy = 0, turn = 0;
             LONG generation;
+            BOOL again = FALSE;     /* only a part, because of a form */
+            double left = 0, right = 0, bottom = 0, top = 0;
             {
                 /* first what is on the screen, then one page further each way */
                 CLock lock(s_PageLock);
@@ -366,17 +570,38 @@ static DWORD WINAPI DrawThread(LPVOID)
                     double f = min(1.0, sqrt(MAX_PIXELS / ((double)size.cx * size.cy)));
                     cx = max(1, (INT)(size.cx * f));
                     cy = max(1, (INT)(size.cy * f));
-                    if (!s_Pages[i].hbm || s_Pages[i].cx != cx || s_Pages[i].cy != cy || s_Pages[i].Turn != turn)
+                    CPage &page = s_Pages[i];
+                    again = page.hbm && page.cx == cx && page.cy == cy && page.Turn == turn;
+                    if (!again || page.Changed)
+                    {
                         todo = i;
+                        left = page.Left;
+                        right = page.Right;
+                        bottom = page.Bottom;
+                        top = page.Top;
+                        page.Changed = FALSE;
+                    }
                 }
             }
             if (todo < 0)
                 break;
             HBITMAP hbm = NULL;
+            RECT part = { 0, 0, cx, cy };
             {
                 CLock lock(s_Lock);
                 if (s_Doc && generation == s_Generation)
-                    hbm = DrawPage(todo, cx, cy, turn, 0);
+                {
+                    FPDF_PAGE handle = again && s_Form ? FormPageOf(todo) : NULL;
+                    int x1, y1, x2, y2;
+                    if (handle && FPDF_PageToDevice(handle, 0, 0, cx, cy, turn, left, top, &x1, &y1) &&
+                        FPDF_PageToDevice(handle, 0, 0, cx, cy, turn, right, bottom, &x2, &y2))
+                    {
+                        RECT all = part, box = { min(x1, x2) - 3, min(y1, y2) - 3, max(x1, x2) + 3, max(y1, y2) + 3 };
+                        if (!IntersectRect(&part, &all, &box))
+                            continue;
+                    }
+                    hbm = DrawPage(todo, cx, cy, turn, 0, &part);
+                }
             }
             CLock lock(s_PageLock);
             if (generation != s_Generation || !hbm)
@@ -388,6 +613,23 @@ static DWORD WINAPI DrawThread(LPVOID)
                 continue;
             }
             CPage &page = s_Pages[todo];
+            if (again)
+            {
+                /* the big picture may be gone or another by now, then it gets drawn anyway */
+                if (page.hbm && page.cx == cx && page.cy == cy && page.Turn == turn)
+                {
+                    HDC to = CreateCompatibleDC(NULL), from = CreateCompatibleDC(NULL);
+                    HGDIOBJ oldTo = SelectObject(to, page.hbm), oldFrom = SelectObject(from, hbm);
+                    BitBlt(to, part.left, part.top, part.right - part.left, part.bottom - part.top, from, 0, 0, SRCCOPY);
+                    SelectObject(to, oldTo);
+                    SelectObject(from, oldFrom);
+                    DeleteDC(to);
+                    DeleteDC(from);
+                }
+                DeleteObject(hbm);
+                PostMessageW(s_hwnd, WM_PAGE_READY, todo, 0);
+                continue;
+            }
             if (page.hbm)
                 DeleteObject(page.hbm);
             page.hbm = hbm;
@@ -445,6 +687,7 @@ static void CloseTexts()
 static void CloseFile()
 {
     CLock lock(s_Lock);
+    CloseForm();
     CLock pages(s_PageLock);
     s_Generation++;
     for (size_t i = 0; i < s_Pages.size(); i++)
@@ -458,18 +701,16 @@ static void CloseFile()
     s_Last = -1;
     s_From.Page = s_To.Page = -1;
     CloseTexts();
-    if (s_Form)
-        FPDFDOC_ExitFormFillEnvironment(s_Form);
-    s_Form = NULL;
     if (s_Doc)
         FPDF_CloseDocument(s_Doc);
     s_Doc = NULL;
     if (s_File != INVALID_HANDLE_VALUE)
         CloseHandle(s_File);
     s_File = INVALID_HANDLE_VALUE;
+    s_Changed = FALSE;
 }
 
-static void OpenFile(const std::wstring &path)
+static void LoadFile(const std::wstring path, std::wstring first)
 {
     HCURSOR old = SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_WAIT));
     CloseFile();
@@ -480,8 +721,10 @@ static void OpenFile(const std::wstring &path)
     LARGE_INTEGER size;
     if (s_File != INVALID_HANDLE_VALUE && GetFileSizeEx(s_File, &size) && size.QuadPart > 0 && size.QuadPart < 0xFFFFFFFF)
     {
-        WCHAR password[128] = L"";
-        char utf8[512] = "";
+        WCHAR password[128];
+        char utf8[512];
+        lstrcpynW(password, first.c_str(), _countof(password));
+        WideCharToMultiByte(CP_UTF8, 0, password, -1, utf8, sizeof(utf8), NULL, NULL);
         s_Access.m_FileLen = (unsigned long)size.QuadPart;
         s_Access.m_GetBlock = ReadBlock;
         for (;;)
@@ -496,6 +739,7 @@ static void OpenFile(const std::wstring &path)
                 break;
             WideCharToMultiByte(CP_UTF8, 0, password, -1, utf8, sizeof(utf8), NULL, NULL);
         }
+        s_Password = password;      /* to open it again after saving */
         SecureZeroMemory(password, sizeof(password));
         SecureZeroMemory(utf8, sizeof(utf8));
     }
@@ -508,7 +752,7 @@ static void OpenFile(const std::wstring &path)
         INT count = FPDF_GetPageCount(s_Doc);
         for (INT i = 0; i < count; i++)
         {
-            CPage page = { 612, 792, NULL, 0, 0, 0 };
+            CPage page = { 612, 792 };
             FS_SIZEF points;
             if (FPDF_GetPageSizeByIndexF(s_Doc, i, &points) && points.width > 0 && points.height > 0)
             {
@@ -528,15 +772,126 @@ static void OpenFile(const std::wstring &path)
     SetFocus(s_hwnd);
 }
 
-static void AskForFile()
+static void PipesToZeros(LPWSTR filter, INT size, UINT id)
 {
-    WCHAR path[MAX_PATH * 4] = L"", filter[256];
-    lstrcpynW(filter, Str(IDS_R_FILTER).c_str(), _countof(filter) - 1);
+    lstrcpynW(filter, Str(id).c_str(), size - 1);
     for (LPWSTR p = filter; *p; p++)
     {
         if (*p == L'|')
             *p = 0;
     }
+}
+
+/***** saving a form *****/
+
+struct CWriter : FPDF_FILEWRITE
+{
+    HANDLE File;
+};
+
+static int WriteBlock(FPDF_FILEWRITE *self, const void *data, unsigned long size)
+{
+    DWORD done = 0;
+    return WriteFile(((CWriter *)self)->File, data, size, &done, NULL) && done == size;
+}
+
+/* First to a file beside it, so that nothing is lost when the drive is full. Then the new one takes the old one's place */
+static BOOL SaveTo(const std::wstring &path)
+{
+    std::wstring temp = path + L".new";
+    CWriter writer;
+    writer.version = 1;
+    writer.WriteBlock = WriteBlock;
+    writer.File = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    BOOL done = writer.File != INVALID_HANDLE_VALUE;
+    if (done)
+    {
+        {
+            CLock lock(s_Lock);
+            done = FPDF_SaveAsCopy(s_Doc, &writer, 0) && FlushFileBuffers(writer.File);
+        }
+        CloseHandle(writer.File);
+        if (done)
+        {
+            /* the file being shown can't be replaced while it is open */
+            Fit fit = s_Fit;
+            double zoom = s_Zoom;
+            INT x = s_X, y = s_Y, turn = s_Turn;
+            std::wstring back = s_Path;
+            CloseFile();
+            done = MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+            /* couldn't: go on with the filled-in copy, so that what was typed isn't lost */
+            LoadFile(done ? path : temp, s_Password);
+            if (!done)
+                s_Path = back;
+            s_Fit = fit;
+            s_Zoom = zoom;
+            s_Turn = turn;
+            Arrange();
+            ScrollTo(x, y);
+            s_Changed = !done;
+        }
+        else
+        {
+            DeleteFileW(temp.c_str());
+        }
+    }
+    RedrawBar();
+    return done;
+}
+
+static BOOL Save(BOOL ask)
+{
+    if (s_Pages.empty())
+        return FALSE;
+    LeaveField();
+    WCHAR path[MAX_PATH * 4], filter[256];
+    lstrcpynW(path, s_Path.c_str(), _countof(path));
+    if (ask || !s_MayReplace)
+    {
+        PipesToZeros(filter, _countof(filter), IDS_R_FILTER);
+        OPENFILENAMEW ofn = { sizeof(ofn) };
+        ofn.hwndOwner = s_hwnd;
+        ofn.lpstrFilter = filter;
+        ofn.lpstrFile = path;
+        ofn.nMaxFile = _countof(path);
+        ofn.lpstrDefExt = L"pdf";
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST | OFN_NOREADONLYRETURN | OFN_EXPLORER;
+        if (!GetSaveFileNameW(&ofn))
+            return FALSE;
+    }
+    HCURSOR old = SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_WAIT));
+    BOOL done = SaveTo(path);
+    SetCursor(old);
+    if (done)
+        s_MayReplace = TRUE;
+    else
+        Ask(MB_OK | MB_ICONWARNING, Format(IDS_R_SAVEFAIL, PathFindFileNameW(path)));
+    return done;
+}
+
+/* FALSE: the user wants to stay */
+static BOOL MayLeave()
+{
+    LeaveField();
+    if (!s_Changed)
+        return TRUE;
+    INT answer = Ask(MB_YESNOCANCEL | MB_ICONQUESTION, Format(IDS_R_SAVE, PathFindFileNameW(s_Path.c_str())));
+    return answer == IDNO || (answer == IDYES && Save(FALSE));
+}
+
+static void OpenFile(const std::wstring &path)
+{
+    if (!MayLeave())
+        return;
+    s_MayReplace = FALSE;
+    LoadFile(path, L"");
+}
+
+static void AskForFile()
+{
+    WCHAR path[MAX_PATH * 4] = L"", filter[256];
+    PipesToZeros(filter, _countof(filter), IDS_R_FILTER);
     OPENFILENAMEW ofn = { sizeof(ofn) };
     ofn.hwndOwner = s_hwnd;
     ofn.lpstrFilter = filter;
@@ -661,6 +1016,23 @@ static std::vector<RECT> SelectionRects(INT page)
     return rects;
 }
 
+static void ToClipboard(const std::wstring &all)
+{
+    if (all.empty() || !OpenClipboard(s_hwnd))
+        return;
+    EmptyClipboard();
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, (all.size() + 1) * sizeof(WCHAR));
+    LPVOID to = memory ? GlobalLock(memory) : NULL;
+    if (to)
+    {
+        CopyMemory(to, all.c_str(), (all.size() + 1) * sizeof(WCHAR));
+        GlobalUnlock(memory);
+        if (!SetClipboardData(CF_UNICODETEXT, memory))
+            GlobalFree(memory);
+    }
+    CloseClipboard();
+}
+
 static void Copy()
 {
     CLock lock(s_Lock);
@@ -681,19 +1053,7 @@ static void Copy()
         if (page < to.Page)
             all += L"\r\n";
     }
-    if (all.empty() || !OpenClipboard(s_hwnd))
-        return;
-    EmptyClipboard();
-    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, (all.size() + 1) * sizeof(WCHAR));
-    LPVOID to_ = memory ? GlobalLock(memory) : NULL;
-    if (to_)
-    {
-        CopyMemory(to_, all.c_str(), (all.size() + 1) * sizeof(WCHAR));
-        GlobalUnlock(memory);
-        if (!SetClipboardData(CF_UNICODETEXT, memory))
-            GlobalFree(memory);
-    }
-    CloseClipboard();
+    ToClipboard(all);
 }
 
 static void SelectAll()
@@ -769,6 +1129,205 @@ static void Find(BOOL forward)
         Ask(MB_OK | MB_ICONINFORMATION, Format(IDS_R_NOTFOUND, query));
 }
 
+/***** filling in a form *****/
+
+static BOOL FormPoint(INT page, POINT pt, FPDF_PAGE &handle, double &x, double &y)
+{
+    RECT rc = PageRect(page);
+    handle = s_Form ? FormPageOf(page) : NULL;
+    return handle && FPDF_DeviceToPage(handle, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, s_Turn, pt.x, pt.y, &x, &y);
+}
+
+static INT Modifiers()
+{
+    return (GetKeyState(VK_SHIFT) < 0 ? FWL_EVENTFLAG_ShiftKey : 0) | (GetKeyState(VK_CONTROL) < 0 ? FWL_EVENTFLAG_ControlKey : 0) |
+           (GetKeyState(VK_MENU) < 0 ? FWL_EVENTFLAG_AltKey : 0) | (GetKeyState(VK_LBUTTON) < 0 ? FWL_EVENTFLAG_LeftButtonDown : 0);
+}
+
+/* TRUE: it was for the form */
+static BOOL FormMouse(UINT message, POINT pt, INT wheel = 0)
+{
+    CLock lock(s_Lock);
+    if (!s_Form)
+        return FALSE;
+    INT focus = FormFocusPage(), page = PageAt(pt);
+    if (s_FormMouse && focus >= 0)
+        page = focus;       /* the mouse may leave the page while text is being chosen */
+    FPDF_PAGE handle;
+    double x, y;
+    if (page < 0 || !FormPoint(page, pt, handle, x, y))
+    {
+        if (message == WM_LBUTTONDOWN)
+            FORM_ForceToKillFocus(s_Form);
+        return FALSE;
+    }
+    switch (message)
+    {
+        case WM_LBUTTONDOWN:
+            if (focus >= 0 && focus != page)
+                FORM_ForceToKillFocus(s_Form);
+            return s_FormMouse = FORM_OnLButtonDown(s_Form, handle, Modifiers(), x, y);
+        case WM_LBUTTONDBLCLK:
+            return FORM_OnLButtonDoubleClick(s_Form, handle, Modifiers(), x, y);
+        case WM_LBUTTONUP:
+            s_FormMouse = FALSE;
+            return FORM_OnLButtonUp(s_Form, handle, Modifiers(), x, y);
+        case WM_MOUSEMOVE:
+            return FORM_OnMouseMove(s_Form, handle, Modifiers(), x, y);
+        case WM_MOUSEWHEEL:
+        {
+            FS_POINTF at = { (float)x, (float)y };
+            return focus == page && FORM_OnMouseWheel(s_Form, handle, Modifiers(), &at, 0, wheel);
+        }
+    }
+    return FALSE;
+}
+
+/* Brings the field with the keyboard into view */
+static void ShowField()
+{
+    INT page = -1;
+    FPDF_ANNOTATION annot = NULL;
+    FS_RECTF box;
+    if (!FORM_GetFocusedAnnot(s_Form, &page, &annot) || !annot)
+        return;
+    BOOL known = FPDFAnnot_GetRect(annot, &box);
+    FPDFPage_CloseAnnot(annot);
+    FPDF_PAGE handle = FormPageOf(page);
+    RECT rc = PageRect(page), view = ViewRect();
+    int x1, y1, x2, y2;
+    if (!known || !handle ||
+        !FPDF_PageToDevice(handle, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, s_Turn, box.left, box.top, &x1, &y1) ||
+        !FPDF_PageToDevice(handle, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, s_Turn, box.right, box.bottom, &x2, &y2))
+        return;
+    INT x = s_X, y = s_Y, edge = s_Bar.S(24);
+    if (min(y1, y2) < view.top + edge || max(y1, y2) > view.bottom - edge)
+        y += min(y1, y2) - view.top - (view.bottom - view.top) / 3;
+    if (min(x1, x2) < view.left || max(x1, x2) > view.right)
+        x += min(x1, x2) - view.left - edge;
+    if (x != s_X || y != s_Y)
+        ScrollTo(x, y);
+}
+
+/* To the next field, also on another page */
+static BOOL NextField(BOOL back)
+{
+    CLock lock(s_Lock);
+    if (!s_Form || FPDF_GetFormType(s_Doc) == FORMTYPE_NONE)
+        return FALSE;
+    INT focus = FormFocusPage(), count = (INT)s_Pages.size(), start = focus >= 0 ? focus : CurrentPage();
+    for (INT i = 0; i <= count; i++)
+    {
+        INT page = ((start + (back ? -i : i)) % count + count) % count;
+        FPDF_PAGE handle = FormPageOf(page);
+        if (i && focus >= 0)
+        {
+            FORM_ForceToKillFocus(s_Form);
+            focus = -1;
+        }
+        if (handle && FORM_OnKeyDown(s_Form, handle, FWL_VKEY_Tab, back ? FWL_EVENTFLAG_ShiftKey : 0))
+        {
+            ShowField();
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static void FormCopy(FPDF_PAGE handle)
+{
+    unsigned long size = FORM_GetSelectedText(s_Form, handle, NULL, 0);
+    if (size <= sizeof(WCHAR))
+        return;
+    std::vector<WCHAR> text(size / sizeof(WCHAR) + 1);
+    FORM_GetSelectedText(s_Form, handle, &text[0], size);
+    ToClipboard(&text[0]);
+}
+
+static void FormPaste(FPDF_PAGE handle)
+{
+    if (!OpenClipboard(s_hwnd))
+        return;
+    HANDLE memory = GetClipboardData(CF_UNICODETEXT);
+    LPCWSTR text = memory ? (LPCWSTR)GlobalLock(memory) : NULL;
+    if (text)
+    {
+        std::wstring copy(text, wcsnlen(text, GlobalSize(memory) / sizeof(WCHAR)));
+        GlobalUnlock(memory);
+        FORM_ReplaceSelection(s_Form, handle, (FPDF_WIDESTRING)copy.c_str());
+        FormChanged(NULL);
+    }
+    CloseClipboard();
+}
+
+/* TRUE: it was for the field with the keyboard. key is a letter with WM_CHAR, else a key */
+static BOOL FormKey(UINT message, WPARAM key)
+{
+    CLock lock(s_Lock);
+    INT page = FormFocusPage();
+    FPDF_PAGE handle = page >= 0 ? FormPageOf(page) : NULL;
+    if (!handle)
+        return FALSE;
+    if (message == WM_CHAR)
+    {
+        if ((key >= 32 && key != 127) || key == VK_RETURN || key == VK_BACK)
+        {
+            if (FORM_OnChar(s_Form, handle, (int)key, Modifiers()) && key != VK_RETURN)
+                FormChanged(NULL);
+        }
+        return TRUE;
+    }
+    if (GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0)
+    {
+        switch (key)
+        {
+            case 'A': FORM_SelectAllText(s_Form, handle); return TRUE;
+            case 'C':
+            case VK_INSERT: FormCopy(handle); return TRUE;
+            case 'V': FormPaste(handle); return TRUE;
+            case 'X':
+                FormCopy(handle);
+                FORM_ReplaceSelection(s_Form, handle, (FPDF_WIDESTRING)L"");
+                FormChanged(NULL);
+                return TRUE;
+            case 'Z': FORM_Undo(s_Form, handle); return TRUE;
+            case 'Y': FORM_Redo(s_Form, handle); return TRUE;
+            case VK_LEFT:
+            case VK_RIGHT:
+            case VK_HOME:
+            case VK_END:
+                break;
+            default:
+                return FALSE;
+        }
+    }
+    switch (key)
+    {
+        case VK_ESCAPE:
+            FORM_ForceToKillFocus(s_Form);
+            return TRUE;
+        case VK_INSERT:
+            if (GetKeyState(VK_SHIFT) < 0)
+                FormPaste(handle);
+            return TRUE;
+        case VK_DELETE:
+            if (FORM_OnKeyDown(s_Form, handle, (int)key, Modifiers()))
+                FormChanged(NULL);
+            return TRUE;
+        case VK_LEFT:
+        case VK_RIGHT:
+        case VK_UP:
+        case VK_DOWN:
+        case VK_HOME:
+        case VK_END:
+            FORM_OnKeyDown(s_Form, handle, (int)key, Modifiers());
+            return TRUE;
+        case VK_SPACE:      /* comes again as a letter */
+            return TRUE;
+    }
+    return FALSE;
+}
+
 /***** links *****/
 
 static FPDF_LINK LinkAt(POINT pt)
@@ -778,6 +1337,17 @@ static FPDF_LINK LinkAt(POINT pt)
     if (page < 0 || !ToPage(page, pt, x, y))
         return NULL;
     return FPDFLink_GetLinkAtPoint(s_Texts[page].first, x, y);
+}
+
+static void OpenAddress(LPCSTR address)
+{
+    if (StrCmpNIA(address, "http://", 7) && StrCmpNIA(address, "https://", 8) && StrCmpNIA(address, "mailto:", 7))
+        return;
+    WCHAR wide[2048];
+    MultiByteToWideChar(CP_UTF8, 0, address, -1, wide, _countof(wide));
+    wide[_countof(wide) - 1] = 0;
+    if (Ask(MB_YESNO | MB_ICONQUESTION, Format(IDS_R_LINK, wide)) == IDYES)
+        ShellExecuteW(s_hwnd, L"open", wide, NULL, NULL, SW_SHOWNORMAL);
 }
 
 static BOOL FollowLink(POINT pt)
@@ -802,12 +1372,9 @@ static BOOL FollowLink(POINT pt)
     {
         GoToPage(page);
     }
-    else if (!StrCmpNIA(address, "http://", 7) || !StrCmpNIA(address, "https://", 8) || !StrCmpNIA(address, "mailto:", 7))
+    else
     {
-        WCHAR wide[2048];
-        MultiByteToWideChar(CP_UTF8, 0, address, -1, wide, _countof(wide));
-        if (Ask(MB_YESNO | MB_ICONQUESTION, Format(IDS_R_LINK, wide)) == IDYES)
-            ShellExecuteW(s_hwnd, L"open", wide, NULL, NULL, SW_SHOWNORMAL);
+        OpenAddress(address);
     }
     return TRUE;
 }
@@ -818,6 +1385,7 @@ static void Print()
 {
     if (s_Pages.empty())
         return;
+    LeaveField();
     PRINTDLGW pd = { sizeof(pd) };
     pd.hwndOwner = s_hwnd;
     pd.Flags = PD_RETURNDC | PD_NOSELECTION | PD_USEDEVMODECOPIESANDCOLLATE;
@@ -885,13 +1453,13 @@ static void Print()
 
 static INT BarX(INT which)      /* 0: the page box, 1: the zoom text, 2: the search box */
 {
-    return s_Bar.S(which == 0 ? 108 : which == 1 ? 266 : 480);
+    return s_Bar.S(which == 0 ? 146 : which == 1 ? 304 : 518);
 }
 
 static RECT ButtonRect(Button button)
 {
     CCanvas &c = s_Bar;
-    static const INT x[] = { 28, 66, 246, 328, 366, 404, 442, 0, 0 };
+    static const INT x[] = { 28, 104, 284, 366, 404, 442, 480, 0, 0, 66 };
     INT middle = c.S(CY_BAR) / 2, half = c.S(16), at = c.S(x[button]);
     if (button == B_UP || button == B_DOWN)
         at = max(BarX(2) + c.S(80), c.cx - c.S(button == B_UP ? 66 : 28));
@@ -913,14 +1481,14 @@ static Button HitTest(POINT pt)
 static void DrawBar()
 {
     CCanvas &c = s_Bar;
-    static const Icon icons[] = { ICON_OPEN, ICON_PRINT, ICON_MINUS, ICON_PLUS, ICON_WIDTH, ICON_PAGE, ICON_TURN, ICON_UP, ICON_DOWN };
+    static const Icon icons[] = { ICON_OPEN, ICON_PRINT, ICON_MINUS, ICON_PLUS, ICON_WIDTH, ICON_PAGE, ICON_TURN, ICON_UP, ICON_DOWN, ICON_SAVE };
     c.Clear();
     for (INT i = 0; i < B_COUNT; i++)
     {
         RECT rc = ButtonRect((Button)i);
         if (s_Hot == i || s_Down == i)
             c.Plate(rc, c.S(9), c.Words, c.Words, s_Down == i ? 60 : 30, 0, 0);
-        BOOL on = (i == B_WIDTH && s_Fit == FIT_WIDTH) || (i == B_PAGE && s_Fit == FIT_PAGE);
+        BOOL on = (i == B_SAVE && s_Changed) || (i == B_WIDTH && s_Fit == FIT_WIDTH) || (i == B_PAGE && s_Fit == FIT_PAGE);
         BOOL off = s_Pages.empty() && i != B_OPEN;
         DrawIcon(c, icons[i], (rc.left + rc.right) / 2.0f, (rc.top + rc.bottom) / 2.0f, (float)c.S(9), off ? c.Sub : on ? c.Accent : c.Words);
     }
@@ -946,6 +1514,7 @@ static void Press(Button button)
     {
         case B_OPEN:  AskForFile(); break;
         case B_PRINT: Print(); break;
+        case B_SAVE:  Save(FALSE); break;
         case B_MINUS: SetZoom(s_Zoom / 1.2, FIT_NONE); break;
         case B_PLUS:  SetZoom(s_Zoom * 1.2, FIT_NONE); break;
         case B_WIDTH: SetZoom(0, FIT_WIDTH); break;
@@ -1117,6 +1686,7 @@ static BOOL Key(WPARAM key)
         {
             case 'O': AskForFile(); return TRUE;
             case 'P': Print(); return TRUE;
+            case 'S': Save(shift); return TRUE;
             case 'C': Copy(); return TRUE;
             case 'A': SelectAll(); return TRUE;
             case 'F':
@@ -1145,6 +1715,7 @@ static BOOL Key(WPARAM key)
         case VK_HOME:   GoToPage(0); return TRUE;
         case VK_END:    GoToPage((INT)s_Pages.size() - 1); return TRUE;
         case VK_F3:     Find(!shift); return TRUE;
+        case VK_TAB:    return NextField(shift);
         case VK_ESCAPE:
             s_From.Page = s_To.Page = -1;
             InvalidateRect(s_hwnd, NULL, FALSE);
@@ -1219,7 +1790,7 @@ static LRESULT CALLBACK ReaderProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
             return 0;
 
         case WM_GETMINMAXINFO:
-            ((MINMAXINFO *)lParam)->ptMinTrackSize.x = s_Bar.S(660);
+            ((MINMAXINFO *)lParam)->ptMinTrackSize.x = s_Bar.S(700);
             ((MINMAXINFO *)lParam)->ptMinTrackSize.y = s_Bar.S(300);
             return 0;
 
@@ -1278,6 +1849,10 @@ static LRESULT CALLBACK ReaderProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
                 }
                 return 0;
             }
+            POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            ScreenToClient(hwnd, &pt);
+            if (FormMouse(WM_MOUSEWHEEL, pt, delta))
+                return 0;
             ScrollTo(s_X, s_Y - MulDiv(delta, s_Bar.S(120), WHEEL_DELTA));
             return 0;
         }
@@ -1293,7 +1868,14 @@ static LRESULT CALLBACK ReaderProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
                 if (PageAt(pt) >= 0 && TryEnterCriticalSection(&s_Lock))
                 {
                     CSpot spot;
-                    if (LinkAt(pt))
+                    FPDF_PAGE handle;
+                    double x, y;
+                    INT field = FormPoint(PageAt(pt), pt, handle, x, y) ? FPDFPage_HasFormFieldAtPoint(s_Form, handle, x, y) : -1;
+                    if (field == FPDF_FORMFIELD_TEXTFIELD)
+                        cursor = (LPCWSTR)IDC_IBEAM;
+                    else if (field >= 0)
+                        cursor = (LPCWSTR)IDC_HAND;
+                    else if (LinkAt(pt))
                         cursor = (LPCWSTR)IDC_HAND;
                     else if (CharAt(pt, spot, FALSE))
                         cursor = (LPCWSTR)IDC_IBEAM;
@@ -1321,6 +1903,8 @@ static LRESULT CALLBACK ReaderProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
                 }
                 return 0;
             }
+            if (s_FormMouse || (s_Form && PageAt(pt) >= 0))
+                FormMouse(WM_MOUSEMOVE, pt);
             Button hot = HitTest(pt);
             if (hot != s_Hot)
             {
@@ -1349,7 +1933,16 @@ static LRESULT CALLBACK ReaderProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
                 RedrawBar();
                 return 0;
             }
-            if (s_Pages.empty() || pt.y < ViewRect().top || FollowLink(pt))
+            if (s_Pages.empty() || pt.y < ViewRect().top)
+                return 0;
+            if (FormMouse(message, pt))
+            {
+                SetCapture(hwnd);
+                s_From.Page = s_To.Page = -1;
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            if (FollowLink(pt))
                 return 0;
             CLock lock(s_Lock);
             CSpot spot;
@@ -1382,6 +1975,8 @@ static LRESULT CALLBACK ReaderProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
             POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
             Button down = s_Down;
             s_Down = B_NONE;
+            if (s_FormMouse)
+                FormMouse(WM_LBUTTONUP, pt);
             s_Selecting = FALSE;
             if (GetCapture() == hwnd)
                 ReleaseCapture();
@@ -1396,13 +1991,51 @@ static LRESULT CALLBACK ReaderProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
 
         case WM_CAPTURECHANGED:
             s_Down = B_NONE;
-            s_Selecting = FALSE;
+            s_Selecting = s_FormMouse = FALSE;
             return 0;
 
         case WM_KEYDOWN:
-            if (Key(wParam))
+            if (FormKey(message, wParam) || Key(wParam))
                 return 0;
             break;
+
+        case WM_CHAR:
+            FormKey(message, wParam);
+            return 0;
+
+        case WM_TIMER:
+        {
+            CLock lock(s_Lock);
+            std::map<INT, TimerCallback>::iterator timer = s_Timers.find((INT)wParam);
+            if (timer != s_Timers.end())
+                timer->second((int)wParam);
+            return 0;
+        }
+
+        case WM_FORM_ACTION:
+            switch (wParam)
+            {
+                case FORM_CHANGED:  RedrawBar(); break;
+                case FORM_PRINT:    Print(); break;
+                case FORM_NEXT:     GoToPage(CurrentPage() + 1); break;
+                case FORM_PREVIOUS: GoToPage(CurrentPage() - 1); break;
+                case FORM_FIRST:    GoToPage(0); break;
+                case FORM_LAST:     GoToPage((INT)s_Pages.size() - 1); break;
+                case FORM_SAVE:     Save(TRUE); break;
+                case FORM_ADDRESS:
+                    OpenAddress((LPCSTR)lParam);
+                    LocalFree((HLOCAL)lParam);
+                    break;
+            }
+            return 0;
+
+        case WM_CLOSE:
+            if (!MayLeave())
+                return 0;
+            break;
+
+        case WM_QUERYENDSESSION:
+            return MayLeave();
 
         case WM_COMMAND:
             if (LOWORD(wParam) == ID_FIND && HIWORD(wParam) == EN_CHANGE)

@@ -12,7 +12,7 @@
 enum Icon
 {
     ICON_OPEN, ICON_PREVIOUS, ICON_BACK, ICON_PLAY, ICON_FORWARD, ICON_NEXT, ICON_SOUND, ICON_MUTE, ICON_FULL, ICON_MORE,
-    ICON_PAUSE, ICON_MINUS, ICON_PLUS, ICON_WIDTH, ICON_PAGE, ICON_TURN, ICON_PRINT, ICON_UP, ICON_DOWN, ICON_NOTE
+    ICON_PAUSE, ICON_MINUS, ICON_PLUS, ICON_WIDTH, ICON_PAGE, ICON_TURN, ICON_PRINT, ICON_UP, ICON_DOWN, ICON_NOTE, ICON_SAVE
 };
 
 /* near black or white, whatever can be read on it */
@@ -167,6 +167,14 @@ static inline void DrawIcon(CCanvas &c, Icon icon, float x, float y, float s, CO
             Fill(c, a, 3, cr);
             break;
         }
+        case ICON_SAVE:     /* into the tray */
+            c.Line(x, y - s * 0.9f, x, y + s * 0.3f, w, cr);
+            c.Line(x - s * 0.42f, y - s * 0.12f, x, y + s * 0.3f, w, cr);
+            c.Line(x + s * 0.42f, y - s * 0.12f, x, y + s * 0.3f, w, cr);
+            c.Line(x - s * 0.8f, y + s * 0.3f, x - s * 0.8f, y + s * 0.8f, w, cr);
+            c.Line(x - s * 0.8f, y + s * 0.8f, x + s * 0.8f, y + s * 0.8f, w, cr);
+            c.Line(x + s * 0.8f, y + s * 0.8f, x + s * 0.8f, y + s * 0.3f, w, cr);
+            break;
         case ICON_PRINT:
         {
             RECT body = { (INT)(x - s * 0.95f), (INT)(y - s * 0.3f), (INT)(x + s * 0.95f), (INT)(y + s * 0.45f) };

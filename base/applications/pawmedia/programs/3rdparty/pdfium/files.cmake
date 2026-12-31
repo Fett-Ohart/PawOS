@@ -223,6 +223,12 @@ set(PDFIUM_SOURCE
     core/fpdfapi/parser/cpdf_syntax_parser.cpp
     core/fpdfapi/parser/fpdf_parser_decode.cpp
     core/fpdfapi/parser/fpdf_parser_utility.cpp
+    core/fpdfapi/parser/object_tree_traversal_util.cpp
+    core/fpdfapi/parser/tree_traversal_util.cpp
+    core/fpdfapi/edit/cpdf_creator.cpp
+    core/fpdfapi/edit/cpdf_pagecontentgenerator.cpp
+    core/fpdfapi/edit/cpdf_pagecontentmanager.cpp
+    core/fpdfapi/edit/cpdf_stringarchivestream.cpp
     core/fpdfapi/cmaps/fpdf_cmaps.cpp
     core/fpdfapi/cmaps/CNS1/B5pc-H_0.cpp
     core/fpdfapi/cmaps/CNS1/B5pc-V_0.cpp
@@ -342,14 +348,17 @@ set(PDFIUM_SOURCE
     fpdfsdk/cpdfsdk_appstream.cpp
     fpdfsdk/cpdfsdk_baannot.cpp
     fpdfsdk/cpdfsdk_customaccess.cpp
+    fpdfsdk/cpdfsdk_filewriteadapter.cpp
     fpdfsdk/cpdfsdk_formfillenvironment.cpp
     fpdfsdk/cpdfsdk_helpers.cpp
     fpdfsdk/cpdfsdk_interactiveform.cpp
     fpdfsdk/cpdfsdk_pageview.cpp
     fpdfsdk/cpdfsdk_renderpage.cpp
     fpdfsdk/cpdfsdk_widget.cpp
+    fpdfsdk/fpdf_annot.cpp
     fpdfsdk/fpdf_doc.cpp
     fpdfsdk/fpdf_formfill.cpp
+    fpdfsdk/fpdf_save.cpp
     fpdfsdk/fpdf_text.cpp
     fpdfsdk/fpdf_view.cpp
     fpdfsdk/formfiller/cffl_button.cpp

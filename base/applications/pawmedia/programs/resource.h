@@ -42,4 +42,5 @@
 #define IDS_R_LOCKED        212
 #define IDS_R_OK            213
 #define IDS_R_CANCEL        214
+#define IDS_R_SAVEFAIL      215
 #define IDS_R_TIP           220     /* + button */
