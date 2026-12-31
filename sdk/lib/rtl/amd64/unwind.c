@@ -524,9 +524,6 @@ RtlVirtualUnwind(
     /* Get a pointer to the unwind info */
     UnwindInfo = RVA(ImageBase, FunctionEntry->UnwindData);
 
-    /* The language specific handler data follows the unwind info */
-    LanguageHandler = ALIGN_UP_POINTER_BY(&UnwindInfo->UnwindCode[UnwindInfo->CountOfCodes], sizeof(ULONG));
-
     /* Calculate relative offset to function start */
     CodeOffset = ControlRva - FunctionEntry->BeginAddress;
 
@@ -666,6 +663,9 @@ RepeatChainedInfo:
         FunctionEntry = (PRUNTIME_FUNCTION)&(UnwindInfo->UnwindCode[(UnwindInfo->CountOfCodes + 1) & ~1]);
         UnwindInfo = RVA(ImageBase, FunctionEntry->UnwindData);
         i = 0;
+
+        /* The prolog of the function this one belongs to has already run */
+        CodeOffset = MAXULONG;
         goto RepeatChainedInfo;
     }
 
@@ -682,6 +682,9 @@ Exit:
     if ((CodeOffset >= UnwindInfo->SizeOfProlog) &&
         (UnwindInfo->Flags & (HandlerType & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER))))
     {
+        /* The language specific handler data follows the unwind info. With chained info it's the one of
+           the last entry: the others have the next entry in that place, not a handler. */
+        LanguageHandler = ALIGN_UP_POINTER_BY(&UnwindInfo->UnwindCode[UnwindInfo->CountOfCodes], sizeof(ULONG));
         *HandlerData = (LanguageHandler + 1);
         return RVA(ImageBase, *LanguageHandler);
     }
