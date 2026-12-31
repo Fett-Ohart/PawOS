@@ -43,7 +43,7 @@ The engine keeps it in `HKLM\SOFTWARE\PawOS\Sound`, value `HeadphoneSurround`.
 
 `drivers/wdm/audio/drivers/hdaudio/test` has a sound chip for QEMU that is made from the listing of a real one:
 
-1. On a Linux PC: `cat /proc/asound/card*/codec#* > chip.txt`. If there are several chips in it, keep the one with speakers.
+1. On a Linux PC: `cat /proc/asound/card*/codec#* > chip.txt`. If the chip with the speakers is not the first in it, delete those before it.
 2. `python3 -I dump2table.py chip.txt > chip.tab`
 3. Copy `hda-laptop.c` into QEMU 8.2's `hw/audio`, add it beside `hda-codec.c` in `meson.build`, build.
 4. `-device ich9-intel-hda -device hda-laptop,id=chip,table=chip.tab,dump=/tmp/pin`
@@ -53,3 +53,13 @@ What each output would play ends up in `/tmp/pin-<pin>.raw` (16 bit stereo), wha
 `qom-set /machine/peripheral/chip plugged <mask>` plugs things in, one bit for each pin.
 
 `around.c` plays a tone on one of eight channels, and `around switch 1` turns surround on.
+
+## When there's no sound device at all
+
+Three things have to happen after the chip driver has started, and each went wrong once on a PC that also has HDMI sound:
+
+1. The card's setup leaves commands in `RunOnce` that make the helpers `sysaudio` and `wdmaud`. The device installer
+   (`base/services/umpnpmgr/install.c`) runs them right away. If they are still in there, the helpers are missing.
+2. `wdmaud.sys` looks for cards again whenever `sysaudio` has a new one.
+3. Programs list the devices with `SetupDiGetClassDevs`. A chip that was refused leaves an incomplete entry there, and that
+   must not hide the others.
