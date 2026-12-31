@@ -1847,10 +1847,14 @@ USBPORT_AllocateBandwidthUSB2(IN PDEVICE_OBJECT FdoDevice,
         return TRUE;
     }
 
-    /* A slow device without a translator in a hub above it: only an xHCI port has
-       those, and that controller plans its own time. The tables here are for EHCI. */
-    if (EndpointProperties->DeviceSpeed != UsbHighSpeed && !Endpoint->TtExtension)
+    /*
+     * PawOS: an xHCI controller plans its own schedule. It also has no TT for a slow device in
+     * one of its own ports (a mouse, a phone), so there is nothing to book here.
+     */
+    if (FdoExtension->MiniPortInterface->Packet.MiniPortFlags & USB_MINIPORT_FLAGS_USB3)
+    {
         return TRUE;
+    }
 
     if (Endpoint->TtExtension)
         TtExtension = Endpoint->TtExtension;
@@ -2069,15 +2073,20 @@ USBPORT_FreeBandwidthUSB2(IN PDEVICE_OBJECT FdoDevice,
 
     InitializeListHead(&RebalanceList);
 
-    /* nothing was taken, see USBPORT_AllocateBandwidthUSB2 */
-    if (Endpoint->EndpointProperties.DeviceSpeed != UsbHighSpeed && !Endpoint->TtExtension)
-        return;
-
     TransferType = Endpoint->EndpointProperties.TransferType;
 
     if (TransferType == USBPORT_TRANSFER_TYPE_CONTROL ||
         TransferType == USBPORT_TRANSFER_TYPE_BULK ||
         (Endpoint->Flags & ENDPOINT_FLAG_ROOTHUB_EP0))
+    {
+        return;
+    }
+
+    /*
+     * PawOS: an xHCI controller plans its own schedule. It also has no TT for a slow device in
+     * one of its own ports (a mouse, a phone), so there is nothing to book here.
+     */
+    if (FdoExtension->MiniPortInterface->Packet.MiniPortFlags & USB_MINIPORT_FLAGS_USB3)
     {
         return;
     }
