@@ -7,6 +7,7 @@ file(GLOB_RECURSE stobject_rc_deps resources/*.*)
 add_rc_deps(stobject.rc ${stobject_rc_deps})
 
 list(APPEND SOURCE
+    camera.cpp
     csystray.cpp
     stobject.cpp
     hotplug.cpp
@@ -22,10 +23,12 @@ add_library(stobject MODULE
     ${CMAKE_CURRENT_BINARY_DIR}/stobject.def)
 
 set_module_type(stobject win32dll UNICODE)
-target_link_libraries(stobject uuid wine cpprt atl_classes)
+target_link_libraries(stobject pawcamlib pawui uuid wine cpprt atl_classes)
 
 add_importlibs(stobject
     wlanapi
+    uxtheme
+    version
     setupapi
     advapi32
     winmm
