@@ -286,6 +286,11 @@ if(ARCH STREQUAL "i386")
 elseif(ARCH STREQUAL "amd64")
     if (CMAKE_C_COMPILER_ID STREQUAL "GNU")
         add_compile_options(-mpreferred-stack-boundary=4)
+        # A _SEH2_TRY block is the code between two labels (pseh2_64.h). If GCC moves a loop
+        # or a rare branch elsewhere, that code is outside, and an exception that should be
+        # caught there becomes a blue screen, such as in cdfs when the CD is changed.
+        # sdk/tools/seh_audit.py finds blocks where it still happens.
+        add_compile_options(-fno-reorder-blocks)
     endif()
 elseif(ARCH STREQUAL "arm64")
     add_compile_options(-mstrict-align)

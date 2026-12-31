@@ -51,6 +51,15 @@ DriverEntry(
     DriverObject->MajorFunction[IRP_MJ_QUERY_VOLUME_INFORMATION] = KsecDdDispatch;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = KsecDdDispatch;
 
+    /* Everything secret starts with good random numbers, so these come first */
+    Status = KsecInitializeRandom();
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Failed to initialize random numbers: 0x%lx\n", Status);
+        IoDeleteDevice(KsecDeviceObject);
+        return Status;
+    }
+
     /* Initialize */
     KsecInitializeEncryptionSupport();
 
