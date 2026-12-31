@@ -246,12 +246,17 @@ BOOL IsWanted(const PU_NOTE *note, const PU_ENTRY *entry)
 
 /***** signed texts *****/
 
-PE_ERROR OpenNote(char *data, size_t size, const char *kind, PU_NOTE *note)
+static BOOL HasKey(void)
 {
     static const PU_KEY none;
+    return memcmp(&g_Keys[0], &none, sizeof(none)) != 0;
+}
+
+PE_ERROR OpenNote(char *data, size_t size, const char *kind, PU_NOTE *note)
+{
     char *text;
     PU_STATUS status;
-    if (!memcmp(&g_Keys[0], &none, sizeof(none)))
+    if (!HasKey())
         return PE_NO_KEY;
     status = pu_open(data, size, g_Keys, &text);
     if (!status)
@@ -427,6 +432,12 @@ static void Look(void)
     PE_ERROR error;
     LONG before = s_Local.State;
 
+    if (!HasKey())
+    {
+        /* Whatever came back, it couldn't be believed: don't even ask */
+        Set(before, PE_NO_KEY);
+        return;
+    }
     Forget();
     Set(PS_LOOKING, PE_NONE);
     Net_Url(NULL, "update.txt", url);
