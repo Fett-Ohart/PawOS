@@ -2,7 +2,7 @@
 
 Claudio's rule: every word the translator knows is either **real**, **enough** (does less than Linux, on purpose, and
 here is why that's fine) or **nods** (says "fine" and does nothing). Update this list with every new driver.
-Last checked: December 31, 2026, with `e100`.
+Last checked: December 31, 2026, with Linux 7.4.
 
 "Seen" means it ran in the virtual machine during a test that would have failed without it. "Read" means the code is there
 but no test has forced it to run.
@@ -38,31 +38,44 @@ but no test has forced it to run.
 
 ## The new translator (`kernel/`), word by word
 
-"Seen" means it ran while the graphics driver was tested.
+"Seen" means it ran while the graphics driver or the practice card (`edu/`) was tested.
 
 | Words | How real | Tested | Notes |
 |---|---|---|---|
 | `current`, `schedule`, `wake_up_process` | real | seen | Every NT thread that comes by gets a Linux task. Entries are kept for good |
 | Mutexes, `ww_mutex`, semaphores, wait queues, completions | real | seen | Linux's own code on top of the line above |
 | Spinlocks, `irqsave`, read/write locks | real | seen (one core) | Several cores: read only |
-| `preempt_disable` alone | **nods** | | Fine on one core. On several, NT may move the thread |
-| Work queues, delayed work | enough | seen | 1 to 4 NT threads per queue. Priorities are ignored |
-| Timers | real | read | One sorted list and one NT timer |
-| Kernel threads, `kthread_worker` | enough | read | Can't be stopped from outside yet |
+| `preempt_disable` alone | real | seen (one core) | Raises to DISPATCH_LEVEL |
+| `irq_work` | real | seen | A DPC |
+| Calculating with fractions (`kernel_fpu_begin`) | real | seen | Saves and restores the registers, no switching in between. AMD's formulas haven't run yet |
+| Work queues, delayed work, switching work off | enough | seen | 1 to 4 NT threads per queue. Priorities are ignored |
+| Timers, exact timers (`hrtimer`) | enough | timers seen, `hrtimer` read | Sorted lists and one NT timer. "Exact" ones can be late by one tick, 10 to 16 ms |
+| Kernel threads, `kthread_stop`, `kthread_worker` | enough | read | |
 | RCU, SRCU | real | seen | Simple and slow. All SRCU users share one waiting room |
-| `kmalloc`, `vmalloc`, caches | real | seen | All from NT's nonpaged pool. Freeing twice stops the system on purpose |
-| `alloc_pages`, `struct page` | real | seen | 2 MB blocks from NT, given out in pieces, never handed back. No piece above 2 MB |
+| `kmalloc`, caches | real | seen | Cut from real pages, so a card can be told where they are. Freeing twice stops the system on purpose |
+| `vmalloc` | enough | seen | NT's nonpaged pool. `vmalloc_to_page` doesn't work on it |
+| `alloc_pages`, `struct page` | real | seen | 2 MB blocks from NT, given out in pieces, handed back when the driver leaves. No piece above 2 MB |
 | `ioremap`, write-combining | real | seen | |
 | `vmap` | real | read | |
 | `set_pages_wc` and family | **nods** | | QEMU doesn't care. **Must be real before an AMD card** |
 | Per-CPU data | real | seen | 64 KB of spare room per processor, never reused |
-| DMA mapping | enough | read | Address in memory = address for the card, no IOMMU |
+| DMA mapping | enough | seen | Address in memory = address for the card, no IOMMU |
 | Devices, classes, `devm_*` | enough | seen | No sysfs, nobody is told about new devices |
-| PCI | enough | seen | NT finds and switches on the card. No config space, no interrupts, no MSI yet |
-| Files, inodes, `shmem` | enough | seen | Just enough to exist. Swappable buffers have no memory behind them yet |
+| PCI settings, finding cards and bridges, saving and restoring | real | seen | The far settings (beyond 256 bytes) and everything PCI Express: read |
+| PCI reset, speed, card BIOS | real | read | Reset only the modern way (FLR) |
+| Bigger windows onto a card (resizable BAR) | says no | | NT has already given out the addresses |
+| Interrupts, threaded ones, `disable_irq` | real | seen | The card is muted in the interrupt, Linux's handlers run in a DPC. One interrupt per card. MSI: read |
+| Interrupts inside a card (`irq_domain`) | real | seen | |
+| Firmware files | real | seen | From `system32\drivers\firmware`. None come with PawOS |
+| I2C (the screen's data cable) | real | read | |
+| Brightness, temperature, `device_create_file` | enough | read | They exist for the driver, but PawOS doesn't look at them yet |
+| `power_supply_is_system_supplied` | **nods** | | Always says "plugged in" |
+| Performance counters | says no | | |
+| Leaving (`kpi_end`) | real | seen | Exit functions, threads, timers, memory, in that order. Says in the log what a driver forgot |
+| Files, inodes, `shmem` | enough | seen | Just enough to exist. Pages of swappable buffers stay in memory |
 | Random numbers | **weak** | seen | Fine for hash keys, not for secrets |
 | `copy_from_user`, `mmap`, file handles | **not there** | | No ordinary program can open the card yet. 3D needs this |
-| 45 more words | say so in the log | | `kernel/missing.c` |
+| More words | say so in the log | | `kernel/missing.c` |
 
 ## Tests so far
 
@@ -97,6 +110,25 @@ All in QEMU without hardware acceleration, one processor core. Most ran on React
   the square between drawing and reading. So one stray square from this test means "run it again", not "broken driver".
 - Never on a real PC, never on several cores.
 
+### On Linux 7.4 (December 31, 2026)
+
+All in QEMU on ReactOS's ready-made system, one core. Our own whole PawOS build and `GRAFT_SELFTEST` have not been repeated on 7.4.
+
+- `lxe100`: link, address, 5 MB each way all correct. Other card versions: not repeated.
+- `lxbochs`: the desktop, and 95 size changes over 19 sizes with 0 bad. `setmode` now draws in a window of its own on top. Before that change
+  1 or 2 of 38 had one wrong square, which was the desktop painting over it, as suspected.
+- `lxedu`, the practice card: 32 checks right, 0 wrong, three rounds of start and stop. 200 interrupts with their threaded half,
+  muting, the card reading and writing memory by itself, saved settings, inner interrupts, a firmware file.
+- `lxamdgpu`, AMD's whole driver: starts, finds no card, leaves, five times in a row. Shown QEMU's imitation of a Radeon from 2000, it says
+  "not mine" (-19), which is right: Linux has another driver for those.
+
+Three mistakes of ours came to light on the way:
+
+- Helper threads used a task that no longer belonged to them. They looked for work now and then instead of being woken, and could fall asleep for good.
+  6.12 had that too, it just hadn't bitten yet.
+- `kmalloc` memory had no `struct page`, so mapping it for a card crashed.
+- A stopped driver wasn't let go by NT, because it had no device object.
+
 ## Open questions
 
 - Switching a network card off while the system runs (`DIF_PROPERTYCHANGE`) is refused. ReactOS's own `e1000` card
@@ -107,8 +139,8 @@ All in QEMU without hardware acceleration, one processor core. Most ran on React
 AMD's driver has been built against the new translator, all of it. What is missing, what is too weak and what the firmware's licence
 says: [amd-count.md](amd-count.md).
 
-1. **Interrupts, MSI and PCI settings** for the new translator, then move the network driver onto it.
-2. **The rest of the 104 words**, then load AMD's driver without a card.
-3. **Several cores** and real picture memory types.
-4. **Programs opening the card**, tried with `virtio-gpu` and Mesa.
+1. **Several cores** and real picture memory types. Both must be there before a real card.
+2. **Move the network driver** onto the newer translator, so that one is enough.
+3. **Programs opening the card**, tried with `virtio-gpu` and Mesa.
+4. **AMD's screen glue**: today `lxamdgpu` only has the plain frame, NT couldn't draw on it.
 5. A spare PC with an AMD card, when Fett decides it's time.

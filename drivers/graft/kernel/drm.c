@@ -21,7 +21,7 @@
 #include "drivers/gpu/drm/drm_crtc_internal.h"
 #include "drivers/gpu/drm/drm_internal.h"
 
-struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in);
+struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early);
 
 struct card { struct pci_dev *pci; struct drm_device *drm; struct drm_client_dev client; struct drm_client_buffer *mem; struct drm_framebuffer *fb; u32 fb_id; size_t size; };
 static const struct drm_client_funcs client_funcs = { };
@@ -32,7 +32,7 @@ BORDER void *kpi_drm_probe(const struct kpi_pci_info *info, void *host)
 	int err;
 
 	if (!c) return NULL;
-	c->pci = graft_pci_probe(info);
+	c->pci = graft_pci_probe(info, NULL);
 	if (IS_ERR(c->pci)) {
 		printk("graft: no Linux driver took the card %04x:%04x (%ld)\n", info->vendor, info->device, PTR_ERR(c->pci));
 		goto out;

@@ -23,3 +23,4 @@ NOTHING(__vma_start_write) NOTHING(do_munmap) NOTHING(file_update_time) NOTHING(
 REFUSE(map_discontig_kernel_pages_complete) REFUSE(map_discontig_kernel_pages_prepare) REFUSE(map_kernel_pages_complete) REFUSE(map_kernel_pages_prepare)
 REFUSE(remap_pfn_range_complete) REFUSE(remap_pfn_range_prepare) REFUSE(simple_ioremap_prepare) REFUSE(mmap_prepare_validate) REFUSE(mm_get_unmapped_area)
 NOTHING(seq_mangle_path) REFUSE(vmf_insert_pfn) NOTHING(zap_vma_range) NOTHING(vma_dummy_vm_ops)
+NOTHING(seq_putc)

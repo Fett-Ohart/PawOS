@@ -10,8 +10,12 @@
 #else
 #include <ntddk.h>
 #endif
+#include <stdio.h>
 #include <graft/host.h>
 
+#ifdef GRAFT_KERNEL
+NTHALAPI VOID NTAPI HalReturnToFirmware(FIRMWARE_REENTRY Action);
+#endif
 #define GRAFT_TAG 'tfrG'
 
 NTKERNELAPI VOID NTAPI KeFlushQueuedDpcs(VOID);
@@ -210,9 +214,26 @@ static VOID NTAPI ThreadStart(PVOID Context)
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
+/* Every thread's NT object, so that the driver only goes once none of them runs in it any more */
+typedef struct THREAD_NOTE { struct THREAD_NOTE *Next; PVOID Thread; } THREAD_NOTE;
+static THREAD_NOTE *Threads;
+
+void host_threads_wait(void)
+{
+    THREAD_NOTE *n = InterlockedExchangePointer((PVOID *)&Threads, NULL), *next;
+    for (; n; n = next)
+    {
+        next = n->Next;
+        KeWaitForSingleObject(n->Thread, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(n->Thread);
+        host_free(n);
+    }
+}
+
 int host_thread_start(host_fn fn, void *arg)
 {
     HANDLE h;
+    THREAD_NOTE *note;
     THREAD_START *t = host_alloc(sizeof(*t));
     if (!t) return 0;
     t->Fn = fn;
@@ -221,6 +242,12 @@ int host_thread_start(host_fn fn, void *arg)
     {
         host_free(t);
         return 0;
+    }
+    note = host_alloc(sizeof(*note));
+    if (note && NT_SUCCESS(ObReferenceObjectByHandle(h, THREAD_ALL_ACCESS, NULL, KernelMode, &note->Thread, NULL)))
+    {
+        do note->Next = Threads;
+        while (InterlockedCompareExchangePointer((PVOID *)&Threads, note, note->Next) != note->Next);
     }
     ZwClose(h);
     return 1;

@@ -22,6 +22,7 @@ endif()
 option(GRAFT_DEBUGCON "Copy the grafted drivers' messages to QEMU's debug port" OFF)
 option(GRAFT_SELFTEST "Start and stop each grafted card 20 times and run Linux's own card test at boot" OFF)
 option(GRAFT_BOCHS "Let Linux's driver run the Bochs/QEMU graphics card instead of ReactOS's bochsmp" OFF)
+set(GRAFT_AMD "" CACHE FILEPATH "AMD's driver, built by tools/new-linux.py join. Empty: leave it out")
 set(GRAFT_LINUX ${CMAKE_CURRENT_SOURCE_DIR}/linux) # which version: see linux/VERSION, and tools/new-linux.py
 set(GRAFT_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -116,14 +117,13 @@ list(APPEND GRAFT_KERNEL_FLAGS
     -include ${GRAFT_LINUX}/include/linux/compiler_types.h
     -include ${GRAFT_DIR}/include/graft/hidden.h
     -D__KERNEL__)
-set(GRAFT_KERNEL_OWN sched mm device misc waiting drm missing)
+set(GRAFT_KERNEL_OWN sched mm device pci irq extras misc waiting drm missing)
 
-# add_grafted_video_driver(<name> DESCRIPTION <text> RC <file> LINUX <files under linux>)
-function(add_grafted_video_driver _name)
-    cmake_parse_arguments(_G "" "DESCRIPTION;RC" "LINUX" ${ARGN})
+# graft_kernel_object(<name> <sources>...) builds <name>_linux.obj from these, Linux's core and kernel/, sets <name>_OBJ
+function(graft_kernel_object _name)
     file(STRINGS ${GRAFT_DIR}/kernel/files.txt _files)
-    list(APPEND _files ${_G_LINUX})
     list(TRANSFORM _files PREPEND ${GRAFT_LINUX}/)
+    list(APPEND _files ${ARGN})
     foreach(_own ${GRAFT_KERNEL_OWN})
         list(APPEND _files ${GRAFT_DIR}/kernel/${_own}.c)
     endforeach()
@@ -154,7 +154,11 @@ function(add_grafted_video_driver _name)
         DEPENDS ${_objs} ${GRAFT_DIR}/kernel/linux.lds ${GRAFT_DIR}/tools/elf2coff.py
         COMMENT "Converting ${_name}_linux.obj" VERBATIM)
     set_source_files_properties(${_obj} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    set(${_name}_OBJ ${_obj} PARENT_SCOPE)
+endfunction()
 
+# The NT side: core/host_nt.c plus one glue file
+function(add_grafted_driver _name _glue _obj _rc _description)
     # NT's miniport headers and its kernel headers don't mix, so the host side is a library of its own
     add_library(${_name}_host OBJECT ${GRAFT_DIR}/core/host_nt.c)
     target_include_directories(${_name}_host PRIVATE ${GRAFT_DIR}/include)
@@ -164,12 +168,22 @@ function(add_grafted_video_driver _name)
     endif()
     add_dependencies(${_name}_host psdk xdk)
 
-    add_library(${_name} MODULE ${GRAFT_DIR}/video/video_glue.c $<TARGET_OBJECTS:${_name}_host> ${_obj} ${_G_RC})
+    add_library(${_name} MODULE ${GRAFT_DIR}/${_glue} $<TARGET_OBJECTS:${_name}_host> ${_obj} ${_rc})
     target_include_directories(${_name} PRIVATE ${GRAFT_DIR}/include)
-    target_compile_definitions(${_name} PRIVATE GRAFT_DESCRIPTION="${_G_DESCRIPTION}")
+    target_compile_definitions(${_name} PRIVATE GRAFT_DESCRIPTION="${_description}")
     set_module_type(${_name} kernelmodedriver)
-    add_importlibs(${_name} videoprt ntoskrnl hal)
+    add_importlibs(${_name} ${ARGN} ntoskrnl hal)
+endfunction()
+
+# add_grafted_video_driver(<name> DESCRIPTION <text> RC <file> LINUX <files under linux>)
+function(add_grafted_video_driver _name)
+    cmake_parse_arguments(_G "" "DESCRIPTION;RC" "LINUX" ${ARGN})
+    list(TRANSFORM _G_LINUX PREPEND ${GRAFT_LINUX}/)
+    graft_kernel_object(${_name} ${_G_LINUX})
+    add_grafted_driver(${_name} video/video_glue.c ${${_name}_OBJ} ${_G_RC} "${_G_DESCRIPTION}" videoprt)
 endfunction()
 
 add_subdirectory(e100)
 add_subdirectory(bochs)
+add_subdirectory(edu)
+add_subdirectory(amdgpu)

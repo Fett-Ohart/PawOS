@@ -9,10 +9,13 @@ SECTIONS
 		*(.initcall2.init) *(.initcall2s.init) *(.initcall3.init) *(.initcall3s.init) *(.initcall4.init) *(.initcall4s.init)
 		*(.initcall5.init) *(.initcall5s.init) *(.initcallrootfs.init) *(.initcall6.init) *(.initcall6s.init) *(.initcall7.init) *(.initcall7s.init)
 		__initcalls_end = .;
+		__exitcalls_start = .;
+		*(.exitcall.exit)
+		__exitcalls_end = .;
 		__end_rodata = .;
 	}
 	.data : {
-		*(.data .data.once .data..once .data..read_mostly .data..cacheline_aligned .data..ro_after_init .data.rel .data.rel.local .data.rel.* .init.data .init.data.* .data..shared_aligned)
+		*(.data .data.once .data..once .data..read_mostly .data..cacheline_aligned .data..ro_after_init .data.rel .data.rel.local .data.rel.* .init.data .init.data.* .exit.data .data..shared_aligned)
 		. = ALIGN(4096);
 		__per_cpu_start = .;
 		*(.data..percpu..first) *(.data..percpu .data..percpu.*  .data..percpu..*)
@@ -20,5 +23,5 @@ SECTIONS
 		__per_cpu_end = .;
 	}
 	.bss : { *(.bss .bss.* COMMON) }
-	/DISCARD/ : { *(.exitcall.exit .modinfo .discard .discard.* .export_symbol .note* .comment __ex_table .altinstructions .altinstr_replacement .altinstr_aux .init.setup .eh_frame .rela.eh_frame ___ksymtab* __ksymtab* .exit.data .smp_locks __bug_table .static_call*) }
+	/DISCARD/ : { *(.modinfo .discard .discard.* .export_symbol .note* .comment __ex_table .altinstructions .altinstr_replacement .altinstr_aux .init.setup .eh_frame .rela.eh_frame ___ksymtab* __ksymtab* .smp_locks __bug_table .static_call*) }
 }

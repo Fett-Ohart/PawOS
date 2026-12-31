@@ -1,6 +1,7 @@
 fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0  ./COPYING
 e72efc63ce52380f374733ec7a733f5c11efa3c1f2b0cb48a9c355868ee5b09c  ./LICENSES/deprecated/GPL-1.0
 8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f  ./LICENSES/exceptions/Linux-syscall-note
+6313108c23efffa36948f8b2cff1560a5935373b527b0e1a837cc77e6ed1bacd  ./LICENSES/preferred/BSD-2-Clause
 7a83b1aeb460458db9a4bd521d7f237c45b1650f6e60ea5ffc71e49472454de3  ./LICENSES/preferred/BSD-3-Clause
 8780e78a1a737e127f25a65f6d95269bffd36158dc261114de7859b490bfc5aa  ./LICENSES/preferred/GPL-2.0
 fe482a156acd576ecc147de2b0bee8e97b7adb461afb11efaf4022b9e8e9a229  ./LICENSES/preferred/LGPL-2.1
@@ -23,9 +24,12 @@ d384d4dd1365b9e05904b3817b8268b72a4991c93843432344fa41048562d866  ./arch/x86/inc
 e390dafe7620dbd75eae8965f01916696f5bea936f1de85f5c32a64ca517a816  ./arch/x86/include/asm/cmpxchg_64.h
 a7b232f757927d25006cf856c81f9dd7ccafa6185bd4e27b7a587fe9e2a271fc  ./arch/x86/include/asm/coco.h
 02467c84b4a324d11b9c385adacf7cef9818b61aca1d2570ff0655e5b8c8727a  ./arch/x86/include/asm/compat.h
+c3a5087faf4e16ee23b25685e0bf67d676ed7ae24142e45e79a030c5cfe8b055  ./arch/x86/include/asm/cpu.h
+8414f818f12a396a6c85a9c23bccb602035a324b5e64438c2670c34c30081cad  ./arch/x86/include/asm/cpu_device_id.h
 d982b2d5854732cd63d63b193196c85c35e9b08895ccf3cde05062f89b7eacb4  ./arch/x86/include/asm/cpu_entry_area.h
 d047af3f330b4db07572d9250348ae45c495224aa997394d36d22c938b58cc96  ./arch/x86/include/asm/cpufeature.h
 ef061b8d9b3bbae84f529de261d521779d0b42888449b0437dfaff56c12841a5  ./arch/x86/include/asm/cpufeatures.h
+f7e3d24129d630fe87d4fc236b46ddc1613cafc2d69cf50e0fed5c26c0a71217  ./arch/x86/include/asm/cpuid/api.h
 6749bd9b2718ba18a5f85d92710a5403c27969ce81b9cabfb420fe8231c31f5b  ./arch/x86/include/asm/cpuid/leaf_types.h
 9fbaf3b335da6b9591ef09210165a0116ea257242fb024ff29ac1fed35fb727d  ./arch/x86/include/asm/cpuid/types.h
 ef656cf6375523c51f46c8ed3bb7574c4335f1847472b04f6c2c2ed2fd30a05a  ./arch/x86/include/asm/cpumask.h
@@ -36,6 +40,7 @@ dd1ed9db3912e4d13fc91b6ab8920c4e41ed16440388799073e36aa4b6eb6bc7  ./arch/x86/inc
 db53b75a92cb42107f5e7e98fabd6bff05a04720ad110755facaad5eac34a7fb  ./arch/x86/include/asm/div64.h
 fa28379a0cae2bf57f7d150224d474f3eb6470c781e11b51c2e435eea02535fa  ./arch/x86/include/asm/dma.h
 8e510ca5c2e439251751f6d509bec855c6931f221ca29a95d9b5b0de6e004da3  ./arch/x86/include/asm/elf.h
+f6eeaec3ab5c292363830bd00d8a861492f4c92d9f6a134c7720ccbe97e97865  ./arch/x86/include/asm/emergency-restart.h
 e65656582dd6fc38bdce8c828d38a55da2d40aac04237c5075322f39a6aeaeb1  ./arch/x86/include/asm/exec.h
 cbd45d0f69dc4d0c0ae3a1a9ffa9857b1bde24eebcade179dbaf5867622aa86c  ./arch/x86/include/asm/extable.h
 4391b7d72ce612899a845648c61e8e602aaa1ddd0bd40776434371d7b52dc850  ./arch/x86/include/asm/extable_fixup_types.h
@@ -47,8 +52,10 @@ e6481836f4775637661363d80492e5318f6e9018fbd5443d33db56e33f85943c  ./arch/x86/inc
 c6d097b26d31669fe617d9638f9adb22823a2f141a5b5edc2eed55023749b21b  ./arch/x86/include/asm/gsseg.h
 35e7abc8c5e87ad6ea72771bb02e93625d325cf0d82ba0fc51e1d898c81014be  ./arch/x86/include/asm/hardirq.h
 5dab156228e682198942808ee464b6f689a702e6ad885a785edb981056a2540d  ./arch/x86/include/asm/hw_breakpoint.h
+12893a8dc93cc3c3c7533459ffa8bddd098ce4dd2cb05b6f067ac0536ed2064f  ./arch/x86/include/asm/hw_irq.h
 0137e2c7127d41f9533865085a997b707dbbb44c2e6875804505518c07047dea  ./arch/x86/include/asm/ia32.h
 1189725666b45376b1e0bfafb402ef365472ab69076ec09648d1ebe6f0bfa2e0  ./arch/x86/include/asm/ibt.h
+85115b3b8e573c97ec66ce637e5983a85e46855bb8b4e3abda24b84eccb93e7f  ./arch/x86/include/asm/intel-family.h
 c5eac9d4f8f2e8e358b285055af909cf7d890e4e83a6adafdab4cd28b9da3a54  ./arch/x86/include/asm/intel_ds.h
 76117e3f959a7cb9a13e300465d72f938278cd4584ec30edc7cbd5b2a4b8356b  ./arch/x86/include/asm/invpcid.h
 0c898aaf5272a92d441b3f26eb1f48a96ba25da012851cc2bdc2063657982228  ./arch/x86/include/asm/io.h
@@ -155,6 +162,7 @@ e1a25bcbf891753ee6c9d49add60ec610fd9a15258ad2402cea1a8bb5fa06833  ./arch/x86/inc
 88df04139500a43e68fe9c469af5f6c672e50531951bba2a5952ee2d833b80b2  ./arch/x86/include/uapi/asm/swab.h
 a5dbdb6f1396798ef9ec26ccc9e465ffc85680060ec19849f2f8c265f33908fe  ./arch/x86/include/uapi/asm/unistd.h
 816a4246c742f43898720cd9a1c2827450770fb4820558148b77d4a184367667  ./arch/x86/include/uapi/asm/vsyscall.h
+36eb71f3bb607f7cb096b8889e2718ddc262ba995a89b82d54573e154d626857  ./arch/x86/lib/cpu.c
 73918ba33d12cc6fb3af787020474d8491f6c7368dad6a41b1a621671e16de4a  ./drivers/base/base.h
 71e9a931b8746a85a0c67c9f2370aace6aa2c1c67e1110cf49e157fb79522d4d  ./drivers/base/devres.c
 15ba53a10d08f84822fd4d1cae2f739ace7f80798bc3a21c74ae5980c51fa66c  ./drivers/base/trace.h
@@ -303,6 +311,7 @@ b3d2bae80238c63df91d95300477ca7c4c22f928cf42b7e716821779dab13e5b  ./include/asm-
 59a7e83c58acc80691f1a30c0ce1cf115d921fdbff848a0be2286654bf82d58d  ./include/asm-generic/io.h
 f5c298423cf337ec430e1a26272bada9fa2f1bd4681847e407ebcad1550977e9  ./include/asm-generic/ioctl.h
 0486f7b160dbda5771f198d0bc02ed88ce7221a07781702f2d5bf08c3824562f  ./include/asm-generic/iomap.h
+9eb0bbf4cdcfe676ef9f6b267bda18032d08cb38256b7f7f5cc6ddfda7a1d124  ./include/asm-generic/irq_regs.h
 a598fac6d8e12108d3aac7a028fa35e2d546e67e0df381ef0893910f749587f1  ./include/asm-generic/kmap_size.h
 b36748fc1d73ca4a7fcfec11b77df3e005c0328d82646150f4f39d5006fdb03a  ./include/asm-generic/kprobes.h
 46cbdfa06cac054803640d4d121cde7ab6131c9bd79d6f27adc17a67f35e0737  ./include/asm-generic/local64.h
@@ -415,6 +424,7 @@ d90df16986805e8249569ee5e2da3dfb1fef2be1ed8bf798b913417ad7ae4f4a  ./include/drm/
 81184cdacd2ec19250267368ba37489c4bd6832be3a817fd5312336ac67242a0  ./include/drm/ttm/ttm_resource.h
 864935c6b7adf5b2ef93d8b2fe2d0d94251b11c3b6bc11a0b7ae37006f3e9ec7  ./include/drm/ttm/ttm_tt.h
 e81c5dce61be661d8e41f9f0844e7c0468e6792e7c503473e463dc45bda13e7e  ./include/dt-bindings/clock/clock.h
+7bb837c9ecda0e57f3ed0ca64e7ade99d9e8a12d947e1971887a163f5edd0977  ./include/dt-bindings/leds/common.h
 ae195a0c6ac6c79ff2f15c88923d3b6a66f994960bc753ef97680452e93094fa  ./include/kunit/assert.h
 5462e383a49bd5cc0e7663f7108285c6a32b974e3d8b97b1f9cdcae713740fb2  ./include/kunit/resource.h
 2ccdd3bad6ef875374458e8033ec738f80c3e307afc9848d38e6e6a54e3afe01  ./include/kunit/test-bug.h
@@ -524,6 +534,7 @@ d2dcbd0631d7b4c75dfbccef2b46ba2c846e47ed659dd90e60d166b93c8ef11a  ./include/linu
 21c0cebc3145d4fc7d41b52ccd20796e728bba39a98c63a5727339aa4e45d60a  ./include/linux/device-id/of.h
 ab992c909d1fbff2fc63d7ecad80063cddd604cdd946d5e58dc6efde886583ca  ./include/linux/device-id/pci.h
 414534e769dcb5d5036299c04c52c80978851c47ddfd83df8292d3c23e756085  ./include/linux/device-id/platform.h
+30ad4776c9340cf944d3e2c1b53b6d4eca9d721ed35a95c01fc8e2cc09fb0b30  ./include/linux/device-id/x86_cpu.h
 8dfc1771b63d9780e01ebb3b513921791bb96602ff9ea547af21520b6a45e007  ./include/linux/device.h
 c56924ace0e780c173adab88ef89568d58cfebad448cf9ffbb8e3787128ef689  ./include/linux/device/bus.h
 1b72b9f2e64f13cf18baa953a9c9c89281b8a32c240fffea9e57572caceb2e99  ./include/linux/device/class.h
@@ -561,6 +572,7 @@ ecd3b7768a16f41cbd3b550689dca977b3660e38bf64c1b608a800a64ad54042  ./include/linu
 4d03be35f75ceff399e0731ff558c4ee7bcc7b87736afdef222e57a0067879ec  ./include/linux/file.h
 6f8d93585a850bfc6205f82a670c266e41fb4c67be943a3bd1a4f88eda8504ae  ./include/linux/file_ref.h
 2cca3fbff1a9ab1492690f8b986f05e4f1209f40b0264c1894cbba35425e2571  ./include/linux/find.h
+987b248daad80ac79231d4f3aefc607e3c345440b04531a895ef05ac0cb35fa8  ./include/linux/firmware.h
 4731cdffa5ad2b8eda8ffad4320973fcb6187a6a9dc0b6ac7dbc6c5df0244bbc  ./include/linux/flex_proportions.h
 d1edf445823b43961c9424853b7b11a90ed94435a761179c1ce1fe81ea1ef66f  ./include/linux/folio_batch.h
 c50f29488eaebc3828d65571e1888a7efe50c3227b4a202892f2c2a459330e99  ./include/linux/folio_queue.h
@@ -599,6 +611,7 @@ cf83180733c5f9283367c990224ffef7de7526f132d23061337e8e04534aa7e5  ./include/linu
 a4173c9b275101e82b1e6ddff10aba498e9d528f570697f1ff102bd05e7fde38  ./include/linux/huge_mm.h
 f66d270c49ffa9e466b2785d2f0cb86ac44a74212cef9cd3feebba00e8dcd5d0  ./include/linux/hugetlb.h
 cefe7ef33814f1c04dc63e021fc6c811cd7f397c7d3fc52c5fc5aa888cb1f145  ./include/linux/hung_task.h
+655e875adf122f7c15f0f7a5213d17d4ee4db67ec355e1a5df7842d3d65ab102  ./include/linux/hwmon.h
 6b42750e48698129caa731d232b7704f39e53e196c864f59f295732baad6a479  ./include/linux/i2c.h
 03e3ecc24133b62811b559b4d39045a4929c99063b484a2f425662abef3c13c1  ./include/linux/idr.h
 671b53b2ac40ce16f146a55dac21ddf4c2c2186490b7b0ffff4e7ddb97122734  ./include/linux/if_ether.h
@@ -623,8 +636,10 @@ d2af33ba870c75bd7173a405ccd3d8f8c9d6e4eaea5422eccbd8abc1ff63f903  ./include/linu
 d2a7b810a8b0853878972dae1f2dcd1b35e936426847d504effe0911c90adf9f  ./include/linux/iosys-map.h
 7f64fc4bd85e8b666cb6a3050460104ee6786fbad803363b5f91ef0cf77a739f  ./include/linux/ipc.h
 2ef99bdad7b34c4c712aa814b229c772c0ab7fa8e115b295186a4d63d2c8e18f  ./include/linux/ipv6.h
+ba6d5be2f09d8a7bfd19752bfbbb80a0a19e43a32cd22ca210c2f534a9b728d4  ./include/linux/irq.h
 2a79e48c104c696d296b55e91e508212e221f52b597afe6a5160d0dd5645e1cd  ./include/linux/irq_work.h
 27f488817230873274bccc9e7caa46b534390209b1a16ea9566c71be12196193  ./include/linux/irq_work_types.h
+99e97bb5139ae578095a1f27f67e46868a16ada5e22892ed02266348229b8fee  ./include/linux/irqdesc.h
 290f2dbb4243d53df42c7b6e75ccf9636431c765b8885db7455f273bf19aecfe  ./include/linux/irqdomain.h
 06654bd44379d6fc143f518b8f635d44003a6012dcdfba9caedfed29e2b4d97d  ./include/linux/irqdomain_defs.h
 a75ca718d7055b83e41215e619c410b8cd646a6aa07ea7bf2eb272b07288efd2  ./include/linux/irqflags.h
@@ -675,6 +690,7 @@ a7d333aa54523820c05e032d4102e900e13750e917659b7d85799913b7c82dea  ./include/linu
 72822537bd6fd027403df29fcc36b962befc5b15f115de7a2e0f7ffc9655cb50  ./include/linux/latencytop.h
 28fdc924017ba93184cac351ee25440ea56768d01c8c1982a57b233dbd3e24e2  ./include/linux/lcm.h
 7cbfa7471651d48db68d5dbba311cd737e1ad59c0527ca5bc51be1cf0c3514e4  ./include/linux/leafops.h
+7b6356bf5a7c0203dd0a0276d24575ce24290ea4b1fc7817da8887732a9c0f35  ./include/linux/leds.h
 0ed7dfdba324e0ce1fc732cd580338a2535727cc6a2103af9fbe027601092e33  ./include/linux/limits.h
 0d5fc029a598ceed95ec81deb38e7de1ae275f55480a3825e95614a6a631db74  ./include/linux/linkage.h
 c79c0a9baccbaabf2f41fb4813819841a7ba2132cddfb751aee32f17d54b3ae9  ./include/linux/list.h
@@ -798,6 +814,7 @@ acdf06c29bf801b53b2be5bacfd5dd7c64d0e101ea39b114767ec7e852b95f2d  ./include/linu
 2e9d66ec3a6ae91ae35d1e2065e90f42116e48081c68456da56594656b6022eb  ./include/linux/poll.h
 27dc1d9a5ee5673c5cc7b11cca02c7c1759c17c5be47db5664dc7d85866b0388  ./include/linux/posix-timers.h
 8c3ffa63603808655a7e112038707f40d074c90b52ddfe3ff507d7a01634b722  ./include/linux/posix-timers_types.h
+8ccf63292c4bbbb68ffead37154f33fe97164785ccd530cf2b2f7017cd98bd7d  ./include/linux/power_supply.h
 6ea0da29077c11c6343c7713bbab3c3357d1bc004f2554bb8eb7f9dbe7c505e2  ./include/linux/prandom.h
 e14fa8d6e47c63e8edddf585cefc5b6f29cded4bb22b2acf1cb7695b04a2de2a  ./include/linux/preempt.h
 8594533565554a8d6286d61ccdf60b45a3d704c60aafa0638cbcc781038ae5fb  ./include/linux/prefetch.h
@@ -833,6 +850,7 @@ a408a7deab618f796ef0191334a84b3cdc78bc9fcb9a3d0d3b43cca660cd1206  ./include/linu
 71d15dca832e33d6125d31a82284bcd981fcce9e25c8565e93309eda2298f1f2  ./include/linux/rcuref.h
 b3a1d323264cb9aac263f8f13c5dbf5c310d70caa6df38d453a7e2427e728de3  ./include/linux/rcutree.h
 31ac3086e003b55c23bfe0e3793d83c3ca2dc9f96268a2da4828f59851a9e9eb  ./include/linux/rcuwait.h
+48cf7704d93c9799a869759587736aa84dfaa671a8a7075ce750deb809598a85  ./include/linux/reboot.h
 617d09a170e68e5d427da8ae30860cd9f2f2504ab5265ac5050bea7f61aa6961  ./include/linux/reciprocal_div.h
 8f7b1c18800413e2bdc09c6c78db4cf5a6f40f633b241e8bb5653c5bc90f7dfc  ./include/linux/ref_tracker.h
 fcfc732fc56a2e05da4d9b23d86904687860ecdac2e249ee95621db93b77d6fc  ./include/linux/refcount.h
@@ -1172,6 +1190,7 @@ bc68636a383418f235d3457e4b21cf27cefc7c7f3edea4c1f6706f1018db196f  ./include/uapi
 a84ea8a9eb063438511fbb200d4df0e052b5551b82a6bbed71fb02ea823a6adb  ./include/uapi/linux/ptrace.h
 7512a6620118fd2294f19a307f414b12473b87b29a94af4aefd28112539f901d  ./include/uapi/linux/quota.h
 294f92c49dccecb29b19b6ce44f3e87c89bd79315a36c53c6e7a29804d33c10f  ./include/uapi/linux/random.h
+24a1a120fe399f45d5278a4fdbea7c26fb22023daef1fed5ea5c9c1e6c8fb223  ./include/uapi/linux/reboot.h
 42f158b8dbdb7ad125a7d8c294e58a7f1a0a14107522fbaa2bb7fd92f1ba1922  ./include/uapi/linux/resource.h
 6367ed900ae7c0317719377c6c0f6f17e5fdd581a5aa5cb6f780ec1a86e02c14  ./include/uapi/linux/rtc.h
 6f6392e42969b301d203e10d9f446ad0377aecc2a15383b6fcfefd5081d46d78  ./include/uapi/linux/rtnetlink.h

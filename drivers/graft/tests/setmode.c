@@ -1,4 +1,5 @@
-/* setmode [rounds]: lists the screen sizes, then switches through all of them, draws in each and reads the picture back */
+/* setmode [rounds]: lists the screen sizes, then switches through all of them, draws in each and reads the picture back.
+ * It draws in a window of its own that lies on top. Straight on the screen, the desktop sometimes paints over a square. */
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,11 +13,14 @@ int main(int c, char **v)
     printf("\n%d sizes\n", n);
     for (r = 0; r < rounds; r++) for (i = 0; i < n; i++)
     {
-        HDC dc; int k, x, y, w = list[i].dmPelsWidth, h = list[i].dmPelsHeight, wrong = 0; LONG e;
+        HDC dc; HWND wnd; MSG msg; int k, x, y, w = list[i].dmPelsWidth, h = list[i].dmPelsHeight, wrong = 0; LONG e;
         list[i].dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
         e = ChangeDisplaySettingsA(&list[i], 0);
         if (e || GetSystemMetrics(SM_CXSCREEN) != w || GetSystemMetrics(SM_CYSCREEN) != h) { printf("%dx%d: refused (%ld)\n", w, h, e); bad++; continue; }
-        dc = GetDC(NULL);
+        wnd = CreateWindowExA(WS_EX_TOPMOST, "STATIC", "", WS_POPUP | WS_VISIBLE, 0, 0, w, h, NULL, NULL, NULL, NULL);
+        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&msg);
+        UpdateWindow(wnd);
+        dc = GetDC(wnd);
         for (k = 0; k < 40; k++)
         {
             RECT q; COLORREF col = RGB(rand() & 255, rand() & 255, rand() & 255); HBRUSH b = CreateSolidBrush(col);
@@ -24,7 +28,8 @@ int main(int c, char **v)
             q.left = x; q.top = y; q.right = x + 8; q.bottom = y + 8; FillRect(dc, &q, b); DeleteObject(b); GdiFlush();
             if (GetPixel(dc, x, y) != col || GetPixel(dc, x + 7, y + 7) != col) wrong++;
         }
-        ReleaseDC(NULL, dc);
+        ReleaseDC(wnd, dc);
+        DestroyWindow(wnd);
         if (wrong) { printf("%dx%d: %d of 40 squares wrong\n", w, h, wrong); bad++; }
     }
     ChangeDisplaySettingsA(NULL, 0);

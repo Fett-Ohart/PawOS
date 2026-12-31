@@ -5,6 +5,7 @@
   new-linux.py try LINUX [WORD...]    compile everything against it, outside the source tree, and list what's wrong
                                       WORD: only files with that in their name. --with-amd: AMD's driver too
   new-linux.py words LINUX            what is still missing, who asks for it, and which Linux file has it
+  new-linux.py join LINUX OUT.obj     after try --with-amd: AMD's whole driver as one file for -DGRAFT_AMD=
   new-linux.py take LINUX             copy exactly the files we need to linux/, unchanged, with their checksums
 
 LINUX is an unpacked linux-X.Y.tar.xz from kernel.org. Check its sha256 first. Work goes to $GRAFT_WORK (/tmp/graft-work).
@@ -158,6 +159,17 @@ def missing(linux):
     for w in words: print(f"  {w:42} {','.join(where[w][:2]) or '-':44} asked by {', '.join(sorted(asked[w])[:3])}{' ...' if len(asked[w]) > 3 else ''}")
 
 
+def join(linux, out):
+    """AMD's driver as one Windows object file, from what "try --with-amd" compiled"""
+    plan = json.load(open(WORK + '/plan.json'))
+    tiny = {f for fs in driver_files().values() for f in fs}
+    objs = [objname(s) for s in plan if s not in tiny]
+    whole = WORK + '/amd.o'
+    if subprocess.run(['/usr/bin/ld', '-r', '-T', KERNEL + '/linux.lds', '-o', whole] + objs).returncode: sys.exit('could not join them')
+    subprocess.run([sys.executable, GRAFT + '/tools/elf2coff.py', '--border', 'host_', '--entry', 'kpi_', whole, out], check=True)
+    print(f'{len(objs)} files joined: {os.path.getsize(out) >> 20} MB')
+
+
 def take(linux):
     dest = GRAFT + '/linux'
     need = {'COPYING', 'include/linux/compiler-version.h'}
@@ -210,9 +222,10 @@ def read_any(p): return open(p, encoding='utf-8', errors='replace').read()
 
 if __name__ == '__main__':
     a = [x for x in sys.argv[1:] if not x.startswith('--')]
-    if len(a) < 2 or a[0] not in ('settings', 'try', 'words', 'take'): sys.exit(__doc__)
+    if len(a) < 2 or a[0] not in ('settings', 'try', 'words', 'join', 'take') or (a[0] == 'join') != (len(a) == 3) and a[0] != 'try': sys.exit(__doc__)
     linux = os.path.abspath(a[1])
     if a[0] == 'settings': settings(linux)
+    elif a[0] == 'join': join(linux, os.path.abspath(a[2]))
     elif a[0] == 'try': sys.exit(compile_all(linux, a[2:], '--with-amd' in sys.argv) and 1)
     elif a[0] == 'words': missing(linux)
     else: take(linux)

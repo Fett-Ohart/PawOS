@@ -73,7 +73,7 @@ static void dev_say(const struct device *d, const char *kind, struct va_format *
 }
 #define SAY(fn, kind) void fn(const struct device *d, const char *fmt, ...) \
 	{ struct va_format v; va_list a; va_start(a, fmt); v.fmt = fmt; v.va = &a; dev_say(d, kind, &v); va_end(a); }
-SAY(_dev_err, KERN_ERR) SAY(_dev_warn, KERN_WARNING) SAY(_dev_info, KERN_INFO) SAY(_dev_notice, KERN_NOTICE)
+SAY(_dev_emerg, KERN_EMERG) SAY(_dev_err, KERN_ERR) SAY(_dev_warn, KERN_WARNING) SAY(_dev_info, KERN_INFO) SAY(_dev_notice, KERN_NOTICE)
 void _dev_printk(const char *level, const struct device *d, const char *fmt, ...)
 	{ struct va_format v; va_list a; va_start(a, fmt); v.fmt = fmt; v.va = &a; dev_say(d, level, &v); va_end(a); }
 int dev_err_probe(const struct device *d, int err, const char *fmt, ...)
@@ -86,7 +86,6 @@ struct resource ioport_resource = { .name = "ports", .end = 0xffff, .flags = IOR
 struct resource iomem_resource = { .name = "memory", .end = -1, .flags = IORESOURCE_MEM };
 static LIST_HEAD(pci_drivers); /* chained through driver.owner's neighbour, see below */
 struct pci_drv { struct list_head link; struct pci_driver *drv; };
-static struct pci_bus the_bus = { .name = "PCI" };
 
 int __pci_register_driver(struct pci_driver *drv, struct module *m, const char *name)
 {
@@ -114,35 +113,33 @@ const struct pci_device_id *pci_match_id(const struct pci_device_id *id, struct 
 	return NULL;
 }
 
-static void pci_dev_release(struct device *d) { kfree(to_pci_dev(d)); }
+struct pci_bus *graft_pci_bus(int nr);
+struct pci_dev *graft_pci_find(int bus, unsigned int devfn);
+struct pci_dev *graft_pci_new(struct pci_bus *b, unsigned int devfn);
+void graft_pci_setup(struct pci_dev *d);
 
 /* Finds the Linux driver for a card and starts it. Returns the device or an error pointer. */
-struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in)
+struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early)
 {
-	struct pci_dev *p = kzalloc(sizeof(*p), GFP_KERNEL);
+	struct pci_dev *p = graft_pci_find(in->bus, in->devfn);
 	struct pci_drv *e;
 	int i, err = -ENODEV;
 
-	if (!p) return ERR_PTR(-ENOMEM);
+	if (!p) { /* NT knows a card that the bus itself doesn't show us */
+		p = graft_pci_new(graft_pci_bus(in->bus), in->devfn);
+		if (!p) return ERR_PTR(-ENOMEM);
+		graft_pci_setup(p);
+	}
 	p->vendor = in->vendor; p->device = in->device;
 	p->subsystem_vendor = in->subvendor; p->subsystem_device = in->subdevice;
 	p->class = in->class_rev >> 8; p->revision = in->class_rev;
-	p->devfn = in->devfn; p->irq = in->irq;
-	the_bus.number = in->bus;
-	p->bus = &the_bus;
-	p->dma_mask = DMA_BIT_MASK(32);
-	p->current_state = PCI_D0;
+	p->irq = in->irq;
+	if (early) *early = p; /* the first interrupt may come before the driver is done starting */
 	for (i = 0; i < KPI_BARS; i++) {
 		if (!in->bar[i].length) continue;
 		p->resource[i] = (struct resource){ .name = "bar", .start = in->bar[i].start, .end = in->bar[i].start + in->bar[i].length - 1,
 			.flags = in->bar[i].is_io ? IORESOURCE_IO : IORESOURCE_MEM };
 	}
-	device_initialize(&p->dev);
-	p->dev.bus = &pci_bus_type;
-	p->dev.release = pci_dev_release;
-	p->dev.dma_mask = &p->dma_mask;
-	p->dev.coherent_dma_mask = DMA_BIT_MASK(32);
-	dev_set_name(&p->dev, "0000:%02x:%02x.%d", in->bus, PCI_SLOT(in->devfn), PCI_FUNC(in->devfn));
 	err = device_add(&p->dev);
 	err = -ENODEV;
 	list_for_each_entry(e, &pci_drivers, link) {
@@ -156,15 +153,29 @@ struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in)
 		p->driver = NULL;
 		p->dev.driver = NULL;
 	}
-	device_unregister(&p->dev);
+	if (early) *early = NULL;
+	device_del(&p->dev);
+	pci_dev_put(p);
 	return ERR_PTR(err);
 }
 void graft_pci_remove(struct pci_dev *p)
 {
 	if (p->driver->remove) p->driver->remove(p);
 	devres_release_all(&p->dev);
-	device_unregister(&p->dev);
+	p->driver = NULL;
+	p->dev.driver = NULL;
+	device_del(&p->dev);
+	pci_dev_put(p);
 }
+BORDER int kpi_pci_probe(const struct kpi_pci_info *in, void **dev) { return PTR_ERR_OR_ZERO(graft_pci_probe(in, dev)); }
+BORDER int kpi_pci_knows(const struct kpi_pci_info *in)
+{
+	struct pci_dev like = { .vendor = in->vendor, .device = in->device, .subsystem_vendor = in->subvendor, .subsystem_device = in->subdevice, .class = in->class_rev >> 8 };
+	struct pci_drv *e;
+	list_for_each_entry(e, &pci_drivers, link) if (pci_match_id(e->drv->id_table, &like)) return 1;
+	return 0;
+}
+BORDER void kpi_pci_remove(void *dev) { graft_pci_remove(dev); }
 
 /* NT has switched the card on and reserved its addresses before we come in */
 int pcim_enable_device(struct pci_dev *p) { return 0; }

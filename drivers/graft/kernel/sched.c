@@ -164,8 +164,14 @@ struct task_struct *graft_current(void)
 void __put_task_struct(struct task_struct *t) { }
 
 /* Our own threads say goodbye, so that a later thread at the same address doesn't inherit their task */
-static void task_exit(void) { WRITE_ONCE(((struct graft_task *)current)->id, NULL); }
-static void task_enter(void) { task_exit(); (void)current; }
+static noinline void task_exit(void)
+{
+	void *id = host_thread_id();
+	struct graft_task *g;
+	for (g = smp_load_acquire(&tasks[hash_ptr(id, 8)]); g; g = g->next) if (g->id == id) WRITE_ONCE(g->id, NULL);
+}
+/* The compiler asks for "current" only once in a function. So nothing here may ask before the old one is gone. */
+static noinline struct graft_task *task_enter(void) { task_exit(); return (struct graft_task *)current; }
 
 /* Sleeps until somebody wakes this thread. ns 0: without a limit */
 static void task_sleep(u64 until_ns)
@@ -477,7 +483,16 @@ struct workqueue_struct {
 struct workqueue_struct *system_wq, *system_percpu_wq, *system_long_wq, *system_unbound_wq, *system_highpri_wq,
 	*system_dfl_wq, *system_freezable_wq, *system_power_efficient_wq;
 
-#define WORK_WQ(w) ((struct workqueue_struct *)(atomic_long_read(&(w)->data) & WORK_STRUCT_PWQ_MASK))
+/* Which queue it was last on. Linux's field holds something else until the first time. */
+static struct workqueue_struct *WORK_WQ(struct work_struct *w)
+{
+	long d = atomic_long_read(&w->data);
+	return d & WORK_STRUCT_PWQ ? (struct workqueue_struct *)(d & WORK_STRUCT_PWQ_MASK) : NULL;
+}
+/* "Take no more of this work" is counted in four bits of the same field that Linux needs for other things */
+#define OFF_ONE (1L << WORK_STRUCT_COLOR_SHIFT)
+#define OFF_ALL (((1L << WORK_STRUCT_COLOR_BITS) - 1) << WORK_STRUCT_COLOR_SHIFT)
+static bool work_off(struct work_struct *w) { return atomic_long_read(&w->data) & OFF_ALL; }
 
 static bool work_running(struct workqueue_struct *wq, struct work_struct *w)
 {
@@ -497,7 +512,7 @@ static struct work_struct *work_next(struct workqueue_struct *wq)
 static BORDER void wq_thread(void *arg)
 {
 	struct workqueue_struct *wq = arg;
-	struct graft_task *me = (task_enter(), (struct graft_task *)current);
+	struct graft_task *me = task_enter();
 	unsigned long f;
 	int slot;
 
@@ -569,8 +584,10 @@ struct workqueue_struct *alloc_workqueue_noprof(const char *fmt, unsigned int fl
 bool queue_work_on(int cpu, struct workqueue_struct *wq, struct work_struct *w)
 {
 	unsigned long f;
-	long old = atomic_long_fetch_or(WORK_STRUCT_PENDING, &w->data);
+	long old;
 
+	if (work_off(w)) return false;
+	old = atomic_long_fetch_or(WORK_STRUCT_PENDING, &w->data);
 	if (old & WORK_STRUCT_PENDING) return false;
 	raw_spin_lock_irqsave(&wq->lock, f);
 	atomic_long_set(&w->data, (long)wq | WORK_STRUCT_PENDING | WORK_STRUCT_PWQ);
@@ -633,6 +650,7 @@ void delayed_work_timer_fn(struct timer_list *t)
 
 bool queue_delayed_work_on(int cpu, struct workqueue_struct *wq, struct delayed_work *d, unsigned long delay)
 {
+	if (work_off(&d->work)) return false;
 	if (!delay) return queue_work_on(cpu, wq, &d->work);
 	if (atomic_long_fetch_or(WORK_STRUCT_PENDING, &d->work.data) & WORK_STRUCT_PENDING) return false;
 	d->wq = wq;
@@ -654,6 +672,12 @@ bool cancel_delayed_work_sync(struct delayed_work *d)
 	bool was = delayed_take_back(d);
 	flush_work(&d->work);
 	return was;
+}
+bool disable_delayed_work_sync(struct delayed_work *d) { atomic_long_add(OFF_ONE, &d->work.data); return cancel_delayed_work_sync(d); }
+bool enable_delayed_work(struct delayed_work *d)
+{
+	if (!work_off(&d->work)) return false;
+	return !(atomic_long_sub_return(OFF_ONE, &d->work.data) & OFF_ALL);
 }
 bool mod_delayed_work_on(int cpu, struct workqueue_struct *wq, struct delayed_work *d, unsigned long delay)
 {
@@ -682,8 +706,27 @@ struct work_struct *current_work(void) { return ((struct graft_task *)current)->
 static BORDER void each_cpu_fn(void *arg) { struct work_struct w; INIT_WORK_ONSTACK(&w, (work_func_t)arg); ((work_func_t)arg)(&w); }
 int schedule_on_each_cpu(work_func_t fn) { host_on_each_cpu(each_cpu_fn, fn); return 0; }
 
-static void irq_work_kick(struct work_struct *w) { }
-bool irq_work_queue(struct irq_work *w) { w->func(w); return true; } /* at once: our log can be called from anywhere */
+/* "Not here, but right after": asked under a lock, done by the timer's DPC a moment later */
+static LLIST_HEAD(irq_works);
+static host_opaque irq_work_dpc;
+static BORDER void irq_works_run(void *arg)
+{
+	struct irq_work *w, *n;
+	llist_for_each_entry_safe(w, n, llist_reverse_order(llist_del_all(&irq_works)), node.llist) {
+		atomic_andnot(IRQ_WORK_PENDING, &w->node.a_flags);
+		smp_mb__after_atomic();
+		w->func(w);
+		atomic_andnot(IRQ_WORK_BUSY, &w->node.a_flags);
+	}
+}
+bool irq_work_queue(struct irq_work *w)
+{
+	if (atomic_fetch_or(IRQ_WORK_PENDING | IRQ_WORK_BUSY, &w->node.a_flags) & IRQ_WORK_PENDING) return false;
+	llist_add(&w->node.llist, &irq_works);
+	host_dpc_queue(&irq_work_dpc);
+	return true;
+}
+void irq_work_sync(struct irq_work *w) { while (atomic_read(&w->node.a_flags) & IRQ_WORK_BUSY) cpu_relax(); }
 
 /* ---- Threads made by Linux code ---- */
 
@@ -750,6 +793,8 @@ int kthread_stop(struct task_struct *t)
 }
 bool kthread_should_stop(void) { struct kthread_start *s = KT(current); return s && READ_ONCE(s->stop); }
 bool kthread_should_stop_or_park(void) { return kthread_should_stop(); }
+unsigned long __usecs_to_jiffies(const unsigned int u) { return DIV_ROUND_UP(u, USEC_PER_MSEC); }
+unsigned long msleep_interruptible(unsigned int ms) { msleep(ms); return 0; }
 void yield(void) { if (host_irql() < 2) host_msleep(0); }
 char *__get_task_comm(char *to, size_t n, struct task_struct *t) { strscpy(to, t->comm, n); return to; }
 
@@ -929,7 +974,27 @@ void synchronize_srcu(struct srcu_struct *s) { readers_wait(&srcu); }
 void graft_sched_init(void)
 {
 	host_timer_init(&timer_host, timers_run, NULL);
+	host_dpc_init(&irq_work_dpc, irq_works_run, NULL);
 	system_wq = system_percpu_wq = system_dfl_wq = system_highpri_wq = system_freezable_wq = system_power_efficient_wq = wq_new("events", 4);
 	system_unbound_wq = wq_new("events_unbound", 4);
 	system_long_wq = wq_new("events_long", 2);
 }
+/* After every driver's exit function. Nothing may ask for a thread, a timer or RCU any more. */
+void graft_sched_end(void)
+{
+	struct workqueue_struct *q[] = { system_wq, system_unbound_wq, system_long_wq };
+	int i;
+	unsigned int n = 0;
+	for (i = 0; i < ARRAY_SIZE(q); i++) destroy_workqueue(q[i]);
+	host_timer_cancel(&timer_host);
+	host_dpc_flush();
+	if (!list_empty(&timers) || !list_empty(&hrtimers)) printk("graft: somebody left a timer running\n");
+	host_threads_wait();
+	for (i = 0; i < ARRAY_SIZE(tasks); i++) {
+		struct graft_task *g, *next;
+		for (g = tasks[i]; g; g = next) { next = g->next; kfree(g->kt); host_free(g); n++; }
+		tasks[i] = NULL;
+	}
+	printk("graft: %u tasks put away\n", n);
+}
+void __local_bh_enable_ip(unsigned long ip, unsigned int cnt) { preempt_count_sub(cnt); } /* NT runs its DPCs by itself once it may */

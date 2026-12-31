@@ -104,7 +104,7 @@ struct kpi_pci_info
     h_u16 vendor, device, subvendor, subdevice;
     h_u32 class_rev;            /* config dword 8: class << 8 | revision */
     h_u32 bus, devfn;
-    h_u32 irq;                  /* for messages only */
+    h_u32 irq;                  /* Linux only uses it as a name for the interrupt */
     struct
     {
         h_u64 start;
@@ -149,6 +149,7 @@ BORDER int host_cpu(void);
 BORDER int host_cpu_count(void);
 BORDER int host_irql(void);                             /* 0 = normal thread, 2 = NT may not switch threads */
 BORDER int host_thread_start(host_fn fn, void *arg);
+BORDER void host_threads_wait(void);                    /* until every thread that was started has really ended */
 BORDER void host_event_init(host_opaque *e);
 BORDER void host_event_set(host_opaque *e);
 BORDER void host_event_wait(host_opaque *e, h_u64 ms);  /* ms 0: as long as it takes */
@@ -186,7 +187,7 @@ BORDER int kpi_irq_quiet(void *dev);
 BORDER void kpi_irq_work(void *dev);
 
 /* For drivers without a glue of their own, and for tests */
-BORDER void *kpi_pci_probe(const struct kpi_pci_info *info, void **error);
+BORDER int kpi_pci_knows(const struct kpi_pci_info *info);           /* 1: this driver is for cards like that */
+BORDER int kpi_pci_probe(const struct kpi_pci_info *info, void **dev); /* 0: runs. *dev is set before the driver starts */
 BORDER void kpi_pci_remove(void *dev);
-BORDER void kpi_end(void);                               /* every driver's exit function, last one first */
-BORDER int kpi_test(int stage);
+BORDER void kpi_end(void);                               /* the opposite of kpi_start. The driver may go after host_threads_wait() */

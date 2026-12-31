@@ -130,3 +130,4 @@ lib/xarray.c
 mm/list_lru.c
 mm/mempool.c
 mm/util.c
+arch/x86/lib/cpu.c

@@ -5,17 +5,22 @@ sits a thin layer of our own code that answers every question the driver asks: "
 seconds", "here is a packet". No Linux runs underneath, and there is no virtual machine. The driver is an ordinary
 `.sys` file in the PawOS kernel and talks straight to the hardware.
 
-First patient: `lxe100.sys`, Linux 6.12.124's `e100` driver for Intel PRO/100 network cards (1997 to about 2006).
+Linux version: **7.4** (the newest stable one on December 31, 2026; `linux/VERSION` says it).
+
+First patient: `lxe100.sys`, Linux's `e100` driver for Intel PRO/100 network cards (1997 to about 2006).
 ReactOS has no driver for these.
 
 Second patient: `lxbochs.sys`, Linux's `bochs` driver for the graphics card of QEMU and Bochs virtual machines, together
 with Linux's whole graphics core (DRM) and its memory manager (TTM). AMD's driver stands on the same two.
 
+Third, still in the waiting room: `lxamdgpu.sys`, AMD's driver. It builds whole, starts, finds no card and leaves again. It has never met
+a card. See [amd-count.md](amd-count.md).
+
 ## What is where
 
 | Folder | What it is | Whose |
 |---|---|---|
-| `linux-6.12.124/` | Files copied from Linux. **Never edit them.** `sha256sum -c SHA256SUMS` proves it. | Linux |
+| `linux/` | Files copied from Linux. **Never edit them.** `sha256sum -c SHA256SUMS` proves it. | Linux |
 | `include/linux/` | Signposts: every Linux header name leads to `graft/linuxkpi.h` | ours |
 | `include/graft/linuxkpi.h` | The Linux words the drivers know: types, locks, registers, packets | ours |
 | `include/graft/host.h` | The border. The only file both the Linux side and the NT side may read | ours |
@@ -24,11 +29,15 @@ with Linux's whole graphics core (DRM) and its memory manager (TTM). AMD's drive
 | `ndis/ndis_glue.c` | Makes a Linux network driver look like a normal NT one (NDIS 5) | ours |
 | `tools/elf2coff.py` | Turns what the Linux compiler makes into an object file our linker takes | ours |
 | `e100/` | Name, card list (`.inf`) and build recipe of the first driver | ours |
-
 | `kernel/` | The newer, bigger translator: Linux's **real** headers, and our code only where Linux touches the processor, threads, memory or devices | ours |
 | `kernel/include/` | Our stand-ins for the few headers that must be different here, and Linux's build settings (`graft/config.h`) | ours |
 | `kernel/generated/` | Headers Linux's own build makes with those settings | made by Linux's build |
-| `kernel/files.txt` | Which Linux files every graphics driver brings along (127) | ours |
+| `kernel/files.txt`, `files-amd.txt` | Which Linux files every graphics driver brings along, and what AMD's needs on top | ours |
+| `kernel/settings.txt` | How we set Linux's own setup program | ours |
+| `tools/new-linux.py` | Moves the graft to another Linux version, and builds AMD's driver | ours |
+| `plain/plain_glue.c` | The plainest frame for a Linux driver, for trying one out: start and stop it like a service | ours |
+| `edu/` | Our test driver for QEMU's practice card (`-device edu`) | ours |
+| `amdgpu/` | Build recipe for AMD's driver. Its files aren't here | ours |
 | `video/video_glue.c` | Makes a Linux graphics driver look like a normal NT one (video miniport) | ours |
 | `bochs/` | Name, card list and build recipe of the second driver | ours |
 
@@ -69,17 +78,36 @@ calls anything beyond that border, and keeps its names private.
 
 ## Adding another network driver
 
-1. Copy its files, unchanged, into `linux-6.12.124/` at the same path as in Linux, and update `SHA256SUMS`.
+1. Copy its files, unchanged, into `linux/` at the same path as in Linux, and update `SHA256SUMS`.
 2. Make a folder like `e100/` with `add_grafted_net_driver(...)`, an `.inf` with its device ids, and an `.rc`.
 3. Build (`ninja lxe100` builds just that one). Whatever is missing goes into `linuxkpi.h` or `linuxkpi.c`, never into the driver.
+
+## Moving to a newer Linux
+
+Fetch `linux-X.Y.tar.xz` and `sha256sums.asc` from kernel.org, compare, unpack. For AMD, run Linux's setup once in that folder with
+`DRM_AMDGPU` on. Then, in this folder:
+
+1. `python3 tools/new-linux.py settings LINUX` asks Linux's setup program for our settings.
+2. `python3 tools/new-linux.py try LINUX` compiles everything outside this folder and lists what no longer fits. Mend that in
+   `kernel/`, `include/graft/` or the two lists, never in Linux's files.
+3. `python3 tools/new-linux.py words LINUX` lists words that are new and still missing.
+4. `python3 tools/new-linux.py take LINUX` copies exactly the files we need into `linux/`, with checksums.
+5. Build, and run the tests in STATUS.md. If they don't pass, `git revert` brings the old version back.
+
+The first such move, from 6.12 to 7.4, took one night. The last state on 6.12.124 is commit 4242ea46.
+
+## Building AMD's driver
+
+`python3 tools/new-linux.py try LINUX --with-amd`, then `... join LINUX amd.obj`, then build with `-DGRAFT_AMD=/path/to/amd.obj`.
+Try it with `tests/load.c`: `load lxamdgpu d:\lxamdgpu.sys 5` starts and stops it five times.
 
 ## Not there yet
 
 - 64-bit builds with GCC only, on a Linux PC that has its own gcc, ld and Python 3. The folder is skipped for 32-bit and for Microsoft's compiler.
 - Graphics: no 3D, no hardware cursor, no sleep, one screen, 32-bit colour only.
-- Firmware files: `request_firmware()` always says "not found". Two card versions (82551 revisions 15 and 16) need one and won't
+- Firmware files: the newer translator reads them from `system32\drivers\firmware`, the network driver's older one always says "not found". Two card versions (82551 revisions 15 and 16) need one and won't
   start. The others only lose a speed-up.
-- Sleep and wake, waking the PC over the network, jumbo frames, checksum offload, MSI interrupts.
+- Sleep and wake, waking the PC over the network, jumbo frames, checksum offload, more than one interrupt per card.
 - Every packet is copied once in each direction. Simple and safe, but not the fastest.
 - The Linux side has no unwind data, so a debugger can't trace a crash back through it.
 - One driver per `.sys` file, and each carries its own copy of the layer.
@@ -91,5 +119,5 @@ CMake options for tests in QEMU: `GRAFT_DEBUGCON` copies the driver's messages t
 
 ## Licence
 
-The Linux files are GPL-2.0-only (`linux-6.12.124/COPYING`), so everything linked together with them is too. That fits
+The Linux files are GPL-2.0-only (`linux/COPYING`), so everything linked together with them is too. That fits
 ReactOS (GPL-2.0-or-later). Whoever gets the `.sys` file must be able to get this source.

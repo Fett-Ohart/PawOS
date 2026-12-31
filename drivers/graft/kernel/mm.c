@@ -14,6 +14,8 @@
 #include <linux/scatterlist.h>
 #include <linux/hash.h>
 #include <linux/jump_label.h>
+#include <linux/irq_work.h>
+#include <linux/workqueue.h>
 #include <graft/host.h>
 #include "mm/internal.h"
 
@@ -52,17 +54,24 @@ void memcpy_fromio(void *d, const volatile void __iomem *s, size_t n) { memcpy(d
 void memcpy_toio(volatile void __iomem *d, const void *s, size_t n) { memcpy((void *)d, s, n); }
 void memset_io(volatile void __iomem *d, int c, size_t n) { memset((void *)d, c, n); }
 
-/* ---- kmalloc: NT's nonpaged pool, plus a note in front that says how big it was ---- */
+/*
+ * ---- NT's nonpaged pool, plus a note in front that says how big it was ----
+ * For what has no struct page: "virtual" memory, our own notes, and kmalloc when no page can be had right now.
+ */
 
-struct note { void *raw; size_t size; };
+struct note { struct list_head all; void *raw; size_t size; };
 #define NOTE(p) ((struct note *)(p) - 1)
 
 struct kmem_cache { unsigned int size, align; void (*ctor)(void *); const char *name; };
 kmem_buckets kmalloc_caches[NR_KMALLOC_TYPES]; /* read by Linux's inline code, but only handed back to us */
 
+static LIST_HEAD(pieces); /* handed out and not given back, so that nothing stays behind when the driver goes */
+static DEFINE_RAW_SPINLOCK(pieces_lock);
+
 static void *get(size_t size, size_t align)
 {
 	void *raw, *p;
+	unsigned long f;
 
 	if (!size) return ZERO_SIZE_PTR;
 	if (size > KMALLOC_MAX_SIZE * 64UL) return NULL;
@@ -74,38 +83,139 @@ static void *get(size_t size, size_t align)
 	p = PTR_ALIGN(raw + sizeof(struct note), align);
 	NOTE(p)->raw = raw;
 	NOTE(p)->size = size;
+	raw_spin_lock_irqsave(&pieces_lock, f);
+	list_add(&NOTE(p)->all, &pieces);
+	raw_spin_unlock_irqrestore(&pieces_lock, f);
 	return p;
 }
 
-void kfree(const void *p)
+static struct page *pages_get(gfp_t gfp, unsigned int order);
+
+static void put(const void *p)
 {
-	void *raw;
-	if (ZERO_OR_NULL_PTR(p)) return;
-	raw = NOTE(p)->raw;
+	void *raw = NOTE(p)->raw;
+	unsigned long f;
 	if (!raw) panic("graft: freed twice: %px\n", p);
+	raw_spin_lock_irqsave(&pieces_lock, f);
+	list_del(&NOTE(p)->all);
+	raw_spin_unlock_irqrestore(&pieces_lock, f);
 	NOTE(p)->raw = NULL;
 	host_free(raw);
 }
-size_t ksize(const void *p) { return ZERO_OR_NULL_PTR(p) ? 0 : NOTE(p)->size; }
-size_t kmalloc_size_roundup(size_t n) { return n; }
 
-void *__kmalloc_noprof(size_t n, gfp_t f) { return get(n, 8); }
-void *__kmalloc_node_noprof(size_t n, gfp_t f, int node) { return get(n, 8); }
-void *__kmalloc_cache_noprof(struct kmem_cache *s, gfp_t f, size_t n) { return get(n, 8); }
-void *__kmalloc_cache_node_noprof(struct kmem_cache *s, gfp_t f, int node, size_t n) { return get(n, 8); }
-void *__kmalloc_node_track_caller_noprof(size_t n, gfp_t f, int node, unsigned long c) { return get(n, 8); }
-void *__kmalloc_large_noprof(size_t n, gfp_t f) { return get(n, 8); }
-void *__kmalloc_large_node_noprof(size_t n, gfp_t f, int node) { return get(n, 8); }
+/*
+ * ---- kmalloc: cut from real pages, so that a card can be told where it is ----
+ * Eight shelves, 16 bytes to 2 KB, each piece aligned to its size. Anything bigger is whole pages.
+ * A page on a shelf keeps in its struct page: lru the shelf's list, private the first free piece,
+ * mapping the shelf, __folio_index how many pieces are out.
+ */
+struct shelf { raw_spinlock_t lock; struct list_head open; };
+static struct shelf shelves[8];
+static atomic_long_t out = ATOMIC_LONG_INIT(0);
+#define SHELF(p) ((struct shelf *)(p)->mapping)
+#define SHELF_SIZE(s) (16u << ((s) - shelves))
+
+static void *shelf_get(struct shelf *s, gfp_t gfp)
+{
+	struct page *p, *extra = NULL;
+	unsigned int size = SHELF_SIZE(s), at;
+	unsigned long f;
+	void *v;
+
+	raw_spin_lock_irqsave(&s->lock, f);
+	if (list_empty(&s->open)) {
+		raw_spin_unlock_irqrestore(&s->lock, f);
+		extra = pages_get(gfp & ~(__GFP_ZERO | __GFP_COMP), 0);
+		if (!extra) return NULL;
+		v = graft_page_to_virt(extra);
+		for (at = 0; at < PAGE_SIZE; at += size) *(void **)(v + at) = at + size < PAGE_SIZE ? v + at + size : NULL;
+		extra->private = (unsigned long)v;
+		extra->mapping = (void *)s;
+		extra->__folio_index = 0;
+		raw_spin_lock_irqsave(&s->lock, f);
+		list_add(&extra->lru, &s->open);
+	}
+	p = list_first_entry(&s->open, struct page, lru);
+	v = (void *)p->private;
+	p->private = *(unsigned long *)v;
+	p->__folio_index++;
+	if (!p->private) list_del_init(&p->lru);
+	raw_spin_unlock_irqrestore(&s->lock, f);
+	return v;
+}
+static void shelf_put(struct shelf *s, struct page *p, void *v)
+{
+	unsigned long f;
+	bool empty;
+	raw_spin_lock_irqsave(&s->lock, f);
+	if ((void *)p->private == v || !p->__folio_index) panic("graft: freed twice: %px\n", v);
+	if (!p->private) list_add(&p->lru, &s->open);
+	*(unsigned long *)v = p->private;
+	p->private = (unsigned long)v;
+	empty = !--p->__folio_index && !list_is_singular(&s->open); /* one empty page may stay */
+	if (empty) list_del_init(&p->lru);
+	raw_spin_unlock_irqrestore(&s->lock, f);
+	if (empty) { p->mapping = NULL; __free_pages(p, 0); }
+}
+
+static void *km(size_t n, size_t align, gfp_t gfp)
+{
+	size_t size = max(n, align);
+	void *v;
+
+	if (!n) return ZERO_SIZE_PTR;
+	if (size <= PAGE_SIZE / 2) {
+		int i = size <= 16 ? 0 : fls(size - 1) - 4;
+		v = shelf_get(&shelves[i], gfp);
+		size = SHELF_SIZE(&shelves[i]);
+	} else if (size <= PAGE_SIZE << 9) {
+		struct page *p = pages_get((gfp | __GFP_COMP) & ~__GFP_ZERO, get_order(size));
+		v = p ? graft_page_to_virt(p) : NULL;
+		size = PAGE_ALIGN(size); /* zeroing all of 2 MB for 1.1 would only cost time */
+	} else v = NULL;
+	if (!v) return gfp & (__GFP_DMA | __GFP_DMA32) ? NULL : get(n, max(align, 8UL));
+	atomic_long_inc(&out);
+	if (gfp & __GFP_ZERO) memset(v, 0, size);
+	return v;
+}
+void kfree(const void *v)
+{
+	struct page *p;
+	if (ZERO_OR_NULL_PTR(v)) return;
+	p = graft_virt_to_page(v);
+	if (!p) { put(v); return; }
+	atomic_long_dec(&out);
+	p = compound_head(p);
+	if (SHELF(p)) shelf_put(SHELF(p), p, (void *)v); else __free_pages(p, compound_order(p));
+}
+size_t ksize(const void *v)
+{
+	struct page *p;
+	if (ZERO_OR_NULL_PTR(v)) return 0;
+	p = graft_virt_to_page(v);
+	if (!p) return NOTE(v)->size;
+	p = compound_head(p);
+	return SHELF(p) ? SHELF_SIZE(SHELF(p)) : PAGE_SIZE << compound_order(p);
+}
+size_t kmalloc_size_roundup(size_t n) { return !n || n > PAGE_SIZE << 9 ? n : n <= 16 ? 16 : roundup_pow_of_two(n); }
+
+void *__kmalloc_noprof(size_t n, gfp_t f) { return km(n, 8, f); }
+void *__kmalloc_node_noprof(size_t n, gfp_t f, int node) { return km(n, 8, f); }
+void *__kmalloc_cache_noprof(struct kmem_cache *s, gfp_t f, size_t n) { return km(n, 8, f); }
+void *__kmalloc_cache_node_noprof(struct kmem_cache *s, gfp_t f, int node, size_t n) { return km(n, 8, f); }
+void *__kmalloc_node_track_caller_noprof(size_t n, gfp_t f, int node, unsigned long c) { return km(n, 8, f); }
+void *__kmalloc_large_noprof(size_t n, gfp_t f) { return km(n, 8, f); }
+void *__kmalloc_large_node_noprof(size_t n, gfp_t f, int node) { return km(n, 8, f); }
 void *krealloc_node_align_noprof(const void *p, size_t n, unsigned long align, gfp_t f, int node)
 {
 	void *q;
 	if (!n) { kfree(p); return ZERO_SIZE_PTR; }
-	if (!ZERO_OR_NULL_PTR(p) && n <= NOTE(p)->size) { NOTE(p)->size = n; return (void *)p; }
-	q = get(n, max(align, 8UL));
-	if (q && !ZERO_OR_NULL_PTR(p)) { memcpy(q, p, NOTE(p)->size); kfree(p); }
+	if (n <= ksize(p) && IS_ALIGNED((unsigned long)p, max(align, 1UL))) return (void *)p;
+	q = n > PAGE_SIZE * 8 ? get(n, max(align, 8UL)) : km(n, max(align, 8UL), f);
+	if (q && !ZERO_OR_NULL_PTR(p)) { memcpy(q, p, min(n, ksize(p))); kfree(p); }
 	return q;
 }
-void *__kvmalloc_node_noprof(size_t n, unsigned long align, gfp_t f, int node) { return get(n, max(align, 8UL)); }
+void *__kvmalloc_node_noprof(size_t n, unsigned long align, gfp_t f, int node) { return n > PAGE_SIZE * 8 ? get(n, max(align, 8UL)) : km(n, max(align, 8UL), f); }
 void *kvrealloc_node_align_noprof(const void *p, size_t n, unsigned long align, gfp_t f, int node) { return krealloc_node_align_noprof(p, n, align, f, node); }
 void kvfree(const void *p) { kfree(p); }
 
@@ -121,14 +231,14 @@ struct kmem_cache *__kmem_cache_create_args(const char *name, unsigned int size,
 }
 void *kmem_cache_alloc_noprof(struct kmem_cache *s, gfp_t f)
 {
-	void *p = get(s->size, s->align);
+	void *p = km(s->size, s->align, f);
 	if (p && s->ctor) s->ctor(p);
 	return p;
 }
 void *kmem_cache_alloc_lru_noprof(struct kmem_cache *s, struct list_lru *l, gfp_t f) { return kmem_cache_alloc_noprof(s, f); }
 void kmem_cache_free(struct kmem_cache *s, void *p) { kfree(p); }
 unsigned int kmem_cache_size(struct kmem_cache *s) { return s->size; }
-void kmem_cache_destroy(struct kmem_cache *s) { kfree(s); }
+void kmem_cache_destroy(struct kmem_cache *s) { if (s) put(s); }
 
 kmem_buckets *kmem_buckets_create(const char *name, slab_flags_t f, unsigned int o, unsigned int u, void (*ctor)(void *)) { return NULL; } /* all share one pool */
 
@@ -161,6 +271,7 @@ struct block {
 static struct block *blocks, *by_pfn[256];
 static DEFINE_SPINLOCK(blocks_lock);
 static DEFINE_MUTEX(grow_lock);
+static unsigned int pages_free;
 
 static struct block *block_new(u64 max_phys)
 {
@@ -173,11 +284,12 @@ static struct block *block_new(u64 max_phys)
 	b = get(sizeof(*b), BLOCK_ALIGN);
 	if (!b) return NULL;
 	b->va = host_block_alloc(BLOCK_PAGES * PAGE_SIZE, max_phys);
-	if (!b->va) { printk("graft: NT has no whole 2 MB block left\n"); kfree(b); return NULL; }
+	if (!b->va) { printk("graft: NT has no whole 2 MB block left\n"); put(b); return NULL; }
 	b->pfn = host_phys(b->va) >> PAGE_SHIFT;
 	b->free = BLOCK_PAGES;
 	for (i = 0; i < BLOCK_PAGES; i++) atomic_set(&b->pages[i]._mapcount, -1);
 	spin_lock_irqsave(&blocks_lock, f);
+	pages_free += BLOCK_PAGES;
 	b->next = blocks;
 	blocks = b;
 	b->next_hash = by_pfn[(b->pfn / BLOCK_PAGES) & 255];
@@ -185,6 +297,17 @@ static struct block *block_new(u64 max_phys)
 	spin_unlock_irqrestore(&blocks_lock, f);
 	return b;
 }
+
+/* Under a lock nobody can ask NT for more. So fetch the next block before the last one is full. */
+static void grow_fn(struct work_struct *w)
+{
+	mutex_lock(&grow_lock);
+	if (READ_ONCE(pages_free) < 256) block_new(DMA_BIT_MASK(32));
+	mutex_unlock(&grow_lock);
+}
+static DECLARE_WORK(grow_work, grow_fn);
+static void grow_soon(struct irq_work *w) { queue_work(system_wq, &grow_work); }
+static DEFINE_IRQ_WORK(grow_kick, grow_soon);
 
 static struct page *take(unsigned int order, u64 max_phys)
 {
@@ -200,13 +323,16 @@ static struct page *take(unsigned int order, u64 max_phys)
 		if (i >= BLOCK_PAGES) continue;
 		bitmap_set(b->used, i, n);
 		b->free -= n;
+		pages_free -= n;
 		p = &b->pages[i];
 	}
+	i = pages_free;
 	spin_unlock_irqrestore(&blocks_lock, f);
+	if (i < 128 && system_wq) irq_work_queue(&grow_kick);
 	return p;
 }
 
-struct page *__alloc_pages_noprof(gfp_t gfp, unsigned int order, int nid, nodemask_t *mask)
+static struct page *pages_get(gfp_t gfp, unsigned int order)
 {
 	struct page *p;
 	unsigned int i;
@@ -236,7 +362,7 @@ struct page *__alloc_pages_noprof(gfp_t gfp, unsigned int order, int nid, nodema
 	return p;
 }
 
-struct page *alloc_pages_node_noprof(int nid, gfp_t gfp, unsigned int order) { return __alloc_pages_noprof(gfp, order, nid, NULL); }
+struct page *alloc_pages_node_noprof(int nid, gfp_t gfp, unsigned int order) { return pages_get(gfp, order); }
 void split_page(struct page *p, unsigned int order) { unsigned int i; for (i = 1; i < (1u << order); i++) set_page_count(&p[i], 1); }
 
 static void give_back(struct page *p, unsigned int order)
@@ -246,13 +372,14 @@ static void give_back(struct page *p, unsigned int order)
 	spin_lock_irqsave(&blocks_lock, f);
 	bitmap_clear(b->used, p - b->pages, 1u << order);
 	b->free += 1u << order;
+	pages_free += 1u << order;
 	spin_unlock_irqrestore(&blocks_lock, f);
 }
 void __free_pages(struct page *p, unsigned int order) { if (put_page_testzero(p)) give_back(p, order); }
 void __folio_put(struct folio *f) { give_back(&f->page, folio_order(f)); }
 unsigned long get_free_pages_noprof(gfp_t gfp, unsigned int order)
 {
-	struct page *p = __alloc_pages_noprof(gfp, order, 0, NULL);
+	struct page *p = pages_get(gfp, order);
 	return p ? (unsigned long)graft_page_to_virt(p) : 0;
 }
 void free_pages(unsigned long va, unsigned int order) { if (va) __free_pages(graft_virt_to_page((void *)va), order); }
@@ -388,7 +515,7 @@ void free_percpu(void __percpu *p) { } /* the room is not used again; few driver
 
 void *dma_alloc_attrs(struct device *d, size_t n, dma_addr_t *a, gfp_t gfp, unsigned long attrs)
 {
-	struct page *p = __alloc_pages_noprof(gfp | GFP_KERNEL | __GFP_ZERO, get_order(n), 0, NULL);
+	struct page *p = pages_get(gfp | GFP_KERNEL | __GFP_ZERO, get_order(n));
 	if (!p) return NULL;
 	*a = page_to_phys(p);
 	return graft_page_to_virt(p);
@@ -434,7 +561,29 @@ void si_meminfo(struct sysinfo *i) { memset(i, 0, sizeof(*i)); i->totalram = i->
 bool current_is_kswapd(void) { return false; }
 int graft_mm_init(void)
 {
+	int i;
+	for (i = 0; i < ARRAY_SIZE(shelves); i++) { raw_spin_lock_init(&shelves[i].lock); INIT_LIST_HEAD(&shelves[i].open); }
 	atomic_long_set(&_totalram_pages, host_ram_pages());
 	atomic_long_set(&contig_page_data.node_zones[ZONE_NORMAL].managed_pages, host_ram_pages());
 	return graft_percpu_init();
+}
+void graft_mm_end(void)
+{
+	struct block *b, *n;
+	struct note *e, *m;
+	unsigned int c, pages = 0, left = 0;
+	size_t bytes = 0;
+	for (c = 0; c < ARRAY_SIZE(shelves); c++)
+		while (!list_empty(&shelves[c].open)) {
+			struct page *p = list_first_entry(&shelves[c].open, struct page, lru);
+			list_del_init(&p->lru);
+			if (!p->__folio_index) __free_pages(p, 0);
+		}
+	memset(by_pfn, 0, sizeof(by_pfn)); /* from here on everything left is NT's pool */
+	for (b = blocks; b; b = n) { n = b->next; pages += BLOCK_PAGES - b->free; host_block_free(b->va); put(b); }
+	blocks = NULL;
+	if (windows) printk("graft: a window onto device memory is still open\n");
+	for (c = 0; c < min(host_cpu_count(), NR_CPUS); c++) put((void *)(__per_cpu_start + __per_cpu_offset[c]));
+	list_for_each_entry_safe(e, m, &pieces, all) { left++; bytes += e->size; put(e + 1); }
+	printk("graft: gone. Left behind and cleaned up: %ld small pieces, %u big ones (%zu bytes), %u pages in all\n", atomic_long_read(&out), left, bytes, pages);
 }

@@ -73,8 +73,23 @@ void graft_missing(const char *name) { printk("graft: MISSING WORD used: %s\n", 
 /* ---- Processor ---- */
 
 struct cpuinfo_x86 boot_cpu_data __read_mostly; /* no features claimed: drivers then use their plain code */
-void kernel_fpu_begin_mask(unsigned int m) { }   /* NT lets kernel code use SSE registers */
-void kernel_fpu_end(void) { }
+/*
+ * AMD's display code calculates with fractions. NT lets kernel code do that too, but expects some of the
+ * registers back unchanged, and the program that was interrupted wants all of them. No switching in between.
+ */
+static struct { u8 regs[512]; } __aligned(64) fpu_was[NR_CPUS];
+void kernel_fpu_begin_mask(unsigned int m)
+{
+	static const u32 normal = 0x1f80;
+	preempt_disable();
+	asm volatile("fxsave64 %0" : "=m"(fpu_was[smp_processor_id()]));
+	asm volatile("fninit; ldmxcsr %0" : : "m"(normal));
+}
+void kernel_fpu_end(void)
+{
+	asm volatile("fxrstor64 %0" : : "m"(fpu_was[smp_processor_id()]));
+	preempt_enable();
+}
 static BORDER void flush_one(void *arg) { wbinvd(); }
 void wbinvd_on_all_cpus(void) { host_on_each_cpu(flush_one, NULL); }
 int __cpuhp_setup_state(enum cpuhp_state s, const char *n, bool i, int (*up)(unsigned int), int (*down)(unsigned int), bool m) { return 0; }
@@ -115,7 +130,6 @@ const char *fwnode_get_name_prefix(const struct fwnode_handle *f) { return ""; }
 bool fwnode_device_is_available(const struct fwnode_handle *f) { return false; }
 struct fwnode_handle *fwnode_find_reference(const struct fwnode_handle *f, const char *n, unsigned int i) { return ERR_PTR(-ENOENT); }
 struct fwnode_handle *fwnode_get_nth_parent(struct fwnode_handle *f, unsigned int d) { return NULL; }
-int i2c_transfer(struct i2c_adapter *a, struct i2c_msg *m, int n) { return a->algo && a->algo->master_xfer ? a->algo->master_xfer(a, m, n) : -EOPNOTSUPP; }
 struct i2c_client *i2c_new_client_device(struct i2c_adapter *a, struct i2c_board_info const *i) { return ERR_PTR(-ENODEV); }
 void i2c_unregister_device(struct i2c_client *c) { }
 int overflowuid = 65534, overflowgid = 65534;
@@ -127,14 +141,23 @@ int graft_mm_init(void);
 void graft_sched_init(void);
 extern initcall_t __initcalls_start[], __initcalls_end[];
 
+void graft_sched_end(void);
+void graft_mm_end(void);
+void graft_irq_end(void);
+void graft_pci_forget(void);
+void graft_cpu_init(void);
+void rcu_barrier(void);
+extern exitcall_t __exitcalls_start[], __exitcalls_end[];
+static int started;
+
 BORDER int kpi_start(void)
 {
-	static int done;
 	initcall_t *c;
-	if (done) return 0;
-	done = 1;
+	if (started) return 0;
+	started = 1;
 	if (graft_mm_init()) return -ENOMEM;
 	printk("graft: base %px\n", kpi_start);
+	graft_cpu_init();
 	radix_tree_init();
 	graft_sched_init();
 	for (c = __initcalls_start; c < __initcalls_end; c++) {
@@ -142,4 +165,18 @@ BORDER int kpi_start(void)
 		if (r) printk("graft: init function %ld of %ld says %d\n", (long)(c - __initcalls_start), (long)(__initcalls_end - __initcalls_start), r);
 	}
 	return 0;
+}
+
+/* The same way back: every exit function, the last one first, then our own threads and memory */
+BORDER void kpi_end(void)
+{
+	exitcall_t *c;
+	if (!started) return;
+	for (c = __exitcalls_end; c-- > __exitcalls_start;) (*c)();
+	rcu_barrier();
+	graft_irq_end();
+	graft_pci_forget();
+	graft_sched_end();
+	graft_mm_end();
+	started = 0;
 }

@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Firmware files, the little buses and boxes around a card, and what a big graphics driver asks once */
+#include <linux/pci.h>
+#include <linux/firmware.h>
+#include <linux/dma-mapping.h>
+#include <linux/platform_device.h>
+#include <linux/backlight.h>
+#include <linux/hwmon.h>
+#include <linux/i2c.h>
+#include <linux/perf_event.h>
+#include <linux/power_supply.h>
+#include <linux/reboot.h>
+#include <linux/ratelimit.h>
+#include <linux/moduleparam.h>
+#include <linux/slab.h>
+#include <linux/fs.h>
+#include <linux/uaccess.h>
+#include <linux/idr.h>
+#include <asm/cpu_device_id.h>
+#include <asm/topology.h>
+#include <asm/cpu.h>
+#include <asm/cpuid/api.h>
+#include <graft/host.h>
+
+/* ---- Firmware: files in system32\drivers\firmware. We ship none. ---- */
+
+int firmware_request_nowarn(const struct firmware **out, const char *name, struct device *d)
+{
+	struct firmware *f;
+	char path[200];
+	void *data;
+
+	*out = NULL;
+	if (strstr(name, "..") || snprintf(path, sizeof(path), "system32/drivers/firmware/%s", name) >= sizeof(path)) return -EINVAL;
+	f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!f) return -ENOMEM;
+	if (host_file_read(path, &data, &f->size)) { kfree(f); return -ENOENT; }
+	f->data = f->priv = data;
+	*out = f;
+	return 0;
+}
+int request_firmware(const struct firmware **out, const char *name, struct device *d)
+{
+	int err = firmware_request_nowarn(out, name, d);
+	if (err) printk("graft: needs the file system32\\drivers\\firmware\\%s (%d)\n", name, err);
+	return err;
+}
+int request_firmware_direct(const struct firmware **out, const char *name, struct device *d) { return firmware_request_nowarn(out, name, d); }
+void release_firmware(const struct firmware *f) { if (f) { host_free(f->priv); kfree(f); } }
+
+/* ---- DMA promises ---- */
+
+int dma_set_mask(struct device *d, u64 mask) { if (!d->dma_mask) return -EIO; *d->dma_mask = mask; return 0; }
+int dma_set_coherent_mask(struct device *d, u64 mask) { d->coherent_dma_mask = mask; return 0; }
+bool dma_addressing_limited(struct device *d) { return dma_get_mask(d) < DMA_BIT_MASK(44); } /* the page allocator never goes higher */
+dma_addr_t dma_map_resource(struct device *d, phys_addr_t a, size_t n, enum dma_data_direction dir, unsigned long attrs) { return a; }
+void dma_unmap_resource(struct device *d, dma_addr_t a, size_t n, enum dma_data_direction dir, unsigned long attrs) { }
+int page_is_ram(unsigned long pfn) { return host_is_ram(pfn); }
+
+/* ---- I2C: the thin wires to the monitor. The lock is the mutex every device has. ---- */
+
+static void i2c_lock(struct i2c_adapter *a, unsigned int f) { mutex_lock(&a->dev.mutex); }
+static int i2c_trylock(struct i2c_adapter *a, unsigned int f) { return mutex_trylock(&a->dev.mutex); }
+static void i2c_unlock(struct i2c_adapter *a, unsigned int f) { mutex_unlock(&a->dev.mutex); }
+static const struct i2c_lock_operations i2c_locks = { .lock_bus = i2c_lock, .trylock_bus = i2c_trylock, .unlock_bus = i2c_unlock };
+static void i2c_release(struct device *d) { complete(&to_i2c_adapter(d)->dev_released); }
+static const struct device_type i2c_type = { .name = "i2c", .release = i2c_release };
+static DEFINE_IDA(i2c_numbers);
+
+static int i2c_add(struct i2c_adapter *a, int first)
+{
+	int nr = ida_alloc_min(&i2c_numbers, first, GFP_KERNEL);
+	if (nr < 0) return nr;
+	a->nr = nr;
+	if (!a->lock_ops) a->lock_ops = &i2c_locks;
+	if (!a->timeout) a->timeout = HZ;
+	mutex_init(&a->userspace_clients_lock);
+	INIT_LIST_HEAD(&a->userspace_clients);
+	dev_set_name(&a->dev, "i2c-%d", nr);
+	a->dev.type = &i2c_type;
+	return device_register(&a->dev);
+}
+int i2c_add_adapter(struct i2c_adapter *a) { return i2c_add(a, 0); }
+int i2c_add_numbered_adapter(struct i2c_adapter *a) { return i2c_add(a, a->nr < 0 ? 0 : a->nr); }
+void i2c_del_adapter(struct i2c_adapter *a)
+{
+	if (a->dev.type != &i2c_type) return; /* never added */
+	init_completion(&a->dev_released);
+	device_unregister(&a->dev);
+	wait_for_completion(&a->dev_released);
+	ida_free(&i2c_numbers, a->nr);
+	memset(&a->dev, 0, sizeof(a->dev));
+}
+static void i2c_gone(void *a) { i2c_del_adapter(a); }
+int devm_i2c_add_adapter(struct device *d, struct i2c_adapter *a) { int r = i2c_add_adapter(a); return r ? r : devm_add_action_or_reset(d, i2c_gone, a); }
+int i2c_transfer(struct i2c_adapter *a, struct i2c_msg *m, int n)
+{
+	int r, try;
+	if (!a->algo || !a->algo->xfer) return -EOPNOTSUPP;
+	if (!a->lock_ops) return a->algo->xfer(a, m, n);
+	i2c_lock_bus(a, I2C_LOCK_SEGMENT);
+	for (try = 0; (r = a->algo->xfer(a, m, n)) == -EAGAIN && try < a->retries; try++) ;
+	i2c_unlock_bus(a, I2C_LOCK_SEGMENT);
+	return r;
+}
+
+/* ---- Boxes around the card. They exist, so drivers are content; PawOS has nobody yet who looks inside. ---- */
+
+static void box_release(struct device *d) { kfree(d); }
+struct device *hwmon_device_register_with_groups(struct device *p, const char *name, void *data, const struct attribute_group **g)
+{
+	struct device *d = kzalloc(sizeof(*d), GFP_KERNEL);
+	if (!d) return ERR_PTR(-ENOMEM);
+	d->parent = p;
+	d->release = box_release;
+	dev_set_name(d, "%s", name);
+	dev_set_drvdata(d, data);
+	if (device_register(d)) { put_device(d); return ERR_PTR(-ENOMEM); }
+	return d;
+}
+void hwmon_device_unregister(struct device *d) { device_unregister(d); }
+
+static void backlight_release(struct device *d) { kfree(to_backlight_device(d)); }
+struct backlight_device *backlight_device_register(const char *name, struct device *p, void *data, const struct backlight_ops *ops, const struct backlight_properties *props)
+{
+	struct backlight_device *b = kzalloc(sizeof(*b), GFP_KERNEL);
+	if (!b) return ERR_PTR(-ENOMEM);
+	mutex_init(&b->update_lock);
+	mutex_init(&b->ops_lock);
+	if (props) b->props = *props;
+	b->ops = ops;
+	b->dev.parent = p;
+	b->dev.release = backlight_release;
+	dev_set_name(&b->dev, "%s", name);
+	dev_set_drvdata(&b->dev, data);
+	if (device_register(&b->dev)) { put_device(&b->dev); return ERR_PTR(-ENOMEM); }
+	return b;
+}
+void backlight_device_unregister(struct backlight_device *b)
+{
+	if (!b) return;
+	mutex_lock(&b->ops_lock);
+	b->ops = NULL;
+	mutex_unlock(&b->ops_lock);
+	device_unregister(&b->dev);
+}
+static void backlight_gone(void *b) { backlight_device_unregister(b); }
+struct backlight_device *devm_backlight_device_register(struct device *d, const char *name, struct device *p, void *data, const struct backlight_ops *ops, const struct backlight_properties *props)
+{
+	struct backlight_device *b = backlight_device_register(name, p, data, ops, props);
+	int r = IS_ERR(b) ? 0 : devm_add_action_or_reset(d, backlight_gone, b);
+	return r ? ERR_PTR(r) : b;
+}
+
+static void platform_release(struct device *d) { struct platform_device *p = to_platform_device(d); kfree(p->name); kfree(p); }
+struct platform_device *platform_device_register_full(const struct platform_device_info *i)
+{
+	struct platform_device *p = kzalloc(sizeof(*p), GFP_KERNEL);
+	if (!p || !(p->name = kstrdup(i->name, GFP_KERNEL))) { kfree(p); return ERR_PTR(-ENOMEM); }
+	p->id = i->id;
+	p->platform_dma_mask = i->dma_mask ? i->dma_mask : DMA_BIT_MASK(32);
+	p->dev.dma_mask = &p->platform_dma_mask;
+	p->dev.coherent_dma_mask = p->platform_dma_mask;
+	p->dev.parent = i->parent;
+	p->dev.bus = &platform_bus_type;
+	p->dev.release = platform_release;
+	dev_set_name(&p->dev, i->id < 0 ? "%s" : "%s.%d", i->name, i->id);
+	if (device_register(&p->dev)) { put_device(&p->dev); return ERR_PTR(-ENOMEM); }
+	return p;
+}
+
+/* No sysfs: nobody reads these files, so not making them is fine */
+int device_create_file(struct device *d, const struct device_attribute *a) { return 0; }
+void device_remove_file(struct device *d, const struct device_attribute *a) { }
+int devm_device_add_group(struct device *d, const struct attribute_group *g) { return 0; }
+struct device_link *device_link_add(struct device *user, struct device *used, u32 flags) { return NULL; }
+void device_link_del(struct device_link *l) { }
+int perf_pmu_register(struct pmu *p, const char *name, int type) { return -EOPNOTSUPP; }
+int perf_pmu_unregister(struct pmu *p) { return 0; }
+void perf_event_update_userpage(struct perf_event *e) { }
+int power_supply_is_system_supplied(void) { return 1; } /* NODS: a laptop on battery should say 0 */
+
+/* ---- The computer as a whole ---- */
+
+enum system_states system_state = SYSTEM_RUNNING;
+unsigned int __num_cores_per_package = 1;
+void emergency_restart(void) { host_power(1); }
+void orderly_poweroff(bool force) { host_power(0); } /* the card is about to melt, says the driver */
+void add_taint(unsigned int flag, enum lockdep_ok ok) { }
+int __printk_ratelimit(const char *fn) { static DEFINE_RATELIMIT_STATE(limit, 5 * HZ, 10); return ___ratelimit(&limit, fn); }
+const struct x86_cpu_id *x86_match_cpu(const struct x86_cpu_id *m)
+{
+	const struct cpuinfo_x86 *c = &boot_cpu_data;
+	for (; m->flags & X86_CPU_ID_FLAG_ENTRY_VALID; m++)
+		if ((m->vendor == X86_VENDOR_ANY || m->vendor == c->x86_vendor) && (m->family == X86_FAMILY_ANY || m->family == c->x86) &&
+		    (m->model == X86_MODEL_ANY || m->model == c->x86_model) && (m->steppings == X86_STEPPING_ANY || BIT(c->x86_stepping) & m->steppings) &&
+		    (m->feature == X86_FEATURE_ANY || cpu_has(c, m->feature))) return m;
+	return NULL;
+}
+void graft_cpu_init(void)
+{
+	struct cpuinfo_x86 *c = &boot_cpu_data;
+	u32 a, b, x, d;
+	cpuid(0, &a, &b, &x, &d);
+	c->x86_vendor = b == 0x68747541 ? X86_VENDOR_AMD : b == 0x756e6547 ? X86_VENDOR_INTEL : b == 0x6f677948 ? X86_VENDOR_HYGON : X86_VENDOR_UNKNOWN;
+	cpuid(1, &a, &b, &x, &d);
+	c->x86 = x86_family(a);
+	c->x86_model = x86_model(a);
+	c->x86_stepping = x86_stepping(a);
+	__num_cores_per_package = host_cpu_count();
+}
+
+const struct kernel_param_ops param_ops_bint, param_ops_hexint, param_ops_ullong;
+loff_t default_llseek(struct file *f, loff_t o, int w) { return f->f_pos; }
+ssize_t simple_read_from_buffer(void __user *to, size_t count, loff_t *at, const void *from, size_t have)
+{
+	if (*at < 0) return -EINVAL;
+	if (*at >= have || !count) return 0;
+	count = min_t(size_t, count, have - *at);
+	memcpy((void __force *)to, from + *at, count);
+	*at += count;
+	return count;
+}
