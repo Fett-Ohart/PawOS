@@ -8,6 +8,7 @@
  */
 
 #include "precomp.h"
+#include <shlwapi.h>
 
 typedef struct
 {
@@ -15,6 +16,8 @@ typedef struct
     WCHAR   szTitle[260];
     HICON   hIcon;
     BOOL    bHung;
+    ULONG   Cpu;        /* percent */
+    ULONGLONG Memory;   /* bytes */
 } APPLICATION_PAGE_LIST_ITEM, *LPAPPLICATION_PAGE_LIST_ITEM;
 
 HWND            hApplicationPage;               /* Application List Property Page */
@@ -25,12 +28,13 @@ HWND            hApplicationPageNewTaskButton;  /* Application New Task button *
 static int      nApplicationPageWidth;
 static int      nApplicationPageHeight;
 static BOOL     bSortAscending = TRUE;
+static int      nSmallIcon;                     /* Size of the icons in the list with details */
 DWORD WINAPI    ApplicationPageRefreshThread(void *lpParameter);
 BOOL            noApps;
 BOOL            bApplicationPageSelectionMade = FALSE;
 
 BOOL CALLBACK   EnumWindowsProc(HWND hWnd, LPARAM lParam);
-void            AddOrUpdateHwnd(HWND hWnd, WCHAR *szTitle, HICON hIcon, BOOL bHung);
+void            AddOrUpdateHwnd(HWND hWnd, WCHAR *szTitle, HICON hIcon, BOOL bHung, ULONG Cpu, ULONGLONG Memory);
 void            ApplicationPageUpdate(void);
 void            ApplicationPageOnNotify(WPARAM wParam, LPARAM lParam);
 void            ApplicationPageShowContextMenu1(void);
@@ -66,6 +70,43 @@ GetSystemColorDepth(VOID)
     }
 
     return ColorDepth;
+}
+
+/* The name of the program gets whatever the other columns leave over */
+static void FitColumns(void)
+{
+    RECT rc;
+    int i, Rest;
+
+    GetClientRect(hApplicationPageListCtrl, &rc);
+    Rest = rc.right;
+    for (i = 1; i < 4; i++)
+        Rest -= ListView_GetColumnWidth(hApplicationPageListCtrl, i);
+    (void)ListView_SetColumnWidth(hApplicationPageListCtrl, 0, max(Rest, 100));
+}
+
+/* Icons are big enough to be recognized in the list with details, and small in "Small Icons" */
+static void SizeIcons(void)
+{
+    HIMAGELIST hSmall = ListView_GetImageList(hApplicationPageListCtrl, LVSIL_SMALL);
+    int Size = (TaskManagerSettings.ViewMode == ID_VIEW_DETAILS) ? 32 : 16, i;
+    LV_ITEM item;
+
+    if (Size == nSmallIcon)
+        return;
+    nSmallIcon = Size;
+    ImageList_SetIconSize(hSmall, Size, Size);  /* empties it too */
+    for (i = 0; i < ListView_GetItemCount(hApplicationPageListCtrl); i++)
+    {
+        memset(&item, 0, sizeof(item));
+        item.mask = LVIF_PARAM;
+        item.iItem = i;
+        if (ListView_GetItem(hApplicationPageListCtrl, &item) && item.lParam)
+            ImageList_AddIcon(hSmall, ((LPAPPLICATION_PAGE_LIST_ITEM)item.lParam)->hIcon);
+    }
+    /* The list only asks for the size when it gets the pictures */
+    (void)ListView_SetImageList(hApplicationPageListCtrl, NULL, LVSIL_SMALL);
+    (void)ListView_SetImageList(hApplicationPageListCtrl, hSmall, LVSIL_SMALL);
 }
 
 void AppPageCleanup(void)
@@ -115,6 +156,8 @@ ApplicationPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 
         /* Initialize the application page's controls */
         column.mask = LVCF_TEXT|LVCF_WIDTH;
+        nSmallIcon = 16;
+        (void)ListView_SetExtendedListViewStyleEx(hApplicationPageListCtrl, LVS_EX_FULLROWSELECT, LVS_EX_FULLROWSELECT);
 
         LoadStringW(hInst, IDS_TAB_TASK, szTemp, 256);
         column.pszText = szTemp;
@@ -123,8 +166,28 @@ ApplicationPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
         column.mask = LVCF_TEXT|LVCF_WIDTH;
         LoadStringW(hInst, IDS_TAB_STATUS, szTemp, 256);
         column.pszText = szTemp;
-        column.cx = 95;
+        column.cx = PawUi_Scale(&PawUi, 110);
         (void)ListView_InsertColumn(hApplicationPageListCtrl, 1, &column);    /* Add the "Status" column */
+
+        column.mask = LVCF_TEXT|LVCF_WIDTH|LVCF_FMT;
+        column.fmt = LVCFMT_RIGHT;
+        column.cx = PawUi_Scale(&PawUi, 90);
+        LoadStringW(hInst, IDS_PAW_PROCESSOR, szTemp, 256);
+        (void)ListView_InsertColumn(hApplicationPageListCtrl, 2, &column);
+        LoadStringW(hInst, IDS_PAW_MEMORY, szTemp, 256);
+        (void)ListView_InsertColumn(hApplicationPageListCtrl, 3, &column);
+
+        /* The graphs go on top, the list makes room for them */
+        PawStrip_Create(hDlg);
+        GetWindowRect(hApplicationPageListCtrl, &rc);
+        MapWindowPoints(NULL, hDlg, (LPPOINT)&rc, 2);
+        PawStrip_Move(rc.left, rc.top, rc.right - rc.left);
+        rc.top += PawStrip_Height() + PawUi_Scale(&PawUi, 10);
+        MoveWindow(hApplicationPageListCtrl, rc.left, rc.top, rc.right - rc.left, max(rc.bottom - rc.top, 0), FALSE);
+
+        /* Closing a program is the button that has to stand out */
+        SetWindowLongPtrW(hApplicationPageEndTaskButton, GWL_STYLE,
+                          (GetWindowLongPtrW(hApplicationPageEndTaskButton, GWL_STYLE) & ~BS_TYPEMASK) | BS_OWNERDRAW);
 
         (void)ListView_SetImageList(hApplicationPageListCtrl, ImageList_Create(16, 16, GetSystemColorDepth()|ILC_MASK, 0, 1), LVSIL_SMALL);
         (void)ListView_SetImageList(hApplicationPageListCtrl, ImageList_Create(32, 32, GetSystemColorDepth()|ILC_MASK, 0, 1), LVSIL_NORMAL);
@@ -183,6 +246,11 @@ ApplicationPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
         cy = (rc.bottom - rc.top) + nYDifference;
         SetWindowPos(hApplicationPageListCtrl, NULL, 0, 0, cx, cy, SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOMOVE|SWP_NOZORDER);
         InvalidateRect(hApplicationPageListCtrl, NULL, TRUE);
+        FitColumns();
+
+        GetWindowRect(hApplicationPageListCtrl, &rc);
+        MapWindowPoints(NULL, hDlg, (LPPOINT)&rc, 2);
+        PawStrip_Move(rc.left, rc.top - PawStrip_Height() - PawUi_Scale(&PawUi, 10), rc.right - rc.left);
 
         GetClientRect(hApplicationPageEndTaskButton, &rc);
         MapWindowPoints(hApplicationPageEndTaskButton, hDlg, (LPPOINT)(PRECT)(&rc), sizeof(RECT)/sizeof(POINT));
@@ -206,6 +274,10 @@ ApplicationPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
         InvalidateRect(hApplicationPageNewTaskButton, NULL, TRUE);
 
         break;
+
+    case WM_DRAWITEM:
+        PawUi_DrawItemButton(&PawUi, (LPDRAWITEMSTRUCT)lParam, PAWUI_DANGER);
+        return TRUE;
 
     case WM_NOTIFY:
         ApplicationPageOnNotify(wParam, lParam);
@@ -264,6 +336,7 @@ DWORD WINAPI ApplicationPageRefreshThread(void *lpParameter)
 
         if (msg.message == WM_TIMER)
         {
+             SizeIcons();
              // FIXME: Should this be EnumDesktopWindows() instead?
             noApps = TRUE;
             EnumWindows(EnumWindowsProc, 0);
@@ -332,6 +405,9 @@ BOOL CALLBACK EnumWindowsProc(HWND hWnd, LPARAM lParam)
     BOOL    bLargeIcon;
     BOOL    bHung = FALSE;
     LRESULT bAlive;
+    ULONG   Cpu = 0;
+    ULONGLONG Memory = 0;
+    DWORD   dwProcessId = 0;
 
     typedef int (FAR __stdcall *IsHungAppWindowProc)(HWND);
     IsHungAppWindowProc IsHungAppWindow;
@@ -340,7 +416,7 @@ BOOL CALLBACK EnumWindowsProc(HWND hWnd, LPARAM lParam)
     if (hWnd == hMainWnd)
         return TRUE;
 
-    bLargeIcon = (TaskManagerSettings.ViewMode == ID_VIEW_LARGE);
+    bLargeIcon = (TaskManagerSettings.ViewMode != ID_VIEW_SMALL);
 
     GetWindowTextW(hWnd, szText, 260); /* Get the window text */
 
@@ -384,12 +460,15 @@ BOOL CALLBACK EnumWindowsProc(HWND hWnd, LPARAM lParam)
     if (IsHungAppWindow)
         bHung = IsHungAppWindow(hWnd);
 
-    AddOrUpdateHwnd(hWnd, szText, hIcon, bHung);
+    GetWindowThreadProcessId(hWnd, &dwProcessId);
+    PerfDataGetProcessUse(dwProcessId, &Cpu, &Memory);
+
+    AddOrUpdateHwnd(hWnd, szText, hIcon, bHung, Cpu, Memory);
 
     return TRUE;
 }
 
-void AddOrUpdateHwnd(HWND hWnd, WCHAR *szTitle, HICON hIcon, BOOL bHung)
+void AddOrUpdateHwnd(HWND hWnd, WCHAR *szTitle, HICON hIcon, BOOL bHung, ULONG Cpu, ULONGLONG Memory)
 {
     LPAPPLICATION_PAGE_LIST_ITEM    pAPLI = NULL;
     HIMAGELIST                      hImageListLarge;
@@ -442,6 +521,12 @@ void AddOrUpdateHwnd(HWND hWnd, WCHAR *szTitle, HICON hIcon, BOOL bHung)
             /* UpdateWindow(hApplicationPageListCtrl); */
             InvalidateRect(hApplicationPageListCtrl, NULL, 0);
         }
+        if (pAPLI->Cpu != Cpu || pAPLI->Memory != Memory)
+        {
+            pAPLI->Cpu = Cpu;
+            pAPLI->Memory = Memory;
+            (void)ListView_RedrawItems(hApplicationPageListCtrl, i, i);
+        }
     }
     else
     { // It is not already in the list so add it
@@ -450,6 +535,8 @@ void AddOrUpdateHwnd(HWND hWnd, WCHAR *szTitle, HICON hIcon, BOOL bHung)
         pAPLI->hWnd = hWnd;
         pAPLI->hIcon = hIcon;
         pAPLI->bHung = bHung;
+        pAPLI->Cpu = Cpu;
+        pAPLI->Memory = Memory;
         wcscpy(pAPLI->szTitle, szTitle);
 
         /* Add the item to the list */
@@ -555,6 +642,14 @@ void ApplicationPageOnNotify(WPARAM wParam, LPARAM lParam)
                     LoadStringW(GetModuleHandleW(NULL), IDS_RUNNING, (LPWSTR) szMsg, _countof(szMsg));
                 wcsncpy(pnmdi->item.pszText, szMsg, pnmdi->item.cchTextMax);
             }
+            else if (pnmdi->item.iSubItem == 2)
+            {
+                StringCchPrintfW(pnmdi->item.pszText, pnmdi->item.cchTextMax, L"%lu%%", pAPLI->Cpu);
+            }
+            else if (pnmdi->item.iSubItem == 3)
+            {
+                StrFormatByteSizeW(pAPLI->Memory, pnmdi->item.pszText, pnmdi->item.cchTextMax);
+            }
 
             break;
 
@@ -587,7 +682,7 @@ void ApplicationPageOnNotify(WPARAM wParam, LPARAM lParam)
             break;
 
         case HDN_ITEMCLICK:
-            (void)ListView_SortItems(hApplicationPageListCtrl, ApplicationPageCompareFunc, 0);
+            (void)ListView_SortItems(hApplicationPageListCtrl, ApplicationPageCompareFunc, ((LPNMHEADERW)lParam)->iItem);
             bSortAscending = !bSortAscending;
             break;
         }
@@ -899,6 +994,21 @@ int CALLBACK ApplicationPageCompareFunc(LPARAM lParam1, LPARAM lParam2, LPARAM l
     } else {
         Param1 = (LPAPPLICATION_PAGE_LIST_ITEM)lParam2;
         Param2 = (LPAPPLICATION_PAGE_LIST_ITEM)lParam1;
+    }
+    switch (lParamSort)
+    {
+        case 1:
+            if (Param1->bHung != Param2->bHung)
+                return Param1->bHung - Param2->bHung;
+            break;
+        case 2:
+            if (Param1->Cpu != Param2->Cpu)
+                return (Param1->Cpu < Param2->Cpu) ? -1 : 1;
+            break;
+        case 3:
+            if (Param1->Memory != Param2->Memory)
+                return (Param1->Memory < Param2->Memory) ? -1 : 1;
+            break;
     }
     return wcscmp(Param1->szTitle, Param2->szTitle);
 }
