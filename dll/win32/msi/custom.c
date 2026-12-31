@@ -43,6 +43,19 @@
 #undef WIN32_NO_STATUS
 #include <psdk/ntstatus.h>
 #include <ndk/mmfuncs.h>
+
+/* The headers that have these don't get along with Wine's */
+typedef struct
+{
+    NTSTATUS ExitStatus;
+    void *PebBaseAddress;
+    ULONG_PTR AffinityMask;
+    LONG BasePriority;
+    ULONG_PTR UniqueProcessId;
+    ULONG_PTR InheritedFromUniqueProcessId;
+} PROCESS_BASIC_INFORMATION;
+#define ProcessBasicInformation 0
+NTSYSAPI NTSTATUS NTAPI NtQueryInformationProcess(HANDLE,int,void *,ULONG,ULONG *);
 #endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(msi);
@@ -615,18 +628,56 @@ static HANDLE get_admin_token(void)
     return linked.LinkedToken;
 }
 
-/* The shell, when it runs for the same user with the same rights as we do */
-static HANDLE open_shell_process(void)
+static BOOL started_before(HANDLE process, const FILETIME *time, FILETIME *created)
+{
+    FILETIME exit, kernel, user;
+
+    return GetProcessTimes(process, created, &exit, &kernel, &user) && CompareFileTime(created, time) <= 0;
+}
+
+/* The process that started us, or the one that started that and so on: the first that is in no job */
+static HANDLE open_ancestor_outside_job(DWORD access)
+{
+    HANDLE process = GetCurrentProcess(), parent;
+    PROCESS_BASIC_INFORMATION info;
+    FILETIME created, before;
+    BOOL in_job = TRUE;
+
+    GetSystemTimeAsFileTime(&before);
+    while (started_before(process, &before, &created)
+           && !NtQueryInformationProcess(process, ProcessBasicInformation, &info, sizeof(info), NULL)
+           && (parent = OpenProcess(access, FALSE, (DWORD)info.InheritedFromUniqueProcessId)))
+    {
+        if (process != GetCurrentProcess()) CloseHandle(process);
+        process = parent;
+        before = created;
+        /* A younger one only got the number of the real one, which is gone */
+        if (!started_before(process, &before, &created) || !IsProcessInJob(process, NULL, &in_job))
+            break;
+        if (!in_job)
+            return process;
+    }
+    if (process != GetCurrentProcess()) CloseHandle(process);
+    return NULL;
+}
+
+/* A program outside our job that runs for the same user with the same rights
+ * as we do. The shell can't be seen from a desktop of the caller's own. */
+static HANDLE open_parent_outside_job(void)
 {
     TOKEN_STATISTICS ours, theirs;
     TOKEN_ELEVATION up_ours, up_theirs;
     HANDLE process, token = NULL;
     BOOL same = FALSE;
+    const DWORD access = PROCESS_CREATE_PROCESS | PROCESS_QUERY_INFORMATION;
     DWORD pid = 0, size;
 
-    GetWindowThreadProcessId(GetShellWindow(), &pid);
-    if (!pid || !(process = OpenProcess(PROCESS_CREATE_PROCESS | PROCESS_QUERY_INFORMATION, FALSE, pid)))
-        return NULL;
+    if (!(process = open_ancestor_outside_job(access)))
+    {
+        GetWindowThreadProcessId(GetShellWindow(), &pid);
+        if (!pid || !(process = OpenProcess(access, FALSE, pid)))
+            return NULL;
+    }
 
     if (OpenProcessToken(process, TOKEN_QUERY, &token))
     {
@@ -658,7 +709,7 @@ static BOOL start(HANDLE token, const WCHAR *exe, WCHAR *cmd, DWORD flags, const
  * in the job of the program that asked for the installation. Such a program
  * may wait until its job is empty, and a package may leave something running,
  * like an icon beside the clock. We install in the caller's process, so let
- * the shell be the parent instead. */
+ * somebody outside the job be the parent instead. */
 static BOOL create_process_outside_job(HANDLE token, const WCHAR *exe, WCHAR *cmd, const WCHAR *dir,
                                        PROCESS_INFORMATION *info)
 {
@@ -668,7 +719,7 @@ static BOOL create_process_outside_job(HANDLE token, const WCHAR *exe, WCHAR *cm
     DWORD flags = 0;
     SIZE_T size = 0;
 
-    if (IsProcessInJob(GetCurrentProcess(), NULL, &in_job) && in_job && (parent = open_shell_process()))
+    if (IsProcessInJob(GetCurrentProcess(), NULL, &in_job) && in_job && (parent = open_parent_outside_job()))
     {
         InitializeProcThreadAttributeList(NULL, 1, 0, &size);
         si.lpAttributeList = malloc(size);
