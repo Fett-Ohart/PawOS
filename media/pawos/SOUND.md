@@ -20,7 +20,8 @@ From the bottom up:
   `PrepareRealtek` and `StartRealtek`, from what Linux knows about them.
 - **Volume** starts 14 dB below the loudest.
 - **Not there:** digital outputs, HDMI (needs the graphics driver first), more than two channels to real speakers,
-  exceptions for single laptop models. Linux has thousands of those, and we'd get them with its driver through the graft
+  most exceptions for single laptop models. A headset microphone that the maker left out of the chip's list can be added in
+  `MissingPins` (`codec.cpp`); the ASUS TUF FX505DT is in there. Linux has thousands of those, and we'd get them with its driver through the graft
   (`drivers/graft`).
 
 ## Surround sound in headphones

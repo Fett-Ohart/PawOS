@@ -481,6 +481,25 @@ CHDACodec::ReadConnections(
 }
 
 /*****************************************************************************
+ * Pins some makers left out of the codec's own list, from Linux 7.4
+ * (sound/hda/codecs/realtek/alc269.c). Codec, PC, pin, what is really there.
+ */
+static const struct
+{
+    ULONG VendorId;
+    ULONG SubsystemId;
+    UCHAR Pin;
+    ULONG DefConfig;
+} MissingPins[] =
+{
+    /* the microphone of a headset in the combined jack */
+    { 0x10ec0256, 0x104318b1, 0x19, 0x03a11020 },   /* ASUS MJ401TA */
+    { 0x10ec0256, 0x104318f1, 0x19, 0x03a11020 },   /* ASUS TUF FX505DT */
+    { 0x10ec0256, 0x1d721901, 0x19, 0x03a11020 },   /* RedmiBook 14 */
+    { 0x10ec0256, 0x1d721945, 0x19, 0x03a11020 },   /* Redmi G */
+};
+
+/*****************************************************************************
  * CHDACodec::ParseCodec
  *****************************************************************************
  * Walks the audio function group and caches all widgets.
@@ -491,7 +510,8 @@ CHDACodec::ParseCodec(void)
     ULONG NodeCount;
     ULONG StartNid, NumNodes;
     ULONG VendorId;
-    ULONG i;
+    ULONG SubsystemId = 0;
+    ULONG i, j;
 
     PAGED_CODE();
 
@@ -528,13 +548,14 @@ CHDACodec::ParseCodec(void)
     }
 
     PowerUpGroup();
+    CodecRead(m_AfgNid, HDA_VERB_GET_SUBSYSTEM_ID, 0, &SubsystemId);
 
     NodeCount = GetParameter(m_AfgNid, HDA_PAR_NODE_COUNT);
     StartNid = (NodeCount >> 16) & 0xff;
     NumNodes = NodeCount & 0xff;
 
-    DPRINT1("HDAUDIO: codec %u vendor 0x%08lx AFG %u, widgets %lu..%lu\n",
-            m_CodecAddress, VendorId, m_AfgNid, StartNid, StartNid + NumNodes - 1);
+    DPRINT1("HDAUDIO: codec %u vendor 0x%08lx PC 0x%08lx AFG %u, widgets %lu..%lu\n",
+            m_CodecAddress, VendorId, SubsystemId, m_AfgNid, StartNid, StartNid + NumNodes - 1);
 
     if (NumNodes == 0 || NumNodes > HDA_MAX_WIDGETS)
         return STATUS_NOT_SUPPORTED;
@@ -561,6 +582,16 @@ CHDACodec::ParseCodec(void)
             if (!NT_SUCCESS(CodecRead(Widget->Nid, HDA_VERB_GET_CONFIG_DEFAULT,
                                       0, &Widget->DefConfig)))
                 Widget->DefConfig = 0;
+
+            for (j = 0; j < RTL_NUMBER_OF(MissingPins); j++)
+            {
+                if (MissingPins[j].VendorId == VendorId &&
+                    MissingPins[j].SubsystemId == SubsystemId &&
+                    MissingPins[j].Pin == Widget->Nid)
+                {
+                    Widget->DefConfig = MissingPins[j].DefConfig;
+                }
+            }
         }
 
         ReadConnections(Widget);
