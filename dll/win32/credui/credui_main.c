@@ -369,6 +369,41 @@ static LRESULT CALLBACK CredDialogPasswordSubclassProc(HWND hwnd, UINT uMsg,
     return DefSubclassProc(hwnd, uMsg, wParam, lParam);
 }
 
+#ifdef __REACTOS__
+/* No picture unless the program brings one: PawOS windows are one flat surface */
+static BOOL CALLBACK CredDialogMoveUp(HWND hwnd, LPARAM lParam)
+{
+    HWND hwndDlg = GetParent(hwnd);
+    RECT rc;
+
+    if (hwndDlg != GetAncestor(hwnd, GA_ROOT))
+        return TRUE; /* a part of another control */
+    GetWindowRect(hwnd, &rc);
+    MapWindowPoints(NULL, hwndDlg, (POINT *)&rc, 2);
+    SetWindowPos(hwnd, NULL, rc.left, rc.top - (int)lParam, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return TRUE;
+}
+
+static void CredDialogHideBanner(HWND hwndDlg)
+{
+    HWND hwndBanner = GetDlgItem(hwndDlg, IDB_BANNER);
+    RECT rcWindow, rcMessage;
+    int up;
+
+    ShowWindow(hwndBanner, SW_HIDE);
+    GetWindowRect(GetDlgItem(hwndDlg, IDC_MESSAGE), &rcMessage);
+    MapWindowPoints(NULL, hwndDlg, (POINT *)&rcMessage, 2);
+    /* As much room above the text as beside it */
+    up = rcMessage.top - rcMessage.left;
+    if (up <= 0)
+        return;
+    EnumChildWindows(hwndDlg, CredDialogMoveUp, up);
+    GetWindowRect(hwndDlg, &rcWindow);
+    SetWindowPos(hwndDlg, NULL, rcWindow.left, rcWindow.top + up / 2, rcWindow.right - rcWindow.left,
+                 rcWindow.bottom - rcWindow.top - up, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+#endif
+
 static BOOL CredDialogInit(HWND hwndDlg, struct cred_dialog_params *params)
 {
     HWND hwndUsername = GetDlgItem(hwndDlg, IDC_USERNAME);
@@ -379,6 +414,10 @@ static BOOL CredDialogInit(HWND hwndDlg, struct cred_dialog_params *params)
     if (params->hbmBanner)
         SendMessageW(GetDlgItem(hwndDlg, IDB_BANNER), STM_SETIMAGE,
                      IMAGE_BITMAP, (LPARAM)params->hbmBanner);
+#ifdef __REACTOS__
+    else
+        CredDialogHideBanner(hwndDlg);
+#endif
 
     if (params->pszMessageText)
         SetDlgItemTextW(hwndDlg, IDC_MESSAGE, params->pszMessageText);
