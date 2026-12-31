@@ -1349,6 +1349,7 @@ CcFlushCache (
     OUT PIO_STATUS_BLOCK IoStatus)
 {
     PROS_SHARED_CACHE_MAP SharedCacheMap;
+    PFILE_OBJECT CacheFileObject;
     LONGLONG FlushStart, FlushEnd;
     NTSTATUS Status;
     KIRQL OldIrql;
@@ -1362,15 +1363,17 @@ CcFlushCache (
         goto quit;
     }
 
-    /*
-     * Keep the shared map while we flush it. Another thread can close the last
-     * handle in the meantime, and a map that is freed while we wait for
-     * FlushCacheLock comes back as the map of some other file.
-     */
+    /* Closing the last file must not free the shared map underneath this flush,
+     * nor close its file object: take part in the count, as the lazy writer
+     * and CcPurgeCacheSection do. */
     OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
     SharedCacheMap = SectionObjectPointers->SharedCacheMap;
     if (SharedCacheMap)
+    {
         SharedCacheMap->OpenCount++;
+        CacheFileObject = SharedCacheMap->FileObject;
+        ObReferenceObject(CacheFileObject);
+    }
     KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
 
     if (!SharedCacheMap)
@@ -1531,8 +1534,11 @@ release:
     OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
     ASSERT(SharedCacheMap->OpenCount != 0);
     if (--SharedCacheMap->OpenCount == 0)
-        CcRosDeleteFileCache(SharedCacheMap->FileObject, SharedCacheMap, &OldIrql);
+        CcRosDeleteFileCache(CacheFileObject, SharedCacheMap, &OldIrql);
     KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+
+    /* The caller may hold locks of the file system, so don't close from here */
+    ObDereferenceObjectDeferDelete(CacheFileObject);
 
 quit:
     if (IoStatus)
