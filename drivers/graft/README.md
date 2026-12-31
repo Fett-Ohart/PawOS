@@ -31,6 +31,7 @@ a card. See [amd-count.md](amd-count.md).
 | `e100/` | Name, card list (`.inf`) and build recipe of the first driver | ours |
 | `kernel/` | The newer, bigger translator: Linux's **real** headers, and our code only where Linux touches the processor, threads, memory or devices | ours |
 | `kernel/include/` | Our stand-ins for the few headers that must be different here, and Linux's build settings (`graft/config.h`) | ours |
+| `kernel/families/` | Settings, files and translator parts that only one kind of driver needs, such as `net` | ours |
 | `kernel/generated/` | Headers Linux's own build makes with those settings | made by Linux's build |
 | `kernel/files.txt`, `files-amd.txt` | Which Linux files every graphics driver brings along, and what AMD's needs on top | ours |
 | `kernel/settings.txt` | How we set Linux's own setup program | ours |
@@ -108,7 +109,11 @@ differently. So everything on the Linux side is built by Linux's own gcc (13.3 s
 `BORDER`, which makes both compilers use the Windows way there. The converter stops the build if the Linux side
 calls anything beyond that border, and keeps its names private.
 
-## Adding another network driver
+## Adding another driver
+
+Step by step: [ADD-A-DRIVER.md](ADD-A-DRIVER.md).
+
+### On the older, small translator (network only)
 
 1. Copy its files, unchanged, into `linux/` at the same path as in Linux, and update `SHA256SUMS`.
 2. Make a folder like `e100/` with `add_grafted_net_driver(...)`, an `.inf` with its device ids, and an `.rc`.

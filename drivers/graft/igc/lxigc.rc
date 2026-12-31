@@ -1,0 +1,5 @@
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Linux igc, grafted"
+#define REACTOS_STR_INTERNAL_NAME     "lxigc"
+#define REACTOS_STR_ORIGINAL_FILENAME "lxigc.sys"
+#include <reactos/version.rc>
