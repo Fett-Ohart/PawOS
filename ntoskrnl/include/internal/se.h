@@ -186,6 +186,7 @@ extern PSID SeNullSid;
 extern PSID SeWorldSid;
 extern PSID SeLocalSid;
 extern PSID SeCreatorOwnerSid;
+extern PSID SeOwnerRightsSid;
 extern PSID SeCreatorGroupSid;
 extern PSID SeCreatorOwnerServerSid;
 extern PSID SeCreatorGroupServerSid;
