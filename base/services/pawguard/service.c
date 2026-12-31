@@ -107,7 +107,7 @@ WorkerThread(PVOID Parameter)
         Source.hDevice = hDevice;
         Source.Id = Request.Id;
         Answer.Id = Request.Id;
-        Answer.Verdict = PgScan(&Source, &Finding);
+        Answer.Verdict = PgScan(&Source, !PgIsEngine(Request.ProcessId), &Finding);
         Answer.Status = Finding.Status;
         DeviceIoControl(hDevice, IOCTL_PAWGUARD_ANSWER, &Answer, sizeof(Answer), NULL, 0, &cb, NULL);
 
@@ -208,7 +208,7 @@ CheckFile(PCWSTR Path, PULONG pBad)
     if (hFile == INVALID_HANDLE_VALUE)
         return GetLastError();
     Source.hFile = hFile;
-    Verdict = PgScan(&Source, &Finding);
+    Verdict = PgScan(&Source, TRUE, &Finding);
     CloseHandle(hFile);
 
     *pBad = Verdict == PAWGUARD_VERDICT_BAD;
@@ -237,12 +237,17 @@ static
 VOID
 AnswerCall(PPAWGUARD_CALL Call, PPAWGUARD_REPLY Reply)
 {
+    BOOL bLoading;
+
     Call->Path[PAWGUARD_MAX_PATH - 1] = 0;
     switch (Call->Command)
     {
         case PawGuardStatus:
             Reply->Status.Enabled = Enabled;
-            Reply->Status.Known = PgKnownCount();
+            Reply->Status.Known = PgKnownCount() + PgEngineRules();
+            Reply->Status.LessMemory = PgReadValue(L"LessMemory", 0);
+            Reply->Status.Memory = PgEngineMemory(&bLoading);
+            Reply->Status.Loading = bLoading;
             GetCounts(&Reply->Status.Counts);
             PgDogStatus(Reply);
             break;
@@ -250,6 +255,11 @@ AnswerCall(PPAWGUARD_CALL Call, PPAWGUARD_REPLY Reply)
         case PawGuardSetEnabled:
             SwitchGuard(Call->Value != 0);
             Reply->Error = PgWriteValue(L"Enabled", Call->Value != 0);
+            break;
+
+        case PawGuardSetLessMemory:
+            PgSetLessMemory(Call->Value != 0);
+            Reply->Error = PgWriteValue(L"LessMemory", Call->Value != 0);
             break;
 
         case PawGuardNextAlert:
@@ -402,6 +412,10 @@ ControlHandler(DWORD dwControl, DWORD dwEventType, LPVOID lpEventData, LPVOID lp
         case SERVICE_CONTROL_INTERROGATE:
             SetServiceStatus(hStatus, &ServiceStatus);
             return NO_ERROR;
+
+        case PG_CONTROL_FETCH:
+            PgFetchNow();
+            return NO_ERROR;
     }
     return ERROR_CALL_NOT_IMPLEMENTED;
 }
@@ -424,6 +438,8 @@ ServiceMain(DWORD argc, LPWSTR *argv)
     PgInitLocker();
     PgInitScan();
     PgInitDog();
+    PgInitEngines(hStopEvent, PgReadValue(L"LessMemory", 0));
+    PgInitFresh(hStopEvent);
 
     hThread = CreateThread(NULL, 0, PipeThread, NULL, 0, NULL);
     if (hThread)

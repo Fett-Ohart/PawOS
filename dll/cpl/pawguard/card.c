@@ -17,6 +17,7 @@
 #define TIMER_LISTEN    1
 #define TIMER_SLIDE     2
 #define TIMER_AWAY      3
+#define TIMER_MOVIE     4
 
 typedef enum _CARD_ACTION
 {
@@ -48,6 +49,7 @@ static CANVAS Behind;               /* the blurred screen behind the card */
 static SPOT Spots[4];
 static int SpotCount, Hot = -1;
 static int CardHeight, SlideStep;
+static DWORD dwArrived;             /* since when the card is in its place */
 static RECT rcFinal;
 
 static
@@ -110,7 +112,10 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     SpotCount = 0;
     if (bDraw)
     {
-        DrawPicture(Canvas, CARD_PAD, CARD_PAD, Card->Bark ? IDP_DOG : Card->idWhy ? IDP_APP : IDP_SHIELD, 44);
+        if (Card->Bark || Card->idWhy)
+            DrawPicture(Canvas, CARD_PAD, CARD_PAD, Card->Bark ? IDP_DOG : IDP_APP, 44);
+        else
+            DrawMovie(Canvas, CARD_PAD, CARD_PAD, IDP_GLINT_SMALL, 44, SlideStep > 0 ? 0 : MovieFrame(dwArrived));
         CardButton(Canvas, CARD_CX - 34, 10, 24, 22, 0, LookClose, CardClose);
     }
     cy = WordsHeight(Canvas->hdc, cxText, Title, FontHead);
@@ -290,6 +295,7 @@ CloseCard(HWND hwnd)
 {
     KillTimer(hwnd, TIMER_SLIDE);
     KillTimer(hwnd, TIMER_AWAY);
+    KillTimer(hwnd, TIMER_MOVIE);
     ShowWindow(hwnd, SW_HIDE);
     bShown = FALSE;
     if (CardCount)
@@ -427,7 +433,21 @@ CardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                 SetWindowPos(hwnd, NULL, rcFinal.left + (CARD_CX + CARD_GAP) * SlideStep * SlideStep / 144, rcFinal.top,
                              0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 if (SlideStep <= 0)
+                {
                     KillTimer(hwnd, TIMER_SLIDE);
+                    dwArrived = GetTickCount();
+                    if (!Cards[0].idWhy && !Cards[0].Bark)
+                        SetTimer(hwnd, TIMER_MOVIE, MOVIE_FRAME_MS, NULL);
+                }
+            }
+            else if (wParam == TIMER_MOVIE)
+            {
+                /* Light runs over the shield, once */
+                RECT rc = { CARD_PAD - 2, CARD_PAD - 2, CARD_PAD + 46, CARD_PAD + 46 };
+
+                if (MovieFrame(dwArrived) >= MOVIE_FRAMES - 1)
+                    KillTimer(hwnd, TIMER_MOVIE);
+                InvalidateRect(hwnd, &rc, FALSE);
             }
             else if (wParam == TIMER_AWAY && Hot < 0)
             {
@@ -520,5 +540,28 @@ VOID
 CALLBACK
 GuardWindowW(HWND hwndParent, HINSTANCE hInst, LPWSTR pszCmdLine, int nCmdShow)
 {
-    ShowGuardWindow(NULL, pszCmdLine && !_wcsicmp(pszCmdLine, L"check"));
+    ShowGuardWindow(NULL, pszCmdLine && !_wcsicmp(pszCmdLine, L"check"), NULL);
+}
+
+/* rundll32 guard.cpl,GuardCloud "C:\a file.exe" */
+VOID
+WINAPI
+GuardCloudW(HWND hwndParent, HINSTANCE hInst, LPWSTR pszCmdLine, int nCmdShow)
+{
+    WCHAR szPath[PAWGUARD_MAX_PATH];
+    PWSTR End;
+
+    if (!pszCmdLine)
+        return;
+    while (*pszCmdLine == L' ')
+        pszCmdLine++;
+    if (*pszCmdLine == L'"')
+        pszCmdLine++;
+    if (FAILED(StringCchCopyW(szPath, _countof(szPath), pszCmdLine)))
+        return;
+    End = szPath + wcslen(szPath);
+    while (End > szPath && (End[-1] == L'"' || End[-1] == L' '))
+        *--End = 0;
+    if (szPath[0])
+        ShowGuardWindow(NULL, FALSE, szPath);
 }
