@@ -30,7 +30,13 @@
 #include "initguid.h"
 #include "ole2.h"
 #include "mmdeviceapi.h"
+#ifdef __REACTOS__
+/* dshow.h and mmdeviceapi.h define IID_IKsControl twice */
+#include "strmif.h"
+DEFINE_GUID(CLSID_DSoundRender, 0x79376820, 0x07d0, 0x11cf, 0xa2, 0x4d, 0x00, 0x20, 0xaf, 0xd7, 0x97, 0x67);
+#else
 #include "dshow.h"
+#endif
 #include "dsound.h"
 #include "audioclient.h"
 #include "endpointvolume.h"
@@ -596,6 +602,8 @@ static HRESULT WINAPI MMDevice_Activate(IMMDevice *iface, REFIID riid, DWORD cls
     }else if (IsEqualIID(riid, &IID_IAudioEndpointVolume) ||
             IsEqualIID(riid, &IID_IAudioEndpointVolumeEx))
         hr = AudioEndpointVolume_Create(This, (IAudioEndpointVolumeEx**)ppv);
+    else if (IsEqualIID(riid, &IID_IAudioMeterInformation))
+        hr = AudioMeter_Create(This->flow, (IAudioMeterInformation**)ppv);
     else if (IsEqualIID(riid, &IID_IAudioSessionManager)
              || IsEqualIID(riid, &IID_IAudioSessionManager2))
     {

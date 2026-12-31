@@ -27,3 +27,10 @@ IDB_LOGO_XMAS       BITMAP "inbv/resources/logo_xmas.bmp"
 IDB_ROTATING_LINE   BITMAP "inbv/resources/line.bmp"
 IDB_PROGRESS_BAR    BITMAP "inbv/resources/progress.bmp"
 IDB_COPYRIGHT       BITMAP "inbv/resources/copyright.bmp"
+IDB_PAW             BITMAP "inbv/resources/paw.bmp"
+
+/* PawOS: not one bitmap but the pictures of bootfx.c. FindBitmapResource() knows that these two are plain data. */
+IDB_BOOTFX          RCDATA "inbv/resources/bootfx.bin"
+
+/* PawOS: the sound of the full color boot animation, played by bootsnd.c */
+IDB_BOOTSND         RCDATA "inbv/resources/bootsnd.bin"

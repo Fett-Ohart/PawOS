@@ -20,6 +20,24 @@ static BOOLEAN ClearRow = FALSE;
 
 /* PUBLIC FUNCTIONS ***********************************************************/
 
+#ifndef LINEAR_FRAMEBUFFER
+BOOLEAN
+NTAPI
+VidGetFrameBuffer(
+    _Out_ PVOID* FrameBuffer,
+    _Out_ PULONG Width,
+    _Out_ PULONG Height,
+    _Out_ PULONG Pitch)
+{
+    /* Only the linear framebuffer driver has one */
+    UNREFERENCED_PARAMETER(FrameBuffer);
+    UNREFERENCED_PARAMETER(Width);
+    UNREFERENCED_PARAMETER(Height);
+    UNREFERENCED_PARAMETER(Pitch);
+    return FALSE;
+}
+#endif
+
 VOID
 NTAPI
 VidResetDisplay(

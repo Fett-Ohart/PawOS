@@ -45,6 +45,14 @@ VOID PcVideoSetPaletteColor(UCHAR Color, UCHAR Red, UCHAR Green, UCHAR Blue);
 VOID PcVideoGetPaletteColor(UCHAR Color, UCHAR* Red, UCHAR* Green, UCHAR* Blue);
 VOID PcVideoSync(VOID);
 VOID PcVideoPrepareForReactOS(VOID);
+#ifdef _M_AMD64
+#include <drivers/bootvid/framebuf.h>
+BOOLEAN
+PcVideoChooseBootMode(
+    _Out_ PULONG VideoMemorySize,
+    _Out_ PULONG FrameBuffer,
+    _Out_ PCM_FRAMEBUF_DEVICE_DATA FbData);
+#endif
 VOID PcPrepareForReactOS(VOID);
 
 PFREELDR_MEMORY_DESCRIPTOR PcMemGetMemoryMap(ULONG *MemoryMapSize);

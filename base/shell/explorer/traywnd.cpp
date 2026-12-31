@@ -8,6 +8,7 @@
 
 #include "precomp.h"
 #include <commoncontrols.h>
+#include <reactos/pawkit.h>
 #include <cfgmgr32.h>
 #include <regstr.h>
 #include "appbar.h"
@@ -250,9 +251,11 @@ public:
 
         SetWindowTheme(m_hWnd, L"Start", NULL);
 
+        /* PawOS: the picture is wider than it is tall, to keep the text clear of the badge */
+        const INT START_IMAGE_WIDTH = 31;
         m_ImageList = ImageList_LoadImageW(hExplorerInstance,
                                            MAKEINTRESOURCEW(IDB_START),
-                                           0, 0, 0,
+                                           START_IMAGE_WIDTH, 0, 0,
                                            IMAGE_BITMAP,
                                            LR_LOADTRANSPARENT | LR_CREATEDIBSECTION);
 
@@ -305,6 +308,26 @@ public:
         MESSAGE_HANDLER(WM_LBUTTONDOWN, OnLButtonDown)
     END_MSG_MAP()
 };
+
+/* PawOS: the quick search box. It usually waits in the background already */
+static void OpenSearchBox()
+{
+    HWND hwnd = FindWindowW(PAWKIT_CLASS, NULL);
+    if (hwnd)
+    {
+        DWORD pid;
+        GetWindowThreadProcessId(hwnd, &pid);
+        AllowSetForegroundWindow(pid);
+        PostMessageW(hwnd, PAWKIT_OPEN_FIND, 0, 0);
+        return;
+    }
+    SHELLEXECUTEINFOW sei = { sizeof(sei), SEE_MASK_FLAG_NO_UI };
+    sei.lpFile = PAWKIT_EXE;
+    sei.lpParameters = L"/find";
+    sei.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExW(&sei))
+        SHFindFiles(NULL, NULL);
+}
 
 class CTrayWindow :
     public CComCoClass<CTrayWindow>,
@@ -745,6 +768,7 @@ public:
 
     VOID HideStartMenu()
     {
+        PawStart_Hide();
         m_StartMenuPopup->OnSelect(MPOS_CANCELLEVEL);
     }
 
@@ -777,7 +801,7 @@ public:
             ShowFolder(CSIDL_DRIVES, TRUE);
             break;
         case IDHK_FIND:
-            SHFindFiles(NULL, NULL);
+            OpenSearchBox();
             break;
         case IDHK_FIND_COMPUTER:
             SHFindComputer(NULL, NULL);
@@ -1928,6 +1952,14 @@ ChangePos:
 
             if (m_StartButton.GetWindowRect((RECT*) &rcExclude))
             {
+                /* PawOS: the two column menu, unless the classic one is chosen */
+                if (PawStart_IsWanted())
+                {
+                    m_StartButton.SendMessageW(BM_SETSTATE, TRUE, 0);
+                    if (PawStart_Show(this, (RECT*) &rcExclude, m_Position))
+                        return;
+                }
+
                 switch (m_Position)
                 {
                 case ABE_BOTTOM:
@@ -3109,6 +3141,12 @@ HandleTrayContextMenu:
 
     LRESULT OnOpenStartMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
+        if (PawStart_IsOpen())
+        {
+            PawStart_Hide();
+            return TRUE;
+        }
+
         HWND hwndStartMenu;
         HRESULT hr = IUnknown_GetWindow(m_StartMenuPopup, &hwndStartMenu);
         if (FAILED_UNEXPECTEDLY(hr))

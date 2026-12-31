@@ -188,6 +188,11 @@ int main(void)
         return leave(1);
     }
     printf("\n Found a card it knows: %s\n", id);
+    if (!wifi && forgets()) {
+        printf(" On a stick PawOS's own cable driver takes the card at every start, before this one could.\n");
+        printf(" This one can only be tried on an installed PawOS. Nothing was changed.\n");
+        return leave(0);
+    }
     if (careful() == 2 && yes(wifi ? " It was started before. Does Wi-Fi work right now, and shall it start by itself from now on?"
                                    : " It was started before. Does the cable work right now, and shall it start by itself from now on?")) {
         set("Careful", NULL, 0);

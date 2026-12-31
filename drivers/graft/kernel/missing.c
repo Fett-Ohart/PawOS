@@ -23,3 +23,5 @@ REFUSE(map_discontig_kernel_pages_complete) REFUSE(map_discontig_kernel_pages_pr
 REFUSE(remap_pfn_range_complete) REFUSE(remap_pfn_range_prepare) REFUSE(simple_ioremap_prepare) REFUSE(mmap_prepare_validate) REFUSE(mm_get_unmapped_area)
 NOTHING(seq_mangle_path) NOTHING(zap_vma_range)
 NOTHING(seq_putc)
+/* Nouveau: sleep */
+NOTHING(pci_ignore_hotplug)

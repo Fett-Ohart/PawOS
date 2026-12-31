@@ -819,6 +819,17 @@ InitSystemPartition(
      * partition on the system. Otherwise if we install on a removable disk
      * use the install partition as the system partition.
      */
+    if (IsEfiFirmware())
+    {
+        SystemPartition = FindSupportedSystemPartition(PartitionList,
+                                                       FALSE,
+                                                       InstallPartition->DiskEntry,
+                                                       InstallPartition);
+        if (!SystemPartition)
+            SystemPartition = CreateEfiSystemPartition(PartitionList, InstallPartition);
+        OldActivePart = NULL;
+    }
+    else
     if (InstallPartition->DiskEntry->MediaType == FixedMedia)
     {
         SystemPartition = FindSupportedSystemPartition(PartitionList,
@@ -1028,7 +1039,23 @@ InitDestinationPaths(
     /* Create 'pSetupData->DestinationArcPath' */
     RtlFreeUnicodeString(&pSetupData->DestinationArcPath);
 
-    if (DiskEntry->MediaType == FixedMedia)
+    if (GetTeamId(Volume->Info.DeviceName, NULL))
+    {
+        /* The boot loader finds the drives of the team by its id: "\Device\Btrfs{id}" --> "btrfs(id)" */
+        Status = RtlStringCchPrintfW(PathBuffer, ARRAYSIZE(PathBuffer), L"btrfs(%.36s)\\",
+                                     wcschr(Volume->Info.DeviceName, L'{') + 1);
+        DPRINT1("Team of drives, using ARC path '%S'\n", PathBuffer);
+    }
+    else if (IsEfiFirmware())
+    {
+        /* The boot loader calls the disk it was started from number 0,
+         * and we always put it on the disk where we install */
+        Status = RtlStringCchPrintfW(PathBuffer, ARRAYSIZE(PathBuffer),
+                         L"multi(0)disk(0)rdisk(0)partition(%lu)\\",
+                         PartEntry->OnDiskPartitionNumber);
+        DPRINT1("EFI system, using ARC path '%S'\n", PathBuffer);
+    }
+    else if (DiskEntry->MediaType == FixedMedia)
     {
         if (DiskEntry->BiosFound)
         {
@@ -1199,7 +1226,7 @@ InitializeSetup(
     pSetupData->BootLoaderLocation = 2; // Default to "System partition"
     pSetupData->FormatPartition = 0;
     pSetupData->AutoPartition = 0;
-    pSetupData->FsType = 0;
+    pSetupData->FsType = 1; // Btrfs
 
     /* Load 'txtsetup.sif' from the installation media */
     Error = LoadSetupInf(pSetupData);
@@ -1219,8 +1246,8 @@ InitializeSetup(
 #if defined(SARCH_XBOX)
     pSetupData->ArchType = ARCH_Xbox;
 // #elif defined(SARCH_PC98)
-#else // TODO: Arc, UEFI
-    pSetupData->ArchType = (IsNEC_98 ? ARCH_NEC98x86 : ARCH_PcAT);
+#else // TODO: Arc
+    pSetupData->ArchType = (IsEfiFirmware() ? ARCH_Efi : IsNEC_98 ? ARCH_NEC98x86 : ARCH_PcAT);
 #endif
 
     return ERROR_SUCCESS;

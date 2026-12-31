@@ -219,6 +219,7 @@ typedef struct _ATA_DEVICE_REQUEST
         ATA_TASKFILE TaskFile;
     };
     PVOID DataBuffer;
+    PVOID TrimBuffer; ///< Range list of a TRIM command, freed when the request completes
     PSCATTER_GATHER_LIST SgList;
     PATA_IO_CONTEXT_COMMON Device;
     ULONG DataTransferLength;

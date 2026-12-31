@@ -1,0 +1,255 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_FIND_TITLE "Search"
+    IDS_FIND_HINT "Find a file, a program or a setting, or type a sum"
+    IDS_FIND_FILES "%s files and folders"
+    IDS_FIND_READING "Still reading your drives: %s so far"
+    IDS_FIND_RESULTS "%s found"
+    IDS_FIND_KEYS "Enter opens it, Ctrl+Enter shows its folder"
+    IDS_FIND_NOTHING "Nothing here by that name"
+    IDS_FIND_PROGRAM "Program"
+    IDS_FIND_SETTING "Setting"
+    IDS_FIND_SUM "Enter copies the answer"
+    IDS_VOLUME_TITLE "Volume"
+    IDS_VOLUME_ALL "Everything"
+    IDS_VOLUME_SYSTEM "System sounds"
+    IDS_VOLUME_MUTED "muted"
+    IDS_VOLUME_EMPTY "Programs show up here as soon as they play something."
+    IDS_VOLUME_NOCARD "No sound card found, or it has no volume of its own."
+    IDS_VOLUME_SETTINGS "Sound settings"
+    IDS_VOLUME_MIXER "All sliders of the card"
+    IDS_FIND_TIP1 "holiday beach|Any words from the name or its folders, in any order"
+    IDS_FIND_TIP1+1 "*.jpg|Everything of one kind"
+    IDS_FIND_TIP1+2 "15% * 80|Sums, with the answer as you type"
+    IDS_FIND_TIP1+3 "screen size|Settings, by what you'd call them"
+    IDS_MENU_OPEN "&Open"
+    IDS_MENU_FOLDER "&Show in its folder"
+    IDS_MENU_COPY "&Copy its path"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_SETTING "Screen size and colors|display resolution monitor screen size colors settings"
+    IDS_SETTING+1 "Wallpaper|desktop background picture wallpaper"
+    IDS_SETTING+2 "Theme and looks|theme appearance colors dark mode style fonts looks"
+    IDS_SETTING+3 "Screen saver|screensaver screen saver lock"
+    IDS_SETTING+4 "Sound|sound audio volume speakers headphones microphone"
+    IDS_SETTING+5 "Volume|volume mixer louder quieter mute sound"
+    IDS_SETTING+6 "Mouse|mouse pointer cursor speed double click"
+    IDS_SETTING+7 "Keyboard|keyboard typing repeat keys"
+    IDS_SETTING+8 "Languages and formats|language region numbers currency date format keyboard layout"
+    IDS_SETTING+9 "Date and time|clock date time zone"
+    IDS_SETTING+10 "Network connections|network internet wifi ethernet ip address connections"
+    IDS_SETTING+11 "Add or remove programs|uninstall remove programs apps install software"
+    IDS_SETTING+12 "Device Manager|devices drivers hardware graphics card"
+    IDS_SETTING+13 "Add hardware|add new hardware device driver"
+    IDS_SETTING+14 "System|system computer name memory processor version about environment variables"
+    IDS_SETTING+15 "Power|power sleep battery energy saver"
+    IDS_SETTING+16 "Users|users accounts password login"
+    IDS_SETTING+17 "Accessibility|accessibility ease contrast sticky keys"
+    IDS_SETTING+18 "Game controllers|joystick gamepad controller game"
+    IDS_SETTING+19 "Task Manager|task manager processes running close program performance"
+    IDS_SETTING+20 "Services|services background"
+    IDS_SETTING+21 "Printers|printer print"
+    IDS_SETTING+22 "Updates|update updates new version newer upgrade check"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_PEEK_CHANGED "Changed %s, %s"
+    IDS_PEEK_EMPTY "This folder is empty"
+    IDS_PEEK_MORE "and %u more"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_CLIP_TITLE "Clipboard history"
+    IDS_CLIP_OFFER "Want to paste the thing from three copies ago? PawOS can remember the last 25 things you copy, and Win+V brings them back.\n\nThey stay in this PC's memory, are never saved or sent, and are gone when you log off. Copies that a password manager marks as private are skipped."
+    IDS_CLIP_TURNON "Turn it on"
+    IDS_CLIP_TURNOFF "Turn off"
+    IDS_CLIP_CLEAR "Clear all"
+    IDS_CLIP_EMPTY "Copy something and it shows up here"
+    IDS_CLIP_PICTURE "Picture, %d x %d"
+    IDS_CLIP_KEYS "Enter pastes it, Delete forgets it"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_SHOT_HOW "Drag a box, or click a window. Enter takes everything, Esc stops."
+    IDS_SHOT_FOLDER "Screenshots"
+    IDS_SHOT_NAME "Screenshot %04u-%02u-%02u %02u.%02u.%02u.png"
+    IDS_SHOT_COPIED "Screenshot copied"
+    IDS_SHOT_ONLYSAVED "Screenshot saved"
+    IDS_SHOT_SAVED "Also in My Pictures, Screenshots. Click to see it."
+    IDS_SHOT_NOTSAVED "It couldn't be saved as a file."
+    IDS_SHOT_FAILED "The screenshot didn't work"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_ZONES_TITLE "Where should this window go?"
+    IDS_ZONES_SAVE "Save how my windows are now as a layout"
+    IDS_ZONES_FULL "That's all four of your own. Delete one to save another"
+    IDS_ZONES_SHIFT "Hold Shift while you drag a window to drop it into the layout you used last"
+    IDS_ZONES_FORGET "Your own layout. Delete forgets it"
+    IDS_ZONES_NONE "No windows to save"
+    IDS_ZONES_NONELINE "Put some windows where you like them first."
+END
+
+STRINGTABLE
+BEGIN
+    IDS_NAME_TITLE "Rename files"
+    IDS_NAME_CHANGE "%u will get a new name"
+    IDS_NAME_WRONG "%u can't have that name, see the red ones"
+    IDS_NAME_FAILED "Nothing was renamed, because ""%s"" couldn't be:\n\n%s"
+    IDS_NAME_DONE "Done, %u renamed"
+    IDS_NAME_UNDONE "Your old names are back"
+    IDS_NAME_CLOSE "Close"
+    IDS_NAME_OLD "Name now"
+    IDS_NAME_NEW "New name"
+    IDS_NAME_BAD "[not allowed]"
+    IDS_NAME_TWICE "[twice]"
+    IDS_NAME_TAKEN "[taken]"
+    IDS_NAME_LETTERS "Leave as they are"
+    IDS_NAME_LETTERS+1 "all small"
+    IDS_NAME_LETTERS+2 "ALL BIG"
+    IDS_NAME_LETTERS+3 "First Letters Big"
+END
+
+IDD_RENAME DIALOGEX 0, 0, 380, 262
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Rename files"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "&New name:", -1, 8, 11, 58, 9
+    EDITTEXT IDC_NAME_PATTERN, 68, 8, 200, 14, ES_AUTOHSCROLL
+    LTEXT "Start a&t:", -1, 280, 11, 42, 9
+    EDITTEXT IDC_NAME_START, 324, 8, 48, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT "Try: Beach trip ##.  # is a number, * is the name it has now. Empty keeps the names.", -1, 68, 25, 304, 9
+    LTEXT "&Replace:", -1, 8, 43, 58, 9
+    EDITTEXT IDC_NAME_FIND, 68, 40, 120, 14, ES_AUTOHSCROLL
+    LTEXT "&with:", -1, 198, 43, 30, 9
+    EDITTEXT IDC_NAME_REPLACE, 230, 40, 142, 14, ES_AUTOHSCROLL
+    LTEXT "&Letters:", -1, 8, 63, 58, 9
+    COMBOBOX IDC_NAME_LETTERS, 68, 60, 120, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX "&Big and small letters matter", IDC_NAME_CASE, 230, 61, 142, 12
+    CONTROL "", IDC_NAME_LIST, "SysListView32", LVS_REPORT | LVS_OWNERDATA | LVS_NOSORTHEADER | LVS_SINGLESEL | WS_BORDER | WS_TABSTOP, 8, 80, 364, 152
+    LTEXT "", IDC_NAME_STATUS, 8, 244, 160, 9
+    PUSHBUTTON "&Undo", IDC_NAME_UNDO, 172, 240, 62, 15
+    DEFPUSHBUTTON "Rename", IDOK, 241, 240, 62, 15
+    PUSHBUTTON "Cancel", IDCANCEL, 310, 240, 62, 15
+END
+
+STRINGTABLE
+BEGIN
+    IDS_SMALL_TITLE "Make smaller copies"
+    IDS_SMALL_COUNT "Pictures: %u"
+    IDS_SMALL_WORKING "%u of %u"
+    IDS_SMALL_DONE "Done! They're in the folder ""Smaller pictures""."
+    IDS_SMALL_SOME "%u of %u worked. The others couldn't be read or saved."
+    IDS_SMALL_FOLDER "Smaller pictures"
+    IDS_SMALL_SHOW "Show them"
+    IDS_SMALL_CLOSE "Close"
+END
+
+IDD_SMALLER DIALOGEX 0, 0, 240, 158
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Make smaller copies"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "How many dots should the long side have?", -1, 10, 9, 220, 9
+    AUTORADIOBUTTON "&800, for a quick message", IDC_SMALL_800, 16, 23, 210, 11, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "&1280, for mail", IDC_SMALL_1280, 16, 36, 210, 11
+    AUTORADIOBUTTON "1&920, fills most screens", IDC_SMALL_1920, 16, 49, 210, 11
+    AUTORADIOBUTTON "&My own:", IDC_SMALL_OWN, 16, 63, 50, 11
+    EDITTEXT IDC_SMALL_SIZE, 70, 61, 44, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT "Your own pictures stay as they are. Notes that a camera hides in photos, such as the place, are left out of the copies.", -1, 10, 82, 220, 18
+    CONTROL "", IDC_SMALL_BAR, "msctls_progress32", 0, 10, 106, 220, 8
+    LTEXT "", IDC_SMALL_STATUS, 10, 119, 220, 9
+    DEFPUSHBUTTON "Make copies", IDOK, 90, 136, 68, 15, WS_GROUP
+    PUSHBUTTON "Cancel", IDCANCEL, 162, 136, 68, 15
+END
+
+STRINGTABLE
+BEGIN
+    IDS_PACK_TITLE "Packs"
+    IDS_PACK_PROGRAM "Program or folder"
+    IDS_PACK_OPENS "Opens"
+    IDS_PACK_COUNT "%u in this pack"
+    IDS_PACK_NOTHING "No programs or folders are open. Open the ones you want first, and put them where you like them."
+    IDS_PACK_REPLACE "You already have a pack called ""%s"". Replace it?"
+    IDS_PACK_BADNAME "A name can't have any of these in it:  \\ / : * ? "" < > |"
+    IDS_PACK_NOTSAVED "The pack couldn't be saved."
+    IDS_PACK_DELETE "Delete the pack ""%s""? Your programs and files stay."
+    IDS_PACK_GONE "The pack ""%s"" isn't there any more."
+    IDS_PACK_FAILED "These didn't open:\n\n%s"
+    IDS_PACK_ONDESK "It's on your desktop now"
+    IDS_PACK_NODESK "It couldn't be put on the desktop"
+    IDS_PACK_NAME "My pack"
+    IDS_FIND_PACK "Pack, opens %u"
+    IDS_ZONES_PACK "Open a whole pack of programs, or save one..."
+END
+
+IDD_PACKS DIALOGEX 0, 0, 300, 176
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Packs"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "A pack opens several programs and folders at once, each where you left it.", -1, 8, 8, 284, 9
+    CONTROL "", IDC_PACK_LIST, "SysListView32", LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 8, 22, 192, 130
+    DEFPUSHBUTTON "&Open", IDC_PACK_OPEN, 208, 22, 84, 15
+    PUSHBUTTON "&Save what's open...", IDC_PACK_NEW, 208, 42, 84, 15
+    PUSHBUTTON "&Put on the desktop", IDC_PACK_DESK, 208, 62, 84, 15
+    PUSHBUTTON "&Delete", IDC_PACK_DELETE, 208, 82, 84, 15
+    LTEXT "", IDC_PACK_STATUS, 8, 158, 192, 9
+    PUSHBUTTON "Close", IDCANCEL, 208, 155, 84, 15
+END
+
+IDD_PACKSAVE DIALOGEX 0, 0, 320, 196
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Save what's open as a pack"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "&Name:", -1, 8, 11, 40, 9
+    EDITTEXT IDC_PACK_NAME, 50, 8, 262, 14, ES_AUTOHSCROLL
+    LTEXT "What should open? Every one comes back where it is now.", -1, 8, 28, 304, 9
+    CONTROL "", IDC_PACK_LIST, "SysListView32", LVS_REPORT | LVS_NOSORTHEADER | LVS_SINGLESEL | WS_BORDER | WS_TABSTOP, 8, 40, 304, 112
+    LTEXT "Files you opened from inside a program aren't remembered, only what it was started with.", -1, 8, 157, 304, 9
+    DEFPUSHBUTTON "Save", IDOK, 180, 174, 62, 15
+    PUSHBUTTON "Cancel", IDCANCEL, 250, 174, 62, 15
+END
+
+STRINGTABLE
+BEGIN
+    IDS_UPDATE_HAVE "This PC has PawOS %s"
+    IDS_UPDATE_NOTYET "Press ""Look now"" to see if there's a newer one."
+    IDS_UPDATE_LOOKING "Looking..."
+    IDS_UPDATE_NEWEST "You have the newest one!"
+    IDS_UPDATE_NEWER "PawOS %s is out! Here's what's new:"
+    IDS_UPDATE_NEWERDATE "PawOS %s is out, since %s. Here's what's new:"
+    IDS_UPDATE_ERROR "That didn't work. Is this PC online? If it is, try again later."
+    IDS_UPDATE_NOBROWSER "PawOS couldn't open a web browser. If this PC doesn't have one yet, you can get one with the button ""My programs"".\n\nThe page is:\n%s"
+END
+
+IDD_UPDATE DIALOGEX 0, 0, 300, 206
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "PawOS updates"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "", IDC_UPDATE_HAVE, 8, 8, 190, 9
+    LTEXT "", IDC_UPDATE_STATUS, 8, 21, 194, 18
+    EDITTEXT IDC_UPDATE_NEWS, 8, 42, 194, 94, ES_MULTILINE | ES_READONLY | WS_VSCROLL
+    DEFPUSHBUTTON "&Look now", IDC_UPDATE_LOOK, 210, 8, 82, 15
+    PUSHBUTTON "&Get it...", IDC_UPDATE_GET, 210, 42, 82, 15, WS_DISABLED
+    PUSHBUTTON "&Skip this one", IDC_UPDATE_SKIP, 210, 62, 82, 15, WS_DISABLED
+    PUSHBUTTON "&My programs...", IDC_UPDATE_PROGRAMS, 210, 121, 82, 15
+    AUTOCHECKBOX "Look once a &week, and tell me only if there's something new", IDC_UPDATE_WEEKLY, 8, 143, 284, 11
+    LTEXT "PawOS never updates by itself. Looking reads one small file from our page on GitHub. GitHub sees your internet address, as every website does; nothing else about you or this PC is sent.", -1, 8, 158, 200, 40
+    PUSHBUTTON "Close", IDCANCEL, 210, 183, 82, 15
+END

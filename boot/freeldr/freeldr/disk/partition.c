@@ -71,33 +71,20 @@ DiskDetectPartitionType(
     /* Probe for Master Boot Record */
     if (DiskReadBootRecord(DriveNumber, 0, &MasterBootRecord))
     {
-#if 0
-        ULONG Index, PartitionCount = 0;
-        BOOLEAN GPTProtect = FALSE;
-#else
         GPT_TABLE_HEADER GptHeader;
-#endif
+        ULONG Index;
 
         DiskPartitionType[DriveNumber] = PARTITION_STYLE_MBR;
 
-#if 0
-        /* Check for GUID Partition Table */
+        /* A GPT disk has a protective entry in its MBR. Without one, a GPT header
+         * is only left over from before the disk was partitioned again. */
         for (Index = 0; Index < 4; Index++)
         {
-            PPARTITION_TABLE_ENTRY PartitionTableEntry = &MasterBootRecord.PartitionTable[Index];
-
-            if (PartitionTableEntry->SystemIndicator != PARTITION_ENTRY_UNUSED)
-            {
-                PartitionCount++;
-                if (Index == 0 && PartitionTableEntry->SystemIndicator == PARTITION_GPT)
-                    GPTProtect = TRUE;
-            }
+            if (MasterBootRecord.PartitionTable[Index].SystemIndicator == PARTITION_GPT)
+                break;
         }
 
-        if (PartitionCount == 1 && GPTProtect)
-#else
-        if (DiskReadGptHeader(DriveNumber, &GptHeader))
-#endif
+        if (Index < 4 && DiskReadGptHeader(DriveNumber, &GptHeader))
         {
             DiskPartitionType[DriveNumber] = PARTITION_STYLE_GPT;
         }

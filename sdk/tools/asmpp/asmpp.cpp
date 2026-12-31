@@ -968,7 +968,7 @@ size_t
 translate_record(TokenList &tokens, size_t index, const vector<string> &macro_params)
 {
     unsigned int bits, bitpos = 0;
-    unsigned long long oldmask = 0, mask = 0;
+    vector<pair<string, unsigned int>> members;
 
     Token tok_name = get_expected_token(tokens[index], TOKEN_TYPE::Identifier);
     index += 4;
@@ -1000,12 +1000,7 @@ translate_record(TokenList &tokens, size_t index, const vector<string> &macro_pa
 
         bits = stoi(tok_bits.str(), nullptr, 0);
 
-        printf("%s = %u\n", tok_member.str().c_str(), bitpos);
-
-        oldmask = (1ULL << bitpos) - 1;
-        bitpos += bits;
-        mask = (1ULL << bitpos) - 1 - oldmask;
-        printf("MASK_%s = 0x%llx\n", tok_member.str().c_str(), mask);
+        members.push_back({ tok_member.str(), bits });
 
         if (tokens[index].type() == TOKEN_TYPE::WhiteSpace)
         {
@@ -1039,6 +1034,16 @@ translate_record(TokenList &tokens, size_t index, const vector<string> &macro_pa
         {
             index++;
         }
+    }
+
+    // MASM puts the last member into the lowest bits
+    for (auto member = members.rbegin(); member != members.rend(); ++member)
+    {
+        unsigned long long mask = ((1ULL << member->second) - 1) << bitpos;
+
+        printf("%s = %u\n", member->first.c_str(), bitpos);
+        printf("MASK_%s = 0x%llx\n", member->first.c_str(), mask);
+        bitpos += member->second;
     }
 
     return index;

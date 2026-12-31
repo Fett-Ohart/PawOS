@@ -968,6 +968,8 @@ HalFreeCommonBuffer(IN PADAPTER_OBJECT AdapterObject,
 }
 
 typedef struct _SCATTER_GATHER_CONTEXT {
+    PSCATTER_GATHER_LIST ScatterGatherList;
+    ULONG MaximumElements;
     BOOLEAN UsingUserBuffer;
 	PADAPTER_OBJECT AdapterObject;
 	PMDL Mdl;
@@ -981,8 +983,6 @@ typedef struct _SCATTER_GATHER_CONTEXT {
 } SCATTER_GATHER_CONTEXT, *PSCATTER_GATHER_CONTEXT;
 
 // FIXME: This value needs to be calculated at runtime
-#define MAX_SG_ELEMENTS 0x30
-
 IO_ALLOCATION_ACTION
 NTAPI
 HalpScatterGatherAdapterControl(IN PDEVICE_OBJECT DeviceObject,
@@ -992,73 +992,40 @@ HalpScatterGatherAdapterControl(IN PDEVICE_OBJECT DeviceObject,
 {
 	PSCATTER_GATHER_CONTEXT AdapterControlContext = Context;
 	PADAPTER_OBJECT AdapterObject = AdapterControlContext->AdapterObject;
-	PSCATTER_GATHER_LIST ScatterGatherList;
-	PSCATTER_GATHER_ELEMENT TempElements;
+	PSCATTER_GATHER_LIST ScatterGatherList = AdapterControlContext->ScatterGatherList;
+	PSCATTER_GATHER_ELEMENT Elements = ScatterGatherList->Elements;
 	ULONG ElementCount = 0, RemainingLength = AdapterControlContext->Length;
 	PUCHAR CurrentVa = AdapterControlContext->CurrentVa;
-    // RemainingLength / PAGE_SIZE + 1 for the remainder of our division
-    // + 1 for a safety cushion gives a good safe value. Using the
-    // min function with MAX_SG_ELEMENTS keeps us from getting too large.
-    ULONG Est_SG_Elements = min(RemainingLength / PAGE_SIZE + 2, MAX_SG_ELEMENTS);
 
 	/* Store the map register base for later in HalPutScatterGatherList */
 	AdapterControlContext->MapRegisterBase = MapRegisterBase;
 
-    // FIXME: HACK Allocate TempElements from pool to minimize stack usage.
-    // A more efficient algorithm should be found to avoid allocations during S/G I/O operations.
-    TempElements = ExAllocatePoolUninitialized(NonPagedPool,
-                                               sizeof(*TempElements) * Est_SG_Elements,
-                                               TAG_DMA);
-    if (!TempElements)
+	/* The list has room for one element per page, so it can't run out */
+	while (RemainingLength > 0)
 	{
-		DPRINT1("Scatter/gather list construction failed!\n");
-		return DeallocateObject;
-	}
+		ASSERT(ElementCount < AdapterControlContext->MaximumElements);
 
-	while (RemainingLength > 0 && ElementCount < MAX_SG_ELEMENTS)
-	{
-	    TempElements[ElementCount].Length = RemainingLength;
-		TempElements[ElementCount].Reserved = 0;
-	    TempElements[ElementCount].Address = IoMapTransfer(AdapterObject,
-		                                                   AdapterControlContext->Mdl,
-														   MapRegisterBase,
-														   CurrentVa + (AdapterControlContext->Length - RemainingLength),
-														   &TempElements[ElementCount].Length,
-														   AdapterControlContext->WriteToDevice);
-		if (TempElements[ElementCount].Length == 0)
-			break;
+		Elements[ElementCount].Length = RemainingLength;
+		Elements[ElementCount].Reserved = 0;
+		Elements[ElementCount].Address = IoMapTransfer(AdapterObject,
+		                                               AdapterControlContext->Mdl,
+		                                               MapRegisterBase,
+		                                               CurrentVa + (AdapterControlContext->Length - RemainingLength),
+		                                               &Elements[ElementCount].Length,
+		                                               AdapterControlContext->WriteToDevice);
 
 		DPRINT("Allocated one S/G element: 0x%I64u with length: 0x%x\n",
-		        TempElements[ElementCount].Address.QuadPart,
-				TempElements[ElementCount].Length);
+		        Elements[ElementCount].Address.QuadPart,
+		        Elements[ElementCount].Length);
 
-		ASSERT(TempElements[ElementCount].Length <= RemainingLength);
-		RemainingLength -= TempElements[ElementCount].Length;
+		ASSERT(Elements[ElementCount].Length != 0);
+		ASSERT(Elements[ElementCount].Length <= RemainingLength);
+		RemainingLength -= Elements[ElementCount].Length;
 		ElementCount++;
 	}
 
-    DPRINT("Est_SG_Elements %d\n", Est_SG_Elements);
-    DPRINT("ElementCount is %d\n", ElementCount);
-
-	if (RemainingLength > 0)
-	{
-		DPRINT1("Scatter/gather list construction failed!\n");
-        ExFreePoolWithTag(TempElements, TAG_DMA);
-		return DeallocateObject;
-	}
-
-	ScatterGatherList = ExAllocatePoolWithTag(NonPagedPool,
-	                                          sizeof(SCATTER_GATHER_LIST) + sizeof(SCATTER_GATHER_ELEMENT) * ElementCount,
-											  TAG_DMA);
-	ASSERT(ScatterGatherList);
-
 	ScatterGatherList->NumberOfElements = ElementCount;
 	ScatterGatherList->Reserved = (ULONG_PTR)AdapterControlContext;
-	RtlCopyMemory(ScatterGatherList->Elements,
-	              TempElements,
-				  sizeof(SCATTER_GATHER_ELEMENT) * ElementCount);
-
-    ExFreePoolWithTag(TempElements, TAG_DMA);
 
 	DPRINT("Initiating S/G DMA with %d element(s)\n", ElementCount);
 
@@ -1188,7 +1155,7 @@ HalCalculateScatterGatherListSize(
 
     UNIMPLEMENTED_ONCE;
 
-    NumberOfMapRegisters = PAGE_ROUND_UP(Length) >> PAGE_SHIFT;
+    NumberOfMapRegisters = ADDRESS_AND_SIZE_TO_SPAN_PAGES(CurrentVa, Length);
     SgSize = sizeof(SCATTER_GATHER_CONTEXT);
 
     *ScatterGatherListSize = SgSize;
@@ -1248,6 +1215,8 @@ HalBuildScatterGatherList(
     NTSTATUS Status;
     ULONG SgSize, NumberOfMapRegisters;
     PSCATTER_GATHER_CONTEXT ScatterGatherContext;
+    PSCATTER_GATHER_LIST ScatterGatherList;
+    ULONG MaximumElements;
     BOOLEAN UsingUserBuffer;
 
     Status = HalCalculateScatterGatherListSize(AdapterObject,
@@ -1277,11 +1246,29 @@ HalBuildScatterGatherList(
         UsingUserBuffer = FALSE;
     }
 
+    /*
+     * Allocate the list here, where running out of memory can still be reported.
+     * No two pages have to be next to each other, so make room for each of them.
+     */
+    MaximumElements = ADDRESS_AND_SIZE_TO_SPAN_PAGES(CurrentVa, Length);
+    ScatterGatherList = ExAllocatePoolWithTag(NonPagedPool,
+                                              FIELD_OFFSET(SCATTER_GATHER_LIST, Elements) +
+                                              MaximumElements * sizeof(SCATTER_GATHER_ELEMENT),
+                                              TAG_DMA);
+    if (!ScatterGatherList)
+    {
+        if (!UsingUserBuffer)
+            ExFreePoolWithTag(ScatterGatherBuffer, TAG_DMA);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
     {
         ScatterGatherContext = (PSCATTER_GATHER_CONTEXT)ScatterGatherBuffer;
 
         /* Fill the scatter-gather context */
         ScatterGatherContext->UsingUserBuffer = UsingUserBuffer;
+        ScatterGatherContext->ScatterGatherList = ScatterGatherList;
+        ScatterGatherContext->MaximumElements = MaximumElements;
         ScatterGatherContext->AdapterObject = AdapterObject;
         ScatterGatherContext->Mdl = Mdl;
         ScatterGatherContext->CurrentVa = CurrentVa;
@@ -1302,6 +1289,7 @@ HalBuildScatterGatherList(
 
         if (!NT_SUCCESS(Status))
         {
+            ExFreePoolWithTag(ScatterGatherList, TAG_DMA);
             if (!UsingUserBuffer)
                 ExFreePoolWithTag(ScatterGatherBuffer, TAG_DMA);
             return Status;

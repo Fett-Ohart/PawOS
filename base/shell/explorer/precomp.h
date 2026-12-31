@@ -402,6 +402,14 @@ HRESULT CTaskSwitchWnd_CreateInstance(IN HWND hWndParent, IN OUT ITrayWindow *Tr
 HRESULT
 Tray_OnStartMenuDismissed(ITrayWindow* Tray);
 
+/*
+ * pawstart.cpp: the two column Start menu
+ */
+BOOL PawStart_IsWanted();
+BOOL PawStart_IsOpen();
+VOID PawStart_Hide();
+BOOL PawStart_Show(ITrayWindow *Tray, const RECT *prcButton, UINT Edge);
+
 HRESULT
 IsSameObject(IN IUnknown *punk1, IN IUnknown *punk2);
 

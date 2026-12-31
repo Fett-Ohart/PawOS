@@ -61,6 +61,12 @@ HandleDeviceEvent(
 BOOL
 StartSystemAudioServices(VOID);
 
+
+/* Audio engine (engine.c) */
+
+BOOL
+StartAudioEngine(VOID);
+
 #endif
 
 #endif /* _AUDIOSRV_PCH_ */

@@ -1497,7 +1497,9 @@ LoadAndBootWindowsCommon(
 
     /* Show the "debug mode" notice if needed */
     /* Match KdInitSystem() conditions */
-    if (!NtLdrGetOption(BootOptions, "CRASHDEBUG") &&
+    /* PawOS: not in a full color video mode, the banner needs a text mode */
+    if (!NtLdrGetOption(BootOptions, "HDBOOT") &&
+        !NtLdrGetOption(BootOptions, "CRASHDEBUG") &&
         !NtLdrGetOption(BootOptions, "NODEBUG") &&
         !!NtLdrGetOption(BootOptions, "DEBUG"))
     {

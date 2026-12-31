@@ -1,0 +1,27 @@
+# USB drivers don't need the graphics half of the common list
+without drivers/gpu/
+without drivers/dma-buf/
+without drivers/video/
+without OWN/drm.c
+without OWN/door.c
+
+# Linux's own USB core, whole. bridge.c is the controller below it
+drivers/usb/core/config.c
+drivers/usb/core/driver.c
+drivers/usb/core/endpoint.c
+drivers/usb/core/file.c
+drivers/usb/core/generic.c
+drivers/usb/core/hcd.c
+drivers/usb/core/hub.c
+drivers/usb/core/message.c
+drivers/usb/core/notify.c
+drivers/usb/core/phy.c
+drivers/usb/core/port.c
+drivers/usb/core/quirks.c
+drivers/usb/core/sysfs.c
+drivers/usb/core/urb.c
+drivers/usb/core/usb.c
+drivers/usb/core/buffer.c
+drivers/usb/common/common.c
+fs/nls/nls_base.c
+kernel/notifier.c

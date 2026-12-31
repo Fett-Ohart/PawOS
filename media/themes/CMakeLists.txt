@@ -3,5 +3,7 @@
 # add_subdirectory(Blackshade)
 add_subdirectory(Lautus)
 add_subdirectory(Lunar)
+add_subdirectory(MidnightRune)
 add_subdirectory(Mizu)
 add_subdirectory(Modern)
+add_subdirectory(MoonGlass)

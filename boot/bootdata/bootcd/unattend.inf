@@ -41,7 +41,7 @@ AutoPartition = 1
 ; Choose default file system type.
 ; 0 - FAT
 ; 1 - BtrFS
-FsType = 0
+FsType = 1
 
 ; Choose if RAPPS can download optional components during setup.
 ; yes - Download addons from RAPPS
@@ -84,7 +84,7 @@ InstallationType = 0
 ;[Env]
 ;WINETEST_PLATFORM=reactos
 
-; Enable this section to enable the default ReactOS theme.
-;[Shell]
-;DefaultThemesOff = no
-;CustomDefaultThemeFile = "%WINDIR%\Resources\Themes\Lautus\lautus.msstyles"
+; The theme PawOS starts with. Set DefaultThemesOff to yes for the classic look.
+[Shell]
+DefaultThemesOff = no
+CustomDefaultThemeFile = "%WINDIR%\Resources\Themes\MoonGlass\moonglass.msstyles"

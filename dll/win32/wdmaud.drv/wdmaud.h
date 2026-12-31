@@ -266,4 +266,45 @@ WINAPI
 MixerEventThreadRoutine(
     LPVOID Parameter);
 
+/* The same through the audio engine (engine.c) */
+
+VOID
+InitEngineWaves(VOID);
+
+MMRESULT
+WdmAudSetWaveDeviceFormatByEngine(
+    IN  PSOUND_DEVICE_INSTANCE Instance,
+    IN  DWORD DeviceId,
+    IN  PWAVEFORMATEX WaveFormat,
+    IN  DWORD WaveFormatSize);
+
+MMRESULT
+WdmAudCloseSoundDeviceByEngine(
+    IN  struct _SOUND_DEVICE_INSTANCE* SoundDeviceInstance,
+    IN  PVOID Handle);
+
+MMRESULT
+WdmAudSetWaveStateByEngine(
+    IN  struct _SOUND_DEVICE_INSTANCE* SoundDeviceInstance,
+    IN BOOL bStart);
+
+MMRESULT
+WdmAudResetStreamByEngine(
+    IN  struct _SOUND_DEVICE_INSTANCE* SoundDeviceInstance,
+    IN  MMDEVICE_TYPE DeviceType,
+    IN  BOOLEAN bStartReset);
+
+MMRESULT
+WdmAudGetWavePositionByEngine(
+    IN  struct _SOUND_DEVICE_INSTANCE* SoundDeviceInstance,
+    IN  MMTIME* Time);
+
+MMRESULT
+WdmAudCommitWaveBufferByEngine(
+    IN  PSOUND_DEVICE_INSTANCE SoundDeviceInstance,
+    IN  PVOID OffsetPtr,
+    IN  DWORD Length,
+    IN  PSOUND_OVERLAPPED Overlap,
+    IN  LPOVERLAPPED_COMPLETION_ROUTINE CompletionRoutine);
+
 #endif /* __WDMAUD_H__ */

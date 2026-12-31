@@ -27,6 +27,7 @@
 
 ;; partlist
 @ stdcall CreatePartitionList()
+@ stdcall RecreatePartitionList(ptr)
 @ stdcall CreatePartition(ptr ptr int64 ptr)
 @ stdcall DeletePartition(ptr ptr ptr)
 @ stdcall DestroyPartitionList(ptr)
@@ -37,6 +38,7 @@
 @ cdecl -ret64 RoundingDivide(int64 int64)
 ;;;;
 @ cdecl IsPartitionActive(ptr)          ## -private
+@ cdecl IsEfiSystemPartition(ptr)       ## -private
 @ cdecl SelectPartition(ptr long long)
 
 ;; partinfo
@@ -79,3 +81,9 @@
 ;; bootsup
 @ stdcall InstallBootManagerAndBootEntries(long ptr ptr ptr ptr)
 @ stdcall InstallBootcodeToRemovable(long ptr ptr ptr)
+
+;; teamsup
+@ stdcall FormatTeamBootPartitions(ptr long)
+@ stdcall GetTeamId(wstr ptr)
+@ stdcall InstallTeamBootManagers(long ptr ptr ptr ptr ptr)
+@ stdcall IsTeamPartition(ptr)

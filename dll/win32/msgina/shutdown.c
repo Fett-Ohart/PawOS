@@ -17,8 +17,9 @@
 /* Macros for fancy shutdown dialog */
 #define FONT_POINT_SIZE                 13
 
-#define DARK_GREY_COLOR                 RGB(244, 244, 244)
-#define LIGHT_GREY_COLOR                RGB(38, 38, 38)
+/* PawOS: these belong to dlg_bg.bmp, see media/pawos/logos/make_logos.py */
+#define FANCY_TEXT_COLOR                RGB(240, 236, 252)
+#define FANCY_MIDDLE_COLOR              RGB(36, 22, 76)
 
 /* Bitmap's size for buttons */
 #define CX_BITMAP                       33
@@ -941,7 +942,7 @@ ShutdownOnFriendlyInit(
     SendDlgItemMessageW(hDlg, IDC_TURN_OFF_STATIC, WM_SETFONT, (WPARAM)pContext->hfFont, TRUE);
 
     /* Create a brush for static controls for fancy shutdown dialog */
-    pContext->hBrush = CreateSolidBrush(DARK_GREY_COLOR);
+    pContext->hBrush = CreateSolidBrush(FANCY_MIDDLE_COLOR);
 
     /* Gather image strip */
     pContext->hImageStrip = LoadBitmapW(pgContext->hDllInstance, MAKEINTRESOURCEW(IDB_IMAGE_STRIP));
@@ -1208,7 +1209,7 @@ ShutdownDialogProc(
             switch (StaticID)
             {
                 case IDC_TURN_OFF_STATIC:
-                   SetTextColor(hdcStatic, DARK_GREY_COLOR);
+                   SetTextColor(hdcStatic, FANCY_TEXT_COLOR);
                    SetBkMode(hdcStatic, TRANSPARENT);
                    return (INT_PTR)GetStockObject(HOLLOW_BRUSH);
 
@@ -1216,7 +1217,7 @@ ShutdownDialogProc(
                 case IDC_SHUTDOWN_STATIC:
                 case IDC_SLEEP_STATIC:
                 case IDC_RESTART_STATIC:
-                    SetTextColor(hdcStatic, LIGHT_GREY_COLOR);
+                    SetTextColor(hdcStatic, FANCY_TEXT_COLOR);
                     SetBkMode(hdcStatic, TRANSPARENT);
                     return (LONG_PTR)pContext->hBrush;
             }

@@ -257,6 +257,33 @@ int generic_handle_domain_irq(struct irq_domain *d, irq_hw_number_t hw)
 	local_bh_enable();
 	return 0;
 }
+/* The same without a domain: a driver makes up a number and hands it to another driver */
+int __irq_alloc_descs(int irq, unsigned int from, unsigned int count, int node, struct module *owner, const struct irq_affinity_desc *a)
+{
+	int n = count == 1 ? atomic_inc_return(&next_made_up) : -EINVAL;
+	return n < 0 || line_get(n, true) ? n : -ENOMEM;
+}
+void irq_free_descs(unsigned int irq, unsigned int count)
+{
+	struct line *l = line_get(irq, false);
+	unsigned long f;
+	if (!l) return;
+	synchronize_irq(irq);
+	spin_lock_irqsave(&irq_lock, f);
+	list_del(&l->link);
+	spin_unlock_irqrestore(&irq_lock, f);
+	kfree(l);
+}
+int irq_set_chip_data(unsigned int irq, void *data) { return 0; }
+int generic_handle_irq_safe(unsigned int irq)
+{
+	struct line *l = line_get(irq, false);
+	if (!l) return -EINVAL;
+	local_bh_disable();
+	line_run(l);
+	local_bh_enable();
+	return 0;
+}
 /* Linux describes here how to quiet the inner line. AMD's own functions for it are empty. */
 void irq_set_chip_and_handler_name(unsigned int irq, const struct irq_chip *c, irq_flow_handler_t h, const char *name) { }
 void handle_simple_irq(struct irq_desc *desc) { }

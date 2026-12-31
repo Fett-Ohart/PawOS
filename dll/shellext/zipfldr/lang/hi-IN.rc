@@ -81,6 +81,10 @@ BEGIN
     IDS_CONFIRMDELETE_TEXT "Do you want to delete the file(s)?"
 
     IDS_MENUITEM "&सभी निकालो..."
+    IDS_MENUITEM_HERE "Extract &here"
+    IDS_HELPTEXT_HERE "Extracts everything next to the archive"
+    IDS_ARCHIVENAME "Compressed Archive"
+    IDS_UNSAFENAMES "%d item(s) had names that try to get outside the folder. They were left out for safety."
     IDS_HELPTEXT "फ़ोल्डर सामग्री निकालता है"
     IDS_FRIENDLYNAME "संपीड़ित (ज़िप्ड) फ़ोल्डर"
 END

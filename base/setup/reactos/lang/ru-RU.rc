@@ -63,7 +63,8 @@ BEGIN
     PUSHBUTTON "&Создать", IDC_PARTCREATE, 7, 122, 50, 14
     PUSHBUTTON "&Format", IDC_PARTFORMAT, 7, 122, 50, 14 // NOTE: At same position as IDC_PARTCREATE
     PUSHBUTTON "&Удалить", IDC_PARTDELETE, 63, 122, 50, 14
-    PUSHBUTTON "Д&райвер", IDC_DEVICEDRIVER, 119, 122, 50, 14, WS_DISABLED
+    PUSHBUTTON "&Team Up...", IDC_TEAMUP, 119, 122, 50, 14
+    PUSHBUTTON "Д&райвер", IDC_DEVICEDRIVER, 174, 122, 50, 14, WS_DISABLED
     PUSHBUTTON "&Дополнительные параметры...", IDC_PARTMOREOPTS, 189, 122, 122, 14
     // LTEXT "Для начала установки нажмите ""Далее"".", IDC_STATIC, 7, 128, 277, 8
 END

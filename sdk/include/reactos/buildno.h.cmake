@@ -10,6 +10,7 @@
 #define KERNEL_VERSION_STR          "@KERNEL_VERSION@"
 
 #define KERNEL_VERSION_REVISION_RC  "@REVISION@\0"
+#define PAWOS_BUILD_STR             "Build @REVISION@\0"
 #define KERNEL_VERSION_REVISION_STR "@REVISION@"
 
 #define KERNEL_VERSION_COMMIT_HASH  "@COMMIT_HASH@"
@@ -20,6 +21,9 @@
 
 #define REACTOS_COMPILER_NAME       "@CMAKE_C_COMPILER_ID@"
 #define REACTOS_COMPILER_VERSION    "@CMAKE_C_COMPILER_VERSION@"
+
+/* PawOS: the version that people see. Programs still find the Windows one and ReactOS' own. */
+#define PAWOS_VERSION_STR           "0.1"
 
 #endif
 /* EOF */

@@ -57,11 +57,12 @@ int device_add(struct device *d)
 	int err;
 	get_device(d);
 	if (d->parent) get_device(d->parent);
+	d->kobj.state_in_sysfs = 1; /* that's how device_is_registered() asks. Without it USB never tells a driver that its gadget is gone */
 	err = graft_bus_add(d);
-	if (err) { put_device(d->parent); put_device(d); }
+	if (err) { d->kobj.state_in_sysfs = 0; put_device(d->parent); put_device(d); }
 	return err;
 }
-void device_del(struct device *d) { struct device *p = d->parent; graft_bus_del(d); put_device(d); put_device(p); }
+void device_del(struct device *d) { struct device *p = d->parent; graft_bus_del(d); d->kobj.state_in_sysfs = 0; put_device(d); put_device(p); }
 int device_register(struct device *d) { device_initialize(d); return device_add(d); }
 void device_unregister(struct device *d) { device_del(d); put_device(d); }
 const char *dev_driver_string(const struct device *d) { return d->driver ? d->driver->name : d->bus ? d->bus->name : d->class ? d->class->name : ""; }
@@ -147,6 +148,10 @@ struct pci_dev *graft_pci_new(struct pci_bus *b, unsigned int devfn);
 void graft_pci_setup(struct pci_dev *d);
 void graft_rom_from_firmware(struct pci_dev *d);
 
+/* A graphics driver has more to do here, see drm.c */
+__weak void graft_card_runs(struct pci_dev *p) { }
+__weak void graft_card_leaves(struct pci_dev *p) { }
+
 /* Finds the Linux driver for a card and starts it. Returns the device or an error pointer. */
 struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early)
 {
@@ -166,9 +171,14 @@ struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early)
 	p->msi_enabled = in->msi;
 	if (early) *early = p; /* the first interrupt may come before the driver is done starting */
 	for (i = 0; i < KPI_BARS; i++) {
+		u32 how = 0;
 		if (!in->bar[i].length) continue;
+		pci_read_config_dword(p, PCI_BASE_ADDRESS_0 + i * 4, &how);
 		p->resource[i] = (struct resource){ .name = "bar", .start = in->bar[i].start, .end = in->bar[i].start + in->bar[i].length - 1,
-			.flags = in->bar[i].is_io ? IORESOURCE_IO : IORESOURCE_MEM };
+			.flags = in->bar[i].is_io ? IORESOURCE_IO : IORESOURCE_MEM |
+			(how & PCI_BASE_ADDRESS_MEM_PREFETCH ? IORESOURCE_PREFETCH : 0) |
+			/* Nouveau counts windows by this: a wide one takes two places */
+			((how & PCI_BASE_ADDRESS_MEM_TYPE_MASK) == PCI_BASE_ADDRESS_MEM_TYPE_64 ? IORESOURCE_MEM_64 : 0) };
 	}
 	err = device_add(&p->dev);
 	if (pci_is_display(p)) graft_rom_from_firmware(p);
@@ -205,7 +215,13 @@ void graft_pci_remove(struct pci_dev *p)
 	device_del(&p->dev);
 	pci_dev_put(p);
 }
-BORDER int kpi_pci_probe(const struct kpi_pci_info *in, void **dev) { return PTR_ERR_OR_ZERO(graft_pci_probe(in, dev)); }
+BORDER int kpi_pci_probe(const struct kpi_pci_info *in, void **dev)
+{
+	struct pci_dev *p = graft_pci_probe(in, dev);
+	if (IS_ERR(p)) return PTR_ERR(p);
+	graft_card_runs(p);
+	return 0;
+}
 BORDER int kpi_pci_knows(const struct kpi_pci_info *in)
 {
 	struct pci_dev like = { .vendor = in->vendor, .device = in->device, .subsystem_vendor = in->subvendor, .subsystem_device = in->subdevice, .class = in->class_rev >> 8 };
@@ -213,7 +229,7 @@ BORDER int kpi_pci_knows(const struct kpi_pci_info *in)
 	list_for_each_entry(e, &pci_drivers, link) if (pci_match_id(e->drv->id_table, &like)) return 1;
 	return 0;
 }
-BORDER void kpi_pci_remove(void *dev) { graft_pci_remove(dev); }
+BORDER void kpi_pci_remove(void *dev) { graft_card_leaves(dev); graft_pci_remove(dev); }
 
 /* NT has switched the card on and reserved its addresses before we come in */
 int pcim_enable_device(struct pci_dev *p) { return 0; }

@@ -54,7 +54,7 @@ but no test has forced it to run.
 | RCU, SRCU | real | seen | Simple and slow. All SRCU users share one waiting room |
 | `kmalloc`, caches | real | seen | Cut from real pages, so a card can be told where they are. Freeing twice stops the system on purpose |
 | `vmalloc` | real | seen | Single pages seen through a window, like on Linux. `vmalloc_to_page` works |
-| Buses that Linux code brings itself (`bus_register`, `driver_register`) | real | seen | For virtio, whose card holds a device that a second driver takes |
+| Buses that Linux code brings itself (`bus_register`, `driver_register`) | real | seen | For virtio, whose card holds a device that a second driver takes, and for USB |
 | `alloc_pages`, `struct page` | real | seen | 2 MB blocks from NT, given out in pieces, handed back when the driver leaves. No piece above 2 MB |
 | `ioremap`, write-combining | real | seen | |
 | `vmap` | real | read | |
@@ -137,6 +137,28 @@ Three mistakes of ours came to light on the way:
   6.12 had that too, it just hadn't bitten yet.
 - `kmalloc` memory had no `struct page`, so mapping it for a card crashed.
 - A stopped driver wasn't let go by NT, because it had no device object.
+
+## USB (December 31, 2026)
+
+Family `usb`: Linux's whole USB core, unchanged, on a pretend controller (`kernel/families/usb/bridge.c`) with two hubs, USB 2 and USB 3, eight ports each.
+PawOS's own USB driver finds the gadget, gives it its address and moves the bytes (`usb/usb_glue.c`). Linux reads the descriptors and picks its driver.
+
+| Part | How real | Tested | Notes |
+|---|---|---|---|
+| Finding a gadget, reading descriptors, choosing a configuration | real | seen | The address and the wake-up times (SET_SEL) are PawOS's business, Linux gets a nod |
+| Control and interrupt transfers, in and out | real | seen | Buttons, sticks, rumble |
+| Bulk transfers, closing packet of length zero | real | read | |
+| Isochronous transfers (webcams, sound) | real | **read** | Up to 1024 packets each |
+| `usb_set_interface`, `usb_clear_halt`, `usb_reset_device` | real | **read** | |
+| USB 3 streams | says no | | |
+| Unplugging, driver leaves, comes back | real | seen | Nothing left behind |
+| Sleep | nods | | Autosuspend is off |
+
+Seen in QEMU with PawOS's new USB driver (`usbxhci` + `usbhub3`), a pretend Xbox 360 and a pretend Xbox One pad, and Linux's `xpad` as `lxxpad.sys`:
+2 cores, plugged and pulled out four times; 1 and 4 cores, both pads at once. Not tested: the old USB driver, fast (USB 2 high speed) and USB 3 gadgets, real ones.
+
+Two things were missing in the common part: `device_is_registered()` always said no, so USB drivers never heard that their gadget was gone; and a
+driver on a bus may now bring devices of its own on the same bus.
 
 ## Several processors (December 31, 2026)
 
@@ -237,6 +259,51 @@ and falls back to the PC's memory when the card is full.
 ## Wi-Fi chips (December 31, 2026)
 
 Intel, Realtek, MediaTek, Atheros and Qualcomm: which drivers, which cards, what was seen and what wasn't is in [WIFI-CHIPS.md](WIFI-CHIPS.md). Built and loaded, no real chip yet.
+
+## NVIDIA's open driver, Nouveau (December 31, 2026)
+
+QEMU, disc PawOS-2026-12-31d, one and four processors, no real NVIDIA card. Details: [nvidia-count.md](nvidia-count.md).
+
+- `lxnouveau`: starts, finds no card, leaves, five times in a row on each. No missing word used, nothing left behind that `lxedu` doesn't leave too.
+- Again afterwards, because shared files grew: `lxamdgpu` three starts and stops without a card, `lxedu` 46 right and 1 wrong (that disc lacks our test firmware file),
+  each on one and four processors. The door test on `lxvgem`, four processors: 7,082 right, 1 wrong. The wrong one is the 128 MB picture, NT had no whole 2 MB block
+  left in this machine with 1.5 GB. The older `lxvgem` fails the same way on the same disc, so it isn't new, but it hasn't been looked into. Built but not run again: `lxe100`, `lxvirtio`, `lxwatch`. `lxbochs` wasn't built.
+- New words, for now only read: reading and writing locks with interrupts off, `schedule_hrtimeout`, `disable_work_sync`, `dma_alloc_pages`, `pci_enable_rom`,
+  `pci_enable_msi`, `crc32_le`, sheaves (memory fetched beforehand), Linux's maple tree. `pci_set_power_state` says no.
+- **On a pretend GTX 1650** made for QEMU (`tests/pretend`): starts completely, runs, leaves, 5 of 5 on one and on four processors. `tests/nvidia.c` 108 of 108. The card taken away
+  at eight different moments: never a hang. NVIDIA's real firmware files load. Nothing was computed or drawn, the pretend card can't.
+- Found that way, in parts every driver shares: a card's 64-bit windows weren't marked as such, text options (`param_ops_string`) did nothing, `usleep_range` of a few
+  microseconds lasted a whole tick, and an option can now name its module (`nouveau.debug`). Afterwards, one and four processors: `lxamdgpu` 3 of 3, `lxedu` 46 right and the same 1 wrong,
+  door test on `lxvgem` 11,000 right on one, 6,958 right and the same 1 wrong on four.
+- After joining with the exact timers, the sharing between programs, the network family and the Intel thread's fix that lets every driver say goodbye (`module_exit`), one and four processors:
+  Nouveau on the pretend card 3 of 3 each, `nvidia` 108 of 108 twice on each, card gone 2 of 2, `lxamdgpu` 3 of 3, `lxedu` 50 right and the same 1 wrong, `share` on `lxvgem` 82 right.
+  `door` on `lxvgem`: all right on one processor; on four, 3 wrong, all because **NT had no whole 2 MB block left** (1.5 GB machine). That is a real limit: `kernel/mm.c` needs a way to live
+  with smaller blocks. The network drivers were built, not run.
+- Nouveau's settings are a family of their own now (`kernel/families/nvidia`), so the others no longer see them. Tested again afterwards, one and four processors: same results.
+- Trap: Nouveau's settings switch on `IOMMU_API`, which nobody here has. The common `settings.txt` switches it off for every family.
+
+## Intel's drivers, xe and i915 (December 31, 2026)
+
+QEMU, disc PawOS-2026-12-31d, one and four processors, no Intel graphics (QEMU has none). Details: [intel-count.md](intel-count.md).
+
+- `lxxe` and `lxi915`: start, find no card, leave, five times in a row each, on one and on four processors.
+- `lxi915` on our pretend Intel chip: finds the screen, shows a picture, its engines do their start-up work; five starts and stops, four processors.
+- **Found on the way, for every driver:** Linux 7.4 lets the compiler throw away what a built-in driver does when it leaves (`module_exit`). So no grafted
+  driver ever ran its own goodbye; `xe` then waited for ever for a thread of its own. `kernel/include/linux/init.h` keeps those functions now.
+- Again afterwards, because shared files grew: `lxedu` three rounds on four processors and two on one, 50 right and 1 wrong each time (that disc lacks our
+  test firmware file). `lxvgem` three starts and stops, and the door test on four processors: 9,512 right, 0 wrong. AMD's and NVIDIA's drivers weren't built again.
+- Once more after joining with the NVIDIA and network threads: door test 12,100 right, 0 wrong, `lxedu` as before, `lxxe` 3 of 3.
+- Two new options for every driver: `graft.talkative=1` writes Linux's debug messages to the log too, `graft.picture=1` shows a paw while a graphics driver runs as a plain service.
+- `video_glue.c` can now give NT a picture that isn't in one piece of real memory, takes interrupts (messages first, the wire otherwise) and reads the
+  driver's options. The interrupt code moved to `core/interrupt_nt.c`, for both frames. Afterwards PawOS's desktop ran on `lxi915v` (pretend laptop screen
+  1920x1080 with four processors, pretend HDMI 1680x1050 with one) and on `lxbochs`; `lxi915` 4 of 4 with the laptop screen, `lxxe` 3 of 3, `lxvgem` 3 of 3,
+  `lxedu` as before. AMD's and NVIDIA's drivers must be joined again, `kernel/drm.c` changed.
+- A second pretend chip, a Lunar Lake for `xe`: `lxxe` shows its picture, 5 of 5 with one screen and 3 of 3 with two, and PawOS's desktop runs on `lxxev`
+  (four, two and one processors). For that `kernel/drm.c` now feeds every screen that is plugged in, `perf_pmu_register` nods instead of saying no, and
+  `firmware_class.path` without a drive's letter counts from PawOS's folder. Afterwards again: `lxi915` 3 of 3, `lxi915v` desktop with two processors,
+  `lxvgem` 3 of 3, `lxbochs` starts PawOS's screen.
+- New words for everybody, for now only read: groups of interrupt numbers a driver hands out itself (`irq_alloc_descs`), `platform_device_alloc`, `vmap_pfn`,
+  `apply_to_page_range`. A program's call into a driver now has a stand-in for `current->mm`, so a driver that looks there doesn't crash.
 
 ## Open questions
 

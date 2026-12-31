@@ -9,6 +9,8 @@ list(APPEND SOURCE
     zippidl.cpp
     zippidl.hpp
     IZip.hpp
+    CArchive.hpp
+    CArchive.cpp
     CConfirmReplace.cpp
     CExplorerCommand.cpp
     CEnumZipContents.cpp
@@ -25,6 +27,9 @@ list(APPEND SOURCE
     zipfldr.spec
     precomp.h
     resource.h)
+
+# safename.h and listing.h are shared with the program that opens the archives
+include_directories(${REACTOS_SOURCE_DIR}/base/applications/unpack)
 
 add_library(zipfldr MODULE
     ${SOURCE}

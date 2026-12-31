@@ -1,0 +1,67 @@
+# The PawOS look
+
+Everything that makes PawOS look like PawOS, and the scripts that draw it.
+
+| Folder | What it makes |
+|---|---|
+| `theme` | The themes in `media/themes`: `python3 make_theme.py moon-glass` (dark, thin bars, round buttons, drawn by `glass.py`) and `python3 make_theme.py midnight-rune` (light) |
+| `boot` | The loading, shutdown and setup text screens in `ntoskrnl/inbv/resources`: `python3 make_boot.py` |
+| `shell` | `python3 make_shell.py`: the banner beside the classic Start menu and the user's paw picture. `python3 make_toolbars.py`: the pictures on toolbar buttons |
+| `logos` | The PawOS name and badge in dialogs: "Please wait", log on, shut down, log off, About, the live CD window, Setup: `python3 make_logos.py`. The pictures of the installer and the other wizards: `python3 make_wizards.py` |
+| `wallpaper` | The wallpapers, always on the CD. `src` has the scripts that drew them (Blender's `bpy`, numpy, Pillow, scipy) |
+| `names` | Puts "PawOS" where people read ReactOS: `python3 rename.py`, after every merge from ReactOS |
+| `icons` | The system's icons. `render.py` draws the pictures in 3D (Blender's `bpy`), `icons.txt` says which picture goes on which icon, `python3 make_icons.py` puts them there |
+| `art` | The 3D paw badge that the others use |
+| `readme` | The pictures on the GitHub page (`.github/README.md`, which GitHub shows instead of ReactOS's own `README.md`) |
+| `fonts` | Nunito (SIL Open Font License, see `Nunito-OFL.txt`): the letters in windows and in the word PawOS. `make_fonts.py` cut the normal and bold files that go on the CD |
+| `sounds` | The system sounds in `media/sounds`, made from scratch in code, no recordings: `python3 make_sounds.py`. `PICKS` says which flavor each one uses. `boot/bootdata/hivedef.inf` and `dll/win32/syssetup/wizard.c` say when they play |
+
+[DRIVES.md](DRIVES.md) is about something else: several drives that work as one.
+
+The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.
+After changing a picture, touch the `.rc` file that names it, or the build keeps the old one.
+
+**A new theme** needs an entry in `LOOKS` in `make_theme.py`, a line in `media/themes/CMakeLists.txt`, and its folder in
+both `sdk/cmake/CMakeMacros.cmake` and `boot/bootdata/packages/reactos.dff.in` (numbers from 100 on are ours).
+
+**Which theme PawOS starts with** is in `boot/bootdata/bootcd/unattend.inf` and `boot/bootdata/livecd/unattend.inf`,
+the wallpaper in `boot/bootdata/hivedef.inf`: Moon Glass, with the wallpaper Midnight Rune (the paw in the stars, 1920x1080, filling the screen without stretching). Midnight Rune Hills comes along as a second choice.
+
+The themes are based on Lautus, the grey theme that comes with ReactOS (by Pisarz, GPL 2.0). The pictures are by Rune Paw.
+The loading screen has 16 colors in all, shared by every picture on it. From December 20 to 31 the badge wears a hat.
+
+## The boot animation
+
+On a screen with a 32-bit linear framebuffer the kernel plays a full color animation instead of the
+16 color loading screen: stars form a paw, the name fades in, and a trail of paw prints follows the
+real loading progress. Everything else falls back to the 16 color screen.
+
+- `boot/make_fx.py` draws the pictures and writes `ntoskrnl/inbv/resources/bootfx.bin` and `ntoskrnl/inbv/bootfxdata.h`.
+  Touch `ntoskrnl/ntoskrnl.rc` afterwards, the build doesn't notice a changed .bin.
+- `ntoskrnl/inbv/bootfx.c` draws the frames (whole numbers only, in tiles, only what changed). `bootanim.c` runs it in its own thread.
+- From December 20 to 31 a Santa hat drops onto the paw here too.
+- `boot/fxtest.c` plays it on a normal computer and saves the frames, without starting an OS.
+- The boot option `/HDBOOT` makes the loader switch to the screen's own resolution (up to 1920x1200, else
+  1024x768 on BIOS computers and the biggest that fits on UEFI ones). The text mode Setup doesn't use it.
+- A blue screen goes back to that video mode by itself on BIOS computers (`hal/halx86/generic/x86bios.c`).
+
+**Its sound** is `boot/bootsound.wav`, made in code except for one bark (Freesound 630648, public domain, CC0).
+`python3 boot/make_bootsound.py` packs it into `ntoskrnl/inbv/resources/bootsnd.bin`, and `ntoskrnl/inbv/bootsnd.c` plays it
+before there are any drivers. It knows Intel HD Audio, which most PCs have, and Intel's AC'97. On other sound chips, and on USB sound,
+the loading screen is silent. The start-up never waits for it. The boot option `/NOBOOTSOUND` turns it off.
+
+## The Start menu
+
+`base/shell/explorer/pawstart.cpp` is the two column menu: programs on the left (the ones kept there, then the ones
+used most), places on the right, and typing searches the programs and, through PawKit, the files. Right click a program to keep it or take it off.
+The frosted glass is a blurred copy of the screen behind the menu. The colors come from the theme. The classic menu is
+still there: right click the taskbar, Properties, Start Menu.
+
+## The names
+
+People see **PawOS by Rune Paw**; ReactOS keeps its credit ("Built on ReactOS", its copyright lines, the licence).
+
+- `names/rename.py` changes the English texts. It can run again at any time: `--check` only lists what it would change.
+  It leaves credits, registry keys, folders and web addresses alone, because programs look for those.
+- The version people see is `PAWOS_VERSION_STR` in `sdk/include/reactos/buildno.h.cmake`. ReactOS's own version stays for programs.
+- Still called ReactOS: the `reactos` folder, and every language other than English.

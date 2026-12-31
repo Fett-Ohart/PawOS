@@ -1195,13 +1195,20 @@ static RECT BUTTON_GetTextRect(const BUTTON_INFO *infoPtr, HDC hdc, const WCHAR 
     /* TODO: do not ignore WM_SETTHEME */
     if (theme)
     {
-        HRESULT hr = GetThemeFont(theme, hdc, BP_PUSHBUTTON, PBS_NORMAL, TMT_FONT, &logfont);
+        /* Measure with the font that the text is drawn with */
+        UINT type = get_button_type(style);
+        int part = (type == BS_GROUPBOX) ? BP_GROUPBOX :
+                   (type == BS_CHECKBOX || type == BS_AUTOCHECKBOX || type == BS_3STATE || type == BS_AUTO3STATE) ? BP_CHECKBOX :
+                   (type == BS_RADIOBUTTON || type == BS_AUTORADIOBUTTON) ? BP_RADIOBUTTON : BP_PUSHBUTTON;
+        HRESULT hr = GetThemeFont(theme, hdc, part, PBS_NORMAL, TMT_FONT, &logfont);
         if(SUCCEEDED(hr))
         {
             hFont = CreateFontIndirectW(&logfont);
             if(hFont)
                 hPrevFont = SelectObject( hdc, hFont );
         }
+        else if (infoPtr->font)
+            hPrevFont = SelectObject( hdc, infoPtr->font );
     }
     else
     {
@@ -2962,6 +2969,26 @@ static void PB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
     }
     if (cdrf & CDRF_SKIPPOSTPAINT) return;
 
+#ifdef __REACTOS__
+    /* PawOS: the dotted frame turns bright red on a dark theme's teal button */
+    if (focused && GetRValue(GetSysColor(COLOR_3DFACE)) + GetGValue(GetSysColor(COLOR_3DFACE)) +
+                   GetBValue(GetSysColor(COLOR_3DFACE)) < 3 * 96)
+    {
+        COLORREF color = GetSysColor(COLOR_BTNTEXT);
+        HPEN pen;
+        HGDIOBJ old_pen, old_brush;
+
+        GetThemeColor(theme, BP_PUSHBUTTON, state, TMT_TEXTCOLOR, &color);
+        pen = CreatePen(PS_SOLID, 1, color);
+        old_pen = SelectObject(hDC, pen);
+        old_brush = SelectObject(hDC, GetStockObject(NULL_BRUSH));
+        RoundRect(hDC, focusRect.left, focusRect.top, focusRect.right, focusRect.bottom, 6, 6);
+        SelectObject(hDC, old_brush);
+        SelectObject(hDC, old_pen);
+        DeleteObject(pen);
+        return;
+    }
+#endif
     if (focused) DrawFocusRect(hDC, &focusRect);
 }
 

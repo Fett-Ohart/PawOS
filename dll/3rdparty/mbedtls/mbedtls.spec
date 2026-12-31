@@ -117,3 +117,8 @@
 @ cdecl mbedtls_dsa_verify(ptr ptr long ptr long)
 @ cdecl mbedtls_dsa_sign(ptr ptr long ptr ptr ptr ptr)
 @ cdecl mbedtls_dsa_free(ptr)
+@ cdecl mbedtls_aes_init(ptr)
+@ cdecl mbedtls_aes_free(ptr)
+@ cdecl mbedtls_aes_setkey_enc(ptr ptr long)
+@ cdecl mbedtls_aes_crypt_ecb(ptr long ptr ptr)
+@ cdecl mbedtls_pkcs5_pbkdf2_hmac(ptr ptr long ptr long long long ptr)

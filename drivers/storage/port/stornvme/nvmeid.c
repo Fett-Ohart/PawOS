@@ -88,6 +88,7 @@ NvmpIdentifyController(
     Adapter->PowerStateCount = Data->NPSS;
     Adapter->NamespaceCount = Data->NN;
     Adapter->VolatileWriteCache = (Data->VWC.Present != 0);
+    Adapter->DatasetManagement = (Data->ONCS.DatasetManagement != 0);
     Adapter->MaximumTransferLength = NvmpMaximumTransfer(Adapter, Data);
 
     RtlCopyMemory(Adapter->SerialNumber, Data->SN, sizeof(Adapter->SerialNumber));

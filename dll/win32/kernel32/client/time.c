@@ -136,13 +136,16 @@ GetSystemTimeAsFileTime(OUT PFILETIME lpFileTime)
 }
 
 /*
- * @unimplemented
+ * @implemented
+ *
+ * FIXME: The time is right, but only as fine as the clock tick. Windows adds
+ * the performance counter to it.
  */
 VOID
 WINAPI
 GetSystemTimePreciseAsFileTime(OUT PFILETIME lpFileTime)
 {
-    STUB;
+    GetSystemTimeAsFileTime(lpFileTime);
 }
 
 /*

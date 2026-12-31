@@ -433,37 +433,37 @@ static const WCHAR* InstallationTypes[INSTALLATION_TYPE_MAX] =
 
 static const WCHAR* s_DefaultSoundEvents[][2] =
 {
-    { L".Default", L"%SystemRoot%\\Media\\ReactOS_Default.wav" },
-    { L"AppGPFault", L"" },
+    { L".Default", L"%SystemRoot%\\Media\\PawOS_Note.wav" },
+    { L"AppGPFault", L"%SystemRoot%\\Media\\PawOS_Oops.wav" },
     { L"Close", L"" },
-    { L"CriticalBatteryAlarm", L"%SystemRoot%\\Media\\ReactOS_Battery_Critical.wav" },
-    { L"DeviceConnect",  L"%SystemRoot%\\Media\\ReactOS_Hardware_Insert.wav" },
-    { L"DeviceDisconnect", L"%SystemRoot%\\Media\\ReactOS_Hardware_Remove.wav" },
-    { L"DeviceFail", L"%SystemRoot%\\Media\\ReactOS_Hardware_Fail.wav" },
-    { L"LowBatteryAlarm", L"%SystemRoot%\\Media\\ReactOS_Battery_Low.wav" },
-    { L"MailBeep", L"%SystemRoot%\\Media\\ReactOS_Notify.wav" },
+    { L"CriticalBatteryAlarm", L"%SystemRoot%\\Media\\PawOS_Low_Battery.wav" },
+    { L"DeviceConnect", L"%SystemRoot%\\Media\\PawOS_Plugged_In.wav" },
+    { L"DeviceDisconnect", L"%SystemRoot%\\Media\\PawOS_Unplugged.wav" },
+    { L"DeviceFail", L"%SystemRoot%\\Media\\PawOS_Device_Trouble.wav" },
+    { L"LowBatteryAlarm", L"%SystemRoot%\\Media\\PawOS_Low_Battery.wav" },
+    { L"MailBeep", L"%SystemRoot%\\Media\\PawOS_Note.wav" },
     { L"Maximize", L"%SystemRoot%\\Media\\ReactOS_Restore.wav" },
     { L"MenuCommand", L"%SystemRoot%\\Media\\ReactOS_Menu_Command.wav" },
     { L"MenuPopup", L"" },
     { L"Minimize", L"%SystemRoot%\\Media\\ReactOS_Minimize.wav" },
     { L"Open", L"" },
-    { L"PrintComplete", L"%SystemRoot%\\Media\\ReactOS_Print_Complete.wav" },
+    { L"PrintComplete", L"%SystemRoot%\\Media\\PawOS_Print_Done.wav" },
     { L"RestoreDown", L"" },
     { L"RestoreUp", L"" },
-    { L"SystemAsterisk", L"%SystemRoot%\\Media\\ReactOS_Ding.wav" },
-    { L"SystemExclamation", L"%SystemRoot%\\Media\\ReactOS_Exclamation.wav" },
-    { L"SystemExit", L"%SystemRoot%\\Media\\ReactOS_Shutdown.wav" },
-    { L"SystemHand", L"%SystemRoot%\\Media\\ReactOS_Critical_Stop.wav" },
-    { L"SystemNotification", L"%SystemRoot%\\Media\\ReactOS_Balloon.wav" },
-    { L"SystemQuestion", L"%SystemRoot%\\Media\\ReactOS_Ding.wav" },
-    { L"SystemStart", L"%SystemRoot%\\Media\\ReactOS_Startup.wav" },
-    { L"WindowsLogoff", L"%SystemRoot%\\Media\\ReactOS_LogOff.wav" }
+    { L"SystemAsterisk", L"%SystemRoot%\\Media\\PawOS_Note.wav" },
+    { L"SystemExclamation", L"%SystemRoot%\\Media\\PawOS_Careful.wav" },
+    { L"SystemExit", L"%SystemRoot%\\Media\\PawOS_Goodbye.wav" },
+    { L"SystemHand", L"%SystemRoot%\\Media\\PawOS_Oops.wav" },
+    { L"SystemNotification", L"%SystemRoot%\\Media\\PawOS_Note.wav" },
+    { L"SystemQuestion", L"%SystemRoot%\\Media\\PawOS_Question.wav" },
+    { L"SystemStart", L"%SystemRoot%\\Media\\PawOS_Hello.wav" },
+    { L"WindowsLogoff", L"%SystemRoot%\\Media\\PawOS_Log_Off.wav" }
 /* Logon sound is already set by default for both Server and Workstation */
 };
 
 static const WCHAR* s_ExplorerSoundEvents[][2] =
 {
-    { L"EmptyRecycleBin", L"%SystemRoot%\\Media\\ReactOS_Recycle.wav" },
+    { L"EmptyRecycleBin", L"%SystemRoot%\\Media\\PawOS_Empty_Bin.wav" },
     { L"Navigating", L"%SystemRoot%\\Media\\ReactOS_Start.wav" }
 };
 
@@ -1107,7 +1107,7 @@ WriteDefaultLogonData(LPWSTR Domain)
 }
 
 
-/* lpBuffer will be filled with a 15-char string (plus the null terminator) */
+/* lpBuffer will be filled with a 13-char string (plus the null terminator) */
 static void
 GenerateComputerName(LPWSTR lpBuffer)
 {
@@ -1115,15 +1115,15 @@ GenerateComputerName(LPWSTR lpBuffer)
     static const unsigned cChars = sizeof(Chars) / sizeof(WCHAR) - 1;
     unsigned i;
 
-    wcscpy(lpBuffer, L"REACTOS-");
+    wcscpy(lpBuffer, L"PAWOS-");
 
     srand(GetTickCount());
 
     /* fill in 7 characters */
-    for (i = 8; i < 15; i++)
+    for (i = 6; i < 13; i++)
         lpBuffer[i] = Chars[rand() % cChars];
 
-    lpBuffer[15] = UNICODE_NULL; /* NULL-terminate */
+    lpBuffer[13] = UNICODE_NULL; /* NULL-terminate */
 }
 
 static INT_PTR CALLBACK
@@ -2135,6 +2135,8 @@ static struct ThemeInfo
     LPCWSTR ThemeFile;
 
 } Themes[] = {
+    { MAKEINTRESOURCE(IDB_MOONGLASS), IDS_MOONGLASS, L"themes\\moonglass\\moonglass.msstyles" },
+    { MAKEINTRESOURCE(IDB_MIDNIGHTRUNE), IDS_MIDNIGHTRUNE, L"themes\\midnightrune\\midnightrune.msstyles" },
     { MAKEINTRESOURCE(IDB_CLASSIC), IDS_CLASSIC, NULL },
     { MAKEINTRESOURCE(IDB_LAUTUS), IDS_LAUTUS, L"themes\\lautus\\lautus.msstyles" },
     { MAKEINTRESOURCE(IDB_LUNAR), IDS_LUNAR, L"themes\\lunar\\lunar.msstyles" },

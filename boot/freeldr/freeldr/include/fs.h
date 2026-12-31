@@ -67,6 +67,8 @@ FsRegisterDevice(
     _In_ const DEVVTBL* FuncTable);
 
 PCWSTR FsGetServiceName(ULONG FileId);
+PCSTR FsEnumDevices(_In_ ULONG Index);
+
 VOID  FsSetDeviceSpecific(ULONG FileId, PVOID Specific);
 PVOID FsGetDeviceSpecific(ULONG FileId);
 ULONG FsGetDeviceId(ULONG FileId);
