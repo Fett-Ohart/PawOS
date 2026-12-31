@@ -84,6 +84,8 @@ BEGIN
     IDS_MEMORY_LESS_SUB "Frees more than half of it, by leaving out part of the list. Newer nasties are then more likely to get past me. Best left off, unless this PC is short on memory."
     IDS_MEMORY_NOW "Right now: about %1 MB."
     IDS_MEMORY_LOADING "Getting the list ready. Until that's done, fewer dangerous programs are recognized."
+    IDS_NO_LIST "Almost ready"
+    IDS_NO_LIST_SUB "My virus list is still missing. I fetch it by myself as soon as there's internet."
     IDS_FAILED "That didn't work. Nothing was changed."
 END
 

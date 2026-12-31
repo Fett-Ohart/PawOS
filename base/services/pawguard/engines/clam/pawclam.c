@@ -5,6 +5,9 @@
  *
  * The conversation is described in ../engine.h. A program of its own, because ClamAV's license
  * doesn't allow linking it with everything YARA-X needs.
+ *
+ * Like ClamAV itself, and as a special exception to the license, this file may be linked with the
+ * OpenSSL library and handed out that way.
  */
 
 #include <winsock2.h>

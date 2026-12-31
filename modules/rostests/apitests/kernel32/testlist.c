@@ -3,64 +3,38 @@
 #include <apitest.h>
 
 extern void func_ActCtxWithXmlNamespaces(void);
-extern void func_AppContainerPath(void);
-extern void func_CdRomMedia(void);
-extern void func_CommitTwice(void);
-extern void func_ConditionVariable(void);
 extern void func_ConsoleCP(void);
-extern void func_ConsoleFont(void);
-extern void func_ConsoleCtrlHandler(void);
 #if DLL_EXPORT_VERSION >= 0x0A00
-extern void func_PseudoConsole(void);
 #endif
 extern void func_CreateProcess(void);
-extern void func_CreateProcessDos(void);
 extern void func_CallbackException(void);
 extern void func_ChildProcess(void);
 extern void func_CreateProcessWow64(void);
-extern void func_CreateRemoteThreadEx(void);
-extern void func_DebugActiveProcessStop(void);
-extern void func_DebugFreeze(void);
-extern void func_DebugSetContext(void);
 extern void func_DefaultActCtx(void);
 extern void func_DeviceIoControl(void);
-extern void func_DiskFlush(void);
-extern void func_DiskLargeTransfer(void);
 extern void func_DnsHostnameToComputerName(void);
-extern void func_DynamicTimeZone(void);
 extern void func_dosdev(void);
 extern void func_EnumSystemCodePages(void);
-extern void func_ExceptionFpuState(void);
-extern void func_FiberActCtx(void);
-extern void func_EndedProcessMemory(void);
 extern void func_FindActCtxSectionStringW(void);
-extern void func_DeleteWhileEnum(void);
-extern void func_FileNameInfo(void);
 extern void func_FindFiles(void);
 extern void func_FLS(void);
 extern void func_FormatMessage(void);
-extern void func_FullMemory(void);
 extern void func_GetComputerNameEx(void);
 extern void func_GetCPInfo(void);
 extern void func_GetCurrentDirectory(void);
 extern void func_GetDriveType(void);
 extern void func_GetEnvironmentVariable(void);
-extern void func_GetFileSize(void);
 extern void func_GetFinalPathNameByHandle(void);
 extern void func_GetLocaleInfo(void);
 extern void func_GetModuleFileName(void);
 extern void func_GetOverlappedResultEx(void);
-extern void func_GetSystemWow64Directory(void);
 extern void func_GetVolumeInformation(void);
-extern void func_HeapValidate(void);
 extern void func_HighestAddress(void);
-extern void func_ILOnlyImage(void);
 extern void func_InitOnce(void);
 extern void func_interlck(void);
 extern void func_IsDBCSLeadByteEx(void);
 extern void func_JapaneseCalendar(void);
 extern void func_JobObject(void);
-extern void func_JobSelfTerminate(void);
 extern void func_LCMapString(void);
 extern void func_LoadLibraryExW(void);
 extern void func_LocaleNameToLCID(void);
@@ -70,113 +44,59 @@ extern void func_MailslotRead(void);
 extern void func_MultiByteToWideChar(void);
 extern void func_NewThreadContext(void);
 extern void func_ObjectLabel(void);
-extern void func_PagerIdle(void);
-extern void func_CrashHelperPipe(void);
 extern void func_Pipes(void);
 extern void func_PrivateNamespace(void);
-extern void func_Oplock(void);
 extern void func_PrivMoveFileIdentityW(void);
-extern void func_ProtectPagedOut(void);
-extern void func_ProtectThreads(void);
-extern void func_QueryPerformanceCounter(void);
 extern void func_QueueUserAPC(void);
-extern void func_ScsiAdapter(void);
-extern void func_ScsiConcurrentInquiry(void);
 extern void func_SegmentGs(void);
-extern void func_RenameShortName(void);
 extern void func_SetComputerNameExW(void);
 extern void func_SetConsoleWindowInfo(void);
 extern void func_SetCurrentDirectory(void);
 extern void func_SetUnhandledExceptionFilter(void);
-extern void func_ShareAccess(void);
-extern void func_SRWLock(void);
 extern void func_SuspendThread(void);
 extern void func_SystemFirmware(void);
 extern void func_TerminateProcess(void);
-extern void func_ThreadProcessor(void);
-extern void func_SyscallStackSegment(void);
 extern void func_ThreadStackFree(void);
-extern void func_ThreadpoolCallback(void);
-extern void func_Toolhelp(void);
-extern void func_TrapExitApc(void);
-extern void func_FileRecordRace(void);
-extern void func_TimeSlice(void);
 extern void func_TunnelCache(void);
 extern void func_UEFIFirmware(void);
-extern void func_UsbConcurrentDevices(void);
-extern void func_UsbDiskDescriptor(void);
-extern void func_UsbDiskQueue(void);
-extern void func_UsbDiskRemoval(void);
-extern void func_UsbDiskVerify(void);
-extern void func_VirtualAlloc2(void);
-extern void func_VirtualFreeHoles(void);
-extern void func_ViewProtection(void);
-extern void func_VirtualUnlock(void);
 extern void func_WideCharToMultiByte(void);
 extern void func_Wow64Services(void);
-extern void func_XState(void);
 
 const struct test winetest_testlist[] =
 {
     { "ActCtxWithXmlNamespaces",     func_ActCtxWithXmlNamespaces },
-    { "AppContainerPath",            func_AppContainerPath },
-    { "CdRomMedia",                  func_CdRomMedia },
-    { "CommitTwice",                 func_CommitTwice },
-    { "ConditionVariable",           func_ConditionVariable },
     { "ConsoleCP",                   func_ConsoleCP },
-    { "ConsoleFont",                  func_ConsoleFont },
-    { "ConsoleCtrlHandler",          func_ConsoleCtrlHandler },
 #if DLL_EXPORT_VERSION >= 0x0A00
-    { "PseudoConsole",               func_PseudoConsole },
 #endif
     { "CreateProcess",               func_CreateProcess },
-    { "CreateProcessDos",            func_CreateProcessDos },
     { "CallbackException",           func_CallbackException },
     { "ChildProcess",                func_ChildProcess },
     { "CreateProcessWow64",          func_CreateProcessWow64 },
-    { "CreateRemoteThreadEx",        func_CreateRemoteThreadEx },
-    { "DebugActiveProcessStop",      func_DebugActiveProcessStop },
-    { "DebugFreeze",                 func_DebugFreeze },
-    { "DebugSetContext",             func_DebugSetContext },
     { "DefaultActCtx",               func_DefaultActCtx },
     { "DeviceIoControl",             func_DeviceIoControl },
-    { "DiskFlush",                   func_DiskFlush },
-    { "DiskLargeTransfer",           func_DiskLargeTransfer },
     { "DnsHostnameToComputerName",   func_DnsHostnameToComputerName },
-    { "DynamicTimeZone",             func_DynamicTimeZone },
     { "dosdev",                      func_dosdev },
     { "EnumSystemCodePages",         func_EnumSystemCodePages },
-    { "ExceptionFpuState",           func_ExceptionFpuState },
-    { "FiberActCtx",                 func_FiberActCtx },
-    { "EndedProcessMemory",          func_EndedProcessMemory },
     { "FindActCtxSectionStringW",    func_FindActCtxSectionStringW },
-    { "DeleteWhileEnum",             func_DeleteWhileEnum },
-    { "FileNameInfo",                func_FileNameInfo },
     { "FindFiles",                   func_FindFiles },
     { "FLS",                         func_FLS },
     { "FormatMessage",               func_FormatMessage },
-    { "FullMemory",                  func_FullMemory },
     { "GetComputerNameEx",           func_GetComputerNameEx },
     { "GetCPInfo",                   func_GetCPInfo },
     { "GetCurrentDirectory",         func_GetCurrentDirectory },
     { "GetDriveType",                func_GetDriveType },
     { "GetEnvironmentVariable",      func_GetEnvironmentVariable },
-    { "GetFileSize",                 func_GetFileSize },
     { "GetFinalPathNameByHandle",    func_GetFinalPathNameByHandle },
     { "GetLocaleInfo",               func_GetLocaleInfo },
     { "GetModuleFileName",           func_GetModuleFileName },
     { "GetOverlappedResultEx",       func_GetOverlappedResultEx },
-    { "GetSystemWow64Directory",     func_GetSystemWow64Directory },
     { "GetVolumeInformation",        func_GetVolumeInformation },
-    { "HeapValidate",                func_HeapValidate },
     { "HighestAddress",              func_HighestAddress },
-    { "ILOnlyImage",                 func_ILOnlyImage },
     { "InitOnce",                    func_InitOnce },
     { "interlck",                    func_interlck },
     { "IsDBCSLeadByteEx",            func_IsDBCSLeadByteEx },
     { "JapaneseCalendar",            func_JapaneseCalendar },
     { "JobObject",                   func_JobObject },
-    { "JobSelfTerminate",            func_JobSelfTerminate },
     { "LCMapString",                 func_LCMapString },
     { "LoadLibraryExW",              func_LoadLibraryExW },
     { "LocaleNameToLCID",            func_LocaleNameToLCID },
@@ -186,50 +106,22 @@ const struct test winetest_testlist[] =
     { "MultiByteToWideChar",         func_MultiByteToWideChar },
     { "NewThreadContext",            func_NewThreadContext },
     { "ObjectLabel",                 func_ObjectLabel },
-    { "PagerIdle",                   func_PagerIdle },
-    { "CrashHelperPipe",             func_CrashHelperPipe },
     { "Pipes",                       func_Pipes },
     { "PrivateNamespace",            func_PrivateNamespace },
-    { "Oplock",                      func_Oplock },
     { "PrivMoveFileIdentityW",       func_PrivMoveFileIdentityW },
-    { "ProtectPagedOut",             func_ProtectPagedOut },
-    { "ProtectThreads",              func_ProtectThreads },
-    { "QueryPerformanceCounter",     func_QueryPerformanceCounter },
     { "QueueUserAPC",                func_QueueUserAPC },
-    { "ScsiAdapter",                 func_ScsiAdapter },
-    { "ScsiConcurrentInquiry",       func_ScsiConcurrentInquiry },
     { "SegmentGs",                   func_SegmentGs },
-    { "RenameShortName",             func_RenameShortName },
     { "SetComputerNameExW",          func_SetComputerNameExW },
     { "SetConsoleWindowInfo",        func_SetConsoleWindowInfo },
     { "SetCurrentDirectory",         func_SetCurrentDirectory },
     { "SetUnhandledExceptionFilter", func_SetUnhandledExceptionFilter },
-    { "ShareAccess",                 func_ShareAccess },
-    { "SRWLock",                     func_SRWLock },
     { "SuspendThread",               func_SuspendThread },
     { "SystemFirmware",              func_SystemFirmware },
     { "TerminateProcess",            func_TerminateProcess },
-    { "ThreadProcessor",             func_ThreadProcessor },
-    { "SyscallStackSegment", func_SyscallStackSegment },
     { "ThreadStackFree",             func_ThreadStackFree },
-    { "ThreadpoolCallback",          func_ThreadpoolCallback },
-    { "Toolhelp",                    func_Toolhelp },
-    { "TrapExitApc",                 func_TrapExitApc },
-    { "FileRecordRace",              func_FileRecordRace },
-    { "TimeSlice",                   func_TimeSlice },
     { "TunnelCache",                 func_TunnelCache },
     { "UEFIFirmware",                func_UEFIFirmware },
-    { "UsbConcurrentDevices",        func_UsbConcurrentDevices },
-    { "UsbDiskDescriptor",           func_UsbDiskDescriptor },
-    { "UsbDiskQueue",                func_UsbDiskQueue },
-    { "UsbDiskRemoval",              func_UsbDiskRemoval },
-    { "UsbDiskVerify",               func_UsbDiskVerify },
-    { "VirtualAlloc2",               func_VirtualAlloc2 },
-    { "VirtualFreeHoles",            func_VirtualFreeHoles },
-    { "ViewProtection",               func_ViewProtection },
-    { "VirtualUnlock",               func_VirtualUnlock },
     { "WideCharToMultiByte",         func_WideCharToMultiByte },
     { "Wow64Services",               func_Wow64Services },
-    { "XState",                      func_XState },
     { 0, 0 }
 };

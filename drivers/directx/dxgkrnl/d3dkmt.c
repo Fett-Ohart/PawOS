@@ -47,6 +47,14 @@
 #define IOCTL_DXGKRNL_GET_INIT_ENTRY \
     CTL_CODE(0x23, 0x10, METHOD_NEITHER, FILE_ANY_ACCESS)
 
+/*
+ * What a full WDDM miniport sends to \\Device\\DxgKrnl for the same purpose
+ * (seen from NVIDIA's 621.47 driver, which then calls what it got with the
+ * three arguments of the documented DxgkInitialize).
+ */
+#define IOCTL_DXGKRNL_GET_FULL_INIT_ENTRY \
+    CTL_CODE(0x23, 0x11, METHOD_NEITHER, FILE_ANY_ACCESS)
+
 /* Forward declaration from adapter.c */
 NTSTATUS APIENTRY
 DxgkInitialize(
@@ -4470,6 +4478,7 @@ DxgkDispatchDeviceControl(
     switch (Stack->Parameters.DeviceIoControl.IoControlCode)
     {
         case IOCTL_DXGKRNL_GET_INIT_ENTRY:
+        case IOCTL_DXGKRNL_GET_FULL_INIT_ENTRY:
         {
             /*
              * Windows 10+ miniport thunks send this IOCTL (METHOD_NEITHER,
@@ -4479,13 +4488,17 @@ DxgkDispatchDeviceControl(
             PVOID *OutputPtr = (PVOID *)Irp->UserBuffer;
 
             /*
-             * Return DxgkInitializeDisplayOnlyDriver.  Prebuilt DOD
+             * Display-only miniports get DxgkInitializeDisplayOnlyDriver:
+             * prebuilt DOD
              * miniports (viogpudo) fill KMDDOD_INITIALIZATION_DATA
              * and expect to call DxgkInitializeDisplayOnlyDriver.
              */
-            DXGKRNL_TRACE("IOCTL_DXGKRNL_GET_INIT_ENTRY: returning "
-                          "DxgkInitializeDisplayOnlyDriver=%p\n",
-                          DxgkInitializeDisplayOnlyDriver);
+            PVOID Entry = Stack->Parameters.DeviceIoControl.IoControlCode ==
+                          IOCTL_DXGKRNL_GET_FULL_INIT_ENTRY ?
+                          (PVOID)DxgkInitialize :
+                          (PVOID)DxgkInitializeDisplayOnlyDriver;
+
+            DXGKRNL_TRACE("IOCTL_DXGKRNL_GET_INIT_ENTRY: returning %p\n", Entry);
 
             if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PVOID) ||
                 OutputPtr == NULL)
@@ -4499,7 +4512,7 @@ DxgkDispatchDeviceControl(
 
             _SEH2_TRY
             {
-                *OutputPtr = (PVOID)DxgkInitializeDisplayOnlyDriver;
+                *OutputPtr = Entry;
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
@@ -4619,6 +4632,20 @@ DxgkDispatchDeviceControl(
         }
 
         default:
+            /*
+             * A card's own device object: what isn't for us is for the bus
+             * below, such as the miniport's questions to ACPI.
+             */
+            {
+                PDXGKRNL_ADAPTER Adapter = DxgkpHandleToAdapter(DeviceObject->DeviceExtension);
+
+                if (Adapter != NULL && Adapter->LowerDeviceObject != NULL)
+                {
+                    IoSkipCurrentIrpStackLocation(Irp);
+                    return IoCallDriver(Adapter->LowerDeviceObject, Irp);
+                }
+            }
+
             DXGKRNL_WARN("DxgkDispatchDeviceControl: unknown IOCTL 0x%lX\n",
                          Stack->Parameters.DeviceIoControl.IoControlCode);
             Status = STATUS_NOT_IMPLEMENTED;

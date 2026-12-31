@@ -797,23 +797,6 @@ BOOL WINAPI PhysicalToLogicalPointForPerMonitorDPI(HWND hwnd, POINT *point)
     return point && (!hwnd || IsWindow(hwnd));
 }
 
-DPI_AWARENESS WINAPI GetAwarenessFromDpiAwarenessContext(DPI_AWARENESS_CONTEXT context)
-{
-    switch ((LONG_PTR)context)
-    {
-        case (LONG_PTR)DPI_AWARENESS_CONTEXT_UNAWARE:
-        case (LONG_PTR)DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED:
-            return DPI_AWARENESS_UNAWARE;
-        case (LONG_PTR)DPI_AWARENESS_CONTEXT_SYSTEM_AWARE:
-            return DPI_AWARENESS_SYSTEM_AWARE;
-        case (LONG_PTR)DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE:
-        case (LONG_PTR)DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2:
-            return DPI_AWARENESS_PER_MONITOR_AWARE;
-        default:
-            return DPI_AWARENESS_INVALID;
-    }
-}
-
 BOOL WINAPI SystemParametersInfoForDpi(UINT uiAction, UINT uiParam, PVOID pvParam, UINT fWinIni, UINT dpi)
 {
     if (!SystemParametersInfoW(uiAction, uiParam, pvParam, fWinIni))
