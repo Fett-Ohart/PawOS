@@ -1,4 +1,4 @@
-/* g++ -O2 -Wall -Wextra tests/shelf_test.cpp -o /tmp/shelf_test && /tmp/shelf_test tidy.txt */
+/* g++ -O2 -Wall -Wextra tests/shelf_test.cpp -o /tmp/shelf_test && /tmp/shelf_test pawtidy.txt */
 #include "../shelf.h"
 #include <stdio.h>
 #include <fstream>

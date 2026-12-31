@@ -253,7 +253,7 @@ struct TidyLine
     Text Folder, Game;
 };
 
-/* One line of tidy.txt. False for notes, empty lines and names that aren't one plain folder */
+/* One line of pawtidy.txt. False for notes, empty lines and names that aren't one plain folder */
 inline bool ReadTidyLine(const Text &line, TidyLine &out)
 {
     Text text = Trim(line);

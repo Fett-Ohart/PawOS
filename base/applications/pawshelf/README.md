@@ -25,7 +25,7 @@ Three things, all quiet:
 | Notes what installers make | `drivers/filters/pawpaths/placed.c` | No lists |
 | Gives the notes to the right program | `placed.cpp` and `ShareOut` in `shelf.h` | No lists |
 | Shows the list, offers what stayed | `base/applications/rapps`, `leftovers.cpp` | The Applications Manager looks for names only, as before |
-| The table of folders | `tidy.txt`, on the PC `system32\pawtidy.txt` | No rules |
+| The table of folders | `pawtidy.txt`, on the PC in `system32` | No rules |
 
 | Setting | Place |
 | --- | --- |
@@ -50,7 +50,7 @@ Steam's, GOG's and Epic's own lists of installed games, and for everything else 
 
 `shelf.h` has no Windows in it and a test that runs anywhere:
 
-    g++ -O2 -Wall -Wextra tests/shelf_test.cpp -o /tmp/shelf_test && /tmp/shelf_test tidy.txt
+    g++ -O2 -Wall -Wextra tests/shelf_test.cpp -o /tmp/shelf_test && /tmp/shelf_test pawtidy.txt
 
 The table was written by hand. Lists such as Ludusavi's are made from PCGamingWiki, whose texts may not be used commercially, so nothing was copied from there.
 
