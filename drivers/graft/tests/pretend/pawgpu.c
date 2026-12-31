@@ -1,0 +1,191 @@
+/*
+ * pawgpu: a pretend NVIDIA card for QEMU, to try Nouveau's start and clean-up without a real one. Ours, GPL-2.0-or-later.
+ *
+ * It isn't an imitation of a card: it has the right number on the door, a clock, memory, and registers that remember what was
+ * written. Nothing in it computes or draws. Whatever Nouveau waits for beyond that never comes, and that is a test too.
+ *
+ *   -device pawgpu[,chip=0x167000a1][,id=0x1f91][,rom=FILE][,dies=N][,trace=FILE]
+ *
+ * dies: after so many register accesses the card is gone, every read says all ones, as when a real one falls off its bus.
+ */
+#include "qemu/osdep.h"
+#include "qemu/units.h"
+#include "qemu/timer.h"
+#include "qemu/module.h"
+#include "qapi/error.h"
+#include "hw/pci/pci_device.h"
+#include "hw/pci/msi.h"
+#include "hw/qdev-properties.h"
+#include "migration/vmstate.h"
+#include "qom/object.h"
+
+#define TYPE_PAWGPU "pawgpu"
+OBJECT_DECLARE_SIMPLE_TYPE(PawGpu, PAWGPU)
+
+#define REGS (16 * MiB)
+#define VRAM (64 * MiB) /* what there really is; the card claims more */
+#define PROM 0x300000
+#define PRAMIN 0x700000
+
+struct PawGpu {
+    PCIDevice pci;
+    MemoryRegion bar0, keep, bar1, bar3, io;
+    uint32_t chip, dies;
+    uint16_t id;
+    char *rom, *trace;
+    uint8_t bios[1 * MiB];
+    uint64_t count, lines;
+    FILE *log;
+};
+
+static uint8_t *place(PawGpu *g, hwaddr a)
+{
+    uint8_t *regs = memory_region_get_ram_ptr(&g->keep);
+    if (a >= PRAMIN && a < PRAMIN + MiB) { /* a movable window onto the card's memory */
+        uint32_t base = ldl_le_p(regs + 0x1700);
+        return regs + REGS + ((((uint64_t)(base & 0xffffff) << 16) + a - PRAMIN) % VRAM);
+    }
+    return regs + a;
+}
+
+static uint64_t pawgpu_read(void *o, hwaddr a, unsigned size)
+{
+    PawGpu *g = o;
+    uint64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), v;
+
+    if (g->dies && ++g->count > g->dies) {
+        v = ~0ull >> (64 - size * 8);
+    } else if (a >= PROM && a + size <= PROM + sizeof(g->bios)) {
+        v = ldn_le_p(g->bios + a - PROM, size);
+    } else {
+        switch (a) {
+        case 0x000000: v = g->chip; break;
+        case 0x009400: v = ns & 0xffffffe0; break;           /* the card's clock, low and high */
+        case 0x009410: v = ns >> 32; break;
+        case 0xbb0080: v = ns & 0xffffffe0; break;           /* the same clock, on the page a program may see */
+        case 0xbb0084: v = ns >> 32; break;
+        case 0x002004: v = 1; break;                         /* one feeder for one list of work, 512 channels */
+        case 0x002008: v = 512; break;
+        case 0x002390: v = 1; break;
+        case 0x021c04: v = 1; break;                         /* no screens on it */
+        case 0x022700: v = 0x80000000 | 0x13 << 2 | 3; break; /* its only engine: one that copies memory */
+        case 0x022704: v = 0x80000000 | 0x104000 | 1; break;
+        case 0x022708: v = 0x20 | 0x10 | 2; break;
+        case 0xb83010: case 0xb83030: v = 0x40000100; break; /* room for 256 page faults */
+        case 0x118128: v = 1; break;                         /* its own start-up program has run */
+        case 0x118234: v = 0xff; break;
+        case 0x100ce0: v = 4 << 4 | 10; break;              /* 4 GB of memory: 4 times 2 to the 10th MB */
+        default: v = ldn_le_p(place(g, a), size);
+        }
+    }
+    if (g->log && g->lines++ < 2000000) {
+        fprintf(g->log, "R %06x %08x\n", (unsigned)a, (unsigned)v);
+    }
+    return v;
+}
+
+static void pawgpu_write(void *o, hwaddr a, uint64_t v, unsigned size)
+{
+    PawGpu *g = o;
+
+    if (g->log && g->lines++ < 2000000) {
+        fprintf(g->log, "W %06x %08x\n", (unsigned)a, (unsigned)v);
+    }
+    if (g->dies && ++g->count > g->dies) {
+        return;
+    }
+    if (a == 0xb830b0) {
+        v &= 0x7fffffff; /* "forget the old page tables", and at once it's done */
+    }
+    if (a != 4 && !(a >= PROM && a < PROM + sizeof(g->bios))) {
+        stn_le_p(place(g, a), size, v);
+    }
+}
+
+static const MemoryRegionOps pawgpu_ops = {
+    .read = pawgpu_read, .write = pawgpu_write, .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 }, .impl = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static void pawgpu_realize(PCIDevice *pci, Error **errp)
+{
+    PawGpu *g = PAWGPU(pci);
+    Object *o = OBJECT(g);
+
+    pci_config_set_device_id(pci->config, g->id);
+    pci_config_set_interrupt_pin(pci->config, 1);
+    memory_region_init_io(&g->bar0, o, &pawgpu_ops, g, "pawgpu-registers", REGS);
+    memory_region_init_ram(&g->keep, o, "pawgpu-keep", REGS + VRAM, &error_fatal);
+    memory_region_init_ram(&g->bar1, o, "pawgpu-bar1", 256 * MiB, &error_fatal);
+    memory_region_init_ram(&g->bar3, o, "pawgpu-bar3", 32 * MiB, &error_fatal);
+    memory_region_init_io(&g->io, o, &pawgpu_ops, g, "pawgpu-ports", 128);
+    pci_register_bar(pci, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &g->bar0);
+    pci_register_bar(pci, 1, PCI_BASE_ADDRESS_MEM_TYPE_64 | PCI_BASE_ADDRESS_MEM_PREFETCH, &g->bar1);
+    pci_register_bar(pci, 3, PCI_BASE_ADDRESS_MEM_TYPE_64 | PCI_BASE_ADDRESS_MEM_PREFETCH, &g->bar3);
+    pci_register_bar(pci, 5, PCI_BASE_ADDRESS_SPACE_IO, &g->io);
+    if (msi_init(pci, 0x68, 1, true, false, errp)) {
+        return;
+    }
+    if (g->rom) {
+        g_autofree char *data = NULL;
+        gsize n;
+        if (!g_file_get_contents(g->rom, &data, &n, NULL) || n > sizeof(g->bios)) {
+            error_setg(errp, "pawgpu: can't use %s", g->rom);
+            return;
+        }
+        memcpy(g->bios, data, n);
+    }
+    if (g->trace) {
+        g->log = fopen(g->trace, "w");
+    }
+}
+
+static void pawgpu_exit(PCIDevice *pci)
+{
+    PawGpu *g = PAWGPU(pci);
+    msi_uninit(pci);
+    if (g->log) {
+        fclose(g->log);
+    }
+}
+
+static const VMStateDescription pawgpu_state = {
+    .name = TYPE_PAWGPU, .version_id = 1, .minimum_version_id = 1,
+    .fields = (VMStateField[]) { VMSTATE_PCI_DEVICE(pci, PawGpu), VMSTATE_END_OF_LIST() },
+};
+
+static Property pawgpu_properties[] = {
+    DEFINE_PROP_UINT32("chip", PawGpu, chip, 0x167000a1), /* TU117, a GTX 1650 */
+    DEFINE_PROP_UINT16("id", PawGpu, id, 0x1f91),
+    DEFINE_PROP_UINT32("dies", PawGpu, dies, 0),
+    DEFINE_PROP_STRING("rom", PawGpu, rom),
+    DEFINE_PROP_STRING("trace", PawGpu, trace),
+    DEFINE_PROP_END_OF_LIST(),
+};
+
+static void pawgpu_class_init(ObjectClass *c, void *data)
+{
+    DeviceClass *d = DEVICE_CLASS(c);
+    PCIDeviceClass *k = PCI_DEVICE_CLASS(c);
+
+    k->realize = pawgpu_realize;
+    k->exit = pawgpu_exit;
+    k->vendor_id = 0x10de;
+    k->device_id = 0x1f91;
+    k->revision = 0xa1;
+    k->class_id = PCI_CLASS_DISPLAY_3D; /* no screen on it, like the second card in a laptop */
+    d->vmsd = &pawgpu_state;
+    device_class_set_props(d, pawgpu_properties);
+    set_bit(DEVICE_CATEGORY_MISC, d->categories);
+}
+
+static const TypeInfo pawgpu_info = {
+    .name = TYPE_PAWGPU, .parent = TYPE_PCI_DEVICE, .instance_size = sizeof(PawGpu), .class_init = pawgpu_class_init,
+    .interfaces = (InterfaceInfo[]) { { INTERFACE_CONVENTIONAL_PCI_DEVICE }, { } },
+};
+
+static void pawgpu_register(void)
+{
+    type_register_static(&pawgpu_info);
+}
+type_init(pawgpu_register)

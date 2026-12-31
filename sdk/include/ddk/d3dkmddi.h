@@ -2166,7 +2166,7 @@ typedef struct _DXGKARGCB_UNMAP_PHYSICAL_MEMORY
     SIZE_T                      Size;
 } DXGKARGCB_UNMAP_PHYSICAL_MEMORY, *PDXGKARGCB_UNMAP_PHYSICAL_MEMORY;
 
-typedef PFN_NUMBER DXGK_PAGE_NUMBER;
+typedef ULONG_PTR DXGK_PAGE_NUMBER; /* a PFN_NUMBER, which wow64win, a program, does not know */
 
 typedef struct _DXGK_ADL_FLAGS
 {
