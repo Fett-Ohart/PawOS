@@ -615,15 +615,95 @@ static HANDLE get_admin_token(void)
     return linked.LinkedToken;
 }
 
+/* The shell, when it runs for the same user with the same rights as we do */
+static HANDLE open_shell_process(void)
+{
+    TOKEN_STATISTICS ours, theirs;
+    TOKEN_ELEVATION up_ours, up_theirs;
+    HANDLE process, token = NULL;
+    BOOL same = FALSE;
+    DWORD pid = 0, size;
+
+    GetWindowThreadProcessId(GetShellWindow(), &pid);
+    if (!pid || !(process = OpenProcess(PROCESS_CREATE_PROCESS | PROCESS_QUERY_INFORMATION, FALSE, pid)))
+        return NULL;
+
+    if (OpenProcessToken(process, TOKEN_QUERY, &token))
+    {
+        same = GetTokenInformation(GetCurrentProcessToken(), TokenStatistics, &ours, sizeof(ours), &size)
+            && GetTokenInformation(token, TokenStatistics, &theirs, sizeof(theirs), &size)
+            && !memcmp(&ours.AuthenticationId, &theirs.AuthenticationId, sizeof(LUID))
+            && GetTokenInformation(GetCurrentProcessToken(), TokenElevation, &up_ours, sizeof(up_ours), &size)
+            && GetTokenInformation(token, TokenElevation, &up_theirs, sizeof(up_theirs), &size)
+            && !up_ours.TokenIsElevated == !up_theirs.TokenIsElevated;
+        CloseHandle(token);
+    }
+    if (!same)
+    {
+        CloseHandle(process);
+        return NULL;
+    }
+    return process;
+}
+
+static BOOL start(HANDLE token, const WCHAR *exe, WCHAR *cmd, DWORD flags, const WCHAR *dir,
+                  STARTUPINFOW *si, PROCESS_INFORMATION *info)
+{
+    if (token)
+        return CreateProcessAsUserW(token, exe, cmd, NULL, NULL, FALSE, flags, NULL, dir, si, info);
+    return CreateProcessW(exe, cmd, NULL, NULL, FALSE, flags, NULL, dir, si, info);
+}
+
+/* On Windows a service does the installing, so what a package starts is never
+ * in the job of the program that asked for the installation. Such a program
+ * may wait until its job is empty, and a package may leave something running,
+ * like an icon beside the clock. We install in the caller's process, so let
+ * the shell be the parent instead. */
+static BOOL create_process_outside_job(HANDLE token, const WCHAR *exe, WCHAR *cmd, const WCHAR *dir,
+                                       PROCESS_INFORMATION *info)
+{
+    STARTUPINFOEXW si = {{ sizeof(si.StartupInfo) }};
+    HANDLE parent = NULL;
+    BOOL in_job, ret;
+    DWORD flags = 0;
+    SIZE_T size = 0;
+
+    if (IsProcessInJob(GetCurrentProcess(), NULL, &in_job) && in_job && (parent = open_shell_process()))
+    {
+        InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+        si.lpAttributeList = malloc(size);
+        if (si.lpAttributeList && InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size)
+            && UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
+                                         &parent, sizeof(parent), NULL, NULL))
+        {
+            si.StartupInfo.cb = sizeof(si);
+            flags = EXTENDED_STARTUPINFO_PRESENT;
+        }
+    }
+
+    ret = start(token, exe, cmd, flags, dir, &si.StartupInfo, info);
+    if (!ret && flags)
+    {
+        WARN("not started outside the job: %lu\n", GetLastError());
+        si.StartupInfo.cb = sizeof(si.StartupInfo);
+        ret = start(token, exe, cmd, 0, dir, &si.StartupInfo, info);
+    }
+
+    free(si.lpAttributeList);
+    if (parent)
+        CloseHandle(parent);
+    return ret;
+}
+
 static DWORD custom_start_server(MSIPACKAGE *package, DWORD arch)
 {
     WCHAR path[MAX_PATH], cmdline[MAX_PATH + 23];
     PROCESS_INFORMATION pi = {0};
-    STARTUPINFOW si = {0};
     WCHAR buffer[24];
     HANDLE token;
     void *cookie;
     HANDLE pipe;
+    BOOL ret;
 
     if ((arch == SCS_32BIT_BINARY && package->custom_server_32_process) ||
         (arch == SCS_64BIT_BINARY && package->custom_server_64_process))
@@ -648,13 +728,21 @@ static DWORD custom_start_server(MSIPACKAGE *package, DWORD arch)
     if (is_wow64 && arch == SCS_64BIT_BINARY)
     {
         Wow64DisableWow64FsRedirection(&cookie);
-        CreateProcessAsUserW(token, path, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+        ret = create_process_outside_job(token, path, cmdline, NULL, &pi);
         Wow64RevertWow64FsRedirection(cookie);
     }
     else
-        CreateProcessAsUserW(token, path, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+        ret = create_process_outside_job(token, path, cmdline, NULL, &pi);
 
     if (token) CloseHandle(token);
+
+    if (!ret)
+    {
+        DWORD error = GetLastError();
+        ERR("failed to start the custom action server: %lu\n", error);
+        CloseHandle(pipe);
+        return error;
+    }
 
     CloseHandle(pi.hThread);
 
@@ -846,7 +934,11 @@ static custom_action_info *do_msidbCustomActionTypeDll(
         return NULL;
     }
 
-    custom_start_server(package, info->arch);
+    if (custom_start_server(package, info->arch))
+    {
+        free_custom_action_data( info );
+        return NULL;
+    }
 
     info->handle = CreateThread(NULL, 0, custom_client_thread, info, 0, NULL);
     if (!info->handle)
@@ -876,7 +968,6 @@ static UINT HANDLE_CustomType1( MSIPACKAGE *package, const WCHAR *source, const 
 
 static HANDLE execute_command( const WCHAR *app, WCHAR *arg, const WCHAR *dir )
 {
-    STARTUPINFOW si;
     PROCESS_INFORMATION info;
     WCHAR *exe = NULL, *cmd = NULL, *p;
     BOOL ret;
@@ -928,8 +1019,7 @@ static HANDLE execute_command( const WCHAR *app, WCHAR *arg, const WCHAR *dir )
             p[len_arg] = 0;
         }
     }
-    memset( &si, 0, sizeof(STARTUPINFOW) );
-    ret = CreateProcessW( exe, exe ? cmd : arg, NULL, NULL, FALSE, 0, NULL, dir, &si, &info );
+    ret = create_process_outside_job( NULL, exe, exe ? cmd : arg, dir, &info );
     free( cmd );
     free( exe );
     if (!ret)
