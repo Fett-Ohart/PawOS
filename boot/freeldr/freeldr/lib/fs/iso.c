@@ -68,7 +68,7 @@ static BOOLEAN IsoSearchDirectoryBufferForFile(PVOID DirectoryBuffer, ULONG Dire
     PDIR_RECORD    Record;
     ULONG        Offset;
     ULONG i;
-    CHAR Name[32];
+    CHAR Name[256];
 
     TRACE("IsoSearchDirectoryBufferForFile() DirectoryBuffer = 0x%x DirectoryLength = %d FileName = %s\n", DirectoryBuffer, DirectoryLength, FileName);
 
@@ -98,7 +98,8 @@ static BOOLEAN IsoSearchDirectoryBufferForFile(PVOID DirectoryBuffer, ULONG Dire
         }
         else
         {
-            for (i = 0; i < Record->FileIdLength && Record->FileId[i] != ';'; i++)
+            /* Names that are too long for ISO level 1 and 2 must not run over the buffer */
+            for (i = 0; i < Record->FileIdLength && i < sizeof(Name) - 1 && Record->FileId[i] != ';'; i++)
                 Name[i] = Record->FileId[i];
             Name[i] = ANSI_NULL;
             TRACE("Name '%s'\n", Name);
