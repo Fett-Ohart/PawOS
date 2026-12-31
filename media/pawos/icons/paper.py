@@ -260,6 +260,7 @@ def i_glint(n):
     return i_guard() + band + (g(star(0, 0, 36 * k, '#fff'), 178, 116, 1, 50 * (t - .4)) if k > .02 else '')
 
 
+def i_glintdog(n): return g(i_glint(n), -16, -6, .86) + g(dog(), 128, 96, 1.02)
 def i_dogsits(n):
     """The guard dog trots in, sits down beside the shield and wags its tail, once."""
     t = n / (FRAMES - 1)
@@ -271,8 +272,8 @@ def i_dogsits(n):
     return o + (g(dog(26 * math.sin(w * math.pi * 6) * (1 - w), nod, 1 - b, walk), 128 + 150 * (1 - a), 96 + hop, 1.02) if t else '')
 
 
-NAMES = [n for n in NAMES if n not in ('glint', 'dogsits')]
-LEVELS = {'glint': i_glint, 'dogsits': i_dogsits, 'mouse': i_mouse, 'speaker': i_speaker, 'battery': i_battery, 'wifi': i_wifi}
+NAMES = [n for n in NAMES if n not in ('glint', 'glintdog', 'dogsits')]
+LEVELS = {'glint': i_glint, 'glintdog': i_glintdog, 'dogsits': i_dogsits, 'mouse': i_mouse, 'speaker': i_speaker, 'battery': i_battery, 'wifi': i_wifi}
 
 
 def picture(name):

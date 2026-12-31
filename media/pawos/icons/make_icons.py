@@ -225,8 +225,9 @@ def main():
         return
     if '--moving' in sys.argv:
         (HERE / 'moving').mkdir(exist_ok=True)
-        pics = draw_all({(f'{w}~{n}', z) for w in ('glint', 'dogsits') for n in range(paper.FRAMES) for z in MOVING})
-        for w in ('glint', 'dogsits'):
+        moves = 'glint', 'glintdog', 'dogsits'
+        pics = draw_all({(f'{w}~{n}', z) for w in moves for n in range(paper.FRAMES) for z in MOVING})
+        for w in moves:
             for z in MOVING:
                 im = Image.new('RGBA', (z * paper.FRAMES, z))
                 for n in range(paper.FRAMES):
