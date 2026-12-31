@@ -133,7 +133,7 @@ PB_STATUS pb_writer_add(PB_WRITER *writer, const PB_ENTRY *entry)
     put32(p + 60, entry->ExtraSize);
     put32(p + 64, entry->IdCount);
     p += ENTRY_FIXED;
-#define COPY(data, length) do { if (length) memcpy(p, data, length); p += (length); } while (0)
+#define COPY(data, length) do { if ((length) != 0) memcpy(p, data, length); p += (length); } while (0)
     COPY(entry->Path, (size_t)entry->PathChars * 2);
     COPY(entry->Security, entry->SecuritySize);
     COPY(entry->Extra, entry->ExtraSize);
