@@ -85,11 +85,11 @@ E1000MiniportRestart(
 
     DPRINT1("E1000: MiniportRestart\n");
 
-    /* Check that we were paused */
+    /* A new adapter is started this way as well, without a pause before. It
+     * runs since MiniportInitializeEx, so there is nothing left to do. */
     if (!(InterlockedCompareExchange(&Adapter->Flags, 0, 0) & E1000_FLAG_ADAPTER_PAUSED))
     {
-        DPRINT("E1000: MiniportRestart called but not paused\n");
-        return NDIS_STATUS_FAILURE;
+        return NDIS_STATUS_SUCCESS;
     }
 
     /* Re-enable transmit engine */
