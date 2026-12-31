@@ -197,9 +197,14 @@ def i_guard():
     o += p(SH, TEAL) + p(SH, NIGHT, 1, t)
     if _small: return o + moon(128, 160, 36)
     return o + clip(f'<path d="{SH}" {t}/>', p('M60 206Q100 176 136 196T200 186V256H60Z', V) + tree(96, 214, 44, TEAL) + tree(158, 212, 52, TEAL) + tree(128, 226, 38, MINT)) + moon(126, 152, 27)
-def dog():
+def dog(wag=0, bob=0, tall=0, step=0):
+    """wag turns the tail, bob nods the head down, tall is 1 while it still stands, step lifts a front paw."""
     f, d = '#ffb25e', '#a4501f'
-    return p('M88 112Q120 104 110 78Q104 92 84 92Z', f) + p('M30 150Q22 104 40 78H78Q98 104 90 150Z', f) + p('M46 104Q60 92 74 104L68 140H52Z', CREAM) + e(42, 148, 15, 9, CREAM) + e(78, 148, 15, 9, CREAM) + e(60, 50, 34, 31, f) + p('M34 26Q12 28 12 62Q22 76 32 60Q32 42 42 30Z', d) + p('M86 26Q108 28 108 62Q98 76 88 60Q88 42 78 30Z', d) + e(60, 62, 17, 13, CREAM) + c(47, 46, 5.5, INK, 0) + c(73, 46, 5.5, INK, 0) + e(60, 56, 7.5, 5.5, INK, 0, 0) + p('M38 80Q60 92 82 80V88Q60 101 38 88Z', PINK) + c(60, 95, 6, GOLD)
+    o = g(p('M0 0Q32 -8 22 -34Q16 -20 -4 -20Z', f), 88, 112 - 14 * tall, 1, wag)
+    o += p(f'M30 150Q{22 + 8 * tall:.1f} 104 40 {78 - 12 * tall:.1f}H78Q{98 - 8 * tall:.1f} 104 90 150Z', f) + p(f'M46 {104 - 12 * tall:.1f}Q60 {92 - 12 * tall:.1f} 74 {104 - 12 * tall:.1f}L68 140H52Z', CREAM)
+    o += e(42, 148 - max(step, 0) * 9, 15, 9, CREAM) + e(78, 148 + min(step, 0) * 9, 15, 9, CREAM)
+    h = e(60, 50, 34, 31, f) + p('M34 26Q12 28 12 62Q22 76 32 60Q32 42 42 30Z', d) + p('M86 26Q108 28 108 62Q98 76 88 60Q88 42 78 30Z', d) + e(60, 62, 17, 13, CREAM) + c(47, 46, 5.5, INK, 0) + c(73, 46, 5.5, INK, 0) + e(60, 56, 7.5, 5.5, INK, 0, 0) + p('M38 80Q60 92 82 80V88Q60 101 38 88Z', PINK) + c(60, 95, 6, GOLD)
+    return o + g(h, 0, bob - 12 * tall)
 def i_guarddog(): return g(i_guard(), -16, -6, .86) + g(dog(), 128, 96, 1.02)
 def i_update():
     R, a0, a1 = 86, -32, -306
@@ -242,7 +247,32 @@ def i_waitmark(): return g(i_clock(), 2, 126, .5)
 
 
 NAMES = [k[2:] for k in list(globals()) if k.startswith('i_')]
-LEVELS = {'mouse': i_mouse, 'speaker': i_speaker, 'battery': i_battery, 'wifi': i_wifi}
+ease = lambda t: t * t * (3 - 2 * t)
+FRAMES = 24  # one second and a bit at 20 pictures a second; the first and the last one are the still icon
+
+
+def i_glint(n):
+    """Paw Guard's shield catches the light, once."""
+    t = n / (FRAMES - 1)
+    x = 20 + 260 * ease(min(t / .7, 1))
+    band = clip(f'<path d="{SH}"/>', f'<path d="M{x - 40:.0f} 90H{x - 8:.0f}L{x - 58:.0f} 250H{x - 90:.0f}ZM{x + 2:.0f} 90H{x + 12:.0f}L{x - 38:.0f} 250H{x - 48:.0f}Z" fill="#fff" opacity=".62"/>') if 0 < t < .7 else ''
+    k = math.sin(math.pi * min(max((t - .4) / .56, 0), 1))
+    return i_guard() + band + (g(star(0, 0, 36 * k, '#fff'), 178, 116, 1, 50 * (t - .4)) if k > .02 else '')
+
+
+def i_dogsits(n):
+    """The guard dog trots in, sits down beside the shield and wags its tail, once."""
+    t = n / (FRAMES - 1)
+    a, b, w = ease(min(t / .45, 1)), ease(min(max((t - .45) / .2, 0), 1)), max((t - .6) / .4, 0)
+    walk = math.sin(min(t / .45, 1) * math.pi * 5) if t < .45 else 0
+    hop = -abs(walk) * 7
+    nod = 7 * math.sin(math.pi * min(max((t - .45) / .3, 0), 1))
+    o = g(i_guard(), -16 * a, -6 * a, 1 - .14 * a)
+    return o + (g(dog(26 * math.sin(w * math.pi * 6) * (1 - w), nod, 1 - b, walk), 128 + 150 * (1 - a), 96 + hop, 1.02) if t else '')
+
+
+NAMES = [n for n in NAMES if n not in ('glint', 'dogsits')]
+LEVELS = {'glint': i_glint, 'dogsits': i_dogsits, 'mouse': i_mouse, 'speaker': i_speaker, 'battery': i_battery, 'wifi': i_wifi}
 
 
 def picture(name):

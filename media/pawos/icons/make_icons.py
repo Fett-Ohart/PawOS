@@ -3,6 +3,7 @@
 
     python3 make_icons.py            draws everything, writes the .ico files, art/ and touches the .rc files
     python3 make_icons.py --only X   the same for the icons whose folder or picture has X in its name
+    python3 make_icons.py --moving   draws the moving pictures into moving/: all frames side by side, see README.md there
     python3 make_icons.py --sheet F  only draws an overview picture into F
 
 The pictures are drawn in paper.py. Every size is drawn from the original, never shrunk from a bigger one.
@@ -24,6 +25,7 @@ import paper
 SIZES = (48, 32, 24, 16, 20, 40, 64, 96)  # the first four for 100 and 150 %, the rest for 125, 200 and 300 %
 PACKED = (40, 64, 96)  # stored as PNG, or the disc would grow by 30 MB
 BIG = 256
+MOVING = (32, 48, 64, 96, 128, 192)
 SHOT = """const {chromium}=require('playwright');(async()=>{const b=await chromium.launch(),p=await b.newPage({viewport:{width:%d,height:%d}});
 await p.goto('file://%s');await p.screenshot({path:'%s',omitBackground:true});await b.close()})().catch(e=>{console.error(e);process.exit(1)})"""
 
@@ -128,6 +130,16 @@ def main():
             for size, dx in ((48, 0), (24, 50), (16, 76)):
                 sheet_.paste(pics[s, size], (x + dx, y), pics[s, size])
         sheet_.save(sys.argv[-1])
+        return
+    if '--moving' in sys.argv:
+        (HERE / 'moving').mkdir(exist_ok=True)
+        pics = draw_all({(f'{w}~{n}', z) for w in ('glint', 'dogsits') for n in range(paper.FRAMES) for z in MOVING})
+        for w in ('glint', 'dogsits'):
+            for z in MOVING:
+                im = Image.new('RGBA', (z * paper.FRAMES, z))
+                for n in range(paper.FRAMES):
+                    im.paste(pics[f'{w}~{n}', z], (n * z, 0))
+                im.save(HERE / 'moving' / f'{w}-{z}.png', optimize=True)
         return
     if '--only' in sys.argv:
         x = sys.argv[-1]
