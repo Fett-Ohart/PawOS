@@ -21,6 +21,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 [MULTICORE.md](MULTICORE.md) is about something else: running on several processor cores.
 [LAPTOPS.md](LAPTOPS.md) is about touchpads, batteries and what else laptops need.
 [DRIVES.md](DRIVES.md) is about something else: several drives that work as one.
+[DEFRAG.md](DEFRAG.md) is about the Disk Defragmenter: hard drives, SSDs, and what it never touches.
 [BESIDE.md](BESIDE.md) is about installing next to another system on the same drive.
 
 The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.

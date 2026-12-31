@@ -641,7 +641,14 @@ CDrvDefExt::ExtraPageProc(
 
                         StringCbPrintfW(wszCmd, sizeof(wszCmd), wszBuf, pDrvDefExt->m_wszDrive[0]);
 
-                        if (ShellExecuteW(hwndDlg, NULL, wszCmd, NULL, NULL, SW_SHOW) <= (HINSTANCE)32)
+                        /* The drive is an argument, not a part of the program's name */
+                        LPWSTR wszArgs = PathGetArgsW(wszCmd);
+                        if (wszArgs && *wszArgs)
+                            wszArgs[-1] = UNICODE_NULL;
+                        else
+                            wszArgs = NULL;
+
+                        if (ShellExecuteW(hwndDlg, NULL, wszCmd, wszArgs, NULL, SW_SHOW) <= (HINSTANCE)32)
                             ERR("Failed to create defrag process %ls\n", wszCmd);
                     }
                     break;
