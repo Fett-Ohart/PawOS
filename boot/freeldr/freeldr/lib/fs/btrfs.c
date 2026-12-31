@@ -47,6 +47,7 @@ typedef struct _BTRFS_INFO
     struct btrfs_chunk_map ChunkMap;
     struct btrfs_root_item FsRoot;
     struct btrfs_root_item ExtentRoot;
+    u64 Subvolume; /* The one that FsRoot belongs to */
 } BTRFS_INFO;
 
 PBTRFS_INFO BtrFsVolumes[MAX_FDS];
@@ -1724,6 +1725,64 @@ const DEVVTBL BtrFsTeamVtbl =
     TeamSeek,
 };
 
+/*
+ * A file system can hold several complete trees of files. The root tree names the one to start with, "default".
+ * Going back to an earlier day changes that name (PawOS Backup, FSCTL_BTRFS_SET_DEFAULT_SUBVOL in the driver).
+ */
+static u64 find_default_subvolume(PBTRFS_INFO BtrFsInfo, const struct btrfs_root_item *RootTree)
+{
+    struct btrfs_dir_item Item;
+
+    if (!(BtrFsInfo->SuperBlock.incompat_flags & BTRFS_FEATURE_INCOMPAT_DEFAULT_SUBVOL))
+        return BTRFS_FS_TREE_OBJECTID;
+
+    if (!BtrFsLookupDirItem(BtrFsInfo, RootTree, BtrFsInfo->SuperBlock.root_dir_objectid, "default", 7, &Item) ||
+        Item.location.type != BTRFS_ROOT_ITEM_KEY)
+    {
+        ERR("The default subvolume is not named\n");
+        return BTRFS_FS_TREE_OBJECTID;
+    }
+
+    return Item.location.objectid;
+}
+
+/*
+ * The key of the first tree has the offset 0, that of a snapshot when it was made. So look for the place right behind the last
+ * possible one: what is searched is then just before it, and always in the same leaf.
+ */
+static BOOLEAN find_root_item(PBTRFS_INFO BtrFsInfo, const struct btrfs_root_item *RootTree, u64 Subvolume, struct btrfs_path *path)
+{
+    struct btrfs_disk_key key;
+
+    key.objectid = Subvolume;
+    key.type = BTRFS_ROOT_ITEM_KEY;
+    key.offset = (u64)-1;
+
+    if (!BtrFsSearchTree(BtrFsInfo, RootTree, &key, path))
+    {
+        if (path->itemsnr[0] == 0)
+            return FALSE;
+        /* At the end of a leaf it gives the last item, which is before it already */
+        if (btrfs_comp_keys(&key, path_current_disk_key(path)) < 0)
+        {
+            if (path->slots[0] == 0)
+                return FALSE;
+            path->slots[0]--;
+        }
+    }
+
+    return !btrfs_comp_keys_type(&key, path_current_disk_key(path));
+}
+
+ULONGLONG
+BtrFsGetSubvolume(
+    _In_ ULONG DeviceId)
+{
+    if (DeviceId >= _countof(BtrFsVolumes) || !BtrFsVolumes[DeviceId])
+        return 0;
+    return BtrFsVolumes[DeviceId]->Subvolume;
+}
+
 const DEVVTBL *BtrFsMount(ULONG DeviceId)
 {
     PBTRFS_INFO BtrFsInfo;
@@ -1771,8 +1830,10 @@ const DEVVTBL *BtrFsMount(ULONG DeviceId)
     fs_root_item.bytenr = BtrFsInfo->SuperBlock.root;
     fs_root_item.level = BtrFsInfo->SuperBlock.root_level;
 
+    BtrFsInfo->Subvolume = find_default_subvolume(BtrFsInfo, &fs_root_item);
+
     init_path(&BtrFsInfo->SuperBlock, &path);
-    if (!BtrFsSearchTreeType(BtrFsInfo, &fs_root_item, BTRFS_FS_TREE_OBJECTID, BTRFS_ROOT_ITEM_KEY, &path))
+    if (!find_root_item(BtrFsInfo, &fs_root_item, BtrFsInfo->Subvolume, &path))
     {
         free_path(&path);
         FrLdrTempFree(BtrFsInfo, TAG_BTRFS_INFO);

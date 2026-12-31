@@ -2699,6 +2699,23 @@ static NTSTATUS file_create2(_In_ PIRP Irp, _Requires_exclusive_lock_held_(_Curr
     return STATUS_SUCCESS;
 }
 
+#ifdef __REACTOS__
+/* Programs that make backups ask for FILE_OPEN_FOR_BACKUP_INTENT. The I/O manager looks at their privileges, and what
+ * these allow is then no longer in DesiredAccess but in PreviouslyGrantedAccess, see IopCheckBackupRestorePrivilege. */
+static bool may_restore(PIO_STACK_LOCATION IrpSp) {
+    return (IrpSp->Parameters.Create.SecurityContext->AccessState->Flags & TOKEN_HAS_RESTORE_PRIVILEGE) != 0;
+}
+
+static ACCESS_MASK backup_access(PIO_STACK_LOCATION IrpSp) {
+    PACCESS_STATE access_state = IrpSp->Parameters.Create.SecurityContext->AccessState;
+
+    if (!(access_state->Flags & (TOKEN_HAS_BACKUP_PRIVILEGE | TOKEN_HAS_RESTORE_PRIVILEGE)))
+        return 0;
+
+    return access_state->PreviouslyGrantedAccess;
+}
+#endif
+
 static NTSTATUS create_stream(_Requires_lock_held_(_Curr_->tree_lock) _Requires_exclusive_lock_held_(_Curr_->fcb_lock) device_extension* Vcb,
                               file_ref** pfileref, file_ref** pparfileref, PUNICODE_STRING fpus, PUNICODE_STRING stream, PIRP Irp,
                               ULONG options, POOL_TYPE pool_type, bool case_sensitive, LIST_ENTRY* rollback) {
@@ -2758,7 +2775,12 @@ static NTSTATUS create_stream(_Requires_lock_held_(_Curr_->tree_lock) _Requires_
 
         ExAcquireResourceSharedLite(parfileref->fcb->Header.Resource, true);
 
+#ifdef __REACTOS__
+        if (!may_restore(IrpSp) &&
+            !SeAccessCheck(parfileref->fcb->sd, &IrpSp->Parameters.Create.SecurityContext->AccessState->SubjectSecurityContext,
+#else
         if (!SeAccessCheck(parfileref->fcb->sd, &IrpSp->Parameters.Create.SecurityContext->AccessState->SubjectSecurityContext,
+#endif
                            true, options & FILE_DIRECTORY_FILE ? FILE_ADD_SUBDIRECTORY : FILE_ADD_FILE, 0, NULL,
                            IoGetFileObjectGenericMapping(), IrpSp->Flags & SL_FORCE_ACCESS_CHECK ? UserMode : Irp->RequestorMode,
                            &granted_access, &Status)) {
@@ -2812,7 +2834,12 @@ static NTSTATUS create_stream(_Requires_lock_held_(_Curr_->tree_lock) _Requires_
 
     ExAcquireResourceSharedLite(parfileref->fcb->Header.Resource, true);
 
+#ifdef __REACTOS__
+    if (!may_restore(IrpSp) &&
+        !SeAccessCheck(parfileref->fcb->sd, &IrpSp->Parameters.Create.SecurityContext->AccessState->SubjectSecurityContext,
+#else
     if (!SeAccessCheck(parfileref->fcb->sd, &IrpSp->Parameters.Create.SecurityContext->AccessState->SubjectSecurityContext,
+#endif
                        true, FILE_WRITE_DATA, 0, NULL, IoGetFileObjectGenericMapping(), IrpSp->Flags & SL_FORCE_ACCESS_CHECK ? UserMode : Irp->RequestorMode,
                        &granted_access, &Status)) {
         ExReleaseResourceLite(parfileref->fcb->Header.Resource);
@@ -3230,7 +3257,12 @@ static NTSTATUS file_create(PIRP Irp, _Requires_lock_held_(_Curr_->tree_lock) _R
 
         ExAcquireResourceSharedLite(parfileref->fcb->Header.Resource, true);
 
+#ifdef __REACTOS__
+        if (!may_restore(IrpSp) &&
+            !SeAccessCheck(parfileref->fcb->sd, &IrpSp->Parameters.Create.SecurityContext->AccessState->SubjectSecurityContext,
+#else
         if (!SeAccessCheck(parfileref->fcb->sd, &IrpSp->Parameters.Create.SecurityContext->AccessState->SubjectSecurityContext,
+#endif
                            true, options & FILE_DIRECTORY_FILE ? FILE_ADD_SUBDIRECTORY : FILE_ADD_FILE, 0, NULL,
                            IoGetFileObjectGenericMapping(), IrpSp->Flags & SL_FORCE_ACCESS_CHECK ? UserMode : Irp->RequestorMode,
                            &granted_access, &Status)) {
@@ -3302,6 +3334,9 @@ static NTSTATUS file_create(PIRP Irp, _Requires_lock_held_(_Curr_->tree_lock) _R
     ccb->has_wildcard = false;
     ccb->specific_file = false;
     ccb->access = IrpSp->Parameters.Create.SecurityContext->DesiredAccess;
+#ifdef __REACTOS__
+    ccb->access |= backup_access(IrpSp);
+#endif
     ccb->case_sensitive = IrpSp->Flags & SL_CASE_SENSITIVE;
     ccb->reserving = false;
     ccb->lxss = called_from_lxss();
@@ -4070,8 +4105,13 @@ static NTSTATUS open_file2(device_extension* Vcb, ULONG RequestedDisposition, fi
 
         ExAcquireResourceSharedLite(sd_fcb->Header.Resource, true);
 
+#ifdef __REACTOS__
+        if (!SeAccessCheck(sd_fcb->sd, &IrpSp->Parameters.Create.SecurityContext->AccessState->SubjectSecurityContext,
+                           true, IrpSp->Parameters.Create.SecurityContext->DesiredAccess, backup_access(IrpSp), NULL,
+#else
         if (!SeAccessCheck(sd_fcb->sd, &IrpSp->Parameters.Create.SecurityContext->AccessState->SubjectSecurityContext,
                            true, IrpSp->Parameters.Create.SecurityContext->DesiredAccess, 0, NULL,
+#endif
                            IoGetFileObjectGenericMapping(), IrpSp->Flags & SL_FORCE_ACCESS_CHECK ? UserMode : Irp->RequestorMode,
                            granted_access, &Status)) {
             ExReleaseResourceLite(sd_fcb->Header.Resource);
@@ -4084,7 +4124,11 @@ static NTSTATUS open_file2(device_extension* Vcb, ULONG RequestedDisposition, fi
 
         SeUnlockSubjectContext(&IrpSp->Parameters.Create.SecurityContext->AccessState->SubjectSecurityContext);
     } else
+#ifdef __REACTOS__
+        *granted_access = backup_access(IrpSp);
+#else
         *granted_access = 0;
+#endif
 
     TRACE("deleted = %s\n", fileref->deleted ? "true" : "false");
 
@@ -4867,6 +4911,9 @@ loaded:
         } else {
             Irp->IoStatus.Information = NT_SUCCESS(Status) ? FILE_CREATED : 0;
             granted_access = IrpSp->Parameters.Create.SecurityContext->DesiredAccess;
+#ifdef __REACTOS__
+            granted_access |= backup_access(IrpSp);
+#endif
         }
     }
 

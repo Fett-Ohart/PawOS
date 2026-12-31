@@ -96,6 +96,8 @@
 @ cdecl FrldrGetBootDrive()
 @ cdecl FrldrGetBootPartition()
 @ cdecl FrLdrGetBootPath()
+@ cdecl BtrFsGetSubvolume()
+@ cdecl FsGetDeviceId()
 @ cdecl FsGetServiceName()
 @ cdecl FsOpenFile() # Why not ArcOpen?
 @ cdecl GetArgumentValue()

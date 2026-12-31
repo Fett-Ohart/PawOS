@@ -1267,6 +1267,36 @@ NtLdrNormalizeOptions(
     *NewOptions = ANSI_NULL;
 }
 
+/* Tells the Btrfs driver which tree of files the kernel came from. PawOS Backup also takes it as a sign that
+ * this loader can start from another tree, so it is there for the usual one too. */
+static VOID
+AppendSubvolume(
+    _Inout_z_bytecount_(BootOptionsSize) PSTR BootOptions,
+    _In_ SIZE_T BootOptionsSize,
+    _In_ PCSTR BootPath)
+{
+    CHAR FilePath[MAX_PATH];
+    CHAR Option[32];
+    ULONGLONG Subvolume;
+    ULONG FileId;
+
+    if (NtLdrGetOption(BootOptions, "SUBVOL="))
+        return;
+
+    RtlStringCbCopyA(FilePath, sizeof(FilePath), BootPath);
+    RtlStringCbCatA(FilePath, sizeof(FilePath), "system32\\ntoskrnl.exe");
+    if (ArcOpen(FilePath, OpenReadOnly, &FileId) != ESUCCESS)
+        return;
+    Subvolume = BtrFsGetSubvolume(FsGetDeviceId(FileId));
+    ArcClose(FileId);
+
+    if (Subvolume != 0)
+    {
+        RtlStringCbPrintfA(Option, sizeof(Option), " /SUBVOL=%I64x", Subvolume);
+        RtlStringCbCatA(BootOptions, BootOptionsSize, Option);
+    }
+}
+
 ARC_STATUS
 LoadAndBootWindows(
     IN ULONG Argc,
@@ -1402,6 +1432,9 @@ LoadAndBootWindows(
 
     /* Append boot-time options */
     AppendBootTimeOptions(BootOptions, sizeof(BootOptions));
+
+    /* Make sure the kernel uses the same tree of files as we do */
+    AppendSubvolume(BootOptions, sizeof(BootOptions), BootPath);
 
     /* Post-process the boot options */
     NtLdrNormalizeOptions(BootOptions);
