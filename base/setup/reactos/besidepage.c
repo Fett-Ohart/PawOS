@@ -146,7 +146,8 @@ LookForSystem(
     WCHAR Name[48];
     CHAR Text[8];
 
-    if (PartEntry->New || !PartEntry->Volume || IsEfiSystemPartition(PartEntry) || !*PartEntry->DeviceName)
+    /* A Linux partition may have no Volume here, but can be read all the same */
+    if (PartEntry->New || IsEfiSystemPartition(PartEntry) || !*PartEntry->DeviceName)
         return;
 
     if (ReadPartitionFile(PartEntry, L"\\ReactOS\\system32\\ntoskrnl.exe", Text, sizeof(Text)))
@@ -155,6 +156,58 @@ LookForSystem(
         AddSystem(Info, PartEntry->DiskEntry, L"Windows");
     else if (GetLinuxName(PartEntry, Name, ARRAYSIZE(Name)))
         AddSystem(Info, PartEntry->DiskEntry, Name);
+}
+
+/*
+ * We can't read every Linux partition (newer ext4, LUKS, XFS and so on). But what
+ * is in the EFI partition tells the name, too. This is the same list as in
+ * the start menu of FreeLoader, see uefistart.c there.
+ */
+static VOID
+LookForLoaders(
+    _Inout_ PBESIDE_INFO Info,
+    _In_ PPARTENTRY PartEntry)
+{
+    static const struct { PCWSTR Folder; PCWSTR Name; } Known[] =
+    {
+        { L"steamos",   L"SteamOS" },
+        { L"ubuntu",    L"Linux Mint or Ubuntu" },
+        { L"linuxmint", L"Linux Mint" },
+        { L"debian",    L"Debian" },
+        { L"fedora",    L"Fedora" },
+        { L"arch",      L"Arch Linux" },
+        { L"systemd",   L"Linux" },
+    };
+    static const PCWSTR Loaders[] =
+    {
+        L"steamcl.efi", L"shimx64.efi", L"grubx64.efi", L"systemd-bootx64.efi"
+    };
+    WCHAR Path[MAX_PATH];
+    CHAR Text[8];
+    ULONG i, j;
+
+    if (PartEntry->New || !IsEfiSystemPartition(PartEntry) || !*PartEntry->DeviceName)
+        return;
+
+    for (i = 0; i < Info->SystemCount; ++i)
+    {
+        /* Windows is found by itself, and may have a Linux beside it */
+        if (Info->SystemDisk[i] == PartEntry->DiskEntry && wcscmp(Info->Systems[i], L"Windows") != 0)
+            return;
+    }
+
+    for (i = 0; i < ARRAYSIZE(Known); ++i)
+    {
+        for (j = 0; j < ARRAYSIZE(Loaders); ++j)
+        {
+            StringCchPrintfW(Path, ARRAYSIZE(Path), L"\\EFI\\%s\\%s", Known[i].Folder, Loaders[j]);
+            if (ReadPartitionFile(PartEntry, Path, Text, sizeof(Text)))
+            {
+                AddSystem(Info, PartEntry->DiskEntry, Known[i].Name);
+                break;
+            }
+        }
+    }
 }
 
 /* The drive that Setup itself runs from, or ~0 */
@@ -247,6 +300,15 @@ LookAtDrives(
             PPARTENTRY PartEntry = CONTAINING_RECORD(PartLink, PARTENTRY, ListEntry);
             if (PartEntry->IsPartitioned)
                 LookForSystem(Info, PartEntry);
+        }
+
+        for (PartLink = DiskEntry->PrimaryPartListHead.Flink;
+             PartLink != &DiskEntry->PrimaryPartListHead;
+             PartLink = PartLink->Flink)
+        {
+            PPARTENTRY PartEntry = CONTAINING_RECORD(PartLink, PARTENTRY, ListEntry);
+            if (PartEntry->IsPartitioned)
+                LookForLoaders(Info, PartEntry);
         }
 
         if (Used)

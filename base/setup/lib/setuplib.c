@@ -175,7 +175,7 @@ IsUnattendedTargetBlank(
     PLIST_ENTRY DiskLink, Link;
     PDISKENTRY DiskEntry;
 
-    if (pSetupData->UseDriveWithData || pSetupData->RepairUpdate)
+    if (pSetupData->UseDriveWithData)
         return TRUE;
 
     /* If the wanted drive is not there, another one may be taken: look at all of them then */
@@ -192,16 +192,21 @@ IsUnattendedTargetBlank(
     {
         DiskEntry = CONTAINING_RECORD(DiskLink, DISKENTRY, ListEntry);
         if (DiskEntry->UnknownData)
-            return FALSE;
+            goto NotBlank;
         for (Link = DiskEntry->PrimaryPartListHead.Flink; Link != &DiskEntry->PrimaryPartListHead; Link = Link->Flink)
         {
             if (CONTAINING_RECORD(Link, PARTENTRY, ListEntry)->IsPartitioned)
-                return FALSE;
+                goto NotBlank;
         }
         if (DiskEntry->DiskNumber == (ULONG)pSetupData->DestinationDiskNumber)
             break;
     }
     return TRUE;
+
+NotBlank:
+    /* From here on this is a setup like any other, also for what we write for later */
+    IsUnattendedSetup = FALSE;
+    return FALSE;
 }
 
 BOOLEAN

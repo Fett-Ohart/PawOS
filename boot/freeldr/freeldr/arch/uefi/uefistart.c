@@ -539,7 +539,8 @@ StartSystem(
     UINTN Size, OrderSize;
     ULONG Index;
 
-    Print(L"\r\n   Starting ");
+    /* One of the names is "Start PawOS from the drive" */
+    Print((System->Name[0] == L'S' && System->Name[4] == L't' && System->Name[5] == L' ') ? L"\r\n   " : L"\r\n   Starting ");
     Print(System->Name);
     Print(L"...\r\n");
 
