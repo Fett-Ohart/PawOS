@@ -136,7 +136,10 @@ UefiLoadRamImage(
     }
     Size = Information.EndingAddress.LowPart;
 
+    /* Below 8 GB if it fits there in one piece, otherwise wherever it does */
     Base = MmAllocateUnmappedMemoryBelowAddress(Size, 0x200000000ULL, LoaderXIPRom);
+    if (!Base)
+        Base = MmAllocateUnmappedMemoryBelowAddress(Size, ~0ULL, LoaderXIPRom);
     if (!Base)
     {
         ArcClose(FileId);
