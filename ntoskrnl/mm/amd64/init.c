@@ -316,7 +316,7 @@ MiBuildNonPagedPool(VOID)
     {
         /* Start with the minimum (256 KB) and add 32 KB for each MB above 4 */
         MmSizeOfNonPagedPoolInBytes = MmMinimumNonPagedPoolSize;
-        MmSizeOfNonPagedPoolInBytes += (MmNumberOfPhysicalPages - 1024) /
+        MmSizeOfNonPagedPoolInBytes += (SIZE_T)(MmNumberOfPhysicalPages - 1024) /
                                        256 * MmMinAdditionNonPagedPoolPerMb;
     }
 
@@ -342,7 +342,7 @@ MiBuildNonPagedPool(VOID)
     {
         /* Start with the default (1MB) and add 400 KB for each MB above 4 */
         MmMaximumNonPagedPoolInBytes = MmDefaultMaximumNonPagedPool;
-        MmMaximumNonPagedPoolInBytes += (MmNumberOfPhysicalPages - 1024) /
+        MmMaximumNonPagedPoolInBytes += (SIZE_T)(MmNumberOfPhysicalPages - 1024) /
                                          256 * MmMaxAdditionNonPagedPoolPerMb;
     }
 
