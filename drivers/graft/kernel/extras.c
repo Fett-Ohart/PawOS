@@ -24,17 +24,27 @@
 
 /* ---- Firmware: files in system32\drivers\firmware. We ship none. ---- */
 
+static char fw_path[100]; /* Linux's own option: firmware_class.path=D:/firmware looks there first */
+#undef MODULE_PARAM_PREFIX
+#define MODULE_PARAM_PREFIX "firmware_class."
+module_param_string(path, fw_path, sizeof(fw_path), 0);
 int firmware_request_nowarn(const struct firmware **out, const char *name, struct device *d)
 {
 	struct firmware *f;
 	char path[200];
 	void *data;
+	int e = -1;
 
 	*out = NULL;
 	if (strstr(name, "..") || snprintf(path, sizeof(path), "system32/drivers/firmware/%s", name) >= sizeof(path)) return -EINVAL;
 	f = kzalloc(sizeof(*f), GFP_KERNEL);
 	if (!f) return -ENOMEM;
-	if (host_file_read(path, &data, &f->size)) { kfree(f); return -ENOENT; }
+	if (*fw_path) {
+		char own[220];
+		if (snprintf(own, sizeof(own), "/??/%s/%s", fw_path, name) < sizeof(own)) e = host_file_read(own, &data, &f->size);
+	}
+	if (e == -1) e = host_file_read(path, &data, &f->size);
+	if (e) { kfree(f); return e == -2 ? -ENOMEM : -ENOENT; }
 	f->data = f->priv = data;
 	*out = f;
 	return 0;
