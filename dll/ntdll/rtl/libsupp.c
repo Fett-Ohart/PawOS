@@ -1369,4 +1369,16 @@ NtQueryWnfStateData(
     return STATUS_SUCCESS;
 }
 
+#ifdef _M_AMD64
+/* Is there ARM64 code that only looks like x64 at this address? Never on a PC. */
+BOOLEAN
+NTAPI
+RtlIsEcCode(
+    _In_ ULONG_PTR CodePointer)
+{
+    UNREFERENCED_PARAMETER(CodePointer);
+    return FALSE;
+}
+#endif
+
 /* EOF */
