@@ -1039,7 +1039,14 @@ InitDestinationPaths(
     /* Create 'pSetupData->DestinationArcPath' */
     RtlFreeUnicodeString(&pSetupData->DestinationArcPath);
 
-    if (IsEfiFirmware())
+    if (GetTeamId(Volume->Info.DeviceName, NULL))
+    {
+        /* The boot loader finds the drives of the team by its id: "\Device\Btrfs{id}" --> "btrfs(id)" */
+        Status = RtlStringCchPrintfW(PathBuffer, ARRAYSIZE(PathBuffer), L"btrfs(%.36s)\\",
+                                     wcschr(Volume->Info.DeviceName, L'{') + 1);
+        DPRINT1("Team of drives, using ARC path '%S'\n", PathBuffer);
+    }
+    else if (IsEfiFirmware())
     {
         /* The boot loader calls the disk it was started from number 0,
          * and we always put it on the disk where we install */

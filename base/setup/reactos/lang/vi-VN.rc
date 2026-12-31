@@ -63,6 +63,7 @@ BEGIN
     PUSHBUTTON "&Tạo", IDC_PARTCREATE, 7, 122, 50, 14
     PUSHBUTTON "&Format", IDC_PARTFORMAT, 7, 122, 50, 14 // NOTE: At same position as IDC_PARTCREATE
     PUSHBUTTON "&Xóa", IDC_PARTDELETE, 63, 122, 50, 14
+    PUSHBUTTON "&Team Up...", IDC_TEAMUP, 119, 122, 50, 14
     PUSHBUTTON "P&hần mềm", IDC_DEVICEDRIVER, 174, 122, 50, 14, WS_DISABLED
     PUSHBUTTON "&Tùy chọn nâng cao...", IDC_PARTMOREOPTS, 230, 122, 80, 14
     // LTEXT "Ấn Tiếp để  kiểm tra phần tóm lượct.", IDC_STATIC, 7, 128, 277, 8

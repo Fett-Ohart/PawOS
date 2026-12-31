@@ -239,6 +239,7 @@ typedef BOOLEAN (NTAPI* PFMIFSCALLBACK)(CALLBACKCOMMAND Command, ULONG SubAction
 #else
 
 #include <fmifs/fmifs.h>
+#include <fslib/btrfslib.h>
 
 #endif // __REACTOS__
 
@@ -577,7 +578,14 @@ static void assign_addresses(LIST_ENTRY* roots, btrfs_chunk* sys_chunk, btrfs_ch
     }
 }
 
+#ifdef __REACTOS__
+struct _team_member;
+static HANDLE team_handle(struct _team_member* team, uint64_t dev_id);
+
+static NTSTATUS write_data(HANDLE h, struct _team_member* team, uint64_t address, btrfs_chunk* c, void* data, ULONG size) {
+#else
 static NTSTATUS write_data(HANDLE h, uint64_t address, btrfs_chunk* c, void* data, ULONG size) {
+#endif
     NTSTATUS Status;
     uint16_t i;
     IO_STATUS_BLOCK iosb;
@@ -588,6 +596,11 @@ static NTSTATUS write_data(HANDLE h, uint64_t address, btrfs_chunk* c, void* dat
 
     for (i = 0; i < c->chunk_item->num_stripes; i++) {
         off.QuadPart = cis[i].offset + address - c->offset;
+
+#ifdef __REACTOS__
+        if (team)
+            h = team_handle(team, cis[i].dev_id);
+#endif
 
         Status = NtWriteFile(h, NULL, NULL, NULL, &iosb, data, size, &off, NULL);
         if (!NT_SUCCESS(Status))
@@ -617,7 +630,11 @@ static void calc_tree_checksum(tree_header* th, uint32_t node_size) {
     }
 }
 
+#ifndef __REACTOS__
 static NTSTATUS write_roots(HANDLE h, LIST_ENTRY* roots, uint32_t node_size, BTRFS_UUID* fsuuid, BTRFS_UUID* chunkuuid) {
+#else
+static NTSTATUS write_roots(HANDLE h, struct _team_member* team, LIST_ENTRY* roots, uint32_t node_size, BTRFS_UUID* fsuuid, BTRFS_UUID* chunkuuid) {
+#endif
     LIST_ENTRY *le, *le2;
     NTSTATUS Status;
     uint8_t* tree;
@@ -669,7 +686,11 @@ static NTSTATUS write_roots(HANDLE h, LIST_ENTRY* roots, uint32_t node_size, BTR
 
         calc_tree_checksum((tree_header*)tree, node_size);
 
+#ifndef __REACTOS__
         Status = write_data(h, r->header.address, r->c, tree, node_size);
+#else
+        Status = write_data(h, team, r->header.address, r->c, tree, node_size);
+#endif
         if (!NT_SUCCESS(Status)) {
             free(tree);
             return Status;
@@ -750,7 +771,11 @@ static void calc_superblock_checksum(superblock* sb) {
 }
 
 static NTSTATUS write_superblocks(HANDLE h, btrfs_dev* dev, btrfs_root* chunk_root, btrfs_root* root_root, btrfs_root* extent_root,
-                                  btrfs_chunk* sys_chunk, uint32_t node_size, BTRFS_UUID* fsuuid, uint32_t sector_size, PUNICODE_STRING label, uint64_t incompat_flags) {
+                                  btrfs_chunk* sys_chunk, uint32_t node_size, BTRFS_UUID* fsuuid, uint32_t sector_size, PUNICODE_STRING label, uint64_t incompat_flags
+#ifdef __REACTOS__
+                                  , uint64_t total_bytes, uint64_t num_devices
+#endif
+                                  ) {
     NTSTATUS Status;
     IO_STATUS_BLOCK iosb;
     ULONG sblen;
@@ -787,10 +812,18 @@ static NTSTATUS write_superblocks(HANDLE h, btrfs_dev* dev, btrfs_root* chunk_ro
     sb->generation = 1;
     sb->root_tree_addr = root_root->header.address;
     sb->chunk_tree_addr = chunk_root->header.address;
+#ifndef __REACTOS__
     sb->total_bytes = dev->dev_item.num_bytes;
+#else
+    sb->total_bytes = total_bytes;
+#endif
     sb->bytes_used = bytes_used;
     sb->root_dir_objectid = BTRFS_ROOT_TREEDIR;
+#ifndef __REACTOS__
     sb->num_devices = 1;
+#else
+    sb->num_devices = num_devices;
+#endif
     sb->sector_size = sector_size;
     sb->node_size = node_size;
     sb->leaf_size = node_size;
@@ -803,8 +836,7 @@ static NTSTATUS write_superblocks(HANDLE h, btrfs_dev* dev, btrfs_root* chunk_ro
 
     if (label->Length > 0) {
 #ifdef __REACTOS__
-        ANSI_STRING as;
-        unsigned int i;
+        ULONG i, c, n = 0;
 
         for (i = 0; i < label->Length / sizeof(WCHAR); i++) {
 #else
@@ -828,11 +860,32 @@ static NTSTATUS write_superblocks(HANDLE h, btrfs_dev* dev, btrfs_root* chunk_ro
 
         if (WideCharToMultiByte(CP_UTF8, 0, label->Buffer, label->Length / sizeof(WCHAR), sb->label, utf8len, NULL, NULL) == 0) {
 #else
-        as.Buffer = sb->label;
-        as.Length = 0;
-        as.MaximumLength = MAX_LABEL_SIZE;
+        // The label is kept in UTF-8
+        for (i = 0; i < label->Length / sizeof(WCHAR) && n < MAX_LABEL_SIZE - 4; i++) {
+            c = label->Buffer[i];
+            if (c >= 0xd800 && c < 0xdc00 && i + 1 < label->Length / sizeof(WCHAR) &&
+                label->Buffer[i + 1] >= 0xdc00 && label->Buffer[i + 1] < 0xe000) {
+                c = 0x10000 + ((c - 0xd800) << 10) + (label->Buffer[++i] - 0xdc00);
+            }
 
-        if (!NT_SUCCESS(RtlUnicodeStringToAnsiString(&as, label, FALSE)))
+            if (c < 0x80) {
+                sb->label[n++] = (char)c;
+            } else if (c < 0x800) {
+                sb->label[n++] = (char)(0xc0 | (c >> 6));
+                sb->label[n++] = (char)(0x80 | (c & 0x3f));
+            } else if (c < 0x10000) {
+                sb->label[n++] = (char)(0xe0 | (c >> 12));
+                sb->label[n++] = (char)(0x80 | ((c >> 6) & 0x3f));
+                sb->label[n++] = (char)(0x80 | (c & 0x3f));
+            } else {
+                sb->label[n++] = (char)(0xf0 | (c >> 18));
+                sb->label[n++] = (char)(0x80 | ((c >> 12) & 0x3f));
+                sb->label[n++] = (char)(0x80 | ((c >> 6) & 0x3f));
+                sb->label[n++] = (char)(0x80 | (c & 0x3f));
+            }
+        }
+
+        if (i < label->Length / sizeof(WCHAR))
         {
 #endif
             free(sb);
@@ -1127,7 +1180,11 @@ static NTSTATUS write_btrfs(HANDLE h, uint64_t size, PUNICODE_STRING label, uint
 
     add_block_group_items(&chunks, extent_root);
 
+#ifndef __REACTOS__
     Status = write_roots(h, &roots, node_size, &fsuuid, &chunkuuid);
+#else
+    Status = write_roots(h, NULL, &roots, node_size, &fsuuid, &chunkuuid);
+#endif
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -1135,7 +1192,11 @@ static NTSTATUS write_btrfs(HANDLE h, uint64_t size, PUNICODE_STRING label, uint
     if (!NT_SUCCESS(Status))
         return Status;
 
-    Status = write_superblocks(h, &dev, chunk_root, root_root, extent_root, sys_chunk, node_size, &fsuuid, sector_size, label, incompat_flags);
+    Status = write_superblocks(h, &dev, chunk_root, root_root, extent_root, sys_chunk, node_size, &fsuuid, sector_size, label, incompat_flags
+#ifdef __REACTOS__
+                               , dev.dev_item.num_bytes, 1
+#endif
+                               );
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -1529,6 +1590,297 @@ BtrfsFormat(
     Status = FormatEx2(DriveRoot, (FMIFS_MEDIA_FLAG)MediaType, Label, QuickFormat, ClusterSize, Callback);
 
     return NT_SUCCESS(Status);
+}
+
+/* Teams: one file system over several drives. None of this is in WinBtrfs. */
+
+typedef struct _team_member {
+    HANDLE h;
+    btrfs_dev dev;
+} team_member;
+
+static HANDLE team_handle(team_member* team, uint64_t dev_id) {
+    return team[dev_id - 1].h; // write_team numbers them from 1
+}
+
+static uint64_t team_free(const team_member* m) {
+    return m->dev.last_alloc < m->dev.dev_item.num_bytes ? m->dev.dev_item.num_bytes - m->dev.last_alloc : 0;
+}
+
+/* Lays out a chunk with one piece of piece_size bytes on every drive that takes part:
+ * all of them for RAID0, the two emptiest ones for RAID1, the emptiest one otherwise. */
+static btrfs_chunk* add_team_chunk(LIST_ENTRY* chunks, uint64_t flags, uint64_t piece_size, team_member* team, uint16_t count,
+                                   btrfs_root* chunk_root, btrfs_root* dev_root, BTRFS_UUID* chunkuuid, uint32_t sector_size) {
+    uint64_t off = 0xc00000;
+    uint16_t stripes, i, j, len;
+    uint32_t used = 0;
+    btrfs_chunk* c;
+    LIST_ENTRY* le;
+    CHUNK_ITEM_STRIPE* cis;
+
+    for (le = chunks->Flink; le != chunks; le = le->Flink) {
+        c = CONTAINING_RECORD(le, btrfs_chunk, list_entry);
+
+        if (c->offset + c->chunk_item->size > off)
+            off = c->offset + c->chunk_item->size;
+    }
+
+    if (flags & BLOCK_FLAG_RAID0)
+        stripes = count;
+    else if (flags & BLOCK_FLAG_RAID1)
+        stripes = 2;
+    else
+        stripes = 1;
+
+    len = (uint16_t)(sizeof(CHUNK_ITEM) + (stripes * sizeof(CHUNK_ITEM_STRIPE)));
+
+    c = malloc(sizeof(btrfs_chunk));
+    c->offset = off;
+    c->lastoff = off;
+    c->used = 0;
+
+    c->chunk_item = malloc(len);
+    c->chunk_item->size = flags & BLOCK_FLAG_RAID0 ? piece_size * stripes : piece_size;
+    c->chunk_item->root_id = BTRFS_ROOT_EXTENT;
+    c->chunk_item->stripe_length = 0x10000;
+    c->chunk_item->type = flags;
+    c->chunk_item->opt_io_alignment = 0x10000;
+    c->chunk_item->opt_io_width = 0x10000;
+    c->chunk_item->sector_size = sector_size;
+    c->chunk_item->num_stripes = stripes;
+    c->chunk_item->sub_stripes = 1;
+
+    cis = (CHUNK_ITEM_STRIPE*)&c->chunk_item[1];
+
+    for (i = 0; i < stripes; i++) {
+        uint16_t best = count;
+
+        for (j = 0; j < count; j++) {
+            if (!(used & (1 << j)) && team_free(&team[j]) >= piece_size && (best == count || team_free(&team[j]) > team_free(&team[best])))
+                best = j;
+        }
+
+        if (best == count) { // not enough space
+            free(c->chunk_item);
+            free(c);
+            return NULL;
+        }
+
+        used |= 1 << best;
+
+        cis[i].dev_id = team[best].dev.dev_item.dev_id;
+        cis[i].offset = find_chunk_offset(piece_size, c->offset, &team[best].dev, dev_root, chunkuuid);
+        cis[i].dev_uuid = team[best].dev.dev_item.device_uuid;
+    }
+
+    add_item(chunk_root, 0x100, TYPE_CHUNK_ITEM, c->offset, c->chunk_item, len);
+
+    InsertTailList(chunks, &c->list_entry);
+
+    return c;
+}
+
+static NTSTATUS write_team(team_member* team, uint16_t count, uint64_t data_profile, PUNICODE_STRING label, uint32_t sector_size, uint32_t node_size,
+                           uint64_t incompat_flags, BTRFS_UUID* fsuuid) {
+    NTSTATUS Status = STATUS_DISK_FULL;
+    LIST_ENTRY roots, chunks;
+    btrfs_root *root_root, *chunk_root, *extent_root, *dev_root, *fs_root, *reloc_root;
+    btrfs_chunk *sys_chunk, *metadata_chunk;
+    BTRFS_UUID chunkuuid;
+    uint64_t smallest = UINT64_MAX, total = 0, piece;
+    uint16_t i;
+    ULONG seed = NtGetTickCount() ^ SharedUserData->SystemTime.LowPart;
+
+    get_uuid(fsuuid, &seed);
+    get_uuid(&chunkuuid, &seed);
+
+    InitializeListHead(&roots);
+    InitializeListHead(&chunks);
+
+    root_root = add_root(&roots, BTRFS_ROOT_ROOT);
+    chunk_root = add_root(&roots, BTRFS_ROOT_CHUNK);
+    extent_root = add_root(&roots, BTRFS_ROOT_EXTENT);
+    dev_root = add_root(&roots, BTRFS_ROOT_DEVTREE);
+    add_root(&roots, BTRFS_ROOT_CHECKSUM);
+    fs_root = add_root(&roots, BTRFS_ROOT_FSTREE);
+    reloc_root = add_root(&roots, BTRFS_ROOT_DATA_RELOC);
+
+    for (i = 0; i < count; i++) {
+        uint64_t size = team[i].dev.dev_item.num_bytes;
+
+        init_device(&team[i].dev, i + 1, size, fsuuid, sector_size, &seed);
+        smallest = min(smallest, size);
+        total += size;
+    }
+
+    // Everything the file system needs to find its way is always kept twice, also in a fast team
+    sys_chunk = add_team_chunk(&chunks, BLOCK_FLAG_SYSTEM | BLOCK_FLAG_RAID1, 0x800000, team, count, chunk_root, dev_root, &chunkuuid, sector_size);
+    if (!sys_chunk)
+        goto end;
+
+    piece = min(total > 0xC80000000 ? 0x40000000 : 0x10000000, smallest / 10) & ~(uint64_t)0xfffff;
+    metadata_chunk = add_team_chunk(&chunks, BLOCK_FLAG_METADATA | BLOCK_FLAG_RAID1, piece, team, count, chunk_root, dev_root, &chunkuuid, sector_size);
+    if (!metadata_chunk)
+        goto end;
+
+    // The driver gives new data chunks the profile of this one
+    piece = min(0x40000000, smallest / 10) & ~(uint64_t)0xfffff;
+    if (!add_team_chunk(&chunks, BLOCK_FLAG_DATA | data_profile, piece, team, count, chunk_root, dev_root, &chunkuuid, sector_size))
+        goto end;
+
+    for (i = 0; i < count; i++)
+        add_item(chunk_root, 1, TYPE_DEV_ITEM, team[i].dev.dev_item.dev_id, &team[i].dev.dev_item, sizeof(DEV_ITEM));
+
+    set_default_subvol(root_root, node_size);
+
+    init_fs_tree(fs_root, node_size);
+    init_fs_tree(reloc_root, node_size);
+
+    assign_addresses(&roots, sys_chunk, metadata_chunk, node_size, root_root, extent_root, incompat_flags & BTRFS_INCOMPAT_FLAGS_SKINNY_METADATA);
+
+    add_block_group_items(&chunks, extent_root);
+
+    // Take the old file systems away first, so that half a team is never mistaken for a whole one
+    for (i = 0; i < count; i++) {
+        Status = clear_first_megabyte(team[i].h);
+        if (!NT_SUCCESS(Status))
+            goto end;
+    }
+
+    Status = write_roots(NULL, team, &roots, node_size, fsuuid, &chunkuuid);
+    if (!NT_SUCCESS(Status))
+        goto end;
+
+    for (i = 0; i < count; i++) {
+        Status = write_superblocks(team[i].h, &team[i].dev, chunk_root, root_root, extent_root, sys_chunk, node_size, fsuuid, sector_size, label,
+                                   incompat_flags, total, count);
+        if (!NT_SUCCESS(Status))
+            goto end;
+    }
+
+end:
+    free_roots(&roots);
+    free_chunks(&chunks);
+
+    return Status;
+}
+
+NTSTATUS
+NTAPI
+BtrfsFormatTeam(
+    _In_reads_(Count) PCUNICODE_STRING Drives,
+    _In_ ULONG Count,
+    _In_ BTRFS_TEAM_KIND Kind,
+    _In_opt_ PUNICODE_STRING Label,
+    _Out_opt_ GUID* FileSystemId)
+{
+    static const uint64_t profiles[] = { BLOCK_FLAG_RAID0, BLOCK_FLAG_RAID1, 0 };
+    static WCHAR btrfs[] = L"\\Btrfs";
+    NTSTATUS Status = STATUS_SUCCESS;
+    team_member team[BTRFS_TEAM_MAX];
+    UNICODE_STRING us, empty_label = { 0, 0, NULL };
+    OBJECT_ATTRIBUTES attr;
+    IO_STATUS_BLOCK iosb;
+    BTRFS_UUID fsuuid;
+    HANDLE h;
+    uint32_t sector_size = 0x1000;
+    ULONG i;
+
+    if (Count < 2 || Count > BTRFS_TEAM_MAX || (ULONG)Kind >= sizeof(profiles) / sizeof(profiles[0]))
+        return STATUS_INVALID_PARAMETER;
+
+    RtlZeroMemory(team, sizeof(team));
+
+    for (i = 0; i < Count; i++) {
+        GET_LENGTH_INFORMATION gli;
+        DISK_GEOMETRY dg;
+
+        InitializeObjectAttributes(&attr, (PUNICODE_STRING)&Drives[i], OBJ_CASE_INSENSITIVE, NULL, NULL);
+
+        Status = NtOpenFile(&team[i].h, FILE_GENERIC_READ | FILE_GENERIC_WRITE, &attr, &iosb,
+                            FILE_SHARE_READ, FILE_SYNCHRONOUS_IO_ALERT);
+        if (!NT_SUCCESS(Status)) {
+            team[i].h = NULL;
+            goto end;
+        }
+
+        Status = NtDeviceIoControlFile(team[i].h, NULL, NULL, NULL, &iosb, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &gli, sizeof(gli));
+        if (!NT_SUCCESS(Status))
+            goto end;
+
+        Status = NtDeviceIoControlFile(team[i].h, NULL, NULL, NULL, &iosb, IOCTL_DISK_GET_DRIVE_GEOMETRY, NULL, 0, &dg, sizeof(dg));
+        if (!NT_SUCCESS(Status))
+            goto end;
+
+        if (dg.BytesPerSector > sector_size) {
+            Status = STATUS_NOT_SUPPORTED;
+            goto end;
+        }
+
+        team[i].dev.dev_item.num_bytes = gli.Length.QuadPart - (gli.Length.QuadPart % sector_size);
+
+        if (team[i].dev.dev_item.num_bytes < BTRFS_TEAM_MIN_SIZE) {
+            Status = STATUS_DISK_FULL;
+            goto end;
+        }
+    }
+
+    // Look at all of them before touching the first one
+    for (i = 0; i < Count; i++) {
+        NtFsControlFile(team[i].h, NULL, NULL, NULL, &iosb, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0);
+
+        if (is_mounted_multi_device(team[i].h, sector_size)) {
+            Status = STATUS_ACCESS_DENIED;
+            goto end;
+        }
+    }
+
+    for (i = 0; i < Count; i++)
+        do_full_trim(team[i].h);
+
+    Status = write_team(team, (uint16_t)Count, profiles[Kind], Label ? Label : &empty_label, sector_size, 0x4000,
+                        def_incompat_flags | BTRFS_INCOMPAT_FLAGS_MIXED_BACKREF | BTRFS_INCOMPAT_FLAGS_BIG_METADATA, &fsuuid);
+
+end:
+    for (i = 0; i < Count; i++) {
+        if (!team[i].h)
+            continue;
+
+        NtFlushBuffersFile(team[i].h, &iosb);
+        NtFsControlFile(team[i].h, NULL, NULL, NULL, &iosb, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0);
+        NtFsControlFile(team[i].h, NULL, NULL, NULL, &iosb, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0);
+        NtClose(team[i].h);
+    }
+
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (FileSystemId)
+        RtlCopyMemory(FileSystemId, &fsuuid, sizeof(BTRFS_UUID));
+
+    // Introduce the drives to the driver, which puts the team together once it knows them all
+    us.Buffer = btrfs;
+    us.Length = us.MaximumLength = sizeof(btrfs) - sizeof(WCHAR);
+
+    InitializeObjectAttributes(&attr, &us, 0, NULL, NULL);
+
+    if (NT_SUCCESS(NtOpenFile(&h, FILE_GENERIC_READ | FILE_GENERIC_WRITE, &attr, &iosb, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_ALERT))) {
+        for (i = 0; i < Count; i++) {
+            ULONG mdnsize = (ULONG)(offsetof(MOUNTDEV_NAME, Name[0]) + Drives[i].Length);
+            MOUNTDEV_NAME* mdn = malloc(mdnsize);
+
+            mdn->NameLength = Drives[i].Length;
+            memcpy(mdn->Name, Drives[i].Buffer, Drives[i].Length);
+
+            NtDeviceIoControlFile(h, NULL, NULL, NULL, &iosb, IOCTL_BTRFS_PROBE_VOLUME, mdn, mdnsize, NULL, 0);
+
+            free(mdn);
+        }
+
+        NtClose(h);
+    }
+
+    return STATUS_SUCCESS;
 }
 
 #else
