@@ -873,6 +873,31 @@ PartitionDisk(
     return Status;
 }
 
+/* Normally the driver is loaded when the first Btrfs file system is seen. With only blank disks there is none yet. */
+static NTSTATUS
+LoadBtrfsDriver(VOID)
+{
+    UNICODE_STRING Service = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\btrfs");
+    NTSTATUS Status;
+    BOOLEAN WasEnabled;
+    HANDLE Handle;
+
+    Status = OpenDevice(L"\\Btrfs", FILE_READ_ATTRIBUTES, &Handle);
+    if (NT_SUCCESS(Status))
+    {
+        NtClose(Handle);
+        return Status;
+    }
+
+    RtlAdjustPrivilege(SE_LOAD_DRIVER_PRIVILEGE, TRUE, FALSE, &WasEnabled);
+    Status = NtLoadDriver(&Service);
+    if (Status == STATUS_IMAGE_ALREADY_LOADED)
+        Status = STATUS_SUCCESS;
+    if (!NT_SUCCESS(Status))
+        DPRINT1("The Btrfs driver doesn't load (0x%08lx)\n", Status);
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 DriveTeamCreate(
@@ -901,6 +926,10 @@ DriveTeamCreate(
     Status = RtlAdjustPrivilege(SE_MANAGE_VOLUME_PRIVILEGE, TRUE, FALSE, &WasEnabled);
     if (!NT_SUCCESS(Status))
         DPRINT1("No right to manage volumes (0x%08lx)\n", Status);
+
+    Status = LoadBtrfsDriver();
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     /* Look at everything before the first change: a refusal must leave all disks as they were */
     for (i = 0; i < Count; i++)
