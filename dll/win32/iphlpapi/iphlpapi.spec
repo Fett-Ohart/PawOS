@@ -77,6 +77,7 @@
 @ stdcall -version=0x600+ GetIpInterfaceEntry(ptr)
 @ stdcall -version=0x600+ GetIpInterfaceTable(long ptr)
 @ stdcall -version=0x600+ NotifyIpInterfaceChange(long ptr ptr long ptr)
+@ stdcall -version=0x600+ NotifyRouteChange2(long ptr ptr long ptr)
 @ stdcall -version=0x600+ CancelMibChangeNotify2(ptr)
 @ stub GetIpForwardTableFromStack
 @ stdcall GetIpNetTable(ptr ptr long)
