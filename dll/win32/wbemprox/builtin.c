@@ -107,6 +107,8 @@ static const struct column col_compsys[] =
     { L"Name",                      CIM_STRING|COL_FLAG_DYNAMIC },
     { L"NumberOfLogicalProcessors", CIM_UINT32 },
     { L"NumberOfProcessors",        CIM_UINT32 },
+    { L"SystemFamily",              CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"SystemSKUNumber",           CIM_STRING|COL_FLAG_DYNAMIC },
     { L"SystemType",                CIM_STRING },
     { L"TotalPhysicalMemory",       CIM_UINT64 },
     { L"UserName",                  CIM_STRING|COL_FLAG_DYNAMIC },
@@ -600,6 +602,8 @@ struct record_computersystem
     const WCHAR *name;
     UINT32       num_logical_processors;
     UINT32       num_processors;
+    const WCHAR *systemfamily;
+    const WCHAR *systemskunumber;
     const WCHAR *systemtype;
     UINT64       total_physical_memory;
     const WCHAR *username;
@@ -1284,6 +1288,9 @@ struct smbios_system
     BYTE                 version;
     BYTE                 serial;
     BYTE                 uuid[16];
+    BYTE                 wakeup_type; /* from here on since SMBIOS 2.4 */
+    BYTE                 sku;
+    BYTE                 family;
 };
 
 struct smbios_processor
@@ -1795,6 +1802,8 @@ static enum fill_status fill_compsys( struct table *table, const struct expr *co
     rec->model                  = get_compsysproduct_name( buf, len );
     rec->name                   = get_computername();
     rec->num_processors         = get_physical_processor_count( buf, len, &rec->num_logical_processors );
+    rec->systemfamily           = get_smbios_string( SMBIOS_TYPE_SYSTEM, 0, offsetof(struct smbios_system, family), buf, len );
+    rec->systemskunumber        = get_smbios_string( SMBIOS_TYPE_SYSTEM, 0, offsetof(struct smbios_system, sku), buf, len );
     rec->systemtype             = get_systemtype();
     rec->total_physical_memory  = get_total_physical_memory();
     rec->username               = get_username();
@@ -1823,7 +1832,7 @@ static WCHAR *get_compsysproduct_uuid( const char *buf, UINT len )
     const BYTE *ptr;
     WCHAR *ret = NULL;
 
-    if (!(hdr = find_smbios_entry( SMBIOS_TYPE_SYSTEM, 0, buf, len )) || hdr->length < sizeof(*system)) goto done;
+    if (!(hdr = find_smbios_entry( SMBIOS_TYPE_SYSTEM, 0, buf, len )) || hdr->length < offsetof(struct smbios_system, wakeup_type)) goto done;
     system = (const struct smbios_system *)hdr;
     if (!memcmp( system->uuid, none, sizeof(none) ) || !(ret = malloc( 37 * sizeof(WCHAR) ))) goto done;
 
