@@ -1270,13 +1270,6 @@ NtGdiGetDIBitsInternal(
         return 0;
     }
 
-    /* PawOS: moving pictures behind the desktop icons */
-    if (gcLiveWindows)
-    {
-        IntLiveStretchDIBits(hdc, xDst, yDst, cxDst, cyDst, xSrc, ySrc, cxSrc, cySrc, pjInit, pbmi,
-                             dwUsage, dwRop, cjMaxInfo, cjMaxBits);
-    }
-
     /* Use maximum size */
     cjMaxInfo = min(cjMaxInfo, sizeof(BITMAPV5HEADER) + 256 * sizeof(RGBQUAD));
 
@@ -1413,6 +1406,13 @@ NtGdiStretchDIBitsInternal(
     if (cjMaxInfo < sizeof(BITMAPCOREHEADER))
     {
         return 0;
+    }
+
+    /* PawOS: moving pictures behind the desktop icons */
+    if (gcLiveWindows)
+    {
+        IntLiveStretchDIBits(hdc, xDst, yDst, cxDst, cyDst, xSrc, ySrc, cxSrc, cySrc, pjInit, pbmi,
+                             dwUsage, dwRop, cjMaxInfo, cjMaxBits);
     }
 
     /* Use maximum size */
