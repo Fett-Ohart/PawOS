@@ -73,6 +73,7 @@ list(APPEND SOURCE
     CDefView.cpp
     PawPeek.cpp
     PawTags.cpp
+    PawColumns.cpp
     CDefViewUtil.cpp
     CDefViewDual.cpp
     CDefViewBckgrndMenu.cpp

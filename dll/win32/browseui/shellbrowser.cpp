@@ -4405,7 +4405,11 @@ void CShellBrowser::TabShow(INT index)
     if (SUCCEEDED(hr) && SHGetPathFromIDListW(tab->Pidl, path) && !PathIsRootW(path) && !PathFileExistsW(path))
         hr = HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
     if (SUCCEEDED(hr))
+    {
+        ::SetPropW(m_hWnd, L"PawTabSwitch", (HANDLE)1);       /* shell32/PawColumns.h */
         hr = BrowseToPath(folder, tab->Pidl, &look, flags);
+        ::RemovePropW(m_hWnd, L"PawTabSwitch");
+    }
     if (FAILED(hr))
     {
         /* its folder is gone, such as on a USB stick that was taken out */

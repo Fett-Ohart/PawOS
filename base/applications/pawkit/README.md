@@ -14,6 +14,7 @@ Small comforts, in two programs. All of it is our own code, and nothing here goe
 | F2 with several files selected | Renames them all: a pattern with numbers, replacing words, big and small letters. Shows every new name first and can undo. |
 | The speaker beside the clock | A slider for the whole PC and one for each program that plays something. A click on the picture mutes it, the wheel and the arrow keys work too. |
 | Right-click, "Color tag" | Colored dots on files and folders, seven colors, each with a name of your own if you like. Type a color's name into the search box to see everything that has it. |
+| A folder's View menu, "Columns" | Folders side by side: the way here on the left, what's inside the selected folder or a preview of the file on the right. Click any column to go there; Left and Right step out and in. |
 | Right-click pictures, "Make smaller copies" | Copies with fewer dots in a folder beside them, without the notes a camera hides in photos. |
 
 Dragging a window to an edge or corner, and Win+arrows, work without the kit: that part is in win32k (`IntGetNextSnapEdge`, `GetSnapActivationPoint`). The kit only draws the pink outline that shows where the window will land, so `EdgePlace` in `zones.cpp` has to know the same places.
@@ -26,6 +27,10 @@ Dragging a window to an edge or corner, and Win+arrows, work without the kit: th
 ## Packs
 
 `pack.cpp` keeps them in `HKCU\Software\Rune Paw\PawOS\Kit\Packs`. It remembers each program with what it was started with, and all tabs of a folder window (it asks the window, see `pawtabcmd.h`). What is open already is only put back into its place. A program that shows two windows is started once. A command line can hold private things, so the list shows it before it is saved, and it never leaves the PC. `pawkit.exe /pack NAME` opens one.
+
+## Columns
+
+They belong to shell32 (`PawColumns.cpp`), not to the kit. The open folder stays CDefView's normal list, so renaming, sorting and everything else works as before; the lists beside it are simple ones, and a click in them makes the window go to that folder. The mode is saved as Windows' old "filmstrip" number, which nothing else here uses. Network folders and archives aren't listed until they are opened, and a list beside stops after 5000 items or one and a half seconds. Drag a border to change the width (`HKCU\Software\Rune Paw\PawOS\Columns`).
 
 ## Color tags
 
