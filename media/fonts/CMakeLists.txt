@@ -30,6 +30,7 @@ list(APPEND FONT_FILES
     palab.ttf
     palabi.ttf
     palai.ttf
+    pawosicons.ttf
     SourceSansPro-Regular.ttf
     SourceSansPro-Bold.ttf
     SourceSansPro-BoldIt.ttf

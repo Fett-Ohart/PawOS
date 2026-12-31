@@ -686,6 +686,14 @@ _main(
         /* Enumerate and check each of the available volumes */
         for (i = 0; i <= 'Z'-'A'; i++)
         {
+            /*
+             * At startup, only look after the drive that PawOS lives on. The others
+             * may belong to another system on this PC, whose repairs are its own
+             * business. They can still be checked by asking for it (chkdsk X: /F).
+             */
+            if (CheckOnlyIfDirty && (L'A' + i) != RtlUpcaseUnicodeChar(SharedUserData->NtSystemRoot[0]))
+                continue;
+
             if ((DeviceMap.Query.DriveMap & (1 << i)) &&
                 (DeviceMap.Query.DriveType[i] == DOSDEVICE_DRIVE_FIXED))
             {

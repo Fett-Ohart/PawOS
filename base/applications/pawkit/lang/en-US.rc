@@ -20,6 +20,7 @@ BEGIN
     IDS_VOLUME_NOCARD "No sound card found, or it has no volume of its own."
     IDS_VOLUME_SETTINGS "Sound settings"
     IDS_VOLUME_MIXER "All sliders of the card"
+    IDS_VOLUME_SURROUND "Surround sound in headphones"
     IDS_FIND_TIP1 "holiday beach|Any words from the name or its folders, in any order"
     IDS_FIND_TIP1+1 "*.jpg|Everything of one kind"
     IDS_FIND_TIP1+2 "15% * 80|Sums, with the answer as you type"

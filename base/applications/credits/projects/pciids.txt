@@ -1,0 +1,8 @@
+Name: PCI hardware names
+By: the PCI ID Project
+For: Puts names to the parts inside the PC.
+Web: https://pci-ids.ucw.cz
+License: GNU General Public License, version 2 or later
+Text: GPL-2.0.txt
+
+Maintained by Albert Pool, Martin Mares and other volunteers.

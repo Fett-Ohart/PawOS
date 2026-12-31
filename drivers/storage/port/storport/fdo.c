@@ -299,7 +299,13 @@ PortFdoConnectMessageInterrupt(
 
     /* The synchronization helpers work on a single interrupt object */
     if (DeviceExtension->MessageInfo->MessageCount > 0)
+    {
         DeviceExtension->Interrupt = DeviceExtension->MessageInfo->MessageInfo[0].InterruptObject;
+
+        /* No common IRQL means that every message is synchronized at its own */
+        if (DeviceExtension->InterruptIrql == PASSIVE_LEVEL)
+            DeviceExtension->InterruptIrql = DeviceExtension->MessageInfo->MessageInfo[0].Irql;
+    }
 
     DPRINT1("Connected %lu message interrupts at IRQL %lu\n",
             DeviceExtension->MessageInfo->MessageCount,

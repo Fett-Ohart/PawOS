@@ -61,6 +61,7 @@ public:
 protected:
 
     VOID UpdateCommonBuffer(ULONG Position);
+    VOID CancelBuffers();
     VOID GeneratePositionEvents(IN ULONGLONG OldOffset, IN ULONGLONG NewOffset);
 
     friend NTSTATUS NTAPI PinWaveCyclicState(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
@@ -98,6 +99,7 @@ protected:
     PSUBDEVICE_DESCRIPTOR m_Descriptor;
 
     KSPIN_LOCK m_EventListLock;
+    KSPIN_LOCK m_ServiceLock;
     LIST_ENTRY m_EventList;
 
     KSRESET m_ResetState;
@@ -419,7 +421,7 @@ PinSetStateWorkerRoutine(
         if (PinWorkContext->Pin->m_ConnectDetails->Interface.Id == KSINTERFACE_STANDARD_LOOPED_STREAMING && PinWorkContext->Pin->m_State == KSSTATE_STOP)
         {
             /* FIXME complete pending irps with successful state */
-            PinWorkContext->Pin->m_IrpQueue->CancelBuffers();
+            PinWorkContext->Pin->CancelBuffers();
         }
         //HACK
         //PinWorkContext->Pin->m_IrpQueue->CancelBuffers();
@@ -482,14 +484,14 @@ PinWaveCyclicState(
                 // FIXME
                 // complete with successful state
                 Pin->m_Stream->Silence(Pin->m_CommonBuffer, Pin->m_CommonBufferSize);
-                Pin->m_IrpQueue->CancelBuffers();
+                Pin->CancelBuffers();
                 Pin->m_Position.PlayOffset = 0;
                 Pin->m_Position.WriteOffset = 0;
             }
             else if (Pin->m_State == KSSTATE_STOP)
             {
                 Pin->m_Stream->Silence(Pin->m_CommonBuffer, Pin->m_CommonBufferSize);
-                Pin->m_IrpQueue->CancelBuffers();
+                Pin->CancelBuffers();
                 Pin->m_Position.PlayOffset = 0;
                 Pin->m_Position.WriteOffset = 0;
             }
@@ -754,6 +756,8 @@ CPortPinWaveCyclic::RequestService()
 
     PC_ASSERT_IRQL(DISPATCH_LEVEL);
 
+    KeAcquireSpinLockAtDpcLevel(&m_ServiceLock);
+
     if (m_State == KSSTATE_RUN && m_ResetState == KSRESET_END)
     {
         m_Stream->GetPosition(&Position);
@@ -766,6 +770,20 @@ CPortPinWaveCyclic::RequestService()
 
         GeneratePositionEvents(OldOffset, NewOffset);
     }
+
+    KeReleaseSpinLockFromDpcLevel(&m_ServiceLock);
+}
+
+// Another core may be moving sound out of the first buffer right now:
+// taking the buffer away under its hands is a blue screen
+VOID
+CPortPinWaveCyclic::CancelBuffers()
+{
+    KIRQL OldLevel;
+
+    KeAcquireSpinLock(&m_ServiceLock, &OldLevel);
+    m_IrpQueue->CancelBuffers();
+    KeReleaseSpinLock(&m_ServiceLock, OldLevel);
 }
 
 NTSTATUS
@@ -836,7 +854,7 @@ CPortPinWaveCyclic::DeviceIoControl(
                 m_ResetState = KSRESET_BEGIN;
 
                 // cancel existing buffers
-                m_IrpQueue->CancelBuffers();
+                CancelBuffers();
             }
             else if (ResetValue == KSRESET_END)
             {
@@ -932,25 +950,25 @@ CPortPinWaveCyclic::Close(
         m_Format = NULL;
     }
 
+    if (m_ServiceGroup)
+    {
+        // remove member from service group first: its DPC uses the irp queue
+        m_ServiceGroup->RemoveMember(PSERVICESINK(this));
+
+        // do not release service group, it is released by the miniport object
+        m_ServiceGroup = NULL;
+    }
+
     if (m_IrpQueue)
     {
         // cancel remaining irps
-        m_IrpQueue->CancelBuffers();
+        CancelBuffers();
 
         // release irp queue
         m_IrpQueue->Release();
 
         // queue is freed
         m_IrpQueue = NULL;
-    }
-
-    if (m_ServiceGroup)
-    {
-        // remove member from service group
-        m_ServiceGroup->RemoveMember(PSERVICESINK(this));
-
-        // do not release service group, it is released by the miniport object
-        m_ServiceGroup = NULL;
     }
 
     if (m_Stream)
@@ -1162,6 +1180,7 @@ CPortPinWaveCyclic::Init(
     /* initialize event management */
     InitializeListHead(&m_EventList);
     KeInitializeSpinLock(&m_EventListLock);
+    KeInitializeSpinLock(&m_ServiceLock);
 
     Status = PcCreateSubdeviceDescriptor(&m_Descriptor,
                                          SubDeviceDescriptor->InterfaceCount,

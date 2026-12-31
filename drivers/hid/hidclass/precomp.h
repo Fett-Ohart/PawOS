@@ -6,6 +6,7 @@
 #include <hidpddi.h>
 #include <stdio.h>
 #include <hidport.h>
+#include <pseh/pseh2.h>
 
 #define HIDCLASS_TAG 'CdiH'
 
@@ -82,6 +83,35 @@ typedef struct
     //
     PDEVICE_RELATIONS DeviceRelations;
 
+    //
+    // the FDO itself
+    //
+    PDEVICE_OBJECT DeviceObject;
+
+    //
+    // does the device number its reports
+    //
+    BOOLEAN HasReportIds;
+
+    //
+    // requests inside the minidriver, plus one until the device goes away
+    //
+    LONG UseCount;
+    KEVENT UnusedEvent;
+
+    //
+    // the reader, see report.c
+    //
+    KMUTEX ReaderMutex;
+    BOOLEAN ReaderAllowed;
+    volatile BOOLEAN ReaderStop;
+    LONG ReadPhase;
+    KEVENT ReaderIdle;
+    KTIMER RetryTimer;
+    KDPC RetryDpc;
+    PIRP ReadIrp;
+    PUCHAR ReadBuffer;
+
 } HIDCLASS_FDO_EXTENSION, *PHIDCLASS_FDO_EXTENSION;
 
 typedef struct
@@ -131,6 +161,18 @@ typedef struct
     //
     ULONG OpenCount, OpenReadCount, OpenWriteCount;
     ULONG BlockOpenCount, BlockReadCount, BlockWriteCount;
+
+    //
+    // length of an input report as programs see it, report number included
+    //
+    ULONG InputLength;
+
+    //
+    // guards everything below, the counters above and all queues
+    //
+    KSPIN_LOCK Lock;
+    LIST_ENTRY OpenHandles;
+    BOOLEAN Removed;
 } HIDCLASS_PDO_DEVICE_EXTENSION, *PHIDCLASS_PDO_DEVICE_EXTENSION;
 
 typedef struct __HIDCLASS_FILEOP_CONTEXT__
@@ -141,29 +183,20 @@ typedef struct __HIDCLASS_FILEOP_CONTEXT__
     PHIDCLASS_PDO_DEVICE_EXTENSION DeviceExtension;
 
     //
-    // spin lock
+    // link in the PDO's OpenHandles
     //
-    KSPIN_LOCK Lock;
+    LIST_ENTRY Link;
 
     //
-    // read irp pending list
+    // reads waiting for a report
     //
-    LIST_ENTRY ReadPendingIrpListHead;
+    LIST_ENTRY WaitingReads;
 
     //
-    // completed irp list
+    // reports waiting for a read
     //
-    LIST_ENTRY IrpCompletedListHead;
-
-    //
-    // stop in progress indicator
-    //
-    BOOLEAN StopInProgress;
-
-    //
-    // read complete event
-    //
-    KEVENT IrpReadComplete;
+    PUCHAR Queue;
+    ULONG QueueSize, QueueHead, QueueCount;
 
     //
     // open access rights
@@ -171,46 +204,70 @@ typedef struct __HIDCLASS_FILEOP_CONTEXT__
     ULONG DesiredAccess;
     ULONG ShareAccess;
 
+    //
+    // can it read or write, and so take part in sharing
+    //
+    BOOLEAN Counted;
+
 } HIDCLASS_FILEOP_CONTEXT, *PHIDCLASS_FILEOP_CONTEXT;
 
-typedef struct
-{
-    //
-    // original request
-    //
-    PIRP OriginalIrp;
+#define HIDCLASS_MIN_REPORTS        2
+#define HIDCLASS_DEFAULT_REPORTS    32
+#define HIDCLASS_MAX_REPORTS        512
+#define HIDCLASS_STRING_BYTES       512
+#define HIDCLASS_REQUEST_SECONDS    5
 
-    //
-    // does report already contains report id?
-    //
-    BOOLEAN HasReportID;
+/* report.c */
+BOOLEAN
+HidClass_AcquireDevice(
+    IN PHIDCLASS_PDO_DEVICE_EXTENSION Pdo);
 
-    //
-    // file op
-    //
-    PHIDCLASS_FILEOP_CONTEXT FileOp;
+VOID
+HidClass_ReleaseDevice(
+    IN PHIDCLASS_FDO_EXTENSION Fdo);
 
-    //
-    // buffer for reading report
-    //
-    PVOID InputReportBuffer;
+NTSTATUS
+HidClass_CreateQueue(
+    IN PHIDCLASS_FILEOP_CONTEXT Context,
+    IN ULONG Count);
 
-    //
-    // buffer length
-    //
-    ULONG InputReportBufferLength;
+VOID
+HidClass_FlushQueue(
+    IN PHIDCLASS_FILEOP_CONTEXT Context);
 
-    //
-    // work item
-    //
-    PIO_WORKITEM CompletionWorkItem;
+VOID
+HidClass_CancelHandle(
+    IN PHIDCLASS_FILEOP_CONTEXT Context);
 
-    //
-    // link in the pending read list; the IRP itself belongs to the lower driver until it completes
-    //
-    LIST_ENTRY PendingLink;
+VOID
+HidClass_MarkRemoved(
+    IN PHIDCLASS_PDO_DEVICE_EXTENSION Pdo);
 
-} HIDCLASS_IRP_CONTEXT, *PHIDCLASS_IRP_CONTEXT;
+NTSTATUS
+NTAPI
+HidClass_Read(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp);
+
+VOID
+HidClassReader_Init(
+    IN PHIDCLASS_FDO_EXTENSION Fdo);
+
+NTSTATUS
+HidClassReader_Prepare(
+    IN PHIDCLASS_FDO_EXTENSION Fdo);
+
+VOID
+HidClassReader_Start(
+    IN PHIDCLASS_FDO_EXTENSION Fdo);
+
+VOID
+HidClassReader_Stop(
+    IN PHIDCLASS_FDO_EXTENSION Fdo);
+
+VOID
+HidClassReader_Free(
+    IN PHIDCLASS_FDO_EXTENSION Fdo);
 
 /* fdo.c */
 NTSTATUS
@@ -227,6 +284,13 @@ NTSTATUS
 HidClassFDO_DispatchRequestSynchronous(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp);
+
+NTSTATUS
+NTAPI
+HidClassFDO_DispatchRequestSynchronousCompletion(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp,
+    IN PVOID Context);
 
 /* pdo.c */
 NTSTATUS

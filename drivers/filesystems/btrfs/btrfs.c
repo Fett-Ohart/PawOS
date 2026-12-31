@@ -4856,7 +4856,7 @@ static NTSTATUS mount_vol(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIRP Irp) {
         goto exit;
     }
 
-    Status = registry_load_volume_options(Vcb);
+    Status = registry_load_volume_options(Vcb, readobj);
     if (!NT_SUCCESS(Status)) {
         ERR("registry_load_volume_options returned %08lx\n", Status);
 

@@ -832,6 +832,11 @@ static NTSTATUS write_superblocks(HANDLE h, btrfs_dev* dev, btrfs_root* chunk_ro
     sb->chunk_root_generation = 1;
     sb->incompat_flags = incompat_flags;
     sb->csum_type = def_csum_type;
+#ifdef __REACTOS__
+    /* A mark that we made it: the driver only writes to such volumes, see btrfs_drv.h.
+     * It sits before the team's history (88 bytes) at the end of the superblock. */
+    *(uint64_t*)((uint8_t*)sb + sizeof(superblock) - 88 - sizeof(uint64_t)) = 0x4544414d57415021ULL; /* "!PAWMADE" */
+#endif
     memcpy(&sb->dev_item, &dev->dev_item, sizeof(DEV_ITEM));
 
     if (label->Length > 0) {

@@ -1,0 +1,8 @@
+Name: Open Sans
+By: Steve Matteson and Google
+For: Letters (font).
+Web: https://fonts.google.com/specimen/Open+Sans
+License: Apache License 2.0
+Text: Apache-2.0.txt
+
+Digitized data copyright (c) 2010-2011, Google Corporation.

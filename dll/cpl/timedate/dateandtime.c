@@ -310,7 +310,11 @@ DateTimePageProc(HWND hwndDlg,
 
         case WM_CTLCOLORSTATIC:
             if ((HWND)lParam == GetDlgItem(hwndDlg, IDC_YEARTEXT))
+            {
+                SetTextColor((HDC)wParam, GetSysColor(COLOR_WINDOWTEXT));
+                SetBkColor((HDC)wParam, GetSysColor(COLOR_WINDOW));
                 return (INT_PTR)GetSysColorBrush(COLOR_WINDOW);
+            }
             break;
 
         case WM_NOTIFY:

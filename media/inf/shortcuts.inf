@@ -53,6 +53,7 @@ QuickLaunchShortcuts=26, Microsoft\Internet Explorer\Quick Launch
 [AccessibilityShortcuts]
 %SystemRoot%\system32\magnify.exe, %MAGNIFY_TITLE%, %MAGNIFY_DESC%, 0
 %SystemRoot%\system32\osk.exe, %OSK_TITLE%, %OSK_DESC%, 0
+%SystemRoot%\system32\readaloud.exe, Read Aloud, Reads the screen out loud, 0
 %SystemRoot%\system32\utilman.exe, %UTILMAN_TITLE%, %UTILMAN_DESC%, 0
 
 [EntertainmentShortcuts]
@@ -140,8 +141,8 @@ SPIDER_TITLE=Spider Solitaire
 SPIDER_DESC=Spider Solitaire
 UTILMAN_TITLE=Accessibility Utility Manager
 UTILMAN_DESC=Launch Accessibility Utility Manager
-IEXPLORE_TITLE=Wine Internet Explorer
-IEXPLORE_DESC=Wine Web Browser
+IEXPLORE_TITLE=Internet Browser
+IEXPLORE_DESC=Look at websites
 
 [Strings.0402]
 ACCESSORIES=Принадлежности
@@ -269,7 +270,7 @@ SPIDER_TITLE=連環新接龍
 SPIDER_DESC=啟動並遊玩連環新接龍
 UTILMAN_TITLE=協助工具管理員
 UTILMAN_DESC=啟動協助工具管理員
-IEXPLORE_TITLE=Wine Internet Explorer
+IEXPLORE_TITLE=Internet Browser
 IEXPLORE_DESC=瀏覽網際網路上的網頁
 
 [Strings.0405]
@@ -655,8 +656,8 @@ SPIDER_TITLE=Spider Solitaire
 SPIDER_DESC=Spider Solitaire
 UTILMAN_TITLE=Gestionnaire d'utilitaires d'accessibilité
 UTILMAN_DESC=Lance le gestionnaire d'utilitaires d'accessibilité
-IEXPLORE_TITLE=Wine Internet Explorer
-IEXPLORE_DESC=Lance le navigateur Wine Internet Explorer
+IEXPLORE_TITLE=Internet Browser
+IEXPLORE_DESC=Naviguer sur le Web
 
 [Strings.040D]
 ACCESSORIES=עזרים
@@ -1544,8 +1545,8 @@ SPIDER_TITLE=Örümcek Solitaire
 SPIDER_DESC=Örümcek Solitaire
 UTILMAN_TITLE=Erişilebilirlik Araçları Yöneticisi
 UTILMAN_DESC=Erişilebilirlik Araçları Yöneticisi'ni başlat
-IEXPLORE_TITLE=Wine İnternet Gezgini
-IEXPLORE_DESC=Wine Web Tarayıcısı
+IEXPLORE_TITLE=Internet Browser
+IEXPLORE_DESC=Web Tarayıcısı
 
 [Strings.0422]
 ACCESSORIES=Стандартні
@@ -1810,5 +1811,5 @@ SPIDER_TITLE=連環新接龍
 SPIDER_DESC=啟動並遊玩連環新接龍
 UTILMAN_TITLE=協助工具管理員
 UTILMAN_DESC=啟動協助工具管理員
-IEXPLORE_TITLE=Wine Internet Explorer
+IEXPLORE_TITLE=Internet Browser
 IEXPLORE_DESC=瀏覽互聯網上的網頁

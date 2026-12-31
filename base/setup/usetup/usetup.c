@@ -1659,6 +1659,14 @@ SelectPartitionPage(PINPUT_RECORD Ir)
                         yScreen - 3);
     DrawPartitionList(&ListUi);
 
+    /* If there is something on that drive, ask from here on */
+    if (IsUnattendedSetup && USetupData.DestinationDiskNumber != -1 &&
+        !IsUnattendedTargetBlank(&USetupData, PartitionList))
+    {
+        DPRINT1("The drive isn't blank: not going on unattended\n");
+        IsUnattendedSetup = FALSE;
+    }
+
     if (IsUnattendedSetup) do
     {
         /* If DestinationDiskNumber or DestinationPartitionNumber are invalid
