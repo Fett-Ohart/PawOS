@@ -17,14 +17,19 @@ shows example.com, wikipedia.org and kernel.org. The menu, new tabs, typing an a
 the way from the question to an open Firefox.
 
 - **Videos:** WebM and MP4 with VP8, VP9 or AV1 pictures and Opus sound play, and so do MP3 songs. Firefox brings those decoders itself.
+- **MP4 with H.264 and AAC** (most other videos): play with sound. AAC comes from our `msauddecmft.dll` (`base/applications/pawmedia`), which
+  Firefox finds through Media Foundation. It wants `mfplat`, `mf`, `dxva2` and `evr` all there, or it uses none of it. For H.264, Firefox fetches
+  Cisco's decoder from Cisco by itself, shortly after its first start. That file never goes on a disc or into this repository.
+- **Save a page as PDF, open and save files:** Ctrl+P, "Save to PDF". The windows for it are the newer kind (`IFileDialog`).
 - **Letters:** Chinese, Japanese and Korean, thin and bold, from the font Noto Sans CJK (`media/fonts/doc/NotoSansCJK`).
 
 Not there or not tried:
 
-- H.264 pictures and AAC sound (most other MP4 files): Firefox asks Media Foundation for AAC, and fetches Cisco's H.264 decoder by itself.
+- Cisco's own H.264 file: the build PC can't reach Cisco, so the test used OpenH264 2.7.0 built from its source. That version gives up after a jump
+  in some videos, on Linux just the same.
 - Extensions, the camera, long use, a real PC.
 - Firefox's sandbox is weaker than on Windows, because `SetProcessMitigationPolicy` says yes and enforces nothing.
-- Chromium starts its processes, but its window doesn't appear (it wants more of a graphics driver, and `mf.dll`).
+- Chromium: not tried again since `mf.dll` is there. Before that it started its processes, but showed no window.
 
 ## What PawOS had to learn for it
 
@@ -43,3 +48,8 @@ Not there or not tried:
 | win32k, monitor list | two programs asking for the monitors at once freed the list twice (blue screen) |
 | dwrite | FreeType's face list is shared by all threads and had no lock |
 | mm, `MmNotPresentFaultSectionView` | a mapped file was read 4 KB at a time. Now 64 KB, unless the program asked for random access |
+| shell32, comdlg32, newer "Open" and "Save as" windows | the file list in them (`ExplorerBrowser`) was missing, so nothing could be saved. It comes from Wine (`shell32/wine/ebrowser.c`). Picking a folder keeps the file name, and the button then opens the folder |
+| shell32, `CShellItem` | things lying on the desktop could not say what they are |
+| ntdll, `actctx.c` | a new process mapped DLLs of its own program to look for a manifest. The sandbox of Firefox's video plug-in took that for a loaded DLL and crashed |
+| afd, polls | a poll that timed out while another processor answered it was freed twice (blue screen 0x19) |
+| videoprt, monitor list | counted and filled without a lock: a monitor found in between left the list without its end (blue screen at the next question) |

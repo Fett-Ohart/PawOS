@@ -26,6 +26,10 @@ the temp folder). Only the one file whose SHA-256 is in `cisco.cpp` is
 ever loaded. Cisco's conditions are met by the menu "Phone videos (H.264)": a switch, Cisco's line, and the full licence
 (`cisco-licence.txt`).
 
+**AAC for other programs:** `msauddecmft.dll` (`programs/aacmft.cpp`) is Media Foundation's AAC decoder, ours, around the same FFmpeg
+decoder the player uses. Firefox and other programs find it under the number they know from Windows. There is no H.264 one:
+Firefox fetches Cisco's by itself.
+
 **HEVC** (H.265, newer iPhones) pictures are not shown. We looked for somebody like Cisco (December 2026) and found
 nobody: the fees go to two patent pools (Access Advance, Via LA) and to owners outside of both, and nobody pays them for a
 decoder that everyone may use. Graphics chips can decode HEVC themselves; using that needs our graphics drivers first, and

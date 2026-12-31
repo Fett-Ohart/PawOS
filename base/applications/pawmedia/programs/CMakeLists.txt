@@ -122,6 +122,14 @@ if(PAWOS_MAP)
     target_link_options(pawread PRIVATE -Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/pawread.map)
 endif()
 
+# AAC sound for all programs that ask Media Foundation, under the name and number they expect
+add_library(msauddecmft MODULE aacmft.cpp aacmft.def)
+set_target_properties(msauddecmft PROPERTIES PREFIX "")
+target_compile_definitions(msauddecmft PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+target_compile_options(msauddecmft PRIVATE -Wall -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections)
+target_link_options(msauddecmft PRIVATE -static -Wl,--gc-sections -s)
+target_link_libraries(msauddecmft PRIVATE ffmpeg mfplat mfuuid ole32)
+
 set_source_files_properties(player.rc PROPERTIES OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/lang/en-US.rc;${CMAKE_CURRENT_SOURCE_DIR}/resource.h;${CMAKE_CURRENT_SOURCE_DIR}/player.ico;${CMAKE_CURRENT_SOURCE_DIR}/cisco-licence.txt")
 set_source_files_properties(reader.rc PROPERTIES OBJECT_DEPENDS
