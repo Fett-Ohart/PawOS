@@ -5729,108 +5729,91 @@ MmMakeSegmentDirty(
     return STATUS_SUCCESS;
 }
 
-/*
- * Flush a run of up to MM_FLUSH_BATCH_PAGES consecutive dirty pages from a
- * data section in a single multi-page write IRP. Returns the number of pages
- * actually included in the run via *PagesFlushed and the IRP status via
- * *RunStatus. Walks forward from *Offset, advancing it past the run.
- *
- * The segment lock must be held on entry; this routine drops it across the
- * IRP and reacquires it before returning, like MmCheckDirtySegment does for
- * a single page.
- */
-#define MM_FLUSH_BATCH_PAGES 16
+/* As much as one cache view. File systems lay out, checksum and compress data per
+ * write, so handing them single pages costs both speed and disk space. */
+#define MI_MAX_FLUSH_PAGES 64
 
+/**
+ * @brief
+ * Writes a run of consecutive dirty pages of a data file segment with a single request.
+ *
+ * @param[in] Segment
+ * The locked segment. The lock is dropped during the write.
+ *
+ * @param[in] Offset
+ * Page-aligned offset of the first page, which must be dirty.
+ *
+ * @param[in] EndOffset
+ * Offset at which the run has to stop.
+ *
+ * @param[out] PageCount
+ * Number of pages in the run.
+ *
+ * @return The status of the write. On failure the pages are dirty again.
+ */
 _Requires_exclusive_lock_held_(Segment->Lock)
 static
-VOID
-MiFlushDirtySegmentRun(
-    PMM_SECTION_SEGMENT Segment,
-    PLARGE_INTEGER Offset,
-    PLARGE_INTEGER FlushEnd,
-    PULONG PagesFlushed,
-    PNTSTATUS RunStatus)
+NTSTATUS
+MiFlushDirtyPages(
+    _In_ PMM_SECTION_SEGMENT Segment,
+    _In_ LONGLONG Offset,
+    _In_ LONGLONG EndOffset,
+    _Out_ PULONG PageCount)
 {
-    LARGE_INTEGER RunStart = *Offset;
-    LARGE_INTEGER Cursor = *Offset;
-    PFN_NUMBER Pages[MM_FLUSH_BATCH_PAGES];
-    ULONG Count = 0;
-    ULONG i;
-    KIRQL PfnIrql;
-    NTSTATUS Status = STATUS_SUCCESS;
-    /* MDL header followed by inline PFN array. The struct ensures both
-     * members get their natural alignment (PVOID-aligned MDL header,
-     * PFN_NUMBER-aligned PFN slots), which is required on architectures
-     * with strict alignment such as aarch64. MmGetMdlPfnArray locates
-     * the PFN slots as (Mdl + 1), so the layout must be contiguous —
-     * sizeof(MDL) is a multiple of sizeof(PFN_NUMBER) on every supported
-     * target, so the compiler inserts no padding between the two. */
-    struct
-    {
-        MDL Mdl;
-        PFN_NUMBER Pfns[MM_FLUSH_BATCH_PAGES];
-    } MdlStorage;
-    PMDL Mdl = &MdlStorage.Mdl;
-    KEVENT Event;
+    UCHAR MdlBase[sizeof(MDL) + MI_MAX_FLUSH_PAGES * sizeof(PFN_NUMBER)];
+    PMDL Mdl = (PMDL)MdlBase;
+    PFN_NUMBER Pages[MI_MAX_FLUSH_PAGES];
+    LARGE_INTEGER Current, FileOffset;
     IO_STATUS_BLOCK IoStatus;
-    LARGE_INTEGER FileOffset;
-
-    *PagesFlushed = 0;
-    *RunStatus = STATUS_SUCCESS;
+    ULONG Count, i;
+    ULONG_PTR Entry;
+    KEVENT Event;
+    NTSTATUS Status;
+    KIRQL PfnIrql;
 
     ASSERT(Segment->Locked);
+    ASSERT(FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT));
 
-    /* Build the run: pin PFNs, mark each page write-in-progress, clear dirty. */
-    while (Cursor.QuadPart < FlushEnd->QuadPart && Count < MM_FLUSH_BATCH_PAGES)
+    /* Collect the run. Take a reference on each page, mark it as write in progress and clean */
+    Current.QuadPart = Offset;
+    for (Count = 0; Count < MI_MAX_FLUSH_PAGES && Current.QuadPart < EndOffset; Count++)
     {
-        ULONG_PTR Entry = MmGetPageEntrySectionSegment(Segment, &Cursor);
-        PFN_NUMBER Page;
-        PMMPFN Pfn1;
-
-        if (Entry == 0 || !IS_DIRTY_SSE(Entry))
+        Entry = MmGetPageEntrySectionSegment(Segment, &Current);
+        if (Entry == 0 || IS_SWAP_FROM_SSE(Entry) || !IS_DIRTY_SSE(Entry))
             break;
 
-        Page = PFN_FROM_SSE(Entry);
+        Pages[Count] = PFN_FROM_SSE(Entry);
 
-        /* Pin the page so it stays ActiveAndValid across the lock-drop. */
+        /* Pin the page: concurrent unmaps must not free it during the write.
+         * See MmCheckDirtySegment */
         PfnIrql = MiAcquirePfnLock();
-        Pfn1 = MiGetPfnEntry(Page);
-        if (Pfn1->u3.e2.ReferenceCount == 0)
+        if (MiGetPfnEntry(Pages[Count])->u3.e2.ReferenceCount == 0)
         {
-            /* Already freed; treat as clean and stop the run here. */
+            /* Already freed, nothing to write */
             MiReleasePfnLock(PfnIrql);
             Entry = MAKE_SSE(PAGE_FROM_SSE(Entry), SHARE_COUNT_FROM_SSE(Entry));
-            MmSetPageEntrySectionSegment(Segment, &Cursor, Entry);
+            MmSetPageEntrySectionSegment(Segment, &Current, Entry);
             break;
         }
-        MmReferencePage(Page);
+        MmReferencePage(Pages[Count]);
         MiReleasePfnLock(PfnIrql);
 
-        /* Mark write-in-progress, bump share count, clear dirty. */
         Entry = MAKE_SSE(PAGE_FROM_SSE(Entry), SHARE_COUNT_FROM_SSE(Entry) + 1);
-        Entry = WRITE_SSE(Entry);
-        MmSetPageEntrySectionSegment(Segment, &Cursor, Entry);
-
-        Pages[Count++] = Page;
-        Cursor.QuadPart += PAGE_SIZE;
+        MmSetPageEntrySectionSegment(Segment, &Current, WRITE_SSE(Entry));
+        Current.QuadPart += PAGE_SIZE;
     }
 
+    *PageCount = Count;
     if (Count == 0)
-    {
-        *Offset = Cursor;
-        return;
-    }
+        return STATUS_SUCCESS;
 
-    /* Drop the segment lock for the I/O. */
     MmUnlockSectionSegment(Segment);
 
-    /* Build a single multi-page MDL covering the entire run. */
-    RtlZeroMemory(&MdlStorage, sizeof(MdlStorage));
+    FileOffset.QuadPart = Segment->Image.FileOffset + Offset;
+    RtlZeroMemory(MdlBase, sizeof(MdlBase));
     MmInitializeMdl(Mdl, NULL, Count * PAGE_SIZE);
     MmBuildMdlFromPages(Mdl, Pages);
     Mdl->MdlFlags |= MDL_PAGES_LOCKED;
-
-    FileOffset.QuadPart = Segment->Image.FileOffset + RunStart.QuadPart;
 
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
     Status = IoSynchronousPageWrite(Segment->FileObject, Mdl, &FileOffset, &Event, &IoStatus);
@@ -5839,46 +5822,38 @@ MiFlushDirtySegmentRun(
         KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
         Status = IoStatus.Status;
     }
+
     if (Mdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA)
         MmUnmapLockedPages(Mdl->MappedSystemVa, Mdl);
 
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("MiFlushDirtySegmentRun: IoPageWrite status %lx at off %I64d count %u for %wZ\n",
-                Status, FileOffset.QuadPart, Count, &Segment->FileObject->FileName);
+        DPRINT1("Writing %lu pages at 0x%I64x of '%wZ' failed: Status 0x%08lx\n",
+                Count, Offset, &Segment->FileObject->FileName, Status);
     }
 
     MmLockSectionSegment(Segment);
 
-    /* Resolve per-page state: drop share count, propagate dirty-again or success. */
+    /* Drop our references. A page stays dirty if the write failed or somebody changed it meanwhile */
+    Current.QuadPart = Offset;
     for (i = 0; i < Count; i++)
     {
-        LARGE_INTEGER PageOff;
-        ULONG_PTR Entry;
-        BOOLEAN DirtyAgain;
+        BOOLEAN Dirty;
 
-        PageOff.QuadPart = RunStart.QuadPart + (LONGLONG)i * PAGE_SIZE;
-        Entry = MmGetPageEntrySectionSegment(Segment, &PageOff);
+        Entry = MmGetPageEntrySectionSegment(Segment, &Current);
         ASSERT(PFN_FROM_SSE(Entry) == Pages[i]);
 
-        if (!NT_SUCCESS(Status))
-            DirtyAgain = TRUE;
-        else
-            DirtyAgain = IS_DIRTY_SSE(Entry);
-
+        Dirty = !NT_SUCCESS(Status) || IS_DIRTY_SSE(Entry);
         Entry = MAKE_SSE(Pages[i] << PAGE_SHIFT, SHARE_COUNT_FROM_SSE(Entry) - 1);
-        if (DirtyAgain)
-            Entry = DIRTY_SSE(Entry);
-        MmSetPageEntrySectionSegment(Segment, &PageOff, Entry);
+        MmSetPageEntrySectionSegment(Segment, &Current, Dirty ? DIRTY_SSE(Entry) : Entry);
 
         PfnIrql = MiAcquirePfnLock();
         MmDereferencePage(Pages[i]);
         MiReleasePfnLock(PfnIrql);
+        Current.QuadPart += PAGE_SIZE;
     }
 
-    *PagesFlushed = NT_SUCCESS(Status) ? Count : 0;
-    *RunStatus = Status;
-    *Offset = Cursor;
+    return Status;
 }
 
 NTSTATUS
@@ -5890,7 +5865,7 @@ MmFlushSegment(
     _Out_opt_ PIO_STATUS_BLOCK Iosb)
 {
     LARGE_INTEGER FlushStart, FlushEnd;
-    NTSTATUS Status = STATUS_SUCCESS;
+    NTSTATUS Status, FlushStatus = STATUS_SUCCESS;
 
     if (Offset)
     {
@@ -5948,26 +5923,23 @@ MmFlushSegment(
 
         /* Found the start of a dirty run. Flush it as one multi-page IRP. */
         {
-            ULONG PagesFlushed = 0;
-            NTSTATUS RunStatus = STATUS_SUCCESS;
+            ULONG PageCount;
+            NTSTATUS WriteStatus;
 
-            MiFlushDirtySegmentRun(Segment, &FlushStart, &FlushEnd,
-                                   &PagesFlushed, &RunStatus);
-
-            if (!NT_SUCCESS(RunStatus))
+            WriteStatus = MiFlushDirtyPages(Segment, FlushStart.QuadPart, FlushEnd.QuadPart, &PageCount);
+            if (NT_SUCCESS(WriteStatus))
             {
-                Status = RunStatus;
-                break;
+                if (Iosb)
+                    Iosb->Information += PageCount * PAGE_SIZE;
+            }
+            else if (NT_SUCCESS(FlushStatus) && WriteStatus != STATUS_END_OF_FILE)
+            {
+                /* Try the rest too, but let the caller know that data did not reach the disk */
+                FlushStatus = WriteStatus;
             }
 
-            if (Iosb)
-                Iosb->Information += (ULONG_PTR)PagesFlushed * PAGE_SIZE;
-
-            /* If the run helper made no progress (e.g. first page had refcount 0
-             * and was treated as clean without advancing past it), force a step
-             * to avoid an infinite loop. */
-            if (PagesFlushed == 0)
-                FlushStart.QuadPart += PAGE_SIZE;
+            /* If the first page was freed already and counts as clean now, step over it */
+            FlushStart.QuadPart += (LONGLONG)max(PageCount, 1) * PAGE_SIZE;
         }
     }
 
@@ -5976,9 +5948,9 @@ MmFlushSegment(
 
 Quit:
     if (Iosb)
-        Iosb->Status = Status;
+        Iosb->Status = FlushStatus;
 
-    return Status;
+    return FlushStatus;
 }
 
 _Requires_exclusive_lock_held_(Segment->Lock)

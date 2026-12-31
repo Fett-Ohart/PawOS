@@ -40,6 +40,10 @@
 
 /* GLOBALS & FUNCTIONS ********************************************************/
 
+/* C12A7328-F81F-11D2-BA4B-00A0C93EC93B, PARTITION_SYSTEM_GUID */
+static const GUID EfiSystemPartitionGuid =
+    { 0xC12A7328, 0xF81F, 0x11D2, { 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B } };
+
 PFMIFSCALLBACK ChkdskCallback = NULL;
 ULONG FsCheckFlags;
 PVOID FsCheckMemQueue;
@@ -239,6 +243,12 @@ VfatFormat(
         {
             /* FAT12 CHS partition (disk is smaller than 4.1MB) */
             FatType = FAT_12;
+        }
+        else if (PartitionInfo.PartitionLength.QuadPart >= (260LL * 1024LL * 1024LL) &&
+                 IsEqualGUID(&PartitionInfo.Gpt.PartitionType, &EfiSystemPartitionGuid))
+        {
+            /* UEFI firmware is only sure to read FAT32 on a fixed disk's system partition */
+            FatType = FAT_32;
         }
         else if (PartitionInfo.PartitionLength.QuadPart < (512LL * 1024LL * 1024LL))
         {

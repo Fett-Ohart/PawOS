@@ -803,7 +803,14 @@ static void STATIC_PaintTextfn( HWND hwnd, HDC hdc, HBRUSH hbrush, DWORD style )
 #ifdef __REACTOS__ /* See CORE-15298 and 466a19817fba93197ba7a4c3199fbe24d9edd718 */
         UINT flags = DST_COMPLEX;
         if (style & WS_DISABLED)
-            flags |= DSS_DISABLED;
+        {
+            /* On a dark background plain grey text is easier to read than engraved text */
+            COLORREF Face = GetSysColor(COLOR_3DFACE);
+            if (GetRValue(Face) * 3 + GetGValue(Face) * 6 + GetBValue(Face) < 1280)
+                SetTextColor(hdc, GetSysColor(COLOR_GRAYTEXT));
+            else
+                flags |= DSS_DISABLED;
+        }
         DrawStateW(hdc, hbrush, STATIC_DrawTextCallback,
                    (LPARAM)text, (WPARAM)format,
                    rc.left, rc.top,

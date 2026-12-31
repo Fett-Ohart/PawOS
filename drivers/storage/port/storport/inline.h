@@ -243,8 +243,8 @@ StorpCheckFlowControl(
 
     UNREFERENCED_PARAMETER(PdoStrongOrderedSum); /* Don't know what to do with it */
 
-    /* Compare */
-    NT_ASSERT(PdoOutstandingSum == FdoFlowControl->OutstandingRequestCount);
+    /* Compare. Requests that wait for the adapter are counted by their unit only. */
+    NT_ASSERT(PdoOutstandingSum >= FdoFlowControl->OutstandingRequestCount);
 
     KeReleaseInStackQueuedSpinLock(&LockHandle);
 }

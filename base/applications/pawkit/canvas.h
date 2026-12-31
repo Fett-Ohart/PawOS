@@ -35,6 +35,7 @@ class CCanvas
 {
     HBITMAP m_hbm, m_hbmOld;
     DWORD *m_Bits, *m_Back;
+    BOOL Make(INT width, INT height);
 
 public:
     HDC hdc;
@@ -49,6 +50,7 @@ public:
     INT S(INT x) const { return MulDiv(x, Dpi, 96); }
     void ReadColors();                          /* and the fonts */
     BOOL Glass(INT x, INT y, INT width, INT height, INT margin);
+    BOOL Plain(INT width, INT height, COLORREF back);   /* one color, for a strip inside a window */
     void Free();
     void Clear();                               /* back to the empty panel */
     void Show(HDC to) { GdiFlush(); BitBlt(to, 0, 0, cx, cy, hdc, 0, 0, SRCCOPY); }

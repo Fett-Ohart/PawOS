@@ -40,6 +40,7 @@ BEGIN
     POPUP "&File", FCIDM_MENU_FILE
     BEGIN
         MENUITEM "", -1, MFT_SEPARATOR
+        MENUITEM "New &Tab\tCtrl+T", IDM_FILE_NEWTAB
         MENUITEM "&Close", IDM_FILE_CLOSE
     END
     POPUP "&Edit", FCIDM_MENU_EDIT
@@ -350,6 +351,16 @@ BEGIN
     IDS_COL_NAME "Name"
     IDS_COL_LOCATION "In Folder"
     IDS_COL_RELEVANCE "Relevance"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_TAB_NEW "&New tab\tCtrl+T"
+    IDS_TAB_COPY "&Duplicate tab"
+    IDS_TAB_WINDOW "&Move to a new window"
+    IDS_TAB_CLOSE "&Close tab\tCtrl+W"
+    IDS_TAB_CLOSEOTHERS "Close the other &tabs"
+    IDS_TAB_REOPEN "&Reopen the last closed tab\tCtrl+Shift+T"
 END
 
 STRINGTABLE

@@ -9,6 +9,11 @@
 
 #include <k32.h>
 
+/* The headers only have this for Vista and up */
+HANDLE
+WINAPI
+CreateWaitableTimerExW(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
+
 /* FUNCTIONS ****************************************************************/
 
 /*

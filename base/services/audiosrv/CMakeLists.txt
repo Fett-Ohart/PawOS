@@ -1,11 +1,14 @@
 
 list(APPEND SOURCE
+    engine.c
     main.c
     pnp_list_manager.c
     pnp_list_lock.c
     pnp.c
+    remember.c
     services.c
-    audiosrv.h)
+    audiosrv.h
+    remember.h)
 
 add_executable(audiosrv ${SOURCE} audiosrv.rc)
 set_module_type(audiosrv win32cui UNICODE)

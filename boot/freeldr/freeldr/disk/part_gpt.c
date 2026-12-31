@@ -52,7 +52,7 @@ DiskGetGptPartitionEntry(
     GPT_TABLE_HEADER GptHeader;
     GPT_PARTITION_ENTRY GptEntry;
     ULONGLONG EntryLba;
-    ULONG EntryOffset;
+    ULONG EntryIndex, UsedEntries = 0;
     ULONG EntriesPerBlock;
     GUID UnusedGuid = EFI_PART_TYPE_UNUSED_GUID;
     GUID SystemGuid = EFI_PART_TYPE_EFI_SYSTEM_PART_GUID;
@@ -68,22 +68,41 @@ DiskGetGptPartitionEntry(
     if (!(1 <= PartitionNumber && PartitionNumber <= GptHeader.NumberOfPartitionEntries))
         return FALSE;
 
-    /* Convert to 0-based index */
-    ULONG EntryIndex = PartitionNumber - 1;
-
-    EntriesPerBlock = SectorSize / GptHeader.SizeOfPartitionEntry;
-    EntryLba = GptHeader.PartitionEntryLba + (EntryIndex / EntriesPerBlock);
-    EntryOffset = (EntryIndex % EntriesPerBlock) * GptHeader.SizeOfPartitionEntry;
-
-    /* Read the block containing the partition entry */
-    if (!MachDiskReadLogicalSectors(DriveNumber, EntryLba, 1, DiskReadBuffer))
+    if (GptHeader.SizeOfPartitionEntry < sizeof(GptEntry) ||
+        GptHeader.SizeOfPartitionEntry > SectorSize)
+    {
         return FALSE;
+    }
 
-    /* Extract partition entry */
-    RtlCopyMemory(&GptEntry, (PUCHAR)DiskReadBuffer + EntryOffset, sizeof(GptEntry));
+    /*
+     * The NT kernel numbers only the entries that are in use, whereas the table
+     * can have holes where partitions got deleted. Count the same way, so that
+     * "partition(N)" is the same partition for the loader and for the kernel.
+     */
+    EntriesPerBlock = SectorSize / GptHeader.SizeOfPartitionEntry;
+    for (EntryIndex = 0; EntryIndex < GptHeader.NumberOfPartitionEntries; ++EntryIndex)
+    {
+        /* Read the block containing the partition entry */
+        if (EntryIndex % EntriesPerBlock == 0)
+        {
+            EntryLba = GptHeader.PartitionEntryLba + (EntryIndex / EntriesPerBlock);
+            if (!MachDiskReadLogicalSectors(DriveNumber, EntryLba, 1, DiskReadBuffer))
+                return FALSE;
+        }
 
-    /* Check if partition is unused */
-    if (RtlEqualMemory(&GptEntry.PartitionTypeGuid, &UnusedGuid, sizeof(UnusedGuid)))
+        /* Extract partition entry */
+        RtlCopyMemory(&GptEntry,
+                      (PUCHAR)DiskReadBuffer + (EntryIndex % EntriesPerBlock) * GptHeader.SizeOfPartitionEntry,
+                      sizeof(GptEntry));
+
+        /* Skip unused partitions */
+        if (RtlEqualMemory(&GptEntry.PartitionTypeGuid, &UnusedGuid, sizeof(UnusedGuid)))
+            continue;
+
+        if (++UsedEntries == PartitionNumber)
+            break;
+    }
+    if (UsedEntries != PartitionNumber)
         return FALSE;
 
     /* Calculate partition size in blocks */

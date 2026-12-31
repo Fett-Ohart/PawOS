@@ -27,7 +27,7 @@
 #define UACPINT_MSI_GSIV_LAST   0xFFFFFFFEull
 #define UACPINT_MSI_MAX_COUNT   32
 #define UACPINT_MSI_MAX_RUN     16
-#define UACPINT_MSI_RECORD_MAX  64
+#define UACPINT_MSI_RECORD_MAX  256
 
 /* Range attributes of a placed GSIV, telling how it is triggered */
 #define UACPINT_RANGE_LEVEL     0x04

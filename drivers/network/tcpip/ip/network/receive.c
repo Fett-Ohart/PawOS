@@ -19,8 +19,9 @@
 #include <reactos/debug.h>
 
 LIST_ENTRY ReassemblyListHead;
-/* Guards the list and everything in it. An entry that was taken off the list
- * belongs to the processor that took it off, and needs no lock any more. */
+/* Guards the list and everything in it.  A descriptor has no lock of its own:
+ * fragments of one datagram arrive on several processors at once, so finding a
+ * descriptor, adding to it and taking it off the list must be one step. */
 KSPIN_LOCK ReassemblyListLock;
 NPAGED_LOOKASIDE_LIST IPDRList;
 NPAGED_LOOKASIDE_LIST IPFragmentList;
@@ -138,7 +139,7 @@ PIPDATAGRAM_REASSEMBLY GetReassemblyInfo(
  *     A datagram is identified by four paramters, which are
  *     Source and destination address, protocol number and
  *     identification number.
- *     The reassembly list lock must be held
+ *     The caller holds ReassemblyListLock
  */
 {
   PLIST_ENTRY CurrentEntry;
@@ -175,7 +176,7 @@ ReassembleDatagram(
  *     IPDR = Pointer to IP datagram reassembly structure
  * NOTES:
  *     This routine concatenates fragments into a complete IP datagram.
- *     The lock is held when this routine is called
+ *     The descriptor is off the list already, so nobody else has it
  * RETURNS:
  *     Pointer to IP packet, NULL if there was not enough free resources
  * NOTES:
@@ -231,37 +232,21 @@ ReassembleDatagram(
 }
 
 
-static VOID DetachIPDR(
-  PIPDATAGRAM_REASSEMBLY IPDR,
-  BOOLEAN OnList,
-  KIRQL OldIrql)
-/*
- * FUNCTION: Makes a reassembly structure ours alone
- * ARGUMENTS:
- *     IPDR    = Pointer to IP datagram reassembly structure
- *     OnList  = TRUE if it is on the global list, whose lock is held then
- *     OldIrql = Value of IRQL when that lock was acquired
- */
-{
-  if (OnList) {
-    RemoveEntryList(&IPDR->ListEntry);
-    TcpipReleaseSpinLock(&ReassemblyListLock, OldIrql);
-  }
-}
-
-
-static VOID Cleanup(
-  PIPDATAGRAM_REASSEMBLY IPDR,
-  BOOLEAN OnList,
-  KIRQL OldIrql)
+static inline VOID Cleanup(
+  KIRQL OldIrql,
+  PIPDATAGRAM_REASSEMBLY IPDR)
 /*
  * FUNCTION: Performs cleaning operations on errors
- * ARGUMENTS: See DetachIPDR
+ * ARGUMENTS:
+ *     OldIrql  = Value of IRQL when ReassemblyListLock was acquired
+ *     IPDR     = Pointer to IP datagram reassembly structure to free
+ *     Buffer   = Optional pointer to a buffer to free
  */
 {
   TI_DbgPrint(MIN_TRACE, ("Insufficient resources.\n"));
 
-  DetachIPDR(IPDR, OnList, OldIrql);
+  RemoveEntryList(&IPDR->ListEntry);
+  TcpipReleaseSpinLock(&ReassemblyListLock, OldIrql);
   FreeIPDR(IPDR);
 }
 
@@ -279,9 +264,8 @@ VOID ProcessFragment(
  *     be assembled, passes the datagram on to the IP protocol dispatcher
  */
 {
-  KIRQL OldIrql = PASSIVE_LEVEL;
-  PIPDATAGRAM_REASSEMBLY IPDR = NULL;
-  BOOLEAN OnList;
+  KIRQL OldIrql;
+  PIPDATAGRAM_REASSEMBLY IPDR;
   PLIST_ENTRY CurrentEntry;
   PIPDATAGRAM_HOLE Hole, NewHole;
   USHORT FragFirst;
@@ -296,25 +280,12 @@ VOID ProcessFragment(
 
   IPv4Header = (PIPv4_HEADER)IPPacket->Header;
 
-  FragFirst     = (WN2H(IPv4Header->FlagsFragOfs) & IPv4_FRAGOFS_MASK) << 3;
-  FragLast      = FragFirst + WN2H(IPv4Header->TotalLength);
-  MoreFragments = (WN2H(IPv4Header->FlagsFragOfs) & IPv4_MF_MASK) > 0;
-
-  /* Nearly every datagram comes in one piece. It has nothing to wait for, so
-     it doesn't go on the list and needs no lock */
-  OnList = (FragFirst != 0) || MoreFragments;
-
-  if (OnList) {
-    TcpipAcquireSpinLock(&ReassemblyListLock, &OldIrql);
-
-    /* Check if we already have an reassembly structure for this datagram */
-    IPDR = GetReassemblyInfo(IPPacket);
-  }
-
+  /* Check if we already have an reassembly structure for this datagram */
+  TcpipAcquireSpinLock(&ReassemblyListLock, &OldIrql);
+  IPDR = GetReassemblyInfo(IPPacket);
   if (IPDR) {
     TI_DbgPrint(DEBUG_IP, ("Continueing assembly.\n"));
-
-    /* Reset the timeout since we received a fragment */
+    /* We have a reassembly structure. Reset the timeout since we received a fragment */
     IPDR->TimeoutCount = 0;
   } else {
     TI_DbgPrint(DEBUG_IP, ("Starting new assembly.\n"));
@@ -323,8 +294,7 @@ VOID ProcessFragment(
     IPDR = ExAllocateFromNPagedLookasideList(&IPDRList);
     if (!IPDR) {
       /* We don't have the resources to process this packet, discard it */
-      if (OnList)
-        TcpipReleaseSpinLock(&ReassemblyListLock, OldIrql);
+      TcpipReleaseSpinLock(&ReassemblyListLock, OldIrql);
       return;
     }
 
@@ -334,9 +304,8 @@ VOID ProcessFragment(
     Hole = CreateHoleDescriptor(0, 65536);
     if (!Hole) {
       /* We don't have the resources to process this packet, discard it */
+      TcpipReleaseSpinLock(&ReassemblyListLock, OldIrql);
       ExFreeToNPagedLookasideList(&IPDRList, IPDR);
-      if (OnList)
-        TcpipReleaseSpinLock(&ReassemblyListLock, OldIrql);
       return;
     }
     AddrInitIPv4(&IPDR->SrcAddr, IPv4Header->SrcAddr);
@@ -344,18 +313,22 @@ VOID ProcessFragment(
     IPDR->Id         = IPv4Header->Id;
     IPDR->Protocol   = IPv4Header->Protocol;
     IPDR->TimeoutCount = 0;
+    /* Recycled memory: without this, a datagram whose first fragment never
+     * came would free the header of an earlier one a second time */
+    IPDR->IPv4Header = NULL;
+    IPDR->HeaderSize = 0;
+    IPDR->DataSize   = 0;
     InitializeListHead(&IPDR->FragmentListHead);
     InitializeListHead(&IPDR->HoleListHead);
     InsertTailList(&IPDR->HoleListHead, &Hole->ListEntry);
 
-    IPDR->IPv4Header = NULL;
-    IPDR->HeaderSize = 0;
-    IPDR->DataSize = 0;
-
     /* Update the reassembly list */
-    if (OnList)
-      InsertTailList(&ReassemblyListHead, &IPDR->ListEntry);
+    InsertTailList(&ReassemblyListHead, &IPDR->ListEntry);
   }
+
+  FragFirst     = (WN2H(IPv4Header->FlagsFragOfs) & IPv4_FRAGOFS_MASK) << 3;
+  FragLast      = FragFirst + WN2H(IPv4Header->TotalLength);
+  MoreFragments = (WN2H(IPv4Header->FlagsFragOfs) & IPv4_MF_MASK) > 0;
 
   CurrentEntry = IPDR->HoleListHead.Flink;
   for (;;) {
@@ -384,7 +357,7 @@ VOID ProcessFragment(
       if (!NewHole) {
         /* We don't have the resources to process this packet, discard it */
         ExFreeToNPagedLookasideList(&IPHoleList, Hole);
-        Cleanup(IPDR, OnList, OldIrql);
+        Cleanup(OldIrql, IPDR);
         return;
       }
 
@@ -397,7 +370,7 @@ VOID ProcessFragment(
       if (!NewHole) {
         /* We don't have the resources to process this packet, discard it */
         ExFreeToNPagedLookasideList(&IPHoleList, Hole);
-        Cleanup(IPDR, OnList, OldIrql);
+        Cleanup(OldIrql, IPDR);
         return;
       }
 
@@ -408,13 +381,13 @@ VOID ProcessFragment(
     ExFreeToNPagedLookasideList(&IPHoleList, Hole);
 
     /* If this is the first fragment, save the IP header */
-    if (FragFirst == 0) {
+    if (FragFirst == 0 && !IPDR->IPv4Header) {
         IPDR->IPv4Header = ExAllocatePoolWithTag(NonPagedPool,
                                                  IPPacket->HeaderSize,
                                                  PACKET_BUFFER_TAG);
         if (!IPDR->IPv4Header)
         {
-            Cleanup(IPDR, OnList, OldIrql);
+            Cleanup(OldIrql, IPDR);
             return;
         }
 
@@ -432,7 +405,7 @@ VOID ProcessFragment(
     Fragment = ExAllocateFromNPagedLookasideList(&IPFragmentList);
     if (!Fragment) {
       /* We don't have the resources to process this packet, discard it */
-      Cleanup(IPDR, OnList, OldIrql);
+      Cleanup(OldIrql, IPDR);
       return;
     }
 
@@ -468,7 +441,8 @@ VOID ProcessFragment(
         if (rc <= 5) DPRINT("TCPIP-IP: ProcessFragment #%ld complete\n", rc);
     }
 
-    DetachIPDR(IPDR, OnList, OldIrql);
+    RemoveEntryList(&IPDR->ListEntry);
+    TcpipReleaseSpinLock(&ReassemblyListLock, OldIrql);
 
     /* FIXME: Assumes IPv4 */
     IPInitializePacket(&Datagram, IP_ADDRESS_V4);
@@ -495,11 +469,8 @@ VOID ProcessFragment(
     /* We're done with this datagram */
     TI_DbgPrint(MAX_TRACE, ("Freeing datagram at (0x%X).\n", Datagram));
     Datagram.Free(&Datagram);
-  } else {
-    /* A datagram in one piece fills the only hole there is */
-    ASSERT(OnList);
+  } else
     TcpipReleaseSpinLock(&ReassemblyListLock, OldIrql);
-  }
 }
 
 
@@ -544,9 +515,9 @@ VOID IPDatagramReassemblyTimeout(
 {
     PLIST_ENTRY CurrentEntry, NextEntry;
     PIPDATAGRAM_REASSEMBLY CurrentIPDR;
-    LIST_ENTRY ExpiredList;
+    LIST_ENTRY Expired;
 
-    InitializeListHead(&ExpiredList);
+    InitializeListHead(&Expired);
 
     TcpipAcquireSpinLockAtDpcLevel(&ReassemblyListLock);
 
@@ -559,7 +530,7 @@ VOID IPDatagramReassemblyTimeout(
        if (++CurrentIPDR->TimeoutCount == MAX_TIMEOUT_COUNT)
        {
            RemoveEntryList(CurrentEntry);
-           InsertTailList(&ExpiredList, CurrentEntry);
+           InsertTailList(&Expired, CurrentEntry);
        }
        else
        {
@@ -571,10 +542,10 @@ VOID IPDatagramReassemblyTimeout(
 
     TcpipReleaseSpinLockFromDpcLevel(&ReassemblyListLock);
 
-    /* Freeing gives packets back to the network card's driver: not under our lock */
-    while (!IsListEmpty(&ExpiredList))
+    /* Packets go back to the network card's driver without our lock */
+    while (!IsListEmpty(&Expired))
     {
-        CurrentEntry = RemoveHeadList(&ExpiredList);
+        CurrentEntry = RemoveHeadList(&Expired);
         FreeIPDR(CONTAINING_RECORD(CurrentEntry, IPDATAGRAM_REASSEMBLY, ListEntry));
     }
 }

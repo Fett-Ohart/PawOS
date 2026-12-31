@@ -6,10 +6,12 @@
  */
 
 #include "precomp.h"
+#include <reactos/pawtags.h>
 #include "canvas.h"
 #include "drives.h"
 #include "sums.h"
 #include "find.h"
+#include "pack.h"
 
 #define MARGIN      14
 #define CX_PANEL    640
@@ -21,10 +23,12 @@
 #define TIP_COUNT   4
 #define MAX_PROGRAMS 5
 #define MAX_SETTINGS 3
-#define MAX_ROWS    (MAX_FOUND + MAX_PROGRAMS + MAX_SETTINGS + 1)
+#define MAX_PACKS   3
+#define MAX_TAGGED  200
+#define MAX_ROWS    (MAX_FOUND + MAX_TAGGED + MAX_PROGRAMS + MAX_SETTINGS + MAX_PACKS + 1)
 #define ID_EDIT     1
 
-enum KIND { KIND_SUM, KIND_PROGRAM, KIND_SETTING, KIND_FILE };
+enum KIND { KIND_SUM, KIND_PACK, KIND_PROGRAM, KIND_SETTING, KIND_FILE };
 
 static const struct
 {
@@ -53,6 +57,7 @@ static const struct
     { L"taskmgr.exe", NULL },
     { L"servman.exe", NULL },
     { L"explorer.exe", L"::{2227A280-3AEA-1069-A2DE-08002B30309D}" },
+    { L"pawupdate.exe", NULL },
 };
 
 struct CRow
@@ -202,6 +207,54 @@ static void FormatSum(double d, LPWSTR text)
     MultiByteToWideChar(CP_ACP, 0, digits, -1, text, 64);
 }
 
+/* A file or folder, as it is shown. FALSE when there is no more room */
+static BOOL AddFile(LPCWSTR path)
+{
+    CRow *row = AddRow(KIND_FILE);
+    if (!row)
+        return FALSE;
+    lstrcpynW(row->Path, path, _countof(row->Path));
+    LPWSTR name = StrRChrW(row->Path, NULL, L'\\');
+    if (!name)
+    {
+        lstrcatW(row->Path, L"\\");      /* a drive itself */
+        lstrcpynW(row->Title, row->Path, _countof(row->Title));
+        return TRUE;
+    }
+    lstrcpynW(row->Title, name + 1, _countof(row->Title));
+    lstrcpynW(row->Under, row->Path, min((INT)(name - row->Path) + 1, (INT)_countof(row->Under)));
+    if (lstrlenW(row->Under) == 2)
+        lstrcatW(row->Under, L"\\");
+    return TRUE;
+}
+
+/* The name of a color tag, all of it: the files that carry it (dll/win32/shell32/PawTags.cpp) */
+static void AddTagged(LPCWSTR text)
+{
+    WCHAR wanted[MAX_QUERY], name[PAWTAG_MAX_NAME], path[MAX_PATH + 1];
+    DWORD mask = 0, cch = _countof(path), tags, cb = sizeof(tags), type;
+    LSTATUS error;
+    HKEY hKey;
+    lstrcpynW(wanted, text, _countof(wanted));
+    StrTrimW(wanted, L" ");
+    for (UINT i = 0; i < PAWTAG_COUNT; i++)
+    {
+        PawTag_Name(i, name);
+        if (!lstrcmpiW(name, wanted))
+            mask |= 1 << i;
+    }
+    if (!mask || RegOpenKeyExW(HKEY_CURRENT_USER, PAWTAG_KEY, 0, KEY_READ, &hKey))
+        return;
+    for (DWORD i = 0, n = 0; n < MAX_TAGGED && ((error = RegEnumValueW(hKey, i, path, &cch, NULL, &type, (LPBYTE)&tags, &cb)) == ERROR_SUCCESS || error == ERROR_MORE_DATA); i++)
+    {
+        if (!error && type == REG_DWORD && (tags & mask) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES && AddFile(path))
+            n++;
+        cch = _countof(path);
+        cb = sizeof(tags);
+    }
+    RegCloseKey(hKey);
+}
+
 static void Search()
 {
     WCHAR text[MAX_QUERY];
@@ -224,6 +277,23 @@ static void Search()
         StringCchPrintfW(row->Title, _countof(row->Title), L"= %s", row->Path);
         LoadStringW(g_hInstance, IDS_FIND_SUM, row->Under, _countof(row->Under));
     }
+
+    WCHAR pack[MAX_PACKNAME], line[128];
+    DWORD opens;
+    for (INT i = 0, n = 0; n < MAX_PACKS && Pack_Get(i, pack, &opens); i++)
+    {
+        if (!FitAll(query, pack))
+            continue;
+        CRow *row = AddRow(KIND_PACK);
+        n++;
+        lstrcpynW(row->Title, pack, _countof(row->Title));
+        LoadStringW(g_hInstance, IDS_FIND_PACK, line, _countof(line));
+        StringCchPrintfW(row->Under, _countof(row->Under), line, opens);
+    }
+
+    INT tagged = s_cRows;
+    AddTagged(text);
+    tagged = s_cRows - tagged;
 
     CProgram *best[MAX_PROGRAMS];
     INT scores[MAX_PROGRAMS], count = 0;
@@ -282,30 +352,20 @@ static void Search()
         BOOL twice = FALSE;
         for (INT j = 0; j < count; j++)
             twice |= !lstrcmpiW(best[j]->Path, found[i].Path);
+        for (INT j = 0; j < s_cRows && !twice && tagged; j++)
+            twice = s_Rows[j]->Kind == KIND_FILE && !lstrcmpiW(s_Rows[j]->Path, found[i].Path);
         if (twice)
         {
             s_Total--;
             continue;
         }
-        CRow *row = AddRow(KIND_FILE);
-        if (!row)
+        if (!AddFile(found[i].Path))
             break;
-        lstrcpynW(row->Path, found[i].Path, _countof(row->Path));
-        LPWSTR name = StrRChrW(row->Path, NULL, L'\\');
-        if (!name)
-        {
-            lstrcatW(row->Path, L"\\");      /* a drive itself */
-            lstrcpynW(row->Title, row->Path, _countof(row->Title));
-            continue;
-        }
-        lstrcpynW(row->Title, name + 1, _countof(row->Title));
-        lstrcpynW(row->Under, row->Path, min((INT)(name - row->Path) + 1, (INT)_countof(row->Under)));
-        if (lstrlenW(row->Under) == 2)
-            lstrcatW(row->Under, L"\\");
     }
     delete[] found;
     for (INT i = 0; i < s_cRows; i++)
         s_Total += s_Rows[i]->Kind != KIND_FILE;
+    s_Total += tagged;
     InvalidateRect(s_hwnd, NULL, FALSE);
 }
 
@@ -332,7 +392,9 @@ static void RowIcon(CRow *row)
     HICON hIcon = NULL;
     if (row->Icon.cx == size)
         return;
-    if (row->Kind == KIND_SETTING)
+    if (row->Kind == KIND_PACK)
+        hIcon = (HICON)LoadImageW(g_hInstance, MAKEINTRESOURCEW(IDI_PAWKIT), IMAGE_ICON, size, size, 0);
+    else if (row->Kind == KIND_SETTING)
     {
         LPCWSTR params = s_Settings[row->Index].Params, file = s_Settings[row->Index].File;
         WCHAR cpl[64];
@@ -511,6 +573,14 @@ static void Open(INT index, BOOL folder)
     lstrcpynW(path, row->Path, _countof(path));
     KIND kind = row->Kind;
     INT setting = row->Index;
+    if (kind == KIND_PACK)
+    {
+        WCHAR name[MAX_PACKNAME];
+        lstrcpynW(name, row->Title, _countof(name));
+        Find_Hide();
+        Pack_Open(name);
+        return;
+    }
     if (kind == KIND_SUM)
         CopyText(s_hwnd, path);
     Find_Hide();
@@ -534,7 +604,7 @@ static void Menu(INT index, POINT pt)
     HMENU hMenu = CreatePopupMenu();
     WCHAR text[64], path[MAX_PATH * 2];
     KIND kind = s_Rows[index]->Kind;
-    for (UINT id = IDS_MENU_OPEN; id <= (UINT)(kind == KIND_SETTING ? IDS_MENU_OPEN : IDS_MENU_COPY); id++)
+    for (UINT id = IDS_MENU_OPEN; id <= (UINT)(kind == KIND_SETTING || kind == KIND_PACK ? IDS_MENU_OPEN : IDS_MENU_COPY); id++)
     {
         LoadStringW(g_hInstance, id, text, _countof(text));
         AppendMenuW(hMenu, MF_STRING, id, text);

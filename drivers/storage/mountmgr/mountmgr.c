@@ -1075,17 +1075,17 @@ MountMgrMountedDeviceArrival(IN PDEVICE_EXTENSION DeviceExtension,
                                        NULL);
 
             /* Try to open the associated symlink */
-            Status = ZwOpenSymbolicLinkObject(&LinkHandle, SYMBOLIC_LINK_QUERY, &ObjectAttributes);
-            if (!NT_SUCCESS(Status))
+            IntStatus = ZwOpenSymbolicLinkObject(&LinkHandle, SYMBOLIC_LINK_QUERY, &ObjectAttributes);
+            if (!NT_SUCCESS(IntStatus))
             {
                 continue;
             }
 
             /* And query its target */
-            Status = ZwQuerySymbolicLinkObject(LinkHandle, &LinkTarget, NULL);
+            IntStatus = ZwQuerySymbolicLinkObject(LinkHandle, &LinkTarget, NULL);
             ZwClose(LinkHandle);
 
-            if (!NT_SUCCESS(Status))
+            if (!NT_SUCCESS(IntStatus))
             {
                 continue;
             }

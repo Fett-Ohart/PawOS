@@ -115,6 +115,64 @@ WerGetFlags(
     return S_OK;
 }
 
+static NTSTATUS RenameByHandle(HANDLE file, const FILE_RENAME_INFO *info, DWORD size,
+                               FILE_INFORMATION_CLASS class)
+{
+    const ULONG header = FIELD_OFFSET(FILE_RENAME_INFO, FileName);
+    FILE_RENAME_INFORMATION *rename;
+    UNICODE_STRING target = { 0 };
+    IO_STATUS_BLOCK io;
+    NTSTATUS status;
+    WCHAR *name;
+    ULONG length;
+
+    if (size < sizeof(*info) || info->FileNameLength > size - header ||
+        info->FileNameLength > UNICODE_STRING_MAX_BYTES - sizeof(WCHAR))
+        return STATUS_INVALID_PARAMETER;
+
+    /* The name comes with a length and may have no zero at its end */
+    name = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, info->FileNameLength + sizeof(WCHAR));
+    if (!name)
+        return STATUS_NO_MEMORY;
+    memcpy(name, info->FileName, info->FileNameLength);
+
+    /* A name inside an open folder is used as it is, a path has to become an NT path */
+    if (info->RootDirectory)
+    {
+        RtlInitUnicodeString(&target, name);
+    }
+    else if (!RtlDosPathNameToNtPathName_U(name, &target, NULL, NULL))
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, name);
+        return STATUS_OBJECT_PATH_SYNTAX_BAD;
+    }
+
+    length = max(sizeof(*rename), FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + target.Length);
+    rename = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, length);
+    if (rename)
+    {
+        /* The newer class has flags in the place of ReplaceIfExists */
+        if (class == FileRenameInformationEx)
+            *(PULONG)rename = *(const ULONG *)info;
+        else
+            rename->ReplaceIfExists = info->ReplaceIfExists;
+        rename->RootDirectory = info->RootDirectory;
+        rename->FileNameLength = target.Length;
+        memcpy(rename->FileName, target.Buffer, target.Length);
+        status = NtSetInformationFile(file, &io, rename, length, class);
+        RtlFreeHeap(RtlGetProcessHeap(), 0, rename);
+    }
+    else
+    {
+        status = STATUS_NO_MEMORY;
+    }
+
+    if (!info->RootDirectory)
+        RtlFreeUnicodeString(&target);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, name);
+    return status;
+}
+
 /* Based on Wine's dlls/kernelbase/file.c */
 BOOL
 WINAPI
@@ -145,37 +203,7 @@ SetFileInformationByHandle(
 
     if (Class == FileRenameInfo || Class == FileRenameInfoEx)
     {
-        PFILE_RENAME_INFORMATION Rename = Info, NtRename;
-        UNICODE_STRING NtName;
-        ULONG NtSize;
-
-        if (Size < sizeof(*Rename))
-        {
-            SetLastError(ERROR_BAD_LENGTH);
-            return FALSE;
-        }
-
-        if (!RtlDosPathNameToNtPathName_U(Rename->FileName, &NtName, NULL, NULL))
-        {
-            SetLastError(ERROR_INVALID_NAME);
-            return FALSE;
-        }
-
-        NtSize = sizeof(*NtRename) + NtName.Length;
-        NtRename = RtlAllocateHeap(RtlGetProcessHeap(), 0, NtSize);
-        if (NtRename)
-        {
-            RtlCopyMemory(NtRename, Rename, sizeof(*NtRename));
-            RtlCopyMemory(NtRename->FileName, NtName.Buffer, NtName.Length);
-            NtRename->FileNameLength = NtName.Length;
-            Status = NtSetInformationFile(File, &IoStatus, NtRename, NtSize, NtClass);
-            RtlFreeHeap(RtlGetProcessHeap(), 0, NtRename);
-        }
-        else
-        {
-            Status = STATUS_NO_MEMORY;
-        }
-        RtlFreeHeap(RtlGetProcessHeap(), 0, NtName.Buffer);
+        Status = RenameByHandle(File, Info, Size, NtClass);
     }
     else
     {

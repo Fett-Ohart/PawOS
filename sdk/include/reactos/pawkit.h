@@ -11,6 +11,7 @@
 #define PAWKIT_EXE          L"pawkit.exe"
 
 #define PAWKIT_OPEN_FIND    (WM_APP + 1)        /* opens the search box, or closes it */
+#define PAWKIT_OPEN_VOLUME  (WM_APP + 2)        /* the same for the volume of the PC and of each program */
 
 /*
  * Files for a search somewhere else, such as in the Start menu:
@@ -22,6 +23,13 @@
 #define PAWKIT_ASK          0x4B574150
 #define PAWKIT_ANSWER       0x41574150
 #define PAWKIT_MAX_ANSWER   20
+
+/* WM_COPYDATA: opens the window for renaming many files of one folder. The data is their paths, each with a zero at its
+ * end, and one more zero. Returns FALSE when it can't, for instance because they lie in several folders. */
+#define PAWKIT_RENAME       0x4E574150
+
+/* WM_COPYDATA: opens a pack, the data is its name with a zero at the end. For a shortcut: pawkit.exe /pack NAME */
+#define PAWKIT_PACK         0x4B504150
 
 typedef struct _PAWKITASK
 {
@@ -60,6 +68,10 @@ static __inline BOOL PawKit_AskFiles(HWND hwndAnswer, DWORD Id, LPCWSTR Text, DW
 
 #define PAWPEEK_CLASS       L"PawPeek"
 #define PAWPEEK_EXE         L"pawpeek.exe"      /* pawpeek.exe OWNER PATH, the owner's window as a hex number */
+
+/* pawpeek.exe /smaller: makes smaller copies of pictures. Their paths come through the standard input, as wide letters,
+ * each with a zero at its end, and one more zero. */
+#define PAWPEEK_SMALLER     L"/smaller"
 
 #define PAWPEEK_SHOW        0x4B455050          /* WM_COPYDATA: wParam is the owner, the data is the path */
 #define PAWPEEK_HIDE        (WM_APP + 1)

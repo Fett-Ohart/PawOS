@@ -65,6 +65,10 @@ class CMiniportWaveCyclicStream : public IMiniportWaveCyclicStream,
 private:
     DWORD m_bufferSize;
 
+    // Playing and recording run at the same time, so every stream
+    // needs a buffer of its own.
+    PDMACHANNEL m_DmaChannel;
+
     /*************************************************************************
      * CMiniportWaveCyclicStream methods
      *************************************************************************
@@ -110,6 +114,11 @@ public:
     NTSTATUS Init_();
 
     void InterruptServiceRoutine();
+
+    PDMACHANNEL GetDmaChannel (void)
+    {
+        return m_DmaChannel;
+    }
 };
 
 #endif

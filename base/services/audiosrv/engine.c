@@ -1,0 +1,1210 @@
+/*
+ * PROJECT:     PawOS Audio Service
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Audio engine: mixes the sound of all programs, records for them
+ * COPYRIGHT:   Copyright 2026 PawOS contributors
+ *
+ * The sound card drivers play one stream at a time. This engine is that one
+ * stream: programs that use mmdevapi hand their sound to it (audioengine.h),
+ * and it plays the sum. While nobody plays, it leaves the device to programs
+ * that use the old functions (waveOut).
+ */
+
+#define WIN32_NO_STATUS
+#include "audiosrv.h"
+#include "remember.h"
+
+#define NTOS_MODE_USER
+#include <ndk/rtlfuncs.h>
+#include <mmsystem.h>
+#include <sddl.h>
+#include <winerror.h>
+#include <audiosrv/audioengine.h>
+
+#define NDEBUG
+#include <debug.h>
+
+#define ENGINE_RATE         48000
+#define PERIOD_FRAMES       (ENGINE_RATE / 100)
+#define PLAY_BUFFERS_MIN    4
+#define PLAY_BUFFERS_MAX    12
+#define RECORD_BUFFERS      8
+#define MAX_CONNECTIONS     256
+#define MAX_SESSIONS        256
+#define MAX_RING_FRAMES     (ENGINE_RATE * 10)
+#define IDLE_CLOSE_MS       1500
+#define RETRY_MS            500
+
+typedef struct _SESSION
+{
+    LIST_ENTRY Entry;
+    HANDLE Process;
+    ULONG Streams;
+    AE_SESSION_INFO Info;
+    PROGRAM Program;
+} SESSION, *PSESSION;
+
+typedef struct _STREAM
+{
+    LIST_ENTRY Entry;
+    PSESSION Session;
+    PAE_RING Ring;
+    HANDLE Event;
+    ULONG Frames;
+    BOOL Recording;             /* The engine produces, the program consumes */
+    BOOL Loopback;
+    BOOL Running;
+    LONG64 Position;            /* Our own counter: Read, or Write when recording */
+    LONG64 Played;
+    ULONG InBuffer[PLAY_BUFFERS_MAX];
+} STREAM, *PSTREAM;
+
+typedef struct _PLAY_BUFFER
+{
+    WAVEHDR Header;
+    SHORT Data[PERIOD_FRAMES * AE_CHANNELS];
+} PLAY_BUFFER;
+
+static CRITICAL_SECTION EngineLock;     /* Guards all of the below */
+static LIST_ENTRY StreamList, SessionList;
+static ULONG SessionCount;
+static LONG ConnectionCount;
+static HANDLE EngineEvent;
+static LARGE_INTEGER Frequency;
+
+static HWAVEOUT hWaveOut;
+static HWAVEIN hWaveIn;
+static PLAY_BUFFER PlayBuffers[PLAY_BUFFERS_MAX];
+static PLAY_BUFFER RecordBuffers[RECORD_BUFFERS];
+static ULONG PlayBufferCount = PLAY_BUFFERS_MIN;
+static ULONG NextPlayBuffer, NextRecordBuffer;
+static float Mix[PERIOD_FRAMES * AE_CHANNELS];
+static float DevicePeak[2][AE_CHANNELS];    /* By flow */
+
+/* WINMM **********************************************************************/
+
+/*
+ * winmm looks for the sound card only once, when it's loaded. This service
+ * starts before the drivers do, so load it when a program first asks, and
+ * again for as long as there's no card.
+ */
+#define WINMM_FUNCTIONS(X) \
+    X(waveOutReset) \
+    X(waveOutUnprepareHeader) \
+    X(waveOutClose) \
+    X(waveOutWrite) \
+    X(waveOutPrepareHeader) \
+    X(waveOutOpen) \
+    X(waveInReset) \
+    X(waveInUnprepareHeader) \
+    X(waveInClose) \
+    X(waveInOpen) \
+    X(waveInPrepareHeader) \
+    X(waveInAddBuffer) \
+    X(waveInStart) \
+    X(waveInGetNumDevs) \
+    X(waveInGetDevCapsW) \
+    X(waveOutGetNumDevs) \
+    X(waveOutGetDevCapsW)
+
+static struct
+{
+#define X(Name) __typeof__(Name) *Name;
+    WINMM_FUNCTIONS(X)
+#undef X
+} Mm;
+static HMODULE hWinmm;
+
+/* Called with the engine lock held */
+static BOOL
+LoadWinmm(VOID)
+{
+    if (hWinmm)
+    {
+        if (hWaveOut || hWaveIn || Mm.waveOutGetNumDevs() || Mm.waveInGetNumDevs())
+            return TRUE;
+        FreeLibrary(hWinmm);
+    }
+
+    hWinmm = LoadLibraryW(L"winmm.dll");
+    if (!hWinmm)
+        return FALSE;
+
+#define X(Name) \
+    Mm.Name = (PVOID)GetProcAddress(hWinmm, #Name); \
+    if (!Mm.Name) \
+    { \
+        FreeLibrary(hWinmm); \
+        hWinmm = NULL; \
+        return FALSE; \
+    }
+    WINMM_FUNCTIONS(X)
+#undef X
+    return TRUE;
+}
+
+/* SESSIONS *******************************************************************/
+
+static VOID
+FreeSession(PSESSION Session)
+{
+    RemoveEntryList(&Session->Entry);
+    SessionCount--;
+    CloseHandle(Session->Process);
+    free(Session);
+}
+
+static VOID
+PurgeSessions(VOID)
+{
+    PLIST_ENTRY Entry = SessionList.Flink;
+
+    while (Entry != &SessionList)
+    {
+        PSESSION Session = CONTAINING_RECORD(Entry, SESSION, Entry);
+
+        Entry = Entry->Flink;
+        if (!Session->Streams && WaitForSingleObject(Session->Process, 0) == WAIT_OBJECT_0)
+            FreeSession(Session);
+    }
+}
+
+static BOOL
+IsSessionActive(PSESSION Session)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
+    {
+        PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
+
+        if (Stream->Session == Session && Stream->Running)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static PSESSION
+FindSession(const AE_SESSION_INFO *Info)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = SessionList.Flink; Entry != &SessionList; Entry = Entry->Flink)
+    {
+        PSESSION Session = CONTAINING_RECORD(Entry, SESSION, Entry);
+
+        if (Session->Info.Pid == Info->Pid &&
+            Session->Info.Flow == Info->Flow &&
+            IsEqualGUID(&Session->Info.Guid, &Info->Guid))
+        {
+            return Session;
+        }
+    }
+    return NULL;
+}
+
+/* Process is the program that asks. Only it can make sessions of its own. */
+static PSESSION
+GetSession(const AE_SESSION_INFO *Info, HANDLE Process, ULONG Pid)
+{
+    PSESSION Session;
+
+    PurgeSessions();
+
+    Session = FindSession(Info);
+    if (Session || Info->Pid != Pid || SessionCount >= MAX_SESSIONS)
+        return Session;
+
+    Session = calloc(1, sizeof(*Session));
+    if (!Session)
+        return NULL;
+
+    if (!DuplicateHandle(GetCurrentProcess(), Process, GetCurrentProcess(),
+                         &Session->Process, SYNCHRONIZE, FALSE, 0))
+    {
+        free(Session);
+        return NULL;
+    }
+
+    Session->Info.Guid = Info->Guid;
+    Session->Info.Pid = Pid;
+    Session->Info.Flow = Info->Flow;
+    Session->Info.Volume = 1.0f;
+    Session->Info.Channels[0] = Session->Info.Channels[1] = 1.0f;
+    IdentifyProgram(Process, &Session->Program);
+    RecallVolume(&Session->Program, Info->Flow == AE_FLOW_CAPTURE,
+                 &Session->Info.Volume, &Session->Info.Mute);
+    InsertTailList(&SessionList, &Session->Entry);
+    SessionCount++;
+    return Session;
+}
+
+static float
+CheckVolume(float Volume)
+{
+    /* Written so that a NaN ends up as 0 */
+    if (!(Volume > 0.0f))
+        return 0.0f;
+    return Volume > 1.0f ? 1.0f : Volume;
+}
+
+static VOID
+ChangeSession(PSESSION Session, const AE_REQUEST *Request)
+{
+    ULONG i;
+
+    if (Request->Fields & AE_FIELD_VOLUME)
+        Session->Info.Volume = CheckVolume(Request->Session.Volume);
+    if (Request->Fields & AE_FIELD_MUTE)
+        Session->Info.Mute = Request->Session.Mute != 0;
+    if (Request->Fields & AE_FIELD_CHANNELS)
+    {
+        for (i = 0; i < AE_CHANNELS; i++)
+            Session->Info.Channels[i] = CheckVolume(Request->Session.Channels[i]);
+    }
+    if (Request->Fields & AE_FIELD_NAME)
+    {
+        memcpy(Session->Info.Name, Request->Session.Name, sizeof(Session->Info.Name));
+        Session->Info.Name[AE_NAME_LENGTH - 1] = UNICODE_NULL;
+    }
+}
+
+/* MIXING *********************************************************************/
+
+/* Falls slowly, so that a bar that shows it doesn't flicker */
+static VOID
+LowerPeak(float *Peak)
+{
+    ULONG i;
+
+    for (i = 0; i < AE_CHANNELS; i++)
+        Peak[i] = Peak[i] > 0.001f ? Peak[i] * 0.9f : 0.0f;
+}
+
+static VOID
+RaisePeak(float *Peak, const float *Data, ULONG Count)
+{
+    ULONG i, c;
+
+    for (i = 0; i < Count; i++)
+    {
+        for (c = 0; c < AE_CHANNELS; c++)
+        {
+            float Sample = *Data++;
+
+            if (Sample < 0.0f)
+                Sample = -Sample;
+            if (Sample > Peak[c])
+                Peak[c] = Sample > 1.0f ? 1.0f : Sample;
+        }
+    }
+}
+
+/* Whether a stream like that is running */
+static BOOL
+AnyRunning(BOOL Recording, BOOL Loopback)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
+    {
+        PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
+
+        if (Stream->Running && Stream->Recording == Recording && Stream->Loopback == Loopback)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static VOID
+PublishPlayed(PSTREAM Stream)
+{
+    LARGE_INTEGER Now;
+    LONG64 Played = Stream->Position;
+    ULONG i;
+
+    for (i = 0; i < PLAY_BUFFERS_MAX; i++)
+        Played -= Stream->InBuffer[i];
+    if (Played > Stream->Played)
+        Stream->Played = Played;
+
+    QueryPerformanceCounter(&Now);
+    InterlockedIncrement(&Stream->Ring->Sequence);
+    Stream->Ring->Played = Stream->Played;
+    Stream->Ring->PlayedTime = Now.QuadPart;
+    InterlockedIncrement(&Stream->Ring->Sequence);
+}
+
+static VOID
+AddStream(PSTREAM Stream, ULONG BufferIndex)
+{
+    PAE_RING Ring = Stream->Ring;
+    PSESSION Session = Stream->Session;
+    LONG64 Write = Ring->Write, Flush = Ring->Flush;
+    float Left, Right, Frame[AE_CHANNELS];
+    ULONG Count = 0, Index, i;
+
+    MemoryBarrier();
+
+    /* The counters come from the program, so only believe what can be true */
+    if (Flush > Stream->Position && Flush <= Write)
+        Stream->Position = Flush;
+    if (Write > Stream->Position)
+        Count = (ULONG)min(Write - Stream->Position, PERIOD_FRAMES);
+    if (Write - Stream->Position > Stream->Frames)
+        Count = 0;
+
+    Left = Right = Session->Info.Mute ? 0.0f : Session->Info.Volume;
+    Left *= Session->Info.Channels[0];
+    Right *= Session->Info.Channels[1];
+
+    Index = (ULONG)((ULONG64)Stream->Position % Stream->Frames);
+    for (i = 0; i < Count; i++)
+    {
+        Frame[0] = Ring->Data[Index * 2] * Left;
+        Frame[1] = Ring->Data[Index * 2 + 1] * Right;
+        /* Written so that a NaN is left out */
+        if (!(Frame[0] > -8.0f && Frame[0] < 8.0f))
+            Frame[0] = 0.0f;
+        if (!(Frame[1] > -8.0f && Frame[1] < 8.0f))
+            Frame[1] = 0.0f;
+        Mix[i * 2] += Frame[0];
+        Mix[i * 2 + 1] += Frame[1];
+        RaisePeak(Session->Info.Peak, Frame, 1);
+        if (++Index == Stream->Frames)
+            Index = 0;
+    }
+
+    MemoryBarrier();
+    Stream->Position += Count;
+    Ring->Read = Stream->Position;
+    Stream->InBuffer[BufferIndex] = Count;
+}
+
+/* Hands recorded sound to a program */
+static VOID
+FeedStream(PSTREAM Stream, const float *Data, ULONG Count)
+{
+    PAE_RING Ring = Stream->Ring;
+    LONG64 Used = Stream->Position - Ring->Read;
+    ULONG Index, i;
+
+    if (Used < 0 || Used + Count > Stream->Frames)
+    {
+        /* The program is too slow. It keeps what it has and loses this part. */
+        InterlockedIncrement(&Ring->Lost);
+    }
+    else
+    {
+        Index = (ULONG)((ULONG64)Stream->Position % Stream->Frames);
+        for (i = 0; i < Count; i++)
+        {
+            Ring->Data[Index * 2] = Data[i * 2];
+            Ring->Data[Index * 2 + 1] = Data[i * 2 + 1];
+            if (++Index == Stream->Frames)
+                Index = 0;
+        }
+        MemoryBarrier();
+        Stream->Position += Count;
+        Stream->Played = Stream->Position;
+        Ring->Write = Stream->Position;
+        PublishPlayed(Stream);
+    }
+
+    if (Stream->Event)
+        SetEvent(Stream->Event);
+}
+
+/* Makes the next 10 ms and tells the programs that there's room again */
+static VOID
+MixPeriod(ULONG BufferIndex, BOOL OnDevice)
+{
+    PLIST_ENTRY Entry;
+    ULONG i;
+
+    memset(Mix, 0, sizeof(Mix));
+
+    for (Entry = SessionList.Flink; Entry != &SessionList; Entry = Entry->Flink)
+    {
+        PSESSION Session = CONTAINING_RECORD(Entry, SESSION, Entry);
+
+        if (Session->Info.Flow == AE_FLOW_RENDER)
+            LowerPeak(Session->Info.Peak);
+    }
+    LowerPeak(DevicePeak[AE_FLOW_RENDER]);
+
+    for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
+    {
+        PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
+
+        if (Stream->Recording)
+            continue;
+
+        Stream->InBuffer[BufferIndex] = 0;
+        if (Stream->Running)
+        {
+            AddStream(Stream, BufferIndex);
+            if (!OnDevice)
+                Stream->InBuffer[BufferIndex] = 0;
+        }
+        PublishPlayed(Stream);
+        if (Stream->Running && Stream->Event)
+            SetEvent(Stream->Event);
+    }
+
+    for (i = 0; i < RTL_NUMBER_OF(Mix); i++)
+    {
+        if (Mix[i] > 1.0f)
+            Mix[i] = 1.0f;
+        else if (Mix[i] < -1.0f)
+            Mix[i] = -1.0f;
+    }
+    RaisePeak(DevicePeak[AE_FLOW_RENDER], Mix, PERIOD_FRAMES);
+
+    for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
+    {
+        PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
+
+        if (Stream->Recording && Stream->Loopback && Stream->Running)
+            FeedStream(Stream, Mix, PERIOD_FRAMES);
+    }
+}
+
+/* THE DEVICES ****************************************************************/
+
+static VOID
+FillFormat(WAVEFORMATEX *Format)
+{
+    Format->wFormatTag = WAVE_FORMAT_PCM;
+    Format->nChannels = AE_CHANNELS;
+    Format->nSamplesPerSec = ENGINE_RATE;
+    Format->wBitsPerSample = 16;
+    Format->nBlockAlign = AE_CHANNELS * sizeof(SHORT);
+    Format->nAvgBytesPerSec = ENGINE_RATE * Format->nBlockAlign;
+    Format->cbSize = 0;
+}
+
+static VOID
+ClosePlayback(VOID)
+{
+    PLIST_ENTRY Entry;
+    ULONG i;
+
+    Mm.waveOutReset(hWaveOut);
+    for (i = 0; i < PLAY_BUFFERS_MAX; i++)
+    {
+        if (PlayBuffers[i].Header.dwFlags & WHDR_PREPARED)
+            Mm.waveOutUnprepareHeader(hWaveOut, &PlayBuffers[i].Header, sizeof(WAVEHDR));
+    }
+    Mm.waveOutClose(hWaveOut);
+    hWaveOut = NULL;
+
+    for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
+    {
+        PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
+
+        if (!Stream->Recording)
+        {
+            memset(Stream->InBuffer, 0, sizeof(Stream->InBuffer));
+            PublishPlayed(Stream);
+        }
+    }
+}
+
+static BOOL
+QueuePlayBuffer(ULONG Index)
+{
+    WAVEHDR *Header = &PlayBuffers[Index].Header;
+
+    Header->dwFlags &= ~WHDR_DONE;
+    return Mm.waveOutWrite(hWaveOut, Header, sizeof(*Header)) == MMSYSERR_NOERROR;
+}
+
+static BOOL
+AddPlayBuffer(ULONG Index)
+{
+    WAVEHDR *Header = &PlayBuffers[Index].Header;
+
+    memset(&PlayBuffers[Index], 0, sizeof(PlayBuffers[Index]));
+    Header->lpData = (LPSTR)PlayBuffers[Index].Data;
+    Header->dwBufferLength = sizeof(PlayBuffers[Index].Data);
+    return Mm.waveOutPrepareHeader(hWaveOut, Header, sizeof(*Header)) == MMSYSERR_NOERROR &&
+           QueuePlayBuffer(Index);
+}
+
+static BOOL
+OpenPlayback(VOID)
+{
+    WAVEFORMATEX Format;
+    MMRESULT Result;
+    ULONG i;
+
+    if (!LoadWinmm())
+        return FALSE;
+
+    FillFormat(&Format);
+    Result = Mm.waveOutOpen(&hWaveOut, WAVE_MAPPER, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    if (Result != MMSYSERR_NOERROR)
+    {
+        DPRINT("The device can't play now (%u)\n", Result);
+        hWaveOut = NULL;
+        return FALSE;
+    }
+
+    /* Start with silence. From then on each buffer that finishes asks for the next. */
+    NextPlayBuffer = 0;
+    memset(PlayBuffers, 0, sizeof(PlayBuffers));
+    for (i = 0; i < PlayBufferCount; i++)
+    {
+        if (!AddPlayBuffer(i))
+        {
+            ClosePlayback();
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static VOID
+ContinuePlayback(VOID)
+{
+    ULONG Done = 0, Index, i;
+
+    for (i = 0; i < PlayBufferCount; i++)
+    {
+        if (PlayBuffers[i].Header.dwFlags & WHDR_DONE)
+            Done++;
+    }
+
+    if (Done == PlayBufferCount && PlayBufferCount < PLAY_BUFFERS_MAX && NextPlayBuffer == 0)
+    {
+        /* We came too late and there was a gap. Keep more ready from now on. */
+        if (AddPlayBuffer(PlayBufferCount))
+            PlayBufferCount++;
+    }
+
+    while (Done--)
+    {
+        Index = NextPlayBuffer;
+        if (!(PlayBuffers[Index].Header.dwFlags & WHDR_DONE))
+            break;
+
+        MixPeriod(Index, TRUE);
+        for (i = 0; i < RTL_NUMBER_OF(Mix); i++)
+            PlayBuffers[Index].Data[i] = (SHORT)(Mix[i] * 32767.0f);
+
+        if (!QueuePlayBuffer(Index))
+        {
+            DPRINT1("The device stopped playing\n");
+            ClosePlayback();
+            return;
+        }
+        NextPlayBuffer = (Index + 1) % PlayBufferCount;
+    }
+}
+
+static VOID
+CloseRecording(VOID)
+{
+    ULONG i;
+
+    Mm.waveInReset(hWaveIn);
+    for (i = 0; i < RECORD_BUFFERS; i++)
+    {
+        if (RecordBuffers[i].Header.dwFlags & WHDR_PREPARED)
+            Mm.waveInUnprepareHeader(hWaveIn, &RecordBuffers[i].Header, sizeof(WAVEHDR));
+    }
+    Mm.waveInClose(hWaveIn);
+    hWaveIn = NULL;
+}
+
+static BOOL
+OpenRecording(VOID)
+{
+    WAVEFORMATEX Format;
+    MMRESULT Result;
+    ULONG i;
+
+    if (!LoadWinmm())
+        return FALSE;
+
+    FillFormat(&Format);
+    Result = Mm.waveInOpen(&hWaveIn, WAVE_MAPPER, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    if (Result != MMSYSERR_NOERROR)
+    {
+        DPRINT("The device can't record now (%u)\n", Result);
+        hWaveIn = NULL;
+        return FALSE;
+    }
+
+    NextRecordBuffer = 0;
+    memset(RecordBuffers, 0, sizeof(RecordBuffers));
+    for (i = 0; i < RECORD_BUFFERS; i++)
+    {
+        WAVEHDR *Header = &RecordBuffers[i].Header;
+
+        Header->lpData = (LPSTR)RecordBuffers[i].Data;
+        Header->dwBufferLength = sizeof(RecordBuffers[i].Data);
+        if (Mm.waveInPrepareHeader(hWaveIn, Header, sizeof(*Header)) != MMSYSERR_NOERROR ||
+            Mm.waveInAddBuffer(hWaveIn, Header, sizeof(*Header)) != MMSYSERR_NOERROR)
+        {
+            CloseRecording();
+            return FALSE;
+        }
+    }
+    Mm.waveInStart(hWaveIn);
+    return TRUE;
+}
+
+static VOID
+ContinueRecording(VOID)
+{
+    static float Data[PERIOD_FRAMES * AE_CHANNELS];
+    PLIST_ENTRY Entry;
+    ULONG Count, i, n;
+
+    for (n = 0; n < RECORD_BUFFERS; n++)
+    {
+        WAVEHDR *Header = &RecordBuffers[NextRecordBuffer].Header;
+
+        if (!(Header->dwFlags & WHDR_DONE))
+            break;
+
+        Count = min(Header->dwBytesRecorded, sizeof(RecordBuffers[0].Data)) / (AE_CHANNELS * sizeof(SHORT));
+        for (i = 0; i < Count * AE_CHANNELS; i++)
+            Data[i] = RecordBuffers[NextRecordBuffer].Data[i] / 32768.0f;
+        LowerPeak(DevicePeak[AE_FLOW_CAPTURE]);
+        RaisePeak(DevicePeak[AE_FLOW_CAPTURE], Data, Count);
+
+        for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
+        {
+            PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
+
+            if (Count && Stream->Recording && !Stream->Loopback && Stream->Running)
+            {
+                memcpy(Stream->Session->Info.Peak, DevicePeak[AE_FLOW_CAPTURE], sizeof(DevicePeak[0]));
+                FeedStream(Stream, Data, Count);
+            }
+        }
+
+        Header->dwFlags &= ~WHDR_DONE;
+        Header->dwBytesRecorded = 0;
+        if (Mm.waveInAddBuffer(hWaveIn, Header, sizeof(*Header)) != MMSYSERR_NOERROR)
+        {
+            DPRINT1("The device stopped recording\n");
+            CloseRecording();
+            return;
+        }
+        NextRecordBuffer = (NextRecordBuffer + 1) % RECORD_BUFFERS;
+    }
+}
+
+static DWORD WINAPI
+EngineThread(PVOID Parameter)
+{
+    ULONG LastPlay = 0, LastRecord = 0, LastPlayTry = 0, LastRecordTry = 0, Now, Wait;
+    LONG64 ClockStart = 0, ClockPeriods = 0;
+    LARGE_INTEGER Counter;
+    BOOL Playing, Recording, Listening, ClockRuns = FALSE;
+
+    UNREFERENCED_PARAMETER(Parameter);
+
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+
+    for (;;)
+    {
+        EnterCriticalSection(&EngineLock);
+
+        Now = GetTickCount();
+        Playing = AnyRunning(FALSE, FALSE);
+        Recording = AnyRunning(TRUE, FALSE);
+        Listening = AnyRunning(TRUE, TRUE);
+
+        if (Playing)
+            LastPlay = Now;
+        if (Recording)
+            LastRecord = Now;
+
+        if (Playing && !hWaveOut && Now - LastPlayTry >= RETRY_MS)
+        {
+            LastPlayTry = Now;
+            OpenPlayback();
+        }
+        else if (hWaveOut && !Playing && Now - LastPlay >= IDLE_CLOSE_MS)
+        {
+            ClosePlayback();
+        }
+
+        if (Recording && !hWaveIn && Now - LastRecordTry >= RETRY_MS)
+        {
+            LastRecordTry = Now;
+            OpenRecording();
+        }
+        else if (hWaveIn && !Recording && Now - LastRecord >= IDLE_CLOSE_MS)
+        {
+            CloseRecording();
+        }
+
+        if (hWaveIn)
+            ContinueRecording();
+
+        if (hWaveOut)
+        {
+            ClockRuns = FALSE;
+            ContinuePlayback();
+        }
+        else if (Playing || Listening)
+        {
+            /* No device, but programs must not hang because of that. Go by the clock. */
+            QueryPerformanceCounter(&Counter);
+            if (!ClockRuns)
+            {
+                ClockRuns = TRUE;
+                ClockStart = Counter.QuadPart;
+                ClockPeriods = 0;
+            }
+            Counter.QuadPart = (Counter.QuadPart - ClockStart) * 100 / Frequency.QuadPart;
+            if (Counter.QuadPart - ClockPeriods > 50)
+                ClockPeriods = Counter.QuadPart - 1;
+            for (; ClockPeriods < Counter.QuadPart; ClockPeriods++)
+                MixPeriod(0, FALSE);
+        }
+        else
+        {
+            ClockRuns = FALSE;
+        }
+
+        if (ClockRuns)
+            Wait = 5;
+        else if (hWaveOut || hWaveIn)
+            Wait = 100;
+        else if (Playing || Recording)
+            Wait = RETRY_MS;
+        else
+            Wait = INFINITE;
+
+        LeaveCriticalSection(&EngineLock);
+
+        WaitForSingleObject(EngineEvent, Wait);
+    }
+
+    return 0;
+}
+
+/* CONNECTIONS ****************************************************************/
+
+static BOOL
+TransferAll(HANDLE Pipe, PVOID Buffer, ULONG Length, BOOL Write)
+{
+    ULONG Done, Total = 0;
+
+    while (Total < Length)
+    {
+        PUCHAR Data = (PUCHAR)Buffer + Total;
+
+        if (!(Write ? WriteFile(Pipe, Data, Length - Total, &Done, NULL)
+                    : ReadFile(Pipe, Data, Length - Total, &Done, NULL)) || !Done)
+        {
+            return FALSE;
+        }
+        Total += Done;
+    }
+    return TRUE;
+}
+
+/* Opened with the rights of the program, so it can't name someone else's */
+static HANDLE
+OpenClient(HANDLE Pipe, ULONG Pid)
+{
+    HANDLE Process;
+
+    if (!ImpersonateNamedPipeClient(Pipe))
+    {
+        DPRINT1("Can't act as the program (%lu)\n", GetLastError());
+        return NULL;
+    }
+    Process = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_INFORMATION | SYNCHRONIZE, FALSE, Pid);
+    if (!RevertToSelf())
+    {
+        /* Never go on with the wrong rights */
+        ExitProcess(1);
+    }
+    return Process;
+}
+
+static VOID
+DoHello(const AE_REQUEST *Request, PAE_REPLY Reply)
+{
+    MMRESULT Result = MMSYSERR_NODRIVER;
+
+    EnterCriticalSection(&EngineLock);
+
+    if (!LoadWinmm())
+    {
+        DPRINT1("Can't load winmm (%lu)\n", GetLastError());
+    }
+    else if (Request->Session.Flow == AE_FLOW_CAPTURE)
+    {
+        WAVEINCAPSW Caps;
+
+        Result = Mm.waveInGetNumDevs() ? Mm.waveInGetDevCapsW(0, &Caps, sizeof(Caps)) : MMSYSERR_NODRIVER;
+        if (Result == MMSYSERR_NOERROR)
+            lstrcpynW(Reply->Session.Name, Caps.szPname, AE_NAME_LENGTH);
+    }
+    else
+    {
+        WAVEOUTCAPSW Caps;
+
+        Result = Mm.waveOutGetNumDevs() ? Mm.waveOutGetDevCapsW(0, &Caps, sizeof(Caps)) : MMSYSERR_NODRIVER;
+        if (Result == MMSYSERR_NOERROR)
+            lstrcpynW(Reply->Session.Name, Caps.szPname, AE_NAME_LENGTH);
+    }
+
+    LeaveCriticalSection(&EngineLock);
+
+    Reply->Status = Result == MMSYSERR_NOERROR ? S_OK : HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+}
+
+static PSTREAM
+OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid)
+{
+    PSTREAM Stream;
+    HANDLE Section, Theirs;
+
+    if (!Request->Frames || Request->Frames > MAX_RING_FRAMES)
+    {
+        Reply->Status = E_INVALIDARG;
+        return NULL;
+    }
+
+    Reply->Status = E_OUTOFMEMORY;
+
+    Stream = calloc(1, sizeof(*Stream));
+    if (!Stream)
+        return NULL;
+
+    Section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
+                                 (ULONG)AE_RING_SIZE(Request->Frames), NULL);
+    if (Section)
+        Stream->Ring = MapViewOfFile(Section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
+    if (!Stream->Ring ||
+        !DuplicateHandle(GetCurrentProcess(), Section, Process, &Theirs,
+                         FILE_MAP_READ | FILE_MAP_WRITE, FALSE, 0))
+    {
+        if (Stream->Ring)
+            UnmapViewOfFile(Stream->Ring);
+        if (Section)
+            CloseHandle(Section);
+        free(Stream);
+        return NULL;
+    }
+    CloseHandle(Section);
+
+    Stream->Frames = Request->Frames;
+    Stream->Loopback = Request->Loopback != 0;
+    Stream->Recording = Stream->Loopback || Request->Session.Flow == AE_FLOW_CAPTURE;
+
+    EnterCriticalSection(&EngineLock);
+    Stream->Session = GetSession(&Request->Session, Process, Pid);
+    if (Stream->Session)
+    {
+        Stream->Session->Streams++;
+        InsertTailList(&StreamList, &Stream->Entry);
+    }
+    LeaveCriticalSection(&EngineLock);
+
+    /* The program owns its handle from here, also when this fails */
+    Reply->Section = (ULONG64)(ULONG_PTR)Theirs;
+
+    if (!Stream->Session)
+    {
+        UnmapViewOfFile(Stream->Ring);
+        free(Stream);
+        return NULL;
+    }
+
+    Reply->Status = S_OK;
+    return Stream;
+}
+
+static VOID
+CloseStream(PSTREAM Stream)
+{
+    EnterCriticalSection(&EngineLock);
+    RemoveEntryList(&Stream->Entry);
+    Stream->Session->Streams--;
+    LeaveCriticalSection(&EngineLock);
+
+    if (Stream->Event)
+        CloseHandle(Stream->Event);
+    UnmapViewOfFile(Stream->Ring);
+    free(Stream);
+}
+
+static HRESULT
+StartStream(PSTREAM Stream, const AE_REQUEST *Request, HANDLE Process)
+{
+    HANDLE Event = NULL;
+
+    if (Request->Event &&
+        !DuplicateHandle(Process, (HANDLE)(ULONG_PTR)Request->Event, GetCurrentProcess(),
+                         &Event, EVENT_MODIFY_STATE, FALSE, 0))
+    {
+        return E_INVALIDARG;
+    }
+
+    EnterCriticalSection(&EngineLock);
+    if (Stream->Event)
+        CloseHandle(Stream->Event);
+    Stream->Event = Event;
+    Stream->Running = TRUE;
+    LeaveCriticalSection(&EngineLock);
+
+    SetEvent(EngineEvent);
+    return S_OK;
+}
+
+static VOID
+DoSession(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, HANDLE Process, ULONG Pid)
+{
+    PSESSION Session = NULL;
+    PPROGRAM Program = NULL;
+    PLIST_ENTRY Entry;
+    ULONG Index = 0;
+
+    EnterCriticalSection(&EngineLock);
+
+    if (Request->Op == AeEnumSession)
+    {
+        if (!Request->Index)
+            PurgeSessions();
+        for (Entry = SessionList.Flink; Entry != &SessionList; Entry = Entry->Flink)
+        {
+            Session = CONTAINING_RECORD(Entry, SESSION, Entry);
+            if (Session->Info.Flow == Request->Session.Flow && Index++ == Request->Index)
+                break;
+            Session = NULL;
+        }
+    }
+    else
+    {
+        Session = GetSession(&Request->Session, Process, Pid);
+    }
+
+    if (Session)
+    {
+        if (Request->Op == AeSetSession)
+        {
+            ChangeSession(Session, Request);
+
+            /* What a program does to itself is its own business. This is for what
+               the user chooses, in the volume window for example. */
+            if (Session->Info.Pid != Pid && (Request->Fields & (AE_FIELD_VOLUME | AE_FIELD_MUTE)))
+            {
+                Program = malloc(sizeof(*Program));
+                if (Program)
+                    *Program = Session->Program;
+            }
+        }
+        Reply->Session = Session->Info;
+        Reply->Session.Active = IsSessionActive(Session);
+        if (!Reply->Session.Active)
+            memset(Reply->Session.Peak, 0, sizeof(Reply->Session.Peak));
+        Reply->Status = S_OK;
+    }
+    else
+    {
+        Reply->Status = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    }
+
+    LeaveCriticalSection(&EngineLock);
+
+    if (Program)
+    {
+        /* Written with the rights of the program that asks, so a user can't use
+           this service to write where they aren't allowed to */
+        if (ImpersonateNamedPipeClient(Pipe))
+        {
+            RememberVolume(Program, Reply->Session.Flow == AE_FLOW_CAPTURE,
+                           Reply->Session.Volume, Reply->Session.Mute);
+            if (!RevertToSelf())
+                ExitProcess(1);
+        }
+        free(Program);
+    }
+}
+
+static VOID
+DoPeak(const AE_REQUEST *Request, PAE_REPLY Reply)
+{
+    EnterCriticalSection(&EngineLock);
+    if (Request->Session.Flow == AE_FLOW_CAPTURE ? hWaveIn != NULL : AnyRunning(FALSE, FALSE))
+        memcpy(Reply->Session.Peak, DevicePeak[Request->Session.Flow], sizeof(Reply->Session.Peak));
+    LeaveCriticalSection(&EngineLock);
+    Reply->Status = S_OK;
+}
+
+static DWORD WINAPI
+ConnectionThread(PVOID Parameter)
+{
+    HANDLE Pipe = Parameter, Process = NULL;
+    PSTREAM Stream = NULL;
+    AE_REQUEST Request;
+    AE_REPLY Reply;
+    ULONG Pid = 0;
+
+    while (TransferAll(Pipe, &Request, sizeof(Request), FALSE))
+    {
+        if (!Process)
+        {
+            /* The first request says who it is */
+            Pid = Request.Index;
+            Process = OpenClient(Pipe, Pid);
+            if (!Process)
+                break;
+            if (Request.Op != AeHello)
+                break;
+        }
+
+        memset(&Reply, 0, sizeof(Reply));
+        Reply.Rate = ENGINE_RATE;
+        Reply.PeriodFrames = PERIOD_FRAMES;
+        Reply.Status = E_INVALIDARG;
+        if (!Request.Session.Pid)
+            Request.Session.Pid = Pid;
+
+        if (Request.Version == AE_VERSION && Request.Session.Flow <= AE_FLOW_CAPTURE)
+        {
+            switch (Request.Op)
+            {
+                case AeHello:
+                    DoHello(&Request, &Reply);
+                    break;
+
+                case AeOpenStream:
+                    if (!Stream)
+                    {
+                        Request.Session.Pid = Pid;
+                        Stream = OpenStream(&Request, &Reply, Process, Pid);
+                    }
+                    break;
+
+                case AeStart:
+                    if (Stream)
+                        Reply.Status = StartStream(Stream, &Request, Process);
+                    break;
+
+                case AeStop:
+                    if (Stream)
+                    {
+                        EnterCriticalSection(&EngineLock);
+                        Stream->Running = FALSE;
+                        LeaveCriticalSection(&EngineLock);
+                        Reply.Status = S_OK;
+                    }
+                    break;
+
+                case AeGetSession:
+                case AeSetSession:
+                case AeEnumSession:
+                    DoSession(&Request, &Reply, Pipe, Process, Pid);
+                    break;
+
+                case AeGetPeak:
+                    DoPeak(&Request, &Reply);
+                    break;
+            }
+        }
+
+        if (!TransferAll(Pipe, &Reply, sizeof(Reply), TRUE))
+            break;
+    }
+
+    if (Stream)
+        CloseStream(Stream);
+    if (Process)
+        CloseHandle(Process);
+    DisconnectNamedPipe(Pipe);
+    CloseHandle(Pipe);
+    InterlockedDecrement(&ConnectionCount);
+    return 0;
+}
+
+static DWORD WINAPI
+ListenThread(PVOID Parameter)
+{
+    SECURITY_ATTRIBUTES Attributes = { sizeof(Attributes), NULL, FALSE };
+    ULONG First = FILE_FLAG_FIRST_PIPE_INSTANCE;
+    HANDLE Pipe, Thread;
+
+    UNREFERENCED_PARAMETER(Parameter);
+
+    /* Everyone may connect, only we may offer the pipe (no FILE_CREATE_PIPE_INSTANCE) */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:(A;;GA;;;SY)(A;;0x12019b;;;WD)", SDDL_REVISION_1,
+            &Attributes.lpSecurityDescriptor, NULL))
+    {
+        DPRINT1("No security descriptor for the audio engine (%lu)\n", GetLastError());
+        return 1;
+    }
+
+    for (;;)
+    {
+        Pipe = CreateNamedPipeW(AE_PIPE_NAME, PIPE_ACCESS_DUPLEX | First,
+                                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                                PIPE_UNLIMITED_INSTANCES,
+                                4096, 4096, 0, &Attributes);
+        if (Pipe == INVALID_HANDLE_VALUE)
+        {
+            DPRINT1("Can't create the audio engine's pipe (%lu)\n", GetLastError());
+            Sleep(1000);
+            continue;
+        }
+        First = 0;
+
+        if (!ConnectNamedPipe(Pipe, NULL) && GetLastError() != ERROR_PIPE_CONNECTED)
+        {
+            CloseHandle(Pipe);
+            continue;
+        }
+
+        if (InterlockedIncrement(&ConnectionCount) <= MAX_CONNECTIONS)
+        {
+            Thread = CreateThread(NULL, 0, ConnectionThread, Pipe, 0, NULL);
+            if (Thread)
+            {
+                CloseHandle(Thread);
+                continue;
+            }
+        }
+        InterlockedDecrement(&ConnectionCount);
+        DisconnectNamedPipe(Pipe);
+        CloseHandle(Pipe);
+    }
+}
+
+BOOL
+StartAudioEngine(VOID)
+{
+    HANDLE Thread;
+
+    InitializeCriticalSection(&EngineLock);
+    InitializeListHead(&StreamList);
+    InitializeListHead(&SessionList);
+    QueryPerformanceFrequency(&Frequency);
+
+    EngineEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!EngineEvent)
+        return FALSE;
+
+    Thread = CreateThread(NULL, 0, EngineThread, NULL, 0, NULL);
+    if (!Thread)
+        return FALSE;
+    CloseHandle(Thread);
+
+    Thread = CreateThread(NULL, 0, ListenThread, NULL, 0, NULL);
+    if (!Thread)
+        return FALSE;
+    CloseHandle(Thread);
+    return TRUE;
+}

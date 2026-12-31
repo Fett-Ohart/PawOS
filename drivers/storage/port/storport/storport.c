@@ -1332,11 +1332,15 @@ StorPortGetUncachedExtension(
         return DeviceExtension->UncachedExtensionVirtualBase;
 
     // FIXME: Set DMA stuff here?
+    RtlZeroMemory(&DeviceDescription, sizeof(DeviceDescription));
     DeviceDescription.Version = DEVICE_DESCRIPTION_VERSION;
     DeviceDescription.Master = ConfigInfo->Master;
     DeviceDescription.ScatterGather = ConfigInfo->ScatterGather;
     DeviceDescription.DemandMode = ConfigInfo->DemandMode;
     DeviceDescription.Dma32BitAddresses = ConfigInfo->Dma32BitAddresses;
+    DeviceDescription.Dma64BitAddresses =
+        (ConfigInfo->Dma64BitAddresses == SCSI_DMA64_MINIPORT_SUPPORTED ||
+         ConfigInfo->Dma64BitAddresses == SCSI_DMA64_MINIPORT_FULL64BIT_SUPPORTED);
     DeviceDescription.BusNumber = ConfigInfo->SystemIoBusNumber;
     DeviceDescription.DmaChannel = ConfigInfo->DmaChannel;
     DeviceDescription.InterfaceType = ConfigInfo->AdapterInterfaceType;
