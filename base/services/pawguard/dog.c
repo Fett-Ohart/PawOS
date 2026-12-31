@@ -442,6 +442,15 @@ ProgramOfCommand(PCWSTR Command, PWSTR Out, DWORD cchOut)
     if (!ExpandEnvironmentStringsW(Command, szWork, _countof(szWork)))
         return FALSE;
     szWork[_countof(szWork) - 1] = 0;
+
+    /* Not on other computers: only looking there would go online, and sign in there */
+    End = szWork[0] == L'"' ? szWork + 1 : szWork;
+    if ((End[0] == L'\\' || End[0] == L'/') && (End[1] == L'\\' || End[1] == L'/') &&
+        (End[2] != L'?' || !_wcsnicmp(End + 4, L"UNC", 3)))
+    {
+        return FALSE;
+    }
+
     if (szWork[0] == L'"')
     {
         End = wcschr(szWork + 1, L'"');
