@@ -1,0 +1,55 @@
+# Bluetooth has no use for the graphics half of the common list
+without drivers/gpu/
+without drivers/dma-buf/
+without drivers/video/
+without OWN/drm.c
+without OWN/door.c
+
+# Linux's Bluetooth, all of it except what makes network cards, serial ports and input devices of its own
+net/bluetooth/af_bluetooth.c
+net/bluetooth/hci_core.c
+net/bluetooth/hci_conn.c
+net/bluetooth/hci_event.c
+net/bluetooth/mgmt.c
+net/bluetooth/hci_sock.c
+net/bluetooth/hci_sysfs.c
+net/bluetooth/l2cap_core.c
+net/bluetooth/l2cap_sock.c
+net/bluetooth/smp.c
+net/bluetooth/lib.c
+net/bluetooth/ecdh_helper.c
+net/bluetooth/mgmt_util.c
+net/bluetooth/mgmt_config.c
+net/bluetooth/hci_codec.c
+net/bluetooth/eir.c
+net/bluetooth/hci_sync.c
+net/bluetooth/hci_drv.c
+net/bluetooth/sco.c
+net/bluetooth/iso.c
+net/bluetooth/rfcomm/core.c
+net/bluetooth/rfcomm/sock.c
+net/bluetooth/hci_h4.c
+
+# Sockets, packets, secrets
+net/core/skbuff.c
+net/core/sock.c
+net/core/datagram.c
+net/core/stream.c
+lib/iov_iter.c
+crypto/ecc.c
+crypto/ecdh.c
+crypto/ecdh_helper.c
+crypto/kpp.c
+crypto/api.c
+crypto/algapi.c
+crypto/algboss.c
+crypto/cipher.c
+lib/crypto/aes.c
+lib/crypto/utils.c
+lib/crypto/memneq.c
+lib/crc/crc16.c
+kernel/notifier.c
+lib/rcuref.c
+arch/x86/lib/csum-partial_64.c
+mm/page_frag_cache.c
+net/core/hotdata.c
