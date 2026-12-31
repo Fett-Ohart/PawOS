@@ -248,7 +248,9 @@ INT cmd_start (LPTSTR Rest)
         else
         {
             TRACE ("[EXEC: %s %s]\n", debugstr_aw(szFullName), debugstr_aw(Rest));
-            _tcscpy(szFullCmdLine, szFullName);
+            /* As typed, with its quotes: the bare full name would fall apart
+             * at the blanks of "C:\Program Files" in the new program */
+            _tcscpy(szFullCmdLine, Rest);
         }
 
         /* build command line for CreateProcess() */

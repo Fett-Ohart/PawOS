@@ -1,0 +1,6 @@
+; PawOS tidy folders: the driver that keeps game saves out of My Documents
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\PawPaths","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\PawPaths","ImagePath",0x00020000,"system32\drivers\pawpaths.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\PawPaths","Start",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\PawPaths","Type",0x00010001,0x00000001

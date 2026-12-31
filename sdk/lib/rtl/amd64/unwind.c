@@ -524,9 +524,6 @@ RtlVirtualUnwind(
     /* Get a pointer to the unwind info */
     UnwindInfo = RVA(ImageBase, FunctionEntry->UnwindData);
 
-    /* The language specific handler data follows the unwind info */
-    LanguageHandler = ALIGN_UP_POINTER_BY(&UnwindInfo->UnwindCode[UnwindInfo->CountOfCodes], sizeof(ULONG));
-
     /* Calculate relative offset to function start */
     CodeOffset = ControlRva - FunctionEntry->BeginAddress;
 
@@ -666,6 +663,9 @@ RepeatChainedInfo:
         FunctionEntry = (PRUNTIME_FUNCTION)&(UnwindInfo->UnwindCode[(UnwindInfo->CountOfCodes + 1) & ~1]);
         UnwindInfo = RVA(ImageBase, FunctionEntry->UnwindData);
         i = 0;
+
+        /* The prolog of the function this one belongs to has already run */
+        CodeOffset = MAXULONG;
         goto RepeatChainedInfo;
     }
 
@@ -682,6 +682,9 @@ Exit:
     if ((CodeOffset >= UnwindInfo->SizeOfProlog) &&
         (UnwindInfo->Flags & (HandlerType & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER))))
     {
+        /* The language specific handler data follows the unwind info. With chained info it's the one of
+           the last entry: the others have the next entry in that place, not a handler. */
+        LanguageHandler = ALIGN_UP_POINTER_BY(&UnwindInfo->UnwindCode[UnwindInfo->CountOfCodes], sizeof(ULONG));
         *HandlerData = (LanguageHandler + 1);
         return RVA(ImageBase, *LanguageHandler);
     }
@@ -974,8 +977,13 @@ RtlpUnwindInternal(
                     }
                     _SEH2_END;
 
-                    /* Restore the context pointer and establisher frame. */
-                    DispatcherContext.ContextRecord = &UnwindContext;
+                    /* Restore the context pointer and establisher frame. As above,
+                       an unwind handler gets the context that is restored in the
+                       end: LLVM's libunwind puts the selector of the catch block
+                       into its Rdx. Without it the landing pad resumes the unwind,
+                       comes back to itself and never ends. */
+                    DispatcherContext.ContextRecord =
+                        (HandlerType == UNW_FLAG_UHANDLER) ? ContextRecord : &UnwindContext;
                     EstablisherFrame = DispatcherContext.EstablisherFrame;
 
                     /* Set the exception flags to indicate that we collided
@@ -1410,6 +1418,13 @@ VOID
 RtlpRestoreContextInternal(
     _In_ PCONTEXT ContextRecord);
 
+DECLSPEC_NORETURN
+VOID
+RtlpConsolidateFrames(
+    _In_ PCONTEXT ContextRecord,
+    _In_ PEXCEPTION_RECORD ExceptionRecord,
+    _In_ PVOID (*Callback)(PEXCEPTION_RECORD));
+
 VOID
 RtlRestoreContext(
     _In_ PCONTEXT ContextRecord,
@@ -1420,9 +1435,11 @@ RtlRestoreContext(
         if ((ExceptionRecord->ExceptionCode == STATUS_UNWIND_CONSOLIDATE) &&
             (ExceptionRecord->NumberParameters >= 1))
         {
-            PVOID (*Consolidate)(EXCEPTION_RECORD*) = (PVOID)ExceptionRecord->ExceptionInformation[0];
-            // FIXME: This should be called through an asm wrapper to allow handling recursive unwinding
-            ContextRecord->Rip = (ULONG64)Consolidate(ExceptionRecord);
+            /* The callback can throw again, this wrapper hides the frames
+               that are unwound already. It does not return. */
+            RtlpConsolidateFrames(ContextRecord,
+                                  ExceptionRecord,
+                                  (PVOID)ExceptionRecord->ExceptionInformation[0]);
         }
         else if ((ExceptionRecord->ExceptionCode == STATUS_LONGJUMP) &&
                  (ExceptionRecord->NumberParameters >= 1))

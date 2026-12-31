@@ -1282,18 +1282,15 @@ NdisRegisterProtocol(
       ExFreePool(PnPEvent);
   }
 
-  if (*Status != NDIS_STATUS_SUCCESS && !IsListEmpty(&Protocol->AdapterListHead))
+  /* A protocol is registered even if no adapter could be bound: adapters that
+   * come or recover later are offered to it through ProtocolListHead */
+  if (*Status != NDIS_STATUS_SUCCESS)
   {
+      NDIS_DbgPrint(MIN_TRACE, ("Binding failed (%x)\n", *Status));
       *Status = NDIS_STATUS_SUCCESS;
   }
 
-  if (*Status == NDIS_STATUS_SUCCESS) {
-      ExInterlockedInsertTailList(&ProtocolListHead, &Protocol->ListEntry, &ProtocolListLock);
-  } else {
-      NDIS_DbgPrint(MIN_TRACE, ("Binding failed (%x)\n", *Status));
-      ExFreePool(Protocol);
-      *NdisProtocolHandle = NULL;
-  }
+  ExInterlockedInsertTailList(&ProtocolListHead, &Protocol->ListEntry, &ProtocolListLock);
 }
 
 /*

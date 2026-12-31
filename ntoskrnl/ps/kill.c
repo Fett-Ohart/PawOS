@@ -1036,43 +1036,17 @@ PspExitNormalApc(IN PVOID NormalContext,
     Thread->Tcb.ApcState.UserApcPending = TRUE;
 }
 
-/*
- * See "Windows Internals" - Chapter 13, Page 49
- */
+/* Has a thread exit at the next chance. That is never in the middle of what
+ * it does now, so it works for the current thread, too. */
+static
 NTSTATUS
-NTAPI
-PspTerminateThreadByPointer(IN PETHREAD Thread,
-                            IN NTSTATUS ExitStatus,
-                            IN BOOLEAN bSelf)
+PspQueueThreadExit(IN PETHREAD Thread,
+                   IN NTSTATUS ExitStatus)
 {
     PKAPC Apc;
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG Flags;
     PAGED_CODE();
-    PSTRACE(PS_KILL_DEBUG, "Thread: %p ExitStatus: %d\n", Thread, ExitStatus);
-    PSREFTRACE(Thread);
-
-    /* Check if this is a Critical Thread, and Bugcheck */
-    if (Thread->BreakOnTermination)
-    {
-        /* Break to debugger */
-        PspCatchCriticalBreak("Terminating critical thread 0x%p (in %s)\n",
-                              Thread,
-                              ((PEPROCESS)Thread->ThreadsProcess)->ImageFileName);
-    }
-
-    /* Check if we are already inside the thread */
-    if ((bSelf) || (PsGetCurrentThread() == Thread))
-    {
-        /* This should only happen at passive */
-        ASSERT_IRQL_EQUAL(PASSIVE_LEVEL);
-
-        /* Mark it as terminated */
-        PspSetCrossThreadFlag(Thread, CT_TERMINATED_BIT);
-
-        /* Directly terminate the thread */
-        PspExitThread(ExitStatus);
-    }
 
     /* This shouldn't be a system thread */
     if (Thread->SystemThread) return STATUS_ACCESS_DENIED;
@@ -1116,6 +1090,77 @@ PspTerminateThreadByPointer(IN PETHREAD Thread,
     ExFreePoolWithTag(Apc, TAG_TERMINATE_APC);
 
     /* Return Status */
+    return Status;
+}
+
+/*
+ * See "Windows Internals" - Chapter 13, Page 49
+ */
+NTSTATUS
+NTAPI
+PspTerminateThreadByPointer(IN PETHREAD Thread,
+                            IN NTSTATUS ExitStatus,
+                            IN BOOLEAN bSelf)
+{
+    PAGED_CODE();
+    PSTRACE(PS_KILL_DEBUG, "Thread: %p ExitStatus: %d\n", Thread, ExitStatus);
+    PSREFTRACE(Thread);
+
+    /* Check if this is a Critical Thread, and Bugcheck */
+    if (Thread->BreakOnTermination)
+    {
+        /* Break to debugger */
+        PspCatchCriticalBreak("Terminating critical thread 0x%p (in %s)\n",
+                              Thread,
+                              ((PEPROCESS)Thread->ThreadsProcess)->ImageFileName);
+    }
+
+    /* Check if we are already inside the thread */
+    if ((bSelf) || (PsGetCurrentThread() == Thread))
+    {
+        /* This should only happen at passive */
+        ASSERT_IRQL_EQUAL(PASSIVE_LEVEL);
+
+        /* Mark it as terminated */
+        PspSetCrossThreadFlag(Thread, CT_TERMINATED_BIT);
+
+        /* Directly terminate the thread */
+        PspExitThread(ExitStatus);
+    }
+
+    return PspQueueThreadExit(Thread, ExitStatus);
+}
+
+/*
+ * Ends a process because its job ends. The caller holds the job's lock, and the
+ * process can be the one that is running.
+ */
+NTSTATUS
+NTAPI
+PspTerminateProcessInJob(IN PEPROCESS Process,
+                         IN NTSTATUS ExitStatus)
+{
+    PETHREAD Thread;
+    NTSTATUS Status = STATUS_NOTHING_TO_TERMINATE;
+    PAGED_CODE();
+
+    if (Process != PsGetCurrentProcess())
+        return PspTerminateProcess(Process, ExitStatus);
+
+    /* It closed the last handle to its job while exiting: it's on its way */
+    if (PspIsProcessExiting(Process))
+        return STATUS_NOTHING_TO_TERMINATE;
+
+    InterlockedOr((PLONG)&Process->Flags, PSF_PROCESS_DELETE_BIT);
+
+    for (Thread = PsGetNextProcessThread(Process, NULL);
+         Thread;
+         Thread = PsGetNextProcessThread(Process, Thread))
+    {
+        PspQueueThreadExit(Thread, ExitStatus);
+        Status = STATUS_SUCCESS;
+    }
+
     return Status;
 }
 

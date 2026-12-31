@@ -909,6 +909,28 @@ CDownloadManager::ThreadFunc(void* ThreadParam)
     return pThis->Release();
 }
 
+/* PawOS Backup remembers the drive as it is now, in about a second, so the person can go back to the time before this
+ * program. If it can't, or is switched off, the program is installed all the same. */
+static void
+SaveTrackBefore(PCWSTR AppName)
+{
+    WCHAR szExe[MAX_PATH];
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    CStringW Name(AppName), CommandLine;
+
+    if (!GetSystemDirectoryW(szExe, _countof(szExe)) || !PathAppendW(szExe, L"pawbackup.exe") || !PathFileExistsW(szExe))
+        return;
+    Name.Replace(L"\"", L"");
+    Name.TrimRight(L'\\');
+    CommandLine.Format(L"\"%s\" /before \"%s\"", szExe, Name.GetString());
+    if (!CreateProcessW(szExe, CommandLine.GetBuffer(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+        return;
+    CloseHandle(pi.hThread);
+    WaitForSingleObject(pi.hProcess, 30000);
+    CloseHandle(pi.hProcess);
+}
+
 void
 CDownloadManager::PerformDownloadAndInstall(const DownloadInfo &Info)
 {
@@ -1316,6 +1338,8 @@ run:
 
         /* FIXME: Do we want to log installer status? */
         WriteLogMessage(EVENTLOG_SUCCESS, MSG_SUCCESS_INSTALL, Info.szName);
+
+        SaveTrackBefore(Info.szName);
 
         if (ShellExecuteExW(&shExInfo))
         {

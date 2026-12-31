@@ -492,6 +492,17 @@ FatUnpinRepinnedBcbs (
     IN PIRP_CONTEXT IrpContext
     );
 
+#ifdef __REACTOS__
+VOID
+FatZeroDataOnDisk (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PFILE_OBJECT FileObject,
+    IN ULONG StartingZero,
+    IN ULONG ByteCount
+    );
+#endif
+
 FINISHED
 FatZeroData (
     IN PIRP_CONTEXT IrpContext,

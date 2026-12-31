@@ -487,6 +487,13 @@ VOID RunLoader(VOID)
         /* Load the chosen operating system */
         LoadOperatingSystem(&OperatingSystemList[SelectedOperatingSystem]);
 
+        /* An update didn't make it. Its one try is used up, so the next start is the PawOS from before, by itself. */
+        if (BtrFsIsTrying())
+        {
+            ERR("The update can't start, going back\n");
+            goto Reboot;
+        }
+
         GetBootMgrInfo()->TimeOut = -1;
 
         /* If we get there, the OS loader failed. As it may have

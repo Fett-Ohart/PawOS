@@ -429,6 +429,39 @@ GuiPaintCaret(
     }
 }
 
+/* Symbols (check marks, stars, block corners) that the chosen font lacks come from another one, instead of empty boxes */
+static VOID
+GuiTextOut(PGUI_CONSOLE_DATA GuiData,
+           INT X,
+           INT Y,
+           PCWSTR Text,
+           INT Length)
+{
+    WORD Glyphs[80];
+    HFONT OldFont;
+    RECT Cell;
+    INT i;
+
+    TextOutW(GuiData->hMemDC, X, Y, Text, Length);
+
+    for (i = 0; i < Length && Text[i] < 0x100; ++i)
+        ;
+    if (i == Length || Length > ARRAYSIZE(Glyphs) || !GuiData->Font[FONT_FALLBACK])
+        return;
+    if (GetGlyphIndicesW(GuiData->hMemDC, Text, Length, Glyphs, GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR)
+        return;
+
+    OldFont = SelectObject(GuiData->hMemDC, GuiData->Font[FONT_FALLBACK]);
+    for (; i < Length; ++i)
+    {
+        if (Glyphs[i] != 0xFFFF)
+            continue;
+        SetRect(&Cell, X + i * GuiData->CharWidth, Y, X + (i + 1) * GuiData->CharWidth, Y + GuiData->CharHeight);
+        ExtTextOutW(GuiData->hMemDC, Cell.left, Cell.top, ETO_OPAQUE | ETO_CLIPPED, &Cell, &Text[i], 1, NULL);
+    }
+    SelectObject(GuiData->hMemDC, OldFont);
+}
+
 VOID
 GuiPaintTextModeBuffer(PTEXTMODE_SCREEN_BUFFER Buffer,
                        PGUI_CONSOLE_DATA GuiData,
@@ -478,7 +511,7 @@ GuiPaintTextModeBuffer(PTEXTMODE_SCREEN_BUFFER Buffer,
     /* We use the underscore flag as a underline flag */
     IsUnderline = !!(LastAttribute & COMMON_LVB_UNDERSCORE);
     /* Select the new font */
-    NewFont = GuiData->Font[IsUnderline ? FONT_BOLD : FONT_NORMAL];
+    NewFont = GuiData->Font[IsUnderline ? FONT_UNDERLINE : FONT_NORMAL];
     OldFont = SelectObject(GuiData->hMemDC, NewFont);
 
     if (Console->IsCJK)
@@ -498,17 +531,17 @@ GuiPaintTextModeBuffer(PTEXTMODE_SCREEN_BUFFER Buffer,
                     IsUnderline = !!(Attribute & COMMON_LVB_UNDERSCORE);
 
                     /* Select the new font */
-                    NewFont = GuiData->Font[IsUnderline ? FONT_BOLD : FONT_NORMAL];
+                    NewFont = GuiData->Font[IsUnderline ? FONT_UNDERLINE : FONT_NORMAL];
                     SelectObject(GuiData->hMemDC, NewFont);
                 }
 
                 if (Attribute & COMMON_LVB_TRAILING_BYTE)
                     continue;
 
-                TextOutW(GuiData->hMemDC,
-                         Char * GuiData->CharWidth,
-                         Line * GuiData->CharHeight,
-                         &From->Char.UnicodeChar, 1);
+                GuiTextOut(GuiData,
+                           Char * GuiData->CharWidth,
+                           Line * GuiData->CharHeight,
+                           &From->Char.UnicodeChar, 1);
             }
         }
     }
@@ -529,11 +562,11 @@ GuiPaintTextModeBuffer(PTEXTMODE_SCREEN_BUFFER Buffer,
                  */
                 if (From->Attributes != LastAttribute || (Char - Start == sizeof(LineBuffer) / sizeof(WCHAR)))
                 {
-                    TextOutW(GuiData->hMemDC,
-                             Start * GuiData->CharWidth,
-                             Line  * GuiData->CharHeight,
-                             LineBuffer,
-                             Char - Start);
+                    GuiTextOut(GuiData,
+                               Start * GuiData->CharWidth,
+                               Line  * GuiData->CharHeight,
+                               LineBuffer,
+                               Char - Start);
                     Start = Char;
                     To    = LineBuffer;
                     Attribute = From->Attributes;
@@ -548,7 +581,7 @@ GuiPaintTextModeBuffer(PTEXTMODE_SCREEN_BUFFER Buffer,
                         {
                             IsUnderline = !!(LastAttribute & COMMON_LVB_UNDERSCORE);
                             /* Select the new font */
-                            NewFont = GuiData->Font[IsUnderline ? FONT_BOLD : FONT_NORMAL];
+                            NewFont = GuiData->Font[IsUnderline ? FONT_UNDERLINE : FONT_NORMAL];
                             SelectObject(GuiData->hMemDC, NewFont);
                         }
                     }
@@ -557,11 +590,11 @@ GuiPaintTextModeBuffer(PTEXTMODE_SCREEN_BUFFER Buffer,
                 *(To++) = (From++)->Char.UnicodeChar;
             }
 
-            TextOutW(GuiData->hMemDC,
-                     Start * GuiData->CharWidth,
-                     Line  * GuiData->CharHeight,
-                     LineBuffer,
-                     RightColumn - Start + 1);
+            GuiTextOut(GuiData,
+                       Start * GuiData->CharWidth,
+                       Line  * GuiData->CharHeight,
+                       LineBuffer,
+                       RightColumn - Start + 1);
         }
     }
 

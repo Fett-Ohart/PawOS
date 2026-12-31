@@ -3,6 +3,8 @@
 
 #define TAG_GDEV 'gdev'
 
+extern HSEMAPHORE ghsemMonitorDevices;
+
 VOID
 NTAPI
 PDEVOBJ_vRefreshModeList(

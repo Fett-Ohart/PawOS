@@ -221,8 +221,22 @@ NdisMRegisterMiniportDriver(
                                               MiniportDriverCharacteristics,
                                               TRUE,
                                               &Block);
-    if (Status == NDIS_STATUS_SUCCESS)
-        *NdisMiniportDriverHandle = (NDIS_HANDLE)Block;
+    if (Status != NDIS_STATUS_SUCCESS)
+        return Status;
+
+    *NdisMiniportDriverHandle = (NDIS_HANDLE)Block;
+
+    /* The driver's chance to call NdisSetOptionalHandlers */
+    if (Block->Characteristics.SetOptionsHandler != NULL)
+    {
+        Status = Block->Characteristics.SetOptionsHandler((NDIS_HANDLE)Block, MiniportDriverContext);
+        if (Status != NDIS_STATUS_SUCCESS)
+        {
+            DbgPrint("NDIS6: SetOptionsHandler returned 0x%08lx\n", (ULONG)Status);
+            NdisMDeregisterMiniportDriver((NDIS_HANDLE)Block);
+            *NdisMiniportDriverHandle = NULL;
+        }
+    }
     return Status;
 }
 
@@ -332,6 +346,11 @@ NdisMSetMiniportAttributes(
                      Ext->OffloadDefaultPtr, Ext->OffloadHwPtr);
             return NDIS_STATUS_SUCCESS;
         }
+
+        case NDIS_OBJECT_TYPE_MINIPORT_ADD_DEVICE_REGISTRATION_ATTRIBUTES:
+            Ext->MiniportAddDeviceContext =
+                MiniportAttributes->AddDeviceRegistrationAttributes.MiniportAddDeviceContext;
+            return NDIS_STATUS_SUCCESS;
 
         case NDIS_OBJECT_TYPE_DEFAULT:
         default:
@@ -615,6 +634,18 @@ Ndis6AddDevice(
     if (!NT_SUCCESS(NdisStatus))
         return NdisStatus;
 
+    if (DriverBlock->MiniportAddDevice != NULL)
+    {
+        NdisStatus = DriverBlock->MiniportAddDevice((NDIS_HANDLE)Adapter,
+                                                    DriverBlock->MiniportDriverContext);
+        if (NdisStatus != NDIS_STATUS_SUCCESS)
+        {
+            DbgPrint("NDIS6: MiniportAddDevice returned 0x%08lx\n", (ULONG)NdisStatus);
+            Ndis6DestroyLogicalAdapter(Adapter);
+            return STATUS_UNSUCCESSFUL;
+        }
+    }
+
     return STATUS_SUCCESS;
 }
 
@@ -662,6 +693,17 @@ Ndis6DispatchPnp(
             Status = Ndis6ForwardPnpIrpAndWait(LowerDevice, Irp);
             if (!NT_SUCCESS(Status))
                 return Ndis6CompleteIrp(Irp, Status);
+
+            /* The driver takes back out what it added to its requirements */
+            if (Ext && Ext->DriverBlock && Ext->DriverBlock->MiniportStartDevice)
+            {
+                NdisStatus = Ext->DriverBlock->MiniportStartDevice(Ext->MiniportAddDeviceContext, Irp);
+                if (NdisStatus != NDIS_STATUS_SUCCESS)
+                {
+                    DbgPrint("NDIS6: MiniportStartDevice returned 0x%08lx\n", (ULONG)NdisStatus);
+                    return Ndis6CompleteIrp(Irp, STATUS_UNSUCCESSFUL);
+                }
+            }
 
             /* Save resources AFTER PCI has run. The resource lists live
              * in the incoming stack location. Don't deep-copy; PnP
@@ -774,10 +816,41 @@ Ndis6DispatchPnp(
                 Ext->Initialized = FALSE;
             }
 
+            if (Ext && Ext->DriverBlock && Ext->DriverBlock->MiniportRemoveDevice &&
+                Ext->MiniportAddDeviceContext)
+            {
+                Ext->DriverBlock->MiniportRemoveDevice(Ext->MiniportAddDeviceContext);
+                Ext->MiniportAddDeviceContext = NULL;
+            }
+
             Status = Ndis6PassThroughIrp(LowerDevice, Irp);
             Ndis6DestroyLogicalAdapter(Adapter);
             return Status;
         }
+
+        case IRP_MN_FILTER_RESOURCE_REQUIREMENTS:
+            if (Ext == NULL || Ext->DriverBlock == NULL ||
+                Ext->DriverBlock->MiniportFilterResourceRequirements == NULL)
+            {
+                return Ndis6PassThroughIrp(LowerDevice, Irp);
+            }
+
+            /* Bus drivers that have nothing to add leave the status alone */
+            Status = Ndis6ForwardPnpIrpAndWait(LowerDevice, Irp);
+            if (NT_SUCCESS(Status) || Status == STATUS_NOT_SUPPORTED)
+            {
+                NdisStatus = Ext->DriverBlock->MiniportFilterResourceRequirements(
+                    Ext->MiniportAddDeviceContext, Irp);
+                if (NdisStatus == NDIS_STATUS_SUCCESS)
+                    Status = STATUS_SUCCESS;
+                else
+                    DbgPrint("NDIS6: MiniportFilterResourceRequirements returned 0x%08lx\n",
+                             (ULONG)NdisStatus);
+            }
+            /* Information holds the list */
+            Irp->IoStatus.Status = Status;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return Status;
 
         case IRP_MN_QUERY_REMOVE_DEVICE:
         case IRP_MN_QUERY_STOP_DEVICE:

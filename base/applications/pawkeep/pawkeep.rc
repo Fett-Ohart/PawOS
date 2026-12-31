@@ -1,0 +1,18 @@
+/*
+ * PROJECT:     Let Claude keep testing
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Resources
+ * COPYRIGHT:   Copyright 2026 Rune Paw
+ */
+#include <windef.h>
+#include <winuser.h>
+
+#define REACTOS_STR_FILE_DESCRIPTION  "Let Claude keep testing"
+#define REACTOS_STR_INTERNAL_NAME     "pawkeep"
+#define REACTOS_STR_ORIGINAL_FILENAME "pawkeep.exe"
+#include <reactos/version.rc>
+
+#include <reactos/manifest_exe.rc>
+
+1 ICON "pawkeep.ico"
+2 RCDATA "rules.md"

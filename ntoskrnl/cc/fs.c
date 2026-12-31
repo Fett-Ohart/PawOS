@@ -334,6 +334,70 @@ purgeMm:
 
 
 /*
+ * A file got shorter. What the cache still holds behind the new end has to go, or it
+ * shows up again when the file grows. Views and pages wholly behind the end are purged
+ * where possible, everything else (the view with the end in it, views in use) is zeroed.
+ * Only pages in memory are touched, so nothing is read from the disk here.
+ */
+static
+VOID
+CcpForgetBehindEnd(
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PROS_SHARED_CACHE_MAP SharedCacheMap,
+    _In_ LONGLONG NewEnd,
+    _In_ LONGLONG OldEnd)
+{
+    PSECTION_OBJECT_POINTERS Pointers = FileObject->SectionObjectPointer;
+    LONGLONG Offset = NewEnd, ViewEnd, Next;
+    LARGE_INTEGER Start;
+    PROS_VACB Vacb;
+
+    OldEnd = PAGE_ROUND_UP_64(OldEnd);
+    while (Offset < OldEnd && MmGetNextSegmentPageTable(Pointers, Offset, &Next) && Next < OldEnd)
+    {
+        Offset = max(Offset, Next);
+        ViewEnd = min(Offset - Offset % VACB_MAPPING_GRANULARITY + VACB_MAPPING_GRANULARITY, OldEnd);
+
+        Vacb = CcRosLookupVacb(SharedCacheMap, Offset);
+        if (!Vacb)
+        {
+            Start.QuadPart = Offset;
+            if (Offset % PAGE_SIZE == 0 && MmPurgeSegment(Pointers, &Start, (ULONG)(ViewEnd - Offset)))
+            {
+                Offset = ViewEnd;
+                continue;
+            }
+            if (Offset >= SharedCacheMap->SectionSize.QuadPart ||
+                !NT_SUCCESS(CcRosGetVacb(SharedCacheMap, Offset, &Vacb)))
+            {
+                Offset = ViewEnd;
+                continue;
+            }
+        }
+
+        while (Offset < ViewEnd)
+        {
+            ULONG Length = PAGE_SIZE - (ULONG)(Offset % PAGE_SIZE);
+
+            if (MmIsDataSectionResident(Pointers, Offset, 1))
+            {
+                _SEH2_TRY
+                {
+                    RtlZeroMemory((PUCHAR)Vacb->BaseAddress + Offset % VACB_MAPPING_GRANULARITY, Length);
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    DPRINT1("Could not clear offset %I64x: 0x%08lx\n", Offset, _SEH2_GetExceptionCode());
+                }
+                _SEH2_END;
+            }
+            Offset += Length;
+        }
+        CcRosReleaseVacb(SharedCacheMap, Vacb, FALSE, FALSE);
+    }
+}
+
+/*
  * @implemented
  */
 VOID NTAPI
@@ -344,6 +408,7 @@ CcSetFileSizes (
     KIRQL OldIrql;
     PROS_SHARED_CACHE_MAP SharedCacheMap;
     LARGE_INTEGER OldSectionSize;
+    LONGLONG OldFileSize;
 
     CCTRACE(CC_API_DEBUG, "FileObject=%p FileSizes=%p\n",
         FileObject, FileSizes);
@@ -367,6 +432,7 @@ CcSetFileSizes (
     /* Update the relevant fields */
     KeAcquireSpinLock(&SharedCacheMap->CacheMapLock, &OldIrql);
     OldSectionSize = SharedCacheMap->SectionSize;
+    OldFileSize = SharedCacheMap->FileSize.QuadPart;
     SharedCacheMap->SectionSize = FileSizes->AllocationSize;
     SharedCacheMap->FileSize = FileSizes->FileSize;
     SharedCacheMap->ValidDataLength = FileSizes->ValidDataLength;
@@ -384,6 +450,9 @@ CcSetFileSizes (
         /* Extend our section object */
         MmExtendSection(SharedCacheMap->Section, &SharedCacheMap->SectionSize);
     }
+
+    if (FileSizes->FileSize.QuadPart < OldFileSize)
+        CcpForgetBehindEnd(FileObject, SharedCacheMap, FileSizes->FileSize.QuadPart, OldFileSize);
 }
 
 /*

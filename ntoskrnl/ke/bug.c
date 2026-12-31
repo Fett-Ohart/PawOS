@@ -721,6 +721,18 @@ KiDisplayBlueScreen(IN ULONG MessageId,
     }
 }
 
+/* CrashControl\AutoReboot: 0 is no, 1 is yes. 2 is only if the system ran for
+ * two minutes: a blue screen at every start would restart it forever. */
+static
+BOOLEAN
+KiAutoReboot(VOID)
+{
+    if (IopAutoReboot == 2)
+        return KeQueryInterruptTime() >= 120 * 10000000ULL;
+
+    return !!IopAutoReboot;
+}
+
 DECLSPEC_NORETURN
 VOID
 NTAPI
@@ -1066,6 +1078,9 @@ KeBugCheckWithTf(IN ULONG BugCheckCode,
     /* Check if we need to save the context for KD */
     if (!KdPitchDebugger) KdDebuggerDataBlock.SavedContext = (ULONG_PTR)&Context;
 
+    /* If the log is kept, this is the last chance to say why */
+    KdKeepLogLastWords((KiBugCheckDriver || Pc) ? AnsiName : "", TrapFrame);
+
     /* Check if a debugger is connected */
     if ((BugCheckCode != MANUALLY_INITIATED_CRASH) && (KdDebuggerEnabled))
     {
@@ -1128,7 +1143,7 @@ KeBugCheckWithTf(IN ULONG BugCheckCode,
         // KbCallbackReserved1 reason.
 
         /* Check if the debugger is disabled but we can enable it */
-        if (!(KdDebuggerEnabled) && !(KdPitchDebugger))
+        if (!(KdDebuggerEnabled) && !(KdPitchDebugger) && !KiAutoReboot())
         {
             /* Enable it */
             KdEnableDebuggerWithLock(FALSE);
@@ -1146,7 +1161,7 @@ KeBugCheckWithTf(IN ULONG BugCheckCode,
 
         /* FIXME: Write the crash dump */
         // TODO: The crash-dump helper must set the Reboot variable.
-        Reboot = !!IopAutoReboot;
+        Reboot = KiAutoReboot();
     }
     else
     {

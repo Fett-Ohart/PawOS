@@ -465,6 +465,15 @@ leave:
     return pldev;
 }
 
+VOID
+LDEVOBJ_vReference(
+    _Inout_ PLDEVOBJ pldev)
+{
+    EngAcquireSemaphore(ghsemLDEVList);
+    pldev->cRefs++;
+    EngReleaseSemaphore(ghsemLDEVList);
+}
+
 static
 VOID
 LDEVOBJ_vDereference(

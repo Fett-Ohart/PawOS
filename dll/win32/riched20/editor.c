@@ -2965,6 +2965,7 @@ ME_TextEditor *ME_MakeEditor(ITextHost *texthost, BOOL bEmulateVersion10)
   ed->pBuffer = ME_MakeText();
   ed->nZoomNumerator = ed->nZoomDenominator = 0;
   ed->nAvailWidth = 0; /* wrap to client area */
+  memset( &ed->last_format, 0, sizeof(ed->last_format) );
   list_init( &ed->style_list );
 
   hdc = ITextHost_TxGetDC( ed->texthost );
@@ -3270,10 +3271,12 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
 
   switch(msg) {
 
-  UNSUPPORTED_MSG(EM_DISPLAYBAND)
+  case EM_DISPLAYBAND:
+    return editor_display_band( editor, (const RECT *)lParam );
+  case EM_FORMATRANGE:
+    return editor_format_range( editor, !!wParam, (FORMATRANGE *)lParam );
   UNSUPPORTED_MSG(EM_FINDWORDBREAK)
   UNSUPPORTED_MSG(EM_FMTLINES)
-  UNSUPPORTED_MSG(EM_FORMATRANGE)
   UNSUPPORTED_MSG(EM_GETBIDIOPTIONS)
   UNSUPPORTED_MSG(EM_GETEDITSTYLE)
   UNSUPPORTED_MSG(EM_GETIMECOMPMODE)

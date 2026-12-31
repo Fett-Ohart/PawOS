@@ -116,6 +116,9 @@ typedef struct FileDialogImpl {
     DWORD events_next_cookie;
 
     IShellItemArray *psia_selection;
+#ifdef __REACTOS__
+    BOOL folder_selected; /* The last thing picked is a folder: the default button opens it */
+#endif
     IShellItemArray *psia_results;
     IShellItem *psi_defaultfolder;
     IShellItem *psi_setfolder;
@@ -484,6 +487,56 @@ static BOOL set_file_name(FileDialogImpl *This, LPCWSTR str)
     return SetDlgItemTextW(This->dlg_hwnd, IDC_FILENAME, This->set_filename);
 }
 
+#ifdef __REACTOS__
+static BOOL is_folder_item(IShellItem *psi)
+{
+    SFGAOF attr = 0;
+    HRESULT hr = IShellItem_GetAttributes(psi, SFGAO_FOLDER | SFGAO_STREAM, &attr);
+
+    if(FAILED(hr))
+        WARN("No attributes: %08lx\n", hr);
+
+    /* Archives are both, and are picked like files */
+    return SUCCEEDED(hr) && (attr & (SFGAO_FOLDER | SFGAO_STREAM)) == SFGAO_FOLDER;
+}
+
+/* The selected folder, if a folder is all that is selected */
+static IShellItem *get_selected_folder(FileDialogImpl *This)
+{
+    IShellItem *psi;
+    DWORD count = 0;
+
+    if(!This->psia_selection ||
+       FAILED(IShellItemArray_GetCount(This->psia_selection, &count)) || count != 1 ||
+       FAILED(IShellItemArray_GetItemAt(This->psia_selection, 0, &psi)))
+        return NULL;
+
+    if(is_folder_item(psi))
+        return psi;
+
+    IShellItem_Release(psi);
+    return NULL;
+}
+
+/* Like on Windows, opening a folder in the list shows what is in it. The file name stays. */
+static BOOL open_selected_folder(FileDialogImpl *This)
+{
+    IShellItem *psi = get_selected_folder(This);
+    HRESULT hr;
+
+    if(!psi)
+        return FALSE;
+
+    This->folder_selected = FALSE;
+    hr = IExplorerBrowser_BrowseToObject(This->peb, (IUnknown*)psi, SBSP_DEFBROWSER);
+    if(FAILED(hr))
+        ERR("Failed to browse to the selected folder: %08lx\n", hr);
+
+    IShellItem_Release(psi);
+    return TRUE;
+}
+#endif
+
 static void fill_filename_from_selection(FileDialogImpl *This)
 {
     IShellItem *psi;
@@ -515,7 +568,14 @@ static void fill_filename_from_selection(FileDialogImpl *This)
             if(SUCCEEDED(hr) &&
                (( (This->options & FOS_PICKFOLDERS) && !(attr & SFGAO_FOLDER)) ||
                 (!(This->options & FOS_PICKFOLDERS) &&  (attr & SFGAO_FOLDER))))
+#ifdef __REACTOS__
+            {
+                IShellItem_Release(psi);
                 continue;
+            }
+#else
+                continue;
+#endif
 
             hr = IShellItem_GetDisplayName(psi, (This->options & FOS_PICKFOLDERS) ? SIGDN_FILESYSPATH : SIGDN_PARENTRELATIVEPARSING, &names[valid_count]);
             if(SUCCEEDED(hr))
@@ -2238,6 +2298,10 @@ static LRESULT on_wm_destroy(FileDialogImpl *This)
 
 static LRESULT on_idok(FileDialogImpl *This)
 {
+#ifdef __REACTOS__
+    if(This->folder_selected && open_selected_folder(This))
+        return FALSE;
+#endif
     TRACE("%p\n", This);
 
     if(SUCCEEDED(on_default_action(This)))
@@ -2349,6 +2413,13 @@ static LRESULT on_wm_command(FileDialogImpl *This, WPARAM wparam, LPARAM lparam)
     case IDC_NAVFORWARD:      return on_browse_forward(This);
     case IDC_FILETYPE:        return on_command_filetype(This, wparam, lparam);
     case IDC_NAVUP:           return on_browse_up(This);
+#ifdef __REACTOS__
+    case IDC_FILENAME:
+        /* The user went on to the name, so that is what counts */
+        if(HIWORD(wparam) == EN_CHANGE || HIWORD(wparam) == EN_SETFOCUS)
+            This->folder_selected = FALSE;
+        break;
+#endif
     default:                  TRACE("Unknown command.\n");
     }
     return FALSE;
@@ -3638,6 +3709,11 @@ static HRESULT WINAPI ICommDlgBrowser3_fnOnDefaultCommand(ICommDlgBrowser3 *ifac
     HRESULT hr;
     TRACE("%p (%p)\n", This, shv);
 
+#ifdef __REACTOS__
+    if(open_selected_folder(This))
+        return S_OK;
+#endif
+
     hr = on_default_action(This);
 
     if(SUCCEEDED(hr))
@@ -3657,6 +3733,9 @@ static HRESULT WINAPI ICommDlgBrowser3_fnOnStateChange(ICommDlgBrowser3 *iface,
     switch(uChange)
     {
     case CDBOSC_SELCHANGE:
+#ifdef __REACTOS__
+        This->folder_selected = FALSE;
+#endif
         if(This->psia_selection)
         {
             IShellItemArray_Release(This->psia_selection);
@@ -3671,6 +3750,17 @@ static HRESULT WINAPI ICommDlgBrowser3_fnOnStateChange(ICommDlgBrowser3 *iface,
             if(SUCCEEDED(hr))
             {
                 fill_filename_from_selection(This);
+#ifdef __REACTOS__
+                if(!(This->options & FOS_PICKFOLDERS))
+                {
+                    IShellItem *folder = get_selected_folder(This);
+                    if(folder)
+                    {
+                        This->folder_selected = TRUE;
+                        IShellItem_Release(folder);
+                    }
+                }
+#endif
                 events_OnSelectionChange(This);
             }
 

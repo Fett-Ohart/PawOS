@@ -178,6 +178,7 @@ typedef enum _FILE_SYSTEM_TYPE
     FS_TYPE_REISERFS,
     FS_TYPE_FFS,
     FS_TYPE_FATX,
+    FS_TYPE_EXFAT,
 } FILE_SYSTEM_TYPE, *PFILE_SYSTEM_TYPE;
 
 /* FS Recognizer State */
@@ -228,6 +229,13 @@ FsRecUdfsFsControl(
 NTSTATUS
 NTAPI
 FsRecExtFsControl(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp
+);
+
+NTSTATUS
+NTAPI
+FsRecExfatFsControl(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp
 );

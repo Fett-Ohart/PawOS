@@ -1,0 +1,9 @@
+; PawOS Backup: makes a copy every day
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\PawBackup","DisplayName",0x00000000,"PawOS Backup"
+HKLM,"SYSTEM\CurrentControlSet\Services\PawBackup","Description",0x00000000,"Keeps a copy of your computer every day, so you can go back to it."
+HKLM,"SYSTEM\CurrentControlSet\Services\PawBackup","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\PawBackup","ImagePath",0x00020000,"%SystemRoot%\system32\pawbackup.exe /service"
+HKLM,"SYSTEM\CurrentControlSet\Services\PawBackup","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\PawBackup","Start",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\PawBackup","Type",0x00010001,0x00000010

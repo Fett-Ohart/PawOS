@@ -23,6 +23,9 @@ typedef struct _CONSOLE_INIT_INFO
     PWCHAR CurDir;
 } CONSOLE_INIT_INFO, *PCONSOLE_INIT_INFO;
 
+VOID
+ConsoleFreeUnicodeString(IN PUNICODE_STRING UnicodeString);
+
 VOID NTAPI
 ConSrvInitConsoleSupport(VOID);
 

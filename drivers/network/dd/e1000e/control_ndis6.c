@@ -85,12 +85,11 @@ E1000MiniportRestart(
 
     DPRINT1("E1000: MiniportRestart\n");
 
-    /* Check that we were paused */
-    if (!(InterlockedCompareExchange(&Adapter->Flags, 0, 0) & E1000_FLAG_ADAPTER_PAUSED))
-    {
-        DPRINT("E1000: MiniportRestart called but not paused\n");
-        return NDIS_STATUS_FAILURE;
-    }
+    /*
+     * NDIS counts a freshly initialized adapter as paused and restarts it when the
+     * first protocol binds. We never set the flag in that case, so a missing flag
+     * is no error: failing here would keep every protocol from binding.
+     */
 
     /* Re-enable transmit engine */
     if (Adapter->IoBase != NULL)

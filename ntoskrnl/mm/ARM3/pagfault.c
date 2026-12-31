@@ -225,9 +225,13 @@ MiCheckForUserStackOverflow(IN PVOID Address,
         return STATUS_PAGE_FAULT_GUARD_PAGE;
     }
 
-    /* Fail, we couldn't move the guard page */
-    DPRINT1("Guard page failure: %lx\n", Status);
-    ASSERT(FALSE);
+    /* The guard page can't move: no memory is left for this stack, not even
+     * from the part kept back for stacks (see MiAllocateVirtualMemory), or the
+     * program has not reserved the page below. That is the trouble of this
+     * thread alone, so end its stack here: the faulting page stays the last
+     * one (StackLimit says so already), and the thread gets the exception. */
+    DPRINT1("The stack of %.16s cannot grow at %p: %lx\n",
+            PsGetCurrentProcess()->ImageFileName, Address, Status);
     return STATUS_STACK_OVERFLOW;
 }
 
@@ -2481,7 +2485,7 @@ UserFault:
      * dirties memory faster than it can be written out has to be made to
      * wait somewhere, and this is the only place where waiting is free of
      * consequence. */
-    MmThrottleForPager();
+    MmThrottleForPager(FALSE);
 
     /* Lock the working set */
     MiLockProcessWorkingSet(CurrentProcess, CurrentThread);

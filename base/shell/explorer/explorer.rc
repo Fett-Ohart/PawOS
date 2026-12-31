@@ -79,6 +79,7 @@ BEGIN
     IDS_PAWSTART_LOGOFF "Log off"
     IDS_PAWSTART_POWER "Shut down or restart"
     IDS_PAWSTART_DEVICES "Devices"
+    IDS_PAWSTART_GAMES "Games"
     IDS_PAWSTART_RUN "Run..."
     IDS_PAWSTART_HELP "Help"
     IDS_PAWSTART_OPEN "&Open"

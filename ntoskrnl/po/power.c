@@ -354,6 +354,37 @@ PopSetSystemPowerStateTraverse(PDEVICE_NODE DeviceNode,
 #endif
 }
 
+typedef struct _POP_DEVICE_LIST
+{
+    PDEVICE_OBJECT *Devices;
+    ULONG Count;
+    ULONG Capacity;
+} POP_DEVICE_LIST, *PPOP_DEVICE_LIST;
+
+/* Counts the devices while there is no list yet, and fills the list (with references) after that */
+static
+NTSTATUS
+PopCollectDeviceTraverse(
+    _In_ PDEVICE_NODE DeviceNode,
+    _In_ PVOID Context)
+{
+    PPOP_DEVICE_LIST List = Context;
+
+    if (DeviceNode == IopRootDeviceNode)
+        return STATUS_SUCCESS;
+
+    if (List->Devices != NULL)
+    {
+        if (List->Count >= List->Capacity)
+            return STATUS_SUCCESS;
+        ObReferenceObject(DeviceNode->PhysicalDeviceObject);
+        List->Devices[List->Count] = DeviceNode->PhysicalDeviceObject;
+    }
+    List->Count++;
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 NTAPI
 PopSetSystemPowerState(SYSTEM_POWER_STATE PowerState, POWER_ACTION PowerAction)
@@ -363,6 +394,7 @@ PopSetSystemPowerState(SYSTEM_POWER_STATE PowerState, POWER_ACTION PowerAction)
     NTSTATUS Status;
     DEVICETREE_TRAVERSE_CONTEXT Context;
     POWER_STATE_TRAVERSE_CONTEXT PowerContext;
+    POP_DEVICE_LIST DeviceList;
 
     Status = IopGetSystemPowerDeviceObject(&DeviceObject);
     if (!NT_SUCCESS(Status))
@@ -397,13 +429,51 @@ PopSetSystemPowerState(SYSTEM_POWER_STATE PowerState, POWER_ACTION PowerAction)
         DPRINT1("Query system power state failed; changing state anyway\n");
     }
 
-    /* Set system power change */
+    /* Set system power change. The tree walk visits a parent before its children, but a device
+       must power down while the bus it hangs on still works (a USB stick before its hub, the
+       hub before the controller), so note the devices first and go through them backwards. */
+    RtlZeroMemory(&DeviceList, sizeof(DeviceList));
     IopInitDeviceTreeTraverseContext(&Context,
                                      IopRootDeviceNode,
-                                     PopSetSystemPowerStateTraverse,
-                                     &PowerContext);
-
+                                     PopCollectDeviceTraverse,
+                                     &DeviceList);
     IopTraverseDeviceTree(&Context);
+
+    DeviceList.Devices = ExAllocatePoolWithTag(NonPagedPool,
+                                               max(DeviceList.Count, 1) * sizeof(PDEVICE_OBJECT),
+                                               'dPoP');
+    if (DeviceList.Devices != NULL)
+    {
+        DeviceList.Capacity = DeviceList.Count;
+        DeviceList.Count = 0;
+        IopInitDeviceTreeTraverseContext(&Context,
+                                         IopRootDeviceNode,
+                                         PopCollectDeviceTraverse,
+                                         &DeviceList);
+        IopTraverseDeviceTree(&Context);
+
+        while (DeviceList.Count != 0)
+        {
+            PDEVICE_OBJECT Pdo = DeviceList.Devices[--DeviceList.Count];
+            PDEVICE_NODE DeviceNode = IopGetDeviceNode(Pdo);
+
+            /* The device may have been pulled out in the meantime */
+            if (DeviceNode != NULL)
+                PopSetSystemPowerStateTraverse(DeviceNode, &PowerContext);
+            ObDereferenceObject(Pdo);
+        }
+
+        ExFreePoolWithTag(DeviceList.Devices, 'dPoP');
+    }
+    else
+    {
+        /* No memory for the list: any order is better than none */
+        IopInitDeviceTreeTraverseContext(&Context,
+                                         IopRootDeviceNode,
+                                         PopSetSystemPowerStateTraverse,
+                                         &PowerContext);
+        IopTraverseDeviceTree(&Context);
+    }
 
     if (!PopAcpiPresent) return STATUS_NOT_IMPLEMENTED;
 

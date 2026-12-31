@@ -668,7 +668,40 @@ ExecuteAsync(PARSED_COMMAND *Cmd)
 
     /* Build the parameter string to pass to cmd.exe */
     ParamsEnd = _stpcpy(CmdParams, _T("/S/D/C\""));
-    ParamsEnd = UnparseCommand(Cmd, ParamsEnd, &CmdParams[CMDLINE_LENGTH - 2]);
+    if (Cmd->Type == C_COMMAND && bDelayedExpansion)
+    {
+        /*
+         * The new CMD has delayed expansion turned off, and doesn't know our
+         * FOR variables. As on Windows, a lone command gets its !variables!
+         * expanded here; a block in parentheses passes them on as they are.
+         */
+        PARSED_COMMAND Redirections = *Cmd;
+        TCHAR Empty[] = _T("");
+        PTSTR Part;
+        INT i;
+
+        for (i = 0; i < 2; ++i)
+        {
+            Part = DoDelayedExpansion(i ? Cmd->Command.Rest : Cmd->Command.First);
+            if (!Part)
+                return NULL;
+            if (_tcslen(Part) > (size_t)(&CmdParams[CMDLINE_LENGTH - 2] - ParamsEnd))
+            {
+                cmd_free(Part);
+                error_out_of_memory();
+                return NULL;
+            }
+            ParamsEnd = _stpcpy(ParamsEnd, Part);
+            cmd_free(Part);
+        }
+        Redirections.Command.First[0] = _T('\0');
+        Redirections.Command.Rest = Empty;
+        ParamsEnd = UnparseCommand(&Redirections, ParamsEnd, &CmdParams[CMDLINE_LENGTH - 2]);
+    }
+    else
+    {
+        ParamsEnd = UnparseCommand(Cmd, ParamsEnd, &CmdParams[CMDLINE_LENGTH - 2]);
+    }
     if (!ParamsEnd)
     {
         error_out_of_memory();
