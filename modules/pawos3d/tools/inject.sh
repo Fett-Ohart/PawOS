@@ -10,5 +10,5 @@ for p in ntdll/ntdll win32/kernel32/kernel32 win32/kernel32/kernel32_vista/kerne
  for h in "o2 System32" "o2/wow64-guest SysWOW64"; do set -- $h
   mdir -b -i $i ::/ReactOS/$2/$n >/dev/null 2>&1 && mcopy -o -i $i $1/dll/$p.dll ::/ReactOS/$2/$n && echo "$2/$n"; done; done
 for x in user32/user32 user32_vista/user32_vista $U; do n=$(basename $x).dll; mdir -b -i $i ::/ReactOS/System32/$n >/dev/null 2>&1 && mcopy -o -i $i o2/win32ss/user/$x.dll ::/ReactOS/System32/$n && echo "System32/$n"; done
-for t in /tmp/sayfile.exe /tmp/stacks.exe /tmp/th.exe /tmp/tokencheck64.exe /tmp/tokencheck32.exe; do [ -f $t ] && mcopy -o -i $i $t ::/$(basename $t); done
+for t in /tmp/sayfile.exe /tmp/stacks.exe /tmp/p64.exe /tmp/w64.exe /tmp/w32.exe; do [ -f $t ] && mcopy -o -i $i $t ::/$(basename $t); done
 mcopy -o -i $i o2/win32ss/win32u/win32u.dll ::/ReactOS/System32/win32u.dll

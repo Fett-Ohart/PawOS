@@ -45,6 +45,12 @@ Steam's window is Chromium 126. It runs its helpers locked down, and asks far mo
 - **The list of running programs.** `tlhelp32.h` had 32-bit sizes in it (`th32DefaultHeapID`, the heap entries), so `Process32FirstW` refused every 64-bit program built with the normal headers,
   and the older `Process32First` cut the names. The bug came from ReactOS. `tests/proclist.c` shows it.
 
+- **Cancelling a wait.** `UnregisterWaitEx` has to set the event it is given, always. Ours only did when the callback ran at that very moment, so Chromium's main thread waited forever.
+  Rewritten in `sdk/lib/rtl/wait.c`, without the races the old one had. The bug came from ReactOS. `tests/waitreg.c` shows it: 3 wrong before, 0 after.
+- **Patching a system function took away the next page's right to run.** Writing to a copy-on-write page changed the rights of 4 KB counted from the written address, not of its page, so the change
+  spilled over (`MmAccessFaultSectionView`). Every program that hooks functions can meet this: browsers, game overlays, mod loaders. The bug came from ReactOS.
+  `tests/patchchild.c`: 5 wrong before, 0 after.
+
 `tests/tokencheck.c` makes the two kinds of token and starts a child with each: 0 wrong in 64-bit and in 32-bit.
 
 In the sandbox where this was tested all secure traffic is re-signed by a gateway, so its certificate was added to the test VM by hand. A normal PC doesn't need that.
