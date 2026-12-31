@@ -55,7 +55,7 @@ DoSystemShutdown(
     if (!pShutdownParams->bShuttingDown)
         return TRUE;
 
-    Success = ExitWindowsEx((pShutdownParams->bRebootAfterShutdown ? EWX_REBOOT : EWX_SHUTDOWN) |
+    Success = ExitWindowsEx((pShutdownParams->bRebootAfterShutdown ? EWX_REBOOT : EWX_POWEROFF) |
                             (pShutdownParams->bForceAppsClosed ? EWX_FORCE : 0),
                              pShutdownParams->dwReason);
     if (!Success)
