@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include <math.h>
 #include "canvas.h"
 
 /* How far a pixel's middle is outside (+) or inside (-) a box with round corners */

@@ -88,3 +88,79 @@ BEGIN
     IDS_ZONES_NONE "No windows to save"
     IDS_ZONES_NONELINE "Put some windows where you like them first."
 END
+
+STRINGTABLE
+BEGIN
+    IDS_NAME_TITLE "Rename files"
+    IDS_NAME_CHANGE "%u will get a new name"
+    IDS_NAME_WRONG "%u can't have that name, see the red ones"
+    IDS_NAME_FAILED "Nothing was renamed, because ""%s"" couldn't be:\n\n%s"
+    IDS_NAME_DONE "Done, %u renamed"
+    IDS_NAME_UNDONE "Your old names are back"
+    IDS_NAME_CLOSE "Close"
+    IDS_NAME_OLD "Name now"
+    IDS_NAME_NEW "New name"
+    IDS_NAME_BAD "[not allowed]"
+    IDS_NAME_TWICE "[twice]"
+    IDS_NAME_TAKEN "[taken]"
+    IDS_NAME_LETTERS "Leave as they are"
+    IDS_NAME_LETTERS+1 "all small"
+    IDS_NAME_LETTERS+2 "ALL BIG"
+    IDS_NAME_LETTERS+3 "First Letters Big"
+END
+
+IDD_RENAME DIALOGEX 0, 0, 380, 262
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Rename files"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "&New name:", -1, 8, 11, 58, 9
+    EDITTEXT IDC_NAME_PATTERN, 68, 8, 200, 14, ES_AUTOHSCROLL
+    LTEXT "Start a&t:", -1, 280, 11, 42, 9
+    EDITTEXT IDC_NAME_START, 324, 8, 48, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT "Try: Beach trip ##.  # is a number, * is the name it has now. Empty keeps the names.", -1, 68, 25, 304, 9
+    LTEXT "&Replace:", -1, 8, 43, 58, 9
+    EDITTEXT IDC_NAME_FIND, 68, 40, 120, 14, ES_AUTOHSCROLL
+    LTEXT "&with:", -1, 198, 43, 30, 9
+    EDITTEXT IDC_NAME_REPLACE, 230, 40, 142, 14, ES_AUTOHSCROLL
+    LTEXT "&Letters:", -1, 8, 63, 58, 9
+    COMBOBOX IDC_NAME_LETTERS, 68, 60, 120, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX "&Big and small letters matter", IDC_NAME_CASE, 230, 61, 142, 12
+    CONTROL "", IDC_NAME_LIST, "SysListView32", LVS_REPORT | LVS_OWNERDATA | LVS_NOSORTHEADER | LVS_SINGLESEL | WS_BORDER | WS_TABSTOP, 8, 80, 364, 152
+    LTEXT "", IDC_NAME_STATUS, 8, 244, 160, 9
+    PUSHBUTTON "&Undo", IDC_NAME_UNDO, 172, 240, 62, 15
+    DEFPUSHBUTTON "Rename", IDOK, 241, 240, 62, 15
+    PUSHBUTTON "Cancel", IDCANCEL, 310, 240, 62, 15
+END
+
+STRINGTABLE
+BEGIN
+    IDS_SMALL_TITLE "Make smaller copies"
+    IDS_SMALL_COUNT "Pictures: %u"
+    IDS_SMALL_WORKING "%u of %u"
+    IDS_SMALL_DONE "Done! They're in the folder ""Smaller pictures""."
+    IDS_SMALL_SOME "%u of %u worked. The others couldn't be read or saved."
+    IDS_SMALL_FOLDER "Smaller pictures"
+    IDS_SMALL_SHOW "Show them"
+    IDS_SMALL_CLOSE "Close"
+END
+
+IDD_SMALLER DIALOGEX 0, 0, 240, 158
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Make smaller copies"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "How many dots should the long side have?", -1, 10, 9, 220, 9
+    AUTORADIOBUTTON "&800, for a quick message", IDC_SMALL_800, 16, 23, 210, 11, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "&1280, for mail", IDC_SMALL_1280, 16, 36, 210, 11
+    AUTORADIOBUTTON "1&920, fills most screens", IDC_SMALL_1920, 16, 49, 210, 11
+    AUTORADIOBUTTON "&My own:", IDC_SMALL_OWN, 16, 63, 50, 11
+    EDITTEXT IDC_SMALL_SIZE, 70, 61, 44, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT "Your own pictures stay as they are. Notes that a camera hides in photos, such as the place, are left out of the copies.", -1, 10, 82, 220, 18
+    CONTROL "", IDC_SMALL_BAR, "msctls_progress32", 0, 10, 106, 220, 8
+    LTEXT "", IDC_SMALL_STATUS, 10, 119, 220, 9
+    DEFPUSHBUTTON "Make copies", IDOK, 90, 136, 68, 15, WS_GROUP
+    PUSHBUTTON "Cancel", IDCANCEL, 162, 136, 68, 15
+END

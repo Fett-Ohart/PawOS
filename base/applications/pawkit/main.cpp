@@ -16,6 +16,7 @@
 #include "find.h"
 #include "clip.h"
 #include "zones.h"
+#include "renamebox.h"
 
 #define WM_DRIVE_READ   (WM_APP + 100)
 #define WM_ANSWER       (WM_APP + 101)
@@ -103,6 +104,8 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
         case WM_COPYDATA:
         {
             const COPYDATASTRUCT *data = (const COPYDATASTRUCT *)lParam;
+            if (data->dwData == PAWKIT_RENAME)
+                return Rename_Open((LPCWSTR)data->lpData, data->cbData / sizeof(WCHAR));
             if (data->dwData != PAWKIT_ASK || data->cbData != sizeof(PAWKITASK))
                 return FALSE;
             CAsk *ask = new CAsk;
