@@ -1349,6 +1349,7 @@ CcFlushCache (
     OUT PIO_STATUS_BLOCK IoStatus)
 {
     PROS_SHARED_CACHE_MAP SharedCacheMap;
+    PFILE_OBJECT CacheFileObject;
     LONGLONG FlushStart, FlushEnd;
     NTSTATUS Status;
     KIRQL OldIrql;
@@ -1362,15 +1363,17 @@ CcFlushCache (
         goto quit;
     }
 
-    /*
-     * Keep the shared cache map alive while we use it. When the last handle to
-     * the file is closed on another processor in the meantime, it would be
-     * freed under us, together with the lock we may be waiting for.
-     */
+    /* Closing the last file must not free the shared map underneath this flush,
+     * nor close its file object: take part in the count, as the lazy writer
+     * and CcPurgeCacheSection do. */
     OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
     SharedCacheMap = SectionObjectPointers->SharedCacheMap;
     if (SharedCacheMap)
+    {
         SharedCacheMap->OpenCount++;
+        CacheFileObject = SharedCacheMap->FileObject;
+        ObReferenceObject(CacheFileObject);
+    }
     KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
 
     if (!SharedCacheMap)
@@ -1397,7 +1400,7 @@ CcFlushCache (
         FlushStart = FileOffset->QuadPart;
         Status = RtlLongLongAdd(FlushStart, Length, &FlushEnd);
         if (!NT_SUCCESS(Status))
-            goto dereference;
+            goto release;
     }
     else
     {
@@ -1527,11 +1530,15 @@ CcFlushCache (
 
     KeReleaseGuardedMutex(&SharedCacheMap->FlushCacheLock);
 
-dereference:
+release:
     OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+    ASSERT(SharedCacheMap->OpenCount != 0);
     if (--SharedCacheMap->OpenCount == 0)
-        CcRosDeleteFileCache(SharedCacheMap->FileObject, SharedCacheMap, &OldIrql);
+        CcRosDeleteFileCache(CacheFileObject, SharedCacheMap, &OldIrql);
     KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+
+    /* The caller may hold locks of the file system, so don't close from here */
+    ObDereferenceObjectDeferDelete(CacheFileObject);
 
 quit:
     if (IoStatus)
