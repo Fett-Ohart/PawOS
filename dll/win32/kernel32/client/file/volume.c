@@ -186,6 +186,11 @@ IsThisARootDirectory(IN HANDLE VolumeHandle,
         ULONG ReturnedLength;
         UNICODE_STRING LinkTarget;
         OBJECT_ATTRIBUTES ObjectAttributes;
+        static const UNICODE_STRING UncPrefix = RTL_CONSTANT_STRING(L"\\??\\UNC\\");
+
+        /* \\server\share\ is a root without being a symbolic link */
+        if (VolumeHandle && RtlPrefixUnicodeString(&UncPrefix, NtPathName, TRUE))
+            return TRUE;
 
         NtPathName->Length -= sizeof(WCHAR);
 

@@ -15,6 +15,7 @@
 #include <windef.h>
 #include <winbase.h>
 #include <winnls.h>
+#include <winreg.h>
 #include <wincon.h>
 #include <winsvc.h>
 #include <winnetwk.h>

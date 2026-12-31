@@ -481,6 +481,11 @@
 #define IDS_PAWSIDE_FIND            0x41C4
 #define IDS_PAWSIDE_SHARED          0x41C5
 #define IDS_PAWFIND_WORDS           0x41D0  /* up to 0x41DF: file, "=", words that people may look for */
+/* PawOS: My Network Places. 16864 and 16866 also in res/rgs/mycomputer.rgs and networkplaces.rgs */
+#define IDS_PAWNET_MAP              0x41E0
+#define IDS_PAWNET_ON               0x41E1
+#define IDS_PAWNET_UNMAP            0x41E2
+#define IDS_PAWNET_FAILED           0x41E3
 
 /* Properties dialog */
 #define IDD_FILE_PROPERTIES        8

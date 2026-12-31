@@ -17,6 +17,7 @@ VOID InitializeListView(HWND hDlg)
     HWND hListView = GetDlgItem(hDlg, IDC_CONNECTEDDRIVELIST);
     LV_COLUMN column;
     WCHAR szLetter[100], szPath[100];
+    RECT rcList;
 
     if (hListView == NULL)
         return;
@@ -24,14 +25,17 @@ VOID InitializeListView(HWND hDlg)
     LoadStringW(hInstance, IDS_DRIVE_LETTER, szLetter, _countof(szLetter));
     LoadStringW(hInstance, IDS_NETWORK_PATH, szPath, _countof(szPath));
 
+    /* A fifth for the letter and the rest for the path, so it fits with large letters too */
+    GetClientRect(hListView, &rcList);
+
     column.mask = LVCF_WIDTH | LVCF_TEXT;
     column.pszText = szLetter;
-    column.cx = MulDiv(75, GetSystemMetrics(SM_CXSMICON), 16);
+    column.cx = rcList.right / 5;
     ListView_InsertColumn(hListView, 0, &column);
 
     column.mask = LVCF_WIDTH | LVCF_TEXT;
     column.pszText = szPath;
-    column.cx = MulDiv(150, GetSystemMetrics(SM_CXSMICON), 16);
+    column.cx = rcList.right - rcList.right / 5 - GetSystemMetrics(SM_CXVSCROLL);
     ListView_InsertColumn(hListView, 1, &column);
 }
 
@@ -97,7 +101,7 @@ VOID EnumerateConnectedDrives(HWND hDlg)
                 ZeroMemory(&item, sizeof(item));
                 item.mask = LVIF_TEXT | LVIF_IMAGE;
                 item.iImage = 0;
-                item.pszText = lpCur->lpLocalName;
+                item.pszText = lpCur->lpLocalName ? lpCur->lpLocalName : L"";
                 item.lParam = 0;
                 item.iItem = ListView_InsertItem(hListView, &item);
                 ListView_SetItemText(hListView, item.iItem, 1, lpCur->lpRemoteName);
@@ -135,21 +139,44 @@ VOID UpdateButtonStatus(WPARAM wParam, LPARAM lParam, HWND hDlg)
     }
 }
 
-DWORD DisconnectDriveExit(HWND hDlg)
+static VOID DisconnectDriveExit(HWND hDlg)
 {
-    TCHAR driveLetter[10];
-    HRESULT hr;
+    WCHAR szDrive[10], szRemote[MAX_PATH], szText[300], szCaption[100], szFormat[300];
     HWND hListView = GetDlgItem(hDlg, IDC_CONNECTEDDRIVELIST);
-    INT nItem = ListView_GetNextItem(hListView, -1, LVNI_SELECTED);
+    INT nItem = -1;
 
-    if (nItem == -1)
-        return 0;
+    while ((nItem = ListView_GetNextItem(hListView, -1, LVNI_SELECTED)) != -1)
+    {
+        PCWSTR pszName = szDrive;
+        DWORD dwErr;
 
-    ListView_GetItemText(hListView, nItem, 0, driveLetter, _countof(driveLetter));
-    hr = WNetCancelConnection2(driveLetter, CONNECT_UPDATE_PROFILE, FALSE);
+        ListView_GetItemText(hListView, nItem, 0, szDrive, _countof(szDrive));
+        ListView_GetItemText(hListView, nItem, 1, szRemote, _countof(szRemote));
+        if (!szDrive[0])
+            pszName = szRemote;
+
+        dwErr = WNetCancelConnection2W(pszName, CONNECT_UPDATE_PROFILE, FALSE);
+        if (dwErr == WN_OPEN_FILES)
+        {
+            LoadStringW(hInstance, IDS_MAP_OPENFILES, szFormat, _countof(szFormat));
+            LoadStringW(hInstance, IDS_DIALOG_CAPTION, szCaption, _countof(szCaption));
+            StringCchPrintfW(szText, _countof(szText), szFormat, pszName);
+            if (MessageBoxW(hDlg, szText, szCaption, MB_YESNO | MB_ICONWARNING) == IDYES)
+                dwErr = WNetCancelConnection2W(pszName, CONNECT_UPDATE_PROFILE, TRUE);
+            else
+                return;
+        }
+        if (dwErr != WN_SUCCESS)
+            WARN("Disconnecting %s: %lu\n", debugstr_w(pszName), dwErr);
+        if (szDrive[0])
+        {
+            StringCchCatW(szDrive, _countof(szDrive), L"\\");
+            SHChangeNotify(SHCNE_DRIVEREMOVED, SHCNF_PATHW, szDrive, NULL);
+        }
+        ListView_DeleteItem(hListView, nItem);
+    }
 
     EndDialog(hDlg, ID_OK);
-    return hr;
 }
 
 static INT_PTR CALLBACK DisconnectDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -192,6 +219,26 @@ static INT_PTR CALLBACK DisconnectDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, L
 
 HRESULT WINAPI SHDisconnectNetDrives(PVOID Unused)
 {
+    NETRESOURCEW Buffer[64];
+    DWORD dwCount = 1, dwSize = sizeof(Buffer);
+    HANDLE hEnum;
+
+    /* Nothing connected? Say so, an empty list only puzzles people. */
+    if (WNetOpenEnumW(RESOURCE_CONNECTED, RESOURCETYPE_DISK, 0, NULL, &hEnum) == WN_SUCCESS)
+    {
+        DWORD dwErr = WNetEnumResourceW(hEnum, &dwCount, Buffer, &dwSize);
+        WNetCloseEnum(hEnum);
+        if (dwErr == WN_NO_MORE_ENTRIES)
+        {
+            WCHAR szText[200], szCaption[100];
+
+            LoadStringW(hInstance, IDS_NO_DRIVES, szText, _countof(szText));
+            LoadStringW(hInstance, IDS_DIALOG_CAPTION, szCaption, _countof(szCaption));
+            MessageBoxW(NULL, szText, szCaption, MB_OK | MB_ICONINFORMATION);
+            return S_OK;
+        }
+    }
+
     DialogBoxW(hInstance, MAKEINTRESOURCEW(IDD_DISCONNECTDRIVES), NULL, DisconnectDlgProc);
     return S_OK;
 }

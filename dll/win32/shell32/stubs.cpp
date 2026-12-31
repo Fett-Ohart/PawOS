@@ -450,7 +450,7 @@ PifMgr_SetProperties(HANDLE hHandle, LPCSTR lpName, LPCVOID lpUnknown, INT iUnkn
 }
 
 /*
- * Unimplemented
+ * The "Map Network Drive" window, maybe with a folder already chosen
  */
 EXTERN_C HRESULT
 WINAPI
@@ -459,8 +459,17 @@ SHStartNetConnectionDialogW(
     _In_ LPCWSTR pszRemoteName,
     _In_ DWORD dwType)
 {
-    FIXME("SHStartNetConnectionDialogW() stub\n");
-    return E_FAIL;
+    WCHAR szRemote[MAX_PATH];
+    NETRESOURCEW Resource = { 0 };
+    CONNECTDLGSTRUCTW Dialog = { sizeof(Dialog), hwnd, &Resource };
+
+    if (!pszRemoteName || !*pszRemoteName)
+        return WNetConnectionDialog(hwnd, dwType) == WN_SUCCESS ? S_OK : S_FALSE;
+
+    StringCchCopyW(szRemote, _countof(szRemote), pszRemoteName);
+    Resource.dwType = dwType;
+    Resource.lpRemoteName = szRemote;
+    return WNetConnectionDialog1W(&Dialog) == WN_SUCCESS ? S_OK : S_FALSE;
 }
 
 /*
@@ -560,8 +569,7 @@ SHNetConnectionDialog(HWND hwndOwner,
                       LPCWSTR lpstrRemoteName,
                       DWORD dwType)
 {
-    FIXME("SHNetConnectionDialog() stub\n");
-    return ERROR_INVALID_PARAMETER;
+    return SUCCEEDED(SHStartNetConnectionDialogW(hwndOwner, lpstrRemoteName, dwType));
 }
 
 /*

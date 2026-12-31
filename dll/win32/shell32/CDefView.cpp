@@ -3054,19 +3054,21 @@ LRESULT CDefView::OnChangeNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &
 
     // Translate child IDLs.
     // SHSimpleIDListFromPathW creates fake PIDLs (lacking some attributes)
+    // PawOS: only My Computer itself is a special folder here, not a drive in it. A new drive
+    // put a second My Computer on the desktop.
     HRESULT hr;
     PITEMID_CHILD child0 = NULL, child1 = NULL;
     CComHeapPtr<ITEMIDLIST_RELATIVE> pidl0Temp, pidl1Temp;
     if (lEvent != SHCNE_UPDATEIMAGE && lEvent < SHCNE_EXTENDED_EVENT)
     {
-        if (_ILIsSpecialFolder(Pidls[0]) || ILIsParentOrSpecialParent(m_pidlParent, Pidls[0]))
+        if ((_ILIsSpecialFolder(Pidls[0]) && _ILIsPidlSimple(Pidls[0])) || ILIsParentOrSpecialParent(m_pidlParent, Pidls[0]))
         {
             child0 = ILFindLastID(Pidls[0]);
             hr = SHGetRealIDL(m_pSFParent, child0, &pidl0Temp);
             if (SUCCEEDED(hr))
                 child0 = pidl0Temp;
         }
-        if (_ILIsSpecialFolder(Pidls[1]) || ILIsParentOrSpecialParent(m_pidlParent, Pidls[1]))
+        if ((_ILIsSpecialFolder(Pidls[1]) && _ILIsPidlSimple(Pidls[1])) || ILIsParentOrSpecialParent(m_pidlParent, Pidls[1]))
         {
             child1 = ILFindLastID(Pidls[1]);
             hr = SHGetRealIDL(m_pSFParent, child1, &pidl1Temp);

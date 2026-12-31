@@ -1,0 +1,8 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_CONNECT_TO      "Connect to %s"
+    IDS_ASK_PASSWORD    "%s wants to know who you are. Use the name and password of that computer or server."
+    IDS_WRONG_PASSWORD  "%s didn't accept that name or password. Give it another try."
+END
