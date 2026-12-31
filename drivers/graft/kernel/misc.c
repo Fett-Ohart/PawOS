@@ -27,6 +27,9 @@
 
 /* ---- The log ---- */
 
+static bool talkative; /* the option graft.talkative=1: debug messages too. Which ones, the driver's own options say, such as drm.debug=0x6 */
+__module_param_call("graft.", talkative, &param_ops_bool, &talkative, 0, -1, 0);
+
 int _printk(const char *fmt, ...)
 {
 	char line[400];
@@ -37,7 +40,7 @@ int _printk(const char *fmt, ...)
 	n = vscnprintf(line, sizeof(line), fmt, a);
 	va_end(a);
 	while (p[0] == KERN_SOH_ASCII && p[1]) {
-		if (p[1] == '7') return n; /* debug */
+		if (p[1] == '7' && !talkative) return n; /* debug */
 		p += 2;
 	}
 	host_log(p);

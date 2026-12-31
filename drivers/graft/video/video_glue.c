@@ -30,8 +30,8 @@ static void DescribeMode(const CARD *Card, ULONG i, PVIDEO_MODE_INFORMATION Info
     Info->ModeIndex = i;
     Info->VisScreenWidth = Info->VideoMemoryBitmapWidth = Card->Modes[i].width;
     Info->VisScreenHeight = Info->VideoMemoryBitmapHeight = Card->Modes[i].height;
-    /* Linux decides the real pitch when the mode is set. For 32-bit pictures it's this one, SetMode checks. */
-    Info->ScreenStride = Card->Modes[i].width * 4;
+    /* What we'll ask Linux for. SetMode checks that it took it. */
+    Info->ScreenStride = Card->Modes[i].pitch;
     Info->NumberOfPlanes = 1;
     Info->BitsPerPlane = 32;
     Info->Frequency = Card->Modes[i].hz;
@@ -116,7 +116,7 @@ static VP_STATUS SetMode(CARD *Card, ULONG Mode)
 
     if (i >= Card->ModeCount) return ERROR_INVALID_PARAMETER;
     if (kpi_drm_set_mode(Card->Kpi, Card->Modes[i].width, Card->Modes[i].height, 32, &Card->Screen)) return ERROR_INVALID_PARAMETER;
-    if (Card->Screen.pitch != Card->Modes[i].width * 4)
+    if (Card->Screen.pitch != Card->Modes[i].pitch)
     {
         host_log("graft: unexpected picture pitch\n");
         return ERROR_INVALID_PARAMETER;
@@ -133,6 +133,13 @@ static VP_STATUS MapMemory(CARD *Card, PVIDEO_MEMORY In, PVIDEO_MEMORY_INFORMATI
     VP_STATUS Status;
 
     if (!Length) return ERROR_INVALID_FUNCTION;
+    if (Card->Screen.virt) /* already in the kernel's own addresses, which is where framebuf.dll lives */
+    {
+        Out->VideoRamBase = Out->FrameBufferBase = Card->Screen.virt;
+        Out->VideoRamLength = Out->FrameBufferLength = Length;
+        Block->Information = sizeof(*Out);
+        return NO_ERROR;
+    }
     Phys.QuadPart = Card->Screen.phys;
     Status = VideoPortMapMemory(Card, Phys, &Length, &Space, &Va);
     if (Status != NO_ERROR) return Status;
@@ -186,7 +193,7 @@ static BOOLEAN NTAPI StartIO(PVOID Ext, PVIDEO_REQUEST_PACKET P)
 
         case IOCTL_VIDEO_UNMAP_VIDEO_MEMORY:
             NEED(sizeof(VIDEO_MEMORY), 0);
-            S->Status = VideoPortUnmapMemory(Card, ((PVIDEO_MEMORY)P->InputBuffer)->RequestedVirtualAddress, NULL);
+            S->Status = Card->Screen.virt ? NO_ERROR : VideoPortUnmapMemory(Card, ((PVIDEO_MEMORY)P->InputBuffer)->RequestedVirtualAddress, NULL);
             break;
 
         case IOCTL_VIDEO_RESET_DEVICE:

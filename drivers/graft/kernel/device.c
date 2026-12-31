@@ -147,6 +147,10 @@ struct pci_dev *graft_pci_new(struct pci_bus *b, unsigned int devfn);
 void graft_pci_setup(struct pci_dev *d);
 void graft_rom_from_firmware(struct pci_dev *d);
 
+/* A graphics driver has more to do here, see drm.c */
+__weak void graft_card_runs(struct pci_dev *p) { }
+__weak void graft_card_leaves(struct pci_dev *p) { }
+
 /* Finds the Linux driver for a card and starts it. Returns the device or an error pointer. */
 struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early)
 {
@@ -204,7 +208,13 @@ void graft_pci_remove(struct pci_dev *p)
 	device_del(&p->dev);
 	pci_dev_put(p);
 }
-BORDER int kpi_pci_probe(const struct kpi_pci_info *in, void **dev) { return PTR_ERR_OR_ZERO(graft_pci_probe(in, dev)); }
+BORDER int kpi_pci_probe(const struct kpi_pci_info *in, void **dev)
+{
+	struct pci_dev *p = graft_pci_probe(in, dev);
+	if (IS_ERR(p)) return PTR_ERR(p);
+	graft_card_runs(p);
+	return 0;
+}
 BORDER int kpi_pci_knows(const struct kpi_pci_info *in)
 {
 	struct pci_dev like = { .vendor = in->vendor, .device = in->device, .subsystem_vendor = in->subvendor, .subsystem_device = in->subdevice, .class = in->class_rev >> 8 };
@@ -212,7 +222,7 @@ BORDER int kpi_pci_knows(const struct kpi_pci_info *in)
 	list_for_each_entry(e, &pci_drivers, link) if (pci_match_id(e->drv->id_table, &like)) return 1;
 	return 0;
 }
-BORDER void kpi_pci_remove(void *dev) { graft_pci_remove(dev); }
+BORDER void kpi_pci_remove(void *dev) { graft_card_leaves(dev); graft_pci_remove(dev); }
 
 /* NT has switched the card on and reserved its addresses before we come in */
 int pcim_enable_device(struct pci_dev *p) { return 0; }

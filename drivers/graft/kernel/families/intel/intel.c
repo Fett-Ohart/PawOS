@@ -382,3 +382,15 @@ struct device_driver *driver_find(const char *name, const struct bus_type *b) { 
 int __cond_resched_lock(spinlock_t *l) { return 0; } /* NT takes the processor away by itself */
 signed long schedule_timeout_uninterruptible(signed long t) { __set_current_state(TASK_UNINTERRUPTIBLE); return schedule_timeout(t); }
 struct uts_namespace init_uts_ns = { .name = { .sysname = "PawOS", .nodename = "pawos", .release = "7.4", .version = "graft", .machine = "x86_64" } };
+
+/* ---- The picture ---- */
+
+u32 graft_picture_pitch(u32 width) { return ALIGN(width * 4, 64); } /* the chip reads 64 bytes at a time */
+
+/* ---- Old Atom tablets shared a wire between the processor and the power chip. PawOS wants modern PCs, and without such a chip nobody else is on that wire ---- */
+
+void iosf_mbi_punit_acquire(void) { }
+void iosf_mbi_punit_release(void) { }
+void iosf_mbi_assert_punit_acquired(void) { }
+int iosf_mbi_register_pmic_bus_access_notifier(struct notifier_block *nb) { return 0; }
+int iosf_mbi_unregister_pmic_bus_access_notifier_unlocked(struct notifier_block *nb) { return 0; }
