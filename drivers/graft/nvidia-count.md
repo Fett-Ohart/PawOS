@@ -98,3 +98,10 @@ So Mesa on Windows-style libdrm (the Witcher 3 thread's work) comes first, NVK a
 - Results there: number 3 (without firmware) 108 right, then "no line to the card" as always on the pretend one. Numbers 1
   and 2 load the firmware and stop cleanly at the signed part that only a real card has. A card that dies: no freeze.
 - Not known: everything a real card does. No restart timer for Intel mainboards yet (Linux has it: iTCO_wdt).
+
+## NVIDIA's firmware: which files, for which chip
+
+`kernel/families/nvidia/firmware.tsv` lists them for every GeForce from the GTX 900 to the RTX 50 series: device IDs, source in
+linux-firmware 20261224, target, size, SHA-256. Fetch only the block of the chip in the PC, GitLab refuses hundreds of requests
+at once. The two big files (28 MB for GTX 16 and RTX 20, 63 MB for RTX 30 to 50) lie once, in tu102 or ga102: `fw_other_name`
+in kernel/extras.c looks there, because NT's drives don't have Linux's links. Tested for the GTX 1650 only, on the pretend card.
