@@ -12,6 +12,44 @@
 
 #include <msafd.h>
 
+/* Waits for a receive to end, but no longer than SO_RCVTIMEO allows */
+static
+NTSTATUS
+MsafdWaitForReceive(
+    _In_ PSOCKET_INFORMATION Socket,
+    _In_ SOCKET Handle,
+    _In_ HANDLE Event,
+    _In_ PIO_STATUS_BLOCK IoStatusBlock)
+{
+    DWORD Timeout = Socket->SharedData->RecvTimeout;
+    ULONGLONG End, Now;
+    IO_STATUS_BLOCK CancelIosb;
+    DWORD Result;
+
+    if (Timeout == 0 || Timeout == INFINITE)
+    {
+        MsafdWaitForAlert(Event);
+        return IoStatusBlock->Status;
+    }
+
+    End = GetTickCount64() + Timeout;
+    do
+    {
+        Now = GetTickCount64();
+        Result = WaitForSingleObjectEx(Event, Now < End ? (DWORD)(End - Now) : 0, TRUE);
+    } while (Result == WAIT_IO_COMPLETION);
+
+    if (Result == WAIT_TIMEOUT)
+    {
+        /* Take only this receive back. Data can still win the race, so look at how it ended. */
+        NtCancelIoFileEx((HANDLE)Handle, IoStatusBlock, &CancelIosb);
+        MsafdWaitForAlert(Event);
+        if (IoStatusBlock->Status == STATUS_CANCELLED)
+            return STATUS_TIMEOUT;
+    }
+    return IoStatusBlock->Status;
+}
+
 INT
 WSPAPI
 WSPAsyncSelect(IN  SOCKET Handle,
@@ -385,10 +423,7 @@ WSPRecv(SOCKET Handle,
     /* Wait for completion if not overlapped */
     if (!lpOverlapped && Status == STATUS_PENDING)
     {
-        /* It's up to the protocol to time out recv. We must wait
-         * until the protocol decides it's had enough. */
-        MsafdWaitForAlert(SockEvent);
-        Status = IOSB->Status;
+        Status = MsafdWaitForReceive(Socket, Handle, SockEvent, IOSB);
     }
 
     NtClose(SockEvent);
@@ -623,9 +658,7 @@ WSPRecvFrom(SOCKET Handle,
     /* Wait for completion if not overlapped */
     if (!lpOverlapped && Status == STATUS_PENDING)
     {
-        /* FIXME: Shouldn't wait infinitely for receive... */
-        MsafdWaitForAlert(SockEvent);
-        Status = IOSB->Status;
+        Status = MsafdWaitForReceive(Socket, Handle, SockEvent, IOSB);
     }
 
     /* Return the Flags */
