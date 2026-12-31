@@ -176,7 +176,7 @@ cmdenvvar(envvar_archdir     "PROCESSOR_ARCHITECTURE:x86=I386" TRUE)
 add_livecd_shortcut("Install PawOS"
     "shell:system\\cmd.exe"
     CMDLINE_ARGS "/D /E:ON /C \"start ${envvar_systemdrive}\\${envvar_archdir}\\reactos.exe\""
-    ICON "${envvar_systemroot}\\system32\\msiexec.exe"
+    ICON "${envvar_systemroot}\\system32\\shell32.dll" ICON_INDEX -271
     MINIMIZE
     DESTINATION "${dir_allusers_desktop}")
 

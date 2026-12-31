@@ -1724,6 +1724,32 @@ end:
     return hCurIcon;
 }
 
+/*
+ * Icon data that has to take the place of what is in the file: the picture from the look in use, if it has one,
+ * else a PNG picture turned into a normal one. NULL if the data is fine as it is. The caller frees it with HeapFree.
+ */
+static PBYTE
+CURSORICON_GetOwnIcon(
+    _In_ const BYTE *Bits,
+    _In_ DWORD Size)
+{
+    PBYTE Own = PawIcons_Find(Bits, &Size), Icon;
+    DWORD IconSize, Offset;
+
+    if (Size <= PNG_CHECK_SIG_SIZE || memcmp(Own ? Own : Bits, "\x89PNG", 4) != 0)
+        return Own;
+
+    Icon = CURSORICON_ConvertPngToBmpIcon(Own ? Own : (PBYTE)Bits, Size, &IconSize);
+    HeapFree(GetProcessHeap(), 0, Own);
+    if (!Icon)
+        return NULL;
+
+    /* Leave out the header of an .ico file */
+    Offset = ((CURSORICONFILEDIR *)Icon)->idEntries[0].dwDIBOffset;
+    memmove(Icon, Icon + Offset, IconSize - Offset);
+    return Icon;
+}
+
 static
 HANDLE
 CURSORICON_LoadImageW(
@@ -1740,6 +1766,7 @@ CURSORICON_LoadImageW(
     CURSORICONDIR* dir;
     WORD wResId;
     LPBYTE bits;
+    PBYTE pbOwnIcon = NULL;
     CURSORDATA cursorData;
     BOOL bStatus;
     UNICODE_STRING ustrRsrc;
@@ -1832,6 +1859,8 @@ CURSORICON_LoadImageW(
             }
 
             ustrModule.Buffer[ret] = UNICODE_NULL;
+            if (bIcon && (fuLoad & LR_SHARED))
+                ret += PawIcons_TagName(ustrModule.Buffer, ret, size);
             ustrModule.Length = (USHORT)(ret * sizeof(WCHAR));
             ustrModule.MaximumLength = (USHORT)(size * sizeof(WCHAR));
             break;
@@ -1914,11 +1943,16 @@ CURSORICON_LoadImageW(
     cursorData.cy = cyDesired;
     cursorData.rt = (USHORT)((ULONG_PTR)(bIcon ? RT_ICON : RT_CURSOR));
 
+    if (bIcon)
+        pbOwnIcon = CURSORICON_GetOwnIcon(bits, SizeofResource(hinst, hrsrc));
+
     /* Get the bitmaps */
     bStatus = CURSORICON_GetCursorDataFromBMI(
         &cursorData,
-        (BITMAPINFO*)bits);
+        (BITMAPINFO*)(pbOwnIcon ? pbOwnIcon : bits));
 
+    if (pbOwnIcon)
+        HeapFree(GetProcessHeap(), 0, pbOwnIcon);
     FreeResource( handle );
 
     if(!bStatus)
@@ -2842,8 +2876,8 @@ HICON WINAPI CreateIconFromResourceEx(
     CURSORDATA cursorData;
     HICON hIcon;
     BOOL isAnimated;
-    PBYTE pbBmpIcon = NULL;
-    DWORD BmpIconSize;
+    PBYTE pbBmpIcon = NULL, pbOwnIcon = NULL;
+    DWORD BmpIconSize, cbResource = 0;
 
     TRACE("%p, %lu, %lu, %lu, %i, %i, %lu.\n", pbIconBits, cbIconBits, fIcon, dwVersion, cxDesired, cyDesired, uFlags);
 
@@ -2924,6 +2958,7 @@ HICON WINAPI CreateIconFromResourceEx(
                 FreeResource(ResHandle);
                 return NULL;
             }
+            cbResource = SizeofResource(hinst, hrsrc);
         }
         if(!fIcon)
         {
@@ -2935,13 +2970,25 @@ HICON WINAPI CreateIconFromResourceEx(
 
         isAnimated = FALSE;
 
+        /* The look in use may have its own picture for this icon */
+        if (fIcon)
+        {
+            DWORD cbIcon = ResHandle ? cbResource : cbIconBits;
+            pbOwnIcon = CURSORICON_GetOwnIcon(pbIconBits, cbIcon);
+            if (pbOwnIcon)
+                pbIconBits = pbOwnIcon;
+        }
+
         /* Try to load BMP icon */
         if (!CURSORICON_GetCursorDataFromBMI(&cursorData, (PBITMAPINFO)pbIconBits))
         {
             /* Convert PNG raw data to BMP icon if the icon was PNG icon */
             pbBmpIcon = CURSORICON_ConvertPngToBmpIcon(pbIconBits, cbIconBits, &BmpIconSize);
             if (!pbBmpIcon)
+            {
+                HeapFree(GetProcessHeap(), 0, pbOwnIcon);
                 return NULL; /* Not PNG icon or failed */
+            }
 
             /* Find icon entry from BMP icon */
             CURSORICONFILEDIR *dir = (CURSORICONFILEDIR *)pbBmpIcon;
@@ -2978,11 +3025,13 @@ HICON WINAPI CreateIconFromResourceEx(
         HeapFree(GetProcessHeap(), 0, cursorData.aspcur);
 
     HeapFree(GetProcessHeap(), 0, pbBmpIcon);
+    HeapFree(GetProcessHeap(), 0, pbOwnIcon);
     return hIcon;
 
     /* Clean up */
 end_error:
     HeapFree(GetProcessHeap(), 0, pbBmpIcon);
+    HeapFree(GetProcessHeap(), 0, pbOwnIcon);
     if(isAnimated)
         HeapFree(GetProcessHeap(), 0, cursorData.aspcur);
     if (cursorData.hbmMask) DeleteObject(cursorData.hbmMask);
