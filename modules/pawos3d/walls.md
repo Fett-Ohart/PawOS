@@ -80,7 +80,15 @@ In the sandbox where this was tested all secure traffic is re-signed by a gatewa
 - `GetAdaptersAddresses` never listed the router. Windows' network list calls a PC without one "local network only", and so did ours, to every program that asked.
 - A connected UDP socket gave 0.0.0.0 as its own address, the list of own addresses held only 0.0.0.0, and asking "which address would I use to get there" wasn't there.
 
-**A jam with several cores (fixed):** e1000 and NDIS assumed that sending and "that packet is out" never happen at the same moment. With four cores the ring of the card could count as full for ever while it was empty, and a waiting packet could miss its last wake-up call. All downloads stopped. The ring has a lock now, and NDIS looks once more after it has put a packet in line.
+**Several cores (all fixed):** what stopped or slowed Steam with four processors.
+
+- TCP/IP used two locks in opposite orders when it put packets together, for every packet that came in. Two processors could each hold what the other wanted, and all downloads stopped. An entry could also be freed while another processor still used it. There is one lock now, and a packet in one piece doesn't touch the list at all.
+- e1000 and NDIS assumed that sending and "that packet is out" never happen at the same moment. The ring of the card could count as full for ever, and a waiting packet could miss its last wake-up call.
+- Dropping a view of a file stopped all processors once per page, also for pages that were never used. It is one stop for 32 pages now (test `viewstress`: 125 rounds before, 393 after).
+- `SetThreadDpiAwarenessContext` was an empty stub that wrote to the debug log. Chromium calls it around each picture: 170 lines a second, and each line stops all processors.
+- The debugger could wait for a lock whose owner it had frozen itself, and the start of the system hung.
+
+Pausing a thread and reading its registers is fine (test `pausestress`: as fast as Wine). When every processor is busy it can take seconds, though: a paused thread waits in line like any other.
 
 ### What the client's files ask for
 
