@@ -12,7 +12,7 @@ Small comforts, in three programs. All of it is our own code. Only the window fo
 | Win+Shift+Z | Packs: saves which programs and folders are open and where, and opens them all again. A pack can sit on the desktop, and the search box finds it by name. |
 | Shift while dragging a window | Drops it into the layout used last. |
 | F2 with several files selected | Renames them all: a pattern with numbers, replacing words, big and small letters. Shows every new name first and can undo. |
-| The speaker beside the clock | A slider for the whole PC and one for each program that plays something. A click on the picture mutes it, the wheel and the arrow keys work too. |
+| The speaker beside the clock | A slider for the whole PC and one for each program that plays something. The light part of each slider dances with how loud it is right now. A click on the picture mutes it, the wheel and the arrow keys work too. |
 | Right-click, "Color tag" | Colored dots on files and folders, seven colors, each with a name of your own if you like. Type a color's name into the search box to see everything that has it. |
 | A folder's View menu, "Columns" | Folders side by side: the way here on the left, what's inside the selected folder or a preview of the file on the right. Click any column to go there; Left and Right step out and in. |
 | "Updates" in the search box | Says if there is a newer PawOS and what is new in it. Can look once a week if the user ticks the box. It never downloads or installs anything by itself. |

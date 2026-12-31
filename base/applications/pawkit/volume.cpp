@@ -14,6 +14,7 @@
 #include <initguid.h>
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
+#include <endpointvolume.h>
 #include <winver.h>
 #include "canvas.h"
 #include "volume.h"
@@ -35,6 +36,7 @@ extern "C" WINBASEAPI BOOL WINAPI QueryFullProcessImageNameW(HANDLE, DWORD, LPWS
 #define X_SLIDER    50          /* from the left end of a row */
 #define W_NUMBER    52
 #define TIMER_READ  1
+#define TIMER_LEVEL 2
 
 enum { HIT_NONE = -1, HIT_SETTINGS = 1000, HIT_MIXER = 1001 };
 enum { PART_NONE, PART_PICTURE, PART_SLIDER };
@@ -47,6 +49,21 @@ struct CSound
     INT cPids, Volume;          /* from 0 to 100 */
     BOOL Mute, Playing, Seen, Old;
     CPic Icon;
+    IAudioMeterInformation *Meters[MAX_PIDS];
+    INT cMeters, Level;         /* how loud it is right now, from 0 to 100 */
+
+    CSound() : cMeters(0), Level(0) { }
+    ~CSound() { DropMeters(); }
+    void DropMeters()
+    {
+        while (cMeters)
+            Meters[--cMeters]->Release();
+    }
+    void AddMeter(IUnknown *from)
+    {
+        if (cMeters < MAX_PIDS && SUCCEEDED(from->QueryInterface(IID_IAudioMeterInformation, (void **)&Meters[cMeters])))
+            cMeters++;
+    }
 };
 
 static HWND s_hwnd;
@@ -250,6 +267,13 @@ static void Sessions(const CSound *set)
     {
         list->GetCount(&count);
     }
+    if (!set && device)
+    {
+        CSound *all = s_Sounds[0];
+        all->DropMeters();
+        if (SUCCEEDED(device->Activate(IID_IAudioMeterInformation, CLSCTX_ALL, NULL, (void **)&all->Meters[0])))
+            all->cMeters = 1;
+    }
     for (INT i = 0; i < count; i++)
     {
         IAudioSessionControl *control = NULL;
@@ -286,7 +310,9 @@ static void Sessions(const CSound *set)
                         sound->cPids = 0;
                         sound->Volume = percent;
                         sound->Mute = mute;
+                        sound->DropMeters();
                     }
+                    sound->AddMeter(control);
                     sound->Playing |= state == AudioSessionStateActive;
                     if (sound->cPids < MAX_PIDS)
                         sound->Pids[sound->cPids++] = pid;
@@ -338,6 +364,28 @@ static void ReadAll()
     s_Top = max(0, min(s_Top, s_cSounds - 1 - ROWS));
     if (s_Hot < HIT_SETTINGS && s_Hot >= s_cSounds)
         s_Hot = HIT_NONE;
+}
+
+/* TRUE if there is something new to draw */
+static BOOL ReadLevels()
+{
+    BOOL changed = FALSE;
+    for (INT i = 0; i < s_cSounds; i++)
+    {
+        CSound *sound = s_Sounds[i];
+        INT level = 0;
+        for (INT j = 0; j < sound->cMeters; j++)
+        {
+            float peak = 0;
+            if (SUCCEEDED(sound->Meters[j]->GetPeakValue(&peak)))
+                level = max(level, (INT)(max(0.0f, min(peak, 1.0f)) * 100 + 0.5f));
+        }
+        /* up at once, down slowly */
+        level = max(level, sound->Level - 8);
+        changed |= level != sound->Level;
+        sound->Level = level;
+    }
+    return changed;
 }
 
 static void Change(INT row, INT percent, BOOL mute)
@@ -468,8 +516,17 @@ static void DrawRow(INT row)
     c.Plate(track, c.S(2), c.Words, c.Words, 50, 0, 0);
     track.right = knob;
     COLORREF cr = quiet ? c.Sub : c.Accent;
+    BOOL level = sound->Level && !quiet;
     if (track.right > track.left + c.S(4))
-        c.Plate(track, c.S(2), cr, cr, 256, 0, 0);
+        c.Plate(track, c.S(2), cr, cr, level ? 110 : 256, 0, 0);
+    if (level)
+    {
+        /* The engine measures a program after its slider, but the whole PC before the sound card's */
+        track.right = row ? min((LONG)knob, s.left + MulDiv(s.right - s.left, sound->Level, 100))
+                          : s.left + MulDiv(knob - s.left, sound->Level, 100);
+        if (track.right > track.left + c.S(4))
+            c.Plate(track, c.S(2), Mix(cr, RGB(255, 255, 255), 90), Mix(cr, RGB(255, 255, 255), 90), 256, 0, 0);
+    }
     RECT rcKnob = { knob - c.S(7), middle - c.S(7), knob + c.S(7), middle + c.S(7) };
     c.Plate(rcKnob, c.S(7), Mix(cr, RGB(255, 255, 255), 110), cr, 256, c.Page, 160);
 }
@@ -525,6 +582,7 @@ static void Hide()
         ReleaseCapture();
     }
     KillTimer(s_hwnd, TIMER_READ);
+    KillTimer(s_hwnd, TIMER_LEVEL);
     ShowWindow(s_hwnd, SW_HIDE);
     s_HiddenAt = GetTickCount();
     s_Canvas.Free();
@@ -631,6 +689,8 @@ static LRESULT CALLBACK VolumeProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
             return 0;
 
         case WM_TIMER:
+            if (wParam == TIMER_LEVEL && ReadLevels())
+                InvalidateRect(hwnd, NULL, FALSE);
             if (wParam == TIMER_READ && s_Drag == HIT_NONE)
             {
                 ReadAll();
@@ -754,4 +814,5 @@ void Volume_Toggle()
     SetForegroundWindow(s_hwnd);
     SetFocus(s_hwnd);
     SetTimer(s_hwnd, TIMER_READ, 700, NULL);
+    SetTimer(s_hwnd, TIMER_LEVEL, 50, NULL);
 }
