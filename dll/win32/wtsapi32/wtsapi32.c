@@ -22,6 +22,7 @@
 #include "windef.h"
 #include "winbase.h"
 #include "wine/winternl.h"
+#include "winuser.h"
 #include "wtsapi32.h"
 #include "wine/debug.h"
 #include "wine/heap.h"
@@ -534,6 +535,65 @@ BOOL WINAPI WTSQuerySessionInformationW(
         }
 
 #if (NTDDI_VERSION >= NTDDI_WS08)
+        /* Screen readers ask here if the PC is locked. The lock screen is winlogon's desktop. */
+        case WTSSessionInfoEx:
+        {
+            const DWORD size = sizeof(WTSINFOEXW);
+            WTSINFOEXW *output = heap_alloc_zero(size);
+            WTSINFOEX_LEVEL1_W *info;
+            LASTINPUTINFO input = { sizeof(input) };
+            DWORD length;
+            HDESK desktop;
+            WCHAR name[32];
+
+            if (!output)
+            {
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return FALSE;
+            }
+
+            output->Level = 1;
+            info = &output->Data.WTSInfoExLevel1;
+            info->SessionId = NtCurrentTeb()->Peb->SessionId;
+            info->SessionState = WTSActive;
+            info->SessionFlags = WTS_SESSIONSTATE_UNLOCK;
+            desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+            if (!desktop)
+                info->SessionFlags = WTS_SESSIONSTATE_LOCK;
+            else
+            {
+                if (GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), &length) &&
+                    !lstrcmpiW(name, L"Winlogon"))
+                    info->SessionFlags = WTS_SESSIONSTATE_LOCK;
+                CloseDesktop(desktop);
+            }
+            lstrcpyW(info->WinStationName, L"Console");
+            length = ARRAY_SIZE(info->UserName);
+            GetUserNameW(info->UserName, &length);
+            GetEnvironmentVariableW(L"USERDOMAIN", info->DomainName, ARRAY_SIZE(info->DomainName));
+            NtQuerySystemTime(&info->CurrentTime);
+            if (GetLastInputInfo(&input))
+                info->LastInputTime.QuadPart = info->CurrentTime.QuadPart - (GetTickCount() - input.dwTime) * 10000LL;
+            *Buffer = (LPWSTR)output;
+            *BytesReturned = size;
+            return TRUE;
+        }
+
+        case WTSIsRemoteSession:
+        {
+            BOOLEAN *output = heap_alloc_zero(sizeof(ULONG));
+
+            if (!output)
+            {
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return FALSE;
+            }
+            *output = GetSystemMetrics(SM_REMOTESESSION) != 0;
+            *Buffer = (LPWSTR)output;
+            *BytesReturned = sizeof(BOOLEAN);
+            return TRUE;
+        }
+
         case WTSIdleTime:
         case WTSLogonTime:
         case WTSIncomingBytes:
