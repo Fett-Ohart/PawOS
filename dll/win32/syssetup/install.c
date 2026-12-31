@@ -281,6 +281,13 @@ CreateShortcut(
     WCHAR szPath[MAX_PATH];
     WCHAR szWorkingDirBuf[MAX_PATH];
 
+    /* Not every build has every program. No shortcut to nowhere */
+    if (ExpandEnvironmentStringsW(pszCommand, szPath, ARRAYSIZE(szPath)) != 0 &&
+        !PathFileExistsW(szPath) && GetLastError() == ERROR_FILE_NOT_FOUND)
+    {
+        return TRUE;
+    }
+
     /* If no working directory is provided, try to compute a default one */
     if (pszWorkingDir == NULL || pszWorkingDir[0] == L'\0')
     {
@@ -1346,6 +1353,7 @@ static
 DWORD
 InstallLiveCD(VOID)
 {
+    HRESULT hrCoInit;
     BOOL bRes;
 
     PreprocessUnattend(FALSE);
@@ -1369,6 +1377,12 @@ InstallLiveCD(VOID)
         SetupStartService(L"Dnscache", FALSE);
     }
 
+    /* Some of the components register themselves through COM (quartz, qcap and
+     * qedit their DirectShow filters), see RegisterDlls() in wizard.c */
+    hrCoInit = CoInitialize(NULL);
+    if (FAILED(hrCoInit))
+        DPRINT1("CoInitialize failed with 0x%08lx\n", hrCoInit);
+
     /* Register components */
     _SEH2_TRY
     {
@@ -1387,6 +1401,9 @@ InstallLiveCD(VOID)
         DPRINT1("Catching exception\n");
     }
     _SEH2_END;
+
+    if (SUCCEEDED(hrCoInit))
+        CoUninitialize();
 
     /* It was registered just now, too late to start by itself: without it the clock is never set */
     SetupStartService(L"W32Time", FALSE);

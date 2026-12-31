@@ -47,6 +47,10 @@ add_registry_inf(
     hivesys.inf
     hivebcd.inf)
 
+if(PAWOS_MEDIA)
+    add_registry_inf(hivemedia.inf)
+endif()
+
 if(ARCH STREQUAL "arm64")
     add_registry_inf(hivesys_arm64.inf)
 endif()
@@ -197,6 +201,14 @@ add_livecd_shortcut("Overpaw"
 add_livecd_shortcut("Test this PC"
     "shell:system\\pawtest.exe" ICON_INDEX 0
     DESTINATION "${dir_allusers_desktop}" "${dir_startmenu_programs}")
+if(PAWOS_MEDIA)
+    add_livecd_shortcut("Player"
+        "shell:system\\pawplay.exe" ICON_INDEX 0
+        DESTINATION "${dir_startmenu_programs}")
+    add_livecd_shortcut("Reader"
+        "shell:system\\pawread.exe" ICON_INDEX 0
+        DESTINATION "${dir_startmenu_programs}")
+endif()
 add_livecd_shortcut("Command Prompt"
     "shell:system\\cmd.exe" ICON_INDEX 0
     WORKDIR "${envvar_homedrive}${envvar_homepath}"

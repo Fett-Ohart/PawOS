@@ -1,0 +1,9 @@
+#include <windows.h>
+#include "resource.h"
+
+IDI_PLAYER ICON "player.ico"
+IDR_CISCO_LICENCE RCDATA "cisco-licence.txt"
+1 24 "media.manifest"
+
+#pragma code_page(65001)
+#include "lang/en-US.rc"

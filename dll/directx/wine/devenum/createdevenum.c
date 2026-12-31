@@ -30,6 +30,9 @@
 
 #include "wine/debug.h"
 #include "mmddk.h"
+#ifdef __REACTOS__
+#include <camclient.h>
+#endif
 
 #include "initguid.h"
 #include "wine/fil_data.h"
@@ -717,7 +720,11 @@ static void register_vfw_codecs(void)
 
 static void register_avicap_devices(void)
 {
+#ifdef __REACTOS__
+    WCHAR friendlyname[128], path[MAX_PATH];
+#else
     WCHAR friendlyname[32], version[32];
+#endif
     IPropertyBag *prop_bag = NULL;
     REGFILTERPINS2 rgpins = {0};
     REGPINTYPES rgtypes;
@@ -729,9 +736,14 @@ static void register_avicap_devices(void)
 
     for (i = 0; i < 10; ++i)
     {
+#ifdef __REACTOS__
+        if (!CamEnum(i, path, ARRAY_SIZE(path), friendlyname, ARRAY_SIZE(friendlyname)))
+            break;
+#else
         if (!capGetDriverDescriptionW(i, friendlyname, ARRAY_SIZE(friendlyname),
                 version, ARRAY_SIZE(version)))
             continue;
+#endif
 
         swprintf(name, ARRAY_SIZE(name), L"video%d", i);
 
@@ -756,6 +768,13 @@ static void register_avicap_devices(void)
         V_VT(&var) = VT_I4;
         V_I4(&var) = i;
         IPropertyBag_Write(prop_bag, L"VFWIndex", &var);
+
+#ifdef __REACTOS__
+        /* Programs remember the camera by this */
+        V_VT(&var) = VT_BSTR;
+        if ((V_BSTR(&var) = SysAllocString(path)))
+            IPropertyBag_Write(prop_bag, L"DevicePath", &var);
+#endif
 
         VariantClear(&var);
         IPropertyBag_Release(prop_bag);
