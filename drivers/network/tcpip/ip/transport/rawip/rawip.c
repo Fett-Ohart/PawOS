@@ -71,7 +71,8 @@ NTSTATUS AddGenericHeaderIPv4(
     /* One fragment at offset 0 */
     IPHeader->FlagsFragOfs = 0;
     /* Time-to-Live */
-    IPHeader->Ttl = AddrFile->TTL;
+    IPHeader->Ttl = (RemoteAddress->Type == IP_ADDRESS_V4 && AddrIsMulticast(RemoteAddress)) ?
+                    AddrFile->MulticastTTL : AddrFile->TTL;
     /* Protocol */
     IPHeader->Protocol = Protocol;
     /* Checksum is 0 (for later calculation of this) */
@@ -197,6 +198,7 @@ NTSTATUS RawIPSendDatagram(
     USHORT RemotePort;
     NTSTATUS Status;
     PNEIGHBOR_CACHE_ENTRY NCE;
+    UINT IfIndex;
 
     LockObject(AddrFile);
 
@@ -227,10 +229,13 @@ NTSTATUS RawIPSendDatagram(
     TI_DbgPrint(MID_TRACE,("About to get route to destination\n"));
 
     LocalAddress = AddrFile->Address;
-    if (AddrFile->UnicastIfIndex != 0)
+    IfIndex = AddrIsMulticast(&RemoteAddress) ? AddrFile->MulticastIfIndex : 0;
+    if (IfIndex == 0)
+        IfIndex = AddrFile->UnicastIfIndex;
+    if (IfIndex != 0)
     {
-        /* IP_UNICAST_IF pins this address file to one outgoing interface */
-        PIP_INTERFACE Interface = GetInterfaceByIndex(AddrFile->UnicastIfIndex);
+        /* IP_UNICAST_IF or IP_MULTICAST_IF pins this address file to one outgoing interface */
+        PIP_INTERFACE Interface = GetInterfaceByIndex(IfIndex);
         if (!Interface) {
             UnlockObject(AddrFile);
             return STATUS_INVALID_PARAMETER;
@@ -269,8 +274,8 @@ NTSTATUS RawIPSendDatagram(
     }
     else
     {
-        NCE = NBLocateNeighbor( &LocalAddress, NULL );
-        DPRINT("TCPIP-RAWIP: NBLocateNeighbor(local=0x%08x) -> NCE=%p\n",
+        NCE = RouteGetRouteFromAddress( &RemoteAddress, &LocalAddress );
+        DPRINT("TCPIP-RAWIP: RouteGetRouteFromAddress(local=0x%08x) -> NCE=%p\n",
                  LocalAddress.Address.IPv4Address, NCE);
         if(!NCE) {
             UnlockObject(AddrFile);

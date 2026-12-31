@@ -358,6 +358,14 @@ PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestination(PIP_ADDRESS Destination)
     PrintTree(RouteCache);
 #endif
 
+    if (AddrIsMulticast(Destination)) {
+	/* A group is right here on the network, not behind the router.
+	 * The way out is the network that has the router */
+	NCE = RouterGetRoute(Destination, NULL);
+	Interface = NCE ? NCE->Interface : GetDefaultInterface();
+	return NBFindOrCreateNeighbor(Interface, Destination, FALSE);
+    }
+
     /* Check if the destination is on-link */
     Interface = FindOnLinkInterface(Destination);
     if (Interface) {
@@ -397,6 +405,7 @@ PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestinationOnInterface(PIP_ADDRESS Destinat
      * destination as on-link, which is what a DHCP client needs */
     if (AddrIsUnspecified(Destination) ||
         Destination->Address.IPv4Address == IP_BCASTADDR_IPv4 ||
+        AddrIsMulticast(Destination) ||
         AddrIsEqual(Destination, &Interface->Broadcast) ||
         IsOnLinkInterface(Destination, Interface))
     {
@@ -405,6 +414,36 @@ PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestinationOnInterface(PIP_ADDRESS Destinat
 
     /* Otherwise the packet needs a router that lives on this interface */
     return RouterGetRoute(Destination, Interface);
+}
+
+PNEIGHBOR_CACHE_ENTRY RouteGetRouteFromAddress(PIP_ADDRESS Destination,
+                                               PIP_ADDRESS Source)
+/*
+ * FUNCTION: Locates an NCE describing the next hop for a socket that is bound
+ *           to one of this computer's addresses
+ * ARGUMENTS:
+ *     Destination = Pointer to destination address to find a route to
+ *     Source      = Pointer to the address the socket is bound to
+ * RETURNS:
+ *     Pointer to NCE for the next hop, NULL if Source isn't ours or there is
+ *     no way to the destination
+ */
+{
+    PIP_INTERFACE Interface = AddrLocateInterface(Source), Target;
+    PNEIGHBOR_CACHE_ENTRY NCE;
+
+    if (!Interface || Interface == Loopback)
+        return NBLocateNeighbor(Source, NULL);
+
+    /* Talking to ourselves, whichever of our addresses it is */
+    Target = AddrLocateInterface(Destination);
+    if (Target && AddrIsEqual(&Target->Unicast, Destination))
+        return RouteGetRouteToDestination(Destination);
+
+    /* The network the address belongs to comes first. A computer that is only
+     * known on another one is still reached there */
+    NCE = RouteGetRouteToDestinationOnInterface(Destination, Interface);
+    return NCE ? NCE : RouteGetRouteToDestination(Destination);
 }
 
 VOID RouterRemoveRoutesForInterface(PIP_INTERFACE Interface)

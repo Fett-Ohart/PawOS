@@ -15,6 +15,8 @@
 #include <arp.h>
 
 PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestination(PIP_ADDRESS Destination);
+PNEIGHBOR_CACHE_ENTRY RouteGetRouteFromAddress(PIP_ADDRESS Destination,
+                                               PIP_ADDRESS Source);
 PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestinationOnInterface(PIP_ADDRESS Destination,
                                                             PIP_INTERFACE Interface);
 

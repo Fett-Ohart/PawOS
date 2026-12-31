@@ -1734,6 +1734,14 @@ NTSTATUS DispTdiSetInformationEx(
     TranContext = (PTRANSPORT_CONTEXT)IrpSp->FileObject->FsContext;
     Info        = (PTCP_REQUEST_SET_INFORMATION_EX)Irp->AssociatedIrp.SystemBuffer;
 
+    /* The size inside must fit what really came */
+    if (IrpSp->Parameters.DeviceIoControl.InputBufferLength < FIELD_OFFSET(TCP_REQUEST_SET_INFORMATION_EX, Buffer) ||
+        Info->BufferSize > IrpSp->Parameters.DeviceIoControl.InputBufferLength -
+                           FIELD_OFFSET(TCP_REQUEST_SET_INFORMATION_EX, Buffer))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
     switch ((ULONG_PTR)IrpSp->FileObject->FsContext2) {
     case TDI_TRANSPORT_ADDRESS_FILE:
         Request.Handle.AddressHandle = TranContext->Handle.AddressHandle;
@@ -1769,6 +1777,17 @@ NTSTATUS DispTdiSetInformationEx(
                                  (PCONNECTION_ENDPOINT)TranContext->Handle.ConnectionContext,
                                  &Info->Buffer,
                                  Info->BufferSize);
+    }
+
+    /* The same for an address file */
+    if ((ULONG_PTR)IrpSp->FileObject->FsContext2 == TDI_TRANSPORT_ADDRESS_FILE &&
+        Info->ID.toi_class == INFO_CLASS_PROTOCOL &&
+        Info->ID.toi_type == INFO_TYPE_ADDRESS_OBJECT)
+    {
+        return SetAddressFileInfo(&Info->ID,
+                                  (PADDRESS_FILE)TranContext->Handle.AddressHandle,
+                                  &Info->Buffer,
+                                  Info->BufferSize);
     }
 
     Status = InfoTdiSetInformationEx(&Request, &Info->ID,

@@ -32,6 +32,9 @@ VOID IPAddressFree(
 BOOLEAN AddrIsUnspecified(
     PIP_ADDRESS Address);
 
+/* 224.0.0.0 to 239.255.255.255: a group, not one computer */
+#define AddrIsMulticast(A) (((A)->Address.IPv4Address & DH2N(0xF0000000)) == DH2N(0xE0000000))
+
 NTSTATUS AddrGetAddress(
     PTRANSPORT_ADDRESS AddrList,
     PIP_ADDRESS Address,
