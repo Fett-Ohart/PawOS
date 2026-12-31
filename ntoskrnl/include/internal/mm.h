@@ -1681,6 +1681,21 @@ MmMapViewInSystemSpaceEx(
 
 BOOLEAN
 NTAPI
+MmTestAndClearDirtyPage(
+    _In_ PEPROCESS Process,
+    _In_ PVOID Address,
+    _Out_ PPFN_NUMBER Page);
+
+NTSTATUS
+NTAPI
+MmFlushMappedView(
+    _In_ PEPROCESS Process,
+    _Inout_ PVOID *BaseAddress,
+    _Inout_ PSIZE_T RegionSize,
+    _Out_ PIO_STATUS_BLOCK IoStatusBlock);
+
+BOOLEAN
+NTAPI
 MmIsDataSectionResident(
     _In_ PSECTION_OBJECT_POINTERS SectionObjectPointer,
     _In_ LONGLONG Offset,

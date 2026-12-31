@@ -1591,6 +1591,39 @@ PartMgrPnp(
     }
 }
 
+/*
+ * After a medium was changed (or a stick plugged in), the disk refuses every
+ * read until somebody clears DO_VERIFY_VOLUME on the *disk*. File systems only know
+ * the partition and clear it there, so nobody ever did and mounting never ended.
+ * Take the flag off the disk and hand it to each partition with a mounted volume.
+ */
+static
+BOOLEAN
+PartMgrNeedsVerify(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PPARTITION_EXTENSION PartExt,
+    _In_ PIO_STACK_LOCATION Stack)
+{
+    /* below a partition is our own device on top of the disk, and below that the disk */
+    PFDO_EXTENSION fdoExtension = PartExt->LowerDevice->DeviceExtension;
+    PDEVICE_OBJECT disk = fdoExtension->LowerDevice;
+    LONG count;
+
+    if (disk->Flags & DO_VERIFY_VOLUME)
+    {
+        disk->Flags &= ~DO_VERIFY_VOLUME;
+        InterlockedIncrement(&fdoExtension->VerifyCount);
+    }
+    count = fdoExtension->VerifyCount;
+    if (InterlockedExchange(&PartExt->VerifySeen, count) != count &&
+        DeviceObject->Vpb && (DeviceObject->Vpb->Flags & VPB_MOUNTED))
+    {
+        DeviceObject->Flags |= DO_VERIFY_VOLUME;
+    }
+
+    return (DeviceObject->Flags & DO_VERIFY_VOLUME) && !(Stack->Flags & SL_OVERRIDE_VERIFY_VOLUME);
+}
+
 static
 NTSTATUS
 NTAPI
@@ -1611,6 +1644,18 @@ PartMgrReadWrite(
         else
         {
             PIO_STACK_LOCATION nextStack;
+
+            if (PartMgrNeedsVerify(DeviceObject, partExt, IoGetCurrentIrpStackLocation(Irp)))
+            {
+                if (Irp->Tail.Overlay.Thread)
+                {
+                    IoSetHardErrorOrVerifyDevice(Irp, DeviceObject);
+                }
+                Irp->IoStatus.Status = STATUS_VERIFY_REQUIRED;
+                Irp->IoStatus.Information = 0;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                return STATUS_VERIFY_REQUIRED;
+            }
 
             IoCopyCurrentIrpStackLocationToNext(Irp);
             nextStack = IoGetNextIrpStackLocation(Irp);
