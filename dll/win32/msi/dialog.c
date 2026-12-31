@@ -4507,9 +4507,30 @@ INT ACTION_ShowDialog( MSIPACKAGE *package, const WCHAR *dialog )
     return rc;
 }
 
+/* With reduced user interface (msiexec /qr) the wizard pages stay away: only
+ * modeless dialogs of the package are shown, such as the progress window. */
+static BOOL is_suppressed_dialog( MSIPACKAGE *package, const WCHAR *dialog )
+{
+    MSIRECORD *row;
+    INT attributes;
+
+    if ((package->ui_level & INSTALLUILEVEL_MASK) != INSTALLUILEVEL_REDUCED) return FALSE;
+    if (!(row = MSI_QueryGetRecord( package->db, L"SELECT * FROM `Dialog` WHERE `Dialog` = '%s'", dialog )))
+        return FALSE;
+    attributes = MSI_RecordGetInteger( row, 6 );
+    msiobj_release( &row->hdr );
+    return attributes != MSI_NULL_INTEGER && (attributes & msidbDialogAttributesModal) != 0;
+}
+
 INT ACTION_DialogBox( MSIPACKAGE *package, const WCHAR *dialog )
 {
     INT r;
+
+    if (is_suppressed_dialog( package, dialog ))
+    {
+        TRACE("not showing modal dialog %s\n", debugstr_w(dialog));
+        return IDOK;
+    }
 
     if (package->next_dialog) ERR("Already got next dialog... ignoring it\n");
     package->next_dialog = NULL;
