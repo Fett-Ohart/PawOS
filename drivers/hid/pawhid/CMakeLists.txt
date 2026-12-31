@@ -2,6 +2,9 @@ include_directories(${REACTOS_SOURCE_DIR}/sdk/include/reactos)
 
 add_library(pawhidbus MODULE pawhidbus.c pawhidbus.rc)
 set_module_type(pawhidbus kernelmodedriver)
+if(GRAFT_DEBUGCON)
+    target_compile_definitions(pawhidbus PRIVATE PAWHID_DEBUGCON)
+endif()
 add_importlibs(pawhidbus ntoskrnl hal)
 add_cd_file(TARGET pawhidbus DESTINATION reactos/system32/drivers NO_CAB FOR all)
 

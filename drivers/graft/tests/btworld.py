@@ -43,7 +43,69 @@ class Adapter(Controller):
         self.lmp_features = (F.LE_SUPPORTED_CONTROLLER | F.EXTENDED_FEATURES | F.SECURE_SIMPLE_PAIRING_CONTROLLER_SUPPORT | F.EXTENDED_INQUIRY_RESPONSE
                              | F.RSSI_WITH_INQUIRY_RESULTS | F.ENCRYPTION | F.ROLE_SWITCH | F.SIMULTANEOUS_LE_AND_BR_EDR_TO_SAME_DEVICE_CAPABLE_CONTROLLER
                              | F.SECURE_SIMPLE_PAIRING_HOST_SUPPORT | F.LE_SUPPORTED_HOST)
+        self.le_features &= ~hci.LeFeatureMask.LL_PRIVACY  # Bumble's chip says it can, but then doesn't act like it
         self.looking = None
+
+    def send_hci_packet(self, p):
+        """Newer chips announce Low Energy connections with a newer event, and Linux waits for that one"""
+        if self.name == 'PC' and isinstance(p, hci.HCI_LE_Connection_Complete_Event):
+            no = hci.Address('00:00:00:00:00:00', hci.Address.RANDOM_DEVICE_ADDRESS)
+            p = hci.HCI_LE_Enhanced_Connection_Complete_Event(
+                status=p.status, connection_handle=p.connection_handle, role=p.role, peer_address_type=p.peer_address_type, peer_address=p.peer_address,
+                local_resolvable_private_address=no, peer_resolvable_private_address=no, connection_interval=p.connection_interval,
+                peripheral_latency=p.peripheral_latency, supervision_timeout=p.supervision_timeout, central_clock_accuracy=p.central_clock_accuracy)
+        if isinstance(p, hci.HCI_Authentication_Complete_Event):  # only the side that asked hears about it
+            c = self.find_classic_connection_by_handle(p.connection_handle)
+            if not c or not getattr(c, 'asked', False): return
+            c.asked = False
+        if isinstance(p, hci.HCI_Link_Key_Notification_Event): p = hci.HCI_Link_Key_Notification_Event(bd_addr=p.bd_addr, link_key=p.link_key, key_type=4)  # the kind older gadgets make
+        super().send_hci_packet(p)
+
+    # Older-style (Classic) keys, the way a real chip does it: whoever wants to be sure asks its own side for the key, then the other one's
+    def key_ask(self, address): self.send_hci_packet(hci.HCI_Link_Key_Request_Event(bd_addr=address))
+
+    def across(self, c):
+        o = next((o for o in self.link.controllers if o.public_address == c.peer_address), None)
+        return o, next((x for a, x in o.classic_connections.items() if a == c.self_address), None) if o else None
+
+    def on_hci_authentication_requested_command(self, c):
+        n = self.find_classic_connection_by_handle(c.connection_handle)
+        self._send_hci_command_status(hci.HCI_COMMAND_STATUS_PENDING if n else hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR, c.op_code)
+        if n: n.asked, n.key = True, None; self.key_ask(n.peer_address)
+
+    def key_answer(self, address, key):
+        """True: this side wants to pair anew"""
+        n = self.classic_connections.get(address)
+        if not n: return False
+        o, m = self.across(n)
+        if getattr(n, 'asked', False):
+            if key is None: return True
+            n.key = key
+            if o: asyncio.get_running_loop().call_soon(o.key_ask, n.self_address)
+        elif m and getattr(m, 'asked', False):
+            bad = 6 if key is None else 5 if key != m.key else 0
+            if bad: say(f'{self.name}: the keys do not match')
+            o.send_hci_packet(hci.HCI_Authentication_Complete_Event(status=bad, connection_handle=m.handle))
+        return False
+
+    def on_hci_link_key_request_reply_command(self, c):
+        asyncio.get_running_loop().call_soon(self.key_answer, c.bd_addr, bytes(c.link_key))
+        return hci.HCI_StatusAndAddressReturnParameters(status=0, bd_addr=c.bd_addr)
+
+    def on_hci_link_key_request_negative_reply_command(self, c):
+        if self.key_answer(c.bd_addr, None): return super().on_hci_link_key_request_negative_reply_command(c)
+        return hci.HCI_StatusAndAddressReturnParameters(status=0, bd_addr=c.bd_addr)
+
+    def on_hci_set_connection_encryption_command(self, c):
+        n = self.find_classic_connection_by_handle(c.connection_handle)
+        self._send_hci_command_status(hci.HCI_COMMAND_STATUS_PENDING if n else hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR, c.op_code)
+        if not n: return
+        o, m = self.across(n)
+        for a, x in ((self, n), (o, m)):
+            if x: a.send_hci_packet(hci.HCI_Encryption_Change_Event(status=0, connection_handle=x.handle, encryption_enabled=c.encryption_enable))
+
+    def on_hci_read_encryption_key_size_command(self, c):
+        return hci.HCI_Read_Encryption_Key_Size_ReturnParameters(status=0, connection_handle=c.connection_handle, key_size=16)
 
     def on_hci_write_extended_inquiry_response_command(self, c):
         self.eir = bytes(c.extended_inquiry_response)
@@ -74,13 +136,22 @@ class Adapter(Controller):
     def on_hci_command(self, c):
         h = bytes(c)[4:6]
         more = {0x0C38: b'\1', 0x0C23: self.cod.to_bytes(3, 'little'), 0x0C39: b'\1\x33\x8b\x9e', 0x0C46: b'\0', 0x0C1B: b'\0\x08\x12\0', 0x0C58: b'\0', 0x0C5A: b'\0',
-                0x0C0D: bytes(4), 0x0C57: bytes(32), 0x0C7D: bytes(64), 0x0C2D: h + b'\0', 0x1405: h + b'\xce', 0x1407: h + bytes(6), 0x100B: bytes(2), 0x2007: b'\0'}.get(c.op_code)
+                0x0C0D: bytes(4), 0x0C57: bytes(32), 0x0C7D: bytes(64), 0x0C2D: h + b'\0', 0x1405: h + b'\xce', 0x1408: h + b'\x10', 0x1407: h + bytes(6), 0x100B: bytes(2), 0x2007: b'\0'}.get(c.op_code)
         if more is not None: return hci.HCI_GenericReturnParameters(data=b'\0' + more)
-        if '_WRITE_' in c.name or '_SET_' in c.name or c.name.startswith('HCI_DELETE'):  # settings without meaning in here
+        if isinstance(c, hci.HCI_SyncCommand) and ('_WRITE_' in c.name or '_SET_' in c.name or c.name.startswith('HCI_DELETE')):  # settings without meaning in here
             return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
         say(f'{self.name}: chip does not know {c.name}')
         if not isinstance(c, hci.HCI_SyncCommand): return self._send_hci_command_status(hci.HCI_ErrorCode.UNKNOWN_HCI_COMMAND_ERROR, c.op_code)
         return super().on_hci_command(c)
+
+
+class Air(LocalLink):
+    def send_acl_data(self, sender_controller, destination_address, transport, data):
+        """Bumble's own always names the made-up address as the sender, also when a connection was made with the real one"""
+        c = sender_controller.le_connections.get(destination_address) if transport == core.PhysicalTransport.LE else None
+        to = self.find_le_controller(destination_address) if c else None
+        if not to: return super().send_acl_data(sender_controller, destination_address, transport, data)
+        asyncio.get_running_loop().call_soon(to.on_link_acl_data, c.self_address, transport, data)
 
 
 class Agree(PairingDelegate):
@@ -101,7 +172,7 @@ class Gadget:
         self.title = title
         host = Host()
         host.controller = self.chip
-        cfg = DeviceConfiguration(name=title, address=hci.Address(self.address), class_of_device=cod, classic_enabled=classic, le_enabled=le, keystore='JsonKeyStore:/tmp/btworld-' + self.name + '.json')
+        cfg = DeviceConfiguration(name=title, address=hci.Address(self.address), class_of_device=cod, classic_enabled=classic, le_enabled=le, keystore='JsonKeyStore:' + sys.argv[2] + '-' + self.name + '.json')
         self.d = Device(config=cfg, host=host)
         self.d.pairing_config_factory = lambda c: PairingConfig(sc=True, mitm=False, bonding=True, delegate=Agree(self.name, io))
         self.d.on('connection', lambda c: (say(f'{self.name}: connected'), c.on('disconnection', lambda r: say(f'{self.name}: disconnected {r}')), c.on('pairing', lambda *k: say(f'{self.name}: paired')), c.on('connection_encryption_change', lambda *k: say(f'{self.name}: encrypted {c.encryption}'))))
@@ -242,7 +313,7 @@ async def main():
     port, control, *kinds = sys.argv[1:]
     IO = PairingDelegate.IoCapability
     logging.basicConfig(level=os.environ.get('LOG', 'WARNING'), stream=sys.stdout)
-    link = LocalLink()
+    link = Air()
     world = {}
     for i, k in enumerate(kinds or ['lekb', 'lemouse', 'mouse', 'kb', 'phones'], 1):
         world[k] = {'lekb': lambda: LeHid(link, i, k, 'Paw Keys', 0x3C1, KEYBOARD, 1, 8, IO.NO_OUTPUT_NO_INPUT),

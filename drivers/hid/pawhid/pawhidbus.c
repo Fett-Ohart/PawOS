@@ -11,6 +11,13 @@
 #include <ntstrsafe.h>
 #include <drivers/pawhid.h>
 
+#ifdef PAWHID_DEBUGCON /* a virtual PC's -debugcon */
+#include <stdio.h>
+static void Say(const char *f, ...) { char s[200]; int i; va_list a; va_start(a, f); _vsnprintf(s, 199, f, a); va_end(a); s[199] = 0; for (i = 0; s[i]; i++) WRITE_PORT_UCHAR((PUCHAR)0xE9, s[i]); }
+#else
+#define Say(...)
+#endif
+
 #define TAG 'diHP'
 #define MAX_WAITING 256 /* reports kept while nobody reads */
 
@@ -306,18 +313,17 @@ static NTSTATUS CopyText(PIRP Irp, const WCHAR *s, ULONG Bytes)
 static NTSTATUS QueryId(GADGET *g, PIRP Irp, BUS_QUERY_ID_TYPE Type)
 {
     WCHAR s[100] = L"";
-    size_t n;
 
     switch (Type)
     {
     case BusQueryDeviceID:
         RtlStringCchPrintfW(s, 99, L"PAWHID\\VID_%04X&PID_%04X", g->About.Vendor, g->About.Product);
         return CopyText(Irp, s, (ULONG)(wcslen(s) + 1) * sizeof(WCHAR));
-    case BusQueryHardwareIDs: /* two texts and an empty one */
-        RtlStringCchPrintfW(s, 60, L"PAWHID\\VID_%04X&PID_%04X", g->About.Vendor, g->About.Product);
-        n = wcslen(s) + 1;
-        RtlStringCchCopyW(s + n, 99 - n, L"PAWHID_DEVICE");
-        return CopyText(Irp, s, (ULONG)(n + 15) * sizeof(WCHAR));
+    case BusQueryHardwareIDs: /* one text and an empty one. hidclass makes HID\VID_... out of it, so there must be a backslash */
+        RtlStringCchPrintfW(s, 98, L"PAWHID\\VID_%04X&PID_%04X", g->About.Vendor, g->About.Product);
+        return CopyText(Irp, s, (ULONG)(wcslen(s) + 2) * sizeof(WCHAR));
+    case BusQueryCompatibleIDs:
+        return CopyText(Irp, L"PAWHID\\DEVICE\0", sizeof(L"PAWHID\\DEVICE\0"));
     case BusQueryInstanceID:
         return CopyText(Irp, g->About.Serial, (ULONG)(wcslen(g->About.Serial) + 1) * sizeof(WCHAR));
     default:
@@ -624,6 +630,8 @@ static NTSTATUS NTAPI Dispatch(PDEVICE_OBJECT Device, PIRP Irp)
     NTSTATUS Status;
 
     if (Device == Door) return DoorIrp(Irp);
+    if (s->MajorFunction == IRP_MJ_PNP) Say("pawhid: %s pnp %x type %x\n", x->IsBus ? "bus" : "gadget", s->MinorFunction, s->Parameters.QueryId.IdType);
+    if (s->MajorFunction == IRP_MJ_INTERNAL_DEVICE_CONTROL) Say("pawhid: call %x\n", s->Parameters.DeviceIoControl.IoControlCode);
     if (x->IsBus)
     {
         if (s->MajorFunction == IRP_MJ_PNP) return BusPnp(Device, x, Irp);

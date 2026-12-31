@@ -102,6 +102,7 @@ static int Test(int argc, char **argv)
     Com = CreateFileA("\\\\.\\COM1", GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
     if (Com == INVALID_HANDLE_VALUE) Com = NULL;
     if (argc > 1 && !StartIt(argv[1], argc > 2 ? argv[2] : NULL)) return 1;
+    if (argc > 3) return 0; /* "start": only that */
     Mgmt = CreateFileW(PAWBT_DEVICE, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
     if (Mgmt == INVALID_HANDLE_VALUE) { Say("no door: %lu\n", GetLastError()); return 1; }
     ZeroMemory(&r, sizeof(r)); r.c.op = PAWBT_NEW; r.c.a = PAWBT_RAW; r.c.b = PAWBT_HCI;
