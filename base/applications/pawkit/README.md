@@ -9,6 +9,7 @@ Small comforts, in two programs. All of it is our own code, and nothing here goe
 | Win+V | Clipboard history. Off until the user turns it on. |
 | Win+Shift+S | Screenshot: drag a box, click a window, or Enter for everything. Copies it and saves a PNG in My Pictures\Screenshots. |
 | Win+Z | Window layouts: pick a place for the window you are using, or save how the windows lie now as a layout of your own (up to four). |
+| Win+Shift+Z | Packs: saves which programs and folders are open and where, and opens them all again. A pack can sit on the desktop, and the search box finds it by name. |
 | Shift while dragging a window | Drops it into the layout used last. |
 | F2 with several files selected | Renames them all: a pattern with numbers, replacing words, big and small letters. Shows every new name first and can undo. |
 | Right-click pictures, "Make smaller copies" | Copies with fewer dots in a folder beside them, without the notes a camera hides in photos. |
@@ -19,6 +20,10 @@ Dragging a window to an edge or corner, and Win+arrows, work without the kit: th
 - `pawpeek.exe` shows the peek window. It is a program of its own, so a broken file can't take the desktop down. The Space key itself is in `dll/win32/shell32/PawPeek.cpp`, which also starts the renaming and the smaller copies; the switch is in Folder Options, View.
 - `canvas.cpp` also draws the folder tabs. Those belong to the folder windows: `pawtabs.cpp` is the strip and the end of `shellbrowser.cpp` the rest, in `dll/win32/browseui`. shell32 asks for a tab through `sdk/include/reactos/pawtabcmd.h`.
 - Other programs ask for files or open the box through `sdk/include/reactos/pawkit.h`.
+
+## Packs
+
+`pack.cpp` keeps them in `HKCU\Software\Rune Paw\PawOS\Kit\Packs`. It remembers each program with what it was started with, and all tabs of a folder window (it asks the window, see `pawtabcmd.h`). What is open already is only put back into its place. A program that shows two windows is started once. A command line can hold private things, so the list shows it before it is saved, and it never leaves the PC. `pawkit.exe /pack NAME` opens one.
 
 ## How the search works
 

@@ -10,6 +10,8 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 #define REACTOS_STR_ORIGINAL_FILENAME "pawkit.exe"
 #include <reactos/version.rc>
 
+IDI_PAWKIT ICON "pack.ico"
+
 #include <reactos/manifest_exe.rc>
 
 /* UTF-8 */

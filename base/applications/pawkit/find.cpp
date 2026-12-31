@@ -10,6 +10,7 @@
 #include "drives.h"
 #include "sums.h"
 #include "find.h"
+#include "pack.h"
 
 #define MARGIN      14
 #define CX_PANEL    640
@@ -21,10 +22,11 @@
 #define TIP_COUNT   4
 #define MAX_PROGRAMS 5
 #define MAX_SETTINGS 3
-#define MAX_ROWS    (MAX_FOUND + MAX_PROGRAMS + MAX_SETTINGS + 1)
+#define MAX_PACKS   3
+#define MAX_ROWS    (MAX_FOUND + MAX_PROGRAMS + MAX_SETTINGS + MAX_PACKS + 1)
 #define ID_EDIT     1
 
-enum KIND { KIND_SUM, KIND_PROGRAM, KIND_SETTING, KIND_FILE };
+enum KIND { KIND_SUM, KIND_PACK, KIND_PROGRAM, KIND_SETTING, KIND_FILE };
 
 static const struct
 {
@@ -225,6 +227,19 @@ static void Search()
         LoadStringW(g_hInstance, IDS_FIND_SUM, row->Under, _countof(row->Under));
     }
 
+    WCHAR pack[MAX_PACKNAME], line[128];
+    DWORD opens;
+    for (INT i = 0, n = 0; n < MAX_PACKS && Pack_Get(i, pack, &opens); i++)
+    {
+        if (!FitAll(query, pack))
+            continue;
+        CRow *row = AddRow(KIND_PACK);
+        n++;
+        lstrcpynW(row->Title, pack, _countof(row->Title));
+        LoadStringW(g_hInstance, IDS_FIND_PACK, line, _countof(line));
+        StringCchPrintfW(row->Under, _countof(row->Under), line, opens);
+    }
+
     CProgram *best[MAX_PROGRAMS];
     INT scores[MAX_PROGRAMS], count = 0;
     for (CProgram *p = s_Programs; p; p = p->Next)
@@ -332,7 +347,9 @@ static void RowIcon(CRow *row)
     HICON hIcon = NULL;
     if (row->Icon.cx == size)
         return;
-    if (row->Kind == KIND_SETTING)
+    if (row->Kind == KIND_PACK)
+        hIcon = (HICON)LoadImageW(g_hInstance, MAKEINTRESOURCEW(IDI_PAWKIT), IMAGE_ICON, size, size, 0);
+    else if (row->Kind == KIND_SETTING)
     {
         LPCWSTR params = s_Settings[row->Index].Params, file = s_Settings[row->Index].File;
         WCHAR cpl[64];
@@ -511,6 +528,14 @@ static void Open(INT index, BOOL folder)
     lstrcpynW(path, row->Path, _countof(path));
     KIND kind = row->Kind;
     INT setting = row->Index;
+    if (kind == KIND_PACK)
+    {
+        WCHAR name[MAX_PACKNAME];
+        lstrcpynW(name, row->Title, _countof(name));
+        Find_Hide();
+        Pack_Open(name);
+        return;
+    }
     if (kind == KIND_SUM)
         CopyText(s_hwnd, path);
     Find_Hide();
@@ -534,7 +559,7 @@ static void Menu(INT index, POINT pt)
     HMENU hMenu = CreatePopupMenu();
     WCHAR text[64], path[MAX_PATH * 2];
     KIND kind = s_Rows[index]->Kind;
-    for (UINT id = IDS_MENU_OPEN; id <= (UINT)(kind == KIND_SETTING ? IDS_MENU_OPEN : IDS_MENU_COPY); id++)
+    for (UINT id = IDS_MENU_OPEN; id <= (UINT)(kind == KIND_SETTING || kind == KIND_PACK ? IDS_MENU_OPEN : IDS_MENU_COPY); id++)
     {
         LoadStringW(g_hInstance, id, text, _countof(text));
         AppendMenuW(hMenu, MF_STRING, id, text);

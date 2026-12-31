@@ -10955,7 +10955,13 @@ static LRESULT LISTVIEW_NCPaint(const LISTVIEW_INFO *infoPtr, HRGN region)
     if (infoPtr->hwndHeader && LISTVIEW_IsHeaderEnabled(infoPtr))
     {
         GetWindowRect(infoPtr->hwndHeader, &window_rect);
+#ifdef __REACTOS__
+        /* r starts at 0 already */
+        MapWindowPoints(NULL, infoPtr->hwndSelf, (POINT *)&window_rect, 2);
+        OffsetRect(&window_rect, cxEdge, cyEdge);
+#else
         OffsetRect(&window_rect, -r.left, -r.top);
+#endif
         ExcludeClipRect(dc, window_rect.left, window_rect.top, window_rect.right, window_rect.bottom);
     }
 

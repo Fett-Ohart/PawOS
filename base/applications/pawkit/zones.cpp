@@ -12,6 +12,7 @@
 #include "canvas.h"
 #include "clip.h"
 #include "zones.h"
+#include "pack.h"
 
 #define MARGIN      14
 #define PAD         14
@@ -45,7 +46,7 @@ static const CZones s_Builtin[BUILTIN] =
     { 4, { { 0, 0, 500, 500 }, { 500, 0, 1000, 500 }, { 0, 500, 500, 1000 }, { 500, 500, 1000, 1000 } } },
 };
 
-enum { HIT_NONE = -1, HIT_SAVE = -2 };
+enum { HIT_NONE = -1, HIT_SAVE = -2, HIT_PACK = -3 };
 
 static const WCHAR s_szKey[] = L"Software\\Rune Paw\\PawOS\\Kit\\Layouts";
 static CZones s_Own[MAX_OWN];
@@ -53,7 +54,7 @@ static INT s_cOwn, s_Chosen;                    /* the layout that Shift uses */
 static HWND s_hwnd, s_hwndBefore;               /* the panel, and the window it is for */
 static CCanvas s_Canvas;
 static INT s_HotLayout = HIT_NONE, s_HotZone;
-static BOOL s_HotSave;
+static BOOL s_HotSave, s_HotPack;
 static LPARAM s_Mouse;                          /* where it was, to tell a real move from the panel opening under it */
 
 static HWND s_hwndFrame, s_hwndDrag;            /* the outline, and the window being dragged */
@@ -370,6 +371,13 @@ static RECT SaveRect()
     return rc;
 }
 
+static RECT PackRect()
+{
+    RECT rc = SaveRect();
+    OffsetRect(&rc, 0, s_Canvas.S(CY_BUTTON + 8));
+    return rc;
+}
+
 static void Draw()
 {
     CCanvas &c = s_Canvas;
@@ -393,6 +401,10 @@ static void Draw()
     c.Plate(rc, c.S(8), c.Words, c.Words, s_HotSave ? 60 : 20, c.Sub, s_HotSave ? 220 : 90);
     LoadStringW(g_hInstance, s_cOwn < MAX_OWN ? IDS_ZONES_SAVE : IDS_ZONES_FULL, text, _countof(text));
     c.Text(c.Font, c.Words, text, rc, DT_CENTER);
+    rc = PackRect();
+    c.Plate(rc, c.S(8), c.Words, c.Words, s_HotPack ? 60 : 20, c.Sub, s_HotPack ? 220 : 90);
+    LoadStringW(g_hInstance, IDS_ZONES_PACK, text, _countof(text));
+    c.Text(c.Font, c.Words, text, rc, DT_CENTER);
     rc.top = rc.bottom + c.S(4);
     rc.bottom = rc.top + c.S(CY_FOOT);
     LoadStringW(g_hInstance, s_HotLayout >= BUILTIN ? IDS_ZONES_FORGET : IDS_ZONES_SHIFT, text, _countof(text));
@@ -411,12 +423,12 @@ static BOOL Show()
     RECT work = WorkArea(MonitorFromWindow(s_hwndBefore, MONITOR_DEFAULTTOPRIMARY));
     c.ReadColors();
     INT cx = c.S(2 * (MARGIN + PAD) + COLUMNS * CX_TILE + (COLUMNS - 1) * GAP);
-    INT cy = c.S(2 * MARGIN + CY_HEADER) + Rows() * c.S(CY_TILE + GAP) + c.S(CY_BUTTON + 4 + CY_FOOT);
+    INT cy = c.S(2 * MARGIN + CY_HEADER) + Rows() * c.S(CY_TILE + GAP) + c.S(2 * CY_BUTTON + 12 + CY_FOOT);
     INT x = (work.left + work.right - cx) / 2, y = max(work.top, work.top + (work.bottom - work.top - cy) / 3);
     ShowWindow(s_hwnd, SW_HIDE);
     if (!c.Glass(x, y, cx, cy, c.S(MARGIN)))
         return FALSE;
-    s_HotSave = FALSE;
+    s_HotSave = s_HotPack = FALSE;
     s_Mouse = -1;
     SetWindowPos(s_hwnd, HWND_TOPMOST, x, y, cx, cy, SWP_SHOWWINDOW);
     SetForegroundWindow(s_hwnd);
@@ -481,7 +493,7 @@ static void Forget(INT layout)
 /* the next place, through all layouts */
 static void Step(INT by)
 {
-    s_HotSave = FALSE;
+    s_HotSave = s_HotPack = FALSE;
     if (s_HotLayout < 0)
         s_HotLayout = s_HotZone = 0;
     else
@@ -508,6 +520,9 @@ static INT HitTest(LPARAM lParam, INT *zone)
     *zone = 0;
     if (PtInRect(&rc, pt))
         return HIT_SAVE;
+    rc = PackRect();
+    if (PtInRect(&rc, pt))
+        return HIT_PACK;
     for (INT i = 0; i < LayoutCount(); i++)
     {
         rc = TileRect(i);
@@ -559,6 +574,11 @@ static LRESULT CALLBACK ZonesProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM
                 Forget(s_HotLayout);
             else if (wParam == 'S')
                 SaveOwn();
+            else if (wParam == 'P')
+            {
+                Hide();
+                Pack_Window();
+            }
             return 0;
 
         case WM_MOUSEMOVE:
@@ -569,9 +589,10 @@ static LRESULT CALLBACK ZonesProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM
             }
             s_Mouse = lParam;
             hit = HitTest(lParam, &zone);
-            if ((hit == HIT_SAVE) != s_HotSave || (hit >= 0 && (hit != s_HotLayout || zone != s_HotZone)))
+            if ((hit == HIT_SAVE) != s_HotSave || (hit == HIT_PACK) != s_HotPack || (hit >= 0 && (hit != s_HotLayout || zone != s_HotZone)))
             {
                 s_HotSave = hit == HIT_SAVE;
+                s_HotPack = hit == HIT_PACK;
                 if (hit >= 0)
                 {
                     s_HotLayout = hit;
@@ -585,6 +606,11 @@ static LRESULT CALLBACK ZonesProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM
             hit = HitTest(lParam, &zone);
             if (hit == HIT_SAVE)
                 SaveOwn();
+            else if (hit == HIT_PACK)
+            {
+                Hide();
+                Pack_Window();
+            }
             else if (hit >= 0)
                 Use(hit, zone);
             return 0;
