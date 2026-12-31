@@ -12,7 +12,9 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 | `names` | Puts "PawOS" where people read ReactOS: `python3 rename.py`, after every merge from ReactOS |
 | `icons` | The system's icons. `render.py` draws the pictures in 3D (Blender's `bpy`), `icons.txt` says which picture goes on which icon, `python3 make_icons.py` puts them there |
 | `art` | The 3D paw badge that the others use |
+| `readme` | The pictures on the GitHub page (`.github/README.md`, which GitHub shows instead of ReactOS's own `README.md`) |
 | `fonts` | Nunito (SIL Open Font License, see `Nunito-OFL.txt`): the letters in windows and in the word PawOS. `make_fonts.py` cut the normal and bold files that go on the CD |
+| `sounds` | The system sounds in `media/sounds`, made from scratch in code, no recordings: `python3 make_sounds.py`. `PICKS` says which flavor each one uses. `boot/bootdata/hivedef.inf` and `dll/win32/syssetup/wizard.c` say when they play |
 
 The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.
 After changing a picture, touch the `.rc` file that names it, or the build keeps the old one.
@@ -40,6 +42,11 @@ real loading progress. Everything else falls back to the 16 color screen.
 - The boot option `/HDBOOT` makes the loader switch to the screen's own resolution (up to 1920x1200, else
   1024x768 on BIOS computers and the biggest that fits on UEFI ones). The text mode Setup doesn't use it.
 - A blue screen goes back to that video mode by itself on BIOS computers (`hal/halx86/generic/x86bios.c`).
+
+**Its sound** is `boot/bootsound.wav`, made in code except for one bark (Freesound 630648, public domain, CC0).
+`python3 boot/make_bootsound.py` packs it into `ntoskrnl/inbv/resources/bootsnd.bin`, and `ntoskrnl/inbv/bootsnd.c` plays it
+before there are any drivers. It knows Intel HD Audio, which most PCs have, and Intel's AC'97. On other sound chips, and on USB sound,
+the loading screen is silent. The start-up never waits for it. The boot option `/NOBOOTSOUND` turns it off.
 
 ## The Start menu
 

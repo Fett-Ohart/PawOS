@@ -27,7 +27,7 @@ STYLE DS_SHELLFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
 CAPTION "Sounds"
 FONT 8, "MS Shell Dlg"
 BEGIN
-    LTEXT "A sound scheme is a set of sounds applied to events to in PawOS and programs. You can select an existing scheme or save one you have modified.", -1, 8, 7, 230, 30
+    LTEXT "A sound scheme is a set of sounds applied to events in PawOS and programs. You can select an existing scheme or save one you have modified.", -1, 8, 7, 230, 30
     LTEXT "Sound s&cheme:", -1, 8, 42, 150, 9
     COMBOBOX IDC_SOUND_SCHEME, 8, 53, 230, 46, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON "Sav&e As...", IDC_SAVEAS_BTN, 134, 70, 50, 15

@@ -1,26 +1,11 @@
-<!-- Write this description yourself, not with an AI tool. See CONTRIBUTING.md#ai-generated-communication -->
+## What this changes
 
-## Purpose
+_In a sentence or two._
 
-_Do a quick recap of your work here._
+## Where the code comes from
 
-JIRA issue: [CORE-XXXX](https://jira.reactos.org/browse/CORE-XXXX)
+_Written for this, or taken from another open project? Name the project and its license._
 
-## Proposed changes
+## Tested
 
-_Describe what you propose to change/add/fix with this pull request._
-
-- 
-- 
-
-## TODO
-
-_Use a TODO when your pull request is Work in Progress._
-
-- [ ] 
-- [ ] 
-
-## Testbot runs (Filled in by Devs)
-
-- [ ] KVM x86:
-- [ ] KVM x64:
+_What you tried and where, such as QEMU, 64-bit._
