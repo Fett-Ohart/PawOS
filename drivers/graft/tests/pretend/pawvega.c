@@ -191,7 +191,7 @@ static bool pm4(PawVega *c, Queue *q, int vmid, uint64_t ib, uint64_t i, uint64_
             break; }
         case 0x3c: {
             uint32_t v;
-            if (((w[0] >> 6) & 3) == 1) { reg_write(c, w[1], w[3]); v = reg_read(c, w[2]); }
+            if (((w[0] >> 6) & 3) == 1) { reg_write(c, w[1], w[3]); v = reg_read(c, w[2]); w[3] &= w[4]; }
             else if (w[0] & 0x10) v = rd(c, vmid, (uint64_t)w[2] << 32 | (w[1] & ~3u));
             else v = reg_read(c, w[1]);
             if (!compare(w[0] & 7, v & w[4], w[3])) { if (q->stalls++ % 20000 == 0) say(c, "%s waits: %s %x/%x is %08x, wants %08x of %08x\n", q->name, w[0] & 0x10 ? "memory" : "register", w[1], w[2], v, w[3], w[4]); if (!ib) return false; }

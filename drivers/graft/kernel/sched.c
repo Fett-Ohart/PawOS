@@ -611,6 +611,7 @@ struct workqueue_struct {
 	bool stop;
 	struct graft_task *worker[8];
 	char name[32];
+	struct list_head all;
 };
 
 struct workqueue_struct *system_wq, *system_percpu_wq, *system_long_wq, *system_unbound_wq, *system_highpri_wq,
@@ -692,9 +693,12 @@ static BORDER void wq_thread(void *arg)
 	task_exit();
 }
 
+static LIST_HEAD(queues);
+static DEFINE_RAW_SPINLOCK(queues_lock);
 static struct workqueue_struct *wq_new(const char *name, int threads)
 {
 	struct workqueue_struct *wq = kzalloc(512, GFP_KERNEL); /* aligned, so the low bits stay free for flags */
+	unsigned long f;
 	BUILD_BUG_ON(sizeof(*wq) > 512);
 	if (!wq) return NULL;
 	INIT_LIST_HEAD(&wq->todo);
@@ -703,6 +707,9 @@ static struct workqueue_struct *wq_new(const char *name, int threads)
 	init_waitqueue_head(&wq->done);
 	strscpy(wq->name, name, sizeof(wq->name));
 	wq->threads = threads;
+	raw_spin_lock_irqsave(&queues_lock, f);
+	list_add_tail(&wq->all, &queues);
+	raw_spin_unlock_irqrestore(&queues_lock, f);
 	while (threads--) if (!host_thread_start(wq_thread, wq)) panic("graft: no worker thread\n");
 	return wq;
 }
@@ -850,6 +857,10 @@ void __flush_workqueue(struct workqueue_struct *wq) { wait_event(wq->done, wq_em
 void drain_workqueue(struct workqueue_struct *wq) { __flush_workqueue(wq); }
 void destroy_workqueue(struct workqueue_struct *wq)
 {
+	unsigned long f;
+	raw_spin_lock_irqsave(&queues_lock, f);
+	list_del(&wq->all);
+	raw_spin_unlock_irqrestore(&queues_lock, f);
 	drain_workqueue(wq);
 	wq->stop = true;
 	wake_up_all(&wq->more);
@@ -1234,6 +1245,12 @@ void graft_sched_end(void)
 	int i;
 	unsigned int n = 0;
 	for (i = 0; i < ARRAY_SIZE(q); i++) destroy_workqueue(q[i]);
+	/* Linux itself doesn't mind a forgotten queue: its code stays in memory. NT takes ours away, so its thread has to go first */
+	while (!list_empty(&queues)) {
+		struct workqueue_struct *wq = list_first_entry(&queues, struct workqueue_struct, all);
+		printk("graft: the driver forgot its queue %s, closed now\n", wq->name);
+		destroy_workqueue(wq);
+	}
 	if (fine) host_clock_fine(0);
 	fine = fine_wanted = false;
 	host_timer_cancel(&timer_host);
