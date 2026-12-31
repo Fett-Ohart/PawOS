@@ -135,6 +135,12 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#Class_03","Cla
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\GENERIC_HID_DEVICE","Service",0x00000000,"hidusb"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\GENERIC_HID_DEVICE","ClassGUID",0x00000000,"{745a17a0-74d3-11d0-b6fe-00a0c90f57da}"
 
+; Xbox controllers: 360, then One and later
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#Class_FF&SubClass_5D&Prot_01","Service",0x00000000,"pawpad"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#Class_FF&SubClass_5D&Prot_01","ClassGUID",0x00000000,"{745a17a0-74d3-11d0-b6fe-00a0c90f57da}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#Class_FF&SubClass_47&Prot_D0","Service",0x00000000,"pawpad"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#Class_FF&SubClass_47&Prot_D0","ClassGUID",0x00000000,"{745a17a0-74d3-11d0-b6fe-00a0c90f57da}"
+
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HID_DEVICE_SYSTEM_KEYBOARD","Service",0x00000000,"kbdhid"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HID_DEVICE_SYSTEM_KEYBOARD","ClassGUID",0x00000000,"{4D36E96B-E325-11CE-BFC1-08002BE10318}"
 
@@ -2337,6 +2343,13 @@ HKLM,"SYSTEM\CurrentControlSet\Services\hidusb","Group",0x00000000,"Extended Bas
 HKLM,"SYSTEM\CurrentControlSet\Services\hidusb","ImagePath",0x00020000,"system32\drivers\hidusb.sys"
 HKLM,"SYSTEM\CurrentControlSet\Services\hidusb","Start",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\hidusb","Type",0x00010001,0x00000001
+
+; Xbox controllers
+HKLM,"SYSTEM\CurrentControlSet\Services\pawpad","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\pawpad","Group",0x00000000,"Extended Base"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawpad","ImagePath",0x00020000,"system32\drivers\pawpad.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawpad","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\pawpad","Type",0x00010001,0x00000001
 
 ; HID keyboard driver
 HKLM,"SYSTEM\CurrentControlSet\Services\kbdhid","ErrorControl",0x00010001,0x00000001
