@@ -480,7 +480,7 @@ DeviceEventWorker(HWND hwnd, WPARAM wParam, LPARAM lParam, DWORD Data, ULONG_PTR
             return STATUS_NO_MEMORY;
         }
 
-        CsrCaptureMessageBuffer( pcsrcb, (PVOID)lParam, BufferSize, (PVOID*)&pusem->lParam );
+        CsrCaptureMessageBufferNative( pcsrcb, (PVOID)lParam, BufferSize, (LPC_PVOID*)&pusem->lParam );
 
         CsrClientCallServer( (PCSR_API_MESSAGE)&ApiMessage,
                               pcsrcb,

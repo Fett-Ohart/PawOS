@@ -11,6 +11,7 @@
 /* INCLUDES *******************************************************************/
 
 #include <k32.h>
+#include "../../include/concsr.h"
 
 #define NDEBUG
 #include <debug.h>
