@@ -16,6 +16,7 @@
 #define IDC_LONGEDGE    207
 #define IDC_SHORTEDGE   208
 #define IDC_COPIES      209
+#define IDC_MAKER       210
 
 #define IDS_BIN_AUTO    300
 

@@ -41,7 +41,6 @@ static struct
     WCHAR wszFolder[MAX_PATH], wszDriver[MAX_PATH], wszConfig[MAX_PATH], wszData[MAX_PATH], wszName[MAX_PATH];
 } Host;
 
-#define SETTINGS_VALUE  L"MakerSettings"
 #define ENVIRONMENT     L"Windows x64"
 
 
@@ -819,6 +818,9 @@ PrintJob(PAGE *pPage)
     return bOk && cPages;
 }
 
+/* The window was closed without a change */
+#define SETTINGS_SAME   3
+
 /* SETTINGS ******************************************************************/
 
 static PDEVMODEW
@@ -842,10 +844,10 @@ GetSettings(VOID)
     pdm = AllocSettings();
     if (!pdm)
         return NULL;
-    if (GetPrinterDataW(Host.hPrinter, SETTINGS_VALUE, &dwType, NULL, 0, &cb) == ERROR_MORE_DATA &&
+    if (GetPrinterDataW(Host.hPrinter, PAWPRINT_MAKER_VALUE, &dwType, NULL, 0, &cb) == ERROR_MORE_DATA &&
         cb >= FIELD_OFFSET(DEVMODEW, dmFields) && (pdmKept = calloc(1, cb)))
     {
-        if (GetPrinterDataW(Host.hPrinter, SETTINGS_VALUE, &dwType, (PBYTE)pdmKept, cb, &cb) == ERROR_SUCCESS &&
+        if (GetPrinterDataW(Host.hPrinter, PAWPRINT_MAKER_VALUE, &dwType, (PBYTE)pdmKept, cb, &cb) == ERROR_SUCCESS &&
             (DWORD)pdmKept->dmSize + pdmKept->dmDriverExtra <= cb &&
             HostDocumentProperties(NULL, NULL, NULL, pdm, pdmKept, DM_IN_BUFFER | DM_OUT_BUFFER) == IDOK)
         {
@@ -1023,6 +1025,29 @@ StoreCaps(VOID)
     return dwError != ERROR_SUCCESS;
 }
 
+/** Paper, color and so on also show in PawOS's own settings, which count for each document. Keep them alike. */
+static VOID
+TellPrinter(const DEVMODEW *pdmMaker)
+{
+    DEVMODEW dmIn;
+    PRINTER_INFO_8W Info;
+    LONG cb = DocumentPropertiesW(NULL, Host.hPrinter, Host.pwszPrinter, NULL, NULL, 0);
+
+    Info.pDevMode = cb > 0 ? calloc(1, cb) : NULL;
+    if (!Info.pDevMode)
+        return;
+
+    ZeroMemory(&dmIn, sizeof(dmIn));
+    CopyMemory(&dmIn, pdmMaker, min(pdmMaker->dmSize, sizeof(dmIn)));
+    dmIn.dmSize = sizeof(dmIn);
+    dmIn.dmDriverExtra = 0;
+    dmIn.dmFields &= DM_PAPERSIZE | DM_ORIENTATION | DM_COLOR | DM_DUPLEX | DM_COPIES;
+    if (DocumentPropertiesW(NULL, Host.hPrinter, Host.pwszPrinter, Info.pDevMode, &dmIn,
+                            DM_IN_BUFFER | DM_OUT_BUFFER) == IDOK)
+        SetPrinterW(Host.hPrinter, 8, (PBYTE)&Info, 0);
+    free(Info.pDevMode);
+}
+
 /** The window that the maker made. What the user chooses there counts for every job from then on. */
 static int
 ShowSettings(HWND hwnd)
@@ -1048,9 +1073,12 @@ ShowSettings(HWND hwnd)
     Trace("The window ended with %ld, %lu", lResult, dwResult);
     if (lResult < 0)
         return 1;
-    if (dwResult == 1 /* CPSUI_OK */ && pdm->dmSize)
-        return SetPrinterDataW(Host.hPrinter, SETTINGS_VALUE, REG_BINARY, (PBYTE)pdm,
-                               pdm->dmSize + pdm->dmDriverExtra) != ERROR_SUCCESS;
+    if (dwResult != CPSUI_OK || !pdm->dmSize)
+        return SETTINGS_SAME;
+    if (SetPrinterDataW(Host.hPrinter, PAWPRINT_MAKER_VALUE, REG_BINARY, (PBYTE)pdm,
+                        pdm->dmSize + pdm->dmDriverExtra) != ERROR_SUCCESS)
+        return 1;
+    TellPrinter(pdm);
     return 0;
 }
 
