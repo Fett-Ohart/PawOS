@@ -18,6 +18,19 @@ typedef __SIZE_TYPE__ size_t;
 #define NULL ((void *)0)
 #endif
 
+/*
+ * Both sides are compiled for x86-64, but by different rules:
+ *   Linux side  "long" has 64 bits, parameters travel the Linux way   (Linux compiler)
+ *   NT side     "long" has 32 bits, parameters travel the Windows way (Windows compiler)
+ * Everything that crosses the border does it the Windows way. So every function here is
+ * marked BORDER, and plain "long" may not appear in this file.
+ */
+#ifdef __KERNEL__
+#define BORDER __attribute__((ms_abi))
+#else
+#define BORDER
+#endif
+
 typedef unsigned char      h_u8;
 typedef unsigned short     h_u16;
 typedef unsigned int       h_u32;
@@ -29,58 +42,58 @@ typedef struct host_opaque
     h_u64 room[40];
 } host_opaque;
 
-typedef void (*host_fn)(void *arg);
+typedef void (BORDER *host_fn)(void *arg);
 
 /* ---- NT side, called by the Linux side (core/host_nt.c) ---- */
 
-void  host_log(const char *line);
+BORDER void  host_log(const char *line);
 
 /* Nonpaged and zeroed. Up to DISPATCH_LEVEL. */
-void *host_alloc(size_t size);
-void  host_free(void *p);
+BORDER void *host_alloc(size_t size);
+BORDER void  host_free(void *p);
 
 /* Zeroed, physically contiguous, below 4 GB. PASSIVE_LEVEL. */
-void *host_dma_alloc(size_t size, h_u64 *phys);
-void  host_dma_free(void *p, size_t size);
+BORDER void *host_dma_alloc(size_t size, h_u64 *phys);
+BORDER void  host_dma_free(void *p, size_t size);
 
-void *host_iomap(h_u64 phys, size_t size);
-void  host_iounmap(void *p, size_t size);
+BORDER void *host_iomap(h_u64 phys, size_t size);
+BORDER void  host_iounmap(void *p, size_t size);
 
-h_u64 host_time_ms(void);
-void  host_udelay(unsigned int us);
-void  host_msleep(unsigned int ms);
+BORDER h_u64 host_time_ms(void);
+BORDER void  host_udelay(unsigned int us);
+BORDER void  host_msleep(unsigned int ms);
 
 /* Returns the level to give back to host_lower_irql(). Does nothing above DISPATCH_LEVEL. */
-h_u8  host_raise_dispatch(void);
-void  host_lower_irql(h_u8 old);
+BORDER h_u8  host_raise_dispatch(void);
+BORDER void  host_lower_irql(h_u8 old);
 
 /* Deferred call: runs fn at DISPATCH_LEVEL. Queueing works at any level. */
-void  host_dpc_init(host_opaque *d, host_fn fn, void *arg);
-void  host_dpc_queue(host_opaque *d);
+BORDER void  host_dpc_init(host_opaque *d, host_fn fn, void *arg);
+BORDER void  host_dpc_queue(host_opaque *d);
 /* Waits until every deferred call that was running or queued has ended. PASSIVE_LEVEL. */
-void  host_dpc_flush(void);
+BORDER void  host_dpc_flush(void);
 
 /* One-shot timer: runs fn at DISPATCH_LEVEL. */
-void  host_timer_init(host_opaque *t, host_fn fn, void *arg);
-void  host_timer_set(host_opaque *t, h_u32 ms);
-int   host_timer_cancel(host_opaque *t);
+BORDER void  host_timer_init(host_opaque *t, host_fn fn, void *arg);
+BORDER void  host_timer_set(host_opaque *t, h_u32 ms);
+BORDER int   host_timer_cancel(host_opaque *t);
 
 /* Work item: runs fn at PASSIVE_LEVEL. */
-void  host_work_init(host_opaque *w, host_fn fn, void *arg);
-void  host_work_queue(host_opaque *w);
+BORDER void  host_work_init(host_opaque *w, host_fn fn, void *arg);
+BORDER void  host_work_queue(host_opaque *w);
 
 /* Recursive mutex. PASSIVE_LEVEL. */
-void  host_mutex_init(host_opaque *m);
-void  host_mutex_lock(host_opaque *m);
-void  host_mutex_unlock(host_opaque *m);
+BORDER void  host_mutex_init(host_opaque *m);
+BORDER void  host_mutex_lock(host_opaque *m);
+BORDER void  host_mutex_unlock(host_opaque *m);
 
 /* ---- Bus glue, called by the Linux side (ndis/ndis_glue.c). "host" is its adapter. ---- */
 
-int   host_pci_config(void *host, int offset, void *buffer, int size, int write);
-int   host_irq_connect(void *host);
-void  host_irq_disconnect(void *host);
-void  host_net_receive(void *host, const void *frame, h_u32 length);
-void  host_net_link(void *host, int up);
+BORDER int   host_pci_config(void *host, int offset, void *buffer, int size, int write);
+BORDER int   host_irq_connect(void *host);
+BORDER void  host_irq_disconnect(void *host);
+BORDER void  host_net_receive(void *host, const void *frame, h_u32 length);
+BORDER void  host_net_link(void *host, int up);
 
 /* ---- Linux side, called by the NT side (core/linuxkpi.c) ---- */
 
@@ -109,22 +122,22 @@ struct kpi_net_state
     h_u64 rx_ok, tx_ok, rx_err, tx_err, rx_nobuf;
 };
 
-typedef void (*kpi_fill_fn)(void *ctx, void *buffer);
+typedef void (BORDER *kpi_fill_fn)(void *ctx, void *buffer);
 
 #define KPI_RX_ALLMULTI 1
 #define KPI_RX_PROMISC  2
 
-int   kpi_init(void);           /* starts the layer and the Linux driver's module_init */
-void  kpi_exit(void);
-void *kpi_probe(const struct kpi_pci_info *info, void *host);
-void  kpi_remove(void *kpi);
-int   kpi_irq(void *kpi);       /* returns nonzero if the interrupt was ours */
+BORDER int   kpi_init(void);           /* starts the layer and the Linux driver's module_init */
+BORDER void  kpi_exit(void);
+BORDER void *kpi_probe(const struct kpi_pci_info *info, void *host);
+BORDER void  kpi_remove(void *kpi);
+BORDER int   kpi_irq(void *kpi);       /* returns nonzero if the interrupt was ours */
 
-int   kpi_net_open(void *kpi);
-void  kpi_net_stop(void *kpi);
+BORDER int   kpi_net_open(void *kpi);
+BORDER void  kpi_net_stop(void *kpi);
 /* Up to DISPATCH_LEVEL. fill() copies the frame. Returns 0 when the frame was taken. */
-int   kpi_net_send(void *kpi, h_u32 length, kpi_fill_fn fill, void *ctx);
-void  kpi_net_rx_mode(void *kpi, int flags, const h_u8 (*list)[6], int count);
-void  kpi_net_state(void *kpi, struct kpi_net_state *state);
-void  kpi_net_check(void *kpi); /* call every few seconds: Linux's transmit watchdog */
-void  kpi_net_selftest(void *kpi); /* runs the Linux driver's own card test, results go to the log */
+BORDER int   kpi_net_send(void *kpi, h_u32 length, kpi_fill_fn fill, void *ctx);
+BORDER void  kpi_net_rx_mode(void *kpi, int flags, const h_u8 (*list)[6], int count);
+BORDER void  kpi_net_state(void *kpi, struct kpi_net_state *state);
+BORDER void  kpi_net_check(void *kpi); /* call every few seconds: Linux's transmit watchdog */
+BORDER void  kpi_net_selftest(void *kpi); /* runs the Linux driver's own card test, results go to the log */

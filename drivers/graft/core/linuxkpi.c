@@ -130,7 +130,7 @@ int vsnprintf(char *buf, size_t size, const char *f, va_list ap)
         }
         for (;; f++)
         {
-            if (*f == 'l') size_mod++;
+            if (*f == 'l') size_mod = 2; /* long and long long both have 64 bits */
             else if (*f == 'z' || *f == 't') size_mod = 2;
             else if (*f == 'h') size_mod--;
             else break;
@@ -211,7 +211,7 @@ int printk(const char *fmt, ...)
 
 /* ---- Timers and work ---- */
 
-static void timer_run(void *arg)
+static BORDER void timer_run(void *arg)
 {
     struct timer_list *t = arg;
     if (!t->stopping) t->function(t);
@@ -248,7 +248,7 @@ int del_timer_sync(struct timer_list *t)
 }
 
 /* Work states: bit 0 = queued, bit 1 = running */
-static void work_run(void *arg)
+static BORDER void work_run(void *arg)
 {
     struct work_struct *w = arg;
     __sync_fetch_and_or(&w->state, 2);
@@ -382,7 +382,7 @@ void free_irq(unsigned int irq, void *cookie)
     p->irq_handler = NULL;
 }
 
-int kpi_irq(void *kpi)
+BORDER int kpi_irq(void *kpi)
 {
     struct pci_dev *p = kpi;
     int (*h)(int, void *) = READ_ONCE(p->irq_handler);
@@ -530,7 +530,7 @@ int netif_receive_skb(struct sk_buff *s)
 
 /* ---- Network devices ---- */
 
-static void tx_run(void *arg)
+static BORDER void tx_run(void *arg)
 {
     struct net_device *d = arg;
     struct sk_buff *s;
@@ -650,7 +650,7 @@ void netif_device_attach(struct net_device *d) { d->detached = 0; if (d->running
 #define NAPI_MISSED  2
 #define NAPI_DISABLE 4
 
-static void napi_run(void *arg)
+static BORDER void napi_run(void *arg)
 {
     struct napi_struct *n = arg;
 
@@ -733,13 +733,13 @@ bool ethtool_convert_link_mode_to_legacy_u32(u32 *legacy, const unsigned long *s
 
 /* ---- The NT side calls these ---- */
 
-int kpi_init(void)
+BORDER int kpi_init(void)
 {
     host_mutex_init(&rtnl);
     return kpi_module_init();
 }
 
-void kpi_exit(void)
+BORDER void kpi_exit(void)
 {
     kpi_module_exit();
     skb_pool_free();
@@ -766,7 +766,7 @@ static void unlink_device(struct pci_dev *p)
     spin_unlock(&devices_lock);
 }
 
-void *kpi_probe(const struct kpi_pci_info *info, void *host)
+BORDER void *kpi_probe(const struct kpi_pci_info *info, void *host)
 {
     struct pci_dev *p;
     const struct pci_device_id *id;
@@ -816,7 +816,7 @@ void *kpi_probe(const struct kpi_pci_info *info, void *host)
     return p;
 }
 
-void kpi_remove(void *kpi)
+BORDER void kpi_remove(void *kpi)
 {
     struct pci_dev *p = kpi;
     p->driver->remove(p);
@@ -824,7 +824,7 @@ void kpi_remove(void *kpi)
     host_free(p);
 }
 
-int kpi_net_open(void *kpi)
+BORDER int kpi_net_open(void *kpi)
 {
     struct net_device *d = ((struct pci_dev *)kpi)->netdev;
     int err;
@@ -841,7 +841,7 @@ int kpi_net_open(void *kpi)
     return err;
 }
 
-void kpi_net_stop(void *kpi)
+BORDER void kpi_net_stop(void *kpi)
 {
     struct net_device *d = ((struct pci_dev *)kpi)->netdev;
 
@@ -860,7 +860,7 @@ void kpi_net_stop(void *kpi)
 
 #define TX_QUEUE_LEN 256
 
-int kpi_net_send(void *kpi, h_u32 length, kpi_fill_fn fill, void *ctx)
+BORDER int kpi_net_send(void *kpi, h_u32 length, kpi_fill_fn fill, void *ctx)
 {
     struct net_device *d = ((struct pci_dev *)kpi)->netdev;
     struct sk_buff *s;
@@ -885,7 +885,7 @@ int kpi_net_send(void *kpi, h_u32 length, kpi_fill_fn fill, void *ctx)
     return 0;
 }
 
-void kpi_net_rx_mode(void *kpi, int flags, const h_u8 (*list)[6], int count)
+BORDER void kpi_net_rx_mode(void *kpi, int flags, const h_u8 (*list)[6], int count)
 {
     struct net_device *d = ((struct pci_dev *)kpi)->netdev;
 
@@ -899,7 +899,7 @@ void kpi_net_rx_mode(void *kpi, int flags, const h_u8 (*list)[6], int count)
     if (d->running && !d->detached && d->netdev_ops->ndo_set_rx_mode) d->netdev_ops->ndo_set_rx_mode(d);
 }
 
-void kpi_net_state(void *kpi, struct kpi_net_state *st)
+BORDER void kpi_net_state(void *kpi, struct kpi_net_state *st)
 {
     struct net_device *d = ((struct pci_dev *)kpi)->netdev;
 
@@ -914,7 +914,7 @@ void kpi_net_state(void *kpi, struct kpi_net_state *st)
     st->speed_mbps = d->speed_mbps;
 }
 
-void kpi_net_check(void *kpi)
+BORDER void kpi_net_check(void *kpi)
 {
     struct net_device *d = ((struct pci_dev *)kpi)->netdev;
 
@@ -928,7 +928,7 @@ void kpi_net_check(void *kpi)
     }
 }
 
-void kpi_net_selftest(void *kpi)
+BORDER void kpi_net_selftest(void *kpi)
 {
     struct net_device *d = ((struct pci_dev *)kpi)->netdev;
     const struct ethtool_ops *o = d->ethtool_ops;

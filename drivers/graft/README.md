@@ -19,6 +19,7 @@ ReactOS has no driver for these.
 | `core/linuxkpi.c` | The Linux functions behind those words | ours |
 | `core/host_nt.c` | Memory, timers and deferred work from the NT kernel | ours |
 | `ndis/ndis_glue.c` | Makes a Linux network driver look like a normal NT one (NDIS 5) | ours |
+| `tools/elf2coff.py` | Turns what the Linux compiler makes into an object file our linker takes | ours |
 | `e100/` | Name, card list (`.inf`) and build recipe of the first driver | ours |
 
 ## How a packet travels
@@ -30,21 +31,28 @@ In: card, interrupt, the driver's own handler, `napi_schedule`, a DPC runs the d
 
 What each word of the translator really does, and how it was tested: [STATUS.md](STATUS.md).
 
+## Two compilers
+
+Linux code counts on `unsigned long` having 64 bits, and here it has 32. It also passes parameters between functions
+differently. So everything on the Linux side is built by Linux's own gcc (13.3 so far), `ld -r` joins it, and
+`tools/elf2coff.py` converts the result for our linker. Only the functions in `host.h` cross the border. They are marked
+`BORDER`, which makes both compilers use the Windows way there. The converter stops the build if the Linux side
+calls anything beyond that border, and keeps its names private.
+
 ## Adding another driver
 
 1. Copy its files, unchanged, into `linux-6.12.124/` at the same path as in Linux, and update `SHA256SUMS`.
 2. Make a folder like `e100/` with `add_grafted_net_driver(...)`, an `.inf` with its device ids, and an `.rc`.
 3. Build (`ninja lxe100` builds just that one). Whatever is missing goes into `linuxkpi.h` or `linuxkpi.c`, never into the driver.
-4. Look for `unsigned long` in the driver first. It has 64 bits on Linux and **32 bits here**. A pointer or an
-   address kept in one would be cut in half.
 
 ## Not there yet
 
-- 64-bit builds with GCC only. The folder is skipped for 32-bit and for Microsoft's compiler.
+- 64-bit builds with GCC only, on a Linux PC that has its own gcc, ld and Python 3. The folder is skipped for 32-bit and for Microsoft's compiler.
 - Firmware files: `request_firmware()` always says "not found". Two card versions (82551 revisions 15 and 16) need one and won't
   start. The others only lose a speed-up.
 - Sleep and wake, waking the PC over the network, jumbo frames, checksum offload, MSI interrupts.
 - Every packet is copied once in each direction. Simple and safe, but not the fastest.
+- The Linux side has no unwind data, so a debugger can't trace a crash back through it.
 - One driver per `.sys` file, and each carries its own copy of the layer.
 
 ## Looking inside

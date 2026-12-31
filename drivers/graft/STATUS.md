@@ -49,6 +49,8 @@ All in QEMU without hardware acceleration, one processor core. Most ran on React
 - 82551 (revision 15) refuses to start because of its firmware file, cleans up, and the system carries on.
 - `GRAFT_SELFTEST`: probe, open, stop, open, stop, remove, ten times over, on 82559ER and 82801.
   Then 20 MB each way, all correct.
+- Built the two-compiler way (64-bit `long`), 82559ER on ReactOS's system: 20 starts and stops, ping 3 of 3, 10 MB each way correct.
+  The other card versions and our own whole build were tested before that change, not after.
 - Linux's own card test: link, EEPROM and chip self-test pass. Both loopback tests fail. QEMU's version of the card doesn't
   imitate loopback, so that needs a real card.
 
@@ -59,9 +61,8 @@ All in QEMU without hardware acceleration, one processor core. Most ran on React
 
 ## Next, on the way to AMD graphics
 
-1. **Size of `long`.** AMD's driver writes `unsigned long` about a thousand times, in almost 200 files, and means 64
-   bits. The plan to try: compile the Linux side with a Linux compiler, so `long` keeps its size, convert the object files, and let only
-   the functions in `host.h` speak the Windows calling convention.
+1. **Size of `long`: solved.** AMD's driver writes `unsigned long` about a thousand times and means 64 bits. The Linux
+   side now gets them, see "Two compilers" in README.md.
 2. **One shared layer** instead of a copy inside every `.sys`.
 3. **Next patient: `bochs`**, Linux's 737-line driver for QEMU's own graphics card. It uses the same graphics core (DRM)
    and the same memory manager (TTM) as AMD's driver, and it can be tested without a real card.

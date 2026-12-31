@@ -7,8 +7,8 @@
  * drivers use. When a new driver doesn't compile, the missing piece goes in here or in
  * core/linuxkpi.c, and never into the driver.
  *
- * WARNING: on 64-bit Linux "unsigned long" has 64 bits, on 64-bit Windows it has 32.
- * Before grafting a new driver, look for pointers, addresses or 64-bit flags kept in one.
+ * This side is built by a Linux compiler, so "unsigned long" has 64 bits as every driver
+ * expects. tools/elf2coff.py then turns the result into something our linker understands.
  */
 
 #pragma once
@@ -218,13 +218,14 @@ static inline void spin_unlock(spinlock_t *l)
 #define spin_lock_bh(l)   spin_lock(l)
 #define spin_unlock_bh(l) spin_unlock(l)
 
-static inline u32 kpi_irq_save(void)
+_Static_assert(sizeof(long) == 8, "build the Linux side with a Linux compiler");
+static inline unsigned long kpi_irq_save(void)
 {
     u64 f;
     __asm__ __volatile__("pushf; pop %0; cli" : "=r"(f) :: "memory");
-    return (u32)f;
+    return f;
 }
-static inline void kpi_irq_restore(u32 f)
+static inline void kpi_irq_restore(unsigned long f)
 {
     if (f & 0x200) __asm__ __volatile__("sti" ::: "memory");
     else barrier();
