@@ -523,8 +523,21 @@ NTSTATUS load_stored_free_space_cache(device_extension* Vcb, chunk* c, bool load
 
     c->cache->inode_item.flags |= BTRFS_INODE_NODATACOW;
 
-    if (num_entries == 0 && num_bitmaps == 0)
-        return STATUS_SUCCESS;
+    if (num_entries == 0 && num_bitmaps == 0) {
+        Status = get_superblock_size(c, &superblock_size);
+        if (!NT_SUCCESS(Status)) {
+            ERR("get_superblock_size returned %08lx\n", Status);
+            return Status;
+        }
+
+        // no free space is only right for a chunk that is full
+        if (c->chunk_item->length - c->used == superblock_size)
+            return STATUS_SUCCESS;
+
+        WARN("cache for chunk %I64x is empty, but the chunk isn't full\n", c->offset);
+        data = NULL;
+        goto clearcache;
+    }
 
     size = (uint32_t)sector_align(c->cache->inode_item.size, Vcb->superblock.sectorsize);
 
@@ -681,7 +694,8 @@ NTSTATUS load_stored_free_space_cache(device_extension* Vcb, chunk* c, bool load
     return STATUS_SUCCESS;
 
 clearcache:
-    ExFreePool(data);
+    if (data)
+        ExFreePool(data);
 
     InitializeListHead(&rollback);
 
@@ -1428,6 +1442,20 @@ NTSTATUS allocate_cache(device_extension* Vcb, bool* changed, PIRP Irp) {
             bool b;
 
             acquire_chunk_lock(c, Vcb);
+
+            // Moving another chunk's cache out of this one marks it as changed without loading
+            // it. Saving it like that would leave an empty list of free space behind.
+            if (!c->cache_loaded) {
+                Status = load_cache_chunk(Vcb, c, Irp);
+                if (!NT_SUCCESS(Status)) {
+                    ERR("load_cache_chunk(%I64x) returned %08lx\n", c->offset, Status);
+                    release_chunk_lock(c, Vcb);
+                    ExReleaseResourceLite(&Vcb->chunk_lock);
+                    clear_batch_list(Vcb, &batchlist);
+                    return Status;
+                }
+            }
+
             Status = allocate_cache_chunk(Vcb, c, &b, &batchlist, Irp);
             release_chunk_lock(c, Vcb);
 
