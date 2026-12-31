@@ -104,8 +104,11 @@ All in QEMU without hardware acceleration, one processor core. Most ran on React
 
 ## Next, on the way to AMD graphics
 
-1. **Interrupts, MSI and PCI config space** for the new translator, then move the network driver onto it. That gives it a second,
-   very different driver to prove itself on.
-2. **Firmware files.** AMD cards don't start without theirs, and their licence has to be checked first.
-3. **Compile AMD's driver** against the new translator and count what's missing. No card needed for that.
-4. A spare PC with an AMD card, when Fett decides it's time.
+AMD's driver has been built against the new translator, all of it. What is missing, what is too weak and what the firmware's licence
+says: [amd-count.md](amd-count.md).
+
+1. **Interrupts, MSI and PCI settings** for the new translator, then move the network driver onto it.
+2. **The rest of the 104 words**, then load AMD's driver without a card.
+3. **Several cores** and real picture memory types.
+4. **Programs opening the card**, tried with `virtio-gpu` and Mesa.
+5. A spare PC with an AMD card, when Fett decides it's time.
