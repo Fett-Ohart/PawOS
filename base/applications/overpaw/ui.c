@@ -12,9 +12,9 @@ UI Ui;
 
 const char *f(const char *format, ...)
 {
-    static char ring[16][512];
+    static char ring[96][256];
     static int at;
-    char *t = ring[at = (at + 1) % 16];
+    char *t = ring[at = (at + 1) % ARRAYSIZE(ring)];
     va_list va;
     va_start(va, format);
     _vsnprintf(t, sizeof(ring[0]) - 1, format, va);

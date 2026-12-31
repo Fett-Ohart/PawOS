@@ -13,6 +13,7 @@ TUNESET Sets[MAX_SETS];
 int SetCount;
 LOOKS Looks;
 struct OPTIONS Options;
+BOOL CanSave;
 
 static const WCHAR *ini(void)
 {
@@ -133,6 +134,7 @@ void settings_load(void)
     WCHAR sec[32], key[256], t[64];
     int i;
 
+    CanSave = ini_put(L"Options", L"Started", 1) && ini_flush();
     looks(GRAPHICS_KEY, &Looks, FALSE);
     Options.overlay = ini_int(L"Options", L"Overlay", 0);
     Options.tray = ini_int(L"Options", L"Tray", 0);

@@ -149,12 +149,25 @@ void pc_describe(char *cpu, char *ram, char *adapter, char *driver, int size)
 BOOL own_folder(WCHAR *path, const WCHAR *file, int csidl)
 {
     WCHAR dir[MAX_PATH];
-    if (FAILED(SHGetFolderPathW(NULL, csidl | CSIDL_FLAG_CREATE, NULL, 0, dir)) || lstrlenW(dir) > MAX_PATH - 80)
-        GetTempPathW(MAX_PATH, dir);
-    lstrcatW(dir, L"\\Overpaw");
-    CreateDirectoryW(dir, NULL);
-    wsprintfW(path, L"%s\\%s", dir, file);
-    return GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES;
+    int i;
+    lstrcpyW(path, L"?:\\"); /* a name that can only fail */
+    /* The temp folder is for when the real place can't be made, as on the live disc. */
+    for (i = 0; i < 2; i++)
+    {
+        if (i || FAILED(SHGetFolderPathW(NULL, csidl | CSIDL_FLAG_CREATE, NULL, 0, dir)) || lstrlenW(dir) > MAX_PATH - 80)
+        {
+            DWORD n = GetTempPathW(MAX_PATH - 80, dir);
+            if (!n || n > MAX_PATH - 80)
+                break;
+            dir[n - 1] = 0;
+        }
+        lstrcatW(dir, L"\\Overpaw");
+        CreateDirectoryW(dir, NULL);
+        wsprintfW(path, L"%s\\%s", dir, file);
+        if (GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES)
+            return TRUE;
+    }
+    return FALSE;
 }
 
 /* ---- screenshots ---- */
@@ -204,7 +217,7 @@ BOOL screenshot(char *said, int size)
         said[size - 1] = 0;
     }
     else
-        lstrcpynA(said, "The screenshot couldn't be saved.", size);
+        lstrcpynA(said, CanSave ? "The screenshot couldn't be saved." : "The screenshot couldn't be saved: there's no disk here to write to.", size);
     return ok;
 }
 

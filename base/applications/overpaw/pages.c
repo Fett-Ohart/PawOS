@@ -96,6 +96,8 @@ static void home(void)
     int i, best;
     float step = Ui.width / 4;
 
+    if (!CanSave)
+        ui_note("Nothing can be saved here", "Overpaw found no disk it can write to. That's normal when PawOS runs from the disc: look around, and install PawOS to keep things.", AMBER);
     if (c)
     {
         draw_pic(Ui.c, PIC_CARD, Ui.left, Ui.y, 58, 1);
@@ -397,8 +399,7 @@ static void number(const char *name, const char *unit, const char *what, int *v,
     if (ui_slider(Ui.left + 170, Ui.y, Ui.width - 300, &now, r->lo, r->hi, step))
         *v = now == r->stock ? 0 : now;
     draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 3, 14 | BOLD, *v ? AMBER : TEAL, RIGHT, 0, f("%d %s", now, unit));
-    draw_text(Ui.c, Ui.left + 170, Ui.y + 27, 13, SOFT, LEFT, Ui.width - 170, what);
-    Ui.y += 58;
+    Ui.y += 40 + draw_words(Ui.c, Ui.left + 170, Ui.y + 27, Ui.width - 170, 13, SOFT, what, TRUE);
 }
 
 static void fan_editor(void)
@@ -521,8 +522,7 @@ static void tuning(void)
         if (ui_slider(Ui.left + 170, Ui.y, Ui.width - 300, &v, 0, -VOLT_LOWEST, 5))
             Draft.volt = -v;
         draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 3, 14 | BOLD, v ? AMBER : TEAL, RIGHT, 0, v ? f("-%d mV", v) : "0 mV");
-        draw_text(Ui.c, Ui.left + 170, Ui.y + 27, 13, SOFT, LEFT, Ui.width - 170, "Cooler, often faster too. More voltage isn't offered: it wears the card out.");
-        Ui.y += 58;
+        Ui.y += 40 + draw_words(Ui.c, Ui.left + 170, Ui.y + 27, Ui.width - 170, 13, SOFT, "Cooler, often faster too. More voltage isn't offered: it wears the card out.", TRUE);
     }
     if (e->limits.level)
     {
@@ -721,28 +721,19 @@ static void display(void)
 {
     static const char *const scaling[] = {"Fill, keep the shape", "Stretch", "Leave it small"};
     static MODE pick;
-    const char *names[80];
-    int i, n = 0, hz = 0, now = -1, got, at[80];
+    const char *names[60];
+    int i, n = 0, hz = 0, now = -1, got, at[60];
 
     if (!pick.w)
         pick = ModeNow;
     ui_heading("Resolution");
-    for (i = 0; i < ModeCount && n < 80; i++)
+    for (i = 0; i < ModeCount && n < 60; i++)
         if (!i || Modes[i].w != Modes[i - 1].w || Modes[i].h != Modes[i - 1].h)
         {
             if (Modes[i].w == pick.w && Modes[i].h == pick.h)
                 now = n;
             at[n] = i;
             names[n++] = f("%d x %d", Modes[i].w, Modes[i].h);
-            if (n % 14 == 0) /* f() only remembers a few */
-            {
-                got = ui_choice(Ui.left, Ui.y, names, n, now);
-                if (got >= 0)
-                    pick = Modes[at[got]];
-                Ui.y += 44;
-                n = 0;
-                now = -1;
-            }
         }
     if (n)
     {
@@ -803,8 +794,10 @@ static void capture(void)
     if (ui_button(Ui.left + 178, Ui.y, 150, "Open the folder", PLAIN))
     {
         WCHAR path[MAX_PATH];
-        own_folder(path, L"", CSIDL_MYPICTURES);
-        ShellExecuteW(Window, L"open", path, NULL, NULL, SW_SHOWNORMAL);
+        if (own_folder(path, L"", CSIDL_MYPICTURES))
+            ShellExecuteW(Window, L"open", path, NULL, NULL, SW_SHOWNORMAL);
+        else
+            say("There's no folder yet: Overpaw found no disk it can write to.");
     }
     Ui.y += 64;
     ui_heading("Numbers over your game");

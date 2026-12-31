@@ -50,7 +50,11 @@ static int real_write(void *ctx, const char *name, const char *text)
 /* ---- where the engine remembers things: Overpaw's ini file ---- */
 
 static int marked(void *ctx) { return ini_int(((CARD *)ctx)->section, L"OwnSettingsAreOn", 0); }
-static int mark(void *ctx, int on) { return ini_put(((CARD *)ctx)->section, L"OwnSettingsAreOn", on) && ini_flush(); }
+static int mark(void *ctx, int on)
+{
+    /* A pretend card has nothing to protect, so it also plays along on the read-only live disc. */
+    return (ini_put(((CARD *)ctx)->section, L"OwnSettingsAreOn", on) && ini_flush()) || ((CARD *)ctx)->pretend;
+}
 
 static int load(void *ctx, SAVED *s)
 {

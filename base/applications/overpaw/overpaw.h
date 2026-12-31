@@ -133,6 +133,7 @@ int ini_int(const WCHAR *section, const WCHAR *key, int other);
 BOOL ini_put(const WCHAR *section, const WCHAR *key, int v);
 BOOL ini_text(const WCHAR *section, const WCHAR *key, const WCHAR *v);
 BOOL ini_flush(void);
+extern BOOL CanSave; /* FALSE on the read-only live disc */
 void settings_to_ini(const WCHAR *section, const SETTINGS *s);
 void settings_from_ini(const WCHAR *section, SETTINGS *s);
 

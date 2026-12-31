@@ -85,6 +85,7 @@ static float bar(float w, float h)
 static void draw(void)
 {
     static const int pics[PAGE_COUNT] = {PIC_ORB, PIC_GAMES, PIC_RADAR, PIC_GEAR, PIC_CLOCK, PIC_MOON, PIC_COMPUTER, PIC_CAMERA, PIC_CHIP};
+    static int before = PAGE_COUNT;
     float w = Canvas.w / Canvas.s, h = Canvas.h / Canvas.s, step, foot, y;
     int i, page = Page;
     CARD *c = THE_CARD;
@@ -113,6 +114,9 @@ static void draw(void)
 
     /* The bar comes first, so its buttons keep their numbers on every page. */
     foot = bar(w, h);
+    if (Ui.count != before && Ui.focus > PAGE_COUNT)
+        Ui.focus = max(0, Ui.focus + Ui.count - before); /* stay on the same control when the bar comes or goes */
+    before = Ui.count;
     canvas_clip(&Canvas, SIDE + 1, 0, w - SIDE - 1, h - foot);
     Ui.left = SIDE + 28;
     Ui.width = min(w - SIDE - 56, 900);

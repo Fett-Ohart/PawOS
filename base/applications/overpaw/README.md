@@ -21,6 +21,9 @@ switcher. The older Linux version (Rust) lives in Rune Paw's own tools; this one
 | Settings | Staying next to the clock, keys, what is in this PC |
 
 Never tried on a real graphics card.
+Tried in PawOS itself in QEMU, with pretend cards: tuning, the test, screen sizes, screenshots and the number strip.
+The live disc is read-only, so there Overpaw says that it can't keep anything. To test saving on it, attach a writable
+disk and set `TEMP` to a folder on it before starting Overpaw: that is where it looks when the user's folders fail.
 
 ## What each feature still needs
 
