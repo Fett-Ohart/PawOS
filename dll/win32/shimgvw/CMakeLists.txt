@@ -8,6 +8,7 @@ list(APPEND SOURCE
     comsup.c
     shimgvw.rc
     util.c
+    wallpaper.c
     ${CMAKE_CURRENT_BINARY_DIR}/shimgvw_stubs.c
     ${CMAKE_CURRENT_BINARY_DIR}/shimgvw.def)
 
