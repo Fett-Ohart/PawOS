@@ -169,6 +169,11 @@ const struct cpumask *pci_irq_get_affinity(struct pci_dev *d, int n) { return NU
 int __irq_apply_affinity_hint(unsigned int irq, const struct cpumask *m, bool set) { return 0; } /* NT chooses the processor */
 void pci_free_irq_vectors(struct pci_dev *d) { }
 int pci_irq_vector(struct pci_dev *d, unsigned int n) { return n ? -EINVAL : d->irq; }
+/* The older way of asking for the same. "Yes" only if NT set the card up like that */
+int pci_enable_msi(struct pci_dev *d) { return d->msi_enabled ? 0 : -ENOSPC; }
+void pci_disable_msi(struct pci_dev *d) { } /* it stays as NT set it up */
+int pci_enable_msix_range(struct pci_dev *d, struct msix_entry *e, int min, int max) { return -ENOSPC; }
+void pci_disable_msix(struct pci_dev *d) { }
 void pci_restore_msi_state(struct pci_dev *d) { }
 
 /* ---- Interrupts inside a card: AMD's chips send numbered messages, and some numbers belong to others ---- */

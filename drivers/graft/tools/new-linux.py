@@ -209,6 +209,7 @@ def join(linux, out):
 
 
 def take(linux):
+    if '--family' in sys.argv: sys.exit('take always takes the files of every driver, so leave --family away')
     dest = GRAFT + '/linux'
     need = {'COPYING', 'include/linux/compiler-version.h'}
     plan = json.load(open(WORK + '/plan.json'))

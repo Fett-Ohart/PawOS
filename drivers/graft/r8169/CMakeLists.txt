@@ -1,6 +1,7 @@
 add_grafted_network_driver(lxr8169
     DESCRIPTION "Realtek network, 100 megabit to 5 gigabit (Linux r8169), grafted"
     RC lxr8169.rc
+    INF netlxr8169.inf
     FAMILY net
     LINUX
     drivers/net/ethernet/realtek/r8169_firmware.c

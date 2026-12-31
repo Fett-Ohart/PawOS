@@ -67,9 +67,10 @@ void graft_preempt_add(int v)
 /* ---- Spinning locks ---- */
 
 void _raw_spin_lock(raw_spinlock_t *l) { level_enter(); arch_spin_lock(&l->raw_lock); }
-void _raw_spin_lock_bh(raw_spinlock_t *l) { _raw_spin_lock(l); }
-void _raw_spin_unlock_bh(raw_spinlock_t *l) { arch_spin_unlock(&l->raw_lock); level_leave(); }
-void _raw_spin_unlock(raw_spinlock_t *l) { _raw_spin_unlock_bh(l); }
+void _raw_spin_unlock(raw_spinlock_t *l) { arch_spin_unlock(&l->raw_lock); level_leave(); }
+/* Counted twice: Linux code also takes "bh" and the lock one by one, and gives both back here in one go */
+void _raw_spin_lock_bh(raw_spinlock_t *l) { level_enter(); _raw_spin_lock(l); }
+void _raw_spin_unlock_bh(raw_spinlock_t *l) { _raw_spin_unlock(l); level_leave(); }
 
 unsigned long _raw_spin_lock_irqsave(raw_spinlock_t *l)
 {
@@ -97,7 +98,7 @@ int _raw_spin_trylock(raw_spinlock_t *l)
 	level_leave();
 	return 0;
 }
-int _raw_spin_trylock_bh(raw_spinlock_t *l) { return _raw_spin_trylock(l); }
+int _raw_spin_trylock_bh(raw_spinlock_t *l) { int got = _raw_spin_trylock(l); if (got) level_enter(); return got; }
 
 void _raw_read_lock(rwlock_t *l) { level_enter(); arch_read_lock(&l->raw_lock); }
 void _raw_read_unlock(rwlock_t *l) { arch_read_unlock(&l->raw_lock); level_leave(); }
@@ -334,6 +335,29 @@ unsigned long nsecs_to_jiffies(u64 n) { return div_u64(n, NSEC_PER_MSEC); }
 u64 nsecs_to_jiffies64(u64 n) { return div_u64(n, NSEC_PER_MSEC); }
 ktime_t ktime_get_raw(void) { return host_time_ns(); }
 u64 ktime_get_mono_fast_ns(void) { return host_time_ns(); }
+u64 sched_clock(void) { return host_time_ns(); }
+void set_normalized_timespec64(struct timespec64 *t, time64_t sec, s64 ns)
+{
+	while (ns >= NSEC_PER_SEC) { ns -= NSEC_PER_SEC; sec++; }
+	while (ns < 0) { ns += NSEC_PER_SEC; sec--; }
+	t->tv_sec = sec;
+	t->tv_nsec = ns;
+}
+void ktime_get_snapshot_id(clockid_t id, struct system_time_snapshot *s)
+{
+	*s = (struct system_time_snapshot){ .monoraw = host_time_ns(), .systime = id == CLOCK_REALTIME ? host_wall_ns() : host_time_ns(), .valid = 1 };
+}
+/* So that timers that aren't exact go off together, on a full second */
+static unsigned long rounded(unsigned long j, bool up)
+{
+	unsigned long was = j, rest = j % HZ;
+	j = rest < HZ / 4 && !up ? j - rest : j - rest + HZ;
+	return time_is_after_jiffies(j) ? j : was;
+}
+unsigned long round_jiffies(unsigned long j) { return rounded(j, false); }
+unsigned long round_jiffies_up(unsigned long j) { return rounded(j, true); }
+unsigned long round_jiffies_relative(unsigned long j) { unsigned long now = jiffies; return rounded(j + now, false) - now; }
+unsigned long round_jiffies_up_relative(unsigned long j) { unsigned long now = jiffies; return rounded(j + now, true) - now; }
 struct timespec64 ns_to_timespec64(s64 ns)
 {
 	s32 rem;
@@ -712,6 +736,9 @@ static bool work_take_back(struct work_struct *w)
 	return was;
 }
 
+bool disable_work(struct work_struct *w) { atomic_long_add(OFF_ONE, &w->data); return work_take_back(w); }
+bool disable_work_sync(struct work_struct *w) { bool was = disable_work(w); flush_work(w); return was; }
+bool enable_work(struct work_struct *w) { return work_off(w) && !(atomic_long_sub_return(OFF_ONE, &w->data) & OFF_ALL); }
 bool cancel_work(struct work_struct *w) { return work_take_back(w); }
 bool cancel_work_sync(struct work_struct *w)
 {

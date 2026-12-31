@@ -1,6 +1,7 @@
 add_grafted_network_driver(lxe1000e
     DESCRIPTION "Intel gigabit network (Linux e1000e), grafted"
     RC lxe1000e.rc
+    INF netlxe1000e.inf
     FAMILY net
     LINUX
     drivers/net/ethernet/intel/e1000e/80003es2lan.c
