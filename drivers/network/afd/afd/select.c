@@ -70,6 +70,7 @@ VOID SignalSocket(PAFD_ACTIVE_POLL Poll OPTIONAL,
 #endif
     UINT i, Count = 0;
     ULONG HandleCount;
+    KIRQL CancelIrql;
     PIRP Irp = _Irp ? _Irp : Poll->Irp;
     AFD_DbgPrint(MID_TRACE,("Called (Status %x)\n", Status));
 
@@ -136,7 +137,12 @@ VOID SignalSocket(PAFD_ACTIVE_POLL Poll OPTIONAL,
     UnlockHandles(AfdHandles, HandleCount);
     if( Irp->MdlAddress ) UnlockRequest( Irp, IoGetCurrentIrpStackLocation( Irp ) );
     AFD_DbgPrint(MID_TRACE,("Completing\n"));
-    (void)IoSetCancelRoutine(Irp, NULL);
+    if (!IoSetCancelRoutine(Irp, NULL) && Irp->Cancel)
+    {
+        /* AfdCancelHandler() is looking at the request right now, under this lock */
+        IoAcquireCancelSpinLock(&CancelIrql);
+        IoReleaseCancelSpinLock(CancelIrql);
+    }
     IoCompleteRequest( Irp, IO_NETWORK_INCREMENT );
     AFD_DbgPrint(MID_TRACE,("Done\n"));
 }
