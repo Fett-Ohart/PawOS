@@ -244,12 +244,12 @@ def paint(L, out, save, load):
     for n in ('', 'BOTH', 'LEFT', 'RIGHT', 'TOP', 'TOPBOTH', 'TOPLEFT', 'TOPRIGHT'):
         put('TABITEM' + n, tab())
     pane = Image.new('RGB', (48, 48), hexa(face))
-    ImageDraw.Draw(pane).rectangle((0, 0, 47, 47), None, hexa(edge))
+    ImageDraw.Draw(pane).line((0, 0, 47, 0), hexa(edge))  # one line below the tabs, no box around the page
     put('TABPANEEDGE', pane)
     put('TABBACKGROUND', Image.new('RGB', (10, 600), hexa(face)))
     # no box around a group: its name and one thin line beside it are enough
     a = np.zeros((20, 22, 4), 'uint8')
-    a[0] = hexa(edge) + (255,)
+    a[0, 10:] = hexa(edge) + (255,)  # the name stands where it begins
     put('GROUPBOX', key(Image.fromarray(a, 'RGBA'), face))
 
     # tool bars, list headings, status bar: flat, with one thin line
@@ -473,7 +473,7 @@ def SHEET(L):
         ('Button.Pushbutton(Defaulted)', dict(TextColor=L['do_text'])), ('Button.Pushbutton(Disabled)', dict(TextColor=L['dim'])),
         ('Button.Checkbox(Checkeddisabled)', dict(TextColor=L['dim'])), ('Button.Checkbox(Mixeddisabled)', dict(TextColor=L['dim'])),
         ('Button.Checkbox(Uncheckeddisabled)', dict(TextColor=L['dim'])), ('Button.Radiobutton(Checkeddisabled)', dict(TextColor=L['dim'])),
-        ('Button.Radiobutton(Uncheckeddisabled)', dict(TextColor=L['dim'])), ('Button.Groupbox', dict(TextColor=L['head'], SizingMargins='6, 6, 6, 6')),
+        ('Button.Radiobutton(Uncheckeddisabled)', dict(TextColor=L['dim'])), ('Button.Groupbox', dict(TextColor=L['head'], SizingMargins='10, 6, 6, 6')),
         ('Edit', dict(BorderColor=L['edge'], FillColor=L['field'])), ('Combobox', dict(BorderColor=L['edge'], FillColor=L['field'])),
         ('Edit.Edittext(Disabled)', dict(FillColor=L['face'], TextColor=L['dim'])),
         ('Edit.Edittext(ReadOnly)', dict(FillColor=L['face'], TextColor=L['text'])),
