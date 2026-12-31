@@ -23,7 +23,7 @@ GRAFT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KERNEL = GRAFT + '/kernel'
 WORK = os.environ.get('GRAFT_WORK', '/tmp/graft-work')
 # drivers too big to keep here: where Linux has them, what they need besides kernel/files.txt, and their family if they have one
-BIG = {'amd': ('drivers/gpu/drm/amd/', '/files-amd.txt', ''), 'nvidia': ('drivers/gpu/drm/nouveau/', '/files-nvidia.txt', ''),
+BIG = {'amd': ('drivers/gpu/drm/amd/', '/files-amd.txt', ''), 'nvidia': ('drivers/gpu/drm/nouveau/', '/files-nvidia.txt', 'nvidia'),
        'xe': ('drivers/gpu/drm/xe/', '/files-xe.txt', 'intel'), 'i915': ('drivers/gpu/drm/i915/', '/files-i915.txt', 'intel')}
 # files that Linux's build wants because of a setting that settings.txt switches off afterwards
 SKIP = {'drivers/gpu/drm/drm_gpusvm.c', 'drivers/gpu/drm/xe/xe_userptr.c'}
