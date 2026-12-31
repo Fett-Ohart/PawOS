@@ -4,7 +4,12 @@
  * PURPOSE:     Memory, time and deferred work, taken from the NT kernel
  */
 
+#ifdef GRAFT_KERNEL
+#include <ntifs.h>
+#include <ndk/exfuncs.h>
+#else
 #include <ntddk.h>
+#endif
 #include <graft/host.h>
 
 #define GRAFT_TAG 'tfrG'
@@ -185,3 +190,132 @@ void host_mutex_unlock(host_opaque *m)
 {
     KeReleaseMutex((PKMUTEX)m, FALSE);
 }
+
+/* ---- For drivers built on Linux's real headers ---- */
+
+#ifdef GRAFT_KERNEL
+
+void *host_thread_id(void) { return KeGetCurrentThread(); }
+int host_cpu(void) { return KeGetCurrentProcessorNumber(); }
+int host_cpu_count(void) { return KeNumberProcessors; }
+int host_irql(void) { return KeGetCurrentIrql(); }
+
+typedef struct { host_fn Fn; void *Arg; } THREAD_START;
+
+static VOID NTAPI ThreadStart(PVOID Context)
+{
+    THREAD_START t = *(THREAD_START *)Context;
+    host_free(Context);
+    t.Fn(t.Arg);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+int host_thread_start(host_fn fn, void *arg)
+{
+    HANDLE h;
+    THREAD_START *t = host_alloc(sizeof(*t));
+    if (!t) return 0;
+    t->Fn = fn;
+    t->Arg = arg;
+    if (!NT_SUCCESS(PsCreateSystemThread(&h, THREAD_ALL_ACCESS, NULL, NULL, NULL, ThreadStart, t)))
+    {
+        host_free(t);
+        return 0;
+    }
+    ZwClose(h);
+    return 1;
+}
+
+void host_event_init(host_opaque *e) { KeInitializeEvent((PKEVENT)e, SynchronizationEvent, FALSE); }
+void host_event_set(host_opaque *e) { KeSetEvent((PKEVENT)e, IO_NO_INCREMENT, FALSE); }
+
+void host_event_wait(host_opaque *e, h_u64 ms)
+{
+    LARGE_INTEGER t;
+    t.QuadPart = -10000LL * (LONGLONG)ms;
+    KeWaitForSingleObject(e, Executive, KernelMode, FALSE, ms ? &t : NULL);
+}
+
+h_u64 host_time_ns(void)
+{
+    LARGE_INTEGER f, c = KeQueryPerformanceCounter(&f);
+    return (h_u64)(c.QuadPart / f.QuadPart) * 1000000000ULL +
+           (h_u64)(c.QuadPart % f.QuadPart) * 1000000000ULL / f.QuadPart;
+}
+
+h_u64 host_wall_ns(void)
+{
+    LARGE_INTEGER t;
+    KeQuerySystemTime(&t);
+    return (t.QuadPart - 116444736000000000LL) * 100;
+}
+
+h_u64 host_ram_pages(void)
+{
+    SYSTEM_BASIC_INFORMATION i;
+    if (!NT_SUCCESS(ZwQuerySystemInformation(SystemBasicInformation, &i, sizeof(i), NULL))) return 65536;
+    return i.NumberOfPhysicalPages;
+}
+
+static const MEMORY_CACHING_TYPE CacheTypes[] = { MmCached, MmNonCached, MmWriteCombined };
+
+void *host_iomap_as(h_u64 phys, size_t size, int cache)
+{
+    PHYSICAL_ADDRESS a;
+    a.QuadPart = phys;
+    return MmMapIoSpace(a, size, CacheTypes[cache]);
+}
+
+void *host_block_alloc(size_t size)
+{
+    PHYSICAL_ADDRESS low, high, boundary;
+    void *p;
+
+    /* A block that may not cross a multiple of its own size has to start on one */
+    low.QuadPart = 0;
+    high.QuadPart = -1;
+    boundary.QuadPart = size;
+    p = MmAllocateContiguousMemorySpecifyCache(size, low, high, boundary, MmCached);
+    if (p && (MmGetPhysicalAddress(p).QuadPart & (size - 1)))
+    {
+        MmFreeContiguousMemory(p);
+        p = NULL;
+    }
+    return p;
+}
+
+void host_block_free(void *p) { MmFreeContiguousMemory(p); }
+h_u64 host_phys(void *p) { return MmGetPhysicalAddress(p).QuadPart; }
+
+void *host_map_pages(const h_u64 *pfns, unsigned int count, int cache, void **cookie)
+{
+    PMDL mdl = IoAllocateMdl(NULL, count * PAGE_SIZE, FALSE, FALSE, NULL);
+    PPFN_NUMBER list;
+    void *p;
+    unsigned int i;
+
+    if (!mdl) return NULL;
+    list = MmGetMdlPfnArray(mdl);
+    for (i = 0; i < count; i++) list[i] = (PFN_NUMBER)pfns[i];
+    mdl->MdlFlags |= MDL_PAGES_LOCKED;
+    p = MmMapLockedPagesSpecifyCache(mdl, KernelMode, CacheTypes[cache], NULL, FALSE, NormalPagePriority);
+    if (!p) { IoFreeMdl(mdl); return NULL; }
+    *cookie = mdl;
+    return p;
+}
+
+void host_unmap_pages(void *p, void *cookie)
+{
+    MmUnmapLockedPages(p, cookie);
+    IoFreeMdl(cookie);
+}
+
+void host_stay_loaded(void *driver_object) { ObReferenceObject(driver_object); }
+
+void host_panic(const char *why)
+{
+    host_log(why);
+    KeBugCheckEx(0xDEADDEAD, 'tfrG', (ULONG_PTR)why, 0, 0);
+}
+
+#endif

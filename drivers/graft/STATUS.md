@@ -36,7 +36,37 @@ but no test has forced it to run.
 | `system_state`, suspend, resume, PCI error recovery | **nods** | | Never called |
 | `skb_tx_timestamp`, `ethtool_op_get_ts_info` | nods | | Nobody asks for time stamps |
 
+## The new translator (`kernel/`), word by word
+
+"Seen" means it ran while the graphics driver was tested.
+
+| Words | How real | Tested | Notes |
+|---|---|---|---|
+| `current`, `schedule`, `wake_up_process` | real | seen | Every NT thread that comes by gets a Linux task. Entries are kept for good |
+| Mutexes, `ww_mutex`, semaphores, wait queues, completions | real | seen | Linux's own code on top of the line above |
+| Spinlocks, `irqsave`, read/write locks | real | seen (one core) | Several cores: read only |
+| `preempt_disable` alone | **nods** | | Fine on one core. On several, NT may move the thread |
+| Work queues, delayed work | enough | seen | 1 to 4 NT threads per queue. Priorities are ignored |
+| Timers | real | read | One sorted list and one NT timer |
+| Kernel threads, `kthread_worker` | enough | read | Can't be stopped from outside yet |
+| RCU, SRCU | real | seen | Simple and slow. All SRCU users share one waiting room |
+| `kmalloc`, `vmalloc`, caches | real | seen | All from NT's nonpaged pool. Freeing twice stops the system on purpose |
+| `alloc_pages`, `struct page` | real | seen | 2 MB blocks from NT, given out in pieces, never handed back. No piece above 2 MB |
+| `ioremap`, write-combining | real | seen | |
+| `vmap` | real | read | |
+| `set_pages_wc` and family | **nods** | | QEMU doesn't care. **Must be real before an AMD card** |
+| Per-CPU data | real | seen | 64 KB of spare room per processor, never reused |
+| DMA mapping | enough | read | Address in memory = address for the card, no IOMMU |
+| Devices, classes, `devm_*` | enough | seen | No sysfs, nobody is told about new devices |
+| PCI | enough | seen | NT finds and switches on the card. No config space, no interrupts, no MSI yet |
+| Files, inodes, `shmem` | enough | seen | Just enough to exist. Swappable buffers have no memory behind them yet |
+| Random numbers | **weak** | seen | Fine for hash keys, not for secrets |
+| `copy_from_user`, `mmap`, file handles | **not there** | | No ordinary program can open the card yet. 3D needs this |
+| 45 more words | say so in the log | | `kernel/missing.c` |
+
 ## Tests so far
+
+### Network (`lxe100`)
 
 All in QEMU without hardware acceleration, one processor core. Most ran on ReactOS's ready-made 64-bit system
 0.4.17-dev-1613 with our `lxe100.sys` added. Never on a real computer.
@@ -54,6 +84,15 @@ All in QEMU without hardware acceleration, one processor core. Most ran on React
 - Linux's own card test: link, EEPROM and chip self-test pass. Both loopback tests fail. QEMU's version of the card doesn't
   imitate loopback, so that needs a real card.
 
+### Graphics (`lxbochs`)
+
+- ReactOS's system with our driver in place of its own: starts, and the whole desktop runs on Linux's driver.
+  At 800x600 the icons, start button and background are the same, pixel for pixel, as with ReactOS's own driver.
+- `tests/setmode.c`: all 13 sizes from 640x480 to 1920x1080, three rounds, 40 squares drawn and read back in each. 39 changes, 0 bad.
+- Then four more rounds while `nettest` ran on the grafted network driver: 10 MB each way, all correct.
+- Found on the way: the card's 16 MB hold only one full-HD picture. So all sizes now share one piece of picture memory.
+- Never on a real PC, never on several cores.
+
 ## Open questions
 
 - Switching a network card off while the system runs (`DIF_PROPERTYCHANGE`) is refused. ReactOS's own `e1000` card
@@ -61,8 +100,8 @@ All in QEMU without hardware acceleration, one processor core. Most ran on React
 
 ## Next, on the way to AMD graphics
 
-1. **Size of `long`: solved.** AMD's driver writes `unsigned long` about a thousand times and means 64 bits. The Linux
-   side now gets them, see "Two compilers" in README.md.
-2. **One shared layer** instead of a copy inside every `.sys`.
-3. **Next patient: `bochs`**, Linux's 737-line driver for QEMU's own graphics card. It uses the same graphics core (DRM)
-   and the same memory manager (TTM) as AMD's driver, and it can be tested without a real card.
+1. **Interrupts, MSI and PCI config space** for the new translator, then move the network driver onto it. That gives it a second,
+   very different driver to prove itself on.
+2. **Firmware files.** AMD cards don't start without theirs, and their licence has to be checked first.
+3. **Compile AMD's driver** against the new translator and count what's missing. No card needed for that.
+4. A spare PC with an AMD card, when Fett decides it's time.

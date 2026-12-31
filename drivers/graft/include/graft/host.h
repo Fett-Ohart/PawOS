@@ -141,3 +141,36 @@ BORDER void  kpi_net_rx_mode(void *kpi, int flags, const h_u8 (*list)[6], int co
 BORDER void  kpi_net_state(void *kpi, struct kpi_net_state *state);
 BORDER void  kpi_net_check(void *kpi); /* call every few seconds: Linux's transmit watchdog */
 BORDER void  kpi_net_selftest(void *kpi); /* runs the Linux driver's own card test, results go to the log */
+
+/* ---- For drivers built on Linux's real headers (folder kernel/) ---- */
+
+BORDER void *host_thread_id(void);
+BORDER int host_cpu(void);
+BORDER int host_cpu_count(void);
+BORDER int host_irql(void);                             /* 0 = normal thread, 2 = NT may not switch threads */
+BORDER int host_thread_start(host_fn fn, void *arg);
+BORDER void host_event_init(host_opaque *e);
+BORDER void host_event_set(host_opaque *e);
+BORDER void host_event_wait(host_opaque *e, h_u64 ms);  /* ms 0: as long as it takes */
+BORDER h_u64 host_time_ns(void);                        /* since boot, fine-grained */
+BORDER h_u64 host_wall_ns(void);                        /* since 1970 */
+BORDER h_u64 host_ram_pages(void);
+
+enum { HOST_CACHED, HOST_UNCACHED, HOST_WRITECOMBINE };
+BORDER void *host_iomap_as(h_u64 phys, size_t size, int cache);
+BORDER void *host_block_alloc(size_t size);             /* one piece of real memory, aligned to its size */
+BORDER void host_block_free(void *p);
+BORDER h_u64 host_phys(void *p);
+BORDER void *host_map_pages(const h_u64 *pfns, unsigned int count, int cache, void **cookie);
+BORDER void host_unmap_pages(void *p, void *cookie);
+BORDER void host_stay_loaded(void *driver_object);
+BORDER void host_panic(const char *why);
+
+/* A graphics card, as the video glue sees it */
+struct kpi_mode { h_u32 width, height, hz; };
+struct kpi_screen { h_u32 width, height, pitch, bpp; h_u64 phys, size; };
+BORDER int kpi_start(void);                                          /* once, before anything else here */
+BORDER void *kpi_drm_probe(const struct kpi_pci_info *info, void *host);
+BORDER int kpi_drm_modes(void *kpi, struct kpi_mode *list, int max);  /* returns how many */
+BORDER int kpi_drm_set_mode(void *kpi, h_u32 width, h_u32 height, h_u32 bpp, struct kpi_screen *out);
+BORDER void kpi_drm_off(void *kpi);

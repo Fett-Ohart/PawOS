@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* The log, start-up, and small change */
+#include <linux/kernel.h>
+#include <linux/init.h>
+#include <linux/radix-tree.h>
+#include <linux/random.h>
+#include <linux/moduleparam.h>
+#include <linux/cpuhotplug.h>
+#include <linux/i2c.h>
+#include <linux/property.h>
+#include <linux/fb.h>
+#include <linux/sysctl.h>
+#include <linux/notifier.h>
+#include <linux/trace_events.h>
+#include <video/cmdline.h>
+#include <asm/processor.h>
+#include <asm/fpu/api.h>
+#include <graft/host.h>
+
+/* ---- The log ---- */
+
+int _printk(const char *fmt, ...)
+{
+	char line[400];
+	va_list a;
+	const char *p = line;
+	int n;
+	va_start(a, fmt);
+	n = vscnprintf(line, sizeof(line), fmt, a);
+	va_end(a);
+	while (p[0] == KERN_SOH_ASCII && p[1]) {
+		if (p[1] == '7') return n; /* debug */
+		p += 2;
+	}
+	host_log(p);
+	return n;
+}
+int _printk_deferred(const char *fmt, ...)
+{
+	struct va_format v; va_list a;
+	va_start(a, fmt); v.fmt = fmt; v.va = &a; _printk("%pV", &v); va_end(a);
+	return 0;
+}
+void panic(const char *fmt, ...)
+{
+	static char line[300];
+	va_list a;
+	va_start(a, fmt); vsnprintf(line, sizeof(line), fmt, a); va_end(a);
+	host_panic(line);
+	for (;;) ;
+}
+void warn_slowpath_fmt(const char *file, int l, unsigned taint, const char *fmt, ...)
+{
+	struct va_format v; va_list a;
+	printk("graft: WARNING at %s:%d, called from %px\n", file, l, __builtin_return_address(0));
+	if (!fmt) return;
+	va_start(a, fmt); v.fmt = fmt; v.va = &a; printk("  %pV", &v); va_end(a);
+}
+void __warn_printk(const char *fmt, ...)
+{
+	struct va_format v; va_list a;
+	va_start(a, fmt); v.fmt = fmt; v.va = &a; printk("graft: WARNING %pV", &v); va_end(a);
+}
+void dump_stack(void) { }
+void dump_stack_lvl(const char *l) { }
+int oops_in_progress;
+
+/* A word nobody has taught us yet. Loud, so that it is noticed. */
+void graft_missing(const char *name) { printk("graft: MISSING WORD used: %s\n", name); }
+
+/* ---- Processor ---- */
+
+struct cpuinfo_x86 boot_cpu_data __read_mostly; /* no features claimed: drivers then use their plain code */
+void kernel_fpu_begin_mask(unsigned int m) { }   /* NT lets kernel code use SSE registers */
+void kernel_fpu_end(void) { }
+int wbinvd_on_all_cpus(void) { wbinvd(); return 0; } /* NODS: this processor only */
+void wbinvd_on_cpu(int c) { wbinvd(); }
+int __cpuhp_setup_state(enum cpuhp_state s, const char *n, bool i, int (*up)(unsigned int), int (*down)(unsigned int), bool m) { return 0; }
+bool static_key_initialized = true;
+
+/* ---- Randomness: good enough for hash keys, not for secrets ---- */
+
+u64 get_random_u64(void)
+{
+	static u64 s;
+	u64 x = (s += 0x9e3779b97f4a7c15ULL ^ rdtsc());
+	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+	return x ^ (x >> 31);
+}
+u32 get_random_u32(void) { return get_random_u64(); }
+void get_random_bytes(void *b, size_t n)
+{
+	while (n) { u64 r = get_random_u64(); size_t k = min(n, sizeof(r)); memcpy(b, &r, k); b += k; n -= k; }
+}
+int execute_with_initialized_rng(struct notifier_block *nb) { return nb->notifier_call(nb, 0, NULL); }
+
+/* ---- Things that don't exist here, and saying so is the right answer ---- */
+
+const struct kernel_param_ops param_ops_bool, param_ops_int, param_ops_uint, param_ops_ulong, param_ops_charp, param_ops_string;
+int __request_module(bool wait, const char *fmt, ...) { return -ENOENT; }
+bool video_firmware_drivers_only(void) { return false; }
+const char *video_get_options(const char *n) { return NULL; }
+#undef dev_fwnode
+struct fwnode_handle *__dev_fwnode(struct device *d) { return NULL; }
+unsigned int fwnode_count_parents(const struct fwnode_handle *f) { return 0; }
+const char *fwnode_get_name(const struct fwnode_handle *f) { return ""; }
+const char *fwnode_get_name_prefix(const struct fwnode_handle *f) { return ""; }
+struct fwnode_handle *fwnode_get_nth_parent(struct fwnode_handle *f, unsigned int d) { return NULL; }
+int i2c_transfer(struct i2c_adapter *a, struct i2c_msg *m, int n) { return a->algo && a->algo->master_xfer ? a->algo->master_xfer(a, m, n) : -EOPNOTSUPP; }
+struct i2c_client *i2c_new_client_device(struct i2c_adapter *a, struct i2c_board_info const *i) { return ERR_PTR(-ENODEV); }
+void i2c_unregister_device(struct i2c_client *c) { }
+int overflowuid = 65534, overflowgid = 65534;
+const struct trace_print_flags pageflag_names[] = { {0, NULL} }, gfpflag_names[] = { {0, NULL} }, vmaflag_names[] = { {0, NULL} };
+
+/* ---- Start-up: the init functions every Linux file left in its .initcall section ---- */
+
+int graft_mm_init(void);
+void graft_sched_init(void);
+extern initcall_t __initcalls_start[], __initcalls_end[];
+
+BORDER int kpi_start(void)
+{
+	static int done;
+	initcall_t *c;
+	if (done) return 0;
+	done = 1;
+	if (graft_mm_init()) return -ENOMEM;
+	printk("graft: base %px\n", kpi_start);
+	radix_tree_init();
+	graft_sched_init();
+	for (c = __initcalls_start; c < __initcalls_end; c++) {
+		int r = (*c)();
+		if (r) printk("graft: init function %ld of %ld says %d\n", (long)(c - __initcalls_start), (long)(__initcalls_end - __initcalls_start), r);
+	}
+	return 0;
+}
