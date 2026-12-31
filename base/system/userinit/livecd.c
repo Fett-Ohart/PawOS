@@ -401,6 +401,7 @@ InitializeDefaultUserLocale(
     WCHAR szBuffer[80];
     PWSTR ptr;
     HKEY hLocaleKey;
+    HKEY hDesktopKey;
     DWORD ret;
     DWORD dwSize;
     LCID lcid;
@@ -491,6 +492,15 @@ InitializeDefaultUserLocale(
                        REG_SZ,
                        (PBYTE)szBuffer,
                        (wcslen(szBuffer) + 1) * sizeof(WCHAR));
+
+        /* Menus and dialogs, too */
+        if (RegOpenKeyExW(HKEY_USERS, L".DEFAULT\\Control Panel\\Desktop", 0, KEY_SET_VALUE, &hDesktopKey) == ERROR_SUCCESS)
+        {
+            _swprintf(szBuffer, L"%04x", LANGIDFROMLCID(lcid));
+            RegSetValueExW(hDesktopKey, L"MultiUILanguageId", 0, REG_SZ, (PBYTE)szBuffer,
+                           (wcslen(szBuffer) + 1) * sizeof(WCHAR));
+            RegCloseKey(hDesktopKey);
+        }
     }
 
     i = 0;

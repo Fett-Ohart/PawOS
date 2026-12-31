@@ -16,7 +16,7 @@ list(APPEND SOURCE
     sort.c
     intl.h)
 
-add_rc_deps(intl.rc ${CMAKE_CURRENT_SOURCE_DIR}/resources/applet.ico)
+add_rc_deps(intl.rc ${CMAKE_CURRENT_SOURCE_DIR}/resources/applet.ico ${CMAKE_CURRENT_SOURCE_DIR}/lang/paw.rc)
 
 add_library(intl MODULE
     ${SOURCE}

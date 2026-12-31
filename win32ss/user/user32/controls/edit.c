@@ -2021,6 +2021,51 @@ static void EDIT_EM_ScrollCaret(EDITSTATE *es)
 }
 
 
+#ifdef __REACTOS__
+/*********************************************************************
+ *
+ *	EDIT_IsInsideCharacter
+ *
+ *	What looks like one character can be several WCHARs: surrogate pairs, and emoji
+ *	that are made from parts. The caret must not stand between them, and one
+ *	press of Backspace takes them all.
+ *
+ */
+static BOOL EDIT_IsInsideCharacter(const WCHAR *text, INT pos)
+{
+	WCHAR prev, next;
+	INT flags;
+
+	if (pos <= 0 || !text[pos])
+		return FALSE;
+	prev = text[pos - 1];
+	next = text[pos];
+
+	if (IS_HIGH_SURROGATE(prev) && IS_LOW_SURROGATE(next))
+		return TRUE;
+	/* The marks for "in color" and "as text", the joiner, the box around a digit */
+	if (next == 0xFE0F || next == 0xFE0E || next == 0x20E3)
+		return prev >= ' ';
+	if (next == 0x200D)
+		return IS_LOW_SURROGATE(prev) || prev == 0xFE0F || (prev >= 0x2600 && prev <= 0x27BF);
+	if (prev == 0x200D)
+		return IS_HIGH_SURROGATE(next) || (next >= 0x2190 && next <= 0x2BFF);
+	/* Colors of skin, and the letters behind the flags of parts of a country */
+	if (next == 0xD83C && text[pos + 1] >= 0xDFFB && text[pos + 1] <= 0xDFFF)
+		return IS_LOW_SURROGATE(prev) || prev == 0xFE0F || (prev >= 0x261D && prev <= 0x270D);
+	if (next == 0xDB40)
+		return IS_LOW_SURROGATE(prev);
+	/* Two letters make a flag: count how many there are before */
+	if (next == 0xD83C && text[pos + 1] >= 0xDDE6 && text[pos + 1] <= 0xDDFF)
+	{
+		for (flags = 0; pos >= 2 && text[pos - 2] == 0xD83C && text[pos - 1] >= 0xDDE6 && text[pos - 1] <= 0xDDFF; pos -= 2)
+			flags++;
+		return flags & 1;
+	}
+	return FALSE;
+}
+#endif
+
 /*********************************************************************
  *
  *	EDIT_MoveBackward
@@ -2038,6 +2083,10 @@ static void EDIT_MoveBackward(EDITSTATE *es, BOOL extend)
 			if (e && (es->text[e - 1] == '\r'))
 				e--;
 		}
+#ifdef __REACTOS__
+		while (EDIT_IsInsideCharacter(es->text, e))
+			e--;
+#endif
 	}
 	EDIT_EM_SetSel(es, extend ? es->selection_start : e, e, FALSE);
 	EDIT_EM_ScrollCaret(es);
@@ -2108,6 +2157,10 @@ static void EDIT_MoveForward(EDITSTATE *es, BOOL extend)
 			else if ((es->text[e] == '\r') && (es->text[e + 1] == '\n'))
 				e += 2;
 		}
+#ifdef __REACTOS__
+		while (EDIT_IsInsideCharacter(es->text, e))
+			e++;
+#endif
 	}
 	EDIT_EM_SetSel(es, extend ? es->selection_start : e, e, FALSE);
 	EDIT_EM_ScrollCaret(es);

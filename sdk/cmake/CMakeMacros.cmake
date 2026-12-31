@@ -295,6 +295,8 @@ macro(dir_to_num dir var)
         set(${var} 109)
     elseif(${dir} STREQUAL reactos/credits/licenses)
         set(${var} 110)
+    elseif(${dir} STREQUAL reactos/ime)
+        set(${var} 130)
 
     else()
         message(FATAL_ERROR "Wrong destination: ${dir}")

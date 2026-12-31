@@ -5,42 +5,138 @@
 #include <shlwapi.h>
 #include <strsafe.h>
 
-/* What is the uninstallation command line of "ReactOS JPN Package"? */
-BOOL GetJapaneseUninstallCmdLine(HWND hwnd, LPWSTR pszCmdLine, SIZE_T cchCmdLine)
+
+/* Any resource of shell32 that all translations have: it shows which languages there are */
+#define SHELL32_IDD_RUN 1
+
+static HWND s_hwndUILanguage;
+
+/* What the user has now, or will have after the next logon */
+static LANGID
+GetChosenUILanguage(VOID)
 {
-    HKEY hKey;
-    LONG error;
-    DWORD dwSize;
+    WCHAR szValue[16];
+    DWORD dwSize = sizeof(szValue);
 
-    pszCmdLine[0] = UNICODE_NULL;
-
-    error = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-                          L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
-                          L"{80F03D6E-0549-4202-BE81-FF583F56A7A8}_is1",
-                          0,
-                          KEY_READ,
-                          &hKey);
-    if (error != ERROR_SUCCESS)
-        return FALSE;
-
-    dwSize = cchCmdLine * sizeof(WCHAR);
-    error = RegQueryValueExW(hKey, L"UninstallString", NULL, NULL, (LPBYTE)pszCmdLine, &dwSize);
-    if (error != ERROR_SUCCESS)
+    if (SHGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"MUILanguagePending",
+                    NULL, szValue, &dwSize) == ERROR_SUCCESS && dwSize > sizeof(WCHAR))
     {
-        RegCloseKey(hKey);
-        return FALSE;
+        LANGID LangId;
+        szValue[_countof(szValue) - 1] = UNICODE_NULL;
+        LangId = (LANGID)wcstoul(szValue, NULL, 16);
+        if (LangId)
+            return LangId;
     }
+    return GetUserDefaultUILanguage();
+}
 
-    pszCmdLine[cchCmdLine - 1] = UNICODE_NULL;
-    RegCloseKey(hKey);
+/* Languages are named in themselves, so everybody finds the own one */
+static BOOL CALLBACK
+AddUILanguageProc(HMODULE hModule, LPCWSTR lpType, LPCWSTR lpName, WORD wLanguage, LONG_PTR lParam)
+{
+    HWND hwndCombo = (HWND)lParam;
+    WCHAR szName[128];
+    INT iItem;
+
+    if (PRIMARYLANGID(wLanguage) == LANG_NEUTRAL)
+        return TRUE;
+    if (SUBLANGID(wLanguage) == SUBLANG_NEUTRAL)
+        {
+        /* The default of Portuguese is the one of Brazil, which has its own translation */
+        wLanguage = MAKELANGID(PRIMARYLANGID(wLanguage),
+                               PRIMARYLANGID(wLanguage) == LANG_PORTUGUESE ? SUBLANG_PORTUGUESE : SUBLANG_DEFAULT);
+    }
+    if (!GetLocaleInfoW(MAKELCID(wLanguage, SORT_DEFAULT), LOCALE_SNATIVELANGNAME, szName, _countof(szName)) ||
+        !szName[0])
+        return TRUE;
+    CharUpperBuffW(szName, 1);
+
+    for (iItem = (INT)SendMessageW(hwndCombo, CB_GETCOUNT, 0, 0) - 1; iItem >= 0; --iItem)
+    {
+        if (SendMessageW(hwndCombo, CB_GETITEMDATA, iItem, 0) == wLanguage)
+            return TRUE;
+    }
+    iItem = (INT)SendMessageW(hwndCombo, CB_ADDSTRING, 0, (LPARAM)szName);
+    if (iItem >= 0)
+        SendMessageW(hwndCombo, CB_SETITEMDATA, iItem, wLanguage);
     return TRUE;
 }
 
-/* Is there any installed "ReactOS JPN Package"? */
-BOOL HasJapanesePackage(HWND hwnd)
+static HWND
+AddControl(HWND hwndDlg, LPCWSTR pszClass, UINT uStringId, DWORD dwStyle, INT x, INT y, INT cx, INT cy, UINT uId)
 {
-    WCHAR szPath[MAX_PATH];
-    return GetJapaneseUninstallCmdLine(hwnd, szPath, _countof(szPath));
+    WCHAR szText[512] = L"";
+    RECT rc;
+    HWND hwnd;
+
+    if (uStringId)
+        LoadStringW(hApplet, uStringId, szText, _countof(szText));
+    SetRect(&rc, x, y, x + cx, y + cy);
+    MapDialogRect(hwndDlg, &rc);
+    hwnd = CreateWindowExW(0, pszClass, szText, WS_CHILD | WS_VISIBLE | dwStyle, rc.left, rc.top,
+                           rc.right - rc.left, rc.bottom - rc.top, hwndDlg, (HMENU)(UINT_PTR)uId, hApplet, NULL);
+    SendMessageW(hwnd, WM_SETFONT, SendMessageW(hwndDlg, WM_GETFONT, 0, 0), FALSE);
+    return hwnd;
+}
+
+/*
+ * XP has this part only with more than one language installed. All languages are always there in
+ * PawOS, so the part is, too. It's made here and not in the 40 translations of the page.
+ */
+static VOID
+CreateUILanguagePart(HWND hwndDlg)
+{
+    HMODULE hShell32;
+    LANGID LangId = GetChosenUILanguage();
+    INT i, iSame = -1;
+
+    AddControl(hwndDlg, L"Button", IDS_UILANG_TITLE, BS_GROUPBOX, 5, 150, 234, 76, (UINT)-1);
+    AddControl(hwndDlg, L"Static", IDS_UILANG_TEXT, SS_LEFT, 12, 162, 220, 26, (UINT)-1);
+    s_hwndUILanguage = AddControl(hwndDlg, L"ComboBox", 0,
+                                  CBS_DROPDOWNLIST | CBS_SORT | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP,
+                                  12, 190, 219, 150, IDC_UILANG_COMBO);
+    AddControl(hwndDlg, L"Static", IDS_UILANG_NOTE, SS_LEFT, 12, 208, 220, 16, (UINT)-1);
+
+    hShell32 = LoadLibraryExW(L"shell32.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
+    if (hShell32)
+    {
+        EnumResourceLanguagesW(hShell32, (LPCWSTR)RT_DIALOG, MAKEINTRESOURCEW(SHELL32_IDD_RUN),
+                               AddUILanguageProc, (LONG_PTR)s_hwndUILanguage);
+        FreeLibrary(hShell32);
+    }
+
+    for (i = (INT)SendMessageW(s_hwndUILanguage, CB_GETCOUNT, 0, 0) - 1; i >= 0; --i)
+    {
+        LANGID Item = (LANGID)SendMessageW(s_hwndUILanguage, CB_GETITEMDATA, i, 0);
+        if (Item == LangId)
+        {
+            iSame = i;
+            break;
+        }
+        if (PRIMARYLANGID(Item) == PRIMARYLANGID(LangId))
+            iSame = i;
+    }
+    SendMessageW(s_hwndUILanguage, CB_SETCURSEL, iSame, 0);
+}
+
+/* The change is for the next logon: programs that run now would mix the languages */
+static VOID
+ApplyUILanguage(HWND hwndDlg)
+{
+    INT iItem = (INT)SendMessageW(s_hwndUILanguage, CB_GETCURSEL, 0, 0);
+    LANGID LangId;
+
+    if (iItem < 0)
+        return;
+    LangId = (LANGID)SendMessageW(s_hwndUILanguage, CB_GETITEMDATA, iItem, 0);
+    if (LangId == GetChosenUILanguage())
+        return;
+    if (!NT_SUCCESS(NtSetDefaultUILanguage(LangId)))
+    {
+        PrintErrorMsgBox(IDS_ERROR_INT_KEY_REG);
+        return;
+    }
+    ResourceMessageBox(hwndDlg, MB_OK | MB_ICONINFORMATION, IDS_UILANG_TITLE, IDS_UILANG_DONE);
 }
 
 /* Property page dialog callback */
@@ -51,38 +147,16 @@ LanguagesPageProc(HWND hwndDlg,
                   LPARAM lParam)
 {
     SHELLEXECUTEINFOW shInputDll;
-    PGLOBALDATA pGlobalData;
-
-    pGlobalData = (PGLOBALDATA)GetWindowLongPtr(hwndDlg, DWLP_USER);
 
     switch (uMsg)
     {
         case WM_INITDIALOG:
-            pGlobalData = (PGLOBALDATA)((LPPROPSHEETPAGE)lParam)->lParam;
-            SetWindowLongPtr(hwndDlg, DWLP_USER, (LONG_PTR)pGlobalData);
-
-            if (!pGlobalData->bIsUserAdmin)
-            {
-                EnableWindow(GetDlgItem(hwndDlg, IDC_INST_FILES_FOR_RTOL_LANG), FALSE);
-                EnableWindow(GetDlgItem(hwndDlg, IDC_INST_FILES_FOR_ASIAN), FALSE);
-            }
-
-            /* EAST ASIAN specific */
-            switch (PRIMARYLANGID(GetUserDefaultLangID()))
-            {
-                case LANG_JAPANESE:
-                    if (HasJapanesePackage(hwndDlg))
-                    {
-                        CheckDlgButton(hwndDlg, IDC_INST_FILES_FOR_ASIAN, BST_CHECKED);
-                    }
-                    break;
-
-                case LANG_CHINESE: /* Not supported yet */
-                case LANG_KOREAN: /* Not supported yet */
-                default:
-                    EnableWindow(GetDlgItem(hwndDlg, IDC_INST_FILES_FOR_ASIAN), FALSE);
-                    break;
-            }
+            /* The letters and the typing of all these languages are always installed */
+            CheckDlgButton(hwndDlg, IDC_INST_FILES_FOR_RTOL_LANG, BST_CHECKED);
+            CheckDlgButton(hwndDlg, IDC_INST_FILES_FOR_ASIAN, BST_CHECKED);
+            EnableWindow(GetDlgItem(hwndDlg, IDC_INST_FILES_FOR_RTOL_LANG), FALSE);
+            EnableWindow(GetDlgItem(hwndDlg, IDC_INST_FILES_FOR_ASIAN), FALSE);
+            CreateUILanguagePart(hwndDlg);
             break;
 
         case WM_COMMAND:
@@ -105,8 +179,9 @@ LanguagesPageProc(HWND hwndDlg,
                     }
                     break;
 
-                case IDC_INST_FILES_FOR_ASIAN:
-                    PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
+                case IDC_UILANG_COMBO:
+                    if (HIWORD(wParam) == CBN_SELCHANGE)
+                        PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
                     break;
             }
             break;
@@ -114,48 +189,7 @@ LanguagesPageProc(HWND hwndDlg,
         case WM_NOTIFY:
             if (((LPNMHDR)lParam)->code == (UINT)PSN_APPLY) /* Apply changes */
             {
-                /* EAST ASIAN specific */
-                switch (PRIMARYLANGID(GetUserDefaultLangID()))
-                {
-                    case LANG_JAPANESE:
-                        if (IsDlgButtonChecked(hwndDlg, IDC_INST_FILES_FOR_ASIAN) == BST_CHECKED)
-                        {
-                            if (!HasJapanesePackage(hwndDlg))
-                            {
-                                /* Install now */
-                                ShellExecuteW(hwndDlg, NULL, L"rapps.exe", L"/INSTALL jpn-package",
-                                              NULL, SW_SHOWNORMAL);
-                            }
-                        }
-                        else
-                        {
-                            WCHAR szUninstall[MAX_PATH];
-                            if (GetJapaneseUninstallCmdLine(hwndDlg, szUninstall, _countof(szUninstall)))
-                            {
-                                /* Go to arguments of command line */
-                                PWCHAR pchArgs = PathGetArgsW(szUninstall);
-                                if (pchArgs && *pchArgs)
-                                {
-                                    --pchArgs;
-                                    /* pchArgs pointer is inside szUninstall,
-                                     * so we have to split both strings */
-                                    *pchArgs = UNICODE_NULL;
-                                    ++pchArgs;
-                                }
-                                PathUnquoteSpacesW(szUninstall);
-
-                                /* Uninstall now */
-                                ShellExecuteW(hwndDlg, NULL, szUninstall, pchArgs, NULL, SW_SHOWNORMAL);
-                            }
-                        }
-                        break;
-
-                    case LANG_CHINESE: /* Not supported yet */
-                    case LANG_KOREAN: /* Not supported yet */
-                    default:
-                        break;
-                }
-
+                ApplyUILanguage(hwndDlg);
                 PropSheet_UnChanged(GetParent(hwndDlg), hwndDlg);
             }
             break;

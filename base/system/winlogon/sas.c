@@ -229,6 +229,10 @@ SetDefaultLanguage(
         goto cleanup;
     }
 
+    /* Use the language for menus and dialogs that the user chose in the last session, if any */
+    if (UserProfile)
+        NtSetDefaultUILanguage(0);
+
     ret = TRUE;
 
 cleanup:

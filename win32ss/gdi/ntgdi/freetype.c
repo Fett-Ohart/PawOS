@@ -53,6 +53,7 @@ typedef struct _FONTLINK_CHAIN
     PCZZWSTR pszzFontLink;
     PTEXTOBJ pBaseTextObj;
     FT_Face pDefFace;
+    PFONTLINK pEmojiLink; //< The link with the color pictures (one of FontLinkList), if any
 } FONTLINK_CHAIN, *PFONTLINK_CHAIN;
 
 #define FONTLINK_DEFAULT_CHAR 0x30FB // U+30FB (KATAKANA MIDDLE DOT)
@@ -185,6 +186,22 @@ static inline BOOL
 FontLink_Chain_IsPopulated(const FONTLINK_CHAIN *pChain)
 {
     return pChain->LogFont.lfFaceName[0];
+}
+
+/* Every text call builds its own chain, so every text call has to take it apart again */
+static VOID
+FontLink_Chain_Finish(_Inout_ PFONTLINK_CHAIN pChain)
+{
+    if (!FontLink_Chain_IsPopulated(pChain))
+        return;
+
+    while (!IsListEmpty(&pChain->FontLinkList))
+    {
+        PLIST_ENTRY Entry = RemoveHeadList(&pChain->FontLinkList);
+        FontLink_Destroy(CONTAINING_RECORD(Entry, FONTLINK, ListEntry));
+    }
+    pChain->pEmojiLink = NULL;
+    pChain->LogFont.lfFaceName[0] = UNICODE_NULL;
 }
 
 /* TPMF_FIXED_PITCH is confusing; brain-dead api */
@@ -345,10 +362,35 @@ FindBestFontFromList(FONTOBJ **FontObj, ULONG *MatchPenalty,
 static BOOL
 MatchFontName(PSHARED_FACE SharedFace, PUNICODE_STRING Name1, FT_UShort NameID, FT_UShort LangID);
 
+/*
+ * What the links led to the last times. Looking a font up means reading the metrics of every font
+ * there is, and a text in Chinese would do that several times for each word on the screen.
+ */
+typedef struct _FONTLINK_CACHE_ENTRY
+{
+    LOGFONTW LogFont;
+    PSHARED_FACE SharedFace; // NULL: there is no such font
+} FONTLINK_CACHE_ENTRY;
+
+static FONTLINK_CACHE_ENTRY s_FontLinkCache[48];
+static UINT s_cFontLinkCache = 0, s_iFontLinkCacheNext = 0;
+
+/* A font came or went */
+static VOID
+FontLink_FlushCache(VOID)
+{
+    ASSERT_FREETYPE_LOCK_HELD();
+    s_cFontLinkCache = s_iFontLinkCacheNext = 0;
+}
+
 static BOOL
 FontLink_PrepareFontInfo(
     _Inout_ PFONTLINK pFontLink)
 {
+    LOGFONTW Key;
+    UINT i;
+    BOOL bCache;
+
     FONTOBJ *pFontObj;
     ULONG MatchPenalty;
     UNICODE_STRING FaceName;
@@ -365,9 +407,25 @@ FontLink_PrepareFontInfo(
 
     MatchPenalty = MAXULONG;
     pFontObj = NULL;
+    Win32Process = PsGetCurrentProcessWin32Process();
+
+    // The size doesn't matter for scalable fonts, and links go to nothing else
+    Key = pFontLink->LogFont;
+    Key.lfHeight = Key.lfWidth = Key.lfEscapement = Key.lfOrientation = 0;
+    bCache = IsListEmpty(&Win32Process->PrivateFontListHead);
+    for (i = 0; bCache && i < s_cFontLinkCache; ++i)
+    {
+        if (!RtlEqualMemory(&s_FontLinkCache[i].LogFont, &Key, FIELD_OFFSET(LOGFONTW, lfFaceName)) ||
+            wcscmp(s_FontLinkCache[i].LogFont.lfFaceName, Key.lfFaceName) != 0)
+        {
+            continue;
+        }
+        pFontLink->SharedFace = s_FontLinkCache[i].SharedFace;
+        pFontLink->bIgnore = !pFontLink->SharedFace;
+        return !pFontLink->bIgnore;
+    }
 
     // Search private fonts
-    Win32Process = PsGetCurrentProcessWin32Process();
     FindBestFontFromList(&pFontObj, &MatchPenalty, &pFontLink->LogFont,
                          &Win32Process->PrivateFontListHead);
 
@@ -378,22 +436,31 @@ FontLink_PrepareFontInfo(
     if (!pFontObj) // Not found?
     {
         pFontLink->bIgnore = TRUE;
-        return FALSE;
     }
-
-    pFontGDI = ObjToGDI(pFontObj, FONT);
-    pFontLink->SharedFace = pFontGDI->SharedFace;
-
-    // FontLink uses family name
-    RtlInitUnicodeString(&FaceName, pFontLink->LogFont.lfFaceName);
-    if (!MatchFontName(pFontLink->SharedFace, &FaceName, TT_NAME_ID_FONT_FAMILY, LANG_ENGLISH) &&
-        !MatchFontName(pFontLink->SharedFace, &FaceName, TT_NAME_ID_FONT_FAMILY, gusLanguageID))
+    else
     {
-        pFontLink->bIgnore = TRUE;
-        return FALSE;
+        pFontGDI = ObjToGDI(pFontObj, FONT);
+        pFontLink->SharedFace = pFontGDI->SharedFace;
+
+        // FontLink uses family name
+        RtlInitUnicodeString(&FaceName, pFontLink->LogFont.lfFaceName);
+        if (!MatchFontName(pFontLink->SharedFace, &FaceName, TT_NAME_ID_FONT_FAMILY, LANG_ENGLISH) &&
+            !MatchFontName(pFontLink->SharedFace, &FaceName, TT_NAME_ID_FONT_FAMILY, gusLanguageID))
+        {
+            pFontLink->bIgnore = TRUE;
+        }
     }
 
-    return TRUE;
+    if (bCache)
+    {
+        i = s_iFontLinkCacheNext;
+        s_iFontLinkCacheNext = (i + 1) % _countof(s_FontLinkCache);
+        s_cFontLinkCache = max(s_cFontLinkCache, i + 1);
+        s_FontLinkCache[i].LogFont = Key;
+        s_FontLinkCache[i].SharedFace = pFontLink->bIgnore ? NULL : pFontLink->SharedFace;
+    }
+
+    return !pFontLink->bIgnore;
 }
 
 /* list head */
@@ -554,6 +621,7 @@ SharedFace_Release(PSHARED_FACE Ptr, BOOL bDoLock)
     {
         DPRINT("Releasing SharedFace for %s\n", Ptr->Face->family_name ? Ptr->Face->family_name : "<NULL>");
         RemoveCacheEntries(Ptr->Face);
+        FontLink_FlushCache();
         FT_Done_Face(Ptr->Face);
         SharedMem_Release(Ptr->Memory);
         SharedFaceCache_Release(&Ptr->EnglishUS);
@@ -1360,6 +1428,28 @@ FontLink_Chain_Populate(
     if (!NT_SUCCESS(Status))
         return Status;
 
+    // Chinese, Japanese and Korean share characters, but not their shapes. Take the user's.
+    switch (PRIMARYLANGID(gusLanguageID))
+    {
+        case LANG_JAPANESE: pszLink = L"msgothic.ttc,MS UI Gothic"; break;
+        case LANG_KOREAN:   pszLink = L"gulim.ttc,Gulim"; break;
+        case LANG_CHINESE:
+            if (SUBLANGID(gusLanguageID) == SUBLANG_CHINESE_SIMPLIFIED ||
+                SUBLANGID(gusLanguageID) == SUBLANG_CHINESE_SINGAPORE)
+            {
+                pszLink = L"simsun.ttc,SimSun";
+            }
+            else
+            {
+                pszLink = L"mingliu.ttc,PMingLiU";
+            }
+            break;
+        default:            pszLink = NULL; break;
+    }
+    pLink = pszLink ? FontLink_Create(pChain, &lfBase, pszLink) : NULL;
+    if (pLink)
+        InsertTailList(&pChain->FontLinkList, &pLink->ListEntry);
+
     pszLink = pChain->pszzFontLink;
     while (*pszLink)
     {
@@ -1380,6 +1470,19 @@ FontLink_Chain_Populate(
         pLink = FontLink_Create(pChain, &lfBase, szEntry);
         if (pLink)
             InsertTailList(&pChain->FontLinkList, &pLink->ListEntry);
+    }
+
+    // The letters of India, Thailand, Ethiopia and many others
+    pLink = FontLink_Create(pChain, &lfBase, L"pawworld.ttf,Paw World");
+    if (pLink)
+        InsertTailList(&pChain->FontLinkList, &pLink->ListEntry);
+
+    // Color emoji come last, whatever the registry says about this font
+    pLink = FontLink_Create(pChain, &lfBase, L"seguiemj.ttf,Segoe UI Emoji");
+    if (pLink)
+    {
+        InsertTailList(&pChain->FontLinkList, &pLink->ListEntry);
+        pChain->pEmojiLink = pLink;
     }
 
     ASSERT(FontLink_Chain_IsPopulated(pChain));
@@ -1894,6 +1997,7 @@ IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
     {
         /* global font */
         InsertTailList(&g_FontListHead, &Entry->ListEntry);
+        FontLink_FlushCache();
     }
     IntUnLockFreeType();
 
@@ -3956,7 +4060,10 @@ IntGetBitmapGlyphWithCache(
         return NULL;
     };
 
-    error = FT_Glyph_To_Bitmap(&GlyphCopy, Cache->Hashed.Aspect.RenderMode, 0, 1);
+    if (GlyphCopy->format == FT_GLYPH_FORMAT_BITMAP)
+        error = 0; /* Rendered already (a color glyph) */
+    else
+        error = FT_Glyph_To_Bitmap(&GlyphCopy, Cache->Hashed.Aspect.RenderMode, 0, 1);
     if (error)
     {
         FT_Done_Glyph(GlyphCopy);
@@ -3973,6 +4080,9 @@ IntGetBitmapGlyphWithCache(
     }
 
     BitmapGlyph = (FT_BitmapGlyph)GlyphCopy;
+    if (BitmapGlyph->bitmap.pixel_mode == FT_PIXEL_MODE_BGRA)
+        goto Insert; /* 32 bits per pixel, so it's aligned */
+
     FT_Bitmap_New(&AlignedBitmap);
     if (FT_Bitmap_Convert_ReactOS_Hack(GlyphSlot->library, &BitmapGlyph->bitmap,
                                        &AlignedBitmap, 4, TRUE))
@@ -3987,6 +4097,7 @@ IntGetBitmapGlyphWithCache(
     FT_Bitmap_Done(GlyphSlot->library, &BitmapGlyph->bitmap);
     BitmapGlyph->bitmap = AlignedBitmap;
 
+Insert:
     NewEntry->BitmapGlyph = BitmapGlyph;
     NewEntry->dwHash = Cache->dwHash;
     NewEntry->Hashed = Cache->Hashed;
@@ -4464,25 +4575,6 @@ FontLink_Chain_Dump(
 #endif
 }
 
-static BOOL
-IntNeedRequestFontSize(PFONTLINK_CHAIN pChain, FT_Face face, PLIST_ENTRY TargetEntry)
-{
-    PLIST_ENTRY Entry, Head = &pChain->FontLinkList;
-    PFONTLINK pFontLink;
-
-    for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
-    {
-        pFontLink = CONTAINING_RECORD(Entry, FONTLINK, ListEntry);
-        if (!FontLink_PrepareFontInfo(pFontLink))
-            continue; // This link is not useful, check the next one
-
-        if (pFontLink->SharedFace->Face == face || Entry == TargetEntry)
-            return FALSE;
-    }
-
-    return TRUE;
-}
-
 /// Search the target glyph and update the current font info.
 /// @return The glyph index
 static UINT
@@ -4491,7 +4583,8 @@ FontLink_Chain_FindGlyph(
     _Out_ PFONT_CACHE_ENTRY pCache,
     _Inout_ FT_Face *pFace,
     _In_ UINT code,
-    _In_ BOOL fCodeAsIndex)
+    _In_ BOOL fCodeAsIndex,
+    _In_ BOOL fPreferEmoji)
 {
     PFONTLINK pFontLink;
     PLIST_ENTRY Entry, Head;
@@ -4500,7 +4593,7 @@ FontLink_Chain_FindGlyph(
 
     // Try the default font at first
     index = get_glyph_index_flagged(pChain->pDefFace, code, fCodeAsIndex);
-    if (index)
+    if (index && !fPreferEmoji)
     {
         DPRINT("code: 0x%08X, index: 0x%08X, fCodeAsIndex:%d\n", code, index, fCodeAsIndex);
         pCache->Hashed.Face = *pFace = pChain->pDefFace;
@@ -4515,7 +4608,8 @@ FontLink_Chain_FindGlyph(
 
     // Now the chain is populated. Looking for the target glyph...
     Head = &pChain->FontLinkList;
-    for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
+    Entry = (fPreferEmoji && pChain->pEmojiLink) ? &pChain->pEmojiLink->ListEntry : Head->Flink;
+    for (; Entry != Head; Entry = Entry->Flink)
     {
         pFontLink = CONTAINING_RECORD(Entry, FONTLINK, ListEntry);
         if (!FontLink_PrepareFontInfo(pFontLink))
@@ -4528,23 +4622,318 @@ FontLink_Chain_FindGlyph(
 
         // The target glyph is found in the chain
         DPRINT("code: 0x%08X, index: 0x%08X\n", code, index);
-        pCache->Hashed.Face = *pFace = face;
-        if (IntNeedRequestFontSize(pChain, face, Entry))
+        if (*pFace != face)
         {
+            // Another text may have left the face in another size
             IntRequestFontSizeEx(face,
                                  pChain->LogFont.lfWidth,
                                  pChain->LogFont.lfHeight,
                                  NULL, NULL, NULL, NULL, NULL, NULL);
+            FT_Set_Transform(face, &pCache->Hashed.matTransform, NULL);
         }
-        FT_Set_Transform(face, &pCache->Hashed.matTransform, NULL);
+        pCache->Hashed.Face = *pFace = face;
         return index;
     }
 
+    // The color font doesn't have it? Then like any other character
+    if (fPreferEmoji)
+        return FontLink_Chain_FindGlyph(pChain, pCache, pFace, code, fCodeAsIndex, FALSE);
+
     // No target glyph found in the chain: use default glyph
+    pCache->Hashed.Face = *pFace = pChain->pDefFace;
     code = s_chFontLinkDefaultChar;
     index = get_glyph_index(*pFace, code);
     DPRINT("code: 0x%08X, index: 0x%08X\n", code, index);
-    pCache->Hashed.Face = *pFace = pChain->pDefFace;
+    return index;
+}
+
+/*
+ * Emoji. One picture is often several characters: a flag is two letters, a family is three people
+ * with joiners in between. The font says which characters belong together, in its GSUB table.
+ */
+#define GLYPH_NOTHING       0xFFFFFFFF // No glyph: a joiner or a "show it in color" mark
+#define MAX_EMOJI_CHARS     16         // The longest sequences in Unicode have 10
+
+/* Characters below U+1F000 that Unicode wants in color without being asked (Emoji_Presentation) */
+static const struct { USHORT First, Last; } s_ColorChars[] =
+{
+    {0x231A,0x231B}, {0x23E9,0x23EC}, {0x23F0,0x23F0}, {0x23F3,0x23F3}, {0x25FD,0x25FE},
+    {0x2614,0x2615}, {0x2648,0x2653}, {0x267F,0x267F}, {0x2693,0x2693}, {0x26A1,0x26A1},
+    {0x26AA,0x26AB}, {0x26BD,0x26BE}, {0x26C4,0x26C5}, {0x26CE,0x26CE}, {0x26D4,0x26D4},
+    {0x26EA,0x26EA}, {0x26F2,0x26F3}, {0x26F5,0x26F5}, {0x26FA,0x26FA}, {0x26FD,0x26FD},
+    {0x2705,0x2705}, {0x270A,0x270B}, {0x2728,0x2728}, {0x274C,0x274C}, {0x274E,0x274E},
+    {0x2753,0x2755}, {0x2757,0x2757}, {0x2795,0x2797}, {0x27B0,0x27B0}, {0x27BF,0x27BF},
+    {0x2B1B,0x2B1C}, {0x2B50,0x2B50}, {0x2B55,0x2B55},
+};
+
+static BOOL
+Emoji_IsColorChar(_In_ UINT code)
+{
+    UINT i;
+
+    if (code >= 0x1F000)
+        return code < 0x1FC00;
+
+    if (code < s_ColorChars[0].First)
+        return FALSE;
+
+    for (i = 0; i < _countof(s_ColorChars) && code >= s_ColorChars[i].First; ++i)
+    {
+        if (code <= s_ColorChars[i].Last)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static inline BOOL
+Emoji_IsVariation(_In_ UINT code)
+{
+    return code >= 0xFE00 && code <= 0xFE0F;
+}
+
+static UINT
+IntNextCodePoint(
+    _In_reads_(Count) PCWCH String,
+    _In_ INT Count,
+    _Out_ PINT pcch)
+{
+    if (Count >= 2 && IS_HIGH_SURROGATE(String[0]) && IS_LOW_SURROGATE(String[1]))
+    {
+        *pcch = 2;
+        return Utf32FromSurrogatePair(String[0], String[1]);
+    }
+    *pcch = 1;
+    return String[0];
+}
+
+/* Reading a font file: anybody can bring one, so never believe an offset */
+typedef struct _SFNT_VIEW
+{
+    const BYTE *Base;
+    ULONG Size;
+} SFNT_VIEW, *PSFNT_VIEW;
+
+static inline USHORT
+Sfnt_U16(_In_ const SFNT_VIEW *View, _In_ ULONG Offset)
+{
+    if (View->Size < 2 || Offset > View->Size - 2)
+        return 0;
+    return (View->Base[Offset] << 8) | View->Base[Offset + 1];
+}
+
+static inline ULONG
+Sfnt_U32(_In_ const SFNT_VIEW *View, _In_ ULONG Offset)
+{
+    return ((ULONG)Sfnt_U16(View, Offset) << 16) | Sfnt_U16(View, Offset + 2);
+}
+
+static BOOL
+Sfnt_FindTable(_In_ FT_Face Face, _In_ ULONG Tag, _Out_ PSFNT_VIEW pTable)
+{
+    SFNT_VIEW File;
+    ULONG i, Count, Offset, Length;
+
+    if (!Face->stream || !Face->stream->base || Face->stream->size > MAXLONG)
+        return FALSE;
+
+    File.Base = Face->stream->base;
+    File.Size = Face->stream->size;
+    Count = Sfnt_U16(&File, 4);
+    for (i = 0; i < Count; ++i)
+    {
+        if (Sfnt_U32(&File, 12 + i * 16) != Tag)
+            continue;
+        Offset = Sfnt_U32(&File, 12 + i * 16 + 8);
+        Length = Sfnt_U32(&File, 12 + i * 16 + 12);
+        if (Offset > File.Size || Length > File.Size - Offset)
+            return FALSE;
+        pTable->Base = File.Base + Offset;
+        pTable->Size = Length;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* Where is the glyph in a coverage table? */
+static LONG
+Sfnt_Coverage(_In_ const SFNT_VIEW *View, _In_ ULONG Offset, _In_ UINT Glyph)
+{
+    LONG Low = 0, High = (LONG)Sfnt_U16(View, Offset + 2) - 1, Mid;
+    USHORT Format = Sfnt_U16(View, Offset), First;
+
+    while (Low <= High)
+    {
+        Mid = (Low + High) / 2;
+        if (Format == 1)
+        {
+            First = Sfnt_U16(View, Offset + 4 + Mid * 2);
+            if (First == Glyph)
+                return Mid;
+        }
+        else if (Format == 2)
+        {
+            First = Sfnt_U16(View, Offset + 4 + Mid * 6);
+            if (Glyph >= First && Glyph <= Sfnt_U16(View, Offset + 4 + Mid * 6 + 2))
+                return Sfnt_U16(View, Offset + 4 + Mid * 6 + 4) + Glyph - First;
+        }
+        else
+        {
+            return -1;
+        }
+
+        if (Glyph < First)
+            High = Mid - 1;
+        else
+            Low = Mid + 1;
+    }
+    return -1;
+}
+
+/// Find the longest sequence that starts here and that the font has one picture for.
+/// @return The number of characters in it, 0 if there is none
+static INT
+Emoji_FindSequence(
+    _In_ FT_Face Face,
+    _In_reads_(Count) PCWCH String,
+    _In_ INT Count,
+    _Out_ UINT *pGlyph)
+{
+    SFNT_VIEW Gsub;
+    UINT Glyphs[MAX_EMOJI_CHARS], code;
+    INT Ends[MAX_EMOJI_CHARS], cGlyphs = 0, cch, Pos = 0, Best = 0, c, g;
+    ULONG LookupList, Lookup, Sub, Set, Lig, iLookup, cLookups, iSub, cSubs, iLig, cLigs, cComps;
+    USHORT Type, Comp;
+    LONG Index;
+
+    while (Pos < Count && cGlyphs < MAX_EMOJI_CHARS)
+    {
+        code = IntNextCodePoint(&String[Pos], Count - Pos, &cch);
+        Pos += cch;
+        Glyphs[cGlyphs] = FT_Get_Char_Index(Face, code);
+        if (!Glyphs[cGlyphs] && !Emoji_IsVariation(code))
+            break;
+        /* 0 stands for a variation mark, which the font may leave out */
+        if (Emoji_IsVariation(code))
+            Glyphs[cGlyphs] = 0;
+        Ends[cGlyphs++] = Pos;
+    }
+    if (cGlyphs < 2 || !Glyphs[0] || !Sfnt_FindTable(Face, FT_MAKE_TAG('G','S','U','B'), &Gsub))
+        return 0;
+
+    LookupList = Sfnt_U16(&Gsub, 8);
+    cLookups = min(Sfnt_U16(&Gsub, LookupList), 64);
+    for (iLookup = 0; iLookup < cLookups; ++iLookup)
+    {
+        Lookup = LookupList + Sfnt_U16(&Gsub, LookupList + 2 + iLookup * 2);
+        cSubs = min(Sfnt_U16(&Gsub, Lookup + 4), 64);
+        for (iSub = 0; iSub < cSubs; ++iSub)
+        {
+            Type = Sfnt_U16(&Gsub, Lookup);
+            Sub = Lookup + Sfnt_U16(&Gsub, Lookup + 6 + iSub * 2);
+            if (Type == 7) /* The real table is further away */
+            {
+                Type = Sfnt_U16(&Gsub, Sub + 2);
+                Sub += Sfnt_U32(&Gsub, Sub + 4);
+            }
+            if (Type != 4 || Sub >= Gsub.Size || Sfnt_U16(&Gsub, Sub) != 1)
+                continue;
+
+            Index = Sfnt_Coverage(&Gsub, Sub + Sfnt_U16(&Gsub, Sub + 2), Glyphs[0]);
+            if (Index < 0 || Index >= Sfnt_U16(&Gsub, Sub + 4))
+                continue;
+
+            Set = Sub + Sfnt_U16(&Gsub, Sub + 6 + Index * 2);
+            cLigs = Sfnt_U16(&Gsub, Set);
+            for (iLig = 0; iLig < cLigs; ++iLig)
+            {
+                Lig = Set + Sfnt_U16(&Gsub, Set + 2 + iLig * 2);
+                cComps = Sfnt_U16(&Gsub, Lig + 2);
+                if (cComps < 2 || cComps > MAX_EMOJI_CHARS)
+                    continue;
+
+                for (c = 1, g = 1; c < (INT)cComps && g < cGlyphs; ++g)
+                {
+                    Comp = Sfnt_U16(&Gsub, Lig + 4 + (c - 1) * 2);
+                    if (Glyphs[g] == Comp)
+                        ++c;
+                    else if (!Glyphs[g] && Comp == FT_Get_Char_Index(Face, 0xFE0F))
+                        ++c;
+                    else if (Glyphs[g])
+                        break;
+                }
+                if (c == (INT)cComps && Ends[g - 1] > Best)
+                {
+                    Best = Ends[g - 1];
+                    *pGlyph = Sfnt_U16(&Gsub, Lig);
+                }
+            }
+        }
+    }
+    return Best;
+}
+
+/// Find the glyph for the text at String.
+/// @return The glyph index, or GLYPH_NOTHING if there is nothing to draw.
+///         *pcch is the number of characters that it stands for.
+static UINT
+FontLink_Chain_NextGlyph(
+    _Inout_ PFONTLINK_CHAIN pChain,
+    _Inout_ PFONT_CACHE_ENTRY pCache,
+    _Inout_ FT_Face *pFace,
+    _In_reads_(Count) PCWCH String,
+    _In_ INT Count,
+    _In_ BOOL fCodeAsIndex,
+    _Out_ PDWORD pCode,
+    _Out_ PINT pcch)
+{
+    UINT index, Sequence, code;
+    INT cch, cchSequence;
+    BOOL fEmoji;
+
+    if (fCodeAsIndex)
+    {
+        *pCode = String[0];
+        *pcch = 1;
+        return FontLink_Chain_FindGlyph(pChain, pCache, pFace, String[0], TRUE, FALSE);
+    }
+
+    *pCode = code = IntNextCodePoint(String, Count, &cch);
+    *pcch = cch;
+
+    /* The way that nearly all text goes */
+    if (code < 0x2000 && (cch == Count || String[cch] < 0x2000))
+        return FontLink_Chain_FindGlyph(pChain, pCache, pFace, code, FALSE, FALSE);
+
+    /* A mark or a joiner on its own */
+    if ((Emoji_IsVariation(code) || code == 0x200D) && !get_glyph_index(pChain->pDefFace, code))
+        return GLYPH_NOTHING;
+
+    fEmoji = Emoji_IsColorChar(code);
+    if (cch < Count)
+    {
+        if (String[cch] == 0xFE0F)
+            fEmoji = TRUE;
+        else if (String[cch] == 0xFE0E) /* "Please without color" */
+            fEmoji = FALSE;
+    }
+
+    /* A color font that the program picked itself knows about sequences, too */
+    index = FontLink_Chain_FindGlyph(pChain, pCache, pFace, code, FALSE,
+                                     fEmoji && !FT_HAS_COLOR(pChain->pDefFace));
+    if (FT_HAS_COLOR(*pFace))
+    {
+        cchSequence = Emoji_FindSequence(*pFace, String, Count, &Sequence);
+        if (cchSequence > 0)
+        {
+            *pcch = cchSequence;
+            return Sequence;
+        }
+    }
+
+    /* The mark behind it has done its work */
+    if (cch < Count && (String[cch] == 0xFE0F || String[cch] == 0xFE0E))
+        *pcch = cch + 1;
+
     return index;
 }
 
@@ -5096,6 +5485,21 @@ IntGetRealGlyph(
     if (realglyph)
         return realglyph;
 
+    /*
+     * A glyph made of colored layers. The layers have to stay exactly above each other, so no
+     * hinting. A printer or a screen without font smoothing gets them the same way.
+     */
+    if (FT_HAS_COLOR(Cache->Hashed.Face) &&
+        FT_Load_Glyph(Cache->Hashed.Face, Cache->Hashed.GlyphIndex,
+                      FT_LOAD_COLOR | FT_LOAD_NO_HINTING) == 0 &&
+        FT_Render_Glyph(Cache->Hashed.Face->glyph, FT_RENDER_MODE_NORMAL) == 0 &&
+        Cache->Hashed.Face->glyph->bitmap.pixel_mode == FT_PIXEL_MODE_BGRA)
+    {
+        realglyph = IntGetBitmapGlyphWithCache(Cache, Cache->Hashed.Face->glyph);
+        if (realglyph)
+            return realglyph;
+    }
+
     error = FT_Load_Glyph(Cache->Hashed.Face, Cache->Hashed.GlyphIndex, FT_LOAD_DEFAULT);
     if (error)
     {
@@ -5134,13 +5538,13 @@ TextIntGetTextExtentPoint(
 {
     PFONTGDI FontGDI;
     FT_BitmapGlyph realglyph;
-    INT glyph_index, i, previous, nTenthsOfDegrees;
+    INT glyph_index, i, j, cch, previous, nTenthsOfDegrees;
     ULONGLONG TotalWidth64 = 0;
     LOGFONTW *plf;
     BOOL use_kerning, bVerticalWriting;
     LONG ascender, descender;
     FONT_CACHE_ENTRY Cache;
-    DWORD ch0, ch1;
+    DWORD ch0;
     FONTLINK_CHAIN Chain;
 
     FontGDI = ObjToGDI(TextObj->Font, FONT);
@@ -5181,22 +5585,19 @@ TextIntGetTextExtentPoint(
     use_kerning = FT_HAS_KERNING(Cache.Hashed.Face);
     previous = 0;
 
-    for (i = 0; i < Count; i++)
+    for (i = 0; i < Count; i += cch)
     {
-        ch0 = *String++;
-        if (IS_HIGH_SURROGATE(ch0))
+        glyph_index = FontLink_Chain_NextGlyph(&Chain, &Cache, &Cache.Hashed.Face,
+                                               &String[i], Count - i, (fl & GTEF_INDICES),
+                                               &ch0, &cch);
+        if (glyph_index == GLYPH_NOTHING)
         {
-            ++i;
-            if (i >= Count)
-                break;
-
-            ch1 = *String++;
-            if (IS_LOW_SURROGATE(ch1))
-                ch0 = Utf32FromSurrogatePair(ch0, ch1);
+            if (Fit && ((TotalWidth64 + 32) >> 6) <= MaxExtent)
+                *Fit = i + cch;
+            for (j = 0; Dx && j < cch; j++)
+                Dx[i + j] = (TotalWidth64 + 32) >> 6;
+            continue;
         }
-
-        glyph_index = FontLink_Chain_FindGlyph(&Chain, &Cache, &Cache.Hashed.Face, ch0,
-                                               (fl & GTEF_INDICES));
         Cache.Hashed.GlyphIndex = glyph_index;
 
         realglyph = IntGetRealGlyph(&Cache);
@@ -5215,11 +5616,12 @@ TextIntGetTextExtentPoint(
 
         if (((TotalWidth64 + 32) >> 6) <= MaxExtent && NULL != Fit)
         {
-            *Fit = i + 1;
+            *Fit = i + cch;
         }
-        if (NULL != Dx)
+        /* Several characters can make up one picture; the first one takes all the room */
+        for (j = 0; Dx && j < cch; j++)
         {
-            Dx[i] = (TotalWidth64 + 32) >> 6;
+            Dx[i + j] = (TotalWidth64 + 32) >> 6;
         }
 
         previous = glyph_index;
@@ -5227,6 +5629,7 @@ TextIntGetTextExtentPoint(
     ASSERT(FontGDI->Magic == FONTGDI_MAGIC);
     ascender = FontGDI->tmAscent; /* Units above baseline */
     descender = FontGDI->tmDescent; /* Units below baseline */
+    FontLink_Chain_Finish(&Chain);
     IntUnLockFreeType();
 
     if (bVerticalWriting)
@@ -6731,6 +7134,23 @@ NtGdiGetFontFamilyInfo(
 }
 
 
+/* The room that the caller gives to a glyph made of cch characters, in 26.6 */
+static VOID
+IntSumDx(
+    _In_ const INT *Dx,
+    _In_ INT i,
+    _In_ INT cch,
+    _In_ BOOL bPdy,
+    _Out_ FT_Vector *vec)
+{
+    vec->x = vec->y = 0;
+    for (; cch > 0; --cch, ++i)
+    {
+        vec->x += (bPdy ? Dx[2 * i + 0] : Dx[i]) << 6;
+        vec->y += bPdy ? (Dx[2 * i + 1] << 6) : 0;
+    }
+}
+
 /*
  * Calculate X and Y disposition of the text.
  * NOTE: The disposition can be negative.
@@ -6748,37 +7168,33 @@ IntGetTextDisposition(
     _Inout_ PFONTLINK_CHAIN pChain)
 {
     LONGLONG X64 = 0, Y64 = 0;
-    INT i, glyph_index;
+    INT i, cch, glyph_index;
     FT_BitmapGlyph realglyph;
     FT_Face face = Cache->Hashed.Face;
     BOOL use_kerning = FT_HAS_KERNING(face);
     ULONG previous = 0;
     FT_Vector delta, vec;
-    DWORD ch0, ch1;
+    DWORD ch0;
 
     ASSERT_FREETYPE_LOCK_HELD();
 
-    for (i = 0; i < Count; ++i)
+    for (i = 0; i < Count; i += cch)
     {
-        ch0 = *String++;
-        if (IS_HIGH_SURROGATE(ch0))
+        glyph_index = FontLink_Chain_NextGlyph(pChain, Cache, &face, &String[i], Count - i,
+                                               (fuOptions & ETO_GLYPH_INDEX), &ch0, &cch);
+        realglyph = NULL;
+        if (glyph_index != GLYPH_NOTHING)
         {
-            ++i;
-            if (i >= Count)
-                return TRUE;
+            Cache->Hashed.GlyphIndex = glyph_index;
 
-            ch1 = *String++;
-            if (IS_LOW_SURROGATE(ch1))
-                ch0 = Utf32FromSurrogatePair(ch0, ch1);
+            realglyph = IntGetRealGlyph(Cache);
+            if (!realglyph)
+                return FALSE;
         }
-
-        glyph_index = FontLink_Chain_FindGlyph(pChain, Cache, &face, ch0,
-                                               (fuOptions & ETO_GLYPH_INDEX));
-        Cache->Hashed.GlyphIndex = glyph_index;
-
-        realglyph = IntGetRealGlyph(Cache);
-        if (!realglyph)
-            return FALSE;
+        else
+        {
+            glyph_index = 0;
+        }
 
         /* Retrieve kerning distance */
         if (use_kerning && previous && glyph_index)
@@ -6790,13 +7206,15 @@ IntGetTextDisposition(
 
         if (NULL == Dx)
         {
-            X64 += realglyph->root.advance.x >> 10;
-            Y64 -= realglyph->root.advance.y >> 10;
+            if (realglyph)
+            {
+                X64 += realglyph->root.advance.x >> 10;
+                Y64 -= realglyph->root.advance.y >> 10;
+            }
         }
         else if (fuOptions & ETO_PDY)
         {
-            vec.x = (Dx[2 * i + 0] << 6);
-            vec.y = (Dx[2 * i + 1] << 6);
+            IntSumDx(Dx, i, cch, TRUE, &vec);
             if (!bNoTransform)
                 FT_Vector_Transform(&vec, &Cache->Hashed.matTransform);
             X64 += vec.x;
@@ -6804,8 +7222,7 @@ IntGetTextDisposition(
         }
         else
         {
-            vec.x = (Dx[i] << 6);
-            vec.y = 0;
+            IntSumDx(Dx, i, cch, FALSE, &vec);
             if (!bNoTransform)
                 FT_Vector_Transform(&vec, &Cache->Hashed.matTransform);
             X64 += vec.x;
@@ -6818,6 +7235,52 @@ IntGetTextDisposition(
     *pX64 = X64;
     *pY64 = Y64;
     return TRUE;
+}
+
+static BOOL
+IntDrawColorGlyph(
+    _In_ PDC dc,
+    _In_ SURFOBJ *psoDest,
+    _In_ PPALETTE ppalDest,
+    _In_ FT_BitmapGlyph Glyph,
+    _In_ const RECTL *prclDest,
+    _In_opt_ const RECTL *prclClip)
+{
+    static const BLENDFUNCTION PerPixel = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    BLENDOBJ BlendObj;
+    EXLATEOBJ exlo;
+    HBITMAP hbm;
+    SURFOBJ *pso;
+    SIZEL Size;
+    RECTL rcDest = *prclDest, rcSrc;
+    BOOL bResult = FALSE;
+
+    if (prclClip && !RECTL_bIntersectRect(&rcDest, &rcDest, prclClip))
+        return TRUE; /* Nothing of it can be seen */
+    if (RECTL_bIsEmptyRect(&rcDest))
+        return TRUE;
+
+    rcSrc = rcDest;
+    RECTL_vOffsetRect(&rcSrc, -prclDest->left, -prclDest->top);
+
+    Size.cx = Glyph->bitmap.width;
+    Size.cy = Glyph->bitmap.rows;
+    hbm = EngCreateBitmap(Size, Glyph->bitmap.pitch, BMF_32BPP, BMF_TOPDOWN, Glyph->bitmap.buffer);
+    if (!hbm)
+        return FALSE;
+
+    pso = EngLockSurface((HSURF)hbm);
+    if (pso)
+    {
+        BlendObj.BlendFunction = PerPixel;
+        EXLATEOBJ_vInitialize(&exlo, &gpalBGR, ppalDest, 0, 0, 0);
+        bResult = IntEngAlphaBlend(psoDest, pso, (CLIPOBJ *)&dc->co, &exlo.xlo,
+                                   &rcDest, &rcSrc, &BlendObj);
+        EXLATEOBJ_vCleanup(&exlo);
+        EngUnlockSurface(pso);
+    }
+    EngDeleteSurface((HSURF)hbm);
+    return bResult;
 }
 
 BOOL
@@ -6842,7 +7305,7 @@ IntExtTextOutW(
     PDC_ATTR pdcattr;
     SURFOBJ *psoDest, *psoGlyph;
     SURFACE *psurf;
-    INT glyph_index, i;
+    INT glyph_index, i, cch;
     FT_Face face;
     FT_BitmapGlyph realglyph;
     LONGLONG X64, Y64, RealXStart64, RealYStart64, DeltaX64, DeltaY64;
@@ -6862,7 +7325,7 @@ IntExtTextOutW(
     FONT_CACHE_ENTRY Cache;
     FT_Matrix mat;
     BOOL bNoTransform;
-    DWORD ch0, ch1;
+    DWORD ch0;
     const DWORD del = 0x7f, nbsp = 0xa0; // DEL is ASCII DELETE and nbsp is a non-breaking space
     FONTLINK_CHAIN Chain;
     SIZE spaceWidth;
@@ -7032,6 +7495,7 @@ IntExtTextOutW(
         if (!IntGetTextDisposition(&DeltaX64, &DeltaY64, String, Count, Dx, &Cache,
                                    fuOptions, bNoTransform, &Chain))
         {
+            FontLink_Chain_Finish(&Chain);
             IntUnLockFreeType();
             bResult = FALSE;
             goto Cleanup;
@@ -7091,22 +7555,16 @@ IntExtTextOutW(
     previous = 0;
     DoBreak = FALSE;
     bResult = TRUE; /* Assume success */
-    for (i = 0; i < Count; ++i)
+    for (i = 0; i < Count; i += cch)
     {
-        ch0 = *String++;
-        if (IS_HIGH_SURROGATE(ch0))
+        glyph_index = FontLink_Chain_NextGlyph(&Chain, &Cache, &face, &String[i], Count - i,
+                                               (fuOptions & ETO_GLYPH_INDEX), &ch0, &cch);
+        if (glyph_index == GLYPH_NOTHING)
         {
-            ++i;
-            if (i >= Count)
-                break;
-
-            ch1 = *String++;
-            if (IS_LOW_SURROGATE(ch1))
-                ch0 = Utf32FromSurrogatePair(ch0, ch1);
+            realglyph = NULL;
+            glyph_index = 0;
+            goto Advance;
         }
-
-        glyph_index = FontLink_Chain_FindGlyph(&Chain, &Cache, &face, ch0,
-                                               (fuOptions & ETO_GLYPH_INDEX));
         Cache.Hashed.GlyphIndex = glyph_index;
 
         realglyph = IntGetRealGlyph(&Cache);
@@ -7158,8 +7616,17 @@ IntExtTextOutW(
         DestRect.top    = ((Y64 + 32) >> 6) - realglyph->top;
         DestRect.bottom = DestRect.top + glyphSize.cy;
 
+        if (realglyph->bitmap.pixel_mode == FT_PIXEL_MODE_BGRA)
+        {
+            /* It brings its own colors */
+            if (!IntDrawColorGlyph(dc, psoDest, psurf->ppal, realglyph, &DestRect,
+                                   (fuOptions & ETO_CLIPPED) ? lprc : NULL))
+            {
+                DPRINT1("Failed to draw a color glyph\n");
+            }
+        }
         /* Check if the bitmap has any pixels */
-        if ((glyphSize.cx != 0) && (glyphSize.cy != 0))
+        else if ((glyphSize.cx != 0) && (glyphSize.cy != 0))
         {
             /*
              * We should create the bitmap out of the loop at the biggest possible
@@ -7226,15 +7693,18 @@ IntExtTextOutW(
         if (DoBreak)
             break;
 
+Advance:
         if (NULL == Dx)
         {
-            X64 += realglyph->root.advance.x >> 10;
-            Y64 -= realglyph->root.advance.y >> 10;
+            if (realglyph)
+            {
+                X64 += realglyph->root.advance.x >> 10;
+                Y64 -= realglyph->root.advance.y >> 10;
+            }
         }
         else if (fuOptions & ETO_PDY)
         {
-            vec.x = (Dx[2 * i + 0] << 6);
-            vec.y = (Dx[2 * i + 1] << 6);
+            IntSumDx(Dx, i, cch, TRUE, &vec);
             if (!bNoTransform)
                 FT_Vector_Transform(&vec, &Cache.Hashed.matTransform);
             X64 += vec.x;
@@ -7242,8 +7712,7 @@ IntExtTextOutW(
         }
         else
         {
-            vec.x = (Dx[i] << 6);
-            vec.y = 0;
+            IntSumDx(Dx, i, cch, FALSE, &vec);
             if (!bNoTransform)
                 FT_Vector_Transform(&vec, &Cache.Hashed.matTransform);
             X64 += vec.x;
@@ -7351,6 +7820,7 @@ IntExtTextOutW(
         }
     }
 
+    FontLink_Chain_Finish(&Chain);
     IntUnLockFreeType();
 
     EXLATEOBJ_vCleanup(&exloRGB2Dst);

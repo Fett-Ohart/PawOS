@@ -1,0 +1,9 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_UILANG_TITLE "Language used in menus and dialogs"
+    IDS_UILANG_TEXT  "Choose the language that you want to read in windows, menus and messages. Each person on this computer can have their own."
+    IDS_UILANG_NOTE  "Some of the newer PawOS windows only speak English so far."
+    IDS_UILANG_DONE  "Done! Log off and on again to see PawOS in the new language."
+END
