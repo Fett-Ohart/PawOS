@@ -97,7 +97,7 @@ UacpiNtHostWorkRoutine(
     PUACPINT_HOST_WORK_ITEM WorkItem = Parameter;
     uacpi_work_handler Handler = WorkItem->Handler;
     uacpi_handle Context = WorkItem->Context;
-#if (NTDDI_VERSION >= NTDDI_VISTA)
+#if (UACPINT_NTDDI >= NTDDI_VISTA)
     KAFFINITY OldAffinity = 0;
 #endif
     BOOLEAN Pinned = FALSE;
@@ -105,7 +105,7 @@ UacpiNtHostWorkRoutine(
     /* Some firmware expects GPE methods on CPU0 because of SMI handling */
     if (WorkItem->Type == UACPI_WORK_GPE_EXECUTION)
     {
-#if (NTDDI_VERSION >= NTDDI_VISTA)
+#if (UACPINT_NTDDI >= NTDDI_VISTA)
         OldAffinity = KeSetSystemAffinityThreadEx((KAFFINITY)1);
 #else
         KeSetSystemAffinityThread((KAFFINITY)1);
@@ -118,7 +118,7 @@ UacpiNtHostWorkRoutine(
 
     if (Pinned)
     {
-#if (NTDDI_VERSION >= NTDDI_VISTA)
+#if (UACPINT_NTDDI >= NTDDI_VISTA)
         KeRevertToUserAffinityThreadEx(OldAffinity);
 #else
         KeRevertToUserAffinityThread();
@@ -442,7 +442,7 @@ uacpi_kernel_uninstall_interrupt_handler(
     _In_ uacpi_interrupt_handler Handler,
     _In_opt_ uacpi_handle IrqHandle)
 {
-#if (NTDDI_VERSION >= NTDDI_VISTA)
+#if (UACPINT_NTDDI >= NTDDI_VISTA)
     IO_DISCONNECT_INTERRUPT_PARAMETERS Parameters;
 #endif
     PUACPINT_HOST_INTERRUPT Block = IrqHandle;
@@ -454,7 +454,7 @@ uacpi_kernel_uninstall_interrupt_handler(
 
     if (Block->InterruptObject)
     {
-#if (NTDDI_VERSION >= NTDDI_VISTA)
+#if (UACPINT_NTDDI >= NTDDI_VISTA)
         RtlZeroMemory(&Parameters, sizeof(Parameters));
         Parameters.Version = CONNECT_FULLY_SPECIFIED;
         Parameters.ConnectionContext.InterruptObject = Block->InterruptObject;

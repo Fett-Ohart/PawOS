@@ -22,6 +22,8 @@ ULONG_PTR VramAddress;
 ULONG VramSize;
 PCM_FRAMEBUF_DEVICE_DATA FrameBufferData = NULL;
 
+#define LOWEST_SUPPORTED_RES 1
+
 static EFI_GRAPHICS_OUTPUT_PROTOCOL* UefiBltOnlyGop = NULL;
 static EFI_GRAPHICS_OUTPUT_BLT_PIXEL* UefiBltOnlyBuffer = NULL;
 static UINTN UefiBltOnlyDelta = 0;

@@ -16,7 +16,7 @@ typedef enum _ACPI_NT_INTERRUPT_MODEL {
 /* Reads "IPCA" in memory */
 #define ACPI_DRV_HAL_DISP_SIG 'ACPI'
 
-#if (NTDDI_VERSION >= NTDDI_WIN8) || defined(__REACTOS__)
+#if (UACPINT_NTDDI >= NTDDI_WIN8) || defined(__REACTOS__)
 #define ACPI_DRIVER_HAL_VERSION 2
 #else
 #define ACPI_DRIVER_HAL_VERSION 1
@@ -48,14 +48,14 @@ typedef struct _ACPI_DRIVER_HAL_DISPATCH
     PVOID EnableDisableGpeEvents;
     PVOID InitEnableAcpi;
     PVOID GpeEnableWakeEvents;
-#if (NTDDI_VERSION >= NTDDI_WIN8) || defined(__REACTOS__)
+#if (UACPINT_NTDDI >= NTDDI_WIN8) || defined(__REACTOS__)
     PVOID MarkHiberPhase;
 #endif
 } ACPI_DRIVER_HAL_DISPATCH;
 
 #define ACPI_DRV_HAL_PM_SIG   'HAL '
 
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
 #define ACPI_HAL_PM_VERSION 4
 #else
 #define ACPI_HAL_PM_VERSION 3
@@ -65,7 +65,7 @@ typedef struct _ACPI_HAL_PM_DISPATCH
 {
     ULONG Signature;            
     ULONG Version;
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
     PVOID Reserved0;
 #else
     PVOID PmTimerInitialize;
@@ -84,7 +84,7 @@ typedef struct _ACPI_HAL_PM_DISPATCH
     PVOID GetRsdp;
     PVOID GetFacsMapping;
     PVOID GetAllTables;
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
     PVOID PmRegisterAvailable;
     PVOID PmRegisterRead;
     PVOID PmRegisterWrite;
@@ -106,7 +106,7 @@ NTSTATUS
     _Out_ PVOID *HalTable);
 
 /* HalInitPowerManagement moved down a slot when Win8 dropped HalIoAssignDriveLetters */
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
 #define ACPI_HAL_DISPATCH_TABLE_VERSION     4
 #define ACPI_HAL_DISPATCH_INIT_PM_SLOT      13
 #else

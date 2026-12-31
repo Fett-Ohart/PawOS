@@ -19,7 +19,7 @@
 #define uacpi_strcmp    strcmp
 
 /* x86 builds use /Gz and the CRT header gives strnlen no calling convention */
-#if (NTDDI_VERSION >= NTDDI_WIN7) && !defined(_X86_)
+#if (UACPINT_NTDDI >= NTDDI_WIN7) && !defined(_X86_)
 #define uacpi_strnlen   strnlen
 #endif
 

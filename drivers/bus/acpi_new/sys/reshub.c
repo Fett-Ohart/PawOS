@@ -29,7 +29,7 @@ UacpiNtRhAllocateSecondaryGsiv(
     _In_ ULONG DescriptorNameSize,
     _Out_ PULONG Gsiv)
 {
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
     NTSTATUS Status;
 
     /* A GSIV made up here could never be connected */

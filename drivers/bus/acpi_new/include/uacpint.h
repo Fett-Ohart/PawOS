@@ -357,7 +357,7 @@ extern const GUID GUID_DEVINTERFACE_THERMAL_COOLING;
 extern const GUID MSAcpi_ThermalZoneTemperature_GUID;
 extern const GUID GUID_DEVICE_APPLICATIONLAUNCH_BUTTON;
 extern const GUID UacpiNtSbOscUuid;
-#if (NTDDI_VERSION < NTDDI_WIN8)
+#if (UACPINT_NTDDI < NTDDI_WIN8)
 extern const GUID GUID_BUS_TYPE_ACPI;
 #endif
 extern const GUID UacpiNtPciRootOscUuid;
