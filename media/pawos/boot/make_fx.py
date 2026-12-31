@@ -95,6 +95,41 @@ def glass(paw):
     return color, alpha, halo
 
 
+def santa_hat():
+    """The holiday hat, soft and a bit fluffy. Same shape as the one on the badge (make_boot.py)."""
+    fur = np.random.default_rng(24)
+    P = lambda pts: [((CX + (x - 157) * 2.3) * 2, (236 + (y - 57) * 2.3) * 2) for x, y in pts]
+    def mask(draw):
+        im = Image.new('L', (W * 2, H * 2))
+        draw(ImageDraw.Draw(im))
+        return np.asarray(im.resize((W, H), Image.BOX), np.float32) / 255
+    def puff(m, r, rough):
+        """Rounds a flat shape: light from the top left."""
+        z = np.sqrt(1 - (1 - np.clip(inside(m > .5) / r, 0, 1))**2) * r
+        z = blur(z, 1.5) + blur(fur.normal(size=m.shape), 1.6) * rough
+        gy, gx = np.gradient(z)
+        return np.clip((.5 * gx + .7 * gy + .62) / np.sqrt(1 + gx**2 + gy**2), 0, 1.15)
+    cone = mask(lambda d: d.polygon(P(B.curve([(82, 62), (96, 34), (122, 12), (152, 5), (184, 8), (212, 24), (232, 52), (238, 78)]) +
+                                      B.curve([(226, 80), (218, 62), (206, 54)]) +
+                                      B.curve([(80, 66), (108, 48), (142, 41), (176, 44), (206, 60)])[::-1]), fill=255))
+    fold = blur(mask(lambda d: d.line(P(B.curve([(150, 14), (180, 24), (204, 48)])), 255, 12)), 2.5)
+    brim = mask(lambda d: (d.line(P(B.curve([(80, 66), (108, 48), (142, 41), (176, 44), (206, 60)])), 255, int(18 * 4.6), joint='curve'),
+                           [d.ellipse((*[c - 9 * 4.6 for c in q], *[c + 9 * 4.6 for c in q]), fill=255) for q in P([(80, 66), (206, 60)])]))
+    pom = mask(lambda d: [d.ellipse((*[c - 13 * 4.6 for c in q], *[c + 13 * 4.6 for c in q]), fill=255) for q in P([(233, 85)])])
+    c = col('#ff3f8e') * (.42 + .75 * puff(cone, 46, 0))[..., None] * (1 - .45 * fold[..., None])
+    a = cone
+    shade = np.roll(blur(np.maximum(brim, pom), 5), 7, 0)
+    c = c * (1 - .5 * shade[..., None])
+    for m, r in ((brim, 20), (pom, 30)):
+        fuzzy = np.clip((blur(m, 1.2) + blur(fur.normal(size=m.shape), .9) * .55 * (blur(m, 2) * (1 - blur(m, 2)) * 4) - .32) / .36, 0, 1)
+        f = (col('#b9b4e4') + (col('#ffffff') - col('#b9b4e4')) * np.clip(puff(m, r, 1.1), 0, 1)[..., None])
+        c, a = c * (1 - fuzzy[..., None]) + f * fuzzy[..., None], np.maximum(a, fuzzy)
+    for _ in range(4):
+        g = blur(a, 1.5)[..., None]
+        c = np.where(a[..., None] > .02, c, np.stack([blur(c[..., i] * a, 1.5) for i in range(3)], -1) / np.maximum(g, 1e-3))
+    return np.clip(c, 0, 1), a
+
+
 def letters(items):
     im = Image.new('L', (W * 2, H * 2))
     out = np.zeros((H, W), np.float32)
@@ -119,6 +154,11 @@ def main():
     keep('GLASS_ALPHA', cut(alpha))
     big = (480, 0, 1440, 880)
     keep('HALO', small(cut(show(halo), big), 8))
+
+    hat, hat_alpha = santa_hat()
+    top = (760, 90, 1200, 340)
+    keep('HAT', small(cut(hat, top), 2))
+    keep('HAT_ALPHA', cut(hat_alpha, top))
 
     size, line = 132, 762
     w1, w2 = B.font(size * 4, 900).getlength('Paw') / 4, B.font(size * 4, 300).getlength('OS') / 4

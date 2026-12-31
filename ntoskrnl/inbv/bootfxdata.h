@@ -6,7 +6,7 @@
 #define FX_LINE_TIME  550
 #define FX_PAW_DONE   4295
 
-enum { FX_SKY, FX_SHADE, FX_GLASS, FX_GLASS_ALPHA, FX_HALO, FX_PAW_TEXT, FX_OS_TEXT, FX_PAW_GLOW, FX_OS_GLOW, FX_CREDIT, FX_PRINT, FX_PRINT_GLOW, FX_SPARK, FX_FLARE, FX_PICTURES };
+enum { FX_SKY, FX_SHADE, FX_GLASS, FX_GLASS_ALPHA, FX_HALO, FX_HAT, FX_HAT_ALPHA, FX_PAW_TEXT, FX_OS_TEXT, FX_PAW_GLOW, FX_OS_GLOW, FX_CREDIT, FX_PRINT, FX_PRINT_GLOW, FX_SPARK, FX_FLARE, FX_PICTURES };
 
 static const struct { ULONG Offset; USHORT Width, Height; UCHAR Channels; } FxPictures[FX_PICTURES] =
 {
@@ -15,18 +15,20 @@ static const struct { ULONG Offset; USHORT Width, Height; UCHAR Channels; } FxPi
     {486000, 240, 240, 3},
     {658800, 480, 480, 1},
     {889200, 120, 110, 1},
-    {902400, 640, 160, 1},
-    {1004800, 640, 160, 1},
-    {1107200, 100, 40, 1},
-    {1111200, 100, 40, 1},
-    {1115200, 640, 80, 1},
-    {1166400, 88, 88, 1},
-    {1174144, 88, 88, 1},
-    {1181888, 49, 49, 1},
-    {1184289, 97, 97, 1},
+    {902400, 220, 125, 3},
+    {984900, 440, 250, 1},
+    {1094900, 640, 160, 1},
+    {1197300, 640, 160, 1},
+    {1299700, 100, 40, 1},
+    {1303700, 100, 40, 1},
+    {1307700, 640, 80, 1},
+    {1358900, 88, 88, 1},
+    {1366644, 88, 88, 1},
+    {1374388, 49, 49, 1},
+    {1376789, 97, 97, 1},
 };
 
-#define FX_DATA_SIZE  1193698
+#define FX_DATA_SIZE  1386198
 
 /* Where each star comes from, where it goes, how far it bends (1/1024), and when it leaves (ms) */
 static const struct { SHORT FromX, FromY, ToX, ToY, Bend, Leave; } FxStars[] =

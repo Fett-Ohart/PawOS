@@ -66,17 +66,18 @@ typedef struct _FX_CONTEXT
     ULONG Scale;            /* Device pixels per picture pixel, 1/65536 */
     ULONG SkyStep;          /* Sky pixels per device pixel, 1/65536 */
     const UCHAR* Data;
-    FX_LAYER Glass, GlassAlpha, PawText, OsText, Credit, Print, PrintGlow;
+    FX_LAYER Glass, GlassAlpha, Hat, HatAlpha, PawText, OsText, Credit, Print, PrintGlow;
     FX_STAR Stars[FX_STARS];
     FX_TINY_STAR Tiny[FX_TINY];
     PSHORT TinyFirst;       /* Per tile */
     PUCHAR Dirty;           /* Per tile */
-    LONG NextSky, LastBreath;
+    LONG NextSky, SkyLeft, LastBreath;
     ULONG PrintTime[FX_PRINTS]; /* When each print lit up, 0 if not yet */
     ULONG Lit;
     UCHAR LineGlow[FX_REACH * 16 + 1];
     /* This frame */
-    LONG Time, In, Out, Flash, Paw, Breath, Drift, Name[2], NameDrop[2];
+    LONG Time, In, Out, Flash, Paw, Breath, Drift, Name[2], NameDrop[2], HatShown, HatDrop;
+    BOOLEAN HasHat;
     LONG Lines[FX_LINES];
     LONG Sum[FX_TILE_W * FX_TILE_H][3]; /* 1/16 color steps: blue, green, red */
 } FX_CONTEXT;
@@ -349,31 +350,36 @@ FxPaint(FX_CONTEXT* Fx, PFX_TILE Tile, PFX_LAYER Layer, LONG Drop, ULONG Upper, 
     }
 }
 
+/* Paints a color picture through its mask. The colors are half as big as the mask. */
+static VOID
+FxBlend(FX_CONTEXT* Fx, PFX_TILE Tile, PFX_LAYER Colors, PFX_LAYER Layer, LONG Drop, LONG Strength, LONG Light)
+{
+    LONG x, y, k, x0, y0, x1, y1, a, Top = Layer->Top + Drop;
+
+    if (!FxClip(Tile, Layer->Left, Top, Layer->Left + Layer->Width, Top + Layer->Height, &x0, &y0, &x1, &y1))
+        return;
+    for (y = y0; y < y1; ++y)
+    {
+        LONG Row = Tile->Top + y - Top;
+        const UCHAR* Mask = Layer->Bits + Row * Layer->Width + Tile->Left - Layer->Left;
+        const UCHAR* Color = Colors->Bits + min(Row, Colors->Height - 1) * Colors->Width * 3;
+        for (x = x0; x < x1; ++x)
+        {
+            const UCHAR* c = Color + min(Tile->Left + x - Layer->Left, Colors->Width - 1) * 3;
+            if (!(a = Mask[x])) continue;
+            a = a * Strength / 255;
+            for (k = 0; k < 3; ++k)
+                Fx->Sum[y * FX_TILE_W + x][k] += ((c[k] * Light >> 6) - Fx->Sum[y * FX_TILE_W + x][k]) * a >> 10;
+        }
+    }
+}
+
 static VOID
 FxDrawGlass(FX_CONTEXT* Fx, PFX_TILE Tile)
 {
-    PFX_LAYER Layer = &Fx->GlassAlpha;
-    LONG x, y, k, x0, y0, x1, y1, a, Light = 880 + Fx->Breath * 122 / 1024 + Fx->Flash * 230 / 1024;
-
     if (Fx->Paw <= 0)
         return;
-    if (FxClip(Tile, Layer->Left, Layer->Top, Layer->Left + Layer->Width, Layer->Top + Layer->Height, &x0, &y0, &x1, &y1))
-    {
-        for (y = y0; y < y1; ++y)
-        {
-            LONG Row = Tile->Top + y - Layer->Top;
-            const UCHAR* Mask = Layer->Bits + Row * Layer->Width + Tile->Left - Layer->Left;
-            const UCHAR* Color = Fx->Glass.Bits + min(Row, Fx->Glass.Height - 1) * Fx->Glass.Width * 3;
-            for (x = x0; x < x1; ++x)
-            {
-                const UCHAR* c = Color + min(Tile->Left + x - Layer->Left, Fx->Glass.Width - 1) * 3;
-                if (!(a = Mask[x])) continue;
-                a = a * Fx->Paw * 13 / (255 * 16);
-                for (k = 0; k < 3; ++k)
-                    Fx->Sum[y * FX_TILE_W + x][k] += ((c[k] * Light >> 6) - Fx->Sum[y * FX_TILE_W + x][k]) * a >> 10;
-            }
-        }
-    }
+    FxBlend(Fx, Tile, &Fx->Glass, &Fx->GlassAlpha, 0, Fx->Paw * 13 / 16, 880 + Fx->Breath * 122 / 1024 + Fx->Flash * 230 / 1024);
     FxAddGlow(Fx, Tile, FX_HALO, 480 - 960, 0 - 540, 8, 0x5FE6D2, Fx->Paw * (690 + Fx->Breath * 300 / 1024 + Fx->Flash * 900 / 1024) / 1024);
 }
 
@@ -505,6 +511,8 @@ FxDrawTile(FX_CONTEXT* Fx, LONG Column, LONG Row)
         FxDrawLight(Fx, &Tile, FX_SPARK, Star->X, Star->Y, Star->Bright);
         FxDrawLight(Fx, &Tile, FX_FLARE, Star->X, Star->Y, Star->Flare);
     }
+    if (Fx->HatShown)
+        FxBlend(Fx, &Tile, &Fx->Hat, &Fx->HatAlpha, Fx->HatDrop, Fx->HatShown, 1024);
     if (Fx->Name[0])
     {
         LONG Light = 1024 + Fx->Flash * 250 / 1024;
@@ -608,7 +616,7 @@ FxDataSize(VOID)
 }
 
 FX_CONTEXT*
-FxCreate(PVOID FrameBuffer, ULONG Width, ULONG Height, ULONG Pitch, const UCHAR* Data)
+FxCreate(PVOID FrameBuffer, ULONG Width, ULONG Height, ULONG Pitch, const UCHAR* Data, BOOLEAN Hat)
 {
     FX_CONTEXT* Fx;
     ULONG i, Seed = 2004;
@@ -621,6 +629,7 @@ FxCreate(PVOID FrameBuffer, ULONG Width, ULONG Height, ULONG Pitch, const UCHAR*
     Fx->Height = Height;
     Fx->Pitch = Pitch;
     Fx->Data = Data;
+    Fx->HasHat = Hat;
     Fx->TilesX = (Width + FX_TILE_W - 1) / FX_TILE_W;
     Fx->TilesY = (Height + FX_TILE_H - 1) / FX_TILE_H;
     /* The paw prints and the credits need 1160 x 1080 */
@@ -634,6 +643,8 @@ FxCreate(PVOID FrameBuffer, ULONG Width, ULONG Height, ULONG Pitch, const UCHAR*
     if (!Fx->Dirty || !Fx->TinyFirst ||
         !FxMakeLayer(Fx, &Fx->Glass, FX_GLASS, -240, -380, 2) ||
         !FxMakeLayer(Fx, &Fx->GlassAlpha, FX_GLASS_ALPHA, -240, -380, 1) ||
+        (Hat && !FxMakeLayer(Fx, &Fx->Hat, FX_HAT, 760 - 960, 90 - 540, 2)) ||
+        (Hat && !FxMakeLayer(Fx, &Fx->HatAlpha, FX_HAT_ALPHA, 760 - 960, 90 - 540, 1)) ||
         !FxMakeLayer(Fx, &Fx->PawText, FX_PAW_TEXT, -320, 100, 1) ||
         !FxMakeLayer(Fx, &Fx->OsText, FX_OS_TEXT, -320, 100, 1) ||
         !FxMakeLayer(Fx, &Fx->Credit, FX_CREDIT, -320, 415, 1) ||
@@ -672,7 +683,7 @@ FxCreate(PVOID FrameBuffer, ULONG Width, ULONG Height, ULONG Pitch, const UCHAR*
 VOID
 FxDestroy(FX_CONTEXT* Fx)
 {
-    PFX_LAYER Layers[] = {&Fx->Glass, &Fx->GlassAlpha, &Fx->PawText, &Fx->OsText, &Fx->Credit, &Fx->Print, &Fx->PrintGlow};
+    PFX_LAYER Layers[] = {&Fx->Glass, &Fx->GlassAlpha, &Fx->Hat, &Fx->HatAlpha, &Fx->PawText, &Fx->OsText, &Fx->Credit, &Fx->Print, &Fx->PrintGlow};
     ULONG i;
     for (i = 0; i < RTL_NUMBER_OF(Layers); ++i)
         if (Layers[i]->Bits) ExFreePoolWithTag(Layers[i]->Bits, TAG_FX);
@@ -692,12 +703,19 @@ FxFrame(FX_CONTEXT* Fx, ULONG Time, ULONG Lit, ULONG End, FX_KEEP_GOING KeepGoin
     BOOLEAN Fading;
 
     Fx->Time = (LONG)Time;
+    Old = Fx->In;
     Fx->In = FxStep(Time, 0, 1300);
-    Fx->Drift = ((80 * 1024 + FxSin(Time, 28500, 0) * 40) / 4) * 64;
     Since = End ? (LONG)(Time - End) : -1;
     Fx->Flash = (Since < 0) ? 0 : (Since < FX_FLASH_UP) ? FxStep(Since, 0, FX_FLASH_UP) : 1024 - FxStep(Since, FX_FLASH_UP, FX_FLASH_UP + FX_FLASH_DOWN);
     Fx->Out = 1024 - FxStep(Since, FX_OUT_START, FX_OUT_END);
-    Fading = (Fx->In < 1024) || (Since >= 0);
+    Fading = (Old < 1024) || (Since >= 0); /* Also once when it is all there */
+    if (Fading || !Fx->SkyLeft)
+    {
+        /* The sky drifts a step after every full round, small enough that a slow computer shows no patches */
+        LONG Goal = ((80 * 1024 + FxSin(Time, 28500, 0) * 40) / 4) * 64;
+        Fx->Drift = Fx->Drift ? min(max(Goal, Fx->Drift - 8192), Fx->Drift + 8192) : Goal;
+        Fx->SkyLeft = Tiles;
+    }
 
     /* The paw breathes slowly, a few steps a second are enough */
     Old = Fx->Paw;
@@ -707,6 +725,21 @@ FxFrame(FX_CONTEXT* Fx, ULONG Time, ULONG Lit, ULONG End, FX_KEEP_GOING KeepGoin
         Fx->LastBreath = Time;
         Fx->Breath = 512 + FxSin(Time - FX_PAW_DONE, 3300, 207) / 2;
         FxMarkPicture(Fx, -400, -470, 400, 190);
+    }
+    if (Fx->HasHat && Fx->HatShown < 1024 + 1)
+    {
+        /* The holiday hat drops onto the paw and hops once. HatShown is 1025 when it has landed. */
+        LONG Fall = (LONG)Time - (FX_PAW_DONE + 700), Drop = 0;
+        if (Fall > 0)
+        {
+            if (Fall < 420)
+                Drop = -190 * (420 * 420 - Fall * Fall) / (420 * 420);
+            else if (Fall < 680)
+                Drop = -16 * FxSine[(Fall - 420) * 128 / 260] / 1024;
+            Fx->HatShown = (Fall >= 680) ? 1025 : max(1, FxStep(Fall, 0, 240));
+            Fx->HatDrop = (LONG)(((LONGLONG)Drop * Fx->Scale) / 65536);
+            FxMarkPicture(Fx, 760 - 960, 90 - 540 - 200, 1200 - 960, 340 - 540);
+        }
     }
     for (i = 0; i < 2; ++i)
     {
@@ -751,7 +784,9 @@ FxFrame(FX_CONTEXT* Fx, ULONG Time, ULONG Lit, ULONG End, FX_KEEP_GOING KeepGoin
     }
     for (i = 0; i < Tiles && !Fading && KeepGoing(); ++i)
     {
+        /* Tiles that aren't a multiple of 37 are all visited once in a round */
         Fx->NextSky = (Fx->NextSky + 37) % Tiles;
+        if (--Fx->SkyLeft == 0) i = Tiles; /* The next round starts with the next frame */
         FxDrawTile(Fx, Fx->NextSky % Fx->TilesX, Fx->NextSky / Fx->TilesX);
     }
     return (Since < FX_OUT_END);

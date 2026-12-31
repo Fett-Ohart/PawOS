@@ -9,6 +9,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 | `shell` | The paw on the Start button and the banner beside the Start menu: `python3 make_shell.py` |
 | `logos` | The PawOS name and badge in dialogs: "Please wait", log on, shut down, About, the live CD window, Setup: `python3 make_logos.py` |
 | `wallpaper` | The wallpapers, always on the CD. `src` has the scripts that drew them (Blender's `bpy`, numpy, Pillow, scipy) |
+| `names` | Puts "PawOS" where people read ReactOS: `python3 rename.py`, after every merge from ReactOS |
 | `art` | The 3D paw badge that the others use |
 | `fonts` | Nunito, for the word PawOS (SIL Open Font License, see `Nunito-OFL.txt`) |
 
@@ -33,7 +34,17 @@ real loading progress. Everything else falls back to the 16 color screen.
 - `boot/make_fx.py` draws the pictures and writes `ntoskrnl/inbv/resources/bootfx.bin` and `ntoskrnl/inbv/bootfxdata.h`.
   Touch `ntoskrnl/ntoskrnl.rc` afterwards, the build doesn't notice a changed .bin.
 - `ntoskrnl/inbv/bootfx.c` draws the frames (whole numbers only, in tiles, only what changed). `bootanim.c` runs it in its own thread.
+- From December 20 to 31 a Santa hat drops onto the paw here too.
 - `boot/fxtest.c` plays it on a normal computer and saves the frames, without starting an OS.
 - The boot option `/HDBOOT` makes the loader switch to the screen's own resolution (up to 1920x1200, else
   1024x768 on BIOS computers and the biggest that fits on UEFI ones). The text mode Setup doesn't use it.
 - A blue screen goes back to that video mode by itself on BIOS computers (`hal/halx86/generic/x86bios.c`).
+
+## The names
+
+People see **PawOS by Rune Paw**; ReactOS keeps its credit ("Built on ReactOS", its copyright lines, the licence).
+
+- `names/rename.py` changes the English texts. It can run again at any time: `--check` only lists what it would change.
+  It leaves credits, registry keys, folders and web addresses alone, because programs look for those.
+- The version people see is `PAWOS_VERSION_STR` in `sdk/include/reactos/buildno.h.cmake`. ReactOS's own version stays for programs.
+- Still called ReactOS: the CD's label, the `reactos` folder, and every language other than English.

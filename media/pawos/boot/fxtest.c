@@ -29,7 +29,7 @@ int main(int n, char** a)
     FILE* f = fopen(a[1], "rb");
     fread(data, 1, FxDataSize(), f);
     s = now();
-    struct _FX_CONTEXT* fx = FxCreate(screen, w, h, w * 4, data);
+    struct _FX_CONTEXT* fx = FxCreate(screen, w, h, w * 4, data, getenv("HAT") != NULL);
     fprintf(stderr, "setup %.1f ms\n", now() - s);
     for (t = 0; next < n; t += 33)
     {

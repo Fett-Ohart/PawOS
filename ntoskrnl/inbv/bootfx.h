@@ -16,7 +16,7 @@ struct _FX_CONTEXT;
 typedef BOOLEAN (*FX_KEEP_GOING)(VOID);
 
 ULONG FxDataSize(VOID);
-struct _FX_CONTEXT* FxCreate(PVOID FrameBuffer, ULONG Width, ULONG Height, ULONG Pitch, const UCHAR* Data);
+struct _FX_CONTEXT* FxCreate(PVOID FrameBuffer, ULONG Width, ULONG Height, ULONG Pitch, const UCHAR* Data, BOOLEAN Hat);
 VOID FxDestroy(struct _FX_CONTEXT* Fx);
 BOOLEAN FxFrame(struct _FX_CONTEXT* Fx, ULONG Time, ULONG Lit, ULONG End, FX_KEEP_GOING KeepGoing);
 BOOLEAN FxReady(struct _FX_CONTEXT* Fx, ULONG Time);

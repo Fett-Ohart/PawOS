@@ -334,7 +334,8 @@ FxThread(
 /* Starts the full color animation. FALSE if this screen can't show it. */
 CODE_SEG("INIT")
 static BOOLEAN
-FxBegin(VOID)
+FxBegin(
+    _In_ BOOLEAN Hat)
 {
     PVOID FrameBuffer, Data;
     ULONG Width, Height, Pitch;
@@ -347,7 +348,7 @@ FxBegin(VOID)
         return FALSE;
     }
 
-    FxContext = FxCreate(FrameBuffer, Width, Height, Pitch, Data);
+    FxContext = FxCreate(FrameBuffer, Width, Height, Pitch, Data, Hat);
     DPRINT1("Boot animation: %lux%lu at %p, context %p\n", Width, Height, FrameBuffer, FxContext);
     if (!FxContext)
         return FALSE;
@@ -733,7 +734,7 @@ DisplayBootBitmap(
         if (!InbvBootDriverInstalled) return;
 
         /* Play the full color animation if this screen can show it */
-        if (FxBegin())
+        if (FxBegin(IsXmasTime()))
         {
             ShowProgressBar = TRUE;
             InbvInstallDisplayStringFilter(DisplayFilter);
@@ -875,22 +876,8 @@ DisplayBootBitmap(
             InbvBufferToScreenBlt(Buffer, 0, 0, 22, 9, 24);
         }
 
-        /*
-         * Add a rotating bottom horizontal bar when using a progress bar,
-         * to show that ReactOS can be still alive when the bar does not
-         * appear to progress.
-         */
-        if (TempRotBarSelection == RB_PROGRESS_BAR)
-        {
-            LineBmp = InbvGetResourceAddress(IDB_ROTATING_LINE);
-            if (LineBmp)
-            {
-                /* Draw the line and store it in global buffer */
-                BitBltPalette(LineBmp, TRUE, 0, SCREEN_HEIGHT-6);
-                InbvScreenToBufferBlt(RotLineBuffer, 0, SCREEN_HEIGHT-6, SCREEN_WIDTH, 6, SCREEN_WIDTH);
-            }
-        }
-        else
+        /* PawOS: no light along the bottom edge, the paw trail is all there is */
+        if (TempRotBarSelection != RB_PROGRESS_BAR)
         {
             /* Hide the simple progress bar if not used */
             ShowProgressBar = FALSE;
@@ -904,7 +891,7 @@ DisplayBootBitmap(
         BootLogoFadeIn();
 
 #ifdef INBV_ROTBAR_IMPLEMENTED
-        if (!RotBarThreadActive && TempRotBarSelection != RB_UNSPECIFIED)
+        if (!RotBarThreadActive && TempRotBarSelection == RB_SQUARE_CELLS)
         {
             /* Start the animation thread */
             Status = PsCreateSystemThread(&ThreadHandle,
