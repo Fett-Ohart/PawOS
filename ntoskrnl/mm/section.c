@@ -1926,9 +1926,21 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
          */
         if (MemoryArea->VadNode.u.VadFlags.VadType != VadImageMap)
         {
-            FsRtlAcquireFileExclusive(Segment->FileObject);
-            ValidDataLengthSnapshot = FcbHeader->ValidDataLength;
-            FsRtlReleaseFile(Segment->FileObject);
+            /*
+             * A cached read or write holds this resource already, mostly
+             * shared, and gets here when another thread purged the page
+             * meanwhile. Asking for it exclusively would wait for ourselves.
+             */
+            if (FcbHeader->Resource && ExIsResourceAcquiredSharedLite(FcbHeader->Resource))
+            {
+                ValidDataLengthSnapshot = FcbHeader->ValidDataLength;
+            }
+            else
+            {
+                FsRtlAcquireFileExclusive(Segment->FileObject);
+                ValidDataLengthSnapshot = FcbHeader->ValidDataLength;
+                FsRtlReleaseFile(Segment->FileObject);
+            }
             ValidDataLength = &ValidDataLengthSnapshot;
         }
 
