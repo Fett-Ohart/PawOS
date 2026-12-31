@@ -93,8 +93,8 @@ def main():
     mask = np.asarray(big).max(-1)
     im.paste(big.resize((164, 60), Image.LANCZOS), (0, 140), Image.fromarray(mask).resize((164, 60), Image.LANCZOS))
     save(im.convert('RGB').quantize(256, dither=Image.Dither.NONE).convert('RGB'), 'dll', 'win32', 'syssetup', 'resources', 'watermark.bmp')
-    im = Image.new('RGBA', (49, 49), (255, 255, 255, 255))
-    im.alpha_composite(badge(45), (2, 2))
+    im = night(49, 49).convert('RGBA')
+    im.alpha_composite(badge(43), (3, 3))
     save(im, 'dll', 'win32', 'syssetup', 'resources', 'header.bmp')
 
 

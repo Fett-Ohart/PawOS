@@ -35,8 +35,16 @@
 #define SIZEOF_LONG_LONG 8
 #define SIZEOF_WCHAR_T 2
 #ifndef __GNUC__
-typedef ptrdiff_t ssize_t;
+#include <sys/types.h> /* ssize_t */
 #endif
+
+/* Our C library only has the _s versions when it is built for 0x600 and up: pawos_compat.c has them always */
+#include <io.h>
+#include <errno.h>
+errno_t __cdecl pawos_sopen_s(int *fd, const char *path, int flags, int share, int mode);
+errno_t __cdecl pawos_wsopen_s(int *fd, const wchar_t *path, int flags, int share, int mode);
+#define _sopen_s pawos_sopen_s
+#define _wsopen_s pawos_wsopen_s
 
 /* What the archives inside can be packed with */
 #define HAVE_ZLIB_H 1

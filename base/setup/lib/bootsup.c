@@ -75,7 +75,7 @@ CreateFreeLoaderReactOSEntries(
 
     /* ReactOS */
     // BootEntry->BootEntryKey = MAKESTRKEY(L"ReactOS");
-    BootEntry->FriendlyName = L"\"ReactOS\"";
+    BootEntry->FriendlyName = L"\"PawOS\"";
     Options->OsLoadOptions  = L"/FASTDETECT /HDBOOT";
     AddBootStoreEntry(BootStoreHandle, BootEntry, MAKESTRKEY(L"ReactOS"));
 
@@ -138,11 +138,8 @@ CreateFreeLoaderReactOSEntries(
     else
 #endif
     {
-#if DBG
-        BootOptions.NextBootEntryKey = MAKESTRKEY(L"ReactOS_Debug");
-#else
+        /* PawOS: the normal entry, also in debug builds */
         BootOptions.NextBootEntryKey = MAKESTRKEY(L"ReactOS");
-#endif
     }
 
 #if DBG
@@ -1151,7 +1148,9 @@ InstallFatBootcodeToPartition(
             /* Create new 'freeldr.ini' */
             DPRINT1("Create new 'freeldr.ini'\n");
 
-            if (IsThereAValidBootSector(SystemRootPath->Buffer))
+            /* PawOS: no "Unknown Operating System" in the menu of a disk that was just formatted */
+            if (wcscmp(Section, L"Unknown") != 0 &&
+                IsThereAValidBootSector(SystemRootPath->Buffer))
             {
                 Status = CreateFreeLoaderIniForReactOSAndBootSector(
                              SystemRootPath->Buffer, DestinationArcPath->Buffer,

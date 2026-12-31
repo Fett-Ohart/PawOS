@@ -1219,8 +1219,38 @@ SummaryDlgProc(
                     }
                     SetDlgItemTextW(hwndDlg, IDC_INSTALLTYPE, CurrentItemText);
 
-                    SetDlgItemTextW(hwndDlg, IDC_INSTALLSOURCE, L"n/a");
-                    SetDlgItemTextW(hwndDlg, IDC_ARCHITECTURE, L"n/a");
+                    /* The disc or folder that Setup runs from */
+                    if (GetWindowsDirectoryW(CurrentItemText, ARRAYSIZE(CurrentItemText)) && CurrentItemText[1] == L':')
+                    {
+                        WCHAR Label[MAX_PATH] = L"";
+                        CurrentItemText[3] = UNICODE_NULL;
+                        GetVolumeInformationW(CurrentItemText, Label, ARRAYSIZE(Label), NULL, NULL, NULL, NULL, 0);
+                        CurrentItemText[2] = UNICODE_NULL;
+                        if (*Label)
+                        {
+                            StringCchCatW(CurrentItemText, ARRAYSIZE(CurrentItemText), L" \x2014 ");
+                            StringCchCatW(CurrentItemText, ARRAYSIZE(CurrentItemText), Label);
+                        }
+                    }
+                    else
+                    {
+                        StringCchCopyNW(CurrentItemText, ARRAYSIZE(CurrentItemText),
+                                        pSetupData->USetupData.SourceRootPath.Buffer,
+                                        pSetupData->USetupData.SourceRootPath.Length / sizeof(WCHAR));
+                    }
+                    SetDlgItemTextW(hwndDlg, IDC_INSTALLSOURCE, CurrentItemText);
+
+                    StringCchPrintfW(CurrentItemText, ARRAYSIZE(CurrentItemText), L"%s, %s",
+#if defined(_M_AMD64)
+                                     L"64-bit (x64)",
+#elif defined(_M_IX86)
+                                     L"32-bit (x86)",
+#else
+                                     L"ARM",
+#endif
+                                     (pSetupData->USetupData.ArchType == ARCH_Efi) ? L"UEFI" :
+                                     (pSetupData->USetupData.ArchType == ARCH_PcAT) ? L"BIOS" : L"other");
+                    SetDlgItemTextW(hwndDlg, IDC_ARCHITECTURE, CurrentItemText);
 
                     GetSettingDescription(GetCurrentListEntry(pSetupData->USetupData.ComputerList),
                                           CurrentItemText,

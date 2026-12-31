@@ -22,6 +22,11 @@
 #include <debug.h>
 DBG_DEFAULT_CHANNEL(UI);
 
+/* Implemented in pcvesa.c */
+USHORT  BiosIsVesaSupported(VOID);
+BOOLEAN BiosIsVesaDdcSupported(VOID);
+BOOLEAN BiosVesaReadEdid(VOID);
+
 #define VIDEOPORT_PALETTE_READ      0x03C7
 #define VIDEOPORT_PALETTE_WRITE     0x03C8
 #define VIDEOPORT_PALETTE_DATA      0x03C9
@@ -121,7 +126,9 @@ static ULONG BytesPerScanLine = (80 * 2);               /* Number of bytes per s
 static VIDEODISPLAYMODE DisplayMode = VideoTextMode;    /* Current display mode */
 static BOOLEAN VesaVideoMode = FALSE;                   /* Are we using a VESA mode? */
 static SVGA_MODE_INFORMATION VesaVideoModeInformation;  /* Only valid when in VESA mode */
+#ifdef _M_AMD64
 static USHORT BootVesaMode = 0;                         /* PawOS: VESA mode to start the system with, or 0 */
+#endif
 static ULONG CurrentMemoryBank = 0;                     /* Currently selected VESA bank */
 
 enum
