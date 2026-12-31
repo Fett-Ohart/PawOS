@@ -438,6 +438,8 @@ h_u64 host_time_ns(void)
            (h_u64)(c.QuadPart % f.QuadPart) * 1000000000ULL / f.QuadPart;
 }
 
+void host_clock_fine(int on) { ExSetTimerResolution(10000, !!on); }
+
 h_u64 host_wall_ns(void)
 {
     LARGE_INTEGER t;

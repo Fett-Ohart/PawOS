@@ -41,6 +41,7 @@ Fourth, in the same waiting room: `lxnouveau.sys`, Linux's open driver for NVIDI
 | `door/door_nt.c`, `kernel/door.c` | The door for programs: `\\.\PawCard0`. NT's half and Linux's half | ours |
 | `include/graft/pawdoor.h` | How a program uses the door. MIT licence, copy it freely | ours |
 | `vgem/` | Name and build recipe of a Linux graphics driver without a card, for trying the door | ours |
+| `qxl/`, `vram/` | Linux's driver for QEMU's qxl card, and our own test driver that keeps pictures in the card's own memory | ours |
 | `virtio/` | Name and build recipe of Linux's driver for QEMU's pretend 3D card, our rehearsal for a real one | ours |
 | `edu/` | Our test driver for QEMU's practice card (`-device edu`), and `freeze.c`, which freezes the PC on purpose | ours |
 | `watch/` | The restart timer: Linux's drivers for the countdown chip on a mainboard, started and stopped by hand | recipe and `watch.c` ours |
@@ -139,7 +140,7 @@ The NVIDIA driver is built the same way, with `--with-nvidia` and `-DGRAFT_NVIDI
 ## Not there yet
 
 - 64-bit builds with GCC only, on a Linux PC that has its own gcc, ld and Python 3. The folder is skipped for 32-bit and for Microsoft's compiler.
-- Programs can open the card, and `tests/draw.c` draws in 3D by hand, but no 3D library (Mesa) uses it yet. No handles that two programs share (Linux's file descriptors for memory and fences), no 32-bit programs.
+- Programs can open the card, and `tests/draw.c` draws in 3D by hand, but no 3D library (Mesa) uses it yet. Two programs can share pictures and fences as handles, 32-bit programs work.
 - Graphics: no 3D, no hardware cursor, no sleep, one screen, 32-bit colour only.
 - Firmware files: the newer translator reads them from `system32\drivers\firmware`, the network driver's older one always says "not found". Two card versions (82551 revisions 15 and 16) need one and won't
   start. The others only lose a speed-up.

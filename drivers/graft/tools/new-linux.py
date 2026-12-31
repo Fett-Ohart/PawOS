@@ -74,7 +74,7 @@ def big_plan(linux, maker):
     plan = {}
     for m in re.finditer(r'^.*\bgcc (-Wp.*?) -c -o (\S+\.o) (\S+\.c)\b', out, re.M):
         src = os.path.normpath(m[3])
-        if src in core or not src.startswith('drivers/gpu/drm/') or '/tiny/' in src or '/drm/virtio/' in src: continue
+        if src in core or not src.startswith('drivers/gpu/drm/') or '/tiny/' in src or '/drm/virtio/' in src or '/drm/qxl/' in src: continue
         if any(src.startswith(d) for k, (d, _) in BIG.items() if k != maker): continue
         flags = []
         for x in m[1].replace('-I ', '-I').split():

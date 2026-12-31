@@ -49,7 +49,7 @@ but no test has forced it to run.
 | `irq_work` | real | seen | A DPC |
 | Calculating with fractions (`kernel_fpu_begin`) | real | seen | Saves and restores the registers, no switching in between. AMD's formulas haven't run yet |
 | Work queues, delayed work, switching work off | enough | seen | 1 to 4 NT threads per queue. Priorities are ignored |
-| Timers, exact timers (`hrtimer`) | enough | timers seen, `hrtimer` read | Sorted lists and one NT timer. "Exact" ones can be late by one tick, 10 to 16 ms |
+| Timers, exact timers (`hrtimer`) | enough | seen | Sorted lists and one NT timer. A driver's first exact timer turns the PC's clock to 1 ms: 0.8 to 0.9 ms late on average, 2.0 at worst |
 | Kernel threads, `kthread_stop`, `kthread_worker` | enough | read | |
 | RCU, SRCU | real | seen | Simple and slow. All SRCU users share one waiting room |
 | `kmalloc`, caches | real | seen | Cut from real pages, so a card can be told where they are. Freeing twice stops the system on purpose |
@@ -65,7 +65,7 @@ but no test has forced it to run.
 | PCI settings, finding cards and bridges, saving and restoring | real | seen | The far settings (beyond 256 bytes) and everything PCI Express: read |
 | PCI reset, speed, card BIOS | real | read | Reset only the modern way (FLR) |
 | Bigger windows onto a card (resizable BAR) | says no | | NT has already given out the addresses |
-| Interrupts, threaded ones, `disable_irq` | real | seen | The card is muted in the interrupt, Linux's handlers run in a DPC. One interrupt per card. MSI: read |
+| Interrupts, threaded ones, `disable_irq` | real | seen | The card is muted in the interrupt, Linux's handlers run in a DPC. Messages (MSI) when PawOS can, the wire otherwise. One interrupt per card, no MSI-X |
 | Interrupts inside a card (`irq_domain`) | real | seen | |
 | ACPI | one table | seen | Off for Linux, PawOS runs it. `kernel/acpi.c` looks up the video BIOS in table VFCT and hands it over in `pci_dev.rom` |
 | Platform devices and drivers | real | seen | Meet by name (`kernel/bus.c`, `extras.c`) |
@@ -75,13 +75,14 @@ but no test has forced it to run.
 | `power_supply_is_system_supplied` | **nods** | | Always says "plugged in" |
 | Performance counters | says no | | |
 | Leaving (`kpi_end`) | real | seen | Exit functions, threads, timers, memory, in that order. Says in the log what a driver forgot |
-| Files, inodes, `shmem` | enough | seen | Just enough to exist. Pages of swappable buffers stay in memory |
-| Random numbers | **weak** | seen | Fine for hash keys, not for secrets |
+| Files, inodes, `shmem`, small file systems (`init_pseudo`) | enough | seen | Just enough to exist. Pages of swappable buffers stay in memory |
+| Random numbers | real | seen | Linux's own ChaCha20, fed by the processor's random numbers and by timing. `lxedu` compares it with the known answers |
 | `copy_from_user`, `copy_to_user` | real | seen | For a program's own addresses only, checked by NT. Bad ones give `-EFAULT` |
 | Opening the card, `ioctl` | real | seen | [The door](README.md#how-a-program-talks-to-the-card). Linux's own `drm_open`, `drm_ioctl`, `drm_release` run |
-| `mmap` | enough | seen, card memory (TTM) only read | All pages at once. Memory that could move is held in place while a program sees it |
+| `mmap` | enough | seen, card memory (TTM) too | All pages at once. Memory that could move is held in place while a program sees it |
 | `capable()` | says yes | | On the render node only a context's priority hangs on it. The card node is cut down before Linux sees the question |
-| File descriptors for sharing memory and fences (PRIME, `syncobj`) | **not there** | | Needed for two programs sharing a picture |
+| File descriptors for sharing memory and fences (PRIME, `syncobj`, `sync_file`) | real | seen | They are ordinary NT handles, so `DuplicateHandle` and `CloseHandle` work. No `eventfd` yet |
+| 32-bit programs | real | seen | Linux's calls look the same in 32 bits, except two that `door.c` translates |
 | More words | say so in the log | | `kernel/missing.c` |
 
 ## Tests so far
@@ -219,6 +220,19 @@ Not tested: several messages for one card (we take one), MSI-X, a real card.
 
 **Settings for a driver.** The registry value `Options` next to `LogFile` holds Linux's own module settings (`runpm=0 aspm=0`), set before the driver starts.
 The log says for each one whether it was taken. `careful` takes them as its last word.
+
+**Sharing between programs, 32-bit programs, the card's own memory.** `tests/share.c` passes pictures and fences from one program to another as handles;
+`tests/door.c` has a check that asks for more than the card holds. Both as 64-bit and 32-bit programs, QEMU only:
+
+| Driver | Cores | `share` | `door` |
+|---|---|---|---|
+| `lxvgem` | 1 and 4 | 82 right, 0 wrong | 0 wrong |
+| `lxvirtio` (with `syncobj`) | 2 | 82 right, 0 wrong | not run |
+| `lxqxl` (Linux's qxl, whole TTM) | 2 | 74 right, 0 wrong | 0 wrong (64-bit; 32-bit not finished) |
+| `lxvram` (ours: pictures live in the card) | 4 | 74 right, 0 wrong | 0 wrong, 10,057 pictures made in the card, 18 in the PC because the card was full |
+
+`qxl` keeps programs' pictures in the PC's memory, so it never proved that card memory works. That is why `vram/` exists: it moves each picture into the card
+and falls back to the PC's memory when the card is full.
 
 ## NVIDIA's open driver, Nouveau (December 31, 2026)
 
