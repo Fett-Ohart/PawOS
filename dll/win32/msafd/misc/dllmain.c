@@ -4530,6 +4530,10 @@ VOID SockAsyncSelectCompletionRoutine(PVOID Context, PIO_STATUS_BLOCK IoStatusBl
         return;
     }
 
+    /* Nothing to tell: a newer poll replaced this one, and goes on */
+    if (AsyncData->AsyncSelectInfo.HandleCount == 0)
+        return;
+
     for (x = 1; x; x<<=1)
     {
         switch (AsyncData->AsyncSelectInfo.Handles[0].Events & x)

@@ -1,0 +1,29 @@
+# Claude Code on PawOS
+
+Claude Code is Anthropic's helper for the command window. It isn't part of PawOS and never comes with it: whoever wants it gets it from Claude's website and signs in on their own. Nothing in PawOS starts it, listens for it or talks to it.
+
+## Getting it
+
+1. Git for Windows, from git-scm.com. Claude Code works through the command window that comes with it.
+2. The line for "Windows CMD" from Claude's website, typed into PawOS's command window (`cmd`).
+3. `claude`, then sign in.
+
+## What it needed from PawOS
+
+It's a good test for modern command-line programs, so this list also helps with others. All of it is general, nothing is made for this one program.
+
+| What | Where |
+| --- | --- |
+| `curl`, `findstr` with patterns, `certutil -hashfile` for the install line | base/applications |
+| `echo !NAME! \| ...` expands the name before the pipe starts | base/shell/cmd/cmd.c, `ExecuteAsync` |
+| `VirtualAlloc2` keeps to the wished alignment and address range | dll/win32/kernelbase |
+| Colors, cursor moves, the second screen, questions to the window, keys as text | win32ss/user/winsrv/consrv/frontends/vt.c |
+| Writing UTF-8 reports the number of bytes, not of letters | consrv/condrv/text.c, `ConDrvWriteConsole` |
+| Symbols the window's font doesn't have come from Lucida Console | consrv/frontends/gui/text.c, `GuiTextOut` |
+| Waiting for the network the way libuv, Node and Bun do it (AFD poll) | drivers/network/afd/afd/select.c |
+
+The window has 16 colors. Finer ones become the nearest of them, so pictures made of colored text look coarser than on Windows 11.
+
+## Trying it in a virtual machine
+
+Start `claude` and go as far as the sign-in page: that covers all of the above. Signing in is up to the person whose account it is.
