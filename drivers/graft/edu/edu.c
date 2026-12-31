@@ -298,6 +298,7 @@ static int edu_probe(struct pci_dev *pci, const struct pci_device_id *id)
 		release_firmware(fw);
 	} else CHECK("a firmware file", false);
 
+	CHECK("the driver knows it is in a virtual machine", boot_cpu_has(X86_FEATURE_HYPERVISOR));
 	crowd_test(d);
 
 	dev_info(&pci->dev, "%s: %d right, %d wrong\n", bad ? "FAIL" : "PASS", good, bad);

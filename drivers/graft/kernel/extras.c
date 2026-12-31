@@ -207,6 +207,9 @@ void graft_cpu_init(void)
 	c->x86 = x86_family(a);
 	c->x86_model = x86_model(a);
 	c->x86_stepping = x86_stepping(a);
+	/* AMD's driver must know when its card is lent to a virtual machine. A Radeon inside the processor would
+	 * otherwise take the lender's memory addresses for ours, and write over our own memory. */
+	if (x & BIT(31)) set_cpu_cap(c, X86_FEATURE_HYPERVISOR);
 	__num_cores_per_package = host_cpu_count();
 }
 
