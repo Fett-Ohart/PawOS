@@ -82,6 +82,20 @@
 #define IDI_HARDWARE                 110
 #define IDI_LOCKICON                 115
 
+/* welcome.cpp, texts in lang/paw.rc: a block of 16 is English or not as a whole */
+#define IDD_WELCOMESCREEN        2200
+#define IDB_WELCOME_USER         2201
+#define IDS_WELCOME_TYPE         45056
+#define IDS_WELCOME_READY        45057
+#define IDS_WELCOME_LOCKED       45058
+#define IDS_WELCOME_CAPS         45059
+#define IDS_WELCOME_WRONG        45060
+#define IDS_WELCOME_COMING       45061
+#define IDS_WELCOME_ENTER        45062
+#define IDS_WELCOME_OTHER        45063
+#define IDS_WELCOME_RESTART      45064
+#define IDS_WELCOME_OFF          45065
+
 #define IDS_LOGGEDOUTSAS         40000
 #define IDS_LOCKEDSAS            40001
 #define IDS_PRESSCTRLALTDELETE   40002
