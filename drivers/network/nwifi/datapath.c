@@ -651,7 +651,9 @@ NwifiReceiveFromLower(
 
         for (; NetBuffer != NULL; NetBuffer = NET_BUFFER_NEXT_NB(NetBuffer))
         {
-            UCHAR Frame[NWIFI_MAX_80211_FRAME];
+            /* A full packet, and up to six bytes more header with traffic
+             * classes: QoS control, HT control */
+            UCHAR Frame[NWIFI_MAX_80211_FRAME + 6];
             ULONG FrameLength = NET_BUFFER_DATA_LENGTH(NetBuffer);
             PNET_BUFFER_LIST UpNbl;
 
