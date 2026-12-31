@@ -50,6 +50,7 @@ BORDER void  host_log(const char *line);
 #ifndef __KERNEL__
 void host_log_open(void *registry_path); /* DriverEntry's second parameter; the value LogFile there names the file */
 void host_log_close(void);
+int host_registry_text(void *registry_path, const unsigned short *name, char *text, size_t size); /* 1: found */
 #endif
 
 /* Nonpaged and zeroed. Up to DISPATCH_LEVEL. */
@@ -109,6 +110,7 @@ struct kpi_pci_info
     h_u32 class_rev;            /* config dword 8: class << 8 | revision */
     h_u32 bus, devfn;
     h_u32 irq;                  /* Linux only uses it as a name for the interrupt */
+    int   msi;                  /* the interrupt is a message of the card's own (MSI), nobody shares it */
     struct
     {
         h_u64 start;
@@ -212,6 +214,7 @@ BORDER int kpi_irq_quiet(void *dev);
 BORDER void kpi_irq_work(void *dev);
 
 /* For drivers without a glue of their own, and for tests */
+BORDER void kpi_options(const char *text);              /* "name=value name=value", before kpi_start */
 BORDER int kpi_pci_knows(const struct kpi_pci_info *info);           /* 1: this driver is for cards like that */
 BORDER int kpi_pci_probe(const struct kpi_pci_info *info, void **dev); /* 0: runs. *dev is set before the driver starts */
 BORDER void kpi_pci_remove(void *dev);

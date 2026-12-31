@@ -163,6 +163,7 @@ struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early)
 	p->subsystem_vendor = in->subvendor; p->subsystem_device = in->subdevice;
 	p->class = in->class_rev >> 8; p->revision = in->class_rev;
 	p->irq = in->irq;
+	p->msi_enabled = in->msi;
 	if (early) *early = p; /* the first interrupt may come before the driver is done starting */
 	for (i = 0; i < KPI_BARS; i++) {
 		if (!in->bar[i].length) continue;
@@ -194,6 +195,7 @@ void graft_pci_remove(struct pci_dev *p)
 	devres_release_all(&p->dev);
 	p->driver = NULL;
 	p->dev.driver = NULL;
+	p->msi_enabled = 0;
 	device_del(&p->dev);
 	pci_dev_put(p);
 }

@@ -1,5 +1,5 @@
 /*
- * careful NAME FILE LOG [WATCH.SYS]: a careful first start of a driver on a real PC.
+ * careful NAME FILE LOG [WATCH.SYS ["OPTIONS"]]: a careful first start of a driver on a real PC.
  *   1. The driver's messages go to the file LOG (on a disk that is really written, such as E:\graft.txt).
  *   2. The restart timer (lxwatch.sys) starts. From here on the PC restarts by itself, whatever freezes.
  *   3. The driver starts.
@@ -11,7 +11,7 @@
 #include <conio.h>
 
 static SC_HANDLE m;
-static SC_HANDLE service(const char *name, const char *file, const char *log)
+static SC_HANDLE service(const char *name, const char *file, const char *log, const char *options)
 {
     char path[300], key[300]; SC_HANDLE s; HKEY k;
     sprintf(path, file[1] == ':' ? "%s" : "system32\\drivers\\%s", file);
@@ -23,6 +23,7 @@ static SC_HANDLE service(const char *name, const char *file, const char *log)
     {
         sprintf(path, "\\??\\%s", log);
         RegSetValueExA(k, "LogFile", 0, REG_SZ, (BYTE *)path, strlen(path) + 1);
+        RegSetValueExA(k, "Options", 0, REG_SZ, (const BYTE *)options, strlen(options) + 1); /* as on Linux's command line */
         RegCloseKey(k);
     }
     return s;
@@ -42,10 +43,10 @@ static int log_has(const char *log, const char *words)
 int main(int c, char **v)
 {
     SC_HANDLE watch, s; SERVICE_STATUS st; int timer, key;
-    if (c < 4) { printf("careful NAME FILE LOG [WATCH.SYS]\n"); return 2; }
+    if (c < 4) { printf("careful NAME FILE LOG [WATCH.SYS [\"OPTIONS\"]]\n"); return 2; }
     m = OpenSCManagerA(NULL, NULL, SC_MANAGER_ALL_ACCESS);
-    watch = service("lxwatch", c > 4 ? v[4] : "lxwatch.sys", v[3]);
-    s = service(v[1], v[2], v[3]);
+    watch = service("lxwatch", c > 4 ? v[4] : "lxwatch.sys", v[3], "");
+    s = service(v[1], v[2], v[3], c > 5 ? v[5] : "");
     if (!m || !watch || !s) return 1;
 
     if (!StartServiceA(watch, 0, NULL)) printf("The restart timer doesn't start: %lu\n", GetLastError());
@@ -59,7 +60,8 @@ int main(int c, char **v)
         printf("\n");
     }
     printf("Starting %s...\n", v[1]);
-    if (StartServiceA(s, 0, NULL)) printf("%s runs.\n", v[1]); else printf("%s doesn't start: %lu\n", v[1], GetLastError());
+    if (StartServiceA(s, 0, NULL))
+        printf(log_has(v[3], " 0 for this driver") ? "%s runs, but no chip works with it. The log says why.\n" : "%s runs.\n", v[1]); else printf("%s doesn't start: %lu\n", v[1], GetLastError());
 
     printf("\nCan you read this? Then press Y. Without a Y the PC restarts by itself.\n");
     while (toupper(key = _getch()) != 'Y') ;
