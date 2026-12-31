@@ -17,6 +17,7 @@ Dragging a window to an edge or corner, and Win+arrows, work without the kit: th
 
 - `pawkit.exe` starts with the user's session (Run key in `boot/bootdata/hivedef.inf`) and owns the keys.
 - `pawpeek.exe` shows the peek window. It is a program of its own, so a broken file can't take the desktop down. The Space key itself is in `dll/win32/shell32/PawPeek.cpp`, which also starts the renaming and the smaller copies; the switch is in Folder Options, View.
+- `canvas.cpp` also draws the folder tabs. Those belong to the folder windows: `pawtabs.cpp` is the strip and the end of `shellbrowser.cpp` the rest, in `dll/win32/browseui`. shell32 asks for a tab through `sdk/include/reactos/pawtabcmd.h`.
 - Other programs ask for files or open the box through `sdk/include/reactos/pawkit.h`.
 
 ## How the search works
