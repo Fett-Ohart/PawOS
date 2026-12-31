@@ -486,14 +486,29 @@ static bool GiveSaves(const Text &path, const Game &game)
     return true;
 }
 
-/* An uninstalled game. Its saves stay on the shelf; without any, the shelf goes */
-static void TakeDown(const Text &games, const Text &id)
+/* Is there still a program in it? */
+static bool HasProgram(const Text &dir)
+{
+    WIN32_FIND_DATAW found;
+    HANDLE hFind = FindFirstFileW((dir + L"\\*.exe").c_str(), &found);
+    if (hFind == INVALID_HANDLE_VALUE)
+        return false;
+    FindClose(hFind);
+    return true;
+}
+
+/* An uninstalled game. Its saves stay on the shelf; without any, the shelf goes.
+ * False if its files are still there: an uninstaller often signs off first and deletes then */
+static bool TakeDown(const Text &games, const Text &id)
 {
     Text dir = ShelfText(id, L"Dir"), folder = ShelfText(id, L"Folder"), saves = ShelfText(id, L"Saves");
     /* A drive that isn't plugged in is no uninstalled game */
     WCHAR root[4] = { dir.empty() ? L'C' : dir[0], L':', L'\\', 0 };
-    if (IsFolder(dir) || !IsFolder(root) || folder.empty() || folder.find_first_of(L"\\/:") != Text::npos)
-        return;
+    if (!IsFolder(root) || folder.empty() || folder.find_first_of(L"\\/:") != Text::npos)
+        return true;
+    /* Uninstallers often leave empty folders. A shop's game counts until its folder is gone */
+    if (IsFolder(dir) && (id.compare(0, 4, L"app-") != 0 || HasProgram(dir)))
+        return false;
     Text path = games + L"\\" + folder;
     if (IsFolder(path))
     {
@@ -504,7 +519,7 @@ static void TakeDown(const Text &games, const Text &id)
         if (IsFolder(saves) && PathFileExistsW((path + L"\\Saves.lnk").c_str()))
         {
             SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, path.c_str(), NULL);
-            return;
+            return true;
         }
         DeleteFileW((path + L"\\Saves.lnk").c_str());
         /* Only an empty shelf can go. What the user put there stays */
@@ -512,6 +527,7 @@ static void TakeDown(const Text &games, const Text &id)
             SHChangeNotify(SHCNE_RMDIR, SHCNF_PATHW, path.c_str(), NULL);
     }
     SHDeleteKeyW(HKEY_CURRENT_USER, (Text(SHELF_KEY L"\\") + id).c_str());
+    return true;
 }
 
 static void PutOwnGames(const Text &games)
@@ -534,7 +550,7 @@ static void PutOwnGames(const Text &games)
     SHSetValueW(HKEY_CURRENT_USER, SHELF_KEY, L"Own", REG_SZ, L"1", 2 * sizeof(WCHAR));
 }
 
-bool SyncShelves()
+bool SyncShelves(bool *lookAgain)
 {
     Text games = KnownFolder(FOLDERID_Profile);
     if (games.empty())
@@ -604,6 +620,7 @@ bool SyncShelves()
         RegCloseKey(hKey);
     }
     for (size_t i = 0; i < gone.size(); i++)
-        TakeDown(games, gone[i]);
+        if (!TakeDown(games, gone[i]))
+            *lookAgain = true;
     return complete;
 }
