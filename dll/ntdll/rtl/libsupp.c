@@ -741,6 +741,80 @@ NTSTATUS get_buffer(LPWSTR *buffer, SIZE_T needed, PUNICODE_STRING CallerBuffer,
 
 HANDLE NTAPI RtlpGetSystemDefaultActivationContext(VOID);
 
+/* A manifest may say where a DLL is: <file name="comctl32.dll" loadFrom="%SystemRoot%\system32\" />.
+ * Inno Setup's installers do. A folder ends with a backslash, everything else is the DLL itself */
+static NTSTATUS
+LdrpGetLoadFromPath(PACTCTX_SECTION_KEYED_DATA Data, PUNICODE_STRING Name, LPWSTR *FullName,
+                    PUNICODE_STRING CallerBuffer, BOOLEAN AllocateBuffer)
+{
+    ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *Dll = Data->lpData;
+    ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_SEGMENT *Segments;
+    UNICODE_STRING Path, Expanded;
+    PWCHAR Buffer;
+    ULONG i, Length = 0;
+    NTSTATUS Status;
+
+    Segments = (PVOID)((PUCHAR)Data->lpSectionBase + Dll->PathSegmentOffset);
+    for (i = 0; i < Dll->PathSegmentCount; i++)
+        Length += Segments[i].Length;
+
+    if (!Length || Length + Name->Length + sizeof(WCHAR) > UNICODE_STRING_MAX_BYTES)
+        return STATUS_SXS_KEY_NOT_FOUND;
+
+    Path.MaximumLength = (USHORT)(Length + Name->Length + sizeof(WCHAR));
+    Path.Length = 0;
+    Path.Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, Path.MaximumLength);
+    if (!Path.Buffer)
+        return STATUS_NO_MEMORY;
+
+    for (i = 0; i < Dll->PathSegmentCount; i++)
+    {
+        RtlCopyMemory((PUCHAR)Path.Buffer + Path.Length,
+                      (PUCHAR)Data->lpSectionBase + Segments[i].Offset,
+                      Segments[i].Length);
+        Path.Length += (USHORT)Segments[i].Length;
+    }
+    if (Path.Buffer[Path.Length / sizeof(WCHAR) - 1] == L'\\')
+        RtlAppendUnicodeStringToString(&Path, Name);
+    Path.Buffer[Path.Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+    if (Dll->Flags & ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_EXPAND)
+    {
+        ULONG Needed = 0;
+
+        RtlInitEmptyUnicodeString(&Expanded, NULL, 0);
+        Status = RtlExpandEnvironmentStrings_U(NULL, &Path, &Expanded, &Needed);
+        if (Status != STATUS_BUFFER_TOO_SMALL || Needed > UNICODE_STRING_MAX_BYTES)
+        {
+            Status = STATUS_SXS_KEY_NOT_FOUND;
+            goto Quit;
+        }
+        Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, Needed);
+        if (!Buffer)
+        {
+            Status = STATUS_NO_MEMORY;
+            goto Quit;
+        }
+        RtlInitEmptyUnicodeString(&Expanded, Buffer, (USHORT)Needed);
+        Status = RtlExpandEnvironmentStrings_U(NULL, &Path, &Expanded, &Needed);
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Path.Buffer);
+        Path = Expanded;
+        if (!NT_SUCCESS(Status))
+            goto Quit;
+    }
+
+    Status = get_buffer(FullName, Path.Length + sizeof(WCHAR), CallerBuffer, AllocateBuffer);
+    if (NT_SUCCESS(Status))
+    {
+        RtlCopyMemory(*FullName, Path.Buffer, Path.Length);
+        (*FullName)[Path.Length / sizeof(WCHAR)] = UNICODE_NULL;
+    }
+
+Quit:
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Path.Buffer);
+    return Status;
+}
+
 /* NOTE: Remove this one once our actctx support becomes better */
 NTSTATUS find_actctx_dll( PUNICODE_STRING pnameW, LPWSTR *fullname, PUNICODE_STRING CallerBuffer, BOOLEAN bAllocateBuffer)
 {
@@ -760,6 +834,14 @@ NTSTATUS find_actctx_dll( PUNICODE_STRING pnameW, LPWSTR *fullname, PUNICODE_STR
     if (status != STATUS_SUCCESS)
     {
         //DPRINT1("RtlFindActivationContextSectionString returned 0x%x for %wZ\n", status, pnameW);
+        return status;
+    }
+
+    if (!(((ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *)data.lpData)->Flags &
+          ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_OMITS_ASSEMBLY_ROOT))
+    {
+        status = LdrpGetLoadFromPath(&data, pnameW, fullname, CallerBuffer, bAllocateBuffer);
+        RtlReleaseActivationContext(data.hActCtx);
         return status;
     }
 
