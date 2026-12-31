@@ -541,6 +541,12 @@ void remove_volume_child(_Inout_ _Requires_exclusive_lock_held_(_Curr_->child_lo
     NTSTATUS Status;
     pdo_device_extension* pdode = vde->pdode;
     device_extension* Vcb = vde->mounted_device ? vde->mounted_device->DeviceExtension : NULL;
+#ifdef __REACTOS__
+    // A fast team is over when a drive goes, a safe one is not
+    bool stays = Vcb && pdode->children_loaded > 1 && team_can_do_without(Vcb, vc->devobj);
+#else
+    bool stays = Vcb && Vcb->options.allow_degraded;
+#endif
 
     if (vc->notification_entry) {
         if (fIoUnregisterPlugPlayNotificationEx)
@@ -549,13 +555,16 @@ void remove_volume_child(_Inout_ _Requires_exclusive_lock_held_(_Curr_->child_lo
             IoUnregisterPlugPlayNotification(vc->notification_entry);
     }
 
-    if (vde->mounted_device && (!Vcb || !Vcb->options.allow_degraded)) {
+    if (vde->mounted_device && (!stays)) {
         Status = pnp_surprise_removal(vde->mounted_device, NULL);
         if (!NT_SUCCESS(Status))
             ERR("pnp_surprise_removal returned %08lx\n", Status);
     }
 
-    if (!Vcb || !Vcb->options.allow_degraded) {
+    if (!stays) {
+#ifdef __REACTOS__
+        vde->interface_off = true;
+#endif
         Status = IoSetDeviceInterfaceState(&vde->bus_name, false);
         if (!NT_SUCCESS(Status))
             WARN("IoSetDeviceInterfaceState returned %08lx\n", Status);
@@ -567,7 +576,7 @@ void remove_volume_child(_Inout_ _Requires_exclusive_lock_held_(_Curr_->child_lo
         PDEVICE_OBJECT mountmgr;
         LIST_ENTRY* le;
 
-        if (!Vcb || !Vcb->options.allow_degraded) {
+        if (!stays) {
             RtlInitUnicodeString(&mmdevpath, MOUNTMGR_DEVICE_NAME);
             Status = IoGetDeviceObjectPointer(&mmdevpath, FILE_READ_ATTRIBUTES, &FileObject, &mountmgr);
             if (!NT_SUCCESS(Status))

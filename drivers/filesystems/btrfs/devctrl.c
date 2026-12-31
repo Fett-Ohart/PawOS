@@ -71,6 +71,14 @@ static NTSTATUS query_filesystems(void* data, ULONG length) {
         device_extension* Vcb = CONTAINING_RECORD(le, device_extension, list_entry);
         btrfs_filesystem_device* bfd;
 
+#ifdef __REACTOS__
+        // its drives are gone, only open files keep it around
+        if (Vcb->removing) {
+            le = le->Flink;
+            continue;
+        }
+#endif
+
         if (bfs) {
             bfs->next_entry = itemsize;
             bfs = (btrfs_filesystem*)((uint8_t*)bfs + itemsize);
@@ -150,6 +158,17 @@ static NTSTATUS query_filesystems(void* data, ULONG length) {
 
         le = le->Flink;
     }
+
+#ifdef __REACTOS__
+    if (!bfs) {
+        if (length < sizeof(btrfs_filesystem)) {
+            Status = STATUS_BUFFER_OVERFLOW;
+            goto end;
+        }
+
+        RtlZeroMemory(data, sizeof(btrfs_filesystem));
+    }
+#endif
 
     Status = STATUS_SUCCESS;
 

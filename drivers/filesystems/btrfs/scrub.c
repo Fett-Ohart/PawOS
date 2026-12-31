@@ -707,10 +707,37 @@ static NTSTATUS scrub_extent_dup(device_extension* Vcb, chunk* c, uint64_t offse
     } else {
         ULONG good_stripe = 0xffffffff;
 
+#ifdef __REACTOS__
+        // A drive that was away has old blocks that look fine by themselves.
+        // Spoil them, so that the newer copy wins.
+        for (ULONG j = 0; j < Vcb->scrub.team_sync * (context->stripes[0].length / Vcb->superblock.nodesize); j++) {
+            uint64_t addr = offset + UInt32x32To64(j, Vcb->superblock.nodesize), newest = 0;
+            struct btrfs_header* th;
+            unsigned int pass;
+
+            for (pass = 0; pass < 2; pass++) {
+                for (i = 0; i < c->chunk_item->num_stripes; i++) {
+                    if (!c->devices[i]->devobj)
+                        continue;
+
+                    th = (struct btrfs_header*)&context->stripes[i].buf[j * Vcb->superblock.nodesize];
+
+                    if (pass == 1) {
+                        if (th->generation < newest)
+                            th->bytenr = ~addr;
+                    } else if (th->generation > newest && th->bytenr == addr && check_tree_checksum(Vcb, th))
+                        newest = th->generation;
+                }
+            }
+        }
+#endif
+
         for (i = 0; i < c->chunk_item->num_stripes; i++) {
             ULONG j;
 
             if (c->devices[i]->devobj) {
+                present_devices++; // was missing, so no tree block was ever repaired
+
                 // if first stripe is okay, we only need to check that the others are identical to it
                 if (good_stripe != 0xffffffff) {
                     if (RtlCompareMemory(context->stripes[i].buf, context->stripes[good_stripe].buf,
@@ -789,7 +816,7 @@ static NTSTATUS scrub_extent_dup(device_extension* Vcb, chunk* c, uint64_t offse
 
                     if (csum) {
                         for (j = 0; j < context->stripes[i].length >> Vcb->sector_shift; j++) {
-                            if (RtlCompareMemory((uint8_t*)context->stripes[i].bad_csums + (j * Vcb->csum_size), (uint8_t*)csum + (j + Vcb->csum_size), Vcb->csum_size) != Vcb->csum_size) {
+                            if (RtlCompareMemory((uint8_t*)context->stripes[i].bad_csums + (j * Vcb->csum_size), (uint8_t*)csum + (j * Vcb->csum_size), Vcb->csum_size) != Vcb->csum_size) {
                                 uint64_t addr = offset + ((uint64_t)j << Vcb->sector_shift);
 
                                 log_error(Vcb, addr, c->devices[i]->devitem.devid, false, true, false);
@@ -918,7 +945,7 @@ static NTSTATUS scrub_extent_dup(device_extension* Vcb, chunk* c, uint64_t offse
 
             if (csum) {
                 for (j = 0; j < context->stripes[i].length >> Vcb->sector_shift; j++) {
-                    if (RtlCompareMemory((uint8_t*)context->stripes[i].bad_csums + (j * Vcb->csum_size), (uint8_t*)csum + (j + Vcb->csum_size), Vcb->csum_size) != Vcb->csum_size) {
+                    if (RtlCompareMemory((uint8_t*)context->stripes[i].bad_csums + (j * Vcb->csum_size), (uint8_t*)csum + (j * Vcb->csum_size), Vcb->csum_size) != Vcb->csum_size) {
                         uint64_t addr = offset + ((uint64_t)j << Vcb->sector_shift);
 
                         log_error(Vcb, addr, c->devices[i]->devitem.devid, false, false, false);
@@ -3253,12 +3280,81 @@ static void __stdcall scrub_thread(void* context) {
     KeQuerySystemTime(&time);
     Vcb->scrub.duration.QuadPart += time.QuadPart - Vcb->scrub.resume_time.QuadPart;
 
+#ifdef __REACTOS__
+    if (Vcb->scrub.team_sync && !Vcb->scrub.stopping && NT_SUCCESS(Vcb->scrub.error)) {
+        bool all_here = true;
+
+        ExAcquireResourceExclusiveLite(&Vcb->tree_lock, true);
+
+        le = Vcb->devices.Flink;
+        while (le != &Vcb->devices) {
+            if (!CONTAINING_RECORD(le, device, list_entry)->devobj)
+                all_here = false;
+
+            le = le->Flink;
+        }
+
+        if (all_here) {
+            get_team_history(&Vcb->superblock)->needs_sync = 0;
+            Vcb->need_write = true;
+            ERR("all drives are in step again\n");
+        }
+
+        ExReleaseResourceLite(&Vcb->tree_lock);
+    }
+#endif
+
 end:
+#ifdef __REACTOS__
+    Vcb->scrub.team_sync = 0;
+#endif
     ZwClose(Vcb->scrub.thread);
     Vcb->scrub.thread = NULL;
 
     KeSetEvent(&Vcb->scrub.finished, 0, false);
 }
+
+#ifdef __REACTOS__
+// Lets a drive that was missing for a while catch up with the others
+void start_team_sync(device_extension* Vcb) {
+    team_history* th = get_team_history(&Vcb->superblock);
+    OBJECT_ATTRIBUTES oa;
+    NTSTATUS Status;
+    LIST_ENTRY* le;
+
+    if (Vcb->superblock.num_devices < 2 || th->magic != TEAM_HISTORY_MAGIC || !th->needs_sync)
+        return;
+
+    if (Vcb->readonly || Vcb->locked || Vcb->balance.thread || Vcb->scrub.thread)
+        return;
+
+    le = Vcb->devices.Flink;
+    while (le != &Vcb->devices) {
+        if (!CONTAINING_RECORD(le, device, list_entry)->devobj)
+            return;
+
+        le = le->Flink;
+    }
+
+    ERR("all drives are back, bringing them in step\n");
+
+    Vcb->scrub.stopping = false;
+    Vcb->scrub.paused = false;
+    Vcb->scrub.team_sync = 1;
+    Vcb->scrub.error = STATUS_SUCCESS;
+    KeInitializeEvent(&Vcb->scrub.event, NotificationEvent, true);
+    KeInitializeEvent(&Vcb->scrub.finished, NotificationEvent, false);
+
+    InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+
+    Status = PsCreateSystemThread(&Vcb->scrub.thread, 0, &oa, NULL, NULL, scrub_thread, Vcb);
+    if (!NT_SUCCESS(Status)) {
+        ERR("PsCreateSystemThread returned %08lx\n", Status);
+        Vcb->scrub.thread = NULL;
+        Vcb->scrub.team_sync = 0;
+    }
+}
+#endif
 
 NTSTATUS start_scrub(device_extension* Vcb, KPROCESSOR_MODE processor_mode) {
     NTSTATUS Status;

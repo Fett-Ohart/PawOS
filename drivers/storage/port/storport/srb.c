@@ -345,9 +345,12 @@ PortPdoIssueRequest(
     {
         /*
          * Lock the buffer so that it stays in physical memory.
-         * In the two cases avoided here the memory has already been locked
+         * In the cases avoided here the memory has already been locked.
+         * A list without an address was put together page by page from locked
+         * lists, as Btrfs does to spread a transfer over several drives.
          */
-        if (!TEST_FLAG(Irp->MdlAddress->MdlFlags, MDL_SOURCE_IS_NONPAGED_POOL) &&
+        if (Irp->MdlAddress->StartVa != NULL &&
+            !TEST_FLAG(Irp->MdlAddress->MdlFlags, MDL_SOURCE_IS_NONPAGED_POOL) &&
             !TEST_FLAG(Irp->MdlAddress->MdlFlags, MDL_MAPPED_TO_SYSTEM_VA) &&
             !TEST_FLAG(Irp->MdlAddress->MdlFlags, MDL_PAGES_LOCKED) &&
             !TEST_FLAG(Irp->MdlAddress->MdlFlags, MDL_PARTIAL))

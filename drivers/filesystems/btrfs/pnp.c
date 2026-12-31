@@ -89,6 +89,18 @@ NTSTATUS pnp_surprise_removal(PDEVICE_OBJECT DeviceObject, PIRP Irp) {
 
         Vcb->removing = true;
 
+#ifdef __REACTOS__
+        // Open files can keep the file system around for longer than the device objects of its
+        // drives. Our caller lets go of those, so whoever still reads has to find them missing.
+        if (Vcb->vde) {
+            LIST_ENTRY* le;
+
+            for (le = Vcb->devices.Flink; le != &Vcb->devices; le = le->Flink) {
+                CONTAINING_RECORD(le, device, list_entry)->devobj = NULL;
+            }
+        }
+#endif
+
         ExReleaseResourceLite(&Vcb->tree_lock);
 
         if (Vcb->open_files == 0)

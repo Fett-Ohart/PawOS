@@ -755,6 +755,9 @@ typedef struct {
     ERESOURCE stats_lock;
     KEVENT event;
     KEVENT finished;
+#ifdef __REACTOS__
+    ULONG team_sync; // 1 while a drive that was missing catches up
+#endif
     bool stopping;
     bool paused;
     LARGE_INTEGER start_time;
@@ -782,6 +785,9 @@ typedef struct _device_extension {
     LONG chunk_locks_held;
 #endif
     uint64_t devices_loaded;
+#ifdef __REACTOS__
+    uint64_t team_capacity; // what fits on drives of different sizes, 0 if it's not a team
+#endif
     struct btrfs_super_block superblock;
     unsigned int sector_shift;
     unsigned int csum_size;
@@ -868,10 +874,37 @@ typedef struct {
     UNICODE_STRING bus_name;
 } bus_device_extension;
 
+#ifdef __REACTOS__
+/* What a team of drives remembers about the times it ran with some of them gone.
+ * It lives at the very end of the superblock's padding, which nothing else uses.
+ * Each time a drive goes missing the others note a new number. A drive that comes
+ * back with a number the others don't know was used on its own in the meantime:
+ * the two have gone different ways, and mixing them would ruin both. */
+#define TEAM_HISTORY_MAGIC  0x4d41455457415021ULL /* "!PAWTEAM" */
+#define TEAM_HISTORY_NUMBERS 8
+
+#pragma pack(push, 1)
+typedef struct {
+    uint64_t magic;
+    uint64_t missing;       // the drives that are gone, one bit for each number
+    uint32_t needs_sync;    // a drive that comes back has to catch up
+    uint32_t count;
+    uint64_t numbers[TEAM_HISTORY_NUMBERS]; // newest first
+} team_history;
+#pragma pack(pop)
+
+static __inline team_history* get_team_history(struct btrfs_super_block* sb) {
+    return (team_history*)((uint8_t*)sb + sizeof(struct btrfs_super_block) - sizeof(team_history));
+}
+#endif
+
 typedef struct {
     uint8_t uuid[BTRFS_UUID_SIZE];
     uint64_t devid;
     uint64_t generation;
+#ifdef __REACTOS__
+    team_history team;
+#endif
     PDEVICE_OBJECT devobj;
     PFILE_OBJECT fileobj;
     UNICODE_STRING pnp_name;
@@ -898,6 +931,9 @@ typedef struct _volume_device_extension {
     PDEVICE_OBJECT attached_device;
     bool removing;
     bool dead;
+#ifdef __REACTOS__
+    bool interface_off; // a drive went missing, and the volume with it
+#endif
     LONG open_count;
 } volume_device_extension;
 
@@ -1633,6 +1669,13 @@ void free_vol(volume_device_extension* vde);
 
 // in scrub.c
 NTSTATUS start_scrub(device_extension* Vcb, KPROCESSOR_MODE processor_mode);
+#ifdef __REACTOS__
+void start_team_sync(device_extension* Vcb);
+bool team_went_apart(const team_history* ours, const team_history* theirs);
+void update_team_history(device_extension* Vcb);
+bool team_can_do_without(device_extension* Vcb, PDEVICE_OBJECT devobj);
+void update_team_capacity(device_extension* Vcb);
+#endif
 NTSTATUS query_scrub(device_extension* Vcb, KPROCESSOR_MODE processor_mode, void* data, ULONG length);
 NTSTATUS pause_scrub(device_extension* Vcb, KPROCESSOR_MODE processor_mode);
 NTSTATUS resume_scrub(device_extension* Vcb, KPROCESSOR_MODE processor_mode);
