@@ -45,8 +45,11 @@ Ask(PAWSHARES_ASK *Question, PAWSHARES_ANSWER *Answer, DWORD Size)
             return Done >= FIELD_OFFSET(PAWSHARES_ANSWER, Names)
                    ? Answer->Error : ERROR_BAD_NET_RESP;
         Error = GetLastError();
-        /* The PC just started? The service comes up in a moment. */
-        if (Error != ERROR_FILE_NOT_FOUND || Try == 10)
+        /* The PC just started? The service comes up in a moment. Nothing to
+         * let go of if it isn't there, and on shutting down it's gone for good:
+         * whoever waits for it then waits for ever. */
+        if (Error != ERROR_FILE_NOT_FOUND || Try == 10 ||
+            Question->Ask == PAW_ASK_DISCONNECT)
             break;
         if (Try == 0)
         {

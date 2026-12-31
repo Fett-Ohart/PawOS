@@ -53,6 +53,9 @@ ServiceMain(DWORD argc, LPWSTR *argv)
     if (!Handle)
         return;
     SetState(SERVICE_START_PENDING);
+    /* Programs save their files while the PC shuts down, on network drives
+     * too. So this one stops after all of them. */
+    SetProcessShutdownParameters(0x90, SHUTDOWN_NORETRY);
     WSAStartup(MAKEWORD(2, 2), &wsa);
     LoginsInit();
     net_init();

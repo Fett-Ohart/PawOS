@@ -17,6 +17,7 @@ VOID InitializeListView(HWND hDlg)
     HWND hListView = GetDlgItem(hDlg, IDC_CONNECTEDDRIVELIST);
     LV_COLUMN column;
     WCHAR szLetter[100], szPath[100];
+    RECT rcList;
 
     if (hListView == NULL)
         return;
@@ -24,14 +25,17 @@ VOID InitializeListView(HWND hDlg)
     LoadStringW(hInstance, IDS_DRIVE_LETTER, szLetter, _countof(szLetter));
     LoadStringW(hInstance, IDS_NETWORK_PATH, szPath, _countof(szPath));
 
+    /* A fifth for the letter and the rest for the path, so it fits with large letters too */
+    GetClientRect(hListView, &rcList);
+
     column.mask = LVCF_WIDTH | LVCF_TEXT;
     column.pszText = szLetter;
-    column.cx = 100;
+    column.cx = rcList.right / 5;
     ListView_InsertColumn(hListView, 0, &column);
 
     column.mask = LVCF_WIDTH | LVCF_TEXT;
     column.pszText = szPath;
-    column.cx = 300;
+    column.cx = rcList.right - rcList.right / 5 - GetSystemMetrics(SM_CXVSCROLL);
     ListView_InsertColumn(hListView, 1, &column);
 }
 
