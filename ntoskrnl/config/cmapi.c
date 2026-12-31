@@ -1524,6 +1524,32 @@ CmpQueryFlagsInformation(
 
     return STATUS_SUCCESS;
 }
+#else
+static
+NTSTATUS
+CmpQueryFlagsInformation(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb,
+    _Out_writes_bytes_(Length) PVOID KeyFlagsInfo,
+    _In_ ULONG Length,
+    _In_ PULONG ResultLength)
+{
+    /* Since Vista: WOW64 flags, key flags (REG_FLAG_VOLATILE, REG_FLAG_LINK), control flags */
+    PULONG Flags = KeyFlagsInfo;
+
+    *ResultLength = 3 * sizeof(ULONG);
+    if (Length < *ResultLength)
+        return STATUS_BUFFER_TOO_SMALL;
+
+    Flags[0] = 0;
+    Flags[1] = 0;
+    if (HvGetCellType(Kcb->KeyCell) == Volatile)
+        Flags[1] |= 0x0001; /* REG_FLAG_VOLATILE */
+    if (Kcb->Flags & KEY_SYM_LINK)
+        Flags[1] |= 0x0002; /* REG_FLAG_LINK */
+    Flags[2] = 0;
+
+    return STATUS_SUCCESS;
+}
 #endif /* NTDDI_VERSION < NTDDI_VISTA */
 
 static
@@ -1696,16 +1722,11 @@ CmQueryKey(_In_ PCM_KEY_CONTROL_BLOCK Kcb,
 
             case KeyFlagsInformation:
             {
-#if (NTDDI_VERSION < NTDDI_VISTA)
                 /* Call the internal API */
                 Status = CmpQueryFlagsInformation(Kcb,
                                                   KeyInformation,
                                                   Length,
                                                   ResultLength);
-#else
-                /* KEY_USER_FLAGS_INFORMATION removed at Vista+ */
-                Status = STATUS_INVALID_PARAMETER;
-#endif
                 break;
             }
 
