@@ -203,9 +203,14 @@ SETUP_StageDriverPackage(
         !GetFileRepository(PackageDirectory, ARRAYSIZE(PackageDirectory)))
         return FALSE;
 
-    /* A package published again under the same name replaces the old one */
+    /* A package published again under the same name replaces the old one,
+     * unless it is that very package: then everything is there already */
     if (SETUP_GetDriverPackageDirectory(OemInf, Path, ARRAYSIZE(Path)))
+    {
+        if (!_wcsicmp(Path, SourceDirectory))
+            return TRUE;
         SETUP_DeleteDriverPackage(OemInf);
+    }
 
     if (_snwprintf(Path, ARRAYSIZE(Path), L"%s\\%s_%s_%s", PackageDirectory, InfName,
                    DRIVER_STORE_ARCH, OemName) < 0)

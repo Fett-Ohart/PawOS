@@ -26,6 +26,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 [STICKS-AND-PHONES.md](STICKS-AND-PHONES.md) is about big USB sticks, memory cards, and photos from a phone.
 [BACKUP.md](BACKUP.md) is about Backup and going back to an earlier day.
 [UPDATES.md](UPDATES.md) is about updates: how they go in, and how to make one.
+[WINDOWS-DRIVERS.md](WINDOWS-DRIVERS.md) is about using drivers made for Windows.
 
 The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.
 After changing a picture, touch the `.rc` file that names it, or the build keeps the old one.

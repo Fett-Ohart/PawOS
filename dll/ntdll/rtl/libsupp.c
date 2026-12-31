@@ -741,78 +741,85 @@ NTSTATUS get_buffer(LPWSTR *buffer, SIZE_T needed, PUNICODE_STRING CallerBuffer,
 
 HANDLE NTAPI RtlpGetSystemDefaultActivationContext(VOID);
 
-/* A manifest may say where a DLL is: <file name="comctl32.dll" loadFrom="%SystemRoot%\system32\" />.
- * Inno Setup's installers do. A folder ends with a backslash, everything else is the DLL itself */
-static NTSTATUS
-LdrpGetLoadFromPath(PACTCTX_SECTION_KEYED_DATA Data, PUNICODE_STRING Name, LPWSTR *FullName,
-                    PUNICODE_STRING CallerBuffer, BOOLEAN AllocateBuffer)
+extern UNICODE_STRING LdrpKnownDllPath;
+
+/*
+ * Builds the path of a DLL whose manifest entry says where to load it from:
+ * <file name="version.dll" loadFrom="%SystemRoot%\system32\" />
+ * A path that ends with a backslash is a directory, the DLL name is added to it.
+ */
+static NTSTATUS get_load_from_path( const ACTCTX_SECTION_KEYED_DATA *data, PUNICODE_STRING pnameW,
+                                    LPWSTR *fullname, PUNICODE_STRING CallerBuffer, BOOLEAN bAllocateBuffer )
 {
-    ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *Dll = Data->lpData;
-    ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_SEGMENT *Segments;
-    UNICODE_STRING Path, Expanded;
-    PWCHAR Buffer;
-    ULONG i, Length = 0;
-    NTSTATUS Status;
+    const ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *dll = data->lpData;
+    const ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_SEGMENT *segment;
+    UNICODE_STRING source, path, system;
+    WCHAR *buffer, *p;
+    SIZE_T length = 0, needed;
+    NTSTATUS status;
+    ULONG i;
 
-    Segments = (PVOID)((PUCHAR)Data->lpSectionBase + Dll->PathSegmentOffset);
-    for (i = 0; i < Dll->PathSegmentCount; i++)
-        Length += Segments[i].Length;
+    segment = (const VOID *)((const BYTE *)data->lpSectionBase + dll->PathSegmentOffset);
+    for (i = 0; i < dll->PathSegmentCount; i++) length += segment[i].Length;
+    if (length >= UNICODE_STRING_MAX_BYTES) return STATUS_NAME_TOO_LONG;
 
-    if (!Length || Length + Name->Length + sizeof(WCHAR) > UNICODE_STRING_MAX_BYTES)
-        return STATUS_SXS_KEY_NOT_FOUND;
-
-    Path.MaximumLength = (USHORT)(Length + Name->Length + sizeof(WCHAR));
-    Path.Length = 0;
-    Path.Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, Path.MaximumLength);
-    if (!Path.Buffer)
+    /* Room for the joined segments, then for the expanded path */
+    path.MaximumLength = (USHORT)min( length + 1024 * sizeof(WCHAR), UNICODE_STRING_MAX_BYTES );
+    if (!(buffer = RtlAllocateHeap( RtlGetProcessHeap(), 0, length + path.MaximumLength + sizeof(WCHAR) )))
         return STATUS_NO_MEMORY;
 
-    for (i = 0; i < Dll->PathSegmentCount; i++)
+    source.Buffer = buffer;
+    source.Length = source.MaximumLength = (USHORT)length;
+    for (i = 0, p = buffer; i < dll->PathSegmentCount; i++)
     {
-        RtlCopyMemory((PUCHAR)Path.Buffer + Path.Length,
-                      (PUCHAR)Data->lpSectionBase + Segments[i].Offset,
-                      Segments[i].Length);
-        Path.Length += (USHORT)Segments[i].Length;
+        memcpy( p, (const BYTE *)data->lpSectionBase + segment[i].Offset, segment[i].Length );
+        p += segment[i].Length / sizeof(WCHAR);
     }
-    if (Path.Buffer[Path.Length / sizeof(WCHAR) - 1] == L'\\')
-        RtlAppendUnicodeStringToString(&Path, Name);
-    Path.Buffer[Path.Length / sizeof(WCHAR)] = UNICODE_NULL;
 
-    if (Dll->Flags & ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_EXPAND)
+    if (dll->Flags & ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_EXPAND)
     {
-        ULONG Needed = 0;
+        path.Buffer = p;
+        path.Length = 0;
+        status = RtlExpandEnvironmentStrings_U( NULL, &source, &path, NULL );
+        if (!NT_SUCCESS(status)) goto done;
+    }
+    else path = source;
 
-        RtlInitEmptyUnicodeString(&Expanded, NULL, 0);
-        Status = RtlExpandEnvironmentStrings_U(NULL, &Path, &Expanded, &Needed);
-        if (Status != STATUS_BUFFER_TOO_SMALL || Needed > UNICODE_STRING_MAX_BYTES)
+    status = STATUS_SXS_KEY_NOT_FOUND;
+    if (!path.Length) goto done;
+
+    needed = path.Length + sizeof(WCHAR);
+    if (path.Buffer[path.Length / sizeof(WCHAR) - 1] == '\\')
+    {
+        /* Use the loader's own spelling of the system directory. A 32-bit process has its DLLs in SysWOW64. */
+        RtlInitUnicodeString( &system, SharedUserData->NtSystemRoot );
+        if (LdrpKnownDllPath.Length && RtlPrefixUnicodeString( &system, &path, TRUE ) &&
+            path.Length - system.Length == sizeof(L"\\system32\\") - sizeof(WCHAR) &&
+            !_wcsnicmp( path.Buffer + system.Length / sizeof(WCHAR), L"\\system32\\", 10 ))
         {
-            Status = STATUS_SXS_KEY_NOT_FOUND;
-            goto Quit;
+            path = LdrpKnownDllPath;
+            needed = path.Length + 2 * sizeof(WCHAR);
         }
-        Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, Needed);
-        if (!Buffer)
-        {
-            Status = STATUS_NO_MEMORY;
-            goto Quit;
-        }
-        RtlInitEmptyUnicodeString(&Expanded, Buffer, (USHORT)Needed);
-        Status = RtlExpandEnvironmentStrings_U(NULL, &Path, &Expanded, &Needed);
-        RtlFreeHeap(RtlGetProcessHeap(), 0, Path.Buffer);
-        Path = Expanded;
-        if (!NT_SUCCESS(Status))
-            goto Quit;
+        needed += pnameW->Length;
     }
 
-    Status = get_buffer(FullName, Path.Length + sizeof(WCHAR), CallerBuffer, AllocateBuffer);
-    if (NT_SUCCESS(Status))
+    status = get_buffer( fullname, needed, CallerBuffer, bAllocateBuffer );
+    if (!NT_SUCCESS(status)) goto done;
+
+    p = *fullname;
+    memcpy( p, path.Buffer, path.Length );
+    p += path.Length / sizeof(WCHAR);
+    if (needed > path.Length + sizeof(WCHAR))
     {
-        RtlCopyMemory(*FullName, Path.Buffer, Path.Length);
-        (*FullName)[Path.Length / sizeof(WCHAR)] = UNICODE_NULL;
+        if (p[-1] != '\\') *p++ = '\\';
+        memcpy( p, pnameW->Buffer, pnameW->Length );
+        p += pnameW->Length / sizeof(WCHAR);
     }
+    *p = 0;
 
-Quit:
-    RtlFreeHeap(RtlGetProcessHeap(), 0, Path.Buffer);
-    return Status;
+done:
+    RtlFreeHeap( RtlGetProcessHeap(), 0, buffer );
+    return status;
 }
 
 /* NOTE: Remove this one once our actctx support becomes better */
@@ -837,11 +844,10 @@ NTSTATUS find_actctx_dll( PUNICODE_STRING pnameW, LPWSTR *fullname, PUNICODE_STR
         return status;
     }
 
-    if (!(((ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *)data.lpData)->Flags &
-          ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_OMITS_ASSEMBLY_ROOT))
+    if (data.lpData && ((const ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *)data.lpData)->PathSegmentCount)
     {
-        status = LdrpGetLoadFromPath(&data, pnameW, fullname, CallerBuffer, bAllocateBuffer);
-        RtlReleaseActivationContext(data.hActCtx);
+        status = get_load_from_path( &data, pnameW, fullname, CallerBuffer, bAllocateBuffer );
+        if (data.hActCtx) RtlReleaseActivationContext( data.hActCtx );
         return status;
     }
 

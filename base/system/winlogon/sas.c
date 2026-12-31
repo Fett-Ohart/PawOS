@@ -616,6 +616,46 @@ FreeWlxMprInfo(
     }
 }
 
+/*
+ * Once somebody has been logged on for a minute, what is set up now is what the
+ * 'Last Known Good Configuration' goes back to. The minute is there so that a
+ * new driver that takes the desktop down with it isn't remembered as good.
+ */
+static
+DWORD
+WINAPI
+AcceptBootThread(
+    IN PVOID Parameter)
+{
+    Sleep(60 * 1000);
+
+    if (!NotifyBootConfigStatus(TRUE) &&
+        (GetLastError() != ERROR_BOOT_ALREADY_ACCEPTED))
+    {
+        WARN("WL: NotifyBootConfigStatus() failed (Error %lu)\n", GetLastError());
+    }
+    return 0;
+}
+
+static
+VOID
+AcceptBootAfterLogon(VOID)
+{
+    static LONG Started = 0;
+    HANDLE hThread;
+
+    /* Starting in safe mode says nothing about the drivers it leaves out */
+    if (GetSystemMetrics(SM_CLEANBOOT) != 0)
+        return;
+
+    if (InterlockedExchange(&Started, 1) != 0)
+        return;
+
+    hThread = CreateThread(NULL, 0, AcceptBootThread, NULL, 0, NULL);
+    if (hThread)
+        CloseHandle(hThread);
+}
+
 static
 BOOL
 HandleLogon(
@@ -736,6 +776,7 @@ HandleLogon(
     /* NOTE: The logon timestamp has to be set after calling PlayLogonSound
      * to correctly detect the startup event (first logon) */
     SetLogonTimestamp(Session);
+    AcceptBootAfterLogon();
     ret = TRUE;
 
 cleanup:
