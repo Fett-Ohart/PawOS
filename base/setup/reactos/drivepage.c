@@ -1399,10 +1399,34 @@ DrawPartitionList(
         PrintDiskData(hWndList, NULL, DiskEntry);
     }
 
-    /* Select the first usable partition/empty space */
+    /* Suggest the largest empty space: nothing that exists is lost there.
+     * Otherwise select the first usable partition. */
     {
-    HTLITEM hItem;
-    if (!FindPartitionItem(hWndList, NULL, &hItem))
+    HTLITEM hItem = NULL;
+    PPARTENTRY Largest = NULL;
+
+    for (Entry = List->DiskListHead.Flink;
+         Entry != &List->DiskListHead;
+         Entry = Entry->Flink)
+    {
+        PDISKENTRY DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
+        PLIST_ENTRY PartLink;
+
+        for (PartLink = DiskEntry->PrimaryPartListHead.Flink;
+             PartLink != &DiskEntry->PrimaryPartListHead;
+             PartLink = PartLink->Flink)
+        {
+            PPARTENTRY PartEntry = CONTAINING_RECORD(PartLink, PARTENTRY, ListEntry);
+
+            if (!PartEntry->IsPartitioned && GetPartEntrySizeInBytes(PartEntry) >= 2048ULL * MB &&
+                (!Largest || GetPartEntrySizeInBytes(PartEntry) > GetPartEntrySizeInBytes(Largest)))
+            {
+                Largest = PartEntry;
+            }
+        }
+    }
+    if ((!Largest || !FindPartitionItem(hWndList, Largest, &hItem) || !hItem) &&
+        !FindPartitionItem(hWndList, NULL, &hItem))
         hItem = (HTLITEM)1; // If none, select the first item, whatever it is.
     TreeList_SelectItem(hWndList, hItem);
     }

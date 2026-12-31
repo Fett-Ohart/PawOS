@@ -85,6 +85,9 @@ EfiEntry(
     /* EUART-DIAG (uncommitted): prove the detection outcome on the wire */
     EarlyUartPuts("[EFI] uefildr entry, early UART detected\n");
 #endif
+    /* Started from a stick or disc while PawOS is on the drive already? */
+    UefiStartInstalledSystem();
+
     CmdLine = UefiGetCommandLine(ImageHandle, SystemTable);
 
     /* Load the default settings from the command-line */
