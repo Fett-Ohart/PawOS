@@ -4,8 +4,10 @@
  * PURPOSE:     A pretend Wi-Fi card, to test the WDI part of ndis.sys
  * COPYRIGHT:   Copyright 2026 PawOS contributors
  *
- * It hears one open network, "PawNet-WDI", and plays the router itself: it
- * gives out an address (DHCP), answers ARP and pings at 10.0.77.1. The driver
+ * It hears two networks and plays the router of both itself: "PawNet-WDI" is
+ * open, "PawNet-Lock" wants WPA2 with the password good-dog-1234. The router
+ * gives out an address (DHCP), answers ARP and pings at 10.0.77.1, and on the
+ * locked network it changes the group key after the fifth ping. The driver
  * attaches to QEMU's "edu" device and leaves that alone.
  * It is strict where a real card would be: whatever is out of order in what
  * the system does ends up in the debug log as "WDICARD: WRONG".
@@ -14,12 +16,19 @@
 #include <ndis.h>
 #include <dot11wdi.h>
 #include <ntstrsafe.h>
+#include <rsna_supplicant.h>
+#include <rsna_eapol.h>
+#include <rsna_hmac.h>
+#include <rsna_kdf.h>
+#include <rsna_keywrap.h>
 
 #define TAG             'draC'
 #define PORT            7
 #define PEER            3
 #define BACKFILL        40
 #define NAME            "PawNet-WDI"
+#define LOCKED_NAME     "PawNet-Lock"
+#define PASSWORD        "good-dog-1234"
 #define NOTE            "wdicard's own note"
 #define RATE            866700
 
@@ -27,7 +36,11 @@
 #define WRONG(...)      DbgPrint("WDICARD: WRONG: " __VA_ARGS__)
 
 static const UCHAR Me[6] = { 0x02, 0x50, 0x61, 0x77, 0x00, 0x01 };
-static const UCHAR Ap[6] = { 0x02, 0x50, 0x61, 0x77, 0x00, 0xFE };
+static const UCHAR OpenAp[6] = { 0x02, 0x50, 0x61, 0x77, 0x00, 0xFE };
+static const UCHAR LockedAp[6] = { 0x02, 0x50, 0x61, 0x77, 0x00, 0xFD };
+static UCHAR Ap[6];                     /* the one we're talking to */
+/* WPA2: groups and pairs with CCMP, login with a password */
+static const UCHAR Rsn[22] = { 48, 20, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 2, 0, 0 };
 static const UCHAR MyIp[4] = { 10, 0, 77, 50 };
 static const UCHAR ApIp[4] = { 10, 0, 77, 1 };
 
@@ -35,6 +48,7 @@ typedef struct _PACKET
 {
     LIST_ENTRY Link;
     ULONG      Length;
+    ULONG      Exemption;
     UCHAR      Data[2400];
 } PACKET, *PPACKET;
 
@@ -59,6 +73,20 @@ typedef struct _CARD
     LONG                      ReceivesOut;
     ULONG                     FramesSent;
     ULONG                     FramesReceived;
+
+    /* The locked network */
+    BOOLEAN                   Locked;
+    BOOLEAN                   GotPair;      /* the card has the right keys */
+    BOOLEAN                   GotGroup;
+    ULONG                     Phase;        /* awaited message: 2, 4, 6 (new group key); 0: open */
+    ULONG                     Pings;
+    UCHAR                     Pmk[32];
+    BOOLEAN                   PmkKnown;
+    UCHAR                     Ptk[48];
+    UCHAR                     Nonce[32];
+    UCHAR                     Group[16];
+    UCHAR                     GroupId;
+    UCHAR                     Replay;
 } CARD, *PCARD;
 
 static NDIS_HANDLE g_Driver;
@@ -166,7 +194,7 @@ static VOID PutU32(PUCHAR p, ULONG v)
 /* ==== Commands =========================================================== */
 
 /* Without the 802.11 header: time, interval, capabilities, elements */
-static ULONG Beacon(PUCHAR b)
+static ULONG Beacon(PUCHAR b, BOOLEAN Locked)
 {
     static const UCHAR Rates[] = { 1, 8, 0x82, 0x84, 0x8B, 0x96, 0x24, 0x30, 0x48, 0x6C };
     static const UCHAR Channel[] = { 3, 1, 6 };
@@ -176,14 +204,26 @@ static ULONG Beacon(PUCHAR b)
 
     RtlZeroMemory(p, 12);
     p[8] = 100;
-    p[10] = 0x01;                       /* a router; no encryption */
+    p[10] = Locked ? 0x11 : 0x01;       /* a router; with encryption */
     p[11] = 0x04;
     p += 12;
     *p++ = 0;
-    *p++ = sizeof(NAME) - 1;
-    RtlCopyMemory(p, NAME, sizeof(NAME) - 1); p += sizeof(NAME) - 1;
+    if (Locked)
+    {
+        *p++ = sizeof(LOCKED_NAME) - 1;
+        RtlCopyMemory(p, LOCKED_NAME, sizeof(LOCKED_NAME) - 1); p += sizeof(LOCKED_NAME) - 1;
+    }
+    else
+    {
+        *p++ = sizeof(NAME) - 1;
+        RtlCopyMemory(p, NAME, sizeof(NAME) - 1); p += sizeof(NAME) - 1;
+    }
     RtlCopyMemory(p, Rates, sizeof(Rates)); p += sizeof(Rates);
     RtlCopyMemory(p, Channel, sizeof(Channel)); p += sizeof(Channel);
+    if (Locked)
+    {
+        RtlCopyMemory(p, Rsn, sizeof(Rsn)); p += sizeof(Rsn);
+    }
     RtlCopyMemory(p, Wmm, sizeof(Wmm)); p += sizeof(Wmm);
     return (ULONG)(p - b);
 }
@@ -224,20 +264,23 @@ static VOID Scan(PCARD Card, ULONG Transaction)
 {
     MESSAGE m;
     UCHAR Frame[256], Signal[8], Channel[8];
-    ULONG Mark;
+    ULONG Mark, Locked;
 
     Begin(&m, NDIS_STATUS_SUCCESS, PORT, WDI_TRANSACTION_ID_UNSOLICIT);
-    Mark = Open(&m, WDI_TLV_BSS_ENTRY);
-    Put(&m, WDI_TLV_BSSID, Ap, 6);
-    Put(&m, WDI_TLV_BEACON_FRAME, Frame, Beacon(Frame));
-    PutU32(Signal, (ULONG)-42);
-    PutU32(Signal + 4, 95);
-    Put(&m, WDI_TLV_BSS_ENTRY_SIGNAL_INFO, Signal, 8);
-    PutU32(Channel, 6);
-    PutU32(Channel + 4, 1);
-    Put(&m, WDI_TLV_BSS_ENTRY_CHANNEL_INFO, Channel, 8);
-    Put(&m, WDI_TLV_BSS_ENTRY_DEVICE_CONTEXT, NOTE, sizeof(NOTE));
-    Close(&m, Mark);
+    for (Locked = 0; Locked < 2; Locked++)
+    {
+        Mark = Open(&m, WDI_TLV_BSS_ENTRY);
+        Put(&m, WDI_TLV_BSSID, Locked ? LockedAp : OpenAp, 6);
+        Put(&m, WDI_TLV_BEACON_FRAME, Frame, Beacon(Frame, (BOOLEAN)Locked));
+        PutU32(Signal, (ULONG)(Locked ? -48 : -42));
+        PutU32(Signal + 4, 95);
+        Put(&m, WDI_TLV_BSS_ENTRY_SIGNAL_INFO, Signal, 8);
+        PutU32(Channel, 6);
+        PutU32(Channel + 4, 1);
+        Put(&m, WDI_TLV_BSS_ENTRY_CHANNEL_INFO, Channel, 8);
+        Put(&m, WDI_TLV_BSS_ENTRY_DEVICE_CONTEXT, NOTE, sizeof(NOTE));
+        Close(&m, Mark);
+    }
     Tell(Card, WDI_INDICATION_BSS_ENTRY_LIST, &m);
 
     Begin(&m, NDIS_STATUS_SUCCESS, PORT, Transaction);
@@ -263,10 +306,15 @@ static VOID PeerLeave(PCARD Card)
     Card->PeerThere = FALSE;
 }
 
+static VOID LockStart(PCARD Card);
+static VOID CheckKey(PCARD Card, const UCHAR *Data, ULONG Length);
+
 static VOID Connect(PCARD Card, const UCHAR *Data, ULONG Length, ULONG Transaction)
 {
     /* What went over the air: capabilities, interval, name */
     static const UCHAR Request[] = { 0x01, 0x04, 10, 0, 0, 10, 'P', 'a', 'w', 'N', 'e', 't', '-', 'W', 'D', 'I' };
+    static const UCHAR LockedStart[] = { 0x11, 0x04, 10, 0, 0, 11, 'P', 'a', 'w', 'N', 'e', 't', '-', 'L', 'o', 'c', 'k' };
+    UCHAR LockedRequest[sizeof(LockedStart) + sizeof(Rsn)];
     static const UCHAR Response[] = { 0x01, 0x04, 0, 0, 1, 0xC0, 1, 2, 0x8C, 0x12 };
     MESSAGE m;
     UCHAR Frame[256], Result[40], Link[16];
@@ -285,14 +333,22 @@ static VOID Connect(PCARD Card, const UCHAR *Data, ULONG Length, ULONG Transacti
     else
     {
         p = Find(Parameters, Size, WDI_TLV_SSID, &Bytes);
-        if (p == NULL || Bytes != sizeof(NAME) - 1 || !RtlEqualMemory(p, NAME, Bytes))
+        Card->Locked = (p != NULL && Bytes == sizeof(LOCKED_NAME) - 1 && RtlEqualMemory(p, LOCKED_NAME, Bytes));
+        if (!Card->Locked && (p == NULL || Bytes != sizeof(NAME) - 1 || !RtlEqualMemory(p, NAME, Bytes)))
         {
             WRONG("connecting to another network\n");
             Good = FALSE;
         }
+        RtlCopyMemory(Ap, Card->Locked ? LockedAp : OpenAp, 6);
         p = Find(Parameters, Size, WDI_TLV_AUTH_ALGO_LIST, &Bytes);
-        if (p == NULL || Bytes != 4 || p[0] != WDI_AUTH_ALGO_80211_OPEN)
-            WRONG("the kind of login isn't open\n");
+        if (p == NULL || Bytes != 4 || p[0] != (Card->Locked ? WDI_AUTH_ALGO_RSNA_PSK : WDI_AUTH_ALGO_80211_OPEN))
+        {
+            WRONG("the kind of login is %d\n", p == NULL ? -1 : p[0]);
+            Good = Good && !Card->Locked;
+        }
+        p = Find(Parameters, Size, WDI_TLV_UNICAST_CIPHER_ALGO_LIST, &Bytes);
+        if (Card->Locked && (p == NULL || Bytes != 4 || p[0] != WDI_CIPHER_ALGO_CCMP))
+            WRONG("the cipher isn't CCMP\n");
         if (Find(Parameters, Size, WDI_TLV_CONNECTION_SETTINGS, &Bytes) == NULL || Bytes != 14)
             WRONG("connection settings of %lu bytes\n", Bytes);
         p = Find(Entry, EntrySize, WDI_TLV_BSSID, &Bytes);
@@ -311,16 +367,23 @@ static VOID Connect(PCARD Card, const UCHAR *Data, ULONG Length, ULONG Transacti
 
         RtlZeroMemory(Result, sizeof(Result));
         PutU32(Result, WDI_ASSOC_STATUS_SUCCESS);
-        PutU32(Result + 9, WDI_AUTH_ALGO_80211_OPEN);
-        Result[26] = 1;                 /* no keys needed */
+        PutU32(Result + 9, Card->Locked ? WDI_AUTH_ALGO_RSNA_PSK : WDI_AUTH_ALGO_80211_OPEN);
+        PutU32(Result + 13, Card->Locked ? WDI_CIPHER_ALGO_CCMP : 0);
+        PutU32(Result + 17, Card->Locked ? WDI_CIPHER_ALGO_CCMP : 0);
+        Result[26] = !Card->Locked;     /* no keys needed */
         Result[27] = 1;                 /* traffic classes */
         Begin(&m, NDIS_STATUS_SUCCESS, PORT, WDI_TRANSACTION_ID_UNSOLICIT);
         Mark = Open(&m, WDI_TLV_ASSOCIATION_RESULT);
         Put(&m, WDI_TLV_BSSID, Ap, 6);
         Put(&m, WDI_TLV_ASSOCIATION_RESULT_PARAMETERS, Result, sizeof(Result));
-        Put(&m, WDI_TLV_ASSOCIATION_REQUEST_FRAME, Request, sizeof(Request));
+        RtlCopyMemory(LockedRequest, LockedStart, sizeof(LockedStart));
+        RtlCopyMemory(LockedRequest + sizeof(LockedStart), Rsn, sizeof(Rsn));
+        if (Card->Locked)
+            Put(&m, WDI_TLV_ASSOCIATION_REQUEST_FRAME, LockedRequest, sizeof(LockedRequest));
+        else
+            Put(&m, WDI_TLV_ASSOCIATION_REQUEST_FRAME, Request, sizeof(Request));
         Put(&m, WDI_TLV_ASSOCIATION_RESPONSE_FRAME, Response, sizeof(Response));
-        Put(&m, WDI_TLV_BEACON_PROBE_RESPONSE, Frame, Beacon(Frame));
+        Put(&m, WDI_TLV_BEACON_PROBE_RESPONSE, Frame, Beacon(Frame, Card->Locked));
         Close(&m, Mark);
         Tell(Card, WDI_INDICATION_ASSOCIATION_RESULT, &m);
 
@@ -335,6 +398,10 @@ static VOID Connect(PCARD Card, const UCHAR *Data, ULONG Length, ULONG Transacti
         Begin(&m, NDIS_STATUS_SUCCESS, PORT, WDI_TRANSACTION_ID_UNSOLICIT);
         Put(&m, WDI_TLV_LINK_STATE_CHANGE_PARAMETERS, Link, 15);
         Tell(Card, WDI_INDICATION_LINK_STATE_CHANGE, &m);
+
+        /* A real router doesn't wait until the system has heard of it */
+        if (Card->Locked)
+            LockStart(Card);
     }
     Begin(&m, Good ? NDIS_STATUS_SUCCESS : NDIS_STATUS_FAILURE, PORT, Transaction);
     Tell(Card, WDI_INDICATION_CONNECT_COMPLETE, &m);
@@ -411,6 +478,9 @@ static VOID Work(PCARD Card, PNDIS_OID_REQUEST Request)
             if (Find(Data, Length, WDI_TLV_SCAN_DWELL_TIME, &Size) == NULL || Size != 12)
                 WRONG("dwell time of %lu bytes\n", Size);
             Scan(Card, Transaction);
+            break;
+        case WDI_SET_ADD_CIPHER_KEYS:
+            CheckKey(Card, Data, Length);
             break;
         case WDI_TASK_CONNECT:
             Connect(Card, Data, Length, Transaction);
@@ -588,6 +658,177 @@ static VOID Piece(PCARD Card, PUCHAR d, ULONG Length)
     FromRouter(Card, Me, 0x0800, d, Length);
 }
 
+/* ==== The router's lock ================================================== */
+
+/* To the PC: a message of the key exchange */
+static VOID SendKeyFrame(PCARD Card, USHORT Info, const UCHAR *KeyData, ULONG KeyDataLength)
+{
+    UCHAR Frame[EAPOL_KEY_FRAME_FIXED_LEN + 64], Digest[RSNA_SHA1_DIGEST_LEN];
+    PUCHAR Body = Frame + EAPOL_HDR_LEN;
+    ULONG Length = KEYDESC_FIXED_LEN + KeyDataLength;
+
+    RtlZeroMemory(Frame, sizeof(Frame));
+    Frame[0] = EAPOL_VERSION_2004;
+    Frame[1] = EAPOL_TYPE_KEY;
+    Frame[2] = (UCHAR)(Length >> 8);
+    Frame[3] = (UCHAR)Length;
+    Body[KEYDESC_OFF_TYPE] = EAPOL_KEY_DESC_RSN;
+    Body[KEYDESC_OFF_KEYINFO] = (UCHAR)(Info >> 8);
+    Body[KEYDESC_OFF_KEYINFO + 1] = (UCHAR)Info;
+    Body[KEYDESC_OFF_KEYLEN + 1] = 16;
+    Body[KEYDESC_OFF_REPLAY + 7] = ++Card->Replay;
+    if (Info & KEYINFO_KEY_TYPE)
+        RtlCopyMemory(Body + KEYDESC_OFF_NONCE, Card->Nonce, 32);
+    Body[KEYDESC_OFF_DATALEN + 1] = (UCHAR)KeyDataLength;
+    RtlCopyMemory(Body + KEYDESC_OFF_DATA, KeyData, KeyDataLength);
+    if (Info & KEYINFO_KEY_MIC)
+    {
+        RsnaHmacSha1(Card->Ptk, 16, Frame, EAPOL_HDR_LEN + Length, Digest);
+        RtlCopyMemory(Body + KEYDESC_OFF_MIC, Digest, KEYDESC_MIC_LEN);
+    }
+    FromRouter(Card, Me, 0x888E, Frame, EAPOL_HDR_LEN + Length);
+}
+
+/* The group key, wrapped; for the first exchange with the router's element */
+static VOID SendGroupKey(PCARD Card, USHORT Info, BOOLEAN WithElement)
+{
+    UCHAR Plain[48], Wrapped[56];
+    ULONG n = 0, i;
+
+    RtlZeroMemory(Plain, sizeof(Plain));
+    if (WithElement)
+    {
+        RtlCopyMemory(Plain, Rsn, sizeof(Rsn));
+        n = sizeof(Rsn);
+    }
+    Plain[n++] = KDE_IE_VENDOR;
+    Plain[n++] = 22;
+    Plain[n++] = 0x00; Plain[n++] = 0x0F; Plain[n++] = 0xAC; Plain[n++] = KDE_TYPE_GTK;
+    Card->GroupId = (Card->GroupId == 1) ? 2 : 1;
+    Plain[n++] = Card->GroupId;
+    n++;
+    for (i = 0; i < 16; i++)
+        Card->Group[i] = (UCHAR)(0xA0 + i * 7 + Card->GroupId * 31);
+    RtlCopyMemory(Plain + n, Card->Group, 16);
+    n += 16;
+    if (n % 8 != 0)
+        Plain[n++] = KDE_IE_VENDOR;     /* then zeros, that's the padding */
+    n = (n + 7) / 8;
+    Card->GotGroup = FALSE;
+    RsnaAesWrap(Card->Ptk + 16, 128, Plain, n, Wrapped);
+    SendKeyFrame(Card, Info | KEYINFO_VER_HMAC_SHA1_AES | KEYINFO_KEY_ACK | KEYINFO_KEY_MIC |
+                 KEYINFO_SECURE | KEYINFO_ENCRYPTED_DATA, Wrapped, (n + 1) * 8);
+}
+
+static VOID LockStart(PCARD Card)
+{
+    LARGE_INTEGER Now;
+    ULONG i;
+
+    if (!Card->PmkKnown)
+    {
+        RsnaPbkdf2Sha1((const UCHAR *)PASSWORD, sizeof(PASSWORD) - 1, (const UCHAR *)LOCKED_NAME,
+                       sizeof(LOCKED_NAME) - 1, 4096, Card->Pmk, 32);
+        Card->PmkKnown = TRUE;
+    }
+    Now = KeQueryPerformanceCounter(NULL);
+    for (i = 0; i < 32; i++)
+        Card->Nonce[i] = (UCHAR)(Now.QuadPart >> (i % 8 * 8)) ^ (UCHAR)(i * 37);
+    Card->GotPair = Card->GotGroup = FALSE;
+    Card->Replay = 0;
+    Card->Pings = 0;
+    Card->Phase = 2;
+    SendKeyFrame(Card, KEYINFO_VER_HMAC_SHA1_AES | KEYINFO_KEY_TYPE | KEYINFO_KEY_ACK, NULL, 0);
+}
+
+static VOID FromPcKeyFrame(PCARD Card, PUCHAR Frame, ULONG Length)
+{
+    PUCHAR Body = Frame + EAPOL_HDR_LEN;
+    UCHAR Mic[16], Digest[RSNA_SHA1_DIGEST_LEN];
+    USHORT Info;
+
+    if (Length < EAPOL_KEY_FRAME_FIXED_LEN || Frame[1] != EAPOL_TYPE_KEY)
+    {
+        WRONG("a key message of %lu bytes\n", Length);
+        return;
+    }
+    Length = min(Length, (ULONG)(EAPOL_HDR_LEN + ((Frame[2] << 8) | Frame[3])));
+    Info = (USHORT)((Body[KEYDESC_OFF_KEYINFO] << 8) | Body[KEYDESC_OFF_KEYINFO + 1]);
+    if (Body[KEYDESC_OFF_REPLAY + 7] != Card->Replay)
+        WRONG("an answer to key message %u, the last was %u\n", Body[KEYDESC_OFF_REPLAY + 7], Card->Replay);
+    if (Card->Phase == 2)
+        RsnaDerivePtk(Card->Pmk, Ap, Me, Card->Nonce, Body + KEYDESC_OFF_NONCE, Card->Ptk, sizeof(Card->Ptk));
+
+    RtlCopyMemory(Mic, Body + KEYDESC_OFF_MIC, 16);
+    RtlZeroMemory(Body + KEYDESC_OFF_MIC, 16);
+    RsnaHmacSha1(Card->Ptk, 16, Frame, Length, Digest);
+    if (!(Info & KEYINFO_KEY_MIC) || !RtlEqualMemory(Mic, Digest, 16))
+    {
+        SAY("the password is wrong\n");
+        return;
+    }
+    switch (Card->Phase)
+    {
+        case 2:
+            if (Length < EAPOL_KEY_FRAME_FIXED_LEN + sizeof(Rsn) ||
+                !RtlEqualMemory(Body + KEYDESC_OFF_DATA, Rsn, sizeof(Rsn)))
+                WRONG("the security element isn't the one of the login\n");
+            SAY("the password is right\n");
+            Card->Phase = 4;
+            SendGroupKey(Card, KEYINFO_KEY_TYPE | KEYINFO_INSTALL, TRUE);
+            break;
+        case 4:
+            SAY("the lock is open\n");
+            Card->Phase = 0;
+            break;
+        case 6:
+            SAY("the new group key has arrived\n");
+            Card->Phase = 0;
+            break;
+        default:
+            WRONG("a key message nobody asked for\n");
+    }
+}
+
+/* What the system gives the card must be what the router uses */
+static VOID CheckKey(PCARD Card, const UCHAR *Data, ULONG Length)
+{
+    const UCHAR *Info, *Kind, *Key, *Address, *Id;
+    ULONG Size, KindSize, KeySize, Bytes;
+
+    Info = Find(Data, Length, WDI_TLV_SET_CIPHER_KEY_INFO, &Size);
+    if (Info == NULL)
+    {
+        WRONG("no key in a message about keys\n");
+        return;
+    }
+    Kind = Find(Info, Size, WDI_TLV_CIPHER_KEY_TYPE_INFO, &KindSize);
+    Key = Find(Info, Size, WDI_TLV_CIPHER_KEY_CCMP_KEY, &KeySize);
+    if (Kind == NULL || KindSize != 13 || Kind[0] != WDI_CIPHER_ALGO_CCMP || Key == NULL || KeySize != 16)
+    {
+        WRONG("a key without its kind, or not for CCMP\n");
+        return;
+    }
+    if (Kind[9] == WDI_CIPHER_KEY_TYPE_PAIRWISE_KEY)
+    {
+        Address = Find(Info, Size, WDI_TLV_PEER_MAC_ADDRESS, &Bytes);
+        Card->GotPair = (Address != NULL && RtlEqualMemory(Address, Ap, 6) && RtlEqualMemory(Key, Card->Ptk + 32, 16));
+        if (Card->GotPair)
+            SAY("the card has the right key for the router\n");
+        else
+            WRONG("another key for the router\n");
+    }
+    else
+    {
+        Id = Find(Info, Size, WDI_TLV_CIPHER_KEY_ID, &Bytes);
+        Card->GotGroup = (Id != NULL && Id[0] == Card->GroupId && RtlEqualMemory(Key, Card->Group, 16));
+        if (Card->GotGroup)
+            SAY("the card has the right group key, number %u\n", Card->GroupId);
+        else
+            WRONG("another group key\n");
+    }
+}
+
 static VOID Router(PCARD Card, PPACKET Packet)
 {
     PUCHAR f = Packet->Data;
@@ -615,6 +856,26 @@ static VOID Router(PCARD Card, PPACKET Packet)
     Ethertype = (USHORT)((d[6] << 8) | d[7]);
     d += 8;
     Length -= Header + 8;
+
+    if (Card->Locked)
+    {
+        /* Out in the open: the first exchange. Everything later is locked,
+         * and that takes the key for the router. */
+        BOOLEAN Clear = (Ethertype == 0x888E && Card->Phase != 6 && Card->Phase != 0);
+
+        if (Clear != (Packet->Exemption == WDI_EXEMPT_ALWAYS))
+            WRONG("a frame of type %04x with exemption %lu\n", Ethertype, Packet->Exemption);
+        if (!Clear && (!Card->GotPair || (Card->Phase != 0 && Card->Phase != 6)))
+        {
+            WRONG("a frame of type %04x before the lock is open\n", Ethertype);
+            return;
+        }
+        if (Ethertype == 0x888E)
+        {
+            FromPcKeyFrame(Card, d, Length);
+            return;
+        }
+    }
 
     if (Ethertype == 0x0806 && Length >= 28 && d[7] == 1 && RtlEqualMemory(d + 24, ApIp, 4))
     {
@@ -660,6 +921,11 @@ static VOID Router(PCARD Card, PPACKET Packet)
         d[22] = (UCHAR)(s >> 8);
         d[23] = (UCHAR)s;
         SendIp(Card, From, 1, d, Length);
+        if (Card->Locked && ++Card->Pings == 5)
+        {
+            Card->Phase = 6;
+            SendGroupKey(Card, 0, FALSE);
+        }
     }
 }
 
@@ -768,6 +1034,7 @@ static VOID NTAPI TxSend(TAL_TXRX_HANDLE Tal, WDI_PORT_ID PortId, WDI_PEER_ID Pe
             Source += NET_BUFFER_CURRENT_MDL_OFFSET(NetBuffer);
             RtlFillMemory(Source - BACKFILL, BACKFILL, 0xEE);
             Packet->Length = Length;
+            Packet->Exemption = MetaData->u.txMetaData.ExemptionAction;
             RtlCopyMemory(Packet->Data, Source, Length);
             KeAcquireSpinLockAtDpcLevel(&Card->Lock);
             InsertTailList(&Card->Sent, &Packet->Link);

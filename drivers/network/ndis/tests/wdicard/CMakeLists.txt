@@ -7,6 +7,9 @@ add_definitions(
     -DNDIS_MINIPORT_DRIVER
     -DNTDDI_VERSION=0x06010000)
 
+include_directories(${REACTOS_SOURCE_DIR}/sdk/lib/drivers/rsna_supplicant)
+
 add_library(wdicard MODULE EXCLUDE_FROM_ALL wdicard.c)
 set_module_type(wdicard kernelmodedriver)
+target_link_libraries(wdicard rsna_supplicant)
 add_importlibs(wdicard ndis ntoskrnl hal)

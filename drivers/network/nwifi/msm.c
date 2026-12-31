@@ -621,6 +621,23 @@ NwifiMsmLinkUp(
                            NDIS_STATUS_SUCCESS);
 }
 
+/* While a connection is being made, the state machine says when the link is
+ * up: the card says so before the keys are there. */
+BOOLEAN
+NwifiMsmIsConnecting(
+    _In_ PNWIFI_ADAPTER Adapter)
+{
+    PNWIFI_MSM Msm = NwifiMsmFromAdapter(Adapter);
+    BOOLEAN Connecting;
+
+    if (Msm == NULL)
+        return FALSE;
+    NdisAcquireSpinLock(&Msm->Lock);
+    Connecting = (Msm->State == NwifiMsmAssociating || Msm->State == NwifiMsmHandshaking);
+    NdisReleaseSpinLock(&Msm->Lock);
+    return Connecting;
+}
+
 /* ===========================================================================
  *  Status indication consumption (from protocol.c StatusEx)
  * ===========================================================================
@@ -830,6 +847,8 @@ NwifiMsmIndicateStatus(
         case NDIS_STATUS_DOT11_DISASSOCIATION:
         {
             DOT11_ASSOC_STATUS Reason = DOT11_ASSOC_STATUS_UNREACHABLE;
+            BOOLEAN Joining;
+
             if (Buffer != NULL &&
                 BufferSize >= sizeof(DOT11_DISASSOCIATION_PARAMETERS))
             {
@@ -837,10 +856,15 @@ NwifiMsmIndicateStatus(
             }
             DPRINT1("NWIFI: disassociation reason 0x%08X\n", Reason);
 
-            NwifiSupplicantStop(Msm);
+            /* While we're joining, this is the network we come from: the new
+             * one's keys and state must survive it. */
             NdisAcquireSpinLock(&Msm->Lock);
-            Msm->State = NwifiMsmIdle;
+            Joining = (Msm->State == NwifiMsmAssociating);
+            if (!Joining)
+                Msm->State = NwifiMsmIdle;
             NdisReleaseSpinLock(&Msm->Lock);
+            if (!Joining)
+                NwifiSupplicantStop(Msm);
             NdisAcquireSpinLock(&Adapter->DataLock);
             Adapter->Associated = FALSE;
             NdisReleaseSpinLock(&Adapter->DataLock);

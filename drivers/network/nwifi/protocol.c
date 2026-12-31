@@ -607,6 +607,9 @@ NwifiProtocolStatusEx(
                 BOOLEAN Connected =
                     (LinkState->MediaConnectState == MediaConnectStateConnected);
 
+                if (Connected && NwifiMsmIsConnecting(Adapter))
+                    break;
+
                 /* Treat a connected lower link as associated so the TX path
                  * goes live; the MSM is the authoritative writer of
                  * Bssid/Ssid/Associated during a connect. */
