@@ -48,6 +48,7 @@
 #define IDS_CAMERA_SOMEBODY       359
 
 #define IDI_CAMERA                450
+#define IDI_CAMERA_NO             451
 
 #define IDS_KEYS_STICKY           330
 #define IDS_KEYS_MOUSE            331

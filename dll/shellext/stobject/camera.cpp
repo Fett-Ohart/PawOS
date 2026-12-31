@@ -48,6 +48,7 @@ static UINT g_CardSlot;
 static BOOL g_IsIconThere;
 static WCHAR g_Blocked[MAX_PATH];           /* the balloon is about this one */
 static HICON g_hIconCamera;
+static HICON g_hIconCameraNo;               /* somebody was told no, the camera is off */
 static PAWUI g_Ui;
 static UINT g_HotButton, g_PressedButton;   /* 1: no, 2: yes */
 
@@ -485,7 +486,8 @@ static void UpdateIcon(CSysTray *pSysTray)
         GetProgramName(Slot < MAX_CAMERAS ? g_Cameras[Slot].News.Program : g_Blocked, Name, _countof(Name));
         LoadStringW(g_hInstance, Slot < MAX_CAMERAS ? IDS_CAMERA_ON : IDS_CAMERA_BLOCKED, Format, _countof(Format));
         StringCchPrintfW(Tip, _countof(Tip), Format, Name);
-        pSysTray->NotifyIcon(g_IsIconThere ? NIM_MODIFY : NIM_ADD, ID_ICON_CAMERA, g_hIconCamera, Tip);
+        pSysTray->NotifyIcon(g_IsIconThere ? NIM_MODIFY : NIM_ADD, ID_ICON_CAMERA,
+                             Slot < MAX_CAMERAS ? g_hIconCamera : g_hIconCameraNo, Tip);
     }
     else if (g_IsIconThere)
     {
@@ -594,6 +596,8 @@ HRESULT STDMETHODCALLTYPE Camera_Init(_In_ CSysTray *pSysTray)
     g_hTray = pSysTray->GetHWnd();
     g_hIconCamera = (HICON)LoadImageW(g_hInstance, MAKEINTRESOURCEW(IDI_CAMERA), IMAGE_ICON,
                                       GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    g_hIconCameraNo = (HICON)LoadImageW(g_hInstance, MAKEINTRESOURCEW(IDI_CAMERA_NO), IMAGE_ICON,
+                                        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
     SetTimer(g_hTray, CAMERA_FIND_TIMER_ID, 1000, NULL);
     return S_OK;
 }
@@ -607,7 +611,8 @@ HRESULT STDMETHODCALLTYPE Camera_Shutdown(_In_ CSysTray *pSysTray)
     g_IsIconThere = FALSE;
     PawUi_Free(&g_Ui);
     DestroyIcon(g_hIconCamera);
-    g_hIconCamera = NULL;
+    DestroyIcon(g_hIconCameraNo);
+    g_hIconCamera = g_hIconCameraNo = NULL;
     return S_OK;
 }
 

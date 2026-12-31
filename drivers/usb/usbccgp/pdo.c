@@ -1143,6 +1143,13 @@ PDO_Dispatch(
             return PDO_HandleInternalDeviceControl(DeviceObject, Irp);
         case IRP_MJ_POWER:
             return PDO_HandlePower(DeviceObject, Irp);
+        case IRP_MJ_DEVICE_CONTROL:
+            /* Nobody above wanted it, or they are gone and a program still has the device open */
+            Status = STATUS_INVALID_DEVICE_REQUEST;
+            Irp->IoStatus.Status = Status;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return Status;
         default:
             DPRINT1("PDO_Dispatch Function %x not implemented\n", IoStack->MajorFunction);
             Status = Irp->IoStatus.Status;

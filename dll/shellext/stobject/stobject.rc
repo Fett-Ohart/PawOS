@@ -50,6 +50,7 @@ IDI_MOUSE_R_ACTIVE_L_DOWN ICON "resources/mouse/left_down_right_active.ico"
 
 
 IDI_CAMERA ICON "resources/camera/camera.ico"
+IDI_CAMERA_NO ICON "resources/camera/camera_no.ico"
 
 IDR_SYSTRAY REGISTRY "resources/rgs/systray.rgs"
 

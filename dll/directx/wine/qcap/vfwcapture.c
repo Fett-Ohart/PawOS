@@ -197,6 +197,16 @@ static DWORD WINAPI stream_thread(void *arg)
             if (hr == S_FALSE)
                 continue;
             ERR("The camera is gone, hr %#lx.\n", hr);
+            if (filter->filter.graph)
+            {
+                IMediaEventSink *event_sink;
+
+                if (SUCCEEDED(IFilterGraph_QueryInterface(filter->filter.graph, &IID_IMediaEventSink, (void **)&event_sink)))
+                {
+                    IMediaEventSink_Notify(event_sink, EC_DEVICE_LOST, (LONG_PTR)&filter->filter.IBaseFilter_iface, 0);
+                    IMediaEventSink_Release(event_sink);
+                }
+            }
             break;
         }
         IMediaSample_SetActualDataLength(sample, params.size);
