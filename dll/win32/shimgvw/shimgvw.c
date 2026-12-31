@@ -803,13 +803,23 @@ ZoomWnd_OnDraw(
 
     if (g_pImage == NULL)
     {
-        WCHAR szText[128];
-        LoadStringW(g_hInstance, IDS_NOPREVIEW, szText, _countof(szText));
+        WCHAR szText[512];
+        RECT rcText;
+        PCWSTR pszExt = g_pCurrentFile ? PathFindExtensionW(g_pCurrentFile->FileName) : L"";
+        BOOL bHeic = !_wcsicmp(pszExt, L".heic") || !_wcsicmp(pszExt, L".heif");
+
+        /* An iPhone picture isn't broken, so say what helps */
+        if (!bHeic || !LoadStringW(g_hInstance, IDS_NOHEIC, szText, _countof(szText)))
+            LoadStringW(g_hInstance, IDS_NOPREVIEW, szText, _countof(szText));
 
         SelectObject(hdcMem, GetStockFont(DEFAULT_GUI_FONT));
         OffsetRect(&rcClient, -prcPaint->left, -prcPaint->top);
-        DrawTextW(hdcMem, szText, -1, &rcClient, DT_SINGLELINE | DT_CENTER | DT_VCENTER |
-                                                 DT_NOPREFIX);
+        InflateRect(&rcClient, -8, 0);
+        rcText = rcClient;
+        DrawTextW(hdcMem, szText, -1, &rcText, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+        OffsetRect(&rcText, (rcClient.left + rcClient.right - rcText.right - rcText.left) / 2,
+                   max(0, (rcClient.bottom - rcClient.top - (rcText.bottom - rcText.top)) / 2));
+        DrawTextW(hdcMem, szText, -1, &rcText, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
     }
     else
     {
