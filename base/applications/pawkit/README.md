@@ -12,6 +12,7 @@ Small comforts, in two programs. All of it is our own code, and nothing here goe
 | Win+Shift+Z | Packs: saves which programs and folders are open and where, and opens them all again. A pack can sit on the desktop, and the search box finds it by name. |
 | Shift while dragging a window | Drops it into the layout used last. |
 | F2 with several files selected | Renames them all: a pattern with numbers, replacing words, big and small letters. Shows every new name first and can undo. |
+| The speaker beside the clock | A slider for the whole PC and one for each program that plays something. A click on the picture mutes it, the wheel and the arrow keys work too. |
 | Right-click, "Color tag" | Colored dots on files and folders, seven colors, each with a name of your own if you like. Type a color's name into the search box to see everything that has it. |
 | Right-click pictures, "Make smaller copies" | Copies with fewer dots in a folder beside them, without the notes a camera hides in photos. |
 

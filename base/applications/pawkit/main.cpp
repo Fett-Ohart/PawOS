@@ -20,6 +20,7 @@
 #include "zones.h"
 #include "renamebox.h"
 #include "pack.h"
+#include "volume.h"
 
 #define WM_DRIVE_READ   (WM_APP + 100)
 #define WM_ANSWER       (WM_APP + 101)
@@ -72,6 +73,10 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
     {
         case PAWKIT_OPEN_FIND:
             Find_Toggle();
+            return 0;
+
+        case PAWKIT_OPEN_VOLUME:
+            Volume_Toggle();
             return 0;
 
         case WM_HOTKEY:
@@ -196,6 +201,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int)
     Clip_Init(hwnd);
     Shot_Init();
     Zones_Init();
+    Volume_Init();
     s_hwndNextViewer = SetClipboardViewer(hwnd);
     RegisterHotKey(hwnd, HOTKEY_CLIP, MOD_WIN, 'V');
     RegisterHotKey(hwnd, HOTKEY_SHOT, MOD_WIN | MOD_SHIFT, 'S');

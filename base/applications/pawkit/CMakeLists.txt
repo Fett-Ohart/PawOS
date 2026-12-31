@@ -8,6 +8,7 @@ list(APPEND SOURCE
     pack.cpp
     rename.cpp
     shot.cpp
+    volume.cpp
     zones.cpp
     precomp.h)
 
@@ -15,7 +16,8 @@ add_executable(pawkit ${SOURCE} pawkit.rc)
 target_link_libraries(pawkit uuid cppstl)
 set_target_cpp_properties(pawkit WITH_EXCEPTIONS)
 set_module_type(pawkit win32gui UNICODE)
-add_delay_importlibs(pawkit gdiplus)
+add_delay_importlibs(pawkit gdiplus version winmm)
+add_dependencies(pawkit psdk)
 add_importlibs(pawkit advapi32 user32 gdi32 shell32 shlwapi comctl32 ole32 msvcrt kernel32 ntdll)
 add_pch(pawkit precomp.h SOURCE)
 add_cd_file(TARGET pawkit DESTINATION reactos/system32 FOR all)
