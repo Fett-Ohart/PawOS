@@ -44,7 +44,8 @@ class Stick:
 
     # the virtual PC's side
     def send(self, kind, number, body): 
-        if self.w: self.w.write(struct.pack('<III', kind, len(body), number) + body)
+        if self.w: self.w.write(struct.pack('<III' if kind == HELLO or not self.long else '<IIQ', kind, len(body), number) + body)
+    def bulk(self, number, address, status, length, data=b''): self.send(BULK, number, struct.pack('<BBHI', address, status, length & 65535, 0) + (struct.pack('<H', length >> 16) if self.long else b'') + data)
     def note(self, *a):
         if os.environ.get('STICK'): self.log(f'{time.time() % 1000:.3f}', *a, flush=True)
     def count(self, what, n): self.counts[what] = self.counts.get(what, 0) + n
@@ -63,7 +64,7 @@ class Stick:
                 else:
                     self.data.pop(0)
                     self.end = len(part) == room and room % 64 == 0  # the PC can't tell yet that this was all
-            self.send(BULK, number, struct.pack('<BBHI', 0x82, OK, len(part), 0) + part)
+            self.bulk(number, 0x82, OK, len(part), part)
             self.count('bytes in', len(part))
 
     def control(self, number, request, kind, value, index, length, data):
@@ -98,26 +99,29 @@ class Stick:
         self.send(INTERFACES, 0, struct.pack('<I', 2) + bytes([0, 1] + [0] * 30) + bytes([0xE0] * 2 + [0] * 30) + bytes([1] * 2 + [0] * 30) * 2)
 
     async def talk(self, r, w):
-        self.w = w; self.clear()
-        self.send(HELLO, 0, b'pawos btstick'.ljust(64, b'\0') + struct.pack('<I', 1 << 1 | 1 << 4))
-        self.show()
-        self.send(CONNECT, 0, struct.pack('<BBBBHHH', 1, 0xE0, 1, 1, *self.ids, 0x100))
-        self.log('stick: plugged in', flush=True)
+        self.w = w; self.long = False; self.clear()
+        self.send(HELLO, 0, b'pawos btstick'.ljust(64, b'\0') + struct.pack('<I', 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6))  # long numbers and lengths: USB 3 controllers want them
         try:
             while True:
-                kind, length, number = struct.unpack('<III', await r.readexactly(12))
+                kind, length, number = struct.unpack('<IIQ' if self.long else '<III', await r.readexactly(16 if self.long else 12))
                 b = await r.readexactly(length)
-                if kind == CONTROL:
+                if kind == HELLO:
+                    self.long = bool(struct.unpack_from('<I', b.ljust(68, b'\0'), 64)[0] & 1 << 5)
+                    self.show()
+                    self.send(CONNECT, 0, struct.pack('<BBBBHHH', 1, 0xE0, 1, 1, *self.ids, 0x100))
+                    self.log('stick: plugged in', flush=True)
+                elif kind == CONTROL:
                     _, request, how, _, value, index, n = struct.unpack_from('<BBBBHHH', b)
                     self.control(number, request, how, value, index, n, b[10:])
                 elif kind == BULK:
                     address, _, n, _ = struct.unpack_from('<BBHI', b)
+                    if self.long: n += struct.unpack_from('<H', b, 8)[0] << 16
                     if address & 128: self.wants.append((number, n)); self.flow()
-                    else: self.bulk_out(b[8:]); self.send(BULK, number, struct.pack('<BBHI', address, OK, n, 0))
+                    else: self.bulk_out(b[10 if self.long else 8:]); self.bulk(number, address, OK, n)
                 elif kind == CANCEL:
                     if any(x == number for x, _ in self.wants):
                         self.wants = [x for x in self.wants if x[0] != number]
-                        self.send(BULK, number, struct.pack('<BBHI', 0x82, CANCELLED, 0, 0))
+                        self.bulk(number, 0x82, CANCELLED, 0)
                 elif kind == RESET: self.clear(); self.log('stick: reset', flush=True)
                 elif kind in (SET_CONFIG, GET_CONFIG):
                     if kind == SET_CONFIG: self.configured = b[0]; self.alt = [0, 0]; self.show()
