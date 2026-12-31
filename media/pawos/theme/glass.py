@@ -358,6 +358,7 @@ def paint(L, out, save, load):
         im.alpha_composite(orb.convert('RGBa').resize((24, 24), Image.LANCZOS).convert('RGBA'), (7, 6))
         go.append(im)
     put('STARTBUTTON', stack(go))
+    stack(go).save(out / 'NORMAL_STARTBUTTON.png')  # builds for newer Windows versions take this one
 
     for n, wide in (('SHOWDESKTOP', False), ('SHOWDESKTOPVERTICAL', True)):  # normal, pointer on it, pressed
         w, h = load(out / f'NORMAL_{n}.bmp').size
