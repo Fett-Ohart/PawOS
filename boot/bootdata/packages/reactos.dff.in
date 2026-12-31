@@ -124,6 +124,7 @@ Signature = "$Windows NT$"
 ; The credits: one text file for each open source project
 109 = credits
 110 = credits\licenses
+111 = credits\pictures
 
 .InfEnd
 
