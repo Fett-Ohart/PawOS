@@ -57,11 +57,17 @@ typedef NTSTATUS (*PFNCREATEMINIPORT)(
 #define HDA_VERB_SET_POWER_STATE        0x705
 #define HDA_VERB_SET_CHANNEL_STREAMID   0x706
 #define HDA_VERB_SET_PIN_WIDGET_CONTROL 0x707
+#define HDA_VERB_SET_UNSOLICITED_ENABLE 0x708
+#define HDA_VERB_SET_PIN_SENSE          0x709
 #define HDA_VERB_SET_EAPD_BTLENABLE     0x70c
+#define HDA_VERB_GET_PIN_SENSE          0xf09
 
 /* 4-bit verbs (16-bit payload) */
 #define HDA_VERB16_SET_STREAM_FORMAT    0x2
 #define HDA_VERB16_SET_AMP_GAIN_MUTE    0x3
+#define HDA_VERB16_SET_PROC_COEF        0x4
+#define HDA_VERB16_SET_COEF_INDEX       0x5
+#define HDA_VERB16_GET_PROC_COEF        0xc
 
 /* Parameters (payload of GET_PARAMETERS) */
 #define HDA_PAR_VENDOR_ID           0x00
@@ -86,6 +92,7 @@ typedef NTSTATUS (*PFNCREATEMINIPORT)(
 #define HDA_WCAP_OUT_AMP            (1u << 2)
 #define HDA_WCAP_AMP_OVRD           (1u << 3)
 #define HDA_WCAP_FORMAT_OVRD        (1u << 4)
+#define HDA_WCAP_UNSOL_CAP          (1u << 7)
 #define HDA_WCAP_CONN_LIST          (1u << 8)
 #define HDA_WCAP_DIGITAL            (1u << 9)
 #define HDA_WCAP_POWER              (1u << 10)
@@ -103,6 +110,7 @@ typedef NTSTATUS (*PFNCREATEMINIPORT)(
 #define HDA_WID_VENDOR              0xf
 
 /* Pin capabilities */
+#define HDA_PINCAP_TRIG_REQ         (1u << 1)
 #define HDA_PINCAP_PRES_DETECT      (1u << 2)
 #define HDA_PINCAP_HP_DRV           (1u << 3)
 #define HDA_PINCAP_OUT              (1u << 4)
@@ -113,6 +121,8 @@ typedef NTSTATUS (*PFNCREATEMINIPORT)(
 #define HDA_AMPCAP_OFFSET(caps)     (((caps) >> 0) & 0x7f)
 #define HDA_AMPCAP_NUM_STEPS(caps)  (((caps) >> 8) & 0x7f)
 #define HDA_AMPCAP_STEP_SIZE(caps)  (((caps) >> 16) & 0x7f)
+/* one step in 16.16 dB */
+#define HDA_AMP_STEP_DB(caps)       (((LONG)HDA_AMPCAP_STEP_SIZE(caps) + 1) * 0x4000)
 #define HDA_AMPCAP_MUTE             (1u << 31)
 
 /* SET_AMP_GAIN_MUTE payload bits */
@@ -132,6 +142,10 @@ typedef NTSTATUS (*PFNCREATEMINIPORT)(
 /* EAPD/BTL enable bits */
 #define HDA_EAPDBTL_EAPD            (1u << 1)
 
+/* Answers of GET_PIN_SENSE, and what makes a pin send messages */
+#define HDA_PINSENSE_PRESENT        (1u << 31)
+#define HDA_UNSOL_ENABLED           (1u << 7)
+
 /* Power states */
 #define HDA_PWRST_D0                0x00
 #define HDA_PWRST_D3                0x03
@@ -139,6 +153,9 @@ typedef NTSTATUS (*PFNCREATEMINIPORT)(
 /* Configuration default fields */
 #define HDA_DEFCFG_DEVICE(cfg)      (((cfg) >> 20) & 0xf)
 #define HDA_DEFCFG_PORT_CONN(cfg)   (((cfg) >> 30) & 0x3)
+
+#define HDA_DEFCFG_MISC(cfg)        (((cfg) >> 8) & 0xf)
+#define HDA_DEFCFG_NO_PRESENCE      (1u << 0)
 
 /* Default device types */
 #define HDA_JACK_LINE_OUT           0x0
@@ -160,6 +177,12 @@ typedef NTSTATUS (*PFNCREATEMINIPORT)(
 #define HDA_MAX_PATH_LENGTH         8
 #define HDA_MAX_CONNECTIONS         32
 #define HDA_MAX_WIDGETS             128
+#define HDA_MAX_OUTPUTS             8
+#define HDA_MAX_INPUTS              4
+
+/* where the volume starts, 16.16 dB */
+#define HDA_START_VOLUME_DB         (-14 * 0x10000)
+#define HDA_START_CAPTURE_DB        (12 * 0x10000)
 
 /* most negative value the volume property can carry */
 #define HDA_PROP_MOST_NEGATIVE      ((LONG)0x80000000)
@@ -173,6 +196,33 @@ typedef struct _HDA_WIDGET
     USHORT ConnCount;
     UCHAR Connections[HDA_MAX_CONNECTIONS];
 } HDA_WIDGET, *PHDA_WIDGET;
+
+/* a place where sound comes out: [0] = pin ... [PathLength-1] = DAC */
+typedef struct _HDA_OUTPUT
+{
+    UCHAR Path[HDA_MAX_PATH_LENGTH];
+    ULONG PathLength;
+    UCHAR Pin;
+    UCHAR Dac;
+    UCHAR Device;       /* HDA_JACK_... */
+    UCHAR VolumeNid;    /* 0: none */
+    UCHAR MuteNid;      /* 0: none */
+    ULONG VolumeCaps;
+    ULONG MuteCaps;
+    BOOLEAN CanSense;
+    BOOLEAN Plugged;
+    BOOLEAN Silent;     /* something else is plugged in */
+} HDA_OUTPUT, *PHDA_OUTPUT;
+
+/* a microphone: [0] = ADC ... [PathLength-1] = pin */
+typedef struct _HDA_INPUT
+{
+    UCHAR Path[HDA_MAX_PATH_LENGTH];
+    UCHAR Index[HDA_MAX_PATH_LENGTH];   /* which connection leads to the next */
+    ULONG PathLength;
+    UCHAR Pin;
+    BOOLEAN CanSense;
+} HDA_INPUT, *PHDA_INPUT;
 
 /*****************************************************************************
  * IHDACodec
@@ -195,33 +245,52 @@ DECLARE_INTERFACE_(IHDACodec, IUnknown)
 
     STDMETHOD_(PHDAUDIO_BUS_INTERFACE, GetBusInterface)( THIS ) PURE;
 
-    /* program converter stream/channel and format for the render path */
+    STDMETHOD_(UCHAR, GetCodecAddress)( THIS ) PURE;
+
+    /* program converter stream/channel and format for all outputs */
     STDMETHOD_(NTSTATUS, SetRenderStream)( THIS_
         IN UCHAR StreamId,
         IN USHORT ConverterFormat) PURE;
 
-    /* does the render path have a controllable output amplifier? */
-    STDMETHOD_(BOOLEAN, HasVolumeControl)( THIS ) PURE;
+    /* is there a microphone? */
+    STDMETHOD_(BOOLEAN, HasCapture)( THIS ) PURE;
+
+    STDMETHOD_(NTSTATUS, SetCaptureStream)( THIS_
+        IN UCHAR StreamId,
+        IN USHORT ConverterFormat) PURE;
+
+    /* is there an amplifier with steps? */
+    STDMETHOD_(BOOLEAN, HasVolumeControl)( THIS_
+        IN BOOLEAN Capture) PURE;
 
     /* volume range in 16.16 fixed point dB */
     STDMETHOD_(void, GetVolumeRange)( THIS_
+        IN BOOLEAN Capture,
         OUT PLONG Minimum,
         OUT PLONG Maximum,
         OUT PLONG Step) PURE;
 
+    /* Channel: 0, 1, or MAXULONG for both */
     STDMETHOD_(NTSTATUS, SetVolume)( THIS_
+        IN BOOLEAN Capture,
         IN ULONG Channel,
         IN LONG Level) PURE;
 
-    STDMETHOD_(NTSTATUS, GetVolume)( THIS_
-        IN ULONG Channel,
-        OUT PLONG Level) PURE;
+    STDMETHOD_(LONG, GetVolume)( THIS_
+        IN BOOLEAN Capture,
+        IN ULONG Channel) PURE;
 
-    STDMETHOD_(NTSTATUS, SetMute)( THIS_
+    STDMETHOD_(void, SetMute)( THIS_
+        IN BOOLEAN Capture,
         IN BOOL Mute) PURE;
 
-    STDMETHOD_(NTSTATUS, GetMute)( THIS_
-        OUT PBOOL Mute) PURE;
+    STDMETHOD_(BOOL, GetMute)( THIS_
+        IN BOOLEAN Capture) PURE;
+
+    /* what's known about output number Index, FALSE after the last one */
+    STDMETHOD_(BOOLEAN, GetOutputJack)( THIS_
+        IN ULONG Index,
+        OUT PKSJACK_DESCRIPTION Jack) PURE;
 };
 
 typedef IHDACodec *PHDACODEC;

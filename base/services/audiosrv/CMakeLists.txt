@@ -7,8 +7,13 @@ list(APPEND SOURCE
     pnp.c
     remember.c
     services.c
+    surround.c
     audiosrv.h
-    remember.h)
+    remember.h
+    surround.h)
+
+set_source_files_properties(audiosrv.rc PROPERTIES OBJECT_DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/surround/sadie-ii-d1.f32)
 
 add_executable(audiosrv ${SOURCE} audiosrv.rc)
 set_module_type(audiosrv win32cui UNICODE)
