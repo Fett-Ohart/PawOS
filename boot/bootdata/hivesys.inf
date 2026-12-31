@@ -2158,6 +2158,15 @@ HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","ImagePath",0x00020000,"system32
 HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","Group",0x00000000,"NDIS"
 HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","DisplayName",0x00000000,"Atheros AR9485 Wireless Network Adapter"
 
+; Overpaw helper: changes the graphics card, and puts it back whatever crashes
+HKLM,"SYSTEM\CurrentControlSet\Services\OverpawHelper","Description",0x00000000,"Changes the graphics card's settings for Overpaw, and puts them back if something crashes."
+HKLM,"SYSTEM\CurrentControlSet\Services\OverpawHelper","DisplayName",0x00000000,"Overpaw helper"
+HKLM,"SYSTEM\CurrentControlSet\Services\OverpawHelper","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\OverpawHelper","ImagePath",0x00020000,"%SystemRoot%\system32\overpawhelper.exe"
+HKLM,"SYSTEM\CurrentControlSet\Services\OverpawHelper","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\OverpawHelper","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\OverpawHelper","Type",0x00010001,0x00000010
+
 ; Base Filtering Engine (BFE) - stub, dev-nt6-1 branch
 HKLM,"SYSTEM\CurrentControlSet\Services\BFE","DisplayName",0x00000000,"Base Filtering Engine"
 HKLM,"SYSTEM\CurrentControlSet\Services\BFE","Description",0x00000000,"Manages WFP filters and callouts. Stub — accepts filter add/delete but never evaluates them."

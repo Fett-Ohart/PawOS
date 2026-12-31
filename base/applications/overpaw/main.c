@@ -67,7 +67,7 @@ static float bar(float w, float h)
     {
         if (ModeBack)
             mode_back();
-        else if (!engine_undo(&c->engine))
+        else if (!tune_undo(c))
             say("%s", c->engine.error);
     }
     if (ui_button(x - 200, y + 5, 90, "Keep", MAIN))
@@ -75,7 +75,7 @@ static float bar(float w, float h)
         if (ModeBack)
             mode_keep();
         else
-            say(engine_keep(&c->engine, at_start) ? "Kept. \"As it came\" on the page Tuning undoes it." : "%s", c->engine.error);
+            say(tune_keep(c, at_start) ? "Kept. \"As it came\" on the page Tuning undoes it." : "%s", c->engine.error);
     }
     if (!ModeBack && w > 900)
     {

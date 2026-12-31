@@ -44,11 +44,12 @@ typedef struct CARD
 {
     char name[64];
     BOOL pretend, maker; /* maker: runs on AMD's or NVIDIA's own driver */
+    BOOL helped;         /* a real card that the helper can change */
     int vendor, bus;
     HANDLE device;
     FILES files;
     STORE store;
-    ENGINE engine;
+    ENGINE engine; /* a real card's is a copy of the one in the helper, see link.c */
     PRETEND p;
     READING r;
     TOLD told; /* maker: everything else that driver says */
@@ -79,6 +80,18 @@ double metric_top(int m); /* the top of its graph */
 /* May settings of this card be tried? If not, `why` says why. */
 BOOL card_tunable(const CARD *c, const char **why);
 double seconds(void);
+
+/* ---- link.c: changing a card, here or through the helper; like the engine_* functions ---- */
+
+int tune_try(CARD *c, const SETTINGS *s, int length);
+int tune_keep(CARD *c, int at_start);
+int tune_undo(CARD *c);
+int tune_stock(CARD *c);
+int tune_game(CARD *c, const SETTINGS *s);
+int tune_game_over(CARD *c);
+void tune_tick(CARD *c); /* once a second */
+const char *link_why(void); /* why the helper can't be used */
+void link_close(void);
 
 typedef struct TEST
 {

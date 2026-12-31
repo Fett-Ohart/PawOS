@@ -142,17 +142,54 @@ BOOL drivers_look(void)
     return other;
 }
 
-const char *driver_words(const FOUND *d)
+/* System32 first; some drivers keep the file only in their own folder, beside the driver. Nowhere else. */
+HMODULE maker_library(const WCHAR *name, int vendor)
 {
-    switch (d->driver)
+    WCHAR path[MAX_PATH], image[MAX_PATH], key[160], *p;
+    HMODULE dll;
+    HKEY k;
+    int i;
+    UINT n = GetSystemDirectoryW(path, MAX_PATH - 40);
+
+    wsprintfW(path + n, L"\\%s", name);
+    dll = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    for (i = 0; i < FoundCount && !dll; i++)
     {
-        case DRIVER_OURS:
-            return "the open Linux driver, running in PawOS";
-        case DRIVER_MAKER:
-            return f("%s's own driver %s", maker_name(d->vendor), d->version);
-        case DRIVER_ASLEEP:
-            return d->problem ? f("%s's own driver %s, installed but not running (code %d)", maker_name(d->vendor), d->version, d->problem)
-                              : f("%s's own driver %s, installed but not running", maker_name(d->vendor), d->version);
+        DWORD size = sizeof(image) - sizeof(WCHAR), type;
+        if (Found[i].vendor != vendor || Found[i].driver != DRIVER_MAKER)
+            continue;
+        wsprintfW(key, L"SYSTEM\\CurrentControlSet\\Services\\%s", Found[i].service);
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &k) != ERROR_SUCCESS)
+            continue;
+        ZeroMemory(image, sizeof(image));
+        if (RegQueryValueExW(k, L"ImagePath", NULL, &type, (BYTE *)image, &size) == ERROR_SUCCESS)
+        {
+            /* \SystemRoot\System32\DriverStore\FileRepository\...\nvlddmkm.sys, or System32\... */
+            const WCHAR *from = image;
+            if (!_wcsnicmp(from, L"\\SystemRoot\\", 12))
+                from += 12;
+            p = wcsrchr(image, '\\');
+            if (p && !_wcsnicmp(from, L"System32\\", 9) && !wcsstr(from, L".."))
+            {
+                p[0] = 0;
+                n = GetWindowsDirectoryW(path, MAX_PATH - 1);
+                if (n + lstrlenW(from) + lstrlenW(name) + 3 < MAX_PATH)
+                {
+                    wsprintfW(path + n, L"\\%s\\%s", from, name);
+                    dll = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+                }
+            }
+        }
+        RegCloseKey(k);
     }
-    return "only the plain screen driver";
+    return dll;
+}
+
+/* Under which name a card on the open driver is remembered: the same in the window and in the helper. */
+void card_section(WCHAR *section, const FILES *f, int number)
+{
+    char who[96];
+    card_text(f, "unique_id", who, 17);
+    who[strcspn(who, "\r\n]\\")] = 0;
+    wsprintfW(section, L"Card%d %S", number, who);
 }

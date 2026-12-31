@@ -24,7 +24,10 @@ typedef struct SETTINGS
     int fan[FAN_POINTS][2]; /* hotspot temperature, fan percent; rising */
 } SETTINGS;
 
-typedef struct RANGE { int ok, lo, hi, stock; } RANGE;
+/* rel: counted from what the card does by itself, as in "+100 MHz" or "-6 %"; stock is 0 then. */
+typedef struct RANGE { int ok, lo, hi, stock, rel; } RANGE;
+
+enum { FAN_NO, FAN_US, FAN_CARD }; /* who follows an own curve: nobody, this engine every second, the card itself */
 
 typedef struct LIMITS
 {

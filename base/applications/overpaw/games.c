@@ -329,12 +329,12 @@ void games_tick(int second)
     }
     if (c && set && !c->engine.in_game && !c->engine.pending && !c->engine.trouble)
     {
-        if (engine_game(&c->engine, &Sets[set - 1].s))
+        if (tune_game(c, &Sets[set - 1].s))
             say("Game on: the card runs \"%s\" now.", Sets[set - 1].name);
     }
     else if (c && !set && c->engine.in_game)
     {
-        engine_game_over(&c->engine);
+        tune_game_over(c);
         say("Game over: the card is back to what it ran before.");
     }
 }
