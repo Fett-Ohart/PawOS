@@ -75,6 +75,69 @@ SystemSetTime(LPSYSTEMTIME lpSystemTime)
 
 
 /*
+ * The clock in the PC can hold the local time (Windows) or UTC (Linux). If it was read
+ * the wrong way, our time is off by exactly the time zone. Then switch to the other way,
+ * so that PawOS and a second system on the same PC don't keep changing it for each other.
+ */
+static VOID
+CheckHardwareClock(LONGLONG llNew)
+{
+    TIME_ZONE_INFORMATION Tz;
+    FILETIME ftNow;
+    LARGE_INTEGER li;
+    LONGLONG llOff, llBias;
+    DWORD dwUtc = 0, dwNew, cbData = sizeof(dwUtc);
+    HKEY hKey;
+
+    switch (GetTimeZoneInformation(&Tz))
+    {
+        case TIME_ZONE_ID_INVALID:
+            return;
+        case TIME_ZONE_ID_DAYLIGHT:
+            llBias = Tz.Bias + Tz.DaylightBias;
+            break;
+        case TIME_ZONE_ID_STANDARD:
+            llBias = Tz.Bias + Tz.StandardBias;
+            break;
+        default:
+            llBias = Tz.Bias;
+            break;
+    }
+    llBias *= 60;
+    if (llBias == 0)
+        return;
+
+    GetSystemTimeAsFileTime(&ftNow);
+    li.LowPart = ftNow.dwLowDateTime;
+    li.HighPart = ftNow.dwHighDateTime;
+    llOff = (li.QuadPart - llNew) / 10000000;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation",
+                      0,
+                      KEY_QUERY_VALUE | KEY_SET_VALUE,
+                      &hKey) != ERROR_SUCCESS)
+    {
+        return;
+    }
+
+    if (RegQueryValueExW(hKey, L"RealTimeIsUniversal", NULL, NULL, (LPBYTE)&dwUtc, &cbData) != ERROR_SUCCESS)
+        dwUtc = 0;
+
+    /* Local time taken for UTC is behind by the bias, UTC taken for local time is ahead */
+    llOff -= dwUtc ? -llBias : llBias;
+    if (llOff > -180 && llOff < 180)
+    {
+        dwNew = !dwUtc;
+        DPRINT1("The PC's clock holds %s\n", dwNew ? "UTC" : "the local time");
+        RegSetValueExW(hKey, L"RealTimeIsUniversal", 0, REG_DWORD, (LPBYTE)&dwNew, sizeof(dwNew));
+    }
+
+    RegCloseKey(hKey);
+}
+
+
+/*
  * NTP servers state the number of seconds passed since
  * 1st Jan, 1900. The time returned from the server
  * needs adding to that date to get the current Gregorian time
@@ -105,6 +168,8 @@ UpdateSystemTime(ULONG ulTime)
     li = *(LARGE_INTEGER *)&ftNew;
     li.QuadPart += (LONGLONG)10000000 * ulTime;
     ftNew = * (FILETIME *)&li;
+
+    CheckHardwareClock(li.QuadPart);
 
     /* Convert back to a system time */
     if (!FileTimeToSystemTime(&ftNew, &stNew))
@@ -239,6 +304,8 @@ W32TmServiceMain(DWORD argc, LPWSTR *argv)
 {
     LONG error;
     DWORD dwInterval;
+    DWORD dwWait;
+    DWORD dwRetry = W32TIME_FIRST_RETRY;
     HKEY hKey;
     WCHAR szData[8];
     DWORD cbData;
@@ -286,6 +353,7 @@ W32TmServiceMain(DWORD argc, LPWSTR *argv)
     {
         /* The default is NoSync */
         bNoSync = TRUE;
+        dwWait = dwInterval;
 
         /* TODO: Use RegNotifyChangeKeyValue() when implemented */
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
@@ -304,8 +372,20 @@ W32TmServiceMain(DWORD argc, LPWSTR *argv)
         if (!bNoSync)
         {
             error = SetTime();
-            if (error != ERROR_SUCCESS)
+            if (error == ERROR_SUCCESS)
             {
+                dwRetry = W32TIME_FIRST_RETRY;
+            }
+            else
+            {
+                /*
+                 * Most often the network isn't up yet: this service starts before
+                 * it, and Wi-Fi waits for its password. Don't leave the clock wrong
+                 * for hours (secure web pages don't open then), try again soon.
+                 */
+                dwWait = min(dwRetry, dwInterval);
+                dwRetry = min(dwRetry * 2, W32TIME_LAST_RETRY);
+
                 DPRINT("W32Time Service failed to set clock: 0x%08lX\n", error);
 #if 0
                 /*
@@ -321,7 +401,7 @@ W32TmServiceMain(DWORD argc, LPWSTR *argv)
             }
         }
 
-        if (WaitForSingleObject(hStopEvent, dwInterval * 1000) == WAIT_OBJECT_0)
+        if (WaitForSingleObject(hStopEvent, dwWait * 1000) == WAIT_OBJECT_0)
         {
             CloseHandle(hStopEvent);
             hStopEvent = NULL;
