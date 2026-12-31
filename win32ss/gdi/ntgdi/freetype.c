@@ -1334,7 +1334,13 @@ FontLink_Create(
     SubstituteFontRecurse(&lf);
     DPRINT("lfFaceName: %S\n", lf.lfFaceName);
 
-    if (RtlEqualMemory(plfBase, &lf, sizeof(lf)) || FontLink_Chain_FindLink(pChain, &lf))
+    // A link names its font. What the program wants of its own font doesn't count here: with a
+    // fixed pitch, for instance, any other fixed font would beat the one with the right name.
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lf.lfOutPrecision = OUT_DEFAULT_PRECIS;
+    lf.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
+
+    if (_wcsicmp(plfBase->lfFaceName, lf.lfFaceName) == 0 || FontLink_Chain_FindLink(pChain, &lf))
         return NULL; // Already exists
 
     pLink = ExAllocatePoolZero(PagedPool, sizeof(FONTLINK), TAG_FONT);
@@ -5980,10 +5986,18 @@ GetFontPenalty(const LOGFONTW *               LogFont,
     BOOL    fNeedScaling = FALSE;
     const BYTE UserCharSet = IntCharSetFromLangID(gusLanguageID);
     const TEXTMETRICW * TM = &Otm->otmTextMetrics;
-    WCHAR* ActualNameW;
+    BOOL fNamed;
 
     ASSERT(Otm);
     ASSERT(LogFont);
+
+    /* The localized family name or the localized full name. Who asks for a font by its name gets it,
+       even if it isn't of the pitch, family or width that they believe it to be. */
+    fNamed = LogFont->lfFaceName[0] != UNICODE_NULL &&
+             (_wcsicmp(LogFont->lfFaceName,
+                       (WCHAR*)((ULONG_PTR)Otm + (ULONG_PTR)Otm->otmpFamilyName)) == 0 ||
+              _wcsicmp(LogFont->lfFaceName,
+                       (WCHAR*)((ULONG_PTR)Otm + (ULONG_PTR)Otm->otmpFaceName)) == 0);
 
     /* FIXME: IntSizeSynth Penalty 20 */
     /* FIXME: SmallPenalty Penalty 1 */
@@ -6045,7 +6059,7 @@ GetFontPenalty(const LOGFONTW *               LogFont,
     Byte = (LogFont->lfPitchAndFamily & 0x0F);
     if (Byte == DEFAULT_PITCH)
         Byte = VARIABLE_PITCH;
-    if (Byte == FIXED_PITCH)
+    if (Byte == FIXED_PITCH && !fNamed)
     {
         if (TM->tmPitchAndFamily & _TMPF_VARIABLE_PITCH)
         {
@@ -6077,34 +6091,16 @@ GetFontPenalty(const LOGFONTW *               LogFont,
         }
     }
 
-    ActualNameW = (WCHAR*)((ULONG_PTR)Otm + (ULONG_PTR)Otm->otmpFamilyName);
-
-    if (LogFont->lfFaceName[0] != UNICODE_NULL)
+    if (LogFont->lfFaceName[0] != UNICODE_NULL && !fNamed)
     {
-        BOOL Found = FALSE;
-
-        /* localized family name */
-        if (!Found)
-        {
-            Found = (_wcsicmp(LogFont->lfFaceName, ActualNameW) == 0);
-        }
-        /* localized full name */
-        if (!Found)
-        {
-            ActualNameW = (WCHAR*)((ULONG_PTR)Otm + (ULONG_PTR)Otm->otmpFaceName);
-            Found = (_wcsicmp(LogFont->lfFaceName, ActualNameW) == 0);
-        }
-        if (!Found)
-        {
-            /* FaceName Penalty 10000 */
-            /* Requested a face name, but the candidate's face name
-               does not match. */
-            GOT_PENALTY("FaceName", 10000);
-        }
+        /* FaceName Penalty 10000 */
+        /* Requested a face name, but the candidate's face name
+           does not match. */
+        GOT_PENALTY("FaceName", 10000);
     }
 
     Byte = (LogFont->lfPitchAndFamily & 0xF0);
-    if (Byte != FF_DONTCARE)
+    if (Byte != FF_DONTCARE && !fNamed)
     {
         if (Byte != (TM->tmPitchAndFamily & 0xF0))
         {
@@ -6114,7 +6110,7 @@ GetFontPenalty(const LOGFONTW *               LogFont,
         }
     }
 
-    if ((TM->tmPitchAndFamily & 0xF0) == FF_DONTCARE)
+    if ((TM->tmPitchAndFamily & 0xF0) == FF_DONTCARE && !fNamed)
     {
         /* FamilyUnknown Penalty 8000 */
         /* Requested a family, but the candidate has no family. */
@@ -6190,7 +6186,8 @@ GetFontPenalty(const LOGFONTW *               LogFont,
             /* Width Penalty 50 */
             /* Requested a nonzero width, but the candidate's width
                doesn't match. Penalty * width difference */
-            GOT_PENALTY("Width", 50 * labs(LogFont->lfWidth - TM->tmAveCharWidth));
+            if (!fNamed)
+                GOT_PENALTY("Width", 50 * labs(LogFont->lfWidth - TM->tmAveCharWidth));
 
             if (!(TM->tmPitchAndFamily & (TMPF_TRUETYPE | TMPF_VECTOR)))
                 fNeedScaling = TRUE;
@@ -6305,7 +6302,8 @@ GetFontPenalty(const LOGFONTW *               LogFont,
         DPRINT("WARNING: Penalty:%ld < 200: RequestedNameW:%ls, "
             "ActualNameW:%ls, lfCharSet:%d, lfWeight:%ld, "
             "tmCharSet:%d, tmWeight:%ld\n",
-            Penalty, LogFont->lfFaceName, ActualNameW,
+            Penalty, LogFont->lfFaceName,
+            (WCHAR*)((ULONG_PTR)Otm + (ULONG_PTR)Otm->otmpFamilyName),
             LogFont->lfCharSet, LogFont->lfWeight,
             TM->tmCharSet, TM->tmWeight);
     }

@@ -703,7 +703,8 @@ IntImmProcessKey(
             {
                 if (uMsg == WM_SYSKEYDOWN || uMsg == WM_SYSKEYUP)
                 {
-                    if (uVirtualKey != VK_MENU && uVirtualKey != VK_F10)
+                    /* Alt+` switches Japanese typing on and off on a US keyboard */
+                    if (uVirtualKey != VK_MENU && uVirtualKey != VK_F10 && uVirtualKey != VK_OEM_3)
                         return 0;
                 }
 

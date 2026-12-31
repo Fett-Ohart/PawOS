@@ -5461,7 +5461,15 @@ LRESULT WINAPI EditWndProc_common( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 	case WM_IME_COMPOSITION:
 		EDIT_EM_ReplaceSel(es, TRUE, NULL, 0, TRUE, TRUE);
 		if ((lParam & GCS_RESULTSTR) && (es->ime_status & EIMES_GETCOMPSTRATONCE))
+#ifdef __REACTOS__
+		{
 			EDIT_ImeComposition(hwnd, lParam, es);
+			/* It's in the text now, so it must not come again as WM_CHAR */
+			lParam &= ~GCS_RESULTSTR;
+		}
+#else
+			EDIT_ImeComposition(hwnd, lParam, es);
+#endif
 		return DefWindowProcW(hwnd, msg, wParam, lParam);
 
 	case WM_IME_SELECT:

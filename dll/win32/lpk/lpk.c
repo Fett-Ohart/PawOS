@@ -232,6 +232,106 @@ LpkDllInitialize(
 }
 
 
+#define IS_HALF_OF_PAIR(ch) ((ch) >= 0xD800 && (ch) <= 0xDFFF)
+
+/* Emoji count as complex for usp10, but only win32k can draw them, so it gets them as they are */
+static BOOL LPK_IsComplex(LPCWSTR str, INT count, DWORD flags)
+{
+    INT i, start = 0;
+
+    for (i = 0; i <= count; i++)
+    {
+        BOOL emoji = i < count && (IS_HALF_OF_PAIR(str[i]) || str[i] == 0xFE0F || str[i] == 0x20E3 ||
+                                   (str[i] == 0x200D && i > 0 &&
+                                    (IS_HALF_OF_PAIR(str[i - 1]) || str[i - 1] == 0xFE0F)));
+        if (i < count && !emoji)
+            continue;
+        if (i > start && ScriptIsComplex(str + start, i - start, flags) == S_OK)
+            return TRUE;
+        start = i + 1;
+    }
+    return FALSE;
+}
+
+/* Is there something in the text that the font of the DC doesn't have? */
+static BOOL LPK_NeedsOtherFonts(HDC hdc, LPCWSTR str, UINT count)
+{
+    LPWORD glyphs;
+    BOOL ret = FALSE;
+    UINT i;
+
+    glyphs = HeapAlloc(GetProcessHeap(), 0, count * sizeof(WORD));
+    if (!glyphs)
+        return FALSE;
+
+    if (GetGlyphIndicesW(hdc, str, count, glyphs, GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR)
+    {
+        for (i = 0; i < count && !ret; i++)
+        {
+            /* Spaces, controls and marks for the direction have no glyph anyway */
+            ret = glyphs[i] == 0xFFFF && str[i] > 0x20 && !(str[i] >= 0x200B && str[i] <= 0x200F) &&
+                  !(str[i] >= 0x202A && str[i] <= 0x202E) && !(str[i] >= 0x2060 && str[i] <= 0x2069);
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, glyphs);
+    return ret;
+}
+
+/* Draw a text with parts from several fonts */
+static BOOL LPK_LinkedTextOut(HDC hdc, INT x, INT y, UINT fuOptions, const RECT *lprc, LPCWSTR str, UINT count)
+{
+    SCRIPT_STRING_ANALYSIS ssa;
+    const SIZE *size;
+    UINT align = GetTextAlign(hdc);
+    POINT pos;
+    HRESULT hr;
+
+    hr = ScriptStringAnalyse(hdc, str, count, 3 * count / 2 + 16, -1,
+                             SSA_GLYPHS | SSA_FALLBACK | SSA_LINK | ((fuOptions & ETO_RTLREADING) ? SSA_RTL : 0),
+                             0, NULL, NULL, NULL, NULL, NULL, &ssa);
+    if (hr != S_OK)
+        return FALSE;
+
+    size = ScriptString_pSize(ssa);
+    if (!size)
+    {
+        ScriptStringFree(&ssa);
+        return FALSE;
+    }
+
+    if (align & TA_UPDATECP)
+    {
+        GetCurrentPositionEx(hdc, &pos);
+        x = pos.x;
+        y = pos.y;
+    }
+    if ((align & TA_CENTER) == TA_CENTER)
+        x -= size->cx / 2;
+    else if (align & TA_RIGHT)
+        x -= size->cx;
+
+    /* The background goes first and once, not again with each part */
+    if ((fuOptions & ETO_OPAQUE) && lprc)
+        ExtTextOutW(hdc, 0, 0, ETO_OPAQUE | ETO_IGNORELANGUAGE, lprc, NULL, 0, NULL);
+
+    SetTextAlign(hdc, align & (TA_BASELINE | TA_BOTTOM));
+    hr = ScriptStringOut(ssa, x, y, fuOptions & ETO_CLIPPED, lprc, 0, 0, FALSE);
+    SetTextAlign(hdc, align);
+
+    if (align & TA_UPDATECP)
+    {
+        if ((align & TA_CENTER) == TA_CENTER)
+            x = pos.x;
+        else if (!(align & TA_RIGHT))
+            x += size->cx;
+        MoveToEx(hdc, x, y, NULL);
+    }
+
+    ScriptStringFree(&ssa);
+    return SUCCEEDED(hr);
+}
+
 /*
  * @implemented
  */
@@ -267,8 +367,13 @@ LpkExtTextOut(
         dwSICFlags |= SIC_NEUTRAL;
 
     /* Check if the string requires complex script processing and not a "glyph indices" array */
-    if (ScriptIsComplex(lpString, uCount, dwSICFlags) == S_OK && !(fuOptions & ETO_GLYPH_INDEX))
+    if (!(fuOptions & ETO_GLYPH_INDEX) && lpString && uCount && LPK_IsComplex(lpString, uCount, dwSICFlags))
     {
+        BOOL bOtherFonts = LPK_NeedsOtherFonts(hdc, lpString, uCount);
+
+        if (bOtherFonts && !lpDx && LPK_LinkedTextOut(hdc, x, y, fuOptions, lprc, lpString, uCount))
+            return TRUE;
+
         /* reordered_str is used as fallback in case the glyphs array fails to generate,
            BIDI_Reorder() doesn't attempt to write into reordered_str if memory allocation fails */
         reordered_str = HeapAlloc(GetProcessHeap(), 0, uCount * sizeof(WCHAR));
@@ -276,6 +381,13 @@ LpkExtTextOut(
         bReorder = BIDI_Reorder(hdc, lpString, uCount, GCP_REORDER,
                                 (fuOptions & ETO_RTLREADING) ? WINE_GCPW_FORCE_RTL : WINE_GCPW_FORCE_LTR,
                                 reordered_str, uCount, NULL, &glyphs, &cGlyphs);
+
+        /* Glyph numbers are those of this font, so what it doesn't have must go as characters */
+        if (bOtherFonts && reordered_str && bReorder)
+        {
+            HeapFree(GetProcessHeap(), 0, glyphs);
+            glyphs = NULL;
+        }
 
         /* Now display the reordered text if any of the arrays is valid and if BIDI_Reorder() succeeded */
         if ((glyphs || reordered_str) && bReorder)
@@ -499,11 +611,11 @@ LpkGetTextExtentExPoint(
     }
 
     /* Check if any processing is required */
-    if (ScriptIsComplex(lpString, cString, SIC_COMPLEX) != S_OK)
+    if (!LPK_IsComplex(lpString, cString, SIC_COMPLEX))
         goto fallback;
 
     hr = ScriptStringAnalyse(hdc, lpString, cString, 3 * cString / 2 + 16, -1,
-                             SSA_GLYPHS, 0, NULL, NULL, NULL, NULL, NULL, &ssa);
+                             SSA_GLYPHS | SSA_FALLBACK | SSA_LINK, 0, NULL, NULL, NULL, NULL, NULL, &ssa);
     if (hr != S_OK)
         goto fallback;
 

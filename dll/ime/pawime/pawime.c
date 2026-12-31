@@ -1302,7 +1302,8 @@ UINT WINAPI ImeToAsciiEx(UINT vk, UINT Scan, CONST LPBYTE Keys, LPTRANSMSGLIST L
     if ((Scan & KF_UP) || !Context_Open(&Context, hIMC))
         return 0;
     if (!IsOn(&Context) || vk == VK_HANGUL || vk == VK_MENU ||
-        (Context.State->Language == LANG_JAPANESE && vk == VK_KANJI))
+        (Context.State->Language == LANG_JAPANESE &&
+         (vk == VK_KANJI || (vk == VK_OEM_3 && (Keys[VK_MENU] & 0x80)))))
     {
         Context_Close(&Context);
         return 0;
