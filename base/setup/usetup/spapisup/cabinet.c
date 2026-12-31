@@ -876,7 +876,7 @@ CabinetFindNext(
         {
             /* skip files continued from previous cab */
             DPRINT("Skipping file (%s): FileOffset (0x%X), "
-                   "LastFileOffset (0x%X)\n", (char *)(Search->File + 1),
+                   "LastFileOffset (0x%X)\n", Search->File->FileName,
                    Search->File->FileOffset, CabinetContext->LastFileOffset);
         }
         else
@@ -920,7 +920,11 @@ CabinetFindNext(
             return CAB_STATUS_NOFILE;
         }
         else
-            Search->File = (PCFFILE)(strchr((char *)(Search->File + 1), 0) + 1);
+        {
+            /* Not from File + 1: the structure is padded, that would jump over the
+               end of names shorter than 4 letters and lose the next file */
+            Search->File = (PCFFILE)(strchr(Search->File->FileName, 0) + 1);
+        }
     }
 
     DPRINT("Found file %s\n", Search->File->FileName);
