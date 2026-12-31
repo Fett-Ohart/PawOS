@@ -17,7 +17,13 @@ Seen in QEMU, one processor core, no graphics card. The processor draws everythi
 | `tlscheck` | thread local variables of DLLs loaded later | 0 wrong |
 
 The numbers say little: QEMU also imitates the processor there. The same DirectX 11 cube makes about 500 frames a second under Wine on the same computer.
-**Not tried:** a real graphics card, several cores, any game, 32-bit 3D programs, a processor with AVX.
+| SuperTuxKart 64-bit, four cores | PawOS's own OpenGL (the processor draws) | loads and drives a race, in slow motion |
+| `vkcube`, `d3d11cube` on AMD's driver | RADV → libdrm + `pawdrm/` → a pretend Raven chip | run, pictures black: the pretend chip answers but doesn't draw |
+
+**Not tried:** a real graphics card, 32-bit 3D programs.
+
+`kit/` is the GameKit: four double-click steps for trying a DirectX 11 game on a real PC (get ready, play, save the logs, try the AMD chip).
+`pawdrm/` lets libdrm talk to the graft's `\\.\PawCard0`; `tools/build-radv.sh MESA LIBDRM OUT` builds AMD's Vulkan driver on top.
 
 ## What PawOS was missing
 
@@ -27,8 +33,8 @@ The numbers say little: QEMU also imitates the processor there. The same DirectX
 
 ## Known problems
 
-- **Our own dxgi can't start on software drawing** ("Failed to initialise output"). Vulkan's loader asks it for the card before it reads the registry, so for now
-  the loader is told where the driver is: `VK_DRIVER_FILES=\lvp_icd.json`. MSYS2's loader cuts that list at every `:`, so no drive letter.
+- **Our own dxgi can't start on software drawing** ("Failed to initialise output"). Vulkan's loader asks it for the card before it reads the registry,
+  so our loader doesn't ask (`patches/vulkan-loader-no-dxgi.patch`). It finds drivers under `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`; environment variables don't count for administrators.
 - **Red and blue swapped** with DXVK: a mistake in Mesa's Windows window code, not ours. `patches/mesa-win32-rgba.patch` is the fix for its source.
   The DLL used in the tests was not rebuilt; the same format was changed in the finished file (one byte), which gives the same result.
 - `GetProcessGroupAffinity` and `GetThreadGroupAffinity` are still empty shells. Nothing has failed because of them.

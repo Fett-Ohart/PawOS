@@ -1508,10 +1508,15 @@ VOID CAutoComplete::ReLoadInnerList(PAC_THREAD pThread)
     ULONG cGot;
     HRESULT hr;
     CSimpleArray<CStringW>& innerList = pThread->m_innerList;
-    while (!m_pThread && m_hThread)
+    for (;;)
     {
-        // get next item
-        hr = m_pEnum->Next(1, &pszItem, &cGot);
+        // get next item, unless the window has already moved on to newer text
+        {
+            CComCritSecLock<CComAutoCriticalSection> lock(m_csEnum);
+            if (m_pThread || !m_hThread)
+                break;
+            hr = m_pEnum->Next(1, &pszItem, &cGot);
+        }
         if (hr != S_OK)
             break;
 
@@ -1588,6 +1593,13 @@ LRESULT CAutoComplete::OnNCDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL
     if (m_hwndList) m_hwndList.DestroyWindow();
     if (m_hwndScrollBar) m_hwndScrollBar.DestroyWindow();
     if (m_hwndSizeBox) m_hwndSizeBox.DestroyWindow();
+
+    // tell the thread to stop
+    if (m_hThread)
+    {
+        CloseHandle(m_hThread);
+        m_hThread = NULL;
+    }
 
     // clean up
     m_hwndCombo = NULL;
@@ -2009,6 +2021,7 @@ static unsigned __stdcall AutoCompThreadProc(void *arg)
 {
     CAutoComplete* pThis = reinterpret_cast<CAutoComplete*>(arg);
     pThis->AutoCompThreadProc();
+    pThis->Release(); // the thread's own reference
     return 0;
 }
 
@@ -2025,14 +2038,16 @@ VOID CAutoComplete::AutoCompThreadProc()
 
 VOID CAutoComplete::DoThreadWork(PAC_THREAD pThread)
 {
-    if (pThread->m_bExpand || m_innerList.GetSize() == 0)
+    BOOL bReload = pThread->m_bExpand;
+    if (!bReload)
     {
-        ReLoadInnerList(pThread);
-    }
-    else
-    {
+        CComCritSecLock<CComAutoCriticalSection> lock(m_csEnum);
         pThread->m_innerList = m_innerList;
+        bReload = (pThread->m_innerList.GetSize() == 0);
     }
+
+    if (bReload)
+        ReLoadInnerList(pThread);
 
     if (m_pThread || !m_hThread)
     {
@@ -2088,6 +2103,10 @@ LRESULT CAutoComplete::OnAutoCompStart(UINT uMsg, WPARAM wParam, LPARAM lParam, 
         m_strStemText = strStemText;
     }
 
+    // The thread may still be listing items for the previous text. Don't change the
+    // enumerator under its feet, and hand over the new text before it can go on.
+    CComCritSecLock<CComAutoCriticalSection> lock(m_csEnum);
+
     // reset if necessary
     if (pThread->m_bReset && m_pEnum)
     {
@@ -2106,6 +2125,7 @@ LRESULT CAutoComplete::OnAutoCompStart(UINT uMsg, WPARAM wParam, LPARAM lParam, 
     }
 
     PAC_THREAD pOld = InterlockedExchangeThreadData(&m_pThread, pThread);
+    lock.Unlock();
     if (pOld)
         delete pOld;
 
@@ -2125,7 +2145,14 @@ LRESULT CAutoComplete::OnAutoCompStart(UINT uMsg, WPARAM wParam, LPARAM lParam, 
     }
 
     if (bDoStart)
+    {
+        AddRef(); // keep this object alive until the thread is done
+        lock.Lock(); // the thread must not look at m_hThread before we set it
         m_hThread = (HANDLE)_beginthreadex(NULL, 0, ::AutoCompThreadProc, this, 0, NULL);
+        lock.Unlock();
+        if (!m_hThread)
+            Release();
+    }
 
     return 0;
 }
@@ -2153,7 +2180,10 @@ VOID CAutoComplete::FinishCompletion(PAC_THREAD pThread)
         return;
 
     // set inner list
-    m_innerList = pThread->m_innerList;
+    {
+        CComCritSecLock<CComAutoCriticalSection> lock(m_csEnum);
+        m_innerList = pThread->m_innerList;
+    }
 
     // set the items of the virtual listview
     m_outerList = pThread->m_outerList; // FIXME: We need more speed!

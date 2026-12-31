@@ -1411,3 +1411,10 @@
 @ stdcall -version=0x602+ -private timeEndPeriod(long) winmm.timeEndPeriod
 @ stdcall -version=0x602+ -private timeGetTime() winmm.timeGetTime
 @ stdcall -version=0x602+ CreateFile2(wstr long long long ptr)
+@ stdcall -version=0xA00+ ClosePseudoConsole(ptr)
+@ stdcall -version=0xA00+ CreatePseudoConsole(long ptr ptr long ptr)
+@ stdcall -version=0xA00+ ResizePseudoConsole(ptr long)
+@ stdcall -version=0x602+ GetAppContainerNamedObjectPath(ptr ptr long ptr ptr)
+@ stdcall -version=0xA00+ -private DeriveCapabilitySidsFromName(wstr ptr ptr ptr ptr)
+@ stdcall -version=0xA00+ -private IsApiSetImplemented(str)
+@ stdcall -version=0x602+ GetPackageFamilyName(ptr ptr ptr)

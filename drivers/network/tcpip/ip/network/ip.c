@@ -15,6 +15,7 @@
 #define NDEBUG
 #undef UNIMPLEMENTED
 #include <reactos/debug.h>
+#include <firewall.h>
 
 #define __LWIP_INET_H__
 #include "lwip/netifapi.h"
@@ -174,6 +175,10 @@ VOID IPDispatchProtocol(
         TI_DbgPrint(MIN_TRACE, ("Unrecognized datagram discarded.\n"));
         return;
     }
+
+    /* The firewall sees everything before any protocol handler does */
+    if (!FwCheckIncoming(Interface, IPPacket))
+        return;
 
     NBResetNeighborTimeout(&SrcAddress);
 

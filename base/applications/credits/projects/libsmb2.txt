@@ -1,0 +1,9 @@
+Name: libsmb2
+By: Ronnie Sahlberg and contributors
+For: Opens shared folders of other computers at home.
+Web: https://github.com/sahlberg/libsmb2
+License: GNU Lesser General Public License, version 2.1 or later
+Text: LGPL-2.1.txt
+
+Copyright (C) 2016 by Ronnie Sahlberg
+Portions of this code are copyright 2017 to Primary Data Inc.

@@ -1242,7 +1242,13 @@ ClasspIsIdleRequestSupported(
     IO_PRIORITY_HINT ioPriority = IoGetIoPriorityHint(Irp);
     return ((ioPriority <= IoPriorityLow) && (FdoData->IdlePrioritySupported == TRUE));
 #else
-    return (FdoData->IdlePrioritySupported == TRUE);
+    /*
+     * Our I/O manager has no priority hints. Taking every request for a low
+     * priority one sent them to the drive one at a time, each after a wait.
+     */
+    UNREFERENCED_PARAMETER(FdoData);
+    UNREFERENCED_PARAMETER(Irp);
+    return FALSE;
 #endif
 }
 

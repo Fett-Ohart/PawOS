@@ -1001,6 +1001,7 @@
 @ stdcall ObSetSecurityObjectByPointer(ptr long ptr)
 @ fastcall ObfDereferenceObject(ptr)
 @ fastcall ObfReferenceObject(ptr)
+@ stdcall PawSetImageGate(ptr)
 @ stdcall PfxFindPrefix(ptr ptr)
 @ stdcall PfxInitialize(ptr)
 @ stdcall PfxInsertPrefix(ptr ptr ptr)
