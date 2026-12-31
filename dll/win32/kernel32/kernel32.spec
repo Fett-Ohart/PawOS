@@ -130,6 +130,7 @@
 @ stdcall CreateEventW(ptr long long wstr)
 @ stdcall CreateFiber(long ptr ptr)
 @ stdcall CreateFiberEx(long long long ptr ptr)
+@ stdcall -version=0x602+ CreateFile2(wstr long long long ptr)
 @ stdcall CreateFileA(str long long ptr long long long)
 @ stdcall CreateFileMappingA(long ptr long long long str)
 @ stdcall -stub -version=0x600+ CreateFileMappingNumaA(ptr ptr long long long str long)
@@ -650,6 +651,8 @@
 @ stdcall GetTapeStatus(ptr)
 @ stdcall GetTempFileNameA(str str long ptr)
 @ stdcall GetTempFileNameW(wstr wstr long ptr)
+@ stdcall -version=0xA00+ GetTempPath2A(long ptr)
+@ stdcall -version=0xA00+ GetTempPath2W(long ptr)
 @ stdcall GetTempPathA(long ptr)
 @ stdcall GetTempPathW(long ptr)
 @ stdcall GetThreadContext(long ptr)
@@ -1193,6 +1196,7 @@
 @ stdcall SetThreadExecutionState(long)
 @ stdcall -version=0x601+ SetThreadGroupAffinity(ptr ptr ptr)
 @ stdcall SetThreadIdealProcessor(long long)
+@ stdcall -version=0x601+ SetThreadIdealProcessorEx(ptr ptr ptr)
 @ stdcall SetThreadLocale(long)
 @ stdcall -version=0x600+ SetThreadPreferredUILanguages(long wstr ptr)
 @ stdcall SetThreadPriority(long long)
@@ -1306,6 +1310,8 @@
 @ stdcall -version=0x602+ GetCurrentPackageId(ptr ptr)
 @ stdcall -version=0x602+ GetCurrentPackageFamilyName(ptr ptr)
 @ stdcall -version=0x602+ GetCurrentPackagePath(ptr ptr)
+@ stdcall -version=0x602+ GetPackageFamilyName(ptr ptr ptr)
+@ stdcall -version=0x602+ GetApplicationUserModelId(ptr ptr ptr)
 @ stdcall -version=0x600+ WakeAllConditionVariable(ptr) ntdll.RtlWakeAllConditionVariable
 @ stdcall -version=0x602+ WakeByAddressAll(ptr) ntdll.RtlWakeAddressAll
 @ stdcall -version=0x602+ WakeByAddressSingle(ptr) ntdll.RtlWakeAddressSingle

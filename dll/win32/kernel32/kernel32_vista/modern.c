@@ -9,6 +9,7 @@
  */
 
 #include "k32_vista.h"
+#include <fileapi.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -281,4 +282,112 @@ CancelSynchronousIo(
     UNREFERENCED_PARAMETER(hThread);
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
+}
+
+/* Newer Microsoft compilers' own file functions call this, so programs that
+ * carry them inside don't start without it (OpenTTD 16 was the first) */
+HANDLE
+WINAPI
+CreateFile2(
+    _In_ LPCWSTR lpFileName,
+    _In_ DWORD dwDesiredAccess,
+    _In_ DWORD dwShareMode,
+    _In_ DWORD dwCreationDisposition,
+    _In_opt_ LPCREATEFILE2_EXTENDED_PARAMETERS pCreateExParams)
+{
+    LPSECURITY_ATTRIBUTES SecurityAttributes = NULL;
+    HANDLE TemplateFile = NULL;
+    DWORD Flags = 0;
+
+    if (pCreateExParams)
+    {
+        if (pCreateExParams->dwSize < sizeof(*pCreateExParams))
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return INVALID_HANDLE_VALUE;
+        }
+
+        Flags = pCreateExParams->dwFileAttributes |
+                pCreateExParams->dwFileFlags |
+                pCreateExParams->dwSecurityQosFlags;
+        SecurityAttributes = pCreateExParams->lpSecurityAttributes;
+        TemplateFile = pCreateExParams->hTemplateFile;
+    }
+
+    return CreateFileW(lpFileName, dwDesiredAccess, dwShareMode, SecurityAttributes,
+                       dwCreationDisposition, Flags, TemplateFile);
+}
+
+/* Windows sends SYSTEM's services to a folder of their own here.
+ * PawOS has none, so everybody gets the usual one. */
+DWORD
+WINAPI
+GetTempPath2W(
+    _In_ DWORD BufferLength,
+    _Out_ LPWSTR Buffer)
+{
+    return GetTempPathW(BufferLength, Buffer);
+}
+
+DWORD
+WINAPI
+GetTempPath2A(
+    _In_ DWORD BufferLength,
+    _Out_ LPSTR Buffer)
+{
+    return GetTempPathA(BufferLength, Buffer);
+}
+
+BOOL
+WINAPI
+SetThreadIdealProcessorEx(
+    _In_ HANDLE hThread,
+    _In_ PPROCESSOR_NUMBER lpIdealProcessor,
+    _Out_opt_ PPROCESSOR_NUMBER lpPreviousIdealProcessor)
+{
+    PROCESSOR_NUMBER Previous, New = *lpIdealProcessor;
+
+    if (lpPreviousIdealProcessor &&
+        !K32pResult(NtQueryInformationThread(hThread, ThreadIdealProcessorEx,
+                                             &Previous, sizeof(Previous), NULL)))
+    {
+        return FALSE;
+    }
+
+    if (!K32pResult(NtSetInformationThread(hThread, ThreadIdealProcessorEx,
+                                           &New, sizeof(New))))
+    {
+        return FALSE;
+    }
+
+    if (lpPreviousIdealProcessor)
+        *lpPreviousIdealProcessor = Previous;
+    return TRUE;
+}
+
+/* No program in PawOS comes from a store package */
+LONG
+WINAPI
+GetPackageFamilyName(
+    _In_ HANDLE hProcess,
+    _Inout_ UINT32 *packageFamilyNameLength,
+    _Out_opt_ PWSTR packageFamilyName)
+{
+    if (!packageFamilyNameLength || (*packageFamilyNameLength && !packageFamilyName))
+        return ERROR_INVALID_PARAMETER;
+
+    return APPMODEL_ERROR_NO_PACKAGE;
+}
+
+LONG
+WINAPI
+GetApplicationUserModelId(
+    _In_ HANDLE hProcess,
+    _Inout_ UINT32 *applicationUserModelIdLength,
+    _Out_opt_ PWSTR applicationUserModelId)
+{
+    if (!applicationUserModelIdLength || (*applicationUserModelIdLength && !applicationUserModelId))
+        return ERROR_INVALID_PARAMETER;
+
+    return APPMODEL_ERROR_NO_APPLICATION;
 }

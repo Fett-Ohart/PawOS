@@ -19,6 +19,7 @@ list(APPEND SOURCE
     iphlpapi_reactos.c
     iphlpapi_main.c
     media.c
+    notify.c
     registry.c
     resinfo_reactos.c
     route_reactos.c
