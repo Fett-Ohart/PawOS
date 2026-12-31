@@ -213,3 +213,5 @@
 @ stdcall -version=0xA00+ DevCloseObjectQuery(ptr) setupapi.DevCloseObjectQuery
 @ stdcall -version=0xA00+ DevGetObjects(long long long ptr long ptr ptr ptr) setupapi.DevGetObjects
 @ stdcall -version=0xA00+ DevFreeObjects(long ptr) setupapi.DevFreeObjects
+@ stdcall -version=0x602+ CM_Register_Notification(ptr ptr ptr ptr) setupapi.CM_Register_Notification
+@ stdcall -version=0x602+ CM_Unregister_Notification(ptr) setupapi.CM_Unregister_Notification

@@ -228,4 +228,44 @@ RtlGetVersion(IN OUT PRTL_OSVERSIONINFOW lpVersionInformation)
     return STATUS_SUCCESS;
 }
 
+/* The names programs built for Windows 7 and later use. They can't fail. */
+BOOLEAN
+NTAPI
+RtlQueryPerformanceCounter(
+    _Out_ PLARGE_INTEGER PerformanceCounter)
+{
+    NtQueryPerformanceCounter(PerformanceCounter, NULL);
+    return TRUE;
+}
+
+BOOLEAN
+NTAPI
+RtlQueryPerformanceFrequency(
+    _Out_ PLARGE_INTEGER PerformanceFrequency)
+{
+    LARGE_INTEGER Counter;
+
+    NtQueryPerformanceCounter(&Counter, PerformanceFrequency);
+    return TRUE;
+}
+
+/* What kind of device this is: a desktop PC, whose shape nobody told us */
+VOID
+NTAPI
+RtlGetDeviceFamilyInfoEnum(
+    _Out_opt_ PULONGLONG UAPInfo,
+    _Out_opt_ PULONG DeviceFamily,
+    _Out_opt_ PULONG DeviceForm)
+{
+    PPEB Peb = NtCurrentPeb();
+
+    if (UAPInfo)
+        *UAPInfo = ((ULONGLONG)Peb->OSMajorVersion << 48) | ((ULONGLONG)Peb->OSMinorVersion << 32) |
+                   ((ULONGLONG)Peb->OSBuildNumber << 16);
+    if (DeviceFamily)
+        *DeviceFamily = 3; /* DEVICEFAMILYINFOENUM_DESKTOP */
+    if (DeviceForm)
+        *DeviceForm = 0; /* DEVICEFAMILYDEVICEFORM_UNKNOWN */
+}
+
 /* EOF */

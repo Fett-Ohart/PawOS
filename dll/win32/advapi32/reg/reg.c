@@ -5727,3 +5727,63 @@ cleanup:
 }
 
 /* EOF */
+
+
+/* PawOS has no registry transactions: a change is made right away and can't
+ * be rolled back. dll/win32/ktmw32/ktmw32.c says the same about files. */
+LONG
+WINAPI
+RegCreateKeyTransactedW(
+    _In_ HKEY hKey,
+    _In_ LPCWSTR lpSubKey,
+    _Reserved_ DWORD Reserved,
+    _In_opt_ LPWSTR lpClass,
+    _In_ DWORD dwOptions,
+    _In_ REGSAM samDesired,
+    _In_opt_ const LPSECURITY_ATTRIBUTES lpSecurityAttributes,
+    _Out_ PHKEY phkResult,
+    _Out_opt_ LPDWORD lpdwDisposition,
+    _In_ HANDLE hTransaction,
+    _Reserved_ PVOID pExtendedParemeter)
+{
+    if (!hTransaction || hTransaction == INVALID_HANDLE_VALUE || pExtendedParemeter)
+        return ERROR_INVALID_PARAMETER;
+
+    return RegCreateKeyExW(hKey, lpSubKey, Reserved, lpClass, dwOptions, samDesired,
+                           lpSecurityAttributes, phkResult, lpdwDisposition);
+}
+
+LONG
+WINAPI
+RegOpenKeyTransactedW(
+    _In_ HKEY hKey,
+    _In_opt_ LPCWSTR lpSubKey,
+    _In_ DWORD ulOptions,
+    _In_ REGSAM samDesired,
+    _Out_ PHKEY phkResult,
+    _In_ HANDLE hTransaction,
+    _Reserved_ PVOID pExtendedParemeter)
+{
+    if (!hTransaction || hTransaction == INVALID_HANDLE_VALUE || pExtendedParemeter)
+        return ERROR_INVALID_PARAMETER;
+
+    return RegOpenKeyExW(hKey, lpSubKey, ulOptions, samDesired, phkResult);
+}
+
+LONG
+WINAPI
+RegDeleteKeyTransactedW(
+    _In_ HKEY hKey,
+    _In_ LPCWSTR lpSubKey,
+    _In_ REGSAM samDesired,
+    _Reserved_ DWORD Reserved,
+    _In_ HANDLE hTransaction,
+    _Reserved_ PVOID pExtendedParameter)
+{
+    if (!hTransaction || hTransaction == INVALID_HANDLE_VALUE || pExtendedParameter)
+        return ERROR_INVALID_PARAMETER;
+
+    return RegDeleteKeyExW(hKey, lpSubKey, samDesired, Reserved);
+}
+
+/* EOF */
