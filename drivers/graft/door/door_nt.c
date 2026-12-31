@@ -19,7 +19,7 @@ NTKERNELAPI NTSTATUS NTAPI IoCreateDriver(PUNICODE_STRING Name, PDRIVER_INITIALI
 
 typedef struct { int Card; UNICODE_STRING Link; WCHAR LinkText[40]; } DOOR; /* a card's device extension */
 /* An open handle, and what it shows to a program */
-typedef struct { LIST_ENTRY All, Views; void *Linux; BOOLEAN Closing; } OPENED;
+typedef struct { LIST_ENTRY All, Views; void *Linux; BOOLEAN Closing, Shared; } OPENED; /* Shared: Linux is a file that programs share, NULL until it is there */
 typedef struct { LIST_ENTRY Entry; PEPROCESS Process; PVOID Address; PMDL Mdl; struct kpi_map Map; } VIEW;
 
 static PDEVICE_OBJECT Doors[MAX_DOORS];
@@ -46,6 +46,64 @@ size_t host_copy_user(void *to, const void *from, size_t n, int to_user)
 }
 
 int host_thread_dying(void) { return PsIsThreadTerminating(PsGetCurrentThread()); }
+
+/* ---- Handles that programs share ---- */
+
+static const UNICODE_STRING ShareName = RTL_CONSTANT_STRING(L"\\shared");
+
+/* The file object behind a handle of this program, if it is one of ours */
+static OPENED *Shared(int Handle, PFILE_OBJECT *File)
+{
+    OPENED *o;
+    if (Handle <= 0 || !DoorCount) return NULL;
+    if (!NT_SUCCESS(ObReferenceObjectByHandle(LongToHandle(Handle), 0, *IoFileObjectType, UserMode, (PVOID *)File, NULL))) return NULL;
+    o = (*File)->DeviceObject->DriverObject == Doors[0]->DriverObject ? (*File)->FsContext : NULL;
+    if (o && o->Shared) return o;
+    ObDereferenceObject(*File);
+    return NULL;
+}
+
+int host_file_new(void)
+{
+    WCHAR Text[60];
+    UNICODE_STRING Name = { 0, sizeof(Text), Text };
+    OBJECT_ATTRIBUTES a;
+    IO_STATUS_BLOCK Io;
+    HANDLE h;
+
+    if (!DoorCount) return -38;
+    RtlAppendUnicodeToString(&Name, L"\\Device");
+    RtlAppendUnicodeToString(&Name, ((DOOR *)Doors[0]->DeviceExtension)->Link.Buffer + 11); /* behind \DosDevices */
+    RtlAppendUnicodeStringToString(&Name, &ShareName);
+    InitializeObjectAttributes(&a, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL); /* no OBJ_KERNEL_HANDLE: it belongs to the program */
+    if (!NT_SUCCESS(ZwCreateFile(&h, FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE, &a, &Io, NULL, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, 0, NULL, 0))) return -24;
+    return HandleToLong(h);
+}
+
+int host_file_give(int Handle, void *Linux)
+{
+    PFILE_OBJECT File;
+    OPENED *o = Shared(Handle, &File);
+    BOOLEAN Done;
+    if (!o) return -9;
+    Done = !InterlockedCompareExchangePointer(&o->Linux, Linux, NULL);
+    ObDereferenceObject(File);
+    return Done ? 0 : -9;
+}
+
+void host_file_drop(int Handle) { ZwClose(LongToHandle(Handle)); }
+
+void *host_file_get(int Handle)
+{
+    PFILE_OBJECT File;
+    OPENED *o = Shared(Handle, &File);
+    void *Linux;
+    if (!o) return NULL;
+    Linux = o->Linux;
+    if (Linux) kpi_file_hold(Linux);
+    ObDereferenceObject(File);
+    return Linux;
+}
 
 /* ---- Memory that a program sees ---- */
 
@@ -89,7 +147,7 @@ static NTSTATUS Map(OPENED *o, struct pawdoor_map *m, HANDLE Pid, const char *Na
     if (!v) return STATUS_INSUFFICIENT_RESOURCES;
     RtlZeroMemory(v, sizeof(*v));
     m->address = 0;
-    m->result = kpi_door_map(o->Linux, m->offset, m->size, HandleToULong(Pid), Name, &v->Map);
+    m->result = (o->Shared ? kpi_file_map : kpi_door_map)(o->Linux, m->offset, m->size, HandleToULong(Pid), Name, &v->Map);
     if (m->result) { ExFreePoolWithTag(v, DOOR_TAG); return STATUS_SUCCESS; }
     v->Process = PsGetCurrentProcess();
     ObReferenceObject(v->Process);
@@ -178,10 +236,10 @@ static NTSTATUS Open(DOOR *Door, PFILE_OBJECT File)
 {
     static const UNICODE_STRING CardNode = RTL_CONSTANT_STRING(L"\\card");
     OPENED *o;
-    BOOLEAN Card = FALSE;
-    int e;
+    BOOLEAN Card = FALSE, Share = RtlEqualUnicodeString(&File->FileName, &ShareName, TRUE);
+    int e = 0;
 
-    if (File->FileName.Length)
+    if (File->FileName.Length && !Share)
     {
         if (!RtlEqualUnicodeString(&File->FileName, &CardNode, TRUE)) return STATUS_OBJECT_NAME_NOT_FOUND;
         Card = TRUE;
@@ -190,7 +248,8 @@ static NTSTATUS Open(DOOR *Door, PFILE_OBJECT File)
     if (!o) return STATUS_INSUFFICIENT_RESOURCES;
     RtlZeroMemory(o, sizeof(*o));
     InitializeListHead(&o->Views);
-    e = kpi_door_open(Door->Card, Card, HandleToULong(PsGetCurrentProcessId()), (const char *)PsGetProcessImageFileName(PsGetCurrentProcess()), &o->Linux);
+    o->Shared = Share;
+    if (!Share) e = kpi_door_open(Door->Card, Card, HandleToULong(PsGetCurrentProcessId()), (const char *)PsGetProcessImageFileName(PsGetCurrentProcess()), &o->Linux);
     if (e)
     {
         ExFreePoolWithTag(o, DOOR_TAG);
@@ -210,13 +269,14 @@ static NTSTATUS Ask(DOOR *Door, OPENED *o, PIO_STACK_LOCATION s, PVOID Buffer, P
     const char *Name = (const char *)PsGetProcessImageFileName(PsGetCurrentProcess());
     NTSTATUS Status;
 
+    if (!o->Linux) return STATUS_INVALID_HANDLE; /* a shared one that nobody put anything into */
     switch (s->Parameters.DeviceIoControl.IoControlCode)
     {
     case IOCTL_PAWDOOR_IOCTL:
     {
         struct pawdoor_ioctl *c = Buffer;
         if (In < sizeof(*c) || Out < sizeof(*c)) return STATUS_BUFFER_TOO_SMALL;
-        c->result = (int)kpi_door_ioctl(o->Linux, c->request, c->argument, HandleToULong(Pid), Name);
+        c->result = (int)(o->Shared ? kpi_file_ioctl : kpi_door_ioctl)(o->Linux, c->request, c->argument, HandleToULong(Pid), Name);
         *Done = sizeof(*c);
         return STATUS_SUCCESS;
     }
@@ -231,6 +291,21 @@ static NTSTATUS Ask(DOOR *Door, OPENED *o, PIO_STACK_LOCATION s, PVOID Buffer, P
         if (In < sizeof(*m) || Out < sizeof(*m)) return STATUS_BUFFER_TOO_SMALL;
         m->result = m->address && Drop(o, PsGetCurrentProcess(), (PVOID)(ULONG_PTR)m->address, FALSE) ? 0 : -22;
         *Done = sizeof(*m);
+        return STATUS_SUCCESS;
+    }
+    case IOCTL_PAWDOOR_SIZE:
+        if (!o->Shared) break;
+        if (Out < sizeof(h_i64)) return STATUS_BUFFER_TOO_SMALL;
+        *(h_i64 *)Buffer = kpi_file_size(o->Linux);
+        *Done = sizeof(h_i64);
+        return STATUS_SUCCESS;
+    case IOCTL_PAWDOOR_WAIT:
+    {
+        struct pawdoor_wait *w = Buffer;
+        if (!o->Shared) break;
+        if (In < sizeof(*w) || Out < sizeof(*w)) return STATUS_BUFFER_TOO_SMALL;
+        w->result = kpi_file_wait(o->Linux, w->write, w->nanoseconds, HandleToULong(Pid), Name);
+        *Done = sizeof(*w);
         return STATUS_SUCCESS;
     }
     case IOCTL_PAWDOOR_INFO:
@@ -256,10 +331,10 @@ static NTSTATUS NTAPI Dispatch(PDEVICE_OBJECT Device, PIRP Irp)
         switch (s->MajorFunction)
         {
         case IRP_MJ_CREATE:
-            Status = IoIs32bitProcess(Irp) ? STATUS_NOT_SUPPORTED : Open(Door, s->FileObject);
+            Status = Open(Door, s->FileObject);
             break;
         case IRP_MJ_DEVICE_CONTROL:
-            Status = IoIs32bitProcess(Irp) ? STATUS_NOT_SUPPORTED : Ask(Door, o, s, Irp->AssociatedIrp.SystemBuffer, &Irp->IoStatus.Information);
+            Status = Ask(Door, o, s, Irp->AssociatedIrp.SystemBuffer, &Irp->IoStatus.Information);
             break;
         case IRP_MJ_CLEANUP: /* the last handle is gone */
             Drop(o, NULL, NULL, TRUE);
@@ -269,7 +344,8 @@ static NTSTATUS NTAPI Dispatch(PDEVICE_OBJECT Device, PIRP Irp)
             ExAcquireResourceExclusiveLite(&Lock, TRUE);
             RemoveEntryList(&o->All);
             ExReleaseResourceLite(&Lock);
-            kpi_door_close(o->Linux);
+            if (!o->Shared) kpi_door_close(o->Linux);
+            else if (o->Linux) kpi_file_put(o->Linux);
             ExFreePoolWithTag(o, DOOR_TAG);
             Status = STATUS_SUCCESS;
             break;
@@ -346,6 +422,7 @@ void door_end(void)
         IoDeleteSymbolicLink(&((DOOR *)Device->DeviceExtension)->Link);
         IoDeleteDevice(Device);
     }
+    kpi_door_end();
     PsSetCreateProcessNotifyRoutine(ProcessEnds, TRUE);
     ExDeleteResourceLite(&Lock);
 }

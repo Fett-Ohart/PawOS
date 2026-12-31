@@ -227,8 +227,24 @@ void __devm_release_region(struct device *d, struct resource *r, resource_size_t
 
 static struct super_block no_sb;
 static struct vfsmount no_mount = { .mnt_sb = &no_sb };
-struct vfsmount *kern_mount(struct file_system_type *t) { return &no_mount; }
-void kern_unmount(struct vfsmount *m) { }
+struct pseudo_fs_context *init_pseudo(struct fs_context *fc, unsigned long magic)
+{
+	return fc->fs_private = kzalloc(sizeof(struct pseudo_fs_context), GFP_KERNEL);
+}
+/* Only for what a "file system" wants to hear when one of its files goes away */
+struct small_mount { struct vfsmount m; struct super_block s; };
+struct vfsmount *kern_mount(struct file_system_type *t)
+{
+	struct small_mount *m = kzalloc(sizeof(*m), GFP_KERNEL);
+	struct fs_context fc = { .fs_type = t };
+	int err = m && t->init_fs_context ? t->init_fs_context(&fc) : 0;
+	if (!m || err) { kfree(m); return ERR_PTR(err ?: -ENOMEM); }
+	if (fc.fs_private) m->s.__s_d_op = ((struct pseudo_fs_context *)fc.fs_private)->dops;
+	kfree(fc.fs_private);
+	m->m.mnt_sb = &m->s;
+	return &m->m;
+}
+void kern_unmount(struct vfsmount *m) { if (!IS_ERR_OR_NULL(m)) kfree(container_of(m, struct small_mount, m)); }
 void kill_anon_super(struct super_block *s) { }
 int simple_pin_fs(struct file_system_type *t, struct vfsmount **m, int *count) { *m = &no_mount; ++*count; return 0; }
 void simple_release_fs(struct vfsmount **m, int *count) { if (!--*count) *m = NULL; }
@@ -297,11 +313,79 @@ bool __file_ref_put(file_ref_t *r, unsigned long left)
 {
 	return left == FILE_REF_NOREF && atomic_long_try_cmpxchg_release(&r->refcnt, &left, FILE_REF_DEAD);
 }
+static void file_free(struct file *f)
+{
+	struct dentry *d = f->f_path.dentry;
+	if (f->f_op && f->f_op->release) f->f_op->release(f->f_inode, f);
+	if (d) { if (d->d_op && d->d_op->d_release) d->d_op->d_release(d); kfree(d); }
+	iput(f->f_inode);
+	kfree(f);
+}
+/* Like Linux: whoever lets go may hold locks that the end of a file needs too, so that comes a little later */
+static LLIST_HEAD(old_files);
+static void files_end(struct work_struct *w)
+{
+	struct file *f, *next;
+	llist_for_each_entry_safe(f, next, llist_del_all(&old_files), f_llist) file_free(f);
+}
+static DECLARE_WORK(files_work, files_end);
 void fput(struct file *f)
 {
 	if (!file_ref_put(&f->f_ref)) return;
-	iput(f->f_inode);
-	kfree(f);
+	if (!f->f_op) { file_free(f); return; }
+	if (llist_add(&f->f_llist, &old_files)) schedule_work(&files_work);
+}
+void graft_files_flush(void) { flush_work(&files_work); }
+
+struct file *alloc_file_pseudo(struct inode *i, struct vfsmount *m, const char *name, int flags, const struct file_operations *o)
+{
+	struct file *f = kzalloc(sizeof(*f), GFP_KERNEL);
+	struct dentry *d = kzalloc(sizeof(*d), GFP_KERNEL);
+	if (!f || !d) { kfree(f); kfree(d); return ERR_PTR(-ENOMEM); }
+	d->d_inode = i;
+	d->d_sb = m->mnt_sb;
+	d->d_op = m->mnt_sb->__s_d_op;
+	d->__d_name.name = name;
+	f->__f_path.dentry = d;
+	f->__f_path.mnt = m;
+	f->f_inode = i;
+	f->f_mapping = i->i_mapping;
+	f->f_op = o;
+	f->f_flags = flags;
+	f->f_mode = FMODE_READ | FMODE_WRITE;
+	file_ref_init(&f->f_ref, 1);
+	return f;
+}
+struct file *anon_inode_getfile(const char *name, const struct file_operations *o, void *priv, int flags)
+{
+	struct inode *i = alloc_anon_inode(&no_sb);
+	struct file *f;
+	if (IS_ERR(i)) return ERR_CAST(i);
+	f = alloc_file_pseudo(i, &no_mount, name, flags, o);
+	if (IS_ERR(f)) iput(i); else f->private_data = priv;
+	return f;
+}
+void inode_set_bytes(struct inode *i, loff_t n) { i->i_blocks = n >> 9; i->i_bytes = n & 511; }
+
+/*
+ * File descriptors. Linux hands a program a number for a piece of memory or a fence that it wants to share. Here that number is
+ * an ordinary NT handle, so a program closes it with CloseHandle and passes it on with DuplicateHandle or by inheritance,
+ * and NT tidies up when a program ends. door/door_nt.c makes them.
+ */
+int get_unused_fd_flags(unsigned int flags) { return host_file_new(); }
+void put_unused_fd(unsigned int fd) { host_file_drop(fd); }
+void fd_install(unsigned int fd, struct file *f)
+{
+	/* only fails when another thread of the program closed the number before it was even told about it */
+	if (host_file_give(fd, f)) fput(f);
+}
+BORDER void kpi_file_hold(void *f) { get_file((struct file *)f); }
+BORDER void kpi_file_put(void *f) { fput(f); }
+struct file *fget(unsigned int fd) { return host_file_get(fd); }
+struct fd fdget(unsigned int fd)
+{
+	struct file *f = fget(fd);
+	return f ? CLONED_FD(f) : EMPTY_FD;
 }
 int __register_chrdev(unsigned int major, unsigned int minor, unsigned int n, const char *name, const struct file_operations *o) { return 0; }
 void __unregister_chrdev(unsigned int major, unsigned int minor, unsigned int n, const char *name) { }

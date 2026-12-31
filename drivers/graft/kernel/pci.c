@@ -420,3 +420,19 @@ void pci_unmap_rom(struct pci_dev *d, void __iomem *p)
 	pci_read_config_dword(d, d->rom_base_reg, &v);
 	pci_write_config_dword(d, d->rom_base_reg, v & ~PCI_ROM_ADDRESS_ENABLE);
 }
+
+/* Puts the card itself to sleep or wakes it. The PC's own switches (ACPI) stay untouched */
+int pci_set_power_state(struct pci_dev *d, pci_power_t want)
+{
+	u16 v;
+	if (want > PCI_D3hot) want = PCI_D3hot;
+	if (!d->pm_cap || want < PCI_D0) return want == PCI_D0 ? 0 : -EIO;
+	pci_read_config_word(d, d->pm_cap + PCI_PM_CTRL, &v);
+	if (PCI_POSSIBLE_ERROR(v)) return -EIO;
+	if ((v & PCI_PM_CTRL_STATE_MASK) == want) { d->current_state = want; return 0; }
+	pci_write_config_word(d, d->pm_cap + PCI_PM_CTRL, (v & ~PCI_PM_CTRL_STATE_MASK) | want);
+	msleep(10);
+	pci_read_config_word(d, d->pm_cap + PCI_PM_CTRL, &v);
+	d->current_state = v & PCI_PM_CTRL_STATE_MASK;
+	return d->current_state == want ? 0 : -EIO;
+}

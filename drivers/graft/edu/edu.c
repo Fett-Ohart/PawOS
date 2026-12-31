@@ -16,6 +16,9 @@
 #include <linux/delay.h>
 #include <linux/kthread.h>
 #include <linux/timer.h>
+#include <linux/hrtimer.h>
+#include <linux/random.h>
+#include <linux/crc32.h>
 #include <linux/rcupdate.h>
 #include <asm/fpu/api.h>
 #include <asm/set_memory.h>
@@ -24,6 +27,9 @@
 struct edu { struct pci_dev *pci; void __iomem *io; struct completion hard, late; u32 status; int hards; };
 static int bad, good;
 #define CHECK(what, ok) do { if (ok) good++; else { bad++; dev_err(&d->pci->dev, "WRONG: %s\n", what); } } while (0)
+
+struct exact { struct hrtimer t; struct completion done; s64 at; };
+static enum hrtimer_restart exact_fires(struct hrtimer *t) { struct exact *x = container_of(t, struct exact, t); x->at = ktime_get_ns(); complete(&x->done); return HRTIMER_NORESTART; }
 
 static irqreturn_t edu_hard(int irq, void *p)
 {
@@ -379,6 +385,35 @@ static int edu_probe(struct pci_dev *pci, const struct pci_device_id *id)
 		release_firmware(fw);
 	} else CHECK("a firmware file", false);
 
+	{	/* 40 exact timers of 3 ms, each started by the one before */
+		s64 worst = 0, sum = 0, early = 0; int i;
+		struct exact x;
+		msleep(50); /* NT's finer clock is switched on a moment after the first one */
+		for (i = 0; i < 41; i++) {
+			s64 t;
+			init_completion(&x.done);
+			hrtimer_setup_on_stack(&x.t, exact_fires, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+			t = ktime_get_ns(); hrtimer_start(&x.t, ms_to_ktime(3), HRTIMER_MODE_REL);
+			if (!wait_for_completion_timeout(&x.done, HZ)) { sum = -1; hrtimer_cancel(&x.t); break; }
+			t = x.at - t - 3 * NSEC_PER_MSEC; /* how late */
+			if (!i) { msleep(100); continue; }
+			sum += t; worst = max(worst, t); early = min(early, t);
+		}
+		dev_info(&d->pci->dev, "exact timers: %lld us late on average, %lld at worst\n", div_s64(sum, 40000), div_s64(worst, 1000));
+		CHECK("exact timers fire, never early", sum >= 0 && !early);
+		CHECK("and are late by less than a coarse tick", sum >= 0 && sum / 40 < 6 * NSEC_PER_MSEC);
+	}
+	{	/* randomness: half the bits are set, no number comes twice */
+		u64 *r = kvmalloc_array(4096, 8, GFP_KERNEL); int i, k, ones = 0, twice = 0;
+		if (r) {
+			get_random_bytes(r, 4096 * 8);
+			for (i = 0; i < 4096; i++) ones += hweight64(r[i]);
+			for (i = 0; i < 4096; i++) for (k = 0; k < i; k++) twice += r[i] == r[k];
+		}
+		CHECK("random numbers look random", r && !twice && ones > 131072 - 1300 && ones < 131072 + 1300);
+		kvfree(r);
+	}
+	CHECK("checksums (CRC-32)", ~crc32_le(~0, "123456789", 9) == 0xcbf43926);
 	CHECK("the driver knows it is in a virtual machine", boot_cpu_has(X86_FEATURE_HYPERVISOR));
 	kinds_test(d);
 	crowd_test(d);

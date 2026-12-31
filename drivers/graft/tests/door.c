@@ -1,5 +1,5 @@
 /* door [card number] [seconds]: tries the door for programs (include/graft/pawdoor.h). Built like the other tests:
- *   x86_64-w64-mingw32-gcc -O2 -s -static -I../include door.c -o door.exe
+ *   x86_64-w64-mingw32-gcc -O2 -s -static -I../include door.c -o door.exe      (i686-w64-mingw32-gcc for a 32-bit program)
  * The structures below are Linux's own, from include/uapi/drm. */
 #include <windows.h>
 #include <winioctl.h>
@@ -8,7 +8,8 @@
 #include <graft/pawdoor.h>
 typedef unsigned int u32; typedef unsigned long long u64;
 #define IO(dir, nr, type) ((dir) << 30 | (u32)sizeof(type) << 16 | 'd' << 8 | (nr))
-struct version { int major, minor, patch; u64 name_len; char *name; u64 date_len; char *date; u64 desc_len; char *desc; };
+struct version { int major, minor, patch; size_t name_len; char *name; size_t date_len; char *date; size_t desc_len; char *desc; };
+#define IN_THE_KERNEL ((void *)(ULONG_PTR)(sizeof(void *) == 8 ? 0xfffff80000000000ull : 0xfff00000ull))
 struct dumb { u32 height, width, bpp, flags, handle, pitch; u64 size; };
 struct dumb_map { u32 handle, pad; u64 offset; };
 struct one { u32 handle; };
@@ -126,12 +127,12 @@ int main(int c, char **v)
 
     /* bad questions */
     CHECK("no address", drm(h, VERSION, NULL) == -14);
-    CHECK("an address with nothing there", drm(h, VERSION, (void *)0x10000000000ull) == -14);
-    CHECK("an address in the kernel", drm(h, VERSION, (void *)0xfffff80000000000ull) == -14);
-    CHECK("an address that wraps around", drm(h, VERSION, (void *)~0ull) == -14);
+    CHECK("an address with nothing there", drm(h, VERSION, (void *)(ULONG_PTR)(sizeof(void *) == 8 ? 0x10000000000ull : 0x1000)) == -14);
+    CHECK("an address in the kernel", drm(h, VERSION, IN_THE_KERNEL) == -14);
+    CHECK("an address that wraps around", drm(h, VERSION, (void *)~(ULONG_PTR)0) == -14);
     { DWORD was; void *ro = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); memcpy(ro, &ver, sizeof(ver)); VirtualProtect(ro, 4096, PAGE_READONLY, &was);
       CHECK("memory that can't be written", drm(h, VERSION, ro) == -14); VirtualFree(ro, 0, MEM_RELEASE); }
-    { struct version w = ver; w.name = (char *)0xfffff80000000000ull; w.name_len = 8; CHECK("a hidden address in the kernel", drm(h, VERSION, &w) == -14); }
+    { struct version w = ver; w.name = IN_THE_KERNEL; w.name_len = 8; CHECK("a hidden address in the kernel", drm(h, VERSION, &w) == -14); }
     CHECK("nobody else rules the screen", drm(h, SET_MASTER, NULL) == -13);
     CHECK("an unknown call", drm(h, IO(3u, 0x9f, struct cap), &cap) < 0);
     CHECK("not Linux's kind of call", drm(h, 0x1234, &cap) < 0);
@@ -165,6 +166,13 @@ int main(int c, char **v)
     CHECK("a big picture", !picture(h, 8192, 4096, &d, &m)); /* 128 MB: more than one of NT's lists used to hold */
     p = map(h, m.offset, d.size, &e); CHECK("and a view of it", p != NULL);
     if (p) { for (k = 0; k < d.size / 4; k += 1024) p[k] = ~k; for (k = 0, i = 1; k < d.size / 4; k += 1024) i &= p[k] == ~k; CHECK("all of it", i); }
+
+    /* more than a small card holds: older ones have to move out to the PC's memory, and none may lose a pixel */
+    { struct dumb many[20]; struct dumb_map at[20]; int ok = 1;
+      for (i = 0; i < 20 && ok; i++) { ok = !picture(h, 1024, 1024, &many[i], &at[i]) && (q = map(h, at[i].offset, many[i].size, NULL)); if (ok) { for (k = 0; k < many[i].size / 4; k++) q[k] = k * 7 + i; ok = !unmap(h, q); } }
+      CHECK("20 pictures, 80 MB", ok);
+      for (i = 0; i < 20 && ok; i++) { ok = (q = map(h, at[i].offset, many[i].size, NULL)) != NULL; for (k = 0; ok && k < many[i].size / 4; k++) ok = q[k] == k * 7 + i; if (q) unmap(h, q); x.handle = many[i].handle; drm(h, DESTROY, &x); }
+      CHECK("each still shows its own", ok); }
 
     CloseHandle(h); CHECK("closing the handle closes its views", !p || gone(p));
 
