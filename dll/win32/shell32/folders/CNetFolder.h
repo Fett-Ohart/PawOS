@@ -33,6 +33,10 @@ class CNetFolder :
     private:
         /* both paths are parsible from the desktop */
         LPITEMIDLIST pidlRoot;  /* absolute pidl */
+        WCHAR m_szServer[MAX_PATH]; /* \\server, empty for My Network Places itself */
+
+        HRESULT BindToShare(PCUIDLIST_RELATIVE pidl, PCUIDLIST_RELATIVE pidlBefore, REFIID riid, LPVOID *ppvOut);
+        HRESULT InitializeServer(PCIDLIST_ABSOLUTE pidl, LPCWSTR pszServer);
     public:
         CNetFolder();
         ~CNetFolder();

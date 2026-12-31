@@ -2185,8 +2185,10 @@ static DWORD wnet_use_connection( struct use_connection_context *ctxt )
         netres.lpLocalName = letter;
     }
 
+#ifndef __REACTOS__
     if (ctxt->flags & CONNECT_INTERACTIVE)
         return ERROR_BAD_NET_NAME;
+#endif
 
     if ((ret = ctxt->pre_set_accessname(ctxt, netres.lpLocalName)))
         return ret;
@@ -2204,14 +2206,31 @@ static DWORD wnet_use_connection( struct use_connection_context *ctxt )
     {
         for (index = 0; index < providerTable->numProviders; index++)
         {
+#ifdef __REACTOS__
+            DWORD before = ret;
+#endif
             provider = &providerTable->table[index];
             ret = wnet_use_provider(ctxt, &netres, provider, redirect);
             if (ret == WN_SUCCESS || ret == WN_ALREADY_CONNECTED)
                 break;
+#ifdef __REACTOS__
+            /* Somebody pressed Cancel: don't ask again for the next network */
+            if (ret == WN_CANCEL)
+                break;
+            /* "Wrong password" from the one who knows the server tells more
+             * than "never heard of it" from the others */
+            if (index > 0 && before != WN_NO_NETWORK &&
+                before != WN_BAD_NETNAME && before != ERROR_BAD_PROVIDER)
+                ret = before;
+#endif
         }
     }
 
-    if (ret == WN_SUCCESS && ctxt->flags & CONNECT_UPDATE_PROFILE)
+    if (ret == WN_SUCCESS && ctxt->flags & CONNECT_UPDATE_PROFILE
+#ifdef __REACTOS__
+        && netres.lpLocalName && netres.lpLocalName[0]
+#endif
+       )
     {
         HKEY user_profile;
 
@@ -2422,6 +2441,10 @@ DWORD WINAPI WNetCancelConnection2W( LPCWSTR lpName, DWORD dwFlags, BOOL fForce 
     DWORD ret = WN_NO_NETWORK;
     DWORD index;
 
+#ifdef __REACTOS__
+    if (!lpName)
+        return WN_BAD_POINTER;
+#endif
     if (providerTable != NULL)
     {
         for (index = 0; index < providerTable->numProviders; index++)
@@ -2676,6 +2699,17 @@ DWORD WINAPI WNetGetConnectionW( LPCWSTR lpLocalName,
         ret = WN_BAD_LOCALNAME;
     else
     {
+#ifdef __REACTOS__
+        /* The letter tells enough. Asking for its type would wait for a server
+         * that is off. */
+        if (lpLocalName[1] == ':')
+        {
+            ret = get_drive_connection( lpLocalName[0], lpRemoteName, lpBufferSize );
+            if (ret != WN_SUCCESS && ret != WN_MORE_DATA)
+                ret = WN_NOT_CONNECTED;
+        }
+        else
+#endif
         if (lpLocalName[1] == ':')
         {
             switch(GetDriveTypeW(lpLocalName))
@@ -2726,6 +2760,129 @@ DWORD WINAPI WNetSetConnectionW( LPCWSTR lpName, DWORD dwProperty,
     return WN_NO_NETWORK;
 }
 
+#ifdef __REACTOS__
+/* Z:\Films is \\nas\family\Films. The parts, or why not. */
+static DWORD get_universal_name( LPCWSTR local, WCHAR *remote, DWORD size, LPCWSTR *rest )
+{
+    WCHAR drive[3];
+
+    if (!local || !local[0] || local[1] != ':')
+        return WN_BAD_LOCALNAME;
+    drive[0] = local[0];
+    drive[1] = ':';
+    drive[2] = 0;
+    *rest = local + 2;
+    return WNetGetConnectionW( drive, remote, &size );
+}
+
+DWORD WINAPI WNetGetUniversalNameW ( LPCWSTR lpLocalPath, DWORD dwInfoLevel,
+                                     LPVOID lpBuffer, LPDWORD lpBufferSize )
+{
+    WCHAR remote[1024], *text;
+    DWORD err, size, all;
+    LPCWSTR rest;
+
+    if (dwInfoLevel != UNIVERSAL_NAME_INFO_LEVEL && dwInfoLevel != REMOTE_NAME_INFO_LEVEL)
+        err = WN_BAD_LEVEL;
+    else if (!lpBufferSize)
+        err = WN_BAD_POINTER;
+    else
+        err = get_universal_name( lpLocalPath, remote, ARRAY_SIZE(remote), &rest );
+    if (err == WN_SUCCESS)
+    {
+        all = lstrlenW(remote) + lstrlenW(rest) + 1;
+        size = dwInfoLevel == UNIVERSAL_NAME_INFO_LEVEL
+               ? sizeof(UNIVERSAL_NAME_INFOW) + all * sizeof(WCHAR)
+               : sizeof(REMOTE_NAME_INFOW) + (2 * all + 1) * sizeof(WCHAR);
+        if (!lpBuffer || *lpBufferSize < size)
+        {
+            *lpBufferSize = size;
+            err = WN_MORE_DATA;
+        }
+        else if (dwInfoLevel == UNIVERSAL_NAME_INFO_LEVEL)
+        {
+            UNIVERSAL_NAME_INFOW *info = lpBuffer;
+
+            info->lpUniversalName = (WCHAR *)(info + 1);
+            lstrcpyW( info->lpUniversalName, remote );
+            lstrcatW( info->lpUniversalName, rest );
+        }
+        else
+        {
+            REMOTE_NAME_INFOW *info = lpBuffer;
+
+            text = (WCHAR *)(info + 1);
+            info->lpUniversalName = text;
+            lstrcpyW( text, remote );
+            lstrcatW( text, rest );
+            text += all;
+            info->lpConnectionName = text;
+            lstrcpyW( text, remote );
+            text += lstrlenW(remote) + 1;
+            info->lpRemainingPath = text;
+            lstrcpyW( text, rest );
+        }
+    }
+    if (err != WN_SUCCESS) SetLastError(err);
+    return err;
+}
+
+DWORD WINAPI WNetGetUniversalNameA ( LPCSTR lpLocalPath, DWORD dwInfoLevel,
+                                     LPVOID lpBuffer, LPDWORD lpBufferSize )
+{
+    WCHAR remote[1024], *path;
+    char name[2048], *text;
+    DWORD err, size;
+    LPCWSTR rest;
+    int conn, all;
+
+    if (dwInfoLevel != UNIVERSAL_NAME_INFO_LEVEL && dwInfoLevel != REMOTE_NAME_INFO_LEVEL)
+        err = WN_BAD_LEVEL;
+    else if (!lpBufferSize || !lpLocalPath)
+        err = WN_BAD_POINTER;
+    else if (!(path = strdupAtoW( lpLocalPath )))
+        err = WN_OUT_OF_MEMORY;
+    else
+    {
+        err = get_universal_name( path, remote, ARRAY_SIZE(remote), &rest );
+        if (err == WN_SUCCESS)
+        {
+            conn = WideCharToMultiByte( CP_ACP, 0, remote, -1, name, sizeof(name), NULL, NULL );
+            all = conn + lstrlenA( lpLocalPath + 2 );
+            size = dwInfoLevel == UNIVERSAL_NAME_INFO_LEVEL
+                   ? sizeof(UNIVERSAL_NAME_INFOA) + all
+                   : sizeof(REMOTE_NAME_INFOA) + 2 * all + 1;
+            if (!lpBuffer || *lpBufferSize < size)
+            {
+                *lpBufferSize = size;
+                err = WN_MORE_DATA;
+            }
+            else
+            {
+                text = (char *)lpBuffer + (dwInfoLevel == UNIVERSAL_NAME_INFO_LEVEL
+                       ? sizeof(UNIVERSAL_NAME_INFOA) : sizeof(REMOTE_NAME_INFOA));
+                ((UNIVERSAL_NAME_INFOA *)lpBuffer)->lpUniversalName = text;
+                lstrcpyA( text, name );
+                lstrcatA( text, lpLocalPath + 2 );
+                if (dwInfoLevel == REMOTE_NAME_INFO_LEVEL)
+                {
+                    REMOTE_NAME_INFOA *info = lpBuffer;
+
+                    text += all;
+                    info->lpConnectionName = text;
+                    lstrcpyA( text, name );
+                    text += conn;
+                    info->lpRemainingPath = text;
+                    lstrcpyA( text, lpLocalPath + 2 );
+                }
+            }
+        }
+        HeapFree( GetProcessHeap(), 0, path );
+    }
+    if (err != WN_SUCCESS) SetLastError(err);
+    return err;
+}
+#else
 /*****************************************************************
  * WNetGetUniversalNameA [MPR.@]
  */
@@ -2821,6 +2978,8 @@ DWORD WINAPI WNetGetUniversalNameW ( LPCWSTR lpLocalPath, DWORD dwInfoLevel,
     return err;
 }
 
+#endif /* __REACTOS__ */
+
 /*****************************************************************
  * WNetClearConnections [MPR.@]
  */
@@ -2903,15 +3062,55 @@ DWORD WINAPI WNetGetUserA( LPCSTR lpName, LPSTR lpUserID, LPDWORD lpBufferSize )
  */
 DWORD WINAPI WNetGetUserW( LPCWSTR lpName, LPWSTR lpUserID, LPDWORD lpBufferSize )
 {
+#ifdef __REACTOS__
+    if (lpName && lpName[0] && providerTable)
+    {
+        DWORD index, ret;
+
+        for (index = 0; index < providerTable->numProviders; index++)
+        {
+            PF_NPGetUser getUser = (PF_NPGetUser)GetProcAddress(providerTable->table[index].hLib, "NPGetUser");
+
+            ret = getUser ? getUser((LPWSTR)lpName, lpUserID, lpBufferSize) : WN_NOT_CONNECTED;
+            if (ret == WN_SUCCESS || ret == WN_MORE_DATA)
+                return ret;
+        }
+        SetLastError(WN_NOT_CONNECTED);
+        return WN_NOT_CONNECTED;
+    }
+#endif
     if (GetUserNameW( lpUserID, lpBufferSize )) return WN_SUCCESS;
     return GetLastError();
 }
+
+#ifdef __REACTOS__
+/* The windows live in netplwiz.dll */
+static DWORD show_connection_dialog( HWND hwnd, CONNECTDLGSTRUCTW *dlg, BOOL open )
+{
+    DWORD (WINAPI *pSHMapNetDrive)(HWND, CONNECTDLGSTRUCTW *, BOOL);
+    HMODULE dll = LoadLibraryW( L"netplwiz.dll" );
+    DWORD ret = WN_NO_NETWORK;
+
+    if (dll)
+    {
+        pSHMapNetDrive = (void *)GetProcAddress( dll, "SHMapNetDrive" );
+        if (pSHMapNetDrive) ret = pSHMapNetDrive( hwnd, dlg, open );
+        FreeLibrary( dll );
+    }
+    if (ret != (DWORD)-1) SetLastError( ret );
+    return ret;
+}
+#endif
 
 /*********************************************************************
  * WNetConnectionDialog [MPR.@]
  */
 DWORD WINAPI WNetConnectionDialog( HWND hwnd, DWORD dwType )
 {
+#ifdef __REACTOS__
+    if (dwType != RESOURCETYPE_DISK) return ERROR_INVALID_PARAMETER;
+    return show_connection_dialog( hwnd, NULL, TRUE );
+#else
     CONNECTDLGSTRUCTW conn_dlg;
     NETRESOURCEW net_res;
 
@@ -2924,6 +3123,7 @@ DWORD WINAPI WNetConnectionDialog( HWND hwnd, DWORD dwType )
     net_res.dwType = dwType;
 
     return WNetConnectionDialog1W(&conn_dlg);
+#endif
 }
 
 /*********************************************************************
@@ -2931,10 +3131,35 @@ DWORD WINAPI WNetConnectionDialog( HWND hwnd, DWORD dwType )
  */
 DWORD WINAPI WNetConnectionDialog1A( LPCONNECTDLGSTRUCTA lpConnDlgStruct )
 {
+#ifdef __REACTOS__
+    CONNECTDLGSTRUCTW dlg;
+    NETRESOURCEW res;
+    WCHAR remote[MAX_PATH] = {0};
+    DWORD ret;
+
+    if (!lpConnDlgStruct || !lpConnDlgStruct->lpConnRes) return ERROR_INVALID_PARAMETER;
+    ZeroMemory( &res, sizeof(res) );
+    res.dwType = lpConnDlgStruct->lpConnRes->dwType;
+    if (lpConnDlgStruct->lpConnRes->lpRemoteName)
+    {
+        MultiByteToWideChar( CP_ACP, 0, lpConnDlgStruct->lpConnRes->lpRemoteName, -1, remote, MAX_PATH );
+        remote[MAX_PATH - 1] = 0;
+        res.lpRemoteName = remote;
+    }
+    dlg.cbStructure = sizeof(dlg);
+    dlg.hwndOwner = lpConnDlgStruct->hwndOwner;
+    dlg.lpConnRes = &res;
+    dlg.dwFlags = lpConnDlgStruct->dwFlags;
+    dlg.dwDevNum = 0;
+    ret = WNetConnectionDialog1W( &dlg );
+    lpConnDlgStruct->dwDevNum = dlg.dwDevNum;
+    return ret;
+#else
     FIXME( "(%p): stub\n", lpConnDlgStruct );
 
     SetLastError(WN_NO_NETWORK);
     return WN_NO_NETWORK;
+#endif
 }
 
 /*********************************************************************
@@ -2942,10 +3167,18 @@ DWORD WINAPI WNetConnectionDialog1A( LPCONNECTDLGSTRUCTA lpConnDlgStruct )
  */
 DWORD WINAPI WNetConnectionDialog1W( LPCONNECTDLGSTRUCTW lpConnDlgStruct )
 {
+#ifdef __REACTOS__
+    if (!lpConnDlgStruct || lpConnDlgStruct->cbStructure < sizeof(*lpConnDlgStruct) ||
+        !lpConnDlgStruct->lpConnRes)
+        return ERROR_INVALID_PARAMETER;
+    if (lpConnDlgStruct->lpConnRes->dwType != RESOURCETYPE_DISK) return ERROR_BAD_DEV_TYPE;
+    return show_connection_dialog( lpConnDlgStruct->hwndOwner, lpConnDlgStruct, FALSE );
+#else
     FIXME( "(%p): stub\n", lpConnDlgStruct );
 
     SetLastError(WN_NO_NETWORK);
     return WN_NO_NETWORK;
+#endif
 }
 
 /*********************************************************************
@@ -2954,14 +3187,16 @@ DWORD WINAPI WNetConnectionDialog1W( LPCONNECTDLGSTRUCTW lpConnDlgStruct )
 DWORD WINAPI WNetDisconnectDialog( HWND hwnd, DWORD dwType )
 {
 #ifdef __REACTOS__
-    DWORD dwRet;
+    DWORD (WINAPI *pSHDisconnectNetDrives)(PVOID);
     HMODULE hDll = LoadLibraryW(L"netplwiz.dll");
-    static BOOL (WINAPI *pSHDisconnectNetDrives)(PVOID);
-    pSHDisconnectNetDrives = (VOID *) GetProcAddress(hDll, "SHDisconnectNetDrives");
-    
-    dwRet = pSHDisconnectNetDrives(NULL);
-    
-    FreeLibrary(hDll);
+    DWORD dwRet = WN_NO_NETWORK;
+
+    if (hDll)
+    {
+        pSHDisconnectNetDrives = (VOID *) GetProcAddress(hDll, "SHDisconnectNetDrives");
+        if (pSHDisconnectNetDrives) dwRet = pSHDisconnectNetDrives(NULL);
+        FreeLibrary(hDll);
+    }
     return dwRet;
 #else
     FIXME( "(%p, %08X): stub\n", hwnd, dwType );
@@ -2976,10 +3211,18 @@ DWORD WINAPI WNetDisconnectDialog( HWND hwnd, DWORD dwType )
  */
 DWORD WINAPI WNetDisconnectDialog1A( LPDISCDLGSTRUCTA lpConnDlgStruct )
 {
+#ifdef __REACTOS__
+    /* The caller names the drive, so there's nothing to choose */
+    if (!lpConnDlgStruct || !lpConnDlgStruct->lpLocalName) return ERROR_INVALID_PARAMETER;
+    return WNetCancelConnection2A( lpConnDlgStruct->lpLocalName,
+                                   (lpConnDlgStruct->dwFlags & DISC_UPDATE_PROFILE) ? CONNECT_UPDATE_PROFILE : 0,
+                                   (lpConnDlgStruct->dwFlags & DISC_NO_FORCE) == 0 );
+#else
     FIXME( "(%p): stub\n", lpConnDlgStruct );
 
     SetLastError(WN_NO_NETWORK);
     return WN_NO_NETWORK;
+#endif
 }
 
 /*********************************************************************
@@ -2987,10 +3230,17 @@ DWORD WINAPI WNetDisconnectDialog1A( LPDISCDLGSTRUCTA lpConnDlgStruct )
  */
 DWORD WINAPI WNetDisconnectDialog1W( LPDISCDLGSTRUCTW lpConnDlgStruct )
 {
+#ifdef __REACTOS__
+    if (!lpConnDlgStruct || !lpConnDlgStruct->lpLocalName) return ERROR_INVALID_PARAMETER;
+    return WNetCancelConnection2W( lpConnDlgStruct->lpLocalName,
+                                   (lpConnDlgStruct->dwFlags & DISC_UPDATE_PROFILE) ? CONNECT_UPDATE_PROFILE : 0,
+                                   (lpConnDlgStruct->dwFlags & DISC_NO_FORCE) == 0 );
+#else
     FIXME( "(%p): stub\n", lpConnDlgStruct );
 
     SetLastError(WN_NO_NETWORK);
     return WN_NO_NETWORK;
+#endif
 }
 
 /*********************************************************************

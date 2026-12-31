@@ -443,6 +443,8 @@
 #define IDS_PAWTAG_MENU 0x4189
 #define IDS_PAWTAG_NONE 0x418A
 #define IDS_PAWTAG_NAMES 0x418B
+#define IDS_PAWNET_MAP 0x4190       /* My Network Places */
+#define IDS_PAWNET_ON 0x4191
 
 /* Properties dialog */
 #define IDD_FILE_PROPERTIES        8

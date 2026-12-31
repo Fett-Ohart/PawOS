@@ -15,6 +15,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include "rx-wsapoll.h"
+#define poll            WSAPoll
 typedef CRITICAL_SECTION mutex;
 #define mutex_init(m)   InitializeCriticalSection(m)
 #define mutex_free(m)   DeleteCriticalSection(m)
