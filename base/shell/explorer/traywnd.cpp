@@ -255,14 +255,14 @@ public:
         UpdateSize();
     }
 
-    VOID UpdateImage()
+    VOID UpdateImage(BOOL bAlways = FALSE)
     {
         /* PawOS: the paw belongs to the theme's Start button. This empty picture
          * is wider than it is tall and only keeps the word clear of the paw. */
         INT cx = MulDiv(31, GetSystemMetrics(SM_CXICON), 32), cy = MulDiv(20, GetSystemMetrics(SM_CYICON), 32);
         INT cxOld = 0, cyOld = 0;
 
-        if (m_ImageList && ImageList_GetIconSize(m_ImageList, &cxOld, &cyOld) && cxOld == cx && cyOld == cy)
+        if (!bAlways && m_ImageList && ImageList_GetIconSize(m_ImageList, &cxOld, &cyOld) && cxOld == cx && cyOld == cy)
             return;
 
         HIMAGELIST himlOld = m_ImageList;
@@ -274,6 +274,24 @@ public:
         {
             ImageList_AddMasked(m_ImageList, hbm, RGB(0, 0, 0));
             DeleteObject(hbm);
+        }
+
+        /* The badge itself comes from the theme. Without one (classic look, high contrast) it is an icon */
+        if (!IsAppThemed() && m_ImageList)
+        {
+            HICON hPaw = NULL;
+            PrivateExtractIconsW(L"%SystemRoot%\\system32\\shell32.dll", 23, cy, cy, &hPaw, NULL, 1, 0);
+            if (hPaw)
+            {
+                HIMAGELIST hPawList = ImageList_Create(cy + 4, cy, ILC_COLOR32 | ILC_MASK, 1, 0);
+                if (hPawList)
+                {
+                    ImageList_AddIcon(hPawList, hPaw);
+                    ImageList_Destroy(m_ImageList);
+                    m_ImageList = hPawList;
+                }
+                DestroyIcon(hPaw);
+            }
         }
 
         BUTTON_IMAGELIST bil = {m_ImageList, {1,1,1,1}, BUTTON_IMAGELIST_ALIGN_LEFT};
@@ -2587,6 +2605,14 @@ ChangePos:
             SetWindowStyle(m_hWnd, WS_THICKFRAME | WS_BORDER, WS_THICKFRAME | WS_BORDER);
         }
         SetWindowPos(NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+
+        /* The first time comes before there is a button */
+        if (m_StartButton.m_hWnd)
+        {
+            m_StartButton.UpdateImage(TRUE);
+            m_StartButton.UpdateSize();
+            AlignControls(NULL);
+        }
 
         return TRUE;
     }

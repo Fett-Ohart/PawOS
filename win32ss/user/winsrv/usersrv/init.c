@@ -106,8 +106,7 @@ FindTopLevelWnd(
 // PUSER_SOUND_SENTRY. Used in basesrv.dll
 BOOL NTAPI _UserSoundSentry(VOID)
 {
-    // TODO: Do something.
-    return TRUE;
+    return NtUserSoundSentry();
 }
 
 ULONG
