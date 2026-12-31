@@ -3574,13 +3574,14 @@ try_exit:   NOTHING;
          * frames, a single byte each, which ends at about 100 minutes (or wraps around
          * at 256). A DVD is bigger than that, so files in its far part could not be read.
          * Believe the capacity that the drive reports, if it is larger. */
-        if((Vcb->VCBFlags & UDF_VCB_FLAGS_VOLUME_READ_ONLY) && Vcb->LastLBA && Vcb->TrackMap) {
+        if(Vcb->LastLBA && Vcb->TrackMap) {
             STORAGE_READ_CAPACITY Capacity;
 
             RtlZeroMemory(&Capacity, sizeof(Capacity));
             if(OS_SUCCESS(UDFPhSendIOCTL(IOCTL_STORAGE_READ_CAPACITY, DeviceObject,
                     NULL, 0, &Capacity, sizeof(Capacity), TRUE, NULL)) &&
                (Capacity.BlockLength == Vcb->BlockSize) &&
+               (Capacity.NumberOfBlocks.QuadPart > MSF_TO_LBA(99,59,74)) &&
                (Capacity.NumberOfBlocks.QuadPart > (LONGLONG)Vcb->LastLBA + 1) &&
                (Capacity.NumberOfBlocks.QuadPart < 0x7fffffff)) {
                 UDFPrint(("UDF: last LBA %x is too small, the drive says %x\n",
@@ -3589,6 +3590,8 @@ try_exit:   NOTHING;
                 Vcb->LastPossibleLBA = max(Vcb->LastPossibleLBA, Vcb->LastLBA);
                 Vcb->TrackMap[Vcb->LastTrackNum].LastLba =
                     max(Vcb->TrackMap[Vcb->LastTrackNum].LastLba, Vcb->LastLBA);
+                /* Otherwise the check below takes LastLBA back again */
+                Vcb->NWA = Vcb->LastLBA+7+1;
             }
         }
 #endif //_BROWSE_UDF_
