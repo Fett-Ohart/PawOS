@@ -13,6 +13,10 @@
 
 #include <ntoskrnl.h>
 #include "inbv/logo.h"
+#include "inbv/bootfx.h"
+
+#define NDEBUG
+#include <debug.h>
 
 /* See also mm/ARM3/miarm.h */
 #define MM_READONLY     1   // PAGE_READONLY
@@ -94,6 +98,21 @@ static UCHAR RotBarBuffer[24 * 9];
 static UCHAR RotLineBuffer[SCREEN_WIDTH * 6];
 #endif // INBV_ROTBAR_IMPLEMENTED
 
+/* PawOS: the progress bar is a trail of paw prints. This is one lit print, 4bpp */
+static UCHAR PawBuffer[VID_PAW_SIZE / 2 * VID_PAW_SIZE];
+static BOOLEAN PawBufferValid = FALSE;
+
+
+/*
+ * PawOS: the full color animation, on screens with a linear framebuffer.
+ * It has its own thread and never takes the INBV lock, since a frame takes too long for that.
+ */
+static struct _FX_CONTEXT* FxContext = NULL;
+static KEVENT FxDone;
+static volatile LONG FxLit;         /* How many paw prints are lit */
+static volatile BOOLEAN FxFinish;   /* Everything is loaded, play the finale */
+static volatile BOOLEAN FxStop;     /* Somebody else needs the screen, stop now */
+static LARGE_INTEGER FxFrequency, FxFrameEnd;
 
 /* FADE-IN FUNCTION **********************************************************/
 
@@ -273,6 +292,105 @@ BitBltAligned(
     BitBltPalette(Image, NoPalette, X, Y);
 }
 
+static BOOLEAN
+FxHasTime(VOID)
+{
+    return !FxStop && (KeQueryPerformanceCounter(NULL).QuadPart < FxFrameEnd.QuadPart);
+}
+
+static VOID
+NTAPI
+FxThread(
+    _In_ PVOID Context)
+{
+    LARGE_INTEGER Start, Now, Delay;
+    ULONG Time = 0, End = 0, Frames = 0;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    Delay.QuadPart = -10 * 1000 * 10; /* 10 ms */
+    Start = KeQueryPerformanceCounter(&FxFrequency);
+    while (!FxStop && (InbvGetDisplayState() == INBV_DISPLAY_STATE_OWNED))
+    {
+        Now = KeQueryPerformanceCounter(NULL);
+        Time = (ULONG)((Now.QuadPart - Start.QuadPart) * 1000 / FxFrequency.QuadPart);
+        if (FxFinish && !End && FxReady(FxContext, Time))
+            End = Time;
+
+        /* Spend up to 6 ms on the sky, the boot has better things to do. But while the
+         * whole screen fades in or out, a frame that is only half new would show. */
+        FxFrameEnd.QuadPart = Now.QuadPart + FxFrequency.QuadPart * ((End || Time < 1200) ? 500 : 6) / 1000;
+        ++Frames;
+        if (!FxFrame(FxContext, Time, FxLit, End, FxHasTime))
+            break;
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    }
+
+    DPRINT1("Boot animation: %lu frames in %lu ms\n", Frames, Time);
+    KeSetEvent(&FxDone, IO_NO_INCREMENT, FALSE);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/* Starts the full color animation. FALSE if this screen can't show it. */
+CODE_SEG("INIT")
+static BOOLEAN
+FxBegin(
+    _In_ BOOLEAN Hat)
+{
+    PVOID FrameBuffer, Data;
+    ULONG Width, Height, Pitch;
+    HANDLE ThreadHandle;
+
+    Data = InbvGetResourceAddress(IDB_BOOTFX);
+    if (!Data || !VidGetFrameBuffer(&FrameBuffer, &Width, &Height, &Pitch))
+    {
+        DPRINT1("No full color boot animation, pictures at %p\n", Data);
+        return FALSE;
+    }
+
+    FxContext = FxCreate(FrameBuffer, Width, Height, Pitch, Data, Hat);
+    DPRINT1("Boot animation: %lux%lu at %p, context %p\n", Width, Height, FrameBuffer, FxContext);
+    if (!FxContext)
+        return FALSE;
+
+    FxLit = 0;
+    FxFinish = FxStop = FALSE;
+    KeInitializeEvent(&FxDone, NotificationEvent, FALSE);
+    if (!NT_SUCCESS(PsCreateSystemThread(&ThreadHandle, 0, NULL, NULL, NULL, FxThread, NULL)))
+    {
+        FxDestroy(FxContext);
+        FxContext = NULL;
+        return FALSE;
+    }
+    ObCloseHandle(ThreadHandle, KernelMode);
+    return TRUE;
+}
+
+/* Ends the animation: right now, or after the finale */
+CODE_SEG("INIT")
+static VOID
+FxEnd(
+    _In_ BOOLEAN Now)
+{
+    LARGE_INTEGER Limit;
+
+    if (!FxContext)
+        return;
+
+    /* A fast computer is done before the paw is, so give it a moment. But never get stuck here. */
+    if (!Now)
+    {
+        FxLit = FX_PRINTS;
+        FxFinish = TRUE;
+        Limit.QuadPart = -10LL * 1000 * 1000 * 12; /* 12 s */
+        KeWaitForSingleObject(&FxDone, Executive, KernelMode, FALSE, &Limit);
+    }
+    FxStop = TRUE;
+    KeWaitForSingleObject(&FxDone, Executive, KernelMode, FALSE, NULL);
+    FxDestroy(FxContext);
+    FxContext = NULL;
+}
+
 /* FUNCTIONS *****************************************************************/
 
 CODE_SEG("INIT")
@@ -318,25 +436,38 @@ NTAPI
 BootAnimTickProgressBar(
     _In_ ULONG SubPercentTimes100)
 {
-    ULONG FillCount;
+    ULONG FillCount, i;
 
     /* Make sure the progress bar is enabled, that we own and are installed */
     ASSERT(ShowProgressBar &&
            InbvBootDriverInstalled &&
            (InbvGetDisplayState() == INBV_DISPLAY_STATE_OWNED));
 
-    /* Compute fill count */
-    FillCount = VID_PROGRESS_BAR_WIDTH * SubPercentTimes100 / (100 * 100);
+    if (FxContext)
+    {
+        /* The animation lights them up */
+        FxLit = min(FX_PRINTS * SubPercentTimes100 / (100 * 100), FX_PRINTS);
+        return;
+    }
+
+    /* Compute how many paw prints are lit */
+    FillCount = min(VID_PAW_COUNT * SubPercentTimes100 / (100 * 100), VID_PAW_COUNT);
+    if (!PawBufferValid)
+        return;
 
     /* Acquire the lock */
     InbvAcquireLock();
 
-    /* Fill the progress bar */
-    VidSolidColorFill(ProgressBarLeft,
-                      ProgressBarTop,
-                      ProgressBarLeft + FillCount,
-                      ProgressBarTop + VID_PROGRESS_BAR_HEIGHT,
-                      BV_COLOR_WHITE);
+    /* Light up the prints, left foot and right foot in turn */
+    for (i = 0; i < FillCount; ++i)
+    {
+        VidBufferToScreenBlt(PawBuffer,
+                             ProgressBarLeft + i * VID_PAW_STEP,
+                             ProgressBarTop + ((i % 2) ? 0 : VID_PAW_STAGGER),
+                             VID_PAW_SIZE,
+                             VID_PAW_SIZE,
+                             VID_PAW_SIZE / 2);
+    }
 
     /* Release the lock */
     InbvReleaseLock();
@@ -507,7 +638,7 @@ NTAPI
 DisplayBootBitmap(
     _In_ BOOLEAN TextMode)
 {
-    PVOID BootCopy = NULL, BootProgress = NULL, BootLogo = NULL, Header = NULL, Footer = NULL;
+    PVOID BootCopy = NULL, BootProgress = NULL, BootPaw = NULL, BootLogo = NULL, Header = NULL, Footer = NULL;
 
 #ifdef INBV_ROTBAR_IMPLEMENTED
     UCHAR Buffer[RTL_NUMBER_OF(RotBarBuffer)];
@@ -537,6 +668,8 @@ DisplayBootBitmap(
     /* Check if this is text mode */
     if (TextMode)
     {
+        FxEnd(TRUE);
+
         /*
          * Make the kernel resource section temporarily writable,
          * as we are going to change the bitmaps' palette in place.
@@ -599,6 +732,14 @@ DisplayBootBitmap(
 
         /* Is the boot driver installed? */
         if (!InbvBootDriverInstalled) return;
+
+        /* Play the full color animation if this screen can show it */
+        if (FxBegin(IsXmasTime()))
+        {
+            ShowProgressBar = TRUE;
+            InbvInstallDisplayStringFilter(DisplayFilter);
+            return;
+        }
 
         /*
          * Make the kernel resource section temporarily writable,
@@ -663,8 +804,8 @@ DisplayBootBitmap(
             BitBltAligned(BootLogo,
                           TRUE,
                           AL_HORIZONTAL_CENTER,
-                          AL_VERTICAL_CENTER,
-                          0, 0, 0, 34);
+                          AL_VERTICAL_TOP,
+                          0, VID_LOGO_TOP, 0, 0);
 
 #ifdef INBV_ROTBAR_IMPLEMENTED
             /* Choose progress bar */
@@ -695,19 +836,26 @@ DisplayBootBitmap(
 
         /* Load and draw progress bar bitmap */
         BootProgress = InbvGetResourceAddress(IDB_PROGRESS_BAR);
-        BitBltAligned(BootProgress,
-                      TRUE,
-                      AL_HORIZONTAL_CENTER,
-                      AL_VERTICAL_CENTER,
-                      0, 118, 0, 0);
+        BootPaw = InbvGetResourceAddress(IDB_PAW);
+        if (BootPaw)
+        {
+            /* Draw the lit print where the first one goes and keep a copy of
+             * it. The palette is still black, so this can't be seen. */
+            BitBltPalette(BootPaw, TRUE, VID_PROGRESS_BAR_LEFT, VID_PROGRESS_BAR_TOP);
+            InbvScreenToBufferBlt(PawBuffer, VID_PROGRESS_BAR_LEFT, VID_PROGRESS_BAR_TOP,
+                                  VID_PAW_SIZE, VID_PAW_SIZE, VID_PAW_SIZE / 2);
+            PawBufferValid = TRUE;
+        }
+        if (BootProgress)
+            BitBltPalette(BootProgress, TRUE, VID_PROGRESS_BAR_LEFT, VID_PROGRESS_BAR_TOP);
 
         /* Load and draw copyright text bitmap */
         BootCopy = InbvGetResourceAddress(IDB_COPYRIGHT);
         BitBltAligned(BootCopy,
                       TRUE,
-                      AL_HORIZONTAL_LEFT,
+                      AL_HORIZONTAL_CENTER,
                       AL_VERTICAL_BOTTOM,
-                      22, 0, 0, 20);
+                      0, 0, 0, 16);
 
 #ifdef REACTOS_SKUS
         /* Draw the SKU text if it exits */
@@ -728,22 +876,8 @@ DisplayBootBitmap(
             InbvBufferToScreenBlt(Buffer, 0, 0, 22, 9, 24);
         }
 
-        /*
-         * Add a rotating bottom horizontal bar when using a progress bar,
-         * to show that ReactOS can be still alive when the bar does not
-         * appear to progress.
-         */
-        if (TempRotBarSelection == RB_PROGRESS_BAR)
-        {
-            LineBmp = InbvGetResourceAddress(IDB_ROTATING_LINE);
-            if (LineBmp)
-            {
-                /* Draw the line and store it in global buffer */
-                BitBltPalette(LineBmp, TRUE, 0, SCREEN_HEIGHT-6);
-                InbvScreenToBufferBlt(RotLineBuffer, 0, SCREEN_HEIGHT-6, SCREEN_WIDTH, 6, SCREEN_WIDTH);
-            }
-        }
-        else
+        /* PawOS: no light along the bottom edge, the paw trail is all there is */
+        if (TempRotBarSelection != RB_PROGRESS_BAR)
         {
             /* Hide the simple progress bar if not used */
             ShowProgressBar = FALSE;
@@ -757,7 +891,7 @@ DisplayBootBitmap(
         BootLogoFadeIn();
 
 #ifdef INBV_ROTBAR_IMPLEMENTED
-        if (!RotBarThreadActive && TempRotBarSelection != RB_UNSPECIFIED)
+        if (!RotBarThreadActive && TempRotBarSelection == RB_SQUARE_CELLS)
         {
             /* Start the animation thread */
             Status = PsCreateSystemThread(&ThreadHandle,
@@ -798,6 +932,8 @@ VOID
 NTAPI
 FinalizeBootLogo(VOID)
 {
+    FxEnd(FALSE);
+
     /* Acquire lock and check the display state */
     InbvAcquireLock();
     if (InbvGetDisplayState() == INBV_DISPLAY_STATE_OWNED)
@@ -870,7 +1006,7 @@ GetFamousQuote(VOID)
         "I have come here to chew bubble gum and kick ass,\r\n"
             "and I'm all out of bubble gum!",
         "That's the way the cookie crumbles ;-)",
-        "ReactOS is ready to be booted again ;-)",
+        "PawOS is ready to be booted again ;-)",
         "NOOOO!! DON'T HIT THE BUTTON! I wouldn't do it to you!",
         "Don't abandon your computer, he wouldn't do it to you.",
         "Oh, come on. I got a headache. Leave me alone, will ya?",
@@ -906,7 +1042,7 @@ GetFamousQuote(VOID)
             "reaper! - Death in Bill and Ted's Bogus Journey",
         "Final Surrender",
         "If you see this screen...",
-        "From ReactOS with Love",
+        "From PawOS with Love",
         // "<Place your Ad here>"
     };
 

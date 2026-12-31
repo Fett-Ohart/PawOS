@@ -396,6 +396,29 @@ MenuInit(VOID)
 }
 
 
+/* PawOS: a theme can bring its own menu font, so make the menu fonts again */
+VOID
+MenuUpdateFonts(VOID)
+{
+  HFONT hOld = ghMenuFont, hOldBold = ghMenuFontBold;
+
+  if (!hOld || !hOldBold)
+    return;
+
+  ghMenuFont = ghMenuFontBold = NULL;
+  if (!MenuInit())
+  {
+    ghMenuFont = hOld;
+    ghMenuFontBold = hOldBold;
+    return;
+  }
+
+  GreSetObjectOwner(hOld, GDI_OBJ_HMGR_POWNED);
+  GreDeleteObject(hOld);
+  GreSetObjectOwner(hOldBold, GDI_OBJ_HMGR_POWNED);
+  GreDeleteObject(hOldBold);
+}
+
 /**********************************************************************
  *		MENU_depth
  *

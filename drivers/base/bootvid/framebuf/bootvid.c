@@ -48,6 +48,7 @@ static USHORT VidpYScale = 1;
 static ULONG PanH, PanV;
 
 static RGBQUAD CachedPalette[BV_MAX_COLORS];
+static BOOLEAN PlainPixels = FALSE; /* Blue in the low byte, then green and red */
 
 
 /* PRIVATE FUNCTIONS *********************************************************/
@@ -184,6 +185,10 @@ VidInitializeEx(
         return FALSE;
     }
 
+    PlainPixels = (VideoConfigData.PixelMasks.RedMask == 0x00FF0000) &&
+                  (VideoConfigData.PixelMasks.GreenMask == 0x0000FF00) &&
+                  (VideoConfigData.PixelMasks.BlueMask == 0x000000FF);
+
     ASSERT(ScreenWidth <= VideoConfigData.PixelsPerScanLine);
     BytesPerScanLine = VideoConfigData.PixelsPerScanLine * BytesPerPixel;
     if (BytesPerScanLine < 1)
@@ -310,6 +315,24 @@ Failure:
     return FALSE;
 }
 
+BOOLEAN
+NTAPI
+VidGetFrameBuffer(
+    _Out_ PVOID* FrameBuffer,
+    _Out_ PULONG Width,
+    _Out_ PULONG Height,
+    _Out_ PULONG Pitch)
+{
+    if (!FrameBufferStart || !PlainPixels)
+        return FALSE;
+
+    *FrameBuffer = (PVOID)FrameBufferStart;
+    *Width = ScreenWidth;
+    *Height = ScreenHeight;
+    *Pitch = BytesPerScanLine;
+    return TRUE;
+}
+
 VOID
 NTAPI
 VidCleanUp(VOID)
@@ -322,6 +345,13 @@ VOID
 ResetDisplay(
     _In_ BOOLEAN SetMode)
 {
+#ifdef _M_AMD64
+    /* PawOS: on BIOS computers a display driver has changed the video mode by the time of a
+     * blue screen, the HAL goes back to ours. It does nothing on UEFI ones. */
+    if (SetMode)
+        HalResetDisplay();
+#endif
+
     RtlZeroMemory(BackBuffer, BackBufferSize);
     RtlZeroMemory((PVOID)FrameBufferStart, FrameBufferSize);
 

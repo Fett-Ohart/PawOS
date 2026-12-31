@@ -1,0 +1,440 @@
+# Which picture goes on which icon file. "drive+net" puts a small net on the corner of drive.
+# Lines with a folder set where the names below it live.
+
+[dll/win32/shell32/res/icons]
+blank: 1 50
+page: 2 152
+app: 3 40 160 177 182 183 184 185 278 180
+folder: 4
+open: 5 46 
+floppy: 6 7 305 308 312 313 233
+drive: 8 9 307 303
+drive+net: 10
+drive+stop: 11 54
+disc: 12 222 293 294 295 296 297 298 302 304 318 291 227
+drive+chip: 13
+web: 14 512 178 246 314
+net: 15 18 19 179 273
+computer: 16 35 181
+printer: 17 245 252 272
+folder+app: 20 37 326
+folder+clock: 21 327
+folder+gear: 22 36 137 321 330 148
+find: 23 323 281 135
+help: 24 324 263 289 1004
+app+gear: 25 328
+moon: 26
+plug: 27 331
+power: 28 221 329 8240
+empty: 32 191 254
+bin: 33 192 240 142
+folder+net: 34 172 175 257 176
+folder+printer: 38 138
+folder+font: 39
+disc+music: 41 228 292 247
+folder+computer: 43
+heart: 44 173 322
+user+power: 45 325
+update: 47 244
+lock: 48
+computer+stop: 49
+notes: 133 223 243
+page+find: 134 337
+printer+plus: 139
+printer+net: 140 311
+printer+floppy: 141 1006
+bin+folder: 143 144
+folder+update: 145 146 256 241 1005
+brush: 147 242
+page+gear: 151 153 154
+font: 155 156 157
+bin+ask: 161
+backup: 165
+drive+find: 166
+tasks: 167
+printer+ok: 168 170 1002
+printer+net: 169
+chart: 171 275
+folder+heart: 174
+folder+web: 193 251
+shield: 194
+printer+mail: 196 197 198 199 1011
+stop: 200 338 16710 16715 16717 16718 16721
+folder+brush: 210
+users: 220 269 279
+film: 224 238 249
+music: 225
+pics: 226
+mouse: 229 186 187
+drive+ask: 234
+folder+paws: 235
+folder+pics: 236
+folder+music: 237
+camera: 248 309 316 317
+computer+brush: 250 270
+page+ok: 253 1007
+folder+plus: 258 319
+net+user: 259
+disc+brush: 260
+disc+stop: 261 262
+folder+update: 264
+mail: 265
+disc+update: 266 320
+folder+users: 267
+access: 268
+programs: 271
+gear: 274
+clock: 276
+music: 277
+computer+page: 282
+computer+keyboard: 283
+update: 290
+phones: 299
+net+chip: 300 301
+phone: 310
+phone+notes: 
+printer+find: 315
+info: 1001
+net+ok: 1003
+printer+clock: 1008
+printer+update: 1009
+printer+users: 1010
+
+[win32ss/user/user32/resources]
+info: oic_note
+stop: oic_hand
+app: oic_sample
+orb: oic_reactos
+warn: oic_bang
+ask: oic_ques
+
+[dll/win32/comctl32]
+warn: idi_tt_warn_sm idi_tt_warn_md
+info: idi_tt_info_sm idi_tt_info_md
+stop: idi_tt_error_sm idi_tt_error_md
+
+[dll/win32/setupapi/res]
+computer: 1 7 27
+mouse: 2
+keyboard: 3
+printer: 4
+card: 5 22
+plug: 6 20 26
+folder+users: 8
+drive+chip: 9
+floppy: 11 50 105
+gear: 10
+help: 18
+app: 19
+chip: 28 159
+plug: 23
+notes: 24
+key: 40
+warn: 42 500
+card+stop: 43
+disc: 51
+drive+net: 52
+drive: 53
+programs: 54
+stop: 161 501
+ask: 502
+
+[dll/shellext/stobject/resources]
+battery+plug: 1
+plug: 2
+speaker: 3
+speaker+stop: 4
+
+[dll/cpl/main/resources]
+mouse: mouse
+keyboard: keyboard
+folder+gear: admintools_folder
+key: lock_key
+
+[dll/cpl/mmsys/resources]
+speaker: 3004 4354 4363 4367 4368 4372 4379
+mic: 4369 4378 4380
+music: 4353
+speaker+stop: 4390 4393
+camera: 4364
+games: 4361
+
+[dll/cpl/powercfg/resources]
+plug: ac
+battery+plug: acdc
+battery: dc batteryfull batteryunknown
+moon: hibernate
+computer: screen
+
+[dll/win32/msgina/resources]
+user+power: 21
+power: 22 shutdown
+ask: ico_logoff
+lock: 115
+keyboard: 109
+
+[dll/win32/syssetup/resources]
+clock: 3
+user: 2
+users: 5
+web: 4
+
+[dll/shellext/netshell/res]
+folder+net: netshell
+net: netidle nettrans nettrrec netrec netsetup
+net+stop: netoff neterror
+
+[dll/shellext/netplwiz/res]
+users: 4400
+
+[dll/shellext/zipfldr/res]
+folder+backup: zipfldr
+
+[dll/shellext/cryptext/res]
+page+key: cerfile
+
+[dll/shellext/deskadp/resources]
+card: adapter
+
+[dll/shellext/deskmon/resources]
+computer: monitor
+
+[dll/shellext/cabview/res]
+folder+backup: folder
+
+[dll/cpl/appwiz/resources]
+programs: applet 1502
+folder+app: 1501
+bin+app: 1503
+backup: 1504
+web: 1505
+
+[dll/cpl/intl/resources]
+web+clock: applet
+[dll/cpl/openglcfg/resources]
+computer+gear: openglcfg
+[dll/cpl/telephon/resources]
+phone: applet
+[dll/cpl/sysdm/resources]
+computer+gear: applet
+page+key: license
+chip+plus: addhw
+computer+chip: devmgr dev
+computer+ok: hwprofile
+[dll/cpl/wined3dcfg/resources]
+games+gear: wined3dcfg
+[dll/cpl/usrmgr/resources]
+user: user
+users: group applet
+user+lock: locked
+[dll/cpl/inetcpl/resources]
+web+gear: inetcpl
+shield: trusted
+page+key: certificates
+web+heart: home
+web+stop: restricted
+clock: history
+[dll/cpl/access/resources]
+access: applet
+[dll/cpl/input/resources]
+keyboard: keyboard-shortcuts keyboard
+[dll/cpl/desk/resources]
+computer+brush: applet
+[dll/cpl/joy/resources]
+games: applet
+[dll/cpl/hdwwiz/resources]
+find: search
+warn: warning
+chip+plus: applet
+[dll/cpl/timedate/resources]
+clock: applet
+[dll/cpl/hotplug/resources]
+plug: 1
+[dll/cpl/liccpa/resources]
+page+key: cpl_icon1
+[dll/cpl/console/res]
+cmd: terminal
+[dll/win32/netcfgx/res]
+net: network
+web: internet
+[dll/win32/themeui]
+brush: themeui
+[dll/win32/bthci/resources]
+wifi: bluetooth
+[dll/win32/devmgr/resources]
+computer: computer
+[dll/win32/url/res]
+web: 102
+[dll/win32/iernonce/res]
+programs: setup
+[dll/win32/userenv/res]
+user+gear: userenv
+[dll/win32/ieframe/resources]
+notes: pages
+[dll/win32/shimgvw/res]
+pics: main bmp png
+[dll/win32/netid/res]
+net: 101 102
+[dll/win32/batt/resources]
+battery: battery
+[dll/win32/hhctrl.ocx/res]
+help: hh
+
+[win32ss/user/winsrv/consrv/frontends/gui/res]
+cmd: terminal
+[base/shell/cmd/res]
+cmd: terminal
+[base/shell/progman/res]
+orb: roslogo
+cmd: terminal
+folder+app: progman group
+folder+user: group_personal
+folder+users: group_common
+[base/setup/reactos/res]
+drive: drive_disk
+programs: setup
+orb: roslogo roslogo_2 winlogo
+chart: partition
+[base/setup/welcome/res]
+orb: welcome
+[base/system/msiexec]
+programs: msiexec
+[base/system/winlogon/res]
+lock: winlogon
+[base/system/rundll32/res]
+app: main
+[base/system/runonce/res]
+gear: icon
+[boot/bootdata]
+orb: icon
+
+[base/applications/notepad/res]
+notes: notepad
+[base/applications/calc/res]
+calc: calc
+[base/applications/mspaint/img]
+brush: paint
+[base/applications/wordpad/res]
+page+brush: wordpad
+page: document
+[base/applications/write]
+page+brush: write
+[base/applications/charmap/res]
+font: charmap
+[base/applications/charmap_new/res]
+font: charmap
+[base/applications/fontview]
+font: ttf
+[base/applications/clipbrd/res]
+notes: clipbrd clpfile
+[base/applications/taskmgr/res]
+tasks: taskmgr
+[base/applications/magnify/res]
+find: magnify
+[base/applications/osk/res]
+orb: reactos
+[base/applications/winhlp32/res]
+help: winhelp
+[base/applications/hh]
+help: hh
+[base/applications/network/telnet]
+cmd: telnet
+[base/applications/regedit/res]
+chip+gear: regedit
+page+gear: regfile
+[base/applications/regedt32/res]
+chip+gear: regedt32
+[base/applications/mmc/resources]
+gear: mmc
+[base/applications/mmc_new/resources]
+gear: mmc
+[base/applications/msconfig/res]
+computer+gear: msconfig
+[base/applications/msconfig_new/res]
+computer+gear: msconfig
+[base/applications/control/resources]
+folder+gear: config
+[base/applications/iexplore]
+web: iexplore
+[base/applications/mshta]
+web+app: mshta
+[base/applications/dxdiag/res]
+games+find: dxdiag
+[base/applications/sndrec32/resources]
+mic: record-app
+[base/applications/sndvol32/resources]
+speaker: sndvol32
+[base/applications/mplay32/resources]
+music: mplay32
+[base/applications/cleanmgr/cleanmgr/resources]
+drive+brush: cleanmgr
+[base/applications/utilman/res]
+access: utilman
+[base/applications/mscutils/devmgmt]
+computer+chip: devmgmt
+[base/applications/mscutils/certmgr/resources]
+page+key: certmgr
+[base/applications/mscutils/servman/res]
+gear: system
+chip: driver
+[base/applications/mscutils/eventvwr/res]
+page+warn: eventvwr
+notes: eventlog
+info: info
+warn: warning
+stop: error
+folder: folder
+open: folderopen
+key: key
+lock: lock
+[base/applications/mstsc/res]
+net: mstsc remote
+user+key: logon
+computer+brush: colors
+net+web: connection
+[base/applications/games/spider]
+cards+plus: spider
+[base/applications/games/solitaire]
+cards: solitaire
+[base/applications/games/winmine/rc]
+mine: winemine
+[base/applications/wusa/res]
+update: setup
+[base/applications/rapps_com]
+backup: main
+[base/applications/rapps/res]
+backup: main apps
+backup+plus: install
+backup+stop: uninstall
+backup+gear: modify
+gear: settings
+[base/applications/rapps/res/cats]
+music: audio
+page: office
+cmd: devel
+brush: themes
+notes: edu
+pics: graphics
+calc: finance
+gear: tools
+film: video
+backup: libs
+find: science
+web: internet
+chip: drivers
+games: games
+
+[base/shell/explorer/res/ico]
+open: 100 101
+printer: 102
+computer: 103 205
+printer+warn: 104
+orb: 107
+bin: 108
+info: 109
+warn: 110
+stop: 111
+folder: 252
+web: 253
+mail: 254 256
+paws: 257

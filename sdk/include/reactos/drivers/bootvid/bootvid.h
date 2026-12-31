@@ -59,6 +59,15 @@ NTAPI
 VidSetTextColor(
     _In_ ULONG Color);
 
+/* PawOS: gives the whole screen, if it is a 32-bit linear framebuffer (blue in the low byte) */
+BOOLEAN
+NTAPI
+VidGetFrameBuffer(
+    _Out_ PVOID* FrameBuffer,
+    _Out_ PULONG Width,
+    _Out_ PULONG Height,
+    _Out_ PULONG Pitch);
+
 VOID
 NTAPI
 VidBitBlt(

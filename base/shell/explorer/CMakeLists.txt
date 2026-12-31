@@ -10,6 +10,7 @@ list(APPEND SOURCE
     explorer.cpp
     mediabtns.cpp
     notifyiconscust.cpp
+    pawstart.cpp
     rshell.cpp
     settings.cpp
     shellservice.cpp
