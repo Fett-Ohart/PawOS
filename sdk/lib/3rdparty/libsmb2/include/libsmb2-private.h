@@ -191,6 +191,13 @@ struct smb2_context {
 
         uint8_t seal:1;
         uint8_t sign:1;
+        /* PawOS: encrypt if the server can, else sign */
+        uint8_t seal_if_possible:1;
+        /* PawOS: every reply from here on has to be signed or encrypted */
+        uint8_t session_protected:1;
+        uint16_t session_flags;
+        uint64_t seal_nonce;
+        uint8_t seal_nonce_salt[3];
         uint8_t signing_key[SMB2_KEY_SIZE];
         uint8_t serverin_key[SMB2_KEY_SIZE];
         uint8_t serverout_key[SMB2_KEY_SIZE];

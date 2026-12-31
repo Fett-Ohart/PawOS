@@ -715,7 +715,27 @@ session_setup_cb(struct smb2_context *smb2, int status,
                 return;
         }
 
-        if (rep->session_flags & SMB2_SESSION_FLAG_IS_ENCRYPT_DATA) {
+        smb2->session_flags = rep->session_flags;
+        if (!smb2->password) {
+                smb2->session_flags |= SMB2_SESSION_FLAG_IS_NULL;
+        }
+        if (smb2->session_flags & (SMB2_SESSION_FLAG_IS_GUEST |
+                                   SMB2_SESSION_FLAG_IS_NULL)) {
+                /* PawOS: nobody knows a key in a guest session, so it can be
+                 * neither signed nor encrypted. Fine if we came as a guest.
+                 * If we gave a password, somebody may be pretending to be the
+                 * server (or the server lets everybody in): say no. */
+                if (smb2->password && smb2->password[0]) {
+                        smb2_close_context(smb2);
+                        smb2_set_nterror(smb2, SMB2_STATUS_LOGON_FAILURE,
+                                         "The server only offers a guest session");
+                        c_data->cb(smb2, -EACCES, NULL, c_data->cb_data);
+                        free_c_data(smb2, c_data);
+                        return;
+                }
+                smb2->seal = 0;
+                smb2->sign = 0;
+        } else if (rep->session_flags & SMB2_SESSION_FLAG_IS_ENCRYPT_DATA) {
                 smb2->seal = 1;
                 smb2->sign = 0;
         }
@@ -772,6 +792,21 @@ session_setup_cb(struct smb2_context *smb2, int status,
 
                 smb2_create_signing_key(smb2);
 
+                if (have_valid_session_key && !(smb2->session_flags &
+                                (SMB2_SESSION_FLAG_IS_GUEST |
+                                 SMB2_SESSION_FLAG_IS_NULL)) &&
+                    !(smb2->hdr.flags & SMB2_FLAGS_SIGNED)) {
+                        /* PawOS: the last answer of the sign-in proves that
+                         * the server knows the password too, and on 3.1.1
+                         * that nobody changed the greeting. */
+                        smb2_close_context(smb2);
+                        smb2_set_nterror(smb2, SMB2_STATUS_ACCESS_DENIED,
+                                         "The server didn't sign its answer");
+                        c_data->cb(smb2, -EACCES, NULL, c_data->cb_data);
+                        free_c_data(smb2, c_data);
+                        return;
+                }
+
                 if (smb2->hdr.flags & SMB2_FLAGS_SIGNED) {
                         uint8_t signature[16] _U_;
 
@@ -792,6 +827,8 @@ session_setup_cb(struct smb2_context *smb2, int status,
                         }
                 }
         }
+
+        smb2->session_protected = smb2->sign || smb2->seal;
 
         memset(&req, 0, sizeof(struct smb2_tree_connect_request));
         req.flags       = 0;
@@ -900,6 +937,15 @@ negotiate_cb(struct smb2_context *smb2, int status,
         smb2->max_write_size    = rep->max_write_size;
         smb2->dialect           = rep->dialect_revision;
         smb2->cypher            = rep->cypher;
+
+        if (smb2->seal_if_possible) {
+                /* On 3.1.1 the server names the cipher it picked. We only
+                 * know AES-128-CCM. */
+                smb2->seal = (smb2->dialect == SMB2_VERSION_0311)
+                        ? smb2->cypher == SMB2_ENCRYPTION_AES_128_CCM
+                        : (smb2->dialect >= SMB2_VERSION_0300 &&
+                           (rep->capabilities & SMB2_GLOBAL_CAP_ENCRYPTION));
+        }
 
         if (smb2->seal && (smb2->dialect == SMB2_VERSION_0300 ||
                            smb2->dialect == SMB2_VERSION_0302)) {

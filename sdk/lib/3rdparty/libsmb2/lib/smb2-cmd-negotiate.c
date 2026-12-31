@@ -326,7 +326,13 @@ smb2_parse_encryption_context(struct smb2_context *smb2,
                               struct smb2_iovec *iov,
                               int offset)
 {
-        smb2_get_uint16(iov, offset, &rep->cypher);
+        /* PawOS: first comes how many ciphers there are (always 1 in a
+         * reply), then the cipher. Upstream took the count for the cipher,
+         * which looks like AES-128-CCM. */
+        if (smb2_get_uint16(iov, offset + 2, &rep->cypher) < 0) {
+                smb2_set_error(smb2, "Bad encryption context");
+                return -1;
+        }
         return 0;
 }
 
@@ -390,7 +396,7 @@ smb2_process_negotiate_fixed(struct smb2_context *smb2,
                 return -1;
         }
 
-        rep = malloc(sizeof(*rep));
+        rep = calloc(1, sizeof(*rep));
         if (rep == NULL) {
                 smb2_set_error(smb2, "Failed to allocate negotiate reply");
                 return -1;
