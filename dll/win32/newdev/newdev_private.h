@@ -53,6 +53,12 @@ SetFailedInstall(
     IN BOOLEAN Set);
 
 BOOL
+SearchDriver(
+    IN PDEVINSTDATA DevInstData,
+    IN LPCWSTR Directory OPTIONAL,
+    IN LPCWSTR InfFile OPTIONAL);
+
+BOOL
 ScanFoldersForDriver(
 	IN PDEVINSTDATA DevInstData);
 

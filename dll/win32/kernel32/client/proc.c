@@ -2494,6 +2494,46 @@ ProcessIdToSessionId(IN DWORD dwProcessId,
 C_ASSERT(PROCESS_PRIORITY_CLASS_REALTIME == (PROCESS_PRIORITY_CLASS_HIGH + 1));
 
 /*
+ * Many driver packages carry a copy of Windows' pnputil.exe and start it to
+ * install themselves. It only works together with Windows' own driver store
+ * service, whose interface isn't documented. Ours in System32 understands the
+ * same commands, so it takes over.
+ */
+static
+LPCWSTR
+BasepUseOwnDriverTool(
+    _In_ LPCWSTR lpApplicationName,
+    _Out_writes_(MAX_PATH) LPWSTR Buffer)
+{
+    static const WCHAR ToolName[] = L"pnputil.exe";
+    static const LPCWSTR Directories[] = { L"\\Sysnative\\", L"\\System32\\" };
+    LPCWSTR FileName;
+    UINT Length, i;
+
+    FileName = wcsrchr(lpApplicationName, L'\\');
+    FileName = FileName ? FileName + 1 : lpApplicationName;
+    if (_wcsicmp(FileName, ToolName) != 0)
+        return lpApplicationName;
+
+    /* Sysnative only exists for 32-bit programs */
+    for (i = 0; i < RTL_NUMBER_OF(Directories); i++)
+    {
+        Length = GetWindowsDirectoryW(Buffer, MAX_PATH);
+        if (!Length || Length + 11 + RTL_NUMBER_OF(ToolName) > MAX_PATH)
+            return lpApplicationName;
+        wcscpy(Buffer + Length, Directories[i]);
+        wcscat(Buffer, ToolName);
+        if (GetFileAttributesW(Buffer) != INVALID_FILE_ATTRIBUTES)
+        {
+            if (_wcsicmp(Buffer, lpApplicationName) != 0)
+                DPRINT1("Using %S instead of %S\n", Buffer, lpApplicationName);
+            return Buffer;
+        }
+    }
+    return lpApplicationName;
+}
+
+/*
  * @implemented
  */
 BOOL
@@ -2565,6 +2605,7 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     SIZE_T EnvironmentLength, CmdLineLength;
     PWCHAR QuotedCmdLine, AnsiCmdCommand, ExtBuffer, CurrentDirectory;
     PWCHAR NullBuffer, ScanString, NameBuffer, SearchPath, DebuggerCmdLine;
+    WCHAR DriverToolPath[MAX_PATH];
     ANSI_STRING AnsiEnv;
     UNICODE_STRING UnicodeEnv, PathName;
     BOOLEAN SearchRetry, QuotesNeeded, CmdLineIsAppName, HasQuotes;
@@ -3068,6 +3109,9 @@ StartScan:
         CmdLineIsAppName = TRUE;
         lpCommandLine = (LPWSTR)lpApplicationName;
     }
+
+    /* A driver package may bring Windows' own pnputil.exe along */
+    lpApplicationName = BasepUseOwnDriverTool(lpApplicationName, DriverToolPath);
 
     /* Convert the application name to its NT path */
     TranslationStatus = RtlDosPathNameToRelativeNtPathName_U(lpApplicationName,

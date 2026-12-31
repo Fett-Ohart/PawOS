@@ -132,6 +132,11 @@ typedef struct _NDIS6_ADAPTER_EXT
     PIO_INTERRUPT_MESSAGE_INFO      MsiTable;
     BOOLEAN                         MsiConnected;
 
+    /* One deferred call per message and processor (60msg.c) */
+    PVOID                           MessageDpcs;
+    ULONG                           MessageDpcCount;
+    ULONG                           MessageDpcProcessors;
+
     /* DMA adapter for AllocateCommonBuffer / scatter-gather. */
     struct _DMA_ADAPTER*            DmaAdapter;
     ULONG                           NumberOfMapRegisters;
@@ -375,6 +380,23 @@ Ndis6IoInitDmaAdapter(
 VOID
 Ndis6IoFreeDmaAdapter(
     _In_ PNDIS6_ADAPTER_EXT     Ext);
+
+/* 60msg.c */
+NDIS_STATUS
+Ndis6MessageDpcsCreate(
+    _In_ PNDIS6_ADAPTER_EXT     Ext,
+    _In_ ULONG                  MessageCount);
+
+VOID
+Ndis6MessageDpcsDelete(
+    _In_ PNDIS6_ADAPTER_EXT     Ext);
+
+KAFFINITY
+Ndis6MessageDpcQueue(
+    _In_ PNDIS6_ADAPTER_EXT     Ext,
+    _In_ ULONG                  MessageId,
+    _In_ KAFFINITY              Processors,
+    _In_opt_ PVOID              DpcContext);
 
 /* 60oid.c — legacy NDIS_REQUEST dispatcher for NDIS 6 adapters.
  * Called from MiniDoRequest (miniport.c) when Adapter->IsNdis6 is TRUE,

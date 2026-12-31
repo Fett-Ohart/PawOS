@@ -1181,7 +1181,7 @@ MiResolveImageReferences(IN PVOID ImageBase,
     PVOID ImportBase, DllBase;
     PLIST_ENTRY NextEntry;
     PIMAGE_EXPORT_DIRECTORY ExportDirectory;
-    NTSTATUS Status;
+    NTSTATUS Status, ImportStatus = STATUS_SUCCESS;
     PIMAGE_THUNK_DATA OrigThunk, FirstThunk;
 
     PAGED_CODE();
@@ -1496,13 +1496,27 @@ CheckDllState:
                                      MissingApi);
                 if (!NT_SUCCESS(Status))
                 {
-                    /* Cleanup and return */
-                    goto Failure;
+                    /* Name everything this driver misses, not only the first
+                     * one, so that one try tells the whole story */
+                    DPRINT1("Missing import: %S!%s (status 0x%lx)\n",
+                            *MissingDriver,
+                            IMAGE_SNAP_BY_ORDINAL(OrigThunk[-1].u1.Ordinal) ?
+                                "(by number)" : *MissingApi,
+                            Status);
+                    if (NT_SUCCESS(ImportStatus)) ImportStatus = Status;
                 }
 
                 /* Reset the buffer */
                 *MissingApi = MissingApiBuffer;
             }
+        }
+
+        /* Give up on this driver once the whole table has been looked at */
+        if (!NT_SUCCESS(ImportStatus) &&
+            (!ImportDescriptor[1].Name || !ImportDescriptor[1].OriginalFirstThunk))
+        {
+            Status = ImportStatus;
+            goto Failure;
         }
 
         /* Go to the next import */
