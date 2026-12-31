@@ -1,0 +1,2 @@
+/* The type library scripts use */
+#include "taskschd.idl"

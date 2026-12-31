@@ -24,6 +24,7 @@ BEGIN
     IDS_PASSWORD         "The printer asks for a password, which PawOS can't send yet"
     IDS_PRINTER_CANCELED "Canceled at the printer"
     IDS_ATTENTION        "The printer needs a look"
+    IDS_FIRMWARE         "This printer needs its firmware file from HP before it can print"
     IDS_PAPER_EMPTY      "The printer is out of paper"
     IDS_PAPER_JAM        "Paper is stuck in the printer"
     IDS_DOOR_OPEN        "A cover of the printer is open"

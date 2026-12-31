@@ -156,6 +156,7 @@ struct threadpool
     int                     num_busy_workers;
     HANDLE                  compl_port;
     TP_POOL_STACK_INFORMATION stack_info;
+    BOOL                    own_stack_info;
 };
 
 enum threadpool_objtype
@@ -425,6 +426,39 @@ static inline struct threadpool_group *impl_from_TP_CLEANUP_GROUP( TP_CLEANUP_GR
 static inline struct threadpool_instance *impl_from_TP_CALLBACK_INSTANCE( TP_CALLBACK_INSTANCE *instance )
 {
     return (struct threadpool_instance *)instance;
+}
+
+#ifndef RTL_VISTA_LIB
+extern PRTL_START_POOL_THREAD RtlpStartThreadFunc;
+#endif
+
+/*
+ * PawOS: starts a thread like CreateThread() does. CSRSS doesn't know other threads and refuses
+ * their calls, so CreateThread() failed in every callback of a thread pool. A sound that was
+ * started there, for example, stayed silent.
+ */
+static NTSTATUS tp_start_thread( PTHREAD_START_ROUTINE start, void *param, HANDLE *thread )
+{
+#ifdef RTL_VISTA_LIB
+    /* kernel32 only tells ntdll.dll how to start threads, not ntdll_vista.dll */
+    typedef HANDLE (WINAPI *CREATE_THREAD)( void *, SIZE_T, PTHREAD_START_ROUTINE, void *, ULONG, ULONG * );
+    UNICODE_STRING dll = RTL_CONSTANT_STRING( L"kernel32.dll" );
+    ANSI_STRING name = RTL_CONSTANT_STRING( "CreateThread" );
+    CREATE_THREAD create_thread;
+    void *module;
+
+    if (NT_SUCCESS(LdrGetDllHandle( NULL, NULL, &dll, &module )) &&
+        NT_SUCCESS(LdrGetProcedureAddress( module, &name, 0, (void **)&create_thread )) &&
+        (*thread = create_thread( NULL, 0, start, param, 0, NULL )))
+        return STATUS_SUCCESS;
+#else
+    if (NT_SUCCESS(RtlpStartThreadFunc( start, param, thread )))
+    {
+        NtResumeThread( *thread, NULL );
+        return STATUS_SUCCESS;
+    }
+#endif
+    return RtlCreateUserThread( NtCurrentProcess(), NULL, FALSE, 0, 0, 0, start, param, thread, NULL );
 }
 
 #ifdef __REACTOS__
@@ -878,8 +912,7 @@ NTSTATUS WINAPI RtlCreateTimerQueue(PHANDLE NewTimerQueue)
         RtlFreeHeap(GetProcessHeap(), 0, q);
         return status;
     }
-    status = RtlCreateUserThread(GetCurrentProcess(), NULL, FALSE, 0, 0, 0,
-                                 timer_queue_thread_proc, q, &q->thread, NULL);
+    status = tp_start_thread( timer_queue_thread_proc, q, &q->thread );
     if (status != STATUS_SUCCESS)
     {
         NtClose(q->event);
@@ -1244,9 +1277,12 @@ static NTSTATUS tp_new_worker_thread( struct threadpool *pool )
     HANDLE thread;
     NTSTATUS status;
 
-    status = RtlCreateUserThread( GetCurrentProcess(), NULL, FALSE, 0,
-                                  pool->stack_info.StackReserve, pool->stack_info.StackCommit,
-                                  threadpool_worker_proc, pool, &thread, NULL );
+    if (!pool->own_stack_info)
+        status = tp_start_thread( threadpool_worker_proc, pool, &thread );
+    else
+        status = RtlCreateUserThread( GetCurrentProcess(), NULL, FALSE, 0,
+                                      pool->stack_info.StackReserve, pool->stack_info.StackCommit,
+                                      threadpool_worker_proc, pool, &thread, NULL );
     if (status == STATUS_SUCCESS)
     {
         InterlockedIncrement( &pool->refcount );
@@ -1280,8 +1316,7 @@ static NTSTATUS tp_timerqueue_lock( struct threadpool_object *timer )
     if (!timerqueue.thread_running)
     {
         HANDLE thread;
-        status = RtlCreateUserThread( GetCurrentProcess(), NULL, FALSE, 0, 0, 0,
-                                      timerqueue_thread_proc, NULL, &thread, NULL );
+        status = tp_start_thread( timerqueue_thread_proc, NULL, &thread );
         if (status == STATUS_SUCCESS)
         {
             timerqueue.thread_running = TRUE;
@@ -1563,8 +1598,7 @@ static NTSTATUS tp_waitqueue_lock( struct threadpool_object *wait )
         goto out;
     }
 
-    status = RtlCreateUserThread( GetCurrentProcess(), NULL, FALSE, 0, 0, 0,
-                                  (PTHREAD_START_ROUTINE)waitqueue_thread_proc, bucket, &thread, NULL );
+    status = tp_start_thread( (PTHREAD_START_ROUTINE)waitqueue_thread_proc, bucket, &thread );
     if (status == STATUS_SUCCESS)
     {
         list_add_tail( &waitqueue.buckets, &bucket->bucket_entry );
@@ -1740,8 +1774,7 @@ static NTSTATUS tp_ioqueue_lock( struct threadpool_object *io, HANDLE file )
     {
         HANDLE thread;
 
-        if (!(status = RtlCreateUserThread( GetCurrentProcess(), NULL, FALSE,
-                                            0, 0, 0, ioqueue_thread_proc, NULL, &thread, NULL )))
+        if (!(status = tp_start_thread( ioqueue_thread_proc, NULL, &thread )))
         {
             ioqueue.thread_running = TRUE;
             NtClose( thread );
@@ -1815,6 +1848,7 @@ static NTSTATUS tp_threadpool_alloc( struct threadpool **out )
     pool->num_busy_workers        = 0;
     pool->stack_info.StackReserve = nt->OptionalHeader.SizeOfStackReserve;
     pool->stack_info.StackCommit  = nt->OptionalHeader.SizeOfStackCommit;
+    pool->own_stack_info = FALSE;
 
     TRACE( "allocated threadpool %p\n", pool );
 
@@ -2303,6 +2337,30 @@ static struct list *threadpool_get_next_item( const struct threadpool *pool )
     return ptr;
 }
 
+#if defined(__GNUC__) && defined(_M_AMD64)
+/* Native threads (a pool with its own stack size) start with a 16-byte-aligned
+ * RSP rather than the CALL-shaped one GCC expects, the ones from kernel32 don't.
+ * This dispatcher aligns the stack itself, so external simple callbacks get the
+ * Windows ABI layout from both.  Callbacks must not unwind through the
+ * threadpool API. */
+__attribute__((naked, noinline))
+static void call_simple_callback( PTP_SIMPLE_CALLBACK callback,
+                                  TP_CALLBACK_INSTANCE *instance, void *userdata )
+{
+    __asm__ volatile(
+        "pushq %rbp\n\t"
+        "movq %rsp, %rbp\n\t"
+        "andq $-16, %rsp\n\t"
+        "movq %rcx, %rax\n\t"
+        "movq %rdx, %rcx\n\t"
+        "movq %r8, %rdx\n\t"
+        "subq $32, %rsp\n\t"
+        "call *%rax\n\t"
+        "leave\n\t"
+        "ret\n\t");
+}
+#endif
+
 /***********************************************************************
  *           tp_object_execute    (internal)
  *
@@ -2357,7 +2415,12 @@ static void tp_object_execute( struct threadpool_object *object, BOOL wait_threa
         {
             TRACE( "executing simple callback %p(%p, %p)\n",
                    object->u.simple.callback, callback_instance, object->userdata );
+#if defined(__GNUC__) && defined(_M_AMD64)
+            call_simple_callback( object->u.simple.callback, callback_instance,
+                                  object->userdata );
+#else
             object->u.simple.callback( callback_instance, object->userdata );
+#endif
             TRACE( "callback %p returned\n", object->u.simple.callback );
             break;
         }
@@ -3353,6 +3416,7 @@ NTSTATUS WINAPI TpSetPoolStackInformation( TP_POOL *pool, TP_POOL_STACK_INFORMAT
 
     RtlEnterCriticalSection( &this->cs );
     this->stack_info = *stack_info;
+    this->own_stack_info = TRUE;
     RtlLeaveCriticalSection( &this->cs );
 
     return STATUS_SUCCESS;

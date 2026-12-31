@@ -699,7 +699,10 @@ smb2_queue_pdu(struct smb2_context *smb2, struct smb2_pdu *pdu)
                 }
 
                 if (smb2->sign ||
-                    (p->header.command == SMB2_TREE_CONNECT && smb2->dialect == SMB2_VERSION_0311 && !smb2->seal)) {
+                    (p->header.command == SMB2_TREE_CONNECT && smb2->dialect == SMB2_VERSION_0311 && !smb2->seal &&
+                     /* PawOS: a guest has no key to sign with */
+                     !(smb2->session_flags & (SMB2_SESSION_FLAG_IS_GUEST |
+                                              SMB2_SESSION_FLAG_IS_NULL)))) {
                         if (smb2_pdu_add_signature(smb2, p) < 0) {
                                 smb2_set_error(smb2, "Failure to add "
                                                "signature. %s",

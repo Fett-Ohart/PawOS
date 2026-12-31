@@ -86,3 +86,5 @@ IDC_CPLICON ICON "resources/applet.ico"
 #ifdef LANGUAGE_ZH_TW
     #include "lang/zh-TW.rc"
 #endif
+
+#include "lang/paw.rc"

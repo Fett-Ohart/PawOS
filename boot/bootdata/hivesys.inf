@@ -815,6 +815,27 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000412","Layout File",
 HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000412","Layout Text",0x00000000,%KOREAN%
 HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000412","Layout Display Name",0x00000000,"@%SystemRoot%\system32\input.dll,-5063"
 
+; Typing Japanese, Chinese and Korean: dll/ime/pawime. The layout file is the keyboard below it.
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010411","Layout File",0x00000000,"kbdjpn.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010411","Layout Text",0x00000000,"Japanese typing"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010411","IME File",0x00000000,"pawime.ime"
+
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0020411","Layout File",0x00000000,"kbdus.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0020411","Layout Text",0x00000000,"Japanese typing (US keyboard)"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0020411","IME File",0x00000000,"pawime.ime"
+
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010804","Layout File",0x00000000,"kbdus.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010804","Layout Text",0x00000000,"Chinese typing (Pinyin)"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010804","IME File",0x00000000,"pawime.ime"
+
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010404","Layout File",0x00000000,"kbdus.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010404","Layout Text",0x00000000,"Chinese typing (Bopomofo)"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010404","IME File",0x00000000,"pawime.ime"
+
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010412","Layout File",0x00000000,"kbdkor.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010412","Layout Text",0x00000000,"Korean typing"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010412","IME File",0x00000000,"pawime.ime"
+
 HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000413","Layout File",0x00000000,"kbdne.dll"
 HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000413","Layout Text",0x00000000,%DUTCH%
 HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000413","Layout Display Name",0x00000000,"@%SystemRoot%\system32\input.dll,-5008"
@@ -1210,15 +1231,15 @@ HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np","Type",0x00010001,0x00000020
 HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np","Start",0x00010001,0x00000002
 HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np","ErrorControl",0x00010001,0x00000001
 HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np","DisplayName",0x00000000,"SMB2 Network Provider"
-HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np\NetworkProvider","DeviceName",0x00000000,"\Device\Smb2Np"
-HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np\NetworkProvider","Name",0x00000000,"SMB2"
+HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np\NetworkProvider","DeviceName",0x00000000,"\Device\smb2rdr"
+HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np\NetworkProvider","Name",0x00000000,"Microsoft Windows Network"
 HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np\NetworkProvider","ProviderPath",0x00020000,"%SystemRoot%\system32\smb2np.dll"
 
 ; SMB2 usermode daemon (upcall endpoint for smb2rdr.sys)
 HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","Type",0x00010001,0x00000010
 HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","Start",0x00010001,0x00000002
 HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","ErrorControl",0x00010001,0x00000001
-HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","DisplayName",0x00000000,"SMB2 Client Daemon"
+HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","DisplayName",0x00000000,"Network Files"
 HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","ObjectName",0x00000000,"LocalSystem"
 HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","ImagePath",0x00020000,"%SystemRoot%\system32\smb2d.exe"
 
@@ -2162,6 +2183,15 @@ HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","ImagePath",0x00020000,"system32
 HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","Group",0x00000000,"NDIS"
 HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","DisplayName",0x00000000,"Atheros AR9485 Wireless Network Adapter"
 
+; Overpaw helper: changes the graphics card, and puts it back whatever crashes
+HKLM,"SYSTEM\CurrentControlSet\Services\OverpawHelper","Description",0x00000000,"Changes the graphics card's settings for Overpaw, and puts them back if something crashes."
+HKLM,"SYSTEM\CurrentControlSet\Services\OverpawHelper","DisplayName",0x00000000,"Overpaw helper"
+HKLM,"SYSTEM\CurrentControlSet\Services\OverpawHelper","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\OverpawHelper","ImagePath",0x00020000,"%SystemRoot%\system32\overpawhelper.exe"
+HKLM,"SYSTEM\CurrentControlSet\Services\OverpawHelper","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\OverpawHelper","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\OverpawHelper","Type",0x00010001,0x00000010
+
 ; Base Filtering Engine (BFE) - stub, dev-nt6-1 branch
 HKLM,"SYSTEM\CurrentControlSet\Services\BFE","DisplayName",0x00000000,"Base Filtering Engine"
 HKLM,"SYSTEM\CurrentControlSet\Services\BFE","Description",0x00000000,"Manages WFP filters and callouts. Stub — accepts filter add/delete but never evaluates them."
@@ -2864,8 +2894,8 @@ HKLM,"SYSTEM\CurrentControlSet\Control\PriorityControl","Win32PrioritySeparation
 HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated Charset","ANSI(00)",0x00000000,"NO"
 HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated Charset","OEM(FF)",0x00000000,"NO"
 HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated Charset","SYMBOL(02)",0x00000000,"NO"
-HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated DefaultFonts","AssocSystemFont",0x00000000,"NotoSansCJK-Regular.ttc"
-HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated DefaultFonts","FontPackage",0x00000000,"Noto Sans CJK SC"
+HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated DefaultFonts","AssocSystemFont",0x00000000,"DroidSansFallback.ttf"
+HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated DefaultFonts","FontPackage",0x00000000,"Noto Sans CJK JP"
 
 [AddReg.NTarm]
 ; RAM Disk class driver

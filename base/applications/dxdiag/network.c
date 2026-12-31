@@ -75,7 +75,7 @@ InitListViewColumns(HWND hDlgCtrl)
     lvcolumn.pszText = szText;
     lvcolumn.mask = LVCF_FMT | LVCF_TEXT | LVCF_SUBITEM | LVCF_WIDTH;
     lvcolumn.fmt = LVCFMT_LEFT;
-    lvcolumn.cx = 200;
+    lvcolumn.cx = MulDiv(200, GetSystemMetrics(SM_CXSMICON), 16);
 
     for(Index = 0; Index < 4; Index++)
     {
@@ -83,7 +83,7 @@ InitListViewColumns(HWND hDlgCtrl)
         LoadStringW(hInst, IDS_DIRECTPLAY_COL_NAME1 + Index, szText, sizeof(szText) / sizeof(WCHAR));
         szText[(sizeof(szText) / sizeof(WCHAR))-1] = L'\0';
         if (Index)
-            lvcolumn.cx = 98;
+            lvcolumn.cx = MulDiv(98, GetSystemMetrics(SM_CXSMICON), 16);
         if (SendMessageW(hDlgCtrl, LVM_INSERTCOLUMNW, Index, (LPARAM)&lvcolumn) == -1)
             return;
     }

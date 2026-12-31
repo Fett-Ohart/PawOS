@@ -35,7 +35,7 @@ disk and set `TEMP` to a folder on it before starting Overpaw: that is where it 
 | In Adrenalin | In Overpaw | Needs |
 |---|---|---|
 | Temperatures, clocks, fan speed, power, memory | Live, Home | Card files |
-| Tuning: clocks, undervolt, power limit, fan curve | Tuning | Card files, and the helper service (below) |
+| Tuning: clocks, undervolt, power limit, fan curve | Tuning | Card files; the helper (below) is there |
 | Fan curve on RX 7000 and newer | not yet | The driver's `gpu_od/fan_ctrl` files; another format |
 | Stress test | Stress test (rehearsal) | 3D: work that has a known right answer |
 | HYPR-RX and its Eco version | "One press" on Home (power limit only so far) | Card files, later 3D |
@@ -70,7 +70,7 @@ they tell: the graphs, and everything else in a list below them on the page Live
 - None of the makers' files are in PawOS. The declarations are written from the public descriptions.
 - The library comes from System32 or from the driver's own folder, nowhere else, and only while that driver runs a card.
 - Each maker has a thread of its own. If its library crashes or hangs, Overpaw says so and goes on.
-- **Only looking, so far.** Changing settings through these drivers waits for the helper service, like everything on real cards.
+- Changing clocks, power limit and fan goes through the helper (below).
 - Not there yet: the settings of NVIDIA's profiles (NVAPI's DRS), AMD's 3D settings (ADLX), screens and G-SYNC or FreeSync.
 - Tried in QEMU only, with stand-ins for the libraries that give made-up numbers. **No real driver of either maker has
   answered yet**: PawOS can't run their drivers so far.
@@ -111,15 +111,40 @@ steer an NVIDIA fan yet: nouveau counts it in percent where AMD counts to 255.
 1. New settings go back by themselves unless somebody presses Keep. A black screen is fine.
 2. "Try and test it" puts the old ones back at the first wrong answer, or when it gets too hot.
 3. Before the first change a mark goes to the disk, and every clean end takes it away. If it is there at a start, the
-   PC died with own settings on: the card then runs as it came, and Overpaw says so.
+   PC died with own settings on: the card then runs as it came, and Overpaw says so. The exception are settings that only
+   make the card do less (`settings_gentle`): somebody chose them because of crashes, so a crash doesn't take them away.
 4. Voltage only goes down, by 150 mV at most. The driver doesn't check this itself on some cards.
 5. An own fan curve gives at least 60 % at 90 degrees and always 100 % within 10 degrees of the limit.
 6. If going back fails, it is tried every second, and nothing new is taken until it worked.
 7. If the driver drops the speeds, which it does when it restarts the card, everything goes back.
 
-**Real cards are look-only in this version.** The engine still runs inside the window, so if the window crashed, a fan
-set by hand would stay where it was. It has to move into a small service first; `real_write` in `cards.c` refuses
-until then.
+**"Set on boot" is off until somebody turns it on** (page Tuning, or beside Keep).
+
+## The helper
+
+Real cards are changed by a service, `overpawhelper.exe` (`helper.c`), never by the window. It has two processes: a
+watcher, and a worker that runs the engine. If the worker crashes, hangs for 20 seconds or is killed, the watcher starts
+a new one, whose first act is to put the card back. If the window goes away, what was only being tried goes back. The
+service runs only while Overpaw is open or own settings are on, and starts with the PC only for "Set on boot".
+`hands.c` makes NVIDIA's NVML and AMD's ADL look like the open driver's files, so there is one engine for all of them.
+
+Tried in QEMU with a stand-in for `nvml.dll`: crash, hang, kill, stop, power cut. **Never with a real card or driver**,
+and the AMD half of `hands.c` not at all. A normal shutdown needs the change in csrss and services.exe that came with it
+(services now hear about it); without that the helper takes every shutdown for a crash.
+
+## Against crashes: power limit, idle power saving, PCI Express speed, memory speed
+
+On the page Tuning. The first three are ordinary settings: tried, kept, set on boot if wanted. The PC's memory speed is
+only shown (from the BIOS's own list, SMBIOS), because only the BIOS can change it.
+
+| What | File on `\\.\PawCard0` | Says |
+|---|---|---|
+| Idle power saving (GFXOFF) | `paw_idle_sleep` | `1` on, `0` off; takes the same |
+| PCI Express speed | `paw_pcie_gen` | `NOW MOST HELD`, such as `4 4 0`; takes `3`, or `0` to let go |
+
+No driver has these two yet, so on a real card they are grey today. With "Set on boot" the helper also writes the gentle
+ones to `StartValues` in the driver's service key (same names, text values), so that the driver can apply them before
+anything uses the card.
 
 ## Parts
 
@@ -128,6 +153,7 @@ until then.
 | `card.c` | Reads the driver's files |
 | `engine.c` | Changes the card, with the safety net. No Windows calls, so it is tested anywhere |
 | `pretend.c` | Three pretend cards: a Radeon with everything, a GeForce with a few sensors, a GeForce with none |
+| `helper.c`, `hands.c`, `link.c` | The service that changes real cards; the makers' libraries for it; the window's talk with it |
 | `cards.c` | The cards in this PC, their history, the test |
 | `driver.c`, `maker.c` | Which driver runs a card; asking AMD's or NVIDIA's own driver |
 | `makerapp.c` | Keeps the maker's app from starting until somebody wants it |

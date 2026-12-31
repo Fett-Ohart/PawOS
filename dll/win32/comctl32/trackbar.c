@@ -278,26 +278,26 @@ TRACKBAR_CalcChannel (TRACKBAR_INFO *infoPtr)
     GetClientRect (infoPtr->hwndSelf, &lpRect);
 
     offsetthumb = infoPtr->uThumbLen / 4;
-    offsetedge  = offsetthumb + 3;
-    cyChannel   = (infoPtr->dwStyle & TBS_ENABLESELRANGE) ? offsetthumb*3 : 4;
+    offsetedge  = offsetthumb + SCALED(3);
+    cyChannel   = (infoPtr->dwStyle & TBS_ENABLESELRANGE) ? offsetthumb*3 : SCALED(4);
     if (infoPtr->dwStyle & TBS_VERT) {
         channel->top    = lpRect.top + offsetedge;
         channel->bottom = lpRect.bottom - offsetedge;
         if (infoPtr->dwStyle & TBS_ENABLESELRANGE)
             channel->left = lpRect.left + ((infoPtr->uThumbLen - cyChannel + 2) / 2);
         else
-            channel->left = lpRect.left + (infoPtr->uThumbLen / 2) - 1;
+            channel->left = lpRect.left + (infoPtr->uThumbLen / 2) - SCALED(1);
         if (infoPtr->dwStyle & TBS_BOTH) {
             if (infoPtr->dwStyle & TBS_NOTICKS)
-                channel->left += 1;
+                channel->left += SCALED(1);
             else
-                channel->left += 9;
+                channel->left += SCALED(9);
         }
         else if (infoPtr->dwStyle & TBS_TOP) {
             if (infoPtr->dwStyle & TBS_NOTICKS)
-                channel->left += 2;
+                channel->left += SCALED(2);
             else
-                channel->left += 10;
+                channel->left += SCALED(10);
         }
         channel->right = channel->left + cyChannel;
     } else {
@@ -306,18 +306,18 @@ TRACKBAR_CalcChannel (TRACKBAR_INFO *infoPtr)
         if (infoPtr->dwStyle & TBS_ENABLESELRANGE)
             channel->top = lpRect.top + ((infoPtr->uThumbLen - cyChannel + 2) / 2);
         else
-            channel->top = lpRect.top + (infoPtr->uThumbLen / 2) - 1;
+            channel->top = lpRect.top + (infoPtr->uThumbLen / 2) - SCALED(1);
         if (infoPtr->dwStyle & TBS_BOTH) {
             if (infoPtr->dwStyle & TBS_NOTICKS)
-                channel->top += 1;
+                channel->top += SCALED(1);
             else
-                channel->top += 9;
+                channel->top += SCALED(9);
         }
         else if (infoPtr->dwStyle & TBS_TOP) {
             if (infoPtr->dwStyle & TBS_NOTICKS)
-                channel->top += 2;
+                channel->top += SCALED(2);
             else
-                channel->top += 10;
+                channel->top += SCALED(10);
         }
         channel->bottom   = channel->top + cyChannel;
     }
@@ -340,9 +340,9 @@ TRACKBAR_CalcThumb (const TRACKBAR_INFO *infoPtr, LONG lPos, RECT *thumb)
     	height = infoPtr->rcChannel.bottom - infoPtr->rcChannel.top - thumbwidth;
 
         if ((infoPtr->dwStyle & (TBS_BOTH | TBS_LEFT)) && !(infoPtr->dwStyle & TBS_NOTICKS))
-            thumb->left = 10;
+            thumb->left = SCALED(10);
         else
-            thumb->left = 2;
+            thumb->left = SCALED(2);
         thumb->right = thumb->left + infoPtr->uThumbLen;
         thumb->top = infoPtr->rcChannel.top +
                      (height*(lPos - infoPtr->lRangeMin))/range;
@@ -356,9 +356,9 @@ TRACKBAR_CalcThumb (const TRACKBAR_INFO *infoPtr, LONG lPos, RECT *thumb)
                       (width*(lPos - infoPtr->lRangeMin))/range;
         thumb->right = thumb->left + thumbwidth;
         if ((infoPtr->dwStyle & (TBS_BOTH | TBS_TOP)) && !(infoPtr->dwStyle & TBS_NOTICKS))
-            thumb->top = 10;
+            thumb->top = SCALED(10);
         else
-            thumb->top = 2;
+            thumb->top = SCALED(2);
         thumb->bottom = thumb->top + infoPtr->uThumbLen;
     }
 }
@@ -484,18 +484,18 @@ TRACKBAR_DrawChannel (const TRACKBAR_INFO *infoPtr, HDC hdc)
 static void
 TRACKBAR_DrawOneTic (const TRACKBAR_INFO *infoPtr, HDC hdc, LONG ticPos, int flags)
 {
-    int x, y, ox, oy, range, side, indent = 0, len = 3;
+    int x, y, ox, oy, range, side, indent = 0, len = SCALED(3);
     int offsetthumb;
     RECT rcTics;
 
     if (flags & TBS_VERT) {
         offsetthumb = (infoPtr->rcThumb.bottom - infoPtr->rcThumb.top)/2;
-        SetRect(&rcTics, infoPtr->rcThumb.left - 2, infoPtr->rcChannel.top + offsetthumb,
-                infoPtr->rcThumb.right + 2, infoPtr->rcChannel.bottom - offsetthumb - 1);
+        SetRect(&rcTics, infoPtr->rcThumb.left - SCALED(2), infoPtr->rcChannel.top + offsetthumb,
+                infoPtr->rcThumb.right + SCALED(2), infoPtr->rcChannel.bottom - offsetthumb - 1);
     } else {
         offsetthumb = (infoPtr->rcThumb.right - infoPtr->rcThumb.left)/2;
-        SetRect(&rcTics, infoPtr->rcChannel.left + offsetthumb, infoPtr->rcThumb.top - 2,
-                infoPtr->rcChannel.right - offsetthumb - 1, infoPtr->rcThumb.bottom + 2);
+        SetRect(&rcTics, infoPtr->rcChannel.left + offsetthumb, infoPtr->rcThumb.top - SCALED(2),
+                infoPtr->rcChannel.right - offsetthumb - 1, infoPtr->rcThumb.bottom + SCALED(2));
     }
 
     if (flags & (TBS_TOP | TBS_LEFT)) {
@@ -515,7 +515,7 @@ TRACKBAR_DrawOneTic (const TRACKBAR_INFO *infoPtr, HDC hdc, LONG ticPos, int fla
     if (flags & TIC_SELECTIONMARK) {
   	indent = (flags & TIC_SELECTIONMARKMIN) ? -1 : 1;
     } else if (flags & TIC_EDGE) {
-	len++;
+	len += SCALED(1);
     }
 
     if (flags & TBS_VERT) {

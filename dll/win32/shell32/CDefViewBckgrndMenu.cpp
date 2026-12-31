@@ -253,6 +253,7 @@ CDefViewBckgrndMenu::InvokeCommand(LPCMINVOKECOMMANDINFO lpcmi)
         WARN("m_folderCM is NULL!\n");
         return E_NOTIMPL;
     case FCIDM_SHVIEW_BIGICON:
+    case FCIDM_SHVIEW_TILEVIEW:
     case FCIDM_SHVIEW_SMALLICON:
     case FCIDM_SHVIEW_LISTVIEW:
     case FCIDM_SHVIEW_REPORTVIEW:

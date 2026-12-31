@@ -1854,7 +1854,7 @@ FileTypesDlg_OnItemChanging(HWND hwndDlg, PFILE_TYPE_ENTRY pEntry, PFILE_TYPE_GL
     {
         ExtractIconExW(exe, 0, NULL, &hIconSm, 1);
     }
-    hbmProgram = BitmapFromIcon(hIconSm, 16, 16);
+    hbmProgram = BitmapFromIcon(hIconSm, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
     DestroyIcon(hIconSm);
     SendDlgItemMessageW(hwndDlg, IDC_FILETYPES_ICON, STM_SETIMAGE, IMAGE_BITMAP, LPARAM(hbmProgram));
 

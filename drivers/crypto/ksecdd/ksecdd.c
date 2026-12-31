@@ -15,6 +15,7 @@
 /* GLOBALS ********************************************************************/
 
 PDEVICE_OBJECT KsecDeviceObject;
+PDEVICE_OBJECT KsecCngDeviceObject;
 
 
 /* FUNCTIONS ******************************************************************/
@@ -26,6 +27,7 @@ DriverEntry(
     _In_ PUNICODE_STRING RegistryPath)
 {
     UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(L"\\Device\\KsecDD");
+    UNICODE_STRING CngDeviceName = RTL_CONSTANT_STRING(L"\\Device\\CNG");
     NTSTATUS Status;
 
     /* Create the KsecDD device */
@@ -39,6 +41,23 @@ DriverEntry(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to create KsecDD device: 0x%lx\n", Status);
+        return Status;
+    }
+
+    /* The same driver under the name random numbers come from on newer Windows.
+       Sandboxes (Chromium, Firefox, Thunderbird) close every handle to KsecDD
+       and leave this one alone. */
+    Status = IoCreateDevice(DriverObject,
+                            0,
+                            &CngDeviceName,
+                            FILE_DEVICE_KSEC,
+                            0x100u,
+                            FALSE,
+                            &KsecCngDeviceObject);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Failed to create CNG device: 0x%lx\n", Status);
+        IoDeleteDevice(KsecDeviceObject);
         return Status;
     }
 
@@ -56,6 +75,7 @@ DriverEntry(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to initialize random numbers: 0x%lx\n", Status);
+        IoDeleteDevice(KsecCngDeviceObject);
         IoDeleteDevice(KsecDeviceObject);
         return Status;
     }

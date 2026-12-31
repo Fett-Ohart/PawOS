@@ -7,15 +7,6 @@
 
 #include "precomp.h"
 
-typedef struct _JOB
-{
-    HANDLE hPrinter;
-    DWORD dwJobId;
-    UINT uStatusText;           /* What the user sees at the moment */
-    DWORD dwLastCheck;
-    BOOL bCanceled;
-} JOB, *PJOB;
-
 static PJOB_INFO_1W
 GetJobInfo(PJOB pJob)
 {
@@ -38,7 +29,7 @@ GetJobInfo(PJOB pJob)
     return pInfo;
 }
 
-static VOID
+VOID
 SetStatus(PJOB pJob, UINT uText, DWORD dwFlags)
 {
     PJOB_INFO_1W pInfo;
@@ -61,7 +52,7 @@ SetStatus(PJOB pJob, UINT uText, DWORD dwFlags)
     HeapFree(GetProcessHeap(), 0, pInfo);
 }
 
-static BOOL
+BOOL
 JobCanceled(PVOID pContext)
 {
     DWORD dwNow = GetTickCount();
@@ -83,7 +74,7 @@ JobCanceled(PVOID pContext)
 }
 
 /** FALSE if the job was canceled in the meantime. */
-static BOOL
+BOOL
 WaitJob(PJOB pJob, DWORD dwMilliseconds)
 {
     DWORD dwStart = GetTickCount();
@@ -146,16 +137,35 @@ ConvertWrite(PVOID pContext, const VOID *pBuffer, ULONG cb)
 HANDLE
 CreateSpoolTemp(VOID)
 {
+    DWORD cb;
+    HKEY hKey;
+    LONG lError;
     WCHAR wszPath[MAX_PATH], wszFile[MAX_PATH];
 
     if (!GetTempPathW(_countof(wszPath), wszPath) || !GetTempFileNameW(wszPath, L"ipp", 0, wszFile))
-        return INVALID_HANDLE_VALUE;
+    {
+        /* On the live disc the folder moves to a RAM disk, after the spooler was started */
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+                          0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+        {
+            return INVALID_HANDLE_VALUE;
+        }
+        ZeroMemory(wszFile, sizeof(wszFile));
+        cb = sizeof(wszFile) - sizeof(WCHAR);
+        lError = RegQueryValueExW(hKey, L"TEMP", NULL, NULL, (PBYTE)wszFile, &cb);
+        RegCloseKey(hKey);
+        if (lError != ERROR_SUCCESS || !ExpandEnvironmentStringsW(wszFile, wszPath, _countof(wszPath)) ||
+            !GetTempFileNameW(wszPath, L"ipp", 0, wszFile))
+        {
+            return INVALID_HANDLE_VALUE;
+        }
+    }
 
     return CreateFileW(wszFile, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
                        FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
 }
 
-static DWORD
+DWORD
 ConvertRaster(HANDLE hFile, const PRINTER_INFO *pInfo, PHANDLE phResult)
 {
     BYTE ajCount[4];
@@ -352,7 +362,7 @@ FollowJob(const ENDPOINT *pEndpoint, PJOB pJob, LONG lJobId)
 }
 
 /** What kind of file this is. NULL if the printer can't do anything with it. */
-static PCSTR
+PCSTR
 DetectFormat(HANDLE hFile, const PRINTER_INFO *pInfo, PRASTER_JOB pRaster)
 {
     BYTE aj[4 + PWG_HEADER_SIZE];
@@ -408,6 +418,9 @@ PrintFile(const ENDPOINT *pEndpoint, HANDLE hFile, HANDLE hPrinter, DWORD dwJobI
     ZeroMemory(&Job, sizeof(Job));
     Job.hPrinter = hPrinter;
     Job.dwJobId = dwJobId;
+
+    if (pEndpoint->wszDriver[0])
+        return PrintOldFile(pEndpoint, hFile, &Job);
 
     /* First ask what it takes, which also shows whether it is there at all */
     SetStatus(&Job, IDS_CONNECTING, 0);

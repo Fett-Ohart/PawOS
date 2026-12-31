@@ -77,6 +77,37 @@ else()
     target_compile_definitions(ffmpeg PRIVATE PAWOS_HAS_NASM=0)
 endif()
 
+### dav1d (AV1 videos)
+
+set(_dv ${_3rd}/dav1d)
+include(${_dv}/files.cmake)
+list(TRANSFORM DAV1D_SOURCE PREPEND ${_dv}/)
+list(TRANSFORM DAV1D_BITDEPTH_SOURCE PREPEND ${_dv}/)
+add_library(dav1d STATIC ${DAV1D_SOURCE})
+foreach(_depth 8 16)
+    add_library(dav1d${_depth} OBJECT ${DAV1D_BITDEPTH_SOURCE})
+    target_compile_definitions(dav1d${_depth} PRIVATE BITDEPTH=${_depth})
+    target_sources(dav1d PRIVATE $<TARGET_OBJECTS:dav1d${_depth}>)
+endforeach()
+foreach(_target dav1d dav1d8 dav1d16)
+    target_include_directories(${_target} PRIVATE ${_dv} ${_dv}/include/dav1d)
+    target_include_directories(${_target} PUBLIC ${_dv}/include)
+    target_compile_options(${_target} PRIVATE -std=c99 -O3 -fomit-frame-pointer -ffast-math -mcmodel=small -w)
+    target_compile_definitions(${_target} PRIVATE PAWOS_HAS_NASM=$<BOOL:${NASM}>)
+endforeach()
+if(NASM)
+    foreach(_file ${DAV1D_NASM})
+        get_filename_component(_object ${_file} NAME_WE)
+        set(_object ${CMAKE_CURRENT_BINARY_DIR}/nasm/dav1d_${_object}.obj)
+        add_custom_command(OUTPUT ${_object}
+            COMMAND ${NASM} -f win64 -O2 -I${_dv}/ -I${_dv}/src/ -o ${_object} ${_dv}/${_file}
+            DEPENDS ${_dv}/${_file} ${_dv}/config.asm ${_dv}/src/ext/x86/x86inc.asm)
+        target_sources(dav1d PRIVATE ${_object})
+        set_source_files_properties(${_object} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    endforeach()
+endif()
+target_link_libraries(ffmpeg PUBLIC dav1d)
+
 ### PDFium
 
 set(_pdf ${_3rd}/pdfium)

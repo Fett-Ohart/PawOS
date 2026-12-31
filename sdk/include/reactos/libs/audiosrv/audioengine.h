@@ -40,12 +40,41 @@ enum
     AeBringMicrophone,  /* Only for the system, on a stream that plays: what it writes is what programs record from now on,
                            from a microphone called Session.Name. Ring->Wanted says whether anybody listens, and AeStart's
                            event is set when that changes. The PC's own microphone rests until this connection ends. */
+
+    /* Made-up devices and where sound goes. The numbers leave room for others above. */
+    AeUseDevice = 32,   /* Before AeOpenStream: the stream is for the device Session.Guid */
+    AeGetDevice,        /* The device Device.Id */
+    AeEnumDevice,       /* The device with number Index. Section grows whenever this list changes. */
+    AeSetDevice,        /* Changes what Fields names, makes the device when it doesn't exist */
+    AeDeleteDevice,     /* Device.Id, with all its routes */
+    AeSetDefault,       /* Device.Id is where programs without a choice of their own play (Index 0) or record (1) */
+    AeEnumRoute,        /* The route with number Index */
+    AeSetRoute,         /* Sends the sound of Route.From to Route.To as well, or changes how */
+    AeDeleteRoute,
+    AeEnumPlayer,       /* The session with number Index and the device it uses */
+    AeSetPlayer,        /* Sends the session (Player.Pid, Session, Flow) to Player.Wanted, or lets it go (zero) */
 };
 
 #define AE_FIELD_VOLUME     0x1
 #define AE_FIELD_MUTE       0x2
 #define AE_FIELD_CHANNELS   0x4
 #define AE_FIELD_NAME       0x8
+
+#define AE_FIELD_KIND       0x10    /* AE_DEVICE_INFO.Kind, only when the device is made */
+
+/* What a device looks like to programs */
+#define AE_DEVICE_PLAYS     0x1     /* In the list of outputs */
+#define AE_DEVICE_RECORDS   0x2     /* In the list of microphones: they hear what was sent to it */
+#define AE_DEVICE_REAL      0x4     /* The real output or microphone, whichever is in use now */
+#define AE_DEVICE_DEFAULT_PLAY      0x8     /* These two only in replies, see AeSetDefault */
+#define AE_DEVICE_DEFAULT_RECORD    0x10
+
+/*
+ * The two devices that are always there. They stand for the real output and the
+ * real microphone, whichever the engine uses now. mmdevapi shows them under these ids.
+ */
+#define AE_SPEAKERS_ID      {0x9d7b3a41,0x5c1e,0x4f6a,{0x8f,0x21,0x50,0x61,0x77,0x4f,0x53,0x01}}
+#define AE_MICROPHONE_ID    {0x9d7b3a41,0x5c1e,0x4f6a,{0x8f,0x21,0x50,0x61,0x77,0x4f,0x53,0x02}}
 
 #define AE_FLOW_RENDER      0
 #define AE_FLOW_CAPTURE     1
@@ -63,6 +92,41 @@ typedef struct _AE_SESSION_INFO
     WCHAR Name[AE_NAME_LENGTH];
 } AE_SESSION_INFO, *PAE_SESSION_INFO;
 
+typedef struct _AE_DEVICE_INFO
+{
+    GUID Id;
+    ULONG Kind;                 /* AE_DEVICE_xxx */
+    ULONG Mute;
+    float Volume;
+    float Peak[AE_CHANNELS];
+    WCHAR Name[AE_NAME_LENGTH];
+} AE_DEVICE_INFO, *PAE_DEVICE_INFO;
+
+typedef struct _AE_ROUTE_INFO
+{
+    GUID From;
+    GUID To;
+    ULONG Mute;
+    float Volume;
+} AE_ROUTE_INFO, *PAE_ROUTE_INFO;
+
+typedef struct _AE_PLAYER_INFO
+{
+    GUID Guid;                  /* Of the session */
+    ULONG Pid;
+    ULONG Flow;
+    ULONG Active;
+    ULONG Mute;
+    float Volume;
+    float Peak[AE_CHANNELS];
+    GUID Device;                /* Where it plays or records now */
+    GUID Wanted;                /* Where the user sent it, or zero */
+} AE_PLAYER_INFO, *PAE_PLAYER_INFO;
+
+C_ASSERT(sizeof(AE_DEVICE_INFO) <= sizeof(AE_SESSION_INFO));
+C_ASSERT(sizeof(AE_ROUTE_INFO) <= sizeof(AE_SESSION_INFO));
+C_ASSERT(sizeof(AE_PLAYER_INFO) <= sizeof(AE_SESSION_INFO));
+
 typedef struct _AE_REQUEST
 {
     ULONG Version;
@@ -74,7 +138,13 @@ typedef struct _AE_REQUEST
     ULONG Channels;     /* AeOpenStream: AE_CHANNELS or AE_SURROUND */
     ULONG Reserved;
     ULONG64 Event;      /* AeStart: event of the program to set each period, or 0 */
-    AE_SESSION_INFO Session;
+    union
+    {
+        AE_SESSION_INFO Session;
+        AE_DEVICE_INFO Device;
+        AE_ROUTE_INFO Route;
+        AE_PLAYER_INFO Player;
+    };
 } AE_REQUEST, *PAE_REQUEST;
 
 typedef struct _AE_REPLY
@@ -84,7 +154,13 @@ typedef struct _AE_REPLY
     ULONG PeriodFrames;
     ULONG Surround;     /* The switch: 1 when programs should be offered AE_SURROUND channels */
     ULONG64 Section;    /* AeOpenStream: handle in the program that asked */
-    AE_SESSION_INFO Session;
+    union
+    {
+        AE_SESSION_INFO Session;
+        AE_DEVICE_INFO Device;
+        AE_ROUTE_INFO Route;
+        AE_PLAYER_INFO Player;
+    };
 } AE_REPLY, *PAE_REPLY;
 
 /*

@@ -760,8 +760,12 @@ BOOL
 APIENTRY
 NtUserSoundSentry(VOID)
 {
-    STUB;
-    return 0;
+    BOOL Ret;
+
+    UserEnterExclusive();
+    Ret = AccessSoundSentry();
+    UserLeave();
+    return Ret;
 }
 
 DWORD

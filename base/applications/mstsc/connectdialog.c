@@ -22,6 +22,7 @@
 
 #include <winreg.h>
 #include <commdlg.h>
+#include <reactos/pawstrip.h>
 
 #define MAX_KEY_NAME 255
 
@@ -1065,12 +1066,7 @@ OnMainCreate(HWND hwnd,
                         (WPARAM)pInfo->hMstscLg);
         }
 
-        pInfo->hHeader = (HBITMAP)LoadImageW(hInst,
-                                             MAKEINTRESOURCEW(IDB_HEADER),
-                                             IMAGE_BITMAP,
-                                             0,
-                                             0,
-                                             LR_DEFAULTCOLOR);
+        pInfo->hHeader = PawPicture_Load(hInst, IDB_HEADER);
         if (pInfo->hHeader)
         {
             GetObjectW(pInfo->hHeader,

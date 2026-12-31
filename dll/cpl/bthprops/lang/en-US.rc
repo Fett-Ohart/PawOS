@@ -2,6 +2,6 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 
 STRINGTABLE
 BEGIN
-    IDS_CPLNAME "Bluetooth"
-    IDS_CPLDESCRIPTION "Connect headphones, keyboards, mice and other Bluetooth gadgets."
+    IDS_CPLNAME "Bluetooth Devices"
+    IDS_CPLDESCRIPTION "Headphones, mice and more without a cable."
 END

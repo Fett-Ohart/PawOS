@@ -1,0 +1,88 @@
+/*
+ * PawOS: texts of the side bar and the tiles. English for every language that has no own copy yet.
+ * Add another language as a copy of the tables below its own LANGUAGE line.
+ */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_PAWSIDE_DETAILS "Details"
+    IDS_PAWSIDE_SYSTEMTASKS "System Tasks"
+    IDS_PAWSIDE_FILETASKS "File and Folder Tasks"
+    IDS_PAWSIDE_BINTASKS "Recycle Bin Tasks"
+    IDS_PAWSIDE_SEEALSO "See Also"
+    IDS_PAWSIDE_PLACES "Other Places"
+    IDS_PAWSIDE_SYSTEMINFO "View system information"
+    IDS_PAWSIDE_PROGRAMS "Add or remove programs"
+    IDS_PAWSIDE_SETTING "Change a setting"
+    IDS_PAWSIDE_NEWFOLDER "Make a new folder"
+    IDS_PAWSIDE_EMPTY "Empty the Recycle Bin"
+    IDS_PAWSIDE_RESTORE "Restore this item"
+    IDS_PAWSIDE_RESTORESOME "Restore the selected items"
+    IDS_PAWSIDE_RESTOREALL "Restore all items"
+    IDS_PAWSIDE_UPDATE "Keep PawOS up to date"
+    IDS_PAWSIDE_TASKMGR "See what is running"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_PAWSIDE_RENAME "Rename this file"
+    IDS_PAWSIDE_RENAME+1 "Rename this folder"
+    IDS_PAWSIDE_MOVE "Move this file"
+    IDS_PAWSIDE_MOVE+1 "Move this folder"
+    IDS_PAWSIDE_MOVE+2 "Move the selected items"
+    IDS_PAWSIDE_COPY "Copy this file"
+    IDS_PAWSIDE_COPY+1 "Copy this folder"
+    IDS_PAWSIDE_COPY+2 "Copy the selected items"
+    IDS_PAWSIDE_DELETE "Delete this file"
+    IDS_PAWSIDE_DELETE+1 "Delete this folder"
+    IDS_PAWSIDE_DELETE+2 "Delete the selected items"
+    IDS_PAWSIDE_SELECTED "%u items selected"
+    IDS_PAWSIDE_SYSTEMFOLDER "System Folder"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_PAWSIDE_FREE "Free Space: %s"
+    IDS_PAWSIDE_TOTAL "Total Size: %s"
+    IDS_PAWSIDE_MODIFIED "Date Modified: %s"
+    IDS_PAWSIDE_SIZE "Size: %s"
+    IDS_PAWSIDE_FROM "Was in: %s"
+    IDS_PAWSIDE_DELETED "Deleted: %s"
+    IDS_PAWGROUP_FREEOF "%s free of %s"
+    IDS_PAWGROUP_FILES "Files Stored on This Computer"
+    IDS_PAWGROUP_FILES+1 "Hard Disk Drives"
+    IDS_PAWGROUP_FILES+2 "Devices with Removable Storage"
+    IDS_PAWGROUP_FILES+3 "Network Drives"
+    IDS_PAWGROUP_FILES+4 "Other"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_PAWCPL_GRAPHICS "Graphics"
+    IDS_PAWCPL_GRAPHICS_TIP "Overpaw: your graphics card, games and speed."
+    IDS_PAWCPL_UPDATES "Automatic Updates"
+    IDS_PAWCPL_UPDATES_TIP "Keep PawOS up to date."
+    IDS_PAWSIDE_FIND "Find a setting"
+    IDS_PAWSIDE_SHARED "Shared Documents"
+END
+
+/* Words that people may type into "Find a setting" */
+STRINGTABLE
+BEGIN
+    IDS_PAWFIND_WORDS "desk.cpl=background picture colors dark light look make text bigger letters size resolution monitor hz refresh brightness night"
+    IDS_PAWFIND_WORDS+1 "mmsys.cpl=audio loud quiet surround beep sound"
+    IDS_PAWFIND_WORDS+2 "main.cpl=cursor click scroll wheel touchpad typing"
+    IDS_PAWFIND_WORDS+3 "appwiz.cpl=uninstall delete software apps features"
+    IDS_PAWFIND_WORDS+4 "access.cpl=magnifier zoom contrast blind deaf bigger sticky keys"
+    IDS_PAWFIND_WORDS+5 "timedate.cpl=hour calendar daylight"
+    IDS_PAWFIND_WORDS+6 "sysdm.cpl=memory processor version name device manager drivers"
+    IDS_PAWFIND_WORDS+7 "powercfg.cpl=battery sleep hibernate laptop lid"
+    IDS_PAWFIND_WORDS+8 "usrmgr.cpl=login log on sign in family account"
+    IDS_PAWFIND_WORDS+9 "intl.cpl=keyboard layout country currency"
+    IDS_PAWFIND_WORDS+10 "joy.cpl=controller xbox playstation"
+    IDS_PAWFIND_WORDS+11 "bthprops.cpl=wireless pair"
+    IDS_PAWFIND_WORDS+12 "hdwwiz.cpl=device driver plug usb"
+    IDS_PAWFIND_WORDS+13 "inetcpl.cpl=browser web proxy"
+    IDS_PAWFIND_WORDS+14 "pawguard.cpl=virus antivirus firewall security safe scan malware"
+END

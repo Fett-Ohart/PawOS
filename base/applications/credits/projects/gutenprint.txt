@@ -1,0 +1,10 @@
+Name: Gutenprint
+By: Robert Krawitz, Michael Sweet and contributors
+For: Prints on older printers from Epson, Canon and many others.
+Web: https://gimp-print.sourceforge.io
+License: GNU General Public License, version 2 or later
+Text: GPL-2.0.txt
+
+Copyright (c) 1997-2003 Michael Sweet and Robert Krawitz
+Copyright (c) 2006-2007 Sascha Sommer
+...and the people in its AUTHORS file

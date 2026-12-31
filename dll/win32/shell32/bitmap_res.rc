@@ -1,6 +1,9 @@
 IDB_DLG_BG BITMAP "res/bitmaps/dlg_bg.bmp"
+3500 BITMAP "res/bitmaps/dlg_bgx3.bmp" /* IDB_DLG_BG at 300% */
 IDB_REACTOS_FLAG BITMAP "res/bitmaps/reactos_flag.bmp"
+3501 BITMAP "res/bitmaps/reactos_flagx3.bmp" /* IDB_REACTOS_FLAG at 300% */
 IDB_IMAGE_STRIP BITMAP "res/bitmaps/image_strip.bmp"
+3502 BITMAP "res/bitmaps/image_stripx3.bmp" /* IDB_IMAGE_STRIP at 300% */
 
 IDB_SHELL_IEXPLORE_LG        BITMAP "res/bitmaps/204.bmp"
 IDB_SHELL_IEXPLORE_LG_HOT    BITMAP "res/bitmaps/205.bmp"

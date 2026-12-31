@@ -21,6 +21,7 @@
  */
 
 #include "precomp.h"
+#include <reactos/pawstrip.h>
 
 typedef struct
 {
@@ -1101,8 +1102,8 @@ int WINAPI RestartDialogEx(HWND hWndOwner, LPCWSTR lpwstrReason, DWORD uFlags, D
 #define FANCY_MIDDLE_COLOR              RGB(36, 22, 76)
 
 /* Bitmap's size for buttons */
-#define CX_BITMAP                       33
-#define CY_BITMAP                       33
+#define CX_BITMAP                       PawStrip_Scale(33)
+#define CY_BITMAP                       PawStrip_Scale(33)
 
 #define NUMBER_OF_BUTTONS               2
 
@@ -1409,7 +1410,7 @@ static VOID FancyLogoffOnInit(HWND hwnd, PLOGOFF_DLG_CONTEXT pContext)
 
     pContext->hBrush = CreateSolidBrush(FANCY_MIDDLE_COLOR);
 
-    pContext->hImageStrip = LoadBitmapW(shell32_hInstance, MAKEINTRESOURCEW(IDB_IMAGE_STRIP));
+    pContext->hImageStrip = PawPicture_LoadSize(shell32_hInstance, MAKEINTRESOURCEW(IDB_IMAGE_STRIP), CX_BITMAP, 7 * CY_BITMAP);
 
     /* Gather old button func */
     pContext->OldButtonProc = (WNDPROC)GetWindowLongPtrW(GetDlgItem(hwnd, IDC_LOG_OFF_BUTTON), GWLP_WNDPROC);
@@ -1447,7 +1448,21 @@ INT_PTR CALLBACK LogOffDialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)pContext);
 
             if (pContext->bFriendlyUI)
+            {
                 FancyLogoffOnInit(hwnd, pContext);
+
+                /* PawOS: the big picture fills its control, the badge doesn't */
+                for (HWND hCtl = GetWindow(hwnd, GW_CHILD); hCtl; hCtl = GetWindow(hCtl, GW_HWNDNEXT))
+                {
+                    LONG Style = GetWindowLongW(hCtl, GWL_STYLE);
+                    if (SendMessageW(hCtl, WM_GETDLGCODE, 0, 0) == DLGC_STATIC && (Style & SS_TYPEMASK) == SS_BITMAP)
+                    {
+                        PawPicture_SetControl(hCtl, shell32_hInstance,
+                                              (Style & SS_REALSIZECONTROL) ? IDB_DLG_BG : IDB_REACTOS_FLAG,
+                                              !!(Style & SS_REALSIZECONTROL));
+                    }
+                }
+            }
             return TRUE;
         }
 

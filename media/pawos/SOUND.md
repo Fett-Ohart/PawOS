@@ -8,6 +8,7 @@ From the bottom up:
 | Chip driver | `drivers/wdm/audio/drivers/hdaudio` | Works with any sound chip that describes itself the standard way |
 | USB sound | `drivers/wdm/audio/drivers/usbaudio` | USB headsets, sound boxes and webcam microphones (USB Audio Class 1) |
 | Engine | `base/services/audiosrv/engine.c` | Mixes all programs, records, keeps a volume for each program |
+| Channels | `base/services/audiosrv/devices.c` | Made-up devices, and what is sent from one to another |
 | Surround | `base/services/audiosrv/surround.c` | Turns 5.1 and 7.1 into surround sound for headphones |
 | For programs | `dll/win32/mmdevapi`, `dll/win32/wdmaud.drv` | WASAPI and the old waveOut/waveIn, both through the engine |
 
@@ -58,6 +59,45 @@ Bluetooth headsets: the Bluetooth service (`base/services/bthserv`) takes the wh
 offers a ring with `AeBringMicrophone`: 48 kHz, float, both sides the same. The engine then records from there instead of a card. `Wanted` in the ring says whether a program is listening:
 only then does the service start a call with the headset, because the music stops for that. Every program that records gets the headset's microphone; the switch is in the
 Bluetooth window.
+
+## Channels: devices that aren't there
+
+A mixer program (Lantern Audio, for example) can make sound devices of its own. No driver is needed and nothing has to be
+signed: they live in the engine, and `mmdevapi` lists them beside the real ones, so any program can pick them.
+
+- Each has a name, a volume, a mute and a level. It can be an output, a microphone, both, or hidden from other programs.
+- A route sends what one device plays to another as well, with its own volume and mute. An output can go to the
+  speakers and to a mix at once, and a mix can be a microphone in a voice chat. A route that would go in a circle is refused.
+- The speakers and the microphone are always in the list, under the same two ids. They stand for whatever the engine uses
+  now, so a route to the speakers follows a headset that is plugged in.
+- `AeSetDefault` says where programs play that don't choose. `AeSetPlayer` sends one program somewhere, and the engine remembers it.
+- It all stays after the program that made it has ended, and after a restart (`HKLM\SOFTWARE\PawOS\Sound\Devices`,
+  a key for each user).
+- Any program of a user may do this, as it may change another's volume. See "Who may do what". The words are in `sdk/include/reactos/libs/audiosrv/audioengine.h`,
+  from `AeUseDevice` on.
+- `base/services/audiosrv/test/channels.cpp` tries all of it and says what is wrong. Build it with
+  `x86_64-w64-mingw32-g++ -static -I<folder of audioengine.h> channels.cpp -lole32 -luuid -lksuser`.
+- **Not there:** a program that has a device open isn't told when the list changes, it has to look again. The old waveOut
+  programs only see the default. Eight channels into a made-up output are mixed down to two without the surround effect. Such a
+  device's volume can't be changed through `IAudioEndpointVolume`.
+
+## Who may do what
+
+There is no driver, so nothing here runs inside the kernel. The engine is a service, and programs talk to it over a pipe.
+
+- **Everyone has channels, routes and defaults of their own.** Nobody sees, records, reroutes or deletes those of another
+  user, or sees and mutes their programs. The engine goes by the token of the connection, not by what a program says.
+- **Only the user at the screen is heard and recorded.** Programs of somebody who is signed in but not there get silence from
+  the microphone and from recording the speakers, and their microphone routes are closed. Signing out closes them too. winlogon says who is at the screen
+  (`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Seat`, value `ActiveUser`). Without that value there is only one.
+- **Services** (other than the system) and visitors can't record.
+- **Programs in a sandbox** (a token with restrictions, or low integrity) can play and record when their sandbox lets them
+  reach the engine, but not change channels, routes or other programs.
+- **Other PCs** can't reach the pipe, nor can anybody without a name. `mmdevapi` checks that the pipe belongs to the system,
+  so another program can't pose as the engine.
+- **What this doesn't stop:** a program you start yourself can record your microphone and change your channels, as in
+  Windows. An administrator can do anything.
+- `base/services/audiosrv/test/users.cpp` tries to break in as another user, from a sandbox and as a visitor.
 
 ## Surround sound in headphones
 

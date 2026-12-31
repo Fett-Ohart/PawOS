@@ -172,6 +172,24 @@ ShowScreenSaverPreview(IN LPDRAWITEMSTRUCT draw, IN PDATA pData)
 
 
 /*
+ * Ends the small preview and waits until it is gone. While it lives it can still paint
+ * its last picture, and once this window is closed that lands on the desktop.
+ */
+static VOID
+StopPreview(PDATA pData)
+{
+    if (!pData->PrevWindowPi.hProcess)
+        return;
+
+    TerminateProcess(pData->PrevWindowPi.hProcess, 0);
+    WaitForSingleObject(pData->PrevWindowPi.hProcess, 2000);
+    CloseHandle(pData->PrevWindowPi.hProcess);
+    CloseHandle(pData->PrevWindowPi.hThread);
+    pData->PrevWindowPi.hThread = pData->PrevWindowPi.hProcess = NULL;
+}
+
+
+/*
  * /p:<hwnd>    Run preview, hwnd is handle of calling window
  */
 static VOID
@@ -183,13 +201,7 @@ SetScreenSaverPreviewBox(HWND hwndDlg, PDATA pData)
     TCHAR szCmdline[2048];
 
     /* Kill off the previous preview process */
-    if (pData->PrevWindowPi.hProcess)
-    {
-        TerminateProcess(pData->PrevWindowPi.hProcess, 0);
-        CloseHandle(pData->PrevWindowPi.hProcess);
-        CloseHandle(pData->PrevWindowPi.hThread);
-        pData->PrevWindowPi.hThread = pData->PrevWindowPi.hProcess = NULL;
-    }
+    StopPreview(pData);
     ShowWindow(pData->ScreenSaverPreviewParent, SW_HIDE);
 
     if (pData->Selection < 1)
@@ -296,13 +308,7 @@ ScreenSaverConfig(HWND hwndDlg, PDATA pData)
                       &pi))
     {
         /* Kill off the previous preview process */
-        if (pData->PrevWindowPi.hProcess)
-        {
-            TerminateProcess(pData->PrevWindowPi.hProcess, 0);
-            CloseHandle(pData->PrevWindowPi.hProcess);
-            CloseHandle(pData->PrevWindowPi.hThread);
-            pData->PrevWindowPi.hThread = pData->PrevWindowPi.hProcess = NULL;
-        }
+        StopPreview(pData);
 
         WaitForSettingsDialog(hwndDlg, pi.hProcess);
         SetScreenSaverPreviewBox(hwndDlg, pData);
@@ -327,13 +333,7 @@ ScreenSaverPreview(HWND hwndDlg, PDATA pData)
         return;
 
     /* Kill off the previous preview process */
-    if (pData->PrevWindowPi.hProcess)
-    {
-        TerminateProcess(pData->PrevWindowPi.hProcess, 0);
-        CloseHandle(pData->PrevWindowPi.hProcess);
-        CloseHandle(pData->PrevWindowPi.hThread);
-        pData->PrevWindowPi.hThread = pData->PrevWindowPi.hProcess = NULL;
-    }
+    StopPreview(pData);
 
     hr = StringCbPrintf(szCmdline, sizeof(szCmdline),
                         TEXT("%s /s"),
@@ -689,10 +689,18 @@ OnInitDialog(HWND hwndDlg, PDATA pData)
         if (hChild != NULL)
         {
             RECT rc;
+            /* The picture of the monitor is stretched over the whole control */
             GetClientRect(hParent, &rc);
-            rc.left += MONITOR_LEFT;
-            rc.top += MONITOR_TOP;
-            MoveWindow(hChild, rc.left, rc.top, MONITOR_WIDTH, MONITOR_HEIGHT, FALSE);
+            if (g_GlobalData.bmMonWidth && g_GlobalData.bmMonHeight)
+            {
+                INT cx = rc.right, cy = rc.bottom;
+
+                rc.left = MulDiv(MONITOR_LEFT, cx, g_GlobalData.bmMonWidth);
+                rc.top = MulDiv(MONITOR_TOP, cy, g_GlobalData.bmMonHeight);
+                rc.right = MulDiv(MONITOR_RIGHT, cx, g_GlobalData.bmMonWidth);
+                rc.bottom = MulDiv(MONITOR_BOTTOM, cy, g_GlobalData.bmMonHeight);
+                MoveWindow(hChild, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, FALSE);
+            }
         }
 
         pData->ScreenSaverPreviewParent = hChild;
@@ -795,6 +803,7 @@ ScreenSaverPageProc(HWND hwndDlg,
 
         case WM_DESTROY:
         {
+            StopPreview(pData);
             if (pData->ScreenSaverPreviewParent)
             {
                 SetWindowLongPtr(GetDlgItem(hwndDlg, IDC_SCREENS_PREVIEW),
@@ -804,12 +813,6 @@ ScreenSaverPageProc(HWND hwndDlg,
                 pData->ScreenSaverPreviewParent = NULL;
             }
             UnregisterClass(szPreviewWndClass, hApplet);
-            if (pData->PrevWindowPi.hProcess)
-            {
-                TerminateProcess(pData->PrevWindowPi.hProcess, 0);
-                CloseHandle(pData->PrevWindowPi.hProcess);
-                CloseHandle(pData->PrevWindowPi.hThread);
-            }
             HeapFree(GetProcessHeap(), 0, pData);
             break;
         }
@@ -908,16 +911,11 @@ ScreenSaverPageProc(HWND hwndDlg,
                     break;
                 }
 
+                case PSN_RESET: /* Cancel: before the window goes away */
                 case PSN_KILLACTIVE:
                 {
                     /* Kill running preview screensaver */
-                    if (pData->PrevWindowPi.hProcess)
-                    {
-                        TerminateProcess(pData->PrevWindowPi.hProcess, 0);
-                        CloseHandle(pData->PrevWindowPi.hProcess);
-                        CloseHandle(pData->PrevWindowPi.hThread);
-                        pData->PrevWindowPi.hThread = pData->PrevWindowPi.hProcess = NULL;
-                    }
+                    StopPreview(pData);
                     break;
                 }
             }
