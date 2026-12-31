@@ -273,11 +273,20 @@ InstantiatePins(
     PKSDATAFORMAT_WAVEFORMATEX OutputFormat = NULL;
     PKSPIN_CONNECT MixerPinConnect = NULL;
     KSPIN_CINSTANCES PinInstances;
+    PFILE_OBJECT Filter;
 
     DPRINT("InstantiatePins entered\n");
 
+    Filter = ReferenceFilter(DeviceExtension, DeviceEntry);
+    if (!Filter)
+    {
+        /* it was unplugged */
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+
     /* query instance count */
-    Status = GetPinInstanceCount(DeviceEntry, &PinInstances, Connect);
+    Status = GetPinInstanceCount(Filter, &PinInstances, Connect);
+    ObDereferenceObject(Filter);
     if (!NT_SUCCESS(Status))
     {
         /* failed to query instance count */

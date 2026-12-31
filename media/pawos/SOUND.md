@@ -6,6 +6,7 @@ From the bottom up:
 |---|---|---|
 | Bus driver | `drivers/wdm/audio/hdaudbus` | Talks to the sound controller of the PC (Intel HD Audio, also in AMD PCs) |
 | Chip driver | `drivers/wdm/audio/drivers/hdaudio` | Works with any sound chip that describes itself the standard way |
+| USB sound | `drivers/wdm/audio/drivers/usbaudio` | USB headsets, sound boxes and webcam microphones (USB Audio Class 1) |
 | Engine | `base/services/audiosrv/engine.c` | Mixes all programs, records, keeps a volume for each program |
 | Surround | `base/services/audiosrv/surround.c` | Turns 5.1 and 7.1 into surround sound for headphones |
 | For programs | `dll/win32/mmdevapi`, `dll/win32/wdmaud.drv` | WASAPI and the old waveOut/waveIn, both through the engine |
@@ -23,6 +24,25 @@ From the bottom up:
   most exceptions for single laptop models. A headset microphone that the maker left out of the chip's list can be added in
   `MissingPins` (`codec.cpp`); the ASUS TUF FX505DT is in there. Linux has thousands of those, and we'd get them with its driver through the graft
   (`drivers/graft`).
+
+## USB headsets, and devices that come and go
+
+Plug in a USB headset and everything that plays moves there after about half a second. Pull it out and it goes back.
+
+- The driver takes everything that calls itself USB Audio Class 1, at 44.1 or 48 kHz. Class 2 devices often have a class 1
+  side as well; one that only speaks class 2 is not supported.
+- Pulled out: `portcls` takes the device's interfaces back at once, even while a program still has it open. `sysaudio` keeps
+  the empty place in its list, because the numbers of the others must not move, and gives it back to the same device when
+  it returns. It counts every change, so `wdmaud.sys` knows when to make its list again. Mixers that are already open keep
+  the old list until they're closed.
+- The engine hears about it in `AudioDevicesChanged` (`pnp.c`), waits 0.4 seconds for the rest of the device, closes what it has
+  open, and asks winmm to look again with the message `AE_WINMM_LOOK_AGAIN`. Then `PickDevice` takes the last
+  device whose name starts with "USB", or else the PC's own chip.
+- Don't try to refresh the list by unloading winmm. It and its drivers hold on to each other, so it never really goes, and
+  an empty list stays empty.
+- Try it in QEMU: `-device qemu-xhci,id=x -audiodev wav,id=a,path=out.wav`, then in the monitor
+  `device_add usb-audio,audiodev=a,bus=x.0,id=hs` and `device_del hs`. Wait until the desktop takes typing first.
+- **Not tried:** a USB microphone, and any real headset.
 
 ## Surround sound in headphones
 

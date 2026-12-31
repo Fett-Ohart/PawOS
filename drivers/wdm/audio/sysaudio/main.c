@@ -66,10 +66,12 @@ SysAudio_Shutdown(
         DPRINT("Freeing item %wZ\n", &DeviceEntry->DeviceName);
 
         /* dereference audio device file object */
-        ObDereferenceObject(DeviceEntry->FileObject);
+        if (DeviceEntry->FileObject)
+            ObDereferenceObject(DeviceEntry->FileObject);
 
         /* close audio device handle */
-        ZwClose(DeviceEntry->Handle);
+        if (DeviceEntry->Handle)
+            ZwClose(DeviceEntry->Handle);
 
         /* free device string */
         RtlFreeUnicodeString(&DeviceEntry->DeviceName);
