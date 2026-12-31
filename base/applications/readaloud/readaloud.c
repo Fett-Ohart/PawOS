@@ -72,8 +72,6 @@ MainProc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam)
             VOICE_STATE State;
 
             SendMessageW(hDlg, WM_SETICON, ICON_BIG, (LPARAM)LoadIconW(g_hInstance, MAKEINTRESOURCEW(IDI_MAIN)));
-            if (!SendDlgItemMessageW(hDlg, IDC_PICTURE, STM_GETICON, 0, 0))
-                DbgPrint("readaloud: no picture, error %lu\n", GetLastError());
             SendDlgItemMessageW(hDlg, IDC_PICTURE, STM_SETICON, (WPARAM)LoadIconW(g_hInstance, MAKEINTRESOURCEW(IDI_MAIN)), 0);
             SendDlgItemMessageW(hDlg, IDC_SPEED, TBM_SETRANGE, FALSE, MAKELPARAM(0, 100));
             SendDlgItemMessageW(hDlg, IDC_SPEED, TBM_SETPAGESIZE, 0, 10);
