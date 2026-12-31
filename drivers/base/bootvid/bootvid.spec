@@ -13,6 +13,10 @@
 @ stdcall -norelay -version=0x500-0x502 VidInitialize(long) #VidInitialize_NT5
 @ stdcall -norelay -version=0x600+ VidInitialize(long long) #VidInitialize_NT6
 
+
+;; PawOS: gives the kernel the whole screen, if it is a 32-bit linear framebuffer.
+@ stdcall VidGetFrameBuffer(ptr ptr ptr ptr)
+
 @ stdcall VidResetDisplay(long)
 @ stdcall VidScreenToBufferBlt(ptr long long long long long)
 @ stdcall VidSetScrollRegion(long long long long)

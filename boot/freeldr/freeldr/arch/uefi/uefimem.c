@@ -271,5 +271,6 @@ UefiExitBootServices(VOID)
 VOID
 UefiPrepareForReactOS(VOID)
 {
+    UefiHwPrepareForReactOS();
     _exituefi();
 }

@@ -8,6 +8,7 @@
 /* INCLUDES ******************************************************************/
 
 #include <uefildr.h>
+#include "../../ntldr/ntldropts.h"
 #include "../vidfb.h"
 
 #include <debug.h>
@@ -25,6 +26,10 @@ extern PCM_FRAMEBUF_DEVICE_DATA FrameBufferData;
 
 BOOLEAN AcpiPresent = FALSE;
 static EFI_EVENT IdleTimerEvent = NULL;
+
+/* PawOS: where the system looks for the framebuffer, updated if the video mode changes at the very end */
+static PCM_PARTIAL_RESOURCE_LIST DisplayResources = NULL;
+static BOOLEAN HdBoot = FALSE;
 
 #if defined(_M_IX86) || defined(_M_AMD64)
 #define PCI_MAX_BUSES   (PCI_MAX_BRIDGE_NUMBER + 1) // == 256
@@ -221,6 +226,26 @@ DetectAcpiBios(PCONFIGURATION_COMPONENT_DATA SystemKey, ULONG *BusNumber)
     }
 }
 
+VOID
+UefiHwPrepareForReactOS(VOID)
+{
+    PCM_FRAMEBUF_DEVICE_DATA FramebufData;
+
+    if (!HdBoot || !DisplayResources)
+        return;
+
+    UefiVideoSetBootMode();
+    if (!FrameBufferData)
+        return;
+
+    DisplayResources->PartialDescriptors[0].u.Memory.Start.QuadPart = VramAddress;
+    DisplayResources->PartialDescriptors[0].u.Memory.Length = VramSize;
+    FramebufData = (PCM_FRAMEBUF_DEVICE_DATA)&DisplayResources->PartialDescriptors[2];
+    RtlCopyMemory(FramebufData, FrameBufferData, sizeof(*FrameBufferData));
+    FramebufData->Version  = 1;
+    FramebufData->Revision = 3;
+}
+
 static VOID
 DetectDisplayController(
     _In_ PCONFIGURATION_COMPONENT_DATA BusKey)
@@ -269,6 +294,7 @@ DetectDisplayController(
     FramebufData->Version  = 1;
     FramebufData->Revision = 3;
     FramebufData->VideoClock = 0; // FIXME: Use EDID
+    DisplayResources = PartialResourceList;
 
     FldrCreateComponentKey(BusKey,
                            ControllerClass,
@@ -509,6 +535,8 @@ UefiHwDetect(
 #else
     #error Please define a system key for your architecture
 #endif
+
+    HdBoot = !!NtLdrGetOption(Options, "HDBOOT");
 
     /* Detect buses */
     DetectInternal(SystemKey, &BusNumber);

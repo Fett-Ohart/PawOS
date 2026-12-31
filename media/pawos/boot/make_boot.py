@@ -107,7 +107,10 @@ def text(lines, size, color, weight=700, width=None):
 def save(name, im, pal):
     """16 colors, not packed, nearest color for every pixel."""
     a = np.asarray(im).astype(int)
-    idx = ((a[:, :, None] - np.array(pal)[None, None]) ** 2 * [3, 6, 2]).sum(-1).argmin(-1)
+    save_indexed(name, ((a[:, :, None] - np.array(pal)[None, None]) ** 2 * [3, 6, 2]).sum(-1).argmin(-1), pal)
+
+
+def save_indexed(name, idx, pal):
     h, w = idx.shape
     idx = np.pad(idx, ((0, 0), (0, -w % 8)))[::-1].astype('uint8')
     data = (idx[:, ::2] << 4 | idx[:, 1::2]).tobytes()

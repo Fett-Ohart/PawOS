@@ -13,6 +13,10 @@
 
 #include <ntoskrnl.h>
 #include "inbv/logo.h"
+#include "inbv/bootfx.h"
+
+#define NDEBUG
+#include <debug.h>
 
 /* See also mm/ARM3/miarm.h */
 #define MM_READONLY     1   // PAGE_READONLY
@@ -98,6 +102,17 @@ static UCHAR RotLineBuffer[SCREEN_WIDTH * 6];
 static UCHAR PawBuffer[VID_PAW_SIZE / 2 * VID_PAW_SIZE];
 static BOOLEAN PawBufferValid = FALSE;
 
+
+/*
+ * PawOS: the full color animation, on screens with a linear framebuffer.
+ * It has its own thread and never takes the INBV lock, since a frame takes too long for that.
+ */
+static struct _FX_CONTEXT* FxContext = NULL;
+static KEVENT FxDone;
+static volatile LONG FxLit;         /* How many paw prints are lit */
+static volatile BOOLEAN FxFinish;   /* Everything is loaded, play the finale */
+static volatile BOOLEAN FxStop;     /* Somebody else needs the screen, stop now */
+static LARGE_INTEGER FxFrequency, FxFrameEnd;
 
 /* FADE-IN FUNCTION **********************************************************/
 
@@ -277,6 +292,104 @@ BitBltAligned(
     BitBltPalette(Image, NoPalette, X, Y);
 }
 
+static BOOLEAN
+FxHasTime(VOID)
+{
+    return !FxStop && (KeQueryPerformanceCounter(NULL).QuadPart < FxFrameEnd.QuadPart);
+}
+
+static VOID
+NTAPI
+FxThread(
+    _In_ PVOID Context)
+{
+    LARGE_INTEGER Start, Now, Delay;
+    ULONG Time = 0, End = 0, Frames = 0;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    Delay.QuadPart = -10 * 1000 * 10; /* 10 ms */
+    Start = KeQueryPerformanceCounter(&FxFrequency);
+    while (!FxStop && (InbvGetDisplayState() == INBV_DISPLAY_STATE_OWNED))
+    {
+        Now = KeQueryPerformanceCounter(NULL);
+        Time = (ULONG)((Now.QuadPart - Start.QuadPart) * 1000 / FxFrequency.QuadPart);
+        if (FxFinish && !End && FxReady(FxContext, Time))
+            End = Time;
+
+        /* Spend up to 6 ms on the sky, the boot has better things to do. But while the
+         * whole screen fades in or out, a frame that is only half new would show. */
+        FxFrameEnd.QuadPart = Now.QuadPart + FxFrequency.QuadPart * ((End || Time < 1200) ? 500 : 6) / 1000;
+        ++Frames;
+        if (!FxFrame(FxContext, Time, FxLit, End, FxHasTime))
+            break;
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    }
+
+    DPRINT1("Boot animation: %lu frames in %lu ms\n", Frames, Time);
+    KeSetEvent(&FxDone, IO_NO_INCREMENT, FALSE);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/* Starts the full color animation. FALSE if this screen can't show it. */
+CODE_SEG("INIT")
+static BOOLEAN
+FxBegin(VOID)
+{
+    PVOID FrameBuffer, Data;
+    ULONG Width, Height, Pitch;
+    HANDLE ThreadHandle;
+
+    Data = InbvGetResourceAddress(IDB_BOOTFX);
+    if (!Data || !VidGetFrameBuffer(&FrameBuffer, &Width, &Height, &Pitch))
+    {
+        DPRINT1("No full color boot animation, pictures at %p\n", Data);
+        return FALSE;
+    }
+
+    FxContext = FxCreate(FrameBuffer, Width, Height, Pitch, Data);
+    DPRINT1("Boot animation: %lux%lu at %p, context %p\n", Width, Height, FrameBuffer, FxContext);
+    if (!FxContext)
+        return FALSE;
+
+    FxLit = 0;
+    FxFinish = FxStop = FALSE;
+    KeInitializeEvent(&FxDone, NotificationEvent, FALSE);
+    if (!NT_SUCCESS(PsCreateSystemThread(&ThreadHandle, 0, NULL, NULL, NULL, FxThread, NULL)))
+    {
+        FxDestroy(FxContext);
+        FxContext = NULL;
+        return FALSE;
+    }
+    ObCloseHandle(ThreadHandle, KernelMode);
+    return TRUE;
+}
+
+/* Ends the animation: right now, or after the finale */
+CODE_SEG("INIT")
+static VOID
+FxEnd(
+    _In_ BOOLEAN Now)
+{
+    LARGE_INTEGER Limit;
+
+    if (!FxContext)
+        return;
+
+    /* A fast computer is done before the paw is, so give it a moment. But never get stuck here. */
+    if (!Now)
+    {
+        FxLit = FX_PRINTS;
+        FxFinish = TRUE;
+        Limit.QuadPart = -10LL * 1000 * 1000 * 12; /* 12 s */
+        KeWaitForSingleObject(&FxDone, Executive, KernelMode, FALSE, &Limit);
+    }
+    FxStop = TRUE;
+    KeWaitForSingleObject(&FxDone, Executive, KernelMode, FALSE, NULL);
+    FxDestroy(FxContext);
+    FxContext = NULL;
+}
+
 /* FUNCTIONS *****************************************************************/
 
 CODE_SEG("INIT")
@@ -328,6 +441,13 @@ BootAnimTickProgressBar(
     ASSERT(ShowProgressBar &&
            InbvBootDriverInstalled &&
            (InbvGetDisplayState() == INBV_DISPLAY_STATE_OWNED));
+
+    if (FxContext)
+    {
+        /* The animation lights them up */
+        FxLit = min(FX_PRINTS * SubPercentTimes100 / (100 * 100), FX_PRINTS);
+        return;
+    }
 
     /* Compute how many paw prints are lit */
     FillCount = min(VID_PAW_COUNT * SubPercentTimes100 / (100 * 100), VID_PAW_COUNT);
@@ -547,6 +667,8 @@ DisplayBootBitmap(
     /* Check if this is text mode */
     if (TextMode)
     {
+        FxEnd(TRUE);
+
         /*
          * Make the kernel resource section temporarily writable,
          * as we are going to change the bitmaps' palette in place.
@@ -609,6 +731,14 @@ DisplayBootBitmap(
 
         /* Is the boot driver installed? */
         if (!InbvBootDriverInstalled) return;
+
+        /* Play the full color animation if this screen can show it */
+        if (FxBegin())
+        {
+            ShowProgressBar = TRUE;
+            InbvInstallDisplayStringFilter(DisplayFilter);
+            return;
+        }
 
         /*
          * Make the kernel resource section temporarily writable,
@@ -815,6 +945,8 @@ VOID
 NTAPI
 FinalizeBootLogo(VOID)
 {
+    FxEnd(FALSE);
+
     /* Acquire lock and check the display state */
     InbvAcquireLock();
     if (InbvGetDisplayState() == INBV_DISPLAY_STATE_OWNED)

@@ -20,6 +20,7 @@
 PFN_NUMBER x86BiosFallbackPfn;
 
 BOOLEAN x86BiosIsInitialized;
+static USHORT HalpBootVesaMode = 0; /* PawOS: the VBE mode the system was started in, if any */
 LONG x86BiosBufferIsAllocated = 0;
 PUCHAR x86BiosMemoryMapping;
 
@@ -146,6 +147,18 @@ HalInitializeBios(
         //DbgDumpPage(x86BiosMemoryMapping, 0xc351);
 
         x86BiosIsInitialized = TRUE;
+
+        /* PawOS: remember the full color mode that we started in (INT 0x10, AX = 0x4F03),
+         * since a blue screen has to go back to it. */
+        {
+            X86_BIOS_REGISTERS Registers = {0};
+            Registers.Eax = 0x4F03;
+            if (x86BiosCall(0x10, &Registers) && ((Registers.Eax & 0xFFFF) == 0x004F) &&
+                ((Registers.Ebx & 0x3FFF) >= 0x100))
+            {
+                HalpBootVesaMode = (USHORT)((Registers.Ebx & 0x3FFF) | 0x4000);
+            }
+        }
     }
 }
 
@@ -505,7 +518,7 @@ BOOLEAN
 NTAPI
 HalpBiosDisplayReset(VOID)
 {
-    X86_BIOS_REGISTERS Registers;
+    X86_BIOS_REGISTERS Registers = {0};
     ULONG OldEflags;
     BOOLEAN Success;
 
@@ -515,6 +528,12 @@ HalpBiosDisplayReset(VOID)
 
     /* Call INT 0x10, AH = 0 (Set video mode), AL = 0x12 (640x480x16 VGA) */
     Registers.Eax = 0x0012;
+    if (HalpBootVesaMode)
+    {
+        /* PawOS: the boot video driver has a linear framebuffer, set its mode instead */
+        Registers.Eax = 0x4F02;
+        Registers.Ebx = HalpBootVesaMode;
+    }
     Success = x86BiosCall(0x10, &Registers);
 
     /* Restore previous flags */

@@ -23,3 +23,17 @@ the wallpaper in `boot/bootdata/hivedef.inf`: Midnight Rune (the paw in the star
 
 The theme is based on Lautus, the grey theme that comes with ReactOS (by Pisarz, GPL 2.0). The pictures are by Rune Paw.
 The loading screen has 16 colors in all, shared by every picture on it. From December 20 to 31 the badge wears a hat.
+
+## The boot animation
+
+On a screen with a 32-bit linear framebuffer the kernel plays a full color animation instead of the
+16 color loading screen: stars form a paw, the name fades in, and a trail of paw prints follows the
+real loading progress. Everything else falls back to the 16 color screen.
+
+- `boot/make_fx.py` draws the pictures and writes `ntoskrnl/inbv/resources/bootfx.bin` and `ntoskrnl/inbv/bootfxdata.h`.
+  Touch `ntoskrnl/ntoskrnl.rc` afterwards, the build doesn't notice a changed .bin.
+- `ntoskrnl/inbv/bootfx.c` draws the frames (whole numbers only, in tiles, only what changed). `bootanim.c` runs it in its own thread.
+- `boot/fxtest.c` plays it on a normal computer and saves the frames, without starting an OS.
+- The boot option `/HDBOOT` makes the loader switch to the screen's own resolution (up to 1920x1200, else
+  1024x768 on BIOS computers and the biggest that fits on UEFI ones). The text mode Setup doesn't use it.
+- A blue screen goes back to that video mode by itself on BIOS computers (`hal/halx86/generic/x86bios.c`).
