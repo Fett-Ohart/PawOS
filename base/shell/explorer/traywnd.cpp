@@ -8,6 +8,7 @@
 
 #include "precomp.h"
 #include <commoncontrols.h>
+#include <reactos/pawkit.h>
 #include <cfgmgr32.h>
 #include <regstr.h>
 #include "appbar.h"
@@ -307,6 +308,26 @@ public:
         MESSAGE_HANDLER(WM_LBUTTONDOWN, OnLButtonDown)
     END_MSG_MAP()
 };
+
+/* PawOS: the quick search box. It usually waits in the background already */
+static void OpenSearchBox()
+{
+    HWND hwnd = FindWindowW(PAWKIT_CLASS, NULL);
+    if (hwnd)
+    {
+        DWORD pid;
+        GetWindowThreadProcessId(hwnd, &pid);
+        AllowSetForegroundWindow(pid);
+        PostMessageW(hwnd, PAWKIT_OPEN_FIND, 0, 0);
+        return;
+    }
+    SHELLEXECUTEINFOW sei = { sizeof(sei), SEE_MASK_FLAG_NO_UI };
+    sei.lpFile = PAWKIT_EXE;
+    sei.lpParameters = L"/find";
+    sei.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExW(&sei))
+        SHFindFiles(NULL, NULL);
+}
 
 class CTrayWindow :
     public CComCoClass<CTrayWindow>,
@@ -780,7 +801,7 @@ public:
             ShowFolder(CSIDL_DRIVES, TRUE);
             break;
         case IDHK_FIND:
-            SHFindFiles(NULL, NULL);
+            OpenSearchBox();
             break;
         case IDHK_FIND_COMPUTER:
             SHFindComputer(NULL, NULL);

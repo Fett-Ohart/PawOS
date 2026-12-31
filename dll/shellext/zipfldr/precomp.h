@@ -24,6 +24,8 @@
 
 #define EXTRACT_VERBA "extract"
 #define EXTRACT_VERBW L"extract"
+#define EXTRACT_HERE_VERBA "extracthere"
+#define EXTRACT_HERE_VERBW L"extracthere"
 
 EXTERN_C const GUID CLSID_ZipFolderStorageHandler;
 EXTERN_C const GUID CLSID_ZipFolderSendTo;
@@ -52,6 +54,7 @@ extern zlib_filefunc64_def g_FFunc;
 #include "resource.h"
 
 #include "zippidl.hpp"
+#include "CArchive.hpp"
 #include "IZip.hpp"
 
 HRESULT _CEnumZipContents_CreateInstance(IZip* zip, DWORD flags, PCWSTR prefix, REFIID riid, LPVOID * ppvOut);
