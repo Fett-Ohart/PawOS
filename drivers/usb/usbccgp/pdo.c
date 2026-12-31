@@ -1047,9 +1047,14 @@ PDO_HandleInternalDeviceControl(
                     }
                     else
                     {
+                        //
+                        // the caller expects the whole descriptor, as from the device itself
+                        //
+                        Urb->UrbControlDescriptorRequest.TransferBufferLength = min(Urb->UrbControlDescriptorRequest.TransferBufferLength,
+                                                                                    StringDescriptor->bLength);
                         RtlCopyMemory(Urb->UrbControlDescriptorRequest.TransferBuffer,
-                                      StringDescriptor->bString,
-                                      StringDescriptor->bLength + sizeof(WCHAR));
+                                      StringDescriptor,
+                                      Urb->UrbControlDescriptorRequest.TransferBufferLength);
                         FreeItem(StringDescriptor);
                         Status = STATUS_SUCCESS;
                     }

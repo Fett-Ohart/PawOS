@@ -6,6 +6,7 @@
  */
 
 #include <uacpint.h>
+#include "../../../i2c/pawi2c.h"
 #include <acpiioct.h>
 #include <uacpi/tables.h>
 #include <uacpi/acpi.h>
@@ -1231,6 +1232,14 @@ UacpiNtAcpiDeviceControl(
 
         case UACPINT_IOCTL_QUERY_BIOS_NAME:
             Status = UacpiNtQueryBiosName(Node, Name, Irp, &Information);
+            *Disposition = UacpiNtCompleteIrp(Irp, Status, Information);
+            return TRUE;
+
+        /* PawOS: drivers only, the answer holds a pointer */
+        case IOCTL_PAWACPI_I2C_CONNECTION:
+            if (IoStack->MajorFunction != IRP_MJ_INTERNAL_DEVICE_CONTROL)
+                return FALSE;
+            Status = UacpiNtQueryI2cConnection(Node, Irp, &Information);
             *Disposition = UacpiNtCompleteIrp(Irp, Status, Information);
             return TRUE;
 

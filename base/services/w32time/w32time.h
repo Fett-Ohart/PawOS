@@ -17,6 +17,8 @@
 #define MAX_VALUE_NAME 16383
 #define NTPPORT 123
 #define W32TIME_POLL_INTERVAL (4 * 60 * 60) // 4 hours.
+#define W32TIME_FIRST_RETRY 15         // Seconds until the next try after a failed one,
+#define W32TIME_LAST_RETRY  (15 * 60)  // doubled each time up to this.
 
 
 /* ntpclient.c */

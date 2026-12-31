@@ -204,7 +204,7 @@ static UINT16 HDACommandAddr(UINT32 cmd) {
 	return (cmd >> 28) & 0xF;
 }
 
-NTSTATUS SendHDACmds(PFDO_CONTEXT fdoCtx, ULONG count, PHDAUDIO_CODEC_TRANSFER CodecTransfer) {
+static NTSTATUS SendHDACmdsLocked(PFDO_CONTEXT fdoCtx, ULONG count, PHDAUDIO_CODEC_TRANSFER CodecTransfer) {
 	WdfInterruptAcquireLock(fdoCtx->Interrupt);
 	for (ULONG i = 0; i < count; i++) {
 		PHDAUDIO_CODEC_TRANSFER transfer = &CodecTransfer[i];
@@ -246,6 +246,16 @@ NTSTATUS SendHDACmds(PFDO_CONTEXT fdoCtx, ULONG count, PHDAUDIO_CODEC_TRANSFER C
 	return STATUS_SUCCESS;
 }
 
+NTSTATUS SendHDACmds(PFDO_CONTEXT fdoCtx, ULONG count, PHDAUDIO_CODEC_TRANSFER CodecTransfer) {
+	KIRQL oldIrql;
+
+	//With several processors, a response may come in while the next command goes out
+	KeAcquireSpinLock(&fdoCtx->rirbLock, &oldIrql);
+	NTSTATUS status = SendHDACmdsLocked(fdoCtx, count, CodecTransfer);
+	KeReleaseSpinLock(&fdoCtx->rirbLock, oldIrql);
+	return status;
+}
+
 NTSTATUS RunSingleHDACmd(PFDO_CONTEXT fdoCtx, ULONG val, ULONG* res) {
 	HDAUDIO_CODEC_TRANSFER transfer = { 0 };
 	transfer.Output.Command = val;
@@ -271,14 +281,17 @@ NTSTATUS RunSingleHDACmd(PFDO_CONTEXT fdoCtx, ULONG val, ULONG* res) {
 static void HDAFlushRIRB(PFDO_CONTEXT fdoCtx) {
 	UINT16 wp, addr;
 
+	KIRQL oldIrql;
+
+	KeAcquireSpinLock(&fdoCtx->rirbLock, &oldIrql);
+
 	wp = hda_read16(fdoCtx, RIRBWP);
-	if (wp == 0xffff) {
-		//Invalid WP
+	if (wp == 0xffff || wp == fdoCtx->rirb.wp) {
+		//Invalid WP, or nothing new
+		KeReleaseSpinLock(&fdoCtx->rirbLock, oldIrql);
 		return;
 	}
 
-	if (wp == fdoCtx->rirb.wp)
-		return;
 	fdoCtx->rirb.wp = wp;
 
 	while (fdoCtx->rirb.rp != wp) {
@@ -302,7 +315,7 @@ static void HDAFlushRIRB(PFDO_CONTEXT fdoCtx) {
 			response.IsUnsolicitedResponse = 1;
 			response.IsValid = 1;
 
-			SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL,
+			SklHdAudBusPrint(DEBUG_LEVEL_INFO, DBG_IOCTL,
 				"Unsol response on 0x%x: 0x%x\n", addr, response.Response);
 
 			PPDO_DEVICE_DATA codec = fdoCtx->codecs[addr];
@@ -322,7 +335,7 @@ static void HDAFlushRIRB(PFDO_CONTEXT fdoCtx) {
 				codecXfer->xfer[0]->Input.Response = rirb.response;
 				codecXfer->xfer[0]->Input.IsValid = 1;
 
-				SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL,
+				SklHdAudBusPrint(DEBUG_LEVEL_VERBOSE, DBG_IOCTL,
 					"Got response on 0x%x for 0x%x: 0x%x\n", addr, codecXfer->xfer[0]->Output.Command, rirb.response);
 			}
 			else {
@@ -343,6 +356,31 @@ static void HDAFlushRIRB(PFDO_CONTEXT fdoCtx) {
 				rirb.response);
 		}
 	}
+
+	KeReleaseSpinLock(&fdoCtx->rirbLock, oldIrql);
+}
+
+//Looks for responses without waiting for the interrupt. On some PCs it gets lost or never comes.
+void HDAPollRIRB(PFDO_CONTEXT fdoCtx) {
+	if (fdoCtx->ControllerEnabled)
+		HDAFlushRIRB(fdoCtx);
+}
+
+//Nobody waits for these any more, and their memory is about to go away
+void HDAForgetTransfers(PFDO_CONTEXT fdoCtx, UINT16 addr, ULONG count, PHDAUDIO_CODEC_TRANSFER CodecTransfer) {
+	PHDAC_CODEC_XFER codecXfer = &fdoCtx->rirb.xfer[addr];
+	KIRQL oldIrql;
+
+	KeAcquireSpinLock(&fdoCtx->rirbLock, &oldIrql);
+	LONG waiting = fdoCtx->rirb.cmds[addr], kept = 0;
+	for (LONG i = 0; i < waiting; i++) {
+		PHDAUDIO_CODEC_TRANSFER transfer = codecXfer->xfer[i];
+		codecXfer->xfer[i] = NULL;
+		if (transfer < CodecTransfer || transfer >= CodecTransfer + count)
+			codecXfer->xfer[kept++] = transfer;
+	}
+	fdoCtx->rirb.cmds[addr] = kept;
+	KeReleaseSpinLock(&fdoCtx->rirbLock, oldIrql);
 }
 
 int hda_stream_interrupt(PFDO_CONTEXT fdoCtx, unsigned int status) {
@@ -388,22 +426,25 @@ hda_interrupt(
 	if (!fdoCtx->ControllerEnabled)
 		return handled;
 
-	UINT32 status = hda_read32(fdoCtx, INTSTS);
-	if (status == 0 || status == 0xffffffff)
-		return handled;
+	//Message signaled interrupts only tell of the first event, so go on until nothing is left
+	for (int round = 0; round < 10; round++) {
+		UINT32 status = hda_read32(fdoCtx, INTSTS);
+		if (status == 0 || status == 0xffffffff)
+			break;
 
-	handled = TRUE;
+		handled = TRUE;
 
-	if (hda_stream_interrupt(fdoCtx, status)) {
-		WdfInterruptQueueDpcForIsr(Interrupt);
-	}
-
-	status = hda_read8(fdoCtx, RIRBSTS);
-	if (status & RIRB_INT_MASK) {
-		hda_write8(fdoCtx, RIRBSTS, RIRB_INT_MASK);
-		if (status & RIRB_INT_RESPONSE) {
-			fdoCtx->processRirb = TRUE;
+		if (hda_stream_interrupt(fdoCtx, status)) {
 			WdfInterruptQueueDpcForIsr(Interrupt);
+		}
+
+		status = hda_read8(fdoCtx, RIRBSTS);
+		if (status & RIRB_INT_MASK) {
+			hda_write8(fdoCtx, RIRBSTS, RIRB_INT_MASK);
+			if (status & RIRB_INT_RESPONSE) {
+				fdoCtx->processRirb = TRUE;
+				WdfInterruptQueueDpcForIsr(Interrupt);
+			}
 		}
 	}
 

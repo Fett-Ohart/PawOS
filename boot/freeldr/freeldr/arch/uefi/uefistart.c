@@ -70,7 +70,11 @@ typedef struct _PAW_EFI_FILE_INFO
 #define WINDOWS_PATH    L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi"
 #define NOTE_PATH       L"\\PawOS.txt" /* Written by Setup, see InstallEfiBootManager() */
 
+/* Our headers have a 32-bit error bit in EFI_NOT_FOUND, but a 64-bit PC says it in 64 bits */
+#define IS_NOT_FOUND(Status)    (EFI_ERROR(Status) && ((Status) & 0xFFFF) == 14)
+
 #define MAX_SYSTEMS     9
+#define ORDER_UNKNOWN   ((UINTN)-1)
 #define MAX_NAME        48
 #define MAX_LOADER      128
 #define WAIT_SECONDS    10
@@ -91,6 +95,8 @@ static EFI_GUID VariableGuid = EFI_GLOBAL_VARIABLE;
 /* Our own: what was started last */
 static EFI_GUID PawGuid = { 0x5d1c1d0a, 0x7a77, 0x4f53, { 0x9b, 0x1e, 0x50, 0x61, 0x77, 0x4f, 0x53, 0x01 } };
 #define LAST_VARIABLE   L"PawLastStart"
+/* Exists only from one loader to the next: the question has been answered */
+#define ASKED_VARIABLE  L"PawAsked"
 
 #define VARIABLE_FLAGS  (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS)
 
@@ -376,10 +382,10 @@ EntryVariableName(
 
 /*
  * Find the firmware's boot entry for a loader on a partition.
- * BootOrder and *OrderSize are filled in as well.
+ * BootOrder and *OrderSize are filled in as well, whether or not it is found.
  */
 static
-EFI_STATUS
+BOOLEAN
 FindBootEntry(
     _In_ EFI_DEVICE_PATH_PROTOCOL* Partition,
     _In_ PCWSTR Loader,
@@ -397,8 +403,9 @@ FindBootEntry(
     Status = Runtime->GetVariable(L"BootOrder", &VariableGuid, NULL, OrderSize, BootOrder);
     if (EFI_ERROR(Status))
     {
-        *OrderSize = 0;
-        return Status;
+        /* None yet, or something that is better left alone */
+        *OrderSize = IS_NOT_FOUND(Status) ? 0 : ORDER_UNKNOWN;
+        return FALSE;
     }
 
     for (i = 0; i < *OrderSize / sizeof(UINT16); ++i)
@@ -425,10 +432,10 @@ FindBootEntry(
             SameName((PCWSTR)(Next + 1), Loader))
         {
             *Index = i;
-            return EFI_SUCCESS;
+            return TRUE;
         }
     }
-    return EFI_NOT_FOUND;
+    return FALSE;
 }
 
 /*
@@ -448,16 +455,17 @@ PutFirstInBootOrder(
     CHAR16 Name[9];
     EFI_STATUS Status;
     ULONG Number, Index, Count;
+    BOOLEAN Found;
 
     if (PartitionLength > 128)
         return;
 
-    Status = FindBootEntry(Partition, LOADER_PATH, &OrderSize, &Index);
-    if (Status != EFI_NOT_FOUND && EFI_ERROR(Status))
+    Found = FindBootEntry(Partition, LOADER_PATH, &OrderSize, &Index);
+    if (OrderSize == ORDER_UNKNOWN)
         return;
     Count = (ULONG)(OrderSize / sizeof(UINT16));
 
-    if (Status == EFI_SUCCESS)
+    if (Found)
     {
         if (Index == 0)
             return;
@@ -473,7 +481,8 @@ PutFirstInBootOrder(
     {
         EntryVariableName(Name, Number);
         Size = 0;
-        if (Runtime->GetVariable(Name, &VariableGuid, NULL, &Size, NULL) == EFI_NOT_FOUND)
+        Status = Runtime->GetVariable(Name, &VariableGuid, NULL, &Size, NULL);
+        if (IS_NOT_FOUND(Status))
             break;
     }
     if (Number == 0x1000)
@@ -530,7 +539,8 @@ StartSystem(
     UINTN Size, OrderSize;
     ULONG Index;
 
-    Print(L"\r\n   Starting ");
+    /* One of the names is "Start PawOS from the drive" */
+    Print((System->Name[0] == L'S' && System->Name[4] == L't' && System->Name[5] == L' ') ? L"\r\n   " : L"\r\n   Starting ");
     Print(System->Name);
     Print(L"...\r\n");
 
@@ -541,7 +551,7 @@ StartSystem(
      * (BitLocker). So let the firmware do it, just this once.
      */
     if (SameName(System->Loader, WINDOWS_PATH) && Partition &&
-        FindBootEntry(Partition, System->Loader, &OrderSize, &Index) == EFI_SUCCESS &&
+        FindBootEntry(Partition, System->Loader, &OrderSize, &Index) &&
         !EFI_ERROR(GlobalSystemTable->RuntimeServices->SetVariable(L"BootNext", &VariableGuid, VARIABLE_FLAGS,
                                                                    sizeof(UINT16), &BootOrder[Index])))
     {
@@ -689,12 +699,23 @@ UefiChooseSystem(VOID)
     EFI_HANDLE* Handles;
     CHAR16 Last[MAX_NAME + 1];
     BOOLEAN Installed;
+    UINT8 Asked = 1;
     UINTN HandleCount, Size, i;
     ULONG Selected;
 
     if (EFI_ERROR(Boot->HandleProtocol(GlobalImageHandle, &ImageGuid, (VOID**)&OurImage)))
         return;
     Installed = HasFile(OurImage->DeviceHandle, NOTE_PATH);
+
+    /* Started by the install medium, which has asked already */
+    Size = sizeof(Asked);
+    if (Installed &&
+        !EFI_ERROR(GlobalSystemTable->RuntimeServices->GetVariable(ASKED_VARIABLE, &PawGuid, NULL, &Size, &Asked)))
+    {
+        GlobalSystemTable->RuntimeServices->SetVariable(ASKED_VARIABLE, &PawGuid, EFI_VARIABLE_BOOTSERVICE_ACCESS, 0, NULL);
+        UefiSystemChosen = TRUE;
+        return;
+    }
 
     ConnectDrives();
     if (EFI_ERROR(Boot->LocateHandleBuffer(ByProtocol, &FileSystemGuid, NULL, &HandleCount, &Handles)))
@@ -764,6 +785,9 @@ UefiChooseSystem(VOID)
             PutFirstInBootOrder(FindNode(GetPath(Systems[Selected].Device), MEDIA_DEVICE_PATH, MEDIA_HARDDRIVE_DP, NULL));
             /* It has just been asked for, or Setup isn't finished yet */
             RememberStart(L"PawOS");
+            Asked = 1;
+            GlobalSystemTable->RuntimeServices->SetVariable(ASKED_VARIABLE, &PawGuid, EFI_VARIABLE_BOOTSERVICE_ACCESS,
+                                                            sizeof(Asked), &Asked);
         }
         StartSystem(&Systems[Selected]);
     }

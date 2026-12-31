@@ -11,6 +11,7 @@
 #include "usbrndis.h"
 
 /* Enable debug output for OID troubleshooting */
+#define NDEBUG
 #include <debug.h>
 
 /* Supported OID list */

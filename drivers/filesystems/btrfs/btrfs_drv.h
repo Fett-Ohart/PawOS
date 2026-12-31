@@ -1616,7 +1616,7 @@ bool add_thread_job(device_extension* Vcb, PIRP Irp);
 void read_registry(PUNICODE_STRING regpath, bool refresh);
 NTSTATUS registry_mark_volume_mounted(uint8_t* uuid);
 NTSTATUS registry_mark_volume_unmounted(uint8_t* uuid);
-NTSTATUS registry_load_volume_options(device_extension* Vcb);
+NTSTATUS registry_load_volume_options(device_extension* Vcb, PDEVICE_OBJECT devobj);
 void watch_registry(HANDLE regh);
 
 // in compress.c
@@ -1683,7 +1683,7 @@ void free_vol(volume_device_extension* vde);
 NTSTATUS start_scrub(device_extension* Vcb, KPROCESSOR_MODE processor_mode);
 #ifdef __REACTOS__
 void start_team_sync(device_extension* Vcb);
-bool is_starting_up(void);
+bool is_starting_from(PDEVICE_OBJECT devobj, uint8_t* uuid);
 bool team_went_apart(const team_history* ours, const team_history* theirs);
 void update_team_history(device_extension* Vcb);
 bool team_can_do_without(device_extension* Vcb, PDEVICE_OBJECT devobj);
