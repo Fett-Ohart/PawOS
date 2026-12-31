@@ -4,6 +4,7 @@ list(APPEND SOURCE
     clip.cpp
     drives.cpp
     find.cpp
+    insert.cpp
     main.cpp
     pack.cpp
     rename.cpp

@@ -35,3 +35,13 @@ the phone is changed or deleted. The box at the bottom of the window stops it fr
 Not there yet: copying files *to* a phone, the phone as a folder in My Computer, two phones at once (the first one wins).
 
 To try it without a phone, QEMU has a pretend one: `-device usb-mtp,rootdir=FOLDER`, with a `DCIM` folder in it.
+
+## "What do you want to do?"
+
+When a stick, a memory card or a disc goes in, a window asks what to do with it, with the choices that fit: look at the pictures, play the music, watch the videos, play the CD, open the folder, or nothing. A tick makes the answer stick for that kind of content. From then on it just happens, and a small balloon by the clock lets you pick something else. Hold Shift while it goes in, and nothing happens. What was in the PC before you signed in isn't asked about.
+
+**Nothing from a stick or disc is ever started by itself.** The `autorun.inf` of a stick is ignored altogether, because that is how sticks used to pass on viruses. If a CD or DVD names a program of its own (games do), it is one of the choices, marked "only if you trust it". It is never picked already, and "always" doesn't work for it.
+
+- `base/applications/pawkit/insert.cpp` notices new drive letters, and asks drives that keep their letter every four seconds if something is in them. It holds no drive open.
+- `base/applications/autoplay` is the window. It looks at names only, for two and a half seconds at most, and never opens a file except a disc's `autorun.inf`. "Always" is kept in `HKCU\Software\Rune Paw\PawOS\AutoPlay`: delete a value there, or click the balloon and take the tick away.
+- Windows' own switch for administrators, `NoDriveTypeAutoRun`, works.

@@ -21,6 +21,7 @@
 #include "renamebox.h"
 #include "pack.h"
 #include "volume.h"
+#include "insert.h"
 #include "updateset.h"
 #include <dbt.h>
 #include <initguid.h>
@@ -257,6 +258,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int)
     Shot_Init();
     Zones_Init();
     Volume_Init();
+    Insert_Init();
     s_hwndNextViewer = SetClipboardViewer(hwnd);
     RegisterHotKey(hwnd, HOTKEY_CLIP, MOD_WIN, 'V');
     RegisterHotKey(hwnd, HOTKEY_SHOT, MOD_WIN | MOD_SHIFT, 'S');
