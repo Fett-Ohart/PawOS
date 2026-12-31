@@ -1806,7 +1806,13 @@ LRESULT CDefView::OnSysColorChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL
     UpdateListColors();
 
     /* Forward WM_SYSCOLORCHANGE to common controls */
-    return m_ListView.SendMessageW(uMsg, 0, 0);
+    LRESULT Result = m_ListView.SendMessageW(uMsg, 0, 0);
+
+    /* Tiles and side bar: the new colors can come after WM_THEMECHANGED */
+    m_Tiles.LookChanged();
+    LayoutList();
+    RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+    return Result;
 }
 
 LRESULT CDefView::OnGetShellBrowser(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
@@ -3950,8 +3956,10 @@ LRESULT CDefView::OnPawSide(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHand
 
 LRESULT CDefView::OnThemeChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
 {
+    UpdateListColors();
     m_Tiles.LookChanged();
     LayoutList();
+    RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     bHandled = FALSE;
     return 0;
 }

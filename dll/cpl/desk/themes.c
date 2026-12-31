@@ -222,6 +222,26 @@ DropPictures(PTHEMES_PAGE pPage)
     }
 }
 
+/* The look whose picture or name is at a point. The list itself knows no big pictures */
+static INT
+LookAt(HWND hwndList, PTHEMES_PAGE pPage, POINT pt)
+{
+    INT i, Ring = PawUi_Scale(&pPage->Ui, 3);
+    RECT rc;
+
+    for (i = 0; i < pPage->cItems; i++)
+    {
+        rc.left = LVIR_BOUNDS;
+        if (!SendMessageW(hwndList, LVM_GETITEMRECT, i, (LPARAM)&rc))
+            continue;
+        rc.right = rc.left + pPage->Picture.cx + 2 * Ring;
+        rc.bottom = rc.top + pPage->Picture.cy + 2 * Ring + pPage->Label;
+        if (PtInRect(&rc, pt))
+            return i;
+    }
+    return -1;
+}
+
 static VOID
 DrawLook(HWND hwndList, PTHEMES_PAGE pPage, HDC hdc, INT iItem)
 {
@@ -368,6 +388,21 @@ ThemesPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
                     }
                     SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, Result);
                     return TRUE;
+                }
+
+                case NM_CLICK:
+                case NM_DBLCLK:
+                {
+                    INT iItem;
+
+                    if (pnmh->idFrom != IDC_THEMES_LIST)
+                        break;
+                    iItem = LookAt(hwndList, pPage, ((LPNMITEMACTIVATE)lParam)->ptAction);
+                    if (iItem >= 0 && iItem != pPage->iChosen)
+                    {
+                        ListView_SetItemState(hwndList, iItem, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+                    }
+                    break;
                 }
 
                 case LVN_ITEMCHANGED:
