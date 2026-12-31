@@ -240,6 +240,12 @@ PawOS hands out the numbers (`HalAllocateMessageTarget` in its private table, th
 one and four cores, and again after each stop and start. Older discs without that table entry fall back to the wire and say so. All messages go to the first processor.
 Not tested: several messages for one card (we take one), MSI-X, a real card.
 
+**Emptying caches (2026-12-31).** The translator claimed a processor without `clflush`, so graphics drivers emptied every processor's whole cache instead of a
+few lines, hundreds of times. They do that in DPCs too, and there `host_on_each_cpu` let go of the thread it had interrupted: a blue screen (1E) in
+`KeRevertToUserAffinityThread`, 3 of 3 with a DirectX cube started in the background. Now `clflush` is claimed when the processor has it, and `host_empty_caches`
+interrupts all processors instead of moving there. The same test then ran 30 seconds and left. Tried with `lxi915` and `lxxe`, start and stop 3 of 3 each.
+Every other driver with this translator must be joined or built again to get it.
+
 **Settings for a driver.** The registry value `Options` next to `LogFile` holds Linux's own module settings (`runpm=0 aspm=0`), set before the driver starts.
 The log says for each one whether it was taken. `careful` takes them as its last word.
 
@@ -302,6 +308,10 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no Intel graphics (QEMU h
   (four, two and one processors). For that `kernel/drm.c` now feeds every screen that is plugged in, `perf_pmu_register` nods instead of saying no, and
   `firmware_class.path` without a drive's letter counts from PawOS's folder. Afterwards again: `lxi915` 3 of 3, `lxi915v` desktop with two processors,
   `lxvgem` 3 of 3, `lxbochs` starts PawOS's screen.
+- Monitors that come and go (`kernel/drm.c`, `cable()`): tried with `lxi915v` and `lxxev` on PawOS's desktop. While no screen is there, the card goes on
+  showing, so that NT can go on drawing into the same memory. For Intel's and NVIDIA's settings `CONFIG_DRM_CLIENT` is now on, or Linux wouldn't tell us;
+  NVIDIA's driver hasn't been built with it yet. Afterwards `lxi915` and `lxxe` 3 of 3.
+- Intel's Vulkan driver from Mesa runs on the door, with i915 and xe, on the pretend chips, which don't draw: `modules/pawos3d-intel/README.md`.
 - New words for everybody, for now only read: groups of interrupt numbers a driver hands out itself (`irq_alloc_descs`), `platform_device_alloc`, `vmap_pfn`,
   `apply_to_page_range`. A program's call into a driver now has a stand-in for `current->mm`, so a driver that looks there doesn't crash.
 

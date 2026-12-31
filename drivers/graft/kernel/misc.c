@@ -87,7 +87,7 @@ void graft_missing(const char *name) { printk("graft: MISSING WORD used: %s\n", 
 
 /* ---- Processor ---- */
 
-struct cpuinfo_x86 boot_cpu_data __read_mostly; /* no features claimed: drivers then use their plain code */
+struct cpuinfo_x86 boot_cpu_data __read_mostly; /* few features claimed (graft_cpu_init): drivers then use their plain code */
 /*
  * AMD's display code calculates with fractions. NT lets kernel code do that too, but expects some of the
  * registers back unchanged, and the program that was interrupted wants all of them. No switching in between.
@@ -105,8 +105,7 @@ void kernel_fpu_end(void)
 	asm volatile("fxrstor64 %0" : : "m"(fpu_was[smp_processor_id()]));
 	preempt_enable();
 }
-static BORDER void flush_one(void *arg) { wbinvd(); }
-void wbinvd_on_all_cpus(void) { host_on_each_cpu(flush_one, NULL); }
+void wbinvd_on_all_cpus(void) { host_empty_caches(); }
 int __cpuhp_setup_state(enum cpuhp_state s, const char *n, bool i, int (*up)(unsigned int), int (*down)(unsigned int), bool m) { return 0; }
 bool static_key_initialized = true;
 

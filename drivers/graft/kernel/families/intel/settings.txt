@@ -13,3 +13,6 @@ CONFIG_DRM_I915_USERPTR=n
 without CONFIG_DRM_GPUSVM
 without CONFIG_HMM_MIRROR
 without CONFIG_MMU_NOTIFIER
+
+# Linux would only switch this on for a text console of its own. We need it to hear of cables that come and go
+with CONFIG_DRM_CLIENT
