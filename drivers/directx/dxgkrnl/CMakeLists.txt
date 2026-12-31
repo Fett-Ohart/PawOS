@@ -31,6 +31,8 @@ list(APPEND SOURCE
     vidpn.c
     d3dkmt.c
     display.c
+    services.c
+    memory.c
     debug.c)
 
 add_library(dxgkrnl MODULE

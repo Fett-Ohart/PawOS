@@ -240,70 +240,83 @@ typedef struct _DXGK_DEVICE_DESCRIPTOR
 /* =========================================================================
  * DXGK_DEVICE_INFO
  *
- * Hardware resource information filled by dxgkrnl and handed to the
- * miniport's DxgkDdiStartDevice callback.
- *
- * This layout matches the Vista WDK definition exactly.
+ * What DxgkCbGetDeviceInformation tells the miniport about its card.
+ * Members and their order follow the public documentation of dispmprt.h.
  * =========================================================================
  */
+typedef enum _DOCKING_STATE
+{
+    DockStateUnsupported    = 0,
+    DockStateUnDocked       = 1,
+    DockStateDocked         = 2,
+    DockStateUnknown        = 3,
+} DOCKING_STATE;
+
 typedef struct _DXGK_DEVICE_INFO
 {
+    PVOID               MiniportDeviceContext;
     PDEVICE_OBJECT      PhysicalDeviceObject;
-    PUNICODE_STRING     MiniportRegistryPath;
-    PHYSICAL_ADDRESS    SegmentAperture;
-    ULONGLONG           SegmentFrameBufferLength;
+    UNICODE_STRING      DeviceRegistryPath;     /* the card's software key */
     PCM_RESOURCE_LIST   TranslatedResourceList;
-    ULONG               SystemIoBusNumber;
-    INTERFACE_TYPE      AdapterInterfaceType;
-    ULONG               BusInterruptLevel;
-    ULONG               BusInterruptVector;
-    KINTERRUPT_MODE     InterruptMode;
-    ULONG               DmaAddressWidth;
-    ULONG               AgpApertureBase;
-    ULONG               AgpApertureSize;
-    ULONG               SystemMemorySize;
+    LARGE_INTEGER       SystemMemorySize;       /* in bytes */
+    PHYSICAL_ADDRESS    HighestPhysicalAddress;
+    PHYSICAL_ADDRESS    AgpApertureBase;
+    SIZE_T              AgpApertureSize;
+    DOCKING_STATE       DockingState;
 } DXGK_DEVICE_INFO, *PDXGK_DEVICE_INFO;
 
 
 /* =========================================================================
- * DXGK_START_FLAGS / DXGK_START_INFO
+ * DXGK_START_INFO
  *
  * Passed as the first argument to DxgkDdiStartDevice.
  * =========================================================================
  */
-typedef union _DXGK_START_FLAGS
+typedef struct _DXGK_START_INFO
+{
+    ULONG               RequiredDmaQueueEntry;
+    GUID                AdapterGuid;
+    LUID                AdapterLuid;            /* since Windows 8 */
+} DXGK_START_INFO, *PDXGK_START_INFO;
+
+
+/* =========================================================================
+ * DXGK_DISPLAY_OWNERSHIP_FLAGS
+ *
+ * Tells the miniport how much of the boot picture it may trust.
+ * =========================================================================
+ */
+typedef enum _DXGK_FRAMEBUFFER_STATE
+{
+    FrameBufferStateUnknown                 = 0,
+    FrameBufferStateInitializedByFirmware   = 1,
+    FrameBufferStateInitializedByDriver     = 2,
+} DXGK_FRAMEBUFFER_STATE;
+
+typedef union _DXGK_DISPLAY_OWNERSHIP_FLAGS
 {
     struct
     {
-        UINT    Reserved    : 32;
+        UINT            FrameBufferState : 4;   /* DXGK_FRAMEBUFFER_STATE */
+        UINT            Reserved : 28;
     };
-    UINT    Value;
-} DXGK_START_FLAGS;
-
-typedef struct _DXGK_START_INFO
-{
-    ULONG               RequiredDxgkVtableVersion;
-    ULONG               RequiredDmaQueueEntry;
-    LUID                AdapterLuid;
-    DXGK_START_FLAGS    StartFlags;
-} DXGK_START_INFO, *PDXGK_START_INFO;
+    UINT                Value;
+} DXGK_DISPLAY_OWNERSHIP_FLAGS, *PDXGK_DISPLAY_OWNERSHIP_FLAGS;
 
 
 /* =========================================================================
  * DXGK_EVENT_TYPE
  *
- * Used in DxgkDdiNotifyAcpiEvent to identify ACPI events.
+ * Used in DxgkDdiNotifyAcpiEvent to identify events.
  * =========================================================================
  */
 typedef enum _DXGK_EVENT_TYPE
 {
-    DpEventType_Uninitialized   = 0,
-    DpEventTypePowerStateChange = 1,
-    DpEventTypeDisplaySwitch    = 2,
-    DpEventTypeDockingEvent     = 3,
-    DpEventTypeAcpiEvent        = 4,
-    DpEventTypeResumeEvent      = 5,
-    DpEventTypeDPCRoutineEvent  = 6,
+    DxgkUndefinedEvent,
+    DxgkAcpiEvent,
+    DxgkPowerStateEvent,
+    DxgkDockingEvent,
+    DxgkChainedAcpiEvent,
 } DXGK_EVENT_TYPE;
 
 
@@ -364,30 +377,6 @@ typedef NTSTATUS
     _In_  PVOID                     Context,
     _In_  ULONG                     MessageNumber,
     _Out_ PBOOLEAN                  ReturnValue);
-
-/* Allocate physically contiguous GPU-accessible memory. */
-typedef NTSTATUS
-(APIENTRY *PDXGKCB_ALLOCATE_CONTIGUOUS_MEMORY)(
-    _In_    HANDLE  hAdapter,
-    _Inout_ PVOID   AllocContiguousMemory);
-
-/* Free memory allocated by AllocateContiguousMemory. */
-typedef NTSTATUS
-(APIENTRY *PDXGKCB_FREE_CONTIGUOUS_MEMORY)(
-    _In_ HANDLE hAdapter,
-    _In_ PVOID  FreeContiguousMemory);
-
-/* Map a physical address range into kernel virtual address space. */
-typedef NTSTATUS
-(APIENTRY *PDXGKCB_MAP_PHYSICAL_MEMORY)(
-    _In_    HANDLE  hAdapter,
-    _Inout_ PVOID   MapPhysicalMemory);
-
-/* Unmap a range previously mapped by MapPhysicalMemory. */
-typedef NTSTATUS
-(APIENTRY *PDXGKCB_UNMAP_PHYSICAL_MEMORY)(
-    _In_ HANDLE hAdapter,
-    _In_ PVOID  UnmapPhysicalMemory);
 
 /*
  * Acquire ownership of the post-display information (DXGK_DISPLAY_INFORMATION)
@@ -949,8 +938,8 @@ typedef struct _DXGK_INTERFACE
     PVOID   DxgkCbSetProtectedSessionStatus;            /* 0x168 */
 
     /* --- WDDM 2.4 additions --- */
-    PDXGKCB_ALLOCATE_CONTIGUOUS_MEMORY DxgkCbAllocateContiguousMemory; /* 0x170 */
-    PDXGKCB_FREE_CONTIGUOUS_MEMORY DxgkCbFreeContiguousMemory;       /* 0x178 */
+    PVOID   DxgkCbAllocateContiguousMemory;             /* 0x170 */
+    PVOID   DxgkCbFreeContiguousMemory;                 /* 0x178 */
     PVOID   DxgkCbAllocatePagesForMdl;                  /* 0x180 */
     PVOID   DxgkCbFreePagesFromMdl;                     /* 0x188 */
     PVOID   DxgkCbPinFrameBufferForSave;                /* 0x190 */
@@ -975,8 +964,8 @@ typedef struct _DXGK_INTERFACE
     PVOID   DxgkCbQueryFeatureSupport;                  /* 0x1e8 */
     PVOID   DxgkCbCreatePhysicalMemoryObject;           /* 0x1f0 */
     PVOID   DxgkCbDestroyPhysicalMemoryObject;          /* 0x1f8 */
-    PDXGKCB_MAP_PHYSICAL_MEMORY   DxgkCbMapPhysicalMemory;  /* 0x200 */
-    PDXGKCB_UNMAP_PHYSICAL_MEMORY DxgkCbUnmapPhysicalMemory; /* 0x208 */
+    PVOID   DxgkCbMapPhysicalMemory;                    /* 0x200 */
+    PVOID   DxgkCbUnmapPhysicalMemory;                  /* 0x208 */
     PVOID   DxgkCbAllocateAdl;                          /* 0x210 */
     PVOID   DxgkCbFreeAdl;                              /* 0x218 */
     PVOID   DxgkCbOpenPhysicalMemoryObject;             /* 0x220 */
@@ -1649,6 +1638,118 @@ struct _KMDDOD_INITIALIZATION_DATA
     PVOID                                       DxgkDdiNotifySurpriseRemoval;
     PVOID                                       DxgkDdiPowerRuntimeSetDeviceHandle;
 };
+
+
+/* =========================================================================
+ * DxgkCbQueryServices: the service interfaces
+ *
+ * Written from the public documentation. Each one starts like INTERFACE;
+ * the miniport fills in Size and Version, dxgkrnl the rest.
+ * =========================================================================
+ */
+
+typedef enum
+{
+    DxgkServicesAgp,
+    DxgkServicesDebugReport,
+    DxgkServicesTimedOperation,
+    DxgkServicesSPB,
+    DxgkServicesBDD,
+    DxgkServicesFirmwareTable,
+    DxgkServicesIDD,
+    DxgkServicesFeature
+} DXGK_SERVICES;
+
+#define DXGK_SERVICE_INTERFACE_HEADER \
+    USHORT                              Size; \
+    USHORT                              Version; \
+    PVOID                               Context; \
+    PINTERFACE_REFERENCE                InterfaceReference; \
+    PINTERFACE_DEREFERENCE              InterfaceDereference
+
+#define DXGK_DEBUG_REPORT_INTERFACE_VERSION_1       1
+#define DXGK_TIMED_OPERATION_INTERFACE_VERSION_1    1
+#define DXGK_FIRMWARE_TABLE_INTERFACE_VERSION_1     1
+#define DXGK_FEATURE_INTERFACE_VERSION_1            1
+
+typedef struct _DXGK_DEBUG_REPORT *DXGK_DEBUG_REPORT_HANDLE;
+
+typedef struct _DXGK_DEBUG_REPORT_INTERFACE
+{
+    DXGK_SERVICE_INTERFACE_HEADER;
+    DXGK_DEBUG_REPORT_HANDLE (NTAPI *DbgReportCreate)(
+        HANDLE DeviceHandle, ULONG ulCode, ULONG_PTR ulpArg1,
+        ULONG_PTR ulpArg2, ULONG_PTR ulpArg3, ULONG_PTR ulpArg4);
+    BOOLEAN (NTAPI *DbgReportSecondaryData)(
+        DXGK_DEBUG_REPORT_HANDLE hReport, PVOID pvData, ULONG ulDataSize);
+    VOID (NTAPI *DbgReportComplete)(DXGK_DEBUG_REPORT_HANDLE hReport);
+} DXGK_DEBUG_REPORT_INTERFACE, *PDXGK_DEBUG_REPORT_INTERFACE;
+
+typedef struct _DXGK_TIMED_OPERATION
+{
+    USHORT                              Size;
+    PVOID                               OwnerTag;
+    BOOLEAN                             OsHandled;
+    BOOLEAN                             TimeoutTriggered;
+    LARGE_INTEGER                       Timeout;
+    LARGE_INTEGER                       StartTick;
+} DXGK_TIMED_OPERATION, *PDXGK_TIMED_OPERATION;
+
+typedef struct _DXGK_TIMED_OPERATION_INTERFACE
+{
+    DXGK_SERVICE_INTERFACE_HEADER;
+    NTSTATUS (NTAPI *TimedOperationStart)(
+        DXGK_TIMED_OPERATION *Op, const LARGE_INTEGER *Timeout, BOOLEAN OsHandled);
+    NTSTATUS (NTAPI *TimedOperationDelay)(
+        DXGK_TIMED_OPERATION *Op, KPROCESSOR_MODE WaitMode, BOOLEAN Alertable,
+        const LARGE_INTEGER *Interval);
+    NTSTATUS (NTAPI *TimedOperationWaitForSingleObject)(
+        DXGK_TIMED_OPERATION *Op, PVOID Object, KWAIT_REASON WaitReason,
+        KPROCESSOR_MODE WaitMode, BOOLEAN Alertable, const LARGE_INTEGER *Timeout);
+} DXGK_TIMED_OPERATION_INTERFACE, *PDXGK_TIMED_OPERATION_INTERFACE;
+
+typedef struct _DXGK_FIRMWARE_TABLE_INTERFACE
+{
+    DXGK_SERVICE_INTERFACE_HEADER;
+    NTSTATUS (NTAPI *EnumSystemFirmwareTables)(
+        PVOID Context, ULONG ProviderSignature, ULONG TableId,
+        ULONG BufferSize, PVOID Buffer, PULONG RequiredSize);
+    NTSTATUS (NTAPI *ReadSystemFirmwareTable)(
+        PVOID Context, ULONG ProviderSignature, ULONG TableId,
+        ULONG BufferSize, PVOID Buffer, PULONG RequiredSize);
+} DXGK_FIRMWARE_TABLE_INTERFACE, *PDXGK_FIRMWARE_TABLE_INTERFACE;
+
+typedef struct _DXGK_ISFEATUREENABLED_RESULT
+{
+    USHORT                              Version;
+    union
+    {
+        struct
+        {
+            USHORT                      Enabled : 1;
+            USHORT                      KnownFeature : 1;
+            USHORT                      SupportedByDriver : 1;
+            USHORT                      SupportedOnCurrentConfig : 1;
+            USHORT                      Reserved : 12;
+        };
+        USHORT                          Value;
+    };
+} DXGK_ISFEATUREENABLED_RESULT;
+
+typedef struct _DXGKARGCB_ISFEATUREENABLED2
+{
+    UINT                                FeatureId;  /* DXGK_FEATURE_ID */
+    UINT                                Flags;
+    DXGK_ISFEATUREENABLED_RESULT        Result;
+} DXGKARGCB_ISFEATUREENABLED2;
+
+typedef struct _DXGK_FEATURE_INTERFACE
+{
+    DXGK_SERVICE_INTERFACE_HEADER;
+    NTSTATUS (NTAPI *IsFeatureEnabled)(
+        HANDLE hAdapter, DXGKARGCB_ISFEATUREENABLED2 *pArgs);
+    NTSTATUS (NTAPI *QueryFeatureInterface)(HANDLE hAdapter, PVOID pArgs);
+} DXGK_FEATURE_INTERFACE, *PDXGK_FEATURE_INTERFACE;
 
 
 /* =========================================================================

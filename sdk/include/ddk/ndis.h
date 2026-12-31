@@ -7457,6 +7457,7 @@ typedef struct _NDIS_RECEIVE_THROTTLE_PARAMETERS {
   _In_ ULONG MaxNblsToIndicate;
   _Out_ ULONG MoreNblsPending:1;
 } NDIS_RECEIVE_THROTTLE_PARAMETERS, *PNDIS_RECEIVE_THROTTLE_PARAMETERS;
+#define NDIS_RECEIVE_THROTTLE_PARAMETERS_DEFINED 1 /* for the drivers that bring their own */
 
 /* NDIS 6 hardware interrupt callbacks (MSI / MSI-X capable miniports) */
 typedef BOOLEAN

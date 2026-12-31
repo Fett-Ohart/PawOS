@@ -197,66 +197,6 @@ typedef struct _DXGKRNL_PROCESS          *PDXGKRNL_PROCESS;
 typedef struct _DXGKRNL_SUBMIT_DMA_BUFFER DXGKRNL_SUBMIT_DMA_BUFFER;
 typedef struct _DXGKRNL_SUBMIT_DMA_BUFFER *PDXGKRNL_SUBMIT_DMA_BUFFER;
 
-/* ========================================================================
- * DXGKARGCB_* — Callback argument structures (Vista WDK layout)
- *
- * These structures are used by the DxgkCb* callbacks that dxgkrnl exports
- * to the miniport.  They are not yet present in the ReactOS SDK so we
- * define them inline here.  All field offsets must match the Vista WDK.
- * ====================================================================== */
-
-/*
- * DXGKARGCB_ALLOCATECONTIGUOUSMEMORY
- *
- * Argument structure for DxgkCbAllocateContiguousMemory.
- * Layout matches the Vista WDK / dispmprt.h definition.
- */
-typedef struct _DXGKARGCB_ALLOCATECONTIGUOUSMEMORY
-{
-    SIZE_T              NumberOfBytes;              /* in:  bytes to allocate          */
-    PHYSICAL_ADDRESS    LowestAcceptableAddress;    /* in:  min physical address       */
-    PHYSICAL_ADDRESS    HighestAcceptableAddress;   /* in:  max physical address       */
-    PHYSICAL_ADDRESS    BoundaryAddressMultiple;    /* in:  alignment boundary         */
-    MEMORY_CACHING_TYPE CacheType;                  /* in:  cache type                 */
-    PVOID               pContiguousMemoryAddress;   /* out: kernel VA of allocation    */
-    PMDL                pMemoryDescriptorList;       /* out: MDL for the allocation     */
-} DXGKARGCB_ALLOCATECONTIGUOUSMEMORY, *PDXGKARGCB_ALLOCATECONTIGUOUSMEMORY;
-
-/*
- * DXGKARGCB_FREECONTIGUOUSMEMORY
- *
- * Argument structure for DxgkCbFreeContiguousMemory.
- */
-typedef struct _DXGKARGCB_FREECONTIGUOUSMEMORY
-{
-    PVOID   pContiguousMemoryAddress;   /* in: kernel VA returned by AllocContiguous */
-    PMDL    pMemoryDescriptorList;      /* in: MDL returned by AllocContiguous       */
-} DXGKARGCB_FREECONTIGUOUSMEMORY, *PDXGKARGCB_FREECONTIGUOUSMEMORY;
-
-/*
- * DXGKARGCB_MAPPHYSICALMEMORY
- *
- * Argument structure for DxgkCbMapPhysicalMemory.
- */
-typedef struct _DXGKARGCB_MAPPHYSICALMEMORY
-{
-    PHYSICAL_ADDRESS    PhysicalAddress; /* in:  physical address to map      */
-    SIZE_T              NumberOfBytes;   /* in:  byte count                   */
-    MEMORY_CACHING_TYPE CacheType;       /* in:  cache attribute              */
-    PVOID               pVirtualAddress; /* out: kernel VA                    */
-} DXGKARGCB_MAPPHYSICALMEMORY, *PDXGKARGCB_MAPPHYSICALMEMORY;
-
-/*
- * DXGKARGCB_UNMAP_PHYSICAL_MEMORY
- *
- * Argument structure for DxgkCbUnmapPhysicalMemory.
- */
-typedef struct _DXGKARGCB_UNMAP_PHYSICAL_MEMORY
-{
-    PVOID   pVirtualAddress;    /* in: kernel VA returned by MapPhysicalMemory */
-    SIZE_T  NumberOfBytes;      /* in: byte count                              */
-} DXGKARGCB_UNMAP_PHYSICAL_MEMORY, *PDXGKARGCB_UNMAP_PHYSICAL_MEMORY;
-
 /*
  * PDXGKCB_* callback typedefs and DXGK_INTERFACE are defined in dispmprt.h
  * (included above via dxgkrnl_private.h → dispmprt.h).  Do not redefine them
@@ -395,6 +335,9 @@ struct _DXGKRNL_ADAPTER
      * back as the first argument to every subsequent miniport DDI call.
      */
     PVOID                       MiniportDeviceContext;
+
+    /* Path of the card's software key, for DxgkCbGetDeviceInformation. */
+    UNICODE_STRING              DeviceRegistryPath;
 
     /* Current adapter lifecycle state. */
     DXGKRNL_ADAPTER_STATE       State;
@@ -1069,30 +1012,6 @@ VOID
 APIENTRY
 DxgkCbNotifyDpc(
     _In_ HANDLE DeviceHandle);
-
-NTSTATUS
-APIENTRY
-DxgkCbAllocateContiguousMemory(
-    _In_    HANDLE  DeviceHandle,
-    _Inout_ PVOID   AllocContiguousMemory);
-
-NTSTATUS
-APIENTRY
-DxgkCbFreeContiguousMemory(
-    _In_ HANDLE  DeviceHandle,
-    _In_ PVOID   FreeContiguousMemory);
-
-NTSTATUS
-APIENTRY
-DxgkCbMapPhysicalMemory(
-    _In_    HANDLE  DeviceHandle,
-    _Inout_ PVOID   MapPhysicalMemory);
-
-NTSTATUS
-APIENTRY
-DxgkCbUnmapPhysicalMemory(
-    _In_ HANDLE  DeviceHandle,
-    _In_ PVOID   UnmapPhysicalMemory);
 
 NTSTATUS
 APIENTRY
@@ -1835,5 +1754,13 @@ DxgkLegacyDetach(
 VOID
 NTAPI
 DxgkDebugInit(VOID);
+
+/* memory.c: the callbacks a miniport gets its memory from (WDDM 2.4 to 3.2) */
+VOID
+DxgkpFillMemoryCallbacks(_Inout_ PDXGK_INTERFACE Interface);
+
+/* The adapter behind a DeviceHandle, or NULL when there is none (any more) */
+PDXGKRNL_ADAPTER
+DxgkpHandleToAdapter(_In_ HANDLE DeviceHandle);
 
 #endif /* _DXGKRNL_PRIVATE_H_ */

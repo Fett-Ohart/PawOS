@@ -4632,6 +4632,20 @@ DxgkDispatchDeviceControl(
         }
 
         default:
+            /*
+             * A card's own device object: what isn't for us is for the bus
+             * below, such as the miniport's questions to ACPI.
+             */
+            {
+                PDXGKRNL_ADAPTER Adapter = DxgkpHandleToAdapter(DeviceObject->DeviceExtension);
+
+                if (Adapter != NULL && Adapter->LowerDeviceObject != NULL)
+                {
+                    IoSkipCurrentIrpStackLocation(Irp);
+                    return IoCallDriver(Adapter->LowerDeviceObject, Irp);
+                }
+            }
+
             DXGKRNL_WARN("DxgkDispatchDeviceControl: unknown IOCTL 0x%lX\n",
                          Stack->Parameters.DeviceIoControl.IoControlCode);
             Status = STATUS_NOT_IMPLEMENTED;
