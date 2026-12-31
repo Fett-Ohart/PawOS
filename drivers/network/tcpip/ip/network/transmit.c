@@ -40,6 +40,17 @@ VOID IPSendComplete
 	KeSetEvent(&IFC->Event, 0, FALSE);
 }
 
+/* The same if nobody waits for it */
+static
+VOID IPSendCompleteLater
+(PVOID Context, PNDIS_PACKET NdisPacket, NDIS_STATUS NdisStatus)
+{
+    PIPFRAGMENT_CONTEXT IFC = (PIPFRAGMENT_CONTEXT)Context;
+
+    FreeNdisPacket(IFC->NdisPacket);
+    ExFreePoolWithTag(IFC, IFC_TAG);
+}
+
 NTSTATUS IPSendFragment(
     PNDIS_PACKET NdisPacket,
     PNEIGHBOR_CACHE_ENTRY NCE,
@@ -58,7 +69,9 @@ NTSTATUS IPSendFragment(
     TI_DbgPrint(MAX_TRACE, ("Called. NdisPacket (0x%X)  NCE (0x%X).\n", NdisPacket, NCE));
 
     TI_DbgPrint(MAX_TRACE, ("NCE->State = %d.\n", NCE->State));
-    return NBQueuePacket(NCE, NdisPacket, IPSendComplete, IFC);
+    if (!NBQueuePacket(NCE, NdisPacket, IPSendComplete, IFC))
+        return STATUS_INSUFFICIENT_RESOURCES;
+    return STATUS_SUCCESS;
 }
 
 BOOLEAN PrepareNextFragment(
@@ -197,6 +210,24 @@ NTSTATUS SendFragments(
 			   IPPacket->HeaderSize));
 
     RtlCopyMemory( IFC->Header, IPPacket->Header, IPPacket->HeaderSize );
+
+    /* All of TCP is one thread. If it waited here for the hardware address of a
+     * PC that is switched off (or that never was there, and somebody only
+     * pretends), every other connection would stand still for seconds. So the
+     * packet waits alone, and TCP repeats it if it gets lost. */
+    if (((PIPv4_HEADER)IFC->Header)->Protocol == IPPROTO_TCP &&
+        (NCE->State & NUD_INCOMPLETE) &&
+        IFC->BytesLeft <= ((PathMTU - IFC->HeaderSize) & ~7))
+    {
+        PrepareNextFragment(IFC);
+        IPPacket->Free(IPPacket);
+        if (!NBMayWait(NCE) ||
+            !NBQueuePacket(NCE, IFC->NdisPacket, IPSendCompleteLater, IFC))
+        {
+            IPSendCompleteLater(IFC, IFC->NdisPacket, NDIS_STATUS_RESOURCES);
+        }
+        return STATUS_SUCCESS;
+    }
 
     while (PrepareNextFragment(IFC))
     {

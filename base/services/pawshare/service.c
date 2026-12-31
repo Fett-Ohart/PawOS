@@ -16,8 +16,8 @@
 #define SITES           4       /* home networks at the same time */
 #define GUESTS          32      /* connections */
 #define GUESTS_EACH     8       /* from one PC */
-#define STRANGERS       12      /* connections without a sign-in yet */
-#define STRANGERS_EACH  3
+#define STRANGERS       16      /* connections without a sign-in yet */
+#define STRANGERS_EACH  6
 #define HELLO_TIME      30000   /* to sign in */
 #define WRITE_TIME      60000   /* for a PC that doesn't take our answer */
 #define IDLE_TIME       (20 * 60000)    /* others reconnect by themselves */
