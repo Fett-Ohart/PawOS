@@ -6,7 +6,9 @@ Claude Code is Anthropic's helper for the command window. It isn't part of PawOS
 
 1. Git for Windows, from git-scm.com. Claude Code works through the command window that comes with it.
 2. The line for "Windows CMD" from Claude's website, typed into PawOS's command window (`cmd`).
-3. `claude`, then sign in.
+3. `%USERPROFILE%\.local\bin\claude`, then sign in. Like on Windows, plain `claude` only works once that folder is in the PATH (the installer says so).
+
+It needs about 700 MB, more than the live stick has free: install PawOS to a drive first.
 
 ## What it needed from PawOS
 
@@ -20,6 +22,7 @@ It's a good test for modern command-line programs, so this list also helps with 
 | Colors, cursor moves, the second screen, questions to the window, keys as text | win32ss/user/winsrv/consrv/frontends/vt.c |
 | Writing UTF-8 reports the number of bytes, not of letters | consrv/condrv/text.c, `ConDrvWriteConsole` |
 | Symbols the window's font doesn't have come from Lucida Console | consrv/frontends/gui/text.c, `GuiTextOut` |
+| Deleting files the new way is answered on FAT so that programs go back to the old way | drivers/filesystems/fastfat/fileinfo.c, vfatfs/finfo.c |
 | Waiting for the network the way libuv, Node and Bun do it (AFD poll) | drivers/network/afd/afd/select.c |
 
 The window has 16 colors. Finer ones become the nearest of them, so pictures made of colored text look coarser than on Windows 11.
