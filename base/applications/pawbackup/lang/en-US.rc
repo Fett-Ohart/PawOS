@@ -1,0 +1,139 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_DISK DIALOGEX 0, 0, 290, 172
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Choose a backup disk"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "Pick a drive that isn't inside this computer, or at least not the one PawOS is on. Nothing on it is deleted, the backup goes into a folder of its own.", -1, 8, 8, 274, 18
+    CONTROL "", IDC_LIST, "SysListView32", LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, 8, 32, 274, 76
+    AUTOCHECKBOX "&Lock it with a code (recommended)", IDC_LOCK, 8, 114, 274, 10
+    LTEXT "Without a lock, whoever finds the disk can read your files.", IDC_TEXT, 20, 126, 262, 18
+    DEFPUSHBUTTON "Use this drive", IDOK, 144, 150, 74, 15
+    PUSHBUTTON "Cancel", IDCANCEL, 224, 150, 58, 15
+END
+
+IDD_CODE DIALOGEX 0, 0, 280, 146
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Write this down"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "This code opens your backup on any computer. This PC remembers it, so you only need it if the PC is lost, broken or wiped. Nobody can make you a new one, not even Rune Paw.", -1, 8, 8, 264, 27
+    EDITTEXT IDC_CODE, 8, 42, 264, 18, ES_CENTER | ES_READONLY
+    PUSHBUTTON "&Copy it", IDC_COPY, 8, 66, 58, 15
+    LTEXT "Put it on paper or in your phone, not on this PC.", IDC_TEXT, 74, 69, 198, 10
+    AUTOCHECKBOX "&I wrote it down", IDC_WROTE, 8, 96, 264, 10
+    DEFPUSHBUTTON "Go on", IDOK, 146, 124, 62, 15, WS_DISABLED
+    PUSHBUTTON "Cancel", IDCANCEL, 214, 124, 58, 15
+END
+
+IDD_ENTER DIALOGEX 0, 0, 280, 86
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "This backup is locked"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "Type the code you wrote down when it was made. Small letters and missing dashes are fine.", -1, 8, 8, 264, 18
+    EDITTEXT IDC_CODE, 8, 32, 264, 14, ES_AUTOHSCROLL
+    LTEXT "", IDC_TEXT, 8, 50, 264, 10
+    DEFPUSHBUTTON "Open", IDOK, 146, 64, 62, 15
+    PUSHBUTTON "Cancel", IDCANCEL, 214, 64, 58, 15
+END
+
+IDD_GOBACK DIALOGEX 0, 0, 290, 132
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Go back to this day"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "", IDC_TEXT, 8, 8, 274, 56
+    AUTOCHECKBOX "Give this PC &new keys on the way", IDC_NEWKEYS, 8, 70, 274, 10
+    LTEXT "For after a break-in or a stolen password: everything on the backup disk is locked anew and the old code stops working. This can take a while.", -1, 20, 82, 262, 20
+    DEFPUSHBUTTON "Go back and restart", IDOK, 128, 110, 90, 15
+    PUSHBUTTON "Cancel", IDCANCEL, 224, 110, 58, 15
+END
+
+IDD_FILES DIALOGEX 0, 0, 360, 226
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Just get one file"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "&Part of its name:", -1, 8, 11, 70, 9
+    EDITTEXT IDC_FIND, 80, 8, 272, 14, ES_AUTOHSCROLL
+    CONTROL "", IDC_LIST, "SysListView32", LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_TABSTOP, 8, 28, 344, 168
+    LTEXT "", IDC_TEXT, 8, 207, 210, 10
+    DEFPUSHBUTTON "Put it on my desktop", IDOK, 226, 204, 84, 15
+    PUSHBUTTON "Close", IDCANCEL, 314, 204, 38, 15
+END
+
+STRINGTABLE
+BEGIN
+    IDS_TITLE "Backup"
+    IDS_HEAD "Follow your tracks back"
+    IDS_SUB "PawOS saves a copy of your computer every day. Pick a paw to go back to it."
+    IDS_SUB_OFF "The daily copy is off. Pick a paw to go back to it."
+    IDS_NOW "Back up now"
+    IDS_BYHAND "Made by hand"
+    IDS_TODAY "Today"
+    IDS_GOBACK "Go back to this day"
+    IDS_ONEFILE "Just get one file"
+    IDS_DISK "Backup disk (%c:)"
+    IDS_FREE "%s free of %s"
+    IDS_NODISK "No backup disk yet. If this drive breaks, the copies on it are gone too."
+    IDS_CHOOSE "Choose a backup disk"
+    IDS_CHANGE "Change"
+    IDS_AWAY "Not plugged in. Plug it in and it catches up by itself."
+    IDS_DAILY "Every day at 3 AM"
+    IDS_BEFORE "Before installing programs"
+    IDS_COUNTS "%s photos, %s documents, %s programs"
+    IDS_WHERE_HERE "Kept on this drive"
+    IDS_WHERE_DISK "Kept on the backup disk"
+    IDS_WHERE_BOTH "Kept on this drive and on the backup disk"
+    IDS_TODAY_TEXT "Your computer as it is right now."
+    IDS_EMPTY "No paw prints yet. Press ""Back up now"" for the first one."
+    IDS_STOP "Stop"
+    IDS_READING "Looking for your tracks..."
+    IDS_NOTBTRFS "This drive can't keep earlier days. Backup needs PawOS to be installed on a Btrfs drive, which is what Setup picks by itself."
+    IDS_NOSWITCH "This PC can save days and get single files back, but not go back as a whole: the part that starts PawOS is from before this was possible."
+    IDS_SAVED "Saved on this drive."
+    IDS_SAVED_DISK "Saved on this drive and on the backup disk."
+    IDS_SOME_SKIPPED "%lu files could not be read, the first one is %s"
+    IDS_ISSAFE "Locked. Only this PC and your code can open it."
+    IDS_NOTLOCKED "Not locked. Anyone who has the disk can read it."
+    IDS_GOBACK_TEXT "Your whole computer goes back to how it was on %s: programs, settings and your own files.\n\nHow it is right now is saved first, as one more paw print, so you can come back.\n\nSave what you're working on. The computer restarts by itself."
+    IDS_FROM "From %s"
+    IDS_NEWDISK "%s free, starts a new backup"
+    IDS_OURS "There is a backup of %s, use that one"
+    IDS_NOPLACE "No other drive found. Plug one in and it shows up here."
+    IDS_FORGET "Use another backup disk from now on? What is on the old one stays there."
+    IDS_BADCODE "That isn't the code for this backup. Look for a mistyped letter."
+    IDS_FILE_READING "Reading the list of this day..."
+    IDS_FILE_COUNT "%s files and folders"
+    IDS_COL_NAME "Name"
+    IDS_COL_FOLDER "Folder"
+    IDS_GOT "It's on your desktop, in the folder ""%s""."
+    IDS_WAITING "Everything is ready. Restart the computer to go back."
+    IDS_COPIED "Copied. Paste it somewhere that isn't this PC."
+END
+
+STRINGTABLE
+BEGIN
+    IDS_STEP+1 "Taking a picture of the drive..."
+    IDS_STEP+2 "Copying what is new"
+    IDS_STEP+3 "Reading some of it again, to be sure"
+    IDS_STEP+4 "Making room"
+    IDS_STEP+5 "Putting everything back"
+    IDS_STEP+6 "Making new keys"
+    IDS_STEP+7 "Getting ready to restart..."
+END
+
+STRINGTABLE
+BEGIN
+    IDS_ERROR+1 "The drive reported an error. Is it still plugged in?"
+    IDS_ERROR+2 "The drive is full."
+    IDS_ERROR+3 "Some of this day is damaged on the backup disk, so nothing was changed. Try another day."
+    IDS_ERROR+4 "That isn't the code for this backup."
+    IDS_ERROR+5 "The computer ran out of memory."
+    IDS_ERROR+6 "Stopped. Nothing was changed."
+    IDS_ERROR+7 "It isn't there. Is the backup disk plugged in?"
+    IDS_ERROR+8 "Another backup is still busy, or a restart is waiting. Try again in a moment."
+    IDS_ERROR+9 "This needs a newer PawOS."
+END
