@@ -240,6 +240,8 @@ static inline ME_DisplayItem *para_get_di(ME_Paragraph *para)
 
 /* paint.c */
 void editor_draw( ME_TextEditor *editor, HDC hDC, const RECT *update );
+LONG editor_format_range( ME_TextEditor *editor, BOOL render, FORMATRANGE *range );
+BOOL editor_display_band( ME_TextEditor *editor, const RECT *band );
 void ME_Repaint(ME_TextEditor *editor);
 void ME_RewrapRepaint(ME_TextEditor *editor);
 void ME_UpdateRepaint(ME_TextEditor *editor, BOOL update_now);

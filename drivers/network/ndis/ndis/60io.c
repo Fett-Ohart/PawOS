@@ -249,6 +249,14 @@ NdisMRegisterScatterGatherDma(
     Ext->SgDescription      = *DmaDescription;
     Ext->SgDescriptionValid = TRUE;
 
+    /* How big a list for its largest packet can get: drivers make their
+     * buffers this size. A packet can start anywhere in a page and be
+     * spread over a few pieces of memory (headers, options, data). */
+    DmaDescription->ScatterGatherListSize =
+        FIELD_OFFSET(SCATTER_GATHER_LIST, Elements) +
+        (ADDRESS_AND_SIZE_TO_SPAN_PAGES(1, DmaDescription->MaximumPhysicalMapping) + 16) *
+            sizeof(SCATTER_GATHER_ELEMENT);
+
     /* The DMA handle the driver gets back is just the adapter extension. */
     *NdisMiniportDmaHandle = (NDIS_HANDLE)Ext;
     return NDIS_STATUS_SUCCESS;
@@ -284,19 +292,19 @@ Ndis6IoGetBusInterface(
     PIRP            Irp;
     PIO_STACK_LOCATION Stack;
     NTSTATUS        Status;
-    static BUS_INTERFACE_STANDARD CachedBusInterface;
-    static BOOLEAN                CachedValid = FALSE;
-
-    /* Simple per-adapter cache. For multi-adapter workloads the cache
-     * would need to move onto Ext — this is a static for now because
-     * the e1000e-only test path has a single adapter. */
-    if (CachedValid)
-        return &CachedBusInterface;
+    BUS_INTERFACE_STANDARD BusInterface;
 
     if (Ext == NULL || Ext->PhysicalDeviceObject == NULL)
         return NULL;
 
-    RtlZeroMemory(&CachedBusInterface, sizeof(CachedBusInterface));
+    if (Ext->BusInterface.GetBusData != NULL)
+        return &Ext->BusInterface;
+
+    /* Drivers call this at DISPATCH_LEVEL too, when it is already there */
+    if (KeGetCurrentIrql() > PASSIVE_LEVEL)
+        return NULL;
+
+    RtlZeroMemory(&BusInterface, sizeof(BusInterface));
 
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
     Irp = IoBuildSynchronousFsdRequest(
@@ -312,7 +320,7 @@ Ndis6IoGetBusInterface(
     Stack->Parameters.QueryInterface.InterfaceType        = &GUID_BUS_INTERFACE_STANDARD;
     Stack->Parameters.QueryInterface.Size                 = sizeof(BUS_INTERFACE_STANDARD);
     Stack->Parameters.QueryInterface.Version              = 1;
-    Stack->Parameters.QueryInterface.Interface            = (PINTERFACE)&CachedBusInterface;
+    Stack->Parameters.QueryInterface.Interface            = (PINTERFACE)&BusInterface;
     Stack->Parameters.QueryInterface.InterfaceSpecificData = NULL;
 
     Status = IoCallDriver(Ext->PhysicalDeviceObject, Irp);
@@ -322,11 +330,11 @@ Ndis6IoGetBusInterface(
         Status = IoStatus.Status;
     }
 
-    if (!NT_SUCCESS(Status) || CachedBusInterface.GetBusData == NULL)
+    if (!NT_SUCCESS(Status) || BusInterface.GetBusData == NULL)
         return NULL;
 
-    CachedValid = TRUE;
-    return &CachedBusInterface;
+    Ext->BusInterface = BusInterface;
+    return &Ext->BusInterface;
 }
 
 ULONG
@@ -584,7 +592,10 @@ Ndis6MAllocateSharedMemory(
     va = Ext->DmaAdapter->DmaOperations->AllocateCommonBuffer(
         Ext->DmaAdapter, Length, &pa, FALSE);
     if (va == NULL)
+    {
+        DbgPrint("NDIS6: no %lu bytes of shared memory for the card\n", Length);
         return;
+    }
 
     *VirtualAddress = va;
     *PhysicalAddress = pa;
@@ -610,6 +621,135 @@ Ndis6MFreeSharedMemory(
     Ext->DmaAdapter->DmaOperations->FreeCommonBuffer(
         Ext->DmaAdapter, Length, PhysicalAddress, VirtualAddress, FALSE);
 }
+
+#ifndef _M_IX86
+/* NDIS_SHARED_MEMORY_PARAMETERS */
+typedef struct _NDIS6_SHARED_MEMORY_PARAMETERS
+{
+    NDIS_OBJECT_HEADER Header;
+    ULONG Flags;
+    ULONG QueueId;
+    NDIS_HANDLE SharedMemoryHandle;
+    ULONG PreferredNode;
+    ULONG Usage;
+    ULONG Length;
+    PVOID VirtualAddress;
+    ULONG SGListBufferLength;
+    PSCATTER_GATHER_LIST SGListBuffer;
+} NDIS6_SHARED_MEMORY_PARAMETERS, *PNDIS6_SHARED_MEMORY_PARAMETERS;
+
+typedef struct _NDIS6_SHARED_MEMORY
+{
+    PVOID VirtualAddress;
+    NDIS_PHYSICAL_ADDRESS PhysicalAddress;
+    ULONG Length;
+} NDIS6_SHARED_MEMORY, *PNDIS6_SHARED_MEMORY;
+
+#define NDIS6_SHARED_MEMORY_TAG 'mSdN'
+
+/*
+ * NDIS 4 and NDIS 6.20 have a function of this name each, with different
+ * arguments. The adapter tells which one the driver means:
+ *
+ * NDIS 4: VOID (Adapter, ULONG Length, BOOLEAN Cached, PVOID *VirtualAddress,
+ *               PNDIS_PHYSICAL_ADDRESS PhysicalAddress)
+ * NDIS 6: NDIS_STATUS (Adapter, PNDIS_SHARED_MEMORY_PARAMETERS, PNDIS_HANDLE)
+ */
+NDIS_STATUS
+NTAPI
+NdisAllocateSharedMemory(
+    _In_ NDIS_HANDLE NdisHandle,
+    _In_ PVOID ParametersOrLength,
+    _In_ PVOID HandleOrCached,
+    _Out_ PVOID *VirtualAddress,
+    _Out_ PNDIS_PHYSICAL_ADDRESS PhysicalAddress)
+{
+    PNDIS6_SHARED_MEMORY_PARAMETERS Parameters = ParametersOrLength;
+    PNDIS_HANDLE AllocationHandle = HandleOrCached;
+    PNDIS6_SHARED_MEMORY Memory;
+
+    if (Ndis6IoExtFromHandle(NdisHandle) == NULL)
+    {
+        NdisMAllocateSharedMemory(NdisHandle,
+                                  (ULONG)(ULONG_PTR)ParametersOrLength,
+                                  (BOOLEAN)(ULONG_PTR)HandleOrCached,
+                                  VirtualAddress,
+                                  PhysicalAddress);
+        return NDIS_STATUS_SUCCESS;
+    }
+
+    /* Common buffers come in one piece */
+    if (Parameters->SGListBuffer == NULL ||
+        Parameters->SGListBufferLength <
+            FIELD_OFFSET(SCATTER_GATHER_LIST, Elements) + sizeof(SCATTER_GATHER_ELEMENT))
+    {
+        return NDIS_STATUS_BUFFER_TOO_SHORT;
+    }
+
+    Memory = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Memory), NDIS6_SHARED_MEMORY_TAG);
+    if (Memory == NULL)
+        return NDIS_STATUS_RESOURCES;
+
+    Memory->Length = Parameters->Length;
+    Ndis6MAllocateSharedMemory(NdisHandle,
+                               Memory->Length,
+                               FALSE,
+                               &Memory->VirtualAddress,
+                               &Memory->PhysicalAddress);
+    if (Memory->VirtualAddress == NULL)
+    {
+        ExFreePoolWithTag(Memory, NDIS6_SHARED_MEMORY_TAG);
+        return NDIS_STATUS_RESOURCES;
+    }
+
+    Parameters->VirtualAddress = Memory->VirtualAddress;
+    Parameters->SGListBuffer->NumberOfElements = 1;
+    Parameters->SGListBuffer->Reserved = 0;
+    Parameters->SGListBuffer->Elements[0].Address = Memory->PhysicalAddress;
+    Parameters->SGListBuffer->Elements[0].Length = Memory->Length;
+    Parameters->SGListBuffer->Elements[0].Reserved = 0;
+
+    *AllocationHandle = Memory;
+    return NDIS_STATUS_SUCCESS;
+}
+
+/*
+ * NDIS 4: (Adapter, ULONG Length, BOOLEAN Cached, PVOID VirtualAddress,
+ *          NDIS_PHYSICAL_ADDRESS PhysicalAddress)
+ * NDIS 6: (Adapter, NDIS_HANDLE AllocationHandle)
+ */
+VOID
+NTAPI
+NdisFreeSharedMemory(
+    _In_ NDIS_HANDLE NdisHandle,
+    _In_ PVOID HandleOrLength,
+    _In_ BOOLEAN Cached,
+    _In_ PVOID VirtualAddress,
+    _In_ NDIS_PHYSICAL_ADDRESS PhysicalAddress)
+{
+    PNDIS6_SHARED_MEMORY Memory = HandleOrLength;
+
+    if (Ndis6IoExtFromHandle(NdisHandle) == NULL)
+    {
+        NdisMFreeSharedMemory(NdisHandle,
+                              (ULONG)(ULONG_PTR)HandleOrLength,
+                              Cached,
+                              VirtualAddress,
+                              PhysicalAddress);
+        return;
+    }
+
+    if (Memory == NULL)
+        return;
+
+    Ndis6MFreeSharedMemory(NdisHandle,
+                           Memory->Length,
+                           FALSE,
+                           Memory->VirtualAddress,
+                           Memory->PhysicalAddress);
+    ExFreePoolWithTag(Memory, NDIS6_SHARED_MEMORY_TAG);
+}
+#endif /* !_M_IX86 */
 
 /* ============================================================================
  *  Interrupt registration — Phase 2 real wiring
@@ -651,6 +791,8 @@ Ndis6IsrWrapper(
 
     if (Recognized && QueueDpc)
         KeInsertQueueDpc(&Ext->InterruptDpc, NULL, NULL);
+    else if (Recognized && TargetCpus)
+        Ndis6MessageDpcQueue(Ext, 0, TargetCpus, NULL);
 
     return Recognized;
 }
@@ -668,18 +810,19 @@ Ndis6DpcWrapper(
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
 
+    /* NDIS_RECEIVE_THROTTLE_PARAMETERS, written to by today's drivers */
+    ULONG_PTR Throttle[4] = { MAXULONG, 0, 0, 0 };
+
     if (Ext == NULL || Ext->IntChars.InterruptDpcHandler == NULL)
         return;
 
     /* The NDIS 6 DPC handler signature takes:
      *   (MiniportInterruptContext, MiniportDpcContext,
-     *    ReceiveThrottleParameters, NdisReserved2)
-     * Drivers tolerate NULL for the latter three; e1000e
-     * (interrupt_ndis6.c:743 and on) ignores them. */
+     *    ReceiveThrottleParameters, NdisReserved2) */
     Ext->IntChars.InterruptDpcHandler(
         Ext->MiniportInterruptContext,
         NULL,
-        NULL,
+        Throttle,
         NULL);
 }
 
@@ -735,10 +878,38 @@ Ndis6MsiIsrWrapper(
         return FALSE;
     }
 
+    /* The message's own deferred call, here or where the driver wants it */
     if (Recognized && QueueDpc)
-        KeInsertQueueDpc(&Ext->InterruptDpc, NULL, NULL);
+        Ndis6MessageDpcQueue(Ext, MessageId, (KAFFINITY)1 << KeGetCurrentProcessorNumber(), NULL);
+    else if (Recognized && TargetCpus)
+        Ndis6MessageDpcQueue(Ext, MessageId, TargetCpus, NULL);
 
     return Recognized;
+}
+
+/* How many interrupt messages the card got from Plug and Play */
+static ULONG
+Ndis6CountMessages(
+    _In_ PNDIS6_ADAPTER_EXT Ext)
+{
+    PCM_RESOURCE_LIST List = Ext->AllocatedResources;
+    ULONG i, Count = 0;
+
+    if (List != NULL && List->Count != 0)
+    {
+        PCM_PARTIAL_RESOURCE_LIST Partial = &List->List[0].PartialResourceList;
+
+        for (i = 0; i < Partial->Count; i++)
+        {
+            PCM_PARTIAL_RESOURCE_DESCRIPTOR Desc = &Partial->PartialDescriptors[i];
+
+            if (Desc->Type != CmResourceTypeInterrupt)
+                continue;
+            Count += (Desc->Flags & CM_RESOURCE_INTERRUPT_MESSAGE)
+                         ? max(1, Desc->u.MessageInterrupt.Raw.MessageCount) : 1;
+        }
+    }
+    return max(1, Count);
 }
 
 NDIS_STATUS
@@ -786,6 +957,16 @@ NdisMRegisterInterruptEx(
      * connection on its own via FallBackServiceRoutine. */
     WantsMsi = (Ext->IntChars.MsiSupported &&
                 Ext->PhysicalDeviceObject != NULL);
+
+    /* Before connecting: the first message can come right away. How many
+     * there will be is only known afterwards, so ask for the most a card gets. */
+    {
+        ULONG Messages = WantsMsi ? Ndis6CountMessages(Ext) : 1;
+
+        Ndis6MessageDpcsDelete(Ext);
+        if (Ndis6MessageDpcsCreate(Ext, Messages) != NDIS_STATUS_SUCCESS)
+            return NDIS_STATUS_RESOURCES;
+    }
 
     if (WantsMsi)
     {
@@ -837,6 +1018,7 @@ NdisMRegisterInterruptEx(
                 Ext->InterruptObject =
                     (PKINTERRUPT)(ULONG_PTR)Ext->MsiTable;
                 Ext->MsiTable        = NULL;
+                Ext->LineConnected   = TRUE;
                 Ext->IntChars.InterruptType    = NDIS_CONNECT_LINE_BASED;
                 Ext->IntChars.MessageInfoTable = NULL;
 
@@ -927,11 +1109,36 @@ NdisMDeregisterInterruptEx(
      * wrapper doesn't run after Ext->IntChars is gone. */
     KeRemoveQueueDpc(&Ext->InterruptDpc);
 
-    if (Ext->InterruptObject != NULL)
+    if (Ext->MsiConnected)
+    {
+        /* Every message has its own connection */
+        IO_DISCONNECT_INTERRUPT_PARAMETERS Disconnect;
+
+        Disconnect.Version = CONNECT_MESSAGE_BASED;
+        Disconnect.ConnectionContext.InterruptMessageTable = Ext->MsiTable;
+        IoDisconnectInterruptEx(&Disconnect);
+        Ext->MsiConnected    = FALSE;
+        Ext->MsiTable        = NULL;
+        Ext->InterruptObject = NULL;
+    }
+    else if (Ext->LineConnected)
+    {
+        /* This object is IoConnectInterruptEx's own kind, not a plain one */
+        IO_DISCONNECT_INTERRUPT_PARAMETERS Disconnect;
+
+        Disconnect.Version = CONNECT_LINE_BASED;
+        Disconnect.ConnectionContext.InterruptObject = Ext->InterruptObject;
+        IoDisconnectInterruptEx(&Disconnect);
+        Ext->LineConnected   = FALSE;
+        Ext->InterruptObject = NULL;
+    }
+    else if (Ext->InterruptObject != NULL)
     {
         IoDisconnectInterrupt(Ext->InterruptObject);
         Ext->InterruptObject = NULL;
     }
+
+    Ndis6MessageDpcsDelete(Ext);
 
     Ext->IntChars.InterruptHandler    = NULL;
     Ext->IntChars.InterruptDpcHandler = NULL;

@@ -155,7 +155,8 @@ MiCreatePebOrTeb(IN PEPROCESS Process,
                            Size,
                            HighestAddress,
                            MM_VIRTMEM_GRANULARITY,
-                           MEM_TOP_DOWN);
+                           MEM_TOP_DOWN,
+                           0);
     if (!NT_SUCCESS(Status))
     {
         ExFreePoolWithTag(Vad, 'ldaV');
@@ -281,6 +282,7 @@ MmDeleteKernelStack(IN PVOID StackBase,
     ULONG i;
     KIRQL OldIrql;
     PSLIST_ENTRY SListEntry;
+    PFN_COUNT PagesFreed = 0;
 
     //
     // This should be the guard page, so decrement by one
@@ -336,6 +338,7 @@ MmDeleteKernelStack(IN PVOID StackBase,
 
             /* And now delete the actual stack page */
             MiDecrementShareCount(Pfn1, PageFrameNumber);
+            PagesFreed++;
         }
 
         //
@@ -351,6 +354,7 @@ MmDeleteKernelStack(IN PVOID StackBase,
 
     /* Release the PFN lock */
     MiReleasePfnLock(OldIrql);
+    MiReleaseCommitment(PagesFreed);
 
     //
     // Release the PTEs
@@ -465,6 +469,9 @@ MmCreateKernelStack(IN BOOLEAN GuiStack,
     //
     MiReleasePfnLock(OldIrql);
 
+    /* Stacks stay in memory (MmDeleteKernelStack gives the charge back) */
+    MiChargeCommitment(StackPages, MiCommitForce);
+
     //
     // Return the stack address
     //
@@ -516,6 +523,7 @@ MmGrowKernelStackEx(IN PVOID StackPointer,
     //
     // Calculate the number of new pages
     //
+    MiChargeCommitment(LimitPte - NewLimitPte, MiCommitForce);
     LimitPte--;
 
     /* Setup the temporary invalid PTE */
@@ -1107,7 +1115,8 @@ MiInsertSharedUserPageVad(
                             PAGE_SIZE,
                             (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS,
                             PAGE_SIZE,
-                            MEM_TOP_DOWN);
+                            MEM_TOP_DOWN,
+                           0);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to insert shared user VAD\n");
@@ -1557,6 +1566,16 @@ MmCleanProcessAddressSpace(IN PEPROCESS Process)
         PsReturnProcessNonPagedPoolQuota(Process, sizeof(MMVAD_LONG));
     }
 
+    /* The VADs were torn down directly rather than through NtFreeVirtualMemory,
+     * so whatever this process still had committed has to be handed back to the
+     * system. That can't wait until the process object is deleted: an ended
+     * process can stay for as long as anyone has a handle to it. */
+    if (Process->CommitCharge != 0)
+    {
+        MiReleaseCommitment(Process->CommitCharge);
+        Process->CommitCharge = 0;
+    }
+
     /* Lock the working set */
     MiLockProcessWorkingSetUnsafe(Process, Thread);
     ASSERT(Process->CloneRoot == NULL);
@@ -1595,15 +1614,8 @@ MmDeleteProcessAddressSpace(IN PEPROCESS Process)
     MiReleaseExpansionLock(OldIrql);
 #endif
 
-    /* Process teardown tears the VADs down directly rather than going through
-     * NtFreeVirtualMemory, so whatever this process still had committed has to
-     * be handed back to the system here. Miss this and every process that ever
-     * exits leaks its commitment, and the commit limit ratchets shut. */
-    if (Process->CommitCharge != 0)
-    {
-        MiReleaseCommitment(Process->CommitCharge);
-        Process->CommitCharge = 0;
-    }
+    /* MmCleanProcessAddressSpace returned the commitment of the process */
+    ASSERT((Process->CommitCharge == 0) || (Process->AddressSpaceInitialized < 2));
 
     /* Remove us from the list */
     OldIrql = MiAcquireExpansionLock();

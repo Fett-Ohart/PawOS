@@ -185,6 +185,12 @@ int ME_twips2pointsY(const ME_Context *c, int y)
 }
 
 
+static COLORREF get_sys_color( const ME_Context *c, int index )
+{
+    if (c->printing) return index == COLOR_WINDOW ? RGB(255,255,255) : RGB(0,0,0);
+    return ITextHost_TxGetSysColor( c->editor->texthost, index );
+}
+
 static int calc_y_offset( const ME_Context *c, ME_Style *style )
 {
     int offs = 0, twips = 0;
@@ -208,11 +214,11 @@ static COLORREF get_text_color( ME_Context *c, ME_Style *style, BOOL highlight )
     COLORREF color;
 
     if (highlight)
-        color = ITextHost_TxGetSysColor( c->editor->texthost, COLOR_HIGHLIGHTTEXT );
+        color = get_sys_color( c, COLOR_HIGHLIGHTTEXT );
     else if ((style->fmt.dwMask & CFM_LINK) && (style->fmt.dwEffects & CFE_LINK))
         color = RGB(0,0,255);
     else if ((style->fmt.dwMask & CFM_COLOR) && (style->fmt.dwEffects & CFE_AUTOCOLOR))
-        color = ITextHost_TxGetSysColor( c->editor->texthost, COLOR_WINDOWTEXT );
+        color = get_sys_color( c, COLOR_WINDOWTEXT );
     else
         color = style->fmt.crTextColor;
 
@@ -224,12 +230,12 @@ static COLORREF get_back_color( ME_Context *c, ME_Style *style, BOOL highlight )
     COLORREF color;
 
     if (highlight)
-        color = ITextHost_TxGetSysColor( c->editor->texthost, COLOR_HIGHLIGHT );
+        color = get_sys_color( c, COLOR_HIGHLIGHT );
     else if ( (style->fmt.dwMask & CFM_BACKCOLOR)
             && !(style->fmt.dwEffects & CFE_AUTOBACKCOLOR) )
         color = style->fmt.crBackColor;
     else
-        color = ITextHost_TxGetSysColor( c->editor->texthost, COLOR_WINDOW );
+        color = get_sys_color( c, COLOR_WINDOW );
 
     return color;
 }
@@ -303,7 +309,7 @@ static void draw_space( ME_Context *c, ME_Run *run, int x, int y,
     }
 
     if (selected)
-        back_color = ITextHost_TxGetSysColor( c->editor->texthost, COLOR_HIGHLIGHT );
+        back_color = get_sys_color( c, COLOR_HIGHLIGHT );
 
     if (actually_draw)
     {
@@ -468,7 +474,10 @@ static void draw_run( ME_Context *c, int x, int y, ME_Cursor *cursor )
   if (run->nFlags & MERF_HIDDEN) return;
 
   row = row_from_cursor( cursor );
-  ME_GetSelectionOfs(c->editor, &nSelFrom, &nSelTo);
+  if (c->printing)
+    nSelFrom = nSelTo = -1;
+  else
+    ME_GetSelectionOfs(c->editor, &nSelFrom, &nSelTo);
 
   /* Draw selected end-of-paragraph mark */
   if (run->nFlags & MERF_ENDPARA)
@@ -488,6 +497,29 @@ static void draw_run( ME_Context *c, int x, int y, ME_Cursor *cursor )
     draw_space( c, run, x, y, selected, TRUE,
                 c->pt.y + run->para->pt.y + row->pt.y, row->nHeight );
     return;
+  }
+
+  if (c->printing)
+  {
+    int from = max( c->print_range.cpMin - runofs, 0 );
+    int to = min( c->print_range.cpMax - runofs, run->len );
+
+    if (from >= to) return;
+    if (from > 0 || to < run->len)
+    {
+      /* Only a piece of this run was asked for */
+      HRGN clip = CreateRectRgn( 0, 0, 0, 0 );
+      BOOL has_clip = GetClipRgn( c->hDC, clip ) == 1;
+      RECT rc;
+
+      get_selection_rect( c, run, from, to, row->nHeight, &rc );
+      IntersectClipRect( c->hDC, x + min( rc.left, rc.right ), c->pt.y + run->para->pt.y + row->pt.y,
+                         x + max( rc.left, rc.right ), c->pt.y + run->para->pt.y + row->pt.y + row->nHeight );
+      draw_text_with_style( c, run, x, y, -1, -1, c->pt.y + run->para->pt.y + row->pt.y, row->nHeight );
+      SelectClipRgn( c->hDC, has_clip ? clip : NULL );
+      DeleteObject( clip );
+      return;
+    }
   }
 
   if (run->nFlags & MERF_GRAPHICS)
@@ -638,8 +670,7 @@ static void ME_DrawParaDecoration(ME_Context* c, ME_Paragraph* para, int y, RECT
     POINT       pt;
 
     if (para->fmt.wBorders & 64) /* autocolor */
-      pencr = ITextHost_TxGetSysColor(c->editor->texthost,
-                                      COLOR_WINDOWTEXT);
+      pencr = get_sys_color( c, COLOR_WINDOWTEXT);
     else
       pencr = pen_colors[(para->fmt.wBorders >> 12) & 0xF];
 
@@ -1061,6 +1092,205 @@ static void draw_paragraph( ME_Context *c, ME_Paragraph *para )
     draw_para_number( c, para );
 
     SetTextAlign( c->hDC, align );
+}
+
+/* Glyphs and widths are remembered for one device only */
+static void free_script_caches( ME_TextEditor *editor )
+{
+    ME_Style *style;
+
+    LIST_FOR_EACH_ENTRY( style, &editor->style_list, ME_Style, entry )
+        ScriptFreeCache( &style->script_cache );
+}
+
+/* Something that must not be torn apart by the end of a page: a row of text, or
+ * a row of a table. Returns the paragraph after it, or NULL if there is no more
+ * text. *row is the row to go on with if the paragraph has several. */
+static BOOL next_print_unit( ME_Paragraph **para, ME_Row **row, int *start, int *top, int *bottom )
+{
+    ME_Paragraph *p = *para;
+    ME_Run *run;
+
+    if (!p || !para_next( p )) return FALSE;
+
+    if (p->nFlags & MEPF_ROWSTART)
+    {
+        ME_Paragraph *end = table_row_end( p );
+
+        *start = p->nCharOfs;
+        *top = p->pt.y;
+        *para = para_next( end );
+        *bottom = max( (*para)->pt.y, end->pt.y );
+        *row = NULL;
+        return TRUE;
+    }
+
+    if (!*row)
+    {
+        *row = para_first_row( p );
+        *top = p->pt.y; /* with the space before the paragraph */
+    }
+    else
+        *top = p->pt.y + (*row)->pt.y;
+
+    run = *row ? row_first_run( *row ) : NULL;
+    *start = p->nCharOfs + (run ? run->nCharOfs : 0);
+    *bottom = *row ? p->pt.y + (*row)->pt.y + (*row)->nHeight : p->pt.y + p->nHeight;
+
+    if (*row) *row = row_next( *row );
+    if (!*row) *para = para_next( p );
+    return TRUE;
+}
+
+static LONG format_range( ME_TextEditor *editor, BOOL render, const FORMATRANGE *range, const RECT *band,
+                          LONG *used_height )
+{
+    HDC target = range->hdcTarget ? range->hdcTarget : range->hdc, hdc;
+    int dpi_x = GetDeviceCaps( target, LOGPIXELSX ), dpi_y = GetDeviceCaps( target, LOGPIXELSY );
+    int height = MulDiv( range->rc.bottom - range->rc.top, dpi_y, 1440 );
+    int length = ME_GetTextLength( editor ), start, top, bottom, first_top = 0, last_bottom = 0;
+    ME_TextEditor saved = *editor;
+    LONG from = max( range->chrg.cpMin, 0 ), to = range->chrg.cpMax, next;
+    BOOL found = FALSE;
+    ME_Paragraph *para;
+    ME_Row *row = NULL;
+
+    if (to < 0 || to > length) to = length;
+    next = to;
+
+    /* Lay the text out for the printer. The window gets its own layout back below */
+    SetRect( &editor->rcFormat, 0, 0, max( MulDiv( range->rc.right - range->rc.left, dpi_x, 1440 ), 1 ), height );
+    editor->nAvailWidth = 0;
+    editor->bWordWrap = TRUE;
+    editor->nZoomNumerator = editor->nZoomDenominator = 0;
+    editor->back_style = TXTBACK_TRANSPARENT;
+    editor->nTotalWidth = 0;
+    free_script_caches( editor );
+    editor_mark_rewrap_all( editor );
+    wrap_marked_paras_dc( editor, target, FALSE );
+
+    para = editor_first_para( editor );
+    while (next_print_unit( &para, &row, &start, &top, &bottom ))
+    {
+        int following = !para || !para_next( para ) ? length + 1 :
+                        row ? para->nCharOfs + row_first_run( row )->nCharOfs : para->nCharOfs;
+
+        if (following <= from) continue; /* on an earlier page */
+        if (start >= to && found) break;
+        if (!found)
+        {
+            first_top = top;
+            found = TRUE;
+        }
+        else if (bottom - first_top > height)
+        {
+            next = min( start, to );
+            break;
+        }
+        last_bottom = bottom;
+    }
+
+    if (render && found && from < to)
+    {
+        ME_Context c;
+        int saved_dc = SaveDC( range->hdc ), left, y, margin = dpi_x / 4;
+
+        hdc = range->hdc;
+        SetTextAlign( hdc, TA_LEFT | TA_TOP | TA_NOUPDATECP );
+        if (hdc != target &&
+            (GetDeviceCaps( hdc, LOGPIXELSX ) != dpi_x || GetDeviceCaps( hdc, LOGPIXELSY ) != dpi_y))
+        {
+            /* Shown on another device, such as a preview: shrink what the printer would do */
+            SIZE window, viewport;
+
+            GetWindowExtEx( hdc, &window );
+            GetViewportExtEx( hdc, &viewport );
+            SetMapMode( hdc, MM_ANISOTROPIC );
+            SetWindowExtEx( hdc, window.cx * dpi_x, window.cy * dpi_y, NULL );
+            SetViewportExtEx( hdc, viewport.cx * GetDeviceCaps( hdc, LOGPIXELSX ),
+                              viewport.cy * GetDeviceCaps( hdc, LOGPIXELSY ), NULL );
+        }
+
+        ME_InitContext( &c, editor, hdc );
+        c.dpi.cx = dpi_x;
+        c.dpi.cy = dpi_y;
+        c.printing = TRUE;
+        c.print_range.cpMin = from;
+        c.print_range.cpMax = to;
+
+        /* The rectangle counts from the edge of the paper, the DC from where the printer can print */
+        left = MulDiv( range->rc.left, dpi_x, 1440 ) - GetDeviceCaps( hdc, PHYSICALOFFSETX );
+        y = MulDiv( range->rc.top, dpi_y, 1440 ) - GetDeviceCaps( hdc, PHYSICALOFFSETY );
+        c.pt.x = left;
+        c.pt.y = y - first_top;
+        OffsetRect( &c.rcView, left, y );
+
+        if (band)
+            IntersectClipRect( hdc, MulDiv( band->left, dpi_x, 1440 ) - GetDeviceCaps( hdc, PHYSICALOFFSETX ),
+                               MulDiv( band->top, dpi_y, 1440 ) - GetDeviceCaps( hdc, PHYSICALOFFSETY ),
+                               MulDiv( band->right, dpi_x, 1440 ) - GetDeviceCaps( hdc, PHYSICALOFFSETX ),
+                               MulDiv( band->bottom, dpi_y, 1440 ) - GetDeviceCaps( hdc, PHYSICALOFFSETY ) );
+        IntersectClipRect( hdc, left - margin, y, c.rcView.right + margin, y + min( last_bottom - first_top, height ) );
+        SetBkMode( hdc, TRANSPARENT );
+
+        for (para = editor_first_para( editor ); para_next( para ); para = para_next( para ))
+        {
+            ME_Cell *cell = para_cell( para );
+            int para_bottom = para->pt.y + para->nHeight;
+
+            if (cell) para_bottom = max( para_bottom, cell->pt.y + cell->nHeight );
+            if (para_bottom > first_top && para->pt.y < last_bottom)
+                draw_paragraph( &c, para );
+        }
+
+        select_style( &c, NULL );
+        RestoreDC( hdc, saved_dc );
+    }
+
+    if (used_height) *used_height = MulDiv( min( last_bottom - first_top, height ), 1440, dpi_y );
+
+    /* Back to the window */
+    editor->rcFormat = saved.rcFormat;
+    editor->nAvailWidth = saved.nAvailWidth;
+    editor->bWordWrap = saved.bWordWrap;
+    editor->nZoomNumerator = saved.nZoomNumerator;
+    editor->nZoomDenominator = saved.nZoomDenominator;
+    editor->back_style = saved.back_style;
+    editor->nTotalWidth = 0;
+    free_script_caches( editor );
+    editor_mark_rewrap_all( editor );
+    hdc = ITextHost_TxGetDC( editor->texthost );
+    wrap_marked_paras_dc( editor, hdc, FALSE );
+
+    return next;
+}
+
+/* EM_FORMATRANGE: fits as much text as possible into a rectangle, usually a page,
+ * and returns where the next one begins. */
+LONG editor_format_range( ME_TextEditor *editor, BOOL render, FORMATRANGE *range )
+{
+    LONG next, used;
+
+    /* The program is done printing */
+    if (!range)
+    {
+        memset( &editor->last_format, 0, sizeof(editor->last_format) );
+        return 0;
+    }
+    if (!range->hdc && !range->hdcTarget) return 0;
+
+    editor->last_format = *range;
+    next = format_range( editor, render && range->hdc, range, NULL, &used );
+    range->rc.bottom = range->rc.top + used;
+    return next;
+}
+
+/* EM_DISPLAYBAND: draws a part of what EM_FORMATRANGE measured before */
+BOOL editor_display_band( ME_TextEditor *editor, const RECT *band )
+{
+    if (!band || !editor->last_format.hdc) return FALSE;
+    format_range( editor, TRUE, &editor->last_format, band, NULL );
+    return TRUE;
 }
 
 static void enable_show_scrollbar( ME_TextEditor *editor, INT bar, BOOL enable )

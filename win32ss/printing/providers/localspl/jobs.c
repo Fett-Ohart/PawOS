@@ -73,6 +73,8 @@ static BOOL
 _GetNextJobID(PDWORD dwJobID)
 {
     ++_dwLastJobID;
+    if (!IS_VALID_JOB_ID(_dwLastJobID))
+        _dwLastJobID = 1;
 
     while (LookupElementSkiplist(&GlobalJobList, &_dwLastJobID, NULL))
     {
@@ -229,6 +231,9 @@ InitializeGlobalJobList(void)
             ERR("InsertElementSkiplist failed for job %lu for the Printer's Job List!\n", pJob->dwJobID);
             goto Cleanup;
         }
+
+        // Its thread can only start to run once the spooler is up.
+        StartPrintingThread(pJob);
     }
     while (FindNextFileW(hFind, &FindData));
 
@@ -277,6 +282,8 @@ CreateJob(PLOCAL_PRINTER_HANDLE pPrinterHandle)
         ERR("DllAllocSplMem failed!\n");
         goto Cleanup;
     }
+
+    ChooseJobDirectory();
 
     // Reserve an ID for this job.
     if (!_GetNextJobID(&pJob->dwJobID))
@@ -356,6 +363,8 @@ CreateJob(PLOCAL_PRINTER_HANDLE pPrinterHandle)
     pPrinterHandle->bStartedDoc = TRUE;
     pPrinterHandle->pJob = pJob;
     dwErrorCode = ERROR_SUCCESS;
+
+    ReferencePrinter(pJob->pPrinter);
 
     // Don't let the cleanup routine free this.
     pJob = NULL;
@@ -794,18 +803,9 @@ _LocalSetJobLevel1(PLOCAL_PRINTER_HANDLE pPrinterHandle, PLOCAL_JOB pJob, PJOB_I
     // Check if the status flags have changed.
     if (pJob->dwStatus != pJobInfo->Status)
     {
-        // Only add status flags that make sense.
-        if (pJobInfo->Status & JOB_STATUS_PAUSED)
-            pJob->dwStatus |= JOB_STATUS_PAUSED;
-
-        if (pJobInfo->Status & JOB_STATUS_ERROR)
-            pJob->dwStatus |= JOB_STATUS_ERROR;
-
-        if (pJobInfo->Status & JOB_STATUS_OFFLINE)
-            pJob->dwStatus |= JOB_STATUS_OFFLINE;
-
-        if (pJobInfo->Status & JOB_STATUS_PAPEROUT)
-            pJob->dwStatus |= JOB_STATUS_PAPEROUT;
+        // Only change status flags that make sense.
+        const DWORD dwMask = JOB_STATUS_PAUSED | JOB_STATUS_ERROR | JOB_STATUS_OFFLINE | JOB_STATUS_PAPEROUT | JOB_STATUS_USER_INTERVENTION;
+        pJob->dwStatus = (pJob->dwStatus & ~dwMask) | (pJobInfo->Status & dwMask);
     }
 
     dwErrorCode = ERROR_SUCCESS;
@@ -925,18 +925,9 @@ _LocalSetJobLevel2(PLOCAL_PRINTER_HANDLE pPrinterHandle, PLOCAL_JOB pJob, PJOB_I
     // Check if the status flags have changed.
     if (pJob->dwStatus != pJobInfo->Status)
     {
-        // Only add status flags that make sense.
-        if (pJobInfo->Status & JOB_STATUS_PAUSED)
-            pJob->dwStatus |= JOB_STATUS_PAUSED;
-
-        if (pJobInfo->Status & JOB_STATUS_ERROR)
-            pJob->dwStatus |= JOB_STATUS_ERROR;
-
-        if (pJobInfo->Status & JOB_STATUS_OFFLINE)
-            pJob->dwStatus |= JOB_STATUS_OFFLINE;
-
-        if (pJobInfo->Status & JOB_STATUS_PAPEROUT)
-            pJob->dwStatus |= JOB_STATUS_PAPEROUT;
+        // Only change status flags that make sense.
+        const DWORD dwMask = JOB_STATUS_PAUSED | JOB_STATUS_ERROR | JOB_STATUS_OFFLINE | JOB_STATUS_PAPEROUT | JOB_STATUS_USER_INTERVENTION;
+        pJob->dwStatus = (pJob->dwStatus & ~dwMask) | (pJobInfo->Status & dwMask);
     }
 
     dwErrorCode = ERROR_SUCCESS;
@@ -994,22 +985,45 @@ LocalSetJob(HANDLE hPrinter, DWORD JobId, DWORD Level, PBYTE pJobInfo, DWORD Com
     // Perform an additional command if desired.
     if (Command)
     {
-        if (Command == JOB_CONTROL_SENT_TO_PRINTER)
+        switch (Command)
         {
-            // This indicates the end of the Print Job.
+            case JOB_CONTROL_SENT_TO_PRINTER:
+            case JOB_CONTROL_LAST_PAGE_EJECTED:
+                // The port has got all of it. The printing thread frees the Job when it's done.
+                pJob->dwStatus |= JOB_STATUS_PRINTED;
+                if (!pJob->bThread)
+                    FreeJob(pJob);
+                break;
 
-            // Cancel the Job at the Print Processor.
-            if (pJob->hPrintProcessor)
-                pJob->pPrintProcessor->pfnControlPrintProcessor(pJob->hPrintProcessor, JOB_CONTROL_CANCEL);
+            case JOB_CONTROL_CANCEL:
+            case JOB_CONTROL_DELETE:
+                // Open handles of the program that is spooling this Job must not touch it anymore.
+                if (pPrinterHandle->pJob == pJob)
+                {
+                    pPrinterHandle->pJob = NULL;
+                    pPrinterHandle->bStartedDoc = FALSE;
+                }
+                CancelJob(pJob);
+                break;
 
-            FreeJob(pJob);
+            case JOB_CONTROL_PAUSE:
+                pJob->dwStatus |= JOB_STATUS_PAUSED;
+                break;
 
-            // TODO: All open handles associated with the job need to be invalidated.
-            // This certainly needs handle tracking...
-        }
-        else
-        {
-            ERR("Unimplemented SetJob Command: %lu!\n", Command);
+            case JOB_CONTROL_RESUME:
+                pJob->dwStatus &= ~JOB_STATUS_PAUSED;
+                break;
+
+            case JOB_CONTROL_RESTART:
+                // This is for a Job that couldn't be printed.
+                pJob->dwStatus &= ~(JOB_STATUS_PAUSED | JOB_STATUS_ERROR | JOB_STATUS_PRINTED);
+                if (!pJob->bThread && !(pJob->dwStatus & JOB_STATUS_SPOOLING))
+                    dwErrorCode = StartPrintingThread(pJob);
+                break;
+
+            default:
+                ERR("Unimplemented SetJob Command: %lu!\n", Command);
+                dwErrorCode = ERROR_INVALID_PARAMETER;
         }
     }
 
@@ -1113,7 +1127,6 @@ LocalScheduleJob(HANDLE hPrinter, DWORD dwJobID)
 {
     DWORD dwAttributes;
     DWORD dwErrorCode;
-    HANDLE hThread;
     PLOCAL_JOB pJob;
     PLOCAL_HANDLE pHandle = (PLOCAL_HANDLE)hPrinter;
     PLOCAL_PRINTER_HANDLE pPrinterHandle;
@@ -1163,20 +1176,15 @@ LocalScheduleJob(HANDLE hPrinter, DWORD dwJobID)
     wcscpy(wcsrchr(wszFullPath, L'.'), L".SHD");
     WriteJobShadowFile(wszFullPath, pJob);
 
-    // Create the thread for performing the printing process.
-    hThread = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)PrintingThreadProc, pJob, 0, NULL);
-    if (!hThread)
+    // This handle is done with the job and may start another one.
+    if (pPrinterHandle->pJob == pJob)
     {
-        dwErrorCode = GetLastError();
-        ERR("CreateThread failed with error %lu!\n", dwErrorCode);
-        goto Cleanup;
+        pPrinterHandle->pJob = NULL;
+        pPrinterHandle->bStartedDoc = FALSE;
     }
 
-    // We don't need the thread handle. Keeping it open blocks the thread from terminating.
-    CloseHandle(hThread);
-
     // ScheduleJob has done its job. The rest happens inside the thread.
-    dwErrorCode = ERROR_SUCCESS;
+    dwErrorCode = StartPrintingThread(pJob);
 
 Cleanup:
     SetLastError(dwErrorCode);
@@ -1283,6 +1291,9 @@ ReadJobShadowFile(PCWSTR pwszFilePath)
 
     // Jobs read from shadow files were always added using AddJob.
     pJob->bAddedJob = TRUE;
+
+    pJob->bRecovered = TRUE;
+    ReferencePrinter(pPrinter);
 
     pReturnValue = pJob;
 
@@ -1451,6 +1462,7 @@ Cleanup:
 void
 FreeJob(PLOCAL_JOB pJob)
 {
+    PLOCAL_PRINTER pPrinter;
     PWSTR pwszSHDFile;
 
     TRACE("FreeJob(%p)\n", pJob);
@@ -1482,6 +1494,11 @@ FreeJob(PLOCAL_JOB pJob)
     if (pJob->pwszStatus)
         DllFreeSplStr(pJob->pwszStatus);
 
+    if (pwszSHDFile)
+        DllFreeSplMem(pwszSHDFile);
+
     // Finally free the job structure itself.
+    pPrinter = pJob->pPrinter;
     DllFreeSplMem(pJob);
+    DereferencePrinter(pPrinter);
 }

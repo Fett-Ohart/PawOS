@@ -15,10 +15,14 @@
 LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 
 IDI_MAIN_ICON   ICON    "resources/computer.ico"
-IDB_ROOT_IMAGE  BITMAP  "resources/root.bmp"
 
 /* main toolbar icons */
-IDB_TOOLBAR     BITMAP  "resources/toolbar.bmp"
+IDI_TOOL_PROPERTIES ICON "resources/tool_properties.ico"
+IDI_TOOL_SCAN       ICON "resources/tool_scan.ico"
+IDI_TOOL_ENABLE     ICON "resources/tool_enable.ico"
+IDI_TOOL_DISABLE    ICON "resources/tool_disable.ico"
+IDI_TOOL_UPDATE     ICON "resources/tool_update.ico"
+IDI_TOOL_UNINSTALL  ICON "resources/tool_uninstall.ico"
 
 
 /* UTF-8 */

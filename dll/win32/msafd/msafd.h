@@ -20,6 +20,7 @@
 #define NTOS_MODE_USER
 #include <ndk/exfuncs.h>
 #include <ndk/iofuncs.h>
+#include <ndk/mmfuncs.h>
 #include <ndk/obfuncs.h>
 #include <ndk/rtlfuncs.h>
 
@@ -435,7 +436,7 @@ WSPTransmitFile(
     IN DWORD nNumberOfBytesPerSend,
     IN OUT LPOVERLAPPED lpOverlapped,
     IN LPTRANSMIT_FILE_BUFFERS lpTransmitBuffers,
-    IN DWORD dwReserved);
+    IN DWORD dwFlags);
 
 INT
 WSPAPI

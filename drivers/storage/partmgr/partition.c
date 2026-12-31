@@ -292,6 +292,35 @@ Quit:
     return Status;
 }
 
+/* The disk's list must not keep a partition whose device is about to go */
+static
+CODE_SEG("PAGE")
+VOID
+PartitionDetachFromDisk(
+    _In_ PPARTITION_EXTENSION PartExt)
+{
+    PFDO_EXTENSION fdoExtension = PartExt->LowerDevice->DeviceExtension;
+
+    PAGED_CODE();
+
+    PartMgrAcquireLayoutLock(fdoExtension);
+
+    for (PSINGLE_LIST_ENTRY entry = &fdoExtension->PartitionList;
+         PartExt->Attached && entry->Next != NULL;
+         entry = entry->Next)
+    {
+        if (entry->Next == &PartExt->ListEntry)
+        {
+            entry->Next = PartExt->ListEntry.Next;
+            PartExt->Attached = FALSE;
+            fdoExtension->EnumeratedPartitionsTotal--;
+            break;
+        }
+    }
+
+    PartMgrReleaseLayoutLock(fdoExtension);
+}
+
 CODE_SEG("PAGE")
 NTSTATUS
 PartitionHandleRemove(
@@ -363,6 +392,27 @@ PartitionHandleRemove(
 
     if (FinalRemove)
     {
+        PFDO_EXTENSION fdoExtension = PartExt->LowerDevice->DeviceExtension;
+
+        /* A file system may keep the device object for a while, but the disk
+         * below is about to go: from here on all requests are refused. */
+        PartExt->IsEnumerated = FALSE;
+
+        if (PartExt->Attached)
+        {
+            PartMgrAcquireLayoutLock(fdoExtension);
+            for (PSINGLE_LIST_ENTRY entry = &fdoExtension->PartitionList; entry->Next; entry = entry->Next)
+            {
+                if (entry->Next == &PartExt->ListEntry)
+                {
+                    entry->Next = PartExt->ListEntry.Next;
+                    break;
+                }
+            }
+            PartMgrReleaseLayoutLock(fdoExtension);
+            PartExt->Attached = FALSE;
+        }
+
         if (PartExt->DeviceName.Buffer)
         {
             INFO("Removed device %wZ\n", &PartExt->DeviceName);
@@ -562,6 +612,7 @@ PartitionHandlePnp(
         }
         case IRP_MN_REMOVE_DEVICE:
         {
+            PartitionDetachFromDisk(partExt);
             status = PartitionHandleRemove(partExt, TRUE);
             break;
         }
@@ -700,6 +751,13 @@ PartitionHandleDeviceControl(
             if (!VerifyIrpInBufferSize(Irp, sizeof(*inputBuffer)))
             {
                 status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            // no partition table: the first sector belongs to the file system
+            if (fdoExtension->IsSuperFloppy)
+            {
+                status = STATUS_INVALID_DEVICE_REQUEST;
                 break;
             }
 

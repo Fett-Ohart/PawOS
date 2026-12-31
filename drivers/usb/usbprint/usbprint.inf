@@ -1,0 +1,40 @@
+; USBPRINT.INF
+; Printers on the USB cable
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = USB
+ClassGUID  = {36FC9E60-C465-11CF-8056-444553540000}
+Provider   = %PawOS%
+DriverVer  = 12/31/2026,1.00.0.0
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%GenericMfg% = GenericMfg
+
+[GenericMfg]
+%UsbPrinter.DeviceDesc% = UsbPrint_Inst,USB\Class_07&SubClass_01
+%UsbPrinter.DeviceDesc% = UsbPrint_Inst,USB\Class_07
+
+[UsbPrint_Inst.NT]
+CopyFiles = UsbPrint_CopyFiles.NT
+
+[UsbPrint_CopyFiles.NT]
+usbprint.sys
+
+[UsbPrint_Inst.NT.Services]
+AddService = usbprint, 0x00000002, UsbPrint_Service_Inst
+
+[UsbPrint_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\usbprint.sys
+
+[Strings]
+PawOS = "PawOS"
+GenericMfg = "(Generic USB devices)"
+UsbPrinter.DeviceDesc = "USB Printer"

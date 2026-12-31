@@ -38,6 +38,28 @@
 #define FSCTL_BTRFS_RESIZE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x848, METHOD_IN_DIRECT, FILE_ANY_ACCESS)
 #define IOCTL_BTRFS_UNLOAD CTL_CODE(FILE_DEVICE_UNKNOWN, 0x849, METHOD_NEITHER, FILE_ANY_ACCESS)
 #define FSCTL_BTRFS_GET_CSUM_INFO CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84a, METHOD_BUFFERED, FILE_READ_ACCESS)
+#ifdef __REACTOS__
+// On the root of a subvolume: the volume shows this one from the next start on. The one in use stays until then.
+#define FSCTL_BTRFS_SET_DEFAULT_SUBVOL CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84b, METHOD_NEITHER, FILE_ANY_ACCESS)
+// Which subvolume the file is in, and which one the volume shows from the next start on
+#define FSCTL_BTRFS_GET_DEFAULT_SUBVOL CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84c, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+typedef struct {
+    uint64_t subvol;
+    uint64_t default_subvol;
+} btrfs_default_subvol;
+
+// On the root of a subvolume, with a uint32_t: FreeLoader tries this one so many times, see sdk/include/reactos/pawtry.h.
+// 0 takes the note away again.
+#define FSCTL_BTRFS_SET_TRY CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84d, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define FSCTL_BTRFS_GET_TRY CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84e, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+typedef struct {
+    uint64_t subvol;    // 0: no note
+    uint32_t tries;     // 0: it had its try
+    uint32_t reserved;
+} btrfs_try;
+#endif
 
 typedef struct {
     uint64_t subvol;

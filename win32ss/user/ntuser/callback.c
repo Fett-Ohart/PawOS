@@ -302,6 +302,13 @@ co_IntCallWindowProc(WNDPROC Proc,
    /* Do not allow the desktop thread to do callback to user mode */
    ASSERT(PsGetCurrentThreadWin32Thread() != gptiDesktopThread);
 
+   /* Too deep to call a program and come back? */
+   if (IoGetRemainingStackSize() < PAGE_SIZE)
+   {
+      ERR("Kernel stack is almost used up, message %u not sent to %p\n", Message, Wnd);
+      return 0;
+   }
+
    if (lParamBufferSize != -1)
    {
       ArgumentLength = sizeof(WINDOWPROC_CALLBACK_ARGUMENTS) + lParamBufferSize;
@@ -342,6 +349,11 @@ co_IntCallWindowProc(WNDPROC Proc,
    {
       ERR("Error Callback to User space Status %lx Message %d\n",Status,Message);
       UserEnterCo();
+      IntRestoreTebWndCallback (Wnd, pWnd, pActCtx);
+      if (lParamBufferSize != -1)
+      {
+         IntCbFreeMemory(Arguments);
+      }
       return 0;
    }
 

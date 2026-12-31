@@ -50,6 +50,7 @@ set(NDIS6_SOURCE
     ndis/60stubs.c
     ndis/60nbl.c
     ndis/60io.c
+    ndis/60msg.c
     ndis/60driver.c
     ndis/60adapter.c
     ndis/60oid.c

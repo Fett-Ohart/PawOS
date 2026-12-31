@@ -519,3 +519,79 @@ BCryptKeyDerivation(
     *pcbResult = cbDerivedKey;
     return STATUS_SUCCESS;
 }
+
+/*
+ * PUBLIC KEYS
+ *
+ * There are no public key algorithms here yet, so BCryptOpenAlgorithmProvider
+ * doesn't hand out providers for them. The functions exist because a driver
+ * that imports one of them couldn't be loaded at all without it.
+ */
+
+NTSTATUS
+WINAPI
+BCryptGenerateKeyPair(
+    _Inout_ BCRYPT_ALG_HANDLE hAlgorithm,
+    _Out_ BCRYPT_KEY_HANDLE *phKey,
+    _In_ ULONG dwLength,
+    _In_ ULONG dwFlags)
+{
+    UNREFERENCED_PARAMETER(hAlgorithm);
+    UNREFERENCED_PARAMETER(dwLength);
+    UNREFERENCED_PARAMETER(dwFlags);
+    *phKey = NULL;
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS
+WINAPI
+BCryptFinalizeKeyPair(
+    _Inout_ BCRYPT_KEY_HANDLE hKey,
+    _In_ ULONG dwFlags)
+{
+    UNREFERENCED_PARAMETER(hKey);
+    UNREFERENCED_PARAMETER(dwFlags);
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS
+WINAPI
+BCryptImportKeyPair(
+    _In_ BCRYPT_ALG_HANDLE hAlgorithm,
+    _Inout_opt_ BCRYPT_KEY_HANDLE hImportKey,
+    _In_ LPCWSTR pszBlobType,
+    _Out_ BCRYPT_KEY_HANDLE *phKey,
+    _In_reads_bytes_(cbInput) PUCHAR pbInput,
+    _In_ ULONG cbInput,
+    _In_ ULONG dwFlags)
+{
+    UNREFERENCED_PARAMETER(hAlgorithm);
+    UNREFERENCED_PARAMETER(hImportKey);
+    UNREFERENCED_PARAMETER(pszBlobType);
+    UNREFERENCED_PARAMETER(pbInput);
+    UNREFERENCED_PARAMETER(cbInput);
+    UNREFERENCED_PARAMETER(dwFlags);
+    *phKey = NULL;
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS
+WINAPI
+BCryptVerifySignature(
+    _In_ BCRYPT_KEY_HANDLE hKey,
+    _In_opt_ VOID *pPaddingInfo,
+    _In_reads_bytes_(cbHash) PUCHAR pbHash,
+    _In_ ULONG cbHash,
+    _In_reads_bytes_(cbSignature) PUCHAR pbSignature,
+    _In_ ULONG cbSignature,
+    _In_ ULONG dwFlags)
+{
+    UNREFERENCED_PARAMETER(hKey);
+    UNREFERENCED_PARAMETER(pPaddingInfo);
+    UNREFERENCED_PARAMETER(pbHash);
+    UNREFERENCED_PARAMETER(cbHash);
+    UNREFERENCED_PARAMETER(pbSignature);
+    UNREFERENCED_PARAMETER(cbSignature);
+    UNREFERENCED_PARAMETER(dwFlags);
+    return STATUS_NOT_SUPPORTED;
+}

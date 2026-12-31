@@ -35,6 +35,10 @@
 
 /* FUNCTIONS *****************************************************************/
 
+/*
+ * Nothing here waits for windows for long: a single program that doesn't answer
+ * would keep every device that is plugged in later from being installed.
+ */
 static
 VOID
 ProcessTargetDeviceEvent(
@@ -56,7 +60,7 @@ ProcessTargetDeviceEvent(
 //                               WM_DEVICECHANGE,
 //                               DBT_DEVNODES_CHANGED,
 //                               0);
-        SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
+        SendNotifyMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
     }
     else if (UuidEqual(&PnpEvent->EventGuid, (UUID*)&GUID_DEVICE_EJECT_VETOED, &RpcStatus))
     {
@@ -78,7 +82,7 @@ ProcessTargetDeviceEvent(
 //                                WM_DEVICECHANGE,
 //                                DBT_DEVNODES_CHANGED,
 //                                0);
-        SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
+        SendNotifyMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
     }
     else if (UuidEqual(&PnpEvent->EventGuid, (UUID*)&GUID_DEVICE_SURPRISE_REMOVAL, &RpcStatus))
     {
@@ -92,7 +96,7 @@ ProcessTargetDeviceEvent(
 //                                WM_DEVICECHANGE,
 //                                DBT_DEVNODES_CHANGED,
 //                                0);
-        SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
+        SendNotifyMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
     }
     else if (UuidEqual(&PnpEvent->EventGuid, (UUID*)&GUID_DEVICE_REMOVAL_VETOED, &RpcStatus))
     {
@@ -170,7 +174,8 @@ ProcessDeviceClassChangeEvent(
 
             if ((pNotifyData->ulFlags & DEVICE_NOTIFY_SERVICE_HANDLE) == DEVICE_NOTIFY_WINDOW_HANDLE)
             {
-                SendMessageW((HANDLE)pNotifyData->hRecipient, WM_DEVICECHANGE, (WPARAM)dwEventType, (LPARAM)pEventData);
+                SendMessageTimeoutW((HANDLE)pNotifyData->hRecipient, WM_DEVICECHANGE, (WPARAM)dwEventType, (LPARAM)pEventData,
+                                    SMTO_ABORTIFHUNG, 5000, NULL);
             }
             else if ((pNotifyData->ulFlags & DEVICE_NOTIFY_SERVICE_HANDLE) == DEVICE_NOTIFY_SERVICE_HANDLE)
             {
@@ -227,7 +232,7 @@ ProcessDeviceInstallEvent(
 //                                    WM_DEVICECHANGE,
 //                                    DBT_DEVNODES_CHANGED,
 //                                    0);
-            SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
+            SendNotifyMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
         }
     }
 }

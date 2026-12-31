@@ -224,6 +224,11 @@ GetDisplayConfigBufferSizes(
         return ERROR_INVALID_PARAMETER;
     }
 
+    /* Qt 5 doesn't look at the return value and makes room for as many
+     * elements as it finds here (Krita stopped with "bad_alloc") */
+    *numPathArrayElements = 0;
+    *numModeInfoArrayElements = 0;
+
     /* We don't support WDDM yet */
     return ERROR_NOT_SUPPORTED;
 }

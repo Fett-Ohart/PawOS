@@ -30,7 +30,7 @@ PrintRawJob(PWINPRINT_HANDLE pHandle, PWSTR pwszPrinterAndJob)
     DWORD cbRead;
     DWORD cbWritten;
     DWORD dwErrorCode;
-    HANDLE hPrintJob;
+    HANDLE hPrintJob = NULL;
     HANDLE hPrintMonitor = NULL;
     PBYTE pBuffer = NULL;
 
@@ -78,7 +78,12 @@ PrintRawJob(PWINPRINT_HANDLE pHandle, PWSTR pwszPrinterAndJob)
     while (ReadPrinter(hPrintJob, pBuffer, cbReadBuffer, &cbRead) && cbRead)
     {
         // Write it to the Print Monitor.
-        WritePrinter(hPrintMonitor, pBuffer, cbRead, &cbWritten);
+        if (!WritePrinter(hPrintMonitor, pBuffer, cbRead, &cbWritten))
+        {
+            dwErrorCode = GetLastError();
+            ERR("WritePrinter failed with error %lu!\n", dwErrorCode);
+            goto Cleanup;
+        }
     }
 
     dwErrorCode = ERROR_SUCCESS;

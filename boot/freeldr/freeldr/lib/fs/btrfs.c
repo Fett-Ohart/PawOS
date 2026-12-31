@@ -10,6 +10,7 @@
 #include <freeldr.h>
 #include "fs/stat.h"
 #include "fs/zstd.h"
+#include <reactos/pawtry.h>
 
 #include <debug.h>
 DBG_DEFAULT_CHANNEL(FILESYSTEM);
@@ -47,6 +48,8 @@ typedef struct _BTRFS_INFO
     struct btrfs_chunk_map ChunkMap;
     struct btrfs_root_item FsRoot;
     struct btrfs_root_item ExtentRoot;
+    u64 Subvolume; /* The one that FsRoot belongs to */
+    BOOLEAN Trying; /* It's not the default one, but a new one that gets a try */
 } BTRFS_INFO;
 
 PBTRFS_INFO BtrFsVolumes[MAX_FDS];
@@ -1724,11 +1727,167 @@ const DEVVTBL BtrFsTeamVtbl =
     TeamSeek,
 };
 
+/*
+ * A file system can hold several complete trees of files. The root tree names the one to start with, "default".
+ * Going back to an earlier day changes that name (PawOS Backup, FSCTL_BTRFS_SET_DEFAULT_SUBVOL in the driver).
+ */
+static u64 find_default_subvolume(PBTRFS_INFO BtrFsInfo, const struct btrfs_root_item *RootTree)
+{
+    struct btrfs_dir_item Item;
+
+    if (!(BtrFsInfo->SuperBlock.incompat_flags & BTRFS_FEATURE_INCOMPAT_DEFAULT_SUBVOL))
+        return BTRFS_FS_TREE_OBJECTID;
+
+    if (!BtrFsLookupDirItem(BtrFsInfo, RootTree, BtrFsInfo->SuperBlock.root_dir_objectid, "default", 7, &Item) ||
+        Item.location.type != BTRFS_ROOT_ITEM_KEY)
+    {
+        ERR("The default subvolume is not named\n");
+        return BTRFS_FS_TREE_OBJECTID;
+    }
+
+    return Item.location.objectid;
+}
+
+/*
+ * The key of the first tree has the offset 0, that of a snapshot when it was made. So look for the place right behind the last
+ * possible one: what is searched is then just before it, and always in the same leaf.
+ */
+static BOOLEAN find_root_item(PBTRFS_INFO BtrFsInfo, const struct btrfs_root_item *RootTree, u64 Subvolume, struct btrfs_path *path)
+{
+    struct btrfs_disk_key key;
+
+    key.objectid = Subvolume;
+    key.type = BTRFS_ROOT_ITEM_KEY;
+    key.offset = (u64)-1;
+
+    if (!BtrFsSearchTree(BtrFsInfo, RootTree, &key, path))
+    {
+        if (path->itemsnr[0] == 0)
+            return FALSE;
+        /* At the end of a leaf it gives the last item, which is before it already */
+        if (btrfs_comp_keys(&key, path_current_disk_key(path)) < 0)
+        {
+            if (path->slots[0] == 0)
+                return FALSE;
+            path->slots[0]--;
+        }
+    }
+
+    return !btrfs_comp_keys_type(&key, path_current_disk_key(path));
+}
+
+/* What this start of the PC does about the note in pawtry.h. Drives get mounted many times, and all of it has to come
+ * from the same tree. */
+static enum { TryLook, TryTaken, TryNot } BtrFsTryState = TryLook;
+static PAWTRY BtrFsTry;
+
+/* The new tree that an update left to be tried, or 0 */
+static u64 find_try(ULONG DeviceId, const u8 *FsId)
+{
+    PAWTRY *Try;
+    PUCHAR Sector;
+    u64 Subvolume = 0;
+
+    if (BtrFsTryState == TryNot || !MachVtbl.DiskWriteReserved)
+        return 0;
+    if (BtrFsTryState == TryTaken)
+        return memcmp(BtrFsTry.FsId, FsId, sizeof(BtrFsTry.FsId)) ? 0 : BtrFsTry.Subvolume;
+
+    /* As much as the largest sector */
+    Sector = FrLdrTempAlloc(4096, TAG_BTRFS_INFO);
+    if (!Sector)
+        return 0;
+    Try = (PAWTRY *)Sector;
+    if (disk_read(DeviceId, PAWTRY_OFFSET, Sector, 4096) &&
+        Try->Magic == PAWTRY_MAGIC && Try->Check == PawTry_Check(Try) &&
+        Try->Tries != 0 && Try->Tries <= PAWTRY_MOST && !memcmp(Try->FsId, FsId, sizeof(Try->FsId)))
+    {
+        Subvolume = Try->Subvolume;
+    }
+    FrLdrTempFree(Sector, TAG_BTRFS_INFO);
+    return Subvolume;
+}
+
+static BOOLEAN set_subvolume(PBTRFS_INFO BtrFsInfo, u64 Subvolume)
+{
+    struct btrfs_root_item RootTree;
+    struct btrfs_path path;
+    BOOLEAN Found;
+
+    RootTree.bytenr = BtrFsInfo->SuperBlock.root;
+    RootTree.level = BtrFsInfo->SuperBlock.root_level;
+    init_path(&BtrFsInfo->SuperBlock, &path);
+    Found = find_root_item(BtrFsInfo, &RootTree, Subvolume, &path);
+    if (Found)
+    {
+        BtrFsInfo->FsRoot = *(struct btrfs_root_item *)path_current_data(&path);
+        BtrFsInfo->Subvolume = Subvolume;
+    }
+    free_path(&path);
+    return Found;
+}
+
+VOID
+BtrFsUseTry(
+    _In_ ULONG DeviceId)
+{
+    PBTRFS_INFO BtrFsInfo = DeviceId < _countof(BtrFsVolumes) ? BtrFsVolumes[DeviceId] : NULL;
+    struct btrfs_root_item RootTree;
+    BOOLEAN Written = TRUE;
+    ULONG i;
+
+    if (!BtrFsInfo || !BtrFsInfo->Trying || BtrFsTryState != TryLook)
+        return;
+
+    BtrFsTry.Magic = PAWTRY_MAGIC;
+    BtrFsTry.Subvolume = BtrFsInfo->Subvolume;
+    RtlCopyMemory(BtrFsTry.FsId, BtrFsInfo->SuperBlock.fsid, sizeof(BtrFsTry.FsId));
+    BtrFsTry.Tries = 0;
+    BtrFsTry.Check = PawTry_Check(&BtrFsTry);
+
+    /* On every drive of a team, whichever is read next time */
+    for (i = 0; i < BtrFsInfo->MemberCount; i++)
+    {
+        if (!MachVtbl.DiskWriteReserved(BtrFsInfo->Members[i].DeviceId, PAWTRY_OFFSET, &BtrFsTry, sizeof(BtrFsTry)))
+            Written = FALSE;
+    }
+    if (Written)
+    {
+        TRACE("Trying the subvolume %I64x\n", BtrFsTry.Subvolume);
+        BtrFsTryState = TryTaken;
+        return;
+    }
+
+    /* Without the note it would be tried for ever, also if it can't start. So rather the old one. */
+    ERR("The try can't be written down, using the default subvolume\n");
+    BtrFsTryState = TryNot;
+    BtrFsInfo->Trying = FALSE;
+    RootTree.bytenr = BtrFsInfo->SuperBlock.root;
+    RootTree.level = BtrFsInfo->SuperBlock.root_level;
+    set_subvolume(BtrFsInfo, find_default_subvolume(BtrFsInfo, &RootTree));
+}
+
+/* TRUE from the moment this start of the PC is the one that an update gets */
+BOOLEAN
+BtrFsIsTrying(VOID)
+{
+    return BtrFsTryState == TryTaken;
+}
+
+ULONGLONG
+BtrFsGetSubvolume(
+    _In_ ULONG DeviceId)
+{
+    if (DeviceId >= _countof(BtrFsVolumes) || !BtrFsVolumes[DeviceId])
+        return 0;
+    return BtrFsVolumes[DeviceId]->Subvolume;
+}
+
 const DEVVTBL *BtrFsMount(ULONG DeviceId)
 {
     PBTRFS_INFO BtrFsInfo;
-    struct btrfs_path path;
     struct btrfs_root_item fs_root_item;
+    u64 Try;
 
     TRACE("Enter BtrFsMount(%lu)\n", DeviceId);
 
@@ -1771,17 +1930,14 @@ const DEVVTBL *BtrFsMount(ULONG DeviceId)
     fs_root_item.bytenr = BtrFsInfo->SuperBlock.root;
     fs_root_item.level = BtrFsInfo->SuperBlock.root_level;
 
-    init_path(&BtrFsInfo->SuperBlock, &path);
-    if (!BtrFsSearchTreeType(BtrFsInfo, &fs_root_item, BTRFS_FS_TREE_OBJECTID, BTRFS_ROOT_ITEM_KEY, &path))
+    Try = find_try(BtrFsInfo->Members[0].DeviceId, BtrFsInfo->SuperBlock.fsid);
+    BtrFsInfo->Trying = (Try != 0 && set_subvolume(BtrFsInfo, Try));
+    if (!BtrFsInfo->Trying &&
+        !set_subvolume(BtrFsInfo, find_default_subvolume(BtrFsInfo, &fs_root_item)))
     {
-        free_path(&path);
         FrLdrTempFree(BtrFsInfo, TAG_BTRFS_INFO);
         return NULL;
     }
-
-    BtrFsInfo->FsRoot = *(struct btrfs_root_item *) path_current_data(&path);
-
-    free_path(&path);
 
     /* Remember BTRFS volume information */
     BtrFsVolumes[DeviceId] = BtrFsInfo;

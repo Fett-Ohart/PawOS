@@ -11,6 +11,8 @@
 /* INCLUDES *******************************************************************/
 
 #include "consrv.h"
+#include "coninput.h"
+#include "frontends/vt.h"
 
 /* This is for COM usage */
 #define COBJMACROS
@@ -230,7 +232,7 @@ ConsoleCreateUnicodeString(IN OUT PUNICODE_STRING UniDest,
 }
 
 // Adapted from reactos/lib/rtl/unicode.c, RtlFreeUnicodeString line 431
-static VOID
+VOID
 ConsoleFreeUnicodeString(IN PUNICODE_STRING UnicodeString)
 {
     if (UnicodeString->Buffer)
@@ -839,6 +841,7 @@ ConSrvDeleteConsole(PCONSRV_CONSOLE Console)
     if (Console->LineBuffer) ConsoleFreeHeap(Console->LineBuffer);
 
     /* Clean aliases and history */
+    VtFree(Console);
     IntDeleteAllAliases(Console);
     HistoryDeleteBuffers(Console);
 

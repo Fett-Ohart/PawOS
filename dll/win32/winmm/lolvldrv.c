@@ -643,6 +643,40 @@ static  BOOL	MMDRV_ExitPerType(LPWINE_MM_DRIVER lpDrv, UINT type)
  *
  *
  */
+#ifdef __REACTOS__
+/*
+ * A sound device came or went, and the drivers made their lists when they were loaded.
+ * The audio service calls this through waveOutMessage. Freeing winmm doesn't help it,
+ * because winmm and its drivers keep each other loaded.
+ */
+UINT    MMDRV_Reload(void)
+{
+    UINT Result = MMSYSERR_NOERROR;
+    unsigned int i;
+
+    EnterCriticalSection(&WINMM_cs);
+    for (i = 0; i < MAX_MM_MLDRVS; i++)
+    {
+        if (MM_MLDrvs[i])
+            Result = MMSYSERR_ALLOCATED;
+    }
+    if (Result == MMSYSERR_NOERROR)
+    {
+        MMDRV_Exit();
+        MMDrvsHi = 0;
+        for (i = 0; i < MMDRV_MAX; i++)
+        {
+            llTypes[i].wMaxId = 0;
+            llTypes[i].lpMlds = NULL;
+            llTypes[i].nMapper = -1;
+        }
+        MMDRV_Init();
+    }
+    LeaveCriticalSection(&WINMM_cs);
+    return Result;
+}
+#endif
+
 void    MMDRV_Exit(void)
 {
     unsigned int i;

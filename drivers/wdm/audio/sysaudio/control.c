@@ -57,6 +57,23 @@ GetListEntry(
     return (PKSAUDIO_DEVICE_ENTRY)CONTAINING_RECORD(Entry, KSAUDIO_DEVICE_ENTRY, Entry);
 }
 
+/* The filter of a device, or NULL if it was unplugged. The caller gives the reference back. */
+PFILE_OBJECT
+ReferenceFilter(
+    IN PSYSAUDIODEVEXT DeviceExtension,
+    IN PKSAUDIO_DEVICE_ENTRY Entry)
+{
+    PFILE_OBJECT FileObject;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&DeviceExtension->Lock, &OldIrql);
+    FileObject = Entry->FileObject;
+    if (FileObject)
+        ObReferenceObject(FileObject);
+    KeReleaseSpinLock(&DeviceExtension->Lock, OldIrql);
+    return FileObject;
+}
+
 NTSTATUS
 SysAudioOpenVirtualDevice(
     IN PIRP Irp,
@@ -99,6 +116,7 @@ HandleSysAudioFilterPinProperties(
     PIO_STACK_LOCATION IoStack;
     NTSTATUS Status;
     PKSAUDIO_DEVICE_ENTRY Entry;
+    PFILE_OBJECT Filter;
     ULONG BytesReturned;
 
     // in order to access pin properties of a sysaudio device
@@ -119,13 +137,18 @@ HandleSysAudioFilterPinProperties(
         return SetIrpIoStatus(Irp, STATUS_INVALID_PARAMETER, 0);
     }
 
+    Filter = ReferenceFilter(DeviceExtension, Entry);
+    if (!Filter)
+        return SetIrpIoStatus(Irp, STATUS_DEVICE_NOT_CONNECTED, 0);
+
     /* forward request to the filter implementing the property */
-    Status = KsSynchronousIoControlDevice(Entry->FileObject, KernelMode, IOCTL_KS_PROPERTY,
+    Status = KsSynchronousIoControlDevice(Filter, KernelMode, IOCTL_KS_PROPERTY,
                                              (PVOID)IoStack->Parameters.DeviceIoControl.Type3InputBuffer,
                                              IoStack->Parameters.DeviceIoControl.InputBufferLength,
                                              Irp->UserBuffer,
                                              IoStack->Parameters.DeviceIoControl.OutputBufferLength,
                                              &BytesReturned);
+    ObDereferenceObject(Filter);
 
     return SetIrpIoStatus(Irp, Status, BytesReturned);
 }
@@ -267,7 +290,7 @@ ComputeCompatibleFormat(
 
 NTSTATUS
 GetPinInstanceCount(
-    PKSAUDIO_DEVICE_ENTRY Entry,
+    PFILE_OBJECT Filter,
     PKSPIN_CINSTANCES PinInstances,
     PKSPIN_CONNECT PinConnect)
 {
@@ -279,8 +302,7 @@ GetPinInstanceCount(
     PinRequest.Property.Set = KSPROPSETID_Pin;
     PinRequest.Property.Flags = KSPROPERTY_TYPE_GET;
     PinRequest.Property.Id = KSPROPERTY_PIN_CINSTANCES;
-	ASSERT(Entry->FileObject);
-    return KsSynchronousIoControlDevice(Entry->FileObject, KernelMode, IOCTL_KS_PROPERTY, (PVOID)&PinRequest, sizeof(KSP_PIN), (PVOID)PinInstances, sizeof(KSPIN_CINSTANCES), &BytesReturned);
+    return KsSynchronousIoControlDevice(Filter, KernelMode, IOCTL_KS_PROPERTY, (PVOID)&PinRequest, sizeof(KSP_PIN), (PVOID)PinInstances, sizeof(KSPIN_CINSTANCES), &BytesReturned);
 
 }
 
@@ -302,6 +324,7 @@ SysAudioHandleProperty(
     UNICODE_STRING GuidString;
     PKSP_PIN Pin;
     LPWSTR DeviceName;
+    PFILE_OBJECT Filter;
 
     IoStack = IoGetCurrentIrpStackLocation(Irp);
 
@@ -327,15 +350,21 @@ SysAudioHandleProperty(
         }
         Pin = (PKSP_PIN)IoStack->Parameters.DeviceIoControl.Type3InputBuffer;
         Entry = GetListEntry(&DeviceExtension->KsAudioDeviceList, Pin->Reserved);
-        ASSERT(Entry != NULL);
+        if (!Entry)
+            return SetIrpIoStatus(Irp, STATUS_INVALID_PARAMETER, 0);
+
+        Filter = ReferenceFilter(DeviceExtension, Entry);
+        if (!Filter)
+            return SetIrpIoStatus(Irp, STATUS_DEVICE_NOT_CONNECTED, 0);
 
         /* forward request to the filter implementing the property */
-        Status = KsSynchronousIoControlDevice(Entry->FileObject, KernelMode, IOCTL_KS_PROPERTY,
+        Status = KsSynchronousIoControlDevice(Filter, KernelMode, IOCTL_KS_PROPERTY,
                                              (PVOID)IoStack->Parameters.DeviceIoControl.Type3InputBuffer,
                                              IoStack->Parameters.DeviceIoControl.InputBufferLength,
                                              Irp->UserBuffer,
                                              IoStack->Parameters.DeviceIoControl.OutputBufferLength,
                                              &BytesReturned);
+        ObDereferenceObject(Filter);
 
         return SetIrpIoStatus(Irp, Status, BytesReturned);
     }
@@ -358,6 +387,12 @@ SysAudioHandleProperty(
 
             Entry = GetListEntry(&DeviceExtension->KsAudioDeviceList, *Index);
             ASSERT(Entry != NULL);
+
+            if (!Entry->FileObject)
+            {
+                /* unplugged. It keeps its number, so that those of the others stay the same. */
+                return SetIrpIoStatus(Irp, STATUS_DEVICE_NOT_CONNECTED, 0);
+            }
 
             BytesReturned = Entry->DeviceName.Length + sizeof(WCHAR);
             if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < BytesReturned)
@@ -403,7 +438,11 @@ SysAudioHandleProperty(
             PropertyRequest.Flags = KSPROPERTY_TYPE_GET;
 
             /* call the filter */
-            Status = KsSynchronousIoControlDevice(Entry->FileObject, KernelMode, IOCTL_KS_PROPERTY, (PVOID)&PropertyRequest, sizeof(KSPROPERTY), (PVOID)&ComponentId, sizeof(KSCOMPONENTID), &BytesReturned);
+            Filter = ReferenceFilter(DeviceExtension, Entry);
+            if (!Filter)
+                return SetIrpIoStatus(Irp, STATUS_DEVICE_NOT_CONNECTED, 0);
+            Status = KsSynchronousIoControlDevice(Filter, KernelMode, IOCTL_KS_PROPERTY, (PVOID)&PropertyRequest, sizeof(KSPROPERTY), (PVOID)&ComponentId, sizeof(KSCOMPONENTID), &BytesReturned);
+            ObDereferenceObject(Filter);
             if (!NT_SUCCESS(Status))
             {
                 DPRINT("KsSynchronousIoControlDevice failed with %x for KSPROPERTY_GENERAL_COMPONENTID\n", Status);
@@ -421,6 +460,12 @@ SysAudioHandleProperty(
             }
 
             *((PULONG)Irp->UserBuffer) = DeviceExtension->NumberOfKsAudioDevices;
+            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength >= 2 * sizeof(ULONG))
+            {
+                /* our own addition: a device that comes back doesn't change their number */
+                ((PULONG)Irp->UserBuffer)[1] = DeviceExtension->Changes;
+                return SetIrpIoStatus(Irp, STATUS_SUCCESS, 2 * sizeof(ULONG));
+            }
             return SetIrpIoStatus(Irp, STATUS_SUCCESS, sizeof(ULONG));
         }
         else if (Property->Id == KSPROPERTY_SYSAUDIO_DEVICE_INSTANCE)

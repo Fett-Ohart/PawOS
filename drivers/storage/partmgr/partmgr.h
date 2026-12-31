@@ -85,6 +85,7 @@ typedef struct _FDO_EXTENSION
         };
     } DiskData;
     UNICODE_STRING DiskInterfaceName;
+    LONG VerifyCount; // how often the disk asked for "is this still the same medium?"
 } FDO_EXTENSION, *PFDO_EXTENSION;
 
 typedef struct _PARTITION_EXTENSION
@@ -124,6 +125,7 @@ typedef struct _PARTITION_EXTENSION
     UNICODE_STRING PartitionInterfaceName;
     UNICODE_STRING VolumeInterfaceName;
     UNICODE_STRING DeviceName;
+    LONG VerifySeen; // VerifyCount of the disk when it was passed on to the volume
 } PARTITION_EXTENSION, *PPARTITION_EXTENSION;
 
 CODE_SEG("PAGE")

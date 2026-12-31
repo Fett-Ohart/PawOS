@@ -11,6 +11,7 @@
 @ stdcall AllocateAndGetUdpExTableFromStack(ptr long long long long)
 @ stdcall AllocateAndGetUdpTableFromStack(ptr long long long)
 @ stdcall CancelIPChangeNotify(ptr)
+@ stdcall -version=0x600+ CancelMibChangeNotify2(ptr)
 @ stub CancelSecurityHealthChangeNotify
 @ stdcall -stub -version=0x600+ ConvertGuidToStringA(ptr ptr long)
 @ stdcall -stub -version=0x600+ ConvertGuidToStringW(ptr ptr long)
@@ -77,7 +78,6 @@
 @ stdcall -version=0x600+ GetIpInterfaceEntry(ptr)
 @ stdcall -version=0x600+ GetIpInterfaceTable(long ptr)
 @ stdcall -version=0x600+ NotifyIpInterfaceChange(long ptr ptr long ptr)
-@ stdcall -version=0x600+ CancelMibChangeNotify2(ptr)
 @ stub GetIpForwardTableFromStack
 @ stdcall GetIpNetTable(ptr ptr long)
 @ stdcall -stub -version=0x600+ GetIpNetTable2(long ptr)
@@ -149,8 +149,10 @@
 @ stub NhpGetInterfaceIndexFromStack
 @ stdcall NotifyAddrChange(ptr ptr)
 @ stdcall NotifyRouteChange(ptr ptr)
+@ stdcall -version=0x600+ NotifyRouteChange2(long ptr ptr long ptr)
 @ stub NotifyRouteChangeEx
 @ stub NotifySecurityHealthChange
+@ stdcall -version=0x600+ NotifyUnicastIpAddressChange(long ptr ptr long ptr)
 @ stdcall _PfAddFiltersToInterface@24()
 @ stdcall _PfAddGlobalFilterToInterface@8()
 @ stdcall _PfBindInterfaceToIPAddress@12()

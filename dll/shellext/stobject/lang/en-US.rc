@@ -52,6 +52,18 @@ BEGIN
     IDS_WIRELESS_VIEW_NETWORKS "&View Available Wireless Networks"
     IDS_WIRELESS_OPEN_CONNECTIONS "Open Network &Connections"
 
+    //Camera related strings
+    IDS_CAMERA_WANTS "%s wants to use the camera"
+    IDS_CAMERA_ONCE "Each program asks once. The camera stays off until you say yes."
+    IDS_CAMERA_YES "Allow"
+    IDS_CAMERA_NO "Don't allow"
+    IDS_CAMERA_ON "The camera is on: %s"
+    IDS_CAMERA_BLOCKED "%s can't use the camera"
+    IDS_CAMERA_CHANGE "You said no earlier. Click here if you want to change that."
+    IDS_CAMERA_OFF "Turn the camera off for %s"
+    IDS_CAMERA_PROGRAMS "May use the camera:"
+    IDS_CAMERA_SOMEBODY "A program"
+
     //Keyboard-Mouse related strings
     IDS_KEYS_STICKY "StickyKeys"
     IDS_KEYS_MOUSE "MouseKeys"

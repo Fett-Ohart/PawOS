@@ -305,6 +305,11 @@ InternalPollEventHandler(void *arg, PTCP_PCB pcb)
 
     LibTCPFlushRecvCredit(Connection, pcb);
 
+    /* A send that found no room gets in line a moment later. If the room came in
+     * that moment, nothing else would tell it (see TCPSendData) */
+    if (!IsListEmpty(&Connection->SendRequest) && tcp_sndbuf(pcb) > 0)
+        TCPSendEventHandler(Connection, tcp_sndbuf(pcb));
+
     return ERR_OK;
 }
 

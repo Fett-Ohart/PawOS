@@ -49,6 +49,9 @@ WdmAudControlDeviceType(
 {
     ULONG Result = 0;
 
+    /* who asks because a headset came or went shouldn't have to wait for the timer */
+    WdmAudLookForDevices(DeviceObject);
+
     if (DeviceInfo->DeviceType == MIXER_DEVICE_TYPE)
     {
         Result = WdmAudGetMixerDeviceCount();

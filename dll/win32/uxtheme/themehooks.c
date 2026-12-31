@@ -496,6 +496,34 @@ void HackFillStaticBg(HWND hwnd, HDC hdc, HBRUSH* result)
     *result = GetStockObject (NULL_BRUSH);
 }
 
+/* Black (nothing picked) and the theme's text color are ours to change, if they can't be read
+ * on the background: installers paint a white page and leave the text to Windows. */
+static void
+PickReadableTextColor(HDC hdc, HBRUSH hbrBack)
+{
+    COLORREF crText = GetTextColor(hdc), crTheme = GetSysColor(COLOR_WINDOWTEXT);
+    LOGBRUSH LogBrush;
+    INT iBack, iTheme;
+
+    if (crText != RGB(0, 0, 0) && crText != crTheme)
+        return;
+
+    if (hbrBack && GetObjectW(hbrBack, sizeof(LogBrush), &LogBrush) == sizeof(LogBrush) &&
+        LogBrush.lbStyle == BS_SOLID)
+    {
+        iBack = (GetRValue(LogBrush.lbColor) * 299 + GetGValue(LogBrush.lbColor) * 587 +
+                 GetBValue(LogBrush.lbColor) * 114) / 1000;
+        iTheme = (GetRValue(crTheme) * 299 + GetGValue(crTheme) * 587 + GetBValue(crTheme) * 114) / 1000;
+        if (max(iBack, iTheme) - min(iBack, iTheme) < 100)
+        {
+            SetTextColor(hdc, iBack >= 128 ? RGB(0, 0, 0) : RGB(255, 255, 255));
+            return;
+        }
+    }
+
+    SetTextColor(hdc, crTheme);
+}
+
 static LRESULT CALLBACK
 ThemeDlgPreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR ret,PDWORD unknown)
 {
@@ -518,8 +546,8 @@ ThemeDlgPostWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_
             WCHAR controlClass[32];
 
             /* An app that didn't pick a text color gets the theme's one */
-            if (IsAppThemed() && GetTextColor(hdc) == RGB(0, 0, 0))
-                SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
+            if (IsAppThemed())
+                PickReadableTextColor(hdc, *phbrush);
 
             if(!IsAppThemed() || !(GetThemeAppProperties() & STAP_ALLOW_NONCLIENT))
                 break;

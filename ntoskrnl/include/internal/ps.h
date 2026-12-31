@@ -584,6 +584,11 @@ BOOLEAN
 NTAPI
 PspIsProcessExiting(IN PEPROCESS Process);
 
+NTSTATUS
+NTAPI
+PspTerminateProcessInJob(IN PEPROCESS Process,
+                         IN NTSTATUS ExitStatus);
+
 //
 // Apphelp functions
 //
