@@ -131,6 +131,7 @@ typedef struct _VIDEO_PORT_CHILD_EXTENSION
     UCHAR ChildDescriptor[256];
 
     BOOLEAN EdidValid;
+    BOOLEAN Present; /* The miniport said so when it was asked last */
 
     PDRIVER_OBJECT DriverObject;
     PDEVICE_OBJECT PhysicalDeviceObject;
@@ -383,6 +384,12 @@ NTSTATUS
 NTAPI
 IntCreateNewRegistryPath(
     PVIDEO_PORT_DEVICE_EXTENSION DeviceExtension);
+
+NTSTATUS
+NTAPI
+IntCreateSecondaryRegistryPath(
+    _In_ ULONG DisplayNumber,
+    _Inout_ PUNICODE_STRING DeviceRegistryPath);
 
 NTSTATUS
 NTAPI

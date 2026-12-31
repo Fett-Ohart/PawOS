@@ -33,10 +33,14 @@ PawOS shows one desktop over all screens. Before this, only one screen could sho
 
 **What a graphics driver has to do:** one `\Device\VideoN` for each screen, each with its own settings key, list of modes
 and picture memory. Two outputs that a driver mirrors by itself look like one screen to PawOS.
+A card with several sockets calls `VideoPortCreateSecondaryDisplay` for each further one; `videoprt` keeps its settings beside the
+first one's (`Device0_1` beside `Device0`). `HwGetVideoChildDescriptor` is asked again at every Win+P and says
+`VIDEO_ENUM_INVALID_DEVICE` while no monitor is plugged in. The list of sizes is asked again too, because another monitor may
+be there. Our grafted Linux drivers do all that in `drivers/graft/video/video_glue.c`.
 
 ## Not there yet
 
 - Vulkan, OpenGL and DirectX programs over two screens weren't tried.
 - Every screen uses the same size of letters.
 - Nothing happens by itself when a screen is plugged in while PawOS runs. Win+P does it.
-- All of this ran in QEMU with two of its cards, not on a real PC yet.
+- All of this ran in QEMU with two of its cards, and with one pretend Intel laptop that has two sockets, not on a real PC yet.
