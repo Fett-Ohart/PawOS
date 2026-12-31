@@ -198,6 +198,7 @@ list(APPEND SOURCE_VISTA
     slist.c
     srw.c
     timezone.c
+    waitaddr.c
     wow64.c)
 
 add_library(rtl_vista ${SOURCE_VISTA})

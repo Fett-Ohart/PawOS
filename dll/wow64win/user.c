@@ -3408,13 +3408,6 @@ NTSTATUS WINAPI wow64_NtUserGetProp( UINT *args )
 
 #endif
 
-NTSTATUS WINAPI wow64_NtUserGetQueueStatus( UINT *args )
-{
-    UINT flags = get_ulong( &args );
-
-    return NtUserGetQueueStatus( flags );
-}
-
 NTSTATUS WINAPI wow64_NtUserGetRawInputBuffer( UINT *args )
 {
     RAWINPUT *data = get_ptr( &args );

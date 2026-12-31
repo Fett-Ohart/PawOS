@@ -92,7 +92,7 @@ DxgkProcessCleanup(
  * field in each object records the encoded value so we can do a round-trip
  * check without a separate lookup table.
  */
-FORCEINLINE D3DKMT_HANDLE
+static __inline D3DKMT_HANDLE
 DxgkpEncodeHandle(
     _In_ PVOID Pointer)
 {
