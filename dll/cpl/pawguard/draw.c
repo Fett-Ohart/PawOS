@@ -99,9 +99,16 @@ DrawGlass(PCANVAS Canvas, int Strength)
 }
 
 VOID
-DrawBackground(PCANVAS Canvas)
+DrawFadeLine(PCANVAS Canvas, int x, int y, int cx, DWORD Color)
 {
-    DrawGlass(Canvas, 255);
+    PDWORD Row = Canvas->Bits + y * Canvas->cx;
+    int i;
+
+    if (y < 0 || y >= Canvas->cy || x < 0)
+        return;
+    GdiFlush();
+    for (i = 0; i < cx && x + i < Canvas->cx; i++)
+        Row[x + i] = Mix(Row[x + i], Color, 170 * (cx - i) / cx);
 }
 
 /* Averages the neighbours, first along the rows and then along the columns */
@@ -329,6 +336,63 @@ WordsWidth(HDC hdc, PCWSTR Text, FONT Font)
     GetTextExtentPoint32W(hdc, Text, (int)wcslen(Text), &Size);
     SelectObject(hdc, hOld);
     return Size.cx;
+}
+
+/* THE WINDOW'S GLASS *********************************************************/
+
+static CANVAS Frost;        /* the finished glass, kept until the window moves */
+
+VOID
+ForgetBackground(VOID)
+{
+    CanvasDelete(&Frost);
+}
+
+static
+VOID
+MakeFrost(HDC hdcLike, int cx, int cy, int xScreen, int yScreen)
+{
+    int cxScreen = GetSystemMetrics(SM_CXSCREEN), cyScreen = GetSystemMetrics(SM_CYSCREEN);
+    BOOL bWallpaper = FALSE;
+    CANVAS Screen;
+    int x, y;
+
+    if (!CanvasCreate(&Frost, hdcLike, cx, cy))
+        return;
+
+    /* Only the wallpaper, not other windows: it needs no new drawing when they move */
+    if (CanvasCreate(&Screen, hdcLike, cxScreen, cyScreen))
+    {
+        bWallpaper = PaintDesktop(Screen.hdc);
+        BitBlt(Frost.hdc, 0, 0, cx, cy, Screen.hdc, min(max(xScreen, 0), max(cxScreen - cx, 0)),
+               min(max(yScreen, 0), max(cyScreen - cy, 0)), SRCCOPY);
+        CanvasDelete(&Screen);
+        BlurCanvas(&Frost, 24);
+        BlurCanvas(&Frost, 24);
+    }
+
+    GdiFlush();
+    for (y = 0; y < cy; y++)
+    {
+        PDWORD Row = Frost.Bits + y * cx;
+        /* All of the title bar's color at the top, then more and more of the wallpaper */
+        int Dark = 256 - (bWallpaper ? min(y, 110) * 62 / 110 : 0);
+        DWORD Color = Mix(0x24174E, 0x140930, y * 256 / cy);
+
+        for (x = 0; x < cx; x++)
+            Row[x] = Mix(Row[x], Color, Dark);
+    }
+}
+
+VOID
+DrawBackground(PCANVAS Canvas, HDC hdcLike, int xScreen, int yScreen)
+{
+    if (!Frost.hdc)
+        MakeFrost(hdcLike, Canvas->cx, Canvas->cy, xScreen, yScreen);
+    if (Frost.hdc)
+        BitBlt(Canvas->hdc, 0, 0, Canvas->cx, Canvas->cy, Frost.hdc, 0, 0, SRCCOPY);
+    else
+        DrawGlass(Canvas, 255);
 }
 
 /* BUTTONS ********************************************************************/

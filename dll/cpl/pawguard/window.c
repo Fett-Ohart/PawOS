@@ -13,6 +13,9 @@
 #define EDGE            28
 #define MAX_SPOTS       48
 #define ROW_CY          46
+#define COLUMN_GAP      36          /* between the three parts of the guard */
+#define COLUMN_CX       ((WINDOW_CX - 2 * EDGE - 2 * COLUMN_GAP) / 3)
+#define COLUMN_Y        130
 
 #define TIMER_LOOK      1
 
@@ -223,12 +226,15 @@ Say(PCANVAS Canvas, int x, int y, int cx, int cy, PCWSTR Text, FONT Font, DWORD 
 
 #define ONE_LINE (DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS)
 
+/* The name of a part of the page, with a line after it */
 static
 VOID
-Line(PCANVAS Canvas, int y)
+Heading(PCANVAS Canvas, int y, int cx, PCWSTR Text)
 {
-    RECT rc = { EDGE, y, WINDOW_CX - EDGE, y + 1 };
-    DrawBox(Canvas, &rc, 0, 0xBEA5FF, 0xBEA5FF, 56);
+    int cxText = WordsWidth(Canvas->hdc, Text, FontHead);
+
+    Say(Canvas, EDGE, y, cxText + 8, 24, Text, FontHead, COLOR_PINK, ONE_LINE);
+    DrawFadeLine(Canvas, EDGE + cxText + 14, y + 13, cx - cxText - 14, COLOR_PINK);
 }
 
 static
@@ -236,21 +242,18 @@ VOID
 Tile(PWINDOW_DATA pData, PCANVAS Canvas, int Column, UINT idPicture, UINT idName, UINT idText, int State,
      ACTION ActSwitch, UINT idLink, ACTION ActLink)
 {
-    int cx = (WINDOW_CX - 2 * EDGE - 2 * 14) / 3, x = EDGE + Column * (cx + 14), y = 128;
-    RECT rc = { x, y, x + cx, y + 154 };
+    int cx = COLUMN_CX, x = EDGE + Column * (COLUMN_CX + COLUMN_GAP), y = COLUMN_Y;
 
-    DrawBox(Canvas, &rc, 16, 0x9678F0, 0x9678F0, 30);
-    DrawFrame(Canvas, &rc, 16, 0xBEA5FF, 80);
-    DrawPicture(Canvas, x + 14, y + 12, idPicture, 46);
-    Say(Canvas, x + 70, y + 14, cx - 130, 24, Words(idName, NULL, NULL), FontHead, COLOR_WHITE, ONE_LINE);
-    Say(Canvas, x + 70, y + 37, cx - 80, 18,
+    DrawPicture(Canvas, x, y, idPicture, 52);
+    Say(Canvas, x + 64, y + 3, cx - 112, 24, Words(idName, NULL, NULL), FontHead, COLOR_WHITE, ONE_LINE);
+    Say(Canvas, x + 64, y + 27, cx - 64, 18,
         Words(ActSwitch == ActNone ? IDS_LATER : State == 1 ? IDS_ON : IDS_OFF, NULL, NULL),
         FontBold, State == 1 ? 0x6FF5E6 : ActSwitch == ActNone ? COLOR_SOFT : COLOR_AMBER, ONE_LINE);
     if (ActSwitch != ActNone && State >= 0)
-        Button(pData, Canvas, x + cx - 58, y + 18, 44, 24, L"", State ? LookSwitchOn : LookSwitchOff, ActSwitch, 0);
-    Say(Canvas, x + 16, y + 68, cx - 30, 56, Words(idText, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        Button(pData, Canvas, x + cx - 44, y + 5, 44, 24, L"", State ? LookSwitchOn : LookSwitchOff, ActSwitch, 0);
+    Say(Canvas, x, y + 62, cx, 56, Words(idText, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
     if (idLink)
-        Button(pData, Canvas, x + 16, y + 126, cx - 30, 20, Words(idLink, NULL, NULL), LookLink, ActLink, 0);
+        Button(pData, Canvas, x, y + 124, cx, 20, Words(idLink, NULL, NULL), LookLink, ActLink, 0);
 }
 
 static
@@ -292,7 +295,7 @@ DrawLately(PWINDOW_DATA pData, PCANVAS Canvas)
     GUARD_EVENT Events[MAX_EVENTS];
     int i, y = 324, Count = ReadEvents(Events, MAX_EVENTS);
 
-    Say(Canvas, EDGE, 294, 200, 24, Words(IDS_LATELY, NULL, NULL), FontHead, COLOR_PINK, ONE_LINE);
+    Heading(Canvas, 294, 470, Words(IDS_LATELY, NULL, NULL));
     if (!Count)
         Say(Canvas, EDGE, y, 600, 30, Words(IDS_LATELY_NONE, NULL, NULL), FontText, COLOR_SOFT, ONE_LINE);
 
@@ -305,7 +308,6 @@ DrawLately(PWINDOW_DATA pData, PCANVAS Canvas)
         ULONG Decision = bVisitor ? FirewallDecision(Event->Path) : 0;
         WCHAR szWhen[32] = L"";
 
-        Line(Canvas, y);
         if (bVisitor)
         {
             Title = Words(IDS_EV_VISITOR, Name, NULL);
@@ -424,7 +426,6 @@ DrawVisitors(PWINDOW_DATA pData, PCANVAS Canvas)
             continue;
 
         FriendlyPath(Rule.Program, szPath, _countof(szPath));
-        Line(Canvas, y);
         DrawPicture(Canvas, EDGE, y + 4, IDP_APP, 40);
         Say(Canvas, EDGE + 52, y + 5, 400, 19, FileName(szPath), FontBold, COLOR_WHITE, ONE_LINE);
         Say(Canvas, EDGE + 52, y + 23, 400, 18, szPath, FontText, COLOR_SOFT, ONE_LINE | DT_PATH_ELLIPSIS);
@@ -457,7 +458,6 @@ DrawLocker(PWINDOW_DATA pData, PCANVAS Canvas)
         if ((int)Index < pData->Scroll || y + ROW_CY > WINDOW_CY - 60)
             continue;
 
-        Line(Canvas, y);
         DrawPicture(Canvas, EDGE, y + 4, IDP_SHIELD, 40);
         Say(Canvas, EDGE + 52, y + 5, 400, 19, FileName(Reply.Item.Path), FontBold, COLOR_WHITE, ONE_LINE);
         Say(Canvas, EDGE + 52, y + 23, 400, 18, Words(IDS_EV_LOCKED_SUB, Reply.Item.Name, NULL), FontText, COLOR_SOFT, ONE_LINE);
@@ -522,11 +522,13 @@ PaintWindow(HWND hwnd, PWINDOW_DATA pData)
     PAINTSTRUCT ps;
     CANVAS Canvas;
     HDC hdc = BeginPaint(hwnd, &ps);
+    POINT pt = { 0, 0 };
 
     pData->SpotCount = 0;
     if (CanvasCreate(&Canvas, hdc, WINDOW_CX, WINDOW_CY))
     {
-        DrawBackground(&Canvas);
+        ClientToScreen(hwnd, &pt);
+        DrawBackground(&Canvas, hdc, pt.x, pt.y);
         switch (pData->Page)
         {
             case PageHome:      DrawHome(pData, &Canvas); break;
@@ -787,6 +789,13 @@ GuardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             LookAgain(hwnd, pData);
             return 0;
 
+        case WM_EXITSIZEMOVE:
+        case WM_SETTINGCHANGE:
+        case WM_DISPLAYCHANGE:
+            ForgetBackground();
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
+
         case WM_ERASEBKGND:
             return 1;
 
@@ -837,6 +846,7 @@ GuardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         case WM_DESTROY:
             KillTimer(hwnd, TIMER_LOOK);
             EndCheck(pData);
+            ForgetBackground();
             PostQuitMessage(0);
             return 0;
     }

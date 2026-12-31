@@ -56,8 +56,13 @@ typedef enum _FONT
 
 BOOL CanvasCreate(PCANVAS Canvas, HDC hdcLike, int cx, int cy);
 VOID CanvasDelete(PCANVAS Canvas);
-/* The deep violet glass behind everything */
-VOID DrawBackground(PCANVAS Canvas);
+/* The window's glass: the wallpaper behind it, blurred and dark. It starts in the color where the
+   title bar ends, so that both look like one piece. Give the window's place on the screen. */
+VOID DrawBackground(PCANVAS Canvas, HDC hdcLike, int xScreen, int yScreen);
+/* The wallpaper or the place has changed */
+VOID ForgetBackground(VOID);
+/* A thin line that fades away to the right */
+VOID DrawFadeLine(PCANVAS Canvas, int x, int y, int cx, DWORD Color);
 /* Mixes that glass over what is in the canvas already, 0..255 */
 VOID DrawGlass(PCANVAS Canvas, int Strength);
 VOID BlurCanvas(PCANVAS Canvas, int Radius);
