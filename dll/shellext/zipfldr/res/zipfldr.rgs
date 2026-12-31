@@ -71,6 +71,80 @@ HKCR
             }
         }
     }
+    NoRemove PawArchive
+    {
+        val FriendlyTypeName = s '@%MODULE%,-10196'
+        CLSID = s '{E88DCCE0-B7B3-11D1-A9F0-00AA0060FA31}'
+        DefaultIcon = s '%MODULE%'
+
+        NoRemove Shell
+        {
+            NoRemove Open
+            {
+                command = s 'rundll32.exe zipfldr.dll,RouteTheCall %%L'
+                val BrowserFlags = d '0x10'
+                val ExplorerFlags = d '0x10'
+            }
+        }
+
+        NoRemove shellex
+        {
+            NoRemove ContextMenuHandlers
+            {
+                ForceRemove '{B8CDCB65-B1BF-4B42-9428-1DFDB7EE92AF}' = s 'Compressed (zipped) Folder Menu'
+                {
+                }
+            }
+        }
+    }
+    NoRemove '.7z' = s 'PawArchive'
+    {
+        val 'PerceivedType' = s 'compressed'
+    }
+    NoRemove '.rar' = s 'PawArchive'
+    {
+        val 'PerceivedType' = s 'compressed'
+    }
+    NoRemove '.tar' = s 'PawArchive'
+    {
+        val 'PerceivedType' = s 'compressed'
+    }
+    NoRemove '.gz' = s 'PawArchive'
+    {
+        val 'PerceivedType' = s 'compressed'
+    }
+    NoRemove '.tgz' = s 'PawArchive'
+    {
+        val 'PerceivedType' = s 'compressed'
+    }
+    NoRemove '.bz2' = s 'PawArchive'
+    {
+        val 'PerceivedType' = s 'compressed'
+    }
+    NoRemove '.tbz' = s 'PawArchive'
+    {
+        val 'PerceivedType' = s 'compressed'
+    }
+    NoRemove '.tbz2' = s 'PawArchive'
+    {
+        val 'PerceivedType' = s 'compressed'
+    }
+    NoRemove '.xz' = s 'PawArchive'
+    {
+        val 'PerceivedType' = s 'compressed'
+    }
+    NoRemove '.txz' = s 'PawArchive'
+    {
+        val 'PerceivedType' = s 'compressed'
+    }
+    NoRemove '.zst' = s 'PawArchive'
+    {
+        val 'PerceivedType' = s 'compressed'
+    }
+    NoRemove '.tzst' = s 'PawArchive'
+    {
+        val 'PerceivedType' = s 'compressed'
+    }
     NoRemove '.zip' = s 'CompressedFolder'
     {
         val 'Content Type' = s 'application/x-zip-compressed'

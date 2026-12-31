@@ -224,11 +224,29 @@ Used Version: 2.2.0
 License: Modified BSD License (drivers/network/tcpip/lwip/COPYING)
 URL: https://savannah.nongnu.org/projects/lwip/
 
+Title: bzip2
+Path: sdk/lib/3rdparty/bzip2
+Used Version: 1.0.8 (library only)
+License: bzip2-1.0.6 (https://spdx.org/licenses/bzip2-1.0.6.html)
+URL: https://sourceware.org/bzip2/
+
 Title: FreeType
 Path: sdk/lib/3rdparty/freetype
 Used Version: 2.10.0
 License: FTL (https://spdx.org/licenses/FTL.html)
 URL: https://freetype.org/
+
+Title: libarchive
+Path: sdk/lib/3rdparty/libarchive
+Used Version: 3.8.12 (reading only; config.h, pawos_compat.c and a checksum fix in archive_read_support_format_rar5.c are ours)
+License: BSD-2-Clause (https://spdx.org/licenses/BSD-2-Clause.html)
+URL: https://libarchive.org/
+
+Title: liblzma (XZ Utils)
+Path: sdk/lib/3rdparty/liblzma
+Used Version: 5.8.5 (unpacking only; config.h is ours)
+License: 0BSD (https://spdx.org/licenses/0BSD.html)
+URL: https://tukaani.org/xz/
 
 Title: dosfstools
 Path: sdk/lib/fslib/vfatlib/check
@@ -283,6 +301,12 @@ Path: sdk/lib/3rdparty/zlib
 Used Version: 1.2.13
 License: Zlib (https://spdx.org/licenses/Zlib.html)
 URL: http://www.zlib.net
+
+Title: Zstandard
+Path: sdk/lib/3rdparty/zstd
+Used Version: 1.6.0 (unpacking only)
+License: BSD-3-Clause (https://spdx.org/licenses/BSD-3-Clause.html)
+URL: https://github.com/facebook/zstd
 
 Title: chmc and lzxcomp
 Path: sdk/tools/hhpcomp/chmc
