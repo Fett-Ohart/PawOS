@@ -45,8 +45,9 @@ static int bits(const char*f){unsigned n;char*b=load(f,4096,&n);int r=0;if(b&&n>
 static void doors(const char*f,char*out){static const char*const w[]={"d3d12.dll","d3d11.dll","d3d10.dll","d3d9.dll","ddraw.dll","opengl32.dll","vulkan-1.dll","sdl2.dll","sdl3.dll","unityplayer.dll","mscoree.dll","xinput1_4.dll","mf.dll"};
  unsigned n;char*b=load(f,200u<<20,&n);*out=0;if(!b)return;for(unsigned i=0;i<sizeof w/sizeof*w;i++){unsigned l=strlen(w[i]);char big=(char)toupper(w[i][0]);for(unsigned a=0;a+2*l<n;a++){if(b[a]!=w[i][0]&&b[a]!=big)continue;unsigned c=0;while(c<l&&tolower((unsigned char)b[a+c])==w[i][c])c++;
    if(c<l){c=0;while(c<l&&!b[a+2*c+1]&&tolower((unsigned char)b[a+2*c])==w[i][c])c++;}if(c==l){strcat(out," ");strcat(out,w[i]);break;}}}free(b);}
+static int small;/* a 32-bit game */
 static int place(const char*from,const char*dir,int onlymissing,FILE*list){char f[MAX_PATH*2],t[MAX_PATH*2],s[MAX_PATH*2];int n=0;snprintf(f,sizeof f,"%s*.dll",from);WIN32_FIND_DATAA d;HANDLE h=FindFirstFileA(f,&d);if(h==INVALID_HANDLE_VALUE)return 0;
- do{snprintf(t,sizeof t,"%s\\%s",dir,d.cFileName);if(there(t))continue;if(onlymissing){GetSystemDirectoryA(s,MAX_PATH);strcat(s,"\\");strcat(s,d.cFileName);if(there(s))continue;}
+ do{snprintf(t,sizeof t,"%s\\%s",dir,d.cFileName);if(there(t))continue;if(onlymissing){if(!small||!GetSystemWow64DirectoryA(s,MAX_PATH))GetSystemDirectoryA(s,MAX_PATH);strcat(s,"\\");strcat(s,d.cFileName);if(there(s))continue;}
   snprintf(s,sizeof s,"%s%s",from,d.cFileName);if(CopyFileA(s,t,TRUE)){n++;if(list)fprintf(list,"%s\n",d.cFileName);}else both("  %s could not be copied (error %lu). Is the drive full?\n",d.cFileName,GetLastError());}while(FindNextFileA(h,&d));FindClose(h);return n;}
 static int undo(const char*dir){char f[MAX_PATH*2],l[MAX_PATH],t[MAX_PATH*3];snprintf(f,sizeof f,"%s\\"LIST,dir);FILE*h=fopen(f,"r");if(!h)return 0;int n=0;
  while(fgets(l,sizeof l,h)){l[strcspn(l,"\r\n")]=0;if(!*l||strpbrk(l,"\\/:"))continue;snprintf(t,sizeof t,"%s\\%s",dir,l);if(DeleteFileA(t))n++;}fclose(h);DeleteFileA(f);return n;}
@@ -61,12 +62,14 @@ int main(int c,char**v){int back=c>1&&!strcmp(v[1],"/undo"),id=0;char exe[MAX_PA
   qsort(p,progs,sizeof*p,cmp);int good=0;while(good<progs&&!p[good].minus)good++;if(!good)good=progs;if(good>9)good=9;int k=0;
   if(good>1){both("\nIt has more than one program. The first one is my best guess.\n\n");for(int j=0;j<good;j++)both("  %d  %s\n",j+1,p[j].path+strlen(g[i].dir)+1);both("\n");k=ask("Which one? Just press Enter for the first",good);if(k<0)return 1;}strcpy(exe,p[k].path);}
  both("\nLooking at the game and putting the 3D parts next to it, that can take a minute ...\n");strcpy(dir,exe);*strrchr(dir,'\\')=0;int b=bits(exe);doors(exe,d);both("\n%s\n%d-bit, mentions:%s\n",exe,b,*d?d:" nothing I know");
- if(b==64){undo(dir);/* parts of an older kit */snprintf(f,sizeof f,"%s\\"LIST,dir);FILE*l=fopen(f,"a");int n=place(KIT"3d\\",dir,0,l);n+=place(KIT"runtime\\",dir,1,l);
+ small=b==32;if(b==64||small){undo(dir);/* parts of an older kit */snprintf(f,sizeof f,"%s\\"LIST,dir);FILE*l=fopen(f,"a");int n=place(small?KIT"3d32\\":KIT"3d\\",dir,0,l);n+=place(small?KIT"runtime32\\":KIT"runtime\\",dir,1,l);
   snprintf(f,sizeof f,"%s\\steam_appid.txt",dir);if(id&&!there(f)){FILE*a=fopen(f,"w");if(a){fprintf(a,"%d",id);fclose(a);if(l)fprintf(l,"steam_appid.txt\n");}}if(l)fclose(l);both("%d parts put next to it.\n",n);}
- else both("The kit's 3D parts are 64-bit only, so this game has to manage with what PawOS has.\n");
+ else both("This program is of a kind the kit doesn't know, so it has to manage with what PawOS has.\n");
+ /* the processor draws: a small window helps old games most. These are EA's own start options */
+ const char*more="";{const char*n=strrchr(exe,'\\')+1;if(!_strnicmp(n,"Sims2",5)){more=" -w -r800x600";both("The Sims 2 starts in an 800x600 window, because small pictures are drawn faster.\n");}}
  both("\nStarting. Steam should be open and signed in. The first picture can take minutes, because the processor draws.\n");
  snprintf(f,sizeof f,KIT"logs\\game-output.txt");SECURITY_ATTRIBUTES sa={sizeof sa,0,TRUE};HANDLE o=CreateFileA(f,GENERIC_WRITE,FILE_SHARE_READ,&sa,CREATE_ALWAYS,0,0);
- STARTUPINFOA si={sizeof si};PROCESS_INFORMATION pi;si.dwFlags=STARTF_USESTDHANDLES;si.hStdOutput=si.hStdError=o;si.hStdInput=GetStdHandle(STD_INPUT_HANDLE);char line[MAX_PATH+4];snprintf(line,sizeof line,"\"%s\"",exe);DWORD at=GetTickCount(),code=0;
+ STARTUPINFOA si={sizeof si};PROCESS_INFORMATION pi;si.dwFlags=STARTF_USESTDHANDLES;si.hStdOutput=si.hStdError=o;si.hStdInput=GetStdHandle(STD_INPUT_HANDLE);char line[MAX_PATH+40];snprintf(line,sizeof line,"\"%s\"%s",exe,more);DWORD at=GetTickCount(),code=0;
  if(!CreateProcessA(exe,line,0,0,TRUE,0,0,dir,&si,&pi)){both("It didn't start (error %lu).\n",GetLastError());return 1;}
  WaitForSingleObject(pi.hProcess,INFINITE);GetExitCodeProcess(pi.hProcess,&code);both("\nThe game ended after %lu seconds with code %lx.\n",(GetTickCount()-at)/1000,code);
  both("If it closed right away: the parts are in place now, so try the Play button in Steam too.\nThen run 3-save-logs.\n");return 0;}

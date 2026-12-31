@@ -863,6 +863,9 @@ GetThreadIdealProcessorEx(
     return TRUE;
 }
 
+/* our headers don't have it (client/sysinfo.c) */
+BOOL WINAPI GetNumaProcessorNode(UCHAR Processor, PUCHAR NodeNumber);
+
 BOOL
 WINAPI
 GetNumaProcessorNodeEx(
