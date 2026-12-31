@@ -134,6 +134,7 @@ typedef struct _USETUP_DATA
     LONG FormatPartition;
     BOOLEAN RepairUpdate; //< Unattended request to update an existing installation in place
     LONG AutoPartition;
+    BOOLEAN UseDriveWithData; /* Unattended: may even use a drive that isn't blank */
     LONG FsType;
 
 /* Settings lists *****/
@@ -166,6 +167,12 @@ typedef struct _USETUP_DATA
 /* FUNCTIONS ****************************************************************/
 
 #include "substset.h"
+
+BOOLEAN
+NTAPI
+IsUnattendedTargetBlank(
+    _In_ PUSETUP_DATA pSetupData,
+    _In_ PPARTLIST List);
 
 BOOLEAN
 NTAPI

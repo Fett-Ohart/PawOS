@@ -354,6 +354,42 @@ IopCreateDeviceInstancePath(
 }
 
 /**
+ * @brief      References a loaded driver object by its name
+ *
+ * The object gets its name before its DriverEntry runs. If the driver is still being
+ * loaded by another thread, wait until that is over: AddDevice isn't set before.
+ */
+static
+NTSTATUS
+PiReferenceDriverByName(
+    _In_ PUNICODE_STRING DriverName,
+    _Out_ PDRIVER_OBJECT *DriverObject)
+{
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    Status = ObReferenceObjectByName(DriverName,
+                                     OBJ_OPENIF | OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE,
+                                     NULL, /* PassedAccessState */
+                                     0, /* DesiredAccess */
+                                     IoDriverObjectType,
+                                     KernelMode,
+                                     NULL, /* ParseContext */
+                                     (PVOID*)DriverObject);
+
+    if (NT_SUCCESS(Status) && !((*DriverObject)->Flags & DRVO_INITIALIZED))
+    {
+        KeEnterCriticalRegion();
+        ExAcquireResourceExclusiveLite(&IopDriverLoadResource, TRUE);
+        ExReleaseResourceLite(&IopDriverLoadResource);
+        KeLeaveCriticalRegion();
+    }
+
+    return Status;
+}
+
+/**
  * @brief      Loads and/or returns the driver associated with the registry entry if the driver
  *             is enabled. In case of an error, sets up a corresponding Problem to the DeviceNode
  */
@@ -455,15 +491,7 @@ PiAttachFilterDriversCallback(
     }
 
     // try to open it
-    Status = ObReferenceObjectByName(&driverName,
-                                     OBJ_OPENIF | OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE,
-                                     NULL, /* PassedAccessState */
-                                     0, /* DesiredAccess */
-                                     IoDriverObjectType,
-                                     KernelMode,
-                                     NULL, /* ParseContext */
-                                     (PVOID*)&DriverObject);
-    RtlFreeUnicodeString(&driverName);
+    Status = PiReferenceDriverByName(&driverName, &DriverObject);
 
     // the driver was not probably loaded, try to load
     if (!NT_SUCCESS(Status))
@@ -471,15 +499,26 @@ PiAttachFilterDriversCallback(
         if (loadDrivers || (PnPBootDriversLoaded && startType == BootLoad))
         {
             Status = IopLoadDriver(serviceHandle, &DriverObject);
+            if (Status == STATUS_IMAGE_ALREADY_LOADED)
+            {
+                // somebody else (e.g. the service manager) loaded it between our two calls
+                Status = PiReferenceDriverByName(&driverName, &DriverObject);
+                if (!NT_SUCCESS(Status))
+                {
+                    Status = STATUS_IMAGE_ALREADY_LOADED;
+                }
+            }
         }
         else
         {
             DPRINT("Service \"%wZ\" will not be loaded now\n", &serviceName);
+            RtlFreeUnicodeString(&driverName);
             // return failure, the driver will be loaded later (in a subsequent call)
             Status = STATUS_UNSUCCESSFUL;
             goto Cleanup;
         }
     }
+    RtlFreeUnicodeString(&driverName);
 
     if (NT_SUCCESS(Status))
     {
@@ -2985,14 +3024,16 @@ PipDeviceActionWorker(
         ASSERT(Request->DeviceObject);
 
         deviceNode = IopGetDeviceNode(Request->DeviceObject);
-        ASSERT(deviceNode);
 
         status = STATUS_SUCCESS;
 
         DPRINT("Processing PnP request %p: DeviceObject - %p, Action - %s\n",
                Request, Request->DeviceObject, ActionToStr(Request->Action));
 
-        switch (Request->Action)
+        /* The device can be gone by now, a USB hub pulled out with everything on it, for one */
+        if (!deviceNode)
+            status = STATUS_NO_SUCH_DEVICE;
+        else switch (Request->Action)
         {
             case PiActionAddBootDevices:
             {

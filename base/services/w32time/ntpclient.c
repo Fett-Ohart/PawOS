@@ -29,6 +29,8 @@ InitConnection(PINFO pInfo,
     HOSTENT *he;
     INT Ret;
 
+    pInfo->Sock = INVALID_SOCKET;
+
     Ret = WSAStartup(MAKEWORD(2, 2),
                      &wsaData);
     if (Ret != 0)
@@ -58,8 +60,10 @@ InitConnection(PINFO pInfo,
 
 
 static VOID
-DestroyConnection(VOID)
+DestroyConnection(PINFO pInfo)
 {
+    if (pInfo->Sock != INVALID_SOCKET)
+        closesocket(pInfo->Sock);
     WSACleanup();
 }
 
@@ -168,7 +172,7 @@ GetServerTime(LPWSTR lpAddress)
                 }
             }
 
-            DestroyConnection();
+            DestroyConnection(pInfo);
         }
     }
 
