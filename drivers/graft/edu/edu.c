@@ -14,6 +14,9 @@
 #include <linux/irq_work.h>
 #include <linux/workqueue.h>
 #include <linux/delay.h>
+#include <linux/kthread.h>
+#include <linux/timer.h>
+#include <linux/rcupdate.h>
 #include <asm/fpu/api.h>
 
 struct edu { struct pci_dev *pci; void __iomem *io; struct completion hard, late; u32 status; int hards; };
@@ -54,6 +57,106 @@ static void soon(struct irq_work *w) { complete(&soon_done); }
 static int late_runs;
 static void delayed_fn(struct work_struct *w) { late_runs++; }
 static DECLARE_DELAYED_WORK(delayed, delayed_fn);
+
+/*
+ * Everybody at once: four threads pull at the same lock, list, work and memory for two seconds. Adds up only
+ * if locks lock, wake-ups arrive, and nothing is freed while somebody still looks at it. One core passes easily.
+ */
+struct leaf { struct rcu_head rcu; u32 alive; };
+static struct {
+	spinlock_t lock, irq;
+	struct mutex sleepy;
+	unsigned long a, b, c, sum, runs, stale, ticks;
+	atomic_long_t want, queued;
+	struct leaf __rcu *leaf;
+	struct work_struct work[4];
+	struct timer_list tick;
+	struct completion ball[2];
+	unsigned long cpus;
+	bool stop, tick_wrong;
+} crowd;
+static DEFINE_PER_CPU(unsigned long, mine);
+
+static void leaf_free(struct rcu_head *h) { struct leaf *l = container_of(h, struct leaf, rcu); l->alive = 0xdead; kfree(l); }
+static void crowd_work(struct work_struct *w) { spin_lock(&crowd.lock); crowd.runs++; spin_unlock(&crowd.lock); }
+static void crowd_tick(struct timer_list *t)
+{
+	unsigned long f;
+	spin_lock_irqsave(&crowd.irq, f);
+	crowd.ticks++;
+	spin_unlock_irqrestore(&crowd.irq, f);
+	mod_timer(t, jiffies + 1);
+}
+static int crowd_member(void *arg)
+{
+	long me = (long)arg, i, n = 0;
+	unsigned long f;
+	for (i = 0; !kthread_should_stop(); i++) {
+		struct leaf *l, *fresh;
+		int cpu;
+		u32 *p;
+
+		spin_lock(&crowd.lock); crowd.a++; cpu = smp_processor_id(); __set_bit(cpu, &crowd.cpus); spin_unlock(&crowd.lock);
+		spin_lock_irqsave(&crowd.irq, f); crowd.b++; spin_unlock_irqrestore(&crowd.irq, f);
+		if (!(i & 15)) { mutex_lock(&crowd.sleepy); crowd.c++; mutex_unlock(&crowd.sleepy); }
+		n++;
+		preempt_disable(); __this_cpu_inc(mine); preempt_enable();
+		if (queue_work(system_wq, &crowd.work[me])) atomic_long_inc(&crowd.queued);
+		rcu_read_lock();
+		l = rcu_dereference(crowd.leaf);
+		if (l && READ_ONCE(l->alive) != 0x1eaf) crowd.stale++;
+		rcu_read_unlock();
+		if (!(i & 63) && (fresh = kmalloc(sizeof(*fresh), GFP_KERNEL))) {
+			fresh->alive = 0x1eaf;
+			l = rcu_dereference_protected(xchg(&crowd.leaf, fresh), 1);
+			if (l) call_rcu(&l->rcu, leaf_free);
+		}
+		p = kmalloc(16 << (i & 7), GFP_ATOMIC);
+		if (p) { p[0] = p[3] = (u32)(i << 3 | me); cpu_relax(); if (p[0] != (u32)(i << 3 | me) || p[3] != p[0]) crowd.stale++; kfree(p); }
+		if (me == 3 && !(i & 127)) { cancel_work_sync(&crowd.work[2]); }
+		cond_resched();
+	}
+	spin_lock(&crowd.lock); crowd.sum += n; spin_unlock(&crowd.lock);
+	return n > 0;
+}
+static int ball_player(void *arg) { int i; for (i = 0; i < 2000; i++) { wait_for_completion(&crowd.ball[0]); complete(&crowd.ball[1]); } return 0; }
+static void crowd_test(struct edu *d)
+{
+	struct task_struct *t[4], *player;
+	unsigned long per = 0;
+	int i, ok = 0, cpu;
+	ktime_t start;
+
+	memset(&crowd, 0, sizeof(crowd));
+	spin_lock_init(&crowd.lock); spin_lock_init(&crowd.irq); mutex_init(&crowd.sleepy);
+	for (i = 0; i < 4; i++) INIT_WORK(&crowd.work[i], crowd_work);
+	init_completion(&crowd.ball[0]); init_completion(&crowd.ball[1]);
+	timer_setup(&crowd.tick, crowd_tick, 0);
+	mod_timer(&crowd.tick, jiffies + 1);
+	for (i = 0; i < 4; i++) t[i] = kthread_run(crowd_member, (void *)(long)i, "crowd%d", i);
+	msleep(2000);
+	for (i = 0; i < 4; i++) ok += !IS_ERR(t[i]) && kthread_stop(t[i]) == 1;
+	timer_shutdown_sync(&crowd.tick);
+	for (i = 0; i < 4; i++) flush_work(&crowd.work[i]);
+	kfree(rcu_dereference_protected(xchg(&crowd.leaf, NULL), 1));
+	rcu_barrier();
+	for (cpu = 0; cpu < NR_CPUS && __per_cpu_offset[cpu]; cpu++) per += per_cpu(mine, cpu), per_cpu(mine, cpu) = 0;
+	CHECK("all four came back", ok == 4);
+	CHECK("plain lock counts right", crowd.a == crowd.sum && crowd.sum);
+	CHECK("interrupt lock counts right", crowd.b == crowd.sum);
+	CHECK("each processor's own count adds up", per == crowd.sum);
+	CHECK("nothing looked at after it was freed", !crowd.stale);
+	CHECK("no work done twice", crowd.runs && crowd.runs <= atomic_long_read(&crowd.queued));
+	CHECK("the timer kept going", crowd.ticks > 50);
+	dev_info(&d->pci->dev, "crowd: %lu rounds on processors %lx, %lu works of %ld, %lu ticks\n", crowd.sum, crowd.cpus, crowd.runs, atomic_long_read(&crowd.queued), crowd.ticks);
+	start = ktime_get();
+	player = kthread_run(ball_player, NULL, "player");
+	for (i = 0; i < 2000; i++) { complete(&crowd.ball[0]); if (!wait_for_completion_timeout(&crowd.ball[1], HZ)) break; }
+	CHECK("2000 passes of the ball", i == 2000);
+	if (i < 2000) complete_all(&crowd.ball[0]);
+	kthread_stop(player);
+	dev_info(&d->pci->dev, "ball: 2000 passes in %lld us\n", ktime_us_delta(ktime_get(), start));
+}
 
 static int edu_probe(struct pci_dev *pci, const struct pci_device_id *id)
 {
@@ -194,6 +297,8 @@ static int edu_probe(struct pci_dev *pci, const struct pci_device_id *id)
 		CHECK("a firmware file, byte for byte", fw->size == 70000 && i == fw->size);
 		release_firmware(fw);
 	} else CHECK("a firmware file", false);
+
+	crowd_test(d);
 
 	dev_info(&pci->dev, "%s: %d right, %d wrong\n", bad ? "FAIL" : "PASS", good, bad);
 	return 0;

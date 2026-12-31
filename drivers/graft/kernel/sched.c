@@ -357,6 +357,7 @@ again:
 	while (!list_empty(&timers) && time_after_eq(jiffies, (t = T_FROM(timers.next))->expires)) {
 		void (*fn)(struct timer_list *) = t->function;
 		timer_out(t);
+		if (!fn) continue;
 		timer_running = t;
 		raw_spin_unlock_irqrestore(&timers_lock, f);
 		fn(t);
@@ -384,6 +385,7 @@ int mod_timer(struct timer_list *t, unsigned long expires)
 	int was;
 
 	raw_spin_lock_irqsave(&timers_lock, f);
+	if (!t->function) { raw_spin_unlock_irqrestore(&timers_lock, f); return 0; } /* shut down for good */
 	was = timer_out(t);
 	t->expires = expires;
 	for (at = timers.prev; at != &timers && time_after(T_FROM(at)->expires, expires); at = at->prev) ;
@@ -412,6 +414,15 @@ int timer_delete_sync(struct timer_list *t)
 		while (timer_running == t) cpu_relax();
 	} while (t->entry.pprev);
 	return was;
+}
+
+int timer_shutdown_sync(struct timer_list *t)
+{
+	unsigned long f;
+	raw_spin_lock_irqsave(&timers_lock, f);
+	t->function = NULL; /* it can't be set again, not even by itself */
+	raw_spin_unlock_irqrestore(&timers_lock, f);
+	return timer_delete_sync(t);
 }
 
 /* Exact timers. The order is exact, but NT wakes us only with its clock tick, so they can be late by one. */
@@ -550,9 +561,11 @@ static BORDER void wq_thread(void *arg)
 		raw_spin_lock_irqsave(&wq->lock, f);
 		finish_wait(&wq->more, &wait);
 	}
+	rcu_read_lock(); /* the queue is freed only after a grace period, and we still need it for the call */
 	wq->threads--;
 	raw_spin_unlock_irqrestore(&wq->lock, f);
 	wake_up_all(&wq->done);
+	rcu_read_unlock();
 	task_exit();
 }
 
@@ -590,7 +603,14 @@ bool queue_work_on(int cpu, struct workqueue_struct *wq, struct work_struct *w)
 	old = atomic_long_fetch_or(WORK_STRUCT_PENDING, &w->data);
 	if (old & WORK_STRUCT_PENDING) return false;
 	raw_spin_lock_irqsave(&wq->lock, f);
-	atomic_long_set(&w->data, (long)wq | WORK_STRUCT_PENDING | WORK_STRUCT_PWQ);
+	/* Another processor may switch the work off at any moment. Its mark must survive, and it wins. */
+	old = atomic_long_read(&w->data);
+	while (!atomic_long_try_cmpxchg(&w->data, &old, (long)wq | WORK_STRUCT_PENDING | WORK_STRUCT_PWQ | (old & OFF_ALL))) ;
+	if (old & OFF_ALL) {
+		atomic_long_andnot(WORK_STRUCT_PENDING, &w->data);
+		raw_spin_unlock_irqrestore(&wq->lock, f);
+		return false;
+	}
 	list_add_tail(&w->entry, &wq->todo);
 	raw_spin_unlock_irqrestore(&wq->lock, f);
 	wake_up(&wq->more);
@@ -635,8 +655,12 @@ static bool work_take_back(struct work_struct *w)
 bool cancel_work(struct work_struct *w) { return work_take_back(w); }
 bool cancel_work_sync(struct work_struct *w)
 {
-	bool was = work_take_back(w);
+	bool was;
+	/* Off meanwhile, or work that queues itself again would slip through */
+	atomic_long_add(OFF_ONE, &w->data);
+	was = work_take_back(w);
 	flush_work(w);
+	atomic_long_sub(OFF_ONE, &w->data);
 	return was;
 }
 
@@ -667,13 +691,17 @@ static bool delayed_take_back(struct delayed_work *d)
 	return work_take_back(&d->work);
 }
 bool cancel_delayed_work(struct delayed_work *d) { return delayed_take_back(d); }
-bool cancel_delayed_work_sync(struct delayed_work *d)
+bool disable_delayed_work_sync(struct delayed_work *d)
 {
-	bool was = delayed_take_back(d);
+	bool was;
+	atomic_long_add(OFF_ONE, &d->work.data);
+	was = delayed_take_back(d);
+	flush_work(&d->work);
+	was |= delayed_take_back(d); /* it may have set its own timer just before the mark */
 	flush_work(&d->work);
 	return was;
 }
-bool disable_delayed_work_sync(struct delayed_work *d) { atomic_long_add(OFF_ONE, &d->work.data); return cancel_delayed_work_sync(d); }
+bool cancel_delayed_work_sync(struct delayed_work *d) { bool was = disable_delayed_work_sync(d); atomic_long_sub(OFF_ONE, &d->work.data); return was; }
 bool enable_delayed_work(struct delayed_work *d)
 {
 	if (!work_off(&d->work)) return false;
@@ -902,11 +930,14 @@ static struct readers rcu = { .one = __MUTEX_INITIALIZER(rcu.one) }, srcu = { .o
 
 static int readers_enter(struct readers *r) { int i = READ_ONCE(r->now); atomic_inc(&r->in[i]); smp_mb(); return i; }
 static void readers_leave(struct readers *r, int i) { smp_mb(); atomic_dec(&r->in[i]); }
+static BORDER void been_here(void *arg) { }
 static void readers_wait(struct readers *r)
 {
 	int n;
 	mutex_lock(&r->one);
 	host_dpc_flush();
+	/* Linux also counts "switching off" as reading. Once we have run on every processor, all of that is over. */
+	if (host_cpu_count() > 1) host_on_each_cpu(been_here, NULL);
 	for (n = 0; n < 2; n++) {
 		int old = r->now;
 		smp_mb();

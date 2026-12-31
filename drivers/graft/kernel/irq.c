@@ -17,7 +17,7 @@ struct line { struct list_head link; unsigned int irq; int off, running; bool mi
 static LIST_HEAD(handlers);
 static LIST_HEAD(lines);
 static DEFINE_SPINLOCK(irq_lock);
-static unsigned int next_made_up = 1024; /* NT's numbers are smaller */
+static atomic_t next_made_up = ATOMIC_INIT(1024); /* NT's numbers are smaller */
 
 static struct line *line_get(unsigned int irq, bool make)
 {
@@ -36,7 +36,8 @@ out:
 
 static void late_fn(struct work_struct *w) { struct handler *h = container_of(w, struct handler, work); h->late(h->irq, h->dev); }
 
-/* At DISPATCH_LEVEL, one round at a time for each line. Returns how many handlers there are, 0 if the line is off. */
+/* At DISPATCH_LEVEL, one round at a time for each line. Returns how many handlers there are, 0 if the line is
+ * off, -1 if another processor is at it: that one goes round again for us. */
 static int line_run(struct line *l)
 {
 	struct handler *h;
@@ -44,9 +45,10 @@ static int line_run(struct line *l)
 	int count = 0;
 
 	spin_lock_irqsave(&irq_lock, f);
-	if (l->off || l->running) { l->missed = true; spin_unlock_irqrestore(&irq_lock, f); return 0; }
+	if (l->off || l->running) { count = l->running ? -1 : 0; l->missed = true; spin_unlock_irqrestore(&irq_lock, f); return count; }
 	l->running = 1;
 	do {
+		count = 0;
 		l->missed = false;
 		spin_unlock_irqrestore(&irq_lock, f);
 		/* free_irq() waits until running is 0 before it frees a handler, so the list is safe to walk */
@@ -76,7 +78,8 @@ static void mute(struct pci_dev *d, bool on)
 static void line_fire(struct line *l)
 {
 	unsigned long f;
-	bool heard = line_run(l);
+	int heard = line_run(l);
+	if (heard < 0) return;
 	spin_lock_irqsave(&irq_lock, f);
 	l->muted = !heard || l->off;
 	if (l->card && !l->muted) mute(l->card, false);
@@ -197,8 +200,7 @@ unsigned int irq_create_mapping_affinity(struct irq_domain *d, irq_hw_number_t h
 	unsigned int irq = 0;
 	mutex_lock(&d->mutex);
 	if ((l = domain_line(d, hw))) irq = l->irq;
-	else if ((l = line_get(next_made_up, true))) {
-		next_made_up++;
+	else if ((l = line_get(atomic_inc_return(&next_made_up), true))) {
 		if (!d->ops->map || !d->ops->map(d, l->irq, hw)) { l->hw = hw; smp_store_release(&l->domain, d); irq = l->irq; }
 	}
 	mutex_unlock(&d->mutex);
