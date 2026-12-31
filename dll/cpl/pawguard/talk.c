@@ -197,7 +197,7 @@ ReadEvents(PGUARD_EVENT Events, ULONG Max)
 }
 
 VOID
-NoteEvent(EVENT_KIND Kind, PCWSTR Name, PCWSTR Path)
+NoteEvent(EVENT_KIND Kind, ULONG Bark, PCWSTR Name, PCWSTR Path)
 {
     HANDLE hMutex = LockEvents();
     PGUARD_EVENT All;
@@ -212,7 +212,7 @@ NoteEvent(EVENT_KIND Kind, PCWSTR Name, PCWSTR Path)
         /* The same thing again moves to the top instead of filling the list */
         for (i = 0; i < Count; i++)
         {
-            if (All[i].Kind == (ULONG)Kind && !_wcsicmp(All[i].Path, Path))
+            if (All[i].Kind == (ULONG)Kind && All[i].Bark == Bark && !_wcsicmp(All[i].Path, Path))
                 break;
         }
         if (i == Count)
@@ -224,6 +224,7 @@ NoteEvent(EVENT_KIND Kind, PCWSTR Name, PCWSTR Path)
         MoveMemory(All + 1, All, i * sizeof(*All));
         ZeroMemory(All, sizeof(*All));
         All[0].Kind = Kind;
+        All[0].Bark = Bark;
         GetSystemTimeAsFileTime(&All[0].Time);
         StringCchCopyW(All[0].Name, _countof(All[0].Name), Name ? Name : L"");
         StringCchCopyW(All[0].Path, _countof(All[0].Path), Path);
@@ -240,88 +241,15 @@ NoteEvent(EVENT_KIND Kind, PCWSTR Name, PCWSTR Path)
 
 /* GOOD REASONS ***************************************************************/
 
-static
-BOOL
-IsOneOf(PCWSTR Name, const PCWSTR *List)
-{
-    for (; *List; List++)
-    {
-        if (!_wcsicmp(Name, *List))
-            return TRUE;
-    }
-    return FALSE;
-}
-
-static
-BOOL
-IsHidden(PCWSTR Path)
-{
-    DWORD dwAttributes = GetFileAttributesW(Path);
-    return dwAttributes != INVALID_FILE_ATTRIBUTES && (dwAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM));
-}
-
 UINT
 WhyOdd(PCWSTR Win32Path)
 {
-    static const PCWSTR Programs[] = { L".exe", L".scr", L".com", L".pif", L".bat", L".cmd", NULL };
-    static const PCWSTR Documents[] =
+    switch (PgWhyOdd(Win32Path))
     {
-        L".jpg", L".jpeg", L".png", L".gif", L".bmp", L".pdf", L".txt", L".rtf", L".doc", L".docx",
-        L".xls", L".xlsx", L".ppt", L".pptx", L".mp3", L".mp4", L".avi", L".mkv", L".zip", L".htm", L".html", NULL
-    };
-    static const PCWSTR SystemNames[] =
-    {
-        L"svchost.exe", L"lsass.exe", L"csrss.exe", L"smss.exe", L"services.exe", L"winlogon.exe",
-        L"explorer.exe", L"rundll32.exe", L"userinit.exe", L"spoolsv.exe", L"rpcss.exe", L"pawguard.exe", NULL
-    };
-    static const PCWSTR TempFolders[] =
-    {
-        L"\\temp\\", L"\\tmp\\", L"\\temporary internet files\\", L"\\recycler\\", L"\\$recycle.bin\\", NULL
-    };
-    WCHAR szWork[PAWFW_MAX_PATH], szWindows[MAX_PATH];
-    PCWSTR Name = FileName(Win32Path);
-    const PCWSTR *Folder;
-    PWSTR Dot;
-    UINT cch;
-
-    /* "photo.jpg.exe", also with blanks in between to push the end out of sight */
-    StringCchCopyW(szWork, _countof(szWork), Name);
-    Dot = wcsrchr(szWork, L'.');
-    if (Dot && IsOneOf(Dot, Programs))
-    {
-        do
-            *Dot = 0;
-        while (Dot > szWork && *--Dot == L' ');
-        Dot = wcsrchr(szWork, L'.');
-        if (Dot && IsOneOf(Dot, Documents))
-            return IDS_ODD_DISGUISE;
-    }
-
-    /* A PawOS name in the wrong folder */
-    cch = GetWindowsDirectoryW(szWindows, _countof(szWindows));
-    if (IsOneOf(Name, SystemNames) &&
-        (_wcsnicmp(Win32Path, szWindows, cch) || Win32Path[cch] != L'\\'))
-    {
-        return IDS_ODD_SYSTEM;
-    }
-
-    StringCchCopyW(szWork, _countof(szWork), Win32Path);
-    _wcslwr(szWork);
-    for (Folder = TempFolders; *Folder; Folder++)
-    {
-        if (wcsstr(szWork, *Folder))
-            return IDS_ODD_TEMP;
-    }
-
-    /* The file or its folder is hidden */
-    if (IsHidden(szWork))
-        return IDS_ODD_HIDDEN;
-    Dot = wcsrchr(szWork, L'\\');
-    if (Dot && Dot - szWork > 2)
-    {
-        *Dot = 0;
-        if (IsHidden(szWork))
-            return IDS_ODD_HIDDEN;
+        case PG_ODD_DISGUISE:   return IDS_ODD_DISGUISE;
+        case PG_ODD_SYSTEM:     return IDS_ODD_SYSTEM;
+        case PG_ODD_TEMP:       return IDS_ODD_TEMP;
+        case PG_ODD_HIDDEN:     return IDS_ODD_HIDDEN;
     }
     return 0;
 }

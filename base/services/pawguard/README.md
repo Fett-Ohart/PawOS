@@ -10,6 +10,7 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 | The gate: the kernel asks before it loads a program, a DLL or a driver | `ntoskrnl/mm/pawgate.c` | Programs start as always |
 | The door: holds the start until there is an answer | `drivers/filters/pawguard` | Programs start as always |
 | The checker: reads the file, compares, locks up | `base/services/pawguard` | The door lets everything through |
+| The guard dog: watches what programs do, and asks | `base/services/pawguard/dog.c` | Checking goes on |
 | The window and the corner card | `dll/cpl/pawguard` | Checking goes on, only silently |
 | What they say to each other | `sdk/include/reactos/drivers/pawguard` | |
 
@@ -61,3 +62,34 @@ never takes the keyboard, waits while something fills the whole screen, and igno
 - The wanted list isn't signed or encrypted yet.
 - On the live disc there is no place for the locker, so bad programs are stopped but stay where they are.
 - The window is in English only.
+
+## The guard dog
+
+It notices what a scanner can't: programs that act like trouble. It **never stops anything by itself**. It asks with a
+small card, and the user decides. The driver tells it about every program that starts; no program waits for that.
+
+It always watches for these (the "Guard dog" switch in the window turns it off):
+
+| It barks when | "Stop it" does |
+| --- | --- |
+| a program that pretends to be a document runs (`photo.jpg.exe`) | ends it and puts it into the locker |
+| a program with the name of a part of PawOS runs from another folder | the same |
+| a program for documents opens a command tool (`cmd`, PowerShell, script hosts and a few more) | closes the tool |
+| something odd set itself to start with PawOS: disguised, hidden, or in a folder for temporary files | takes it out, a copy stays under `...\Parameters\TakenOut` |
+
+"It's fine" is remembered under `...\Parameters\Fine`. Without an answer it doesn't ask again until the next start.
+
+**Learning habits** is off until the user turns it on. Then the dog notes which programs outside PawOS run, on how many
+days, and which of them open command tools. After 14 days it asks when a program that ran on at least 3 days opens such a
+tool for the first time. New programs and updates alone are never a reason to bark.
+
+Promises to the user, which every change has to keep:
+
+- The notes stay on this PC. `pawguard.exe` has no network code, and must not get any.
+- No contents of files or windows, no keys pressed, no websites, no times of the day.
+- The user sees all notes in the window and can erase one or all, from the disk too. They are plain text, in
+  `%SystemRoot%\PawGuard\Dog\notes.txt`, for administrators and the system only.
+
+What it doesn't do yet: it asks after the program has started, not before. It doesn't notice programs that change many
+files at once, shortcuts in the Startup folder, services, planned tasks, or batch files with a double name. Someone with
+administrator rights can turn it off, and that is everyone today.

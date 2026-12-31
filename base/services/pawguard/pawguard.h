@@ -22,6 +22,7 @@
 #include <ndk/rtlfuncs.h>
 
 #include <drivers/pawguard/pawguard.h>
+#include "odd.h"
 
 #define PG_HASH_SIZE    32
 #define PG_KEY          L"SYSTEM\\CurrentControlSet\\Services\\PawGuard\\Parameters"
@@ -32,6 +33,7 @@ typedef struct _PG_FINDING
     WCHAR Name[PAWGUARD_MAX_NAME];
     BYTE Hash[PG_HASH_SIZE];
     LONG Status;                    /* why it is unreadable */
+    BOOL bByHand;                   /* the user wants it locked up, the scanner needn't agree */
 } PG_FINDING, *PPG_FINDING;
 
 /* A file to look at: one of our own handles, or a program that waits at the door */
@@ -59,5 +61,23 @@ BOOL PgLockUp(PCWSTR Path, const PG_FINDING *Finding, PPAWGUARD_ITEM Item);
 DWORD PgGetLocked(ULONG Index, PPAWGUARD_ITEM Item);
 DWORD PgGiveBack(ULONGLONG Id);
 DWORD PgDeleteLocked(ULONGLONG Id);
+/* A folder in %SystemRoot%\PawGuard that only the system and administrators may open */
+BOOL PgPrivateFolder(PCWSTR Name, PWSTR Out, SIZE_T cchOut);
 HANDLE PgOpenNtPath(PCWSTR Path, ACCESS_MASK Access, ULONG Share, ULONG Disposition);
 VOID PgFriendlyPath(PCWSTR NtPath, PWSTR Out, SIZE_T cchOut);
+
+/* dog.c: the guard dog, watches what programs do */
+VOID PgInitDog(VOID);
+VOID PgSetDog(BOOL bOn);
+VOID PgSetLearn(BOOL bLearn);
+VOID PgDogStatus(PPAWGUARD_REPLY Reply);
+DWORD PgGetNote(ULONG Index, PPAWGUARD_ITEM Item);
+DWORD PgForgetNotes(PCWSTR Path);
+DWORD PgNextBark(PPAWGUARD_ITEM Item);
+DWORD PgAnswerBark(ULONGLONG Id, BOOL bStopIt, PPAWGUARD_ITEM Item);
+/* Not another word about this program */
+VOID PgItsFine(PCWSTR Path);
+
+/* service.c: numbers under PG_KEY */
+DWORD PgReadValue(PCWSTR Name, DWORD dwDefault);
+DWORD PgWriteValue(PCWSTR Name, DWORD dwValue);

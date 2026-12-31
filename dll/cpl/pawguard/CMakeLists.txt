@@ -8,6 +8,7 @@ add_library(guardcpl MODULE
     draw.c
     talk.c
     window.c
+    ${REACTOS_SOURCE_DIR}/base/services/pawguard/odd.c
     guard.rc
     ${CMAKE_CURRENT_BINARY_DIR}/guard.def)
 

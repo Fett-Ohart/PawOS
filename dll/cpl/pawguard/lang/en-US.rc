@@ -30,10 +30,10 @@ BEGIN
     IDS_SCANNER_TEXT "Looks at every program before it starts."
     IDS_SCANNER_LINK "What is locked up"
     IDS_DOG "Guard dog"
-    IDS_DOG_TEXT "Will learn what is normal on this PC and speak up when something isn't."
+    IDS_DOG_TEXT "Watches what programs do, and asks you when one acts like trouble."
     IDS_ON "On"
     IDS_OFF "Off"
-    IDS_LATER "Still a puppy"
+    IDS_DOG_LINK "What it knows"
 END
 
 STRINGTABLE
@@ -100,4 +100,50 @@ BEGIN
     IDS_LEVEL_LOW "Low threat"
     IDS_LEVEL_MEDIUM "Medium threat"
     IDS_LEVEL_SEVERE "Severe threat"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_DOG_PAGE "What the guard dog knows"
+    IDS_DOG_PAGE_SUB "Its notes stay on this PC. The dog never goes online."
+    IDS_LEARN "Learn my habits"
+    IDS_LEARN_SUB "Recommended. The dog learns which programs are normal here. When one you know does something it never did before, it asks you."
+    IDS_LEARN_OFF "Off. It only watches for the usual tricks."
+    IDS_LEARN_WAIT "Still learning. Days to go: %1"
+    IDS_LEARN_READY "It knows its way around now."
+    IDS_LEARN_DOG_OFF "The guard dog is off, so it isn't learning."
+    IDS_HOW "How does it work?"
+    IDS_HOW_CLOSE "Show its notes"
+    IDS_HOW_TITLE "How it works"
+    IDS_HOW_TEXT1 "It notes which programs run, on how many days, and which of them open command tools like cmd or PowerShell. It never looks at what you type, what is in your files, or which websites you visit."
+    IDS_HOW_TEXT2 "For the first two weeks it only listens. Then, when a program that ran on at least three days opens a command tool for the first time, you get a small card. It never stops anything by itself."
+    IDS_HOW_TEXT3 "With this off, it still watches for programs that pretend to be a document or a part of PawOS, documents that open command tools, and odd programs that set themselves to start with PawOS."
+    IDS_NOTES "Its notes"
+    IDS_NOTES_NONE "Nothing. It hasn't noted anything."
+    IDS_NOTE_SUB "Ran on %1 days, last on %2"
+    IDS_NOTE_SUB1 "Ran on one day, %2"
+    IDS_ERASE "Erase all notes"
+    IDS_ERASE_TITLE "Erase all notes?"
+    IDS_ERASE_SUB "The dog forgets everything it has learned about this PC. If learning is on, it starts over from today."
+    IDS_ERASE_KEEP "Keep them"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_BARK_DISGUISE "It's a program that pretends to be a picture or a document. It's running right now. Is it yours?"
+    IDS_BARK_SYSTEM "It has the name of a part of PawOS but isn't one. It's running right now. Is it yours?"
+    IDS_BARK_DOCUMENT "Programs for documents hardly ever do that, but dangerous documents do. Did you ask for it?"
+    IDS_BARK_HABIT "It never did that on this PC before. Did you ask for it?"
+    IDS_BARK_AUTOSTART "It set itself to start together with PawOS, and it's hidden, disguised or in a folder for temporary files."
+    IDS_BARK_TOOL "%1 opened a command tool"
+    IDS_BARK_FINE "It's fine"
+    IDS_BARK_LOCK "Lock it up"
+    IDS_BARK_CLOSE "Close the tool"
+    IDS_BARK_TAKE_OUT "Don't let it"
+    IDS_EV_BARK "The dog barked at %1"
+    1183 "It pretends to be a picture or a document"
+    1184 "It has the name of a part of PawOS but isn't one"
+    1185 "It opened a command tool"
+    1186 "It opened a command tool for the first time"
+    1187 "It set itself to start with PawOS"
 END

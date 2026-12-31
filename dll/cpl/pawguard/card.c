@@ -25,11 +25,16 @@ typedef enum _CARD_ACTION
     CardKeepOut,
     CardCheck,
     CardDetails,
+    CardFine,
+    CardStopIt,
 } CARD_ACTION;
 
 typedef struct _CARD
 {
     UINT idWhy;                     /* a program that looks odd, else a caught file */
+    ULONG Bark;                     /* the guard dog asks, PAWGUARD_BARK_ */
+    ULONGLONG BarkId;
+    BOOL bFailed;
     ULONG Level;
     ULONG Done;
     WCHAR Name[PAWGUARD_MAX_NAME];
@@ -82,7 +87,14 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     PCWSTR Title, Sub;
     int y = CARD_PAD, cy;
 
-    if (Card->idWhy)
+    if (Card->Bark)
+    {
+        BOOL bTool = Card->Bark == PAWGUARD_BARK_DOCUMENT || Card->Bark == PAWGUARD_BARK_HABIT;
+
+        Title = Words(bTool ? IDS_BARK_TOOL : IDS_CARD_ODD, bTool ? Card->Name : FileName(Card->Path), NULL);
+        Sub = Words(Card->bFailed ? IDS_FAILED : IDS_BARK + Card->Bark, NULL, NULL);
+    }
+    else if (Card->idWhy)
     {
         FriendlyPath(Card->Path, szPath, _countof(szPath));
         Title = Words(IDS_CARD_ODD, FileName(szPath), NULL);
@@ -98,7 +110,7 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     SpotCount = 0;
     if (bDraw)
     {
-        DrawPicture(Canvas, CARD_PAD, CARD_PAD, Card->idWhy ? IDP_APP : IDP_SHIELD, 44);
+        DrawPicture(Canvas, CARD_PAD, CARD_PAD, Card->Bark ? IDP_DOG : Card->idWhy ? IDP_APP : IDP_SHIELD, 44);
         CardButton(Canvas, CARD_CX - 34, 10, 24, 22, 0, LookClose, CardClose);
     }
     cy = WordsHeight(Canvas->hdc, cxText, Title, FontHead);
@@ -116,7 +128,7 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     }
     y += cy + 12;
 
-    if (!Card->idWhy)
+    if (!Card->idWhy && !Card->Bark)
     {
         /* Three small bars: how bad it was */
         static const UINT Levels[] = { IDS_LEVEL_TEST, IDS_LEVEL_LOW, IDS_LEVEL_MEDIUM, IDS_LEVEL_SEVERE };
@@ -153,7 +165,20 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
         }
     }
 
-    if (Card->idWhy || Card->Level == PAWGUARD_LEVEL_SEVERE)
+    if (Card->Bark)
+    {
+        int cx = (CARD_CX - 2 * CARD_PAD - 9) / 2;
+        UINT idStop = Card->Bark <= PAWGUARD_BARK_SYSTEM ? IDS_BARK_LOCK :
+                      Card->Bark == PAWGUARD_BARK_AUTOSTART ? IDS_BARK_TAKE_OUT : IDS_BARK_CLOSE;
+
+        if (bDraw)
+        {
+            CardButton(Canvas, CARD_PAD, y, cx, 34, IDS_BARK_FINE, LookPlain, CardFine);
+            CardButton(Canvas, CARD_PAD + cx + 9, y, cx, 34, idStop, LookMain, CardStopIt);
+        }
+        y += 34;
+    }
+    else if (Card->idWhy || Card->Level == PAWGUARD_LEVEL_SEVERE)
     {
         int cx = (CARD_CX - 2 * CARD_PAD - 9) / 2;
 
@@ -253,7 +278,7 @@ ShowNextCard(HWND hwnd)
         SetTimer(hwnd, TIMER_SLIDE, 15, NULL);
 
         /* Good news goes away by itself. A question and a severe one stay. */
-        if (!Cards[0].idWhy && Cards[0].Level < PAWGUARD_LEVEL_SEVERE)
+        if (!Cards[0].idWhy && !Cards[0].Bark && Cards[0].Level < PAWGUARD_LEVEL_SEVERE)
             SetTimer(hwnd, TIMER_AWAY, 9000, NULL);
     }
     ReleaseDC(NULL, hdcScreen);
@@ -294,6 +319,23 @@ CardPressed(HWND hwnd, CARD_ACTION Action)
             OpenGuardWindow(Action == CardCheck);
             break;
 
+        case CardFine:
+        case CardStopIt:
+        {
+            static PAWGUARD_REPLY Reply;
+
+            if (GuardCall(PawGuardAnswerBark, Action == CardStopIt, Cards[0].BarkId, NULL, &Reply) != ERROR_SUCCESS)
+            {
+                /* It may work on the second try, and the small x still closes the card */
+                Cards[0].bFailed = TRUE;
+                InvalidateRect(hwnd, NULL, FALSE);
+                return;
+            }
+            if (Reply.Item.Id)
+                NoteEvent(EventLocked, 0, Reply.Item.Name, Reply.Item.Path);
+            break;
+        }
+
         case CardClose:
             break;
     }
@@ -313,7 +355,7 @@ Listen(VOID)
     while (FirewallCall(IOCTL_PAWFW_NEXT_QUESTION, NULL, 0, &Question, sizeof(Question)))
     {
         /* Ordinary programs get a quiet line in the window. The visitor stays outside anyway. */
-        NoteEvent(EventVisitor, NULL, Question.Program);
+        NoteEvent(EventVisitor, 0, NULL, Question.Program);
         ZeroMemory(&Card, sizeof(Card));
         FriendlyPath(Question.Program, szPath, _countof(szPath));
         Card.idWhy = WhyOdd(szPath);
@@ -330,10 +372,25 @@ Listen(VOID)
     {
         BOOL bLocked = Reply.Item.Done == PAWGUARD_DONE_LOCKED;
 
-        NoteEvent(bLocked ? EventLocked : EventStopped, Reply.Item.Name, Reply.Item.Path);
+        NoteEvent(bLocked ? EventLocked : EventStopped, 0, Reply.Item.Name, Reply.Item.Path);
         ZeroMemory(&Card, sizeof(Card));
         Card.Level = Reply.Item.Level;
         Card.Done = Reply.Item.Done;
+        StringCchCopyW(Card.Name, _countof(Card.Name), Reply.Item.Name);
+        StringCchCopyW(Card.Path, _countof(Card.Path), Reply.Item.Path);
+        AddCard(&Card);
+    }
+
+    while (GuardCall(PawGuardNextBark, 0, 0, NULL, &Reply) == ERROR_SUCCESS)
+    {
+        BOOL bTool = Reply.Item.Level == PAWGUARD_BARK_DOCUMENT || Reply.Item.Level == PAWGUARD_BARK_HABIT;
+
+        if (Reply.Item.Level < PAWGUARD_BARK_DISGUISE || Reply.Item.Level > PAWGUARD_BARK_AUTOSTART)
+            continue;
+        NoteEvent(EventBark, Reply.Item.Level, Reply.Item.Name, bTool ? Reply.Item.Name : Reply.Item.Path);
+        ZeroMemory(&Card, sizeof(Card));
+        Card.Bark = Reply.Item.Level;
+        Card.BarkId = Reply.Item.Id;
         StringCchCopyW(Card.Name, _countof(Card.Name), Reply.Item.Name);
         StringCchCopyW(Card.Path, _countof(Card.Path), Reply.Item.Path);
         AddCard(&Card);

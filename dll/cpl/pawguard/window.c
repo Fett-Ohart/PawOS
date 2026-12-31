@@ -26,9 +26,11 @@ typedef enum _PAGE
     PageHome,
     PageVisitors,
     PageLocker,
+    PageDog,
     PageAskFirewall,        /* really turn it off? */
     PageAskScanner,
     PageAskBack,            /* really give it back? */
+    PageAskErase,
 } PAGE;
 
 typedef enum _ACTION
@@ -49,6 +51,13 @@ typedef enum _ACTION
     ActAskBack,
     ActGiveBack,
     ActDelete,
+    ActDog,
+    ActDogPage,
+    ActLearn,
+    ActHow,                 /* the long explanation, or the notes */
+    ActForgetNote,
+    ActAskErase,
+    ActErase,
     ActMore,                /* the next part of a long list */
 } ACTION;
 
@@ -59,7 +68,9 @@ typedef struct _WINDOW_DATA
     int Rows, Shown;        /* in the list on this page, and how many of them fit */
 
     /* 0 off, 1 on, -1 can't be reached */
-    int Firewall, Scanner;
+    int Firewall, Scanner, Dog;
+    BOOL bLearn, bHow;
+    ULONG LearnDays;
     PAWGUARD_ITEM Chosen;
     BOOL bFailed;           /* the last thing didn't work */
 
@@ -247,13 +258,12 @@ Tile(PWINDOW_DATA pData, PCANVAS Canvas, int Column, UINT idPicture, UINT idName
     DrawPicture(Canvas, x, y, idPicture, 52);
     Say(Canvas, x + 64, y + 3, cx - 112, 24, Words(idName, NULL, NULL), FontHead, COLOR_WHITE, ONE_LINE);
     Say(Canvas, x + 64, y + 27, cx - 64, 18,
-        Words(ActSwitch == ActNone ? IDS_LATER : State == 1 ? IDS_ON : IDS_OFF, NULL, NULL),
-        FontBold, State == 1 ? 0x6FF5E6 : ActSwitch == ActNone ? COLOR_SOFT : COLOR_AMBER, ONE_LINE);
-    if (ActSwitch != ActNone && State >= 0)
+        Words(State == 1 ? IDS_ON : IDS_OFF, NULL, NULL),
+        FontBold, State == 1 ? 0x6FF5E6 : COLOR_AMBER, ONE_LINE);
+    if (State >= 0)
         Button(pData, Canvas, x + cx - 44, y + 5, 44, 24, L"", State ? LookSwitchOn : LookSwitchOff, ActSwitch, 0);
     Say(Canvas, x, y + 62, cx, 56, Words(idText, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
-    if (idLink)
-        Button(pData, Canvas, x, y + 124, cx, 20, Words(idLink, NULL, NULL), LookLink, ActLink, 0);
+    Button(pData, Canvas, x, y + 124, cx, 20, Words(idLink, NULL, NULL), LookLink, ActLink, 0);
 }
 
 static
@@ -304,7 +314,7 @@ DrawLately(PWINDOW_DATA pData, PCANVAS Canvas)
     {
         PGUARD_EVENT Event = &Events[i];
         PCWSTR Name = FileName(Event->Path), Title, Sub;
-        BOOL bVisitor = Event->Kind == EventVisitor;
+        BOOL bVisitor = Event->Kind == EventVisitor, bBark = Event->Kind == EventBark;
         ULONG Decision = bVisitor ? FirewallDecision(Event->Path) : 0;
         WCHAR szWhen[32] = L"";
 
@@ -313,12 +323,17 @@ DrawLately(PWINDOW_DATA pData, PCANVAS Canvas)
             Title = Words(IDS_EV_VISITOR, Name, NULL);
             Sub = Words(Decision == PAWFW_ALLOW ? IDS_EV_LET_IN : IDS_EV_KEPT_OUT, NULL, NULL);
         }
+        else if (bBark)
+        {
+            Title = Words(IDS_EV_BARK, Name, NULL);
+            Sub = Words(IDS_EV_BARK_SUB + Event->Bark, NULL, NULL);
+        }
         else
         {
             Title = Words(Event->Kind == EventLocked ? IDS_EV_LOCKED : IDS_EV_STOPPED, Name, NULL);
             Sub = Words(Event->Kind == EventLocked ? IDS_EV_LOCKED_SUB : IDS_EV_STOPPED_SUB, Event->Name, NULL);
         }
-        DrawPicture(Canvas, EDGE, y + 4, bVisitor ? IDP_APP : IDP_SHIELD, 40);
+        DrawPicture(Canvas, EDGE, y + 4, bVisitor ? IDP_APP : bBark ? IDP_DOG_SMALL : IDP_SHIELD, 40);
         Say(Canvas, EDGE + 52, y + 5, 390, 19, Title, FontBold, COLOR_WHITE, ONE_LINE);
         Say(Canvas, EDGE + 52, y + 23, 390, 18, Sub, FontText, COLOR_SOFT, ONE_LINE);
         if (bVisitor)
@@ -393,7 +408,8 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
          ActFirewall, IDS_FIREWALL_LINK, ActVisitors);
     Tile(pData, Canvas, 1, IDP_SCAN, IDS_SCANNER, IDS_SCANNER_TEXT, pData->Scanner,
          ActScanner, IDS_SCANNER_LINK, ActLocker);
-    Tile(pData, Canvas, 2, IDP_DOG, IDS_DOG, IDS_DOG_TEXT, 0, ActNone, 0, ActNone);
+    Tile(pData, Canvas, 2, IDP_DOG, IDS_DOG, IDS_DOG_TEXT, pData->Dog,
+         ActDog, IDS_DOG_LINK, ActDogPage);
     DrawLately(pData, Canvas);
 }
 
@@ -473,6 +489,83 @@ DrawLocker(PWINDOW_DATA pData, PCANVAS Canvas)
     Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
 }
 
+static
+VOID
+DrawDog(PWINDOW_DATA pData, PCANVAS Canvas)
+{
+    static PAWGUARD_REPLY Reply;
+    WCHAR szNumber[16], szDay[32];
+    SYSTEMTIME st;
+    PCWSTR Text;
+    DWORD Color = COLOR_WHITE;
+    ULONG Index;
+    int y = 252, Shown = 0, cx;
+
+    DrawPageTop(pData, Canvas, IDP_DOG, Words(IDS_DOG_PAGE, NULL, NULL), Words(IDS_DOG_PAGE_SUB, NULL, NULL));
+
+    Say(Canvas, EDGE + 62, 100, 400, 24, Words(IDS_LEARN, NULL, NULL), FontHead, COLOR_WHITE, ONE_LINE);
+    Say(Canvas, EDGE + 62, 127, 540, 40, Words(IDS_LEARN_SUB, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+    if (pData->Dog >= 0)
+        Button(pData, Canvas, WINDOW_CX - EDGE - 44, 102, 44, 24, L"", pData->bLearn ? LookSwitchOn : LookSwitchOff, ActLearn, 0);
+    StringCchPrintfW(szNumber, _countof(szNumber), L"%lu", pData->LearnDays);
+    if (!pData->bLearn)
+        Text = Words(IDS_LEARN_OFF, NULL, NULL);
+    else if (pData->Dog != 1)
+        Text = Words(IDS_LEARN_DOG_OFF, NULL, NULL), Color = COLOR_AMBER;
+    else
+        Text = Words(pData->LearnDays ? IDS_LEARN_WAIT : IDS_LEARN_READY, szNumber, NULL);
+    Say(Canvas, EDGE + 62, 172, 440, 20, Text, FontBold, Color, ONE_LINE);
+    Text = Words(pData->bHow ? IDS_HOW_CLOSE : IDS_HOW, NULL, NULL);
+    cx = WordsWidth(Canvas->hdc, Text, FontBold);
+    Button(pData, Canvas, WINDOW_CX - EDGE - cx, 172, cx + 4, 20, Text, LookLink, ActHow, 0);
+
+    pData->Rows = pData->Shown = 0;
+    if (pData->bHow)
+    {
+        Heading(Canvas, 212, 640, Words(IDS_HOW_TITLE, NULL, NULL));
+        Say(Canvas, EDGE, 244, 680, 40, Words(IDS_HOW_TEXT1, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        Say(Canvas, EDGE, 302, 680, 40, Words(IDS_HOW_TEXT2, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        Say(Canvas, EDGE, 360, 680, 40, Words(IDS_HOW_TEXT3, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+    }
+    else
+    {
+        Heading(Canvas, 212, 640, Words(IDS_NOTES, NULL, NULL));
+        for (Index = 0; Index < 5000; Index++)
+        {
+            /* Behind the visible ones, only ask if there is one more */
+            if ((int)Index >= pData->Scroll && y + ROW_CY > WINDOW_CY - 56)
+            {
+                if (GuardCall(PawGuardGetNote, Index, 0, NULL, &Reply) == ERROR_SUCCESS)
+                    Index++;
+                break;
+            }
+            if ((int)Index < pData->Scroll)
+                continue;
+            if (GuardCall(PawGuardGetNote, Index, 0, NULL, &Reply) != ERROR_SUCCESS)
+                break;
+
+            FileTimeToSystemTime((PFILETIME)&Reply.Item.Time, &st);
+            szDay[0] = 0;
+            GetDateFormatW(LOCALE_USER_DEFAULT, 0, &st, L"MMM d", szDay, _countof(szDay));
+            StringCchPrintfW(szNumber, _countof(szNumber), L"%lu", Reply.Item.Level);
+            DrawPicture(Canvas, EDGE, y + 4, IDP_APP, 40);
+            Say(Canvas, EDGE + 52, y + 5, 520, 19, FileName(Reply.Item.Path), FontBold, COLOR_WHITE, ONE_LINE);
+            Say(Canvas, EDGE + 52, y + 23, 520, 18, Words(Reply.Item.Level == 1 ? IDS_NOTE_SUB1 : IDS_NOTE_SUB, szNumber, szDay),
+                FontText, COLOR_SOFT, ONE_LINE);
+            Button(pData, Canvas, WINDOW_CX - EDGE - 96, y + 9, 96, 28, Words(IDS_FORGET, NULL, NULL), LookPlain, ActForgetNote, Index);
+            y += ROW_CY;
+            Shown++;
+        }
+        pData->Rows = Index;
+        MoreLink(pData, Canvas, WINDOW_CY - 46, Shown);
+        if (!Shown && !pData->Scroll)
+            Say(Canvas, EDGE, y, 600, 24, Words(IDS_NOTES_NONE, NULL, NULL), FontText, COLOR_SOFT, ONE_LINE);
+        else
+            Button(pData, Canvas, EDGE + 122, WINDOW_CY - 50, 150, 34, Words(IDS_ERASE, NULL, NULL), LookPlain, ActAskErase, 0);
+    }
+    Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
+}
+
 /* A question in the middle of the window. The safe answer is the teal one, and Enter gives it. */
 static
 VOID
@@ -496,6 +589,16 @@ DrawQuestion(PWINDOW_DATA pData, PCANVAS Canvas)
         Sub = Words(IDS_OFF_SCANNER_SUB, NULL, NULL);
         Yes = Words(IDS_TURN_OFF, NULL, NULL);
         ActYes = ActScannerOff;
+    }
+    else if (pData->Page == PageAskErase)
+    {
+        idPicture = IDP_DOG;
+        idNo = IDS_ERASE_KEEP;
+        Title = Words(IDS_ERASE_TITLE, NULL, NULL);
+        Sub = Words(IDS_ERASE_SUB, NULL, NULL);
+        Yes = Words(IDS_ERASE, NULL, NULL);
+        ActYes = ActErase;
+        ActNo = ActDogPage;
     }
     else
     {
@@ -534,6 +637,7 @@ PaintWindow(HWND hwnd, PWINDOW_DATA pData)
             case PageHome:      DrawHome(pData, &Canvas); break;
             case PageVisitors:  DrawVisitors(pData, &Canvas); break;
             case PageLocker:    DrawLocker(pData, &Canvas); break;
+            case PageDog:       DrawDog(pData, &Canvas); break;
             default:            DrawQuestion(pData, &Canvas); break;
         }
         BitBlt(hdc, 0, 0, WINDOW_CX, WINDOW_CY, Canvas.hdc, 0, 0, SRCCOPY);
@@ -554,9 +658,14 @@ LookAgain(HWND hwnd, PWINDOW_DATA pData)
     pData->Firewall = -1;
     if (FirewallCall(IOCTL_PAWFW_GET_STATUS, NULL, 0, &Status, sizeof(Status)))
         pData->Firewall = Status.Enabled ? 1 : 0;
-    pData->Scanner = -1;
+    pData->Scanner = pData->Dog = -1;
     if (GuardCall(PawGuardStatus, 0, 0, NULL, &Reply) == ERROR_SUCCESS)
+    {
         pData->Scanner = Reply.Status.Enabled ? 1 : 0;
+        pData->Dog = Reply.Status.Dog ? 1 : 0;
+        pData->bLearn = Reply.Status.Learn != 0;
+        pData->LearnDays = Reply.Status.LearnDays;
+    }
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
@@ -645,6 +754,43 @@ Press(HWND hwnd, PWINDOW_DATA pData, ACTION Action, int Index)
 
         case ActLocker:
             GoTo(pData, PageLocker);
+            break;
+
+        case ActDog:
+            bOk = GuardCall(PawGuardSetDog, pData->Dog != 1, 0, NULL, &Reply) == ERROR_SUCCESS;
+            break;
+
+        case ActDogPage:
+            pData->bHow = FALSE;
+            GoTo(pData, PageDog);
+            break;
+
+        case ActLearn:
+            bOk = GuardCall(PawGuardSetLearn, !pData->bLearn, 0, NULL, &Reply) == ERROR_SUCCESS;
+            break;
+
+        case ActHow:
+            pData->bHow = !pData->bHow;
+            pData->Scroll = 0;
+            break;
+
+        case ActForgetNote:
+            bOk = GuardCall(PawGuardGetNote, Index, 0, NULL, &Reply) == ERROR_SUCCESS;
+            if (bOk)
+            {
+                pData->Chosen = Reply.Item;
+                bOk = GuardCall(PawGuardForgetNotes, 0, 0, pData->Chosen.Path, &Reply) == ERROR_SUCCESS;
+            }
+            pData->Scroll = 0;
+            break;
+
+        case ActAskErase:
+            GoTo(pData, PageAskErase);
+            break;
+
+        case ActErase:
+            bOk = GuardCall(PawGuardForgetNotes, 0, 0, NULL, &Reply) == ERROR_SUCCESS;
+            GoTo(pData, PageDog);
             break;
 
         case ActHome:
@@ -753,7 +899,8 @@ KeyPressed(HWND hwnd, PWINDOW_DATA pData, WPARAM wKey)
             if (pData->Page == PageHome)
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             else
-                GoTo(pData, pData->Page == PageAskBack ? PageLocker : PageHome);
+                GoTo(pData, pData->Page == PageAskBack ? PageLocker :
+                            pData->Page == PageAskErase ? PageDog : PageHome);
             break;
 
         default:

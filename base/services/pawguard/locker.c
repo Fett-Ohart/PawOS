@@ -75,9 +75,8 @@ PgFriendlyPath(PCWSTR NtPath, PWSTR Out, SIZE_T cchOut)
 }
 
 BOOL
-PgInitLocker(VOID)
+PgPrivateFolder(PCWSTR Name, PWSTR Out, SIZE_T cchOut)
 {
-    /* The folder and everything in it is for the system and administrators only */
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
     SECURITY_DESCRIPTOR sd;
     SID_IDENTIFIER_AUTHORITY Authority = { SECURITY_NT_AUTHORITY };
@@ -86,12 +85,11 @@ PgInitLocker(VOID)
     PSID pSystem = NULL, pAdmins = NULL;
     const DWORD dwInherit = CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE;
 
-    InitializeCriticalSection(&LockerLock);
-
-    GetWindowsDirectoryW(szLocker, _countof(szLocker));
-    StringCchCatW(szLocker, _countof(szLocker), L"\\PawGuard");
-    CreateDirectoryW(szLocker, NULL);
-    StringCchCatW(szLocker, _countof(szLocker), L"\\Locker");
+    GetWindowsDirectoryW(Out, (UINT)cchOut);
+    StringCchCatW(Out, cchOut, L"\\PawGuard");
+    CreateDirectoryW(Out, NULL);
+    StringCchCatW(Out, cchOut, L"\\");
+    StringCchCatW(Out, cchOut, Name);
 
     if (AllocateAndInitializeSid(&Authority, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &pSystem) &&
         AllocateAndInitializeSid(&Authority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
@@ -104,10 +102,17 @@ PgInitLocker(VOID)
     {
         sa.lpSecurityDescriptor = &sd;
     }
-    CreateDirectoryW(szLocker, sa.lpSecurityDescriptor ? &sa : NULL);
+    CreateDirectoryW(Out, sa.lpSecurityDescriptor ? &sa : NULL);
     if (pSystem) FreeSid(pSystem);
     if (pAdmins) FreeSid(pAdmins);
-    return GetFileAttributesW(szLocker) != INVALID_FILE_ATTRIBUTES;
+    return GetFileAttributesW(Out) != INVALID_FILE_ATTRIBUTES;
+}
+
+BOOL
+PgInitLocker(VOID)
+{
+    InitializeCriticalSection(&LockerLock);
+    return PgPrivateFolder(L"Locker", szLocker, _countof(szLocker));
 }
 
 static
@@ -169,7 +174,7 @@ PgLockUp(PCWSTR Path, const PG_FINDING *Finding, PPAWGUARD_ITEM Item)
     FILETIME ft;
     DWORD cb;
     BOOL bOk = FALSE;
-    ULONG Try;
+    ULONG Try, Verdict;
 
     ZeroMemory(Item, sizeof(*Item));
     GetSystemTimeAsFileTime(&ft);
@@ -199,7 +204,8 @@ PgLockUp(PCWSTR Path, const PG_FINDING *Finding, PPAWGUARD_ITEM Item)
 
     /* It has to be the same file, not one that took its place meanwhile */
     if (Header &&
-        PgScan(&Source, &Again) == PAWGUARD_VERDICT_BAD &&
+        ((Verdict = PgScan(&Source, &Again)) == PAWGUARD_VERDICT_BAD ||
+         (Finding->bByHand && Verdict == PAWGUARD_VERDICT_CLEAN)) &&
         !memcmp(Again.Hash, Finding->Hash, PG_HASH_SIZE) &&
         RtlGenRandom((PVOID)&Item->Id, sizeof(Item->Id)) &&
         RtlGenRandom(Header->Pattern, sizeof(Header->Pattern)))
@@ -352,7 +358,10 @@ PgGiveBack(ULONGLONG Id)
         }
         CloseHandle(hLocker);
         if (dwError == ERROR_SUCCESS)
+        {
             DeleteFileW(szLockerFile);
+            PgItsFine(Header->Item.Path);
+        }
     }
     LeaveCriticalSection(&LockerLock);
     HeapFree(GetProcessHeap(), 0, Header);

@@ -24,6 +24,7 @@
 #include <drivers/pawguard/pawguard.h>
 
 #include "resource.h"
+#include "../../../base/services/pawguard/odd.h"
 
 extern HINSTANCE hApplet;
 
@@ -114,12 +115,13 @@ typedef enum _EVENT_KIND
     EventVisitor,
     EventLocked,
     EventStopped,
+    EventBark,
 } EVENT_KIND;
 
 typedef struct _GUARD_EVENT
 {
     ULONG Kind;
-    ULONG Reserved;
+    ULONG Bark;                     /* PAWGUARD_BARK_ */
     FILETIME Time;
     WCHAR Name[PAWGUARD_MAX_NAME];  /* what a bad file is called */
     WCHAR Path[PAWFW_MAX_PATH];     /* visitors: NT path, else Win32 path */
@@ -127,7 +129,7 @@ typedef struct _GUARD_EVENT
 
 #define MAX_EVENTS  12
 
-VOID NoteEvent(EVENT_KIND Kind, PCWSTR Name, PCWSTR Path);
+VOID NoteEvent(EVENT_KIND Kind, ULONG Bark, PCWSTR Name, PCWSTR Path);
 /* Newest first */
 ULONG ReadEvents(PGUARD_EVENT Events, ULONG Max);
 

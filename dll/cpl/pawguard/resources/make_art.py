@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 PICTURES = [('shield', 'shield_big', 96), ('shield', 'shield', 44), ('web', 'net', 46), ('docs', 'scan', 46),
-            ('help', 'dog', 46), ('games', 'app', 40)]
+            ('help', 'dog', 46), ('help', 'dog_small', 38), ('games', 'app', 40)]
 
 for source, name, size in PICTURES:
     image = Image.open(f'{sys.argv[1]}/moon_{source}.png').convert('RGBA')

@@ -19,6 +19,7 @@ IDP_NET RCDATA "resources/net.bin"
 IDP_SCAN RCDATA "resources/scan.bin"
 IDP_DOG RCDATA "resources/dog.bin"
 IDP_APP RCDATA "resources/app.bin"
+IDP_DOG_SMALL RCDATA "resources/dog_small.bin"
 
 #include <reactos/manifest_hosted.rc>
 

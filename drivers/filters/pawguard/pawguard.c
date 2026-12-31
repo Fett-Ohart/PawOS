@@ -22,6 +22,20 @@ ObSetSecurityObjectByPointer(
     _In_ SECURITY_INFORMATION SecurityInformation,
     _In_ PSECURITY_DESCRIPTOR SecurityDescriptor);
 
+NTSYSAPI
+NTSTATUS
+NTAPI
+ZwQueryInformationProcess(
+    _In_ HANDLE ProcessHandle,
+    _In_ PROCESSINFOCLASS ProcessInformationClass,
+    _Out_ PVOID ProcessInformation,
+    _In_ ULONG ProcessInformationLength,
+    _Out_opt_ PULONG ReturnLength);
+
+#ifndef PROCESS_QUERY_INFORMATION
+#define PROCESS_QUERY_INFORMATION   0x0400
+#endif
+
 #define PG_TAG              'drGP'
 #define PG_ANSWER_SECONDS   20
 
@@ -47,6 +61,19 @@ static ULONGLONG PgNextId;
 static PEPROCESS PgChecker;         /* only compared, never used */
 static ULONG PgCheckerHandles;
 static PAWGUARD_COUNTS PgCounts;
+
+/* Programs that started, until the guard dog takes them */
+#define PG_MAX_STARTS       64
+typedef struct _PG_START
+{
+    LIST_ENTRY Link;
+    PAWGUARD_START Start;
+} PG_START, *PPG_START;
+
+static LIST_ENTRY PgStarts;
+static ULONG PgStartCount;
+static ULONG PgDogHandles;
+static KSEMAPHORE PgStartWork;
 
 /* THE DOOR *******************************************************************/
 
@@ -334,6 +361,157 @@ PgRead(
     return Status;
 }
 
+/* THE GUARD DOG'S SIDE *******************************************************/
+
+static
+VOID
+PgGetProcessPath(
+    _In_ PEPROCESS Process,
+    _Out_writes_(PAWGUARD_MAX_PATH) PWCHAR Path)
+{
+    ULONG Length = sizeof(UNICODE_STRING) + PAWGUARD_MAX_PATH * sizeof(WCHAR);
+    PUNICODE_STRING Name;
+    HANDLE Handle;
+
+    if (!NT_SUCCESS(ObOpenObjectByPointer(Process, OBJ_KERNEL_HANDLE, NULL, PROCESS_QUERY_INFORMATION,
+                                          *PsProcessType, KernelMode, &Handle)))
+    {
+        return;
+    }
+    Name = ExAllocatePoolWithTag(PagedPool, Length, PG_TAG);
+    if (Name != NULL)
+    {
+        if (NT_SUCCESS(ZwQueryInformationProcess(Handle, ProcessImageFileName, Name, Length, &Length)) &&
+            Name->Length < PAWGUARD_MAX_PATH * sizeof(WCHAR))
+        {
+            RtlCopyMemory(Path, Name->Buffer, Name->Length);
+        }
+        ExFreePoolWithTag(Name, PG_TAG);
+    }
+    ZwClose(Handle);
+}
+
+/* Only takes notes. The program that starts doesn't wait for the dog. */
+static
+VOID
+NTAPI
+PgProcessNotify(
+    _In_ HANDLE ParentId,
+    _In_ HANDLE ProcessId,
+    _In_ BOOLEAN Create)
+{
+    PEPROCESS Process;
+    BOOLEAN Kept = FALSE;
+    PPG_START New;
+
+    if (!Create || PgDogHandles == 0)
+        return;
+
+    New = ExAllocatePoolWithTag(PagedPool, sizeof(*New), PG_TAG);
+    if (New == NULL)
+        return;
+    RtlZeroMemory(New, sizeof(*New));
+    New->Start.ProcessId = HandleToUlong(ProcessId);
+    New->Start.ParentId = HandleToUlong(ParentId);
+    if (NT_SUCCESS(PsLookupProcessByProcessId(ProcessId, &Process)))
+    {
+        New->Start.Time = PsGetProcessCreateTimeQuadPart(Process);
+        PgGetProcessPath(Process, New->Start.Path);
+        ObDereferenceObject(Process);
+    }
+    if (NT_SUCCESS(PsLookupProcessByProcessId(ParentId, &Process)))
+    {
+        PgGetProcessPath(Process, New->Start.Parent);
+        ObDereferenceObject(Process);
+    }
+
+    ExAcquireFastMutex(&PgLock);
+    if (PgDogHandles != 0 && PgStartCount < PG_MAX_STARTS && New->Start.Path[0] != 0)
+    {
+        InsertTailList(&PgStarts, &New->Link);
+        PgStartCount++;
+        Kept = TRUE;
+    }
+    ExReleaseFastMutex(&PgLock);
+
+    if (Kept)
+        KeReleaseSemaphore(&PgStartWork, IO_NO_INCREMENT, 1, FALSE);
+    else
+        ExFreePoolWithTag(New, PG_TAG);
+}
+
+static
+PPG_START
+PgTakeStart(VOID)
+{
+    PPG_START Start = NULL;
+
+    ExAcquireFastMutex(&PgLock);
+    if (!IsListEmpty(&PgStarts))
+    {
+        Start = CONTAINING_RECORD(RemoveHeadList(&PgStarts), PG_START, Link);
+        PgStartCount--;
+    }
+    ExReleaseFastMutex(&PgLock);
+    return Start;
+}
+
+/* Taking FsContext2 signs a handle up, and closing it signs it off */
+static
+NTSTATUS
+PgNextStart(
+    _In_ PFILE_OBJECT Handle,
+    _Out_ PPAWGUARD_START Out,
+    _Out_ PULONG_PTR Information)
+{
+    LARGE_INTEGER Timeout;
+    PPG_START Start;
+    NTSTATUS Status;
+
+    ExAcquireFastMutex(&PgLock);
+    if (Handle->FsContext2 == NULL)
+    {
+        Handle->FsContext2 = Handle;
+        PgDogHandles++;
+    }
+    ExReleaseFastMutex(&PgLock);
+
+    Timeout.QuadPart = -10000000;
+    Status = KeWaitForSingleObject(&PgStartWork, UserRequest, UserMode, FALSE, &Timeout);
+    if (Status != STATUS_SUCCESS)
+        return Status == STATUS_TIMEOUT ? STATUS_SUCCESS : Status;
+
+    Start = PgTakeStart();
+    if (Start != NULL)
+    {
+        *Out = Start->Start;
+        *Information = sizeof(*Out);
+        ExFreePoolWithTag(Start, PG_TAG);
+    }
+    return STATUS_SUCCESS;
+}
+
+static
+VOID
+PgDogSignOff(
+    _In_ PFILE_OBJECT Handle)
+{
+    BOOLEAN Last = FALSE;
+    PPG_START Start;
+
+    ExAcquireFastMutex(&PgLock);
+    if (Handle->FsContext2 != NULL)
+    {
+        Handle->FsContext2 = NULL;
+        Last = --PgDogHandles == 0;
+    }
+    ExReleaseFastMutex(&PgLock);
+
+    /* Nobody listens any more, so don't keep what was heard */
+    while (Last && (Start = PgTakeStart()) != NULL)
+        ExFreePoolWithTag(Start, PG_TAG);
+}
+
 static DRIVER_DISPATCH PgDispatch;
 
 static
@@ -360,6 +538,7 @@ PgDispatch(
 
         case IRP_MJ_CLEANUP:
             PgSignOff(IrpSp->FileObject);
+            PgDogSignOff(IrpSp->FileObject);
             break;
 
         case IRP_MJ_DEVICE_CONTROL:
@@ -389,6 +568,13 @@ PgDispatch(
                         Status = PgRead(Buffer, Out, OutLength, &Information);
                     break;
                 }
+
+                case IOCTL_PAWGUARD_NEXT_START:
+                    if (OutLength < sizeof(PAWGUARD_START))
+                        Status = STATUS_BUFFER_TOO_SMALL;
+                    else
+                        Status = PgNextStart(IrpSp->FileObject, Buffer, &Information);
+                    break;
 
                 case IOCTL_PAWGUARD_GET_COUNTS:
                     if (OutLength < sizeof(PAWGUARD_COUNTS))
@@ -486,6 +672,8 @@ DriverEntry(
     ExInitializeFastMutex(&PgLock);
     InitializeListHead(&PgWaiting);
     KeInitializeSemaphore(&PgWork, 0, MAXLONG);
+    InitializeListHead(&PgStarts);
+    KeInitializeSemaphore(&PgStartWork, 0, MAXLONG);
 
     DriverObject->MajorFunction[IRP_MJ_CREATE] = PgDispatch;
     DriverObject->MajorFunction[IRP_MJ_CLEANUP] = PgDispatch;
@@ -514,6 +702,11 @@ DriverEntry(
         IoDeleteDevice(DeviceObject);
         return Status;
     }
+
+    /* Without this only the guard dog has nothing to do */
+    Status = PsSetCreateProcessNotifyRoutine(PgProcessNotify, FALSE);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("The guard dog can't hear programs start, status 0x%08lx\n", Status);
 
     DeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
     return STATUS_SUCCESS;

@@ -64,6 +64,20 @@ typedef struct _PAWGUARD_COUNTS
 #define IOCTL_PAWGUARD_READ \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0xA43, METHOD_OUT_DIRECT, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 
+/* A program that has just been started, for the guard dog. The driver only collects these while
+   somebody holds a handle that asked for them before. */
+typedef struct _PAWGUARD_START
+{
+    ULONG ProcessId;
+    ULONG ParentId;
+    ULONGLONG Time;                     /* when the process was made, tells it from a later one with this id */
+    WCHAR Path[PAWGUARD_MAX_PATH];      /* NT paths. The parent's is empty if it is gone already. */
+    WCHAR Parent[PAWGUARD_MAX_PATH];
+} PAWGUARD_START, *PPAWGUARD_START;
+
+/* out: PAWGUARD_START, or nothing after a second without one */
+#define IOCTL_PAWGUARD_NEXT_START   PAWGUARD_CTL(4, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+
 /* CHECKER <-> WINDOW *********************************************************/
 
 /* One message each way. Only administrators and the system may use it. */
@@ -79,6 +93,15 @@ typedef struct _PAWGUARD_COUNTS
 #define PAWGUARD_DONE_LOCKED    0       /* taken away and locked up */
 #define PAWGUARD_DONE_STOPPED   1       /* may not start, but is still where it was */
 
+/* Why the guard dog barks */
+#define PAWGUARD_BARK_DISGUISE  1       /* runs, and pretends to be a document */
+#define PAWGUARD_BARK_SYSTEM    2       /* runs, and has the name of a part of PawOS */
+#define PAWGUARD_BARK_DOCUMENT  3       /* a document program started a command tool */
+#define PAWGUARD_BARK_HABIT     4       /* a known program started a command tool for the first time */
+#define PAWGUARD_BARK_AUTOSTART 5       /* set itself to start with PawOS, and looks odd */
+
+#define PAWGUARD_LEARN_DAYS     14      /* the dog only listens for this long before it uses what it learned */
+
 typedef enum _PAWGUARD_COMMAND
 {
     PawGuardStatus,         /* Reply.Status */
@@ -88,6 +111,12 @@ typedef enum _PAWGUARD_COMMAND
     PawGuardGiveBack,       /* Request.Id. Puts a file back and trusts it from now on. */
     PawGuardDelete,         /* Request.Id. Deletes a locked up file for good. */
     PawGuardCheckFile,      /* Request.Path (Win32). Reply.Value: 0 = clean, 1 = bad, now in the alerts */
+    PawGuardSetDog,         /* Request.Value: 0 = off, 1 = on. Kept for the next start. */
+    PawGuardSetLearn,       /* Request.Value: may the dog learn habits? Kept for the next start. */
+    PawGuardGetNote,        /* Request.Value: index. Reply.Item: Path, Level = on how many days, Time = the last one */
+    PawGuardForgetNotes,    /* Request.Path (as in the note), or empty for all of them */
+    PawGuardNextBark,       /* Reply.Item: Level = PAWGUARD_BARK_, Path, Name = who started it. ERROR_NO_MORE_ITEMS */
+    PawGuardAnswerBark,     /* Request.Id. Value: 0 = it's fine, 1 = stop it. Reply.Item if it was locked up. */
 } PAWGUARD_COMMAND;
 
 typedef struct _PAWGUARD_CALL
@@ -116,6 +145,9 @@ typedef struct _PAWGUARD_REPLY
     {
         ULONG Enabled;
         ULONG Known;                    /* entries on the wanted list */
+        ULONG Dog;
+        ULONG Learn;
+        ULONG LearnDays;                /* until the dog uses what it learned */
         PAWGUARD_COUNTS Counts;
     } Status;
     PAWGUARD_ITEM Item;

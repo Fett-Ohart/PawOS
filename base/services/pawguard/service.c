@@ -157,37 +157,34 @@ SwitchGuard(BOOL bOn)
     LeaveCriticalSection(&SwitchLock);
 }
 
-static
-BOOL
-ReadSwitch(VOID)
+DWORD
+PgReadValue(PCWSTR Name, DWORD dwDefault)
 {
-    DWORD dwValue = 1, cb = sizeof(dwValue), dwType;
+    DWORD dwValue = dwDefault, cb = sizeof(dwValue), dwType;
     HKEY hKey;
 
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, PG_KEY, 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
     {
-        if (RegQueryValueExW(hKey, L"Enabled", NULL, &dwType, (PBYTE)&dwValue, &cb) != ERROR_SUCCESS ||
+        if (RegQueryValueExW(hKey, Name, NULL, &dwType, (PBYTE)&dwValue, &cb) != ERROR_SUCCESS ||
             dwType != REG_DWORD)
         {
-            dwValue = 1;
+            dwValue = dwDefault;
         }
         RegCloseKey(hKey);
     }
-    return dwValue != 0;
+    return dwValue;
 }
 
-static
 DWORD
-WriteSwitch(BOOL bOn)
+PgWriteValue(PCWSTR Name, DWORD dwValue)
 {
-    DWORD dwValue = bOn ? 1 : 0;
     LONG lError;
     HKEY hKey;
 
     lError = RegCreateKeyExW(HKEY_LOCAL_MACHINE, PG_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &hKey, NULL);
     if (lError == ERROR_SUCCESS)
     {
-        lError = RegSetValueExW(hKey, L"Enabled", 0, REG_DWORD, (PBYTE)&dwValue, sizeof(dwValue));
+        lError = RegSetValueExW(hKey, Name, 0, REG_DWORD, (PBYTE)&dwValue, sizeof(dwValue));
         RegCloseKey(hKey);
     }
     return lError;
@@ -247,11 +244,12 @@ AnswerCall(PPAWGUARD_CALL Call, PPAWGUARD_REPLY Reply)
             Reply->Status.Enabled = Enabled;
             Reply->Status.Known = PgKnownCount();
             GetCounts(&Reply->Status.Counts);
+            PgDogStatus(Reply);
             break;
 
         case PawGuardSetEnabled:
             SwitchGuard(Call->Value != 0);
-            Reply->Error = WriteSwitch(Call->Value != 0);
+            Reply->Error = PgWriteValue(L"Enabled", Call->Value != 0);
             break;
 
         case PawGuardNextAlert:
@@ -282,6 +280,32 @@ AnswerCall(PPAWGUARD_CALL Call, PPAWGUARD_REPLY Reply)
 
         case PawGuardCheckFile:
             Reply->Error = CheckFile(Call->Path, &Reply->Value);
+            break;
+
+        case PawGuardSetDog:
+            PgSetDog(Call->Value != 0);
+            Reply->Error = PgWriteValue(L"Dog", Call->Value != 0);
+            break;
+
+        case PawGuardSetLearn:
+            PgSetLearn(Call->Value != 0);
+            Reply->Error = PgWriteValue(L"Learn", Call->Value != 0);
+            break;
+
+        case PawGuardGetNote:
+            Reply->Error = PgGetNote(Call->Value, &Reply->Item);
+            break;
+
+        case PawGuardForgetNotes:
+            Reply->Error = PgForgetNotes(Call->Path);
+            break;
+
+        case PawGuardNextBark:
+            Reply->Error = PgNextBark(&Reply->Item);
+            break;
+
+        case PawGuardAnswerBark:
+            Reply->Error = PgAnswerBark(Call->Id, Call->Value != 0, &Reply->Item);
             break;
 
         default:
@@ -399,11 +423,12 @@ ServiceMain(DWORD argc, LPWSTR *argv)
     InitializeCriticalSection(&SwitchLock);
     PgInitLocker();
     PgInitScan();
+    PgInitDog();
 
     hThread = CreateThread(NULL, 0, PipeThread, NULL, 0, NULL);
     if (hThread)
         CloseHandle(hThread);
-    if (ReadSwitch())
+    if (PgReadValue(L"Enabled", 1))
         SwitchGuard(TRUE);
     SetState(SERVICE_RUNNING);
 
@@ -411,6 +436,7 @@ ServiceMain(DWORD argc, LPWSTR *argv)
     while (WaitForSingleObject(hStopEvent, 15000) == WAIT_TIMEOUT)
         PgLoadWanted();
 
+    PgSetDog(FALSE);
     SwitchGuard(FALSE);
     SetState(SERVICE_STOPPED);
 }

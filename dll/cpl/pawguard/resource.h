@@ -8,6 +8,7 @@
 #define IDP_SCAN            113
 #define IDP_DOG             114
 #define IDP_APP             115
+#define IDP_DOG_SMALL       116
 
 #define IDS_CPLNAME         1001
 #define IDS_CPLDESCRIPTION  1002
@@ -37,7 +38,7 @@
 #define IDS_DOG_TEXT        1037
 #define IDS_ON              1038
 #define IDS_OFF             1039
-#define IDS_LATER           1040
+#define IDS_DOG_LINK        1040
 
 #define IDS_LATELY          1050
 #define IDS_LATELY_NONE     1051
@@ -95,3 +96,41 @@
 #define IDS_LEVEL_LOW       1131
 #define IDS_LEVEL_MEDIUM    1132
 #define IDS_LEVEL_SEVERE    1133
+
+#define IDS_DOG_PAGE        1140
+#define IDS_DOG_PAGE_SUB    1141
+#define IDS_LEARN           1142
+#define IDS_LEARN_SUB       1143
+#define IDS_LEARN_OFF       1144
+#define IDS_LEARN_WAIT      1145
+#define IDS_LEARN_READY     1146
+#define IDS_LEARN_DOG_OFF   1147
+#define IDS_HOW             1148
+#define IDS_HOW_CLOSE       1149
+#define IDS_HOW_TITLE       1150
+#define IDS_HOW_TEXT1       1151
+#define IDS_HOW_TEXT2       1152
+#define IDS_HOW_TEXT3       1153
+#define IDS_NOTES           1154
+#define IDS_NOTES_NONE      1155
+#define IDS_NOTE_SUB        1156
+#define IDS_NOTE_SUB1       1157
+#define IDS_ERASE           1158
+#define IDS_ERASE_TITLE     1159
+#define IDS_ERASE_SUB       1160
+#define IDS_ERASE_KEEP      1161
+
+/* IDS_BARK + PAWGUARD_BARK_ */
+#define IDS_BARK            1170
+#define IDS_BARK_DISGUISE   1171
+#define IDS_BARK_SYSTEM     1172
+#define IDS_BARK_DOCUMENT   1173
+#define IDS_BARK_HABIT      1174
+#define IDS_BARK_AUTOSTART  1175
+#define IDS_BARK_TOOL       1176
+#define IDS_BARK_FINE       1177
+#define IDS_BARK_LOCK       1178
+#define IDS_BARK_CLOSE      1179
+#define IDS_BARK_TAKE_OUT   1180
+#define IDS_EV_BARK         1181
+#define IDS_EV_BARK_SUB     1182    /* same order, 1183 to 1187 */
