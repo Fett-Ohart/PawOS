@@ -2185,8 +2185,8 @@ CmpLockRegistryExclusive(VOID)
     KeEnterCriticalRegion();
     ExAcquireResourceExclusiveLite(&CmpRegistryLock, TRUE);
 
-    /* Sanity check */
-    ASSERT(CmpFlushStarveWriters == 0);
+    /* CmpFlushStarveWriters may be set here: the lazy flusher raises it before
+     * it waits for the lock we just got (see CmpLazyFlushWorker). */
     RtlGetCallersAddress(&CmpRegistryLockCaller, &CmpRegistryLockCallerCaller);
 }
 
