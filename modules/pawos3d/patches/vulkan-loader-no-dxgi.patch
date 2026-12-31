@@ -1,0 +1,27 @@
+diff --git a/loader/loader_windows.c b/loader/loader_windows.c
+index cc91628..a59ac6a 100644
+--- a/loader/loader_windows.c
++++ b/loader/loader_windows.c
+@@ -471,10 +471,9 @@ VkResult windows_get_registry_files(const struct loader_instance* inst, wchar_t*
+         HRESULT hres = fpCreateDXGIFactory1(&IID_IDXGIFactory1, (void**)&dxgi_factory);
+         if (hres != S_OK) {
+             loader_log(inst, VULKAN_LOADER_WARN_BIT | log_target_flag, 0,
+-                       "windows_get_registry_files: Failed to create dxgi factory for ICD registry verification. No ICDs will be "
+-                       "added from "
+-                       "legacy registry locations");
+-            goto out;
++                       "windows_get_registry_files: Failed to create dxgi factory for ICD registry verification. Only ICDs that need "
++                       "no verification will be added from legacy registry locations");
++            dxgi_factory = NULL;
+         }
+     }
+ 
+@@ -512,7 +511,7 @@ VkResult windows_get_registry_files(const struct loader_instance* inst, wchar_t*
+                                             name);
+                         } else {
+                             bool found_gpu = false;
+-                            for (int j = 0;; ++j) {
++                            for (int j = 0; dxgi_factory != NULL; ++j) {
+                                 IDXGIAdapter1* adapter;
+                                 HRESULT hres = dxgi_factory->lpVtbl->EnumAdapters1(dxgi_factory, j, &adapter);
+                                 if (hres == DXGI_ERROR_NOT_FOUND) {

@@ -160,6 +160,50 @@ Quit:
     return FALSE;
 }
 
+/*
+ * An unattended setup doesn't ask anything, so it may only go on by itself on a
+ * drive that is blank: no partitions, and nothing else on it either.
+ * "UseDriveWithData = yes" in unattend.inf allows any drive. That is for
+ * virtual machines and for people who know; no disc for others should say it.
+ */
+BOOLEAN
+NTAPI
+IsUnattendedTargetBlank(
+    _In_ PUSETUP_DATA pSetupData,
+    _In_ PPARTLIST List)
+{
+    PLIST_ENTRY DiskLink, Link;
+    PDISKENTRY DiskEntry;
+
+    if (pSetupData->UseDriveWithData || pSetupData->RepairUpdate)
+        return TRUE;
+
+    /* If the wanted drive is not there, another one may be taken: look at all of them then */
+    for (DiskLink = List->DiskListHead.Flink; DiskLink != &List->DiskListHead; DiskLink = DiskLink->Flink)
+    {
+        DiskEntry = CONTAINING_RECORD(DiskLink, DISKENTRY, ListEntry);
+        if (DiskEntry->DiskNumber == (ULONG)pSetupData->DestinationDiskNumber)
+            break;
+    }
+    if (DiskLink == &List->DiskListHead)
+        DiskLink = List->DiskListHead.Flink;
+
+    for (; DiskLink != &List->DiskListHead; DiskLink = DiskLink->Flink)
+    {
+        DiskEntry = CONTAINING_RECORD(DiskLink, DISKENTRY, ListEntry);
+        if (DiskEntry->UnknownData)
+            return FALSE;
+        for (Link = DiskEntry->PrimaryPartListHead.Flink; Link != &DiskEntry->PrimaryPartListHead; Link = Link->Flink)
+        {
+            if (CONTAINING_RECORD(Link, PARTENTRY, ListEntry)->IsPartitioned)
+                return FALSE;
+        }
+        if (DiskEntry->DiskNumber == (ULONG)pSetupData->DestinationDiskNumber)
+            break;
+    }
+    return TRUE;
+}
+
 BOOLEAN
 NTAPI
 CheckUnattendedSetup(
@@ -305,6 +349,16 @@ CheckUnattendedSetup(
     {
         if (SpInfGetIntField(&Context, 1, &IntValue))
             pSetupData->AutoPartition = IntValue;
+    }
+
+    /* Search for 'UseDriveWithData' (optional), see IsUnattendedTargetBlank() */
+    if (SpInfFindFirstLine(UnattendInf, L"Unattend", L"UseDriveWithData", &Context))
+    {
+        if (INF_GetData(&Context, NULL, &Value))
+        {
+            pSetupData->UseDriveWithData = (_wcsicmp(Value, L"yes") == 0);
+            INF_FreeData(Value);
+        }
     }
 
     /* Search for 'LocaleID' (optional) */

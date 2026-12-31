@@ -3890,6 +3890,13 @@ _tWinMain(HINSTANCE hInst,
     if (!LoadSetupData(&SetupData))
         goto Quit;
 
+    /* There is something on that drive: ask like any other setup */
+    if (SetupData.bUnattend && !IsUnattendedTargetBlank(&SetupData.USetupData, SetupData.PartitionList))
+    {
+        DPRINT1("The drive isn't blank: not going on unattended\n");
+        SetupData.bUnattend = FALSE;
+    }
+
     /* Start the hotkey thread */
     CloseHandle(CreateThread(NULL, 0, HotkeyThread, NULL, 0, &dwHotkeyThreadId));
 
