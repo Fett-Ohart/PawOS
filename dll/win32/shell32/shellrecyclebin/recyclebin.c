@@ -318,9 +318,15 @@ RestoreFileFromRecycleBin(
     return FALSE;
 }
 
-EXTERN_C HRESULT
-GetDefaultRecycleBin(
+/*
+ * Just looking must not leave anything on a drive, it may belong to another
+ * system on this PC. So except for the drive we run from, a recycle bin is
+ * only made when the first file goes into it.
+ */
+static HRESULT
+GetVolumeRecycleBin(
     IN LPCWSTR pszVolume OPTIONAL,
+    IN BOOL bCreate,
     OUT IRecycleBin **pprb)
 {
     IUnknown *pUnk;
@@ -340,14 +346,37 @@ GetDefaultRecycleBin(
         if (drive < 0 || pszVolume[2] != L'\\')
             return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
 
+        if (!bCreate)
+        {
+            WCHAR szSystem[MAX_PATH];
+            bCreate = GetWindowsDirectoryW(szSystem, _countof(szSystem)) &&
+                      PathGetDriveNumberW(szSystem) == drive;
+        }
+
         /* For now, only support this type of recycle bins... */
-        hr = RecycleBin5_Constructor(szRootPath, &pUnk);
+        hr = RecycleBin5_Constructor(szRootPath, bCreate, &pUnk);
     }
     if (!SUCCEEDED(hr))
         return hr;
     hr = IUnknown_QueryInterface(pUnk, &IID_IRecycleBin, (void **)pprb);
     IUnknown_Release(pUnk);
     return hr;
+}
+
+EXTERN_C HRESULT
+GetDefaultRecycleBin(
+    IN LPCWSTR pszVolume OPTIONAL,
+    OUT IRecycleBin **pprb)
+{
+    return GetVolumeRecycleBin(pszVolume, FALSE, pprb);
+}
+
+EXTERN_C HRESULT
+GetRecycleBinForDeletion(
+    IN LPCWSTR pszVolume,
+    OUT IRecycleBin **pprb)
+{
+    return GetVolumeRecycleBin(pszVolume, TRUE, pprb);
 }
 
 EXTERN_C HRESULT

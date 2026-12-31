@@ -38,6 +38,22 @@ CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "reactos.exe.manifest"
 
 #include <driveteam/teamdlg.rc>
 
+/* "Install next to the other system", see besidepage.c */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_BESIDEPAGE DIALOGEX 0, 0, 317, 143
+STYLE DS_SHELLFONT | WS_CHILD
+FONT 8, "MS Shell Dlg"
+BEGIN
+    AUTORADIOBUTTON "", IDC_BESIDE, 7, 4, 303, 11, WS_GROUP | WS_TABSTOP
+    LTEXT "Drive:\nPawOS gets:\nStays as it is:", IDC_BESIDELABELS, 19, 19, 56, 28
+    LTEXT "", IDC_BESIDEFACTS, 76, 19, 234, 28, SS_NOPREFIX
+    LTEXT "", IDC_BESIDETEXT, 19, 52, 291, 46, SS_NOPREFIX
+    LTEXT "", IDC_BESIDEPROBLEM, 19, 19, 291, 76, SS_NOPREFIX
+    AUTORADIOBUTTON "&Let me choose the drive and the partitions myself", IDC_CHOOSEMYSELF, 7, 102, 303, 11
+    LTEXT "For replacing another system, for a certain size, or for teaming up drives.", -1, 19, 116, 291, 18
+END
+
 #ifdef LANGUAGE_BG_BG
     #include "lang/bg-BG.rc"
 #endif

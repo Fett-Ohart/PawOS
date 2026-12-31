@@ -304,6 +304,11 @@ GetDefaultRecycleBin(
     IN LPCWSTR pszVolume OPTIONAL,
     OUT IRecycleBin **pprb);
 
+EXTERN_C HRESULT
+GetRecycleBinForDeletion(
+    IN LPCWSTR pszVolume,
+    OUT IRecycleBin **pprb);
+
 /* Recycle Bin shell folder internal API */
 void CRecycleBin_NotifyRecycled(LPCWSTR OrigPath, const WIN32_FIND_DATAW *pFind,
                                 const RECYCLEBINFILEIDENTITY *pFI);

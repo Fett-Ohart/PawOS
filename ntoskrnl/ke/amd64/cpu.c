@@ -248,6 +248,11 @@ KiGetFeatureBits(VOID)
         FeatureBits |= KF_AUTHENTICAMD;
         FeatureBits |= KF_BRANCH;
 
+        /* Erratum 1386: on family 17h (Zen, Zen+, Zen 2) XSAVES can lose register
+           contents. XSAVEOPT does the same job there, nothing needs XSAVES. */
+        if (Prcb->CpuType == 0x17)
+            FeatureBits &= ~KF_XSAVES;
+
         /* Check extended cpuid features */
         if ((extendedFunction.MaxLeaf & 0xffffff00) == 0x80000000)
         {

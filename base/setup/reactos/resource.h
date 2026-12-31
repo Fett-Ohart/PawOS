@@ -56,6 +56,14 @@
 #define IDC_PARTMOREOPTS     2047
 #define IDC_TEAMUP           2048
 
+#define IDD_BESIDEPAGE       2110
+#define IDC_BESIDE           2111
+#define IDC_CHOOSEMYSELF     2112   // Right after IDC_BESIDE, see CheckRadioButton()
+#define IDC_BESIDELABELS     2113
+#define IDC_BESIDEFACTS      2114
+#define IDC_BESIDETEXT       2115
+#define IDC_BESIDEPROBLEM    2116
+
 #define IDD_SUMMARYPAGE      2050
 #define IDC_INSTALLTYPE      2051
 #define IDC_INSTALLSOURCE    2052

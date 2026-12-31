@@ -24,7 +24,7 @@ Making a team erases its drives, at once and not only at the end of Setup. Both 
 ## How it works
 
 A team is a Btrfs file system on several drives, in the normal Btrfs format. Linux opens it, and PawOS opens teams made on
-Linux (RAID0, RAID1, RAID10, "single" and "dup"). Its own tables are kept twice in every team, also in a fast one.
+Linux (RAID0, RAID1, RAID10, "single" and "dup"), but only for reading, see [BESIDE.md](BESIDE.md). Its own tables are kept twice in every team, also in a fast one.
 
 - `sdk/lib/driveteam` makes teams and swaps drives, `teamdlg.c` there is the window. Setup and Drives share both.
 - `sdk/lib/fslib/btrfslib` formats (`BtrfsFormatTeam`).
