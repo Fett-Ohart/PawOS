@@ -674,6 +674,9 @@ public:
     BOOL TabKey(const MSG *msg);
     void TabRemember(LPCITEMIDLIST pidl);
     void TabReopen();
+    BOOL TabList(HWND hwndAsker);
+    BOOL TabOpenList(const COPYDATASTRUCT *data);
+    LRESULT OnCopyData(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnNewTab(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL &bHandled) { TabNew(); return 0; }
     void TabShow(INT tab) override;
     void TabClose(INT tab) override;
@@ -738,6 +741,7 @@ public:
         MESSAGE_HANDLER(BWM_SETTINGCHANGE, OnSettingsChange)
         MESSAGE_HANDLER(BWM_GETSETTINGSPTR, OnGetSettingsPtr)
         MESSAGE_HANDLER(WM_APPCOMMAND, OnAppCommand)
+        MESSAGE_HANDLER(WM_COPYDATA, OnCopyData)
     END_MSG_MAP()
 
     BEGIN_CONNECTION_POINT_MAP(CShellBrowser)
@@ -4539,6 +4543,62 @@ void CShellBrowser::TabMenu(INT index, POINT pt)
             }
             break;
     }
+}
+
+/* Tells another program which folders are open here (reactos/pawtabcmd.h) */
+BOOL CShellBrowser::TabList(HWND hwndAsker)
+{
+    CSimpleArray<WCHAR> text;
+    DWORD active = 0, count = 0;
+    WCHAR path[MAX_PATH];
+    text.Add(0);        /* these two become the number of the tab */
+    text.Add(0);
+    for (INT i = 0; i < m_Tabs.Count(); i++)
+    {
+        if (FAILED(IEGetNameAndFlags(m_Tabs.Get(i)->Pidl, SHGDN_FORPARSING, path, _countof(path), NULL)) || !path[0])
+            continue;
+        if (i == m_Tabs.Active())
+            active = count;
+        for (LPCWSTR p = path; *p; p++)
+            text.Add(*p);
+        text.Add(0);
+        count++;
+    }
+    text.Add(0);
+    CopyMemory(text.GetData(), &active, sizeof(active));
+    COPYDATASTRUCT data = { PAWTAB_LIST, (DWORD)(text.GetSize() * sizeof(WCHAR)), text.GetData() };
+    DWORD_PTR result = 0;
+    return count && SendMessageTimeoutW(hwndAsker, WM_COPYDATA, (WPARAM)m_hWnd, (LPARAM)&data, SMTO_NORMAL, 1000, &result) && result;
+}
+
+BOOL CShellBrowser::TabOpenList(const COPYDATASTRUCT *data)
+{
+    LPCWSTR text = (LPCWSTR)data->lpData;
+    SIZE_T length = data->cbData / sizeof(WCHAR);
+    DWORD active;
+    if (!text || length < 4 || text[length - 1] || text[length - 2] || m_TabBusy || m_Tabs.Count() != 1)
+        return FALSE;
+    CopyMemory(&active, text, sizeof(active));
+    INT number = 0, show = 0;
+    for (LPCWSTR p = text + 2; *p; p += lstrlenW(p) + 1, number++)
+    {
+        CComHeapPtr<ITEMIDLIST> pidl;
+        if (number && SUCCEEDED(SHParseDisplayName(p, NULL, &pidl, 0, NULL)) && TabOpen(pidl, FALSE) && number == (INT)active)
+            show = m_Tabs.Count() - 1;
+    }
+    TabShow(show);
+    return TRUE;
+}
+
+LRESULT CShellBrowser::OnCopyData(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+{
+    const COPYDATASTRUCT *data = (const COPYDATASTRUCT *)lParam;
+    if (data && data->dwData == PAWTAB_ASK)
+        return TabList((HWND)wParam);
+    if (data && data->dwData == PAWTAB_LIST)
+        return TabOpenList(data);
+    bHandled = FALSE;
+    return 0;
 }
 
 /* Ctrl+T, Ctrl+Shift+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+1 to Ctrl+9 */

@@ -5,9 +5,11 @@
  * COPYRIGHT:   Copyright 2026 Rune Paw
  *
  * pawkit.exe           starts it, quietly
- * Win+F the search box (the taskbar asks for it), Win+V clipboard history, Win+Shift+S a screenshot, Win+Z window layouts.
+ * Win+F the search box (the taskbar asks for it), Win+V clipboard history, Win+Shift+S a screenshot, Win+Z window layouts,
+ * Win+Shift+Z packs of programs.
  *
  * pawkit.exe /find     opens the search box, and starts the kit first if it isn't running
+ * pawkit.exe /pack X   opens the pack X the same way
  */
 
 #include "precomp.h"
@@ -17,6 +19,7 @@
 #include "clip.h"
 #include "zones.h"
 #include "renamebox.h"
+#include "pack.h"
 
 #define WM_DRIVE_READ   (WM_APP + 100)
 #define WM_ANSWER       (WM_APP + 101)
@@ -24,6 +27,7 @@
 #define HOTKEY_CLIP     1
 #define HOTKEY_SHOT     2
 #define HOTKEY_ZONES    3
+#define HOTKEY_PACKS    4
 
 HINSTANCE g_hInstance;
 static HWND s_hwndNextViewer;
@@ -77,6 +81,8 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
                 Shot_Start();
             else if (wParam == HOTKEY_ZONES)
                 Zones_Toggle();
+            else if (wParam == HOTKEY_PACKS)
+                Pack_Window();
             return 0;
 
         /* the old way of watching the clipboard: PawOS doesn't have AddClipboardFormatListener yet */
@@ -106,6 +112,14 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
             const COPYDATASTRUCT *data = (const COPYDATASTRUCT *)lParam;
             if (data->dwData == PAWKIT_RENAME)
                 return Rename_Open((LPCWSTR)data->lpData, data->cbData / sizeof(WCHAR));
+            if (data->dwData == PAWKIT_PACK)
+            {
+                LPCWSTR name = (LPCWSTR)data->lpData;
+                if (data->cbData < sizeof(WCHAR) || name[data->cbData / sizeof(WCHAR) - 1])
+                    return FALSE;
+                Pack_Open(name);
+                return TRUE;
+            }
             if (data->dwData != PAWKIT_ASK || data->cbData != sizeof(PAWKITASK))
                 return FALSE;
             CAsk *ask = new CAsk;
@@ -137,12 +151,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int)
 {
     g_hInstance = hInstance;
     BOOL find = StrStrIW(cmdLine, L"/find") != NULL;
+    LPCWSTR pack = NULL;
+    if (!StrCmpNIW(cmdLine, L"/pack ", 6))
+    {
+        pack = cmdLine + 6;
+        find = FALSE;
+    }
 
     HANDLE hMutex = CreateMutexW(NULL, TRUE, L"Local\\PawKitRunning");
     if (hMutex && GetLastError() == ERROR_ALREADY_EXISTS)
     {
         /* the other one may only just have started */
-        for (INT i = 0; find && i < 50; i++, Sleep(100))
+        for (INT i = 0; (find || pack) && i < 50; i++, Sleep(100))
         {
             HWND hwnd = FindWindowW(PAWKIT_CLASS, NULL);
             if (!hwnd)
@@ -150,7 +170,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int)
             DWORD pid;
             GetWindowThreadProcessId(hwnd, &pid);
             AllowSetForegroundWindow(pid);
-            PostMessageW(hwnd, PAWKIT_OPEN_FIND, 0, 0);
+            if (pack)
+            {
+                COPYDATASTRUCT data = { PAWKIT_PACK, (DWORD)((lstrlenW(pack) + 1) * sizeof(WCHAR)), (PVOID)pack };
+                SendMessageW(hwnd, WM_COPYDATA, 0, (LPARAM)&data);
+            }
+            else
+                PostMessageW(hwnd, PAWKIT_OPEN_FIND, 0, 0);
             break;
         }
         return 0;
@@ -174,9 +200,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int)
     RegisterHotKey(hwnd, HOTKEY_CLIP, MOD_WIN, 'V');
     RegisterHotKey(hwnd, HOTKEY_SHOT, MOD_WIN | MOD_SHIFT, 'S');
     RegisterHotKey(hwnd, HOTKEY_ZONES, MOD_WIN, 'Z');
+    RegisterHotKey(hwnd, HOTKEY_PACKS, MOD_WIN | MOD_SHIFT, 'Z');
     Drives_Init(hwnd, WM_DRIVE_READ);
     if (find)
         PostMessageW(hwnd, PAWKIT_OPEN_FIND, 0, 0);
+    if (pack)
+        Pack_Open(pack);
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0)

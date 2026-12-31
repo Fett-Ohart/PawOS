@@ -27,6 +27,9 @@
  * end, and one more zero. Returns FALSE when it can't, for instance because they lie in several folders. */
 #define PAWKIT_RENAME       0x4E574150
 
+/* WM_COPYDATA: opens a pack, the data is its name with a zero at the end. For a shortcut: pawkit.exe /pack NAME */
+#define PAWKIT_PACK         0x4B504150
+
 typedef struct _PAWKITASK
 {
     DWORD Id;

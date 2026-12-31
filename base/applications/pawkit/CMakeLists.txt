@@ -5,6 +5,7 @@ list(APPEND SOURCE
     drives.cpp
     find.cpp
     main.cpp
+    pack.cpp
     rename.cpp
     shot.cpp
     zones.cpp
@@ -15,7 +16,7 @@ target_link_libraries(pawkit uuid cppstl)
 set_target_cpp_properties(pawkit WITH_EXCEPTIONS)
 set_module_type(pawkit win32gui UNICODE)
 add_delay_importlibs(pawkit gdiplus)
-add_importlibs(pawkit user32 gdi32 shell32 shlwapi comctl32 ole32 msvcrt kernel32)
+add_importlibs(pawkit advapi32 user32 gdi32 shell32 shlwapi comctl32 ole32 msvcrt kernel32)
 add_pch(pawkit precomp.h SOURCE)
 add_cd_file(TARGET pawkit DESTINATION reactos/system32 FOR all)
 
