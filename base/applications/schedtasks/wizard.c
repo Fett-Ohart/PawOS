@@ -232,6 +232,8 @@ ProgramProc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam)
         case WM_INITDIALOG:
             Begin(hDlg, lParam);
             FillPrograms(hDlg);
+            /* With nothing picked, Next is off and Enter would go back */
+            ListView_SetItemState(GetDlgItem(hDlg, IDC_PROGRAMS), 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
             return TRUE;
 
         case WM_COMMAND:

@@ -55,7 +55,7 @@ BOOL AskPassword(HWND Parent, PWSTR Buffer, ULONG Size);
 /* when.c: the part that says when */
 HWND When_Create(HWND Parent, INT Place);
 void When_Show(HWND hWhen, const TASKTRIGGER *Trigger, ULONG IdleMinutes);
-BOOL When_Read(HWND hWhen, PTASKTRIGGER Trigger, ULONG *IdleMinutes);     /* FALSE after telling what's wrong */
+BOOL When_Read(HWND hWhen, PTASKTRIGGER Trigger, ULONG *IdleMinutes);     /* FALSE after telling what's wrong; without IdleMinutes it keeps quiet */
 void When_Default(PTASKTRIGGER Trigger, TASKWHEN When);
 BOOL When_Advanced(HWND Parent, PTASKTRIGGER Trigger);
 #define WM_WHEN_CHANGED (WM_APP + 1)                      /* to the parent */

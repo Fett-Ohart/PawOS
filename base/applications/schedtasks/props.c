@@ -585,8 +585,18 @@ ScheduleProc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam)
             return TRUE;
 
         case WM_WHEN_CHANGED:
-            if (Sheet && !Sheet->Filling)
+            if (Sheet && !Sheet->Filling && Sheet->Count)
+            {
+                TASKTRIGGER Trigger = Sheet->Entries[Sheet->Current].Trigger;
+
                 EntryChanged(hDlg, Sheet);
+                /* The sentence above follows along, unless half a number is typed */
+                if (!Sheet->Entries[Sheet->Current].Unknown && When_Read(Sheet->hWhen, &Trigger, NULL))
+                {
+                    Sheet->Entries[Sheet->Current].Trigger = Trigger;
+                    ShowWords(hDlg, Sheet);
+                }
+            }
             return TRUE;
 
         case WM_COMMAND:

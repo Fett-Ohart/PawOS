@@ -266,7 +266,7 @@ When_Read(HWND hWhen, PTASKTRIGGER Trigger, ULONG *IdleMinutes)
     {
         Value = GetDlgItemInt(hWhen, IDC_EVERY, NULL, FALSE);
         if (!Value || Value > (Data->When == TaskWhenDaily ? 365 : 52))
-            return Complain(hWhen, IDC_EVERY, Data->When == TaskWhenDaily ? L"Type a number of days from 1 to 365." :
+            return IdleMinutes && Complain(hWhen, IDC_EVERY, Data->When == TaskWhenDaily ? L"Type a number of days from 1 to 365." :
                                                                             L"Type a number of weeks from 1 to 52.");
         Trigger->Every = Value;
     }
@@ -274,18 +274,18 @@ When_Read(HWND hWhen, PTASKTRIGGER Trigger, ULONG *IdleMinutes)
     {
         Trigger->Weekdays = Mask(hWhen, IDC_SUNDAY, 7);
         if (!Trigger->Weekdays)
-            return Complain(hWhen, IDC_SUNDAY, L"Pick at least one day of the week.");
+            return IdleMinutes && Complain(hWhen, IDC_SUNDAY, L"Pick at least one day of the week.");
     }
     if (Data->When == TaskWhenMonthly || Data->When == TaskWhenMonthlyWeekday)
     {
         Trigger->Months = Mask(hWhen, IDC_JANUARY, 12);
         if (!Trigger->Months)
-            return Complain(hWhen, IDC_JANUARY, L"Pick at least one month.");
+            return IdleMinutes && Complain(hWhen, IDC_JANUARY, L"Pick at least one month.");
         if (IsDlgButtonChecked(hWhen, IDC_BY_DAY) == BST_CHECKED)
         {
             Value = GetDlgItemInt(hWhen, IDC_DAY, NULL, FALSE);
             if (!Value || Value > 31)
-                return Complain(hWhen, IDC_DAY, L"Type a day from 1 to 31.");
+                return IdleMinutes && Complain(hWhen, IDC_DAY, L"Type a day from 1 to 31.");
             Trigger->When = TaskWhenMonthly;
             /* Several days, set up by a program, stay as they are if this one is still among them */
             if (!(Trigger->Days & (1UL << (Value - 1))) || (Trigger->Days & ((1UL << (Value - 1)) - 1)))
@@ -302,8 +302,9 @@ When_Read(HWND hWhen, PTASKTRIGGER Trigger, ULONG *IdleMinutes)
     {
         Value = GetDlgItemInt(hWhen, IDC_IDLE, NULL, FALSE);
         if (!Value || Value > 999)
-            return Complain(hWhen, IDC_IDLE, L"Type a number of minutes from 1 to 999.");
-        *IdleMinutes = Value;
+            return IdleMinutes && Complain(hWhen, IDC_IDLE, L"Type a number of minutes from 1 to 999.");
+        if (IdleMinutes)
+            *IdleMinutes = Value;
     }
     return TRUE;
 }
