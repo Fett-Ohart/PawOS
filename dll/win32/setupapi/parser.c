@@ -73,6 +73,7 @@ struct inf_file
     struct field    *fields;
     int              strings_section; /* index of [Strings] section or -1 if none */
     WCHAR           *filename;        /* filename of the INF */
+    WCHAR           *store_dir;       /* where its files stay in the driver store (dirid 13) */
     struct inf_file *next_open;       /* next in the list of open INFs */
     unsigned int    *section_hash;    /* section index + 1 by name, 0 for a free entry */
     unsigned int     section_hash_size; /* power of 2, or 0 if there is no table */
@@ -416,12 +417,57 @@ static struct field *add_field( struct inf_file *file, const WCHAR *text )
 }
 
 
+/*
+ * Drivers written for Windows 10 leave their files in the driver store and
+ * run from there. An INF that isn't published has no place in the store, its
+ * files go to the drivers directory.
+ */
+static const WCHAR *get_store_dir( const struct inf_file *file )
+{
+    WCHAR dir[MAX_PATH], *str;
+    const WCHAR *slash = strrchrW( file->filename, '\\' );
+
+    if (file->store_dir) return file->store_dir;
+
+    if (!SETUP_GetDriverPackageDirectory( file->filename, dir, MAX_PATH ))
+    {
+        static const WCHAR repository[] = L"\\DriverStore\\FileRepository\\";
+        const WCHAR *p = file->filename;
+        unsigned int len = slash ? slash - file->filename : 0;
+
+        /* The INF in the package itself */
+        if (len && len < MAX_PATH)
+        {
+            memcpy( dir, file->filename, len * sizeof(WCHAR) );
+            dir[len] = 0;
+        }
+        while (*p && _wcsnicmp( p, repository, strlenW(repository) )) p++;
+        if (!len || len >= MAX_PATH || !*p)
+            return DIRID_get_string( DIRID_DRIVERS );
+    }
+
+    if ((str = HeapAlloc( GetProcessHeap(), 0, (strlenW(dir) + 1) * sizeof(WCHAR) )))
+    {
+        strcpyW( str, dir );
+        if (InterlockedCompareExchangePointer( (void **)&((struct inf_file *)file)->store_dir, str, NULL ))
+            HeapFree( GetProcessHeap(), 0, str );
+    }
+    return file->store_dir;
+}
+
+
 /* retrieve the string substitution for a directory id */
 static const WCHAR *get_dirid_subst( const struct inf_file *file, int dirid, unsigned int *len )
 {
     const WCHAR *ret;
 
     if (dirid == DIRID_SRCPATH) return get_inf_dir( file, len );
+    if (dirid == DIRID_DRIVER_STORE)
+    {
+        ret = get_store_dir( file );
+        if (ret) *len = strlenW(ret);
+        return ret;
+    }
     ret = DIRID_get_string( dirid );
     if (ret) *len = strlenW(ret);
     return ret;
@@ -987,6 +1033,7 @@ static void free_inf_file( struct inf_file *file )
 
     for (i = 0; i < file->nb_sections; i++) HeapFree( GetProcessHeap(), 0, file->sections[i] );
     HeapFree( GetProcessHeap(), 0, file->filename );
+    HeapFree( GetProcessHeap(), 0, file->store_dir );
     HeapFree( GetProcessHeap(), 0, file->sections );
     HeapFree( GetProcessHeap(), 0, file->fields );
     HeapFree( GetProcessHeap(), 0, file->strings );

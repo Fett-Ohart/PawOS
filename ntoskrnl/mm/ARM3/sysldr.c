@@ -1500,7 +1500,7 @@ CheckDllState:
                      * one, so that one try tells the whole story */
                     DPRINT1("Missing import: %S!%s (status 0x%lx)\n",
                             *MissingDriver,
-                            IMAGE_SNAP_BY_ORDINAL(OrigThunk[-1].u1.Ordinal) ?
+                            (OrigThunk[-1].u1.Ordinal < (ULONG_PTR)ImageBase) ?
                                 "(by number)" : *MissingApi,
                             Status);
                     if (NT_SUCCESS(ImportStatus)) ImportStatus = Status;

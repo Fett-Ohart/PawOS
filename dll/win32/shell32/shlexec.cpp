@@ -718,6 +718,20 @@ again:
     return HRESULT_FROM_WIN32(error);
 }
 
+/*
+ * Since Windows Vista "runas" is how a program asks for administrator rights:
+ * installers start their helpers with it. When we have those rights already
+ * there is nothing to ask. Only the "Run as..." that the user picks in the
+ * shell itself still means "as somebody else".
+ */
+static BOOL SHELL_RunAsNeedsNoPrompt(VOID)
+{
+    DWORD ShellProcessId = 0;
+
+    GetWindowThreadProcessId(GetShellWindow(), &ShellProcessId);
+    return ShellProcessId != GetCurrentProcessId() && IsUserAnAdmin();
+}
+
 /*************************************************************************
  *    SHELL_ExecuteW [Internal]
  *
@@ -786,7 +800,7 @@ static UINT_PTR SHELL_ExecuteW(const WCHAR *lpCmd, WCHAR *env, BOOL shWait,
     }
 
     BOOL createdProcess;
-    if (psei->lpVerb && !StrCmpIW(L"runas", psei->lpVerb))
+    if (psei->lpVerb && !StrCmpIW(L"runas", psei->lpVerb) && !SHELL_RunAsNeedsNoPrompt())
     {
         HRESULT hr = PromptAndRunProcessAs(psei->hwnd, (LPWSTR)lpCmd, dwCreationFlags,
                                                  env, lpDirectory, &startup, &info);

@@ -1399,3 +1399,39 @@ KeFlushIoBuffers(_In_ PMDL Mdl, _In_ BOOLEAN ReadOperation, _In_ BOOLEAN DmaOper
 }
 
 /* EOF */
+
+/*
+ * @implemented
+ *
+ * Network cards with a clock of their own use the processor's always running
+ * timer to compare it with the performance counter. Without firmware support
+ * for that, Windows answers the same.
+ */
+NTSTATUS
+NTAPI
+KeConvertAuxiliaryCounterToPerformanceCounter(
+    _In_ ULONG64 AuxiliaryCounterValue,
+    _Out_ PULONG64 PerformanceCounterValue,
+    _Out_opt_ PULONG64 ConversionError)
+{
+    UNREFERENCED_PARAMETER(AuxiliaryCounterValue);
+    UNREFERENCED_PARAMETER(PerformanceCounterValue);
+    UNREFERENCED_PARAMETER(ConversionError);
+    return STATUS_NOT_SUPPORTED;
+}
+
+/*
+ * @implemented
+ */
+NTSTATUS
+NTAPI
+KeConvertPerformanceCounterToAuxiliaryCounter(
+    _In_ ULONG64 PerformanceCounterValue,
+    _Out_ PULONG64 AuxiliaryCounterValue,
+    _Out_opt_ PULONG64 ConversionError)
+{
+    UNREFERENCED_PARAMETER(PerformanceCounterValue);
+    UNREFERENCED_PARAMETER(AuxiliaryCounterValue);
+    UNREFERENCED_PARAMETER(ConversionError);
+    return STATUS_NOT_SUPPORTED;
+}
