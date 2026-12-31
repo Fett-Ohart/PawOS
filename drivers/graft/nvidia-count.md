@@ -1,0 +1,62 @@
+# NVIDIA cards: how far the graft is
+
+Counted on 2026-12-31 with Linux 7.4's `nouveau`, unchanged. None of its files are in this repository, and no firmware.
+Fett's choice: Linux's open driver (Nouveau) with Mesa's open Vulkan driver (NVK), included by default. Not NVIDIA's closed driver.
+
+| | |
+|---|---|
+| Files that build | 760 of 760 |
+| Words the translator lacked at first | 24, plus 6 for Linux's maple tree |
+| Words it lacks now | 0 |
+| Finished driver | `lxnouveau.sys`, 3.5 MB |
+| Starts and leaves in a virtual machine without a card | 5 of 5 on one processor, 5 of 5 on four |
+| Has met a real card | **no** |
+
+"Lacks 0 words" means every question gets an answer, not that every answer is good enough. QEMU has no imitation of an NVIDIA card,
+so without a card only the first few steps of the driver run: it registers, finds nothing, tidies up.
+
+## Building it
+
+    python3 tools/new-linux.py try LINUX --with-nvidia
+    python3 tools/new-linux.py join LINUX /some/where/nouveau.obj
+    cmake ... -DGRAFT_NVIDIA=/some/where/nouveau.obj    then    ninja lxnouveau
+
+Settings of the driver itself (`nouveau.debug`, `nouveau.config`) go into the registry value `Options`, without the `nouveau.` in front.
+
+## First candidate: GTX 1650 (TU117, "Turing")
+
+Read in the driver's code, nothing tried. In a laptop with an AMD chip that runs the screen, this is a kind first patient: the driver can fail without
+taking the picture away. The price is the same as for AMD's: no IOMMU between the card and PawOS's memory.
+
+| What it needs | State here |
+|---|---|
+| Its video BIOS. Nouveau looks in the card's own memory, then its ROM, then ACPI, then the PCI ROM window | The ACPI way is off (`CONFIG_ACPI`). A laptop that only offers that one would need it, handed over like AMD's in `kernel/acpi.c` |
+| Firmware: `nvidia/tu117/gsp/`, versions 570.144 first, then 535.113.01 (`gsp`, `bootloader`, `booter_load`, `booter_unload`) | Goes to `system32\drivers\firmware`. In linux-firmware many are links to `tu116` or `tu102`: here they must be real copies |
+| Loading the 28.5 MB `gsp` file. Linux's code puts it into single pages, so our limit of 2 MB in one piece doesn't matter | read, not seen. `host_file_read` wants one 28.5 MB piece of NT's memory for a moment |
+| Interrupts as messages (MSI) | `pci_enable_msi` says yes when `plain_glue.c` got one, otherwise the wire is used |
+| Switching the card off to save power, waking it | says no. A laptop's second card stays on |
+| Short waits (`schedule_hrtimeout`) | work, but last until NT's next tick, 10 to 16 ms. Slow, not wrong |
+| Sensors and fan | registered, nobody looks at them yet |
+
+With the GSP firmware the card runs itself (clocks, power, fans) and the driver only asks. Without it Nouveau falls back to its older way, which needs the
+`acr`, `gr`, `sec2` and `nvdec` files.
+
+## The firmware's licence
+
+`LICENSES/LICENCE.nvidia` in linux-firmware, read on December 31, 2026. Section 2.1.2 lets anyone copy and pass on the files "solely for use on operating
+systems distributed under the terms of an OSI-approved open source license", unmodified and with a copy of that licence. PawOS is GPL, so a PawOS disc may carry them,
+with the licence text beside them. Taking them apart is forbidden. They aren't open source, so they stay out of this repository.
+This is a reading by a programmer's assistant, not legal advice.
+
+## NVK, the part for games
+
+NVK does Vulkan 1.4 on GeForce 600 and newer, needs a driver like the one in Linux 6.6 or newer, and with Zink on top it also does OpenGL on this card
+([Mesa](https://docs.mesa3d.org/drivers/nvk.html)). It needs what AMD's RADV needs from the door: memory, sending work, waiting for it, sharing between programs.
+So Mesa on Windows-style libdrm (the Witcher 3 thread's work) comes first, NVK after it.
+
+## Next
+
+1. A pretend NVIDIA card for QEMU that answers just enough to get Nouveau past "which chip are you?" and lets it fail half-way. That tests the clean-up on errors.
+2. The careful first start (`tests/careful.c`) on a real card, when Fett says so.
+3. Screen glue, only needed where the NVIDIA card runs the monitor.
+4. NVK.

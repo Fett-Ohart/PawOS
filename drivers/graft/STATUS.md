@@ -220,6 +220,18 @@ Not tested: several messages for one card (we take one), MSI-X, a real card.
 **Settings for a driver.** The registry value `Options` next to `LogFile` holds Linux's own module settings (`runpm=0 aspm=0`), set before the driver starts.
 The log says for each one whether it was taken. `careful` takes them as its last word.
 
+## NVIDIA's open driver, Nouveau (December 31, 2026)
+
+QEMU, disc PawOS-2026-12-31d, one and four processors, no NVIDIA card (QEMU has none). Details: [nvidia-count.md](nvidia-count.md).
+
+- `lxnouveau`: starts, finds no card, leaves, five times in a row on each. No missing word used, nothing left behind that `lxedu` doesn't leave too.
+- Again afterwards, because shared files grew: `lxamdgpu` three starts and stops without a card, `lxedu` 46 right and 1 wrong (that disc lacks our test firmware file),
+  each on one and four processors. The door test on `lxvgem`, four processors: 7,082 right, 1 wrong. The wrong one is the 128 MB picture, NT had no whole 2 MB block
+  left in this machine with 1.5 GB. The older `lxvgem` fails the same way on the same disc, so it isn't new, but it hasn't been looked into. Built but not run again: `lxe100`, `lxvirtio`, `lxwatch`. `lxbochs` wasn't built.
+- New words, for now only read: reading and writing locks with interrupts off, `schedule_hrtimeout`, `disable_work_sync`, `dma_alloc_pages`, `pci_enable_rom`,
+  `pci_enable_msi`, `crc32_le`, sheaves (memory fetched beforehand), Linux's maple tree. `pci_set_power_state` says no.
+- Trap: Nouveau's settings switch on `IOMMU_API`, and then AMD's driver wants an IOMMU. `settings.txt` switches it off again.
+
 ## Open questions
 
 - Switching a network card off while the system runs (`DIF_PROPERTYCHANGE`) is refused. ReactOS's own `e1000` card
