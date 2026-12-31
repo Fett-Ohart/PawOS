@@ -1,14 +1,18 @@
 #pragma once
 
 #define IDI_GUARD           100
+#define IDI_GUARD_DOG       101
 
-#define IDP_SHIELD_BIG      110
+#define IDP_GLINT           110     /* moving pictures, MOVIE_FRAMES side by side */
 #define IDP_SHIELD          111
 #define IDP_NET             112
 #define IDP_SCAN            113
 #define IDP_DOG             114
 #define IDP_APP             115
 #define IDP_DOG_SMALL       116
+#define IDP_DOGSITS         117
+#define IDP_GLINT_SMALL     118
+#define IDP_GLINT_DOG       119
 
 #define IDS_CPLNAME         1001
 #define IDS_CPLDESCRIPTION  1002

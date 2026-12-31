@@ -18,6 +18,7 @@
 #define COLUMN_Y        130
 
 #define TIMER_LOOK      1
+#define TIMER_MOVIE     2
 
 #define COPY_CLOUD      0x50415743      /* WM_COPYDATA: a file to ask the cloud about */
 
@@ -78,6 +79,9 @@ typedef struct _WINDOW_DATA
 
     /* 0 off, 1 on, -1 can't be reached */
     int Firewall, Scanner, Dog;
+    UINT idMovie;           /* plays on the first page, or 0 */
+    BOOL bBackwards;
+    DWORD dwMovie;          /* since when */
     CLOUD Cloud;
     WCHAR NextFile[PAWGUARD_MAX_PATH];  /* for the cloud, while it is still asked about another one */
 
@@ -370,6 +374,7 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
     BOOL bAll = pData->Firewall == 1 && pData->Scanner == 1;
     BOOL bUnknown = pData->Firewall < 0 || pData->Scanner < 0;
     PCWSTR Title, Sub, Main;
+    int Frame;
 
     StringCchPrintfW(szChecked, _countof(szChecked), L"%ld", pData->Checked);
     StringCchPrintfW(szBad, _countof(szBad), L"%ld", pData->Bad);
@@ -412,7 +417,12 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
     if (pData->bFailed)
         Sub = Words(IDS_FAILED, NULL, NULL);
 
-    DrawPicture(Canvas, EDGE, 16, IDP_SHIELD_BIG, 96);
+    /* The paw with the shield, and the pup beside it while the dog is on */
+    Frame = pData->idMovie ? MovieFrame(pData->dwMovie) : MOVIE_FRAMES - 1;
+    if (pData->idMovie == IDP_DOGSITS)
+        DrawMovie(Canvas, EDGE, 16, IDP_DOGSITS, 96, pData->bBackwards ? MOVIE_FRAMES - 1 - Frame : Frame);
+    else
+        DrawMovie(Canvas, EDGE, 16, pData->Dog == 1 ? IDP_GLINT_DOG : IDP_GLINT, 96, Frame);
     Say(Canvas, EDGE + 112, 26, 410, 40, Title, FontTitle, bAll || pData->hThread ? COLOR_WHITE : COLOR_AMBER, ONE_LINE);
     Say(Canvas, EDGE + 112, 68, 400, 36, Sub, FontText, COLOR_SOFT, DT_WORDBREAK);
     if (Main)
@@ -629,8 +639,8 @@ DrawCloud(PWINDOW_DATA pData, PCANVAS Canvas)
     {
         DrawPageTop(pData, Canvas, IDP_NET, Words(IDS_CLOUD_ASK, NULL, NULL), Cloud->Path);
         Heading(Canvas, 98, 640, Words(IDS_CLOUD_WHO, NULL, NULL));
-        CloudRow(Canvas, 130, IDP_SHIELD, IDS_CLOUD_CIRCL, Words(IDS_CLOUD_CIRCL_SUB, NULL, NULL), CloudUnknown);
-        CloudRow(Canvas, 196, IDP_SHIELD, IDS_CLOUD_CYMRU, Words(IDS_CLOUD_CYMRU_SUB, NULL, NULL), CloudUnknown);
+        CloudRow(Canvas, 130, IDP_NET, IDS_CLOUD_CIRCL, Words(IDS_CLOUD_CIRCL_SUB, NULL, NULL), CloudUnknown);
+        CloudRow(Canvas, 196, IDP_NET, IDS_CLOUD_CYMRU, Words(IDS_CLOUD_CYMRU_SUB, NULL, NULL), CloudUnknown);
         Heading(Canvas, 266, 640, Words(IDS_CLOUD_SEE, NULL, NULL));
         Say(Canvas, EDGE, 298, 690, 100, Words(IDS_CLOUD_SEE_SUB, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
         Button(pData, Canvas, EDGE, WINDOW_CY - 50, 130, 34, Words(IDS_CLOUD_YES, NULL, NULL), LookMain, ActCloudAsk, 0);
@@ -798,8 +808,19 @@ PaintWindow(HWND hwnd, PWINDOW_DATA pData)
 
 static
 VOID
+PlayMovie(HWND hwnd, PWINDOW_DATA pData, UINT idMovie, BOOL bBackwards)
+{
+    pData->idMovie = idMovie;
+    pData->bBackwards = bBackwards;
+    pData->dwMovie = GetTickCount();
+    SetTimer(hwnd, TIMER_MOVIE, MOVIE_FRAME_MS, NULL);
+}
+
+static
+VOID
 LookAgain(HWND hwnd, PWINDOW_DATA pData)
 {
+    int OldDog = pData->Dog;
     PAWGUARD_REPLY Reply;
     PAWFW_STATUS Status;
 
@@ -817,6 +838,9 @@ LookAgain(HWND hwnd, PWINDOW_DATA pData)
         pData->bLoading = Reply.Status.Loading != 0;
         pData->Memory = Reply.Status.Memory;
     }
+    /* The pup trots in when the dog goes on, and out again when it goes off */
+    if (OldDog >= 0 && pData->Dog >= 0 && OldDog != pData->Dog)
+        PlayMovie(hwnd, pData, IDP_DOGSITS, !pData->Dog);
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
@@ -1105,17 +1129,34 @@ GuardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         case WM_CREATE:
             pData = ((LPCREATESTRUCTW)lParam)->lpCreateParams;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)pData);
+            pData->Dog = -1;
             LookAgain(hwnd, pData);
+            PlayMovie(hwnd, pData, IDP_GLINT, FALSE);
             SetTimer(hwnd, TIMER_LOOK, 1000, NULL);
             return 0;
 
         case WM_TIMER:
+            if (wParam == TIMER_MOVIE)
+            {
+                RECT rc = { EDGE, 16, EDGE + 96, 16 + 96 };
+
+                if (MovieFrame(pData->dwMovie) >= MOVIE_FRAMES - 1)
+                {
+                    KillTimer(hwnd, TIMER_MOVIE);
+                    pData->idMovie = 0;
+                }
+                if (pData->Page == PageHome)
+                    InvalidateRect(hwnd, &rc, FALSE);
+                return 0;
+            }
             LookAgain(hwnd, pData);
             return 0;
 
         case WM_CHECKED:
             pData->bDone = !pData->bStop;
             EndCheck(pData);
+            if (pData->bDone && !pData->Bad)
+                PlayMovie(hwnd, pData, IDP_GLINT, FALSE);
             LookAgain(hwnd, pData);
             return 0;
 
@@ -1203,6 +1244,7 @@ GuardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
         case WM_DESTROY:
             KillTimer(hwnd, TIMER_LOOK);
+            KillTimer(hwnd, TIMER_MOVIE);
             EndCheck(pData);
             EndCloud(&pData->Cloud);
             ForgetBackground();
@@ -1280,6 +1322,7 @@ LONG
 CALLBACK
 CPlApplet(HWND hwndCPl, UINT uMsg, LPARAM lParam1, LPARAM lParam2)
 {
+    PAWGUARD_REPLY Reply;
     CPLINFO *pInfo;
 
     switch (uMsg)
@@ -1293,7 +1336,8 @@ CPlApplet(HWND hwndCPl, UINT uMsg, LPARAM lParam1, LPARAM lParam2)
         case CPL_INQUIRE:
             pInfo = (CPLINFO*)lParam2;
             pInfo->lData = 0;
-            pInfo->idIcon = IDI_GUARD;
+            pInfo->idIcon = GuardCall(PawGuardStatus, 0, 0, NULL, &Reply) == ERROR_SUCCESS && Reply.Status.Dog ?
+                            IDI_GUARD_DOG : IDI_GUARD;
             pInfo->idName = IDS_CPLNAME;
             pInfo->idInfo = IDS_CPLDESCRIPTION;
             break;
