@@ -2,9 +2,8 @@
 
 64-bit ReactOS only ever starts one processor core. This branch starts all of them.
 
-**In the boot menu** you choose: "one processor core, safest" uses the old kernel (`ntoskrnl.exe`, `hal.dll`), "all processor
-cores, new" uses the multiprocessor one (`ntkrnlmp.exe`, `halmp.dll`). The first is what starts by itself, so there is always
-a way back.
+**All cores are the default here**: the disc starts the multiprocessor kernel (`ntkrnlmp.exe`, `halmp.dll`), and Setup installs
+it too. On a PC with one core it works the same.
 
 ## Where the code comes from
 
