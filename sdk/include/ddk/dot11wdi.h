@@ -4,11 +4,18 @@
  * PURPOSE:     WDI, the Wi-Fi driver interface of Windows 10
  * COPYRIGHT:   Copyright 2026 PawOS contributors
  *
- * Numbers, names and layouts follow Microsoft's published documentation of
- * the interface (learn.microsoft.com, "WDI miniport driver design guide" and
- * the dot11wdi.h and wditypes.hpp reference). A Wi-Fi driver compiled for
- * Windows is held to them, so they can't be chosen freely. The text of this
- * file is our own.
+ * A Wi-Fi driver compiled for Windows is held to the names, numbers and
+ * layouts here, so they can't be chosen freely. Where they come from:
+ *  - Microsoft's documentation (learn.microsoft.com, "WDI miniport driver
+ *    design guide", dot11wdi.h and wditypes.hpp reference): the messages, the
+ *    functions, their arguments, the numbers of most TLVs;
+ *  - the headers and the message model Microsoft shows publicly
+ *    (github.com/microsoft/wdkmetadata, generation/WDK/IdlHeaders/km): the
+ *    numbers the documentation leaves out (commands, indications, algorithms,
+ *    NDIS object types, versions) and the inner layout of TLVs. Those files
+ *    stay under Microsoft's own terms, nothing was copied from them but such
+ *    facts.
+ * The text of this file is our own.
  */
 
 #ifndef _DOT11WDI_H_
