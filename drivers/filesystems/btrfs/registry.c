@@ -34,7 +34,7 @@ static IO_STATUS_BLOCK reg_iosb;
 
 static const WCHAR option_mounted[] = L"Mounted";
 
-NTSTATUS registry_load_volume_options(device_extension* Vcb) {
+NTSTATUS registry_load_volume_options(device_extension* Vcb, PDEVICE_OBJECT devobj) {
     uint8_t* uuid = Vcb->superblock.fsid;
     mount_options* options = &Vcb->options;
     UNICODE_STRING path, ignoreus, compressus, compressforceus, compresstypeus, readonlyus, zliblevelus, flushintervalus,
@@ -54,7 +54,7 @@ NTSTATUS registry_load_volume_options(device_extension* Vcb) {
     /* Leave the volumes of other systems as they are: no new files, no tidying up, and no throwing
      * away of the log of a system that lost power. The Readonly value of a volume overrules this. */
     if (*get_made_mark(&Vcb->superblock) != PAWOS_MADE_MAGIC) {
-        if (is_starting_up()) // we live on it: it is from before there was a mark
+        if (is_starting_from(devobj, uuid)) // we live on it: it is from before there was a mark
             *get_made_mark(&Vcb->superblock) = PAWOS_MADE_MAGIC;
         else
             options->readonly = true;
