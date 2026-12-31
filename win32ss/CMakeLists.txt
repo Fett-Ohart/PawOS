@@ -111,6 +111,7 @@ list(APPEND SOURCE
     reactx/ntddraw/eng.c
     reactx/ntddraw/dxeng.c
     user/ntuser/accelerator.c
+    user/ntuser/accessibility.c
     user/ntuser/callback.c
     user/ntuser/callproc.c
     user/ntuser/caret.c
@@ -151,6 +152,7 @@ list(APPEND SOURCE
     user/ntuser/prop.c
     user/ntuser/rawinput.c
     user/ntuser/rdp.c
+    user/ntuser/scale.c
     user/ntuser/scrollbar.c
     user/ntuser/scrollex.c
     user/ntuser/security.c

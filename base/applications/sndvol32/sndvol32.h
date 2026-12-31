@@ -9,6 +9,7 @@
 #include <winuser.h>
 #include <mmsystem.h>
 #include <commctrl.h>
+#include <reactos/pawstrip.h>
 #include <tchar.h>
 #include <strsafe.h>
 #include <assert.h>

@@ -339,6 +339,7 @@ E1000IndicateReceive(
     ULONG PacketLength;
     ULONG PacketsReceived = 0;
     ULONG WorkDone = 0;
+    ULONG Skipped;
     NDIS_TCP_IP_CHECKSUM_NET_BUFFER_LIST_INFO ChecksumInfo;
 
     /* Ensure budget is at least 1 */
@@ -502,6 +503,11 @@ NextDescriptor:
 
     RxQueue->Head = Head;
     RxQueue->PacketsReceived += PacketsReceived;
+
+    /* Nobody returns the packets that weren't handed on, so their places go back to the card here */
+    Skipped = WorkDone - PacketsReceived;
+    RxQueue->Tail = (RxQueue->Tail + Skipped) % RxQueue->Count;
+    RxQueue->CleanedCount += Skipped;
 
     NdisReleaseSpinLock(&RxQueue->Lock);
 

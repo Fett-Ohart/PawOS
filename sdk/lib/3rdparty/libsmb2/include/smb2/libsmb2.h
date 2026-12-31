@@ -355,6 +355,24 @@ void smb2_set_security_mode(struct smb2_context *smb2, uint16_t security_mode);
 void smb2_set_seal(struct smb2_context *smb2, int val);
 
 /*
+ * PawOS: encrypt when the server can do it, otherwise sign.
+ */
+void smb2_set_seal_if_possible(struct smb2_context *smb2, int val);
+
+/* PawOS: checks that nobody talked the two sides down to an older version.
+ * Call it after connecting when the version is older than 3.1.1. The callback's
+ * status is 0 when all is well. */
+int smb2_check_negotiation_async(struct smb2_context *smb2, smb2_command_cb cb,
+                                 void *cb_data);
+
+/*
+ * PawOS: how the session ended up. Dialect as SMB2_VERSION_*, and whether it
+ * is signed, encrypted, or a guest session (which can be neither).
+ */
+void smb2_get_session_state(struct smb2_context *smb2, int *dialect,
+                            int *is_signed, int *is_sealed, int *is_guest);
+
+/*
  * Set whether smb2 signing should be required or not
  * 0  : do not require signing. This is the default.
  * !0 : require signing.

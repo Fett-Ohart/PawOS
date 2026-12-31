@@ -420,9 +420,9 @@
 @ stdcall OpenAs_RunDLLW(long long wstr long) # 2k3:104, Vista:133
 @ stdcall -version=0x502 Activate_RunDLL(ptr ptr wstr long) # 2k3:105
 @ stub -version=0x600+ PrepareDiscForBurnRunDllW # Vista:135
-@ stdcall -version=0x600+ SHHelpShortcuts_RunDLL(long long long long) SHHelpShortcuts_RunDLLA # 2k3:see below, Vista:138
-@ stdcall -version=0x600+ SHHelpShortcuts_RunDLLA(long long long long) # 2k3:see below, Vista:139
-@ stdcall -version=0x600+ SHHelpShortcuts_RunDLLW(long long long long) # 2k3:see below, Vista:150
+@ stdcall -version=0x600+ SHHelpShortcuts_RunDLL(ptr ptr str long) SHHelpShortcuts_RunDLLA # 2k3:see below, Vista:138
+@ stdcall -version=0x600+ SHHelpShortcuts_RunDLLA(ptr ptr str long) # 2k3:see below, Vista:139
+@ stdcall -version=0x600+ SHHelpShortcuts_RunDLLW(ptr ptr wstr long) # 2k3:see below, Vista:150
 @ stdcall AppCompat_RunDLLW(ptr ptr wstr long) # 2k3:106, Vista:199
 @ stub -version=0x600+ AssocCreateForClasses # Vista:206
 @ stub -version=0x600+ AssocGetDetailsOfPropKey # Vista:207
@@ -468,7 +468,7 @@
 @ stdcall FindExecutableA(str str ptr) # 2k3:226, Vista:292
 @ stdcall FindExecutableW(wstr wstr ptr) # 2k3:227, Vista:293
 @ stdcall FreeIconList(long) # 2k3:228, Vista:294
-@ stub -version=0x600+ InitNetworkAddressControl # Vista:295
+@ stdcall -version=0x600+ InitNetworkAddressControl() # Vista:295
 @ stdcall InternalExtractIconListA(ptr str ptr) # 2k3:229, Vista:296
 @ stdcall InternalExtractIconListW(ptr wstr ptr) # 2k3:238, Vista:297
 @ stdcall Options_RunDLL(ptr ptr str long) # 2k3:255, Vista:298
@@ -567,9 +567,9 @@
 @ stdcall -version=0x600+ SHGetStockIconInfo(long long ptr) # Vista:390
 @ stub -version=0x600+ SHGetTemporaryPropertyForItem # Vista:391
 @ stdcall SHGetUnreadMailCountW(ptr wstr ptr ptr ptr long) # 2k3:320, Vista:392
-@ stdcall -version=0x502 SHHelpShortcuts_RunDLL(long long long long) SHHelpShortcuts_RunDLLA # 2k3:321
-@ stdcall -version=0x502 SHHelpShortcuts_RunDLLA(long long long long) # 2k3:322
-@ stdcall -version=0x502 SHHelpShortcuts_RunDLLW(long long long long) # 2k3:323
+@ stdcall -version=0x502 SHHelpShortcuts_RunDLL(ptr ptr str long) SHHelpShortcuts_RunDLLA # 2k3:321
+@ stdcall -version=0x502 SHHelpShortcuts_RunDLLA(ptr ptr str long) # 2k3:322
+@ stdcall -version=0x502 SHHelpShortcuts_RunDLLW(ptr ptr wstr long) # 2k3:323
 @ stdcall SHInvokePrinterCommandA(ptr long str str long) # 2k3:324, Vista:393
 @ stdcall SHInvokePrinterCommandW(ptr long wstr wstr long) # 2k3:325, Vista:394
 @ stdcall SHIsFileAvailableOffline(wstr ptr) # 2k3:326, Vista:395

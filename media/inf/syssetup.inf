@@ -97,6 +97,7 @@ AddReg=Classes
 11,,msimtf.dll,1
 11,,msisip.dll,1
 11,,mstask.dll,1
+11,,taskschd.dll,1
 11,,msxml.dll,1
 11,,msxml2.dll,1
 11,,msxml3.dll,1
@@ -119,6 +120,8 @@ AddReg=Classes
 11,,rpcrt4.dll,1
 11,,rsabase.dll,1
 11,,rsaenh.dll,1
+11,,sapi.dll,1
+11,,pawvoice.dll,1
 11,,scrrun.dll,1
 11,,sendmail.dll,1
 11,,shdocvw.dll,3

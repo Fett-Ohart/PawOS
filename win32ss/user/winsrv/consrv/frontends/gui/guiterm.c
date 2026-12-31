@@ -821,14 +821,12 @@ GuiWriteStream(IN OUT PFRONTEND This,
         ScrollRect.right = Buff->ViewSize.X * GuiData->CharWidth;
         ScrollRect.bottom = Region->Top * GuiData->CharHeight;
 
-        ScrollWindowEx(GuiData->hWindow,
-                       0,
-                       -(int)(ScrolledLines * GuiData->CharHeight),
-                       &ScrollRect,
-                       NULL,
-                       NULL,
-                       NULL,
-                       SW_INVALIDATE);
+/*
+         * PawOS: everything moved, so draw all of it again. Moving the picture
+         * on the screen instead lost lines that weren't painted yet, and this is
+         * quicker too, because many quick scrolls become one painting.
+         */
+        InvalidateRect(GuiData->hWindow, &ScrollRect, FALSE);
     }
 
     DrawRegion(GuiData, Region);

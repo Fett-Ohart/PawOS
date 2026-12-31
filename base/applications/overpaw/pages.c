@@ -108,6 +108,11 @@ static void app_box(MAKERAPP *a)
     Ui.y = top + h + 24;
     if (used)
     {
+        int i;
+        /* Their app and Overpaw must not both set the card. */
+        for (i = 0; i < CardCount && on; i++)
+            if (Cards[i].vendor == a->vendor && Cards[i].helped)
+                tune_stock(&Cards[i]);
         if (!app_switch(a, on))
             say("PawOS didn't allow all of that. It takes an administrator's account.");
         PostMessageW(Window, WM_APPSWITCH, 0, 0); /* the cards change, so not while a page is drawn */
@@ -128,6 +133,21 @@ void page_aside(void)
 }
 
 /* What runs this card, for the line under its name. */
+static const char *driver_words(const FOUND *d)
+{
+    switch (d->driver)
+    {
+        case DRIVER_OURS:
+            return "the open Linux driver, running in PawOS";
+        case DRIVER_MAKER:
+            return f("%s's own driver %s", maker_name(d->vendor), d->version);
+        case DRIVER_ASLEEP:
+            return d->problem ? f("%s's own driver %s, installed but not running (code %d)", maker_name(d->vendor), d->version, d->problem)
+                              : f("%s's own driver %s, installed but not running", maker_name(d->vendor), d->version);
+    }
+    return "only the plain screen driver";
+}
+
 static const char *runs_on(const CARD *c)
 {
     int i;
@@ -225,7 +245,7 @@ static void mood(float x, const char *name, const char *what, SETTINGS s)
     CARD *c = THE_CARD;
     BOOL on = settings_same(&c->engine.now, &s);
     float w = (Ui.width - 24) / 3;
-    if (ui_button(x, Ui.y, w, name, on ? ON : PLAIN) && !on && !engine_try(&c->engine, &s, 30))
+    if (ui_button(x, Ui.y, w, name, on ? ON : PLAIN) && !on && !tune_try(c, &s, 30))
         say("%s", c->engine.error);
     draw_words(Ui.c, x + 4, Ui.y + 44, w - 8, 13, Skin.dim, what, TRUE);
 }
@@ -262,11 +282,11 @@ static void home(void)
             full.power = l->power.ok && l->power.hi > l->power.stock ? l->power.hi : 0;
             ui_heading("One press");
             Ui.enabled = !Test.on && !c->engine.in_game && !c->engine.trouble && quiet.power;
-            mood(Ui.left, "Quiet", f("%d W at most: cooler, and the fan stays calm", quiet.power), quiet);
+            mood(Ui.left, "Quiet", f(l->power.rel ? "%d %% power: cooler, and the fan stays calm" : "%d W at most: cooler, and the fan stays calm", quiet.power), quiet);
             Ui.enabled = Ui.enabled || (!Test.on && !c->engine.in_game && !c->engine.trouble);
             mood(Ui.left + (Ui.width + 12) / 3, "As it came", "The way the maker set the card up", stock);
             Ui.enabled = Ui.enabled && full.power;
-            mood(Ui.left + (Ui.width + 12) * 2 / 3, "Full power", f("Up to %d W: faster, warmer, louder", full.power), full);
+            mood(Ui.left + (Ui.width + 12) * 2 / 3, "Full power", f(l->power.rel ? "Up to %+d %% power: faster, warmer, louder" : "Up to %d W: faster, warmer, louder", full.power), full);
             Ui.enabled = TRUE;
             Ui.y += 100;
         }
@@ -534,6 +554,57 @@ static void test_running(void)
     Ui.y += 82;
 }
 
+/* What a PC with crashes may need, and what can't be changed from here. */
+static void slot_and_memory(CARD *c)
+{
+    static const char *const sleeps[] = {"On, as it came", "Off"};
+    static const char *const links[] = {"By itself", "Gen 3 at most"};
+    static char board[64];
+    static int speed = -1;
+    LIMITS *l = &c->engine.limits;
+    BOOL msi, was = Ui.enabled;
+    int got, now = 0, most, held;
+    char t[64];
+
+    if (speed < 0)
+        speed = memory_speed(board, sizeof(board));
+    msi = strstr(board, "Micro-Star") || strstr(board, "MSI");
+
+    ui_heading("When the PC crashes, freezes or shows a green screen");
+    ui_words("These make the card and its slot calmer. A lower power limit, above, belongs to them.", Skin.dim);
+    Ui.y += 8;
+    draw_text(Ui.c, Ui.left, Ui.y + 8, 14 | BOLD, Skin.text, LEFT, 0, "Idle power saving");
+    Ui.enabled = was && l->idle;
+    got = ui_choice(Ui.left + 170, Ui.y, sleeps, 2, Draft.awake);
+    if (got >= 0)
+        Draft.awake = got;
+    Ui.y += 40;
+    Ui.y += 14 + draw_words(Ui.c, Ui.left + 170, Ui.y, Ui.width - 170, 13, Skin.dim, l->idle ?
+        "The card switches most of itself off between two pictures (GFXOFF). Some PCs crash when it wakes up. Off costs a few watts while nothing happens." :
+        "Called GFXOFF. This card's driver doesn't let programs switch it.", TRUE);
+
+    draw_text(Ui.c, Ui.left, Ui.y + 8, 14 | BOLD, Skin.text, LEFT, 0, "PCI Express speed");
+    Ui.enabled = was && l->link > 3;
+    got = ui_choice(Ui.left + 170, Ui.y, links, 2, Draft.link == 3);
+    if (got >= 0)
+        Draft.link = got ? 3 : 0;
+    Ui.enabled = was;
+    if (card_text(&c->files, "paw_pcie_gen", t, sizeof(t)) && sscanf(t, "%d %d %d", &now, &most, &held) == 3)
+        draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 8, 14 | BOLD, Skin.accent, RIGHT, 0, f("now Gen %d", now));
+    Ui.y += 40;
+    Ui.y += 14 + draw_words(Ui.c, Ui.left + 170, Ui.y, Ui.width - 170, 13, Skin.dim,
+        f("How fast the slot and the card talk. Games hardly notice Gen 3.%s The surest place is the PC's BIOS, because it counts from the first second: press Del or F2 right after switching on%s.",
+          l->link > 3 ? "" : l->link == 3 ? " This one doesn't go faster than Gen 3 anyway." : " This card's driver doesn't let programs set it.",
+          msi ? ", then look for \"PCI_E1 Gen Switch\"" : " and look for the speed of the first PCI Express slot"), TRUE);
+
+    draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, 0, "The PC's memory");
+    draw_text(Ui.c, Ui.left + 170, Ui.y, 14 | BOLD, Skin.accent, LEFT, 0, speed > 0 ? f("%d MT/s", speed) : "Its speed isn't known");
+    Ui.y += 22;
+    Ui.y += 20 + draw_words(Ui.c, Ui.left + 170, Ui.y, Ui.width - 170, 13, Skin.dim,
+        f("Only the BIOS can change this one%s. One step slower, such as 3600 instead of 4000, helps many PCs that crash.",
+          msi ? ", on the page OC, as \"DRAM Frequency\"" : ", often under \"Memory\" or \"XMP\""), TRUE);
+}
+
 static void number(const char *name, const char *unit, const char *what, int *v, const RANGE *r, int step)
 {
     int now = *v ? *v : r->stock;
@@ -542,7 +613,7 @@ static void number(const char *name, const char *unit, const char *what, int *v,
     draw_text(Ui.c, Ui.left, Ui.y + 3, 14 | BOLD, Skin.text, LEFT, 0, name);
     if (ui_slider(Ui.left + 170, Ui.y, Ui.width - 300, &now, r->lo, r->hi, step))
         *v = now == r->stock ? 0 : now;
-    draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 3, 14 | BOLD, *v ? Skin.warn : Skin.accent, RIGHT, 0, f("%d %s", now, unit));
+    draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 3, 14 | BOLD, *v ? Skin.warn : Skin.accent, RIGHT, 0, f(r->rel && now ? "%+d %s" : "%d %s", now, unit));
     Ui.y += 40 + draw_words(Ui.c, Ui.left + 170, Ui.y + 27, Ui.width - 170, 13, Skin.dim, what, TRUE);
 }
 
@@ -623,7 +694,10 @@ static void tuning(void)
     if (!card_tunable(c, &no))
     {
         if (c)
+        {
             ui_note("Nothing to tune on this card", no, Skin.info);
+            slot_and_memory(c);
+        }
         else
             no_card();
         return;
@@ -657,9 +731,9 @@ static void tuning(void)
         ui_note("Good to know", e->note, Skin.accent);
 
     Ui.enabled = !Test.on && !e->in_game && !e->trouble;
-    number("GPU clock", "MHz", "The highest speed. Faster is more frames, until it isn't stable any more.", &Draft.core_max, &e->limits.core, 5);
+    number("GPU clock", "MHz", e->limits.core.rel ? "Added to the card's own speed. More is more frames, until it isn't stable any more." : "The highest speed. Faster is more frames, until it isn't stable any more.", &Draft.core_max, &e->limits.core, 5);
     number("Memory clock", "MHz", "Many cards don't like this one. Go in small steps.", &Draft.mem_max, &e->limits.mem, 2);
-    number("Power limit", "W", "Lower is cooler and quieter. Higher lets it stay fast for longer.", &Draft.power, &e->limits.power, 1);
+    number("Power limit", e->limits.power.rel ? "%" : "W", "Lower is cooler and quieter. Higher lets it stay fast for longer.", &Draft.power, &e->limits.power, 1);
     if (e->limits.volt)
     {
         int v = -Draft.volt;
@@ -693,6 +767,8 @@ static void tuning(void)
             fan_editor();
     }
 
+    slot_and_memory(c);
+
     same = settings_same(&Draft, &e->now);
     ready = Ui.enabled && !same && settings_check(&Draft, &e->limits, why, sizeof(why));
     if (why[0])
@@ -704,16 +780,17 @@ static void tuning(void)
         float x = Ui.left;
         BOOL all = Ui.enabled;
         Ui.enabled = ready;
-        if (ui_button(x, Ui.y, 158, "Try and test it", MAIN))
+        /* The test needs a 3D driver of our own; until then only the pretend card can do it. */
+        if (c->pretend && ui_button(x, Ui.y, 158, "Try and test it", MAIN))
         {
             Tried = TRUE;
             test_start(60, &Draft);
         }
-        if (ui_button(x += 166, Ui.y, 158, "Try for 30 seconds", PLAIN))
+        if (ui_button(c->pretend ? x += 166 : x, Ui.y, 158, "Try for 30 seconds", c->pretend ? PLAIN : MAIN))
         {
             Tried = TRUE;
             Test.result[0] = 0;
-            if (!engine_try(e, &Draft, 30))
+            if (!tune_try(c, &Draft, 30))
                 say("%s", e->error);
         }
         Ui.enabled = all && !same;
@@ -728,7 +805,7 @@ static void tuning(void)
         {
             Tried = FALSE;
             Test.result[0] = 0;
-            say(engine_stock(e) ? "The card runs as it came." : "%s", e->error);
+            say(tune_stock(c) ? "The card runs as it came." : "%s", e->error);
         }
         Ui.enabled = all && e->saved.there && !settings_same(&e->saved.s, &Draft);
         if (x + 118 + 126 <= Ui.left + Ui.width)
@@ -741,14 +818,24 @@ static void tuning(void)
         Ui.y += 56;
     }
 
+    {
+        int on = e->saved.at_start;
+        BOOL all = Ui.enabled;
+        Ui.enabled = all && e->saved.there && !e->pending;
+        if (row_switch("Set on boot", e->saved.there ? "The settings you kept come back at every start of the PC. After a crash the fast ones wait until you say so; those that only make the card calmer stay." :
+                       "Off until you turn it on. Keep some settings first, then they can come back at every start of the PC.", &on, FALSE))
+            say(tune_at_start(c, on) ? on ? "On. Your settings come back at every start." : "Off. The card starts as it came." : "%s", e->error);
+        Ui.enabled = all;
+    }
+
     ui_heading("Saved sets");
     for (i = 0; i < SetCount; i++)
     {
         const SETTINGS *s = &Sets[i].s;
         draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, Ui.width - 210, Sets[i].name);
         draw_text(Ui.c, Ui.left, Ui.y + 19, 13, Skin.dim, LEFT, Ui.width - 210,
-                  f("%s%s%s%s%s", s->core_max ? f("GPU %d MHz  ", s->core_max) : "", s->mem_max ? f("memory %d MHz  ", s->mem_max) : "",
-                    s->power ? f("%d W  ", s->power) : "", s->volt ? f("%d mV  ", s->volt) : "", s->fan_n ? "own fan curve" : ""));
+                  f("%s%s%s%s%s", s->core_max ? f(e->limits.core.rel ? "GPU %+d MHz  " : "GPU %d MHz  ", s->core_max) : "", s->mem_max ? f(e->limits.mem.rel ? "memory %+d MHz  " : "memory %d MHz  ", s->mem_max) : "",
+                    s->power ? f(e->limits.power.rel ? "%+d %% power  " : "%d W  ", s->power) : "", s->volt ? f("%d mV  ", s->volt) : "", f("%s%s%s", s->fan_n ? "own fan curve  " : "", s->awake ? "no idle power saving  " : "", s->link ? "PCIe Gen 3" : "")));
         if (ui_button(Ui.left + Ui.width - 190, Ui.y, 90, "Look", PLAIN))
             Draft = *s;
         if (ui_button(Ui.left + Ui.width - 92, Ui.y, 92, "Delete", PLAIN))
@@ -813,7 +900,7 @@ static void testing(void)
     int got;
 
     switcher();
-    if (!card_tunable(c, &no))
+    if (!card_tunable(c, &no) || !c->pretend)
     {
         if (c)
             ui_note("No test for this card yet", "The test has to work the card hard through a 3D driver, and PawOS doesn't have one yet.", Skin.info);

@@ -57,7 +57,7 @@
 
 /* Count number of leading 1 bits in the char */
 static int
-l1(char c)
+l1(unsigned char c)
 {
         int i = 0;
         while (c & 0x80) {

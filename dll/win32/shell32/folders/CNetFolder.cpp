@@ -25,9 +25,10 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL (shell);
 
-#define HACKY_UNC_PATHS
-
-#ifdef HACKY_UNC_PATHS
+/*
+ * What an item holds is its whole name: \\server or \\server\share. My Network Places shows the servers, a server
+ * (the same class again, with m_szServer set) shows what it shares, and behind a share the file system takes over.
+ */
 LPITEMIDLIST ILCreateFromNetworkPlaceW(LPCWSTR lpNetworkPlace)
 {
     int cbData = sizeof(WORD) + sizeof(WCHAR) * (wcslen(lpNetworkPlace)+1);
@@ -41,7 +42,96 @@ LPITEMIDLIST ILCreateFromNetworkPlaceW(LPCWSTR lpNetworkPlace)
 
     return pidl;
 }
-#endif
+
+/* The name in an item, NULL if it isn't one of ours */
+static LPCWSTR NetPlaceName(LPCITEMIDLIST pidl)
+{
+    if (!pidl || pidl->mkid.cb < sizeof(WORD) + 4 * sizeof(WCHAR))
+        return NULL;
+    LPCWSTR pszName = (LPCWSTR)pidl->mkid.abID;
+    SIZE_T cch = (pidl->mkid.cb - sizeof(WORD)) / sizeof(WCHAR);
+    if (pszName[0] != L'\\' || pszName[1] != L'\\' || pszName[cch - 1])
+        return NULL;
+    return pszName;
+}
+
+/* The share in \\server\share, NULL if it's only a server */
+static LPCWSTR NetPlaceShare(LPCWSTR pszName)
+{
+    LPCWSTR pszShare = wcschr(pszName + 2, L'\\');
+    return pszShare && pszShare[1] ? pszShare + 1 : NULL;
+}
+
+static BOOL NeedsLogin(DWORD dwError)
+{
+    return dwError == ERROR_ACCESS_DENIED || dwError == ERROR_LOGON_FAILURE || dwError == ERROR_INVALID_PASSWORD ||
+           dwError == ERROR_BAD_USERNAME || dwError == ERROR_NO_SUCH_USER || dwError == ERROR_ACCOUNT_RESTRICTION;
+}
+
+/* Knocks. With a window it may ask for a name and password. */
+static DWORD ConnectNetPlace(HWND hwnd, LPCWSTR pszName)
+{
+    WCHAR szName[MAX_PATH];
+    NETRESOURCEW Resource = { 0 };
+
+    if (FAILED(StringCchCopyW(szName, _countof(szName), pszName)))
+        return ERROR_BAD_NET_NAME;
+    Resource.dwType = NetPlaceShare(szName) ? RESOURCETYPE_DISK : RESOURCETYPE_ANY;
+    Resource.lpRemoteName = szName;
+    return WNetAddConnection3W(hwnd, &Resource, NULL, NULL, hwnd ? CONNECT_INTERACTIVE : 0);
+}
+
+static void ShowNetError(HWND hwnd, LPCWSTR pszPath, DWORD dwError)
+{
+    WCHAR szReason[512];
+
+    if (dwError == ERROR_CANCELLED || dwError == WN_CANCEL)
+        return;
+    if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, dwError, 0,
+                        szReason, _countof(szReason), NULL))
+    {
+        StringCchPrintfW(szReason, _countof(szReason), L"%lu", dwError);
+    }
+    ShellMessageBoxW(shell32_hInstance, hwnd, MAKEINTRESOURCEW(IDS_PAWNET_FAILED), NULL,
+                     MB_OK | MB_ICONWARNING, pszPath, szReason);
+}
+
+/*
+ * A folder on another computer didn't open: asks for a name and password if
+ * that is what's missing, and otherwise says what went wrong.
+ * S_OK: worth another try.
+ */
+HRESULT NetPlaceFailed(HWND hwnd, LPCWSTR pszPath, HRESULT hrError)
+{
+    WCHAR szRoot[MAX_PATH], szRemote[MAX_PATH];
+    DWORD cchRemote = _countof(szRemote), dwError = HRESULT_CODE(hrError);
+
+    if (HRESULT_FACILITY(hrError) != FACILITY_WIN32 ||
+        FAILED(StringCchCopyW(szRoot, _countof(szRoot), pszPath)) || !PathStripToRootW(szRoot))
+    {
+        return hrError;
+    }
+    if (!PathIsUNCW(szRoot))
+    {
+        szRoot[2] = UNICODE_NULL;
+        if (WNetGetConnectionW(szRoot, szRemote, &cchRemote) != WN_SUCCESS)
+            return hrError;
+        StringCchCopyW(szRoot, _countof(szRoot), szRemote);
+    }
+
+    if (NeedsLogin(dwError))
+    {
+        /* Already in, only this folder is off limits? Then asking won't help */
+        if (ConnectNetPlace(NULL, szRoot) != WN_SUCCESS)
+        {
+            dwError = ConnectNetPlace(hwnd, szRoot);
+            if (dwError == WN_SUCCESS)
+                return S_OK;
+        }
+    }
+    ShowNetError(hwnd, pszPath, dwError);
+    return HRESULT_FROM_WIN32(dwError);
+}
 
 /***********************************************************************
 *   IShellFolder implementation
@@ -54,11 +144,14 @@ HRESULT CNetFolderExtractIcon_CreateInstance(LPCITEMIDLIST pidl, REFIID riid, LP
     if (FAILED_UNEXPECTEDLY(hr))
         return hr;
 
-    initIcon->SetNormalIcon(swShell32Name, -IDI_SHELL_NETWORK_FOLDER);
+    LPCWSTR pszName = NetPlaceName(pidl);
+    BOOL bServer = pszName && !NetPlaceShare(pszName);
+    initIcon->SetNormalIcon(swShell32Name, bServer ? -IDI_SHELL_MY_COMPUTER : -IDI_SHELL_NETWORK_FOLDER);
 
     return initIcon->QueryInterface(riid, ppvOut);
 }
 
+/* A share can get a drive letter from its menu */
 HRESULT CALLBACK NetFolderMenuCallback(IShellFolder *psf,
                                        HWND         hwnd,
                                        IDataObject  *pdtobj,
@@ -66,7 +159,28 @@ HRESULT CALLBACK NetFolderMenuCallback(IShellFolder *psf,
                                        WPARAM       wParam,
                                        LPARAM       lParam)
 {
-    return SHELL32_DefaultContextMenuCallBack(psf, pdtobj, uMsg);
+    enum { CMDID_MAPDRIVE = 0 };
+
+    if (uMsg != DFM_MERGECONTEXTMENU && !(uMsg == DFM_INVOKECOMMAND && wParam == CMDID_MAPDRIVE))
+        return SHELL32_DefaultContextMenuCallBack(psf, pdtobj, uMsg);
+
+    CDataObjectHIDA pCIDA(pdtobj);
+    if (FAILED(pCIDA.hr()) || pCIDA->cidl != 1)
+        return uMsg == DFM_MERGECONTEXTMENU ? S_OK : E_FAIL;
+    LPCWSTR pszName = NetPlaceName(HIDA_GetPIDLItem(pCIDA, 0));
+    if (!pszName || !NetPlaceShare(pszName))
+        return uMsg == DFM_MERGECONTEXTMENU ? S_OK : E_FAIL;
+
+    if (uMsg == DFM_INVOKECOMMAND)
+        return SHStartNetConnectionDialogW(hwnd, pszName, RESOURCETYPE_DISK);
+
+    QCMINFO *pqcminfo = (QCMINFO *)lParam;
+    UINT idCmd = pqcminfo->idCmdFirst + CMDID_MAPDRIVE;
+    _InsertMenuItemW(pqcminfo->hmenu, pqcminfo->indexMenu++, TRUE, 0, MFT_SEPARATOR, NULL, 0);
+    _InsertMenuItemW(pqcminfo->hmenu, pqcminfo->indexMenu++, TRUE, idCmd, MFT_STRING,
+                     MAKEINTRESOURCEW(IDS_PAWNET_MAP), MFS_ENABLED);
+    pqcminfo->idCmdFirst = idCmd + 2; /* one for the separator, see CDrivesFolder.cpp */
+    return S_OK;
 }
 
 class CNetFolderEnum :
@@ -75,9 +189,8 @@ class CNetFolderEnum :
     public:
         CNetFolderEnum();
         ~CNetFolderEnum();
-        HRESULT WINAPI Initialize(HWND hwndOwner, DWORD dwFlags);
-        BOOL CreateMyCompEnumList(DWORD dwFlags);
-        BOOL EnumerateRec(LPNETRESOURCE lpNet);
+        HRESULT WINAPI Initialize(HWND hwndOwner, DWORD dwFlags, LPCWSTR pszServer);
+        DWORD EnumerateRec(LPNETRESOURCEW lpNet);
 
         BEGIN_COM_MAP(CNetFolderEnum)
         COM_INTERFACE_ENTRY_IID(IID_IEnumIDList, IEnumIDList)
@@ -85,10 +198,10 @@ class CNetFolderEnum :
 };
 
 static shvheader NetworkPlacesSFHeader[] = {
-    {IDS_SHV_COLUMN_NAME, SHCOLSTATE_TYPE_STR | SHCOLSTATE_ONBYDEFAULT, LVCFMT_RIGHT, 15},
-    {IDS_SHV_COLUMN_CATEGORY, SHCOLSTATE_TYPE_STR | SHCOLSTATE_ONBYDEFAULT, LVCFMT_RIGHT, 10},
-    {IDS_SHV_COLUMN_WORKGROUP, SHCOLSTATE_TYPE_STR | SHCOLSTATE_ONBYDEFAULT, LVCFMT_RIGHT, 15},
-    {IDS_SHV_COLUMN_NETLOCATION, SHCOLSTATE_TYPE_STR | SHCOLSTATE_ONBYDEFAULT, LVCFMT_RIGHT, 15}
+    {IDS_SHV_COLUMN_NAME, SHCOLSTATE_TYPE_STR | SHCOLSTATE_ONBYDEFAULT, LVCFMT_LEFT, 15},
+    {IDS_SHV_COLUMN_CATEGORY, SHCOLSTATE_TYPE_STR | SHCOLSTATE_ONBYDEFAULT, LVCFMT_LEFT, 10},
+    {IDS_SHV_COLUMN_WORKGROUP, SHCOLSTATE_TYPE_STR | SHCOLSTATE_ONBYDEFAULT, LVCFMT_LEFT, 15},
+    {IDS_SHV_COLUMN_NETLOCATION, SHCOLSTATE_TYPE_STR | SHCOLSTATE_ONBYDEFAULT, LVCFMT_LEFT, 15}
 };
 
 #define COLUMN_NAME          0
@@ -106,105 +219,80 @@ CNetFolderEnum::~CNetFolderEnum()
 {
 }
 
-HRESULT WINAPI CNetFolderEnum::Initialize(HWND hwndOwner, DWORD dwFlags)
+HRESULT WINAPI CNetFolderEnum::Initialize(HWND hwndOwner, DWORD dwFlags, LPCWSTR pszServer)
 {
-    if (CreateMyCompEnumList(dwFlags) == FALSE)
-        return E_FAIL;
+    TRACE("(%p)->(flags=0x%08x, %s)\n", this, dwFlags, debugstr_w(pszServer));
 
-    return S_OK;
+    if (!(dwFlags & SHCONTF_FOLDERS))
+        return S_OK;
+
+    if (!pszServer[0])
+    {
+        EnumerateRec(NULL); // An empty network is an empty folder, not an error
+        return S_OK;
+    }
+
+    WCHAR szServer[MAX_PATH];
+    StringCchCopyW(szServer, _countof(szServer), pszServer);
+    NETRESOURCEW Server = { RESOURCE_GLOBALNET, RESOURCETYPE_DISK, RESOURCEDISPLAYTYPE_SERVER,
+                            RESOURCEUSAGE_CONTAINER, NULL, szServer };
+    DWORD dwError = EnumerateRec(&Server);
+    if (NeedsLogin(dwError) && hwndOwner)
+    {
+        dwError = ConnectNetPlace(hwndOwner, szServer);
+        if (dwError == WN_SUCCESS)
+            dwError = EnumerateRec(&Server);
+    }
+    if (dwError != WN_SUCCESS && hwndOwner)
+        ShowNetError(hwndOwner, szServer, dwError);
+    return HRESULT_FROM_WIN32(dwError);
 }
 
-/**************************************************************************
- *  CDrivesFolderEnum::CreateMyCompEnumList()
- */
-
-BOOL CNetFolderEnum::EnumerateRec(LPNETRESOURCE lpNet)
+/* The whole network: finds the servers. A server: finds what it shares. */
+DWORD CNetFolderEnum::EnumerateRec(LPNETRESOURCEW lpNet)
 {
-    BOOL bRet = TRUE;
-    DWORD dRet;
     HANDLE hEnum;
-    LPNETRESOURCE lpRes;
-    DWORD dSize = 0x1000;
-    DWORD dCount = -1;
-    LPNETRESOURCE lpCur;
+    DWORD dSize = 0x4000;
 
-    dRet = WNetOpenEnum(RESOURCE_GLOBALNET, RESOURCETYPE_DISK, 0, lpNet, &hEnum);
+    DWORD dRet = WNetOpenEnumW(RESOURCE_GLOBALNET, RESOURCETYPE_DISK, 0, lpNet, &hEnum);
     if (dRet != WN_SUCCESS)
     {
-        ERR("WNetOpenEnum() failed: %x\n", dRet);
-        return FALSE;
+        TRACE("WNetOpenEnum() failed: %u\n", dRet);
+        return dRet;
     }
 
-    lpRes = (LPNETRESOURCE)CoTaskMemAlloc(dSize);
+    LPNETRESOURCEW lpRes = (LPNETRESOURCEW)SHAlloc(dSize);
     if (!lpRes)
     {
-        ERR("CoTaskMemAlloc() failed\n");
         WNetCloseEnum(hEnum);
-        return FALSE;
+        return ERROR_OUTOFMEMORY;
     }
 
-    do
+    for (;;)
     {
-        dSize = 0x1000;
-        dCount = -1;
+        DWORD dBytes = dSize, dCount = (DWORD)-1;
 
-        memset(lpRes, 0, dSize);
-        dRet = WNetEnumResource(hEnum, &dCount, lpRes, &dSize);
-        if (dRet == WN_SUCCESS || dRet == WN_MORE_DATA)
+        dRet = WNetEnumResourceW(hEnum, &dCount, lpRes, &dBytes);
+        if (dRet != WN_SUCCESS)
+            break;
+        for (LPNETRESOURCEW lpCur = lpRes; dCount; dCount--, lpCur++)
         {
-            lpCur = lpRes;
-            for (; dCount; dCount--)
+            TRACE("lpRemoteName: %S\n", lpCur->lpRemoteName);
+
+            if ((lpCur->dwUsage & RESOURCEUSAGE_CONTAINER) && lpCur->dwDisplayType != RESOURCEDISPLAYTYPE_SERVER)
             {
-                TRACE("lpRemoteName: %S\n", lpCur->lpRemoteName);
-
-                if ((lpCur->dwUsage & RESOURCEUSAGE_CONTAINER) == RESOURCEUSAGE_CONTAINER)
-                {
-                    TRACE("Found provider: %S\n", lpCur->lpProvider);
-                    EnumerateRec(lpCur);
-                }
-                else
-                {
-                    LPITEMIDLIST pidl;
-
-#ifdef HACKY_UNC_PATHS
-                    pidl = ILCreateFromNetworkPlaceW(lpCur->lpRemoteName);
-#endif
-                    if (pidl != NULL)
-                        bRet = AddToEnumList(pidl);
-                    else
-                    {
-                        ERR("ILCreateFromPathW() failed\n");
-                        bRet = FALSE;
-                        break;
-                    }
-                }
-
-                lpCur++;
+                EnumerateRec(lpCur); // A provider or a workgroup
+                continue;
             }
+            LPITEMIDLIST pidl = lpCur->lpRemoteName ? ILCreateFromNetworkPlaceW(lpCur->lpRemoteName) : NULL;
+            if (pidl)
+                AddToEnumList(pidl);
         }
-    } while (dRet != WN_NO_MORE_ENTRIES);
-
-    CoTaskMemFree(lpRes);
-    WNetCloseEnum(hEnum);
-
-    TRACE("Done: %u\n", bRet);
-
-    return bRet;
-}
-
-BOOL CNetFolderEnum::CreateMyCompEnumList(DWORD dwFlags)
-{
-    BOOL bRet = TRUE;
-
-    TRACE("(%p)->(flags=0x%08x)\n", this, dwFlags);
-
-    /* enumerate the folders */
-    if (dwFlags & SHCONTF_FOLDERS)
-    {
-        bRet = EnumerateRec(NULL);
     }
 
-    return bRet;
+    SHFree(lpRes);
+    WNetCloseEnum(hEnum);
+    return dRet == WN_NO_MORE_ENTRIES ? WN_SUCCESS : dRet;
 }
 
 /**************************************************************************
@@ -237,6 +325,7 @@ static HRESULT CALLBACK CNetFolderBackgroundMenuCB(IShellFolder *psf, HWND hwnd,
 CNetFolder::CNetFolder()
 {
     pidlRoot = NULL;
+    m_szServer[0] = UNICODE_NULL;
 }
 
 CNetFolder::~CNetFolder()
@@ -251,40 +340,114 @@ CNetFolder::~CNetFolder()
 HRESULT WINAPI CNetFolder::ParseDisplayName(HWND hwndOwner, LPBC pbcReserved, LPOLESTR lpszDisplayName,
         DWORD *pchEaten, PIDLIST_RELATIVE *ppidl, DWORD *pdwAttributes)
 {
-    HRESULT hr = E_UNEXPECTED;
-#ifdef HACKY_UNC_PATHS
-    /* FIXME: the code below is an ugly hack */
+    WCHAR szName[MAX_PATH];
+    LPWSTR pszRest = NULL;
 
-    /* Can we use a CFSFolder on that path? */
-    DWORD attrs = GetFileAttributes(lpszDisplayName);
-    if ((attrs & FILE_ATTRIBUTE_DIRECTORY))
-    {
-        if (pchEaten)
-            *pchEaten = 0;        /* strange but like the original */
-
-        /* YES WE CAN */
-
-        /* Create our hacky pidl */
-        LPITEMIDLIST pidl = ILCreateFromNetworkPlaceW(lpszDisplayName);
-
-        *ppidl = pidl;
-        if (pdwAttributes)
-            *pdwAttributes = SFGAO_FILESYSTEM | SFGAO_CANLINK | SFGAO_FOLDER | SFGAO_HASSUBFOLDER | SFGAO_FILESYSANCESTOR;
-        return S_OK;
-    }
-#endif
-
-    TRACE("(%p)->(HWND=%p,%p,%p=%s,%p,pidl=%p,%p)\n", this,
-          hwndOwner, pbcReserved, lpszDisplayName, debugstr_w (lpszDisplayName),
+    TRACE("(%p)->(HWND=%p,%p,%s,%p,pidl=%p,%p)\n", this, hwndOwner, pbcReserved, debugstr_w(lpszDisplayName),
           pchEaten, ppidl, pdwAttributes);
 
-    *ppidl = 0;
+    if (!ppidl)
+        return E_INVALIDARG;
+    *ppidl = NULL;
     if (pchEaten)
         *pchEaten = 0;        /* strange but like the original */
+    if (!lpszDisplayName || !*lpszDisplayName)
+        return E_INVALIDARG;
 
-    TRACE("(%p)->(-- ret=0x%08x)\n", this, hr);
+    /* The whole name of the server or of the share. Longer paths go on in the file system. */
+    if (m_szServer[0] && !PathIsUNCW(lpszDisplayName))
+    {
+        if (FAILED(StringCchPrintfW(szName, _countof(szName), L"%s\\%s", m_szServer, lpszDisplayName)))
+            return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+    }
+    else
+    {
+        if (!PathIsUNCW(lpszDisplayName) || lpszDisplayName[2] == L'?' || lpszDisplayName[2] == L'.')
+            return E_INVALIDARG;
+        if (FAILED(StringCchCopyW(szName, _countof(szName), lpszDisplayName)))
+            return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+    }
 
-    return hr;
+    WCHAR szServer[MAX_PATH];
+    LPWSTR pszShare = wcschr(szName + 2, L'\\');
+    StringCchCopyNW(szServer, _countof(szServer), szName, pszShare ? pszShare - szName : _countof(szServer) - 1);
+    if (!szServer[2])
+        return E_INVALIDARG;
+    if (pszShare && !pszShare[1])
+    {
+        *pszShare = UNICODE_NULL;
+        pszShare = NULL;
+    }
+    if (pszShare)
+    {
+        LPWSTR pszEnd = wcschr(pszShare + 1, L'\\');
+        if (pszEnd)
+        {
+            *pszEnd = UNICODE_NULL;
+            if (pszEnd[1])
+                pszRest = pszEnd + 1;
+        }
+    }
+
+    /* Is there somebody? When the caller vouches for the name, nobody has to knock. */
+    if (SHIsFileSysBindCtx(pbcReserved, NULL) != S_OK)
+    {
+        DWORD dwError = ERROR_SUCCESS;
+        if (pszShare)
+        {
+            if (GetFileAttributesW(szName) == INVALID_FILE_ATTRIBUTES)
+            {
+                dwError = GetLastError();
+                if (NeedsLogin(dwError) && hwndOwner)
+                    dwError = ConnectNetPlace(hwndOwner, szName);
+                if (NeedsLogin(dwError) && !pszRest) // It's there, and asks when it opens
+                    dwError = ERROR_SUCCESS;
+            }
+        }
+        else
+        {
+            dwError = ConnectNetPlace(NULL, szName);
+            if (NeedsLogin(dwError)) // Somebody is there, the folder asks for the password when it opens
+                dwError = ERROR_SUCCESS;
+        }
+        if (dwError != ERROR_SUCCESS)
+            return HRESULT_FROM_WIN32(dwError);
+    }
+
+    CComHeapPtr<ITEMIDLIST> pidlServer, pidlShare, pidlRest;
+    if (!m_szServer[0] || !pszShare)
+    {
+        pidlServer.Attach(ILCreateFromNetworkPlaceW(szServer));
+        if (!pidlServer)
+            return E_OUTOFMEMORY;
+    }
+    if (pszShare)
+    {
+        pidlShare.Attach(ILCreateFromNetworkPlaceW(szName));
+        if (!pidlShare)
+            return E_OUTOFMEMORY;
+    }
+    if (pszRest)
+    {
+        CComPtr<IShellFolder> psfShare;
+        HRESULT hr = BindToShare(pidlShare, pidlServer, IID_PPV_ARG(IShellFolder, &psfShare));
+        if (FAILED(hr))
+            return hr;
+        hr = psfShare->ParseDisplayName(hwndOwner, pbcReserved, pszRest, NULL, &pidlRest, pdwAttributes);
+        if (FAILED(hr))
+            return hr;
+    }
+    else if (pdwAttributes && *pdwAttributes)
+    {
+        PCUITEMID_CHILD pidlLast = pidlShare ? pidlShare : pidlServer;
+        GetAttributesOf(1, &pidlLast, pdwAttributes);
+    }
+
+    /* ILCombine copes with parts that aren't there */
+    CComHeapPtr<ITEMIDLIST> pidlTwo(ILCombine(pidlServer, pidlShare));
+    if (pidlTwo)
+        *ppidl = ILCombine(pidlTwo, pidlRest);
+    return *ppidl ? S_OK : E_OUTOFMEMORY;
 }
 
 /**************************************************************************
@@ -292,7 +455,7 @@ HRESULT WINAPI CNetFolder::ParseDisplayName(HWND hwndOwner, LPBC pbcReserved, LP
 */
 HRESULT WINAPI CNetFolder::EnumObjects(HWND hwndOwner, DWORD dwFlags, LPENUMIDLIST *ppEnumIDList)
 {
-    return ShellObjectCreatorInit<CNetFolderEnum>(hwndOwner, dwFlags, IID_PPV_ARG(IEnumIDList, ppEnumIDList));
+    return ShellObjectCreatorInit<CNetFolderEnum>(hwndOwner, dwFlags, (LPCWSTR)m_szServer, IID_PPV_ARG(IEnumIDList, ppEnumIDList));
 }
 
 /**************************************************************************
@@ -300,17 +463,47 @@ HRESULT WINAPI CNetFolder::EnumObjects(HWND hwndOwner, DWORD dwFlags, LPENUMIDLI
 */
 HRESULT WINAPI CNetFolder::BindToObject(PCUIDLIST_RELATIVE pidl, LPBC pbcReserved, REFIID riid, LPVOID *ppvOut)
 {
-#ifdef HACKY_UNC_PATHS
-    /* Create the target folder info */
+    LPCWSTR pszName = NetPlaceName(pidl);
+    if (!pszName)
+        return E_INVALIDARG;
+    if (NetPlaceShare(pszName))
+        return BindToShare(pidl, NULL, riid, ppvOut);
+
+    /* A server: this class once more */
+    CComHeapPtr<ITEMIDLIST> pidlFirst(ILCloneFirst(pidl));
+    CComHeapPtr<ITEMIDLIST> pidlServer(ILCombine(pidlRoot, pidlFirst));
+    if (!pidlServer)
+        return E_OUTOFMEMORY;
+    CComPtr<CNetFolder> pServer;
+    HRESULT hr = ShellObjectCreator(pServer);
+    if (FAILED_UNEXPECTEDLY(hr))
+        return hr;
+    hr = pServer->InitializeServer(pidlServer, pszName);
+    if (FAILED(hr))
+        return hr;
+    if (_ILIsPidlSimple(pidl))
+        return pServer->QueryInterface(riid, ppvOut);
+    return pServer->BindToObject(ILGetNext(pidl), pbcReserved, riid, ppvOut);
+}
+
+/* The file system folder behind a share. pidlBefore: what stands between this folder and the item, or NULL. */
+HRESULT CNetFolder::BindToShare(PCUIDLIST_RELATIVE pidl, PCUIDLIST_RELATIVE pidlBefore, REFIID riid, LPVOID *ppvOut)
+{
     PERSIST_FOLDER_TARGET_INFO pfti = {0};
+    CComHeapPtr<ITEMIDLIST> pidlParent(ILCombine(pidlRoot, pidlBefore));
+
+    if (!pidlParent)
+        return E_OUTOFMEMORY;
     pfti.dwAttributes = -1;
     pfti.csidl = -1;
-    StringCchCopyW(pfti.szTargetParsingName, MAX_PATH, (WCHAR*)pidl->mkid.abID);
+    StringCchCopyW(pfti.szTargetParsingName, MAX_PATH, NetPlaceName(pidl));
+    return SHELL32_BindToSF(pidlParent, &pfti, pidl, &CLSID_ShellFSFolder, riid, ppvOut);
+}
 
-    return SHELL32_BindToSF(pidlRoot, &pfti, pidl, &CLSID_ShellFSFolder, riid, ppvOut);
-#else
-    return E_NOTIMPL;
-#endif
+HRESULT CNetFolder::InitializeServer(PCIDLIST_ABSOLUTE pidl, LPCWSTR pszServer)
+{
+    HRESULT hr = StringCchCopyW(m_szServer, _countof(m_szServer), pszServer);
+    return FAILED(hr) ? hr : Initialize(pidl);
 }
 
 /**************************************************************************
@@ -331,7 +524,14 @@ HRESULT WINAPI CNetFolder::BindToStorage(PCUIDLIST_RELATIVE pidl, LPBC pbcReserv
 
 HRESULT WINAPI CNetFolder::CompareIDs(LPARAM lParam, PCUIDLIST_RELATIVE pidl1, PCUIDLIST_RELATIVE pidl2)
 {
-    return E_NOTIMPL;
+    LPCWSTR pszName1 = NetPlaceName(pidl1), pszName2 = NetPlaceName(pidl2);
+
+    if (!pszName1 || !pszName2)
+        return E_INVALIDARG;
+    int iOrder = StrCmpLogicalW(pszName1, pszName2);
+    if (iOrder == 0)
+        return SHELL32_CompareChildren(this, lParam, pidl1, pidl2);
+    return MAKE_COMPARE_HRESULT(iOrder);
 }
 
 /**************************************************************************
@@ -394,10 +594,14 @@ HRESULT WINAPI CNetFolder::GetAttributesOf(UINT cidl, PCUITEMID_CHILD_ARRAY apid
         *rgfInOut = dwNethoodAttributes;
     else
     {
-        /* FIXME: Implement when enumerating items is implemented */
-#ifdef HACKY_UNC_PATHS
-        *rgfInOut = SFGAO_FILESYSTEM | SFGAO_CANLINK | SFGAO_FOLDER | SFGAO_HASSUBFOLDER | SFGAO_FILESYSANCESTOR;
-#endif
+        for (UINT i = 0; i < cidl; ++i)
+        {
+            LPCWSTR pszName = NetPlaceName(apidl[i]);
+            if (!pszName)
+                return E_INVALIDARG;
+            *rgfInOut &= SFGAO_CANLINK | SFGAO_FOLDER | SFGAO_HASSUBFOLDER | SFGAO_FILESYSANCESTOR |
+                         (NetPlaceShare(pszName) ? SFGAO_FILESYSTEM | SFGAO_STORAGE | SFGAO_STORAGEANCESTOR : 0);
+        }
     }
 
     /* make sure SFGAO_VALIDATE is cleared, some apps depend on that */
@@ -474,13 +678,34 @@ HRESULT WINAPI CNetFolder::GetUIObjectOf(HWND hwndOwner, UINT cidl, PCUITEMID_CH
 */
 HRESULT WINAPI CNetFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD dwFlags, LPSTRRET strRet)
 {
-    if (!strRet || !pidl || !pidl->mkid.cb)
+    if (!strRet || !pidl)
         return E_INVALIDARG;
 
-#ifdef HACKY_UNC_PATHS
-    return SHSetStrRet(strRet, (LPCWSTR)pidl->mkid.abID);
-#endif
-    return E_NOTIMPL;
+    if (!pidl->mkid.cb) // The folder itself
+        return m_szServer[0] ? SHSetStrRet(strRet, m_szServer) : E_INVALIDARG;
+
+    LPCWSTR pszName = NetPlaceName(pidl);
+    if (!pszName)
+        return E_INVALIDARG;
+    if (dwFlags & (SHGDN_FORPARSING | SHGDN_FORADDRESSBAR))
+    {
+        if ((dwFlags & SHGDN_INFOLDER) && NetPlaceShare(pszName))
+            return SHSetStrRet(strRet, NetPlaceShare(pszName));
+        return SHSetStrRet(strRet, pszName);
+    }
+
+    LPCWSTR pszShare = NetPlaceShare(pszName);
+    if (!pszShare)
+        return SHSetStrRet(strRet, pszName + 2);
+    if (dwFlags & SHGDN_INFOLDER)
+        return SHSetStrRet(strRet, pszShare);
+
+    /* "Movies on SERVER", as in XP */
+    WCHAR szFormat[64], szServer[MAX_PATH], szText[2 * MAX_PATH];
+    StringCchCopyNW(szServer, _countof(szServer), pszName + 2, pszShare - pszName - 3);
+    LoadStringW(shell32_hInstance, IDS_PAWNET_ON, szFormat, _countof(szFormat));
+    StringCchPrintfW(szText, _countof(szText), szFormat, pszShare, szServer);
+    return SHSetStrRet(strRet, szText);
 }
 
 /**************************************************************************
@@ -548,11 +773,10 @@ HRESULT WINAPI CNetFolder::GetDetailsOf(PCUITEMID_CHILD pidl, UINT iColumn, SHEL
         return SHSetStrRet(&psd->str, NetworkPlacesSFHeader[iColumn].colnameid);
 
     if (iColumn == COLUMN_NAME)
-        return GetDisplayNameOf(pidl, SHGDN_NORMAL, &psd->str);
-
-    FIXME("(%p)->(%p %i %p)\n", this, pidl, iColumn, psd);
-
-    return E_NOTIMPL;
+        return GetDisplayNameOf(pidl, SHGDN_INFOLDER, &psd->str);
+    if (iColumn == COLUMN_NETLOCATION && NetPlaceName(pidl))
+        return SHSetStrRet(&psd->str, NetPlaceName(pidl));
+    return SHSetStrRet(&psd->str, L"");
 }
 
 HRESULT WINAPI CNetFolder::MapColumnToSCID(UINT column, SHCOLUMNID *pscid)

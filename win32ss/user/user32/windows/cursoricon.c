@@ -135,7 +135,9 @@ CURSORICON_ConvertPngToBmpIcon(
         png_set_palette_to_rgb(png_ptr);
     else if (colorType == PNG_COLOR_TYPE_GRAY || colorType == PNG_COLOR_TYPE_GRAY_ALPHA)
         png_set_gray_to_rgb(png_ptr);
+    png_set_tRNS_to_alpha(png_ptr);
     png_set_scale_16(png_ptr); /* Convert 16-bit channels to 8-bit */
+    png_set_filler(png_ptr, 0xFF, PNG_FILLER_AFTER); /* Always four channels, also if it has no alpha */
     png_read_update_info(png_ptr, info_ptr);
 
     /* Get updated png info */
@@ -293,6 +295,42 @@ VOID LoadSystemCursors(VOID)
        NtUserSetSystemCursor(LoadImageW( 0, IDC_APPSTARTING, IMAGE_CURSOR, 0, 0, LR_DEFAULTSIZE ), OCR_APPSTARTING);
        NtUserSetSystemCursor(LoadImageW( 0, IDC_HELP,        IMAGE_CURSOR, 0, 0, LR_DEFAULTSIZE ), OCR_HELP);
    }
+}
+
+/* All pointers again, from the user's files or ours, at the size that fits the screen now */
+VOID ReloadSystemCursors(VOID)
+{
+    static const struct { LPCWSTR pszValue; ULONG_PTR Id; } Cursors[] =
+    {
+        { L"Arrow", OCR_NORMAL }, { L"IBeam", OCR_IBEAM }, { L"Wait", OCR_WAIT }, { L"Crosshair", OCR_CROSS },
+        { L"UpArrow", OCR_UP }, { L"SizeNWSE", OCR_SIZENWSE }, { L"SizeNESW", OCR_SIZENESW }, { L"SizeWE", OCR_SIZEWE },
+        { L"SizeNS", OCR_SIZENS }, { L"SizeAll", OCR_SIZEALL }, { L"No", OCR_NO }, { L"Hand", OCR_HAND },
+        { L"AppStarting", OCR_APPSTARTING }, { L"Help", OCR_HELP },
+    };
+    HKEY hKey = NULL;
+    UINT i;
+
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\Cursors", 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+        hKey = NULL;
+    for (i = 0; i < ARRAYSIZE(Cursors); i++)
+    {
+        WCHAR szValue[MAX_PATH], szFile[MAX_PATH];
+        DWORD cbValue = sizeof(szValue) - sizeof(WCHAR);
+        HCURSOR hCursor = NULL;
+
+        ZeroMemory(szValue, sizeof(szValue));
+        if (hKey && RegQueryValueExW(hKey, Cursors[i].pszValue, NULL, NULL, (LPBYTE)szValue, &cbValue) == ERROR_SUCCESS &&
+            szValue[0] && ExpandEnvironmentStringsW(szValue, szFile, ARRAYSIZE(szFile)))
+        {
+            hCursor = LoadImageW(NULL, szFile, IMAGE_CURSOR, 0, 0, LR_DEFAULTSIZE | LR_LOADFROMFILE);
+        }
+        if (!hCursor)
+            hCursor = LoadImageW(NULL, (LPCWSTR)Cursors[i].Id, IMAGE_CURSOR, 0, 0, LR_DEFAULTSIZE);
+        if (hCursor)
+            NtUserSetSystemCursor(hCursor, Cursors[i].Id);
+    }
+    if (hKey)
+        RegCloseKey(hKey);
 }
 
 /* This callback routine is called directly after switching to gui mode */
@@ -499,6 +537,269 @@ static int DIB_GetBitmapInfo( const BITMAPINFOHEADER *header, LONG *width,
         ERR("Unknown/wrong size for header of 0x%x\n", header->biSize );
     }
     return -1;
+}
+
+/*
+ * Smooth resizing of icons and cursors (PawOS).
+ *
+ * GDI drops or doubles whole lines, which looks ragged when a program only brings
+ * a 32 pixel icon and the screen is set to 150 or 200 %. So we resize ourselves:
+ * every new pixel is mixed from its neighbours, with the see-through part weighed in.
+ * All buffers are B, G, R, A with the colors multiplied by alpha, top line first.
+ */
+#define SMOOTH_ONE 4096
+
+/* A cubic curve (Catmull-Rom). x in 1/4096 pixels */
+static int
+SmoothWeight(int x)
+{
+    LONGLONG t = abs(x), t2 = t * t / SMOOTH_ONE, t3 = t2 * t / SMOOTH_ONE;
+    if (t < SMOOTH_ONE)
+        return (int)((3 * t3 - 5 * t2 + 2 * SMOOTH_ONE) / 2);
+    if (t < 2 * SMOOTH_ONE)
+        return (int)((-t3 + 5 * t2 - 8 * t + 4 * SMOOTH_ONE) / 2);
+    return 0;
+}
+
+/* Resizes along one direction. step: bytes from one pixel to the next along it, line: across it */
+static BOOL
+SmoothPass(const BYTE *src, int srclen, int srcstep, int srcline,
+           BYTE *dst, int dstlen, int dststep, int dstline, int lines)
+{
+    /* when shrinking, the curve gets wider so that every old pixel counts */
+    int scale = max(SMOOTH_ONE, MulDiv(srclen, SMOOTH_ONE, dstlen));
+    int reach = 2 * scale / SMOOTH_ONE + 2, n = 2 * reach + 1, i, k, c, y;
+    int *weights = HeapAlloc(GetProcessHeap(), 0, n * sizeof(int));
+
+    if (!weights)
+        return FALSE;
+    for (i = 0; i < dstlen; i++)
+    {
+        /* the middle of the new pixel, in old pixels */
+        int center = (int)(((LONGLONG)(2 * i + 1) * srclen * SMOOTH_ONE) / (2 * dstlen)) - SMOOTH_ONE / 2;
+        int first = center / SMOOTH_ONE - reach, sum = 0;
+
+        for (k = 0; k < n; k++)
+        {
+            int distance = (first + k) * SMOOTH_ONE - center;
+            weights[k] = SmoothWeight((int)((LONGLONG)distance * SMOOTH_ONE / scale));
+            sum += weights[k];
+        }
+        for (y = 0; y < lines; y++)
+        {
+            const BYTE *s = src + y * srcline;
+            BYTE *d = dst + y * dstline + i * dststep;
+            int total[4] = { 0, 0, 0, 0 };
+
+            for (k = 0; k < n; k++)
+            {
+                const BYTE *p;
+                if (!weights[k])
+                    continue;
+                p = s + min(max(first + k, 0), srclen - 1) * srcstep;
+                for (c = 0; c < 4; c++)
+                    total[c] += p[c] * weights[k];
+            }
+            for (c = 3; c >= 0; c--)
+            {
+                int v = (total[c] + sum / 2) / sum;
+                d[c] = (BYTE)min(max(v, 0), c == 3 ? 255 : d[3]);
+            }
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, weights);
+    return TRUE;
+}
+
+static BYTE *
+SmoothResize(const BYTE *src, int cx, int cy, int cxNew, int cyNew)
+{
+    BYTE *half = HeapAlloc(GetProcessHeap(), 0, cxNew * cy * 4);
+    BYTE *full = HeapAlloc(GetProcessHeap(), 0, cxNew * cyNew * 4);
+    BOOL done = half && full &&
+                SmoothPass(src, cx, 4, cx * 4, half, cxNew, 4, cxNew * 4, cy) &&
+                SmoothPass(half, cy, cxNew * 4, 4, full, cyNew, cxNew * 4, 4, cxNew);
+    HeapFree(GetProcessHeap(), 0, half);
+    if (!done)
+    {
+        HeapFree(GetProcessHeap(), 0, full);
+        return NULL;
+    }
+    return full;
+}
+
+/* Reads an icon's pictures: color as 32 bits bottom line first, mask as 1 bit bottom line first
+ * (a set bit is see-through). NULL if it inverts what is behind it, that can't be mixed. */
+static BYTE *
+SmoothRead(const BYTE *color, const BYTE *mask, int cx, int cy, BOOL hasAlpha)
+{
+    BYTE *out = HeapAlloc(GetProcessHeap(), 0, cx * cy * 4);
+    int maskline = ((cx + 31) / 32) * 4, x, y;
+
+    if (!out)
+        return NULL;
+    for (y = 0; y < cy; y++)
+    {
+        const BYTE *s = color + (cy - 1 - y) * cx * 4;
+        const BYTE *m = mask + (cy - 1 - y) * maskline;
+        BYTE *d = out + y * cx * 4;
+        for (x = 0; x < cx; x++, s += 4, d += 4)
+        {
+            int a = 255;
+            if (hasAlpha)
+                a = s[3];
+            else if (m[x / 8] & (0x80 >> (x & 7)))
+            {
+                if (s[0] || s[1] || s[2])
+                {
+                    HeapFree(GetProcessHeap(), 0, out);
+                    return NULL;
+                }
+                a = 0;
+            }
+            d[0] = (s[0] * a + 127) / 255;
+            d[1] = (s[1] * a + 127) / 255;
+            d[2] = (s[2] * a + 127) / 255;
+            d[3] = a;
+        }
+    }
+    return out;
+}
+
+/* Icon data as it stands in a file: header, color, mask */
+static BITMAPINFO *
+SmoothWrite(const BYTE *src, int cx, int cy)
+{
+    int maskline = ((cx + 31) / 32) * 4, x, y;
+    BITMAPINFO *info = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                 sizeof(BITMAPINFOHEADER) + cx * cy * 4 + maskline * cy);
+    BYTE *color, *mask;
+
+    if (!info)
+        return NULL;
+    info->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info->bmiHeader.biWidth = cx;
+    info->bmiHeader.biHeight = cy * 2;
+    info->bmiHeader.biPlanes = 1;
+    info->bmiHeader.biBitCount = 32;
+    info->bmiHeader.biCompression = BI_RGB;
+    color = (BYTE *)&info->bmiHeader + sizeof(BITMAPINFOHEADER);
+    mask = color + cx * cy * 4;
+    for (y = 0; y < cy; y++)
+    {
+        const BYTE *s = src + (cy - 1 - y) * cx * 4;
+        for (x = 0; x < cx; x++, s += 4, color += 4)
+        {
+            int a = s[3];
+            if (a)
+            {
+                color[0] = min(255, (s[0] * 255 + a / 2) / a);
+                color[1] = min(255, (s[1] * 255 + a / 2) / a);
+                color[2] = min(255, (s[2] * 255 + a / 2) / a);
+            }
+            color[3] = a;
+            if (a < 128)
+                mask[y * maskline + x / 8] |= 0x80 >> (x & 7);
+        }
+    }
+    return info;
+}
+
+/* The same icon at another size, or NULL when GDI has to do it. Free with HeapFree. */
+static BITMAPINFO *
+CURSORICON_SmoothBMI(const BITMAPINFO *pbmi, int cx, int cy, WORD bpp, int cxNew, int cyNew)
+{
+    const BYTE *color = (const BYTE *)pbmi + bitmap_info_size(pbmi, DIB_RGB_COLORS);
+    const BYTE *mask = color + get_dib_image_size(cx, cy, bpp);
+    BITMAPINFO *result = NULL, *copy;
+    BYTE *pixels = NULL, *resized;
+    HBITMAP hbmp;
+    BITMAPINFO info32 = { { sizeof(BITMAPINFOHEADER), cx, cy, 1, 32, BI_RGB } };
+
+    if (cx <= 0 || cy <= 0 || cxNew <= 0 || cyNew <= 0 || cx > 1024 || cy > 1024 || cxNew > 1024 || cyNew > 1024)
+        return NULL;
+
+    if (bpp == 32)
+    {
+        const DWORD *p = (const DWORD *)color;
+        BOOL hasAlpha = FALSE;
+        int i;
+        for (i = 0; i < cx * cy && !hasAlpha; i++)
+            hasAlpha = (p[i] & 0xff000000) != 0;
+        pixels = SmoothRead(color, mask, cx, cy, hasAlpha);
+    }
+    else
+    {
+        /* let GDI look up the colors */
+        void *bits;
+        int size = bitmap_info_size(pbmi, DIB_RGB_COLORS);
+        HDC hdc = CreateCompatibleDC(NULL);
+        hbmp = CreateDIBSection(NULL, &info32, DIB_RGB_COLORS, &bits, NULL, 0);
+        copy = HeapAlloc(GetProcessHeap(), 0, size);
+        if (hdc && hbmp && copy)
+        {
+            HGDIOBJ old = SelectObject(hdc, hbmp);
+            RtlCopyMemory(copy, pbmi, size);
+            if (copy->bmiHeader.biSize == sizeof(BITMAPCOREHEADER))
+                ((BITMAPCOREHEADER *)&copy->bmiHeader)->bcHeight = cy;
+            else
+                copy->bmiHeader.biHeight = cy;
+            if (StretchDIBits(hdc, 0, 0, cx, cy, 0, 0, cx, cy, color, copy, DIB_RGB_COLORS, SRCCOPY))
+            {
+                GdiFlush();
+                pixels = SmoothRead(bits, mask, cx, cy, FALSE);
+            }
+            SelectObject(hdc, old);
+        }
+        HeapFree(GetProcessHeap(), 0, copy);
+        if (hbmp) DeleteObject(hbmp);
+        if (hdc) DeleteDC(hdc);
+    }
+    if (!pixels)
+        return NULL;
+    if ((resized = SmoothResize(pixels, cx, cy, cxNew, cyNew)))
+    {
+        result = SmoothWrite(resized, cxNew, cyNew);
+        HeapFree(GetProcessHeap(), 0, resized);
+    }
+    HeapFree(GetProcessHeap(), 0, pixels);
+    return result;
+}
+
+/* For an icon that only exists as bitmaps */
+static BITMAPINFO *
+CURSORICON_SmoothIconInfo(const ICONINFO *pii, int cxNew, int cyNew)
+{
+    BITMAP bm;
+    BITMAPINFO *file, *result = NULL;
+    HDC hdc;
+    int maskline;
+
+    if (!pii->hbmColor || !pii->hbmMask || !GetObjectW(pii->hbmColor, sizeof(bm), &bm))
+        return NULL;
+    maskline = ((bm.bmWidth + 31) / 32) * 4;
+    /* room for the two colors GetDIBits writes behind the header of the mask */
+    file = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                     sizeof(BITMAPINFOHEADER) + bm.bmWidth * bm.bmHeight * 4 + maskline * bm.bmHeight);
+    hdc = CreateCompatibleDC(NULL);
+    if (file && hdc)
+    {
+        struct { BITMAPINFOHEADER h; RGBQUAD c[2]; } one =
+            { { sizeof(BITMAPINFOHEADER), bm.bmWidth, bm.bmHeight, 1, 1, BI_RGB } };
+        BYTE *color = (BYTE *)&file->bmiHeader + sizeof(BITMAPINFOHEADER);
+        BITMAPINFO info32 = { { sizeof(BITMAPINFOHEADER), bm.bmWidth, bm.bmHeight, 1, 32, BI_RGB } };
+
+        file->bmiHeader = info32.bmiHeader;
+        if (GetDIBits(hdc, pii->hbmColor, 0, bm.bmHeight, color, &info32, DIB_RGB_COLORS) &&
+            GetDIBits(hdc, pii->hbmMask, 0, bm.bmHeight, color + bm.bmWidth * bm.bmHeight * 4,
+                      (BITMAPINFO *)&one, DIB_RGB_COLORS))
+        {
+            result = CURSORICON_SmoothBMI(file, bm.bmWidth, bm.bmHeight, 32, cxNew, cyNew);
+        }
+    }
+    if (hdc) DeleteDC(hdc);
+    HeapFree(GetProcessHeap(), 0, file);
+    return result;
 }
 
 /* copy an icon bitmap, even when it can't be selected into a DC */
@@ -898,6 +1199,21 @@ static BOOL CURSORICON_GetCursorDataFromBMI(
     {
         pdata->xHotspot = pdata->cx/2;
         pdata->yHotspot = pdata->cy/2;
+    }
+
+    /* Another size than the picture has: resize it smoothly, then go on with the result */
+    if (!monochrome && height > 0 && (pdata->cx != width || pdata->cy != height / 2))
+    {
+        BITMAPINFO *pbmiSmooth = CURSORICON_SmoothBMI(pbmi, width, height / 2, bpp, pdata->cx, pdata->cy);
+        if (pbmiSmooth)
+        {
+            SHORT xHotspot = pdata->xHotspot, yHotspot = pdata->yHotspot;
+            bResult = CURSORICON_GetCursorDataFromBMI(pdata, pbmiSmooth);
+            HeapFree(GetProcessHeap(), 0, pbmiSmooth);
+            pdata->xHotspot = xHotspot;
+            pdata->yHotspot = yHotspot;
+            return bResult;
+        }
     }
 
     hdcScreen = CreateDCW(DISPLAYW, NULL, NULL, NULL);
@@ -1691,6 +2007,9 @@ CURSORICON_LoadFromFileW(
         ZeroMemory(&cursorData, sizeof(cursorData));
         cursorData.rt = LOWORD(bIcon ? RT_ICON : RT_CURSOR);
 
+        cursorData.cx = cxDesired;
+        cursorData.cy = cyDesired;
+
         /* Can we load this BMP icon? */
         if (!CURSORICON_GetCursorDataFromBMI(&cursorData, (PBITMAPINFO)(&pbBmpIcon[entry->dwDIBOffset])))
         {
@@ -2290,9 +2609,32 @@ CURSORICON_CopyImage(
         return NULL;
     }
 
+    /* Another size? */
+    if (cxDesired > 0 && cyDesired > 0 && ii.hbmColor)
+    {
+        BITMAP bm;
+        BITMAPINFO *pbmiSmooth;
+        if (GetObjectW(ii.hbmColor, sizeof(bm), &bm) && (bm.bmWidth != cxDesired || bm.bmHeight != cyDesired) &&
+            (pbmiSmooth = CURSORICON_SmoothIconInfo(&ii, cxDesired, cyDesired)))
+        {
+            BOOL bLoaded;
+            ZeroMemory(&CursorData, sizeof(CursorData));
+            CursorData.rt = LOWORD(bIcon ? RT_ICON : RT_CURSOR);
+            bLoaded = CURSORICON_GetCursorDataFromBMI(&CursorData, pbmiSmooth);
+            HeapFree(GetProcessHeap(), 0, pbmiSmooth);
+            if (!bLoaded)
+                goto Leave;
+            CursorData.xHotspot = (SHORT)MulDiv(ii.xHotspot, cxDesired, bm.bmWidth);
+            CursorData.yHotspot = (SHORT)MulDiv(ii.yHotspot, cyDesired, bm.bmHeight);
+            goto Create;
+        }
+    }
+
     /* This is CreateIconIndirect with the LR_SHARED coat added */
     if  (!CURSORICON_GetCursorDataFromIconInfo(&CursorData, &ii))
         goto Leave;
+
+Create:
 
     if (fuFlags & LR_SHARED)
         CursorData.CURSORF_flags |= CURSORF_LRSHARED;
@@ -2997,6 +3339,9 @@ HICON WINAPI CreateIconFromResourceEx(
             /* A bit of preparation */
             RtlZeroMemory(&cursorData, sizeof(cursorData));
             cursorData.rt = LOWORD(fIcon ? RT_ICON : RT_CURSOR);
+
+            cursorData.cx = cxDesired;
+            cursorData.cy = cyDesired;
 
             /* Can we load this BMP icon? */
             if (!CURSORICON_GetCursorDataFromBMI(&cursorData, (PBITMAPINFO)&pbBmpIcon[entry->dwDIBOffset]))

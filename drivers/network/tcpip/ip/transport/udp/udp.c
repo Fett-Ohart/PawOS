@@ -220,6 +220,7 @@ NTSTATUS UDPSendDatagram(
     PNEIGHBOR_CACHE_ENTRY NCE;
     IP_PACKET LoopPacket;
     PNEIGHBOR_CACHE_ENTRY LoopNCE = NULL;
+    UINT IfIndex;
 
     LockObject(AddrFile);
 
@@ -241,10 +242,13 @@ NTSTATUS UDPSendDatagram(
     }
 
     LocalAddress = AddrFile->Address;
-    if (AddrFile->UnicastIfIndex != 0)
+    IfIndex = AddrIsMulticast(&RemoteAddress) ? AddrFile->MulticastIfIndex : 0;
+    if (IfIndex == 0)
+        IfIndex = AddrFile->UnicastIfIndex;
+    if (IfIndex != 0)
     {
-        /* IP_UNICAST_IF pins this address file to one outgoing interface */
-        PIP_INTERFACE Interface = GetInterfaceByIndex(AddrFile->UnicastIfIndex);
+        /* IP_UNICAST_IF or IP_MULTICAST_IF pins this address file to one outgoing interface */
+        PIP_INTERFACE Interface = GetInterfaceByIndex(IfIndex);
         if (!Interface) {
             UnlockObject(AddrFile);
             return STATUS_INVALID_PARAMETER;

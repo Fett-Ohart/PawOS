@@ -4606,6 +4606,7 @@ typedef struct _MIB_CHANGE_WATCH
 static DWORD mibChangeState(VOID)
 {
     PMIB_IPADDRTABLE Addresses = NULL;
+    PMIB_IPFORWARDTABLE Routes = NULL;
     PMIB_IF_TABLE2 Cards;
     ULONG Size = 0;
     DWORD i, Hash = 2166136261u;
@@ -4622,6 +4623,22 @@ static DWORD mibChangeState(VOID)
     }
     if (Addresses)
         HeapFree(GetProcessHeap(), 0, Addresses);
+
+    Size = 0;
+    if (GetIpForwardTable(NULL, &Size, TRUE) == ERROR_INSUFFICIENT_BUFFER)
+        Routes = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (Routes && GetIpForwardTable(Routes, &Size, TRUE) == NO_ERROR)
+    {
+        for (i = 0; i < Routes->dwNumEntries; i++)
+        {
+            Hash = (Hash ^ Routes->table[i].dwForwardDest) * 16777619;
+            Hash = (Hash ^ Routes->table[i].dwForwardMask) * 16777619;
+            Hash = (Hash ^ Routes->table[i].dwForwardNextHop) * 16777619;
+            Hash = (Hash ^ Routes->table[i].dwForwardIfIndex) * 16777619;
+        }
+    }
+    if (Routes)
+        HeapFree(GetProcessHeap(), 0, Routes);
 
     if (GetIfTable2(&Cards) == NO_ERROR)
     {

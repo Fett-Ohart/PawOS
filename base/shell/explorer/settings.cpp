@@ -34,8 +34,26 @@ BOOL TaskbarSettings::Save()
     SHSetValueW(hkExplorer, L"Advanced", L"TaskbarSmallIcons", REG_DWORD, &bSmallIcons, sizeof(bSmallIcons));
     SHSetValueW(hkExplorer, L"Advanced", L"TaskbarSd", REG_DWORD, &bShowDesktopButton, sizeof(bShowDesktopButton));
     SHSetValueW(hkExplorer, L"StuckRects2", L"Settings", REG_BINARY, &sr, sizeof(sr));
+    SHSetValueW(hkExplorer, L"StuckRects2", L"Dpi", REG_DWORD, &dwDpi, sizeof(dwDpi));
 
     /* TODO: AutoHide writes something to HKEY_CURRENT_USER\Software\Microsoft\Internet Explorer\Desktop\Components\0 figure out what and why */
+    return TRUE;
+}
+
+/* Returns TRUE if the size of everything on the screen has changed */
+BOOL TaskbarSettings::UpdateDpi()
+{
+    HDC hdc = GetDC(NULL);
+    DWORD dwNewDpi = GetDeviceCaps(hdc, LOGPIXELSY);
+    ReleaseDC(NULL, hdc);
+
+    if (dwNewDpi == dwDpi)
+        return FALSE;
+
+    /* Keep the number of rows, the exact height follows from the Start button */
+    sr.Size.cx = MulDiv(sr.Size.cx, dwNewDpi, dwDpi);
+    sr.Size.cy = MulDiv(sr.Size.cy, dwNewDpi, dwDpi);
+    dwDpi = dwNewDpi;
     return TRUE;
 }
 
@@ -91,6 +109,13 @@ BOOL TaskbarSettings::Load()
         if (sr.Position > ABE_BOTTOM)
             sr.Position = ABE_BOTTOM;
     }
+
+    /* The size was saved in pixels, so remember which scale it belongs to */
+    cbSize = sizeof(dwDpi);
+    dwRet = SHGetValueW(hkExplorer, L"StuckRects2", L"Dpi", NULL, &dwDpi, &cbSize);
+    if (dwRet != ERROR_SUCCESS || cbSize != sizeof(dwDpi) || dwDpi < 48 || dwDpi > 960)
+        dwDpi = USER_DEFAULT_SCREEN_DPI;
+    UpdateDpi();
 
     return TRUE;
 }

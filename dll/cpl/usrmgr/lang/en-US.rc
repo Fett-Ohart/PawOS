@@ -202,7 +202,7 @@ END
 STRINGTABLE
 BEGIN
     IDS_CPLNAME "User Accounts"
-    IDS_CPLDESCRIPTION "Manages users and groups."
+    IDS_CPLDESCRIPTION "Names, passwords and who may use this PC."
 END
 
 STRINGTABLE

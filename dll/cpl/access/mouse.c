@@ -163,10 +163,6 @@ MousePageProc(HWND hwndDlg,
                            IDC_MOUSE_BOX,
                            pGlobalData->mouseKeys.dwFlags & MKF_MOUSEKEYSON ? BST_CHECKED : BST_UNCHECKED);
 
-#if 1       // FIXME: Feature not implemented, disable the UI
-            EnableWindow(GetDlgItem(hwndDlg, IDC_MOUSE_BOX), pGlobalData->mouseKeys.dwFlags & MKF_MOUSEKEYSON);
-            EnableWindow(GetDlgItem(hwndDlg, IDC_MOUSE_BUTTON), pGlobalData->mouseKeys.dwFlags & MKF_MOUSEKEYSON);
-#endif
             return TRUE;
 
 
@@ -179,11 +175,7 @@ MousePageProc(HWND hwndDlg,
                     break;
 
                 case IDC_MOUSE_BUTTON:
-                    if (DialogBoxParam(hApplet,
-                                       MAKEINTRESOURCE(IDD_MOUSEKEYSOPTIONS),
-                                       hwndDlg,
-                                       MouseKeysDlgProc,
-                                       (LPARAM)pGlobalData))
+                    if (EditSettings(hwndDlg, IDD_MOUSEKEYSOPTIONS, MouseKeysDlgProc, pGlobalData))
                         PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
                     break;
 

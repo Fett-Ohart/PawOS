@@ -124,6 +124,7 @@ WSAAPI
 ComputeQuerySetSize(IN LPWSAQUERYSETA AnsiSet,
                     IN BOOLEAN IsUnicode)
 {
+    /* CopyQuerySetIndirectA and W align to the size of a pointer. Count the same, or they write past the end */
     SIZE_T Size = sizeof(WSAQUERYSETA);
     //LPWSAQUERYSETW UnicodeSet = (LPWSAQUERYSETW)AnsiSet;
     DWORD i;
@@ -139,7 +140,7 @@ ComputeQuerySetSize(IN LPWSAQUERYSETA AnsiSet,
     if (AnsiSet->lpServiceClassId)
     {
         /* Align the current size and add GUID size */
-        Size = (Size + 3) & ~3;
+        Size = ALIGN_UP_BY(Size, sizeof(PVOID));
         Size += sizeof(GUID);
     }
 
@@ -147,7 +148,7 @@ ComputeQuerySetSize(IN LPWSAQUERYSETA AnsiSet,
     if (AnsiSet->lpVersion)
     {
         /* Align the current size and add GUID size */
-        Size = (Size + 3) & ~3;
+        Size = ALIGN_UP_BY(Size, sizeof(PVOID));
         Size += sizeof(WSAVERSION);
     }
 
@@ -163,7 +164,7 @@ ComputeQuerySetSize(IN LPWSAQUERYSETA AnsiSet,
     if (AnsiSet->lpNSProviderId)
     {
         /* Align the current size and add GUID size */
-        Size = (Size + 3) & ~3;
+        Size = ALIGN_UP_BY(Size, sizeof(PVOID));
         Size += sizeof(GUID);
     }
 
@@ -187,7 +188,7 @@ ComputeQuerySetSize(IN LPWSAQUERYSETA AnsiSet,
     if (AnsiSet->lpafpProtocols)
     {
         /* Align the current size and add AFP size */
-        Size = (Size + 3) & ~3;
+        Size = ALIGN_UP_BY(Size, sizeof(PVOID));
         Size += sizeof(AFPROTOCOLS) * AnsiSet->dwNumberOfProtocols;
     }
 
@@ -195,7 +196,7 @@ ComputeQuerySetSize(IN LPWSAQUERYSETA AnsiSet,
     if (AnsiSet->lpcsaBuffer)
     {
         /* Align the current size */
-        Size = (Size + 3) & ~3;
+        Size = ALIGN_UP_BY(Size, sizeof(PVOID));
 
         /* Loop all the addresses in the array */
         for (i = 0; i < AnsiSet->dwNumberOfCsAddrs; i++)
@@ -204,14 +205,14 @@ ComputeQuerySetSize(IN LPWSAQUERYSETA AnsiSet,
             if (AnsiSet->lpcsaBuffer[i].LocalAddr.lpSockaddr)
             {
                 /* Align the current size and add the sockaddr's length */
-                Size = (Size + 3) & ~3;
+                Size = ALIGN_UP_BY(Size, sizeof(PVOID));
                 Size += AnsiSet->lpcsaBuffer[i].LocalAddr.iSockaddrLength;
             }
             /* Check for remote sockaddr */
             if (AnsiSet->lpcsaBuffer[i].RemoteAddr.lpSockaddr)
             {
                 /* Align the current size and add the sockaddr's length */
-                Size = (Size + 3) & ~3;
+                Size = ALIGN_UP_BY(Size, sizeof(PVOID));
                 Size += AnsiSet->lpcsaBuffer[i].RemoteAddr.iSockaddrLength;
             }
 
@@ -224,7 +225,7 @@ ComputeQuerySetSize(IN LPWSAQUERYSETA AnsiSet,
     if (AnsiSet->lpBlob)
     {
         /* Align the current size and add blob size */
-        Size = (Size + 3) & ~3;
+        Size = ALIGN_UP_BY(Size, sizeof(PVOID));
         Size += sizeof(BLOB);
 
         /* Also add the actual blob data size, if it exists */

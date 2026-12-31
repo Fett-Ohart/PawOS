@@ -107,12 +107,36 @@ def ico(spec, pics):
     return out + b''.join(parts)
 
 
-def parts_of(f):
-    """The pictures in an .ico file: [(size, data)]."""
-    b = f.read_bytes()
+def parts_of(b):
+    """The pictures in the bytes of an .ico file: [(size, data)]."""
     for i in range(struct.unpack_from('<H', b, 4)[0]):
         w, *_, size, at = struct.unpack_from('<BBBBHHII', b, 6 + 16 * i)
         yield w or 256, b[at:at + size]
+
+
+def seen(data, size):
+    """The pixels as they show: where a picture is see-through its colors count less."""
+    b = Image.open(io.BytesIO(data)).convert('RGBA').tobytes() if data[:4] == b'\x89PNG' else data[40:40 + size * size * 4]
+    a = np.frombuffer(b, np.uint8).reshape(size, size, 4).astype(float)
+    a[..., :3] *= a[..., 3:] / 255
+    return a
+
+
+def same(old, new):
+    """Is this the same icon, but for the tiny differences a browser makes from one run to the next?"""
+    a, b = dict(parts_of(old)), list(parts_of(new))
+    if set(a) != {z for z, _ in b}:
+        return False
+    for z, y in b:
+        x = a[z]
+        if x == y:
+            continue
+        if x[:4] != y[:4]:
+            return False
+        x, y = (seen(p, z) for p in (x, y))
+        if np.abs(x - y).mean() > 1:
+            return False
+    return True
 
 
 def fnv(data):
@@ -171,7 +195,7 @@ def pack(name, look):
     pictures, found, left = Set(HERE / name), {}, set()
     for spec, f in table():
         spec = spec.partition('@')[0]
-        for size, data in parts_of(f):
+        for size, data in parts_of(f.read_bytes()):
             im = pictures.draw(spec, size)
             if im is None:
                 left.add(spec)
@@ -244,9 +268,13 @@ def main():
     for (s, z), im in pics.items():
         if z == BIG:
             im.save(HERE / 'art' / f'{s}.png', optimize=True)
-    folders = set()
+    folders, new = set(), 0
     for spec, f in jobs:
-        f.write_bytes(ico(spec, pics))
+        data = ico(spec, pics)
+        if same(f.read_bytes(), data):
+            continue
+        f.write_bytes(data)
+        new += 1
         folders.add(f.parent)
     # the build doesn't notice a changed .ico, only a changed .rc
     for d in folders:
@@ -256,7 +284,7 @@ def main():
             if (d / 'CMakeLists.txt').exists():
                 break
             d = d.parent
-    print(len(jobs), 'icons')
+    print(len(jobs), 'icons,', new, 'of them new')
 
 
 if __name__ == '__main__':

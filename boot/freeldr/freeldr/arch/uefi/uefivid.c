@@ -882,9 +882,50 @@ UefiInitializeGop(VOID)
     return Status;
 }
 
+/* PawOS: what the screen says about itself, 128 bytes. FALSE if the firmware doesn't know. */
+BOOLEAN
+UefiVideoGetEdid(
+    _Out_writes_bytes_(128) PUCHAR Edid)
+{
+    static const UCHAR Header[8] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
+    /* EFI_EDID_ACTIVE_PROTOCOL */
+    static EFI_GUID EdidActive = { 0xbd8c1056, 0x9f36, 0x44ec, { 0x92, 0xa8, 0xa6, 0x33, 0x7f, 0x81, 0x79, 0x86 } };
+    struct { UINT32 SizeOfEdid; UINT8* Edid; } *Found = NULL;
+    EFI_BOOT_SERVICES* Boot = GlobalSystemTable->BootServices;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, *Used = NULL;
+    EFI_HANDLE* Handles;
+    UINTN i, Count;
+    UCHAR Sum = 0;
+
+    /* Prefer the screen that we draw on: its handle carries both */
+    Boot->LocateProtocol(&EfiGraphicsOutputProtocol, 0, (void**)&Used);
+    if (Boot->LocateHandleBuffer(ByProtocol, &EdidActive, NULL, &Count, &Handles) == EFI_SUCCESS)
+    {
+        for (i = 0; i < Count; ++i)
+        {
+            if (Boot->HandleProtocol(Handles[i], &EfiGraphicsOutputProtocol, (void**)&Gop) == EFI_SUCCESS && Gop == Used)
+            {
+                Boot->HandleProtocol(Handles[i], &EdidActive, (void**)&Found);
+                break;
+            }
+        }
+        if (!Found && Count == 1)
+            Boot->HandleProtocol(Handles[0], &EdidActive, (void**)&Found);
+        Boot->FreePool(Handles);
+    }
+
+    if (!Found || !Found->Edid || Found->SizeOfEdid < 128 || !RtlEqualMemory(Found->Edid, Header, sizeof(Header)))
+        return FALSE;
+    RtlCopyMemory(Edid, Found->Edid, 128);
+    for (i = 0; i < 128; ++i)
+        Sum += Edid[i];
+    return Sum == 0;
+}
+
 /*
- * PawOS: the loader likes a low resolution, but the boot animation wants the screen's own
- * one. If that is too big to animate, take the biggest that isn't.
+ * PawOS: the loader likes a low resolution, but the desktop wants the screen's own one,
+ * because until there is a real graphics driver, it can't be changed anymore. The screen
+ * itself knows best, then the firmware. A screen that says nothing gets no more than 1920x1200.
  */
 VOID
 UefiVideoSetBootMode(VOID)
@@ -893,11 +934,19 @@ UefiVideoSetBootMode(VOID)
     EFI_GRAPHICS_OUTPUT_PROTOCOL* gop = NULL;
     EFI_GRAPHICS_OUTPUT_MODE_INFORMATION* Info;
     UINTN Size;
-    UINT32 Mode, OldMode, BestMode, Area, BestArea = 0;
+    UINT32 Mode, OldMode, BestMode, Area, BestArea = 0, OwnWidth = 0, OwnHeight = 0;
+    UCHAR Edid[128];
 
     Status = GlobalSystemTable->BootServices->LocateProtocol(&EfiGraphicsOutputProtocol, 0, (void**)&gop);
     if (Status != EFI_SUCCESS)
         return;
+
+    /* The first detailed timing is the screen's own resolution */
+    if (UefiVideoGetEdid(Edid) && (Edid[54] || Edid[55]))
+    {
+        OwnWidth = Edid[56] | ((Edid[58] & 0xF0) << 4);
+        OwnHeight = Edid[59] | ((Edid[61] & 0xF0) << 4);
+    }
 
     BestMode = OldMode = gop->Mode->Mode;
     for (Mode = 0; Mode < gop->Mode->MaxMode; ++Mode)
@@ -906,12 +955,15 @@ UefiVideoSetBootMode(VOID)
             continue;
 
         if ((Info->PixelFormat == PixelBlueGreenRedReserved8BitPerColor) &&
-            (Info->HorizontalResolution >= 640) && (Info->HorizontalResolution <= 1920) &&
-            (Info->VerticalResolution >= 480) && (Info->VerticalResolution <= 1200))
+            (Info->HorizontalResolution >= 640) && (Info->VerticalResolution >= 480))
         {
             Area = Info->HorizontalResolution * Info->VerticalResolution;
-            if (Mode == FirmwareGopMode)
+            if ((Info->HorizontalResolution == OwnWidth) && (Info->VerticalResolution == OwnHeight))
                 Area = MAXULONG;
+            else if (Mode == FirmwareGopMode)
+                Area = MAXULONG - 1;
+            else if ((Info->HorizontalResolution > 1920) || (Info->VerticalResolution > 1200))
+                Area = 0;
             if (Area > BestArea)
             {
                 BestArea = Area;

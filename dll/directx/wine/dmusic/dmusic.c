@@ -526,21 +526,37 @@ static void create_system_ports_list(IDirectMusic8Impl* object)
     }
 
     /* Fill midi mapper port info */
+#ifdef __REACTOS__
+    /* A device that doesn't answer (the mapper on a PC without any MIDI) leaves
+     * its caps untouched, and copying that name runs over the end of the port */
+    if (midiOutGetDevCapsW(MIDI_MAPPER, &caps_out, sizeof(caps_out)) == MMSYSERR_NOERROR)
+    {
+#endif
     port->device = MIDI_MAPPER;
     port->create = midi_out_port_create;
+#ifndef __REACTOS__
     midiOutGetDevCapsW(MIDI_MAPPER, &caps_out, sizeof(caps_out));
+#endif
     lstrcpyW(port->caps.wszDescription, caps_out.szPname);
     lstrcatW(port->caps.wszDescription, emulated);
     port->caps.dwFlags = DMUS_PC_SHAREABLE;
     port->caps.dwClass = DMUS_PC_OUTPUTCLASS;
     port++;
+#ifdef __REACTOS__
+    }
+#endif
 
     /* Fill midi out port info */
     for (i = 0; i < nb_midi_out; i++)
     {
         port->device = i;
         port->create = midi_out_port_create;
+#ifdef __REACTOS__
+        if (midiOutGetDevCapsW(i, &caps_out, sizeof(caps_out)) != MMSYSERR_NOERROR)
+            continue;
+#else
         midiOutGetDevCapsW(i, &caps_out, sizeof(caps_out));
+#endif
         lstrcpyW(port->caps.wszDescription, caps_out.szPname);
         lstrcatW(port->caps.wszDescription, emulated);
         port->caps.dwFlags = DMUS_PC_SHAREABLE | DMUS_PC_EXTERNAL;
@@ -553,7 +569,12 @@ static void create_system_ports_list(IDirectMusic8Impl* object)
     {
         port->device = i;
         port->create = midi_in_port_create;
+#ifdef __REACTOS__
+        if (midiInGetDevCapsW(i, &caps_in, sizeof(caps_in)) != MMSYSERR_NOERROR)
+            continue;
+#else
         midiInGetDevCapsW(i, &caps_in, sizeof(caps_in));
+#endif
         lstrcpyW(port->caps.wszDescription, caps_in.szPname);
         lstrcatW(port->caps.wszDescription, emulated);
         port->caps.dwFlags = DMUS_PC_EXTERNAL;
@@ -570,8 +591,14 @@ static void create_system_ports_list(IDirectMusic8Impl* object)
         hr = IDirectMusicSynth8_GetPortCaps(synth, &port->caps);
         IDirectMusicSynth8_Release(synth);
     }
+#ifdef __REACTOS__
+    nb_ports = (ULONG)(port - object->system_ports);
+    if (SUCCEEDED(hr))
+        nb_ports++;
+#else
     if (FAILED(hr))
         nb_ports--;
+#endif
 
     object->num_system_ports = nb_ports;
 }

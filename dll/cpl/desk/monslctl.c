@@ -703,8 +703,7 @@ MonSelGetMonitorFont(IN OUT PMONITORSELWND infoPtr,
         {
             lf.lfWeight = FW_SEMIBOLD;
             lf.lfHeight = -MulDiv(rcsize.cy - tm.tmExternalLeading,
-                                  GetDeviceCaps(hDC,
-                                                LOGPIXELSY),
+                                  96,
                                   72);
 
             hFont = CreateFontIndirect(&lf);

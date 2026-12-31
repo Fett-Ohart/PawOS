@@ -15,6 +15,7 @@
 #include <shlobj.h>
 #include <commdlg.h>
 #include <strsafe.h>
+#include <reactos/pawstrip.h>
 #include <process.h>
 
 #include "resource.h"

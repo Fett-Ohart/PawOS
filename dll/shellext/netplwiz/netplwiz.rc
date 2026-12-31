@@ -21,6 +21,8 @@ IDI_DISCONNECT_NET_DRIVES ICON "res/4400.ico"
 /* UTF-8 */
 #pragma code_page(65001)
 
+#include "lang/paw.rc"
+
 #ifdef LANGUAGE_DE_DE
     #include "lang/de-DE.rc"
 #endif

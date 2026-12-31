@@ -421,7 +421,7 @@ NtUserCallOneParam(
             break;
 
         case ONEPARAM_ROUTINE_MESSAGEBEEP:
-            /* TODO: Implement sound sentry */
+            AccessSoundSentry();
             Result = UserPostMessage(hwndSAS, WM_LOGONNOTIFY, LN_MESSAGE_BEEP, Param);
            break;
 

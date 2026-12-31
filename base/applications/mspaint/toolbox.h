@@ -10,7 +10,7 @@
 
 #define TOOLBAR_ROWS        8
 #define TOOLBAR_COLUMNS     2
-#define CXY_TB_BUTTON       25
+#define CXY_TB_BUTTON       PawStrip_Scale(25)
 #define CX_TOOLBAR          (TOOLBAR_COLUMNS * CXY_TB_BUTTON)
 #define CY_TOOLBAR          (TOOLBAR_ROWS * CXY_TB_BUTTON)
 

@@ -138,6 +138,9 @@
 #include "winnls.h"
 #include "commctrl.h"
 #include "comctl32.h"
+#ifdef __REACTOS__
+#include <reactos/pawtiles.h>
+#endif
 #include "shlwapi.h"
 
 #include "wine/debug.h"
@@ -326,6 +329,9 @@ typedef struct tagLISTVIEW_INFO
   BOOL bIsDrawing;         /* Drawing in progress */
   INT nMeasureItemHeight;  /* WM_MEASUREITEM result */
   BOOL redraw;             /* WM_SETREDRAW switch */
+#ifdef __REACTOS__
+  LVPAWTILES tiles;        /* PawOS: wide tiles instead of icons, if cbSize isn't 0 */
+#endif
 
   /* misc */
   INT iVersion;            /* CCM_[G,S]ETVERSION */
@@ -346,13 +352,13 @@ typedef struct tagLISTVIEW_INFO
 #define DISP_TEXT_SIZE 260
 
 /* padding for items in list and small icon display modes */
-#define WIDTH_PADDING 12
+#define WIDTH_PADDING SCALED(12)
 
 /* padding for items in list, report and small icon display modes */
-#define HEIGHT_PADDING 1
+#define HEIGHT_PADDING SCALED(1)
 
 /* offset of items in report display mode */
-#define REPORT_MARGINX 2
+#define REPORT_MARGINX SCALED(2)
 
 /* padding for icon in large icon display mode
  *   ICON_TOP_PADDING_NOTHITABLE - space between top of box and area
@@ -366,32 +372,32 @@ typedef struct tagLISTVIEW_INFO
  *   ICON_LR_PADDING - additional width above icon size.
  *   ICON_LR_HALF - half of the above value
  */
-#define ICON_TOP_PADDING_NOTHITABLE  2
-#define ICON_TOP_PADDING_HITABLE     2
+#define ICON_TOP_PADDING_NOTHITABLE  SCALED(2)
+#define ICON_TOP_PADDING_HITABLE     SCALED(2)
 #define ICON_TOP_PADDING (ICON_TOP_PADDING_NOTHITABLE + ICON_TOP_PADDING_HITABLE)
-#define ICON_BOTTOM_PADDING          4
-#define LABEL_HOR_PADDING            5
-#define LABEL_VERT_PADDING           7
-#define ICON_LR_PADDING              16
+#define ICON_BOTTOM_PADDING          SCALED(4)
+#define LABEL_HOR_PADDING            SCALED(5)
+#define LABEL_VERT_PADDING           SCALED(7)
+#define ICON_LR_PADDING              SCALED(16)
 #define ICON_LR_HALF                 (ICON_LR_PADDING/2)
 
 /* default label width for items in list and small icon display modes */
-#define DEFAULT_LABEL_WIDTH 40
+#define DEFAULT_LABEL_WIDTH SCALED(40)
 /* maximum select rectangle width for empty text item in LV_VIEW_DETAILS */
-#define MAX_EMPTYTEXT_SELECT_WIDTH 80
+#define MAX_EMPTYTEXT_SELECT_WIDTH SCALED(80)
 
 /* default column width for items in list display mode */
-#define DEFAULT_COLUMN_WIDTH 128
+#define DEFAULT_COLUMN_WIDTH SCALED(128)
 
 /* Size of "line" scroll for V & H scrolls */
-#define LISTVIEW_SCROLL_ICON_LINE_SIZE 37
+#define LISTVIEW_SCROLL_ICON_LINE_SIZE SCALED(37)
 
 /* Padding between image and label */
-#define IMAGE_PADDING  2
+#define IMAGE_PADDING  SCALED(2)
 
 /* Padding behind the label */
-#define TRAILING_LABEL_PADDING  12
-#define TRAILING_HEADER_PADDING  11
+#define TRAILING_LABEL_PADDING  SCALED(12)
+#define TRAILING_HEADER_PADDING  SCALED(11)
 
 /* Border for the icon caption */
 #define CAPTION_BORDER  2
@@ -1604,6 +1610,13 @@ static inline LRESULT CallWindowProcT(WNDPROC proc, HWND hwnd, UINT uMsg,
     else return CallWindowProcA(proc, hwnd, uMsg, wParam, lParam);
 }
 
+#ifdef __REACTOS__
+static inline BOOL is_tiles(const LISTVIEW_INFO *infoPtr)
+{
+    return infoPtr->tiles.cbSize && infoPtr->uView == LV_VIEW_ICON;
+}
+#endif
+
 static inline BOOL is_autoarrange(const LISTVIEW_INFO *infoPtr)
 {
     return (infoPtr->dwStyle & LVS_AUTOARRANGE) &&
@@ -2402,6 +2415,24 @@ static void LISTVIEW_GetItemMetrics(const LISTVIEW_INFO *infoPtr, const LVITEMW 
 
     TRACE("(lpLVItem=%s)\n", debuglvitem_t(lpLVItem, TRUE));
 
+#ifdef __REACTOS__
+    if (is_tiles(infoPtr))
+    {
+        SetRect(&Box, 0, 0, infoPtr->nItemWidth, infoPtr->nItemHeight);
+        SetRect(&Label, min(infoPtr->tiles.Text, Box.right), 0, Box.right, Box.bottom);
+        Icon.left = max(0, (Label.left - infoPtr->iconSize.cx) / 2);
+        Icon.top = max(0, (Box.bottom - infoPtr->iconSize.cy) / 2);
+        Icon.right = min(Icon.left + infoPtr->iconSize.cx, Label.left);
+        Icon.bottom = Icon.top + infoPtr->iconSize.cy;
+        if (lprcBox) *lprcBox = Box;
+        if (lprcSelectBox) *lprcSelectBox = Box;
+        if (lprcIcon) *lprcIcon = Icon;
+        if (lprcStateIcon) SetRect(lprcStateIcon, Icon.left, Icon.top, Icon.left, Icon.bottom);
+        if (lprcLabel) *lprcLabel = Label;
+        return;
+    }
+#endif
+
     /* Be smart and try to figure out the minimum we have to do */
     if (lpLVItem->iSubItem) assert(infoPtr->uView == LV_VIEW_DETAILS);
     if (infoPtr->uView == LV_VIEW_ICON && (lprcBox || lprcLabel))
@@ -2877,6 +2908,78 @@ static BOOL LISTVIEW_MoveIconTo(const LISTVIEW_INFO *infoPtr, INT nItem, const P
     return TRUE;
 }
 
+#ifdef __REACTOS__
+/* PawOS: tiles in rows, one group below the other */
+static INT LISTVIEW_CalculateItemWidth(const LISTVIEW_INFO *);
+static INT LISTVIEW_CalculateItemHeight(const LISTVIEW_INFO *);
+static inline void LISTVIEW_UpdateItemSize(LISTVIEW_INFO *);
+
+static void LISTVIEW_ArrangeTiles(LISTVIEW_INFO *infoPtr)
+{
+    const LVPAWTILES *tiles = &infoPtr->tiles;
+    INT count = infoPtr->nItemCount, i, column, columns, group, next;
+    INT *groups;
+    POINT pos;
+
+    infoPtr->nItemWidth = LISTVIEW_CalculateItemWidth(infoPtr);
+    infoPtr->nItemHeight = LISTVIEW_CalculateItemHeight(infoPtr);
+    columns = max(1, (infoPtr->rcList.right - infoPtr->rcList.left - 2 * tiles->Margin) / infoPtr->nItemWidth);
+
+    groups = tiles->GroupOf && count ? Alloc(count * sizeof(INT)) : NULL;
+    if (groups)
+        for (i = 0; i < count; i++) groups[i] = tiles->GroupOf(tiles->lContext, i);
+
+    pos.y = tiles->Margin;
+    group = MINLONG;
+    if (groups)
+        for (i = 1, group = groups[0]; i < count; i++) group = min(group, groups[i]);
+    for (;;)
+    {
+        next = MAXLONG;
+        column = 0;
+        if (groups) pos.y += tiles->Header;
+        for (i = 0; i < count; i++)
+        {
+            if (groups && groups[i] != group)
+            {
+                if (groups[i] > group) next = min(next, groups[i]);
+                continue;
+            }
+            if (column == columns)
+            {
+                column = 0;
+                pos.y += infoPtr->nItemHeight;
+            }
+            pos.x = tiles->Margin + column++ * infoPtr->nItemWidth;
+            LISTVIEW_MoveIconTo(infoPtr, i, &pos, FALSE);
+        }
+        pos.y += infoPtr->nItemHeight;
+        if (!groups || next == MAXLONG) break;
+        group = next;
+    }
+    infoPtr->currIconPos.x = 0;
+    infoPtr->currIconPos.y = pos.y;
+    Free(groups);
+}
+
+static BOOL LISTVIEW_Arrange(LISTVIEW_INFO *, INT);
+
+static LRESULT LISTVIEW_SetTiles(LISTVIEW_INFO *infoPtr, const LVPAWTILES *tiles)
+{
+    if (tiles && (tiles->cbSize != sizeof(*tiles) || tiles->Tile.cx <= 0 || tiles->Tile.cy <= 0)) return FALSE;
+    if (tiles) infoPtr->tiles = *tiles;
+    else ZeroMemory(&infoPtr->tiles, sizeof(infoPtr->tiles));
+    if (infoPtr->uView == LV_VIEW_ICON)
+    {
+        LISTVIEW_UpdateItemSize(infoPtr);
+        LISTVIEW_Arrange(infoPtr, LVA_DEFAULT);
+        LISTVIEW_UpdateScroll(infoPtr);
+        LISTVIEW_InvalidateList(infoPtr);
+    }
+    return TRUE;
+}
+#endif
+
 /***
  * DESCRIPTION:
  * Arranges listview items in icon display mode.
@@ -2902,6 +3005,14 @@ static BOOL LISTVIEW_Arrange(LISTVIEW_INFO *infoPtr, INT nAlignCode)
     if (infoPtr->uView != LV_VIEW_ICON && infoPtr->uView != LV_VIEW_SMALLICON) return FALSE;
   
     TRACE("nAlignCode=%d\n", nAlignCode);
+
+#ifdef __REACTOS__
+    if (is_tiles(infoPtr))
+    {
+        LISTVIEW_ArrangeTiles(infoPtr);
+        return TRUE;
+    }
+#endif
 
     if (nAlignCode == LVA_DEFAULT)
     {
@@ -2969,6 +3080,9 @@ static void LISTVIEW_GetAreaRect(const LISTVIEW_INFO *infoPtr, LPRECT lprcView)
 	{
 	    lprcView->right += infoPtr->nItemWidth;
 	    lprcView->bottom += infoPtr->nItemHeight;
+#ifdef __REACTOS__
+            if (is_tiles(infoPtr)) lprcView->bottom += infoPtr->tiles.Margin;
+#endif
 	}
 	break;
 
@@ -3060,6 +3174,15 @@ static INT LISTVIEW_CalculateItemWidth(const LISTVIEW_INFO *infoPtr)
 
     TRACE("view %ld\n", infoPtr->uView);
 
+#ifdef __REACTOS__
+    if (is_tiles(infoPtr))
+    {
+        /* as many as fit beside each other, and they share the room that is left */
+        INT width = infoPtr->rcList.right - infoPtr->rcList.left - 2 * infoPtr->tiles.Margin;
+        INT columns = max(1, width / infoPtr->tiles.Tile.cx);
+        return max(infoPtr->tiles.Text, min(width / columns, infoPtr->tiles.MaxWidth));
+    }
+#endif
     if (infoPtr->uView == LV_VIEW_ICON)
 	nItemWidth = infoPtr->iconSpacing.cx;
     else if (infoPtr->uView == LV_VIEW_DETAILS)
@@ -3120,6 +3243,10 @@ static INT LISTVIEW_CalculateItemHeight(const LISTVIEW_INFO *infoPtr)
 
     TRACE("view %ld\n", infoPtr->uView);
 
+#ifdef __REACTOS__
+    if (is_tiles(infoPtr))
+        return infoPtr->tiles.Tile.cy;
+#endif
     if (infoPtr->uView == LV_VIEW_ICON)
 	nItemHeight = infoPtr->iconSpacing.cy;
     else
@@ -8093,6 +8220,9 @@ static INT LISTVIEW_InsertItemT(LISTVIEW_INFO *infoPtr, const LVITEMW *lpLVItem,
 #endif
 
 	LISTVIEW_MoveIconTo(infoPtr, nItem, &pt, TRUE);
+#ifdef __REACTOS__
+        if (is_tiles(infoPtr) && infoPtr->redraw) LISTVIEW_Arrange(infoPtr, LVA_DEFAULT);
+#endif
     }
 
     /* now is the invalidation fun */
@@ -11364,6 +11494,14 @@ static LRESULT LISTVIEW_Size(LISTVIEW_INFO *infoPtr, int Width, int Height)
     /* do not bother with display related stuff if we're not redrawing */ 
     if (!is_redrawing(infoPtr)) return 0;
     
+#ifdef __REACTOS__
+    if (is_tiles(infoPtr))
+    {
+        LISTVIEW_Arrange(infoPtr, LVA_DEFAULT);
+        LISTVIEW_InvalidateList(infoPtr);
+    }
+    else
+#endif
     if (is_autoarrange(infoPtr)) 
 	LISTVIEW_Arrange(infoPtr, LVA_DEFAULT);
 
@@ -11686,6 +11824,11 @@ LISTVIEW_WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
     return (LRESULT)LISTVIEW_EditLabelT(infoPtr, (INT)wParam,
                                         uMsg == LVM_EDITLABELW);
   /* case LVM_ENABLEGROUPVIEW: */
+
+#ifdef __REACTOS__
+  case LVM_PAWTILES:
+    return LISTVIEW_SetTiles(infoPtr, (const LVPAWTILES *)lParam);
+#endif
 
   case LVM_ENSUREVISIBLE:
     return LISTVIEW_EnsureVisible(infoPtr, (INT)wParam, (BOOL)lParam);

@@ -10,6 +10,7 @@
 #define IDS_PASSWORD        8
 #define IDS_PRINTER_CANCELED 9
 #define IDS_ATTENTION       10
+#define IDS_FIRMWARE        11
 #define IDS_PAPER_EMPTY     20
 #define IDS_PAPER_JAM       21
 #define IDS_DOOR_OPEN       22

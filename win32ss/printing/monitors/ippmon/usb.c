@@ -485,6 +485,68 @@ OpenDoor(PUSB_PRINTER pPrinter)
     return FALSE;
 }
 
+/** The serial number in a printer's ID. */
+static PWSTR
+FindSerial(PWSTR pwszId)
+{
+    static const PCWSTR apwszNames[] = { L"SN:", L"SERN:", L"SERIALNUMBER:" };
+    PWSTR p = pwszId;
+    ULONG i;
+
+    while (p)
+    {
+        while (*p == L' ')
+            p++;
+        for (i = 0; i < _countof(apwszNames); i++)
+        {
+            if (!_wcsnicmp(p, apwszNames[i], wcslen(apwszNames[i])))
+                return p + wcslen(apwszNames[i]);
+        }
+        p = wcschr(p, L';');
+        if (p)
+            p++;
+    }
+    return NULL;
+}
+
+/** A printer from before IPP: if one of the drivers knows it, it is ready to use. */
+static VOID
+IntroduceOld(PUSB_PRINTER pPrinter)
+{
+    FOUND_PRINTER Found;
+    PRINTER_INFO Info;
+    PWSTR p, pwszEnd;
+
+    ZeroMemory(&Found, sizeof(Found));
+    if (!ReadUsbId(pPrinter->hDevice, Found.Endpoint.wszId, _countof(Found.Endpoint.wszId), NULL) || !ChooseDriver(&Found.Endpoint))
+    {
+        ERR("No driver for the USB printer %04x:%04x, it calls itself \"%S\"\n",
+            pPrinter->Info.idVendor, pPrinter->Info.idProduct, Found.Endpoint.wszId);
+        return;
+    }
+    if (QueryPrinter(&Found.Endpoint, &Info) != ERROR_SUCCESS)
+        return;
+    ERR("The USB printer %04x:%04x works with %S as \"%S\"\n",
+        pPrinter->Info.idVendor, pPrinter->Info.idProduct, Found.Endpoint.wszDriver, Info.wszModel);
+
+    StringCchCopyW(Found.Endpoint.wszHost, _countof(Found.Endpoint.wszHost), L"usb");
+    StringCchCopyW(Found.Endpoint.wszPath, _countof(Found.Endpoint.wszPath), L"/");
+
+    /* Two of the same kind differ in their serial number, if they have one */
+    StringCchPrintfW(Found.wszUuid, _countof(Found.wszUuid), L"usb-%04x-%04x", pPrinter->Info.idVendor, pPrinter->Info.idProduct);
+    p = FindSerial(Found.Endpoint.wszId);
+    if (p)
+    {
+        pwszEnd = p + wcscspn(p, L";");
+        StringCchCatW(Found.wszUuid, _countof(Found.wszUuid), L"-");
+        StringCchCatNW(Found.wszUuid, _countof(Found.wszUuid), p, pwszEnd - p);
+    }
+
+    StringCchCopyW(Found.wszName, _countof(Found.wszName), Info.wszModel);
+    FreePrinterInfo(&Info);
+    HandleFound(&Found);
+}
+
 static PUSB_PRINTER
 OpenUsbPrinter(PCWSTR pwszPath)
 {
@@ -511,11 +573,13 @@ OpenUsbPrinter(PCWSTR pwszPath)
     {
         goto Failure;
     }
+    if (cb != sizeof(pPrinter->Info))
+        goto Failure;
 
     if (pPrinter->Info.bProtocol != USBPRINT_PROTOCOL_IPP || !pPrinter->Info.bCanRead)
     {
-        ERR("The USB printer %04x:%04x needs a driver of its own (protocol %u)\n",
-            pPrinter->Info.idVendor, pPrinter->Info.idProduct, pPrinter->Info.bProtocol);
+        /* An older one. It is opened again for every document, by its ID */
+        IntroduceOld(pPrinter);
         return pPrinter;
     }
 

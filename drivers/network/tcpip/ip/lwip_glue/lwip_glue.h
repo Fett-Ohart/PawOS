@@ -98,6 +98,7 @@ NTSTATUS    LibTCPGetDataFromConnectionQueue(PCONNECTION_ENDPOINT Connection, PU
 
 /* Receive window accounting (see CONNECTION_ENDPOINT::PendingRecvCredit) */
 BOOLEAN     LibTCPAllocateRecvCredit(PCONNECTION_ENDPOINT Connection);
+VOID        LibTCPRetrySend(PCONNECTION_ENDPOINT Connection);
 VOID        LibTCPFreeRecvCredit(PCONNECTION_ENDPOINT Connection);
 
 /* External TCP event handlers */

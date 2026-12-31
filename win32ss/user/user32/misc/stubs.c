@@ -558,13 +558,31 @@ Win32PoolAllocationStats(DWORD dw1, DWORD dw2, DWORD dw3, DWORD dw4, DWORD dw5)
 
 
 /* DPI-aware variants of pre-existing window APIs and the timer extension.
- * Real per-thread/window DPI is in win32k; these forward to the
- * non-DPI primitives so callers operate as if at the default 96-DPI. */
+ * All of PawOS has one dpi, the size of everything (win32ss/user/ntuser/scale.c), and
+ * every program is told the truth about it, also those that never heard of it. */
+
+static int ScaleToDpi(int value, UINT dpi)
+{
+    UINT system = GetDpiForSystem();
+    return (dpi == system || !dpi || !system) ? value : MulDiv(value, dpi, system);
+}
+
+static void ScaleFontToDpi(LONG *height, UINT dpi)
+{
+    *height = ScaleToDpi(*height, dpi);
+}
 
 BOOL WINAPI AdjustWindowRectExForDpi(LPRECT lpRect, DWORD dwStyle, BOOL bMenu, DWORD dwExStyle, UINT dpi)
 {
-    UNREFERENCED_PARAMETER(dpi);
-    return AdjustWindowRectEx(lpRect, dwStyle, bMenu, dwExStyle);
+    RECT border = { 0, 0, 0, 0 };
+
+    if (!lpRect || !AdjustWindowRectEx(&border, dwStyle, bMenu, dwExStyle))
+        return FALSE;
+    lpRect->left += ScaleToDpi(border.left, dpi);
+    lpRect->top += ScaleToDpi(border.top, dpi);
+    lpRect->right += ScaleToDpi(border.right, dpi);
+    lpRect->bottom += ScaleToDpi(border.bottom, dpi);
+    return TRUE;
 }
 
 BOOL WINAPI AreDpiAwarenessContextsEqual(HANDLE dpiContextA, HANDLE dpiContextB)
@@ -596,11 +614,31 @@ BOOL WINAPI EnableNonClientDpiScaling(HWND hwnd)
 
 int WINAPI GetSystemMetricsForDpi(int nIndex, UINT dpi)
 {
-    UNREFERENCED_PARAMETER(dpi);
-    return GetSystemMetrics(nIndex);
+    int value = GetSystemMetrics(nIndex);
+
+    switch (nIndex)
+    {
+        case SM_CXVSCROLL: case SM_CYHSCROLL: case SM_CYVTHUMB: case SM_CXHTHUMB:
+        case SM_CYVSCROLL: case SM_CXHSCROLL: case SM_CXICON: case SM_CYICON:
+        case SM_CXCURSOR: case SM_CYCURSOR: case SM_CXSIZE: case SM_CYSIZE:
+        case SM_CXDLGFRAME: case SM_CYDLGFRAME: case SM_CXFRAME: case SM_CYFRAME:
+        case SM_CXICONSPACING: case SM_CYICONSPACING: case SM_CXSMICON: case SM_CYSMICON:
+        case SM_CXSMSIZE: case SM_CYSMSIZE: case SM_CXMENUSIZE: case SM_CYMENUSIZE:
+        case SM_CXMENUCHECK: case SM_CYMENUCHECK: case SM_CXMIN: case SM_CYMIN:
+        case SM_CXMINTRACK: case SM_CYMINTRACK: case SM_CXMINIMIZED: case SM_CYMINIMIZED:
+        case SM_CXDRAG: case SM_CYDRAG:
+            return ScaleToDpi(value, dpi);
+        case SM_CYCAPTION: case SM_CYSMCAPTION: case SM_CYMENU:
+            /* one thin line comes on top of these */
+            return ScaleToDpi(value - 1, dpi) + 1;
+        default:
+            return value;
+    }
 }
 
-/* Nothing is scaled yet, but every thread remembers what it asked for.
+static DPI_AWARENESS_CONTEXT ProcessDpiContext = DPI_AWARENESS_CONTEXT_SYSTEM_AWARE;
+
+/* It changes nothing here, but the process and every thread remember what they asked for.
  * Chromium switches back and forth around each picture it draws. */
 static DWORD DpiContextTlsIndex = TLS_OUT_OF_INDEXES;
 
@@ -634,7 +672,7 @@ HANDLE WINAPI GetThreadDpiAwarenessContext(VOID)
         Context = TlsGetValue(Index);
 
     SetLastError(LastError);
-    return Context ? Context : (HANDLE)DPI_AWARENESS_CONTEXT_UNAWARE;
+    return Context ? Context : (HANDLE)ProcessDpiContext;
 }
 
 DPI_AWARENESS_CONTEXT WINAPI SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT dpiContext)
@@ -658,14 +696,146 @@ DPI_AWARENESS_CONTEXT WINAPI SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT 
 
 HANDLE WINAPI GetWindowDpiAwarenessContext(HWND hwnd)
 {
-    UNREFERENCED_PARAMETER(hwnd);
-    return (HANDLE)(LONG_PTR)-1;
+    if (!IsWindow(hwnd))
+    {
+        SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+        return NULL;
+    }
+    return (HANDLE)ProcessDpiContext;
+}
+
+BOOL WINAPI SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT context)
+{
+    if (!IsValidDpiAwarenessContext(context))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    ProcessDpiContext = context;
+    return TRUE;
+}
+
+BOOL WINAPI SetProcessDpiAwarenessInternal(DPI_AWARENESS awareness)
+{
+    switch (awareness)
+    {
+        case DPI_AWARENESS_UNAWARE:
+            return SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);
+        case DPI_AWARENESS_SYSTEM_AWARE:
+            return SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+        case DPI_AWARENESS_PER_MONITOR_AWARE:
+            return SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
+        default:
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+    }
+}
+
+DPI_AWARENESS WINAPI GetAwarenessFromDpiAwarenessContext(DPI_AWARENESS_CONTEXT context)
+{
+    switch ((LONG_PTR)context)
+    {
+        case (LONG_PTR)DPI_AWARENESS_CONTEXT_UNAWARE:
+        case (LONG_PTR)DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED:
+            return DPI_AWARENESS_UNAWARE;
+        case (LONG_PTR)DPI_AWARENESS_CONTEXT_SYSTEM_AWARE:
+            return DPI_AWARENESS_SYSTEM_AWARE;
+        case (LONG_PTR)DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE:
+        case (LONG_PTR)DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2:
+            return DPI_AWARENESS_PER_MONITOR_AWARE;
+        default:
+            return DPI_AWARENESS_INVALID;
+    }
+}
+
+BOOL WINAPI GetProcessDpiAwarenessInternal(HANDLE process, DPI_AWARENESS *awareness)
+{
+    if (!awareness)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    /* what others asked for isn't kept, they all get the true dpi anyway */
+    if (!process || process == GetCurrentProcess() || GetProcessId(process) == GetCurrentProcessId())
+        *awareness = GetAwarenessFromDpiAwarenessContext(ProcessDpiContext);
+    else
+        *awareness = DPI_AWARENESS_SYSTEM_AWARE;
+    return TRUE;
+}
+
+BOOL WINAPI IsProcessDPIAware(VOID)
+{
+    return GetAwarenessFromDpiAwarenessContext(ProcessDpiContext) != DPI_AWARENESS_UNAWARE;
+}
+
+BOOL WINAPI SetProcessDPIAware(VOID)
+{
+    return SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+}
+
+UINT WINAPI GetDpiFromDpiAwarenessContext(DPI_AWARENESS_CONTEXT context)
+{
+    /* 0 stands for "depends on the screen" */
+    if (GetAwarenessFromDpiAwarenessContext(context) == DPI_AWARENESS_PER_MONITOR_AWARE)
+        return 0;
+    return IsValidDpiAwarenessContext(context) ? GetDpiForSystem() : 0;
+}
+
+UINT WINAPI GetSystemDpiForProcess(HANDLE process)
+{
+    UNREFERENCED_PARAMETER(process);
+    return GetDpiForSystem();
+}
+
+BOOL WINAPI LogicalToPhysicalPointForPerMonitorDPI(HWND hwnd, POINT *point)
+{
+    return point && (!hwnd || IsWindow(hwnd));
+}
+
+BOOL WINAPI PhysicalToLogicalPointForPerMonitorDPI(HWND hwnd, POINT *point)
+{
+    return point && (!hwnd || IsWindow(hwnd));
 }
 
 BOOL WINAPI SystemParametersInfoForDpi(UINT uiAction, UINT uiParam, PVOID pvParam, UINT fWinIni, UINT dpi)
 {
-    UNREFERENCED_PARAMETER(dpi);
-    return SystemParametersInfoW(uiAction, uiParam, pvParam, fWinIni);
+    if (!SystemParametersInfoW(uiAction, uiParam, pvParam, fWinIni))
+        return FALSE;
+
+    switch (uiAction)
+    {
+        case SPI_GETNONCLIENTMETRICS:
+        {
+            NONCLIENTMETRICSW *ncm = pvParam;
+            ncm->iBorderWidth = ScaleToDpi(ncm->iBorderWidth, dpi);
+            ncm->iScrollWidth = ScaleToDpi(ncm->iScrollWidth, dpi);
+            ncm->iScrollHeight = ScaleToDpi(ncm->iScrollHeight, dpi);
+            ncm->iCaptionWidth = ScaleToDpi(ncm->iCaptionWidth, dpi);
+            ncm->iCaptionHeight = ScaleToDpi(ncm->iCaptionHeight, dpi);
+            ncm->iSmCaptionWidth = ScaleToDpi(ncm->iSmCaptionWidth, dpi);
+            ncm->iSmCaptionHeight = ScaleToDpi(ncm->iSmCaptionHeight, dpi);
+            ncm->iMenuWidth = ScaleToDpi(ncm->iMenuWidth, dpi);
+            ncm->iMenuHeight = ScaleToDpi(ncm->iMenuHeight, dpi);
+            ScaleFontToDpi(&ncm->lfCaptionFont.lfHeight, dpi);
+            ScaleFontToDpi(&ncm->lfSmCaptionFont.lfHeight, dpi);
+            ScaleFontToDpi(&ncm->lfMenuFont.lfHeight, dpi);
+            ScaleFontToDpi(&ncm->lfStatusFont.lfHeight, dpi);
+            ScaleFontToDpi(&ncm->lfMessageFont.lfHeight, dpi);
+            break;
+        }
+        case SPI_GETICONTITLELOGFONT:
+            ScaleFontToDpi(&((LOGFONTW *)pvParam)->lfHeight, dpi);
+            break;
+        case SPI_GETICONMETRICS:
+        {
+            ICONMETRICSW *im = pvParam;
+            im->iHorzSpacing = ScaleToDpi(im->iHorzSpacing, dpi);
+            im->iVertSpacing = ScaleToDpi(im->iVertSpacing, dpi);
+            ScaleFontToDpi(&im->lfFont.lfHeight, dpi);
+            break;
+        }
+    }
+    return TRUE;
 }
 
 /* Win8/10 pointer-input API stubs. The installer probes for these to

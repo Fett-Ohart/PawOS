@@ -262,3 +262,8 @@
 #define IDS_STATUS_PROCESSES 365
 #define IDS_NOT_RESPONDING   366
 #define IDS_RUNNING          367
+
+/* lang/paw.rc, away from the others: a block of 16 is English or not as a whole */
+#define IDS_PAW_PROCESSOR 0x1000
+#define IDS_PAW_MEMORY    0x1001
+#define IDS_PAW_MEMORY_OF 0x1002

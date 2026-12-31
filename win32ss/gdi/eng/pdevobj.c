@@ -216,6 +216,10 @@ PDEVOBJ_bEnablePDEV(
     if (ppdev->gdiinfo.ulLogPixelsY == 0)
         ppdev->gdiinfo.ulLogPixelsY = 96;
 
+    /* Drivers don't know how big the user wants everything on the screen */
+    if (ppdev->pGraphicsDevice && ppdev->gdiinfo.ulTechnology == DT_RASDISPLAY)
+        ppdev->gdiinfo.ulLogPixelsX = ppdev->gdiinfo.ulLogPixelsY = gulSystemDpi;
+
     /* Set raster caps */
     ppdev->gdiinfo.flRaster = RC_OP_DX_OUTPUT | RC_GDI20_OUTPUT | RC_BIGFONT;
     if ((ppdev->gdiinfo.ulTechnology != DT_PLOTTER) && (ppdev->gdiinfo.ulTechnology != DT_CHARSTREAM))
@@ -261,6 +265,10 @@ PDEVOBJ_vFilterDriverHooks(
     if (!pldev->pGdiDriverInfo)
         return;
     if (pldev->ldevtype != LDEV_DEVICE_DISPLAY)
+        return;
+
+    /* PawOS: this driver lets GDI do all the drawing, and its hooks are how it learns what to show */
+    if (ppdev->pSurface && ppdev->pSurface->SurfObj.iType == STYPE_BITMAP)
         return;
 
     if (dwAccelerationLevel >= 1)

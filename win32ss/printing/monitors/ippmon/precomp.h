@@ -45,6 +45,8 @@ typedef struct _ENDPOINT
     WCHAR wszPath[128];         /* Always begins with a slash */
     WORD wPort;
     BOOL bTls;
+    WCHAR wszDriver[32];        /* Older printers: the family of drivers that is for it. The host is "usb" */
+    WCHAR wszId[512];           /* and the name the printer has for itself */
 } ENDPOINT, *PENDPOINT;
 
 /* What the printer told about itself, as far as the monitor needs it */
@@ -151,6 +153,7 @@ LONG IppGetInteger(const IPP_VALUE *pValue);
 /* caps.c */
 DWORD QueryPrinter(const ENDPOINT *pEndpoint, PPRINTER_INFO pInfo);
 VOID FreePrinterInfo(PPRINTER_INFO pInfo);
+DWORD MakeCaps(PPRINTER_INFO pInfo, PAWPRINT_MEDIA *pMedia, ULONG cMedia);
 PCSTR FindMedia(const PRINTER_INFO *pInfo, ULONG ulWidth, ULONG ulHeight);
 
 /* mdns.c */
@@ -193,7 +196,27 @@ BOOL SavePort(PCWSTR pwszName, PCWSTR pwszUuid, const ENDPOINT *pEndpoint);
 DWORD WINAPI UsbThread(PVOID pParameter);
 
 /* job.c */
+typedef struct _JOB
+{
+    HANDLE hPrinter;
+    DWORD dwJobId;
+    UINT uStatusText;           /* What the user sees at the moment */
+    DWORD dwLastCheck;
+    BOOL bCanceled;
+} JOB, *PJOB;
+
+VOID SetStatus(PJOB pJob, UINT uText, DWORD dwFlags);
+BOOL JobCanceled(PVOID pContext);
+BOOL WaitJob(PJOB pJob, DWORD dwMilliseconds);
+PCSTR DetectFormat(HANDLE hFile, const PRINTER_INFO *pInfo, PRASTER_JOB pRaster);
+DWORD ConvertRaster(HANDLE hFile, const PRINTER_INFO *pInfo, PHANDLE phResult);
 HANDLE CreateSpoolTemp(VOID);
 DWORD PrintFile(const ENDPOINT *pEndpoint, HANDLE hFile, HANDLE hPrinter, DWORD dwJobId, PCWSTR pwszDocument);
+
+/* old.c */
+BOOL ReadUsbId(HANDLE hDevice, PWSTR pwszId, DWORD cchId, PBOOL pbFirmware);
+BOOL ChooseDriver(PENDPOINT pEndpoint);
+DWORD QueryOldPrinter(const ENDPOINT *pEndpoint, PPRINTER_INFO pInfo);
+DWORD PrintOldFile(const ENDPOINT *pEndpoint, HANDLE hFile, PJOB pJob);
 
 #endif /* _PRECOMP_H */

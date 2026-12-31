@@ -25,3 +25,5 @@ License: BSD 3-Clause
 - The long GNU and Apache licenses are in `licenses/` once. Add the line `Text: GPL-2.0.txt` (or `GPL-3.0.txt`,
   `LGPL-2.1.txt`, `LGPL-3.0.txt`, `Apache-2.0.txt`) and write only the copyright lines below the empty line.
 - Files are UTF-8.
+- An entry that thanks somebody instead of naming a license can have a picture: `Picture: name.png`, with the file in
+  `pictures/`. It stands where the license is for the others.

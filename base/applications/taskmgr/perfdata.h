@@ -52,6 +52,7 @@ void	PerfDataRefresh(void);
 BOOL	PerfDataGet(ULONG Index, PPERFDATA *lppData);
 ULONG	PerfDataGetProcessIndex(ULONG pid);
 ULONG	PerfDataGetProcessCount(void);
+BOOL	PerfDataGetProcessUse(ULONG pid, PULONG Cpu, PULONGLONG Bytes);
 ULONG	PerfDataGetProcessorUsage(void);
 ULONG	PerfDataGetProcessorSystemUsage(void);
 ULONG	PerfDataGetProcessorCount(void);

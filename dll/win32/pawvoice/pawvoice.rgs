@@ -1,0 +1,421 @@
+HKCR
+{
+    NoRemove CLSID
+    {
+        ForceRemove '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}' = s 'PawOS Voice'
+        {
+            InprocServer32 = s '%MODULE%'
+            {
+                val ThreadingModel = s 'Both'
+            }
+        }
+    }
+}
+HKLM
+{
+    NoRemove Software
+    {
+        NoRemove Microsoft
+        {
+            NoRemove Speech
+            {
+                NoRemove Voices
+                {
+                    NoRemove Tokens
+                    {
+                        ForceRemove 'PawOSVoice' = s 'PawOS Voice'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s ''
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice'
+                                val Language = s '409;9'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-bg' = s 'PawOS Voice - Bulgarian'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'bg'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Bulgarian'
+                                val Language = s '402'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-ca' = s 'PawOS Voice - Catalan'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'ca'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Catalan'
+                                val Language = s '403'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-cs' = s 'PawOS Voice - Czech'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'cs'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Czech'
+                                val Language = s '405'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-da' = s 'PawOS Voice - Danish'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'da'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Danish'
+                                val Language = s '406'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-de' = s 'PawOS Voice - German'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'de'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - German'
+                                val Language = s '407'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-el' = s 'PawOS Voice - Greek'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'el'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Greek'
+                                val Language = s '408'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-en-gb' = s 'PawOS Voice - English (United Kingdom)'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'en-gb'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - English (United Kingdom)'
+                                val Language = s '809'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-en-us' = s 'PawOS Voice - English (United States)'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'en-us'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - English (United States)'
+                                val Language = s '409'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-es' = s 'PawOS Voice - Spanish'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'es'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Spanish'
+                                val Language = s '40A;C0A'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-es-419' = s 'PawOS Voice - Spanish (Latin America)'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'es-419'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Spanish (Latin America)'
+                                val Language = s '80A'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-et' = s 'PawOS Voice - Estonian'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'et'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Estonian'
+                                val Language = s '425'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-eu' = s 'PawOS Voice - Basque'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'eu'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Basque'
+                                val Language = s '42D'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-fi' = s 'PawOS Voice - Finnish'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'fi'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Finnish'
+                                val Language = s '40B'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-fr-fr' = s 'PawOS Voice - French'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'fr-fr'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - French'
+                                val Language = s '40C'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-hr' = s 'PawOS Voice - Croatian'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'hr'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Croatian'
+                                val Language = s '41A'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-hu' = s 'PawOS Voice - Hungarian'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'hu'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Hungarian'
+                                val Language = s '40E'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-id' = s 'PawOS Voice - Indonesian'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'id'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Indonesian'
+                                val Language = s '421'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-it' = s 'PawOS Voice - Italian'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'it'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Italian'
+                                val Language = s '410'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-nb' = s 'PawOS Voice - Norwegian'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'nb'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Norwegian'
+                                val Language = s '414'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-nl' = s 'PawOS Voice - Dutch'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'nl'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Dutch'
+                                val Language = s '413'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-pl' = s 'PawOS Voice - Polish'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'pl'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Polish'
+                                val Language = s '415'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-pt' = s 'PawOS Voice - Portuguese'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'pt'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Portuguese'
+                                val Language = s '816'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-pt-br' = s 'PawOS Voice - Portuguese (Brazil)'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'pt-br'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Portuguese (Brazil)'
+                                val Language = s '416'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-ro' = s 'PawOS Voice - Romanian'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'ro'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Romanian'
+                                val Language = s '418'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-sk' = s 'PawOS Voice - Slovak'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'sk'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Slovak'
+                                val Language = s '41B'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-sl' = s 'PawOS Voice - Slovenian'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'sl'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Slovenian'
+                                val Language = s '424'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-sv' = s 'PawOS Voice - Swedish'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'sv'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Swedish'
+                                val Language = s '41D'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-tr' = s 'PawOS Voice - Turkish'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'tr'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Turkish'
+                                val Language = s '41F'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                        ForceRemove 'PawOSVoice-uk' = s 'PawOS Voice - Ukrainian'
+                        {
+                            val CLSID = s '{5B7D5ED2-3C1F-4C0C-9F6E-7A41D20B6318}'
+                            val EspeakVoice = s 'uk'
+                            Attributes
+                            {
+                                val Name = s 'PawOS Voice - Ukrainian'
+                                val Language = s '422'
+                                val Gender = s 'Male'
+                                val Age = s 'Adult'
+                                val Vendor = s 'eSpeak NG'
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

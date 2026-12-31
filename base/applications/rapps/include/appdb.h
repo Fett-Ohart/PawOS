@@ -12,8 +12,14 @@ class CAppDB
     CAtlList<CAppInfo *> m_Available;
     CAtlList<CAppInfo *> m_Installed;
 
+    BOOL m_WantNewest = FALSE;
+
     BOOL
     EnumerateFiles();
+    BOOL
+    UnpackList();
+    BOOL
+    WriteBuiltInList();
 
     static CInstalledApplicationInfo *
     EnumerateRegistry(CAtlList<CAppInfo *> *List, LPCWSTR Name);
