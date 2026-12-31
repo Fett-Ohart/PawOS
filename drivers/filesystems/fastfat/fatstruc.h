@@ -372,6 +372,15 @@ typedef struct _VCB {
 
     LARGE_MCB DirtyFatMcb;
 
+#ifdef __REACTOS__
+    //
+    //  Held by a write of the fat while it looks up its dirty sectors and takes
+    //  them off the Mcb.  Those who only add sectors don't need it.
+    //
+
+    FAST_MUTEX DirtyFatWriteMutex;
+#endif
+
     //
     //  The following MCB contains a list of all the bad clusters on the volume.
     //  It is empty until the first time the bad sectors on the volume are queried
