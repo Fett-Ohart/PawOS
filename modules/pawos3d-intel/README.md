@@ -13,6 +13,9 @@ programs are in `modules/pawos3d` (made by the thread "Get Witcher 3 running in 
 | Comet Lake (`pawintel`, with `work=on`) | i915 | "Intel(R) UHD Graphics (CML GT2)", Vulkan 1.4.363, about 190 rounds a second |
 | Lunar Lake (`pawlunar`) | xe | the same path, about 220 rounds a second |
 
+DirectX runs on top, with the libraries of `modules/pawos3d`: `d3d11cube` (DXVK) about 30 rounds a second on Comet Lake and 195 on Lunar Lake,
+`d3d12cube` (VKD3D-Proton) about 118 on both. All leave cleanly. Why DirectX 11 is slower with i915 (a pause of about 128 ms now and then) is open.
+
 The pretend chips follow the list of orders and report back, but **they can't draw: the window stays black.** So this shows that the driver starts,
 translates shaders, gets memory, hands over work, hears that it is done, shows pictures and leaves. It says nothing about right pictures or real speed.
 No real Intel chip has run it.
@@ -32,7 +35,7 @@ Programs find the driver through a value with the .json's full path (REG_DWORD 0
 - **Memory given back in pieces.** Intel's driver maps more than it wants and gives the front back. `pawdrm` now counts pieces.
 - **Leaving.** When a program ends, Windows ends all other threads first and then lets the DLLs clean up. Mesa wakes its helpers there. PawOS's
   `RtlWakeAllConditionVariable` then waits forever for a thread that is gone (`InternalWake` in `sdk/lib/rtl/condvar.c`), so the window stayed.
-  Here Mesa skips that step; the real repair belongs into `condvar.c`, since every program may do the same.
+  Here Mesa skips that step. The real repair is commit 84c81258c on `claude/project-thread-fe6w53`; not yet tried with Mesa's own step put back.
 - **Left out:** waiting for a picture to be shown (`present_wait`), choosing the address of a mapping, performance counters.
 
 ## Next

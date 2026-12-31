@@ -137,7 +137,7 @@ static const MemoryRegionOps window_ops = {
 typedef struct { uint32_t base, group, shift; } Engine;
 static const Engine engines[] = { { 0x2000, 0, 0 }, { 0x22000, 0, 16 }, { 0x12000, 1, 0 }, { 0x1a000, 3, 0 } };
 
-typedef struct { PawIntel *g; const Engine *e; uint64_t pml4; uint32_t *regs; } Work;
+typedef struct { PawIntel *g; const Engine *e; uint64_t pml4; uint32_t *regs; uint64_t ring; } Work;
 
 static bool own_page(Work *j, uint64_t a, uint64_t *bus) /* through the four floors of a program's own page table */
 {
@@ -172,9 +172,10 @@ static uint64_t ticks(void) { return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) * 12 
 static bool orders(Work *j, uint64_t at, uint64_t end, uint32_t size, bool own, int deep)
 {
     PawIntel *g = j->g;
-    uint32_t base = at & ~(uint64_t)(size - 1), n = 0;
+    uint64_t base = size ? j->ring : 0; /* a ring needn't start at a multiple of its size */
+    uint32_t n = 0;
     int fuel = 1 << 20;
-#define W(i) word(j, size ? base + ((at + (i) * 4) & (size - 1)) : at + (i) * 4, own)
+#define W(i) word(j, size ? base + ((at + (i) * 4 - base) & (size - 1)) : at + (i) * 4, own)
     while (fuel-- && (!size || at != end)) {
         uint32_t c = W(0), k;
         if (g->log) fprintf(g->log, "%*sX %05x %08" PRIx64 " %08x %08x %08x %08x\n", deep * 2, "", j->e->base, at, c, W(1), W(2), W(3));
@@ -218,7 +219,7 @@ static bool orders(Work *j, uint64_t at, uint64_t end, uint32_t size, bool own, 
             n = (c & 0xff) + 2;
         }
         at += n * 4;
-        if (size) at = base + (at & (size - 1));
+        if (size) at = base + ((at - base) & (size - 1));
     }
 #undef W
     return true;
@@ -248,6 +249,7 @@ static void run(PawIntel *g, const Engine *e, uint32_t desc, uint32_t id)
     if (g->log) fprintf(g->log, "RUN %05x desc %08x head %x tail %x start %x ctl %x tables %" PRIx64 "\n", e->base, desc, head, tail, start, ctl, j.pml4);
     if (ctl & 1) {
         uint32_t size = (ctl & 0x1ff000) + 4096;
+        j.ring = start;
         orders(&j, start + head, start + tail, size, false, 0);
         v = cpu_to_le32(tail);
         copy(g, image + 5 * 4, &v, 4, true);

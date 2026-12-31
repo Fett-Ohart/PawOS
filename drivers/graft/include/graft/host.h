@@ -173,6 +173,7 @@ enum { HOST_CACHED, HOST_UNCACHED, HOST_WRITECOMBINE };
 BORDER void *host_iomap_as(h_u64 phys, size_t size, int cache);
 BORDER void *host_block_alloc(size_t size, h_u64 max_phys); /* one piece of real memory, aligned to its size */
 BORDER void host_on_each_cpu(host_fn fn, void *arg);    /* one after the other, in this thread. PASSIVE_LEVEL */
+BORDER void host_empty_caches(void);                    /* every processor's whole cache, slow. DISPATCH_LEVEL or below */
 BORDER int host_pci_space(h_u32 bus, h_u32 devfn, h_u32 at, void *data, h_u32 size, int write); /* returns bytes done */
 BORDER int host_file_read(const char *name, void **data, size_t *size); /* below \\SystemRoot, or a whole NT path: /??/D:/x. PASSIVE_LEVEL. 0: done, -1: not there, -2: there, but no memory for it or can't be read */
 BORDER int host_is_ram(h_u64 pfn);

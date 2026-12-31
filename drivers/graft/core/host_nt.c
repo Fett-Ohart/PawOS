@@ -529,6 +529,10 @@ void host_on_each_cpu(host_fn fn, void *arg)
     KeRevertToUserAffinityThread();
 }
 
+/* Drivers also ask for this in a DPC. There host_on_each_cpu would move, and then let go of, whichever thread it interrupted. */
+static ULONG_PTR NTAPI EmptyCache(ULONG_PTR unused) { __wbinvd(); return 0; }
+void host_empty_caches(void) { KeIpiGenericCall(EmptyCache, 0); }
+
 /*
  * The page tables show themselves in memory at a fixed place, one entry of 8 bytes for each page.
  * Bits 3 and 4 pick the kind of memory: PawOS and Linux number the four kinds alike (KiInitializeCpu sets them up).
