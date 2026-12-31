@@ -329,18 +329,18 @@ IopCheckTopDeviceHint(IN OUT PDEVICE_OBJECT * DeviceObject,
     return STATUS_INVALID_DEVICE_OBJECT_PARAMETER;
 }
 
+static
 NTSTATUS
-NTAPI
-IopParseDevice(IN PVOID ParseObject,
-               IN PVOID ObjectType,
-               IN OUT PACCESS_STATE AccessState,
-               IN KPROCESSOR_MODE AccessMode,
-               IN ULONG Attributes,
-               IN OUT PUNICODE_STRING CompleteName,
-               IN OUT PUNICODE_STRING RemainingName,
-               IN OUT PVOID Context,
-               IN PSECURITY_QUALITY_OF_SERVICE SecurityQos OPTIONAL,
-               OUT PVOID *Object)
+IopOpenOnDevice(IN PVOID ParseObject,
+                IN PVOID ObjectType,
+                IN OUT PACCESS_STATE AccessState,
+                IN KPROCESSOR_MODE AccessMode,
+                IN ULONG Attributes,
+                IN OUT PUNICODE_STRING CompleteName,
+                IN OUT PUNICODE_STRING RemainingName,
+                IN OUT PVOID Context,
+                IN PSECURITY_QUALITY_OF_SERVICE SecurityQos OPTIONAL,
+                OUT PVOID *Object)
 {
     POPEN_PACKET OpenPacket = (POPEN_PACKET)Context;
     PDEVICE_OBJECT OriginalDeviceObject = (PDEVICE_OBJECT)ParseObject;
@@ -1322,6 +1322,93 @@ IopParseDevice(IN PVOID ParseObject,
         OpenPacket->ParseCheck = TRUE;
         return Status;
     }
+}
+
+NTSTATUS
+NTAPI
+IopParseDevice(IN PVOID ParseObject,
+               IN PVOID ObjectType,
+               IN OUT PACCESS_STATE AccessState,
+               IN KPROCESSOR_MODE AccessMode,
+               IN ULONG Attributes,
+               IN OUT PUNICODE_STRING CompleteName,
+               IN OUT PUNICODE_STRING RemainingName,
+               IN OUT PVOID Context,
+               IN PSECURITY_QUALITY_OF_SERVICE SecurityQos OPTIONAL,
+               OUT PVOID *Object)
+{
+    POPEN_PACKET OpenPacket = (POPEN_PACKET)Context;
+    PFILE_OBJECT Folder;
+    PDEVICE_OBJECT Volume = ParseObject;
+    UNICODE_STRING Name = *RemainingName;
+    BOOLEAN Moved;
+    NTSTATUS Status;
+
+    if (!IopValidateOpenPacket(OpenPacket) ||
+        OpenPacket->CreateFileType != CreateFileTypeNone ||
+        OpenPacket->TraversedMountPoint ||
+        (OpenPacket->CreateOptions & FILE_OPEN_BY_FILE_ID))
+    {
+        return IopOpenOnDevice(ParseObject,
+                               ObjectType,
+                               AccessState,
+                               AccessMode,
+                               Attributes,
+                               CompleteName,
+                               RemainingName,
+                               Context,
+                               SecurityQos,
+                               Object);
+    }
+
+    Folder = OpenPacket->RelatedFileObject;
+    if (Folder)
+        Volume = Folder->DeviceObject;
+
+    /* PawOS: a stubborn program's file may have a tidier place (see pawpath.c).
+       The new name is a full one, so it doesn't start from that folder any more. */
+    Moved = IopAskPathGate(Volume, Folder, RemainingName, &Name);
+    if (Moved)
+        OpenPacket->RelatedFileObject = NULL;
+
+    Status = IopOpenOnDevice(Moved ? Volume : ParseObject,
+                             ObjectType,
+                             AccessState,
+                             AccessMode,
+                             Attributes,
+                             CompleteName,
+                             Moved ? &Name : RemainingName,
+                             Context,
+                             SecurityQos,
+                             Object);
+
+    /* What an installer makes is noted, so that it can be cleaned up some day. A file that gets
+       a new name comes by here too, to open the folder it goes to. */
+    if (Status == STATUS_SUCCESS && !OpenPacket->QueryOnly && !OpenPacket->DeleteOnly)
+    {
+        if (OpenPacket->Options & IO_OPEN_TARGET_DIRECTORY)
+        {
+            IopNoteNewFile(Volume,
+                           Moved ? NULL : Folder,
+                           &Name,
+                           (AccessState->OriginalDesiredAccess & FILE_ADD_SUBDIRECTORY) != 0);
+        }
+        else if (OpenPacket->Information == FILE_CREATED)
+        {
+            IopNoteNewFile(Volume,
+                           Moved ? NULL : Folder,
+                           &Name,
+                           (OpenPacket->CreateOptions & FILE_DIRECTORY_FILE) != 0);
+        }
+    }
+
+    if (Moved)
+    {
+        if (Status != STATUS_REPARSE)
+            OpenPacket->RelatedFileObject = Folder;
+        ExFreePool(Name.Buffer);
+    }
+    return Status;
 }
 
 NTSTATUS

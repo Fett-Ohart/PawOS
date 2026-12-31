@@ -110,6 +110,19 @@ static inline bool IsInside(const wchar_t *inner, const wchar_t *outer)
     return length && (!inner[length] || inner[length] == L'\\');
 }
 
+/* Something the installer placed that isn't in the usual spots: may it be offered? never: folders where nothing is, such as
+ * Windows and those with the user's own things. On the desktop only shortcuts count */
+static inline bool MayOffer(const wchar_t *path, const wchar_t *desktop, const wchar_t *const *never, size_t count)
+{
+    size_t length = wcslen(path);
+    for (size_t i = 0; i < count; i++)
+    {
+        if (never[i][0] && IsInside(path, never[i]))
+            return false;
+    }
+    return !desktop[0] || !IsInside(path, desktop) || (length > 4 && Same(path + length - 4, L".lnk"));
+}
+
 /* May this folder go as a whole? kept: folders that have to stay, count of them. Those they lie in have to stay as well.
  * Things inside one of them are fine: that is where programs live. */
 static inline bool MayGo(const wchar_t *path, const wchar_t *const *kept, size_t count)

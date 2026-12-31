@@ -19,6 +19,7 @@
 using namespace LeftRules;
 
 #define UNINSTALL_SUBKEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+#define PLACED_SUBKEY L"Software\\Rune Paw\\PawOS\\Placed"
 #define MAX_FILES_COUNTED 50000
 
 /***** running it *****/
@@ -159,6 +160,25 @@ RootOf(UINT KeyInfo, REGSAM &Sam)
 }
 
 void
+ReadPlaced(LPCWSTR Key, CAtlArray<CStringW> &Placed)
+{
+    CRegKey key;
+    ULONG cch = 0;
+    if (key.Open(HKEY_CURRENT_USER, CStringW(PLACED_SUBKEY L"\\") + Key, KEY_READ) ||
+        key.QueryMultiStringValue(L"Files", NULL, &cch) || !cch)
+    {
+        return;
+    }
+    CAtlArray<WCHAR> text;
+    text.SetCount(cch + 2);
+    ZeroMemory(text.GetData(), (cch + 2) * sizeof(WCHAR));
+    if (key.QueryMultiStringValue(L"Files", text.GetData(), &cch))
+        return;
+    for (LPCWSTR p = text.GetData(); *p; p += lstrlenW(p) + 1)
+        Placed.Add(p);
+}
+
+void
 CLeftovers::AddName(LPCWSTR Name)
 {
     WCHAR clean[LEFT_MAX_NAME];
@@ -182,6 +202,7 @@ CLeftovers::CLeftovers(CInstalledApplicationInfo &Info, UINT KeyInfo)
     if (IsUsable(clean))
         m_Publisher = clean;
 
+    ReadPlaced(m_Key, m_Placed);
     AddName(m_Title);
     AddName(m_Key);
     m_Folder = CleanFolder(ReadText(hKey, L"InstallLocation"));
@@ -246,6 +267,10 @@ CLeftovers::ReadOthers()
                 folder = FolderOfFile(ReadText(hKey, L"DisplayIcon"));
             if (!folder.IsEmpty())
                 m_Kept.Add(folder);
+            CAtlArray<CStringW> placed;
+            ReadPlaced(name, placed);
+            for (SIZE_T j = 0; j < placed.GetCount(); j++)
+                m_Kept.Add(placed[j].TrimRight(L'\\'));
             /* another version or edition of the same program is still there: its files have the same name */
             WCHAR clean[LEFT_MAX_NAME], cleanKey[LEFT_MAX_NAME];
             CleanName(ReadText(hKey, L"DisplayName"), clean);
@@ -308,12 +333,80 @@ CLeftovers::AddFolder(CStringW Path, CItem::KIND Kind)
 }
 
 void
-CLeftovers::AddFile(CStringW Path)
+CLeftovers::AddFile(CStringW Path, CItem::KIND Kind)
 {
-    if (!PathFileExistsW(Path) || PathIsDirectoryW(Path))
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (!GetFileAttributesExW(Path, GetFileExInfoStandard, &data) || (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
         return;
-    CItem item = { Path, CItem::SHORTCUT, NULL, 0, 0 };
+    CAtlArray<LPCWSTR> kept;
+    for (SIZE_T i = 0; i < m_Kept.GetCount(); i++)
+        kept.Add(m_Kept[i]);
+    if (!MayGo(Path, kept.GetData(), kept.GetCount()))
+        return;
+    for (SIZE_T i = 0; i < m_Items.GetCount(); i++)
+    {
+        if (m_Items[i].Kind != CItem::REGISTRY && IsInside(Path, m_Items[i].Path))
+            return;
+    }
+    CItem item = { Path, Kind, NULL, 0, ((ULONGLONG)data.nFileSizeHigh << 32) | data.nFileSizeLow };
     m_Items.Add(item);
+}
+
+/* What the installer placed and the uninstaller forgot */
+void
+CLeftovers::AddPlaced()
+{
+    static const INT nothing[] =
+    {
+        CSIDL_WINDOWS, CSIDL_PROGRAM_FILES_COMMON, CSIDL_PROGRAM_FILES_COMMONX86, CSIDL_PERSONAL, CSIDL_MYMUSIC,
+        CSIDL_MYPICTURES, CSIDL_MYVIDEO, CSIDL_COMMON_DOCUMENTS
+    };
+    static const struct { INT Folder; CItem::KIND Kind; } kinds[] =
+    {
+        { CSIDL_PROGRAM_FILES, CItem::PROGRAM }, { CSIDL_PROGRAM_FILESX86, CItem::PROGRAM },
+        { CSIDL_STARTMENU, CItem::SHORTCUT }, { CSIDL_COMMON_STARTMENU, CItem::SHORTCUT }
+    };
+    WCHAR path[MAX_PATH], desktop[MAX_PATH] = L"", home[MAX_PATH];
+    CAtlArray<CStringW> texts;
+    CAtlArray<LPCWSTR> never;
+    for (UINT i = 0; i < _countof(nothing); i++)
+    {
+        if (SUCCEEDED(SHGetFolderPathW(NULL, nothing[i] | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, path)) && path[0])
+            texts.Add(path);
+    }
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_PROFILE | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, home)))
+        return;
+    texts.Add(CStringW(home) + L"\\Saved Games");
+    texts.Add(CStringW(home) + L"\\Downloads");
+    for (SIZE_T i = 0; i < texts.GetCount(); i++)
+        never.Add(texts[i]);
+    SHGetFolderPathW(NULL, CSIDL_DESKTOPDIRECTORY | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, desktop);
+
+    for (SIZE_T i = 0; i < m_Placed.GetCount(); i++)
+    {
+        CStringW item = m_Placed[i];
+        BOOL folder = item.Right(1) == L"\\";
+        item.TrimRight(L'\\');
+        if (!MayOffer(item, desktop, never.GetData(), never.GetCount()))
+            continue;
+        CItem::KIND kind = CItem::SETTINGS;
+        for (UINT j = 0; j < _countof(kinds); j++)
+        {
+            if (SUCCEEDED(SHGetFolderPathW(NULL, kinds[j].Folder | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, path)) &&
+                path[0] && IsInside(item, path))
+            {
+                kind = kinds[j].Kind;
+            }
+        }
+        if (!m_Folder.IsEmpty() && IsInside(item, m_Folder))
+            kind = CItem::PROGRAM;
+        else if (!StrCmpIW(PathFindExtensionW(item), L".lnk"))
+            kind = CItem::SHORTCUT;
+        if (folder)
+            AddFolder(item, kind);
+        else
+            AddFile(item, kind);
+    }
 }
 
 void
@@ -373,8 +466,9 @@ CLeftovers::Search()
             continue;
         for (SIZE_T j = 0; j < m_Names.GetCount(); j++)
             if (!m_Names[j].IsEmpty())
-                AddFile(CStringW(base) + L"\\" + m_Names[j] + L".lnk");
+                AddFile(CStringW(base) + L"\\" + m_Names[j] + L".lnk", CItem::SHORTCUT);
     }
+    AddPlaced();
     for (SIZE_T j = 0; j < m_Names.GetCount(); j++)
     {
         for (UINT info = 0; info < 3 && !m_Names[j].IsEmpty(); info++)

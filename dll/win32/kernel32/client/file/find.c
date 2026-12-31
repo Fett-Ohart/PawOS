@@ -679,16 +679,73 @@ FindFirstFileExA(IN LPCSTR lpFileName,
 
 
 /*
- * @unimplemented
+ * PawOS: a folder with a tidier place (My Documents\My Games, see drivers/filters/pawpaths) opens under
+ * its old name, but the list of the folder above doesn't show it. Somebody who asks for exactly that
+ * name wants to know if it is there, so look at the place it really has. Free with RtlFreeHeap.
  */
+static PWSTR
+FindTidyPlace(IN LPCWSTR lpFileName)
+{
+    ULONG Length = FIELD_OFFSET(FILE_NAME_INFORMATION, FileName) + UNICODE_STRING_MAX_BYTES;
+    PFILE_NAME_INFORMATION NameInfo;
+    PWSTR Asked = NULL, Real = NULL;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE hFile;
+    DWORD cchAsked;
+    ULONG cchName;
+
+    if (wcspbrk(lpFileName, L"*?<>\""))
+        return NULL;
+
+    hFile = CreateFileW(lpFileName, FILE_READ_ATTRIBUTES,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return NULL;
+
+    NameInfo = RtlAllocateHeap(RtlGetProcessHeap(), 0, Length);
+    if (NameInfo && NT_SUCCESS(NtQueryInformationFile(hFile, &IoStatusBlock, NameInfo, Length, FileNameInformation)))
+    {
+        cchName = NameInfo->FileNameLength / sizeof(WCHAR);
+        cchAsked = GetFullPathNameW(lpFileName, 0, NULL, NULL);
+        if (cchAsked)
+            Asked = RtlAllocateHeap(RtlGetProcessHeap(), 0, cchAsked * sizeof(WCHAR));
+        if (Asked && GetFullPathNameW(lpFileName, cchAsked, Asked, NULL) < cchAsked &&
+            Asked[0] && Asked[1] == L':' && cchName && NameInfo->FileName[0] == L'\\')
+        {
+            Real = RtlAllocateHeap(RtlGetProcessHeap(), 0, (cchName + 3) * sizeof(WCHAR));
+            if (Real)
+            {
+                Real[0] = Asked[0];
+                Real[1] = L':';
+                RtlCopyMemory(Real + 2, NameInfo->FileName, cchName * sizeof(WCHAR));
+                Real[cchName + 2] = UNICODE_NULL;
+                /* The same place: then the list was right, and asking again would never end */
+                if (!_wcsicmp(Real, Asked))
+                {
+                    RtlFreeHeap(RtlGetProcessHeap(), 0, Real);
+                    Real = NULL;
+                }
+            }
+        }
+        if (Asked)
+            RtlFreeHeap(RtlGetProcessHeap(), 0, Asked);
+    }
+    if (NameInfo)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, NameInfo);
+    NtClose(hFile);
+    return Real;
+}
+
+static
 HANDLE
-WINAPI
-FindFirstFileExW(IN LPCWSTR lpFileName,
-                 IN FINDEX_INFO_LEVELS fInfoLevelId,
-                 OUT LPVOID lpFindFileData,
-                 IN FINDEX_SEARCH_OPS fSearchOp,
-                 LPVOID lpSearchFilter,
-                 IN DWORD dwAdditionalFlags)
+FindFirstFileInternal(IN LPCWSTR lpFileName,
+                      IN FINDEX_INFO_LEVELS fInfoLevelId,
+                      OUT LPVOID lpFindFileData,
+                      IN FINDEX_SEARCH_OPS fSearchOp,
+                      LPVOID lpSearchFilter,
+                      IN DWORD dwAdditionalFlags,
+                      IN BOOL InTidyPlace)
 {
     UNREFERENCED_PARAMETER(lpSearchFilter);
 
@@ -932,6 +989,17 @@ FindFirstFileExW(IN LPCWSTR lpFileName,
         if (!NT_SUCCESS(Status))
         {
             NtClose(hDirectory);
+            if (Status == STATUS_NO_SUCH_FILE && !InTidyPlace)
+            {
+                PWSTR RealName = FindTidyPlace(lpFileName);
+                if (RealName)
+                {
+                    HANDLE hFind = FindFirstFileInternal(RealName, fInfoLevelId, lpFindFileData, fSearchOp,
+                                                         lpSearchFilter, dwAdditionalFlags, TRUE);
+                    RtlFreeHeap(RtlGetProcessHeap(), 0, RealName);
+                    return hFind;
+                }
+            }
             BaseSetLastNTError(Status);
             return INVALID_HANDLE_VALUE;
         }
@@ -983,6 +1051,22 @@ FindFirstFileExW(IN LPCWSTR lpFileName,
         SetLastError(ERROR_NOT_SUPPORTED);
         return INVALID_HANDLE_VALUE;
     }
+}
+
+/*
+ * @unimplemented
+ */
+HANDLE
+WINAPI
+FindFirstFileExW(IN LPCWSTR lpFileName,
+                 IN FINDEX_INFO_LEVELS fInfoLevelId,
+                 OUT LPVOID lpFindFileData,
+                 IN FINDEX_SEARCH_OPS fSearchOp,
+                 LPVOID lpSearchFilter,
+                 IN DWORD dwAdditionalFlags)
+{
+    return FindFirstFileInternal(lpFileName, fInfoLevelId, lpFindFileData, fSearchOp,
+                                 lpSearchFilter, dwAdditionalFlags, FALSE);
 }
 
 

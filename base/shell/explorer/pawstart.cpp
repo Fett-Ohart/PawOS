@@ -75,6 +75,7 @@ static CPlace s_Places[] =
     { CSIDL_PERSONAL },
     { CSIDL_MYPICTURES, 0, NULL, 0, L"shell32.dll", -236 },
     { CSIDL_MYMUSIC, 0, NULL, 0, L"shell32.dll", -237 },
+    { -1, 0, L"%USERPROFILE%\\Games", IDS_PAWSTART_GAMES, L"sol.exe", 0 },    /* pawshelf.exe fills it */
     { CSIDL_DRIVES },
     { CSIDL_CONTROLS, 0, NULL, 0, NULL, 0, TRUE },
     { -1, 0, L"devmgmt.exe", IDS_PAWSTART_DEVICES, L"devmgmt.exe", 0 },
@@ -1134,6 +1135,9 @@ class CPawStart :
     void Launch(LPCWSTR file, LPITEMIDLIST pidl = NULL)
     {
         SHELLEXECUTEINFOW sei = { sizeof(sei), pidl ? (ULONG)SEE_MASK_INVOKEIDLIST : 0 };
+        WCHAR path[MAX_PATH];
+        if (file && file[0] == L'%' && ExpandEnvironmentStringsW(file, path, _countof(path)) - 1 < _countof(path))
+            file = path;
         sei.nShow = SW_SHOWNORMAL;
         sei.lpFile = file;
         sei.lpIDList = pidl;
