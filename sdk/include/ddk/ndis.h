@@ -7451,6 +7451,13 @@ typedef MINIPORT_SHUTDOWN            MINIPORT_SHUTDOWN_EX;
 typedef MINIPORT_RESET               MINIPORT_RESET_EX;
 typedef MINIPORT_CHECK_FOR_HANG      MINIPORT_CHECK_FOR_HANG_EX;
 
+/* How many receives one call of the interrupt DPC may indicate */
+typedef struct _NDIS_RECEIVE_THROTTLE_PARAMETERS {
+  _In_ NDIS_OBJECT_HEADER Header;
+  _In_ ULONG MaxNblsToIndicate;
+  _Out_ ULONG MoreNblsPending:1;
+} NDIS_RECEIVE_THROTTLE_PARAMETERS, *PNDIS_RECEIVE_THROTTLE_PARAMETERS;
+
 /* NDIS 6 hardware interrupt callbacks (MSI / MSI-X capable miniports) */
 typedef BOOLEAN
 (NTAPI MINIPORT_ISR)(

@@ -317,6 +317,8 @@
  @ stdcall NdisAllocateMemoryWithTagPriority(ptr long long long)
  @ stdcall NdisMRegisterMiniportDriver(ptr ptr ptr ptr ptr)
  @ stdcall NdisMDeregisterMiniportDriver(ptr)
+ @ stdcall NdisMRegisterWdiMiniportDriver(ptr ptr ptr ptr ptr ptr)
+ @ stdcall NdisMDeregisterWdiMiniportDriver(ptr)
  @ stdcall NdisMSetMiniportAttributes(ptr ptr)
  @ stdcall NdisFRegisterFilterDriver(ptr ptr ptr ptr)
  @ stdcall NdisFDeregisterFilterDriver(ptr)
