@@ -425,6 +425,72 @@ WSHGetWSAProtocolInfo(
 }
 
 
+/*
+ * Sets an option of a connection. The connection's own handle says for sure
+ * which one is meant. The entity is only a guess (the newest address file when
+ * the socket was bound), and accepted sockets were never bound, so have none.
+ */
+static
+INT
+SendSocketRequest(
+    _In_ PSOCKET_CONTEXT Context,
+    _In_opt_ HANDLE TdiConnectionObjectHandle,
+    _In_ PTCP_REQUEST_SET_INFORMATION_EX Info)
+{
+    DWORD RequestSize = sizeof(*Info) + Info->BufferSize;
+    DWORD BytesReturned;
+
+    if (Info->ID.toi_type == INFO_TYPE_CONNECTION && TdiConnectionObjectHandle &&
+        DeviceIoControl(TdiConnectionObjectHandle,
+                        IOCTL_TCP_SET_INFORMATION_EX,
+                        Info,
+                        RequestSize,
+                        NULL,
+                        0,
+                        &BytesReturned,
+                        NULL))
+    {
+        return NO_ERROR;
+    }
+
+    if (Context->AddrFileEntityType == 0)
+    {
+        /* The option is remembered, and Windows accepts it here too */
+        DPRINT1("Option %lu didn't reach TCPIP\n", Info->ID.toi_id);
+        return NO_ERROR;
+    }
+
+    Info->ID.toi_entity.tei_entity = Context->AddrFileEntityType;
+    Info->ID.toi_entity.tei_instance = Context->AddrFileInstance;
+
+    return SendRequest(Info, RequestSize, IOCTL_TCP_SET_INFORMATION_EX);
+}
+
+/* Sends everything that was set before the socket was ready for it */
+static
+VOID
+SendQueuedRequests(
+    _In_ PSOCKET_CONTEXT Context,
+    _In_opt_ HANDLE TdiConnectionObjectHandle)
+{
+    PQUEUED_REQUEST QueuedRequest, NextQueuedRequest;
+
+    QueuedRequest = Context->RequestQueue;
+    Context->RequestQueue = NULL;
+
+    while (QueuedRequest)
+    {
+        SendSocketRequest(Context, TdiConnectionObjectHandle, QueuedRequest->Info);
+
+        NextQueuedRequest = QueuedRequest->Next;
+
+        HeapFree(GetProcessHeap(), 0, QueuedRequest->Info);
+        HeapFree(GetProcessHeap(), 0, QueuedRequest);
+
+        QueuedRequest = NextQueuedRequest;
+    }
+}
+
 INT
 EXPORT
 WSHIoctl(
@@ -521,7 +587,7 @@ WSHIoctl(
             return 0;
         }
 
-        res = SendRequest(Info, sizeof(*Info) + Info->BufferSize, IOCTL_TCP_SET_INFORMATION_EX);
+        res = SendSocketRequest(Context, TdiConnectionObjectHandle, Info);
 
         HeapFree(GetProcessHeap(), 0, Info);
         return res;
@@ -651,24 +717,7 @@ WSHNotify(
 
             Context->SocketState = SocketStateBound;
 
-            QueuedRequest = Context->RequestQueue;
-            while (QueuedRequest)
-            {
-                QueuedRequest->Info->ID.toi_entity.tei_entity = Context->AddrFileEntityType;
-                QueuedRequest->Info->ID.toi_entity.tei_instance = Context->AddrFileInstance;
-
-                SendRequest(QueuedRequest->Info,
-                            sizeof(*QueuedRequest->Info) + QueuedRequest->Info->BufferSize,
-                            IOCTL_TCP_SET_INFORMATION_EX);
-
-                NextQueuedRequest = QueuedRequest->Next;
-
-                HeapFree(GetProcessHeap(), 0, QueuedRequest->Info);
-                HeapFree(GetProcessHeap(), 0, QueuedRequest);
-
-                QueuedRequest = NextQueuedRequest;
-            }
-            Context->RequestQueue = NULL;
+            SendQueuedRequests(Context, TdiConnectionObjectHandle);
             break;
 
         case WSH_NOTIFY_LISTEN:
@@ -681,6 +730,7 @@ WSHNotify(
             DPRINT("WSHNotify: %s\n",
                    NotifyEvent == WSH_NOTIFY_CONNECT ? "WSH_NOTIFY_CONNECT" : "WSH_NOTIFY_ACCEPT");
             Context->SocketState = SocketStateConnected;
+            SendQueuedRequests(Context, TdiConnectionObjectHandle);
             break;
 
         case WSH_NOTIFY_CONNECT_ERROR:
@@ -1019,7 +1069,7 @@ WSHSetSocketInformation(
         return 0;
     }
 
-    Status = SendRequest(Info, sizeof(*Info) + Info->BufferSize, IOCTL_TCP_SET_INFORMATION_EX);
+    Status = SendSocketRequest(Context, TdiConnectionObjectHandle, Info);
 
     HeapFree(GetProcessHeap(), 0, Info);
 

@@ -827,6 +827,10 @@ WSPCloseSocket(IN SOCKET Handle,
         }
     }
 
+    /* The other side may be gone already. That doesn't keep us from closing,
+     * and Windows doesn't report it here either */
+    Status = STATUS_SUCCESS;
+
     /* Cleanup Time! */
     Socket->HelperContext = NULL;
     Socket->SharedData->AsyncDisabledEvents = -1;
@@ -1538,6 +1542,7 @@ WSPAccept(
     PSOCKET_INFORMATION         AcceptSocketInfo;
     UCHAR                       ReceiveBuffer[0x1A];
     HANDLE                      SockEvent;
+    INT                         UpdateError;
 
     /* Get the Socket Structure associate to this Socket*/
     Socket = GetSocketStructure(Handle);
@@ -1875,6 +1880,10 @@ WSPAccept(
     AcceptSocketInfo->SharedData->ConnectTime = GetCurrentTimeInSeconds();
     AcceptSocketInfo->SharedData->NonBlocking = Socket->SharedData->NonBlocking;
 
+    /* Get the new socket's TDI handles and tell the helper that it is
+     * connected, or options set on it later have nowhere to go */
+    MsafdUpdateConnectionContext(AcceptSocket, &UpdateError);
+
     /* Return Address in SOCKADDR FORMAT */
     if( SocketAddress )
     {
@@ -1976,9 +1985,10 @@ WSPAcceptEx(
     IoStatusBlock->Status = STATUS_PENDING;
     
     Status = NtDeviceIoControlFile((HANDLE)ListenSocket->Handle,
-                                   lpOverlapped->hEvent,
+                                   (HANDLE)((ULONG_PTR)lpOverlapped->hEvent & ~1),
                                    NULL,
-                                   lpOverlapped->hEvent ? NULL : lpOverlapped,
+                                   /* A set lowest bit keeps this one off the completion port */
+                                   ((ULONG_PTR)lpOverlapped->hEvent & 1) ? NULL : lpOverlapped,
                                    IoStatusBlock,
                                    IOCTL_AFD_SUPER_ACCEPT,
                                    &AcceptInfo,
@@ -2013,19 +2023,19 @@ WSPGetAcceptExSockaddrs(
     OUT LPINT RemoteSockaddrLength)
 {
     /* AFD_SUPER_ACCEPT outputs receive data + local address + local address length + remote address + remote address length */
-    /* Length is located 2 bytes before address length */
+    /* The length takes the last 2 bytes of the room for each address */
     BYTE* LocalAddress = (BYTE *)lpOutputBuffer + dwReceiveDataLength;
     if (dwLocalAddressLength)
     {
         *LocalSockaddr = (struct sockaddr *)LocalAddress;
-        *LocalSockaddrLength = *(UINT*)(LocalAddress + dwLocalAddressLength - sizeof(WORD));
+        *LocalSockaddrLength = *(UNALIGNED WORD*)(LocalAddress + dwLocalAddressLength - sizeof(WORD));
     }
 
     if (dwRemoteAddressLength)
     {
         BYTE* RemoteAddress = LocalAddress + dwLocalAddressLength;
         *RemoteSockaddr = (struct sockaddr *)RemoteAddress;
-        *RemoteSockaddrLength = *(UINT*)(RemoteAddress + dwRemoteAddressLength - sizeof(WORD));
+        *RemoteSockaddrLength = *(UNALIGNED WORD*)(RemoteAddress + dwRemoteAddressLength - sizeof(WORD));
     }
 }
 
@@ -2448,9 +2458,10 @@ WSPConnectEx(
 
     /* Send IOCTL */
     Status = NtDeviceIoControlFile((HANDLE)Handle,
-                                   lpOverlapped->hEvent,
+                                   (HANDLE)((ULONG_PTR)lpOverlapped->hEvent & ~1),
                                    NULL,
-                                   lpOverlapped->hEvent ? NULL : lpOverlapped,
+                                   /* A set lowest bit keeps this one off the completion port */
+                                   ((ULONG_PTR)lpOverlapped->hEvent & 1) ? NULL : lpOverlapped,
                                    IOSB,
                                    IOCTL_AFD_SUPER_CONNECT,
                                    ConnectInfo,

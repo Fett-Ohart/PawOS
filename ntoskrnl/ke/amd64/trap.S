@@ -904,6 +904,16 @@ PUBLIC KiSystemCallEntry64
     mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_EFlags], r11
     mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rbp], rbp
 
+    /* Save the other non-volatile registers for KiUserCallbackExit. The trap frame
+       has no fields for r12 - r15, and its home space isn't used by a system call */
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rbx], rbx
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rdi], rdi
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rsi], rsi
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_P1Home], r12
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_P2Home], r13
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_P3Home], r14
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_P4Home], r15
+
     /* Set the trapframe cs register to a fixed 64-bit, usermode selector
        (when returning with a sysret cs is loaded with this selector anyway,
        but we have to make sure we're not writing garbage/outdated values to cs
