@@ -670,7 +670,9 @@ static void Quiet()
     if (s_LookedFor == 1 || s_View == VIEW_LOOKING || s_View == VIEW_GETTING || s_View == VIEW_TRYING)
         return;
     SHGetValueW(HKEY_CURRENT_USER, UPDATE_KEY, L"Remind", NULL, &remind, &size);
-    if ((s_View != VIEW_FOUND && s_View != VIEW_READY) || s_Now.Error || remind > Update_Hour())
+    /* nor for a version that was here already and didn't work out */
+    if ((s_View != VIEW_FOUND && s_View != VIEW_READY) || s_Now.Error || remind > Update_Hour() ||
+        (s_Failed[0] && !lstrcmpW(s_Failed, CWide(s_Now.Note.Version).Text)))
     {
         DestroyWindow(s_hwnd);
         return;
