@@ -70,6 +70,14 @@ static Notes WhatStayed(const WCHAR *names, const WCHAR *end)
         bool folder = note.size() != path.size();
         if (attributes == INVALID_FILE_ATTRIBUTES || folder != ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0))
             continue;
+        /* An installer may have used C:\PROGRA~1 */
+        WCHAR full[MAX_PATH];
+        DWORD length = GetLongPathNameW(path.c_str(), full, _countof(full));
+        if (length && length < _countof(full))
+        {
+            path = full;
+            made.Path = folder ? path + L"\\" : path;
+        }
         bool stays = Lower(path).find(L"\\$recycle.bin") == Text::npos && Lower(path).find(L"\\recycler\\") == Text::npos;
         for (size_t i = 0; i < passing.size(); i++)
             stays = stays && !IsIn(path, passing[i]);
