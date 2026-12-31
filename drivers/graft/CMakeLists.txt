@@ -213,6 +213,12 @@ function(add_grafted_video_driver _name)
     add_grafted_driver(${_name} video/video_glue.c ${${_name}_OBJ} ${_G_RC} "${_G_DESCRIPTION}" videoprt)
 endfunction()
 
+# add_grafted_usb_driver(<name> <object from graft_kernel_object(... FAMILY usb ...)> <rc> <description>)
+function(add_grafted_usb_driver _name _obj _rc _description)
+    set(GRAFT_NO_DOOR ON)
+    add_grafted_driver(${_name} usb/usb_glue.c ${_obj} ${_rc} "${_description}" usbd)
+endfunction()
+
 # add_grafted_network_driver(<name> DESCRIPTION <text> RC <file> INF <file> FAMILY <families> LINUX <files under linux> [CAREFUL])
 # CAREFUL: for a chip that no test has ever met. Not on the disc, and it stays off until tests/start-wifi.c starts it by hand.
 function(add_grafted_network_driver _name)
@@ -260,3 +266,4 @@ add_subdirectory(virtio)
 add_subdirectory(qxl)
 add_subdirectory(watch)
 add_subdirectory(amdgpu)
+add_subdirectory(xpad)
