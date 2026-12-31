@@ -182,9 +182,17 @@ MakePath(const SCANNER *pScanner, PCSTR pszWhat, PWSTR pwszPath, size_t cch)
     StringCchPrintfW(pwszPath, cch, L"%s/%S", pScanner->Endpoint.wszPath, pszWhat);
 }
 
+/** One device that doesn't answer must not keep the others off the list. */
+static BOOL
+IsTooLate(PVOID pContext)
+{
+    return GetTickCount() - *(PDWORD)pContext > 10000;
+}
+
 DWORD
 AskScanner(PSCANNER pScanner)
 {
+    DWORD dwStart = GetTickCount();
     CHAR szText[128];
     const CHAR *p, *pEnd, *pSource, *pSourceEnd;
     DWORD dwError;
@@ -196,6 +204,8 @@ AskScanner(PSCANNER pScanner)
     Exchange.pwszMethod = L"GET";
     Exchange.pwszPath = wszPath;
     Exchange.cjMax = MAX_TEXT;
+    Exchange.pfnCanceled = IsTooLate;
+    Exchange.pContext = &dwStart;
     dwError = HttpExchange(&pScanner->Endpoint, &Exchange);
     if (dwError != ERROR_SUCCESS)
         return dwError;
