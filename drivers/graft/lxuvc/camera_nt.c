@@ -133,7 +133,7 @@ NTSTATUS SourcePrepare(PCAMERA_EXTENSION Camera, PULONG Interval)
 {
     /* Linux's driver asks the camera and turns it on in one go. stream.c isn't ready for pictures yet,
      * and drops them until it is */
-    int Error = kpi_cam_start(Own(Camera)->Linux, (int)(Camera->Format - Camera->Formats), Interval, Camera);
+    int Error = kpi_cam_start(Own(Camera)->Linux, (int)(Camera->Format - Camera->Formats), (h_u32 *)Interval, Camera);
     return FromLinux(Error);
 }
 NTSTATUS SourceGo(PCAMERA_EXTENSION Camera) { return STATUS_SUCCESS; }

@@ -44,6 +44,7 @@ a card. See [amd-count.md](amd-count.md).
 | `virtio/` | Name and build recipe of Linux's driver for QEMU's pretend 3D card, our rehearsal for a real one | ours |
 | `edu/` | Our test driver for QEMU's practice card (`-device edu`), and `freeze.c`, which freezes the PC on purpose | ours |
 | `watch/` | The restart timer: Linux's drivers for the countdown chip on a mainboard, started and stopped by hand | recipe and `watch.c` ours |
+| `lxuvc/` | Webcams with odd habits: recipe for Linux's `uvcvideo`, and `camera_nt.c`, which puts it behind `drivers/usb/pawcam`'s door. `lxuvc.inf` is made by `tools/make-uvc-inf.py` | ours |
 | `amdgpu/` | Build recipe for AMD's driver. Its files aren't here | ours |
 | `video/video_glue.c` | Makes a Linux graphics driver look like a normal NT one (video miniport) | ours |
 | `bochs/` | Name, card list and build recipe of the second driver | ours |

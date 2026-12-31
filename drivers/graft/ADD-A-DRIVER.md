@@ -27,7 +27,9 @@ For anybody who wants to put another Linux driver on the graft. You need a Linux
    `FAMILY a b` takes several families; the first one's settings count. Add the folder at the end of `CMakeLists.txt` here once it links.
    **USB gadgets:** `FAMILY usb` and `add_grafted_usb_driver(lxthing ${lxthing_OBJ} lxthing.rc "What it is")`, no glue of your own needed; `xpad/` is the example.
    NT starts it for a gadget like any USB driver, so it needs an `.inf` with the gadget's `USB\VID_...&PID_...`. For a gadget with several functions name the whole
-   gadget there, not one `&MI_..` piece: Linux wants to see all of it.
+   gadget there, not one `&MI_..` piece: Linux wants to see all of it. If the other functions should stay with PawOS's own drivers, as a webcam's microphone
+   does, name the piece: Linux then sees a gadget with only that function (`lxuvc/`).
+   Programs that talk to the gadget through a door of yours: define `GRAFT_USB_DOOR` and write the five functions in `include/graft/usb_door.h`.
 4. **Compile and count.** `python3 tools/new-linux.py try LINUX --family net`, then `... words LINUX --family net`. The second lists every missing word,
    who asks for it, and which Linux file has it. Work until the list is empty:
    - Linux's own file does the job and brings few new words: add it to your `files.txt`.
