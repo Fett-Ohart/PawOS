@@ -1,0 +1,5 @@
+; Optional extras: files that belong to others, fetched only when somebody said yes in Setup or in the Control Panel
+[AddReg]
+HKLM,"SOFTWARE\Rune Paw\PawOS\Extras","Wanted",0x00010003,0x00000000
+; Ends at once when nothing is wanted or missing
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Run","PawExtras",0x00020000,"%SystemRoot%\system32\pawextra.exe /quiet"

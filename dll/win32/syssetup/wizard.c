@@ -24,6 +24,8 @@
 #include <shlwapi.h>
 #include <tzlib.h>
 #include <strsafe.h>
+#include <winioctl.h>
+#include <reactos/pawwifi.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -2119,6 +2121,125 @@ ThemePageDlgProc(HWND hwndDlg,
     return FALSE;
 }
 
+#define EXTRAS_KEY  L"SOFTWARE\\Rune Paw\\PawOS\\Extras"
+
+/* Starts one of our programs beside Setup. It doesn't need the desktop. */
+static VOID
+StartBeside(HWND hwndDlg, LPCWSTR Command)
+{
+    STARTUPINFOW StartupInfo = { sizeof(StartupInfo) };
+    PROCESS_INFORMATION ProcessInformation;
+    WCHAR CommandLine[MAX_PATH + 40];
+    UINT Length = GetSystemDirectoryW(CommandLine, MAX_PATH);
+
+    if (!Length || Length >= MAX_PATH ||
+        FAILED(StringCchPrintfW(CommandLine + Length, _countof(CommandLine) - Length, L"\\%s", Command)))
+        return;
+    if (CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInformation))
+    {
+        CloseHandle(ProcessInformation.hThread);
+        CloseHandle(ProcessInformation.hProcess);
+    }
+}
+
+/* The part about Wi-Fi is only there if a Wi-Fi driver is. It may come late, so this gets asked again and again. */
+static VOID
+ShowWifi(HWND hwndDlg)
+{
+    WCHAR Text[200];
+    PAWWIFI_STATE State = { 0 };
+    DWORD Got;
+    HANDLE hWifi = CreateFileW(PAWWIFI_DEVICE, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               NULL, OPEN_EXISTING, 0, NULL);
+    INT Show = hWifi != INVALID_HANDLE_VALUE ? SW_SHOW : SW_HIDE;
+
+    if (hWifi != INVALID_HANDLE_VALUE)
+    {
+        if (DeviceIoControl(hWifi, IOCTL_PAWWIFI_STATE, NULL, 0, &State, sizeof(State), &Got, NULL) &&
+            State.State == PAWWIFI_ON && !GetWindowLongPtrW(GetDlgItem(hwndDlg, IDC_EXTRAS_WIFI), GWLP_USERDATA) &&
+            LoadStringW(hDllInstance, IDS_EXTRAS_JOINED, Text, _countof(Text)))
+        {
+            SetWindowLongPtrW(GetDlgItem(hwndDlg, IDC_EXTRAS_WIFI), GWLP_USERDATA, 1);
+            SetDlgItemTextW(hwndDlg, IDC_EXTRAS_WIFITEXT, Text);
+        }
+        CloseHandle(hWifi);
+    }
+    ShowWindow(GetDlgItem(hwndDlg, IDC_EXTRAS_WIFITEXT), Show);
+    ShowWindow(GetDlgItem(hwndDlg, IDC_EXTRAS_WIFI), Show);
+}
+
+/* Files that belong to others. Setup only writes down the answer, "pawextra /quiet" gets them after the first start.
+ * So nothing here waits for the internet, and Setup can run twice. */
+static INT_PTR CALLBACK
+ExtrasPageDlgProc(HWND hwndDlg,
+                  UINT uMsg,
+                  WPARAM wParam,
+                  LPARAM lParam)
+{
+    PSETUPDATA SetupData = (PSETUPDATA)GetWindowLongPtr(hwndDlg, DWLP_USER);
+    DWORD Wanted = 0, Size = sizeof(Wanted);
+
+    switch (uMsg)
+    {
+        case WM_INITDIALOG:
+            SetupData = (PSETUPDATA)((LPPROPSHEETPAGE)lParam)->lParam;
+            SetWindowLongPtr(hwndDlg, DWLP_USER, (DWORD_PTR)SetupData);
+            SHGetValueW(HKEY_LOCAL_MACHINE, EXTRAS_KEY, L"Wanted", NULL, &Wanted, &Size);
+            CheckDlgButton(hwndDlg, IDC_EXTRAS_GET, Wanted == 1 ? BST_CHECKED : BST_UNCHECKED);
+            break;
+
+        case WM_COMMAND:
+            if (HIWORD(wParam) != BN_CLICKED)
+                break;
+            if (LOWORD(wParam) == IDC_EXTRAS_ABOUT)
+                StartBeside(hwndDlg, L"pawextra.exe /about");
+            else if (LOWORD(wParam) == IDC_EXTRAS_WIFI)
+                StartBeside(hwndDlg, L"pawwifi.exe");
+            break;
+
+        case WM_TIMER:
+            ShowWifi(hwndDlg);
+            break;
+
+        case WM_NOTIFY:
+            switch (((LPNMHDR)lParam)->code)
+            {
+                case PSN_SETACTIVE:
+                    if (SetupData->UnattendSetup)
+                    {
+                        SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, SetupData->uFirstNetworkWizardPage);
+                        return TRUE;
+                    }
+                    PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK | PSWIZB_NEXT);
+                    ShowWifi(hwndDlg);
+                    SetTimer(hwndDlg, 1, 2000, NULL);
+                    break;
+
+                case PSN_KILLACTIVE:
+                    KillTimer(hwndDlg, 1);
+                    break;
+
+                case PSN_WIZNEXT:
+                    Wanted = IsDlgButtonChecked(hwndDlg, IDC_EXTRAS_GET) == BST_CHECKED;
+                    SHSetValueW(HKEY_LOCAL_MACHINE, EXTRAS_KEY, L"Wanted", REG_DWORD, &Wanted, sizeof(Wanted));
+                    break;
+
+                case PSN_WIZBACK:
+                    SetupData->UnattendSetup = FALSE;
+                    break;
+
+                default:
+                    break;
+            }
+            break;
+
+        default:
+            break;
+    }
+
+    return FALSE;
+}
+
 static UINT CALLBACK
 RegistrationNotificationProc(PVOID Context,
                              UINT Notification,
@@ -3551,7 +3672,7 @@ InstallWizard(VOID)
     PSETUPDATA pSetupData = NULL;
     HMODULE hNetShell = NULL;
     PFNREQUESTWIZARDPAGES pfn = NULL;
-    DWORD dwPageCount = 9, dwNetworkPageCount = 0;
+    DWORD dwPageCount = 10, dwNetworkPageCount = 0;
 
     LogItem(L"BEGIN_SECTION", L"InstallWizard");
 
@@ -3661,6 +3782,14 @@ InstallWizard(VOID)
     psp.pszHeaderSubTitle = MAKEINTRESOURCE(IDS_THEMESELECTIONSUBTITLE);
     psp.pfnDlgProc = ThemePageDlgProc;
     psp.pszTemplate = MAKEINTRESOURCE(IDD_THEMEPAGE);
+    phpage[nPages++] = CreatePropertySheetPage(&psp);
+
+    /* Create the page about files that belong to others */
+    psp.dwFlags = PSP_DEFAULT | PSP_USEHEADERTITLE | PSP_USEHEADERSUBTITLE;
+    psp.pszHeaderTitle = MAKEINTRESOURCE(IDS_EXTRASTITLE);
+    psp.pszHeaderSubTitle = MAKEINTRESOURCE(IDS_EXTRASSUBTITLE);
+    psp.pfnDlgProc = ExtrasPageDlgProc;
+    psp.pszTemplate = MAKEINTRESOURCE(IDD_EXTRASPAGE);
     phpage[nPages++] = CreatePropertySheetPage(&psp);
 
     pSetupData->uFirstNetworkWizardPage = IDD_PROCESSPAGE;
