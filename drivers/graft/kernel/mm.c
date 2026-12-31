@@ -259,9 +259,16 @@ void *kmem_cache_alloc_noprof(struct kmem_cache *s, gfp_t f)
 }
 void *kmem_cache_alloc_lru_noprof(struct kmem_cache *s, struct list_lru *l, gfp_t f) { return kmem_cache_alloc_noprof(s, f); }
 void kmem_cache_free(struct kmem_cache *s, void *p) { kfree(p); }
+void *kmem_cache_alloc_node_noprof(struct kmem_cache *s, gfp_t f, int node) { return kmem_cache_alloc_noprof(s, f); }
+void kmem_cache_free_bulk(struct kmem_cache *s, size_t n, void **p) { while (n--) kfree(p[n]); }
+bool kmem_cache_alloc_bulk_noprof(struct kmem_cache *s, gfp_t f, size_t n, void **p)
+{
+	size_t i;
+	for (i = 0; i < n; i++) if (!(p[i] = kmem_cache_alloc_noprof(s, f))) { kmem_cache_free_bulk(s, i, p); return false; }
+	return true;
+}
 unsigned int kmem_cache_size(struct kmem_cache *s) { return s->size; }
 void kmem_cache_destroy(struct kmem_cache *s) { if (s) put(s); }
-void kmem_cache_free_bulk(struct kmem_cache *s, size_t n, void **p) { while (n--) kfree(p[n]); }
 
 /* A sheaf: pieces fetched beforehand, for code that can't bear a "no memory" halfway through */
 struct slab_sheaf { unsigned int size, room; void *objects[]; };
@@ -419,6 +426,8 @@ static void give_back(struct page *p, unsigned int order)
 	spin_unlock_irqrestore(&blocks_lock, f);
 }
 void __free_pages(struct page *p, unsigned int order) { if (put_page_testzero(p)) give_back(p, order); }
+struct page *__alloc_pages_noprof(gfp_t gfp, unsigned int order, int nid, nodemask_t *m) { return pages_get(gfp, order); }
+void free_frozen_pages(struct page *p, unsigned int order) { give_back(p, order); }
 void __folio_put(struct folio *f) { give_back(&f->page, folio_order(f)); }
 unsigned long get_free_pages_noprof(gfp_t gfp, unsigned int order)
 {
@@ -692,6 +701,19 @@ struct page *dma_alloc_pages(struct device *d, size_t n, dma_addr_t *a, enum dma
 	return va ? pfn_to_page(*a >> PAGE_SHIFT) : NULL;
 }
 void dma_free_pages(struct device *d, size_t n, struct page *p, dma_addr_t a, enum dma_data_direction dir) { __free_pages(p, get_order(n)); }
+struct dma_kept { size_t n; void *va; dma_addr_t a; };
+static void dma_let_go(struct device *d, void *res) { struct dma_kept *k = res; dma_free_attrs(d, k->n, k->va, k->a, 0); }
+void *dmam_alloc_attrs(struct device *d, size_t n, dma_addr_t *a, gfp_t gfp, unsigned long attrs)
+{
+	struct dma_kept *k = devres_alloc(dma_let_go, sizeof(*k), gfp);
+	if (!k) return NULL;
+	k->n = n;
+	k->va = dma_alloc_attrs(d, n, a, gfp, attrs);
+	if (!k->va) { devres_free(k); return NULL; }
+	k->a = *a;
+	devres_add(d, k);
+	return k->va;
+}
 dma_addr_t dma_map_page_attrs(struct device *d, struct page *p, size_t off, size_t n, enum dma_data_direction dir, unsigned long attrs)
 {
 	return page_to_phys(p) + off;

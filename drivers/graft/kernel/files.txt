@@ -1,5 +1,6 @@
 arch/x86/lib/cpu.c
 drivers/base/devres.c
+drivers/base/property.c
 drivers/dma-buf/dma-buf.c
 drivers/dma-buf/dma-fence-array.c
 drivers/dma-buf/dma-fence-chain.c

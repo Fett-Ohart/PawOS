@@ -12,8 +12,25 @@ Linux has two drivers for Intel graphics and both are here, because together the
 | Starts and leaves in a virtual machine without a card | 5 of 5 on one processor, 5 of 5 on four | 5 of 5 on one, 5 of 5 on four |
 | Has met a real chip | **no** | **no** |
 
-"Lacks 0 words" means every question gets an answer, not that every answer is good enough. QEMU has no imitation of an Intel graphics chip,
-so only the first steps have run: the driver registers, finds nothing, tidies up.
+"Lacks 0 words" means every question gets an answer, not that every answer is good enough.
+
+## The pretend chip
+
+QEMU has no Intel graphics, so we made one: `tests/pretend/pawintel.c`, a Comet Lake (10th generation laptops) with one HDMI screen. It has registers that remember,
+the page table, the frame clock with its interrupts, and a screen that asks "who are you?" gets a real answer. What the driver tells it to show, QEMU shows.
+With `work=on` its engines follow the driver's orders and report back; they draw nothing. To build it: put the file into QEMU's `hw/misc`, add
+`system_ss.add(when: 'CONFIG_PCI', if_true: files('pawintel.c'))` to the `meson.build` there (made with QEMU 8.2.2), then
+`-vga none -device VGA,addr=8,id=vid -device pawintel,addr=2,work=on,id=intel`. `trace=FILE` writes down every register that was touched.
+
+What it showed on December 31, 2026, four processors:
+
+- **`lxi915` shows a picture.** With the option `graft.picture=1` a paw appears on the pretend screen, 1680x1050. Started and stopped five times like that.
+  The picture is in the PC's own memory, in pieces, written past the processor's cache (`kernel/families/intel/i915/picture.c`).
+- The driver's own start-up checks pass: it fills all four engines' contexts, sends orders through its own page tables and gets the interrupts.
+- The memory a BIOS sets aside for the chip is found.
+- **Not tried, because the pretend chip can't or doesn't yet:** a laptop's built-in screen, DisplayPort, drawing, sleep, firmware. `xe` hasn't met it, it wants newer chips.
+
+It is an imitation by the same hands that made the translator, so a real chip will find things it doesn't.
 
 ## Building them
 

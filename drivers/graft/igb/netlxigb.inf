@@ -1,0 +1,83 @@
+;
+; PawOS driver graft: Intel gigabit server network (Linux driver graft), run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/net/ethernet/intel/igb/igb_main.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 12/31/2026,1.00
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_0438
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_043A
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_043C
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_0440
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_10A7
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_10A9
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_10C9
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_10D6
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_10E6
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_10E7
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_10E8
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_150A
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_150D
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_150E
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_150F
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1510
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1511
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1516
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1518
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1521
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1522
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1523
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1524
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1526
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1527
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1533
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1536
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1537
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1538
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1539
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_157B
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_157C
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1F40
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1F41
+%Card% = LXIGB_Inst.ndi,PCI\VEN_8086&DEV_1F45
+
+[LXIGB_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 5 ; PCIBus
+AddReg = LXIGB_AddReg.NT
+CopyFiles = LXIGB_CopyFiles.NT
+
+[LXIGB_CopyFiles.NT]
+lxigb.sys
+
+[LXIGB_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxigb"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXIGB_Inst.ndi.NT.Services]
+AddService = lxigb, 0x00000002, LXIGB_Service_Inst
+
+[LXIGB_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxigb.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "Intel gigabit server network (Linux driver graft)"

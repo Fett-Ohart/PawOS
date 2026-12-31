@@ -93,11 +93,6 @@ u64 pci_rebar_get_possible_sizes(struct pci_dev *d, int bar) { return 0; } /* wi
 bool pci_rebar_size_supported(struct pci_dev *d, int bar, int size) { return false; }
 resource_size_t pci_rebar_size_to_bytes(int size) { return 1ULL << (size + 20); }
 void pci_assign_unassigned_bus_resources(struct pci_bus *b) { }
-int pci_bus_read_config_word(struct pci_bus *b, unsigned int devfn, int at, u16 *v)
-{
-	struct pci_dev like = { .bus = b, .devfn = devfn };
-	return pci_read_config_word(&like, at, v);
-}
 int pci_bus_read_config_byte(struct pci_bus *b, unsigned int devfn, int at, u8 *v)
 {
 	struct pci_dev like = { .bus = b, .devfn = devfn };
@@ -149,12 +144,10 @@ int i2c_transfer_buffer_flags(const struct i2c_client *c, char *buf, int count, 
 
 int bus_register_notifier(const struct bus_type *b, struct notifier_block *n) { return 0; }
 int bus_unregister_notifier(const struct bus_type *b, struct notifier_block *n) { return 0; }
-struct device *bus_find_device(const struct bus_type *b, struct device *start, const void *data, device_match_t match) { return NULL; }
 int device_for_each_child(struct device *d, void *data, device_iter_t fn) { return 0; } /* only asked by screens on MIPI cables that bring a driver along */
 int device_create_managed_software_node(struct device *d, const struct property_entry *p, const struct software_node *parent) { return 0; }
 void device_link_remove(void *user, struct device *used) { }
 int device_match_of_node(struct device *d, const void *node) { return 0; }
-void device_set_node(struct device *d, struct fwnode_handle *n) { }
 int component_add_typed(struct device *d, const struct component_ops *o, int kind) { return 0; } /* PawOS's sound driver doesn't come asking */
 struct backlight_device *backlight_device_get_by_name(const char *name) { return NULL; }
 
@@ -356,8 +349,6 @@ int stop_machine(cpu_stop_fn_t fn, void *data, const struct cpumask *cpus)
 	preempt_enable();
 	return r;
 }
-unsigned long round_jiffies_up(unsigned long j) { return j; } /* Linux bundles such timers to save power */
-unsigned long round_jiffies_up_relative(unsigned long j) { return j; }
 u64 ktime_get_raw_fast_ns(void) { return host_time_ns(); }
 u16 get_random_u16(void) { return get_random_u32(); }
 struct pid *get_task_pid(struct task_struct *t, enum pid_type type) { return NULL; }

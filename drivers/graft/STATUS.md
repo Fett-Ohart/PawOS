@@ -249,6 +249,10 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no real NVIDIA card. Deta
 - Found that way, in parts every driver shares: a card's 64-bit windows weren't marked as such, text options (`param_ops_string`) did nothing, `usleep_range` of a few
   microseconds lasted a whole tick, and an option can now name its module (`nouveau.debug`). Afterwards, one and four processors: `lxamdgpu` 3 of 3, `lxedu` 46 right and the same 1 wrong,
   door test on `lxvgem` 11,000 right on one, 6,958 right and the same 1 wrong on four.
+- After joining with the exact timers, the sharing between programs, the network family and the Intel thread's fix that lets every driver say goodbye (`module_exit`), one and four processors:
+  Nouveau on the pretend card 3 of 3 each, `nvidia` 108 of 108 twice on each, card gone 2 of 2, `lxamdgpu` 3 of 3, `lxedu` 50 right and the same 1 wrong, `share` on `lxvgem` 82 right.
+  `door` on `lxvgem`: all right on one processor; on four, 3 wrong, all because **NT had no whole 2 MB block left** (1.5 GB machine). That is a real limit: `kernel/mm.c` needs a way to live
+  with smaller blocks. The network drivers were built, not run.
 - Trap: Nouveau's settings switch on `IOMMU_API`, and then AMD's driver wants an IOMMU. `settings.txt` switches it off again.
 
 ## Intel's drivers, xe and i915 (December 31, 2026)
@@ -256,10 +260,14 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no real NVIDIA card. Deta
 QEMU, disc PawOS-2026-12-31d, one and four processors, no Intel graphics (QEMU has none). Details: [intel-count.md](intel-count.md).
 
 - `lxxe` and `lxi915`: start, find no card, leave, five times in a row each, on one and on four processors.
+- `lxi915` on our pretend Intel chip: finds the screen, shows a picture, its engines do their start-up work; five starts and stops, four processors.
 - **Found on the way, for every driver:** Linux 7.4 lets the compiler throw away what a built-in driver does when it leaves (`module_exit`). So no grafted
   driver ever ran its own goodbye; `xe` then waited for ever for a thread of its own. `kernel/include/linux/init.h` keeps those functions now.
 - Again afterwards, because shared files grew: `lxedu` three rounds on four processors and two on one, 50 right and 1 wrong each time (that disc lacks our
   test firmware file). `lxvgem` three starts and stops, and the door test on four processors: 9,512 right, 0 wrong. AMD's and NVIDIA's drivers weren't built again.
+- Once more after joining with the NVIDIA and network threads: door test 12,100 right, 0 wrong, `lxedu` as before, `lxxe` 3 of 3.
+- Two new options for every driver: `graft.talkative=1` writes Linux's debug messages to the log too, `graft.picture=1` shows a paw while a graphics driver runs as a plain service.
+- `video_glue.c` can now give NT a picture that isn't in one piece of real memory. Only built so far, not run.
 - New words for everybody, for now only read: groups of interrupt numbers a driver hands out itself (`irq_alloc_descs`), `platform_device_alloc`, `vmap_pfn`,
   `apply_to_page_range`. A program's call into a driver now has a stand-in for `current->mm`, so a driver that looks there doesn't crash.
 

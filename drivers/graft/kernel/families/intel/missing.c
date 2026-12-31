@@ -12,6 +12,6 @@ NOTHING(relay_open) NOTHING(relay_close) NOTHING(relay_flush) NOTHING(relay_buf_
 NOTHING(intel_gmch_enable_gtt) NOTHING(intel_gmch_gtt_clear_range) NOTHING(intel_gmch_gtt_flush) NOTHING(intel_gmch_gtt_get) NOTHING(intel_gmch_gtt_insert_page)
 NOTHING(intel_gmch_gtt_insert_sg_entries) NOTHING(intel_gmch_gtt_read_entry) NOTHING(intel_gmch_probe) NOTHING(intel_gmch_remove)
 REFUSE(pci_bus_alloc_resource) REFUSE(release_resource) NOTHING(pcibios_align_resource)
-NOTHING(on_each_cpu_cond_mask) NOTHING(__cpu_online_mask)
+NOTHING(on_each_cpu_cond_mask)
 /* Memory that goes to the disk, and an old way for programs to see it */
 NOTHING(folio_redirty_for_writepage) REFUSE(kernel_write) NOTHING(writeback_iter) NOTHING(find_vma)

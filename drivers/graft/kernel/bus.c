@@ -6,6 +6,7 @@
  */
 #include <linux/device.h>
 #include <linux/device/bus.h>
+#include <linux/property.h>
 #include <linux/kobject.h>
 #include <linux/pci.h>
 #include <linux/slab.h>
@@ -127,3 +128,29 @@ void graft_bus_del(struct device *d)
 	mutex_unlock(&bus_lock);
 }
 int add_uevent_var(struct kobj_uevent_env *env, const char *fmt, ...) { return 0; } /* nobody listens */
+
+/* ---- Looking for a device, and drivers that code picks by hand (network cards do that with their cable chips) ---- */
+
+struct device *bus_find_device(const struct bus_type *t, struct device *from, const void *what, device_match_t match)
+{
+	struct bus *b = bus_of(t); /* without the lock: a driver that is just starting may ask */
+	struct on_bus *o;
+	bool on = !from;
+	if (!b) return NULL;
+	list_for_each_entry(o, &b->devices, link) {
+		if (on && match(o->who, what)) return get_device(o->who);
+		if (o->who == from) on = true;
+	}
+	return NULL;
+}
+int device_match_name(struct device *d, const void *name) { return sysfs_streq(dev_name(d), name); }
+int device_match_fwnode(struct device *d, const void *f) { return f && dev_fwnode(d) == f; }
+int device_match_any(struct device *d, const void *x) { return 1; }
+void device_set_node(struct device *d, struct fwnode_handle *f) { d->fwnode = f; }
+int device_bind_driver(struct device *d) { return 0; } /* the caller has set d->driver already */
+void device_release_driver(struct device *d) { if (d->bus) part(d->bus, d); }
+
+/* Classes only sort devices in Linux's /sys, which we don't have */
+int class_register(const struct class *c) { return 0; }
+void class_unregister(const struct class *c) { }
+struct device *class_find_device(const struct class *c, const struct device *from, const void *what, device_match_t match) { return NULL; }

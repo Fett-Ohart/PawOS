@@ -46,6 +46,12 @@ int _printk(const char *fmt, ...)
 	host_log(p);
 	return n;
 }
+int vprintk(const char *fmt, va_list a)
+{
+	struct va_format v; va_list b;
+	va_copy(b, a); v.fmt = fmt; v.va = &b; _printk("%pV", &v); va_end(b);
+	return 0;
+}
 int _printk_deferred(const char *fmt, ...)
 {
 	struct va_format v; va_list a;
@@ -169,18 +175,9 @@ int __request_module(bool wait, const char *fmt, ...) { return -ENOENT; }
 #ifdef CONFIG_DRM
 struct backlight_device *devm_of_find_backlight(struct device *d) { return NULL; }
 #endif
-bool device_property_present(const struct device *d, const char *name) { return false; }
 bool video_is_primary_device(struct device *d) { return true; } /* NT asked us to run this one */
 bool video_firmware_drivers_only(void) { return false; }
 const char *video_get_options(const char *n) { return NULL; }
-#undef dev_fwnode
-struct fwnode_handle *__dev_fwnode(struct device *d) { return NULL; }
-unsigned int fwnode_count_parents(const struct fwnode_handle *f) { return 0; }
-const char *fwnode_get_name(const struct fwnode_handle *f) { return ""; }
-const char *fwnode_get_name_prefix(const struct fwnode_handle *f) { return ""; }
-bool fwnode_device_is_available(const struct fwnode_handle *f) { return false; }
-struct fwnode_handle *fwnode_find_reference(const struct fwnode_handle *f, const char *n, unsigned int i) { return ERR_PTR(-ENOENT); }
-struct fwnode_handle *fwnode_get_nth_parent(struct fwnode_handle *f, unsigned int d) { return NULL; }
 struct i2c_client *i2c_new_client_device(struct i2c_adapter *a, struct i2c_board_info const *i) { return ERR_PTR(-ENODEV); }
 void i2c_unregister_device(struct i2c_client *c) { }
 int overflowuid = 65534, overflowgid = 65534;
@@ -214,6 +211,24 @@ static int set_bool(const char *v, const struct kernel_param *p) { return kstrto
 static int set_bint(const char *v, const struct kernel_param *p) { bool b; int e = kstrtobool(v, &b); if (!e) *(int *)p->arg = b; return e; }
 static int set_charp(const char *v, const struct kernel_param *p) { *(const char **)p->arg = v; return 0; } /* our copy stays as long as the driver */
 static int set_string(const char *v, const struct kernel_param *p) { return strscpy(p->str->string, v, p->str->maxlen) < 0 ? -ENOSPC : 0; }
+/* "name=1,2,3": a list */
+static int set_array(const char *v, const struct kernel_param *p)
+{
+	const struct kparam_array *a = p->arr;
+	struct kernel_param one = *p;
+	char text[100], *rest = text, *part;
+	unsigned int n = 0;
+	int e;
+	strscpy(text, v);
+	while ((part = strsep(&rest, ","))) {
+		if (n >= a->max) return -EINVAL;
+		one.arg = a->elem + a->elemsize * n++;
+		if ((e = a->ops->set(part, &one))) return e;
+	}
+	if (a->num) *a->num = n;
+	return 0;
+}
+const struct kernel_param_ops param_array_ops = { .set = set_array };
 const struct kernel_param_ops param_ops_bool = { .set = set_bool }, param_ops_bint = { .set = set_bint }, param_ops_charp = { .set = set_charp }, param_ops_string = { .set = set_string };
 
 extern const struct kernel_param __param_start[], __param_end[];

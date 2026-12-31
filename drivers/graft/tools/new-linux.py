@@ -226,7 +226,8 @@ def join(linux, out):
     """A big driver as one Windows object file, from what "try --with-..." compiled"""
     plan = json.load(open(WORK + '/plan.json'))
     tiny = {f for fs in driver_files().values() for f in fs}
-    objs = [objname(s) for s in plan if s not in tiny]
+    whole_family = all(':' in s for s in plan)  # Intel's drivers are compiled with their family's settings throughout
+    objs = [objname(s) for s in plan if s not in tiny and (whole_family or ':' not in s)]  # otherwise not the families' own copies
     whole = WORK + '/big.o'
     if subprocess.run(['/usr/bin/ld', '-r', '-T', KERNEL + '/linux.lds', '-o', whole] + objs).returncode: sys.exit('could not join them')
     subprocess.run([sys.executable, GRAFT + '/tools/elf2coff.py', '--border', 'host_', '--entry', 'kpi_', whole, out], check=True)
@@ -234,6 +235,7 @@ def join(linux, out):
 
 
 def take(linux):
+    if '--family' in sys.argv: sys.exit('take always takes the files of every driver, so leave --family away')
     dest = GRAFT + '/linux'
     need = {'COPYING', 'include/linux/compiler-version.h'}
     plan = json.load(open(WORK + '/plan.json'))
