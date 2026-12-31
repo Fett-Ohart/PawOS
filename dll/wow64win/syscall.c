@@ -651,7 +651,6 @@ static VOID InitServiceTable(VOID)
     IMPLEMENT_SERVICE(GdiDdDDIPresentMultiPlaneOverlay3);
     IMPLEMENT_SERVICE(GdiDdDDIGetPresentQueueEvent);
     IMPLEMENT_SERVICE(GdiDdDDIShareObjects);
-    IMPLEMENT_SERVICE(GdiDdDDIWaitForSynchronizationObjectFromGpu);
     IMPLEMENT_SERVICE(UserActivateKeyboardLayout);
     IMPLEMENT_SERVICE(UserAssociateInputContext);
     IMPLEMENT_SERVICE(UserAttachThreadInput);
@@ -724,7 +723,6 @@ static VOID InitServiceTable(VOID)
     IMPLEMENT_SERVICE(UserAddClipboardFormatListener);
     IMPLEMENT_SERVICE(UserRemoveClipboardFormatListener);
     IMPLEMENT_SERVICE(UserGetUpdatedClipboardFormats);
-    IMPLEMENT_SERVICE(UserGetQueueStatus);
 #undef IMPLEMENT_SERVICE
 }
 
