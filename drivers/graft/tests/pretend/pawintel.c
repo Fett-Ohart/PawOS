@@ -25,6 +25,7 @@
 #include "ui/console.h"
 #include "ui/pixel_ops.h"
 #include "qom/object.h"
+#include "pawpanel.h"
 
 #define TYPE_PAWINTEL "pawintel"
 OBJECT_DECLARE_SIMPLE_TYPE(PawIntel, PAWINTEL)
@@ -35,7 +36,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(PawIntel, PAWINTEL)
 #define STOLEN 0xa0000000u      /* memory a BIOS would have set aside. QEMU's has nothing here */
 #define STOLEN_SIZE (64 * MiB)
 #define LETTER 0xa5000000u      /* what the BIOS wrote down for the driver */
-#define LETTER_SIZE (8 * KiB)
+#define LETTER_SIZE PAW_LETTER_SIZE
 #define PIPES 3
 #define FRAME (NANOSECONDS_PER_SECOND / 60)
 
@@ -53,8 +54,7 @@ struct PawIntel {
     QemuConsole *con;
     uint8_t edid[128];
     uint32_t edid_at, edid_left;
-    uint8_t panel[128], panel_at;
-    uint8_t dpcd[0x800];        /* what a DisplayPort screen knows about itself and about the cable */
+    PawPanel panel;
 };
 
 static uint32_t get(PawIntel *g, uint32_t a) { return ldl_le_p(g->r + a); }
@@ -304,61 +304,13 @@ static uint32_t gmbus_data(PawIntel *g)
 
 static void aux(PawIntel *g, uint32_t ctl)
 {
-    uint32_t n = ctl >> 20 & 31, len, at, i, out = 1;
     uint8_t m[20], a[20] = { 0 };
+    uint32_t i, out;
 
     for (i = 0; i < 20; i++) m[i] = get(g, 0x64014 + (i & ~3)) >> (24 - (i & 3) * 8);
-    at = (m[0] & 15) << 16 | m[1] << 8 | m[2];
-    len = n > 3 ? (m[3] & 15) + 1 : 0;
-    switch (m[0] >> 4) {
-    case 8:                                     /* write into the screen */
-        for (i = 0; i < len; i++) if (at + i < sizeof(g->dpcd)) g->dpcd[at + i] = m[4 + i];
-        if (at <= 0x102 && at + len > 0x102) {  /* a pattern to practise on: heard perfectly, every time */
-            int pattern = g->dpcd[0x102] & 3;
-            if (pattern) { memset(g->dpcd + 0x202, pattern == 1 ? 0x11 : 0x77, 2); g->dpcd[0x204] = pattern == 1 ? 0 : 0x81; }
-        }
-        break;
-    case 9:
-        for (i = 0; i < len; i++) a[1 + i] = at + i < sizeof(g->dpcd) ? g->dpcd[at + i] : 0;
-        out += len;
-        break;
-    case 0: case 4: case 2: case 6:             /* the question who it is, wrapped up */
-        if (at != 0x50) a[0] = 0x40; else if (len) g->panel_at = m[4];
-        break;
-    case 1: case 5:
-        if (at != 0x50) { a[0] = 0x40; break; }
-        for (i = 0; i < len; i++) a[1 + i] = g->panel[g->panel_at++ & 127];
-        out += len;
-        break;
-    }
+    out = panel_answer(&g->panel, m, ctl >> 20 & 31, a);
     for (i = 0; i < 20; i += 4) put(g, 0x64014 + i, a[i] << 24 | a[i + 1] << 16 | a[i + 2] << 8 | a[i + 3]);
     put(g, 0x64010, (ctl & ~(0x80000000u | 31 << 20)) | 1 << 30 | out << 20);
-}
-
-static uint8_t *part(uint8_t *p, int id, int size) { p[0] = id; stw_le_p(p + 1, size); return p + 3; }
-static void write_letter(PawIntel *g)
-{
-    uint8_t *l = memory_region_get_ram_ptr(&g->letter), *vbt = l + 0x400, *bdb = vbt + 48, *p = bdb + 22, *c;
-
-    memset(l, 0, LETTER_SIZE);
-    memcpy(l, "IntelGraphicsMem", 16);
-    stl_le_p(l + 16, LETTER_SIZE / KiB);
-    l[22] = 1; l[23] = 2;                       /* version 2.1 */
-    stl_le_p(l + 88, 1 | 4 | 8);                /* what is in it: talk with ACPI, brightness, the table of screens */
-    memcpy(vbt, "$VBT PAWOS PRETEND  ", 20);
-    stw_le_p(vbt + 20, 228); stw_le_p(vbt + 22, 48);
-    stl_le_p(vbt + 28, 48);
-    memcpy(bdb, "BIOS_DATA_BLOCK ", 16);
-    stw_le_p(bdb + 16, 228); stw_le_p(bdb + 18, 22);
-    p = part(p, 1, 7); p[4] = 1 << 2; p += 7;
-    p = part(p, 2, 5 + 2 * 39);
-    p[4] = 39;
-    c = p + 5;                                  /* the built-in screen: port A */
-    stw_le_p(c, 8); stw_le_p(c + 2, 0x78c6); c[16] = 10; c[24] = 2; c[25] = 0x40;
-    c += 39;                                    /* the HDMI socket: port B */
-    stw_le_p(c, 4); stw_le_p(c + 2, 0x60d2); c[16] = 1; c[19] = 1; c[24] = 1 | 4;
-    p = c + 39;
-    stw_le_p(bdb + 20, p - bdb); stw_le_p(vbt + 24, p - vbt);
 }
 
 /* ---- Registers ---- */
@@ -528,7 +480,6 @@ static int after_load(void *o, int version) { bios_settings(o); return 0; } /* a
 static void pawintel_reset(DeviceState *d)
 {
     PawIntel *g = PAWINTEL(d);
-    static const uint8_t knows[] = { 0x12, 0x0a, 0x84, 1, 0, 0, 1 }; /* DisplayPort 1.2, 2.7 GHz, 4 lanes */
     int i;
 
     memset(g->r, 0, 2 * REGS);
@@ -543,11 +494,8 @@ static void pawintel_reset(DeviceState *d)
     if (g->laptop) {
         put(g, PCH_IRQ, get(g, PCH_IRQ) | 1 << 24);
         put(g, 0x64000, get(g, 0x64000) | 1);
-        memset(g->dpcd, 0, sizeof(g->dpcd));
-        memcpy(g->dpcd, knows, sizeof(knows));
-        g->dpcd[0x200] = 1;
-        g->dpcd[0x600] = 1;
-        write_letter(g);
+        panel_reset(&g->panel);
+        write_letter(memory_region_get_ram_ptr(&g->letter), 1);
     }
     bios_settings(g);
 }
@@ -557,8 +505,6 @@ static void pawintel_realize(PCIDevice *pci, Error **errp)
     PawIntel *g = PAWINTEL(pci);
     Object *o = OBJECT(g);
     qemu_edid_info info = { .vendor = "PAW", .name = "Pretend screen", .prefx = 1920, .prefy = 1080, .maxx = 1920, .maxy = 1080, .refresh_rate = 60000 };
-
-    qemu_edid_info inside = { .vendor = "PAW", .name = "Laptop panel", .prefx = 1920, .prefy = 1080, .maxx = 1920, .maxy = 1080, .refresh_rate = 60000 };
 
     g->r = g_malloc0(2 * REGS);
     pci_config_set_device_id(pci->config, g->id);
@@ -575,7 +521,7 @@ static void pawintel_realize(PCIDevice *pci, Error **errp)
     pci_register_bar(pci, 4, PCI_BASE_ADDRESS_SPACE_IO, &g->bar4);
     if (msi_init(pci, 0xac, 1, false, false, errp)) return;
     qemu_edid_generate(g->edid, sizeof(g->edid), &info);
-    qemu_edid_generate(g->panel, sizeof(g->panel), &inside);
+    panel_init(&g->panel);
     g->con = graphic_console_init(DEVICE(pci), 0, &screen_ops, g);
     g->clock = timer_new_ns(QEMU_CLOCK_VIRTUAL, frame, g);
     timer_mod(g->clock, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + FRAME);

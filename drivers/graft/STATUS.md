@@ -271,7 +271,11 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no Intel graphics (QEMU h
 - `video_glue.c` can now give NT a picture that isn't in one piece of real memory, takes interrupts (messages first, the wire otherwise) and reads the
   driver's options. The interrupt code moved to `core/interrupt_nt.c`, for both frames. Afterwards PawOS's desktop ran on `lxi915v` (pretend laptop screen
   1920x1080 with four processors, pretend HDMI 1680x1050 with one) and on `lxbochs`; `lxi915` 4 of 4 with the laptop screen, `lxxe` 3 of 3, `lxvgem` 3 of 3,
-  `lxedu` as before. `lxxev` is only built. AMD's and NVIDIA's drivers must be joined again, `kernel/drm.c` changed.
+  `lxedu` as before. AMD's and NVIDIA's drivers must be joined again, `kernel/drm.c` changed.
+- A second pretend chip, a Lunar Lake for `xe`: `lxxe` shows its picture, 5 of 5 with one screen and 3 of 3 with two, and PawOS's desktop runs on `lxxev`
+  (four, two and one processors). For that `kernel/drm.c` now feeds every screen that is plugged in, `perf_pmu_register` nods instead of saying no, and
+  `firmware_class.path` without a drive's letter counts from PawOS's folder. Afterwards again: `lxi915` 3 of 3, `lxi915v` desktop with two processors,
+  `lxvgem` 3 of 3, `lxbochs` starts PawOS's screen.
 - New words for everybody, for now only read: groups of interrupt numbers a driver hands out itself (`irq_alloc_descs`), `platform_device_alloc`, `vmap_pfn`,
   `apply_to_page_range`. A program's call into a driver now has a stand-in for `current->mm`, so a driver that looks there doesn't crash.
 

@@ -24,7 +24,7 @@
 
 /* ---- Firmware: files in system32\drivers\firmware. We ship none. ---- */
 
-static char fw_path[100]; /* Linux's own option: firmware_class.path=D:/firmware looks there first */
+static char fw_path[100]; /* Linux's own option: firmware_class.path=D:/firmware looks there first. Without a drive's letter it counts from PawOS's folder */
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "firmware_class."
 module_param_string(path, fw_path, sizeof(fw_path), 0);
@@ -41,7 +41,7 @@ int firmware_request_nowarn(const struct firmware **out, const char *name, struc
 	if (!f) return -ENOMEM;
 	if (*fw_path) {
 		char own[220];
-		if (snprintf(own, sizeof(own), "/??/%s/%s", fw_path, name) < sizeof(own)) e = host_file_read(own, &data, &f->size);
+		if (snprintf(own, sizeof(own), strchr(fw_path, ':') ? "/??/%s/%s" : "%s/%s", fw_path, name) < sizeof(own)) e = host_file_read(own, &data, &f->size);
 	}
 	if (e == -1) e = host_file_read(path, &data, &f->size);
 	if (e) { kfree(f); return e == -2 ? -ENOMEM : -ENOENT; }
@@ -217,7 +217,8 @@ void device_remove_file(struct device *d, const struct device_attribute *a) { }
 int devm_device_add_group(struct device *d, const struct attribute_group *g) { return 0; }
 struct device_link *device_link_add(struct device *user, struct device *used, u32 flags) { return NULL; }
 void device_link_del(struct device_link *l) { }
-int perf_pmu_register(struct pmu *p, const char *name, int type) { return -EOPNOTSUPP; }
+/* Counters for Linux's perf tool: taken, and never asked, because there is no such tool here. xe doesn't start without a yes */
+int perf_pmu_register(struct pmu *p, const char *name, int type) { return 0; }
 int perf_pmu_unregister(struct pmu *p) { return 0; }
 void perf_event_update_userpage(struct perf_event *e) { }
 #ifdef CONFIG_POWER_SUPPLY
