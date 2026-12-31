@@ -25,6 +25,7 @@
 #define IDS_STOP            1020
 #define IDS_CHECKED_CLEAN   1021
 #define IDS_CHECKED_FOUND   1022
+#define IDS_CHECKED_SKIPPED 1023
 
 #define IDS_FIREWALL        1030
 #define IDS_FIREWALL_TEXT   1031

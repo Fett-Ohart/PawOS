@@ -68,7 +68,7 @@ typedef struct _WINDOW_DATA
     /* The check of the whole PC, on a thread of its own */
     HANDLE hThread;
     volatile LONG bStop;
-    volatile LONG Checked, Bad;
+    volatile LONG Checked, Bad, Skipped;
     BOOL bDone;             /* a check has finished, show how it went */
 } WINDOW_DATA, *PWINDOW_DATA;
 
@@ -120,6 +120,10 @@ CheckFolder(PCHECK Check, PCWSTR Folder, int Depth)
                 if (Work->Reply.Value)
                     InterlockedIncrement(&pData->Bad);
             }
+            else
+            {
+                InterlockedIncrement(&pData->Skipped);
+            }
         } while (!pData->bStop && FindNextFileW(hFind, &Work->Find));
         FindClose(hFind);
     }
@@ -168,7 +172,7 @@ StartCheck(HWND hwnd, PWINDOW_DATA pData)
         return;
     Start->hwnd = hwnd;
     Start->pData = pData;
-    pData->bStop = pData->Checked = pData->Bad = 0;
+    pData->bStop = pData->Checked = pData->Bad = pData->Skipped = 0;
     pData->bDone = FALSE;
     pData->hThread = CreateThread(NULL, 0, CheckThread, Start, 0, NULL);
     if (!pData->hThread)
@@ -331,7 +335,7 @@ static
 VOID
 DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
 {
-    WCHAR szChecked[32], szBad[16];
+    WCHAR szChecked[32], szBad[16], szResult[300];
     BOOL bAll = pData->Firewall == 1 && pData->Scanner == 1;
     BOOL bUnknown = pData->Firewall < 0 || pData->Scanner < 0;
     PCWSTR Title, Sub, Main;
@@ -359,8 +363,19 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
     else
     {
         Title = Words(IDS_SAFE, NULL, NULL);
-        Sub = pData->bDone ? Words(pData->Bad ? IDS_CHECKED_FOUND : IDS_CHECKED_CLEAN, szChecked, szBad)
-                           : Words(IDS_SAFE_SUB, NULL, NULL);
+        Sub = Words(IDS_SAFE_SUB, NULL, NULL);
+        if (pData->bDone)
+        {
+            StringCchCopyW(szResult, _countof(szResult),
+                           Words(pData->Bad ? IDS_CHECKED_FOUND : IDS_CHECKED_CLEAN, szChecked, szBad));
+            if (pData->Skipped)
+            {
+                StringCchPrintfW(szBad, _countof(szBad), L"%ld", pData->Skipped);
+                StringCchCatW(szResult, _countof(szResult), L" ");
+                StringCchCatW(szResult, _countof(szResult), Words(IDS_CHECKED_SKIPPED, szBad, NULL));
+            }
+            Sub = szResult;
+        }
         Main = Words(IDS_CHECK_PC, NULL, NULL);
     }
     if (pData->bFailed)

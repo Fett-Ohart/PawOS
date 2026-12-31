@@ -8,7 +8,7 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 | Part | File | If it is missing |
 | --- | --- | --- |
 | The gate: the kernel asks before it loads a program, a DLL or a driver | `ntoskrnl/mm/pawgate.c` | Programs start as always |
-| The door: holds the start until there is an answer, remembers answers for unchanged files | `drivers/filters/pawguard` | Programs start as always |
+| The door: holds the start until there is an answer | `drivers/filters/pawguard` | Programs start as always |
 | The checker: reads the file, compares, locks up | `base/services/pawguard` | The door lets everything through |
 | The window and the corner card | `dll/cpl/pawguard` | Checking goes on, only silently |
 | What they say to each other | `sdk/include/reactos/drivers/pawguard` | |
@@ -50,7 +50,9 @@ never takes the keyboard, waits while something fills the whole screen, and igno
 - It only sees programs, DLLs and drivers when they load. It doesn't look at documents, scripts or downloads, except
   with "Check my PC now".
 - "Check my PC now" looks at the drives of this PC, not inside archives and not at programs that already run.
-- A program that is already loaded is not checked again, also not after the guard was off.
+- A program is checked when it is read from the drive. PawOS keeps programs in memory for a while after they close, and
+  starting one from there is not a new check. So a program that ran while the guard was off, or before the wanted list
+  knew it, can start again until the PC restarts. "Check my PC now" finds it.
 - A program that runs as administrator can turn it off, and today everyone is an administrator.
 - The wanted list isn't signed or encrypted yet.
 - On the live disc there is no place for the locker, so bad programs are stopped but stay where they are.

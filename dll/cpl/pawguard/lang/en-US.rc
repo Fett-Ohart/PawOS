@@ -18,6 +18,7 @@ BEGIN
     IDS_STOP "Stop"
     IDS_CHECKED_CLEAN "I checked %1 files and found nothing bad."
     IDS_CHECKED_FOUND "I checked %1 files. Bad ones: %2. See below."
+    IDS_CHECKED_SKIPPED "Couldn't look into %1, mostly because PawOS is using them."
 END
 
 STRINGTABLE

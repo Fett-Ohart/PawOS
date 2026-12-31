@@ -60,7 +60,7 @@ DWORD
 GuardCall(ULONG Command, ULONG Value, ULONGLONG Id, PCWSTR Path, PPAWGUARD_REPLY Reply)
 {
     PAWGUARD_CALL Call;
-    DWORD cb;
+    DWORD cb, dwStart = GetTickCount();
 
     ZeroMemory(&Call, sizeof(Call));
     ZeroMemory(Reply, sizeof(*Reply));
@@ -70,8 +70,13 @@ GuardCall(ULONG Command, ULONG Value, ULONGLONG Id, PCWSTR Path, PPAWGUARD_REPLY
     if (Path && FAILED(StringCchCopyW(Call.Path, _countof(Call.Path), Path)))
         return ERROR_FILENAME_EXCED_RANGE;
 
-    if (!CallNamedPipeW(PAWGUARD_PIPE_NAME, &Call, sizeof(Call), Reply, sizeof(*Reply), &cb, 5000))
-        return GetLastError();
+    while (!CallNamedPipeW(PAWGUARD_PIPE_NAME, &Call, sizeof(Call), Reply, sizeof(*Reply), &cb, 5000))
+    {
+        /* It talks to one caller at a time. Wait for our turn, else a check would leave files out. */
+        if (GetLastError() != ERROR_PIPE_BUSY || GetTickCount() - dwStart > 10000)
+            return GetLastError();
+        Sleep(5);
+    }
     if (cb != sizeof(*Reply))
         return ERROR_INVALID_DATA;
     return Reply->Error;
