@@ -1195,7 +1195,6 @@
 @ stdcall SetThreadExecutionState(long)
 @ stdcall -version=0x601+ SetThreadGroupAffinity(ptr ptr ptr)
 @ stdcall SetThreadIdealProcessor(long long)
-@ stdcall -version=0x601+ SetThreadIdealProcessorEx(ptr ptr ptr)
 @ stdcall SetThreadLocale(long)
 @ stdcall -version=0x600+ SetThreadPreferredUILanguages(long wstr ptr)
 @ stdcall SetThreadPriority(long long)
@@ -1309,7 +1308,6 @@
 @ stdcall -version=0x602+ GetCurrentPackageId(ptr ptr)
 @ stdcall -version=0x602+ GetCurrentPackageFamilyName(ptr ptr)
 @ stdcall -version=0x602+ GetCurrentPackagePath(ptr ptr)
-@ stdcall -version=0x602+ GetPackageFamilyName(ptr ptr ptr)
 @ stdcall -version=0x602+ GetApplicationUserModelId(ptr ptr ptr)
 @ stdcall -version=0x600+ WakeAllConditionVariable(ptr) ntdll.RtlWakeAllConditionVariable
 @ stdcall -version=0x602+ WakeByAddressAll(ptr) ntdll.RtlWakeAddressAll
@@ -1423,3 +1421,12 @@
 @ stdcall -version=0xA00+ -private DeriveCapabilitySidsFromName(wstr ptr ptr ptr ptr)
 @ stdcall -version=0xA00+ -private IsApiSetImplemented(str)
 @ stdcall -version=0x602+ GetPackageFamilyName(ptr ptr ptr)
+@ stdcall -version=0x601+ -arch=x86_64 CopyContext(ptr long ptr)
+@ stdcall -version=0x601+ -arch=x86_64 GetEnabledXStateFeatures()
+@ stdcall -version=0x601+ -arch=x86_64 GetXStateFeaturesMask(ptr ptr)
+@ stdcall -version=0x601+ -arch=x86_64 InitializeContext(ptr long ptr ptr)
+@ stdcall -version=0x601+ -arch=x86_64 LocateXStateFeature(ptr long ptr)
+@ stdcall -version=0x601+ -arch=x86_64 SetXStateFeaturesMask(ptr int64)
+@ stdcall -version=0x601+ GetNumaProcessorNodeEx(ptr ptr)
+@ stdcall -version=0x601+ GetThreadIdealProcessorEx(ptr ptr)
+@ stdcall -version=0x601+ SetThreadIdealProcessorEx(ptr ptr ptr)
