@@ -73,8 +73,14 @@ def settings_for(linux, want, where):
 
 def family_of(folder):
     """"net", or "bt+usb+net" for a driver of several families: the first one's settings count"""
-    m = re.search(r'\bFAMILY[ \t]+"?([\w; \t]+)', read(f'{GRAFT}/{folder}/CMakeLists.txt'))
+    m = re.search(r'\bFAMILY[ \t]+"?([\w; \t-]+)', read(f'{GRAFT}/{folder}/CMakeLists.txt'))
     return '+'.join(w for w in re.split(r'[; \t]+', m[1]) if w and w not in ('SOURCES', 'LINUX')) if m else ''
+
+
+def folders_of(folder, linux):
+    """The driver's own folders for headers, after the word FOLDERS"""
+    m = re.search(r'\bFOLDERS\s+((?:drivers/[\w/.-]+\s+)+)', read(f'{GRAFT}/{folder}/CMakeLists.txt'))
+    return [f'-I{linux}/{d}' for d in m[1].split()] if m else []
 
 
 def common_without(names):
@@ -83,7 +89,8 @@ def common_without(names):
     out = tuple(l.split()[1] for l in more if l.startswith('without '))
     keep = [f for f in lines(KERNEL + '/files.txt') + [f'OWN/{n}.c' for n in own()] if not f.startswith(out or '?')]
     keep += [l for l in more if not l.startswith('without ')]
-    return keep + [f'OWN/families/{n}/{f}' for n in names for f in sorted(os.listdir(f'{KERNEL}/families/{n}')) if f.endswith('.c')]
+    mine = [f'OWN/families/{n}/{f}' for n in names for f in sorted(os.listdir(f'{KERNEL}/families/{n}')) if f.endswith('.c')]
+    return keep + [f for f in mine if not f.startswith(out or '?')]
 
 
 def driver_files():
@@ -131,7 +138,7 @@ def objname(src): return WORK + '/o/' + src[:-2].replace('/', '_').replace(':', 
 
 def everything(linux, amd):
     plan = {f: [] for f in lines(KERNEL + '/files.txt')}
-    for d, fs in driver_files().items(): plan.update({(family_of(d) + ':' if family_of(d) else '') + f: [] for f in fs})
+    for d, fs in driver_files().items(): plan.update({(family_of(d) + ':' if family_of(d) else '') + f: folders_of(d, linux) for f in fs})
     if amd: plan.update(amd_plan(linux)); plan.update({f: [] for f in lines(KERNEL + '/files-amd.txt')})
     plan.update({f'OWN/{n}.c': [] for n in own()})
     alone = {f for f in families() if os.path.exists(f'{KERNEL}/families/{f}/settings.txt')}
