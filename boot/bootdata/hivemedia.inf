@@ -176,3 +176,13 @@ HKLM,"SOFTWARE\Classes\Applications\pawplay.exe\SupportedTypes",".vob",0x0000000
 
 HKLM,"SOFTWARE\Classes\Applications\pawread.exe\shell\open\command","",0x00020000,"""%SystemRoot%\system32\pawread.exe"" ""%1"""
 HKLM,"SOFTWARE\Classes\Applications\pawread.exe\SupportedTypes",".pdf",0x00000000,""
+
+; AAC sound for programs that ask Media Foundation (msauddecmft.dll, base/applications/pawmedia/programs/aacmft.cpp)
+HKCR,"CLSID\{32d186a7-218f-4c75-8876-dd77273a8999}","",0x00000000,"AAC Decoder"
+HKCR,"CLSID\{32d186a7-218f-4c75-8876-dd77273a8999}\InprocServer32","",0x00020000,"%SystemRoot%\system32\msauddecmft.dll"
+HKCR,"CLSID\{32d186a7-218f-4c75-8876-dd77273a8999}\InprocServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"MediaFoundation\Transforms\32d186a7-218f-4c75-8876-dd77273a8999","",0x00000000,"AAC Decoder"
+HKCR,"MediaFoundation\Transforms\32d186a7-218f-4c75-8876-dd77273a8999","MFTFlags",0x00010001,1
+HKCR,"MediaFoundation\Transforms\32d186a7-218f-4c75-8876-dd77273a8999","InputTypes",0x00000001,61,75,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,10,16,00,00,00,00,10,00,80,00,00,aa,00,38,9b,71,61,75,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,ff,00,00,00,00,00,10,00,80,00,00,aa,00,38,9b,71
+HKCR,"MediaFoundation\Transforms\32d186a7-218f-4c75-8876-dd77273a8999","OutputTypes",0x00000001,61,75,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,03,00,00,00,00,00,10,00,80,00,00,aa,00,38,9b,71,61,75,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,01,00,00,00,00,00,10,00,80,00,00,aa,00,38,9b,71
+HKCR,"MediaFoundation\Transforms\Categories\9ea73fb4-ef7a-4559-8d5d-719d8f0426c7\32d186a7-218f-4c75-8876-dd77273a8999","",0x00000012,

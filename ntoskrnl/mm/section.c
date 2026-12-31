@@ -1918,6 +1918,8 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         PFSRTL_COMMON_FCB_HEADER FcbHeader = Segment->FileObject->FsContext;
         LARGE_INTEGER ValidDataLengthSnapshot;
         PLARGE_INTEGER ValidDataLength = NULL;
+        LONGLONG ReadStart = Offset.QuadPart;
+        ULONG ReadLength = PAGE_SIZE;
 
         /*
          * The data must be paged in. Snapshot the VDL while holding the file
@@ -1942,11 +1944,32 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
                 FsRtlReleaseFile(Segment->FileObject);
             }
             ValidDataLength = &ValidDataLengthSnapshot;
+
+            /*
+             * Read the whole 64K block around the fault, as for images: programs
+             * that map big files otherwise wait for the disk once per page. Only
+             * full pages of valid data are taken along, so no zero-filled page
+             * can be cached ahead of a later extension of the file.
+             */
+            if (!FlagOn(Segment->FileObject->Flags, FO_RANDOM_ACCESS) &&
+                (IoGetTopLevelIrp() == NULL))
+            {
+                LONGLONG BlockStart = Offset.QuadPart - (Offset.QuadPart % _64K);
+                LONGLONG BlockEnd = min(BlockStart + _64K,
+                                        ValidDataLengthSnapshot.QuadPart -
+                                        (ValidDataLengthSnapshot.QuadPart % PAGE_SIZE));
+
+                if (Offset.QuadPart < BlockEnd)
+                {
+                    ReadStart = BlockStart;
+                    ReadLength = (ULONG)(BlockEnd - BlockStart);
+                }
+            }
         }
 
         Status = MmMakeSegmentResident(Segment,
-                                       Offset.QuadPart,
-                                       PAGE_SIZE,
+                                       ReadStart,
+                                       ReadLength,
                                        ValidDataLength,
                                        FALSE);
 
