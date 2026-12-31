@@ -6,7 +6,6 @@
 @ stdcall -version=0xA00+ AdjustWindowRectExForDpi(ptr long long long long)
 @ stdcall -version=0x602+ AreDpiAwarenessContextsEqual(ptr ptr)
 @ stdcall -version=0x602+ EnableNonClientDpiScaling(long)
-@ stdcall -version=0xA00+ GetAwarenessFromDpiAwarenessContext(ptr)
 @ stdcall -version=0xA00+ GetDpiFromDpiAwarenessContext(ptr)
 @ stdcall -version=0xA00+ GetSystemDpiForProcess(ptr)
 @ stdcall -version=0x602+ PhysicalToLogicalPointForPerMonitorDPI(long ptr)
