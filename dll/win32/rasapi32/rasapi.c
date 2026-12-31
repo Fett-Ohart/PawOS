@@ -1344,7 +1344,7 @@ DWORD WINAPI RasGetErrorStringW(UINT Error, LPWSTR Text, DWORD Size)
     LPCWSTR Known = ErrorText(Error);
     WCHAR Unknown[80];
 
-    if (!Text || Error < RASBASE || Error > RASBASE + 300)
+    if (!Text || (!Known && (Error < RASBASE || Error > RASBASE + 300)))
         return ERROR_INVALID_PARAMETER;
     if (!Known)
     {

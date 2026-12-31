@@ -237,6 +237,8 @@ static DWORD CheckServer(PSSTPLINK Sl)
 {
     PCCERT_CONTEXT Cert = NULL;
     PCCERT_CHAIN_CONTEXT Chain = NULL;
+    CERT_CHAIN_ENGINE_CONFIG Config = { sizeof(Config) };
+    HCERTCHAINENGINE Engine = NULL;
     CERT_CHAIN_PARA Para = { sizeof(Para) };
     SSL_EXTRA_CERT_CHAIN_POLICY_PARA Ssl = { { sizeof(Ssl) } };
     CERT_CHAIN_POLICY_PARA Policy = { sizeof(Policy) };
@@ -253,7 +255,10 @@ static DWORD CheckServer(PSSTPLINK Sl)
     Para.RequestedUsage.dwType = USAGE_MATCH_TYPE_AND;
     Para.RequestedUsage.Usage.cUsageIdentifier = 1;
     Para.RequestedUsage.Usage.rgpszUsageIdentifier = Usage;
-    if (!CertGetCertificateChain(NULL, Cert, NULL, Cert->hCertStore, &Para, 0, NULL, &Chain))
+    /* An engine of its own reads the trusted certificates afresh: one may just have been installed */
+    if (!CertCreateCertificateChainEngine(&Config, &Engine))
+        Engine = NULL;
+    if (!CertGetCertificateChain(Engine, Cert, NULL, Cert->hCertStore, &Para, 0, NULL, &Chain))
         Error = GetLastError();
     else
     {
@@ -267,6 +272,8 @@ static DWORD CheckServer(PSSTPLINK Sl)
         CertFreeCertificateChain(Chain);
     }
     CertFreeCertificateContext(Cert);
+    if (Engine)
+        CertFreeCertificateChainEngine(Engine);
     if (Error != ERROR_SUCCESS)
         Say(L"the server's certificate: %08lx", Error);
     return Error;

@@ -125,7 +125,12 @@ static int CALLBACK SheetProc(HWND hSheet, UINT Message, LPARAM lParam)
     if (Message == PSCB_INITIALIZED)
     {
         SetSaid(hSheet, IDOK, IDS_CLOSE, NULL, NULL);
+        RECT Place;
+
+        GetWindowRect(GetDlgItem(hSheet, IDCANCEL), &Place);
+        MapWindowPoints(NULL, hSheet, (POINT *)&Place, 2);
         ShowWindow(GetDlgItem(hSheet, IDCANCEL), SW_HIDE);
+        SetWindowPos(GetDlgItem(hSheet, IDOK), NULL, Place.left, Place.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
     }
     return 0;
 }

@@ -129,7 +129,8 @@ static INT_PTR CALLBACK DialingProc(HWND hDlg, UINT Message, WPARAM wParam, LPAR
 static INT_PTR CALLBACK LoginProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam)
 {
     DIALING *Me = (DIALING *)GetWindowLongPtrW(hDlg, DWLP_USER);
-    BOOL Kept = FALSE;
+    WCHAR Password[PWLEN + 1];
+    BOOL Kept = FALSE, Again;
 
     switch (Message)
     {
@@ -139,12 +140,16 @@ static INT_PTR CALLBACK LoginProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM
             SetSaid(hDlg, 0, IDS_CONNECTTITLE, Me->Entry->Name, NULL);
             SetDlgItemTextW(hDlg, IDC_TITLE, Me->Entry->Name);
             Bold(hDlg, IDC_TITLE);
+            Again = Me->Error && Me->Error != ERROR_AUTHENTICATION_FAILURE;
+            if (Again)      /* it wasn't about the password: don't have it typed again */
+                lstrcpynW(Password, Me->Params.szPassword, _countof(Password));
             RasGetEntryDialParamsW(Me->Entry->Phonebook, &Me->Params, &Kept);
             SendDlgItemMessageW(hDlg, IDC_USER, EM_LIMITTEXT, UNLEN, 0);
             SendDlgItemMessageW(hDlg, IDC_PASSWORD, EM_LIMITTEXT, PWLEN, 0);
             SendDlgItemMessageW(hDlg, IDC_DOMAIN, EM_LIMITTEXT, DNLEN, 0);
             SetDlgItemTextW(hDlg, IDC_USER, Me->Params.szUserName);
-            SetDlgItemTextW(hDlg, IDC_PASSWORD, Kept ? Me->Params.szPassword : L"");
+            SetDlgItemTextW(hDlg, IDC_PASSWORD, Again ? Password : Kept ? Me->Params.szPassword : L"");
+            SecureZeroMemory(Password, sizeof(Password));
             SetDlgItemTextW(hDlg, IDC_DOMAIN, Me->Params.szDomain);
             CheckDlgButton(hDlg, IDC_KEEP, Kept);
             Place(hDlg, Me->Entry->hOwner);

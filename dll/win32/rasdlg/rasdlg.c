@@ -62,7 +62,8 @@ int Ask(HWND hOwner, LPCWSTR Title, LPCWSTR Text, UINT Type)
 void ErrorWords(DWORD Error, LPWSTR Text, DWORD Size)
 {
     Text[0] = 0;
-    if (Error >= RASBASE && Error <= RASBASE + 300 && RasGetErrorStringW(Error, Text, Size) == ERROR_SUCCESS && Text[0])
+    if (((Error >= RASBASE && Error <= RASBASE + 300) || HRESULT_FACILITY(Error) == FACILITY_CERT ||
+         Error == (DWORD)TRUST_E_CERT_SIGNATURE) && RasGetErrorStringW(Error, Text, Size) == ERROR_SUCCESS && Text[0])
         return;
     if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, Error, 0, Text, Size, NULL))
         _snwprintf(Text, Size, L"%lu", Error);
