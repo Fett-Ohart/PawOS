@@ -36,6 +36,9 @@ a card. See [amd-count.md](amd-count.md).
 | `kernel/settings.txt` | How we set Linux's own setup program | ours |
 | `tools/new-linux.py` | Moves the graft to another Linux version, and builds AMD's driver | ours |
 | `plain/plain_glue.c` | The plainest frame for a Linux driver, for trying one out: start and stop it like a service | ours |
+| `door/door_nt.c`, `kernel/door.c` | The door for programs: `\\.\PawCard0`. NT's half and Linux's half | ours |
+| `include/graft/pawdoor.h` | How a program uses the door. MIT licence, copy it freely | ours |
+| `vgem/` | Name and build recipe of a Linux graphics driver without a card, for trying the door | ours |
 | `edu/` | Our test driver for QEMU's practice card (`-device edu`) | ours |
 | `amdgpu/` | Build recipe for AMD's driver. Its files aren't here | ours |
 | `video/video_glue.c` | Makes a Linux graphics driver look like a normal NT one (video miniport) | ours |
@@ -58,6 +61,18 @@ NT picks one, `kernel/drm.c` asks Linux's graphics core to show a piece of pictu
 console would. NT maps that memory, and its `framebuf.dll` draws into it with the processor. No 3D and no speed-up yet.
 
 To use it: `cmake -DGRAFT_BOCHS=ON`. Then `lxbochs.sys` takes the card and ReactOS's own `bochsmp` stays out of the build.
+
+## How a program talks to the card
+
+A game's graphics library (Mesa) opens the card, asks Linux's own questions (`ioctl`) and lets the driver show it memory (`mmap`).
+Here it opens `\\.\PawCard0` and sends the same questions, with the same numbers and structures, through `DeviceIoControl`. The driver
+notices no difference. `include/graft/pawdoor.h` is the whole manual.
+
+Two things differ from Linux. All pages of a mapping come at once, not when they are first touched, and the driver can't move that memory
+away while a program sees it. And nobody but PawOS itself may change the screen.
+
+A wrong address in a question gives `-EFAULT`, as on Linux. A program that ends without tidying up loses its views first, then its memory.
+Every new driver frame calls `door_start` when its card runs and `door_end` before it goes.
 
 ## How a packet travels
 
@@ -104,6 +119,7 @@ Try it with `tests/load.c`: `load lxamdgpu d:\lxamdgpu.sys 5` starts and stops i
 ## Not there yet
 
 - 64-bit builds with GCC only, on a Linux PC that has its own gcc, ld and Python 3. The folder is skipped for 32-bit and for Microsoft's compiler.
+- Programs can open the card, but no 3D library uses that yet. No handles that two programs share (Linux's file descriptors for memory and fences), no 32-bit programs.
 - Graphics: no 3D, no hardware cursor, no sleep, one screen, 32-bit colour only.
 - Firmware files: the newer translator reads them from `system32\drivers\firmware`, the network driver's older one always says "not found". Two card versions (82551 revisions 15 and 16) need one and won't
   start. The others only lose a speed-up.

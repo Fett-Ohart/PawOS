@@ -14,6 +14,7 @@
 #include <linux/shmem_fs.h>
 #include <linux/pagemap.h>
 #include <linux/component.h>
+#include <linux/device/faux.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <graft/host.h>
@@ -54,6 +55,23 @@ void device_del(struct device *d) { struct device *p = d->parent; put_device(d);
 int device_register(struct device *d) { device_initialize(d); return device_add(d); }
 void device_unregister(struct device *d) { device_del(d); put_device(d); }
 const char *dev_driver_string(const struct device *d) { return d->driver ? d->driver->name : d->bus ? d->bus->name : d->class ? d->class->name : ""; }
+
+/* Drivers without any hardware */
+static void faux_release(struct device *d) { kfree(container_of(d, struct faux_device, dev)); }
+struct faux_device *faux_device_create(const char *name, struct device *parent, const struct faux_device_ops *ops)
+{
+	struct faux_device *f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!f) return NULL;
+	device_initialize(&f->dev);
+	f->dev.release = faux_release;
+	f->dev.parent = parent;
+	dev_set_name(&f->dev, "%s", name);
+	if (device_add(&f->dev)) { put_device(&f->dev); return NULL; }
+	if (!ops || !ops->probe || !ops->probe(f)) return f;
+	device_unregister(&f->dev);
+	return NULL;
+}
+void faux_device_destroy(struct faux_device *f) { if (f) device_unregister(&f->dev); }
 
 struct class *class_create(const char *name) { struct class *c = kzalloc(sizeof(*c), GFP_KERNEL); if (!c) return ERR_PTR(-ENOMEM); c->name = name; return c; }
 void class_destroy(const struct class *c) { kfree(c); }

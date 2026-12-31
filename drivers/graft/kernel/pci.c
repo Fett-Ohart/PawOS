@@ -130,6 +130,7 @@ static struct pci_bus *bus_find(int nr)
 	list_for_each_entry(b, &buses, node) if (b->number == nr) return b;
 	return NULL;
 }
+static struct pci_sysdata only_domain = { .node = NUMA_NO_NODE }; /* one tree of buses, as in every ordinary PC */
 static void bus_look(int nr, struct pci_dev *bridge)
 {
 	struct pci_bus *b;
@@ -137,6 +138,7 @@ static void bus_look(int nr, struct pci_dev *bridge)
 
 	if (bus_find(nr) || !(b = kzalloc(sizeof(*b), GFP_KERNEL))) return;
 	b->number = nr;
+	b->sysdata = &only_domain;
 	b->self = bridge;
 	b->parent = bridge ? bridge->bus : NULL;
 	INIT_LIST_HEAD(&b->devices);

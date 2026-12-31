@@ -261,6 +261,9 @@ bb517301d23c5c06f6188173ba52a07ec9e44208c6a8e9a0cfe9550ae94886dd  ./drivers/gpu/
 ddb4fab4fda77035074dda5092fafbc12c73b948cd827aabebc2ac1ddcf6dff9  ./drivers/gpu/drm/ttm/ttm_resource.c
 cb8285b05e0f9bf9f61f96f3d78aff94636511f9628f82e6f1fdc27804a16c48  ./drivers/gpu/drm/ttm/ttm_sys_manager.c
 247230c03e9e0c7478cc9c95bafe97a537b182f35963b50e693a70c7aa14791f  ./drivers/gpu/drm/ttm/ttm_tt.c
+f5f472fbe7863aa22cefae0344f3ac3d237dc0b1a32ce3e7ec84c8a23eb44ebc  ./drivers/gpu/drm/vgem/vgem_drv.c
+acb83149e0ebbd8399976fd73563718cf080d0bd37e1a04880acafe4ac4f1fc0  ./drivers/gpu/drm/vgem/vgem_drv.h
+97de3b12b31971bd50713df4fc70da4cd101cb18a2f84474433ef0e5b4b3605b  ./drivers/gpu/drm/vgem/vgem_fence.c
 c827fa8dc66374a281eec559ee97f28f5aaa02f8ca407c588db86bf85c2e84df  ./drivers/net/ethernet/intel/e100.c
 fd9242860c57e6ec475b95a7184d8b76c473ec7845872cf858b568539fa5f97e  ./drivers/net/mii.c
 ef02c368b974cb24749f4f49ecbb4b7c53f162b48c40f624a70a50acbd399b73  ./drivers/video/hdmi.c
@@ -540,6 +543,7 @@ c56924ace0e780c173adab88ef89568d58cfebad448cf9ffbb8e3787128ef689  ./include/linu
 1b72b9f2e64f13cf18baa953a9c9c89281b8a32c240fffea9e57572caceb2e99  ./include/linux/device/class.h
 f21dfaf6c7d56edc319876a7a68a8c91ad7f988c5f1f86f0f21db6783de5f97f  ./include/linux/device/devres.h
 ca52b2811f272b062b715a001a86faf6fe6a5131a767ac57613d1799cd5e137e  ./include/linux/device/driver.h
+36a919de28b7aca6386a051687419c9d4dcdddea83324c99cc3db09cda81af4f  ./include/linux/device/faux.h
 a2f08d4d8e4b99943f8f53a0c25943d9c09ecd6f9d052525daed5283822e9092  ./include/linux/dma-buf.h
 72a8aa889dc17dac3f58e7c674fbf9bdaa8d45b9f7d2f9e4b09795f22749b899  ./include/linux/dma-direction.h
 bb9360631154bbd1c8bb23d16e9c837050b201db9e756899ee7a9e2bf2294541  ./include/linux/dma-fence-array.h
@@ -1112,6 +1116,7 @@ e768a8355242ccf2c18e629ff7cebd9cbeda19e7f6823e16f163efa02ce29d35  ./include/uapi
 51fb1105a52c2085e6bdf4d6a3be347dfe8097d2375d8720d63106cc59f3fb6b  ./include/uapi/drm/drm.h
 31d239f0226844cec3ff725afabc19bebeec012527cfe65c49e117aeac4f6d76  ./include/uapi/drm/drm_fourcc.h
 f6634bb9f9a16d36e502010c83d6140642a08b80d2a3856a08dea422c55df77b  ./include/uapi/drm/drm_mode.h
+91e71d11375134aff8b981eea11bf7d3eca9d7f528fbdbd351ec5fb9cac076e3  ./include/uapi/drm/vgem_drm.h
 1f149322eeb746481527a6627e2432ea384c78dee0ee309797d27886e638d352  ./include/uapi/linux/aio_abi.h
 ad677e465cf7b33fd7aef57577a92111d330d8b4b0c5fa6a96bde06a3f28c385  ./include/uapi/linux/audit.h
 8dadb9bdd5f00bbcbb6439086f5a9d429b4eff457a61b11ce08941d1dd8d60fa  ./include/uapi/linux/auxvec.h

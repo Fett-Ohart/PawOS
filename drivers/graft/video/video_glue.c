@@ -92,6 +92,7 @@ static VP_STATUS NTAPI FindAdapter(PVOID Ext, PVOID Context, PWSTR Args, PVIDEO_
     if (kpi_start()) return ERROR_NOT_ENOUGH_MEMORY;
     Card->Kpi = kpi_drm_probe(&Info, Ext);
     if (!Card->Kpi) return ERROR_DEV_NOT_EXIST;
+    door_start(NULL);
 
     /* Linux lists a size once for every refresh rate. The first one is the one it sets. */
     n = kpi_drm_modes(Card->Kpi, All, MAX_MODES);

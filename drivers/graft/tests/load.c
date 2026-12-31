@@ -1,4 +1,4 @@
-/* load NAME FILE [rounds]: starts and stops a driver, a few times over. NAME is the service, FILE its .sys, a full path or one below drivers */
+/* load NAME FILE [rounds]: starts and stops a driver, a few times over; 0 rounds: starts it and leaves it running. NAME is the service, FILE its .sys, a full path or one below drivers */
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +11,7 @@ int main(int c, char **v)
     s = CreateServiceA(m, v[1], v[1], SERVICE_ALL_ACCESS, SERVICE_KERNEL_DRIVER, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, path, NULL, NULL, NULL, NULL, NULL);
     if (!s) s = OpenServiceA(m, v[1], SERVICE_ALL_ACCESS);
     if (!s) { printf("no service: %lu\n", GetLastError()); return 1; }
+    if (!n) { i = StartServiceA(s, 0, NULL); printf(i ? "runs\n" : "start says %lu\n", GetLastError()); return !i; }
     for (i = 0; i < n && !bad; i++)
     {
         DWORD t = GetTickCount(), up;

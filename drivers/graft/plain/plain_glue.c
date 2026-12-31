@@ -14,7 +14,7 @@
 typedef struct { void *Dev; PKINTERRUPT Interrupt; KDPC Dpc; } CARD;
 static CARD Cards[MAX_CARDS];
 static ULONG Count;
-static PDEVICE_OBJECT Device; /* nobody opens it, but NT only lets a driver leave that has one */
+static PDEVICE_OBJECT Device; /* nobody opens it (programs open the ones from door/door_nt.c), but NT only lets a driver leave that has one */
 
 static void Say(const char *Format, ...)
 {
@@ -120,6 +120,7 @@ static void Start(struct kpi_pci_info *Info)
 
 static VOID NTAPI Unload(PDRIVER_OBJECT Driver)
 {
+    door_end();
     while (Count--)
     {
         kpi_pci_remove(Cards[Count].Dev);
@@ -157,6 +158,7 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
         if (!(Devfn & 7) && !(Pci(Bus, Devfn, 0xC) & 0x800000)) Devfn |= 7;
     }
     Say("graft: %u PCI devices here, %u for this driver\n", Seen, Count);
+    door_start(Driver);
     Driver->DriverUnload = Unload;
     return STATUS_SUCCESS;
 }

@@ -113,6 +113,7 @@ struct graft_task {
 	struct kthread_start *kt;
 	struct graft_task *next;
 	struct work_struct *work;
+	bool program;            /* a program's thread that came in through the door */
 };
 
 /* Every task belongs to the same all-powerful kernel process */
@@ -125,20 +126,8 @@ static raw_spinlock_t tasks_lock = __RAW_SPIN_LOCK_UNLOCKED(tasks_lock);
 
 void __put_task_struct_rcu_cb(struct rcu_head *h) { }
 
-struct task_struct *graft_current(void)
+static void task_fill(struct graft_task *n, void *id)
 {
-	void *id = host_thread_id();
-	struct graft_task **bucket = &tasks[hash_ptr(id, 8)], *g, *n;
-	unsigned long f;
-
-	/* Entries are never taken out. A new thread at an old address takes over the old entry. */
-	for (g = smp_load_acquire(bucket); g; g = g->next)
-		if (g->id == id) return &g->t;
-
-	n = host_alloc(sizeof(*n));
-	if (!n) panic("graft: no memory for a task\n");
-	n->id = id;
-	host_event_init(&n->wake);
 	refcount_set(&n->t.usage, 2);
 	refcount_set(&n->t.rcu_users, 1);
 	raw_spin_lock_init(&n->t.pi_lock);
@@ -154,6 +143,35 @@ struct task_struct *graft_current(void)
 	n->t.nr_cpus_allowed = 1;
 	n->t.flags = PF_KTHREAD;
 	strscpy(n->t.comm, "pawos", sizeof(n->t.comm));
+}
+
+struct task_struct *graft_current(void)
+{
+	void *id = host_thread_id();
+	struct graft_task **bucket = &tasks[hash_ptr(id, 8)], *g, *n;
+	unsigned long f;
+
+	/* Entries are never taken out. A new thread at an old address takes over the old entry. */
+	for (g = smp_load_acquire(bucket); g; g = g->next)
+		if (g->id == id) return &g->t;
+
+	/* A task whose thread has left can be given out again, once nobody else holds on to it */
+	raw_spin_lock_irqsave(&tasks_lock, f);
+	for (n = *bucket; n; n = n->next) if (!READ_ONCE(n->id) && refcount_read(&n->t.usage) == 2) break;
+	if (n) {
+		memset(&n->t, 0, sizeof(n->t));
+		n->kt = NULL; n->work = NULL; n->program = false;
+		task_fill(n, id);
+		smp_store_release(&n->id, id);
+	}
+	raw_spin_unlock_irqrestore(&tasks_lock, f);
+	if (n) return &n->t;
+
+	n = host_alloc(sizeof(*n));
+	if (!n) panic("graft: no memory for a task\n");
+	host_event_init(&n->wake);
+	task_fill(n, id);
+	n->id = id;
 	raw_spin_lock_irqsave(&tasks_lock, f);
 	n->next = *bucket;
 	smp_store_release(bucket, n);
@@ -173,20 +191,56 @@ static noinline void task_exit(void)
 /* The compiler asks for "current" only once in a function. So nothing here may ask before the old one is gone. */
 static noinline struct graft_task *task_enter(void) { task_exit(); return (struct graft_task *)current; }
 
+/* ---- Programs: their threads come in through kernel/door.c and leave again ---- */
+
+noinline void graft_program_enter(u32 pid, const char *name)
+{
+	struct graft_task *g = task_enter();
+	g->t.flags &= ~PF_KTHREAD;
+	g->t.tgid = pid;
+	strscpy(g->t.comm, name, sizeof(g->t.comm));
+	g->program = true;
+}
+noinline void graft_program_leave(void) { task_exit(); }
+
+/* A program's own memory. It may hand us any address, so NT does the copying and catches the bad ones */
+unsigned long graft_copy_user(void *to, const void *from, unsigned long n, bool to_user)
+{
+	unsigned long at = (unsigned long)(to_user ? to : from);
+	bool theirs = at < TASK_SIZE_MAX && n <= TASK_SIZE_MAX - at;
+	if (!n) return 0;
+	if (((struct graft_task *)current)->program != theirs) return n;
+	if (theirs) return host_copy_user(to, from, n, to_user);
+	memcpy(to, from, n);
+	return 0;
+}
+
+/* Linux sends a signal to a thread that has to end. NT only marks it, so whoever waits has to look */
+static bool task_dying(struct graft_task *g, unsigned int state)
+{
+	if (!g->program || !(state & (TASK_INTERRUPTIBLE | TASK_WAKEKILL)) || !host_thread_dying()) return false;
+	sigaddset(&g->t.pending.signal, SIGKILL);
+	set_tsk_thread_flag(&g->t, TIF_SIGPENDING);
+	return true;
+}
+
 /* Sleeps until somebody wakes this thread. ns 0: without a limit */
 static void task_sleep(u64 until_ns)
 {
 	struct graft_task *g = (struct graft_task *)current;
 
 	if (host_irql() >= 2) panic("graft: sleeping is not allowed here\n");
-	while (READ_ONCE(g->t.__state) != TASK_RUNNING) {
+	for (;;) {
+		unsigned int state = READ_ONCE(g->t.__state);
+		u64 ms = g->program ? 100 : 0; /* 0: for as long as it takes */
+		if (state == TASK_RUNNING || task_dying(g, state)) break;
 		if (until_ns) {
-			u64 now = host_time_ns();
+			u64 now = host_time_ns(), left;
 			if (now >= until_ns) break;
-			host_event_wait(&g->wake, div_u64(until_ns - now, NSEC_PER_MSEC) + 1);
-		} else {
-			host_event_wait(&g->wake, 0);
+			left = div_u64(until_ns - now, NSEC_PER_MSEC) + 1;
+			ms = ms ? min(ms, left) : left;
 		}
+		host_event_wait(&g->wake, ms);
 	}
 	__set_current_state(TASK_RUNNING);
 }

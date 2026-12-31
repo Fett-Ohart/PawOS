@@ -74,7 +74,11 @@ but no test has forced it to run.
 | Leaving (`kpi_end`) | real | seen | Exit functions, threads, timers, memory, in that order. Says in the log what a driver forgot |
 | Files, inodes, `shmem` | enough | seen | Just enough to exist. Pages of swappable buffers stay in memory |
 | Random numbers | **weak** | seen | Fine for hash keys, not for secrets |
-| `copy_from_user`, `mmap`, file handles | **not there** | | No ordinary program can open the card yet. 3D needs this |
+| `copy_from_user`, `copy_to_user` | real | seen | For a program's own addresses only, checked by NT. Bad ones give `-EFAULT` |
+| Opening the card, `ioctl` | real | seen | [The door](README.md#how-a-program-talks-to-the-card). Linux's own `drm_open`, `drm_ioctl`, `drm_release` run |
+| `mmap` | enough | seen, card memory (TTM) only read | All pages at once. Memory that could move is held in place while a program sees it |
+| `capable()` | says yes | | On the render node only a context's priority hangs on it. The card node is cut down before Linux sees the question |
+| File descriptors for sharing memory and fences (PRIME, `syncobj`) | **not there** | | Needed for two programs sharing a picture |
 | More words | say so in the log | | `kernel/missing.c` |
 
 ## Tests so far
@@ -142,6 +146,24 @@ PawOS's own multi-core build (branch `claude/project-thread-vk0zva`, commit bd02
   datagrams being put together"). After that 20 rounds of 5 MB each way on 4 processors, all correct, and pings of 9000 bytes.
 - Not tried: more than 4 processors, KVM, a real PC, stopping the network driver while others use it.
 
+## The door for programs (December 31, 2026)
+
+`tests/door.c`, on the multi-core build in QEMU, 1 and 4 processors, with `lxvgem` (Linux's driver without a card) and with `lxbochs` while it drew
+the desktop, also both at once as `PawCard0` and `PawCard1`. 0 wrong in every run, 5,000 to 30,000 checks each:
+
+- The driver says its name, and refuses what it should: calls for the screen's master, unknown calls, no address, addresses with nothing there, in the
+  kernel, read-only or wrapping around, also when hidden inside a structure.
+- Picture memory: starts empty, two views show the same, a view keeps memory alive after it was given back, no view of somebody else's memory or past
+  the end, 128 MB in one piece.
+- 12 programs that leave and 6 that are killed with 8 MB in view each: all of it comes back.
+- 8 threads on one handle for 5 to 20 seconds. Afterwards the driver leaves and starts again, and all 19 screen sizes still work.
+
+Not tried: the card's own memory (`lxbochs` keeps programs' pictures in the PC's memory), so `ttm_bo_pin` and write combining for programs have only
+been read. AMD's driver without a card has no door, so its own questions haven't been asked either.
+
+Found on the way: buses had no `sysdata`, so `pci_domain_nr` crashed. AMD's driver asks that too. And `_SEH2_TRY` only catches anything when
+`${PSEH_LIB}` is linked to the very target that compiles it. Without it there is no warning, the catch is just missing.
+
 ## Open questions
 
 - Switching a network card off while the system runs (`DIF_PROPERTYCHANGE`) is refused. ReactOS's own `e1000` card
@@ -154,6 +176,6 @@ says: [amd-count.md](amd-count.md).
 
 1. What else the first real chip needs: [first-card.md](first-card.md).
 2. **Move the network driver** onto the newer translator, so that one is enough.
-3. **Programs opening the card**, tried with `virtio-gpu` and Mesa.
+3. **Mesa on the door**, tried with `virtio-gpu`: the first real 3D library that uses it.
 4. **AMD's screen glue**: today `lxamdgpu` only has the plain frame, NT couldn't draw on it.
 5. A real chip, when Fett decides it's time.

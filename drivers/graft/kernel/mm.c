@@ -579,6 +579,7 @@ atomic_long_t _totalram_pages;
 s32 vm_committed_as_batch = 32;
 DEFINE_STATIC_KEY_FALSE(init_on_free);
 
+void check_move_unevictable_folios(struct folio_batch *b) { } /* back onto the list of what may be swapped out: we have none, nothing is ever swapped */
 void __folio_batch_release(struct folio_batch *b) { int i; for (i = 0; i < b->nr; i++) folio_put(b->folios[i]); b->nr = 0; }
 void folio_mark_accessed(struct folio *f) { }
 bool folio_mark_dirty(struct folio *f) { return false; }

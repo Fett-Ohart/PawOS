@@ -117,7 +117,7 @@ list(APPEND GRAFT_KERNEL_FLAGS
     -include ${GRAFT_LINUX}/include/linux/compiler_types.h
     -include ${GRAFT_DIR}/include/graft/hidden.h
     -D__KERNEL__)
-set(GRAFT_KERNEL_OWN sched mm device pci irq extras misc waiting drm missing)
+set(GRAFT_KERNEL_OWN sched mm device pci irq extras misc waiting drm door missing)
 
 # graft_kernel_object(<name> <sources>...) builds <name>_linux.obj from these, Linux's core and kernel/, sets <name>_OBJ
 function(graft_kernel_object _name)
@@ -160,9 +160,10 @@ endfunction()
 # The NT side: core/host_nt.c plus one glue file
 function(add_grafted_driver _name _glue _obj _rc _description)
     # NT's miniport headers and its kernel headers don't mix, so the host side is a library of its own
-    add_library(${_name}_host OBJECT ${GRAFT_DIR}/core/host_nt.c)
+    add_library(${_name}_host OBJECT ${GRAFT_DIR}/core/host_nt.c ${GRAFT_DIR}/door/door_nt.c)
     target_include_directories(${_name}_host PRIVATE ${GRAFT_DIR}/include)
     target_compile_definitions(${_name}_host PRIVATE GRAFT_KERNEL)
+    target_link_libraries(${_name}_host PRIVATE ${PSEH_LIB}) # brings the compiler's helper for _SEH2_TRY; without it the "catch" is silently left out
     if(GRAFT_DEBUGCON)
         target_compile_definitions(${_name}_host PRIVATE GRAFT_DEBUGCON)
     endif()
@@ -171,6 +172,7 @@ function(add_grafted_driver _name _glue _obj _rc _description)
     add_library(${_name} MODULE ${GRAFT_DIR}/${_glue} $<TARGET_OBJECTS:${_name}_host> ${_obj} ${_rc})
     target_include_directories(${_name} PRIVATE ${GRAFT_DIR}/include)
     target_compile_definitions(${_name} PRIVATE GRAFT_DESCRIPTION="${_description}")
+    target_link_libraries(${_name} ${PSEH_LIB})
     set_module_type(${_name} kernelmodedriver)
     add_importlibs(${_name} ${ARGN} ntoskrnl hal)
 endfunction()
@@ -186,4 +188,5 @@ endfunction()
 add_subdirectory(e100)
 add_subdirectory(bochs)
 add_subdirectory(edu)
+add_subdirectory(vgem)
 add_subdirectory(amdgpu)

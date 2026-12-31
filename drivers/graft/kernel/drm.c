@@ -23,6 +23,16 @@
 
 struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early);
 
+extern struct mutex graft_master_lock; /* kernel/door.c */
+static int show(struct drm_client_dev *c)
+{
+	int err;
+	mutex_lock(&graft_master_lock);
+	err = drm_client_modeset_commit(c);
+	mutex_unlock(&graft_master_lock);
+	return err;
+}
+
 struct card { struct pci_dev *pci; struct drm_device *drm; struct drm_client_dev client; struct drm_client_buffer *mem; struct drm_framebuffer *fb; u32 fb_id; size_t size; };
 static const struct drm_client_funcs client_funcs = { };
 
@@ -139,7 +149,7 @@ BORDER int kpi_drm_set_mode(void *kpi, h_u32 width, h_u32 height, h_u32 bpp, str
 	set->fb = fb;
 	set->x = set->y = 0;
 	mutex_unlock(&c->client.modeset_mutex);
-	err = drm_client_modeset_commit(&c->client);
+	err = show(&c->client);
 	if (err) { /* back to what was there */
 		printk("graft: the driver refused %ux%u: %d\n", width, height, err);
 		mutex_lock(&c->client.modeset_mutex);
@@ -149,7 +159,7 @@ BORDER int kpi_drm_set_mode(void *kpi, h_u32 width, h_u32 height, h_u32 bpp, str
 		drm_mode_destroy(c->drm, want);
 		drm_framebuffer_put(fb);
 		drm_mode_rmfb(c->drm, cmd.fb_id, file);
-		if (old) drm_client_modeset_commit(&c->client);
+		if (old) show(&c->client);
 		return err;
 	}
 	drm_mode_destroy(c->drm, was);

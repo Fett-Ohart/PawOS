@@ -185,6 +185,21 @@ BORDER int kpi_drm_modes(void *kpi, struct kpi_mode *list, int max);  /* returns
 BORDER int kpi_drm_set_mode(void *kpi, h_u32 width, h_u32 height, h_u32 bpp, struct kpi_screen *out);
 BORDER void kpi_drm_off(void *kpi);
 
+/* The door for programs, kernel/door.c. All in the program's own thread, PASSIVE_LEVEL. Results below 0 are Linux's errors */
+struct pawdoor_info;
+struct kpi_map { void *cookie; h_u64 *pfns; unsigned int count; int cache; int is_io; };
+BORDER int kpi_door_info(int card, struct pawdoor_info *out);        /* card 0, 1, ... below 0: no such card */
+BORDER int kpi_door_open(int card, int card_node, h_u32 pid, const char *name, void **door);
+BORDER long long kpi_door_ioctl(void *door, h_u32 request, h_u64 argument, h_u32 pid, const char *name);
+BORDER int kpi_door_map(void *door, h_u64 offset, h_u64 size, h_u32 pid, const char *name, struct kpi_map *out);
+BORDER void kpi_door_unmap(struct kpi_map *map);
+BORDER void kpi_door_close(void *door);
+/* door/door_nt.c. driver_object NULL: makes one of its own, for frames whose own one belongs to somebody else */
+int door_start(void *driver_object);
+void door_end(void);
+BORDER size_t host_copy_user(void *to, const void *from, size_t n, int to_user); /* returns how many bytes are left */
+BORDER int host_thread_dying(void);
+
 /* Interrupts. The first runs in the interrupt itself, says whether it was ours, and quiets the card.
  * If it says 1, call the second in a DPC: that's where Linux's handlers run. dev is what probe gave. */
 BORDER int kpi_irq_quiet(void *dev);

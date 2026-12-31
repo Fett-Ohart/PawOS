@@ -314,19 +314,29 @@ void *host_block_alloc(size_t size, h_u64 max_phys)
 void host_block_free(void *p) { MmFreeContiguousMemory(p); }
 h_u64 host_phys(void *p) { return MmGetPhysicalAddress(p).QuadPart; }
 
-void *host_map_pages(const h_u64 *pfns, unsigned int count, int cache, void **cookie)
+/* IoAllocateMdl's own size field ends at 32 MB */
+static PMDL list_new(const h_u64 *pfns, unsigned int count)
 {
-    PMDL mdl = IoAllocateMdl(NULL, count * PAGE_SIZE, FALSE, FALSE, NULL);
+    PMDL mdl = ExAllocatePoolWithTag(NonPagedPool, sizeof(MDL) + count * sizeof(PFN_NUMBER), GRAFT_TAG);
     PPFN_NUMBER list;
-    void *p;
     unsigned int i;
 
     if (!mdl) return NULL;
+    MmInitializeMdl(mdl, NULL, (SIZE_T)count * PAGE_SIZE);
     list = MmGetMdlPfnArray(mdl);
     for (i = 0; i < count; i++) list[i] = (PFN_NUMBER)pfns[i];
     mdl->MdlFlags |= MDL_PAGES_LOCKED;
+    return mdl;
+}
+
+void *host_map_pages(const h_u64 *pfns, unsigned int count, int cache, void **cookie)
+{
+    PMDL mdl = list_new(pfns, count);
+    void *p;
+
+    if (!mdl) return NULL;
     p = MmMapLockedPagesSpecifyCache(mdl, KernelMode, CacheTypes[cache], NULL, FALSE, NormalPagePriority);
-    if (!p) { IoFreeMdl(mdl); return NULL; }
+    if (!p) { ExFreePoolWithTag(mdl, GRAFT_TAG); return NULL; }
     *cookie = mdl;
     return p;
 }
@@ -334,7 +344,7 @@ void *host_map_pages(const h_u64 *pfns, unsigned int count, int cache, void **co
 void host_unmap_pages(void *p, void *cookie)
 {
     MmUnmapLockedPages(p, cookie);
-    IoFreeMdl(cookie);
+    ExFreePoolWithTag(cookie, GRAFT_TAG);
 }
 
 void host_on_each_cpu(host_fn fn, void *arg)
