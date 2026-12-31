@@ -2008,6 +2008,46 @@ static struct ThemeInfo
     { MAKEINTRESOURCE(IDB_MIZU), IDS_MIZU, L"themes\\mizu\\mizu.msstyles"},
 };
 
+/* One look in the list. The chosen one gets a ring instead of a veil over its picture */
+static VOID
+DrawThemeItem(HWND hListView, HDC hdc, INT iItem)
+{
+    HIMAGELIST himl = ListView_GetImageList(hListView, LVSIL_NORMAL);
+    BOOL bChosen = !!(ListView_GetItemState(hListView, iItem, LVIS_SELECTED) & LVIS_SELECTED);
+    COLORREF crText = GetSysColor(bChosen ? COLOR_HOTLIGHT : COLOR_BTNTEXT);
+    WCHAR Name[100] = L"";
+    RECT rcIcon, rcLabel;
+    INT cx = 0, cy = 0, i;
+
+    rcIcon.left = LVIR_ICON;
+    rcLabel.left = LVIR_LABEL;
+    if (!SendMessageW(hListView, LVM_GETITEMRECT, iItem, (LPARAM)&rcIcon) ||
+        !SendMessageW(hListView, LVM_GETITEMRECT, iItem, (LPARAM)&rcLabel))
+        return;
+
+    ImageList_GetIconSize(himl, &cx, &cy);
+    rcIcon.left += (rcIcon.right - rcIcon.left - cx) / 2;
+    rcIcon.right = rcIcon.left + cx;
+    rcIcon.top = rcIcon.bottom - cy;
+    ImageList_Draw(himl, iItem, hdc, rcIcon.left, rcIcon.top, ILD_NORMAL);
+    if (bChosen)
+    {
+        HBRUSH hBrush = CreateSolidBrush(crText);
+
+        for (i = 0; i < 3; i++)
+        {
+            FrameRect(hdc, &rcIcon, hBrush);
+            InflateRect(&rcIcon, -1, -1);
+        }
+        DeleteObject(hBrush);
+    }
+
+    ListView_GetItemText(hListView, iItem, 0, Name, _countof(Name));
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, crText);
+    DrawTextW(hdc, Name, -1, &rcLabel, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_NOCLIP);
+}
+
 /* The wallpapers of the looks are JPEG files. The part that reads them is only
  * registered with all the others, after this page, so that is done here already */
 static VOID
@@ -2099,6 +2139,26 @@ ThemePageDlgProc(HWND hwndDlg,
         case WM_NOTIFY:
             switch (((LPNMHDR)lParam)->code)
             {
+                case NM_CUSTOMDRAW:
+                {
+                    LPNMLVCUSTOMDRAW pcd = (LPNMLVCUSTOMDRAW)lParam;
+                    LONG_PTR Result = CDRF_DODEFAULT;
+
+                    if (pcd->nmcd.hdr.idFrom != IDC_THEMEPICKER)
+                        break;
+                    if (pcd->nmcd.dwDrawStage == CDDS_PREPAINT)
+                    {
+                        Result = CDRF_NOTIFYITEMDRAW;
+                    }
+                    else if (pcd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT)
+                    {
+                        DrawThemeItem(pcd->nmcd.hdr.hwndFrom, pcd->nmcd.hdc, (INT)pcd->nmcd.dwItemSpec);
+                        Result = CDRF_SKIPDEFAULT;
+                    }
+                    SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, Result);
+                    return TRUE;
+                }
+
                 //case LVN_ITEMCHANGING:
                 case LVN_ITEMCHANGED:
                     pnmv = (LPNMLISTVIEW)lParam;
