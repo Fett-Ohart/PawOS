@@ -1,77 +1,60 @@
 ﻿========================
-ReactOS™ Version 0.4.x
-Updated October 9, 2021
+PawOS 0.1, by Rune Paw
+Updated December 31, 2026
 ========================
 
-1. What is ReactOS?
+1. What is PawOS?
+-----------------
+
+PawOS is a free, open source operating system in the spirit of the XP days.
+It aims to run Windows programs by itself, without Windows. It is built on
+ReactOS, with a look of its own.
+
+More information is available at: https://github.com/Fett-Ohart/PawOS
+
+
+2. Please read this first
+-------------------------
+
+PawOS is an early experiment. So far it has only been tested in virtual
+machines. Please don't install it on a real computer yet: it can crash, and
+it could damage the files on a disk you give it.
+
+Installing it to a disk has not been tested. You can look around safely in a
+virtual machine, started from the CD.
+
+
+3. What works, and what doesn't yet
+-----------------------------------
+
+The list changes often, so it lives on the page above, under "Where we are".
+
+
+4. Found a problem?
 -------------------
 
-ReactOS™ is an Open Source effort to develop a quality operating system that is
-compatible with applications and drivers written for the Microsoft® Windows™ NT
-family of operating systems (NT4, 2000, XP, 2003, Vista, 7).
-
-More information is available at: https://reactos.org
+Please don't report problems with PawOS to the ReactOS project. PawOS changes
+things, so it may well be our fault and not theirs. The page above says how to
+reach us.
 
 
-2. Relationship with the WINE project
--------------------------------------
-
-ReactOS has always intended to work with the WINE project to share as much
-programming effort as possible. This mainly concerns User Mode DLLs and
-still happens to a degree today. Other areas of cooperation lie in
-applications and testing suites.
-
-
-3. Future compatibility
------------------------
-
-The ReactOS project, although currently focused on Windows Server 2003
-compatibility, is always keeping an eye toward compatibility with
-Windows Vista and future Windows NT releases.
-
-
-4. Supporting other System Applications
----------------------------------------
-
-The Windows NT architecture allows for subsystems, as does the ReactOS
-architecture. A subsystem is an implementation of the APIs of another
-operating system, allowing ReactOS to run applications from other systems.
-We are already looking at subsystems for: Java, OS/2, and DOS and possibly
-others in the future.
-
-
-5. Is ReactOS legal?
---------------------
-
-Yes we are.
-All the code of ReactOS has been written from scratch by our developers.
-We go to great lengths to ensure that the code our developers create is clean,
-same applies to the variety of methods we use to understand Windows internals,
-including clean room reverse engineering, using existing documentation freely
-available both in books and on the web, using extensive tests (tens of millions)
-which apply black box engineering methods against both public and private APIs
-exposed by the operating system.
-
-
-6. Tutorials
+5. Thank you
 ------------
 
-Developer and User Tutorials: https://reactos.org/wiki
+PawOS is made from ReactOS, by the ReactOS team and contributors since 1996.
+ReactOS is written in the open, without Microsoft's code, and shares much of
+its work with the Wine project. Without them there would be no PawOS.
 
-The tutorials contain more information on the project, compiling and testing
-ReactOS - amongst other topics. Contributors to the project are always welcome.
-
-
-7. Frequently Asked Questions
------------------------------
-
-Some of your questions may be answered in: https://reactos.org/faq
-In addition, the ReactOS forum: https://reactos.org/forum
-may contain complementary, yet non-official, information.
+ReactOS: https://reactos.org
+Wine:    https://www.winehq.org
 
 
-8. Authors
-----------
+6. The small print
+------------------
 
-This document was originally written by Jason Filby (jasonfilby@yahoo.com)
-and is now occasionally updated by various contributors.
+PawOS is free software under the GNU General Public License, version 2. Some
+parts have their own licenses.
+
+PawOS is a separate project. It isn't made or endorsed by the ReactOS project,
+and it has no connection to Microsoft. Windows and Windows XP are trademarks
+of Microsoft.

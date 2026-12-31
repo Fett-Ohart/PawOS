@@ -12,6 +12,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 | `names` | Puts "PawOS" where people read ReactOS: `python3 rename.py`, after every merge from ReactOS |
 | `icons` | The system's icons. `render.py` draws the pictures in 3D (Blender's `bpy`), `icons.txt` says which picture goes on which icon, `python3 make_icons.py` puts them there |
 | `art` | The 3D paw badge that the others use |
+| `readme` | The pictures on the GitHub page (`.github/README.md`, which GitHub shows instead of ReactOS's own `README.md`) |
 | `fonts` | Nunito (SIL Open Font License, see `Nunito-OFL.txt`): the letters in windows and in the word PawOS. `make_fonts.py` cut the normal and bold files that go on the CD |
 | `sounds` | The system sounds in `media/sounds`, made from scratch in code, no recordings: `python3 make_sounds.py`. `PICKS` says which flavor each one uses. `boot/bootdata/hivedef.inf` and `dll/win32/syssetup/wizard.c` say when they play |
 
