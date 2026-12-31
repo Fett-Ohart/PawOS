@@ -1947,22 +1947,8 @@ MountMgrDeletePoints(IN PDEVICE_EXTENSION DeviceExtension,
             }
         }
 
-        /* If there are no link any more, and no need to create a no drive entry */
-        if (Link == 0 && !CreateNoDrive)
-        {
-            /* Then, delete everything */
-            UniqueId = AllocatePool(MountPoints->MountPoints[Link].UniqueIdLength + sizeof(MOUNTDEV_UNIQUE_ID));
-            if (UniqueId)
-            {
-                UniqueId->UniqueIdLength = MountPoints->MountPoints[Link].UniqueIdLength;
-                RtlCopyMemory(UniqueId->UniqueId,
-                              (PMOUNTDEV_UNIQUE_ID)((ULONG_PTR)MountPoints + MountPoints->MountPoints[Link].UniqueIdOffset),
-                              MountPoints->MountPoints[Link].UniqueIdLength);
-
-                DeleteNoDriveLetterEntry(UniqueId);
-                FreePool(UniqueId);
-            }
-        }
+        /* A no letter entry stays: Btrfs clears the mount points of every drive it takes into a team,
+         * and those drives must not get a letter at the next start */
 
         /* Delete all the information about the mount point */
         GlobalDeleteSymbolicLink(&SymbolicName);
