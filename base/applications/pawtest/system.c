@@ -506,6 +506,8 @@ CheckStartLog(void)
     GetLogicalDriveStringsW(_countof(Roots) - 2, Roots);
     for (Root = Roots; *Root; Root += wcslen(Root) + 1)
     {
+        if (GetDriveTypeW(Root) == DRIVE_CDROM)
+            continue;   /* nobody writes logs there, and an empty one makes everybody wait */
         for (i = 0; i < _countof(Places); ++i)
         {
             _snwprintf(Path, _countof(Path), L"%s%s", Root, Places[i]);

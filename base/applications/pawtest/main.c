@@ -57,6 +57,7 @@ Write(const char *Text, size_t Length)
 {
     DWORD Written;
 
+    SetFilePointer(g_hOut, 0, NULL, FILE_END);  /* the window and its child take turns writing */
     WriteFile(g_hOut, Text, (DWORD)Length, &Written, NULL);
     /* Not after every line, that would take minutes on a USB stick */
     if (GetTickCount() - g_Flushed > 250)
@@ -776,6 +777,9 @@ WndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
             return 0;
 
         case WM_COMMAND:
+            /* Enter: IsDialogMessage says IDOK, we mean the button with the focus */
+            if (LOWORD(wParam) == IDOK)
+                wParam = GetDlgCtrlID(GetFocus());
             if (HIWORD(wParam) == BN_CLICKED)
                 Command(LOWORD(wParam));
             return 0;
