@@ -14,10 +14,17 @@
  */
 
 //
-// Windows NT Build 3790.3959
+// Programs and drivers look at the build number to know which Windows 10 they
+// are on. Say the last one of them (22H2) together with version 10.0, and stay
+// with the build of Windows Server 2003 SP2 for everything older.
 //
+#if defined(VER_PRODUCTMAJORVERSION) && (VER_PRODUCTMAJORVERSION >= 10)
+#define VER_PRODUCTBUILD                    19045
+#define VER_PRODUCTBUILD_QFE                5011
+#else
 #define VER_PRODUCTBUILD                    3790
 #define VER_PRODUCTBUILD_QFE                3959
+#endif
 
 //
 // Windows NT Version (derived from build target)

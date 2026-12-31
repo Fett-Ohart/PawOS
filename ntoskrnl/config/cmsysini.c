@@ -2407,6 +2407,7 @@ CmpSetVersionData(VOID)
     HANDLE MicrosoftKeyHandle = NULL;
     HANDLE WindowsNtKeyHandle = NULL;
     HANDLE CurrentVersionKeyHandle = NULL;
+    ULONG Value;
     WCHAR Buffer[128]; // Buffer large enough to contain a full ULONG in decimal
                        // representation, and the full 'CurrentType' string.
 
@@ -2510,6 +2511,32 @@ CmpSetVersionData(VOID)
                   REG_SZ,
                   ValueData.Buffer,
                   ValueData.Length + sizeof(WCHAR));
+
+#if (VER_PRODUCTMAJORVERSION >= 10)
+    /* The same under the names that Windows 10 added */
+    RtlInitUnicodeString(&ValueName, L"CurrentBuild");
+    NtSetValueKey(CurrentVersionKeyHandle,
+                  &ValueName,
+                  0,
+                  REG_SZ,
+                  ValueData.Buffer,
+                  ValueData.Length + sizeof(WCHAR));
+    Value = VER_PRODUCTMAJORVERSION;
+    RtlInitUnicodeString(&ValueName, L"CurrentMajorVersionNumber");
+    NtSetValueKey(CurrentVersionKeyHandle, &ValueName, 0, REG_DWORD, &Value, sizeof(Value));
+    Value = VER_PRODUCTMINORVERSION;
+    RtlInitUnicodeString(&ValueName, L"CurrentMinorVersionNumber");
+    NtSetValueKey(CurrentVersionKeyHandle, &ValueName, 0, REG_DWORD, &Value, sizeof(Value));
+    Value = VER_PRODUCTBUILD_QFE;
+    RtlInitUnicodeString(&ValueName, L"UBR");
+    NtSetValueKey(CurrentVersionKeyHandle, &ValueName, 0, REG_DWORD, &Value, sizeof(Value));
+    RtlInitUnicodeString(&ValueName, L"DisplayVersion");
+    NtSetValueKey(CurrentVersionKeyHandle, &ValueName, 0, REG_SZ, L"22H2", sizeof(L"22H2"));
+    RtlInitUnicodeString(&ValueName, L"ReleaseId");
+    NtSetValueKey(CurrentVersionKeyHandle, &ValueName, 0, REG_SZ, L"2009", sizeof(L"2009"));
+    RtlInitUnicodeString(&ValueName, L"EditionID");
+    NtSetValueKey(CurrentVersionKeyHandle, &ValueName, 0, REG_SZ, L"Professional", sizeof(L"Professional"));
+#endif
 
     /* Set the 'BuildLab' value */
     RtlInitUnicodeString(&ValueName, L"BuildLab");
