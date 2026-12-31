@@ -12,6 +12,7 @@
 #include "restypes.h"
 #include "devmgmt.h"
 #include "DeviceView.h"
+#include "DevicePanes.h"
 
 // DATA ********************************************/
 
@@ -357,6 +358,51 @@ CDeviceView::GetSelectedNode()
 }
 
 
+
+// Only for the thread of the window, and not while a refresh is running
+void
+CDeviceView::GetSummary(
+    _Out_ DEVICE_SUMMARY &Summary
+    )
+{
+    POSITION Pos = m_DeviceNodeList.GetHeadPosition();
+
+    ZeroMemory(&Summary, sizeof(Summary));
+    while (Pos != NULL)
+    {
+        CDeviceNode *Node = m_DeviceNodeList.GetNext(Pos);
+        ULONG Status, Problem;
+
+        // Count what the user can see
+        if (Node->IsHidden() && !m_ShowHidden)
+            continue;
+
+        Summary.Total++;
+        if (Node->IsDisabled())
+        {
+            Summary.Off++;
+        }
+        else if (Node->HasProblem())
+        {
+            if (CM_Get_DevNode_Status(&Status, &Problem, Node->GetDeviceInst(), 0) == CR_SUCCESS &&
+                (Problem == CM_PROB_NOT_CONFIGURED || Problem == CM_PROB_FAILED_INSTALL))
+                Summary.NoDriver++;
+            else
+                Summary.Broken++;
+            if (!Summary.First)
+                Summary.First = Node;
+        }
+    }
+}
+
+void
+CDeviceView::ShowDevice(
+    _In_ CDeviceNode *Node
+    )
+{
+    SelectNode(Node);
+    SetFocus();
+}
 
 // PRIVATE METHODS *******************************************/
 

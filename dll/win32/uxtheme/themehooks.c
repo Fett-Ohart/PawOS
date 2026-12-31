@@ -60,9 +60,12 @@ void ThemeDestroyWndData(HWND hWnd)
 
     if (pwndData->hTabBackgroundBrush != NULL)
     {
-        CloseThemeData(GetWindowTheme(hWnd));
-
         DeleteObject(pwndData->hTabBackgroundBrush);
+    }
+
+    if (pwndData->hthemeTab)
+    {
+        CloseThemeData(pwndData->hthemeTab);
     }
 
     if (pwndData->hTabBackgroundBmp != NULL)
@@ -362,6 +365,12 @@ ThemePreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR 
                 pwndData->hTabBackgroundBmp = NULL;
             }
 
+            if (pwndData->hthemeTab)
+            {
+                CloseThemeData(pwndData->hthemeTab);
+                pwndData->hthemeTab = NULL;
+            }
+
             if (pwndData->hthemeWindow)
             {
                 CloseThemeData(pwndData->hthemeWindow);
@@ -543,6 +552,7 @@ ThemeDlgPostWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_
             HDC hdc = (HDC)wParam;
             HBRUSH* phbrush = (HBRUSH*)ret;
             HTHEME hTheme;
+            PWND_DATA pwndData;
             WCHAR controlClass[32];
 
             /* An app that didn't pick a text color gets the theme's one */
@@ -565,10 +575,15 @@ ThemeDlgPostWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_
             if (!IsThemeDialogTextureEnabled (hWnd))
                 break;
 
-            hTheme = GetWindowTheme(hWnd);
-            if (!hTheme)
-                hTheme = OpenThemeData(hWnd, L"TAB");
+            /* A handle of our own: the one from GetWindowTheme can be from the theme before */
+            pwndData = ThemeGetWndData(hWnd);
+            if (!pwndData)
+                break;
 
+            if (!pwndData->hthemeTab)
+                pwndData->hthemeTab = OpenThemeData(hWnd, L"TAB");
+
+            hTheme = pwndData->hthemeTab;
             if (!hTheme)
                 break;
 

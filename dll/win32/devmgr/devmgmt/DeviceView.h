@@ -15,6 +15,8 @@ enum ViewType
 
 #define WM_REFRESH_COMPLETE (WM_APP + 1)
 
+struct DEVICE_SUMMARY;
+
 class CDeviceView
 {
 
@@ -93,6 +95,14 @@ public:
         );
 
     CNode* GetSelectedNode(
+        );
+
+    void GetSummary(
+        _Out_ DEVICE_SUMMARY &Summary
+        );
+
+    void ShowDevice(
+        _In_ CDeviceNode *Node
         );
 
     bool SelDeviceIsStarted();

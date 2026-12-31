@@ -110,6 +110,7 @@ AppearancePage_OnInit(HWND hwndDlg)
     SetWindowLongPtr(hwndDlg, DWLP_USER, (LONG_PTR)g);
 
     g->bInitializing = TRUE;
+    g->ThemeSerial = g_GlobalData.ThemeSerial;
 
     if (!LoadCurrentScheme(&g->Scheme))
         return FALSE;
@@ -351,6 +352,27 @@ AppearancePageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
                     return TRUE;
 
                 case PSN_SETACTIVE:
+                    if (g->ThemeSerial != g_GlobalData.ThemeSerial)
+                    {
+                        /* The Themes page put another look on */
+                        HWND hwndTheme = GetDlgItem(hwndDlg, IDC_APPEARANCE_VISUAL_STYLE);
+                        INT i, Count = (INT)SendMessage(hwndTheme, CB_GETCOUNT, 0, 0);
+
+                        g->ThemeSerial = g_GlobalData.ThemeSerial;
+                        LoadCurrentScheme(&g->Scheme);
+                        if (!GetActiveTheme(g->pThemes, &g->ActiveTheme) || !g->ActiveTheme.ThemeActive)
+                            g->ActiveTheme = g->ClassicTheme;
+                        for (i = 0; i < Count; i++)
+                        {
+                            if ((PTHEME)SendMessage(hwndTheme, CB_GETITEMDATA, i, 0) == g->ActiveTheme.Theme)
+                                SendMessage(hwndTheme, CB_SETCURSEL, i, 0);
+                        }
+                        g->bThemeChanged = FALSE;
+                        g->bSchemeChanged = FALSE;
+                        AppearancePage_ShowColorSchemes(hwndDlg, g);
+                        AppearancePage_ShowSizes(hwndDlg, g);
+                        AppearancePage_UpdateThemePreview(hwndDlg, g);
+                    }
                     if (g->Scheme.crColor[COLOR_DESKTOP] != g_GlobalData.desktop_color)
                     {
                         g->Scheme.crColor[COLOR_DESKTOP] = g_GlobalData.desktop_color;

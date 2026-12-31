@@ -176,6 +176,7 @@ typedef struct _WND_DATA
 {
     HTHEME hthemeWindow;
     HTHEME hthemeScrollbar;
+    HTHEME hthemeTab; /* for the background of a dialog on a tab */
 
     RECT rcCaptionButtons[4];
     UINT lastHitTest;

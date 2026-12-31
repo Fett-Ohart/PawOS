@@ -22,6 +22,7 @@ BEGIN
     BEGIN
         POPUP "&Vis", FCIDM_SHVIEW_VIEW
         BEGIN
+            MENUITEM "Tile&s", FCIDM_SHVIEW_TILEVIEW
             MENUITEM "&Store ikoner", FCIDM_SHVIEW_BIGICON
             MENUITEM "S&må ikoner", FCIDM_SHVIEW_SMALLICON
             MENUITEM "&Liste", FCIDM_SHVIEW_LISTVIEW
