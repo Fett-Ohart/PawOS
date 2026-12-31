@@ -469,6 +469,25 @@ SaveAs(VOID)
 
     hOld = SetCursor(LoadCursorW(NULL, IDC_WAIT));
     pwszDot = PathFindExtensionW(wszFile);
+
+    /* "Page.png" typed while PDF is chosen comes back as "Page.png.pdf" */
+    if (!_wcsicmp(pwszDot, L".pdf"))
+    {
+        PCWSTR pwszTyped;
+
+        *(PWSTR)pwszDot = 0;
+        pwszTyped = PathFindExtensionW(wszFile);
+        if ((_wcsicmp(pwszTyped, L".png") && _wcsicmp(pwszTyped, L".jpg") && _wcsicmp(pwszTyped, L".jpeg")) ||
+            PathFileExistsW(wszFile))
+        {
+            *(PWSTR)pwszDot = L'.';
+        }
+        else
+        {
+            pwszDot = pwszTyped;
+        }
+    }
+
     if (!_wcsicmp(pwszDot, L".jpg") || !_wcsicmp(pwszDot, L".jpeg"))
         bOk = SavePictures(wszFile, FALSE);
     else if (!_wcsicmp(pwszDot, L".png"))

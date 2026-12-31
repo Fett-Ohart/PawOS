@@ -611,6 +611,29 @@ Introduce(PUSB_PRINTER pPrinter)
     HandleFound(&Found);
 }
 
+/** Pulled out and plugged in again, a printer keeps its path, but our old handle leads nowhere. */
+static BOOL
+IsStillThere(PUSB_PRINTER pPrinter)
+{
+    BOOL bOk;
+    DWORD cb = 0;
+    OVERLAPPED Overlapped;
+    PAWUSB_INFO Info;
+
+    /* The event of the printer belongs to the thread at its door */
+    ZeroMemory(&Overlapped, sizeof(Overlapped));
+    Overlapped.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!Overlapped.hEvent)
+        return TRUE;
+
+    bOk = DeviceIoControl(pPrinter->hDevice, IOCTL_PAWUSB_GET_INFO, NULL, 0, &Info, sizeof(Info), &cb, &Overlapped);
+    if (!bOk && GetLastError() == ERROR_IO_PENDING)
+        bOk = GetOverlappedResult(pPrinter->hDevice, &Overlapped, &cb, TRUE);
+
+    CloseHandle(Overlapped.hEvent);
+    return bOk && cb == sizeof(Info);
+}
+
 static VOID
 LookAround(PLIST_ENTRY pList)
 {
@@ -621,6 +644,17 @@ LookAround(PLIST_ENTRY pList)
     PSP_DEVICE_INTERFACE_DETAIL_DATA_W pDetail = (PVOID)ajDetail;
     PUSB_PRINTER pPrinter;
     SP_DEVICE_INTERFACE_DATA Interface;
+
+    for (pEntry = pList->Flink; pEntry != pList; pEntry = pNext)
+    {
+        pNext = pEntry->Flink;
+        pPrinter = CONTAINING_RECORD(pEntry, USB_PRINTER, Entry);
+        if (!IsStillThere(pPrinter))
+        {
+            RemoveEntryList(&pPrinter->Entry);
+            Forget(pPrinter);
+        }
+    }
 
     hInfo = SetupDiGetClassDevsW(&GUID_DEVINTERFACE_USBPRINT, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
     if (hInfo == INVALID_HANDLE_VALUE)

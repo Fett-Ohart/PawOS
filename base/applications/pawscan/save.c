@@ -326,6 +326,7 @@ PrintPages(HWND hWnd, const PAGE *pPages, ULONG cPages)
     if (!PrintDlgW(&Dialog))
         return CommDlgExtendedError() == 0;
 
+    RedrawWindow(Dialog.hwndOwner, NULL, NULL, RDW_UPDATENOW | RDW_ALLCHILDREN);
     hOld = SetCursor(LoadCursorW(NULL, IDC_WAIT));
     DocInfo.lpszDocName = L"Scan";
     if (StartDocW(Dialog.hDC, &DocInfo) > 0)

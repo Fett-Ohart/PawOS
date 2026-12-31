@@ -87,7 +87,7 @@ EXSTYLE WS_EX_APPWINDOW
 CAPTION "Add a Printer"
 FONT 8, "MS Shell Dlg"
 BEGIN
-    LTEXT "Turn your printer on and connect it to the same network as this computer. It then shows up here by itself, usually within a minute.", -1, 8, 8, 234, 26
+    LTEXT "Turn your printer on, then plug in its USB cable or connect it to the same network as this computer. It shows up here by itself, usually within a minute.", -1, 8, 8, 234, 26
     LTEXT "&Your printers:", -1, 8, 38, 234, 8
     LISTBOX IDC_FOUND_LIST, 8, 48, 234, 66, LBS_NOINTEGRALHEIGHT | LBS_SORT | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON "&Print Test Page", IDC_TEST_PAGE, 164, 118, 78, 14
