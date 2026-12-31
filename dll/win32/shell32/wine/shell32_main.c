@@ -1229,10 +1229,23 @@ static INT_PTR CALLBACK AboutDlgProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM
                 if (hdcMem)
                 {
                     hOldObj = SelectObject(hdcMem, hLogoBmp);
-                    BitBlt(hdc, 0, 0, cxLogoBmp, cyLogoBmp, hdcMem, 0, 0, SRCCOPY);
+                    /* PawOS: in the middle, with its edges stretched to the window's */
+                    RECT rcClient;
+                    INT xLogo;
+
+                    GetClientRect(hWnd, &rcClient);
+                    xLogo = max(0, (rcClient.right - (INT)cxLogoBmp) / 2);
+                    if (xLogo > 0)
+                    {
+                        StretchBlt(hdc, 0, 0, xLogo, cyLogoBmp, hdcMem, 0, 0, 1, cyLogoBmp, SRCCOPY);
+                        StretchBlt(hdc, xLogo + cxLogoBmp, 0, rcClient.right - xLogo - cxLogoBmp, cyLogoBmp,
+                                   hdcMem, cxLogoBmp - 1, 0, 1, cyLogoBmp, SRCCOPY);
+                    }
+                    BitBlt(hdc, xLogo, 0, cxLogoBmp, cyLogoBmp, hdcMem, 0, 0, SRCCOPY);
 
                     SelectObject(hdcMem, hLineBmp);
-                    BitBlt(hdc, 0, cyLogoBmp, cxLogoBmp, cyLineBmp, hdcMem, 0, 0, SRCCOPY);
+                    StretchBlt(hdc, 0, cyLogoBmp, max(rcClient.right, (INT)cxLogoBmp), cyLineBmp,
+                               hdcMem, 0, 0, cxLogoBmp, cyLineBmp, SRCCOPY);
 
                     SelectObject(hdcMem, hOldObj);
                     DeleteDC(hdcMem);

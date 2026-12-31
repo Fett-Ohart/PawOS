@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Makes a PawOS visual style from the grey Lautus theme that comes with ReactOS.
 
-    python3 make_theme.py midnight-rune
+    python3 make_theme.py midnight-rune      (or moon-glass, or any other name in LOOKS)
 
 Lautus gives the layout. Every picture is recolored, and the parts that make up
 the PawOS look (title bars, toe bean buttons, taskbar, Start button) are drawn
@@ -13,6 +13,10 @@ import re, shutil, struct, sys
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
+import glass as glass_look
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'boot'))
+import make_boot as boot  # the paw shape
 
 THEMES = Path(__file__).resolve().parents[2] / 'themes'
 SOURCE = THEMES / 'Lautus' / 'lautus.msstyles'
@@ -30,6 +34,14 @@ LOOKS = {
         ink='#241542', mid='#8a78b0', edge='#b9abd6', face='#ece8f5',
         accent='#1f9c98', accent_light='#7fe3d6', bean='#4fe3cf', bean_close='#ff4f9a',
         highlight='#1b8a87', background='#1d1039'),
+    # style='glass' is drawn by glass.py. do = the main button, go = Start and close, pick = what is selected
+    'moon-glass': dict(
+        folder='MoonGlass', file='moonglass', title='Moon Glass', style='glass', font='Nunito',
+        text='#f4efff', sub='#d9cef6', dim='#9c8fc4', head='#ff9fce', teal='#55f5e2',
+        face='#24174e', page='#1a1040', field='#120a2e', track='#1e1346', edge='#5f4f96', rim='#8674bd',
+        caption=['#45348a', '#34266c'], caption_off=['#33265f', '#2a1d55'],
+        do=['#a5fff3', '#2fe3d0', '#14bfb2'], go=['#cf2f74', '#b81a5e', '#9c0e4c'], pick='#1d6272',
+        bar=['#30216a', '#1b1044'], bar_line='#6d5ab0', bar_fill=['#7dfff0', '#2fe3d0', '#12c9bd'], background='#1d1039'),
 }
 
 MAGENTA, RED = (255, 0, 255), (255, 0, 0)
@@ -206,6 +218,10 @@ def start_button(look):
             q = r * (1 - f * .9)
             c = tuple(int(b * (1 - f) + a * f) for a, b in zip(shift(look['disc'][0], light), rgb(look['disc'][1])))
             d.ellipse((cx - q, cy - q - f * 3 * S, cx + q, cy + q - f * 3 * S), c + (255,))
+        night = np.array(boot.NIGHT, float)
+        paw = ((np.asarray(boot.paw(22 * S, (255, 255, 255))).astype(float) - night) / (255 - night)).mean(-1).clip(0, 1)
+        paw = Image.fromarray((paw * 255).astype('uint8'))
+        big.paste(shift((94, 236, 219), light) + (255,), (round(cx - paw.width / 2), round(cy - paw.height / 2)), paw)
         im.alpha_composite(big.resize((36, h), Image.LANCZOS))
         out.append(im)
     return stack(out)
@@ -213,6 +229,15 @@ def start_button(look):
 
 def paint(look, out):
     L = look
+    if L.get('style') == 'glass':
+        ramps = [(0, L['text']), (.35, L['text']), (.6, L['sub']), (.85, L['edge']), (.94, L['face']), (1, L['page'])]
+        for f in sorted((SOURCE / 'bitmaps').glob('*.bmp')):
+            if 'SIZING.bmp' in f.name and 'CAPTION' in f.name:
+                shutil.copy(f, out / f.name)
+            else:
+                save(out / f.name, ramp(load(f), ramps))
+        glass_look.paint(L, out, save, load)
+        return
     light = [(0, L['ink']), (.35, L['ink']), (.6, L['mid']), (.85, L['edge']), (.94, L['face']), (1, '#ffffff')]
     dark = [(0, L['bar'][3]), (.15, L['bar'][2]), (.35, L['bar'][1]), (.7, L['bar'][0]), (1, '#ffffff')]
     teal = [(0, L['ink']), (.3, L['accent']), (.75, L['accent']), (.86, L['accent_light']), (.95, L['face']), (1, '#ffffff')]
@@ -318,7 +343,7 @@ def paint(look, out):
 
 def style_sheet(look, text):
     L = look
-    ramps = [(0, L['ink']), (.55, L['ink']), (.7, L['mid']), (.88, L['edge']), (.94, L['face']), (1, '#ffffff')]
+    ramps = L.get('style') != 'glass' and [(0, L['ink']), (.55, L['ink']), (.7, L['mid']), (.88, L['edge']), (.94, L['face']), (1, '#ffffff')]
 
     def recolor(m):
         name, vals = m.group(1), [int(v) for v in m.group(2).split()]
@@ -328,7 +353,10 @@ def style_sheet(look, text):
         g = sum(v * f for v, f in zip(vals, (.3, .59, .11))) / 255
         new = [int(round(np.interp(g, [s for s, _ in ramps], [rgb(c)[i] for _, c in ramps]))) for i in range(3)]
         return f'{name}= {new[0]} {new[1]} {new[2]}'
-    text = re.sub(r'(?m)^(\w*(?:color|color1|color2)\w* *)= *(\d+ \d+ \d+)', recolor, text, flags=re.I)
+    if L.get('style') == 'glass':
+        text = glass_look.style_sheet(L, text, 0)
+    else:
+        text = re.sub(r'(?m)^(\w*(?:color|color1|color2)\w* *)= *(\d+ \d+ \d+)', recolor, text, flags=re.I)
 
     def edit(section, **kv):
         nonlocal text
@@ -341,6 +369,11 @@ def style_sheet(look, text):
             line = re.compile(rf'(?mi)^{k} *=.*$')
             part = line.sub(f'{k} = {v}', part) if line.search(part) else f'{part}\n{k} = {v}'
         text = text[:a] + part + '\n' + text[b:]
+
+    if L.get('style') == 'glass':
+        for section, values in glass_look.SHEET(L):
+            edit(section, **values)
+        return re.sub(r'(\[Window\.MaxCaption\][^\[]*?SizingType = stretch\n)SizingType = Tile\n', r'\1', text)
 
     edit('SysMetrics', ActiveCaption=L['caption'][3], GradientActiveCaption=L['caption'][1], CaptionText='#ffffff',
          InactiveCaption=L['caption_off'][3], GradientInactiveCaption=L['caption_off'][1], InactiveCaptionText=L['face'],
