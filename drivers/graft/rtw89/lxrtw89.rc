@@ -1,0 +1,5 @@
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Realtek Wi-Fi 6 and 7 (Linux rtw89, grafted)"
+#define REACTOS_STR_INTERNAL_NAME     "lxrtw89"
+#define REACTOS_STR_ORIGINAL_FILENAME "lxrtw89.sys"
+#include <reactos/version.rc>

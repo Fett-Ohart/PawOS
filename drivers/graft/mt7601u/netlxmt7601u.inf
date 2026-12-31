@@ -1,0 +1,66 @@
+;
+; PawOS driver graft: MediaTek MT7601U Wi-Fi stick, run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/net/wireless/mediatek/mt7601u/usb.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 01/01/2001,1.00
+PawOS      = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_0B05&PID_17D3
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_0E8D&PID_760A
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_0E8D&PID_760B
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_13D3&PID_3431
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_13D3&PID_3434
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_148F&PID_7601
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_148F&PID_760A
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_148F&PID_760B
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_148F&PID_760C
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_148F&PID_760D
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_2001&PID_3D04
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_2717&PID_4106
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_2955&PID_0001
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_2955&PID_1001
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_2955&PID_1003
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_2A5F&PID_1000
+%Card% = LXMT7601U_Inst.ndi,,USB\VID_7392&PID_7710
+
+[LXMT7601U_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 15 ; PNPBus
+AddReg = LXMT7601U_AddReg.NT
+CopyFiles = LXMT7601U_CopyFiles.NT
+
+[LXMT7601U_CopyFiles.NT]
+lxmt7601u.sys
+
+[LXMT7601U_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxmt7601u"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXMT7601U_Inst.ndi.NT.Services]
+AddService = lxmt7601u, 0x00000002, LXMT7601U_Service_Inst
+
+[LXMT7601U_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxmt7601u.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "MediaTek MT7601U Wi-Fi stick"

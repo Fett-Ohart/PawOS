@@ -1,0 +1,70 @@
+;
+; PawOS driver graft: Realtek network (Linux driver graft), run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/net/ethernet/realtek/r8169_main.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 01/01/2001,1.00
+PawOS      = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_0001&DEV_8168
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_0E10
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_2502
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_2600
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_3000
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_5000
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8125
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8126
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8127
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8129
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8136
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8161
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8162
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8167
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8168
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8169
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10FF&DEV_8168
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_1186&DEV_4300
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_1186&DEV_4302
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_1259&DEV_C107
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_16EC&DEV_0116
+
+[LXR8169_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 5 ; PCIBus
+AddReg = LXR8169_AddReg.NT
+CopyFiles = LXR8169_CopyFiles.NT
+
+[LXR8169_CopyFiles.NT]
+lxr8169.sys
+
+[LXR8169_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxr8169"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXR8169_Inst.ndi.NT.Services]
+AddService = lxr8169, 0x00000002, LXR8169_Service_Inst
+
+[LXR8169_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxr8169.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "Realtek network (Linux driver graft)"
