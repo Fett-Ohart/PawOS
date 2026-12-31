@@ -9,7 +9,7 @@ typedef [handle] const wchar_t *ATSVC_HANDLE;
 typedef struct _AT_ENUM
 {
     DWORD JobId;
-    DWORD_PTR JobTime;
+    unsigned __int3264 JobTime;
     DWORD DaysOfMonth;
     unsigned char DaysOfWeek;
     unsigned char Flags;
@@ -18,7 +18,7 @@ typedef struct _AT_ENUM
 
 typedef struct _AT_INFO
 {
-    DWORD_PTR JobTime;
+    unsigned __int3264 JobTime;
     DWORD DaysOfMonth;
     unsigned char DaysOfWeek;
     unsigned char Flags;

@@ -620,6 +620,13 @@ HKCR,"WSFFile\shell\Open2\command","",0x00020000,"""%SystemRoot%\system32\CScrip
 
 HKCR,"CLSID",,0x00000012
 
+; Scheduled Tasks in the Control Panel (the window is schedtasks.exe)
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}","",0x00000000,"Scheduled Tasks"
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}","InfoTip",0x00000000,"Have the computer run programs by itself, at the times you pick."
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}\DefaultIcon","",0x00020000,"%SystemRoot%\system32\schedtasks.exe,0"
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}\Shell\Open\Command","",0x00020000,"%SystemRoot%\system32\schedtasks.exe"
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}\ShellFolder","Attributes",0x00010001,0x00000000
+
 ; For Shell32.dll
 HKCR,"CLSID\{1F4DE370-D627-11D1-BA4F-00A0C91EEDBA}","",0x00000000,"Computer Search Results Folder"
 HKCR,"CLSID\{1F4DE370-D627-11D1-BA4F-00A0C91EEDBA}","LocalizedString",0x00020000,"@%SystemRoot%\system32\shell32.dll,-30521"
