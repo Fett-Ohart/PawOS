@@ -1136,3 +1136,48 @@ DevFreeObjects(
     }
     HeapFree(GetProcessHeap(), 0, (PVOID)pObjects);
 }
+
+/***********************************************************************
+ *		CM_Register_Notification (SETUPAPI.@)
+ *
+ * There are no user-mode notifications to pass on yet (see the top of this
+ * file). The program gets its handle and is never called, as if no device
+ * came or went. Programs list the devices themselves when they start.
+ */
+CONFIGRET
+WINAPI
+CM_Register_Notification(
+    _In_ PVOID pFilter,
+    _In_opt_ PVOID pContext,
+    _In_ PVOID pCallback,
+    _Out_ PVOID *pNotifyContext)
+{
+    TRACE("CM_Register_Notification(%p %p %p %p)\n", pFilter, pContext, pCallback, pNotifyContext);
+
+    if (!pNotifyContext)
+        return CR_INVALID_POINTER;
+    *pNotifyContext = NULL;
+    if (!pFilter || !pCallback)
+        return CR_INVALID_POINTER;
+
+    *pNotifyContext = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(ULONG));
+    if (!*pNotifyContext)
+        return CR_OUT_OF_MEMORY;
+
+    FIXME("Device changes are not reported\n");
+    return CR_SUCCESS;
+}
+
+/***********************************************************************
+ *		CM_Unregister_Notification (SETUPAPI.@)
+ */
+CONFIGRET
+WINAPI
+CM_Unregister_Notification(
+    _In_ PVOID NotifyContext)
+{
+    if (!NotifyContext)
+        return CR_INVALID_DATA;
+    HeapFree(GetProcessHeap(), 0, NotifyContext);
+    return CR_SUCCESS;
+}

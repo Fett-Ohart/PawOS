@@ -1964,6 +1964,15 @@ co_WinPosSetWindowPos(
       IntLayeredPreUpdate(Window);
    }
 
+   /* PawOS: remember what lies beneath a see-through popup */
+   if (Window->state2 & WNDS2_PAWGLASS)
+   {
+      if (WinPos.flags & SWP_HIDEWINDOW)
+         IntGlassFree(Window);
+      else
+         IntGlassMoving(Window, &NewWindowRect, (WinPos.flags & SWP_SHOWWINDOW) && !UserGetProp(Window, AtomGlass, TRUE));
+   }
+
    OldWindowRect = Window->rcWindow;
    OldClientRect = Window->rcClient;
 

@@ -489,6 +489,14 @@ static HRESULT set_format(MMDevice *dev)
             &PKEY_AudioEngine_DeviceFormat, &pv);
     MMDevice_SetPropValue(&dev->devguid, dev->flow,
             &PKEY_AudioEngine_OEMFormat, &pv);
+    if (dev->flow == eRender && fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE)
+    {
+        /* Some games go by this instead of the format */
+        pv.vt = VT_UI4;
+        pv.u.ulVal = ((WAVEFORMATEXTENSIBLE *)fmt)->dwChannelMask;
+        MMDevice_SetPropValue(&dev->devguid, dev->flow,
+                &PKEY_AudioEndpoint_PhysicalSpeakers, &pv);
+    }
     CoTaskMemFree(fmt);
 
     return S_OK;

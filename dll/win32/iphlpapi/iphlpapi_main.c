@@ -4545,3 +4545,170 @@ DWORD WINAPI GetBestRoute2(NET_LUID *InterfaceLuid, NET_IFINDEX InterfaceIndex,
     HeapFree(GetProcessHeap(), 0, Table);
     return NO_ERROR;
 }
+
+/******************************************************************
+ *    GetIpInterfaceTable (IPHLPAPI.@)
+ *
+ * One IPv4 row per network card. PawOS has no IPv6.
+ */
+DWORD WINAPI GetIpInterfaceTable(ADDRESS_FAMILY Family, PMIB_IPINTERFACE_TABLE *Table)
+{
+    PMIB_IPINTERFACE_TABLE Result;
+    PMIB_IF_TABLE2 Cards;
+    DWORD i, ret;
+
+    TRACE("(%u, %p)\n", Family, Table);
+
+    if (!Table || (Family != AF_UNSPEC && Family != AF_INET && Family != AF_INET6))
+        return ERROR_INVALID_PARAMETER;
+    *Table = NULL;
+    if (Family == AF_INET6)
+        return ERROR_NOT_FOUND;
+
+    ret = GetIfTable2(&Cards);
+    if (ret != NO_ERROR)
+        return ret;
+
+    Result = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                       FIELD_OFFSET(MIB_IPINTERFACE_TABLE, Table) + (SIZE_T)max(Cards->NumEntries, 1) * sizeof(MIB_IPINTERFACE_ROW));
+    if (Result)
+    {
+        for (i = 0; i < Cards->NumEntries; i++)
+        {
+            PMIB_IPINTERFACE_ROW Row = &Result->Table[Result->NumEntries];
+
+            ZeroMemory(Row, sizeof(*Row));
+            Row->Family = AF_INET;
+            Row->InterfaceLuid = Cards->Table[i].InterfaceLuid;
+            Row->InterfaceIndex = Cards->Table[i].InterfaceIndex;
+            if (GetIpInterfaceEntry(Row) == NO_ERROR)
+                Result->NumEntries++;
+        }
+        *Table = Result;
+    }
+
+    FreeMibTable(Cards);
+    return Result ? NO_ERROR : ERROR_NOT_ENOUGH_MEMORY;
+}
+
+/* A program that wants to hear when a network comes or goes */
+typedef struct _MIB_CHANGE_WATCH
+{
+    HANDLE Stop;
+    HANDLE Thread;
+    PIPINTERFACE_CHANGE_CALLBACK Callback;
+    PVOID Context;
+} MIB_CHANGE_WATCH, *PMIB_CHANGE_WATCH;
+
+#define MIB_CHANGE_INTERVAL 3000 /* ms */
+
+/* Which cards have which addresses, and which of them are connected */
+static DWORD mibChangeState(VOID)
+{
+    PMIB_IPADDRTABLE Addresses = NULL;
+    PMIB_IF_TABLE2 Cards;
+    ULONG Size = 0;
+    DWORD i, Hash = 2166136261u;
+
+    if (GetIpAddrTable(NULL, &Size, TRUE) == ERROR_INSUFFICIENT_BUFFER)
+        Addresses = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (Addresses && GetIpAddrTable(Addresses, &Size, TRUE) == NO_ERROR)
+    {
+        for (i = 0; i < Addresses->dwNumEntries; i++)
+        {
+            Hash = (Hash ^ Addresses->table[i].dwIndex) * 16777619;
+            Hash = (Hash ^ Addresses->table[i].dwAddr) * 16777619;
+        }
+    }
+    if (Addresses)
+        HeapFree(GetProcessHeap(), 0, Addresses);
+
+    if (GetIfTable2(&Cards) == NO_ERROR)
+    {
+        for (i = 0; i < Cards->NumEntries; i++)
+        {
+            Hash = (Hash ^ Cards->Table[i].InterfaceIndex) * 16777619;
+            Hash = (Hash ^ Cards->Table[i].OperStatus) * 16777619;
+        }
+        FreeMibTable(Cards);
+    }
+    return Hash;
+}
+
+/* The network driver doesn't call programs back, so this looks every few seconds */
+static DWORD WINAPI mibChangeThread(PVOID Parameter)
+{
+    PMIB_CHANGE_WATCH Watch = Parameter;
+    DWORD Now, Last = mibChangeState();
+
+    while (WaitForSingleObject(Watch->Stop, MIB_CHANGE_INTERVAL) == WAIT_TIMEOUT)
+    {
+        Now = mibChangeState();
+        if (Now != Last)
+            Watch->Callback(Watch->Context, NULL, MibInitialNotification);
+        Last = Now;
+    }
+    return 0;
+}
+
+/******************************************************************
+ *    NotifyIpInterfaceChange (IPHLPAPI.@)
+ *
+ * A change is reported without saying which card it was: a NULL row, as
+ * Windows does for the first notification. Programs then look for themselves.
+ */
+DWORD WINAPI NotifyIpInterfaceChange(ADDRESS_FAMILY Family, PIPINTERFACE_CHANGE_CALLBACK Callback,
+                                     PVOID CallerContext, BOOLEAN InitialNotification, HANDLE *NotificationHandle)
+{
+    PMIB_CHANGE_WATCH Watch;
+
+    TRACE("(%u, %p, %p, %d, %p)\n", Family, Callback, CallerContext, InitialNotification, NotificationHandle);
+
+    if (!NotificationHandle || !Callback ||
+        (Family != AF_UNSPEC && Family != AF_INET && Family != AF_INET6))
+        return ERROR_INVALID_PARAMETER;
+    *NotificationHandle = NULL;
+
+    Watch = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Watch));
+    if (!Watch)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    Watch->Callback = Callback;
+    Watch->Context = CallerContext;
+    Watch->Stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (Watch->Stop)
+        Watch->Thread = CreateThread(NULL, 0, mibChangeThread, Watch, 0, NULL);
+    if (!Watch->Thread)
+    {
+        if (Watch->Stop)
+            CloseHandle(Watch->Stop);
+        HeapFree(GetProcessHeap(), 0, Watch);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    *NotificationHandle = Watch;
+    if (InitialNotification)
+        Callback(CallerContext, NULL, MibInitialNotification);
+    return NO_ERROR;
+}
+
+/******************************************************************
+ *    CancelMibChangeNotify2 (IPHLPAPI.@)
+ *
+ * Once this returns, the callback won't run any more.
+ */
+DWORD WINAPI CancelMibChangeNotify2(HANDLE NotificationHandle)
+{
+    PMIB_CHANGE_WATCH Watch = NotificationHandle;
+
+    TRACE("(%p)\n", NotificationHandle);
+
+    if (!Watch)
+        return ERROR_INVALID_PARAMETER;
+
+    SetEvent(Watch->Stop);
+    WaitForSingleObject(Watch->Thread, INFINITE);
+    CloseHandle(Watch->Thread);
+    CloseHandle(Watch->Stop);
+    HeapFree(GetProcessHeap(), 0, Watch);
+    return NO_ERROR;
+}
