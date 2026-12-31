@@ -183,6 +183,27 @@ RefreshPrinter(PFOUND_PRINTER pFound, PCWSTR pwszPort)
     FreePrinterInfo(&Info);
 }
 
+/** If the driver of its maker is installed already, a new printer gets that one. It is told by a program of its own. */
+static VOID
+AskForMakerDriver(PCWSTR pwszPort)
+{
+    PROCESS_INFORMATION Process;
+    STARTUPINFOW Startup;
+    WCHAR wszCommand[MAX_PATH + 100], wszSystem[MAX_PATH];
+
+    GetSystemDirectoryW(wszSystem, _countof(wszSystem));
+    StringCchPrintfW(wszCommand, _countof(wszCommand), L"\"%s\\makerprn.exe\" attach %s", wszSystem, pwszPort);
+    ZeroMemory(&Startup, sizeof(Startup));
+    Startup.cb = sizeof(Startup);
+    if (!CreateProcessW(NULL, wszCommand, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, wszSystem, &Startup, &Process))
+    {
+        ERR("Starting %S failed with error %lu\n", wszCommand, GetLastError());
+        return;
+    }
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+}
+
 VOID
 HandleFound(PFOUND_PRINTER pFound)
 {
@@ -233,6 +254,7 @@ HandleFound(PFOUND_PRINTER pFound)
         SavePort(wszPort, pFound->wszUuid, &pFound->Endpoint);
         Port.pName = wszPort;
         AddPortExW(NULL, 1, (PBYTE)&Port, MONITOR_NAME);
+        AskForMakerDriver(wszPort);
         return;
     }
 
@@ -245,6 +267,11 @@ HandleFound(PFOUND_PRINTER pFound)
 
     AddNewPrinter(&pFound->Endpoint, &Info, pFound->wszName, pFound->wszUuid, wszName, _countof(wszName));
     FreePrinterInfo(&Info);
+    if (pFound->Endpoint.wszDriver[0])
+    {
+        NamePort(&pFound->Endpoint, pFound->wszUuid, wszPort, _countof(wszPort));
+        AskForMakerDriver(wszPort);
+    }
 }
 
 DWORD WINAPI

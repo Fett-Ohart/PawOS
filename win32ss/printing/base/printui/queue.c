@@ -4,7 +4,9 @@
  * PURPOSE:     The windows behind the Printers folder: print queue, adding a printer, test page
  */
 
+#ifndef UNICODE
 #define UNICODE
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +16,9 @@
 #include <winuser.h>
 #include <winspool.h>
 #include <commctrl.h>
+#include <commdlg.h>
+#define PAWMAKER_RUN
+#include <pawmaker.h>
 
 #include "rasterdrv.h"
 #include "queue.h"
@@ -643,6 +648,84 @@ _RefreshPrinters(HWND hDlg)
     free(pi4);
 }
 
+/* Installs the driver of a printer's maker from its INF file. Without a port the printer is looked for on the cable. */
+BOOL
+InstallMakerDriver(HWND hWnd, LPCWSTR pszInf, LPCWSTR pszModel, LPCWSTR pszPort, LPCWSTR pszName, BOOL bQuiet)
+{
+    DWORD dwResult;
+    LPCWSTR apszValues[4], pszFile;
+    PWSTR pszArguments;
+    SIZE_T cch = wcslen(pszInf) + 80;
+    int i;
+    UINT uText;
+    static const LPCWSTR apszNames[] = { L"install \"", L" \"model=", L" \"port=", L" \"name=" };
+
+    apszValues[0] = pszInf;
+    apszValues[1] = pszModel;
+    apszValues[2] = pszPort;
+    apszValues[3] = pszName;
+    for (i = 1; i < 4; i++)
+        cch += apszValues[i] ? wcslen(apszValues[i]) : 0;
+    pszArguments = calloc(cch, sizeof(WCHAR));
+    if (!pszArguments)
+        return FALSE;
+    for (i = 0; i < 4; i++)
+    {
+        if (!apszValues[i])
+            continue;
+        wcscat(pszArguments, apszNames[i]);
+        wcscat(pszArguments, apszValues[i]);
+        wcscat(pszArguments, L"\"");
+    }
+    dwResult = RunMaker(hWnd, pszArguments);
+    free(pszArguments);
+
+    if (dwResult == MAKER_OK)
+        return TRUE;
+    if (bQuiet)
+        return FALSE;
+    uText = dwResult == MAKER_NEEDS_WINDOWS ? IDS_MAKER_WINDOWS :
+            dwResult == MAKER_NOT_CONNECTED ? IDS_MAKER_LATER : IDS_MAKER_FAILED;
+    pszFile = wcsrchr(pszInf, L'\\');
+    _Say(hWnd, pszFile ? pszFile + 1 : pszInf, uText, MB_ICONWARNING);
+    return FALSE;
+}
+
+static void
+_ChooseMakerDriver(HWND hDlg)
+{
+    OPENFILENAMEW Open;
+    PWSTR p;
+    WCHAR wszFile[MAX_PATH] = L"", wszFilter[100], wszText[256];
+
+    _Text(IDS_MAKER_FILTER, wszFilter, _countof(wszFilter));
+    for (p = wszFilter; *p; p++)
+    {
+        if (*p == L'|')
+            *p = 0;
+    }
+    ZeroMemory(&Open, sizeof(Open));
+    Open.lStructSize = sizeof(Open);
+    Open.hwndOwner = hDlg;
+    Open.lpstrFilter = wszFilter;
+    Open.lpstrFile = wszFile;
+    Open.nMaxFile = _countof(wszFile);
+    Open.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&Open))
+        return;
+
+    _Text(IDS_MAKER_BUSY, wszText, _countof(wszText));
+    SetDlgItemTextW(hDlg, IDC_ADD_STATE, wszText);
+    if (InstallMakerDriver(hDlg, wszFile, NULL, NULL, NULL, FALSE))
+    {
+        GetWindowTextW(hDlg, wszFilter, _countof(wszFilter));
+        _Say(hDlg, wszFilter, IDS_MAKER_READY, MB_ICONINFORMATION);
+    }
+    SetDlgItemTextW(hDlg, IDC_ADD_STATE, L"");
+    SendDlgItemMessageW(hDlg, IDC_FOUND_LIST, LB_RESETCONTENT, 0, 0);
+    _RefreshPrinters(hDlg);
+}
+
 static INT_PTR CALLBACK
 _AddDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
@@ -700,6 +783,10 @@ _AddDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
                         _Text(IDS_ADDING, wszText, _countof(wszText));
                         SetDlgItemTextW(hDlg, IDC_ADD_STATE, wszText);
                     }
+                    return TRUE;
+
+                case IDC_MAKER_DRIVER:
+                    _ChooseMakerDriver(hDlg);
                     return TRUE;
 
                 case IDC_TEST_PAGE:

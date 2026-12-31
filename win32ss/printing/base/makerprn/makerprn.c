@@ -14,11 +14,15 @@
  *   makerprn print "Printer" pages.pwg 5 "Name" writes the pages in the printer's language to the standard output.
  *                                               With job: instead of the file it takes job 5 out of the queue
  *   makerprn settings "Printer" [window]        shows the maker's own settings window
+ *   makerprn install "driver.inf" [model=...] [id=...] [port=...] [name=...]
+ *                                               installs a driver and the printer it is for. port=- leaves the printer out
+ *   makerprn attach [port]                      gives printers on the cable the installed driver of their maker
  *
  * With -v in front it tells what goes on between it and the driver.
  */
 
 #include "makerprn.h"
+#include "install.h"
 
 static struct
 {
@@ -40,8 +44,6 @@ static struct
     DWORD (WINAPI *pfnCapabilities)(HANDLE, PWSTR, WORD, PVOID, PDEVMODEW);
     WCHAR wszFolder[MAX_PATH], wszDriver[MAX_PATH], wszConfig[MAX_PATH], wszData[MAX_PATH], wszName[MAX_PATH];
 } Host;
-
-#define ENVIRONMENT     L"Windows x64"
 
 
 BOOL bVerbose;
@@ -818,9 +820,6 @@ PrintJob(PAGE *pPage)
     return bOk && cPages;
 }
 
-/* The window was closed without a change */
-#define SETTINGS_SAME   3
-
 /* SETTINGS ******************************************************************/
 
 static PDEVMODEW
@@ -1074,7 +1073,7 @@ ShowSettings(HWND hwnd)
     if (lResult < 0)
         return 1;
     if (dwResult != CPSUI_OK || !pdm->dmSize)
-        return SETTINGS_SAME;
+        return MAKER_SAME;
     if (SetPrinterDataW(Host.hPrinter, PAWPRINT_MAKER_VALUE, REG_BINARY, (PBYTE)pdm,
                         pdm->dmSize + pdm->dmDriverExtra) != ERROR_SUCCESS)
         return 1;
@@ -1118,6 +1117,20 @@ PrintPages(PCWSTR pwszPages)
     return fflush(Host.out) != 0;
 }
 
+static PCWSTR
+FindArgument(int argc, wchar_t **argv, PCWSTR pwszName)
+{
+    int i;
+    SIZE_T cch = wcslen(pwszName);
+
+    for (i = 3; i < argc; i++)
+    {
+        if (!wcsncmp(argv[i], pwszName, cch))
+            return argv[i] + cch;
+    }
+    return NULL;
+}
+
 int
 wmain(int argc, wchar_t **argv)
 {
@@ -1129,9 +1142,16 @@ wmain(int argc, wchar_t **argv)
         argv++;
         argc--;
     }
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    if (argc > 1 && !wcscmp(argv[1], L"attach"))
+        return AttachPrinters(argc > 2 ? argv[2] : NULL);
     if (argc < 3)
         return 2;
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    if (!wcscmp(argv[1], L"install"))
+    {
+        return InstallFromInf(argv[2], FindArgument(argc, argv, L"model="), FindArgument(argc, argv, L"id="),
+                              FindArgument(argc, argv, L"port="), FindArgument(argc, argv, L"name="));
+    }
 
     Host.pwszPrinter = argv[2];
     Host.dwJob = argc > 4 ? _wtoi(argv[4]) : 1;

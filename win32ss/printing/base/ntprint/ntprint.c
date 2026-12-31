@@ -28,7 +28,16 @@
 #include "wingdi.h"
 #include "winnls.h"
 #include "winver.h"
+#ifdef __REACTOS__
+#include "winuser.h"
+#include "winreg.h"
+#endif
 #include "winspool.h"
+#ifdef __REACTOS__
+#include "setupapi.h"
+#define PAWMAKER_RUN
+#include "pawmaker.h"
+#endif
 
 #include "wine/debug.h"
 
@@ -156,3 +165,60 @@ BOOL WINAPI PSetupEnumMonitor(HANDLE monitorinfo, DWORD index, LPWSTR buffer, LP
     SetLastError(ERROR_NO_MORE_ITEMS);
     return FALSE;
 }
+
+#ifdef __REACTOS__
+/*****************************************************
+ *  ClassInstall32  [NTPRINT.@]
+ *
+ * Installs devices of the class "Printer" for setupapi. A printer isn't done with files and a registry key, the
+ * spooler has to know about its driver. makerprn.exe does all of that.
+ */
+
+DWORD WINAPI ClassInstall32(DI_FUNCTION InstallFunction, HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData)
+{
+    DWORD dwResult;
+    PWSTR pwszArguments;
+    PSP_DRVINFO_DETAIL_DATA_W pDetail;
+    SP_DEVINSTALL_PARAMS_W Params;
+    SP_DRVINFO_DATA_W Driver;
+    const DWORD cbDetail = 4096;
+
+    TRACE("(%u, %p, %p)\n", InstallFunction, DeviceInfoSet, DeviceInfoData);
+
+    if (InstallFunction != DIF_INSTALLDEVICE && InstallFunction != DIF_INSTALLDEVICEFILES)
+        return ERROR_DI_DO_DEFAULT;
+
+    Driver.cbSize = sizeof(Driver);
+    if (!SetupDiGetSelectedDriverW(DeviceInfoSet, DeviceInfoData, &Driver))
+        return ERROR_DI_DO_DEFAULT;     /* The null driver */
+    if (InstallFunction == DIF_INSTALLDEVICEFILES)
+        return NO_ERROR;                /* They come with the rest */
+
+    pDetail = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cbDetail);
+    pwszArguments = HeapAlloc(GetProcessHeap(), 0, (MAX_PATH + LINE_LEN + 32) * sizeof(WCHAR));
+    dwResult = MAKER_FAILED;
+    if (pDetail && pwszArguments)
+    {
+        pDetail->cbSize = sizeof(*pDetail);
+        if (SetupDiGetDriverInfoDetailW(DeviceInfoSet, DeviceInfoData, &Driver, pDetail, cbDetail, NULL) ||
+            GetLastError() == ERROR_INSUFFICIENT_BUFFER)
+        {
+            Params.cbSize = sizeof(Params);
+            if (!SetupDiGetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &Params))
+                Params.hwndParent = NULL;
+
+            wcscpy(pwszArguments, L"install \"");
+            wcscat(pwszArguments, pDetail->InfFileName);
+            wcscat(pwszArguments, L"\" \"model=");
+            wcscat(pwszArguments, pDetail->DrvDescription);
+            wcscat(pwszArguments, L"\"");
+            dwResult = RunMaker(Params.hwndParent, pwszArguments);
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, pwszArguments);
+    HeapFree(GetProcessHeap(), 0, pDetail);
+
+    /* A printer that isn't plugged in yet gets the driver later */
+    return (dwResult == MAKER_OK || dwResult == MAKER_NOT_CONNECTED) ? NO_ERROR : ERROR_INSTALL_FAILURE;
+}
+#endif

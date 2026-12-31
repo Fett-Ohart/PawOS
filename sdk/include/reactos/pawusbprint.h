@@ -23,12 +23,18 @@ typedef struct _PAWUSB_INFO
     UCHAR bInterface;
     UCHAR bProtocol;
     UCHAR bCanRead;
-    UCHAR bReserved;
+    UCHAR bHasLanguage;             /* It speaks IPP, but understands its own language too */
 } PAWUSB_INFO, *PPAWUSB_INFO;
 
 #define IOCTL_PAWUSB_GET_INFO   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x900, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /* Forgets whatever is on its way in either direction */
 #define IOCTL_PAWUSB_RESET      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x901, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+/*
+ * From now on the printer gets its own language instead of IPP, until the handle is closed. Meanwhile nobody else can
+ * talk to it. ERROR_BUSY if somebody does right now.
+ */
+#define IOCTL_PAWUSB_OWN_LANGUAGE   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x902, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 #endif /* _PAWUSBPRINT_H_ */

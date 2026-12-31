@@ -16,7 +16,8 @@ Everything here was tried with pretend printers and a pretend scanner, never wit
 | Older printers on a USB cable: PCL, Epson, Canon, Brother, Samsung, small HP lasers and more | Show up by themselves | `win32ss/printing/oldprinters`, `ippmon/old.c` |
 | Photos: Ctrl+P in the picture viewer, or right-click, Print | Works, as large as the paper | `dll/win32/shimgvw/print.c` |
 | Older printers on the network (port 9100) | Missing | |
-| A maker's own Windows printer driver | Its files are copied, but nothing runs it yet | |
+| A maker's own Windows printer driver (64-bit), on a USB cable | Prints, with the maker's settings window. Tried with Canon's for the TS3300 series | `win32ss/printing/base/makerprn` |
+| Such a driver over the network | Missing: makers bring their own port for that. The printer works without a driver there | |
 | The Scan button inside other programs (TWAIN, WIA) | Missing | |
 | Scanning both sides, a "Save as PDF" printer | Missing | |
 
@@ -50,6 +51,28 @@ along: `brlaser`, `hpcups`, `splix`, `foo2zjs` and `gutenprint`. `common/pawdrv.
 3. Some HP lasers need a file from HP after every power-on, see `oldprinters/foo2zjs/README.md`.
 
 A new version of a driver: replace its `src`, redo the places marked with "PawOS", run `models.py` if it has one.
+
+## The driver of a printer's maker
+
+Whoever wants the driver from the maker's website can have it, and it wins over ours: PawOS's own printer on the same
+cable goes away. Nobody but `makerprn.exe` ever loads the maker's code, so if that crashes, only one document is lost.
+
+- **Installing.** Setup programs call Windows functions (`UpdateDriverForPlugAndPlayDevices` in newdev, `PrintUIEntry`
+  with `/if` and `/ia` in printui); those run `makerprn install driver.inf`. Without a setup program there is the button
+  "Maker's Driver..." in Add a Printer. `install.c` copies what the INF lists, tells the spooler, and looks for the
+  printer by its IEEE 1284 ID. If it isn't plugged in yet, ippmon runs `makerprn attach` when it is.
+- **Printing.** Programs draw as always. For a printer with such a driver, winprint (`maker.c`) hands the finished pages
+  to `makerprn print`. That shows them to the driver as one big picture, band by band, and the driver turns them into
+  the printer's language. `eng.c` has the drawing functions of Windows that drivers call for it.
+- **Settings.** `makerprn caps` asks the driver for papers, margins, color and so on when the printer is added; our own
+  settings window shows those. "More from the Maker..." opens the window of the driver. Its choices are kept
+  with the printer (`MakerSettings`).
+- **Newer printers** that speak IPP over USB listen to their maker's language as well, on another setting of the same
+  interface. They get a second port; while a document goes there, `usbprint.sys` keeps the IPP side waiting.
+
+Limits: drivers that are only an addition to Microsoft's UNIDRV or PSCRIPT5 can't work, because those are Microsoft's;
+the installer says so. Extras that the maker does outside the driver (several pages on one sheet, posters, booklets)
+have no effect. `makerprn -v ...` tells what goes on; so does the debug log.
 
 ## Trying it without a printer
 

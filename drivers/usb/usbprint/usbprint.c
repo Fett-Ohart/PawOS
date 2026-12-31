@@ -33,6 +33,11 @@ typedef struct _DEVICE_EXTENSION
     USBD_CONFIGURATION_HANDLE ConfigurationHandle;
     UCHAR AlternateSetting;
     UCHAR NumberOfPipes;
+    UCHAR IppSetting, IppPipes;         /* The one for IPP */
+    UCHAR LanguageSetting, LanguagePipes; /* The one for the printer's own language, if it has both */
+    KEVENT SettingLock;
+    PFILE_OBJECT Owner;                 /* Who has the printer for itself. Only with IPP printers */
+    LONG Transfers;                     /* On their way right now */
     USBD_PIPE_HANDLE PipeIn;
     USBD_PIPE_HANDLE PipeOut;
     PAWUSB_INFO Info;
@@ -191,7 +196,7 @@ StartPrinter(PDEVICE_EXTENSION Extension)
     PUCHAR Position, End;
     PURB Urb;
     PUSB_CONFIGURATION_DESCRIPTOR Configuration;
-    PUSB_INTERFACE_DESCRIPTOR Best = NULL, First, Interface;
+    PUSB_INTERFACE_DESCRIPTOR Best = NULL, First, Interface, Other = NULL;
     ULONG Length;
     USB_CONFIGURATION_DESCRIPTOR Head;
     USB_DEVICE_DESCRIPTOR Device;
@@ -275,6 +280,31 @@ StartPrinter(PDEVICE_EXTENSION Extension)
             goto Failure;
     }
 
+    /* An IPP printer may have a second way for the drivers of its maker */
+    if (Best->bInterfaceProtocol == USBPRINT_PROTOCOL_IPP)
+    {
+        for (Position = (PUCHAR)Configuration;
+             Position + sizeof(USB_COMMON_DESCRIPTOR) <= End && Position[0] >= sizeof(USB_COMMON_DESCRIPTOR) && Position + Position[0] <= End;
+             Position += Position[0])
+        {
+            Interface = (PUSB_INTERFACE_DESCRIPTOR)Position;
+            if (Interface->bDescriptorType == USB_INTERFACE_DESCRIPTOR_TYPE && Interface->bLength >= sizeof(*Interface) &&
+                Interface->bInterfaceNumber == Best->bInterfaceNumber && Interface->bInterfaceProtocol != USBPRINT_PROTOCOL_IPP &&
+                Rate(Interface) > (Other ? Rate(Other) : 0))
+            {
+                Other = Interface;
+            }
+        }
+        Extension->IppSetting = Best->bAlternateSetting;
+        Extension->IppPipes = Best->bNumEndpoints;
+        if (Other)
+        {
+            Extension->LanguageSetting = Other->bAlternateSetting;
+            Extension->LanguagePipes = Other->bNumEndpoints;
+            Extension->Info.bHasLanguage = TRUE;
+        }
+    }
+
     Extension->Info.bCanRead = (Extension->PipeIn != NULL);
     if (!Extension->PipeOut)
     {
@@ -319,6 +349,7 @@ TransferCompletion(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
     if (Irp->PendingReturned)
         IoMarkIrpPending(Irp);
     ExFreePoolWithTag(Urb, TAG_USBPRINT);
+    InterlockedDecrement(&Extension->Transfers);
     IoReleaseRemoveLock(&Extension->RemoveLock, Irp);
     return STATUS_CONTINUE_COMPLETION;
 }
@@ -338,14 +369,22 @@ DispatchReadWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     if (!NT_SUCCESS(Status))
         return Complete(Irp, Status, 0);
 
+    /* Counted first, so that whoever takes the printer for itself sees it */
+    InterlockedIncrement(&Extension->Transfers);
+    if (Extension->Owner && Extension->Owner != IoGetCurrentIrpStackLocation(Irp)->FileObject)
+        Status = STATUS_DEVICE_BUSY;
+
     Length = Irp->MdlAddress ? MmGetMdlByteCount(Irp->MdlAddress) : 0;
     Pipe = Read ? Extension->PipeIn : Extension->PipeOut;
-    if (!Extension->Started || !Pipe)
+    if (!NT_SUCCESS(Status))
+        NOTHING;
+    else if (!Extension->Started || !Pipe)
         Status = STATUS_DEVICE_NOT_READY;
     else if (Length > MAX_TRANSFER)
         Status = STATUS_INVALID_PARAMETER;
     if (!NT_SUCCESS(Status) || !Length)
     {
+        InterlockedDecrement(&Extension->Transfers);
         IoReleaseRemoveLock(&Extension->RemoveLock, Irp);
         return Complete(Irp, Status, 0);
     }
@@ -353,6 +392,7 @@ DispatchReadWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     Urb = ExAllocatePoolWithTag(NonPagedPool, sizeof(struct _URB_BULK_OR_INTERRUPT_TRANSFER), TAG_USBPRINT);
     if (!Urb)
     {
+        InterlockedDecrement(&Extension->Transfers);
         IoReleaseRemoveLock(&Extension->RemoveLock, Irp);
         return Complete(Irp, STATUS_INSUFFICIENT_RESOURCES, 0);
     }
@@ -389,6 +429,69 @@ ClassRequest(PDEVICE_EXTENSION Extension, UCHAR Request, USHORT Value, USHORT In
     return Status;
 }
 
+static NTSTATUS
+UseSetting(PDEVICE_EXTENSION Extension, UCHAR Setting, UCHAR Pipes)
+{
+    Extension->AlternateSetting = Setting;
+    Extension->NumberOfPipes = Pipes;
+    return SelectSetting(Extension);
+}
+
+/* The printer listens to its own language for as long as this file is open */
+static NTSTATUS
+TakePrinter(PDEVICE_EXTENSION Extension, PFILE_OBJECT File)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (!Extension->Info.bHasLanguage)
+        return STATUS_NOT_SUPPORTED;
+
+    KeWaitForSingleObject(&Extension->SettingLock, Executive, KernelMode, FALSE, NULL);
+    if (Extension->Owner && Extension->Owner != File)
+    {
+        Status = STATUS_DEVICE_BUSY;
+    }
+    else if (!Extension->Owner)
+    {
+        InterlockedExchangePointer((PVOID*)&Extension->Owner, File);
+        if (Extension->Transfers)
+            Status = STATUS_DEVICE_BUSY;
+        else
+            Status = UseSetting(Extension, Extension->LanguageSetting, Extension->LanguagePipes);
+        if (NT_SUCCESS(Status) && !Extension->PipeOut)
+            Status = STATUS_NOT_SUPPORTED;
+        if (!NT_SUCCESS(Status))
+        {
+            if (Status != STATUS_DEVICE_BUSY)
+                UseSetting(Extension, Extension->IppSetting, Extension->IppPipes);
+            InterlockedExchangePointer((PVOID*)&Extension->Owner, NULL);
+        }
+    }
+    KeSetEvent(&Extension->SettingLock, IO_NO_INCREMENT, FALSE);
+    return Status;
+}
+
+static NTSTATUS NTAPI
+DispatchCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PDEVICE_EXTENSION Extension = DeviceObject->DeviceExtension;
+
+    if (Extension->Owner && Extension->Owner == IoGetCurrentIrpStackLocation(Irp)->FileObject)
+    {
+        KeWaitForSingleObject(&Extension->SettingLock, Executive, KernelMode, FALSE, NULL);
+        if (Extension->Started && NT_SUCCESS(IoAcquireRemoveLock(&Extension->RemoveLock, Irp)))
+        {
+            PipeRequest(Extension, URB_FUNCTION_ABORT_PIPE, Extension->PipeIn);
+            PipeRequest(Extension, URB_FUNCTION_ABORT_PIPE, Extension->PipeOut);
+            UseSetting(Extension, Extension->IppSetting, Extension->IppPipes);
+            IoReleaseRemoveLock(&Extension->RemoveLock, Irp);
+        }
+        InterlockedExchangePointer((PVOID*)&Extension->Owner, NULL);
+        KeSetEvent(&Extension->SettingLock, IO_NO_INCREMENT, FALSE);
+    }
+    return Complete(Irp, STATUS_SUCCESS, 0);
+}
+
 static NTSTATUS NTAPI
 DispatchDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
@@ -421,7 +524,16 @@ DispatchDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             Information = sizeof(PAWUSB_INFO);
             break;
 
+        case IOCTL_PAWUSB_OWN_LANGUAGE:
+            Status = TakePrinter(Extension, Stack->FileObject);
+            break;
+
         case IOCTL_PAWUSB_RESET:
+            if (Extension->Owner && Extension->Owner != Stack->FileObject)
+            {
+                Status = STATUS_DEVICE_BUSY;
+                break;
+            }
             PipeRequest(Extension, URB_FUNCTION_ABORT_PIPE, Extension->PipeIn);
             PipeRequest(Extension, URB_FUNCTION_ABORT_PIPE, Extension->PipeOut);
             PipeRequest(Extension, URB_FUNCTION_SYNC_RESET_PIPE_AND_CLEAR_STALL, Extension->PipeIn);
@@ -600,6 +712,7 @@ AddDevice(PDRIVER_OBJECT DriverObject, PDEVICE_OBJECT Pdo)
     Extension->Self = DeviceObject;
     Extension->Pdo = Pdo;
     IoInitializeRemoveLock(&Extension->RemoveLock, TAG_USBPRINT, 0, 0);
+    KeInitializeEvent(&Extension->SettingLock, SynchronizationEvent, TRUE);
 
     Status = IoRegisterDeviceInterface(Pdo, &GUID_DEVINTERFACE_USBPRINT, NULL, &Extension->InterfaceName);
     if (!NT_SUCCESS(Status))
@@ -633,7 +746,7 @@ DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     DriverObject->DriverExtension->AddDevice = AddDevice;
     DriverObject->MajorFunction[IRP_MJ_CREATE] = DispatchCreateClose;
     DriverObject->MajorFunction[IRP_MJ_CLOSE] = DispatchCreateClose;
-    DriverObject->MajorFunction[IRP_MJ_CLEANUP] = DispatchCreateClose;
+    DriverObject->MajorFunction[IRP_MJ_CLEANUP] = DispatchCleanup;
     DriverObject->MajorFunction[IRP_MJ_READ] = DispatchReadWrite;
     DriverObject->MajorFunction[IRP_MJ_WRITE] = DispatchReadWrite;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = DispatchDeviceControl;

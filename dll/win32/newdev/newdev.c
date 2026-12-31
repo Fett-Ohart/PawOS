@@ -25,6 +25,8 @@
 #include <cfgmgr32.h>
 #include <stdio.h>
 #include <winnls.h>
+#define PAWMAKER_RUN
+#include <pawmaker.h>
 
 /* Global variables */
 HINSTANCE hDllInstance;
@@ -94,6 +96,48 @@ SetFailedInstall(
     return TRUE;
 }
 
+static BOOL
+IsPrinterInf(LPCWSTR FullInfPath)
+{
+    GUID ClassGuid;
+    WCHAR ClassName[MAX_CLASS_NAME_LEN];
+    static const GUID PrinterClass = {0x4D36E979, 0xE325, 0x11CE, {0xBF, 0xC1, 0x08, 0x00, 0x2B, 0xE1, 0x03, 0x18}};
+
+    return SetupDiGetINFClassW(FullInfPath, &ClassGuid, ClassName, ARRAYSIZE(ClassName), NULL) &&
+           IsEqualGUID(&ClassGuid, &PrinterClass);
+}
+
+static BOOL
+InstallPrinter(HWND hwndParent, LPCWSTR HardwareId, LPCWSTR FullInfPath)
+{
+    DWORD Result;
+    LPWSTR Arguments;
+    SIZE_T Length = wcslen(HardwareId) + wcslen(FullInfPath) + 32;
+
+    Arguments = HeapAlloc(GetProcessHeap(), 0, Length * sizeof(WCHAR));
+    if (!Arguments)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    wcscpy(Arguments, L"install \"");
+    wcscat(Arguments, FullInfPath);
+    wcscat(Arguments, L"\" \"id=");
+    wcscat(Arguments, HardwareId);
+    wcscat(Arguments, L"\"");
+    Result = RunMaker(hwndParent, Arguments);
+    HeapFree(GetProcessHeap(), 0, Arguments);
+
+    TRACE("The printer driver for %s: %lu\n", debugstr_w(HardwareId), Result);
+    if (Result == MAKER_OK)
+        SetLastError(NO_ERROR);
+    else if (Result == MAKER_NOT_CONNECTED)
+        SetLastError(ERROR_NO_SUCH_DEVINST);
+    else
+        SetLastError(ERROR_INSTALL_FAILURE);
+    return Result == MAKER_OK;
+}
+
 /*
 * @implemented
 */
@@ -127,6 +171,15 @@ UpdateDriverForPlugAndPlayDevicesW(
         TRACE("Unknown flags: 0x%08lx\n", InstallFlags & ~(INSTALLFLAG_FORCE | INSTALLFLAG_READONLY | INSTALLFLAG_NONINTERACTIVE));
         SetLastError(ERROR_INVALID_FLAGS);
         goto cleanup;
+    }
+
+    /* Printers are more than their device: the spooler has to know about them */
+    if (HardwareId && FullInfPath && IsPrinterInf(FullInfPath))
+    {
+        ret = InstallPrinter(hwndParent, HardwareId, FullInfPath);
+        if (ret && bRebootRequired)
+            *bRebootRequired = FALSE;
+        return ret;
     }
 
     /* Enumerate all devices of the system */

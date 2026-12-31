@@ -113,6 +113,7 @@ set_source_files_properties(${WINE_SOURCE} PROPERTIES COMPILE_DEFINITIONS CONST_
 
 list(APPEND PCH_SKIP_SOURCE
     ${WINE_SOURCE}
+    netaddr.c
     vista.c
     ${CMAKE_CURRENT_BINARY_DIR}/shell32_stubs.c)
 

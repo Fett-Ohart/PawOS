@@ -260,7 +260,12 @@ void WINAPI PrintUIEntryW(HWND hWnd, HINSTANCE hInst, LPCWSTR pCommand, DWORD nC
                 break;
 
             case 'i':
-                ShowAddPrinter(hWnd);
+                /* With an INF: "f" installs the printer, "a" only its driver. Setup programs do that */
+                if ((cx.subcommand == 'f' || cx.subcommand == 'a') && cx.options[OPT_F])
+                    InstallMakerDriver(hWnd, cx.options[OPT_F], cx.options[OPT_M],
+                                       cx.subcommand == 'a' ? L"-" : cx.options[OPT_R], cx.options[OPT_B], cx.flags[FLAG_Q]);
+                else
+                    ShowAddPrinter(hWnd);
                 break;
 
             case 'd':

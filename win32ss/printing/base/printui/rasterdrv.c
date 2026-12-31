@@ -23,7 +23,8 @@
 #include "winspool.h"
 #include "winddiui.h"
 #include "strsafe.h"
-#include "pawprint.h"
+#define PAWMAKER_RUN
+#include "pawmaker.h"
 #include "../../include/pawdevmode.h"
 
 #include "wine/debug.h"
@@ -251,63 +252,15 @@ ShowSettings(HWND hDlg, PDIALOG_DATA pData)
 static VOID
 ShowMakerSettings(HWND hDlg, PDIALOG_DATA pData)
 {
-    BOOL bWow = FALSE;
-    DWORD cb = 0, dwCode = 1, dwType, dwWait;
-    MSG Msg;
+    DWORD cb = 0, dwType;
     PDEVMODEW pdm;
-    PROCESS_INFORMATION Process;
-    STARTUPINFOW Startup;
-    WCHAR wszPrinter[MAX_PATH], wszFolder[MAX_PATH], wszCommand[MAX_PATH * 2 + 64];
+    WCHAR wszPrinter[MAX_PATH], wszArguments[MAX_PATH + 64];
 
     if (!GetMakerPrinter(pData->hPrinter, wszPrinter, _countof(wszPrinter)))
         return;
 
-    /* There is only one for 64 bits, like the driver */
-    if (IsWow64Process(GetCurrentProcess(), &bWow) && bWow)
-    {
-        GetWindowsDirectoryW(wszFolder, _countof(wszFolder));
-        StringCchCatW(wszFolder, _countof(wszFolder), L"\\Sysnative");
-    }
-    else
-    {
-        GetSystemDirectoryW(wszFolder, _countof(wszFolder));
-    }
-    StringCchPrintfW(wszCommand, _countof(wszCommand), L"\"%s\\makerprn.exe\" settings \"%s\" %lu", wszFolder,
-                     wszPrinter, HandleToUlong(hDlg));
-
-    ZeroMemory(&Startup, sizeof(Startup));
-    Startup.cb = sizeof(Startup);
-    if (!CreateProcessW(NULL, wszCommand, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Process))
-    {
-        ERR("Starting %S failed with error %lu\n", wszCommand, GetLastError());
-        MessageBeep(MB_ICONHAND);
-        return;
-    }
-    AllowSetForegroundWindow(Process.dwProcessId);
-
-    EnableWindow(hDlg, FALSE);
-    do
-    {
-        dwWait = MsgWaitForMultipleObjects(1, &Process.hProcess, FALSE, INFINITE, QS_ALLINPUT);
-        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
-        {
-            if (Msg.message == WM_QUIT)
-            {
-                PostQuitMessage((int)Msg.wParam);
-                dwWait = WAIT_OBJECT_0;
-                break;
-            }
-            TranslateMessage(&Msg);
-            DispatchMessageW(&Msg);
-        }
-    }
-    while (dwWait == WAIT_OBJECT_0 + 1);
-    GetExitCodeProcess(Process.hProcess, &dwCode);
-    CloseHandle(Process.hThread);
-    CloseHandle(Process.hProcess);
-    EnableWindow(hDlg, TRUE);
-    SetForegroundWindow(hDlg);
-    if (dwCode)
+    StringCchPrintfW(wszArguments, _countof(wszArguments), L"settings \"%s\" %lu", wszPrinter, HandleToUlong(hDlg));
+    if (RunMaker(hDlg, wszArguments) != MAKER_OK)
         return;
 
     /* Our window shows some of it too */
