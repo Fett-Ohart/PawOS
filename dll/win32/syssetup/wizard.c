@@ -376,7 +376,7 @@ AckPageDlgProc(HWND hwndDlg,
                     PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK | PSWIZB_NEXT);
                     if (pSetupData->UnattendSetup)
                     {
-                        SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, IDD_INSTALLATION);
+                        SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, IDD_LOCALEPAGE);
                         return TRUE;
                     }
                     break;
@@ -689,148 +689,6 @@ Error:
         RegCloseKey(hKey);
 
     return error == ERROR_SUCCESS;
-}
-
-static void
-OnChooseInstallationType(HWND hwndDlg, INSTALLATION_TYPE nOption)
-{
-    WCHAR szText[256];
-    ASSERT(0 <= nOption && nOption < INSTALLATION_TYPE_MAX);
-
-    switch (nOption)
-    {
-        case INSTALLATION_TYPE_SERVER:
-            LoadStringW(hDllInstance, IDS_INSTALLATIONSERVERINFO, szText, _countof(szText));
-            break;
-
-        case INSTALLATION_TYPE_WORKSTATION:
-            LoadStringW(hDllInstance, IDS_INSTALLATIONWORKSTATIONINFO, szText, _countof(szText));
-            break;
-
-        case INSTALLATION_TYPE_SERVER_CORE:
-            LoadStringW(hDllInstance, IDS_INSTALLATIONSERVERCOREINFO, szText, _countof(szText));
-            break;
-
-        // case INSTALLATION_TYPE_NANO_SERVER:
-        //     LoadStringW(hDllInstance, IDS_INSTALLATIONSERVERINFO, szText, _countof(szText));
-        //     break;
-
-        default:
-            return;
-    }
-
-    SetDlgItemTextW(hwndDlg, IDC_INSTALLATION_DESCRIPTION, szText);
-}
-
-static INT_PTR CALLBACK
-InstallTypePageDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
-{
-    LPNMHDR lpnm;
-    PSETUPDATA pSetupData;
-    INT iItem;
-    WCHAR szText[64], szDefault[64];
-    HICON hIcon;
-
-    pSetupData = (PSETUPDATA)GetWindowLongPtr(hwndDlg, DWLP_USER);
-
-    switch (uMsg)
-    {
-        case WM_INITDIALOG:
-        {
-            pSetupData = (PSETUPDATA)((LPPROPSHEETPAGE)lParam)->lParam;
-            SetWindowLongPtr(hwndDlg, DWLP_USER, (LONG_PTR)pSetupData);
-
-            LoadStringW(hDllInstance, IDS_DEFAULT, szDefault, _countof(szDefault));
-
-            LoadStringW(hDllInstance, IDS_INSTALLATIONSERVERNAME, szText, _countof(szText));
-            if (INSTALLATION_TYPE_DEFAULT == INSTALLATION_TYPE_SERVER)
-            {
-                StringCchCatW(szText, _countof(szText), L" ");
-                StringCchCatW(szText, _countof(szText), szDefault);
-            }
-            SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_TYPES, CB_ADDSTRING, 0, (LPARAM)szText);
-
-            LoadStringW(hDllInstance, IDS_INSTALLATIONWORKSTATIONNAME, szText, _countof(szText));
-            if (INSTALLATION_TYPE_DEFAULT == INSTALLATION_TYPE_WORKSTATION)
-            {
-                StringCchCatW(szText, _countof(szText), L" ");
-                StringCchCatW(szText, _countof(szText), szDefault);
-            }
-            SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_TYPES, CB_ADDSTRING, 0, (LPARAM)szText);
-
-            LoadStringW(hDllInstance, IDS_INSTALLATIONSERVERCORENAME, szText, _countof(szText));
-            if (INSTALLATION_TYPE_DEFAULT == INSTALLATION_TYPE_SERVER_CORE)
-            {
-                StringCchCatW(szText, _countof(szText), L" ");
-                StringCchCatW(szText, _countof(szText), szDefault);
-            }
-            SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_TYPES, CB_ADDSTRING, 0, (LPARAM)szText);
-
-#if 0
-            LoadStringW(hDllInstance, IDS_INSTALLATIONNANOSERVERNAME, szText, _countof(szText));
-            if (INSTALLATION_TYPE_DEFAULT == INSTALLATION_TYPE_NANO_SERVER)
-            {
-                StringCchCatW(szText, _countof(szText), L" ");
-                StringCchCatW(szText, _countof(szText), szDefault);
-            }
-            SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_TYPES, CB_ADDSTRING, 0, (LPARAM)szText);
-#endif
-
-            SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_TYPES, CB_SETCURSEL, INSTALLATION_TYPE_DEFAULT, 0);
-            OnChooseInstallationType(hwndDlg, INSTALLATION_TYPE_DEFAULT);
-
-            hIcon = LoadIcon(NULL, IDI_WINLOGO);
-            SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_ICON, STM_SETICON, (WPARAM)hIcon, 0);
-            return TRUE;
-        }
-
-        case WM_COMMAND:
-            if (HIWORD(wParam) == CBN_SELCHANGE && IDC_INSTALLATION_TYPES == LOWORD(wParam))
-            {
-                iItem = SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_TYPES, CB_GETCURSEL, 0, 0);
-                OnChooseInstallationType(hwndDlg, (INSTALLATION_TYPE)iItem);
-            }
-            break;
-
-        case WM_NOTIFY:
-        {
-            lpnm = (LPNMHDR)lParam;
-
-            switch (lpnm->code)
-            {
-                case PSN_SETACTIVE:
-                    /* Enable the Back and Next buttons */
-                    PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK | PSWIZB_NEXT);
-                    if (pSetupData->UnattendSetup)
-                    {
-                        OnChooseInstallationType(hwndDlg, pSetupData->InstallationType);
-                        DoWriteInstallationType(pSetupData->InstallationType);
-                        SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, IDD_LOCALEPAGE);
-                        return TRUE;
-                    }
-                    break;
-
-                case PSN_WIZNEXT:
-                    iItem = SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_TYPES, CB_GETCURSEL, 0, 0);
-                    pSetupData->InstallationType = (INSTALLATION_TYPE)iItem;
-                    DoWriteInstallationType(pSetupData->InstallationType);
-                    break;
-
-                case PSN_WIZBACK:
-                    pSetupData->UnattendSetup = FALSE;
-                    break;
-
-                default:
-                    break;
-            }
-        }
-        break;
-
-        default:
-            break;
-    }
-
-    return FALSE;
 }
 
 static
@@ -3684,7 +3542,7 @@ InstallWizard(VOID)
     PSETUPDATA pSetupData = NULL;
     HMODULE hNetShell = NULL;
     PFNREQUESTWIZARDPAGES pfn = NULL;
-    DWORD dwPageCount = 10, dwNetworkPageCount = 0;
+    DWORD dwPageCount = 9, dwNetworkPageCount = 0;
 
     LogItem(L"BEGIN_SECTION", L"InstallWizard");
 
@@ -3735,6 +3593,10 @@ InstallWizard(VOID)
     /* Process the $winnt$.inf setup file */
     ProcessSetupInf(pSetupData);
 
+    /* PawOS is a home system: no question about server or workstation.
+     * An unattended setup file can still ask for another type. */
+    DoWriteInstallationType(pSetupData->InstallationType);
+
     /* Create the Welcome page */
     psp.dwSize = sizeof(PROPSHEETPAGE);
     psp.dwFlags = PSP_DEFAULT | PSP_HIDEHEADER;
@@ -3750,14 +3612,6 @@ InstallWizard(VOID)
     psp.pszHeaderSubTitle = MAKEINTRESOURCE(IDS_ACKSUBTITLE);
     psp.pszTemplate = MAKEINTRESOURCE(IDD_ACKPAGE);
     psp.pfnDlgProc = AckPageDlgProc;
-    phpage[nPages++] = CreatePropertySheetPage(&psp);
-
-    /* Create the Installation Type page */
-    psp.dwFlags = PSP_DEFAULT | PSP_USEHEADERTITLE | PSP_USEHEADERSUBTITLE;
-    psp.pszHeaderTitle = MAKEINTRESOURCE(IDS_INSTALLATIONTITLE);
-    psp.pszHeaderSubTitle = MAKEINTRESOURCE(IDS_INSTALLATIONSUBTITLE);
-    psp.pszTemplate = MAKEINTRESOURCE(IDD_INSTALLATION);
-    psp.pfnDlgProc = InstallTypePageDlgProc;
     phpage[nPages++] = CreatePropertySheetPage(&psp);
 
     /* Create the Locale page */
