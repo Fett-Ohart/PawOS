@@ -1052,9 +1052,15 @@ KeFlushQueuedDpcs(VOID)
         /* Get the target processor's PRCB */
         TargetPrcb = KiProcessorBlock[ProcessorIndex];
 
-        /* Check if there are DPCs on either queues */
+        /*
+         * Check if there are DPCs on either queues, or if the processor is
+         * running some: they are not in a queue anymore, and the DPC of an
+         * expired timer never was in one, but the caller may be about to free
+         * what they use.
+         */
         if ((TargetPrcb->DpcData[DPC_NORMAL].DpcQueueDepth > 0) ||
-            (TargetPrcb->DpcData[DPC_THREADED].DpcQueueDepth > 0))
+            (TargetPrcb->DpcData[DPC_THREADED].DpcQueueDepth > 0) ||
+            *(volatile BOOLEAN *)&TargetPrcb->DpcRoutineActive)
         {
             /* Check if this is the current processor */
             if (TargetPrcb == KeGetCurrentPrcb())
@@ -1089,8 +1095,24 @@ BOOLEAN
 NTAPI
 KeIsExecutingDpc(VOID)
 {
-    /* Return if the Dpc Routine is active */
-    return KeGetCurrentPrcb()->DpcRoutineActive;
+    /* Return if the Dpc Routine is active. Read the flag in one access to
+     * the processor's own PCR: the caller can be at PASSIVE_LEVEL, and a
+     * thread that is preempted between taking its PRCB and reading the flag
+     * can resume on another processor, and then read the flag of a
+     * processor that is running DPCs. */
+#if defined(_M_AMD64)
+    return __readgsbyte(FIELD_OFFSET(KIPCR, Prcb.DpcRoutineActive));
+#elif defined(_M_IX86)
+    return __readfsbyte(FIELD_OFFSET(KIPCR, PrcbData.DpcRoutineActive));
+#else
+    BOOLEAN Active;
+    KIRQL OldIrql;
+
+    KeRaiseIrql(HIGH_LEVEL, &OldIrql);
+    Active = KeGetCurrentPrcb()->DpcRoutineActive;
+    KeLowerIrql(OldIrql);
+    return Active;
+#endif
 }
 
 /*

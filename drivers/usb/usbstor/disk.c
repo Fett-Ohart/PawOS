@@ -123,7 +123,7 @@ USBSTOR_HandleInternalDeviceControl(
             // add the request
             if (!USBSTOR_QueueAddIrp(PDODeviceExtension->LowerDeviceObject, Irp))
             {
-                IoStartPacket(PDODeviceExtension->LowerDeviceObject, Irp, &Request->QueueSortKey, USBSTOR_CancelIo);
+                USBSTOR_StartRequest(PDODeviceExtension->LowerDeviceObject, Irp);
             }
 
             return STATUS_PENDING;

@@ -693,7 +693,7 @@ DisplayBootBitmap(
         else
         {
             /* Server; set colors */
-            InbvSetTextColor(BV_COLOR_LIGHT_CYAN);
+            InbvSetTextColor(BV_COLOR_WHITE);
             InbvSolidColorFill(0, 0, SCREEN_WIDTH-1, SCREEN_HEIGHT-1, BV_COLOR_CYAN);
             InbvSolidColorFill(0, VID_FOOTER_BG_TOP, SCREEN_WIDTH-1, SCREEN_HEIGHT-1, BV_COLOR_RED);
 

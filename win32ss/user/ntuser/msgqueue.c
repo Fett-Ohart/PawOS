@@ -14,7 +14,7 @@ DBG_DEFAULT_CHANNEL(UserMsgQ);
 /* GLOBALS *******************************************************************/
 
 static PPAGED_LOOKASIDE_LIST pgMessageLookasideList;
-static PPAGED_LOOKASIDE_LIST pgSendMsgLookasideList;
+static PNPAGED_LOOKASIDE_LIST pgSendMsgLookasideList;
 INT PostMsgCount = 0;
 INT SendMsgCount = 0;
 PUSER_MESSAGE_QUEUE gpqCursor;
@@ -41,10 +41,12 @@ MsqInitializeImpl(VOID)
                                   TAG_USRMSG,
                                   256);
    // Setup Send Messages
-   pgSendMsgLookasideList = ExAllocatePoolWithTag(NonPagedPool, sizeof(PAGED_LOOKASIDE_LIST), TAG_USRMSG);
+   pgSendMsgLookasideList = ExAllocatePoolWithTag(NonPagedPool, sizeof(NPAGED_LOOKASIDE_LIST), TAG_USRMSG);
    if (!pgSendMsgLookasideList)
       return STATUS_NO_MEMORY;
-   ExInitializePagedLookasideList(pgSendMsgLookasideList,
+   /* The sender waits for the event in the message, which the dispatcher
+    * touches at DISPATCH_LEVEL */
+   ExInitializeNPagedLookasideList(pgSendMsgLookasideList,
                                   NULL,
                                   NULL,
                                   0,
@@ -764,7 +766,7 @@ AllocateUserMessage(BOOL KEvent)
 {
    PUSER_SENT_MESSAGE Message;
 
-   if(!(Message = ExAllocateFromPagedLookasideList(pgSendMsgLookasideList)))
+   if(!(Message = ExAllocateFromNPagedLookasideList(pgSendMsgLookasideList)))
    {
        ERR("AllocateUserMessage(): Not enough memory to allocate a message\n");
        return NULL;
@@ -790,8 +792,39 @@ FreeUserMessage(PUSER_SENT_MESSAGE Message)
    /* Remove it from the list */
    RemoveEntryList(&Message->ListEntry);
 
-   ExFreeToPagedLookasideList(pgSendMsgLookasideList, Message);
+   ExFreeToNPagedLookasideList(pgSendMsgLookasideList, Message);
    SendMsgCount--;
+}
+
+/*
+ * The receiver will not process this sent message (any more), because its window or
+ * its thread goes away. The message has to be on the global list.
+ *
+ * A sender that waits uses the message until it gets out of its wait, so it is woken
+ * and frees the message itself. Otherwise the message is freed here.
+ */
+static
+VOID
+MsqAbandonSentMessage(
+    _In_ PUSER_SENT_MESSAGE Message)
+{
+   if (Message->ptiSender == NULL || (Message->flags & (SMF_SENDERDIED | SMF_RECEIVERFREE)))
+   {
+      if (Message->HasPackedLParam && Message->Msg.lParam)
+         ExFreePool((PVOID)Message->Msg.lParam);
+      FreeUserMessage(Message);
+      return;
+   }
+
+   /* Leave the result of a message that the receiver already answered */
+   if ((Message->flags & (SMF_RECEIVERBUSY | SMF_RECEIVEDMESSAGE)) != SMF_RECEIVEDMESSAGE)
+   {
+      Message->lResult = 0;
+      Message->flags &= ~SMF_RECEIVERBUSY;
+      Message->flags |= SMF_RECEIVEDMESSAGE | SMF_RECEIVERDIED;
+   }
+   if (Message->pkCompletionEvent != NULL)
+      KeSetEvent(Message->pkCompletionEvent, IO_NO_INCREMENT, FALSE);
 }
 
 VOID APIENTRY
@@ -839,28 +872,21 @@ MsqRemoveWindowMessagesFromQueue(PWND Window)
 
       if(SentMessage->Msg.hwnd == UserHMGetHandle(Window))
       {
-         ERR("Remove Window Messages %p From Sent Queue\n",SentMessage);
-#if 0 // Should mark these as invalid and allow the rest clean up, so far no harm by just commenting out. See CORE-9210.
-         ClearMsgBitsMask(pti, SentMessage->QS_Flags);
+         TRACE("Remove Window Message %p From Sent Queue\n",SentMessage);
 
-         /* wake the sender's thread */
-         if (SentMessage->pkCompletionEvent != NULL)
-         {
-            KeSetEvent(SentMessage->pkCompletionEvent, IO_NO_INCREMENT, FALSE);
-         }
-
-         if (SentMessage->HasPackedLParam)
-         {
-            if (SentMessage->Msg.lParam)
-               ExFreePool((PVOID)SentMessage->Msg.lParam);
-         }
-
-         /* free the message */
-         FreeUserMessage(SentMessage);
-
-         CurrentEntry = pti->SentMessagesListHead.Flink;
-#endif
          CurrentEntry = CurrentEntry->Flink;
+
+         /* Nobody waits for the others. Their dispatcher sees that the window is gone,
+          * and still calls the callback of the sender. */
+         if (SentMessage->ptiSender == NULL)
+            continue;
+
+         /* Wake the sender now, because this thread may wait for it before it looks
+          * at its messages again */
+         ClearMsgBitsMask(pti, SentMessage->QS_Flags);
+         RemoveEntryList(&SentMessage->ListEntry);
+         InsertTailList(&usmList, &SentMessage->ListEntry);
+         MsqAbandonSentMessage(SentMessage);
       }
       else
       {
@@ -1192,6 +1218,10 @@ co_MsqSendMessage(PTHREADINFO ptirec,
 
       UserEnterCo();
 
+      /* The receiver went away just after the timeout, and ptirec may be gone */
+      if (WaitStatus == STATUS_TIMEOUT && (Message->flags & SMF_RECEIVERDIED))
+         WaitStatus = STATUS_WAIT_0;
+
       if (WaitStatus == STATUS_TIMEOUT)
       {
          /* Look up if the message has not yet dispatched, if so
@@ -1244,6 +1274,10 @@ co_MsqSendMessage(PTHREADINFO ptirec,
                                                 NULL);
 
          UserEnterCo();
+
+         /* The receiver went away just after the timeout, and ptirec may be gone */
+         if (WaitStatus == STATUS_TIMEOUT && (Message->flags & SMF_RECEIVERDIED))
+            WaitStatus = STATUS_WAIT_0;
 
          if (WaitStatus == STATUS_TIMEOUT)
          {
@@ -1304,6 +1338,10 @@ co_MsqSendMessage(PTHREADINFO ptirec,
    KeSetEvent(pti->pEventQueueServer, IO_NO_INCREMENT, FALSE);
 
    Result = Message->lResult;
+
+   /* The window or its thread went away before it processed the message */
+   if (WaitStatus == STATUS_WAIT_0 && (Message->flags & SMF_RECEIVERDIED))
+      WaitStatus = STATUS_ACCESS_DENIED;
 
    // Determine whether this message is being processed or not.
    if ((Message->flags & (SMF_RECEIVERBUSY|SMF_RECEIVEDMESSAGE)) != SMF_RECEIVEDMESSAGE)
@@ -2317,20 +2355,9 @@ MsqCleanupThreadMsgs(PTHREADINFO pti)
 
       ERR("Thread Cleanup Sent Messages %p\n",CurrentSentMessage);
 
-      /* wake the sender's thread */
-      if (CurrentSentMessage->pkCompletionEvent != NULL)
-      {
-         KeSetEvent(CurrentSentMessage->pkCompletionEvent, IO_NO_INCREMENT, FALSE);
-      }
-
-      if (CurrentSentMessage->HasPackedLParam)
-      {
-         if (CurrentSentMessage->Msg.lParam)
-            ExFreePool((PVOID)CurrentSentMessage->Msg.lParam);
-      }
-
-      /* free the message */
-      FreeUserMessage(CurrentSentMessage);
+      RemoveEntryList(&CurrentSentMessage->ListEntry);
+      InsertTailList(&usmList, &CurrentSentMessage->ListEntry);
+      MsqAbandonSentMessage(CurrentSentMessage);
    }
 
    // Process Trouble Message List
@@ -2346,14 +2373,7 @@ MsqCleanupThreadMsgs(PTHREADINFO pti)
 
          if ( pti == CurrentSentMessage->ptiReceiver )
          {
-            if (CurrentSentMessage->HasPackedLParam)
-            {
-               if (CurrentSentMessage->Msg.lParam)
-                  ExFreePool((PVOID)CurrentSentMessage->Msg.lParam);
-            }
-
-            /* free the message */
-            FreeUserMessage(CurrentSentMessage);
+            MsqAbandonSentMessage(CurrentSentMessage);
          }
          else if ( pti == CurrentSentMessage->ptiSender ||
                    pti == CurrentSentMessage->ptiCallBackSender )

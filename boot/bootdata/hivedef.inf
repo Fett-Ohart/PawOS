@@ -1926,6 +1926,9 @@ HKCU,"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",,0x00000012
 ; Keyboard layout switcher
 HKCU,"SOFTWARE\Microsoft\Windows\CurrentVersion\Run","kbswitch.exe",0x00020002,"%SystemRoot%\system32\kbswitch.exe"
 
+; PawOS Kit: the search box and other small comforts
+HKCU,"SOFTWARE\Microsoft\Windows\CurrentVersion\Run","pawkit.exe",0x00020002,"%SystemRoot%\system32\pawkit.exe"
+
 HKCU,"SOFTWARE\Microsoft\Windows NT",,0x00000012
 HKCU,"SOFTWARE\Microsoft\Windows NT\CurrentVersion",,0x00000012
 HKCU,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Devices","Dummy Printer On LPT1",2,"winspool,LPT1:"

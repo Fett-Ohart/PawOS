@@ -1987,6 +1987,7 @@ IntStretchWallpaper(
         if (hNewBitmap)
         {
             HBITMAP hOldBitmap1, hOldBitmap2;
+            INT iOldMode;
 
             hOldBitmap1 = NtGdiSelectBitmap(hSystemBM, hNewBitmap);
             hOldBitmap2 = NtGdiSelectBitmap(hWallpaperDC, hBitmap);
@@ -1997,7 +1998,10 @@ IntStretchWallpaper(
              * and then simply blit the result to an ouput hDC
              * to show the bitmap on the desktop.
              * Fixes improper wallpaper painting.
+             * HALFTONE mixes the pixels of a bigger picture; the default mode
+             * combines their bits, which leaves specks.
              */
+            iOldMode = GreSetStretchBltMode(hSystemBM, HALFTONE);
             NtGdiStretchBlt(hSystemBM,
                             ptDst.x,
                             ptDst.y,
@@ -2010,6 +2014,7 @@ IntStretchWallpaper(
                             szSrc.cy,
                             SRCCOPY,
                             0);
+            GreSetStretchBltMode(hSystemBM, iOldMode);
 
             NtGdiSelectBitmap(hSystemBM, hOldBitmap1);
             NtGdiSelectBitmap(hWallpaperDC, hOldBitmap2);

@@ -478,6 +478,18 @@ KiAcquirePrcbLock(IN PKPRCB Prcb)
 }
 
 //
+// This routine tries once for the PRCB lock of another processor, for a caller
+// that already holds its own and so may not wait for a second one.
+//
+FORCEINLINE
+BOOLEAN
+KiTryToAcquirePrcbLock(IN PKPRCB Prcb)
+{
+    ASSERT(KeGetCurrentIrql() >= DISPATCH_LEVEL);
+    return (Prcb->PrcbLock == 0) && !InterlockedExchange((PLONG)&Prcb->PrcbLock, 1);
+}
+
+//
 // This routine releases the PRCB lock so that other callers can touch
 // volatile PRCB data.
 //
@@ -1369,6 +1381,30 @@ KxUnwaitThreadForEvent(IN PKEVENT Event,
     } while (WaitEntry != WaitList);
 }
 
+#ifdef CONFIG_SMP
+//
+// Wakes a processor that is idle and may run Thread, which Prcb, the current
+// processor, has just queued on its own ready list.
+//
+FORCEINLINE
+VOID
+KiWakeIdleProcessorFor(
+    _In_ PKTHREAD Thread,
+    _In_ PKPRCB Prcb)
+{
+    KAFFINITY IdleSet;
+    ULONG Processor;
+
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    IdleSet = Thread->Affinity.Mask & KiIdleSummary & ~Prcb->SetMember;
+#else
+    IdleSet = Thread->Affinity & KiIdleSummary & ~Prcb->SetMember;
+#endif
+    if (IdleSet && BitScanForwardAffinity(&Processor, IdleSet))
+        KiIpiSend(AFFINITY_MASK(Processor), IPI_DPC);
+}
+#endif
+
 //
 // This routine queues a thread that is ready on the PRCB's ready lists.
 // If this thread cannot currently run on this CPU, then the thread is
@@ -1434,6 +1470,14 @@ KxQueueReadyThread(IN PKTHREAD Thread,
 
         /* Release the PRCB lock */
         KiReleasePrcbLock(Prcb);
+
+#ifdef CONFIG_SMP
+        /* This processor has just chosen to run another thread. Wake a
+         * processor that is idle and may run this one: it takes it from
+         * here (KiStealReadyThread) instead of halting until its next clock
+         * tick, while this one goes on with the other. */
+        KiWakeIdleProcessorFor(Thread, Prcb);
+#endif
     }
     else
     {
@@ -1797,6 +1841,45 @@ KiWriteThreadCycleTime(
     CycleTimePtr->LowPart = NewCycleTimeAsULI.LowPart;
     CycleTimePtr->HighPart = NewCycleTimeAsULI.HighPart;
 #endif
+}
+
+//
+// Runs the current thread on the given processors for a moment, then gives it
+// back the system affinity it had before (KeSetSystemAffinityThreadEx and
+// KeRevertToUserAffinityThreadEx semantics). A plain KeRevertToUserAffinityThread
+// would drop a system affinity the caller set, e.g. the shutdown thread's pin to
+// the boot processor.
+//
+FORCEINLINE
+KAFFINITY
+KiSetSystemAffinityThreadSave(
+    _In_ KAFFINITY Affinity)
+{
+    PKTHREAD Thread = KeGetCurrentThread();
+    KAFFINITY Previous = 0;
+
+    if (Thread->SystemAffinityActive)
+    {
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+        Previous = Thread->Affinity.Mask;
+#else
+        Previous = Thread->Affinity;
+#endif
+    }
+
+    KeSetSystemAffinityThread(Affinity);
+    return Previous;
+}
+
+FORCEINLINE
+VOID
+KiRestoreSystemAffinityThread(
+    _In_ KAFFINITY Previous)
+{
+    if (Previous != 0)
+        KeSetSystemAffinityThread(Previous);
+    else
+        KeRevertToUserAffinityThread();
 }
 
 #ifdef __cplusplus

@@ -335,12 +335,9 @@ USBSTOR_ResetDeviceWorkItemRoutine(
                   (ULONG_PTR)Status,
                   (ULONG_PTR)FDODeviceExtension->ActiveSrb);
 
-    /* The failing transfer's completion path already terminated the SRB and
-     * released the started packet before queuing this asynchronous reset.
-     * Advancing again here races shutdown/removal and calls
-     * IoStartNextPacket on an idle KDEVICE_QUEUE (DeviceQueue->Busy == FALSE),
-     * which asserts in KeRemoveDeviceQueue.  Reset completion only clears the
-     * reset flag; it does not own a packet-queue advancement. */
+    /* Start a request that USBSTOR_StartIo has parked during the reset. This
+     * does nothing if there is none or if another request is active. */
+    USBSTOR_QueueNextRequest(FDODeviceExtension->FunctionalDeviceObject);
 }
 
 VOID

@@ -1466,6 +1466,16 @@ XHCI_AbortTransfer(IN PVOID xhciExtension,
      * event the controller posts for this TD must no longer match anything. */
     TrbCount = XHCI_ForgetPendingTransfer(XhciTransfer);
 
+    if (TrbCount == 0)
+    {
+        KIRQL OldIrql;
+
+        /* Another processor may be completing this transfer right now. Let it
+         * finish, so that USBPORT can see that the transfer was reported. */
+        KeAcquireSpinLock(&XhciExtension->EventRingLock, &OldIrql);
+        KeReleaseSpinLock(&XhciExtension->EventRingLock, OldIrql);
+    }
+
     SlotId = *(PULONG)&XhciEndpoint->FirstTD;
     if (SlotId == 0)
         SlotId = XHCI_GetSlotForDeviceAddress(

@@ -153,7 +153,16 @@ static DMA_OPERATIONS HalpDmaOperations = {
 };
 #endif
 
-#define MAX_MAP_REGISTERS 64
+/*
+ * Upper limit of the shared pool of bounce buffers, in pages. Every running
+ * transfer of every device that can only address 32 bits takes its buffers
+ * here, so the pool has to be able to grow with the number of processors and
+ * devices. Memory is only taken when it is needed.
+ */
+#define MAX_MAP_REGISTERS 2048
+
+/* The pool grows by at least this many pages (64 KB) */
+#define MAP_REGISTER_GROWTH 16
 
 #define TAG_DMA ' AMD'
 
@@ -211,7 +220,9 @@ HalpInitDma(VOID)
      */
     InitializeListHead(&HalpDmaAdapterList);
     KeInitializeSpinLock(&HalpDmaAdapterListLock);
-    KeInitializeEvent(&HalpDmaLock, NotificationEvent, TRUE);
+    /* An auto-reset event: a notification event never resets, so every
+     * waiter passed it and growths / adapter creation ran concurrently. */
+    KeInitializeEvent(&HalpDmaLock, SynchronizationEvent, TRUE);
     HalpMasterAdapter = HalpDmaAllocateMasterAdapter();
 
     /*
@@ -789,16 +800,6 @@ HalGetAdapter(IN PDEVICE_DESCRIPTION DeviceDescription,
          */
         MapRegisters = BYTES_TO_PAGES(MaximumLength) + 1;
         if (MapRegisters > 16) MapRegisters = 16;
-
-        /* INSTRUMENTATION: report the map-register clamp for busmaster adapters */
-        DPRINT1("HALDMA-ADP: MaxLen=0x%lx Master=%u SG=%u Dma64=%u Iface=%u -> MapRegisters=%lu%s\n",
-                MaximumLength,
-                DeviceDescription->Master,
-                DeviceDescription->ScatterGather,
-                DeviceDescription->Dma64BitAddresses,
-                DeviceDescription->InterfaceType,
-                MapRegisters,
-                ((BYTES_TO_PAGES(MaximumLength) + 1) > 16) ? " (CLAMPED@16)" : "");
     }
 
     /*
@@ -1295,6 +1296,7 @@ HalCalculateScatterGatherListSize(
 
     UNIMPLEMENTED_ONCE;
 
+    /* A buffer that does not start on a page boundary touches one page more */
     NumberOfMapRegisters = ADDRESS_AND_SIZE_TO_SPAN_PAGES(CurrentVa, Length);
     SgSize = sizeof(SCATTER_GATHER_CONTEXT);
 
@@ -1541,7 +1543,7 @@ HalpGrowMapBufferWorker(IN PVOID DeferredContext)
      */
     KeWaitForSingleObject(&HalpDmaLock, Executive, KernelMode, FALSE, NULL);
     Succeeded = HalpGrowMapBuffers(WorkItem->AdapterObject->MasterAdapter,
-                                   WorkItem->NumberOfMapRegisters << PAGE_SHIFT);
+                                   max(WorkItem->NumberOfMapRegisters, MAP_REGISTER_GROWTH) << PAGE_SHIFT);
     KeSetEvent(&HalpDmaLock, 0, 0);
 
     /*
@@ -1636,6 +1638,17 @@ HalAllocateAdapterChannel(IN PADAPTER_OBJECT AdapterObject,
 
     ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
 
+    /*
+     * A request for more map registers than one transfer may use is refused
+     * whether or not the channel is free: IoFreeAdapterChannel starts the
+     * requests queued on the channel without checking them again.
+     */
+    if ((NumberOfMapRegisters) && (AdapterObject->NeedsMapRegisters) &&
+        (NumberOfMapRegisters > AdapterObject->MapRegistersPerChannel))
+    {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
     /* Set up the wait context block in case we can't run right away. */
     WaitContextBlock->DeviceRoutine = ExecutionRoutine;
     WaitContextBlock->NumberOfMapRegisters = NumberOfMapRegisters;
@@ -1654,13 +1667,6 @@ HalAllocateAdapterChannel(IN PADAPTER_OBJECT AdapterObject,
 
     if ((NumberOfMapRegisters) && (AdapterObject->NeedsMapRegisters))
     {
-        if (NumberOfMapRegisters > AdapterObject->MapRegistersPerChannel)
-        {
-            AdapterObject->NumberOfMapRegisters = 0;
-            IoFreeAdapterChannel(AdapterObject);
-            return STATUS_INSUFFICIENT_RESOURCES;
-        }
-
         /*
          * Get the map registers. This is partly complicated by the fact
          * that new map registers can only be allocated at PASSIVE_LEVEL
@@ -1839,6 +1845,9 @@ IoFreeAdapterChannel(IN PADAPTER_OBJECT AdapterObject)
 
         if ((WaitContextBlock->NumberOfMapRegisters) && (AdapterObject->MasterAdapter))
         {
+            ASSERT(MasterAdapter != NULL);
+            ASSERT(WaitContextBlock->NumberOfMapRegisters <= AdapterObject->MapRegistersPerChannel);
+
             KeAcquireSpinLock(&MasterAdapter->SpinLock, &OldIrql);
 
             if (IsListEmpty(&MasterAdapter->AdapterQueue))
@@ -2026,16 +2035,12 @@ IoFreeMapRegisters(IN PADAPTER_OBJECT AdapterObject,
                 /* fall through */
 
             case DeallocateObject:
-                if (AdapterObject->NumberOfMapRegisters)
-                {
-                    KeAcquireSpinLock(&MasterAdapter->SpinLock, &OldIrql);
-                    RtlClearBits(MasterAdapter->MapRegisters,
-                                 (ULONG)(AdapterObject->MapRegisterBase -
-                                         MasterAdapter->MapRegisterBase),
-                                 AdapterObject->NumberOfMapRegisters);
-                    KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
-                }
-
+                /*
+                 * IoFreeAdapterChannel frees AdapterObject->NumberOfMapRegisters
+                 * itself.  Clearing them here as well freed the grant twice: a
+                 * second RtlClearBits after another adapter had been given the
+                 * same bits left two transfers sharing the bounce pages.
+                 */
                 IoFreeAdapterChannel(AdapterObject);
                 break;
 
@@ -2048,12 +2053,6 @@ IoFreeMapRegisters(IN PADAPTER_OBJECT AdapterObject,
 
     KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
 }
-
-/* --- INSTRUMENTATION: ASUS USB-read DMA corruption hunt (temporary) --- */
-static LONG HalpDbgHiReadEvents = 0;   /* device-reads bouncing a >4GB run */
-static LONG HalpDbgReadFlushes = 0;    /* per-run read flushes seen */
-static LONG HalpDbgOverrunEvents = 0;  /* map-register array overruns caught */
-/* --- end instrumentation --- */
 
 /**
  * @name HalpMapTransferChunkLength
@@ -2124,8 +2123,17 @@ HalpRemainingMapRegisters(IN PADAPTER_OBJECT AdapterObject,
     ULONG Limit = MAXULONG;
     ULONG Offset;
 
-    /* Bound by the grant, when one is on record. */
-    if (AdapterObject->NumberOfMapRegisters != 0)
+    /*
+     * Bound by the grant, when one is on record -- but only for a slave
+     * adapter, which owns one channel and so one grant at a time.  A bus
+     * master can hold several HalAllocateAdapterChannel grants at once
+     * (usbport keeps one per outstanding transfer on a single adapter), and
+     * AdapterObject->NumberOfMapRegisters is whichever was granted last: a
+     * 16-register transfer flushed after a 1-register one was granted was cut
+     * off after one page, leaving the rest of its data in the map buffers.
+     * The master table bound below still keeps every access in range.
+     */
+    if (!AdapterObject->MasterDevice && AdapterObject->NumberOfMapRegisters != 0)
     {
         if (MapRegister >= AdapterObject->NumberOfMapRegisters) return 0;
         Limit = AdapterObject->NumberOfMapRegisters - MapRegister;
@@ -2316,24 +2324,12 @@ IoFlushAdapterBuffers(IN PADAPTER_OBJECT AdapterObject,
                               CurrentVa,
                               Length,
                               FALSE);
-
-            /* INSTRUMENTATION: does the SW_SG (whole-buffer) path handle reads? */
-            {
-                static LONG DbgSgReads = 0;
-                LONG n = InterlockedIncrement(&DbgSgReads);
-                if (n <= 8 || (n % 512) == 0)
-                    DPRINT1("HALDMA-RDSG[%d]: SW_SG whole-buffer read VA=%p len=0x%lx\n",
-                            n, CurrentVa, Length);
-            }
         }
         else
         {
             ULONG_PTR ChunkVa = (ULONG_PTR)CurrentVa;
             ULONG Remaining = Length;
             ULONG MapRegister = 0;
-            /* INSTRUMENTATION tallies for this transfer */
-            ULONG DbgRuns = 0, DbgBounced = 0, DbgHi = 0;
-            ULONGLONG DbgMaxPA = 0;
 
             /*
              * IoMapTransfer decides for every physically contiguous run of the
@@ -2385,17 +2381,9 @@ IoFlushAdapterBuffers(IN PADAPTER_OBJECT AdapterObject,
 
                 PhysicalAddress = HalpMdlPhysicalAddress(Mdl, (PVOID)ChunkVa);
 
-                DbgRuns++;
                 if ((PhysicalAddress.QuadPart + ChunkLength) >
                     HighestAcceptableAddress.QuadPart)
                 {
-                    DbgBounced++;
-                    if (PhysicalAddress.QuadPart >= 0x100000000ULL)
-                    {
-                        DbgHi++;
-                        if (PhysicalAddress.QuadPart > DbgMaxPA) DbgMaxPA = PhysicalAddress.QuadPart;
-                    }
-
                     HalpCopyBufferMap(Mdl,
                                       RealMapRegisterBase + MapRegister,
                                       (PVOID)ChunkVa,
@@ -2408,17 +2396,6 @@ IoFlushAdapterBuffers(IN PADAPTER_OBJECT AdapterObject,
                 MapRegister += BYTES_TO_PAGES(BYTE_OFFSET(ChunkVa) + ChunkLength);
                 ChunkVa += ChunkLength;
                 Remaining -= ChunkLength;
-            }
-
-            /* INSTRUMENTATION: high-PA bounces, rate-limited */
-            InterlockedIncrement(&HalpDbgReadFlushes);
-            if (DbgHi > 0)
-            {
-                LONG nh = InterlockedIncrement(&HalpDbgHiReadEvents);
-                if (nh <= 16 || (nh % 256) == 0)
-                    DPRINT1("HALDMA-RDHI[%d]: VA=%p len=0x%lx runs=%lu bounced=%lu hi(>4G)=%lu maxPA=0x%I64x limit=0x%I64x\n",
-                            nh, CurrentVa, Length, DbgRuns, DbgBounced, DbgHi,
-                            DbgMaxPA, HighestAcceptableAddress.QuadPart);
             }
         }
     }
@@ -2623,8 +2600,7 @@ IoMapTransfer(IN PADAPTER_OBJECT AdapterObject,
             if (!((ULONG_PTR)MapRegisterBase & MAP_BASE_SW_SG) &&
                 (RealMapRegisterBase[Counter].VirtualAddress == NULL))
             {
-                InterlockedIncrement(&HalpDbgOverrunEvents);
-                DPRINT1("HALDMA-OVR(map): Counter=%lu grant=%lu Base=%p has no buffer  <== unbacked map register\n",
+                DPRINT1("IoMapTransfer: map register %lu of %lu at %p has no buffer\n",
                         Counter, AdapterObject->NumberOfMapRegisters, RealMapRegisterBase);
                 ASSERT(FALSE);
                 *Length = 0;

@@ -25,29 +25,6 @@ USBSTOR_QueueInitialize(
 
 VOID
 NTAPI
-USBSTOR_CancelIo(
-    IN  PDEVICE_OBJECT DeviceObject,
-    IN  PIRP Irp)
-{
-    PFDO_DEVICE_EXTENSION FDODeviceExtension;
-
-    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-    ASSERT_IRQL_EQUAL(DISPATCH_LEVEL);
-    ASSERT(FDODeviceExtension->Common.IsFDO);
-
-    // this IRP isn't in our list here
-    // now release the cancel lock
-    IoReleaseCancelSpinLock(Irp->CancelIrql);
-    Irp->IoStatus.Status = STATUS_CANCELLED;
-
-    USBSTOR_QueueTerminateRequest(DeviceObject, Irp);
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-    USBSTOR_QueueNextRequest(DeviceObject);
-}
-
-VOID
-NTAPI
 USBSTOR_Cancel(
     IN  PDEVICE_OBJECT DeviceObject,
     IN  PIRP Irp)
@@ -121,7 +98,9 @@ USBSTOR_QueueAddIrp(
          * X550DP under the burst of SRB_FUNCTION_FLUSH at service start.
          * USBSTOR_QueueTerminateRequest clears ActiveSrb under this same lock,
          * so test, claim and clear are now all serialised by IrpListLock. */
-        OldDriverCancel = IoSetCancelRoutine(Irp, USBSTOR_CancelIo);
+        /* No cancel routine: the caller is about to start this request, and
+         * USBSTOR_StartIo looks at Irp->Cancel itself. */
+        OldDriverCancel = NULL;
         FDODeviceExtension->ActiveSrb = Request;
     }
 
@@ -134,7 +113,7 @@ USBSTOR_QueueAddIrp(
     KeReleaseSpinLockFromDpcLevel(&FDODeviceExtension->IrpListLock);
 
     // check if the irp has already been cancelled
-    if (Irp->Cancel && OldDriverCancel == NULL)
+    if (SrbProcessing && Irp->Cancel && OldDriverCancel == NULL)
     {
         /* Detach the routine before invoking it, exactly as IoCancelIrp does:
          * calling through Irp->CancelRoutine directly left the field set, so
@@ -154,33 +133,6 @@ USBSTOR_QueueAddIrp(
     DPRINT("IrpListFreeze: %lu IrpPendingCount %lu\n", IrpListFreeze, FDODeviceExtension->IrpPendingCount);
 
     return (IrpListFreeze || SrbProcessing);
-}
-
-PIRP
-USBSTOR_RemoveIrp(
-    IN PDEVICE_OBJECT DeviceObject)
-{
-    KIRQL OldLevel;
-    PFDO_DEVICE_EXTENSION FDODeviceExtension;
-    PLIST_ENTRY Entry;
-    PIRP Irp = NULL;
-
-    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-    ASSERT(FDODeviceExtension->Common.IsFDO);
-
-    KeAcquireSpinLock(&FDODeviceExtension->IrpListLock, &OldLevel);
-
-    if (!IsListEmpty(&FDODeviceExtension->IrpListHead))
-    {
-        Entry = RemoveHeadList(&FDODeviceExtension->IrpListHead);
-
-        // get offset to start of irp
-        Irp = (PIRP)CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
-    }
-
-    KeReleaseSpinLock(&FDODeviceExtension->IrpListLock, OldLevel);
-
-    return Irp;
 }
 
 VOID
@@ -265,10 +217,11 @@ USBSTOR_QueueNextRequest(
 
     /* Test, dequeue and claim are one atomic step.  Doing them unlocked let two
      * processors both see ActiveSrb == NULL and both start a request, the same
-     * defect USBSTOR_QueueAddIrp had.  USBSTOR_RemoveIrp is inlined here rather
-     * than called because it takes this same lock.  IoStartPacket is deliberately
-     * left outside: it must not run at DISPATCH_LEVEL under a spinlock. */
-    KeAcquireSpinLock(&FDODeviceExtension->IrpListLock, &OldLevel);
+     * defect USBSTOR_QueueAddIrp had.  The cancel lock is taken first, so that
+     * USBSTOR_Cancel can't unlink a request that was already taken off the list
+     * here. */
+    IoAcquireCancelSpinLock(&OldLevel);
+    KeAcquireSpinLockAtDpcLevel(&FDODeviceExtension->IrpListLock);
 
     // check first if there's already a request pending or the queue is frozen
     Busy = FDODeviceExtension->ActiveSrb != NULL ||
@@ -284,12 +237,14 @@ USBSTOR_QueueNextRequest(
         IoStack = IoGetCurrentIrpStackLocation(Irp);
         Request = (PSCSI_REQUEST_BLOCK)IoStack->Parameters.Others.Argument1;
         ASSERT(Request);
+        IoSetCancelRoutine(Irp, NULL);
 
         // claim it before anyone else can observe an idle queue
         FDODeviceExtension->ActiveSrb = Request;
     }
 
-    KeReleaseSpinLock(&FDODeviceExtension->IrpListLock, OldLevel);
+    KeReleaseSpinLockFromDpcLevel(&FDODeviceExtension->IrpListLock);
+    IoReleaseCancelSpinLock(OldLevel);
 
     if (Busy)
     {
@@ -308,13 +263,31 @@ USBSTOR_QueueNextRequest(
     if (!Irp)
     {
         // no work to do
-        IoStartNextPacket(DeviceObject, TRUE);
         return;
     }
 
     // start next packet
-    IoStartPacket(DeviceObject, Irp, &Request->QueueSortKey, USBSTOR_CancelIo);
-    IoStartNextPacket(DeviceObject, TRUE);
+    USBSTOR_StartRequest(DeviceObject, Irp);
+}
+
+/*
+ * Starts a request whose owner has claimed ActiveSrb. That claim is what lets
+ * only one request run at a time. The queue of the I/O manager (IoStartPacket)
+ * was used on top of it, and with several processors the two disagreed: a new
+ * request that claimed ActiveSrb between USBSTOR_QueueTerminateRequest and
+ * USBSTOR_QueueNextRequest went into the still busy queue, the latter returned
+ * because of the claim, and nobody ever started the request.
+ */
+VOID
+USBSTOR_StartRequest(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp)
+{
+    KIRQL OldIrql;
+
+    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+    USBSTOR_StartIo(DeviceObject, Irp);
+    KeLowerIrql(OldIrql);
 }
 
 VOID
@@ -322,10 +295,7 @@ USBSTOR_QueueRelease(
     IN PDEVICE_OBJECT DeviceObject)
 {
     PFDO_DEVICE_EXTENSION FDODeviceExtension;
-    PIRP Irp;
     KIRQL OldLevel;
-    PIO_STACK_LOCATION IoStack;
-    PSCSI_REQUEST_BLOCK Request;
 
     FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
     ASSERT(FDODeviceExtension->Common.IsFDO);
@@ -337,21 +307,8 @@ USBSTOR_QueueRelease(
 
     KeReleaseSpinLock(&FDODeviceExtension->IrpListLock, OldLevel);
 
-    // grab newest irp
-    Irp = USBSTOR_RemoveIrp(DeviceObject);
-
-    if (!Irp)
-    {
-        return;
-    }
-
-    IoStack = IoGetCurrentIrpStackLocation(Irp);
-    Request = (PSCSI_REQUEST_BLOCK)IoStack->Parameters.Others.Argument1;
-
-    IoStartPacket(DeviceObject,
-                  Irp,
-                  &Request->QueueSortKey,
-                  USBSTOR_CancelIo);
+    // start the oldest irp, unless a request is still active
+    USBSTOR_QueueNextRequest(DeviceObject);
 }
 
 VOID
@@ -433,8 +390,6 @@ USBSTOR_StartIo(
         KeReleaseSpinLockFromDpcLevel(&FDODeviceExtension->IrpListLock);
         IoReleaseCancelSpinLock(OldLevel);
 
-        /* Keep the device queue busy: USBSTOR_QueueNextRequest owns it until
-         * the driver has no work left, and releases it there. */
         return;
     }
 

@@ -379,8 +379,8 @@ HalpAcpiGetTableFromBios(IN PLOADER_PARAMETER_BLOCK LoaderBlock,
     /* Past this point, we assume something was found */
     ASSERT(Header);
 
-    /* How many pages do we need? */
-    PageCount = BYTES_TO_PAGES(Header->Length);
+    /* How many pages do we need? The table can start anywhere in its first page */
+    PageCount = ADDRESS_AND_SIZE_TO_SPAN_PAGES(PhysicalAddress.LowPart, Header->Length);
     if (PageCount != 2)
     {
         /* We assumed two, but this is not the case, free the current mapping */
@@ -459,7 +459,7 @@ HalpAcpiGetTable(IN PLOADER_PARAMETER_BLOCK LoaderBlock,
             BiosCopy = HalpAcpiCopyBiosTable(LoaderBlock, TableAddress);
 
             /* Get the pages, and unmap the BIOS copy */
-            PageCount = BYTES_TO_PAGES(TableAddress->Length);
+            PageCount = ADDRESS_AND_SIZE_TO_SPAN_PAGES(TableAddress, TableAddress->Length);
             if (LoaderBlock)
             {
                 /* Phase 0, use the HAL heap */

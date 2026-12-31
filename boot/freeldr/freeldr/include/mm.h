@@ -66,11 +66,11 @@ typedef struct _FREELDR_MEMORY_DESCRIPTOR
 #define MM_PAGE_SIZE    4096
 #define MM_PAGE_MASK    0xFFF
 #define MM_PAGE_SHIFT    12
-// CORE-20265: Expanded from 0x1FFFFF (8GB) to 0xFFFFFF (64GB).
+// CORE-20265: Expanded from 0x1FFFFF (8GB) to 0x3FFFFFF (256GB).
 // The original 36-bit value (0xFFFFFFFFF = 262TB) produces impractically
-// large page lookup tables. 64GB is sufficient for typical VMs/hardware.
+// large page lookup tables. 256GB was tested in a VM with 128 GB.
 //#define MM_MAX_PAGE        0xFFFFFFFFF /* 36 bits for the PFN */
-#define MM_MAX_PAGE        0xFFFFFF
+#define MM_MAX_PAGE        0x3FFFFFF
 #define MM_MAX_PAGE_LOADER 0x40000 /* amd64 freeldr initially maps 1 GB */
 
 #define MM_SIZE_TO_PAGES(a)  \

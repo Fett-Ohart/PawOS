@@ -1593,6 +1593,7 @@ CcRosInitializeFileCache (
     KIRQL OldIrql;
     BOOLEAN Allocated;
     PROS_SHARED_CACHE_MAP SharedCacheMap;
+    PPRIVATE_CACHE_MAP NewPrivateMap = NULL;
 
     DPRINT("CcRosInitializeFileCache(FileObject 0x%p)\n", FileObject);
 
@@ -1704,7 +1705,13 @@ CcRosInitializeFileCache (
         InsertTailList(&SharedCacheMap->PrivateList, &PrivateMap->PrivateLinks);
         KeReleaseSpinLockFromDpcLevel(&SharedCacheMap->CacheMapLock);
 
-        FileObject->PrivateCacheMap = PrivateMap;
+        /* A file system may look at PrivateCacheMap without any lock to see
+         * whether caching is set up (FatOpenDirectoryFile does), so it must
+         * not be visible to another processor before there is a section. */
+        if (Allocated)
+            NewPrivateMap = PrivateMap;
+        else
+            FileObject->PrivateCacheMap = PrivateMap;
         SharedCacheMap->OpenCount++;
     }
 
@@ -1731,6 +1738,8 @@ CcRosInitializeFileCache (
 
         if (!NT_SUCCESS(Status))
         {
+            if (NewPrivateMap)
+                FileObject->PrivateCacheMap = NewPrivateMap;
             CcRosReleaseFileCache(FileObject);
             return Status;
         }
@@ -1739,6 +1748,8 @@ CcRosInitializeFileCache (
 
         InsertTailList(&CcCleanSharedCacheMapList, &SharedCacheMap->SharedCacheMapLinks);
         SharedCacheMap->Flags &= ~SHARED_CACHE_MAP_IN_CREATION;
+        if (NewPrivateMap)
+            InterlockedExchangePointer(&FileObject->PrivateCacheMap, NewPrivateMap);
 
         if (SharedCacheMap->CreateEvent)
         {

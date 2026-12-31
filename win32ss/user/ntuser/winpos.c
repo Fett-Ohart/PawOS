@@ -3968,8 +3968,33 @@ NtUserIsWindowArranged(HWND hWnd)
 UINT FASTCALL
 IntGetWindowSnapEdge(PWND Wnd)
 {
-    if (Wnd->ExStyle2 & WS_EX2_VERTICALLYMAXIMIZEDLEFT) return HTLEFT;
-    if (Wnd->ExStyle2 & WS_EX2_VERTICALLYMAXIMIZEDRIGHT) return HTRIGHT;
+    UINT Left = Wnd->ExStyle2 & WS_EX2_VERTICALLYMAXIMIZEDLEFT;
+
+    if (!IntIsWindowSnapped(Wnd)) return HTNOWHERE;
+    if (Wnd->ExStyle2 & WS_EX2_PAWSNAPTOP) return Left ? HTTOPLEFT : HTTOPRIGHT;
+    if (Wnd->ExStyle2 & WS_EX2_PAWSNAPBOTTOM) return Left ? HTBOTTOMLEFT : HTBOTTOMRIGHT;
+    return Left ? HTLEFT : HTRIGHT;
+}
+
+/* Where Win+arrow takes a snapped window. HTNOWHERE: back to its own place. HTTOP: maximized. */
+UINT FASTCALL
+IntGetNextSnapEdge(UINT Edge, UINT Key)
+{
+    switch (Edge)
+    {
+    case HTLEFT:
+        return Key == VK_UP ? HTTOPLEFT : Key == VK_DOWN ? HTBOTTOMLEFT : Key == VK_LEFT ? HTLEFT : HTNOWHERE;
+    case HTRIGHT:
+        return Key == VK_UP ? HTTOPRIGHT : Key == VK_DOWN ? HTBOTTOMRIGHT : Key == VK_RIGHT ? HTRIGHT : HTNOWHERE;
+    case HTTOPLEFT:
+        return Key == VK_UP ? HTTOP : Key == VK_DOWN ? HTLEFT : Key == VK_LEFT ? HTLEFT : HTTOPRIGHT;
+    case HTTOPRIGHT:
+        return Key == VK_UP ? HTTOP : Key == VK_DOWN ? HTRIGHT : Key == VK_RIGHT ? HTRIGHT : HTTOPLEFT;
+    case HTBOTTOMLEFT:
+        return Key == VK_UP || Key == VK_LEFT ? HTLEFT : Key == VK_RIGHT ? HTBOTTOMRIGHT : HTNOWHERE;
+    case HTBOTTOMRIGHT:
+        return Key == VK_UP || Key == VK_RIGHT ? HTRIGHT : Key == VK_LEFT ? HTBOTTOMLEFT : HTNOWHERE;
+    }
     return HTNOWHERE;
 }
 
@@ -3984,6 +4009,8 @@ co_IntCalculateSnapPosition(PWND Wnd, UINT Edge, OUT RECT *Pos)
     width = Pos->right - Pos->left;
     width = min(min(max(width / 2, mint.x), maxt.x), width);
     height = Pos->bottom - Pos->top;
+    if (Edge == HTTOPLEFT || Edge == HTTOPRIGHT || Edge == HTBOTTOMLEFT || Edge == HTBOTTOMRIGHT)
+        height = min(max(height / 2, mint.y), height);
     height = min(max(height, mint.y), maxt.y);
 
     switch (Edge)
@@ -3991,9 +4018,17 @@ co_IntCalculateSnapPosition(PWND Wnd, UINT Edge, OUT RECT *Pos)
     case HTTOP: /* Maximized (Calculate RECT snap preview for SC_MOVE) */
         height = min(Pos->bottom - Pos->top, maxs.y);
         break; 
+    case HTBOTTOMLEFT:
+        Pos->top = Pos->bottom - height;
+        /* fall through */
+    case HTTOPLEFT:
     case HTLEFT:
-        Pos->right = width;
+        Pos->right = Pos->left + width;
         break;
+    case HTBOTTOMRIGHT:
+        Pos->top = Pos->bottom - height;
+        /* fall through */
+    case HTTOPRIGHT:
     case HTRIGHT:
         Pos->left = Pos->right - width;
         break;
@@ -4053,7 +4088,8 @@ co_IntSnapWindow(PWND Wnd, UINT Edge)
 VOID FASTCALL
 IntSetSnapEdge(PWND Wnd, UINT Edge)
 {
-    UINT styleMask = WS_EX2_VERTICALLYMAXIMIZEDLEFT | WS_EX2_VERTICALLYMAXIMIZEDRIGHT;
+    UINT styleMask = WS_EX2_VERTICALLYMAXIMIZEDLEFT | WS_EX2_VERTICALLYMAXIMIZEDRIGHT |
+                     WS_EX2_PAWSNAPTOP | WS_EX2_PAWSNAPBOTTOM;
     UINT style = 0;
     switch (Edge)
     {
@@ -4068,6 +4104,18 @@ IntSetSnapEdge(PWND Wnd, UINT Edge)
         break;
     case HTRIGHT:
         style = WS_EX2_VERTICALLYMAXIMIZEDRIGHT;
+        break;
+    case HTTOPLEFT:
+        style = WS_EX2_VERTICALLYMAXIMIZEDLEFT | WS_EX2_PAWSNAPTOP;
+        break;
+    case HTTOPRIGHT:
+        style = WS_EX2_VERTICALLYMAXIMIZEDRIGHT | WS_EX2_PAWSNAPTOP;
+        break;
+    case HTBOTTOMLEFT:
+        style = WS_EX2_VERTICALLYMAXIMIZEDLEFT | WS_EX2_PAWSNAPBOTTOM;
+        break;
+    case HTBOTTOMRIGHT:
+        style = WS_EX2_VERTICALLYMAXIMIZEDRIGHT | WS_EX2_PAWSNAPBOTTOM;
         break;
     default:
         ERR("Unexpected snap edge %#x\n", Edge);

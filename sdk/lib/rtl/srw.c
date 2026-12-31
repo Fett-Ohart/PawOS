@@ -734,7 +734,8 @@ RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
                     StackWaitBlock.SharedWakeChain = &SharedWake;
                     StackWaitBlock.LastSharedWake = &SharedWake;
 
-                    NewValue = (ULONG_PTR)&StackWaitBlock | RTL_SRWLOCK_OWNED | RTL_SRWLOCK_CONTENDED;
+                    NewValue = (ULONG_PTR)&StackWaitBlock | RTL_SRWLOCK_OWNED | RTL_SRWLOCK_CONTENDED |
+                               (CurrentValue & RTL_SRWLOCK_CONTENTION_LOCK);
                     if ((LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
                                                                     (PVOID)NewValue,
                                                                     (PVOID)CurrentValue) == CurrentValue)
@@ -751,7 +752,8 @@ RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
             else
             {
                 /* This is a fast path, we can simply try to set the shared count to 1 */
-                NewValue = (1 << RTL_SRWLOCK_BITS) | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED;
+                NewValue = (1 << RTL_SRWLOCK_BITS) | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED |
+                           (CurrentValue & RTL_SRWLOCK_CONTENTION_LOCK);
 
                 /* The RTL_SRWLOCK_CONTENDED bit should never be set if neither the
                    RTL_SRWLOCK_SHARED nor the RTL_SRWLOCK_OWNED bit is set */
@@ -816,6 +818,10 @@ RtlReleaseSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
                     NewValue = (NewValue << RTL_SRWLOCK_BITS) | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED;
                 }
 
+                /* Only who has set the wait block lock may clear it. If it got
+                   lost here, two threads could hold it at once. */
+                NewValue |= CurrentValue & RTL_SRWLOCK_CONTENTION_LOCK;
+
                 if ((LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
                                                                 (PVOID)NewValue,
                                                                 (PVOID)CurrentValue) == CurrentValue)
@@ -825,10 +831,12 @@ RtlReleaseSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
                 }
             }
         }
-        else
+        else if (!(CurrentValue & RTL_SRWLOCK_CONTENTION_LOCK))
         {
             /* The RTL_SRWLOCK_SHARED bit has to be present now,
-               even in the contended case! */
+               even in the contended case! While somebody holds the wait block
+               lock it may still be missing: RtlpReleaseWaitBlockLockExclusive()
+               wakes us before it publishes the new value. */
             RtlRaiseStatus(STATUS_RESOURCE_NOT_OWNED);
         }
 
@@ -872,7 +880,8 @@ RtlAcquireSRWLockExclusive(IN OUT PRTL_SRWLOCK SRWLock)
                     StackWaitBlock.Wake = 0;
                     StackWaitBlock.WaitState = RTLP_SRWLOCK_WAIT_SPINNING;
 
-                    NewValue = (ULONG_PTR)&StackWaitBlock | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_CONTENDED | RTL_SRWLOCK_OWNED;
+                    NewValue = (ULONG_PTR)&StackWaitBlock | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_CONTENDED | RTL_SRWLOCK_OWNED |
+                               (CurrentValue & RTL_SRWLOCK_CONTENTION_LOCK);
 
                     if ((LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
                                                                     (PVOID)NewValue,
@@ -929,7 +938,8 @@ AddWaitBlock:
                         StackWaitBlock.Wake = 0;
                         StackWaitBlock.WaitState = RTLP_SRWLOCK_WAIT_SPINNING;
 
-                        NewValue = (ULONG_PTR)&StackWaitBlock | RTL_SRWLOCK_OWNED | RTL_SRWLOCK_CONTENDED;
+                        NewValue = (ULONG_PTR)&StackWaitBlock | RTL_SRWLOCK_OWNED | RTL_SRWLOCK_CONTENDED |
+                               (CurrentValue & RTL_SRWLOCK_CONTENTION_LOCK);
                         if ((LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
                                                                         (PVOID)NewValue,
                                                                         (PVOID)CurrentValue) == CurrentValue)

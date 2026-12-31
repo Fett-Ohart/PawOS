@@ -273,6 +273,21 @@ KiIdleSchedule(
     IN PKPRCB Prcb
 );
 
+PKTHREAD
+FASTCALL
+KiIdleTakeNextThread(
+    _In_ PKPRCB Prcb);
+
+BOOLEAN
+FASTCALL
+KiIsThreadReadyElsewhere(
+    _In_ PKPRCB Prcb);
+
+BOOLEAN
+FASTCALL
+KiStealPending(
+    _In_ PKPRCB Prcb);
+
 VOID
 FASTCALL
 KiProcessDeferredReadyList(

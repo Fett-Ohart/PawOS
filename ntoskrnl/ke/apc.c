@@ -361,6 +361,16 @@ KiDeliverApc(IN KPROCESSOR_MODE DeliveryMode,
     /* Clear Kernel APC Pending */
     Thread->ApcState.KernelApcPending = FALSE;
 
+    /*
+     * The checks below run without the APC lock, and a processor may read the
+     * list before the store above is visible to the others. Another processor
+     * could then queue an APC and set the flag in between: we would see the
+     * list still empty, and our store would wipe out the flag. If this thread
+     * goes on to wait before the APC interrupt arrives, nothing would deliver
+     * that APC any more.
+     */
+    KeMemoryBarrier();
+
     /* Check if Special APCs are disabled */
     if (Thread->SpecialApcDisable) goto Quickie;
 
@@ -576,8 +586,16 @@ NTAPI
 KiMoveApcState(PKAPC_STATE OldState,
                PKAPC_STATE NewState)
 {
-    /* Restore backup of Original Environment */
-    RtlCopyMemory(NewState, OldState, KAPC_STATE_ACTUAL_LENGTH);
+    /* Restore backup of Original Environment. The process pointer is copied
+     * in one store: code at raised IRQL reads it at any time on the current
+     * thread (the profile interrupt, for its process's profile list), and a
+     * copy of the whole structure with overlapping unaligned stores, as the
+     * compiler makes of RtlCopyMemory, leaves it half old, half new in
+     * between. The list heads are repaired below. */
+    *(PKPROCESS volatile *)&NewState->Process = OldState->Process;
+    NewState->KernelApcInProgress = OldState->KernelApcInProgress;
+    NewState->KernelApcPending = OldState->KernelApcPending;
+    NewState->UserApcPending = OldState->UserApcPending;
 
     /* Repair Lists */
     RepairList(OldState->ApcListHead, NewState->ApcListHead, KernelMode);
@@ -776,6 +794,7 @@ KeInsertQueueApc(IN PKAPC Apc,
                  IN KPRIORITY PriorityBoost)
 {
     PKTHREAD Thread = Apc->Thread;
+    KPROCESSOR_MODE ApcMode = Apc->ApcMode;
     KLOCK_QUEUE_HANDLE ApcLock;
     BOOLEAN State = TRUE;
     ASSERT_APC(Apc);
@@ -801,9 +820,30 @@ KeInsertQueueApc(IN PKAPC Apc,
         KiInsertQueueApc(Apc, PriorityBoost);
     }
 
-    /* Release the APC lock and return success */
+    /* Release the APC lock */
     KiReleaseApcLockFromSynchLevel(&ApcLock);
     KiExitDispatcher(ApcLock.OldIrql);
+
+    /*
+     * A kernel APC queued to the current thread was requested through a
+     * software interrupt, which should fire as soon as the IRQL drops back
+     * below APC_LEVEL. Some hypervisors (e.g. QEMU with WHPX) do not exit
+     * when the guest lowers CR8, so that interrupt is only injected later.
+     * Callers rely on it having run by now: IoCompleteRequest writes the
+     * caller's IOSB from such an APC, and IopSynchronousCall reads it right
+     * after a non-pending IoCallDriver. Deliver it ourselves if we can.
+     * Do not touch Apc here: once delivered, its storage may be gone.
+     */
+    if (State &&
+        (ApcMode == KernelMode) &&
+        (Thread == KeGetCurrentThread()) &&
+        (KeGetCurrentIrql() == PASSIVE_LEVEL) &&
+        !(Thread->SpecialApcDisable) &&
+        (Thread->ApcState.KernelApcPending))
+    {
+        KiCheckForKernelApcDelivery();
+    }
+
     return State;
 }
 

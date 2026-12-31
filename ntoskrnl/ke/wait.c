@@ -232,6 +232,14 @@ KiExitDispatcher(IN KIRQL OldIrql)
     NextThread = Prcb->NextThread;
     Thread = Prcb->CurrentThread;
 
+    /* Another processor may have taken it since the unlocked check above
+     * (KiStealStandbyThread) */
+    if (NextThread == NULL)
+    {
+        KiReleasePrcbLock(Prcb);
+        goto Quickie;
+    }
+
     /* Set current thread's swap busy to true */
     KiSetThreadSwapBusy(Thread);
 
@@ -346,6 +354,16 @@ KeDelayExecutionThread(IN KPROCESSOR_MODE WaitMode,
         {
             /* Unlock the dispatcher */
             KiReleaseDispatcherLock(Thread->WaitIrql);
+
+            /*
+             * The pending kernel APC is normally delivered by the APC software
+             * interrupt as soon as the IRQL drops. That interrupt may already have
+             * been taken in another thread's context, or arrive late under some
+             * hypervisors (e.g. QEMU with WHPX does not exit when CR8 is lowered),
+             * and then this loop would spin forever without ever delivering it.
+             * Deliver it ourselves.
+             */
+            if (Thread->WaitIrql == PASSIVE_LEVEL) KiCheckForKernelApcDelivery();
         }
         else
         {
@@ -469,6 +487,16 @@ KeWaitForSingleObject(IN PVOID Object,
         {
             /* Unlock the dispatcher */
             KiReleaseDispatcherLock(Thread->WaitIrql);
+
+            /*
+             * The pending kernel APC is normally delivered by the APC software
+             * interrupt as soon as the IRQL drops. That interrupt may already have
+             * been taken in another thread's context, or arrive late under some
+             * hypervisors (e.g. QEMU with WHPX does not exit when CR8 is lowered),
+             * and then this loop would spin forever without ever delivering it.
+             * Deliver it ourselves.
+             */
+            if (Thread->WaitIrql == PASSIVE_LEVEL) KiCheckForKernelApcDelivery();
         }
         else
         {
@@ -676,6 +704,16 @@ KeWaitForMultipleObjects(IN ULONG Count,
         {
             /* Unlock the dispatcher */
             KiReleaseDispatcherLock(Thread->WaitIrql);
+
+            /*
+             * The pending kernel APC is normally delivered by the APC software
+             * interrupt as soon as the IRQL drops. That interrupt may already have
+             * been taken in another thread's context, or arrive late under some
+             * hypervisors (e.g. QEMU with WHPX does not exit when CR8 is lowered),
+             * and then this loop would spin forever without ever delivering it.
+             * Deliver it ourselves.
+             */
+            if (Thread->WaitIrql == PASSIVE_LEVEL) KiCheckForKernelApcDelivery();
         }
         else
         {

@@ -142,6 +142,26 @@ CreateInputDevice(
 }
 
 /*
+ * IntWaitForInputDevice
+ *
+ * The devices are opened for asynchronous access, so a request can be pending. No read
+ * may be active, because it would use the same event.
+ */
+NTSTATUS
+IntWaitForInputDevice(
+    _In_ HANDLE Handle,
+    _In_ PIO_STATUS_BLOCK Iosb,
+    _In_ NTSTATUS Status)
+{
+    if (Status == STATUS_PENDING)
+    {
+        ZwWaitForSingleObject(Handle, FALSE, NULL);
+        Status = Iosb->Status;
+    }
+    return Status;
+}
+
+/*
  * OpenInputDevice
  *
  * Opens input device for asynchronous access
@@ -184,6 +204,7 @@ OpenInputDevice(
                                        NULL, 0,
                                        &DeviceInfo->Keyboard.Attributes,
                                        sizeof(DeviceInfo->Keyboard.Attributes));
+        Status = IntWaitForInputDevice(DeviceInfo->Handle, &DeviceInfo->Iosb, Status);
         if (!NT_SUCCESS(Status))
         {
             ERR("ZwDeviceIoControlFile('%wZ', IOCTL_KEYBOARD_QUERY_ATTRIBUTES) failed with status 0x%08x\n", &DeviceInfo->DeviceName, Status);
@@ -203,6 +224,7 @@ OpenInputDevice(
                                        NULL, 0,
                                        &DeviceInfo->Mouse.Attributes,
                                        sizeof(DeviceInfo->Mouse.Attributes));
+        Status = IntWaitForInputDevice(DeviceInfo->Handle, &DeviceInfo->Iosb, Status);
         if (!NT_SUCCESS(Status))
         {
             ERR("ZwDeviceIoControlFile('%wZ', IOCTL_MOUSE_QUERY_ATTRIBUTES) failed with status 0x%08x\n", &DeviceInfo->DeviceName, Status);
@@ -217,9 +239,21 @@ VOID
 CloseInputDevice(
     _In_ PINPUT_DEVICE_INFO DeviceInfo)
 {
-    ASSERT(DeviceInfo->Handle);
-    (void)ZwCancelIoFile(DeviceInfo->Handle, &DeviceInfo->Iosb);
-    ObCloseHandle(DeviceInfo->Handle, KernelMode);
+    HANDLE Handle = DeviceInfo->Handle;
+    IO_STATUS_BLOCK Iosb; /* Not the one of the read, which would look successful */
+
+    /* The device could not be opened */
+    if (!Handle)
+        return;
+
+    /* The cancelled read still calls RITReadApc, which needs DeviceInfo. The call
+     * comes before ZwCancelIoFile returns, unless this thread disabled its APCs. */
+    ASSERT(!KeAreApcsDisabled());
+    DeviceInfo->Handle = NULL; /* No new read */
+    (void)ZwCancelIoFile(Handle, &Iosb);
+    ASSERT(!DeviceInfo->ReadActive);
+
+    ObCloseHandle(Handle, KernelMode);
 }
 
 static
@@ -246,6 +280,7 @@ StartReadInputDevice(
     else
         return;
 
+    DeviceInfo->ReadActive = TRUE;
     DeviceInfo->Status = ZwReadFile(
         DeviceInfo->Handle,
         NULL,
@@ -256,6 +291,8 @@ StartReadInputDevice(
         BufferSize,
         &ByteOffset,
         NULL);
+    if (!NT_SUCCESS(DeviceInfo->Status))
+        DeviceInfo->ReadActive = FALSE;
 }
 
 static
@@ -267,7 +304,13 @@ RITReadApc(
 {
     PINPUT_DEVICE_INFO DeviceInfo = ApcContext;
 
-    if (DeviceInfo->Handle && NT_SUCCESS(IoStatusBlock->Status))
+    DeviceInfo->ReadActive = FALSE;
+
+    /* The device is being closed */
+    if (!DeviceInfo->Handle)
+        return;
+
+    if (NT_SUCCESS(IoStatusBlock->Status))
     {
         if (DeviceInfo->DeviceType == RIM_TYPEKEYBOARD)
         {
@@ -427,7 +470,8 @@ ProcessKeyboardUpdates(
 {
     PINPUT_DEVICE_INFO DeviceInfo;
     KEYBOARD_TYPEMATIC_PARAMETERS GlobalTypematic, LocalTypematic;
-    IO_STATUS_BLOCK Iosb;
+    /* Nobody waits for these requests, so they can end after we return */
+    static IO_STATUS_BLOCK Iosb;
     DWORD Updates;
 
     Updates = InterlockedExchange(&gKeyboardFlags, 0);
@@ -592,16 +636,21 @@ RawInputThreadMain(VOID)
         }
     }
 
-    AcquireDeviceInfoListMutex();
-    while (gpInputDeviceInfo)
+    for (;;)
     {
+        AcquireDeviceInfoListMutex();
         DeviceInfo = gpInputDeviceInfo;
-        gpInputDeviceInfo = DeviceInfo->pNextDeviceInfo;
+        if (DeviceInfo)
+            gpInputDeviceInfo = DeviceInfo->pNextDeviceInfo;
+        ReleaseDeviceInfoListMutex();
+
+        if (!DeviceInfo)
+            break;
+
+        /* Not under the mutex, because that disables the APC of the read */
         CloseInputDevice(DeviceInfo);
         ExFreePoolWithTag(DeviceInfo, USERTAG_PNP);
     }
-    gpInputDeviceInfo = NULL;
-    ReleaseDeviceInfoListMutex();
 
     ExDeleteResourceLite(gpDeviceInfoListMutex);
     ExFreePoolWithTag(gpDeviceInfoListMutex, USERTAG_SYSTEM);

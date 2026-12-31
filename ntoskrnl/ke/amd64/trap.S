@@ -15,6 +15,7 @@ EXTERN KiDispatchException:PROC
 EXTERN KeBugCheckWithTf:PROC
 EXTERN MmAccessFault:PROC
 EXTERN KiCheckForUserGsFault:PROC
+EXTERN KiCheckForSListFault:PROC
 EXTERN KiSystemFatalException:PROC
 EXTERN KiNpxNotAvailableFaultHandler:PROC
 EXTERN KiGeneralProtectionFaultHandler:PROC
@@ -482,6 +483,12 @@ FUNC KiPageFault
 
 IntsDisabled:
 
+    /* An interlocked pop may have read an entry that is gone by now */
+    mov rcx, rbp
+    call KiCheckForSListFault
+    test al, al
+    jnz PageFaultReturn
+
     /* Save current IRQL from cr8, lower to APC_LEVEL for page fault handling.
      * Working set locks use KeEnterGuardedRegion which requires IRQL <= APC_LEVEL.
      * Only lower if currently above APC_LEVEL.
@@ -497,7 +504,7 @@ IntsDisabled:
 
     /* Call page fault handler */
     mov ecx, [rbp + KTRAP_FRAME_ErrorCode] // FaultCode
-    // rdx == Address
+    mov rdx, [rbp + KTRAP_FRAME_FaultAddress] // Address
     mov r8b, [rbp + KTRAP_FRAME_SegCs] // Mode
     and r8b, 1
     mov r9, rbp // TrapInformation
@@ -789,6 +796,18 @@ FUNC KiUnexpectedInterrupt
     call KeBugCheckWithTf
     jmp $
 #endif
+
+    /*
+     * End an interrupt that nobody is connected to, as a device can signal a
+     * message before its driver connects it. While its vector stays in service,
+     * the APIC holds back every interrupt of the same or a lower priority. The
+     * vectors below 32 are exceptions; the stub pushes the vector minus 128.
+     */
+    cmp dword ptr [rbp + KTRAP_FRAME_ErrorCode], 32 - 128
+    jl .UnexpectedDone
+    mov dword ptr [APIC_EOI], 0
+
+.UnexpectedDone:
     /* Return */
     ExitTrap TF_SAVE_ALL
 ENDFUNC
@@ -839,10 +858,8 @@ FUNC KiInterruptDispatch
     call KeReleaseSpinLockFromDpcLevel
 #endif
 
-    /* Disable interrupts and go back to old irql */
+    /* Disable interrupts */
     cli
-    movzx rax, byte ptr [rbp + KTRAP_FRAME_PreviousIrql]
-    mov cr8, rax
 
     /* Check for chained interrupts */
     mov rax, [rbx + KINTERRUPT_InterruptListEntry]
@@ -854,12 +871,25 @@ FUNC KiInterruptDispatch
     jmp .DoDispatchInterrupt
 
 .Done:
+    /*
+     * End the interrupt, then go back to the old irql, as the HAL does
+     * (HalEndSystemInterrupt). Lowering the TPR while the vector is still in
+     * service leaves the APIC's processor priority at that vector's level, so
+     * an interrupt the ISR requested at a lower priority, such as the DPC
+     * software interrupt, isn't delivered when the TPR drops. Under KVM
+     * without APICv it then waited for the next timer interrupt, a full tick
+     * after every disk request completed.
+     */
+    mov dword ptr [APIC_EOI], 0
+    movzx rax, byte ptr [rbp + KTRAP_FRAME_PreviousIrql]
+    mov cr8, rax
+
     /* Restore rbx and rsi */
     mov rbx, [rbp + KTRAP_FRAME_Rbx]
     mov rsi, [rbp + KTRAP_FRAME_Rsi]
 
     /* Return */
-    ExitTrap (TF_SAVE_ALL or TF_SEND_EOI)
+    ExitTrap (TF_SAVE_ALL)
 ENDFUNC
 
 EXTERN KiSystemCallHandler:PROC

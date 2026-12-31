@@ -225,6 +225,7 @@ typedef struct _USBPORT_ENDPOINT {
   UCHAR Padded[2];
   LONG LockCounter;
   LONG FlushPendingLock;
+  LONG FlushPendingAgain; // Somebody found FlushPendingLock taken
   /* State */
   ULONG StateLast;
   ULONG StateNext;
@@ -274,6 +275,8 @@ typedef struct _USBPORT_TRANSFER {
   LIST_ENTRY SplitLink; // for splitted transfers
   ULONG Period;
   PUSBPORT_ISO_BLOCK IsoBlockPtr; // pointer on IsoBlock
+  LIST_ENTRY ReportLink; // ReportedTransferList, guarded by DoneTransferSpinLock
+  BOOLEAN IsReported; // an xHCI miniport has finished it, TransferList still has it
   // SgList should be LAST field
   USBPORT_SCATTER_GATHER_LIST SgList; // variable length
   //USBPORT_ISO_BLOCK IsoBlock; // variable length
@@ -346,8 +349,10 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
   /* Transfers */
   LIST_ENTRY MapTransferList;
   KSPIN_LOCK MapTransferSpinLock;
+  ULONG_PTR MapTransferBusy; // The wait context block of the FDO is in use
   LIST_ENTRY DoneTransferList;
   KSPIN_LOCK DoneTransferSpinLock;
+  LIST_ENTRY ReportedTransferList;
   KDPC TransferFlushDpc;
   KSPIN_LOCK FlushTransferSpinLock;
   KSPIN_LOCK FlushPendingTransferSpinLock;
@@ -400,9 +405,9 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
 
   /* Miniport extension should be aligned on 0x100 */
 #ifndef _WIN64
-  ULONG Padded[64];
+  ULONG Padded[61];
 #else
-  ULONG Padded[30];
+  ULONG Padded[24];
 #endif
 
 } USBPORT_DEVICE_EXTENSION, *PUSBPORT_DEVICE_EXTENSION;
