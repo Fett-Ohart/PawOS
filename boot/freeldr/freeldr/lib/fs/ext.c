@@ -101,6 +101,29 @@ BOOLEAN ExtOpenVolume(PEXT_VOLUME_INFO Volume)
 }
 
 /*
+ * A heap block is always smaller than 1 MB, so the block lists of files
+ * above 512 MB get pages of their own.
+ */
+#define EXT_MAX_HEAP_LIST (512 * 1024)
+static ULONG* ExtLargeBlockList = NULL;
+
+static ULONG* ExtAllocateBlockList(ULONG Size)
+{
+    if (Size <= EXT_MAX_HEAP_LIST)
+        return FrLdrTempAlloc(Size, TAG_EXT_BLOCK_LIST);
+
+    ExtLargeBlockList = MmAllocateMemoryWithType(Size, LoaderFirmwareTemporary);
+    return ExtLargeBlockList;
+}
+
+static VOID ExtFreeBlockList(ULONG* BlockList)
+{
+    /* Pages can't be given back, see MmFreeMemory() */
+    if (BlockList != ExtLargeBlockList)
+        FrLdrTempFree(BlockList, TAG_EXT_BLOCK_LIST);
+}
+
+/*
  * ExtOpenFile()
  * Tries to open the file 'name' and returns true or false
  * for success and failure respectively
@@ -134,7 +157,7 @@ PEXT_FILE_INFO ExtOpenFile(PEXT_VOLUME_INFO Volume, PCSTR FileName)
         {
             if (TempExtFileInfo.FileBlockList != NULL)
             {
-                FrLdrTempFree(TempExtFileInfo.FileBlockList, TAG_EXT_BLOCK_LIST);
+                ExtFreeBlockList(TempExtFileInfo.FileBlockList);
             }
 
             return NULL;
@@ -176,7 +199,7 @@ PEXT_FILE_INFO ExtOpenFile(PEXT_VOLUME_INFO Volume, PCSTR FileName)
 
         if (TempExtFileInfo.FileBlockList != NULL)
         {
-            FrLdrTempFree(TempExtFileInfo.FileBlockList, TAG_EXT_BLOCK_LIST);
+            ExtFreeBlockList(TempExtFileInfo.FileBlockList);
         }
 
         return ExtOpenFile(Volume, FullPath);
@@ -188,7 +211,7 @@ PEXT_FILE_INFO ExtOpenFile(PEXT_VOLUME_INFO Volume, PCSTR FileName)
         {
             if (TempExtFileInfo.FileBlockList != NULL)
             {
-                FrLdrTempFree(TempExtFileInfo.FileBlockList, TAG_EXT_BLOCK_LIST);
+                ExtFreeBlockList(TempExtFileInfo.FileBlockList);
             }
 
             return NULL;
@@ -392,6 +415,7 @@ BOOLEAN ExtReadFileBig(PEXT_FILE_INFO ExtFileInfo, ULONGLONG BytesToRead, ULONGL
     ULONG                OffsetInBlock;
     ULONG                LengthInBlock;
     ULONG                NumberOfBlocks;
+    ULONG                RunLength;
 
     TRACE("ExtReadFileBig() BytesToRead = %d Buffer = 0x%x\n", (ULONG)BytesToRead, Buffer);
 
@@ -524,20 +548,39 @@ BOOLEAN ExtReadFileBig(PEXT_FILE_INFO ExtFileInfo, ULONGLONG BytesToRead, ULONGL
             BlockNumber = ExtFileInfo->FileBlockList[BlockNumberIndex];
 
             //
+            // Blocks that follow each other on the disk are read in one go
+            //
+            RunLength = 1;
+            while (BlockNumber != 0 && RunLength < NumberOfBlocks && RunLength < 256 &&
+                   ExtFileInfo->FileBlockList[BlockNumberIndex + RunLength] == BlockNumber + RunLength)
+            {
+                RunLength++;
+            }
+
+            //
             // Now do the read and update BytesRead, BytesToRead, FilePointer, & Buffer
             //
-            if (!ExtReadBlock(Volume, BlockNumber, Buffer))
+            if (RunLength == 1)
+            {
+                if (!ExtReadBlock(Volume, BlockNumber, Buffer))
+                    return FALSE;
+            }
+            else if (BlockNumber + RunLength > Volume->SuperBlock->BlocksCountLo ||
+                     !ExtReadVolumeSectors(Volume,
+                                           (ULONGLONG)BlockNumber * Volume->BlockSizeInSectors,
+                                           RunLength * Volume->BlockSizeInSectors,
+                                           Buffer))
             {
                 return FALSE;
             }
             if (BytesRead != NULL)
             {
-                *BytesRead += Volume->BlockSizeInBytes;
+                *BytesRead += RunLength * Volume->BlockSizeInBytes;
             }
-            BytesToRead -= Volume->BlockSizeInBytes;
-            ExtFileInfo->FilePointer += Volume->BlockSizeInBytes;
-            Buffer = (PVOID)((ULONG_PTR)Buffer + Volume->BlockSizeInBytes);
-            NumberOfBlocks--;
+            BytesToRead -= RunLength * Volume->BlockSizeInBytes;
+            ExtFileInfo->FilePointer += RunLength * Volume->BlockSizeInBytes;
+            Buffer = (PVOID)((ULONG_PTR)Buffer + RunLength * Volume->BlockSizeInBytes);
+            NumberOfBlocks -= RunLength;
         }
     }
 
@@ -852,7 +895,7 @@ BOOLEAN ExtReadDirectory(PEXT_VOLUME_INFO Volume, ULONG Inode, PVOID* DirectoryB
     //
     if (*DirectoryBuffer == NULL)
     {
-        FrLdrTempFree(DirectoryFileInfo.FileBlockList, TAG_EXT_BLOCK_LIST);
+        ExtFreeBlockList(DirectoryFileInfo.FileBlockList);
         FileSystemError("Out of memory.");
         return FALSE;
     }
@@ -862,11 +905,11 @@ BOOLEAN ExtReadDirectory(PEXT_VOLUME_INFO Volume, ULONG Inode, PVOID* DirectoryB
     {
         FrLdrTempFree(*DirectoryBuffer, TAG_EXT_BUFFER);
         *DirectoryBuffer = NULL;
-        FrLdrTempFree(DirectoryFileInfo.FileBlockList, TAG_EXT_BLOCK_LIST);
+        ExtFreeBlockList(DirectoryFileInfo.FileBlockList);
         return FALSE;
     }
 
-    FrLdrTempFree(DirectoryFileInfo.FileBlockList, TAG_EXT_BLOCK_LIST);
+    ExtFreeBlockList(DirectoryFileInfo.FileBlockList);
     return TRUE;
 }
 
@@ -1059,7 +1102,7 @@ ULONG* ExtReadBlockPointerList(PEXT_VOLUME_INFO Volume, PEXT_INODE Inode)
     BlockCount = (ULONG)(FileSize / Volume->BlockSizeInBytes);
 
     // Allocate the memory for the block list
-    BlockList = FrLdrTempAlloc(BlockCount * sizeof(ULONG), TAG_EXT_BLOCK_LIST);
+    BlockList = ExtAllocateBlockList(BlockCount * sizeof(ULONG));
     if (BlockList == NULL)
     {
         return NULL;
@@ -1075,7 +1118,7 @@ ULONG* ExtReadBlockPointerList(PEXT_VOLUME_INFO Volume, PEXT_INODE Inode)
 
         if (!ExtCopyBlockPointersByExtents(Volume, BlockList, &CurrentBlockInList, BlockCount, &Inode->ExtentHeader))
         {
-            FrLdrTempFree(BlockList, TAG_EXT_BLOCK_LIST);
+            ExtFreeBlockList(BlockList);
             return NULL;
         }
 
@@ -1095,7 +1138,7 @@ ULONG* ExtReadBlockPointerList(PEXT_VOLUME_INFO Volume, PEXT_INODE Inode)
     {
         if (!ExtCopyIndirectBlockPointers(Volume, BlockList, &CurrentBlockInList, BlockCount, Inode->Blocks.IndirectBlock))
         {
-            FrLdrTempFree(BlockList, TAG_EXT_BLOCK_LIST);
+            ExtFreeBlockList(BlockList);
             return NULL;
         }
     }
@@ -1105,7 +1148,7 @@ ULONG* ExtReadBlockPointerList(PEXT_VOLUME_INFO Volume, PEXT_INODE Inode)
     {
         if (!ExtCopyDoubleIndirectBlockPointers(Volume, BlockList, &CurrentBlockInList, BlockCount, Inode->Blocks.DoubleIndirectBlock))
         {
-            FrLdrTempFree(BlockList, TAG_EXT_BLOCK_LIST);
+            ExtFreeBlockList(BlockList);
             return NULL;
         }
     }
@@ -1115,7 +1158,7 @@ ULONG* ExtReadBlockPointerList(PEXT_VOLUME_INFO Volume, PEXT_INODE Inode)
     {
         if (!ExtCopyTripleIndirectBlockPointers(Volume, BlockList, &CurrentBlockInList, BlockCount, Inode->Blocks.TripleIndirectBlock))
         {
-            FrLdrTempFree(BlockList, TAG_EXT_BLOCK_LIST);
+            ExtFreeBlockList(BlockList);
             return NULL;
         }
     }
@@ -1155,6 +1198,11 @@ BOOLEAN ExtCopyBlockPointersByExtents(PEXT_VOLUME_INFO Volume, ULONG* BlockList,
             BOOLEAN SparseExtent = (Extent->Length > EXT4_EXTENT_MAX_LENGTH);
             ULONG Length = SparseExtent ? (Extent->Length - EXT4_EXTENT_MAX_LENGTH) : Extent->Length; 
             ULONG CurrentBlock = SparseExtent ? 0 : Extent->Start;
+
+            // Holes have no extent. The list is zeroed, so just leave them out.
+            if (Extent->Block >= BlockCount)
+                break;
+            *CurrentBlockInList = Extent->Block;
 
             // Copy the pointers to the block list
             while ((*CurrentBlockInList) < BlockCount && Length--)
