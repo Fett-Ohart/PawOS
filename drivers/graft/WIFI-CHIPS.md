@@ -44,6 +44,8 @@ Linux's list of nodes keeps two small pieces of memory after that, once for each
 After the changes to shared files: `lxe1000e` and `lxigb` got an address and pinged, `lxpretend` joined its WPA2 network and pinged. Two cores.
 `lxe1000e` says "MSI interrupt test failed, using legacy interrupt" and then works; whether it said that before wasn't checked.
 
+`tests/start-wifi.c` with the Intel driver on the live desktop: finds the pretend AX200, then can't copy the driver, because the disc is read-only. It needs an installed PawOS; not tried there with these drivers.
+
 **Not tested:** loading firmware into a chip, a scan, joining a network, speed, sleep, two cards at once, more than two cores, 5 and 6 GHz rules, switching a card off while in use.
 
 ## What these drivers needed
