@@ -1787,7 +1787,15 @@ public:
         MESSAGE_HANDLER(WM_GETDLGCODE, OnGetDlgCode)
     END_MSG_MAP()
 
-    BOOL IsOpen() { return m_hWnd && IsWindowVisible(); }
+    /* A window that couldn't be finished for want of memory is gone without a word: forget it, so that a new one is made */
+    BOOL HasWindow()
+    {
+        if (m_hWnd && !::IsWindow(m_hWnd))
+            m_hWnd = NULL;
+        return m_hWnd != NULL;
+    }
+
+    BOOL IsOpen() { return HasWindow() && IsWindowVisible(); }
     BOOL JustClosed() { return m_ClosedAt && GetTickCount() - m_ClosedAt < 300; }
 
     void Hide()
@@ -1806,7 +1814,7 @@ public:
     BOOL Show(ITrayWindow *tray, const RECT &rcButton, UINT edge)
     {
         m_Tray = tray;
-        if (!m_hWnd && !Create(NULL, CWindow::rcDefault))
+        if (!HasWindow() && !Create(NULL, CWindow::rcDefault))
             return FALSE;
 
         HDC hdc = ::GetDC(NULL);

@@ -252,7 +252,10 @@ StartProcess(
  * Waits for the shell, and starts it again if it crashed. Without that a crash
  * (a full memory is enough) leaves an empty screen: no taskbar, no Start menu,
  * and no way back for somebody who doesn't know about Task Manager. A shell
- * that ends in an orderly way, or is ended by the user, stays ended.
+ * that ends in an orderly way (0), or is ended by the user (1), stays ended.
+ *
+ * This is for the live system only, where nobody logged on. Everywhere else
+ * Winlogon does it, with the token of the user (LN_SHELL_EXITED).
  */
 static VOID
 WatchShell(
@@ -286,9 +289,9 @@ WatchShell(
             break;
         }
 
-        /* A crash ends with the exception's code, or with 128 if the
-         * system had to end it */
-        if ((!(ExitCode & 0x80000000) && ExitCode != 128) ||
+        /* A crash ends with the exception's code, with 128 if the system
+         * had to end it, or with 3 after "Abort" in an assertion's box */
+        if (ExitCode == 0 || ExitCode == 1 ||
             ExitCode == 0xC000013A /* Ctrl+C */ ||
             GetSystemMetrics(SM_SHUTTINGDOWN))
         {
@@ -717,8 +720,10 @@ Restart:
             {
                 NotifyLogon();
                 if (bIsLiveCD)
+                {
                     PlayStartSound();
-                WatchShell(pEnvironment);
+                    WatchShell(pEnvironment);
+                }
             }
             if (pEnvironment)
                 DestroyEnvironmentBlock(pEnvironment);

@@ -1627,8 +1627,10 @@ SASWindowProc(
                 }
                 case LN_SHELL_EXITED:
                 {
-                    /* lParam is the exit code */
+                    /* lParam is the exit code. On the live system nobody logged
+                     * on, there is no token: userinit looks after the shell. */
                     if (lParam != 1 &&
+                        Session->UserToken &&
                         Session->LogonState != STATE_LOGGED_OFF &&
                         Session->LogonState != STATE_LOGGED_OFF_SAS)
                     {
