@@ -5,8 +5,9 @@ ordinary adapter: commands on endpoint 0, events on 0x81, data on 0x82 and 0x02,
   chardev-add socket,id=bt1,host=127.0.0.1,port=PORT
   device_add usb-redir,chardev=bt1,id=stick1
 and pulling it out:  device_del stick1
+STICK_IS=realtek: it says it is a Realtek RTL8821C and wants firmware first. STICK=1: say every command and event
 """
-import asyncio, os, struct, time
+import asyncio, hashlib, os, struct, time
 
 HELLO, CONNECT, GONE, RESET, INTERFACES, ENDPOINTS, SET_CONFIG, GET_CONFIG, CONFIG_IS, SET_ALT, GET_ALT, ALT_IS = range(12)
 ISO_START, ISO_STOP, ISO_IS, INT_START, INT_STOP, INT_IS = range(12, 18)
@@ -21,6 +22,8 @@ def endpoint(address, kind, size, interval): return struct.pack('<BBBBHB', 7, 5,
 class Stick:
     """source and sink for Bumble's Controller; packets there are H4: one byte of kind first"""
     def __init__(self, vendor=0x1209, product=0x0001):
+        self.maker = None
+        if os.environ.get('STICK_IS') == 'realtek': vendor, product, self.maker = 0x0BDA, 0xC820, self.realtek
         self.ids = vendor, product
         self.chip = self.w = None
         self.source = self.sink = self
@@ -35,6 +38,21 @@ class Stick:
     def clear(self):
         self.alt, self.configured, self.listening, self.out = [0, 0], 1, False, b''
         self.events, self.data, self.wants, self.end = [], [], [], False
+
+    def realtek(self, op, data):
+        """What a Realtek RTL8821C says before and while it gets its firmware. True: answered here"""
+        if op == 0x1001: answer = struct.pack('<BHBHH', 8, 0xC, 8, 0x5D, 0x8821 if not self.ready else 0x1234)
+        elif op == 0xFC61: answer = {0x38: b'\x21\x88', 0x3A: b'\x0c\0'}.get(data[1], b'\0\0')
+        elif op == 0xFC6D: answer = b'\0'
+        elif op == 0xFC20:
+            if data[0] & 0x7F == 0 and not self.firmware: self.parts = 0
+            self.parts += 1; self.firmware += data[1:]; answer = data[:1]
+            if data[0] & 0x80:
+                self.ready = True
+                self.log(f'stick: got its firmware, {len(self.firmware)} bytes in {self.parts} pieces, sha256 {hashlib.sha256(self.firmware).hexdigest()[:16]}', flush=True)
+        else: return False
+        self.on_packet(b'\x04\x0e' + bytes([4 + len(answer), 1]) + struct.pack('<HB', op, 0) + answer)
+        return True
 
     # Bumble's side
     def set_packet_sink(self, chip): self.chip = chip
@@ -69,7 +87,7 @@ class Stick:
 
     def control(self, number, request, kind, value, index, length, data):
         status, answer = OK, b''
-        if kind == 0x20 and request == 0: self.note('command', data.hex()); self.chip.on_packet(b'\x01' + data); self.count('commands', 1)
+        if kind == 0x20 and request == 0: self.note('command', data.hex()); self.maker and self.maker(struct.unpack_from('<H', data)[0], data[3:]) or self.chip.on_packet(b'\x01' + data); self.count('commands', 1)
         elif kind & 0x80 and request == 6:
             words = {1: 'Paw Test', 2: 'Pretend Bluetooth'}
             what, which = value >> 8, value & 255
@@ -99,7 +117,7 @@ class Stick:
         self.send(INTERFACES, 0, struct.pack('<I', 2) + bytes([0, 1] + [0] * 30) + bytes([0xE0] * 2 + [0] * 30) + bytes([1] * 2 + [0] * 30) * 2)
 
     async def talk(self, r, w):
-        self.w = w; self.long = False; self.clear()
+        self.w = w; self.long = self.ready = False; self.firmware = b''; self.clear()
         self.send(HELLO, 0, b'pawos btstick'.ljust(64, b'\0') + struct.pack('<I', 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6))  # long numbers and lengths: USB 3 controllers want them
         try:
             while True:

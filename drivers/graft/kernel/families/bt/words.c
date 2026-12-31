@@ -18,8 +18,6 @@ int device_move(struct device *d, struct device *to, enum dpm_order o) { return 
 int init_srcu_struct_generic(struct srcu_struct *s) { return 0; } /* all share one waiting room, see sched.c */
 void cleanup_srcu_struct(struct srcu_struct *s) { }
 
-void _raw_write_lock_bh(rwlock_t *l) { _raw_write_lock(l); }
-void _raw_write_unlock_bh(rwlock_t *l) { _raw_write_unlock(l); }
 
 struct uts_namespace init_uts_ns = { .name = { .sysname = "PawOS", .release = "7.4", .machine = "x86_64" } };
 
