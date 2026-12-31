@@ -1,0 +1,11 @@
+# Packs Gutenprint's data into one file: cmake -DFROM=folder -DTO=gutenprint.dat -P bundle.cmake
+file(GLOB_RECURSE NAMES RELATIVE ${FROM} ${FROM}/*.xml)
+list(SORT NAMES)
+file(WRITE ${TO}.tmp "")
+foreach(NAME ${NAMES})
+    file(READ ${FROM}/${NAME} TEXT)
+    file(SIZE ${FROM}/${NAME} SIZE)
+    math(EXPR SIZE "${SIZE} + 1")
+    file(APPEND ${TO}.tmp "${NAME} ${SIZE}\n${TEXT}\n")
+endforeach()
+file(RENAME ${TO}.tmp ${TO})

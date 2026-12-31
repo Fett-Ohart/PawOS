@@ -311,7 +311,10 @@ struct smb2_context *smb2_init_context(void)
                 smb2->salt[i] = random() & 0xff;
         }
 
-        snprintf(smb2->client_guid, 16, "libsmb2-%d", (int)random());
+        for (i = 0; i < SMB2_GUID_SIZE; i++) {
+                /* PawOS: was text with a number in it */
+                smb2->client_guid[i] = random() & 0xff;
+        }
 
         smb2->session_key = NULL;
 
@@ -723,6 +726,21 @@ void *smb2_get_opaque(struct smb2_context *smb2)
 void smb2_set_seal(struct smb2_context *smb2, int val)
 {
         smb2->seal = val;
+}
+
+void smb2_set_seal_if_possible(struct smb2_context *smb2, int val)
+{
+        smb2->seal_if_possible = !!val;
+}
+
+void smb2_get_session_state(struct smb2_context *smb2, int *dialect,
+                            int *is_signed, int *is_sealed, int *is_guest)
+{
+        *dialect = smb2->dialect;
+        *is_signed = smb2->sign && !smb2->seal;
+        *is_sealed = smb2->seal;
+        *is_guest = !!(smb2->session_flags & (SMB2_SESSION_FLAG_IS_GUEST |
+                                              SMB2_SESSION_FLAG_IS_NULL));
 }
 
 void smb2_set_sign(struct smb2_context *smb2, int val)

@@ -10,6 +10,7 @@
  */
 
 #include "precomp.h"
+#include <reactos/pawstrip.h>
 
 #include <winnls.h>
 #include <powrprof.h>
@@ -83,8 +84,8 @@ static VOID InitLogo(HWND hwndDlg)
     ZeroMemory(pImgInfo, sizeof(*pImgInfo));
     ZeroMemory(&bmpi, sizeof(bmpi));
 
-    hLogo = (HBITMAP)LoadImageW(hApplet, MAKEINTRESOURCEW(IDB_ROSBMP), IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
-    hMask = (HBITMAP)LoadImageW(hApplet, MAKEINTRESOURCEW(IDB_ROSMASK), IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
+    hLogo = PawPicture_Load(hApplet, IDB_ROSBMP);
+    hMask = PawPicture_Load(hApplet, IDB_ROSMASK);
 
     if (hLogo == NULL || hMask == NULL)
         goto Cleanup;

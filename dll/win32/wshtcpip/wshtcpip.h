@@ -56,6 +56,8 @@ typedef struct _SOCKET_CONTEXT {
     BOOL NoDelay;
     DWORD Ttl;
     DWORD Tos;
+    DWORD MulticastIf; /* IP_MULTICAST_IF value as given by the caller */
+    DWORD MulticastTtl;
     DWORD UnicastIf;   /* IP_UNICAST_IF value as given by the caller (network byte order) */
 } SOCKET_CONTEXT, *PSOCKET_CONTEXT;
 

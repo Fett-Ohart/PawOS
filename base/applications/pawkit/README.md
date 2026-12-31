@@ -15,6 +15,7 @@ Small comforts, in two programs. All of it is our own code, and none of it goes 
 | The speaker beside the clock | A slider for the whole PC and one for each program that plays something. The light part of each slider dances with how loud it is right now. A click on the picture mutes it, the wheel and the arrow keys work too. |
 | Right-click, "Color tag" | Colored dots on files and folders, seven colors, each with a name of your own if you like. Type a color's name into the search box to see everything that has it. |
 | A folder's View menu, "Columns" | Folders side by side: the way here on the left, what's inside the selected folder or a preview of the file on the right. Click any column to go there; Left and Right step out and in. |
+| Put in a stick, a memory card or a disc | Asks "What do you want PawOS to do?", as XP did. Hold Shift while it goes in to skip that. |
 | Right-click pictures, "Make smaller copies" | Copies with fewer dots in a folder beside them, without the notes a camera hides in photos. |
 
 Dragging a window to an edge or corner, and Win+arrows, work without the kit: that part is in win32k (`IntGetNextSnapEdge`, `GetSnapActivationPoint`). The kit only draws the pink outline that shows where the window will land, so `EdgePlace` in `zones.cpp` has to know the same places.
@@ -22,6 +23,7 @@ Dragging a window to an edge or corner, and Win+arrows, work without the kit: th
 - `pawkit.exe` starts with the user's session (Run key in `boot/bootdata/hivedef.inf`) and owns the keys.
 - `pawpeek.exe` shows the peek window. It is a program of its own, so a broken file can't take the desktop down. The Space key itself is in `dll/win32/shell32/PawPeek.cpp`, which also starts the renaming and the smaller copies; the switch is in Folder Options, View.
 - Once a week `pawkit.exe` starts `pawupdate.exe /quiet`, if the user has turned that on (`updateset.h`). Updates are a program of their own, see `media/pawos/UPDATES.md`.
+- `insert.cpp` notices what goes in and starts `autoplay.exe` for it. How that behaves is in `media/pawos/STICKS-AND-PHONES.md`.
 - `canvas.cpp` also draws the folder tabs. Those belong to the folder windows: `pawtabs.cpp` is the strip and the end of `shellbrowser.cpp` the rest, in `dll/win32/browseui`. shell32 asks for a tab through `sdk/include/reactos/pawtabcmd.h`.
 - Other programs ask for files or open the box through `sdk/include/reactos/pawkit.h`.
 

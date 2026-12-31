@@ -1,0 +1,9 @@
+libwebp 1.6.0, Google's WebP library, BSD licence (COPYING) with a patent grant (PATENTS).
+From https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz
+SHA-256: e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564
+
+PawOS only reads WebP, so only the reading half is here (src/dec, src/demux and what they need), linked into
+windowscodecs.dll. The files are unchanged. Fast SSE2 code is used in 64-bit builds; 32-bit builds use plain C.
+
+Updating: copy the same files from the new release, fix the numbers above and in "media/doc/3rd Party Files.txt".
+WebP has had serious holes (CVE-2023-4863), so new versions matter: pictures come from strangers.

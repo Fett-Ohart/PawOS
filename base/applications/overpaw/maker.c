@@ -62,49 +62,6 @@ static void state(WORKER *w, const char *text)
     LeaveCriticalSection(&Lock);
 }
 
-/* System32 first; some drivers keep the file only in their own folder, beside the driver. Nowhere else. */
-static HMODULE library(const WCHAR *name, int vendor)
-{
-    WCHAR path[MAX_PATH], image[MAX_PATH], key[160], *p;
-    HMODULE dll;
-    HKEY k;
-    int i;
-    UINT n = GetSystemDirectoryW(path, MAX_PATH - 40);
-
-    wsprintfW(path + n, L"\\%s", name);
-    dll = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-    for (i = 0; i < FoundCount && !dll; i++)
-    {
-        DWORD size = sizeof(image) - sizeof(WCHAR), type;
-        if (Found[i].vendor != vendor || Found[i].driver != DRIVER_MAKER)
-            continue;
-        wsprintfW(key, L"SYSTEM\\CurrentControlSet\\Services\\%s", Found[i].service);
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &k) != ERROR_SUCCESS)
-            continue;
-        ZeroMemory(image, sizeof(image));
-        if (RegQueryValueExW(k, L"ImagePath", NULL, &type, (BYTE *)image, &size) == ERROR_SUCCESS)
-        {
-            /* \SystemRoot\System32\DriverStore\FileRepository\...\nvlddmkm.sys, or System32\... */
-            const WCHAR *from = image;
-            if (!_wcsnicmp(from, L"\\SystemRoot\\", 12))
-                from += 12;
-            p = wcsrchr(image, '\\');
-            if (p && !_wcsnicmp(from, L"System32\\", 9) && !wcsstr(from, L".."))
-            {
-                p[0] = 0;
-                n = GetWindowsDirectoryW(path, MAX_PATH - 1);
-                if (n + lstrlenW(from) + lstrlenW(name) + 3 < MAX_PATH)
-                {
-                    wsprintfW(path + n, L"\\%s\\%s", from, name);
-                    dll = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-                }
-            }
-        }
-        RegCloseKey(k);
-    }
-    return dll;
-}
-
 /* ---- NVIDIA ---- */
 
 typedef void *NVDEV;
@@ -155,7 +112,7 @@ static const char *nv_open(NVIDIA *n)
     int (*start)(void), (*all)(void **, int *);
     int got;
 
-    n->dll = library(L"nvml.dll", VENDOR_NVIDIA);
+    n->dll = maker_library(L"nvml.dll", VENDOR_NVIDIA);
     if (!n->dll)
         return "NVIDIA's driver runs, but it didn't bring the part that answers questions (nvml.dll).";
     init = (void *)nv(n, "nvmlInit_v2");
@@ -172,7 +129,7 @@ static const char *nv_open(NVIDIA *n)
         n->driver[0] = 0;
 
     /* NVAPI is only asked for the fan's revolutions, which NVML knows on newer cards alone. */
-    n->api = library(L"nvapi64.dll", VENDOR_NVIDIA);
+    n->api = maker_library(L"nvapi64.dll", VENDOR_NVIDIA);
     n->query = n->api ? (void *)GetProcAddress(n->api, "nvapi_QueryInterface") : NULL;
     if (n->query)
     {
@@ -429,7 +386,7 @@ static const char *amd_open(AMD *a)
     int (*create)(void *, int, void **), (*count)(void *, int *), (*list)(void *, ADLCARD *, int);
     int n = 0;
 
-    a->dll = library(L"atiadlxx.dll", VENDOR_AMD);
+    a->dll = maker_library(L"atiadlxx.dll", VENDOR_AMD);
     if (!a->dll)
         return "AMD's driver runs, but it didn't bring the part that answers questions (atiadlxx.dll).";
     create = (void *)GetProcAddress(a->dll, "ADL2_Main_Control_Create");

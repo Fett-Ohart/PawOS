@@ -85,8 +85,8 @@ InitMetrics(VOID)
     piSysMet[SM_CYBORDER] = 1; // Seems to be hardcoded
     piSysMet[SM_CXFOCUSBORDER] = 1;
     piSysMet[SM_CYFOCUSBORDER] = 1;
-    piSysMet[SM_CXDLGFRAME] = 3;
-    piSysMet[SM_CYDLGFRAME] = 3;
+    piSysMet[SM_CXDLGFRAME] = UserScale(3);
+    piSysMet[SM_CYDLGFRAME] = UserScale(3);
     piSysMet[SM_CXEDGE] = 2;
     piSysMet[SM_CYEDGE] = 2;
     piSysMet[SM_CXFRAME] = piSysMet[SM_CXDLGFRAME] + gspv.ncm.iBorderWidth; // 4
@@ -125,18 +125,18 @@ InitMetrics(VOID)
     piSysMet[SM_CXHTHUMB] = gspv.ncm.iScrollHeight;     // 16;
     piSysMet[SM_CYVSCROLL] = gspv.ncm.iScrollHeight;    // 16
     piSysMet[SM_CXHSCROLL] = gspv.ncm.iScrollHeight;    // 16;
-    piSysMet[SM_CXICON] = 32;
-    piSysMet[SM_CYICON] = 32;
-    piSysMet[SM_CXSMICON] = 16;
-    piSysMet[SM_CYSMICON] = 16;
+    piSysMet[SM_CXICON] = UserScale(32);
+    piSysMet[SM_CYICON] = UserScale(32);
+    piSysMet[SM_CXSMICON] = UserScale(16);
+    piSysMet[SM_CYSMICON] = UserScale(16);
     piSysMet[SM_CXICONSPACING] = gspv.im.iHorzSpacing;  // 64;
     piSysMet[SM_CYICONSPACING] = gspv.im.iVertSpacing;  // 64;
-    piSysMet[SM_CXCURSOR] = 32;
-    piSysMet[SM_CYCURSOR] = 32;
+    piSysMet[SM_CXCURSOR] = UserScale(32);
+    piSysMet[SM_CYCURSOR] = UserScale(32);
     piSysMet[SM_CXMINTRACK] = piSysMet[SM_CXMIN];       // 117
     piSysMet[SM_CYMINTRACK] = piSysMet[SM_CYMIN];       // 27
-    piSysMet[SM_CXDRAG] = 4;
-    piSysMet[SM_CYDRAG] = 4;
+    piSysMet[SM_CXDRAG] = UserScale(4);
+    piSysMet[SM_CYDRAG] = UserScale(4);
     piSysMet[SM_ARRANGE] = gspv.mm.iArrange;            // 8;
 
     /* Menu */
@@ -150,8 +150,8 @@ InitMetrics(VOID)
 
     /* Mouse */
     piSysMet[SM_SWAPBUTTON] = gspv.bMouseBtnSwap ? 1 : 0;
-    piSysMet[SM_CXDOUBLECLK] = gspv.iDblClickWidth;
-    piSysMet[SM_CYDOUBLECLK] = gspv.iDblClickHeight;
+    piSysMet[SM_CXDOUBLECLK] = UserScale(gspv.iDblClickWidth);
+    piSysMet[SM_CYDOUBLECLK] = UserScale(gspv.iDblClickHeight);
 
     /* Version info */
     piSysMet[SM_TABLETPC] = 0;

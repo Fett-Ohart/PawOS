@@ -2512,8 +2512,7 @@ CmpSetVersionData(VOID)
                   ValueData.Buffer,
                   ValueData.Length + sizeof(WCHAR));
 
-#if (VER_PRODUCTMAJORVERSION >= 10)
-    /* The same under the names that Windows 10 added */
+    /* Older name of the same value, many programs read this one */
     RtlInitUnicodeString(&ValueName, L"CurrentBuild");
     NtSetValueKey(CurrentVersionKeyHandle,
                   &ValueName,
@@ -2521,6 +2520,10 @@ CmpSetVersionData(VOID)
                   REG_SZ,
                   ValueData.Buffer,
                   ValueData.Length + sizeof(WCHAR));
+
+#if (VER_PRODUCTMAJORVERSION >= 10)
+    /* Windows 10 has the version as numbers too. Installers (LibreOffice) look here
+     * because the other ways of asking are capped at 6.3 for old programs. */
     Value = VER_PRODUCTMAJORVERSION;
     RtlInitUnicodeString(&ValueName, L"CurrentMajorVersionNumber");
     NtSetValueKey(CurrentVersionKeyHandle, &ValueName, 0, REG_DWORD, &Value, sizeof(Value));

@@ -6,7 +6,7 @@ CAPTION "Keyboard"
 FONT 8, "MS Shell Dlg", 0, 0, 0x0
 BEGIN
     GROUPBOX "StickyKeys", -1, 6, 11, 234, 57
-    LTEXT "Use StickyKeys if you want to use Shift, Ctrl, or Alt key by pressing one key at at time.",
+    LTEXT "Use StickyKeys if you want to use Shift, Ctrl, or Alt key by pressing one key at a time.",
           -1, 12, 20, 222, 29
     AUTOCHECKBOX "&Use StickyKeys", IDC_STICKY_BOX, 12, 49, 126, 14
     PUSHBUTTON "&Settings", IDC_STICKY_BUTTON, 144, 49, 90, 14
@@ -280,8 +280,8 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_CPLSYSTEMNAME "Accessibility"
-    IDS_CPLSYSTEMDESCRIPTION "Customizes accessibility features for your computer."
+    IDS_CPLSYSTEMNAME "Accessibility Options"
+    IDS_CPLSYSTEMDESCRIPTION "Make things easier to see, hear and type."
     IDS_SENTRY_NONE "[None]"
     IDS_SENTRY_TITLE "Flash the titlebar"
     IDS_SENTRY_WINDOW "Flash the active window"

@@ -36,7 +36,7 @@ int OSK_SetImage(int IdDlgItem, int IdResource)
     HWND hWndItem;
 
     hIcon = (HICON)LoadImageW(Globals.hInstance, MAKEINTRESOURCEW(IdResource),
-                              IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+                              IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
     if (hIcon == NULL)
         return FALSE;
 

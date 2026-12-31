@@ -14,6 +14,11 @@
 #define NDEBUG
 #include <debug.h>
 
+/* GLOBALS ********************************************************************/
+
+/* The service manager, in usersrv/register.c */
+extern ULONG_PTR ServicesProcessId;
+
 /* FUNCTIONS ******************************************************************/
 
 static void
@@ -33,6 +38,20 @@ static BOOL
 NotifyGenericProcessForShutdown(IN PCSR_PROCESS CsrProcess,
                                 IN ULONG Flags)
 {
+    /*
+     * The service manager has no console and no window, but it has to hear that
+     * the PC goes off: it tells every service, and they save what they hold.
+     * It registers itself in SrvRegisterServicesProcess().
+     */
+    if ((Flags & EWX_SHUTDOWN) && ServicesProcessId != 0 &&
+        HandleToUlong(CsrProcess->ClientId.UniqueProcess) == ServicesProcessId)
+    {
+        ConSrvConsoleCtrlEventTimeout(CTRL_SHUTDOWN_EVENT,
+                                      ConsoleGetPerProcessData(CsrProcess),
+                                      ShutdownSettings.WaitToKillServiceTimeout);
+        return TRUE;
+    }
+
     /* FIXME: Implement the generic process shutdown handler */
     UNIMPLEMENTED_ONCE;
 

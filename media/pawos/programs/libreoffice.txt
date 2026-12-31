@@ -1,0 +1,13 @@
+[Section]
+Name = LibreOffice
+Version = 26.8.4
+License = MPL
+Description = Letters, tables and presentations. Opens and saves Word, Excel and PowerPoint files.
+Category = 6
+URLSite = https://www.libreoffice.org/
+Icon = libreoffice.ico
+
+[Section.amd64]
+URLDownload = https://download.documentfoundation.org/libreoffice/stable/26.8.4/win/x86_64/LibreOffice_26.8.4_Win_x86-64.msi
+SHA1 = 856b3153370fe3e1f10d0c813a9214d5850791d2
+SizeBytes = 376360960

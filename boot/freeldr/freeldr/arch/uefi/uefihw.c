@@ -481,6 +481,7 @@ DetectDisplayController(
     PCM_PARTIAL_RESOURCE_LIST PartialResourceList;
     PCM_PARTIAL_RESOURCE_DESCRIPTOR PartialDescriptor;
     PCM_FRAMEBUF_DEVICE_DATA FramebufData;
+    UCHAR Edid[128];
     ULONG Size;
 
     if (!VramAddress || (VramSize == 0) || !FrameBufferData)
@@ -534,8 +535,9 @@ DetectDisplayController(
                            Size,
                            &ControllerKey);
 
-    // NOTE: Don't add a MonitorPeripheral for now.
-    // We should use EDID data for it.
+    /* PawOS: how big the screen really is */
+    if (UefiVideoGetEdid(Edid))
+        FldrCreateMonitorKey(ControllerKey, Edid, "UEFI Screen");
 }
 
 static

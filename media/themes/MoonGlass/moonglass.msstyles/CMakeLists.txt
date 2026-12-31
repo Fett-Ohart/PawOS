@@ -16,7 +16,9 @@ foreach(_file ${TEXTFILES})
     list(APPEND _converted_files ${_converted_file})
 endforeach()
 
-set_source_files_properties(moonglass.rc PROPERTIES OBJECT_DEPENDS "${_converted_files}")
+# the pictures for 125 % and more, see dll/win32/uxtheme/art.c
+file(GLOB ART ${CMAKE_CURRENT_SOURCE_DIR}/art/*.bin)
+set_source_files_properties(moonglass.rc PROPERTIES OBJECT_DEPENDS "${_converted_files};${ART}")
 add_library(moonglass.msstyles MODULE moonglass.rc)
 set_module_type(moonglass.msstyles module)
 add_dependencies(moonglass.msstyles xdk)

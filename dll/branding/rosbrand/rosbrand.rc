@@ -8,4 +8,6 @@
 
 /* Resources */
 IDB_BRAND_BANNER     BITMAP "resources/bmp/brand_banner.bmp"
+3100 BITMAP "resources/bmp/brand_bannerx3.bmp" /* IDB_BRAND_BANNER at 300% */
 IDB_BRAND_BANNERLINE BITMAP "resources/bmp/brand_bannerline.bmp"
+3101 BITMAP "resources/bmp/brand_bannerlinex3.bmp" /* IDB_BRAND_BANNERLINE at 300% */

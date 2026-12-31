@@ -32,6 +32,7 @@
 
 #define NDEBUG
 #include <debug.h>
+#include <reactos/pawstrip.h>
 
 //DWORD WINAPI
 //CMP_WaitNoPendingInstallEvents(DWORD dwTimeout);
@@ -973,12 +974,8 @@ StatusMessageWindowProc(
                 HMODULE hBrand = LoadLibraryExW(L"rosbrand.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
                 if (hBrand)
                 {
-                    pDlgData->hLogoBitmap = LoadImageW(hBrand,
-                                                       MAKEINTRESOURCEW(IDB_BRAND_BANNER),
-                                                       IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
-                    pDlgData->hBarBitmap = LoadImageW(hBrand,
-                                                      MAKEINTRESOURCEW(IDB_BRAND_BANNERLINE),
-                                                      IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
+                    pDlgData->hLogoBitmap = PawPicture_Load(hBrand, IDB_BRAND_BANNER);
+                    pDlgData->hBarBitmap = PawPicture_Load(hBrand, IDB_BRAND_BANNERLINE);
                 }
 
                 if (pDlgData->hLogoBitmap && pDlgData->hBarBitmap)
@@ -1013,7 +1010,7 @@ StatusMessageWindowProc(
                  * Default rotation bar image width is 413 (same as logo)
                  * We can divide 413 by 7 without remainder
                  */
-                pDlgData->BarCounter = (pDlgData->BarCounter + 7) % pDlgData->BarWidth;
+                pDlgData->BarCounter = (pDlgData->BarCounter + PawStrip_Scale(7)) % pDlgData->BarWidth;
                 InvalidateRect(pDlgData->hWndBarCtrl, NULL, FALSE);
                 UpdateWindow(pDlgData->hWndBarCtrl);
             }

@@ -38,7 +38,7 @@ std::vector<Shelf::TidyLine> TidyTable();
 bool LoadRules();
 
 /* games.cpp. False if some game has no folder of saves yet, so it is worth looking again */
-bool SyncShelves();
+bool SyncShelves(bool *lookAgain);
 Texts ShopFolders();
 std::vector<Shelf::Program> InstalledPrograms();
 

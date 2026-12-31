@@ -1443,7 +1443,7 @@ CreateApplicationWindow(
                               SZ_APP_CLASS,
                               lpAppTitle,
                               WS_DLGFRAME | WS_CAPTION | WS_MINIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_VISIBLE,
-                              0, 0, 300, 315,
+                              0, 0, PawStrip_Scale(300), PawStrip_Scale(315),
                               NULL,
                               LoadMenu(hAppInstance,
                                        MAKEINTRESOURCE(IDM_MAINMENU)),

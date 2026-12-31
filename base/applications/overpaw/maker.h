@@ -30,7 +30,9 @@ extern int FoundCount;
 
 BOOL drivers_look(void);               /* TRUE when something has changed since the last look */
 const char *maker_name(int vendor);    /* "AMD", "NVIDIA" */
-const char *driver_words(const FOUND *d);
+HMODULE maker_library(const WCHAR *name, int vendor); /* a file that the maker's driver brought, or NULL */
+void card_section(WCHAR *section, const FILES *f, int number);
+#define MAKER_SECTION L"Maker%04x %d" /* vendor, bus */
 
 /* ---- maker.c: what the maker's driver tells ---- */
 

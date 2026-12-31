@@ -96,6 +96,17 @@ DrawScrollingBrandingBitmap(
     _Inout_ HBITMAP *BitmapHandle,
     _In_ PDWORD ScrollCounter);
 
+/* welcome.cpp */
+#define WELCOME_OTHER_USER  1000    /* the "Log On" box, for names that aren't shown */
+
+BOOL
+WelcomeIsOn(VOID);
+
+INT
+WelcomeScreen(
+    _Inout_ PGINA_CONTEXT pgContext,
+    _In_ BOOL Locked);
+
 /* lsa.c */
 
 NTSTATUS

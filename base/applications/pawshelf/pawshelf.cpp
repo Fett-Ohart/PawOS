@@ -12,6 +12,8 @@
 
 /* An installer changes many things. Wait until it has been quiet for so long */
 #define QUIET_MS    5000
+#define LOOK_AGAIN_MS       15000
+#define LOOK_AGAIN_TIMES    8
 
 struct Watch
 {
@@ -118,13 +120,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR cmdLine, int)
     if (RegCreateKeyExW(HKEY_CURRENT_USER, TIDY_KEY, 0, NULL, 0, KEY_QUERY_VALUE, NULL, &hKey, NULL) == ERROR_SUCCESS)
         RegCloseKey(hKey);
 
+    bool lookAgain = false;
     if (once)
     {
-        SyncShelves();
+        SyncShelves(&lookAgain);
         return rules ? 0 : 1;
     }
 
-    for (;;)
+    for (INT tries = 0;;)
     {
         /* Watch first and look then, so that nothing slips through in between */
         static const WCHAR installed[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
@@ -145,13 +148,24 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR cmdLine, int)
         WatchFolder(KnownFolder(FOLDERID_SavedGames), TRUE, FILE_NOTIFY_CHANGE_DIR_NAME);
 
         LoadRules();
-        bool complete = SyncShelves();
+        lookAgain = false;
+        bool complete = SyncShelves(&lookAgain);
         SyncPlaced();
         if (complete && s_Watches.size() > others)
             StopWatching(others);
 
-        while (!WaitForChange(INFINITE))
-            ;
+        /* An uninstaller may still be at work: look again a few times, then only when something happens */
+        if (lookAgain && tries < LOOK_AGAIN_TIMES)
+        {
+            tries++;
+            WaitForChange(LOOK_AGAIN_MS);
+        }
+        else
+        {
+            while (!WaitForChange(INFINITE))
+                ;
+            tries = 0;
+        }
         while (WaitForChange(QUIET_MS))
             ;
         StopWatching(0);

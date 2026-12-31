@@ -6,15 +6,24 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+/* libsmb2 takes the challenge and salt of a sign-in from random(). Those have
+ * to be real random numbers: rand() can be guessed from the clock. */
+BOOLEAN NTAPI SystemFunction036(PVOID buffer, ULONG length); /* RtlGenRandom */
+
 void srandom(unsigned int seed)
 {
-    srand(seed);
+    (void)seed;
 }
 
 int random(void)
 {
-    /* rand() is 15-bit on MSVCRT; compose to 31 bits. */
-    return (rand() << 16) ^ (rand() << 1) ^ (rand() & 1);
+    unsigned int value = 0;
+
+    if (!SystemFunction036(&value, sizeof(value))) {
+        /* Better no connection than one that only looks safe */
+        ExitProcess(1);
+    }
+    return (int)(value & 0x7fffffff);
 }
 
 int getlogin_r(char *buf, size_t size)

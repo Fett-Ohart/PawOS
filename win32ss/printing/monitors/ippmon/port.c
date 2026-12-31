@@ -76,6 +76,8 @@ SavePort(PCWSTR pwszName, PCWSTR pwszUuid, const ENDPOINT *pEndpoint)
         RegSetValueExW(hKey, L"UUID", 0, REG_SZ, (PBYTE)pwszUuid, (wcslen(pwszUuid) + 1) * sizeof(WCHAR));
         RegSetValueExW(hKey, L"Host", 0, REG_SZ, (PBYTE)pEndpoint->wszHost, (wcslen(pEndpoint->wszHost) + 1) * sizeof(WCHAR));
         RegSetValueExW(hKey, L"Path", 0, REG_SZ, (PBYTE)pEndpoint->wszPath, (wcslen(pEndpoint->wszPath) + 1) * sizeof(WCHAR));
+        RegSetValueExW(hKey, L"Driver", 0, REG_SZ, (PBYTE)pEndpoint->wszDriver, (wcslen(pEndpoint->wszDriver) + 1) * sizeof(WCHAR));
+        RegSetValueExW(hKey, L"ID", 0, REG_SZ, (PBYTE)pEndpoint->wszId, (wcslen(pEndpoint->wszId) + 1) * sizeof(WCHAR));
         RegSetValueExW(hKey, L"Port", 0, REG_DWORD, (PBYTE)&dwPort, sizeof(dwPort));
         RegSetValueExW(hKey, L"Secure", 0, REG_DWORD, (PBYTE)&dwTls, sizeof(dwTls));
         RegCloseKey(hKey);
@@ -125,6 +127,8 @@ LoadPorts(VOID)
             ReadString(hKey, L"UUID", pPort->wszUuid, _countof(pPort->wszUuid));
             ReadString(hKey, L"Host", pPort->Endpoint.wszHost, _countof(pPort->Endpoint.wszHost));
             ReadString(hKey, L"Path", pPort->Endpoint.wszPath, _countof(pPort->Endpoint.wszPath));
+            ReadString(hKey, L"Driver", pPort->Endpoint.wszDriver, _countof(pPort->Endpoint.wszDriver));
+            ReadString(hKey, L"ID", pPort->Endpoint.wszId, _countof(pPort->Endpoint.wszId));
             pPort->Endpoint.wPort = (WORD)ReadDword(hKey, L"Port");
             pPort->Endpoint.bTls = ReadDword(hKey, L"Secure") != 0;
             InsertTailList(&PortList, &pPort->Entry);

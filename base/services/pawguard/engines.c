@@ -26,6 +26,7 @@ typedef struct _ENGINE
     HANDLE hProcess, hJob;
     HANDLE hRequest, hAnswer;       /* our ends of its input and output */
     HANDLE hAnswered;               /* set by the thread when Answer is new */
+    HANDLE hWake;                   /* set: start it now, its rules are new */
     PG_ENGINE_ANSWER Answer;
     DWORD ProcessId;
     ULONG Rules;
@@ -191,7 +192,8 @@ EngineThread(PVOID Parameter)
 {
     PENGINE Engine = Parameter;
     PG_ENGINE_ANSWER Answer;
-    DWORD cb, dwPause = 2000;
+    HANDLE Wait[2] = { hStop, Engine->hWake };
+    DWORD cb, dwPause = 2000, dwWait;
 
     for (;;)
     {
@@ -228,9 +230,13 @@ EngineThread(PVOID Parameter)
         }
 
         /* Longer and longer pauses, up to ten minutes, for one that doesn't want to start */
-        if (WaitForSingleObject(hStop, dwPause) != WAIT_TIMEOUT)
+        dwWait = WaitForMultipleObjects(2, Wait, FALSE, dwPause);
+        if (dwWait == WAIT_OBJECT_0 + 1)
+            dwPause = 2000;
+        else if (dwWait == WAIT_TIMEOUT)
+            dwPause = min(dwPause * 2, 600000);
+        else
             return 0;
-        dwPause = min(dwPause * 2, 600000);
     }
 }
 
@@ -288,7 +294,8 @@ PgRunHelper(PCWSTR Program, PCWSTR Arguments, BOOL bWeak, HANDLE hStopEvent, DWO
     return dwResult;
 }
 
-/* Its rules are new: its thread sees the end and starts it again */
+/* Its rules are new: its thread sees the end and starts it again. If it isn't running, because
+   there were no rules yet, the thread stops waiting. */
 VOID
 PgReloadEngine(PCWSTR Folder)
 {
@@ -297,10 +304,12 @@ PgReloadEngine(PCWSTR Folder)
     EnterCriticalSection(&AskLock);
     for (i = 0; i < ENGINE_COUNT; i++)
     {
-        if (!Engines[i].hProcess || lstrcmpiW(Engines[i].Folder, Folder))
+        if (lstrcmpiW(Engines[i].Folder, Folder))
             continue;
         InterlockedExchange(&Engines[i].Ready, FALSE);
-        TerminateProcess(Engines[i].hProcess, 1);
+        if (Engines[i].hProcess)
+            TerminateProcess(Engines[i].hProcess, 1);
+        SetEvent(Engines[i].hWake);
     }
     LeaveCriticalSection(&AskLock);
 }
@@ -330,6 +339,7 @@ PgInitEngines(HANDLE hStopEvent, BOOL bLessMemory)
     for (i = 0; i < ENGINE_COUNT; i++)
     {
         Engines[i].hAnswered = CreateEventW(NULL, FALSE, FALSE, NULL);
+        Engines[i].hWake = CreateEventW(NULL, FALSE, FALSE, NULL);
         hThread = CreateThread(NULL, 0, EngineThread, &Engines[i], 0, NULL);
         if (hThread)
             CloseHandle(hThread);

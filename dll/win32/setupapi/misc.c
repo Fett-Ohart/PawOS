@@ -1231,6 +1231,7 @@ BOOL WINAPI SetupUninstallOEMInfW( PCWSTR inf_file, DWORD flags, PVOID reserved 
 
     if (flags & SUOI_FORCEDELETE)
     {
+        SetFileAttributesW( target, FILE_ATTRIBUTE_NORMAL );
         if (!DeleteFileW(target))
             return FALSE;
         SETUP_DeleteDriverPackage(inf_file);

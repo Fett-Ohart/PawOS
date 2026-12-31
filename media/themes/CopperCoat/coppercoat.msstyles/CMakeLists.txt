@@ -1,7 +1,5 @@
 
-if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
-    add_definitions(-DUSE_PNG_IMAGES)
-endif()
+# This theme only has .bmp pictures, so USE_PNG_IMAGES stays off
 
 list(APPEND TEXTFILES
     textfiles/ExtraLargeNormal.INI
@@ -18,7 +16,9 @@ foreach(_file ${TEXTFILES})
     list(APPEND _converted_files ${_converted_file})
 endforeach()
 
-set_source_files_properties(coppercoat.rc PROPERTIES OBJECT_DEPENDS "${_converted_files}")
+# the pictures for 125 % and more, see dll/win32/uxtheme/art.c
+file(GLOB ART ${CMAKE_CURRENT_SOURCE_DIR}/art/*.bin)
+set_source_files_properties(coppercoat.rc PROPERTIES OBJECT_DEPENDS "${_converted_files};${ART}")
 add_library(coppercoat.msstyles MODULE coppercoat.rc)
 set_module_type(coppercoat.msstyles module)
 add_dependencies(coppercoat.msstyles xdk)
