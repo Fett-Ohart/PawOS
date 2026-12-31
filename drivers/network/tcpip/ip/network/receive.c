@@ -188,6 +188,21 @@ ReassembleDatagram(
 
   PAGED_CODE();
 
+  /* Overlapping fragments can disagree about where the datagram ends. None
+     of them may reach beyond the buffer that we are about to allocate. */
+  if (!IPDR->IPv4Header)
+    return FALSE;
+  for (CurrentEntry = IPDR->FragmentListHead.Flink;
+       CurrentEntry != &IPDR->FragmentListHead;
+       CurrentEntry = CurrentEntry->Flink) {
+    Fragment = CONTAINING_RECORD(CurrentEntry, IP_FRAGMENT, ListEntry);
+    if (Fragment->Offset > IPDR->DataSize ||
+        Fragment->Size > IPDR->DataSize - Fragment->Offset) {
+      TI_DbgPrint(MIN_TRACE, ("Fragment reaches beyond the end of its datagram.\n"));
+      return FALSE;
+    }
+  }
+
   TI_DbgPrint(DEBUG_IP, ("Reassembling datagram from IPDR at (0x%X).\n", IPDR));
   TI_DbgPrint(DEBUG_IP, ("IPDR->HeaderSize = %d\n", IPDR->HeaderSize));
   TI_DbgPrint(DEBUG_IP, ("IPDR->DataSize = %d\n", IPDR->DataSize));
@@ -284,8 +299,9 @@ VOID ProcessFragment(
   BOOLEAN OnList;
   PLIST_ENTRY CurrentEntry;
   PIPDATAGRAM_HOLE Hole, NewHole;
-  USHORT FragFirst;
-  USHORT FragLast;
+  UINT FragFirst;
+  UINT FragLast;
+  UINT FragSize;
   BOOLEAN MoreFragments;
   PIPv4_HEADER IPv4Header;
   IP_PACKET Datagram;
@@ -297,7 +313,9 @@ VOID ProcessFragment(
   IPv4Header = (PIPv4_HEADER)IPPacket->Header;
 
   FragFirst     = (WN2H(IPv4Header->FlagsFragOfs) & IPv4_FRAGOFS_MASK) << 3;
-  FragLast      = FragFirst + WN2H(IPv4Header->TotalLength);
+  FragSize      = IPPacket->TotalSize - IPPacket->HeaderSize;
+  /* Last byte that this fragment really brings along */
+  FragLast      = FragFirst + (FragSize ? FragSize - 1 : 0);
   MoreFragments = (WN2H(IPv4Header->FlagsFragOfs) & IPv4_MF_MASK) > 0;
 
   /* Nearly every datagram comes in one piece. It has nothing to wait for, so
@@ -344,13 +362,14 @@ VOID ProcessFragment(
     IPDR->Id         = IPv4Header->Id;
     IPDR->Protocol   = IPv4Header->Protocol;
     IPDR->TimeoutCount = 0;
-    InitializeListHead(&IPDR->FragmentListHead);
-    InitializeListHead(&IPDR->HoleListHead);
-    InsertTailList(&IPDR->HoleListHead, &Hole->ListEntry);
-
+    /* The memory is reused. If the first fragment never comes, these would
+       otherwise still hold what the last datagram left behind. */
     IPDR->IPv4Header = NULL;
     IPDR->HeaderSize = 0;
     IPDR->DataSize = 0;
+    InitializeListHead(&IPDR->FragmentListHead);
+    InitializeListHead(&IPDR->HoleListHead);
+    InsertTailList(&IPDR->HoleListHead, &Hole->ListEntry);
 
     /* Update the reassembly list */
     if (OnList)
@@ -408,7 +427,7 @@ VOID ProcessFragment(
     ExFreeToNPagedLookasideList(&IPHoleList, Hole);
 
     /* If this is the first fragment, save the IP header */
-    if (FragFirst == 0) {
+    if (FragFirst == 0 && !IPDR->IPv4Header) {
         IPDR->IPv4Header = ExAllocatePoolWithTag(NonPagedPool,
                                                  IPPacket->HeaderSize,
                                                  PACKET_BUFFER_TAG);
@@ -591,6 +610,7 @@ VOID IPv4Receive(PIP_INTERFACE IF, PIP_PACKET IPPacket)
     ULONG BytesCopied;
     static volatile LONG IPv4Count = 0;
     LONG ic = InterlockedIncrement(&IPv4Count);
+    UINT PacketLength;
 
     if (ic <= 5)
         DPRINT("TCPIP-IP: IPv4Receive #%ld TotalSize=%lu\n", ic, IPPacket->TotalSize);
@@ -610,7 +630,8 @@ VOID IPv4Receive(PIP_INTERFACE IF, PIP_PACKET IPPacket)
     IPPacket->HeaderSize = (FirstByte & 0x0F) << 2;
     TI_DbgPrint(DEBUG_IP, ("IPPacket->HeaderSize = %d\n", IPPacket->HeaderSize));
 
-    if (IPPacket->HeaderSize > IPv4_MAX_HEADER_SIZE) {
+    if (IPPacket->HeaderSize < sizeof(IPv4_HEADER) ||
+        IPPacket->HeaderSize > IPv4_MAX_HEADER_SIZE) {
         TI_DbgPrint(MIN_TRACE, ("Datagram received with incorrect header size (%d).\n",
 	      IPPacket->HeaderSize));
         /* Discard packet */
@@ -651,6 +672,18 @@ VOID IPv4Receive(PIP_INTERFACE IF, PIP_PACKET IPPacket)
     }
 
     IPPacket->TotalSize = WN2H(((PIPv4_HEADER)IPPacket->Header)->TotalLength);
+
+    /* The length in the header must fit what really arrived */
+    NdisQueryPacketLength(IPPacket->NdisPacket, &PacketLength);
+    if (IPPacket->TotalSize < IPPacket->HeaderSize ||
+        PacketLength < IPPacket->Position ||
+        IPPacket->TotalSize > PacketLength - IPPacket->Position)
+    {
+        TI_DbgPrint(MIN_TRACE, ("Datagram received with incorrect total length (%d).\n",
+                                IPPacket->TotalSize));
+        /* Discard packet */
+        return;
+    }
 
     AddrInitIPv4(&IPPacket->SrcAddr, ((PIPv4_HEADER)IPPacket->Header)->SrcAddr);
     AddrInitIPv4(&IPPacket->DstAddr, ((PIPv4_HEADER)IPPacket->Header)->DstAddr);
