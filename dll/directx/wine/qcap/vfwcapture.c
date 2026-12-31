@@ -24,7 +24,8 @@
 WINE_DEFAULT_DEBUG_CHANNEL(quartz);
 
 #ifdef __REACTOS__
-#define V4L_CALL( func, params ) E_NOTIMPL
+/* See pawcam.c */
+#define V4L_CALL( func, params ) pawcam_ ## func( params )
 #else
 #define V4L_CALL( func, params ) WINE_UNIX_CALL( unix_ ## func, params )
 #endif
@@ -52,6 +53,9 @@ struct vfw_capture
     CRITICAL_SECTION state_cs;
 
     HANDLE thread;
+#ifdef __REACTOS__
+    REFERENCE_TIME start_time;
+#endif
 };
 
 static inline struct vfw_capture *impl_from_strmbase_filter(struct strmbase_filter *iface)
@@ -100,10 +104,8 @@ static void vfw_capture_destroy(struct strmbase_filter *iface)
 
     if (filter->init)
     {
-#ifndef __REACTOS__
         struct destroy_params params = { filter->device };
         V4L_CALL( destroy, &params );
-#endif
     }
 
     if (filter->source.pin.peer)
@@ -141,6 +143,10 @@ static unsigned int get_image_size(struct vfw_capture *filter)
 {
     const VIDEOINFOHEADER *format = (const VIDEOINFOHEADER *)filter->source.pin.mt.pbFormat;
 
+#ifdef __REACTOS__
+    if (format->bmiHeader.biSizeImage)
+        return format->bmiHeader.biSizeImage;
+#endif
     return format->bmiHeader.biWidth * format->bmiHeader.biHeight * format->bmiHeader.biBitCount / 8;
 }
 
@@ -180,16 +186,34 @@ static DWORD WINAPI stream_thread(void *arg)
 
         params.device = filter->device;
         params.data = data;
-#ifndef __REACTOS__
+#ifdef __REACTOS__
+        params.size = min(image_size, IMediaSample_GetSize(sample));
+        params.time = 0;
+        hr = V4L_CALL( read_frame, &params );
+        if (hr != S_OK)
+        {
+            /* S_FALSE: no picture this time, or the camera was switched off */
+            IMediaSample_Release(sample);
+            if (hr == S_FALSE)
+                continue;
+            ERR("The camera is gone, hr %#lx.\n", hr);
+            break;
+        }
+        IMediaSample_SetActualDataLength(sample, params.size);
+        IMediaSample_SetSyncPoint(sample, TRUE);
+        if (params.time)
+        {
+            REFERENCE_TIME start = params.time - filter->start_time, stop;
+            if (start < 0) start = 0;
+            stop = start + ((VIDEOINFOHEADER *)filter->source.pin.mt.pbFormat)->AvgTimePerFrame;
+            IMediaSample_SetTime(sample, &start, &stop);
+        }
+#else
         if (!V4L_CALL( read_frame, &params ))
         {
             IMediaSample_Release(sample);
             break;
         }
-#else
-        ERR("libv4l not implemented: read_frame\n");
-        (void)params;
-        break;
 #endif
 
         hr = IMemInputPin_Receive(filter->source.pMemInputPin, sample);
@@ -234,18 +258,22 @@ static HRESULT vfw_capture_start_stream(struct strmbase_filter *iface, REFERENCE
         return S_OK;
 
     params.device = filter->device;
-#ifndef __REACTOS__
+#ifdef __REACTOS__
+    params.mt = &filter->source.pin.mt;
+    /* Pictures carry the time since the PC started */
+    filter->start_time = pawcam_time();
+    if (filter->filter.clock)
+    {
+        REFERENCE_TIME now;
+        if (SUCCEEDED(IReferenceClock_GetTime(filter->filter.clock, &now)))
+            filter->start_time += time - now;
+    }
+#endif
     if (FAILED(hr = V4L_CALL( start, &params )))
     {
-        ERR("start stream failed.\n");
+        ERR("start stream failed, hr %#lx.\n", hr);
         return hr;
     }
-#else
-        hr = E_NOTIMPL;
-        (void)params;
-        ERR("libv4l not implemented: start\n");
-        return hr;
-#endif
 
     EnterCriticalSection(&filter->state_cs);
     filter->state = State_Running;
@@ -264,6 +292,13 @@ static HRESULT vfw_capture_stop_stream(struct strmbase_filter *iface)
     EnterCriticalSection(&filter->state_cs);
     filter->state = State_Paused;
     LeaveCriticalSection(&filter->state_cs);
+#ifdef __REACTOS__
+    {
+        /* The light goes off, and nobody waits for a picture any more */
+        struct destroy_params params = { filter->device };
+        V4L_CALL( stop, &params );
+    }
+#endif
     return S_OK;
 }
 
@@ -365,13 +400,7 @@ AMStreamConfig_SetFormat(IAMStreamConfig *iface, AM_MEDIA_TYPE *pmt)
 
     params.device = This->device;
     params.mt = pmt;
-#ifndef __REACTOS__
     hr = V4L_CALL( set_format, &params );
-#else
-    hr = E_NOTIMPL;
-    (void)params;
-    ERR("libv4l not implemented: start\n");
-#endif
 
     if (SUCCEEDED(hr) && This->filter.graph && This->source.pin.peer)
     {
@@ -405,13 +434,7 @@ static HRESULT WINAPI AMStreamConfig_GetFormat(IAMStreamConfig *iface, AM_MEDIA_
         if ((format = CoTaskMemAlloc(sizeof(VIDEOINFOHEADER))))
         {
             struct get_format_params params = { filter->device, *mt, format };
-#ifndef __REACTOS__
             V4L_CALL( get_format, &params );
-#else
-            hr = E_NOTIMPL;
-            (void)params;
-            ERR("libv4l not implemented: get_format\n");
-#endif
             (*mt)->cbFormat = sizeof(VIDEOINFOHEADER);
             (*mt)->pbFormat = (BYTE *)format;
             hr = S_OK;
@@ -442,14 +465,7 @@ static HRESULT WINAPI AMStreamConfig_GetNumberOfCapabilities(IAMStreamConfig *if
     if (!count || !size)
         return E_POINTER;
 
-#ifdef __REACTOS__
-        *size = sizeof(VIDEO_STREAM_CONFIG_CAPS);
-        (void)params;
-        ERR("libv4l not implemented: get_caps_count\n");
-#else
-        V4L_CALL( get_caps_count, &params );
-#endif
-    
+    V4L_CALL( get_caps_count, &params );
     *size = sizeof(VIDEO_STREAM_CONFIG_CAPS);
 
     return S_OK;
@@ -467,15 +483,16 @@ static HRESULT WINAPI AMStreamConfig_GetStreamCaps(IAMStreamConfig *iface,
 
     TRACE("filter %p, index %d, pmt %p, vscc %p.\n", filter, index, pmt, vscc);
 
+    V4L_CALL( get_caps_count, &count_params );
 #ifdef __REACTOS__
-        (void)count_params;
-        ERR("libv4l not implemented: get_caps_count\n");
-        *pmt = NULL;
-        return E_NOTIMPL;
+    if (!pmt || !vscc)
+        return E_POINTER;
+    if (index < 0)
+        return E_INVALIDARG;
+    if (index >= count)
 #else
-         V4L_CALL( get_caps_count, &count_params );
-#endif
     if (index > count)
+#endif
         return S_FALSE;
 
     if (!(mt = CoTaskMemAlloc(sizeof(AM_MEDIA_TYPE))))
@@ -492,12 +509,7 @@ static HRESULT WINAPI AMStreamConfig_GetStreamCaps(IAMStreamConfig *iface,
     caps_params.mt     = mt;
     caps_params.format = format;
     caps_params.caps   = (VIDEO_STREAM_CONFIG_CAPS *)vscc;
-#ifdef __REACTOS__
-        (void)caps_params;
-        ERR("libv4l not implemented: get_caps\n");
-#else
-        V4L_CALL( get_caps, &caps_params );
-#endif
+    V4L_CALL( get_caps, &caps_params );
     mt->cbFormat = sizeof(VIDEOINFOHEADER);
     mt->pbFormat = (BYTE *)format;
     *pmt = mt;
@@ -542,13 +554,7 @@ static HRESULT WINAPI AMVideoProcAmp_GetRange(IAMVideoProcAmp *iface, LONG prope
     TRACE("filter %p, property %#lx, min %p, max %p, step %p, default_value %p, flags %p.\n",
             filter, property, min, max, step, default_value, flags);
 
-#ifdef __REACTOS__
-    (void)params;
-    ERR("libv4l not implemented: get_prop_range\n");
-    return E_NOTIMPL;
-#else
     return V4L_CALL( get_prop_range, &params );
-#endif
 }
 
 static HRESULT WINAPI AMVideoProcAmp_Set(IAMVideoProcAmp *iface, LONG property,
@@ -559,13 +565,7 @@ static HRESULT WINAPI AMVideoProcAmp_Set(IAMVideoProcAmp *iface, LONG property,
 
     TRACE("filter %p, property %#lx, value %ld, flags %#lx.\n", filter, property, value, flags);
 
-#ifdef __REACTOS__
-    (void)params;
-    ERR("libv4l not implemented: set_prop\n");
-    return E_NOTIMPL;
-#else
     return V4L_CALL( set_prop, &params );
-#endif
 }
 
 static HRESULT WINAPI AMVideoProcAmp_Get(IAMVideoProcAmp *iface, LONG property,
@@ -576,13 +576,7 @@ static HRESULT WINAPI AMVideoProcAmp_Get(IAMVideoProcAmp *iface, LONG property,
 
     TRACE("filter %p, property %#lx, value %p, flags %p.\n", filter, property, value, flags);
 
-#ifdef __REACTOS__
-    (void)params;
-    ERR("libv4l not implemented: get_prop\n");
-    return E_NOTIMPL;
-#else
     return V4L_CALL( get_prop, &params );
-#endif
 }
 
 static const IAMVideoProcAmpVtbl IAMVideoProcAmp_VTable =
@@ -648,9 +642,14 @@ static HRESULT WINAPI PPB_Load(IPersistPropertyBag *iface, IPropertyBag *bag, IE
     params.index = V_I4(&var);
     params.device = &filter->device;
 #ifdef __REACTOS__
-    (void)params;
-    ERR("libv4l not implemented: create\n");
-    hr = E_NOTIMPL;
+    /* The number changes when another camera is unplugged, the path doesn't */
+    params.path = NULL;
+    V_VT(&var) = VT_BSTR;
+    V_BSTR(&var) = NULL;
+    if (SUCCEEDED(IPropertyBag_Read(bag, L"DevicePath", &var, NULL)))
+        params.path = V_BSTR(&var);
+    hr = V4L_CALL( create, &params );
+    VariantClear(&var);
 #else
     hr = V4L_CALL( create, &params );
 #endif
@@ -767,13 +766,7 @@ static HRESULT source_query_accept(struct strmbase_pin *pin, const AM_MEDIA_TYPE
 
     if (!mt) return E_POINTER;
 
-#ifdef __REACTOS__
-    (void)params;
-    ERR("libv4l not implemented: check_format\n");
-    return E_NOTIMPL;
-#else
     return V4L_CALL( check_format, &params );
-#endif
 }
 
 static HRESULT source_get_media_type(struct strmbase_pin *pin,
@@ -791,14 +784,6 @@ static HRESULT source_get_media_type(struct strmbase_pin *pin,
     params.index  = index;
     params.mt     = mt;
     params.format = format;
-#ifdef __REACTOS__
-    (void)params;
-    ERR("libv4l not implemented: get_media_type\n");
-    hr = E_NOTIMPL;
-    if (TRUE)
-#else
-    if ((hr = V4L_CALL( get_media_type, &params )) != S_OK)
-#endif
     if ((hr = V4L_CALL( get_media_type, &params )) != S_OK)
     {
         CoTaskMemFree(format);
@@ -832,7 +817,11 @@ static HRESULT WINAPI VfwPin_DecideBufferSize(struct strmbase_source *iface,
 
     if (!req_props->cBuffers)
         req_props->cBuffers = 3;
+#ifdef __REACTOS__
+    if (req_props->cbBuffer < get_image_size(filter))
+#else
     if (!req_props->cbBuffer)
+#endif
         req_props->cbBuffer = get_image_size(filter);
     if (!req_props->cbAlign)
         req_props->cbAlign = 1;

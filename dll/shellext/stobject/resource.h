@@ -36,6 +36,19 @@
 #define IDS_VOL_RUN               257
 #define IDS_VOL_MUTED             258
 
+#define IDS_CAMERA_WANTS          350
+#define IDS_CAMERA_ONCE           351
+#define IDS_CAMERA_YES            352
+#define IDS_CAMERA_NO             353
+#define IDS_CAMERA_ON             354
+#define IDS_CAMERA_BLOCKED        355
+#define IDS_CAMERA_CHANGE         356
+#define IDS_CAMERA_OFF            357
+#define IDS_CAMERA_PROGRAMS       358
+#define IDS_CAMERA_SOMEBODY       359
+
+#define IDI_CAMERA                450
+
 #define IDS_KEYS_STICKY           330
 #define IDS_KEYS_MOUSE            331
 #define IDS_KEYS_FILTER           332

@@ -14,6 +14,8 @@
 #include <dbt.h>
 #include <ndisguid.h>
 
+#include <initguid.h>
+#include <drivers/pawcam.h>
 #include <regstr.h>
 #include <undocshell.h>
 #include <shellutils.h>
@@ -29,9 +31,10 @@ const int g_NumIcons = _countof(g_IconHandlers);
 
 SysTrayIconHandlers_t g_StandaloneHandlers[] = {
     { MOUSE_SERVICE_FLAG, MouseKeys_Init, MouseKeys_Shutdown, MouseKeys_Update, MouseKeys_Message },
+    { CAMERA_SERVICE_FLAG, Camera_Init, Camera_Shutdown, Camera_Update, Camera_Message },
 };
 
-CSysTray::CSysTray() : m_hNetDeviceNotify(NULL), dwServicesEnabled(0)
+CSysTray::CSysTray() : m_hNetDeviceNotify(NULL), m_hCameraNotify(NULL), dwServicesEnabled(0)
 {
     wm_SHELLHOOK = RegisterWindowMessageW(L"SHELLHOOK");
 }
@@ -392,6 +395,8 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
         Filter.dbcc_classguid = GUID_DEVINTERFACE_NET;
         m_hNetDeviceNotify = RegisterDeviceNotificationW(hWnd, &Filter,
                                                           DEVICE_NOTIFY_WINDOW_HANDLE);
+        Filter.dbcc_classguid = GUID_DEVINTERFACE_PAWCAM;
+        m_hCameraNotify = RegisterDeviceNotificationW(hWnd, &Filter, DEVICE_NOTIFY_WINDOW_HANDLE);
         GetServicesEnabled();
         InitIcons();
         RegisterShellHookWindow(hWnd);
@@ -437,6 +442,11 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
         {
             UnregisterDeviceNotification(m_hNetDeviceNotify);
             m_hNetDeviceNotify = NULL;
+        }
+        if (m_hCameraNotify)
+        {
+            UnregisterDeviceNotification(m_hCameraNotify);
+            m_hCameraNotify = NULL;
         }
         DeregisterShellHookWindow(hWnd);
         ShutdownIcons();
