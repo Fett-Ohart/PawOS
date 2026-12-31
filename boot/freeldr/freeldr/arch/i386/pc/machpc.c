@@ -1562,9 +1562,59 @@ USHORT  BiosIsVesaSupported(VOID);
 BOOLEAN BiosIsVesaDdcSupported(VOID);
 BOOLEAN BiosVesaReadEdid(VOID);
 
-static VOID
-DetectDisplayController(PCONFIGURATION_COMPONENT_DATA BusKey)
+#ifdef _M_AMD64
+static
+PCM_PARTIAL_RESOURCE_LIST
+PcGetBootFrameBuffer(
+    _Out_ PULONG Size)
 {
+    PCM_PARTIAL_RESOURCE_LIST PartialResourceList;
+    PCM_PARTIAL_RESOURCE_DESCRIPTOR PartialDescriptor;
+    CM_FRAMEBUF_DEVICE_DATA FbData;
+    ULONG VideoMemorySize, FrameBuffer;
+
+    *Size = 0;
+    if (!PcVideoChooseBootMode(&VideoMemorySize, &FrameBuffer, &FbData))
+        return NULL;
+
+    *Size = FIELD_OFFSET(CM_PARTIAL_RESOURCE_LIST, PartialDescriptors[2]) + sizeof(FbData);
+    PartialResourceList = FrLdrHeapAlloc(*Size, TAG_HW_RESOURCE_LIST);
+    if (PartialResourceList == NULL)
+    {
+        ERR("Failed to allocate resource descriptor\n");
+        *Size = 0;
+        return NULL;
+    }
+
+    RtlZeroMemory(PartialResourceList, *Size);
+    PartialResourceList->Version  = 1;
+    PartialResourceList->Revision = 2;
+    PartialResourceList->Count = 2;
+
+    PartialDescriptor = &PartialResourceList->PartialDescriptors[0];
+    PartialDescriptor->Type = CmResourceTypeMemory;
+    PartialDescriptor->ShareDisposition = CmResourceShareDeviceExclusive;
+    PartialDescriptor->Flags = CM_RESOURCE_MEMORY_READ_WRITE;
+    PartialDescriptor->u.Memory.Start.QuadPart = FrameBuffer;
+    PartialDescriptor->u.Memory.Length = VideoMemorySize;
+
+    PartialDescriptor = &PartialResourceList->PartialDescriptors[1];
+    PartialDescriptor->Type = CmResourceTypeDeviceSpecific;
+    PartialDescriptor->ShareDisposition = CmResourceShareUndetermined;
+    PartialDescriptor->u.DeviceSpecificData.DataSize = sizeof(FbData);
+    RtlCopyMemory(PartialDescriptor + 1, &FbData, sizeof(FbData));
+
+    return PartialResourceList;
+}
+#endif
+
+static VOID
+DetectDisplayController(
+    _In_opt_ PCSTR Options,
+    _In_ PCONFIGURATION_COMPONENT_DATA BusKey)
+{
+    PCM_PARTIAL_RESOURCE_LIST PartialResourceList = NULL;
+    ULONG Size = 0;
     PCSTR Identifier;
     PCONFIGURATION_COMPONENT_DATA ControllerKey;
     USHORT VesaVersion;
@@ -1588,6 +1638,12 @@ DetectDisplayController(PCONFIGURATION_COMPONENT_DATA BusKey)
     else
         Identifier = "VGA Display";
 
+#ifdef _M_AMD64
+    /* PawOS: tell the system about the linear framebuffer it will start with */
+    if ((VesaVersion >= 0x0200) && NtLdrGetOption(Options, "HDBOOT"))
+        PartialResourceList = PcGetBootFrameBuffer(&Size);
+#endif
+
     FldrCreateComponentKey(BusKey,
                            ControllerClass,
                            DisplayController,
@@ -1595,8 +1651,8 @@ DetectDisplayController(PCONFIGURATION_COMPONENT_DATA BusKey)
                            0,
                            0xFFFFFFFF,
                            Identifier,
-                           NULL,
-                           0,
+                           PartialResourceList,
+                           Size,
                            &ControllerKey);
 
     /* FIXME: Add display peripheral (monitor) data */
@@ -1663,7 +1719,7 @@ DetectIsaBios(
 #if defined(_M_IX86)
     DetectBusMouse(BusKey);
 #endif
-    DetectDisplayController(BusKey);
+    DetectDisplayController(Options, BusKey);
 
     /* FIXME: Detect more ISA devices */
 }

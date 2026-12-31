@@ -121,6 +121,7 @@ static ULONG BytesPerScanLine = (80 * 2);               /* Number of bytes per s
 static VIDEODISPLAYMODE DisplayMode = VideoTextMode;    /* Current display mode */
 static BOOLEAN VesaVideoMode = FALSE;                   /* Are we using a VESA mode? */
 static SVGA_MODE_INFORMATION VesaVideoModeInformation;  /* Only valid when in VESA mode */
+static USHORT BootVesaMode = 0;                         /* PawOS: VESA mode to start the system with, or 0 */
 static ULONG CurrentMemoryBank = 0;                     /* Currently selected VESA bank */
 
 enum
@@ -1284,9 +1285,112 @@ PcVideoSync(VOID)
     }
 }
 
+#ifdef _M_AMD64
+/*
+ * PawOS: picks the VBE mode for the full color boot animation. It is only set when the
+ * loader is done, by PcVideoPrepareForReactOS(). The screen's own resolution wins if it
+ * isn't too big to animate, else a size that every screen can show.
+ */
+BOOLEAN
+PcVideoChooseBootMode(
+    _Out_ PULONG VideoMemorySize,
+    _Out_ PULONG FrameBuffer,
+    _Out_ PCM_FRAMEBUF_DEVICE_DATA FbData)
+{
+    static USHORT Modes[256];
+    SVGA_MODE_INFORMATION Info;
+    PUCHAR Bios = (PUCHAR)BIOSCALLBUFFER;
+    PUSHORT List;
+    USHORT Version;
+    ULONG i, Count, Pitch, Score, BestScore = 0;
+    ULONG NativeWidth = 0, NativeHeight = 0;
+
+    BootVesaMode = 0;
+    Version = BiosIsVesaSupported();
+    if (Version < 0x0200)
+        return FALSE;
+
+    /* The VBE information is still in the buffer: the memory size in 64 KB blocks,
+     * and the real mode pointer to the mode list, that may be in the buffer as well */
+    *VideoMemorySize = *(USHORT UNALIGNED*)(Bios + 18) * 64 * 1024;
+    List = (PUSHORT)((ULONG_PTR)*(USHORT UNALIGNED*)(Bios + 16) * 16 + *(USHORT UNALIGNED*)(Bios + 14));
+    for (Count = 0; (Count < RTL_NUMBER_OF(Modes)) && (List[Count] != 0xFFFF); ++Count)
+        Modes[Count] = List[Count];
+
+    /* The first detailed timing of the EDID is the screen's own resolution */
+    if (BiosIsVesaDdcSupported() && BiosVesaReadEdid() && (Bios[54] || Bios[55]))
+    {
+        NativeWidth  = Bios[56] | ((Bios[58] & 0xF0) << 4);
+        NativeHeight = Bios[59] | ((Bios[61] & 0xF0) << 4);
+    }
+
+    for (i = 0; i < Count; ++i)
+    {
+        /* It has to be supported, in color, a graphics mode and have a linear framebuffer */
+        if (!PcVideoVesaGetSVGAModeInformation(Modes[i], &Info) ||
+            ((Info.ModeAttributes & 0x99) != 0x99) ||
+            (Info.BitsPerPixel != 32) || !Info.LinearVideoBufferAddress ||
+            (Info.RedMaskPosition != 16) || (Info.GreenMaskPosition != 8) || (Info.BlueMaskPosition != 0))
+        {
+            continue;
+        }
+
+        if ((Info.WidthInPixels == NativeWidth) && (Info.HeightInPixels == NativeHeight) &&
+            (NativeWidth >= 640) && (NativeHeight >= 480) &&
+            (NativeWidth <= 1920) && (NativeHeight <= 1200))
+            Score = 4;
+        else if ((Info.WidthInPixels == 1024) && (Info.HeightInPixels == 768))
+            Score = 3;
+        else if ((Info.WidthInPixels == 800) && (Info.HeightInPixels == 600))
+            Score = 2;
+        else if ((Info.WidthInPixels == 640) && (Info.HeightInPixels == 480))
+            Score = 1;
+        else
+            continue;
+
+        if (Score <= BestScore)
+            continue;
+
+        Pitch = Info.BytesPerScanLine;
+        if ((Version >= 0x0300) && Info.LinearBytesPerScanLine)
+            Pitch = Info.LinearBytesPerScanLine;
+
+        BestScore = Score;
+        BootVesaMode = Modes[i];
+        *FrameBuffer = Info.LinearVideoBufferAddress;
+
+        RtlZeroMemory(FbData, sizeof(*FbData));
+        FbData->Version  = 1;
+        FbData->Revision = 3;
+        FbData->ScreenWidth  = Info.WidthInPixels;
+        FbData->ScreenHeight = Info.HeightInPixels;
+        FbData->PixelsPerScanLine = Pitch / 4;
+        FbData->BitsPerPixel = 32;
+        FbData->PixelMasks.RedMask   = 0x00FF0000;
+        FbData->PixelMasks.GreenMask = 0x0000FF00;
+        FbData->PixelMasks.BlueMask  = 0x000000FF;
+        FbData->PixelMasks.ReservedMask = 0xFF000000;
+        *VideoMemorySize = max(*VideoMemorySize, Pitch * Info.HeightInPixels);
+    }
+
+    TRACE("Boot video mode 0x%x\n", BootVesaMode);
+    return (BestScore != 0);
+}
+#endif
+
 VOID
 PcVideoPrepareForReactOS(VOID)
 {
+#ifdef _M_AMD64
+    /* 0x4000: use the linear framebuffer */
+    if (BootVesaMode)
+    {
+        if (PcVideoSetBiosVesaMode(BootVesaMode | 0x4000))
+            return;
+        ERR("Could not set the video mode 0x%x\n", BootVesaMode);
+    }
+#endif
+
     // PcVideoSetMode80x50_80x43();
     PcVideoSetMode80x25();
     PcVideoHideShowTextCursor(FALSE);

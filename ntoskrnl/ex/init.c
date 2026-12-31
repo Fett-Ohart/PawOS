@@ -1703,7 +1703,7 @@ Phase1InitializationDiscard(IN PVOID Context)
         Status = RtlStringCbPrintfA(EndBuffer,
                                     Remaining,
                                     (PCHAR)MsgEntry->Text,
-                                    KERNEL_VERSION_STR,
+                                    PAWOS_VERSION_STR,
                                     NtBuildLab,
                                     StringBuffer,
                                     NtBuildNumber & 0xFFFF,

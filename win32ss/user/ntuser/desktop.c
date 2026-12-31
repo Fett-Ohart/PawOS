@@ -407,8 +407,8 @@ GetSystemVersionString(OUT PWSTR pwszzVersion,
         /* String for Safe Mode */
         Status = RtlStringCchPrintfW(pwszzVersion,
                                      cchDest,
-                                     L"ReactOS Version %S %wZ (NT %u.%u Build %u%s)\n",
-                                     KERNEL_VERSION_STR,
+                                     L"PawOS %S (Build %wZ, NT %u.%u.%u%s)\n",
+                                     PAWOS_VERSION_STR,
                                      &BuildLabString,
                                      SharedUserData->NtMajorVersion,
                                      SharedUserData->NtMinorVersion,
@@ -447,32 +447,9 @@ GetSystemVersionString(OUT PWSTR pwszzVersion,
         /* Multi-string for Normal Mode */
         Status = RtlStringCchPrintfW(pwszzVersion,
                                      cchDest,
-                                     L"ReactOS Version %S\n"
-                                     L"Build %wZ\n"
-                                     L"Reporting NT %u.%u (Build %u%s)\n",
-                                     KERNEL_VERSION_STR,
-                                     &BuildLabString,
-                                     SharedUserData->NtMajorVersion,
-                                     SharedUserData->NtMinorVersion,
-                                     (VerInfo.dwBuildNumber & 0xFFFF),
-                                     VersionBuffer);
-
-        if (AppendNtSystemRoot && NT_SUCCESS(Status))
-        {
-            Status = RtlStringCbPrintfW(VersionBuffer,
-                                        sizeof(VersionBuffer),
-                                        L"%s\n",
-                                        SharedUserData->NtSystemRoot);
-            if (NT_SUCCESS(Status))
-            {
-                Status = RtlStringCchCatW(pwszzVersion,
-                                          cchDest,
-                                          VersionBuffer);
-            }
-
-            /* Override any failures as the NtSystemRoot string is optional */
-            Status = STATUS_SUCCESS;
-        }
+                                     L"PawOS %S\n"
+                                     L"by Rune Paw\n",
+                                     PAWOS_VERSION_STR);
     }
 
     if (!NT_SUCCESS(Status))
@@ -480,8 +457,8 @@ GetSystemVersionString(OUT PWSTR pwszzVersion,
         /* Fall-back string */
         Status = RtlStringCchPrintfW(pwszzVersion,
                                      cchDest,
-                                     L"ReactOS Version %S %wZ\n",
-                                     KERNEL_VERSION_STR,
+                                     L"PawOS %S %wZ\n",
+                                     PAWOS_VERSION_STR,
                                      &BuildLabString);
         if (!NT_SUCCESS(Status))
         {

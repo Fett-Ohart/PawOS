@@ -1677,7 +1677,8 @@ ExpReallocateBigPageTable(
         /* If there is only one page left, then keep it around. Not a failure either. */
         if (NewSize == OldSize)
         {
-            ASSERT(NewSize == (PAGE_SIZE / sizeof(POOL_TRACKER_BIG_PAGES)));
+            /* The entries don't fill a page evenly on x64, so it can be a few more than one page's worth */
+            ASSERT(NewSize < 2 * (PAGE_SIZE / sizeof(POOL_TRACKER_BIG_PAGES)));
             KeReleaseSpinLock(&ExpLargePoolTableLock, OldIrql);
             return TRUE;
         }

@@ -54,4 +54,5 @@
 #define IDB_REACTOS_GOP_LOGO 23
 
 #define IDB_PAW             24
-#define IDB_MAX_RESOURCES   IDB_PAW
+#define IDB_BOOTFX          25
+#define IDB_MAX_RESOURCES   IDB_BOOTFX

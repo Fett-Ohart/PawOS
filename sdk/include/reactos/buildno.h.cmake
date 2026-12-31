@@ -21,5 +21,8 @@
 #define REACTOS_COMPILER_NAME       "@CMAKE_C_COMPILER_ID@"
 #define REACTOS_COMPILER_VERSION    "@CMAKE_C_COMPILER_VERSION@"
 
+/* PawOS: the version that people see. Programs still find the Windows one and ReactOS' own. */
+#define PAWOS_VERSION_STR           "0.1"
+
 #endif
 /* EOF */

@@ -29,3 +29,6 @@ IDB_PROGRESS_BAR    BITMAP "inbv/resources/progress.bmp"
 IDB_COPYRIGHT       BITMAP "inbv/resources/copyright.bmp"
 IDB_REACTOS_GOP_LOGO BITMAP "inbv/resources/reactos_logo.bmp"
 IDB_PAW             BITMAP "inbv/resources/paw.bmp"
+
+/* PawOS: not one bitmap but the pictures of bootfx.c. Type 2 is a bitmap, so that FindBitmapResource() finds it. */
+IDB_BOOTFX          2 "inbv/resources/bootfx.bin"

@@ -770,35 +770,18 @@ UefiDrawBgrtLogo(VOID)
                         UefiBgrtLogo.DrawHeight);
 }
 
+/* PawOS: the mode that the firmware started in, usually the screen's own resolution */
+static UINT32 FirmwareGopMode = 0;
+
 static
 EFI_STATUS
-UefiInitializeGop(VOID)
+UefiUseGopMode(
+    _In_ EFI_GRAPHICS_OUTPUT_PROTOCOL* gop)
 {
-    EFI_STATUS Status;
-    EFI_GRAPHICS_OUTPUT_PROTOCOL* gop = NULL;
-
+    EFI_STATUS Status = EFI_SUCCESS;
     EFI_GRAPHICS_PIXEL_FORMAT PixelFormat;
     EFI_PIXEL_BITMASK* pPixelBitmask;
     ULONG BitsPerPixel;
-
-    Status = GlobalSystemTable->BootServices->LocateProtocol(&EfiGraphicsOutputProtocol, 0, (void**)&gop);
-    if (Status != EFI_SUCCESS)
-    {
-        TRACE("Failed to find GOP with status %d\n", Status);
-        return Status;
-    }
-
-    /*
-     * Keep the firmware-selected GOP mode instead of forcing a smaller
-     * fallback mode. QEMU/OVMF already exposes an active mode here, and the
-     * kernel GOP hand-off should preserve that exact framebuffer geometry.
-     */
-    TRACE("Using existing GOP mode %u: %ux%u, pixel format %u, stride %u\n",
-          gop->Mode->Mode,
-          gop->Mode->Info->HorizontalResolution,
-          gop->Mode->Info->VerticalResolution,
-          gop->Mode->Info->PixelFormat,
-          gop->Mode->Info->PixelsPerScanLine);
 
     /* Physical format of the pixel */
     PixelFormat = gop->Mode->Info->PixelFormat;
@@ -869,9 +852,83 @@ UefiInitializeGop(VOID)
     {
         UefiRenderAddress = VramAddress;
         UefiRenderPixelsPerScanLine = gop->Mode->Info->PixelsPerScanLine;
-        UefiInitializeBgrtLogo();
     }
     return Status;
+}
+
+static
+EFI_STATUS
+UefiInitializeGop(VOID)
+{
+    EFI_STATUS Status;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL* gop = NULL;
+
+    Status = GlobalSystemTable->BootServices->LocateProtocol(&EfiGraphicsOutputProtocol, 0, (void**)&gop);
+    if (Status != EFI_SUCCESS)
+    {
+        TRACE("Failed to find GOP with status %d\n", Status);
+        return Status;
+    }
+
+    /* We don't need high resolutions for freeldr */
+    FirmwareGopMode = gop->Mode->Mode;
+    gop->SetMode(gop, LOWEST_SUPPORTED_RES);
+
+    Status = UefiUseGopMode(gop);
+    if (Status == EFI_SUCCESS)
+        UefiInitializeBgrtLogo();
+    return Status;
+}
+
+/*
+ * PawOS: the loader likes a low resolution, but the boot animation wants the screen's own
+ * one. If that is too big to animate, take the biggest that isn't.
+ */
+VOID
+UefiVideoSetBootMode(VOID)
+{
+    EFI_STATUS Status;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL* gop = NULL;
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION* Info;
+    UINTN Size;
+    UINT32 Mode, OldMode, BestMode, Area, BestArea = 0;
+
+    Status = GlobalSystemTable->BootServices->LocateProtocol(&EfiGraphicsOutputProtocol, 0, (void**)&gop);
+    if (Status != EFI_SUCCESS)
+        return;
+
+    BestMode = OldMode = gop->Mode->Mode;
+    for (Mode = 0; Mode < gop->Mode->MaxMode; ++Mode)
+    {
+        if (gop->QueryMode(gop, Mode, &Size, &Info) != EFI_SUCCESS)
+            continue;
+
+        if ((Info->PixelFormat == PixelBlueGreenRedReserved8BitPerColor) &&
+            (Info->HorizontalResolution >= 640) && (Info->HorizontalResolution <= 1920) &&
+            (Info->VerticalResolution >= 480) && (Info->VerticalResolution <= 1200))
+        {
+            Area = Info->HorizontalResolution * Info->VerticalResolution;
+            if (Mode == FirmwareGopMode)
+                Area = MAXULONG;
+            if (Area > BestArea)
+            {
+                BestArea = Area;
+                BestMode = Mode;
+            }
+        }
+        GlobalSystemTable->BootServices->FreePool(Info);
+    }
+
+    if (BestMode == OldMode)
+        return;
+
+    if ((gop->SetMode(gop, BestMode) != EFI_SUCCESS) ||
+        (UefiUseGopMode(gop) != EFI_SUCCESS))
+    {
+        /* Back to what worked */
+        gop->SetMode(gop, OldMode);
+        UefiUseGopMode(gop);
+    }
 }
 
 static

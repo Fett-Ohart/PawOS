@@ -21,6 +21,12 @@ EFI_STATUS
 UefiInitializeVideo(VOID);
 
 VOID
+UefiVideoSetBootMode(VOID);
+
+VOID
+UefiHwPrepareForReactOS(VOID);
+
+VOID
 UefiVideoClearScreen(UCHAR Attr);
 
 VIDEODISPLAYMODE
