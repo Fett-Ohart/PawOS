@@ -164,3 +164,53 @@ BEGIN
     DEFPUSHBUTTON "Make copies", IDOK, 90, 136, 68, 15, WS_GROUP
     PUSHBUTTON "Cancel", IDCANCEL, 162, 136, 68, 15
 END
+
+STRINGTABLE
+BEGIN
+    IDS_PACK_TITLE "Packs"
+    IDS_PACK_PROGRAM "Program or folder"
+    IDS_PACK_OPENS "Opens"
+    IDS_PACK_COUNT "%u in this pack"
+    IDS_PACK_NOTHING "No programs or folders are open. Open the ones you want first, and put them where you like them."
+    IDS_PACK_REPLACE "You already have a pack called ""%s"". Replace it?"
+    IDS_PACK_BADNAME "A name can't have any of these in it:  \\ / : * ? "" < > |"
+    IDS_PACK_NOTSAVED "The pack couldn't be saved."
+    IDS_PACK_DELETE "Delete the pack ""%s""? Your programs and files stay."
+    IDS_PACK_GONE "The pack ""%s"" isn't there any more."
+    IDS_PACK_FAILED "These didn't open:\n\n%s"
+    IDS_PACK_ONDESK "It's on your desktop now"
+    IDS_PACK_NODESK "It couldn't be put on the desktop"
+    IDS_PACK_NAME "My pack"
+    IDS_FIND_PACK "Pack, opens %u"
+    IDS_ZONES_PACK "Open a whole pack of programs, or save one..."
+END
+
+IDD_PACKS DIALOGEX 0, 0, 300, 176
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Packs"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "A pack opens several programs and folders at once, each where you left it.", -1, 8, 8, 284, 9
+    CONTROL "", IDC_PACK_LIST, "SysListView32", LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 8, 22, 192, 130
+    DEFPUSHBUTTON "&Open", IDC_PACK_OPEN, 208, 22, 84, 15
+    PUSHBUTTON "&Save what's open...", IDC_PACK_NEW, 208, 42, 84, 15
+    PUSHBUTTON "&Put on the desktop", IDC_PACK_DESK, 208, 62, 84, 15
+    PUSHBUTTON "&Delete", IDC_PACK_DELETE, 208, 82, 84, 15
+    LTEXT "", IDC_PACK_STATUS, 8, 158, 192, 9
+    PUSHBUTTON "Close", IDCANCEL, 208, 155, 84, 15
+END
+
+IDD_PACKSAVE DIALOGEX 0, 0, 320, 196
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Save what's open as a pack"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "&Name:", -1, 8, 11, 40, 9
+    EDITTEXT IDC_PACK_NAME, 50, 8, 262, 14, ES_AUTOHSCROLL
+    LTEXT "What should open? Every one comes back where it is now.", -1, 8, 28, 304, 9
+    CONTROL "", IDC_PACK_LIST, "SysListView32", LVS_REPORT | LVS_NOSORTHEADER | LVS_SINGLESEL | WS_BORDER | WS_TABSTOP, 8, 40, 304, 112
+    LTEXT "Files you opened from inside a program aren't remembered, only what it was started with.", -1, 8, 157, 304, 9
+    DEFPUSHBUTTON "Save", IDOK, 180, 174, 62, 15
+    PUSHBUTTON "Cancel", IDCANCEL, 250, 174, 62, 15
+END
