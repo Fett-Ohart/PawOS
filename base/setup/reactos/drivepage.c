@@ -2444,6 +2444,11 @@ DisableWizNext:
                                                            pSetupData->USetupData.DestinationDiskNumber,
                                                            pSetupData->USetupData.DestinationPartitionNumber);
 
+                        /* A blank drive has no partitions yet. Stay on the wanted drive: the
+                         * list may have selected something on another one, with data on it. */
+                        if (!CurrentPartition && pSetupData->USetupData.AutoPartition)
+                            CurrentPartition = SelectEmptySpace(pSetupData->PartitionList, pSetupData->USetupData.DestinationDiskNumber);
+
                         /* Now reset DestinationDiskNumber and DestinationPartitionNumber
                          * to *invalid* values, so that if the corresponding partition is
                          * determined to be invalid by the code below or in CreateInstallPartition,
@@ -2451,7 +2456,7 @@ DisableWizNext:
                         pSetupData->USetupData.DestinationDiskNumber = -1;
                         pSetupData->USetupData.DestinationPartitionNumber = -1;
 
-                        // FIXME: Here and in the AutoPartition case below, the CurrentPartition
+                        // FIXME: The CurrentPartition
                         // may actually be unsuitable (MBR-extended, non-simple volume...).
                         // More checks need to be made here!
                         //
@@ -2462,20 +2467,7 @@ DisableWizNext:
                         if (CurrentPartition && !IsContainerPartition(CurrentPartition->PartitionType))
                             goto CreateInstallPartition;
 
-                        if (pSetupData->USetupData.AutoPartition)
-                        {
-                            /* Use whatever selected partition (or the first one) in the list */
-                            PPARTITEM PartItem;
-                            hList = GetDlgItem(hwndDlg, IDC_PARTITION);
-                            PartItem = GetSelectedPartition(hList, NULL);
-                            if (!PartItem)
-                                PartItem = FindPartitionItem(hList, NULL, NULL);
-                            if (PartItem)
-                                CurrentPartition = PartItem->PartEntry;
-
-                            // TODO: Do more checks, and loop until we find a valid partition.
-                            goto CreateInstallPartition;
-                        }
+                        /* Otherwise show the list */
                         break;
 
 CreateInstallPartition:

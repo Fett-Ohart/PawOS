@@ -1972,6 +1972,7 @@ AddGptPartitionsToDisk(
         return;
     }
 
+    DiskEntry->UnknownData = FALSE;
     DiskEntry->GptDiskId = Layout->Gpt.DiskId;
     DiskEntry->GptEndSector = (Layout->Gpt.StartingUsableOffset.QuadPart +
                                Layout->Gpt.UsableLength.QuadPart) / DiskEntry->BytesPerSector;
@@ -2002,6 +2003,7 @@ HoldsUnknownData(
     const ULONG BufferSize = 64 * 1024;
     const ULONGLONG AreaSize = 1024 * 1024;
     ULONGLONG DiskSize = DiskEntry->SectorCount.QuadPart * DiskEntry->BytesPerSector;
+    GET_LENGTH_INFORMATION LengthInfo;
     LARGE_INTEGER Offset;
     IO_STATUS_BLOCK Iosb;
     PULONG Buffer;
@@ -2009,6 +2011,13 @@ HoldsUnknownData(
     ULONGLONG Position;
     BOOLEAN Found = FALSE;
     NTSTATUS Status;
+
+    /* SectorCount ends at a whole cylinder, but RAID labels are in the very last sectors */
+    Status = NtDeviceIoControlFile(FileHandle, NULL, NULL, NULL, &Iosb,
+                                   IOCTL_DISK_GET_LENGTH_INFO, NULL, 0,
+                                   &LengthInfo, sizeof(LengthInfo));
+    if (NT_SUCCESS(Status))
+        DiskSize = LengthInfo.Length.QuadPart;
 
     if (DiskSize < 2 * AreaSize)
         return FALSE;
@@ -2166,6 +2175,9 @@ AddDiskToList(
     }
 
     DiskEntry->PartList = List;
+
+    /* Until its partitions could be read, nobody knows what is on it */
+    DiskEntry->UnknownData = TRUE;
 
 #if 0
     {
@@ -2403,6 +2415,7 @@ AddDiskToList(
         DiskEntry->LayoutBuffer = NewLayoutBuffer;
     }
 
+    DiskEntry->UnknownData = FALSE;
     DPRINT1("PartitionCount: %lu\n", DiskEntry->LayoutBuffer->PartitionCount);
 
 #ifdef DUMP_PARTITION_TABLE
@@ -2930,6 +2943,33 @@ GetPartition(
 
     /* The partition was not found on the disk, stop there */
     return NULL;
+}
+
+/* The largest empty space on one given disk */
+PPARTENTRY
+SelectEmptySpace(
+    _In_ PPARTLIST List,
+    _In_ ULONG DiskNumber)
+{
+    PDISKENTRY DiskEntry = GetDiskByNumber(List, DiskNumber);
+    PPARTENTRY PartEntry, Largest = NULL;
+    PLIST_ENTRY Entry;
+
+    if (!DiskEntry)
+        return NULL;
+
+    for (Entry = DiskEntry->PrimaryPartListHead.Flink;
+         Entry != &DiskEntry->PrimaryPartListHead;
+         Entry = Entry->Flink)
+    {
+        PartEntry = CONTAINING_RECORD(Entry, PARTENTRY, ListEntry);
+        if (!PartEntry->IsPartitioned &&
+            (!Largest || PartEntry->SectorCount.QuadPart > Largest->SectorCount.QuadPart))
+        {
+            Largest = PartEntry;
+        }
+    }
+    return Largest;
 }
 
 PPARTENTRY

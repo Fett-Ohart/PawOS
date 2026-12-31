@@ -39,6 +39,7 @@
 ;;;;
 @ cdecl IsPartitionActive(ptr)          ## -private
 @ cdecl IsEfiSystemPartition(ptr)       ## -private
+@ cdecl SelectEmptySpace(ptr long)
 @ cdecl SelectPartition(ptr long long)
 
 ;; partinfo

@@ -1682,6 +1682,11 @@ SelectPartitionPage(PINPUT_RECORD Ir)
                                            USetupData.DestinationDiskNumber,
                                            USetupData.DestinationPartitionNumber);
 
+        /* A blank drive has no partitions yet. Stay on the wanted drive: the
+         * list may have selected something on another one, with data on it. */
+        if (!CurrentPartition && USetupData.AutoPartition)
+            CurrentPartition = SelectEmptySpace(PartitionList, USetupData.DestinationDiskNumber);
+
         /* Now reset DestinationDiskNumber and DestinationPartitionNumber
          * to *invalid* values, so that if the corresponding partition is
          * determined to be invalid by the code below or in CreateInstallPartition,
@@ -1689,7 +1694,7 @@ SelectPartitionPage(PINPUT_RECORD Ir)
         USetupData.DestinationDiskNumber = -1;
         USetupData.DestinationPartitionNumber = -1;
 
-        // FIXME: Here and in the AutoPartition case below, the CurrentPartition
+        // FIXME: The CurrentPartition
         // may actually be unsuitable (MBR-extended, non-simple volume...).
         // More checks need to be made here!
         //
@@ -1701,12 +1706,7 @@ SelectPartitionPage(PINPUT_RECORD Ir)
             !IsEfiSystemPartition(CurrentPartition))
             goto CreateInstallPartition;
 
-        if (USetupData.AutoPartition)
-        {
-            CurrentPartition = ListUi.CurrentPartition;
-            // TODO: Do more checks, and loop until we find a valid partition.
-            goto CreateInstallPartition;
-        }
+        /* Otherwise show the list */
     } while (0);
 
     while (TRUE)

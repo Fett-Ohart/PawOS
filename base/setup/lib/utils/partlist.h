@@ -381,6 +381,11 @@ GetActiveDiskPartition(
     _In_ PDISKENTRY DiskEntry);
 
 PPARTENTRY
+SelectEmptySpace(
+    _In_ PPARTLIST List,
+    _In_ ULONG DiskNumber);
+
+PPARTENTRY
 SelectPartition(
     _In_ PPARTLIST List,
     _In_ ULONG DiskNumber,
