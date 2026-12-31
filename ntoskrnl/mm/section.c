@@ -2161,9 +2161,10 @@ MmAccessFaultSectionView(PMMSUPPORT AddressSpace,
             NewProtect |= PAGE_EXECUTE_READWRITE;
         else
             NewProtect |= PAGE_READWRITE;
+        /* The whole page and only it: from an unaligned address the change would spill into the next one */
         MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
                 &MemoryArea->SectionData.RegionListHead,
-                Address, PAGE_SIZE, Region->Type, NewProtect,
+                PAGE_ALIGN(Address), PAGE_SIZE, Region->Type, NewProtect,
                 MmAlterViewAttributes);
     }
 

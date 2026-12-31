@@ -52,8 +52,10 @@ If PawOS ever ships them, their licence texts go along, and for LGPL parts the s
 ## Run it again
 
 `tests/build.sh` builds the test programs with Ubuntu's mingw-w64. `tools/` has the scripts that were used; the paths inside are for `/home/user/w3d`.
-`netcheck` (sockets, needs any web server to talk to), `certcheck` (certificate chains) `filecheck` (listing, moving and deleting files), `timecheck` (size and time asked in five ways) and `listcheck` (folder listings against Steam's own list) are built for 64-bit and 32-bit, because the two halves can fail differently.
-`hd.sh` starts a PawOS installed on a disk, `inject.sh` puts freshly built modules into it, `pcap.py` lists captured packets.
+`netcheck` (sockets, needs any web server to talk to), `certcheck` (certificate chains) `filecheck` (listing, moving and deleting files), `timecheck` (size and time asked in five ways) `listcheck` (folder listings against Steam's own list) and `tokencheck` (the locked-down tokens of browsers) are built for 64-bit and 32-bit, because the two halves can fail differently.
+`hd.sh` starts a PawOS installed on a disk, `inject.sh` puts freshly built modules into it, `pcap.py` lists captured packets. `go.sh BASE VM` does all of it in one go, `lg.sh` shows the interesting log lines,
+`memfind.py` searches a running machine's memory, `delay.py` lists missing functions that a program only notices when it calls them, `stubhits.py` the empty ones.
+`stacks.c` prints where every thread of a running program stands (for hangs), `sayfile.c` copies text files into the debug log, `vm.py` types, clicks and takes pictures.
 
 1. Put the DLLs of the parts above and the built tests into `set/`. `imp.py SYSTEM32` lists what the set asks for and PawOS lacks; `stubs.py DIR` lists what is only an empty shell.
 2. `wrun.sh PICTURE SECONDS vkcube.exe 10` tries a test under Wine first.

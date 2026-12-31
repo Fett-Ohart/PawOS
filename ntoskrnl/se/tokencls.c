@@ -55,7 +55,40 @@ static const INFORMATION_CLASS_INFO SeTokenInformationClass[] = {
     IQS_SAME(TOKEN_AUDIT_POLICY_INFORMATION, ULONG, ICIF_SET | ICIF_SET_SIZE_VARIABLE),
     /* TokenOrigin */
     IQS_SAME(TOKEN_ORIGIN, ULONG, ICIF_QUERY | ICIF_SET),
+    /* TokenElevationType, TokenLinkedToken, TokenElevation, TokenHasRestrictions,
+     * TokenAccessInformation, TokenVirtualizationAllowed, TokenVirtualizationEnabled */
+    IQS_NONE, IQS_NONE, IQS_NONE, IQS_NONE, IQS_NONE, IQS_NONE, IQS_NONE,
+    /* TokenIntegrityLevel */
+    IQS_SAME(TOKEN_MANDATORY_LABEL, ULONG, ICIF_QUERY | ICIF_SET | ICIF_SIZE_VARIABLE),
+    /* TokenUIAccess, TokenMandatoryPolicy */
+    IQS_NONE, IQS_NONE,
+    /* TokenLogonSid */
+    IQS_SAME(TOKEN_GROUPS, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
 };
+
+/* PRIVATE FUNCTIONS ****************************************************************/
+
+/*
+ * The integrity level of a token. A token without one gets what Windows would
+ * have given it by its user and groups. The level is kept, handed on to
+ * copies and reported, but nothing is denied because of it: the access check
+ * knows no integrity levels.
+ */
+static
+ULONG
+SepTokenIntegrityRid(
+    _In_ PTOKEN Token)
+{
+    if (Token->IntegrityRid == 1)
+        return SECURITY_MANDATORY_UNTRUSTED_RID;
+    if (Token->IntegrityRid != 0)
+        return Token->IntegrityRid;
+    if (RtlEqualSid(Token->UserAndGroups[0].Sid, SeLocalSystemSid))
+        return SECURITY_MANDATORY_SYSTEM_RID;
+    if (Token->TokenFlags & TOKEN_HAS_ADMIN_GROUP)
+        return SECURITY_MANDATORY_HIGH_RID;
+    return SECURITY_MANDATORY_MEDIUM_RID;
+}
 
 /* PUBLIC FUNCTIONS *****************************************************************/
 
@@ -150,10 +183,10 @@ SeQueryInformationToken(
             PSID Sid;
 
             DPRINT("SeQueryInformationToken(TokenGroups)\n");
-            RequiredLength = sizeof(tg->GroupCount) +
+            RequiredLength = FIELD_OFFSET(TOKEN_GROUPS, Groups) +
                 RtlLengthSidAndAttributes(Token->UserAndGroupCount - 1, &Token->UserAndGroups[1]);
 
-            SidLen = RequiredLength - sizeof(tg->GroupCount) -
+            SidLen = RequiredLength - FIELD_OFFSET(TOKEN_GROUPS, Groups) -
                 ((Token->UserAndGroupCount - 1) * sizeof(SID_AND_ATTRIBUTES));
 
             /* Allocate the output buffer */
@@ -164,7 +197,7 @@ SeQueryInformationToken(
                 break;
             }
 
-            Sid = (PSID)((ULONG_PTR)tg + sizeof(tg->GroupCount) +
+            Sid = (PSID)((ULONG_PTR)tg + FIELD_OFFSET(TOKEN_GROUPS, Groups) +
                          ((Token->UserAndGroupCount - 1) * sizeof(SID_AND_ATTRIBUTES)));
 
             tg->GroupCount = Token->UserAndGroupCount - 1;
@@ -562,16 +595,16 @@ NtQueryInformationToken(
                 PTOKEN_GROUPS tg = (PTOKEN_GROUPS)TokenInformation;
 
                 DPRINT("NtQueryInformationToken(TokenGroups)\n");
-                RequiredLength = sizeof(tg->GroupCount) +
+                RequiredLength = FIELD_OFFSET(TOKEN_GROUPS, Groups) +
                     RtlLengthSidAndAttributes(Token->UserAndGroupCount - 1, &Token->UserAndGroups[1]);
 
                 _SEH2_TRY
                 {
                     if (TokenInformationLength >= RequiredLength)
                     {
-                        ULONG SidLen = RequiredLength - sizeof(tg->GroupCount) -
+                        ULONG SidLen = RequiredLength - FIELD_OFFSET(TOKEN_GROUPS, Groups) -
                             ((Token->UserAndGroupCount - 1) * sizeof(SID_AND_ATTRIBUTES));
-                        PSID Sid = (PSID_AND_ATTRIBUTES)((ULONG_PTR)tg + sizeof(tg->GroupCount) +
+                        PSID Sid = (PSID_AND_ATTRIBUTES)((ULONG_PTR)tg + FIELD_OFFSET(TOKEN_GROUPS, Groups) +
                                                          ((Token->UserAndGroupCount - 1) * sizeof(SID_AND_ATTRIBUTES)));
 
                         tg->GroupCount = Token->UserAndGroupCount - 1;
@@ -988,16 +1021,16 @@ NtQueryInformationToken(
                 PTOKEN_GROUPS tg = (PTOKEN_GROUPS)TokenInformation;
 
                 DPRINT("NtQueryInformationToken(TokenRestrictedSids)\n");
-                RequiredLength = sizeof(tg->GroupCount) +
+                RequiredLength = FIELD_OFFSET(TOKEN_GROUPS, Groups) +
                 RtlLengthSidAndAttributes(Token->RestrictedSidCount, Token->RestrictedSids);
 
                 _SEH2_TRY
                 {
                     if (TokenInformationLength >= RequiredLength)
                     {
-                        ULONG SidLen = RequiredLength - sizeof(tg->GroupCount) -
+                        ULONG SidLen = RequiredLength - FIELD_OFFSET(TOKEN_GROUPS, Groups) -
                             (Token->RestrictedSidCount * sizeof(SID_AND_ATTRIBUTES));
-                        PSID Sid = (PSID)((ULONG_PTR)tg + sizeof(tg->GroupCount) +
+                        PSID Sid = (PSID)((ULONG_PTR)tg + FIELD_OFFSET(TOKEN_GROUPS, Groups) +
                                           (Token->RestrictedSidCount * sizeof(SID_AND_ATTRIBUTES)));
 
                         tg->GroupCount = Token->RestrictedSidCount;
@@ -1068,6 +1101,95 @@ NtQueryInformationToken(
                     }
                     _SEH2_END;
                 }
+
+                break;
+            }
+
+            case TokenIntegrityLevel:
+            {
+                static const SID_IDENTIFIER_AUTHORITY LabelAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+                PTOKEN_MANDATORY_LABEL Label = (PTOKEN_MANDATORY_LABEL)TokenInformation;
+                PISID LabelSid = (PISID)(Label + 1);
+
+                DPRINT("NtQueryInformationToken(TokenIntegrityLevel)\n");
+                RequiredLength = sizeof(TOKEN_MANDATORY_LABEL) + RtlLengthRequiredSid(1);
+
+                _SEH2_TRY
+                {
+                    if (TokenInformationLength >= RequiredLength)
+                    {
+                        LabelSid->Revision = SID_REVISION;
+                        LabelSid->SubAuthorityCount = 1;
+                        LabelSid->IdentifierAuthority = LabelAuthority;
+                        LabelSid->SubAuthority[0] = SepTokenIntegrityRid(Token);
+                        Label->Label.Sid = LabelSid;
+                        Label->Label.Attributes = SE_GROUP_INTEGRITY | SE_GROUP_INTEGRITY_ENABLED;
+                        Status = STATUS_SUCCESS;
+                    }
+                    else
+                    {
+                        Status = STATUS_BUFFER_TOO_SMALL;
+                    }
+
+                    *ReturnLength = RequiredLength;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                }
+                _SEH2_END;
+
+                break;
+            }
+
+            case TokenLogonSid:
+            {
+                PTOKEN_GROUPS Groups = (PTOKEN_GROUPS)TokenInformation;
+                PSID_AND_ATTRIBUTES LogonGroup = NULL;
+                ULONG i;
+
+                DPRINT("NtQueryInformationToken(TokenLogonSid)\n");
+                for (i = 1; i < Token->UserAndGroupCount; i++)
+                {
+                    if ((Token->UserAndGroups[i].Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID)
+                    {
+                        LogonGroup = &Token->UserAndGroups[i];
+                        break;
+                    }
+                }
+                if (LogonGroup == NULL)
+                {
+                    Status = STATUS_NOT_FOUND;
+                    break;
+                }
+
+                RequiredLength = sizeof(TOKEN_GROUPS) + RtlLengthSid(LogonGroup->Sid);
+
+                _SEH2_TRY
+                {
+                    if (TokenInformationLength >= RequiredLength)
+                    {
+                        Groups->GroupCount = 1;
+                        Status = RtlCopySidAndAttributesArray(1,
+                                                              LogonGroup,
+                                                              RequiredLength - sizeof(TOKEN_GROUPS),
+                                                              &Groups->Groups[0],
+                                                              (PSID)(Groups + 1),
+                                                              &Unused.PSid,
+                                                              &Unused.Ulong);
+                    }
+                    else
+                    {
+                        Status = STATUS_BUFFER_TOO_SMALL;
+                    }
+
+                    *ReturnLength = RequiredLength;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                }
+                _SEH2_END;
 
                 break;
             }
@@ -1691,6 +1813,56 @@ NtSetInformationToken(
                 /* Unlock the token */
                 SepReleaseTokenLock(Token);
 
+                break;
+            }
+
+            case TokenIntegrityLevel:
+            {
+                static const SID_IDENTIFIER_AUTHORITY LabelAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+                PSID InputSid = NULL, CapturedSid;
+                BOOLEAN HasTcb;
+
+                _SEH2_TRY
+                {
+                    /* Buffer size was already verified, no need to check here again */
+                    InputSid = ((PTOKEN_MANDATORY_LABEL)TokenInformation)->Label.Sid;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                    _SEH2_YIELD(goto Cleanup);
+                }
+                _SEH2_END;
+
+                Status = SepCaptureSid(InputSid, PreviousMode, PagedPool, FALSE, &CapturedSid);
+                if (!NT_SUCCESS(Status))
+                    break;
+
+                if (((PISID)CapturedSid)->SubAuthorityCount != 1 ||
+                    !RtlEqualMemory(&((PISID)CapturedSid)->IdentifierAuthority, &LabelAuthority, sizeof(LabelAuthority)))
+                {
+                    Status = STATUS_INVALID_SID;
+                }
+                else
+                {
+                    ULONG Rid = ((PISID)CapturedSid)->SubAuthority[0];
+
+                    /* Down is free, up is for the system itself */
+                    HasTcb = SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode);
+                    SepAcquireTokenLockExclusive(Token);
+                    if (Rid > SepTokenIntegrityRid(Token) && !HasTcb)
+                    {
+                        Status = STATUS_PRIVILEGE_NOT_HELD;
+                    }
+                    else
+                    {
+                        /* 0 stands for "not set", so the untrusted level is kept as 1 */
+                        Token->IntegrityRid = max(Rid, 1);
+                        ExAllocateLocallyUniqueId(&Token->ModifiedId);
+                    }
+                    SepReleaseTokenLock(Token);
+                }
+                SepReleaseSid(CapturedSid, PreviousMode, FALSE);
                 break;
             }
 

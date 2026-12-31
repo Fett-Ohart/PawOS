@@ -13,6 +13,7 @@ import json
 # These are modules we do not have, so redirect them to ones we do have.
 REDIRECT_APISETS = {
     'api-ms-win-core-path-l1-1-0.dll': 'kernelbase.dll',
+    'api-ms-win-core-realtime-l1-1-2.dll': 'kernelbase.dll',
 }
 
 REDIRECT_HOSTS = {

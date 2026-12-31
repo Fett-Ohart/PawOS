@@ -641,6 +641,14 @@ ObQueryProcessHandleInformation(
     _Out_opt_ PULONG ReturnLength
 );
 
+NTSTATUS
+NTAPI
+ObQueryProcessHandleTable(
+    _In_ PEPROCESS Process,
+    _Out_writes_bytes_(ProcessInformationLength) PULONG ProcessInformation,
+    _In_ ULONG ProcessInformationLength,
+    _Out_opt_ PULONG ReturnLength);
+
 //
 // Global data inside the Object Manager
 //

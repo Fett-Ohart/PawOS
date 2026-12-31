@@ -163,6 +163,32 @@ PrintStackTrace(IN PEXCEPTION_POINTERS ExceptionInfo)
         DbgPrint("<error dumping stack trace: 0x%x>\n", _SEH2_GetExceptionCode());
     }
     _SEH2_END;
+#elif defined(_M_AMD64)
+    /* No frame pointers to follow here, so list the values on the stack that
+     * point into a loaded module. Some of them are leftovers of older calls. */
+    DbgPrint("Possible callers:\n");
+
+    _SEH2_TRY
+    {
+        UINT i, Found = 0;
+        PULONG64 Stack = (PULONG64)(ContextRecord->Rsp & ~7ULL);
+
+        for (i = 0; i < 512 && Found < 24 && (PVOID)&Stack[i] < NtCurrentTeb()->NtTib.StackBase; i++)
+        {
+            if (!RtlPcToFileHeader((PVOID)Stack[i], &StartAddr))
+                continue;
+
+            _module_name_from_addr((const void*)Stack[i], &StartAddr,
+                                   szMod, sizeof(szMod), &szModFile);
+            DbgPrint("<%s:%x>\n", szModFile, (ULONG_PTR)Stack[i] - (ULONG_PTR)StartAddr);
+            Found++;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        DbgPrint("<error dumping stack trace: 0x%x>\n", _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
 #endif
 }
 

@@ -304,11 +304,22 @@ STUBCODE_U MACRO Name, SyscallId, ArgCount
 #else
 MACRO(STUBCODE_U, Name, SyscallId, ArgCount)
 #endif
+    /* The very bytes and the 16 byte step of Windows 7's and 10's stubs.
+     * Browsers look for them before they reroute a call in their sandbox. */
     .ENDPROLOG
-    mov eax, SyscallId
+#ifdef _USE_ML
     mov r10, rcx
+#else
+    .byte HEX(4C), HEX(8B), HEX(D1)
+#endif
+    mov eax, SyscallId
     syscall
     ret
+    nop
+    nop
+    nop
+    nop
+    nop
 ENDM
 #ifdef _USE_ML
 STUBCODE_K MACRO Name, SyscallId, ArgCount

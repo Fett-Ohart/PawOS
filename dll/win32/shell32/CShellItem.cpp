@@ -836,3 +836,23 @@ SHCreateItemWithParent(
 }
 
 #endif /* DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA */
+
+/***********************************************************************
+ *   SHGetPropertyStoreForWindow [SHELL32.@]
+ *
+ * Programs use this to tell the taskbar how to group their windows. Our
+ * taskbar has no use for it yet, so they are told it isn't there.
+ */
+EXTERN_C HRESULT WINAPI
+SHGetPropertyStoreForWindow(
+    _In_ HWND hwnd,
+    _In_ REFIID riid,
+    _Outptr_ void **ppv)
+{
+    TRACE("(%p,%s,%p)\n", hwnd, debugstr_guid(&riid), ppv);
+
+    if (!ppv)
+        return E_POINTER;
+    *ppv = NULL;
+    return E_NOTIMPL;
+}

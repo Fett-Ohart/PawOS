@@ -79,6 +79,33 @@ HRESULT WINAPI GetDpiForMonitor(HMONITOR monitor, MONITOR_DPI_TYPE type, UINT *x
     return HRESULT_FROM_WIN32( GetLastError() );
 }
 #else /* __REACTOS__ */
+/* user32 has these only from Windows 10's API level on, so it is asked at run time */
+HRESULT WINAPI GetProcessDpiAwareness(HANDLE process, PROCESS_DPI_AWARENESS *value)
+{
+    typedef BOOL (WINAPI *PGET_PROCESS_DPI_AWARENESS_INTERNAL)(HANDLE, PROCESS_DPI_AWARENESS *);
+    PGET_PROCESS_DPI_AWARENESS_INTERNAL proc =
+        (PGET_PROCESS_DPI_AWARENESS_INTERNAL)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetProcessDpiAwarenessInternal");
+
+    if (!value) return E_INVALIDARG;
+    if (!proc)
+    {
+        *value = PROCESS_DPI_UNAWARE;
+        return S_OK;
+    }
+    if (proc( process, value )) return S_OK;
+    return HRESULT_FROM_WIN32( GetLastError() );
+}
+
+HRESULT WINAPI SetProcessDpiAwareness(PROCESS_DPI_AWARENESS value)
+{
+    typedef BOOL (WINAPI *PSET_PROCESS_DPI_AWARENESS_INTERNAL)(PROCESS_DPI_AWARENESS);
+    PSET_PROCESS_DPI_AWARENESS_INTERNAL proc =
+        (PSET_PROCESS_DPI_AWARENESS_INTERNAL)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessInternal");
+
+    if (!proc || proc( value )) return S_OK;
+    return HRESULT_FROM_WIN32( GetLastError() );
+}
+
     HRESULT WINAPI GetDpiForMonitor(HMONITOR monitor, MONITOR_DPI_TYPE type, UINT *x, UINT *y)
     {
     typedef BOOL (WINAPI *PGET_DPI_FOR_MONITOR_INTERNAL)(HMONITOR, UINT, UINT *, UINT *);

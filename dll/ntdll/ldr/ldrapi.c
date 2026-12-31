@@ -329,6 +329,19 @@ LdrLoadDll(
 
     Status = LdrpApplyFileNameRedirection(DllName, &LdrApiDefaultExtension, &StaticString, &DynamicString, &DllName, &RedirectedDll);
 
+    /* A module that is here for good needs no loading, and no lock */
+    if (NT_SUCCESS(Status) && !RedirectedDll && !LdrpInLdrInit)
+    {
+        PLDR_DATA_TABLE_ENTRY Pinned = LdrpFindPinnedModule(DllName, NULL);
+        if (Pinned)
+        {
+            *BaseAddress = Pinned->DllBase;
+            if (DynamicString.Buffer)
+                RtlFreeUnicodeString(&DynamicString);
+            return STATUS_SUCCESS;
+        }
+    }
+
     /* Lock the loader lock */
     LdrLockLoaderLock(LDR_LOCK_LOADER_LOCK_FLAG_RAISE_ON_ERRORS, NULL, &Cookie);
 
@@ -541,23 +554,34 @@ LdrGetDllHandleEx(
         goto Quickie;
     }
 
-    /* If not initializing */
-    if (!LdrpInLdrInit)
-    {
-        /* Acquire the lock */
-        Status = LdrLockLoaderLock(0, NULL, &Cookie);
-        if (!NT_SUCCESS(Status)) goto Quickie;
-
-        /* Remember we own it */
-        Locked = TRUE;
-    }
-
     Status = LdrpApplyFileNameRedirection(
         pRedirectName, &LdrApiDefaultExtension, NULL, &DynamicString, &pRedirectName, &RedirectedDll);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("LdrpApplyFileNameRedirection FAILED: (Status 0x%x)\n", Status);
         goto Quickie;
+    }
+
+    /* If not initializing */
+    if (!LdrpInLdrInit)
+    {
+        /* A module that is here for good can be found without the lock */
+        if (!RedirectedDll)
+        {
+            LdrEntry = LdrpFindPinnedModule(pRedirectName, NULL);
+            if (LdrEntry)
+            {
+                Status = STATUS_SUCCESS;
+                goto Quickie;
+            }
+        }
+
+        /* Acquire the lock */
+        Status = LdrLockLoaderLock(0, NULL, &Cookie);
+        if (!NT_SUCCESS(Status)) goto Quickie;
+
+        /* Remember we own it */
+        Locked = TRUE;
     }
 
     /* Set default failure code */

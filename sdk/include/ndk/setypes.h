@@ -250,6 +250,7 @@ typedef struct _TOKEN
     HANDLE ThreadCid;                                 /* 0xB8 */
     ULONG CreateMethod;                               /* 0xBC */
 #endif
+    ULONG IntegrityRid;                               /* PawOS: 0 until someone sets one, see SepTokenIntegrityRid */
     ULONG VariablePart;                               /* 0xC0 */
 } TOKEN, *PTOKEN;
 

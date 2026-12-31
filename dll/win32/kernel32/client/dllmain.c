@@ -121,6 +121,11 @@ DllMain(HANDLE hDll,
             /* Don't bother us for each thread */
             LdrDisableThreadCalloutsForDll((PVOID)hDll);
 
+            /* Find the program's own entry now, LoadLibraryExW wants it. Looking for it
+             * takes the loader lock, which the first LoadLibrary may not be able to get. */
+            if (!BasepExeLdrEntry)
+                LdrEnumerateLoadedModules(0, BasepLocateExeLdrEntry, Peb->ImageBaseAddress);
+
             /* Initialize default path to NULL */
             RtlInitUnicodeString(&BaseDefaultPath, NULL);
 

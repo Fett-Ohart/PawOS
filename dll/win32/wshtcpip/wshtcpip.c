@@ -290,6 +290,42 @@ WSHGetSocketInformation(
                     *(DWORD*)OptionValue = Context->UnicastIf;
                     *OptionLength = sizeof(DWORD);
                     return NO_ERROR;
+
+                case IP_TTL:
+                case IP_TOS:
+                    if (*OptionLength < sizeof(DWORD))
+                    {
+                        *OptionLength = sizeof(DWORD);
+                        return WSAEFAULT;
+                    }
+
+                    /* 128 is what Windows says until it is set */
+                    if (OptionName == IP_TTL)
+                        *(DWORD*)OptionValue = Context->Ttl ? Context->Ttl : 128;
+                    else
+                        *(DWORD*)OptionValue = Context->Tos;
+                    *OptionLength = sizeof(DWORD);
+                    return NO_ERROR;
+            }
+            break;
+
+        case IPPROTO_TCP:
+            switch (OptionName)
+            {
+                case TCP_NODELAY:
+                    if (*OptionLength < sizeof(BOOL))
+                    {
+                        /* Windows takes a single byte here too */
+                        if (*OptionLength < (INT)sizeof(BOOLEAN))
+                            return WSAEFAULT;
+                        *(BOOLEAN*)OptionValue = (BOOLEAN)Context->NoDelay;
+                        *OptionLength = sizeof(BOOLEAN);
+                        return NO_ERROR;
+                    }
+
+                    *(BOOL*)OptionValue = Context->NoDelay;
+                    *OptionLength = sizeof(BOOL);
+                    return NO_ERROR;
             }
             break;
     }
@@ -866,10 +902,21 @@ WSHSetSocketInformation(
             switch (OptionName)
             {
                 case IP_TTL:
+                    /* Remember it for WSHGetSocketInformation */
+                    if (OptionLength >= sizeof(DWORD))
+                        Context->Ttl = *(DWORD*)OptionValue;
+                    /* fall through */
                 case IP_DONTFRAGMENT:
                 case IP_HDRINCL:
                     /* Send these to TCPIP */
                     break;
+
+                case IP_TOS:
+                    if (OptionLength < sizeof(DWORD))
+                        return WSAEFAULT;
+                    /* Only remembered, TCPIP doesn't mark packets */
+                    Context->Tos = *(DWORD*)OptionValue;
+                    return 0;
 
                 case IP_UNICAST_IF:
                     if (OptionLength < sizeof(DWORD))
@@ -895,6 +942,8 @@ WSHSetSocketInformation(
                     {
                         return WSAEFAULT;
                     }
+                    /* Remember it for WSHGetSocketInformation */
+                    Context->NoDelay = (*OptionValue != 0);
                     break;
 
                 default:
