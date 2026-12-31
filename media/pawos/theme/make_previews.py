@@ -47,6 +47,9 @@ def preview(look):
     x = (im.width - w) // 2
     im = im.crop((x, 0, x + w, h))
 
+    # real glass shows the blurred wallpaper
+    fog = im.filter(ImageFilter.GaussianBlur(9 * K))
+    on_, _, _, bar_ = v.get('clear') or (1,) * 4
     bw, bh, bx, by, r, cap = 240 * K, 150 * K, 66 * K, 62 * K, 10 * K, 26 * K
     shadow = Image.new('L', im.size)
     shadow.paste(shape(bw, bh, r), (bx, by + 5 * K))
@@ -57,7 +60,7 @@ def preview(look):
     edge = v.get('rim', v['edge'])
     im.paste(rgb(edge), (bx - K, by - K), shape(bw + 2 * K, bh + 2 * K, r + K))
     win = Image.new('RGB', (bw, bh), rgb(v['face']))
-    win.paste(fade(v['caption'], bw, cap), (0, 0))
+    win.paste(Image.blend(fog.crop((bx, by, bx + bw, by + cap)), fade(v['caption'], bw, cap), on_), (0, 0))
     d = ImageDraw.Draw(win)
     title = v.get('title_text', '#ffffff')
     d.rounded_rectangle((12 * K, 10 * K, 72 * K, 16 * K), 3 * K, fill=rgb(title))
@@ -73,7 +76,7 @@ def preview(look):
     im.paste(win, (bx, by), shape(bw, bh, r))
 
     tb = 24 * K
-    im.paste(fade(v['bar'], w, tb), (0, h - tb))
+    im.paste(Image.blend(fog.crop((0, h - tb, w, h)), fade(v['bar'], w, tb), bar_), (0, h - tb))
     im.paste(fade(v.get('go', v.get('start')), 56 * K, 18 * K), (4 * K, h - tb + 3 * K), shape(56 * K, 18 * K, 9 * K))
     return im.resize((W, H), Image.LANCZOS)
 
@@ -82,7 +85,9 @@ def main():
     for look in LOOKS.values():
         im = preview(look)
         im.save(THEMES / look['folder'] / 'preview.jpg', quality=90, subsampling=0)
-        im.resize((110, 69), Image.LANCZOS).save(SETUP / f"thm{look['folder'].lower()}.bmp")
+        small = SETUP / f"thm{look['folder'].lower()}.bmp"
+        if small.exists():  # Setup shows nine looks, Sea Glass waits on the Themes page
+            im.resize((110, 69), Image.LANCZOS).save(small)
 
 
 if __name__ == '__main__':

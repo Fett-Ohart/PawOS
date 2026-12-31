@@ -662,6 +662,7 @@ void UXTHEME_InitSystem(HINSTANCE hInst)
     g_cHandles = 0;
 
     gdwErrorInfoTlsIndex = TlsAlloc();
+    UXTHEME_GlassInit();
 }
 
 /***********************************************************************
