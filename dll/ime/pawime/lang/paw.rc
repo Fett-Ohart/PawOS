@@ -1,0 +1,8 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_TITLE     "Typing Japanese, Chinese and Korean"
+    IDS_FORGET    "When you pick a word from the list, PawOS remembers it and offers it first the next time. These words stay on this PC.\n\nForget all of them now?"
+    IDS_FORGOTTEN "Done. The lists are as they were on the first day."
+END

@@ -5,17 +5,13 @@ CAPTION "Themes"
 STYLE DS_SHELLFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
 FONT 8, "MS Shell Dlg"
 BEGIN
-    LTEXT "A theme is a background plus a set of sounds, icons, and other elements to help you personalize your computer with one click.", IDC_STATIC, 5, 5, 235, 30
-    LTEXT "&Theme:", IDC_STATIC, 5, 42, 55, 10
-    COMBOBOX IDC_THEMES_COMBOBOX, 5, 52, 160, 300, CBS_HASSTRINGS | CBS_AUTOHSCROLL | CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP
-    PUSHBUTTON "Save &As...", IDC_THEMES_SAVE_AS, 170, 52, 70, 14
-    PUSHBUTTON "&Delete", IDC_THEMES_DELETE, 170, 70, 70, 14
-    CONTROL "", IDC_THEMES_PREVIEW, "STATIC", SS_BITMAP, 5, 90, 235, 115, WS_EX_CLIENTEDGE
+    LTEXT "&Pick a look. It changes the colors, the windows and the wallpaper. A wallpaper that you picked yourself stays.", IDC_STATIC, 7, 7, 232, 18
+    CONTROL "", IDC_THEMES_LIST, "SysListView32", LVS_ICON | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, 7, 28, 236, 180
 END
 
 IDD_BACKGROUND DIALOGEX 0, 0, 246, 210
 STYLE DS_SHELLFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
-CAPTION "Background"
+CAPTION "Desktop"
 FONT 8, "MS Shell Dlg"
 BEGIN
     CONTROL "", IDC_BACKGROUND_PREVIEW, "Static", SS_OWNERDRAW, 70, 10, 105, 74
@@ -32,11 +28,11 @@ END
 
 IDD_SCREENSAVER DIALOGEX 0, 0, 246, 202
 STYLE DS_SHELLFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
-CAPTION "Screensaver"
+CAPTION "Screen Saver"
 FONT 8, "MS Shell Dlg"
 BEGIN
     CONTROL "", IDC_SCREENS_PREVIEW, "Static", SS_OWNERDRAW, 70, 10, 105, 74
-    GROUPBOX "&Screensaver", IDC_SCREENS_DUMMY, 8, 92, 230, 52
+    GROUPBOX "&Screen saver", IDC_SCREENS_DUMMY, 8, 92, 230, 52
     COMBOBOX IDC_SCREENS_LIST, 14, 103, 100, 100, CBS_DROPDOWNLIST | CBS_SORT | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON "Se&ttings", IDC_SCREENS_SETTINGS, 120, 102, 50, 15, WS_GROUP
     PUSHBUTTON "Pre&view", IDC_SCREENS_TESTSC, 175, 102, 50, 15
@@ -142,6 +138,8 @@ BEGIN
     GROUPBOX "&Colors", 1817, 125, 127, 115, 43
     COMBOBOX IDC_SETTINGS_BPP, 131, 137, 103, 80, CBS_DROPDOWNLIST | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
     CONTROL "", IDC_SETTINGS_SPECTRUM, "Static", SS_OWNERDRAW | SS_SUNKEN, 131, 155, 103, 9
+    LTEXT "Size of e&verything:", IDC_SETTINGS_SCALE_LABEL, 3, 177, 68, 9
+    COMBOBOX IDC_SETTINGS_SCALE, 72, 175, 92, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON "Ad&vanced...", IDC_SETTINGS_ADVANCED, 170, 174, 70, 15
 END
 
@@ -235,7 +233,7 @@ END
 STRINGTABLE
 BEGIN
     IDS_CPLNAME "Display"
-    IDS_CPLDESCRIPTION "Customizes the desktop display and screen saver."
+    IDS_CPLDESCRIPTION "Themes, wallpaper, screen size and screen saver."
     IDS_NONE "(None)"
     IDS_CENTER "Center"
     IDS_STRETCH "Stretch"
@@ -296,6 +294,8 @@ END
 STRINGTABLE
 BEGIN
     IDS_DISPLAY_SETTINGS "Display settings"
+    IDS_SCALE_PERCENT "%u%%"
+    IDS_SCALE_RECOMMENDED "%u%% (recommended)"
     IDS_APPLY_FAILED "Failed to apply new settings..."
     IDS_APPLY_NEEDS_RESTART "You need to restart your computer to apply changes."
     IDS_TIMEOUTTEXT "Revert to previous settings in %d seconds."

@@ -6,5 +6,5 @@ HKLM,"SYSTEM\CurrentControlSet\Services\smb2rdr","ImagePath",0x00020000,"system3
 HKLM,"SYSTEM\CurrentControlSet\Services\smb2rdr","Start",0x00010001,0x00000001
 HKLM,"SYSTEM\CurrentControlSet\Services\smb2rdr","Type",0x00010001,0x00000002
 HKLM,"SYSTEM\CurrentControlSet\Services\smb2rdr\NetworkProvider","DeviceName",0x00000000,\Device\smb2rdr
-HKLM,"SYSTEM\CurrentControlSet\Services\smb2rdr\NetworkProvider","Name",0x00000000,"SMB2 Network"
+HKLM,"SYSTEM\CurrentControlSet\Services\smb2rdr\NetworkProvider","Name",0x00000000,"Microsoft Windows Network"
 HKLM,"SYSTEM\CurrentControlSet\Services\smb2rdr\NetworkProvider","ProviderPath",0x00000000,System32\smb2np.dll

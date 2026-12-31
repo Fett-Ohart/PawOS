@@ -6,6 +6,10 @@
 @ stdcall -version=0xA00+ AdjustWindowRectExForDpi(ptr long long long long)
 @ stdcall -version=0x602+ AreDpiAwarenessContextsEqual(ptr ptr)
 @ stdcall -version=0x602+ EnableNonClientDpiScaling(long)
+@ stdcall -version=0xA00+ GetAwarenessFromDpiAwarenessContext(ptr)
+@ stdcall -version=0xA00+ GetDpiFromDpiAwarenessContext(ptr)
+@ stdcall -version=0xA00+ GetSystemDpiForProcess(ptr)
+@ stdcall -version=0x602+ PhysicalToLogicalPointForPerMonitorDPI(long ptr)
 @ stdcall -version=0x602+ GetThreadDpiAwarenessContext()
 @ stdcall -version=0x602+ GetPointerDeviceRects(long ptr ptr)
 @ stdcall AlignRects(ptr long long long)
@@ -260,6 +264,7 @@
 @ stdcall GetAppCompatFlags(long)
 @ stdcall GetAppCompatFlags2(long)
 @ stdcall GetAsyncKeyState(long)
+@ stdcall -version=0xA00+ GetAwarenessFromDpiAwarenessContext(ptr)
 @ stdcall -version=0x602+ GetAutoRotationState(ptr)
 @ stdcall GetCapture()
 @ stdcall GetCaretBlinkTime() NtUserGetCaretBlinkTime
@@ -406,6 +411,7 @@
 @ stdcall -version=0x601+ GetTouchInputInfo(long long ptr long)
 @ stdcall GetUpdateRect(long ptr long)
 @ stdcall GetUpdateRgn(long long long)
+@ stdcall -version=0x600+ GetUpdatedClipboardFormats(ptr long ptr)
 @ stdcall GetUserObjectInformationA(long long ptr long ptr)
 @ stdcall GetUserObjectInformationW(long long ptr long ptr) NtUserGetObjectInformation
 @ stdcall GetUserObjectSecurity (long ptr ptr long ptr)
@@ -527,7 +533,7 @@
 @ stdcall LockWindowUpdate(long) NtUserLockWindowUpdate
 @ stdcall LockWorkStation() NtUserLockWorkStation
 @ stdcall -version=0x600+ LogicalToPhysicalPoint(long ptr)
-@ stdcall -stub -version=0x602+ LogicalToPhysicalPointForPerMonitorDPI(long ptr)
+@ stdcall -version=0x602+ LogicalToPhysicalPointForPerMonitorDPI(long ptr)
 @ stdcall LookupIconIdFromDirectory(ptr long)
 @ stdcall LookupIconIdFromDirectoryEx(ptr long long long long)
 @ stdcall MBToWCSEx(long str long wstr long long)
@@ -758,6 +764,7 @@
 @ stdcall SwapMouseButton(long)
 @ stdcall SwitchDesktop(long) NtUserSwitchDesktop
 @ stdcall SwitchToThisWindow(long long)
+@ stdcall -version=0x600+ SoundSentry() NtUserSoundSentry
 @ stdcall SystemParametersInfoA(long long ptr long)
 @ stdcall -version=0xA00+ SystemParametersInfoForDpi(long long ptr long long)
 @ stdcall SystemParametersInfoW(long long ptr long)

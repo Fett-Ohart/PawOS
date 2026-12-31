@@ -11,6 +11,7 @@
 
 #define NUM_PLOTS    2
 #define PLOT_SHIFT   2
+#define NO_POINT     0xFF   /* before the Task Manager was started */
 
 #ifdef __cplusplus
 extern "C" {
@@ -18,53 +19,23 @@ extern "C" {
 
 typedef struct _TM_GRAPH_CONTROL
 {
-    HWND     hParentWnd;
     HWND     hWnd;
-    HDC      hdcGraph;
-    HBITMAP  hbmGraph;
-    HPEN     hPenGrid;
-    HPEN     hPen0;
-    HPEN     hPen1;
-    HBRUSH   hBrushBack;
-
-    INT      BitmapWidth;
-    INT      BitmapHeight;
-    INT      GridCellWidth;
-    INT      GridCellHeight;
-    INT      CurrShift;
-
     PBYTE    PointBuffer;
     UINT32   NumberOfPoints;
     UINT32   CurrIndex;
-
-    FLOAT    ftPixelsPerPercent;
     BOOL     DrawSecondaryPlot;
 }
 TM_GRAPH_CONTROL, *PTM_GRAPH_CONTROL;
 
-typedef struct _TM_FORMAT
-{
-    COLORREF  clrBack;
-    COLORREF  clrGrid;
-    COLORREF  clrPlot0;
-    COLORREF  clrPlot1;
-    INT       GridCellWidth;
-    INT       GridCellHeight;
-    BOOL      DrawSecondaryPlot;
-}
-TM_FORMAT, *PTM_FORMAT;
-
 extern WNDPROC OldGraphCtrlWndProc;
 INT_PTR CALLBACK GraphCtrl_WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
 
-BOOL GraphCtrl_Create(PTM_GRAPH_CONTROL inst, HWND hWnd, HWND hParentWnd, PTM_FORMAT fmt);
+BOOL GraphCtrl_Create(PTM_GRAPH_CONTROL inst, HWND hWnd, BOOL DrawSecondaryPlot);
 void GraphCtrl_Dispose(PTM_GRAPH_CONTROL inst);
 void GraphCtrl_AddPoint(PTM_GRAPH_CONTROL inst, BYTE val0, BYTE val1);
-void GraphCtrl_RedrawOnHeightChange(PTM_GRAPH_CONTROL inst, INT nh);
-void GraphCtrl_RedrawBitmap(PTM_GRAPH_CONTROL inst, INT h);
 
 /* One small graph for every processor, in the place of one big graph */
-BOOL ProcessorGraphs_Create(ULONG Count, PTM_FORMAT fmt);
+BOOL ProcessorGraphs_Create(ULONG Count);
 void ProcessorGraphs_Dispose(void);
 void ProcessorGraphs_AddPoints(void);
 void ProcessorGraphs_Draw(HDC hdc, INT cx, INT cy);

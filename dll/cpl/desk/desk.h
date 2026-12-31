@@ -65,6 +65,9 @@ UINT
 ClrBtn_CustomDraw(NMCUSTOMDRAW *pCD,
                   COLORREF Color);
 
+INT_PTR CALLBACK
+ThemesPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
+
 ULONG __cdecl DbgPrint(PCCH Format,...);
 
 /*
@@ -178,6 +181,7 @@ typedef struct _GLOBAL_DATA
     HBITMAP hMonitorBitmap;
     LONG bmMonWidth;
     LONG bmMonHeight;
+    LONG ThemeSerial; /* grows whenever the Themes page puts another look on */
 } GLOBAL_DATA, *PGLOBAL_DATA;
 
 extern GLOBAL_DATA g_GlobalData;

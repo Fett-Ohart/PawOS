@@ -404,6 +404,19 @@ GetTextExtentPoint32W(
     _In_ int cchString,
     _Out_ LPSIZE lpSize)
 {
+    int i;
+
+    /* Scripts that need shaping are as wide as LPK draws them, not as the sum of their characters.
+       The first of them is Hebrew, most texts have nothing from there on. */
+    for (i = 0; lpString && i < cchString; i++)
+    {
+        if (lpString[i] < 0x0590)
+            continue;
+        if (LoadLPK(LPK_GTEP))
+            return LpkGetTextExtentExPoint(hdc, lpString, cchString, 0, NULL, NULL, lpSize, 0, 0);
+        break;
+    }
+
     return NtGdiGetTextExtent(hdc, lpString, cchString, lpSize, 0);
 }
 

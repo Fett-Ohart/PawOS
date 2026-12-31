@@ -1,0 +1,9 @@
+/* Texts of PawOS that ReactOS doesn't have. Languages without their own show these. */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_PAW_PROCESSOR "Processor"
+    IDS_PAW_MEMORY    "Memory"
+    IDS_PAW_MEMORY_OF "%u.%u of %s GB"
+END

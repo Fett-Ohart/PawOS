@@ -966,7 +966,10 @@ ActivateTheme(IN PTHEME_SELECTION pSelectedTheme)
 static INT
 IconSpacing(const LOGFONTW *plf, INT iPerPixel)
 {
-    return 75 + max(0, abs(plf->lfHeight) - 13) * iPerPixel;
+    HDC hdc = GetDC(NULL);
+    INT iDpi = GetDeviceCaps(hdc, LOGPIXELSY);
+    ReleaseDC(NULL, hdc);
+    return MulDiv(75 + max(0, MulDiv(abs(plf->lfHeight), 96, iDpi) - 13) * iPerPixel, iDpi, 96);
 }
 
 BOOL
@@ -1101,35 +1104,4 @@ cleanup:
     CleanupThemes(pThemes);
 
     return ret;
-}
-
-/* TODO: */
-INT_PTR CALLBACK
-ThemesPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
-{
-    LPNMHDR lpnm;
-
-    switch (uMsg)
-    {
-        case WM_INITDIALOG:
-            break;
-
-        case WM_COMMAND:
-            break;
-
-        case WM_NOTIFY:
-            lpnm = (LPNMHDR)lParam;
-            switch (lpnm->code)
-            {
-                case PSN_APPLY:
-                    SendMessage(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)TEXT(""));
-                    return TRUE;
-            }
-            break;
-
-        case WM_DESTROY:
-            break;
-    }
-
-    return FALSE;
 }

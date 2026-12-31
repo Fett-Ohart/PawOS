@@ -42,6 +42,12 @@ called `lists`. That one stays marked as a **pre-release**, or PawOS would take 
 shared folder.** Whoever has it can put anything on every PawOS PC. If it is lost, no update can be signed any more, so
 `keys.h` holds the public half of two keys: the one in use, and a spare that lies somewhere else.
 
+**A PC that was installed before there was a key** believes no update. It gets the key by hand, at the PC, without a new
+install: build exactly the version it has once more, with the public half in `keys.h`, put that 64-bit `pawupdate.exe` and
+`addkey.cmd` on a stick, and start `addkey.cmd` as an administrator. For the next update give `make` that version twice as
+`--old`: as it was, and a copy of its folder with the new `system32\pawupdate.exe`. Otherwise the update takes the program
+for one that somebody changed, and leaves it alone.
+
 ## latest.txt
 
 Only for the first versions of PawOS, which can look for a new version but not install it. They read it from the `master`

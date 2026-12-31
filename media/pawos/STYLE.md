@@ -20,6 +20,22 @@ comes from the look that the user picked.** There are nine PawOS looks, dark and
 9. **Alarms may shout, once.** One line in the danger color and one danger button, on the same flat window.
 10. **Plain words.** Short sentences, no error numbers first, no "please contact your administrator".
 
+## Somebody from Windows XP feels at home
+
+PawOS is what Windows XP would be if it had never gotten old. A window may look new and do more, but a person who knew
+XP has to find everything at once, without searching or reading.
+
+- **Same places, same names, same order.** Display Properties has the tabs Themes, Desktop, Screen Saver, Appearance,
+  Settings, in that order. The menus of a folder are File, Edit, View, Favorites, Tools, Help.
+- **One Control Panel**, with XP's names ("Add or Remove Programs", "Sounds and Audio Devices"). Never a second app for
+  settings beside it. A new setting goes to the entry where an XP user would look first.
+- **New things come on top, not instead.** The Device Manager keeps its tree and menus and gets a header and a details
+  pane. The Task Manager keeps its tabs and gets graphs above the list.
+- **The old ways in still work:** the names for Start > Run (`taskmgr`, `control desk.cpl`), the shortcuts, right-click
+  and Properties.
+- Things for experts may be hidden from the Control Panel (`don't load` in `boot/bootdata/hivesft.inf`), but they still
+  start by name.
+
 ## Colors come from the look, always
 
 Not one `RGB(...)` of your own for a background, a text, a line or a button. A window that is purple in Sunny Hills is a bug.
@@ -66,3 +82,4 @@ PawUi_Button(&Ui, hdc, &rc, L"Check now", PAWUI_DO, state);
 - Switch the look while the window is open.
 - Set Large letters (Display Properties, Appearance).
 - Squint: does anything look like a box in a box? Take the outer one away.
+- Ask: would somebody who last used Windows XP find this without help?

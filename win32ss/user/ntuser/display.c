@@ -859,7 +859,14 @@ UserDisplaysChanged(
 
     if (bSuccess)
     {
-        PDESKTOP pdesk = IntGetActiveDesktop();
+        PDESKTOP pdesk;
+
+        /* Another screen size may call for another scale, but a game that borrows
+         * the screen for a while doesn't change the desktop */
+        if (!(flags & CDS_FULLSCREEN))
+            UserApplyScale();
+
+        pdesk = IntGetActiveDesktop();
 
         /* The desktop first: other windows can't be seen outside of it */
         if (pdesk)

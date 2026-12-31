@@ -2,6 +2,7 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 
 MENU_001 MENUEX
 BEGIN
+    MENUITEM "Tile&s", FCIDM_SHVIEW_TILEVIEW
     MENUITEM "Lar&ge Icons", FCIDM_SHVIEW_BIGICON
     MENUITEM "S&mall Icons", FCIDM_SHVIEW_SMALLICON
     MENUITEM "&List", FCIDM_SHVIEW_LISTVIEW
@@ -23,6 +24,7 @@ BEGIN
     BEGIN
         POPUP "&View", FCIDM_SHVIEW_VIEW
         BEGIN
+            MENUITEM "Tile&s", FCIDM_SHVIEW_TILEVIEW
             MENUITEM "Lar&ge Icons", FCIDM_SHVIEW_BIGICON
             MENUITEM "S&mall Icons", FCIDM_SHVIEW_SMALLICON
             MENUITEM "&List", FCIDM_SHVIEW_LISTVIEW
@@ -795,10 +797,10 @@ BEGIN
     IDS_ADMINISTRATIVETOOLS "Administrative Tools"
 
     /* special folders descriptions */
-    IDS_ADMINISTRATIVETOOLS_DESCRIPTION "Configure administrative settings for your computer."
-    IDS_FOLDER_OPTIONS_DESCRIPTION "Customize the display of files and folders and change file associations."
-    IDS_FONTS_DESCRIPTION "Add, change, and manage fonts on your computer."
-    IDS_PRINTERS_DESCRIPTION "Shows installed printers and fax printers and helps you add new ones."
+    IDS_ADMINISTRATIVETOOLS_DESCRIPTION "Tools for experts: services, events and more."
+    IDS_FOLDER_OPTIONS_DESCRIPTION "How folders look and what opens your files."
+    IDS_FONTS_DESCRIPTION "See, add and remove fonts."
+    IDS_PRINTERS_DESCRIPTION "See your printers and add new ones."
 
     /* About shell dialog version string */
     IDS_ABOUT_VERSION_STRING "Version %S (build %S)"
@@ -938,7 +940,7 @@ BEGIN
     FCIDM_SHVIEW_NEWLINK "New &Link"
     IDS_FOLDER_OPTIONS "Folder Options"
     IDS_TASKBAR_OPTIONS "Taskbar and Start Menu"
-    IDS_TASKBAR_OPTIONS_INFOTIP "Customize the Start Menu and the taskbar, such as the types of items to be displayed and how they should appear."
+    IDS_TASKBAR_OPTIONS_INFOTIP "Change how the Start menu and taskbar look."
     IDS_RECYCLEBIN_LOCATION "Recycle Bin Location"
     IDS_RECYCLEBIN_DISKSPACE "Space Available"
     IDS_EMPTY_BITBUCKET "Empty Recycle Bin"
@@ -997,7 +999,7 @@ BEGIN
     IDS_VARIOUSFOLDERS  "Various Folders"
     IDS_FILE_FOLDER "%u Files, %u Folders"
 
-    IDS_PRINTERS "Printers"
+    IDS_PRINTERS "Printers and Faxes"
     IDS_FONTS "Fonts"
     IDS_INSTALLNEWFONT "Install New Font..."
 
@@ -1113,4 +1115,8 @@ BEGIN
     IDS_PAWTAG_MENU "Color ta&g"
     IDS_PAWTAG_NONE "&No color"
     IDS_PAWTAG_NAMES "Name the &colors...   "
+    IDS_PAWNET_MAP "&Map Network Drive..."
+    IDS_PAWNET_ON "%s on %s"
+    IDS_PAWNET_UNMAP "Dis&connect Network Drive..."
+    IDS_PAWNET_FAILED "%1 can't be opened.\n\n%2"
 END

@@ -13,6 +13,7 @@ Three things, all quiet:
 - A folder that is already in My Documents stays there and works as it always did.
 - The second place counts for every program alike. A mod manager or a guide that says `My Documents\My Games\Skyrim` ends up at the same files as the game. The folder just isn't in the list when you open My Documents.
 - A game's folder that the user deletes or renames is left alone from then on. Files the user puts into one stay, even when the game is uninstalled.
+- An uninstalled game's *Play* and *Game files* go once its programs are gone, also if its uninstaller left empty folders. *Saves* stays while there are saves.
 
 ## Where things are
 
@@ -46,13 +47,17 @@ A folder the installer made is one line, whatever is in it. If one installer bri
 
 ## How a game is told from another program
 
-Steam's, GOG's and Epic's own lists of installed games, and for everything else in "Add or Remove Programs" a look into the folder for files that hardly anything but games brings along (`IsGameFile` in `shelf.h`). Free games such as OpenTTD bring none of them, so `IsKnownGame` has a short list of their names. Saves are found by name: the whole title, the part after the colon, or the name of the game's folder. No match means no *Saves* link rather than a wrong one.
+Steam's, GOG's and Epic's own lists of installed games, and for everything else in "Add or Remove Programs" a look into the folder for files that hardly anything but games brings along (`IsGameFile` in `shelf.h`). Free games such as OpenTTD bring none of them, so `IsKnownGame` has a short list of their names. Saves are found by name: the whole title, the part after the colon, or the name of the game's folder, with or without a version such as `1.18` behind it. No match means no *Saves* link rather than a wrong one.
 
 `shelf.h` has no Windows in it and a test that runs anywhere:
 
     g++ -O2 -Wall -Wextra tests/shelf_test.cpp -o /tmp/shelf_test && /tmp/shelf_test pawtidy.txt
 
 The table was written by hand. Lists such as Ludusavi's are made from PCGamingWiki, whose texts may not be used commercially, so nothing was copied from there.
+
+## Tried with
+
+Installed with their own installers in a virtual PC (2026-12-31): Battle for Wesnoth 1.18.8, OpenMW 0.48.0, OpenTTD 14.1, DOSBox 0.74-3, Mod Organizer 2.5.2, Steam's installer. DOSBox and Mod Organizer don't list themselves under installed programs, so they get no shelf and no list.
 
 ## What it does not do yet
 

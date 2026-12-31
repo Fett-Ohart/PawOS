@@ -167,6 +167,8 @@ list(APPEND SOURCE
 #   rstinf.idl
 #   rstloc.idl
     rtworkq.idl
+    sapi.idl
+    sapiddk.idl
     sensevts.idl
     servprov.idl
 #   sesprp.idl

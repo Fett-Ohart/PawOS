@@ -102,6 +102,14 @@ RtlpIsLastCommittedEntry(PHEAP_ENTRY Entry)
 
 /* FUNCTIONS *****************************************************************/
 
+/* Heaps made with HEAP_CREATE_ENABLE_EXECUTE hold code, everything else must not run */
+FORCEINLINE
+ULONG
+RtlpHeapProtection(ULONG Flags)
+{
+    return (Flags & HEAP_CREATE_ENABLE_EXECUTE) ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
+}
+
 NTSTATUS NTAPI
 RtlpInitializeHeap(OUT PHEAP Heap,
                    IN ULONG Flags,
@@ -754,7 +762,7 @@ RtlpFindAndCommitPages(PHEAP Heap,
                                                  0,
                                                  Size,
                                                  MEM_COMMIT,
-                                                 PAGE_READWRITE);
+                                                 RtlpHeapProtection(Heap->Flags));
             }
 
             DPRINT("Committed %Iu bytes at base %08Ix, UCR size is %lu\n", *Size, Address, UcrDescriptor->Size);
@@ -1350,7 +1358,7 @@ RtlpExtendHeap(PHEAP Heap,
                                          0,
                                          &ReserveSize,
                                          MEM_RESERVE,
-                                         PAGE_READWRITE);
+                                         RtlpHeapProtection(Heap->Flags));
 
         /* If it failed, retry again with a half division algorithm */
         while (!NT_SUCCESS(Status) &&
@@ -1366,7 +1374,7 @@ RtlpExtendHeap(PHEAP Heap,
                                              0,
                                              &ReserveSize,
                                              MEM_RESERVE,
-                                             PAGE_READWRITE);
+                                             RtlpHeapProtection(Heap->Flags));
         }
 
         /* Proceed only if it's success */
@@ -1385,7 +1393,7 @@ RtlpExtendHeap(PHEAP Heap,
                                              0,
                                              &CommitSize,
                                              MEM_COMMIT,
-                                             PAGE_READWRITE);
+                                             RtlpHeapProtection(Heap->Flags));
 
             DPRINT("Committed %lu bytes at base %p\n", CommitSize, Segment);
 
@@ -1679,7 +1687,7 @@ RtlCreateHeap(ULONG Flags,
                                          0,
                                          &TotalSize,
                                          MEM_RESERVE,
-                                         PAGE_READWRITE);
+                                         RtlpHeapProtection(Flags));
 
         if (!NT_SUCCESS(Status))
         {
@@ -1701,7 +1709,7 @@ RtlCreateHeap(ULONG Flags,
                                          0,
                                          &CommitSize,
                                          MEM_COMMIT,
-                                         PAGE_READWRITE);
+                                         RtlpHeapProtection(Flags));
 
         DPRINT("Committed %Iu bytes at base %p\n", CommitSize, CommittedAddress);
 
@@ -2282,7 +2290,7 @@ RtlAllocateHeap(IN PVOID HeapPtr,
                                          0,
                                          &AllocationSize,
                                          MEM_COMMIT,
-                                         PAGE_READWRITE);
+                                         RtlpHeapProtection(Heap->Flags));
 
         if (!NT_SUCCESS(Status))
         {

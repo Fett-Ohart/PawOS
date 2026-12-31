@@ -26,6 +26,11 @@ IDI_REGEDIT ICON "res/regedit.ico"
 IDI_REGFILE ICON "res/regfile.ico"
 IDB_GO_NORMAL BITMAP "res/go-normal.bmp"
 IDB_GO_HOT BITMAP "res/go-hot.bmp"
+/* The same pictures at 200 and 300 percent, see reactos/pawstrip.h */
+2201 BITMAP "res/go-normalx2.bmp"
+2202 BITMAP "res/go-hotx2.bmp"
+3201 BITMAP "res/go-normalx3.bmp"
+3202 BITMAP "res/go-hotx3.bmp"
 
 /* UTF-8 */
 #pragma code_page(65001)

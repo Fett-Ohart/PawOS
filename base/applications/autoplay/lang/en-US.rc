@@ -1,0 +1,30 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_TITLE           "What do you want to do?"
+    IDS_ASK             "What do you want PawOS to do?"
+    IDS_FOUND_PICTURES  "There are pictures on it."
+    IDS_FOUND_MUSIC     "There is music on it."
+    IDS_FOUND_VIDEO     "There are videos on it."
+    IDS_FOUND_MIXED     "There are pictures, music or videos on it."
+    IDS_FOUND_FILES     "Your files are ready."
+    IDS_FOUND_AUDIOCD   "It's a music CD."
+    IDS_ALWAYS_PICTURES "Always do this when there are pictures"
+    IDS_ALWAYS_MUSIC    "Always do this when there is music"
+    IDS_ALWAYS_VIDEO    "Always do this when there are videos"
+    IDS_ALWAYS_MIXED    "Always do this when there's a bit of everything"
+    IDS_ALWAYS_FILES    "Always do this when there are other files"
+    IDS_ALWAYS_AUDIOCD  "Always do this with music CDs"
+    IDS_DO_OPEN         "Open the folder and show the files"
+    IDS_DO_PICTURES     "Look at the pictures"
+    IDS_DO_MUSIC        "Play the music"
+    IDS_DO_VIDEO        "Watch the videos"
+    IDS_DO_AUDIOCD      "Play the CD"
+    IDS_DO_NOTHING      "Nothing"
+    IDS_DO_PROGRAM      "Start %s from the disc (only if you trust it)"
+    IDS_OK              "OK"
+    IDS_CANCEL          "Cancel"
+    IDS_DID             "Done as you asked: %s. Click here to pick something else."
+    IDS_NO_NAME         "Drive"
+END

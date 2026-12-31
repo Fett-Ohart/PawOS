@@ -5,10 +5,11 @@
  */
 
 #include "mplay32.h"
+#include <reactos/pawstrip.h>
 
 #define IDT_PLAYTIMER 1000
 
-#define MAIN_WINDOW_HEIGHT    125
+#define MAIN_WINDOW_HEIGHT    PawStrip_Scale(125)
 #define MAIN_WINDOW_MIN_WIDTH 250
 #define MAX_MCISTR            256
 
@@ -234,49 +235,50 @@ ShowLastWin32Error(HWND hwnd)
     LocalFree(lpMessageBuffer);
 }
 
+/* PawOS: the pictures are 16 x 16, draw them larger on a sharper screen */
+static VOID
+AddButtonPicture(HIMAGELIST hImageList, UINT uId)
+{
+    HBITMAP hbm = LoadImage(hInstance, MAKEINTRESOURCE(uId), IMAGE_BITMAP, 16, 16, LR_DEFAULTCOLOR), hbmGrown;
+
+    if (!hbm)
+        return;
+    hbmGrown = PawStrip_Grow(hbm, 16, 16, PawStrip_Scale(16), PawStrip_Scale(16), RGB(255, 255, 255));
+    if (hbmGrown)
+    {
+        ImageList_Add(hImageList, hbmGrown, NULL);
+        DeleteObject(hbmGrown);
+    }
+    DeleteObject(hbm);
+}
+
 static VOID
 SetImageList(HWND hwnd)
 {
     HIMAGELIST hImageList;
 
-    hImageList = ImageList_Create(16, 16, ILC_MASK | ILC_COLOR24, 1, 1);
+    hImageList = ImageList_Create(PawStrip_Scale(16), PawStrip_Scale(16), ILC_MASK | ILC_COLOR32, 1, 1);
     if (!hImageList)
     {
         ShowLastWin32Error(hwnd);
         return;
     }
 
-    ImageList_AddMasked(hImageList,
-                        LoadImage(hInstance, MAKEINTRESOURCE(IDB_PLAYICON), IMAGE_BITMAP, 16, 16, LR_DEFAULTCOLOR),
-                        RGB(255, 255, 255));
+    AddButtonPicture(hImageList, IDB_PLAYICON);
 
-    ImageList_AddMasked(hImageList,
-                        LoadImage(hInstance, MAKEINTRESOURCE(IDB_STOPICON), IMAGE_BITMAP, 16, 16, LR_DEFAULTCOLOR),
-                        RGB(255, 255, 255));
+    AddButtonPicture(hImageList, IDB_STOPICON);
 
-    ImageList_AddMasked(hImageList,
-                        LoadImage(hInstance, MAKEINTRESOURCE(IDB_EJECTICON), IMAGE_BITMAP, 16, 16, LR_DEFAULTCOLOR),
-                        RGB(255, 255, 255));
+    AddButtonPicture(hImageList, IDB_EJECTICON);
 
-    ImageList_AddMasked(hImageList,
-                        LoadImage(hInstance, MAKEINTRESOURCE(IDB_BACKWARDICON), IMAGE_BITMAP, 16, 16, LR_DEFAULTCOLOR),
-                        RGB(255, 255, 255));
+    AddButtonPicture(hImageList, IDB_BACKWARDICON);
 
-    ImageList_AddMasked(hImageList,
-                        LoadImage(hInstance, MAKEINTRESOURCE(IDB_SEEKBACKICON), IMAGE_BITMAP, 16, 16, LR_DEFAULTCOLOR),
-                        RGB(255, 255, 255));
+    AddButtonPicture(hImageList, IDB_SEEKBACKICON);
 
-    ImageList_AddMasked(hImageList,
-                        LoadImage(hInstance, MAKEINTRESOURCE(IDB_SEEKFORWICON), IMAGE_BITMAP, 16, 16, LR_DEFAULTCOLOR),
-                        RGB(255, 255, 255));
+    AddButtonPicture(hImageList, IDB_SEEKFORWICON);
 
-    ImageList_AddMasked(hImageList,
-                        LoadImage(hInstance, MAKEINTRESOURCE(IDB_FORWARDICON), IMAGE_BITMAP, 16, 16, LR_DEFAULTCOLOR),
-                        RGB(255, 255, 255));
+    AddButtonPicture(hImageList, IDB_FORWARDICON);
 
-    ImageList_AddMasked(hImageList,
-                        LoadImage(hInstance, MAKEINTRESOURCE(IDB_PAUSEICON), IMAGE_BITMAP, 16, 16, LR_DEFAULTCOLOR),
-                        RGB(255, 255, 255));
+    AddButtonPicture(hImageList, IDB_PAUSEICON);
 
     ImageList_Destroy((HIMAGELIST)SendMessage(hToolBar,
                                               TB_SETIMAGELIST,
@@ -313,8 +315,8 @@ InitControls(HWND hwnd)
                                TBS_ENABLESELRANGE | WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS,
                                0,
                                0,
-                               340,
-                               20,
+                               PawStrip_Scale(340),
+                               PawStrip_Scale(20),
                                hwnd,
                                NULL,
                                hInstance,
@@ -332,9 +334,9 @@ InitControls(HWND hwnd)
                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS |
                               TBSTYLE_FLAT | CCS_BOTTOM | TBSTYLE_TOOLTIPS,
                               0,
-                              40,
-                              340,
-                              30,
+                              PawStrip_Scale(40),
+                              PawStrip_Scale(340),
+                              PawStrip_Scale(30),
                               hwnd,
                               NULL,
                               hInstance,
@@ -349,10 +351,10 @@ InitControls(HWND hwnd)
                                   L"STATIC",
                                   NULL,
                                   WS_CHILD | WS_VISIBLE | SS_CENTER | SS_SUNKEN,
-                                  195,
-                                  4,
-                                  135,
-                                  18,
+                                  PawStrip_Scale(195),
+                                  PawStrip_Scale(4),
+                                  PawStrip_Scale(135),
+                                  PawStrip_Scale(18),
                                   hToolBar,
                                   NULL,
                                   hInstance,
@@ -410,8 +412,8 @@ SwitchViewMode(HWND hwnd)
         }
 
         GetWindowRect(hToolBar, &rcTempRect);
-        MoveWindow(hTrackBar, 180, 0, rcTempRect.right - rcTempRect.left - 322, 25, TRUE);
-        MoveWindow(hTimeDisplay, rcTempRect.right - rcTempRect.left - 140, 4, 135, 18, TRUE);
+        MoveWindow(hTrackBar, PawStrip_Scale(180), 0, rcTempRect.right - rcTempRect.left - PawStrip_Scale(322), PawStrip_Scale(25), TRUE);
+        MoveWindow(hTimeDisplay, rcTempRect.right - rcTempRect.left - PawStrip_Scale(140), PawStrip_Scale(4), PawStrip_Scale(135), PawStrip_Scale(18), TRUE);
 
         CheckMenuItem(hMainMenu, IDM_SWITCHVIEW, MF_BYCOMMAND | MF_CHECKED);
         bIsSingleWindow = TRUE;
@@ -1306,7 +1308,7 @@ MainWndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
             {
                 SendMessage(hToolBar, TB_AUTOSIZE, 0, 0);
                 SendMessage(hToolBar, TB_GETITEMRECT, 1, (LPARAM)&Rect);
-                MoveWindow(hTimeDisplay, LOWORD(lParam) - 140, 4, 135, 18, TRUE);
+                MoveWindow(hTimeDisplay, LOWORD(lParam) - PawStrip_Scale(140), PawStrip_Scale(4), PawStrip_Scale(135), PawStrip_Scale(18), TRUE);
 
                 if (!bIsSingleWindow)
                 {
@@ -1318,7 +1320,7 @@ MainWndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
                     RECT ToolbarRect;
                     MCI_DGV_PUT_PARMS mciPut;
 
-                    MoveWindow(hTrackBar, 180, 0, LOWORD(lParam) - 322, 25, TRUE);
+                    MoveWindow(hTrackBar, PawStrip_Scale(180), 0, LOWORD(lParam) - PawStrip_Scale(322), PawStrip_Scale(25), TRUE);
 
                     GetClientRect(hwnd, &Rect);
                     GetClientRect(hToolBar, &ToolbarRect);
@@ -1505,7 +1507,7 @@ _tWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPTSTR lpCmdLine, INT nCmdShow)
                         WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME | WS_OVERLAPPED | WS_CAPTION | WS_CLIPCHILDREN,
                         CW_USEDEFAULT,
                         CW_USEDEFAULT,
-                        350,
+                        PawStrip_Scale(350),
                         MAIN_WINDOW_HEIGHT,
                         NULL,
                         NULL,

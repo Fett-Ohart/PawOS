@@ -42,6 +42,13 @@ coclass WICImagingFactory { interface IWICImagingFactory; }
 coclass WICImagingFactory2 { interface IWICImagingFactory2; }
 
 [
+    helpstring("WIC WebP Decoder"),
+    threading(both),
+    uuid(7693e886-51c9-4070-8419-9f70738ec8fa)
+]
+coclass WICWebpDecoder { interface IWICBitmapDecoder; }
+
+[
     helpstring("WIC BMP Decoder"),
     threading(both),
     uuid(6b462062-7cbf-400d-9fdb-813dd10f2778)

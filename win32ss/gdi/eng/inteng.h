@@ -139,6 +139,13 @@ IntEngTransparentBlt(SURFOBJ *Dest,
                      ULONG iTransColor,
                      ULONG Reserved);
 
+VOID
+FASTCALL
+IntEngFlushChange(
+    _In_ SURFOBJ *pso,
+    _In_ const RECTL *prcl,
+    _In_opt_ const CLIPOBJ *pco);
+
 BOOL
 APIENTRY
 IntEngPaint(

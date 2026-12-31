@@ -29,7 +29,9 @@ IDI_PARTITION   ICON "res/partition.ico"
 
 /* Bitmaps */
 IDB_WATERMARK   BITMAP "res/watermark.bmp"
+3100 BITMAP "res/watermarkx3.bmp" /* IDB_WATERMARK at 300% */
 IDB_HEADER      BITMAP "res/header.bmp"
+3101 BITMAP "res/headerx3.bmp" /* IDB_HEADER at 300% */
 
 CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "reactos.exe.manifest"
 

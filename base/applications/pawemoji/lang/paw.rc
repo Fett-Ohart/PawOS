@@ -1,0 +1,20 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_TITLE     "Emoji"
+    IDS_SEARCH    "Just type to search"
+    IDS_NOTHING   "Nothing found. Try another word."
+    IDS_RECENT    "The ones you used last"
+    IDS_NORECENT  "The ones you use will show up here."
+    IDS_TONE      "Skin color of hands and people"
+    IDS_GROUP     "Smileys and feelings"
+    111           "People"
+    112           "Animals and nature"
+    113           "Food and drink"
+    114           "Travel and places"
+    115           "Sports and fun"
+    116           "Things"
+    117           "Signs"
+    118           "Flags"
+END

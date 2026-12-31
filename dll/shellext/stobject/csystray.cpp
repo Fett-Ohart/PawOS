@@ -32,6 +32,8 @@ const int g_NumIcons = _countof(g_IconHandlers);
 SysTrayIconHandlers_t g_StandaloneHandlers[] = {
     { MOUSE_SERVICE_FLAG, MouseKeys_Init, MouseKeys_Shutdown, MouseKeys_Update, MouseKeys_Message },
     { CAMERA_SERVICE_FLAG, Camera_Init, Camera_Shutdown, Camera_Update, Camera_Message },
+    { SKEYS_SERVICE_FLAG, StickyKeys_Init, StickyKeys_Shutdown, StickyKeys_Update, Keys_Message },
+    { FKEYS_SERVICE_FLAG, FilterKeys_Init, FilterKeys_Shutdown, FilterKeys_Update, Keys_Message },
 };
 
 CSysTray::CSysTray() : m_hNetDeviceNotify(NULL), m_hCameraNotify(NULL), dwServicesEnabled(0)
@@ -374,6 +376,10 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
         {
             MouseKeys_Update(this);
         }
+        else if (wParam == HSHELL_ACCESSIBILITYSTATE && lParam == ACCESS_FILTERKEYS)
+        {
+            FilterKeys_Update(this);
+        }
         lResult = 0L;
         return TRUE;
     }
@@ -414,6 +420,8 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
     case WM_SETTINGCHANGE:
         if (wParam == SPI_SETSTICKYKEYS)
             StickyKeys_Update(this);
+        if (wParam == SPI_SETFILTERKEYS)
+            FilterKeys_Update(this);
         if (wParam == SPI_SETMOUSEKEYS)
             MouseKeys_Update(this);
         break;

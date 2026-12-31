@@ -1,0 +1,8 @@
+Name: brlaser
+By: Peter De Wachter and contributors
+For: Prints on lasers from Brother.
+Web: https://github.com/Owl-Maintain/brlaser
+License: GNU General Public License, version 2 or later
+Text: GPL-2.0.txt
+
+Copyright (c) 2013 Peter De Wachter

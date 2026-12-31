@@ -8,6 +8,7 @@ list(APPEND SOURCE
     ipp.c
     job.c
     mdns.c
+    old.c
     port.c
     raster.c
     usb.c
