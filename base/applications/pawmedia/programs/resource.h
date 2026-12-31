@@ -11,6 +11,7 @@
 #define IDS_NO_DECODER      104
 #define IDS_NO_PICTURE      105
 #define IDS_NO_SOUND        107
+#define IDS_NO_AV1          108
 #define IDS_FILTER          106
 #define IDS_CISCO_ASK       110
 #define IDS_CISCO_GET       111
@@ -18,6 +19,7 @@
 #define IDS_CISCO_OFF       113
 #define IDS_CISCO_TURNON    114
 #define IDS_CISCO_ERROR     120     /* + CiscoResult */
+#define IDS_EXTRAS_GET      115
 #define IDS_MENU_OPEN       130
 #define IDS_MENU_REPEAT     131
 #define IDS_MENU_FULL       132
