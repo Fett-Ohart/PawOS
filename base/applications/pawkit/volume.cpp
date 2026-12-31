@@ -486,7 +486,8 @@ static void DrawSwitch()
     BOOL hot = s_Hot == HIT_SURROUND, on = s_Surround > 0;
     if (s_Surround < 0)
         return;
-    c.Plate(rc, c.S(9), hot ? c.Accent : c.Words, hot ? c.Accent : c.Words, hot ? 40 : 12, c.Accent, hot ? 150 : 0);
+    if (hot)
+        c.Plate(rc, c.S(9), c.Accent, c.Accent, 40, c.Accent, 150);
     LoadStringW(g_hInstance, IDS_VOLUME_SURROUND, label, _countof(label));
     RECT text = { rc.left + c.S(11), rc.top, rc.right - c.S(56), rc.bottom };
     c.Text(c.Font, c.Words, label, text, DT_END_ELLIPSIS);
@@ -538,10 +539,9 @@ static void DrawRow(INT row)
     CSound *sound = s_Sounds[row];
     RECT rc = RowRect(row);
     BOOL quiet = sound->Mute || !sound->Volume;
+    /* Nothing behind a row unless it's the one (media/pawos/STYLE.md) */
     if (row == s_Hot)
         c.Plate(rc, c.S(9), c.Accent, c.Accent, 40, c.Accent, 150);
-    else
-        c.Plate(rc, c.S(9), c.Words, c.Words, row ? 12 : 22, 0, 0);
 
     INT size = c.S(28), y = (rc.top + rc.bottom - size) / 2;
     if (sound->Icon.cx)
