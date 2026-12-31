@@ -212,6 +212,14 @@ in while running got no drive letter, and the machine once stopped in its USB dr
 solid freeze, restart by itself, back on the desktop about three minutes later. The video BIOS is found there too; the UEFI loader writes down the ACPI list
 behind 256 PCI buses and in another place, so the search had to learn that. All on four cores, the log also on one.
 
+**Messages instead of a wire (MSI).** On a real PC only ACPI knows which wire a card has, so cards now send their interrupt as a message when they can.
+PawOS hands out the numbers (`HalAllocateMessageTarget` in its private table, the one its PCI bus driver should use too). `lxedu`: 200 of 200 came as messages, on the stick,
+one and four cores, and again after each stop and start. Older discs without that table entry fall back to the wire and say so. All messages go to the first processor.
+Not tested: several messages for one card (we take one), MSI-X, a real card.
+
+**Settings for a driver.** The registry value `Options` next to `LogFile` holds Linux's own module settings (`runpm=0 aspm=0`), set before the driver starts.
+The log says for each one whether it was taken. `careful` takes them as its last word.
+
 ## Open questions
 
 - Switching a network card off while the system runs (`DIF_PROPERTYCHANGE`) is refused. ReactOS's own `e1000` card

@@ -2,7 +2,11 @@
 SECTIONS
 {
 	.text : { *(.text .text.* .init.text .exit.text .sched.text .spinlock.text .noinstr.text .cpuidle.text .ref.text .meminit.text) }
-	.rodata : { __start_rodata = .; *(.rodata .rodata.* .init.rodata .data.rel.ro .data.rel.ro.* __param __dyndbg_classes)
+	.rodata : { __start_rodata = .; *(.rodata .rodata.* .init.rodata .data.rel.ro .data.rel.ro.* __dyndbg_classes)
+		. = ALIGN(8);
+		__param_start = .;
+		*(__param)
+		__param_end = .;
 		. = ALIGN(8);
 		__initcalls_start = .;
 		*(.initcallearly.init) *(.initcall0.init) *(.initcall0s.init) *(.initcall1.init) *(.initcall1s.init)

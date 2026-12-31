@@ -125,7 +125,6 @@ u32 crc32_le(u32 crc, const void *data, size_t n)
 
 /* ---- Things that don't exist here, and saying so is the right answer ---- */
 
-const struct kernel_param_ops param_ops_bool, param_ops_int, param_ops_uint, param_ops_ulong, param_ops_charp, param_ops_string;
 int __request_module(bool wait, const char *fmt, ...) { return -ENOENT; }
 struct backlight_device *devm_of_find_backlight(struct device *d) { return NULL; }
 bool device_property_present(const struct device *d, const char *name) { return false; }
@@ -160,6 +159,41 @@ void rcu_barrier(void);
 extern exitcall_t __exitcalls_start[], __exitcalls_end[];
 static int started;
 
+/*
+ * ---- A driver's options: "name=value name=value", the same names as on Linux's command line ----
+ * They come from the value Options in the driver's registry key, and are set before the driver starts.
+ */
+#define SETTER(kind, type, how) \
+	static int set_##kind(const char *v, const struct kernel_param *p) { return how(v, 0, (type *)p->arg); } \
+	const struct kernel_param_ops param_ops_##kind = { .set = set_##kind };
+SETTER(int, int, kstrtoint) SETTER(uint, unsigned int, kstrtouint) SETTER(hexint, unsigned int, kstrtouint)
+SETTER(ulong, unsigned long, kstrtoul) SETTER(ullong, unsigned long long, kstrtoull)
+static int set_bool(const char *v, const struct kernel_param *p) { return kstrtobool(v, (bool *)p->arg); }
+static int set_bint(const char *v, const struct kernel_param *p) { bool b; int e = kstrtobool(v, &b); if (!e) *(int *)p->arg = b; return e; }
+static int set_charp(const char *v, const struct kernel_param *p) { *(const char **)p->arg = v; return 0; } /* our copy stays as long as the driver */
+const struct kernel_param_ops param_ops_bool = { .set = set_bool }, param_ops_bint = { .set = set_bint }, param_ops_charp = { .set = set_charp }, param_ops_string;
+
+extern const struct kernel_param __param_start[], __param_end[];
+static char options[256];
+BORDER void kpi_options(const char *text) { strscpy(options, text, sizeof(options)); }
+static void set_options(void)
+{
+	char *rest = options, *one, *value;
+	while ((one = strsep(&rest, " "))) {
+		const struct kernel_param *p;
+		int e = -ENOENT;
+		if (!*one || !(value = strchr(one, '='))) continue;
+		*value++ = 0;
+		for (p = __param_start; p < __param_end; p++) {
+			const char *name = strrchr(p->name, '.');
+			if (strcmp(name ? name + 1 : p->name, one)) continue;
+			e = p->ops->set ? p->ops->set(value, p) : -EINVAL;
+			break;
+		}
+		if (e) printk("graft: option %s=%s doesn't work: %d\n", one, value, e); else printk("graft: option %s=%s\n", one, value);
+	}
+}
+
 BORDER int kpi_start(void)
 {
 	initcall_t *c;
@@ -171,6 +205,7 @@ BORDER int kpi_start(void)
 	radix_tree_init();
 	maple_tree_init();
 	graft_sched_init();
+	set_options();
 	for (c = __initcalls_start; c < __initcalls_end; c++) {
 		int r = (*c)();
 		if (r) printk("graft: init function %ld of %ld says %d\n", (long)(c - __initcalls_start), (long)(__initcalls_end - __initcalls_start), r);

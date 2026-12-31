@@ -107,6 +107,26 @@ static VOID NTAPI LogThread(PVOID nothing)
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
+int host_registry_text(void *registry_path, const unsigned short *name, char *text, size_t size)
+{
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    HANDLE key;
+    ULONG_PTR room[70];
+    PKEY_VALUE_PARTIAL_INFORMATION v = (PVOID)room;
+    ULONG n, i;
+
+    InitializeObjectAttributes(&oa, registry_path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_READ, &oa))) return 0;
+    RtlInitUnicodeString(&us, name);
+    if (!NT_SUCCESS(ZwQueryValueKey(key, &us, KeyValuePartialInformation, v, sizeof(room), &n)) || v->Type != REG_SZ) v = NULL;
+    ZwClose(key);
+    if (!v) return 0;
+    for (i = 0; i < v->DataLength / 2 && i + 1 < size; i++) text[i] = (char)((PWSTR)v->Data)[i];
+    text[i] = 0;
+    return 1;
+}
+
 /* The value LogFile in the driver's own registry key says where. Without it there is no file. */
 void host_log_open(void *registry_path)
 {

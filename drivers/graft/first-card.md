@@ -40,7 +40,7 @@ Vega 8 shares the PC's memory and is slow: fine to prove that it works, no showc
 | Real memory types (`set_pages_*`), or the chip reads old data | written, page tables checked in QEMU; a real cache hasn't been seen |
 | The chip's piece of memory is reserved in PawOS and reached by its real address | the BIOS reports it as reserved, NT leaves such memory alone, and the translator refuses windows onto NT's own memory. A 2 GB window works in QEMU with the change in `ntoskrnl/mm/amd64/init.c`; the kernel on the stick needs it too |
 | The video BIOS from ACPI's VFCT table | works in QEMU with a table of our own |
-| MSI interrupts (one is enough) | read, not seen |
+| MSI interrupts (one is enough) | works in QEMU with `edu`, on one and four cores; no real card yet |
 | PCI Express settings beyond 256 bytes | read, not seen; QEMU's `q35` can test it |
 | The driver lets go when something fails half-way | seen only without a card |
 | A log that survives a freeze | works in QEMU, on a FAT32 drive and on the PawOS USB stick itself |
@@ -57,7 +57,9 @@ Vega 8 shares the PC's memory and is slow: fine to prove that it works, no showc
 3. `careful` (README.md) starts it: first the log, then the countdown chip on the mainboard, then the driver. No Y within 90 seconds, and the PC restarts by itself,
    even when it is frozen solid. Should that chip not work there, `careful` says so before anything starts, and holding the power button does it.
 4. There is no way back to the plain driver without a restart once AMD's driver has set the screen up anew.
-5. Small steps, a restart between them: find the parts of the chip and stop; memory and one interrupt; a picture on the panel; only then the 3D part.
+5. The very first start uses `virtual_display=all runpm=0 aspm=0 gpu_recovery=0`: the driver leaves the screen part alone, so the BIOS's picture should stay,
+   and nothing goes to sleep or resets on its own.
+6. Small steps, a restart between them: find the parts of the chip and stop; memory and one interrupt; a picture on the panel; only then the 3D part.
 
 ## What could go wrong for the PC
 

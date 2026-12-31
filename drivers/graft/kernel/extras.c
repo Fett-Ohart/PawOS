@@ -228,7 +228,6 @@ void graft_cpu_init(void)
 	__num_cores_per_package = host_cpu_count();
 }
 
-const struct kernel_param_ops param_ops_bint, param_ops_hexint, param_ops_ullong;
 loff_t default_llseek(struct file *f, loff_t o, int w) { return f->f_pos; }
 ssize_t simple_read_from_buffer(void __user *to, size_t count, loff_t *at, const void *from, size_t have)
 {

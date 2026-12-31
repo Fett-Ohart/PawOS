@@ -80,7 +80,9 @@ Every new driver frame calls `door_start` when its card runs and `door_end` befo
 
 `tests/careful.c` is for a card that no grafted driver has met yet:
 
-    careful lxamdgpu lxamdgpu.sys E:\graft.txt
+    careful lxamdgpu lxamdgpu.sys E:\graft.txt lxwatch.sys "virtual_display=all runpm=0"
+
+The last part is optional: Linux's own settings for that driver.
 
 1. The driver's messages go to that file. An ordinary thread doesn't go on before its line is on the disk, so after a freeze the last
    line is the last thing that worked. Any driver with the plain frame does this when its registry key has the value `LogFile`.
