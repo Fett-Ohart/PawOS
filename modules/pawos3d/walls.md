@@ -9,7 +9,7 @@ State: December 31, 2026. "Seen" means tried in PawOS. "Read" means looked up in
 | 1. `SteamSetup.exe` runs (32-bit) | seen: runs to its last page on an installed PawOS | done |
 | 2. `Steam.exe` starts and updates itself (about 66 64-bit and 29 32-bit files) | seen: both rounds of updates install, then the newest 64-bit version starts by itself | done, bugs of ours on the way, see "What stopped Steam" |
 | 3. The client itself | seen: starts, shows its loading picture, talks to its own web page | everything after that is drawn by the web browser of step 4 |
-| 4. The built-in web browser (Chromium, `steamwebhelper.exe`), which draws nearly everything | seen: the window "Sign in to Steam" opens and moves, with "Waiting for network" in it. The name and password boxes are not seen yet | see "What stopped the web browser" |
+| 4. The built-in web browser (Chromium, `steamwebhelper.exe`), which draws nearly everything | seen: the window "Sign in to Steam" opens and moves, and shows the boxes for name and password after about two minutes, on four processors, also in the merged version. The QR code only shows "retry" in our sandbox, which has no WebSockets, so PawOS isn't cleared there | see "What stopped the web browser" and "A false alarm" |
 | 5. Signing in, buying, downloading 50 GB or more | **the owner's own step, on their own account** | needs a drive that holds up under long writing. FAT32 can't hold files over 4 GB, so NTFS or Btrfs |
 | 6. Steam's service (`SteamService.exe`, 32-bit) | seen: installs and starts | it crashed on `CloseTrace`, fixed |
 
@@ -101,13 +101,25 @@ The first check against `claude/pawos-clean` (77b59c6b) found 24 functions missi
 
 Still missing as whole DLLs: `mf`, `mfplat`, `mfreadwrite` (only for the video helper `winh264.dll`), `msvcr120` (only for `gldriverquery64.exe`).
 
+### A false alarm: QEMU's AVX2
+
+With a processor that has AVX2 (`-cpu EPYC`), Steam's drawing helper crashed in PawOS again and again. It's QEMU 8.2.2's fault: Chromium for Linux, run by the same QEMU without PawOS, drew
+86,990 of 308,000 pixels wrong with EPYC and none with Nehalem. Test Steam and Chromium with `-cpu Nehalem`. `tests/avxfault.c` (page faults and paused threads, 0 wrong) and
+`tests/avxops.c` (130 instructions; only the two approximate ones differ, which is allowed) found nothing wrong in PawOS. Steam on a real processor with AVX2 is untested.
+
+### Found on the merged version
+
+- UDFS cut the addresses of its cached blocks to 32 bits, so a DVD or stick image could stop the start of the system (`WCACHE_ADDR_MASK`).
+- `LoadLibraryEx` ignored every `LOAD_LIBRARY_SEARCH_...` flag, and folders from `AddDllDirectory` and `SetDefaultDllDirectories` were noted but never used. So a Vulkan driver with its helper
+  files in its own folder didn't load. `tests/dllsearch.c`: 7 wrong before, 0 after, in both halves, and 0 in Wine.
+
 ## B. The game
 
 | Step | State | What breaks first |
 |---|---|---|
-| 1. **A real AMD card draws** | not there | the biggest wall. AMD's driver has never met a card in PawOS, and RADV isn't connected to it (radv-needs.md) |
-| 2. DirectX 11 / 12 | seen: a cube, drawn by the processor | big shaders, many threads, lots of memory. Next test: larger open 3D programs |
-| 3. Several cores | another thread's work | a game on one core is no demo |
+| 1. **A real AMD card draws** | half: Mesa's RADV runs in PawOS and talks to the graft's door (`pawdrm/`). Seen with a pretend chip that answers but doesn't draw: Vulkan and DirectX 11 cubes run, pictures black | still the biggest wall. Neither AMD's driver nor RADV has met a real card in PawOS |
+| 2. DirectX 11 / 12 | seen: a cube, drawn by the processor. SuperTuxKart runs a race through PawOS's own OpenGL; its Vulkan side is being tried | big shaders, many threads, lots of memory |
+| 3. Several cores | seen: Steam and SuperTuxKart on four | |
 | 4. Processor extras (SSE4, AVX) | read: the kernel switches them on | saving them between threads, not tested with AVX |
 | 5. Sound | no WASAPI yet; the Lantern Link thread is writing it | which sound door the game uses isn't checked. XAudio2 files (`xaudio2_7`, `XAudio2_8`) aren't there |
 | 6. Controllers | `xinput1_1` to `1_3` and `9_1_0` are there, `xinput1_4` isn't | guess: the USB controller itself has no driver |
@@ -118,7 +130,10 @@ Still missing as whole DLLs: `mf`, `mfplat`, `mfreadwrite` (only for the video h
 
 ## Which version of the game
 
-CD Projekt has announced that the next big update needs Windows 11 and DirectX 12 and drops DirectX 11. An older version, "Classic", can reportedly be picked on Steam and GOG
+The Remastered version (5.00, September 2026) is out. "Classic" (1.32) is chosen in Steam under Properties, BETAS, CLASSIC; hotfix 5.00c made it start again
+([Digital Citizen](https://www.digitalcitizen.life/witcher-3-remastered-hotfix-5-00c-classic-1-32-launchable-again/)). Our kit (`kit/`) aims at Classic. Room: 50 GB, Remastered 70 GB.
+
+Before that, CD Projekt had announced that the big update needs Windows 11 and DirectX 12 and drops DirectX 11. An older version, "Classic", can reportedly be picked on Steam and GOG
 ([PC Gamer](https://pcgamer.com/games/the-witcher/the-witcher-3-reveals-new-system-requirements-and-its-now-windows-11-or-nothing)).
 For us the DirectX 11 version is the easier first target: it asks least of the graphics driver. The current requirements page names 50 GB, 6 GB of memory and a
 Radeon HD 7870 or better ([CD Projekt](https://support.cdprojektred.com/witcher-3/pc/sp-technical/issue/2333/the-witcher-3-wild-hunt-system-requirements)).
