@@ -646,12 +646,12 @@ static void AcpiRoots(h_u64 root[2])
     ULONG i, n;
     PKEY_VALUE_PARTIAL_INFORMATION v = ExAllocatePoolWithTag(PagedPool, 65536, GRAFT_TAG);
 
-    for (i = 0; v && !root[0] && i < 64; i++)
+    for (i = 0; v && !root[0] && !root[1] && i < 600; i++) /* the UEFI loader lists 256 PCI buses first */
     {
         _snwprintf(path, 100, Top, i);
         RtlInitUnicodeString(&us, path);
         InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-        if (!NT_SUCCESS(ZwOpenKey(&key, KEY_READ, &oa))) break;
+        if (!NT_SUCCESS(ZwOpenKey(&key, KEY_READ, &oa))) continue;
         if (NT_SUCCESS(ZwQueryValueKey(key, &id, KeyValuePartialInformation, v, 65536, &n)) &&
             v->DataLength >= 18 && !_wcsnicmp((PWSTR)v->Data, L"ACPI BIOS", 9) &&
             NT_SUCCESS(ZwQueryValueKey(key, &data, KeyValuePartialInformation, v, 65536, &n)) &&
@@ -696,12 +696,19 @@ void *host_acpi_table(const char *name, h_u64 *phys, h_u32 *size)
     ULONG wide, at, i;
 
     AcpiRoots(roots);
-    for (i = 0; !root && i < 2 && roots[i] >= PAGE_SIZE; i++)
+    for (i = 0; !root && i < 2; i++)
     {
+        if (roots[i] < PAGE_SIZE) continue; /* the UEFI loader leaves the first one empty */
         root = AcpiCopy(roots[i]);
         if (root && memcmp(root->Name, "RSDT", 4) && memcmp(root->Name, "XSDT", 4)) { host_free(root); root = NULL; }
     }
-    if (!root) { host_log("graft: the PC's list of ACPI tables wasn't found\n"); return NULL; }
+    if (!root)
+    {
+        char line[120];
+        _snprintf(line, sizeof(line), "graft: the PC's list of ACPI tables wasn't found (%I64x, %I64x)\n", roots[0], roots[1]);
+        host_log(line);
+        return NULL;
+    }
     wide = root->Name[0] == 'X' ? 8 : 4;
     for (at = sizeof(*root); !t && at + wide <= root->Length; at += wide)
     {

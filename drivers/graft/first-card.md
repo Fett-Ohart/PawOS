@@ -43,7 +43,7 @@ Vega 8 shares the PC's memory and is slow: fine to prove that it works, no showc
 | MSI interrupts (one is enough) | read, not seen |
 | PCI Express settings beyond 256 bytes | read, not seen; QEMU's `q35` can test it |
 | The driver lets go when something fails half-way | seen only without a card |
-| A log that survives a freeze | works in QEMU on a FAT32 drive, a USB stick not tried |
+| A log that survives a freeze | works in QEMU, on a FAT32 drive and on the PawOS USB stick itself |
 | The PC restarts by itself after a freeze | works in QEMU; the chip on AMD mainboards has its Linux driver in place, not seen |
 | Firmware files in `system32\drivers\firmware\amdgpu`, never in this repository | place works |
 | Our screen frame (NT draws on the chip) | not there. A first test can do without: a log, then one test picture |

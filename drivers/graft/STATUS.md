@@ -202,11 +202,15 @@ QEMU only, one core unless it says otherwise. "New disc" is PawOS-2026-12-31c (b
 Again after all this: `lxedu` 47 right on one and four cores (51 where the big window is there, plus one wrong on discs without our test firmware file),
 `lxamdgpu` two starts and stops without a card on one and four cores, desktop on `lxbochs` with the door test 48,070 right, the cube 301 pictures, on four cores.
 
-Not tested: the log on a USB stick, a file system other than FAT32, a real countdown chip, reserved memory on a real PC. On our own older disc a stick plugged
+Not tested: a file system other than FAT32, a real countdown chip, reserved memory on a real PC. On our own older disc a stick plugged
 in while running got no drive letter, and the machine once stopped in its USB driver; the new disc has newer USB code.
 `KeBugCheck` and other stops of PawOS leave the countdown running, so they end in a restart too.
 
 `new-linux.py words` lists the `watchdog_` words as missing: `watch/watch.c` has them, and it is only in `lxwatch`.
+
+**The whole rehearsal from the USB stick** (PawOS-USB-2026-12-31, UEFI, USB 3, log on the stick itself): `careful lxedu`, Y, timer off; then `careful lxfreeze`,
+solid freeze, restart by itself, back on the desktop about three minutes later. The video BIOS is found there too; the UEFI loader writes down the ACPI list
+behind 256 PCI buses and in another place, so the search had to learn that. All on four cores, the log also on one.
 
 ## Open questions
 
