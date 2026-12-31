@@ -34,6 +34,26 @@ VOID AddEntity(ULONG EntityType, PVOID Context, ULONG Flags)
          }
     }
 
+    if (EntityCount >= EntityMax)
+    {
+        /* The table is full, move to one twice the size */
+        TDIEntityInfo *NewList = ExAllocatePoolWithTag(NonPagedPool,
+                                                       2 * EntityMax * sizeof(*NewList),
+                                                       TDI_ENTITY_TAG);
+        if (!NewList)
+        {
+            /* The object works without an entry, it's just not listed */
+            TcpipReleaseSpinLock(&EntityListLock, OldIrql);
+            DbgPrint("TCPIP: no memory to list entity %lx\n", EntityType);
+            return;
+        }
+
+        RtlCopyMemory(NewList, EntityList, EntityCount * sizeof(*NewList));
+        ExFreePoolWithTag(EntityList, TDI_ENTITY_TAG);
+        EntityList = NewList;
+        EntityMax *= 2;
+    }
+
     EntityList[EntityCount].tei_entity = EntityType;
     EntityList[EntityCount].tei_instance = Instance;
     EntityList[EntityCount].context = Context;

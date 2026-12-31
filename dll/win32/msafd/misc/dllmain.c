@@ -3502,7 +3502,11 @@ MsafdUpdateConnectionContext(
 
     /* Socket is now connected, update usermode msafd socket structure, same as the end of WSPConnect */
     Socket->TdiConnectionHandle = HandleData.TdiConnectionHandle;
-    Socket->TdiAddressHandle = HandleData.TdiAddressHandle;
+    /* Keep the handle that bind() gave us: AFD returns its own one here, and the
+     * old one would never be closed. That left a dead address file in tcpip for
+     * every non-blocking connect, as long as the program was running. */
+    if (!Socket->TdiAddressHandle)
+        Socket->TdiAddressHandle = HandleData.TdiAddressHandle;
     Socket->SharedData->ConnectTime = SharedData.ConnectTime;
 
     /* Re-enable Async Event */
