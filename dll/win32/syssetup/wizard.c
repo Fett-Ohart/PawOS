@@ -2008,12 +2008,30 @@ static struct ThemeInfo
     { MAKEINTRESOURCE(IDB_MIZU), IDS_MIZU, L"themes\\mizu\\mizu.msstyles"},
 };
 
+/* The wallpapers of the looks are JPEG files. The part that reads them is only
+ * registered with all the others, after this page, so that is done here already */
+static VOID
+RegisterPictureReader(VOID)
+{
+    HRESULT (WINAPI *pDllRegisterServer)(VOID);
+    HMODULE hModule = LoadLibraryW(L"windowscodecs.dll");
+
+    if (!hModule)
+        return;
+
+    pDllRegisterServer = (PVOID)GetProcAddress(hModule, "DllRegisterServer");
+    if (pDllRegisterServer)
+        pDllRegisterServer();
+    FreeLibrary(hModule);
+}
+
 static INT_PTR CALLBACK
 ThemePageDlgProc(HWND hwndDlg,
                     UINT uMsg,
                     WPARAM wParam,
                     LPARAM lParam)
 {
+    static BOOL bChooseOnly = FALSE;
     PSETUPDATA SetupData;
     LPNMLISTVIEW pnmv;
 
@@ -2028,6 +2046,7 @@ ThemePageDlgProc(HWND hwndDlg,
             HIMAGELIST himl;
             DWORD n;
             LVITEM lvi = {0};
+            RECT rcList;
 
             /* Save pointer to the global setup data */
             SetupData = (PSETUPDATA)((LPPROPSHEETPAGE)lParam)->lParam;
@@ -2036,7 +2055,7 @@ ThemePageDlgProc(HWND hwndDlg,
             hListView = GetDlgItem(hwndDlg, IDC_THEMEPICKER);
 
             /* Common */
-            himl = ImageList_Create(180, 163, ILC_COLOR32 | ILC_MASK, ARRAYSIZE(Themes), 1);
+            himl = ImageList_Create(110, 69, ILC_COLOR32 | ILC_MASK, ARRAYSIZE(Themes), 1);
             lvi.mask = LVIF_TEXT | LVIF_IMAGE |LVIF_STATE;
 
             for (n = 0; n < ARRAYSIZE(Themes); ++n)
@@ -2062,8 +2081,18 @@ ThemePageDlgProc(HWND hwndDlg,
             /* Transparent background */
             ListView_SetBkColor(hListView, CLR_NONE);
             ListView_SetTextBkColor(hListView, CLR_NONE);
-            /* Reduce the size between the items */
-            ListView_SetIconSpacing(hListView, 190, 173);
+            /* Four in a row */
+            GetClientRect(hListView, &rcList);
+            ListView_SetIconSpacing(hListView,
+                                    (rcList.right - GetSystemMetrics(SM_CXVSCROLL)) / 4,
+                                    69 + 28);
+
+            RegisterPictureReader();
+
+            /* The first one is in use already. Whoever just clicks Next keeps it */
+            bChooseOnly = TRUE;
+            ListView_SetItemState(hListView, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            bChooseOnly = FALSE;
             break;
         }
 
@@ -2073,7 +2102,8 @@ ThemePageDlgProc(HWND hwndDlg,
                 //case LVN_ITEMCHANGING:
                 case LVN_ITEMCHANGED:
                     pnmv = (LPNMLISTVIEW)lParam;
-                    if ((pnmv->uChanged & LVIF_STATE) && (pnmv->uNewState & LVIS_SELECTED))
+                    if (!bChooseOnly && (pnmv->uChanged & LVIF_STATE) &&
+                        (pnmv->uNewState & LVIS_SELECTED) && !(pnmv->uOldState & LVIS_SELECTED))
                     {
                         int iTheme = pnmv->iItem;
                         DPRINT1("Selected theme: %u\n", Themes[iTheme].DisplayName);
@@ -2088,6 +2118,9 @@ ThemePageDlgProc(HWND hwndDlg,
                         {
                             EnableVisualTheme(hwndDlg, Themes[iTheme].ThemeFile);
                         }
+
+                        /* Show it right away: the wallpaper, and all of this window */
+                        RedrawWindow(NULL, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
                     }
                     break;
                 case PSN_SETACTIVE:
