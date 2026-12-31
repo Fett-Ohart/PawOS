@@ -5,24 +5,39 @@ PCs that start with UEFI and have a GPT drive, which is nearly every PC made sin
 
 ## Installing
 
-1. In the other system, or from its live stick, make room and leave it **empty**: no partition, not formatted.
-2. Start from the PawOS stick or disc and open *Install PawOS*. At the step with the drives, Setup suggests the largest
-   empty space. Check that the line says *Unpartitioned space*. Don't press *Delete* or *Team Up...* here: teaming erases
-   whole drives.
-3. When the PC restarts, leave the stick in. It finds the new PawOS, starts it by itself after ten seconds, and adds it to
-   the end of the PC's boot menu. Any key uses the stick instead.
+1. In the other system's live stick, or in the system itself if it can, make one of its partitions smaller and leave the
+   room **empty**: no partition, not formatted. PawOS needs less than 1 GB for itself; 64 GB leaves room for programs and
+   games, 30 GB is enough to try it. Setup never makes another system's partition smaller itself.
+2. Start from the PawOS stick or disc and open *Install PawOS*. The page *Where should PawOS go?* names the systems it
+   found, the drive, the size of the empty space and what stays as it is. *Install PawOS next to ...* needs nothing else.
+   *Let me choose the drive and the partitions myself* opens the list of partitions. Don't press *Delete* or *Team Up...*
+   there: teaming erases whole drives.
+3. When the PC restarts, leave the stick in. It finds the new PawOS and starts it by itself after ten seconds. The other
+   choice is the stick.
 
-After that the PC starts the other system, as always. To start PawOS, pick it in the PC's boot menu (often F12, F11, F9, F8
-or Esc right after switching on), or start from the stick.
+## Choosing what starts
 
-From Linux the entry can also be made by hand, with the drive and the number of the partition called PawOS's EFI partition:
+The stick also puts PawOS first in the PC's boot order; all other entries stay behind it, in their order. So when the PC is
+switched on, PawOS asks *What should this PC start?* and lists what it found on all built-in drives: PawOS, Linux, SteamOS,
+Windows. After ten seconds it starts the one that was chosen last. A key stops the countdown.
 
-    sudo efibootmgr -c -d /dev/nvme0n1 -p 9 -L PawOS -l '\EFI\BOOT\bootx64.efi'
+The other systems are started from their own files, which nobody has touched. Windows is started by the PC itself (after one
+restart), because it may keep its drive locked to that (BitLocker).
+
+- **PawOS's question doesn't come, or it is broken:** pick the other system in the PC's own boot menu (often F12, F11, F9, F8
+  or Esc right after switching on). It doesn't need anything of PawOS.
+- **An update of the other system has put itself first:** start the PC from the PawOS stick once. That puts PawOS first
+  again. Until then, PawOS is in the PC's own boot menu.
+- **The other system should be first again:** change the boot order in the PC's setup, or from Linux: `sudo efibootmgr` shows
+  the numbers, `sudo efibootmgr -o 0001,0004` sets the order.
+
+Secure Boot has to be off: PawOS has no signature for it.
 
 ## Taking it off again
 
-Delete the two partitions of PawOS (300 MB and the big one) with any partition tool, and the entry *PawOS* in the boot menu.
-Nothing else was changed.
+From Linux: `sudo efibootmgr` shows the number of the entry *PawOS*, `sudo efibootmgr -b 0004 -B` removes it (with your
+number). Then delete the two partitions of PawOS (about 260 MB, and the big one) with any partition tool. Nothing else was
+changed. If the entry stays, the PC skips it when its partition is gone.
 
 ## What PawOS does with things that aren't its own
 
@@ -40,7 +55,8 @@ Nothing else was changed.
 
 ## What doesn't work
 
-- A PC that starts the old way (BIOS, "CSM" or "Legacy"): Setup refuses a GPT drive there.
+- A PC that starts the old way (BIOS, "CSM" or "Legacy"): Setup doesn't install next to another system there.
+- Starting PawOS from GRUB's menu: Linux doesn't add it there by itself.
 - If you made a partition for PawOS instead of leaving empty space, and there is no room left for the 300 MB: delete that
   partition in Setup, then choose the empty space.
 - PawOS takes the PC's clock for local time, Linux for universal time. One of the two may be some hours off.

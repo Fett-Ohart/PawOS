@@ -1800,8 +1800,11 @@ SelectInstallPartition(
 
         /* In unattended setup, try auto-formatting if required,
          * otherwise show the dialog to ask the user what to do */
-        if (pSetupData->bUnattend && pSetupData->USetupData.FormatPartition)
+        if ((pSetupData->bUnattend && pSetupData->USetupData.FormatPartition) ||
+            pSetupData->BesideState == BesideChosen)
+        {
             PartCreateCtx.AutoFormat = TRUE;
+        }
 
         /* Show the formatting dialog. In unattended setup, auto-format with
          * "default" filesystem, or popup the dialog asking the user what to do. */
@@ -2316,6 +2319,36 @@ DisableWizNext:
                     /* Keep the "Next" button disabled. It will be enabled
                      * only when the user selects a valid partition. */
                     PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK);
+
+                    /* Going back from the summary to "Install next to the other system":
+                     * give the empty space back, and go on to that page */
+                    if (pSetupData->BesideState == BesideDone)
+                    {
+                        HTLITEM hItem;
+                        PPARTITEM PartItem;
+
+                        pSetupData->BesideState = BesideNotChosen;
+                        hList = GetDlgItem(hwndDlg, IDC_PARTITION);
+                        PartItem = FindPartitionItem(hList, InstallPartition, &hItem);
+                        if (PartItem && InstallPartition->New)
+                            DoDeletePartition(hList, pSetupData->PartitionList, &hItem, PartItem);
+                        InstallPartition = NULL;
+                        SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, -1);
+                        return TRUE;
+                    }
+
+                    /* That was chosen: use the empty space, there is nothing to ask here.
+                     * If it doesn't work out, the user sees this page. */
+                    if (pSetupData->BesideState == BesideChosen)
+                    {
+                        BOOLEAN Success = SelectInstallPartition(pSetupData, hwndDlg, pSetupData->BesideSpace);
+                        pSetupData->BesideState = Success ? BesideDone : BesideNotChosen;
+                        if (Success)
+                        {
+                            SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, -1);
+                            return TRUE;
+                        }
+                    }
 
                     /* In unattended mode, switch directly to the next page.
                      * TODO: *UNLESS* there are inconsistencies in the data,

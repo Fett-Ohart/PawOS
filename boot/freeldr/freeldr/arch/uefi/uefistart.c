@@ -1,14 +1,18 @@
 /*
  * PROJECT:     FreeLoader UEFI Support
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Start the PawOS on this PC's drive from the install stick or disc
+ * PURPOSE:     Choose between PawOS and the other systems on this PC
  * COPYRIGHT:   Copyright 2026 PawOS contributors
  *
  * Beside another system, Setup gives PawOS an EFI system partition of its own
- * and leaves the other one, and what the PC starts by default, as they are.
- * Most firmware does not find that second partition by itself. So when the PC
- * is started from the install medium, offer the PawOS on the drive first, and
- * add it to the END of the firmware's boot menu once it is chosen.
+ * and doesn't touch the other one. This is where the two meet:
+ *
+ * - Started from the install medium while PawOS is on the drive already: offer
+ *   that PawOS, and put it at the start of the firmware's boot order, because
+ *   most firmware doesn't find a second EFI system partition by itself.
+ * - Started from the drive: if there are other systems, ask which one starts.
+ *   They are started with their own, unchanged files. If this partition ever
+ *   goes away, the firmware goes on with the other system by itself.
  *
  * This runs before anything else of FreeLoader, as that takes all free memory.
  */
@@ -18,6 +22,9 @@
 extern EFI_SYSTEM_TABLE* GlobalSystemTable;
 extern EFI_HANDLE GlobalImageHandle;
 
+/* Whether the user was already asked what to start */
+BOOLEAN UefiSystemChosen = FALSE;
+
 /* See the UEFI specification, "Simple File System Protocol" and "File Protocol" */
 typedef struct _PAW_EFI_FILE PAW_EFI_FILE;
 struct _PAW_EFI_FILE
@@ -25,6 +32,9 @@ struct _PAW_EFI_FILE
     UINT64 Revision;
     EFI_STATUS (EFIAPI *Open)(PAW_EFI_FILE*, PAW_EFI_FILE**, CHAR16*, UINT64 Mode, UINT64 Attributes);
     EFI_STATUS (EFIAPI *Close)(PAW_EFI_FILE*);
+    EFI_STATUS (EFIAPI *Delete)(PAW_EFI_FILE*);
+    EFI_STATUS (EFIAPI *Read)(PAW_EFI_FILE*, UINTN*, VOID*);
+    /* The rest is not needed here */
 };
 
 typedef struct _PAW_EFI_FILE_SYSTEM PAW_EFI_FILE_SYSTEM;
@@ -34,35 +44,63 @@ struct _PAW_EFI_FILE_SYSTEM
     EFI_STATUS (EFIAPI *OpenVolume)(PAW_EFI_FILE_SYSTEM*, PAW_EFI_FILE**);
 };
 
+typedef struct _PAW_EFI_FILE_INFO
+{
+    UINT64 Size;
+    UINT64 FileSize;
+    UINT64 PhysicalSize;
+    EFI_TIME Times[3];
+    UINT64 Attribute;
+    CHAR16 FileName[1];
+} PAW_EFI_FILE_INFO;
+
 #define PAW_FILE_MODE_READ  1ULL
+#define PAW_FILE_DIRECTORY  0x10ULL
 
 #if defined(_M_AMD64)
-#define LOADER_PATH L"\\EFI\\BOOT\\bootx64.efi"
+#define ARCH_SUFFIX L"x64"
 #elif defined(_M_ARM64)
-#define LOADER_PATH L"\\EFI\\BOOT\\bootaa64.efi"
+#define ARCH_SUFFIX L"aa64"
 #elif defined(_M_ARM)
-#define LOADER_PATH L"\\EFI\\BOOT\\bootarm.efi"
+#define ARCH_SUFFIX L"arm"
 #else
-#define LOADER_PATH L"\\EFI\\BOOT\\bootia32.efi"
+#define ARCH_SUFFIX L"ia32"
 #endif
-#define NOTE_PATH   L"\\PawOS.txt" /* Written by Setup, see InstallEfiBootManager() */
+#define LOADER_PATH     L"\\EFI\\BOOT\\boot" ARCH_SUFFIX L".efi"
+#define WINDOWS_PATH    L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi"
+#define NOTE_PATH       L"\\PawOS.txt" /* Written by Setup, see InstallEfiBootManager() */
 
-#define MAX_FOUND       9
+#define MAX_SYSTEMS     9
+#define MAX_NAME        48
+#define MAX_LOADER      128
 #define WAIT_SECONDS    10
-#define MAX_PATH_BYTES  512
+#define MAX_PATH_BYTES  1024
+
+typedef struct _SYSTEM_ENTRY
+{
+    EFI_HANDLE Device;
+    CHAR16 Name[MAX_NAME];
+    CHAR16 Loader[MAX_LOADER];
+} SYSTEM_ENTRY;
 
 static EFI_GUID FileSystemGuid = { 0x964e5b22, 0x6459, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
 static EFI_GUID DevicePathGuid = { 0x09576e91, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
+static EFI_GUID BlockIoGuid = { 0x964e5b21, 0x6459, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
 static EFI_GUID ImageGuid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
-static EFI_GUID VariableGuid = { 0x8be4df61, 0x93ca, 0x11d2, { 0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c } };
+static EFI_GUID VariableGuid = EFI_GLOBAL_VARIABLE;
+/* Our own: what was started last */
+static EFI_GUID PawGuid = { 0x5d1c1d0a, 0x7a77, 0x4f53, { 0x9b, 0x1e, 0x50, 0x61, 0x77, 0x4f, 0x53, 0x01 } };
+#define LAST_VARIABLE   L"PawLastStart"
 
-static const CHAR16 LoaderPath[] = LOADER_PATH;
-static const CHAR16 EntryName[] = L"PawOS";
+#define VARIABLE_FLAGS  (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS)
 
 /* The stack is small, and nothing here runs twice at a time */
+static SYSTEM_ENTRY Systems[MAX_SYSTEMS];
+static ULONG SystemCount;
 static UINT8 PathBuffer[MAX_PATH_BYTES];
-static UINT8 Option[1024], OtherOption[1024];
+static UINT8 Option[1024], OtherOption[2048];
 static UINT16 BootOrder[256];
+static UINT64 InfoBuffer[128];
 
 #define NODE_LENGTH(Node)   ((Node)->Length[0] | ((Node)->Length[1] << 8))
 
@@ -72,6 +110,54 @@ Print(
     _In_ PCWSTR Text)
 {
     GlobalSystemTable->ConOut->OutputString(GlobalSystemTable->ConOut, (CHAR16*)Text);
+}
+
+static
+VOID
+PrintColored(
+    _In_ UINTN Color,
+    _In_ PCWSTR Text)
+{
+    GlobalSystemTable->ConOut->SetAttribute(GlobalSystemTable->ConOut, Color);
+    Print(Text);
+    GlobalSystemTable->ConOut->SetAttribute(GlobalSystemTable->ConOut, EFI_LIGHTGRAY);
+}
+
+static
+BOOLEAN
+SameName(
+    _In_ PCWSTR First,
+    _In_ PCWSTR Second)
+{
+    CHAR16 a, b;
+
+    do
+    {
+        a = *First++;
+        b = *Second++;
+        if (a >= L'A' && a <= L'Z') a += L'a' - L'A';
+        if (b >= L'A' && b <= L'Z') b += L'a' - L'A';
+        if (a != b)
+            return FALSE;
+    } while (a);
+    return TRUE;
+}
+
+/* Add to the end of a text, as much as fits */
+static
+VOID
+Append(
+    _Inout_ CHAR16* Text,
+    _In_ ULONG Size,
+    _In_ PCWSTR More)
+{
+    ULONG i = 0;
+
+    while (Text[i])
+        ++i;
+    while (*More && i + 1 < Size)
+        Text[i++] = *More++;
+    Text[i] = 0;
 }
 
 static
@@ -110,41 +196,55 @@ FindNode(
 }
 
 static
-BOOLEAN
-HasFile(
+PAW_EFI_FILE*
+OpenPath(
     _In_ EFI_HANDLE Device,
     _In_ PCWSTR Name)
 {
     PAW_EFI_FILE_SYSTEM* FileSystem;
     PAW_EFI_FILE *Root, *File;
-    BOOLEAN Found;
+    EFI_STATUS Status;
 
     if (EFI_ERROR(GlobalSystemTable->BootServices->HandleProtocol(Device, &FileSystemGuid, (VOID**)&FileSystem)) ||
         EFI_ERROR(FileSystem->OpenVolume(FileSystem, &Root)))
     {
-        return FALSE;
+        return NULL;
     }
-    Found = !EFI_ERROR(Root->Open(Root, &File, (CHAR16*)Name, PAW_FILE_MODE_READ, 0));
-    if (Found)
-        File->Close(File);
+    Status = Root->Open(Root, &File, (CHAR16*)Name, PAW_FILE_MODE_READ, 0);
     Root->Close(Root);
-    return Found;
+    return EFI_ERROR(Status) ? NULL : File;
 }
 
-/* Add the nodes for our loader's file and the end of the path. Returns their size. */
+static
+BOOLEAN
+HasFile(
+    _In_ EFI_HANDLE Device,
+    _In_ PCWSTR Name)
+{
+    PAW_EFI_FILE* File = OpenPath(Device, Name);
+
+    if (!File)
+        return FALSE;
+    File->Close(File);
+    return TRUE;
+}
+
+/* Add the nodes for a loader's file and the end of the path. Returns their size. */
 static
 UINTN
 AppendLoader(
-    _Out_ UINT8* Buffer)
+    _Out_ UINT8* Buffer,
+    _In_ PCWSTR Loader)
 {
     EFI_DEVICE_PATH_PROTOCOL* Node = (EFI_DEVICE_PATH_PROTOCOL*)Buffer;
-    UINTN Length = sizeof(*Node) + sizeof(LoaderPath);
+    UINTN Bytes = (wcslen(Loader) + 1) * sizeof(CHAR16);
+    UINTN Length = sizeof(*Node) + Bytes;
 
     Node->Type = MEDIA_DEVICE_PATH;
     Node->SubType = MEDIA_FILEPATH_DP;
     Node->Length[0] = (UINT8)Length;
     Node->Length[1] = (UINT8)(Length >> 8);
-    RtlCopyMemory(Node + 1, LoaderPath, sizeof(LoaderPath));
+    RtlCopyMemory(Node + 1, Loader, Bytes);
 
     Node = (EFI_DEVICE_PATH_PROTOCOL*)(Buffer + Length);
     Node->Type = END_DEVICE_PATH_TYPE;
@@ -152,6 +252,110 @@ AppendLoader(
     Node->Length[0] = sizeof(*Node);
     Node->Length[1] = 0;
     return Length + sizeof(*Node);
+}
+
+static
+VOID
+AddSystem(
+    _In_ EFI_HANDLE Device,
+    _In_ PCWSTR Name,
+    _In_opt_ PCWSTR Detail,
+    _In_ PCWSTR Loader)
+{
+    SYSTEM_ENTRY* System = &Systems[SystemCount];
+
+    if (SystemCount == MAX_SYSTEMS)
+        return;
+    System->Device = Device;
+    System->Name[0] = System->Loader[0] = 0;
+    Append(System->Name, MAX_NAME, Name);
+    if (Detail)
+    {
+        Append(System->Name, MAX_NAME - 1, L" (");
+        Append(System->Name, MAX_NAME - 1, Detail);
+        Append(System->Name, MAX_NAME, L")");
+    }
+    Append(System->Loader, MAX_LOADER, Loader);
+    ++SystemCount;
+}
+
+/* Look for the boot loaders of other systems on a partition */
+static
+VOID
+FindOtherSystems(
+    _In_ EFI_HANDLE Device)
+{
+    static const struct { PCWSTR Folder; PCWSTR Name; BOOLEAN Detail; } Known[] =
+    {
+        { L"ubuntu",    L"Linux Mint or Ubuntu", FALSE },
+        { L"linuxmint", L"Linux Mint", FALSE },
+        { L"debian",    L"Debian", FALSE },
+        { L"fedora",    L"Fedora", FALSE },
+        { L"arch",      L"Arch Linux", FALSE },
+        { L"systemd",   L"Linux", FALSE },
+        { NULL,         L"Linux", TRUE },
+    };
+    static const PCWSTR Loaders[] =
+    {
+        L"shim" ARCH_SUFFIX L".efi",
+        L"grub" ARCH_SUFFIX L".efi",
+        L"systemd-boot" ARCH_SUFFIX L".efi",
+    };
+    PAW_EFI_FILE_INFO* Info = (PAW_EFI_FILE_INFO*)InfoBuffer;
+    PAW_EFI_FILE* Folder;
+    CHAR16 Loader[MAX_LOADER];
+    ULONG Before = SystemCount;
+    BOOLEAN SteamOs = FALSE;
+    UINTN Size;
+    ULONG i, k;
+
+    if (HasFile(Device, WINDOWS_PATH))
+        AddSystem(Device, L"Windows", NULL, WINDOWS_PATH);
+
+    Folder = OpenPath(Device, L"\\EFI");
+    if (!Folder)
+        return;
+    for (;;)
+    {
+        Size = sizeof(InfoBuffer) - sizeof(UINT64);
+        if (EFI_ERROR(Folder->Read(Folder, &Size, Info)) || Size == 0)
+            break;
+        if (!(Info->Attribute & PAW_FILE_DIRECTORY) || Info->FileName[0] == L'.' ||
+            SameName(Info->FileName, L"BOOT") || SameName(Info->FileName, L"Microsoft"))
+        {
+            continue;
+        }
+
+        /* SteamOS has GRUB on more partitions, but this is what starts all of it */
+        if (SameName(Info->FileName, L"steamos"))
+        {
+            SteamOs = TRUE;
+            if (HasFile(Device, L"\\EFI\\steamos\\steamcl.efi"))
+                AddSystem(Device, L"SteamOS", NULL, L"\\EFI\\steamos\\steamcl.efi");
+            continue;
+        }
+
+        for (i = 0; i < RTL_NUMBER_OF(Loaders); ++i)
+        {
+            Loader[0] = 0;
+            Append(Loader, MAX_LOADER, L"\\EFI\\");
+            Append(Loader, MAX_LOADER, Info->FileName);
+            Append(Loader, MAX_LOADER, L"\\");
+            Append(Loader, MAX_LOADER, Loaders[i]);
+            if (!HasFile(Device, Loader))
+                continue;
+
+            for (k = 0; Known[k].Folder && !SameName(Known[k].Folder, Info->FileName); ++k)
+                NOTHING;
+            AddSystem(Device, Known[k].Name, Known[k].Detail ? Info->FileName : NULL, Loader);
+            break;
+        }
+    }
+    Folder->Close(Folder);
+
+    /* Something starts from here, but we don't know its name */
+    if (SystemCount == Before && !SteamOs && HasFile(Device, LOADER_PATH))
+        AddSystem(Device, L"The other system on this PC", NULL, LOADER_PATH);
 }
 
 static
@@ -170,184 +374,397 @@ EntryVariableName(
     Name[8] = 0;
 }
 
-/* Put PawOS into the firmware's boot menu, after everything that is there already */
+/*
+ * Find the firmware's boot entry for a loader on a partition.
+ * BootOrder and *OrderSize are filled in as well.
+ */
 static
-VOID
-AddToBootMenu(
-    _In_ EFI_DEVICE_PATH_PROTOCOL* Partition)
+EFI_STATUS
+FindBootEntry(
+    _In_ EFI_DEVICE_PATH_PROTOCOL* Partition,
+    _In_ PCWSTR Loader,
+    _Out_ UINTN* OrderSize,
+    _Out_ ULONG* Index)
 {
     EFI_RUNTIME_SERVICES* Runtime = GlobalSystemTable->RuntimeServices;
+    EFI_DEVICE_PATH_PROTOCOL *Node, *Next;
+    CHAR16 Name[9];
+    EFI_STATUS Status;
+    UINTN Size, Offset;
+    ULONG i;
+
+    *OrderSize = sizeof(BootOrder) - sizeof(UINT16);
+    Status = Runtime->GetVariable(L"BootOrder", &VariableGuid, NULL, OrderSize, BootOrder);
+    if (EFI_ERROR(Status))
+    {
+        *OrderSize = 0;
+        return Status;
+    }
+
+    for (i = 0; i < *OrderSize / sizeof(UINT16); ++i)
+    {
+        EntryVariableName(Name, BootOrder[i]);
+        Size = sizeof(OtherOption) - 2 * sizeof(UINT32);
+        RtlZeroMemory(OtherOption, sizeof(OtherOption));
+        if (EFI_ERROR(Runtime->GetVariable(Name, &VariableGuid, NULL, &Size, OtherOption)))
+            continue;
+
+        /* Attributes, length of the path, name, path: skip the name */
+        Offset = sizeof(UINT32) + sizeof(UINT16);
+        while (Offset + sizeof(CHAR16) <= Size && *(CHAR16 UNALIGNED*)(OtherOption + Offset))
+            Offset += sizeof(CHAR16);
+        Offset += sizeof(CHAR16);
+        if (Offset + NODE_LENGTH(Partition) + sizeof(*Next) >= Size)
+            continue;
+
+        Node = (EFI_DEVICE_PATH_PROTOCOL*)(OtherOption + Offset);
+        if (!RtlEqualMemory(Node, Partition, NODE_LENGTH(Partition)))
+            continue;
+        Next = (EFI_DEVICE_PATH_PROTOCOL*)((UINT8*)Node + NODE_LENGTH(Node));
+        if (Next->Type == MEDIA_DEVICE_PATH && Next->SubType == MEDIA_FILEPATH_DP &&
+            SameName((PCWSTR)(Next + 1), Loader))
+        {
+            *Index = i;
+            return EFI_SUCCESS;
+        }
+    }
+    return EFI_NOT_FOUND;
+}
+
+/*
+ * Make PawOS the first in the firmware's boot order, so that its question comes
+ * when the PC is switched on. All other entries stay, in their order.
+ */
+static
+VOID
+PutFirstInBootOrder(
+    _In_ EFI_DEVICE_PATH_PROTOCOL* Partition)
+{
+    static const CHAR16 EntryName[] = L"PawOS";
+    EFI_RUNTIME_SERVICES* Runtime = GlobalSystemTable->RuntimeServices;
     const UINTN Header = sizeof(UINT32) + sizeof(UINT16);
-    const UINT32 VariableFlags = EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS;
     UINTN PartitionLength = NODE_LENGTH(Partition);
     UINTN Size, OrderSize, PathLength;
     CHAR16 Name[9];
     EFI_STATUS Status;
-    ULONG Number, i;
+    ULONG Number, Index, Count;
 
     if (PartitionLength > 128)
         return;
 
-    /* Attributes, length of the path, name, path */
-    PathLength = PartitionLength + AppendLoader(Option + Header + sizeof(EntryName) + PartitionLength);
-    RtlCopyMemory(Option + Header, EntryName, sizeof(EntryName));
-    RtlCopyMemory(Option + Header + sizeof(EntryName), Partition, PartitionLength);
-    *(UINT32*)Option = LOAD_OPTION_ACTIVE;
-    *(UINT16*)(Option + sizeof(UINT32)) = (UINT16)PathLength;
-
-    OrderSize = sizeof(BootOrder) - sizeof(UINT16);
-    Status = Runtime->GetVariable(L"BootOrder", &VariableGuid, NULL, &OrderSize, BootOrder);
-    if (Status == EFI_NOT_FOUND)
-        OrderSize = 0;
-    else if (EFI_ERROR(Status))
+    Status = FindBootEntry(Partition, LOADER_PATH, &OrderSize, &Index);
+    if (Status != EFI_NOT_FOUND && EFI_ERROR(Status))
         return;
+    Count = (ULONG)(OrderSize / sizeof(UINT16));
 
-    /* Is it there already? */
-    for (i = 0; i < OrderSize / sizeof(UINT16); ++i)
+    if (Status == EFI_SUCCESS)
     {
-        EntryVariableName(Name, BootOrder[i]);
-        Size = sizeof(OtherOption);
-        if (!EFI_ERROR(Runtime->GetVariable(Name, &VariableGuid, NULL, &Size, OtherOption)) &&
-            Size >= Header + sizeof(EntryName) + PartitionLength &&
-            RtlEqualMemory(OtherOption + Header, Option + Header, sizeof(EntryName) + PartitionLength))
-        {
+        if (Index == 0)
             return;
-        }
+        Number = BootOrder[Index];
+        RtlMoveMemory(&BootOrder[1], &BootOrder[0], Index * sizeof(UINT16));
+        BootOrder[0] = (UINT16)Number;
+        Runtime->SetVariable(L"BootOrder", &VariableGuid, VARIABLE_FLAGS, OrderSize, BootOrder);
+        return;
     }
 
     /* Take the first number that nobody uses */
     for (Number = 0; Number < 0x1000; ++Number)
     {
         EntryVariableName(Name, Number);
-        Size = sizeof(OtherOption);
-        if (Runtime->GetVariable(Name, &VariableGuid, NULL, &Size, OtherOption) == EFI_NOT_FOUND)
+        Size = 0;
+        if (Runtime->GetVariable(Name, &VariableGuid, NULL, &Size, NULL) == EFI_NOT_FOUND)
             break;
     }
     if (Number == 0x1000)
         return;
 
+    /* Attributes, length of the path, name, path */
+    PathLength = PartitionLength + AppendLoader(Option + Header + sizeof(EntryName) + PartitionLength, LOADER_PATH);
+    RtlCopyMemory(Option + Header, EntryName, sizeof(EntryName));
+    RtlCopyMemory(Option + Header + sizeof(EntryName), Partition, PartitionLength);
+    *(UINT32*)Option = LOAD_OPTION_ACTIVE;
+    *(UINT16*)(Option + sizeof(UINT32)) = (UINT16)PathLength;
     Size = Header + sizeof(EntryName) + PathLength;
-    if (EFI_ERROR(Runtime->SetVariable(Name, &VariableGuid, VariableFlags, Size, Option)))
+    if (EFI_ERROR(Runtime->SetVariable(Name, &VariableGuid, VARIABLE_FLAGS, Size, Option)))
         return;
 
-    BootOrder[OrderSize / sizeof(UINT16)] = (UINT16)Number;
-    Status = Runtime->SetVariable(L"BootOrder", &VariableGuid, VariableFlags, OrderSize + sizeof(UINT16), BootOrder);
+    RtlMoveMemory(&BootOrder[1], &BootOrder[0], Count * sizeof(UINT16));
+    BootOrder[0] = (UINT16)Number;
+    Status = Runtime->SetVariable(L"BootOrder", &VariableGuid, VARIABLE_FLAGS, OrderSize + sizeof(UINT16), BootOrder);
     if (EFI_ERROR(Status))
     {
         /* Leave nothing half done */
-        Runtime->SetVariable(Name, &VariableGuid, VariableFlags, 0, NULL);
-        return;
+        Runtime->SetVariable(Name, &VariableGuid, VARIABLE_FLAGS, 0, NULL);
     }
-
-    Print(L"PawOS is now in this PC's boot menu, after the other systems.\r\n");
 }
 
 static
 VOID
-StartFrom(
+RememberStart(
+    _In_ PCWSTR Name)
+{
+    CHAR16 Last[MAX_NAME];
+    UINTN Size = sizeof(Last);
+
+    /* Don't wear out the firmware's memory */
+    if (!EFI_ERROR(GlobalSystemTable->RuntimeServices->GetVariable(LAST_VARIABLE, &PawGuid, NULL, &Size, Last)) &&
+        Size == (wcslen(Name) + 1) * sizeof(CHAR16) && RtlEqualMemory(Last, Name, Size))
+    {
+        return;
+    }
+    GlobalSystemTable->RuntimeServices->SetVariable(LAST_VARIABLE, &PawGuid, VARIABLE_FLAGS,
+                                                    (wcslen(Name) + 1) * sizeof(CHAR16), (VOID*)Name);
+}
+
+/* Start another boot loader. Comes back only if that didn't work. */
+static
+VOID
+StartSystem(
+    _In_ const SYSTEM_ENTRY* System)
+{
+    EFI_BOOT_SERVICES* Boot = GlobalSystemTable->BootServices;
+    EFI_DEVICE_PATH_PROTOCOL* Path = GetPath(System->Device);
+    EFI_DEVICE_PATH_PROTOCOL* Partition;
+    EFI_HANDLE Image = NULL;
+    UINTN Size, OrderSize;
+    ULONG Index;
+
+    Print(L"\r\n   Starting ");
+    Print(System->Name);
+    Print(L"...\r\n");
+
+    Partition = FindNode(Path, MEDIA_DEVICE_PATH, MEDIA_HARDDRIVE_DP, &Size);
+
+    /*
+     * Windows may keep its drive locked to exactly the way the firmware starts it
+     * (BitLocker). So let the firmware do it, just this once.
+     */
+    if (SameName(System->Loader, WINDOWS_PATH) && Partition &&
+        FindBootEntry(Partition, System->Loader, &OrderSize, &Index) == EFI_SUCCESS &&
+        !EFI_ERROR(GlobalSystemTable->RuntimeServices->SetVariable(L"BootNext", &VariableGuid, VARIABLE_FLAGS,
+                                                                   sizeof(UINT16), &BootOrder[Index])))
+    {
+        GlobalSystemTable->RuntimeServices->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, NULL);
+    }
+
+    if (Size <= MAX_PATH_BYTES - MAX_LOADER * sizeof(CHAR16) - 2 * sizeof(*Path))
+    {
+        RtlCopyMemory(PathBuffer, Path, Size);
+        AppendLoader(PathBuffer + Size, System->Loader);
+        if (!EFI_ERROR(Boot->LoadImage(TRUE, GlobalImageHandle, (EFI_DEVICE_PATH_PROTOCOL*)PathBuffer, NULL, 0, &Image)))
+        {
+            Boot->SetWatchdogTimer(300, 0, 0, NULL);
+            Boot->StartImage(Image, NULL, NULL);
+            Boot->SetWatchdogTimer(0, 0, 0, NULL);
+        }
+    }
+
+    PrintColored(EFI_LIGHTMAGENTA, L"   It could not be started.\r\n");
+    Boot->Stall(3000000);
+}
+
+/* Only drives that were needed so far have been looked at. Wake up the others. */
+static
+VOID
+ConnectDrives(VOID)
+{
+    EFI_BOOT_SERVICES* Boot = GlobalSystemTable->BootServices;
+    EFI_HANDLE* Handles;
+    UINTN Count, i;
+
+    if (EFI_ERROR(Boot->LocateHandleBuffer(AllHandles, NULL, NULL, &Count, &Handles)))
+        return;
+    for (i = 0; i < Count; ++i)
+        Boot->ConnectController(Handles[i], NULL, NULL, TRUE);
+    Boot->FreePool(Handles);
+}
+
+/* A partition of a drive that is built in, or at least isn't a stick */
+static
+BOOLEAN
+IsFixedPartition(
     _In_ EFI_HANDLE Device)
 {
     EFI_DEVICE_PATH_PROTOCOL* Path = GetPath(Device);
-    EFI_DEVICE_PATH_PROTOCOL* Partition;
-    EFI_HANDLE Image = NULL;
-    EFI_STATUS Status;
-    UINTN Size;
+    EFI_BLOCK_IO_PROTOCOL* BlockIo;
 
-    Partition = FindNode(Path, MEDIA_DEVICE_PATH, MEDIA_HARDDRIVE_DP, &Size);
-    if (Size > MAX_PATH_BYTES - 128)
-        return;
+    return Path && FindNode(Path, MEDIA_DEVICE_PATH, MEDIA_HARDDRIVE_DP, NULL) &&
+           !EFI_ERROR(GlobalSystemTable->BootServices->HandleProtocol(Device, &BlockIoGuid, (VOID**)&BlockIo)) &&
+           !BlockIo->Media->RemovableMedia;
+}
 
-    AddToBootMenu(Partition);
+static
+VOID
+DrawMenu(
+    _In_ ULONG Selected,
+    _In_ BOOLEAN FromMedium)
+{
+    CHAR16 Number[] = L"  1  ";
+    ULONG i;
 
-    RtlCopyMemory(PathBuffer, Path, Size);
-    AppendLoader(PathBuffer + Size);
-    Status = GlobalSystemTable->BootServices->LoadImage(FALSE,
-                                                        GlobalImageHandle,
-                                                        (EFI_DEVICE_PATH_PROTOCOL*)PathBuffer,
-                                                        NULL,
-                                                        0,
-                                                        &Image);
-    if (!EFI_ERROR(Status))
-        GlobalSystemTable->BootServices->StartImage(Image, NULL, NULL);
+    GlobalSystemTable->ConOut->SetCursorPosition(GlobalSystemTable->ConOut, 0, 0);
+    PrintColored(EFI_LIGHTCYAN, FromMedium ? L"\r\n   PawOS is on this PC already\r\n\r\n"
+                                           : L"\r\n   What should this PC start?\r\n\r\n");
+    for (i = 0; i < SystemCount; ++i)
+    {
+        Number[2] = L'1' + (CHAR16)i;
+        Print(L"  ");
+        GlobalSystemTable->ConOut->SetAttribute(GlobalSystemTable->ConOut,
+                                                i == Selected ? EFI_WHITE | EFI_BACKGROUND_MAGENTA : EFI_LIGHTGRAY);
+        Print(Number);
+        Print(Systems[i].Name);
+        Print(L"  ");
+        GlobalSystemTable->ConOut->SetAttribute(GlobalSystemTable->ConOut, EFI_LIGHTGRAY);
+        Print(L"\r\n");
+    }
+    Print(L"\r\n   Arrow keys and Enter, or press a number.\r\n");
+}
 
-    Print(L"PawOS on the drive could not be started.\r\n");
-    GlobalSystemTable->BootServices->Stall(3000000);
+/* Returns the number of the chosen system */
+static
+ULONG
+ChooseSystem(
+    _In_ ULONG Selected,
+    _In_ BOOLEAN FromMedium)
+{
+    EFI_SIMPLE_TEXT_INPUT_PROTOCOL* Keyboard = GlobalSystemTable->ConIn;
+    CHAR16 Text[] = L"\r   Starts by itself in 10 seconds. ";
+    ULONG Tenths = WAIT_SECONDS * 10;
+    BOOLEAN Counting = TRUE;
+    EFI_INPUT_KEY Key;
+
+    GlobalSystemTable->ConOut->SetAttribute(GlobalSystemTable->ConOut, EFI_LIGHTGRAY);
+    GlobalSystemTable->ConOut->ClearScreen(GlobalSystemTable->ConOut);
+    GlobalSystemTable->ConOut->EnableCursor(GlobalSystemTable->ConOut, FALSE);
+    DrawMenu(Selected, FromMedium);
+
+    /* Forget keys from before the question */
+    while (!EFI_ERROR(Keyboard->ReadKeyStroke(Keyboard, &Key)))
+        NOTHING;
+
+    for (;;)
+    {
+        if (Counting && Tenths % 10 == 0)
+        {
+            if (Tenths == 0)
+                return Selected;
+            Text[24] = (Tenths >= 100) ? L'1' : L' ';
+            Text[25] = L'0' + (CHAR16)((Tenths / 10) % 10);
+            Print(Text);
+        }
+
+        if (!EFI_ERROR(Keyboard->ReadKeyStroke(Keyboard, &Key)))
+        {
+            if (Key.UnicodeChar == L'\r')
+                return Selected;
+            if (Key.UnicodeChar >= L'1' && Key.UnicodeChar < L'1' + SystemCount)
+                return Key.UnicodeChar - L'1';
+            if (Key.ScanCode == SCAN_UP)
+                Selected = (Selected + SystemCount - 1) % SystemCount;
+            else if (Key.ScanCode == SCAN_DOWN)
+                Selected = (Selected + 1) % SystemCount;
+
+            /* Somebody is there, so there is no hurry */
+            if (Counting)
+            {
+                Counting = FALSE;
+                Print(L"\r                                       ");
+            }
+            DrawMenu(Selected, FromMedium);
+            continue;
+        }
+
+        GlobalSystemTable->BootServices->Stall(100000);
+        if (Counting)
+            --Tenths;
+    }
 }
 
 VOID
-UefiStartInstalledSystem(VOID)
+UefiChooseSystem(VOID)
 {
     EFI_BOOT_SERVICES* Boot = GlobalSystemTable->BootServices;
     EFI_LOADED_IMAGE_PROTOCOL* OurImage;
-    EFI_HANDLE Found[MAX_FOUND];
     EFI_HANDLE* Handles;
-    EFI_DEVICE_PATH_PROTOCOL* Path;
-    EFI_INPUT_KEY Key;
-    UINTN HandleCount, i;
-    ULONG Count = 0, Choice = 0, Tenths;
-    CHAR16 Text[8];
+    CHAR16 Last[MAX_NAME + 1];
+    BOOLEAN Installed;
+    UINTN HandleCount, Size, i;
+    ULONG Selected;
 
-    /* An installed PawOS just starts */
-    if (EFI_ERROR(Boot->HandleProtocol(GlobalImageHandle, &ImageGuid, (VOID**)&OurImage)) ||
-        HasFile(OurImage->DeviceHandle, NOTE_PATH))
-    {
+    if (EFI_ERROR(Boot->HandleProtocol(GlobalImageHandle, &ImageGuid, (VOID**)&OurImage)))
         return;
-    }
+    Installed = HasFile(OurImage->DeviceHandle, NOTE_PATH);
 
+    ConnectDrives();
     if (EFI_ERROR(Boot->LocateHandleBuffer(ByProtocol, &FileSystemGuid, NULL, &HandleCount, &Handles)))
         return;
-    for (i = 0; i < HandleCount && Count < MAX_FOUND; ++i)
+
+    /* "We" are always in the list: PawOS on the drive, or what is on the install medium */
+    SystemCount = 0;
+    if (Installed)
+        AddSystem(OurImage->DeviceHandle, L"PawOS", NULL, LOADER_PATH);
+    for (i = 0; i < HandleCount; ++i)
     {
-        if (Handles[i] == OurImage->DeviceHandle)
+        if (Handles[i] == OurImage->DeviceHandle || !IsFixedPartition(Handles[i]))
             continue;
-        Path = GetPath(Handles[i]);
-        if (Path && FindNode(Path, MEDIA_DEVICE_PATH, MEDIA_HARDDRIVE_DP, NULL) &&
-            HasFile(Handles[i], NOTE_PATH) && HasFile(Handles[i], LoaderPath))
+        if (!HasFile(Handles[i], NOTE_PATH))
         {
-            Found[Count++] = Handles[i];
+            if (Installed)
+                FindOtherSystems(Handles[i]);
+        }
+        else if (HasFile(Handles[i], LOADER_PATH))
+        {
+            AddSystem(Handles[i], Installed ? L"The other PawOS" : L"Start PawOS from the drive", NULL, LOADER_PATH);
         }
     }
     Boot->FreePool(Handles);
-    if (Count == 0)
+
+    if (SystemCount == 0 || (Installed && SystemCount == 1))
         return;
+    if (!Installed)
+        AddSystem(OurImage->DeviceHandle, L"Use the install stick or disc", NULL, LOADER_PATH);
 
-    GlobalSystemTable->ConOut->ClearScreen(GlobalSystemTable->ConOut);
-    Print(L"\r\nPawOS is installed on this PC.\r\n\r\n");
-    if (Count > 1)
-        Print(L"There is more than one: press 1, 2 and so on to choose which one starts.\r\n");
-    Print(L"It starts by itself in a moment.\r\n"
-          L"Press any other key to use the install stick or disc instead.\r\n\r\n");
-
-    /* Forget keys from before the question */
-    while (!EFI_ERROR(GlobalSystemTable->ConIn->ReadKeyStroke(GlobalSystemTable->ConIn, &Key)))
-        NOTHING;
-
-    for (Tenths = WAIT_SECONDS * 10; Tenths > 0; --Tenths)
+    for (;;)
     {
-        if (Tenths % 10 == 0)
+        /* Suggest what was started last time */
+        Selected = 0;
+        Size = sizeof(Last) - sizeof(CHAR16);
+        RtlZeroMemory(Last, sizeof(Last));
+        if (Installed &&
+            !EFI_ERROR(GlobalSystemTable->RuntimeServices->GetVariable(LAST_VARIABLE, &PawGuid, NULL, &Size, Last)))
         {
-            Text[0] = L'\r';
-            Text[1] = (Tenths >= 100) ? L'1' : L' ';
-            Text[2] = L'0' + (CHAR16)((Tenths / 10) % 10);
-            Text[3] = L' ';
-            Text[4] = 0;
-            Print(Text);
-        }
-        if (!EFI_ERROR(GlobalSystemTable->ConIn->ReadKeyStroke(GlobalSystemTable->ConIn, &Key)))
-        {
-            if (Key.UnicodeChar == L'\r')
-                break;
-            if (Count > 1 && Key.UnicodeChar >= L'1' && Key.UnicodeChar < L'1' + Count)
+            for (i = 0; i < SystemCount; ++i)
             {
-                Choice = Key.UnicodeChar - L'1';
-                break;
+                if (SameName(Last, Systems[i].Name))
+                {
+                    Selected = (ULONG)i;
+                    break;
+                }
             }
-            Print(L"\r\n");
+        }
+
+        Selected = ChooseSystem(Selected, !Installed);
+        Print(L"\r\n");
+
+        if (Systems[Selected].Device == OurImage->DeviceHandle)
+        {
+            UefiSystemChosen = Installed;
+            if (Installed)
+                RememberStart(Systems[Selected].Name);
             return;
         }
-        Boot->Stall(100000);
-    }
 
-    Print(L"\r\nStarting PawOS...\r\n");
-    StartFrom(Found[Choice]);
+        if (Installed)
+        {
+            RememberStart(Systems[Selected].Name);
+        }
+        else
+        {
+            PutFirstInBootOrder(FindNode(GetPath(Systems[Selected].Device), MEDIA_DEVICE_PATH, MEDIA_HARDDRIVE_DP, NULL));
+            /* It has just been asked for, or Setup isn't finished yet */
+            RememberStart(L"PawOS");
+        }
+        StartSystem(&Systems[Selected]);
+    }
 }

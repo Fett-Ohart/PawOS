@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     spapisup/fileqsup.c
     spapisup/infsupp.c
+    besidepage.c
     drivepage.c
     reactos.c
     treelist.c

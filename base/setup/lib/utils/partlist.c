@@ -347,9 +347,36 @@ AssignDriveLetters(
     PPARTENTRY PartEntry;
     PLIST_ENTRY Entry1;
     PLIST_ENTRY Entry2;
+    PPARTENTRY NewPartition;
     WCHAR Letter;
 
     Letter = L'C';
+
+    /* PawOS goes to a new partition, if there is one. Beside another system,
+     * programs still expect it to be drive C: */
+    NewPartition = NULL;
+    for (Entry1 = List->DiskListHead.Flink;
+         Entry1 != &List->DiskListHead && !NewPartition;
+         Entry1 = Entry1->Flink)
+    {
+        DiskEntry = CONTAINING_RECORD(Entry1, DISKENTRY, ListEntry);
+
+        for (Entry2 = DiskEntry->PrimaryPartListHead.Flink;
+             Entry2 != &DiskEntry->PrimaryPartListHead;
+             Entry2 = Entry2->Flink)
+        {
+            PartEntry = CONTAINING_RECORD(Entry2, PARTENTRY, ListEntry);
+            if (PartEntry->New && PartEntry->Volume && PartEntry->IsPartitioned &&
+                !IsEfiSystemPartition(PartEntry) && !IsTeamBootPartition(PartEntry) &&
+                !IsLaterTeamPartition(List, PartEntry) &&
+                !IsContainerPartition(PartEntry->PartitionType))
+            {
+                NewPartition = PartEntry;
+                ++Letter;
+                break;
+            }
+        }
+    }
 
     /* Assign drive letters to primary partitions */
     for (Entry1 = List->DiskListHead.Flink;
@@ -385,7 +412,9 @@ AssignDriveLetters(
                 (IsRecognizedPartition(PartEntry->PartitionType) ||
                  PartEntry->SectorCount.QuadPart != 0LL))
             {
-                if (Letter <= L'Z')
+                if (PartEntry == NewPartition)
+                    PartEntry->Volume->Info.DriveLetter = L'C';
+                else if (Letter <= L'Z')
                     PartEntry->Volume->Info.DriveLetter = Letter++;
             }
         }
