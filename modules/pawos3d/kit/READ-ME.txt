@@ -1,0 +1,15 @@
+GameKit: The Witcher 3 on PawOS, first try
+=========================================
+
+What it is: the open parts that turn DirectX 11 into pictures without a graphics driver. The processor draws everything, so expect seconds per picture, not pictures per second.
+
+1. Double-click 1-get-ready. It copies the parts to C:\GameKit and shows a spinning cube.
+2. Install Steam, sign in, and download The Witcher 3 (you do this, on your account).
+   In Steam: right-click the game, Properties, and look for an older or "classic" version to pick. The newest one may drop DirectX 11.
+3. Keep Steam open and double-click 2-play. If it can't find the game, drag witcher3.exe (in the game's bin\x64 folder) onto 2-play.
+4. Whatever happens, double-click 3-save-logs. It makes the folder logs-for-claude. Zip it and drop it in the chat.
+
+Undo: delete C:\GameKit, then in Steam choose "Verify integrity of game files" and delete the game's bin\x64\d3d11.dll and dxgi.dll.
+
+What's inside, all open source: Mesa (MIT), LLVM (Apache-2.0 with exception), Vulkan loader (Apache-2.0, changed by us), DXVK (zlib), VKD3D-Proton (LGPL-2.1), Wine's Visual C++, XAudio2 and XInput libraries (LGPL-2.1 or later, three of them with one name changed), GCC's libraries (GPL with runtime exception), libxml2, zlib, zstd, libffi, libiconv, libintl, tre, SPIRV-Tools. Nothing from Microsoft.
+Sources: https://github.com/Fett-Ohart/PawOS (folder modules/pawos3d), mesa3d.org, llvm.org, github.com/KhronosGroup/Vulkan-Loader, github.com/doitsujin/dxvk, github.com/HansKristian-Work/vkd3d-proton, winehq.org, packages.msys2.org
