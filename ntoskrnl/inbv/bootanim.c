@@ -14,6 +14,7 @@
 #include <ntoskrnl.h>
 #include "inbv/logo.h"
 #include "inbv/bootfx.h"
+#include "inbv/bootsnd.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -363,6 +364,7 @@ FxBegin(
         return FALSE;
     }
     ObCloseHandle(ThreadHandle, KernelMode);
+    SndBegin(InbvGetResourceAddress(IDB_BOOTSND));
     return TRUE;
 }
 
