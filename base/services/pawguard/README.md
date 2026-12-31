@@ -24,6 +24,7 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 | Locker | `%SystemRoot%\PawGuard\Locker` |
 | On or off, and files you took back | `HKLM\SYSTEM\CurrentControlSet\Services\PawGuard\Parameters` |
 | What the window shows under "Lately", for each user | `HKCU\Software\PawOS\Paw Guard` |
+| How many folders are shared with the home network, for the firewall's text in the window | `HKLM\SYSTEM\CurrentControlSet\Services\pawshare\Parameters\Shares`, written by the Sharing tab |
 
 PawOS comes without a wanted list so far. Out of the box the checker only knows EICAR, the harmless file that everybody
 tests virus scanners with. The two engines are not on the disc yet, and neither are their signatures.
