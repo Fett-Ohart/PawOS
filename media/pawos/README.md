@@ -4,25 +4,47 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 
 | Folder | What it makes |
 |---|---|
-| `theme` | The themes in `media/themes`: `python3 make_theme.py moon-glass` (dark, thin bars, round buttons, drawn by `glass.py`) and `python3 make_theme.py midnight-rune` (light) |
+| `theme` | The themes in `media/themes`: `python3 make_theme.py moon-glass` (dark, thin bars, round buttons, drawn by `glass.py`) and `python3 make_theme.py midnight-rune` (light). Seven more looks go through `glass.py` too: `sunny-hills`, `deep-blue`, `clockwork-cabin`, `cassette-sunset`, `rainy-window`, `copper-coat`, `fresh-tracks`. `python3 make_theme.py check` measures if every text can be read on what's behind it. [Pictures of all of them](theme/looks.jpg). `python3 make_previews.py` draws the small pictures for the Themes tab (`media/themes/*/preview.jpg`) and for the theme page in Setup (`dll/win32/syssetup/resources/thm*.bmp`); run it after changing a look |
 | `boot` | The loading, shutdown and setup text screens in `ntoskrnl/inbv/resources`: `python3 make_boot.py` |
 | `shell` | `python3 make_shell.py`: the banner beside the classic Start menu and the user's paw picture. `python3 make_toolbars.py`: the pictures on toolbar buttons |
 | `logos` | The PawOS name and badge in dialogs: "Please wait", log on, shut down, log off, About, the live CD window, Setup: `python3 make_logos.py`. The pictures of the installer and the other wizards: `python3 make_wizards.py` |
 | `wallpaper` | The wallpapers, always on the CD. `src` has the scripts that drew them (Blender's `bpy`, numpy, Pillow, scipy) |
 | `names` | Puts "PawOS" where people read ReactOS: `python3 rename.py`, after every merge from ReactOS |
-| `icons` | The system's icons. `render.py` draws the pictures in 3D (Blender's `bpy`), `icons.txt` says which picture goes on which icon, `python3 make_icons.py` puts them there |
+| `icons` | The system's icons, in the Paper Moon style: cut paper from a night forest. `paper.py` draws the pictures (every size on its own, simpler ones for 24 pixels and less), `icons.txt` says which picture goes on which icon, `python3 make_icons.py` puts them there. It needs Node with Playwright. `moving` holds the pictures that move: Paw Guard's glint and the dog that sits down. **A look can bring its own icons:** `clockwork` holds the Clockwork Workshop pictures (made by `clockwork.py` with Blender, `pip install bpy`), and `python3 make_icons.py --set clockwork ClockworkCabin` packs them into `media/themes/ClockworkCabin/icons.pak`. While that look is on, `user32` (`misc/pawicons.c`) swaps each system icon for its picture from the pack. An icon without one keeps its Paper Moon picture, and icons of other people's programs are never touched. Run the command again after changing any Paper Moon icon |
 | `art` | The 3D paw badge that the others use |
 | `readme` | The pictures on the GitHub page (`.github/README.md`, which GitHub shows instead of ReactOS's own `README.md`) |
 | `fonts` | Nunito (SIL Open Font License, see `Nunito-OFL.txt`): the letters in windows and in the word PawOS. `make_fonts.py` cut the normal and bold files that go on the CD |
 | `sounds` | The system sounds in `media/sounds`, made from scratch in code, no recordings: `python3 make_sounds.py`. `PICKS` says which flavor each one uses. `boot/bootdata/hivedef.inf` and `dll/win32/syssetup/wizard.c` say when they play |
 
+**Building a window?** [STYLE.md](STYLE.md) says how it should look, and where the shared drawing code is.
+
+[MULTICORE.md](MULTICORE.md) is about something else: running on several processor cores.
+[LAPTOPS.md](LAPTOPS.md) is about touchpads, batteries and what else laptops need.
+[PRINTING.md](PRINTING.md) is about printers and scanners.
+[ACCESSIBILITY.md](ACCESSIBILITY.md) is about StickyKeys, high contrast, voices and the rest of Accessibility Options.
 [DRIVES.md](DRIVES.md) is about something else: several drives that work as one.
+[DEFRAG.md](DEFRAG.md) is about the Disk Defragmenter: hard drives, SSDs, and what it never touches.
+[BESIDE.md](BESIDE.md) is about installing next to another system on the same drive.
+[STICKS-AND-PHONES.md](STICKS-AND-PHONES.md) is about big USB sticks, memory cards, and photos from a phone.
+[BACKUP.md](BACKUP.md) is about Backup and going back to an earlier day.
+[UPDATES.md](UPDATES.md) is about updates: how they go in, and how to make one.
+[WINDOWS-DRIVERS.md](WINDOWS-DRIVERS.md) is about using drivers made for Windows.
+[PICTURES.md](PICTURES.md) is about WebP pictures, and why iPhone pictures (HEIC) are still waiting.
+[TASKS.md](TASKS.md) is about Scheduled Tasks: programs that run by themselves.
 
 The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.
 After changing a picture, touch the `.rc` file that names it, or the build keeps the old one.
 
 **A new theme** needs an entry in `LOOKS` in `make_theme.py`, a line in `media/themes/CMakeLists.txt`, and its folder in
 both `sdk/cmake/CMakeMacros.cmake` and `boot/bootdata/packages/reactos.dff.in` (numbers from 100 on are ours).
+For Setup's list it needs a line in `Themes[]` in `dll/win32/syssetup/wizard.c`, a name and the picture that `make_previews.py` draws.
+
+**A theme's own wallpaper** is named in `s_ThemeWallpapers[]` in `dll/cpl/desk/background.c`. It comes along when somebody
+picks the theme, unless they had chosen a picture of their own before. On the live CD the theme changes but the wallpaper
+stays, because the picture can't be unpacked there.
+
+**Large and Extra large letters** (Display Properties, Appearance) are 1.25 and 1.5 times as big. `bigger()` in `glass.py`
+makes them from the normal size, the Start menu and the room between desktop icons follow.
 
 **Which theme PawOS starts with** is in `boot/bootdata/bootcd/unattend.inf` and `boot/bootdata/livecd/unattend.inf`,
 the wallpaper in `boot/bootdata/hivedef.inf`: Moon Glass, with the wallpaper Midnight Rune (the paw in the stars, 1920x1080, filling the screen without stretching). Midnight Rune Hills comes along as a second choice.
@@ -65,3 +87,18 @@ People see **PawOS by Rune Paw**; ReactOS keeps its credit ("Built on ReactOS", 
   It leaves credits, registry keys, folders and web addresses alone, because programs look for those.
 - The version people see is `PAWOS_VERSION_STR` in `sdk/include/reactos/buildno.h.cmake`. ReactOS's own version stays for programs.
 - Still called ReactOS: the `reactos` folder, and every language other than English.
+
+## Windows that PawOS draws itself
+
+They all follow [STYLE.md](STYLE.md). New English texts stand in a `lang/paw.rc` of their own in each module; languages
+without a translation show those.
+
+| Window | Where | Good to know |
+|---|---|---|
+| Welcome screen, lock screen | `dll/win32/msgina/welcome.cpp` | On while `LogonType` in the `Winlogon` key isn't 0. "Other User" leads to the classic Log On box. Hidden people: `SpecialAccounts\UserList`, as in Windows XP. The picture is the wallpaper of `HKEY_USERS\.DEFAULT` |
+| Themes tab | `dll/cpl/desk/themes.c` | Shows every folder in `Resources\Themes`; a `preview.jpg` beside the theme is its picture |
+| Theme page in Setup | `ThemePageDlgProc` in `dll/win32/syssetup/wizard.c` | The picked look holds for everybody who gets an account later |
+| Side bar and drive bars in folders | `dll/win32/shell32/PawSide.cpp`, `LVM_PAWTILES` in `comctl32` | Folder Options, "Show common tasks in folders" turns the side bar off |
+| Control Panel | `dll/win32/shell32/folders/CControlPanelFolder.cpp` | Settings for experts are hidden by the `don't load` key in `boot/bootdata/hivesft.inf` and still start by name |
+| Task Manager graphs | `base/applications/taskmgr/pawgraph.c` | |
+| Device Manager header and details | `dll/win32/devmgr/devmgmt/DevicePanes.cpp` | |

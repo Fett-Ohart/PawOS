@@ -1,0 +1,13 @@
+Name: GNU FreeFont
+By: Steve White, Primoz Peterlin and contributors
+For: Letters (font) for signs from all over the world.
+Web: https://www.gnu.org/software/freefont
+License: GNU General Public License, version 3 or later
+Text: GPL-3.0.txt
+
+Copyright (C) 2002-2012 the GNU FreeFont contributors
+
+As a special exception, if you create a document which uses this font, and embed
+this font or unaltered portions of this font into the document, this font does not
+by itself cause the resulting document to be covered by the GNU General Public
+License.

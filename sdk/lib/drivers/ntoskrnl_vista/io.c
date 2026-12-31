@@ -66,87 +66,6 @@ IoQueueWorkItemEx(
     IoQueueWorkItem(IoWorkItem, IopWorkItemExCallback, QueueType, newContext);
 }
 
-typedef
-NTSTATUS
-(NTAPI *PSET_INTERFACE_PROPERTY_ROUTINE)(
-    _In_ PUNICODE_STRING SymbolicLinkName,
-    _In_ CONST DEVPROPKEY *PropertyKey,
-    _In_ LCID Lcid,
-    _In_ ULONG Flags,
-    _In_ DEVPROPTYPE Type,
-    _In_ ULONG Size,
-    _In_reads_bytes_opt_(Size) PVOID Data);
-
-typedef
-NTSTATUS
-(NTAPI *PGET_INTERFACE_PROPERTY_ROUTINE)(
-    _In_ PUNICODE_STRING SymbolicLinkName,
-    _In_ CONST DEVPROPKEY *PropertyKey,
-    _In_ LCID Lcid,
-    _Reserved_ ULONG Flags,
-    _In_ ULONG Size,
-    _Out_writes_bytes_to_opt_(Size, *RequiredSize) PVOID Data,
-    _Out_ PULONG RequiredSize,
-    _Out_ PDEVPROPTYPE Type);
-
-/* Forward to the kernel export when present, it only exists on NT 6.2+ */
-_IRQL_requires_max_(PASSIVE_LEVEL)
-_Must_inspect_result_
-NTKRNLVISTAAPI
-NTSTATUS
-NTAPI
-IoSetDeviceInterfacePropertyData(
-    _In_ PUNICODE_STRING SymbolicLinkName,
-    _In_ CONST DEVPROPKEY *PropertyKey,
-    _In_ LCID Lcid,
-    _In_ ULONG Flags,
-    _In_ DEVPROPTYPE Type,
-    _In_ ULONG Size,
-    _In_reads_bytes_opt_(Size) PVOID Data)
-{
-    static PSET_INTERFACE_PROPERTY_ROUTINE SetRoutine;
-    UNICODE_STRING RoutineName;
-
-    if (!SetRoutine)
-    {
-        RtlInitUnicodeString(&RoutineName, L"IoSetDeviceInterfacePropertyData");
-        SetRoutine = (PSET_INTERFACE_PROPERTY_ROUTINE)MmGetSystemRoutineAddress(&RoutineName);
-        if (!SetRoutine)
-            return STATUS_NOT_IMPLEMENTED;
-    }
-
-    return SetRoutine(SymbolicLinkName, PropertyKey, Lcid, Flags, Type, Size, Data);
-}
-
-_IRQL_requires_max_(PASSIVE_LEVEL)
-_Must_inspect_result_
-NTKRNLVISTAAPI
-NTSTATUS
-NTAPI
-IoGetDeviceInterfacePropertyData(
-    _In_ PUNICODE_STRING SymbolicLinkName,
-    _In_ CONST DEVPROPKEY *PropertyKey,
-    _In_ LCID Lcid,
-    _Reserved_ ULONG Flags,
-    _In_ ULONG Size,
-    _Out_writes_bytes_to_opt_(Size, *RequiredSize) PVOID Data,
-    _Out_ PULONG RequiredSize,
-    _Out_ PDEVPROPTYPE Type)
-{
-    static PGET_INTERFACE_PROPERTY_ROUTINE GetRoutine;
-    UNICODE_STRING RoutineName;
-
-    if (!GetRoutine)
-    {
-        RtlInitUnicodeString(&RoutineName, L"IoGetDeviceInterfacePropertyData");
-        GetRoutine = (PGET_INTERFACE_PROPERTY_ROUTINE)MmGetSystemRoutineAddress(&RoutineName);
-        if (!GetRoutine)
-            return STATUS_NOT_IMPLEMENTED;
-    }
-
-    return GetRoutine(SymbolicLinkName, PropertyKey, Lcid, Flags, Size, Data, RequiredSize, Type);
-}
-
 NTKRNLVISTAAPI
 IO_PRIORITY_HINT
 NTAPI
@@ -176,4 +95,96 @@ IoSetMasterIrpStatus(
     {
         MasterIrp->IoStatus.Status = Status;
     }
+}
+
+/*
+ * Opens (creating it if needed) a per-driver key below the driver's service
+ * key: "Parameters" for DriverRegKeyParameters and "State" for
+ * DriverRegKeyPersistentState.
+ */
+NTKRNLVISTAAPI
+NTSTATUS
+NTAPI
+IoOpenDriverRegistryKey(
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ DRIVER_REGKEY_TYPE RegKeyType,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ ULONG Flags,
+    _Out_ PHANDLE DriverRegKey)
+{
+    static const WCHAR ServicesPath[] =
+        L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\";
+    PCWSTR SubKeyName;
+    PUNICODE_STRING ServiceName;
+    UNICODE_STRING KeyPath;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    *DriverRegKey = NULL;
+
+    if (Flags != 0 || DriverObject == NULL ||
+        DriverObject->DriverExtension == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    switch (RegKeyType)
+    {
+        case DriverRegKeyParameters:
+            SubKeyName = L"\\Parameters";
+            break;
+        case DriverRegKeyPersistentState:
+            SubKeyName = L"\\State";
+            break;
+        default:
+            return STATUS_NOT_SUPPORTED;
+    }
+
+    ServiceName = &DriverObject->DriverExtension->ServiceKeyName;
+    if (ServiceName->Length == 0)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    KeyPath.Length = 0;
+    KeyPath.MaximumLength = sizeof(ServicesPath) + ServiceName->Length +
+                            (USHORT)(wcslen(SubKeyName) * sizeof(WCHAR));
+    KeyPath.Buffer = ExAllocatePoolWithTag(PagedPool, KeyPath.MaximumLength, 'kRoI');
+    if (KeyPath.Buffer == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlAppendUnicodeToString(&KeyPath, ServicesPath);
+    RtlAppendUnicodeStringToString(&KeyPath, ServiceName);
+    RtlAppendUnicodeToString(&KeyPath, SubKeyName);
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &KeyPath,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+
+    Status = ZwCreateKey(DriverRegKey,
+                         DesiredAccess,
+                         &ObjectAttributes,
+                         0,
+                         NULL,
+                         REG_OPTION_NON_VOLATILE,
+                         NULL);
+
+    ExFreePoolWithTag(KeyPath.Buffer, 'kRoI');
+    return Status;
+}
+
+/*
+ * ReactOS does not record on whose behalf a file object was created, which
+ * is what Windows reports when no initiator was specified.
+ */
+NTKRNLVISTAAPI
+PEPROCESS
+NTAPI
+IoGetInitiatorProcess(
+    _In_ PFILE_OBJECT FileObject)
+{
+    UNREFERENCED_PARAMETER(FileObject);
+    return NULL;
 }

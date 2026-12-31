@@ -27,6 +27,7 @@
 
 #define NDEBUG
 #include <debug.h>
+#include <reactos/pawstrip.h>
 
 typedef struct _REGISTRATIONDATA
 {
@@ -376,7 +377,7 @@ AckPageDlgProc(HWND hwndDlg,
                     PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK | PSWIZB_NEXT);
                     if (pSetupData->UnattendSetup)
                     {
-                        SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, IDD_INSTALLATION);
+                        SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, IDD_LOCALEPAGE);
                         return TRUE;
                     }
                     break;
@@ -689,148 +690,6 @@ Error:
         RegCloseKey(hKey);
 
     return error == ERROR_SUCCESS;
-}
-
-static void
-OnChooseInstallationType(HWND hwndDlg, INSTALLATION_TYPE nOption)
-{
-    WCHAR szText[256];
-    ASSERT(0 <= nOption && nOption < INSTALLATION_TYPE_MAX);
-
-    switch (nOption)
-    {
-        case INSTALLATION_TYPE_SERVER:
-            LoadStringW(hDllInstance, IDS_INSTALLATIONSERVERINFO, szText, _countof(szText));
-            break;
-
-        case INSTALLATION_TYPE_WORKSTATION:
-            LoadStringW(hDllInstance, IDS_INSTALLATIONWORKSTATIONINFO, szText, _countof(szText));
-            break;
-
-        case INSTALLATION_TYPE_SERVER_CORE:
-            LoadStringW(hDllInstance, IDS_INSTALLATIONSERVERCOREINFO, szText, _countof(szText));
-            break;
-
-        // case INSTALLATION_TYPE_NANO_SERVER:
-        //     LoadStringW(hDllInstance, IDS_INSTALLATIONSERVERINFO, szText, _countof(szText));
-        //     break;
-
-        default:
-            return;
-    }
-
-    SetDlgItemTextW(hwndDlg, IDC_INSTALLATION_DESCRIPTION, szText);
-}
-
-static INT_PTR CALLBACK
-InstallTypePageDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
-{
-    LPNMHDR lpnm;
-    PSETUPDATA pSetupData;
-    INT iItem;
-    WCHAR szText[64], szDefault[64];
-    HICON hIcon;
-
-    pSetupData = (PSETUPDATA)GetWindowLongPtr(hwndDlg, DWLP_USER);
-
-    switch (uMsg)
-    {
-        case WM_INITDIALOG:
-        {
-            pSetupData = (PSETUPDATA)((LPPROPSHEETPAGE)lParam)->lParam;
-            SetWindowLongPtr(hwndDlg, DWLP_USER, (LONG_PTR)pSetupData);
-
-            LoadStringW(hDllInstance, IDS_DEFAULT, szDefault, _countof(szDefault));
-
-            LoadStringW(hDllInstance, IDS_INSTALLATIONSERVERNAME, szText, _countof(szText));
-            if (INSTALLATION_TYPE_DEFAULT == INSTALLATION_TYPE_SERVER)
-            {
-                StringCchCatW(szText, _countof(szText), L" ");
-                StringCchCatW(szText, _countof(szText), szDefault);
-            }
-            SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_TYPES, CB_ADDSTRING, 0, (LPARAM)szText);
-
-            LoadStringW(hDllInstance, IDS_INSTALLATIONWORKSTATIONNAME, szText, _countof(szText));
-            if (INSTALLATION_TYPE_DEFAULT == INSTALLATION_TYPE_WORKSTATION)
-            {
-                StringCchCatW(szText, _countof(szText), L" ");
-                StringCchCatW(szText, _countof(szText), szDefault);
-            }
-            SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_TYPES, CB_ADDSTRING, 0, (LPARAM)szText);
-
-            LoadStringW(hDllInstance, IDS_INSTALLATIONSERVERCORENAME, szText, _countof(szText));
-            if (INSTALLATION_TYPE_DEFAULT == INSTALLATION_TYPE_SERVER_CORE)
-            {
-                StringCchCatW(szText, _countof(szText), L" ");
-                StringCchCatW(szText, _countof(szText), szDefault);
-            }
-            SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_TYPES, CB_ADDSTRING, 0, (LPARAM)szText);
-
-#if 0
-            LoadStringW(hDllInstance, IDS_INSTALLATIONNANOSERVERNAME, szText, _countof(szText));
-            if (INSTALLATION_TYPE_DEFAULT == INSTALLATION_TYPE_NANO_SERVER)
-            {
-                StringCchCatW(szText, _countof(szText), L" ");
-                StringCchCatW(szText, _countof(szText), szDefault);
-            }
-            SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_TYPES, CB_ADDSTRING, 0, (LPARAM)szText);
-#endif
-
-            SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_TYPES, CB_SETCURSEL, INSTALLATION_TYPE_DEFAULT, 0);
-            OnChooseInstallationType(hwndDlg, INSTALLATION_TYPE_DEFAULT);
-
-            hIcon = LoadIcon(NULL, IDI_WINLOGO);
-            SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_ICON, STM_SETICON, (WPARAM)hIcon, 0);
-            return TRUE;
-        }
-
-        case WM_COMMAND:
-            if (HIWORD(wParam) == CBN_SELCHANGE && IDC_INSTALLATION_TYPES == LOWORD(wParam))
-            {
-                iItem = SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_TYPES, CB_GETCURSEL, 0, 0);
-                OnChooseInstallationType(hwndDlg, (INSTALLATION_TYPE)iItem);
-            }
-            break;
-
-        case WM_NOTIFY:
-        {
-            lpnm = (LPNMHDR)lParam;
-
-            switch (lpnm->code)
-            {
-                case PSN_SETACTIVE:
-                    /* Enable the Back and Next buttons */
-                    PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK | PSWIZB_NEXT);
-                    if (pSetupData->UnattendSetup)
-                    {
-                        OnChooseInstallationType(hwndDlg, pSetupData->InstallationType);
-                        DoWriteInstallationType(pSetupData->InstallationType);
-                        SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, IDD_LOCALEPAGE);
-                        return TRUE;
-                    }
-                    break;
-
-                case PSN_WIZNEXT:
-                    iItem = SendDlgItemMessageW(hwndDlg, IDC_INSTALLATION_TYPES, CB_GETCURSEL, 0, 0);
-                    pSetupData->InstallationType = (INSTALLATION_TYPE)iItem;
-                    DoWriteInstallationType(pSetupData->InstallationType);
-                    break;
-
-                case PSN_WIZBACK:
-                    pSetupData->UnattendSetup = FALSE;
-                    break;
-
-                default:
-                    break;
-            }
-        }
-        break;
-
-        default:
-            break;
-    }
-
-    return FALSE;
 }
 
 static
@@ -2137,11 +1996,75 @@ static struct ThemeInfo
 } Themes[] = {
     { MAKEINTRESOURCE(IDB_MOONGLASS), IDS_MOONGLASS, L"themes\\moonglass\\moonglass.msstyles" },
     { MAKEINTRESOURCE(IDB_MIDNIGHTRUNE), IDS_MIDNIGHTRUNE, L"themes\\midnightrune\\midnightrune.msstyles" },
+    { MAKEINTRESOURCE(IDB_SUNNYHILLS), IDS_SUNNYHILLS, L"themes\\sunnyhills\\sunnyhills.msstyles" },
+    { MAKEINTRESOURCE(IDB_DEEPBLUE), IDS_DEEPBLUE, L"themes\\deepblue\\deepblue.msstyles" },
+    { MAKEINTRESOURCE(IDB_CLOCKWORKCABIN), IDS_CLOCKWORKCABIN, L"themes\\clockworkcabin\\clockworkcabin.msstyles" },
+    { MAKEINTRESOURCE(IDB_CASSETTESUNSET), IDS_CASSETTESUNSET, L"themes\\cassettesunset\\cassettesunset.msstyles" },
+    { MAKEINTRESOURCE(IDB_RAINYWINDOW), IDS_RAINYWINDOW, L"themes\\rainywindow\\rainywindow.msstyles" },
+    { MAKEINTRESOURCE(IDB_COPPERCOAT), IDS_COPPERCOAT, L"themes\\coppercoat\\coppercoat.msstyles" },
+    { MAKEINTRESOURCE(IDB_FRESHTRACKS), IDS_FRESHTRACKS, L"themes\\freshtracks\\freshtracks.msstyles" },
     { MAKEINTRESOURCE(IDB_CLASSIC), IDS_CLASSIC, NULL },
     { MAKEINTRESOURCE(IDB_LAUTUS), IDS_LAUTUS, L"themes\\lautus\\lautus.msstyles" },
     { MAKEINTRESOURCE(IDB_LUNAR), IDS_LUNAR, L"themes\\lunar\\lunar.msstyles" },
     { MAKEINTRESOURCE(IDB_MIZU), IDS_MIZU, L"themes\\mizu\\mizu.msstyles"},
 };
+
+/* One look in the list. The chosen one gets a ring instead of a veil over its picture */
+static VOID
+DrawThemeItem(HWND hListView, HDC hdc, INT iItem)
+{
+    HIMAGELIST himl = ListView_GetImageList(hListView, LVSIL_NORMAL);
+    BOOL bChosen = !!(ListView_GetItemState(hListView, iItem, LVIS_SELECTED) & LVIS_SELECTED);
+    COLORREF crText = GetSysColor(bChosen ? COLOR_HOTLIGHT : COLOR_BTNTEXT);
+    WCHAR Name[100] = L"";
+    RECT rcIcon, rcLabel;
+    INT cx = 0, cy = 0, i;
+
+    rcIcon.left = LVIR_ICON;
+    rcLabel.left = LVIR_LABEL;
+    if (!SendMessageW(hListView, LVM_GETITEMRECT, iItem, (LPARAM)&rcIcon) ||
+        !SendMessageW(hListView, LVM_GETITEMRECT, iItem, (LPARAM)&rcLabel))
+        return;
+
+    ImageList_GetIconSize(himl, &cx, &cy);
+    rcIcon.left += (rcIcon.right - rcIcon.left - cx) / 2;
+    rcIcon.right = rcIcon.left + cx;
+    rcIcon.top = rcIcon.bottom - cy;
+    ImageList_Draw(himl, iItem, hdc, rcIcon.left, rcIcon.top, ILD_NORMAL);
+    if (bChosen)
+    {
+        HBRUSH hBrush = CreateSolidBrush(crText);
+
+        for (i = 0; i < 3; i++)
+        {
+            FrameRect(hdc, &rcIcon, hBrush);
+            InflateRect(&rcIcon, -1, -1);
+        }
+        DeleteObject(hBrush);
+    }
+
+    ListView_GetItemText(hListView, iItem, 0, Name, _countof(Name));
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, crText);
+    DrawTextW(hdc, Name, -1, &rcLabel, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_NOCLIP);
+}
+
+/* The wallpapers of the looks are JPEG files. The part that reads them is only
+ * registered with all the others, after this page, so that is done here already */
+static VOID
+RegisterPictureReader(VOID)
+{
+    HRESULT (WINAPI *pDllRegisterServer)(VOID);
+    HMODULE hModule = LoadLibraryW(L"windowscodecs.dll");
+
+    if (!hModule)
+        return;
+
+    pDllRegisterServer = (PVOID)GetProcAddress(hModule, "DllRegisterServer");
+    if (pDllRegisterServer)
+        pDllRegisterServer();
+    FreeLibrary(hModule);
+}
 
 static INT_PTR CALLBACK
 ThemePageDlgProc(HWND hwndDlg,
@@ -2149,6 +2072,7 @@ ThemePageDlgProc(HWND hwndDlg,
                     WPARAM wParam,
                     LPARAM lParam)
 {
+    static BOOL bChooseOnly = FALSE;
     PSETUPDATA SetupData;
     LPNMLISTVIEW pnmv;
 
@@ -2163,6 +2087,7 @@ ThemePageDlgProc(HWND hwndDlg,
             HIMAGELIST himl;
             DWORD n;
             LVITEM lvi = {0};
+            RECT rcList;
 
             /* Save pointer to the global setup data */
             SetupData = (PSETUPDATA)((LPPROPSHEETPAGE)lParam)->lParam;
@@ -2171,14 +2096,14 @@ ThemePageDlgProc(HWND hwndDlg,
             hListView = GetDlgItem(hwndDlg, IDC_THEMEPICKER);
 
             /* Common */
-            himl = ImageList_Create(180, 163, ILC_COLOR32 | ILC_MASK, ARRAYSIZE(Themes), 1);
+            himl = ImageList_Create(110, 69, ILC_COLOR32 | ILC_MASK, ARRAYSIZE(Themes), 1);
             lvi.mask = LVIF_TEXT | LVIF_IMAGE |LVIF_STATE;
 
             for (n = 0; n < ARRAYSIZE(Themes); ++n)
             {
                 WCHAR DisplayName[100] = {0};
                 /* Load the bitmap */
-                HANDLE image = LoadImageW(hDllInstance, Themes[n].PreviewBitmap, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+                HANDLE image = PawPicture_LoadSize(hDllInstance, Themes[n].PreviewBitmap, PawStrip_Scale(180), PawStrip_Scale(163));
                 ImageList_AddMasked(himl, image, RGB(255,0,255));
 
                 /* Load the string */
@@ -2197,18 +2122,49 @@ ThemePageDlgProc(HWND hwndDlg,
             /* Transparent background */
             ListView_SetBkColor(hListView, CLR_NONE);
             ListView_SetTextBkColor(hListView, CLR_NONE);
-            /* Reduce the size between the items */
-            ListView_SetIconSpacing(hListView, 190, 173);
+            /* Four in a row */
+            GetClientRect(hListView, &rcList);
+            ListView_SetIconSpacing(hListView,
+                                    (rcList.right - GetSystemMetrics(SM_CXVSCROLL)) / 4,
+                                    69 + 28);
+
+            RegisterPictureReader();
+
+            /* The first one is in use already. Whoever just clicks Next keeps it */
+            bChooseOnly = TRUE;
+            ListView_SetItemState(hListView, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            bChooseOnly = FALSE;
             break;
         }
 
         case WM_NOTIFY:
             switch (((LPNMHDR)lParam)->code)
             {
+                case NM_CUSTOMDRAW:
+                {
+                    LPNMLVCUSTOMDRAW pcd = (LPNMLVCUSTOMDRAW)lParam;
+                    LONG_PTR Result = CDRF_DODEFAULT;
+
+                    if (pcd->nmcd.hdr.idFrom != IDC_THEMEPICKER)
+                        break;
+                    if (pcd->nmcd.dwDrawStage == CDDS_PREPAINT)
+                    {
+                        Result = CDRF_NOTIFYITEMDRAW;
+                    }
+                    else if (pcd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT)
+                    {
+                        DrawThemeItem(pcd->nmcd.hdr.hwndFrom, pcd->nmcd.hdc, (INT)pcd->nmcd.dwItemSpec);
+                        Result = CDRF_SKIPDEFAULT;
+                    }
+                    SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, Result);
+                    return TRUE;
+                }
+
                 //case LVN_ITEMCHANGING:
                 case LVN_ITEMCHANGED:
                     pnmv = (LPNMLISTVIEW)lParam;
-                    if ((pnmv->uChanged & LVIF_STATE) && (pnmv->uNewState & LVIS_SELECTED))
+                    if (!bChooseOnly && (pnmv->uChanged & LVIF_STATE) &&
+                        (pnmv->uNewState & LVIS_SELECTED) && !(pnmv->uOldState & LVIS_SELECTED))
                     {
                         int iTheme = pnmv->iItem;
                         DPRINT1("Selected theme: %u\n", Themes[iTheme].DisplayName);
@@ -2223,6 +2179,9 @@ ThemePageDlgProc(HWND hwndDlg,
                         {
                             EnableVisualTheme(hwndDlg, Themes[iTheme].ThemeFile);
                         }
+
+                        /* Show it right away: the wallpaper, and all of this window */
+                        RedrawWindow(NULL, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
                     }
                     break;
                 case PSN_SETACTIVE:
@@ -2684,9 +2643,9 @@ ProcessPageDlgProc(HWND hwndDlg,
             SetWindowLongPtr(hwndDlg, DWLP_USER, (DWORD_PTR)SetupData);
             ShowDlgItem(hwndDlg, IDC_TASKTEXT5, SW_HIDE);
             ShowDlgItem(hwndDlg, IDC_CHECK5, SW_HIDE);
-            s_hCheckIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_CHECKICON), IMAGE_ICON, 16, 16, 0);
-            s_hArrowIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_ARROWICON), IMAGE_ICON, 16, 16, 0);
-            s_hCrossIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_CROSSICON), IMAGE_ICON, 16, 16, 0);
+            s_hCheckIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_CHECKICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+            s_hArrowIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_ARROWICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+            s_hCrossIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_CROSSICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
             s_hNormalFont = (HFONT)SendDlgItemMessage(hwndDlg, IDC_TASKTEXT1, WM_GETFONT, 0, 0);
             break;
         }
@@ -2967,8 +2926,6 @@ GetInstallSourceWin32(
             /* Logging */
             wsprintf(wszBuf, L"GetInstallSourceWin32: %s", pwszPath);
             LogItem(NULL, wszBuf);
-            wcscat(wszBuf, L"\n");
-            OutputDebugStringW(wszBuf);
 
             return TRUE;
         }
@@ -3326,21 +3283,25 @@ ProcessUnattendSection(
         }
     }
 
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-                      L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
-                      0,
-                      KEY_SET_VALUE,
-                      &hKey) != ERROR_SUCCESS)
-    {
-        DPRINT1("Error: failed to open HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce\n");
-        return;
-    }
-
     if (SetupFindFirstLineW(pSetupData->hSetupInf,
                             L"GuiRunOnce",
                             NULL,
                             &InfContext))
     {
+        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE,
+                            L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+                            0,
+                            NULL,
+                            REG_OPTION_NON_VOLATILE,
+                            KEY_SET_VALUE,
+                            NULL,
+                            &hKey,
+                            NULL) != ERROR_SUCCESS)
+        {
+            DPRINT1("Error: failed to open HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce\n");
+            return;
+        }
+
         int i = 0;
         do
         {
@@ -3369,9 +3330,9 @@ ProcessUnattendSection(
                 }
             }
         } while (SetupFindNextLine(&InfContext, &InfContext));
-    }
 
-    RegCloseKey(hKey);
+        RegCloseKey(hKey);
+    }
 
     if (SetupFindFirstLineW(pSetupData->hSetupInf,
         L"Env",
@@ -3684,7 +3645,7 @@ InstallWizard(VOID)
     PSETUPDATA pSetupData = NULL;
     HMODULE hNetShell = NULL;
     PFNREQUESTWIZARDPAGES pfn = NULL;
-    DWORD dwPageCount = 10, dwNetworkPageCount = 0;
+    DWORD dwPageCount = 9, dwNetworkPageCount = 0;
 
     LogItem(L"BEGIN_SECTION", L"InstallWizard");
 
@@ -3735,6 +3696,10 @@ InstallWizard(VOID)
     /* Process the $winnt$.inf setup file */
     ProcessSetupInf(pSetupData);
 
+    /* PawOS is a home system: no question about server or workstation.
+     * An unattended setup file can still ask for another type. */
+    DoWriteInstallationType(pSetupData->InstallationType);
+
     /* Create the Welcome page */
     psp.dwSize = sizeof(PROPSHEETPAGE);
     psp.dwFlags = PSP_DEFAULT | PSP_HIDEHEADER;
@@ -3750,14 +3715,6 @@ InstallWizard(VOID)
     psp.pszHeaderSubTitle = MAKEINTRESOURCE(IDS_ACKSUBTITLE);
     psp.pszTemplate = MAKEINTRESOURCE(IDD_ACKPAGE);
     psp.pfnDlgProc = AckPageDlgProc;
-    phpage[nPages++] = CreatePropertySheetPage(&psp);
-
-    /* Create the Installation Type page */
-    psp.dwFlags = PSP_DEFAULT | PSP_USEHEADERTITLE | PSP_USEHEADERSUBTITLE;
-    psp.pszHeaderTitle = MAKEINTRESOURCE(IDS_INSTALLATIONTITLE);
-    psp.pszHeaderSubTitle = MAKEINTRESOURCE(IDS_INSTALLATIONSUBTITLE);
-    psp.pszTemplate = MAKEINTRESOURCE(IDD_INSTALLATION);
-    psp.pfnDlgProc = InstallTypePageDlgProc;
     phpage[nPages++] = CreatePropertySheetPage(&psp);
 
     /* Create the Locale page */

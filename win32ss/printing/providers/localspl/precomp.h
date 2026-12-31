@@ -89,6 +89,7 @@ struct _LOCAL_PORT
     LIST_ENTRY Entry;
     PWSTR pwszName;                             /** The name of the port (including the trailing colon). */
     PLOCAL_PRINT_MONITOR pPrintMonitor;         /** The Print Monitor handling this port. */
+    PLOCAL_JOB pActiveJob;                      /** The Print Job that has this port to itself at the moment. */
     PLOCAL_JOB pNextJobToProcess;               /** The Print Job that will be processed by the next created Port handle. */
 };
 
@@ -128,6 +129,8 @@ struct _LOCAL_PRINTER
     PLOCAL_PRINT_PROCESSOR pPrintProcessor;
     PLOCAL_PORT pPort;
     SKIPLIST JobList;
+    DWORD cReferences;                          /** Number of open handles and jobs. */
+    BOOL bDeleted;                              /** Out of the list already, freed together with the last reference. */
 };
 
 /**
@@ -140,6 +143,8 @@ struct _LOCAL_JOB
     DWORD dwJobID;                              /** Internal and external ID of this Job */
 
     BOOL bAddedJob : 1;                         /** Whether AddJob has already been called on this Job. */
+    BOOL bThread : 1;                           /** Whether a printing thread is taking care of this Job. */
+    BOOL bRecovered : 1;                        /** Whether this Job is left over from before the last start. */
     HANDLE hPrintProcessor;                     /** Handle returned by OpenPrintProcessor while the Job is printing. */
     PLOCAL_PRINTER pPrinter;                    /** Associated Printer to this Job */
     PLOCAL_PRINT_PROCESSOR pPrintProcessor;     /** Associated Print Processor to this Job */
@@ -277,10 +282,37 @@ extern const WCHAR wszDefaultDocumentName[];
 extern HKEY hPrintKey;
 extern HKEY hPrintersKey;
 extern PCWSTR wszPrintProviderInfo[3];
+extern void ChooseJobDirectory(void);
 extern WCHAR wszJobDirectory[MAX_PATH];
 extern DWORD cchJobDirectory;
 extern WCHAR wszSpoolDirectory[MAX_PATH];
 extern DWORD cchSpoolDirectory;
+
+// manage.c
+extern CRITICAL_SECTION SpoolerLock;
+void CancelJob(PLOCAL_JOB pJob);
+void ReferencePrinter(PLOCAL_PRINTER pPrinter);
+void DereferencePrinter(PLOCAL_PRINTER pPrinter);
+void SyncCurrentUser(void);
+HANDLE WINAPI LocalAddPrinter(PWSTR pName, DWORD Level, PBYTE pPrinter);
+HANDLE WINAPI LocalAddPrinterEx(PWSTR pName, DWORD Level, PBYTE pPrinter, PBYTE pClientInfo, DWORD ClientInfoLevel);
+BOOL WINAPI LocalDeletePrinter(HANDLE hPrinter);
+BOOL WINAPI LocalSetPrinter(HANDLE hPrinter, DWORD Level, PBYTE pPrinterInfo, DWORD Command);
+BOOL WINAPI LocalAbortPrinter(HANDLE hPrinter);
+BOOL WINAPI LocalResetPrinter(HANDLE hPrinter, PPRINTER_DEFAULTSW pDefault);
+BOOL WINAPI LockedLocalOpenPrinter(PWSTR lpPrinterName, HANDLE* phPrinter, PPRINTER_DEFAULTSW pDefault);
+BOOL WINAPI LockedLocalSetJob(HANDLE hPrinter, DWORD JobId, DWORD Level, PBYTE pJobInfo, DWORD Command);
+BOOL WINAPI LockedLocalGetJob(HANDLE hPrinter, DWORD JobId, DWORD Level, PBYTE pStart, DWORD cbBuf, LPDWORD pcbNeeded);
+BOOL WINAPI LockedLocalEnumJobs(HANDLE hPrinter, DWORD FirstJob, DWORD NoJobs, DWORD Level, PBYTE pStart, DWORD cbBuf, LPDWORD pcbNeeded, LPDWORD pcReturned);
+BOOL WINAPI LockedLocalGetPrinter(HANDLE hPrinter, DWORD Level, LPBYTE pPrinter, DWORD cbBuf, LPDWORD pcbNeeded);
+BOOL WINAPI LockedLocalEnumPrinters(DWORD Flags, LPWSTR Name, DWORD Level, LPBYTE pPrinterEnum, DWORD cbBuf, LPDWORD pcbNeeded, LPDWORD pcReturned);
+BOOL WINAPI LockedLocalAddJob(HANDLE hPrinter, DWORD Level, LPBYTE pData, DWORD cbBuf, LPDWORD pcbNeeded);
+BOOL WINAPI LockedLocalScheduleJob(HANDLE hPrinter, DWORD dwJobID);
+BOOL WINAPI LockedLocalClosePrinter(HANDLE hPrinter);
+BOOL WINAPI LockedLocalEnumPorts(PWSTR pName, DWORD Level, PBYTE pPorts, DWORD cbBuf, PDWORD pcbNeeded, PDWORD pcReturned);
+BOOL WINAPI LockedLocalAddPortEx(PWSTR pName, DWORD Level, PBYTE lpBuffer, PWSTR lpMonitorName);
+BOOL WINAPI LockedLocalGetPrinterDriver(HANDLE hPrinter, LPWSTR pEnvironment, DWORD Level, LPBYTE pDriverInfo, DWORD cbBuf, LPDWORD pcbNeeded);
+BOOL WINAPI LockedLocalGetPrinterDriverEx(HANDLE hPrinter, LPWSTR pEnvironment, DWORD Level, LPBYTE pDriverInfo, DWORD cbBuf, LPDWORD pcbNeeded, DWORD dwClientMajorVersion, DWORD dwClientMinorVersion, PDWORD pdwServerMajorVersion, PDWORD pdwServerMinorVersion);
 
 // monitors.c
 extern LIST_ENTRY PrintMonitorList;
@@ -300,6 +332,9 @@ BOOL WINAPI LocalConfigurePort(PWSTR pName, HWND hWnd, PWSTR pPortName);
 BOOL WINAPI LocalDeletePort(PWSTR pName, HWND hWnd, PWSTR pPortName);
 BOOL WINAPI LocalSetPort(PWSTR pName, PWSTR pPortName, DWORD dwLevel, PBYTE pPortInfo);
 BOOL CreatePortEntry( PCWSTR pwszName, PLOCAL_PRINT_MONITOR pPrintMonitor );
+
+// printers.c (loading)
+DWORD LoadPrinterFromRegistry(PCWSTR pwszPrinterName, PLOCAL_PRINTER* ppPrinter);
 
 // printerdata.c
 DWORD WINAPI LocalGetPrinterData(HANDLE hPrinter, PWSTR pValueName, PDWORD pType, PBYTE pData, DWORD nSize, PDWORD pcbNeeded);
@@ -345,7 +380,7 @@ BOOL WINAPI LocalClosePrinter(HANDLE hPrinter);
 VOID BroadcastChange(PLOCAL_HANDLE pHandle);
 
 // printingthread.c
-DWORD WINAPI PrintingThreadProc(PLOCAL_JOB pJob);
+DWORD StartPrintingThread(PLOCAL_JOB pJob);
 
 // printprocessors.c
 BOOL FindDatatype(const PLOCAL_PRINT_PROCESSOR pPrintProcessor, PCWSTR pwszDatatype);

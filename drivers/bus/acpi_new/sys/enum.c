@@ -13,7 +13,7 @@ ULONG UacpiNtEnumDiagEnabled = 0;
 ULONG UacpiNtEnumDiagDelaySeconds = 2;
 
 /* Processor instance IDs are the ACPI processor ID, hex from Windows 8 on */
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
 #define UACPINT_PROCESSOR_INSTANCE_FORMAT "%2x"
 #else
 #define UACPINT_PROCESSOR_INSTANCE_FORMAT "%2d"
@@ -853,14 +853,14 @@ UacpiNtProcessorQueryId(
     PCHAR Family;
     PWSTR Result;
     ULONG Index;
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+#if (UACPINT_NTDDI >= NTDDI_WIN10)
     CHAR DeviceId[sizeof(UacpiNtProcessorString) + sizeof(UacpiNtProcessorBrand) + 8];
 #endif
 
     switch (IoStack->Parameters.QueryId.IdType)
     {
         case BusQueryDeviceID:
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+#if (UACPINT_NTDDI >= NTDDI_WIN10)
             if (UacpiNtProcessorBrand[0] != ANSI_NULL)
             {
                 RtlStringCbPrintfA(DeviceId,

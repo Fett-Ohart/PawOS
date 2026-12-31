@@ -263,6 +263,9 @@ USBPORT_EndpointHasQueuedTransfers(IN PDEVICE_OBJECT FdoDevice,
 
     KeAcquireSpinLock(&Endpoint->EndpointSpinLock, &Endpoint->EndpointOldIrql);
 
+    if (TransferCount)
+        *TransferCount = 0;
+
     if (!IsListEmpty(&Endpoint->PendingTransferList))
         Result = TRUE;
 
@@ -272,8 +275,6 @@ USBPORT_EndpointHasQueuedTransfers(IN PDEVICE_OBJECT FdoDevice,
 
         if (TransferCount)
         {
-            *TransferCount = 0;
-
             for (Entry = Endpoint->TransferList.Flink;
                  Entry && Entry != &Endpoint->TransferList;
                  Entry = Transfer->TransferLink.Flink)
@@ -366,6 +367,7 @@ USBPORT_SetEndpointState(IN PUSBPORT_ENDPOINT Endpoint,
     PDEVICE_OBJECT FdoDevice;
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
     PUSBPORT_REGISTRATION_PACKET Packet;
+    BOOLEAN IsImmediate;
     KIRQL OldIrql;
 
     DPRINT("USBPORT_SetEndpointState: Endpoint - %p, State - %x\n",
@@ -410,6 +412,16 @@ USBPORT_SetEndpointState(IN PUSBPORT_ENDPOINT Endpoint,
         Endpoint->FrameNumber = Packet->Get32BitFrameNumber(FdoExtension->MiniPortExt);
         KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, OldIrql);
 
+        /* An xHCI controller has no schedule in memory that it walks once per
+         * frame: an endpoint is active as soon as the miniport says so. Waiting
+         * for the next frame costs two clock ticks (31 ms) for every transfer
+         * that starts on an idle endpoint, three times per disk request. */
+        IsImmediate = (Packet->MiniPortFlags & USB_MINIPORT_FLAGS_USB3) &&
+                      State == USBPORT_ENDPOINT_ACTIVE &&
+                      Endpoint->FrameNumber != 0;
+        if (IsImmediate)
+            Endpoint->FrameNumber--;
+
         KIRQL StateChangeOldIrql;
         KeAcquireSpinLock(&FdoExtension->EpStateChangeSpinLock, &StateChangeOldIrql);
 
@@ -421,6 +433,12 @@ USBPORT_SetEndpointState(IN PUSBPORT_ENDPOINT Endpoint,
         }
 
         KeReleaseSpinLock(&FdoExtension->EpStateChangeSpinLock, StateChangeOldIrql);
+
+        if (IsImmediate)
+        {
+            KeInsertQueueDpc(&FdoExtension->IsrDpc, NULL, NULL);
+            return;
+        }
 
         KeAcquireSpinLock(&FdoExtension->MiniportSpinLock, &OldIrql);
         Packet->InterruptNextSOF(FdoExtension->MiniPortExt);
@@ -810,6 +828,7 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
     USHORT MaxPacketSize;
     USHORT AdditionalTransaction;
     BOOLEAN IsAllocatedBandwidth;
+    BOOLEAN IsRootHubInterruptEndpoint = FALSE;
     ULONG RetryCount;
 
     DPRINT1("USBPORT_OpenPipe: DeviceHandle - %p, FdoDevice - %p, PipeHandle - %p\n",
@@ -1037,7 +1056,8 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
 
         if (EndpointProperties->TransferType == USBPORT_TRANSFER_TYPE_INTERRUPT)
         {
-            PdoExtension->Endpoint = Endpoint;
+            /* Publish the endpoint only after it is completely initialized. */
+            IsRootHubInterruptEndpoint = TRUE;
         }
 
         USBDStatus = USBD_STATUS_SUCCESS;
@@ -1058,6 +1078,30 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
             (EndpointProperties->TransferType == USBPORT_TRANSFER_TYPE_INTERRUPT))
         {
             EndpointProperties->MaxTransferSize = EndpointRequirements.MaxTransferSize;
+
+            /*
+             * The miniport reports what its hardware can describe (megabytes
+             * for xHCI), but a transfer is mapped in a single
+             * AllocateAdapterChannel call, so it can never span more pages
+             * than the HAL granted us map registers.  Asking for more is a
+             * hard STATUS_INSUFFICIENT_RESOURCES reject, and the transfer is
+             * then lost, so honour the grant here and let the transfer be
+             * split instead.
+             *
+             * The buffer need not be page aligned, so a length of N pages can
+             * span N + 1 pages; keep one register in hand for that.
+             */
+            if (FdoExtension->NumberMapRegs > 1)
+            {
+                ULONG MaxMapTransferSize;
+
+                MaxMapTransferSize = (FdoExtension->NumberMapRegs - 1) * PAGE_SIZE;
+
+                if (EndpointProperties->MaxTransferSize > MaxMapTransferSize)
+                {
+                    EndpointProperties->MaxTransferSize = MaxMapTransferSize;
+                }
+            }
         }
 
         if (EndpointRequirements.HeaderBufferSize)
@@ -1155,6 +1199,11 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
 
         PipeHandle->Endpoint = Endpoint;
         PipeHandle->Flags &= ~PIPE_HANDLE_FLAG_CLOSED;
+
+        if (IsRootHubInterruptEndpoint)
+        {
+            PdoExtension->Endpoint = Endpoint;
+        }
 
         return Status;
     }
@@ -1489,7 +1538,13 @@ USBPORT_DmaEndpointPaused(IN PDEVICE_OBJECT FdoDevice,
                                      USBPORT_TRANSFER,
                                      TransferLink);
 
-        if (Transfer->Flags & (TRANSFER_FLAG_CANCELED | TRANSFER_FLAG_ABORTED))
+        if (Transfer->IsReported)
+        {
+            /* The controller was faster than the cancel request and
+             * USBPORT_FlushReportedTransfers is about to complete it */
+            Entry = Transfer->TransferLink.Flink;
+        }
+        else if (Transfer->Flags & (TRANSFER_FLAG_CANCELED | TRANSFER_FLAG_ABORTED))
         {
             if (Transfer->Flags & TRANSFER_FLAG_ISO &&
                 Transfer->Flags & TRANSFER_FLAG_SUBMITED &&
@@ -1521,6 +1576,13 @@ USBPORT_DmaEndpointPaused(IN PDEVICE_OBJECT FdoDevice,
                                       &CompletedLen);
 
                 KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, OldIrql);
+
+                if (Transfer->IsReported)
+                {
+                    /* It finished on another processor in the meantime */
+                    Entry = Transfer->TransferLink.Flink;
+                    continue;
+                }
 
                 if (Transfer->Flags & TRANSFER_FLAG_ISO)
                 {

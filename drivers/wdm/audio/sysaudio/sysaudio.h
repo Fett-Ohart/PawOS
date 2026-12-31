@@ -15,7 +15,7 @@ typedef struct
     UNICODE_STRING DeviceName;                         // symbolic link of audio device
 
     HANDLE Handle;                          // handle to audio device
-    PFILE_OBJECT FileObject;                // file objecto to audio device
+    PFILE_OBJECT FileObject;                // file objecto to audio device, NULL while it's unplugged
 
     //PIN_INFO * Pins;                        // array of PIN_INFO
 }KSAUDIO_DEVICE_ENTRY, *PKSAUDIO_DEVICE_ENTRY;
@@ -25,7 +25,8 @@ typedef struct
     KSDEVICE_HEADER KsDeviceHeader;                     // ks streaming header - must always be first item in device extension
     PDEVICE_OBJECT PhysicalDeviceObject;                // pdo
     PDEVICE_OBJECT NextDeviceObject;                    // lower device object
-    ULONG NumberOfKsAudioDevices;                       // number of audio devices
+    ULONG NumberOfKsAudioDevices;                       // number of audio devices, unplugged ones included
+    ULONG Changes;                                      // counts devices that came and went
 
     LIST_ENTRY KsAudioDeviceList;                       // audio device list
     PVOID KsAudioNotificationEntry;                     // ks audio notification hook
@@ -81,6 +82,11 @@ OpenDevice(
     IN PHANDLE HandleOut,
     IN PFILE_OBJECT * FileObjectOut);
 
+PFILE_OBJECT
+ReferenceFilter(
+    IN PSYSAUDIODEVEXT DeviceExtension,
+    IN PKSAUDIO_DEVICE_ENTRY Entry);
+
 PKSAUDIO_DEVICE_ENTRY
 GetListEntry(
     IN PLIST_ENTRY Head,
@@ -99,7 +105,7 @@ GetDeviceCount(
 
 NTSTATUS
 GetPinInstanceCount(
-    PKSAUDIO_DEVICE_ENTRY Entry,
+    PFILE_OBJECT Filter,
     PKSPIN_CINSTANCES PinInstances,
     PKSPIN_CONNECT PinConnect);
 

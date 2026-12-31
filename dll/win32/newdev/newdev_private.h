@@ -44,7 +44,25 @@ typedef struct _DEVINSTDATA
 #define WM_SEARCH_FINISHED  (WM_USER + 10)
 #define WM_INSTALL_FINISHED (WM_USER + 11)
 
+/* notice.c */
+
+VOID
+ShowDeviceNotice(
+    _In_ PDEVINSTDATA DevInstData);
+
 /* newdev.c */
+
+BOOL
+SetFailedInstall(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DevInfoData OPTIONAL,
+    IN BOOLEAN Set);
+
+BOOL
+SearchDriver(
+    IN PDEVINSTDATA DevInstData,
+    IN LPCWSTR Directory OPTIONAL,
+    IN LPCWSTR InfFile OPTIONAL);
 
 BOOL
 ScanFoldersForDriver(
@@ -56,6 +74,14 @@ PrepareFoldersToScan(
 	IN BOOL IncludeRemovableDevices,
 	IN BOOL IncludeCustomPath,
 	IN HWND hwndCombo OPTIONAL);
+
+BOOL
+PrepareCurrentDriver(
+	IN PDEVINSTDATA DevInstData);
+
+BOOL
+InstallPreparedDriver(
+	IN PDEVINSTDATA DevInstData);
 
 BOOL
 InstallCurrentDriver(

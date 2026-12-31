@@ -307,7 +307,7 @@ pCreateToolbar(PMAIN_WND_INFO Info)
 static BOOL
 CreateStatusBar(PMAIN_WND_INFO Info)
 {
-    INT StatWidths[] = {130, -1}; /* widths of status bar */
+    INT StatWidths[] = {PawStrip_Scale(130), -1}; /* widths of status bar */
 
     Info->hStatus = CreateWindowEx(0,
                                    STATUSCLASSNAME,
@@ -940,8 +940,8 @@ CreateMainWindow(LPCTSTR lpCaption,
                                   WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                                   CW_USEDEFAULT,
                                   CW_USEDEFAULT,
-                                  680,
-                                  450,
+                                  PawStrip_Scale(680),
+                                  PawStrip_Scale(450),
                                   NULL,
                                   NULL,
                                   hInstance,

@@ -226,6 +226,10 @@ GetRegistrySettings(PGINA_CONTEXT pgContext)
     if (hKey != NULL)
         RegCloseKey(hKey);
 
+    /* Nobody has to press Ctrl+Alt+Del to get to the welcome screen */
+    if (WelcomeIsOn())
+        pgContext->bDisableCAD = TRUE;
+
     return TRUE;
 }
 

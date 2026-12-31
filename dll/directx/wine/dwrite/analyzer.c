@@ -219,43 +219,47 @@ static const struct fallback_description
 }
 system_fallback_config[] =
 {
+    /* Emoji. They stand first, because some of them are in the ranges of symbols below */
+    { "231A-231B, 23E9-23FA, 25FD-25FE, 2600-27BF, 2934-2935, 2B05-2B07, "
+      "2B1B-2B1C, 2B50, 2B55, 1F000-1FAFF", L"Paw Emoji" },
+
     /* Latin, Combining Diacritical Marks */
     { "0000-007F, 0080-00FF, 0100-017F, 0180-024F, "
       "0250-02AF, 02B0-02FF, 0300-036F", L"Tahoma" },
 
-    { "0530-058F, FB10-FB1C",   L"Noto Sans Armenian" },
+    { "0530-058F, FB10-FB1C",   L"Paw World" },
 
-    { "0590-05FF, FB1D-FB4F",   L"Noto Sans Hebrew" },
+    { "0590-05FF, FB1D-FB4F",   L"Paw World" },
 
     { "0600-06FF, 0750-077F, "
       "08A0-08FF, FB50-FDCF, "
-      "FDF0-FDFF, FE70-FEFE",   L"Noto Sans Arabic" },
+      "FDF0-FDFF, FE70-FEFE",   L"Paw World" },
 
-    { "0700-074F",              L"Noto Sans Syriac" },
-    { "0780-07BF",              L"Noto Sans Thaana" },
+    { "0700-074F",              L"Paw World" },
+    { "0780-07BF",              L"Paw World" },
     { "07C0-07FF",              L"Noto Sans NKo" },
     { "0800-083F",              L"Noto Sans Samaritan" },
     { "0840-085F",              L"Noto Sans Mandaic" },
 
-    { "0900-097F",              L"Noto Sans Devanagari" },
-    { "0980-09FF",              L"Noto Sans Bengali" },
-    { "0A00-0A7F",              L"Noto Sans Gurmukhi" },
-    { "0A80-0AFF",              L"Noto Sans Gujarati" },
-    { "0B00-0B7F",              L"Noto Sans Oriya" },
-    { "0B80-0BFF",              L"Noto Sans Tamil" },
-    { "0C00-0C7F",              L"Noto Sans Telugu" },
-    { "0C80-0CFF",              L"Noto Sans Kannada" },
-    { "0D00-0D7F",              L"Noto Sans Malayalam" },
-    { "0D80-0DFF",              L"Noto Sans Sinhala" },
+    { "0900-097F",              L"Paw World" },
+    { "0980-09FF",              L"Paw World" },
+    { "0A00-0A7F",              L"Paw World" },
+    { "0A80-0AFF",              L"Paw World" },
+    { "0B00-0B7F",              L"Paw World" },
+    { "0B80-0BFF",              L"Paw World" },
+    { "0C00-0C7F",              L"Paw World" },
+    { "0C80-0CFF",              L"Paw World" },
+    { "0D00-0D7F",              L"Paw World" },
+    { "0D80-0DFF",              L"Paw World" },
 
-    { "0E00-0E7F",              L"Noto Sans Thai" },
-    { "0E80-0EFF",              L"Noto Sans Lao" },
+    { "0E00-0E7F",              L"Paw World" },
+    { "0E80-0EFF",              L"Paw World" },
 
     { "0F00-0FFF",              L"Noto Serif Tibetan" },
 
-    { "1000-109F, A9E0-A9FF, AA60-AA7F", L"Noto Sans Myanmar" },
+    { "1000-109F, A9E0-A9FF, AA60-AA7F", L"Paw World" },
 
-    { "10A0-10FF, 2D00-2D2F",   L"Noto Sans Georgian" },
+    { "10A0-10FF, 2D00-2D2F",   L"Paw World" },
 
     /* Hangul Jamo               - 1100-11FF
        Hangul Compatibility Jamo - 3130-318F

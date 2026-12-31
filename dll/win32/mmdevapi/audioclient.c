@@ -44,9 +44,11 @@ WINE_DEFAULT_DEBUG_CHANNEL(mmdevapi);
 #define MAXIMUM_TIME    (8 * 10000000)
 #define MAX_CHANNELS    8
 
-/* Our one device for each direction is whatever the engine uses */
-static const GUID render_guid  = {0x9d7b3a41,0x5c1e,0x4f6a,{0x8f,0x21,0x50,0x61,0x77,0x4f,0x53,0x01}};
-static const GUID capture_guid = {0x9d7b3a41,0x5c1e,0x4f6a,{0x8f,0x21,0x50,0x61,0x77,0x4f,0x53,0x02}};
+#define MAX_ENDPOINTS   80
+
+/* The real device for each direction is whatever the engine uses. The others are made up. */
+static const GUID render_guid  = AE_SPEAKERS_ID;
+static const GUID capture_guid = AE_MICROPHONE_ID;
 
 enum sample_type { SAMPLE_U8, SAMPLE_S16, SAMPLE_S24, SAMPLE_S32, SAMPLE_F32, SAMPLE_F64 };
 
@@ -62,13 +64,14 @@ struct resampler
     double pos;                         /* Of the next output frame, in the input buffer */
     UINT32 held;                        /* Input frames in the buffer */
     UINT32 size;
-    float *input;                       /* Stereo */
+    UINT32 channels;
+    float *input;
     float table[PHASES + 1][TAPS];
 };
 
 static void resampler_reset(struct resampler *rs)
 {
-    memset(rs->input, 0, TAPS / 2 * AE_CHANNELS * sizeof(float));
+    memset(rs->input, 0, TAPS / 2 * rs->channels * sizeof(float));
     rs->held = TAPS / 2;
     rs->pos = TAPS / 2;
 }
@@ -80,7 +83,7 @@ static void resampler_destroy(struct resampler *rs)
     HeapFree(GetProcessHeap(), 0, rs);
 }
 
-static struct resampler *resampler_create(UINT32 from, UINT32 to, UINT32 max_input)
+static struct resampler *resampler_create(UINT32 from, UINT32 to, UINT32 max_input, UINT32 channels)
 {
     static const double pi = 3.14159265358979323846;
     struct resampler *rs;
@@ -90,8 +93,9 @@ static struct resampler *resampler_create(UINT32 from, UINT32 to, UINT32 max_inp
     rs = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*rs));
     if (!rs) return NULL;
 
+    rs->channels = channels;
     rs->size = max_input + 2 * TAPS + (UINT32)(from / to) + 2;
-    rs->input = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, rs->size * AE_CHANNELS * sizeof(float));
+    rs->input = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, rs->size * channels * sizeof(float));
     if (!rs->input)
     {
         HeapFree(GetProcessHeap(), 0, rs);
@@ -124,15 +128,16 @@ static struct resampler *resampler_create(UINT32 from, UINT32 to, UINT32 max_inp
 /* Where the next input goes. The caller adds what it wrote to held. */
 static float *resampler_input(struct resampler *rs)
 {
-    return rs->input + rs->held * AE_CHANNELS;
+    return rs->input + rs->held * rs->channels;
 }
 
 static UINT32 resampler_process(struct resampler *rs, float *output, UINT32 max_output)
 {
     UINT32 done = 0, base, phase, drop;
     const float *in, *a, *b;
-    float left, right, mix, weight;
+    float sum[AE_SURROUND], mix, weight;
     double place;
+    UINT32 c;
     int tap;
 
     while (done < max_output)
@@ -146,17 +151,17 @@ static UINT32 resampler_process(struct resampler *rs, float *output, UINT32 max_
         mix = (float)(place - phase);
         a = rs->table[phase];
         b = rs->table[phase + 1];
-        in = rs->input + (base - (TAPS / 2 - 1)) * AE_CHANNELS;
+        in = rs->input + (base - (TAPS / 2 - 1)) * rs->channels;
 
-        left = right = 0;
+        memset(sum, 0, sizeof(sum));
         for (tap = 0; tap < TAPS; ++tap)
         {
             weight = a[tap] + (b[tap] - a[tap]) * mix;
-            left += in[tap * 2] * weight;
-            right += in[tap * 2 + 1] * weight;
+            for (c = 0; c < rs->channels; ++c)
+                sum[c] += *in++ * weight;
         }
-        *output++ = left;
-        *output++ = right;
+        for (c = 0; c < rs->channels; ++c)
+            *output++ = sum[c];
         ++done;
         rs->pos += rs->step;
     }
@@ -166,8 +171,8 @@ static UINT32 resampler_process(struct resampler *rs, float *output, UINT32 max_
     if (base > TAPS / 2)
     {
         drop = base - TAPS / 2;
-        memmove(rs->input, rs->input + drop * AE_CHANNELS,
-                (rs->held - drop) * AE_CHANNELS * sizeof(float));
+        memmove(rs->input, rs->input + drop * rs->channels,
+                (rs->held - drop) * rs->channels * sizeof(float));
         rs->held -= drop;
         rs->pos -= drop;
     }
@@ -229,6 +234,20 @@ static void start_service(void)
     CloseServiceHandle(manager);
 }
 
+/* Another program could offer a pipe with the same name before the service starts,
+ * and get to hear what this one plays. The owner of the real one is the system. */
+static BOOL is_engine(HANDLE pipe)
+{
+    char buffer[sizeof(SECURITY_DESCRIPTOR) + 2 * SECURITY_MAX_SID_SIZE];
+    PSID owner;
+    BOOL defaulted;
+    DWORD size;
+
+    return GetKernelObjectSecurity(pipe, OWNER_SECURITY_INFORMATION, buffer, sizeof(buffer), &size) &&
+           GetSecurityDescriptorOwner(buffer, &owner, &defaulted) && owner &&
+           IsWellKnownSid(owner, WinLocalSystemSid);
+}
+
 /* Connects and asks about the device of a flow */
 static HRESULT engine_connect(EDataFlow flow, HANDLE *pipe, AE_REPLY *reply)
 {
@@ -259,6 +278,13 @@ static HRESULT engine_connect(EDataFlow flow, HANDLE *pipe, AE_REPLY *reply)
     if (*pipe == INVALID_HANDLE_VALUE)
     {
         WARN("No audio engine (%u)\n", GetLastError());
+        return AUDCLNT_E_SERVICE_NOT_RUNNING;
+    }
+    if (!is_engine(*pipe))
+    {
+        ERR("The audio engine's pipe isn't from the audio engine\n");
+        CloseHandle(*pipe);
+        *pipe = INVALID_HANDLE_VALUE;
         return AUDCLNT_E_SERVICE_NOT_RUNNING;
     }
 
@@ -334,6 +360,7 @@ struct ACImpl
     EDataFlow flow;                     /* Of the device */
     BOOL recording;                     /* Also true for loopback */
     UINT32 engine_rate, engine_period;
+    BOOL surround;                      /* The user wants virtual surround */
 
     BOOL initted, playing;
     DWORD flags;
@@ -342,6 +369,8 @@ struct ACImpl
     enum sample_type type;
     float vols[MAX_CHANNELS];
     float down[AE_CHANNELS][MAX_CHANNELS];
+    UINT32 ring_channels;               /* AE_CHANNELS, or AE_SURROUND */
+    BYTE place[MAX_CHANNELS];           /* AE_SURROUND: where each channel of the program goes */
 
     UINT32 bufsize_frames, period_frames;
     UINT32 ring_frames;
@@ -492,22 +521,64 @@ static WAVEFORMATEX *clone_format(const WAVEFORMATEX *fmt)
     return ret;
 }
 
-static WAVEFORMATEX *create_mix_format(UINT32 rate)
+static WAVEFORMATEX *create_mix_format(UINT32 rate, UINT channels)
 {
     WAVEFORMATEXTENSIBLE *fmt = CoTaskMemAlloc(sizeof(*fmt));
 
     if (!fmt) return NULL;
     fmt->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-    fmt->Format.nChannels = AE_CHANNELS;
+    fmt->Format.nChannels = channels;
     fmt->Format.nSamplesPerSec = rate;
     fmt->Format.wBitsPerSample = 32;
-    fmt->Format.nBlockAlign = AE_CHANNELS * sizeof(float);
+    fmt->Format.nBlockAlign = channels * sizeof(float);
     fmt->Format.nAvgBytesPerSec = rate * fmt->Format.nBlockAlign;
     fmt->Format.cbSize = sizeof(*fmt) - sizeof(WAVEFORMATEX);
     fmt->Samples.wValidBitsPerSample = 32;
-    fmt->dwChannelMask = KSAUDIO_SPEAKER_STEREO;
+    fmt->dwChannelMask = channels == AE_SURROUND ? KSAUDIO_SPEAKER_7POINT1_SURROUND : KSAUDIO_SPEAKER_STEREO;
     fmt->SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
     return &fmt->Format;
+}
+
+/* What programs are told the device has. With virtual surround on, games
+   should send everything they have. */
+static UINT mix_channels(ACImpl *This)
+{
+    return This->surround && This->flow == eRender ? AE_SURROUND : AE_CHANNELS;
+}
+
+/* Where the channels of the program go in the ring with eight channels */
+static void init_places(ACImpl *This)
+{
+    static const struct { DWORD speaker; BYTE place; } places[] =
+    {
+        { SPEAKER_FRONT_LEFT, 0 },
+        { SPEAKER_FRONT_RIGHT, 1 },
+        { SPEAKER_FRONT_CENTER, 2 },
+        { SPEAKER_LOW_FREQUENCY, 3 },
+        { SPEAKER_BACK_LEFT, 4 },
+        { SPEAKER_BACK_RIGHT, 5 },
+        { SPEAKER_FRONT_LEFT_OF_CENTER, 0 },
+        { SPEAKER_FRONT_RIGHT_OF_CENTER, 1 },
+        { SPEAKER_BACK_CENTER, AE_SURROUND },   /* Half to each side of the back */
+        { SPEAKER_SIDE_LEFT, 6 },
+        { SPEAKER_SIDE_RIGHT, 7 },
+    };
+    UINT channels = This->fmt->nChannels, channel = 0, i;
+    DWORD mask = 0;
+
+    for (i = 0; i < MAX_CHANNELS; ++i)
+        This->place[i] = AE_SURROUND + 1;       /* Not heard */
+
+    if (This->fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE)
+        mask = ((WAVEFORMATEXTENSIBLE *)This->fmt)->dwChannelMask;
+    if (!mask)
+        mask = get_channel_mask(channels);
+
+    for (i = 0; i < ARRAY_SIZE(places) && channel < channels; ++i)
+    {
+        if (mask & places[i].speaker)
+            This->place[channel++] = places[i].place;
+    }
 }
 
 /* How much of each channel of the program goes to the left and right speaker */
@@ -590,11 +661,33 @@ static void silence_buffer(ACImpl *This, BYTE *buffer, UINT32 frames)
     memset(buffer, This->type == SAMPLE_U8 ? 128 : 0, frames * This->fmt->nBlockAlign);
 }
 
-/* Program to stereo float */
+/* Program to float in the channels of the ring */
 static void convert_in(ACImpl *This, const BYTE *src, float *dst, UINT32 frames)
 {
     UINT size = This->fmt->wBitsPerSample / 8, channels = This->fmt->nChannels, c;
     float value, left, right;
+
+    if (This->ring_channels == AE_SURROUND)
+    {
+        memset(dst, 0, (SIZE_T)frames * AE_SURROUND * sizeof(float));
+        for (; frames; --frames, dst += AE_SURROUND)
+        {
+            for (c = 0; c < channels; ++c, src += size)
+            {
+                value = load_sample(src, This->type) * This->vols[c];
+                if (This->place[c] < AE_SURROUND)
+                {
+                    dst[This->place[c]] += value;
+                }
+                else if (This->place[c] == AE_SURROUND)
+                {
+                    dst[4] += value * .7071f;
+                    dst[5] += value * .7071f;
+                }
+            }
+        }
+        return;
+    }
 
     while (frames--)
     {
@@ -638,8 +731,8 @@ static void ring_put(ACImpl *This, const float *data, UINT32 frames)
     UINT32 index = (UINT32)(write % This->ring_frames), first;
 
     first = min(frames, This->ring_frames - index);
-    memcpy((float *)This->ring->Data + index * AE_CHANNELS, data, first * AE_CHANNELS * sizeof(float));
-    memcpy((float *)This->ring->Data, data + first * AE_CHANNELS, (frames - first) * AE_CHANNELS * sizeof(float));
+    memcpy((float *)This->ring->Data + index * This->ring_channels, data, first * This->ring_channels * sizeof(float));
+    memcpy((float *)This->ring->Data, data + first * This->ring_channels, (frames - first) * This->ring_channels * sizeof(float));
     MemoryBarrier();
     This->ring->Write = write + frames;
 }
@@ -651,8 +744,8 @@ static void ring_get(ACImpl *This, float *data, UINT32 frames)
 
     MemoryBarrier();
     first = min(frames, This->ring_frames - index);
-    memcpy(data, (float *)This->ring->Data + index * AE_CHANNELS, first * AE_CHANNELS * sizeof(float));
-    memcpy(data + first * AE_CHANNELS, (float *)This->ring->Data, (frames - first) * AE_CHANNELS * sizeof(float));
+    memcpy(data, (float *)This->ring->Data + index * This->ring_channels, first * This->ring_channels * sizeof(float));
+    memcpy(data + first * This->ring_channels, (float *)This->ring->Data, (frames - first) * This->ring_channels * sizeof(float));
     MemoryBarrier();
     This->ring->Read = read + frames;
 }
@@ -853,6 +946,15 @@ static HRESULT WINAPI AudioClient_Initialize(IAudioClient *iface, AUDCLNT_SHAREM
         This->vols[i] = 1.f;
     init_down_mix(This);
 
+    /* The engine turns more than two channels into surround sound for
+       headphones, or into stereo when the user doesn't want that */
+    This->ring_channels = AE_CHANNELS;
+    if (!This->recording && fmt->nChannels > AE_CHANNELS)
+    {
+        This->ring_channels = AE_SURROUND;
+        init_places(This);
+    }
+
     This->period_frames = MulDiv(fmt->nSamplesPerSec, PERIOD_TIME, 10000000);
     This->bufsize_frames = (UINT32)((duration * fmt->nSamplesPerSec + 9999999) / 10000000);
 
@@ -864,16 +966,18 @@ static HRESULT WINAPI AudioClient_Initialize(IAudioClient *iface, AUDCLNT_SHAREM
     HeapFree(GetProcessHeap(), 0, This->mix);
     This->tmp = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (SIZE_T)This->bufsize_frames * fmt->nBlockAlign);
     This->mix = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
-                          (SIZE_T)max(mix_frames, This->bufsize_frames) * AE_CHANNELS * sizeof(float));
+                          (SIZE_T)max(mix_frames, This->bufsize_frames) * This->ring_channels * sizeof(float));
     if (!This->tmp || !This->mix)
         goto done;
 
     if (fmt->nSamplesPerSec != This->engine_rate && !This->resampler)
     {
         if (This->recording)
-            This->resampler = resampler_create(This->engine_rate, fmt->nSamplesPerSec, This->engine_period);
+            This->resampler = resampler_create(This->engine_rate, fmt->nSamplesPerSec, This->engine_period,
+                                               This->ring_channels);
         else
-            This->resampler = resampler_create(fmt->nSamplesPerSec, This->engine_rate, This->bufsize_frames);
+            This->resampler = resampler_create(fmt->nSamplesPerSec, This->engine_rate, This->bufsize_frames,
+                                               This->ring_channels);
         if (!This->resampler)
             goto done;
     }
@@ -884,6 +988,7 @@ static HRESULT WINAPI AudioClient_Initialize(IAudioClient *iface, AUDCLNT_SHAREM
     memset(&request, 0, sizeof(request));
     request.Op = AeOpenStream;
     request.Frames = This->ring_frames;
+    request.Channels = This->ring_channels;
     request.Loopback = (flags & AUDCLNT_STREAMFLAGS_LOOPBACK) != 0;
     request.Session.Guid = This->session;
     request.Session.Flow = This->flow == eCapture ? AE_FLOW_CAPTURE : AE_FLOW_RENDER;
@@ -985,10 +1090,11 @@ static HRESULT WINAPI AudioClient_IsFormatSupported(IAudioClient *iface, AUDCLNT
     hr = check_format(fmt, &type);
     if (hr == E_INVALIDARG)
         return hr;
-    if (hr == S_OK && fmt->nSamplesPerSec == This->engine_rate && fmt->nChannels == AE_CHANNELS)
+    if (hr == S_OK && fmt->nSamplesPerSec == This->engine_rate &&
+        (fmt->nChannels == AE_CHANNELS || fmt->nChannels == mix_channels(This)))
         return S_OK;
 
-    *out = create_mix_format(This->engine_rate);
+    *out = create_mix_format(This->engine_rate, mix_channels(This));
     return *out ? S_FALSE : E_OUTOFMEMORY;
 }
 
@@ -998,7 +1104,7 @@ static HRESULT WINAPI AudioClient_GetMixFormat(IAudioClient *iface, WAVEFORMATEX
 
     if (!fmt)
         return E_POINTER;
-    *fmt = create_mix_format(This->engine_rate);
+    *fmt = create_mix_format(This->engine_rate, mix_channels(This));
     return *fmt ? S_OK : E_OUTOFMEMORY;
 }
 
@@ -1837,10 +1943,10 @@ static HRESULT get_peaks(IAudioMeterInformation *iface, float *peaks)
         AE_REPLY reply;
 
         memset(&request, 0, sizeof(request));
-        request.Op = AeGetPeak;
-        request.Session.Flow = This->key.Flow;
+        request.Op = AeGetDevice;
+        request.Device.Id = This->key.Guid;
         hr = control_request(&request, &reply);
-        info = reply.Session;
+        memcpy(info.Peak, reply.Device.Peak, sizeof(info.Peak));
     }
     else
     {
@@ -1900,13 +2006,14 @@ static const IAudioMeterInformationVtbl AudioMeter_Vtbl =
     Meter_QueryHardwareSupport
 };
 
-HRESULT AudioMeter_Create(EDataFlow flow, IAudioMeterInformation **out)
+HRESULT AudioMeter_Create(const GUID *device, EDataFlow flow, IAudioMeterInformation **out)
 {
     AE_SESSION_INFO key;
     SessionWrapper *This;
 
     memset(&key, 0, sizeof(key));
     key.Flow = flow == eCapture ? AE_FLOW_CAPTURE : AE_FLOW_RENDER;
+    key.Guid = *device;
     This = session_wrapper_create(&key);
     if (!This)
         return E_OUTOFMEMORY;
@@ -2279,49 +2386,100 @@ static int WINAPI AUDDRV_GetPriority(void)
     return Priority_Preferred;
 }
 
+static void free_endpoints(WCHAR ***ids, GUID **guids, UINT *num)
+{
+    while (*num)
+        HeapFree(GetProcessHeap(), 0, (*ids)[--*num]);
+    HeapFree(GetProcessHeap(), 0, *ids);
+    HeapFree(GetProcessHeap(), 0, *guids);
+    *ids = NULL;
+    *guids = NULL;
+}
+
+static HRESULT add_endpoint(WCHAR ***ids, GUID **guids, UINT *num, const WCHAR *name, const GUID *guid)
+{
+    SIZE_T size = (lstrlenW(name) + 1) * sizeof(WCHAR);
+    WCHAR *copy = HeapAlloc(GetProcessHeap(), 0, size);
+
+    if (!copy || *num == MAX_ENDPOINTS)
+    {
+        HeapFree(GetProcessHeap(), 0, copy);
+        return E_OUTOFMEMORY;
+    }
+    memcpy(copy, name, size);
+    (*ids)[*num] = copy;
+    (*guids)[(*num)++] = *guid;
+    return S_OK;
+}
+
+/* The real device first, then the made-up ones */
 static HRESULT WINAPI AUDDRV_GetEndpointIDs(EDataFlow flow, WCHAR ***ids, GUID **guids, UINT *num, UINT *def_index)
 {
+    const ULONG kind = flow == eCapture ? AE_DEVICE_RECORDS : AE_DEVICE_PLAYS;
+    const ULONG def = flow == eCapture ? AE_DEVICE_DEFAULT_RECORD : AE_DEVICE_DEFAULT_PLAY;
+    AE_REQUEST request;
     AE_REPLY reply;
     HANDLE pipe;
     HRESULT hr;
-    SIZE_T size;
+    ULONG index;
 
     TRACE("%d %p %p %p %p\n", flow, ids, guids, num, def_index);
 
-    *ids = NULL;
-    *guids = NULL;
     *num = 0;
     *def_index = 0;
-
-    hr = engine_connect(flow, &pipe, &reply);
-    if (pipe != INVALID_HANDLE_VALUE)
-        CloseHandle(pipe);
-    if (FAILED(hr))
+    *ids = HeapAlloc(GetProcessHeap(), 0, MAX_ENDPOINTS * sizeof(WCHAR *));
+    *guids = HeapAlloc(GetProcessHeap(), 0, MAX_ENDPOINTS * sizeof(GUID));
+    if (!*ids || !*guids)
     {
-        WARN("No device for flow %d: %08x\n", flow, hr);
-        return S_OK;
-    }
-
-    reply.Session.Name[AE_NAME_LENGTH - 1] = 0;
-    size = (lstrlenW(reply.Session.Name) + 1) * sizeof(WCHAR);
-    *ids = HeapAlloc(GetProcessHeap(), 0, sizeof(WCHAR *));
-    *guids = HeapAlloc(GetProcessHeap(), 0, sizeof(GUID));
-    if (*ids)
-        **ids = HeapAlloc(GetProcessHeap(), 0, size);
-    if (!*ids || !*guids || !**ids)
-    {
-        if (*ids)
-            HeapFree(GetProcessHeap(), 0, **ids);
-        HeapFree(GetProcessHeap(), 0, *ids);
-        HeapFree(GetProcessHeap(), 0, *guids);
-        *ids = NULL;
-        *guids = NULL;
+        free_endpoints(ids, guids, num);
         return E_OUTOFMEMORY;
     }
-    memcpy(**ids, reply.Session.Name, size);
-    **guids = flow == eCapture ? capture_guid : render_guid;
-    *num = 1;
-    return S_OK;
+
+    hr = engine_connect(flow, &pipe, &reply);
+    if (pipe == INVALID_HANDLE_VALUE)
+    {
+        WARN("No audio engine for flow %d: %08x\n", flow, hr);
+        return S_OK;
+    }
+    if (SUCCEEDED(hr))
+    {
+        reply.Session.Name[AE_NAME_LENGTH - 1] = 0;
+        hr = add_endpoint(ids, guids, num, reply.Session.Name, flow == eCapture ? &capture_guid : &render_guid);
+    }
+    else
+    {
+        WARN("No device for flow %d: %08x\n", flow, hr);
+        hr = S_OK;
+    }
+
+    for (index = 0; SUCCEEDED(hr); ++index)
+    {
+        memset(&request, 0, sizeof(request));
+        request.Op = AeEnumDevice;
+        request.Index = index;
+        if (FAILED(engine_request(pipe, &request, &reply)))
+            break;
+        if (reply.Device.Kind & AE_DEVICE_REAL || !(reply.Device.Kind & kind))
+            continue;
+        if (reply.Device.Kind & def)
+            *def_index = *num;
+        reply.Device.Name[AE_NAME_LENGTH - 1] = 0;
+        hr = add_endpoint(ids, guids, num, reply.Device.Name, &reply.Device.Id);
+    }
+    CloseHandle(pipe);
+    if (FAILED(hr))
+        free_endpoints(ids, guids, num);
+    return hr;
+}
+
+static ULONG64 WINAPI AUDDRV_GetGeneration(void)
+{
+    AE_REQUEST request;
+    AE_REPLY reply;
+
+    memset(&request, 0, sizeof(request));
+    request.Op = AeEnumDevice;
+    return SUCCEEDED(control_request(&request, &reply)) ? reply.Section : 0;
 }
 
 static HRESULT WINAPI AUDDRV_GetAudioEndpoint(void *key, IMMDevice *dev, IAudioClient **out)
@@ -2331,19 +2489,27 @@ static HRESULT WINAPI AUDDRV_GetAudioEndpoint(void *key, IMMDevice *dev, IAudioC
     ACImpl *This;
     EDataFlow flow;
     HANDLE pipe;
+    BOOL real;
     HRESULT hr;
 
     TRACE("%s %p %p\n", debugstr_guid(guid), dev, out);
 
     *out = NULL;
-    if (IsEqualGUID(guid, &render_guid))
-        flow = eRender;
-    else if (IsEqualGUID(guid, &capture_guid))
-        flow = eCapture;
-    else
-        return AUDCLNT_E_DEVICE_INVALIDATED;
+    flow = CONTAINING_RECORD(dev, MMDevice, IMMDevice_iface)->flow;
+    real = IsEqualGUID(guid, flow == eCapture ? &capture_guid : &render_guid);
 
     hr = engine_connect(flow, &pipe, &reply);
+    if (pipe != INVALID_HANDLE_VALUE && (SUCCEEDED(hr) || !real))
+    {
+        AE_REQUEST request;
+        AE_REPLY answer;
+
+        /* A made-up device is there without a sound card, too */
+        memset(&request, 0, sizeof(request));
+        request.Op = AeUseDevice;
+        request.Device.Id = *guid;
+        hr = engine_request(pipe, &request, &answer);
+    }
     if (FAILED(hr))
     {
         if (pipe != INVALID_HANDLE_VALUE)
@@ -2380,6 +2546,7 @@ static HRESULT WINAPI AUDDRV_GetAudioEndpoint(void *key, IMMDevice *dev, IAudioC
     This->flow = flow;
     This->engine_rate = reply.Rate;
     This->engine_period = reply.PeriodFrames;
+    This->surround = reply.Surround && real;
     InitializeCriticalSection(&This->lock);
     This->parent = dev;
     IMMDevice_AddRef(dev);
@@ -2414,6 +2581,7 @@ void init_engine_driver(HINSTANCE instance)
     drvs.priority = AUDDRV_GetPriority();
     drvs.pGetPriority = AUDDRV_GetPriority;
     drvs.pGetEndpointIDs = AUDDRV_GetEndpointIDs;
+    drvs.pGetGeneration = AUDDRV_GetGeneration;
     drvs.pGetAudioEndpoint = AUDDRV_GetAudioEndpoint;
     drvs.pGetAudioSessionManager = AUDDRV_GetAudioSessionManager;
 }

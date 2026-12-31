@@ -13,6 +13,7 @@
 extern BOOL RegInitialize(VOID);
 extern BOOL RegCleanup(VOID);
 extern VOID UnloadNtMarta(VOID);
+extern NTSTATUS KsecOpenDevice(VOID);
 extern VOID CloseKsecDdHandle(VOID);
 extern VOID CloseWmiDevice(VOID);
 
@@ -28,6 +29,13 @@ DllMain(
         case DLL_PROCESS_ATTACH:
             DisableThreadLibraryCalls(hinstDll);
             RegInitialize();
+            /*
+             * Browsers and mail programs lock their helper processes down once
+             * they run. The device can't be opened after that, so do it now, or
+             * RtlGenRandom would fail there. It's no problem if it fails here:
+             * the first call tries again.
+             */
+            KsecOpenDevice();
             break;
 
         case DLL_PROCESS_DETACH:

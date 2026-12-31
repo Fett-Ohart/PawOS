@@ -174,6 +174,19 @@ IntDesktopObjectParse(IN PVOID ParseObject,
     return STATUS_SUCCESS;
 }
 
+/* Takes a message queue off the desktop it is the active one of */
+static VOID
+IntDetachMessageQueue(PUSER_MESSAGE_QUEUE Queue)
+{
+    PDESKTOP pdo = InterlockedExchangePointer((PVOID*)&Queue->Desktop, NULL);
+
+    if (pdo &&
+        InterlockedCompareExchangePointer((PVOID*)&pdo->ActiveMessageQueue, NULL, Queue) == Queue)
+    {
+        IntDereferenceMessageQueue(Queue);
+    }
+}
+
 NTSTATUS
 NTAPI
 IntDesktopObjectDelete(
@@ -193,6 +206,10 @@ IntDesktopObjectDelete(
 
     if (pdesk->spwndMessage)
         co_UserDestroyWindow(pdesk->spwndMessage);
+
+    /* A queue that was active here must not remember a desktop that is gone */
+    if (pdesk->ActiveMessageQueue)
+        IntDetachMessageQueue(pdesk->ActiveMessageQueue);
 
     /* Remove the desktop from the window station's list of associated desktops */
     RemoveEntryList(&pdesk->ListEntry);
@@ -253,6 +270,10 @@ IntDesktopObjectClose(
 {
     NTSTATUS Ret;
     PWIN32_CLOSEMETHOD_PARAMETERS CloseParameters = Parameters;
+    /* A process can hold several handles to one desktop. Its shared view
+     * must survive until the final handle closes. The count is before close. */
+    if (CloseParameters->ProcessHandleCount > 1)
+        return STATUS_SUCCESS;
     PPROCESSINFO ppi = PsGetProcessWin32Process(CloseParameters->Process);
     if (ppi == NULL)
     {
@@ -1332,10 +1353,22 @@ IntSetFocusMessageQueue(PUSER_MESSAGE_QUEUE NewQueue)
     }
     if (NewQueue != NULL)
     {
+        if (NewQueue->Desktop == pdo)
+        {
+            /* It is there already. Another desktop may have been in the foreground since. */
+            if (gpqForeground != NewQueue)
+            {
+                gpqForegroundPrev = gpqForeground;
+                gpqForeground = NewQueue;
+            }
+            return;
+        }
         if (NewQueue->Desktop != NULL)
         {
-            TRACE("Message Queue already attached to another desktop!\n");
-            return;
+            /* Its thread has moved on to this desktop. Take it off the one it was active on:
+               refusing here means it can never be in the foreground again. */
+            TRACE("Message Queue %p comes from another desktop\n", NewQueue);
+            IntDetachMessageQueue(NewQueue);
         }
         IntReferenceMessageQueue(NewQueue);
         (void)InterlockedExchangePointer((PVOID*)&NewQueue->Desktop, pdo);
@@ -1847,6 +1880,17 @@ IntCalcWallpaperCoordinates(
     szDesk.cx = pwndDesktop->rcWindow.right - pwndDesktop->rcWindow.left;
     szDesk.cy = pwndDesktop->rcWindow.bottom - pwndDesktop->rcWindow.top;
 
+    /*
+     * A desktop gets its size when it is switched to. While that happens, the
+     * lock is let go for a moment, and userinit can set the wallpaper with the
+     * desktop still at 0 x 0. Take the size that it is about to get.
+     */
+    if (szDesk.cx <= 0 || szDesk.cy <= 0)
+    {
+        szDesk.cx = UserGetSystemMetrics(SM_CXSCREEN);
+        szDesk.cy = UserGetSystemMetrics(SM_CYSCREEN);
+    }
+
     if (gspv.WallpaperMode == wmFit ||
         gspv.WallpaperMode == wmFill)
     {
@@ -1930,7 +1974,7 @@ IntCalcWallpaperCoordinates(
         ptSrc.x = 0;
         ptSrc.y = 0;
     }
-    else if (gspv.WallpaperMode == wmFill)
+    else if (gspv.WallpaperMode == wmFill && scaledWidth > 0 && scaledHeight > 0)
     {
         int wallpaperX = (((scaledWidth - szDesk.cx) * gspv.cxWallpaper) / (2 * scaledWidth));
         int wallpaperY = (((scaledHeight - szDesk.cy) * gspv.cyWallpaper) / (2 * scaledHeight));
@@ -1942,7 +1986,7 @@ IntCalcWallpaperCoordinates(
         ptSrc.x = wallpaperX;
         ptSrc.y = wallpaperY;
     }
-    else if (gspv.WallpaperMode == wmCenter)
+    else /* wmCenter, or no screen to fill */
     {
         szSrc.cx = 0; // not used
         szSrc.cy = 0; // not used
@@ -1959,6 +2003,131 @@ IntCalcWallpaperCoordinates(
     *pszDst = szDst;
     *pptSrc = ptSrc;
     *pptDst = ptDst;
+}
+
+/*
+ * Enlarges a picture without blocks or blur: every new pixel is mixed from the
+ * four nearest ones in each direction (a Catmull-Rom curve). Both bitmaps are
+ * compatible with the screen. FALSE when it isn't 32 bits deep or memory is short.
+ */
+static BOOL
+IntEnlargeSmoothly(
+    _In_ HBITMAP hbmSrc,
+    _In_ HBITMAP hbmDst,
+    _In_ POINT ptDst,
+    _In_ SIZE szSrc,
+    _In_ SIZE szDst)
+{
+    PSURFACE psurfSrc, psurfDst;
+    PSHORT Weights = NULL, Rows = NULL, Row[4], w;
+    PLONG First = NULL;
+    LONG RowOf[4] = { -10, -10, -10, -10 };
+    LONG x, y, i, c, n, Pos, xLeft, xRight, Value, cMax = max(szDst.cx, szDst.cy);
+    BOOL Ret = FALSE;
+
+    psurfSrc = SURFACE_ShareLockSurface(hbmSrc);
+    psurfDst = SURFACE_ShareLockSurface(hbmDst);
+    if (!psurfSrc || !psurfDst || !psurfSrc->SurfObj.pvScan0 || !psurfDst->SurfObj.pvScan0 ||
+        psurfSrc->SurfObj.iBitmapFormat != BMF_32BPP || psurfDst->SurfObj.iBitmapFormat != BMF_32BPP)
+    {
+        goto Quit;
+    }
+
+    /* The four weights (their sum is 2048) and the first of the four pixels, for columns and then rows */
+    Weights = ExAllocatePoolWithTag(PagedPool, (SIZE_T)cMax * 2 * 4 * sizeof(SHORT), USERTAG_WINDOWLIST);
+    First = ExAllocatePoolWithTag(PagedPool, (SIZE_T)cMax * 2 * sizeof(LONG), USERTAG_WINDOWLIST);
+    Rows = ExAllocatePoolWithTag(PagedPool, (SIZE_T)szDst.cx * 4 * 3 * sizeof(SHORT), USERTAG_WINDOWLIST);
+    if (!Weights || !First || !Rows)
+        goto Quit;
+
+    for (n = 0; n < 2; n++)
+    {
+        LONG cSrc = n ? szSrc.cy : szSrc.cx, cDst = n ? szDst.cy : szDst.cx;
+
+        for (i = 0; i < cDst; i++)
+        {
+            /* The middle of the new pixel in the old picture, in 1/256 */
+            LONGLONG llPos = (((LONGLONG)(2 * i + 1) * cSrc) << 8) / (2 * cDst) - 128;
+            LONG t, t2, t3;
+
+            Pos = (LONG)llPos + 256; /* never negative */
+            First[n * cMax + i] = (Pos >> 8) - 2;
+            t = Pos & 255;
+            t2 = (t * t) >> 8;
+            t3 = (t2 * t) >> 8;
+            w = &Weights[(n * cMax + i) * 4];
+            w[0] = (SHORT)((-t + 2 * t2 - t3) * 4);
+            w[2] = (SHORT)((t + 4 * t2 - 3 * t3) * 4);
+            w[3] = (SHORT)((t3 - t2) * 4);
+            w[1] = (SHORT)(2048 - w[0] - w[2] - w[3]);
+        }
+    }
+
+    for (i = 0; i < 4; i++)
+        Row[i] = Rows + (SIZE_T)i * szDst.cx * 3;
+
+    /* Only what lies on the bitmap */
+    xLeft = max(0, -ptDst.x);
+    xRight = min(szDst.cx, psurfDst->SurfObj.sizlBitmap.cx - ptDst.x);
+
+    for (y = max(0, -ptDst.y); y < min(szDst.cy, psurfDst->SurfObj.sizlBitmap.cy - ptDst.y); y++)
+    {
+        PSHORT Use[4];
+        PUCHAR Out = (PUCHAR)psurfDst->SurfObj.pvScan0 + (y + ptDst.y) * psurfDst->SurfObj.lDelta + (xLeft + ptDst.x) * 4;
+
+        /* The four old rows around this one, widened. Most are there from the row before */
+        for (i = 0; i < 4; i++)
+        {
+            LONG ySrc = First[cMax + y] + i, Slot = ySrc & 3;
+
+            Use[i] = Row[Slot];
+            if (RowOf[Slot] != ySrc)
+            {
+                PUCHAR In = (PUCHAR)psurfSrc->SurfObj.pvScan0 +
+                            min(max(ySrc, 0), szSrc.cy - 1) * psurfSrc->SurfObj.lDelta;
+
+                for (x = xLeft; x < xRight; x++)
+                {
+                    LONG f = First[x];
+                    PUCHAR p0 = In + min(max(f, 0), szSrc.cx - 1) * 4;
+                    PUCHAR p1 = In + min(max(f + 1, 0), szSrc.cx - 1) * 4;
+                    PUCHAR p2 = In + min(max(f + 2, 0), szSrc.cx - 1) * 4;
+                    PUCHAR p3 = In + min(max(f + 3, 0), szSrc.cx - 1) * 4;
+
+                    w = &Weights[x * 4];
+                    for (c = 0; c < 3; c++)
+                        Row[Slot][x * 3 + c] = (SHORT)((p0[c] * w[0] + p1[c] * w[1] + p2[c] * w[2] + p3[c] * w[3]) >> 5);
+                }
+                RowOf[Slot] = ySrc;
+            }
+        }
+
+        w = &Weights[(cMax + y) * 4];
+        for (x = xLeft; x < xRight; x++, Out += 4)
+        {
+            for (c = 0; c < 3; c++)
+            {
+                i = x * 3 + c;
+                Value = (Use[0][i] * w[0] + Use[1][i] * w[1] + Use[2][i] * w[2] + Use[3][i] * w[3] + (1 << 16)) >> 17;
+                Out[c] = (UCHAR)min(max(Value, 0), 255);
+            }
+            Out[3] = 0;
+        }
+    }
+    Ret = TRUE;
+
+Quit:
+    if (Rows)
+        ExFreePoolWithTag(Rows, USERTAG_WINDOWLIST);
+    if (First)
+        ExFreePoolWithTag(First, USERTAG_WINDOWLIST);
+    if (Weights)
+        ExFreePoolWithTag(Weights, USERTAG_WINDOWLIST);
+    if (psurfDst)
+        SURFACE_ShareUnlockSurface(psurfDst);
+    if (psurfSrc)
+        SURFACE_ShareUnlockSurface(psurfSrc);
+    return Ret;
 }
 
 HBITMAP
@@ -1982,7 +2151,9 @@ IntStretchWallpaper(
         hNewBitmap = NtGdiCreateCompatibleBitmap(ScreenDeviceContext, szDesk.cx, szDesk.cy);
         if (hNewBitmap)
         {
-            HBITMAP hOldBitmap1, hOldBitmap2;
+            HBITMAP hOldBitmap1, hOldBitmap2, hSmall = NULL;
+            INT iOldMode;
+            BOOL Done = FALSE;
 
             hOldBitmap1 = NtGdiSelectBitmap(hSystemBM, hNewBitmap);
             hOldBitmap2 = NtGdiSelectBitmap(hWallpaperDC, hBitmap);
@@ -1993,19 +2164,40 @@ IntStretchWallpaper(
              * and then simply blit the result to an ouput hDC
              * to show the bitmap on the desktop.
              * Fixes improper wallpaper painting.
+             * HALFTONE mixes the pixels of a bigger picture; the default mode
+             * combines their bits, which leaves specks.
              */
-            NtGdiStretchBlt(hSystemBM,
-                            ptDst.x,
-                            ptDst.y,
-                            szDst.cx,
-                            szDst.cy,
-                            hWallpaperDC,
-                            ptSrc.x,
-                            ptSrc.y,
-                            szSrc.cx,
-                            szSrc.cy,
-                            SRCCOPY,
-                            0);
+            iOldMode = GreSetStretchBltMode(hSystemBM, HALFTONE);
+            if (szSrc.cx > 0 && szSrc.cy > 0 && szDst.cx >= szSrc.cx && szDst.cy >= szSrc.cy &&
+                (szDst.cx > szSrc.cx || szDst.cy > szSrc.cy))
+            {
+                /* The part of the picture that will show, with the screen's kind of pixels */
+                hSmall = NtGdiCreateCompatibleBitmap(ScreenDeviceContext, szSrc.cx, szSrc.cy);
+                if (hSmall)
+                {
+                    NtGdiSelectBitmap(hSystemBM, hSmall);
+                    NtGdiBitBlt(hSystemBM, 0, 0, szSrc.cx, szSrc.cy, hWallpaperDC, ptSrc.x, ptSrc.y, SRCCOPY, 0, 0);
+                    NtGdiSelectBitmap(hSystemBM, hNewBitmap);
+                    Done = IntEnlargeSmoothly(hSmall, hNewBitmap, ptDst, szSrc, szDst);
+                    NtGdiDeleteObjectApp(hSmall);
+                }
+            }
+            if (!Done)
+            {
+                NtGdiStretchBlt(hSystemBM,
+                                ptDst.x,
+                                ptDst.y,
+                                szDst.cx,
+                                szDst.cy,
+                                hWallpaperDC,
+                                ptSrc.x,
+                                ptSrc.y,
+                                szSrc.cx,
+                                szSrc.cy,
+                                SRCCOPY,
+                                0);
+            }
+            GreSetStretchBltMode(hSystemBM, iOldMode);
 
             NtGdiSelectBitmap(hSystemBM, hOldBitmap1);
             NtGdiSelectBitmap(hWallpaperDC, hOldBitmap2);
@@ -2700,6 +2892,9 @@ NtUserOpenDesktop(
     NTSTATUS Status;
     HDESK Desktop;
 
+    /* Every desktop handle implicitly grants access to its user objects. */
+    dwDesiredAccess |= DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS;
+
     Status = ObOpenObjectByName(
                  ObjectAttributes,
                  ExDesktopObjectType,
@@ -2743,6 +2938,9 @@ HDESK UserOpenInputDesktop(DWORD dwFlags,
     }
 
     if (fInherit) HandleAttributes = OBJ_INHERIT;
+
+    /* Every desktop handle implicitly grants access to its user objects. */
+    dwDesiredAccess |= DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS;
 
     /* Create a new handle to the object */
     Status = ObOpenObjectByPointer(

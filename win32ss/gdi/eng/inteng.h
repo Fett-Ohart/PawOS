@@ -93,7 +93,8 @@ IntEngStretchBlt(SURFOBJ *DestObj,
                  POINTL *pMaskOrigin,
                  BRUSHOBJ *Brush,
                  POINTL *BrushOrigin,
-                 ULONG Mode);
+                 ULONG Mode,
+                 ROP4 Rop4);
 
 BOOL APIENTRY
 IntEngGradientFill(SURFOBJ *psoDest,
@@ -137,6 +138,13 @@ IntEngTransparentBlt(SURFOBJ *Dest,
                      PRECTL SourceRect,
                      ULONG iTransColor,
                      ULONG Reserved);
+
+VOID
+FASTCALL
+IntEngFlushChange(
+    _In_ SURFOBJ *pso,
+    _In_ const RECTL *prcl,
+    _In_opt_ const CLIPOBJ *pco);
 
 BOOL
 APIENTRY

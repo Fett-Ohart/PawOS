@@ -809,6 +809,7 @@ LsapAddLocalGroups(
             {
                 Groups->Groups[i].Sid = LocalGroups->Groups[i].Sid;
                 Groups->Groups[i].Attributes = LocalGroups->Groups[i].Attributes;
+                LocalGroups->Groups[i].Sid = NULL;
             }
 
             TokenInfo1->Groups = Groups;
@@ -1530,7 +1531,7 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
         goto done;
     }
 
-    if (LocalGroups->GroupCount > 0)
+    if ((LocalGroups != NULL) && (LocalGroups->GroupCount > 0))
     {
         /* Add local groups to the token information */
         Status = LsapAddLocalGroups(TokenInformation,
@@ -1691,7 +1692,8 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
     }
     else
     {
-        FIXME("LogonType %lu is not supported yet!\n", LogonType);
+        UserName = AccountName;
+        LogonDomainName = AuthenticatingAuthority;
     }
 
     Status = LsapSetLogonSessionData(&RequestMsg->LogonUser.Reply.LogonId,

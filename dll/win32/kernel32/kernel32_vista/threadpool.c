@@ -1,9 +1,24 @@
+/*
+ * COPYRIGHT:       See COPYING in the top level directory
+ * PROJECT:         ReactOS Win32 Base API
+ * FILE:            dll/win32/kernel32/kernel32_vista/threadpool.c
+ * PURPOSE:         Vista+ Threadpool API wrappers around ntdll Tp* primitives
+ *
+ * Simple 1:1 ntdll forwarders (CloseThreadpool*, SetThreadpoolWait, etc.)
+ * are declared in kernel32.spec. This file holds the variants that return
+ * a handle via the function value and require last-error translation from
+ * NTSTATUS, plus TrySubmitThreadpoolCallback.
+ */
+
 #include "k32_vista.h"
 
 typedef void (CALLBACK *PTP_IO_CALLBACK)(PTP_CALLBACK_INSTANCE,void*,void*,IO_STATUS_BLOCK*,PTP_IO);
 
-extern BOOL WINAPI DECLSPEC_HOTPATCH TpSimpleTryPost( PTP_SIMPLE_CALLBACK callback, PVOID userdata,
-                                                           TP_CALLBACK_ENVIRON *environment );
+/* ntdll returns NTSTATUS here, and the callers below test it with NT_SUCCESS */
+extern NTSTATUS WINAPI TpSimpleTryPost( PTP_SIMPLE_CALLBACK callback, PVOID userdata,
+                                        TP_CALLBACK_ENVIRON *environment );
+extern NTSTATUS WINAPI TpSetPoolStackInformation(PTP_POOL, PTP_POOL_STACK_INFORMATION);
+extern NTSTATUS WINAPI TpQueryPoolStackInformation(PTP_POOL, PTP_POOL_STACK_INFORMATION);
 
 extern NTSTATUS WINAPI TpAllocWork( TP_WORK **out, PTP_WORK_CALLBACK callback, PVOID userdata,
                                     TP_CALLBACK_ENVIRON *environment );
@@ -96,18 +111,52 @@ PTP_WORK WINAPI DECLSPEC_HOTPATCH CreateThreadpoolWork( PTP_WORK_CALLBACK callba
 /***********************************************************************
  *           TrySubmitThreadpoolCallback   (kernelbase.@)
  */
-BOOL WINAPI DECLSPEC_HOTPATCH TrySubmitThreadpoolCallback( PTP_SIMPLE_CALLBACK callback, PVOID userdata,
-                                                           TP_CALLBACK_ENVIRON *environment )
+BOOL WINAPI DECLSPEC_HOTPATCH TrySubmitThreadpoolCallback(PTP_SIMPLE_CALLBACK callback,
+                                                          PVOID userdata,
+                                                          TP_CALLBACK_ENVIRON *environment)
 {
-    NTSTATUS status = TpSimpleTryPost( callback, userdata, environment );
+    NTSTATUS status = TpSimpleTryPost(callback, userdata, environment);
     if (!NT_SUCCESS(status))
     {
         SetLastError(RtlNtStatusToDosError(status));
         return FALSE;
     }
-
     return TRUE;
 }
+
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN7)
+/* The Tp{Set,Query}PoolStackInformation ntdll exports these wrap are Win7+ */
+
+/***********************************************************************
+ *           SetThreadpoolStackInformation   (kernelbase.@)
+ */
+BOOL WINAPI DECLSPEC_HOTPATCH SetThreadpoolStackInformation(PTP_POOL pool,
+                                                            PTP_POOL_STACK_INFORMATION stack_info)
+{
+    NTSTATUS status = TpSetPoolStackInformation(pool, stack_info);
+    if (!NT_SUCCESS(status))
+    {
+        SetLastError(RtlNtStatusToDosError(status));
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/***********************************************************************
+ *           QueryThreadpoolStackInformation   (kernelbase.@)
+ */
+BOOL WINAPI DECLSPEC_HOTPATCH QueryThreadpoolStackInformation(PTP_POOL pool,
+                                                              PTP_POOL_STACK_INFORMATION stack_info)
+{
+    NTSTATUS status = TpQueryPoolStackInformation(pool, stack_info);
+    if (!NT_SUCCESS(status))
+    {
+        SetLastError(RtlNtStatusToDosError(status));
+        return FALSE;
+    }
+    return TRUE;
+}
+#endif /* DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN7 */
 
 /***********************************************************************
  *           CreateThreadpoolCleanupGroup   (kernelbase.@)

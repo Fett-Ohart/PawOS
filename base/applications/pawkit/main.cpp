@@ -21,10 +21,15 @@
 #include "renamebox.h"
 #include "pack.h"
 #include "volume.h"
+#include "insert.h"
 #include "updateset.h"
+#include <dbt.h>
+#include <initguid.h>
+#include <reactos/phonepics.h>
 
 #define WM_DRIVE_READ   (WM_APP + 100)
 #define WM_ANSWER       (WM_APP + 101)
+#define WM_PHONE        (WM_APP + 102)
 
 #define HOTKEY_CLIP     1
 #define HOTKEY_SHOT     2
@@ -87,6 +92,19 @@ static void LookForUpdates()
     ShellExecuteW(NULL, NULL, exe, L"/quiet", NULL, SW_SHOWNORMAL);
 }
 
+/* A phone or camera on a cable: its photos, unless the user has unticked the box in that window */
+static void Phone_Arrived()
+{
+    DWORD no = 0, cb = sizeof(no);
+    SHGetValueW(HKEY_CURRENT_USER, PHONEPICS_KEY, PHONEPICS_NOOPEN, NULL, &no, &cb);
+    if (no)
+        return;
+    WCHAR exe[MAX_PATH];
+    GetSystemDirectoryW(exe, _countof(exe));
+    PathAppendW(exe, L"phonepics.exe");
+    ShellExecuteW(NULL, NULL, exe, L"/arrived", NULL, SW_SHOWNORMAL);
+}
+
 static LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message)
@@ -128,6 +146,19 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
             if (wParam == TIMER_UPDATE)
                 LookForUpdates();
             return 0;
+
+        case WM_PHONE:
+            Phone_Arrived();
+            return 0;
+
+        case WM_DEVICECHANGE:
+        {
+            const DEV_BROADCAST_DEVICEINTERFACE_W *device = (const DEV_BROADCAST_DEVICEINTERFACE_W *)lParam;
+            if (wParam == DBT_DEVICEARRIVAL && device && device->dbcc_devicetype == DBT_DEVTYP_DEVICEINTERFACE &&
+                IsEqualGUID(device->dbcc_classguid, GUID_DEVINTERFACE_PAWOS_PHONE))
+                PostMessageW(hwnd, WM_PHONE, 0, 0);  /* the sender waits for us, so not here */
+            return TRUE;
+        }
 
         case WM_DRIVE_READ:
             Find_DriveRead();
@@ -227,6 +258,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int)
     Shot_Init();
     Zones_Init();
     Volume_Init();
+    Insert_Init();
     s_hwndNextViewer = SetClipboardViewer(hwnd);
     RegisterHotKey(hwnd, HOTKEY_CLIP, MOD_WIN, 'V');
     RegisterHotKey(hwnd, HOTKEY_SHOT, MOD_WIN | MOD_SHIFT, 'S');
@@ -234,6 +266,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int)
     RegisterHotKey(hwnd, HOTKEY_PACKS, MOD_WIN | MOD_SHIFT, 'Z');
     Drives_Init(hwnd, WM_DRIVE_READ);
     SetTimer(hwnd, TIMER_UPDATE, UPDATE_EVERY, NULL);
+    DEV_BROADCAST_DEVICEINTERFACE_W phones = { sizeof(phones), DBT_DEVTYP_DEVICEINTERFACE };
+    phones.dbcc_classguid = GUID_DEVINTERFACE_PAWOS_PHONE;
+    RegisterDeviceNotificationW(hwnd, &phones, DEVICE_NOTIFY_WINDOW_HANDLE);
     if (find)
         PostMessageW(hwnd, PAWKIT_OPEN_FIND, 0, 0);
     if (pack)

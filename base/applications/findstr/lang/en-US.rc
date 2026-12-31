@@ -2,12 +2,20 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 
 STRINGTABLE
 BEGIN
-    IDS_USAGE "FINDSTR: Prints all lines of a file that contain a string.\n\n\
-  FIND [ /C ] [ /I ] [ /N ] [ /V ] ""string"" [ file... ]\n\
-    /C  Count the number of lines that contain string\n\
-    /I  Ignore case\n\
-    /N  Number the displayed lines, starting at 1\n\
-    /V  Print lines that do not contain the string"
+    IDS_USAGE "Prints the lines of files that contain a string or fit a pattern.\n\n\
+FINDSTR [/B] [/E] [/L] [/R] [/S] [/I] [/X] [/V] [/N] [/M] [/O] [/P]\n\
+        [/C:string] [/G:file] [/F:file] [strings] [file...]\n\n\
+  /B  Only at the start of a line        /E  Only at the end of a line\n\
+  /X  The whole line has to fit          /V  Lines that do not fit\n\
+  /I  Upper and lower case are the same  /S  Folders inside the folder, too\n\
+  /L  Take the strings as they are       /R  Take the strings as patterns\n\
+  /N  Show line numbers                  /O  Show where in the file it is\n\
+  /M  Only the names of the files        /P  Skip files that are not text\n\
+  /C:string  One string with its spaces  /G:file  Strings from a file\n\
+  /F:file  Names of files from a file\n\n\
+Patterns: .  any character  *  zero or more of the one before  ^  start of line\n\
+  $  end of line  [a-z]  one of these  [^a-z]  none of these  \\x  x itself\n\
+  \\<  start of a word  \\>  end of a word\n"
     IDS_NO_SUCH_FILE "FINDSTR: %s: No such file\n"
     IDS_CANNOT_OPEN "FINDSTR: %s: Cannot open file\n"
 END

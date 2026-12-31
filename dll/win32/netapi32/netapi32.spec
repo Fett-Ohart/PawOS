@@ -1,4 +1,5 @@
 @ stub CredpValidateTargetName
+@ stdcall -version=0x600+ DavGetHTTPFromUNCPath(wstr ptr ptr)
 @ stdcall DsAddressToSiteNamesA(str long ptr str)
 @ stdcall DsAddressToSiteNamesExA(str long ptr str str)
 @ stdcall DsAddressToSiteNamesExW(wstr long ptr wstr wstr)
@@ -147,9 +148,11 @@
 @ stdcall NetFileClose(wstr long)
 @ stdcall NetFileEnum(wstr wstr wstr long ptr long ptr ptr ptr)
 @ stdcall NetFileGetInfo(wstr long long ptr)
+@ stdcall -version=0xA00+ NetFreeAadJoinInformation(ptr)
 @ stdcall NetGetAnyDCName(wstr wstr ptr)
 @ stdcall NetGetDCName(wstr wstr ptr)
 @ stdcall NetGetDisplayInformationIndex(wstr long wstr ptr)
+@ stdcall -version=0xA00+ NetGetAadJoinInformation(wstr ptr)
 @ stdcall NetGetJoinInformation(wstr ptr ptr)
 @ stdcall NetGetJoinableOUs(wstr wstr wstr wstr ptr ptr)
 @ stdcall NetGroupAdd(wstr long ptr ptr)

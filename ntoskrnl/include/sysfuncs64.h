@@ -114,7 +114,7 @@ SVC_(AdjustGroupsToken, 6)
 SVC_(AlertResumeThread, 2)
 SVC_(AlertThread, 1)
 #if (NTDDI_VERSION >= NTDDI_WIN8)
-SVC_(AlertThreadByThreadId, 0) // FIXME
+SVC_(AlertThreadByThreadId, 1)
 #endif
 SVC_(AllocateLocallyUniqueId, 1)
 #if (NTDDI_VERSION >= NTDDI_WIN7)
@@ -331,7 +331,7 @@ SVC_(ListenPort, 2)
 SVC_(LoadDriver, 1)
 SVC_(LoadKey, 2)
 SVC_(LoadKey2, 3)
-SVC_(LoadKeyEx, 4)
+SVC_(LoadKeyEx, 8)
 SVC_(LockFile, 10)
 SVC_(LockProductActivationKeys, 2)
 SVC_(LockRegistryKey, 1)
@@ -625,7 +625,7 @@ SVC_(UnlockVirtualMemory, 4)
 SVC_(UnmapViewOfSectionEx, 0) // FIXME
 SVC_(UnsubscribeWnfStateChange, 0) // FIXME
 SVC_(UpdateWnfStateData, 0) // FIXME
-SVC_(WaitForAlertByThreadId, 0) // FIXME
+SVC_(WaitForAlertByThreadId, 2)
 #endif
 SVC_(VdmControl, 2)
 SVC_(WaitForDebugEvent, 4)
@@ -641,5 +641,8 @@ SVC_(WaitLowEventPair, 1)
 #if (NTDDI_VERSION >= NTDDI_VISTA)
 SVC_(WorkerFactoryWorkerReady, 1)
 #endif
-
-
+/* NTDDI_WIN10, as a literal for the assembler preprocessor */
+#if (NTDDI_VERSION >= 0x0A000000)
+SVC_(CompareObjects, 2)
+SVC_(SetInformationVirtualMemory, 6)
+#endif

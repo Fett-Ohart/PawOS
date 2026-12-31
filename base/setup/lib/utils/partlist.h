@@ -152,6 +152,10 @@ typedef struct _DISKENTRY
      * the disk gets initialized anew when the partitions are written. */
     PARTITION_STYLE OnDiskStyle;
 
+    /* There are no partitions, but the disk isn't blank either: it may be
+     * somebody's backup without a partition table, or part of a RAID */
+    BOOLEAN UnknownData;
+
     UNICODE_STRING DriverName;
 
     /* The partition table of an MBR disk. A GPT disk doesn't use this:

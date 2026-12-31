@@ -10,6 +10,12 @@
 #include "precomp.h"
 
 #include <mmddk.h>
+
+#include <dbt.h>
+#include <ndisguid.h>
+
+#include <initguid.h>
+#include <drivers/pawcam.h>
 #include <regstr.h>
 #include <undocshell.h>
 #include <shellutils.h>
@@ -17,6 +23,7 @@
 
 SysTrayIconHandlers_t g_IconHandlers [] = {
     { VOLUME_SERVICE_FLAG, Volume_Init, Volume_Shutdown, Volume_Update, Volume_Message },
+    { WIRELESS_SERVICE_FLAG, Wireless_Init, Wireless_Shutdown, Wireless_Update, Wireless_Message },
     { HOTPLUG_SERVICE_FLAG, Hotplug_Init, Hotplug_Shutdown, Hotplug_Update, Hotplug_Message },
     { POWER_SERVICE_FLAG, Power_Init, Power_Shutdown, Power_Update, Power_Message }
 };
@@ -24,9 +31,12 @@ const int g_NumIcons = _countof(g_IconHandlers);
 
 SysTrayIconHandlers_t g_StandaloneHandlers[] = {
     { MOUSE_SERVICE_FLAG, MouseKeys_Init, MouseKeys_Shutdown, MouseKeys_Update, MouseKeys_Message },
+    { CAMERA_SERVICE_FLAG, Camera_Init, Camera_Shutdown, Camera_Update, Camera_Message },
+    { SKEYS_SERVICE_FLAG, StickyKeys_Init, StickyKeys_Shutdown, StickyKeys_Update, Keys_Message },
+    { FKEYS_SERVICE_FLAG, FilterKeys_Init, FilterKeys_Shutdown, FilterKeys_Update, Keys_Message },
 };
 
-CSysTray::CSysTray() : dwServicesEnabled(0)
+CSysTray::CSysTray() : m_hNetDeviceNotify(NULL), m_hCameraNotify(NULL), dwServicesEnabled(0)
 {
     wm_SHELLHOOK = RegisterWindowMessageW(L"SHELLHOOK");
 }
@@ -40,8 +50,9 @@ VOID CSysTray::GetServicesEnabled()
     HKEY hKey;
     DWORD dwSize;
 
-    /* Enable power, volume and hotplug by default */
-    this->dwServicesEnabled = POWER_SERVICE_FLAG | VOLUME_SERVICE_FLAG | HOTPLUG_SERVICE_FLAG;
+    /* Enable power, volume, hotplug and wireless by default */
+    this->dwServicesEnabled = POWER_SERVICE_FLAG | VOLUME_SERVICE_FLAG | HOTPLUG_SERVICE_FLAG |
+                              WIRELESS_SERVICE_FLAG;
 
     if (RegCreateKeyExW(HKEY_CURRENT_USER, REGSTR_PATH_SYSTRAY,
                         0,
@@ -117,9 +128,13 @@ void CSysTray::ConfigurePollTimer()
 
 HRESULT CSysTray::InitNetShell()
 {
-    HRESULT hr = CoCreateInstance(CLSID_ConnectionTray, 0, 1u, IID_PPV_ARG(IOleCommandTarget, &pctNetShell));
-    if (FAILED(hr))
-        return hr;
+    if (!pctNetShell)
+    {
+        HRESULT hr = CoCreateInstance(CLSID_ConnectionTray, 0, 1u,
+                                      IID_PPV_ARG(IOleCommandTarget, &pctNetShell));
+        if (FAILED(hr))
+            return hr;
+    }
 
     return pctNetShell->Exec(&CGID_ShellServiceObject,
                              OLECMDID_NEW,
@@ -140,6 +155,11 @@ HRESULT CSysTray::ShutdownNetShell()
 HRESULT CSysTray::InitIcons()
 {
     TRACE("Initializing Notification icons...\n");
+    // These come first: a PC without sound, for example, ends the loop below early
+    for (UINT i = 0; i < _countof(g_StandaloneHandlers); ++i)
+    {
+        g_StandaloneHandlers[i].pfnInit(this);
+    }
     for (UINT i = 0; i < g_NumIcons; i++)
     {
         if (this->dwServicesEnabled & g_IconHandlers[i].dwServiceFlag)
@@ -149,11 +169,6 @@ HRESULT CSysTray::InitIcons()
                 return hr;
         }
     }
-    for (UINT i = 0; i < _countof(g_StandaloneHandlers); ++i)
-    {
-        g_StandaloneHandlers[i].pfnInit(this);
-    }
-
     return InitNetShell();
 }
 
@@ -361,6 +376,10 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
         {
             MouseKeys_Update(this);
         }
+        else if (wParam == HSHELL_ACCESSIBILITYSTATE && lParam == ACCESS_FILTERKEYS)
+        {
+            FilterKeys_Update(this);
+        }
         lResult = 0L;
         return TRUE;
     }
@@ -376,11 +395,20 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
         return DestroyWindow();
 
     case WM_CREATE:
+    {
+        DEV_BROADCAST_DEVICEINTERFACE_W Filter = { sizeof(Filter) };
+        Filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+        Filter.dbcc_classguid = GUID_DEVINTERFACE_NET;
+        m_hNetDeviceNotify = RegisterDeviceNotificationW(hWnd, &Filter,
+                                                          DEVICE_NOTIFY_WINDOW_HANDLE);
+        Filter.dbcc_classguid = GUID_DEVINTERFACE_PAWCAM;
+        m_hCameraNotify = RegisterDeviceNotificationW(hWnd, &Filter, DEVICE_NOTIFY_WINDOW_HANDLE);
         GetServicesEnabled();
         InitIcons();
         RegisterShellHookWindow(hWnd);
         ConfigurePollTimer();
         return TRUE;
+    }
 
     case WM_TIMER:
         if (wParam == POLL_TIMER_ID)
@@ -392,6 +420,8 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
     case WM_SETTINGCHANGE:
         if (wParam == SPI_SETSTICKYKEYS)
             StickyKeys_Update(this);
+        if (wParam == SPI_SETFILTERKEYS)
+            FilterKeys_Update(this);
         if (wParam == SPI_SETMOUSEKEYS)
             MouseKeys_Update(this);
         break;
@@ -400,8 +430,34 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
         ProcessIconMessage(uMsg, wParam, lParam, lResult);
         return TRUE;
 
+    case WM_DEVICECHANGE:
+        if (wParam == DBT_DEVICEARRIVAL || wParam == DBT_DEVICEREMOVECOMPLETE)
+        {
+            PDEV_BROADCAST_HDR Header = reinterpret_cast<PDEV_BROADCAST_HDR>(lParam);
+            if (Header && Header->dbch_devicetype == DBT_DEVTYP_DEVICEINTERFACE)
+            {
+                PDEV_BROADCAST_DEVICEINTERFACE_W Interface =
+                    reinterpret_cast<PDEV_BROADCAST_DEVICEINTERFACE_W>(Header);
+                if (IsEqualGUID(Interface->dbcc_classguid, GUID_DEVINTERFACE_NET))
+                    InitNetShell();
+                else if (IsEqualGUID(Interface->dbcc_classguid, GUID_DEVINTERFACE_PAWCAM))
+                    Camera_Message(this, uMsg, wParam, lParam, lResult);
+            }
+        }
+        break;
+
     case WM_DESTROY:
         KillTimer(POLL_TIMER_ID);
+        if (m_hNetDeviceNotify)
+        {
+            UnregisterDeviceNotification(m_hNetDeviceNotify);
+            m_hNetDeviceNotify = NULL;
+        }
+        if (m_hCameraNotify)
+        {
+            UnregisterDeviceNotification(m_hCameraNotify);
+            m_hCameraNotify = NULL;
+        }
         DeregisterShellHookWindow(hWnd);
         ShutdownIcons();
         PostQuitMessage(0);

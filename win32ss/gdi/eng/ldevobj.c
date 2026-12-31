@@ -465,6 +465,15 @@ leave:
     return pldev;
 }
 
+VOID
+LDEVOBJ_vReference(
+    _Inout_ PLDEVOBJ pldev)
+{
+    EngAcquireSemaphore(ghsemLDEVList);
+    pldev->cRefs++;
+    EngReleaseSemaphore(ghsemLDEVList);
+}
+
 static
 VOID
 LDEVOBJ_vDereference(
@@ -566,7 +575,7 @@ LDEVOBJ_bBuildDevmodeList(
     _Inout_ PGRAPHICS_DEVICE pGraphicsDevice)
 {
     PWSTR pwsz;
-    PDEVMODEINFO pdminfo;
+    PDEVMODEINFO pdminfo, pdminfoTail = NULL;
     PDEVMODEW pdm, pdmEnd;
     ULONG i, cModes = 0;
     ULONG cbSize, cbFull;
@@ -606,9 +615,16 @@ LDEVOBJ_bBuildDevmodeList(
         RtlCopyMemory(pdminfo->adevmode, pdm, cbSize);
         ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
 
-        /* Attach the mode info to the device */
-        pdminfo->pdmiNext = pGraphicsDevice->pdevmodeInfo;
-        pGraphicsDevice->pdevmodeInfo = pdminfo;
+        /* Append the mode info so the device's mode list preserves the
+         * InstalledDisplayDrivers order (first driver = preferred). Prepending
+         * reverses it, making the LAST driver win — which would let the framebuf
+         * fallback shadow the preferred cdd driver. */
+        pdminfo->pdmiNext = NULL;
+        if (pdminfoTail)
+            pdminfoTail->pdmiNext = pdminfo;
+        else
+            pGraphicsDevice->pdevmodeInfo = pdminfo;
+        pdminfoTail = pdminfo;
 
         /* Loop all DEVMODEs */
         pdmEnd = (DEVMODEW*)((PCHAR)pdminfo->adevmode + pdminfo->cbdevmode);
@@ -842,7 +858,13 @@ LDEVOBJ_bProbeAndCaptureDevmode(
         }
     }
 
-    /* Now, search the exact mode to return to caller */
+    /* Now, search the exact mode to return to caller. Reset pdmSelected first:
+     * LDEVOBJ_bGetClosestMode() above leaves it pointing at the closest match,
+     * but when the caller did not request closest-mode matching we must return
+     * the EXACT requested mode or fail. Without this reset a request for an
+     * unsupported mode (e.g. a bit depth the driver doesn't provide) would
+     * silently fall back to the closest mode and be reported as successful. */
+    pdmSelected = NULL;
     for (i = 0; i < pGraphicsDevice->cDevModes; i++)
     {
         pdmCurrent = pGraphicsDevice->pDevModeList[i].pdm;

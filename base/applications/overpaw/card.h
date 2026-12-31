@@ -8,8 +8,8 @@
 
 /* No windows.h in card, pretend and engine: tests/test.c runs them on any computer. */
 
-#define NONE (-99999.0) /* "the card doesn't say" */
-#define HAVE(v) ((v) > NONE + 1)
+#define NONE (-1e18) /* "the card doesn't say"; numbers may be below 0 */
+#define HAVE(v) ((v) > -1e17)
 
 /*
  * The card's files, under the names the Linux driver gives them (amdgpu, nouveau):

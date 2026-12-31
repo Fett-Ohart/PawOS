@@ -12,6 +12,7 @@
 #include <winnls.h>
 #include <ndk/exfuncs.h>
 #include <reactos/rosbrand.h>
+#include <reactos/pawstrip.h>
 
 typedef struct _DISPLAYSTATUSMSG
 {
@@ -80,13 +81,9 @@ LoadBrandingBitmaps(VOID)
     if (!hBrand)
         return;
 
-    hBanner = LoadImageW(hBrand,
-                         MAKEINTRESOURCEW(IDB_BRAND_BANNER),
-                         IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+    hBanner = PawPicture_Load(hBrand, IDB_BRAND_BANNER);
 
-    hBannerLine = LoadImageW(hBrand,
-                             MAKEINTRESOURCEW(IDB_BRAND_BANNERLINE),
-                             IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
+    hBannerLine = PawPicture_Load(hBrand, IDB_BRAND_BANNERLINE);
 
     FreeLibrary(hBrand);
 }
@@ -1571,13 +1568,39 @@ GUILoggedOutSAS(
     if (LegalNotice.pszText != NULL)
         HeapFree(GetProcessHeap(), 0, LegalNotice.pszText);
 
-    result = pgContext->pWlxFuncs->WlxDialogBoxParam(
-        pgContext->hWlx,
-        pgContext->hDllInstance,
-        MAKEINTRESOURCEW(IDD_LOGON),
-        GetDesktopWindow(),
-        LogonDialogProc,
-        (LPARAM)pgContext);
+    /* PawOS: the welcome screen, unless somebody is logged on without being asked */
+    if (WelcomeIsOn() && !pgContext->bAutoAdminLogon)
+    {
+        BOOL bDisableCAD = pgContext->bDisableCAD;
+
+        do
+        {
+            result = WelcomeScreen(pgContext, FALSE);
+            if (result != WELCOME_OTHER_USER)
+                break;
+
+            /* Cancel leads back to the welcome screen */
+            pgContext->bDisableCAD = FALSE;
+            result = pgContext->pWlxFuncs->WlxDialogBoxParam(
+                pgContext->hWlx,
+                pgContext->hDllInstance,
+                MAKEINTRESOURCEW(IDD_LOGON),
+                GetDesktopWindow(),
+                LogonDialogProc,
+                (LPARAM)pgContext);
+            pgContext->bDisableCAD = bDisableCAD;
+        } while (result == WLX_SAS_ACTION_NONE);
+    }
+    else
+    {
+        result = pgContext->pWlxFuncs->WlxDialogBoxParam(
+            pgContext->hWlx,
+            pgContext->hDllInstance,
+            MAKEINTRESOURCEW(IDD_LOGON),
+            GetDesktopWindow(),
+            LogonDialogProc,
+            (LPARAM)pgContext);
+    }
     if (result >= WLX_SAS_ACTION_LOGON &&
         result <= WLX_SAS_ACTION_SWITCH_CONSOLE)
     {
@@ -1754,6 +1777,13 @@ GUILockedSAS(
     int result;
 
     TRACE("GUILockedSAS()\n");
+
+    if (WelcomeIsOn())
+    {
+        result = WelcomeScreen(pgContext, TRUE);
+        if (result != WELCOME_OTHER_USER)
+            return result;
+    }
 
     result = pgContext->pWlxFuncs->WlxDialogBoxParam(
         pgContext->hWlx,

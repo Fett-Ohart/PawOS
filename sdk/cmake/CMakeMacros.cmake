@@ -256,17 +256,49 @@ macro(dir_to_num dir var)
         set(${var} 79)
     elseif(${dir} STREQUAL reactos/winsxs/arm64_microsoft.windows.gdiplus_6595b64144ccf1df_1.0.14393.0_none_deadbeef)
         set(${var} 81)
+    elseif(${dir} STREQUAL reactos/SysWOW64)
+        set(${var} 82)
+    elseif(${dir} STREQUAL reactos/system32/lua)
+        set(${var} 83)
+    elseif(${dir} STREQUAL reactos/system32/lua/ops)
+        set(${var} 84)
 
     elseif(${dir} STREQUAL reactos/Globalization)
-        set(${var} 82)
+        set(${var} 90)
     elseif(${dir} STREQUAL reactos/Globalization/Sorting)
-        set(${var} 83)
+        set(${var} 91)
 
     # PawOS themes. Numbers from 100 on, to stay clear of the ones ReactOS adds
     elseif(${dir} STREQUAL reactos/Resources/Themes/MidnightRune)
         set(${var} 100)
     elseif(${dir} STREQUAL reactos/Resources/Themes/MoonGlass)
         set(${var} 101)
+    elseif(${dir} STREQUAL reactos/system32/speech/espeak-ng-data)
+        set(${var} 120)
+    elseif(${dir} STREQUAL reactos/system32/speech/espeak-ng-data/lang)
+        set(${var} 121)
+    elseif(${dir} STREQUAL reactos/Resources/Themes/CassetteSunset)
+        set(${var} 102)
+    elseif(${dir} STREQUAL reactos/Resources/Themes/ClockworkCabin)
+        set(${var} 103)
+    elseif(${dir} STREQUAL reactos/Resources/Themes/CopperCoat)
+        set(${var} 104)
+    elseif(${dir} STREQUAL reactos/Resources/Themes/DeepBlue)
+        set(${var} 105)
+    elseif(${dir} STREQUAL reactos/Resources/Themes/FreshTracks)
+        set(${var} 106)
+    elseif(${dir} STREQUAL reactos/Resources/Themes/RainyWindow)
+        set(${var} 107)
+    elseif(${dir} STREQUAL reactos/Resources/Themes/SunnyHills)
+        set(${var} 108)
+    elseif(${dir} STREQUAL reactos/credits)
+        set(${var} 109)
+    elseif(${dir} STREQUAL reactos/credits/licenses)
+        set(${var} 110)
+    elseif(${dir} STREQUAL reactos/credits/pictures)
+        set(${var} 111)
+    elseif(${dir} STREQUAL reactos/ime)
+        set(${var} 130)
 
     else()
         message(FATAL_ERROR "Wrong destination: ${dir}")
@@ -345,9 +377,17 @@ function(add_cd_file)
     # do we add it to livecd?
     list(FIND _CD_FOR livecd __cd)
     if(NOT __cd EQUAL -1)
-        # manage dependency
+        # manage dependency.  create_iso_lists() appends this whole file set to
+        # both the BootCD and kmtestcd lists, so those images must depend on the
+        # same targets.  They used to inherit that transitively by depending on
+        # the livecd target itself; now that they no longer do (building
+        # liveimg.iso is pure waste - it is not bootable and nothing embeds it),
+        # the dependency has to be stated directly, or either image can assemble
+        # ahead of the files it packages.
         if(_CD_TARGET)
             add_dependencies(livecd ${_CD_TARGET} registry_inf)
+            add_dependencies(bootcd ${_CD_TARGET} registry_inf)
+            add_dependencies(kmtestcd ${_CD_TARGET} registry_inf)
         endif()
         foreach(item ${_CD_FILE})
             if(_CD_NAME_ON_CD)
@@ -391,9 +431,55 @@ function(add_cd_file)
             #endif()
         endif()
     endif() #end bootcd
+
+    # do we add it to kmtestcd?
+    # kmtestcd is a headless test-runner variant that inherits the livecd
+    # file set at iso-assembly time (see create_iso_lists), so files declared
+    # only as FOR livecd already land on kmtestcd. The KMTESTCD_FILE_LIST is
+    # only for files that are kmtestcd-specific or that override a livecd
+    # entry at the same destination (e.g. the hives or freeldr.ini).
+    list(FIND _CD_FOR kmtestcd __cd)
+    if(NOT __cd EQUAL -1)
+        foreach(item ${_CD_FILE})
+            if(_CD_NAME_ON_CD)
+                set(__file ${_CD_NAME_ON_CD})
+            else()
+                get_filename_component(__file ${item} NAME)
+            endif()
+            set_property(GLOBAL APPEND PROPERTY KMTESTCD_FILE_LIST "${_CD_DESTINATION}/${__file}=${item}")
+        endforeach()
+        if(_CD_TARGET)
+            add_dependencies(kmtestcd ${_CD_TARGET})
+        endif()
+    endif() #end kmtestcd
 endfunction()
 
 function(create_iso_lists)
+    get_property(_livecd_filelist GLOBAL PROPERTY LIVECD_FILE_LIST)
+    set(_infcache_inputs)
+    foreach(_entry ${_livecd_filelist})
+        if(_entry MATCHES "^reactos[\\\\/]inf[\\\\/][^=]+=(.+)$")
+            list(APPEND _infcache_inputs "${CMAKE_MATCH_1}")
+        endif()
+    endforeach()
+    unset(_livecd_filelist)
+    if(_infcache_inputs)
+        list(REMOVE_DUPLICATES _infcache_inputs)
+        math(EXPR _infcache_major "(${REACTOS_TARGET_NT} >> 8) & 0xff" OUTPUT_FORMAT DECIMAL)
+        math(EXPR _infcache_minor "${REACTOS_TARGET_NT} & 0xff" OUTPUT_FORMAT DECIMAL)
+        set(_infcache_file ${REACTOS_BINARY_DIR}/boot/bootdata/INFCACHE.1)
+        add_custom_command(
+            OUTPUT ${_infcache_file}
+            COMMAND native-infcache ${_infcache_file} ${ARCH} ${_infcache_major} ${_infcache_minor} ${_infcache_inputs}
+            DEPENDS native-infcache ${_infcache_inputs})
+        add_custom_target(reactos_infcache DEPENDS ${_infcache_file})
+        add_cd_file(
+            TARGET reactos_infcache
+            FILE ${_infcache_file}
+            DESTINATION reactos/inf
+            FOR all)
+    endif()
+
     # Generate reactos.cab before anything else
     get_property(_filelist GLOBAL PROPERTY REACTOS_CAB_DEPENDS)
 
@@ -419,14 +505,9 @@ function(create_iso_lists)
         DESTINATION reactos
         NO_CAB FOR bootcd regtest)
 
-if(FALSE) ## Disabled until we want a RAMDISK ISO
-    # Add the LiveImage into the BootCD
-    add_cd_file(
-        TARGET livecd
-        FILE ${CMAKE_CURRENT_BINARY_DIR}/liveimg.iso
-        DESTINATION root
-        NO_CAB FOR bootcd)
-endif()
+    # No RAMDISK ISO is grafted into the BootCD: liveimg.iso is no longer
+    # built (see boot_images.cmake), and the graft was disabled long before
+    # that.  The LiveCD *file set* below is still merged into the BootCD.
 
     # Write the LiveImage file list
     get_property(_filelist GLOBAL PROPERTY LIVECD_FILE_LIST)
@@ -459,6 +540,87 @@ endif()
     file(GENERATE
          OUTPUT ${REACTOS_BINARY_DIR}/boot/bootcdregtest.$<CONFIG>.lst
          INPUT ${REACTOS_BINARY_DIR}/boot/bootcdregtest.cmake.lst)
+
+    # BootCDNtfs inherits the regular install payload, but uses its own
+    # unattended upgrade configuration.
+    get_property(_filelist GLOBAL PROPERTY BOOTCD_FILE_LIST)
+    get_property(_live_filelist GLOBAL PROPERTY LIVECD_FILE_LIST)
+    foreach(_entry IN LISTS _filelist _live_filelist)
+        if(_entry MATCHES "^reactos/winsxs/")
+            string(REGEX REPLACE "^reactos/winsxs/" "${ARCH}/winsxs/" _setup_entry "${_entry}")
+            list(APPEND _filelist "${_setup_entry}")
+        endif()
+    endforeach()
+    unset(_live_filelist)
+    list(FILTER _filelist EXCLUDE REGEX "unattend\\.inf=")
+    string(REPLACE ";" "\n" _filelist "${_filelist}")
+    file(APPEND ${REACTOS_BINARY_DIR}/boot/bootcdntfs.cmake.lst "${_filelist}\n")
+    file(APPEND ${REACTOS_BINARY_DIR}/boot/bootcdntfs.cmake.lst
+         "${ARCH}/unattend.inf=${REACTOS_SOURCE_DIR}/boot/bootdata/bootcdntfs/unattend.inf\n")
+    file(APPEND ${REACTOS_BINARY_DIR}/boot/bootcdntfs.cmake.lst
+         "loader/isoboot.bin=${REACTOS_BINARY_DIR}/boot/freeldr/bootsect/isoboot.bin\n")
+    unset(_filelist)
+    file(GENERATE
+         OUTPUT ${REACTOS_BINARY_DIR}/boot/bootcdntfs.$<CONFIG>.lst
+         INPUT ${REACTOS_BINARY_DIR}/boot/bootcdntfs.cmake.lst)
+
+    # Write the KmtestCD file list. kmtestcd is a standalone bootable ISO that
+    # inherits BOTH bootcd's bootloader files (loader/*, ${ARCH}/system32/*) AND
+    # livecd's userland file set (reactos/system32/*, hives), then overrides
+    # specific entries (freeldr.ini, system hive, software hive, ...) via the
+    # KMTESTCD_FILE_LIST. We filter inherited entries that the kmtestcd list
+    # overrides at the same destination so mkisofs sees no duplicates.
+    get_property(_kmtestcd_filelist GLOBAL PROPERTY KMTESTCD_FILE_LIST)
+    set(_kmtestcd_override_paths)
+    foreach(_entry ${_kmtestcd_filelist})
+        if(_entry MATCHES "^([^=]+)=")
+            list(APPEND _kmtestcd_override_paths "${CMAKE_MATCH_1}")
+        endif()
+    endforeach()
+    file(READ ${REACTOS_BINARY_DIR}/boot/bootcd.cmake.lst _bootcd_list)
+    string(REPLACE "\n" ";" _bootcd_lines "${_bootcd_list}")
+    set(_kmtestcd_inherited "")
+    set(_seen_destinations "")
+    foreach(_line ${_bootcd_lines})
+        if(_line STREQUAL "")
+            # skip blank lines
+        else()
+            set(_skip FALSE)
+            if(_line MATCHES "^([^=]+)=")
+                set(_dest "${CMAKE_MATCH_1}")
+                # Skip if kmtestcd overrides this destination.
+                foreach(_override ${_kmtestcd_override_paths})
+                    if(_dest STREQUAL _override)
+                        set(_skip TRUE)
+                        break()
+                    endif()
+                endforeach()
+                # Skip duplicates from bootcd+livecd concatenation.
+                if(NOT _skip)
+                    list(FIND _seen_destinations "${_dest}" _seen_idx)
+                    if(NOT _seen_idx EQUAL -1)
+                        set(_skip TRUE)
+                    else()
+                        list(APPEND _seen_destinations "${_dest}")
+                    endif()
+                endif()
+            endif()
+            if(NOT _skip)
+                string(APPEND _kmtestcd_inherited "${_line}\n")
+            endif()
+        endif()
+    endforeach()
+    file(APPEND ${REACTOS_BINARY_DIR}/boot/kmtestcd.cmake.lst "${_kmtestcd_inherited}")
+    string(REPLACE ";" "\n" _kmtestcd_extra "${_kmtestcd_filelist}")
+    file(APPEND ${REACTOS_BINARY_DIR}/boot/kmtestcd.cmake.lst "${_kmtestcd_extra}\n")
+    unset(_kmtestcd_filelist)
+    unset(_bootcd_list)
+    unset(_bootcd_lines)
+    unset(_kmtestcd_inherited)
+    unset(_seen_destinations)
+    file(GENERATE
+         OUTPUT ${REACTOS_BINARY_DIR}/boot/kmtestcd.$<CONFIG>.lst
+         INPUT ${REACTOS_BINARY_DIR}/boot/kmtestcd.cmake.lst)
 endfunction()
 
 # Create module_clean targets
@@ -719,7 +881,7 @@ function(set_module_type MODULE TYPE)
     endif()
 
     if(TYPE STREQUAL kmdfdriver)
-        target_include_directories(${MODULE} PUBLIC ${REACTOS_SOURCE_DIR}/sdk/include/wdf/kmdf/1.17)
+        target_include_directories(${MODULE} PUBLIC ${REACTOS_SOURCE_DIR}/sdk/include/wdf/kmdf/1.33)
         add_importlibs(${MODULE} wdfldr)
         target_link_libraries(${MODULE} wdfdriverentry)
     endif()
@@ -795,9 +957,15 @@ function(get_defines OUTPUT_VAR)
 endfunction()
 
 function(add_registry_inf)
-    # Add to the inf files list
+    # Add to the inf files list. Accept both plain names (resolved against the
+    # current source dir) and absolute paths (e.g. configure_file-generated
+    # INFs living under the binary dir).
     foreach(_file ${ARGN})
-        set(_source_file "${CMAKE_CURRENT_SOURCE_DIR}/${_file}")
+        if(IS_ABSOLUTE "${_file}")
+            set(_source_file "${_file}")
+        else()
+            set(_source_file "${CMAKE_CURRENT_SOURCE_DIR}/${_file}")
+        endif()
         set_property(GLOBAL APPEND PROPERTY REGISTRY_INF_LIST ${_source_file})
     endforeach()
 endfunction()
@@ -813,7 +981,13 @@ function(create_registry_hives)
     # Convert files to utf16le
     foreach(_file ${_inf_files})
         get_filename_component(_file_name ${_file} NAME_WE)
-        file(RELATIVE_PATH _subdir ${CMAKE_SOURCE_DIR} ${_file})
+        # Generated INFs live under the binary dir; source INFs under the source
+        # dir. Compute the converted-file subdir relative to whichever applies.
+        if(_file MATCHES "^${CMAKE_BINARY_DIR}")
+            file(RELATIVE_PATH _subdir ${CMAKE_BINARY_DIR} ${_file})
+        else()
+            file(RELATIVE_PATH _subdir ${CMAKE_SOURCE_DIR} ${_file})
+        endif()
         get_filename_component(_subdir ${_subdir}  DIRECTORY)
         set(_converted_file ${CMAKE_BINARY_DIR}/${_subdir}/${_file_name}_utf16.inf)
         utf16le_convert(${_file} ${_converted_file})
@@ -887,6 +1061,39 @@ function(create_registry_hives)
         DESTINATION reactos/system32/config
         FOR livecd)
 
+    # KmtestCD hives. Same input set as livecd, plus a kmtestcd-specific INF
+    # that overrides BootExecute to launch kmtestrunner.exe and pre-registers
+    # the Kmtest and KmtExit driver services. Output to a separate directory so
+    # the file names ('system', 'software', etc.) don't collide with livecd's.
+    set(_kmtestcd_inf_files ${_livecd_inf_files}
+        ${CMAKE_SOURCE_DIR}/boot/bootdata/kmtestcd/kmtestcd_setup.inf)
+    file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd)
+    add_custom_command(
+        OUTPUT ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/system
+               ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/software
+               ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/default
+               ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/sam
+               ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/security
+        COMMAND native-mkhive -h:SYSTEM,SOFTWARE,DEFAULT,SAM,SECURITY -d:${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd ${_kmtestcd_inf_files}
+        DEPENDS native-mkhive ${_kmtestcd_inf_files})
+
+    add_custom_target(kmtestcd_hives
+        DEPENDS ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/system
+                ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/software
+                ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/default
+                ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/sam
+                ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/security)
+
+    add_cd_file(
+        FILE ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/system
+             ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/software
+             ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/default
+             ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/sam
+             ${CMAKE_BINARY_DIR}/boot/bootdata/kmtestcd/security
+        TARGET kmtestcd_hives
+        DESTINATION reactos/system32/config
+        FOR kmtestcd)
+
     # BCD hive (for EFI-compatible platforms)
     if(NOT ARCH STREQUAL "i386" OR NOT (SARCH STREQUAL "pc98" OR SARCH STREQUAL "xbox"))
         add_custom_command(
@@ -919,7 +1126,7 @@ function(add_driver_inf _module)
     add_cd_file(FILE ${_converted_inf_files} TARGET ${_module}_inf_files DESTINATION reactos/inf FOR all)
 endfunction()
 
-if(KDBG)
+if(KDBG AND NOT _WINKD_)
     set(ROSSYM_LIB "rossym")
 else()
     set(ROSSYM_LIB "")

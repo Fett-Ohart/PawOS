@@ -31,6 +31,7 @@ SYSTEM_BASIC_INFORMATION                   SystemBasicInfo;
 SYSTEM_FILECACHE_INFORMATION               SystemCacheInfo;
 ULONG                                      SystemNumberOfHandles;
 PSYSTEM_PROCESSOR_PERFORMANCE_INFORMATION  SystemProcessorTimeInfo = NULL;
+static struct { BYTE Total, Kernel; }     *ProcessorUsage = NULL;   /* One per processor, in percent */
 PSID                                       SystemUserSid = NULL;
 
 PCMD_LINE_CACHE global_cache = NULL;
@@ -69,9 +70,69 @@ BOOL PerfDataInitialize(void)
      * Set up global info storage
      */
     SystemProcessorTimeInfo = (PSYSTEM_PROCESSOR_PERFORMANCE_INFORMATION)HeapAlloc(GetProcessHeap(),
-                               0, sizeof(*SystemProcessorTimeInfo) * SystemBasicInfo.NumberOfProcessors);
+                               HEAP_ZERO_MEMORY, sizeof(*SystemProcessorTimeInfo) * SystemBasicInfo.NumberOfProcessors);
+    ProcessorUsage = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                               sizeof(*ProcessorUsage) * SystemBasicInfo.NumberOfProcessors);
 
     return SystemProcessorTimeInfo != NULL;
+}
+
+/*
+ * Work out how busy every processor was since the last refresh, in percent.
+ * KernelTime includes IdleTime.
+ */
+static void PerfDataUpdateProcessors(PSYSTEM_PROCESSOR_PERFORMANCE_INFORMATION New)
+{
+    LONGLONG Idle, Kernel, Total;
+    ULONG i;
+
+    if (!ProcessorUsage)
+        return;
+
+    for (i = 0; i < (ULONG)SystemBasicInfo.NumberOfProcessors; i++)
+    {
+        Idle = New[i].IdleTime.QuadPart - SystemProcessorTimeInfo[i].IdleTime.QuadPart;
+        Kernel = New[i].KernelTime.QuadPart - SystemProcessorTimeInfo[i].KernelTime.QuadPart;
+        Total = Kernel + New[i].UserTime.QuadPart - SystemProcessorTimeInfo[i].UserTime.QuadPart;
+        if (Total <= 0)
+            continue;
+
+        ProcessorUsage[i].Total = (BYTE)(100 - min(max(Idle * 100 / Total, 0), 100));
+        ProcessorUsage[i].Kernel = (BYTE)min(max((Kernel - Idle) * 100 / Total, 0), 100);
+    }
+}
+
+ULONG PerfDataGetProcessorCount(void)
+{
+    return ProcessorUsage ? SystemBasicInfo.NumberOfProcessors : 0;
+}
+
+void PerfDataGetProcessorUsageOf(ULONG Index, PBYTE Total, PBYTE Kernel)
+{
+    EnterCriticalSection(&PerfDataCriticalSection);
+    *Total = ProcessorUsage[Index].Total;
+    *Kernel = ProcessorUsage[Index].Kernel;
+    LeaveCriticalSection(&PerfDataCriticalSection);
+}
+
+/* Processor time in percent and memory in use, for the list of programs */
+BOOL PerfDataGetProcessUse(ULONG pid, PULONG Cpu, PULONGLONG Bytes)
+{
+    BOOL Found = FALSE;
+    ULONG Idx;
+
+    EnterCriticalSection(&PerfDataCriticalSection);
+    for (Idx = 0; Idx < ProcessCount && !Found; Idx++)
+    {
+        if (PtrToUlong(pPerfData[Idx].ProcessId) == pid)
+        {
+            *Cpu = pPerfData[Idx].CPUUsage;
+            *Bytes = pPerfData[Idx].WorkingSetSizeBytes;
+            Found = TRUE;
+        }
+    }
+    LeaveCriticalSection(&PerfDataCriticalSection);
+    return Found;
 }
 
 void PerfDataUninitialize(void)
@@ -101,6 +162,11 @@ void PerfDataUninitialize(void)
 
     if (SystemProcessorTimeInfo) {
         HeapFree(GetProcessHeap(), 0, SystemProcessorTimeInfo);
+    }
+
+    if (ProcessorUsage) {
+        HeapFree(GetProcessHeap(), 0, ProcessorUsage);
+        ProcessorUsage = NULL;
     }
 }
 
@@ -254,6 +320,7 @@ void PerfDataRefresh(void)
     /*
      * Save system processor time info
      */
+    PerfDataUpdateProcessors(SysProcessorTimeInfo);
     memcpy(SystemProcessorTimeInfo, SysProcessorTimeInfo,
            sizeof(*SystemProcessorTimeInfo) * SystemBasicInfo.NumberOfProcessors);
 
@@ -1081,11 +1148,11 @@ ULONG PerfDataGetPhysicalMemorySystemCacheK(void)
     EnterCriticalSection(&PerfDataCriticalSection);
 
     PageSize = SystemBasicInfo.PageSize;
-    SystemCache = SystemCacheInfo.CurrentSizeIncludingTransitionInPages * PageSize;
+    SystemCache = SystemCacheInfo.CurrentSizeIncludingTransitionInPages * (PageSize / 1024);
 
     LeaveCriticalSection(&PerfDataCriticalSection);
 
-    return SystemCache / 1024;
+    return SystemCache;
 }
 
 ULONG PerfDataGetSystemHandleCount(void)

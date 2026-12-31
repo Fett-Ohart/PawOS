@@ -329,6 +329,19 @@ LdrLoadDll(
 
     Status = LdrpApplyFileNameRedirection(DllName, &LdrApiDefaultExtension, &StaticString, &DynamicString, &DllName, &RedirectedDll);
 
+    /* A module that is here for good needs no loading, and no lock */
+    if (NT_SUCCESS(Status) && !RedirectedDll && !LdrpInLdrInit)
+    {
+        PLDR_DATA_TABLE_ENTRY Pinned = LdrpFindPinnedModule(DllName, NULL);
+        if (Pinned)
+        {
+            *BaseAddress = Pinned->DllBase;
+            if (DynamicString.Buffer)
+                RtlFreeUnicodeString(&DynamicString);
+            return STATUS_SUCCESS;
+        }
+    }
+
     /* Lock the loader lock */
     LdrLockLoaderLock(LDR_LOCK_LOADER_LOCK_FLAG_RAISE_ON_ERRORS, NULL, &Cookie);
 
@@ -541,23 +554,34 @@ LdrGetDllHandleEx(
         goto Quickie;
     }
 
-    /* If not initializing */
-    if (!LdrpInLdrInit)
-    {
-        /* Acquire the lock */
-        Status = LdrLockLoaderLock(0, NULL, &Cookie);
-        if (!NT_SUCCESS(Status)) goto Quickie;
-
-        /* Remember we own it */
-        Locked = TRUE;
-    }
-
     Status = LdrpApplyFileNameRedirection(
         pRedirectName, &LdrApiDefaultExtension, NULL, &DynamicString, &pRedirectName, &RedirectedDll);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("LdrpApplyFileNameRedirection FAILED: (Status 0x%x)\n", Status);
         goto Quickie;
+    }
+
+    /* If not initializing */
+    if (!LdrpInLdrInit)
+    {
+        /* A module that is here for good can be found without the lock */
+        if (!RedirectedDll)
+        {
+            LdrEntry = LdrpFindPinnedModule(pRedirectName, NULL);
+            if (LdrEntry)
+            {
+                Status = STATUS_SUCCESS;
+                goto Quickie;
+            }
+        }
+
+        /* Acquire the lock */
+        Status = LdrLockLoaderLock(0, NULL, &Cookie);
+        if (!NT_SUCCESS(Status)) goto Quickie;
+
+        /* Remember we own it */
+        Locked = TRUE;
     }
 
     /* Set default failure code */
@@ -808,6 +832,145 @@ LdrGetProcedureAddressEx(
     /* Call the internal routine and execute DllInit depending of flags */
     BOOLEAN ExecuteInit = !(Flags & LDR_GET_PROCEDURE_ADDRESS_DONT_RECORD_FORWARDER);
     return LdrpGetProcedureAddress(BaseAddress, Name, Ordinal, ProcedureAddress, ExecuteInit);
+}
+
+/*
+ * @implemented
+ *
+ * Snaps a single delay-load import. The C runtime's delay-load helper calls
+ * this (through kernel32!ResolveDelayLoadedAPI) the first time a delay-loaded
+ * function is used: it loads the target DLL if it is not resident yet, looks
+ * the procedure up, and writes it back into the delay-load IAT so that later
+ * calls go straight through.
+ *
+ * Note that only the RVA-based descriptor (IMAGE_DELAYLOAD_DESCRIPTOR) is
+ * supported, which is the only form the linker emits for this helper; the
+ * legacy ImgDelayDescr with absolute addresses is handled entirely inside the
+ * old __delayLoadHelper and never reaches us.
+ */
+PVOID
+NTAPI
+LdrResolveDelayLoadedAPI(
+    _In_ PVOID ParentModuleBase,
+    _In_ PCIMAGE_DELAYLOAD_DESCRIPTOR DelayloadDescriptor,
+    _In_opt_ PDELAYLOAD_FAILURE_DLL_CALLBACK FailureDllHook,
+    _In_opt_ PDELAYLOAD_FAILURE_SYSTEM_ROUTINE FailureSystemHook,
+    _In_ PIMAGE_THUNK_DATA ThunkAddress,
+    _Reserved_ ULONG Flags)
+{
+    PIMAGE_THUNK_DATA ImportAddressTable, ImportNameTable;
+    PIMAGE_IMPORT_BY_NAME ImportByName;
+    PVOID *ModuleHandle;
+    DELAYLOAD_INFO DelayloadInfo;
+    ANSI_STRING ProcedureName;
+    UNICODE_STRING DllName;
+    PVOID ProcedureAddress;
+    PCSTR TargetDllName;
+    ULONG_PTR OrdinalValue;
+    NTSTATUS Status;
+    ULONG Index;
+    BOOLEAN SnapByOrdinal;
+
+    UNREFERENCED_PARAMETER(Flags);
+
+    ModuleHandle = (PVOID *)((ULONG_PTR)ParentModuleBase + DelayloadDescriptor->ModuleHandleRVA);
+    ImportAddressTable = (PIMAGE_THUNK_DATA)((ULONG_PTR)ParentModuleBase +
+                                             DelayloadDescriptor->ImportAddressTableRVA);
+    ImportNameTable = (PIMAGE_THUNK_DATA)((ULONG_PTR)ParentModuleBase +
+                                          DelayloadDescriptor->ImportNameTableRVA);
+    TargetDllName = (PCSTR)((ULONG_PTR)ParentModuleBase + DelayloadDescriptor->DllNameRVA);
+
+    /* The thunk being resolved tells us which import of this descriptor it is */
+    Index = (ULONG)(ThunkAddress - ImportAddressTable);
+
+    OrdinalValue = (ULONG_PTR)ImportNameTable[Index].u1.Ordinal;
+    SnapByOrdinal = IMAGE_SNAP_BY_ORDINAL(OrdinalValue) ? TRUE : FALSE;
+    ImportByName = NULL;
+    if (!SnapByOrdinal)
+    {
+        ImportByName = (PIMAGE_IMPORT_BY_NAME)((ULONG_PTR)ParentModuleBase +
+                                               ImportNameTable[Index].u1.AddressOfData);
+    }
+
+    DPRINT("LdrResolveDelayLoadedAPI(%p, %p, %p, %p, %p, %lu) for %s\n",
+           ParentModuleBase, DelayloadDescriptor, FailureDllHook,
+           FailureSystemHook, ThunkAddress, Flags, TargetDllName);
+
+    /* Load the target DLL, unless a previous resolution already did */
+    if (*ModuleHandle == NULL)
+    {
+        if (!RtlCreateUnicodeStringFromAsciiz(&DllName, TargetDllName))
+        {
+            Status = STATUS_NO_MEMORY;
+            goto Failure;
+        }
+
+        Status = LdrLoadDll(NULL, NULL, &DllName, ModuleHandle);
+        RtlFreeUnicodeString(&DllName);
+        if (!NT_SUCCESS(Status)) goto Failure;
+    }
+
+    /* Now snap the procedure itself */
+    if (SnapByOrdinal)
+    {
+        Status = LdrGetProcedureAddress(*ModuleHandle,
+                                        NULL,
+                                        (ULONG)IMAGE_ORDINAL(OrdinalValue),
+                                        &ProcedureAddress);
+    }
+    else
+    {
+        RtlInitAnsiString(&ProcedureName, (PCSZ)ImportByName->Name);
+        Status = LdrGetProcedureAddress(*ModuleHandle, &ProcedureName, 0, &ProcedureAddress);
+    }
+
+    if (NT_SUCCESS(Status))
+    {
+        /* Patch the IAT so that we are only called once per import */
+        ThunkAddress->u1.Function = (ULONG_PTR)ProcedureAddress;
+        return ProcedureAddress;
+    }
+
+Failure:
+    /* Let the image, then the system, have a say before we give up */
+    RtlZeroMemory(&DelayloadInfo, sizeof(DelayloadInfo));
+    DelayloadInfo.Size = sizeof(DelayloadInfo);
+    DelayloadInfo.DelayloadDescriptor = DelayloadDescriptor;
+    DelayloadInfo.ThunkAddress = ThunkAddress;
+    DelayloadInfo.TargetDllName = TargetDllName;
+    DelayloadInfo.TargetApiDescriptor.ImportDescribedByName = !SnapByOrdinal;
+    if (SnapByOrdinal)
+    {
+        DelayloadInfo.TargetApiDescriptor.Description.Ordinal = (ULONG)IMAGE_ORDINAL(OrdinalValue);
+    }
+    else
+    {
+        DelayloadInfo.TargetApiDescriptor.Description.Name = (LPCSTR)ImportByName->Name;
+    }
+    DelayloadInfo.TargetModuleBase = *ModuleHandle;
+    DelayloadInfo.Unused = NULL;
+    DelayloadInfo.LastError = Status;
+
+    if (FailureDllHook != NULL)
+    {
+        return FailureDllHook(DELAYLOAD_GPA_FAILURE, &DelayloadInfo);
+    }
+
+    if (FailureSystemHook != NULL)
+    {
+        if (SnapByOrdinal)
+        {
+            /* The legacy hook takes the ordinal in place of the name pointer */
+            return FailureSystemHook(TargetDllName, (LPCSTR)IMAGE_ORDINAL(OrdinalValue));
+        }
+
+        return FailureSystemHook(TargetDllName, (LPCSTR)ImportByName->Name);
+    }
+
+    DPRINT1("Failed to resolve delay-loaded import from %s, Status 0x%08lx\n",
+            TargetDllName, Status);
+    RtlRaiseStatus(Status);
+    return NULL;
 }
 
 /*
@@ -1465,9 +1628,12 @@ LdrUnloadDll(
             RtlActivateActivationContextUnsafeFast(&ActCtx,
                                                    LdrEntry->EntryPointActivationContext);
 
-            /* Call the entrypoint */
+            /* Call the TLS callbacks and the entrypoint */
             _SEH2_TRY
             {
+                if (LdrEntry->TlsIndex)
+                    LdrpCallTlsInitializers(LdrEntry, DLL_PROCESS_DETACH);
+
                 LdrpCallInitRoutine(LdrEntry->EntryPoint,
                                     LdrEntry->DllBase,
                                     DLL_PROCESS_DETACH,
@@ -1514,6 +1680,9 @@ LdrUnloadDll(
 #if (_WIN32_WINNT >= _WIN32_WINNT_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
         /* Send shutdown notification */
         LdrpSendDllNotifications(CurrentEntry, LDR_DLL_NOTIFICATION_REASON_UNLOADED);
+
+        /* No thread may keep TLS data of an unmapped image */
+        LdrpReleaseTlsData(LdrEntry);
 #endif
 
         /* Check if this is a .NET executable */

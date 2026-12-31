@@ -2,6 +2,11 @@
 """Makes a PawOS visual style from the grey Lautus theme that comes with ReactOS.
 
     python3 make_theme.py midnight-rune      (or moon-glass, or any other name in LOOKS)
+    python3 make_theme.py check              (is all text readable?)
+    python3 make_theme.py all                (every look)
+
+Each look is drawn once for every size in SIZES (125 % to 300 %). Those go into one pack per
+size, art/<dpi>.bin; dll/win32/uxtheme/art.c reads them and says how they are built.
 
 Lautus gives the layout. Every picture is recolored, and the parts that make up
 the PawOS look (title bars, toe bean buttons, taskbar, Start button) are drawn
@@ -9,7 +14,7 @@ here from scratch. A new look only needs a new entry in LOOKS.
 
 Needs Python 3 with Pillow and numpy.
 """
-import re, shutil, struct, sys
+import re, shutil, struct, sys, zlib
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -42,7 +47,83 @@ LOOKS = {
         caption=['#45348a', '#34266c'], caption_off=['#33265f', '#2a1d55'],
         do=['#a5fff3', '#2fe3d0', '#14bfb2'], go=['#cf2f74', '#b81a5e', '#9c0e4c'], pick='#1d6272',
         bar=['#30216a', '#1b1044'], bar_line='#6d5ab0', bar_fill=['#7dfff0', '#2fe3d0', '#12c9bd'], background='#1d1039'),
+    # The looks below: every color as in the drawings, where only what differs from Moon Glass is named (glass.py, DEFAULTS).
+    # Light ones: text and accent need 4.5:1 on face and page; python3 make_theme.py check measures all of them.
+    'sunny-hills': dict(
+        folder='SunnyHills', file='sunnyhills', title='Sunny Hills', style='glass', font='Nunito', wallpaper='Sunny Hills',
+        text='#12294a', sub='#3a5475', dim='#66809c', head='#0a55b4', teal='#0b5cbe',
+        face='#e6f2fc', page='#ffffff', field='#ffffff', track='#d3e3f1', edge='#86aed4', rim='#1158b4',
+        caption=['#4aa5fb', '#1f7ae8', '#1467d6'], caption_off=['#a9cdf0', '#8fbbe6'], title_text='#ffffff', title_text_off='#1c3f68',
+        do=['#a4ec86', '#6fcf4e', '#4cb234'], do_text='#0d2a06', go=['#3f8a28', '#317a1c', '#256612'], close=['#ee6a4a', '#d63f22', '#b92f14'],
+        pick='#bfe0ff', pick_text='#12294a', hot_text='#0a2c5c', tint='#5f9bd6', soft=.12, line=.75, thumb='#4d8fd0', thumb_mix=.55,
+        bar=['#1f6bc8', '#1052ae'], bar_line='#7dc0ff', bar_fill=['#a4ec86', '#6fcf4e', '#4cb234'], background='#3f86d8',
+        bar_on='#ffffff', bar_on_edge='#ffffff', bar_on_alpha=.14, mark='#b8f48e', flash_edge='#ffd9a8',
+        plate_alpha=.20, plate_edge=.55, plate_off=.35, sign_off='#1c3f68', seam=False, r=9, dark3d='#5b86b4', desk3d='#a9c8e6', shadow='#7f9cba'),
+    'clockwork-cabin': dict(
+        folder='ClockworkCabin', file='clockworkcabin', title='Clockwork Cabin', style='glass', font='Nunito', wallpaper='Clockwork Cabin',
+        text='#fdeed3', sub='#e3c9a0', dim='#a88a62', head='#f3c266', teal='#58ecd8',
+        face='#3a2112', page='#2a170c', field='#1b0e07', track='#241208', edge='#8f6632', rim='#c8944a',
+        caption=['#7a4a26', '#55301a', '#472613'], caption_off=['#4c2e1a', '#3f2514'], title_text='#fff0d0', title_text_off='#d9bd92',
+        do=['#a8fff0', '#45dcc8', '#1fb8a6'], do_text='#06302b', go=['#f0c878', '#cf9843', '#a87428'], start_text='#2c1606',
+        close=['#d4583a', '#b23c1d', '#8f2a10'], pick='#1b655c', tint='#e2aa54', soft=.18, line=.60, thumb='#e2aa54', thumb_mix=.45,
+        bar=['#5f381d', '#331b0e'], bar_line='#c8944a', bar_fill=['#a8fff0', '#45dcc8', '#17b7a4'], background='#2a170c',
+        bar_plate='#ffdf9c', bar_on='#d9a350', bar_on_edge='#f0c878', mark='#4fe6d2', flash_edge='#ffe0a0',
+        plate=['#e9bd6c', '#b98431'], plate_alpha=1, plate_edge=.9, sign='#2c1606', plate_off=.45, sign_off='#fdeed3',
+        r=6, rb=4, rs=8, seam=False, dark3d='#120803', desk3d='#1b0e07', shadow='#120803'),
+    'deep-blue': dict(
+        folder='DeepBlue', file='deepblue', title='Deep Blue', style='glass', font='Nunito', wallpaper='Deep Blue',
+        text='#eefcff', sub='#b9e2f2', dim='#7aa9c4', head='#ffb3a2', teal='#7ff5e6',
+        face='#0d3f6b', page='#082c54', field='#051d3d', track='#072648', edge='#3f86ab', rim='#6fc0d8',
+        caption=['#1c78a6', '#125482'], caption_off=['#145580', '#0f466f'],
+        do=['#c8fff7', '#7ff0e0', '#4fdccb'], do_text='#04303a', go=['#ff9d8a', '#ef7663', '#dd5c49'], start_text='#2a0906',
+        close=['#d95a48', '#bb3f2f', '#9b2e20'], pick='#15697f', tint='#96e6fa', soft=.18, line=.50, thumb='#96e6fa', thumb_mix=.42,
+        bar=['#0f5684', '#062a52'], bar_line='#4a9cc0', bar_fill=['#ffc0a8', '#ff9480', '#f47a66'], background='#062a52',
+        bar_plate='#c0f2ff', bar_on='#5cc0e0', bar_on_edge='#b4f0ff', mark='#ff9d8a', flash_edge='#ffd0c4',
+        r=13, rb=9, dark3d='#021026', desk3d='#051d3d', shadow='#021026'),
+    'cassette-sunset': dict(
+        folder='CassetteSunset', file='cassettesunset', title='Cassette Sunset', style='glass', font='Nunito', wallpaper='Cassette Sunset',
+        text='#3a1b36', sub='#6e4354', dim='#957068', head='#a5302a', teal='#9c2a4e',
+        face='#fbe9c6', page='#fffaf0', field='#fffcf2', track='#ecd2a4', edge='#c69a72', rim='#8a2f3c',
+        caption=['#ffc65c', '#f59a4a', '#ee7f42'], caption_off=['#f3d9a8', '#e8c48e'], title_text='#2b0f22', title_text_off='#5a3440',
+        do=['#ffdf90', '#fbbd5d', '#f0a040'], do_text='#2b0f22', go=['#ffcf70', '#f5a643', '#e4832c'], start_text='#3a1230',
+        close=['#c2375c', '#a82a50', '#861c40'], pick='#ffd283', pick_text='#3a1b36', hot_text='#5a1230', tint='#c0703a', soft=.14, line=.65,
+        thumb='#c0573a', thumb_mix=.55, bar=['#5e2650', '#3a1435'], bar_line='#f5b03f', bar_text='#fff0cf',
+        bar_fill=['#f5b03f', '#e8693a', '#c23454'], background='#5e2650', bar_plate='#ffdc96', bar_on='#ffb95e', bar_on_edge='#ffdc96', bar_on_alpha=.24,
+        mark='#ffc65c', flash_edge='#ffe0a0', plate=['#fff6df', '#f4d9a6'], plate_alpha=.95, plate_edge=.95, sign='#7a2540', plate_off=.7, sign_off='#7a2540',
+        r=8, rb=5, rs=8, seam=False, dark3d='#a87858', desk3d='#e6cfa4', shadow='#a87858'),
+    'rainy-window': dict(
+        folder='RainyWindow', file='rainywindow', title='Rainy Window', style='glass', font='Nunito', wallpaper='Rainy Window',
+        text='#f1f6fb', sub='#b9c9d8', dim='#8496a8', head='#ffc67a', teal='#ffc67a',
+        face='#26364a', page='#1a2638', field='#111a28', track='#172231', edge='#566c84', rim='#7f97ae',
+        caption=['#4a627c', '#324558'], caption_off=['#34475b', '#2b3b4f'],
+        do=['#ffe0b0', '#ffbf6c', '#f0a040'], do_text='#2e1803', go=['#ffd08a', '#f5a545', '#e08c2c'], start_text='#2e1803',
+        close=['#d4604a', '#b5412e', '#92301f'], pick='#7a4d16', tint='#c8def0', soft=.16, line=.45, thumb='#c8def0', thumb_mix=.36,
+        bar=['#33475e', '#141f30'], bar_line='#6a829a', bar_fill=['#ffd595', '#f8b457', '#f0982f'], background='#141f30',
+        bar_plate='#dcecfa', bar_on='#8fb0cc', bar_on_edge='#c8def0', mark='#ffb95e', flash_edge='#ffe6c0',
+        r=9, rs=9, dark3d='#080d16', desk3d='#111a28', shadow='#080d16'),
+    'copper-coat': dict(
+        folder='CopperCoat', file='coppercoat', title='Copper Coat', style='glass', font='Nunito', wallpaper='Copper Coat',
+        text='#3b1f14', sub='#6f4a37', dim='#93705c', head='#9c3c15', teal='#1c6a60',
+        face='#faead4', page='#fffaf1', field='#fffdf7', track='#ecd3b8', edge='#c79a78', rim='#8a3d18',
+        caption=['#cf7440', '#b0562a', '#9c4620'], caption_off=['#ecc9a8', '#dfb48e'], title_text='#ffffff', title_text_off='#5a2e18',
+        do=['#a8e8dc', '#6fcabc', '#4fb0a2'], do_text='#07302a', go=['#29857a', '#21756a', '#185a50'], close=['#d4503a', '#b5301f', '#922214'],
+        pick='#b0ddd2', pick_text='#3b1f14', hot_text='#0f4a42', tint='#b8743f', soft=.12, line=.65, thumb='#b0673a', thumb_mix=.55,
+        bar=['#a04e22', '#7a3412'], bar_line='#eaa273', bar_fill=['#8adccd', '#4fb8a9', '#2f9184'], background='#8a3d18',
+        bar_plate='#ffe2be', bar_on='#ffd9ac', bar_on_edge='#ffe2be', bar_on_alpha=.18, mark='#8ff0de', flash_edge='#c8fff2',
+        plate='#fff0dc', plate_alpha=.22, plate_edge=.6, plate_off=.45, sign_off='#5a2e18', seam=False, r=9, dark3d='#a87a58', desk3d='#e2c6a6', shadow='#a87a58'),
+    'fresh-tracks': dict(
+        folder='FreshTracks', file='freshtracks', title='Fresh Tracks', style='glass', font='Nunito', wallpaper='Fresh Tracks',
+        text='#14304c', sub='#44617d', dim='#6f8aa4', head='#b0460a', teal='#1766ad',
+        face='#e9f3fb', page='#ffffff', field='#ffffff', track='#d6e5f1', edge='#9cbcd8', rim='#7fa6c8',
+        caption=['#ffffff', '#dcebf8'], caption_off=['#f2f7fc', '#e6f0f8'], title_text='#14304c', title_text_off='#4a6782',
+        do=['#ffd0a8', '#ffa866', '#fa8e40'], do_text='#331402', go=['#ffb884', '#ff9a56', '#f47c2c'], start_text='#331402',
+        close=['#ea6a50', '#d0452e', '#b0321c'], pick='#ffd9ba', pick_text='#14304c', hot_text='#0c3a66', tint='#5f9bd0', soft=.10, line=.62,
+        thumb='#5f9bd0', thumb_mix=.55, bar=['#f6fbff', '#cfe2f3'], bar_line='#ffffff', bar_text='#14304c', bar_fill=['#8cc8f8', '#5aaef0', '#2b80d0'],
+        background='#8fbce0', bar_plate='#2a6aa8', bar_on='#4a94d8', bar_on_edge='#2a78c0', bar_on_alpha=.22, mark='#f0742a', flash_edge='#ff8a3d',
+        plate='#2a6aa8', plate_alpha=.12, plate_edge=.45, sign='#1766ad', plate_off=.06, r=12, rb=8, dark3d='#7f9fba', desk3d='#b8d0e4', shadow='#9ab4ca'),
 }
+
+SIZES = 120, 144, 168, 192, 216, 240, 288  # dots per inch, 96 = 100 %
 
 MAGENTA, RED = (255, 0, 255), (255, 0, 0)
 rgb = lambda h: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
@@ -341,7 +422,71 @@ def paint(look, out):
         put(n, gloss(32, 28, c))
 
 
-def style_sheet(look, text):
+def cells(ini):
+    """How many pictures there are in each file: name -> (count, below each other?)"""
+    out = {}
+    for part in re.split(r'(?m)^\[', ini)[1:]:
+        value = lambda k, d: (re.findall(rf'(?mi)^{k} *= *(.*?) *$', part) or [d])[-1]
+        n, down = int(value('ImageCount', '1')), value('ImageLayout', 'horizontal').lower() == 'vertical'
+        for f in re.findall(r'(?mi)^(?:Glyph|Stock)?ImageFile\d? *= *(.*?) *$', part):
+            f = re.sub(r'[\\/.]', '_', f).upper()
+            if n > 1 or f not in out:
+                out[f] = n, down
+    return out
+
+
+def enlarge(im, f, n, down):
+    """A picture nobody draws at this size: every cell by itself, and see-through stays see-through."""
+    a = np.asarray(im)
+    w, h = (im.width, im.height // n) if down else (im.width // n, im.height)
+    W, H = int(w * f + .5), int(h * f + .5)
+    parts = []
+    for i in range(n):
+        c = a[i * h:(i + 1) * h] if down else a[:, i * w:(i + 1) * w]
+        rgb_ = c[..., :3]
+        keys = [k for k in (MAGENTA, RED) if (rgb_ == k).all(-1).any()]
+        solid = ~np.logical_or.reduce([(rgb_ == k).all(-1) for k in keys]) if keys else np.ones(c.shape[:2], bool)
+        alpha = c[..., 3] if c.shape[-1] == 4 else solid * np.uint8(255)
+        big = Image.fromarray(np.dstack([rgb_, alpha]), 'RGBA').convert('RGBa').resize((W, H), Image.BICUBIC).convert('RGBA')
+        big = np.asarray(big).copy()
+        if c.shape[-1] == 3:
+            hole = big[..., 3] < 128
+            big = big[..., :3]
+            if keys:
+                big[hole] = keys[0]
+        parts.append(big)
+    return Image.fromarray(np.concatenate(parts, 0 if down else 1), im.mode)
+
+
+def packs(look, dest):
+    """art/<dpi>.bin for every size. The pictures for 100 % must be there already."""
+    plain = dest / 'bitmaps'
+    count = cells((dest / 'textfiles' / 'NormalNormal.INI').read_bytes().decode('latin-1').replace('\r\n', '\n'))
+    names = re.findall(r'(?mi)^(\w+_BMP)\s+BITMAP\s.*?"bitmaps/(.*?)"', next(dest.glob('*.rc')).read_text(encoding='utf-8', errors='replace'))
+    (dest / 'art').mkdir(exist_ok=True)
+    for dpi in SIZES:
+        f, drawn = dpi / 96, {}
+        if look.get('style') == 'glass':
+            glass_look.F = f
+            glass_look.paint(look, plain, lambda p, im: drawn.__setitem__(p.name, im), load)
+            glass_look.F = 1
+        table, data, at = b'', b'', 8 + struct.calcsize('<52sHHIII') * len(names)
+        for name, file in names:
+            im = drawn.get(file)
+            if im is None:
+                im = enlarge(load(plain / file), f, *count.get(name.upper(), (1, True)))
+            a = np.asarray(im)[::-1]
+            a = a[..., [2, 1, 0, 3]] if im.mode == 'RGBA' else a[..., [2, 1, 0]]
+            d = a.copy()
+            d[1:] = a[1:] - a[:-1]
+            z = zlib.compress(d.tobytes(), 9)
+            table += struct.pack('<52sHHIII', name.encode(), im.width, im.height, a.shape[-1], at + len(data), len(z))
+            data += z
+        assert len(table) + 8 == at, 'the places in the table are wrong'
+        (dest / 'art' / f'{dpi}.bin').write_bytes(struct.pack('<4sHH', b'PART', dpi, len(names)) + table + data)
+
+
+def style_sheet(look, text, size='NormalNormal'):
     L = look
     ramps = L.get('style') != 'glass' and [(0, L['ink']), (.55, L['ink']), (.7, L['mid']), (.88, L['edge']), (.94, L['face']), (1, '#ffffff')]
 
@@ -354,7 +499,7 @@ def style_sheet(look, text):
         new = [int(round(np.interp(g, [s for s, _ in ramps], [rgb(c)[i] for _, c in ramps]))) for i in range(3)]
         return f'{name}= {new[0]} {new[1]} {new[2]}'
     if L.get('style') == 'glass':
-        text = glass_look.style_sheet(L, text, 0)
+        text = glass_look.style_sheet(L, text)
     else:
         text = re.sub(r'(?m)^(\w*(?:color|color1|color2)\w* *)= *(\d+ \d+ \d+)', recolor, text, flags=re.I)
 
@@ -373,7 +518,8 @@ def style_sheet(look, text):
     if L.get('style') == 'glass':
         for section, values in glass_look.SHEET(L):
             edit(section, **values)
-        return re.sub(r'(\[Window\.MaxCaption\][^\[]*?SizingType = stretch\n)SizingType = Tile\n', r'\1', text)
+        text = re.sub(r'(\[Window\.MaxCaption\][^\[]*?SizingType = stretch\n)SizingType = Tile\n', r'\1', text)
+        return glass_look.bigger(text, {'NormalNormal': 1, 'LargeFontsNormal': 1.25, 'ExtraLargeNormal': 1.5}[size])
 
     edit('SysMetrics', ActiveCaption=L['caption'][3], GradientActiveCaption=L['caption'][1], CaptionText='#ffffff',
          InactiveCaption=L['caption_off'][3], GradientInactiveCaption=L['caption_off'][1], InactiveCaptionText=L['face'],
@@ -382,6 +528,7 @@ def style_sheet(look, text):
          Highlight=L['highlight'], HighlightText='#ffffff', HotTracking='#5b2f9a', GrayText=L['mid'], Window='#ffffff')
     edit('Window.Caption', SizingMargins='10, 10, 10, 3', TransparentColor='255 0 255')
     edit('Window.Caption(Inactive)', TextColor=L['face'])
+    edit('Window.CloseButton', FillColorHint=L['bean_close'])  # the Start menu's power button follows it
     edit('Window.MaxCaption', SizingMargins='4, 4, 4, 3')
     text = re.sub(r'(\[Window\.MaxCaption\][^\[]*?SizingType = stretch\n)SizingType = Tile\n', r'\1', text)
     edit('Window.MinCaption', SizingMargins='4, 4, 4, 3')
@@ -402,19 +549,60 @@ def style_sheet(look, text):
     return text
 
 
+def check():
+    """Reads every pair of letters and background a look uses, and names those under 4.5:1 (3:1 for switched-off text)."""
+    def light(c):
+        v = [x / 255 / 12.92 if x <= 10 else ((x / 255 + .055) / 1.055) ** 2.4 for x in (rgb(c) if isinstance(c, str) else c)]
+        return .2126 * v[0] + .7152 * v[1] + .0722 * v[2]
+
+    def ratio(a, b):
+        a, b = sorted((light(a), light(b)))
+        return (b + .05) / (a + .05)
+    mix = glass_look.mix
+    for name, look in LOOKS.items():
+        if look.get('style') != 'glass':
+            continue
+        L = glass_look.full(look)
+        soft, bad = mix(L['face'], L['tint'], L['soft']), []
+        pairs = [('text on ' + b, L['text'], L[b], 4.5) for b in ('face', 'page', 'field')]
+        pairs += [(f'{t} on {b}', L[t], L[b], 4.5) for t in ('sub', 'teal') for b in ('face', 'page')]
+        pairs += [('dim on face', L['dim'], L['face'], 3), ('dim on page', L['dim'], L['page'], 3), ('head on face', L['head'], L['face'], 4.5),
+                  ('button', L['text'], soft, 4.5), ('hot button', L['hot_text'], mix(soft, L['teal'], .22), 4.5),
+                  ('hot menu line', L['hot_text'], mix(L['page'], L['teal'], .30), 4.5), ('picked', L['pick_text'], L['pick'], 4.5),
+                  ('main button', L['do_text'], L['do'][2], 4.5), ('Start', L['start_text'], L['go'][0], 4.0), ('Start low', L['start_text'], L['go'][2], 4.0),
+                  ('close sign', '#ffffff', L['close'][1], 4)]
+        pairs += [('title', L['title_text'], c, 4) for c in L['caption'][1:]] + [('title off', L['title_text_off'], c, 4.5) for c in L['caption_off']]
+        pairs += [('taskbar', L['bar_text'], mix(c, L['bar_on'], L['bar_on_alpha']), 4) for c in L['bar']]
+        bad = [f'{n} {ratio(a, b):.1f}' for n, a, b, need in pairs if ratio(a, b) < need]
+        print(f'{name}:', ', '.join(bad) or 'all fine')
+
+
 def main():
-    look = LOOKS[sys.argv[1]]
+    if sys.argv[1] == 'check':
+        return check()
+    for name in LOOKS if sys.argv[1] == 'all' else sys.argv[1:]:
+        make(LOOKS[name])
+
+
+def make(look):
     top = THEMES / look['folder']
     dest = top / f"{look['file']}.msstyles"
-    for d in ('bitmaps', 'textfiles', 'lang'):
+    for d in ('bitmaps', 'textfiles', 'lang', 'art'):
         (dest / d).mkdir(parents=True, exist_ok=True)
     (top / 'CMakeLists.txt').write_text(f"\nadd_subdirectory({look['file']}.msstyles)\n")
     cm = (SOURCE / 'CMakeLists.txt').read_text().replace('Lautus', look['folder']).replace('lautus', look['file'])
+    cm = cm.replace('if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)\n    add_definitions(-DUSE_PNG_IMAGES)\nendif()',
+                    '# This theme only has .bmp pictures, so USE_PNG_IMAGES stays off')
+    cm = cm.replace('PROPERTIES OBJECT_DEPENDS "${_converted_files}")', 'PROPERTIES OBJECT_DEPENDS "${_converted_files};${ART}")')
+    cm = cm.replace('\nset_source_files_properties(', '\n# the pictures for 125 % and more, see dll/win32/uxtheme/art.c\n'
+                    'file(GLOB ART ${CMAKE_CURRENT_SOURCE_DIR}/art/*.bin)\nset_source_files_properties(', 1)
     (dest / 'CMakeLists.txt').write_text(cm)
     rc = (SOURCE / 'lautus.rc').read_text(encoding='utf-8', errors='surrogateescape')
     rc = rc.replace('"Lautus', f"\"{look['title']}").replace('lautus', look['file'])
     # one set of names in every language
-    rc = re.sub(r'(?s)#ifdef LANGUAGE_.*', '', rc).rstrip() + '\n\n#include "lang/en-US.rc"\n'
+    rc = re.sub(r'(?s)#ifdef LANGUAGE_.*', '', rc).rstrip()
+    rc += '\n\n/* the same pictures for 125 % and more, see dll/win32/uxtheme/art.c */\n'
+    rc += ''.join(f'ART{d} PAWART "art/{d}.bin"\n' for d in SIZES) + '\n#include "lang/en-US.rc"\n'
     (dest / f"{look['file']}.rc").write_text(rc, encoding='utf-8', errors='surrogateescape')
     lang = (SOURCE / 'lang' / 'en-US.rc').read_text().replace('ENGLISH, SUBLANG_ENGLISH_US', 'NEUTRAL, SUBLANG_NEUTRAL')
     for n, s in ((1000, look['title']), (2000, f"PawOS {look['title']}"), (5000, look['title']), (5002, 'Rune Paw'),
@@ -423,9 +611,13 @@ def main():
         lang = re.sub(rf'{n}, ".*"', f'{n}, "{s}"', lang)
     (dest / 'lang' / 'en-US.rc').write_text(lang)
     for f in (SOURCE / 'textfiles').glob('*.INI'):
-        t = f.read_bytes().decode('latin-1').replace('\r\n', '\n')
-        (dest / 'textfiles' / f.name).write_text(style_sheet(look, t), encoding='latin-1')
+        # the glass looks make their bigger letters themselves, all from the normal ones
+        source = f.with_name('NormalNormal.INI') if look.get('style') == 'glass' else f
+        t = source.read_bytes().decode('latin-1').replace('\r\n', '\n')
+        (dest / 'textfiles' / f.name).write_text(style_sheet(look, t, f.stem), encoding='latin-1')
     paint(look, dest / 'bitmaps')
+    packs(look, dest)
 
 
-main()
+if __name__ == '__main__':
+    main()

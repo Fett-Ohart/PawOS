@@ -954,9 +954,22 @@ ActivateTheme(IN PTHEME_SELECTION pSelectedTheme)
     if (pSelectedTheme->ThemeActive)
     {
        CloseThemeFile(hThemeFile);
+       if (SUCCEEDED(hret))
+           SetThemeWallpaper(pSelectedTheme->Theme->ThemeFileName);
     }
 
     return SUCCEEDED(hret);
+}
+
+/* Room between the desktop's icons: 75 pixels, and more when the names below them
+ * have bigger letters. Distances that somebody chose themselves are left alone. */
+static INT
+IconSpacing(const LOGFONTW *plf, INT iPerPixel)
+{
+    HDC hdc = GetDC(NULL);
+    INT iDpi = GetDeviceCaps(hdc, LOGPIXELSY);
+    ReleaseDC(NULL, hdc);
+    return MulDiv(75 + max(0, MulDiv(abs(plf->lfHeight), 96, iDpi) - 13) * iPerPixel, iDpi, 96);
 }
 
 BOOL
@@ -965,6 +978,7 @@ LoadSchemeFromTheme(OUT PCOLOR_SCHEME scheme, IN PTHEME_SELECTION pSelectedTheme
     HTHEMEFILE hThemeFile = 0;
     HRESULT hret;
     HTHEME hTheme;
+    BOOL bAutoSpacing;
     int i;
 
     hret = OpenThemeFile(pSelectedTheme->Theme->ThemeFileName,
@@ -1002,7 +1016,14 @@ LoadSchemeFromTheme(OUT PCOLOR_SCHEME scheme, IN PTHEME_SELECTION pSelectedTheme
     GetThemeSysFont(hTheme, TMT_MENUFONT, &scheme->ncMetrics.lfMenuFont );
     GetThemeSysFont(hTheme, TMT_STATUSFONT, &scheme->ncMetrics.lfStatusFont);
     GetThemeSysFont(hTheme, TMT_MSGBOXFONT, &scheme->ncMetrics.lfMessageFont);
+    bAutoSpacing = scheme->icMetrics.iHorzSpacing == IconSpacing(&scheme->icMetrics.lfFont, 4) &&
+                   scheme->icMetrics.iVertSpacing == IconSpacing(&scheme->icMetrics.lfFont, 3);
     GetThemeSysFont(hTheme, TMT_ICONTITLEFONT, &scheme->icMetrics.lfFont);
+    if (bAutoSpacing)
+    {
+        scheme->icMetrics.iHorzSpacing = IconSpacing(&scheme->icMetrics.lfFont, 4);
+        scheme->icMetrics.iVertSpacing = IconSpacing(&scheme->icMetrics.lfFont, 3);
+    }
 
     scheme->bFlatMenus = GetThemeSysBool(hTheme, TMT_FLATMENUS);
 
@@ -1083,35 +1104,4 @@ cleanup:
     CleanupThemes(pThemes);
 
     return ret;
-}
-
-/* TODO: */
-INT_PTR CALLBACK
-ThemesPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
-{
-    LPNMHDR lpnm;
-
-    switch (uMsg)
-    {
-        case WM_INITDIALOG:
-            break;
-
-        case WM_COMMAND:
-            break;
-
-        case WM_NOTIFY:
-            lpnm = (LPNMHDR)lParam;
-            switch (lpnm->code)
-            {
-                case PSN_APPLY:
-                    SendMessage(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)TEXT(""));
-                    return TRUE;
-            }
-            break;
-
-        case WM_DESTROY:
-            break;
-    }
-
-    return FALSE;
 }

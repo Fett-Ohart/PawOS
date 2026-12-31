@@ -60,9 +60,12 @@ void ThemeDestroyWndData(HWND hWnd)
 
     if (pwndData->hTabBackgroundBrush != NULL)
     {
-        CloseThemeData(GetWindowTheme(hWnd));
-
         DeleteObject(pwndData->hTabBackgroundBrush);
+    }
+
+    if (pwndData->hthemeTab)
+    {
+        CloseThemeData(pwndData->hthemeTab);
     }
 
     if (pwndData->hTabBackgroundBmp != NULL)
@@ -362,6 +365,12 @@ ThemePreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR 
                 pwndData->hTabBackgroundBmp = NULL;
             }
 
+            if (pwndData->hthemeTab)
+            {
+                CloseThemeData(pwndData->hthemeTab);
+                pwndData->hthemeTab = NULL;
+            }
+
             if (pwndData->hthemeWindow)
             {
                 CloseThemeData(pwndData->hthemeWindow);
@@ -382,7 +391,13 @@ ThemePreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR 
         }
         case WM_NCCREATE:
         {
-            PWND_DATA pwndData = ThemeGetWndData(hWnd);
+            PWND_DATA pwndData;
+
+            /* The first text program after logging on: csrss still has the look of the logon screen */
+            if (UXTHEME_InConsoleServer() && !GetParent(hWnd))
+                UXTHEME_LoadTheme(TRUE);
+
+            pwndData = ThemeGetWndData(hWnd);
             if (pwndData == NULL)
                 return 0;
             pwndData->DirtyThemeRegion = TRUE;
@@ -490,6 +505,34 @@ void HackFillStaticBg(HWND hwnd, HDC hdc, HBRUSH* result)
     *result = GetStockObject (NULL_BRUSH);
 }
 
+/* Black (nothing picked) and the theme's text color are ours to change, if they can't be read
+ * on the background: installers paint a white page and leave the text to Windows. */
+static void
+PickReadableTextColor(HDC hdc, HBRUSH hbrBack)
+{
+    COLORREF crText = GetTextColor(hdc), crTheme = GetSysColor(COLOR_WINDOWTEXT);
+    LOGBRUSH LogBrush;
+    INT iBack, iTheme;
+
+    if (crText != RGB(0, 0, 0) && crText != crTheme)
+        return;
+
+    if (hbrBack && GetObjectW(hbrBack, sizeof(LogBrush), &LogBrush) == sizeof(LogBrush) &&
+        LogBrush.lbStyle == BS_SOLID)
+    {
+        iBack = (GetRValue(LogBrush.lbColor) * 299 + GetGValue(LogBrush.lbColor) * 587 +
+                 GetBValue(LogBrush.lbColor) * 114) / 1000;
+        iTheme = (GetRValue(crTheme) * 299 + GetGValue(crTheme) * 587 + GetBValue(crTheme) * 114) / 1000;
+        if (max(iBack, iTheme) - min(iBack, iTheme) < 100)
+        {
+            SetTextColor(hdc, iBack >= 128 ? RGB(0, 0, 0) : RGB(255, 255, 255));
+            return;
+        }
+    }
+
+    SetTextColor(hdc, crTheme);
+}
+
 static LRESULT CALLBACK
 ThemeDlgPreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR ret,PDWORD unknown)
 {
@@ -509,11 +552,12 @@ ThemeDlgPostWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_
             HDC hdc = (HDC)wParam;
             HBRUSH* phbrush = (HBRUSH*)ret;
             HTHEME hTheme;
+            PWND_DATA pwndData;
             WCHAR controlClass[32];
 
             /* An app that didn't pick a text color gets the theme's one */
-            if (IsAppThemed() && GetTextColor(hdc) == RGB(0, 0, 0))
-                SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
+            if (IsAppThemed())
+                PickReadableTextColor(hdc, *phbrush);
 
             if(!IsAppThemed() || !(GetThemeAppProperties() & STAP_ALLOW_NONCLIENT))
                 break;
@@ -531,10 +575,15 @@ ThemeDlgPostWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_
             if (!IsThemeDialogTextureEnabled (hWnd))
                 break;
 
-            hTheme = GetWindowTheme(hWnd);
-            if (!hTheme)
-                hTheme = OpenThemeData(hWnd, L"TAB");
+            /* A handle of our own: the one from GetWindowTheme can be from the theme before */
+            pwndData = ThemeGetWndData(hWnd);
+            if (!pwndData)
+                break;
 
+            if (!pwndData->hthemeTab)
+                pwndData->hthemeTab = OpenThemeData(hWnd, L"TAB");
+
+            hTheme = pwndData->hthemeTab;
             if (!hTheme)
                 break;
 
@@ -736,7 +785,7 @@ ThemeHooksInstall()
         PREGISTER_UAH_WINXP lpfuncxp = (PREGISTER_UAH_WINXP)lpFunc;
         ret = lpfuncxp(hDllInst, ThemeInitApiHook);
     }
-    else if ( osvi.dwMajorVersion == 5 && osvi.dwMinorVersion == 2)
+    else if ( osvi.dwMajorVersion > 5 || osvi.dwMinorVersion == 2) /* PawOS: our user32 takes this form whatever version it reports */
     {
         PREGISTER_UUAH_WIN2003 lpfunc2003 = (PREGISTER_UUAH_WIN2003)lpFunc;
         USERAPIHOOKINFO uah;

@@ -20,6 +20,16 @@ UNICODE_STRING NoDefaultCurrentDirectoryInExePath = RTL_CONSTANT_STRING(L"NoDefa
 UNICODE_STRING BaseWindowsSystemDirectory, BaseWindowsDirectory;
 UNICODE_STRING BaseDefaultPathAppend, BaseDefaultPath, BaseDllDirectory;
 
+/* Set by SetDefaultDllDirectories, and the folders added by AddDllDirectory, newest first */
+static ULONG BaseDefaultDllDirectories;
+static LIST_ENTRY BaseUserDllDirectories = { &BaseUserDllDirectories, &BaseUserDllDirectories };
+
+typedef struct _BASE_USER_DLL_DIRECTORY
+{
+    LIST_ENTRY Links;
+    UNICODE_STRING Path;
+} BASE_USER_DLL_DIRECTORY, *PBASE_USER_DLL_DIRECTORY;
+
 PVOID gpTermsrvGetWindowsDirectoryA;
 PVOID gpTermsrvGetWindowsDirectoryW;
 
@@ -572,6 +582,172 @@ BaseComputeProcessDllPath(IN LPWSTR FullPath,
     return DllPath;
 }
 
+static VOID
+BasepAppendDllDirectory(IN OUT PWCHAR *Current OPTIONAL,
+                        IN OUT PSIZE_T Length,
+                        IN PCWSTR Directory,
+                        IN SIZE_T DirectoryLength)
+{
+    if (!DirectoryLength) return;
+
+    /* The first round only counts, the second one writes */
+    if (*Current)
+    {
+        RtlCopyMemory(*Current, Directory, DirectoryLength * sizeof(WCHAR));
+        *Current += DirectoryLength;
+        *(*Current)++ = L';';
+    }
+    *Length += DirectoryLength + 1;
+}
+
+/*
+ * Computes the search path for the LOAD_LIBRARY_SEARCH_* flags, given to
+ * LoadLibraryEx or earlier to SetDefaultDllDirectories. Unlike the classic path
+ * it holds neither the current directory nor PATH. Without any such flags
+ * *DllPath stays NULL and the classic path is to be used.
+ */
+NTSTATUS
+WINAPI
+BasepComputeDllPathFromFlags(IN PCWSTR DllName,
+                             IN DWORD Flags,
+                             OUT LPWSTR *DllPath)
+{
+    const DWORD SearchFlags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+                              LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+                              LOAD_LIBRARY_SEARCH_USER_DIRS |
+                              LOAD_LIBRARY_SEARCH_SYSTEM32 |
+                              LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+    PWCHAR Buffer = NULL, Current = NULL;
+    PCWSTR Name;
+    PLIST_ENTRY Entry;
+    PBASE_USER_DLL_DIRECTORY UserDirectory;
+    SIZE_T Length, LoadDirLength = 0, AppDirLength = 0;
+    RTL_PATH_TYPE PathType;
+    ULONG Round;
+
+    *DllPath = NULL;
+
+    if (Flags & SearchFlags)
+    {
+        /* The two ways of asking don't mix */
+        if (Flags & LOAD_WITH_ALTERED_SEARCH_PATH) return STATUS_INVALID_PARAMETER;
+    }
+    else if (!(Flags & LOAD_WITH_ALTERED_SEARCH_PATH))
+    {
+        Flags |= BaseDefaultDllDirectories;
+    }
+
+    if (!(Flags & SearchFlags)) return STATUS_SUCCESS;
+
+    if (Flags & LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+    {
+        Flags |= LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+                 LOAD_LIBRARY_SEARCH_USER_DIRS |
+                 LOAD_LIBRARY_SEARCH_SYSTEM32;
+    }
+
+    /* The folder of the DLL itself, which needs a full path */
+    if (Flags & LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR)
+    {
+        PathType = RtlDetermineDosPathNameType_U(DllName);
+        if ((PathType != RtlPathTypeDriveAbsolute) &&
+            (PathType != RtlPathTypeUncAbsolute) &&
+            (PathType != RtlPathTypeLocalDevice))
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        for (Name = DllName; *Name; Name++)
+        {
+            if ((*Name == L'\\') || (*Name == L'/')) LoadDirLength = Name - DllName;
+        }
+
+        /* Keep the separator of a drive's root */
+        if (LoadDirLength == 2) LoadDirLength++;
+    }
+
+    /* The folder of the program */
+    if (Flags & LOAD_LIBRARY_SEARCH_APPLICATION_DIR)
+    {
+        if (!BasepExeLdrEntry)
+        {
+            LdrEnumerateLoadedModules(0,
+                                      BasepLocateExeLdrEntry,
+                                      NtCurrentPeb()->ImageBaseAddress);
+        }
+
+        if (BasepExeLdrEntry)
+        {
+            Name = BasepEndOfDirName(BasepExeLdrEntry->FullDllName.Buffer);
+            if (Name) AppDirLength = Name - BasepExeLdrEntry->FullDllName.Buffer;
+        }
+    }
+
+    RtlEnterCriticalSection(&BaseDllDirectoryLock);
+
+    for (Round = 0; Round < 2; Round++)
+    {
+        Length = 0;
+
+        BasepAppendDllDirectory(&Current, &Length, DllName, LoadDirLength);
+
+        if (AppDirLength)
+        {
+            BasepAppendDllDirectory(&Current,
+                                    &Length,
+                                    BasepExeLdrEntry->FullDllName.Buffer,
+                                    AppDirLength);
+        }
+
+        if (Flags & LOAD_LIBRARY_SEARCH_USER_DIRS)
+        {
+            for (Entry = BaseUserDllDirectories.Flink;
+                 Entry != &BaseUserDllDirectories;
+                 Entry = Entry->Flink)
+            {
+                UserDirectory = CONTAINING_RECORD(Entry, BASE_USER_DLL_DIRECTORY, Links);
+                BasepAppendDllDirectory(&Current,
+                                        &Length,
+                                        UserDirectory->Path.Buffer,
+                                        UserDirectory->Path.Length / sizeof(WCHAR));
+            }
+
+            BasepAppendDllDirectory(&Current,
+                                    &Length,
+                                    BaseDllDirectory.Buffer,
+                                    BaseDllDirectory.Length / sizeof(WCHAR));
+        }
+
+        if (Flags & LOAD_LIBRARY_SEARCH_SYSTEM32)
+        {
+            BasepAppendDllDirectory(&Current,
+                                    &Length,
+                                    BaseWindowsSystemDirectory.Buffer,
+                                    BaseWindowsSystemDirectory.Length / sizeof(WCHAR));
+        }
+
+        if (Round == 0)
+        {
+            Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, (Length + 1) * sizeof(WCHAR));
+            if (!Buffer)
+            {
+                RtlLeaveCriticalSection(&BaseDllDirectoryLock);
+                return STATUS_NO_MEMORY;
+            }
+            Current = Buffer;
+        }
+    }
+
+    RtlLeaveCriticalSection(&BaseDllDirectoryLock);
+
+    /* No separator at the end */
+    if (Length) Current--;
+    *Current = UNICODE_NULL;
+
+    *DllPath = Buffer;
+    return STATUS_SUCCESS;
+}
+
 BOOLEAN
 WINAPI
 CheckForSameCurdir(IN PUNICODE_STRING DirName)
@@ -849,6 +1025,94 @@ BasepIsCurDirAllowedForPlainExeNames(VOID)
 }
 
 /* PUBLIC FUNCTIONS ***********************************************************/
+
+/*
+ * @implemented
+ */
+DLL_DIRECTORY_COOKIE
+WINAPI
+AddDllDirectory(IN PCWSTR NewDirectory)
+{
+    PBASE_USER_DLL_DIRECTORY Directory;
+
+    if (!NewDirectory || !*NewDirectory)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    if (RtlDetermineDosPathNameType_U(NewDirectory) == RtlPathTypeRelative)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    Directory = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(*Directory));
+    if (!Directory)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+
+    if (!RtlCreateUnicodeString(&Directory->Path, NewDirectory))
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Directory);
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+
+    RtlEnterCriticalSection(&BaseDllDirectoryLock);
+    InsertHeadList(&BaseUserDllDirectories, &Directory->Links);
+    RtlLeaveCriticalSection(&BaseDllDirectoryLock);
+
+    return (DLL_DIRECTORY_COOKIE)Directory;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+RemoveDllDirectory(IN DLL_DIRECTORY_COOKIE Cookie)
+{
+    PBASE_USER_DLL_DIRECTORY Directory = (PBASE_USER_DLL_DIRECTORY)Cookie;
+
+    if (!Directory)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    RtlEnterCriticalSection(&BaseDllDirectoryLock);
+    RemoveEntryList(&Directory->Links);
+    RtlLeaveCriticalSection(&BaseDllDirectoryLock);
+
+    RtlFreeUnicodeString(&Directory->Path);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Directory);
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+SetDefaultDllDirectories(IN DWORD DirectoryFlags)
+{
+    const DWORD ValidFlags = LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+                             LOAD_LIBRARY_SEARCH_USER_DIRS |
+                             LOAD_LIBRARY_SEARCH_SYSTEM32 |
+                             LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+
+    if (!DirectoryFlags || (DirectoryFlags & ~ValidFlags))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    BaseDefaultDllDirectories = DirectoryFlags;
+    return TRUE;
+}
 
 /*
  * @implemented
@@ -2431,35 +2695,122 @@ GetSystemWindowsDirectoryW(OUT LPWSTR lpBuffer,
     return ReturnLength / sizeof(WCHAR);
 }
 
+#if defined(_WIN64) || defined(BUILD_WOW6432)
 /*
- * @unimplemented
+ * The WoW64 system directory is "SysWOW64" in the Windows directory.
+ * The caller frees the buffer with RtlFreeUnicodeString.
+ */
+static
+NTSTATUS
+BasepGetWow64Directory(OUT PUNICODE_STRING Wow64Directory)
+{
+    static const UNICODE_STRING SysWow64 = RTL_CONSTANT_STRING(L"\\SysWOW64");
+    ULONG MaximumLength;
+
+    MaximumLength = BaseWindowsDirectory.Length + SysWow64.Length + sizeof(UNICODE_NULL);
+    if (MaximumLength > UNICODE_STRING_MAX_BYTES)
+        return STATUS_NAME_TOO_LONG;
+
+    Wow64Directory->Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, MaximumLength);
+    if (!Wow64Directory->Buffer)
+        return STATUS_NO_MEMORY;
+    Wow64Directory->Length = 0;
+    Wow64Directory->MaximumLength = (USHORT)MaximumLength;
+
+    RtlCopyUnicodeString(Wow64Directory, &BaseWindowsDirectory);
+    RtlAppendUnicodeStringToString(Wow64Directory, &SysWow64);
+    Wow64Directory->Buffer[Wow64Directory->Length / sizeof(WCHAR)] = UNICODE_NULL;
+    return STATUS_SUCCESS;
+}
+#endif
+
+/*
+ * @implemented
  */
 UINT
 WINAPI
 GetSystemWow64DirectoryW(OUT LPWSTR lpBuffer,
                          IN UINT uSize)
 {
-#ifdef _WIN64
-    UNIMPLEMENTED;
-    return 0;
+#if defined(_WIN64) || defined(BUILD_WOW6432)
+    UNICODE_STRING Wow64Directory;
+    NTSTATUS Status;
+    UINT Length;
+
+    Status = BasepGetWow64Directory(&Wow64Directory);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return 0;
+    }
+
+    /* Like GetSystemDirectoryW: the size with the terminator when too small */
+    Length = Wow64Directory.Length / sizeof(WCHAR);
+    if (uSize > Length)
+    {
+        RtlCopyMemory(lpBuffer, Wow64Directory.Buffer, Wow64Directory.Length + sizeof(UNICODE_NULL));
+    }
+    else
+    {
+        Length++;
+    }
+
+    RtlFreeUnicodeString(&Wow64Directory);
+    return Length;
 #else
+    /* There is no WoW64 on a 32-bit system */
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return 0;
 #endif
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 UINT
 WINAPI
 GetSystemWow64DirectoryA(OUT LPSTR lpBuffer,
                          IN UINT uSize)
 {
-#ifdef _WIN64
-    UNIMPLEMENTED;
-    return 0;
+#if defined(_WIN64) || defined(BUILD_WOW6432)
+    UNICODE_STRING Wow64Directory;
+    ANSI_STRING AnsiString;
+    NTSTATUS Status;
+    ULONG AnsiLength;
+    UINT Result;
+
+    Status = BasepGetWow64Directory(&Wow64Directory);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return 0;
+    }
+
+    /* The size with the terminator */
+    AnsiLength = BasepUnicodeStringTo8BitSize(&Wow64Directory);
+    if (uSize < AnsiLength)
+    {
+        Result = AnsiLength;
+    }
+    else
+    {
+        RtlInitEmptyAnsiString(&AnsiString, lpBuffer, (USHORT)min(uSize, MAXUSHORT));
+        Status = BasepUnicodeStringTo8BitString(&AnsiString, &Wow64Directory, FALSE);
+        if (NT_SUCCESS(Status))
+        {
+            Result = AnsiString.Length;
+        }
+        else
+        {
+            BaseSetLastNTError(Status);
+            Result = 0;
+        }
+    }
+
+    RtlFreeUnicodeString(&Wow64Directory);
+    return Result;
 #else
+    /* There is no WoW64 on a 32-bit system */
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return 0;
 #endif

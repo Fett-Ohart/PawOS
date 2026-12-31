@@ -61,6 +61,7 @@
 #include "CProgressDialog.h"
 #include "CUserAssist.h"
 #include "browseui.h"
+#include <reactos/pawstrip.h>
 #include <stdio.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(browseui);

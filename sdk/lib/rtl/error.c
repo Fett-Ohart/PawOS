@@ -32,7 +32,7 @@ struct error_table
     const DWORD *table;
 };
 
-static const struct error_table error_table[20];
+static const struct error_table error_table[21];
 
 /**************************************************************************
  *           RtlNtStatusToDosErrorNoTeb (NTDLL.@)
@@ -71,6 +71,8 @@ RtlNtStatusToDosErrorNoTeb(IN NTSTATUS Status)
     }
 
     /* now some special cases */
+    if (Status == STATUS_VIRUS_INFECTED) return ERROR_VIRUS_INFECTED;
+    if (Status == STATUS_VIRUS_DELETED) return ERROR_VIRUS_DELETED;
     if (HIWORD(Status) == 0xc001) return LOWORD(Status);
     if (HIWORD(Status) == 0x8007) return LOWORD(Status);
 
@@ -313,7 +315,7 @@ static const DWORD table_400200af[1] =
    RPC_S_SEND_INCOMPLETE                   /* 400200af (RPC_NT_SEND_INCOMPLETE) */
 };
 
-static const DWORD table_80000001[39] =
+static const DWORD table_80000001[51] =
 {
    STATUS_GUARD_PAGE_VIOLATION,            /* 80000001 (STATUS_GUARD_PAGE_VIOLATION) */
    ERROR_NOACCESS,                         /* 80000002 (STATUS_DATATYPE_MISALIGNMENT) */
@@ -353,7 +355,19 @@ static const DWORD table_80000001[39] =
    0,                                      /* 80000024 (STATUS_SERVER_HAS_OPEN_HANDLES) */
    ERROR_ACTIVE_CONNECTIONS,               /* 80000025 (STATUS_ALREADY_DISCONNECTED) */
    0,                                      /* 80000026 (STATUS_LONGJUMP) */
-   ERROR_CLEANER_CARTRIDGE_INSTALLED       /* 80000027 (STATUS_CLEANER_CARTRIDGE_INSTALLED) */
+   ERROR_CLEANER_CARTRIDGE_INSTALLED,      /* 80000027 (STATUS_CLEANER_CARTRIDGE_INSTALLED) */
+   ERROR_PLUGPLAY_QUERY_VETOED,            /* 80000028 (STATUS_PLUGPLAY_QUERY_VETOED) */
+   ERROR_UNWIND_CONSOLIDATE,               /* 80000029 (STATUS_UNWIND_CONSOLIDATE) */
+   ERROR_REGISTRY_HIVE_RECOVERED,          /* 8000002a (STATUS_REGISTRY_HIVE_RECOVERED) */
+   ERROR_DLL_MIGHT_BE_INSECURE,            /* 8000002b (STATUS_DLL_MIGHT_BE_INSECURE) */
+   ERROR_DLL_MIGHT_BE_INCOMPATIBLE,        /* 8000002c (STATUS_DLL_MIGHT_BE_INCOMPATIBLE) */
+   ERROR_STOPPED_ON_SYMLINK,               /* 8000002d (STATUS_STOPPED_ON_SYMLINK) */
+   ERROR_CANNOT_GRANT_REQUESTED_OPLOCK,    /* 8000002e (STATUS_CANNOT_GRANT_REQUESTED_OPLOCK) */
+   ERROR_NO_ACE_CONDITION,                 /* 8000002f (STATUS_NO_ACE_CONDITION) */
+   ERROR_DEVICE_SUPPORT_IN_PROGRESS,       /* 80000030 (STATUS_DEVICE_SUPPORT_IN_PROGRESS) */
+   STG_S_POWER_CYCLE_REQUIRED,             /* 80000031 (STATUS_DEVICE_POWER_CYCLE_REQUIRED) */
+   ERROR_NO_WORK_DONE,                     /* 80000032 (STATUS_NO_WORK_DONE) */
+   ERROR_RETURN_ADDRESS_HIJACK_ATTEMPT     /* 80000033 (STATUS_RETURN_ADDRESS_HIJACK_ATTEMPT) */
 };
 
 static const DWORD table_80000288[2] =
@@ -873,6 +887,11 @@ static const DWORD table_c0000001[411] =
    ERROR_NOLOGON_WORKSTATION_TRUST_ACCOUNT,/* c0000199 (STATUS_NOLOGON_WORKSTATION_TRUST_ACCOUNT) */
    ERROR_NOLOGON_SERVER_TRUST_ACCOUNT,     /* c000019a (STATUS_NOLOGON_SERVER_TRUST_ACCOUNT) */
    ERROR_DOMAIN_TRUST_INCONSISTENT         /* c000019b (STATUS_DOMAIN_TRUST_INCONSISTENT) */
+};
+
+static const DWORD table_c00001ac[1] =
+{
+   ERROR_NOT_SAME_OBJECT                   /* c00001ac (STATUS_NOT_SAME_OBJECT) */
 };
 
 static const DWORD table_c0000202[396] =
@@ -1548,6 +1567,7 @@ static const struct error_table error_table[] =
     { 0x80096004, 0x80096005, table_80096004 },
     { 0x80130001, 0x80130006, table_80130001 },
     { 0xc0000001, 0xc000019c, table_c0000001 },
+    { 0xc00001ac, 0xc00001ad, table_c00001ac },
     { 0xc0000202, 0xc000038e, table_c0000202 },
     { 0xc0020001, 0xc0020064, table_c0020001 },
     { 0xc0030001, 0xc003000d, table_c0030001 },

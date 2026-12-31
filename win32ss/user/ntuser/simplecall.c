@@ -27,7 +27,7 @@ co_IntRegisterLogonProcess(HANDLE ProcessId, BOOL Register)
         return FALSE;
     }
 
-    ProcessId = Process->UniqueProcessId;
+    ProcessId = PsGetProcessId(Process);
 
     ObDereferenceObject(Process);
 
@@ -421,7 +421,7 @@ NtUserCallOneParam(
             break;
 
         case ONEPARAM_ROUTINE_MESSAGEBEEP:
-            /* TODO: Implement sound sentry */
+            AccessSoundSentry();
             Result = UserPostMessage(hwndSAS, WM_LOGONNOTIFY, LN_MESSAGE_BEEP, Param);
            break;
 
@@ -760,15 +760,28 @@ NtUserCallHwnd(
         }
 
         case HWND_ROUTINE_REGISTERSHELLHOOKWINDOW:
+        {
+            BOOL Ret = FALSE;
+
+            /* Notifications are sent to all windows of the list under the lock */
+            UserEnterExclusive();
             if (IntIsWindow(hWnd))
-                return IntRegisterShellHookWindow(hWnd);
-            return FALSE;
-            break;
+                Ret = IntRegisterShellHookWindow(hWnd);
+            UserLeave();
+            return Ret;
+        }
 
         case HWND_ROUTINE_DEREGISTERSHELLHOOKWINDOW:
+        {
+            BOOL Ret = FALSE;
+
+            /* Notifications are sent to all windows of the list under the lock */
+            UserEnterExclusive();
             if (IntIsWindow(hWnd))
-                return IntDeRegisterShellHookWindow(hWnd);
-            return FALSE;
+                Ret = IntDeRegisterShellHookWindow(hWnd);
+            UserLeave();
+            return Ret;
+        }
 
         case HWND_ROUTINE_SETMSGBOX:
         {

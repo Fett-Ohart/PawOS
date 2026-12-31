@@ -391,7 +391,7 @@ CreateListView(PMAIN_WND_INFO Info)
     for (n = 0; n < sizeof(Columns) / sizeof(Columns[0]); n++)
     {
         lvc.iSubItem = Columns[n].iSubItem;
-        lvc.cx = Columns[n].cx;
+        lvc.cx = PawStrip_Scale(Columns[n].cx);
 
         LoadStringW(hInstance,
                     Columns[n].idsText,

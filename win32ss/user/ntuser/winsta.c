@@ -53,30 +53,48 @@ UserCreateWinstaDirectory(VOID)
 {
     NTSTATUS Status;
     ULONG SessionId;
+    HANDLE hWindowsDir;
+    UNICODE_STRING WindowsDir;
     OBJECT_ATTRIBUTES ObjectAttributes;
     WCHAR wstrWindowStationsDir[MAX_PATH];
 
     /* Create the WindowStations directory and cache its path for later use */
     SessionId = PsGetCurrentProcessSessionId(); // gSessionId
-    if (SessionId == 0)
-    {
-        if (!RtlCreateUnicodeString(&gustrWindowStationsDir, WINSTA_OBJ_DIR))
-            return STATUS_INSUFFICIENT_RESOURCES;
-    }
-    else
-    {
-        Status = RtlStringCbPrintfW(wstrWindowStationsDir,
-                                    sizeof(wstrWindowStationsDir),
-                                    L"%ws\\%lu%ws",
-                                    SESSION_DIR,
-                                    SessionId,
-                                    WINSTA_OBJ_DIR);
-        if (!NT_SUCCESS(Status))
-            return Status;
+    Status = RtlStringCbPrintfW(wstrWindowStationsDir,
+                                sizeof(wstrWindowStationsDir),
+                                L"%ws\\%lu\\Windows",
+                                SESSION_DIR,
+                                SessionId);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
-        if (!RtlCreateUnicodeString(&gustrWindowStationsDir, wstrWindowStationsDir))
-            return STATUS_INSUFFICIENT_RESOURCES;
+    RtlInitUnicodeString(&WindowsDir, wstrWindowStationsDir);
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &WindowsDir,
+                               OBJ_KERNEL_HANDLE | OBJ_OPENIF | OBJ_PERMANENT,
+                               NULL,
+                               NULL);
+    Status = ZwCreateDirectoryObject(&hWindowsDir,
+                                     DIRECTORY_CREATE_SUBDIRECTORY,
+                                     &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("Could not create %wZ directory (Status 0x%X)\n", &WindowsDir, Status);
+        return Status;
     }
+    ZwClose(hWindowsDir);
+
+    Status = RtlStringCbPrintfW(wstrWindowStationsDir,
+                                sizeof(wstrWindowStationsDir),
+                                L"%ws\\%lu%ws",
+                                SESSION_DIR,
+                                SessionId,
+                                WINSTA_OBJ_DIR);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (!RtlCreateUnicodeString(&gustrWindowStationsDir, wstrWindowStationsDir))
+        return STATUS_INSUFFICIENT_RESOURCES;
 
     InitializeObjectAttributes(&ObjectAttributes,
                                &gustrWindowStationsDir,
@@ -311,6 +329,10 @@ co_IntInitializeDesktopGraphics(VOID)
 
     NtGdiSelectFont(hSystemBM, NtGdiGetStockObject(SYSTEM_FONT));
     GreSetDCOwner(hSystemBM, GDI_OBJ_HMGR_PUBLIC);
+
+    /* Only now it's known what the screen is like: pick the scale, and all sizes with it */
+    if (UserUpdateSystemDpi())
+        SpiUpdatePerUserSystemParameters();
 
     /* Update the system metrics */
     InitMetrics();
@@ -738,8 +760,7 @@ IntCreateWindowStation(
 
     if (InputWindowStation == NULL)
     {
-        ERR("Initializing input window station\n");
-
+        TRACE("Initializing input window station\n");
         /* Only Winlogon can create the interactive window station */
         ASSERT(gpidLogon == PsGetCurrentProcessId());
 
@@ -2170,8 +2191,16 @@ NtUserBuildNameList(
 {
     /* The WindowStation name list and desktop name list are build in completely
        different ways. Call the appropriate function */
-    return NULL == hWindowStation ? BuildWindowStationNameList(dwSize, lpBuffer, pRequiredSize) :
-           BuildDesktopNameList(hWindowStation, dwSize, lpBuffer, pRequiredSize);
+    NTSTATUS Status;
+
+    if (hWindowStation == NULL)
+        return BuildWindowStationNameList(dwSize, lpBuffer, pRequiredSize);
+
+    /* The list of desktops changes under this lock */
+    UserEnterShared();
+    Status = BuildDesktopNameList(hWindowStation, dwSize, lpBuffer, pRequiredSize);
+    UserLeave();
+    return Status;
 }
 
 /*

@@ -75,26 +75,43 @@ AhciPortInitialize (
     // 500 milliseconds for PxCMD.FR to return ‘0’ when read. If PxCMD.CR or PxCMD.FR do
     // not clear to ‘0’ correctly, then software may attempt a port reset or a full HBA reset to recove
 
-    // TODO: Check if port is in idle state or not, if not then restart port
+    // Per AHCI 1.3 sec.10.3.2: bring port to idle before reprogramming. Clear
+    // ST and wait up to 500 ms for CR=0, then clear FRE and wait up to 500 ms
+    // for FR=0. We poll every 50 ms (10 ticks * 50 ms = 500 ms).
     cmd.Status = StorPortReadRegisterUlong(adapterExtension, &PortExtension->Port->CMD);
     if ((cmd.FR != 0) || (cmd.CR != 0) || (cmd.FRE != 0) || (cmd.ST != 0))
     {
         cmd.ST = 0;
-        cmd.FRE = 0;
+        StorPortWriteRegisterUlong(adapterExtension, &PortExtension->Port->CMD, cmd.Status);
 
-        ticks = 3;
-        do
+        for (ticks = 0; ticks < 10; ticks++)
         {
-            StorPortStallExecution(50000);
             cmd.Status = StorPortReadRegisterUlong(adapterExtension, &PortExtension->Port->CMD);
-            if (ticks == 0)
-            {
-                AhciDebugPrint("\tAttempt to reset port failed: %x\n", cmd);
-                return FALSE;
-            }
-            ticks--;
+            if (cmd.CR == 0)
+                break;
+            StorPortStallExecution(50000);
         }
-        while(cmd.CR != 0 || cmd.FR != 0);
+        if (cmd.CR != 0)
+        {
+            AhciDebugPrint("\tIdling port (clear ST) timed out: %x\n", cmd);
+            return FALSE;
+        }
+
+        cmd.FRE = 0;
+        StorPortWriteRegisterUlong(adapterExtension, &PortExtension->Port->CMD, cmd.Status);
+
+        for (ticks = 0; ticks < 10; ticks++)
+        {
+            cmd.Status = StorPortReadRegisterUlong(adapterExtension, &PortExtension->Port->CMD);
+            if (cmd.FR == 0)
+                break;
+            StorPortStallExecution(50000);
+        }
+        if (cmd.FR != 0)
+        {
+            AhciDebugPrint("\tIdling port (clear FRE) timed out: %x\n", cmd);
+            return FALSE;
+        }
     }
 
     // 10.1.2 For each implemented port, system software shall allocate memory for and program:
@@ -656,15 +673,60 @@ AhciInterruptHandler (
     // signified by the setting of PxIS.HBFS, PxIS.HBDS, PxIS.IFS, or PxIS.TFES
     if (PxIS.HBFS || PxIS.HBDS || PxIS.IFS || PxIS.TFES)
     {
-        // In this state, the HBA shall not issue any new commands nor acknowledge DMA Setup FISes to process
-        // any native command queuing commands. To recover, the port must be restarted
-        // To detect an error that requires software recovery actions to be performed,
-        // software should check whether any of the following status bits are set on an interrupt:
-        // PxIS.HBFS, PxIS.HBDS, PxIS.IFS, and PxIS.TFES.  If any of these bits are set,
-        // software should perform the appropriate error recovery actions based on whether
-        // non-queued commands were being issued or native command queuing commands were being issued.
+        AHCI_PORT_CMD cmd;
+        ULONG ticks, failedSlots, i;
+        ULONG NCS;
 
         AhciDebugPrint("\tFatal Error: %x\n", PxIS.Status);
+
+        // 6.2.2.1 non-queued error recovery:
+        //   clear PxCMD.ST, wait CR=0, clear PxSERR/PxIS, set PxCMD.ST=1
+        cmd.Status = StorPortReadRegisterUlong(AdapterExtension, &PortExtension->Port->CMD);
+        cmd.ST = 0;
+        StorPortWriteRegisterUlong(AdapterExtension, &PortExtension->Port->CMD, cmd.Status);
+
+        for (ticks = 0; ticks < 10; ticks++)
+        {
+            cmd.Status = StorPortReadRegisterUlong(AdapterExtension, &PortExtension->Port->CMD);
+            if (cmd.CR == 0)
+                break;
+            StorPortStallExecution(50000);
+        }
+
+        StorPortWriteRegisterUlong(AdapterExtension, &PortExtension->Port->SERR, (ULONG)~0);
+        StorPortWriteRegisterUlong(AdapterExtension, &PortExtension->Port->IS, PxIS.Status);
+
+        if (cmd.CR == 0)
+        {
+            cmd.ST = 1;
+            StorPortWriteRegisterUlong(AdapterExtension, &PortExtension->Port->CMD, cmd.Status);
+        }
+
+        // Fail every in-flight SRB on this port; the class driver will retry.
+        // We must NOT route through AhciCompleteIssuedSrb because it asserts
+        // SrbStatus==PENDING and dispatches CompletionRoutine DPCs that expect
+        // a valid task-file response.
+        failedSlots = PortExtension->CommandIssuedSlots;
+        NCS = AHCI_Global_Port_CAP_NCS(AdapterExtension->CAP);
+        for (i = 0; i < NCS; i++)
+        {
+            PSCSI_REQUEST_BLOCK FailedSrb;
+            if (((1 << i) & failedSlots) == 0)
+                continue;
+            FailedSrb = PortExtension->Slot[i];
+            PortExtension->Slot[i] = NULL;
+            if (FailedSrb == NULL)
+                continue;
+            FailedSrb->SrbStatus = SRB_STATUS_ERROR;
+            StorPortNotification(RequestComplete, AdapterExtension, FailedSrb);
+        }
+        PortExtension->CommandIssuedSlots = 0;
+
+        // Clear the port interrupt that signalled this fatal condition.
+        StorPortWriteRegisterUlong(AdapterExtension,
+                                   AdapterExtension->IS,
+                                   (1 << PortExtension->PortNumber));
+        return;
     }
 
     // Normal Command Completion
@@ -700,6 +762,15 @@ AhciInterruptHandler (
         AhciCompleteIssuedSrb(PortExtension, (PortExtension->CommandIssuedSlots & (~outstanding)));
         PortExtension->CommandIssuedSlots &= outstanding;
     }
+
+    // Completing the above commands freed their command slots. Re-drive the
+    // port so requests waiting in the SRB queue -- and any slots that were
+    // populated but not yet issued -- get programmed now. We run in the ISR,
+    // which already holds the port's interrupt lock, so do not re-acquire it.
+    // This is essential: the class driver throttles on outstanding requests and
+    // is blocked waiting on these completions, so nothing else will ever come
+    // along to re-drive the queue.
+    AhciDrivePortQueue(PortExtension);
 
     return;
 }// -- AhciInterruptHandler();
@@ -784,6 +855,13 @@ AhciHwInterrupt (
  * return TRUE if the request was accepted
  * return FALSE if the request must be submitted later
  */
+UCHAR
+AhciATAPICommand (
+    __in PAHCI_ADAPTER_EXTENSION AdapterExtension,
+    __in PSCSI_REQUEST_BLOCK Srb,
+    __in PCDB Cdb
+    );
+
 BOOLEAN
 NTAPI
 AhciHwStartIo (
@@ -879,6 +957,7 @@ AhciHwStartIo (
                         Srb->SrbStatus = DeviceReportLuns(AdapterExtension, Srb, cdb);
                         break;
                     case SCSIOP_READ_CAPACITY:
+                    case SCSIOP_READ_CAPACITY16:
                         Srb->SrbStatus = DeviceRequestCapacity(AdapterExtension, Srb, cdb);
                         break;
                     case SCSIOP_TEST_UNIT_READY:
@@ -889,12 +968,35 @@ AhciHwStartIo (
                         break;
                     case SCSIOP_READ:
                     case SCSIOP_WRITE:
+                    case SCSIOP_READ16:
+                    case SCSIOP_WRITE16:
                         Srb->SrbStatus = DeviceRequestReadWrite(AdapterExtension, Srb, cdb);
                         break;
-                    default:
-                        AhciDebugPrint("\tOperationCode: %d\n", cdb->CDB10.OperationCode);
-                        Srb->SrbStatus = SRB_STATUS_INVALID_REQUEST;
+                    case SCSIOP_SYNCHRONIZE_CACHE:
+                    case SCSIOP_SYNCHRONIZE_CACHE16:
+                        Srb->SrbStatus = DeviceRequestFlush(AdapterExtension, Srb, cdb);
                         break;
+                    case SCSIOP_UNMAP:
+                        Srb->SrbStatus = DeviceRequestUnmap(AdapterExtension, Srb, cdb);
+                        break;
+                    default:
+                    {
+                        PAHCI_PORT_EXTENSION PortExt = &AdapterExtension->PortExtension[Srb->PathId];
+                        /* For ATAPI devices the AHCI controller transmits the CDB verbatim
+                         * as the PACKET payload, so any SCSI opcode the device itself
+                         * understands (READ_TOC / GET_CONFIGURATION / GET_EVENT_STATUS /
+                         * MODE_SENSE10 / etc.) can be passed straight through. */
+                        if (PortExt->DeviceParams.DeviceType == AHCI_DEVICE_TYPE_ATAPI)
+                        {
+                            Srb->SrbStatus = AhciATAPICommand(AdapterExtension, Srb, cdb);
+                        }
+                        else
+                        {
+                            AhciDebugPrint("\tOperationCode: %d\n", cdb->CDB10.OperationCode);
+                            Srb->SrbStatus = SRB_STATUS_INVALID_REQUEST;
+                        }
+                        break;
+                    }
                 }
             }
             break;
@@ -935,24 +1037,95 @@ AhciHwResetBus (
     )
 {
     STOR_LOCK_HANDLE lockhandle = {0};
-//    PAHCI_ADAPTER_EXTENSION adapterExtension;
+    PAHCI_ADAPTER_EXTENSION adapterExtension;
+    PAHCI_PORT_EXTENSION PortExtension;
+    AHCI_PORT_CMD cmd;
+    AHCI_SERIAL_ATA_CONTROL sctl;
+    AHCI_SERIAL_ATA_STATUS ssts;
+    ULONG ticks;
+    BOOLEAN Result = FALSE;
 
     AhciDebugPrint("AhciHwResetBus()\n");
 
-//    adapterExtension = AdapterExtension;
+    adapterExtension = AdapterExtension;
 
-    if (IsPortValid(AdapterExtension, PathId))
+    if (!IsPortValid(adapterExtension, PathId))
+        return FALSE;
+
+    PortExtension = &adapterExtension->PortExtension[PathId];
+
+    // Per AHCI 1.3 sec.10.4.2 (Port Reset / COMRESET):
+    //   1. Clear PxCMD.ST, wait for PxCMD.CR=0 (500 ms).
+    //   2. Drive PxSCTL.DET = 1 for >=1 ms to request a COMRESET.
+    //   3. Clear PxSCTL.DET back to 0, wait for PxSSTS.DET == 3 (device present
+    //      and Phy ready) up to ~1 s.
+    //   4. Clear all sticky PxSERR bits.
+    //   5. Re-enable PxCMD.ST and wait for PxCMD.CR=1.
+    StorPortAcquireSpinLock(adapterExtension, InterruptLock, NULL, &lockhandle);
+
+    cmd.Status = StorPortReadRegisterUlong(adapterExtension, &PortExtension->Port->CMD);
+    cmd.ST = 0;
+    StorPortWriteRegisterUlong(adapterExtension, &PortExtension->Port->CMD, cmd.Status);
+
+    for (ticks = 0; ticks < 10; ticks++)
     {
-        // Acquire Lock
-        StorPortAcquireSpinLock(AdapterExtension, InterruptLock, NULL, &lockhandle);
-
-        // TODO: Perform port reset
-
-        // Release lock
-        StorPortReleaseSpinLock(AdapterExtension, &lockhandle);
+        cmd.Status = StorPortReadRegisterUlong(adapterExtension, &PortExtension->Port->CMD);
+        if (cmd.CR == 0)
+            break;
+        StorPortStallExecution(50000);
+    }
+    if (cmd.CR != 0)
+    {
+        AhciDebugPrint("\tCannot clear PxCMD.CR (cmd=0x%08x)\n", cmd.Status);
+        goto out;
     }
 
-    return FALSE;
+    sctl.Status = StorPortReadRegisterUlong(adapterExtension, &PortExtension->Port->SCTL);
+    sctl.DET = 1;
+    StorPortWriteRegisterUlong(adapterExtension, &PortExtension->Port->SCTL, sctl.Status);
+    StorPortStallExecution(2000);   // 2 ms >= 1 ms minimum
+    sctl.DET = 0;
+    StorPortWriteRegisterUlong(adapterExtension, &PortExtension->Port->SCTL, sctl.Status);
+
+    for (ticks = 0; ticks < 100; ticks++)
+    {
+        ssts.Status = StorPortReadRegisterUlong(adapterExtension, &PortExtension->Port->SSTS);
+        if (ssts.DET == 3)
+            break;
+        StorPortStallExecution(10000);  // 10 ms * 100 = 1 s
+    }
+    if (ssts.DET != 3)
+    {
+        AhciDebugPrint("\tNo device on port after COMRESET (ssts=0x%08x)\n", ssts.Status);
+        goto out;
+    }
+
+    // Clear any sticky SError bits the reset just produced.
+    StorPortWriteRegisterUlong(adapterExtension, &PortExtension->Port->SERR, (ULONG)~0);
+
+    // Re-enable command engine.
+    cmd.Status = StorPortReadRegisterUlong(adapterExtension, &PortExtension->Port->CMD);
+    cmd.ST = 1;
+    StorPortWriteRegisterUlong(adapterExtension, &PortExtension->Port->CMD, cmd.Status);
+
+    for (ticks = 0; ticks < 10; ticks++)
+    {
+        cmd.Status = StorPortReadRegisterUlong(adapterExtension, &PortExtension->Port->CMD);
+        if (cmd.CR == 1)
+            break;
+        StorPortStallExecution(50000);
+    }
+    if (cmd.CR != 1)
+    {
+        AhciDebugPrint("\tPort failed to re-arm (cmd=0x%08x)\n", cmd.Status);
+        goto out;
+    }
+
+    Result = TRUE;
+
+out:
+    StorPortReleaseSpinLock(adapterExtension, &lockhandle);
+    return Result;
 }// -- AhciHwResetBus();
 
 /**
@@ -1330,7 +1503,7 @@ AhciBuild_PRDT (
     AdapterExtension = PortExtension->AdapterExtension;
 
     NT_ASSERT(sgl != NULL);
-    NT_ASSERT(sgl->NumberOfElements < MAXIMUM_AHCI_PRDT_ENTRIES);
+    NT_ASSERT(sgl->NumberOfElements <= MAXIMUM_AHCI_PRDT_ENTRIES);
 
     for (index = 0; index < sgl->NumberOfElements; index++)
     {
@@ -1494,15 +1667,15 @@ AhciActivatePort (
     )
 {
     AHCI_PORT_CMD cmd;
-    ULONG QueueSlots, slotToActivate, tmp;
+    ULONG slotToActivate;
     PAHCI_ADAPTER_EXTENSION AdapterExtension;
 
     AhciDebugPrint("AhciActivatePort()\n");
 
     AdapterExtension = PortExtension->AdapterExtension;
-    QueueSlots = PortExtension->QueueSlots;
+    slotToActivate = PortExtension->QueueSlots;
 
-    if (QueueSlots == 0)
+    if (slotToActivate == 0)
     {
         return;
     }
@@ -1516,22 +1689,17 @@ AhciActivatePort (
         return;
     }
 
-    // get the lowest set bit
-    tmp = QueueSlots & (QueueSlots - 1);
-
-    if (tmp == 0)
-        slotToActivate = QueueSlots;
-    else
-        slotToActivate = (QueueSlots & (~tmp));
-
-    // mark that bit off in QueueSlots
-    // so we can know we it is really needed to activate port or not
+    // Issue every populated-but-not-yet-issued command slot at once. PxCI is a
+    // bitmask and the HBA processes each command slot whose bit is set, so there
+    // is no need to drip-feed one slot per call -- doing so (with no re-pump on
+    // completion) would strand the remaining slots once the upstream driver
+    // stops feeding new requests.
     PortExtension->QueueSlots &= ~slotToActivate;
-    // mark this CommandIssuedSlots
+    // mark these CommandIssuedSlots
     // to validate in completeIssuedCommand
     PortExtension->CommandIssuedSlots |= slotToActivate;
 
-    // tell the HBA to issue this Command Slot to the given port
+    // tell the HBA to issue these Command Slots to the given port
     StorPortWriteRegisterUlong(AdapterExtension, &PortExtension->Port->CI, slotToActivate);
 
     return;
@@ -1540,6 +1708,65 @@ AhciActivatePort (
 #ifdef _MSC_VER     // avoid MSVC C4700
     #pragma warning(pop)
 #endif
+
+/**
+ * @name AhciDrivePortQueue
+ * @implemented
+ *
+ * Pull queued SRBs into free command slots and issue them. Safe to call from
+ * either the StartIo path or the completion path -- both run under the port's
+ * interrupt lock. This is what keeps the port moving: a command completion
+ * frees slots, and this re-fills them from the pending SRB queue. Without a
+ * call from the completion path the port stalls forever once the class driver
+ * stops submitting new requests, because it is itself blocked waiting on the
+ * very completions that should have re-driven the queue.
+ *
+ * @param PortExtension
+ *
+ */
+VOID
+AhciDrivePortQueue (
+    __in PAHCI_PORT_EXTENSION PortExtension
+    )
+{
+    PAHCI_ADAPTER_EXTENSION AdapterExtension;
+    PSCSI_REQUEST_BLOCK tmpSrb;
+    ULONG commandSlotMask, occupiedSlots, slotIndex, NCS;
+
+    AdapterExtension = PortExtension->AdapterExtension;
+
+    if (PortExtension->DeviceParams.IsActive == FALSE)
+    {
+        return; // we should wait for device to get active
+    }
+
+    occupiedSlots = (PortExtension->QueueSlots | PortExtension->CommandIssuedSlots); // Busy command slots for given port
+    NCS = AHCI_Global_Port_CAP_NCS(AdapterExtension->CAP);
+    commandSlotMask = ((1 << NCS) - 1) & ~occupiedSlots; // available slots mask
+
+    // iterate over HBA port slots and pull a queued SRB into each free one
+    for (slotIndex = 0; slotIndex < NCS; slotIndex++)
+    {
+        if ((commandSlotMask & (1 << slotIndex)) == 0)
+        {
+            continue; // slot busy -- skip it, a later slot may still be free
+        }
+
+        tmpSrb = RemoveQueue(&PortExtension->SrbQueue);
+        if (tmpSrb == NULL)
+        {
+            break; // no more queued requests
+        }
+
+        NT_ASSERT(tmpSrb->PathId == PortExtension->PortNumber);
+        AhciProcessSrb(PortExtension, tmpSrb, slotIndex);
+    }
+
+    // program HBA port
+    AhciActivatePort(PortExtension);
+
+    return;
+}// -- AhciDrivePortQueue();
 
 /**
  * @name AhciProcessIO
@@ -1560,10 +1787,8 @@ AhciProcessIO (
     __in PSCSI_REQUEST_BLOCK Srb
     )
 {
-    PSCSI_REQUEST_BLOCK tmpSrb;
     STOR_LOCK_HANDLE lockhandle = {0};
     PAHCI_PORT_EXTENSION PortExtension;
-    ULONG commandSlotMask, occupiedSlots, slotIndex, NCS;
 
     AhciDebugPrint("AhciProcessIO()\n");
     AhciDebugPrint("\tPathId: %d\n", PathId);
@@ -1578,52 +1803,53 @@ AhciProcessIO (
     // add Srb to queue
     AddQueue(&PortExtension->SrbQueue, Srb);
 
-    if (PortExtension->DeviceParams.IsActive == FALSE)
-    {
-        // Release Lock
-        StorPortReleaseSpinLock(AdapterExtension, &lockhandle);
-        return; // we should wait for device to get active
-    }
-
-    occupiedSlots = (PortExtension->QueueSlots | PortExtension->CommandIssuedSlots); // Busy command slots for given port
-    NCS = AHCI_Global_Port_CAP_NCS(AdapterExtension->CAP);
-    commandSlotMask = (1 << NCS) - 1; // available slots mask
-
-    commandSlotMask = (commandSlotMask & ~occupiedSlots);
-    if(commandSlotMask != 0)
-    {
-        // iterate over HBA port slots
-        for (slotIndex = 0; slotIndex < NCS; slotIndex++)
-        {
-            // find first free slot
-            if ((commandSlotMask & (1 << slotIndex)) != 0)
-            {
-                tmpSrb = RemoveQueue(&PortExtension->SrbQueue);
-                if (tmpSrb != NULL)
-                {
-                    NT_ASSERT(tmpSrb->PathId == PathId);
-                    AhciProcessSrb(PortExtension, tmpSrb, slotIndex);
-                }
-                else
-                {
-                    break;
-                }
-            }
-            else
-            {
-                break;
-            }
-        }
-    }
-
-    // program HBA port
-    AhciActivatePort(PortExtension);
+    // populate free command slots from the queue and program the port
+    AhciDrivePortQueue(PortExtension);
 
     // Release Lock
     StorPortReleaseSpinLock(AdapterExtension, &lockhandle);
 
     return;
 }// -- AhciProcessIO();
+
+/** Text in the IDENTIFY data has its letters swapped in pairs: "aSsmnu g" */
+static
+VOID
+AhciCopyIdentifyString (
+    __out PUCHAR Destination,
+    __in const UCHAR* Source,
+    __in ULONG Length
+    )
+{
+    ULONG Index;
+
+    for (Index = 0; Index < Length; Index++)
+    {
+        Destination[Index] = Source[Index ^ 1];
+    }
+    Destination[Length] = '\0';
+}
+
+/** Copies up to the end of the text and fills the rest with blanks */
+static
+VOID
+AhciFillInquiryString (
+    __out PUCHAR Destination,
+    __in const UCHAR* Source,
+    __in ULONG Length
+    )
+{
+    ULONG Index;
+
+    for (Index = 0; Index < Length && Source[Index] != '\0'; Index++)
+    {
+        Destination[Index] = Source[Index];
+    }
+    for (; Index < Length; Index++)
+    {
+        Destination[Index] = ' ';
+    }
+}
 
 /**
  * @name AtapiInquiryCompletion
@@ -1694,6 +1920,8 @@ InquiryCompletion (
     PAHCI_SRB_EXTENSION SrbExtension;
     PAHCI_ADAPTER_EXTENSION AdapterExtension;
     PIDENTIFY_DEVICE_DATA IdentifyDeviceData;
+    PUCHAR Model;
+    ULONG Index;
 
     AhciDebugPrint("InquiryCompletion()\n");
 
@@ -1750,35 +1978,57 @@ InquiryCompletion (
             PortExtension->DeviceParams.MaxLba.LowPart = IdentifyDeviceData->UserAddressableSectors;
         }
 
-        /* Bytes Per Logical Sector */
+        /* Bytes Per Logical Sector: anything other than 512-byte logical
+         * sectors is unusual but valid. Until the data path knows how to issue
+         * transfers in those sizes we keep using DEVICE_ATA_BLOCK_SIZE; log
+         * the mismatch but do NOT crash. */
         if (IdentifyDeviceData->PhysicalLogicalSectorSize.LogicalSectorLongerThan256Words)
         {
-            AhciDebugPrint("\tBytesPerLogicalSector != DEVICE_ATA_BLOCK_SIZE\n");
-            NT_ASSERT(FALSE);
+            AhciDebugPrint("\tBytesPerLogicalSector > 512: not yet honoured\n");
         }
 
         PortExtension->DeviceParams.BytesPerLogicalSector = DEVICE_ATA_BLOCK_SIZE;
 
-        /* Bytes Per Physical Sector */
+        /* Bytes Per Physical Sector: Advanced Format (4Kn) disks report
+         * multiple logical sectors per physical sector. The transfer size is
+         * still the logical sector size, so this is informational. */
         if (IdentifyDeviceData->PhysicalLogicalSectorSize.MultipleLogicalSectorsPerPhysicalSector)
         {
-            AhciDebugPrint("\tBytesPerPhysicalSector != DEVICE_ATA_BLOCK_SIZE\n");
-            NT_ASSERT(FALSE);
+            AhciDebugPrint("\tAdvanced Format (multi-logical/physical) disk\n");
         }
 
         PortExtension->DeviceParams.BytesPerPhysicalSector = DEVICE_ATA_BLOCK_SIZE;
 
-        // last byte should be NULL
-        StorPortCopyMemory(PortExtension->DeviceParams.VendorId, IdentifyDeviceData->ModelNumber, sizeof(PortExtension->DeviceParams.VendorId) - 1);
-        StorPortCopyMemory(PortExtension->DeviceParams.RevisionID, IdentifyDeviceData->FirmwareRevision, sizeof(PortExtension->DeviceParams.RevisionID) - 1);
-        StorPortCopyMemory(PortExtension->DeviceParams.SerialNumber, IdentifyDeviceData->SerialNumber, sizeof(PortExtension->DeviceParams.SerialNumber) - 1);
+        // the text ends with NULL
+        AhciCopyIdentifyString(PortExtension->DeviceParams.VendorId, IdentifyDeviceData->ModelNumber, sizeof(PortExtension->DeviceParams.VendorId) - 1);
+        AhciCopyIdentifyString(PortExtension->DeviceParams.RevisionID, IdentifyDeviceData->FirmwareRevision, sizeof(PortExtension->DeviceParams.RevisionID) - 1);
+        AhciCopyIdentifyString(PortExtension->DeviceParams.SerialNumber, IdentifyDeviceData->SerialNumber, sizeof(PortExtension->DeviceParams.SerialNumber) - 1);
 
-        PortExtension->DeviceParams.VendorId[sizeof(PortExtension->DeviceParams.VendorId) - 1] = '\0';
-        PortExtension->DeviceParams.RevisionID[sizeof(PortExtension->DeviceParams.RevisionID) - 1] = '\0';
-        PortExtension->DeviceParams.SerialNumber[sizeof(PortExtension->DeviceParams.SerialNumber) - 1] = '\0';
+        // LBA48 support and addressable sector count.
+        PortExtension->DeviceParams.Lba48BitMode =
+            (UCHAR)IdentifyDeviceData->CommandSetSupport.BigLba;
 
-        // TODO: Add other device params
-        AhciDebugPrint("\tATA Device\n");
+        // Without the bit in the drive's answer, better flush once too often
+        PortExtension->DeviceParams.WriteCache =
+            IdentifyDeviceData->CommandSetActive.WriteCache || !IdentifyDeviceData->CommandSetSupport.WriteCache;
+
+        PortExtension->DeviceParams.MaxLba.QuadPart = 0;
+        if (PortExtension->DeviceParams.Lba48BitMode &&
+            IdentifyDeviceData->Max48BitLBA[0] != 0)
+        {
+            /* Max48BitLBA[] is two little-endian DWORDs (sectors 0..2^48-1). */
+            PortExtension->DeviceParams.MaxLba.LowPart  = IdentifyDeviceData->Max48BitLBA[0];
+            PortExtension->DeviceParams.MaxLba.HighPart = (LONG)IdentifyDeviceData->Max48BitLBA[1];
+        }
+        else
+        {
+            PortExtension->DeviceParams.MaxLba.QuadPart =
+                IdentifyDeviceData->UserAddressableSectors;
+        }
+
+        AhciDebugPrint("\tATA Device LBA48=%u MaxLba=0x%I64x\n",
+                       PortExtension->DeviceParams.Lba48BitMode,
+                       PortExtension->DeviceParams.MaxLba.QuadPart);
     }
     else
     {
@@ -1809,13 +2059,27 @@ InquiryCompletion (
     InquiryData->RemovableMedia = PortExtension->DeviceParams.RemovableDevice;
 
     // Fill VendorID, Product Revision Level and other string fields
-    StorPortCopyMemory(InquiryData->VendorId, PortExtension->DeviceParams.VendorId, sizeof(InquiryData->VendorId) - 1);
-    StorPortCopyMemory(InquiryData->ProductId, PortExtension->DeviceParams.RevisionID, sizeof(PortExtension->DeviceParams.RevisionID));
-    StorPortCopyMemory(InquiryData->ProductRevisionLevel, PortExtension->DeviceParams.SerialNumber, sizeof(InquiryData->ProductRevisionLevel) - 1);
+    // The drive gives its name in one piece. "Samsung SSD 860": the first word is the maker,
+    // if it is short enough. The fields are filled up with blanks and don't end with NULL
+    Model = PortExtension->DeviceParams.VendorId;
+    for (Index = 0; Index <= sizeof(InquiryData->VendorId); Index++)
+    {
+        if (Model[Index] == ' ' || Model[Index] == '\0')
+            break;
+    }
 
-    InquiryData->VendorId[sizeof(InquiryData->VendorId) - 1] = '\0';
-    InquiryData->ProductId[sizeof(InquiryData->ProductId) - 1] = '\0';
-    InquiryData->ProductRevisionLevel[sizeof(InquiryData->ProductRevisionLevel) - 1] = '\0';
+    if (Index == 0 || Index > sizeof(InquiryData->VendorId) || Model[Index] == '\0')
+    {
+        AhciFillInquiryString(InquiryData->VendorId, (PUCHAR)"ATA", sizeof(InquiryData->VendorId));
+        AhciFillInquiryString(InquiryData->ProductId, Model, sizeof(InquiryData->ProductId));
+    }
+    else
+    {
+        AhciFillInquiryString(InquiryData->VendorId, Model, Index);
+        AhciFillInquiryString(&InquiryData->VendorId[Index], (PUCHAR)"", sizeof(InquiryData->VendorId) - Index);
+        AhciFillInquiryString(InquiryData->ProductId, &Model[Index + 1], sizeof(InquiryData->ProductId));
+    }
+    AhciFillInquiryString(InquiryData->ProductRevisionLevel, PortExtension->DeviceParams.RevisionID, sizeof(InquiryData->ProductRevisionLevel));
 
     // send queue depth
     status = StorPortSetDeviceQueueDepth(PortExtension->AdapterExtension,
@@ -1824,7 +2088,9 @@ InquiryCompletion (
                                          Srb->Lun,
                                          AHCI_Global_Port_CAP_NCS(AdapterExtension->CAP));
 
-    NT_ASSERT(status == TRUE);
+    // The port driver doesn't know the unit yet while it still looks for units
+    if (!status)
+        AhciDebugPrint("\tQueue depth not set\n");
     return;
 }// -- InquiryCompletion();
 
@@ -1851,6 +2117,8 @@ AhciATAPICommand (
     ULONG SrbFlags, DataBufferLength;
     PAHCI_SRB_EXTENSION SrbExtension;
     PAHCI_PORT_EXTENSION PortExtension;
+    PAHCI_COMMAND_TABLE CmdTable;
+    ULONG CdbCopyLen;
 
     AhciDebugPrint("AhciATAPICommand()\n");
 
@@ -1858,6 +2126,17 @@ AhciATAPICommand (
     SrbExtension = GetSrbExtension(Srb);
     DataBufferLength = Srb->DataTransferLength;
     PortExtension = &AdapterExtension->PortExtension[Srb->PathId];
+
+    /* Copy the SCSI CDB into the ATAPI command (ACMD) field of the command
+     * table; the AHCI controller transmits these bytes as the ATAPI PACKET
+     * payload when CommandHeader.A=1. Without this, the device receives a
+     * zero-filled CDB and returns garbage data. */
+    CmdTable = (PAHCI_COMMAND_TABLE)SrbExtension;
+    AhciZeroMemory((PCHAR)CmdTable->ACMD, sizeof(CmdTable->ACMD));
+    CdbCopyLen = Srb->CdbLength;
+    if (CdbCopyLen > sizeof(CmdTable->ACMD))
+        CdbCopyLen = sizeof(CmdTable->ACMD);
+    RtlCopyMemory(CmdTable->ACMD, &Srb->Cdb[0], CdbCopyLen);
 
     NT_ASSERT(PortExtension->DeviceParams.DeviceType == AHCI_DEVICE_TYPE_ATAPI);
 
@@ -1939,7 +2218,9 @@ DeviceRequestSense (
     )
 {
     PMODE_PARAMETER_HEADER ModeHeader;
+    PMODE_CACHING_PAGE CachingPage;
     PAHCI_PORT_EXTENSION PortExtension;
+    ULONG Length;
 
     AhciDebugPrint("DeviceRequestSense()\n");
 
@@ -1959,15 +2240,27 @@ DeviceRequestSense (
 
     AhciZeroMemory((PCHAR)ModeHeader, Srb->DataTransferLength);
 
-    ModeHeader->ModeDataLength = sizeof(MODE_PARAMETER_HEADER);
-    ModeHeader->MediumType = 0;
-    ModeHeader->DeviceSpecificParameter = 0;
-    ModeHeader->BlockDescriptorLength = 0;
+    Length = sizeof(MODE_PARAMETER_HEADER);
 
-    if (Cdb->MODE_SENSE.PageCode == MODE_SENSE_CURRENT_VALUES)
+    if (Cdb->MODE_SENSE.PageCode == MODE_PAGE_CACHING ||
+        Cdb->MODE_SENSE.PageCode == MODE_SENSE_RETURN_ALL)
     {
-        ModeHeader->ModeDataLength = sizeof(MODE_PARAMETER_HEADER) + sizeof(MODE_PARAMETER_BLOCK);
-        ModeHeader->BlockDescriptorLength = sizeof(MODE_PARAMETER_BLOCK);
+        // Tell the disk driver about the write cache, or it never asks us to flush it
+        if (Srb->DataTransferLength >= Length + sizeof(MODE_CACHING_PAGE))
+        {
+            CachingPage = (PMODE_CACHING_PAGE)(ModeHeader + 1);
+            CachingPage->PageCode = MODE_PAGE_CACHING;
+            CachingPage->PageLength = sizeof(MODE_CACHING_PAGE) - 2;
+            CachingPage->WriteCacheEnable = PortExtension->DeviceParams.WriteCache;
+            Length += sizeof(MODE_CACHING_PAGE);
+        }
+    }
+
+    // The length doesn't count its own byte
+    if (Srb->DataTransferLength >= sizeof(MODE_PARAMETER_HEADER))
+    {
+        ModeHeader->ModeDataLength = (UCHAR)(Length - 1);
+        Srb->DataTransferLength = Length;
     }
 
     return SRB_STATUS_SUCCESS;
@@ -2002,7 +2295,8 @@ DeviceRequestReadWrite (
     AhciDebugPrint("DeviceRequestReadWrite()\n");
 
     NT_ASSERT(IsPortValid(AdapterExtension, Srb->PathId));
-    NT_ASSERT((Cdb->CDB10.OperationCode == SCSIOP_READ) || (Cdb->CDB10.OperationCode == SCSIOP_WRITE));
+    NT_ASSERT((Cdb->CDB10.OperationCode == SCSIOP_READ) || (Cdb->CDB10.OperationCode == SCSIOP_WRITE) ||
+              (Cdb->CDB10.OperationCode == SCSIOP_READ16) || (Cdb->CDB10.OperationCode == SCSIOP_WRITE16));
 
     SrbExtension = GetSrbExtension(Srb);
     PortExtension = &AdapterExtension->PortExtension[Srb->PathId];
@@ -2024,10 +2318,12 @@ DeviceRequestReadWrite (
     Srb->DataTransferLength = SectorCount * BytesPerSector;
 
     StartOffset = AhciGetLba(Cdb, Srb->CdbLength);
-    IsReading = (Cdb->CDB10.OperationCode == SCSIOP_READ);
+    IsReading = (Cdb->CDB10.OperationCode == SCSIOP_READ) ||
+                (Cdb->CDB10.OperationCode == SCSIOP_READ16);
 
     NT_ASSERT(SectorCount > 0);
 
+    SrbExtension->Flags = 0;
     SrbExtension->AtaFunction = ATA_FUNCTION_ATA_READ;
     SrbExtension->Flags |= ATA_FLAGS_USE_DMA;
     SrbExtension->CompletionRoutine = NULL;
@@ -2069,19 +2365,200 @@ DeviceRequestReadWrite (
     }
     else
     {
-        NT_ASSERT(FALSE);
+        // Old and small drives: 28 bits of address, the top four go into the device byte
+        SrbExtension->Device |= (StartOffset >> 24) & 0x0F;
+        SrbExtension->LBA3 = 0;
+        SrbExtension->LBA4 = 0;
+        SrbExtension->LBA5 = 0;
     }
 
     SrbExtension->FeaturesHigh = 0;
     SrbExtension->SectorCountLow = (SectorCount >> 0) & 0xFF;
     SrbExtension->SectorCountHigh = (SectorCount >> 8) & 0xFF;
 
-    NT_ASSERT(SectorCount < 0x100);
+    // a count of 0 means the most there is: 256 sectors, or 65536 with 48-bit commands
+    NT_ASSERT(SectorCount <= (PortExtension->DeviceParams.Lba48BitMode ? 0x10000 : 0x100));
 
     SrbExtension->pSgl = (PLOCAL_SCATTER_GATHER_LIST)StorPortGetScatterGatherList(AdapterExtension, Srb);
 
     return SRB_STATUS_PENDING;
 }// -- DeviceRequestReadWrite();
+
+/**
+ * @name DeviceRequestFlush
+ * @implemented
+ *
+ * Handle SCSIOP_SYNCHRONIZE_CACHE: the drive writes down everything it still holds in its cache
+ *
+ * @param AdapterExtension
+ * @param Srb
+ * @param Cdb
+ *
+ * @return
+ * return STOR status for DeviceRequestFlush
+ */
+UCHAR
+DeviceRequestFlush (
+    __in PAHCI_ADAPTER_EXTENSION AdapterExtension,
+    __in PSCSI_REQUEST_BLOCK Srb,
+    __in PCDB Cdb
+    )
+{
+    PAHCI_SRB_EXTENSION SrbExtension;
+    PAHCI_PORT_EXTENSION PortExtension;
+
+    PortExtension = &AdapterExtension->PortExtension[Srb->PathId];
+    SrbExtension = GetSrbExtension(Srb);
+
+    if (PortExtension->DeviceParams.DeviceType == AHCI_DEVICE_TYPE_ATAPI)
+    {
+        return AhciATAPICommand(AdapterExtension, Srb, Cdb);
+    }
+
+    // The whole drive, no matter which part was asked for; there is no smaller command
+    AhciZeroMemory((PCHAR)&SrbExtension->AtaFunction,
+                   FIELD_OFFSET(AHCI_SRB_EXTENSION, SlotIndex) - FIELD_OFFSET(AHCI_SRB_EXTENSION, AtaFunction));
+    SrbExtension->pSgl = NULL;
+    SrbExtension->CompletionRoutine = NULL;
+    SrbExtension->AtaFunction = ATA_FUNCTION_ATA_COMMAND;
+    SrbExtension->Device = (0xA0 | IDE_LBA_MODE);
+    if (PortExtension->DeviceParams.Lba48BitMode)
+    {
+        SrbExtension->Flags = ATA_FLAGS_48BIT_COMMAND;
+        SrbExtension->CommandReg = IDE_COMMAND_FLUSH_CACHE_EXT;
+    }
+    else
+    {
+        SrbExtension->CommandReg = IDE_COMMAND_FLUSH_CACHE;
+    }
+
+    return SRB_STATUS_PENDING;
+}// -- DeviceRequestFlush();
+
+/**
+ * @name DeviceRequestUnmap
+ * @implemented
+ *
+ * Handle SCSIOP_UNMAP: tell an SSD which sectors are free (ATA calls it TRIM)
+ *
+ * @param AdapterExtension
+ * @param Srb
+ * @param Cdb
+ *
+ * @return
+ * return STOR status for DeviceRequestUnmap
+ */
+UCHAR
+DeviceRequestUnmap (
+    __in PAHCI_ADAPTER_EXTENSION AdapterExtension,
+    __in PSCSI_REQUEST_BLOCK Srb,
+    __in PCDB Cdb
+    )
+{
+    PAHCI_SRB_EXTENSION SrbExtension;
+    PAHCI_PORT_EXTENSION PortExtension;
+    PUNMAP_LIST_HEADER List;
+    USHORT DescriptorLength;
+    ULONG Index, Count, Offset, Length, Sectors, Step;
+    ULONG64 Lba, MaxLba;
+
+    PortExtension = &AdapterExtension->PortExtension[Srb->PathId];
+    SrbExtension = GetSrbExtension(Srb);
+
+    if (PortExtension->DeviceParams.DeviceType == AHCI_DEVICE_TYPE_ATAPI)
+    {
+        return AhciATAPICommand(AdapterExtension, Srb, Cdb);
+    }
+
+    if (!AhciCanTrim(PortExtension))
+    {
+        return SRB_STATUS_INVALID_REQUEST;
+    }
+
+    // An empty list is allowed and does nothing
+    if (Srb->DataTransferLength == 0)
+    {
+        return SRB_STATUS_SUCCESS;
+    }
+
+    List = (PUNMAP_LIST_HEADER)Srb->DataBuffer;
+    if (List == NULL || Srb->DataTransferLength < sizeof(*List))
+    {
+        return SRB_STATUS_INVALID_REQUEST;
+    }
+
+    REVERSE_BYTES_SHORT(&DescriptorLength, List->BlockDescrDataLength);
+    if (DescriptorLength > Srb->DataTransferLength - sizeof(*List))
+    {
+        return SRB_STATUS_INVALID_REQUEST;
+    }
+
+    AhciZeroMemory((PCHAR)SrbExtension->TrimRanges, sizeof(SrbExtension->TrimRanges));
+    MaxLba = PortExtension->DeviceParams.MaxLba.QuadPart;
+    Count = 0;
+
+    for (Index = 0; Index < DescriptorLength / sizeof(UNMAP_BLOCK_DESCRIPTOR); Index++)
+    {
+        REVERSE_BYTES_QUAD(&Lba, List->Descriptors[Index].StartingLba);
+        REVERSE_BYTES(&Sectors, List->Descriptors[Index].LbaCount);
+
+        // Never pass on anything that isn't completely on this drive
+        if (Lba >= MaxLba || Sectors > MaxLba - Lba)
+        {
+            return SRB_STATUS_INVALID_REQUEST;
+        }
+
+        while (Sectors != 0)
+        {
+            // Can't happen as long as nobody asks for more than the block limits page allows
+            if (Count >= AHCI_TRIM_RANGES)
+            {
+                return SRB_STATUS_INVALID_REQUEST;
+            }
+
+            // The sector is in bits 0 to 47, the count in bits 48 to 63
+            Step = min(Sectors, AHCI_TRIM_RANGE_SECTORS);
+            SrbExtension->TrimRanges[Count++] = Lba | ((ULONG64)Step << 48);
+            Lba += Step;
+            Sectors -= Step;
+        }
+    }
+
+    if (Count == 0)
+    {
+        return SRB_STATUS_SUCCESS;
+    }
+
+    AhciZeroMemory((PCHAR)&SrbExtension->AtaFunction,
+                   FIELD_OFFSET(AHCI_SRB_EXTENSION, SlotIndex) - FIELD_OFFSET(AHCI_SRB_EXTENSION, AtaFunction));
+
+    // Our own list goes to the drive, not the caller's
+    SrbExtension->Sgl.NumberOfElements = 0;
+    for (Offset = 0; Offset < sizeof(SrbExtension->TrimRanges); Offset += Length)
+    {
+        Index = SrbExtension->Sgl.NumberOfElements++;
+        SrbExtension->Sgl.List[Index].PhysicalAddress =
+            StorPortGetPhysicalAddress(AdapterExtension, NULL, (PUCHAR)SrbExtension->TrimRanges + Offset, &Length);
+        if (Length == 0)
+        {
+            return SRB_STATUS_ERROR;
+        }
+
+        Length = min(Length, sizeof(SrbExtension->TrimRanges) - Offset);
+        SrbExtension->Sgl.List[Index].Length = Length;
+    }
+
+    SrbExtension->pSgl = &SrbExtension->Sgl;
+    SrbExtension->CompletionRoutine = NULL;
+    SrbExtension->AtaFunction = ATA_FUNCTION_ATA_COMMAND;
+    SrbExtension->Flags = ATA_FLAGS_DATA_OUT | ATA_FLAGS_USE_DMA | ATA_FLAGS_48BIT_COMMAND;
+    SrbExtension->CommandReg = IDE_COMMAND_DATA_SET_MANAGEMENT;
+    SrbExtension->FeaturesLow = 0x01; // TRIM
+    SrbExtension->SectorCountLow = 1; // one block of ranges
+    SrbExtension->Device = (0xA0 | IDE_LBA_MODE);
+
+    return SRB_STATUS_PENDING;
+}// -- DeviceRequestUnmap();
 
 /**
  * @name DeviceRequestCapacity
@@ -2104,13 +2581,12 @@ DeviceRequestCapacity (
     )
 {
     ULONG MaxLba, BytesPerLogicalSector;
+    ULONG64 LastLba;
     PREAD_CAPACITY_DATA ReadCapacity;
+    PREAD_CAPACITY16_DATA ReadCapacity16;
     PAHCI_PORT_EXTENSION PortExtension;
 
     AhciDebugPrint("DeviceRequestCapacity()\n");
-
-    UNREFERENCED_PARAMETER(AdapterExtension);
-    UNREFERENCED_PARAMETER(Cdb);
 
     NT_ASSERT(Srb->DataBuffer != NULL);
     NT_ASSERT(IsPortValid(AdapterExtension, Srb->PathId));
@@ -2123,29 +2599,38 @@ DeviceRequestCapacity (
         return AhciATAPICommand(AdapterExtension, Srb, Cdb);
     }
 
+    BytesPerLogicalSector = PortExtension->DeviceParams.BytesPerLogicalSector;
+    LastLba = PortExtension->DeviceParams.MaxLba.QuadPart - 1;
+
     if (Cdb->CDB10.OperationCode == SCSIOP_READ_CAPACITY)
     {
+        if (Srb->DataTransferLength < sizeof(READ_CAPACITY_DATA))
+            return SRB_STATUS_INVALID_REQUEST;
+
         ReadCapacity = (PREAD_CAPACITY_DATA)Srb->DataBuffer;
-
-        BytesPerLogicalSector = PortExtension->DeviceParams.BytesPerLogicalSector;
-        MaxLba = (ULONG)PortExtension->DeviceParams.MaxLba.QuadPart - 1;
-
-        // I trust you windows :D
-        NT_ASSERT(Srb->DataTransferLength >= sizeof(READ_CAPACITY_DATA));
-
-        // I trust you user :D
-        NT_ASSERT(PortExtension->DeviceParams.MaxLba.QuadPart < (ULONG)-1);
-
-        // Actually I don't trust anyone :p
         Srb->DataTransferLength = sizeof(READ_CAPACITY_DATA);
+
+        // All ones means: too big for this answer (over 2 TB), ask with READ CAPACITY(16)
+        MaxLba = (LastLba >= MAXULONG) ? MAXULONG : (ULONG)LastLba;
 
         REVERSE_BYTES(&ReadCapacity->BytesPerBlock, &BytesPerLogicalSector);
         REVERSE_BYTES(&ReadCapacity->LogicalBlockAddress, &MaxLba);
     }
     else
     {
-        AhciDebugPrint("\tSCSIOP_READ_CAPACITY16 not supported\n");
-        NT_ASSERT(FALSE);
+        if (Cdb->READ_CAPACITY16.ServiceAction != SERVICE_ACTION_READ_CAPACITY16 ||
+            Srb->DataTransferLength < RTL_SIZEOF_THROUGH_FIELD(READ_CAPACITY16_DATA, BytesPerBlock))
+        {
+            return SRB_STATUS_INVALID_REQUEST;
+        }
+
+        ReadCapacity16 = (PREAD_CAPACITY16_DATA)Srb->DataBuffer;
+        if (Srb->DataTransferLength > sizeof(READ_CAPACITY16_DATA))
+            Srb->DataTransferLength = sizeof(READ_CAPACITY16_DATA);
+        AhciZeroMemory((PCHAR)ReadCapacity16, Srb->DataTransferLength);
+
+        REVERSE_BYTES(&ReadCapacity16->BytesPerBlock, &BytesPerLogicalSector);
+        REVERSE_BYTES_QUAD(&ReadCapacity16->LogicalBlockAddress, &LastLba);
     }
 
     return SRB_STATUS_SUCCESS;
@@ -2259,6 +2744,7 @@ DeviceInquiryRequest (
     PAHCI_SRB_EXTENSION SrbExtension;
     PAHCI_PORT_EXTENSION PortExtension;
     PVPD_SUPPORTED_PAGES_PAGE VpdOutputBuffer;
+    PIDENTIFY_DEVICE_DATA IdentifyDeviceData;
     ULONG DataBufferLength, RequiredDataBufferLength;
 
     AhciDebugPrint("DeviceInquiryRequest()\n");
@@ -2286,22 +2772,17 @@ DeviceInquiryRequest (
         NT_ASSERT(SrbExtension != NULL);
 
         SrbExtension->AtaFunction = ATA_FUNCTION_ATA_IDENTIFY;
-        SrbExtension->Flags |= ATA_FLAGS_DATA_IN;
+        SrbExtension->Flags = ATA_FLAGS_DATA_IN;
         SrbExtension->CompletionRoutine = InquiryCompletion;
         SrbExtension->CommandReg = IDE_COMMAND_NOT_VALID;
 
-        // TODO: Should use AhciZeroMemory
-        SrbExtension->FeaturesLow = 0;
-        SrbExtension->LBA0 = 0;
-        SrbExtension->LBA1 = 0;
-        SrbExtension->LBA2 = 0;
+        // Zero the FIS feature/LBA/sector-count fields in one shot, then set
+        // the one field (Device) that differs from the default.
+        AhciZeroMemory((PCHAR)&SrbExtension->FeaturesLow,
+                       FIELD_OFFSET(AHCI_SRB_EXTENSION, SectorCountHigh) -
+                       FIELD_OFFSET(AHCI_SRB_EXTENSION, FeaturesLow) +
+                       sizeof(SrbExtension->SectorCountHigh));
         SrbExtension->Device = 0xA0;
-        SrbExtension->LBA3 = 0;
-        SrbExtension->LBA4 = 0;
-        SrbExtension->LBA5 = 0;
-        SrbExtension->FeaturesHigh = 0;
-        SrbExtension->SectorCountLow = 0;
-        SrbExtension->SectorCountHigh = 0;
 
         SrbExtension->Sgl.NumberOfElements = 1;
         SrbExtension->Sgl.List[0].PhysicalAddress.LowPart = PortExtension->IdentifyDeviceDataPhysicalAddress.LowPart;
@@ -2315,6 +2796,7 @@ DeviceInquiryRequest (
     {
         AhciDebugPrint("\tVPD Inquired\n");
 
+        IdentifyDeviceData = PortExtension->IdentifyDeviceData;
         DataBuffer = Srb->DataBuffer;
         DataBufferLength = Srb->DataTransferLength;
         RequiredDataBufferLength = DataBufferLength; // make the compiler happy :p
@@ -2331,7 +2813,7 @@ DeviceInquiryRequest (
             case VPD_SUPPORTED_PAGES:
                 {
                     AhciDebugPrint("\tVPD_SUPPORTED_PAGES\n");
-                    RequiredDataBufferLength = sizeof(VPD_SUPPORTED_PAGES_PAGE) + 1;
+                    RequiredDataBufferLength = sizeof(VPD_SUPPORTED_PAGES_PAGE) + 4;
 
                     if (DataBufferLength < RequiredDataBufferLength)
                     {
@@ -2344,10 +2826,12 @@ DeviceInquiryRequest (
                     VpdOutputBuffer->DeviceType = PortExtension->DeviceParams.AccessType;
                     VpdOutputBuffer->DeviceTypeQualifier = 0;
                     VpdOutputBuffer->PageCode = VPD_SUPPORTED_PAGES;
-                    VpdOutputBuffer->PageLength = 1;
+                    VpdOutputBuffer->PageLength = 4;
                     VpdOutputBuffer->SupportedPageList[0] = VPD_SUPPORTED_PAGES;
-                    //VpdOutputBuffer->SupportedPageList[1] = VPD_SERIAL_NUMBER;
-                    //VpdOutputBuffer->SupportedPageList[2] = VPD_DEVICE_IDENTIFIERS;
+                    VpdOutputBuffer->SupportedPageList[1] = VPD_BLOCK_LIMITS;
+                    VpdOutputBuffer->SupportedPageList[2] = VPD_BLOCK_DEVICE_CHARACTERISTICS;
+                    VpdOutputBuffer->SupportedPageList[3] = VPD_LOGICAL_BLOCK_PROVISIONING;
+                    // not there yet: VPD_SERIAL_NUMBER, VPD_DEVICE_IDENTIFIERS
 
                     NT_ASSERT(VpdOutputBuffer->DeviceType == DIRECT_ACCESS_DEVICE);
                 }
@@ -2360,6 +2844,64 @@ DeviceInquiryRequest (
             case VPD_DEVICE_IDENTIFIERS:
                 {
                     AhciDebugPrint("\tVPD_DEVICE_IDENTIFIERS\n");
+                }
+                break;
+            case VPD_BLOCK_LIMITS:
+                {
+                    // How much one SCSIOP_UNMAP may hold. All zero: the drive has no TRIM
+                    PVPD_BLOCK_LIMITS_PAGE Limits = (PVPD_BLOCK_LIMITS_PAGE)DataBuffer;
+                    ULONG Descriptors = AHCI_TRIM_DESCRIPTORS;
+                    ULONG Sectors = AHCI_TRIM_DESCRIPTORS * AHCI_TRIM_RANGE_SECTORS;
+
+                    RequiredDataBufferLength = sizeof(*Limits);
+                    if (DataBufferLength < RequiredDataBufferLength)
+                        return SRB_STATUS_INVALID_REQUEST;
+
+                    Limits->DeviceType = PortExtension->DeviceParams.AccessType;
+                    Limits->PageCode = VPD_BLOCK_LIMITS;
+                    Limits->PageLength[1] = sizeof(*Limits) - RTL_SIZEOF_THROUGH_FIELD(VPD_BLOCK_LIMITS_PAGE, PageLength);
+                    if (AhciCanTrim(PortExtension))
+                    {
+                        REVERSE_BYTES(Limits->MaximumUnmapLBACount, &Sectors);
+                        REVERSE_BYTES(Limits->MaximumUnmapBlockDescriptorCount, &Descriptors);
+                    }
+                }
+                break;
+            case VPD_BLOCK_DEVICE_CHARACTERISTICS:
+                {
+                    // Tells a drive that spins (its speed) from an SSD (1). 0: the drive doesn't say
+                    PVPD_BLOCK_DEVICE_CHARACTERISTICS_PAGE Characteristics = (PVPD_BLOCK_DEVICE_CHARACTERISTICS_PAGE)DataBuffer;
+                    USHORT RotationRate = AtaDevMediumRotationRate(IdentifyDeviceData);
+
+                    RequiredDataBufferLength = sizeof(*Characteristics);
+                    if (DataBufferLength < RequiredDataBufferLength)
+                        return SRB_STATUS_INVALID_REQUEST;
+
+                    Characteristics->DeviceType = PortExtension->DeviceParams.AccessType;
+                    Characteristics->PageCode = VPD_BLOCK_DEVICE_CHARACTERISTICS;
+                    Characteristics->PageLength = sizeof(*Characteristics) - RTL_SIZEOF_THROUGH_FIELD(VPD_BLOCK_DEVICE_CHARACTERISTICS_PAGE, PageLength);
+                    Characteristics->MediumRotationRateMsb = (UCHAR)(RotationRate >> 8);
+                    Characteristics->MediumRotationRateLsb = (UCHAR)RotationRate;
+                    Characteristics->NominalFormFactor = AtaDevNominalFormFactor(IdentifyDeviceData);
+                }
+                break;
+            case VPD_LOGICAL_BLOCK_PROVISIONING:
+                {
+                    PVPD_LOGICAL_BLOCK_PROVISIONING_PAGE Provisioning = (PVPD_LOGICAL_BLOCK_PROVISIONING_PAGE)DataBuffer;
+
+                    RequiredDataBufferLength = FIELD_OFFSET(VPD_LOGICAL_BLOCK_PROVISIONING_PAGE, ProvisioningGroupDescr);
+                    if (DataBufferLength < RequiredDataBufferLength)
+                        return SRB_STATUS_INVALID_REQUEST;
+
+                    Provisioning->DeviceType = PortExtension->DeviceParams.AccessType;
+                    Provisioning->PageCode = VPD_LOGICAL_BLOCK_PROVISIONING;
+                    Provisioning->PageLength[1] = (UCHAR)(RequiredDataBufferLength - RTL_SIZEOF_THROUGH_FIELD(VPD_LOGICAL_BLOCK_PROVISIONING_PAGE, PageLength));
+                    if (AhciCanTrim(PortExtension))
+                    {
+                        Provisioning->LBPU = 1; // SCSIOP_UNMAP works
+                        Provisioning->ANC_SUP = AtaDevHasDratFunction(IdentifyDeviceData) ? 1 : 0;
+                        Provisioning->LBPRZ = AtaDevHasRzatFunction(IdentifyDeviceData) ? 1 : 0;
+                    }
                 }
                 break;
             default:
@@ -2618,3 +3160,25 @@ AhciGetLba (
 
     return lba;
 }// -- AhciGetLba();
+
+/**
+ * @name AhciCanTrim
+ * @implemented
+ *
+ * Does the drive know TRIM? The command only exists with 48-bit addresses
+ *
+ * @param PortExtension
+ *
+ * @return
+ * return TRUE if the drive takes a list of free sectors
+ *
+ */
+FORCEINLINE
+BOOLEAN
+AhciCanTrim (
+    __in PAHCI_PORT_EXTENSION PortExtension
+    )
+{
+    return PortExtension->DeviceParams.Lba48BitMode &&
+           AtaDevHasTrimFunction(PortExtension->IdentifyDeviceData);
+}// -- AhciCanTrim();

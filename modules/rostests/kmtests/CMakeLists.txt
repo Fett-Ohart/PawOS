@@ -1,13 +1,18 @@
 
 include_directories(include)
+include_directories(${REACTOS_SOURCE_DIR}/drivers/usb/usbxhci)
 
 #
 # subdirectories containing special-purpose drivers
 #
+add_subdirectory(cng)
 add_subdirectory(example)
 add_subdirectory(fltmgr)
 add_subdirectory(hidparse)
 add_subdirectory(kernel32)
+add_subdirectory(kmdf)
+add_subdirectory(kmt_exit_drv)
+add_subdirectory(netio)
 add_subdirectory(ntos_cc)
 add_subdirectory(ntos_io)
 add_subdirectory(ntos_mm)
@@ -48,6 +53,7 @@ list(APPEND KMTEST_DRV_SOURCE
 
     example/Example.c
     example/KernelType.c
+    hal/HalPerformanceCounter.c
     hal/HalSystemInfo.c
     npfs/NpfsConnect.c
     npfs/NpfsCreate.c
@@ -57,6 +63,7 @@ list(APPEND KMTEST_DRV_SOURCE
     npfs/NpfsVolumeInfo.c
     novp_fsrtl/FsRtlRemoveDotsFromPath.c
     ntos_cm/CmSecurity.c
+    ntos_ex/ExAllocatePool2.c
     ntos_ex/ExCallback.c
     ntos_ex/ExDoubleList.c
     ntos_ex/ExFastMutex.c
@@ -64,13 +71,16 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ex/ExInterlocked.c
     ntos_ex/ExPools.c
     ntos_ex/ExPushLock.c
+    ntos_ex/ExPushLockStress.c
     ntos_ex/ExResource.c
     ntos_ex/ExSequencedList.c
     ntos_ex/ExSingleList.c
+    ntos_ex/ExSpinLockRw.c
     ntos_ex/ExTimer.c
     ntos_ex/ExUuid.c
     ntos_fsrtl/FsRtlDissect.c
     ntos_fsrtl/FsRtlExpression.c
+    ntos_fsrtl/FsRtlFileLock.c
     ntos_fsrtl/FsRtlLegal.c
     ntos_fsrtl/FsRtlMcb.c
     ntos_fsrtl/FsRtlTunnel.c
@@ -83,6 +93,35 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/IoIrp.c
     ntos_io/IoMdl.c
     ntos_io/IoVolume.c
+    ntos_io/FatPerf.c
+    ntos_io/NtfsAllocation.c
+    ntos_io/NtfsTimes.c
+    ntos_io/NtfsRename.c
+    ntos_io/NtfsDirIndex.c
+    ntos_io/NtfsCompression.c
+    ntos_io/NtfsCreateSemantics.c
+    ntos_io/NtfsDataPath.c
+    ntos_io/NtfsEa.c
+    ntos_io/NtfsFsctl.c
+    ntos_io/NtfsInfoClasses.c
+    ntos_io/NtfsKmt.c
+    ntos_io/NtfsLocks.c
+    ntos_io/NtfsNotify.c
+    ntos_io/NtfsLogFile.c
+    ntos_io/NtfsLogReplay.c
+    ntos_io/NtfsFormat.c
+    ntos_io/NtfsLinks.c
+    ntos_io/NtfsObjectId.c
+    ntos_io/NtfsQuota.c
+    ntos_io/NtfsReparse.c
+    ntos_io/NtfsSecurity.c
+    ntos_io/NtfsPnp.c
+    ntos_io/NtfsShutdown.c
+    ntos_io/NtfsSparse.c
+    ntos_io/NtfsStreams.c
+    ntos_io/NtfsUsn.c
+    ntos_io/NtfsVolume.c
+    ntos_io/UsbStorageRead.c
     ntos_kd/KdSystemDebugControl.c
     ntos_ke/KeApc.c
     ntos_ke/KeDevQueue.c
@@ -93,11 +132,16 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ke/KeIrql.c
     ntos_ke/KeMutex.c
     ntos_ke/KeProcessor.c
+    ntos_ke/KeProcessorGroup.c
     ntos_ke/KeSpinLock.c
     ntos_ke/KeTimer.c
+    ntos_ke/KeTimerTableStress.c
+    ntos_mm/MmForceSectionClosed.c
+    ntos_mm/MmCygwinSectionStress.c
     ntos_mm/MmMdl.c
     ntos_mm/MmReservedMapping.c
     ntos_mm/MmSection.c
+    ntos_mm/MmVadLock.c
     ntos_mm/ZwAllocateVirtualMemory.c
     ntos_mm/ZwCreateSection.c
     ntos_mm/ZwMapViewOfSection.c
@@ -117,11 +161,19 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_se/SeLogonSession.c
     ntos_se/SeQueryInfoToken.c
     ntos_se/SeTokenFiltering.c
+    ntos_wmi/EtwProvider.c
     rtl/RtlIsValidOemCharacter.c
     rtl/RtlRangeList.c
+    win32ss/CddDisplay.c
     ${COMMON_SOURCE}
+    usb_xhci/XhciBulkTrb.c
+    ${REACTOS_SOURCE_DIR}/drivers/usb/usbxhci/trb.c
 
     kmtest_drv/kmtest_drv.rc)
+
+if(ARCH STREQUAL "arm64")
+    list(REMOVE_ITEM KMTEST_DRV_SOURCE ntos_ex/ExSequencedList.c)
+endif()
 
 if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
     add_asm_files(KMTEST_DRV_ASM
@@ -136,9 +188,11 @@ set_module_type(kmtest_drv kernelmodedriver)
 target_link_libraries(kmtest_drv kmtest_printf chkstk memcmp ntoskrnl_vista ${PSEH_LIB})
 add_importlibs(kmtest_drv ntoskrnl hal)
 add_dependencies(kmtest_drv bugcodes xdk)
-target_compile_definitions(kmtest_drv PRIVATE KMT_KERNEL_MODE NTDDI_VERSION=NTDDI_WS03SP1)
+target_compile_definitions(kmtest_drv PRIVATE KMT_KERNEL_MODE NTDDI_VERSION=${REACTOS_TARGET_NTDDI})
 #add_pch(kmtest_drv include/kmt_test.h)
 add_rostests_file(TARGET kmtest_drv)
+add_cd_file(TARGET kmtest_drv DESTINATION reactos/system32/drivers FOR kmtestcd)
+add_cd_file(TARGET kmt_exit_drv DESTINATION reactos/system32/drivers FOR kmtestcd)
 
 add_library(kmtest_printf
     kmtest_drv/printf_stubs.c
@@ -160,6 +214,7 @@ list(APPEND KMTEST_SOURCE
     kmtest/support.c
     kmtest/testlist.c
 
+    cng/Cng_user.c
     example/Example_user.c
 
     fltmgr/fltmgr_load/fltmgr_user.c
@@ -168,8 +223,14 @@ list(APPEND KMTEST_SOURCE
     hidparse/HidP_user.c
     kernel32/FileAttributes_user.c
     kernel32/FindFile_user.c
+    kmdf/Kmdf133_user.c
+    kmdf/KmdfNetCx_user.c
+    kmdf/KmdfRemove_user.c
+    kmdf/KmdfUcx_user.c
+    netio/NetioWsk_user.c
     ntos_cc/CcCopyRead_user.c
     ntos_cc/CcCopyWrite_user.c
+    ntos_cc/CcLazyWriteRace_user.c
     ntos_cc/CcMapData_user.c
     ntos_cc/CcPinMappedData_user.c
     ntos_cc/CcPinRead_user.c
@@ -177,8 +238,14 @@ list(APPEND KMTEST_SOURCE
     ntos_io/IoCreateFile_user.c
     ntos_io/IoDeviceObject_user.c
     ntos_io/IoReadWrite_user.c
+    ntos_io/NtfsDirIndex_user.c
+    ntos_io/NtfsFeatures_user.c
+    ntos_io/NtfsFormat_user.c
+    ntos_io/NtfsChkdsk_user.c
     ntos_kd/NtSystemDebugControl.c
     ntos_mm/MmMapLockedPagesSpecifyCache_user.c
+    ntos_mm/MmPageoutSysView_user.c
+    ntos_mm/MmProcessChurnStress_user.c
     ntos_mm/NtCreateSection_user.c
     ntos_po/PoIrp_user.c
     tcpip/TcpIp_user.c
@@ -189,8 +256,8 @@ list(APPEND KMTEST_SOURCE
 add_executable(kmtest ${KMTEST_SOURCE})
 set_module_type(kmtest win32cui)
 target_link_libraries(kmtest ${PSEH_LIB})
-add_importlibs(kmtest fltlib advapi32 ws2_32 msvcrt kernel32 ntdll)
-target_compile_definitions(kmtest PRIVATE KMT_USER_MODE NTDDI_VERSION=NTDDI_WS03SP1)
+add_importlibs(kmtest fltlib advapi32 setupapi ws2_32 iphlpapi msvcrt kernel32 ntdll)
+target_compile_definitions(kmtest PRIVATE KMT_USER_MODE NTDDI_VERSION=${REACTOS_TARGET_NTDDI})
 #add_pch(kmtest include/kmt_test.h)
 add_rostests_file(TARGET kmtest)
 
@@ -200,6 +267,9 @@ add_rostests_file(TARGET kmtest)
 add_custom_target(kmtest_drivers)
 add_dependencies(kmtest_drivers
     kmtest_drv
+    cng_drv
+    kmt_exit_drv
+    netiowsk_drv
     example_drv
     hidp_drv
     iocreatefile_drv
@@ -207,7 +277,16 @@ add_dependencies(kmtest_drivers
     iohelper_drv
     ioreadwrite_drv
     kernel32_drv
+    kmdf133_drv
+    kmdfremove_drv
+    kmdfcx_drv
+    kmdfucx_drv
+    netcxloop20_drv
+    netcxloop21_drv
+    netcxtun21_drv
+    netcxproto_drv
     mmmaplockedpagesspecifycache_drv
+    mmpageoutsysview_drv
     ntcreatesection_drv
     poirp_drv
     tcpip_drv

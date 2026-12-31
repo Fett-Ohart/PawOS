@@ -1,0 +1,51 @@
+/* PawOS "Map Network Drive": English, for every language until somebody translates it */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_MAP DIALOGEX 0, 0, 290, 168
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Map Network Drive"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "PawOS can connect to a shared folder on another computer or a home server and give it a drive letter, so you can open it from My Computer.", IDC_STATIC, 10, 9, 270, 18
+    LTEXT "&Drive:", IDC_STATIC, 10, 40, 38, 9
+    COMBOBOX IDC_MAP_DRIVE, 50, 38, 168, 140, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "F&older:", IDC_STATIC, 10, 60, 38, 9
+    COMBOBOX IDC_MAP_FOLDER, 50, 58, 168, 100, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "&Browse...", IDC_MAP_BROWSE, 225, 57, 55, 14
+    LTEXT "Example: \\\\server\\share", IDC_STATIC, 50, 75, 168, 9
+    AUTOCHECKBOX "&Reconnect at logon", IDC_MAP_RECONNECT, 50, 92, 230, 10
+    AUTOCHECKBOX "Connect with a different &name and password", IDC_MAP_OTHERUSER, 50, 106, 230, 10
+    LTEXT "", IDC_MAP_STATUS, 10, 128, 270, 9
+    DEFPUSHBUTTON "Finish", IDOK, 171, 147, 52, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 228, 147, 52, 14
+END
+
+IDD_MAP_BROWSE DIALOGEX 0, 0, 220, 216
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Browse For Folder"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "Computers and home servers near you. Click the plus to see what they share.", IDC_STATIC, 10, 9, 200, 18
+    CONTROL "", IDC_BROWSE_TREE, "SysTreeView32", TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 10, 32, 200, 152
+    DEFPUSHBUTTON "OK", IDOK, 101, 194, 52, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 158, 194, 52, 14
+END
+
+STRINGTABLE
+BEGIN
+    IDS_MAP_CAPTION     "Map Network Drive"
+    IDS_MAP_NOBODY      "Nobody called %s answers on the network. Is it turned on, and is this PC on the same network?"
+    IDS_MAP_NOFOLDER    "That computer answers, but it has no shared folder with that name:\n\n%s\n\nBrowse shows what it shares."
+    IDS_MAP_NOENTRY     "This name and password may not open\n\n%s"
+    IDS_MAP_NOSERVICE   "The part of PawOS that talks to other computers isn't running. Restart the PC and try again."
+    IDS_MAP_TOOOLD      "%s only speaks the very old way of sharing files (SMB 1), which isn't safe any more. Look for an update or a switch for SMB 2 or 3 in its settings."
+    IDS_MAP_OTHER       "That didn't work: %s"
+    IDS_MAP_LOOKING     "Looking around..."
+    IDS_MAP_NOSHARES    "(shares nothing)"
+    IDS_MAP_NOSERVERS   "Nobody found. You can still type the name."
+    IDS_MAP_CONNECTING  "Connecting, this can take a few seconds..."
+    IDS_MAP_NOLETTER    "(none)"
+    IDS_MAP_BADNAME     "Type the folder like this: two backslashes, the name of the server, one backslash, the name of the shared folder.\n\nFor example \\\\server\\movies"
+    IDS_MAP_REPLACE     "That letter is in use by another shared folder. Disconnect that one and use the letter for this?"
+    IDS_MAP_OPENFILES   "Something on %s is still open and could lose what isn't saved. Disconnect anyway?"
+END

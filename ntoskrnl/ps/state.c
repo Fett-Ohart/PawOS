@@ -27,6 +27,24 @@ PspQueueApcSpecialApc(IN PKAPC Apc,
     ExFreePool(Apc);
 }
 
+VOID
+NTAPI
+PspQueueReservedApcSpecialApc(IN PKAPC Apc,
+                              IN OUT PKNORMAL_ROUTINE* NormalRoutine,
+                              IN OUT PVOID* NormalContext,
+                              IN OUT PVOID* SystemArgument1,
+                              IN OUT PVOID* SystemArgument2)
+{
+    ExpReleaseUserApcReserve(Apc);
+}
+
+VOID
+NTAPI
+PspQueueReservedApcRundown(IN PKAPC Apc)
+{
+    ExpReleaseUserApcReserve(Apc);
+}
+
 NTSTATUS
 NTAPI
 PsResumeThread(IN PETHREAD Thread,
@@ -220,6 +238,97 @@ NtAlertThread(IN HANDLE ThreadHandle)
     /* Return status */
     return Status;
 }
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+/*
+ * @implemented
+ *
+ * Win8+ address-less thread rendezvous, the primitive behind WaitOnAddress,
+ * SRW locks and condition variables. Unlike the keyed-event emulation it
+ * replaces, the wake targets a specific thread and latches: no key matching,
+ * no 1:1 release obligation, and no way to lose or strand a wakeup.
+ */
+NTSTATUS
+NTAPI
+NtAlertThreadByThreadId(IN HANDLE ThreadId)
+{
+    PETHREAD Thread;
+    NTSTATUS Status;
+
+    Status = PsLookupThreadByThreadId(ThreadId, &Thread);
+    if (!NT_SUCCESS(Status))
+    {
+        /* Windows reports a bad or stale TID as an invalid CID rather than
+           passing the lookup failure through verbatim. */
+        return STATUS_INVALID_CID;
+    }
+
+    /* This syscall takes a bare TID with no handle and therefore no access
+       check, so it must not reach outside the caller's process. */
+    if (THREAD_TO_PROCESS(Thread) != PsGetCurrentProcess())
+    {
+        ObDereferenceObject(Thread);
+        return STATUS_ACCESS_DENIED;
+    }
+
+    /* Auto-reset event: if the target is not waiting yet, this stays signaled
+       and its next wait consumes it immediately. */
+    KeSetEvent(&Thread->AlertByIdEvent, IO_NO_INCREMENT, FALSE);
+
+    ObDereferenceObject(Thread);
+    return STATUS_SUCCESS;
+}
+
+/*
+ * @implemented
+ */
+NTSTATUS
+NTAPI
+NtWaitForAlertByThreadId(IN PVOID Address,
+                         IN PLARGE_INTEGER Timeout OPTIONAL)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PETHREAD Thread = PsGetCurrentThread();
+    LARGE_INTEGER SafeTimeout;
+    NTSTATUS Status;
+
+    /* Address is a diagnostic tag only - the wake is matched by thread id, so
+       it is deliberately neither validated nor compared. */
+    UNREFERENCED_PARAMETER(Address);
+
+    if (Timeout != NULL)
+    {
+        if (PreviousMode != KernelMode)
+        {
+            _SEH2_TRY
+            {
+                ProbeForRead(Timeout, sizeof(*Timeout), sizeof(ULONG));
+                SafeTimeout = *Timeout;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                _SEH2_YIELD(return _SEH2_GetExceptionCode());
+            }
+            _SEH2_END;
+        }
+        else
+        {
+            SafeTimeout = *Timeout;
+        }
+
+        Timeout = &SafeTimeout;
+    }
+
+    Status = KeWaitForSingleObject(&Thread->AlertByIdEvent,
+                                   UserRequest,
+                                   PreviousMode,
+                                   FALSE,
+                                   Timeout);
+
+    /* A consumed alert is reported as STATUS_ALERTED, not STATUS_SUCCESS. */
+    return (Status == STATUS_SUCCESS) ? STATUS_ALERTED : Status;
+}
+#endif /* NTDDI_VERSION >= NTDDI_WIN8 */
 
 NTSTATUS
 NTAPI
@@ -510,6 +619,7 @@ NtQueueApcThreadEx(IN HANDLE ThreadHandle,
 {
     PKAPC Apc;
     PETHREAD Thread;
+    BOOLEAN ReservedApc = FALSE;
     NTSTATUS Status = STATUS_SUCCESS;
     PAGED_CODE();
 
@@ -530,24 +640,35 @@ NtQueueApcThreadEx(IN HANDLE ThreadHandle,
         goto Quit;
     }
 
-    /* Allocate an APC */
-    Apc = ExAllocatePoolWithQuotaTag(NonPagedPool |
-                                     POOL_QUOTA_FAIL_INSTEAD_OF_RAISE,
-                                     sizeof(KAPC),
-                                     TAG_PS_APC);
-    if (!Apc)
+    if (UserApcReserveHandle)
     {
-        /* Fail */
-        Status = STATUS_NO_MEMORY;
-        goto Quit;
+        Status = ExpAcquireUserApcReserve(UserApcReserveHandle,
+                                          ExGetPreviousMode(),
+                                          &Apc);
+        if (!NT_SUCCESS(Status))
+            goto Quit;
+        ReservedApc = TRUE;
+    }
+    else
+    {
+        /* Allocate an APC */
+        Apc = ExAllocatePoolWithQuotaTag(NonPagedPool |
+                                         POOL_QUOTA_FAIL_INSTEAD_OF_RAISE,
+                                         sizeof(KAPC),
+                                         TAG_PS_APC);
+        if (!Apc)
+        {
+            Status = STATUS_NO_MEMORY;
+            goto Quit;
+        }
     }
 
     /* Initialize the APC */
     KeInitializeApc(Apc,
                     &Thread->Tcb,
                     OriginalApcEnvironment,
-                    PspQueueApcSpecialApc,
-                    NULL,
+                    ReservedApc ? PspQueueReservedApcSpecialApc : PspQueueApcSpecialApc,
+                    ReservedApc ? PspQueueReservedApcRundown : NULL,
                     ApcRoutine,
                     UserMode,
                     NormalContext);
@@ -558,8 +679,11 @@ NtQueueApcThreadEx(IN HANDLE ThreadHandle,
                           SystemArgument2,
                           IO_NO_INCREMENT))
     {
-        /* We failed, free it */
-        ExFreePool(Apc);
+        /* We failed, release the reserved or dynamically allocated APC. */
+        if (ReservedApc)
+            ExpReleaseUserApcReserve(Apc);
+        else
+            ExFreePool(Apc);
         Status = STATUS_UNSUCCESSFUL;
     }
 
@@ -604,6 +728,40 @@ NtQueueApcThread(IN HANDLE ThreadHandle,
     IN PVOID SystemArgument2)
 {
     return NtQueueApcThreadEx(ThreadHandle, NULL, ApcRoutine, NormalContext, SystemArgument1, SystemArgument2);
+}
+
+/*
+ * @unimplemented
+ *
+ * Per-process disk-byte accounting introduced in Windows 8. Returning FALSE
+ * tells callers the counter infrastructure is disabled, so they will skip
+ * the matching PsUpdateDiskCounters calls.
+ */
+BOOLEAN
+NTAPI
+PsIsDiskCountersEnabled(VOID)
+{
+    return FALSE;
+}
+
+/*
+ * @unimplemented
+ */
+VOID
+NTAPI
+PsUpdateDiskCounters(IN PEPROCESS Process,
+                     IN ULONGLONG BytesRead,
+                     IN ULONGLONG BytesWritten,
+                     IN ULONG ReadOperationCount,
+                     IN ULONG WriteOperationCount,
+                     IN ULONG FlushOperationCount)
+{
+    UNREFERENCED_PARAMETER(Process);
+    UNREFERENCED_PARAMETER(BytesRead);
+    UNREFERENCED_PARAMETER(BytesWritten);
+    UNREFERENCED_PARAMETER(ReadOperationCount);
+    UNREFERENCED_PARAMETER(WriteOperationCount);
+    UNREFERENCED_PARAMETER(FlushOperationCount);
 }
 
 /* EOF */

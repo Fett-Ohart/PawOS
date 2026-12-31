@@ -338,6 +338,14 @@ HRESULT STDMETHODCALLTYPE CAddressBand::TranslateAcceleratorIO(LPMSG lpMsg)
 
     if (lpMsg->hwnd == fEditControl)
     {
+        if (lpMsg->message == WM_KEYDOWN &&
+            lpMsg->wParam == L'A' &&
+            (::GetKeyState(VK_CONTROL) & 0x8000))
+        {
+            ::SendMessageW(fEditControl, EM_SETSEL, 0, -1);
+            return S_OK;
+        }
+
         switch (lpMsg->message)
         {
         case WM_SYSKEYDOWN:
@@ -571,7 +579,7 @@ LRESULT CAddressBand::OnSize(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHan
     goButtonBounds.bottom = newHeight;
     InvalidateRect(&goButtonBounds, TRUE);
 
-    SendMessage(fComboBox, CB_SETDROPPEDWIDTH, 200, 0);
+    SendMessage(fComboBox, CB_SETDROPPEDWIDTH, PawStrip_Scale(200), 0);
     return 0;
 }
 
@@ -615,7 +623,7 @@ LRESULT CAddressBand::OnWindowPosChanging(UINT uMsg, WPARAM wParam, LPARAM lPara
     goButtonBounds.bottom = newHeight;
     InvalidateRect(&goButtonBounds, TRUE);
 
-    SendMessage(fComboBox, CB_SETDROPPEDWIDTH, 200, 0);
+    SendMessage(fComboBox, CB_SETDROPPEDWIDTH, PawStrip_Scale(200), 0);
     return 0;
 }
 
@@ -625,10 +633,8 @@ void CAddressBand::CreateGoButton()
     HINSTANCE             shellInstance;
 
     shellInstance = _AtlBaseModule.GetResourceInstance();
-    m_himlNormal = ImageList_LoadImageW(shellInstance, MAKEINTRESOURCEW(IDB_GOBUTTON_NORMAL),
-                                        20, 0, RGB(255, 0, 255), IMAGE_BITMAP, LR_CREATEDIBSECTION);
-    m_himlHot = ImageList_LoadImageW(shellInstance, MAKEINTRESOURCEW(IDB_GOBUTTON_HOT),
-                                     20, 0, RGB(255, 0, 255), IMAGE_BITMAP, LR_CREATEDIBSECTION);
+    m_himlNormal = PawStrip_Load(shellInstance, IDB_GOBUTTON_NORMAL, 20);
+    m_himlHot = PawStrip_Load(shellInstance, IDB_GOBUTTON_HOT, 20);
 
     fGoButton = CreateWindowEx(WS_EX_TOOLWINDOW, TOOLBARCLASSNAMEW, 0, WS_CHILD | WS_CLIPSIBLINGS |
                                WS_CLIPCHILDREN | TBSTYLE_LIST | TBSTYLE_FLAT | TBSTYLE_TOOLTIPS | CCS_NODIVIDER |

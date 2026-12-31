@@ -31,63 +31,118 @@ static VOID PrintEvents( ULONG Events ) {
 #endif
 }
 
-static VOID CopyBackStatus( PAFD_HANDLE HandleArray,
-                            UINT HandleCount ) {
+VOID ZeroEvents(PAFD_POLL_INFO PollReq,
+                BOOLEAN Wow64Is32Bit) 
+{
     UINT i;
+#ifdef _WIN64
+    PAFD_POLL_INFO32 PollReq32 = (PVOID)PollReq;
 
-    for( i = 0; i < HandleCount; i++ ) {
-        HandleArray[i].Events = HandleArray[i].Status;
-        HandleArray[i].Status = 0;
+    if (Wow64Is32Bit)
+    {
+        for(i = 0; i < PollReq32->HandleCount; i++) 
+        {
+            PollReq32->Handles[i].Status = 0;
+            PollReq32->Handles[i].Events = 0;
+        }
+        
+        return;
     }
-}
-
-VOID ZeroEvents( PAFD_HANDLE HandleArray,
-                 UINT HandleCount ) {
-    UINT i;
-
-    for( i = 0; i < HandleCount; i++ ) {
-        HandleArray[i].Status = 0;
-        HandleArray[i].Events = 0;
+#endif
+    
+    for(i = 0; i < PollReq->HandleCount; i++) 
+    {
+        PollReq->Handles[i].Status = 0;
+        PollReq->Handles[i].Events = 0;
     }
 }
 
 
 /* you must pass either Poll OR Irp */
-VOID SignalSocket(
-   PAFD_ACTIVE_POLL Poll OPTIONAL,
-   PIRP _Irp OPTIONAL,
-   PAFD_POLL_INFO PollReq,
-   NTSTATUS Status
-   )
+VOID SignalSocket(PAFD_ACTIVE_POLL Poll OPTIONAL,
+                  PIRP _Irp OPTIONAL,
+                  PAFD_HANDLE AfdHandles,
+                  PAFD_POLL_INFO PollReq,
+                  NTSTATUS Status)
 {
-    UINT i;
+#ifdef _WIN64
+    PAFD_POLL_INFO32 PollReq32 = (PVOID)PollReq;
+#endif
+    UINT i, Count = 0;
+    ULONG HandleCount;
+    KIRQL CancelIrql;
     PIRP Irp = _Irp ? _Irp : Poll->Irp;
     AFD_DbgPrint(MID_TRACE,("Called (Status %x)\n", Status));
 
     if (Poll)
     {
-        KeCancelTimer( &Poll->Timer );
+        ASSERT(Poll->AfdHandles == AfdHandles);
+        
+        /* If it has just run out, its DPC may be waiting already, or even running: see SelectTimeout */
+        if (!KeCancelTimer( &Poll->Timer ))
+            KeRemoveQueueDpc( &Poll->TimeoutDpc );
         RemoveEntryList( &Poll->ListEntry );
         ExFreePoolWithTag(Poll, TAG_AFD_ACTIVE_POLL);
     }
 
     Irp->IoStatus.Status = Status;
-    Irp->IoStatus.Information =
-        FIELD_OFFSET(AFD_POLL_INFO, Handles) + sizeof(AFD_HANDLE) * PollReq->HandleCount;
-    CopyBackStatus( PollReq->Handles,
-                    PollReq->HandleCount );
-    for( i = 0; i < PollReq->HandleCount; i++ ) {
-        AFD_DbgPrint
-            (MAX_TRACE,
-             ("Handle(%x): Got %x,%x\n",
-              PollReq->Handles[i].Handle,
-              PollReq->Handles[i].Events,
-              PollReq->Handles[i].Status));
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        HandleCount = PollReq32->HandleCount;
+        
+        Irp->IoStatus.Information =
+            FIELD_OFFSET(AFD_POLL_INFO32, Handles) + sizeof(AFD_HANDLE32) * PollReq32->HandleCount;
+
+        for(i = 0; i < PollReq32->HandleCount; i++) 
+        {
+            PollReq32->Handles[i].Events = PollReq32->Handles[i].Status;
+            PollReq32->Handles[i].Status = 0;
+            
+            AFD_DbgPrint(MAX_TRACE, ("Handle(%x): Got %x,%x\n",
+                         PollReq32->Handles[i].Handle,
+                         PollReq32->Handles[i].Events,
+                         PollReq32->Handles[i].Status));
+
+            /* Only those with something to tell are reported, at the front */
+            if (PollReq32->Handles[i].Events)
+                PollReq32->Handles[Count++] = PollReq32->Handles[i];
+        }
+        PollReq32->HandleCount = Count;
     }
-    UnlockHandles( AFD_HANDLES(PollReq), PollReq->HandleCount );
+    else
+#endif
+    {
+        HandleCount = PollReq->HandleCount;
+
+        Irp->IoStatus.Information =
+            FIELD_OFFSET(AFD_POLL_INFO, Handles) + sizeof(AFD_HANDLE) * PollReq->HandleCount;
+        
+        for(i = 0; i < PollReq->HandleCount; i++) 
+        {
+            PollReq->Handles[i].Events = PollReq->Handles[i].Status;
+            PollReq->Handles[i].Status = 0;
+            
+            AFD_DbgPrint(MAX_TRACE, ("Handle(%x): Got %x,%x\n",
+                                     PollReq->Handles[i].Handle,
+                                     PollReq->Handles[i].Events,
+                                     PollReq->Handles[i].Status));
+
+            if (PollReq->Handles[i].Events)
+                PollReq->Handles[Count++] = PollReq->Handles[i];
+        }
+        PollReq->HandleCount = Count;
+    }                    
+
+    UnlockHandles(AfdHandles, HandleCount);
     if( Irp->MdlAddress ) UnlockRequest( Irp, IoGetCurrentIrpStackLocation( Irp ) );
     AFD_DbgPrint(MID_TRACE,("Completing\n"));
-    (void)IoSetCancelRoutine(Irp, NULL);
+    if (!IoSetCancelRoutine(Irp, NULL) && Irp->Cancel)
+    {
+        /* AfdCancelHandler() is looking at the request right now, under this lock */
+        IoAcquireCancelSpinLock(&CancelIrql);
+        IoReleaseCancelSpinLock(CancelIrql);
+    }
     IoCompleteRequest( Irp, IO_NETWORK_INCREMENT );
     AFD_DbgPrint(MID_TRACE,("Done\n"));
 }
@@ -97,26 +152,29 @@ static VOID NTAPI SelectTimeout( PKDPC Dpc,
                            PVOID DeferredContext,
                            PVOID SystemArgument1,
                            PVOID SystemArgument2 ) {
-    PAFD_ACTIVE_POLL Poll = DeferredContext;
+    /* Somebody else may be done with the poll, and it may be gone: don't touch it before it's found in the list */
+    PAFD_ACTIVE_POLL Poll = CONTAINING_RECORD(Dpc, AFD_ACTIVE_POLL, TimeoutDpc);
+    PAFD_DEVICE_EXTENSION DeviceExt = DeferredContext;
     PAFD_POLL_INFO PollReq;
-    PIRP Irp;
+    PLIST_ENTRY Entry;
     KIRQL OldIrql;
-    PAFD_DEVICE_EXTENSION DeviceExt;
 
-    UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
 
     AFD_DbgPrint(MID_TRACE,("Called\n"));
 
-    Irp = Poll->Irp;
-    DeviceExt = Poll->DeviceExt;
-    PollReq = Irp->AssociatedIrp.SystemBuffer;
-
-    ZeroEvents( PollReq->Handles, PollReq->HandleCount );
-
     KeAcquireSpinLock( &DeviceExt->Lock, &OldIrql );
-    SignalSocket( Poll, NULL, PollReq, STATUS_TIMEOUT );
+    for (Entry = DeviceExt->Polls.Flink; Entry != &DeviceExt->Polls; Entry = Entry->Flink)
+    {
+        if (Entry != &Poll->ListEntry)
+            continue;
+
+        PollReq = Poll->Irp->AssociatedIrp.SystemBuffer;
+        ZeroEvents(PollReq, IoIs32bitProcess(Poll->Irp));
+        SignalSocket(Poll, NULL, Poll->AfdHandles, PollReq, STATUS_TIMEOUT);
+        break;
+    }
     KeReleaseSpinLock( &DeviceExt->Lock, OldIrql );
 
     AFD_DbgPrint(MID_TRACE,("Timeout\n"));
@@ -143,15 +201,19 @@ VOID KillSelectsForFCB( PAFD_DEVICE_EXTENSION DeviceExt,
         ListEntry = ListEntry->Flink;
         Irp = Poll->Irp;
         PollReq = Irp->AssociatedIrp.SystemBuffer;
-        HandleArray = AFD_HANDLES(PollReq);
+        HandleArray = Poll->AfdHandles;
 
         for( i = 0; i < PollReq->HandleCount; i++ ) {
             AFD_DbgPrint(MAX_TRACE,("Req: %u, This %p\n",
                                     HandleArray[i].Handle, FileObject));
             if( (PVOID)HandleArray[i].Handle == FileObject &&
                 (!OnlyExclusive || (OnlyExclusive && Poll->Exclusive)) ) {
-                ZeroEvents( PollReq->Handles, PollReq->HandleCount );
-                SignalSocket( Poll, NULL, PollReq, STATUS_CANCELLED );
+                ZeroEvents(PollReq, IoIs32bitProcess(Irp));
+                /* A newer exclusive poll replaces this one, which is no error: it just has nothing to tell */
+                SignalSocket( Poll, NULL, Poll->AfdHandles, PollReq,
+                              OnlyExclusive ? STATUS_SUCCESS : STATUS_CANCELLED );
+                /* The poll and its handles are gone now */
+                break;
             }
         }
     }
@@ -168,62 +230,144 @@ AfdSelect( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PAFD_FCB FCB;
     PFILE_OBJECT FileObject;
     PAFD_POLL_INFO PollReq = Irp->AssociatedIrp.SystemBuffer;
+    PAFD_HANDLE AfdHandles = NULL;
+#ifdef _WIN64
+    PAFD_POLL_INFO32 PollReq32 = Irp->AssociatedIrp.SystemBuffer;
+#endif
     PAFD_DEVICE_EXTENSION DeviceExt = DeviceObject->DeviceExtension;
     KIRQL OldIrql;
     UINT i, Signalled = 0;
-    ULONG Exclusive = PollReq->Exclusive;
+    ULONG Exclusive;
+    ULONG HandleCount;
+    
+    ULONG Length = min(IrpSp->Parameters.DeviceIoControl.InputBufferLength,
+                       IrpSp->Parameters.DeviceIoControl.OutputBufferLength);
+    ULONG Offset = FIELD_OFFSET(AFD_POLL_INFO, Handles), Size = sizeof(AFD_HANDLE);
 
-    UNREFERENCED_PARAMETER(IrpSp);
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        Offset = FIELD_OFFSET(AFD_POLL_INFO32, Handles);
+        Size = sizeof(AFD_HANDLE32);
+    }
+#endif
+    /* The count comes from the program, don't believe it. It's at the same place for 32 bits */
+    if (!PollReq || Length < Offset || PollReq->HandleCount == 0 || PollReq->HandleCount > (Length - Offset) / Size)
+    {
+        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest( Irp, IO_NO_INCREMENT );
+        return STATUS_INVALID_PARAMETER;
+    }
 
-    AFD_DbgPrint(MID_TRACE,("Called (HandleCount %u Timeout %d)\n",
-                            PollReq->HandleCount,
-                            (INT)(PollReq->Timeout.QuadPart)));
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        Exclusive = PollReq32->Exclusive;
+        HandleCount = PollReq32->HandleCount;
+    
+        AFD_DbgPrint(MID_TRACE, ("Called (HandleCount %u Timeout %d)\n",
+                                 PollReq32->HandleCount,
+                                 (INT)(PollReq32->Timeout.QuadPart)));
 
-    SET_AFD_HANDLES(PollReq,
-                    LockHandles( PollReq->Handles, PollReq->HandleCount ));
+        AfdHandles = LockHandles((PVOID)PollReq32->Handles, PollReq->HandleCount, TRUE);
+    }
+    else
+#endif
+    {
+        Exclusive = PollReq->Exclusive;
+        HandleCount = PollReq->HandleCount;
+        
+        AFD_DbgPrint(MID_TRACE, ("Called (HandleCount %u Timeout %d)\n",
+                                 PollReq->HandleCount,
+                                 (INT)(PollReq->Timeout.QuadPart)));
 
-    if( !AFD_HANDLES(PollReq) ) {
+        AfdHandles = LockHandles(PollReq->Handles, PollReq->HandleCount, FALSE);
+    }
+    
+    if(!AfdHandles) 
+    {
         Irp->IoStatus.Status = STATUS_NO_MEMORY;
         Irp->IoStatus.Information = 0;
         IoCompleteRequest( Irp, IO_NETWORK_INCREMENT );
         return STATUS_NO_MEMORY;
     }
 
-    if( Exclusive ) {
-        for( i = 0; i < PollReq->HandleCount; i++ ) {
-            if( !AFD_HANDLES(PollReq)[i].Handle ) continue;
-
-            KillSelectsForFCB( DeviceExt,
-                               (PFILE_OBJECT)AFD_HANDLES(PollReq)[i].Handle,
-                               TRUE );
+    /* Any handle may have been given, but only our own files have an FCB */
+    for(i = 0; i < HandleCount; i++)
+    {
+        FileObject = (PFILE_OBJECT)AfdHandles[i].Handle;
+        if(FileObject && (FileObject->DeviceObject != DeviceObject || !FileObject->FsContext))
+        {
+            UnlockHandles(AfdHandles, HandleCount);
+            Irp->IoStatus.Status = STATUS_INVALID_HANDLE;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest( Irp, IO_NO_INCREMENT );
+            return STATUS_INVALID_HANDLE;
         }
     }
 
-    KeAcquireSpinLock( &DeviceExt->Lock, &OldIrql );
+    if(Exclusive) 
+    {
+        for(i = 0; i < HandleCount; i++) 
+        {
+            if(!AfdHandles[i].Handle) continue;
 
-    for( i = 0; i < PollReq->HandleCount; i++ ) {
-        if( !AFD_HANDLES(PollReq)[i].Handle ) continue;
+            KillSelectsForFCB(DeviceExt,
+                              (PFILE_OBJECT)AfdHandles[i].Handle,
+                              TRUE);
+        }
+    }
 
-        FileObject = (PFILE_OBJECT)AFD_HANDLES(PollReq)[i].Handle;
+    KeAcquireSpinLock(&DeviceExt->Lock, &OldIrql);
+
+    for(i = 0; i < HandleCount; i++) 
+    {
+        if(!AfdHandles[i].Handle) continue;
+
+        FileObject = (PFILE_OBJECT)AfdHandles[i].Handle;
         FCB = FileObject->FsContext;
 
-        AFD_DbgPrint(MID_TRACE, ("AFD: Select Events: "));
-        PrintEvents( PollReq->Handles[i].Events );
-        AFD_DbgPrint(MID_TRACE,("\n"));
+#ifdef _WIN64
+        if (IoIs32bitProcess(Irp))
+        {
+            AFD_DbgPrint(MID_TRACE, ("AFD: Select Events: "));
+            PrintEvents(PollReq32->Handles[i].Events);
+            AFD_DbgPrint(MID_TRACE,("\n"));
 
-        PollReq->Handles[i].Status =
-            PollReq->Handles[i].Events & FCB->PollState;
-        if( PollReq->Handles[i].Status ) {
-            AFD_DbgPrint(MID_TRACE,("Signalling %p with %x\n",
-                                    FCB, FCB->PollState));
-            Signalled++;
+            PollReq32->Handles[i].Status =
+                PollReq32->Handles[i].Events & FCB->PollState;
+            
+            if(PollReq32->Handles[i].Status) 
+            {
+                AFD_DbgPrint(MID_TRACE,("Signalling %p with %x\n",
+                                        FCB, FCB->PollState));
+                Signalled++;
+            }
+        }
+        else
+#endif
+        {
+            AFD_DbgPrint(MID_TRACE, ("AFD: Select Events: "));
+            PrintEvents(PollReq->Handles[i].Events);
+            AFD_DbgPrint(MID_TRACE,("\n"));
+
+            PollReq->Handles[i].Status =
+                PollReq->Handles[i].Events & FCB->PollState;
+            
+            if(PollReq->Handles[i].Status) 
+            {
+                AFD_DbgPrint(MID_TRACE,("Signalling %p with %x\n",
+                                        FCB, FCB->PollState));
+                Signalled++;
+            }
         }
     }
 
     if( Signalled ) {
         Status = STATUS_SUCCESS;
         Irp->IoStatus.Status = Status;
-        SignalSocket( NULL, Irp, PollReq, Status );
+        SignalSocket( NULL, Irp, AfdHandles, PollReq, Status );
     } else {
 
        PAFD_ACTIVE_POLL Poll = NULL;
@@ -236,15 +380,25 @@ AfdSelect( PDEVICE_OBJECT DeviceObject, PIRP Irp,
           Poll->Irp = Irp;
           Poll->DeviceExt = DeviceExt;
           Poll->Exclusive = Exclusive;
+          Poll->AfdHandles = AfdHandles;
 
           KeInitializeTimerEx( &Poll->Timer, NotificationTimer );
 
-          KeInitializeDpc( (PRKDPC)&Poll->TimeoutDpc, SelectTimeout, Poll );
+          KeInitializeDpc( (PRKDPC)&Poll->TimeoutDpc, SelectTimeout, DeviceExt );
 
           InsertTailList( &DeviceExt->Polls, &Poll->ListEntry );
 
-          KeSetTimer( &Poll->Timer, PollReq->Timeout, &Poll->TimeoutDpc );
-
+#ifdef _WIN64
+          if (IoIs32bitProcess(Irp))
+          {
+              KeSetTimer(&Poll->Timer, PollReq32->Timeout, &Poll->TimeoutDpc);
+          }
+          else
+#endif
+          {
+              KeSetTimer(&Poll->Timer, PollReq->Timeout, &Poll->TimeoutDpc);
+          }
+          
           Status = STATUS_PENDING;
           IoMarkIrpPending( Irp );
           (void)IoSetCancelRoutine(Irp, AfdCancelHandler);
@@ -269,6 +423,8 @@ AfdEventSelect( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PAFD_EVENT_SELECT_INFO EventSelectInfo =
         (PAFD_EVENT_SELECT_INFO)LockRequest( Irp, IrpSp, FALSE, NULL );
     PAFD_FCB FCB = FileObject->FsContext;
+    HANDLE EventObject;
+    ULONG Events;
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
@@ -280,16 +436,31 @@ AfdEventSelect( PDEVICE_OBJECT DeviceObject, PIRP Irp,
          return UnlockAndMaybeComplete( FCB, STATUS_NO_MEMORY, Irp,
                                         0 );
     }
+
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        PAFD_EVENT_SELECT_INFO32 EventSelectInfo32 = (PAFD_EVENT_SELECT_INFO32)EventSelectInfo;
+
+        EventObject = ULongToHandle(EventSelectInfo32->EventObject);
+        Events = EventSelectInfo32->Events;
+    }
+    else
+#endif
+    {
+        EventObject = EventSelectInfo->EventObject;
+        Events = EventSelectInfo->Events;
+    }
+
     AFD_DbgPrint(MID_TRACE,("Called (Event %p Triggers %u)\n",
-                            EventSelectInfo->EventObject,
-                            EventSelectInfo->Events));
+                            EventObject,
+                            Events));
 
     if( FCB->EventSelect ) ObDereferenceObject( FCB->EventSelect );
     FCB->EventSelect = NULL;
 
-    if( EventSelectInfo->EventObject && EventSelectInfo->Events ) {
-        Status = ObReferenceObjectByHandle( (PVOID)EventSelectInfo->
-                                            EventObject,
+    if( EventObject && Events ) {
+        Status = ObReferenceObjectByHandle( EventObject,
                                             EVENT_ALL_ACCESS,
                                             *ExEventObjectType,
                                             UserMode,
@@ -302,7 +473,7 @@ AfdEventSelect( PDEVICE_OBJECT DeviceObject, PIRP Irp,
             FCB->EventSelect = NULL;
         }
         else
-            FCB->EventSelectTriggers = EventSelectInfo->Events;
+            FCB->EventSelectTriggers = Events;
     } else {
         FCB->EventSelect = NULL;
         FCB->EventSelectTriggers = 0;
@@ -332,6 +503,10 @@ AfdEnumEvents( PDEVICE_OBJECT DeviceObject, PIRP Irp,
         (PAFD_ENUM_NETWORK_EVENTS_INFO)LockRequest( Irp, IrpSp, TRUE, NULL );
     PAFD_FCB FCB = FileObject->FsContext;
     PKEVENT UserEvent;
+    HANDLE EventHandle;
+#ifdef _WIN64
+    PAFD_ENUM_NETWORK_EVENTS_INFO32 EnumReq32 = (PAFD_ENUM_NETWORK_EVENTS_INFO32)EnumReq;
+#endif
     NTSTATUS Status;
 
     UNREFERENCED_PARAMETER(DeviceObject);
@@ -346,10 +521,17 @@ AfdEnumEvents( PDEVICE_OBJECT DeviceObject, PIRP Irp,
          return UnlockAndMaybeComplete( FCB, STATUS_NO_MEMORY, Irp, 0 );
     }
 
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+        EventHandle = ULongToHandle(EnumReq32->Event);
+    else
+#endif
+        EventHandle = EnumReq->Event;
+
     /* An event may optionally be provided for us to clear */
-    if (EnumReq->Event != NULL)
+    if (EventHandle != NULL)
     {
-        Status = ObReferenceObjectByHandle(EnumReq->Event,
+        Status = ObReferenceObjectByHandle(EventHandle,
                                            EVENT_ALL_ACCESS,
                                            *ExEventObjectType,
                                            UserMode,
@@ -367,10 +549,22 @@ AfdEnumEvents( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     }
 
     /* Copy the poll state, masking out disabled events */
-    EnumReq->PollEvents = (FCB->PollState & ~FCB->EventSelectDisabled);
-    RtlCopyMemory( EnumReq->EventStatus,
-                   FCB->PollStatus,
-                   sizeof(EnumReq->EventStatus) );
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        EnumReq32->PollEvents = (FCB->PollState & ~FCB->EventSelectDisabled);
+        RtlCopyMemory(EnumReq32->EventStatus,
+                      FCB->PollStatus,
+                      sizeof(EnumReq32->EventStatus));
+    }
+    else
+#endif
+    {
+        EnumReq->PollEvents = (FCB->PollState & ~FCB->EventSelectDisabled);
+        RtlCopyMemory( EnumReq->EventStatus,
+                       FCB->PollStatus,
+                       sizeof(EnumReq->EventStatus) );
+    }
 
     /* Disable the events that triggered the select until the reenabling function is called */
     FCB->EventSelectDisabled |= (FCB->PollState & FCB->EventSelectTriggers);
@@ -384,20 +578,41 @@ static BOOLEAN UpdatePollWithFCB( PAFD_ACTIVE_POLL Poll, PFILE_OBJECT FileObject
     PAFD_FCB FCB;
     UINT Signalled = 0;
     PAFD_POLL_INFO PollReq = Poll->Irp->AssociatedIrp.SystemBuffer;
+#ifdef _WIN64
+    PAFD_POLL_INFO32 PollReq32 = Poll->Irp->AssociatedIrp.SystemBuffer;
+#endif
+
+    PAFD_HANDLE AfdHandles = Poll->AfdHandles;
 
     ASSERT( KeGetCurrentIrql() == DISPATCH_LEVEL );
 
     for( i = 0; i < PollReq->HandleCount; i++ ) {
-        if( !AFD_HANDLES(PollReq)[i].Handle ) continue;
+        if( !AfdHandles[i].Handle ) continue;
 
-        FileObject = (PFILE_OBJECT)AFD_HANDLES(PollReq)[i].Handle;
+        FileObject = (PFILE_OBJECT)AfdHandles[i].Handle;
         FCB = FileObject->FsContext;
 
-        PollReq->Handles[i].Status = PollReq->Handles[i].Events & FCB->PollState;
-        if( PollReq->Handles[i].Status ) {
-            AFD_DbgPrint(MID_TRACE,("Signalling %p with %x\n",
-                                    FCB, FCB->PollState));
-            Signalled++;
+#ifdef _WIN64
+        if (IoIs32bitProcess(Poll->Irp))
+        {
+            PollReq32->Handles[i].Status = PollReq32->Handles[i].Events & FCB->PollState;
+            if(PollReq32->Handles[i].Status) 
+            {
+                AFD_DbgPrint(MID_TRACE,("Signalling %p with %x\n",
+                                        FCB, FCB->PollState));
+                Signalled++;
+            }
+        }
+        else
+#endif
+        {
+            PollReq->Handles[i].Status = PollReq->Handles[i].Events & FCB->PollState;
+            if(PollReq->Handles[i].Status) 
+            {
+                AFD_DbgPrint(MID_TRACE,("Signalling %p with %x\n",
+                                        FCB, FCB->PollState));
+                Signalled++;
+            }
         }
     }
 
@@ -435,7 +650,7 @@ VOID PollReeval( PAFD_DEVICE_EXTENSION DeviceExt, PFILE_OBJECT FileObject ) {
         if( UpdatePollWithFCB( Poll, FileObject ) ) {
             ThePollEnt = ThePollEnt->Flink;
             AFD_DbgPrint(MID_TRACE,("Signalling socket\n"));
-            SignalSocket( Poll, NULL, PollReq, STATUS_SUCCESS );
+            SignalSocket( Poll, NULL, Poll->AfdHandles, PollReq, STATUS_SUCCESS );
         } else
             ThePollEnt = ThePollEnt->Flink;
     }

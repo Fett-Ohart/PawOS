@@ -20,24 +20,43 @@ struct tagPOPUPMENU;
 
 typedef struct _USER_HANDLE_ENTRY
 {
+#if defined(_M_IX86) && (defined(BUILD_WOW6432) && !defined(_WIN32K_))
+    UINT64 ptr;
+#else
     void *ptr; /* pointer to object */
+#endif
     union
     {
+#if defined(_M_IX86) && (defined(BUILD_WOW6432) && !defined(_WIN32K_))
+        UINT64 pi;
+        UINT64 pti;
+        UINT64 ppi;
+#else
         PVOID pi;
         struct _THREADINFO *pti; /* pointer to Win32ThreadInfo */
         struct _PROCESSINFO *ppi; /* pointer to W32ProcessInfo */
+#endif
     };
     unsigned char type; /* object type (0 if free) */
     unsigned char flags;
     unsigned short generation; /* generation counter */
 } USER_HANDLE_ENTRY, *PUSER_HANDLE_ENTRY;
 
+#if defined(_M_IX86) && (defined(BUILD_WOW6432) && !defined(_WIN32K_))
+typedef UINT64 WOW64_HANDLE_ENTRY_POINTER, *PWOW_HANDLE_ENTRY_POINTER;
+#endif
+
 typedef struct _USER_HANDLE_TABLE
 {
+#if defined(_M_IX86) && (defined(BUILD_WOW6432) && !defined(_WIN32K_))
+    WOW64_HANDLE_ENTRY_POINTER handles;
+    WOW64_HANDLE_ENTRY_POINTER freelist;
+#else
     PUSER_HANDLE_ENTRY handles;
     PUSER_HANDLE_ENTRY freelist;
-    int nb_handles;
+#endif
     int allocated_handles;
+    int nb_handles;
 } USER_HANDLE_TABLE, *PUSER_HANDLE_TABLE;
 
 typedef enum _HANDLE_TYPE
@@ -159,6 +178,7 @@ RtlLargeStringToUnicodeString(
  */
 typedef struct _DESKTOPINFO
 {
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     PVOID pvDesktopBase;
     PVOID pvDesktopLimit;
     struct _WND *spwnd;
@@ -172,6 +192,21 @@ typedef struct _DESKTOPINFO
     struct _WND *spwndBkGnd;
 
     struct _PROCESSINFO *ppiShellProcess;
+#else
+    UINT64 pvDesktopBase;
+    UINT64 pvDesktopLimit;
+    UINT64 spwnd;
+    DWORD fsHooks;
+    UINT64 aphkStart[2 * NB_HOOKS];
+
+    UINT64 hTaskManWindow;
+    UINT64 hProgmanWindow;
+    UINT64 hShellWindow;
+    UINT64 spwndShell;
+    UINT64 spwndBkGnd;
+
+    UINT64 ppiShellProcess;
+#endif
 
     union
     {
@@ -205,46 +240,77 @@ typedef struct _CLIENTTHREADINFO
 
 typedef struct _HEAD
 {
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     HANDLE h;
+#else
+    UINT64 h;
+#endif
     DWORD cLockObj;
 } HEAD, *PHEAD;
 
 typedef struct _THROBJHEAD
 {
     HEAD;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     struct _THREADINFO *pti;
+#else
+    UINT64 pti;
+#endif
 } THROBJHEAD, *PTHROBJHEAD;
 
 typedef struct _THRDESKHEAD
 {
     THROBJHEAD;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     struct _DESKTOP *rpdesk;
     PVOID pSelf;
+#else
+    UINT64 rpdesk;
+    UINT64 pSelf;
+#endif
 } THRDESKHEAD, *PTHRDESKHEAD;
 
 typedef struct tagIMC
 {
     THRDESKHEAD    head;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     struct tagIMC *pImcNext;
     ULONG_PTR      dwClientImcData;
     HWND           hImeWnd;
+#else
+    UINT64         pImcNext;
+    UINT64         dwClientImcData;
+    UINT64         hImeWnd;
+#endif
 } IMC, *PIMC;
 
-#ifndef _WIN64
+#if !(defined(_WIN64) || (defined(BUILD_WOW6432) && !defined(_WIN32K_)))
 C_ASSERT(offsetof(IMC, head.h) == 0x0);
 C_ASSERT(offsetof(IMC, head.cLockObj) == 0x4);
 C_ASSERT(offsetof(IMC, head.pti) == 0x8);
 C_ASSERT(offsetof(IMC, pImcNext) == 0x14);
 C_ASSERT(offsetof(IMC, dwClientImcData) == 0x18);
 C_ASSERT(offsetof(IMC, hImeWnd) == 0x1c);
+#elif (defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86)
+/* The 32-bit WoW64 view must match the 64-bit kernel layout so that fields
+ * written by the kernel are read back from the same offset by 32-bit clients. */
+C_ASSERT(offsetof(IMC, pImcNext) == 0x28);
+C_ASSERT(offsetof(IMC, dwClientImcData) == 0x30);
+C_ASSERT(offsetof(IMC, hImeWnd) == 0x38);
 #endif
 
 typedef struct _PROCDESKHEAD
 {
     HEAD;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)))
     DWORD_PTR hTaskWow;
     struct _DESKTOP *rpdesk;
     PVOID pSelf;
+#else
+    UINT64 hTaskWow;
+    UINT64 rpdesk;
+    UINT64 pSelf;
+#endif
 } PROCDESKHEAD, *PPROCDESKHEAD;
 
 typedef struct _PROCMARKHEAD
@@ -254,8 +320,13 @@ typedef struct _PROCMARKHEAD
     struct _PROCESSINFO *ppi;
 } PROCMARKHEAD, *PPROCMARKHEAD;
 
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
 #define UserHMGetHandle(obj) ((obj)->head.h)
 #define UserHMSetHandle(obj, handle) ((obj)->head.h = (handle))
+#else
+#define UserHMGetHandle(obj) ((HANDLE)(ULONG_PTR)(obj)->head.h)
+#define UserHMSetHandle(obj, handle) ((obj)->head.h = (UINT64)(ULONG_PTR)(handle))
+#endif
 
 /* Window Client Information structure */
 struct _ETHREAD;
@@ -318,12 +389,24 @@ typedef struct tagCLIPBOARDDATA
 #define TIF_DISABLEHOOKS            0x20000000
 #define TIF_JOBRESTRICTED           0x40000000
 
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
 typedef struct _CALLBACKWND
 {
     HWND hWnd;
     struct _WND *pWnd;
     PVOID pActCtx;
 } CALLBACKWND, *PCALLBACKWND;
+#else
+typedef struct _CALLBACKWND
+{
+    UINT64 hWnd;
+    UINT64 pWnd;
+    UINT64 pActCtx;
+} CALLBACKWND, *PCALLBACKWND;
+#endif
+
+/* Last Win32ClientInfo slot, past CLIENTINFO: CoreMessaging's per thread entry */
+#define USER_CLIENTINFO_COREMESSAGING_SLOT 61
 
 #define CI_TRANSACTION       0x00000001
 #define CI_QUEUEMSG          0x00000002
@@ -342,6 +425,7 @@ typedef struct _CALLBACKWND
  * CLIENTINFO structure.
  * See also: https://reactos.org/wiki/Techwiki:Win32k/CLIENTINFO
  */
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
 typedef struct _CLIENTINFO
 {
     ULONG_PTR CI_flags;
@@ -369,7 +453,12 @@ typedef struct _CLIENTINFO
     UCHAR achDbcsCF[2];
     MSG msgDbcsCB;
     LPDWORD lpdwRegisteredClasses;
+#ifdef _WIN64
     ULONG Win32ClientInfo3[26];
+#else
+    /* Leave TEB slot 61 for CoreMessaging after the trailing ppi. */
+    ULONG Win32ClientInfo3[25];
+#endif
 /* It's just a pointer reference not to be used w the structure in user space. */
     struct _PROCESSINFO *ppi;
 } CLIENTINFO, *PCLIENTINFO;
@@ -378,6 +467,61 @@ typedef struct _CLIENTINFO
 C_ASSERT(sizeof(CLIENTINFO) <= sizeof(((PTEB)0)->Win32ClientInfo));
 
 #define GetWin32ClientInfo() ((PCLIENTINFO)(NtCurrentTeb()->Win32ClientInfo))
+#else
+/*
+ * 32-bit code on a 64-bit system uses the one that win32k keeps, in the 64-bit
+ * TEB of the thread. Its address is in the 32-bit TEB. All user mode addresses
+ * in there are below 4 GB.
+ */
+typedef struct _CLIENTINFO
+{
+    UINT64 CI_flags;
+    UINT64 cSpins;
+    DWORD dwExpWinVer;
+    DWORD dwCompatFlags;
+    DWORD dwCompatFlags2;
+    DWORD dwTIFlags;
+    UINT64 pDeskInfo;
+    UINT64 ulClientDelta;
+    UINT64 phkCurrent;
+    ULONG fsHooks;
+    CALLBACKWND CallbackWnd;
+    DWORD dwHookCurrent;
+    INT cInDDEMLCallback;
+    UINT64 pClientThreadInfo;
+    UINT64 dwHookData;
+    DWORD dwKeyCache;
+    BYTE afKeyState[8];
+    DWORD dwAsyncKeyCache;
+    BYTE afAsyncKeyState[8];
+    BYTE afAsyncKeyStateRecentDow[8];
+    UINT64 hKL;
+    USHORT CodePage;
+    UCHAR achDbcsCF[2];
+    struct
+    {
+        UINT64 hwnd;
+        UINT message;
+        UINT64 wParam;
+        UINT64 lParam;
+        DWORD time;
+        POINT pt;
+    } msgDbcsCB;
+    UINT64 lpdwRegisteredClasses;
+    ULONG Win32ClientInfo3[26];
+    UINT64 ppi;
+} CLIENTINFO, *PCLIENTINFO;
+
+/* The offsets of wow64win's 64-bit CLIENTINFO */
+C_ASSERT(FIELD_OFFSET(CLIENTINFO, CallbackWnd) == 0x40);
+C_ASSERT(FIELD_OFFSET(CLIENTINFO, dwHookData) == 0x68);
+C_ASSERT(FIELD_OFFSET(CLIENTINFO, hKL) == 0x90);
+C_ASSERT(FIELD_OFFSET(CLIENTINFO, ppi) == 0x140);
+
+#define TEB64_WIN32CLIENTINFO_OFFSET 0x800
+#define GetWin32ClientInfo() \
+    ((PCLIENTINFO)(ULONG_PTR)(NtCurrentTeb()->GdiBatchCount + TEB64_WIN32CLIENTINFO_OFFSET))
+#endif
 
 typedef struct tagDDEPACK
 {
@@ -400,12 +544,23 @@ typedef struct tagITEM
     UINT fType;
     UINT fState;
     UINT wID;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)))
     struct tagMENU *spSubMenu; /* Pop-up menu. */
     HANDLE hbmpChecked;
     HANDLE hbmpUnchecked;
     USHORT *Xlpstr; /* Item text pointer. */
+#else
+    UINT64 spSubMenu;
+    UINT64 hbmpChecked;
+    UINT64 hbmpUnchecked;
+    UINT64 Xlpstr;
+#endif
     ULONG cch;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)))
     DWORD_PTR dwItemData;
+#else
+    UINT64 dwItemData;
+#endif
     ULONG xItem; /* Item position. left */
     ULONG yItem; /*     "          top */
     ULONG cxItem; /* Item Size Width */
@@ -413,11 +568,19 @@ typedef struct tagITEM
     ULONG dxTab; /* X position of text after Tab */
     ULONG ulX; /* underline.. start position */
     ULONG ulWidth; /* underline.. width */
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)))
     HBITMAP hbmp; /* bitmap */
+#else
+    UINT64 hbmp;
+#endif
     INT cxBmp; /* Width Maximum size of the bitmap items in MIIM_BITMAP state */
     INT cyBmp; /* Height " */
     /* ReactOS */
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)))
     UNICODE_STRING lpstr;
+#else
+    UNICODE_STRING64 lpstr;
+#endif
 } ITEM, *PITEM;
 
 typedef struct tagMENULIST
@@ -450,19 +613,39 @@ typedef struct tagMENU
     ULONG cxMenu; /* Width of the whole menu */
     ULONG cyMenu; /* Height of the whole menu */
     ULONG cxTextAlign; /* Offset of text when items have both bitmaps and text */
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)))
     struct _WND *spwndNotify; /* window receiving the messages for ownerdraw */
     PITEM rgItems; /* Array of menu items */
     struct tagMENULIST *pParentMenus; /* If this is SubMenu, list of parents. */
+#else
+    UINT64 spwndNotify;
+    UINT64 rgItems;
+    UINT64 pParentMenus;
+#endif
     DWORD dwContextHelpId;
     ULONG cyMax; /* max height of the whole menu, 0 is screen height */
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)))
     DWORD_PTR dwMenuData; /* application defined value */
     HBRUSH hbrBack; /* brush for menu background */
+#else
+    UINT64 dwMenuData;
+    UINT64 hbrBack;
+#endif
     INT iTop; /* Current scroll position Top */
     INT iMaxTop; /* Current scroll position Max Top */
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)))
     DWORD dwArrowsOn:2; /* Arrows: 0 off, 1 on, 2 to the top, 3 to the bottom. */
-    /* ReactOS */
+#else
+    UINT64 dwArrowsOn : 2;
+#endif
+/* ReactOS */
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)))
     LIST_ENTRY ListEntry;
     HWND hWnd; /* Window containing the menu, use POPUPMENU */
+#else
+    LIST_ENTRY64 ListEntry;
+    UINT64 hWnd;
+#endif
     BOOL TimeToHide;
 } MENU, *PMENU;
 
@@ -576,8 +759,13 @@ typedef enum _GETCPD
 typedef struct _CALLPROCDATA
 {
     PROCDESKHEAD head;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)))
     struct _CALLPROCDATA *spcpdNext;
     WNDPROC pfnClientPrevious;
+#else
+    UINT64 spcpdNext;
+    UINT64 pfnClientPrevious;
+#endif
     GETCPD wType;
 } CALLPROCDATA, *PCALLPROCDATA;
 
@@ -592,23 +780,45 @@ typedef struct _CALLPROCDATA
 
 typedef struct _CLS
 {
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     struct _CLS *pclsNext;
+#else
+    UINT64 pclsNext;
+#endif
     RTL_ATOM atomClassName;
     ATOM atomNVClassName;
     DWORD fnid;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     struct _DESKTOP *rpdeskParent;
     PVOID pdce;
+#else
+    UINT64 rpdeskParent;
+    UINT64 pdce;
+#endif
     DWORD CSF_flags;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     PSTR  lpszClientAnsiMenuName; /* For client use */
     PWSTR lpszClientUnicodeMenuName; /* "   "      " */
     PCALLPROCDATA spcpdFirst;
     struct _CLS *pclsBase;
     struct _CLS *pclsClone;
+#else
+    UINT64 lpszClientAnsiMenuName;
+    UINT64 lpszClientUnicodeMenuName;
+    UINT64 spcpdFirst;
+    UINT64 pclsBase;
+    UINT64 pclsClone;
+#endif
     ULONG cWndReferenceCount;
     UINT style;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     WNDPROC lpfnWndProc;
+#else
+    UINT64 lpfnWndProc;
+#endif
     INT cbclsExtra;
     INT cbwndExtra;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     HINSTANCE hModule;
     struct _CURICON_OBJECT *spicn;
     struct _CURICON_OBJECT *spcur;
@@ -616,6 +826,15 @@ typedef struct _CLS
     PWSTR lpszMenuName; /* kernel use */
     PSTR lpszAnsiClassName; /* " */
     struct _CURICON_OBJECT *spicnSm;
+#else
+    UINT64 hModule;
+    UINT64 spicn;
+    UINT64 spcur;
+    UINT64 hbrBackground;
+    UINT64 lpszMenuName; /* kernel use */
+    UINT64 lpszAnsiClassName; /* " */
+    UINT64 spicnSm;
+#endif
     ////
     UINT Unicode:1; // !CSF_ANSIPROC
     UINT Global:1; // CS_GLOBALCLASS or CSF_SERVERSIDEPROC
@@ -691,6 +910,7 @@ typedef struct _SBINFOEX
 #define WNDS2_FORCENCPAINT              0X00400000
 #define WNDS2_FORCEFULLNCPAINTCLIPRGN   0X00800000
 #define WNDS2_FULLSCREENMODE            0X01000000
+#define WNDS2_PAWGLASS                  0X04000000 /* PawOS: see IntGlassBitBlt */
 #define WNDS2_CAPTIONTEXTTRUNCATED      0X08000000
 #define WNDS2_NOMINMAXANIMATERECTS      0X10000000
 #define WNDS2_SMALLICONFROMWMQUERYDRAG  0X20000000
@@ -736,25 +956,47 @@ typedef struct _WND
     /* Style. */
     DWORD style;
     /* Handle of the module that created the window. */
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     HINSTANCE hModule;
+#else
+    UINT64 hModule;
+#endif
     DWORD fnid;
 #endif
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     struct _WND *spwndNext;
     struct _WND *spwndPrev;
     struct _WND *spwndParent;
     struct _WND *spwndChild;
     struct _WND *spwndOwner;
+#else
+    UINT64 spwndNext;
+    UINT64 spwndPrev;
+    UINT64 spwndParent;
+    UINT64 spwndChild;
+    UINT64 spwndOwner;
+#endif
     RECT rcWindow;
     RECT rcClient;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     WNDPROC lpfnWndProc;
     /* Pointer to the window class. */
     PCLS pcls;
     HRGN hrgnUpdate;
     /* Property list head.*/
     LIST_ENTRY PropListHead;
+#else
+    UINT64 lpfnWndProc;
+    /* Pointer to the window class. */
+    UINT64 pcls;
+    UINT64 hrgnUpdate;
+    /* Property list head.*/
+    UINT64 PropListHead[2];
+#endif
     ULONG PropListItems;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     /* Scrollbar info */
-    PSBINFO pSBInfo;
+    PSBINFO pSBInfo;    
     /* system menu handle. */
     HMENU SystemMenu;
     //PMENU spmenuSys;
@@ -765,14 +1007,39 @@ typedef struct _WND
     HRGN hrgnNewFrame;
     /* Window name. */
     LARGE_UNICODE_STRING strName;
+#else
+    UINT64 pSBInfo;
+    UINT64 SystemMenu;
+    UINT64 IDMenu;
+    UINT64 hrgnClip;
+    UINT64 hrgnNewFrame;
+    /* Window name. */
+    struct _LARGE_UNICODE_STRING32
+    {
+        ULONG Length;
+        ULONG MaximumLength:31;
+        ULONG bAnsi:1;
+        UINT64 Buffer;
+    } strName;
+#endif
     /* Size of the extra data associated with the window. */
     ULONG cbwndExtra;
+
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     struct _WND *spwndLastActive;
     HIMC hImc; // Input context associated with this window.
     LONG_PTR dwUserData;
     PVOID pActCtx;
     //PD3DMATRIX pTransForm;
     struct _WND *spwndClipboardListener;
+#else
+    UINT64 spwndLastActive;
+    UINT64 hImc; // Input context associated with this window.
+    UINT64 dwUserData;
+    UINT64 pActCtx;
+    //PD3DMATRIX pTransForm;
+    UINT64 spwndClipboardListener;
+#endif
     DWORD ExStyle2;
 
     /* ReactOS */
@@ -789,12 +1056,18 @@ typedef struct _WND
     UINT HideFocus:1; /* WS_EX_UISTATEFOCUSRECTHIDDEN ? */
     UINT HideAccel:1; /* WS_EX_UISTATEKBACCELHIDDEN ? */
 
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     /* Scrollbar info */
     PSBINFOEX pSBInfoex; // convert to PSBINFO
     /* Entry in the list of thread windows. */
     LIST_ENTRY ThreadListEntry;
 
     PVOID DialogPointer;
+#else
+    UINT64 pSBInfoex;
+    UINT64 ThreadListEntry[2];
+    UINT64 DialogPointer;
+#endif
 } WND, *PWND;
 
 #define PWND_BOTTOM ((PWND)1)
@@ -825,6 +1098,13 @@ typedef struct _MENUWND
 typedef struct _PFNCLIENT
 {
     WNDPROC pfnScrollBarWndProc;
+#if ((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
+#define C(a, b) C2(a, b)
+#define C2(a, b) a ## b
+
+#define PADDER ULONG C(Padding, __LINE__)
+#define WNDPROC PADDER; WNDPROC
+#endif
     WNDPROC pfnTitleWndProc;
     WNDPROC pfnMenuWndProc;
     WNDPROC pfnDesktopWndProc;
@@ -850,6 +1130,13 @@ typedef struct _PFNCLIENT
 #if (NTDDI_VERSION >= NTDDI_WIN10)
     WNDPROC pfnFilteredProcessRedirectingWndProc;
 #endif
+#if ((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
+    PADDER;
+#undef WNDPROC 
+#undef PADDER
+#undef C
+#undef C2
+#endif
 } PFNCLIENT, *PPFNCLIENT;
 
 /*
@@ -868,6 +1155,13 @@ typedef LRESULT
 typedef struct _PFNCLIENTWORKER
 {
     WNDPROC_EX pfnButtonWndProc;
+#if ((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
+#define C(a, b) C2(a, b)
+#define C2(a, b) a ## b
+
+#define PADDER ULONG C(Padding, __LINE__)
+#define WNDPROC_EX PADDER; WNDPROC_EX
+#endif
     WNDPROC_EX pfnComboBoxWndProc;
     WNDPROC_EX pfnComboListBoxProc;
     WNDPROC_EX pfnDialogWndProc;
@@ -878,6 +1172,13 @@ typedef struct _PFNCLIENTWORKER
     WNDPROC_EX pfnImeWndProc;
     WNDPROC_EX pfnGhostWndProc;
     WNDPROC_EX pfnCtfHookProc;
+#if ((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
+    PADDER;
+#undef WNDPROC_EX
+#undef PADDER
+#undef C
+#undef C2
+#endif
 } PFNCLIENTWORKER, *PPFNCLIENTWORKER;
 
 typedef LONG_PTR
@@ -935,12 +1236,19 @@ typedef LONG_PTR
 
 #define ICLASS_TO_MASK(iCls) (1 << ((iCls)))
 
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
+
 #define GETPFNCLIENTA(fnid) \
  (WNDPROC)(*(((ULONG_PTR *)&gpsi->apfnClientA) + (fnid - FNID_FIRST)))
 #define GETPFNCLIENTW(fnid) \
  (WNDPROC)(*(((ULONG_PTR *)&gpsi->apfnClientW) + (fnid - FNID_FIRST)))
-
+ 
 #define GETPFNSERVER(fnid) gpsi->aStoCidPfn[fnid - FNID_FIRST]
+
+#else
+
+
+#endif
 
 /* ICLS's for NtUserGetClassName FNID to ICLS, NtUserInitializeClientPfnArrays */
 #define ICLS_BUTTON       0
@@ -1039,8 +1347,13 @@ typedef struct _PERUSERSERVERINFO
     INT aiSysMet[SM_CMETRICS];
     ULONG argbSystemUnmatched[NUM_SYSCOLORS];
     COLORREF argbSystem[NUM_SYSCOLORS];
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     HBRUSH ahbrSystem[NUM_SYSCOLORS];
     HBRUSH hbrGray;
+#else
+    UINT64 ahbrSystem[NUM_SYSCOLORS];
+    UINT64 hbrGray;
+#endif
     POINT ptCursor;
     POINT ptCursorReal;
     DWORD dwLastRITEventTickCount;
@@ -1083,10 +1396,17 @@ typedef struct _PERUSERSERVERINFO
 typedef struct tagSERVERINFO
 {
     DWORD dwSRVIFlags;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     ULONG_PTR cHandleEntries;
     PFN_FNID mpFnidPfn[FNID_NUM];
     WNDPROC aStoCidPfn[FNID_NUMSERVERPROC];
     USHORT mpFnid_serverCBWndProc[FNID_NUM];
+#else
+    UINT64 cHandleEntries;
+    UINT64 mpFnidPfn[FNID_NUM];
+    UINT64 aStoCidPfn[FNID_NUMSERVERPROC];
+    USHORT mpFnid_serverCBWndProc[FNID_NUM];
+#endif
     PFNCLIENT apfnClientA;
     PFNCLIENT apfnClientW;
     PFNCLIENTWORKER apfnClientWorker;
@@ -1106,7 +1426,7 @@ typedef struct tagSERVERINFO
     PERUSERSERVERINFO;
 } SERVERINFO, *PSERVERINFO;
 
-#ifdef _M_IX86
+#if defined(_M_IX86) && !(defined(BUILD_WOW6432) && !defined(_WIN32K_))
 C_ASSERT(sizeof(SERVERINFO) <= PAGE_SIZE);
 #endif
 
@@ -1131,8 +1451,13 @@ typedef struct _PROPLISTITEM
 
 typedef struct _PROPERTY
 {
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     LIST_ENTRY PropListEntry;
     HANDLE Data;
+#else
+    struct { UINT64 Flink; UINT64 Blink; } PropListEntry;
+    UINT64 Data;
+#endif
     ATOM Atom;
     WORD fs;
 } PROPERTY, *PPROPERTY;
@@ -1152,7 +1477,11 @@ struct _PROCESSINFO *GetW32ProcessInfo(VOID);
 typedef struct _WNDMSG
 {
     DWORD maxMsgs;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     PINT abMsgs;
+#else
+    UINT64 abMsgs;
+#endif
 } WNDMSG, *PWNDMSG;
 
 /*
@@ -1161,10 +1490,17 @@ typedef struct _WNDMSG
  */
 typedef struct _SHAREDINFO
 {
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
     PSERVERINFO psi;         /* Global Server Info */
     PVOID aheList;           /* Handle Entry List */
     PVOID pDispInfo;         /* Global PDISPLAYINFO pointer */
     ULONG_PTR ulSharedDelta; /* Shared USER mapped section delta */
+#else
+    UINT64 psi;
+    UINT64 aheList;
+    UINT64 pDispInfo;
+    UINT64 ulSharedDelta;
+#endif
     WNDMSG awmControl[FNID_NUM];
     WNDMSG DefWindowMsgs;
     WNDMSG DefWindowSpecMsgs;
@@ -1182,7 +1518,7 @@ typedef struct _USERCONNECT
 /* WinNT 5.0 compatible user32 / win32k */
 #define USER_VERSION MAKELONG(0x0000, 0x0005)
 
-#if defined(_M_IX86)
+#if defined(_M_IX86) && !(defined(BUILD_WOW6432) && !defined(_WIN32K_))
 C_ASSERT(sizeof(USERCONNECT) == 0x124);
 #endif
 
@@ -1243,19 +1579,63 @@ typedef struct tagCURSORDATA
 /* Flags for dwCompatFlags2 */
 #define COMPAT_FLAG_2_CICERO_DISABLED 2
 
+/* WoW64 cast macros: identity on native builds, pointer-width conversion on WoW64 */
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
+#define WOW64_CAST_TO_PTR(x) (x)
+#define WOW64_CAST_TO_HANDLE(x) (x)
+#define WOW64_READ_ULONG_FIELD(ptr, type, field) ((ptr)->field)
+#else
+#define WOW64_CAST_TO_PTR(x) ((PVOID)(ULONG_PTR)(x))
+#define WOW64_CAST_TO_HANDLE(x) ((HANDLE)(ULONG_PTR)(x))
+#define WOW64_READ_ULONG_FIELD(ptr, type, field) \
+    (*(ULONG*)((ULONG_PTR)(ptr) + FIELD_OFFSET(type, field)))
+#endif
+
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
 #define IS_IMM_MODE() (gpsi && (gpsi->dwSRVIFlags & SRVINFO_IMM32))
 #define IS_CICERO_MODE() (gpsi && (gpsi->dwSRVIFlags & SRVINFO_CTFIME_ENABLED))
+#else
+#define IS_IMM_MODE() (gpsi && (WOW64_READ_ULONG_FIELD(gpsi, SERVERINFO, dwSRVIFlags) & SRVINFO_IMM32))
+#define IS_CICERO_MODE() (gpsi && (WOW64_READ_ULONG_FIELD(gpsi, SERVERINFO, dwSRVIFlags) & SRVINFO_CTFIME_ENABLED))
+#endif
 #define IS_16BIT_MODE() (GetWin32ClientInfo()->dwTIFlags & TIF_16BIT)
 #define IS_CICERO_COMPAT_DISABLED() \
     (GetWin32ClientInfo()->dwCompatFlags2 & COMPAT_FLAG_2_CICERO_DISABLED)
 
+/*
+ * The IMEUI pointed at by IMEWND.pimeui is allocated by the 32-bit client
+ * (user32!ImeWndProc, sizeof(IMEUI) bytes) but is read and written by the
+ * 64-bit kernel (co_IntCreateDefaultImeWindow et al.), which accesses hwndUI,
+ * hwndIMC, nCntInIMEProc and the flag bitfield by their structure offsets and
+ * ProbeForWrite()s the whole structure.  Under WoW64 the leading handle/pointer
+ * fields are only 32-bit wide, which would place every later field (and the
+ * total size) below the offsets the 64-bit kernel uses, so the kernel would
+ * overrun the smaller client allocation and corrupt the process heap.
+ *
+ * Pad each leading field to the 64-bit width under WoW64 (keeping the native
+ * field types so client code is unchanged) so the client and kernel agree on
+ * all offsets: hwndUI 0x20, nCntInIMEProc 0x28, flags 0x2c, dwLastStatus 0x30,
+ * sizeof 0x38.  The high halves stay zero (HEAP_ZERO_MEMORY) and the kernel
+ * reads the handles back correctly on little-endian.
+ */
+#if (defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86)
+#define IMEUI_WOW64_PAD(n) DWORD Wow64Pad##n;
+#else
+#define IMEUI_WOW64_PAD(n)
+#endif
+
 typedef struct tagIMEUI
 {
     PWND spwnd;
+    IMEUI_WOW64_PAD(0)
     HIMC hIMC;
+    IMEUI_WOW64_PAD(1)
     HWND hwndIMC;
+    IMEUI_WOW64_PAD(2)
     HKL hKL;
+    IMEUI_WOW64_PAD(3)
     HWND hwndUI;
+    IMEUI_WOW64_PAD(4)
     LONG nCntInIMEProc;
     struct {
         UINT fShowStatus:1;
@@ -1267,7 +1647,22 @@ typedef struct tagIMEUI
         UINT fFreeActiveEvent:1;
     };
     DWORD dwLastStatus;
+    IMEUI_WOW64_PAD(5)
 } IMEUI, *PIMEUI;
+
+#if defined(_WIN64) || ((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
+/* 64-bit kernel layout, and the 32-bit WoW64 client view that must match it. */
+C_ASSERT(FIELD_OFFSET(IMEUI, hwndUI) == 0x20);
+C_ASSERT(FIELD_OFFSET(IMEUI, nCntInIMEProc) == 0x28);
+C_ASSERT(FIELD_OFFSET(IMEUI, dwLastStatus) == 0x30);
+C_ASSERT(sizeof(IMEUI) == 0x38);
+#elif defined(_M_IX86)
+/* Native 32-bit layout. */
+C_ASSERT(FIELD_OFFSET(IMEUI, hwndUI) == 0x10);
+C_ASSERT(FIELD_OFFSET(IMEUI, nCntInIMEProc) == 0x14);
+C_ASSERT(FIELD_OFFSET(IMEUI, dwLastStatus) == 0x1c);
+C_ASSERT(sizeof(IMEUI) == 0x20);
+#endif
 
 typedef struct tagIMEWND
 {
@@ -1412,6 +1807,11 @@ NtUserRemoveMenu(
     HMENU hMenu,
     UINT uPosition,
     UINT uFlags);
+
+BOOL
+NTAPI
+NtUserRemoveClipboardFormatListener(
+    HWND hWnd);
 
 BOOL
 NTAPI
@@ -1786,6 +2186,11 @@ NtUserCallTwoParam(
 
 BOOL
 NTAPI
+NtUserAddClipboardFormatListener(
+    HWND hWnd);
+
+BOOL
+NTAPI
 NtUserChangeClipboardChain(
     HWND hWndRemove,
     HWND hWndNewNext);
@@ -1841,6 +2246,81 @@ BOOL
 NTAPI
 NtUserCloseWindowStation(
     HWINSTA hWinSta);
+
+#define NTUSER_RDP_FRAME_FORMAT_BGRA32 1
+#define NTUSER_RDP_MOUSE_FLAG_MOVE 0x00000800
+#define NTUSER_RDP_MOUSE_FLAG_BUTTON1 0x00001000
+#define NTUSER_RDP_MOUSE_FLAG_BUTTON2 0x00002000
+#define NTUSER_RDP_MOUSE_FLAG_BUTTON3 0x00004000
+#define NTUSER_RDP_MOUSE_FLAG_DOWN 0x00008000
+#define NTUSER_RDP_KEYBOARD_FLAG_EXTENDED 0x00000100
+#define NTUSER_RDP_KEYBOARD_FLAG_RELEASE 0x00008000
+
+typedef struct _NTUSER_RDP_FRAME
+{
+    ULONG Size;
+    ULONG SessionId;
+    ULONG Width;
+    ULONG Height;
+    ULONG BitsPerPixel;
+    ULONG Pitch;
+    ULONG Format;
+    ULONG FrameId;
+    ULONG RequiredBufferSize;
+    ULONG Flags;
+} NTUSER_RDP_FRAME, *PNTUSER_RDP_FRAME;
+
+typedef struct _NTUSER_RDP_MOUSE_INPUT
+{
+    ULONG Size;
+    ULONG SessionId;
+    ULONG PointerFlags;
+    USHORT PointerX;
+    USHORT PointerY;
+    ULONG Flags;
+} NTUSER_RDP_MOUSE_INPUT, *PNTUSER_RDP_MOUSE_INPUT;
+
+typedef struct _NTUSER_RDP_KEYBOARD_INPUT
+{
+    ULONG Size;
+    ULONG SessionId;
+    USHORT KeyboardFlags;
+    USHORT KeyCode;
+    ULONG Flags;
+} NTUSER_RDP_KEYBOARD_INPUT, *PNTUSER_RDP_KEYBOARD_INPUT;
+
+HANDLE
+NTAPI
+NtUserRdpOpenSession(
+    _In_ ULONG SessionId,
+    _In_opt_ PUNICODE_STRING WinStationName,
+    _In_opt_ PUNICODE_STRING DesktopName);
+
+BOOL
+NTAPI
+NtUserRdpCaptureFrame(
+    _In_ HANDLE hRdpSession,
+    _Out_ PNTUSER_RDP_FRAME Frame,
+    _Out_writes_bytes_to_opt_(PixelBufferSize, *BytesReturned) PVOID PixelBuffer,
+    _In_ ULONG PixelBufferSize,
+    _Out_opt_ PULONG BytesReturned);
+
+BOOL
+NTAPI
+NtUserRdpCloseSession(
+    _In_ HANDLE hRdpSession);
+
+BOOL
+NTAPI
+NtUserRdpInjectMouse(
+    _In_ ULONG SessionId,
+    _In_ PNTUSER_RDP_MOUSE_INPUT Input);
+
+BOOL
+NTAPI
+NtUserRdpInjectKeyboard(
+    _In_ ULONG SessionId,
+    _In_ PNTUSER_RDP_KEYBOARD_INPUT Input);
 
 /* Console commands for NtUserConsoleControl */
 typedef enum _CONSOLECONTROL
@@ -2257,6 +2737,13 @@ NtUserGetClipboardSequenceNumber(VOID);
 HWND
 NTAPI
 NtUserGetClipboardViewer(VOID);
+
+BOOL
+NTAPI
+NtUserGetUpdatedClipboardFormats(
+    PUINT lpuiFormats,
+    UINT cFormats,
+    PUINT pcFormatsOut);
 
 BOOL
 NTAPI
@@ -3650,6 +4137,10 @@ NtUserYieldTask(VOID);
 #define TWOPARAM_ROUTINE_ROS_UPDATEUISTATE   0x1004
 #define HWNDPARAM_ROUTINE_ROS_NOTIFYWINEVENT 0x1005
 
+/* PawOS: values of the window property L"PawGlass" that dwmapi sets */
+#define PAWGLASS_ON  0x50470001
+#define PAWGLASS_OFF 0x50470000
+
 BOOL
 NTAPI
 NtUserGetMonitorInfo(
@@ -3692,6 +4183,25 @@ NtUserSetScrollBarInfo(
 
 ULONG
 RtlGetExpWinVer(_In_ PVOID BaseAddress);
+
+#if ((defined(BUILD_WOW6432) && !defined(_WIN32K_)))
+
+WNDPROC GETPFNCLIENTA(int fnid);
+WNDPROC GETPFNCLIENTW(int fnid);
+/* The client side of a window procedure stored by win32k */
+WNDPROC CLIENT_WNDPROC(UINT64 WndProc);
+
+#if (defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86)
+#define GETPFNSERVER(fnid) (WNDPROC)WOW64_READ_ULONG_FIELD(gpsi, SERVERINFO, aStoCidPfn[fnid - FNID_FIRST])
+#else
+#define GETPFNSERVER(fnid) gpsi->aStoCidPfn[fnid - FNID_FIRST]
+#endif
+
+#else
+
+#define CLIENT_WNDPROC(WndProc) (WndProc)
+
+#endif
 
 #endif /* __WIN32K_NTUSER_H */
 

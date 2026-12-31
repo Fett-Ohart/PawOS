@@ -10,7 +10,15 @@
 /* INCLUDES ******************************************************************/
 
 #include <ntoskrnl.h>
+#include <reactos/arc/arc.h>
 #include "inbv/logo.h"
+#include "inbv/inbvgop.h"
+
+#define NDEBUG
+#include <debug.h>
+
+/* Boot-time (POST) display discovery helpers, shared with bootvid */
+#include <drivers/bootvid/framebuf.c>
 
 /* GLOBALS *******************************************************************/
 
@@ -49,6 +57,10 @@ static BT_PROGRESS_INDICATOR InbvProgressIndicator = {0, 25, 0};
 
 static ULONG ResourceCount = 0;
 static PUCHAR ResourceList[1 + IDB_MAX_RESOURCES]; // First entry == NULL, followed by 'ResourceCount' entries.
+static LOADER_PARAMETER_FRAMEBUFFER InbvGopFramebuffer;
+static BOOLEAN InbvGopInfoValid = FALSE;
+static LOADER_PARAMETER_BGRT InbvBgrtInfo;
+static BOOLEAN InbvBgrtInfoValid = FALSE;
 
 
 /*
@@ -179,6 +191,82 @@ InbvGetResourceAddress(
 CODE_SEG("INIT")
 BOOLEAN
 NTAPI
+InbvQueryBgrtInfo(
+    _Out_opt_ PLOADER_PARAMETER_BGRT BgrtInfo)
+{
+    if (!InbvBgrtInfoValid)
+        return FALSE;
+
+    if (BgrtInfo)
+        RtlCopyMemory(BgrtInfo, &InbvBgrtInfo, sizeof(*BgrtInfo));
+
+    return TRUE;
+}
+
+/**
+ * @brief
+ * Derives the GOP framebuffer description from the loader ARC hardware tree.
+ *
+ * The loader does not fill LOADER_PARAMETER_EXTENSION::GopFramebuffer: freeldr
+ * publishes the firmware framebuffer as a DisplayController component carrying
+ * CM_FRAMEBUF_DEVICE_DATA (see uefihw.c!DetectDisplayController), which is the
+ * same description bootvid itself consumes. Without this, InbvGopInfoValid is
+ * never set on any UEFI machine, so InbvGetGopFrameBufferInfo() always reports
+ * "no framebuffer" even while bootvid is happily drawing on it - which silently
+ * disables the GOP boot logo and makes uefifb synthesise an off-screen RAM
+ * surface, i.e. a black screen from the moment win32k takes over the display.
+ */
+CODE_SEG("INIT")
+static
+VOID
+InbvInitGopInfoFromArcTree(VOID)
+{
+    PHYSICAL_ADDRESS VramAddress;
+    ULONG VramSize;
+    CM_FRAMEBUF_DEVICE_DATA VideoData;
+
+    RtlZeroMemory(&VideoData, sizeof(VideoData));
+    if (!NT_SUCCESS(FindBootDisplay(&VramAddress,
+                                    &VramSize,
+                                    &VideoData,
+                                    NULL,  // MonitorConfigData
+                                    NULL,  // Interface
+                                    NULL))) // BusNumber
+    {
+        return;
+    }
+
+    /* Consumers divide by these, and treat a zero as "no framebuffer" */
+    if ((VideoData.ScreenWidth == 0) || (VideoData.ScreenHeight == 0) ||
+        (VideoData.PixelsPerScanLine == 0) || (VideoData.BitsPerPixel == 0) ||
+        (VideoData.FrameBufferOffset >= VramSize))
+    {
+        return;
+    }
+
+    RtlZeroMemory(&InbvGopFramebuffer, sizeof(InbvGopFramebuffer));
+    InbvGopFramebuffer.FrameBufferBase.QuadPart =
+        VramAddress.QuadPart + VideoData.FrameBufferOffset;
+    InbvGopFramebuffer.FrameBufferSize = VramSize - VideoData.FrameBufferOffset;
+    InbvGopFramebuffer.HorizontalResolution = VideoData.ScreenWidth;
+    InbvGopFramebuffer.VerticalResolution = VideoData.ScreenHeight;
+    InbvGopFramebuffer.PixelsPerScanLine = VideoData.PixelsPerScanLine;
+    /*
+     * PixelFormat carries a bit depth, not a UEFI EFI_GRAPHICS_PIXEL_FORMAT:
+     * that is what the loader computes for the handoff (uefivid.c) and what
+     * every consumer divides by 8 to get its bytes-per-pixel.
+     */
+    InbvGopFramebuffer.PixelFormat = VideoData.BitsPerPixel;
+    InbvGopFramebuffer.RedMask = VideoData.PixelMasks.RedMask;
+    InbvGopFramebuffer.GreenMask = VideoData.PixelMasks.GreenMask;
+    InbvGopFramebuffer.BlueMask = VideoData.PixelMasks.BlueMask;
+    InbvGopFramebuffer.Reserved = VideoData.PixelMasks.ReservedMask;
+    InbvGopInfoValid = TRUE;
+}
+
+CODE_SEG("INIT")
+BOOLEAN
+NTAPI
 InbvDriverInitialize(
     _In_ PLOADER_PARAMETER_BLOCK LoaderBlock,
     _In_ ULONG Count)
@@ -186,9 +274,44 @@ InbvDriverInitialize(
     PCHAR CommandLine;
     BOOLEAN ResetMode = FALSE; // By default do not reset the video mode
     ULONG i;
+    PLOADER_PARAMETER_EXTENSION Extension;
 
     /* Quit if we're already installed */
     if (InbvBootDriverInstalled) return TRUE;
+
+    Extension = LoaderBlock->Extension;
+
+    /*
+     * Establish the framebuffer description first: the display-state decision
+     * below and every later InbvGetGopFrameBufferInfo() caller depend on it.
+     */
+    if (Extension &&
+        Extension->Size >= RTL_SIZEOF_THROUGH_FIELD(LOADER_PARAMETER_EXTENSION, GopFramebuffer))
+    {
+        if ((Extension->GopFramebuffer.FrameBufferBase.QuadPart != 0) &&
+            (Extension->GopFramebuffer.FrameBufferSize != 0))
+        {
+            RtlCopyMemory(&InbvGopFramebuffer,
+                          &Extension->GopFramebuffer,
+                          sizeof(InbvGopFramebuffer));
+            InbvGopInfoValid = TRUE;
+        }
+
+        if (Extension->Size >= RTL_SIZEOF_THROUGH_FIELD(LOADER_PARAMETER_EXTENSION, BgrtInfo) &&
+            Extension->BgrtInfo.Valid &&
+            Extension->BgrtInfo.ImageAddress != 0)
+        {
+            RtlCopyMemory(&InbvBgrtInfo,
+                          &Extension->BgrtInfo,
+                          sizeof(InbvBgrtInfo));
+            InbvBgrtInfoValid = TRUE;
+        }
+    }
+
+    /* The loader hands the framebuffer over through the ARC tree rather than
+     * the extension, so that is where the description really comes from */
+    if (!InbvGopInfoValid)
+        InbvInitGopInfoFromArcTree();
 
     /* Initialize the lock and check the current display state */
     KeInitializeSpinLock(&BootDriverLock);
@@ -197,6 +320,20 @@ InbvDriverInitialize(
         /* Reset the video mode in case we do not have a custom boot logo */
         CommandLine = (LoaderBlock->LoadOptions ? _strupr(LoaderBlock->LoadOptions) : NULL);
         ResetMode   = (CommandLine == NULL) || (strstr(CommandLine, "BOOTLOGO") == NULL);
+
+        /*
+         * On UEFI, the firmware BGRT image is already present in the GOP
+         * framebuffer at kernel handoff. Resetting the boot display here
+         * clears that framebuffer before the UEFI logo path can draw.
+         */
+#if (NTDDI_VERSION < NTDDI_WIN8)
+        if (Extension && Extension->BootViaEFI)
+#else
+        if (InbvGopInfoValid)
+#endif
+        {
+            ResetMode = FALSE;
+        }
     }
 
     /* Initialize the video */
@@ -417,6 +554,8 @@ NTAPI
 InbvNotifyDisplayOwnershipLost(
     _In_ INBV_RESET_DISPLAY_PARAMETERS Callback)
 {
+    InbvGopSpinnerStop();
+
     /* Check if we're installed */
     if (InbvBootDriverInstalled)
     {
@@ -716,6 +855,45 @@ InbvUpdateProgressBar(
 
         BootAnimTickProgressBar(TotalProgress);
     }
+}
+
+BOOLEAN
+NTAPI
+InbvGetGopFrameBufferInfo(
+    _Out_ PLOADER_PARAMETER_FRAMEBUFFER FrameBufferInfo)
+{
+    if (!FrameBufferInfo || !InbvGopInfoValid)
+        return FALSE;
+
+    RtlCopyMemory(FrameBufferInfo, &InbvGopFramebuffer, sizeof(InbvGopFramebuffer));
+    return TRUE;
+}
+
+/*
+ * @implemented
+ *
+ * Returns TRUE when Inbv holds a usable UEFI GOP framebuffer (non-zero base,
+ * size and resolution). The WDDM display port driver (dxgkrnl) queries this to
+ * decide whether it can take over the boot framebuffer.
+ */
+BOOLEAN
+NTAPI
+InbvHasValidGopFrameBuffer(VOID)
+{
+    LOADER_PARAMETER_FRAMEBUFFER FrameBuffer;
+
+    if (!InbvGetGopFrameBufferInfo(&FrameBuffer))
+        return FALSE;
+
+    if ((FrameBuffer.FrameBufferBase.QuadPart == 0) ||
+        (FrameBuffer.FrameBufferSize == 0) ||
+        (FrameBuffer.HorizontalResolution == 0) ||
+        (FrameBuffer.VerticalResolution == 0))
+    {
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
 NTSTATUS

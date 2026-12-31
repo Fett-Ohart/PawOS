@@ -391,6 +391,33 @@ VOID FASTCALL DefWndPrint( PWND pwnd, HDC hdc, ULONG uFlags)
     co_IntSendMessage(UserHMGetHandle(pwnd), WM_PRINTCLIENT, (WPARAM)hdc, uFlags);
 }
 
+/*
+ * Keep a caption that is drawn outside of WM_NCPAINT off the client area.
+ * Programs that draw their own title bar (browsers with tabs at the top) let
+ * the client area reach up under the caption, so it would cover their tabs.
+ */
+static VOID
+IntExcludeClientArea(PWND pWnd, HDC hDC)
+{
+   RECT rc;
+   INT Width = pWnd->rcWindow.right - pWnd->rcWindow.left;
+
+   if (!hDC || (pWnd->style & WS_MINIMIZE) || RECTL_bIsEmptyRect(&pWnd->rcClient))
+      return;
+
+   rc = pWnd->rcClient;
+   RECTL_vOffsetRect(&rc, -pWnd->rcWindow.left, -pWnd->rcWindow.top);
+
+   if (pWnd->ExStyle & WS_EX_LAYOUTRTL)
+   {
+      INT Left = rc.left;
+      rc.left = Width - rc.right;
+      rc.right = Width - Left;
+   }
+
+   NtGdiExcludeClipRect(hDC, rc.left, rc.top, rc.right, rc.bottom);
+}
+
 BOOL
 UserPaintCaption(PWND pWnd, INT Flags)
 {
@@ -419,6 +446,7 @@ UserPaintCaption(PWND pWnd, INT Flags)
       else
       {
          HDC hDC = UserGetDCEx(pWnd, NULL, DCX_WINDOW|DCX_USESTYLE);
+         IntExcludeClientArea(pWnd, hDC);
          UserDrawCaptionBar(pWnd, hDC, Flags | DC_FRAME); // DCFRAME added as fix for CORE-10855.
          UserReleaseDC(pWnd, hDC, FALSE);
       }
@@ -891,7 +919,7 @@ IntDefWindowProc(
 
             if (UserGetKeyState(VK_SHIFT) & 0x8000)
             {
-               co_IntSendMessage(UserHMGetHandle(Wnd), WM_CONTEXTMENU, (WPARAM)UserHMGetHandle(Wnd), MAKELPARAM(-1, -1));
+               co_IntSendMessage(UserHMGetHandle(Wnd), WM_CONTEXTMENU, (WPARAM)UserHMGetHandle(Wnd), (LPARAM)-1);
             }
          }
          if (g_bWindowSnapEnabled && (IS_KEY_DOWN(gafAsyncKeyState, VK_LWIN) || IS_KEY_DOWN(gafAsyncKeyState, VK_RWIN)))
@@ -1004,7 +1032,7 @@ IntDefWindowProc(
             else if( wParam == VK_F10 )
             {
                 if (UserGetKeyState(VK_SHIFT) & 0x8000)
-                    co_IntSendMessage( UserHMGetHandle(Wnd), WM_CONTEXTMENU, (WPARAM)UserHMGetHandle(Wnd), MAKELPARAM(-1, -1) );
+                    co_IntSendMessage( UserHMGetHandle(Wnd), WM_CONTEXTMENU, (WPARAM)UserHMGetHandle(Wnd), (LPARAM)-1 );
                 pti->MessageQueue->QF_flags |= QF_FF10STATUS; //iF10Key = 1;
             }
             else if( wParam == VK_ESCAPE && (UserGetKeyState(VK_SHIFT) & 0x8000))
@@ -1299,6 +1327,7 @@ IntDefWindowProc(
       {
           HDC hDC = UserGetDCEx(Wnd, NULL, DCX_WINDOW|DCX_USESTYLE);
           TRACE("WM_NCUAHDRAWCAPTION: wParam DC_ flags %08x\n",wParam);
+          IntExcludeClientArea(Wnd, hDC);
           UserDrawCaptionBar(Wnd, hDC, wParam | DC_FRAME); // Include DC_FRAME to comp for drawing glitch.
           UserReleaseDC(Wnd, hDC, FALSE);
           return 0;

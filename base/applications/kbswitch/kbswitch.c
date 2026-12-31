@@ -668,7 +668,7 @@ CreateTrayIcon(LPTSTR szKLID, LPCTSTR szImeFile OPTIONAL)
     if (SystemParametersInfo(SPI_GETICONTITLELOGFONT, sizeof(lf), &lf, 0))
     {
         /* Override the current size with something manageable */
-        lf.lfHeight = -11;
+        lf.lfHeight = -MulDiv(11, cyIcon, 16);
         lf.lfWidth = 0;
         hFont = CreateFontIndirect(&lf);
     }

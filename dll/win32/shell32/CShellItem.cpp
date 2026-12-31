@@ -67,7 +67,13 @@ HRESULT CShellItem::get_parent_shellfolder(IShellFolder **ppsf)
     {
         hr = SHGetDesktopFolder(&desktop);
         if (SUCCEEDED(hr))
-            hr = desktop->BindToObject(parent_pidl, NULL, IID_PPV_ARG(IShellFolder, ppsf));
+        {
+            /* The desktop does not bind to itself */
+            if (_ILIsDesktop(parent_pidl))
+                *ppsf = desktop.Detach();
+            else
+                hr = desktop->BindToObject(parent_pidl, NULL, IID_PPV_ARG(IShellFolder, ppsf));
+        }
         ILFree(parent_pidl);
     }
 
@@ -803,4 +809,56 @@ SHGetPropertyStoreFromParsingName(
     return hr;
 }
 
+/***********************************************************************
+ *   SHCreateItemWithParent [SHELL32.@]
+ *
+ * Build an IShellItem from a (parent-folder, child-pidl) pair, where the
+ * parent is supplied either as a PIDL (pidlParent) or as a live
+ * IShellFolder (psfParent) - one of the two must be non-NULL.  Wraps
+ * SHCreateShellItem, which already accepts that exact shape.
+ */
+EXTERN_C HRESULT WINAPI
+SHCreateItemWithParent(
+    _In_opt_ PCIDLIST_ABSOLUTE pidlParent,
+    _In_opt_ IShellFolder *psfParent,
+    _In_ PCUITEMID_CHILD pidl,
+    _In_ REFIID riid,
+    _Out_ void **ppv)
+{
+    CComPtr<IShellItem> item;
+    HRESULT hr;
+
+    TRACE("(%p,%p,%p,%s,%p)\n", pidlParent, psfParent, pidl, debugstr_guid(&riid), ppv);
+
+    if (!ppv)
+        return E_POINTER;
+    *ppv = NULL;
+
+    hr = SHCreateShellItem(pidlParent, psfParent, pidl, &item);
+    if (FAILED_UNEXPECTEDLY(hr))
+        return hr;
+
+    return item->QueryInterface(riid, ppv);
+}
+
 #endif /* DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA */
+
+/***********************************************************************
+ *   SHGetPropertyStoreForWindow [SHELL32.@]
+ *
+ * Programs use this to tell the taskbar how to group their windows. Our
+ * taskbar has no use for it yet, so they are told it isn't there.
+ */
+EXTERN_C HRESULT WINAPI
+SHGetPropertyStoreForWindow(
+    _In_ HWND hwnd,
+    _In_ REFIID riid,
+    _Outptr_ void **ppv)
+{
+    TRACE("(%p,%s,%p)\n", hwnd, debugstr_guid(&riid), ppv);
+
+    if (!ppv)
+        return E_POINTER;
+    *ppv = NULL;
+    return E_NOTIMPL;
+}

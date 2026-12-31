@@ -14,6 +14,14 @@
 #include <receive.h>
 #include <wait.h>
 
+/* Use the standard NDEBUG / DPRINT pattern for the LANTransmit/NdisSend
+ * trace prints below.  They fire on every IP packet and dominate the
+ * kernel debug log; useful for NDIS bring-up but pure noise otherwise.
+ * Comment out the "#define NDEBUG" to re-enable. */
+#define NDEBUG
+#undef UNIMPLEMENTED
+#include <reactos/debug.h>
+
 UINT TransferDataCalled = 0;
 UINT TransferDataCompleteCalled = 0;
 
@@ -28,6 +36,22 @@ typedef struct _LAN_WQ_ITEM {
     BOOLEAN LegacyReceive;
 } LAN_WQ_ITEM, *PLAN_WQ_ITEM;
 
+/*
+ * Received packets wait here for a worker thread. Only one works on each queue, and an adapter
+ * always uses the same, so that its packets are handled in the order they came in. With a work
+ * item for each packet, several threads worked on them at once: TCP saw them out of order, and
+ * a datagram that arrived while the one before was being handed over found nobody to take it.
+ */
+typedef struct _LAN_RECEIVE_QUEUE {
+    WORK_QUEUE_ITEM WorkItem;
+    LIST_ENTRY Packets;
+    KSPIN_LOCK Lock;
+    BOOLEAN Working;
+} LAN_RECEIVE_QUEUE, *PLAN_RECEIVE_QUEUE;
+
+static LAN_RECEIVE_QUEUE LanReceiveQueues[4];
+static LONG NextReceiveQueue;
+
 typedef struct _RECONFIGURE_CONTEXT {
     ULONG State;
     PLAN_ADAPTER Adapter;
@@ -37,6 +61,15 @@ NDIS_HANDLE NdisProtocolHandle = (NDIS_HANDLE)NULL;
 BOOLEAN ProtocolRegistered     = FALSE;
 LIST_ENTRY AdapterListHead;
 KSPIN_LOCK AdapterListLock;
+
+/* A request and the one who waits for it. Several threads ask the same adapter
+ * at once, so they can't share the adapter's event and status */
+typedef struct _LAN_REQUEST
+{
+    NDIS_REQUEST Request;
+    KEVENT Event;
+    NDIS_STATUS Status;
+} LAN_REQUEST, *PLAN_REQUEST;
 
 NDIS_STATUS NDISCall(
     PLAN_ADAPTER Adapter,
@@ -56,34 +89,36 @@ NDIS_STATUS NDISCall(
  *     Status of operation
  */
 {
-    NDIS_REQUEST Request;
+    LAN_REQUEST LanRequest;
     NDIS_STATUS NdisStatus;
 
-    Request.RequestType = Type;
+    RtlZeroMemory(&LanRequest, sizeof(LanRequest));
+    KeInitializeEvent(&LanRequest.Event, NotificationEvent, FALSE);
+    LanRequest.Request.RequestType = Type;
     if (Type == NdisRequestSetInformation) {
-        Request.DATA.SET_INFORMATION.Oid                     = OID;
-        Request.DATA.SET_INFORMATION.InformationBuffer       = Buffer;
-        Request.DATA.SET_INFORMATION.InformationBufferLength = Length;
+        LanRequest.Request.DATA.SET_INFORMATION.Oid                     = OID;
+        LanRequest.Request.DATA.SET_INFORMATION.InformationBuffer       = Buffer;
+        LanRequest.Request.DATA.SET_INFORMATION.InformationBufferLength = Length;
     } else {
-        Request.DATA.QUERY_INFORMATION.Oid                     = OID;
-        Request.DATA.QUERY_INFORMATION.InformationBuffer       = Buffer;
-        Request.DATA.QUERY_INFORMATION.InformationBufferLength = Length;
+        LanRequest.Request.DATA.QUERY_INFORMATION.Oid                     = OID;
+        LanRequest.Request.DATA.QUERY_INFORMATION.InformationBuffer       = Buffer;
+        LanRequest.Request.DATA.QUERY_INFORMATION.InformationBufferLength = Length;
     }
 
     if (Adapter->State != LAN_STATE_RESETTING) {
-        NdisRequest(&NdisStatus, Adapter->NdisHandle, &Request);
+        NdisRequest(&NdisStatus, Adapter->NdisHandle, &LanRequest.Request);
     } else {
         NdisStatus = NDIS_STATUS_NOT_ACCEPTED;
     }
 
     /* Wait for NDIS to complete the request */
     if (NdisStatus == NDIS_STATUS_PENDING) {
-        KeWaitForSingleObject(&Adapter->Event,
+        KeWaitForSingleObject(&LanRequest.Event,
                               UserRequest,
                               KernelMode,
                               FALSE,
                               NULL);
-        NdisStatus = Adapter->NdisStatus;
+        NdisStatus = LanRequest.Status;
     }
 
     return NdisStatus;
@@ -116,6 +151,10 @@ GetPacketTypeFromHeaderBuffer(PLAN_ADAPTER Adapter,
             *PacketType = EthHeader->EType;
             break;
 
+        case NdisMediumIP:
+            /* No link header: the caller looks at the IP version */
+            return NDIS_STATUS_NOT_ACCEPTED;
+
         default:
             TI_DbgPrint(MIN_TRACE, ("Unsupported media.\n"));
 
@@ -128,6 +167,28 @@ GetPacketTypeFromHeaderBuffer(PLAN_ADAPTER Adapter,
     return NDIS_STATUS_SUCCESS;
 }
 
+/* A raw IP packet has no link header: its first nibble is the IP version */
+static
+NDIS_STATUS
+GetPacketTypeFromIpVersion(UCHAR FirstByte,
+                           PULONG PacketType)
+{
+    switch (FirstByte >> 4)
+    {
+        case 4:
+            *PacketType = ETYPE_IPv4;
+            return NDIS_STATUS_SUCCESS;
+
+        case 6:
+            *PacketType = ETYPE_IPv6;
+            return NDIS_STATUS_SUCCESS;
+
+        default:
+            TI_DbgPrint(DEBUG_DATALINK, ("Not an IP packet (0x%02x).\n", FirstByte));
+            return NDIS_STATUS_NOT_ACCEPTED;
+    }
+}
+
 /* Used by ProtocolReceivePacket for packet type */
 NDIS_STATUS
 GetPacketTypeFromNdisPacket(PLAN_ADAPTER Adapter,
@@ -137,6 +198,14 @@ GetPacketTypeFromNdisPacket(PLAN_ADAPTER Adapter,
     PVOID HeaderBuffer;
     ULONG BytesCopied;
     NDIS_STATUS Status;
+    UCHAR FirstByte;
+
+    if (Adapter->Media == NdisMediumIP)
+    {
+        if (CopyPacketToBuffer((PCHAR)&FirstByte, NdisPacket, 0, 1) != 1)
+            return NDIS_STATUS_NOT_ACCEPTED;
+        return GetPacketTypeFromIpVersion(FirstByte, PacketType);
+    }
 
     HeaderBuffer = ExAllocatePoolWithTag(NonPagedPool,
                                          Adapter->HeaderSize,
@@ -278,14 +347,14 @@ VOID NTAPI ProtocolRequestComplete(
  *     Status         = Status of the operation
  */
 {
-    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)BindingContext;
+    PLAN_REQUEST LanRequest = CONTAINING_RECORD(NdisRequest, LAN_REQUEST, Request);
 
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 
     /* Save status of request and signal an event */
-    Adapter->NdisStatus = Status;
+    LanRequest->Status = Status;
 
-    KeSetEvent(&Adapter->Event, 0, FALSE);
+    KeSetEvent(&LanRequest->Event, 0, FALSE);
 }
 
 
@@ -313,8 +382,11 @@ VOID LanReceiveWorker( PVOID Context ) {
     IP_PACKET IPPacket;
     BOOLEAN LegacyReceive;
     PIP_INTERFACE Interface;
+    static volatile LONG WorkerCount = 0;
+    LONG wc = InterlockedIncrement(&WorkerCount);
 
-    TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
+    if (wc <= 5)
+        DPRINT("TCPIP-RX: LanReceiveWorker #%ld\n", wc);
 
     Packet = WorkItem->Packet;
     Adapter = WorkItem->Adapter;
@@ -360,10 +432,9 @@ VOID LanReceiveWorker( PVOID Context ) {
         NdisQueryPacketLength(IPPacket.NdisPacket, &IPPacket.TotalSize);
     }
 
-    TI_DbgPrint
-	(DEBUG_DATALINK,
-	 ("Ether Type = %x Total = %d\n",
-	  PacketType, IPPacket.TotalSize));
+    if (wc <= 5)
+        DPRINT("TCPIP-RX: LanReceiveWorker #%ld PacketType=0x%04x TotalSize=%lu\n",
+                 wc, PacketType, IPPacket.TotalSize);
 
     /* Update interface stats */
     Interface->Stats.InBytes += IPPacket.TotalSize + Adapter->HeaderSize;
@@ -372,16 +443,49 @@ VOID LanReceiveWorker( PVOID Context ) {
     switch (PacketType) {
         case ETYPE_IPv4:
         case ETYPE_IPv6:
-            TI_DbgPrint(MID_TRACE,("Received IP Packet\n"));
+            if (wc <= 5) DPRINT("TCPIP-RX: → IPReceive\n");
             IPReceive(Adapter->Context, &IPPacket);
             break;
         case ETYPE_ARP:
-            TI_DbgPrint(MID_TRACE,("Received ARP Packet\n"));
+            if (wc <= 5) DPRINT("TCPIP-RX: → ARPReceive\n");
             ARPReceive(Adapter->Context, &IPPacket);
             break;
         default:
+            if (wc <= 5) DPRINT("TCPIP-RX: dropped, unknown ether type\n");
             IPPacket.Free(&IPPacket);
             break;
+    }
+}
+
+static VOID NTAPI LanReceiveQueueWorker( PVOID Context ) {
+    PLAN_RECEIVE_QUEUE Queue = Context;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    for (;;)
+    {
+        KeAcquireSpinLock(&Queue->Lock, &OldIrql);
+        if (IsListEmpty(&Queue->Packets))
+        {
+            Queue->Working = FALSE;
+            KeReleaseSpinLock(&Queue->Lock, OldIrql);
+            return;
+        }
+        Entry = RemoveHeadList(&Queue->Packets);
+        KeReleaseSpinLock(&Queue->Lock, OldIrql);
+
+        LanReceiveWorker(CONTAINING_RECORD(Entry, LAN_WQ_ITEM, ListEntry));
+    }
+}
+
+VOID LanInitReceiveQueues(VOID) {
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(LanReceiveQueues); i++)
+    {
+        InitializeListHead(&LanReceiveQueues[i].Packets);
+        KeInitializeSpinLock(&LanReceiveQueues[i].Lock);
+        ExInitializeWorkItem(&LanReceiveQueues[i].WorkItem, LanReceiveQueueWorker, &LanReceiveQueues[i]);
     }
 }
 
@@ -393,18 +497,34 @@ VOID LanSubmitReceiveWork(
     PLAN_WQ_ITEM WQItem = ExAllocatePoolWithTag(NonPagedPool, sizeof(LAN_WQ_ITEM),
                                                 WQ_CONTEXT_TAG);
     PLAN_ADAPTER Adapter = (PLAN_ADAPTER)BindingContext;
+    PLAN_RECEIVE_QUEUE Queue = &LanReceiveQueues[Adapter->ReceiveQueue];
+    BOOLEAN Start;
+    KIRQL OldIrql;
 
     TI_DbgPrint(DEBUG_DATALINK,("called\n"));
 
-    if (!WQItem) return;
+    if (!WQItem)
+    {
+        if (LegacyReceive)
+            FreeNdisPacket(Packet);
+        else
+            NdisReturnPackets(&Packet, 1);
+        return;
+    }
 
     WQItem->Packet = Packet;
     WQItem->Adapter = Adapter;
     WQItem->BytesTransferred = BytesTransferred;
     WQItem->LegacyReceive = LegacyReceive;
 
-    if (!ChewCreate( LanReceiveWorker, WQItem ))
-        ExFreePoolWithTag(WQItem, WQ_CONTEXT_TAG);
+    KeAcquireSpinLock(&Queue->Lock, &OldIrql);
+    InsertTailList(&Queue->Packets, &WQItem->ListEntry);
+    Start = !Queue->Working;
+    Queue->Working = TRUE;
+    KeReleaseSpinLock(&Queue->Lock, OldIrql);
+
+    if (Start)
+        ExQueueWorkItem(&Queue->WorkItem, DelayedWorkQueue);
 }
 
 VOID NTAPI ProtocolTransferDataComplete(
@@ -500,10 +620,20 @@ NDIS_STATUS NTAPI ProtocolReceive(
         return NDIS_STATUS_NOT_ACCEPTED;
     }
 
-    NdisStatus = GetPacketTypeFromHeaderBuffer(Adapter,
-                                               HeaderBuffer,
-                                               HeaderBufferSize,
-                                               &PacketType);
+    if (Adapter->Media == NdisMediumIP)
+    {
+        /* The IP header starts the lookahead data */
+        if (LookaheadBufferSize == 0)
+            return NDIS_STATUS_NOT_ACCEPTED;
+        NdisStatus = GetPacketTypeFromIpVersion(*(PUCHAR)LookaheadBuffer, &PacketType);
+    }
+    else
+    {
+        NdisStatus = GetPacketTypeFromHeaderBuffer(Adapter,
+                                                   HeaderBuffer,
+                                                   HeaderBufferSize,
+                                                   &PacketType);
+    }
     if (NdisStatus != NDIS_STATUS_SUCCESS)
         return NDIS_STATUS_NOT_ACCEPTED;
 
@@ -787,7 +917,7 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
                               &Adapter->MTU,
                               sizeof(Adapter->MTU));
         if (NdisStatus != NDIS_STATUS_SUCCESS)
-            return FALSE;
+            Adapter->MTU = 1500;
 
         Interface->MTU = Adapter->MTU;
 
@@ -798,7 +928,7 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
                               &Adapter->MaxPacketSize,
                               sizeof(Adapter->MaxPacketSize));
         if (NdisStatus != NDIS_STATUS_SUCCESS)
-            return FALSE;
+            Adapter->MaxPacketSize = Adapter->MTU + Adapter->HeaderSize;
     }
 
     Adapter->State = Context->State;
@@ -988,8 +1118,11 @@ VOID LANTransmit(
     TI_DbgPrint(DEBUG_DATALINK,
 		("Called( NdisPacket %x, Offset %d, Adapter %x )\n",
 		 NdisPacket, Offset, Adapter));
+    DPRINT("TCPIP-LAN: LANTransmit Adapter=%p State=%d Type=%d LinkAddr=%p\n",
+             Adapter, Adapter->State, Type, LinkAddress);
 
     if (Adapter->State != LAN_STATE_STARTED) {
+        DPRINT("TCPIP-LAN: ABORT - Adapter not started (state=%d)\n", Adapter->State);
         (*PC(NdisPacket)->DLComplete)(PC(NdisPacket)->Context, NdisPacket, NDIS_STATUS_NOT_ACCEPTED);
         return;
     }
@@ -1002,6 +1135,12 @@ VOID LANTransmit(
 		 Adapter->HWAddress[3] & 0xff,
 		 Adapter->HWAddress[4] & 0xff,
 		 Adapter->HWAddress[5] & 0xff));
+
+    /* A raw IP link carries IP and nothing else (no ARP) */
+    if (Adapter->Media == NdisMediumIP && Type != LAN_PROTO_IPv4 && Type != LAN_PROTO_IPv6) {
+        (*PC(NdisPacket)->DLComplete)(PC(NdisPacket)->Context, NdisPacket, NDIS_STATUS_NOT_SUPPORTED);
+        return;
+    }
 
     GetDataPtr( NdisPacket, 0, &OldData, &OldSize );
 
@@ -1047,6 +1186,10 @@ VOID LANTransmit(
             }
             break;
 
+        case NdisMediumIP:
+            /* The IP header is the first thing on the wire */
+            break;
+
         default:
             /* FIXME: Support other medias */
             break;
@@ -1076,10 +1219,13 @@ VOID LANTransmit(
 
 	TcpipAcquireSpinLock( &Adapter->Lock, &OldIrql );
 	TI_DbgPrint(MID_TRACE, ("NdisSend\n"));
+	DPRINT("TCPIP-LAN: NdisSend XmitPacket=%p Size=%u Handle=%p\n",
+	         XmitPacket, Size, Adapter->NdisHandle);
 	NdisSend(&NdisStatus, Adapter->NdisHandle, XmitPacket);
 	TI_DbgPrint(MID_TRACE, ("NdisSend %s\n",
 				NdisStatus == NDIS_STATUS_PENDING ?
 				"Pending" : "Complete"));
+	DPRINT("TCPIP-LAN: NdisSend returned 0x%08x\n", NdisStatus);
 	TcpipReleaseSpinLock( &Adapter->Lock, OldIrql );
 
 	/* I had a talk with vizzini: these really ought to be here.
@@ -1336,6 +1482,7 @@ BOOLEAN BindAdapter(
     ULONG Lookahead = LOOKAHEAD_SIZE;
     NTSTATUS Status;
     NDIS_MEDIA_STATE MediaState;
+    RECONFIGURE_CONTEXT ReconfigureContext;
 
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 
@@ -1406,10 +1553,15 @@ BOOLEAN BindAdapter(
         return FALSE;
     }
 
-    /* Indicate the current media state */
-    ProtocolStatus(Adapter,
-                   (MediaState == NdisMediaStateConnected) ? NDIS_STATUS_MEDIA_CONNECT : NDIS_STATUS_MEDIA_DISCONNECT,
-                   NULL, 0);
+    ReconfigureContext.Adapter = Adapter;
+    ReconfigureContext.State = (MediaState == NdisMediaStateConnected) ? LAN_STATE_STARTED : LAN_STATE_STOPPED;
+    ReconfigureContext.Adapter->CompletingReset = FALSE;
+    if (!ReconfigureAdapter(&ReconfigureContext))
+    {
+        IPUnregisterInterface(IF);
+        IPDestroyInterface(IF);
+        return FALSE;
+    }
 
     /* Set packet filter so we can send and receive packets */
     NdisStatus = NDISCall(Adapter,
@@ -1437,11 +1589,16 @@ VOID UnbindAdapter(
  *     Adapter = Pointer to LAN_ADAPTER structure
  */
 {
+    PIP_INTERFACE IF = Adapter->Context;
+
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 
-    if (Adapter->State == LAN_STATE_STARTED) {
-        PIP_INTERFACE IF = Adapter->Context;
-
+    /*
+     * BindAdapter creates the IP interface whatever the media state is, so
+     * destroy it for an adapter whose link is down as well. A stale one
+     * stays in the interface list and refers to the freed adapter.
+     */
+    if (IF) {
         IPUnregisterInterface(IF);
 
         IPDestroyInterface(IF);
@@ -1477,6 +1634,7 @@ NDIS_STATUS LANRegisterAdapter(
     }
 
     RtlZeroMemory(IF, sizeof(LAN_ADAPTER));
+    IF->ReceiveQueue = (UCHAR)InterlockedIncrement(&NextReceiveQueue) % RTL_NUMBER_OF(LanReceiveQueues);
 
     /* Put adapter in stopped state */
     IF->State = LAN_STATE_STOPPED;
@@ -1488,6 +1646,7 @@ NDIS_STATUS LANRegisterAdapter(
 
     /* Initialize array with media IDs we support */
     MediaArray[MEDIA_ETH] = NdisMedium802_3;
+    MediaArray[MEDIA_IP]  = NdisMediumIP;
 
     TI_DbgPrint(DEBUG_DATALINK,("opening adapter %wZ\n", AdapterName));
     /* Open the adapter. */
@@ -1530,6 +1689,22 @@ NDIS_STATUS LANRegisterAdapter(
             NDIS_PACKET_TYPE_MULTICAST;
         break;
 
+    case NdisMediumIP:
+        /* Point-to-point: no link header, no hardware address, no ARP.
+         * Every neighbor is reached by handing the packet to the adapter */
+        IF->HWAddressLength = 0;
+        IF->BCastMask       = 0;
+        IF->BCastCheck      = 0;
+        IF->BCastOffset     = 0;
+        IF->HeaderSize      = 0;
+        IF->MinFrameSize    = 0;
+        AddressOID          = 0;
+        IF->PacketFilter    =
+            NDIS_PACKET_TYPE_BROADCAST |
+            NDIS_PACKET_TYPE_DIRECTED  |
+            NDIS_PACKET_TYPE_MULTICAST;
+        break;
+
     default:
         /* Unsupported media */
         TI_DbgPrint(MIN_TRACE, ("Unsupported media.\n"));
@@ -1549,11 +1724,14 @@ NDIS_STATUS LANRegisterAdapter(
         IF->MaxSendPackets = 1;
 
     /* Get current hardware address */
-    NdisStatus = NDISCall(IF,
-                          NdisRequestQueryInformation,
-                          AddressOID,
-                          &IF->HWAddress,
-                          IF->HWAddressLength);
+    if (AddressOID == 0)
+        NdisStatus = NDIS_STATUS_SUCCESS;
+    else
+        NdisStatus = NDISCall(IF,
+                              NdisRequestQueryInformation,
+                              AddressOID,
+                              &IF->HWAddress,
+                              IF->HWAddressLength);
     if (NdisStatus != NDIS_STATUS_SUCCESS) {
         TI_DbgPrint(MIN_TRACE, ("Query for current hardware address failed.\n"));
         ExFreePoolWithTag(IF, LAN_ADAPTER_TAG);

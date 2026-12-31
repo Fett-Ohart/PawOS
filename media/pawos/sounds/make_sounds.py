@@ -93,7 +93,7 @@ SOUNDS = {
     'print done': dict(db=-26, len=1.5, notes=[(0, 74, .7, -.3), (.09, 78, .7, -.1), (.18, 81, .7, .1), (.32, 86, .9, .3)]),
 }
 FLAVORS = ('glass', 'wood', 'moon')
-PICKS = dict.fromkeys(SOUNDS, 'wood')  # Josh's picks, 2026-12-31
+PICKS = dict.fromkeys(SOUNDS, 'wood')  # picked 2026-12-31
 
 
 def loud(x):

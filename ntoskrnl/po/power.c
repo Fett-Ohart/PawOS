@@ -28,6 +28,21 @@ POP_POWER_ACTION PopAction;
 WORK_QUEUE_ITEM PopShutdownWorkItem;
 SYSTEM_POWER_CAPABILITIES PopCapabilities;
 
+/* SystemBatteryState is polled by several shell components.  ACPI firmware
+ * methods may be slow, and some machines return a permanent AML error from
+ * _BIF/_BIX.  Serialize the underlying CompositeBattery transaction and cache
+ * both success and failure so those callers cannot execute the same firmware
+ * method concurrently or turn a firmware bug into a tight polling storm. */
+/* Not a guarded mutex: the answers of ZwDeviceIoControlFile arrive in a special kernel APC */
+static KMUTEX PopBatteryQueryLock;
+static SYSTEM_BATTERY_STATE PopCachedBatteryState;
+static NTSTATUS PopCachedBatteryStatus;
+static ULONGLONG PopBatteryQueryTime;
+static BOOLEAN PopBatteryQueryValid;
+
+#define POP_BATTERY_SUCCESS_CACHE_TIME (1ULL * 10 * 1000 * 1000)
+#define POP_BATTERY_FAILURE_CACHE_TIME (30ULL * 10 * 1000 * 1000)
+
 /* PRIVATE FUNCTIONS *********************************************************/
 
 static WORKER_THREAD_ROUTINE PopPassivePowerCall;
@@ -193,6 +208,12 @@ PopSendQuerySystemPowerState(PDEVICE_OBJECT DeviceObject, SYSTEM_POWER_STATE Sys
     IrpSp->Parameters.Power.Type = SystemPowerState;
     IrpSp->Parameters.Power.State.SystemState = SystemState;
     IrpSp->Parameters.Power.ShutdownType = PowerAction;
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+    IrpSp->Parameters.Power.SystemPowerStateContext.ContextAsUlong = 0;
+    IrpSp->Parameters.Power.SystemPowerStateContext.CurrentSystemState = PowerSystemWorking;
+    IrpSp->Parameters.Power.SystemPowerStateContext.TargetSystemState = SystemState;
+    IrpSp->Parameters.Power.SystemPowerStateContext.EffectiveSystemState = SystemState;
+#endif
 
     Status = PoCallDriver(DeviceObject, Irp);
     if (Status == STATUS_PENDING)
@@ -235,6 +256,12 @@ PopSendSetSystemPowerState(PDEVICE_OBJECT DeviceObject, SYSTEM_POWER_STATE Syste
     IrpSp->Parameters.Power.Type = SystemPowerState;
     IrpSp->Parameters.Power.State.SystemState = SystemState;
     IrpSp->Parameters.Power.ShutdownType = PowerAction;
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+    IrpSp->Parameters.Power.SystemPowerStateContext.ContextAsUlong = 0;
+    IrpSp->Parameters.Power.SystemPowerStateContext.CurrentSystemState = PowerSystemWorking;
+    IrpSp->Parameters.Power.SystemPowerStateContext.TargetSystemState = SystemState;
+    IrpSp->Parameters.Power.SystemPowerStateContext.EffectiveSystemState = SystemState;
+#endif
 
     Status = PoCallDriver(DeviceObject, Irp);
     if (Status == STATUS_PENDING)
@@ -327,6 +354,37 @@ PopSetSystemPowerStateTraverse(PDEVICE_NODE DeviceNode,
 #endif
 }
 
+typedef struct _POP_DEVICE_LIST
+{
+    PDEVICE_OBJECT *Devices;
+    ULONG Count;
+    ULONG Capacity;
+} POP_DEVICE_LIST, *PPOP_DEVICE_LIST;
+
+/* Counts the devices while there is no list yet, and fills the list (with references) after that */
+static
+NTSTATUS
+PopCollectDeviceTraverse(
+    _In_ PDEVICE_NODE DeviceNode,
+    _In_ PVOID Context)
+{
+    PPOP_DEVICE_LIST List = Context;
+
+    if (DeviceNode == IopRootDeviceNode)
+        return STATUS_SUCCESS;
+
+    if (List->Devices != NULL)
+    {
+        if (List->Count >= List->Capacity)
+            return STATUS_SUCCESS;
+        ObReferenceObject(DeviceNode->PhysicalDeviceObject);
+        List->Devices[List->Count] = DeviceNode->PhysicalDeviceObject;
+    }
+    List->Count++;
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 NTAPI
 PopSetSystemPowerState(SYSTEM_POWER_STATE PowerState, POWER_ACTION PowerAction)
@@ -336,6 +394,7 @@ PopSetSystemPowerState(SYSTEM_POWER_STATE PowerState, POWER_ACTION PowerAction)
     NTSTATUS Status;
     DEVICETREE_TRAVERSE_CONTEXT Context;
     POWER_STATE_TRAVERSE_CONTEXT PowerContext;
+    POP_DEVICE_LIST DeviceList;
 
     Status = IopGetSystemPowerDeviceObject(&DeviceObject);
     if (!NT_SUCCESS(Status))
@@ -370,13 +429,51 @@ PopSetSystemPowerState(SYSTEM_POWER_STATE PowerState, POWER_ACTION PowerAction)
         DPRINT1("Query system power state failed; changing state anyway\n");
     }
 
-    /* Set system power change */
+    /* Set system power change. The tree walk visits a parent before its children, but a device
+       must power down while the bus it hangs on still works (a USB stick before its hub, the
+       hub before the controller), so note the devices first and go through them backwards. */
+    RtlZeroMemory(&DeviceList, sizeof(DeviceList));
     IopInitDeviceTreeTraverseContext(&Context,
                                      IopRootDeviceNode,
-                                     PopSetSystemPowerStateTraverse,
-                                     &PowerContext);
-
+                                     PopCollectDeviceTraverse,
+                                     &DeviceList);
     IopTraverseDeviceTree(&Context);
+
+    DeviceList.Devices = ExAllocatePoolWithTag(NonPagedPool,
+                                               max(DeviceList.Count, 1) * sizeof(PDEVICE_OBJECT),
+                                               'dPoP');
+    if (DeviceList.Devices != NULL)
+    {
+        DeviceList.Capacity = DeviceList.Count;
+        DeviceList.Count = 0;
+        IopInitDeviceTreeTraverseContext(&Context,
+                                         IopRootDeviceNode,
+                                         PopCollectDeviceTraverse,
+                                         &DeviceList);
+        IopTraverseDeviceTree(&Context);
+
+        while (DeviceList.Count != 0)
+        {
+            PDEVICE_OBJECT Pdo = DeviceList.Devices[--DeviceList.Count];
+            PDEVICE_NODE DeviceNode = IopGetDeviceNode(Pdo);
+
+            /* The device may have been pulled out in the meantime */
+            if (DeviceNode != NULL)
+                PopSetSystemPowerStateTraverse(DeviceNode, &PowerContext);
+            ObDereferenceObject(Pdo);
+        }
+
+        ExFreePoolWithTag(DeviceList.Devices, 'dPoP');
+    }
+    else
+    {
+        /* No memory for the list: any order is better than none */
+        IopInitDeviceTreeTraverseContext(&Context,
+                                         IopRootDeviceNode,
+                                         PopSetSystemPowerStateTraverse,
+                                         &PowerContext);
+        IopTraverseDeviceTree(&Context);
+    }
 
     if (!PopAcpiPresent) return STATUS_NOT_IMPLEMENTED;
 
@@ -474,6 +571,9 @@ PoInitSystem(IN ULONG BootPhase)
 
     /* Initialize support for shutdown waits and work-items */
     PopInitShutdownList();
+
+    KeInitializeMutex(&PopBatteryQueryLock, 0);
+    PopBatteryQueryValid = FALSE;
 
     return TRUE;
 }
@@ -880,7 +980,7 @@ PopQueryBatteryState(
     if (BatteryState->Discharging && BatteryStatus.Rate < 0)
     {
         BatteryState->EstimatedTime =
-            3600 * BatteryInfo.FullChargedCapacity / -BatteryStatus.Rate;
+            (ULONG)(3600ULL * BatteryStatus.Capacity / (ULONG)-BatteryStatus.Rate);
     }
     else
     {
@@ -889,6 +989,39 @@ PopQueryBatteryState(
 
 Exit:
     ZwClose(CompBattHandle);
+    return Status;
+}
+
+static
+NTSTATUS
+PopQueryBatteryStateCached(
+    _Out_ PSYSTEM_BATTERY_STATE BatteryState)
+{
+    ULONGLONG Now, MaxAge;
+    NTSTATUS Status;
+
+    KeWaitForSingleObject(&PopBatteryQueryLock, Executive, KernelMode, FALSE, NULL);
+
+    Now = KeQueryInterruptTime();
+    MaxAge = (PopBatteryQueryValid && NT_SUCCESS(PopCachedBatteryStatus))
+                 ? POP_BATTERY_SUCCESS_CACHE_TIME
+                 : POP_BATTERY_FAILURE_CACHE_TIME;
+
+    if (!PopBatteryQueryValid ||
+        Now < PopBatteryQueryTime ||
+        Now - PopBatteryQueryTime >= MaxAge)
+    {
+        Status = PopQueryBatteryState(&PopCachedBatteryState);
+        PopCachedBatteryStatus = Status;
+        PopBatteryQueryTime = KeQueryInterruptTime();
+        PopBatteryQueryValid = TRUE;
+    }
+
+    Status = PopCachedBatteryStatus;
+    if (NT_SUCCESS(Status))
+        RtlCopyMemory(BatteryState, &PopCachedBatteryState, sizeof(*BatteryState));
+
+    KeReleaseMutex(&PopBatteryQueryLock, FALSE);
     return Status;
 }
 
@@ -914,6 +1047,12 @@ NtPowerInformation(IN POWER_INFORMATION_LEVEL PowerInformationLevel,
            PowerInformationLevel,
            InputBuffer, InputBufferLength,
            OutputBuffer, OutputBufferLength);
+
+    if ((PowerInformationLevel == ProcessorInformation) &&
+        !OutputBuffer && OutputBufferLength)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
 
     if (PreviousMode != KernelMode)
     {
@@ -943,7 +1082,7 @@ NtPowerInformation(IN POWER_INFORMATION_LEVEL PowerInformationLevel,
             if (PopCapabilities.SystemBatteriesPresent)
             {
                 /* Open the battery driver and query the battery state */
-                Status = PopQueryBatteryState(&BatteryState);
+                Status = PopQueryBatteryStateCached(&BatteryState);
                 if (!NT_SUCCESS(Status))
                 {
                     DPRINT1("Failed to query battery state: Status: 0x%08X\n", Status);
@@ -1001,23 +1140,30 @@ NtPowerInformation(IN POWER_INFORMATION_LEVEL PowerInformationLevel,
         case ProcessorInformation:
         {
             PPROCESSOR_POWER_INFORMATION PowerInformation = (PPROCESSOR_POWER_INFORMATION)OutputBuffer;
+            ULONG ProcessorCount, i;
+            PKPRCB Prcb;
 
             if (InputBuffer != NULL)
                 return STATUS_INVALID_PARAMETER;
-            if (OutputBufferLength < sizeof(PROCESSOR_POWER_INFORMATION))
+            ProcessorCount = KeNumberProcessors;
+            if (OutputBufferLength < ProcessorCount * sizeof(PROCESSOR_POWER_INFORMATION))
                 return STATUS_BUFFER_TOO_SMALL;
-
-            /* FIXME: return structures for all processors */
+            if (OutputBuffer == NULL)
+                return STATUS_INVALID_PARAMETER;
 
             _SEH2_TRY
             {
-                /* FIXME: some values are hardcoded */
-                PowerInformation->Number = 0;
-                PowerInformation->MaxMhz = 1000;
-                PowerInformation->CurrentMhz = KeGetCurrentPrcb()->MHz;
-                PowerInformation->MhzLimit = 1000;
-                PowerInformation->MaxIdleState = 0;
-                PowerInformation->CurrentIdleState = 0;
+                for (i = 0; i < ProcessorCount; i++)
+                {
+                    Prcb = KiProcessorBlock[i];
+                    PowerInformation[i].Number = i;
+                    PowerInformation[i].MaxMhz = Prcb->MHz;
+                    PowerInformation[i].CurrentMhz = Prcb->MHz;
+                    PowerInformation[i].MhzLimit = Prcb->MHz;
+                    PopQueryProcessorIdleState(Prcb,
+                                               &PowerInformation[i].MaxIdleState,
+                                               &PowerInformation[i].CurrentIdleState);
+                }
 
                 Status = STATUS_SUCCESS;
             }
@@ -1027,6 +1173,67 @@ NtPowerInformation(IN POWER_INFORMATION_LEVEL PowerInformationLevel,
             }
             _SEH2_END;
 
+            break;
+        }
+
+        case ProcessorStateHandler:
+        case ProcessorStateHandler2:
+        {
+            PROCESSOR_IDLE_HANDLER_INFO Handlers[MAX_IDLE_HANDLERS];
+            ULONG NumIdleHandlers;
+
+            /*
+             * These two levels hand the kernel FUNCTION POINTERS to call on the
+             * idle path.  A user-mode caller supplying them would be handing us
+             * an arbitrary kernel control transfer, so this is a driver-only
+             * interface no matter what the caller's privileges are -- the probe
+             * above makes the buffer safe to read, not safe to believe.
+             */
+            if (PreviousMode != KernelMode)
+                return STATUS_ACCESS_DENIED;
+
+            if (InputBuffer == NULL)
+                return STATUS_INVALID_PARAMETER;
+
+            /*
+             * Only the idle handlers are consumed here.  Both structures also
+             * describe a throttle/perf-level interface, which is the ACPI clock
+             * throttling that predates real P-states; processr.sys drives the
+             * _PSS/_PCT states directly instead, so honouring it here would give
+             * the machine two independent things fighting over its frequency.
+             */
+            if (PowerInformationLevel == ProcessorStateHandler)
+            {
+                PPROCESSOR_STATE_HANDLER Handler = (PPROCESSOR_STATE_HANDLER)InputBuffer;
+
+                if (InputBufferLength < sizeof(PROCESSOR_STATE_HANDLER))
+                    return STATUS_BUFFER_TOO_SMALL;
+
+                NumIdleHandlers = Handler->NumIdleHandlers;
+                if (NumIdleHandlers == 0 || NumIdleHandlers > MAX_IDLE_HANDLERS)
+                    return STATUS_INVALID_PARAMETER;
+
+                RtlCopyMemory(Handlers,
+                              Handler->IdleHandler,
+                              NumIdleHandlers * sizeof(PROCESSOR_IDLE_HANDLER_INFO));
+            }
+            else
+            {
+                PPROCESSOR_STATE_HANDLER2 Handler = (PPROCESSOR_STATE_HANDLER2)InputBuffer;
+
+                if (InputBufferLength < sizeof(PROCESSOR_STATE_HANDLER2))
+                    return STATUS_BUFFER_TOO_SMALL;
+
+                NumIdleHandlers = Handler->NumIdleHandlers;
+                if (NumIdleHandlers == 0 || NumIdleHandlers > MAX_IDLE_HANDLERS)
+                    return STATUS_INVALID_PARAMETER;
+
+                RtlCopyMemory(Handlers,
+                              Handler->IdleHandler,
+                              NumIdleHandlers * sizeof(PROCESSOR_IDLE_HANDLER_INFO));
+            }
+
+            Status = PopRegisterProcessorIdleHandlers(Handlers, NumIdleHandlers);
             break;
         }
 
@@ -1070,7 +1277,7 @@ NTAPI
 NtSetThreadExecutionState(IN EXECUTION_STATE esFlags,
                           OUT EXECUTION_STATE *PreviousFlags)
 {
-    PKTHREAD Thread = KeGetCurrentThread();
+    PETHREAD Thread = PsGetCurrentThread();
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
     EXECUTION_STATE PreviousState;
     PAGED_CODE();
@@ -1100,10 +1307,21 @@ NtSetThreadExecutionState(IN EXECUTION_STATE esFlags,
     }
 
     /* Save the previous state, always masking in the continous flag */
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+#if (NTDDI_VERSION >= NTDDI_WIN8)
     PreviousState = Thread->PowerState | ES_CONTINUOUS;
+    if (esFlags & ES_CONTINUOUS) Thread->PowerState = (UCHAR)esFlags;
+#else
+    /* PowerState was renamed to LargeStack at Win7 (same byte overlay) */
+    PreviousState = Thread->Tcb.LargeStack | ES_CONTINUOUS;
+    if (esFlags & ES_CONTINUOUS) Thread->Tcb.LargeStack = (UCHAR)esFlags;
+#endif
+#else
+    PreviousState = Thread->Tcb.PowerState | ES_CONTINUOUS;
 
     /* Check if we need to update the power state */
-    if (esFlags & ES_CONTINUOUS) Thread->PowerState = (UCHAR)esFlags;
+    if (esFlags & ES_CONTINUOUS) Thread->Tcb.PowerState = (UCHAR)esFlags;
+#endif
 
     /* Protect the write back to user mode */
     _SEH2_TRY

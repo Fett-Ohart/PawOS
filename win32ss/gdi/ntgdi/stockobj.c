@@ -97,6 +97,23 @@ static LOGFONTW DefaultGuiFont =
       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, /*DEFAULT_QUALITY*/ PROOF_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"MS Shell Dlg"
     };
 
+static LOGCOLORSPACEEXW DefaultColorSpace =
+{
+    {
+        LCS_SIGNATURE,
+        0x400,
+        sizeof(LOGCOLORSPACEW),
+        LCS_sRGB,
+        LCS_GM_IMAGES,
+        {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}},
+        0,
+        0,
+        0,
+        L""
+    },
+    0
+};
+
 HGDIOBJ StockObjects[NB_STOCK_OBJECTS];
 
 static
@@ -241,6 +258,53 @@ CreateStockFonts(void)
 }
 
 /*!
+ * Makes the system's own letters bigger or smaller. Programs keep the same handles.
+ * The old bitmap fonts only exist in one size, so on a scaled screen outlines take their place.
+*/
+VOID FASTCALL
+StockFontsSetDpi(ULONG Dpi)
+{
+    static const struct
+    {
+        UINT Object;
+        LOGFONTW *Font;
+        PCWSTR Outline;
+    } Fonts[] =
+    {
+        { OEM_FIXED_FONT, &OEMFixedFont, L"Lucida Console" },
+        { ANSI_FIXED_FONT, &AnsiFixedFont, L"Courier New" },
+        { ANSI_VAR_FONT, &AnsiVarFont, L"MS Shell Dlg" },
+        { SYSTEM_FONT, &SystemFont, L"MS Shell Dlg" },
+        { DEVICE_DEFAULT_FONT, &DeviceDefaultFont, L"MS Shell Dlg" },
+        { SYSTEM_FIXED_FONT, &SystemFixedFont, L"Lucida Console" },
+        { DEFAULT_GUI_FONT, &DefaultGuiFont, NULL },
+    };
+    PTEXTOBJ Font;
+    LOGFONTW *Log;
+    UINT i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Fonts); i++)
+    {
+        Font = TEXTOBJ_LockText(StockObjects[Fonts[i].Object]);
+        if (!Font)
+            continue;
+
+        Log = &Font->logfont.elfEnumLogfontEx.elfLogFont;
+        *Log = *Fonts[i].Font;
+        if (Dpi != USER_DEFAULT_SCREEN_DPI)
+        {
+            Log->lfHeight = EngMulDiv(Log->lfHeight, Dpi, USER_DEFAULT_SCREEN_DPI);
+            if (Fonts[i].Outline)
+                RtlStringCchCopyW(Log->lfFaceName, LF_FACESIZE, Fonts[i].Outline);
+        }
+
+        /* Found again the next time somebody writes with it */
+        Font->fl &= ~TEXTOBJECT_INIT;
+        TEXTOBJ_UnlockText(Font);
+    }
+}
+
+/*!
  * Creates a bunch of stock objects: brushes, pens, fonts.
 */
 VOID FASTCALL
@@ -265,7 +329,7 @@ CreateStockObjects(void)
     StockObjects[DC_PEN]    = IntCreateStockPen(BlackPen.lopnStyle, BlackPen.lopnWidth.x, BS_SOLID, BlackPen.lopnColor);
     StockObjects[NULL_PEN]  = IntCreateStockPen(NullPen.lopnStyle, NullPen.lopnWidth.x, BS_SOLID, NullPen.lopnColor);
 
-    StockObjects[20] = NULL; /* TODO: Unknown internal stock object */
+    StockObjects[20] = IntGdiCreateColorSpace(&DefaultColorSpace);
     StockObjects[DEFAULT_BITMAP] = GreCreateBitmap(1, 1, 1, 1, NULL);
 
     CreateStockFonts();
@@ -279,6 +343,8 @@ CreateStockObjects(void)
             GDIOBJ_ConvertToStockObj(&StockObjects[Object]);
         }
     }
+
+    hStockColorSpace = (HCOLORSPACE)StockObjects[20];
 
     DPRINT("Completed creation of stock objects\n");
 }

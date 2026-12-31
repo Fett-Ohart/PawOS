@@ -1111,7 +1111,65 @@ InstallIntroPage(PINPUT_RECORD Ir)
     }
 
     if (IsUnattendedSetup)
+    {
+        /*
+         * If the unattended setup requests to upgrade an existing installation,
+         * find it non-interactively and select it for an in-place update
+         * (mirrors the interactive UpgradeRepairPage selection). Otherwise,
+         * or if no suitable installation is found, fall through to a regular
+         * fresh installation.
+         */
+        if (USetupData.RepairUpdate)
+        {
+/*** HACK!! (see UpgradeRepairPage) ***/
+            if (PartitionList == NULL)
+            {
+                PartitionList = CreatePartitionList();
+                if (PartitionList == NULL || IsListEmpty(&PartitionList->DiskListHead))
+                {
+                    DPRINT1("Unattended upgrade: no partition list available; falling back to fresh install\n");
+                    return SELECT_PARTITION_PAGE;
+                }
+            }
+/**************/
+
+            NtOsInstallsList = CreateNTOSInstallationsList(PartitionList);
+            if (NtOsInstallsList && GetNumberOfListEntries(NtOsInstallsList) >= 1)
+            {
+                PGENERIC_LIST_ENTRY Entry;
+                PNTOS_INSTALLATION Installation;
+
+                for (Entry = GetFirstListEntry(NtOsInstallsList);
+                     Entry != NULL;
+                     Entry = GetNextListEntry(Entry))
+                {
+                    Installation = (PNTOS_INSTALLATION)GetListEntryData(Entry);
+
+                    /* A destination value of -1 means "any" (first installation) */
+                    if ((USetupData.DestinationDiskNumber == -1 ||
+                         (LONG)Installation->DiskNumber == USetupData.DestinationDiskNumber) &&
+                        (USetupData.DestinationPartitionNumber == -1 ||
+                         (LONG)Installation->PartitionNumber == USetupData.DestinationPartitionNumber))
+                    {
+                        SetCurrentListEntry(NtOsInstallsList, Entry);
+                        CurrentInstallation = Installation;
+                        RepairUpdateFlag = TRUE;
+
+                        DPRINT1("Unattended upgrade: selected installation \"%S\" ; DiskNumber = %d , PartitionNumber = %d\n",
+                                CurrentInstallation->InstallationName,
+                                CurrentInstallation->DiskNumber,
+                                CurrentInstallation->PartitionNumber);
+
+                        return DEVICE_SETTINGS_PAGE;
+                    }
+                }
+            }
+
+            DPRINT1("Unattended upgrade requested but no matching installation found; falling back to fresh install\n");
+        }
+
         return SELECT_PARTITION_PAGE;
+    }
 
     MUIDisplayPage(INSTALL_INTRO_PAGE);
 
@@ -1600,6 +1658,14 @@ SelectPartitionPage(PINPUT_RECORD Ir)
                         xScreen - 3,
                         yScreen - 3);
     DrawPartitionList(&ListUi);
+
+    /* If there is something on that drive, ask from here on */
+    if (IsUnattendedSetup && USetupData.DestinationDiskNumber != -1 &&
+        !IsUnattendedTargetBlank(&USetupData, PartitionList))
+    {
+        DPRINT1("The drive isn't blank: not going on unattended\n");
+        IsUnattendedSetup = FALSE;
+    }
 
     if (IsUnattendedSetup) do
     {
@@ -2288,7 +2354,9 @@ StartPartitionOperationsPage(PINPUT_RECORD Ir)
     }
 
     /* Find or set the active system partition before starting formatting */
-    Success = InitSystemPartition(PartitionList,
+    Success = InitSystemPartition(USetupData.ArchType,
+                                  RepairUpdateFlag,
+                                  PartitionList,
                                   InstallPartition,
                                   &SystemPartition,
                                   FsVolCallback,
@@ -2441,6 +2509,11 @@ Restart:
                 DefaultFs = L"FAT";
                 break;
 
+            /* 2 is for NTFS */
+            case 2:
+                DefaultFs = L"NTFS";
+                break;
+
             /* 1 is for BtrFS, which is also the default */
             default:
                 DefaultFs = L"BTRFS";
@@ -2451,6 +2524,29 @@ Restart:
     {
         /* By default select the "BTRFS" file system */
         DefaultFs = L"BTRFS";
+    }
+
+    /*
+     * In unattended mode, if the destination volume already holds a usable
+     * file system of the requested type, keep it and install over the
+     * existing files instead of reformatting it (which is expensive). Only
+     * format when the volume is new, unformatted or damaged, holds an
+     * unrecognized file system, or one that differs from the requested type.
+     */
+    if (IsUnattendedSetup && !ForceFormat &&
+        (Volume->FormatState == Formatted) &&
+        IsFormatted(&Volume->Info) &&
+        (_wcsicmp(Volume->Info.FileSystem, DefaultFs) == 0))
+    {
+        DPRINT("Keeping existing %S file system on the destination volume\n",
+               Volume->Info.FileSystem);
+
+        /* Mirror the interactive "keep existing filesystem" path: skip the
+         * file system check unless this is the system or installation volume. */
+        if ((Volume != SystemVolume) && (Volume != InstallVolume))
+            Volume->NeedsCheck = FALSE;
+
+        return FSVOL_SKIP;
     }
 
     /* Create the file system list */
@@ -3119,6 +3215,8 @@ typedef struct _COPYCONTEXT
 {
     ULONG TotalOperations;
     ULONG CompletedOperations;
+    ULONG OverallTotal;
+    ULONG OverallCompleted;
     PPROGRESSBAR ProgressBar;
     PPROGRESSBAR MemoryBars[4];
 } COPYCONTEXT, *PCOPYCONTEXT;
@@ -3167,6 +3265,7 @@ FileCopyCallback(PVOID Context,
         {
             CopyContext->TotalOperations = (ULONG)Param2;
             CopyContext->CompletedOperations = 0;
+            CopyContext->OverallTotal += (ULONG)Param2;
             ProgressSetStepCount(CopyContext->ProgressBar,
                                  CopyContext->TotalOperations);
             SetupUpdateMemoryInfo(CopyContext, TRUE);
@@ -3250,10 +3349,7 @@ FileCopyCallback(PVOID Context,
         case SPFILENOTIFY_ENDCOPY:
         {
             CopyContext->CompletedOperations++;
-
-            /* SYSREG checkpoint */
-            if (CopyContext->TotalOperations >> 1 == CopyContext->CompletedOperations)
-                DPRINT1("CHECKPOINT:HALF_COPIED\n");
+            CopyContext->OverallCompleted++;
 
             ProgressNextStep(CopyContext->ProgressBar);
             SetupUpdateMemoryInfo(CopyContext, FALSE);
@@ -3288,6 +3384,8 @@ FileCopyPage(PINPUT_RECORD Ir)
     /* Create context for the copy process */
     CopyContext.TotalOperations = 0;
     CopyContext.CompletedOperations = 0;
+    CopyContext.OverallTotal = 0;
+    CopyContext.OverallCompleted = 0;
 
     /* Create the progress bar as well */
     CopyContext.ProgressBar = CreateProgressBar(13,
@@ -3332,6 +3430,31 @@ FileCopyPage(PINPUT_RECORD Ir)
                                                   44,
                                                   FALSE,
                                                   "Free Memory");
+
+    /*
+     * Pre-copy bootloader files to the system partition BEFORE the main file
+     * copy. On NTFS, MFT records are allocated sequentially; copying freeldr.sys
+     * first ensures it gets a low MFT record number that the VBR boot code can
+     * reach even if the MFT is non-contiguous.
+     */
+    {
+        WCHAR SrcPath[MAX_PATH];
+        WCHAR DstPath[MAX_PATH];
+        WCHAR SysPath[MAX_PATH];
+
+        RtlStringCchPrintfW(SysPath, ARRAYSIZE(SysPath),
+                            L"%s\\", SystemPartition->DeviceName);
+
+        CombinePaths(SrcPath, ARRAYSIZE(SrcPath), 2,
+                     USetupData.SourceRootPath.Buffer, L"\\loader\\freeldr.sys");
+        CombinePaths(DstPath, ARRAYSIZE(DstPath), 2, SysPath, L"freeldr.sys");
+        SetupCopyFile(SrcPath, DstPath, FALSE);
+
+        CombinePaths(SrcPath, ARRAYSIZE(SrcPath), 2,
+                     USetupData.SourceRootPath.Buffer, L"\\loader\\rosload.exe");
+        CombinePaths(DstPath, ARRAYSIZE(DstPath), 2, SysPath, L"rosload.exe");
+        SetupCopyFile(SrcPath, DstPath, FALSE);
+    }
 
     /* Do the file copying */
     DoFileCopy(&USetupData, FileCopyCallback, &CopyContext);

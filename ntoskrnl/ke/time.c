@@ -145,7 +145,7 @@ KeUpdateRunTime(IN PKTRAP_FRAME TrapFrame,
     Prcb->InterruptCount++;
 
     /* Check if we came from user mode */
-#ifndef _M_ARM
+#if !defined(_M_ARM) && !defined(_M_ARM64)
     if (KiUserTrap(TrapFrame) || (TrapFrame->EFlags & EFLAGS_V86_MASK))
 #else
     if (TrapFrame->PreviousMode == UserMode)
@@ -174,8 +174,8 @@ KeUpdateRunTime(IN PKTRAP_FRAME TrapFrame,
             /* Handle being in a DPC */
             Prcb->DpcTime++;
 
-#if DBG
-            /* Update the DPC time */
+#if DBG && (NTDDI_VERSION < NTDDI_LONGHORN)
+            /* Update the DPC time (DebugDpcTime removed at Vista+) */
             Prcb->DebugDpcTime++;
 
             /* Check if we have timed out */

@@ -173,6 +173,7 @@ extern HRESULT JpegDecoder_CreateInstance(REFIID iid, void** ppv);
 extern HRESULT JpegEncoder_CreateInstance(REFIID iid, void** ppv);
 extern HRESULT TiffDecoder_CreateInstance(REFIID iid, void** ppv);
 extern HRESULT TiffEncoder_CreateInstance(REFIID iid, void** ppv);
+extern HRESULT WebpDecoder_CreateInstance(REFIID iid, void** ppv);
 extern HRESULT TgaDecoder_CreateInstance(REFIID iid, void** ppv);
 extern HRESULT DdsDecoder_CreateInstance(REFIID iid, void** ppv);
 extern HRESULT DdsEncoder_CreateInstance(REFIID iid, void** ppv);

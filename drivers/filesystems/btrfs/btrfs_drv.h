@@ -189,6 +189,7 @@ typedef struct _DUPLICATE_EXTENTS_DATA32 {
     LARGE_INTEGER ByteCount;
 } DUPLICATE_EXTENTS_DATA32, *PDUPLICATE_EXTENTS_DATA32;
 
+#undef FSCTL_DUPLICATE_EXTENTS_TO_FILE
 #define FSCTL_DUPLICATE_EXTENTS_TO_FILE CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 209, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 
 typedef struct _FSCTL_GET_INTEGRITY_INFORMATION_BUFFER {
@@ -399,6 +400,8 @@ typedef struct _ccb {
     bool user_set_access_time;
     bool user_set_write_time;
     bool user_set_change_time;
+    bool delete_on_close;
+    bool posix_delete;
     bool lxss;
     send_info* send;
     NTSTATUS send_status;
@@ -594,6 +597,9 @@ typedef struct {
     bool cache_loaded;
     bool changed;
     bool space_changed;
+#ifdef __REACTOS__
+    bool trimmed; // the drive knows all the free room in here, what gets free later is told at every commit
+#endif
     bool using_fst_bitmaps;
     uint64_t last_alloc;
     uint16_t last_stripe;
@@ -811,6 +817,9 @@ typedef struct _device_extension {
     PNOTIFY_SYNC NotifySync;
     LIST_ENTRY DirNotifyList;
     bool need_write;
+#ifdef __REACTOS__
+    bool unalloc_trimmed; // the same for the room outside of the chunks
+#endif
     bool stats_changed;
     uint64_t data_flags;
     uint64_t metadata_flags;
@@ -895,6 +904,15 @@ typedef struct {
 
 static __inline team_history* get_team_history(struct btrfs_super_block* sb) {
     return (team_history*)((uint8_t*)sb + sizeof(struct btrfs_super_block) - sizeof(team_history));
+}
+
+/* Right before it: a mark on every volume that PawOS made. All others may belong to another
+ * system on this PC, so they are read-only, see registry_load_volume_options(). The same
+ * mark is written by sdk/lib/fslib/btrfslib. */
+#define PAWOS_MADE_MAGIC    0x4544414d57415021ULL
+
+static __inline uint64_t* get_made_mark(struct btrfs_super_block* sb) {
+    return (uint64_t*)get_team_history(sb) - 1;
 }
 #endif
 
@@ -1604,7 +1622,7 @@ bool add_thread_job(device_extension* Vcb, PIRP Irp);
 void read_registry(PUNICODE_STRING regpath, bool refresh);
 NTSTATUS registry_mark_volume_mounted(uint8_t* uuid);
 NTSTATUS registry_mark_volume_unmounted(uint8_t* uuid);
-NTSTATUS registry_load_volume_options(device_extension* Vcb);
+NTSTATUS registry_load_volume_options(device_extension* Vcb, PDEVICE_OBJECT devobj);
 void watch_registry(HANDLE regh);
 
 // in compress.c
@@ -1647,6 +1665,19 @@ NTSTATUS query_balance(device_extension* Vcb, void* data, ULONG length);
 NTSTATUS pause_balance(device_extension* Vcb, KPROCESSOR_MODE processor_mode);
 NTSTATUS resume_balance(device_extension* Vcb, KPROCESSOR_MODE processor_mode);
 NTSTATUS stop_balance(device_extension* Vcb, KPROCESSOR_MODE processor_mode);
+#ifdef __REACTOS__
+NTSTATUS send_trim_list(device* dev, uint64_t* trimmed);
+NTSTATUS trim_unalloc_space(_Requires_lock_held_(_Curr_->tree_lock) device_extension* Vcb, device* dev, uint64_t* trimmed);
+void add_trim_entries_chunk(device_extension* Vcb, chunk* c, LIST_ENTRY* list);
+NTSTATUS fcb_load_csums(_Requires_lock_held_(_Curr_->tree_lock) device_extension* Vcb, fcb* fcb, PIRP Irp);
+
+// in defrag.c
+NTSTATUS defrag_get_space_map(device_extension* Vcb, void* buf, ULONG inlen, ULONG outlen, ULONG_PTR* retlen, PIRP Irp);
+NTSTATUS defrag_get_layout(device_extension* Vcb, PFILE_OBJECT FileObject, void* buf, ULONG inlen, ULONG outlen, ULONG_PTR* retlen, PIRP Irp);
+NTSTATUS defrag_move_extents(device_extension* Vcb, PFILE_OBJECT FileObject, void* buf, ULONG inlen, ULONG outlen, ULONG_PTR* retlen, PIRP Irp);
+NTSTATUS defrag_commit(device_extension* Vcb, PIRP Irp);
+NTSTATUS defrag_trim(device_extension* Vcb, void* buf, ULONG inlen, ULONG outlen, ULONG_PTR* retlen, PIRP Irp);
+#endif
 NTSTATUS look_for_balance_item(_Requires_lock_held_(_Curr_->tree_lock) device_extension* Vcb);
 NTSTATUS remove_device(device_extension* Vcb, void* data, ULONG length, KPROCESSOR_MODE processor_mode);
 
@@ -1671,6 +1702,7 @@ void free_vol(volume_device_extension* vde);
 NTSTATUS start_scrub(device_extension* Vcb, KPROCESSOR_MODE processor_mode);
 #ifdef __REACTOS__
 void start_team_sync(device_extension* Vcb);
+bool is_starting_from(PDEVICE_OBJECT devobj, uint8_t* uuid);
 bool team_went_apart(const team_history* ours, const team_history* theirs);
 void update_team_history(device_extension* Vcb);
 bool team_can_do_without(device_extension* Vcb, PDEVICE_OBJECT devobj);

@@ -33,6 +33,7 @@ typedef struct _GDIPOINTER /* should stay private to ENG? No, part of PDEVOBJ ak
   SURFACE  *psurfColor;
   SURFACE  *psurfMask;
   SURFACE  *psurfSave;
+  SURFACE  *psurfTemp; /* Scratch surface used to compose the pointer off-screen */
   FLONG    flags;
 
   /* Public pointer information */
@@ -173,6 +174,18 @@ PDEVOBJ_vReference(
     InterlockedIncrement(&ppdev->cPdevRefs);
 }
 
+BOOL
+NTAPI
+PDEVOBJ_bEnablePDEV(
+    _In_ PPDEVOBJ ppdev,
+    _In_ PDEVMODEW pdevmode,
+    _In_ PWSTR pwszLogAddress);
+
+VOID
+NTAPI
+PDEVOBJ_vCompletePDEV(
+    PPDEVOBJ ppdev);
+
 VOID
 NTAPI
 PDEVOBJ_vRelease(
@@ -219,6 +232,15 @@ PDEVOBJ_vEnableDisplay(
 BOOL
 PDEVOBJ_bDisableDisplay(
     _Inout_ PPDEVOBJ ppdev);
+
+PPDEVOBJ
+PDEVOBJ_AllocPDEV(VOID);
+
+/* Page device for printer DCs, see printpdev.c */
+PPDEVOBJ
+NTAPI
+PRNPDEV_Create(
+    _In_opt_ PDEVMODEW pdm);
 
 PPDEVOBJ
 PDEVOBJ_Create(

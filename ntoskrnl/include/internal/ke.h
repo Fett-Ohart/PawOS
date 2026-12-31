@@ -1,8 +1,19 @@
 #pragma once
 
+/* Also used internally when the public DDK targets pre-Vista drivers. */
+ULONG
+NTAPI
+KeQueryMaximumProcessorCount(VOID);
+
 /* INCLUDES *****************************************************************/
 
 #include "arch/ke.h"
+
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+#define KiGetCurrentProcessorNumber() KeGetCurrentProcessorIndex()
+#else
+#define KiGetCurrentProcessorNumber() KeGetCurrentProcessorNumber()
+#endif
 
 #ifdef __cplusplus
 extern "C"
@@ -261,6 +272,21 @@ FASTCALL
 KiIdleSchedule(
     IN PKPRCB Prcb
 );
+
+PKTHREAD
+FASTCALL
+KiIdleTakeNextThread(
+    _In_ PKPRCB Prcb);
+
+BOOLEAN
+FASTCALL
+KiIsThreadReadyElsewhere(
+    _In_ PKPRCB Prcb);
+
+BOOLEAN
+FASTCALL
+KiStealPending(
+    _In_ PKPRCB Prcb);
 
 VOID
 FASTCALL
@@ -1137,3 +1163,50 @@ private:
 }
 
 #endif
+
+FORCEINLINE
+PKWAIT_BLOCK
+KiGetNextWaitBlock(_In_ PKWAIT_BLOCK WaitBlock)
+{
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    PKTHREAD Thread;
+    PETHREAD EThread;
+
+    Thread = WaitBlock->Thread;
+    if ((WaitBlock >= &Thread->WaitBlock[0]) &&
+        (WaitBlock <= &Thread->WaitBlock[THREAD_WAIT_OBJECTS]))
+    {
+        EThread = CONTAINING_RECORD(Thread, ETHREAD, Tcb);
+        return EThread->WaitBlockNext[WaitBlock - &Thread->WaitBlock[0]];
+    }
+
+    return (PKWAIT_BLOCK)WaitBlock->SparePtr;
+#else
+    return WaitBlock->NextWaitBlock;
+#endif
+}
+
+FORCEINLINE
+VOID
+KiSetNextWaitBlock(_In_ PKWAIT_BLOCK WaitBlock,
+                   _In_opt_ PKWAIT_BLOCK NextWaitBlock)
+{
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    PKTHREAD Thread;
+    PETHREAD EThread;
+
+    Thread = WaitBlock->Thread;
+    if ((WaitBlock >= &Thread->WaitBlock[0]) &&
+        (WaitBlock <= &Thread->WaitBlock[THREAD_WAIT_OBJECTS]))
+    {
+        EThread = CONTAINING_RECORD(Thread, ETHREAD, Tcb);
+        EThread->WaitBlockNext[WaitBlock - &Thread->WaitBlock[0]] = NextWaitBlock;
+        return;
+    }
+
+    WaitBlock->SparePtr = NextWaitBlock;
+#else
+    WaitBlock->NextWaitBlock = NextWaitBlock;
+#endif
+}
+

@@ -34,6 +34,33 @@ POBJECT_TYPE ObpObjectTypes[32];
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+static
+ULONG
+ObpQueryBasicPointerCount(IN POBJECT_HEADER ObjectHeader)
+{
+#ifdef _M_AMD64
+    const ULONG_PTR HandleBias = 0x8000;
+#elif defined(_M_IX86)
+    const ULONG_PTR HandleBias = 0x20;
+#else
+    const ULONG_PTR HandleBias = 0;
+#endif
+    ULONG_PTR PointerCount = ObjectHeader->PointerCount;
+    ULONG_PTR HandleCount = ObjectHeader->HandleCount;
+
+    if ((HandleBias != 0) && (ObjectHeader->Type == MmSectionObjectType))
+    {
+        if (PointerCount >= HandleCount)
+            PointerCount = (HandleCount * HandleBias) + (PointerCount - HandleCount);
+        else
+            PointerCount = HandleCount * HandleBias;
+    }
+
+    return (ULONG)min(PointerCount, MAXULONG);
+}
+#endif
+
 VOID
 FASTCALL
 ObpDeallocateObject(IN PVOID Object)
@@ -1369,6 +1396,14 @@ ObCreateObjectType(IN PUNICODE_STRING TypeName,
     /* Set the index and the entry into the object type array */
     LocalObjectType->Index = ObpTypeObjectType->TotalNumberOfObjects;
 
+#if defined(_M_ARM64)
+    if (LocalObjectType->Index == 0)
+    {
+        LocalObjectType->Index = 1;
+        ObpTypeObjectType->TotalNumberOfObjects = 1;
+    }
+#endif
+
     ASSERT(LocalObjectType->Index != 0);
 
     if (LocalObjectType->Index < RTL_NUMBER_OF(ObpObjectTypes))
@@ -1654,7 +1689,11 @@ NtQueryObject(IN HANDLE ObjectHandle,
                 BasicInfo->Attributes = HandleInfo.HandleAttributes;
                 BasicInfo->GrantedAccess = HandleInfo.GrantedAccess;
                 BasicInfo->HandleCount = ObjectHeader->HandleCount;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+                BasicInfo->PointerCount = ObpQueryBasicPointerCount(ObjectHeader);
+#else
                 BasicInfo->PointerCount = ObjectHeader->PointerCount;
+#endif
 
                 /* Permanent/Exclusive Flags are NOT in Handle attributes! */
                 if (ObjectHeader->Flags & OB_FLAG_EXCLUSIVE)
@@ -1748,10 +1787,68 @@ NtQueryObject(IN HANDLE ObjectHandle,
 
             /* Information about all types */
             case ObjectTypesInformation:
-                DPRINT1("NOT IMPLEMENTED!\n");
-                InfoLength = Length;
-                Status = STATUS_NOT_IMPLEMENTED;
+            {
+                POBJECT_TYPES_INFORMATION AllTypesInfo;
+                POBJECT_HEADER_CREATOR_INFO CreatorInfo;
+                POBJECT_HEADER TypeHeader;
+                POBJECT_TYPE CurrentType;
+                PLIST_ENTRY ListHead, NextEntry;
+                ULONG NumberOfTypes = 0;
+                ULONG CurrentLength;
+
+                AllTypesInfo = (POBJECT_TYPES_INFORMATION)ObjectInformation;
+                InfoLength = ALIGN_UP(sizeof(*AllTypesInfo), ULONG_PTR);
+
+                ObpEnterObjectTypeMutex(ObpTypeObjectType);
+                ListHead = &ObpTypeObjectType->TypeList;
+                for (NextEntry = ListHead->Flink;
+                     NextEntry != ListHead;
+                     NextEntry = NextEntry->Flink)
+                {
+                    CreatorInfo = CONTAINING_RECORD(NextEntry,
+                                                    OBJECT_HEADER_CREATOR_INFO,
+                                                    TypeList);
+                    TypeHeader = (POBJECT_HEADER)(CreatorInfo + 1);
+                    CurrentType = (POBJECT_TYPE)&TypeHeader->Body;
+                    NumberOfTypes++;
+                    InfoLength += sizeof(OBJECT_TYPE_INFORMATION) +
+                                  ALIGN_UP(CurrentType->Name.Length +
+                                           sizeof(UNICODE_NULL),
+                                           ULONG_PTR);
+                }
+
+                if (Length >= sizeof(*AllTypesInfo))
+                    AllTypesInfo->NumberOfTypes = NumberOfTypes;
+
+                if (Length < InfoLength)
+                {
+                    ObpLeaveObjectTypeMutex(ObpTypeObjectType);
+                    Status = STATUS_INFO_LENGTH_MISMATCH;
+                    break;
+                }
+
+                CurrentLength = ALIGN_UP(sizeof(*AllTypesInfo), ULONG_PTR);
+                for (NextEntry = ListHead->Flink;
+                     NextEntry != ListHead;
+                     NextEntry = NextEntry->Flink)
+                {
+                    CreatorInfo = CONTAINING_RECORD(NextEntry,
+                                                    OBJECT_HEADER_CREATOR_INFO,
+                                                    TypeList);
+                    TypeHeader = (POBJECT_HEADER)(CreatorInfo + 1);
+                    CurrentType = (POBJECT_TYPE)&TypeHeader->Body;
+                    Status = ObQueryTypeInfo(CurrentType,
+                                             (POBJECT_TYPE_INFORMATION)
+                                             ((PUCHAR)ObjectInformation + CurrentLength),
+                                             Length,
+                                             &CurrentLength);
+                    if (!NT_SUCCESS(Status)) break;
+                }
+
+                ObpLeaveObjectTypeMutex(ObpTypeObjectType);
+                InfoLength = CurrentLength;
                 break;
+            }
 
             /* Information about the handle flags */
             case ObjectHandleFlagInformation:

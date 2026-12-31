@@ -92,6 +92,11 @@ KsecGatherEntropyData(
 
 NTSTATUS
 NTAPI
+KsecInitializeRandom(
+    VOID);
+
+NTSTATUS
+NTAPI
 KsecGenRandom(
     PVOID Buffer,
     SIZE_T Length);
@@ -114,4 +119,3 @@ KsecDecryptMemory (
     _Inout_ PVOID Buffer,
     _In_ ULONG Length,
     _In_ ULONG OptionFlags);
-

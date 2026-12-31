@@ -192,6 +192,7 @@ typedef BOOL (WINAPI *RESETPRINTERW) (HANDLE,LPPRINTER_DEFAULTSW);
 typedef LPWSTR (WINAPI *STARTDOCDLGW) (HANDLE,DOCINFOW *);
 typedef DWORD (WINAPI *STARTDOCPRINTERW) (HANDLE,DWORD,PBYTE);
 typedef BOOL (WINAPI *STARTPAGEPRINTER) (HANDLE);
+typedef BOOL (WINAPI *WRITEPRINTER) (HANDLE,PVOID,DWORD,PDWORD);
 // ddk/winsplp.h
 typedef BOOL (WINAPI *SEEKPRINTER) (HANDLE,LARGE_INTEGER,PLARGE_INTEGER,DWORD,BOOL);
 typedef BOOL (WINAPI *SPLREADPRINTER) (HANDLE,LPBYTE *,DWORD);
@@ -208,6 +209,7 @@ typedef DWORD (WINAPI *QUERYREMOTEFONTS) (DWORD,DWORD,DWORD);
 
 extern CLOSEPRINTER fpClosePrinter;
 extern OPENPRINTERW fpOpenPrinterW;
+extern WRITEPRINTER fpWritePrinter;
 extern HANDLE hProcessHeap;
 
 /* FUNCTIONS *****************************************************************/
@@ -401,6 +403,10 @@ HGDIOBJ FASTCALL hGetPEBHandle(HANDLECACHETYPE,COLORREF);
 int FASTCALL DocumentEventEx(PVOID,HANDLE,HDC,int,ULONG,PVOID,ULONG,PVOID);
 BOOL FASTCALL EndPagePrinterEx(PVOID,HANDLE);
 BOOL FASTCALL LoadTheSpoolerDrv(VOID);
+PDEVMODEW FASTCALL IntGetPrinterDevmode(HANDLE hPrinter, LPCWSTR pwszDevice, const DEVMODEW *pdmIn);
+VOID FASTCALL IntDeletePrinterLDC(PLDC pldc);
+BOOL FASTCALL RasterDocStart(HANDLE hPrinter);
+BOOL FASTCALL RasterDocPage(HDC hdc, HANDLE hPrinter, PDEVMODEW pdm);
 
 FORCEINLINE
 PVOID
@@ -411,6 +417,10 @@ GdiAllocBatchCommand(
     PTEB pTeb;
     USHORT cjSize;
     PGDIBATCHHDR pHdr;
+
+#if defined(BUILD_WOW6432) && defined(_M_IX86)
+    return NULL;
+#endif
 
     /* Get a pointer to the TEB */
     pTeb = NtCurrentTeb();

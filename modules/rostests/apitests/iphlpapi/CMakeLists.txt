@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    GetAdaptersAddresses.c
     GetExtendedTcpTable.c
     GetExtendedUdpTable.c
     GetInterfaceName.c
@@ -7,6 +8,7 @@ list(APPEND SOURCE
     GetOwnerModuleFromTcpEntry.c
     GetOwnerModuleFromUdpEntry.c
     icmp.c
+    IpHelperV2.c
     SendARP.c
     testlist.c)
 

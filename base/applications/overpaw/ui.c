@@ -60,7 +60,7 @@ BOOL ui_hit(float x, float y, float w, float h, int *id)
 static void focus_ring(int id, float x, float y, float w, float h, float r)
 {
     if (Ui.show_focus && Ui.focus == id && Ui.enabled)
-        draw_edge(Ui.c, x - 3, y - 3, w + 6, h + 6, r + 3, 2, WHITE);
+        draw_edge(Ui.c, x - 3, y - 3, w + 6, h + 6, r + 3, 2, Skin.text);
 }
 
 float ui_button_width(const char *text)
@@ -73,23 +73,24 @@ BOOL ui_button(float x, float y, float w, const char *text, int kind)
     CANVAS *c = Ui.c;
     int id;
     BOOL used = ui_hit(x, y, w, 36, &id), hot = Ui.hot == id;
-    COLOR ink = WHITE;
+    COLOR ink = Skin.text;
 
     if (!Ui.enabled)
     {
-        draw_edge(c, x, y, w, 36, 11, 1.4f, 0x38d6c4ff);
-        ink = 0xffa79cc9;
+        draw_edge(c, x, y, w, 36, 11, 1.4f, TINT(Skin.text, 56));
+        ink = Skin.off;
     }
     else if (kind)
     {
-        draw_glow(c, x, y, w, 36, 11, hot ? 16.0f : 10.0f, 0x5022e6cf);
-        draw_box(c, x, y, w, 36, 11, hot ? 0xffc4fff7 : 0xff8ff9ec, hot ? 0xff2ad6c8 : 0xff14bfb2);
-        ink = NIGHT;
+        ink = Skin.on_accent;
+        draw_box(c, x, y, w, 36, 11, Skin.accent, Skin.accent);
+        if (hot)
+            draw_box(c, x, y, w, 36, 11, TINT(ink, 32), TINT(ink, 32));
     }
     else
     {
-        draw_box(c, x, y, w, 36, 11, hot ? 0x5cd6c4ff : 0x33d6c4ff, hot ? 0x5cd6c4ff : 0x33d6c4ff);
-        draw_edge(c, x, y, w, 36, 11, 1.4f, 0x8cd6c4ff);
+        draw_box(c, x, y, w, 36, 11, TINT(Skin.text, hot ? 44 : 14), TINT(Skin.text, hot ? 44 : 14));
+        draw_edge(c, x, y, w, 36, 11, 1.4f, Skin.line);
     }
     draw_text(c, x + w / 2, y + 8, 14 | BOLD, ink, CENTER, w - 8, text);
     focus_ring(id, x, y, w, 36, 11);
@@ -104,15 +105,14 @@ BOOL ui_nav(float x, float y, float w, float h, int pic, const char *text, BOOL 
 
     if (on)
     {
-        draw_glow(c, x, y, w, h, 11, 9, 0x3022e6cf);
-        draw_box(c, x, y, w, h, 11, 0x9a2f86b0, 0x9a2a6f9e);
-        draw_edge(c, x, y, w, h, 11, 1.5f, 0xff43dccd);
+        draw_box(c, x, y, w, h, 8, Skin.pick, Skin.pick);
+        draw_edge(c, x, y, w, h, 8, 1.4f, Skin.accent);
     }
     else if (Ui.hot == id)
-        draw_box(c, x, y, w, h, 11, 0x2cd6c4ff, 0x2cd6c4ff);
+        draw_box(c, x, y, w, h, 8, TINT(Skin.pick, 90), TINT(Skin.pick, 90));
     draw_pic(c, pic, x + 10, y + (h - 27) / 2, 27, 1);
-    draw_text(c, x + 47, y + h / 2 - 10, 14 | BOLD, WHITE, LEFT, w - 52, text);
-    focus_ring(id, x, y, w, h, 11);
+    draw_text(c, x + 47, y + h / 2 - 10, 14 | BOLD, on ? Skin.on_pick : Skin.text, LEFT, w - 52, text);
+    focus_ring(id, x, y, w, h, 8);
     return used;
 }
 
@@ -121,18 +121,20 @@ BOOL ui_switch(float x, float y, int *on)
     CANVAS *c = Ui.c;
     int id;
     BOOL used = ui_hit(x, y, 46, 24, &id);
-    float dim = Ui.enabled ? 1.0f : 0.4f;
+    int dim = Ui.enabled ? 255 : 100;
+    COLOR knob;
 
     if (used)
         *on = !*on;
     if (*on)
-        draw_box(c, x, y, 46, 24, 12, Ui.enabled ? 0xff5ff3e0 : 0x665ff3e0, Ui.enabled ? 0xff14bfb2 : 0x6614bfb2);
+        draw_box(c, x, y, 46, 24, 12, TINT(Skin.accent, dim), TINT(Skin.accent, dim));
     else
     {
-        draw_box(c, x, y, 46, 24, 12, 0xa00a0422, 0xa00a0422);
-        draw_edge(c, x, y, 46, 24, 12, 1.4f, Ui.enabled ? 0x8cd6c4ff : 0x38d6c4ff);
+        draw_box(c, x, y, 46, 24, 12, TINT(Skin.text, 40), TINT(Skin.text, 40));
+        draw_edge(c, x, y, 46, 24, 12, 1.4f, TINT(Skin.text, Ui.enabled ? 150 : 56));
     }
-    draw_box(c, *on ? x + 25 : x + 3, y + 3, 18, 18, 9, (DWORD)(255 * dim) << 24 | 0xffffff, (DWORD)(255 * dim) << 24 | 0xd8cdf4);
+    knob = TINT(*on ? Skin.on_accent : Skin.text, dim);
+    draw_box(c, *on ? x + 25 : x + 3, y + 3, 18, 18, 9, knob, knob);
     focus_ring(id, x, y, 46, 24, 12);
     return used;
 }
@@ -162,16 +164,17 @@ BOOL ui_slider(float x, float y, float w, int *v, int lo, int hi, int step)
         Ui.changed = TRUE;
     }
     at = hi > lo ? (float)(max(lo, min(hi, *v)) - lo) / (hi - lo) : 0;
-    draw_box(c, x, y + 9, w, 8, 4, 0xb00a0422, 0xb00a0422);
+    draw_box(c, x, y + 10, w, 6, 3, TINT(Skin.text, 50), TINT(Skin.text, 50));
     if (Ui.enabled)
     {
-        draw_box(c, x, y + 9, max(8, w * at), 8, 4, 0xff63f5e4, 0xff1cc9bb);
+        draw_box(c, x, y + 10, max(6, w * at), 6, 3, Skin.accent, Skin.accent);
         if (Ui.hot == id || Ui.active == id)
-            draw_glow(c, x + w * at - 9, y + 4, 18, 18, 9, 9, 0x60ffffff);
-        draw_box(c, x + w * at - 9, y + 4, 18, 18, 9, 0xffffffff, 0xffcfc4ee);
+            draw_glow(c, x + w * at - 9, y + 4, 18, 18, 9, 9, TINT(Skin.accent, 96));
+        draw_box(c, x + w * at - 9, y + 4, 18, 18, 9, Skin.accent, Skin.accent);
+        draw_box(c, x + w * at - 6, y + 7, 12, 12, 6, Skin.on_accent, Skin.on_accent);
     }
     else
-        draw_box(c, x + w * at - 9, y + 4, 18, 18, 9, 0xff7d72a5, 0xff7d72a5);
+        draw_box(c, x + w * at - 9, y + 4, 18, 18, 9, Skin.off, Skin.off);
     focus_ring(id, x - 6, y + 1, w + 12, 24, 12);
     return *v != old;
 }
@@ -198,8 +201,8 @@ int ui_choice(float x, float y, const char *const *names, int n, int now)
 
 void ui_heading(const char *text)
 {
-    float w = draw_text(Ui.c, Ui.left, Ui.y, 15 | BOLD, PINK, LEFT, 0, text);
-    draw_line(Ui.c, Ui.left + w + 14, Ui.y + 11, Ui.left + Ui.width, Ui.y + 11, 1, 0x50ff9fce);
+    float w = draw_text(Ui.c, Ui.left, Ui.y, 15 | BOLD, Skin.heading, LEFT, 0, text);
+    draw_line(Ui.c, Ui.left + w + 14, Ui.y + 11, Ui.left + Ui.width, Ui.y + 11, 1, TINT(Skin.heading, 80));
     Ui.y += 34;
 }
 
@@ -211,9 +214,9 @@ void ui_words(const char *text, COLOR col)
 /* A thing worth stopping for: a colored line at its side instead of a box. */
 void ui_note(const char *title, const char *text, COLOR col)
 {
-    float h = 22 + draw_words(Ui.c, 0, 0, Ui.width - 18, 13, SOFT, text, FALSE);
+    float h = 22 + draw_words(Ui.c, 0, 0, Ui.width - 18, 13, Skin.dim, text, FALSE);
     draw_box(Ui.c, Ui.left, Ui.y + 1, 4, h, 2, col, col);
-    draw_text(Ui.c, Ui.left + 18, Ui.y, 14 | BOLD, WHITE, LEFT, Ui.width - 18, title);
-    draw_words(Ui.c, Ui.left + 18, Ui.y + 22, Ui.width - 18, 13, SOFT, text, TRUE);
+    draw_text(Ui.c, Ui.left + 18, Ui.y, 14 | BOLD, Skin.text, LEFT, Ui.width - 18, title);
+    draw_words(Ui.c, Ui.left + 18, Ui.y + 22, Ui.width - 18, 13, Skin.dim, text, TRUE);
     Ui.y += h + 18;
 }

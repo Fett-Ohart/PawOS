@@ -238,6 +238,7 @@ typedef struct _UACPINT_PDO
     uacpi_namespace_node   *Depends[UACPINT_MAX_DEPENDS]; ///< _DEP and GPIO controllers, started first
     ULONG                   DependCount;
     BOOLEAN                 HeldBack;          ///< left out of relations until those start
+    ULONGLONG               WaitingSince;      ///< ms, PawOS: since when
 
     /* PCI roots only */
     struct
@@ -357,7 +358,7 @@ extern const GUID GUID_DEVINTERFACE_THERMAL_COOLING;
 extern const GUID MSAcpi_ThermalZoneTemperature_GUID;
 extern const GUID GUID_DEVICE_APPLICATIONLAUNCH_BUTTON;
 extern const GUID UacpiNtSbOscUuid;
-#if (NTDDI_VERSION < NTDDI_WIN8)
+#if (UACPINT_NTDDI < NTDDI_WIN8)
 extern const GUID GUID_BUS_TYPE_ACPI;
 #endif
 extern const GUID UacpiNtPciRootOscUuid;
@@ -1214,3 +1215,12 @@ UacpiNtHostRsdpOverride(
 
 #include <uacpintreg.h>
 #include <uacpihal.h>
+
+/* i2cinfo.c (PawOS) */
+
+NTSTATUS
+NTAPI
+UacpiNtQueryI2cConnection(
+    _In_opt_ uacpi_namespace_node *Node,
+    _In_ PIRP Irp,
+    _Out_ PULONG_PTR Information);

@@ -10,6 +10,7 @@
 
 #include <consrv.h>
 #include "concfg/font.h"
+#include "vt.h"
 
 // #include "frontends/gui/guiterm.h"
 #ifdef TUITERM_COMPILE
@@ -849,6 +850,11 @@ ConSrvTermWriteStream(IN OUT PTERMINAL This,
                       BOOL Attrib)
 {
     PFRONTEND FrontEnd = This->Context;
+
+    /* Attrib is FALSE for what the user types; that has no sequences in it */
+    if ((Buff->Mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) && (Buff->Mode & ENABLE_PROCESSED_OUTPUT) && Attrib)
+        return VtWriteConsole(FrontEnd, Buff, Buffer, Length);
+
     return ConioWriteConsole(FrontEnd,
                              Buff,
                              Buffer,

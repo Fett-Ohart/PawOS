@@ -20,6 +20,8 @@ switcher. The older Linux version (Rust) lives in Rune Paw's own tools; this one
 | Capture | Screenshots (Ctrl+Shift+S) and the strip with the numbers (Ctrl+Shift+O) |
 | Settings | Staying next to the clock, keys, what is in this PC |
 
+It opens with **Graphics** in Control Panel (`dll/cpl/graphics`), from the search in the Start menu, or as `overpaw`.
+
 Never tried on a real graphics card.
 Tried in PawOS itself in QEMU, with pretend cards: tuning, the test, screen sizes, screenshots and the number strip.
 The live disc is read-only, so there Overpaw says that it can't keep anything. To test saving on it, attach a writable
@@ -33,7 +35,7 @@ disk and set `TEMP` to a folder on it before starting Overpaw: that is where it 
 | In Adrenalin | In Overpaw | Needs |
 |---|---|---|
 | Temperatures, clocks, fan speed, power, memory | Live, Home | Card files |
-| Tuning: clocks, undervolt, power limit, fan curve | Tuning | Card files, and the helper service (below) |
+| Tuning: clocks, undervolt, power limit, fan curve | Tuning | Card files; the helper (below) is there |
 | Fan curve on RX 7000 and newer | not yet | The driver's `gpu_od/fan_ctrl` files; another format |
 | Stress test | Stress test (rehearsal) | 3D: work that has a known right answer |
 | HYPR-RX and its Eco version | "One press" on Home (power limit only so far) | Card files, later 3D |
@@ -52,7 +54,46 @@ disk and set `TEMP` to a folder on it before starting Overpaw: that is where it 
 The choices on the page Graphics are in `HKCU\Software\PawOS\Graphics`, a game's own ones below it in
 `Games\NAME.exe`. Whatever draws the frames later reads them there, and so can PawOS's own Display settings.
 
-## What the NVIDIA driver lets a program do
+## The maker's own driver
+
+A card can also run on the driver from AMD's or NVIDIA's website. Overpaw finds out by itself (`driver.c`): it looks at
+every graphics card on the PCI bus, whose driver it has, and whether that driver runs. It looks again every 10 seconds,
+so nothing has to be restarted. Then it asks the libraries that the driver itself installed (`maker.c`), and shows what
+they tell: the graphs, and everything else in a list below them on the page Live.
+
+| Maker | Library | What it tells |
+|---|---|---|
+| NVIDIA | `nvml.dll` | Temperature and its limits, clocks, load (also of the video parts), power and its limits, memory, fans, PCI Express, Resizable BAR, what holds the card back, BIOS, energy used |
+| NVIDIA | `nvapi64.dll` | The fan's revolutions, where the first one doesn't know them |
+| AMD | `atiadlxx.dll` | All sensors of AMD's performance log (about 50), kind, size, speed and use of the memory |
+
+- None of the makers' files are in PawOS. The declarations are written from the public descriptions.
+- The library comes from System32 or from the driver's own folder, nowhere else, and only while that driver runs a card.
+- Each maker has a thread of its own. If its library crashes or hangs, Overpaw says so and goes on.
+- Changing clocks, power limit and fan goes through the helper (below).
+- Not there yet: the settings of NVIDIA's profiles (NVAPI's DRS), AMD's 3D settings (ADLX), screens and G-SYNC or FreeSync.
+- Tried in QEMU only, with stand-ins for the libraries that give made-up numbers. **No real driver of either maker has
+  answered yet**: PawOS can't run their drivers so far.
+
+## The maker's app
+
+Adrenalin, the NVIDIA app or GeForce Experience come along with the driver. PawOS leaves them installed but keeps them
+from starting, and says so: one note when it happens, and a box at the top of Overpaw with the reason and a switch.
+The words are in `maker.h`, in one place. What the app collects is taken from the maker's own page and nothing else.
+
+- `overpaw /check` runs at every logon before the programs start (`base/shell/explorer/startup.cpp`), and ends.
+- It changes two ordinary settings and writes the old ones to `HKLM\SOFTWARE\PawOS\Graphics\MakerApps`: programs at logon
+  get the "off" mark of Windows' Task Manager (`StartupApproved`, which PawOS's desktop now honors for every program),
+  and the app's own services are set to Disabled (`NvContainerLocalSystem`, `FvSvc`, `AUEPLauncher`).
+- What the driver needs stays: `NVDisplay.ContainerLocalSystem`, AMD External Events Utility, AMD Crash Defender.
+- Switched on, everything is put back, and Overpaw steps aside: it reads and changes nothing, has no keys and no strip,
+  doesn't stay next to the clock, and the Graphics button opens the maker's app. In a PC with cards of both makers it
+  only leaves that maker's card alone.
+- The choice survives an update of the driver. The switch needs an administrator.
+- Not handled: programs started by the task scheduler, because PawOS doesn't run Windows' newer tasks yet. When it does,
+  AMD's `StartCN` belongs in here.
+
+## What the open NVIDIA driver lets a program do
 
 Read in nouveau's source (Linux master, 2026-12-31), not tried on a card:
 
@@ -70,15 +111,40 @@ steer an NVIDIA fan yet: nouveau counts it in percent where AMD counts to 255.
 1. New settings go back by themselves unless somebody presses Keep. A black screen is fine.
 2. "Try and test it" puts the old ones back at the first wrong answer, or when it gets too hot.
 3. Before the first change a mark goes to the disk, and every clean end takes it away. If it is there at a start, the
-   PC died with own settings on: the card then runs as it came, and Overpaw says so.
+   PC died with own settings on: the card then runs as it came, and Overpaw says so. The exception are settings that only
+   make the card do less (`settings_gentle`): somebody chose them because of crashes, so a crash doesn't take them away.
 4. Voltage only goes down, by 150 mV at most. The driver doesn't check this itself on some cards.
 5. An own fan curve gives at least 60 % at 90 degrees and always 100 % within 10 degrees of the limit.
 6. If going back fails, it is tried every second, and nothing new is taken until it worked.
 7. If the driver drops the speeds, which it does when it restarts the card, everything goes back.
 
-**Real cards are look-only in this version.** The engine still runs inside the window, so if the window crashed, a fan
-set by hand would stay where it was. It has to move into a small service first; `real_write` in `cards.c` refuses
-until then.
+**"Set on boot" is off until somebody turns it on** (page Tuning, or beside Keep).
+
+## The helper
+
+Real cards are changed by a service, `overpawhelper.exe` (`helper.c`), never by the window. It has two processes: a
+watcher, and a worker that runs the engine. If the worker crashes, hangs for 20 seconds or is killed, the watcher starts
+a new one, whose first act is to put the card back. If the window goes away, what was only being tried goes back. The
+service runs only while Overpaw is open or own settings are on, and starts with the PC only for "Set on boot".
+`hands.c` makes NVIDIA's NVML and AMD's ADL look like the open driver's files, so there is one engine for all of them.
+
+Tried in QEMU with a stand-in for `nvml.dll`: crash, hang, kill, stop, power cut. **Never with a real card or driver**,
+and the AMD half of `hands.c` not at all. A normal shutdown needs the change in csrss and services.exe that came with it
+(services now hear about it); without that the helper takes every shutdown for a crash.
+
+## Against crashes: power limit, idle power saving, PCI Express speed, memory speed
+
+On the page Tuning. The first three are ordinary settings: tried, kept, set on boot if wanted. The PC's memory speed is
+only shown (from the BIOS's own list, SMBIOS), because only the BIOS can change it.
+
+| What | File on `\\.\PawCard0` | Says |
+|---|---|---|
+| Idle power saving (GFXOFF) | `paw_idle_sleep` | `1` on, `0` off; takes the same |
+| PCI Express speed | `paw_pcie_gen` | `NOW MOST HELD`, such as `4 4 0`; takes `3`, or `0` to let go |
+
+No driver has these two yet, so on a real card they are grey today. With "Set on boot" the helper also writes the gentle
+ones to `StartValues` in the driver's service key (same names, text values), so that the driver can apply them before
+anything uses the card.
 
 ## Parts
 
@@ -87,9 +153,13 @@ until then.
 | `card.c` | Reads the driver's files |
 | `engine.c` | Changes the card, with the safety net. No Windows calls, so it is tested anywhere |
 | `pretend.c` | Three pretend cards: a Radeon with everything, a GeForce with a few sensors, a GeForce with none |
+| `helper.c`, `hands.c`, `link.c` | The service that changes real cards; the makers' libraries for it; the window's talk with it |
 | `cards.c` | The cards in this PC, their history, the test |
+| `driver.c`, `maker.c` | Which driver runs a card; asking AMD's or NVIDIA's own driver |
+| `makerapp.c` | Keeps the maker's app from starting until somebody wants it |
 | `games.c`, `system.c` | Settings and games; screen modes, screenshots, processor, log |
-| `draw.c`, `ui.c` | Shapes, text and controls, drawn by the processor in the Moon Glass look |
+| `draw.c`, `ui.c` | Shapes, text and controls, drawn by the processor |
+| `skin.c` | Every color, taken from the look that PawOS wears (`media/pawos/STYLE.md`). Use `Skin`, never a color of your own |
 | `pages.c`, `main.c` | The pages; the window |
 | `res/make_res.py` | Makes the pictures (from `media/pawos/icons`) and the fonts (Nunito, OFL) |
 

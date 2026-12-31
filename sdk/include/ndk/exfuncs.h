@@ -101,6 +101,31 @@ ExfUnblockPushLock(
 );
 
 //
+// Push-lock owner tracking helpers.
+// Mirrors the per-thread held-pushlocks list that Windows uses so that
+// ExPushLockIsOwnedByCurrentThread can answer for ASSERTs in code paths
+// that previously compared against KGUARDED_MUTEX.Owner. Not exported;
+// these live in ntoskrnl only.
+//
+VOID
+NTAPI
+ExpTrackAcquirePushLock(
+    _In_ PEX_PUSH_LOCK PushLock
+);
+
+VOID
+NTAPI
+ExpTrackReleasePushLock(
+    _In_ PEX_PUSH_LOCK PushLock
+);
+
+BOOLEAN
+NTAPI
+ExPushLockIsOwnedByCurrentThread(
+    _In_ PEX_PUSH_LOCK PushLock
+);
+
+//
 // Handle Table Functions
 //
 NTKERNELAPI
@@ -139,6 +164,15 @@ NtAddAtom(
     _In_ PWSTR AtomName,
     _In_ ULONG AtomNameLength,
     _Inout_ PRTL_ATOM Atom
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtAllocateReserveObject(
+    _Out_ PHANDLE MemoryReserveHandle,
+    _In_opt_ POBJECT_ATTRIBUTES ObjectAttributes,
+    _In_ MEMORY_RESERVE_OBJECT_TYPE Type
 );
 
 NTSYSCALLAPI
@@ -443,6 +477,21 @@ NtQuerySystemInformation(
     _In_ ULONG SystemInformationLength,
     _Out_opt_ PULONG ReturnLength
 );
+
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+__kernel_entry
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtQuerySystemInformationEx(
+    _In_ SYSTEM_INFORMATION_CLASS SystemInformationClass,
+    _In_reads_bytes_(InputBufferLength) PVOID InputBuffer,
+    _In_ ULONG InputBufferLength,
+    _Out_writes_bytes_to_opt_(SystemInformationLength, *ReturnLength) PVOID SystemInformation,
+    _In_ ULONG SystemInformationLength,
+    _Out_opt_ PULONG ReturnLength
+);
+#endif
 
 NTSYSCALLAPI
 NTSTATUS

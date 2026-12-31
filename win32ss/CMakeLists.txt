@@ -4,7 +4,9 @@ set(USE_DIBLIB FALSE)
 # Give WIN32 subsystem its own project.
 PROJECT(WIN32SS)
 
-add_subdirectory(drivers)
+if(NOT SARCH STREQUAL "wow64")
+    add_subdirectory(drivers)
+endif()
 
 if(USE_DIBLIB)
     add_subdirectory(gdi/diblib)
@@ -84,6 +86,7 @@ list(APPEND SOURCE
     gdi/eng/pathobj.c
     gdi/eng/pdevobj.c
     gdi/eng/perfcnt.c
+    gdi/eng/printpdev.c
     gdi/eng/rlecomp.c
     gdi/eng/semaphor.c
     gdi/eng/sort.c
@@ -108,6 +111,7 @@ list(APPEND SOURCE
     reactx/ntddraw/eng.c
     reactx/ntddraw/dxeng.c
     user/ntuser/accelerator.c
+    user/ntuser/accessibility.c
     user/ntuser/callback.c
     user/ntuser/callproc.c
     user/ntuser/caret.c
@@ -147,6 +151,8 @@ list(APPEND SOURCE
     user/ntuser/power.c
     user/ntuser/prop.c
     user/ntuser/rawinput.c
+    user/ntuser/rdp.c
+    user/ntuser/scale.c
     user/ntuser/scrollbar.c
     user/ntuser/scrollex.c
     user/ntuser/security.c
@@ -248,7 +254,7 @@ add_library(win32k MODULE
 add_pch(win32k pch.h SOURCE)
 
 set_module_type(win32k kernelmodedriver)
-target_link_libraries(win32k ${PSEH_LIB} dxguid libcntpr)
+target_link_libraries(win32k ${PSEH_LIB} dxguid libcntpr wddm_bridge)
 
 if(USE_DIBLIB)
     target_link_libraries(win32k diblib)
@@ -256,6 +262,9 @@ endif()
 
 add_importlibs(win32k ntoskrnl hal ftfd)
 add_cd_file(TARGET win32k DESTINATION reactos/system32 FOR all)
+if(ARCH STREQUAL "arm64")
+    add_cd_file(TARGET win32k DESTINATION ${ARCH}/system32 NO_CAB FOR bootcd regtest)
+endif()
 
 if(ARCH STREQUAL "amd64")
     set_source_files_properties(sys-stubs.S PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/w32ksvc64.h)

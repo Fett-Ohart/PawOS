@@ -360,7 +360,11 @@ MiUnmapLockedPagesInUserSpace(
         MdlPages++;
     }
 
-    KeFlushProcessTb();
+    /* Flush on every processor before the freed page-table pages become
+     * reusable at PFN-lock release: KeFlushProcessTb only flushes the local
+     * core, leaving other cores of this process with stale TLB and
+     * paging-structure entries into the freed page tables */
+    KeFlushEntireTb(TRUE, TRUE);
     MiReleasePfnLock(OldIrql);
     MiUnlockProcessWorkingSetUnsafe(Process, Thread);
     MmUnlockAddressSpace(&Process->Vm);
@@ -514,6 +518,7 @@ MmAllocatePagesForMdlEx(IN PHYSICAL_ADDRESS LowAddress,
                         IN ULONG Flags)
 {
     MI_PFN_CACHE_ATTRIBUTE CacheAttribute;
+    PMDL Mdl;
 
     //
     // Check for invalid cache type
@@ -534,25 +539,32 @@ MmAllocatePagesForMdlEx(IN PHYSICAL_ADDRESS LowAddress,
     }
 
     //
-    // Only these flags are allowed
+    // Vista and later know more flags than Windows Server 2003:
+    // 4 = all of it or nothing, 8 = don't wait, 0x10 = in one piece if you can.
+    // 0x20 (each piece must be in one) can't be promised here.
     //
-    if (Flags & ~(MM_DONT_ZERO_ALLOCATION | MM_ALLOCATE_FROM_LOCAL_NODE_ONLY))
+    if (Flags & ~(MM_DONT_ZERO_ALLOCATION | MM_ALLOCATE_FROM_LOCAL_NODE_ONLY | 0x1C))
     {
-        //
-        // Silently fail
-        //
+        DPRINT1("MmAllocatePagesForMdlEx: flags 0x%lx not supported\n", Flags);
         return NULL;
     }
 
     //
     // Call the internal routine
     //
-    return MiAllocatePagesForMdl(LowAddress,
-                                 HighAddress,
-                                 SkipBytes,
-                                 TotalBytes,
-                                 CacheAttribute,
-                                 Flags);
+    Mdl = MiAllocatePagesForMdl(LowAddress,
+                                HighAddress,
+                                SkipBytes,
+                                TotalBytes,
+                                CacheAttribute,
+                                Flags & (MM_DONT_ZERO_ALLOCATION | MM_ALLOCATE_FROM_LOCAL_NODE_ONLY));
+    if (Mdl && (Flags & 4) && MmGetMdlByteCount(Mdl) < TotalBytes)
+    {
+        MmFreePagesFromMdl(Mdl);
+        ExFreePool(Mdl);
+        Mdl = NULL;
+    }
+    return Mdl;
 }
 
 /*
@@ -565,6 +577,7 @@ MmFreePagesFromMdl(IN PMDL Mdl)
     PVOID Base;
     PPFN_NUMBER Pages;
     LONG NumberOfPages;
+    PFN_NUMBER PagesFreed = 0;
     PMMPFN Pfn1;
     KIRQL OldIrql;
     DPRINT("Freeing MDL: %p\n", Mdl);
@@ -638,12 +651,20 @@ MmFreePagesFromMdl(IN PMDL Mdl)
         // Clear this page and move on
         //
         *Pages++ = LIST_HEAD;
+        PagesFreed++;
     } while (--NumberOfPages != 0);
+
+    //
+    // These pages were charged to resident available memory when
+    // MiAllocatePagesForMdl handed them out
+    //
+    InterlockedExchangeAddSizeT(&MmResidentAvailablePages, PagesFreed);
 
     //
     // Release the lock
     //
     MiReleasePfnLock(OldIrql);
+    MiReleaseCommitment(PagesFreed);
 
     //
     // Remove the pages locked flag
@@ -1661,8 +1682,7 @@ MmMapLockedPagesWithReservedMapping(
            !PointerPte[1].u.Hard.Valid);
 
     // Verify that the pool tag matches
-    TempPte.u.Long = PoolTag;
-    TempPte.u.Hard.Valid = 0;
+    TempPte = MI_MAKE_RESERVED_MAPPING_TAG_PTE(PoolTag);
     if (PointerPte[1].u.Long != TempPte.u.Long)
     {
         KeBugCheckEx(SYSTEM_PTE_MISUSE,
@@ -1673,7 +1693,7 @@ MmMapLockedPagesWithReservedMapping(
     }
 
     // We must have a size, and our helper PTEs must be invalid
-    if (PointerPte[0].u.List.NextEntry < 3)
+    if (MI_GET_RESERVED_MAPPING_SIZE(PointerPte[0]) < 3)
     {
         KeBugCheckEx(SYSTEM_PTE_MISUSE,
                      PTE_MAPPING_ADDRESS_INVALID, /* Trying to map an invalid address */
@@ -1683,11 +1703,11 @@ MmMapLockedPagesWithReservedMapping(
     }
 
     // If the mapping isn't big enough, fail
-    if (PointerPte[0].u.List.NextEntry - 2 < PageCount)
+    if (MI_GET_RESERVED_MAPPING_SIZE(PointerPte[0]) - 2 < PageCount)
     {
         DPRINT1("Reserved mapping too small. Need %Iu pages, have %Iu\n",
                         PageCount,
-                        PointerPte[0].u.List.NextEntry - 2);
+                        MI_GET_RESERVED_MAPPING_SIZE(PointerPte[0]) - 2);
         return NULL;
     }
     // Skip our two helper PTEs
@@ -1732,8 +1752,15 @@ MmMapLockedPagesWithReservedMapping(
         Mdl->MdlFlags |= MDL_PARTIAL_HAS_BEEN_MAPPED;
     }
 
-    // Return the mapped address
+    // Return the mapped address. The reserved range is page granular, so the
+    // mapping always begins at the page that contains MappingAddress; Windows 8
+    // ignores any sub-page offset the caller passed and returns the page-aligned
+    // base plus the MDL's byte offset. Older targets return the address as given.
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    return (PVOID)((ULONG_PTR)PAGE_ALIGN(MappingAddress) + Mdl->ByteOffset);
+#else
     return (PVOID)((ULONG_PTR)MappingAddress + Mdl->ByteOffset);
+#endif
 }
 
 /*
@@ -1771,8 +1798,7 @@ MmUnmapReservedMapping(
            !PointerPte[1].u.Hard.Valid);
 
     // Verify that the pool tag matches
-    TempPte.u.Long = PoolTag;
-    TempPte.u.Hard.Valid = 0;
+    TempPte = MI_MAKE_RESERVED_MAPPING_TAG_PTE(PoolTag);
     if (PointerPte[1].u.Long != TempPte.u.Long)
     {
         KeBugCheckEx(SYSTEM_PTE_MISUSE,
@@ -1783,7 +1809,7 @@ MmUnmapReservedMapping(
     }
 
     // We must have a size
-    if (PointerPte[0].u.List.NextEntry < 3)
+    if (MI_GET_RESERVED_MAPPING_SIZE(PointerPte[0]) < 3)
     {
         KeBugCheckEx(SYSTEM_PTE_MISUSE,
                      PTE_MAPPING_ADDRESS_EMPTY, /* Mapping apparently empty */
@@ -1837,16 +1863,134 @@ MmUnmapReservedMapping(
                        MDL_FREE_EXTRA_PTES);
 }
 
-/*
- * @unimplemented
- */
 NTSTATUS
 NTAPI
 MmPrefetchPages(IN ULONG NumberOfLists,
                 IN PREAD_LIST *ReadLists)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    ULONG ListIndex;
+
+    if (KeGetCurrentIrql() > PASSIVE_LEVEL)
+    {
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+
+    if (NumberOfLists != 0 && ReadLists == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* First pass: validate. */
+    for (ListIndex = 0; ListIndex < NumberOfLists; ListIndex++)
+    {
+        PREAD_LIST ReadList = ReadLists[ListIndex];
+
+        if (ReadList == NULL)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        if (ReadList->NumberOfEntries != 0 && ReadList->FileObject == NULL)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+    }
+
+    /*
+     * MmPrefetchPages is advisory.  Page-in failures are not surfaced to the
+     * caller, and the caller must still tolerate normal demand paging of any
+     * requested page that wasn't successfully prefetched.
+     *
+     * For each ReadList, group consecutive pages from the FILE_SEGMENT_ELEMENT
+     * array into contiguous file ranges and prefetch each range through the
+     * existing data-section / image-section page-in path.  This reuses
+     * MmMakeSegmentResident's clustering and the FS's paging-IO handler
+     * (IRP_PAGING_IO), which is recursion-safe with respect to ordinary FS
+     * locks the caller may hold.
+     */
+    for (ListIndex = 0; ListIndex < NumberOfLists; ListIndex++)
+    {
+        PREAD_LIST ReadList = ReadLists[ListIndex];
+        PSECTION_OBJECT_POINTERS Pointers;
+        BOOLEAN UseImageSection;
+        ULONG EntryIndex;
+        LONGLONG RangeStart = 0;
+        LONGLONG RangeEnd = 0;
+        BOOLEAN HaveRange = FALSE;
+
+        if (ReadList->NumberOfEntries == 0)
+        {
+            continue;
+        }
+
+        Pointers = ReadList->FileObject->SectionObjectPointer;
+        if (Pointers == NULL)
+        {
+            /* Nothing to prefetch into; skip. */
+            continue;
+        }
+
+        UseImageSection = (ReadList->IsImage != 0) && (Pointers->ImageSectionObject != NULL);
+
+        if (!UseImageSection && Pointers->DataSectionObject == NULL)
+        {
+            continue;
+        }
+
+        for (EntryIndex = 0; EntryIndex <= ReadList->NumberOfEntries; EntryIndex++)
+        {
+            LONGLONG ThisStart;
+            LONGLONG ThisEnd;
+            BOOLEAN Flush;
+
+            if (EntryIndex < ReadList->NumberOfEntries)
+            {
+                /* Strip flag bits stored in the low PAGE_SIZE-1 bits. */
+                ThisStart = (LONGLONG)(ReadList->List[EntryIndex].Alignment &
+                                       ~((ULONG_PTR)PAGE_SIZE - 1));
+                ThisEnd = ThisStart + PAGE_SIZE;
+                Flush = HaveRange && (ThisStart != RangeEnd);
+            }
+            else
+            {
+                /* Sentinel pass: flush whatever range remains. */
+                ThisStart = 0;
+                ThisEnd = 0;
+                Flush = HaveRange;
+            }
+
+            if (Flush)
+            {
+                LARGE_INTEGER VDL;
+                ULONG Length = (ULONG)(RangeEnd - RangeStart);
+
+                VDL.QuadPart = MAXLONGLONG;
+                (VOID)MmMakeDataSectionResident(Pointers,
+                                                RangeStart,
+                                                Length,
+                                                &VDL);
+                HaveRange = FALSE;
+            }
+
+            if (EntryIndex == ReadList->NumberOfEntries)
+            {
+                break;
+            }
+
+            if (!HaveRange)
+            {
+                RangeStart = ThisStart;
+                RangeEnd = ThisEnd;
+                HaveRange = TRUE;
+            }
+            else
+            {
+                RangeEnd = ThisEnd;
+            }
+        }
+    }
+
+    return STATUS_SUCCESS;
 }
 
 /*
@@ -1916,7 +2060,7 @@ MmProbeAndLockProcessPages(
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 VOID
 NTAPI
@@ -1925,7 +2069,74 @@ MmProbeAndLockSelectedPages(IN OUT PMDL MemoryDescriptorList,
                             IN KPROCESSOR_MODE AccessMode,
                             IN LOCK_OPERATION Operation)
 {
-    UNIMPLEMENTED;
+    struct
+    {
+        MDL Mdl;
+        PFN_NUMBER Page;
+    } SinglePage;
+    ULONG PageCount, LockedPages = 0;
+    ULONG ByteCount = MemoryDescriptorList->ByteCount;
+    PPFN_NUMBER Pages = MmGetMdlPfnArray(MemoryDescriptorList);
+    PVOID Address;
+    PAGED_CODE();
+
+    ASSERT(!(MemoryDescriptorList->MdlFlags & MDL_PAGES_LOCKED));
+    if (MemoryDescriptorList->ByteOffset != 0 || ByteCount == 0)
+        ExRaiseStatus(STATUS_INVALID_PARAMETER);
+    PageCount = BYTES_TO_PAGES(ByteCount);
+    RtlZeroMemory(&SinglePage, sizeof(SinglePage));
+
+    _SEH2_TRY
+    {
+        if (AccessMode != KernelMode)
+            ProbeForRead(PageList, PageCount * sizeof(*PageList), TYPE_ALIGNMENT(LARGE_INTEGER));
+
+        while (LockedPages < PageCount)
+        {
+            LARGE_INTEGER Page = PageList[LockedPages];
+            Address = (PVOID)(ULONG_PTR)Page.QuadPart;
+            if ((ULONG_PTR)Address & (PAGE_SIZE - 1))
+                ExRaiseStatus(STATUS_INVALID_PARAMETER);
+#ifndef _WIN64
+            if (Page.HighPart != 0)
+                ExRaiseStatus(STATUS_ACCESS_VIOLATION);
+#endif
+            MmInitializeMdl(&SinglePage.Mdl, Address, PAGE_SIZE);
+            MmProbeAndLockPages(&SinglePage.Mdl, AccessMode, Operation);
+
+            /* A single MDL cannot mix process-accounted pages with kernel
+             * pages or I/O space. Do not transfer such a page's lock. */
+            if ((SinglePage.Mdl.MdlFlags & MDL_IO_SPACE) ||
+                (LockedPages != 0 && MemoryDescriptorList->Process != SinglePage.Mdl.Process))
+            {
+                MmUnlockPages(&SinglePage.Mdl);
+                ExRaiseStatus(STATUS_INVALID_PARAMETER);
+            }
+
+            if (LockedPages == 0)
+            {
+                MemoryDescriptorList->StartVa = Address;
+                MemoryDescriptorList->Process = SinglePage.Mdl.Process;
+                MemoryDescriptorList->MdlFlags |= MDL_PAGES_LOCKED;
+                if (Operation != IoReadAccess)
+                    MemoryDescriptorList->MdlFlags |= MDL_WRITE_OPERATION;
+            }
+            Pages[LockedPages++] = MmGetMdlPfnArray(&SinglePage.Mdl)[0];
+            /* The aggregate MDL now owns this lock and its accounting. */
+            SinglePage.Mdl.MdlFlags &= ~MDL_PAGES_LOCKED;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        if (LockedPages != 0)
+        {
+            MemoryDescriptorList->ByteCount = LockedPages * PAGE_SIZE;
+            MmUnlockPages(MemoryDescriptorList);
+            MemoryDescriptorList->ByteCount = ByteCount;
+        }
+        _SEH2_YIELD(ExRaiseStatus(_SEH2_GetExceptionCode()));
+    }
+    _SEH2_END;
 }
 
 /*

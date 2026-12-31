@@ -29,6 +29,7 @@ STRINGTABLE
 BEGIN
     IDS_OSK "לוח מקשים על התצוגה"
     IDS_MAGNIFIER "זכוכית מגדלת"
+    IDS_READALOUD "Read Aloud"
 END
 
 STRINGTABLE

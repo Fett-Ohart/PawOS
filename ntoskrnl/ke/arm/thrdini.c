@@ -341,6 +341,18 @@ KiDispatchInterrupt(VOID)
         OldThread = Prcb->CurrentThread;
         NewThread = Prcb->NextThread;
 
+        /* Another processor may have taken it since the unlocked check above
+         * (KiStealStandbyThread) */
+        if (NewThread == NULL)
+        {
+            KiReleasePrcbLock(Prcb);
+            return;
+        }
+
+        /* The old thread is queued ready below, and another processor may
+         * pick it up before its context is saved here: mark it swap busy */
+        KiSetThreadSwapBusy(OldThread);
+
         /* Set new thread data */
         Prcb->NextThread = NULL;
         Prcb->CurrentThread = NewThread;

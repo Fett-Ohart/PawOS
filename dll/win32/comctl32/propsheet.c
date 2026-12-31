@@ -60,6 +60,10 @@
 #include "prsht.h"
 #include "comctl32.h"
 
+#ifdef __REACTOS__
+#include <reactos/pawstrip.h>
+#endif
+
 #include "wine/debug.h"
 
 #define HPROPSHEETPAGE_MAGIC 0x5A9234E3
@@ -1649,6 +1653,24 @@ static BOOL PROPSHEET_CreatePage(HWND hwndParent,
   return TRUE;
 }
 
+#ifdef __REACTOS__
+/* Does this picture have see-through parts? Many 32-bit pictures leave the fourth byte at zero. */
+static BOOL PROPSHEET_HasAlpha(const BITMAP *bm)
+{
+  const DWORD *bits = bm->bmBits;
+  LONG i;
+
+  if (!bits || bm->bmBitsPixel != 32)
+    return FALSE;
+  for (i = 0; i < bm->bmWidth * bm->bmHeight; i++)
+  {
+    if (bits[i] >> 24)
+      return TRUE;
+  }
+  return FALSE;
+}
+#endif
+
 /******************************************************************************
  *            PROPSHEET_LoadWizardBitmaps
  *
@@ -1664,6 +1686,13 @@ static VOID PROPSHEET_LoadWizardBitmaps(PropSheetInfo *psInfo)
     if ((psInfo->ppshheader.dwFlags & PSH_WATERMARK) &&
         !(psInfo->ppshheader.dwFlags & PSH_USEHBMWATERMARK))
     {
+#ifdef __REACTOS__
+      /* PawOS: in the size that fits the screen */
+      if (PawStrip_Scale(96) != 96)
+        psInfo->ppshheader.hbmWatermark =
+          PawPicture_LoadSize(psInfo->ppshheader.hInstance, psInfo->ppshheader.pszbmWatermark, 0, 0);
+      else
+#endif
       psInfo->ppshheader.hbmWatermark =
         CreateMappedBitmap(psInfo->ppshheader.hInstance, (INT_PTR)psInfo->ppshheader.pszbmWatermark, 0, NULL, 0);
     }
@@ -1672,6 +1701,19 @@ static VOID PROPSHEET_LoadWizardBitmaps(PropSheetInfo *psInfo)
     if ((psInfo->ppshheader.dwFlags & PSH_HEADER) &&
         !(psInfo->ppshheader.dwFlags & PSH_USEHBMHEADER))
     {
+#ifdef __REACTOS__
+      /* PawOS: a 32-bit picture keeps its see-through parts */
+      BITMAP bm;
+      psInfo->ppshheader.hbmHeader =
+        PawPicture_LoadSize(psInfo->ppshheader.hInstance, psInfo->ppshheader.pszbmHeader, 0, 0);
+      if (psInfo->ppshheader.hbmHeader)
+      {
+        if (PawStrip_Scale(96) != 96 ||
+            (GetObjectW(psInfo->ppshheader.hbmHeader, sizeof(bm), &bm) && PROPSHEET_HasAlpha(&bm)))
+          return;
+        DeleteObject(psInfo->ppshheader.hbmHeader);
+      }
+#endif
       psInfo->ppshheader.hbmHeader =
         CreateMappedBitmap(psInfo->ppshheader.hInstance, (INT_PTR)psInfo->ppshheader.pszbmHeader, 0, NULL, 0);
     }
@@ -2255,6 +2297,23 @@ static BOOL PROPSHEET_SetCurSel(HWND hwndDlg,
    * Display the new page.
    */
   PROPSHEET_ShowPage(hwndDlg, index, psInfo);
+
+#ifdef __REACTOS__
+  /* Showing the page can paint the sheet at once, and at that moment no page was active yet:
+   * the header came out empty and stayed empty. Draw it again now that the page is known. */
+  if ( (psInfo->ppshheader.dwFlags & (PSH_WIZARD97_OLD | PSH_WIZARD97_NEW)) &&
+       (psInfo->ppshheader.dwFlags & PSH_HEADER) )
+  {
+    HWND hwndLineHeader = GetDlgItem(hwndDlg, IDC_SUNKEN_LINEHEADER);
+    RECT r;
+
+    GetClientRect(hwndLineHeader, &r);
+    MapWindowPoints(hwndLineHeader, hwndDlg, (LPPOINT) &r, 2);
+    SetRect(&r, 0, 0, r.right + 1, r.top - 1);
+
+    InvalidateRect(hwndDlg, &r, TRUE);
+  }
+#endif
 
   if (psInfo->proppage[index].hasHelp)
     EnableWindow(hwndHelp, TRUE);
@@ -3494,15 +3553,39 @@ static LRESULT PROPSHEET_Paint(HWND hwnd, HDC hdcParam)
             else
             {
                 int margin;
+#ifdef __REACTOS__
+                /* PawOS: the heading stands on the window itself, no strip behind it */
+                hbr = GetSysColorBrush(COLOR_3DFACE);
+#else
                 hbr = GetSysColorBrush(COLOR_WINDOW);
+#endif
                 FillRect(hdc, &rzone, hbr);
 
                 /* Draw the header bitmap. It's always centered like a
                  * common 49 x 49 bitmap. */
+#ifdef __REACTOS__
+                const int box = PawStrip_Scale(49);
+                margin = (rzone.bottom - box) / 2;
+#else
                 margin = (rzone.bottom - 49) / 2;
+#endif
+#ifdef __REACTOS__
+                if (psInfo->ppshheader.hbmHeader && PROPSHEET_HasAlpha(&bm))
+                {
+                    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+                    GdiAlphaBlend(hdc, rzone.right - box - margin, margin,
+                                  min(bm.bmWidth, box), min(bm.bmHeight, box), hdcSrc, 0, 0,
+                                  min(bm.bmWidth, box), min(bm.bmHeight, box), bf);
+                }
+                else
+                BitBlt(hdc, rzone.right - box - margin, margin,
+                        min(bm.bmWidth, box), min(bm.bmHeight, box),
+                        hdcSrc, 0, 0, SRCCOPY);
+#else
                 BitBlt(hdc, rzone.right - 49 - margin, margin,
                         min(bm.bmWidth, 49), min(bm.bmHeight, 49),
                         hdcSrc, 0, 0, SRCCOPY);
+#endif
 
                 /* NOTE: Native COMCTL32 draws a white stripe over the bitmap
                  * if its height is smaller than 49 pixels. Because the reason
@@ -3513,17 +3596,22 @@ static LRESULT PROPSHEET_Paint(HWND hwnd, HDC hdcParam)
             SelectObject(hdcSrc, hbmp);
         }
 
+#ifdef __REACTOS__
+	clrOld = SetTextColor (hdc, GetSysColor(
+	    (psInfo->ppshheader.dwFlags & PSH_WIZARD97_OLD) ? COLOR_WINDOWTEXT : COLOR_BTNTEXT));
+#else
 	clrOld = SetTextColor (hdc, GetSysColor(COLOR_WINDOWTEXT));
+#endif
 	oldBkMode = SetBkMode (hdc, TRANSPARENT); 
 
 	if (flags & PSP_USEHEADERTITLE) {
-	    SetRect(&r, 20, 10, 0, 0);
+	    SetRect(&r, PawStrip_Scale(20), PawStrip_Scale(10), 0, 0);
             HPSP_draw_text(hpsp, hdc, TRUE, &r, DT_LEFT | DT_SINGLELINE | DT_NOCLIP);
 	}
 
 	if (flags & PSP_USEHEADERSUBTITLE) {
 	    SelectObject(hdc, psInfo->hFont);
-	    SetRect(&r, 40, 25, rzone.right - 69, rzone.bottom);
+	    SetRect(&r, PawStrip_Scale(40), PawStrip_Scale(25), rzone.right - PawStrip_Scale(69), rzone.bottom);
             HPSP_draw_text(hpsp, hdc, FALSE, &r, DT_LEFT | DT_WORDBREAK);
 	}
 
@@ -3556,7 +3644,7 @@ static LRESULT PROPSHEET_Paint(HWND hwnd, HDC hdcParam)
 	hbmp = SelectObject(hdcSrc, psInfo->ppshheader.hbmWatermark);
 
         /* The watermark is truncated to a width of 164 pixels */
-        r.right = min(r.right, 164);
+        r.right = min(r.right, PawStrip_Scale(164));
 	BitBlt(hdc, 0, offsety, min(bm.bmWidth, r.right),
 	       min(bm.bmHeight, r.bottom), hdcSrc, 0, 0, SRCCOPY);
 

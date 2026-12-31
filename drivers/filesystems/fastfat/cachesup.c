@@ -880,8 +880,6 @@ Return Value:
 
             if (Dcb->Specific.Dcb.DirectoryFile == NULL) {
 
-                PDEVICE_OBJECT RealDevice;
-
                 //
                 //  Create the special file object for the directory file, and set
                 //  up its pointers back to the Dcb and the section object pointer.
@@ -891,9 +889,7 @@ Return Value:
                 //  Preallocate a close context since we have no Ccb for this object.
                 //
 
-                RealDevice = Dcb->Vcb->CurrentDevice;
-
-                DirectoryFileObject = IoCreateStreamFileObject( NULL, RealDevice );
+                DirectoryFileObject = IoCreateStreamFileObject( Dcb->Vcb->VirtualVolumeFile, NULL );
                 FatPreallocateCloseContext( Dcb->Vcb);
 
                 FatSetFileObject( DirectoryFileObject,
@@ -999,7 +995,6 @@ Return Value:
 
 {
     PFILE_OBJECT EaFileObject = NULL;
-    PDEVICE_OBJECT RealDevice;
 
     PAGED_CODE();
 
@@ -1011,9 +1006,7 @@ Return Value:
     //  up its pointers back to the Fcb and the section object pointer
     //
 
-    RealDevice = EaFcb->Vcb->CurrentDevice;
-
-    EaFileObject = IoCreateStreamFileObject( NULL, RealDevice );
+    EaFileObject = IoCreateStreamFileObject( EaFcb->Vcb->VirtualVolumeFile, NULL );
 
     _SEH2_TRY {
 
@@ -1496,6 +1489,9 @@ Return Value:
 
                 IO_STATUS_BLOCK Iosb;
 
+                Iosb.Status = STATUS_SUCCESS;
+                Iosb.Information = 0;
+
                 if (WriteThroughToDisk &&
                     FlagOn(IrpContext->Vcb->VcbState, VCB_STATE_FLAG_DEFERRED_FLUSH)) {
 
@@ -1573,6 +1569,9 @@ Return Value:
                                 if (RepinnedToPurge->Bcb[j] != NULL) {
 
                                     if (CcGetFileObjectFromBcb( RepinnedToPurge->Bcb[j] ) == FileObject) {
+
+                                        Iosb.Status = STATUS_SUCCESS;
+                                        Iosb.Information = 0;
 
                                         CcUnpinRepinnedBcb( RepinnedToPurge->Bcb[j],
                                                             FALSE,
@@ -1654,6 +1653,83 @@ Return Value:
     return;
 }
 
+
+#ifdef __REACTOS__
+VOID
+FatZeroDataOnDisk (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PFILE_OBJECT FileObject,
+    IN ULONG StartingZero,
+    IN ULONG ByteCount
+    )
+
+/*++
+
+Routine Description:
+
+    Like FatZeroData, but writes the zeros past the cache.  For a file that
+    a program has (or had) mapped: pages behind ValidDataLength are either
+    zero already or hold what the program wrote there, which nobody has
+    written to the disk yet.  Zeroing them in the cache would lose that.
+
+--*/
+
+{
+    ULONG SectorSize = (ULONG)Vcb->Bpb.BytesPerSector;
+    ULONGLONG End = ((ULONGLONG)StartingZero + ByteCount + SectorSize - 1) & ~((ULONGLONG)SectorSize - 1);
+    LARGE_INTEGER Offset;
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG BufferSize = 0x10000, Length;
+    KEVENT Event;
+    PVOID Buffer;
+    PMDL Mdl;
+
+    PAGED_CODE();
+
+    Offset.QuadPart = ((ULONGLONG)StartingZero + SectorSize - 1) & ~((ULONGLONG)SectorSize - 1);
+    if ((ULONGLONG)Offset.QuadPart >= End) {
+
+        return;
+    }
+
+    Buffer = FsRtlAllocatePoolWithTag( NonPagedPoolNx, BufferSize, TAG_IO_BUFFER );
+    RtlZeroMemory( Buffer, BufferSize );
+
+    while (((ULONGLONG)Offset.QuadPart < End) && NT_SUCCESS( Status )) {
+
+        Length = (ULONG)min( End - Offset.QuadPart, BufferSize );
+
+        Mdl = IoAllocateMdl( Buffer, Length, FALSE, FALSE, NULL );
+        if (Mdl == NULL) {
+
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            break;
+        }
+        MmBuildMdlForNonPagedPool( Mdl );
+
+        KeInitializeEvent( &Event, NotificationEvent, FALSE );
+        Status = IoSynchronousPageWrite( FileObject, Mdl, &Offset, &Event, &Iosb );
+        if (Status == STATUS_PENDING) {
+
+            KeWaitForSingleObject( &Event, Executive, KernelMode, FALSE, NULL );
+            Status = Iosb.Status;
+        }
+        IoFreeMdl( Mdl );
+        Offset.QuadPart += Length;
+    }
+
+    ExFreePoolWithTag( Buffer, TAG_IO_BUFFER );
+
+    if (!NT_SUCCESS( Status )) {
+
+        FatRaiseStatus( IrpContext, Status );
+    }
+}
+
+
+#endif
 
 FINISHED
 FatZeroData (
@@ -2014,4 +2090,3 @@ Cleanup:
     return Status;
 }
 #endif
-

@@ -12,14 +12,20 @@
 
 #define WIN32_NO_STATUS
 #include "audiosrv.h"
+#include "devices.h"
 #include "remember.h"
+#include "surround.h"
 
 #define NTOS_MODE_USER
 #include <ndk/rtlfuncs.h>
 #include <mmsystem.h>
 #include <sddl.h>
 #include <winerror.h>
+#include <winreg.h>
 #include <audiosrv/audioengine.h>
+
+/* Not in our headers yet */
+WINADVAPI BOOL WINAPI IsTokenRestricted(HANDLE Token);
 
 #define NDEBUG
 #include <debug.h>
@@ -34,6 +40,23 @@
 #define MAX_RING_FRAMES     (ENGINE_RATE * 10)
 #define IDLE_CLOSE_MS       1500
 #define RETRY_MS            500
+#define JACK_CHECK_MS       700
+#define LOOK_MS             2000    /* For users who sign out */
+#define CHANGE_WAIT_MS      400     /* A headset arrives in several parts */
+
+C_ASSERT(AE_SURROUND == SURROUND_CHANNELS);
+C_ASSERT(PERIOD_FRAMES <= SURROUND_MAX_FRAMES);
+C_ASSERT(PERIOD_FRAMES == DEVICE_PERIOD);
+
+/* Who asks, from the token of the connection */
+typedef struct _CALLER
+{
+    WCHAR User[128];            /* SID */
+    POWNER Owner;
+    BOOL System;
+    BOOL Person;                /* Signed in at this PC, not a service or a visitor over the network */
+    BOOL Sandboxed;             /* A program that was given fewer rights than its user has */
+} CALLER, *PCALLER;
 
 typedef struct _SESSION
 {
@@ -42,6 +65,9 @@ typedef struct _SESSION
     ULONG Streams;
     AE_SESSION_INFO Info;
     PROGRAM Program;
+    POWNER Owner;
+    BOOL System;                /* PawOS's own sounds, which everybody may turn down */
+    GUID Wanted;                /* The device the user sent it to, or zero */
 } SESSION, *PSESSION;
 
 typedef struct _STREAM
@@ -51,9 +77,16 @@ typedef struct _STREAM
     PAE_RING Ring;
     HANDLE Event;
     ULONG Frames;
+    ULONG Channels;
     BOOL Recording;             /* The engine produces, the program consumes */
     BOOL Loopback;
     BOOL Running;
+    BOOL System;
+    POWNER Owner;               /* It records for this user */
+    GUID DeviceId;              /* The device the program chose, or zero */
+    BOOL Follows;               /* That was the default. The stream goes along when it changes. */
+    PDEVICE Device;             /* Where it is now. NULL: a device that's gone, so silence. */
+    ULONG Generation;           /* DevicesGeneration when Device was looked up, or 0 */
     LONG64 Position;            /* Our own counter: Read, or Write when recording */
     LONG64 Played;
     ULONG InBuffer[PLAY_BUFFERS_MAX];
@@ -79,7 +112,19 @@ static PLAY_BUFFER RecordBuffers[RECORD_BUFFERS];
 static ULONG PlayBufferCount = PLAY_BUFFERS_MIN;
 static ULONG NextPlayBuffer, NextRecordBuffer;
 static float Mix[PERIOD_FRAMES * AE_CHANNELS];
+static float MixAround[PERIOD_FRAMES * AE_SURROUND];
 static float DevicePeak[2][AE_CHANNELS];    /* By flow */
+
+/* The switch for virtual surround, and whether something else than headphones plays now */
+static const WCHAR SoundKey[] = L"SOFTWARE\\PawOS\\Sound";
+static const WCHAR SurroundValue[] = L"HeadphoneSurround";
+static volatile BOOL SurroundOn, SpeakersPlay;
+static volatile BOOL PlaysAround;                    /* A stream with eight channels is running */
+static HANDLE JackEvent;
+static volatile BOOL DevicesChanged, UsbPlays;
+static volatile ULONG ChangeTime;
+static HANDLE SaveEvent;
+static const GUID ZeroId;
 
 /* WINMM **********************************************************************/
 
@@ -105,6 +150,7 @@ static float DevicePeak[2][AE_CHANNELS];    /* By flow */
     X(waveInGetNumDevs) \
     X(waveInGetDevCapsW) \
     X(waveOutGetNumDevs) \
+    X(waveOutMessage) \
     X(waveOutGetDevCapsW)
 
 static struct
@@ -123,7 +169,13 @@ LoadWinmm(VOID)
     {
         if (hWaveOut || hWaveIn || Mm.waveOutGetNumDevs() || Mm.waveInGetNumDevs())
             return TRUE;
-        FreeLibrary(hWinmm);
+
+        /*
+         * Too early, or no sound card. Freeing winmm wouldn't help: it and its drivers
+         * hold on to each other, so it would keep its empty list forever.
+         */
+        Mm.waveOutMessage((HWAVEOUT)(UINT_PTR)WAVE_MAPPER, AE_WINMM_LOOK_AGAIN, 0, 0);
+        return TRUE;
     }
 
     hWinmm = LoadLibraryW(L"winmm.dll");
@@ -141,6 +193,40 @@ LoadWinmm(VOID)
     WINMM_FUNCTIONS(X)
 #undef X
     return TRUE;
+}
+
+
+/*
+ * Who plugs in a headset wants to hear it there, so the last USB device wins over
+ * the PC's own chip. The driver's name for its devices starts with "USB".
+ */
+static UINT
+PickDevice(BOOL Capture, UINT Otherwise)
+{
+    UINT i, Count = Capture ? Mm.waveInGetNumDevs() : Mm.waveOutGetNumDevs();
+
+    for (i = Count; i-- > 0;)
+    {
+        WAVEOUTCAPSW Out;
+        WAVEINCAPSW In;
+        PCWSTR Name;
+
+        if (Capture)
+        {
+            if (Mm.waveInGetDevCapsW(i, &In, sizeof(In)) != MMSYSERR_NOERROR)
+                continue;
+            Name = In.szPname;
+        }
+        else
+        {
+            if (Mm.waveOutGetDevCapsW(i, &Out, sizeof(Out)) != MMSYSERR_NOERROR)
+                continue;
+            Name = Out.szPname;
+        }
+        if (Name[0] == 'U' && Name[1] == 'S' && Name[2] == 'B')
+            return i;
+    }
+    return Otherwise;
 }
 
 /* SESSIONS *******************************************************************/
@@ -203,15 +289,24 @@ FindSession(const AE_SESSION_INFO *Info)
     return NULL;
 }
 
+/* Nobody can see or change what the programs of another user do */
+static BOOL
+MayTouch(const CALLER *Caller, PSESSION Session)
+{
+    return Session->Owner == Caller->Owner || Session->System;
+}
+
 /* Process is the program that asks. Only it can make sessions of its own. */
 static PSESSION
-GetSession(const AE_SESSION_INFO *Info, HANDLE Process, ULONG Pid)
+GetSession(const AE_SESSION_INFO *Info, HANDLE Process, ULONG Pid, const CALLER *Caller)
 {
     PSESSION Session;
 
     PurgeSessions();
 
     Session = FindSession(Info);
+    if (Session && !MayTouch(Caller, Session))
+        return NULL;
     if (Session || Info->Pid != Pid || SessionCount >= MAX_SESSIONS)
         return Session;
 
@@ -226,6 +321,8 @@ GetSession(const AE_SESSION_INFO *Info, HANDLE Process, ULONG Pid)
         return NULL;
     }
 
+    Session->Owner = Caller->Owner;
+    Session->System = Caller->System;
     Session->Info.Guid = Info->Guid;
     Session->Info.Pid = Pid;
     Session->Info.Flow = Info->Flow;
@@ -234,6 +331,7 @@ GetSession(const AE_SESSION_INFO *Info, HANDLE Process, ULONG Pid)
     IdentifyProgram(Process, &Session->Program);
     RecallVolume(&Session->Program, Info->Flow == AE_FLOW_CAPTURE,
                  &Session->Info.Volume, &Session->Info.Mute);
+    RecallDevice(&Session->Program, Info->Flow == AE_FLOW_CAPTURE, &Session->Wanted);
     InsertTailList(&SessionList, &Session->Entry);
     SessionCount++;
     return Session;
@@ -300,6 +398,80 @@ RaisePeak(float *Peak, const float *Data, ULONG Count)
     }
 }
 
+/*
+ * Where a stream plays or records now. A program that plays into a device that's
+ * gone is heard on the default one. One that records gets silence then, never
+ * some other microphone.
+ */
+static PDEVICE
+StreamDevice(PSTREAM Stream)
+{
+    ULONG Flow = Stream->Session->Info.Flow;
+    POWNER Owner = Stream->Session->Owner;
+    PDEVICE Device = NULL;
+
+    if (Stream->Generation == DevicesGeneration)
+        return Stream->Device;
+
+    if (!Stream->Loopback && !IsEqualGUID(&Stream->Session->Wanted, &ZeroId))
+        Device = FindDevice(Owner, &Stream->Session->Wanted);
+
+    if (!Device)
+    {
+        if (IsEqualGUID(&Stream->DeviceId, &ZeroId))
+            Device = Stream->Loopback ? Speakers : DefaultDevice(Owner, Flow);
+        else if (Stream->Follows)
+            Device = DefaultDevice(Owner, Flow);
+        else
+            Device = FindDevice(Owner, &Stream->DeviceId);
+    }
+    if (!Device && !Stream->Recording)
+        Device = DefaultDevice(Owner, AE_FLOW_RENDER);
+
+    Stream->Device = Device;
+    Stream->Generation = DevicesGeneration;
+    return Device;
+}
+
+/* Whether somebody records from a made-up device, so the mixing has to go on */
+static BOOL
+AnyRecordsMadeUp(VOID)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
+    {
+        PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
+
+        if (Stream->Running && Stream->Recording && !Stream->Loopback && StreamDevice(Stream) != Microphone)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* The real microphone is only open while its sound gets to somebody */
+static BOOL
+MicrophoneNeeded(PBOOL Monitored)
+{
+    PLIST_ENTRY Entry;
+
+    *Monitored = DeviceReaches(Microphone, Speakers);
+    if (*Monitored)
+        return TRUE;
+
+    for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
+    {
+        PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
+
+        if (Stream->Running && Stream->Recording && StreamDevice(Stream) &&
+            (StreamDevice(Stream) == Microphone || DeviceReaches(Microphone, StreamDevice(Stream))))
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 /* Whether a stream like that is running */
 static BOOL
 AnyRunning(BOOL Recording, BOOL Loopback)
@@ -341,8 +513,11 @@ AddStream(PSTREAM Stream, ULONG BufferIndex)
     PAE_RING Ring = Stream->Ring;
     PSESSION Session = Stream->Session;
     LONG64 Write = Ring->Write, Flush = Ring->Flush;
-    float Left, Right, Frame[AE_CHANNELS];
-    ULONG Count = 0, Index, i;
+    float Left, Right, Gain[AE_SURROUND], Frame[AE_CHANNELS];
+    PDEVICE Device = StreamDevice(Stream);
+    float *Out = DeviceMix(Device);
+    BOOL Around = Stream->Channels == AE_SURROUND && Device == Speakers;
+    ULONG Count = 0, Index, i, c;
 
     MemoryBarrier();
 
@@ -359,7 +534,38 @@ AddStream(PSTREAM Stream, ULONG BufferIndex)
     Right *= Session->Info.Channels[1];
 
     Index = (ULONG)((ULONG64)Stream->Position % Stream->Frames);
-    for (i = 0; i < Count; i++)
+    if (Stream->Channels == AE_SURROUND)
+    {
+        Gain[0] = Gain[4] = Gain[6] = Left;
+        Gain[1] = Gain[5] = Gain[7] = Right;
+        Gain[2] = Gain[3] = (Left + Right) * 0.5f;
+
+        for (i = 0; i < Count; i++)
+        {
+            Frame[0] = Frame[1] = 0.0f;
+            for (c = 0; c < AE_SURROUND; c++)
+            {
+                float Sample = Ring->Data[Index * AE_SURROUND + c] * Gain[c];
+
+                if (!(Sample > -8.0f && Sample < 8.0f))
+                    Sample = 0.0f;
+                if (Around)
+                    MixAround[i * AE_SURROUND + c] += Sample;
+                Frame[0] += Sample * SurroundPlain[c][0];
+                Frame[1] += Sample * SurroundPlain[c][1];
+            }
+            if (!Around)
+            {
+                /* A made-up device has two channels */
+                Out[i * 2] += Frame[0];
+                Out[i * 2 + 1] += Frame[1];
+            }
+            RaisePeak(Session->Info.Peak, Frame, 1);
+            if (++Index == Stream->Frames)
+                Index = 0;
+        }
+    }
+    else for (i = 0; i < Count; i++)
     {
         Frame[0] = Ring->Data[Index * 2] * Left;
         Frame[1] = Ring->Data[Index * 2 + 1] * Right;
@@ -368,8 +574,8 @@ AddStream(PSTREAM Stream, ULONG BufferIndex)
             Frame[0] = 0.0f;
         if (!(Frame[1] > -8.0f && Frame[1] < 8.0f))
             Frame[1] = 0.0f;
-        Mix[i * 2] += Frame[0];
-        Mix[i * 2 + 1] += Frame[1];
+        Out[i * 2] += Frame[0];
+        Out[i * 2 + 1] += Frame[1];
         RaisePeak(Session->Info.Peak, Frame, 1);
         if (++Index == Stream->Frames)
             Index = 0;
@@ -381,12 +587,23 @@ AddStream(PSTREAM Stream, ULONG BufferIndex)
     Stream->InBuffer[BufferIndex] = Count;
 }
 
+/*
+ * With several people signed in, only the programs of the one at the screen
+ * hear anything. The others would listen in on that person.
+ */
+static BOOL
+MayHear(PSTREAM Stream)
+{
+    return Stream->System || OwnerAtScreen(Stream->Owner);
+}
+
 /* Hands recorded sound to a program */
 static VOID
 FeedStream(PSTREAM Stream, const float *Data, ULONG Count)
 {
     PAE_RING Ring = Stream->Ring;
     LONG64 Used = Stream->Position - Ring->Read;
+    BOOL Hears = MayHear(Stream);
     ULONG Index, i;
 
     if (Used < 0 || Used + Count > Stream->Frames)
@@ -399,8 +616,8 @@ FeedStream(PSTREAM Stream, const float *Data, ULONG Count)
         Index = (ULONG)((ULONG64)Stream->Position % Stream->Frames);
         for (i = 0; i < Count; i++)
         {
-            Ring->Data[Index * 2] = Data[i * 2];
-            Ring->Data[Index * 2 + 1] = Data[i * 2 + 1];
+            Ring->Data[Index * 2] = Hears ? Data[i * 2] : 0.0f;
+            Ring->Data[Index * 2 + 1] = Hears ? Data[i * 2 + 1] : 0.0f;
             if (++Index == Stream->Frames)
                 Index = 0;
         }
@@ -415,14 +632,37 @@ FeedStream(PSTREAM Stream, const float *Data, ULONG Count)
         SetEvent(Stream->Event);
 }
 
+/* What a device other than the microphone has now */
+static VOID
+FeedMade(PSTREAM Stream)
+{
+    static const float Silence[PERIOD_FRAMES * AE_CHANNELS];
+    PDEVICE Device = StreamDevice(Stream);
+    const float *Data = Silence;
+
+    if (Device == Speakers)
+        Data = Mix;
+    else if (Device)
+        Data = DeviceMix(Device);
+
+    if (!Stream->Loopback)
+    {
+        LowerPeak(Stream->Session->Info.Peak);
+        RaisePeak(Stream->Session->Info.Peak, Data, PERIOD_FRAMES);
+    }
+    FeedStream(Stream, Data, PERIOD_FRAMES);
+}
+
 /* Makes the next 10 ms and tells the programs that there's room again */
 static VOID
 MixPeriod(ULONG BufferIndex, BOOL OnDevice)
 {
     PLIST_ENTRY Entry;
+    BOOL Around = FALSE;
     ULONG i;
 
-    memset(Mix, 0, sizeof(Mix));
+    DevicesClear();
+    memset(MixAround, 0, sizeof(MixAround));
 
     for (Entry = SessionList.Flink; Entry != &SessionList; Entry = Entry->Flink)
     {
@@ -444,6 +684,8 @@ MixPeriod(ULONG BufferIndex, BOOL OnDevice)
         if (Stream->Running)
         {
             AddStream(Stream, BufferIndex);
+            if (Stream->Channels == AE_SURROUND && StreamDevice(Stream) == Speakers)
+                Around = TRUE;
             if (!OnDevice)
                 Stream->InBuffer[BufferIndex] = 0;
         }
@@ -451,6 +693,17 @@ MixPeriod(ULONG BufferIndex, BOOL OnDevice)
         if (Stream->Running && Stream->Event)
             SetEvent(Stream->Event);
     }
+
+    DevicesRun();
+    memcpy(Mix, DeviceMix(Speakers), sizeof(Mix));
+
+    if (Around != PlaysAround)
+    {
+        PlaysAround = Around;
+        SetEvent(JackEvent);
+    }
+    if (Around || SurroundBusy())
+        SurroundMix(MixAround, Mix, PERIOD_FRAMES, SurroundOn && !SpeakersPlay);
 
     for (i = 0; i < RTL_NUMBER_OF(Mix); i++)
     {
@@ -465,8 +718,11 @@ MixPeriod(ULONG BufferIndex, BOOL OnDevice)
     {
         PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
 
-        if (Stream->Recording && Stream->Loopback && Stream->Running)
-            FeedStream(Stream, Mix, PERIOD_FRAMES);
+        if (Stream->Recording && Stream->Running &&
+            (Stream->Loopback || StreamDevice(Stream) != Microphone))
+        {
+            FeedMade(Stream);
+        }
     }
 }
 
@@ -537,13 +793,22 @@ OpenPlayback(VOID)
 {
     WAVEFORMATEX Format;
     MMRESULT Result;
+    UINT Device;
     ULONG i;
 
     if (!LoadWinmm())
         return FALSE;
 
     FillFormat(&Format);
-    Result = Mm.waveOutOpen(&hWaveOut, WAVE_MAPPER, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    Device = PickDevice(FALSE, WAVE_MAPPER);
+    Result = Mm.waveOutOpen(&hWaveOut, Device, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    if (Result != MMSYSERR_NOERROR && Device != WAVE_MAPPER)
+    {
+        Device = WAVE_MAPPER;
+        Result = Mm.waveOutOpen(&hWaveOut, Device, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    }
+    UsbPlays = Device != WAVE_MAPPER;
+    SetEvent(JackEvent);
     if (Result != MMSYSERR_NOERROR)
     {
         DPRINT("The device can't play now (%u)\n", Result);
@@ -616,6 +881,7 @@ CloseRecording(VOID)
     }
     Mm.waveInClose(hWaveIn);
     hWaveIn = NULL;
+    DevicesForget();
 }
 
 static BOOL
@@ -629,7 +895,9 @@ OpenRecording(VOID)
         return FALSE;
 
     FillFormat(&Format);
-    Result = Mm.waveInOpen(&hWaveIn, WAVE_MAPPER, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    Result = Mm.waveInOpen(&hWaveIn, PickDevice(TRUE, WAVE_MAPPER), &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    if (Result != MMSYSERR_NOERROR)
+        Result = Mm.waveInOpen(&hWaveIn, WAVE_MAPPER, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
     if (Result != MMSYSERR_NOERROR)
     {
         DPRINT("The device can't record now (%u)\n", Result);
@@ -673,6 +941,7 @@ ContinueRecording(VOID)
         Count = min(Header->dwBytesRecorded, sizeof(RecordBuffers[0].Data)) / (AE_CHANNELS * sizeof(SHORT));
         for (i = 0; i < Count * AE_CHANNELS; i++)
             Data[i] = RecordBuffers[NextRecordBuffer].Data[i] / 32768.0f;
+        DevicesHear(Data, Count);
         LowerPeak(DevicePeak[AE_FLOW_CAPTURE]);
         RaisePeak(DevicePeak[AE_FLOW_CAPTURE], Data, Count);
 
@@ -680,7 +949,8 @@ ContinueRecording(VOID)
         {
             PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
 
-            if (Count && Stream->Recording && !Stream->Loopback && Stream->Running)
+            if (Count && Stream->Recording && !Stream->Loopback && Stream->Running &&
+                StreamDevice(Stream) == Microphone)
             {
                 memcpy(Stream->Session->Info.Peak, DevicePeak[AE_FLOW_CAPTURE], sizeof(DevicePeak[0]));
                 FeedStream(Stream, Data, Count);
@@ -705,7 +975,7 @@ EngineThread(PVOID Parameter)
     ULONG LastPlay = 0, LastRecord = 0, LastPlayTry = 0, LastRecordTry = 0, Now, Wait;
     LONG64 ClockStart = 0, ClockPeriods = 0;
     LARGE_INTEGER Counter;
-    BOOL Playing, Recording, Listening, ClockRuns = FALSE;
+    BOOL Playing, Recording, Listening, Monitored, ClockRuns = FALSE;
 
     UNREFERENCED_PARAMETER(Parameter);
 
@@ -716,9 +986,25 @@ EngineThread(PVOID Parameter)
         EnterCriticalSection(&EngineLock);
 
         Now = GetTickCount();
+
+        if (DevicesChanged && (LONG)(Now - ChangeTime) >= CHANGE_WAIT_MS)
+        {
+            /* Let go of the device and look at all of them again */
+            DevicesChanged = FALSE;
+            if (hWaveOut)
+                ClosePlayback();
+            if (hWaveIn)
+                CloseRecording();
+            if (hWinmm)
+                Mm.waveOutMessage((HWAVEOUT)(UINT_PTR)WAVE_MAPPER, AE_WINMM_LOOK_AGAIN, 0, 0);
+            LastPlayTry = LastRecordTry = Now - RETRY_MS;
+        }
+
         Playing = AnyRunning(FALSE, FALSE);
-        Recording = AnyRunning(TRUE, FALSE);
-        Listening = AnyRunning(TRUE, TRUE);
+        Recording = MicrophoneNeeded(&Monitored);
+        Listening = AnyRunning(TRUE, TRUE) || AnyRecordsMadeUp();
+        if (Monitored)
+            Playing = TRUE;     /* The user wants to hear the microphone */
 
         if (Playing)
             LastPlay = Now;
@@ -776,7 +1062,7 @@ EngineThread(PVOID Parameter)
 
         if (ClockRuns)
             Wait = 5;
-        else if (hWaveOut || hWaveIn)
+        else if (hWaveOut || hWaveIn || DevicesChanged)
             Wait = 100;
         else if (Playing || Recording)
             Wait = RETRY_MS;
@@ -812,11 +1098,61 @@ TransferAll(HANDLE Pipe, PVOID Buffer, ULONG Length, BOOL Write)
     return TRUE;
 }
 
+static BOOL
+IdentifyCaller(HANDLE Token, PCALLER Caller)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    union
+    {
+        TOKEN_USER User;
+        TOKEN_MANDATORY_LABEL Label;
+        UCHAR Bytes[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } Info;
+    PSID Interactive;
+    PWSTR Sid;
+    ULONG Length;
+
+    memset(Caller, 0, sizeof(*Caller));
+    if (!GetTokenInformation(Token, TokenUser, &Info, sizeof(Info), &Length) ||
+        !ConvertSidToStringSidW(Info.User.User.Sid, &Sid))
+    {
+        return FALSE;
+    }
+    lstrcpynW(Caller->User, Sid, RTL_NUMBER_OF(Caller->User));
+    Caller->System = !wcscmp(Sid, L"S-1-5-18");
+    LocalFree(Sid);
+
+    Caller->Person = Caller->System;
+    if (!Caller->System &&
+        AllocateAndInitializeSid(&NtAuthority, 1, SECURITY_INTERACTIVE_RID, 0, 0, 0, 0, 0, 0, 0, &Interactive))
+    {
+        if (!CheckTokenMembership(Token, Interactive, &Caller->Person))
+            Caller->Person = FALSE;
+        FreeSid(Interactive);
+    }
+
+    Caller->Sandboxed = IsTokenRestricted(Token);
+    if (GetTokenInformation(Token, TokenIntegrityLevel, &Info, sizeof(Info), &Length) &&
+        *GetSidSubAuthority(Info.Label.Label.Sid, 0) < SECURITY_MANDATORY_MEDIUM_RID)
+    {
+        Caller->Sandboxed = TRUE;
+    }
+
+    EnterCriticalSection(&EngineLock);
+    Caller->Owner = GetOwner(Caller->User);
+    if (Caller->Owner && Caller->Person)
+        OwnerSeen(Caller->Owner);
+    LeaveCriticalSection(&EngineLock);
+    SetEvent(SaveEvent);        /* That thread also looks who signs out */
+    return Caller->Owner != NULL;
+}
+
 /* Opened with the rights of the program, so it can't name someone else's */
 static HANDLE
-OpenClient(HANDLE Pipe, ULONG Pid)
+OpenClient(HANDLE Pipe, ULONG Pid, PCALLER Caller)
 {
-    HANDLE Process;
+    HANDLE Process, Token;
+    BOOL Known = FALSE;
 
     if (!ImpersonateNamedPipeClient(Pipe))
     {
@@ -824,10 +1160,23 @@ OpenClient(HANDLE Pipe, ULONG Pid)
         return NULL;
     }
     Process = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_INFORMATION | SYNCHRONIZE, FALSE, Pid);
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token))
+        Token = NULL;
     if (!RevertToSelf())
     {
         /* Never go on with the wrong rights */
         ExitProcess(1);
+    }
+
+    if (Token)
+    {
+        Known = IdentifyCaller(Token, Caller);
+        CloseHandle(Token);
+    }
+    if (!Known && Process)
+    {
+        CloseHandle(Process);
+        Process = NULL;
     }
     return Process;
 }
@@ -847,7 +1196,7 @@ DoHello(const AE_REQUEST *Request, PAE_REPLY Reply)
     {
         WAVEINCAPSW Caps;
 
-        Result = Mm.waveInGetNumDevs() ? Mm.waveInGetDevCapsW(0, &Caps, sizeof(Caps)) : MMSYSERR_NODRIVER;
+        Result = Mm.waveInGetNumDevs() ? Mm.waveInGetDevCapsW(PickDevice(TRUE, 0), &Caps, sizeof(Caps)) : MMSYSERR_NODRIVER;
         if (Result == MMSYSERR_NOERROR)
             lstrcpynW(Reply->Session.Name, Caps.szPname, AE_NAME_LENGTH);
     }
@@ -855,7 +1204,7 @@ DoHello(const AE_REQUEST *Request, PAE_REPLY Reply)
     {
         WAVEOUTCAPSW Caps;
 
-        Result = Mm.waveOutGetNumDevs() ? Mm.waveOutGetDevCapsW(0, &Caps, sizeof(Caps)) : MMSYSERR_NODRIVER;
+        Result = Mm.waveOutGetNumDevs() ? Mm.waveOutGetDevCapsW(PickDevice(FALSE, 0), &Caps, sizeof(Caps)) : MMSYSERR_NODRIVER;
         if (Result == MMSYSERR_NOERROR)
             lstrcpynW(Reply->Session.Name, Caps.szPname, AE_NAME_LENGTH);
     }
@@ -866,14 +1215,25 @@ DoHello(const AE_REQUEST *Request, PAE_REPLY Reply)
 }
 
 static PSTREAM
-OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid)
+OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid, const GUID *DeviceId,
+           const CALLER *Caller)
 {
     PSTREAM Stream;
     HANDLE Section, Theirs;
 
-    if (!Request->Frames || Request->Frames > MAX_RING_FRAMES)
+    if (!Request->Frames || Request->Frames > MAX_RING_FRAMES ||
+        (Request->Channels != AE_CHANNELS &&
+         (Request->Channels != AE_SURROUND || Request->Loopback ||
+          Request->Session.Flow == AE_FLOW_CAPTURE)))
     {
         Reply->Status = E_INVALIDARG;
+        return NULL;
+    }
+
+    /* Services and visitors have no business with the microphone */
+    if ((Request->Loopback || Request->Session.Flow == AE_FLOW_CAPTURE) && !Caller->Person)
+    {
+        Reply->Status = E_ACCESSDENIED;
         return NULL;
     }
 
@@ -884,7 +1244,7 @@ OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid
         return NULL;
 
     Section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
-                                 (ULONG)AE_RING_SIZE(Request->Frames), NULL);
+                                 (ULONG)AE_RING_SIZE(Request->Frames, Request->Channels), NULL);
     if (Section)
         Stream->Ring = MapViewOfFile(Section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
     if (!Stream->Ring ||
@@ -901,13 +1261,21 @@ OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid
     CloseHandle(Section);
 
     Stream->Frames = Request->Frames;
+    Stream->Channels = Request->Channels;
     Stream->Loopback = Request->Loopback != 0;
     Stream->Recording = Stream->Loopback || Request->Session.Flow == AE_FLOW_CAPTURE;
 
+    Stream->System = Caller->System;
+    Stream->Owner = Caller->Owner;
+
     EnterCriticalSection(&EngineLock);
-    Stream->Session = GetSession(&Request->Session, Process, Pid);
+    Stream->Session = GetSession(&Request->Session, Process, Pid, Caller);
     if (Stream->Session)
     {
+        PDEVICE Device = FindDevice(Caller->Owner, DeviceId);
+
+        Stream->DeviceId = *DeviceId;
+        Stream->Follows = Device && !Stream->Loopback && Device == DefaultDevice(Caller->Owner, Request->Session.Flow);
         Stream->Session->Streams++;
         InsertTailList(&StreamList, &Stream->Entry);
     }
@@ -965,7 +1333,8 @@ StartStream(PSTREAM Stream, const AE_REQUEST *Request, HANDLE Process)
 }
 
 static VOID
-DoSession(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, HANDLE Process, ULONG Pid)
+DoSession(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, HANDLE Process, ULONG Pid,
+          const CALLER *Caller)
 {
     PSESSION Session = NULL;
     PPROGRAM Program = NULL;
@@ -981,14 +1350,14 @@ DoSession(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, HANDLE Proces
         for (Entry = SessionList.Flink; Entry != &SessionList; Entry = Entry->Flink)
         {
             Session = CONTAINING_RECORD(Entry, SESSION, Entry);
-            if (Session->Info.Flow == Request->Session.Flow && Index++ == Request->Index)
+            if (Session->Info.Flow == Request->Session.Flow && MayTouch(Caller, Session) && Index++ == Request->Index)
                 break;
             Session = NULL;
         }
     }
     else
     {
-        Session = GetSession(&Request->Session, Process, Pid);
+        Session = GetSession(&Request->Session, Process, Pid, Caller);
     }
 
     if (Session)
@@ -1044,6 +1413,275 @@ DoPeak(const AE_REQUEST *Request, PAE_REPLY Reply)
     Reply->Status = S_OK;
 }
 
+/* Kept for the whole PC. This service may write there, whoever asked. */
+static VOID
+DoSetSurround(const AE_REQUEST *Request, PAE_REPLY Reply)
+{
+    ULONG Value = Request->Index != 0;
+    HKEY Key;
+
+    SurroundOn = Value;
+    SetEvent(JackEvent);
+
+    Reply->Status = HRESULT_FROM_WIN32(RegCreateKeyExW(HKEY_LOCAL_MACHINE, SoundKey, 0, NULL, 0,
+                                                       KEY_SET_VALUE, NULL, &Key, NULL));
+    if (Reply->Status != S_OK)
+        return;
+    Reply->Status = HRESULT_FROM_WIN32(RegSetValueExW(Key, SurroundValue, 0, REG_DWORD,
+                                                      (PBYTE)&Value, sizeof(Value)));
+    RegCloseKey(Key);
+}
+
+static VOID
+LoadSurround(VOID)
+{
+    ULONG Value, Type, Size = sizeof(Value);
+    HKEY Key;
+
+    if (!SurroundInit())
+        DPRINT1("The table for surround sound is missing\n");
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, SoundKey, 0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS)
+        return;
+    if (RegQueryValueExW(Key, SurroundValue, NULL, &Type, (PBYTE)&Value, &Size) == ERROR_SUCCESS &&
+        Type == REG_DWORD && Size == sizeof(Value))
+    {
+        SurroundOn = Value != 0;
+    }
+    RegCloseKey(Key);
+}
+
+/* What's made for two ears sounds hollow from speakers. So while surround is
+   in use, look what's plugged in. */
+static DWORD WINAPI
+JackThread(PVOID Parameter)
+{
+    UNREFERENCED_PARAMETER(Parameter);
+
+    for (;;)
+    {
+        WaitForSingleObject(JackEvent, SurroundOn && PlaysAround ? JACK_CHECK_MS : INFINITE);
+        if (SurroundOn)
+            SpeakersPlay = BuiltInSpeakersPlay(UsbPlays);
+    }
+    return 0;
+}
+
+/* THE MADE-UP DEVICES ********************************************************/
+
+static PSESSION
+NextSession(const CALLER *Caller, ULONG Index)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = SessionList.Flink; Entry != &SessionList; Entry = Entry->Flink)
+    {
+        PSESSION Session = CONTAINING_RECORD(Entry, SESSION, Entry);
+
+        /* Not the system's own: a mixer can't move those */
+        if (Session->Owner == Caller->Owner && !Index--)
+            return Session;
+    }
+    return NULL;
+}
+
+static VOID
+GetPlayer(PSESSION Session, PAE_PLAYER_INFO Info)
+{
+    PDEVICE Device = DefaultDevice(Session->Owner, Session->Info.Flow);
+    PLIST_ENTRY Entry;
+
+    for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
+    {
+        PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
+
+        /* A program that records what another device plays is told by that device */
+        if (Stream->Session == Session && (!Stream->Loopback || Session->Info.Flow == AE_FLOW_CAPTURE))
+        {
+            Device = StreamDevice(Stream);
+            if (Stream->Running)
+                break;
+        }
+    }
+
+    Info->Guid = Session->Info.Guid;
+    Info->Pid = Session->Info.Pid;
+    Info->Flow = Session->Info.Flow;
+    Info->Active = IsSessionActive(Session);
+    Info->Mute = Session->Info.Mute;
+    Info->Volume = Session->Info.Volume;
+    if (Info->Active)
+        memcpy(Info->Peak, Session->Info.Peak, sizeof(Info->Peak));
+    Info->Device = Device ? *DeviceId(Device) : ZeroId;
+    Info->Wanted = Session->Wanted;
+}
+
+static VOID
+DoDevices(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, GUID *ConnectionDevice,
+          const CALLER *Caller)
+{
+    static const HRESULT NotFound = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    POWNER Owner = Caller->Owner;
+    AE_SESSION_INFO Key;
+    PPROGRAM Program = NULL;
+    PSESSION Session;
+    PDEVICE Device;
+
+    EnterCriticalSection(&EngineLock);
+
+    switch (Request->Op)
+    {
+        case AeUseDevice:
+            Reply->Status = S_OK;
+            if (!IsEqualGUID(&Request->Device.Id, &ZeroId) && !FindDevice(Owner, &Request->Device.Id))
+                Reply->Status = NotFound;
+            else
+                *ConnectionDevice = Request->Device.Id;
+            break;
+
+        case AeGetDevice:
+        case AeEnumDevice:
+            Device = Request->Op == AeGetDevice ? FindDevice(Owner, &Request->Device.Id) : NextDevice(Owner, Request->Index);
+            Reply->Status = Device ? S_OK : NotFound;
+            Reply->Section = DevicesGeneration;
+            if (!Device)
+                break;
+            GetDevice(Owner, Device, &Reply->Device);
+            if (Device == Speakers || Device == Microphone)
+            {
+                /* After surround, and also while nothing is mixed */
+                memcpy(Reply->Device.Peak, DevicePeak[Device == Microphone ? AE_FLOW_CAPTURE : AE_FLOW_RENDER],
+                       sizeof(Reply->Device.Peak));
+            }
+            break;
+
+        case AeSetDevice:
+            Reply->Status = SetDevice(Owner, &Request->Device, Request->Fields);
+            break;
+
+        case AeDeleteDevice:
+            Reply->Status = DeleteDevice(Owner, &Request->Device.Id);
+            break;
+
+        case AeSetDefault:
+            Reply->Status = Request->Index <= AE_FLOW_CAPTURE ?
+                            SetDefaultDevice(Owner, &Request->Device.Id, Request->Index) : E_INVALIDARG;
+            break;
+
+        case AeEnumRoute:
+            Reply->Status = GetRoute(Owner, Request->Index, &Reply->Route);
+            break;
+
+        case AeSetRoute:
+            Reply->Status = SetRoute(Owner, &Request->Route);
+            break;
+
+        case AeDeleteRoute:
+            Reply->Status = DeleteRoute(Owner, &Request->Route);
+            break;
+
+        case AeEnumPlayer:
+            if (!Request->Index)
+                PurgeSessions();
+            Session = NextSession(Caller, Request->Index);
+            Reply->Status = Session ? S_OK : NotFound;
+            if (Session)
+                GetPlayer(Session, &Reply->Player);
+            break;
+
+        case AeSetPlayer:
+            Key.Guid = Request->Player.Guid;
+            Key.Pid = Request->Player.Pid;
+            Key.Flow = Request->Player.Flow;
+            Session = FindSession(&Key);
+            if (Session && Session->Owner != Owner)
+                Session = NULL;
+            Device = FindDevice(Owner, &Request->Player.Wanted);
+            Reply->Status = Session ? S_OK : NotFound;
+            if (!Session)
+                break;
+            if (!IsEqualGUID(&Request->Player.Wanted, &ZeroId) &&
+                (!Device || (Key.Flow == AE_FLOW_CAPTURE ? Device == Speakers : Device == Microphone)))
+            {
+                Reply->Status = E_INVALIDARG;
+                break;
+            }
+            Session->Wanted = Request->Player.Wanted;
+            DevicesGeneration++;
+            Program = malloc(sizeof(*Program));
+            if (Program)
+                *Program = Session->Program;
+            break;
+    }
+
+    LeaveCriticalSection(&EngineLock);
+
+    /* A new way for the microphone, for example. Mixer programs ask all the time, that's no reason to wake up. */
+    if (Request->Op != AeGetDevice && Request->Op != AeEnumDevice &&
+        Request->Op != AeEnumRoute && Request->Op != AeEnumPlayer)
+    {
+        SetEvent(EngineEvent);
+    }
+    if (DevicesUnsaved)
+        SetEvent(SaveEvent);
+
+    if (Program)
+    {
+        if (ImpersonateNamedPipeClient(Pipe))
+        {
+            RememberDevice(Program, Request->Player.Flow == AE_FLOW_CAPTURE, &Request->Player.Wanted);
+            if (!RevertToSelf())
+                ExitProcess(1);
+        }
+        free(Program);
+    }
+}
+
+/* A fader that moves makes many changes, so wait until it rests */
+static DWORD WINAPI
+SaveThread(PVOID Parameter)
+{
+    BOOL Look = FALSE;
+
+    UNREFERENCED_PARAMETER(Parameter);
+
+    for (;;)
+    {
+        WaitForSingleObject(SaveEvent, Look ? LOOK_MS : INFINITE);
+        Sleep(1000);
+        Look = OwnersCheck(&EngineLock);
+        if (DevicesUnsaved)
+            DevicesSave(&EngineLock);
+    }
+    return 0;
+}
+
+/*
+ * Playing and recording is for all programs of a person. Changing how the sound
+ * goes, or what other programs do, isn't for one that was locked in a sandbox,
+ * nor for services and visitors.
+ */
+static BOOL
+MayAsk(const CALLER *Caller, const AE_REQUEST *Request, ULONG Pid)
+{
+    switch (Request->Op)
+    {
+        case AeSetSession:
+            return !Request->Session.Pid || Request->Session.Pid == Pid ||
+                   (Caller->Person && !Caller->Sandboxed);
+
+        case AeSetSurround:
+        case AeSetDevice:
+        case AeDeleteDevice:
+        case AeSetDefault:
+        case AeSetRoute:
+        case AeDeleteRoute:
+        case AeSetPlayer:
+            return Caller->Person && !Caller->Sandboxed;
+    }
+    return TRUE;
+}
+
 static DWORD WINAPI
 ConnectionThread(PVOID Parameter)
 {
@@ -1052,6 +1690,8 @@ ConnectionThread(PVOID Parameter)
     AE_REQUEST Request;
     AE_REPLY Reply;
     ULONG Pid = 0;
+    GUID DeviceId = ZeroId;
+    CALLER Caller;
 
     while (TransferAll(Pipe, &Request, sizeof(Request), FALSE))
     {
@@ -1059,7 +1699,7 @@ ConnectionThread(PVOID Parameter)
         {
             /* The first request says who it is */
             Pid = Request.Index;
-            Process = OpenClient(Pipe, Pid);
+            Process = OpenClient(Pipe, Pid, &Caller);
             if (!Process)
                 break;
             if (Request.Op != AeHello)
@@ -1069,12 +1709,22 @@ ConnectionThread(PVOID Parameter)
         memset(&Reply, 0, sizeof(Reply));
         Reply.Rate = ENGINE_RATE;
         Reply.PeriodFrames = PERIOD_FRAMES;
+        Reply.Surround = SurroundOn;
         Reply.Status = E_INVALIDARG;
-        if (!Request.Session.Pid)
-            Request.Session.Pid = Pid;
 
-        if (Request.Version == AE_VERSION && Request.Session.Flow <= AE_FLOW_CAPTURE)
+        if (Request.Version == AE_VERSION && !MayAsk(&Caller, &Request, Pid))
         {
+            Reply.Status = E_ACCESSDENIED;
+        }
+        else if (Request.Version == AE_VERSION && Request.Op >= AeUseDevice)
+        {
+            DoDevices(&Request, &Reply, Pipe, &DeviceId, &Caller);
+        }
+        else if (Request.Version == AE_VERSION && Request.Session.Flow <= AE_FLOW_CAPTURE)
+        {
+            if (!Request.Session.Pid)
+                Request.Session.Pid = Pid;
+
             switch (Request.Op)
             {
                 case AeHello:
@@ -1085,7 +1735,7 @@ ConnectionThread(PVOID Parameter)
                     if (!Stream)
                     {
                         Request.Session.Pid = Pid;
-                        Stream = OpenStream(&Request, &Reply, Process, Pid);
+                        Stream = OpenStream(&Request, &Reply, Process, Pid, &DeviceId, &Caller);
                     }
                     break;
 
@@ -1107,11 +1757,16 @@ ConnectionThread(PVOID Parameter)
                 case AeGetSession:
                 case AeSetSession:
                 case AeEnumSession:
-                    DoSession(&Request, &Reply, Pipe, Process, Pid);
+                    DoSession(&Request, &Reply, Pipe, Process, Pid, &Caller);
                     break;
 
                 case AeGetPeak:
                     DoPeak(&Request, &Reply);
+                    break;
+
+                case AeSetSurround:
+                    DoSetSurround(&Request, &Reply);
+                    Reply.Surround = SurroundOn;
                     break;
             }
         }
@@ -1139,9 +1794,11 @@ ListenThread(PVOID Parameter)
 
     UNREFERENCED_PARAMETER(Parameter);
 
-    /* Everyone may connect, only we may offer the pipe (no FILE_CREATE_PIPE_INSTANCE) */
+    /* Everyone on this PC may connect, but nobody from another one (NU) or without a name
+       (AN). Only we may offer the pipe (no FILE_CREATE_PIPE_INSTANCE), and mmdevapi looks
+       that it really is ours (O:SY). */
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"D:(A;;GA;;;SY)(A;;0x12019b;;;WD)", SDDL_REVISION_1,
+            L"O:SYD:(D;;FA;;;NU)(D;;FA;;;AN)(A;;FA;;;SY)(A;;0x12019b;;;WD)", SDDL_REVISION_1,
             &Attributes.lpSecurityDescriptor, NULL))
     {
         DPRINT1("No security descriptor for the audio engine (%lu)\n", GetLastError());
@@ -1183,6 +1840,16 @@ ListenThread(PVOID Parameter)
     }
 }
 
+/* A sound device came or went (pnp.c) */
+VOID
+AudioDevicesChanged(VOID)
+{
+    ChangeTime = GetTickCount();
+    DevicesChanged = TRUE;
+    if (EngineEvent)
+        SetEvent(EngineEvent);
+}
+
 BOOL
 StartAudioEngine(VOID)
 {
@@ -1194,8 +1861,30 @@ StartAudioEngine(VOID)
     QueryPerformanceFrequency(&Frequency);
 
     EngineEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!EngineEvent)
+    JackEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!EngineEvent || !JackEvent)
         return FALSE;
+
+    SaveEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!SaveEvent)
+        return FALSE;
+    LoadSurround();
+    DevicesInit();
+
+    Thread = CreateThread(NULL, 0, JackThread, NULL, 0, NULL);
+    if (!Thread)
+        return FALSE;
+    CloseHandle(Thread);
+
+    Thread = CreateThread(NULL, 0, SaveThread, NULL, 0, NULL);
+    if (!Thread)
+        return FALSE;
+    CloseHandle(Thread);
+
+    Thread = CreateThread(NULL, 0, SeatThread, &EngineLock, 0, NULL);
+    if (!Thread)
+        return FALSE;
+    CloseHandle(Thread);
 
     Thread = CreateThread(NULL, 0, EngineThread, NULL, 0, NULL);
     if (!Thread)

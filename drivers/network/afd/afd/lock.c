@@ -20,12 +20,25 @@ PVOID GetLockedData(PIRP Irp, PIO_STACK_LOCATION IrpSp)
     return Irp->Tail.Overlay.DriverContext[0];
 }
 
-/* Lock a method_neither request so it'll be available from DISPATCH_LEVEL */
+/* Lock a method_neither request so it'll be available from DISPATCH_LEVEL.
+ *
+ * dev-nt6-1: ReactOS's MmProbeAndLockPages raises STATUS_ACCESS_VIOLATION
+ * even on valid user-mode stack pointers. Instead of locking the user
+ * pages, allocate a kernel pool copy and SEH-copy from user space. This
+ * is what real Windows does for small METHOD_NEITHER buffers and
+ * matches the contract: GetLockedData returns DriverContext[0] (the
+ * kernel pool copy), and UnlockRequest writes back via DriverContext[1]
+ * which now stores the original user pointer for the SEH writeback.
+ * MdlAddress is built from the kernel pool buffer so MmGetMdlByteCount
+ * still works for downstream consumers. */
 PVOID LockRequest( PIRP Irp,
                    PIO_STACK_LOCATION IrpSp,
                    BOOLEAN Output,
                    KPROCESSOR_MODE *LockMode) {
-    BOOLEAN LockFailed = FALSE;
+    PVOID  UserBuffer;
+    ULONG  BufferLength;
+    PVOID  KernelBuffer;
+    NTSTATUS CopyStatus = STATUS_SUCCESS;
 
     ASSERT(!Irp->MdlAddress);
 
@@ -35,139 +48,113 @@ PVOID LockRequest( PIRP Irp,
         case IRP_MJ_INTERNAL_DEVICE_CONTROL:
             ASSERT(IrpSp->Parameters.DeviceIoControl.Type3InputBuffer);
             ASSERT(IrpSp->Parameters.DeviceIoControl.InputBufferLength);
+            UserBuffer   = IrpSp->Parameters.DeviceIoControl.Type3InputBuffer;
+            BufferLength = IrpSp->Parameters.DeviceIoControl.InputBufferLength;
 
-
-            Irp->MdlAddress =
-            IoAllocateMdl( IrpSp->Parameters.DeviceIoControl.Type3InputBuffer,
-                          IrpSp->Parameters.DeviceIoControl.InputBufferLength,
-                          FALSE,
-                          FALSE,
-                          NULL );
-            if( Irp->MdlAddress ) {
-                _SEH2_TRY {
-                    MmProbeAndLockPages( Irp->MdlAddress, Irp->RequestorMode, IoModifyAccess );
-                } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
-                    LockFailed = TRUE;
-                } _SEH2_END;
-
-                if( LockFailed ) {
-                    AFD_DbgPrint(MIN_TRACE,("Failed to lock pages\n"));
-                    IoFreeMdl( Irp->MdlAddress );
-                    Irp->MdlAddress = NULL;
-                    return NULL;
-                }
-
-                /* The mapped address goes in index 1 */
-                Irp->Tail.Overlay.DriverContext[1] = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
-                if (!Irp->Tail.Overlay.DriverContext[1])
-                {
-                    AFD_DbgPrint(MIN_TRACE,("Failed to get mapped address\n"));
-                    MmUnlockPages(Irp->MdlAddress);
-                    IoFreeMdl( Irp->MdlAddress );
-                    Irp->MdlAddress = NULL;
-                    return NULL;
-                }
-
-                /* The allocated address goes in index 0 */
-                Irp->Tail.Overlay.DriverContext[0] = ExAllocatePoolWithTag(NonPagedPool,
-                                                                           MmGetMdlByteCount(Irp->MdlAddress),
-                                                                           TAG_AFD_DATA_BUFFER);
-
-                if (!Irp->Tail.Overlay.DriverContext[0])
-                {
-                    AFD_DbgPrint(MIN_TRACE,("Failed to allocate memory\n"));
-                    MmUnlockPages(Irp->MdlAddress);
-                    IoFreeMdl( Irp->MdlAddress );
-                    Irp->MdlAddress = NULL;
-                    return NULL;
-                }
-
-                RtlCopyMemory(Irp->Tail.Overlay.DriverContext[0],
-                              Irp->Tail.Overlay.DriverContext[1],
-                              MmGetMdlByteCount(Irp->MdlAddress));
-
-                /* If we don't want a copy back, we zero the mapped address pointer */
-                if (!Output)
-                {
-                    Irp->Tail.Overlay.DriverContext[1] = NULL;
-                }
-
-                /* We're using a user-mode buffer directly */
-                if (LockMode != NULL)
-                {
-                    *LockMode = UserMode;
-                }
+            /* Allocate the kernel pool copy. */
+            KernelBuffer = ExAllocatePoolWithTag(NonPagedPool, BufferLength,
+                                                 TAG_AFD_DATA_BUFFER);
+            if (KernelBuffer == NULL)
+            {
+                AFD_DbgPrint(MIN_TRACE,("Failed to allocate kernel buffer\n"));
+                return NULL;
             }
-            else return NULL;
+
+            /* SEH-guarded copy from user space - bypasses ReactOS's
+             * broken MmProbeAndLockPages. */
+            _SEH2_TRY {
+                RtlCopyMemory(KernelBuffer, UserBuffer, BufferLength);
+            } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
+                CopyStatus = _SEH2_GetExceptionCode();
+            } _SEH2_END;
+
+            if (!NT_SUCCESS(CopyStatus))
+            {
+                AFD_DbgPrint(MIN_TRACE,("SEH-copy from user buffer failed 0x%08lx\n",
+                                        (ULONG)CopyStatus));
+                ExFreePoolWithTag(KernelBuffer, TAG_AFD_DATA_BUFFER);
+                return NULL;
+            }
+
+            /* Build a fake MDL wrapping the kernel pool buffer so the
+             * downstream code that calls MmGetMdlByteCount(Irp->MdlAddress)
+             * still gets the right answer. The MDL describes nonpaged
+             * pool, so MmBuildMdlForNonPagedPool fills out the PFN array
+             * without needing to lock anything. */
+            Irp->MdlAddress = IoAllocateMdl(KernelBuffer, BufferLength,
+                                            FALSE, FALSE, NULL);
+            if (Irp->MdlAddress == NULL)
+            {
+                AFD_DbgPrint(MIN_TRACE,("Failed to allocate MDL wrapper\n"));
+                ExFreePoolWithTag(KernelBuffer, TAG_AFD_DATA_BUFFER);
+                return NULL;
+            }
+            MmBuildMdlForNonPagedPool(Irp->MdlAddress);
+
+            /* DriverContext[0] = the working kernel buffer.
+             * DriverContext[1] = original user buffer if writeback needed,
+             *                    NULL otherwise.
+             * DriverContext[2] = originating PEPROCESS (for KeStackAttachProcess
+             *                    in UnlockRequest, since IRP completion may
+             *                    fire from a TDI worker thread that is not
+             *                    in the requestor's address space). */
+            Irp->Tail.Overlay.DriverContext[0] = KernelBuffer;
+            Irp->Tail.Overlay.DriverContext[1] = Output ? UserBuffer : NULL;
+            Irp->Tail.Overlay.DriverContext[2] = (Output && UserBuffer) ?
+                                                 PsGetCurrentProcess() : NULL;
+
+            if (LockMode != NULL)
+                *LockMode = UserMode;
             break;
 
         case IRP_MJ_READ:
         case IRP_MJ_WRITE:
+        {
+            PAFD_RECV_INFO AfdInfo;
+
             ASSERT(Irp->UserBuffer);
 
-            Irp->MdlAddress =
-            IoAllocateMdl(Irp->UserBuffer,
-                          (IrpSp->MajorFunction == IRP_MJ_READ) ?
-                                IrpSp->Parameters.Read.Length : IrpSp->Parameters.Write.Length,
-                          FALSE,
-                          FALSE,
-                          NULL );
-            if( Irp->MdlAddress ) {
-                PAFD_RECV_INFO AfdInfo;
+            UserBuffer   = Irp->UserBuffer;
+            BufferLength = (IrpSp->MajorFunction == IRP_MJ_READ)
+                ? IrpSp->Parameters.Read.Length
+                : IrpSp->Parameters.Write.Length;
 
-                _SEH2_TRY {
-                    MmProbeAndLockPages( Irp->MdlAddress, Irp->RequestorMode, IoModifyAccess );
-                } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
-                    LockFailed = TRUE;
-                } _SEH2_END;
-
-                if( LockFailed ) {
-                    AFD_DbgPrint(MIN_TRACE,("Failed to lock pages\n"));
-                    IoFreeMdl( Irp->MdlAddress );
-                    Irp->MdlAddress = NULL;
-                    return NULL;
-                }
-
-                /* We need to create the info struct that AFD expects for all send/recv requests */
-                AfdInfo = ExAllocatePoolWithTag(NonPagedPool,
-                                                sizeof(AFD_RECV_INFO) + sizeof(AFD_WSABUF),
-                                                TAG_AFD_DATA_BUFFER);
-
-                if (!AfdInfo)
-                {
-                    AFD_DbgPrint(MIN_TRACE,("Failed to allocate memory\n"));
-                    MmUnlockPages(Irp->MdlAddress);
-                    IoFreeMdl( Irp->MdlAddress );
-                    Irp->MdlAddress = NULL;
-                    return NULL;
-                }
-
-                /* We'll append the buffer array to this struct */
-                AfdInfo->BufferArray = (PAFD_WSABUF)(AfdInfo + 1);
-                AfdInfo->BufferCount = 1;
-
-                /* Setup the default flags values */
-                AfdInfo->AfdFlags = 0;
-                AfdInfo->TdiFlags = 0;
-
-                /* Now build the buffer array */
-                AfdInfo->BufferArray[0].buf = MmGetSystemAddressForMdl(Irp->MdlAddress);
-                AfdInfo->BufferArray[0].len = MmGetMdlByteCount(Irp->MdlAddress);
-
-                /* Store the struct where AFD expects */
-                Irp->Tail.Overlay.DriverContext[0] = AfdInfo;
-
-                /* Don't copy anything out */
-                Irp->Tail.Overlay.DriverContext[1] = NULL;
-
-                /* We're using a placeholder buffer that we allocated */
-                if (LockMode != NULL)
-                {
-                    *LockMode = KernelMode;
-                }
+            /* AFD expects an AFD_RECV_INFO struct describing the read/write
+             * buffer. LockBuffers owns the actual data staging buffers, so
+             * this descriptor must keep the original user pointer. */
+            AfdInfo = ExAllocatePoolWithTag(NonPagedPool,
+                                            sizeof(AFD_RECV_INFO) + sizeof(AFD_WSABUF),
+                                            TAG_AFD_DATA_BUFFER);
+            if (!AfdInfo)
+            {
+                return NULL;
             }
-            else return NULL;
+
+            AfdInfo->BufferArray = (PAFD_WSABUF)(AfdInfo + 1);
+            AfdInfo->BufferCount = 1;
+            AfdInfo->AfdFlags    = 0;
+            AfdInfo->TdiFlags    = 0;
+            AfdInfo->BufferArray[0].buf = (PCHAR)UserBuffer;
+            AfdInfo->BufferArray[0].len = BufferLength;
+
+            Irp->MdlAddress = IoAllocateMdl(AfdInfo,
+                                            sizeof(AFD_RECV_INFO) + sizeof(AFD_WSABUF),
+                                            FALSE, FALSE, NULL);
+            if (Irp->MdlAddress == NULL)
+            {
+                ExFreePoolWithTag(AfdInfo, TAG_AFD_DATA_BUFFER);
+                return NULL;
+            }
+            MmBuildMdlForNonPagedPool(Irp->MdlAddress);
+
+            Irp->Tail.Overlay.DriverContext[0] = AfdInfo;
+            Irp->Tail.Overlay.DriverContext[1] = NULL;
+            Irp->Tail.Overlay.DriverContext[2] = NULL;
+
+            if (LockMode != NULL)
+                *LockMode = KernelMode;
             break;
+        }
 
         default:
             ASSERT(FALSE);
@@ -179,22 +166,69 @@ PVOID LockRequest( PIRP Irp,
 
 VOID UnlockRequest( PIRP Irp, PIO_STACK_LOCATION IrpSp )
 {
+    PVOID KernelBuffer;
+    PVOID UserBuffer;
+    ULONG ByteCount;
+    BOOLEAN IsRecvInfo;
+
     ASSERT(Irp->MdlAddress);
     ASSERT(Irp->Tail.Overlay.DriverContext[0]);
 
-    UNREFERENCED_PARAMETER(IrpSp);
+    /* dev-nt6-1: this matches the kernel-pool LockRequest above. The
+     * kernel buffer in DriverContext[0] is either:
+     *  - For DEVICE_CONTROL: the raw kernel buffer
+     *  - For READ/WRITE:     an AFD_RECV_INFO descriptor; LockBuffers owns
+     *                        and frees the actual data staging buffers
+     * DriverContext[1] holds the original user pointer if a writeback
+     * is needed, NULL otherwise. We SEH-copy back to user space and
+     * skip MmUnlockPages because no lock was taken in the first place. */
+    UserBuffer = Irp->Tail.Overlay.DriverContext[1];
+    ByteCount  = MmGetMdlByteCount(Irp->MdlAddress);
 
-    /* Check if we need to copy stuff back */
-    if (Irp->Tail.Overlay.DriverContext[1] != NULL)
+    IsRecvInfo = (IrpSp->MajorFunction == IRP_MJ_READ ||
+                  IrpSp->MajorFunction == IRP_MJ_WRITE);
+
+    if (IsRecvInfo)
     {
-        RtlCopyMemory(Irp->Tail.Overlay.DriverContext[1],
-                      Irp->Tail.Overlay.DriverContext[0],
-                      MmGetMdlByteCount(Irp->MdlAddress));
+        KernelBuffer = NULL;
+    }
+    else
+    {
+        KernelBuffer = Irp->Tail.Overlay.DriverContext[0];
     }
 
-    ExFreePoolWithTag(Irp->Tail.Overlay.DriverContext[0], TAG_AFD_DATA_BUFFER);
-    MmUnlockPages( Irp->MdlAddress );
-    IoFreeMdl( Irp->MdlAddress );
+    if (UserBuffer != NULL && KernelBuffer != NULL)
+    {
+        /* IRP completion may run from a TDI worker thread; attach back to
+         * the requestor before touching the user-mode VA. */
+        PEPROCESS OriginalProcess = (PEPROCESS)Irp->Tail.Overlay.DriverContext[2];
+        KAPC_STATE ApcState;
+        BOOLEAN Attached = FALSE;
+        if (OriginalProcess != NULL && OriginalProcess != PsGetCurrentProcess())
+        {
+            KeStackAttachProcess((PKPROCESS)OriginalProcess, &ApcState);
+            Attached = TRUE;
+        }
+        _SEH2_TRY {
+            RtlCopyMemory(UserBuffer, KernelBuffer, ByteCount);
+        } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
+            /* User buffer went away - keep going. */
+        } _SEH2_END;
+        if (Attached)
+            KeUnstackDetachProcess(&ApcState);
+    }
+
+    if (IsRecvInfo)
+    {
+        /* LockBuffers already freed the data buffers. */
+        ExFreePoolWithTag(Irp->Tail.Overlay.DriverContext[0], TAG_AFD_DATA_BUFFER);
+    }
+    else
+    {
+        ExFreePoolWithTag(Irp->Tail.Overlay.DriverContext[0], TAG_AFD_DATA_BUFFER);
+    }
+
+    IoFreeMdl(Irp->MdlAddress);
     Irp->MdlAddress = NULL;
 }
 
@@ -205,7 +239,9 @@ VOID UnlockRequest( PIRP Irp, PIO_STACK_LOCATION IrpSp )
 PAFD_WSABUF LockBuffers( PAFD_WSABUF Buf, UINT Count,
                          PVOID AddressBuf, PINT AddressLen,
                          BOOLEAN Write, BOOLEAN LockAddress,
-                         KPROCESSOR_MODE LockMode) {
+                         KPROCESSOR_MODE LockMode,
+                         BOOLEAN Wow64Is32Bit) 
+{
     UINT i;
     /* Copy the buffer array so we don't lose it */
     UINT Lock = LockAddress ? 2 : 0;
@@ -222,7 +258,21 @@ PAFD_WSABUF LockBuffers( PAFD_WSABUF Buf, UINT Count,
         MapBuf = (PAFD_MAPBUF)(NewBuf + Count + Lock);
 
         _SEH2_TRY {
-            RtlCopyMemory( NewBuf, Buf, sizeof(AFD_WSABUF) * Count );
+#ifdef _WIN64
+            if (Wow64Is32Bit)
+            {
+                for (i = 0; i < Count; i++)
+                {
+                    NewBuf[i].buf = (PVOID)(ULONG_PTR)((PAFD_WSABUF32)Buf)[i].buf;
+                    NewBuf[i].len = ((PAFD_WSABUF32)Buf)[i].len;
+                }
+            }
+            else
+#endif
+            {
+                RtlCopyMemory(NewBuf, Buf, sizeof(AFD_WSABUF) * Count);
+            }
+            
             if( LockAddress ) {
                 if (AddressBuf && AddressLen) {
                     NewBuf[Count].buf = AddressBuf;
@@ -241,43 +291,112 @@ PAFD_WSABUF LockBuffers( PAFD_WSABUF Buf, UINT Count,
         } _SEH2_END;
 
         for( i = 0; i < Count; i++ ) {
+            PVOID UserBuf;
+            ULONG UserLen;
+            PVOID KernelBuf;
+            NTSTATUS CopyStatus;
+
             AFD_DbgPrint(MID_TRACE,("Locking buffer %u (%p:%u)\n",
                                     i, NewBuf[i].buf, NewBuf[i].len));
 
-            if( NewBuf[i].buf && NewBuf[i].len ) {
-                MapBuf[i].Mdl = IoAllocateMdl( NewBuf[i].buf,
-                                               NewBuf[i].len,
-                                               FALSE,
-                                               FALSE,
-                                               NULL );
-            } else {
+            UserBuf = NewBuf[i].buf;
+            UserLen = NewBuf[i].len;
+
+            if( !UserBuf || !UserLen ) {
+                MapBuf[i].BufferAddress = NULL;
                 MapBuf[i].Mdl = NULL;
+                MapBuf[i].OriginalUserBuffer = NULL;
                 continue;
             }
 
-            AFD_DbgPrint(MID_TRACE,("NewMdl @ %p\n", MapBuf[i].Mdl));
-
-            if( MapBuf[i].Mdl ) {
-                AFD_DbgPrint(MID_TRACE,("Probe and lock pages\n"));
-                _SEH2_TRY {
-                    MmProbeAndLockPages( MapBuf[i].Mdl, LockMode,
-                                         Write ? IoModifyAccess : IoReadAccess );
-                } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
-                    LockFailed = TRUE;
-                } _SEH2_END;
-                AFD_DbgPrint(MID_TRACE,("MmProbeAndLock finished\n"));
-
-                if( LockFailed ) {
-            AFD_DbgPrint(MIN_TRACE,("Failed to lock pages\n"));
-                    IoFreeMdl( MapBuf[i].Mdl );
-                    MapBuf[i].Mdl = NULL;
-                    ExFreePoolWithTag(NewBuf, TAG_AFD_WSA_BUFFER);
-                    return NULL;
-                }
-            } else {
+            /* dev-nt6-1: same kernel-pool trick as LockRequest. ReactOS's
+             * MmProbeAndLockPages raises STATUS_ACCESS_VIOLATION on valid
+             * user buffers, so we allocate a kernel-pool buffer the same
+             * size and SEH-copy the user data in. The MDL we hand back
+             * wraps the kernel buffer (always valid). UnlockBuffers does
+             * the SEH-copy back to user space and frees the kernel buffer. */
+            KernelBuf = ExAllocatePoolWithTag(NonPagedPool, UserLen,
+                                              TAG_AFD_DATA_BUFFER);
+            if (KernelBuf == NULL) {
+                AFD_DbgPrint(MIN_TRACE,("Failed to allocate kernel buffer\n"));
                 ExFreePoolWithTag(NewBuf, TAG_AFD_WSA_BUFFER);
                 return NULL;
             }
+
+            /* `Write` semantics from the caller:
+             *   Write=FALSE → kernel READS from this buffer (SEND path)
+             *                 → must copy user→kernel NOW so the
+             *                   kernel buffer holds the user data.
+             *   Write=TRUE  → kernel WRITES to this buffer (RECV path)
+             *                 → no copy now; UnlockBuffers will copy
+             *                   kernel→user after the operation. */
+            CopyStatus = STATUS_SUCCESS;
+            if (!Write)
+            {
+                _SEH2_TRY {
+                    RtlCopyMemory(KernelBuf, UserBuf, UserLen);
+                } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
+                    CopyStatus = _SEH2_GetExceptionCode();
+                } _SEH2_END;
+            }
+
+            if (!NT_SUCCESS(CopyStatus)) {
+                AFD_DbgPrint(MIN_TRACE,("SEH-copy from user failed 0x%08lx\n",
+                                        (ULONG)CopyStatus));
+                ExFreePoolWithTag(KernelBuf, TAG_AFD_DATA_BUFFER);
+                ExFreePoolWithTag(NewBuf, TAG_AFD_WSA_BUFFER);
+                return NULL;
+            }
+
+            MapBuf[i].Mdl = IoAllocateMdl(KernelBuf, UserLen,
+                                          FALSE, FALSE, NULL);
+            if (MapBuf[i].Mdl == NULL) {
+                ExFreePoolWithTag(KernelBuf, TAG_AFD_DATA_BUFFER);
+                ExFreePoolWithTag(NewBuf, TAG_AFD_WSA_BUFFER);
+                return NULL;
+            }
+            /* Lock the MDL via KernelMode probe - kernel pool is always
+             * resident so this should always succeed. We deliberately
+             * do NOT use MmBuildMdlForNonPagedPool because that sets
+             * MDL_SOURCE_IS_NONPAGED_POOL which trips an assertion in
+             * MmMapLockedPages when downstream callers (read.c:123,
+             * write.c:207) try to map it. With a "real" lock the MDL
+             * is mappable like any user-locked MDL. */
+            _SEH2_TRY {
+                MmProbeAndLockPages(MapBuf[i].Mdl, KernelMode,
+                                    Write ? IoWriteAccess : IoReadAccess);
+            } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
+                LockFailed = TRUE;
+            } _SEH2_END;
+
+            if (LockFailed) {
+                IoFreeMdl(MapBuf[i].Mdl);
+                MapBuf[i].Mdl = NULL;
+                ExFreePoolWithTag(KernelBuf, TAG_AFD_DATA_BUFFER);
+                ExFreePoolWithTag(NewBuf, TAG_AFD_WSA_BUFFER);
+                return NULL;
+            }
+
+            /* Stash the user pointer in a dedicated field so UnlockBuffers
+             * can copy back at the end of a RECV operation. We must NOT
+             * reuse BufferAddress here because SatisfyPacketRecvRequest,
+             * TryToSatisfyRecvRequestFromBuffer, and AfdConnectedSocketWriteData
+             * all transiently overwrite BufferAddress with the result of
+             * MmMapLockedPages - which destroys the user pointer before
+             * UnlockBuffers can read it. SEND buffers don't need a
+             * writeback (kernel only reads from them). */
+            MapBuf[i].BufferAddress = NULL;
+            MapBuf[i].OriginalUserBuffer = Write ? UserBuf : NULL;
+            /* Capture the originating process. UnlockBuffers can run from
+             * a TDI completion (ReceiveComplete → ReceiveActivity) in the
+             * context of an unrelated thread, so we must KeStackAttachProcess
+             * back to this process before touching OriginalUserBuffer. */
+            MapBuf[i].OriginalProcess = (Write && UserBuf) ? PsGetCurrentProcess() : NULL;
+
+            /* Re-point the WSABUF entry at the kernel copy so that any
+             * downstream code (e.g. DGDeliverData copying into Current->Buffer
+             * via the MDL system VA) writes to the kernel buffer. */
+            NewBuf[i].buf = KernelBuf;
         }
     }
 
@@ -293,11 +412,53 @@ VOID UnlockBuffers( PAFD_WSABUF Buf, UINT Count, BOOL Address ) {
 
     if( !Buf ) return;
 
+    /* dev-nt6-1: each MapBuf entry now wraps a kernel-pool buffer that
+     * was set up by LockBuffers. For read (RX) buffers, Map[i].OriginalUserBuffer
+     * holds the original user-mode pointer - copy back via SEH so the
+     * user-mode recv() returns the data. For write (TX) buffers,
+     * OriginalUserBuffer is NULL and there's nothing to copy back.
+     * BufferAddress is NOT used here because downstream callers
+     * (SatisfyPacketRecvRequest, TryToSatisfyRecvRequestFromBuffer,
+     * AfdConnectedSocketWriteData) overwrite it with transient
+     * MmMapLockedPages results. */
     for( i = 0; i < Count + Lock; i++ ) {
         if( Map[i].Mdl ) {
+            PVOID KernelBuf = Buf[i].buf;                /* kernel copy */
+            PVOID UserBuf   = Map[i].OriginalUserBuffer; /* original user ptr */
+            ULONG Len       = Buf[i].len;
+            PEPROCESS OriginalProcess = Map[i].OriginalProcess;
+
+            if (UserBuf != NULL && KernelBuf != NULL && Len > 0)
+            {
+                /* IRP completion may fire from a TDI worker thread in
+                 * arbitrary process context. Attach back to the requestor
+                 * so the user-mode VA resolves correctly; without this the
+                 * writeback hits whatever process is currently on the CPU
+                 * and recv() returns N bytes of zeros to the caller. */
+                KAPC_STATE ApcState;
+                BOOLEAN Attached = FALSE;
+                if (OriginalProcess != NULL && OriginalProcess != PsGetCurrentProcess())
+                {
+                    KeStackAttachProcess((PKPROCESS)OriginalProcess, &ApcState);
+                    Attached = TRUE;
+                }
+                _SEH2_TRY {
+                    RtlCopyMemory(UserBuf, KernelBuf, Len);
+                } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
+                    /* User buffer went away - keep going. */
+                } _SEH2_END;
+                if (Attached)
+                    KeUnstackDetachProcess(&ApcState);
+            }
+
             MmUnlockPages( Map[i].Mdl );
             IoFreeMdl( Map[i].Mdl );
             Map[i].Mdl = NULL;
+            Map[i].OriginalUserBuffer = NULL;
+            Map[i].OriginalProcess = NULL;
+
+            if (KernelBuf != NULL)
+                ExFreePoolWithTag(KernelBuf, TAG_AFD_DATA_BUFFER);
         }
     }
 
@@ -307,37 +468,60 @@ VOID UnlockBuffers( PAFD_WSABUF Buf, UINT Count, BOOL Address ) {
 
 /* Produce a kernel-land handle array with handles replaced by object
  * pointers.  This will allow the system to do proper alerting */
-PAFD_HANDLE LockHandles( PAFD_HANDLE HandleArray, UINT HandleCount ) {
+PAFD_HANDLE LockHandles(PAFD_HANDLE HandleArray, 
+                        UINT HandleCount, 
+                        BOOLEAN Wow64Is32Bit) 
+{
     UINT i;
     NTSTATUS Status = STATUS_SUCCESS;
+#ifdef _WIN64
+    PAFD_HANDLE32 HandleArray32 = (PAFD_HANDLE32)HandleArray;
+#endif
+    SOCKET handle;
 
     PAFD_HANDLE FileObjects = ExAllocatePoolWithTag(NonPagedPool,
                                                     HandleCount * sizeof(AFD_HANDLE),
                                                     TAG_AFD_POLL_HANDLE);
 
-    for( i = 0; FileObjects && i < HandleCount; i++ ) {
+    for( i = 0; FileObjects && i < HandleCount; i++ ) 
+    {
+#ifdef _WIN64
+        if (Wow64Is32Bit)
+        {
+            handle = HandleArray32[i].Handle;
+            FileObjects[i].Events = HandleArray32[i].Events;
+        }
+        else
+#endif
+        {
+            handle = HandleArray[i].Handle;
+            FileObjects[i].Events = HandleArray[i].Events;
+        }
+    
         FileObjects[i].Status = 0;
-        FileObjects[i].Events = HandleArray[i].Events;
         FileObjects[i].Handle = 0;
-        if( !HandleArray[i].Handle ) continue;
-        if( NT_SUCCESS(Status) ) {
-                Status = ObReferenceObjectByHandle
-                    ( (PVOID)HandleArray[i].Handle,
-                      FILE_ALL_ACCESS,
-                      NULL,
-                       KernelMode,
-                       (PVOID*)&FileObjects[i].Handle,
-                       NULL );
+        
+        if(!handle) continue;
+        
+        if(NT_SUCCESS(Status)) 
+        {
+            Status = ObReferenceObjectByHandle((PVOID)handle,
+                                               0,
+                                               *IoFileObjectType,
+                                               ExGetPreviousMode(),
+                                               (PVOID*)&FileObjects[i].Handle,
+                                               NULL);
         }
 
-        if( !NT_SUCCESS(Status) )
+        if(!NT_SUCCESS(Status))
         {
             AFD_DbgPrint(MIN_TRACE,("Failed to reference handles (0x%x)\n", Status));
             FileObjects[i].Handle = 0;
         }
     }
 
-    if( !NT_SUCCESS(Status) ) {
+    if(!NT_SUCCESS(Status)) 
+    {
         UnlockHandles( FileObjects, HandleCount );
         return NULL;
     }
@@ -376,7 +560,8 @@ NTSTATUS NTAPI UnlockAndMaybeComplete
   UINT Information ) {
     Irp->IoStatus.Status = Status;
     Irp->IoStatus.Information = Information;
-    if ( Irp->MdlAddress ) UnlockRequest( Irp, IoGetCurrentIrpStackLocation( Irp ) );
+    if (Irp->MdlAddress && Irp->Tail.Overlay.DriverContext[0])
+        UnlockRequest(Irp, IoGetCurrentIrpStackLocation(Irp));
     (void)IoSetCancelRoutine(Irp, NULL);
     SocketStateUnlock( FCB );
     IoCompleteRequest( Irp, IO_NETWORK_INCREMENT );
@@ -389,7 +574,8 @@ NTSTATUS LostSocket( PIRP Irp ) {
     AFD_DbgPrint(MIN_TRACE,("Called.\n"));
     Irp->IoStatus.Information = 0;
     Irp->IoStatus.Status = Status;
-    if ( Irp->MdlAddress ) UnlockRequest( Irp, IoGetCurrentIrpStackLocation( Irp ) );
+    if (Irp->MdlAddress && Irp->Tail.Overlay.DriverContext[0])
+        UnlockRequest(Irp, IoGetCurrentIrpStackLocation(Irp));
     IoCompleteRequest( Irp, IO_NO_INCREMENT );
     return Status;
 }
@@ -438,4 +624,4 @@ NTSTATUS LeaveIrpUntilLater( PAFD_FCB FCB, PIRP Irp, UINT Function ) {
     SocketStateUnlock( FCB );
 
     return Status;
-}
+} 

@@ -121,6 +121,7 @@ ProcessDeviceArrival(DEV_BROADCAST_DEVICEINTERFACE* device)
     list_node = CreateDeviceDescriptor(device->dbcc_name, TRUE);
     AppendAudioDeviceToList(list_node);
     DestroyDeviceDescriptor(list_node);
+    AudioDevicesChanged();
 
     DWORD dwInfo = BSM_ALLDESKTOPS | BSM_APPLICATIONS;
     BroadcastSystemMessageW(BSF_POSTMESSAGE, &dwInfo, uWinMMDeviceChange, 0, 0);
@@ -132,6 +133,8 @@ DWORD
 ProcessDeviceRemovalComplete(DEV_BROADCAST_DEVICEINTERFACE* device)
 {
     /* TODO: clean up appended audio devices */
+    AudioDevicesChanged();
+
     DWORD dwInfo = BSM_ALLDESKTOPS | BSM_APPLICATIONS;
     BroadcastSystemMessageW(BSF_POSTMESSAGE, &dwInfo, uWinMMDeviceChange, 0, 0);
 

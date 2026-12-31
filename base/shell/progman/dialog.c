@@ -517,7 +517,7 @@ EnumPickIconResourceProc(HMODULE hModule, LPCWSTR lpszType, LPWSTR lpszName, LON
     else
         StringCbCopyW(szName, sizeof(szName), lpszName);
 
-    hIcon = (HICON)LoadImageW(hModule, lpszName, IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+    hIcon = (HICON)LoadImageW(hModule, lpszName, IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
     if (hIcon == NULL)
         return TRUE;
 

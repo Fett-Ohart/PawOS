@@ -10,6 +10,14 @@
 
 #include "precomp.h"
 
+/* Use the standard NDEBUG / DPRINT pattern for the neighbour-cache trace
+ * prints below.  They fire on every IP packet and dominate the kernel
+ * debug log; they're useful when bringing up the NDIS stack but pure
+ * noise otherwise.  Comment out the "#define NDEBUG" to re-enable. */
+#define NDEBUG
+#undef UNIMPLEMENTED
+#include <reactos/debug.h>
+
 NEIGHBOR_CACHE_TABLE NeighborCache[NB_HASHMASK + 1];
 
 VOID NBCompleteSend( PVOID Context,
@@ -29,8 +37,11 @@ VOID NBSendPackets( PNEIGHBOR_CACHE_ENTRY NCE ) {
     PLIST_ENTRY PacketEntry;
     PNEIGHBOR_PACKET Packet;
     UINT HashValue;
+    UINT Count = 0;
 
     ASSERT(!(NCE->State & NUD_INCOMPLETE));
+    DPRINT("TCPIP-NB: NBSendPackets NCE=%p addr=0x%08x state=0x%x\n",
+             NCE, NCE->Address.Address.IPv4Address, NCE->State);
 
     HashValue  = *(PULONG)(&NCE->Address.Address);
     HashValue ^= HashValue >> 16;
@@ -52,6 +63,9 @@ VOID NBSendPackets( PNEIGHBOR_CACHE_ENTRY NCE ) {
 	PC(Packet->Packet)->DLComplete = NBCompleteSend;
 	PC(Packet->Packet)->Context  = Packet;
 
+	Count++;
+	DPRINT("TCPIP-NB:   flushing queued packet #%u NdisPacket=%p\n",
+	         Count, Packet->Packet);
 	NCE->Interface->Transmit
 	    ( NCE->Interface->Context,
 	      Packet->Packet,
@@ -59,6 +73,8 @@ VOID NBSendPackets( PNEIGHBOR_CACHE_ENTRY NCE ) {
 	      NCE->LinkAddress,
 	      LAN_PROTO_IPv4 );
     }
+    DPRINT("TCPIP-NB: NBSendPackets drained %u packets for NCE=%p\n",
+             Count, NCE);
 }
 
 /* Must be called with table lock acquired */
@@ -368,6 +384,8 @@ VOID NBUpdateNeighbor(
     UINT HashValue;
 
     TI_DbgPrint(DEBUG_NCACHE, ("Called. NCE (0x%X)  LinkAddress (0x%X)  State (0x%X).\n", NCE, LinkAddress, State));
+    DPRINT("TCPIP-NB: NBUpdateNeighbor NCE=%p addr=0x%08x oldState=0x%x newState=0x%x\n",
+             NCE, NCE->Address.Address.IPv4Address, NCE->State, State);
 
     HashValue  = *(PULONG)(&NCE->Address.Address);
     HashValue ^= HashValue >> 16;
@@ -386,6 +404,7 @@ VOID NBUpdateNeighbor(
     if( !(NCE->State & NUD_INCOMPLETE) )
     {
         if (NCE->EventTimer) NCE->EventTimer = ARP_COMPLETE_TIMEOUT;
+        DPRINT("TCPIP-NB:   NCE resolved, flushing queue\n");
         NBSendPackets( NCE );
     }
 }
@@ -537,9 +556,19 @@ PNEIGHBOR_CACHE_ENTRY NBFindOrCreateNeighbor(
     {
         TI_DbgPrint(MID_TRACE,("BCAST: %s\n", A2S(&Interface->Broadcast)));
         if( AddrIsEqual(Address, &Interface->Broadcast) ||
-            AddrIsUnspecified(Address) ) {
-            TI_DbgPrint(MID_TRACE,("Packet targeted at broadcast addr\n"));
+            Address->Address.IPv4Address == IP_BCASTADDR_IPv4 ||
+            AddrIsUnspecified(Address) ||
+            (Interface != Loopback && Interface->AddressLength == 0) ) {
+            /* A link without hardware addresses (raw IP, point-to-point)
+             * has nothing to resolve: the adapter is the next hop */
+            TI_DbgPrint(MID_TRACE,("Packet targeted at broadcast addr or point-to-point link\n"));
             NCE = NBAddNeighbor(Interface, Address, NULL,
+                                Interface->AddressLength, NUD_PERMANENT, 0);
+        } else if (AddrIsMulticast(Address) && Interface->AddressLength == 6) {
+            /* Groups have fixed hardware addresses, made from the lower 23 bits (RFC 1112) */
+            PUCHAR Group = (PUCHAR)&Address->Address.IPv4Address;
+            UCHAR LinkAddress[6] = { 0x01, 0x00, 0x5E, Group[1] & 0x7F, Group[2], Group[3] };
+            NCE = NBAddNeighbor(Interface, Address, LinkAddress,
                                 Interface->AddressLength, NUD_PERMANENT, 0);
         } else {
             NCE = NBAddNeighbor(Interface, Address, NULL,
@@ -573,6 +602,8 @@ BOOLEAN NBQueuePacket(
   TI_DbgPrint
       (DEBUG_NCACHE,
        ("Called. NCE (0x%X)  NdisPacket (0x%X).\n", NCE, NdisPacket));
+  DPRINT("TCPIP-NB: NBQueuePacket NCE=%p addr=0x%08x state=0x%x NdisPacket=%p\n",
+           NCE, NCE->Address.Address.IPv4Address, NCE->State, NdisPacket);
 
   Packet = ExAllocatePoolWithTag( NonPagedPool, sizeof(NEIGHBOR_PACKET),
                                   NEIGHBOR_PACKET_TAG );
@@ -595,8 +626,12 @@ BOOLEAN NBQueuePacket(
 
   TcpipReleaseSpinLock(&NeighborCache[HashValue].Lock, OldIrql);
 
-  if( !(NCE->State & NUD_INCOMPLETE) )
+  if( !(NCE->State & NUD_INCOMPLETE) ) {
+      DPRINT("TCPIP-NB:   NCE complete, calling NBSendPackets now\n");
       NBSendPackets( NCE );
+  } else {
+      DPRINT("TCPIP-NB:   NCE INCOMPLETE - packet queued, awaiting ARP\n");
+  }
 
   return TRUE;
 }

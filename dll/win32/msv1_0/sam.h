@@ -21,8 +21,14 @@ typedef struct _LSA_SAM_PWD_DATA
     BOOL IsNetwork;
     PUNICODE_STRING PlainPwd;
 
+    /* TRUE: This is an S4U (service-for-user) logon: the user is validated
+       by presence only and no password/credential check is performed. */
+    BOOL IsS4U;
+
     /* Input (IsNetwork = TRUE) */
     PMSV1_0_LM20_LOGON LogonInfo;
+    UNICODE_STRING NetworkPwd;  /* What PlainPwd points to then */
+    MSV1_0_LM20_LOGON LogonInfo64;  /* What LogonInfo points to for a 32-bit caller */
     PUNICODE_STRING ComputerName;
     /* Result (IsNetwork = TRUE) */
     LSA_SAM_NETLOGON_TYPE LogonType;

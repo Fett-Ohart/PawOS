@@ -41,3 +41,11 @@ ProcessTrace(IN PTRACEHANDLE HandleArray,
     return ERROR_NOACCESS;
 }
 
+ULONG
+WINAPI
+CloseTrace(IN TRACEHANDLE TraceHandle)
+{
+    /* OpenTrace never hands out a handle, so there is none to close */
+    TRACE("(%I64x)\n", TraceHandle);
+    return ERROR_INVALID_HANDLE;
+}

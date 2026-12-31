@@ -417,12 +417,19 @@ FormatDlgProcWorker(
 
             if (SetupData.bUnattend)
             {
-                /* In unattended mode, preselect the file system */
+                /* In unattended mode, preselect the file system. Same encoding
+                 * as the 'FsType' key in unattend.inf and the usetup TUI path:
+                 * 1 == BtrFS, 2 == NTFS, anything else (incl. 0) == FAT. */
                 switch (SetupData.USetupData.FsType)
                 {
                     /* 0 is for FAT */
                     case 0:
                         DefaultFs = L"FAT";
+                        break;
+
+                    /* 2 is for NTFS */
+                    case 2:
+                        DefaultFs = L"NTFS";
                         break;
 
                     /* 1 is for BtrFS, which is also the default */
@@ -446,7 +453,8 @@ FormatDlgProcWorker(
              * otherwise use the "DefaultFs" */
             if (VolCreate && *VolCreate->FileSystemName)
                 FileSystem = VolCreate->FileSystemName;
-            else if (!SetupData.bUnattend && Volume && *Volume->Info.FileSystem)
+            else if (!SetupData.bUnattend && Volume && *Volume->Info.FileSystem &&
+                     _wcsnicmp(Volume->Info.FileSystem, L"FAT", 3) != 0)
                 FileSystem = Volume->Info.FileSystem;
             else
                 FileSystem = DefaultFs;
@@ -757,7 +765,7 @@ CreateTreeListColumns(
     for (i = 0; i < nNumOfColumns; i++)
     {
         tlC.iSubItem = i;
-        tlC.cx = pColsWidth[i];
+        tlC.cx = MulDiv(pColsWidth[i], GetSystemMetrics(SM_CXSMICON), 16);
         tlC.fmt = pColsAlign[i];
 
         LoadStringW(hInstance, pIDs[i], szText, ARRAYSIZE(szText));
@@ -1193,61 +1201,13 @@ PrintDiskData(
     _In_opt_ HTLITEM hInsertAfter,
     _In_ PDISKENTRY DiskEntry)
 {
-    BOOL Success;
-    HANDLE hDevice;
-    PCHAR DiskName = NULL;
-    ULONG Length = 0;
+    CHAR DiskName[100];
     PLIST_ENTRY PrimaryEntry;
     ULONGLONG DiskSize;
     HTLITEM htiDisk;
     WCHAR LineBuffer[128];
-    UCHAR outBuf[512];
 
-    StringCchPrintfW(LineBuffer, ARRAYSIZE(LineBuffer),
-                     // L"\\Device\\Harddisk%lu\\Partition%lu",
-                     L"\\\\.\\PhysicalDrive%lu",
-                     DiskEntry->DiskNumber);
-
-    hDevice = CreateFileW(
-                LineBuffer,                         // device interface name
-                GENERIC_READ /*| GENERIC_WRITE*/,   // dwDesiredAccess
-                FILE_SHARE_READ | FILE_SHARE_WRITE, // dwShareMode
-                NULL,                               // lpSecurityAttributes
-                OPEN_EXISTING,                      // dwCreationDistribution
-                0,                                  // dwFlagsAndAttributes
-                NULL                                // hTemplateFile
-                );
-    if (hDevice != INVALID_HANDLE_VALUE)
-    {
-        STORAGE_PROPERTY_QUERY Query;
-
-        Query.PropertyId = StorageDeviceProperty;
-        Query.QueryType  = PropertyStandardQuery;
-
-        Success = DeviceIoControl(hDevice,
-                                  IOCTL_STORAGE_QUERY_PROPERTY,
-                                  &Query,
-                                  sizeof(Query),
-                                  &outBuf,
-                                  sizeof(outBuf),
-                                  &Length,
-                                  NULL);
-        if (Success)
-        {
-            PSTORAGE_DEVICE_DESCRIPTOR devDesc = (PSTORAGE_DEVICE_DESCRIPTOR)outBuf;
-            if (devDesc->ProductIdOffset)
-            {
-                DiskName = (PCHAR)&outBuf[devDesc->ProductIdOffset];
-                Length -= devDesc->ProductIdOffset;
-                DiskName[min(Length, strlen(DiskName))] = 0;
-                // ( i = devDesc->ProductIdOffset; p[i] != 0 && i < Length; i++ )
-            }
-        }
-
-        CloseHandle(hDevice);
-    }
-
-    if (DiskName && *DiskName)
+    if (GetDriveModel(DiskEntry->DiskNumber, DiskName, ARRAYSIZE(DiskName)))
     {
         if (DiskEntry->DriverName.Length > 0)
         {
@@ -1392,10 +1352,35 @@ DrawPartitionList(
         PrintDiskData(hWndList, NULL, DiskEntry);
     }
 
-    /* Select the first usable partition/empty space */
+    /* Suggest the largest empty space: nothing that exists is lost there.
+     * Otherwise select the first usable partition. */
     {
-    HTLITEM hItem;
-    if (!FindPartitionItem(hWndList, NULL, &hItem))
+    HTLITEM hItem = NULL;
+    PPARTENTRY Largest = NULL;
+
+    for (Entry = List->DiskListHead.Flink;
+         Entry != &List->DiskListHead;
+         Entry = Entry->Flink)
+    {
+        PDISKENTRY DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
+        PLIST_ENTRY PartLink;
+
+        for (PartLink = DiskEntry->PrimaryPartListHead.Flink;
+             PartLink != &DiskEntry->PrimaryPartListHead;
+             PartLink = PartLink->Flink)
+        {
+            PPARTENTRY PartEntry = CONTAINING_RECORD(PartLink, PARTENTRY, ListEntry);
+
+            if (!PartEntry->IsPartitioned && !DiskEntry->UnknownData && DiskEntry->MediaType == FixedMedia &&
+                GetPartEntrySizeInBytes(PartEntry) >= 2048ULL * MB &&
+                (!Largest || GetPartEntrySizeInBytes(PartEntry) > GetPartEntrySizeInBytes(Largest)))
+            {
+                Largest = PartEntry;
+            }
+        }
+    }
+    if ((!Largest || !FindPartitionItem(hWndList, Largest, &hItem) || !hItem) &&
+        !FindPartitionItem(hWndList, NULL, &hItem))
         hItem = (HTLITEM)1; // If none, select the first item, whatever it is.
     TreeList_SelectItem(hWndList, hItem);
     }
@@ -1663,6 +1648,33 @@ CanInstallOnPartition(
     return TRUE;
 }
 
+/**
+ * @brief
+ * If a drive without partitions holds something nevertheless, ask before using it.
+ **/
+static BOOLEAN
+MayUseDrive(
+    _In_ PSETUPDATA pSetupData,
+    _In_ HWND hwndDlg,
+    _In_ PDISKENTRY DiskEntry)
+{
+    if (!DiskEntry->UnknownData || pSetupData->bUnattend)
+        return TRUE;
+
+    if (DisplayMessage(GetParent(hwndDlg), MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
+                       L"This drive is not empty",
+                       L"Drive %lu has no partitions, but there is something on it. It may be a backup, an encrypted\n"
+                       L"drive, or one of several drives that work together (RAID). PawOS can't tell what it is.\n\n"
+                       L"Going on erases it. Do you really want that?",
+                       DiskEntry->DiskNumber) != IDYES)
+    {
+        return FALSE;
+    }
+
+    DiskEntry->UnknownData = FALSE; /* Asked once */
+    return TRUE;
+}
+
 static BOOLEAN
 SelectInstallPartition(
     _In_ PSETUPDATA pSetupData,
@@ -1691,6 +1703,9 @@ SelectInstallPartition(
     ASSERT(PartEntry);
 
     if (!CanInstallOnPartition(pSetupData, PartItem))
+        return FALSE; // Fail
+
+    if (!PartEntry->IsPartitioned && !MayUseDrive(pSetupData, hwndDlg, PartEntry->DiskEntry))
         return FALSE; // Fail
 
     /*
@@ -1769,8 +1784,11 @@ SelectInstallPartition(
 
         /* In unattended setup, try auto-formatting if required,
          * otherwise show the dialog to ask the user what to do */
-        if (pSetupData->bUnattend && pSetupData->USetupData.FormatPartition)
+        if ((pSetupData->bUnattend && pSetupData->USetupData.FormatPartition) ||
+            pSetupData->BesideState == BesideChosen || pSetupData->BesideState == EraseChosen)
+        {
             PartCreateCtx.AutoFormat = TRUE;
+        }
 
         /* Show the formatting dialog. In unattended setup, auto-format with
          * "default" filesystem, or popup the dialog asking the user what to do. */
@@ -1788,11 +1806,108 @@ SelectInstallPartition(
         /* The partition will be formatted */
     }
 
+    /* FAT has no way back when the power goes away in the middle of a write */
+    if (!pSetupData->bUnattend &&
+        _wcsnicmp((PartItem->VolCreate && *PartItem->VolCreate->FileSystemName)
+                      ? PartItem->VolCreate->FileSystemName : PartEntry->Volume->Info.FileSystem,
+                  L"FAT", 3) == 0 &&
+        DisplayMessage(GetParent(hwndDlg), MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
+                       L"FAT32 is easy to break",
+                       L"PawOS would go on a FAT32 partition. If the power goes out or the PC freezes, PawOS may\n"
+                       L"not start any more. BTRFS survives that, and saves space too. To use it, press No, then\n"
+                       L"Format, and choose BTRFS.\n\n"
+                       L"Do you want FAT32 all the same?") != IDYES)
+    {
+        return FALSE;
+    }
+
     /* The install partition has been found */
     ASSERT((PartEntry->Volume && PartEntry->Volume->FormatState == Formatted) ||
            (PartItem->VolCreate && *PartItem->VolCreate->FileSystemName));
     InstallPartition = PartEntry;
     return TRUE;
+}
+
+/**
+ * @brief
+ * Forgets all planned changes, and shows the drives as they are now.
+ **/
+BOOL
+ReloadDrives(
+    _In_ PSETUPDATA pSetupData)
+{
+    HWND hList = UiContext.hPartList; /* NULL if the page wasn't shown yet */
+    HCURSOR hOldCursor;
+    PPARTLIST List;
+
+    hOldCursor = SetCursor(LoadCursorW(NULL, (PCWSTR)IDC_WAIT));
+    List = RecreatePartitionList(pSetupData->PartitionList);
+    if (List)
+    {
+        if (hList)
+            TreeList_DeleteAllItems(hList);
+        InstallPartition = NULL;
+        pSetupData->CurrentInstallation = NULL;
+        if (pSetupData->NtOsInstallsList)
+            DestroyGenericList(pSetupData->NtOsInstallsList, TRUE);
+        DestroyPartitionList(pSetupData->PartitionList);
+        pSetupData->PartitionList = List;
+        /* These point into the partition list */
+        pSetupData->NtOsInstallsList = CreateNTOSInstallationsList(List);
+        if (hList)
+            DrawPartitionList(hList, List);
+    }
+    SetCursor(hOldCursor);
+    return (List != NULL);
+}
+
+/**
+ * @brief
+ * Plans to delete all partitions of the drive EraseDisk. BesideSpace becomes
+ * the empty space, or NULL if that failed. Nothing is written yet.
+ **/
+static VOID
+EmptyDrive(
+    _In_ PSETUPDATA pSetupData,
+    _In_ HWND hwndDlg)
+{
+    HWND hList = GetDlgItem(hwndDlg, IDC_PARTITION);
+    PPARTLIST List = pSetupData->PartitionList;
+    PLIST_ENTRY DiskLink, Link;
+
+    pSetupData->BesideSpace = NULL;
+    TreeList_DeleteAllItems(hList);
+
+    for (DiskLink = List->DiskListHead.Flink; DiskLink != &List->DiskListHead; DiskLink = DiskLink->Flink)
+    {
+        PDISKENTRY DiskEntry = CONTAINING_RECORD(DiskLink, DISKENTRY, ListEntry);
+        PPARTENTRY PartEntry;
+
+        if (DiskEntry->DiskNumber != pSetupData->EraseDisk)
+            continue;
+
+        /* The neighbours change with each deletion, so start over each time */
+        Link = DiskEntry->PrimaryPartListHead.Flink;
+        while (Link != &DiskEntry->PrimaryPartListHead)
+        {
+            PartEntry = CONTAINING_RECORD(Link, PARTENTRY, ListEntry);
+            if (!PartEntry->IsPartitioned)
+            {
+                Link = Link->Flink;
+                continue;
+            }
+            if (!DeletePartition(List, PartEntry, NULL))
+                break;
+            Link = DiskEntry->PrimaryPartListHead.Flink;
+        }
+        if (Link == &DiskEntry->PrimaryPartListHead && !IsListEmpty(&DiskEntry->PrimaryPartListHead))
+        {
+            pSetupData->BesideSpace = CONTAINING_RECORD(DiskEntry->PrimaryPartListHead.Flink, PARTENTRY, ListEntry);
+        }
+        break;
+    }
+
+    DrawPartitionList(hList, List);
 }
 
 /**
@@ -1811,7 +1926,6 @@ TeamUpDrives(
     PVOLENTRY Volume;
     PPARTLIST List;
     HTLITEM hItem;
-    HCURSOR hOldCursor;
 
     /* The boot loader can't start from a team, so each drive gets a small partition for it */
     Team.Gpt = (pSetupData->USetupData.ArchType == ARCH_Efi);
@@ -1822,22 +1936,14 @@ TeamUpDrives(
         return;
 
     /* All that we knew about the drives is out of date */
-    hOldCursor = SetCursor(LoadCursorW(NULL, (PCWSTR)IDC_WAIT));
-    List = RecreatePartitionList(pSetupData->PartitionList);
-    if (!List)
+    if (!ReloadDrives(pSetupData))
     {
-        SetCursor(hOldCursor);
         DisplayMessage(hwndDlg, MB_ICONERROR | MB_OK, NULL,
                        L"The drives are teamed up, but could not be listed again.\n"
                        L"Please close Setup and start it once more.");
         return;
     }
-    TreeList_DeleteAllItems(hList);
-    InstallPartition = NULL;
-    DestroyPartitionList(pSetupData->PartitionList);
-    pSetupData->PartitionList = List;
-    DrawPartitionList(hList, List);
-    SetCursor(hOldCursor);
+    List = pSetupData->PartitionList;
 
     /* Suggest the team for installing */
     for (Entry = List->VolumesList.Flink; Entry != &List->VolumesList; Entry = Entry->Flink)
@@ -1954,6 +2060,9 @@ DriveDlgProc(
                     break;
                 }
                 ASSERT(!PartEntry->Volume);
+
+                if (!MayUseDrive(pSetupData, hwndDlg, PartEntry->DiskEntry))
+                    break;
 
                 /* Get the partition info stored in the TreeList */
                 PartCreateCtx.PartItem = PartItem;
@@ -2285,6 +2394,35 @@ DisableWizNext:
                     /* Keep the "Next" button disabled. It will be enabled
                      * only when the user selects a valid partition. */
                     PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK);
+
+                    /* Going back from the summary: go on to the page before this one,
+                     * which forgets the plan and looks at the drives again */
+                    if (pSetupData->BesideState == BesideDone || pSetupData->BesideState == EraseDone)
+                    {
+                        pSetupData->BesideState = BesideNotChosen;
+                        SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, -1);
+                        return TRUE;
+                    }
+
+                    /* The page before this one has settled everything.
+                     * If it doesn't work out, the user sees this page. */
+                    if (pSetupData->BesideState == BesideChosen || pSetupData->BesideState == EraseChosen)
+                    {
+                        BOOLEAN Success;
+
+                        if (pSetupData->BesideState == EraseChosen)
+                            EmptyDrive(pSetupData, hwndDlg);
+                        Success = pSetupData->BesideSpace &&
+                                  SelectInstallPartition(pSetupData, hwndDlg, pSetupData->BesideSpace);
+                        if (Success)
+                        {
+                            pSetupData->BesideState = (pSetupData->BesideState == EraseChosen) ? EraseDone : BesideDone;
+                            SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, -1);
+                            return TRUE;
+                        }
+                        pSetupData->BesideState = BesideNotChosen;
+                        ReloadDrives(pSetupData);
+                    }
 
                     /* In unattended mode, switch directly to the next page.
                      * TODO: *UNLESS* there are inconsistencies in the data,

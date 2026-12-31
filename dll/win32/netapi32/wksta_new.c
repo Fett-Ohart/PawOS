@@ -1187,3 +1187,33 @@ NetWkstaUserSetInfo(
 }
 
 /* EOF */
+
+
+#if (DLL_EXPORT_VERSION >= 0xA00)
+/* PawOS never joins Microsoft's cloud directory. No information is the
+ * documented answer for a computer that hasn't joined one. */
+HRESULT
+WINAPI
+NetGetAadJoinInformation(
+    _In_opt_ LPCWSTR pcszTenantId,
+    _Outptr_result_maybenull_ PVOID *ppJoinInfo)
+{
+    TRACE("NetGetAadJoinInformation(%s %p)\n", debugstr_w(pcszTenantId), ppJoinInfo);
+
+    if (ppJoinInfo == NULL)
+        return E_POINTER;
+
+    *ppJoinInfo = NULL;
+    return S_OK;
+}
+
+
+VOID
+WINAPI
+NetFreeAadJoinInformation(
+    _In_opt_ PVOID pJoinInfo)
+{
+    /* There is never anything to free */
+    TRACE("NetFreeAadJoinInformation(%p)\n", pJoinInfo);
+}
+#endif

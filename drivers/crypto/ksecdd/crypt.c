@@ -46,10 +46,13 @@ KsecInitializeEncryptionSupport (
     KSEC_ENTROPY_DATA EntropyData;
     MD5_CTX Md5Context;
     UCHAR KeyDataBuffer[32];
+    UCHAR RandomData[64];
 
     KsecGatherEntropyData(&EntropyData);
     MD5Init(&Md5Context);
     MD5Update(&Md5Context, (PVOID)&EntropyData, sizeof(EntropyData));
+    KsecGenRandom(RandomData, sizeof(RandomData));
+    MD5Update(&Md5Context, RandomData, sizeof(RandomData));
     KsecLoadTimeStartMd5s[0] = Md5Context;
     MD5Final(&Md5Context);
     RtlCopyMemory(KeyDataBuffer, &Md5Context.digest, 16);
@@ -57,6 +60,8 @@ KsecInitializeEncryptionSupport (
     KsecGatherEntropyData(&EntropyData);
     Md5Context = KsecLoadTimeStartMd5s[0];
     MD5Update(&Md5Context, (PVOID)&EntropyData, sizeof(EntropyData));
+    KsecGenRandom(RandomData, sizeof(RandomData));
+    MD5Update(&Md5Context, RandomData, sizeof(RandomData));
     KsecLoadTimeStartMd5s[1] = Md5Context;
     MD5Final(&Md5Context);
     RtlCopyMemory(&KeyDataBuffer[16], &Md5Context.digest, 16);
@@ -66,6 +71,7 @@ KsecInitializeEncryptionSupport (
     des3_setup(KeyDataBuffer, 24, 0, &KsecGlobalDes3Key);
 
     /* Erase the temp data */
+    RtlSecureZeroMemory(RandomData, sizeof(RandomData));
     RtlSecureZeroMemory(KeyDataBuffer, sizeof(KeyDataBuffer));
     RtlSecureZeroMemory(&Md5Context, sizeof(Md5Context));
 }
@@ -96,7 +102,11 @@ KsecGetKeyData (
         ProcessData.Process = CurrentProcess;
         ProcessData.ProcessId = CurrentProcess->UniqueProcessId;
         ProcessData.CreateTime = PsGetProcessCreateTimeQuadPart(CurrentProcess);
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        ProcessData.DirectoryTableBase = CurrentProcess->Pcb.DirectoryTableBase;
+#else
         ProcessData.DirectoryTableBase = CurrentProcess->Pcb.DirectoryTableBase[0];
+#endif
         MD5Update(&Md5Contexts[0], (PVOID)&ProcessData, sizeof(ProcessData));
         MD5Update(&Md5Contexts[1], (PVOID)&ProcessData, sizeof(ProcessData));
     }

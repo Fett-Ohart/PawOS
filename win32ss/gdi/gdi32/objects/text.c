@@ -404,6 +404,19 @@ GetTextExtentPoint32W(
     _In_ int cchString,
     _Out_ LPSIZE lpSize)
 {
+    int i;
+
+    /* Scripts that need shaping are as wide as LPK draws them, not as the sum of their characters.
+       The first of them is Hebrew, most texts have nothing from there on. */
+    for (i = 0; lpString && i < cchString; i++)
+    {
+        if (lpString[i] < 0x0590)
+            continue;
+        if (LoadLPK(LPK_GTEP))
+            return LpkGetTextExtentExPoint(hdc, lpString, cchString, 0, NULL, NULL, lpSize, 0, 0);
+        break;
+    }
+
     return NtGdiGetTextExtent(hdc, lpString, cchString, lpSize, 0);
 }
 
@@ -463,6 +476,12 @@ ExtTextOutA(
     ANSI_STRING StringA;
     UNICODE_STRING StringU;
     BOOL ret;
+
+    if (cch > 0xFFFF)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
 
     if (fuOptions & ETO_GLYPH_INDEX)
         return ExtTextOutW(hdc, x, y, fuOptions, lprc, (LPCWSTR)lpString, cch, lpDx);
@@ -621,7 +640,7 @@ ExtTextOutW(
                     pgO->ulForegroundClr = pdcattr->ulForegroundClr;
                     pgO->ulBackgroundClr = pdcattr->ulBackgroundClr;
                     pgO->lBkMode         = pdcattr->lBkMode == OPAQUE ? OPAQUE : TRANSPARENT;
-                    pgO->hlfntNew        = pdcattr->hlfntNew;
+                    pgO->hlfntNew        = WOW64_CAST_TO_HANDLE(pdcattr->hlfntNew);
                     pgO->flTextAlign     = pdcattr->flTextAlign;
                     pgO->ptlViewportOrg  = pdcattr->ptlViewportOrg;
 

@@ -127,8 +127,11 @@
 #define 	TVC_ONLYFOCUS		TVIF_ONLYFOCUS
 #define 	TVC_UNSELECT		0x4000
 #define 	TVC_DESELECT		0x8000
-#define 	DEFAULT_IDENT		19
-#define 	DEFAULT_SHIFT		7
+/* PawOS: sizes for 100%, in the real pixels of this screen */
+#define 	PIC(n)				MulDiv((n), GetSystemMetrics(SM_CXSMICON), 16)
+#define 	TREE_PIC			PIC(16)
+#define 	DEFAULT_IDENT		PIC(19)
+#define 	DEFAULT_SHIFT		PIC(7)
 #ifndef		BPBF_COMPATIBLEBITMAP
 #define 	BPBF_COMPATIBLEBITMAP	0
 #endif
@@ -1080,7 +1083,7 @@ static void CreateToolTip(TreeListData *pData) {
 static void CreateStateImageList(TreeListData *pData, int iMode) {
 
 	BITMAPINFO	sInfo;
-	BYTE		aMem[0x1000];
+	BYTE		*aMem;
 	HDC			hDcSrc;
 	HDC			hDc;
 	HBITMAP		hBmp;
@@ -1100,8 +1103,8 @@ static void CreateStateImageList(TreeListData *pData, int iMode) {
 				}
 
 				pData->hChecks		= THEMEIMGLIST;
-				pData->iChecksXsize	= 16;
-				pData->iChecksYsize	= 16;
+				pData->iChecksXsize	= TREE_PIC;
+				pData->iChecksYsize	= TREE_PIC;
 				pData->iChecksMode	= 1;
 			} else {
 				if(pData->hStates && pData->hStates != THEMEIMGLIST) {
@@ -1109,8 +1112,8 @@ static void CreateStateImageList(TreeListData *pData, int iMode) {
 				}
 
 				pData->hStates		= THEMEIMGLIST;
-				pData->iStatesXsize	= 16;
-				pData->iStatesYsize	= 16;
+				pData->iStatesXsize	= TREE_PIC;
+				pData->iStatesYsize	= TREE_PIC;
 				pData->iStatesMode	= 1;
 			}
 
@@ -1128,32 +1131,32 @@ static void CreateStateImageList(TreeListData *pData, int iMode) {
 
 	hDcSrc	= GetDC(NULL);
 	hDc		= CreateCompatibleDC(NULL);
-	hBmp    = CreateCompatibleBitmap(hDcSrc, 16 * 3, 16);
+	hBmp    = CreateCompatibleBitmap(hDcSrc, TREE_PIC * 3, TREE_PIC);
 
 	SelectObject(hDc, hBmp);
 	SelectObject(hDc, GetStockObject(NULL_PEN));
 	SetBkMode(hDc, OPAQUE);
 	SetBkColor(hDc, GetSysColor(COLOR_WINDOW));
 	SelectObject(hDc, GetSysColorBrush(COLOR_HIGHLIGHT));
-	Rectangle(hDc, -1, -1, 16 * 3 + 2, 16 + 2);
+	Rectangle(hDc, -1, -1, TREE_PIC * 3 + 2, TREE_PIC + 2);
 
-	sRect.top	  = 8 - 6;
-	sRect.bottom  = 8 + 7;
-	sRect.left    = 16 * 1 + 8 - 7;
-	sRect.right   = 16 * 1 + 8 + 6;
+	sRect.top	  = (TREE_PIC / 2) - PIC(6);
+	sRect.bottom  = (TREE_PIC / 2) + PIC(7);
+	sRect.left    = TREE_PIC * 1 + (TREE_PIC / 2) - PIC(7);
+	sRect.right   = TREE_PIC * 1 + (TREE_PIC / 2) + PIC(6);
 
 	DrawFrameControl(hDc, &sRect, DFC_BUTTON, DFCS_BUTTONCHECK | DFCS_FLAT);
 
-	sRect.left    = 16 * 2 + 8 - 7;
-	sRect.right   = 16 * 2 + 8 + 6;
+	sRect.left    = TREE_PIC * 2 + (TREE_PIC / 2) - PIC(7);
+	sRect.right   = TREE_PIC * 2 + (TREE_PIC / 2) + PIC(6);
 
 	DrawFrameControl(hDc, &sRect, DFC_BUTTON, DFCS_BUTTONCHECK | DFCS_CHECKED | DFCS_FLAT);
 
 	iBits = GetDeviceCaps(hDc, BITSPIXEL);
 
 	sInfo.bmiHeader.biSize		  	= sizeof(BITMAPINFOHEADER);
-	sInfo.bmiHeader.biWidth			= 16 * 3;
-	sInfo.bmiHeader.biHeight		= 16;
+	sInfo.bmiHeader.biWidth			= TREE_PIC * 3;
+	sInfo.bmiHeader.biHeight		= TREE_PIC;
 	sInfo.bmiHeader.biPlanes	  	= 1;
 	sInfo.bmiHeader.biBitCount	  	= (WORD)iBits;
 	sInfo.bmiHeader.biCompression 	= BI_RGB;
@@ -1163,29 +1166,31 @@ static void CreateStateImageList(TreeListData *pData, int iMode) {
 	sInfo.bmiHeader.biClrUsed		= (iBits > 8) ? 0 : 1 << iBits;;
 	sInfo.bmiHeader.biClrImportant	= (iBits > 8) ? 0 : 1 << iBits;;
 
+	aMem = LocalAlloc(LMEM_FIXED, TREE_PIC * 3 * 4 * TREE_PIC);
 	GetDIBits(hDc, hBmp, 0, 0 , NULL, &sInfo, (iBits > 8) ? DIB_RGB_COLORS : DIB_PAL_COLORS);
-	GetDIBits(hDc, hBmp, 0, 16, aMem, &sInfo, (iBits > 8) ? DIB_RGB_COLORS : DIB_PAL_COLORS);
+	GetDIBits(hDc, hBmp, 0, TREE_PIC, aMem, &sInfo, (iBits > 8) ? DIB_RGB_COLORS : DIB_PAL_COLORS);
 
-	hBmpNew = CreateCompatibleBitmap(hDc, 16 * 3, 16);
+	hBmpNew = CreateCompatibleBitmap(hDc, TREE_PIC * 3, TREE_PIC);
 
-	SetDIBits(hDc, hBmpNew, 0, 16, aMem, &sInfo, (iBits > 8) ? DIB_RGB_COLORS : DIB_PAL_COLORS);
+	SetDIBits(hDc, hBmpNew, 0, TREE_PIC, aMem, &sInfo, (iBits > 8) ? DIB_RGB_COLORS : DIB_PAL_COLORS);
 
 	if(iMode == 0) {
-		pData->hStates		= ImageList_Create(16, 16, ILC_COLORDDB | ILC_MASK, 3, 14);
-		pData->iStatesXsize	= 16;
-		pData->iStatesYsize	= 16;
+		pData->hStates		= ImageList_Create(TREE_PIC, TREE_PIC, ILC_COLORDDB | ILC_MASK, 3, 14);
+		pData->iStatesXsize	= TREE_PIC;
+		pData->iStatesYsize	= TREE_PIC;
 		pData->iStatesMode	= 1;
 
 		ImageList_AddMasked(pData->hStates, hBmpNew, GetSysColor(COLOR_HIGHLIGHT));
 	} else {
-		pData->hChecks		= ImageList_Create(16, 16, ILC_COLORDDB | ILC_MASK, 3, 14);
-		pData->iChecksXsize	= 16;
-		pData->iChecksYsize	= 16;
+		pData->hChecks		= ImageList_Create(TREE_PIC, TREE_PIC, ILC_COLORDDB | ILC_MASK, 3, 14);
+		pData->iChecksXsize	= TREE_PIC;
+		pData->iChecksYsize	= TREE_PIC;
 		pData->iChecksMode	= 1;
 
 		ImageList_AddMasked(pData->hChecks, hBmpNew, GetSysColor(COLOR_HIGHLIGHT));
 	}
 
+	LocalFree(aMem);
 	DeleteObject(hBmpNew);
 	DeleteObject(hBmp);
 	DeleteDC(hDc);
@@ -11452,8 +11457,8 @@ static LRESULT CALLBACK TreeListProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM
 						}
 					} else
 						if(pData->hStates == THEMEIMGLIST) {
-							pData->iStatesXsize = 16;
-							pData->iStatesYsize = 16;
+							pData->iStatesXsize = TREE_PIC;
+							pData->iStatesYsize = TREE_PIC;
 							pData->iStatesMode  = 1;
 							if(!pData->hThemeBt)
 								CreateStateImageList(pData, 0);
@@ -11501,8 +11506,8 @@ static LRESULT CALLBACK TreeListProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM
 						}
 					} else
 						if(pData->hChecks == THEMEIMGLIST) {
-							pData->iChecksXsize = 16;
-							pData->iChecksYsize = 16;
+							pData->iChecksXsize = TREE_PIC;
+							pData->iChecksYsize = TREE_PIC;
 							pData->iChecksMode  = 1;
 							if(!pData->hThemeBt)
 								CreateStateImageList(pData, 1);

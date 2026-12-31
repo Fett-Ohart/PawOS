@@ -7,9 +7,8 @@ add_subdirectory(shellrecyclebin)
 
 spec2def(shell32.dll shell32.spec ADD_IMPORTLIB)
 
-remove_definitions(-D_WIN32_WINNT=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT} -DWINVER=${REACTOS_TARGET_NT})
 add_definitions(-D_WIN32_WINNT=0x600)
-
 add_definitions(
     -D_SHELL32_
     -D_WINE)
@@ -74,6 +73,7 @@ list(APPEND SOURCE
     PawPeek.cpp
     PawTags.cpp
     PawColumns.cpp
+    PawSide.cpp
     CDefViewUtil.cpp
     CDefViewDual.cpp
     CDefViewBckgrndMenu.cpp
@@ -100,6 +100,7 @@ list(APPEND WINE_SOURCE
     wine/classes.c
     wine/clipboard.c
     wine/control.c
+    wine/ebrowser.c
     wine/pidl.c
     wine/shell32_main.c
     wine/shellole.c
@@ -114,6 +115,7 @@ set_source_files_properties(${WINE_SOURCE} PROPERTIES COMPILE_DEFINITIONS CONST_
 
 list(APPEND PCH_SKIP_SOURCE
     ${WINE_SOURCE}
+    netaddress.c
     vista.c
     ${CMAKE_CURRENT_BINARY_DIR}/shell32_stubs.c)
 
@@ -140,7 +142,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     # FIXME: This is some ATL related nonsense that triggers GCC 13+ warnings
     target_compile_options(shell32 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wno-overloaded-virtual>")
 endif()
-target_link_libraries(shell32 shellmenu shelldesktop wine uuid recyclebin cpprt atl_classes oldnames)
+target_link_libraries(shell32 pawui shellmenu shelldesktop wine uuid recyclebin cpprt atl_classes oldnames)
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     target_link_libraries(shell32 evalcmd)
 endif()

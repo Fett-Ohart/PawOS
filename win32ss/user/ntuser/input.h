@@ -66,6 +66,7 @@ typedef struct _INPUT_DEVICE_INFO
     HANDLE Handle;
     IO_STATUS_BLOCK Iosb;
     NTSTATUS Status;
+    BOOLEAN ReadActive; /* RITReadApc will be called */
     ULONG DeviceType;
     union
     {
@@ -96,6 +97,7 @@ VOID FASTCALL DoTheScreenSaver(VOID);
 /* Keyboard */
 CODE_SEG("INIT") NTSTATUS NTAPI InitKeyboardImpl(VOID);
 VOID NTAPI UserInitKeyboard(HANDLE hKeyboardDevice);
+NTSTATUS IntWaitForInputDevice(_In_ HANDLE Handle, _In_ PIO_STATUS_BLOCK Iosb, _In_ NTSTATUS Status);
 PKL W32kGetDefaultKeyLayout(VOID);
 VOID NTAPI UserProcessKeyboardInput(PINPUT_DEVICE_INFO pDeviceInfo, PKEYBOARD_INPUT_DATA pKeyInput);
 BOOL NTAPI UserSendKeyboardInput(KEYBDINPUT *pKbdInput, BOOL bInjected);
@@ -104,6 +106,16 @@ BOOL NTAPI UserSetDefaultInputLang(HKL hKl);
 extern DWORD gdwLanguageToggleKey;
 extern DWORD gdwLayoutToggleKey;
 extern BOOL gbEnableHexNumpad;
+
+/* Accessibility */
+VOID AccessKeyboardInput(_In_ const KEYBDINPUT *pInput, _In_ WORD wScan);
+VOID AccessMouseButtonEvent(_In_ BOOL bDown, _In_ BOOL bUp);
+VOID AccessProcessTimers(VOID);
+BOOL AccessSoundSentry(VOID);
+DWORD AccessKeepStickyState(_In_ DWORD dwFlags);
+DWORD AccessKeepMouseState(_In_ DWORD dwFlags);
+VOID AccessSettingsChanged(_In_ UINT uFeature);
+VOID AccessUserChanged(VOID);
 
 /* Mouse */
 WORD FASTCALL UserGetMouseButtonsState(VOID);

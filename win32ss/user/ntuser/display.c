@@ -212,9 +212,9 @@ UserRefreshDisplay(IN PPDEVOBJ ppdev)
     PDEVOBJ_vRelease(ppdev);
 }
 
+static
 NTSTATUS
-NTAPI
-UserEnumDisplayDevices(
+IntEnumDisplayDevices(
     PUNICODE_STRING pustrDevice,
     DWORD iDevNum,
     PDISPLAY_DEVICEW pdispdev,
@@ -369,6 +369,26 @@ UserEnumDisplayDevices(
     }
 
     return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+UserEnumDisplayDevices(
+    PUNICODE_STRING pustrDevice,
+    DWORD iDevNum,
+    PDISPLAY_DEVICEW pdispdev,
+    DWORD dwFlags)
+{
+    NTSTATUS Status;
+
+    /* Asking for monitors makes their list anew, and the USER lock is only
+     * shared here. Without this lock two threads that ask at the same time free
+     * the same list twice. */
+    EngAcquireSemaphore(ghsemMonitorDevices);
+    Status = IntEnumDisplayDevices(pustrDevice, iDevNum, pdispdev, dwFlags);
+    EngReleaseSemaphore(ghsemMonitorDevices);
+
+    return Status;
 }
 
 //NTSTATUS
@@ -730,7 +750,7 @@ UserChangeDisplaySettings(
     LONG lResult = DISP_CHANGE_SUCCESSFUL;
     HKEY hkey;
     NTSTATUS Status;
-    PPDEVOBJ ppdev;
+    PPDEVOBJ ppdev, ppdevPrimary;
     WORD OrigBC;
     //PDESKTOP pdesk;
     PDEVMODEW newDevMode = NULL;
@@ -870,14 +890,17 @@ UserChangeDisplaySettings(
             /* Set new size of the monitor */
             UserUpdateMonitorSize((HDEV)ppdev);
 
-            /* Update the SERVERINFO */
-            gpsi->dmLogPixels = ppdev->gdiinfo.ulLogPixelsY;
-            gpsi->Planes      = ppdev->gdiinfo.cPlanes;
-            gpsi->BitsPixel   = ppdev->gdiinfo.cBitsPixel;
+            /* Update the SERVERINFO. It describes the primary display, which
+             * the desktop is drawn on: taking the values of a secondary
+             * display would size the desktop beyond the primary surface. */
+            ppdevPrimary = gpmdev->ppdevGlobal;
+            gpsi->dmLogPixels = ppdevPrimary->gdiinfo.ulLogPixelsY;
+            gpsi->Planes      = ppdevPrimary->gdiinfo.cPlanes;
+            gpsi->BitsPixel   = ppdevPrimary->gdiinfo.cBitsPixel;
             gpsi->BitCount    = gpsi->Planes * gpsi->BitsPixel;
-            gpsi->aiSysMet[SM_CXSCREEN] = ppdev->gdiinfo.ulHorzRes;
-            gpsi->aiSysMet[SM_CYSCREEN] = ppdev->gdiinfo.ulVertRes;
-            if (ppdev->gdiinfo.flRaster & RC_PALETTE)
+            gpsi->aiSysMet[SM_CXSCREEN] = ppdevPrimary->gdiinfo.ulHorzRes;
+            gpsi->aiSysMet[SM_CYSCREEN] = ppdevPrimary->gdiinfo.ulVertRes;
+            if (ppdevPrimary->gdiinfo.flRaster & RC_PALETTE)
             {
                 gpsi->PUSIFlags |= PUSIF_PALETTEDISPLAY;
             }
@@ -888,6 +911,34 @@ UserChangeDisplaySettings(
             // Font is realized and this dc was previously set to internal DC_ATTR.
             gpsi->cxSysFontChar = IntGetCharDimensions(hSystemBM, &tmw, (DWORD*)&gpsi->cySysFontChar);
             gpsi->tmSysFont     = tmw;
+
+            /* Another screen size may call for another scale, but a game that borrows
+             * the screen for a while doesn't change the desktop */
+            if (!(flags & CDS_FULLSCREEN))
+            {
+                PWND pwndDesktop = UserGetDesktopWindow();
+
+                /* The wallpaper is stretched to the size of this window */
+                if (pwndDesktop)
+                {
+                    co_WinPosSetWindowPos(pwndDesktop, NULL, 0, 0,
+                                          gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN],
+                                          SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+                }
+
+                UserApplyScale();
+
+                /* The wallpaper was stretched for the old size */
+                if (gspv.hbmWallpaper && gspv.awcWallpaper[0])
+                {
+                    WCHAR awcWallpaper[MAX_PATH + 1];
+                    UNICODE_STRING ustrWallpaper;
+
+                    RtlCopyMemory(awcWallpaper, gspv.awcWallpaper, sizeof(awcWallpaper));
+                    RtlInitUnicodeString(&ustrWallpaper, awcWallpaper);
+                    UserSystemParametersInfo(SPI_SETDESKWALLPAPER, 0, &ustrWallpaper, 0);
+                }
+            }
         }
 
         /*

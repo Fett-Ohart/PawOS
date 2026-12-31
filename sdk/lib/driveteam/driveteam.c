@@ -19,6 +19,8 @@
 #include <winreg.h>
 #include <ntddstor.h>
 #define NTOS_MODE_USER
+#include <ndk/cmfuncs.h>
+#include <ndk/exfuncs.h>
 #include <ndk/iofuncs.h>
 #include <ndk/kefuncs.h>
 #include <ndk/mmfuncs.h>
@@ -478,12 +480,26 @@ DriveTeamQueryDisk(
     {
         Disk->External = (Storage.Descriptor.BusType == BusTypeUsb || Storage.Descriptor.BusType == BusType1394);
 
+        /* Many SATA drives keep the maker's name apart. "ATA" and "NVMe" only say how the drive is connected. */
+        j = 0;
+        i = Storage.Descriptor.VendorIdOffset;
+        if (i != 0 && i < sizeof(Storage) - 8 &&
+            _strnicmp((PCHAR)&Storage.Buffer[i], "ATA ", 4) != 0 && _strnicmp((PCHAR)&Storage.Buffer[i], "NVMe", 4) != 0)
+        {
+            for (; j < 8 && Storage.Buffer[i] >= ' '; i++, j++)
+                Disk->Model[j] = Storage.Buffer[i];
+            while (j > 0 && Disk->Model[j - 1] == L' ')
+                j--;
+            if (j > 0)
+                Disk->Model[j++] = L' ';
+        }
+
         i = Storage.Descriptor.ProductIdOffset;
         if (i != 0 && i < sizeof(Storage))
         {
             while (Storage.Buffer[i] == ' ')
                 i++;
-            for (j = 0; j < RTL_NUMBER_OF(Disk->Model) - 1 && i < sizeof(Storage) && Storage.Buffer[i] >= ' '; i++, j++)
+            for (; j < RTL_NUMBER_OF(Disk->Model) - 1 && i < sizeof(Storage) && Storage.Buffer[i] >= ' '; i++, j++)
                 Disk->Model[j] = Storage.Buffer[i];
             while (j > 0 && Disk->Model[j - 1] == L' ')
                 j--;

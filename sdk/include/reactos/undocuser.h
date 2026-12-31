@@ -121,6 +121,24 @@ extern "C" {
 #define LN_MESSAGE_BEEP       0x9
 #define LN_START_SCREENSAVE   0xA
 #define LN_LOGOFF_CANCELED    0xB
+#define LN_ACCESSNOTIFY       0xF /* PawOS: something about the accessibility features, see below */
+
+/* lParam of LN_ACCESSNOTIFY: what to do, and with what */
+#define ACCESSNOTIFY_VALUE    0x0FF
+#define ACCESSNOTIFY_SOUND    0x100 /* Play one of ACCESS_SOUND_... */
+#define ACCESSNOTIFY_ASK      0x200 /* Ask if the feature ACCESS_... shall be turned on */
+#define ACCESSNOTIFY_CONTRAST 0x300 /* High contrast was turned on or off */
+
+/* More features, after ACCESS_STICKYKEYS, ACCESS_FILTERKEYS and ACCESS_MOUSEKEYS */
+#define ACCESS_TOGGLEKEYS     4
+#define ACCESS_HIGHCONTRAST   5
+
+#define ACCESS_SOUND_HIGH     1
+#define ACCESS_SOUND_LOW      2
+#define ACCESS_SOUND_LATCH    3
+#define ACCESS_SOUND_CLICK    4
+#define ACCESS_SOUND_ON       5
+#define ACCESS_SOUND_OFF      6
 
 //
 // Undocumented flags for ExitWindowsEx

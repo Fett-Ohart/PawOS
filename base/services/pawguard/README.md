@@ -1,0 +1,194 @@
+# Paw Guard's file guard
+
+Looks at every program before it starts. If the program is on the wanted list, it doesn't start, and the file goes into
+a locker where it can't do anything. ("Paw Guard" is a working name.)
+
+## Where things are
+
+| Part | File | If it is missing |
+| --- | --- | --- |
+| The gate: the kernel asks before it loads a program, a DLL or a driver | `ntoskrnl/mm/pawgate.c` | Programs start as always |
+| The door: holds the start until there is an answer | `drivers/filters/pawguard` | Programs start as always |
+| The checker: reads the file, compares, locks up | `base/services/pawguard` | The door lets everything through |
+| The guard dog: watches what programs do, and asks | `base/services/pawguard/dog.c` | Checking goes on |
+| The two scanner engines, each its own program | `base/services/pawguard/engines` | Only the wanted list is checked |
+| Fresh lists, once a day | `base/services/pawguard/fresh.c`, `engines/clam/pawfresh.c` | The lists get old |
+| The window and the corner card | `dll/cpl/pawguard` | Checking goes on, only silently |
+| What they say to each other | `sdk/include/reactos/drivers/pawguard` | |
+
+| Data | Place |
+| --- | --- |
+| Wanted list, one program a line: SHA-256, level (0 test, 1 low, 2 medium, 3 severe), name | `%SystemRoot%\PawGuard\wanted.txt` |
+| Engines | `%SystemRoot%\PawGuard\Engines\ClamAV\pawclam.exe`, `...\YARA-X\pawyara.exe` |
+| Their signatures and rules | the folder `Rules` beside each engine. ClamAV also needs its `certs` folder there |
+| Locker | `%SystemRoot%\PawGuard\Locker` |
+| On or off, and files you took back | `HKLM\SYSTEM\CurrentControlSet\Services\PawGuard\Parameters` |
+| What the window shows under "Lately", for each user | `HKCU\Software\PawOS\Paw Guard` |
+
+PawOS comes without a wanted list so far. Out of the box the checker only knows EICAR, the harmless file that everybody
+tests virus scanners with. The two engines are not on the disc yet, and neither are their signatures.
+
+## The two engines
+
+ClamAV knows millions of bad files one by one. YARA-X looks for tell-tale patterns. The checker asks both about every
+program it hasn't seen before; one "bad" is enough, and the worse of two levels counts.
+
+They read files that somebody may have built to break them, so they live behind a fence (`engines.c`):
+
+- They never open the file. The checker copies up to 64 MB of it into memory they can only read.
+- They run without administrator rights and privileges, can't start other programs, and get at most 3 GB of memory.
+- On a drive with file permissions they can't change PawOS. FAT32 has none, so there a captured engine could still write
+  files. The guard needs its file filter for that.
+- An engine that crashes, or doesn't answer within 10 seconds, is ended and started again, with longer breaks if it keeps
+  happening. Meanwhile the other engine and the wanted list go on.
+- What they say to each other is described in `engines/engine.h`.
+
+One file gets 8 seconds. If that isn't enough, the program starts, isn't remembered as clean, and is looked at again the
+next time. ClamAV's own memory of clean files is off, because it also keeps files whose time ran out.
+
+ClamAV's full list (3.6 million signatures, December 2026) takes 110 MB on the drive, about 1.1 GB of memory and, on a
+normal Linux machine, 10 to 15 seconds to load. Until it is loaded, programs are only checked by YARA-X and the wanted
+list. `clamav-mingw.patch` also makes the checking itself faster: ClamAV read every logical signature again as text for
+every file, and jumped all over the memory to compare patterns. On the same Linux machine, with ClamAV's daily list:
+
+| | Before | After |
+| --- | --- | --- |
+| 15 KB program | 190 ms | 19 ms |
+| `calc.exe`, 0.7 MB | 590 ms | 110 ms |
+| `shell32.dll`, 18 MB | 8.0 s | 2.3 s |
+
+2,124 files, half of them made to match signatures, got the same answer from both.
+
+"Use less memory" in the window (off unless someone turns it on) starts ClamAV without the pattern signatures of its daily
+list. In an emulated PC that took it from 1,097 to 424 MB and from 3.63 to 3.35 million signatures. The ones left out are
+the newer patterns, which also catch slightly changed copies, so it is a real loss.
+
+On PawOS this was only tried in an emulated PC, which is many times slower than a real one: about 2 minutes to load the
+full list, 0.2 seconds for a small program, 8 seconds for the 4 MB `explorer.exe`. A real PC hasn't been timed.
+
+The checker remembers the last 4096 programs that both engines called clean, by their fingerprint, so only the first
+start of a program takes the extra time. New signatures make it forget.
+
+A YARA rule can say how bad its find is: `meta: paw_level = 0` to `3`. Without it, it is 2. ClamAV has no levels, so
+`pawclam.c` guesses from the signature's name.
+
+## Fresh lists
+
+Once a day, at a random minute, the checker starts two other programs and waits for them. It has no internet code of its
+own. A new PC starts 2 to 5 minutes after it is on, one that was off for longer than a day after 5 to 30 minutes. Without
+internet it tries again about every hour. There is no card and no question.
+
+- `pawfresh.exe`, beside `pawclam.exe`, is ClamAV's own updater library. It asks `database.clamav.net` for ClamAV's lists,
+  usually only for what changed, and checks them against ClamAV's certificate before the old ones go. It has no
+  administrator rights. ClamAV's servers see the internet address and a random number the program made up for itself,
+  nothing about files or programs. When they say "not so often", it waits.
+- `pawupdate.exe /lists` fetches our own YARA rules and wanted list, once there are any, and checks who made them. It puts
+  the folder with the newest ones into `HKLM\SOFTWARE\Rune Paw\PawOS\Lists`, value `Folder`. The checker copies them
+  from there. It is only asked when the value `Ready` in that key is 1, because older updaters don't know `/lists`.
+
+An engine starts again when its rules are new. Until it has loaded them, the other one goes on alone. The time of the last
+good look is in the same key, value `Refreshed`. `FreshLists` = 0 under `Services\PawGuard\Parameters` turns all of it off, and
+`sc control PawGuard 128` does it right away. `ListsResult` says how it went (see `pawfresh.c`).
+
+PawOS's name lookup can't ask for text entries yet, so `pawfresh.exe` finds out over the web what is newest. That works, and
+is a little more for ClamAV's servers to do.
+
+They are built outside the normal build, because they need other tools:
+
+    engines/clam/build.sh /tmp/clam
+    cargo build --release --target x86_64-pc-windows-gnu      (in engines/yara)
+
+ClamAV is GPL 2 only and YARA-X has parts under Apache 2.0, which don't mix in one program. Keep them apart.
+`engines/clam/build.sh` leaves out ClamAV's unrar, because its licence isn't free, so it can't look inside RAR archives.
+
+## When it speaks up
+
+A card in the corner needs a good reason:
+
+- The scanner stopped a program.
+- Another computer knocks on a program that waits for connections, **and** the program
+  - pretends to be a picture or a document (`photo.jpg.exe`),
+  - has the name of a part of PawOS but is outside the Windows folder,
+  - runs from a folder for temporary files or the recycle bin, or
+  - is hidden, or in a hidden folder.
+
+Everything else is one quiet line in the window. The visitor stays outside either way until somebody says yes. The card
+never takes the keyboard, waits while something fills the whole screen, and ignoring it is the safe answer.
+
+## Choices
+
+- If the checker doesn't answer within 20 seconds, the program starts and is counted as unchecked. A PC that can't start
+  anything would be worse.
+- A file that can't be read also starts and is counted as unchecked. Only a file that somebody locked against reading
+  is refused, because that is a way to hide from the checker.
+- Programs are opened for running, not for reading, and Btrfs then refuses reads from outside the kernel. So the driver
+  reads for the checker, through the same open file.
+- Files under the Windows folder are stopped but never moved, so a mistake can't break the PC.
+- "Give it back" also trusts exactly that file from then on. Changed files are checked again.
+- Only the system and administrators can talk to the door and the checker.
+
+## What it does not do yet
+
+- It only sees programs, DLLs and drivers when they load. It doesn't look at documents, scripts or downloads, except
+  with "Check my PC now".
+- "Check my PC now" looks at the drives of this PC, not inside archives and not at programs that already run.
+- A program is checked when it is read from the drive. PawOS keeps programs in memory for a while after they close, and
+  starting one from there is not a new check. So a program that ran while the guard was off, or before the wanted list
+  knew it, can start again until the PC restarts. "Check my PC now" finds it.
+- A program that runs as administrator can turn it off, and today everyone is an administrator.
+- The wanted list isn't signed or encrypted yet.
+- On the live disc there is no place for the locker, so bad programs are stopped but stay where they are.
+- The window is in English only.
+
+## The guard dog
+
+It notices what a scanner can't: programs that act like trouble. It **never stops anything by itself**. It asks with a
+small card, and the user decides. The driver tells it about every program that starts; no program waits for that.
+
+It always watches for these (the "Guard dog" switch in the window turns it off):
+
+| It barks when | "Stop it" does |
+| --- | --- |
+| a program that pretends to be a document runs (`photo.jpg.exe`) | ends it and puts it into the locker |
+| a program with the name of a part of PawOS runs from another folder | the same |
+| a program for documents opens a command tool (`cmd`, PowerShell, script hosts and a few more) | closes the tool |
+| something odd set itself to start with PawOS: disguised, hidden, or in a folder for temporary files | takes it out, a copy stays under `...\Parameters\TakenOut` |
+
+"It's fine" is remembered under `...\Parameters\Fine`. Without an answer it doesn't ask again until the next start.
+It is remembered by the file's path alone, so another program that takes its place isn't asked about either. The scanner
+still looks at it: that one goes by what is in the file.
+
+**Learning habits** is off until the user turns it on. Then the dog notes which programs outside PawOS run, on how many
+days, and which of them open command tools. After 14 days it asks when a program that ran on at least 3 days opens such a
+tool for the first time. New programs and updates alone are never a reason to bark.
+
+Promises to the user, which every change has to keep:
+
+- The notes stay on this PC. `pawguard.exe` has no network code, and must not get any.
+- No contents of files or windows, no keys pressed, no websites, no times of the day.
+- The user sees all notes in the window and can erase one or all, from the disk too. They are plain text, in
+  `%SystemRoot%\PawGuard\Dog\notes.txt`, for administrators and the system only.
+
+What it doesn't do yet: it asks after the program has started, not before. It doesn't notice programs that change many
+files at once, shortcuts in the Startup folder, services, planned tasks, or batch files with a double name. Someone with
+administrator rights can turn it off, and that is everyone today.
+
+## "Check this file with the cloud"
+
+In the right-click menu of every file. It opens the window (`dll/cpl/pawguard/cloud.c`), which first says who would be
+asked and what they get to see. Only the button "Ask them" sends anything. The answers are shown in the window.
+
+| Who | What it knows | How it is asked |
+| --- | --- | --- |
+| Our own scanner | what is on this PC | `PawGuardCheckFile`, before anyone else |
+| [CIRCL hashlookup](https://www.circl.lu/services/hashlookup/), Luxembourg | known files, mostly ordinary ones. Free for all uses if it is named (CC-BY) | HTTPS, SHA-1 |
+| [Team Cymru's Malware Hash Registry](https://hash.cymru.com), USA | dangerous files. **Free for non-commercial use only: ask them before PawOS earns money** | port 43, SHA-256, not encrypted |
+| VirusTotal | what dozens of scanners say | not at all. There is a link, and only a click on it opens the browser |
+
+Promises to the user, which every change has to keep:
+
+- Only the file's fingerprint is sent, and only after the user has read who gets it. Never the file, its name or its folder.
+- A file is never called safe because nobody knows it, or because it is on a list of known files.
+
+CIRCL marks a file as `KnownMalicious` when it was ever in a collection of malware. That is also true for the text of the
+GPL, so it only counts together with a trust below 50. WannaCry has 30, the GPL has 100.
