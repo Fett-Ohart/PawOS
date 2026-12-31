@@ -117,6 +117,75 @@ CreatePnpInstallEventSecurity(
 
 /* FUNCTIONS *****************************************************************/
 
+/*
+ * Sound cards need the helpers sysaudio and wdmaud, and their INF files leave
+ * the commands that make those in RunOnce. Explorer runs them, but only while
+ * it starts. For a card that is found later (or a USB headset), do it here,
+ * or it stays silent until the next logon. Other entries there belong to
+ * setup programs that count on the next logon, so leave them alone.
+ */
+static VOID
+FinishStreamingDevices(VOID)
+{
+    static const WCHAR Prefix[] = L"rundll32.exe streamci.dll,";
+    WCHAR Name[128], Commands[8][512];
+    STARTUPINFOW StartupInfo;
+    PROCESS_INFORMATION ProcessInfo;
+    DWORD Index = 0, Count = 0, NameLength, Size, Type;
+    HKEY hKey;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+                      0,
+                      KEY_QUERY_VALUE | KEY_SET_VALUE,
+                      &hKey) != ERROR_SUCCESS)
+    {
+        return;
+    }
+
+    while (Count < ARRAYSIZE(Commands))
+    {
+        LONG Result;
+
+        NameLength = ARRAYSIZE(Name);
+        Size = sizeof(Commands[0]) - sizeof(WCHAR);
+        ZeroMemory(Commands[Count], sizeof(Commands[0]));
+        Result = RegEnumValueW(hKey, Index, Name, &NameLength, NULL, &Type, (PBYTE)Commands[Count], &Size);
+        if (Result == ERROR_NO_MORE_ITEMS)
+            break;
+
+        /* If the deletion fails, Explorer was faster and runs it */
+        if (Result == ERROR_SUCCESS &&
+            Type == REG_SZ &&
+            StrCmpNIW(Commands[Count], Prefix, ARRAYSIZE(Prefix) - 1) == 0 &&
+            RegDeleteValueW(hKey, Name) == ERROR_SUCCESS)
+        {
+            Count++;
+            continue;
+        }
+        Index++;
+    }
+    RegCloseKey(hKey);
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        DPRINT1("Finishing: %S\n", Commands[Index]);
+
+        ZeroMemory(&StartupInfo, sizeof(StartupInfo));
+        StartupInfo.cb = sizeof(StartupInfo);
+        if (!CreateProcessW(NULL, Commands[Index], NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
+        {
+            DPRINT1("CreateProcessW failed with error %u\n", GetLastError());
+            continue;
+        }
+        /* The new device is installed by our own thread, so don't wait forever */
+        WaitForSingleObject(ProcessInfo.hProcess, 30000);
+        CloseHandle(ProcessInfo.hProcess);
+        CloseHandle(ProcessInfo.hThread);
+    }
+}
+
+
 static BOOL
 InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
 {
@@ -306,6 +375,10 @@ cleanup:
     if (!DeviceInstalled)
     {
         DPRINT1("InstallDevice failed for DeviceInstance '%ws'\n", DeviceInstance);
+    }
+    else
+    {
+        FinishStreamingDevices();
     }
 
     return DeviceInstalled;
