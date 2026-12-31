@@ -146,6 +146,10 @@ UcxRootHub::CreateEndpoint(
     }
     QueueAttributes.ParentObject = m_Handle;
 
+    /* The root hub's change request stays with us until a port changes. The framework must not
+       wait for it before the controller powers down: a restart would hang there forever. */
+    QueueConfig.PowerManaged = WdfFalse;
+
     Status = WdfIoQueueCreate(m_Controller->m_Fdo, &QueueConfig, &QueueAttributes, &Queue);
     if (!NT_SUCCESS(Status))
     {
