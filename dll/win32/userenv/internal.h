@@ -39,6 +39,21 @@ CreateDirectoryPath(LPCWSTR lpPathName,
 BOOL
 RemoveDirectoryPath(LPCWSTR lpPathName);
 
+/* privacy.c */
+BOOL
+WINAPI
+PawSetFolderPrivacy(
+    _In_ PCWSTR FolderPath,
+    _In_ PSID User,
+    _In_ BOOL KeepAdminsOut);
+
+VOID
+ProtectSystemFolders(VOID);
+
+VOID
+MakeProfilePrivate(
+    _In_ PCWSTR SidString);
+
 /* misc.c */
 
 extern SID_IDENTIFIER_AUTHORITY LocalSystemAuthority;

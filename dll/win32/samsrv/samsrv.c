@@ -131,6 +131,8 @@ SamIInitialize(VOID)
     if (!NT_SUCCESS(Status))
         return Status;
 
+    SampProtectRegistry();
+
     /* Start the RPC server */
     SampStartRpcServer();
 

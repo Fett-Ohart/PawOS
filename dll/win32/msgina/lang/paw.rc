@@ -19,4 +19,7 @@ BEGIN
     IDS_WELCOME_OTHER   "Other User"
     IDS_WELCOME_RESTART "Restart"
     IDS_WELCOME_OFF     "Turn Off"
+    IDS_WELCOME_SWITCH  "Switch User"
+    IDS_WELCOME_SIGNEDIN "Signed in"
+    IDS_WELCOME_OPEN    "Signed in, your programs are still open"
 END

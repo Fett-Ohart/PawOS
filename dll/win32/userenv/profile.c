@@ -2162,6 +2162,10 @@ LoadUserProfileW(
         SetProfileData(SidString.Buffer,
                        lpProfileInfo->dwFlags,
                        hToken);
+
+        /* The first time only: nobody else gets in here from now on */
+        MakeProfilePrivate(SidString.Buffer);
+        ProtectSystemFolders();
     }
 
     /* Open future HKEY_CURRENT_USER */

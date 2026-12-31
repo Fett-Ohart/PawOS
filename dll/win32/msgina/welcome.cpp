@@ -32,9 +32,11 @@ struct USER
     WCHAR Name[UNLEN + 1];
     WCHAR Shown[UNLEN + 1];
     bool Admin;
+    bool SignedIn;
+    HBITMAP hFace;      // the picture they chose, or NULL
 };
 
-enum HIT { HIT_NONE, HIT_ENTER, HIT_OTHER, HIT_RESTART, HIT_OFF, HIT_USER };
+enum HIT { HIT_NONE, HIT_ENTER, HIT_OTHER, HIT_RESTART, HIT_OFF, HIT_SWITCH, HIT_USER };
 
 class CWelcome
 {
@@ -87,7 +89,7 @@ private:
     void Card(const RECT &rc, int Radius, COLORREF Top, COLORREF Bottom, int Strength);
     void Write(HFONT hFont, COLORREF Color, LPCWSTR Text, RECT rc, UINT Flags);
     void Button(int Which, UINT Id, COLORREF Fill, int Strength);
-    void Face(int x, int y, int Size);
+    void Face(int User, int x, int y, int Size);
     void Draw();
     void Refresh();
 
@@ -120,6 +122,11 @@ CWelcome::~CWelcome()
     {
         if (Objects[i])
             DeleteObject(Objects[i]);
+    }
+    for (int i = 0; i < m_Count; i++)
+    {
+        if (m_Users[i].hFace)
+            DeleteObject(m_Users[i].hFace);
     }
     delete[] m_Back;
     delete[] m_Glass;
@@ -156,6 +163,15 @@ CWelcome::FindUsers()
     {
         StringCchCopyW(m_Users[0].Name, _countof(m_Users[0].Name), m_Context->UserName);
         StringCchCopyW(m_Users[0].Shown, _countof(m_Users[0].Shown), m_Context->UserName);
+        USER_INFO_10 *Mine = NULL;
+        if (NetUserGetInfo(NULL, m_Users[0].Name, 10, (PBYTE *)&Mine) == NERR_Success && Mine)
+        {
+            if (Mine->usri10_full_name && Mine->usri10_full_name[0])
+                StringCchCopyW(m_Users[0].Shown, _countof(m_Users[0].Shown), Mine->usri10_full_name);
+            NetApiBufferFree(Mine);
+        }
+        m_Users[0].Admin = m_Users[0].SignedIn = false;
+        m_Users[0].hFace = PawUi_UserPicture(m_Users[0].Name);
         m_Count = 1;
         return m_Context->UserName[0] != 0;
     }
@@ -206,6 +222,11 @@ CWelcome::FindUsers()
             MoveMemory(&m_Users[i], &m_Users[i + 1], (m_Count - i) * sizeof(USER));
             i--;
         }
+    }
+    for (int i = 0; i < m_Count; i++)
+    {
+        m_Users[i].SignedIn = IsSignedIn(m_Context, m_Users[i].Name);
+        m_Users[i].hFace = PawUi_UserPicture(m_Users[i].Name);
     }
     return m_Count > 0;
 }
@@ -362,17 +383,18 @@ CWelcome::Write(HFONT hFont, COLORREF Color, LPCWSTR Text, RECT rc, UINT Flags)
 }
 
 void
-CWelcome::Face(int x, int y, int Size)
+CWelcome::Face(int User, int x, int y, int Size)
 {
+    HBITMAP hFace = m_Users[User].hFace ? m_Users[User].hFace : m_hFace;
     BITMAP bm;
     HDC hdc;
     HGDIOBJ hOld;
     HRGN hRound;
 
-    if (!m_hFace || !GetObjectW(m_hFace, sizeof(bm), &bm))
+    if (!hFace || !GetObjectW(hFace, sizeof(bm), &bm))
         return;
     hdc = CreateCompatibleDC(m_hdc);
-    hOld = SelectObject(hdc, m_hFace);
+    hOld = SelectObject(hdc, hFace);
     SetStretchBltMode(m_hdc, HALFTONE);
     hRound = CreateRoundRectRgn(x, y, x + Size + 1, y + Size + 1, Size / 5, Size / 5);
     SelectClipRgn(m_hdc, hRound);
@@ -421,6 +443,13 @@ CWelcome::ButtonRect(int Which, RECT *rc)
         rc->top = rc->bottom - S(48);
         return m_Selected >= m_First;
     }
+    if (Which == HIT_SWITCH)
+    {
+        if (!m_Locked)
+            return false;
+        SetRect(rc, Right - S(150), m_cy - S(46) - S(40), Right, m_cy - S(46));
+        return true;
+    }
     if (m_Locked || (Which != HIT_OTHER && !m_Context->bShutdownWithoutLogon))
         return false;
 
@@ -438,7 +467,7 @@ CWelcome::HitTest(POINT pt)
 {
     RECT rc;
 
-    for (int i = HIT_ENTER; i <= HIT_OFF; i++)
+    for (int i = HIT_ENTER; i <= HIT_SWITCH; i++)
     {
         if (ButtonRect(i, &rc) && PtInRect(&rc, pt))
             return i;
@@ -505,13 +534,23 @@ CWelcome::Draw()
         if (Card1.bottom > m_cy - S(100))
             break;
         Card(Card1, S(18), Chosen ? Glow : PawUi_Mix(Night, Glow, m_Hot == HIT_USER + i ? 200 : 90), Night, 176);
-        Face(Card1.left + Pad, Card1.top + Pad, Size);
+        Face(i, Card1.left + Pad, Card1.top + Pad, Size);
 
         rc = Card1;
         rc.left += Pad + Size + S(20);
         rc.right -= S(24);
         if (!Chosen)
         {
+            if (m_Users[i].SignedIn)
+            {
+                LoadStringW(hDllInstance, IDS_WELCOME_SIGNEDIN, Text, _countof(Text));
+                RECT Low = rc;
+                Low.top += S(37);
+                Low.bottom -= S(11);
+                Write(m_Text, Teal, Text, Low, DT_VCENTER);
+                rc.top += S(11);
+                rc.bottom -= S(35);
+            }
             Write(m_Bold, White, m_Users[i].Shown, rc, DT_VCENTER);
             continue;
         }
@@ -526,7 +565,8 @@ CWelcome::Draw()
         if (m_Password && m_Caps)
             Message = IDS_WELCOME_CAPS;
         else if (!Message)
-            Message = m_Locked ? IDS_WELCOME_LOCKED : m_Password ? IDS_WELCOME_TYPE : IDS_WELCOME_READY;
+            Message = m_Locked ? IDS_WELCOME_LOCKED : m_Users[i].SignedIn ? IDS_WELCOME_OPEN :
+                      m_Password ? IDS_WELCOME_TYPE : IDS_WELCOME_READY;
         LoadStringW(hDllInstance, Message, Text, _countof(Text));
         Write(m_Text, m_Error ? Pink : Soft, Text, rc, DT_VCENTER);
 
@@ -551,6 +591,7 @@ CWelcome::Draw()
     Button(HIT_OTHER, IDS_WELCOME_OTHER, Glow, 200);
     Button(HIT_RESTART, IDS_WELCOME_RESTART, Glow, 200);
     Button(HIT_OFF, IDS_WELCOME_OFF, Red, 256);
+    Button(HIT_SWITCH, IDS_WELCOME_SWITCH, Glow, 200);
     GdiFlush();
 }
 
@@ -653,7 +694,7 @@ CWelcome::Enter()
 
     if (m_Locked)
     {
-        bool Right = wcscmp(Password, m_Context->Password) == 0;
+        bool Right = IsOwnPassword(m_Context, Password) != FALSE;
         SecureZeroMemory(Password, sizeof(Password));
         if (Right)
         {
@@ -710,6 +751,9 @@ CWelcome::Do(int Hit)
             break;
         case HIT_OFF:
             EndDialog(m_hWnd, WLX_SAS_ACTION_SHUTDOWN_POWER_OFF);
+            break;
+        case HIT_SWITCH:
+            EndDialog(m_hWnd, WLX_SAS_ACTION_SWITCH_CONSOLE);
             break;
         default:
             if (Hit - HIT_USER != m_Selected)

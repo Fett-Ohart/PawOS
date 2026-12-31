@@ -585,6 +585,25 @@ done:
 }
 
 
+/* Everybody can send us a request, so don't follow pointers to somewhere else */
+static
+BOOLEAN
+MsvpIsStringInBuffer(
+    _In_ PUNICODE_STRING String,
+    _In_ PVOID ClientBufferBase,
+    _In_ ULONG BufferLength)
+{
+    ULONG_PTR Offset = (ULONG_PTR)String->Buffer - (ULONG_PTR)ClientBufferBase;
+
+    if (String->Length == 0)
+        return TRUE;
+    return String->Buffer != NULL &&
+           (Offset % sizeof(WCHAR)) == 0 &&
+           Offset <= BufferLength &&
+           String->Length <= BufferLength - Offset;
+}
+
+
 static
 NTSTATUS
 MsvpChangePassword(IN PLSA_CLIENT_REQUEST ClientRequest,
@@ -640,30 +659,30 @@ MsvpChangePassword(IN PLSA_CLIENT_REQUEST ClientRequest,
     PtrOffset = (ULONG_PTR)ProtocolSubmitBuffer - (ULONG_PTR)ClientBufferBase;
 
     Status = RtlValidateUnicodeString(0, &RequestBuffer->DomainName);
-    if (!NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status) ||
+        !MsvpIsStringInBuffer(&RequestBuffer->DomainName, ClientBufferBase, SubmitBufferLength))
         return STATUS_INVALID_PARAMETER;
-    // TODO: Check for Buffer limits wrt. ClientBufferBase and alignment.
     RequestBuffer->DomainName.Buffer = FIXUP_POINTER(RequestBuffer->DomainName.Buffer, PtrOffset);
     RequestBuffer->DomainName.MaximumLength = RequestBuffer->DomainName.Length;
 
     Status = RtlValidateUnicodeString(0, &RequestBuffer->AccountName);
-    if (!NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status) ||
+        !MsvpIsStringInBuffer(&RequestBuffer->AccountName, ClientBufferBase, SubmitBufferLength))
         return STATUS_INVALID_PARAMETER;
-    // TODO: Check for Buffer limits wrt. ClientBufferBase and alignment.
     RequestBuffer->AccountName.Buffer = FIXUP_POINTER(RequestBuffer->AccountName.Buffer, PtrOffset);
     RequestBuffer->AccountName.MaximumLength = RequestBuffer->AccountName.Length;
 
     Status = RtlValidateUnicodeString(0, &RequestBuffer->OldPassword);
-    if (!NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status) ||
+        !MsvpIsStringInBuffer(&RequestBuffer->OldPassword, ClientBufferBase, SubmitBufferLength))
         return STATUS_INVALID_PARAMETER;
-    // TODO: Check for Buffer limits wrt. ClientBufferBase and alignment.
     RequestBuffer->OldPassword.Buffer = FIXUP_POINTER(RequestBuffer->OldPassword.Buffer, PtrOffset);
     RequestBuffer->OldPassword.MaximumLength = RequestBuffer->OldPassword.Length;
 
     Status = RtlValidateUnicodeString(0, &RequestBuffer->NewPassword);
-    if (!NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status) ||
+        !MsvpIsStringInBuffer(&RequestBuffer->NewPassword, ClientBufferBase, SubmitBufferLength))
         return STATUS_INVALID_PARAMETER;
-    // TODO: Check for Buffer limits wrt. ClientBufferBase and alignment.
     RequestBuffer->NewPassword.Buffer = FIXUP_POINTER(RequestBuffer->NewPassword.Buffer, PtrOffset);
     RequestBuffer->NewPassword.MaximumLength = RequestBuffer->NewPassword.Length;
 
@@ -1493,6 +1512,7 @@ LsaApLogonUserEx2_Network(
     _In_ PVOID ProtocolSubmitBuffer,
     _In_ PVOID ClientBufferBase,
     _In_ ULONG SubmitBufferSize,
+    _Out_ PMSV1_0_LM20_LOGON NativeLogonInfo,
     _In_ PUNICODE_STRING ComputerName,
     _Out_ PUNICODE_STRING* LogonUserRef,
     _Out_ PUNICODE_STRING* LogonDomainRef,
@@ -1507,7 +1527,6 @@ LsaApLogonUserEx2_Network(
 {
     NTSTATUS Status;
     PMSV1_0_LM20_LOGON LogonInfo;
-    MSV1_0_LM20_LOGON LocalLogonInfo;
     ULONG_PTR PtrOffset;
 
     *LogonProfile = NULL;
@@ -1528,33 +1547,42 @@ LsaApLogonUserEx2_Network(
         }
 
         LogonInfo32 = ProtocolSubmitBuffer;
-        RtlZeroMemory(&LocalLogonInfo, sizeof(LocalLogonInfo));
+        RtlZeroMemory(NativeLogonInfo, sizeof(*NativeLogonInfo));
 
-        LocalLogonInfo.MessageType = LogonInfo32->MessageType;
-        LocalLogonInfo.LogonDomainName.Length = LogonInfo32->LogonDomainName.Length;
-        LocalLogonInfo.LogonDomainName.MaximumLength = LogonInfo32->LogonDomainName.MaximumLength;
-        LocalLogonInfo.LogonDomainName.Buffer = (PWSTR)(ULONG_PTR)LogonInfo32->LogonDomainName.Buffer;
-        LocalLogonInfo.UserName.Length = LogonInfo32->UserName.Length;
-        LocalLogonInfo.UserName.MaximumLength = LogonInfo32->UserName.MaximumLength;
-        LocalLogonInfo.UserName.Buffer = (PWSTR)(ULONG_PTR)LogonInfo32->UserName.Buffer;
-        LocalLogonInfo.Workstation.Length = LogonInfo32->Workstation.Length;
-        LocalLogonInfo.Workstation.MaximumLength = LogonInfo32->Workstation.MaximumLength;
-        LocalLogonInfo.Workstation.Buffer = (PWSTR)(ULONG_PTR)LogonInfo32->Workstation.Buffer;
-        RtlCopyMemory(LocalLogonInfo.ChallengeToClient,
+        NativeLogonInfo->MessageType = LogonInfo32->MessageType;
+        NativeLogonInfo->LogonDomainName.Length = LogonInfo32->LogonDomainName.Length;
+        NativeLogonInfo->LogonDomainName.MaximumLength = LogonInfo32->LogonDomainName.MaximumLength;
+        NativeLogonInfo->LogonDomainName.Buffer = (PWSTR)(ULONG_PTR)LogonInfo32->LogonDomainName.Buffer;
+        NativeLogonInfo->UserName.Length = LogonInfo32->UserName.Length;
+        NativeLogonInfo->UserName.MaximumLength = LogonInfo32->UserName.MaximumLength;
+        NativeLogonInfo->UserName.Buffer = (PWSTR)(ULONG_PTR)LogonInfo32->UserName.Buffer;
+        NativeLogonInfo->Workstation.Length = LogonInfo32->Workstation.Length;
+        NativeLogonInfo->Workstation.MaximumLength = LogonInfo32->Workstation.MaximumLength;
+        NativeLogonInfo->Workstation.Buffer = (PWSTR)(ULONG_PTR)LogonInfo32->Workstation.Buffer;
+        RtlCopyMemory(NativeLogonInfo->ChallengeToClient,
                       LogonInfo32->ChallengeToClient,
-                      sizeof(LocalLogonInfo.ChallengeToClient));
-        LocalLogonInfo.CaseSensitiveChallengeResponse.Length = LogonInfo32->CaseSensitiveChallengeResponse.Length;
-        LocalLogonInfo.CaseSensitiveChallengeResponse.MaximumLength = LogonInfo32->CaseSensitiveChallengeResponse.MaximumLength;
-        LocalLogonInfo.CaseSensitiveChallengeResponse.Buffer = (PCHAR)(ULONG_PTR)LogonInfo32->CaseSensitiveChallengeResponse.Buffer;
-        LocalLogonInfo.CaseInsensitiveChallengeResponse.Length = LogonInfo32->CaseInsensitiveChallengeResponse.Length;
-        LocalLogonInfo.CaseInsensitiveChallengeResponse.MaximumLength = LogonInfo32->CaseInsensitiveChallengeResponse.MaximumLength;
-        LocalLogonInfo.CaseInsensitiveChallengeResponse.Buffer = (PCHAR)(ULONG_PTR)LogonInfo32->CaseInsensitiveChallengeResponse.Buffer;
-        LocalLogonInfo.ParameterControl = LogonInfo32->ParameterControl;
-        LogonInfo = &LocalLogonInfo;
+                      sizeof(NativeLogonInfo->ChallengeToClient));
+        NativeLogonInfo->CaseSensitiveChallengeResponse.Length = LogonInfo32->CaseSensitiveChallengeResponse.Length;
+        NativeLogonInfo->CaseSensitiveChallengeResponse.MaximumLength = LogonInfo32->CaseSensitiveChallengeResponse.MaximumLength;
+        NativeLogonInfo->CaseSensitiveChallengeResponse.Buffer = (PCHAR)(ULONG_PTR)LogonInfo32->CaseSensitiveChallengeResponse.Buffer;
+        NativeLogonInfo->CaseInsensitiveChallengeResponse.Length = LogonInfo32->CaseInsensitiveChallengeResponse.Length;
+        NativeLogonInfo->CaseInsensitiveChallengeResponse.MaximumLength = LogonInfo32->CaseInsensitiveChallengeResponse.MaximumLength;
+        NativeLogonInfo->CaseInsensitiveChallengeResponse.Buffer = (PCHAR)(ULONG_PTR)LogonInfo32->CaseInsensitiveChallengeResponse.Buffer;
+        NativeLogonInfo->ParameterControl = LogonInfo32->ParameterControl;
+        LogonInfo = NativeLogonInfo;
     }
 
     /* Fix-up pointers in the authentication info */
     PtrOffset = (ULONG_PTR)ProtocolSubmitBuffer - (ULONG_PTR)ClientBufferBase;
+
+    if (!MsvpIsStringInBuffer(&LogonInfo->LogonDomainName, ClientBufferBase, SubmitBufferSize) ||
+        !MsvpIsStringInBuffer(&LogonInfo->UserName, ClientBufferBase, SubmitBufferSize) ||
+        !MsvpIsStringInBuffer(&LogonInfo->Workstation, ClientBufferBase, SubmitBufferSize) ||
+        !MsvpIsStringInBuffer((PUNICODE_STRING)&LogonInfo->CaseSensitiveChallengeResponse, ClientBufferBase, SubmitBufferSize) ||
+        !MsvpIsStringInBuffer((PUNICODE_STRING)&LogonInfo->CaseInsensitiveChallengeResponse, ClientBufferBase, SubmitBufferSize))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
 
     if ((!NtlmFixupAndValidateUStr(&LogonInfo->LogonDomainName, PtrOffset)) ||
         (!NtlmFixupAndValidateUStr(&LogonInfo->UserName, PtrOffset)) ||
@@ -1626,6 +1654,9 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
                   OUT PSECPKG_PRIMARY_CRED PrimaryCredentials, /* Not supported yet */
                   OUT PSECPKG_SUPPLEMENTAL_CRED_ARRAY *SupplementalCredentials) /* Not supported yet */
 {
+    /* From 32-bit programs. The names in them are used until the end */
+    MSV1_0_INTERACTIVE_LOGON LocalLogonInfo;
+    MSV1_0_LM20_LOGON NativeNetworkInfo;
     NTSTATUS Status;
     UNICODE_STRING ComputerName;
     WCHAR ComputerNameData[MAX_COMPUTERNAME_LENGTH + 1];
@@ -1686,7 +1717,6 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
           MessageType == MsV1_0WorkstationUnlockLogon)))
     {
         PMSV1_0_INTERACTIVE_LOGON LogonInfo;
-        MSV1_0_INTERACTIVE_LOGON LocalLogonInfo;
         ULONG_PTR PtrOffset;
 
         if (SubmitBufferSize < sizeof(MSV1_0_INTERACTIVE_LOGON))
@@ -1745,7 +1775,8 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
         /* LogonDomainName is optional and can be an empty string */
         if (LogonInfo->LogonDomainName.Length)
         {
-            // TODO: Check for Buffer limits wrt. ClientBufferBase and alignment.
+            if (!MsvpIsStringInBuffer(&LogonInfo->LogonDomainName, ClientBufferBase, SubmitBufferSize))
+                return STATUS_INVALID_PARAMETER;
             LogonInfo->LogonDomainName.Buffer = FIXUP_POINTER(LogonInfo->LogonDomainName.Buffer, PtrOffset);
             LogonInfo->LogonDomainName.MaximumLength = LogonInfo->LogonDomainName.Length;
         }
@@ -1759,7 +1790,8 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
             return STATUS_INVALID_PARAMETER;
 
         /* UserName is mandatory and cannot be an empty string */
-        // TODO: Check for Buffer limits wrt. ClientBufferBase and alignment.
+        if (!MsvpIsStringInBuffer(&LogonInfo->UserName, ClientBufferBase, SubmitBufferSize))
+            return STATUS_INVALID_PARAMETER;
         LogonInfo->UserName.Buffer = FIXUP_POINTER(LogonInfo->UserName.Buffer, PtrOffset);
         LogonInfo->UserName.MaximumLength = LogonInfo->UserName.Length;
 
@@ -1781,7 +1813,8 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
         /* Password is optional and can be an empty string */
         if (LogonInfo->Password.Length)
         {
-            // TODO: Check for Buffer limits wrt. ClientBufferBase and alignment.
+            if (!MsvpIsStringInBuffer(&LogonInfo->Password, ClientBufferBase, SubmitBufferSize))
+                return STATUS_INVALID_PARAMETER;
             LogonInfo->Password.Buffer = FIXUP_POINTER(LogonInfo->Password.Buffer, PtrOffset);
             LogonInfo->Password.MaximumLength = LogonInfo->Password.Length;
         }
@@ -1911,6 +1944,7 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
                                            ProtocolSubmitBuffer,
                                            ClientBufferBase,
                                            SubmitBufferSize,
+                                           &NativeNetworkInfo,
                                            &ComputerName,
                                            &LogonUserName,
                                            &LogonDomain,

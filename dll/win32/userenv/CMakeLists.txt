@@ -7,6 +7,7 @@ list(APPEND SOURCE
     environment.c
     gpolicy.c
     misc.c
+    privacy.c
     profile.c
     registry.c
     setup.c

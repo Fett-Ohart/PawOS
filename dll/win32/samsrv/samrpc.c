@@ -4013,6 +4013,12 @@ SamrOpenGroup(IN SAMPR_HANDLE DomainHandle,
     /* Convert the RID into a string (hex) */
     _swprintf(szRid, L"%08lX", GroupId);
 
+    Status = SampCheckClientAccess(DomainObject,
+                                   SamDbGroupObject,
+                                   &DesiredAccess);
+    if (!NT_SUCCESS(Status))
+        goto done;
+
     /* Create the group object */
     Status = SampOpenDbObject(DomainObject,
                               L"Groups",
@@ -4856,6 +4862,12 @@ SamrOpenAlias(IN SAMPR_HANDLE DomainHandle,
     /* Convert the RID into a string (hex) */
     _swprintf(szRid, L"%08lX", AliasId);
 
+    Status = SampCheckClientAccess(DomainObject,
+                                   SamDbAliasObject,
+                                   &DesiredAccess);
+    if (!NT_SUCCESS(Status))
+        goto done;
+
     /* Create the alias object */
     Status = SampOpenDbObject(DomainObject,
                               L"Aliases",
@@ -5456,6 +5468,12 @@ SamrOpenUser(IN SAMPR_HANDLE DomainHandle,
 
     /* Convert the RID into a string (hex) */
     _swprintf(szRid, L"%08lX", UserId);
+
+    Status = SampCheckClientAccess(DomainObject,
+                                   SamDbUserObject,
+                                   &DesiredAccess);
+    if (!NT_SUCCESS(Status))
+        goto done;
 
     /* Create the user object */
     Status = SampOpenDbObject(DomainObject,
@@ -9764,6 +9782,12 @@ SamrConnect5(IN PSAMPR_SERVER_NAME ServerName,
     RtlMapGenericMask(&DesiredAccess,
                       &ServerMapping);
 
+    Status = SampCheckClientAccess(NULL,
+                                   SamDbServerObject,
+                                   &DesiredAccess);
+    if (!NT_SUCCESS(Status))
+        goto done;
+
     /* Open the Server Object */
     Status = SampOpenDbObject(NULL,
                               NULL,
@@ -9782,6 +9806,7 @@ SamrConnect5(IN PSAMPR_SERVER_NAME ServerName,
         *ServerHandle = (SAMPR_HANDLE)ServerObject;
     }
 
+done:
     RtlReleaseResource(&SampResource);
 
     TRACE("SamrConnect5 done (Status 0x%08lx)\n", Status);

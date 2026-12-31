@@ -9,6 +9,7 @@ list(APPEND SOURCE
 
 add_library(wtsapi32 MODULE ${SOURCE})
 set_module_type(wtsapi32 win32dll)
-target_link_libraries(wtsapi32 wine)
+include_directories(${REACTOS_SOURCE_DIR}/win32ss/include)
+target_link_libraries(wtsapi32 wine win32ksys)
 add_importlibs(wtsapi32 advapi32 msvcrt kernel32 ntdll)
 add_cd_file(TARGET wtsapi32 DESTINATION reactos/system32 FOR all)

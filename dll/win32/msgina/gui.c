@@ -1657,13 +1657,12 @@ DoUnlock(
     {
         if (UserName != NULL && Password != NULL &&
             wcscmp(UserName, pgContext->UserName) == 0 &&
-            wcscmp(Password, pgContext->Password) == 0)
+            IsOwnPassword(pgContext, Password))
         {
             *Action = WLX_SAS_ACTION_UNLOCK_WKSTA;
             res = TRUE;
         }
-        else if (wcscmp(UserName, pgContext->UserName) == 0 &&
-                 wcscmp(Password, pgContext->Password) != 0)
+        else if (wcscmp(UserName, pgContext->UserName) == 0)
         {
             /* Wrong Password */
             LoadStringW(pgContext->hDllInstance, IDS_LOCKEDWRONGPASSWORD, Buffer2, _countof(Buffer2));

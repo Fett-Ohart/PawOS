@@ -778,6 +778,13 @@ co_IntSetForegroundMessageQueue(
       return FALSE;
    }
 
+   /* A desktop that nobody sees (the PC is locked, or somebody else is using it) never gets the keyboard */
+   if (Wnd && gpdeskInputDesktop && Wnd->head.rpdesk != gpdeskInputDesktop)
+   {
+      TRACE("Window 0x%p is not on the input desktop\n", Wnd);
+      return FALSE;
+   }
+
    if ( !gptiForeground || gptiForeground->TIF_flags & TIF_INCLEANUP )
       ptiPrev = NULL;
    else

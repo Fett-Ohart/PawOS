@@ -27,7 +27,9 @@ BOOL g_bWindowSnapEnabled = TRUE;
 
 #define REQ_INTERACTIVE_WINSTA(err) \
 do { \
-    if (GetW32ProcessInfo()->prpwinsta != InputWindowStation) \
+    /* PawOS: Winlogon sets them for everybody, whoever sits at the PC */ \
+    if (GetW32ProcessInfo()->prpwinsta != InputWindowStation && \
+        gpidLogon != PsGetCurrentProcessId()) \
     { \
         if (GetW32ProcessInfo()->prpwinsta == NULL) \
         { \

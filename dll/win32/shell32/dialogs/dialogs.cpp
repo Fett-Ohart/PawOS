@@ -1175,10 +1175,7 @@ BOOL DrawIconOnOwnerDrawnButtons(DRAWITEMSTRUCT* pdis, PLOGOFF_DLG_CONTEXT pCont
                         y = BUTTON_SWITCH_USER_FOCUSED;
                     }
 
-                    /*
-                     * Since switch user functionality isn't implemented yet therefore the button has been disabled
-                     * temporarily hence show the disabled state
-                     */
+                    /* Turned off with HideFastUserSwitching */
                     else if (pdis->itemState & ODS_DISABLED)
                     {
                         y = BUTTON_SWITCH_USER_DISABLED;
@@ -1396,6 +1393,26 @@ static BOOL IsFriendlyUIActive(VOID)
     return (dwValue != 0);
 }
 
+/* Several people can be logged on at the same time, unless somebody turned that off */
+static BOOL CanSwitchUser()
+{
+    return SHRegGetBoolUSValueW(L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+                                L"HideFastUserSwitching", TRUE, FALSE) == FALSE;
+}
+
+/* Like DisconnectWindowsDialog, but without asking: this is what "Switch User" does */
+static VOID SwitchUser()
+{
+    typedef BOOL (WINAPI *PFNDISCONNECT)(HANDLE, DWORD, BOOL);
+    HMODULE hLib = LoadLibraryW(L"wtsapi32.dll");
+    PFNDISCONNECT pfn = hLib ? (PFNDISCONNECT)GetProcAddress(hLib, "WTSDisconnectSession") : NULL;
+
+    if (pfn)
+        pfn(NULL, (DWORD)-1, FALSE);
+    if (hLib)
+        FreeLibrary(hLib);
+}
+
 static VOID FancyLogoffOnInit(HWND hwnd, PLOGOFF_DLG_CONTEXT pContext)
 {
     HDC hdc = NULL;
@@ -1410,6 +1427,8 @@ static VOID FancyLogoffOnInit(HWND hwnd, PLOGOFF_DLG_CONTEXT pContext)
     pContext->hBrush = CreateSolidBrush(FANCY_MIDDLE_COLOR);
 
     pContext->hImageStrip = LoadBitmapW(shell32_hInstance, MAKEINTRESOURCEW(IDB_IMAGE_STRIP));
+
+    EnableWindow(GetDlgItem(hwnd, IDC_SWITCH_USER_BUTTON), CanSwitchUser());
 
     /* Gather old button func */
     pContext->OldButtonProc = (WNDPROC)GetWindowLongPtrW(GetDlgItem(hwnd, IDC_LOG_OFF_BUTTON), GWLP_WNDPROC);
@@ -1487,6 +1506,11 @@ INT_PTR CALLBACK LogOffDialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
                     ExitWindowsEx(EWX_LOGOFF, 0);
                     break;
 
+                case IDC_SWITCH_USER_BUTTON:
+                    pContext->bCloseDlg = TRUE;
+                    EndDialog(hwnd, IDC_SWITCH_USER_BUTTON);
+                    break;
+
                 case IDCANCEL:
                     pContext->bCloseDlg = TRUE;
                     EndDialog(hwnd, IDCANCEL);
@@ -1555,11 +1579,17 @@ EXTERN_C int WINAPI LogoffWindowsDialog(HWND hWndOwner)
         LogoffDialogID = IDD_LOG_OFF_FANCY;
     }
 
-    DialogBoxParamW(shell32_hInstance,
-                    MAKEINTRESOURCEW(LogoffDialogID),
-                    parent,
-                    LogOffDialogProc,
-                    (LPARAM)&Context);
+    INT_PTR Result = DialogBoxParamW(shell32_hInstance,
+                                     MAKEINTRESOURCEW(LogoffDialogID),
+                                     parent,
+                                     LogOffDialogProc,
+                                     (LPARAM)&Context);
+    if (Result == IDC_SWITCH_USER_BUTTON)
+    {
+        /* The screen is bright again when they come back */
+        fadeHandler.Release();
+        SwitchUser();
+    }
     return 0;
 }
 

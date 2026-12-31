@@ -37,6 +37,22 @@ extern GINA_UI GinaTextUI;
 static PGINA_UI pGinaUI;
 static SID_IDENTIFIER_AUTHORITY SystemAuthority = {SECURITY_NT_AUTHORITY};
 static PSID AdminSid;
+static PGINA_CONTEXT pFirstContext;
+
+BOOL
+IsSignedIn(
+    _In_ PGINA_CONTEXT pgContext,
+    _In_ PCWSTR UserName)
+{
+    PGINA_CONTEXT Other;
+
+    for (Other = pFirstContext; Other; Other = Other->pNext)
+    {
+        if (Other != pgContext && Other->UserToken && _wcsicmp(Other->UserName, UserName) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
 
 /*
  * @implemented
@@ -271,7 +287,9 @@ WlxInitialize(
 
     UNREFERENCED_PARAMETER(pvReserved);
 
-    InitThemeSupport();
+    /* PawOS: Winlogon comes here again for every further person who logs on */
+    if (!pFirstContext)
+        InitThemeSupport();
 
     pgContext = (PGINA_CONTEXT)LocalAlloc(LMEM_FIXED | LMEM_ZEROINIT, sizeof(GINA_CONTEXT));
     if(!pgContext)
@@ -285,6 +303,13 @@ WlxInitialize(
         WARN("GetRegistrySettings() failed\n");
         LocalFree(pgContext);
         return FALSE;
+    }
+
+    /* "Switch User" would lead straight back to the same person otherwise */
+    if (pFirstContext)
+    {
+        pgContext->bAutoAdminLogon = FALSE;
+        SecureZeroMemory(pgContext->Password, sizeof(pgContext->Password));
     }
 
     /* Return the context to winlogon */
@@ -312,7 +337,12 @@ WlxInitialize(
     pgContext->nShutdownAction = WLX_SAS_ACTION_SHUTDOWN_POWER_OFF;
 
     ChooseGinaUI();
-    return pGinaUI->Initialize(pgContext);
+    if (!pGinaUI->Initialize(pgContext))
+        return FALSE;
+
+    pgContext->pNext = pFirstContext;
+    pFirstContext = pgContext;
+    return TRUE;
 }
 
 /*
@@ -324,9 +354,8 @@ WlxScreenSaverNotify(
     PVOID pWlxContext,
     BOOL  *pSecure)
 {
-#if 0
     PGINA_CONTEXT pgContext = (PGINA_CONTEXT)pWlxContext;
-    WCHAR szBuffer[2];
+    WCHAR szBuffer[2] = L"";
     HKEY hKeyCurrentUser, hKey;
     DWORD bufferSize = sizeof(szBuffer);
     DWORD varType = REG_SZ;
@@ -334,7 +363,7 @@ WlxScreenSaverNotify(
 
     TRACE("(%p %p)\n", pWlxContext, pSecure);
 
-    *pSecure = TRUE;
+    *pSecure = FALSE;
 
     /*
      * Policy setting:
@@ -380,7 +409,8 @@ WlxScreenSaverNotify(
         if (rc == ERROR_SUCCESS)
         {
             TRACE("szBuffer: \"%S\"\n", szBuffer);
-            *pSecure = _wtoi(szBuffer);
+            /* Without a password there is nothing to ask for */
+            *pSecure = _wtoi(szBuffer) != 0 && pgContext->Password[0];
         }
 
         RegCloseKey(hKey);
@@ -390,9 +420,6 @@ WlxScreenSaverNotify(
     RevertToSelf();
 
     TRACE("*pSecure: %ld\n", *pSecure);
-#endif
-
-    *pSecure = FALSE;
 
     return TRUE;
 }
@@ -668,7 +695,7 @@ DoAdminUnlock(
                          UserName,
                          Domain,
                          Password,
-                         &pgContext->UserToken,
+                         &hToken,
                          &SubStatus);
     if (!NT_SUCCESS(Status))
     {
@@ -723,6 +750,38 @@ done:
         CloseHandle(hToken);
 
     return bIsAdmin;
+}
+
+
+/*
+ * The password of whoever locked the PC. They may have changed it since they
+ * logged on, so if it isn't the one from then, the PC's accounts are asked.
+ */
+BOOL
+IsOwnPassword(
+    _Inout_ PGINA_CONTEXT pgContext,
+    _In_ PWSTR Password)
+{
+    HANDLE hToken = NULL;
+    NTSTATUS Status, SubStatus = STATUS_SUCCESS;
+
+    Status = ConnectToLsa(pgContext);
+    if (NT_SUCCESS(Status))
+    {
+        Status = MyLogonUser(pgContext->LsaHandle, pgContext->AuthenticationPackage,
+                             pgContext->UserName, pgContext->DomainName, Password, &hToken, &SubStatus);
+    }
+    if (NT_SUCCESS(Status))
+    {
+        if (hToken)
+            CloseHandle(hToken);
+        StringCchCopyW(pgContext->Password, _countof(pgContext->Password), Password);
+        return TRUE;
+    }
+
+    /* If nobody could say (the account was turned off meanwhile, for example), the one from then counts */
+    return Status != STATUS_LOGON_FAILURE && Status != STATUS_WRONG_PASSWORD &&
+           wcscmp(Password, pgContext->Password) == 0;
 }
 
 
