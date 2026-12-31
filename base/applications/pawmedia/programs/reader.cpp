@@ -716,8 +716,11 @@ static void LoadFile(const std::wstring path, std::wstring first)
     CloseFile();
     s_Path = path;
     LPCWSTR name = PathFindFileNameW(s_Path.c_str());
-    unsigned long error = FPDF_ERR_FILE;
+    unsigned long error = FPDF_ERR_UNKNOWN;
+    BOOL gone;
     s_File = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    gone = s_File == INVALID_HANDLE_VALUE && (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND ||
+                                              GetLastError() == ERROR_NOT_READY);
     LARGE_INTEGER size;
     if (s_File != INVALID_HANDLE_VALUE && GetFileSizeEx(s_File, &size) && size.QuadPart > 0 && size.QuadPart < 0xFFFFFFFF)
     {
@@ -763,7 +766,7 @@ static void LoadFile(const std::wstring path, std::wstring first)
         }
     }
     if (s_Pages.empty())
-        s_Text = Format(error == FPDF_ERR_PASSWORD ? IDS_R_LOCKED : IDS_R_BROKEN, name);
+        s_Text = Format(gone ? IDS_R_GONE : error == FPDF_ERR_PASSWORD ? IDS_R_LOCKED : IDS_R_BROKEN, name);
     SetWindowTextW(s_hwnd, (std::wstring(name) + L" - " + Str(IDS_READER)).c_str());
     s_Turn = s_X = s_Y = 0;
     s_Fit = FIT_WIDTH;
@@ -1428,9 +1431,11 @@ static void Print()
         {
             DIBSECTION ds;
             GetObjectW(hbm, sizeof(ds), &ds);
+            /* GetObject doesn't tell that the first line is the top one */
+            BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), bx, -by, 1, 32, BI_RGB } };
             SetStretchBltMode(pd.hDC, HALFTONE);
             done = StretchDIBits(pd.hDC, (w - cx) / 2, (h - cy) / 2, cx, cy, 0, 0, bx, by, ds.dsBm.bmBits,
-                                 (BITMAPINFO *)&ds.dsBmih, DIB_RGB_COLORS, SRCCOPY) != (INT)GDI_ERROR && EndPage(pd.hDC) > 0;
+                                 &bmi, DIB_RGB_COLORS, SRCCOPY) != (INT)GDI_ERROR && EndPage(pd.hDC) > 0;
         }
         if (hbm)
             DeleteObject(hbm);

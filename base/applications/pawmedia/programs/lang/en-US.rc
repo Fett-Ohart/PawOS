@@ -41,6 +41,7 @@ BEGIN
     IDS_READER "Reader"
     IDS_R_EMPTY "Drop a PDF here, or press the folder button to pick one."
     IDS_R_BROKEN "%s can't be opened. It may be damaged, or not a PDF at all."
+    IDS_R_GONE "%s isn't there any more. Was it moved, or on a disc or stick that is out?"
     IDS_R_LOCKED "%s is locked with a password."
     IDS_R_FILTER "PDF files|*.pdf|All files|*.*|"
     IDS_R_PASSWORD "This PDF is locked. What's its password?"
