@@ -1346,6 +1346,13 @@ MmFindRegion(
     PVOID* RegionBaseAddress
 );
 
+/* pawgate.c *****************************************************************/
+
+NTSTATUS
+NTAPI
+MiAskImageGate(
+    _In_ PFILE_OBJECT FileObject);
+
 /* section.c *****************************************************************/
 
 #define PFN_FROM_SSE(E)          ((PFN_NUMBER)((E) >> PAGE_SHIFT))

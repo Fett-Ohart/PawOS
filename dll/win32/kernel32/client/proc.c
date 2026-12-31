@@ -3392,6 +3392,15 @@ StartScan:
             break;
         }
 
+        case STATUS_VIRUS_INFECTED:
+        case STATUS_VIRUS_DELETED:
+        {
+            /* The file guard stopped it. Say so, instead of "not a valid program". */
+            BaseSetLastNTError(Status);
+            Result = FALSE;
+            goto Quickie;
+        }
+
         default:
         {
             /* Any other error, convert it to a generic Win32 error */
