@@ -91,4 +91,59 @@
 #define IDC_NAME_STATUS     408
 #define IDC_NAME_UNDO       409
 
+#define IDS_PACK_TITLE      330
+#define IDS_PACK_PROGRAM    331
+#define IDS_PACK_OPENS      332
+#define IDS_PACK_COUNT      333
+#define IDS_PACK_NOTHING    334
+#define IDS_PACK_REPLACE    335
+#define IDS_PACK_BADNAME    336
+#define IDS_PACK_NOTSAVED   337
+#define IDS_PACK_DELETE     338
+#define IDS_PACK_GONE       339
+#define IDS_PACK_FAILED     340
+#define IDS_PACK_ONDESK     341
+#define IDS_PACK_NODESK     342
+#define IDS_PACK_NAME       343
+#define IDS_FIND_PACK       344
+#define IDS_ZONES_PACK      345
+
+#define IDS_VOLUME_TITLE    350
+#define IDS_VOLUME_ALL      351
+#define IDS_VOLUME_SYSTEM   352
+#define IDS_VOLUME_MUTED    353
+#define IDS_VOLUME_EMPTY    354
+#define IDS_VOLUME_NOCARD   355
+#define IDS_VOLUME_SETTINGS 356
+#define IDS_VOLUME_MIXER    357
+
+#define IDS_UPDATE_HAVE     360
+#define IDS_UPDATE_NOTYET   361
+#define IDS_UPDATE_LOOKING  362
+#define IDS_UPDATE_NEWEST   363
+#define IDS_UPDATE_NEWER    364
+#define IDS_UPDATE_NEWERDATE 365
+#define IDS_UPDATE_ERROR    366
+#define IDS_UPDATE_NOBROWSER 367
+
+#define IDD_UPDATE          450
+#define IDC_UPDATE_HAVE     451
+#define IDC_UPDATE_STATUS   452
+#define IDC_UPDATE_NEWS     453
+#define IDC_UPDATE_LOOK     454
+#define IDC_UPDATE_GET      455
+#define IDC_UPDATE_SKIP     456
+#define IDC_UPDATE_WEEKLY   457
+#define IDC_UPDATE_PROGRAMS 458
+
+#define IDD_PACKS           430
+#define IDC_PACK_LIST       431
+#define IDC_PACK_OPEN       432
+#define IDC_PACK_NEW        433
+#define IDC_PACK_DESK       434
+#define IDC_PACK_DELETE     435
+#define IDC_PACK_STATUS     436
+#define IDD_PACKSAVE        440
+#define IDC_PACK_NAME       441
+
 #define IDS_SETTING         200     /* name, a line, other words for it: one for each entry in s_Settings */

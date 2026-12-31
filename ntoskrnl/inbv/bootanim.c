@@ -368,8 +368,18 @@ FxBegin(
     return TRUE;
 }
 
-/* Ends the animation: right now, or after the finale */
-CODE_SEG("INIT")
+/* The other drawing functions only reach 640x480 in the middle, but the animation fills the whole screen */
+static VOID
+FxClearScreen(VOID)
+{
+    PVOID FrameBuffer;
+    ULONG Width, Height, Pitch;
+
+    if (VidGetFrameBuffer(&FrameBuffer, &Width, &Height, &Pitch))
+        RtlZeroMemory(FrameBuffer, Height * Pitch);
+}
+
+/* Ends the animation: right now, or after the finale. Not INIT, see DisplayBootBitmap(). */
 static VOID
 FxEnd(
     _In_ BOOLEAN Now)
@@ -634,7 +644,7 @@ IsXmasTime(VOID)
 
 #endif // REACTOS_FANCY_BOOT
 
-CODE_SEG("INIT")
+/* Not INIT: DisplayFilter() calls this for a text from AUTOCHK, and by then that code may be gone */
 VOID
 NTAPI
 DisplayBootBitmap(
@@ -644,7 +654,7 @@ DisplayBootBitmap(
 
 #ifdef INBV_ROTBAR_IMPLEMENTED
     UCHAR Buffer[RTL_NUMBER_OF(RotBarBuffer)];
-    PVOID Bar = NULL, LineBmp = NULL;
+    PVOID Bar = NULL;
     ROT_BAR_TYPE TempRotBarSelection = RB_UNSPECIFIED;
     NTSTATUS Status;
     HANDLE ThreadHandle = NULL;
@@ -671,6 +681,11 @@ DisplayBootBitmap(
     if (TextMode)
     {
         FxEnd(TRUE);
+
+        InbvAcquireLock();
+        if (InbvGetDisplayState() == INBV_DISPLAY_STATE_OWNED)
+            FxClearScreen();
+        InbvReleaseLock();
 
         /*
          * Make the kernel resource section temporarily writable,
@@ -942,6 +957,7 @@ FinalizeBootLogo(VOID)
     {
         /* Clear the screen */
         VidSolidColorFill(0, 0, SCREEN_WIDTH-1, SCREEN_HEIGHT-1, BV_COLOR_BLACK);
+        FxClearScreen();
     }
 
     /* Reset progress bar and lock */

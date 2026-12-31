@@ -9,6 +9,7 @@
 #include "precomp.h"
 #include <compat_undoc.h>
 #include "PawPeek.h"
+#include "PawTags.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dmenu);
 
@@ -1046,6 +1047,12 @@ CDefaultContextMenu::QueryContextMenu(
         idDefaultOffset = idCmdNext;
         UINT idMax = Shell_MergeMenus(hMenu, GetSubMenu(hmenuDefault, 0), IndexMenu, idCmdNext, idCmdLast, 0);
 
+        if ((rfg & SFGAO_FILESYSTEM) && m_pidlFolder && idCmdNext + IDM_PAWTAGS + 8 <= idCmdLast &&
+            PawTag_AddMenu(hMenu, idCmdNext, m_pidlFolder, m_cidl, m_apidl))
+        {
+            idMax = max(idMax, idCmdNext + IDM_PAWTAGS + 9);
+        }
+
         /* Folders in tabs: right below the first line, which opens the folder */
         SFGAOF folders = SFGAO_FOLDER | SFGAO_STREAM;
         WCHAR tabText[80];
@@ -1758,6 +1765,11 @@ CDefaultContextMenu::InvokeCommand(
         Result = DoUndo(&LocalInvokeInfo);
         break;
     default:
+        if (CmdId >= FCIDM_SHVIEW_PAWTAGS && CmdId <= FCIDM_SHVIEW_PAWTAGS + 8)
+        {
+            Result = PawTag_Command(CmdId - FCIDM_SHVIEW_PAWTAGS, LocalInvokeInfo.hwnd, m_pidlFolder, m_cidl, m_apidl);
+            break;
+        }
         Result = E_INVALIDARG;
         ERR("Unhandled Verb %xl\n", LOWORD(LocalInvokeInfo.lpVerb));
         break;

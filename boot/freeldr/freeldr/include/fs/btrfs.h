@@ -67,7 +67,12 @@ typedef u64 __u64;
 #define BTRFS_FILE_EXTENT_PREALLOC 2
 
 #define BTRFS_MAX_LEVEL 8
+/* Room for so many chunks at first, it doubles when that is not enough */
 #define BTRFS_MAX_CHUNK_ENTRIES 256
+
+#define BTRFS_BLOCK_GROUP_RAID0  (1ULL << 3)
+#define BTRFS_BLOCK_GROUP_RAID10 (1ULL << 6)
+#define BTRFS_BLOCK_GROUP_RAID56 ((1ULL << 7) | (1ULL << 8))
 
 #define BTRFS_DEV_ITEMS_OBJECTID 1ULL
 
@@ -81,6 +86,7 @@ typedef u64 __u64;
 #define BTRFS_COMPRESS_NONE  0
 #define BTRFS_COMPRESS_ZLIB  1
 #define BTRFS_COMPRESS_LZO   2
+#define BTRFS_COMPRESS_ZSTD  3
 
 #define ROOT_DIR_WORD 0x002f
 
@@ -397,11 +403,19 @@ struct btrfs_path {
 };
 
 /* store logical offset to physical offset mapping */
+struct btrfs_chunk_map_stripe {
+    u64 devid;
+    u64 physical;
+};
+
 struct btrfs_chunk_map_item {
     u64 logical;
     u64 length;
-    u64 devid;
-    u64 physical;
+    u64 type;
+    u64 stripe_len;
+    u16 num_stripes;
+    u16 sub_stripes;
+    struct btrfs_chunk_map_stripe *stripes;
 };
 
 struct btrfs_chunk_map {
@@ -427,3 +441,4 @@ BtrFsGetVolumeSize(
     _In_ ULONG DeviceId);
 
 const DEVVTBL* BtrFsMount(ULONG DeviceId);
+extern const DEVVTBL BtrFsTeamVtbl;

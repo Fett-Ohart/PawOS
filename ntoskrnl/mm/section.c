@@ -5125,6 +5125,112 @@ MmMakeSegmentDirty(
     return STATUS_SUCCESS;
 }
 
+/* As much as one cache view. File systems lay out, checksum and compress data per
+ * write, so handing them single pages costs both speed and disk space. */
+#define MI_MAX_FLUSH_PAGES 64
+
+/**
+ * @brief
+ * Writes a run of consecutive dirty pages of a data file segment with a single request.
+ *
+ * @param[in] Segment
+ * The locked segment. The lock is dropped during the write.
+ *
+ * @param[in] Offset
+ * Page-aligned offset of the first page, which must be dirty.
+ *
+ * @param[in] EndOffset
+ * Offset at which the run has to stop.
+ *
+ * @param[out] PageCount
+ * Number of pages in the run.
+ *
+ * @return The status of the write. On failure the pages are dirty again.
+ */
+_Requires_exclusive_lock_held_(Segment->Lock)
+static
+NTSTATUS
+MiFlushDirtyPages(
+    _In_ PMM_SECTION_SEGMENT Segment,
+    _In_ LONGLONG Offset,
+    _In_ LONGLONG EndOffset,
+    _Out_ PULONG PageCount)
+{
+    UCHAR MdlBase[sizeof(MDL) + MI_MAX_FLUSH_PAGES * sizeof(PFN_NUMBER)];
+    PMDL Mdl = (PMDL)MdlBase;
+    PFN_NUMBER Pages[MI_MAX_FLUSH_PAGES];
+    LARGE_INTEGER Current, FileOffset;
+    IO_STATUS_BLOCK IoStatus;
+    ULONG Count, i;
+    ULONG_PTR Entry;
+    KEVENT Event;
+    NTSTATUS Status;
+
+    ASSERT(Segment->Locked);
+    ASSERT(FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT));
+
+    /* Collect the run. Take a reference on each page, mark it as write in progress and clean */
+    Current.QuadPart = Offset;
+    for (Count = 0; Count < MI_MAX_FLUSH_PAGES && Current.QuadPart < EndOffset; Count++)
+    {
+        Entry = MmGetPageEntrySectionSegment(Segment, &Current);
+        if (Entry == 0 || IS_SWAP_FROM_SSE(Entry) || !IS_DIRTY_SSE(Entry))
+            break;
+
+        Pages[Count] = PFN_FROM_SSE(Entry);
+        Entry = MAKE_SSE(PAGE_FROM_SSE(Entry), SHARE_COUNT_FROM_SSE(Entry) + 1);
+        MmSetPageEntrySectionSegment(Segment, &Current, WRITE_SSE(Entry));
+        Current.QuadPart += PAGE_SIZE;
+    }
+
+    *PageCount = Count;
+    ASSERT(Count != 0);
+
+    MmUnlockSectionSegment(Segment);
+
+    FileOffset.QuadPart = Segment->Image.FileOffset + Offset;
+    RtlZeroMemory(MdlBase, sizeof(MdlBase));
+    MmInitializeMdl(Mdl, NULL, Count * PAGE_SIZE);
+    MmBuildMdlFromPages(Mdl, Pages);
+    Mdl->MdlFlags |= MDL_PAGES_LOCKED;
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Status = IoSynchronousPageWrite(Segment->FileObject, Mdl, &FileOffset, &Event, &IoStatus);
+    if (Status == STATUS_PENDING)
+    {
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = IoStatus.Status;
+    }
+
+    if (Mdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA)
+        MmUnmapLockedPages(Mdl->MappedSystemVa, Mdl);
+
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Writing %lu pages at 0x%I64x of '%wZ' failed: Status 0x%08lx\n",
+                Count, Offset, &Segment->FileObject->FileName, Status);
+    }
+
+    MmLockSectionSegment(Segment);
+
+    /* Drop our references. A page stays dirty if the write failed or somebody changed it meanwhile */
+    Current.QuadPart = Offset;
+    for (i = 0; i < Count; i++)
+    {
+        BOOLEAN Dirty;
+
+        Entry = MmGetPageEntrySectionSegment(Segment, &Current);
+        ASSERT(PFN_FROM_SSE(Entry) == Pages[i]);
+
+        Dirty = !NT_SUCCESS(Status) || IS_DIRTY_SSE(Entry);
+        Entry = MAKE_SSE(Pages[i] << PAGE_SHIFT, SHARE_COUNT_FROM_SSE(Entry) - 1);
+        MmSetPageEntrySectionSegment(Segment, &Current, Dirty ? DIRTY_SSE(Entry) : Entry);
+        Current.QuadPart += PAGE_SIZE;
+    }
+
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 MmFlushSegment(
@@ -5134,7 +5240,7 @@ MmFlushSegment(
     _Out_opt_ PIO_STATUS_BLOCK Iosb)
 {
     LARGE_INTEGER FlushStart, FlushEnd;
-    NTSTATUS Status;
+    NTSTATUS Status, FlushStatus = STATUS_SUCCESS;
 
     if (Offset)
     {
@@ -5185,10 +5291,23 @@ MmFlushSegment(
 
         if (IS_DIRTY_SSE(Entry))
         {
-            MmCheckDirtySegment(Segment, &FlushStart, FALSE, FALSE);
+            ULONG PageCount;
+            NTSTATUS WriteStatus;
 
-            if (Iosb)
-                Iosb->Information += PAGE_SIZE;
+            WriteStatus = MiFlushDirtyPages(Segment, FlushStart.QuadPart, FlushEnd.QuadPart, &PageCount);
+            if (NT_SUCCESS(WriteStatus))
+            {
+                if (Iosb)
+                    Iosb->Information += PageCount * PAGE_SIZE;
+            }
+            else if (NT_SUCCESS(FlushStatus) && WriteStatus != STATUS_END_OF_FILE)
+            {
+                /* Try the rest too, but let the caller know that data did not reach the disk */
+                FlushStatus = WriteStatus;
+            }
+
+            FlushStart.QuadPart += (LONGLONG)PageCount * PAGE_SIZE;
+            continue;
         }
 
         FlushStart.QuadPart += PAGE_SIZE;
@@ -5198,11 +5317,10 @@ MmFlushSegment(
     MmDereferenceSegment(Segment);
 
 Quit:
-    /* FIXME: Handle failures */
     if (Iosb)
-        Iosb->Status = STATUS_SUCCESS;
+        Iosb->Status = FlushStatus;
 
-    return STATUS_SUCCESS;
+    return FlushStatus;
 }
 
 _Requires_exclusive_lock_held_(Segment->Lock)

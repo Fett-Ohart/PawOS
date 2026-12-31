@@ -75,7 +75,7 @@ CreateFreeLoaderReactOSEntries(
 
     /* ReactOS */
     // BootEntry->BootEntryKey = MAKESTRKEY(L"ReactOS");
-    BootEntry->FriendlyName = L"\"ReactOS\"";
+    BootEntry->FriendlyName = L"\"PawOS\"";
     Options->OsLoadOptions  = L"/FASTDETECT /HDBOOT";
     AddBootStoreEntry(BootStoreHandle, BootEntry, MAKESTRKEY(L"ReactOS"));
 
@@ -138,11 +138,8 @@ CreateFreeLoaderReactOSEntries(
     else
 #endif
     {
-#if DBG
-        BootOptions.NextBootEntryKey = MAKESTRKEY(L"ReactOS_Debug");
-#else
+        /* PawOS: the normal entry, also in debug builds */
         BootOptions.NextBootEntryKey = MAKESTRKEY(L"ReactOS");
-#endif
     }
 
 #if DBG
@@ -1151,7 +1148,9 @@ InstallFatBootcodeToPartition(
             /* Create new 'freeldr.ini' */
             DPRINT1("Create new 'freeldr.ini'\n");
 
-            if (IsThereAValidBootSector(SystemRootPath->Buffer))
+            /* PawOS: no "Unknown Operating System" in the menu of a disk that was just formatted */
+            if (wcscmp(Section, L"Unknown") != 0 &&
+                IsThereAValidBootSector(SystemRootPath->Buffer))
             {
                 Status = CreateFreeLoaderIniForReactOSAndBootSector(
                              SystemRootPath->Buffer, DestinationArcPath->Buffer,
@@ -1460,6 +1459,83 @@ InstallVBRToPartition(
 }
 
 
+/* EFI ***********************************************************************/
+
+#if defined(_M_AMD64)
+#define EFI_BOOT_FILE   L"bootx64.efi"
+#elif defined(_M_ARM64)
+#define EFI_BOOT_FILE   L"bootaa64.efi"
+#elif defined(_M_ARM)
+#define EFI_BOOT_FILE   L"bootarm.efi"
+#else
+#define EFI_BOOT_FILE   L"bootia32.efi"
+#endif
+
+/**
+ * @brief
+ * Install the boot loader for EFI firmware to the EFI system partition.
+ *
+ * It goes to \\EFI\\BOOT, the place where the firmware looks on a disk about
+ * which it knows nothing. If the boot loader of another system lives there,
+ * a copy of it is kept.
+ **/
+static
+NTSTATUS
+InstallEfiBootManager(
+    _In_ PCUNICODE_STRING SystemRootPath,
+    _In_ PCUNICODE_STRING SourceRootPath,
+    _In_ PCUNICODE_STRING DestinationArcPath)
+{
+    NTSTATUS Status;
+    BOOLEAN IsOurs;
+    WCHAR SrcPath[MAX_PATH];
+    WCHAR DstPath[MAX_PATH];
+    WCHAR OldPath[MAX_PATH];
+
+    /* If our settings are there, then so is our boot loader */
+    IsOurs = DoesFileExist_2(SystemRootPath->Buffer, L"freeldr.ini");
+
+    CombinePaths(DstPath, ARRAYSIZE(DstPath), 2, SystemRootPath->Buffer, L"EFI\\BOOT");
+    Status = SetupCreateDirectory(DstPath);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Could not create '%S' (Status 0x%08lx)\n", DstPath, Status);
+        return Status;
+    }
+
+    CombinePaths(SrcPath, ARRAYSIZE(SrcPath), 2, SourceRootPath->Buffer, L"efi\\boot\\" EFI_BOOT_FILE);
+    CombinePaths(DstPath, ARRAYSIZE(DstPath), 2, SystemRootPath->Buffer, L"EFI\\BOOT\\" EFI_BOOT_FILE);
+
+    if (!IsOurs && DoesFileExist(NULL, DstPath))
+    {
+        CombinePaths(OldPath, ARRAYSIZE(OldPath), 2, SystemRootPath->Buffer, L"EFI\\BOOT\\" EFI_BOOT_FILE L".old");
+        DPRINT1("Keep the other boot loader: %S ==> %S\n", DstPath, OldPath);
+        Status = SetupCopyFile(DstPath, OldPath, FALSE);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("SetupCopyFile() failed (Status 0x%08lx)\n", Status);
+            return Status;
+        }
+    }
+
+    DPRINT1("Copy: %S ==> %S\n", SrcPath, DstPath);
+    Status = SetupCopyFile(SrcPath, DstPath, FALSE);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("SetupCopyFile() failed (Status 0x%08lx)\n", Status);
+        return Status;
+    }
+
+    if (IsOurs)
+        Status = UpdateFreeLoaderIni(SystemRootPath->Buffer, DestinationArcPath->Buffer);
+    else
+        Status = CreateFreeLoaderIniForReactOS(SystemRootPath->Buffer, DestinationArcPath->Buffer);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("Could not write 'freeldr.ini' (Status 0x%08lx)\n", Status);
+    return Status;
+}
+
+
 /* GENERIC FUNCTIONS *********************************************************/
 
 /**
@@ -1506,7 +1582,10 @@ InstallBootManagerAndBootEntriesWorker(
     BOOLEAN IsBIOS = ((ArchType == ARCH_PcAT) || (ArchType == ARCH_NEC98x86));
     UCHAR InstallType = (Options & 0x03);
 
-    // FIXME: We currently only support BIOS-based PCs
+    if (ArchType == ARCH_Efi && InstallType <= 1)
+        return InstallEfiBootManager(SystemRootPath, SourceRootPath, DestinationArcPath);
+
+    // FIXME: We currently only support BIOS- and EFI-based PCs
     // TODO: Support other platforms
     if (!IsBIOS)
         return STATUS_NOT_SUPPORTED;
@@ -1781,6 +1860,15 @@ InstallBootManagerAndBootEntries(
             goto Quit;
         }
 
+        /* The rest is only of interest to a BIOS, and not available for GPT disks */
+        if (ArchType == ARCH_Efi)
+        {
+            DiskNumber = DeviceNumber.DeviceNumber;
+            PartitionStyle = PARTITION_STYLE_GPT;
+            IsSuperFloppy = FALSE;
+            goto Install;
+        }
+
         /* Retrieve the drive geometry. NOTE: Fails for floppy disks;
          * use IOCTL_DISK_GET_DRIVE_GEOMETRY instead. */
         Status = NtDeviceIoControlFile(DeviceHandle,
@@ -1825,6 +1913,7 @@ InstallBootManagerAndBootEntries(
                                            &PartitionInfo);
     }
 
+Install:
     Status = InstallBootManagerAndBootEntriesWorker(
                 ArchType, SystemRootPath,
                 DiskNumber, PartitionStyle, IsSuperFloppy, FileSystem,

@@ -316,20 +316,22 @@ PartMgrUpdatePartitionDevices(
         }
 
         // find the first free PDO index
-        for (PSINGLE_LIST_ENTRY curEntry = FdoExtension->PartitionList.Next;
-             curEntry != NULL;
-             curEntry = curEntry->Next)
+        PSINGLE_LIST_ENTRY pdoEntry = FdoExtension->PartitionList.Next;
+        while (pdoEntry != NULL)
         {
-            PPARTITION_EXTENSION partExt = CONTAINING_RECORD(curEntry,
+            PPARTITION_EXTENSION partExt = CONTAINING_RECORD(pdoEntry,
                                                              PARTITION_EXTENSION,
                                                              ListEntry);
 
             if (partExt->DetectedNumber == pdoNumber)
             {
-                // found a matching pdo number - restart the search
-                curEntry = FdoExtension->PartitionList.Next;
+                // this number is taken - try the next one, from the start of
+                // the list, since the list isn't sorted by these numbers
                 pdoNumber++;
+                pdoEntry = FdoExtension->PartitionList.Next;
+                continue;
             }
+            pdoEntry = pdoEntry->Next;
         }
 
         partEntry->PartitionNumber = partNumber;
@@ -750,8 +752,9 @@ FdoIoctlDiskSetDriveLayout(
                                            NULL,
                                            NULL);
 
-    Irp->IoStatus.Information = layoutSize;
-    return STATUS_SUCCESS;
+    // a partition table that could not be written is no success
+    Irp->IoStatus.Information = NT_SUCCESS(status) ? layoutSize : 0;
+    return status;
 }
 
 static
@@ -798,6 +801,7 @@ FdoIoctlDiskSetDriveLayoutEx(
          (layoutEx->PartitionCount > 1)))
     {
         PartMgrReleaseLayoutLock(FdoExtension);
+        ExFreePoolWithTag(layoutEx, TAG_PARTMGR);
         return STATUS_INVALID_DEVICE_REQUEST;
     }
 
@@ -815,6 +819,9 @@ FdoIoctlDiskSetDriveLayoutEx(
             createDisk.Gpt.DiskId = layoutEx->Gpt.DiskId;
         }
 
+        // the partitions that were there are gone
+        PartMgrUpdatePartitionDevices(FdoExtension, layoutEx);
+
         status = IoCreateDisk(FdoExtension->LowerDevice, &createDisk);
     }
     else
@@ -829,7 +836,7 @@ FdoIoctlDiskSetDriveLayoutEx(
             // set updated partition numbers
             for (UINT32 i = 0; i < layoutEx->PartitionCount; i++)
             {
-                PPARTITION_INFORMATION_EX part = &layoutEx->PartitionEntry[i];
+                PPARTITION_INFORMATION_EX part = &layoutUser->PartitionEntry[i];
 
                 part->PartitionNumber = layoutEx->PartitionEntry[i].PartitionNumber;
             }
@@ -846,10 +853,20 @@ FdoIoctlDiskSetDriveLayoutEx(
         FdoExtension->LayoutCache = layoutEx;
         FdoExtension->LayoutValid = TRUE;
 
+        // the style may have changed along with the layout
+        FdoExtension->DiskData.PartitionStyle = layoutEx->PartitionStyle;
+        if (layoutEx->PartitionStyle == PARTITION_STYLE_MBR)
+            FdoExtension->DiskData.Mbr.Signature = layoutEx->Mbr.Signature;
+        else if (layoutEx->PartitionStyle == PARTITION_STYLE_GPT)
+            FdoExtension->DiskData.Gpt.DiskId = layoutEx->Gpt.DiskId;
+
         FdoExtension->IsSuperFloppy = PartMgrIsDiskSuperFloppy(FdoExtension);
     }
     else
     {
+        ERR("Could not write the partition table of disk %lu, status 0x%08lx\n",
+            FdoExtension->DiskData.DeviceNumber, status);
+        ExFreePoolWithTag(layoutEx, TAG_PARTMGR);
         FdoExtension->LayoutValid = FALSE;
     }
 
@@ -871,8 +888,9 @@ FdoIoctlDiskSetDriveLayoutEx(
                                            NULL,
                                            NULL);
 
-    Irp->IoStatus.Information = layoutSize;
-    return STATUS_SUCCESS;
+    // a partition table that could not be written is no success
+    Irp->IoStatus.Information = NT_SUCCESS(status) ? layoutSize : 0;
+    return status;
 }
 
 static

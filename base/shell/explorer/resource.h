@@ -139,6 +139,8 @@
 #define IDS_PAWSTART_OPEN                           30617
 #define IDS_PAWSTART_KEEP                           30618
 #define IDS_PAWSTART_REMOVE                         30619
+#define IDS_PAWSTART_FILES                          30620
+#define IDS_PAWSTART_SHOW                           30621
 
 /*******************************************************************************\
 |*                              Control Resources                              *|

@@ -72,6 +72,8 @@ list(APPEND SOURCE
     CFileSysBindData.cpp
     CDefView.cpp
     PawPeek.cpp
+    PawTags.cpp
+    PawColumns.cpp
     CDefViewUtil.cpp
     CDefViewDual.cpp
     CDefViewBckgrndMenu.cpp

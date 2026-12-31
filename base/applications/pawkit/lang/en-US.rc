@@ -12,6 +12,14 @@ BEGIN
     IDS_FIND_PROGRAM "Program"
     IDS_FIND_SETTING "Setting"
     IDS_FIND_SUM "Enter copies the answer"
+    IDS_VOLUME_TITLE "Volume"
+    IDS_VOLUME_ALL "Everything"
+    IDS_VOLUME_SYSTEM "System sounds"
+    IDS_VOLUME_MUTED "muted"
+    IDS_VOLUME_EMPTY "Programs show up here as soon as they play something."
+    IDS_VOLUME_NOCARD "No sound card found, or it has no volume of its own."
+    IDS_VOLUME_SETTINGS "Sound settings"
+    IDS_VOLUME_MIXER "All sliders of the card"
     IDS_FIND_TIP1 "holiday beach|Any words from the name or its folders, in any order"
     IDS_FIND_TIP1+1 "*.jpg|Everything of one kind"
     IDS_FIND_TIP1+2 "15% * 80|Sums, with the answer as you type"
@@ -45,6 +53,7 @@ BEGIN
     IDS_SETTING+19 "Task Manager|task manager processes running close program performance"
     IDS_SETTING+20 "Services|services background"
     IDS_SETTING+21 "Printers|printer print"
+    IDS_SETTING+22 "Updates|update updates new version newer upgrade check"
 END
 
 STRINGTABLE
@@ -163,4 +172,84 @@ BEGIN
     LTEXT "", IDC_SMALL_STATUS, 10, 119, 220, 9
     DEFPUSHBUTTON "Make copies", IDOK, 90, 136, 68, 15, WS_GROUP
     PUSHBUTTON "Cancel", IDCANCEL, 162, 136, 68, 15
+END
+
+STRINGTABLE
+BEGIN
+    IDS_PACK_TITLE "Packs"
+    IDS_PACK_PROGRAM "Program or folder"
+    IDS_PACK_OPENS "Opens"
+    IDS_PACK_COUNT "%u in this pack"
+    IDS_PACK_NOTHING "No programs or folders are open. Open the ones you want first, and put them where you like them."
+    IDS_PACK_REPLACE "You already have a pack called ""%s"". Replace it?"
+    IDS_PACK_BADNAME "A name can't have any of these in it:  \\ / : * ? "" < > |"
+    IDS_PACK_NOTSAVED "The pack couldn't be saved."
+    IDS_PACK_DELETE "Delete the pack ""%s""? Your programs and files stay."
+    IDS_PACK_GONE "The pack ""%s"" isn't there any more."
+    IDS_PACK_FAILED "These didn't open:\n\n%s"
+    IDS_PACK_ONDESK "It's on your desktop now"
+    IDS_PACK_NODESK "It couldn't be put on the desktop"
+    IDS_PACK_NAME "My pack"
+    IDS_FIND_PACK "Pack, opens %u"
+    IDS_ZONES_PACK "Open a whole pack of programs, or save one..."
+END
+
+IDD_PACKS DIALOGEX 0, 0, 300, 176
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Packs"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "A pack opens several programs and folders at once, each where you left it.", -1, 8, 8, 284, 9
+    CONTROL "", IDC_PACK_LIST, "SysListView32", LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 8, 22, 192, 130
+    DEFPUSHBUTTON "&Open", IDC_PACK_OPEN, 208, 22, 84, 15
+    PUSHBUTTON "&Save what's open...", IDC_PACK_NEW, 208, 42, 84, 15
+    PUSHBUTTON "&Put on the desktop", IDC_PACK_DESK, 208, 62, 84, 15
+    PUSHBUTTON "&Delete", IDC_PACK_DELETE, 208, 82, 84, 15
+    LTEXT "", IDC_PACK_STATUS, 8, 158, 192, 9
+    PUSHBUTTON "Close", IDCANCEL, 208, 155, 84, 15
+END
+
+IDD_PACKSAVE DIALOGEX 0, 0, 320, 196
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Save what's open as a pack"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "&Name:", -1, 8, 11, 40, 9
+    EDITTEXT IDC_PACK_NAME, 50, 8, 262, 14, ES_AUTOHSCROLL
+    LTEXT "What should open? Every one comes back where it is now.", -1, 8, 28, 304, 9
+    CONTROL "", IDC_PACK_LIST, "SysListView32", LVS_REPORT | LVS_NOSORTHEADER | LVS_SINGLESEL | WS_BORDER | WS_TABSTOP, 8, 40, 304, 112
+    LTEXT "Files you opened from inside a program aren't remembered, only what it was started with.", -1, 8, 157, 304, 9
+    DEFPUSHBUTTON "Save", IDOK, 180, 174, 62, 15
+    PUSHBUTTON "Cancel", IDCANCEL, 250, 174, 62, 15
+END
+
+STRINGTABLE
+BEGIN
+    IDS_UPDATE_HAVE "This PC has PawOS %s"
+    IDS_UPDATE_NOTYET "Press ""Look now"" to see if there's a newer one."
+    IDS_UPDATE_LOOKING "Looking..."
+    IDS_UPDATE_NEWEST "You have the newest one!"
+    IDS_UPDATE_NEWER "PawOS %s is out! Here's what's new:"
+    IDS_UPDATE_NEWERDATE "PawOS %s is out, since %s. Here's what's new:"
+    IDS_UPDATE_ERROR "That didn't work. Is this PC online? If it is, try again later."
+    IDS_UPDATE_NOBROWSER "PawOS couldn't open a web browser. If this PC doesn't have one yet, you can get one with the button ""My programs"".\n\nThe page is:\n%s"
+END
+
+IDD_UPDATE DIALOGEX 0, 0, 300, 206
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "PawOS updates"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "", IDC_UPDATE_HAVE, 8, 8, 190, 9
+    LTEXT "", IDC_UPDATE_STATUS, 8, 21, 194, 18
+    EDITTEXT IDC_UPDATE_NEWS, 8, 42, 194, 94, ES_MULTILINE | ES_READONLY | WS_VSCROLL
+    DEFPUSHBUTTON "&Look now", IDC_UPDATE_LOOK, 210, 8, 82, 15
+    PUSHBUTTON "&Get it...", IDC_UPDATE_GET, 210, 42, 82, 15, WS_DISABLED
+    PUSHBUTTON "&Skip this one", IDC_UPDATE_SKIP, 210, 62, 82, 15, WS_DISABLED
+    PUSHBUTTON "&My programs...", IDC_UPDATE_PROGRAMS, 210, 121, 82, 15
+    AUTOCHECKBOX "Look once a &week, and tell me only if there's something new", IDC_UPDATE_WEEKLY, 8, 143, 284, 11
+    LTEXT "PawOS never updates by itself. Looking reads one small file from our page on GitHub. GitHub sees your internet address, as every website does; nothing else about you or this PC is sent.", -1, 8, 158, 200, 40
+    PUSHBUTTON "Close", IDCANCEL, 210, 183, 82, 15
 END

@@ -1558,6 +1558,9 @@ DATETIME_Create (HWND hwnd, const CREATESTRUCTW *lpcs)
 
     if (!infoPtr) return -1;
 
+#ifdef __REACTOS__
+    COMCTL32_RefreshSysColors();
+#endif
     infoPtr->hwndSelf = hwnd;
     infoPtr->dwStyle = lpcs->style;
 

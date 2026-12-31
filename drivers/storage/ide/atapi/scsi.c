@@ -243,6 +243,12 @@ AtaReqReleaseResources(
         IoFreeMdl(Request->Mdl);
     }
 
+    if (Request->TrimBuffer)
+    {
+        ExFreePoolWithTag(Request->TrimBuffer, ATAPORT_TAG);
+        Request->TrimBuffer = NULL;
+    }
+
 #if DBG
     Request->Mdl = NULL;
     Request->SgList = NULL;

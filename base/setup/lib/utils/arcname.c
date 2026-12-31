@@ -855,6 +855,17 @@ ArcPathToNtPath(
     if (BeginOfPath)
         ArcName.Length = (ULONG_PTR)BeginOfPath - (ULONG_PTR)ArcName.Buffer;
 
+    /* A team of drives: "btrfs(id)" --> "\Device\Btrfs{id}" */
+    if (ArcName.Length == 43 * sizeof(WCHAR) && _wcsnicmp(ArcPath, L"btrfs(", 6) == 0)
+    {
+        Status = RtlStringCbPrintfW(NtPath->Buffer, NtPath->MaximumLength, L"\\Device\\Btrfs{%.36s}%s",
+                                    ArcPath + 6, BeginOfPath ? BeginOfPath : L"");
+        if (!NT_SUCCESS(Status))
+            return FALSE;
+        NtPath->Length = (USHORT)(wcslen(NtPath->Buffer) * sizeof(WCHAR));
+        return TRUE;
+    }
+
     /* Resolve the ARC name via NT SymLinks. Note that NtPath is returned NULL-terminated. */
     Status = ResolveArcNameNtSymLink(NtPath, &ArcName);
     if (!NT_SUCCESS(Status))

@@ -46,6 +46,18 @@ BEGIN
     END
 END
 
+IDD_LEFTOVERS DIALOGEX 0, 0, 340, 190
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU
+CAPTION "Left behind"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "", IDC_LEFT_TEXT, 8, 8, 324, 18, SS_NOPREFIX
+    CONTROL "", IDC_LEFT_LIST, "SysListView32", LVS_REPORT | LVS_NOSORTHEADER | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 8, 30, 324, 108
+    LTEXT "Files and folders go to the Recycle Bin. Registry entries are saved in My Documents\\Removed programs first; a double-click there brings them back.", -1, 8, 144, 324, 18
+    DEFPUSHBUTTON "&Clean up", IDOK, 184, 168, 72, 15
+    PUSHBUTTON "&Leave it all", IDCANCEL, 260, 168, 72, 15
+END
+
 IDD_SETTINGS_DIALOG DIALOGEX 0, 0, 250, 265
 STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU
 CAPTION "Settings"
@@ -272,4 +284,13 @@ STRINGTABLE
 BEGIN
     IDS_INSTGEN_CONFIRMUNINST "Are you sure you want to uninstall %s?"
     IDS_INSTGEN_CONFIRMINSTRUNAPP "Installation complete, run %s now?"
+    IDS_LEFT_TEXT "%s is gone, but these things stayed. Should what's ticked go too? Your settings and saves aren't ticked, in case you come back."
+    IDS_LEFT_WHAT "What"
+    IDS_LEFT_WHERE "Where"
+    IDS_LEFT_SIZE "Size"
+    IDS_LEFT_PROGRAM "Program files"
+    IDS_LEFT_SHORTCUT "Shortcut"
+    IDS_LEFT_SETTINGS "Settings and saves"
+    IDS_LEFT_REGISTRY "Registry entry"
+    IDS_LEFT_FAILED "These couldn't be removed, maybe because something still uses them:\n"
 END

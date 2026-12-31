@@ -385,13 +385,24 @@ NvmpInquiryVpd(
 
         case VPD_BLOCK_LIMITS:
         {
-            /* Header only, there is no UNMAP support to describe */
-            Needed = 20;
+            PVPD_BLOCK_LIMITS_PAGE Limits = (PVPD_BLOCK_LIMITS_PAGE)Buffer;
+
+            /* Up to and including the UNMAP fields when there is UNMAP support to describe */
+            Needed = Adapter->DatasetManagement ? sizeof(*Limits) : 20;
             if (Length < Needed)
                 break;
 
-            Buffer[1] = VPD_BLOCK_LIMITS;
-            Buffer[3] = (UCHAR)(Needed - 4);
+            Limits->PageCode = VPD_BLOCK_LIMITS;
+            Limits->PageLength[1] = (UCHAR)(Needed - 4);
+
+            if (Adapter->DatasetManagement)
+            {
+                ULONG Blocks = MAXULONG;
+                ULONG Descriptors = NVME_MAX_DSM_RANGES;
+
+                REVERSE_BYTES(Limits->MaximumUnmapLBACount, &Blocks);
+                REVERSE_BYTES(Limits->MaximumUnmapBlockDescriptorCount, &Descriptors);
+            }
 
             SrbSetDataTransferLength(Srb, Needed);
             NvmpCompleteRequest(Adapter, Srb, SRB_STATUS_SUCCESS);
@@ -429,7 +440,9 @@ NvmpInquiryVpd(
             Provisioning->PageCode = VPD_LOGICAL_BLOCK_PROVISIONING;
             Provisioning->PageLength[1] = 4;
 
-            /* Deallocate is not used, so only thin provisioning is reported */
+            /* UNMAP becomes a Deallocate */
+            Provisioning->LBPU = Adapter->DatasetManagement;
+
             if (Namespace->ThinProvisioning)
                 Provisioning->ProvisioningType = PROVISIONING_TYPE_THIN;
 
@@ -913,7 +926,11 @@ NvmpBuildScsi(
         case SCSIOP_WRITE16:
             return NvmpBuildReadWrite(Adapter, Srb, Namespace, Context, Cdb);
 
+        case SCSIOP_UNMAP:
+            return NvmpBuildUnmap(Adapter, Srb, Namespace, Context);
+
         case SCSIOP_SYNCHRONIZE_CACHE:
+        case SCSIOP_SYNCHRONIZE_CACHE16:
             return NvmpBuildFlush(Adapter, Srb);
 
         default:
