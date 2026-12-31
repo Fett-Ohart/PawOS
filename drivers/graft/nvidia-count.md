@@ -85,3 +85,16 @@ So Mesa on Windows-style libdrm (the Witcher 3 thread's work) comes first, NVK a
 1. The careful first start (`tests/careful.c`) on a real card, when Fett says so. Firmware in place first, then `nvidia 0`, then `nvidia 0 copy`: the first work the card does by itself.
 2. Screen glue, only needed where the NVIDIA card runs the monitor.
 3. NVK.
+
+## Laptops, and the kit for a first start by hand (December 31, 2026)
+
+- Many laptops have no memory chip for the GTX's own BIOS. The PC's BIOS hands it out through the ACPI method `_ROM`.
+  `host_acpi_rom` (core/host_nt.c) asks PawOS's ACPI driver for it, the way a Windows driver would, and Nouveau finds it
+  as its source "PLATFORM". Tested with PawOS 011cc051276 started from its USB stick: a pretend laptop (QEMU q35, UEFI),
+  the card behind a PCI Express bridge, its own BIOS chip empty, `_ROM` in an extra ACPI table.
+- `tests/kits/paw-nvidia`: the start files. The whole kit also has lxnouveau.sys, lxwatch.sys, careful.exe, nvidia.exe and
+  NVIDIA's firmware with its licence. Firmware never goes into this repository.
+- `graft.steps=1` now writes down Nouveau's steps too. Blocks of more than eight steps in a row are only counted.
+- Results there: number 3 (without firmware) 108 right, then "no line to the card" as always on the pretend one. Numbers 1
+  and 2 load the firmware and stop cleanly at the signed part that only a real card has. A card that dies: no freeze.
+- Not known: everything a real card does. No restart timer for Intel mainboards yet (Linux has it: iTCO_wdt).

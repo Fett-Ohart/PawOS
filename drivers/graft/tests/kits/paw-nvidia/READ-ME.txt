@@ -1,0 +1,28 @@
+PAW-NVIDIA (December 31, 2026, afternoon)
+Nouveau, the open NVIDIA driver from Linux 7.4, for PawOS. This kit is for the GTX 1650 in laptops.
+
+Honest state: it has started and answered programs on a pretend GTX 1650 in a virtual PC. It has never met a real one.
+It may well not work the first time. Nothing in here starts by itself, and after a restart everything is as before.
+
+What you will see: the picture stays as it is, because a laptop's screen usually hangs on the Intel chip. The GTX 1650
+only gets a small job in the background. No games and no NVIDIA window yet, this is the first step before that.
+
+BEFORE: start PawOS from the USB stick. This folder has to lie on that stick, not in a folder with spaces in its name,
+because the logs are written here. Start only one NVIDIA driver per restart, the open one or the one from NVIDIA.
+
+1. Double-click 1-start-nvidia and press Y.
+   If it says that this PC has no restart timer, press G to go on. That is normal on Intel laptops.
+2. It takes up to a minute. "THE CARD COPIED IT. It works!" is what we hope for.
+3. Press Y when it asks whether you can read it.
+   Frozen or black for more than four minutes? Hold the power button for ten seconds.
+4. Whatever happened: nvidia-log.txt and nvidia-test.txt in this folder say how far it got. Send both.
+
+No luck, but nothing froze? Restart PawOS and try 3-start-nvidia-without-firmware.
+Froze? Restart PawOS and try 2-start-nvidia-step-by-step. It writes every single step down before it happens, so the
+last line of nvidia-log.txt names the step that froze. It is slower, give it six minutes.
+
+One start per restart: to try another one, restart PawOS first.
+To remove everything: delete this folder.
+
+The files in firmware\nvidia come from NVIDIA, unchanged (linux-firmware, version 570.144). Their terms are in
+firmware\LICENCE.nvidia. Source of the driver: github.com/Fett-Ohart/PawOS, folder drivers/graft.

@@ -80,9 +80,9 @@ int main(int c, char **v)
 
     if (c > 7) { printf("\n"); fflush(stdout); system(v[7]); }
 
-    printf("\nCan you read this? Then press Y. Without a Y the PC restarts by itself.\n");
+    printf(timer ? "\nCan you read this? Then press Y. Without a Y the PC restarts by itself.\n" : "\nCan you read this? Then press Y.\n");
     while (toupper(key = _getch()) != 'Y') ;
-    if (!timer || ControlService(watch, SERVICE_CONTROL_STOP, &st)) printf("Good. The timer is off.\n");
+    if (!timer || ControlService(watch, SERVICE_CONTROL_STOP, &st)) printf(timer ? "Good. The timer is off.\n" : "Good.\n");
     else printf("The timer can't be stopped (%lu), the PC will restart.\n", GetLastError());
     return 0;
 }
