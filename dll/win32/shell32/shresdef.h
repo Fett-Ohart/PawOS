@@ -474,10 +474,6 @@
 #define IDS_PAWSIDE_DELETED         0x41B5
 #define IDS_PAWGROUP_FREEOF         0x41B6
 #define IDS_PAWGROUP_FILES          0x41B8  /* five groups in My Computer */
-#define IDS_PAWCPL_GRAPHICS         0x41C0  /* 16832 to 16835 are used by number in res/rgs/controlpanel.rgs */
-#define IDS_PAWCPL_GRAPHICS_TIP     0x41C1
-#define IDS_PAWCPL_UPDATES          0x41C2
-#define IDS_PAWCPL_UPDATES_TIP      0x41C3
 #define IDS_PAWSIDE_FIND            0x41C4
 #define IDS_PAWSIDE_SHARED          0x41C5
 #define IDS_PAWFIND_WORDS           0x41D0  /* up to 0x41DF: file, "=", words that people may look for */

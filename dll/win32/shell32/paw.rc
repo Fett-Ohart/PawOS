@@ -59,10 +59,6 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_PAWCPL_GRAPHICS "Graphics"
-    IDS_PAWCPL_GRAPHICS_TIP "Overpaw: your graphics card, games and speed."
-    IDS_PAWCPL_UPDATES "Automatic Updates"
-    IDS_PAWCPL_UPDATES_TIP "Keep PawOS up to date."
     IDS_PAWSIDE_FIND "Find a setting"
     IDS_PAWSIDE_SHARED "Shared Documents"
 END
@@ -84,5 +80,6 @@ BEGIN
     IDS_PAWFIND_WORDS+11 "bthprops.cpl=wireless pair"
     IDS_PAWFIND_WORDS+12 "hdwwiz.cpl=device driver plug usb"
     IDS_PAWFIND_WORDS+13 "inetcpl.cpl=browser web proxy"
-    IDS_PAWFIND_WORDS+14 "pawguard.cpl=virus antivirus firewall security safe scan malware"
+    IDS_PAWFIND_WORDS+14 "guard.cpl=virus antivirus firewall security safe scan malware"
+    IDS_PAWFIND_WORDS+15 "graphics.cpl=video gpu amd radeon nvidia geforce intel fan overclock fps"
 END
