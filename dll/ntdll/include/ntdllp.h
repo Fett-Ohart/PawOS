@@ -160,6 +160,17 @@ NTAPI
 LdrpSetProtection(PVOID ViewBase,
                   BOOLEAN Restore);
 
+USHORT NTAPI
+LdrpNameToOrdinal(IN LPSTR ImportName, IN ULONG NumberOfNames, IN PVOID ExportBase, IN PULONG NameTable, IN PUSHORT OrdinalTable);
+
+VOID NTAPI
+LdrpRememberPinnedModules(VOID);
+
+PLDR_DATA_TABLE_ENTRY NTAPI
+LdrpFindPinnedModule(
+    _In_opt_ PUNICODE_STRING BaseName,
+    _In_opt_ PVOID BaseAddress);
+
 BOOLEAN
 NTAPI
 LdrpCheckForLoadedDllHandle(IN PVOID Base,

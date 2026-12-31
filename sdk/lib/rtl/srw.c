@@ -1036,26 +1036,60 @@ BOOLEAN
 NTAPI
 RtlTryAcquireSRWLockShared(PRTL_SRWLOCK SRWLock)
 {
+    LONG_PTR CurrentValue, NewValue;
 
-    LONG_PTR CompareValue, NewValue, GotValue;
-
-    do
+    while (1)
     {
-        CompareValue = *(volatile LONG_PTR *)&SRWLock->Ptr;
-        NewValue = ((CompareValue >> RTL_SRWLOCK_BITS) + 1) | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED;
+        CurrentValue = *(volatile LONG_PTR *)&SRWLock->Ptr;
 
-        /* Only increment shared count if there is no waiter */
-        CompareValue &= ~RTL_SRWLOCK_MASK | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED;
-    } while (
-        ((GotValue = (LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr, (LONG_PTR*)NewValue, (LONG_PTR*)CompareValue)) != CompareValue)
-        && (((GotValue & RTL_SRWLOCK_MASK) == (RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED)) || (GotValue == 0)));
+        if (CurrentValue == 0)
+        {
+            /* Nobody has it, we are the first shared owner */
+            NewValue = (_ONE << RTL_SRWLOCK_BITS) | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED;
+        }
+        else if ((CurrentValue & RTL_SRWLOCK_MASK) == (RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED))
+        {
+            /* Shared and nobody is waiting, so there is one more shared owner */
+            NewValue = CurrentValue + (_ONE << RTL_SRWLOCK_BITS);
+        }
+        else if ((CurrentValue & (RTL_SRWLOCK_CONTENTION_LOCK | RTL_SRWLOCK_CONTENDED)) ==
+                 RTL_SRWLOCK_CONTENTION_LOCK)
+        {
+            /* RtlpAcquireWaitBlockLock() sets this bit for a moment even if
+               there is no wait block, this says nothing about the owner */
+            YieldProcessor();
+            continue;
+        }
+        else
+        {
+            /* Owned exclusively, or others are waiting. The value belongs to
+               them and must not be touched. */
+            return FALSE;
+        }
 
-    return ((GotValue & RTL_SRWLOCK_MASK) == (RTL_SRWLOCK_SHARED | RTL_SRWLOCK_OWNED)) || (GotValue == 0);
+        if ((LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
+                                                        (PVOID)NewValue,
+                                                        (PVOID)CurrentValue) == CurrentValue)
+        {
+            return TRUE;
+        }
+    }
 }
 
 BOOLEAN
 NTAPI
 RtlTryAcquireSRWLockExclusive(PRTL_SRWLOCK SRWLock)
 {
-    return InterlockedCompareExchangePointer(&SRWLock->Ptr, (ULONG_PTR*)RTL_SRWLOCK_OWNED, 0) == 0;
+    LONG_PTR CurrentValue;
+
+    do
+    {
+        CurrentValue = (LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
+                                                                   (PVOID)RTL_SRWLOCK_OWNED,
+                                                                   NULL);
+
+        /* A free lock can carry this bit for a moment, see above */
+    } while (CurrentValue == RTL_SRWLOCK_CONTENTION_LOCK);
+
+    return (CurrentValue == 0);
 }

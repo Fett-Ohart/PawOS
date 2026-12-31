@@ -453,6 +453,34 @@ static const INFORMATION_CLASS_INFO PsProcessInfoClass[] =
         ULONG_PTR,
         ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE
     ),
+
+    /* ProcessMitigationPolicy */
+    IQS_NONE,
+
+    /* ProcessDynamicFunctionTableInformation */
+    IQS_NONE,
+
+    /* ProcessHandleCheckingMode */
+    IQS_NONE,
+
+    /* ProcessKeepAliveCount */
+    IQS_NONE,
+
+    /* ProcessRevokeFileHandles */
+    IQS_NONE,
+
+    /* ProcessWorkingSetControl */
+    IQS_NONE,
+
+    /* ProcessHandleTable */
+    IQS
+    (
+        UCHAR,
+        ULONG,
+        UCHAR,
+        UCHAR,
+        ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE
+    ),
 };
 
 //

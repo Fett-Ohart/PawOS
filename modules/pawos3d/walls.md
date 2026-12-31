@@ -51,6 +51,17 @@ Steam's window is Chromium 126. It runs its helpers locked down, and asks far mo
   spilled over (`MmAccessFaultSectionView`). Every program that hooks functions can meet this: browsers, game overlays, mod loaders. The bug came from ReactOS.
   `tests/patchchild.c`: 5 wrong before, 0 after.
 
+- **Function tables that grow.** V8 (Chromium's JavaScript) tells the system where its freshly made code is through `RtlAddGrowableFunctionTable`. It was missing, the storage helper called address 0. `tests/fntable.c`, 64-bit only.
+- **"Which handles do I have open?"** A locked-down helper asks for its own list (`NtQueryInformationProcess`, class 58) and quits when nobody answers.
+- **"Try to share this lock" broke the lock.** `TryAcquireSRWLockShared` on a lock that someone else held alone overwrote it with nonsense, and both sides waited forever. V8 does this all the time.
+  The bug came from ReactOS. `tests/srwcheck.c`: 4 wrong before, 0 after, in both halves.
+- **A library that is already open needed the loader lock.** A new thread held that lock and waited for random numbers, the main thread was fetching them with `LoadLibrary` and waited for the lock.
+  The program's own modules answer without the lock now (`LdrpFindPinnedModule`), and `rpcrt4` brings `bcryptprimitives.dll` along from the start, both as on Windows. `tests/ldrlock.c`: 4 wrong before.
+- **A clock that jumped.** `timeGetTime` read a different clock after `timeBeginPeriod(1)`, 15 seconds away from the first one in our VM, and went back with `timeEndPeriod`. Chromium checks that time
+  only moves forward and stopped itself. Many games time their frames with it. There is one clock now, the same as `GetTickCount`, with fine steps in between (`TIME_Now` in `dll/win32/winmm/time.c`). `tests/mmclock.c`.
+
+When a 64-bit program crashes, the debug log now also lists the likely callers (`dll/win32/kernel32/client/except.c`).
+
 `tests/tokencheck.c` makes the two kinds of token and starts a child with each: 0 wrong in 64-bit and in 32-bit.
 
 In the sandbox where this was tested all secure traffic is re-signed by a gateway, so its certificate was added to the test VM by hand. A normal PC doesn't need that.

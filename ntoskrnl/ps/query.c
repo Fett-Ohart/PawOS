@@ -111,6 +111,7 @@ PspDumpProcessInfoClassName(
         DBG_PROCESS_INFO_CLASS(ProcessConsoleHostProcess),
         DBG_PROCESS_INFO_CLASS(ProcessWindowInformation),
         DBG_PROCESS_INFO_CLASS(ProcessHandleInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessHandleTable),
     };
 #undef DBG_PROCESS_INFO_CLASS
 
@@ -592,6 +593,34 @@ NtQueryInformationProcess(
                                                          ProcessInformation,
                                                          ProcessInformationLength,
                                                          ReturnLength);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            ObDereferenceObject(Process);
+            break;
+        }
+
+        /* Only the values of the handles */
+        case ProcessHandleTable:
+        {
+            Status = ObReferenceObjectByHandle(ProcessHandle,
+                                               PROCESS_QUERY_INFORMATION,
+                                               PsProcessType,
+                                               PreviousMode,
+                                               (PVOID*)&Process,
+                                               NULL);
+            if (!NT_SUCCESS(Status)) break;
+
+            _SEH2_TRY
+            {
+                Status = ObQueryProcessHandleTable(Process,
+                                                   ProcessInformation,
+                                                   ProcessInformationLength,
+                                                   ReturnLength);
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {

@@ -1648,6 +1648,113 @@ LdrpFinalizeAndDeallocateDataTableEntry(IN PLDR_DATA_TABLE_ENTRY Entry)
     RtlFreeHeap(LdrpHeap, 0, Entry);
 }
 
+/* The modules that came with the program itself. They stay for as long as the
+ * process lives, so once their DllMains have run they can be found without the
+ * loader lock. Windows doesn't need that lock for a module which is already
+ * there either, and programs count on it: Chromium asks for one inside a
+ * run-once block, while a new thread can hold the loader lock and wait for that
+ * very block in its DllMain. The array is written once and never changes. */
+static PLDR_DATA_TABLE_ENTRY *LdrpPinnedModules;
+static volatile ULONG LdrpPinnedModuleCount;
+
+VOID
+NTAPI
+LdrpRememberPinnedModules(VOID)
+{
+    PLIST_ENTRY ListHead = &NtCurrentPeb()->Ldr->InLoadOrderModuleList, Next;
+    PLDR_DATA_TABLE_ENTRY Entry;
+    ULONG Count = 0, i = 0;
+
+    for (Next = ListHead->Flink; Next != ListHead; Next = Next->Flink) Count++;
+
+    LdrpPinnedModules = RtlAllocateHeap(LdrpHeap, 0, Count * sizeof(*LdrpPinnedModules));
+    if (!LdrpPinnedModules) return;
+
+    for (Next = ListHead->Flink; Next != ListHead; Next = Next->Flink)
+    {
+        Entry = CONTAINING_RECORD(Next, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+        if ((Entry->LoadCount == 0xFFFF) &&
+            (Entry->InMemoryOrderLinks.Flink) &&
+            !(Entry->Flags & LDRP_REDIRECTED))
+        {
+            LdrpPinnedModules[i++] = Entry;
+        }
+    }
+
+    /* The count goes last, others may already be looking */
+    MemoryBarrier();
+    LdrpPinnedModuleCount = i;
+}
+
+/* Finds a module that stays for good, by its base name or by its address. Needs no lock. */
+PLDR_DATA_TABLE_ENTRY
+NTAPI
+LdrpFindPinnedModule(
+    _In_opt_ PUNICODE_STRING BaseName,
+    _In_opt_ PVOID BaseAddress)
+{
+    ULONG i, Count = LdrpPinnedModuleCount;
+
+    /* Diagnostics want to see every call */
+    if (ShowSnaps || g_ShimsEnabled) return NULL;
+
+    for (i = 0; i < Count; i++)
+    {
+        if (BaseName ? RtlEqualUnicodeString(BaseName, &LdrpPinnedModules[i]->BaseDllName, TRUE)
+                     : (LdrpPinnedModules[i]->DllBase == BaseAddress))
+        {
+            return LdrpPinnedModules[i];
+        }
+    }
+
+    return NULL;
+}
+
+/* Finds a plain export of such a module. Forwarded ones may have to load
+ * something, those and all errors are left to the long way round. */
+static PVOID
+LdrpFindPinnedExport(
+    _In_ PVOID BaseAddress,
+    _In_opt_ PCSTR Name,
+    _In_ ULONG Ordinal)
+{
+    PIMAGE_EXPORT_DIRECTORY ExportDir;
+    ULONG Size, Index, Rva;
+    PULONG Functions;
+
+    if (!LdrpFindPinnedModule(NULL, BaseAddress)) return NULL;
+
+    ExportDir = RtlImageDirectoryEntryToData(BaseAddress, TRUE, IMAGE_DIRECTORY_ENTRY_EXPORT, &Size);
+    if (!ExportDir) return NULL;
+
+    if (Name)
+    {
+        Index = LdrpNameToOrdinal((LPSTR)Name,
+                                  ExportDir->NumberOfNames,
+                                  BaseAddress,
+                                  (PULONG)((ULONG_PTR)BaseAddress + ExportDir->AddressOfNames),
+                                  (PUSHORT)((ULONG_PTR)BaseAddress + ExportDir->AddressOfNameOrdinals));
+        /* A name that isn't there comes back as -1 */
+        Index = (USHORT)Index;
+    }
+    else
+    {
+        Index = Ordinal - ExportDir->Base;
+    }
+    if (Index >= ExportDir->NumberOfFunctions) return NULL;
+
+    Functions = (PULONG)((ULONG_PTR)BaseAddress + ExportDir->AddressOfFunctions);
+    Rva = Functions[Index];
+    if (!Rva) return NULL;
+    if (((ULONG_PTR)BaseAddress + Rva >= (ULONG_PTR)ExportDir) &&
+        ((ULONG_PTR)BaseAddress + Rva < (ULONG_PTR)ExportDir + Size))
+    {
+        return NULL;
+    }
+
+    return (PVOID)((ULONG_PTR)BaseAddress + Rva);
+}
+
 BOOLEAN
 NTAPI
 LdrpCheckForLoadedDllHandle(IN PVOID Base,
@@ -2365,6 +2472,21 @@ LdrpGetProcedureAddress(
 
         /* Set the original flag in the thunk */
         Thunk.u1.Ordinal = Ordinal | IMAGE_ORDINAL_FLAG;
+    }
+
+    /* A module that stays for good can answer without the lock */
+    if (!LdrpInLdrInit)
+    {
+        PVOID Address = LdrpFindPinnedExport(BaseAddress,
+                                             ImportName ? (PCSTR)ImportName->Name : NULL,
+                                             Ordinal);
+        if (Address)
+        {
+            if (ImportName && (ImportName != (PIMAGE_IMPORT_BY_NAME)ImportBuffer))
+                RtlFreeHeap(RtlGetProcessHeap(), 0, ImportName);
+            *ProcedureAddress = Address;
+            return STATUS_SUCCESS;
+        }
     }
 
     /* Acquire lock unless we are initting */

@@ -216,6 +216,97 @@ ObQueryProcessHandleInformation(
     return STATUS_SUCCESS;
 }
 
+typedef struct _OBP_PROCESS_HANDLE_VALUES_CONTEXT
+{
+    PULONG Values;
+    ULONG Capacity;
+    ULONG Count;
+} OBP_PROCESS_HANDLE_VALUES_CONTEXT, *POBP_PROCESS_HANDLE_VALUES_CONTEXT;
+
+static
+BOOLEAN
+NTAPI
+ObpProcessHandleValuesCallback(
+    _In_ PHANDLE_TABLE_ENTRY HandleTableEntry,
+    _In_ HANDLE Handle,
+    _Inout_ PVOID Context)
+{
+    POBP_PROCESS_HANDLE_VALUES_CONTEXT ValuesContext = Context;
+
+    UNREFERENCED_PARAMETER(HandleTableEntry);
+
+    if (ValuesContext->Count >= ValuesContext->Capacity)
+        return TRUE;
+
+    ValuesContext->Values[ValuesContext->Count++] = HandleToUlong(Handle);
+    return FALSE;
+}
+
+/*
+ * ProcessHandleTable: the bare values of the process's handles, 32 bits each.
+ * As many as fit are returned, ReturnLength says how much was written.
+ * The caller must guard this with SEH, ProcessInformation may be a user buffer.
+ */
+NTSTATUS
+NTAPI
+ObQueryProcessHandleTable(
+    _In_ PEPROCESS Process,
+    _Out_writes_bytes_(ProcessInformationLength) PULONG ProcessInformation,
+    _In_ ULONG ProcessInformationLength,
+    _Out_opt_ PULONG ReturnLength)
+{
+    PHANDLE_TABLE HandleTable;
+    OBP_PROCESS_HANDLE_VALUES_CONTEXT Context = { NULL, 0, 0 };
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    HandleTable = ObReferenceProcessHandleTable(Process);
+    if (HandleTable != NULL)
+    {
+        Context.Capacity = min(HandleTable->HandleCount,
+                               ProcessInformationLength / sizeof(ULONG));
+        if (Context.Capacity != 0)
+        {
+            /* The user's buffer may be bad, so it isn't touched while the table is held */
+            Context.Values = ExAllocatePoolWithTag(PagedPool,
+                                                   Context.Capacity * sizeof(ULONG),
+                                                   'tHbO');
+            if (Context.Values != NULL)
+            {
+                ExEnumHandleTable(HandleTable,
+                                  ObpProcessHandleValuesCallback,
+                                  &Context,
+                                  NULL);
+            }
+            else
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+            }
+        }
+
+        ObDereferenceProcessHandleTable(Process);
+    }
+
+    if (Context.Values != NULL)
+    {
+        _SEH2_TRY
+        {
+            RtlCopyMemory(ProcessInformation, Context.Values, Context.Count * sizeof(ULONG));
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+
+        ExFreePoolWithTag(Context.Values, 'tHbO');
+    }
+
+    if (NT_SUCCESS(Status) && ReturnLength)
+        *ReturnLength = Context.Count * sizeof(ULONG);
+
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 ObpReferenceProcessObjectByHandle(IN HANDLE Handle,

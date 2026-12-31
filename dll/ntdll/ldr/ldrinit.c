@@ -2971,6 +2971,9 @@ LdrpInitializeProcess(IN PCONTEXT Context,
         Peb->PostProcessInitRoutine();
     }
 
+    /* From here on the program's own modules can be found without the loader lock */
+    LdrpRememberPinnedModules();
+
     /* Close the key if we have one opened */
     if (OptionsKey) NtClose(OptionsKey);
 
