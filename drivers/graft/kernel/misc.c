@@ -150,6 +150,7 @@ void get_random_bytes(void *b, size_t n)
 u64 get_random_u64(void) { u64 r; get_random_bytes(&r, sizeof(r)); return r; }
 u32 get_random_u32(void) { return get_random_u64(); }
 u32 __get_random_u32_below(u32 n) { return mul_u64_u32_shr(get_random_u32(), n, 32); }
+/* Linux's own uses a table that its build makes. Few ask, and only for short pieces. */
 u32 crc32_le(u32 crc, const void *p, size_t n)
 {
 	const u8 *b = p;
@@ -158,15 +159,6 @@ u32 crc32_le(u32 crc, const void *p, size_t n)
 	return crc;
 }
 int execute_with_initialized_rng(struct notifier_block *nb) { return nb->notifier_call(nb, 0, NULL); }
-
-/* Linux's own uses a table that its build makes. Few ask, and only for short pieces. */
-u32 crc32_le(u32 crc, const void *data, size_t n)
-{
-	const u8 *p = data;
-	int i;
-	while (n--) for (crc ^= *p++, i = 0; i < 8; i++) crc = crc >> 1 ^ (crc & 1 ? 0xedb88320 : 0);
-	return crc;
-}
 
 /* ---- Things that don't exist here, and saying so is the right answer ---- */
 

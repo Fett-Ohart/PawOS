@@ -4,10 +4,11 @@
   new-linux.py settings LINUX         ask Linux's own setup program for our settings (kernel/settings.txt)
   new-linux.py try LINUX [WORD...]    compile everything against it, outside the source tree, and list what's wrong
                                       WORD: only files with that in their name
-                                      --with-amd: AMD's driver too. --with-nvidia: Nouveau, for GeForce cards
+                                      --with-amd: AMD's driver too. --with-nvidia: Nouveau, for GeForce cards.
+                                      --with-xe: Intel's newest chips
   new-linux.py words LINUX            what is still missing, who asks for it, and which Linux file has it
-  new-linux.py join LINUX OUT.obj     after try --with-amd or --with-nvidia: that whole driver as one file, for
-                                      -DGRAFT_AMD= or -DGRAFT_NVIDIA=. One card maker at a time
+  new-linux.py join LINUX OUT.obj     after try --with-amd and so on: that whole driver as one file, for
+                                      -DGRAFT_AMD=, -DGRAFT_NVIDIA= or -DGRAFT_XE=. One card maker at a time
   new-linux.py take LINUX             copy exactly the files we need to linux/, unchanged, with their checksums
 
 LINUX is an unpacked linux-X.Y.tar.xz from kernel.org. Check its sha256 first. Work goes to $GRAFT_WORK (/tmp/graft-work).
@@ -19,7 +20,10 @@ GRAFT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KERNEL = GRAFT + '/kernel'
 WORK = os.environ.get('GRAFT_WORK', '/tmp/graft-work')
 # drivers too big to keep here: where Linux has them, and what they need besides kernel/files.txt
-BIG = {'amd': ('drivers/gpu/drm/amd/', '/files-amd.txt'), 'nvidia': ('drivers/gpu/drm/nouveau/', '/files-nvidia.txt')}
+BIG = {'amd': ('drivers/gpu/drm/amd/', '/files-amd.txt'), 'nvidia': ('drivers/gpu/drm/nouveau/', '/files-nvidia.txt'),
+       'xe': ('drivers/gpu/drm/xe/', '/files-xe.txt')}
+# files that Linux's build wants because of a setting that settings.txt switches off afterwards
+SKIP = {'drivers/gpu/drm/drm_gpusvm.c', 'drivers/gpu/drm/xe/xe_userptr.c'}
 CPUS = os.cpu_count() or 1
 
 
@@ -46,6 +50,7 @@ def settings(linux):
         if (l.endswith('=n') and any(g.startswith(k + '=') for g in got)) or (not l.endswith('=n') and l not in got):
             print('Linux did not take the setting', l)
     out = read(linux + '/include/generated/autoconf.h').split('\n')
+    out = [re.sub(r'^(#define CONFIG_\w+)_MODULE 1$', r'\1 1', l) for l in out]  # we have no modules: everything is built in
     drop = {l.split()[1] for l in want if l.startswith('without ')}
     out = [l for l in out if len(l.split()) < 2 or l.split()[1] not in drop]
     have = {l.split()[1] for l in out if l.startswith('#define')}
@@ -75,11 +80,12 @@ def big_plan(linux, maker):
     for m in re.finditer(r'^.*\bgcc (-Wp.*?) -c -o (\S+\.o) (\S+\.c)\b', out, re.M):
         src = os.path.normpath(m[3])
         if src in core or not src.startswith('drivers/gpu/drm/') or '/tiny/' in src or '/drm/virtio/' in src or '/drm/qxl/' in src: continue
-        if any(src.startswith(d) for k, (d, _) in BIG.items() if k != maker): continue
+        if any(src.startswith(d) or m[2].startswith(d) for k, (d, _) in BIG.items() if k != maker): continue
+        if src in SKIP: continue
         flags = []
         for x in m[1].replace('-I ', '-I').split():
             if x.startswith('-I') and 'drivers/' in x: flags.append('-I' + os.path.normpath(os.path.join(linux, x[2:])))
-            elif x.startswith('-D') and 'KBUILD' not in x and x != '-D__KERNEL__' and 'CONFIG' not in x: flags.append(x)
+            elif x.startswith('-D') and 'KBUILD' not in x and x != '-D__KERNEL__' and x != '-DMODULE' and 'CONFIG' not in x: flags.append(x)
             elif x in ('-mhard-float', '-msse', '-msse2', '-mfpmath=sse', '-mpreferred-stack-boundary=4', '-mstack-alignment=16'): flags.append(x)
         plan[src] = flags
     return plan

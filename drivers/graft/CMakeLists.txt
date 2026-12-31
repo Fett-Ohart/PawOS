@@ -24,6 +24,7 @@ option(GRAFT_SELFTEST "Start and stop each grafted card 20 times and run Linux's
 option(GRAFT_BOCHS "Let Linux's driver run the Bochs/QEMU graphics card instead of ReactOS's bochsmp" OFF)
 set(GRAFT_AMD "" CACHE FILEPATH "AMD's driver, built by tools/new-linux.py join. Empty: leave it out")
 set(GRAFT_NVIDIA "" CACHE FILEPATH "Nouveau, for NVIDIA cards, built by tools/new-linux.py join. Empty: leave it out")
+set(GRAFT_XE "" CACHE FILEPATH "xe, for Intel's newest graphics chips, built by tools/new-linux.py join. Empty: leave it out")
 set(GRAFT_LINUX ${CMAKE_CURRENT_SOURCE_DIR}/linux) # which version: see linux/VERSION, and tools/new-linux.py
 set(GRAFT_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -119,7 +120,7 @@ list(APPEND GRAFT_KERNEL_FLAGS
     -include ${GRAFT_DIR}/include/graft/hidden.h
     -D__KERNEL__)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GRAFT_DIR}/kernel/files.txt)
-set(GRAFT_KERNEL_OWN acpi sched mm device bus pci irq extras misc waiting drm door missing)
+set(GRAFT_KERNEL_OWN acpi sched mm device bus pci irq extras misc waiting drm door intel missing)
 
 # graft_kernel_object(<name> <sources>...) builds <name>_linux.obj from these, Linux's core and kernel/, sets <name>_OBJ
 function(graft_kernel_object _name)
@@ -197,3 +198,4 @@ add_subdirectory(qxl)
 add_subdirectory(watch)
 add_subdirectory(amdgpu)
 add_subdirectory(nouveau)
+add_subdirectory(xe)

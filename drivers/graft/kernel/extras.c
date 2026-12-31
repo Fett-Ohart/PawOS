@@ -184,6 +184,23 @@ struct platform_device *platform_device_register_full(const struct platform_devi
 	return p;
 }
 
+/* The same in steps */
+struct platform_device *platform_device_alloc(const char *name, int id)
+{
+	struct platform_device *p = kzalloc(sizeof(*p), GFP_KERNEL);
+	if (!p || !(p->name = kstrdup(name, GFP_KERNEL))) { kfree(p); return NULL; }
+	p->id = id;
+	p->platform_dma_mask = DMA_BIT_MASK(32);
+	p->dev.dma_mask = &p->platform_dma_mask;
+	p->dev.coherent_dma_mask = p->platform_dma_mask;
+	device_initialize(&p->dev);
+	p->dev.bus = &platform_bus_type;
+	p->dev.release = platform_release;
+	return p;
+}
+int platform_device_add(struct platform_device *p) { int r = dev_set_name(&p->dev, p->id < 0 ? "%s" : "%s.%d", p->name, p->id); return r ? r : device_add(&p->dev); }
+void platform_device_put(struct platform_device *p) { if (!IS_ERR_OR_NULL(p)) put_device(&p->dev); }
+
 /* No sysfs: nobody reads these files, so not making them is fine */
 int device_create_file(struct device *d, const struct device_attribute *a) { return 0; }
 void device_remove_file(struct device *d, const struct device_attribute *a) { }

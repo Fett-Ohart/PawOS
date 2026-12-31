@@ -24,4 +24,4 @@ REFUSE(remap_pfn_range_complete) REFUSE(remap_pfn_range_prepare) REFUSE(simple_i
 NOTHING(seq_mangle_path) NOTHING(zap_vma_range)
 NOTHING(seq_putc)
 /* Nouveau: sleep */
-REFUSE(pci_set_power_state) NOTHING(pci_ignore_hotplug)
+  NOTHING(pci_ignore_hotplug)

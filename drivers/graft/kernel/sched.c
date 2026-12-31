@@ -204,12 +204,14 @@ static noinline struct graft_task *task_enter(void) { task_exit(); return (struc
 
 /* ---- Programs: their threads come in through kernel/door.c and leave again ---- */
 
+extern struct mm_struct graft_no_mm;
 noinline void graft_program_enter(u32 pid, const char *name)
 {
 	struct graft_task *g = task_enter();
 	g->t.flags &= ~PF_KTHREAD;
 	g->t.tgid = pid;
 	strscpy(g->t.comm, name, sizeof(g->t.comm));
+	g->t.mm = &graft_no_mm; /* intel.c */
 	g->program = true;
 }
 noinline void graft_program_leave(void) { task_exit(); }

@@ -463,6 +463,8 @@ fb97882ee3220ff6a99d60d2332d7b0afa473d569500cf1042c05dd16534c3da  ./include/drm/
 7449e01915ddd1e389da5106eb40c0809341c2ce110aef2437e6064c15156c40  ./include/drm/drm_vblank_work.h
 76497508aeee275b309dd61c2480adf6086dab998fd52e5f30ecb735923418d8  ./include/drm/drm_vma_manager.h
 dd2f21c4209ffa7f1e96dd29d4bdae594d1d4e6ab9443a4731546ff9cefa9855  ./include/drm/drm_writeback.h
+a9767c413372bc1f834e929db13d46f211a0befbf1f7f49483fa0c77445684de  ./include/drm/intel/i915_drm.h
+bec6f5634dff8a6ff94edb0ac340f54dcf82fdfcc774b5d6e82909c8e15bb288  ./include/drm/intel/pciids.h
 6d69201f3c52a1eedc62416b13491a4c64e70b70d6697a2a5e6ce4a9d683db70  ./include/drm/ttm/ttm_allocation.h
 cb827f08db07fead0e0406d741a7eac227c17d3742685818737206be44d19a7a  ./include/drm/ttm/ttm_backup.h
 35c0c62fcdaaa287da18a675e69bab9e986a2d82f3ff66e13ed9879a6c6d4b2e  ./include/drm/ttm/ttm_bo.h
@@ -500,6 +502,7 @@ df526d6b93b043fb2a25296d82b0c4e4187ef8ddeb4d6789897989f7ad7ed6d0  ./include/linu
 5df7f4b60e3a5f1024285f433e04ebad56925980adc6c7b0e472d2260ba80702  ./include/linux/atomic/atomic-long.h
 d05de250afeb414965c0553c6c7de89ed61d8d3bea32ad921131ca25542af90e  ./include/linux/audit.h
 dcd97c17e68aa32972f7e4d38710eaa1230c9b6c53bb607ecac23de2bcb6c312  ./include/linux/audit_arch.h
+dbb65643a06cc1fb826fc1c36c41381bcd9ff7bf6d071357e086c337c38709e2  ./include/linux/auxiliary_bus.h
 827b08f3e0962054f2164ba5c35a429635c42ce5d41df2bb8171d30fa3259409  ./include/linux/auxvec.h
 d09058e439d1c790917b501f89545b590a35ea0a8a8ed58bcafecea86e6bce19  ./include/linux/average.h
 243a8488fc71af95e395c796f9c407bf43b91bed49ba2a69dda88ffd208771db  ./include/linux/backing-dev-defs.h
@@ -557,6 +560,7 @@ c94c6a384aa5ffda4f5bee4bbaf276721b978d4b9b337497e0ce46f136fbaafc  ./include/linu
 879a8d3fe36bcf8b7b4a6de88c17f8297599d9aea5cd9d9336bb87dd4902e535  ./include/linux/compiler_types.h
 db5aac6634fbb92542486d273d93861dfd29061043d461ae494cfa2b2e9f4e4b  ./include/linux/completion.h
 f7c1d30b78a2a255fe66f75754929d5524d6394988c4743c8970e75a96d85d2f  ./include/linux/component.h
+c610dac3bcd450886ba334ce05de69780830ea24ada1234feedefe39dfa93553  ./include/linux/configfs.h
 17aaf8663019f1988881952a031fa12aefa9127af9ea1d546202af632b2f0adf  ./include/linux/const.h
 fbd6d8594204604b71c86620a7931bd5209d57e37dd1006afc31ebdcd7fcd245  ./include/linux/container_of.h
 206013e93bd9d98d9c4580b3bc53b1ef19f193423aa3771730f1faa0878803df  ./include/linux/context_tracking.h
@@ -584,6 +588,7 @@ b3c8572b2caba254d26ffc8cbc448db0c64b5b9f7d4e28061962cef797a5c102  ./include/linu
 c139dd95fcefa1d9ff38ab3c8ab232da992295e98d7d7404842003b2f1df18fc  ./include/linux/delayed_call.h
 ba476a7261040b824eedb7d55a97c3f65be10870deb73baf8700c4310c56c769  ./include/linux/dev_printk.h
 2d8bca2fc9fad105cf74c9b30e532bd684731b77e2f0c2aae047629b1887effb  ./include/linux/device-id/acpi.h
+70311263467bfebb48407127621b2840c2196ca1bf18c88da0c8619ff7c0ca9e  ./include/linux/device-id/auxiliary.h
 9b3a391fbdb28aec02fa0a7644372e2b9ba443cf98fede68c6ed4f3d86f01405  ./include/linux/device-id/dmi.h
 d2dcbd0631d7b4c75dfbccef2b46ba2c846e47ed659dd90e60d166b93c8ef11a  ./include/linux/device-id/i2c.h
 21c0cebc3145d4fc7d41b52ccd20796e728bba39a98c63a5727339aa4e45d60a  ./include/linux/device-id/of.h
@@ -688,6 +693,7 @@ bbc9a8de87a1b0f1a4eced7505f5397741252b260b4be504f715e45f472043d1  ./include/linu
 f29a80797eefafbac9a9a63365d1fe1df01b78be1e23ef908f27425dda93dae5  ./include/linux/io.h
 d2af33ba870c75bd7173a405ccd3d8f8c9d6e4eaea5422eccbd8abc1ff63f903  ./include/linux/iocontext.h
 8c75904718bc3cce3510456f365e7374256b890b7fdcb3fb1ce8938c899857bc  ./include/linux/iommu-debug-pagealloc.h
+9edf274f8555e266233ba151942af51e83ad175d885478556075258044dd3a0b  ./include/linux/iopoll.h
 25b3b02afab635cf7420e3de685b4310265c5c731fccc791d3de9ca61e41f688  ./include/linux/ioport.h
 6c2e7b2a57af782db5d7a0a089df894e4fd4ba62e3d515a17977c187add94a15  ./include/linux/ioprio.h
 d2a7b810a8b0853878972dae1f2dcd1b35e936426847d504effe0911c90adf9f  ./include/linux/iosys-map.h
@@ -913,6 +919,7 @@ b3a1d323264cb9aac263f8f13c5dbf5c310d70caa6df38d453a7e2427e728de3  ./include/linu
 8f7b1c18800413e2bdc09c6c78db4cf5a6f40f633b241e8bb5653c5bc90f7dfc  ./include/linux/ref_tracker.h
 fcfc732fc56a2e05da4d9b23d86904687860ecdac2e249ee95621db93b77d6fc  ./include/linux/refcount.h
 1cd15b66e38dc4408329d4bd61ec605222a5c440dde64a0af7e73dcfc1a2472f  ./include/linux/refcount_types.h
+d1b8dad14d1b10b49e4dc5e3a00ae319bfa94de87759031cc21f8c181e2540ca  ./include/linux/regmap.h
 87501f03cd27f1be8ae24ea6c4d26d63eda3521d528fa37a543a418c9140b9e7  ./include/linux/regulator/consumer.h
 3f2fab184ae97b394a899404a7fe35b2282dcfca7a05e3aef48c7585623ef68a  ./include/linux/resource.h
 ceb825f3b32b03399f07478fc8d317998bacf7760cd52a4e50506d8efbbd13b4  ./include/linux/resource_ext.h
@@ -1063,6 +1070,8 @@ b9ab7d1c6eaa1849503fcfe85f15f804cbb04fd560d6da39b12df1e07db3f807  ./include/linu
 89fbecb6fe33a8e64077670199c09e9ffe353d3a848296d19104e4426a544b8e  ./include/linux/user_namespace.h
 aa9474fdd302fa81847595148214335db836cb59f4c7d4f5164afa1293ac5700  ./include/linux/userfaultfd_k.h
 62c59796340cffe28da874b6f69ccb11b480f062acb8086eecc3f6c481375035  ./include/linux/util_macros.h
+02c3c4014b722c31c1b8d9810f7705facdaaeb7ad0b37c0b8105a501975589d1  ./include/linux/uts_namespace.h
+e333e67fdae80a6f0aae9bd997b2510133dd8ae249232e991648d70f3517547c  ./include/linux/utsname.h
 a7c5418fa73f15fc23a1c04a1580fbe48559a9394254c8b396ec2df6924e029e  ./include/linux/uuid.h
 d63161137a5ceb0c5ffa78a36a54c37b8b603be6a6d07f290d5b228dce128356  ./include/linux/vfsdebug.h
 0495f1e0cc433671d9ad1ef9a8c26b21160b39facd1c5857bbf187e9e9f87700  ./include/linux/vga_switcheroo.h
@@ -1295,6 +1304,7 @@ f22c5bf977c0bb939577ce7aaa3f69c74e2f5cfa4cd42ff6fb768ce119c9c6fd  ./include/uapi
 047b9232471566bbc5322b4a942f0d0e3d40df8781529115eeb48ce270a7e2f4  ./include/uapi/linux/udp.h
 872db059bdc6e8faa84360aae36ce2d6e90f7372c918e841a7b0c271e481abc7  ./include/uapi/linux/uio.h
 01a6f7628ed6f3511eade5891e631c05679e141d031e689a6d028e840032e394  ./include/uapi/linux/unistd.h
+e6a7aeffebf22a2d74b5e671ab5ff8bb99b0655cefb544bfca0acc22aa396c2a  ./include/uapi/linux/utsname.h
 3f7e96dafaf2c5eebf5b63f2e0e00157ae6817213983056c4006205754d09067  ./include/uapi/linux/vesa.h
 00291a2835f3011b420077c8bddb5bfacfc65b982a8c85e29d5574dee8913ebd  ./include/uapi/linux/virtio_config.h
 c847089630fad9e30bdbe91c527f3ad2bbd3528723ca32e3192fb9110fe765bb  ./include/uapi/linux/virtio_gpu.h

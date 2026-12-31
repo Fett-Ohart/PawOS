@@ -146,6 +146,7 @@ struct pci_dev *graft_pci_find(int bus, unsigned int devfn);
 struct pci_dev *graft_pci_new(struct pci_bus *b, unsigned int devfn);
 void graft_pci_setup(struct pci_dev *d);
 void graft_rom_from_firmware(struct pci_dev *d);
+void graft_intel_stolen(struct pci_dev *d);
 
 /* Finds the Linux driver for a card and starts it. Returns the device or an error pointer. */
 struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early)
@@ -171,7 +172,7 @@ struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early)
 			.flags = in->bar[i].is_io ? IORESOURCE_IO : IORESOURCE_MEM };
 	}
 	err = device_add(&p->dev);
-	if (pci_is_display(p)) graft_rom_from_firmware(p);
+	if (pci_is_display(p)) { graft_rom_from_firmware(p); graft_intel_stolen(p); }
 	err = -ENODEV;
 	list_for_each_entry(e, &pci_drivers, link) {
 		const struct pci_device_id *id = pci_match_id(e->drv->id_table, p);
