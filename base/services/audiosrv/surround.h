@@ -23,4 +23,4 @@ VOID SurroundMix(const float *Input, float *Output, ULONG Frames, BOOL Headphone
 extern const float SurroundPlain[SURROUND_CHANNELS][2];
 
 /* Whether speakers inside the PC are what plays now, as far as the sound card tells */
-BOOL BuiltInSpeakersPlay(VOID);
+BOOL BuiltInSpeakersPlay(BOOL Usb);

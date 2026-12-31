@@ -75,6 +75,7 @@ static CPlace s_Places[] =
     { CSIDL_PERSONAL },
     { CSIDL_MYPICTURES, 0, NULL, 0, L"shell32.dll", -236 },
     { CSIDL_MYMUSIC, 0, NULL, 0, L"shell32.dll", -237 },
+    { -1, 0, L"%USERPROFILE%\\Games", IDS_PAWSTART_GAMES, L"sol.exe", 0 },    /* pawshelf.exe fills it */
     { CSIDL_DRIVES },
     { CSIDL_CONTROLS, 0, NULL, 0, NULL, 0, TRUE },
     { -1, 0, L"devmgmt.exe", IDS_PAWSTART_DEVICES, L"devmgmt.exe", 0 },
@@ -114,6 +115,7 @@ class CPawStart :
 {
     CComPtr<ITrayWindow> m_Tray;
     CNode *m_Root;
+    CStringW m_Look;        /* the look its pictures are from */
     CAtlArray<CNode *> m_Pins;      /* what is kept on the list, then what is used most */
     INT m_cPinned;
     CAtlArray<CHit> m_Hits;
@@ -326,6 +328,23 @@ class CPawStart :
             DeleteObject(ii.hbmColor);
         if (ii.hbmMask)
             DeleteObject(ii.hbmMask);
+    }
+
+    /* Lets go of all pictures when another look was chosen, because a look may bring its own icons */
+    void CheckLook()
+    {
+        WCHAR look[MAX_PATH] = L"";
+        DWORD cb = sizeof(look);
+        if (SHGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager",
+                        L"DllName", NULL, look, &cb) != ERROR_SUCCESS)
+            look[0] = 0;
+        if (m_Look == look)
+            return;
+        m_Look = look;
+        for (CNode *p = m_Root; p; p = p == m_Root ? p->Child : NextNode(p))
+            p->Icon[0].cx = p->Icon[1].cx = 0;
+        for (UINT i = 0; i < _countof(s_Places); i++)
+            s_Places[i].Icon.cx = 0;
     }
 
     void NodeIcon(CNode *node, INT x, INT y, BOOL big)
@@ -1134,6 +1153,9 @@ class CPawStart :
     void Launch(LPCWSTR file, LPITEMIDLIST pidl = NULL)
     {
         SHELLEXECUTEINFOW sei = { sizeof(sei), pidl ? (ULONG)SEE_MASK_INVOKEIDLIST : 0 };
+        WCHAR path[MAX_PATH];
+        if (file && file[0] == L'%' && ExpandEnvironmentStringsW(file, path, _countof(path)) - 1 < _countof(path))
+            file = path;
         sei.nShow = SW_SHOWNORMAL;
         sei.lpFile = file;
         sei.lpIDList = pidl;
@@ -1765,7 +1787,15 @@ public:
         MESSAGE_HANDLER(WM_GETDLGCODE, OnGetDlgCode)
     END_MSG_MAP()
 
-    BOOL IsOpen() { return m_hWnd && IsWindowVisible(); }
+    /* A window that couldn't be finished for want of memory is gone without a word: forget it, so that a new one is made */
+    BOOL HasWindow()
+    {
+        if (m_hWnd && !::IsWindow(m_hWnd))
+            m_hWnd = NULL;
+        return m_hWnd != NULL;
+    }
+
+    BOOL IsOpen() { return HasWindow() && IsWindowVisible(); }
     BOOL JustClosed() { return m_ClosedAt && GetTickCount() - m_ClosedAt < 300; }
 
     void Hide()
@@ -1784,7 +1814,7 @@ public:
     BOOL Show(ITrayWindow *tray, const RECT &rcButton, UINT edge)
     {
         m_Tray = tray;
-        if (!m_hWnd && !Create(NULL, CWindow::rcDefault))
+        if (!HasWindow() && !Create(NULL, CWindow::rcDefault))
             return FALSE;
 
         HDC hdc = ::GetDC(NULL);
@@ -1819,6 +1849,7 @@ public:
         FreeFonts();
         MakeFonts();
         ReadPrograms();
+        CheckLook();
         ReadPins();
         ReadNames();
 

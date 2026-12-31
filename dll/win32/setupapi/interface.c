@@ -64,22 +64,6 @@ DestroyDeviceInterface(
     return HeapFree(GetProcessHeap(), 0, deviceInterface);
 }
 
-/* Whether the driver said that this interface is gone. One that never said anything counts as there */
-static BOOL
-IsSwitchedOff(HKEY hReferenceKey)
-{
-    BOOL bOff;
-    DWORD dwLength = sizeof(DWORD), dwLinked = 1, dwType;
-    HKEY hControlKey;
-
-    if (RegOpenKeyExW(hReferenceKey, Control, 0, KEY_QUERY_VALUE, &hControlKey) != ERROR_SUCCESS)
-        return FALSE;
-    bOff = RegQueryValueExW(hControlKey, Linked, NULL, &dwType, (LPBYTE)&dwLinked, &dwLength) == ERROR_SUCCESS &&
-           dwType == REG_DWORD && !dwLinked;
-    RegCloseKey(hControlKey);
-    return bOff;
-}
-
 LONG
 SETUP_CreateInterfaceList(
     struct DeviceInfoSet *list,
@@ -247,8 +231,21 @@ SETUP_CreateInterfaceList(
                 goto cleanup;
             }
 
-            /* Unplugged ones stay in the registry, and their name may lead to somebody else by now */
-            if (OnlyPresentInterfaces && IsSwitchedOff(hReferenceKey))
+            /* The driver switches "Linked" on when the interface can be opened, and off when the device is gone */
+            LinkedValue = 0;
+            if (RegOpenKeyExW(hReferenceKey, Control, 0, KEY_QUERY_VALUE, &hControlKey) == ERROR_SUCCESS)
+            {
+                DWORD dwLinkedLength = sizeof(LinkedValue);
+
+                if (RegQueryValueExW(hControlKey, Linked, NULL, &dwRegType, (LPBYTE)&LinkedValue, &dwLinkedLength) != ERROR_SUCCESS
+                    || dwRegType != REG_DWORD)
+                {
+                    LinkedValue = 0;
+                }
+                RegCloseKey(hControlKey);
+            }
+
+            if (OnlyPresentInterfaces && !LinkedValue)
                 continue;
 
             /* We have found a device */
@@ -282,27 +279,8 @@ SETUP_CreateInterfaceList(
             /* Step 3. Update flags */
             if (KeyBuffer[1] == '\0')
                 interfaceInfo->Flags |= SPINT_DEFAULT;
-            rc = RegOpenKeyExW(hReferenceKey, Control, 0, KEY_QUERY_VALUE, &hControlKey);
-            if (rc != ERROR_SUCCESS)
-            {
-#if 0
-                if (OnlyPresentInterfaces)
-                {
-                    DestroyDeviceInterface(interfaceInfo);
-                    continue;
-                }
-                else
-                    interfaceInfo->Flags |= SPINT_REMOVED;
-#endif
-            }
-            else
-            {
-                dwLength = sizeof(DWORD);
-                if (RegQueryValueExW(hControlKey, Linked, NULL, &dwRegType, (LPBYTE)&LinkedValue, &dwLength) == ERROR_SUCCESS
-                    && dwRegType == REG_DWORD && LinkedValue)
-                    interfaceInfo->Flags |= SPINT_ACTIVE;
-                RegCloseKey(hControlKey);
-            }
+            if (LinkedValue)
+                interfaceInfo->Flags |= SPINT_ACTIVE;
 
             TRACE("Adding interface %s to list\n", debugstr_w(pSymbolicLink));
             InsertTailList(&deviceInfo->InterfaceListHead, &interfaceInfo->ListEntry);

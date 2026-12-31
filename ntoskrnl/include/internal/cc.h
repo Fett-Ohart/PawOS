@@ -249,6 +249,7 @@ typedef struct _INTERNAL_BCB
     PUBLIC_BCB PFCB;
     PROS_VACB Vacb;
     BOOLEAN Pinned; /* Made for pinning, not just for mapping. Never changes */
+    BOOLEAN Dirty; /* CcSetDirtyPinnedData was called. Never reset */
     ULONG PinCount;
     ERESOURCE_THREAD ResourceThreadId;
     CSHORT RefCount; /* (At offset 0x34 on WinNT4) */

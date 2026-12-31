@@ -4731,6 +4731,8 @@ static ULONG WINAPI CustomDoc_Release(ICustomDoc *iface)
 
         if(This->view_sink)
             IAdviseSink_Release(This->view_sink);
+        if(This->site)
+            IUnknown_Release(This->site);
         if(This->client)
             IOleObject_SetClientSite(&This->basedoc.IOleObject_iface, NULL);
         if(This->hostui)

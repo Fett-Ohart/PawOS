@@ -282,6 +282,94 @@ ReturnFar:
 
 .ENDP
 
+/*
+ * The stack while a frame consolidation callback (a C++ catch block) runs:
+ * home space, a copy of the context to restore, a machine frame.
+ */
+#define CONS_CONTEXT    HEX(20)
+#define CONS_MACHFRAME  (CONS_CONTEXT + CONTEXT_FRAME_LENGTH)
+#define CONS_LENGTH     (CONS_MACHFRAME + 5 * 8)
+
+/*
+ * Never called directly, RtlpConsolidateFrames has made the stack ready.
+ *
+ * The unwind data makes this function look like it was called by the function
+ * that has the catch block. When the catch block throws again, the unwinder
+ * must not see the frames in between: they are unwound already, and a second
+ * time would destroy their objects twice.
+ */
+.PROC RcConsolidateFrames
+
+    .pushframe
+    .allocstack CONS_MACHFRAME
+    .savereg rbx, CONS_CONTEXT + CxRbx
+    .savereg rbp, CONS_CONTEXT + CxRbp
+    .savereg rsi, CONS_CONTEXT + CxRsi
+    .savereg rdi, CONS_CONTEXT + CxRdi
+    .savereg r12, CONS_CONTEXT + CxR12
+    .savereg r13, CONS_CONTEXT + CxR13
+    .savereg r14, CONS_CONTEXT + CxR14
+    .savereg r15, CONS_CONTEXT + CxR15
+    .savexmm128 xmm6, CONS_CONTEXT + CxXmm6
+    .savexmm128 xmm7, CONS_CONTEXT + CxXmm7
+    .savexmm128 xmm8, CONS_CONTEXT + CxXmm8
+    .savexmm128 xmm9, CONS_CONTEXT + CxXmm9
+    .savexmm128 xmm10, CONS_CONTEXT + CxXmm10
+    .savexmm128 xmm11, CONS_CONTEXT + CxXmm11
+    .savexmm128 xmm12, CONS_CONTEXT + CxXmm12
+    .savexmm128 xmm13, CONS_CONTEXT + CxXmm13
+    .savexmm128 xmm14, CONS_CONTEXT + CxXmm14
+    .savexmm128 xmm15, CONS_CONTEXT + CxXmm15
+    .ENDPROLOG
+
+    /* Call the callback with the exception record (already in rcx) */
+    call r8
+
+    /* It returned the address to continue at */
+    mov [rsp + CONS_CONTEXT + CxRip], rax
+    lea rcx, [rsp + CONS_CONTEXT]
+    call RtlpRestoreContextInternal
+
+    int HEX(2c)
+.ENDP
+
+/*
+ * DECLSPEC_NORETURN
+ * VOID
+ * RtlpConsolidateFrames(
+ *     _In_ PCONTEXT ContextRecord@<rcx>,
+ *     _In_ PEXCEPTION_RECORD ExceptionRecord@<rdx>,
+ *     _In_ PVOID (*Callback)(PEXCEPTION_RECORD)@<r8>);
+ */
+PUBLIC RtlpConsolidateFrames
+.PROC RtlpConsolidateFrames
+    .ENDPROLOG
+
+    /* Allocate the frame, this function does not return */
+    sub rsp, CONS_LENGTH
+    and rsp, -16
+
+    /* Copy the context */
+    mov rsi, rcx
+    lea rdi, [rsp + CONS_CONTEXT]
+    mov ecx, CONTEXT_FRAME_LENGTH / 8
+    cld
+    rep movsq
+
+    /* Build the machine frame, only rip and rsp are used */
+    xor eax, eax
+    mov [rsp + CONS_MACHFRAME + 1 * 8], rax
+    mov [rsp + CONS_MACHFRAME + 2 * 8], rax
+    mov [rsp + CONS_MACHFRAME + 4 * 8], rax
+    mov rax, [rsp + CONS_CONTEXT + CxRip]
+    mov [rsp + CONS_MACHFRAME + 0 * 8], rax
+    mov rax, [rsp + CONS_CONTEXT + CxRsp]
+    mov [rsp + CONS_MACHFRAME + 3 * 8], rax
+
+    mov rcx, rdx
+    jmp RcConsolidateFrames
+.ENDP
+
 EXTERN RtlpCheckForActiveDebugger:PROC
 EXTERN RtlDispatchException:PROC
 EXTERN ZwContinue:PROC

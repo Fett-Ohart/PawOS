@@ -2522,3 +2522,17 @@ MiArm64ClearStaleUserPtes(
                 ClearedCount, StartVa, (PVOID)EndVa);
     }
 }
+
+/* Nobody has looked at how this port keeps dirty bits yet: nothing is reported */
+BOOLEAN
+NTAPI
+MmTestAndClearDirtyPage(
+    _In_ PEPROCESS Process,
+    _In_ PVOID Address,
+    _Out_ PPFN_NUMBER Page)
+{
+    UNREFERENCED_PARAMETER(Process);
+    UNREFERENCED_PARAMETER(Address);
+    UNREFERENCED_PARAMETER(Page);
+    return FALSE;
+}

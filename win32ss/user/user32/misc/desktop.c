@@ -567,7 +567,7 @@ GetThreadDesktop(
     }
 
     return NtUserGetThreadDesktop(dwThreadId,
-                                  GetThreadConsoleDesktopRequest->ConsoleDesktop);
+                                  (HDESK)(ULONG_PTR)GetThreadConsoleDesktopRequest->ConsoleDesktop);
 }
 
 

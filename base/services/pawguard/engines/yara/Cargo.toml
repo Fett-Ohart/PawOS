@@ -1,0 +1,23 @@
+[package]
+name = "pawyara"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+description = "Paw Guard's YARA-X engine: looks at the bytes it is given and names what it finds"
+
+[workspace]
+
+# Left out on purpose: crx (Chrome add-ons) pulls in Apache-2.0-only code, vt needs VirusTotal's service.
+[dependencies]
+yara-x = { version = "=1.25.0", default-features = false, features = [
+    "constant-folding", "exact-atoms", "fast-regexp", "generate-proto-code",
+    "pe-module", "dotnet-module", "elf-module", "macho-module", "lnk-module",
+    "math-module", "hash-module", "string-module", "time-module", "console-module",
+] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_Security"] }
+
+[profile.release]
+lto = "thin"
+strip = true

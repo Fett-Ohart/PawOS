@@ -52,7 +52,6 @@
 /* dxgkrnl_private.h includes NDEBUG, <debug.h>, and "debug.h" via PCH. */
 #include "dxgkrnl_private.h"
 #include "vidmm.h"
-#include "vidsch.h"
 #include "pnp.h"
 #include "context.h"
 
@@ -1431,8 +1430,6 @@ DxgkCbNotifyInterrupt(
             /* Can't use DPRINT1 at DIRQL safely — just count */
         }
 
-        /* Forward DMA completion/preemption to the VidSch engine state machine. */
-        VidSchNotifyInterrupt(Adapter, NotifyInterruptData);
     }
     if (Adapter == NULL)
         return STATUS_INVALID_HANDLE;
@@ -3304,18 +3301,6 @@ DxgkAdapterStart(
         return Status;
     }
 
-    /* Initialise the video scheduler for this adapter (full WDDM only). */
-    {
-        NTSTATUS VidSchStatus = VidSchInitialize(Adapter);
-        if (!NT_SUCCESS(VidSchStatus))
-        {
-            DXGKRNL_WARN("DxgkAdapterStart: VidSchInitialize failed "
-                         "0x%08lX — continuing without scheduler\n",
-                         VidSchStatus);
-            /* Non-fatal: present timer provides a fallback for DOD/basic. */
-        }
-    }
-
     /*
      * Create the VidPN (Video Present Network) for this adapter.
      * The VidPN is needed by the miniport driver for mode enumeration
@@ -3511,9 +3496,6 @@ DxgkAdapterStop(
 
     DxgkDestroySharedPrimary(Adapter);
     DxgkReleaseTrackedDmaBuffers(Adapter);
-
-    /* Tear down the video scheduler before the memory manager. */
-    VidSchDestroy(Adapter);
 
     /* Tear down the video memory manager. */
     DxgkVidMmTeardownAdapter(Adapter);

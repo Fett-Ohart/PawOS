@@ -976,11 +976,21 @@ MmDeleteKernelStack(PVOID Stack,
 // happily promises more memory than exists and only discovers the shortfall in
 // the fault path, where there is nothing left to do but thrash.
 //
+typedef enum _MI_COMMIT_CHARGE_TYPE
+{
+    MiCommitUser,   /* For a program: leaves MI_SYSTEM_COMMIT_RESERVE */
+    MiCommitSystem, /* For the kernel: up to the limit */
+    MiCommitForce   /* Never refused */
+} MI_COMMIT_CHARGE_TYPE;
+
+/* Pages of the commit limit that programs can't have (16 MB) */
+#define MI_SYSTEM_COMMIT_RESERVE ((SIZE_T)(16 * 1024 * 1024) >> PAGE_SHIFT)
+
 BOOLEAN
 NTAPI
 MiChargeCommitment(
     _In_ SIZE_T QuotaCharge,
-    _In_ BOOLEAN Force
+    _In_ MI_COMMIT_CHARGE_TYPE Type
 );
 
 VOID
@@ -1688,6 +1698,21 @@ MmMapViewInSystemSpaceEx(
 
 BOOLEAN
 NTAPI
+MmTestAndClearDirtyPage(
+    _In_ PEPROCESS Process,
+    _In_ PVOID Address,
+    _Out_ PPFN_NUMBER Page);
+
+NTSTATUS
+NTAPI
+MmFlushMappedView(
+    _In_ PEPROCESS Process,
+    _Inout_ PVOID *BaseAddress,
+    _Inout_ PSIZE_T RegionSize,
+    _Out_ PIO_STATUS_BLOCK IoStatusBlock);
+
+BOOLEAN
+NTAPI
 MmIsDataSectionResident(
     _In_ PSECTION_OBJECT_POINTERS SectionObjectPointer,
     _In_ LONGLONG Offset,
@@ -2065,6 +2090,8 @@ MiRemoveFromWorkingSetListPfnHeld(
     _Inout_ PMMSUPPORT Vm,
     _In_ PVOID Address);
 
+extern BOOLEAN MmPagerFreesConsumers;
+
 /* Returns the number of pages actually written out to the page file */
 ULONG
 NTAPI
@@ -2082,18 +2109,33 @@ extern PFN_NUMBER MmPagerReserve;
 /* The pages nobody but the pager may take. See MmThrottleForPager. */
 extern PFN_NUMBER MmPagerHardReserve;
 
+/* How many available pages the pager can work towards now: MmPagerReserve, or
+ * less if the paging files have no room for that. */
+PFN_NUMBER
+NTAPI
+MmPagerGoal(VOID);
+
 #define MI_PAGER_HARD_RESERVE_RATIO     64
 #define MI_PAGER_HARD_RESERVE_MIN_PAGES 1024  /*   4 MB */
 #define MI_PAGER_HARD_RESERVE_MAX_PAGES 8192  /*  32 MB */
+
+/* A process that holds more than this fraction of RAM waits at the raised level.
+ * It has to be small: the pages of others leave only that much to use up before
+ * the lower level is reached, where everybody waits alike. */
+#define MI_THROTTLE_LARGE_RATIO 16
+
+/* Resident available pages MmAllocatePagesForMdl(Ex) never charges */
+#define MI_MDL_RESIDENT_AVAILABLE_RESERVE 256
 
 /* How many 10ms rounds a throttled thread waits before giving up */
 #define MI_THROTTLE_MAX_ROUNDS 500            /*   5 s  */
 
 /* Waits, if need be, until the pager's reserve is back. Must be called with no
- * memory management lock held, below DISPATCH_LEVEL. */
+ * memory management lock held, below DISPATCH_LEVEL. DirtiesFile: the page is
+ * for a writable view of a file. */
 VOID
 NTAPI
-MmThrottleForPager(VOID);
+MmThrottleForPager(_In_ BOOLEAN DirtiesFile);
 
 #ifdef __cplusplus
 } // extern "C"

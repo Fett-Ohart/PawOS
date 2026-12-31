@@ -4692,6 +4692,31 @@ DWORD WINAPI NotifyIpInterfaceChange(ADDRESS_FAMILY Family, PIPINTERFACE_CHANGE_
 }
 
 /******************************************************************
+ *    NotifyRouteChange2 (IPHLPAPI.@)
+ *
+ * Programs built on GLib don't start without it. The callback gets the same
+ * three arguments as above, and the row is always NULL.
+ */
+DWORD WINAPI NotifyRouteChange2(ADDRESS_FAMILY Family, PIPFORWARD_CHANGE_CALLBACK Callback,
+                                PVOID CallerContext, BOOLEAN InitialNotification, HANDLE *NotificationHandle)
+{
+    return NotifyIpInterfaceChange(Family, (PIPINTERFACE_CHANGE_CALLBACK)Callback, CallerContext,
+                                   InitialNotification, NotificationHandle);
+}
+
+
+/******************************************************************
+ *    NotifyUnicastIpAddressChange (IPHLPAPI.@)
+ */
+DWORD WINAPI NotifyUnicastIpAddressChange(ADDRESS_FAMILY Family, PUNICAST_IPADDRESS_CHANGE_CALLBACK Callback,
+                                          PVOID CallerContext, BOOLEAN InitialNotification, HANDLE *NotificationHandle)
+{
+    return NotifyIpInterfaceChange(Family, (PIPINTERFACE_CHANGE_CALLBACK)Callback, CallerContext,
+                                   InitialNotification, NotificationHandle);
+}
+
+
+/******************************************************************
  *    CancelMibChangeNotify2 (IPHLPAPI.@)
  *
  * Once this returns, the callback won't run any more.

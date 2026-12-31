@@ -37,6 +37,7 @@
 #define IDLE_CLOSE_MS       1500
 #define RETRY_MS            500
 #define JACK_CHECK_MS       700
+#define CHANGE_WAIT_MS      400     /* A headset arrives in several parts */
 
 C_ASSERT(AE_SURROUND == SURROUND_CHANNELS);
 C_ASSERT(PERIOD_FRAMES <= SURROUND_MAX_FRAMES);
@@ -95,6 +96,8 @@ static const WCHAR SurroundValue[] = L"HeadphoneSurround";
 static volatile BOOL SurroundOn, SpeakersPlay;
 static volatile BOOL PlaysAround;                    /* A stream with eight channels is running */
 static HANDLE JackEvent;
+static volatile BOOL DevicesChanged, UsbPlays;
+static volatile ULONG ChangeTime;
 
 /* WINMM **********************************************************************/
 
@@ -120,6 +123,7 @@ static HANDLE JackEvent;
     X(waveInGetNumDevs) \
     X(waveInGetDevCapsW) \
     X(waveOutGetNumDevs) \
+    X(waveOutMessage) \
     X(waveOutGetDevCapsW)
 
 static struct
@@ -138,7 +142,13 @@ LoadWinmm(VOID)
     {
         if (hWaveOut || hWaveIn || Mm.waveOutGetNumDevs() || Mm.waveInGetNumDevs())
             return TRUE;
-        FreeLibrary(hWinmm);
+
+        /*
+         * Too early, or no sound card. Freeing winmm wouldn't help: it and its drivers
+         * hold on to each other, so it would keep its empty list forever.
+         */
+        Mm.waveOutMessage((HWAVEOUT)(UINT_PTR)WAVE_MAPPER, AE_WINMM_LOOK_AGAIN, 0, 0);
+        return TRUE;
     }
 
     hWinmm = LoadLibraryW(L"winmm.dll");
@@ -156,6 +166,40 @@ LoadWinmm(VOID)
     WINMM_FUNCTIONS(X)
 #undef X
     return TRUE;
+}
+
+
+/*
+ * Who plugs in a headset wants to hear it there, so the last USB device wins over
+ * the PC's own chip. The driver's name for its devices starts with "USB".
+ */
+static UINT
+PickDevice(BOOL Capture, UINT Otherwise)
+{
+    UINT i, Count = Capture ? Mm.waveInGetNumDevs() : Mm.waveOutGetNumDevs();
+
+    for (i = Count; i-- > 0;)
+    {
+        WAVEOUTCAPSW Out;
+        WAVEINCAPSW In;
+        PCWSTR Name;
+
+        if (Capture)
+        {
+            if (Mm.waveInGetDevCapsW(i, &In, sizeof(In)) != MMSYSERR_NOERROR)
+                continue;
+            Name = In.szPname;
+        }
+        else
+        {
+            if (Mm.waveOutGetDevCapsW(i, &Out, sizeof(Out)) != MMSYSERR_NOERROR)
+                continue;
+            Name = Out.szPname;
+        }
+        if (Name[0] == 'U' && Name[1] == 'S' && Name[2] == 'B')
+            return i;
+    }
+    return Otherwise;
 }
 
 /* SESSIONS *******************************************************************/
@@ -588,13 +632,22 @@ OpenPlayback(VOID)
 {
     WAVEFORMATEX Format;
     MMRESULT Result;
+    UINT Device;
     ULONG i;
 
     if (!LoadWinmm())
         return FALSE;
 
     FillFormat(&Format);
-    Result = Mm.waveOutOpen(&hWaveOut, WAVE_MAPPER, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    Device = PickDevice(FALSE, WAVE_MAPPER);
+    Result = Mm.waveOutOpen(&hWaveOut, Device, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    if (Result != MMSYSERR_NOERROR && Device != WAVE_MAPPER)
+    {
+        Device = WAVE_MAPPER;
+        Result = Mm.waveOutOpen(&hWaveOut, Device, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    }
+    UsbPlays = Device != WAVE_MAPPER;
+    SetEvent(JackEvent);
     if (Result != MMSYSERR_NOERROR)
     {
         DPRINT("The device can't play now (%u)\n", Result);
@@ -680,7 +733,9 @@ OpenRecording(VOID)
         return FALSE;
 
     FillFormat(&Format);
-    Result = Mm.waveInOpen(&hWaveIn, WAVE_MAPPER, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    Result = Mm.waveInOpen(&hWaveIn, PickDevice(TRUE, WAVE_MAPPER), &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    if (Result != MMSYSERR_NOERROR)
+        Result = Mm.waveInOpen(&hWaveIn, WAVE_MAPPER, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
     if (Result != MMSYSERR_NOERROR)
     {
         DPRINT("The device can't record now (%u)\n", Result);
@@ -767,6 +822,20 @@ EngineThread(PVOID Parameter)
         EnterCriticalSection(&EngineLock);
 
         Now = GetTickCount();
+
+        if (DevicesChanged && (LONG)(Now - ChangeTime) >= CHANGE_WAIT_MS)
+        {
+            /* Let go of the device and look at all of them again */
+            DevicesChanged = FALSE;
+            if (hWaveOut)
+                ClosePlayback();
+            if (hWaveIn)
+                CloseRecording();
+            if (hWinmm)
+                Mm.waveOutMessage((HWAVEOUT)(UINT_PTR)WAVE_MAPPER, AE_WINMM_LOOK_AGAIN, 0, 0);
+            LastPlayTry = LastRecordTry = Now - RETRY_MS;
+        }
+
         Playing = AnyRunning(FALSE, FALSE);
         Recording = AnyRunning(TRUE, FALSE);
         Listening = AnyRunning(TRUE, TRUE);
@@ -827,7 +896,7 @@ EngineThread(PVOID Parameter)
 
         if (ClockRuns)
             Wait = 5;
-        else if (hWaveOut || hWaveIn)
+        else if (hWaveOut || hWaveIn || DevicesChanged)
             Wait = 100;
         else if (Playing || Recording)
             Wait = RETRY_MS;
@@ -898,7 +967,7 @@ DoHello(const AE_REQUEST *Request, PAE_REPLY Reply)
     {
         WAVEINCAPSW Caps;
 
-        Result = Mm.waveInGetNumDevs() ? Mm.waveInGetDevCapsW(0, &Caps, sizeof(Caps)) : MMSYSERR_NODRIVER;
+        Result = Mm.waveInGetNumDevs() ? Mm.waveInGetDevCapsW(PickDevice(TRUE, 0), &Caps, sizeof(Caps)) : MMSYSERR_NODRIVER;
         if (Result == MMSYSERR_NOERROR)
             lstrcpynW(Reply->Session.Name, Caps.szPname, AE_NAME_LENGTH);
     }
@@ -906,7 +975,7 @@ DoHello(const AE_REQUEST *Request, PAE_REPLY Reply)
     {
         WAVEOUTCAPSW Caps;
 
-        Result = Mm.waveOutGetNumDevs() ? Mm.waveOutGetDevCapsW(0, &Caps, sizeof(Caps)) : MMSYSERR_NODRIVER;
+        Result = Mm.waveOutGetNumDevs() ? Mm.waveOutGetDevCapsW(PickDevice(FALSE, 0), &Caps, sizeof(Caps)) : MMSYSERR_NODRIVER;
         if (Result == MMSYSERR_NOERROR)
             lstrcpynW(Reply->Session.Name, Caps.szPname, AE_NAME_LENGTH);
     }
@@ -1148,7 +1217,7 @@ JackThread(PVOID Parameter)
     {
         WaitForSingleObject(JackEvent, SurroundOn && PlaysAround ? JACK_CHECK_MS : INFINITE);
         if (SurroundOn)
-            SpeakersPlay = BuiltInSpeakersPlay();
+            SpeakersPlay = BuiltInSpeakersPlay(UsbPlays);
     }
     return 0;
 }
@@ -1296,6 +1365,16 @@ ListenThread(PVOID Parameter)
         DisconnectNamedPipe(Pipe);
         CloseHandle(Pipe);
     }
+}
+
+/* A sound device came or went (pnp.c) */
+VOID
+AudioDevicesChanged(VOID)
+{
+    ChangeTime = GetTickCount();
+    DevicesChanged = TRUE;
+    if (EngineEvent)
+        SetEvent(EngineEvent);
 }
 
 BOOL

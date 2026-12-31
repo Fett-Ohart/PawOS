@@ -56,9 +56,7 @@ HvpValidateBaseHeader(
     ASSERT(BaseBlock->Major == HSYS_MAJOR);
 }
 
-#if (NTDDI_VERSION < NTDDI_VISTA)
 /**
- * @unimplemented
  * @brief
  * Writes dirty data in a transacted way to a hive
  * log file during hive syncing operation. Log
@@ -131,7 +129,8 @@ HvpWriteLog(
      * Now calculate the bitmap and buffer sizes to hold up our
      * contents in a buffer.
      */
-    BitmapSize = ROUND_UP(sizeof(ULONG) + RegistryHive->DirtyVector.SizeOfBitMap, HSECTOR_SIZE);
+    /* One byte per block. HvpRepairHive works out the same size from the length in the header. */
+    BitmapSize = ROUND_UP(sizeof(ULONG) + RegistryHive->Storage[Stable].Length, HSECTOR_SIZE);
     BufferSize = HV_LOG_HEADER_SIZE + BitmapSize;
 
     /* Now allocate the base header block buffer */
@@ -277,7 +276,6 @@ HvpWriteLog(
 
     return TRUE;
 }
-#endif /* NTDDI_VERSION < NTDDI_VISTA */
 
 /**
  * @brief
@@ -504,7 +502,6 @@ HvSyncHive(
     /* Update hive header modification time */
     KeQuerySystemTime(&RegistryHive->BaseBlock->TimeStamp);
 #endif
-#if (NTDDI_VERSION < NTDDI_VISTA)
     /* Update the hive log file if present */
     if (RegistryHive->Log)
     {
@@ -517,7 +514,7 @@ HvSyncHive(
             return FALSE;
         }
     }
-#endif
+
     /* Update the primary hive file */
     if (!HvpWriteHive(RegistryHive, TRUE, HFILE_TYPE_PRIMARY))
     {
@@ -528,7 +525,6 @@ HvSyncHive(
         return FALSE;
     }
 
-#if (NTDDI_VERSION < NTDDI_VISTA)
     /* Update the alternate hive file if present */
     if (RegistryHive->Alternate)
     {
@@ -541,7 +537,6 @@ HvSyncHive(
             return FALSE;
         }
     }
-#endif
 
     /* Clear dirty bitmap. */
     RtlClearAllBits(&RegistryHive->DirtyVector);
@@ -634,10 +629,9 @@ HvWriteHive(
  * FALSE otherwise.
  *
  * @note
- * Vista+ replaced alternate hives with a dual-log mechanism.
- * This function is only available pre-Vista.
+ * Vista+ replaced alternate hives with a dual-log mechanism, which we don't
+ * have, so PawOS keeps the alternate hive whatever version it is built for.
  */
-#if (NTDDI_VERSION < NTDDI_VISTA)
 BOOLEAN
 CMAPI
 HvWriteAlternateHive(
@@ -645,9 +639,7 @@ HvWriteAlternateHive(
 {
     ASSERT(!RegistryHive->ReadOnly);
     ASSERT(RegistryHive->Signature == HV_HHIVE_SIGNATURE);
-#if (NTDDI_VERSION < NTDDI_VISTA)
     ASSERT(RegistryHive->Alternate);
-#endif
 
 #if !defined(_BLDR_)
     /* Update hive header modification time */
@@ -663,7 +655,6 @@ HvWriteAlternateHive(
 
     return TRUE;
 }
-#endif /* NTDDI_VERSION < NTDDI_VISTA */
 
 /**
  * @brief

@@ -988,6 +988,59 @@ UefiDiskSeek(ULONG FileId, LARGE_INTEGER *Position, SEEKMODE SeekMode)
     return ESUCCESS;
 }
 
+/*
+ * Changes a few bytes in the first 64 KB of a partition, which its file system leaves to loaders.
+ * "Length" bytes from "Offset" on have to be in one sector.
+ */
+BOOLEAN
+UefiDiskWriteReserved(
+    _In_ ULONG FileId,
+    _In_ ULONG Offset,
+    _In_ PVOID Buffer,
+    _In_ ULONG Length)
+{
+    DISKCONTEXT* Context = FsGetDeviceSpecific(FileId);
+    ULONGLONG Sector;
+    ULONG Inside;
+
+    if (!Context || Offset >= 0x10000 || Context->SectorOffset == 0 || Context->SectorSize < 512 ||
+        Context->SectorSize > DiskReadBufferSize)
+    {
+        return FALSE;
+    }
+
+    Inside = Offset % Context->SectorSize;
+    Sector = Context->SectorOffset + Offset / Context->SectorSize;
+    if (Length > Context->SectorSize - Inside)
+        return FALSE;
+
+    /* This also makes sure that DiskReadBuffer is aligned the way the drive wants it */
+    if (!UefiDiskReadLogicalSectors(Context->DriveNumber, Sector, 1, DiskReadBuffer))
+        return FALSE;
+    RtlCopyMemory((PUCHAR)DiskReadBuffer + Inside, Buffer, Length);
+
+    {
+        EFI_BLOCK_IO* BlockIo;
+        EFI_STATUS Status;
+
+        Status = GlobalSystemTable->BootServices->HandleProtocol(
+            InternalUefiDisk[Context->DriveNumber - FIRST_BIOS_DISK].Handle,
+            &BlockIoGuid,
+            (VOID**)&BlockIo);
+        if (EFI_ERROR(Status) || !BlockIo || BlockIo->Media->ReadOnly || BlockIo->Media->BlockSize != Context->SectorSize)
+            return FALSE;
+
+        Status = BlockIo->WriteBlocks(BlockIo, BlockIo->Media->MediaId, Sector, Context->SectorSize, DiskReadBuffer);
+        if (EFI_ERROR(Status))
+        {
+            ERR("WriteBlocks failed: 0x%lx\n", (ULONG)Status);
+            return FALSE;
+        }
+        BlockIo->FlushBlocks(BlockIo);
+    }
+    return TRUE;
+}
+
 static const DEVVTBL UefiDiskVtbl =
 {
     UefiDiskClose,

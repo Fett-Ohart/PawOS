@@ -48,7 +48,7 @@ static BOOL IsSystemPath(LPCWSTR path)
 static BOOL IsSkipped(LPCWSTR name)
 {
     return !lstrcmpiW(name, L"$Recycle.Bin") || !lstrcmpiW(name, L"RECYCLER") || !lstrcmpiW(name, L"RECYCLED") ||
-           !lstrcmpiW(name, L"System Volume Information");
+           !lstrcmpiW(name, L"System Volume Information") || !lstrcmpiW(name, L"$Tracks") || !lstrcmpiW(name, L"$Root"); /* earlier days */
 }
 
 static WORD FlagsOf(DWORD attributes, LPCWSTR path, WORD parent)

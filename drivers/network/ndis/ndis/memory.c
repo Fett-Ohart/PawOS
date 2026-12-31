@@ -425,6 +425,7 @@ NdisMAllocateSharedMemoryAsync(
   return NDIS_STATUS_PENDING;
 }
 
+#ifdef _M_IX86
 /*
  * @implemented
  */
@@ -469,6 +470,7 @@ NdisFreeSharedMemory(
                           VirtualAddress,
                           PhysicalAddress);
 }
+#endif /* The 64-bit ones, with NDIS 6 arguments too, are in 60io.c */
 
 
 /* EOF */

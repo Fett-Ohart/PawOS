@@ -5,9 +5,8 @@
 # COPYRIGHT: Copyright 2024 ReactOS WDDM Team
 #
 # Build order in drivers/directx:
-#   1. dxgmms1   — no dxgkrnl dependency
-#   2. dxgkrnl   — imports ntoskrnl/hal; exports DxgkInitialize
-#   3. softgpu   — links DxgkInitialize from dxgkrnl import lib
+#   1. dxgkrnl   — imports ntoskrnl/hal; exports DxgkInitialize
+#   2. softgpu   — links DxgkInitialize from dxgkrnl import lib
 
 spec2def(softgpu.sys softgpu.spec ADD_IMPORTLIB)
 

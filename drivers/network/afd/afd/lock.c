@@ -506,9 +506,9 @@ PAFD_HANDLE LockHandles(PAFD_HANDLE HandleArray,
         if(NT_SUCCESS(Status)) 
         {
             Status = ObReferenceObjectByHandle((PVOID)handle,
-                                               FILE_ALL_ACCESS,
-                                               NULL,
-                                               KernelMode,
+                                               0,
+                                               *IoFileObjectType,
+                                               ExGetPreviousMode(),
                                                (PVOID*)&FileObjects[i].Handle,
                                                NULL);
         }

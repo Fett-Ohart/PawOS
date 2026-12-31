@@ -48,6 +48,14 @@ static KTIMER MiBalancerTimer;
 
 static LONG PageOutThreadActive;
 
+/* Passes the balancer has completed, and the pages they freed. A thread waiting
+ * for the pager sees from these whether waiting is of any use. */
+static volatile ULONG MiBalancerPasses;
+static volatile ULONG MiBalancerFreedPages;
+
+/* Did the last pass get pages out of the consumers? See MmWorkingSetManager. */
+BOOLEAN MmPagerFreesConsumers = TRUE;
+
 /* Set once the balancer is running, so that a page request failing inside the
  * balancer's own page-out path can tell that it must not wait for itself. */
 static PKTHREAD MiBalancerThreadObject;
@@ -149,12 +157,45 @@ MmReleasePageMemoryConsumer(ULONG Consumer, PFN_NUMBER Page)
     return(STATUS_SUCCESS);
 }
 
+/*
+ * How many available pages the pager can work towards.
+ *
+ * Private pages can only go to a paging file. Once these are full, or if there
+ * is none, all that is left to take are clean pages of images and files, which
+ * the running code needs: evicting them for a reserve that stays out of reach
+ * makes every process read its code from the disk again, over and over. So aim
+ * no higher than the paging files allow, but stay clear of the level at which
+ * faults are throttled.
+ *
+ * And once fewer pages of images and files are left than the hard reserve has,
+ * that is the code which is running. The pager can take it, thousands of pages
+ * a second, but it comes straight back, so there is never more memory than
+ * before, and whoever waits for that waits for nothing. Leave these pages alone
+ * then until the hard reserve itself is needed.
+ */
+PFN_NUMBER
+NTAPI
+MmPagerGoal(VOID)
+{
+    if ((MiFreeSwapPages == 0) &&
+        (MiMemoryConsumers[MC_USER].PagesUsed < MmPagerHardReserve))
+    {
+        return MmPagerHardReserve;
+    }
+
+    return min(MmPagerReserve, 3 * MmPagerHardReserve + (PFN_NUMBER)MiFreeSwapPages);
+}
+
 ULONG
 NTAPI
 MiTrimMemoryConsumer(ULONG Consumer, ULONG InitialTarget)
 {
     ULONG Target = InitialTarget;
+    ULONG Shortage = 0;
+    ULONG Owed;
     ULONG NrFreedPages = 0;
+    PFN_NUMBER Goal = MmPagerGoal();
+    PFN_NUMBER Available = MmAvailablePages;
     NTSTATUS Status;
 
     /* Make sure we can trim this consumer */
@@ -164,10 +205,19 @@ MiTrimMemoryConsumer(ULONG Consumer, ULONG InitialTarget)
         return InitialTarget;
     }
 
-    if (MmAvailablePages < MiMinimumAvailablePages)
+    /* The shortage is measured against the reserve the pager keeps, the same
+     * level that wakes it and that the working set trimmer works towards.
+     * Measured against MiMinimumAvailablePages (one megabyte), the pages that
+     * are the cheapest to reclaim -- clean section and image pages, which only
+     * have to be dropped -- were left alone long after MmThrottleForPager had
+     * started refusing faults below MmPagerHardReserve: with no paging file, a
+     * live session failed the faults of csrss with forty megabytes of image
+     * pages still resident. */
+    if (Available < Goal)
     {
         /* Global page limit exceeded */
-        Target = (ULONG)max(Target, MiMinimumAvailablePages - MmAvailablePages);
+        Shortage = (ULONG)(Goal - Available);
+        Target = max(Target, Shortage);
     }
     else if (MiMemoryConsumers[Consumer].PagesUsed > MiMemoryConsumers[Consumer].PagesTarget)
     {
@@ -175,10 +225,28 @@ MiTrimMemoryConsumer(ULONG Consumer, ULONG InitialTarget)
         Target = max(Target, MiMemoryConsumers[Consumer].PagesUsed - MiMemoryConsumers[Consumer].PagesTarget);
     }
 
+    /* Paging out a dirty page of a mapped file can take a page before it gives
+     * one back: NTFS writes it into the cache of its volume stream. While a
+     * view maps that cache page, only CcRosTrimCache can free it, and its turn
+     * comes after this. So do not go for all of a large shortage at once, or
+     * the pager eats up the reserve that is there for it (MmThrottleForPager).
+     * What is left is owed, and the balancer comes back for it. */
+    /* The same goes for a consumer that is above its own target. Nobody waits
+     * for these pages, and the pages of the file cache cannot even go while
+     * a view maps them: after a large copy the pager looked at each of some
+     * hundred thousand such pages, every two seconds, at a priority that keeps
+     * nearly everybody else off the processor. A part at a time is enough: the
+     * pages that stay go to the end of the list, so the next pass continues
+     * with others. */
+    Target = min(Target, (ULONG)(MmPagerHardReserve / 4));
+
     if (Target)
     {
         /* Now swap the pages out */
-        Status = MiMemoryConsumers[Consumer].Trim(Target, MmAvailablePages < MiMinimumAvailablePages, &NrFreedPages);
+        /* Once half the reserve is gone, take pages without waiting for them
+         * to age, as the working set trimmer does. */
+        Status = MiMemoryConsumers[Consumer].Trim(Target, MmAvailablePages < Goal / 2, &NrFreedPages);
+        MiBalancerFreedPages += NrFreedPages;
 
         DPRINT("Trimming consumer %lu: Freed %lu pages with a target of %lu pages\n", Consumer, NrFreedPages, Target);
 
@@ -188,21 +256,36 @@ MiTrimMemoryConsumer(ULONG Consumer, ULONG InitialTarget)
         }
     }
 
-    /* Report what is still outstanding against the target we actually trimmed
-     * for, not just against the caller's initial one. A shortage found through
-     * the global limit raises Target above InitialTarget, and reporting only
-     * InitialTarget - NrFreedPages hides that shortage from the balancer: with
-     * the balancer entering its loop at InitialTarget == 0, the loop then sees
-     * 0 outstanding, runs a single pass however deep the shortage is, and can
-     * never satisfy its own no-progress test - so an unrecoverable shortage
-     * neither recovers nor bugchecks, it spins. */
-    return (Target > NrFreedPages) ? (Target - NrFreedPages) : 0;
+    /* Report what the balancer still owes. A page shortage is owed: the
+     * balancer has to keep at it until the shortage is gone, and since a
+     * shortage found through the global limit raises Target above
+     * InitialTarget, it has to be reported in full, not just against the
+     * caller's initial target, or the balancer -- which starts at 0 -- never
+     * sees it.
+     *
+     * A consumer above its own target is not owed. That target is only where
+     * trimming aims, and falling short of it leaves as many pages free as
+     * before: the pages may be in use (only their accessed bit was cleared
+     * this time), or dirty with their file system refusing the write for now,
+     * which the modified page writer never waits for. Counting that as owed
+     * made the balancer loop on it, and then declare NO_PAGES_AVAILABLE over
+     * a single refused page with 800 MB free. */
+    Owed = max(InitialTarget, Shortage);
+    return (Owed > NrFreedPages) ? (Owed - NrFreedPages) : 0;
+}
+
+static VOID
+MiDropPageReference(PFN_NUMBER Page)
+{
+    KIRQL OldIrql = MiAcquirePfnLock();
+    MmDereferencePage(Page);
+    MiReleasePfnLock(OldIrql);
 }
 
 NTSTATUS
 MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
 {
-    PFN_NUMBER FirstPage, CurrentPage;
+    PFN_NUMBER FirstPage, CurrentPage, AvailableAtStart = MmAvailablePages;
     NTSTATUS Status;
 
     (*NrFreedPages) = 0;
@@ -213,6 +296,14 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
     CurrentPage = FirstPage;
     while (CurrentPage != 0 && Target > 0)
     {
+        /* A write can take cache pages and still not free its page: writing a
+         * page far behind the valid data of a file zeroes up to 1 MB before it.
+         * Stop before that uses up the memory: only CcRosTrimCache, after this
+         * pass, gives those pages back. This goes for aging pages as well,
+         * which writes the old ones and can start with much memory free. */
+        if (MmAvailablePages + MmPagerHardReserve / 4 < AvailableAtStart)
+            break;
+
         if (Priority)
         {
             Status = MmPageOutPhysicalAddress(CurrentPage);
@@ -225,6 +316,8 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
                 {
                     FirstPage = 0;
                 }
+                /* Give our own reference back, or the page never becomes free */
+                MiDropPageReference(CurrentPage);
                 CurrentPage = MmGetLRUFirstUserPage();
                 if (FirstPage == 0)
                 {
@@ -351,6 +444,8 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
                     {
                         FirstPage = 0;
                     }
+                    /* Give our own reference back, or the page never becomes free */
+                    MiDropPageReference(CurrentPage);
                     CurrentPage = MmGetLRUFirstUserPage();
                     if (FirstPage == 0)
                     {
@@ -372,15 +467,14 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
         }
         else if (CurrentPage == FirstPage)
         {
-            return STATUS_SUCCESS;
+            /* Once around; the reference is dropped below */
+            break;
         }
     }
 
     if (CurrentPage)
     {
-        KIRQL OldIrql = MiAcquirePfnLock();
-        MmDereferencePage(CurrentPage);
-        MiReleasePfnLock(OldIrql);
+        MiDropPageReference(CurrentPage);
     }
 
     return STATUS_SUCCESS;
@@ -433,9 +527,12 @@ MmRebalanceMemoryConsumersAndWait(VOID)
 
 VOID
 NTAPI
-MmThrottleForPager(VOID)
+MmThrottleForPager(_In_ BOOLEAN DirtiesFile)
 {
-    ULONG Rounds;
+    ULONG Rounds, Passes, FreedPages;
+    PFN_NUMBER Floor = MmPagerHardReserve;
+    ULONGLONG Start;
+    PEPROCESS Process;
 
     /*
      * Keeps a floor of free pages that only the pager may go below.
@@ -453,7 +550,41 @@ MmThrottleForPager(VOID)
      * throttle that Windows applies in MiEnsureAvailablePageOrWait, and it is
      * why an out-of-memory Windows box crawls rather than stops.
      */
-    if (MmAvailablePages >= MmPagerHardReserve)
+    if (MmAvailablePages >= 2 * Floor)
+        return;
+
+    /* A process that already holds much of the memory waits earlier. It
+     * is most likely the one that is using it up, and what is left between the
+     * two levels lets the others go on.
+     *
+     * The working set alone does not tell that: the pager takes pages out of
+     * it, and the more of the memory others hold, the smaller it stays. So
+     * count what the process has committed as well. The pages of a file view
+     * are not in that, and they stay in memory until they are written: whoever
+     * makes such pages waits earlier in any case, as CcCanIWrite makes a cached
+     * write wait for the dirty pages of everybody.
+     *
+     * But a thread that keeps APCs out holds a resource, of the file system
+     * most likely, and the pager may need that to write a page: a read of a
+     * file record faults in the cache with the resource of the MFT held, and
+     * the pager updates a file record. Both would wait until this gives up. So
+     * such a thread may use half of the reserve. Those who fill the memory do
+     * not get here that way, cached writes wait in CcCanIWrite before. */
+    Process = PsGetCurrentProcess();
+    if (KeAreApcsDisabled())
+    {
+        Floor /= 2;
+    }
+    else if ((DirtiesFile ||
+              max(Process->Vm.WorkingSetSize / PAGE_SIZE, Process->CommitCharge) >
+                  MmNumberOfPhysicalPages / MI_THROTTLE_LARGE_RATIO) &&
+             (MmPagerGoal() > MmPagerHardReserve))
+    {
+        /* Only while the pager works towards more than the floor */
+        Floor *= 2;
+    }
+
+    if (MmAvailablePages >= Floor)
         return;
 
     /* The pager itself is exempt -- it is the thread the reserve is for.
@@ -463,18 +594,54 @@ MmThrottleForPager(VOID)
     if (KeGetCurrentIrql() >= DISPATCH_LEVEL)
         return;
 
+    /* Like the pager, the lazy writer makes memory free: until it has written
+     * a dirty page of the cache, nobody can have that page. While it waited
+     * here, the pager could not write the same file either (CcRosTrimCache). */
+    if (PsGetCurrentThread()->MemoryMaker)
+        return;
+
+    /* A page is read in at APC_LEVEL. A fault on the way, in the file system
+     * or the cache it reads from, is part of the one that has been here
+     * already, and the file system holds the resources of the file. The pager
+     * needs those to write pages of that file: waiting for it here is a
+     * deadlock. The same goes for whoever holds a fast mutex. */
+    if (KeGetCurrentIrql() == APC_LEVEL)
+        return;
+
     /* Nor may we wait while holding something the pager will ask for. The
      * fault on a page table address arrives here with the working set lock
      * already held. */
     if (MM_ANY_WS_LOCK_HELD(PsGetCurrentThread()))
         return;
 
+    Passes = MiBalancerPasses;
+    FreedPages = MiBalancerFreedPages;
+    Start = KeQueryInterruptTime();
+
     for (Rounds = 0; Rounds < MI_THROTTLE_MAX_ROUNDS; Rounds++)
     {
         LARGE_INTEGER Delay;
 
-        if (MmAvailablePages >= MmPagerHardReserve)
+        if (MmAvailablePages >= Floor)
             return;
+
+        /* A large process waits at the raised level only while that is of any
+         * use. If the pager has gone through everything since we came and found
+         * nothing, let it have the pages above the floor. The pass that was
+         * running when we came does not count. Nor will the pager work towards
+         * the raised level any more once only running code is left.
+         *
+         * Never go below the floor for this. That the pager frees nothing can
+         * just mean that its writes are not through yet: a page of a mapped
+         * file goes out through the cache of the file system, which takes
+         * pages before it gives any back. Without the floor those writes fail,
+         * and then nothing is ever freed again. */
+        if ((MmAvailablePages >= MmPagerHardReserve) &&
+            (((MiBalancerPasses - Passes >= 2) && (MiBalancerFreedPages == FreedPages)) ||
+             (MmPagerGoal() <= MmPagerHardReserve)))
+        {
+            return;
+        }
 
         MmRebalanceMemoryConsumers();
 
@@ -486,8 +653,27 @@ MmThrottleForPager(VOID)
      * which case blocking here forever only hides the real failure -- or this
      * thread is itself in the way of it. Let the allocation try and fail on
      * its own terms. */
-    DPRINT1("Throttle gave up: available=%Iu reserve=%Iu\n",
-            (ULONG_PTR)MmAvailablePages, (ULONG_PTR)MmPagerHardReserve);
+    DPRINT1("Throttle gave up: available=%Iu reserve=%Iu waited=%lu ms by %.16s\n",
+            (ULONG_PTR)MmAvailablePages, (ULONG_PTR)Floor,
+            (ULONG)((KeQueryInterruptTime() - Start) / 10000),
+            Process->ImageFileName);
+
+    /* Say who has the memory, and what the pager did meanwhile */
+    DPRINT1("pager: %lu passes freed %lu pages, state %u wait reason %u; "
+            "file pages=%lu dirty cache=%lu modified=%Iu commit=%Iu/%Iu "
+            "paged pool=%Iu nonpaged pool=%Iu swap free=%lu\n",
+            MiBalancerPasses - Passes,
+            MiBalancerFreedPages - FreedPages,
+            MiBalancerThreadObject ? MiBalancerThreadObject->State : 0,
+            MiBalancerThreadObject ? MiBalancerThreadObject->WaitReason : 0,
+            MiMemoryConsumers[MC_USER].PagesUsed,
+            CcTotalDirtyPages,
+            (ULONG_PTR)MmModifiedPageListHead.Total,
+            MmTotalCommittedPages,
+            MmTotalCommitLimit,
+            MmPagedPoolCommit,
+            (ULONG_PTR)(MmSizeOfNonPagedPoolInBytes >> PAGE_SHIFT),
+            MiFreeSwapPages);
 }
 
 NTSTATUS
@@ -497,18 +683,19 @@ MmRequestPageMemoryConsumer(ULONG Consumer, BOOLEAN CanWait,
 {
     PFN_NUMBER Page;
 
-    /* Delay some requests for the Memory Manager to recover pages (CORE-17624).
-     * FIXME: This is suboptimal.
+    /*
+     * No waiting here. This used to put every hundredth request to sleep until
+     * the next clock tick, to give the balancer time when a file copy filled
+     * the cache faster than it was trimmed (CORE-17624) -- whether memory was
+     * short or not, and with whatever locks the caller held. Every page
+     * brought in for an image or a mapped file comes through here, so loading
+     * a large program slept once per 400 KB: Firefox reading its 180 MB
+     * xul.dll in spent seconds asleep with the processor idle.
+     *
+     * Windows makes a page consumer wait only while free pages are short
+     * (MiEnsureAvailablePageOrWait), and so does ReactOS now: the fault paths
+     * call MmThrottleForPager before they take any lock.
      */
-#ifndef _M_ARM64
-    static INT i = 0;
-    static LARGE_INTEGER TinyTime = {{-1L, -1L}};
-    if (i++ >= 100)
-    {
-        KeDelayExecutionThread(KernelMode, FALSE, &TinyTime);
-        i = 0;
-    }
-#endif
 
     /*
      * Actually allocate the page.
@@ -558,6 +745,7 @@ MiBalancerThread(PVOID Unused)
 
         if (Status == STATUS_WAIT_0 || Status == STATUS_WAIT_1)
         {
+
             ULONG InitialTarget = 0;
             ULONG Target;
             ULONG NrFreedPages;
@@ -566,31 +754,92 @@ MiBalancerThread(PVOID Unused)
             do
             {
                 ULONG OldTarget = InitialTarget;
+                PFN_NUMBER AvailableAtStart = MmAvailablePages;
+                ULONGLONG PassStart = KeQueryInterruptTime();
+
+                /* When it is urgent, start with the processes that hold the
+                 * most private memory. What the consumers have are mostly the
+                 * code pages of everybody, which come straight back. */
+                if (MmAvailablePages < MmPagerGoal() / 2)
+                {
+                    NrFreedPages = MmWorkingSetManager();
+                    MiBalancerFreedPages += NrFreedPages;
+                    InitialTarget -= min(NrFreedPages, InitialTarget);
+                }
 
                 /* Trim each consumer */
+                NrFreedPages = MiBalancerFreedPages;
                 for (ULONG i = 0; i < MC_MAXIMUM; i++)
                 {
                     InitialTarget = MiTrimMemoryConsumer(i, InitialTarget);
                 }
+                MmPagerFreesConsumers = (MiBalancerFreedPages != NrFreedPages);
 
                 /* Trim ARM3 working sets. The consumers above only ever see
                  * legacy section-view pages; every private page -- which is
                  * to say every process heap -- is reachable only from here. */
                 NrFreedPages = MmWorkingSetManager();
+                MiBalancerFreedPages += NrFreedPages;
                 InitialTarget -= min(NrFreedPages, InitialTarget);
 
-                /* Trim cache */
-                Target = max(InitialTarget, abs(MiMinimumAvailablePages - MmAvailablePages));
+                /* Trim cache only when available pages are short or a caller asked */
+                Target = InitialTarget;
+                {
+                    PFN_NUMBER Goal = MmPagerGoal();
+                    PFN_NUMBER Available = MmAvailablePages;
+
+                    if (Available < Goal)
+                        Target = max(Target, (ULONG)(Goal - Available));
+                }
                 if (Target)
                 {
                     CcRosTrimCache(Target, &NrFreedPages);
+                    MiBalancerFreedPages += NrFreedPages;
                     InitialTarget -= min(NrFreedPages, InitialTarget);
+                }
+                MiBalancerPasses++;
+
+                /* The shortage is over: nothing is owed any more */
+                if (MmAvailablePages >= MmPagerGoal())
+                    break;
+
+                /* What a pass has freed can be in use again already, and then
+                 * the next one achieves no more. This thread runs before nearly
+                 * all others, so without a pause none of them could end that:
+                 * a shutdown waited forever for a worker thread of the same
+                 * processor. While it is not urgent, leave them as much time
+                 * as the pass took, but look every 10 ms whether it has become
+                 * urgent: a pass that waits for a slow disk takes seconds, and
+                 * a copy uses up what is left in less. Twice the hard reserve
+                 * is where MmThrottleForPager stops the first ones. */
+                if (MmAvailablePages <= AvailableAtStart)
+                {
+                    ULONGLONG PassTime = KeQueryInterruptTime() - PassStart;
+                    ULONGLONG PauseStart = KeQueryInterruptTime();
+
+                    while (MmAvailablePages >= MmPagerHardReserve)
+                    {
+                        LARGE_INTEGER Delay;
+
+                        Delay.QuadPart = -10 * 1000 * 10; /* 10ms */
+                        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+                        if ((MmAvailablePages < 2 * MmPagerHardReserve) ||
+                            (KeQueryInterruptTime() - PauseStart >= PassTime))
+                        {
+                            break;
+                        }
+                    }
                 }
 
                 /* No pages left to swap! */
                 if (InitialTarget != 0 &&
                     InitialTarget == OldTarget)
                 {
+                    /* Only a page shortage is ever owed, and someone else
+                     * may have ended it meanwhile. Then nothing is owed. */
+                    if (MmAvailablePages >= MiMinimumAvailablePages)
+                        break;
+
                     /* A single barren pass does not mean the system is out of
                      * pages: every candidate may just have been locked, or had
                      * its write-out still in flight, at the instant we looked.
