@@ -668,14 +668,6 @@ struct _DXGKRNL_ADAPTER
     ULONG                       PresentQueueCount;
 
     /*
-     * Video Scheduler (VidSch) context for this adapter.
-     * Typed PVOID to avoid pulling vidsch.h into this header; cast to
-     * PVIDSCH_CONTEXT by vidsch.c callers.  NULL for DOD adapters or
-     * until VidSchInitialize is called.
-     */
-    PVOID                       VidSchContext;       /* PVIDSCH_CONTEXT */
-
-    /*
      * GUID_DISPLAY_DEVICE_ARRIVAL device interface.
      * Registered in DxgkpAddDevice, enabled in DxgkAdapterStart,
      * disabled and freed in DxgkAdapterRemove.
@@ -1021,14 +1013,6 @@ extern LIST_ENTRY   DxgkAdapterGlobalListHead;
  * user-mode (dxgi.dll, ICD shims, etc.).  Created in DriverEntry.
  */
 extern PDEVICE_OBJECT   GDxgControlDeviceObject;
-
-/*
- * GDxgmms1Interface
- *
- * Pointer to the dxgmms1 function table, set when dxgmms1 registers
- * itself through the private interface.  NULL until then.
- */
-extern PVOID    GDxgmms1Interface;
 
 /* ========================================================================
  * Function prototypes — dxgkrnl.c  (module entry point and exports)
