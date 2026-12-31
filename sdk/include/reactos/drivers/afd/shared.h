@@ -104,7 +104,7 @@ typedef struct STRUCT(_AFD_ACCEPT_DATA)
 {
     ULONG   UseSAN;
     ULONG   SequenceNumber;
-    HANDLE  ListenHandle;
+    PTR(HANDLE) ListenHandle;
 } STRUCT(AFD_ACCEPT_DATA), *STRUCT(PAFD_ACCEPT_DATA);
 
 typedef struct STRUCT(_AFD_SUPER_ACCEPT_INFO)

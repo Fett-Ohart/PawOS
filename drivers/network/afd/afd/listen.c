@@ -528,10 +528,18 @@ NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PAFD_FCB FCB = FileObject->FsContext;
     PAFD_ACCEPT_DATA AcceptData = Irp->AssociatedIrp.SystemBuffer;
     PLIST_ENTRY PendingConn;
+    HANDLE ListenHandle;
 
     AFD_DbgPrint(MID_TRACE,("Called\n"));
 
     if( !SocketAcquireStateLock( FCB ) ) return LostSocket( Irp );
+
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+        ListenHandle = ULongToHandle(((PAFD_ACCEPT_DATA32)AcceptData)->ListenHandle);
+    else
+#endif
+        ListenHandle = AcceptData->ListenHandle;
 
     FCB->EventSelectDisabled &= ~AFD_EVENT_ACCEPT;
 
@@ -551,7 +559,7 @@ NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
             RemoveEntryList( PendingConn );
 
             Status = ObReferenceObjectByHandle
-                ( AcceptData->ListenHandle,
+                ( ListenHandle,
                   FILE_ALL_ACCESS,
                   NULL,
                   KernelMode,
@@ -606,6 +614,28 @@ NTSTATUS AfdSuperAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     if( !(AcceptRequest = LockRequest( Irp, IrpSp, FALSE, NULL )) )
         return UnlockAndMaybeComplete( Fcb, STATUS_NO_MEMORY, Irp,
                                        0 );
+
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        PAFD_SUPER_ACCEPT_INFO32 AcceptRequest32 = (PAFD_SUPER_ACCEPT_INFO32)AcceptRequest;
+
+        /* Swap the request for one in our own layout, SatisfyAccept reads it later */
+        AcceptRequest = ExAllocatePoolWithTag(NonPagedPool, sizeof(*AcceptRequest), TAG_AFD_DATA_BUFFER);
+        if (!AcceptRequest)
+            return UnlockAndMaybeComplete(Fcb, STATUS_NO_MEMORY, Irp, 0);
+
+        AcceptRequest->SanActive = AcceptRequest32->SanActive;
+        AcceptRequest->FixAddressAlignment = AcceptRequest32->FixAddressAlignment;
+        AcceptRequest->AcceptHandle = ULongToHandle(AcceptRequest32->AcceptHandle);
+        AcceptRequest->ReceiveDataLength = AcceptRequest32->ReceiveDataLength;
+        AcceptRequest->LocalAddressLength = AcceptRequest32->LocalAddressLength;
+        AcceptRequest->RemoteAddressLength = AcceptRequest32->RemoteAddressLength;
+
+        Irp->Tail.Overlay.DriverContext[0] = AcceptRequest;
+        ExFreePoolWithTag(AcceptRequest32, TAG_AFD_DATA_BUFFER);
+    }
+#endif
 
     Fcb->EventSelectDisabled &= ~AFD_EVENT_ACCEPT;
 

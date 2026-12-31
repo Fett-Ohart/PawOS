@@ -367,6 +367,8 @@ AfdEventSelect( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PAFD_EVENT_SELECT_INFO EventSelectInfo =
         (PAFD_EVENT_SELECT_INFO)LockRequest( Irp, IrpSp, FALSE, NULL );
     PAFD_FCB FCB = FileObject->FsContext;
+    HANDLE EventObject;
+    ULONG Events;
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
@@ -378,16 +380,31 @@ AfdEventSelect( PDEVICE_OBJECT DeviceObject, PIRP Irp,
          return UnlockAndMaybeComplete( FCB, STATUS_NO_MEMORY, Irp,
                                         0 );
     }
+
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        PAFD_EVENT_SELECT_INFO32 EventSelectInfo32 = (PAFD_EVENT_SELECT_INFO32)EventSelectInfo;
+
+        EventObject = ULongToHandle(EventSelectInfo32->EventObject);
+        Events = EventSelectInfo32->Events;
+    }
+    else
+#endif
+    {
+        EventObject = EventSelectInfo->EventObject;
+        Events = EventSelectInfo->Events;
+    }
+
     AFD_DbgPrint(MID_TRACE,("Called (Event %p Triggers %u)\n",
-                            EventSelectInfo->EventObject,
-                            EventSelectInfo->Events));
+                            EventObject,
+                            Events));
 
     if( FCB->EventSelect ) ObDereferenceObject( FCB->EventSelect );
     FCB->EventSelect = NULL;
 
-    if( EventSelectInfo->EventObject && EventSelectInfo->Events ) {
-        Status = ObReferenceObjectByHandle( (PVOID)EventSelectInfo->
-                                            EventObject,
+    if( EventObject && Events ) {
+        Status = ObReferenceObjectByHandle( EventObject,
                                             EVENT_ALL_ACCESS,
                                             *ExEventObjectType,
                                             UserMode,
@@ -400,7 +417,7 @@ AfdEventSelect( PDEVICE_OBJECT DeviceObject, PIRP Irp,
             FCB->EventSelect = NULL;
         }
         else
-            FCB->EventSelectTriggers = EventSelectInfo->Events;
+            FCB->EventSelectTriggers = Events;
     } else {
         FCB->EventSelect = NULL;
         FCB->EventSelectTriggers = 0;
@@ -430,6 +447,10 @@ AfdEnumEvents( PDEVICE_OBJECT DeviceObject, PIRP Irp,
         (PAFD_ENUM_NETWORK_EVENTS_INFO)LockRequest( Irp, IrpSp, TRUE, NULL );
     PAFD_FCB FCB = FileObject->FsContext;
     PKEVENT UserEvent;
+    HANDLE EventHandle;
+#ifdef _WIN64
+    PAFD_ENUM_NETWORK_EVENTS_INFO32 EnumReq32 = (PAFD_ENUM_NETWORK_EVENTS_INFO32)EnumReq;
+#endif
     NTSTATUS Status;
 
     UNREFERENCED_PARAMETER(DeviceObject);
@@ -444,10 +465,17 @@ AfdEnumEvents( PDEVICE_OBJECT DeviceObject, PIRP Irp,
          return UnlockAndMaybeComplete( FCB, STATUS_NO_MEMORY, Irp, 0 );
     }
 
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+        EventHandle = ULongToHandle(EnumReq32->Event);
+    else
+#endif
+        EventHandle = EnumReq->Event;
+
     /* An event may optionally be provided for us to clear */
-    if (EnumReq->Event != NULL)
+    if (EventHandle != NULL)
     {
-        Status = ObReferenceObjectByHandle(EnumReq->Event,
+        Status = ObReferenceObjectByHandle(EventHandle,
                                            EVENT_ALL_ACCESS,
                                            *ExEventObjectType,
                                            UserMode,
@@ -465,10 +493,22 @@ AfdEnumEvents( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     }
 
     /* Copy the poll state, masking out disabled events */
-    EnumReq->PollEvents = (FCB->PollState & ~FCB->EventSelectDisabled);
-    RtlCopyMemory( EnumReq->EventStatus,
-                   FCB->PollStatus,
-                   sizeof(EnumReq->EventStatus) );
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        EnumReq32->PollEvents = (FCB->PollState & ~FCB->EventSelectDisabled);
+        RtlCopyMemory(EnumReq32->EventStatus,
+                      FCB->PollStatus,
+                      sizeof(EnumReq32->EventStatus));
+    }
+    else
+#endif
+    {
+        EnumReq->PollEvents = (FCB->PollState & ~FCB->EventSelectDisabled);
+        RtlCopyMemory( EnumReq->EventStatus,
+                       FCB->PollStatus,
+                       sizeof(EnumReq->EventStatus) );
+    }
 
     /* Disable the events that triggered the select until the reenabling function is called */
     FCB->EventSelectDisabled |= (FCB->PollState & FCB->EventSelectTriggers);
