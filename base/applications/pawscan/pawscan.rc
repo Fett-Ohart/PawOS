@@ -1,0 +1,89 @@
+#include <windef.h>
+#include <winuser.h>
+#include <commctrl.h>
+#include "resource.h"
+
+#define REACTOS_STR_FILE_DESCRIPTION  "Scan"
+#define REACTOS_STR_INTERNAL_NAME     "pawscan"
+#define REACTOS_STR_ORIGINAL_FILENAME "pawscan.exe"
+#include <reactos/version.rc>
+
+#include <reactos/manifest_exe.rc>
+
+LANGUAGE LANG_ENGLISH, SUBLANG_DEFAULT
+
+IDI_SCAN ICON "res/scan.ico"
+
+IDD_MAIN DIALOGEX 0, 0, 380, 270
+STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Scan"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "S&canner:", -1, 8, 8, 120, 8
+    COMBOBOX IDC_SCANNER, 8, 18, 128, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "Look &Again", IDC_SEARCH, 76, 34, 60, 13
+
+    AUTORADIOBUTTON "In c&olor", IDC_COLOR, 8, 52, 60, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "&Gray", IDC_GRAY, 72, 52, 60, 10
+
+    LTEXT "&Quality:", -1, 8, 68, 120, 8, WS_GROUP
+    COMBOBOX IDC_QUALITY, 8, 78, 128, 100, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT "Paper si&ze:", -1, 8, 96, 120, 8
+    COMBOBOX IDC_PAPER_SIZE, 8, 106, 128, 100, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT "&Take the paper from:", -1, 8, 124, 120, 8
+    COMBOBOX IDC_SOURCE, 8, 134, 128, 100, CBS_DROPDOWNLIST | WS_TABSTOP
+
+    DEFPUSHBUTTON "&Scan", IDC_SCAN, 8, 156, 128, 20
+    LTEXT "", IDC_STATE, 8, 184, 128, 42
+    PUSHBUTTON "Sa&ve...", IDC_SAVE, 8, 230, 62, 14
+    PUSHBUTTON "&Print...", IDC_PRINT, 74, 230, 62, 14
+    PUSHBUTTON "&Remove Page", IDC_REMOVE, 8, 248, 62, 14
+    PUSHBUTTON "Close", IDCANCEL, 74, 248, 62, 14
+
+    CONTROL "", IDC_PICTURE, "Static", SS_OWNERDRAW, 144, 8, 228, 236
+    PUSHBUTTON "<", IDC_PREVIOUS, 200, 249, 20, 14
+    CTEXT "", IDC_PAGE, 224, 252, 68, 8
+    PUSHBUTTON ">", IDC_NEXT, 296, 249, 20, 14
+END
+
+STRINGTABLE
+BEGIN
+    IDS_SEARCHING "Looking for scanners on the network and the USB cable..."
+    IDS_NONE_FOUND "No scanner was found. Check that it is on and connected to the same network or by USB cable, then click Look Again."
+    IDS_CHOOSE "Put your page on the glass or in the feeder, then click Scan."
+    IDS_SCANNING "Scanning..."
+    IDS_READY "Done. Scan another page to add it, or save what you have."
+    IDS_CANCELED "Stopped."
+    IDS_ERROR_AWAY "The scanner does not answer. Is it on and connected?"
+    IDS_ERROR_EMPTY "There is no paper in the feeder."
+    IDS_ERROR_JAM "Paper is stuck in the scanner, or its lid is open."
+    IDS_ERROR_BUSY "The scanner is busy. Wait a moment, then try again."
+    IDS_ERROR_OTHER "Scanning did not work (error %lu)."
+    IDS_SAVED "Saved."
+    IDS_SAVE_FAILED "Saving did not work. Try another folder."
+    IDS_PAGE_OF "Page %lu of %lu"
+    IDS_SCAN "&Scan"
+    IDS_STOP "&Stop"
+    IDS_UNSAVED "You have not saved these pages. Close anyway?"
+    IDS_TITLE "Scan"
+    IDS_FILTER "PDF document, all pages in one file (*.pdf)|*.pdf|JPEG picture, one file per page (*.jpg)|*.jpg|PNG picture, one file per page (*.png)|*.png|"
+    IDS_FILE_NAME "Scan"
+    IDS_PRINT_FAILED "Printing did not work."
+    IDS_NO_PAGES "Your pages show up here."
+END
+
+STRINGTABLE
+BEGIN
+    IDS_QUALITY_FIRST "Fast (150 dots per inch)"
+    IDS_QUALITY_FIRST + 1 "Good (300 dots per inch)"
+    IDS_QUALITY_FIRST + 2 "Best (600 dots per inch)"
+    IDS_SIZE_FIRST "Everything it can see"
+    IDS_SIZE_FIRST + 1 "Letter (8.5 x 11 in)"
+    IDS_SIZE_FIRST + 2 "Legal (8.5 x 14 in)"
+    IDS_SIZE_FIRST + 3 "A4 (210 x 297 mm)"
+    IDS_SIZE_FIRST + 4 "Photo (4 x 6 in)"
+    IDS_SIZE_FIRST + 5 "Photo (5 x 7 in)"
+    IDS_SOURCE_FIRST "The glass"
+    IDS_SOURCE_FIRST + 1 "The feeder"
+END

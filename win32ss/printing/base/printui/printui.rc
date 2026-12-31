@@ -32,3 +32,104 @@
 #define WINE_PRODUCTVERSION_STR "5.1.2600.2180"
 
 #include "wine/wine_common_ver.rc"
+
+#include <windef.h>
+#include <winuser.h>
+#include <commctrl.h>
+#include "rasterdrv.h"
+
+#include <reactos/manifest_hosted.rc>
+
+LANGUAGE LANG_ENGLISH, SUBLANG_DEFAULT
+
+IDD_SETTINGS DIALOGEX 0, 0, 220, 190
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Printing Settings"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "&Paper size:", -1, 8, 10, 50, 8
+    COMBOBOX IDC_PAPER, 62, 8, 150, 150, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX "Page direction", -1, 8, 28, 100, 42
+    AUTORADIOBUTTON "&Upright", IDC_PORTRAIT, 16, 40, 85, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "&Sideways", IDC_LANDSCAPE, 16, 54, 85, 10
+    GROUPBOX "Color", -1, 112, 28, 100, 42
+    AUTORADIOBUTTON "&Color", IDC_COLOR, 120, 40, 85, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "&Black and white", IDC_GRAY, 120, 54, 85, 10
+    GROUPBOX "Both sides of the paper", -1, 8, 76, 204, 56
+    AUTORADIOBUTTON "Print on &one side", IDC_ONESIDED, 16, 88, 190, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Both sides, turn pages like a &book", IDC_LONGEDGE, 16, 102, 190, 10
+    AUTORADIOBUTTON "Both sides, turn pages like a &wall calendar", IDC_SHORTEDGE, 16, 116, 190, 10
+    LTEXT "&Number of copies:", -1, 8, 144, 70, 8, WS_GROUP
+    EDITTEXT IDC_COPIES, 82, 142, 32, 12, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON "OK", IDOK, 108, 168, 50, 14, WS_GROUP
+    PUSHBUTTON "Cancel", IDCANCEL, 162, 168, 50, 14
+END
+
+IDI_PRINTER ICON "../../../../dll/win32/shell32/res/icons/17.ico"
+
+IDD_QUEUE DIALOGEX 0, 0, 340, 190
+STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Printer"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "", IDC_QUEUE_STATE, 8, 8, 324, 8
+    CONTROL "", IDC_QUEUE_LIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, 8, 22, 324, 118
+    PUSHBUTTON "&Cancel Document", IDC_JOB_CANCEL, 8, 146, 78, 14
+    PUSHBUTTON "Pause / &Go On", IDC_JOB_PAUSE, 90, 146, 78, 14
+    PUSHBUTTON "&Start Over", IDC_JOB_RESTART, 172, 146, 78, 14
+    PUSHBUTTON "&Pause Printer", IDC_PAUSE_PRINTER, 8, 168, 78, 14
+    PUSHBUTTON "Cancel &All Documents", IDC_CANCEL_ALL, 90, 168, 78, 14
+    DEFPUSHBUTTON "Close", IDOK, 282, 168, 50, 14
+END
+
+IDD_ADD DIALOGEX 0, 0, 250, 206
+STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Add a Printer"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "Turn your printer on, then plug in its USB cable or connect it to the same network as this computer. It shows up here by itself, usually within a minute.", -1, 8, 8, 234, 26
+    LTEXT "&Your printers:", -1, 8, 38, 234, 8
+    LISTBOX IDC_FOUND_LIST, 8, 48, 234, 66, LBS_NOINTEGRALHEIGHT | LBS_SORT | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "&Print Test Page", IDC_TEST_PAGE, 164, 118, 78, 14
+    LTEXT "Not in the list? Type the printer's &address. Many printers show it in their network menu, for example 192.168.1.20.", -1, 8, 138, 234, 18
+    EDITTEXT IDC_ADDRESS, 8, 160, 176, 14, ES_AUTOHSCROLL | WS_TABSTOP
+    PUSHBUTTON "A&dd", IDC_ADD, 192, 160, 50, 14
+    LTEXT "", IDC_ADD_STATE, 8, 187, 176, 8
+    DEFPUSHBUTTON "Close", IDOK, 192, 184, 50, 14
+END
+
+STRINGTABLE
+BEGIN
+    IDS_BIN_AUTO "Automatic"
+    IDS_FAILED "That did not work for the printer ""%s"". Check that it is on and connected, then try again."
+    IDS_REMOVE "Remove the printer ""%s"" from this computer?"
+    IDS_TEST_TITLE "It prints!"
+    IDS_TEST_TEXT "This test page came from PawOS and was printed by\n%s\n\nBelow you should see eight boxes: light blue, pink, yellow, black, red, green, blue and white. The thin frame marks the edge of the area your printer can reach."
+    IDS_TEST_SENT "A test page is on its way to ""%s""."
+    IDS_JOB_WAITING "Waiting"
+    IDS_JOB_CANCELING "Canceling"
+    IDS_JOB_ERROR "Problem"
+    IDS_JOB_PAUSED "Paused"
+    IDS_JOB_PRINTING "Printing"
+    IDS_JOB_SPOOLING "Getting ready"
+    IDS_STATE_READY "The printer is ready."
+    IDS_STATE_GONE "This printer was removed."
+    IDS_STATE_PAUSED "The printer is paused. Documents wait until you let it go on."
+    IDS_STATE_PAPER "The printer is out of paper."
+    IDS_STATE_JAM "Paper is stuck in the printer."
+    IDS_STATE_DOOR "A door on the printer is open."
+    IDS_STATE_INK "The printer is out of ink or toner."
+    IDS_STATE_OFFLINE "The printer does not answer. Is it on and connected?"
+    IDS_STATE_HELP "The printer needs your help. Look at its display."
+    IDS_PAUSE_PRINTER "&Pause Printer"
+    IDS_RESUME_PRINTER "&Let Printer Go On"
+    IDS_COL_DOCUMENT "Document"
+    IDS_COL_STATUS "Status"
+    IDS_COL_PAGES "Pages"
+    IDS_COL_OWNER "From"
+    IDS_ADDED "The printer ""%s"" is ready to use."
+    IDS_NOT_ADDED "No printer answered at ""%s"". Check the address, and that the printer is on. Very old printers do not speak the language PawOS uses."
+    IDS_ADDING "Asking the printer..."
+END

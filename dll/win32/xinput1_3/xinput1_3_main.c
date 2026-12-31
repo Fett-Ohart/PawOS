@@ -5,7 +5,8 @@
  * COPYRIGHT:   Copyright 2026 Rune Paw
  *
  * The layout of the PlayStation reports is described by Linux's
- * drivers/hid/hid-playstation.c.
+ * drivers/hid/hid-playstation.c, that of Xbox controllers over Bluetooth by
+ * SDL's SDL_hidapi_xboxone.c.
  */
 
 /*
@@ -39,11 +40,17 @@ WINE_DEFAULT_DEBUG_CHANNEL(xinput);
 
 #define XINPUT_GAMEPAD_GUIDE        0x0400  /* only XInputGetStateEx tells it */
 #define XINPUT_CAPS_FFB_SUPPORTED   0x0001
+#ifndef XINPUT_CAPS_WIRELESS
+#define XINPUT_CAPS_WIRELESS        0x0002
+#endif
 
 #define SCAN_INTERVAL_MS            1000
 #define REPEAT_DELAY_MS             400
 #define REPEAT_INTERVAL_MS          100
 #define MAX_REPORT                  1024
+
+#define PLAYSTATION_CABLE_LENGTH        64
+#define PLAYSTATION_BLUETOOTH_LENGTH    78
 
 typedef struct
 {
@@ -55,7 +62,7 @@ typedef struct
     DWORD unk2;
 } XINPUT_CAPABILITIES_EX;
 
-typedef enum { KIND_PAWPAD, KIND_DUALSHOCK4, KIND_DUALSENSE } PAD_KIND;
+typedef enum { KIND_PAWPAD, KIND_DUALSHOCK4, KIND_DUALSENSE, KIND_XBOX_BLUETOOTH } PAD_KIND;
 
 typedef struct
 {
@@ -64,6 +71,7 @@ typedef struct
     XINPUT_STATE State;
     XINPUT_VIBRATION Wanted;
     HIDD_ATTRIBUTES Attributes;
+    BYTE BatteryType, BatteryLevel;
     DWORD KeysTold;             /* what XInputGetKeystroke has reported so far */
     DWORD KeyHeld;              /* the key that repeats */
     DWORD RepeatTime;
@@ -71,6 +79,9 @@ typedef struct
     /* only for the thread, or for the first call before there is one */
     HANDLE Device;
     PAD_KIND Kind;
+    BOOL Wireless;
+    BOOL Guide;                 /* some Xbox controllers tell about this button in a report of its own */
+    BYTE Counter;
     WCHAR Path[MAX_PATH];
     HIDP_CAPS Caps;
     OVERLAPPED ReadOverlapped;
@@ -156,8 +167,12 @@ static BOOL ParsePawPad(const BYTE *Data, DWORD Length, XINPUT_GAMEPAD *Pad)
     return TRUE;
 }
 
-/* Both PlayStation controllers, by cable */
-static BOOL ParsePlayStation(PAD_KIND Kind, const BYTE *Data, DWORD Length, XINPUT_GAMEPAD *Pad)
+/*
+ * Both PlayStation controllers. Over Bluetooth they begin with a short report
+ * that has the same layout for both, and change to the long one as soon as
+ * they are asked for something, such as rumbling.
+ */
+static BOOL ParsePlayStation(const SLOT *Slot, DWORD Length, XINPUT_GAMEPAD *Pad)
 {
     /* square, cross, circle, triangle are where X, A, B, Y sit on an Xbox controller */
     static const WORD Face[4] = { XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_Y };
@@ -167,21 +182,96 @@ static BOOL ParsePlayStation(PAD_KIND Kind, const BYTE *Data, DWORD Length, XINP
         XINPUT_GAMEPAD_BACK, XINPUT_GAMEPAD_START,
         XINPUT_GAMEPAD_LEFT_THUMB, XINPUT_GAMEPAD_RIGHT_THUMB
     };
-    const BYTE *Buttons = Data + (Kind == KIND_DUALSHOCK4 ? 5 : 8);
-    const BYTE *Triggers = Data + (Kind == KIND_DUALSHOCK4 ? 8 : 5);
+    const BYTE *Data = Slot->ReadBuffer, *Sticks, *Buttons, *Triggers;
+    BOOL ButtonsFirst = Slot->Kind == KIND_DUALSHOCK4;
 
-    if (Length < 11 || Data[0] != 1)
+    if (Data[0] == 0x01 && Length >= (Slot->Wireless ? 10 : 11))
+    {
+        Sticks = Data + 1;
+        if (Slot->Wireless)
+            ButtonsFirst = TRUE;
+    }
+    else if (Data[0] == 0x11 && Slot->Wireless && Slot->Kind == KIND_DUALSHOCK4 && Length >= 12 && (Data[1] & 0x80))
+        Sticks = Data + 3;
+    else if (Data[0] == 0x31 && Slot->Wireless && Slot->Kind == KIND_DUALSENSE && Length >= 12)
+        Sticks = Data + 2;
+    else
         return FALSE;
 
+    Buttons = Sticks + (ButtonsFirst ? 4 : 7);
+    Triggers = Sticks + (ButtonsFirst ? 7 : 4);
     Pad->wButtons = HatButtons(Buttons[0] & 0xF) | MapBits(Buttons[0] >> 4, Face, 4) | MapBits(Buttons[1], Other, 8);
     if (Buttons[2] & 1)
         Pad->wButtons |= XINPUT_GAMEPAD_GUIDE;
     Pad->bLeftTrigger = Triggers[0];
     Pad->bRightTrigger = Triggers[1];
-    Pad->sThumbLX = WidenAxis(Data[1], FALSE);
-    Pad->sThumbLY = WidenAxis(Data[2], TRUE);
-    Pad->sThumbRX = WidenAxis(Data[3], FALSE);
-    Pad->sThumbRY = WidenAxis(Data[4], TRUE);
+    Pad->sThumbLX = WidenAxis(Sticks[0], FALSE);
+    Pad->sThumbLY = WidenAxis(Sticks[1], TRUE);
+    Pad->sThumbRX = WidenAxis(Sticks[2], FALSE);
+    Pad->sThumbRY = WidenAxis(Sticks[3], TRUE);
+    return TRUE;
+}
+
+/* Xbox controllers over Bluetooth. Those with their first firmware have the buttons in another order. */
+static BOOL ParseXboxBluetooth(SLOT *Slot, DWORD Length, XINPUT_GAMEPAD *Pad)
+{
+    static const WORD First[10] =
+    {
+        XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y,
+        XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER,
+        XINPUT_GAMEPAD_BACK, XINPUT_GAMEPAD_START,
+        XINPUT_GAMEPAD_LEFT_THUMB, XINPUT_GAMEPAD_RIGHT_THUMB
+    };
+    static const WORD Later[15] =
+    {
+        XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, 0, XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y, 0,
+        XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER,
+        0, 0, XINPUT_GAMEPAD_BACK, XINPUT_GAMEPAD_START, XINPUT_GAMEPAD_GUIDE,
+        XINPUT_GAMEPAD_LEFT_THUMB, XINPUT_GAMEPAD_RIGHT_THUMB
+    };
+    const BYTE *Data = Slot->ReadBuffer;
+    WORD Buttons;
+
+    if (Data[0] == 0x02 && Length >= 2)
+    {
+        Slot->Guide = Data[1] & 1;
+        *Pad = Slot->State.Gamepad;
+        Pad->wButtons &= ~XINPUT_GAMEPAD_GUIDE;
+    }
+    else if (Data[0] == 0x01 && Length >= 16)
+    {
+        Buttons = MAKEWORD(Data[14], Data[15]);
+        if (Slot->Caps.InputReportByteLength <= 16)
+            Pad->wButtons = MapBits(Buttons, First, 10);
+        else
+        {
+            Pad->wButtons = MapBits(Buttons, Later, 15);
+            /* here a Series controller has its Share button, older ones may have View */
+            if (Length > 16 && (Data[16] & 1) && Slot->Attributes.ProductID != 0x0B13)
+                Pad->wButtons |= XINPUT_GAMEPAD_BACK;
+        }
+        Pad->wButtons |= HatButtons(Data[13] - 1);
+        Pad->sThumbLX = (SHORT)(MAKEWORD(Data[1], Data[2]) ^ 0x8000);
+        Pad->sThumbLY = (SHORT)(MAKEWORD(Data[3], Data[4]) ^ 0x7FFF);
+        Pad->sThumbRX = (SHORT)(MAKEWORD(Data[5], Data[6]) ^ 0x8000);
+        Pad->sThumbRY = (SHORT)(MAKEWORD(Data[7], Data[8]) ^ 0x7FFF);
+        Pad->bLeftTrigger = min(MAKEWORD(Data[9], Data[10]), 1023) >> 2;
+        Pad->bRightTrigger = min(MAKEWORD(Data[11], Data[12]), 1023) >> 2;
+    }
+    else
+    {
+        if (Data[0] == 0x04 && Length >= 2)
+        {
+            EnterCriticalSection(&Lock);
+            Slot->BatteryType = BATTERY_TYPE_ALKALINE;
+            Slot->BatteryLevel = Data[1] & 3;
+            LeaveCriticalSection(&Lock);
+        }
+        return FALSE;
+    }
+
+    if (Slot->Guide)
+        Pad->wButtons |= XINPUT_GAMEPAD_GUIDE;
     return TRUE;
 }
 
@@ -193,8 +283,10 @@ static void TakeReport(SLOT *Slot, DWORD Length)
     memset(&Pad, 0, sizeof(Pad));
     if (Slot->Kind == KIND_PAWPAD)
         Known = ParsePawPad(Slot->ReadBuffer, Length, &Pad);
+    else if (Slot->Kind == KIND_XBOX_BLUETOOTH)
+        Known = ParseXboxBluetooth(Slot, Length, &Pad);
     else
-        Known = ParsePlayStation(Slot->Kind, Slot->ReadBuffer, Length, &Pad);
+        Known = ParsePlayStation(Slot, Length, &Pad);
     if (!Known)
         return;
 
@@ -237,6 +329,15 @@ static void CloseSlot(SLOT *Slot)
     Slot->Device = NULL;
 }
 
+/* PlayStation controllers ignore what comes over Bluetooth without a checksum. It counts Bluetooth's own first byte, too. */
+static void Sign(BYTE *Report, DWORD Length)
+{
+    BYTE Before = 0xA2;
+    DWORD Sum = RtlComputeCrc32(RtlComputeCrc32(0, &Before, 1), Report, Length - sizeof(Sum));
+
+    memcpy(Report + Length - sizeof(Sum), &Sum, sizeof(Sum));
+}
+
 /* Tells the controller the newest motor speeds, if they changed and it isn't still busy */
 static void UpdateMotors(SLOT *Slot)
 {
@@ -274,16 +375,45 @@ static void UpdateMotors(SLOT *Slot)
             Report[2] = Right;
             break;
         case KIND_DUALSHOCK4:
+            if (Slot->Wireless)
+            {
+                Report[0] = 0x11;
+                Report[1] = 0xC4;   /* a report with a checksum; send yours every 4 ms */
+                Report[3] = 0x01;
+                Report[6] = Right;
+                Report[7] = Left;
+                Sign(Report, PLAYSTATION_BLUETOOTH_LENGTH);
+                break;
+            }
             Report[0] = 0x05;
             Report[1] = 0x01;   /* only the motors change, not the light */
             Report[4] = Right;
             Report[5] = Left;
             break;
         case KIND_DUALSENSE:
+            if (Slot->Wireless)
+            {
+                Report[0] = 0x31;
+                Report[1] = Slot->Counter++ << 4;
+                Report[2] = 0x10;
+                Report[3] = 0x03;
+                Report[5] = Right;
+                Report[6] = Left;
+                Sign(Report, PLAYSTATION_BLUETOOTH_LENGTH);
+                break;
+            }
             Report[0] = 0x02;
             Report[1] = 0x03;   /* motors, in the way a DualShock 4 has them */
             Report[3] = Right;
             Report[4] = Left;
+            break;
+        case KIND_XBOX_BLUETOOTH:
+            Report[0] = 0x03;
+            Report[1] = 0x0F;       /* all four motors, the two in the triggers stay off */
+            Report[4] = Left * 100 / 255;
+            Report[5] = Right * 100 / 255;
+            Report[6] = 0xFF;       /* 2.55 seconds, again and again */
+            Report[8] = 0xEB;
             break;
     }
 
@@ -303,7 +433,7 @@ static void UpdateMotors(SLOT *Slot)
 static BOOL KnowPath(const WCHAR *Path, PAD_KIND *Kind)
 {
     WCHAR Lower[MAX_PATH];
-    const WCHAR *Sony;
+    const WCHAR *Sony, *Microsoft;
     UINT Product;
 
     lstrcpynW(Lower, Path, MAX_PATH);
@@ -313,6 +443,16 @@ static BOOL KnowPath(const WCHAR *Path, PAD_KIND *Kind)
     {
         *Kind = KIND_PAWPAD;
         return TRUE;
+    }
+
+    /* by cable these belong to our own driver, which is the case above */
+    Microsoft = wcsstr(Lower, L"vid_045e&pid_");
+    if (Microsoft)
+    {
+        Product = wcstoul(Microsoft + 13, NULL, 16);
+        *Kind = KIND_XBOX_BLUETOOTH;
+        return Product == 0x02E0 || Product == 0x02FD || Product == 0x0B05 || Product == 0x0B13 ||
+               Product == 0x0B20 || Product == 0x0B21 || Product == 0x0B22;
     }
 
     Sony = wcsstr(Lower, L"vid_054c&pid_");
@@ -351,6 +491,10 @@ static BOOL CheckDevice(HANDLE Device, PAD_KIND Kind, HIDP_CAPS *Caps, HIDD_ATTR
                HidP_GetSpecificValueCaps(HidP_Input, PAWPAD_USAGE_PAGE, 0, PAWPAD_USAGE_LEFT_TRIGGER,
                                          &Value, &Count, Preparsed) == HIDP_STATUS_SUCCESS && Count;
     }
+    else if (Good && Kind == KIND_XBOX_BLUETOOTH)
+        Good = Caps->InputReportByteLength >= 16 && Caps->OutputReportByteLength >= 9;
+    else if (Good && Caps->InputReportByteLength != PLAYSTATION_CABLE_LENGTH)
+        Good = Caps->OutputReportByteLength >= PLAYSTATION_BLUETOOTH_LENGTH;
     HidD_FreePreparsedData(Preparsed);
     return Good;
 }
@@ -362,6 +506,7 @@ static void AddDevice(const WCHAR *Path, PAD_KIND Kind)
     SLOT *Slot = NULL;
     HIDP_CAPS Caps;
     HANDLE Device;
+    BOOL Wireless;
     UINT i;
 
     for (i = 0; i < XUSER_MAX_COUNT; i++)
@@ -384,10 +529,15 @@ static void AddDevice(const WCHAR *Path, PAD_KIND Kind)
         return;
     }
 
-    /* what is held down right now, because some controllers only report changes */
+    Wireless = Kind == KIND_XBOX_BLUETOOTH ||
+               (Kind != KIND_PAWPAD && Caps.InputReportByteLength != PLAYSTATION_CABLE_LENGTH);
+
+    /* what is held down right now, because some controllers only report changes. Over Bluetooth asking takes too long. */
     memset(Report, 0, sizeof(Report));
     Report[0] = Kind == KIND_PAWPAD ? 0 : 1;
-    if (!HidD_GetInputReport(Device, Report, Caps.InputReportByteLength))
+    if (Wireless)
+        Report[0] = 0;
+    else if (!HidD_GetInputReport(Device, Report, Caps.InputReportByteLength))
         memset(Report, 0, sizeof(Report));
     else if (Kind == KIND_PAWPAD)
     {
@@ -400,6 +550,8 @@ static void AddDevice(const WCHAR *Path, PAD_KIND Kind)
     TRACE("Player %u: %s\n", (UINT)(Slot - Slots) + 1, debugstr_w(Path));
     Slot->Device = Device;
     Slot->Kind = Kind;
+    Slot->Wireless = Wireless;
+    Slot->Guide = FALSE;
     Slot->Caps = Caps;
     Slot->Writing = FALSE;
     memset(&Slot->Sent, 0, sizeof(Slot->Sent));
@@ -410,6 +562,9 @@ static void AddDevice(const WCHAR *Path, PAD_KIND Kind)
     memset(&Slot->Wanted, 0, sizeof(Slot->Wanted));
     Slot->State.dwPacketNumber = 1;
     Slot->Attributes = Attributes;
+    /* until it says more. An invented low battery would only worry people. */
+    Slot->BatteryType = Wireless ? BATTERY_TYPE_UNKNOWN : BATTERY_TYPE_WIRED;
+    Slot->BatteryLevel = BATTERY_LEVEL_FULL;
     Slot->KeysTold = 0;
     Slot->KeyHeld = 0;
     Slot->Connected = TRUE;
@@ -639,7 +794,7 @@ DWORD WINAPI XInputGetStateEx(DWORD Index, XINPUT_STATE_EX *State)
 DWORD WINAPI XInputGetCapabilitiesEx(DWORD Unknown, DWORD Index, DWORD Flags, XINPUT_CAPABILITIES_EX *Capabilities)
 {
     XINPUT_CAPABILITIES *Caps;
-    BOOL Connected;
+    BOOL Connected, Wireless;
 
     if (Index >= XUSER_MAX_COUNT || !Capabilities || (Flags & ~XINPUT_FLAG_GAMEPAD))
         return ERROR_BAD_ARGUMENTS;
@@ -647,6 +802,7 @@ DWORD WINAPI XInputGetCapabilitiesEx(DWORD Unknown, DWORD Index, DWORD Flags, XI
     memset(Capabilities, 0, sizeof(*Capabilities));
     Enter();
     Connected = Slots[Index].Connected;
+    Wireless = Slots[Index].BatteryType != BATTERY_TYPE_WIRED;
     if (Connected)
     {
         Capabilities->VendorId = Slots[Index].Attributes.VendorID;
@@ -660,7 +816,7 @@ DWORD WINAPI XInputGetCapabilitiesEx(DWORD Unknown, DWORD Index, DWORD Flags, XI
     Caps = &Capabilities->Capabilities;
     Caps->Type = XINPUT_DEVTYPE_GAMEPAD;
     Caps->SubType = XINPUT_DEVSUBTYPE_GAMEPAD;
-    Caps->Flags = XINPUT_CAPS_FFB_SUPPORTED;
+    Caps->Flags = XINPUT_CAPS_FFB_SUPPORTED | (Wireless ? XINPUT_CAPS_WIRELESS : 0);
     Caps->Gamepad.wButtons = 0xF3FF;    /* all there are */
     Caps->Gamepad.bLeftTrigger = Caps->Gamepad.bRightTrigger = 0xFF;
     Caps->Gamepad.sThumbLX = Caps->Gamepad.sThumbLY = (SHORT)0xFFFF;
@@ -689,13 +845,17 @@ DWORD WINAPI XInputGetBatteryInformation(DWORD Index, BYTE Type, XINPUT_BATTERY_
     if (Index >= XUSER_MAX_COUNT || Type > BATTERY_DEVTYPE_HEADSET || !Battery)
         return ERROR_BAD_ARGUMENTS;
 
+    /* we don't look for headsets */
+    Battery->BatteryType = BATTERY_TYPE_DISCONNECTED;
+    Battery->BatteryLevel = BATTERY_LEVEL_EMPTY;
     Enter();
     Connected = Slots[Index].Connected;
+    if (Connected && Type == BATTERY_DEVTYPE_GAMEPAD)
+    {
+        Battery->BatteryType = Slots[Index].BatteryType;
+        Battery->BatteryLevel = Slots[Index].BatteryLevel;
+    }
     LeaveCriticalSection(&Lock);
-
-    /* all of them hang on a cable so far, and we don't look for headsets */
-    Battery->BatteryType = Connected && Type == BATTERY_DEVTYPE_GAMEPAD ? BATTERY_TYPE_WIRED : BATTERY_TYPE_DISCONNECTED;
-    Battery->BatteryLevel = Battery->BatteryType == BATTERY_TYPE_WIRED ? BATTERY_LEVEL_FULL : BATTERY_LEVEL_EMPTY;
     return Connected ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
 }
 

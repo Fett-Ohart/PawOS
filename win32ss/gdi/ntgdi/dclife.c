@@ -655,7 +655,18 @@ GreOpenDCW(
            pustrDevice ? pustrDevice->Buffer : NULL, iType);
 
     /* Get a PDEVOBJ for the device */
-    ppdev = EngpGetPDEV(pustrDevice);
+    if (bDisplay)
+    {
+        ppdev = EngpGetPDEV(pustrDevice);
+    }
+    else
+    {
+        /* Printers get a page device of their own. It has no bitmap until
+         * the first page starts, so up to then the DC only answers questions */
+        ppdev = PRNPDEV_Create(pdmInit);
+        iType = DCTYPE_INFO;
+    }
+
     if (!ppdev)
     {
         DPRINT1("Didn't find a suitable PDEV\n");

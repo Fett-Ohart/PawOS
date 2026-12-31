@@ -14,6 +14,7 @@ class CDeviceManager
     HWND m_hMainWnd;
     HWND m_hStatusBar;
     HWND m_hToolBar;
+    HIMAGELIST m_hToolImages;
     HMENU m_hMenu;
     int m_CmdShow;
     BOOL m_RefreshPending;

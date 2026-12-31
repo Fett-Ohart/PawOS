@@ -49,11 +49,17 @@ struct create_params
 {
     unsigned int                  index;
     video_capture_device_t       *device;
+#ifdef __REACTOS__
+    const WCHAR                  *path;     /* NULL: go by the index */
+#endif
 };
 
 struct start_params
 {
     video_capture_device_t       device;
+#ifdef __REACTOS__
+    const AM_MEDIA_TYPE         *mt;
+#endif
 };
 
 struct destroy_params
@@ -134,7 +140,30 @@ struct read_frame_params
 {
     video_capture_device_t       device;
     void                        *data;
+#ifdef __REACTOS__
+    unsigned int                 size;      /* in: space, out: picture */
+    REFERENCE_TIME               time;
+#endif
 };
+
+#ifdef __REACTOS__
+/* pawcam.c */
+HRESULT pawcam_create( const struct create_params *params );
+HRESULT pawcam_start( const struct start_params *params );
+HRESULT pawcam_stop( const struct destroy_params *params );
+HRESULT pawcam_destroy( const struct destroy_params *params );
+HRESULT pawcam_check_format( const struct check_format_params *params );
+HRESULT pawcam_set_format( const struct set_format_params *params );
+HRESULT pawcam_get_format( const struct get_format_params *params );
+HRESULT pawcam_get_media_type( const struct get_media_type_params *params );
+HRESULT pawcam_get_caps( const struct get_caps_params *params );
+HRESULT pawcam_get_caps_count( const struct get_caps_count_params *params );
+HRESULT pawcam_get_prop_range( const struct get_prop_range_params *params );
+HRESULT pawcam_get_prop( const struct get_prop_params *params );
+HRESULT pawcam_set_prop( const struct set_prop_params *params );
+HRESULT pawcam_read_frame( struct read_frame_params *params );
+REFERENCE_TIME pawcam_time(void);
+#endif
 
 enum unix_funcs
 {

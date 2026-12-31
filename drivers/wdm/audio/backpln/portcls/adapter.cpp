@@ -142,6 +142,7 @@ PcAddAdapterDevice(
     KeInitializeSpinLock(&portcls_ext->TimerListLock);
     // initialize timer list
     InitializeListHead(&portcls_ext->TimerList);
+    InitializeListHead(&portcls_ext->InterfaceList);
     // initialize io timer
     IoInitializeTimer(fdo, PcIoTimerRoutine, NULL);
     // start the io timer
@@ -199,6 +200,39 @@ cleanup:
     IoDeleteDevice(fdo);
 
     return status;
+}
+
+VOID
+PcRememberInterface(
+    IN PPCLASS_DEVICE_EXTENSION DeviceExt,
+    IN PUNICODE_STRING SymbolicLink)
+{
+    PSYMBOLICLINK_ENTRY Entry;
+
+    // the name lies right behind the entry
+    Entry = (PSYMBOLICLINK_ENTRY)AllocateItem(NonPagedPool, sizeof(SYMBOLICLINK_ENTRY) + SymbolicLink->Length, TAG_PORTCLASS);
+    if (!Entry)
+        return;
+
+    Entry->SymbolicLink.Buffer = (PWSTR)(Entry + 1);
+    Entry->SymbolicLink.Length = Entry->SymbolicLink.MaximumLength = SymbolicLink->Length;
+    RtlCopyMemory(Entry->SymbolicLink.Buffer, SymbolicLink->Buffer, SymbolicLink->Length);
+    InsertTailList(&DeviceExt->InterfaceList, &Entry->Entry);
+}
+
+VOID
+PcDisableInterfaces(
+    IN PPCLASS_DEVICE_EXTENSION DeviceExt)
+{
+    PSYMBOLICLINK_ENTRY Entry;
+
+    // only the start and the removal of a device come here, one after the other
+    while (!IsListEmpty(&DeviceExt->InterfaceList))
+    {
+        Entry = CONTAINING_RECORD(RemoveHeadList(&DeviceExt->InterfaceList), SYMBOLICLINK_ENTRY, Entry);
+        IoSetDeviceInterfaceState(&Entry->SymbolicLink, FALSE);
+        FreeItem(Entry, TAG_PORTCLASS);
+    }
 }
 
 NTSTATUS
@@ -284,6 +318,7 @@ PcRegisterSubdevice(
         {
             // activate device interface
             IoSetDeviceInterfaceState(&SymbolicLinkName, TRUE);
+            PcRememberInterface(DeviceExt, &SymbolicLinkName);
             // allocate symbolic link entry
             SymEntry = (PSYMBOLICLINK_ENTRY)AllocateItem(NonPagedPool, sizeof(SYMBOLICLINK_ENTRY), TAG_PORTCLASS);
             if (SymEntry)

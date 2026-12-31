@@ -334,6 +334,10 @@ InitializePnPManager(VOID)
     InitializeListHead(&DeviceInstallListHead);
     InitializeDoNotInstallList();
 
+    /* Before any thread starts: the event thread, too, walks this list */
+    InitializeListHead(&NotificationListHead);
+    RtlInitializeResource(&NotificationListLock);
+
     /* Query the SuppressUI registry value and cache it for our whole lifetime */
     GetBooleanRegValue(HKEY_LOCAL_MACHINE,
                        L"System\\CurrentControlSet\\Services\\PlugPlay\\Parameters",

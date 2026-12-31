@@ -1,0 +1,7 @@
+#include <windef.h>
+
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Camera pictures to plain colors"
+#define REACTOS_STR_INTERNAL_NAME     "msyuv"
+#define REACTOS_STR_ORIGINAL_FILENAME "msyuv.dll"
+#include <reactos/version.rc>

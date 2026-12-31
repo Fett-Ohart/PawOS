@@ -25,6 +25,7 @@ class CSysTray :
 {
     CComPtr<IOleCommandTarget> pctNetShell;
     HDEVNOTIFY m_hNetDeviceNotify;
+    HDEVNOTIFY m_hCameraNotify;
 
     // TODO: keep icon handlers here
 

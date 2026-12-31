@@ -249,6 +249,7 @@ IntVideoPortCreateAdapterDeviceObject(
     DeviceExtension->IsVgaDriver = IntIsVgaSaveDriver(DriverObject);
 
     InitializeListHead(&DeviceExtension->ChildDeviceList);
+    KeInitializeMutex(&DeviceExtension->ChildListLock, 0);
 
     /* 
      * Miniport owns this blob; many miniports assume it's initially zeroed.

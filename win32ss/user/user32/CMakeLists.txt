@@ -27,6 +27,7 @@ list(APPEND SOURCE
     misc/dllmain.c
     misc/exit.c
     misc/exticon.c
+    misc/pawicons.c
     misc/imm.c
     misc/logon.c
     misc/misc.c

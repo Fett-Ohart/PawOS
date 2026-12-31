@@ -1751,9 +1751,17 @@ typedef struct _KTHREAD
         {
             UCHAR SuspendApcFill0[1];
 #if (NTDDI_VERSION >= NTDDI_WIN7) // [
-            UCHAR ResourceIndex;
+            union
+            {
+                UCHAR ResourceIndex;
+                SCHAR Quantum; // ReactOS: counted down like in NT 5.2. Has to be signed
+            };
 #elif (NTDDI_VERSION >= NTDDI_LONGHORN) // ][
-            CHAR Spare04;
+            union
+            {
+                CHAR Spare04;
+                SCHAR Quantum; // ReactOS: counted down like in NT 5.2. Has to be signed
+            };
 #else // ][
             SCHAR Quantum;
 #endif // ]
@@ -1956,9 +1964,17 @@ typedef struct _KTHREAD
     UCHAR SystemHeteroCpuPolicy;
     UCHAR UserHeteroCpuPolicy : 7;
     UCHAR ExplicitSystemHeteroCpuPolicy : 1;
-    UCHAR Spare0;
+    union
+    {
+        UCHAR Spare0;
+        SCHAR Quantum; // ReactOS: counted down like in NT 5.2. Has to be signed
+    };
 #else
-    ULONG Spare0;
+    union
+    {
+        ULONG Spare0;
+        SCHAR Quantum; // ReactOS: counted down like in NT 5.2. Has to be signed
+    };
 #endif
     ULONG SystemCallNumber;
 #ifdef _WIN64

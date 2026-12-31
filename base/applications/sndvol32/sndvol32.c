@@ -179,7 +179,7 @@ PrefDlgAddConnection(PSND_MIXER Mixer,
         {
             TCHAR LineName[MIXER_LONG_NAME_CHARS];
             DWORD Flags;
-            BOOL SelLine = FALSE;
+            BOOL SelLine = TRUE; /* like in the window: shown unless hidden */
 
             if (SndMixerGetLineName(PrefContext->Mixer,
                                     PrefContext->SelectedLine,
@@ -195,9 +195,9 @@ PrefDlgAddConnection(PSND_MIXER Mixer,
                                Line->szName,
                                &Flags))
             {
-                if (Flags != 0x4)
+                if (Flags == 0x4)
                 {
-                    SelLine = TRUE;
+                    SelLine = FALSE;
                 }
             }
 

@@ -239,6 +239,19 @@
 #define RC_LICENSE           1502
 #define RTDATA               1503
 
+/* Propsheet - updates */
+#define IDD_PROPPAGEUPDATES  1600
+#define IDC_UPDATES_WEEKLY   1601
+#define IDC_UPDATES_NEVER    1602
+#define IDC_UPDATES_LAST     1603
+#define IDC_UPDATES_OPEN     1604
+#define IDI_UPDATES          57
+/* a block of 16 of its own: only the English texts have them */
+#define IDS_UPDATESNAME         1600
+#define IDS_UPDATESDESCRIPTION  1601
+#define IDS_UPDATES_NONE        1602
+#define IDS_UPDATES_LAST        1603
+
 #define IDS_DEVS 2000
 
 #define IDC_DIALOG_GRIP     3000

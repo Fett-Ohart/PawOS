@@ -1,0 +1,89 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_NEWS DIALOGEX 0, 0, 300, 190
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "What's new"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    EDITTEXT IDC_NEWS, 8, 8, 284, 152, ES_MULTILINE | ES_READONLY | WS_VSCROLL
+    DEFPUSHBUTTON "Close", IDCANCEL, 226, 168, 66, 15
+END
+
+STRINGTABLE
+BEGIN
+    IDS_TITLE "Update"
+    IDS_HEAD_IDLE "This PC has PawOS %s"
+    IDS_SUB_IDLE "Want to see if there's something new?"
+    IDS_HEAD_LOOKING "Looking..."
+    IDS_SUB_LOOKING "This can take a minute, every file gets compared."
+    IDS_HEAD_NEWEST "You have the newest PawOS"
+    IDS_SUB_NEWEST "It's version %s. Nothing to do here."
+    IDS_HEAD_ONE "1 update, whenever you like"
+    IDS_HEAD_FOUND "%u updates, whenever you like"
+    IDS_SUB_FOUND "PawOS never restarts on its own. You press the button, or nothing happens."
+    IDS_HEAD_GETTING "Getting PawOS %s"
+    IDS_SUB_GETTING "You can go on with what you were doing, or close this window."
+    IDS_HEAD_READY "PawOS %s is ready"
+    IDS_SUB_READY "It goes in with a restart. Save your things first, and take your time."
+    IDS_HEAD_ARMED "PawOS %s goes in when you shut down"
+    IDS_SUB_ARMED "Nothing else to do. Shut down or restart whenever you like."
+    IDS_HEAD_TRYING "The first start of PawOS %s"
+    IDS_SUB_TRYING "Making sure that everything runs. If not, the next start is the PawOS from before."
+    IDS_HEAD_OFF "PawOS %s comes off when you shut down"
+    IDS_SUB_OFF "Your files stay as they are."
+    IDS_FAILED "PawOS %s didn't work out here. This is the one from before, and nothing is lost."
+    IDS_CANT "This PawOS can't install updates itself. It has to be installed on a Btrfs drive for that."
+    IDS_NOSERVICE "The update service doesn't answer."
+END
+
+STRINGTABLE
+BEGIN
+    IDS_PARTS "What you would get"
+    IDS_BACKUP "A backup gets made first"
+    IDS_BACKUP_SUB "Don't like an update? One press takes it off again."
+    IDS_LAST "The last update"
+    IDS_LAST_NAME "PawOS %s"
+    IDS_LAST_SUB "Went in on %s"
+    IDS_LAST_NODATE "It's in."
+    IDS_HOW "How PawOS finds updates"
+    IDS_WEEKLY "Look once a week"
+    IDS_WEEKLY_SUB "Tells you only if there's something new, and never installs it by itself."
+    IDS_LISTS "Virus lists"
+    IDS_LISTS_SUB "Paw Guard gets these on its own. Last time: %s"
+    IDS_TIME "About 2 minutes, 1 restart"
+    IDS_PROGRESS "%s of %s"
+    IDS_NONE "Here already"
+    IDS_NOTHING_PICKED "Nothing picked"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_LOOK "Look now"
+    IDS_INSTALL_ONE "Install 1 update"
+    IDS_INSTALL "Install %u updates"
+    IDS_TONIGHT "Tonight, when I shut down"
+    IDS_LATER "Remind me next week"
+    IDS_STOP "Stop"
+    IDS_RESTART "Restart now"
+    IDS_ATSHUTDOWN "When I shut down"
+    IDS_DONT "Don't do it"
+    IDS_GETIT "Get it from our page"
+    IDS_READMORE "Read more"
+    IDS_TAKEOFF "Take it off again"
+    IDS_TAKEOFF_ASK "Take PawOS %s off again?\n\nThe PawOS from before comes back with a restart. Your files stay as they are now, also the ones you made since then.\n\nYes: restart now. No: the next time you shut down."
+    IDS_FOLDER "From a folder..."
+    IDS_FOLDER_ASK "Which folder or stick has the update? It gets checked just like one from the internet."
+    IDS_NOBROWSER "PawOS couldn't open a web browser. The page is:\n%s"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_ERROR+1 "That didn't work. Is this PC online? If it is, try again later."
+    IDS_ERROR+2 "What came back isn't from us, so PawOS didn't touch it. Try again later, or on another network."
+    IDS_ERROR+3 "This update is for a PawOS that can do more than this one. Get it from our page."
+    IDS_ERROR+4 "A file arrived broken, so it was thrown away. Try again."
+    IDS_ERROR+5 "There isn't enough room on the PawOS drive. Free some up, and try again."
+    IDS_ERROR+6 "The PawOS drive didn't take the files. Try again."
+    IDS_ERROR+7 "Updates aren't switched on yet in this PawOS."
+    IDS_ERROR+8 "There is no update in that folder, or it can't be read. It has a file called update.txt."
+END

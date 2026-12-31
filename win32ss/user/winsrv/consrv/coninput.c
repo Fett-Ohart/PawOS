@@ -10,6 +10,8 @@
 /* INCLUDES *******************************************************************/
 
 #include "consrv.h"
+#include "coninput.h"
+#include "frontends/vt.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -196,6 +198,27 @@ ConioAddInputEvents(PCONSRV_CONSOLE Console,
     return Status;
 }
 
+/* Text as if it was typed: answers of the console, and keys for programs that want them as text */
+NTSTATUS
+ConioAddInputText(PCONSRV_CONSOLE Console,
+                  PCWSTR Text,
+                  ULONG Length)
+{
+    INPUT_RECORD Records[64];
+    ULONG i, Written;
+
+    Length = min(Length, ARRAYSIZE(Records));
+    RtlZeroMemory(Records, sizeof(Records));
+    for (i = 0; i < Length; ++i)
+    {
+        Records[i].EventType = KEY_EVENT;
+        Records[i].Event.KeyEvent.bKeyDown = TRUE;
+        Records[i].Event.KeyEvent.wRepeatCount = 1;
+        Records[i].Event.KeyEvent.uChar.UnicodeChar = Text[i];
+    }
+    return ConioAddInputEvents(Console, Records, Length, &Written, TRUE);
+}
+
 /* FIXME: This function can be called by CONDRV, in ConioResizeBuffer() in text.c */
 NTSTATUS
 ConioProcessInputEvent(PCONSRV_CONSOLE Console,
@@ -225,6 +248,13 @@ ConioProcessInputEvent(PCONSRV_CONSOLE Console,
             }
             return STATUS_SUCCESS; // STATUS_CONTROL_C_EXIT;
         }
+    }
+
+    if (InputEvent->EventType == KEY_EVENT &&
+        (GetConsoleInputBufferMode(Console) & ENABLE_VIRTUAL_TERMINAL_INPUT) &&
+        VtProcessKey(Console, &InputEvent->Event.KeyEvent))
+    {
+        return STATUS_SUCCESS;
     }
 
     return ConioAddInputEvents(Console,

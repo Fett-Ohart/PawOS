@@ -135,7 +135,9 @@ HKCR,"cplfile\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shell32.dll,-154
 HKCR,"cplfile\shell\cplopen","",0x00000000,%CPLFILE_OPENWITH%
 ;;HKCR,"cplfile\shell\cplopen","MUIVerb",0x00020000,"@%SystemRoot%\system32\shell32.dll,-154"
 HKCR,"cplfile\shell\cplopen\command","",0x00020000,"%SystemRoot%\system32\rundll32.exe shell32.dll,Control_RunDLL ""%1"",%*"
+HKCR,"cplfile\shell\runas","ProgrammaticAccessOnly",0x00000000,""
 HKCR,"cplfile\shell\runas\command","",0x00020000,"%SystemRoot%\system32\rundll32.exe shell32.dll,Control_RunDLLAsUser ""%1"",%*"
+HKCR,"cplfile\shell\runasuser\command","",0x00020000,"%SystemRoot%\system32\rundll32.exe shell32.dll,Control_RunDLLAsUser ""%1"",%*"
 
 ; Cursors
 HKCR,".cur","",0x00000000,"curfile"
@@ -181,7 +183,9 @@ HKCR,"exefile","EditFlags",0x00010001,0x00000010
 HKCR,"exefile","FriendlyTypeName",0x00020000,"@%SystemRoot%\system32\shell32.dll,-208"
 HKCR,"exefile\DefaultIcon","",0x00000000,"%1"
 HKCR,"exefile\shell\open\command","",0x00000000,"""%1"" %*"
+HKCR,"exefile\shell\runas","ProgrammaticAccessOnly",0x00000000,""
 HKCR,"exefile\shell\runas\command","",0x00020000,"""%1"" %*"
+HKCR,"exefile\shell\runasuser\command","",0x00020000,"""%1"" %*"
 HKCR,"exefile\shellex\DropHandler","",0x00000000,"{86C86720-42A0-1069-A2E8-08002B30309D}"
 
 ; National Language Support File
@@ -818,6 +822,25 @@ HKCR,"SystemFileAssociations\text\shell\open\command","",0x00020000,"%SystemRoot
 HKCR,"CLSID\{4315d437-5b8c-11d0-bd3b-00a0c911ce86}","",0x00000000,"Device Moniker"
 HKCR,"CLSID\{4315d437-5b8c-11d0-bd3b-00a0c911ce86}\InprocServer32","",0x00020000,"%SystemRoot%\system32\devenum.dll"
 HKCR,"CLSID\{4315d437-5b8c-11d0-bd3b-00a0c911ce86}\InprocServer32","ThreadingModel",0x00000000,"Both"
+
+; The file lists in newer "Open" and "Save as" windows
+HKCR,"CLSID\{71f96385-ddd6-48d3-a0c1-ae06e8b055fb}","",0x00000000,"ExplorerBrowser"
+HKCR,"CLSID\{71f96385-ddd6-48d3-a0c1-ae06e8b055fb}\InprocServer32","",0x00020000,"%SystemRoot%\system32\shell32.dll"
+HKCR,"CLSID\{71f96385-ddd6-48d3-a0c1-ae06e8b055fb}\InprocServer32","ThreadingModel",0x00000000,"Apartment"
+
+; Media Foundation
+HKCR,"CLSID\{48e2ed0f-98c2-4a37-bed5-166312ddd83f}","",0x00000000,"Media Foundation Source Reader"
+HKCR,"CLSID\{48e2ed0f-98c2-4a37-bed5-166312ddd83f}\InprocServer32","",0x00020000,"%SystemRoot%\system32\mfreadwrite.dll"
+HKCR,"CLSID\{48e2ed0f-98c2-4a37-bed5-166312ddd83f}\InprocServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{477ec299-1421-4bdd-971f-7ccb933f21ad}","",0x00000000,"File Scheme Handler"
+HKCR,"CLSID\{477ec299-1421-4bdd-971f-7ccb933f21ad}\InprocServer32","",0x00020000,"%SystemRoot%\system32\mf.dll"
+HKCR,"CLSID\{477ec299-1421-4bdd-971f-7ccb933f21ad}\InprocServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{44cb442b-9da9-49df-b3fd-023777b16e50}","",0x00000000,"Http Scheme Handler"
+HKCR,"CLSID\{44cb442b-9da9-49df-b3fd-023777b16e50}\InprocServer32","",0x00020000,"%SystemRoot%\system32\mf.dll"
+HKCR,"CLSID\{44cb442b-9da9-49df-b3fd-023777b16e50}\InprocServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{37a61c8b-7f8e-4d08-b12b-248d73e9ab4f}","",0x00000000,"Secure Http Scheme Handler"
+HKCR,"CLSID\{37a61c8b-7f8e-4d08-b12b-248d73e9ab4f}\InprocServer32","",0x00020000,"%SystemRoot%\system32\mf.dll"
+HKCR,"CLSID\{37a61c8b-7f8e-4d08-b12b-248d73e9ab4f}\InprocServer32","ThreadingModel",0x00000000,"Both"
 
 ; DirectShow: ActiveMovie filter categories
 HKCR,"CLSID\{da4e3da0-d07d-11d0-bd50-00a0c911ce86}","",0x00000000,"ActiveMovie Filter Categories"

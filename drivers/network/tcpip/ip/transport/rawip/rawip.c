@@ -269,7 +269,7 @@ NTSTATUS RawIPSendDatagram(
     }
     else
     {
-        NCE = NBLocateNeighbor( &LocalAddress, NULL );
+        NCE = RouteGetRouteFromAddress( &RemoteAddress, &LocalAddress );
         DPRINT("TCPIP-RAWIP: NBLocateNeighbor(local=0x%08x) -> NCE=%p\n",
                  LocalAddress.Address.IPv4Address, NCE);
         if(!NCE) {

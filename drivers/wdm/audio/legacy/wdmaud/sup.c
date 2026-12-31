@@ -35,9 +35,21 @@ ULONG
 GetSysAudioDeviceCount(
     IN  PDEVICE_OBJECT DeviceObject)
 {
+    ULONG Changes;
+
+    return GetSysAudioDevices(DeviceObject, &Changes);
+}
+
+/* How many devices there are, and how often one came or went */
+ULONG
+GetSysAudioDevices(
+    IN  PDEVICE_OBJECT DeviceObject,
+    OUT PULONG Changes)
+{
+    ULONG Reply[2] = { 0, 0 };
     PWDMAUD_DEVICE_EXTENSION DeviceExtension;
     KSPROPERTY Pin;
-    ULONG Count, BytesReturned;
+    ULONG BytesReturned;
     NTSTATUS Status;
 
     /* setup the query request */
@@ -48,11 +60,12 @@ GetSysAudioDeviceCount(
     DeviceExtension = (PWDMAUD_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
 
     /* query sysaudio for the device count */
-    Status = KsSynchronousIoControlDevice(DeviceExtension->FileObject, KernelMode, IOCTL_KS_PROPERTY, (PVOID)&Pin, sizeof(KSPROPERTY), (PVOID)&Count, sizeof(ULONG), &BytesReturned);
+    Status = KsSynchronousIoControlDevice(DeviceExtension->FileObject, KernelMode, IOCTL_KS_PROPERTY, (PVOID)&Pin, sizeof(KSPROPERTY), (PVOID)Reply, sizeof(Reply), &BytesReturned);
     if (!NT_SUCCESS(Status))
-        return 0;
+        Reply[0] = Reply[1] = 0;
 
-    return Count;
+    *Changes = Reply[1];
+    return Reply[0];
 }
 
 NTSTATUS

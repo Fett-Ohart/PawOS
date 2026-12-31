@@ -1219,8 +1219,14 @@ MmUnsharePageEntrySectionSegment(PMEMORY_AREA MemoryArea,
          * Reclaiming the page synchronously when CcRosTrimCache drops the
          * last view restores the prompt page-recycle behaviour that the
          * balancer expects.
+         *
+         * That has to begin above the levels at which faults wait for the
+         * pager (MmThrottleForPager). What the pager writes to a mapped file
+         * goes through the cache, page for page. Kept, these pages are behind
+         * all others on the LRU list: the pager gains nothing until it has
+         * been through the whole list, and everybody waits for that long.
          */
-        if (MmAvailablePages < MmLowMemoryThreshold &&
+        if (MmAvailablePages < max(MmLowMemoryThreshold, 3 * MmPagerHardReserve) &&
             !IS_DIRTY_SSE(Entry) &&
             MmGetSavedSwapEntryPage(Page) == 0)
         {
@@ -1912,6 +1918,8 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         PFSRTL_COMMON_FCB_HEADER FcbHeader = Segment->FileObject->FsContext;
         LARGE_INTEGER ValidDataLengthSnapshot;
         PLARGE_INTEGER ValidDataLength = NULL;
+        LONGLONG ReadStart = Offset.QuadPart;
+        ULONG ReadLength = PAGE_SIZE;
 
         /*
          * The data must be paged in. Snapshot the VDL while holding the file
@@ -1936,11 +1944,32 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
                 FsRtlReleaseFile(Segment->FileObject);
             }
             ValidDataLength = &ValidDataLengthSnapshot;
+
+            /*
+             * Read the whole 64K block around the fault, as for images: programs
+             * that map big files otherwise wait for the disk once per page. Only
+             * full pages of valid data are taken along, so no zero-filled page
+             * can be cached ahead of a later extension of the file.
+             */
+            if (!FlagOn(Segment->FileObject->Flags, FO_RANDOM_ACCESS) &&
+                (IoGetTopLevelIrp() == NULL))
+            {
+                LONGLONG BlockStart = Offset.QuadPart - (Offset.QuadPart % _64K);
+                LONGLONG BlockEnd = min(BlockStart + _64K,
+                                        ValidDataLengthSnapshot.QuadPart -
+                                        (ValidDataLengthSnapshot.QuadPart % PAGE_SIZE));
+
+                if (Offset.QuadPart < BlockEnd)
+                {
+                    ReadStart = BlockStart;
+                    ReadLength = (ULONG)(BlockEnd - BlockStart);
+                }
+            }
         }
 
         Status = MmMakeSegmentResident(Segment,
-                                       Offset.QuadPart,
-                                       PAGE_SIZE,
+                                       ReadStart,
+                                       ReadLength,
                                        ValidDataLength,
                                        FALSE);
 
@@ -5974,6 +6003,110 @@ Quit:
         Iosb->Status = FlushStatus;
 
     return FlushStatus;
+}
+
+/*
+ * Writes what a process changed in a mapped file to that file (FlushViewOfFile).
+ * RegionSize 0: from BaseAddress to the end of the view.
+ */
+NTSTATUS
+NTAPI
+MmFlushMappedView(
+    _In_ PEPROCESS Process,
+    _Inout_ PVOID *BaseAddress,
+    _Inout_ PSIZE_T RegionSize,
+    _Out_ PIO_STATUS_BLOCK IoStatusBlock)
+{
+    PMMSUPPORT AddressSpace = &Process->Vm;
+    ULONG_PTR Address, Start = PAGE_ROUND_DOWN(*BaseAddress), End;
+    PMM_SECTION_SEGMENT Segment;
+    PFILE_OBJECT FileObject = NULL;
+    PMEMORY_AREA MemoryArea;
+    LARGE_INTEGER Offset, FlushStart;
+    LONGLONG Left;
+    IO_STATUS_BLOCK Iosb;
+    KAPC_STATE ApcState;
+    BOOLEAN AnyDirty = FALSE;
+    NTSTATUS Status = STATUS_SUCCESS;
+    PFN_NUMBER Page;
+
+    PAGED_CODE();
+
+    IoStatusBlock->Status = STATUS_SUCCESS;
+    IoStatusBlock->Information = 0;
+
+    KeStackAttachProcess(&Process->Pcb, &ApcState);
+    MmLockAddressSpace(AddressSpace);
+
+    MemoryArea = MmLocateMemoryAreaByAddress(AddressSpace, (PVOID)Start);
+    if (!MemoryArea || MemoryArea->DeleteInProgress)
+    {
+        Status = STATUS_NOT_MAPPED_VIEW;
+        goto Unlock;
+    }
+    /* Memory without a file behind it has nothing to write */
+    if (MemoryArea->Type != MEMORY_AREA_SECTION_VIEW)
+        goto Unlock;
+    Segment = MemoryArea->SectionData.Segment;
+    if (!FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT) || !Segment->FileObject)
+        goto Unlock;
+
+    End = MA_GetEndingAddress(MemoryArea);
+    if (*RegionSize && *RegionSize < End - (ULONG_PTR)*BaseAddress)
+        End = PAGE_ROUND_UP((ULONG_PTR)*BaseAddress + *RegionSize);
+
+    /* The processor notes changes in the page tables of the process, hand them to the segment */
+    MmLockSectionSegment(Segment);
+    for (Address = Start; Address < End; Address += PAGE_SIZE)
+    {
+        ULONG_PTR Entry;
+
+        if (!MmTestAndClearDirtyPage(Process, (PVOID)Address, &Page))
+            continue;
+
+        AnyDirty = TRUE;
+        Offset.QuadPart = Address - MA_GetStartingAddress(MemoryArea) + MemoryArea->SectionData.ViewOffset;
+        Entry = MmGetPageEntrySectionSegment(Segment, &Offset);
+        /* A private copy (PAGE_WRITECOPY) doesn't belong to the file */
+        if (Entry && !IS_SWAP_FROM_SSE(Entry) && PFN_FROM_SSE(Entry) == Page)
+            MmSetPageEntrySectionSegment(Segment, &Offset, DIRTY_SSE(Entry));
+    }
+    MmUnlockSectionSegment(Segment);
+    if (AnyDirty)
+        KeFlushEntireTb(TRUE, TRUE);
+
+    FlushStart.QuadPart = Start - MA_GetStartingAddress(MemoryArea) + MemoryArea->SectionData.ViewOffset;
+    Left = End - Start;
+    *BaseAddress = (PVOID)Start;
+    *RegionSize = End - Start;
+    FileObject = Segment->FileObject;
+    ObReferenceObject(FileObject);
+
+Unlock:
+    MmUnlockAddressSpace(AddressSpace);
+    KeUnstackDetachProcess(&ApcState);
+    if (!FileObject)
+        return Status;
+
+    /* Also pages that somebody else dirtied: they belong to the same file */
+    Status = FsRtlAcquireFileForCcFlushEx(FileObject);
+    if (NT_SUCCESS(Status))
+    {
+        while (Left > 0 && NT_SUCCESS(Status))
+        {
+            ULONG Length = (ULONG)min(Left, 0x10000000);
+
+            Status = MmFlushSegment(FileObject->SectionObjectPointer, &FlushStart, Length, &Iosb);
+            IoStatusBlock->Information += Iosb.Information;
+            FlushStart.QuadPart += Length;
+            Left -= Length;
+        }
+        FsRtlReleaseFileForCcFlush(FileObject);
+    }
+    ObDereferenceObject(FileObject);
+    IoStatusBlock->Status = Status;
+
+    return Status;
 }
 
 _Requires_exclusive_lock_held_(Segment->Lock)

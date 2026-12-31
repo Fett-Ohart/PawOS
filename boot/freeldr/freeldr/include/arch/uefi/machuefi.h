@@ -105,6 +105,12 @@ UefiDiskReadLogicalSectors(IN UCHAR DriveNumber,
                            OUT PVOID Buffer);
 
 BOOLEAN
+UefiDiskWriteReserved(IN ULONG FileId,
+                      IN ULONG Offset,
+                      IN PVOID Buffer,
+                      IN ULONG Length);
+
+BOOLEAN
 UefiDiskGetDriveGeometry(UCHAR DriveNumber,
                          PGEOMETRY Geometry);
 

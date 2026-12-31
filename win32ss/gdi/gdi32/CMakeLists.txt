@@ -39,6 +39,7 @@ list(APPEND SOURCE
     objects/printdrv.c
     objects/palette.c
     objects/pen.c
+    objects/rasterdoc.c
     objects/region.c
     objects/text.c
     objects/utils.c

@@ -47,6 +47,10 @@ add_registry_inf(
     hivesys.inf
     hivebcd.inf)
 
+if(PAWOS_MEDIA)
+    add_registry_inf(hivemedia.inf)
+endif()
+
 if(ARCH STREQUAL "arm64")
     add_registry_inf(hivesys_arm64.inf)
 endif()
@@ -172,7 +176,7 @@ cmdenvvar(envvar_archdir     "PROCESSOR_ARCHITECTURE:x86=I386" TRUE)
 add_livecd_shortcut("Install PawOS"
     "shell:system\\cmd.exe"
     CMDLINE_ARGS "/D /E:ON /C \"start ${envvar_systemdrive}\\${envvar_archdir}\\reactos.exe\""
-    ICON "${envvar_systemroot}\\system32\\msiexec.exe"
+    ICON "${envvar_systemroot}\\system32\\shell32.dll" ICON_INDEX -271
     MINIMIZE
     DESTINATION "${dir_allusers_desktop}")
 
@@ -194,9 +198,20 @@ add_livecd_shortcut("Internet Browser"
 add_livecd_shortcut("Overpaw"
     "shell:system\\overpaw.exe" ICON_INDEX 0
     DESTINATION "${dir_startmenu_programs}")
+add_livecd_shortcut("Let Claude keep testing"
+    "shell:system\\pawkeep.exe" ICON_INDEX 0
+    DESTINATION "${dir_startmenu_programs}")
 add_livecd_shortcut("Test this PC"
     "shell:system\\pawtest.exe" ICON_INDEX 0
     DESTINATION "${dir_allusers_desktop}" "${dir_startmenu_programs}")
+if(PAWOS_MEDIA)
+    add_livecd_shortcut("Player"
+        "shell:system\\pawplay.exe" ICON_INDEX 0
+        DESTINATION "${dir_startmenu_programs}")
+    add_livecd_shortcut("Reader"
+        "shell:system\\pawread.exe" ICON_INDEX 0
+        DESTINATION "${dir_startmenu_programs}")
+endif()
 add_livecd_shortcut("Command Prompt"
     "shell:system\\cmd.exe" ICON_INDEX 0
     WORKDIR "${envvar_homedrive}${envvar_homepath}"
@@ -264,6 +279,10 @@ add_livecd_shortcut("Calculator"
     DESTINATION "${dir_startmenu_accessories}")
 add_livecd_shortcut("Paint"
     "shell:system\\mspaint.exe" ICON_INDEX 0
+    WORKDIR "${envvar_homedrive}${envvar_homepath}"
+    DESTINATION "${dir_startmenu_accessories}")
+add_livecd_shortcut("Scan"
+    "shell:system\\pawscan.exe" ICON_INDEX 0
     WORKDIR "${envvar_homedrive}${envvar_homepath}"
     DESTINATION "${dir_startmenu_accessories}")
 add_livecd_shortcut("Notepad"

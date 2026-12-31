@@ -16,6 +16,7 @@ static const MARSHALLING PrinterDriver1Marshalling = {
 static const MARSHALLING PrinterDriver2Marshalling = {
     sizeof(DRIVER_INFO_2W),
     {
+        { FIELD_OFFSET(DRIVER_INFO_2W, cVersion), RTL_FIELD_SIZE(DRIVER_INFO_2W, cVersion), RTL_FIELD_SIZE(DRIVER_INFO_2W, cVersion), FALSE },
         { FIELD_OFFSET(DRIVER_INFO_2W, pName), RTL_FIELD_SIZE(DRIVER_INFO_2W, pName), RTL_FIELD_SIZE(DRIVER_INFO_2W, pName), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_2W, pEnvironment), RTL_FIELD_SIZE(DRIVER_INFO_2W, pEnvironment), RTL_FIELD_SIZE(DRIVER_INFO_2W, pEnvironment), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_2W, pDriverPath), RTL_FIELD_SIZE(DRIVER_INFO_2W, pDriverPath), RTL_FIELD_SIZE(DRIVER_INFO_2W, pDriverPath), TRUE },
@@ -28,6 +29,7 @@ static const MARSHALLING PrinterDriver2Marshalling = {
 static const MARSHALLING PrinterDriver3Marshalling = {
     sizeof(DRIVER_INFO_3W),
     {
+        { FIELD_OFFSET(DRIVER_INFO_3W, cVersion), RTL_FIELD_SIZE(DRIVER_INFO_3W, cVersion), RTL_FIELD_SIZE(DRIVER_INFO_3W, cVersion), FALSE },
         { FIELD_OFFSET(DRIVER_INFO_3W, pName), RTL_FIELD_SIZE(DRIVER_INFO_3W, pName), RTL_FIELD_SIZE(DRIVER_INFO_3W, pName), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_3W, pEnvironment), RTL_FIELD_SIZE(DRIVER_INFO_3W, pEnvironment), RTL_FIELD_SIZE(DRIVER_INFO_3W, pEnvironment), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_3W, pDriverPath), RTL_FIELD_SIZE(DRIVER_INFO_3W, pDriverPath), RTL_FIELD_SIZE(DRIVER_INFO_3W, pDriverPath), TRUE },
@@ -44,6 +46,7 @@ static const MARSHALLING PrinterDriver3Marshalling = {
 static const MARSHALLING PrinterDriver4Marshalling = {
     sizeof(DRIVER_INFO_4W),
     {
+        { FIELD_OFFSET(DRIVER_INFO_4W, cVersion), RTL_FIELD_SIZE(DRIVER_INFO_4W, cVersion), RTL_FIELD_SIZE(DRIVER_INFO_4W, cVersion), FALSE },
         { FIELD_OFFSET(DRIVER_INFO_4W, pName), RTL_FIELD_SIZE(DRIVER_INFO_4W, pName), RTL_FIELD_SIZE(DRIVER_INFO_4W, pName), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_4W, pEnvironment), RTL_FIELD_SIZE(DRIVER_INFO_4W, pEnvironment), RTL_FIELD_SIZE(DRIVER_INFO_4W, pEnvironment), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_4W, pDriverPath), RTL_FIELD_SIZE(DRIVER_INFO_4W, pDriverPath), RTL_FIELD_SIZE(DRIVER_INFO_4W, pDriverPath), TRUE },
@@ -61,11 +64,15 @@ static const MARSHALLING PrinterDriver4Marshalling = {
 static const MARSHALLING PrinterDriver5Marshalling = {
     sizeof(DRIVER_INFO_5W),
     {
+        { FIELD_OFFSET(DRIVER_INFO_5W, cVersion), RTL_FIELD_SIZE(DRIVER_INFO_5W, cVersion), RTL_FIELD_SIZE(DRIVER_INFO_5W, cVersion), FALSE },
         { FIELD_OFFSET(DRIVER_INFO_5W, pName), RTL_FIELD_SIZE(DRIVER_INFO_5W, pName), RTL_FIELD_SIZE(DRIVER_INFO_5W, pName), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_5W, pEnvironment), RTL_FIELD_SIZE(DRIVER_INFO_5W, pEnvironment), RTL_FIELD_SIZE(DRIVER_INFO_5W, pEnvironment), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_5W, pDriverPath), RTL_FIELD_SIZE(DRIVER_INFO_5W, pDriverPath), RTL_FIELD_SIZE(DRIVER_INFO_5W, pDriverPath), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_5W, pDataFile), RTL_FIELD_SIZE(DRIVER_INFO_5W, pDataFile), RTL_FIELD_SIZE(DRIVER_INFO_5W, pDataFile), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_5W, pConfigFile), RTL_FIELD_SIZE(DRIVER_INFO_5W, pConfigFile), RTL_FIELD_SIZE(DRIVER_INFO_5W, pConfigFile), TRUE },
+        { FIELD_OFFSET(DRIVER_INFO_5W, dwDriverAttributes), RTL_FIELD_SIZE(DRIVER_INFO_5W, dwDriverAttributes), RTL_FIELD_SIZE(DRIVER_INFO_5W, dwDriverAttributes), FALSE },
+        { FIELD_OFFSET(DRIVER_INFO_5W, dwConfigVersion), RTL_FIELD_SIZE(DRIVER_INFO_5W, dwConfigVersion), RTL_FIELD_SIZE(DRIVER_INFO_5W, dwConfigVersion), FALSE },
+        { FIELD_OFFSET(DRIVER_INFO_5W, dwDriverVersion), RTL_FIELD_SIZE(DRIVER_INFO_5W, dwDriverVersion), RTL_FIELD_SIZE(DRIVER_INFO_5W, dwDriverVersion), FALSE },
         { MAXDWORD, 0, 0, FALSE }
     }
 };
@@ -73,6 +80,7 @@ static const MARSHALLING PrinterDriver5Marshalling = {
 static const MARSHALLING PrinterDriver6Marshalling = {
     sizeof(DRIVER_INFO_6W),
     {
+        { FIELD_OFFSET(DRIVER_INFO_6W, cVersion), RTL_FIELD_SIZE(DRIVER_INFO_6W, cVersion), RTL_FIELD_SIZE(DRIVER_INFO_6W, cVersion), FALSE },
         { FIELD_OFFSET(DRIVER_INFO_6W, pName), RTL_FIELD_SIZE(DRIVER_INFO_6W, pName), RTL_FIELD_SIZE(DRIVER_INFO_6W, pName), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_6W, pEnvironment), RTL_FIELD_SIZE(DRIVER_INFO_6W, pEnvironment), RTL_FIELD_SIZE(DRIVER_INFO_6W, pEnvironment), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_6W, pDriverPath), RTL_FIELD_SIZE(DRIVER_INFO_6W, pDriverPath), RTL_FIELD_SIZE(DRIVER_INFO_6W, pDriverPath), TRUE },
@@ -83,6 +91,8 @@ static const MARSHALLING PrinterDriver6Marshalling = {
         { FIELD_OFFSET(DRIVER_INFO_6W, pMonitorName), RTL_FIELD_SIZE(DRIVER_INFO_6W, pMonitorName), RTL_FIELD_SIZE(DRIVER_INFO_6W, pMonitorName), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_6W, pDefaultDataType), RTL_FIELD_SIZE(DRIVER_INFO_6W, pDefaultDataType), RTL_FIELD_SIZE(DRIVER_INFO_6W, pDefaultDataType), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_6W, pszzPreviousNames), RTL_FIELD_SIZE(DRIVER_INFO_6W, pszzPreviousNames), RTL_FIELD_SIZE(DRIVER_INFO_6W, pszzPreviousNames), TRUE },
+        { FIELD_OFFSET(DRIVER_INFO_6W, ftDriverDate), RTL_FIELD_SIZE(DRIVER_INFO_6W, ftDriverDate), sizeof(DWORD), FALSE },
+        { FIELD_OFFSET(DRIVER_INFO_6W, dwlDriverVersion), RTL_FIELD_SIZE(DRIVER_INFO_6W, dwlDriverVersion), RTL_FIELD_SIZE(DRIVER_INFO_6W, dwlDriverVersion), FALSE },
         { FIELD_OFFSET(DRIVER_INFO_6W, pszMfgName), RTL_FIELD_SIZE(DRIVER_INFO_6W, pszMfgName), RTL_FIELD_SIZE(DRIVER_INFO_6W, pszMfgName), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_6W, pszOEMUrl), RTL_FIELD_SIZE(DRIVER_INFO_6W, pszOEMUrl), RTL_FIELD_SIZE(DRIVER_INFO_6W, pszOEMUrl), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_6W, pszHardwareID), RTL_FIELD_SIZE(DRIVER_INFO_6W, pszHardwareID), RTL_FIELD_SIZE(DRIVER_INFO_6W, pszHardwareID), TRUE },
@@ -94,6 +104,7 @@ static const MARSHALLING PrinterDriver6Marshalling = {
 static const MARSHALLING PrinterDriver8Marshalling = {
     sizeof(DRIVER_INFO_8W),
     {
+        { FIELD_OFFSET(DRIVER_INFO_8W, cVersion), RTL_FIELD_SIZE(DRIVER_INFO_8W, cVersion), RTL_FIELD_SIZE(DRIVER_INFO_8W, cVersion), FALSE },
         { FIELD_OFFSET(DRIVER_INFO_8W, pName), RTL_FIELD_SIZE(DRIVER_INFO_8W, pName), RTL_FIELD_SIZE(DRIVER_INFO_8W, pName), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_8W, pEnvironment), RTL_FIELD_SIZE(DRIVER_INFO_8W, pEnvironment), RTL_FIELD_SIZE(DRIVER_INFO_8W, pEnvironment), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_8W, pDriverPath), RTL_FIELD_SIZE(DRIVER_INFO_8W, pDriverPath), RTL_FIELD_SIZE(DRIVER_INFO_8W, pDriverPath), TRUE },
@@ -104,6 +115,8 @@ static const MARSHALLING PrinterDriver8Marshalling = {
         { FIELD_OFFSET(DRIVER_INFO_8W, pMonitorName), RTL_FIELD_SIZE(DRIVER_INFO_8W, pMonitorName), RTL_FIELD_SIZE(DRIVER_INFO_8W, pMonitorName), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_8W, pDefaultDataType), RTL_FIELD_SIZE(DRIVER_INFO_8W, pDefaultDataType), RTL_FIELD_SIZE(DRIVER_INFO_8W, pDefaultDataType), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_8W, pszzPreviousNames), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszzPreviousNames), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszzPreviousNames), TRUE },
+        { FIELD_OFFSET(DRIVER_INFO_8W, ftDriverDate), RTL_FIELD_SIZE(DRIVER_INFO_8W, ftDriverDate), sizeof(DWORD), FALSE },
+        { FIELD_OFFSET(DRIVER_INFO_8W, dwlDriverVersion), RTL_FIELD_SIZE(DRIVER_INFO_8W, dwlDriverVersion), RTL_FIELD_SIZE(DRIVER_INFO_8W, dwlDriverVersion), FALSE },
         { FIELD_OFFSET(DRIVER_INFO_8W, pszMfgName), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszMfgName), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszMfgName), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_8W, pszOEMUrl), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszOEMUrl), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszOEMUrl), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_8W, pszHardwareID), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszHardwareID), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszHardwareID), TRUE },
@@ -112,7 +125,10 @@ static const MARSHALLING PrinterDriver8Marshalling = {
         { FIELD_OFFSET(DRIVER_INFO_8W, pszVendorSetup), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszVendorSetup), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszVendorSetup), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_8W, pszzColorProfiles), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszzColorProfiles), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszzColorProfiles), TRUE },
         { FIELD_OFFSET(DRIVER_INFO_8W, pszInfPath), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszInfPath), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszInfPath), TRUE },
+        { FIELD_OFFSET(DRIVER_INFO_8W, dwPrinterDriverAttributes), RTL_FIELD_SIZE(DRIVER_INFO_8W, dwPrinterDriverAttributes), RTL_FIELD_SIZE(DRIVER_INFO_8W, dwPrinterDriverAttributes), FALSE },
         { FIELD_OFFSET(DRIVER_INFO_8W, pszzCoreDriverDependencies), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszzCoreDriverDependencies), RTL_FIELD_SIZE(DRIVER_INFO_8W, pszzCoreDriverDependencies), TRUE },
+        { FIELD_OFFSET(DRIVER_INFO_8W, ftMinInboxDriverVerDate), RTL_FIELD_SIZE(DRIVER_INFO_8W, ftMinInboxDriverVerDate), sizeof(DWORD), FALSE },
+        { FIELD_OFFSET(DRIVER_INFO_8W, dwlMinInboxDriverVerVersion), RTL_FIELD_SIZE(DRIVER_INFO_8W, dwlMinInboxDriverVerVersion), RTL_FIELD_SIZE(DRIVER_INFO_8W, dwlMinInboxDriverVerVersion), FALSE },
         { MAXDWORD, 0, 0, FALSE }
     }
 };
