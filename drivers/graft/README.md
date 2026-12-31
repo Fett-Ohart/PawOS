@@ -18,8 +18,8 @@ ReactOS has no driver for these.
 Second patient: `lxbochs.sys`, Linux's `bochs` driver for the graphics card of QEMU and Bochs virtual machines, together
 with Linux's whole graphics core (DRM) and its memory manager (TTM). AMD's driver stands on the same two.
 
-Third, still in the waiting room: `lxamdgpu.sys`, AMD's driver. It builds whole, starts, finds no card and leaves again. It has never met
-a card. See [amd-count.md](amd-count.md).
+Third, still in the waiting room: `lxamdgpu.sys`, AMD's driver. On a pretend Vega 8 in QEMU (`tests/pretend/`) it starts, does jobs for programs, stops
+and starts again. It has never met a real card and draws nothing on the screen yet. See [amd-count.md](amd-count.md).
 
 Fourth, in the same waiting room: `lxnouveau.sys`, Linux's open driver for NVIDIA cards. See [nvidia-count.md](nvidia-count.md).
 

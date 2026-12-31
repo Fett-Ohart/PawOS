@@ -331,6 +331,27 @@ USB core, seven Wi-Fi families, Nouveau, i915, xe and amdgpu in one tree, Linux 
 
 Not tested here: `lxedu`, `lxvirtio`, `lxbochs` and Nouveau on the pretend GTX with everything joined, `lxr8169` and `lxigc` with any card at all.
 
+## AMD's driver on a pretend Vega 8 (December 31, 2026)
+
+`tests/pretend/pawvega.c` is a device for QEMU that answers like the Vega 8 in a Ryzen 5 3550H (1002:15D8): registers, firmware loading, rings, page tables,
+interrupts, a video BIOS from ACPI (`make-vfct.py`). It says yes to much that a real chip might refuse, so a pass here proves our translator, not the chip.
+**Nothing in this table has met a real card.**
+
+| | What was seen |
+|---|---|
+| Start, gentle settings | Whole driver starts, door opens. One and four cores, UEFI, behind a PCI Express bridge, from the USB stick |
+| Work (`tests/amdjob.c`) | 300 rounds on the 3D, compute and copy rings, 64 MB to the card's memory and back: all right |
+| `door` | 9,054 right, 0 wrong |
+| Start and stop twice, then start again | works; `kernel/sched.c` closes the work queue that the driver itself forgets |
+| One in seven interrupts lost | the driver notices by itself, all jobs right |
+| Told it is a real PC (`-cpu max,-hypervisor`) | works with the memory laid out as in a laptop. NT refuses the 2 GB window, the driver manages without |
+| Video part on | the pretend chip has none: the driver gives up cleanly, PawOS lives on |
+| Every touch written down (`graft.steps=1`) | about 1,800 lines, each on the disk before the touch happens. `tools/steps.py` names registers and functions |
+
+Not tested: a real chip, a picture on the screen, sleep, the restart timer of AMD mainboards (`sp5100_tco`).
+
+The Realtek cable driver (`lxr8169`) met a pretend card too (`tests/pretend/pawcable.c`): address, 2 MB out and back, all right on four cores.
+
 ## Next, on the way to AMD graphics
 
 AMD's driver has been built against the new translator, all of it. What is missing, what is too weak and what the firmware's licence
@@ -340,4 +361,5 @@ says: [amd-count.md](amd-count.md).
 2. **Move the network driver** onto the newer translator, so that one is enough.
 3. **Mesa on the door**, with `lxvirtio`: the first real 3D library that uses it.
 4. **AMD's screen glue**: today `lxamdgpu` only has the plain frame, NT couldn't draw on it.
-5. A real chip, when Fett decides it's time.
+5. Values for a card at its start (`StartValues`): power limit, deep sleep off, PCI Express speed.
+6. A real chip, with Fett there.
