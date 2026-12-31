@@ -1267,6 +1267,15 @@ SummaryDlgProc(
                                           ARRAYSIZE(CurrentItemText));
                     SetDlgItemTextW(hwndDlg, IDC_KEYBOARD, CurrentItemText);
 
+                    if (InstallPartition->New)
+                    {
+                        WCHAR SizeText[32];
+                        StrFormatByteSizeW(GetPartEntrySizeInBytes(InstallPartition), SizeText, ARRAYSIZE(SizeText));
+                        StringCchPrintfW(CurrentItemText, ARRAYSIZE(CurrentItemText),
+                                         L"%s that was empty on drive %lu. All other partitions stay as they are.",
+                                         SizeText, InstallPartition->DiskEntry->DiskNumber);
+                    }
+                    else
                     if (InstallVolume->Info.DriveLetter)
                     {
 #if 0
@@ -3719,6 +3728,12 @@ static const struct
      MAKEINTRESOURCEW(IDD_DEVICEPAGE),
      MAKEINTRESOURCEW(IDS_DEVICETITLE), MAKEINTRESOURCEW(IDS_DEVICESUBTITLE),
      DeviceDlgProc},
+
+    /* Install next to another system, or choose the drive oneself */
+    {FALSE, PSP_USEHEADERTITLE | PSP_USEHEADERSUBTITLE,
+     MAKEINTRESOURCEW(IDD_BESIDEPAGE),
+     L"Where should PawOS go?", L"This is what Setup found on the drives of this PC.",
+     BesideDlgProc},
 
     /* Install device settings page / boot method / install directory */
     {TRUE, PSP_USEHEADERTITLE | PSP_USEHEADERSUBTITLE,

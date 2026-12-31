@@ -110,17 +110,21 @@ RecycleBinGenericEnum::Next(DWORD celt, IRecycleBinFile **rgelt, DWORD *pceltFet
                         continue;
                     }
 
+                    /* A drive without a recycle bin must not hide those of the others */
+                    m_dwLogicalDrives &= ~(1 << i);
+
                     IRecycleBin *prb;
                     hr = GetDefaultRecycleBin(szVolumeName, &prb);
                     if (!SUCCEEDED(hr))
-                        return hr;
+                        continue;
                     hr = prb->EnumObjects(&m_current);
                     prb->Release();
 
                     if (!SUCCEEDED(hr))
-                        return hr;
-
-                    m_dwLogicalDrives &= ~(1 << i);
+                    {
+                        m_current = NULL;
+                        continue;
+                    }
                     break;
                 }
             }

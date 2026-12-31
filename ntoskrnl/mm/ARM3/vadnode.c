@@ -285,15 +285,19 @@ MiInsertVadEx(
     CurrentProcess = PsGetCurrentProcess();
 
     /* Acquire the address creation lock and make sure the process is alive */
-    #if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    /* The push lock doesn't disable APCs like the guarded mutex did, and a thread
+       that gets suspended while it holds this lock blocks its whole process */
+    KeEnterGuardedRegion();
     ExAcquirePushLockExclusive(&CurrentProcess->AddressCreationLock);
 #else
     KeAcquireGuardedMutex(&CurrentProcess->AddressCreationLock);
 #endif
     if (CurrentProcess->VmDeleted)
     {
-        #if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
     ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
+    KeLeaveGuardedRegion();
 #else
     KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
 #endif
@@ -335,8 +339,9 @@ MiInsertVadEx(
         if ((Result == TableFoundNode) || (EndingAddress > HighestAddress))
         {
             DPRINT1("Not enough free space to insert this VAD node!\n");
-            #if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
     ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
+    KeLeaveGuardedRegion();
 #else
     KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
 #endif
@@ -366,8 +371,9 @@ MiInsertVadEx(
 #endif
 
             DPRINT("Given address is below the lowest user address\n");
-            #if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
     ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
+    KeLeaveGuardedRegion();
 #else
     KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
 #endif
@@ -386,8 +392,9 @@ AllowLowReserve:
         if (Result == TableFoundNode)
         {
             DPRINT("Given address conflicts with existing node\n");
-            #if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
     ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
+    KeLeaveGuardedRegion();
 #else
     KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
 #endif
@@ -440,8 +447,9 @@ AllowLowReserve:
     }
 
     /* Unlock the address space */
-    #if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
     ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
+    KeLeaveGuardedRegion();
 #else
     KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
 #endif

@@ -600,10 +600,60 @@ int WINAPI GetSystemMetricsForDpi(int nIndex, UINT dpi)
     return GetSystemMetrics(nIndex);
 }
 
+/* Nothing is scaled yet, but every thread remembers what it asked for.
+ * Chromium switches back and forth around each picture it draws. */
+static DWORD DpiContextTlsIndex = TLS_OUT_OF_INDEXES;
+
+static DWORD GetDpiContextTlsIndex(VOID)
+{
+    DWORD Index = InterlockedCompareExchange((PLONG)&DpiContextTlsIndex, 0, 0);
+    DWORD NewIndex;
+
+    if (Index != TLS_OUT_OF_INDEXES)
+        return Index;
+
+    NewIndex = TlsAlloc();
+    if (NewIndex == TLS_OUT_OF_INDEXES)
+        return NewIndex;
+
+    Index = InterlockedCompareExchange((PLONG)&DpiContextTlsIndex, NewIndex, TLS_OUT_OF_INDEXES);
+    if (Index == TLS_OUT_OF_INDEXES)
+        return NewIndex;
+
+    TlsFree(NewIndex);
+    return Index;
+}
+
 HANDLE WINAPI GetThreadDpiAwarenessContext(VOID)
 {
-    /* DPI_AWARENESS_CONTEXT_UNAWARE is documented as the literal -1. */
-    return (HANDLE)(LONG_PTR)-1;
+    DWORD LastError = GetLastError();
+    DWORD Index = GetDpiContextTlsIndex();
+    HANDLE Context = NULL;
+
+    if (Index != TLS_OUT_OF_INDEXES)
+        Context = TlsGetValue(Index);
+
+    SetLastError(LastError);
+    return Context ? Context : (HANDLE)DPI_AWARENESS_CONTEXT_UNAWARE;
+}
+
+DPI_AWARENESS_CONTEXT WINAPI SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT dpiContext)
+{
+    HANDLE Previous;
+    DWORD Index;
+
+    if (!IsValidDpiAwarenessContext(dpiContext))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    Previous = GetThreadDpiAwarenessContext();
+    Index = GetDpiContextTlsIndex();
+    if (Index == TLS_OUT_OF_INDEXES || !TlsSetValue(Index, (PVOID)dpiContext))
+        return NULL;
+
+    return (DPI_AWARENESS_CONTEXT)Previous;
 }
 
 HANDLE WINAPI GetWindowDpiAwarenessContext(HWND hwnd)
