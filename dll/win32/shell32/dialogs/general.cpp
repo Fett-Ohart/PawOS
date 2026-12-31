@@ -40,6 +40,7 @@ SHELL32_GetDefaultShellState(LPSHELLSTATE pss)
     pss->fDoubleClickInWebView = TRUE;
     pss->fShowAttribCol = TRUE; // ROS defaults to Details view with this column on
     pss->fShowInfoTip = TRUE;
+    pss->fWebView = TRUE; // PawOS: the side bar with tasks (PawSide.cpp)
     pss->fShowSuperHidden = FALSE;
     pss->lParamSort = SHFSF_COL_NAME;
     pss->iSortDirection = 1;
@@ -277,7 +278,7 @@ GeneralDlg_StoreToUI(HWND hwndDlg, BOOL bDoubleClick, BOOL bUseCommonTasks,
         bUseCommonTasks = FALSE;
     }
 
-    EnableWindow(GetDlgItem(hwndDlg, IDC_FOLDER_OPTIONS_COMMONTASKS), bUseCommonTasks); // TODO: ROS DefView does not support WebView nor the tasks pane
+    EnableWindow(GetDlgItem(hwndDlg, IDC_FOLDER_OPTIONS_COMMONTASKS), !SHRestricted(REST_CLASSICSHELL));
 
     if (bUseCommonTasks)
         CheckRadioButton(hwndDlg, IDC_FOLDER_OPTIONS_COMMONTASKS, IDC_FOLDER_OPTIONS_CLASSICFOLDERS, IDC_FOLDER_OPTIONS_COMMONTASKS);

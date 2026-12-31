@@ -635,7 +635,7 @@ LockUpProgram(const BARK *Bark, PPAWGUARD_ITEM Item)
     Source.hFile = PgOpenNtPath(Bark->NtPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, FILE_OPEN);
     if (Source.hFile == INVALID_HANDLE_VALUE)
         return GetLastError();
-    Verdict = PgScan(&Source, &Finding);
+    Verdict = PgScan(&Source, TRUE, &Finding);
     CloseHandle(Source.hFile);
     if (Verdict == PAWGUARD_VERDICT_UNREADABLE || Verdict == PAWGUARD_VERDICT_LOCKED)
         return ERROR_READ_FAULT;

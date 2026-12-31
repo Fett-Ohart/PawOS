@@ -765,7 +765,7 @@ CreateTreeListColumns(
     for (i = 0; i < nNumOfColumns; i++)
     {
         tlC.iSubItem = i;
-        tlC.cx = pColsWidth[i];
+        tlC.cx = MulDiv(pColsWidth[i], GetSystemMetrics(SM_CXSMICON), 16);
         tlC.fmt = pColsAlign[i];
 
         LoadStringW(hInstance, pIDs[i], szText, ARRAYSIZE(szText));
@@ -1201,61 +1201,13 @@ PrintDiskData(
     _In_opt_ HTLITEM hInsertAfter,
     _In_ PDISKENTRY DiskEntry)
 {
-    BOOL Success;
-    HANDLE hDevice;
-    PCHAR DiskName = NULL;
-    ULONG Length = 0;
+    CHAR DiskName[100];
     PLIST_ENTRY PrimaryEntry;
     ULONGLONG DiskSize;
     HTLITEM htiDisk;
     WCHAR LineBuffer[128];
-    UCHAR outBuf[512];
 
-    StringCchPrintfW(LineBuffer, ARRAYSIZE(LineBuffer),
-                     // L"\\Device\\Harddisk%lu\\Partition%lu",
-                     L"\\\\.\\PhysicalDrive%lu",
-                     DiskEntry->DiskNumber);
-
-    hDevice = CreateFileW(
-                LineBuffer,                         // device interface name
-                GENERIC_READ /*| GENERIC_WRITE*/,   // dwDesiredAccess
-                FILE_SHARE_READ | FILE_SHARE_WRITE, // dwShareMode
-                NULL,                               // lpSecurityAttributes
-                OPEN_EXISTING,                      // dwCreationDistribution
-                0,                                  // dwFlagsAndAttributes
-                NULL                                // hTemplateFile
-                );
-    if (hDevice != INVALID_HANDLE_VALUE)
-    {
-        STORAGE_PROPERTY_QUERY Query;
-
-        Query.PropertyId = StorageDeviceProperty;
-        Query.QueryType  = PropertyStandardQuery;
-
-        Success = DeviceIoControl(hDevice,
-                                  IOCTL_STORAGE_QUERY_PROPERTY,
-                                  &Query,
-                                  sizeof(Query),
-                                  &outBuf,
-                                  sizeof(outBuf),
-                                  &Length,
-                                  NULL);
-        if (Success)
-        {
-            PSTORAGE_DEVICE_DESCRIPTOR devDesc = (PSTORAGE_DEVICE_DESCRIPTOR)outBuf;
-            if (devDesc->ProductIdOffset)
-            {
-                DiskName = (PCHAR)&outBuf[devDesc->ProductIdOffset];
-                Length -= devDesc->ProductIdOffset;
-                DiskName[min(Length, strlen(DiskName))] = 0;
-                // ( i = devDesc->ProductIdOffset; p[i] != 0 && i < Length; i++ )
-            }
-        }
-
-        CloseHandle(hDevice);
-    }
-
-    if (DiskName && *DiskName)
+    if (GetDriveModel(DiskEntry->DiskNumber, DiskName, ARRAYSIZE(DiskName)))
     {
         if (DiskEntry->DriverName.Length > 0)
         {

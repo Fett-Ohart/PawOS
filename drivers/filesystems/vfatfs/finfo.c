@@ -1677,7 +1677,8 @@ VfatSetInformation(
 
 #if (NTDDI_VERSION >= NTDDI_WIN8)
         case FileDispositionInformationEx:
-            Status = STATUS_INVALID_INFO_CLASS;
+            /* FAT can't do it. This very status makes programs (Bun, Zig, Cygwin) delete the old way instead */
+            Status = STATUS_INVALID_PARAMETER;
             break;
 #endif
 

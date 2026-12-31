@@ -48,8 +48,8 @@ MiniIndicateReceivePacket(
  *  NDIS_BUFFER chained on that re-uses the NB's CurrentMdl directly (no
  *  copy). The original NBL pointer is stashed in Reserved[0] so the
  *  return path can find it; the indicating adapter is in Reserved[1]. The legacy
- *  WrapperReserved[0] starts at zero and is incremented by the existing
- *  protocol-bind logic in MiniIndicateReceivePacket.
+ *  WrapperReserved[0] counts who holds the packet; MiniIndicateReceivePacket
+ *  sets it and adds the references of the protocols.
  *
  *  Returns NULL on allocation failure (caller drops the NB).
  * ============================================================================ */
@@ -208,10 +208,6 @@ Ndis6RxBuildLegacyPacket(
         if (VlanValue != NULL)
             NDIS_PER_PACKET_INFO_FROM_PACKET(Packet, Ieee8021QInfo) = VlanValue;
     }
-
-    /* Initial refcount of zero — protocols increment as they hold the
-     * packet across async work. */
-    Packet->WrapperReserved[0] = 0;
 
     NDIS_SET_PACKET_STATUS(Packet,
         ResourcesFlag ? NDIS_STATUS_RESOURCES : NDIS_STATUS_SUCCESS);
@@ -467,11 +463,8 @@ Ndis6FilterTerminalReceive(
          * Use MiniportReserved[2] which is unused on the RX side. */
         *(volatile SIZE_T*)&CurrentNbl->MiniportReserved[2] = (SIZE_T)PacketCount;
 
-        /* Push the wrapper packets up the legacy protocol chain. The
-         * existing MiniIndicateReceivePacket increments WrapperReserved[0]
-         * for each protocol that holds the packet. Packets that no
-         * protocol holds (refcount stays 0) need to be freed immediately
-         * and counted as one fewer outstanding NBL ref. */
+        /* Push the wrapper packets up the legacy protocol chain. From
+         * then on they belong to the protocols that hold them. */
         MiniIndicateReceivePacket((NDIS_HANDLE)Adapter, PacketArray, PacketCount);
 
         /* B3: RESOURCES path — the miniport needs the NBL back before
@@ -492,22 +485,12 @@ Ndis6FilterTerminalReceive(
             continue;
         }
 
-        /* Normal path: walk the array; for unheld wrappers (refcount==0),
-         * free now and decrement the per-NBL refcount. For held wrappers,
-         * the protocol will eventually call NdisReturnPackets which routes
-         * through the IsNdis6 gate to Ndis6RxReturnLegacyPacket. */
-        {
-            UINT j;
-            for (j = 0; j < PacketCount; j++)
-            {
-                if (PacketArray[j]->WrapperReserved[0] == 0)
-                {
-                    /* No protocol held it — free wrapper and drop the
-                     * outstanding-NBL ref. Last decrement returns NBL. */
-                    Ndis6RxReturnLegacyPacket(PacketArray[j]);
-                }
-            }
-        }
+        /* Normal path: nothing left to do. MiniIndicateReceivePacket has freed
+         * what nobody holds, and the other packets come back when their protocol
+         * calls NdisReturnPackets, which leads to Ndis6RxReturnLegacyPacket. Don't
+         * look at a packet to find out: another processor may have given it back
+         * already, and freeing it twice hands the same packet out for two later
+         * ones. */
     }
 }
 

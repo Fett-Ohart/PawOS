@@ -74,6 +74,7 @@ struct registry_callback_info
 {
     HKEY default_root;
     BOOL delete;
+    BOOL device;    /* default_root is the main key of a device (.HW section) */
 };
 
 /* info passed to callback functions dealing with registering dlls */
@@ -426,6 +427,29 @@ static BOOL do_reg_operation( HKEY hkey, const WCHAR *value, INFCONTEXT *context
 
 
 /***********************************************************************
+ *            is_device_property
+ *
+ * In a .HW section, HKR means the "Device Parameters" key of the device, where
+ * its driver finds the values with IoOpenDeviceRegistryKey. Only the values
+ * the system itself reads belong one level up, in the main key of the device.
+ */
+static BOOL is_device_property( const WCHAR *value )
+{
+    static const WCHAR * const names[] =
+    {
+        L"UpperFilters", L"LowerFilters", L"DeviceCharacteristics", L"DeviceType",
+        L"Exclusive", L"Security", L"UINumberDescFormat", L"FriendlyName",
+        L"ConfigFlags", L"Service", L"LocationInformation"
+    };
+    unsigned int i;
+
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (!strcmpiW( value, names[i] )) return TRUE;
+    return FALSE;
+}
+
+
+/***********************************************************************
  *            registry_callback
  *
  * Called once for each AddReg and DelReg entry in a given section.
@@ -489,6 +513,23 @@ static BOOL registry_callback( HINF hinf, PCWSTR field, void *arg )
         /* get key */
         if (!SetupGetStringFieldW( &context, 2, buffer, sizeof(buffer)/sizeof(WCHAR), NULL ))
             *buffer = 0;
+
+        if (info->device && root_key == info->default_root)
+        {
+            static const WCHAR params[] = L"Device Parameters";
+            WCHAR value[MAX_INF_STRING_LENGTH];
+
+            if (!SetupGetStringFieldW( &context, 3, value, sizeof(value)/sizeof(WCHAR), NULL ))
+                *value = 0;
+            if (*buffer || !is_device_property( value ))
+            {
+                DWORD len = strlenW( buffer );
+                if (len + sizeof(params)/sizeof(WCHAR) + 1 > MAX_INF_STRING_LENGTH) continue;
+                memmove( buffer + sizeof(params)/sizeof(WCHAR), buffer, (len + 1) * sizeof(WCHAR) );
+                memcpy( buffer, params, sizeof(params) );
+                if (len) buffer[sizeof(params)/sizeof(WCHAR) - 1] = '\\';
+            }
+        }
 
         /* get flags */
         if (!SetupGetIntField( &context, 4, &flags )) flags = 0;
@@ -1486,6 +1527,11 @@ BOOL WINAPI SetupInstallFromInfSectionW( HWND owner, HINF hinf, PCWSTR section, 
     {
         struct registry_callback_info info;
 
+        size_t len = strlenW( section );
+
+        /* Only SetupDiInstallDevice hands over a device with its .HW section */
+        info.device = devinfo && devinfo != INVALID_HANDLE_VALUE && devinfo_data &&
+                      len > 3 && !strcmpiW( section + len - 3, L".HW" );
         info.default_root = key_root;
         info.delete = TRUE;
         if (!iterate_section_fields( hinf, section, DelReg, registry_callback, &info ))
@@ -2658,6 +2704,8 @@ BOOL WINAPI SetupCopyOEMInfW(
                 TRACE("CopyFileW() failed with error 0x%lx\n", GetLastError());
                 goto cleanup;
             }
+            /* A copy from a CD would stay read-only and could not be removed again */
+            SetFileAttributesW(pFullFileName, FILE_ATTRIBUTE_NORMAL);
         }
 
         /* Devices get the files of the package from the driver store */

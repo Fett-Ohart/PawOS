@@ -23,6 +23,10 @@ UefiInitializeVideo(VOID);
 VOID
 UefiVideoSetBootMode(VOID);
 
+BOOLEAN
+UefiVideoGetEdid(
+    _Out_writes_bytes_(128) PUCHAR Edid);
+
 VOID
 UefiHwPrepareForReactOS(VOID);
 
@@ -103,6 +107,12 @@ UefiDiskReadLogicalSectors(IN UCHAR DriveNumber,
                            IN ULONGLONG SectorNumber,
                            IN ULONG SectorCount,
                            OUT PVOID Buffer);
+
+BOOLEAN
+UefiDiskWriteReserved(IN ULONG FileId,
+                      IN ULONG Offset,
+                      IN PVOID Buffer,
+                      IN ULONG Length);
 
 BOOLEAN
 UefiDiskGetDriveGeometry(UCHAR DriveNumber,

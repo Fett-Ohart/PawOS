@@ -810,6 +810,18 @@ Return Value:
 
             Irp->IoStatus = RaiseIosb;
 
+#ifdef __REACTOS__
+            //
+            //  Set the sectors clean before the write, not after it.  Nothing
+            //  keeps others from changing FAT entries while we write, and what
+            //  they add to the Mcb meanwhile has to stay in there.
+            //
+
+            FatRemoveMcbEntry( Vcb, &Vcb->DirtyFatMcb,
+                               StartingDirtyVbo,
+                               WriteLength );
+#endif
+
             _SEH2_TRY {
 
                 FatMultipleAsync( IrpContext,
@@ -819,6 +831,16 @@ Return Value:
                                   IoRuns );
 
             } _SEH2_FINALLY {
+
+#ifdef __REACTOS__
+                if (_SEH2_AbnormalTermination()) {
+
+                    FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb,
+                                    StartingDirtyVbo,
+                                    StartingDirtyVbo,
+                                    WriteLength );
+                }
+#endif
 
                 if (IoRuns != StackIoRuns) {
 
@@ -880,12 +902,20 @@ Return Value:
 
         if ( NT_SUCCESS( Status = Irp->IoStatus.Status )) {
 
+#ifndef __REACTOS__
             FatRemoveMcbEntry( Vcb, &Vcb->DirtyFatMcb,
                                StartingDirtyVbo,
                                WriteLength );
+#endif
 
         } else {
 
+#ifdef __REACTOS__
+            FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb,
+                            StartingDirtyVbo,
+                            StartingDirtyVbo,
+                            WriteLength );
+#endif
             FatNormalizeAndRaiseStatus( IrpContext, Status );
         }
 

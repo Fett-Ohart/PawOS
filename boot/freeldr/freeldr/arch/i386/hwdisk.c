@@ -247,6 +247,41 @@ DiskSeek(ULONG FileId, LARGE_INTEGER* Position, SEEKMODE SeekMode)
     return ESUCCESS;
 }
 
+/*
+ * Changes a few bytes in the first 64 KB of a partition, which its file system leaves to loaders.
+ * "Length" bytes from "Offset" on have to be in one sector.
+ */
+BOOLEAN
+DiskWriteReserved(
+    _In_ ULONG FileId,
+    _In_ ULONG Offset,
+    _In_ PVOID Buffer,
+    _In_ ULONG Length)
+{
+    DISKCONTEXT* Context = FsGetDeviceSpecific(FileId);
+    ULONGLONG Sector;
+    ULONG Inside;
+
+    if (!Context || Offset >= 0x10000 || Context->SectorOffset == 0 || Context->SectorSize < 512 ||
+        Context->SectorSize > DiskReadBufferSize)
+    {
+        return FALSE;
+    }
+
+    Inside = Offset % Context->SectorSize;
+    Sector = Context->SectorOffset + Offset / Context->SectorSize;
+    if (Length > Context->SectorSize - Inside)
+        return FALSE;
+
+    if (!MachVtbl.DiskWriteLogicalSectors ||
+        !MachDiskReadLogicalSectors(Context->DriveNumber, Sector, 1, DiskReadBuffer))
+    {
+        return FALSE;
+    }
+    RtlCopyMemory((PUCHAR)DiskReadBuffer + Inside, Buffer, Length);
+    return MachVtbl.DiskWriteLogicalSectors(Context->DriveNumber, Sector, 1, DiskReadBuffer);
+}
+
 static const DEVVTBL DiskVtbl =
 {
     DiskClose,

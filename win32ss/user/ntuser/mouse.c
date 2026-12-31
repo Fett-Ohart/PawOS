@@ -194,6 +194,17 @@ UserProcessMouseInput(PINPUT_DEVICE_INFO pDeviceInfo, PMOUSE_INPUT_DATA mid)
     /* If something has changed, send input to user */
     if (mi.dwFlags)
         UserSendMouseInput(&mi, FALSE);
+
+    /* StickyKeys: a click uses up Ctrl, Shift or Alt like a key does */
+    if (mid->ButtonFlags & ~(MOUSE_WHEEL | MOUSE_HWHEEL))
+    {
+        AccessMouseButtonEvent(!!(mid->ButtonFlags & (MOUSE_LEFT_BUTTON_DOWN | MOUSE_RIGHT_BUTTON_DOWN |
+                                                      MOUSE_MIDDLE_BUTTON_DOWN | MOUSE_BUTTON_4_DOWN |
+                                                      MOUSE_BUTTON_5_DOWN)),
+                               !!(mid->ButtonFlags & (MOUSE_LEFT_BUTTON_UP | MOUSE_RIGHT_BUTTON_UP |
+                                                      MOUSE_MIDDLE_BUTTON_UP | MOUSE_BUTTON_4_UP |
+                                                      MOUSE_BUTTON_5_UP)));
+    }
 }
 
 /*

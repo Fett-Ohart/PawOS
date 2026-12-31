@@ -650,6 +650,8 @@
 @ stdcall GetTapeStatus(ptr)
 @ stdcall GetTempFileNameA(str str long ptr)
 @ stdcall GetTempFileNameW(wstr wstr long ptr)
+@ stdcall -version=0xA00+ GetTempPath2A(long ptr)
+@ stdcall -version=0xA00+ GetTempPath2W(long ptr)
 @ stdcall GetTempPathA(long ptr)
 @ stdcall GetTempPathW(long ptr)
 @ stdcall GetThreadContext(long ptr)
@@ -1050,6 +1052,7 @@
 @ stdcall -arch=x86_64,arm64 RtlDeleteFunctionTable(ptr) ntdll.RtlDeleteFunctionTable
 @ stdcall RtlFillMemory(ptr long long) ntdll.RtlFillMemory
 @ stdcall -arch=x86_64,arm64 RtlInstallFunctionTableCallback(double double long ptr ptr ptr) ntdll.RtlInstallFunctionTableCallback
+@ stdcall -version=0xA00+ -arch=x86_64 RtlIsEcCode(ptr) ntdll.RtlIsEcCode
 @ stdcall -arch=x86_64,arm64 RtlLookupFunctionEntry(ptr ptr ptr) ntdll.RtlLookupFunctionEntry
 @ stdcall RtlMoveMemory(ptr ptr long) ntdll.RtlMoveMemory
 @ stdcall -arch=x86_64,arm64 RtlPcToFileHeader(ptr ptr) ntdll.RtlPcToFileHeader
@@ -1301,14 +1304,12 @@
 @ stdcall -version=0x600+ WaitForThreadpoolWorkCallbacks(ptr long) ntdll.TpWaitForWork
 @ stdcall WaitNamedPipeA(str long)
 @ stdcall WaitNamedPipeW(wstr long)
-@ stdcall -version=0x602+ WaitOnAddress(ptr ptr long long)
 @ stdcall -version=0x602+ GetCurrentPackageFullName(ptr ptr)
 @ stdcall -version=0x602+ GetCurrentPackageId(ptr ptr)
 @ stdcall -version=0x602+ GetCurrentPackageFamilyName(ptr ptr)
 @ stdcall -version=0x602+ GetCurrentPackagePath(ptr ptr)
+@ stdcall -version=0x602+ GetApplicationUserModelId(ptr ptr ptr)
 @ stdcall -version=0x600+ WakeAllConditionVariable(ptr) ntdll.RtlWakeAllConditionVariable
-@ stdcall -version=0x602+ WakeByAddressAll(ptr) ntdll.RtlWakeAddressAll
-@ stdcall -version=0x602+ WakeByAddressSingle(ptr) ntdll.RtlWakeAddressSingle
 @ stdcall -version=0x600+ WakeConditionVariable(ptr) ntdll.RtlWakeConditionVariable
 @ stdcall -version=0x600+ WerGetFlags(ptr ptr)
 @ stub -version=0x600+ WerRegisterFile
@@ -1418,3 +1419,12 @@
 @ stdcall -version=0xA00+ -private DeriveCapabilitySidsFromName(wstr ptr ptr ptr ptr)
 @ stdcall -version=0xA00+ -private IsApiSetImplemented(str)
 @ stdcall -version=0x602+ GetPackageFamilyName(ptr ptr ptr)
+@ stdcall -version=0x601+ -arch=x86_64 CopyContext(ptr long ptr)
+@ stdcall -version=0x601+ -arch=x86_64 GetEnabledXStateFeatures()
+@ stdcall -version=0x601+ -arch=x86_64 GetXStateFeaturesMask(ptr ptr)
+@ stdcall -version=0x601+ -arch=x86_64 InitializeContext(ptr long ptr ptr)
+@ stdcall -version=0x601+ -arch=x86_64 LocateXStateFeature(ptr long ptr)
+@ stdcall -version=0x601+ -arch=x86_64 SetXStateFeaturesMask(ptr int64)
+@ stdcall -version=0x601+ GetNumaProcessorNodeEx(ptr ptr)
+@ stdcall -version=0x601+ GetThreadIdealProcessorEx(ptr ptr)
+@ stdcall -version=0x601+ SetThreadIdealProcessorEx(ptr ptr ptr)

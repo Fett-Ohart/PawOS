@@ -126,6 +126,7 @@ typedef struct tagGLOBALS
     HFONT hBoldFont;
     HFONT hItalicFont;
     BOOL bInitializing;
+    LONG ThemeSerial;
 
     HBITMAP hbmpThemePreview;
     HDC hdcThemePreview;
@@ -151,8 +152,12 @@ void CleanupThemes(IN PTHEME pThemeList);
 BOOL DrawThemePreview(HDC hdcMem, PCOLOR_SCHEME scheme, PTHEME_SELECTION pSelectedTheme, PRECT prcWindow);
 BOOL ActivateThemeFile(LPCWSTR pwszFile);
 
+/* highcontrast.c */
+VOID LeaveHighContrast(VOID);
+
 /* prototypes for background.c */
 VOID SetThemeWallpaper(PCWSTR ThemeFile);
+INT PawThemeIndex(PCWSTR ThemeFile);
 
 /* prototypes for appearance.c */
 INT_PTR CALLBACK AppearancePageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);

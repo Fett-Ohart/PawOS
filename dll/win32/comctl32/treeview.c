@@ -180,9 +180,9 @@ typedef struct _TREEITEM    /* HTREEITEM is a _TREEINFO *. */
 
 #define TEXT_CALLBACK_SIZE 260
 
-#define TREEVIEW_LEFT_MARGIN 8
+#define TREEVIEW_LEFT_MARGIN SCALED(8)
 
-#define MINIMUM_INDENT 19
+#define MINIMUM_INDENT SCALED(19)
 
 #define CALLBACK_MASK_ALL (TVIF_TEXT|TVIF_CHILDREN|TVIF_IMAGE|TVIF_SELECTEDIMAGE)
 
@@ -1779,7 +1779,7 @@ TREEVIEW_GetImageList(const TREEVIEW_INFO *infoPtr, WPARAM wParam)
     }
 }
 
-#define TVHEIGHT_MIN         16
+#define TVHEIGHT_MIN         SCALED(16)
 #define TVHEIGHT_FONT_ADJUST 3 /* 2 for focus border + 1 for margin some apps assume */
 
 /* Compute the natural height for items. */

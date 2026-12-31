@@ -64,7 +64,7 @@ struct CCleanMgrProperties :
         column.cx = rc.right * 20 / 100;
 
         ListView_InsertColumn(m_HandlerListControl, 1, &column);
-        HIMAGELIST hImagelist = ImageList_Create(16, 16, ILC_MASK | ILC_COLOR32, 1, 1);
+        HIMAGELIST hImagelist = ImageList_Create(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), ILC_MASK | ILC_COLOR32, 1, 1);
         ListView_SetImageList(m_HandlerListControl, hImagelist, LVSIL_SMALL);
 
         ListView_SetExtendedListViewStyleEx(m_HandlerListControl, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT);

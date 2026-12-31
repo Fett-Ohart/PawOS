@@ -214,6 +214,9 @@ RtlWaitOnAddress(
         return STATUS_SUCCESS;
     }
 
+    if (Timeout == NULL)
+        RtlpEndProcessIfNobodyIsLeft();
+
     InsertTailList(&Bucket->WaiterList, &Entry.ListEntry);
     RtlLeaveCriticalSection(&Bucket->Lock);
 
@@ -275,7 +278,8 @@ RtlWakeAddressSingle(_In_ PVOID Address)
     PLIST_ENTRY ListEntry;
     HANDLE ThreadId = NULL;
 
-    if (Address == NULL)
+    /* No waiter outlives the start of the process's exit */
+    if (Address == NULL || RtlDllShutdownInProgress())
         return;
 
     AddrEnsureInit();
@@ -313,7 +317,8 @@ RtlWakeAddressAll(_In_ PVOID Address)
     PLIST_ENTRY Next;
     LIST_ENTRY ToWake;
 
-    if (Address == NULL)
+    /* No waiter outlives the start of the process's exit */
+    if (Address == NULL || RtlDllShutdownInProgress())
         return;
 
     AddrEnsureInit();
@@ -518,6 +523,9 @@ RtlWaitOnAddress(
         return STATUS_SUCCESS;
     }
 
+    if (Timeout == NULL)
+        RtlpEndProcessIfNobodyIsLeft();
+
     InsertTailList(&Bucket->WaiterList, &Entry.ListEntry);
     RtlLeaveCriticalSection(&Bucket->Lock);
 
@@ -567,7 +575,8 @@ RtlWakeAddressSingle(_In_ PVOID Address)
     PLIST_ENTRY ListEntry;
     PADDR_WAIT_ENTRY Found = NULL;
 
-    if (Address == NULL)
+    /* No waiter outlives the start of the process's exit */
+    if (Address == NULL || RtlDllShutdownInProgress())
         return;
 
     AddrEnsureInit();
@@ -609,7 +618,8 @@ RtlWakeAddressAll(_In_ PVOID Address)
     PLIST_ENTRY Next;
     LIST_ENTRY ToWake;
 
-    if (Address == NULL)
+    /* No waiter outlives the start of the process's exit */
+    if (Address == NULL || RtlDllShutdownInProgress())
         return;
 
     AddrEnsureInit();

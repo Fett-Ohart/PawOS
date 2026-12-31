@@ -110,6 +110,38 @@ struct _FRONTEND
 #define PAUSED_FROM_SCROLLBAR 0x2
 #define PAUSED_FROM_SELECTION 0x4
 
+/* State of the escape sequences, see frontends/vt.c */
+#define VT_DEFAULT 0xFF     /* the color that was there before */
+
+typedef struct _VT_LOOK
+{
+    UCHAR Fore, Back;       /* in the console's order, 0 to 15, or VT_DEFAULT */
+    BOOLEAN Bold, Dim, Underline, Reverse, Hidden;
+} VT_LOOK, *PVT_LOOK;
+
+typedef struct _VT_STATE
+{
+    BOOLEAN Ready;
+    UCHAR State;            /* where in a sequence we are; one may come in pieces */
+    WCHAR Prefix, Between;  /* ESC [ Prefix numbers Between letter */
+    UCHAR Utf8[4];          /* the beginning of a character that was cut in two */
+    ULONG Utf8Length;
+    ULONG Count, Joined;    /* Joined: bit n is set if number n came after a colon */
+    INT Numbers[24];
+    WCHAR TextKind;
+    ULONG TextLength;
+    WCHAR Text[256];
+
+    VT_LOOK Look, SavedLook;
+    USHORT Default, LastAttribute;
+    SHORT SavedColumn, SavedRow;
+    SHORT MarginTop, MarginBottom;      /* both 0: the whole window */
+    BOOLEAN WrapNext, NoWrap, ApplicationKeys;
+    SHORT WrapColumn, WrapRow;
+    PCHAR_INFO SavedCells;  /* the normal screen while a full-screen program shows its own */
+    COORD SavedSize;
+} VT_STATE, *PVT_STATE;
+
 typedef struct _CONSRV_CONSOLE
 {
 /******************************* Console Set-up *******************************/
@@ -177,6 +209,7 @@ typedef struct _CONSRV_CONSOLE
     UNICODE_STRING OriginalTitle;           /* Original title of console, the one defined when the console leader is launched; it never changes. Always NULL-terminated */
     UNICODE_STRING Title;                   /* Title of console. Always NULL-terminated */
     COLORREF   Colors[16];                  /* Colour palette */
+    VT_STATE   Vt;                          /* Escape sequences */
 
 } CONSRV_CONSOLE, *PCONSRV_CONSOLE;
 

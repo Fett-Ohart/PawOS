@@ -12,7 +12,7 @@ END
 STRINGTABLE
 BEGIN
     IDS_CPLNAME "Bluetooth Devices"
-    IDS_CPLDESCRIPTION "View the Bluetooth devices known to this computer."
+    IDS_CPLDESCRIPTION "Headphones, mice and more without a cable."
     IDS_COLUMN_DEVICE "Device"
     IDS_COLUMN_ADDRESS "Address"
 END

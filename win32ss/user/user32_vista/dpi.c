@@ -41,77 +41,8 @@ WINAPI
 GetDpiForWindow(
     _In_ HWND hWnd)
 {
-    UNIMPLEMENTED_ONCE;
-    UNREFERENCED_PARAMETER(hWnd);
-    return GetDpiForSystem();
-}
-
-/*
- * @stub
- */
-BOOL
-WINAPI
-IsProcessDPIAware(VOID)
-{
-    UNIMPLEMENTED;
-    return FALSE;
-}
-
-/*
- * @stub
- */
-BOOL
-WINAPI
-SetProcessDPIAware(VOID)
-{
-    UNIMPLEMENTED;
-    return FALSE;
-}
-
-/*
- * @stub
- */
-BOOL
-WINAPI
-SetProcessDpiAwarenessContext(
-    _In_ DPI_AWARENESS_CONTEXT context)
-{
-    switch ((LONG_PTR)context)
-    {
-        case (LONG_PTR)DPI_AWARENESS_CONTEXT_UNAWARE:
-        case (LONG_PTR)DPI_AWARENESS_CONTEXT_SYSTEM_AWARE:
-        case (LONG_PTR)DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE:
-        case (LONG_PTR)DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2:
-        case (LONG_PTR)DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED:
-            return TRUE;
-    }
-
-    return FALSE;
-}
-
-/*
- * @stub
- */
-BOOL
-WINAPI
-GetProcessDpiAwarenessInternal(
-    _In_  HANDLE process,
-    _Out_ DPI_AWARENESS *awareness)
-{
-    UNIMPLEMENTED;
-    return FALSE;
-}
-
-/*
- * @stub
- */
-BOOL
-WINAPI
-SetProcessDpiAwarenessInternal(
-    _In_ DPI_AWARENESS awareness)
-{
-    UNIMPLEMENTED;
-    return FALSE;
+    /* the whole desktop has one dpi */
+    return IsWindow(hWnd) ? GetDpiForSystem() : 0;
 }
 
 BOOL

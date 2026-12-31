@@ -1,0 +1,8 @@
+Name: JBIG-KIT
+By: Markus Kuhn
+For: Packs pages for lasers from Samsung and HP.
+Web: https://www.cl.cam.ac.uk/~mgk25/jbigkit/
+License: GNU General Public License, version 2 or later
+Text: GPL-2.0.txt
+
+Copyright (c) 1995-2014 Markus Kuhn

@@ -339,21 +339,21 @@ ToolsPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
             // First column : Tool's name.
             column.mask = LVCF_TEXT | LVCF_WIDTH;
             column.pszText = LoadResourceString(hInst, IDS_TOOLS_COLUMN_NAME);
-            column.cx = 150;
+            column.cx = MulDiv(150, GetSystemMetrics(SM_CXSMICON), 16);
             ListView_InsertColumn(hToolsListCtrl, 0, &column);
             MemFree(column.pszText);
 
             // Second column : Whether the tool is a standard one or not.
             column.mask = LVCF_TEXT | LVCF_WIDTH;
             column.pszText = LoadResourceString(hInst, IDS_TOOLS_COLUMN_STANDARD);
-            column.cx = 60;
+            column.cx = MulDiv(60, GetSystemMetrics(SM_CXSMICON), 16);
             ListView_InsertColumn(hToolsListCtrl, 1, &column);
             MemFree(column.pszText);
 
             // Third column : Description.
             column.mask = LVCF_TEXT | LVCF_WIDTH;
             column.pszText = LoadResourceString(hInst, IDS_TOOLS_COLUMN_DESCR);
-            column.cx = 500;
+            column.cx = MulDiv(500, GetSystemMetrics(SM_CXSMICON), 16);
             ListView_InsertColumn(hToolsListCtrl, 2, &column);
             MemFree(column.pszText);
 

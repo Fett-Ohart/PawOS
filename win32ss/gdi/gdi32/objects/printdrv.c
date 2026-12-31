@@ -64,6 +64,7 @@ static SPLREADPRINTER fpSplReadPrinter;
 static STARTDOCDLGW fpStartDocDlgW;
 static STARTDOCPRINTERW fpStartDocPrinterW;
 static STARTPAGEPRINTER fpStartPagePrinter;
+WRITEPRINTER fpWritePrinter;
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
@@ -79,7 +80,7 @@ IntEndPage(
     int Ret = SP_ERROR;
     ULONG hType = GDI_HANDLE_GET_TYPE(hdc);
 
-    if (hType == GDILoObjType_LO_DC_TYPE || hType == GDILoObjType_LO_METADC16_TYPE)
+    if (hType == GDILoObjType_LO_METADC16_TYPE)
     {
         SetLastError(ERROR_INVALID_HANDLE);
         return SP_ERROR;
@@ -107,13 +108,23 @@ IntEndPage(
         return Ret;
     }
 
-    if (pldc->Flags & LDC_KILL_DOCUMENT || pldc->Flags & LDC_INIT_PAGE)
+    if (pldc->Flags & LDC_KILL_DOCUMENT || !(pldc->Flags & LDC_INIT_PAGE))
     {
         SetLastError(ERROR_INVALID_PARAMETER);
         return SP_ERROR;
     }
 
-    if (pldc->Flags & LDC_SAPCALLBACK) GdiSAPCallback(pldc);
+    if (pldc->Flags & LDC_SAPCALLBACK)
+    {
+        GdiSAPCallback(pldc);
+
+        /* The program may have called the whole job off */
+        if (!(pldc->Flags & LDC_INIT_DOCUMENT))
+        {
+            SetLastError(ERROR_PRINT_CANCELLED);
+            return SP_ERROR;
+        }
+    }
 
     pldc->Flags &= ~LDC_INIT_PAGE;
 
@@ -123,16 +134,73 @@ IntEndPage(
 
     if ( NtGdiEndPage(hdc) )
     {
-        BOOL Good;
-//      if (pldc->pUMPDev)
-        Good = EndPagePrinterEx(NULL,pldc->hPrinter);
-
-        if (Good) pldc->Flags |= LDC_STARTPAGE;
-        Ret = 1;
+        /* Hand the finished page over to the spooler */
+        if (RasterDocPage(hdc, pldc->hPrinter, pldc->pdm) &&
+            EndPagePrinterEx(NULL, pldc->hPrinter))
+        {
+            pldc->Flags |= LDC_STARTPAGE;
+            Ret = 1;
+        }
     }
     else
         SetLastError(ERROR_INVALID_PARAMETER);
     return Ret;
+}
+
+/* Lets the driver fill in a DEVMODE: whatever the program asked for, and the
+ * settings of the printer for the rest */
+PDEVMODEW
+FASTCALL
+IntGetPrinterDevmode(
+    HANDLE hPrinter,
+    LPCWSTR pwszDevice,
+    const DEVMODEW *pdmIn)
+{
+    PDEVMODEW pdm;
+    LONG cj;
+
+    cj = fpDocumentPropertiesW(NULL, hPrinter, (LPWSTR)pwszDevice, NULL, NULL, 0);
+    if (cj < (LONG)sizeof(DEVMODEW))
+    {
+        DPRINT1("No settings for printer %S\n", pwszDevice);
+        return NULL;
+    }
+
+    pdm = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cj);
+    if (!pdm)
+        return NULL;
+
+    if (fpDocumentPropertiesW(NULL,
+                              hPrinter,
+                              (LPWSTR)pwszDevice,
+                              pdm,
+                              (PDEVMODEW)pdmIn,
+                              DM_OUT_BUFFER | (pdmIn ? DM_IN_BUFFER : 0)) < 0)
+    {
+        DPRINT1("Printer %S refused the settings\n", pwszDevice);
+        HeapFree(GetProcessHeap(), 0, pdm);
+        return NULL;
+    }
+
+    return pdm;
+}
+
+VOID
+FASTCALL
+IntDeletePrinterLDC(
+    PLDC pldc)
+{
+    if (pldc->hPrinter)
+    {
+        /* A document that never got its EndDoc must not be printed */
+        if (pldc->Flags & LDC_INIT_DOCUMENT)
+            fpAbortPrinter(pldc->hPrinter);
+        fpClosePrinter(pldc->hPrinter);
+    }
+
+    if (pldc->pwszPort) HeapFree(GetProcessHeap(), 0, pldc->pwszPort);
+    if (pldc->pdm) HeapFree(GetProcessHeap(), 0, pldc->pdm);
+    HeapFree(GetProcessHeap(), 0, pldc);
 }
 
 /* FUNCTIONS *****************************************************************/
@@ -222,6 +290,7 @@ LoadTheSpoolerDrv(VOID)
             fpStartDocDlgW = (PVOID)GetProcAddress(hModWinSpoolDrv, "StartDocDlgW");
             fpStartDocPrinterW = (PVOID)GetProcAddress(hModWinSpoolDrv, "StartDocPrinterW");
             fpStartPagePrinter = (PVOID)GetProcAddress(hModWinSpoolDrv, "StartPagePrinter");
+            fpWritePrinter = (PVOID)GetProcAddress(hModWinSpoolDrv, "WritePrinter");
 
             if ( !fpAbortPrinter ||
                     !fpClosePrinter ||
@@ -246,7 +315,8 @@ LoadTheSpoolerDrv(VOID)
                     !fpSplReadPrinter ||
                     !fpStartDocDlgW ||
                     !fpStartDocPrinterW ||
-                    !fpStartPagePrinter )
+                    !fpStartPagePrinter ||
+                    !fpWritePrinter )
             {
                 FreeLibrary(hModWinSpoolDrv);
                 hModWinSpoolDrv = NULL;
@@ -313,7 +383,7 @@ AbortDoc(
     int Ret = SP_ERROR;
     ULONG hType = GDI_HANDLE_GET_TYPE(hdc);
 
-    if (hType == GDILoObjType_LO_DC_TYPE || hType == GDILoObjType_LO_METADC16_TYPE)
+    if (hType == GDILoObjType_LO_METADC16_TYPE)
     {
         SetLastError(ERROR_INVALID_HANDLE);
         return SP_ERROR;
@@ -327,6 +397,9 @@ AbortDoc(
     }
 
     if ( !(pldc->Flags & LDC_INIT_DOCUMENT) ) return 1;
+
+    /* Whatever the abort procedure does from here on, we're already at it */
+    pldc->Flags &= ~LDC_SAPCALLBACK;
 
     DocumentEventEx(NULL, pldc->hPrinter, hdc, DOCUMENTEVENT_ABORTDOC, 0, NULL, 0, NULL);
 
@@ -364,7 +437,7 @@ EndDoc(
     int Ret = SP_ERROR;
     ULONG hType = GDI_HANDLE_GET_TYPE(hdc);
 
-    if (hType == GDILoObjType_LO_DC_TYPE || hType == GDILoObjType_LO_METADC16_TYPE)
+    if (hType == GDILoObjType_LO_METADC16_TYPE)
     {
         SetLastError(ERROR_INVALID_HANDLE);
         return SP_ERROR;
@@ -484,7 +557,7 @@ StartDocW(
     int PrnJobNo, Ret = SP_ERROR;
     ULONG hType = GDI_HANDLE_GET_TYPE(hdc);
 
-    if (hType == GDILoObjType_LO_DC_TYPE || hType == GDILoObjType_LO_METADC16_TYPE)
+    if (hType == GDILoObjType_LO_METADC16_TYPE)
         return SP_ERROR;
 
     pldc = GdiGetLDC(hdc);
@@ -538,30 +611,35 @@ StartDocW(
     }
     if (Ret == SP_ERROR)
     {
-        if (lpwstrRet) LocalFree(lpwstrRet);
+        if (lpwstrRet) HeapFree(GetProcessHeap(), 0, lpwstrRet);
         return Ret;
     }
 
     di1W.pDocName    = (LPWSTR)diW.lpszDocName;
     di1W.pOutputFile = (LPWSTR)diW.lpszOutput;
-    di1W.pDatatype   = (LPWSTR)diW.lpszDatatype;
+    /* We draw the pages ourselves, whatever format the program had in mind */
+    di1W.pDatatype   = L"RAW";
 
     Ret = SP_ERROR;
 
     PrnJobNo = StartDocPrinterWEx(NULL, pldc->hPrinter, 1, (LPBYTE)&di1W);
-    if (PrnJobNo <= 0)
+    if (PrnJobNo > 0)
     {
         Ret = NtGdiStartDoc( hdc, &diW, &Banding, PrnJobNo);
-        if (Ret)
+        if (Ret > 0 && !RasterDocStart(pldc->hPrinter)) Ret = SP_ERROR;
+        if (Ret > 0)
         {
             if (pldc->pAbortProc)
             {
-                GdiSAPCallback(pldc);
                 pldc->Flags |= LDC_SAPCALLBACK;
                 pldc->CallBackTick = GetTickCount();
             }
             pldc->Flags |= LDC_INIT_DOCUMENT;
             if (!Banding) pldc->Flags |= LDC_STARTPAGE;
+        }
+        else
+        {
+            Ret = SP_ERROR;
         }
     }
     if (Ret == SP_ERROR)
@@ -585,7 +663,7 @@ StartDocW(
             Ret = SP_ERROR;
         }
     }
-    if (lpwstrRet) LocalFree(lpwstrRet);
+    if (lpwstrRet) HeapFree(GetProcessHeap(), 0, lpwstrRet);
     return Ret;
 }
 
@@ -649,7 +727,7 @@ StartPage(
     PLDC pldc;
     ULONG hType = GDI_HANDLE_GET_TYPE(hdc);
 
-    if (hType == GDILoObjType_LO_DC_TYPE || hType == GDILoObjType_LO_METADC16_TYPE)
+    if (hType == GDILoObjType_LO_METADC16_TYPE)
     {
         SetLastError(ERROR_INVALID_HANDLE);
         return SP_ERROR;
@@ -714,7 +792,7 @@ SetAbortProc(
     PLDC pldc;
     ULONG hType = GDI_HANDLE_GET_TYPE(hdc);
 
-    if (hType == GDILoObjType_LO_DC_TYPE || hType == GDILoObjType_LO_METADC16_TYPE)
+    if (hType == GDILoObjType_LO_METADC16_TYPE)
         return SP_ERROR;
 
     pldc = GdiGetLDC(hdc);

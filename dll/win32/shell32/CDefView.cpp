@@ -40,6 +40,7 @@ TODO:
 #include "PawPeek.h"
 #include "PawTags.h"
 #include "PawColumns.h"
+#include "PawSide.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -245,6 +246,7 @@ private:
     CComPtr<IShellFolderViewDual> m_pShellFolderViewDual;
     ClipboardViewerChain      m_ClipboardChain;
     CListView                 m_ListView;
+    INT                       m_cxLargeIcons = 0;
     HWND                      m_hWndParent;
     FOLDERSETTINGS            m_FolderSettings;
     HMENU                     m_hMenu;                // Handle to the menu bar of the browser
@@ -280,6 +282,9 @@ private:
     BOOL                      m_isEditing;
     CPawPeek                  m_Peek;
     CPawColumns               m_Columns;
+    CPawSide                  m_Side;
+    WCHAR                     m_szFind[80] = L"";    /* only what fits these words is shown */
+    CPawTiles                 m_Tiles;
     signed char               m_SpecialFolder;
     bool                      m_isFullStatusBar;
     bool                      m_ScheduledStatusbarUpdate;
@@ -381,7 +386,7 @@ public:
 
     static inline bool IsSupportedFolderViewMode(int Mode)
     {
-        return (Mode >= FVM_FIRST && Mode <= FVM_DETAILS) || Mode == FVM_PAWCOLUMNS; // We don't support Tile nor Thumbstrip
+        return (Mode >= FVM_FIRST && Mode <= FVM_DETAILS) || Mode == FVM_TILE || Mode == FVM_PAWCOLUMNS;
     }
 
     /* PawOS: folders side by side. Not on the desktop, and not in the small windows for opening and saving */
@@ -390,6 +395,12 @@ public:
     void ShowBesideSelection();
     void OnSideContextMenu(CPawColumn *column, LPARAM lParam);
     LRESULT OnPawColumns(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+
+    /* PawOS: the side bar and the tiles, PawSide.cpp */
+    PAWKIND KindOfFolder();
+    void LayoutList();
+    void UpdateSide();
+    LRESULT OnPawSide(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
 
     // *** IOleWindow methods ***
     STDMETHOD(GetWindow)(HWND *lphwnd) override;
@@ -506,6 +517,7 @@ public:
     LRESULT OnEraseBackground(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnPrintClient(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSysColorChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnThemeChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnGetShellBrowser(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnNCCreate(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnCreate(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
@@ -591,6 +603,8 @@ public:
     MESSAGE_HANDLER(WM_TIMER, OnPawColumns)
     MESSAGE_HANDLER(SHV_PAWBROWSE, OnPawColumns)
     MESSAGE_HANDLER(SHV_PAWCHANGED, OnPawColumns)
+    MESSAGE_HANDLER(SHV_PAWSIDE, OnPawSide)
+    MESSAGE_HANDLER(WM_THEMECHANGED, OnThemeChanged)
     END_MSG_MAP()
 
     BEGIN_COM_MAP(CDefView)
@@ -828,6 +842,7 @@ void CDefView::UpdateStatusbar()
     }
     m_pShellBrowser->SendControlMsg(FCW_TOOLBAR, TB_ENABLEBUTTON, FCIDM_SHVIEW_COPYTO, (att & SFGAO_CANCOPY) != 0, &lResult);
     m_pShellBrowser->SendControlMsg(FCW_TOOLBAR, TB_ENABLEBUTTON, FCIDM_SHVIEW_MOVETO, (att & SFGAO_CANMOVE) != 0, &lResult);
+    UpdateSide();
 }
 
 void CDefView::UpdateStatusbarLocation()
@@ -895,6 +910,7 @@ BOOL CDefView::CreateList()
     switch (m_FolderSettings.ViewMode)
     {
         case FVM_ICON:
+        case FVM_TILE:
             dwStyle |= LVS_ICON;
             break;
         case FVM_DETAILS:
@@ -951,6 +967,11 @@ BOOL CDefView::CreateList()
         return FALSE;
 
     m_ListView.SetExtendedListViewStyle(ListExStyle);
+
+    if (m_FolderSettings.ViewMode == FVM_TILE)
+        m_Tiles.Enter(m_ListView, m_pSFParent, KindOfFolder());
+    if (!IsDesktop() && m_pCommDlgBrowser.p == NULL)
+        m_Side.Start(m_hWnd, m_pSFParent, m_pidlParent, KindOfFolder());
 
     /*  UpdateShellSettings(); */
     return TRUE;
@@ -1014,6 +1035,7 @@ BOOL CDefView::InitList()
     Shell_GetImageLists(&big_icons, &small_icons);
     m_ListView.SetImageList(big_icons, LVSIL_NORMAL);
     m_ListView.SetImageList(small_icons, LVSIL_SMALL);
+    m_cxLargeIcons = ShellLargeIconSize;
 
     m_hMenuArrangeModes = CreateMenu();
 
@@ -1409,6 +1431,9 @@ int CDefView::LV_AddItem(PCUITEMID_CHILD pidl)
     if (_DoFolderViewCB(SFVM_ADDINGOBJECT, 0, (LPARAM)pidl) == S_FALSE)
         return -1;
 
+    if (m_szFind[0] && !PawFind_Matches(m_pSFParent, pidl, m_szFind))
+        return -1;
+
     lvItem.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM;
     lvItem.iItem = m_ListView.GetItemCount();             // add item to lists end
     lvItem.iSubItem = 0;
@@ -1427,6 +1452,7 @@ int CDefView::LV_AddItem(PCUITEMID_CHILD pidl)
 
 BOOLEAN CDefView::LV_DeleteItem(PCUITEMID_CHILD pidl)
 {
+    m_Tiles.Forget();
     int nIndex;
 
     TRACE("(%p)(pidl=%p)\n", this, pidl);
@@ -1444,6 +1470,7 @@ BOOLEAN CDefView::LV_DeleteItem(PCUITEMID_CHILD pidl)
 
 BOOLEAN CDefView::LV_RenameItem(PCUITEMID_CHILD pidlOld, PCUITEMID_CHILD pidlNew)
 {
+    m_Tiles.Forget();
     int nItem;
     LVITEMW lvItem;
 
@@ -1483,6 +1510,7 @@ BOOLEAN CDefView::LV_RenameItem(PCUITEMID_CHILD pidlOld, PCUITEMID_CHILD pidlNew
 
 BOOL CDefView::LV_UpdateItem(INT nItem, PCUITEMID_CHILD pidl)
 {
+    m_Tiles.Forget();
     BOOL bResult = FALSE;
     LVITEMW lvItem;
     if (nItem >= 0)
@@ -1520,6 +1548,7 @@ BOOL CDefView::LV_UpdateItem(PCUITEMID_CHILD pidl)
 
 void CDefView::LV_RefreshItem(INT iItem)
 {
+    m_Tiles.Forget();
     ASSERT(m_ListView);
 
     LVITEMW lvItem = { LVIF_IMAGE };
@@ -1532,6 +1561,7 @@ void CDefView::LV_RefreshItem(INT iItem)
 
 void CDefView::LV_RefreshItems()
 {
+    m_Tiles.Forget();
     ASSERT(m_ListView);
 
     for (INT iItem = -1;;)
@@ -1563,6 +1593,7 @@ INT CALLBACK CDefView::fill_list(LPVOID ptr, LPVOID arg)
 // - fills the list into the view
 HRESULT CDefView::FillList(BOOL IsRefreshCommand)
 {
+    m_Tiles.Forget();
     CComPtr<IEnumIDList> pEnumIDList;
     PITEMID_CHILD pidl;
     DWORD         dwFetched;
@@ -1777,7 +1808,13 @@ LRESULT CDefView::OnSysColorChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL
     UpdateListColors();
 
     /* Forward WM_SYSCOLORCHANGE to common controls */
-    return m_ListView.SendMessageW(uMsg, 0, 0);
+    LRESULT Result = m_ListView.SendMessageW(uMsg, 0, 0);
+
+    /* Tiles and side bar: the new colors can come after WM_THEMECHANGED */
+    m_Tiles.LookChanged();
+    LayoutList();
+    RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+    return Result;
 }
 
 LRESULT CDefView::OnGetShellBrowser(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
@@ -2473,10 +2510,7 @@ LRESULT CDefView::OnSize(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled
         return 0;
 
     /* Resize the ListView to fit our window */
-    if (m_Columns.On())
-        m_Columns.Layout();
-    else
-        ::MoveWindow(m_ListView, 0, 0, wWidth, wHeight, TRUE);
+    LayoutList();
 
     _DoFolderViewCB(SFVM_SIZE, 0, 0);
 
@@ -2725,6 +2759,8 @@ LRESULT CDefView::OnNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandl
             NMCUSTOMDRAW *draw = (NMCUSTOMDRAW *)lpnmh;
             if (lpnmh->hwndFrom != m_ListView)
                 return CDRF_DODEFAULT;
+            if (m_Tiles.On() && draw->dwDrawStage != CDDS_ITEMPOSTPAINT)
+                return m_Tiles.OnCustomDraw((NMLVCUSTOMDRAW *)draw, m_viewinfo_data.hbmBack != NULL, PawTag_Any());
             if (draw->dwDrawStage == CDDS_PREPAINT)
                 return PawTag_Any() ? CDRF_NOTIFYITEMDRAW : CDRF_DODEFAULT;
             if (draw->dwDrawStage == CDDS_ITEMPREPAINT)
@@ -3007,19 +3043,21 @@ LRESULT CDefView::OnChangeNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &
 
     // Translate child IDLs.
     // SHSimpleIDListFromPathW creates fake PIDLs (lacking some attributes)
+    // PawOS: only My Computer itself is a special folder here, not a drive in it. A new drive
+    // put a second My Computer on the desktop.
     HRESULT hr;
     PITEMID_CHILD child0 = NULL, child1 = NULL;
     CComHeapPtr<ITEMIDLIST_RELATIVE> pidl0Temp, pidl1Temp;
     if (lEvent != SHCNE_UPDATEIMAGE && lEvent < SHCNE_EXTENDED_EVENT)
     {
-        if (_ILIsSpecialFolder(Pidls[0]) || ILIsParentOrSpecialParent(m_pidlParent, Pidls[0]))
+        if ((_ILIsSpecialFolder(Pidls[0]) && _ILIsPidlSimple(Pidls[0])) || ILIsParentOrSpecialParent(m_pidlParent, Pidls[0]))
         {
             child0 = ILFindLastID(Pidls[0]);
             hr = SHGetRealIDL(m_pSFParent, child0, &pidl0Temp);
             if (SUCCEEDED(hr))
                 child0 = pidl0Temp;
         }
-        if (_ILIsSpecialFolder(Pidls[1]) || ILIsParentOrSpecialParent(m_pidlParent, Pidls[1]))
+        if ((_ILIsSpecialFolder(Pidls[1]) && _ILIsPidlSimple(Pidls[1])) || ILIsParentOrSpecialParent(m_pidlParent, Pidls[1]))
         {
             child1 = ILFindLastID(Pidls[1]);
             hr = SHGetRealIDL(m_pSFParent, child1, &pidl1Temp);
@@ -3122,6 +3160,24 @@ LRESULT CDefView::OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL 
         ListExBits |= SHELL_GetIconUnderlineFlags();
     }
     m_ListView.SetExtendedListViewStyle(ListExBits, ListExMask);
+
+    /* Everything on the screen got a new size? The icons follow. */
+    if (wParam == SPI_SETNONCLIENTMETRICS)
+    {
+        HIMAGELIST big_icons, small_icons;
+        INT cx = 0, cy = 0;
+
+        SIC_UpdateSize();
+        Shell_GetImageLists(&big_icons, &small_icons);
+        ImageList_GetIconSize(big_icons, &cx, &cy);
+        if (cx != m_cxLargeIcons)
+        {
+            m_cxLargeIcons = cx;
+            m_ListView.SetImageList(big_icons, LVSIL_NORMAL);
+            m_ListView.SetImageList(small_icons, LVSIL_SMALL);
+            m_ListView.InvalidateRect(NULL, TRUE);
+        }
+    }
 
     /* The room for each icon follows the size of the letters. Keep the icons in the
      * same places of the new grid, or the names would run into the icons below them. */
@@ -3752,6 +3808,8 @@ HRESULT STDMETHODCALLTYPE CDefView::SetCurrentViewMode(UINT ViewMode)
     if (ViewMode == FVM_PAWCOLUMNS && !MayHaveColumns())
         ViewMode = FVM_LIST;
     const BOOL bWasColumns = m_Columns.On(), bColumns = ViewMode == FVM_PAWCOLUMNS;
+    if (ViewMode != FVM_TILE)
+        m_Tiles.Leave();
 
     /* It's not redundant to check FVM_AUTO because it's a (UINT)-1 */
     if (((INT)ViewMode < FVM_FIRST || (INT)ViewMode > FVM_LAST) && ((INT)ViewMode != FVM_AUTO))
@@ -3764,6 +3822,7 @@ HRESULT STDMETHODCALLTYPE CDefView::SetCurrentViewMode(UINT ViewMode)
     switch (ViewMode)
     {
         case FVM_ICON:      dwStyle = LVS_ICON;      break;
+        case FVM_TILE:      dwStyle = LVS_ICON;      break;
         case FVM_SMALLICON: dwStyle = LVS_SMALLICON; break;
         case FVM_LIST:      dwStyle = LVS_LIST;      break;
         case FVM_DETAILS:   dwStyle = LVS_REPORT;    break;
@@ -3789,19 +3848,144 @@ HRESULT STDMETHODCALLTYPE CDefView::SetCurrentViewMode(UINT ViewMode)
     /* This will not necessarily be the actual mode set above.
        This mimics the behavior of Windows XP. */
     m_FolderSettings.ViewMode = ViewMode;
+    if (ViewMode == FVM_TILE && !m_Tiles.On())
+        m_Tiles.Enter(m_ListView, m_pSFParent, KindOfFolder());
     if (bColumns && !bWasColumns)
     {
         EnterColumns(NULL);
     }
     else if (bWasColumns && !bColumns)
     {
-        RECT rc;
-        GetClientRect(&rc);
-        ::MoveWindow(m_ListView, 0, 0, rc.right, rc.bottom, TRUE);
+        LayoutList();
         Invalidate();
     }
     CheckToolbar();
     return S_OK;
+}
+
+/***** PawOS: the side bar and the tiles, PawSide.cpp *****/
+
+PAWKIND CDefView::KindOfFolder()
+{
+    CComPtr<IPersist> persist;
+    CLSID clsid;
+    if (SUCCEEDED(m_pSFParent->QueryInterface(IID_PPV_ARG(IPersist, &persist))) &&
+        SUCCEEDED(persist->GetClassID(&clsid)))
+    {
+        if (IsEqualCLSID(clsid, CLSID_MyComputer))
+            return PAWKIND_COMPUTER;
+        if (IsEqualCLSID(clsid, CLSID_ControlPanel))
+            return PAWKIND_CONTROLS;
+        if (IsEqualCLSID(clsid, CLSID_RecycleBin))
+            return PAWKIND_BIN;
+        if (IsEqualCLSID(clsid, CLSID_ShellFSFolder) || IsEqualCLSID(clsid, CLSID_MyDocuments))
+            return PAWKIND_FILES;
+    }
+    return PAWKIND_OTHER;
+}
+
+/* The list takes what the side bar leaves over. No side bar beside the Folders bar, in columns and in small windows */
+void CDefView::LayoutList()
+{
+    RECT rc;
+    HWND hwndTree = NULL;
+    GetClientRect(&rc);
+    const BOOL bColumns = m_Columns.On();
+    INT cx = !bColumns && m_Side.m_hWnd && CPawSide::Wanted() ? m_Side.WidthIn(rc.right) : 0;
+    if (cx && m_pShellBrowser->GetControlWindow(FCW_TREE, &hwndTree) == S_OK && hwndTree)
+        cx = 0;
+    if (m_Side.m_hWnd)
+    {
+        const BOOL bWas = m_Side.IsWindowVisible();
+        m_Side.MoveWindow(0, 0, cx, rc.bottom, TRUE);
+        m_Side.ShowWindow(cx ? SW_SHOWNA : SW_HIDE);
+        if (cx && !bWas)
+            UpdateSide();
+        else if (cx)
+            m_Side.SendMessage(WM_THEMECHANGED);
+    }
+    if (bColumns)
+        m_Columns.Layout();
+    else
+        ::MoveWindow(m_ListView, cx, 0, max(0, rc.right - cx), rc.bottom, TRUE);
+}
+
+void CDefView::UpdateSide()
+{
+    if (!m_Side.m_hWnd || !(m_Side.GetStyle() & WS_VISIBLE))
+        return;
+    const UINT cSelected = m_ListView.GetSelectedCount();
+    SFGAOF att = 0;
+    if (cSelected && GetSelections())
+    {
+        att = SFGAO_CANCOPY | SFGAO_CANMOVE | SFGAO_CANDELETE | SFGAO_CANRENAME | SFGAO_FOLDER | SFGAO_STREAM;
+        if (cSelected > 42 || FAILED(m_pSFParent->GetAttributesOf(m_cidl, m_apidl, &att)))
+            att = cSelected > 42 ? SFGAO_CANCOPY | SFGAO_CANMOVE | SFGAO_CANDELETE : 0;
+    }
+    m_Side.Update(cSelected, cSelected == 1 ? _PidlByItem(m_ListView.GetNextItem(-1, LVNI_SELECTED)) : NULL, att);
+}
+
+LRESULT CDefView::OnPawSide(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+{
+    switch (wParam)
+    {
+        case PAWSIDE_COMMAND:
+            m_ListView.SetFocus();
+            SendMessage(WM_COMMAND, lParam, 0);
+            break;
+        case PAWSIDE_RUN:
+            PawSide_Run(m_hWnd, (INT)lParam);
+            break;
+        case PAWSIDE_GO:
+        {
+            CComHeapPtr<ITEMIDLIST> pidl((LPITEMIDLIST)lParam);
+            CComPtr<IShellBrowser> browser(m_pShellBrowser);
+            if (pidl && browser)
+                browser->BrowseObject(pidl, SBSP_ABSOLUTE | SBSP_SAMEBROWSER);
+            break;
+        }
+        case PAWSIDE_FIND:
+        {
+            WCHAR szText[80];
+            m_Side.FindText(szText, _countof(szText));
+            if (!lstrcmpiW(szText, m_szFind))
+                break;
+            StringCchCopyW(m_szFind, _countof(m_szFind), szText);
+            m_ListView.SetRedraw(FALSE);
+            m_Tiles.Forget();
+            m_ListView.DeleteAllItems();
+            FillList(TRUE);
+            UpdateStatusbar();
+            break;
+        }
+        case PAWSIDE_EMPTYBIN:
+            SHEmptyRecycleBinW(m_hWnd, NULL, 0);
+            break;
+        case PAWSIDE_RESTORE:
+        {
+            if (!m_ListView.GetItemCount())
+                break;
+            if (!m_ListView.GetSelectedCount())
+                m_ListView.SetItemState(-1, LVIS_SELECTED, LVIS_SELECTED);
+            CComPtr<IContextMenu> pCM;
+            if (SUCCEEDED(GetItemObject(SVGIO_SELECTION, IID_PPV_ARG(IContextMenu, &pCM))))
+                InvokeContextMenuCommand(pCM, "undelete", NULL, true);
+            break;
+        }
+    }
+    return 0;
+}
+
+LRESULT CDefView::OnThemeChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+{
+    /* A look may bring its own icons */
+    SIC_Reload();
+    UpdateListColors();
+    m_Tiles.LookChanged();
+    LayoutList();
+    RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+    bHandled = FALSE;
+    return 0;
 }
 
 /***** PawOS: folders side by side, PawColumns.cpp *****/
@@ -4806,8 +4990,10 @@ void CDefView::_HandleStatusBarResize(int nWidth)
         return;
     }
 
-    int nFileSizePartLength = 125;
-    const int nLocationPartLength = 150;
+    /* Written for 16 pixel icons */
+    const int nIcon = GetSystemMetrics(SM_CXSMICON);
+    int nFileSizePartLength = MulDiv(125, nIcon, 16);
+    const int nLocationPartLength = MulDiv(150, nIcon, 16);
     const int nRightPartsLength = nFileSizePartLength + nLocationPartLength;
     int nObjectsPartLength = nWidth - nRightPartsLength;
 

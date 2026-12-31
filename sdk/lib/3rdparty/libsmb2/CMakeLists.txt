@@ -13,6 +13,7 @@ list(APPEND SOURCE
     lib/aes.c
     lib/aes_reference.c
     lib/aes128ccm.c
+    lib/aes-fast.c
     lib/alloc.c
     lib/asn1-ber.c
     lib/compat.c

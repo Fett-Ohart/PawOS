@@ -45,8 +45,8 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_CPLNAME "Date/Time"
-    IDS_CPLDESCRIPTION "Changes date, time and time zone information."
+    IDS_CPLNAME "Date and Time"
+    IDS_CPLDESCRIPTION "Set the clock and your time zone."
     IDS_TIMEZONETEXT "Current time zone: %s"
     IDS_TIMEZONEINVALID "Invalid"
     IDS_TIMEZONEUNKNOWN "Unknown"

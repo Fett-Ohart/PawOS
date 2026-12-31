@@ -5106,8 +5106,8 @@ Return Value:
 
         if (NT_SUCCESS(status))
         {
-            if((RequestParameters.Parameters.DeviceIoControl.IoControlCode == IOCTL_STORAGE_CHECK_VERIFY) &&
-               (RequestParameters.Parameters.DeviceIoControl.OutputBufferLength))
+            // Both codes give the count, as classpnp does for disks
+            if (RequestParameters.Parameters.DeviceIoControl.OutputBufferLength >= sizeof(ULONG))
             {
                 PULONG outputBuffer = NULL;
                 status = WdfRequestRetrieveOutputBuffer(Request,

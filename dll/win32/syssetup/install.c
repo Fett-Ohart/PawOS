@@ -32,6 +32,7 @@
 
 #define NDEBUG
 #include <debug.h>
+#include <reactos/pawstrip.h>
 
 //DWORD WINAPI
 //CMP_WaitNoPendingInstallEvents(DWORD dwTimeout);
@@ -48,6 +49,51 @@ LiveTempFormatCallback(CALLBACKCOMMAND Command, ULONG Modifier, PVOID Argument)
     return TRUE;
 }
 
+static VOID
+SetLiveTempPath(PCWSTR TempPath)
+{
+    const DWORD Size = (wcslen(TempPath) + 1) * sizeof(WCHAR);
+    HKEY hKey;
+
+    SetEnvironmentVariableW(L"TEMP", TempPath);
+    SetEnvironmentVariableW(L"TMP", TempPath);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+                      0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(hKey, L"TEMP", 0, REG_SZ, (const BYTE*)TempPath, Size);
+        RegSetValueExW(hKey, L"TMP", 0, REG_SZ, (const BYTE*)TempPath, Size);
+        RegCloseKey(hKey);
+    }
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(hKey, L"TEMP", 0, REG_SZ, (const BYTE*)TempPath, Size);
+        RegSetValueExW(hKey, L"TMP", 0, REG_SZ, (const BYTE*)TempPath, Size);
+        RegCloseKey(hKey);
+    }
+}
+
+/* A PawOS stick with lots of room can hold the temporary files itself.
+ * Setups like Firefox's don't fit into the RAM disk. */
+static BOOL
+UseStickForLiveTemp(VOID)
+{
+    WCHAR TempPath[MAX_PATH];
+    ULARGE_INTEGER Free;
+
+    if (!GetEnvironmentVariableW(L"SystemDrive", TempPath, _countof(TempPath) - 8))
+        return FALSE;
+    wcscat(TempPath, L"\\");
+    if (!GetDiskFreeSpaceExW(TempPath, &Free, NULL, NULL) || Free.QuadPart < 2048ULL * 1024 * 1024)
+        return FALSE;
+    wcscat(TempPath, L"Temp");
+    if (!CreateDirectoryW(TempPath, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+        return FALSE;
+
+    SetLiveTempPath(TempPath);
+    return TRUE;
+}
+
 static BOOL
 CreateLiveTempRamDisk(VOID)
 {
@@ -59,7 +105,6 @@ CreateLiveTempRamDisk(VOID)
     IO_STATUS_BLOCK IoStatus;
     HANDLE hRamdisk;
     NTSTATUS Status;
-    HKEY hKey;
     DWORD Attempts;
     const WCHAR TempPath[] = L"R:\\Temp";
 
@@ -107,22 +152,7 @@ CreateLiveTempRamDisk(VOID)
     if (!CreateDirectoryW(TempPath, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
         return FALSE;
 
-    SetEnvironmentVariableW(L"TEMP", TempPath);
-    SetEnvironmentVariableW(L"TMP", TempPath);
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-                      L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
-                      0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
-    {
-        RegSetValueExW(hKey, L"TEMP", 0, REG_SZ, (const BYTE*)TempPath, sizeof(TempPath));
-        RegSetValueExW(hKey, L"TMP", 0, REG_SZ, (const BYTE*)TempPath, sizeof(TempPath));
-        RegCloseKey(hKey);
-    }
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
-    {
-        RegSetValueExW(hKey, L"TEMP", 0, REG_SZ, (const BYTE*)TempPath, sizeof(TempPath));
-        RegSetValueExW(hKey, L"TMP", 0, REG_SZ, (const BYTE*)TempPath, sizeof(TempPath));
-        RegCloseKey(hKey);
-    }
+    SetLiveTempPath(TempPath);
     DPRINT1("LiveCD temp RAM disk ready at R:\\Temp\n");
     return TRUE;
 }
@@ -280,6 +310,13 @@ CreateShortcut(
     LPWSTR lpFilePart;
     WCHAR szPath[MAX_PATH];
     WCHAR szWorkingDirBuf[MAX_PATH];
+
+    /* Not every build has every program. No shortcut to nowhere */
+    if (ExpandEnvironmentStringsW(pszCommand, szPath, ARRAYSIZE(szPath)) != 0 &&
+        !PathFileExistsW(szPath) && GetLastError() == ERROR_FILE_NOT_FOUND)
+    {
+        return TRUE;
+    }
 
     /* If no working directory is provided, try to compute a default one */
     if (pszWorkingDir == NULL || pszWorkingDir[0] == L'\0')
@@ -937,12 +974,8 @@ StatusMessageWindowProc(
                 HMODULE hBrand = LoadLibraryExW(L"rosbrand.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
                 if (hBrand)
                 {
-                    pDlgData->hLogoBitmap = LoadImageW(hBrand,
-                                                       MAKEINTRESOURCEW(IDB_BRAND_BANNER),
-                                                       IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
-                    pDlgData->hBarBitmap = LoadImageW(hBrand,
-                                                      MAKEINTRESOURCEW(IDB_BRAND_BANNERLINE),
-                                                      IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
+                    pDlgData->hLogoBitmap = PawPicture_Load(hBrand, IDB_BRAND_BANNER);
+                    pDlgData->hBarBitmap = PawPicture_Load(hBrand, IDB_BRAND_BANNERLINE);
                 }
 
                 if (pDlgData->hLogoBitmap && pDlgData->hBarBitmap)
@@ -977,7 +1010,7 @@ StatusMessageWindowProc(
                  * Default rotation bar image width is 413 (same as logo)
                  * We can divide 413 by 7 without remainder
                  */
-                pDlgData->BarCounter = (pDlgData->BarCounter + 7) % pDlgData->BarWidth;
+                pDlgData->BarCounter = (pDlgData->BarCounter + PawStrip_Scale(7)) % pDlgData->BarWidth;
                 InvalidateRect(pDlgData->hWndBarCtrl, NULL, FALSE);
                 UpdateWindow(pDlgData->hWndBarCtrl);
             }
@@ -1346,13 +1379,14 @@ static
 DWORD
 InstallLiveCD(VOID)
 {
+    HRESULT hrCoInit;
     BOOL bRes;
 
     PreprocessUnattend(FALSE);
     if (!CommonInstall(FALSE))
         goto error;
 
-    if (!CreateLiveTempRamDisk())
+    if (!UseStickForLiveTemp() && !CreateLiveTempRamDisk())
         DPRINT1("LiveCD is continuing without a writable temporary directory\n");
 
     /* Install the TCP/IP protocol driver */
@@ -1368,6 +1402,12 @@ InstallLiveCD(VOID)
         SetupStartService(L"Dhcp", FALSE);
         SetupStartService(L"Dnscache", FALSE);
     }
+
+    /* Some of the components register themselves through COM (quartz, qcap and
+     * qedit their DirectShow filters), see RegisterDlls() in wizard.c */
+    hrCoInit = CoInitialize(NULL);
+    if (FAILED(hrCoInit))
+        DPRINT1("CoInitialize failed with 0x%08lx\n", hrCoInit);
 
     /* Register components */
     _SEH2_TRY
@@ -1387,6 +1427,9 @@ InstallLiveCD(VOID)
         DPRINT1("Catching exception\n");
     }
     _SEH2_END;
+
+    if (SUCCEEDED(hrCoInit))
+        CoUninitialize();
 
     /* It was registered just now, too late to start by itself: without it the clock is never set */
     SetupStartService(L"W32Time", FALSE);
@@ -1931,6 +1974,30 @@ done:
 }
 
 
+/* Setup was interrupted before: is the file it left there a whole hive, or was that cut off too? */
+static
+BOOL
+IsWholeHive(
+    _In_ PCWSTR FileName)
+{
+    HANDLE hFile;
+    DWORD Header[11], dwRead = 0, dwSize;
+
+    hFile = CreateFileW(FileName, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    dwSize = GetFileSize(hFile, NULL);
+    if (!ReadFile(hFile, Header, sizeof(Header), &dwRead, NULL))
+        dwRead = 0;
+    CloseHandle(hFile);
+
+    /* "regf", both counters the same, and all of its data there */
+    return (dwRead == sizeof(Header) && dwSize != INVALID_FILE_SIZE && dwSize > 4096 &&
+            Header[0] == 0x66676572 && Header[1] == Header[2] &&
+            Header[10] != 0 && Header[10] <= dwSize - 4096);
+}
+
 static
 DWORD
 SaveDefaultUserHive(VOID)
@@ -1974,6 +2041,9 @@ SaveDefaultUserHive(VOID)
         wcscpy(szBackupHive, szDefaultUserHive);
         wcscpy(&szBackupHive[wcslen(szBackupHive) - 4], L".bak");
 
+        /* With only the backup privilege on, opening the file to rename it is refused */
+        pSetupEnablePrivilege(SE_BACKUP_NAME, FALSE);
+
         /* Back up the existing default user hive by renaming it, replacing any possible existing old backup */
         if (!MoveFileExW(szDefaultUserHive,
                          szBackupHive,
@@ -1982,9 +2052,16 @@ SaveDefaultUserHive(VOID)
             dwError = GetLastError();
             DPRINT1("Failed to create a default-user hive backup '%S', MoveFileExW failed (Error %lu)\n",
                     szBackupHive, dwError);
+            LogItem(NULL, L"SaveDefaultUserHive: MoveFileExW failed (Error %lu)", dwError);
+
+            /* Without this Setup would stop here at every start from now on */
+            if (IsWholeHive(szDefaultUserHive))
+                dwError = ERROR_SUCCESS;
         }
         else
         {
+            pSetupEnablePrivilege(SE_BACKUP_NAME, TRUE);
+
             /* The backup has been done, retry saving the Default hive */
             dwError = RegSaveKeyExW(hUserKey,
                                     szDefaultUserHive,

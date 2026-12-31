@@ -27,6 +27,7 @@
 
 #define NDEBUG
 #include <debug.h>
+#include <reactos/pawstrip.h>
 
 typedef struct _REGISTRATIONDATA
 {
@@ -2008,12 +2009,70 @@ static struct ThemeInfo
     { MAKEINTRESOURCE(IDB_MIZU), IDS_MIZU, L"themes\\mizu\\mizu.msstyles"},
 };
 
+/* One look in the list. The chosen one gets a ring instead of a veil over its picture */
+static VOID
+DrawThemeItem(HWND hListView, HDC hdc, INT iItem)
+{
+    HIMAGELIST himl = ListView_GetImageList(hListView, LVSIL_NORMAL);
+    BOOL bChosen = !!(ListView_GetItemState(hListView, iItem, LVIS_SELECTED) & LVIS_SELECTED);
+    COLORREF crText = GetSysColor(bChosen ? COLOR_HOTLIGHT : COLOR_BTNTEXT);
+    WCHAR Name[100] = L"";
+    RECT rcIcon, rcLabel;
+    INT cx = 0, cy = 0, i;
+
+    rcIcon.left = LVIR_ICON;
+    rcLabel.left = LVIR_LABEL;
+    if (!SendMessageW(hListView, LVM_GETITEMRECT, iItem, (LPARAM)&rcIcon) ||
+        !SendMessageW(hListView, LVM_GETITEMRECT, iItem, (LPARAM)&rcLabel))
+        return;
+
+    ImageList_GetIconSize(himl, &cx, &cy);
+    rcIcon.left += (rcIcon.right - rcIcon.left - cx) / 2;
+    rcIcon.right = rcIcon.left + cx;
+    rcIcon.top = rcIcon.bottom - cy;
+    ImageList_Draw(himl, iItem, hdc, rcIcon.left, rcIcon.top, ILD_NORMAL);
+    if (bChosen)
+    {
+        HBRUSH hBrush = CreateSolidBrush(crText);
+
+        for (i = 0; i < 3; i++)
+        {
+            FrameRect(hdc, &rcIcon, hBrush);
+            InflateRect(&rcIcon, -1, -1);
+        }
+        DeleteObject(hBrush);
+    }
+
+    ListView_GetItemText(hListView, iItem, 0, Name, _countof(Name));
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, crText);
+    DrawTextW(hdc, Name, -1, &rcLabel, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_NOCLIP);
+}
+
+/* The wallpapers of the looks are JPEG files. The part that reads them is only
+ * registered with all the others, after this page, so that is done here already */
+static VOID
+RegisterPictureReader(VOID)
+{
+    HRESULT (WINAPI *pDllRegisterServer)(VOID);
+    HMODULE hModule = LoadLibraryW(L"windowscodecs.dll");
+
+    if (!hModule)
+        return;
+
+    pDllRegisterServer = (PVOID)GetProcAddress(hModule, "DllRegisterServer");
+    if (pDllRegisterServer)
+        pDllRegisterServer();
+    FreeLibrary(hModule);
+}
+
 static INT_PTR CALLBACK
 ThemePageDlgProc(HWND hwndDlg,
                     UINT uMsg,
                     WPARAM wParam,
                     LPARAM lParam)
 {
+    static BOOL bChooseOnly = FALSE;
     PSETUPDATA SetupData;
     LPNMLISTVIEW pnmv;
 
@@ -2028,6 +2087,7 @@ ThemePageDlgProc(HWND hwndDlg,
             HIMAGELIST himl;
             DWORD n;
             LVITEM lvi = {0};
+            RECT rcList;
 
             /* Save pointer to the global setup data */
             SetupData = (PSETUPDATA)((LPPROPSHEETPAGE)lParam)->lParam;
@@ -2036,14 +2096,14 @@ ThemePageDlgProc(HWND hwndDlg,
             hListView = GetDlgItem(hwndDlg, IDC_THEMEPICKER);
 
             /* Common */
-            himl = ImageList_Create(180, 163, ILC_COLOR32 | ILC_MASK, ARRAYSIZE(Themes), 1);
+            himl = ImageList_Create(110, 69, ILC_COLOR32 | ILC_MASK, ARRAYSIZE(Themes), 1);
             lvi.mask = LVIF_TEXT | LVIF_IMAGE |LVIF_STATE;
 
             for (n = 0; n < ARRAYSIZE(Themes); ++n)
             {
                 WCHAR DisplayName[100] = {0};
                 /* Load the bitmap */
-                HANDLE image = LoadImageW(hDllInstance, Themes[n].PreviewBitmap, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+                HANDLE image = PawPicture_LoadSize(hDllInstance, Themes[n].PreviewBitmap, PawStrip_Scale(180), PawStrip_Scale(163));
                 ImageList_AddMasked(himl, image, RGB(255,0,255));
 
                 /* Load the string */
@@ -2062,18 +2122,49 @@ ThemePageDlgProc(HWND hwndDlg,
             /* Transparent background */
             ListView_SetBkColor(hListView, CLR_NONE);
             ListView_SetTextBkColor(hListView, CLR_NONE);
-            /* Reduce the size between the items */
-            ListView_SetIconSpacing(hListView, 190, 173);
+            /* Four in a row */
+            GetClientRect(hListView, &rcList);
+            ListView_SetIconSpacing(hListView,
+                                    (rcList.right - GetSystemMetrics(SM_CXVSCROLL)) / 4,
+                                    69 + 28);
+
+            RegisterPictureReader();
+
+            /* The first one is in use already. Whoever just clicks Next keeps it */
+            bChooseOnly = TRUE;
+            ListView_SetItemState(hListView, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            bChooseOnly = FALSE;
             break;
         }
 
         case WM_NOTIFY:
             switch (((LPNMHDR)lParam)->code)
             {
+                case NM_CUSTOMDRAW:
+                {
+                    LPNMLVCUSTOMDRAW pcd = (LPNMLVCUSTOMDRAW)lParam;
+                    LONG_PTR Result = CDRF_DODEFAULT;
+
+                    if (pcd->nmcd.hdr.idFrom != IDC_THEMEPICKER)
+                        break;
+                    if (pcd->nmcd.dwDrawStage == CDDS_PREPAINT)
+                    {
+                        Result = CDRF_NOTIFYITEMDRAW;
+                    }
+                    else if (pcd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT)
+                    {
+                        DrawThemeItem(pcd->nmcd.hdr.hwndFrom, pcd->nmcd.hdc, (INT)pcd->nmcd.dwItemSpec);
+                        Result = CDRF_SKIPDEFAULT;
+                    }
+                    SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, Result);
+                    return TRUE;
+                }
+
                 //case LVN_ITEMCHANGING:
                 case LVN_ITEMCHANGED:
                     pnmv = (LPNMLISTVIEW)lParam;
-                    if ((pnmv->uChanged & LVIF_STATE) && (pnmv->uNewState & LVIS_SELECTED))
+                    if (!bChooseOnly && (pnmv->uChanged & LVIF_STATE) &&
+                        (pnmv->uNewState & LVIS_SELECTED) && !(pnmv->uOldState & LVIS_SELECTED))
                     {
                         int iTheme = pnmv->iItem;
                         DPRINT1("Selected theme: %u\n", Themes[iTheme].DisplayName);
@@ -2088,6 +2179,9 @@ ThemePageDlgProc(HWND hwndDlg,
                         {
                             EnableVisualTheme(hwndDlg, Themes[iTheme].ThemeFile);
                         }
+
+                        /* Show it right away: the wallpaper, and all of this window */
+                        RedrawWindow(NULL, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
                     }
                     break;
                 case PSN_SETACTIVE:
@@ -2549,9 +2643,9 @@ ProcessPageDlgProc(HWND hwndDlg,
             SetWindowLongPtr(hwndDlg, DWLP_USER, (DWORD_PTR)SetupData);
             ShowDlgItem(hwndDlg, IDC_TASKTEXT5, SW_HIDE);
             ShowDlgItem(hwndDlg, IDC_CHECK5, SW_HIDE);
-            s_hCheckIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_CHECKICON), IMAGE_ICON, 16, 16, 0);
-            s_hArrowIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_ARROWICON), IMAGE_ICON, 16, 16, 0);
-            s_hCrossIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_CROSSICON), IMAGE_ICON, 16, 16, 0);
+            s_hCheckIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_CHECKICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+            s_hArrowIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_ARROWICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+            s_hCrossIcon = LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDI_CROSSICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
             s_hNormalFont = (HFONT)SendDlgItemMessage(hwndDlg, IDC_TASKTEXT1, WM_GETFONT, 0, 0);
             break;
         }

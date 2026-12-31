@@ -5,6 +5,7 @@ list(APPEND INF_FILES
     bda.inf
     bth.inf
     c_image.inf
+    camera.inf
     display.inf
     fdc.inf
     flpydisk.inf
@@ -21,6 +22,7 @@ list(APPEND INF_FILES
     ndisuio.inf
     NET_NIC.inf
     nettcpip.inf
+    phone.inf
     ports.inf
     scsi.inf
     shortcuts.inf

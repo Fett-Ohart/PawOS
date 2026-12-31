@@ -803,13 +803,23 @@ ZoomWnd_OnDraw(
 
     if (g_pImage == NULL)
     {
-        WCHAR szText[128];
-        LoadStringW(g_hInstance, IDS_NOPREVIEW, szText, _countof(szText));
+        WCHAR szText[512];
+        RECT rcText;
+        PCWSTR pszExt = g_pCurrentFile ? PathFindExtensionW(g_pCurrentFile->FileName) : L"";
+        BOOL bHeic = !_wcsicmp(pszExt, L".heic") || !_wcsicmp(pszExt, L".heif");
+
+        /* An iPhone picture isn't broken, so say what helps */
+        if (!bHeic || !LoadStringW(g_hInstance, IDS_NOHEIC, szText, _countof(szText)))
+            LoadStringW(g_hInstance, IDS_NOPREVIEW, szText, _countof(szText));
 
         SelectObject(hdcMem, GetStockFont(DEFAULT_GUI_FONT));
         OffsetRect(&rcClient, -prcPaint->left, -prcPaint->top);
-        DrawTextW(hdcMem, szText, -1, &rcClient, DT_SINGLELINE | DT_CENTER | DT_VCENTER |
-                                                 DT_NOPREFIX);
+        InflateRect(&rcClient, -8, 0);
+        rcText = rcClient;
+        DrawTextW(hdcMem, szText, -1, &rcText, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+        OffsetRect(&rcText, (rcClient.left + rcClient.right - rcText.right - rcText.left) / 2,
+                   max(0, (rcClient.bottom - rcClient.top - (rcText.bottom - rcText.top)) / 2));
+        DrawTextW(hdcMem, szText, -1, &rcText, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
     }
     else
     {
@@ -1874,19 +1884,22 @@ ImageView_FullscreenA(HWND hwnd, HINSTANCE hInst, LPCSTR path, int nShow)
 VOID WINAPI
 ImageView_PrintTo(HWND hwnd, HINSTANCE hInst, LPCWSTR path, int nShow)
 {
-    DPRINT("ImageView_PrintTo() not implemented\n");
+    PrintFromCommandLine(hwnd, path);
 }
 
 VOID WINAPI
 ImageView_PrintToA(HWND hwnd, HINSTANCE hInst, LPCSTR path, int nShow)
 {
-    DPRINT("ImageView_PrintToA() not implemented\n");
+    WCHAR szPath[MAX_PATH * 2];
+
+    if (MultiByteToWideChar(CP_ACP, 0, path, -1, szPath, _countof(szPath)))
+        PrintFromCommandLine(hwnd, szPath);
 }
 
 VOID WINAPI
 ImageView_PrintToW(HWND hwnd, HINSTANCE hInst, LPCWSTR path, int nShow)
 {
-    DPRINT("ImageView_PrintToW() not implemented\n");
+    PrintFromCommandLine(hwnd, path);
 }
 
 BOOL WINAPI

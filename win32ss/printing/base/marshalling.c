@@ -105,6 +105,85 @@ MarshallDownStructuresArray(PVOID pStructuresArray, DWORD cElements, const MARSH
     return TRUE;
 }
 
+#ifndef _WIN64
+/** Whether we are a 32-bit program on a 64-bit system, whose spooler sends us its 64-bit structures. */
+static BOOL
+_IsSpooler64Bit(VOID)
+{
+    static LONG lState = -1;
+    BOOL bWow64;
+
+    if (lState < 0)
+        lState = (IsWow64Process(GetCurrentProcess(), &bWow64) && bWow64);
+
+    return lState;
+}
+
+/**
+ * Turns marshalled 64-bit structures into 32-bit ones, in place, and makes their offsets absolute.
+ * pInfo lists all fields in their order, so the 64-bit layout follows from it: pointers take 8 bytes.
+ */
+static BOOL
+_MarshallUpFrom64Bit(DWORD cbSize, PBYTE pArray, DWORD cElements, const MARSHALLING_INFO* pInfo, DWORD cbStructureSize)
+{
+    const MARSHALLING_INFO* p;
+    DWORD cbAlign, cbField, cbMaxAlign = 1, cbSource = 0, i;
+    PBYTE pDest, pSource;
+
+    for (p = pInfo; p->dwOffset != MAXDWORD; p++)
+    {
+        cbAlign = p->bAdjustAddress ? sizeof(ULONG64) : p->cbPerElementSize;
+        cbField = p->bAdjustAddress ? sizeof(ULONG64) : p->cbSize;
+        cbSource = ((cbSource + cbAlign - 1) & ~(cbAlign - 1)) + cbField;
+        cbMaxAlign = max(cbMaxAlign, cbAlign);
+    }
+    cbSource = (cbSource + cbMaxAlign - 1) & ~(cbMaxAlign - 1);
+
+    // Each field moves towards the beginning, so nothing is overwritten before it was read.
+    for (i = 0; i < cElements; i++)
+    {
+        PBYTE pElement = pArray + i * cbSource;
+
+        pSource = pElement;
+        pDest = pArray + i * cbStructureSize;
+        cbField = 0;
+
+        for (p = pInfo; p->dwOffset != MAXDWORD; p++)
+        {
+            cbAlign = p->bAdjustAddress ? sizeof(ULONG64) : p->cbPerElementSize;
+            cbField = (cbField + cbAlign - 1) & ~(cbAlign - 1);
+            pSource = pElement + cbField;
+
+            if (p->bAdjustAddress)
+            {
+                ULONG64 ullOffset;
+                DWORD dwAddress = 0;
+
+                CopyMemory(&ullOffset, pSource, sizeof(ullOffset));
+                if (ullOffset)
+                {
+                    if (cbSize <= ullOffset)
+                    {
+                        SetLastError(ERROR_INVALID_DATA);
+                        return FALSE;
+                    }
+                    dwAddress = (DWORD)pElement + (DWORD)ullOffset;
+                }
+                CopyMemory(pDest + p->dwOffset, &dwAddress, sizeof(dwAddress));
+                cbField += sizeof(ULONG64);
+            }
+            else
+            {
+                MoveMemory(pDest + p->dwOffset, pSource, p->cbSize);
+                cbField += p->cbSize;
+            }
+        }
+    }
+
+    return TRUE;
+}
+#endif
+
 /**
  * @name MarshallUpStructure
  *
@@ -142,6 +221,11 @@ MarshallUpStructure(DWORD cbSize, PVOID pStructure, const MARSHALLING_INFO* pInf
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
+
+#ifndef _WIN64
+    if (_IsSpooler64Bit())
+        return _MarshallUpFrom64Bit(cbSize, pStructure, 1, pInfo, cbStructureSize);
+#endif
 
     // Loop until we reach an element with offset set to MAXDWORD.
     while (pInfo->dwOffset != MAXDWORD)
@@ -202,6 +286,19 @@ BOOL WINAPI
 MarshallUpStructuresArray(DWORD cbSize, PVOID pStructuresArray, DWORD cElements, const MARSHALLING_INFO* pInfo, DWORD cbStructureSize, BOOL bSomeBoolean)
 {
     PBYTE pCurrentElement = pStructuresArray;
+
+#ifndef _WIN64
+    if (_IsSpooler64Bit())
+    {
+        if (!pStructuresArray || !pInfo)
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+
+        return _MarshallUpFrom64Bit(cbSize, pStructuresArray, cElements, pInfo, cbStructureSize);
+    }
+#endif
 
     // Call MarshallUpStructure on all array elements given by cElements of cbStructureSize.
     while (cElements--)

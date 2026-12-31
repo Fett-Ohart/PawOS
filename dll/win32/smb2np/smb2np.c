@@ -1,571 +1,790 @@
 /*
- * SMB2/3 Network Provider for ReactOS, backed by libsmb2 in usermode.
- * Implements the mpr.dll NP contract (NPAddConnection3 etc.) so that
- * `net use Z: \\host\share` can route through libsmb2 without touching
- * the kernel SMB redirector.
+ * PROJECT:     PawOS network files, network provider
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     "Microsoft Windows Network" for Explorer, "net use" and others
+ *
+ * mpr.dll calls this for drive letters on other computers and for the list of
+ * computers. The work is done by the service smb2d, see pawshares.h. Nothing
+ * is kept here: a network drive is a link in the system's list of drives, so
+ * every program sees the same ones.
  */
-
 #define WIN32_NO_STATUS
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <windows.h>
+#include <windef.h>
+#include <winbase.h>
+#include <winreg.h>
+#include <winsvc.h>
+#include <winuser.h>
 #include <winnetwk.h>
 #include <npapi.h>
-#include <lmcons.h>
+#include <wincred.h>
+#include <strsafe.h>
+#include <reactos/pawshares.h>
+#include "resource.h"
 
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+static const WCHAR Provider[] = L"Microsoft Windows Network";
+static const WCHAR Prefix[] = L"\\Device\\smb2rdr\\;";
+static HINSTANCE Instance;
 
-#include <smb2/smb2.h>
-#include <smb2/libsmb2.h>
+typedef struct {
+    WCHAR Server[256];
+    WCHAR Share[256];           /* may be empty */
+    WCHAR Rest[MAX_PATH];       /* \path, may be empty */
+} REMOTE;
 
-#include <wine/debug.h>
-WINE_DEFAULT_DEBUG_CHANNEL(smb2np);
+/* ---- helpers ---- */
 
-#define WNNC_NET_SMB2 WNNC_NET_LANMAN
-
-#define SMB2NP_MAX_CONNECTIONS 32
-
-typedef struct _SMB2NP_CONN {
-    BOOL                 in_use;
-    WCHAR                local_name[8];          /* "Z:" or empty */
-    WCHAR                remote_name[MAX_PATH];  /* "\\\\host\\share" */
-    WCHAR                user_name[UNLEN + 1];
-    struct smb2_context *smb2;
-} SMB2NP_CONN;
-
-static SMB2NP_CONN      g_conns[SMB2NP_MAX_CONNECTIONS];
-static CRITICAL_SECTION g_lock;
-static BOOL             g_wsa_started;
-static LONG             g_smb2d_start_attempted;
-
-/* ---------- small helpers ---------- */
-
-static char *
-wide_to_utf8(LPCWSTR w)
+static DWORD
+Ask(PAWSHARES_ASK *Question, PAWSHARES_ANSWER *Answer, DWORD Size)
 {
-    int n;
-    char *s;
+    DWORD Done, Error, Try;
 
-    if (!w) return NULL;
-    n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
-    if (n <= 0) return NULL;
-    s = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n);
-    if (!s) return NULL;
-    WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL);
-    return s;
+    for (Try = 0; ; Try++)
+    {
+        if (CallNamedPipeW(PAWSHARES_PIPE, Question, sizeof(*Question), Answer,
+                           Size, &Done, PAWSHARES_WAIT))
+            return Done >= FIELD_OFFSET(PAWSHARES_ANSWER, Names)
+                   ? Answer->Error : ERROR_BAD_NET_RESP;
+        Error = GetLastError();
+        /* The PC just started? The service comes up in a moment. Nothing to
+         * let go of if it isn't there, and on shutting down it's gone for good:
+         * whoever waits for it then waits for ever. */
+        if (Error != ERROR_FILE_NOT_FOUND || Try == 10 ||
+            Question->Ask == PAW_ASK_DISCONNECT)
+            break;
+        if (Try == 0)
+        {
+            SC_HANDLE Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+            SC_HANDLE Service = Manager ? OpenServiceW(Manager,
+                PAWSHARES_SERVICE, SERVICE_START) : NULL;
+            if (Service)
+            {
+                StartServiceW(Service, 0, NULL);
+                CloseServiceHandle(Service);
+            }
+            if (Manager)
+                CloseServiceHandle(Manager);
+        }
+        Sleep(300);
+    }
+    return Error == ERROR_FILE_NOT_FOUND ? WN_NO_NETWORK : Error;
 }
 
-static void
-utf8_free(char *s)
-{
-    if (s) HeapFree(GetProcessHeap(), 0, s);
-}
-
-/*
- * Parse "\\\\host\\share[\\path]" (UNC) into host/share/path components.
- * All outputs are heap-allocated UTF-8; caller utf8_free()s them.
- * path may come back NULL (no trailing component).
- */
+/* \\server[\share[\path]] */
 static BOOL
-parse_unc(LPCWSTR remote, char **host, char **share, char **path)
+Split(PCWSTR Name, REMOTE *Remote)
 {
-    char *u;
-    char *p, *q;
+    PCWSTR p, q;
 
-    *host = *share = *path = NULL;
-
-    u = wide_to_utf8(remote);
-    if (!u) return FALSE;
-
-    /* Expect \\host\share[\path] */
-    if (u[0] != '\\' || u[1] != '\\') {
-        utf8_free(u);
+    ZeroMemory(Remote, sizeof(*Remote));
+    if (!Name || Name[0] != L'\\' || Name[1] != L'\\')
         return FALSE;
-    }
-    p = u + 2;
-    q = strchr(p, '\\');
-    if (!q) {
-        utf8_free(u);
+    p = Name + 2;
+    q = p + wcscspn(p, L"\\");
+    if (q == p || q - p >= ARRAYSIZE(Remote->Server))
         return FALSE;
-    }
-    *q = '\0';
-    *host = _strdup(p);
+    CopyMemory(Remote->Server, p, (q - p) * sizeof(WCHAR));
+    if (!*q || !q[1])
+        return TRUE;
     p = q + 1;
-
-    q = strchr(p, '\\');
-    if (q) {
-        *q = '\0';
-        *share = _strdup(p);
-        *path  = _strdup(q + 1);
-    } else {
-        *share = _strdup(p);
-        *path  = NULL;
-    }
-    utf8_free(u);
-    return (*host && *share);
+    q = p + wcscspn(p, L"\\");
+    if (q == p || q - p >= ARRAYSIZE(Remote->Share))
+        return FALSE;
+    CopyMemory(Remote->Share, p, (q - p) * sizeof(WCHAR));
+    if (*q && q[1])
+        StringCchCopyW(Remote->Rest, ARRAYSIZE(Remote->Rest), q);
+    return TRUE;
 }
 
-static SMB2NP_CONN *
-find_conn_by_local(LPCWSTR local)
+static BOOL
+IsDrive(PCWSTR Name)
 {
-    int i;
-    if (!local || !local[0]) return NULL;
-    for (i = 0; i < SMB2NP_MAX_CONNECTIONS; i++) {
-        if (g_conns[i].in_use &&
-            _wcsicmp(g_conns[i].local_name, local) == 0)
-            return &g_conns[i];
-    }
-    return NULL;
+    return Name && ((Name[0] >= L'A' && Name[0] <= L'Z') ||
+                    (Name[0] >= L'a' && Name[0] <= L'z')) &&
+           Name[1] == L':' && !Name[2];
 }
 
-static SMB2NP_CONN *
-alloc_conn(void)
+/* Where a drive letter leads: \\server\share, if it's one of ours */
+static BOOL
+DriveTarget(WCHAR Letter, PWSTR Target, DWORD Count)
 {
-    int i;
-    for (i = 0; i < SMB2NP_MAX_CONNECTIONS; i++) {
-        if (!g_conns[i].in_use) {
-            memset(&g_conns[i], 0, sizeof(g_conns[i]));
-            g_conns[i].in_use = TRUE;
-            return &g_conns[i];
+    WCHAR Device[3] = { Letter, L':', 0 }, Link[1024];
+    PCWSTR p;
+
+    if (!QueryDosDeviceW(Device, Link, ARRAYSIZE(Link)) ||
+        _wcsnicmp(Link, Prefix, ARRAYSIZE(Prefix) - 1))
+        return FALSE;
+    p = wcschr(Link + ARRAYSIZE(Prefix) - 1, L'\\');
+    return p && SUCCEEDED(StringCchPrintfW(Target, Count, L"\\%s", p));
+}
+
+static BOOL
+Remembered(PCWSTR Drive, PCWSTR Remote)
+{
+    WCHAR Key[] = L"Network\\?", Path[1024];
+    DWORD Size = sizeof(Path), Type;
+    BOOL Same = FALSE;
+    HKEY User, Network;
+
+    Key[8] = Drive[0];
+    if (RegOpenCurrentUser(KEY_READ, &User))
+        return FALSE;
+    if (!RegOpenKeyExW(User, Key, 0, KEY_READ, &Network))
+    {
+        Same = !RegQueryValueExW(Network, L"RemotePath", NULL, &Type,
+                                 (LPBYTE)Path, &Size) && Type == REG_SZ &&
+               !lstrcmpiW(Path, Remote);
+        RegCloseKey(Network);
+    }
+    RegCloseKey(User);
+    return Same;
+}
+
+static BOOL
+NeedsPassword(DWORD Error)
+{
+    switch (Error)
+    {
+        case ERROR_ACCESS_DENIED:
+        case ERROR_LOGON_FAILURE:
+        case ERROR_INVALID_PASSWORD:
+        case ERROR_BAD_USERNAME:
+        case ERROR_ACCOUNT_RESTRICTION:
+        case ERROR_ACCOUNT_DISABLED:
+        case ERROR_PASSWORD_EXPIRED:
+        case ERROR_NO_SUCH_USER:
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* ---- connecting ---- */
+
+/* XP's own window for name and password. TRUE: try again. */
+static BOOL
+Prompt(HWND Owner, const REMOTE *Remote, PAWSHARES_ASK *Question, BOOL Again)
+{
+    typedef DWORD (WINAPI *PROMPT)(PCREDUI_INFOW, PCWSTR, PVOID, DWORD, PWSTR,
+                                   ULONG, PWSTR, ULONG, PBOOL, DWORD);
+    CREDUI_INFOW Info = { sizeof(Info) };
+    WCHAR Text[400], Format[200], Caption[300];
+    HMODULE Module = LoadLibraryW(L"credui.dll");
+    PROMPT Show = Module ? (PROMPT)GetProcAddress(Module,
+                                    "CredUIPromptForCredentialsW") : NULL;
+    BOOL Save = TRUE, Ok = FALSE;
+
+    if (Show)
+    {
+        LoadStringW(Instance, IDS_CONNECT_TO, Format, ARRAYSIZE(Format));
+        StringCchPrintfW(Caption, ARRAYSIZE(Caption), Format, Remote->Server);
+        LoadStringW(Instance, Again ? IDS_WRONG_PASSWORD : IDS_ASK_PASSWORD,
+                    Format, ARRAYSIZE(Format));
+        StringCchPrintfW(Text, ARRAYSIZE(Text), Format, Remote->Server);
+        Info.hwndParent = Owner;
+        Info.pszCaptionText = Caption;
+        Info.pszMessageText = Text;
+        Question->Password[0] = 0;
+        Ok = Show(&Info, Remote->Server, NULL, 0, Question->User,
+                  ARRAYSIZE(Question->User), Question->Password,
+                  ARRAYSIZE(Question->Password), &Save,
+                  CREDUI_FLAGS_ALWAYS_SHOW_UI | CREDUI_FLAGS_DO_NOT_PERSIST |
+                  CREDUI_FLAGS_GENERIC_CREDENTIALS |
+                  CREDUI_FLAGS_SHOW_SAVE_CHECK_BOX) == NO_ERROR;
+        Question->Flags = PAW_LOGIN | (Save ? PAW_REMEMBER : 0);
+    }
+    if (Module)
+        FreeLibrary(Module);
+    return Ok;
+}
+
+static DWORD
+Link(PCWSTR Drive, const REMOTE *Remote)
+{
+    WCHAR Target[1024], Letter[3] = { Drive[0], L':', 0 };
+
+    CharUpperW(Letter);
+    if (FAILED(StringCchPrintfW(Target, ARRAYSIZE(Target), L"%s%s\\%s\\%s%s",
+                                Prefix, Letter, Remote->Server, Remote->Share,
+                                Remote->Rest)))
+        return WN_BAD_NETNAME;
+    if (!DefineDosDeviceW(DDD_RAW_TARGET_PATH, Letter, Target))
+        return GetLastError();
+    return WN_SUCCESS;
+}
+
+DWORD WINAPI
+NPAddConnection3(HWND Owner, LPNETRESOURCEW Resource, LPWSTR Password,
+                 LPWSTR User, DWORD Flags)
+{
+    PAWSHARES_ASK Question;
+    PAWSHARES_ANSWER Answer;
+    WCHAR Now[1024];
+    REMOTE Remote;
+    DWORD Error, Try;
+
+    if (!Resource || !Resource->lpRemoteName)
+        return WN_BAD_POINTER;
+    if (Resource->dwType != RESOURCETYPE_DISK &&
+        Resource->dwType != RESOURCETYPE_ANY)
+        return WN_BAD_DEV_TYPE;
+    if (!Split(Resource->lpRemoteName, &Remote))
+        return WN_BAD_NETNAME;
+    if (Resource->lpLocalName && Resource->lpLocalName[0])
+    {
+        if (!IsDrive(Resource->lpLocalName))
+            return WN_BAD_LOCALNAME;
+        if (!Remote.Share[0])
+            return WN_BAD_NETNAME;
+        if (QueryDosDeviceW(Resource->lpLocalName, Now, ARRAYSIZE(Now)))
+            return WN_ALREADY_CONNECTED;
+        /* A drive from last time: put the letter back without knocking, so
+         * that nobody waits at the start for a server that is off. It is
+         * looked for when somebody opens the drive. */
+        if (!User && !Password && !(Flags & CONNECT_INTERACTIVE) &&
+            Remembered(Resource->lpLocalName, Resource->lpRemoteName))
+            return Link(Resource->lpLocalName, &Remote);
+    }
+
+    ZeroMemory(&Question, sizeof(Question));
+    Question.Ask = PAW_ASK_CONNECT;
+    lstrcpyW(Question.Server, Remote.Server);
+    lstrcpyW(Question.Share, Remote.Share);
+    if ((User && User[0]) || (Password && Password[0]))
+    {
+        Question.Flags = PAW_LOGIN;
+        if (Flags & (CONNECT_UPDATE_PROFILE | CONNECT_CMD_SAVECRED))
+            Question.Flags |= PAW_REMEMBER;
+        if (User)
+            StringCchCopyW(Question.User, ARRAYSIZE(Question.User), User);
+        if (Password)
+            StringCchCopyW(Question.Password, ARRAYSIZE(Question.Password),
+                           Password);
+    }
+    if ((Flags & (CONNECT_INTERACTIVE | CONNECT_PROMPT)) ==
+        (CONNECT_INTERACTIVE | CONNECT_PROMPT) &&
+        !Prompt(Owner, &Remote, &Question, FALSE))
+        return WN_CANCEL;
+
+    for (Try = 0; ; Try++)
+    {
+        Error = Ask(&Question, &Answer, sizeof(Answer));
+        if (!(Flags & CONNECT_INTERACTIVE) || !NeedsPassword(Error) || Try == 5)
+            break;
+        if (!Prompt(Owner, &Remote, &Question,
+                    (Question.Flags & PAW_LOGIN) != 0))
+        {
+            Error = WN_CANCEL;
+            break;
         }
     }
-    return NULL;
-}
-
-static void
-free_conn(SMB2NP_CONN *c)
-{
-    if (c->smb2) {
-        smb2_disconnect_share(c->smb2);
-        smb2_destroy_context(c->smb2);
-        c->smb2 = NULL;
-    }
-    c->in_use = FALSE;
-}
-
-static void
-ensure_wsa(void)
-{
-    WSADATA wsa;
-    if (!g_wsa_started) {
-        if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0)
-            g_wsa_started = TRUE;
-    }
-}
-
-static void
-ensure_smb2d_started(void)
-{
-    SC_HANDLE scm, svc;
-    SERVICE_STATUS_PROCESS ssp;
-    DWORD bytes;
-
-    if (InterlockedCompareExchange(&g_smb2d_start_attempted, 1, 0) != 0)
-        return;
-
-    scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
-    if (!scm)
-        return;
-
-    svc = OpenServiceW(scm, L"smb2d", SERVICE_QUERY_STATUS | SERVICE_START);
-    if (!svc) {
-        CloseServiceHandle(scm);
-        return;
-    }
-
-    if (QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, (LPBYTE)&ssp,
-                             sizeof(ssp), &bytes) &&
-        ssp.dwCurrentState != SERVICE_RUNNING &&
-        ssp.dwCurrentState != SERVICE_START_PENDING)
-    {
-        StartServiceW(svc, 0, NULL);
-    }
-
-    CloseServiceHandle(svc);
-    CloseServiceHandle(scm);
-}
-
-/* ---------- NP exports ---------- */
-
-DWORD WINAPI
-NPGetCaps(DWORD nIndex)
-{
-    switch (nIndex) {
-        case WNNC_SPEC_VERSION:    return WNNC_SPEC_VERSION51;
-        case WNNC_NET_TYPE:        return WNNC_NET_SMB2;
-        case WNNC_DRIVER_VERSION:  return 1;
-        case WNNC_USER:            return WNNC_USR_GETUSER;
-        case WNNC_CONNECTION:
-            return WNNC_CON_ADDCONNECTION
-                 | WNNC_CON_ADDCONNECTION3
-                 | WNNC_CON_CANCELCONNECTION
-                 | WNNC_CON_GETCONNECTIONS;
-        case WNNC_DIALOG:
-            return WNNC_DLG_GETRESOURCEINFORMATION;
-        case WNNC_ENUMERATION:     return WNNC_ENUM_GLOBAL;
-        case WNNC_START:           return 1;
-        default:                   return 0;
-    }
+    SecureZeroMemory(&Question, sizeof(Question));
+    if (Error == WN_SUCCESS && Resource->lpLocalName &&
+        Resource->lpLocalName[0])
+        Error = Link(Resource->lpLocalName, &Remote);
+    return Error;
 }
 
 DWORD WINAPI
-NPAddConnection3(HWND hwndOwner,
-                 LPNETRESOURCEW lpNetResource,
-                 LPWSTR lpPassword,
-                 LPWSTR lpUserName,
-                 DWORD dwFlags)
+NPAddConnection(LPNETRESOURCEW Resource, LPWSTR Password, LPWSTR User)
 {
-    SMB2NP_CONN *c;
-    struct smb2_context *smb2;
-    char *host = NULL, *share = NULL, *path = NULL;
-    char *u_user = NULL, *u_pass = NULL;
-    DWORD rc = WN_SUCCESS;
+    return NPAddConnection3(NULL, Resource, Password, User, 0);
+}
 
-    (void)hwndOwner; (void)dwFlags;
+DWORD WINAPI
+NPCancelConnection(LPWSTR Name, BOOL Force)
+{
+    WCHAR Target[1024], Raw[1024], Other[1024], Letter;
+    PAWSHARES_ASK Question;
+    PAWSHARES_ANSWER Answer;
+    REMOTE Remote;
+    DWORD Error;
+    BOOL Used = FALSE;
 
-    if (!lpNetResource || !lpNetResource->lpRemoteName)
+    if (!Name)
         return WN_BAD_POINTER;
-
-    if (lpNetResource->dwType != RESOURCETYPE_DISK &&
-        lpNetResource->dwType != RESOURCETYPE_ANY)
-        return WN_BAD_VALUE;
-
-    TRACE("remote=%s local=%s\n",
-          debugstr_w(lpNetResource->lpRemoteName),
-          debugstr_w(lpNetResource->lpLocalName));
-
-    if (!parse_unc(lpNetResource->lpRemoteName, &host, &share, &path))
-        return WN_BAD_NETNAME;
-
-    ensure_smb2d_started();
-    ensure_wsa();
-
-    smb2 = smb2_init_context();
-    if (!smb2) { rc = WN_OUT_OF_MEMORY; goto out; }
-
-    if (lpUserName && lpUserName[0]) {
-        u_user = wide_to_utf8(lpUserName);
-        if (u_user) smb2_set_user(smb2, u_user);
+    if (IsDrive(Name))
+    {
+        if (!DriveTarget(Name[0], Target, ARRAYSIZE(Target)))
+            return WN_NOT_CONNECTED;
     }
-    if (lpPassword && lpPassword[0]) {
-        u_pass = wide_to_utf8(lpPassword);
-        if (u_pass) smb2_set_password(smb2, u_pass);
+    else
+    {
+        StringCchCopyW(Target, ARRAYSIZE(Target), Name);
     }
+    if (!Split(Target, &Remote) || !Remote.Share[0])
+        return WN_NOT_CONNECTED;
 
-    smb2_set_security_mode(smb2, SMB2_NEGOTIATE_SIGNING_ENABLED);
-
-    if (smb2_connect_share(smb2, host, share, u_user) != 0) {
-        WARN("smb2_connect_share(%s,%s) failed: %s\n",
-             host, share, smb2_get_error(smb2));
-        smb2_destroy_context(smb2);
-        rc = WN_BAD_NETNAME;
-        goto out;
+    /* Another letter may lead to the same place */
+    for (Letter = L'A'; Letter <= L'Z'; Letter++)
+    {
+        REMOTE Second;
+        if (IsDrive(Name) && Letter == (Name[0] & ~0x20))
+            continue;
+        if (DriveTarget(Letter, Other, ARRAYSIZE(Other)) &&
+            Split(Other, &Second) &&
+            !lstrcmpiW(Second.Server, Remote.Server) &&
+            !lstrcmpiW(Second.Share, Remote.Share))
+            Used = TRUE;
     }
-
-    EnterCriticalSection(&g_lock);
-    c = alloc_conn();
-    if (!c) {
-        LeaveCriticalSection(&g_lock);
-        smb2_disconnect_share(smb2);
-        smb2_destroy_context(smb2);
-        rc = WN_OUT_OF_MEMORY;
-        goto out;
+    if (!Used)
+    {
+        ZeroMemory(&Question, sizeof(Question));
+        Question.Ask = PAW_ASK_DISCONNECT;
+        Question.Flags = Force ? PAW_FORCE : 0;
+        lstrcpyW(Question.Server, Remote.Server);
+        lstrcpyW(Question.Share, Remote.Share);
+        Error = Ask(&Question, &Answer, sizeof(Answer));
+        if (Error == ERROR_OPEN_FILES)
+            return WN_OPEN_FILES;
     }
-    c->smb2 = smb2;
-    if (lpNetResource->lpLocalName && lpNetResource->lpLocalName[0]) {
-        lstrcpynW(c->local_name, lpNetResource->lpLocalName,
-                  sizeof(c->local_name) / sizeof(WCHAR));
+    if (IsDrive(Name))
+    {
+        if (!QueryDosDeviceW(Name, Raw, ARRAYSIZE(Raw)) ||
+            !DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_RAW_TARGET_PATH |
+                              DDD_EXACT_MATCH_ON_REMOVE, Name, Raw))
+            return GetLastError();
     }
-    lstrcpynW(c->remote_name, lpNetResource->lpRemoteName,
-              sizeof(c->remote_name) / sizeof(WCHAR));
-    if (lpUserName) {
-        lstrcpynW(c->user_name, lpUserName,
-                  sizeof(c->user_name) / sizeof(WCHAR));
-    }
-    LeaveCriticalSection(&g_lock);
-
-out:
-    utf8_free(host); utf8_free(share); utf8_free(path);
-    utf8_free(u_user); utf8_free(u_pass);
-    return rc;
+    return WN_SUCCESS;
 }
 
 DWORD WINAPI
-NPAddConnection(LPNETRESOURCEW lpNetResource,
-                LPWSTR lpPassword,
-                LPWSTR lpUserName)
+NPGetConnection(LPWSTR Local, LPWSTR Remote, LPDWORD Count)
 {
-    return NPAddConnection3(NULL, lpNetResource, lpPassword, lpUserName, 0);
+    WCHAR Target[1024];
+    DWORD Needed;
+
+    if (!Local || !Count)
+        return WN_BAD_POINTER;
+    if (!IsDrive(Local) || !DriveTarget(Local[0], Target, ARRAYSIZE(Target)))
+        return WN_NOT_CONNECTED;
+    Needed = lstrlenW(Target) + 1;
+    if (*Count < Needed)
+    {
+        *Count = Needed;
+        return WN_MORE_DATA;
+    }
+    lstrcpyW(Remote, Target);
+    *Count = Needed;
+    return WN_SUCCESS;
 }
 
 DWORD WINAPI
-NPCancelConnection(LPWSTR lpName, BOOL fForce)
+NPGetUser(LPWSTR Name, LPWSTR User, LPDWORD Count)
 {
-    SMB2NP_CONN *c;
-    (void)fForce;
+    WCHAR Target[1024];
+    PAWSHARES_ASK Question;
+    union
+    {
+        PAWSHARES_ANSWER Answer;
+        BYTE Bytes[sizeof(PAWSHARES_ANSWER)];
+    } u;
+    REMOTE Remote;
+    DWORD Error, Needed;
 
-    if (!lpName) return WN_BAD_POINTER;
+    if (!Count)
+        return WN_BAD_POINTER;
+    if (!Name || !Name[0])
+        return WN_NOT_CONNECTED;
+    if (IsDrive(Name))
+    {
+        if (!DriveTarget(Name[0], Target, ARRAYSIZE(Target)))
+            return WN_NOT_CONNECTED;
+    }
+    else
+    {
+        StringCchCopyW(Target, ARRAYSIZE(Target), Name);
+    }
+    if (!Split(Target, &Remote))
+        return WN_NOT_CONNECTED;
+    ZeroMemory(&Question, sizeof(Question));
+    Question.Ask = PAW_ASK_USER;
+    lstrcpyW(Question.Server, Remote.Server);
+    Error = Ask(&Question, &u.Answer, sizeof(u));
+    if (Error)
+        return Error;
+    if (!u.Answer.Count)
+        lstrcpyW(u.Answer.Names[0].Name, L"Guest");
+    Needed = lstrlenW(u.Answer.Names[0].Name) + 1;
+    if (*Count < Needed)
+    {
+        *Count = Needed;
+        return WN_MORE_DATA;
+    }
+    lstrcpyW(User, u.Answer.Names[0].Name);
+    *Count = Needed;
+    return WN_SUCCESS;
+}
 
-    EnterCriticalSection(&g_lock);
-    c = find_conn_by_local(lpName);
-    if (!c) {
-        /* try remote-name match */
-        int i;
-        for (i = 0; i < SMB2NP_MAX_CONNECTIONS; i++) {
-            if (g_conns[i].in_use &&
-                _wcsicmp(g_conns[i].remote_name, lpName) == 0) {
-                c = &g_conns[i];
+/* ---- lists ---- */
+
+typedef struct {
+    DWORD Kind;                 /* RESOURCEDISPLAYTYPE_..., 0: our drives */
+    DWORD Next;
+    WCHAR Server[256];
+    PAWSHARES_ANSWER *Answer;
+} LIST;
+
+DWORD WINAPI
+NPOpenEnum(DWORD Scope, DWORD Type, DWORD Usage, LPNETRESOURCEW Resource,
+           LPHANDLE Handle)
+{
+    DWORD Size = FIELD_OFFSET(PAWSHARES_ANSWER, Names[PAWSHARES_MAX]), Error;
+    PAWSHARES_ASK Question;
+    REMOTE Remote;
+    LIST *List;
+
+    UNREFERENCED_PARAMETER(Usage);
+    if (!Handle)
+        return WN_BAD_POINTER;
+    *Handle = NULL;
+    if (Type != RESOURCETYPE_ANY && !(Type & RESOURCETYPE_DISK))
+        return WN_NOT_SUPPORTED;
+    if (Scope != RESOURCE_CONNECTED && Scope != RESOURCE_GLOBALNET &&
+        Scope != RESOURCE_CONTEXT)
+        return WN_NOT_SUPPORTED;
+    List = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*List));
+    if (!List)
+        return WN_OUT_OF_MEMORY;
+    if (Scope != RESOURCE_CONNECTED)
+    {
+        ZeroMemory(&Question, sizeof(Question));
+        if (Resource && Resource->lpRemoteName &&
+            lstrcmpiW(Resource->lpRemoteName, Provider))
+        {
+            if (!Split(Resource->lpRemoteName, &Remote) || Remote.Share[0])
+            {
+                HeapFree(GetProcessHeap(), 0, List);
+                return WN_NOT_CONTAINER;
+            }
+            List->Kind = RESOURCEDISPLAYTYPE_SHARE;
+            lstrcpyW(List->Server, Remote.Server);
+            Question.Ask = PAW_ASK_SHARES;
+            lstrcpyW(Question.Server, Remote.Server);
+        }
+        else
+        {
+            List->Kind = RESOURCEDISPLAYTYPE_SERVER;
+            Question.Ask = PAW_ASK_SERVERS;
+        }
+        List->Answer = HeapAlloc(GetProcessHeap(), 0, Size);
+        Error = List->Answer ? Ask(&Question, List->Answer, Size)
+                             : WN_OUT_OF_MEMORY;
+        if (Error)
+        {
+            HeapFree(GetProcessHeap(), 0, List->Answer);
+            HeapFree(GetProcessHeap(), 0, List);
+            return Error;
+        }
+    }
+    *Handle = List;
+    return WN_SUCCESS;
+}
+
+/* Entries grow from the front of the buffer, their texts from its end */
+static BOOL
+Put(LPNETRESOURCEW Entry, PWSTR *Tail, PCWSTR Text, LPWSTR *Where)
+{
+    DWORD Count = lstrlenW(Text) + 1;
+
+    if ((PBYTE)(*Tail - Count) < (PBYTE)(Entry + 1))
+        return FALSE;
+    *Tail -= Count;
+    lstrcpyW(*Tail, Text);
+    *Where = *Tail;
+    return TRUE;
+}
+
+DWORD WINAPI
+NPEnumResource(HANDLE Handle, LPDWORD Count, LPVOID Buffer, LPDWORD Size)
+{
+    LPNETRESOURCEW Entry = Buffer;
+    LIST *List = Handle;
+    DWORD Got = 0;
+    PWSTR Tail;
+
+    if (!List || !Count || !Buffer || !Size)
+        return WN_BAD_POINTER;
+    Tail = (PWSTR)((PBYTE)Buffer + (*Size & ~1));
+    while (Got < *Count)
+    {
+        WCHAR Name[1100], Drive[3] = L"?:";
+        PCWSTR About = L"";
+        PWSTR Before = Tail;
+        BOOL Fits;
+
+        if (!List->Kind)
+        {
+            if (List->Next >= 26)
                 break;
+            Drive[0] = (WCHAR)(L'A' + List->Next);
+            if (!DriveTarget(Drive[0], Name, ARRAYSIZE(Name)))
+            {
+                List->Next++;
+                continue;
             }
         }
-    }
-    if (!c) {
-        LeaveCriticalSection(&g_lock);
-        return WN_NOT_CONNECTED;
-    }
-    free_conn(c);
-    LeaveCriticalSection(&g_lock);
-    return WN_SUCCESS;
-}
+        else
+        {
+            if (List->Next >= List->Answer->Count)
+                break;
+            About = List->Answer->Names[List->Next].About;
+            if (List->Kind == RESOURCEDISPLAYTYPE_SERVER)
+                StringCchPrintfW(Name, ARRAYSIZE(Name), L"\\\\%s",
+                                 List->Answer->Names[List->Next].Name);
+            else
+                StringCchPrintfW(Name, ARRAYSIZE(Name), L"\\\\%s\\%s",
+                                 List->Server,
+                                 List->Answer->Names[List->Next].Name);
+        }
 
-DWORD WINAPI
-NPGetConnection(LPWSTR lpLocalName,
-                LPVOID lpRemoteName,
-                LPDWORD lpBufferSize)
-{
-    SMB2NP_CONN *c;
-    DWORD needed;
-
-    if (!lpLocalName || !lpBufferSize) return WN_BAD_POINTER;
-
-    EnterCriticalSection(&g_lock);
-    c = find_conn_by_local(lpLocalName);
-    if (!c) {
-        LeaveCriticalSection(&g_lock);
-        return WN_NOT_CONNECTED;
-    }
-    needed = (lstrlenW(c->remote_name) + 1) * sizeof(WCHAR);
-    if (*lpBufferSize < needed) {
-        *lpBufferSize = needed;
-        LeaveCriticalSection(&g_lock);
-        return WN_MORE_DATA;
-    }
-    memcpy(lpRemoteName, c->remote_name, needed);
-    *lpBufferSize = needed;
-    LeaveCriticalSection(&g_lock);
-    return WN_SUCCESS;
-}
-
-DWORD WINAPI
-NPGetUser(LPWSTR lpName,
-          LPVOID lpUserName,
-          LPDWORD lpBufferSize)
-{
-    SMB2NP_CONN *c;
-    DWORD needed;
-    LPCWSTR src = NULL;
-
-    if (!lpBufferSize) return WN_BAD_POINTER;
-
-    EnterCriticalSection(&g_lock);
-    if (lpName && lpName[0]) {
-        c = find_conn_by_local(lpName);
-        if (c && c->user_name[0]) src = c->user_name;
-    }
-    if (!src) {
-        LeaveCriticalSection(&g_lock);
-        return WN_NOT_CONNECTED;
-    }
-    needed = (lstrlenW(src) + 1) * sizeof(WCHAR);
-    if (*lpBufferSize < needed) {
-        *lpBufferSize = needed;
-        LeaveCriticalSection(&g_lock);
-        return WN_MORE_DATA;
-    }
-    memcpy(lpUserName, src, needed);
-    *lpBufferSize = needed;
-    LeaveCriticalSection(&g_lock);
-    return WN_SUCCESS;
-}
-
-/* ---------- enumeration (Phase-2 scope: active connections only) ---------- */
-
-typedef struct _SMB2NP_ENUM {
-    DWORD scope;
-    DWORD type;
-    DWORD index;
-} SMB2NP_ENUM;
-
-DWORD WINAPI
-NPOpenEnum(DWORD dwScope,
-           DWORD dwType,
-           DWORD dwUsage,
-           LPNETRESOURCEW lpNetResource,
-           LPHANDLE lphEnum)
-{
-    SMB2NP_ENUM *e;
-    (void)dwUsage; (void)lpNetResource;
-
-    if (!lphEnum) return WN_BAD_POINTER;
-    if (dwScope != RESOURCE_CONNECTED && dwScope != RESOURCE_GLOBALNET)
-        return WN_NOT_SUPPORTED;
-
-    e = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*e));
-    if (!e) return WN_OUT_OF_MEMORY;
-    e->scope = dwScope;
-    e->type  = dwType;
-    *lphEnum = (HANDLE)e;
-    return WN_SUCCESS;
-}
-
-DWORD WINAPI
-NPEnumResource(HANDLE hEnum,
-               LPDWORD lpcCount,
-               LPVOID lpBuffer,
-               LPDWORD lpBufferSize)
-{
-    SMB2NP_ENUM *e = (SMB2NP_ENUM *)hEnum;
-    NETRESOURCEW *nr = (NETRESOURCEW *)lpBuffer;
-    char *string_tail;
-    DWORD want_count, got = 0;
-    DWORD nr_size;
-
-    if (!e || !lpcCount || !lpBufferSize) return WN_BAD_POINTER;
-    if (e->scope != RESOURCE_CONNECTED) return WN_NO_MORE_ENTRIES;
-
-    want_count = *lpcCount;
-    nr_size    = *lpBufferSize;
-    string_tail = (char *)lpBuffer + want_count * sizeof(NETRESOURCEW);
-
-    EnterCriticalSection(&g_lock);
-    while (got < want_count && e->index < SMB2NP_MAX_CONNECTIONS) {
-        SMB2NP_CONN *c = &g_conns[e->index++];
-        DWORD rlen, llen;
-
-        if (!c->in_use) continue;
-
-        rlen = (lstrlenW(c->remote_name) + 1) * sizeof(WCHAR);
-        llen = (lstrlenW(c->local_name)  + 1) * sizeof(WCHAR);
-
-        if ((DWORD)((char *)string_tail - (char *)lpBuffer) + rlen + llen
-            > nr_size) {
-            if (got == 0) {
-                *lpBufferSize = (got + 1) * sizeof(NETRESOURCEW)
-                              + rlen + llen;
-                LeaveCriticalSection(&g_lock);
+        Fits = (PBYTE)(Entry + 1) <= (PBYTE)Tail;
+        if (Fits)
+        {
+            ZeroMemory(Entry, sizeof(*Entry));
+            Entry->dwScope = List->Kind ? RESOURCE_GLOBALNET
+                                        : RESOURCE_CONNECTED;
+            Entry->dwType = RESOURCETYPE_DISK;
+            Entry->dwDisplayType = RESOURCEDISPLAYTYPE_SHARE;
+            Entry->dwUsage = RESOURCEUSAGE_CONNECTABLE;
+            if (List->Kind == RESOURCEDISPLAYTYPE_SERVER)
+            {
+                Entry->dwType = RESOURCETYPE_ANY;
+                Entry->dwDisplayType = RESOURCEDISPLAYTYPE_SERVER;
+                Entry->dwUsage = RESOURCEUSAGE_CONTAINER;
+            }
+            Fits = Put(Entry, &Tail, Name, &Entry->lpRemoteName) &&
+                   Put(Entry, &Tail, Provider, &Entry->lpProvider) &&
+                   Put(Entry, &Tail, About, &Entry->lpComment) &&
+                   (List->Kind || Put(Entry, &Tail, Drive,
+                                      &Entry->lpLocalName));
+        }
+        if (!Fits)
+        {
+            Tail = Before;
+            if (!Got)
+            {
+                *Size = sizeof(*Entry) + (lstrlenW(Name) + lstrlenW(About) +
+                        ARRAYSIZE(Provider) + 8) * sizeof(WCHAR);
                 return WN_MORE_DATA;
             }
             break;
         }
-
-        memset(&nr[got], 0, sizeof(nr[got]));
-        nr[got].dwScope       = RESOURCE_CONNECTED;
-        nr[got].dwType        = RESOURCETYPE_DISK;
-        nr[got].dwDisplayType = RESOURCEDISPLAYTYPE_SHARE;
-        nr[got].dwUsage       = RESOURCEUSAGE_CONNECTABLE;
-        if (c->local_name[0]) {
-            memcpy(string_tail, c->local_name, llen);
-            nr[got].lpLocalName = (LPWSTR)string_tail;
-            string_tail += llen;
-        }
-        memcpy(string_tail, c->remote_name, rlen);
-        nr[got].lpRemoteName = (LPWSTR)string_tail;
-        string_tail += rlen;
-        got++;
+        Entry++;
+        Got++;
+        List->Next++;
     }
-    LeaveCriticalSection(&g_lock);
-
-    *lpcCount = got;
-    return got == 0 ? WN_NO_MORE_ENTRIES : WN_SUCCESS;
+    *Count = Got;
+    return Got ? WN_SUCCESS : WN_NO_MORE_ENTRIES;
 }
 
 DWORD WINAPI
-NPCloseEnum(HANDLE hEnum)
+NPCloseEnum(HANDLE Handle)
 {
-    if (hEnum) HeapFree(GetProcessHeap(), 0, hEnum);
+    LIST *List = Handle;
+
+    if (!List)
+        return WN_BAD_HANDLE;
+    if (List->Answer)
+        HeapFree(GetProcessHeap(), 0, List->Answer);
+    HeapFree(GetProcessHeap(), 0, List);
     return WN_SUCCESS;
 }
 
-/* ---------- unsupported leaf entry points ---------- */
+/* ---- questions about a name ---- */
 
 DWORD WINAPI
-NPGetResourceInformation(LPNETRESOURCEW lpNetResource,
-                         LPVOID lpBuffer,
-                         LPDWORD lpBufferSize,
-                         LPWSTR *lplpSystem)
+NPGetResourceInformation(LPNETRESOURCEW Resource, LPVOID Buffer, LPDWORD Size,
+                         LPWSTR *System)
 {
-    NETRESOURCEW *nr;
-    DWORD remoteLen, needed;
-    char *host = NULL, *share = NULL, *path = NULL;
-    LPWSTR remoteName;
-    WCHAR *tail;
+    LPNETRESOURCEW Entry = Buffer;
+    PAWSHARES_ASK Question;
+    PAWSHARES_ANSWER Answer;
+    WCHAR Name[600];
+    REMOTE Remote;
+    DWORD Error, Needed;
+    PWSTR Tail;
 
-    if (!lpNetResource || !lpNetResource->lpRemoteName || !lpBufferSize)
+    if (!Resource || !Resource->lpRemoteName || !Size)
         return WN_BAD_POINTER;
-
-    remoteLen = (lstrlenW(lpNetResource->lpRemoteName) + 1) * sizeof(WCHAR);
-    remoteName = HeapAlloc(GetProcessHeap(), 0, remoteLen);
-    if (!remoteName)
-        return WN_OUT_OF_MEMORY;
-
-    CopyMemory(remoteName, lpNetResource->lpRemoteName, remoteLen);
-
-    if (!parse_unc(remoteName, &host, &share, &path)) {
-        HeapFree(GetProcessHeap(), 0, remoteName);
+    if (!Split(Resource->lpRemoteName, &Remote))
         return WN_BAD_NETNAME;
-    }
 
-    ensure_smb2d_started();
+    ZeroMemory(&Question, sizeof(Question));
+    Question.Ask = PAW_ASK_CONNECT;
+    lstrcpyW(Question.Server, Remote.Server);
+    lstrcpyW(Question.Share, Remote.Share);
+    Error = Ask(&Question, &Answer, sizeof(Answer));
+    if (Error && !NeedsPassword(Error))
+        return Error == ERROR_BAD_NETPATH ? WN_BAD_NETNAME : Error;
 
-    needed = sizeof(NETRESOURCEW) + remoteLen;
-    if (!lpBuffer || *lpBufferSize < needed) {
-        *lpBufferSize = needed;
-        HeapFree(GetProcessHeap(), 0, remoteName);
-        utf8_free(host); utf8_free(share); utf8_free(path);
+    StringCchPrintfW(Name, ARRAYSIZE(Name), Remote.Share[0] ? L"\\\\%s\\%s"
+                                                             : L"\\\\%s",
+                     Remote.Server, Remote.Share);
+    Needed = sizeof(*Entry) + (lstrlenW(Name) + lstrlenW(Remote.Rest) +
+                               ARRAYSIZE(Provider) + 8) * sizeof(WCHAR);
+    if (!Buffer || *Size < Needed)
+    {
+        *Size = Needed;
         return WN_MORE_DATA;
     }
-
-    ZeroMemory(lpBuffer, needed);
-    nr = (NETRESOURCEW *)lpBuffer;
-    tail = (WCHAR *)((BYTE *)lpBuffer + sizeof(NETRESOURCEW));
-    CopyMemory(tail, remoteName, remoteLen);
-
-    nr->dwScope = RESOURCE_GLOBALNET;
-    nr->dwType = RESOURCETYPE_DISK;
-    nr->dwDisplayType = RESOURCEDISPLAYTYPE_SHARE;
-    nr->dwUsage = RESOURCEUSAGE_CONNECTABLE;
-    nr->lpRemoteName = tail;
-
-    if (lplpSystem)
-        *lplpSystem = NULL;
-
-    *lpBufferSize = needed;
-    HeapFree(GetProcessHeap(), 0, remoteName);
-    utf8_free(host); utf8_free(share); utf8_free(path);
+    ZeroMemory(Entry, sizeof(*Entry));
+    Tail = (PWSTR)((PBYTE)Buffer + (*Size & ~1));
+    Entry->dwScope = RESOURCE_GLOBALNET;
+    if (Remote.Share[0])
+    {
+        Entry->dwType = RESOURCETYPE_DISK;
+        Entry->dwDisplayType = RESOURCEDISPLAYTYPE_SHARE;
+        Entry->dwUsage = RESOURCEUSAGE_CONNECTABLE;
+    }
+    else
+    {
+        Entry->dwType = RESOURCETYPE_ANY;
+        Entry->dwDisplayType = RESOURCEDISPLAYTYPE_SERVER;
+        Entry->dwUsage = RESOURCEUSAGE_CONTAINER;
+    }
+    Put(Entry, &Tail, Name, &Entry->lpRemoteName);
+    Put(Entry, &Tail, Provider, &Entry->lpProvider);
+    if (System)
+    {
+        *System = NULL;
+        if (Remote.Rest[0])
+            Put(Entry, &Tail, Remote.Rest, System);
+    }
     return WN_SUCCESS;
 }
 
 DWORD WINAPI
-NPGetResourceParent(LPNETRESOURCEW lpNetResource,
-                    LPVOID lpBuffer,
-                    LPDWORD lpBufferSize)
+NPGetResourceParent(LPNETRESOURCEW Resource, LPVOID Buffer, LPDWORD Size)
 {
-    return WN_NOT_SUPPORTED;
+    LPNETRESOURCEW Entry = Buffer;
+    WCHAR Name[300];
+    REMOTE Remote;
+    DWORD Needed;
+    PWSTR Tail;
+
+    if (!Resource || !Resource->lpRemoteName || !Size)
+        return WN_BAD_POINTER;
+    if (!Split(Resource->lpRemoteName, &Remote))
+        return WN_BAD_NETNAME;
+    if (Remote.Share[0])
+        StringCchPrintfW(Name, ARRAYSIZE(Name), L"\\\\%s", Remote.Server);
+    else
+        lstrcpyW(Name, Provider);
+    Needed = sizeof(*Entry) + (lstrlenW(Name) + ARRAYSIZE(Provider) + 4) *
+             sizeof(WCHAR);
+    if (!Buffer || *Size < Needed)
+    {
+        *Size = Needed;
+        return WN_MORE_DATA;
+    }
+    ZeroMemory(Entry, sizeof(*Entry));
+    Tail = (PWSTR)((PBYTE)Buffer + (*Size & ~1));
+    Entry->dwScope = RESOURCE_GLOBALNET;
+    Entry->dwType = RESOURCETYPE_ANY;
+    Entry->dwDisplayType = Remote.Share[0] ? RESOURCEDISPLAYTYPE_SERVER
+                                           : RESOURCEDISPLAYTYPE_NETWORK;
+    Entry->dwUsage = RESOURCEUSAGE_CONTAINER;
+    Put(Entry, &Tail, Name, &Entry->lpRemoteName);
+    Put(Entry, &Tail, Provider, &Entry->lpProvider);
+    return WN_SUCCESS;
+}
+
+/* Z:\Films -> \\nas\family\Films */
+DWORD WINAPI
+NPGetUniversalName(LPCWSTR Local, DWORD Level, LPVOID Buffer, LPDWORD Size)
+{
+    WCHAR Target[1024];
+    DWORD Full, Needed, Struct;
+    PWSTR Text;
+
+    if (!Local || !Size)
+        return WN_BAD_POINTER;
+    if (Level != UNIVERSAL_NAME_INFO_LEVEL && Level != REMOTE_NAME_INFO_LEVEL)
+        return WN_BAD_LEVEL;
+    if (!Local[0] || Local[1] != L':')
+        return WN_BAD_LOCALNAME;
+    if (!DriveTarget(Local[0], Target, ARRAYSIZE(Target)))
+        return WN_NOT_CONNECTED;
+    Local += 2;
+    Full = lstrlenW(Target) + lstrlenW(Local) + 1;
+    Struct = Level == UNIVERSAL_NAME_INFO_LEVEL
+             ? sizeof(UNIVERSAL_NAME_INFOW) : sizeof(REMOTE_NAME_INFOW);
+    Needed = Struct + Full * sizeof(WCHAR);
+    if (Level == REMOTE_NAME_INFO_LEVEL)
+        Needed += Full * sizeof(WCHAR) + sizeof(WCHAR);
+    if (!Buffer || *Size < Needed)
+    {
+        *Size = Needed;
+        return WN_MORE_DATA;
+    }
+    Text = (PWSTR)((PBYTE)Buffer + Struct);
+    lstrcpyW(Text, Target);
+    lstrcatW(Text, Local);
+    ((LPUNIVERSAL_NAME_INFOW)Buffer)->lpUniversalName = Text;
+    if (Level == REMOTE_NAME_INFO_LEVEL)
+    {
+        LPREMOTE_NAME_INFOW Info = Buffer;
+        Text += Full;
+        lstrcpyW(Text, Target);
+        Info->lpConnectionName = Text;
+        Text += lstrlenW(Target) + 1;
+        lstrcpyW(Text, Local);
+        Info->lpRemainingPath = Text;
+    }
+    return WN_SUCCESS;
 }
 
 DWORD WINAPI
-NPFormatNetworkName(LPWSTR a, LPWSTR b, LPDWORD c,
-                    DWORD d, DWORD e)
+NPFormatNetworkName(LPWSTR Remote, LPWSTR Text, LPDWORD Count, DWORD Flags,
+                    DWORD Average)
 {
-    return WN_NOT_SUPPORTED;
+    PCWSTR Name = Remote;
+
+    UNREFERENCED_PARAMETER(Average);
+    if (!Remote || !Count)
+        return WN_BAD_POINTER;
+    if ((Flags & WNFMT_ABBREVIATED) && wcsrchr(Remote, L'\\'))
+        Name = wcsrchr(Remote, L'\\') + 1;
+    if (*Count < (DWORD)lstrlenW(Name) + 1)
+    {
+        *Count = lstrlenW(Name) + 1;
+        return WN_MORE_DATA;
+    }
+    lstrcpyW(Text, Name);
+    *Count = lstrlenW(Name) + 1;
+    return WN_SUCCESS;
 }
 
 DWORD WINAPI
-NPPropertyDialog(HWND a, DWORD b, DWORD c,
-                 LPWSTR d, DWORD e)
+NPGetCaps(DWORD Index)
+{
+    switch (Index)
+    {
+        case WNNC_SPEC_VERSION:
+            return WNNC_SPEC_VERSION51;
+        case WNNC_NET_TYPE:
+            return WNNC_NET_LANMAN;
+        case WNNC_DRIVER_VERSION:
+            return 1;
+        case WNNC_USER:
+            return WNNC_USR_GETUSER;
+        case WNNC_CONNECTION:
+            return WNNC_CON_ADDCONNECTION | WNNC_CON_ADDCONNECTION3 |
+                   WNNC_CON_CANCELCONNECTION | WNNC_CON_GETCONNECTIONS;
+        case WNNC_DIALOG:
+            return WNNC_DLG_GETRESOURCEINFORMATION |
+                   WNNC_DLG_GETRESOURCEPARENT | WNNC_DLG_FORMATNETWORKNAME;
+        case WNNC_ENUMERATION:
+            return WNNC_ENUM_GLOBAL | WNNC_ENUM_LOCAL | WNNC_ENUM_CONTEXT;
+        case WNNC_START:
+            return WNNC_WAIT_FOR_START;
+    }
+    return 0;
+}
+
+/* ---- not needed by anybody so far ---- */
+
+DWORD WINAPI
+NPPropertyDialog(HWND a, DWORD b, DWORD c, LPWSTR d, DWORD e)
 {
     return WN_NOT_SUPPORTED;
 }
@@ -582,34 +801,14 @@ NPDirectoryNotify(HWND a, LPWSTR b, DWORD c)
     return WN_NOT_SUPPORTED;
 }
 
-DWORD WINAPI
-NPGetUniversalName(LPCWSTR a, DWORD b,
-                   LPVOID c, LPDWORD d)
-{
-    return WN_NOT_SUPPORTED;
-}
-
-/* ---------- DllMain ---------- */
-
 BOOL WINAPI
-DllMain(HINSTANCE hinstDLL, DWORD dwReason, LPVOID lpvReserved)
+DllMain(HINSTANCE Module, DWORD Reason, LPVOID Reserved)
 {
-    (void)hinstDLL; (void)lpvReserved;
-    switch (dwReason) {
-        case DLL_PROCESS_ATTACH:
-            InitializeCriticalSection(&g_lock);
-            break;
-        case DLL_PROCESS_DETACH: {
-            int i;
-            if (lpvReserved) break;  /* fast path on process exit */
-            EnterCriticalSection(&g_lock);
-            for (i = 0; i < SMB2NP_MAX_CONNECTIONS; i++)
-                if (g_conns[i].in_use) free_conn(&g_conns[i]);
-            LeaveCriticalSection(&g_lock);
-            DeleteCriticalSection(&g_lock);
-            if (g_wsa_started) WSACleanup();
-            break;
-        }
+    UNREFERENCED_PARAMETER(Reserved);
+    if (Reason == DLL_PROCESS_ATTACH)
+    {
+        Instance = Module;
+        DisableThreadLibraryCalls(Module);
     }
     return TRUE;
 }

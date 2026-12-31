@@ -2962,66 +2962,23 @@ static NTSTATUS finish_removing_device(_Requires_exclusive_lock_held_(_Curr_->tr
     return STATUS_SUCCESS;
 }
 
-static void trim_unalloc_space(_Requires_lock_held_(_Curr_->tree_lock) device_extension* Vcb, device* dev) {
+// Tells the drive about everything in dev->trim_list, and empties the list
+NTSTATUS send_trim_list(device* dev, uint64_t* trimmed) {
     DEVICE_MANAGE_DATA_SET_ATTRIBUTES* dmdsa;
     DEVICE_DATA_SET_RANGE* ranges;
     ULONG datalen, i;
-    struct btrfs_key searchkey;
-    traverse_ptr tp;
     NTSTATUS Status;
-    bool b;
-    uint64_t lastoff = 0x100000; // don't TRIM the first megabyte, in case someone has been daft enough to install GRUB there
     LIST_ENTRY* le;
 
-    dev->num_trim_entries = 0;
-
-    searchkey.objectid = dev->devitem.devid;
-    searchkey.type = BTRFS_DEV_EXTENT_KEY;
-    searchkey.offset = 0;
-
-    Status = find_item(Vcb, Vcb->dev_root, &tp, &searchkey, false, NULL);
-    if (!NT_SUCCESS(Status)) {
-        ERR("find_item returned %08lx\n", Status);
-        return;
-    }
-
-    do {
-        traverse_ptr next_tp;
-
-        if (tp.item->key.objectid == dev->devitem.devid && tp.item->key.type == BTRFS_DEV_EXTENT_KEY) {
-            if (tp.item->size >= sizeof(struct btrfs_dev_extent)) {
-                struct btrfs_dev_extent* de = (struct btrfs_dev_extent*)tp.item->data;
-
-                if (tp.item->key.offset > lastoff)
-                    add_trim_entry_avoid_sb(Vcb, dev, lastoff, tp.item->key.offset - lastoff);
-
-                lastoff = tp.item->key.offset + de->length;
-            } else {
-                ERR("(%I64x,%x,%I64x) was %u bytes, expected %Iu\n", tp.item->key.objectid, tp.item->key.type, tp.item->key.offset, tp.item->size, sizeof(struct btrfs_dev_extent));
-                return;
-            }
-        }
-
-        b = find_next_item(Vcb, &tp, &next_tp, false, NULL);
-
-        if (b) {
-            tp = next_tp;
-            if (tp.item->key.objectid > searchkey.objectid || (tp.item->key.objectid == searchkey.objectid && tp.item->key.type > searchkey.type))
-                break;
-        }
-    } while (b);
-
-    if (lastoff < dev->devitem.total_bytes)
-        add_trim_entry_avoid_sb(Vcb, dev, lastoff, dev->devitem.total_bytes - lastoff);
-
     if (dev->num_trim_entries == 0)
-        return;
+        return STATUS_SUCCESS;
 
     datalen = (ULONG)sector_align(sizeof(DEVICE_MANAGE_DATA_SET_ATTRIBUTES), sizeof(uint64_t)) + (dev->num_trim_entries * sizeof(DEVICE_DATA_SET_RANGE));
 
     dmdsa = ExAllocatePoolWithTag(PagedPool, datalen, ALLOC_TAG);
     if (!dmdsa) {
         ERR("out of memory\n");
+        Status = STATUS_INSUFFICIENT_RESOURCES;
         goto end;
     }
 
@@ -3050,6 +3007,11 @@ static void trim_unalloc_space(_Requires_lock_held_(_Curr_->tree_lock) device_ex
     Status = dev_ioctl(dev->devobj, IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES, dmdsa, datalen, NULL, 0, true, NULL);
     if (!NT_SUCCESS(Status))
         WARN("IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES returned %08lx\n", Status);
+    else if (trimmed) {
+        for (i = 0; i < dev->num_trim_entries; i++) {
+            *trimmed += ranges[i].LengthInBytes;
+        }
+    }
 
     ExFreePool(dmdsa);
 
@@ -3060,6 +3022,59 @@ end:
     }
 
     dev->num_trim_entries = 0;
+
+    return Status;
+}
+
+NTSTATUS trim_unalloc_space(_Requires_lock_held_(_Curr_->tree_lock) device_extension* Vcb, device* dev, uint64_t* trimmed) {
+    struct btrfs_key searchkey;
+    traverse_ptr tp;
+    NTSTATUS Status;
+    bool b;
+    uint64_t lastoff = 0x100000; // don't TRIM the first megabyte, in case someone has been daft enough to install GRUB there
+
+    dev->num_trim_entries = 0;
+
+    searchkey.objectid = dev->devitem.devid;
+    searchkey.type = BTRFS_DEV_EXTENT_KEY;
+    searchkey.offset = 0;
+
+    Status = find_item(Vcb, Vcb->dev_root, &tp, &searchkey, false, NULL);
+    if (!NT_SUCCESS(Status)) {
+        ERR("find_item returned %08lx\n", Status);
+        return Status;
+    }
+
+    do {
+        traverse_ptr next_tp;
+
+        if (tp.item->key.objectid == dev->devitem.devid && tp.item->key.type == BTRFS_DEV_EXTENT_KEY) {
+            if (tp.item->size >= sizeof(struct btrfs_dev_extent)) {
+                struct btrfs_dev_extent* de = (struct btrfs_dev_extent*)tp.item->data;
+
+                if (tp.item->key.offset > lastoff)
+                    add_trim_entry_avoid_sb(Vcb, dev, lastoff, tp.item->key.offset - lastoff);
+
+                lastoff = tp.item->key.offset + de->length;
+            } else {
+                ERR("(%I64x,%x,%I64x) was %u bytes, expected %Iu\n", tp.item->key.objectid, tp.item->key.type, tp.item->key.offset, tp.item->size, sizeof(struct btrfs_dev_extent));
+                return STATUS_INTERNAL_ERROR;
+            }
+        }
+
+        b = find_next_item(Vcb, &tp, &next_tp, false, NULL);
+
+        if (b) {
+            tp = next_tp;
+            if (tp.item->key.objectid > searchkey.objectid || (tp.item->key.objectid == searchkey.objectid && tp.item->key.type > searchkey.type))
+                break;
+        }
+    } while (b);
+
+    if (lastoff < dev->devitem.total_bytes)
+        add_trim_entry_avoid_sb(Vcb, dev, lastoff, dev->devitem.total_bytes - lastoff);
+
+    return send_trim_list(dev, trimmed);
 }
 
 static NTSTATUS try_consolidation(device_extension* Vcb, uint64_t flags, chunk** newchunk) {
@@ -3702,7 +3717,7 @@ end:
                 device* dev2 = CONTAINING_RECORD(le, device, list_entry);
 
                 if (dev2->devobj && !dev2->readonly && dev2->trim)
-                    trim_unalloc_space(Vcb, dev2);
+                    trim_unalloc_space(Vcb, dev2, NULL);
 
                 le = le->Flink;
             }

@@ -21,3 +21,10 @@ RecallVolume(const PROGRAM *Program, BOOL Recording, float *Volume, PULONG Mute)
 
 VOID
 RememberVolume(const PROGRAM *Program, BOOL Recording, float Volume, BOOL Mute);
+
+/* The made-up device the user sent a program to. Zero: none. */
+VOID
+RecallDevice(const PROGRAM *Program, BOOL Recording, GUID *Device);
+
+VOID
+RememberDevice(const PROGRAM *Program, BOOL Recording, const GUID *Device);

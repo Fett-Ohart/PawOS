@@ -575,6 +575,10 @@ NTSTATUS TCPReceiveData
 
     NdisQueryBuffer(Buffer, &DataBuffer, &DataLen);
 
+    /* Looking for data and getting in line for it must be one step. A packet that arrives in
+     * between would find nobody waiting, and if it was the last one, this request hangs forever */
+    LockObject(Connection);
+
     Status = LibTCPGetDataFromConnectionQueue(Connection, DataBuffer, DataLen, &Received);
 
     if (Status == STATUS_PENDING)
@@ -582,6 +586,7 @@ NTSTATUS TCPReceiveData
         Bucket = ExAllocateFromNPagedLookasideList(&TdiBucketLookasideList);
         if (!Bucket)
         {
+            UnlockObject(Connection);
             TI_DbgPrint(DEBUG_TCP,("[IP, TCPReceiveData] Failed to allocate bucket\n"));
 
             return STATUS_NO_MEMORY;
@@ -590,9 +595,7 @@ NTSTATUS TCPReceiveData
         Bucket->Request.RequestNotifyObject = Complete;
         Bucket->Request.RequestContext = Context;
 
-        LockObject(Connection);
         InsertTailList( &Connection->ReceiveRequest, &Bucket->Entry );
-        UnlockObject(Connection);
         TI_DbgPrint(DEBUG_TCP,("[IP, TCPReceiveData] Queued read irp\n"));
 
         TI_DbgPrint(DEBUG_TCP,("[IP, TCPReceiveData] Leaving. Status = STATUS_PENDING\n"));
@@ -603,6 +606,8 @@ NTSTATUS TCPReceiveData
     {
         (*BytesReceived) = Received;
     }
+
+    UnlockObject(Connection);
 
     return Status;
 }
@@ -655,6 +660,8 @@ NTSTATUS TCPSendData
         InsertTailList( &Connection->SendRequest, &Bucket->Entry );
         TI_DbgPrint(DEBUG_TCP,("[IP, TCPSendData] Queued write irp\n"));
         UnlockObject(Connection);
+
+        LibTCPRetrySend(Connection);
     }
 
 

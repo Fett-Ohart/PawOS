@@ -41,11 +41,8 @@ list(APPEND SOURCE
     include/winmain.h
 )
 
-add_definitions(
-    -DUSE_CERT_PINNING)
-
 file(GLOB_RECURSE rapps_rc_deps res/*.*)
-add_rc_deps(rapps.rc ${rapps_rc_deps})
+add_rc_deps(rapps.rc ${rapps_rc_deps} ${REACTOS_SOURCE_DIR}/media/pawos/programs/programs.cab)
 add_executable(rapps ${SOURCE} rapps.rc)
 add_pch(rapps include/rapps.h SOURCE)
 set_module_type(rapps win32gui UNICODE)

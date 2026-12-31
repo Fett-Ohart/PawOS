@@ -852,6 +852,8 @@ IntEngStretchBlt(SURFOBJ *psoDest,
                                Mode,
                                pbo,
                                Rop4);
+        if (ret)
+            IntEngFlushChange(psoDest, &OutputRect, ClipRegion);
     }
 
     return ret;

@@ -58,4 +58,9 @@ if((EXISTS "${REACTOS_SOURCE_DIR}/.git") AND (NOT NO_REACTOS_BUILDNO))
 endif()
 
 configure_file(sdk/include/reactos/version.h.cmake ${REACTOS_BINARY_DIR}/sdk/include/reactos/version.h)
+# PawOS: up to four numbers. A test build gets one of its own with -DPAWOS_VERSION=0.1.0.7, or it can't be an update.
+set(PAWOS_VERSION "" CACHE STRING "Version of PawOS, empty for the usual one")
+if(NOT PAWOS_VERSION)
+    set(PAWOS_VERSION "0.1")
+endif()
 configure_file(sdk/include/reactos/buildno.h.cmake ${REACTOS_BINARY_DIR}/sdk/include/reactos/buildno.h)

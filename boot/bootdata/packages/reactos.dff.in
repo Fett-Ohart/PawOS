@@ -124,6 +124,10 @@ Signature = "$Windows NT$"
 ; The credits: one text file for each open source project
 109 = credits
 110 = credits\licenses
+111 = credits\pictures
+
+; Dictionaries for typing Japanese, Chinese and Korean
+130 = ime
 
 .InfEnd
 
@@ -133,7 +137,6 @@ Signature = "$Windows NT$"
 .InfEnd
 
 ; Optional/proprietary files
-"modules/optional/DroidSansFallback.ttf"              4  optional
 "modules/optional/mingliu.ttc"                        4  optional
 "modules/optional/simsun.ttc"                         4  optional
 "modules/optional/mssong.ttf"                         4  optional
@@ -141,7 +144,6 @@ Signature = "$Windows NT$"
 "modules/optional/msmincho.ttc"                       4  optional
 "modules/optional/gulim.ttc"                          4  optional
 "modules/optional/batang.ttc"                         4  optional
-"modules/optional/NOTICE_for_Droid_Font.txt"          1  optional
 "modules/optional/viostor.inf"                        6  optional
 "modules/optional/viostor.cat"                        6  optional
 "modules/optional/viostor.sys"                        3  optional

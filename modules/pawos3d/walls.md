@@ -113,15 +113,45 @@ With a processor that has AVX2 (`-cpu EPYC`), Steam's drawing helper crashed in 
 - `LoadLibraryEx` ignored every `LOAD_LIBRARY_SEARCH_...` flag, and folders from `AddDllDirectory` and `SetDefaultDllDirectories` were noted but never used. So a Vulkan driver with its helper
   files in its own folder didn't load. `tests/dllsearch.c`: 7 wrong before, 0 after, in both halves, and 0 in Wine.
 
+### Small games through the kit
+
+Three games run in PawOS with the processor drawing (QEMU, four cores, slow). On the way there:
+
+- **OpenTTD** (DirectX 11): `CreateFile2` was missing. Then the kit's XAudio2 crashed on a PC without a sound device: a mistake in Wine's FAudio, `patches/wine-xaudio2-no-sound-device.patch`,
+  built with `tools/build-xaudio2.sh`, checked with `tests/soundcheck.c`.
+- **Battle for Wesnoth** (DirectX 11 through SDL): `CancelMibChangeNotify2` and its relatives were missing. The game and the kit both bring `libwinpthread-1.dll` in different versions, and only one
+  file of a name can be loaded: `tools/own-names.py` renames the kit's. Full screen filled only 1280x720: DXVK 3.1.1 hands its presenter the old size on a resize and relies on the driver
+  noticing, which Mesa's GDI path doesn't: `patches/dxvk-resize.patch`, test `tests/maxsize.c`.
+- **SuperTuxKart** races on Vulkan too, in slow motion.
+- PawOS's own dxgi (`CreateDXGIFactory`) failed because gdi32 asked the kernel before its own table in `D3DKMTCreateDevice`. Fixed in `claude/pawos-clean` (94d7cc4d7); test `tests/dxgicheck.c`.
+- A running program that can't load a library no longer gets a message box from ntdll; it gets the error, as on Windows.
+- When a picture looks frozen, check first if it is an old picture behind a window that doesn't paint.
+
+### The 32-bit half of the kit
+
+For older games such as The Sims 2 (32-bit, DirectX 9). The game itself has never been tried here.
+
+- **How it's built:** Mesa 26.3.2 (lavapipe, llvmpipe) and DXVK 3.1.1 as i686, with LLVM 21.1.8 from MSYS2's i686 packages. The kit's folders are `3d32` and `runtime32`; `play.exe` picks them by looking
+  at the game's own header.
+- **The trap:** MSYS2's LLVM 21.1.8-4 needs the C++ library of GCC 15 (`gcc-libs 15.2.0-10`). With the one from 16.2.0 everything links, and then jumps to address 0 at the first shader.
+- **Where the driver is registered:** 32-bit programs look under `HKLM\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers`.
+- **Addresses:** the libraries all wanted the same place in memory and were moved one by one at each start. `tools/rebase.py` gives each its own.
+- **First picture:** 60 to 100 seconds in QEMU, because LLVM compiles the shaders under emulation. In Wine on a real processor it's there at once.
+- **Tests:** `tests/d3d9cube.c`, and Irrlicht 1.8.5's demos (zlib licence).
+- The 32-bit XAudio2 8 and 9 are Wine's own, without our fix for PCs without a sound device.
+
+- **Stuck at quitting:** when a program ends, Windows first ends all its threads but one and then lets the libraries clean up. DXVK's cleanup took a lock that belonged to one of the ended threads, and
+  waited forever: the game's window stayed. `sdk/lib/rtl` (`srw.c`, `condvar.c`, `waitaddr.c`) now ends the program in that situation, as Windows does. Test: `tests/exitlock.c` (nine cases, both halves).
+
 ## B. The game
 
 | Step | State | What breaks first |
 |---|---|---|
 | 1. **A real AMD card draws** | half: Mesa's RADV runs in PawOS and talks to the graft's door (`pawdrm/`). Seen with a pretend chip that answers but doesn't draw: Vulkan and DirectX 11 cubes run, pictures black | still the biggest wall. Neither AMD's driver nor RADV has met a real card in PawOS |
-| 2. DirectX 11 / 12 | seen: a cube, drawn by the processor. SuperTuxKart runs a race through PawOS's own OpenGL; its Vulkan side is being tried | big shaders, many threads, lots of memory |
+| 2. DirectX 11 / 12 | seen: a cube, drawn by the processor. OpenTTD and Battle for Wesnoth run on DirectX 11, SuperTuxKart on Vulkan and on PawOS's own OpenGL | big shaders, many threads, lots of memory |
 | 3. Several cores | seen: Steam and SuperTuxKart on four | |
 | 4. Processor extras (SSE4, AVX) | read: the kernel switches them on | saving them between threads, not tested with AVX |
-| 5. Sound | no WASAPI yet; the Lantern Link thread is writing it | which sound door the game uses isn't checked. XAudio2 files (`xaudio2_7`, `XAudio2_8`) aren't there |
+| 5. Sound | no WASAPI yet; the Lantern Link thread is writing it | which sound door the game uses isn't checked. XAudio2 comes with the kit (Wine's), and lives without a sound device |
 | 6. Controllers | `xinput1_1` to `1_3` and `9_1_0` are there, `xinput1_4` isn't | guess: the USB controller itself has no driver |
 | 7. Videos in the game | not checked | Windows' Media Foundation is missing |
 | 8. The launcher (REDlauncher) before the game | not tried | guess: another web window |

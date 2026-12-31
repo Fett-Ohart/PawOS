@@ -369,7 +369,7 @@ static DWORD CALLBACK DoFormatDriveThread(LPVOID args)
     HRESULT hr = stub.CreateStub(CStubWindow32::TYPE_FORMATDRIVE, szPath, NULL);
     if (FAILED(hr))
         return hr;
-    SHFormatDrive(stub, nDrive, SHFMT_ID_DEFAULT, 0);
+    SHFormatDrive(stub, nDrive, SHFMT_ID_DEFAULT, SHFMT_OPT_FULL);
     return stub.DestroyWindow();
 }
 
@@ -710,6 +710,29 @@ static HRESULT GetDriveLabel(PCWSTR DrivePath, LPWSTR szLabel, UINT cchMax)
     if (Cache->LabelResult == S_OK)
         return StringCchCopyW(szLabel, cchMax, Cache->Label);
     return Cache->LabelResult;
+}
+
+/* PawOS: for the tiles and the side bar, PawSide.cpp */
+UINT PawDrive_Type(PCUITEMID_CHILD pidl)
+{
+    WCHAR szDrive[8];
+    if (!pidl || !_ILIsDrive(pidl))
+        return DRIVE_UNKNOWN;
+    INT8 DriveNum = GetDrivePath(pidl, szDrive);
+    return DriveNum < 0 ? DRIVE_UNKNOWN : GetCachedDriveType(DriveNum);
+}
+
+BOOL PawDrive_Space(PCUITEMID_CHILD pidl, ULONGLONG *free, ULONGLONG *total)
+{
+    WCHAR szDrive[8];
+    if (!pidl || !_ILIsDrive(pidl) || GetDrivePath(pidl, szDrive) < 0)
+        return FALSE;
+    DRIVE_DETAILS_CACHE *Cache = GetDriveDetailsAsync(szDrive, DRIVE_DETAIL_SPACE);
+    if (!Cache || !Cache->SpaceValid)
+        return FALSE;
+    *free = Cache->FreeBytes.QuadPart;
+    *total = Cache->TotalBytes.QuadPart;
+    return TRUE;
 }
 
 static void InvalidateDriveDetails(PCIDLIST_ABSOLUTE Pidl)
@@ -1286,6 +1309,22 @@ HRESULT WINAPI CDrivesFolder::GetUIObjectOf(HWND hwndOwner,
 /**************************************************************************
 *    CDrivesFolder::GetDisplayNameOf
 */
+/* PawOS: "Photos on NAS", as in XP. Known without asking the server */
+static BOOL GetNetDriveLabel(LPCWSTR pszDrive, LPWSTR pszLabel, UINT cchMax)
+{
+    WCHAR szLocal[3] = { pszDrive[0], L':', UNICODE_NULL }, szRemote[MAX_PATH], szFormat[64];
+    DWORD cchRemote = _countof(szRemote);
+
+    if (WNetGetConnectionW(szLocal, szRemote, &cchRemote) != WN_SUCCESS || szRemote[0] != L'\\' || szRemote[1] != L'\\')
+        return FALSE;
+    LPWSTR pszShare = wcschr(szRemote + 2, L'\\');
+    if (!pszShare || !pszShare[1])
+        return FALSE;
+    *pszShare++ = UNICODE_NULL;
+    return LoadStringW(shell32_hInstance, IDS_PAWNET_ON, szFormat, _countof(szFormat)) &&
+           SUCCEEDED(StringCchPrintfW(pszLabel, cchMax, szFormat, pszShare, szRemote + 2));
+}
+
 HRESULT WINAPI CDrivesFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD dwFlags, LPSTRRET strRet)
 {
     WCHAR szDrive[8];
@@ -1339,7 +1378,10 @@ HRESULT WINAPI CDrivesFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD dwFla
                 pszLabel += wsprintfW(pszPath, L"(%c:) ", szDrive[0]);
         }
 
-        HRESULT LabelHr = bEditLabel
+        HRESULT LabelHr = !bEditLabel && GetCachedDriveType(szDrive) == DRIVE_REMOTE &&
+                          GetNetDriveLabel(szDrive, pszLabel, MAX_PATH - 7)
+            ? S_OK
+            : bEditLabel
             ? GetDriveLabelSync(szDrive, pszLabel, MAX_PATH - 7)
             : GetDriveLabel(szDrive, pszLabel, MAX_PATH - 7);
         if (LabelHr != S_OK && !bEditLabel)
@@ -1639,11 +1681,9 @@ STDMETHODIMP CDrivesFolder::MessageSFVCB(UINT uMsg, WPARAM wParam, LPARAM lParam
                 g_IsFloppyCache = 0;
             }
             break;
-        #if ROSPOLICY_DRIVESFOLDER_DEFLARGEICONS
-        case SFVM_DEFVIEWMODE:
-            *((FOLDERVIEWMODE*)lParam) = FVM_ICON;
+        case SFVM_DEFVIEWMODE: /* PawOS: tiles, like Windows XP */
+            *((FOLDERVIEWMODE*)lParam) = FVM_TILE;
             return S_OK;
-        #endif
     }
     return E_NOTIMPL;
 }

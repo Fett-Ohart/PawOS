@@ -140,6 +140,7 @@ static VOID InitServiceTable(VOID)
 
     /* services_ros.c */
     IMPLEMENT_SERVICE(UserBlockInput);
+    IMPLEMENT_SERVICE(UserSoundSentry);
     IMPLEMENT_SERVICE(UserBuildNameList);
     IMPLEMENT_SERVICE(UserBuildPropList);
     IMPLEMENT_SERVICE(UserCalcMenuBar);

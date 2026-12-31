@@ -705,6 +705,9 @@ end:
             InsertTailList(&Vcb->chunks, &c->list_entry);
 
         c->created = true;
+#ifdef __REACTOS__
+        c->trimmed = Vcb->unalloc_trimmed; // made of room that the drive already knows to be free
+#endif
         c->changed = true;
         c->space_changed = true;
         c->list_entry_balance.Flink = NULL;

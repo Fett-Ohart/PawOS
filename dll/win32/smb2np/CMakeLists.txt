@@ -9,6 +9,5 @@ list(APPEND SOURCE
 
 add_library(smb2np MODULE ${SOURCE})
 set_module_type(smb2np win32dll UNICODE)
-target_link_libraries(smb2np libsmb2 wine)
-add_importlibs(smb2np ws2_32 advapi32 user32 msvcrt kernel32 ntdll)
+add_importlibs(smb2np advapi32 user32 msvcrt kernel32 ntdll)
 add_cd_file(TARGET smb2np DESTINATION reactos/system32 FOR all)

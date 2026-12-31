@@ -800,7 +800,10 @@ static UINT_PTR SHELL_ExecuteW(const WCHAR *lpCmd, WCHAR *env, BOOL shWait,
     }
 
     BOOL createdProcess;
-    if (psei->lpVerb && !StrCmpIW(L"runas", psei->lpVerb) && !SHELL_RunAsNeedsNoPrompt())
+    /* "runas" is how installers ask for an administrator. Somebody who is one already isn't asked,
+     * the program just starts. "runasuser" always lets the user choose an account */
+    if (psei->lpVerb && (!StrCmpIW(L"runasuser", psei->lpVerb) ||
+                         (!StrCmpIW(L"runas", psei->lpVerb) && !SHELL_RunAsNeedsNoPrompt())))
     {
         HRESULT hr = PromptAndRunProcessAs(psei->hwnd, (LPWSTR)lpCmd, dwCreationFlags,
                                                  env, lpDirectory, &startup, &info);

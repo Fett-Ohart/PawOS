@@ -202,7 +202,7 @@ list(APPEND SOURCE_VISTA
     wow64.c)
 
 add_library(rtl_vista ${SOURCE_VISTA})
-target_compile_definitions(rtl_vista PRIVATE _WIN32_WINNT=0x600)
+target_compile_definitions(rtl_vista PRIVATE _WIN32_WINNT=0x600 RTL_VISTA_LIB)
 add_pch(rtl_vista rtl_vista.h SOURCE_VISTA)
 add_dependencies(rtl_vista psdk)
 target_link_libraries(rtl_vista PRIVATE pseh)

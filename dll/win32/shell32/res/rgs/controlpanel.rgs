@@ -37,6 +37,8 @@ HKLM
 							NoRemove NameSpace
 							{
 								'{0DF44EAA-FF21-4412-828E-260A8728E7F1}' = s 'Taskbar and Start Menu'
+								'{5B9D8A31-7C0E-4E0B-9B3C-50A705000001}' = s 'Graphics'
+								'{5B9D8A31-7C0E-4E0B-9B3C-50A705000002}' = s 'Automatic Updates'
 							}
 						}
 						NoRemove MyComputer
@@ -90,6 +92,40 @@ HKCR
 				Open
 				{
 					Command = s 'rundll32.exe shell32.dll,Options_RunDLL 1'
+				}
+			}
+			ShellFolder
+			{
+				val Attributes = d '0'
+			}
+		}
+		ForceRemove {5B9D8A31-7C0E-4E0B-9B3C-50A705000001} = s 'Graphics'
+		{
+			val InfoTip = e '@%%SystemRoot%%\system32\SHELL32.dll,-16833'
+			val LocalizedString = e '@%%SystemRoot%%\system32\SHELL32.dll,-16832'
+			DefaultIcon = e '%%SystemRoot%%\system32\overpaw.exe,0'
+			Shell
+			{
+				Open
+				{
+					Command = s 'overpaw.exe'
+				}
+			}
+			ShellFolder
+			{
+				val Attributes = d '0'
+			}
+		}
+		ForceRemove {5B9D8A31-7C0E-4E0B-9B3C-50A705000002} = s 'Automatic Updates'
+		{
+			val InfoTip = e '@%%SystemRoot%%\system32\SHELL32.dll,-16835'
+			val LocalizedString = e '@%%SystemRoot%%\system32\SHELL32.dll,-16834'
+			DefaultIcon = e '%%SystemRoot%%\system32\shell32.dll,-47'
+			Shell
+			{
+				Open
+				{
+					Command = s 'pawupdate.exe'
 				}
 			}
 			ShellFolder

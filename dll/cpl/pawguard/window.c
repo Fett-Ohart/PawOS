@@ -18,6 +18,9 @@
 #define COLUMN_Y        130
 
 #define TIMER_LOOK      1
+#define TIMER_MOVIE     2
+
+#define COPY_CLOUD      0x50415743      /* WM_COPYDATA: a file to ask the cloud about */
 
 #define WM_CHECKED      (WM_APP + 1)    /* the check of the whole PC is over */
 
@@ -27,6 +30,8 @@ typedef enum _PAGE
     PageVisitors,
     PageLocker,
     PageDog,
+    PageMemory,
+    PageCloud,              /* asks about one file */
     PageAskFirewall,        /* really turn it off? */
     PageAskScanner,
     PageAskBack,            /* really give it back? */
@@ -41,6 +46,8 @@ typedef enum _ACTION
     ActScanner,
     ActVisitors,
     ActLocker,
+    ActMemory,
+    ActLessMemory,
     ActHome,
     ActFirewallOff,
     ActScannerOff,
@@ -58,6 +65,9 @@ typedef enum _ACTION
     ActForgetNote,
     ActAskErase,
     ActErase,
+    ActCloudAsk,
+    ActCloudHome,
+    ActCloudLink,
     ActMore,                /* the next part of a long list */
 } ACTION;
 
@@ -69,8 +79,16 @@ typedef struct _WINDOW_DATA
 
     /* 0 off, 1 on, -1 can't be reached */
     int Firewall, Scanner, Dog;
+    UINT idMovie;           /* plays on the first page, or 0 */
+    BOOL bBackwards;
+    DWORD dwMovie;          /* since when */
+    CLOUD Cloud;
+    WCHAR NextFile[PAWGUARD_MAX_PATH];  /* for the cloud, while it is still asked about another one */
+
     BOOL bLearn, bHow;
     ULONG LearnDays;
+    BOOL bLessMemory, bLoading, bNoList;
+    ULONG Memory;           /* of the scanner, in MB */
     PAWGUARD_ITEM Chosen;
     BOOL bFailed;           /* the last thing didn't work */
 
@@ -356,6 +374,7 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
     BOOL bAll = pData->Firewall == 1 && pData->Scanner == 1;
     BOOL bUnknown = pData->Firewall < 0 || pData->Scanner < 0;
     PCWSTR Title, Sub, Main;
+    int Frame;
 
     StringCchPrintfW(szChecked, _countof(szChecked), L"%ld", pData->Checked);
     StringCchPrintfW(szBad, _countof(szBad), L"%ld", pData->Bad);
@@ -379,8 +398,8 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
     }
     else
     {
-        Title = Words(IDS_SAFE, NULL, NULL);
-        Sub = Words(IDS_SAFE_SUB, NULL, NULL);
+        Title = Words(pData->bNoList ? IDS_NO_LIST : IDS_SAFE, NULL, NULL);
+        Sub = Words(pData->bNoList ? IDS_NO_LIST_SUB : IDS_SAFE_SUB, NULL, NULL);
         if (pData->bDone)
         {
             StringCchCopyW(szResult, _countof(szResult),
@@ -398,7 +417,12 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
     if (pData->bFailed)
         Sub = Words(IDS_FAILED, NULL, NULL);
 
-    DrawPicture(Canvas, EDGE, 16, IDP_SHIELD_BIG, 96);
+    /* The paw with the shield, and the pup beside it while the dog is on */
+    Frame = pData->idMovie ? MovieFrame(pData->dwMovie) : MOVIE_FRAMES - 1;
+    if (pData->idMovie == IDP_DOGSITS)
+        DrawMovie(Canvas, EDGE, 16, IDP_DOGSITS, 96, pData->bBackwards ? MOVIE_FRAMES - 1 - Frame : Frame);
+    else
+        DrawMovie(Canvas, EDGE, 16, pData->Dog == 1 ? IDP_GLINT_DOG : IDP_GLINT, 96, Frame);
     Say(Canvas, EDGE + 112, 26, 410, 40, Title, FontTitle, bAll || pData->hThread ? COLOR_WHITE : COLOR_AMBER, ONE_LINE);
     Say(Canvas, EDGE + 112, 68, 400, 36, Sub, FontText, COLOR_SOFT, DT_WORDBREAK);
     if (Main)
@@ -408,6 +432,11 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
          ActFirewall, IDS_FIREWALL_LINK, ActVisitors);
     Tile(pData, Canvas, 1, IDP_SCAN, IDS_SCANNER, IDS_SCANNER_TEXT, pData->Scanner,
          ActScanner, IDS_SCANNER_LINK, ActLocker);
+    if (pData->Scanner == 1)
+    {
+        Button(pData, Canvas, EDGE + COLUMN_CX + COLUMN_GAP, COLUMN_Y + 102, COLUMN_CX, 20,
+               Words(IDS_MEMORY_LINK, NULL, NULL), LookLink, ActMemory, 0);
+    }
     Tile(pData, Canvas, 2, IDP_DOG, IDS_DOG, IDS_DOG_TEXT, pData->Dog,
          ActDog, IDS_DOG_LINK, ActDogPage);
     DrawLately(pData, Canvas);
@@ -566,6 +595,106 @@ DrawDog(PWINDOW_DATA pData, PCANVAS Canvas)
     Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
 }
 
+static
+VOID
+DrawMemory(PWINDOW_DATA pData, PCANVAS Canvas)
+{
+    WCHAR szMemory[16];
+
+    DrawPageTop(pData, Canvas, IDP_SCAN, Words(IDS_MEMORY, NULL, NULL), Words(IDS_MEMORY_SUB, NULL, NULL));
+    Say(Canvas, EDGE + 62, 130, 400, 24, Words(IDS_MEMORY_LESS, NULL, NULL), FontHead, COLOR_WHITE, ONE_LINE);
+    Say(Canvas, EDGE + 62, 158, 540, 68, Words(IDS_MEMORY_LESS_SUB, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+    if (pData->Scanner >= 0)
+        Button(pData, Canvas, WINDOW_CX - EDGE - 44, 132, 44, 24, L"",
+               pData->bLessMemory ? LookSwitchOn : LookSwitchOff, ActLessMemory, 0);
+
+    StringCchPrintfW(szMemory, _countof(szMemory), L"%lu", pData->Memory);
+    Say(Canvas, EDGE + 62, 226, 640, 22, Words(IDS_MEMORY_NOW, szMemory, NULL), FontBold, COLOR_WHITE, ONE_LINE);
+    if (pData->bLoading)
+        Say(Canvas, EDGE + 62, 250, 600, 40, Words(IDS_MEMORY_LOADING, NULL, NULL), FontText, COLOR_AMBER, DT_WORDBREAK);
+    Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
+}
+
+/* One of those who were asked, and what it said */
+static
+VOID
+CloudRow(PCANVAS Canvas, int y, UINT idPicture, UINT idName, PCWSTR Text, CLOUD_ANSWER Answer)
+{
+    DrawPicture(Canvas, EDGE, y, idPicture, 40);
+    Say(Canvas, EDGE + 52, y + 1, 620, 19, Words(idName, NULL, NULL), FontBold, COLOR_WHITE, ONE_LINE);
+    Say(Canvas, EDGE + 52, y + 20, 640, 38, Text, FontText, Answer == CloudBad ? COLOR_AMBER : COLOR_SOFT, DT_WORDBREAK);
+}
+
+static
+VOID
+DrawCloud(PWINDOW_DATA pData, PCANVAS Canvas)
+{
+    PCLOUD Cloud = &pData->Cloud;
+    UINT idTitle, idSub, idCircl;
+    WCHAR szPercent[16];
+    BOOL bAgain = FALSE;
+    int cx;
+
+    if (Cloud->Step == CloudQuestion)
+    {
+        DrawPageTop(pData, Canvas, IDP_NET, Words(IDS_CLOUD_ASK, NULL, NULL), Cloud->Path);
+        Heading(Canvas, 98, 640, Words(IDS_CLOUD_WHO, NULL, NULL));
+        CloudRow(Canvas, 130, IDP_NET, IDS_CLOUD_CIRCL, Words(IDS_CLOUD_CIRCL_SUB, NULL, NULL), CloudUnknown);
+        CloudRow(Canvas, 196, IDP_NET, IDS_CLOUD_CYMRU, Words(IDS_CLOUD_CYMRU_SUB, NULL, NULL), CloudUnknown);
+        Heading(Canvas, 266, 640, Words(IDS_CLOUD_SEE, NULL, NULL));
+        Say(Canvas, EDGE, 298, 690, 100, Words(IDS_CLOUD_SEE_SUB, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        Button(pData, Canvas, EDGE, WINDOW_CY - 50, 130, 34, Words(IDS_CLOUD_YES, NULL, NULL), LookMain, ActCloudAsk, 0);
+        Button(pData, Canvas, EDGE + 142, WINDOW_CY - 50, 130, 34, Words(IDS_CLOUD_NO, NULL, NULL), LookPlain, ActCloudHome, 0);
+        return;
+    }
+    if (Cloud->Step == CloudAsking)
+    {
+        DrawPageTop(pData, Canvas, IDP_NET, Words(IDS_CLOUD_WAIT, NULL, NULL), Cloud->Path);
+        Say(Canvas, EDGE + 62, 110, 600, 40, Words(IDS_CLOUD_WAIT_SUB, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        Button(pData, Canvas, EDGE, WINDOW_CY - 50, 130, 34, Words(IDS_STOP, NULL, NULL), LookPlain, ActCloudHome, 0);
+        return;
+    }
+    if (Cloud->Step == CloudUnreadable)
+    {
+        DrawPageTop(pData, Canvas, IDP_NET, Words(IDS_CLOUD_UNREAD, NULL, NULL), Cloud->Path);
+        Say(Canvas, EDGE + 62, 110, 600, 40, Words(IDS_CLOUD_UNREAD_SUB, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        Button(pData, Canvas, EDGE, WINDOW_CY - 50, 130, 34, Words(IDS_CLOUD_AGAIN, NULL, NULL), LookMain, ActCloudAsk, 0);
+        Button(pData, Canvas, EDGE + 142, WINDOW_CY - 50, 130, 34, Words(IDS_CLOUD_DONE, NULL, NULL), LookPlain, ActCloudHome, 0);
+        return;
+    }
+
+    /* Never say that a file is safe: not being on a list proves nothing */
+    if (Cloud->Here == CloudBad)
+        idTitle = IDS_CLOUD_BAD, idSub = IDS_CLOUD_CAUGHT_SUB;
+    else if (Cloud->Circl == CloudBad || (Cloud->Cymru == CloudBad && Cloud->Circl != CloudKnown))
+        idTitle = IDS_CLOUD_BAD, idSub = IDS_CLOUD_BAD_SUB;
+    else if (Cloud->Cymru == CloudBad)
+        idTitle = IDS_CLOUD_SPLIT, idSub = IDS_CLOUD_SPLIT_SUB;
+    else if (Cloud->Circl == CloudKnown)
+        idTitle = IDS_CLOUD_KNOWN, idSub = IDS_CLOUD_KNOWN_SUB;
+    else if (Cloud->Circl == CloudSilent && Cloud->Cymru == CloudSilent)
+        idTitle = IDS_CLOUD_SILENT, idSub = IDS_CLOUD_SILENT_SUB, bAgain = TRUE;
+    else
+        idTitle = IDS_CLOUD_UNKNOWN, idSub = IDS_CLOUD_UNKNOWN_SUB;
+
+    DrawPageTop(pData, Canvas, idTitle == IDS_CLOUD_BAD ? IDP_SHIELD : IDP_NET, Words(idTitle, NULL, NULL), Words(idSub, NULL, NULL));
+    Heading(Canvas, 104, 640, FileName(Cloud->Path));
+    CloudRow(Canvas, 140, IDP_SCAN, IDS_CLOUD_HERE, Words(IDS_CLOUD_HERE_IS + Cloud->Here, NULL, NULL), Cloud->Here);
+    idCircl = Cloud->Circl == CloudKnown && Cloud->Product[0] ? IDS_CLOUD_CIRCL_NAME : IDS_CLOUD_CIRCL_IS + Cloud->Circl;
+    CloudRow(Canvas, 194, IDP_NET, IDS_CLOUD_CIRCL, Words(idCircl, Cloud->Product, NULL), Cloud->Circl);
+    StringCchPrintfW(szPercent, _countof(szPercent), L"%d", Cloud->Percent);
+    CloudRow(Canvas, 248, IDP_NET, IDS_CLOUD_CYMRU, Words(IDS_CLOUD_CYMRU_IS + Cloud->Cymru, szPercent, NULL), Cloud->Cymru);
+
+    cx = WordsWidth(Canvas->hdc, Words(IDS_CLOUD_LINK, NULL, NULL), FontBold);
+    Button(pData, Canvas, EDGE + 52, 318, cx + 4, 20, Words(IDS_CLOUD_LINK, NULL, NULL), LookLink, ActCloudLink, 0);
+    Say(Canvas, EDGE + 52, 340, 640, 38, Words(IDS_CLOUD_LINK_SUB, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+    Say(Canvas, EDGE + 52, 390, 660, 20, Words(IDS_CLOUD_PRINT, Cloud->Sha256, NULL), FontText, COLOR_SOFT, ONE_LINE);
+
+    Button(pData, Canvas, EDGE, WINDOW_CY - 50, 130, 34, Words(IDS_CLOUD_DONE, NULL, NULL), LookMain, ActCloudHome, 0);
+    if (bAgain)
+        Button(pData, Canvas, EDGE + 142, WINDOW_CY - 50, 130, 34, Words(IDS_CLOUD_AGAIN, NULL, NULL), LookPlain, ActCloudAsk, 0);
+}
+
 /* A question in the middle of the window. The safe answer is the teal one, and Enter gives it. */
 static
 VOID
@@ -619,6 +748,21 @@ DrawQuestion(PWINDOW_DATA pData, PCANVAS Canvas)
 }
 
 static
+int
+SpotAt(PWINDOW_DATA pData, LPARAM lParam)
+{
+    POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
+    int i;
+
+    for (i = 0; i < pData->SpotCount; i++)
+    {
+        if (PtInRect(&pData->Spots[i].rc, pt))
+            return i;
+    }
+    return -1;
+}
+
+static
 VOID
 PaintWindow(HWND hwnd, PWINDOW_DATA pData)
 {
@@ -638,20 +782,45 @@ PaintWindow(HWND hwnd, PWINDOW_DATA pData)
             case PageVisitors:  DrawVisitors(pData, &Canvas); break;
             case PageLocker:    DrawLocker(pData, &Canvas); break;
             case PageDog:       DrawDog(pData, &Canvas); break;
+            case PageMemory:    DrawMemory(pData, &Canvas); break;
+            case PageCloud:     DrawCloud(pData, &Canvas); break;
             default:            DrawQuestion(pData, &Canvas); break;
         }
         BitBlt(hdc, 0, 0, WINDOW_CX, WINDOW_CY, Canvas.hdc, 0, 0, SRCCOPY);
         CanvasDelete(&Canvas);
     }
     EndPaint(hwnd, &ps);
+
+    /* The page may have changed under a mouse that didn't move */
+    if (pData->Hot >= 0 && GetCursorPos(&pt) && ScreenToClient(hwnd, &pt))
+    {
+        int i = SpotAt(pData, MAKELPARAM(pt.x, pt.y));
+
+        if (i != pData->Hot)
+        {
+            pData->Hot = i;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+    }
 }
 
 /* WHAT THE BUTTONS DO ********************************************************/
 
 static
 VOID
+PlayMovie(HWND hwnd, PWINDOW_DATA pData, UINT idMovie, BOOL bBackwards)
+{
+    pData->idMovie = idMovie;
+    pData->bBackwards = bBackwards;
+    pData->dwMovie = GetTickCount();
+    SetTimer(hwnd, TIMER_MOVIE, MOVIE_FRAME_MS, NULL);
+}
+
+static
+VOID
 LookAgain(HWND hwnd, PWINDOW_DATA pData)
 {
+    int OldDog = pData->Dog;
     PAWGUARD_REPLY Reply;
     PAWFW_STATUS Status;
 
@@ -665,7 +834,14 @@ LookAgain(HWND hwnd, PWINDOW_DATA pData)
         pData->Dog = Reply.Status.Dog ? 1 : 0;
         pData->bLearn = Reply.Status.Learn != 0;
         pData->LearnDays = Reply.Status.LearnDays;
+        pData->bLessMemory = Reply.Status.LessMemory != 0;
+        pData->bLoading = Reply.Status.Loading != 0;
+        pData->bNoList = Reply.Status.ListMissing != 0;
+        pData->Memory = Reply.Status.Memory;
     }
+    /* The pup trots in when the dog goes on, and out again when it goes off */
+    if (OldDog >= 0 && pData->Dog >= 0 && OldDog != pData->Dog)
+        PlayMovie(hwnd, pData, IDP_DOGSITS, !pData->Dog);
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
@@ -693,6 +869,24 @@ GoTo(PWINDOW_DATA pData, PAGE Page)
     pData->Hot = -1;
     /* On a question Enter gives the safe answer */
     pData->Focus = Page >= PageAskFirewall ? 0 : -1;
+}
+
+/* Only shows the question. Nothing is sent before the user has pressed the button there. */
+static
+VOID
+AskAboutFile(PWINDOW_DATA pData, PCWSTR Path)
+{
+    if (pData->Cloud.hThread)
+    {
+        /* WM_CLOUD comes back to this */
+        pData->Cloud.bStop = TRUE;
+        StringCchCopyW(pData->NextFile, _countof(pData->NextFile), Path);
+        return;
+    }
+    StringCchCopyW(pData->Cloud.Path, _countof(pData->Cloud.Path), Path);
+    pData->Cloud.Step = CloudQuestion;
+    pData->NextFile[0] = 0;
+    GoTo(pData, PageCloud);
 }
 
 static
@@ -793,6 +987,14 @@ Press(HWND hwnd, PWINDOW_DATA pData, ACTION Action, int Index)
             GoTo(pData, PageDog);
             break;
 
+        case ActMemory:
+            GoTo(pData, PageMemory);
+            break;
+
+        case ActLessMemory:
+            bOk = GuardCall(PawGuardSetLessMemory, !pData->bLessMemory, 0, NULL, &Reply) == ERROR_SUCCESS;
+            break;
+
         case ActHome:
             GoTo(pData, PageHome);
             break;
@@ -832,6 +1034,25 @@ Press(HWND hwnd, PWINDOW_DATA pData, ACTION Action, int Index)
                   GuardCall(PawGuardDelete, 0, Reply.Item.Id, NULL, &Reply) == ERROR_SUCCESS;
             break;
 
+        case ActCloudAsk:
+            bOk = StartCloud(hwnd, &pData->Cloud);
+            pData->Focus = -1;
+            break;
+
+        case ActCloudHome:
+            pData->Cloud.bStop = TRUE;
+            GoTo(pData, PageHome);
+            break;
+
+        case ActCloudLink:
+        {
+            WCHAR szLink[120];
+
+            StringCchPrintfW(szLink, _countof(szLink), L"https://www.virustotal.com/gui/file/%s", pData->Cloud.Sha256);
+            bOk = (INT_PTR)ShellExecuteW(hwnd, NULL, szLink, NULL, NULL, SW_SHOWNORMAL) > 32;
+            break;
+        }
+
         case ActMore:
             pData->Scroll += pData->Shown;
             if (!pData->Shown || pData->Scroll >= pData->Rows)
@@ -843,21 +1064,6 @@ Press(HWND hwnd, PWINDOW_DATA pData, ACTION Action, int Index)
     }
     pData->bFailed = !bOk;
     LookAgain(hwnd, pData);
-}
-
-static
-int
-SpotAt(PWINDOW_DATA pData, LPARAM lParam)
-{
-    POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
-    int i;
-
-    for (i = 0; i < pData->SpotCount; i++)
-    {
-        if (PtInRect(&pData->Spots[i].rc, pt))
-            return i;
-    }
-    return -1;
 }
 
 static
@@ -898,6 +1104,8 @@ KeyPressed(HWND hwnd, PWINDOW_DATA pData, WPARAM wKey)
         case VK_ESCAPE:
             if (pData->Page == PageHome)
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            else if (pData->Page == PageCloud)
+                Press(hwnd, pData, ActCloudHome, 0);
             else
                 GoTo(pData, pData->Page == PageAskBack ? PageLocker :
                             pData->Page == PageAskErase ? PageDog : PageHome);
@@ -922,19 +1130,64 @@ GuardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         case WM_CREATE:
             pData = ((LPCREATESTRUCTW)lParam)->lpCreateParams;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)pData);
+            pData->Dog = -1;
             LookAgain(hwnd, pData);
+            PlayMovie(hwnd, pData, IDP_GLINT, FALSE);
             SetTimer(hwnd, TIMER_LOOK, 1000, NULL);
             return 0;
 
         case WM_TIMER:
+            if (wParam == TIMER_MOVIE)
+            {
+                RECT rc = { EDGE, 16, EDGE + 96, 16 + 96 };
+
+                if (MovieFrame(pData->dwMovie) >= MOVIE_FRAMES - 1)
+                {
+                    KillTimer(hwnd, TIMER_MOVIE);
+                    pData->idMovie = 0;
+                }
+                if (pData->Page == PageHome)
+                    InvalidateRect(hwnd, &rc, FALSE);
+                return 0;
+            }
             LookAgain(hwnd, pData);
             return 0;
 
         case WM_CHECKED:
             pData->bDone = !pData->bStop;
             EndCheck(pData);
+            if (pData->bDone && !pData->Bad)
+                PlayMovie(hwnd, pData, IDP_GLINT, FALSE);
             LookAgain(hwnd, pData);
             return 0;
+
+        case WM_CLOUD:
+            EndCloud(&pData->Cloud);
+            pData->Focus = -1;
+            pData->Hot = -1;
+            if (pData->NextFile[0])
+                AskAboutFile(pData, pData->NextFile);
+            LookAgain(hwnd, pData);
+            return 0;
+
+        case WM_COPYDATA:
+        {
+            /* Another right-click on a file while this window is open. Anyone can send this, so
+               it can't do more than bring up the question. */
+            const COPYDATASTRUCT *Copy = (const COPYDATASTRUCT*)lParam;
+            WCHAR szPath[PAWGUARD_MAX_PATH];
+
+            if (Copy->dwData != COPY_CLOUD || Copy->cbData < sizeof(WCHAR) || Copy->cbData > sizeof(szPath) ||
+                (Copy->cbData % sizeof(WCHAR)))
+            {
+                return FALSE;
+            }
+            CopyMemory(szPath, Copy->lpData, Copy->cbData);
+            szPath[Copy->cbData / sizeof(WCHAR) - 1] = 0;
+            AskAboutFile(pData, szPath);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return TRUE;
+        }
 
         case WM_EXITSIZEMOVE:
         case WM_SETTINGCHANGE:
@@ -992,7 +1245,9 @@ GuardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
         case WM_DESTROY:
             KillTimer(hwnd, TIMER_LOOK);
+            KillTimer(hwnd, TIMER_MOVIE);
             EndCheck(pData);
+            EndCloud(&pData->Cloud);
             ForgetBackground();
             PostQuitMessage(0);
             return 0;
@@ -1001,7 +1256,7 @@ GuardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 }
 
 VOID
-ShowGuardWindow(HWND hwndParent, BOOL bCheck)
+ShowGuardWindow(HWND hwndParent, BOOL bCheck, PCWSTR CloudPath)
 {
     static const WCHAR szClass[] = L"PawGuardWindow";
     const DWORD dwStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -1015,6 +1270,11 @@ ShowGuardWindow(HWND hwndParent, BOOL bCheck)
     hwnd = FindWindowW(szClass, NULL);
     if (hwnd)
     {
+        if (CloudPath)
+        {
+            COPYDATASTRUCT Copy = { COPY_CLOUD, (DWORD)((wcslen(CloudPath) + 1) * sizeof(WCHAR)), (PVOID)CloudPath };
+            SendMessageW(hwnd, WM_COPYDATA, 0, (LPARAM)&Copy);
+        }
         ShowWindow(hwnd, SW_RESTORE);
         SetForegroundWindow(hwnd);
         return;
@@ -1032,6 +1292,8 @@ ShowGuardWindow(HWND hwndParent, BOOL bCheck)
     if (!pData)
         return;
     pData->Hot = pData->Focus = -1;
+    if (CloudPath)
+        AskAboutFile(pData, CloudPath);
 
     AdjustWindowRect(&rc, dwStyle, FALSE);
     OffsetRect(&rc, -rc.left, -rc.top);
@@ -1061,6 +1323,7 @@ LONG
 CALLBACK
 CPlApplet(HWND hwndCPl, UINT uMsg, LPARAM lParam1, LPARAM lParam2)
 {
+    PAWGUARD_REPLY Reply;
     CPLINFO *pInfo;
 
     switch (uMsg)
@@ -1074,7 +1337,8 @@ CPlApplet(HWND hwndCPl, UINT uMsg, LPARAM lParam1, LPARAM lParam2)
         case CPL_INQUIRE:
             pInfo = (CPLINFO*)lParam2;
             pInfo->lData = 0;
-            pInfo->idIcon = IDI_GUARD;
+            pInfo->idIcon = GuardCall(PawGuardStatus, 0, 0, NULL, &Reply) == ERROR_SUCCESS && Reply.Status.Dog ?
+                            IDI_GUARD_DOG : IDI_GUARD;
             pInfo->idName = IDS_CPLNAME;
             pInfo->idInfo = IDS_CPLDESCRIPTION;
             break;

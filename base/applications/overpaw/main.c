@@ -4,11 +4,15 @@
  * PURPOSE:     The window, its keys and its clock
  * COPYRIGHT:   Copyright 2026 Rune Paw
  *
- * overpaw.exe [/pretend] [/page:NUMBER]
+ * overpaw.exe [/pretend] [/page:NUMBER] [/graphics] [/check]
  *   /pretend  starts with the pretend cards
+ *   /graphics from the Graphics button in Control Panel: opens the maker's app instead, if the person switched that on
+ *   /check    from the desktop at every logon, before the programs start: keeps a maker's app from starting that nobody
+ *             asked for, and ends. /note then says so, once
  *   /page     opens a page, counted from 0
  */
 #include "overpaw.h"
+#include <math.h>
 #include <windowsx.h>
 
 int Page;
@@ -16,7 +20,7 @@ HWND Window;
 char Said[200];
 double SaidUntil;
 
-static CANVAS Canvas, Backdrop, Strip;
+static CANVAS Canvas, Strip;
 static HWND Overlay;
 static float Scroll, PageHeight, Scale = 1;
 static BOOL Leaving, Tracking;
@@ -39,6 +43,7 @@ void say(const char *format, ...)
 static float bar(float w, float h)
 {
     static int at_start;
+    static double asked;
     CARD *c = THE_CARD;
     BOOL card = c && c->engine.pending && !Test.on;
     float x = SIDE + 24, y = h - 62;
@@ -49,22 +54,22 @@ static float bar(float w, float h)
     {
         if (SaidUntil < seconds())
             return 0;
-        draw_box(&Canvas, SIDE + 12, h - 50, w - SIDE - 24, 38, 11, 0xf0241352, 0xf0241352);
-        draw_edge(&Canvas, SIDE + 12, h - 50, w - SIDE - 24, 38, 11, 1.4f, 0x8cd6c4ff);
-        draw_text(&Canvas, x + 2, h - 41, 14, WHITE, LEFT, w - SIDE - 56, Said);
+        draw_box(&Canvas, SIDE + 12, h - 50, w - SIDE - 24, 38, 11, Skin.face, Skin.face);
+        draw_edge(&Canvas, SIDE + 12, h - 50, w - SIDE - 24, 38, 11, 1.4f, Skin.line);
+        draw_text(&Canvas, x + 2, h - 41, 14, Skin.text, LEFT, w - SIDE - 56, Said);
         return 50;
     }
-    draw_box(&Canvas, SIDE + 12, y - 4, w - SIDE - 24, 54, 13, 0xf0382064, 0xf0382064);
-    draw_edge(&Canvas, SIDE + 12, y - 4, w - SIDE - 24, 54, 13, 1.5f, AMBER);
+    draw_box(&Canvas, SIDE + 12, y - 4, w - SIDE - 24, 54, 13, Skin.face, Skin.face);
+    draw_edge(&Canvas, SIDE + 12, y - 4, w - SIDE - 24, 54, 13, 1.5f, Skin.warn);
     left = (ModeBack ? ModeBack : c->engine.pending_end) - seconds();
     lstrcpynA(text, f(ModeBack ? "Can you read this? Goes back in %d s." : "The old settings come back in %d s.", max(0, (int)left + 1)), sizeof(text));
-    draw_text(&Canvas, x + 4, y + 13, 14 | BOLD, WHITE, LEFT, 0, text);
+    draw_text(&Canvas, x + 4, y + 13, 14 | BOLD, Skin.text, LEFT, 0, text);
     x = w - 24;
     if (ui_button(x - 100, y + 5, 90, "Go back", PLAIN))
     {
         if (ModeBack)
             mode_back();
-        else if (!engine_undo(&c->engine))
+        else if (!tune_undo(c))
             say("%s", c->engine.error);
     }
     if (ui_button(x - 200, y + 5, 90, "Keep", MAIN))
@@ -72,12 +77,19 @@ static float bar(float w, float h)
         if (ModeBack)
             mode_keep();
         else
-            say(engine_keep(&c->engine, at_start) ? "Kept. \"As it came\" on the page Tuning undoes it." : "%s", c->engine.error);
+            say(tune_keep(c, at_start) ? "Kept. \"As it came\" on the page Tuning undoes it." : "%s", c->engine.error);
     }
     if (!ModeBack && w > 900)
     {
+        /* A new question starts with what is chosen on the page Tuning; that is off until somebody turns it on. */
+        if (asked != c->engine.pending_end)
+        {
+            if (fabs(asked - c->engine.pending_end) > 2)
+                at_start = c->engine.saved.at_start;
+            asked = c->engine.pending_end;
+        }
         ui_switch(x - 262, y + 11, &at_start);
-        draw_text(&Canvas, x - 272, y + 13, 14, WHITE, RIGHT, 0, "at every start");
+        draw_text(&Canvas, x - 272, y + 13, 14, Skin.text, RIGHT, 0, "Set on boot");
     }
     return 66;
 }
@@ -90,16 +102,29 @@ static void draw(void)
     int i, page = Page;
     CARD *c = THE_CARD;
 
-    CopyMemory(Canvas.px, Backdrop.px, (size_t)Canvas.w * Canvas.h * 4);
     Ui.c = &Canvas;
     Ui.count = Ui.hot = 0;
     Ui.enabled = TRUE;
     Ui.typing = FALSE;
     Ui.focus_h = 0;
     canvas_unclip(&Canvas);
+    draw_box(&Canvas, -1, -1, w + 2, h + 2, 0, Skin.face, Skin.face);
 
     draw_pic(&Canvas, PIC_ORB, 18, 16, 38, 1);
-    draw_text(&Canvas, 66, 20, 22 | BOLD, WHITE, LEFT, 0, "Overpaw");
+    draw_text(&Canvas, 66, 20, 22 | BOLD, Skin.text, LEFT, 0, "Overpaw");
+    if (Aside)
+    {
+        /* Only the way back is left. */
+        foot = bar(w, h);
+        canvas_clip(&Canvas, 0, 62, w, h - foot - 62);
+        Ui.left = 28;
+        Ui.width = min(w - 56, 900);
+        Ui.y = Ui.top = HEAD - Scroll;
+        page_aside();
+        Scroll = min(Scroll, max(0, Ui.y + Scroll + 20 - (h - foot)));
+        canvas_unclip(&Canvas);
+        return;
+    }
     step = (h - 78 - 46) / PAGE_COUNT;
     step = step > 48 ? 48 : step < 34 ? 34 : step;
     for (i = 0; i < PAGE_COUNT; i++)
@@ -109,8 +134,8 @@ static void draw(void)
             Scroll = 0;
         }
     if (h > 74 + PAGE_COUNT * step + 40)
-        draw_text(&Canvas, 24, h - 32, 13, c && c->pretend ? AMBER : SOFT, LEFT, SIDE - 30, c ? c->pretend ? "Pretend card" : c->name : "No card driver yet");
-    draw_line(&Canvas, SIDE, 16, SIDE, h - 16, 1, LINE);
+        draw_text(&Canvas, 24, h - 32, 13, c && c->pretend ? Skin.warn : Skin.dim, LEFT, SIDE - 30, c ? c->pretend ? "Pretend card" : c->name : "No card driver yet");
+    draw_line(&Canvas, SIDE, 16, SIDE, h - 16, 1, Skin.line);
 
     /* The bar comes first, so its buttons keep their numbers on every page. */
     foot = bar(w, h);
@@ -121,7 +146,7 @@ static void draw(void)
     Ui.left = SIDE + 28;
     Ui.width = min(w - SIDE - 56, 900);
     Ui.y = Ui.top = HEAD - Scroll;
-    draw_text(&Canvas, Ui.left, 22 - Scroll, 24 | BOLD, WHITE, LEFT, 0, PageNames[page]);
+    draw_text(&Canvas, Ui.left, 22 - Scroll, 24 | BOLD, Skin.text, LEFT, 0, PageNames[page]);
     page_draw(page);
     if (page != Page)
         return;
@@ -132,7 +157,7 @@ static void draw(void)
     if (y > 0)
     {
         float room = h - foot - 16, size = max(30, room * (h - foot) / PageHeight);
-        draw_box(&Canvas, w - 10, 8 + (room - size) * Scroll / y, 4, size, 2, 0x70d6c4ff, 0x70d6c4ff);
+        draw_box(&Canvas, w - 10, 8 + (room - size) * Scroll / y, 4, size, 2, TINT(Skin.text, 112), TINT(Skin.text, 112));
     }
     canvas_unclip(&Canvas);
 }
@@ -149,9 +174,8 @@ static void frame(BOOL input)
         return;
     if (Canvas.w != w || Canvas.h != h || Canvas.s != Scale)
     {
-        if (!canvas_size(&Canvas, w, h, Scale) || !canvas_size(&Backdrop, w, h, Scale))
+        if (!canvas_size(&Canvas, w, h, Scale))
             return;
-        draw_backdrop(&Backdrop);
     }
     draw();
     if (input)
@@ -231,6 +255,36 @@ void overlay_show(BOOL on)
     strip_tick();
 }
 
+static void keys(BOOL on)
+{
+    static const int letters[] = {'P', 'S', 'O'};
+    int i;
+    for (i = 0; i < 3; i++)
+        if (on)
+            RegisterHotKey(Window, i + 1, MOD_CONTROL | MOD_SHIFT, letters[i]);
+        else
+            UnregisterHotKey(Window, i + 1);
+}
+
+/* Gets out of the way when the person uses the maker's app, and comes back when they don't. */
+static void aside_or_not(void)
+{
+    static int was = -1;
+    if (was == Aside)
+        return;
+    was = Aside;
+    keys(!Aside);
+    overlay_show(!Aside && Options.overlay);
+    if (Aside)
+    {
+        if (ModeBack)
+            mode_back();
+        log_stop();
+    }
+    Scroll = 0;
+    Ui.focus = 0;
+}
+
 static void focus_into_view(void)
 {
     float h = Canvas.h / Canvas.s - 70;
@@ -253,9 +307,6 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_CREATE:
             Window = hwnd;
             SetTimer(hwnd, 1, 1000, NULL);
-            RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_SHIFT, 'P');
-            RegisterHotKey(hwnd, 2, MOD_CONTROL | MOD_SHIFT, 'S');
-            RegisterHotKey(hwnd, 3, MOD_CONTROL | MOD_SHIFT, 'O');
             return 0;
         case WM_SIZE:
             if (wp != SIZE_MINIMIZED)
@@ -275,6 +326,16 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case WM_TIMER:
             second++;
+            if (second % 10 == 0 && cards_again())
+                aside_or_not();
+            if (Aside)
+            {
+                if (!IsWindowVisible(hwnd))
+                    DestroyWindow(hwnd);
+                else if (!IsIconic(hwnd))
+                    frame(FALSE);
+                return 0;
+            }
             cards_tick();
             games_tick(second);
             if (ModeBack && seconds() >= ModeBack)
@@ -389,7 +450,12 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return 0;
         case WM_HOTKEY:
-            if (wp == 1)
+            if (wp == 4 && Aside)
+            {
+                app_open(app_in_charge(0));
+                return 0;
+            }
+            if (wp == 1 || wp == 4)
                 come_back();
             if (wp == 2)
             {
@@ -407,6 +473,11 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case WM_ADDGAME:
             game_ask();
+            frame(FALSE);
+            return 0;
+        case WM_APPSWITCH:
+            if (cards_again())
+                aside_or_not();
             frame(FALSE);
             return 0;
         case WM_TRAY:
@@ -435,12 +506,19 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
             }
             return 0;
+        case WM_THEMECHANGED:
+        case WM_SYSCOLORCHANGE:
+        case WM_SETTINGCHANGE:
+            Scale = skin_load(hwnd);
+            strip_tick();
+            frame(FALSE);
+            return 0;
         case WM_DISPLAYCHANGE:
             modes_load();
             frame(FALSE);
             return 0;
         case WM_CLOSE:
-            if (Options.tray && !Leaving)
+            if (Options.tray && !Leaving && !Aside)
             {
                 tray(TRUE);
                 ShowWindow(hwnd, SW_HIDE);
@@ -475,26 +553,33 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
     const WCHAR *arg;
     WNDCLASSEXW wc;
     RECT area, r;
-    HDC screen;
     HWND other;
     MSG msg;
     int w, h;
 
     Inst = inst;
+    if (wcsstr(cmd, L"/check"))
+        return app_check();
+    if (wcsstr(cmd, L"/note"))
+        return app_note(inst);
     other = FindWindowW(L"Overpaw", NULL);
     if (other)
     {
-        PostMessageW(other, WM_HOTKEY, 1, 0);
+        PostMessageW(other, WM_HOTKEY, wcsstr(cmd, L"/graphics") ? 4 : 1, 0);
         return 0;
     }
     CoInitialize(NULL);
-    screen = GetDC(NULL);
-    Scale = GetDeviceCaps(screen, LOGPIXELSX) / 96.0f;
-    ReleaseDC(NULL, screen);
+    Scale = skin_load(NULL);
     if (!draw_start(inst))
         return 1;
     settings_load();
+    app_new();
     cards_start(wcsstr(cmd, L"/pretend") != NULL);
+    if (Aside && wcsstr(cmd, L"/graphics"))
+    {
+        app_open(app_in_charge(0));
+        return 0;
+    }
     modes_load();
     cards_tick();
     arg = wcsstr(cmd, L"/page:");
@@ -519,11 +604,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     w = min(r.right - r.left, area.right - area.left);
     h = min(r.bottom - r.top, area.bottom - area.top);
-    if (!CreateWindowExW(0, L"Overpaw", L"Overpaw", WS_OVERLAPPEDWINDOW, area.left + (area.right - area.left - w) / 2, area.top + (area.bottom - area.top - h) / 2, w, h, NULL, NULL, inst, NULL))
+    if (!CreateWindowExW(0, L"Overpaw", L"Overpaw (Graphics)", WS_OVERLAPPEDWINDOW, area.left + (area.right - area.left - w) / 2, area.top + (area.bottom - area.top - h) / 2, w, h, NULL, NULL, inst, NULL))
         return 1;
+    cards_again(); /* remembers how things stand */
+    aside_or_not();
     ShowWindow(Window, show);
-    if (Options.overlay)
-        overlay_show(TRUE);
 
     while (GetMessageW(&msg, NULL, 0, 0) > 0)
     {

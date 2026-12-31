@@ -50,6 +50,8 @@ extern UINT64 gHandleTable;
 extern UINT64 gHandleEntries;
 #endif
 extern BOOLEAN gfLogonProcess;
+
+VOID ReloadSystemCursors(VOID);
 extern BOOLEAN gfServerProcess;
 extern CRITICAL_SECTION U32AccelCacheLock;
 extern HINSTANCE ghImm32;
@@ -138,5 +140,9 @@ HRESULT User32GetSystemFilePath(_Out_writes_(cchBuffer) PWSTR lpBuffer, _In_ SIZ
 BOOL WINAPI UpdatePerUserImmEnabling(VOID);
 VOID APIENTRY CliImmInitializeHotKeys(DWORD dwAction, HKL hKL);
 VOID IntLoadPreloadKeyboardLayouts(VOID);
+
+/* pawicons.c */
+PBYTE PawIcons_Find(_In_reads_bytes_(*BitsSize) const BYTE *Bits, _Inout_ PDWORD BitsSize);
+DWORD PawIcons_TagName(_Inout_updates_(Room) PWSTR Name, _In_ DWORD Length, _In_ DWORD Room);
 
 /* EOF */

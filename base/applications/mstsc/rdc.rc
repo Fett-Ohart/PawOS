@@ -18,6 +18,7 @@ IDI_REMOTE ICON "res/remote.ico"
 IDI_COLORS ICON "res/colors.ico"
 
 IDB_HEADER BITMAP "res/header.bmp"
+3100 BITMAP "res/headerx2.bmp" /* IDB_HEADER at 200% */
 IDB_SPECT BITMAP "res/spectrum.bmp"
 
 /* UTF-8 */

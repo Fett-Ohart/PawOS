@@ -382,6 +382,57 @@ SepAllowAccessObjectTypeList(
 
 /**
  * @brief
+ * Tells whether a DACL has an effective ACE for OWNER RIGHTS (S-1-3-4).
+ * Such an ACE says itself what the owner of the object may do, so the owner
+ * doesn't get READ_CONTROL and WRITE_DAC on top of it.
+ *
+ * @param[in] SecurityDescriptor
+ * The security descriptor of the object.
+ *
+ * @return
+ * Returns TRUE if there is such an ACE, FALSE otherwise.
+ */
+static
+BOOLEAN
+SepHasOwnerRightsAce(
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor)
+{
+    PACL Dacl;
+    PACE Ace;
+    PSID Sid;
+    ULONG AceIndex;
+    BOOLEAN Present, Defaulted;
+
+    PAGED_CODE();
+
+    if (!NT_SUCCESS(RtlGetDaclSecurityDescriptor(SecurityDescriptor, &Present, &Dacl, &Defaulted)) ||
+        !Present || !Dacl)
+    {
+        return FALSE;
+    }
+
+    for (AceIndex = 0; AceIndex < Dacl->AceCount; AceIndex++)
+    {
+        if (!NT_SUCCESS(RtlGetAce(Dacl, AceIndex, (PVOID*)&Ace)))
+            break;
+
+        if ((Ace->Header.AceFlags & INHERIT_ONLY_ACE) ||
+            (Ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE &&
+             Ace->Header.AceType != ACCESS_DENIED_ACE_TYPE))
+        {
+            continue;
+        }
+
+        Sid = SepGetSidFromAce(Ace);
+        if (Sid && RtlEqualSid(Sid, SeOwnerRightsSid))
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+/**
+ * @brief
  * Analyzes an access control entry that is present in a discretionary
  * access control list (DACL) for access right masks of each entry with
  * the purpose to judge whether the calling thread can be warranted
@@ -450,6 +501,9 @@ SepAllowAccessObjectTypeList(
  * the target that will affect the entire hierarchy of the list. This parameter is used
  * if the access action type is AccessCheckMaximum.
  *
+ * @param[in] OwnerSid
+ * The owner of the object. ACEs for OWNER RIGHTS (S-1-3-4) count for this SID.
+ *
  * @param[in,out] AccessCheckRights
  * A pointer to a structure that contains the access check rights. This function fills
  * up this structure with remaining, granted and denied rights to the caller for
@@ -469,6 +523,7 @@ SepAnalyzeAcesFromDacl(
     _In_opt_ POBJECT_TYPE_LIST_INTERNAL ObjectTypeList,
     _In_ ULONG ObjectTypeListLength,
     _In_ BOOLEAN UseResultList,
+    _In_opt_ PSID OwnerSid,
     _Inout_ PACCESS_CHECK_RIGHTS AccessCheckRights)
 {
     NTSTATUS Status;
@@ -519,6 +574,8 @@ SepAnalyzeAcesFromDacl(
                         /* Get the SID from this ACE */
                         Sid = SepGetSidFromAce(CurrentAce);
                         ASSERT(Sid);
+                        if (OwnerSid && RtlEqualSid(Sid, SeOwnerRightsSid))
+                            Sid = OwnerSid;
 
                         if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, TRUE, IsTokenRestricted))
                         {
@@ -541,6 +598,8 @@ SepAnalyzeAcesFromDacl(
                         /* Get the SID from this ACE */
                         Sid = SepGetSidFromAce(CurrentAce);
                         ASSERT(Sid);
+                        if (OwnerSid && RtlEqualSid(Sid, SeOwnerRightsSid))
+                            Sid = OwnerSid;
 
                         if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, FALSE, IsTokenRestricted))
                         {
@@ -564,6 +623,8 @@ SepAnalyzeAcesFromDacl(
                         Sid = SepGetSidFromAce(CurrentAce);
                         ObjectTypeGuid = SepGetObjectTypeGuidFromAce(CurrentAce, TRUE);
                         ASSERT(Sid);
+                        if (OwnerSid && RtlEqualSid(Sid, SeOwnerRightsSid))
+                            Sid = OwnerSid;
 
                         if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, TRUE, IsTokenRestricted))
                         {
@@ -613,6 +674,8 @@ SepAnalyzeAcesFromDacl(
                         Sid = SepGetSidFromAce(CurrentAce);
                         ObjectTypeGuid = SepGetObjectTypeGuidFromAce(CurrentAce, FALSE);
                         ASSERT(Sid);
+                        if (OwnerSid && RtlEqualSid(Sid, SeOwnerRightsSid))
+                            Sid = OwnerSid;
 
                         if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, FALSE, IsTokenRestricted))
                         {
@@ -707,6 +770,8 @@ SepAnalyzeAcesFromDacl(
                         /* Get the SID from this ACE */
                         Sid = SepGetSidFromAce(CurrentAce);
                         ASSERT(Sid);
+                        if (OwnerSid && RtlEqualSid(Sid, SeOwnerRightsSid))
+                            Sid = OwnerSid;
 
                         if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, TRUE, IsTokenRestricted))
                         {
@@ -737,6 +802,8 @@ SepAnalyzeAcesFromDacl(
                         /* Get the SID from this ACE */
                         Sid = SepGetSidFromAce(CurrentAce);
                         ASSERT(Sid);
+                        if (OwnerSid && RtlEqualSid(Sid, SeOwnerRightsSid))
+                            Sid = OwnerSid;
 
                         if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, FALSE, IsTokenRestricted))
                         {
@@ -764,6 +831,8 @@ SepAnalyzeAcesFromDacl(
                         Sid = SepGetSidFromAce(CurrentAce);
                         ObjectTypeGuid = SepGetObjectTypeGuidFromAce(CurrentAce, TRUE);
                         ASSERT(Sid);
+                        if (OwnerSid && RtlEqualSid(Sid, SeOwnerRightsSid))
+                            Sid = OwnerSid;
 
                         if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, TRUE, IsTokenRestricted))
                         {
@@ -814,6 +883,8 @@ SepAnalyzeAcesFromDacl(
                         Sid = SepGetSidFromAce(CurrentAce);
                         ObjectTypeGuid = SepGetObjectTypeGuidFromAce(CurrentAce, FALSE);
                         ASSERT(Sid);
+                        if (OwnerSid && RtlEqualSid(Sid, SeOwnerRightsSid))
+                            Sid = OwnerSid;
 
                         if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, FALSE, IsTokenRestricted))
                         {
@@ -1145,6 +1216,7 @@ SepAccessCheckWorker(
                                ObjectTypeList,
                                ObjectTypeListLength,
                                UseResultList,
+                               SepGetOwnerFromDescriptor(SecurityDescriptor),
                                &AccessCheckRights);
 
         /*
@@ -1164,6 +1236,7 @@ SepAccessCheckWorker(
                                    ObjectTypeList,
                                    ObjectTypeListLength,
                                    UseResultList,
+                                   SepGetOwnerFromDescriptor(SecurityDescriptor),
                                    &AccessCheckRights);
         }
 
@@ -1316,6 +1389,7 @@ SepAccessCheckWorker(
                            ObjectTypeList,
                            ObjectTypeListLength,
                            UseResultList,
+                           SepGetOwnerFromDescriptor(SecurityDescriptor),
                            &AccessCheckRights);
 
     /* The caller did not provide an object type list, check access only for that object */
@@ -1373,6 +1447,7 @@ SepAccessCheckWorker(
                                ObjectTypeList,
                                ObjectTypeListLength,
                                UseResultList,
+                               SepGetOwnerFromDescriptor(SecurityDescriptor),
                                &AccessCheckRights);
 
         /* The caller did not provide an object type list, check access only for that object */
@@ -1870,7 +1945,8 @@ SepAccessCheck(
     /* Check if the token is the owner and grant WRITE_DAC and READ_CONTROL rights */
     if (DesiredAccess & (WRITE_DAC | READ_CONTROL | MAXIMUM_ALLOWED))
     {
-        if (SepTokenIsOwner(Token, CapturedSecurityDescriptor, FALSE))
+        if (SepTokenIsOwner(Token, CapturedSecurityDescriptor, FALSE) &&
+            !SepHasOwnerRightsAce(CapturedSecurityDescriptor))
         {
             if (DesiredAccess & MAXIMUM_ALLOWED)
                 PreviouslyGrantedAccess |= (WRITE_DAC | READ_CONTROL);
@@ -2057,7 +2133,8 @@ SeAccessCheck(
 
         if (SepTokenIsOwner(Token,
                             SecurityDescriptor,
-                            FALSE))
+                            FALSE) &&
+            !SepHasOwnerRightsAce(SecurityDescriptor))
         {
             if (DesiredAccess & MAXIMUM_ALLOWED)
                 PreviouslyGrantedAccess |= (WRITE_DAC | READ_CONTROL);

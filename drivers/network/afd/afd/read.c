@@ -252,7 +252,8 @@ static NTSTATUS ReceiveActivity( PAFD_FCB FCB, PIRP Irp ) {
         }
         else
         {
-            FCB->PollState |= AFD_EVENT_CLOSE;
+            /* Windows calls this one "abort", and that's what programs with their own poll wait for */
+            FCB->PollState |= AFD_EVENT_CLOSE | AFD_EVENT_ABORT;
         }
         FCB->PollStatus[FD_CLOSE_BIT] = FCB->LastReceiveStatus;
         PollReeval(FCB->DeviceExt, FCB->FileObject);

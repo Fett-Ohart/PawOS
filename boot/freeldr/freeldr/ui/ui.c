@@ -368,7 +368,11 @@ UiMessageBox(
 
     va_start(ap, Format);
     _vsnprintf(Buffer, sizeof(Buffer) - sizeof(CHAR), Format, ap);
-    UiVtbl.MessageBox(Buffer);
+    /* An update that doesn't start is no reason to ask anything: the PawOS from before starts next, see bootmgr.c */
+    if (BtrFsIsTrying())
+        ERR("%s\n", Buffer);
+    else
+        UiVtbl.MessageBox(Buffer);
     va_end(ap);
 }
 

@@ -330,6 +330,10 @@ co_IntInitializeDesktopGraphics(VOID)
     NtGdiSelectFont(hSystemBM, NtGdiGetStockObject(SYSTEM_FONT));
     GreSetDCOwner(hSystemBM, GDI_OBJ_HMGR_PUBLIC);
 
+    /* Only now it's known what the screen is like: pick the scale, and all sizes with it */
+    if (UserUpdateSystemDpi())
+        SpiUpdatePerUserSystemParameters();
+
     /* Update the system metrics */
     InitMetrics();
 

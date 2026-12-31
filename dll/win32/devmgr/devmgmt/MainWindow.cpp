@@ -10,6 +10,7 @@
 #include "precomp.h"
 #include "devmgmt.h"
 #include "MainWindow.h"
+#include <reactos/pawstrip.h>
 
 /* DATA *****************************************************/
 
@@ -81,6 +82,7 @@ CDeviceManager::CDeviceManager(void) :
     m_hMainWnd(NULL),
     m_hStatusBar(NULL),
     m_hToolBar(NULL),
+    m_hToolImages(NULL),
     m_CmdShow(0),
     m_RefreshPending(false),
     m_ClosePending(false)
@@ -168,8 +170,8 @@ CDeviceManager::Initialize(_In_z_ LPCTSTR lpCaption,
                                      WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                                      CW_USEDEFAULT,
                                      CW_USEDEFAULT,
-                                     550,
-                                     500,
+                                     PawStrip_Scale(860),
+                                     PawStrip_Scale(640),
                                      NULL,
                                      NULL,
                                      g_hThisInstance,
@@ -247,6 +249,8 @@ CDeviceManager::RefreshView(_In_ ViewType Type,
 {
     UINT CheckId = 0;
 
+    m_Panes.Loading();
+
     // Refreshed the cached view
     m_DeviceView->Refresh(Type, ScanForChanges, true);
 
@@ -287,8 +291,6 @@ CDeviceManager::RefreshView(_In_ ViewType Type,
 bool
 CDeviceManager::CreateToolBar(void)
 {
-    TBADDBITMAP TbAddBitmap;
-
     DWORD dwStyles = WS_CHILDWINDOW | TBSTYLE_FLAT | TBSTYLE_WRAPABLE | TBSTYLE_TOOLTIPS | CCS_NODIVIDER;
     DWORD dwExStyles = WS_EX_LEFT | WS_EX_LTRREADING | WS_EX_RIGHTSCROLLBAR;
 
@@ -319,9 +321,17 @@ CDeviceManager::CreateToolBar(void)
                  sizeof(TBBUTTON),
                  0);
 
-    TbAddBitmap.hInst = g_hThisInstance;
-    TbAddBitmap.nID = IDB_TOOLBAR;
-    SendMessageW(m_hToolBar, TB_ADDBITMAP, _countof(TbButtons), (LPARAM)&TbAddBitmap);
+    // The toolbar's pictures are icons, so that they have soft edges and follow the look
+    m_hToolImages = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK, 6, 0);
+    if (m_hToolImages == NULL)
+        return false;
+    for (int i = IDI_TOOL_PROPERTIES; i <= IDI_TOOL_UNINSTALL; i++)
+    {
+        HICON hIcon = (HICON)LoadImageW(g_hThisInstance, MAKEINTRESOURCEW(i), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+        ImageList_AddIcon(m_hToolImages, hIcon);
+        DestroyIcon(hIcon);
+    }
+    SendMessageW(m_hToolBar, TB_SETIMAGELIST, 0, (LPARAM)m_hToolImages);
 
     SendMessageW(m_hToolBar, TB_ADDBUTTONSW, _countof(TbButtons), (LPARAM)TbButtons);
     SendMessageW(m_hToolBar, TB_AUTOSIZE, 0, 0);
@@ -337,7 +347,7 @@ CDeviceManager::CreateToolBar(void)
 bool
 CDeviceManager::CreateStatusBar(void)
 {
-    int StatWidths[] = {110, -1}; // widths of status bar
+    int StatWidths[] = {PawStrip_Scale(110), -1}; // widths of status bar
     bool bRet = FALSE;
 
     // Create the status bar
@@ -367,6 +377,10 @@ void CDeviceManager::UpdateToolbar()
     WORD State;
 
     CNode *Node = m_DeviceView->GetSelectedNode();
+
+    m_Panes.Show(Node);
+    if (Node == NULL)
+        return;
 
     // properties button
     if (Node->HasProperties())
@@ -441,7 +455,7 @@ CDeviceManager::OnCreate(_In_ HWND hwnd)
     m_hMenu = GetMenu(m_hMainWnd);
 
     // Create the toolbar and statusbar
-    if (CreateToolBar() && CreateStatusBar())
+    if (CreateToolBar() && CreateStatusBar() && m_Panes.Create(hwnd))
     {
         // Create the device view object
         m_DeviceView = new CDeviceView(m_hMainWnd);
@@ -486,12 +500,22 @@ CDeviceManager::OnSize(void)
     lvHeight = rcClient.bottom - iToolHeight - iStatusHeight;
 
     // Resize the device view
+    m_Panes.Move(iToolHeight, rcClient.right, lvHeight);
     m_DeviceView->OnSize(0,
-                         iToolHeight,
-                         rcClient.right,
-                         lvHeight);
+                         iToolHeight + m_Panes.TopHeight(),
+                         rcClient.right - m_Panes.SideWidth(rcClient.right),
+                         max(lvHeight - m_Panes.TopHeight(), 0));
 
     return 0;
+}
+
+void
+CDeviceManager::UpdateSummary(void)
+{
+    DEVICE_SUMMARY Summary;
+
+    m_DeviceView->GetSummary(Summary);
+    m_Panes.Summary(Summary);
 }
 
 LRESULT
@@ -593,6 +617,18 @@ CDeviceManager::OnCommand(_In_ WPARAM wParam,
         case IDM_ADD_HARDWARE:
         {
             m_DeviceView->OnAction(Msg);
+            break;
+        }
+
+        case IDM_PAW_SHOWPROBLEM:
+        {
+            DEVICE_SUMMARY Summary;
+            if (!m_DeviceView->IsRefreshing())
+            {
+                m_DeviceView->GetSummary(Summary);
+                if (Summary.First)
+                    m_DeviceView->ShowDevice(Summary.First);
+            }
             break;
         }
 
@@ -707,6 +743,10 @@ CDeviceManager::OnDestroy(void)
     // Kill the object
     delete m_DeviceView;
     m_DeviceView = NULL;
+
+    // The toolbar does not free its pictures itself
+    ImageList_Destroy(m_hToolImages);
+    m_hToolImages = NULL;
 
     // Clear the user data pointer
     SetWindowLongPtr(m_hMainWnd, GWLP_USERDATA, 0);
@@ -839,10 +879,22 @@ CDeviceManager::MainWndProc(_In_ HWND hwnd,
         case WM_REFRESH_COMPLETE:
         {
             This->m_DeviceView->OnRefreshComplete();
+            if (!This->m_DeviceView->IsRefreshing())
+                This->UpdateSummary();
 
             if (This->m_ClosePending && !This->m_DeviceView->IsRefreshing())
                 DestroyWindow(hwnd);
             break;
+        }
+
+        case WM_THEMECHANGED:
+        case WM_SYSCOLORCHANGE:
+        case WM_SETTINGCHANGE:
+        {
+            This->m_Panes.LoadLook();
+            if (msg == WM_THEMECHANGED)
+                This->OnSize();
+            goto HandleDefaultMessage;
         }
 
         case WM_ENTERMENULOOP:

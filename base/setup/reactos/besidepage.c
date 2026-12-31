@@ -319,6 +319,52 @@ LookAtDrives(
     }
 }
 
+/* "Samsung SSD 860 EVO 1TB". Many SATA drives keep the maker's name apart from the model. */
+BOOL
+GetDriveModel(
+    _In_ ULONG DiskNumber,
+    _Out_writes_z_(cchModel) PSTR Model,
+    _In_ ULONG cchModel)
+{
+    WCHAR Name[64];
+    UCHAR Buffer[512] = {0};
+    PSTORAGE_DEVICE_DESCRIPTOR Descriptor = (PSTORAGE_DEVICE_DESCRIPTOR)Buffer;
+    STORAGE_PROPERTY_QUERY Query = {0};
+    HANDLE hDevice;
+    DWORD Length;
+    CHAR Vendor[32] = "", Product[64] = "";
+
+    *Model = ANSI_NULL;
+    StringCchPrintfW(Name, ARRAYSIZE(Name), L"\\\\.\\PhysicalDrive%lu", DiskNumber);
+    hDevice = CreateFileW(Name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (hDevice == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    Query.PropertyId = StorageDeviceProperty;
+    Query.QueryType = PropertyStandardQuery;
+    if (DeviceIoControl(hDevice, IOCTL_STORAGE_QUERY_PROPERTY, &Query, sizeof(Query),
+                        Buffer, sizeof(Buffer) - 1, &Length, NULL))
+    {
+        if (Descriptor->VendorIdOffset && Descriptor->VendorIdOffset < sizeof(Buffer))
+            StringCchCopyA(Vendor, ARRAYSIZE(Vendor), (PSTR)&Buffer[Descriptor->VendorIdOffset]);
+        if (Descriptor->ProductIdOffset && Descriptor->ProductIdOffset < sizeof(Buffer))
+            StringCchCopyA(Product, ARRAYSIZE(Product), (PSTR)&Buffer[Descriptor->ProductIdOffset]);
+    }
+    CloseHandle(hDevice);
+
+    StrTrimA(Vendor, " ");
+    StrTrimA(Product, " ");
+    if (!*Product)
+        return FALSE;
+
+    /* These two only say how the drive is connected */
+    if (*Vendor && lstrcmpiA(Vendor, "ATA") != 0 && lstrcmpiA(Vendor, "NVMe") != 0)
+        StringCchPrintfA(Model, cchModel, "%s %s", Vendor, Product);
+    else
+        StringCchCopyA(Model, cchModel, Product);
+    return TRUE;
+}
+
 /* "Samsung SSD 970 EVO (drive 0, 931 GB)" */
 static VOID
 DescribeDisk(
@@ -326,34 +372,14 @@ DescribeDisk(
     _Out_writes_z_(cchText) PWSTR Text,
     _In_ ULONG cchText)
 {
-    WCHAR Name[64], Size[32];
-    UCHAR Buffer[512] = {0};
-    PSTORAGE_DEVICE_DESCRIPTOR Descriptor = (PSTORAGE_DEVICE_DESCRIPTOR)Buffer;
-    STORAGE_PROPERTY_QUERY Query = {0};
-    HANDLE hDevice;
-    DWORD Length;
-    PSTR Product = NULL;
+    WCHAR Size[32];
+    CHAR Model[100];
 
-    StringCchPrintfW(Name, ARRAYSIZE(Name), L"\\\\.\\PhysicalDrive%lu", DiskEntry->DiskNumber);
-    hDevice = CreateFileW(Name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-    if (hDevice != INVALID_HANDLE_VALUE)
-    {
-        Query.PropertyId = StorageDeviceProperty;
-        Query.QueryType = PropertyStandardQuery;
-        if (DeviceIoControl(hDevice, IOCTL_STORAGE_QUERY_PROPERTY, &Query, sizeof(Query),
-                            Buffer, sizeof(Buffer) - 1, &Length, NULL) &&
-            Descriptor->ProductIdOffset && Descriptor->ProductIdOffset < sizeof(Buffer))
-        {
-            Product = (PSTR)&Buffer[Descriptor->ProductIdOffset];
-            StrTrimA(Product, " ");
-        }
-        CloseHandle(hDevice);
-    }
-
+    if (!GetDriveModel(DiskEntry->DiskNumber, Model, ARRAYSIZE(Model)))
+        StringCchCopyA(Model, ARRAYSIZE(Model), "Drive");
     if (!StrFormatByteSizeW(GetDiskSizeInBytes(DiskEntry), Size, ARRAYSIZE(Size)))
         *Size = UNICODE_NULL;
-    StringCchPrintfW(Text, cchText, L"%S (drive %lu, %s)",
-                     (Product && *Product) ? Product : "Drive", DiskEntry->DiskNumber, Size);
+    StringCchPrintfW(Text, cchText, L"%S (drive %lu, %s)", Model, DiskEntry->DiskNumber, Size);
 }
 
 /* "Linux Mint", or "Windows and SteamOS". With DiskEntry, only what is on that drive. */

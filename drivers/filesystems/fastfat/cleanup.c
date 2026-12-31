@@ -817,6 +817,17 @@ Return Value:
 
                                 _SEH2_TRY {
 
+#ifdef __REACTOS__
+                                    if (Fcb->NonPaged->SectionObjectPointers.DataSectionObject != NULL) {
+
+                                        FatZeroDataOnDisk( IrpContext,
+                                                           Vcb,
+                                                           FileObject,
+                                                           ValidDataLength,
+                                                           Fcb->Header.FileSize.LowPart -
+                                                           ValidDataLength );
+                                    } else
+#endif
                                     (VOID)FatZeroData( IrpContext,
                                                        Vcb,
                                                        FileObject,

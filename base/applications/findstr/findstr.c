@@ -6,6 +6,7 @@
  * Answers like Windows' findstr: 0 = found, 1 = not found, 2 = something was wrong. Batch files live off that.
  */
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

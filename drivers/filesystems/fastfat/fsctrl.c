@@ -212,6 +212,17 @@ FatSetPurgeFailureMode (
     _In_ PIRP Irp
     );
 
+#ifdef __REACTOS__
+#include <ntddstor.h>
+#include <reactos/drivers/fastfat/fattrim.h>
+
+NTSTATUS
+FatTrimFreeSpace (
+    _In_ PIRP_CONTEXT IrpContext,
+    _In_ PIRP Irp
+    );
+#endif
+
 //
 //  Local support routine prototypes
 //
@@ -3107,6 +3118,12 @@ Return Value:
     case FSCTL_MOVE_FILE:
         Status = FatMoveFile( IrpContext, Irp );
         break;
+
+#ifdef __REACTOS__
+    case FSCTL_FAT_TRIM_FREE_SPACE:
+        Status = FatTrimFreeSpace( IrpContext, Irp );
+        break;
+#endif
 
     case FSCTL_ALLOW_EXTENDED_DASD_IO:
         Status = FatAllowExtendedDasdIo( IrpContext, Irp );
@@ -7235,6 +7252,171 @@ Return Value:
         }
     }
 }
+
+
+#ifdef __REACTOS__
+
+#define FAT_TRIM_RANGES 64
+
+typedef struct _FAT_TRIM_REQUEST {
+
+    DEVICE_MANAGE_DATA_SET_ATTRIBUTES Head;
+    DEVICE_DATA_SET_RANGE Ranges[FAT_TRIM_RANGES];
+
+} FAT_TRIM_REQUEST, *PFAT_TRIM_REQUEST;
+
+static
+NTSTATUS
+FatSendTrim (
+    _In_ PIRP_CONTEXT IrpContext,
+    _In_ PVCB Vcb,
+    _Inout_ PFAT_TRIM_REQUEST Trim,
+    _In_ ULONG Count
+    )
+{
+    RtlZeroMemory( &Trim->Head, sizeof(Trim->Head) );
+    Trim->Head.Size = sizeof(Trim->Head);
+    Trim->Head.Action = DeviceDsmAction_Trim;
+    Trim->Head.Flags = DEVICE_DSM_FLAG_TRIM_NOT_FS_ALLOCATED;
+    Trim->Head.DataSetRangesOffset = FIELD_OFFSET( FAT_TRIM_REQUEST, Ranges );
+    Trim->Head.DataSetRangesLength = Count * sizeof(DEVICE_DATA_SET_RANGE);
+
+    return FatPerformDevIoCtrl( IrpContext,
+                                IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES,
+                                Vcb->TargetDeviceObject,
+                                Trim,
+                                sizeof(*Trim),
+                                NULL,
+                                0,
+                                FALSE,
+                                TRUE,
+                                NULL );
+}
+
+//
+//  PawOS: tells the drive which clusters in the given range are free (TRIM), for the
+//  Disk Defragmenter. The drive may forget what is in them, so nobody can be allowed to
+//  take one of them meanwhile: that is what holding ChangeBitMapResource exclusive is for,
+//  everybody who takes or frees clusters has it shared until the FAT is up to date.
+//
+
+NTSTATUS
+FatTrimFreeSpace (
+    _In_ PIRP_CONTEXT IrpContext,
+    _In_ PIRP Irp
+    )
+{
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+    FAT_ENUMERATION_CONTEXT Context = {0};
+    NTSTATUS Status = STATUS_SUCCESS;
+    PFAT_TRIM_REQUEST Trim;
+    FAT_TRIM_FREE_SPACE In;
+    ULONG Cluster, End, FatEntry, Ranges = 0, Run = 0, Told = 0;
+    PVCB Vcb;
+    PFCB Fcb;
+    PCCB Ccb;
+
+    PAGED_CODE();
+
+    SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT );
+
+    if ((FatDecodeFileObject( IrpSp->FileObject, &Vcb, &Fcb, &Ccb ) != UserVolumeOpen) ||
+        (Ccb == NULL) || !FlagOn( Ccb->Flags, CCB_FLAG_MANAGE_VOLUME_ACCESS ) ||
+        (IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(In)) ||
+        (IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(ULONG))) {
+
+        FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    In = *(PFAT_TRIM_FREE_SPACE)Irp->AssociatedIrp.SystemBuffer;
+
+    if ((In.ClusterCount == 0) || (In.ClusterCount > FAT_TRIM_MAX_CLUSTERS) ||
+        (In.StartingLcn >= Vcb->AllocationSupport.NumberOfClusters) ||
+        (In.ClusterCount > Vcb->AllocationSupport.NumberOfClusters - In.StartingLcn)) {
+
+        FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED )) {
+
+        FatCompleteRequest( IrpContext, Irp, STATUS_MEDIA_WRITE_PROTECTED );
+        return STATUS_MEDIA_WRITE_PROTECTED;
+    }
+
+    Trim = FsRtlAllocatePoolWithTag( NonPagedPoolNx, sizeof(*Trim), TAG_DEFRAG_BUFFER );
+
+    (VOID)FatAcquireSharedVcb( IrpContext, Vcb );
+
+    _SEH2_TRY {
+
+        FatVerifyVcb( IrpContext, Vcb );
+
+        ExAcquireResourceExclusiveLite( &Vcb->ChangeBitMapResource, TRUE );
+
+        _SEH2_TRY {
+
+            End = In.StartingLcn + In.ClusterCount + 2;
+
+            for (Cluster = In.StartingLcn + 2; Cluster <= End; Cluster++) {
+
+                FatEntry = FAT_CLUSTER_LAST;
+
+                if (Cluster < End) {
+
+                    FatLookupFatEntry( IrpContext, Vcb, Cluster, &FatEntry, &Context );
+                }
+
+                if (FatEntry == FAT_CLUSTER_AVAILABLE) {
+
+                    Run += 1;
+                    continue;
+                }
+
+                if (Run != 0) {
+
+                    Trim->Ranges[Ranges].StartingOffset = FatGetLboFromIndex( Vcb, Cluster - Run );
+                    Trim->Ranges[Ranges].LengthInBytes = (ULONGLONG)Run << Vcb->AllocationSupport.LogOfBytesPerCluster;
+                    Ranges += 1;
+                    Told += Run;
+                    Run = 0;
+                }
+
+                if ((Ranges == FAT_TRIM_RANGES) || ((Cluster == End) && (Ranges != 0))) {
+
+                    Status = FatSendTrim( IrpContext, Vcb, Trim, Ranges );
+                    Ranges = 0;
+
+                    if (!NT_SUCCESS( Status )) {
+                        break;
+                    }
+                }
+            }
+
+        } _SEH2_FINALLY {
+
+            FatUnpinBcb( IrpContext, Context.Bcb );
+            ExReleaseResourceLite( &Vcb->ChangeBitMapResource );
+        } _SEH2_END;
+
+    } _SEH2_FINALLY {
+
+        FatReleaseVcb( IrpContext, Vcb );
+        ExFreePool( Trim );
+    } _SEH2_END;
+
+    if (NT_SUCCESS( Status )) {
+
+        *(PULONG)Irp->AssociatedIrp.SystemBuffer = Told;
+        Irp->IoStatus.Information = sizeof(ULONG);
+    }
+
+    FatCompleteRequest( IrpContext, Irp, Status );
+    return Status;
+}
+
+#endif
 
 
 NTSTATUS

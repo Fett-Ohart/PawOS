@@ -1,0 +1,125 @@
+/*
+ * PROJECT:     PawOS scheduled tasks
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     What taskschd.dll asks the task service
+ * COPYRIGHT:   Copyright 2026 Rune Paw
+ */
+
+#include <ms-dtyp.idl>
+
+cpp_quote("#define PAWTASK_PIPE L\"\\\\pipe\\\\atsvc\"")
+
+/* The same numbers as TASK_CREATION and TASK_STATE in taskschd.idl */
+cpp_quote("#define TS_VALIDATE_ONLY     0x01")
+cpp_quote("#define TS_CREATE            0x02")
+cpp_quote("#define TS_UPDATE            0x04")
+cpp_quote("#define TS_DISABLE           0x08")
+cpp_quote("#define TS_IGNORE_REGISTERED 0x20")
+
+cpp_quote("#define TS_STATE_DISABLED    1")
+cpp_quote("#define TS_STATE_QUEUED      2")
+cpp_quote("#define TS_STATE_READY       3")
+cpp_quote("#define TS_STATE_RUNNING     4")
+
+cpp_quote("#define TS_RUN_IGNORE_CONSTRAINTS 0x2")
+
+typedef struct _TS_INFO
+{
+    DWORD State;
+    DWORD Enabled;
+    DWORD LastResult;
+    DWORD Missed;
+    ULONGLONG LastRun;              /* UTC, 0 for never */
+    ULONGLONG NextRun;              /* UTC, 0 for never */
+    [string] wchar_t *Owner;        /* a SID */
+} TS_INFO, *PTS_INFO;
+
+typedef struct _TS_RUN
+{
+    GUID Id;
+    DWORD Pid;
+    DWORD State;
+    [string] wchar_t *Path;
+    [string] wchar_t *Action;
+} TS_RUN, *PTS_RUN;
+
+typedef struct _TS_NAME
+{
+    [string] wchar_t *Name;
+} TS_NAME, *PTS_NAME;
+
+[
+    uuid(5d1f7a90-6c1e-4f0b-9d5a-70617774736b),
+    version(1.0),
+    pointer_default(unique),
+    endpoint("ncacn_np:[\\pipe\\atsvc]")
+]
+interface pawtask
+{
+    LONG __stdcall TsRegister(
+        [in] handle_t Binding,
+        [in, string, unique] const wchar_t *Path,
+        [in, string] const wchar_t *Xml,
+        [in] DWORD Flags,
+        [in] DWORD LogonType,
+        [in, string, unique] const wchar_t *User,
+        [in, string, unique] const wchar_t *Password,
+        [out, string] wchar_t **ActualPath,
+        [out] DWORD *Line,
+        [out] DWORD *Column);
+
+    LONG __stdcall TsGetXml(
+        [in] handle_t Binding,
+        [in, string] const wchar_t *Path,
+        [out, string] wchar_t **Xml);
+
+    LONG __stdcall TsGetInfo(
+        [in] handle_t Binding,
+        [in, string] const wchar_t *Path,
+        [in, out] TS_INFO *Info);
+
+    /* The names in a folder: tasks, or folders */
+    LONG __stdcall TsEnum(
+        [in] handle_t Binding,
+        [in, string] const wchar_t *Folder,
+        [in] DWORD Folders,
+        [in] DWORD Hidden,
+        [out] DWORD *Count,
+        [out, size_is(,*Count)] TS_NAME **Names);
+
+    LONG __stdcall TsCreateFolder(
+        [in] handle_t Binding,
+        [in, string] const wchar_t *Path);
+
+    /* A task, or an empty folder */
+    LONG __stdcall TsDelete(
+        [in] handle_t Binding,
+        [in, string] const wchar_t *Path,
+        [in] DWORD Folder);
+
+    LONG __stdcall TsEnable(
+        [in] handle_t Binding,
+        [in, string] const wchar_t *Path,
+        [in] DWORD Enable);
+
+    LONG __stdcall TsRun(
+        [in] handle_t Binding,
+        [in, string] const wchar_t *Path,
+        [in, string, unique] const wchar_t *Argument,
+        [in] DWORD Flags,
+        [out] GUID *Id);
+
+    /* What is running right now, of one task or (NULL) of all */
+    LONG __stdcall TsEnumRuns(
+        [in] handle_t Binding,
+        [in, string, unique] const wchar_t *Path,
+        [in] DWORD Hidden,
+        [out] DWORD *Count,
+        [out, size_is(,*Count)] TS_RUN **Runs);
+
+    /* One run by its id, or (NULL) all of a task */
+    LONG __stdcall TsStop(
+        [in] handle_t Binding,
+        [in, string, unique] const wchar_t *Path,
+        [in, unique] const GUID *Id);
+}

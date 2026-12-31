@@ -1,0 +1,13 @@
+[Section]
+Name = GIMP
+Version = 3.2.8
+License = GPLv3
+Description = Edit photos: crop, repair, change colors, add text.
+Category = 3
+URLSite = https://www.gimp.org/
+Icon = gimp.ico
+
+[Section.amd64]
+URLDownload = https://download.gimp.org/gimp/v3.2/windows/gimp-3.2.8-setup.exe
+SHA1 = dcfa0c2103b8bef38a05139e43fab6866433f9cd
+SizeBytes = 185816224
