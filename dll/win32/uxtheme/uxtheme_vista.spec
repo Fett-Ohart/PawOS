@@ -46,7 +46,7 @@
 46 stdcall -noname ClassicAdjustWindowRectEx(ptr long long long)
 47 stdcall DrawThemeBackgroundEx(ptr ptr long long ptr ptr)
 48 stdcall -noname GetThemeParseErrorInfo(ptr)
-49 stdcall -stub OpenNcThemeData()
+49 stdcall -noname OpenNcThemeData(ptr wstr)
 50 stdcall -stub IsThemeClassDefined(ptr ptr long long ptr ptr)
 51 stdcall DrawThemeBackground(ptr ptr long long ptr ptr)
 52 stdcall DrawThemeEdge(ptr ptr long long ptr long long ptr)
@@ -101,9 +101,11 @@
 101 stdcall GetThemeRect(ptr long long long ptr)
 102 stub GetThemeStream
 103 stdcall GetThemeString(ptr long long long wstr long)
-104 stdcall GetThemeSysBool(ptr long)
+104 stdcall -noname RefreshImmersiveColorPolicyState()
+@ stdcall GetThemeSysBool(ptr long)
 105 stdcall GetThemeSysColor(ptr long)
-106 stdcall GetThemeSysColorBrush(ptr long)
+106 stdcall -noname GetIsImmersiveColorUsingHighContrast(long)
+@ stdcall GetThemeSysColorBrush(ptr long)
 107 stdcall GetThemeSysFont(ptr long ptr)
 108 stdcall GetThemeSysInt(ptr long ptr)
 109 stdcall GetThemeSysSize(ptr long)
@@ -124,5 +126,15 @@
 124 stdcall SetWindowTheme(ptr wstr wstr)
 125 stdcall SetWindowThemeAttribute(ptr long ptr long)
 126 stdcall ThemeInitApiHook(long ptr)
+132 stdcall -noname ShouldAppsUseDarkMode()
+133 stdcall -noname AllowDarkModeForWindow(ptr long)
+135 stdcall -noname SetPreferredAppMode(long)
+136 stdcall -noname FlushMenuThemes()
+137 stdcall -noname IsDarkModeAllowedForWindow(ptr)
+138 stdcall -noname ShouldSystemUseDarkMode()
+139 stdcall -noname IsDarkModeAllowedForApp()
 
 @ stdcall OpenThemeDataForDpi(ptr wstr long) ;win7
+@ stdcall BeginPanningFeedback(ptr) ;win7
+@ stdcall EndPanningFeedback(ptr long) ;win7
+@ stdcall UpdatePanningFeedback(ptr long long long) ;win7
