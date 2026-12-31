@@ -1637,14 +1637,201 @@ typedef struct _DXGKARGCB_NOTIFY_INTERRUPT_DATA
 } DXGKARGCB_NOTIFY_INTERRUPT_DATA, *PDXGKARGCB_NOTIFY_INTERRUPT_DATA;
 
 
-/*
- * DXGKARGCB_ALLOCATECONTIGUOUSMEMORY, DXGKARGCB_FREECONTIGUOUSMEMORY,
- * DXGKARGCB_MAPPHYSICALMEMORY, DXGKARGCB_UNMAP_PHYSICAL_MEMORY
+/* =========================================================================
+ * Memory for the miniport
  *
- * These structures are internal to dxgkrnl.sys and are defined in
- * dxgkrnl_private.h (which matches the Vista WDK / dispmprt.h layout).
- * They are not part of the public DDI and should not be defined here.
+ * Arguments of the DxgkCb* memory callbacks: WDDM 2.4 (what the card may reach
+ * through an IOMMU) and WDDM 3.0 (memory objects and address lists). Members
+ * and their order follow the public documentation of d3dkmddi.h.
+ * =========================================================================
  */
+typedef enum _DXGK_MEMORY_CACHING_TYPE
+{
+    DXGK_MEMORY_CACHING_TYPE_NON_CACHED     = 0,
+    DXGK_MEMORY_CACHING_TYPE_CACHED         = 1,
+    DXGK_MEMORY_CACHING_TYPE_WRITE_COMBINED = 2,
+} DXGK_MEMORY_CACHING_TYPE;
+
+typedef struct _DXGKARGCB_ALLOCATECONTIGUOUSMEMORY
+{
+    SIZE_T                      NumberOfBytes;              /* in  */
+    PHYSICAL_ADDRESS            LowestAcceptableAddress;    /* in  */
+    PHYSICAL_ADDRESS            HighestAcceptableAddress;   /* in  */
+    PHYSICAL_ADDRESS            BoundaryAddressMultiple;    /* in  */
+    DXGK_MEMORY_CACHING_TYPE    CacheType;                  /* in  */
+    HANDLE                      hMemoryHandle;              /* out */
+    PVOID                       pMemory;                    /* out */
+} DXGKARGCB_ALLOCATECONTIGUOUSMEMORY, *PDXGKARGCB_ALLOCATECONTIGUOUSMEMORY;
+
+typedef struct _DXGKARGCB_FREECONTIGUOUSMEMORY
+{
+    HANDLE                      hMemoryHandle;
+} DXGKARGCB_FREECONTIGUOUSMEMORY, *PDXGKARGCB_FREECONTIGUOUSMEMORY;
+
+typedef struct _DXGKARGCB_ALLOCATEPAGESFORMDL
+{
+    PHYSICAL_ADDRESS            LowAddress;                 /* in  */
+    PHYSICAL_ADDRESS            HighAddress;                /* in  */
+    PHYSICAL_ADDRESS            SkipBytes;                  /* in  */
+    SIZE_T                      TotalBytes;                 /* in  */
+    DXGK_MEMORY_CACHING_TYPE    CacheType;                  /* in  */
+    ULONG                       Flags;                      /* in: MM_ALLOCATE_xxx */
+    HANDLE                      hMemoryHandle;              /* out */
+    PMDL                        pMdl;                       /* out */
+} DXGKARGCB_ALLOCATEPAGESFORMDL, *PDXGKARGCB_ALLOCATEPAGESFORMDL;
+
+typedef struct _DXGKARGCB_FREEPAGESFROMMDL
+{
+    HANDLE                      hMemoryHandle;
+} DXGKARGCB_FREEPAGESFROMMDL, *PDXGKARGCB_FREEPAGESFROMMDL;
+
+typedef struct _DXGKARGCB_MAPMDLTOIOMMU
+{
+    PMDL                        pMdl;                       /* in  */
+    HANDLE                      hMemoryHandle;              /* out */
+} DXGKARGCB_MAPMDLTOIOMMU, *PDXGKARGCB_MAPMDLTOIOMMU;
+
+typedef struct _DXGKARGCB_UNMAPMDLFROMIOMMU
+{
+    HANDLE                      hMemoryHandle;
+} DXGKARGCB_UNMAPMDLFROMIOMMU, *PDXGKARGCB_UNMAPMDLFROMIOMMU;
+
+typedef enum _DXGK_PHYSICAL_MEMORY_TYPE
+{
+    DXGK_PHYSICAL_MEMORY_TYPE_MDL                   = 0,
+    DXGK_PHYSICAL_MEMORY_TYPE_CONTIGUOUS_MEMORY     = 1,
+    DXGK_PHYSICAL_MEMORY_TYPE_SECTION               = 2,
+    DXGK_PHYSICAL_MEMORY_TYPE_IO_SPACE              = 3,
+} DXGK_PHYSICAL_MEMORY_TYPE;
+
+typedef struct _DXGKARGCB_CREATE_PHYSICAL_MEMORY_OBJECT
+{
+    HANDLE                      hAdapter;                   /* in, optional */
+    SIZE_T                      Size;                       /* in  */
+    HANDLE                      Context;                    /* in, for debugging */
+    DXGK_PHYSICAL_MEMORY_TYPE   Type;                       /* in  */
+    DXGK_MEMORY_CACHING_TYPE    CacheType;                  /* in  */
+    union
+    {
+        struct
+        {
+            PHYSICAL_ADDRESS    LowAddress;
+            PHYSICAL_ADDRESS    HighAddress;
+            PHYSICAL_ADDRESS    SkipBytes;
+            ULONG               Flags;
+        } Mdl;
+        struct
+        {
+            PHYSICAL_ADDRESS    LowestAcceptableAddress;
+            PHYSICAL_ADDRESS    HighestAcceptableAddress;
+            PHYSICAL_ADDRESS    BoundaryAddressMultiple;
+        } ContiguousMemory;
+        struct
+        {
+            ACCESS_MASK         DesiredAccess;
+            POBJECT_ATTRIBUTES  ObjectAttributes;
+            ULONG               PageProtection;
+            ULONG               AllocationAttributes;
+        } Section;
+        struct
+        {
+            PHYSICAL_ADDRESS    BaseAddress;
+        } IOSpace;
+    };
+    HANDLE                      hPhysicalMemoryObject;      /* out */
+    HANDLE                      hAdapterMemoryObject;       /* out */
+} DXGKARGCB_CREATE_PHYSICAL_MEMORY_OBJECT, *PDXGKARGCB_CREATE_PHYSICAL_MEMORY_OBJECT;
+
+typedef struct _DXGKARGCB_DESTROY_PHYSICAL_MEMORY_OBJECT
+{
+    HANDLE                      hPhysicalMemoryObject;
+    HANDLE                      hAdapterMemoryObject;       /* optional */
+} DXGKARGCB_DESTROY_PHYSICAL_MEMORY_OBJECT, *PDXGKARGCB_DESTROY_PHYSICAL_MEMORY_OBJECT;
+
+typedef struct _DXGKARGCB_OPEN_PHYSICAL_MEMORY_OBJECT
+{
+    HANDLE                      hPhysicalMemoryObject;      /* in  */
+    HANDLE                      hAdapter;                   /* in  */
+    HANDLE                      hAdapterMemoryObject;       /* out */
+} DXGKARGCB_OPEN_PHYSICAL_MEMORY_OBJECT, *PDXGKARGCB_OPEN_PHYSICAL_MEMORY_OBJECT;
+
+typedef struct _DXGKARGCB_CLOSE_PHYSICAL_MEMORY_OBJECT
+{
+    HANDLE                      hAdapterMemoryObject;
+} DXGKARGCB_CLOSE_PHYSICAL_MEMORY_OBJECT, *PDXGKARGCB_CLOSE_PHYSICAL_MEMORY_OBJECT;
+
+typedef enum _DXGK_ACCESS_MODE
+{
+    DXGK_ACCESS_MODE_KERNEL_MODE = 0,
+    DXGK_ACCESS_MODE_USER_MODE   = 1,
+} DXGK_ACCESS_MODE;
+
+typedef struct _DXGKARGCB_MAP_PHYSICAL_MEMORY
+{
+    HANDLE                      hPhysicalMemoryObject;      /* in  */
+    DXGK_ACCESS_MODE            AccessMode;                 /* in  */
+    SIZE_T                      Offset;                     /* in, out */
+    SIZE_T                      Size;                       /* in, out */
+    PVOID                       pMappedAddress;             /* out */
+} DXGKARGCB_MAP_PHYSICAL_MEMORY, *PDXGKARGCB_MAP_PHYSICAL_MEMORY;
+
+typedef struct _DXGKARGCB_UNMAP_PHYSICAL_MEMORY
+{
+    HANDLE                      hPhysicalMemoryObject;
+    PVOID                       pBaseAddress;
+    SIZE_T                      Size;
+} DXGKARGCB_UNMAP_PHYSICAL_MEMORY, *PDXGKARGCB_UNMAP_PHYSICAL_MEMORY;
+
+typedef ULONG_PTR DXGK_PAGE_NUMBER; /* a PFN_NUMBER, which wow64win, a program, does not know */
+
+typedef struct _DXGK_ADL_FLAGS
+{
+    union
+    {
+        struct
+        {
+            UINT                Contiguous : 1;
+            UINT                Reserved : 31;
+        };
+        UINT                    Value;
+    };
+} DXGK_ADL_FLAGS;
+
+/* Address descriptor list: like an MDL, but as the card sees the pages */
+typedef struct _DXGK_ADL
+{
+    UINT                        PageCount;
+    DXGK_ADL_FLAGS              Flags;
+    union
+    {
+        DXGK_PAGE_NUMBER        BasePageNumber;             /* Flags.Contiguous */
+        DXGK_PAGE_NUMBER       *Pages;                      /* otherwise */
+    };
+} DXGK_ADL, *PDXGK_ADL;
+
+typedef struct _DXGKARGCB_ALLOCATE_ADL
+{
+    HANDLE                      hAdapterMemoryObject;       /* in  */
+    SIZE_T                      Offset;                     /* in  */
+    SIZE_T                      Size;                       /* in  */
+    union
+    {
+        struct
+        {
+            UINT                RequireContiguous : 1;
+            UINT                PreferContiguous : 1;
+            UINT                Reserved : 30;
+        };
+        UINT                    Value;
+    } Flags;                                                /* in  */
+    DXGK_ADL                   *pAdl;                       /* out */
+} DXGKARGCB_ALLOCATE_ADL, *PDXGKARGCB_ALLOCATE_ADL;
+
+typedef struct _DXGKARGCB_FREE_ADL
+{
+    HANDLE                      hAdapterMemoryObject;
+    DXGK_ADL                   *pAdl;
+} DXGKARGCB_FREE_ADL, *PDXGKARGCB_FREE_ADL;
 
 
 /* =========================================================================

@@ -1,0 +1,78 @@
+diff --git a/modules/pawos3d/pawdrm/include/sys/mman.h b/modules/pawos3d/pawdrm/include/sys/mman.h
+index 595be7b87..c04832d20 100644
+--- a/modules/pawos3d/pawdrm/include/sys/mman.h
++++ b/modules/pawos3d/pawdrm/include/sys/mman.h
+@@ -20,6 +20,7 @@ int pawdrm_munmap(void *address, size_t length);
+ #ifdef __cplusplus
+ }
+ #endif
+-#define mmap pawdrm_mmap
+-#define mmap64 pawdrm_mmap
+-#define munmap pawdrm_munmap
++/* with brackets, because Mesa also has members of that name */
++#define mmap(...) pawdrm_mmap(__VA_ARGS__)
++#define mmap64(...) pawdrm_mmap(__VA_ARGS__)
++#define munmap(...) pawdrm_munmap(__VA_ARGS__)
+diff --git a/modules/pawos3d/pawdrm/include/sys/sysmacros.h b/modules/pawos3d/pawdrm/include/sys/sysmacros.h
+index 47c4ab77b..4926725d7 100644
+--- a/modules/pawos3d/pawdrm/include/sys/sysmacros.h
++++ b/modules/pawos3d/pawdrm/include/sys/sysmacros.h
+@@ -1 +1,7 @@
+ /* pawdrm */
++#pragma once
++#ifndef major
++#define major(d) ((int)(((unsigned)(d) >> 8) & 0xff))
++#define minor(d) ((int)((unsigned)(d) & 0xff))
++#define makedev(a, b) ((dev_t)(((a) << 8) | (b)))
++#endif
+diff --git a/modules/pawos3d/pawdrm/pawdrm.c b/modules/pawos3d/pawdrm/pawdrm.c
+index c8dc273a8..061a7d136 100644
+--- a/modules/pawos3d/pawdrm/pawdrm.c
++++ b/modules/pawos3d/pawdrm/pawdrm.c
+@@ -211,8 +211,9 @@ int ioctl(int fd, unsigned long request, ...)
+     return call.result;
+ }
+ 
+-/* munmap gets only an address, so remember whose it was */
+-static struct mapping { void *address; HANDLE handle; struct mapping *next; } *mappings;
++/* munmap gets only an address, so remember whose it was. Intel's driver gives mappings back in pieces: a mapping goes
++ * when all of its pieces are back */
++static struct mapping { char *address; HANDLE handle; size_t left, size; struct mapping *next; } *mappings;
+ 
+ void *pawdrm_mmap(void *address, size_t length, int protection, int flags, int fd, uint64_t offset)
+ {
+@@ -254,7 +255,8 @@ void *pawdrm_mmap(void *address, size_t length, int protection, int flags, int f
+         errno = error ? error : errno_of(-map.result);
+         return MAP_FAILED;
+     }
+-    mapping->address = (void *)(uintptr_t)map.address;
++    mapping->address = (char *)(uintptr_t)map.address;
++    mapping->size = mapping->left = (length + 0xfff) & ~(size_t)0xfff;
+     mapping->handle = copy;
+     AcquireSRWLockExclusive(&lock);
+     mapping->next = mappings;
+@@ -270,7 +272,14 @@ int pawdrm_munmap(void *address, size_t length)
+     int error;
+ 
+     AcquireSRWLockExclusive(&lock);
+-    for (link = &mappings; (mapping = *link) && mapping->address != address; link = &mapping->next) {}
++    for (link = &mappings; (mapping = *link) && (size_t)((char *)address - mapping->address) >= mapping->size; link = &mapping->next) {}
++    length = (length + 0xfff) & ~(size_t)0xfff;
++    if (mapping && length < mapping->left)
++    {
++        mapping->left -= length;
++        ReleaseSRWLockExclusive(&lock);
++        return 0;
++    }
+     if (mapping) *link = mapping->next;
+     ReleaseSRWLockExclusive(&lock);
+     if (!mapping)
+@@ -279,7 +288,7 @@ int pawdrm_munmap(void *address, size_t length)
+         errno = EINVAL;
+         return -1;
+     }
+-    map.address = (uintptr_t)address;
++    map.address = (uintptr_t)mapping->address;
+     error = ask(mapping->handle, IOCTL_PAWDOOR_UNMAP, &map, sizeof(map));
+     CloseHandle(mapping->handle);
+     free(mapping);

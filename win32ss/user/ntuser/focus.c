@@ -60,7 +60,7 @@ BOOL FASTCALL IntIsWindowFullscreen(PWND Window)
         return FALSE;
     }
 
-    pMonitor = UserGetPrimaryMonitor();
+    pMonitor = UserMonitorFromRect(&rclWindow, MONITOR_DEFAULTTOPRIMARY);
     if (!pMonitor)
     {
         RECTL_vSetRect(&rclMonitor, 0, 0,

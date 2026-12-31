@@ -508,6 +508,7 @@ NwifiTranslateRxFrame(
     UCHAR Sa[IEEE80211_ADDR_LEN];
     UCHAR Type;
     UCHAR Dir;
+    ULONG HeaderLength;
     PNET_BUFFER_LIST Nbl;
 
     if (InLength < IEEE80211_MAC_HEADER_LEN + RFC1042_SNAP_HEADER_LEN)
@@ -523,10 +524,39 @@ NwifiTranslateRxFrame(
     {
         return NULL;
     }
-    if ((MacHeader->FrameControl[0] & IEEE80211_FC0_SUBTYPE_MASK) !=
-        IEEE80211_FC0_SUBTYPE_DATA)
+
+    HeaderLength = IEEE80211_MAC_HEADER_LEN;
+    switch (MacHeader->FrameControl[0] & IEEE80211_FC0_SUBTYPE_MASK)
     {
-        /* TODO: QoS data frames */
+        case IEEE80211_FC0_SUBTYPE_DATA:
+            break;
+
+        case IEEE80211_FC0_SUBTYPE_QOS:
+            /* Two bytes of QoS control follow the header, and four bytes of
+             * HT control if the order bit says so (802.11-2016, 9.2.4). */
+            if (InLength < IEEE80211_MAC_HEADER_LEN + 2)
+            {
+                return NULL;
+            }
+            if (In[IEEE80211_MAC_HEADER_LEN] & IEEE80211_QOS0_AMSDU)
+            {
+                /* TODO: several packets in one frame. Miniports are asked to
+                 * take these apart themselves. */
+                return NULL;
+            }
+            HeaderLength += 2;
+            if (MacHeader->FrameControl[1] & IEEE80211_FC1_ORDER)
+            {
+                HeaderLength += 4;
+            }
+            break;
+
+        default:
+            /* Null frames (power save) carry no data. */
+            return NULL;
+    }
+    if (InLength < HeaderLength + RFC1042_SNAP_HEADER_LEN)
+    {
         return NULL;
     }
 
@@ -547,7 +577,7 @@ NwifiTranslateRxFrame(
             return NULL;
     }
 
-    Snap = (PRFC1042_SNAP_HEADER)(In + IEEE80211_MAC_HEADER_LEN);
+    Snap = (PRFC1042_SNAP_HEADER)(In + HeaderLength);
     /* Verify it is an RFC-1042 / 802.1H encapsulated frame. */
     if (Snap->Dsap != SNAP_LLC_DSAP || Snap->Ssap != SNAP_LLC_SSAP ||
         Snap->Control != SNAP_LLC_CONTROL)
@@ -555,8 +585,8 @@ NwifiTranslateRxFrame(
         return NULL;
     }
 
-    Payload = In + IEEE80211_MAC_HEADER_LEN + RFC1042_SNAP_HEADER_LEN;
-    PayloadLength = InLength - IEEE80211_MAC_HEADER_LEN - RFC1042_SNAP_HEADER_LEN;
+    Payload = In + HeaderLength + RFC1042_SNAP_HEADER_LEN;
+    PayloadLength = InLength - HeaderLength - RFC1042_SNAP_HEADER_LEN;
     if (PayloadLength > ETH_MTU)
     {
         return NULL;
@@ -621,7 +651,9 @@ NwifiReceiveFromLower(
 
         for (; NetBuffer != NULL; NetBuffer = NET_BUFFER_NEXT_NB(NetBuffer))
         {
-            UCHAR Frame[NWIFI_MAX_80211_FRAME];
+            /* A full packet, and up to six bytes more header with traffic
+             * classes: QoS control, HT control */
+            UCHAR Frame[NWIFI_MAX_80211_FRAME + 6];
             ULONG FrameLength = NET_BUFFER_DATA_LENGTH(NetBuffer);
             PNET_BUFFER_LIST UpNbl;
 
@@ -639,7 +671,7 @@ NwifiReceiveFromLower(
             UpNbl = NwifiTranslateRxFrame(Adapter, Frame, FrameLength);
             if (UpNbl == NULL)
             {
-                /* Not a translatable data frame (mgmt/ctrl/QoS/foreign). */
+                /* Not a translatable data frame (mgmt/ctrl/foreign). */
                 continue;
             }
 

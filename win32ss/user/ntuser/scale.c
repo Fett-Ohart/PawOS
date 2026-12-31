@@ -189,6 +189,13 @@ UserUpdateSystemDpi(VOID)
             ppdev->gdiinfo.ulLogPixelsY = Dpi;
         }
 
+        /* With several screens this is one more, for the picture of them all */
+        if (gpmdev->ppdevGlobal)
+        {
+            gpmdev->ppdevGlobal->gdiinfo.ulLogPixelsX = Dpi;
+            gpmdev->ppdevGlobal->gdiinfo.ulLogPixelsY = Dpi;
+        }
+
         /* GetDeviceCaps reads these in user mode */
         GdiHandleTable->DevCaps.ulLogPixelsX = Dpi;
         GdiHandleTable->DevCaps.ulLogPixelsY = Dpi;

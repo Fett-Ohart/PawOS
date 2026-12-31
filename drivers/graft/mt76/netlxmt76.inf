@@ -1,0 +1,72 @@
+;
+; PawOS driver graft: MediaTek Wi-Fi, run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/net/wireless/mediatek/mt76/mt7925/pci.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 01/01/2001,1.00
+PawOS      = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_0B48&DEV_7922
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_0608
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_0616
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_0717
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_0738
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_6639
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7602
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7610
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7611
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7612
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7615
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7630
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7650
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7662
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7663
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7902
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7920
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7922
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7925
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7927
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7928
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7935
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7961
+
+[LXMT76_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 5 ; PCIBus
+AddReg = LXMT76_AddReg.NT
+CopyFiles = LXMT76_CopyFiles.NT
+
+[LXMT76_CopyFiles.NT]
+lxmt76.sys
+
+[LXMT76_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxmt76"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXMT76_Inst.ndi.NT.Services]
+AddService = lxmt76, 0x00000002, LXMT76_Service_Inst
+
+[LXMT76_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxmt76.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "MediaTek Wi-Fi"

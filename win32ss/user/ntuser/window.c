@@ -1767,6 +1767,8 @@ IntFixWindowCoordinates(CREATESTRUCTW* Cs, PWND ParentWindow, DWORD* dwShowMode)
                   pMonitor->cWndStack = 0;
                }
                pMonitor->cWndStack++;
+               Cs->x += pMonitor->rcMonitor.left;
+               Cs->y += pMonitor->rcMonitor.top;
           }
       }
 

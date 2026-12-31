@@ -153,6 +153,44 @@ PciPdoIrpQueryPower(IN PIRP Irp,
     return STATUS_SUCCESS;
 }
 
+/* Legacy VGA decodes are forced on at start */
+static
+BOOLEAN
+NTAPI
+PciIsVgaFunction(
+    _In_ PPCI_PDO_EXTENSION PdoExtension)
+{
+    return ((PdoExtension->BaseClass == PCI_CLASS_PRE_20) &&
+            (PdoExtension->SubClass == PCI_SUBCLASS_PRE_20_VGA)) ||
+           ((PdoExtension->BaseClass == PCI_CLASS_DISPLAY_CTLR) &&
+            (PdoExtension->SubClass == PCI_SUBCLASS_VID_VGA_CTLR));
+}
+
+/* Tells whether a function asked for I/O ports and was not given any */
+static
+BOOLEAN
+NTAPI
+PciHasOnlyUnassignedPorts(
+    _In_ PPCI_FUNCTION_RESOURCES Resources)
+{
+    BOOLEAN IsRequested = FALSE;
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Resources->Current); i++)
+    {
+        if (Resources->Current[i].Type == CmResourceTypePort)
+            return FALSE;
+
+        if ((Resources->Limit[i].Type == CmResourceTypePort) &&
+            PciIsRequirementDescriptor(&Resources->Limit[i]))
+        {
+            IsRequested = TRUE;
+        }
+    }
+
+    return IsRequested;
+}
+
 NTSTATUS
 NTAPI
 PciPdoIrpStartDevice(IN PIRP Irp,
@@ -174,10 +212,7 @@ PciPdoIrpStartDevice(IN PIRP Irp,
     if (!NT_SUCCESS(Status)) return Status;
 
     /* Check if this is a VGA device */
-    if (((DeviceExtension->BaseClass == PCI_CLASS_PRE_20) &&
-         (DeviceExtension->SubClass == PCI_SUBCLASS_PRE_20_VGA)) ||
-        ((DeviceExtension->BaseClass == PCI_CLASS_DISPLAY_CTLR) &&
-         (DeviceExtension->SubClass == PCI_SUBCLASS_VID_VGA_CTLR)))
+    if (PciIsVgaFunction(DeviceExtension))
     {
         /* Always force it on */
         DeviceExtension->CommandEnables |= (PCI_ENABLE_IO_SPACE |
@@ -226,6 +261,17 @@ PciPdoIrpStartDevice(IN PIRP Irp,
                     DeviceExtension->CommandEnables |= PCI_ENABLE_MEMORY_SPACE;
                     break;
             }
+        }
+
+        /*
+         * A driver may strike the I/O ports from the requirements of its device
+         * when it can do without them, as graphics drivers do. The BAR has no
+         * range then, so the function must not decode I/O at all.
+         */
+        if (PciHasOnlyUnassignedPorts(DeviceExtension->Resources) &&
+            !PciIsVgaFunction(DeviceExtension))
+        {
+            DeviceExtension->CommandEnables &= ~PCI_ENABLE_IO_SPACE;
         }
     }
 

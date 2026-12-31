@@ -1,0 +1,114 @@
+;
+; PawOS driver graft: Realtek Wi-Fi 6 or 7 stick, run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/net/wireless/realtek/rtw89/rtw8922au.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 01/01/2001,1.00
+PawOS      = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0411&PID_0312
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0411&PID_03A6
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0411&PID_03EF
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0502&PID_76D7
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_056E&PID_4020
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_056E&PID_4024
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_056E&PID_4025
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_056E&PID_4026
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0586&PID_3428
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0B05&PID_1997
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0B05&PID_1A62
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0B05&PID_1BCF
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0B05&PID_1BD2
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0B05&PID_1CB6
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0B05&PID_1D84
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0BDA&PID_8832
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0BDA&PID_885A
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0BDA&PID_885C
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0BDA&PID_8912
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0BDA&PID_A85B
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0BDA&PID_B831
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0BDA&PID_B832
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0BDA&PID_B83A
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0BDA&PID_B851
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0BDA&PID_B852
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0BDA&PID_B85A
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0BDA&PID_C832
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0BDA&PID_C85A
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0BDA&PID_C85D
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0DB0&PID_6931
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0DB0&PID_991D
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0DB0&PID_DA0E
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_0DB0&PID_F0C8
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_2001&PID_3321
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_2001&PID_3323
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_2001&PID_3327
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_2001&PID_332A
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_2001&PID_332B
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_2001&PID_332C
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_2357&PID_013F
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_2357&PID_0140
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_2357&PID_0141
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_28DE&PID_2432
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_2C4E&PID_0128
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_2C7C&PID_8206
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_3574&PID_6121
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_35B2&PID_0502
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_35BC&PID_0100
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_35BC&PID_0101
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_35BC&PID_0102
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_35BC&PID_0108
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_3625&PID_010A
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_3625&PID_010B
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_3625&PID_010D
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_3625&PID_010F
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_37AD&PID_0100
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_37AD&PID_0101
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_37AD&PID_0103
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_37AD&PID_0104
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_37AD&PID_0106
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_7392&PID_3822
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_7392&PID_4822
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_7392&PID_5822
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_7392&PID_6822
+%Card% = LXRTW89U_Inst.ndi,,USB\VID_7392&PID_E611
+
+[LXRTW89U_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 15 ; PNPBus
+AddReg = LXRTW89U_AddReg.NT
+CopyFiles = LXRTW89U_CopyFiles.NT
+
+[LXRTW89U_CopyFiles.NT]
+lxrtw89u.sys
+
+[LXRTW89U_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxrtw89u"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXRTW89U_Inst.ndi.NT.Services]
+AddService = lxrtw89u, 0x00000002, LXRTW89U_Service_Inst
+
+[LXRTW89U_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxrtw89u.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "Realtek Wi-Fi 6 or 7 stick"
