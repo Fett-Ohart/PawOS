@@ -1,0 +1,134 @@
+;
+; PawOS driver graft: Intel Wi-Fi, run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/net/wireless/intel/iwlwifi/pcie/drv.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 12/31/2026,1.00
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0082
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0083
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0084
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0085
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0087
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0089
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_008A
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_008B
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0090
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0091
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_02F0
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_06F0
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0885
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0886
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0887
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0888
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_088E
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_088F
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0890
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0891
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0892
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0893
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0894
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0895
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0896
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_0897
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_08AE
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_08AF
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_08B1
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_08B2
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_08B3
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_08B4
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_095A
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_095B
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_24F3
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_24F4
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_24F5
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_24F6
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_24FB
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_24FD
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_2526
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_271B
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_271C
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_2723
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_2725
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_2729
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_272B
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_30DC
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_3165
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_3166
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_31DC
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_34F0
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_3DF0
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_422B
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_422C
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_4232
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_4235
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_4236
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_4237
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_4238
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_4239
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_423A
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_423B
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_423C
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_423D
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_43F0
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_4D40
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_4DF0
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_51F0
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_51F1
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_54F0
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_6E70
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_7740
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_7A70
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_7AF0
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_7E40
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_7F70
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_9327
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_9DF0
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_A0F0
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_A370
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_A840
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_D240
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_D340
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_E340
+%Card% = LXIWLWIFI_Inst.ndi,PCI\VEN_8086&DEV_E440
+
+[LXIWLWIFI_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 5 ; PCIBus
+AddReg = LXIWLWIFI_AddReg.NT
+CopyFiles = LXIWLWIFI_CopyFiles.NT
+
+[LXIWLWIFI_CopyFiles.NT]
+lxiwlwifi.sys
+
+[LXIWLWIFI_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxiwlwifi"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXIWLWIFI_Inst.ndi.NT.Services]
+AddService = lxiwlwifi, 0x00000002, LXIWLWIFI_Service_Inst
+
+[LXIWLWIFI_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxiwlwifi.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "Intel Wi-Fi"

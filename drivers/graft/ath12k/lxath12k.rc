@@ -1,0 +1,5 @@
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Qualcomm Wi-Fi 7 (Linux ath12k, grafted)"
+#define REACTOS_STR_INTERNAL_NAME     "lxath12k"
+#define REACTOS_STR_ORIGINAL_FILENAME "lxath12k.sys"
+#include <reactos/version.rc>
