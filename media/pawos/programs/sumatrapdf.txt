@@ -1,0 +1,13 @@
+[Section]
+Name = SumatraPDF
+Version = 3.6.1
+License = GPLv3
+Description = A small, quick reader for PDF files and e-books.
+Category = 6
+URLSite = https://www.sumatrapdfreader.org/
+Icon = sumatrapdf.ico
+
+[Section.amd64]
+URLDownload = https://www.sumatrapdfreader.org/dl/rel/3.6.1/SumatraPDF-3.6.1-64-install.exe
+SHA1 = 64d30ed08e7875ce65b3355947c3c5377e1d1b76
+SizeBytes = 11075960

@@ -11,6 +11,9 @@
 
 LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 
+/* Our list of programs, made by media/pawos/programs/make-list.py */
+IDR_PROGRAMS RCDATA "../../../media/pawos/programs/programs.cab"
+
 IDI_MAIN ICON "res/main.ico"
 IDI_EXIT ICON "res/exit.ico"
 IDI_INSTALL ICON "res/install.ico"
