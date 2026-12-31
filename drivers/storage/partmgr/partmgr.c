@@ -1363,21 +1363,30 @@ FdoHandleSurpriseRemoval(
 {
     PAGED_CODE();
 
+    PartMgrAcquireLayoutLock(FdoExtension);
+
     // all enumerated child devices should receive IRP_MN_REMOVE_DEVICE
     // removing only non-enumerated ones here
-    for (PSINGLE_LIST_ENTRY curEntry = FdoExtension->PartitionList.Next;
-         curEntry != NULL;
-         curEntry = curEntry->Next)
+    PSINGLE_LIST_ENTRY prevEntry = &FdoExtension->PartitionList;
+    while (prevEntry->Next != NULL)
     {
-        PPARTITION_EXTENSION partExt = CONTAINING_RECORD(curEntry,
+        PPARTITION_EXTENSION partExt = CONTAINING_RECORD(prevEntry->Next,
                                                          PARTITION_EXTENSION,
                                                          ListEntry);
 
         if (partExt->IsEnumerated)
         {
-            PartitionHandleRemove(partExt, TRUE);
+            prevEntry = prevEntry->Next;
+            continue;
         }
+
+        prevEntry->Next = partExt->ListEntry.Next;
+        partExt->Attached = FALSE;
+        FdoExtension->EnumeratedPartitionsTotal--;
+        PartitionHandleRemove(partExt, TRUE);
     }
+
+    PartMgrReleaseLayoutLock(FdoExtension);
 
     // Send the IRP down the stack
     IoSkipCurrentIrpStackLocation(Irp);
