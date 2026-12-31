@@ -19,6 +19,12 @@ HANDLE hModuleWin;
 NTSTATUS ExitProcessCallback(PEPROCESS Process);
 NTSTATUS NTAPI ExitThreadCallback(PETHREAD Thread);
 
+/* Undocumented but exported ntoskrnl function */
+NTKERNELAPI
+PPEB
+NTAPI
+PsGetProcessPeb(PEPROCESS Process);
+
 // TODO: Should be moved to some GDI header
 NTSTATUS GdiProcessCreate(PEPROCESS Process);
 NTSTATUS GdiProcessDestroy(PEPROCESS Process);
@@ -59,12 +65,17 @@ AllocW32Process(IN  PEPROCESS Process,
                 OUT PPROCESSINFO* W32Process)
 {
     PPROCESSINFO ppiCurrent;
+    NTSTATUS Status;
 
     TRACE_CH(UserProcess, "In AllocW32Process(0x%p)\n", Process);
 
     /* Check that we were not called with an already existing Win32 process info */
     ppiCurrent = PsGetProcessWin32Process(Process);
-    if (ppiCurrent) return STATUS_SUCCESS;
+    if (ppiCurrent)
+    {
+        *W32Process = ppiCurrent;
+        return STATUS_SUCCESS;
+    }
 
     /* Allocate a new Win32 process info */
     ppiCurrent = ExAllocatePoolWithTag(NonPagedPool,
@@ -82,7 +93,14 @@ AllocW32Process(IN  PEPROCESS Process,
 
     RtlZeroMemory(ppiCurrent, sizeof(*ppiCurrent));
 
-    PsSetProcessWin32Process(Process, ppiCurrent, NULL);
+    Status = PsSetProcessWin32Process(Process, ppiCurrent, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        /* Termination can begin while the GUI process info is allocated.
+         * Do not initialize or reference an info block we could not attach. */
+        ExFreePoolWithTag(ppiCurrent, USERTAG_PROCESSINFO);
+        return Status;
+    }
     IntReferenceProcessInfo(ppiCurrent);
 
     *W32Process = ppiCurrent;
@@ -158,11 +176,14 @@ UserProcessCreate(PEPROCESS Process)
 
     /* Setup process flags */
     ppiCurrent->W32PF_flags |= W32PF_PROCESSCONNECTED;
-    if (Process->Peb->ProcessParameters &&
-        (Process->Peb->ProcessParameters->WindowFlags & STARTF_SCREENSAVER))
     {
-        ppiScrnSaver = ppiCurrent;
-        ppiCurrent->W32PF_flags |= W32PF_SCREENSAVER;
+        PPEB Peb = PsGetProcessPeb(Process);
+        if (Peb && Peb->ProcessParameters &&
+            (Peb->ProcessParameters->WindowFlags & STARTF_SCREENSAVER))
+        {
+            ppiScrnSaver = ppiCurrent;
+            ppiCurrent->W32PF_flags |= W32PF_SCREENSAVER;
+        }
     }
 
     // FIXME: check if this process is allowed.
@@ -205,7 +226,7 @@ UserProcessDestroy(PEPROCESS Process)
     /*
      * Deregister logon application automatically
      */
-    if (gpidLogon == ppiCurrent->peProcess->UniqueProcessId)
+    if (gpidLogon == PsGetProcessId(ppiCurrent->peProcess))
         gpidLogon = 0;
 
     /* Close the current window station */
@@ -356,7 +377,19 @@ Win32kProcessCallback(PEPROCESS Process,
 {
     NTSTATUS Status;
 
-    ASSERT(Process->Peb);
+    /*
+     * Use PsGetProcessPeb() instead of direct Process->Peb access.
+     * The SDK's EPROCESS layout may differ from the ntoskrnl internal
+     * layout on Win7+, making direct field access unreliable from
+     * external modules like win32k.
+     */
+    if (!PsGetProcessPeb(Process))
+    {
+        DPRINT1("Win32kProcessCallback: Process %p (PID %p) has no PEB, "
+                "skipping win32k initialization\n",
+                Process, PsGetProcessId(Process));
+        return STATUS_SUCCESS;
+    }
 
     TRACE_CH(UserProcess, "Win32kProcessCallback -->\n");
 
@@ -476,7 +509,7 @@ InitThreadCallback(PETHREAD Thread)
     PKL pDefKL;
     BOOLEAN bFirstThread;
 
-    Process = Thread->ThreadsProcess;
+    Process = (PEPROCESS)PsGetThreadProcess(Thread);
 
     pTeb = NtCurrentTeb();
     ASSERT(pTeb);
@@ -676,7 +709,7 @@ InitThreadCallback(PETHREAD Thread)
 
         /* Store the parsed desktop as the initial desktop */
         ASSERT(ptiCurrent->ppi->hdeskStartup == NULL);
-        ASSERT(Process->UniqueProcessId != gpidLogon);
+        ASSERT(PsGetProcessId(Process) != gpidLogon);
         ptiCurrent->ppi->hdeskStartup = hDesk;
         ptiCurrent->ppi->rpdeskStartup = pdesk;
     }
@@ -749,7 +782,7 @@ ExitThreadCallback(PETHREAD Thread)
     PTHREADINFO ptiCurrent;
     PWINDOWLIST pwl, pwlNext;
 
-    Process = Thread->ThreadsProcess;
+    Process = (PEPROCESS)PsGetThreadProcess(Thread);
 
     /* Get the Win32 Thread */
     ptiCurrent = PsGetThreadWin32Thread(Thread);
@@ -798,7 +831,7 @@ ExitThreadCallback(PETHREAD Thread)
             /* Notify logon application to restart shell if needed */
             if (ptiCurrent->pDeskInfo)
             {
-                if (ptiCurrent->pDeskInfo->ppiShellProcess == ppiCurrent)
+                if ((PPROCESSINFO)ptiCurrent->pDeskInfo->ppiShellProcess == ppiCurrent)
                 {
                     DWORD ExitCode = PsGetProcessExitStatus(Process);
 

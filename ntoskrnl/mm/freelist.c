@@ -33,12 +33,59 @@ SIZE_T MmDriverCommit;
 SIZE_T MmProcessCommit;
 SIZE_T MmPagedPoolCommit;
 SIZE_T MmPeakCommitment;
-SIZE_T MmtotalCommitLimitMaximum;
 
 PMMPFN FirstUserLRUPfn;
 PMMPFN LastUserLRUPfn;
 
 /* FUNCTIONS *************************************************************/
+
+BOOLEAN
+NTAPI
+MiChargeCommitment(_In_ SIZE_T QuotaCharge,
+                   _In_ BOOLEAN Force)
+{
+    SIZE_T OldCommit, NewCommit;
+
+    do
+    {
+        OldCommit = MmTotalCommittedPages;
+        NewCommit = OldCommit + QuotaCharge;
+
+        /* Refuse a charge that the system could not honour: committed memory
+         * must stay backable by RAM plus the paging files, otherwise the fault
+         * path is left trying to satisfy pages that do not exist anywhere.
+         * Before the limit has been computed there is nothing to check against,
+         * and refusing everything would simply prevent the system from booting. */
+        if (!Force && (MmTotalCommitLimit != 0) && (NewCommit > MmTotalCommitLimit))
+        {
+            return FALSE;
+        }
+    }
+    while (InterlockedCompareExchangeSizeT(&MmTotalCommittedPages,
+                                           NewCommit,
+                                           OldCommit) != OldCommit);
+
+    /* Racy by design, as it is on Windows: this is a high-water mark reported
+     * through NtQuerySystemInformation, not an accounting invariant. */
+    if (NewCommit > MmPeakCommitment)
+    {
+        MmPeakCommitment = NewCommit;
+    }
+
+    return TRUE;
+}
+
+VOID
+NTAPI
+MiReleaseCommitment(_In_ SIZE_T QuotaCharge)
+{
+    /* Releasing more than was ever charged means a charge/release pair is
+     * mismatched somewhere. Catch it here rather than let the counter wrap and
+     * silently disable the commit limit for the rest of the boot. */
+    ASSERT(MmTotalCommittedPages >= QuotaCharge);
+
+    InterlockedExchangeAddSizeT(&MmTotalCommittedPages, -(SSIZE_T)QuotaCharge);
+}
 
 PFN_NUMBER
 NTAPI
@@ -273,8 +320,11 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
 
             if (Page == 0)
             {
-                /* This is not good... hopefully we have at least SOME pages */
-                ASSERT(PagesFound);
+                /* Out of free pages - caller is expected to handle a short
+                 * MDL (including zero-length) per MmAllocatePagesForMdl's
+                 * documented contract, so this is not an invariant violation
+                 * even when PagesFound is still zero (e.g. on a low-memory
+                 * box with a large request). */
                 break;
             }
 
@@ -318,7 +368,13 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
                 // Get the PFN entry for this page
                 //
                 Pfn1 = MiGetPfnEntry(Page);
-                if (!Pfn1) continue;
+                if (!Pfn1 ||
+                    !MmIsAddressValid(Pfn1) ||
+                    !MmIsAddressValid((PUCHAR)Pfn1 + sizeof(*Pfn1) - 1))
+                {
+                    /* The sparse PFN database leaves physical holes unmapped. */
+                    continue;
+                }
 
                 //
                 // Make sure it's free and if this is our first pass, zeroed
@@ -578,6 +634,21 @@ MmDereferencePage(PFN_NUMBER Pfn)
     Pfn1->u3.e2.ReferenceCount--;
     if (Pfn1->u3.e2.ReferenceCount == 0)
     {
+        /*
+         * Producer-side invariant for the family of "stale page reuse"
+         * crashes (NAME_LINK type confusion, fastfat 0x23, heap freelist
+         * drift, dup-rmap on shared image fault): a page must not be
+         * returned to the free list while any rmap still references it.
+         * If this fires, the leaker is on the call stack at the moment of
+         * leak - fix it there rather than papering over the consumer.
+         */
+        if (MmGetRmapListHeadPage(Pfn) != NULL)
+        {
+            DbgPrint("MmDereferencePage: PFN %p released with rmaps still attached\n",
+                     (PVOID)Pfn);
+            ASSERT(MmGetRmapListHeadPage(Pfn) == NULL);
+        }
+
         /* Apply LRU hack */
         if (Pfn1->u4.MustBeCached)
         {

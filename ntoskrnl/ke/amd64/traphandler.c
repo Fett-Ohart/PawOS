@@ -64,25 +64,50 @@ KiDpcInterruptHandler(VOID)
         OldThread = Prcb->CurrentThread;
         NewThread = Prcb->NextThread;
 
-        /* Set new thread data */
-        Prcb->NextThread = NULL;
-        Prcb->CurrentThread = NewThread;
+        /*
+         * If a reschedule IPI broke the idle halt (see KiIdleLoop, which now
+         * idles at APC_LEVEL so this DISPATCH_VECTOR interrupt can be
+         * delivered), don't swap here: KxQueueReadyThread would put the idle
+         * thread onto the ready list. Leave NextThread set and return so the
+         * idle loop performs its idle-aware switch instead.
+         *
+         * Another processor may also have taken the next thread since the
+         * unlocked check above (KiStealStandbyThread).
+         */
+        if ((OldThread == Prcb->IdleThread) || (NewThread == NULL))
+        {
+            KiReleasePrcbLock(Prcb);
+        }
+        else
+        {
+            /* The old thread is queued ready below, and another processor
+             * may pick it up before its context is saved here: mark it swap
+             * busy so that processor waits for the save (KiSwapContext) */
+            KiSetThreadSwapBusy(OldThread);
 
-        /* The thread is now running */
-        NewThread->State = Running;
-        OldThread->WaitReason = WrDispatchInt;
+            /* Set new thread data */
+            Prcb->NextThread = NULL;
+            Prcb->CurrentThread = NewThread;
 
-        /* Make the old thread ready */
-        KxQueueReadyThread(OldThread, Prcb);
+            /* The thread is now running */
+            NewThread->State = Running;
+            OldThread->WaitReason = WrDispatchInt;
 
-        /* Swap to the new thread */
-        KiSwapContext(APC_LEVEL, OldThread);
+            /* Make the old thread ready */
+            KxQueueReadyThread(OldThread, Prcb);
+
+            /* Swap to the new thread */
+            KiSwapContext(APC_LEVEL, OldThread);
+        }
     }
 
     /* Disable interrupts and go back to old irql */
     _disable();
     KeLowerIrql(OldIrql);
 }
+
+/* The processor that crashes the system because of an NMI, plus 1 */
+static volatile LONG KiNmiCrashOwner;
 
 VOID
 KiNmiInterruptHandler(
@@ -112,8 +137,23 @@ KiNmiInterruptHandler(
         goto Exit;
     }
 
-    /* Handle the NMI */
-    KiHandleNmi();
+    /* Call the registered callbacks */
+    if (!KiHandleNmi())
+    {
+        /* Nobody knows what it is about, so the HAL crashes the system. An NMI
+         * can come to all processors at once. Then only one of them may do so:
+         * it freezes the others with an NMI, which they can't get in here. */
+        while (InterlockedCompareExchange(&KiNmiCrashOwner,
+                                          KeGetCurrentPrcb()->Number + 1,
+                                          0) != 0)
+        {
+            if (KiProcessorFreezeHandler(TrapFrame, ExceptionFrame))
+                goto Exit;
+            YieldProcessor();
+        }
+
+        HalHandleNMI(NULL);
+    }
 
 Exit:
     /* Check if we need to swap GS back */
@@ -132,6 +172,46 @@ NtSyscallFailure(void)
     /* This is the failure function */
     return (NTSTATUS)KeGetCurrentThread()->TrapFrame->Rax;
 }
+
+
+#if DBG
+/* Called from KiSystemServiceExit when a system call is about to return to
+   user mode with CombinedApcDisable != 0 or ApcStateIndex != 0. Windows
+   bugchecks APC_INDEX_MISMATCH for this; we report the offender instead so
+   the unbalanced KeEnterCriticalRegion/KeStackAttachProcess path can be
+   identified. */
+VOID
+NTAPI
+KiReportApcStateLeak(
+    _In_ PKTRAP_FRAME TrapFrame)
+{
+    static LONG ReportCount = 0;
+    PKTHREAD Thread = KeGetCurrentThread();
+    ULONG64 UserReturn = 0;
+
+    if (InterlockedIncrement(&ReportCount) > 16) return;
+
+    _SEH2_TRY
+    {
+        ProbeForRead((PVOID)TrapFrame->Rsp, sizeof(ULONG64), sizeof(ULONG64));
+        UserReturn = *(PULONG64)TrapFrame->Rsp;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        UserReturn = 0;
+    }
+    _SEH2_END;
+
+    DbgPrint("KiSystemServiceExit: APC state leak! CombinedApcDisable=0x%x "
+             "ApcStateIndex=%u Thread=%p Process=%s UserRip=%p UserRet=%p\n",
+             Thread->CombinedApcDisable,
+             Thread->ApcStateIndex,
+             Thread,
+             PsGetCurrentProcess()->ImageFileName,
+             (PVOID)TrapFrame->Rip,
+             (PVOID)UserReturn);
+}
+#endif
 
 PVOID
 KiSystemCallHandler(
@@ -197,14 +277,27 @@ KiSystemCallHandler(
     }
 
     /* Get descriptor table */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN) && (defined(_WIN64) || (NTDDI_VERSION >= NTDDI_WIN7))
+    /* ServiceTable removed from KTHREAD on amd64 at Win7+; use global table */
+    {
+        PVOID _ServiceTable = (Thread->GuiThread) ?
+            (PVOID)KeServiceDescriptorTableShadow : (PVOID)KeServiceDescriptorTable;
+        DescriptorTable = &((PKSERVICE_TABLE_DESCRIPTOR)_ServiceTable)[TableIndex];
+    }
+#else
     DescriptorTable = &((PKSERVICE_TABLE_DESCRIPTOR)Thread->ServiceTable)[TableIndex];
+#endif
 
     /* Validate the system call number */
     if (ServiceNumber >= DescriptorTable->Limit)
     {
         /* Check if this is a GUI call and this is not a GUI thread yet */
         if ((TableIndex == WIN32K_SERVICE_INDEX) &&
+#if (NTDDI_VERSION >= NTDDI_LONGHORN) && (defined(_WIN64) || (NTDDI_VERSION >= NTDDI_WIN7))
+            (!Thread->GuiThread))
+#else
             (Thread->ServiceTable == KeServiceDescriptorTable))
+#endif
         {
             /* Convert this thread to a GUI thread.
                It is invalid to change the stack in the middle of a C function,
@@ -273,4 +366,3 @@ KiSystemService(IN PKTHREAD Thread,
     UNIMPLEMENTED;
     __debugbreak();
 }
-

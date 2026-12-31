@@ -40,6 +40,156 @@ extern BOOLEAN CmFirstTime;
 
 /* FUNCTIONS ******************************************************************/
 
+typedef struct _CMP_BOOT_USER_KEY_ACE
+{
+    PSID *Sid;
+    ACCESS_MASK AccessMask;
+    UCHAR AceFlags;
+} CMP_BOOT_USER_KEY_ACE, *PCMP_BOOT_USER_KEY_ACE;
+
+static PSECURITY_DESCRIPTOR
+CmpBuildBootUserKeySecurityDescriptor(
+    _In_reads_(AceCount) const CMP_BOOT_USER_KEY_ACE *Aces,
+    _In_ ULONG AceCount)
+{
+    SECURITY_DESCRIPTOR AbsoluteSd;
+    PSECURITY_DESCRIPTOR SelfRelativeSd = NULL;
+    PACL Dacl;
+    ULONG AclLength, Length = 0, i;
+    NTSTATUS Status;
+
+    AclLength = sizeof(ACL);
+    for (i = 0; i < AceCount; i++)
+    {
+        AclLength += FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) +
+                     RtlLengthSid(*Aces[i].Sid);
+    }
+
+    Dacl = ExAllocatePoolWithTag(PagedPool, AclLength, TAG_CMSD);
+    if (Dacl == NULL)
+        return NULL;
+
+    Status = RtlCreateAcl(Dacl, AclLength, ACL_REVISION);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    for (i = 0; i < AceCount; i++)
+    {
+        Status = RtlAddAccessAllowedAceEx(Dacl,
+                                          ACL_REVISION,
+                                          Aces[i].AceFlags,
+                                          Aces[i].AccessMask,
+                                          *Aces[i].Sid);
+        if (!NT_SUCCESS(Status))
+            goto Cleanup;
+    }
+
+    Status = RtlCreateSecurityDescriptor(&AbsoluteSd,
+                                         SECURITY_DESCRIPTOR_REVISION);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    Status = RtlSetOwnerSecurityDescriptor(&AbsoluteSd, SeAliasAdminsSid, FALSE);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    Status = RtlSetGroupSecurityDescriptor(&AbsoluteSd, SeLocalSystemSid, FALSE);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    Status = RtlSetDaclSecurityDescriptor(&AbsoluteSd, TRUE, Dacl, FALSE);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    Status = RtlAbsoluteToSelfRelativeSD(&AbsoluteSd, NULL, &Length);
+    if (Status == STATUS_BUFFER_TOO_SMALL)
+    {
+        SelfRelativeSd = ExAllocatePoolWithTag(PagedPool, Length, TAG_CMSD);
+        if (SelfRelativeSd != NULL)
+        {
+            Status = RtlAbsoluteToSelfRelativeSD(&AbsoluteSd,
+                                                 SelfRelativeSd,
+                                                 &Length);
+            if (!NT_SUCCESS(Status))
+            {
+                ExFreePoolWithTag(SelfRelativeSd, TAG_CMSD);
+                SelfRelativeSd = NULL;
+            }
+        }
+    }
+
+Cleanup:
+    ExFreePoolWithTag(Dacl, TAG_CMSD);
+    return SelfRelativeSd;
+}
+
+static VOID
+CmpCreateBootUserKey(
+    _In_ PCWSTR KeyName,
+    _In_reads_(AceCount) const CMP_BOOT_USER_KEY_ACE *Aces,
+    _In_ ULONG AceCount)
+{
+    UNICODE_STRING KeyNameString;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    PSECURITY_DESCRIPTOR SecurityDescriptor;
+    HANDLE KeyHandle;
+    NTSTATUS Status;
+
+    SecurityDescriptor = CmpBuildBootUserKeySecurityDescriptor(Aces, AceCount);
+    if (SecurityDescriptor == NULL)
+        return;
+
+    RtlInitUnicodeString(&KeyNameString, KeyName);
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &KeyNameString,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               SecurityDescriptor);
+
+    Status = ZwCreateKey(&KeyHandle,
+                         KEY_ALL_ACCESS,
+                         &ObjectAttributes,
+                         0,
+                         NULL,
+                         REG_OPTION_VOLATILE,
+                         NULL);
+    if (NT_SUCCESS(Status))
+        ZwClose(KeyHandle);
+
+    ExFreePoolWithTag(SecurityDescriptor, TAG_CMSD);
+}
+
+static VOID
+CmpCreateBootServiceProfileKeys(VOID)
+{
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    static const CMP_BOOT_USER_KEY_ACE NetworkServiceAces[] =
+    {
+        { &SeNetworkServiceSid, KEY_ALL_ACCESS, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE },
+        { &SeLocalSystemSid,    KEY_ALL_ACCESS, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE },
+        { &SeAliasAdminsSid,    KEY_ALL_ACCESS, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE },
+        { &SeRestrictedSid,     KEY_READ,       OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE },
+        { &SeAllAppPackagesSid, KEY_READ,       0 },
+    };
+#else
+    static const CMP_BOOT_USER_KEY_ACE NetworkServiceAces[] =
+    {
+        { &SeNetworkServiceSid, KEY_ALL_ACCESS, 0 },
+        { &SeLocalSystemSid,    KEY_ALL_ACCESS, 0 },
+        { &SeAliasAdminsSid,    KEY_ALL_ACCESS, 0 },
+        { &SeRestrictedSid,     KEY_READ,       0 },
+        { &SeNetworkServiceSid, GENERIC_ALL,    INHERIT_ONLY_ACE | CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE },
+        { &SeLocalSystemSid,    GENERIC_ALL,    INHERIT_ONLY_ACE | CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE },
+        { &SeAliasAdminsSid,    GENERIC_ALL,    INHERIT_ONLY_ACE | CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE },
+        { &SeRestrictedSid,     GENERIC_READ,   INHERIT_ONLY_ACE | CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE },
+    };
+#endif
+
+    CmpCreateBootUserKey(L"\\Registry\\User\\S-1-5-20",
+                         NetworkServiceAces,
+                         RTL_NUMBER_OF(NetworkServiceAces));
+}
+
 BOOLEAN
 NTAPI
 CmpLinkKeyToHive(
@@ -177,8 +327,7 @@ CmpCloseKeyObject(IN PEPROCESS Process OPTIONAL,
         /* Don't do anything if we don't have a notify block */
         if (!KeyBody->NotifyBlock) return;
 
-        /* This shouldn't happen yet */
-        ASSERT(FALSE);
+        CmpFlushNotify(KeyBody, FALSE);
     }
 }
 
@@ -824,7 +973,8 @@ CmpLinkHiveToMaster(IN PUNICODE_STRING LinkName,
                     IN HANDLE RootDirectory,
                     IN PCMHIVE RegistryHive,
                     IN BOOLEAN Allocate,
-                    IN PSECURITY_DESCRIPTOR SecurityDescriptor)
+                    IN PSECURITY_DESCRIPTOR SecurityDescriptor,
+                    OUT PCM_KEY_BODY *LinkKeyBody OPTIONAL)
 {
     OBJECT_ATTRIBUTES ObjectAttributes;
     NTSTATUS Status;
@@ -832,6 +982,8 @@ CmpLinkHiveToMaster(IN PUNICODE_STRING LinkName,
     HANDLE KeyHandle;
     PCM_KEY_BODY KeyBody;
     PAGED_CODE();
+
+    if (LinkKeyBody) *LinkKeyBody = NULL;
 
     /* Setup the object attributes */
     InitializeObjectAttributes(&ObjectAttributes,
@@ -878,6 +1030,8 @@ CmpLinkHiveToMaster(IN PUNICODE_STRING LinkName,
                                        (PVOID*)&KeyBody,
                                        NULL);
     ASSERT(NT_SUCCESS(Status));
+
+    if (LinkKeyBody) *LinkKeyBody = KeyBody;
 
     /* Close the extra handle */
     ZwClose(KeyHandle);
@@ -982,7 +1136,8 @@ CmpInitializeSystemHive(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
                                  NULL,
                                  SystemHive,
                                  !HiveBase,
-                                 SecurityDescriptor);
+                                 SecurityDescriptor,
+                                 NULL);
 
     /* Free the security descriptor */
     ExFreePoolWithTag(SecurityDescriptor, TAG_CMSD);
@@ -1229,6 +1384,7 @@ CmpGetRegistryPath(VOID)
  * A pointer to a boolean value, if both hives are the same
  * it returns TRUE. Otherwise it returns FALSE.
  */
+#if (NTDDI_VERSION < NTDDI_VISTA)
 static
 VOID
 CmpHasAlternateHiveDiverged(
@@ -1278,6 +1434,7 @@ CmpHasAlternateHiveDiverged(
 
     CmpDestroyHive(CmiAlternateHive);
 }
+#endif /* NTDDI_VERSION < NTDDI_VISTA */
 
 _Function_class_(KSTART_ROUTINE)
 VOID
@@ -1440,6 +1597,7 @@ CmpLoadHiveThread(IN PVOID StartContext)
             }
             else
             {
+#if (NTDDI_VERSION < NTDDI_VISTA)
                 /*
                  * Check whether the both primary and alternate hives are the same,
                  * or that the primary or alternate were created for the first time.
@@ -1459,6 +1617,10 @@ CmpLoadHiveThread(IN PVOID StartContext)
                         goto Exit;
                     }
                 }
+#else
+                /* TODO: Vista+ uses dual-log mechanism instead of alternate hives */
+                UNREFERENCED_PARAMETER(HasDiverged);
+#endif /* NTDDI_VERSION < NTDDI_VISTA */
             }
 
             /* Finally, set our allocated hive to the same hive we've had */
@@ -1467,7 +1629,9 @@ CmpLoadHiveThread(IN PVOID StartContext)
         }
     }
 
+#if (NTDDI_VERSION < NTDDI_VISTA)
 Exit:
+#endif
     /* We're done */
     CmpMachineHiveList[i].ThreadFinished = TRUE;
 
@@ -1499,7 +1663,17 @@ CmpInitializeHiveList(VOID)
     PAGED_CODE();
 
     /* Reenable hive writes now */
-    CmpNoWrite = FALSE;
+#if defined(_M_ARM64)
+    if (CmpMiniNTBoot)
+    {
+        CmpNoWrite = TRUE;
+        CmpShareSystemHives = TRUE;
+    }
+    else
+#endif
+    {
+        CmpNoWrite = FALSE;
+    }
 
     /* Build the file name and registry name strings */
     RtlInitEmptyUnicodeString(&FileName, FileBuffer, sizeof(FileBuffer));
@@ -1599,7 +1773,8 @@ CmpInitializeHiveList(VOID)
                                          NULL,
                                          CmpMachineHiveList[i].CmHive2,
                                          CmpMachineHiveList[i].Allocate,
-                                         SecurityDescriptor);
+                                         SecurityDescriptor,
+                                         NULL);
             if (Status != STATUS_SUCCESS)
             {
                 /* Linking needs to work */
@@ -1625,14 +1800,34 @@ CmpInitializeHiveList(VOID)
     /* Get rid of the SD */
     ExFreePoolWithTag(SecurityDescriptor, TAG_CMSD);
 
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    /* The persistent hives (SAM, SECURITY, SOFTWARE, SYSTEM, .DEFAULT) carry
+     * legacy security descriptors baked by mkhive. On an NT 6.2 target the
+     * kernel owns the canonical key security, so stamp the Windows 8 shape on
+     * each persistent hive root. HARDWARE is volatile and already received the
+     * registry-root descriptor when its link node was created. */
+    for (i = 0; i < CM_NUMBER_OF_MACHINE_HIVES; i++)
+    {
+        PCMHIVE BootHive = CmpMachineHiveList[i].CmHive2 ?
+                           CmpMachineHiveList[i].CmHive2 :
+                           CmpMachineHiveList[i].CmHive;
+
+        if (BootHive == NULL) continue;
+        if (!_wcsicmp(CmpMachineHiveList[i].Name, L"HARDWARE")) continue;
+
+        CmpAssignBootHiveRootSecurity(BootHive,
+                                      !_wcsicmp(CmpMachineHiveList[i].Name, L"SECURITY"));
+    }
+#endif
+
     /* Link SECURITY to SAM */
     CmpLinkKeyToHive(L"\\Registry\\Machine\\Security\\SAM",
                      L"\\Registry\\Machine\\SAM\\SAM");
 
-    /* Link S-1-5-18 to .Default */
     CmpNoVolatileCreates = FALSE;
     CmpLinkKeyToHive(L"\\Registry\\User\\S-1-5-18",
-                     L"\\Registry\\User\\.Default");
+                     L"\\REGISTRY\\USER\\.DEFAULT");
+    CmpCreateBootServiceProfileKeys();
     CmpNoVolatileCreates = TRUE;
 }
 
@@ -1656,6 +1851,10 @@ CmInitSystem1(VOID)
         CmpMiniNTBoot = TRUE;
         CmpShareSystemHives = TRUE;
     }
+#if defined(_M_ARM64)
+    CmpMiniNTBoot = TRUE;
+    CmpShareSystemHives = TRUE;
+#endif
     /* If we are in volatile boot mode, ALL hives without exception
      * (system hives and others) will be loaded in shared mode */
     if (CmpVolatileBoot)
@@ -1814,7 +2013,8 @@ CmInitSystem1(VOID)
                                  NULL,
                                  HardwareHive,
                                  TRUE,
-                                 SecurityDescriptor);
+                                 SecurityDescriptor,
+                                 NULL);
     if (!NT_SUCCESS(Status))
     {
         /* Bugcheck */

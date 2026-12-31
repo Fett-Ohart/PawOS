@@ -60,7 +60,7 @@
 
 #define USB_MAXCHILDREN 16
 #define MAX_LUN 0xF
-#define USBSTOR_DEFAULT_MAX_TRANSFER_LENGTH 0x10000
+#define USBSTOR_DEFAULT_MAX_TRANSFER_LENGTH 0x100000
 
 #define CBW_SIGNATURE 0x43425355
 #define CSW_SIGNATURE 0x53425355
@@ -97,13 +97,13 @@ typedef struct
 typedef struct
 {
     PIRP Irp;
+    PDEVICE_OBJECT PDODeviceObject;
+    PSCSI_REQUEST_BLOCK Srb;
     ULONG ErrorIndex;
     ULONG StallRetryCount;                                            // the number of retries after receiving USBD_STATUS_STALL_PID status
-    union
-    {
-        CBW cbw;
-        CSW csw;
-    };
+    BOOLEAN WatchdogTimedOut;                                         // watchdog aborted this BOT transaction
+    CBW cbw;
+    CSW csw;
     URB Urb;
     SCSI_REQUEST_BLOCK SenseSrb;
 } IRP_CONTEXT, *PIRP_CONTEXT;
@@ -132,6 +132,7 @@ typedef struct
     USBD_CONFIGURATION_HANDLE ConfigurationHandle;                                       // usb configuration handle
     UCHAR BulkInPipeIndex;                                                               // bulk in pipe index
     UCHAR BulkOutPipeIndex;                                                              // bulk out pipe index
+    ULONG MaxTransferLength;                                                             // max bytes for one bulk data phase (bounded by the pipe)
     UCHAR MaxLUN;                                                                        // max lun for device
     PDEVICE_OBJECT ChildPDO[USB_MAXCHILDREN];                                            // max 16 child pdo devices
     KSPIN_LOCK IrpListLock;                                                              // irp list lock
@@ -140,7 +141,10 @@ typedef struct
     PSCSI_REQUEST_BLOCK ActiveSrb;                                                       // stores the current active SRB
     KEVENT NoPendingRequests;                                                            // set if no pending or in progress requests
     PSCSI_REQUEST_BLOCK LastTimerActiveSrb;                                              // last timer tick active srb
-    ULONG SrbErrorHandlingActive;                                                        // error handling of srb is activated
+    ULONG TimerTicksOnActiveSrb;                                                         // 1 second ticks the active srb has been outstanding
+    ULONG SrbCompletionCount;                                                            // monotonic count of requests that reached QueueTerminateRequest
+    ULONG LastTimerCompletionCount;                                                      // SrbCompletionCount as of the last timer tick
+    volatile LONG SrbErrorHandlingActive;                                                // one watchdog recovery owns the active SRB
     ULONG TimerWorkQueueEnabled;                                                         // timer work queue enabled
     ULONG InstanceCount;                                                                 // pdo instance count
     KSPIN_LOCK CommonLock;
@@ -166,6 +170,7 @@ typedef struct _ERRORHANDLER_WORKITEM_DATA
 {
     PDEVICE_OBJECT DeviceObject;
     PIRP_CONTEXT Context;
+    PSCSI_REQUEST_BLOCK Srb;
     WORK_QUEUE_ITEM WorkQueueItem;
     PIRP Irp;
 } ERRORHANDLER_WORKITEM_DATA, *PERRORHANDLER_WORKITEM_DATA;
@@ -318,10 +323,9 @@ USBSTOR_QueueAddIrp(
     IN PIRP Irp);
 
 VOID
-NTAPI
-USBSTOR_CancelIo(
-    IN  PDEVICE_OBJECT DeviceObject,
-    IN  PIRP Irp);
+USBSTOR_StartRequest(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp);
 
 VOID
 USBSTOR_QueueInitialize(
@@ -366,5 +370,65 @@ VOID
 NTAPI
 USBSTOR_QueueResetDevice(
     IN PFDO_DEVICE_EXTENSION FDODeviceExtension);
+
+//---------------------------------------------------------------------
+//
+// Bulk-Only-Transport breadcrumb trace (diagnostic).
+//
+// The ASUS X550DP wedges with ActiveSrb set while nothing is outstanding in
+// usbport or the miniport -- so the request was lost inside this driver's own
+// state machine, above the point every existing watchdog looks at.  The ring
+// records every phase transition and every piece of error recovery, queued and
+// run separately, so a work item that is queued but never executes is visible
+// as a queued/ran mismatch rather than as silence.
+//
+typedef enum _USBSTOR_TRACE_CODE
+{
+    UsbStorTraceNone = 0,
+    UsbStorTraceStartIo,
+    UsbStorTraceCbwSend,
+    UsbStorTraceCbwDone,
+    UsbStorTraceDataSend,
+    UsbStorTraceDataDone,
+    UsbStorTraceCswSend,
+    UsbStorTraceCswDone,
+    UsbStorTraceIssue,
+    UsbStorTraceIssueFail,
+    UsbStorTraceSense,
+    UsbStorTraceQueueResetPipe,
+    UsbStorTraceResetPipeRun,
+    UsbStorTraceResetPipeEnd,
+    UsbStorTraceQueueResetDev,
+    UsbStorTraceResetDevRun,
+    UsbStorTraceResetDevEnd,
+    UsbStorTraceTimerAbortQueue,
+    UsbStorTraceTimerAbortRun,
+    UsbStorTraceTimerAbortEnd,
+    UsbStorTraceTerminate,
+    UsbStorTraceNextReq,
+    UsbStorTraceNextReqBusy,
+    UsbStorTraceMax
+} USBSTOR_TRACE_CODE;
+
+#define USBSTOR_TRACE_ENTRIES 96
+
+typedef struct _USBSTOR_TRACE_ENTRY
+{
+    ULONGLONG Time;
+    ULONG_PTR A;
+    ULONG_PTR B;
+    ULONG Code;
+} USBSTOR_TRACE_ENTRY, *PUSBSTOR_TRACE_ENTRY;
+
+VOID
+USBSTOR_Trace(
+    IN ULONG Code,
+    IN ULONG_PTR A,
+    IN ULONG_PTR B);
+
+VOID
+USBSTOR_DumpTrace(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension,
+    IN PCSTR Reason);
 
 #endif // _USBSTOR_H_

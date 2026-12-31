@@ -124,7 +124,11 @@ typedef struct _SM_API_MSG
 // This is the size that Server 2003 SP1 SMSS expects, so make sure we conform.
 //
 #ifndef _WIN64
+#ifndef BUILD_WOW6432
 C_ASSERT(sizeof(SM_API_MSG) == 0x130);
+#else
+/* TODO */
+#endif
 #else
 C_ASSERT(sizeof(SM_API_MSG) == 0x148);
 #endif
@@ -252,7 +256,11 @@ typedef struct _SB_API_MSG
 // This is the size that Server 2003 SP1 SMSS expects, so make sure we conform.
 //
 #ifndef _WIN64
+#ifndef BUILD_WOW6432
 C_ASSERT(sizeof(SB_API_MSG) == 0x110);
+#else
+/* TODO */
+#endif
 #else
 C_ASSERT(sizeof(SB_API_MSG) == 0x120);
 #endif
@@ -309,7 +317,7 @@ NTSTATUS
 NTAPI
 SmStartCsr(
     _In_ HANDLE SmApiPort,
-    _Out_ PULONG pMuSessionId,
+    _Inout_ PULONG pMuSessionId,
     _In_opt_ PUNICODE_STRING CommandLine,
     _Out_ PHANDLE pWindowsSubSysProcessId,
     _Out_ PHANDLE pInitialCommandProcessId);

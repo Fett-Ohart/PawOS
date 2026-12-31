@@ -56,6 +56,7 @@ HvpValidateBaseHeader(
     ASSERT(BaseBlock->Major == HSYS_MAJOR);
 }
 
+#if (NTDDI_VERSION < NTDDI_VISTA)
 /**
  * @unimplemented
  * @brief
@@ -276,6 +277,7 @@ HvpWriteLog(
 
     return TRUE;
 }
+#endif /* NTDDI_VERSION < NTDDI_VISTA */
 
 /**
  * @brief
@@ -630,7 +632,12 @@ HvWriteHive(
  * @return
  * Returns TRUE if hive writing has succeeded,
  * FALSE otherwise.
+ *
+ * @note
+ * Vista+ replaced alternate hives with a dual-log mechanism.
+ * This function is only available pre-Vista.
  */
+#if (NTDDI_VERSION < NTDDI_VISTA)
 BOOLEAN
 CMAPI
 HvWriteAlternateHive(
@@ -656,6 +663,7 @@ HvWriteAlternateHive(
 
     return TRUE;
 }
+#endif /* NTDDI_VERSION < NTDDI_VISTA */
 
 /**
  * @brief

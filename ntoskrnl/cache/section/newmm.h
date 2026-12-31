@@ -252,6 +252,7 @@ NTSTATUS
 NTAPI
 _MiMapViewOfSegment(PMMSUPPORT AddressSpace,
                     PMM_SECTION_SEGMENT Segment,
+                    PVOID SectionObject,
                     PVOID* BaseAddress,
                     SIZE_T ViewSize,
                     ULONG Protect,
@@ -261,7 +262,7 @@ _MiMapViewOfSegment(PMMSUPPORT AddressSpace,
                     int line);
 
 #define MiMapViewOfSegment(AddressSpace,Segment,BaseAddress,ViewSize,Protect,ViewOffset,AllocationType) \
-    _MiMapViewOfSegment(AddressSpace,Segment,BaseAddress,ViewSize,Protect,ViewOffset,AllocationType,__FILE__,__LINE__)
+    _MiMapViewOfSegment(AddressSpace,Segment,NULL,BaseAddress,ViewSize,Protect,ViewOffset,AllocationType,__FILE__,__LINE__)
 
 NTSTATUS
 NTAPI
@@ -296,7 +297,14 @@ _MmTryToLockAddressSpace(IN PMMSUPPORT AddressSpace,
                          const char *file,
                          int line)
 {
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    BOOLEAN Result;
+    KeEnterGuardedRegion();
+    Result = ExTryToAcquirePushLockExclusive(&CONTAINING_RECORD(AddressSpace, EPROCESS, Vm)->AddressCreationLock);
+    if (!Result) KeLeaveGuardedRegion();
+#else
     BOOLEAN Result = KeTryToAcquireGuardedMutex(&CONTAINING_RECORD(AddressSpace, EPROCESS, Vm)->AddressCreationLock);
+#endif
     //DbgPrint("(%s:%d) Try Lock Address Space %x -> %s\n", file, line, AddressSpace, Result ? "true" : "false");
     return Result;
 }

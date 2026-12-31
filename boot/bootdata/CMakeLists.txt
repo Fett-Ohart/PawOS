@@ -1,8 +1,39 @@
 
 add_subdirectory(packages)
 
-# Setup settings file
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/txtsetup.sif DESTINATION reactos NO_CAB FOR bootcd regtest)
+# Setup settings file.
+#
+# On amd64 with a WoW64 guest build, register the dedicated wow64.cab (built in
+# boot/CMakeLists.txt) in the installer's [Cabinets] list so the 32-bit guest
+# image is deployed into the installed system's SysWOW64. The line is gated by
+# architecture because the cabinet only exists for that configuration; other
+# targets get a harmless comment instead of a dangling cabinet reference.
+set(_wow64_cab FALSE)
+if(ARCH STREQUAL "amd64" AND REACTOS_WOW64_GUEST_DIR)
+    file(GLOB _wow64_lst "${REACTOS_WOW64_GUEST_DIR}/boot/livecd.*.lst")
+    if(_wow64_lst)
+        set(_wow64_cab TRUE)
+    endif()
+endif()
+if(_wow64_cab)
+    set(WOW64_CABINET_LINE "Cabinet = wow64.cab")
+else()
+    set(WOW64_CABINET_LINE "; (no WoW64 installer cabinet for this architecture)")
+endif()
+if(ARCH STREQUAL "arm64")
+    set(FLOPPY_BOOT_DRIVER_LINE "; floppy.sys disabled on ARM64")
+    set(BTRFS_BOOT_DRIVER_LINE "; btrfs.sys disabled on ARM64 setup")
+else()
+    set(FLOPPY_BOOT_DRIVER_LINE "floppy.sys   = 1,,,,,,x,4,,,,1,4")
+    set(BTRFS_BOOT_DRIVER_LINE "btrfs.sys    = 1,,,,,,x,4,,,,1,4")
+endif()
+if(ARCH STREQUAL "amd64" AND _WINKD_)
+    set(KDNET_SETUP_LINE "kdnet.dll    = 1,,,,,,,2,,,,1,2")
+else()
+    set(KDNET_SETUP_LINE "; kdnet.dll is available in AMD64 WinKD builds")
+endif()
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/txtsetup.sif ${CMAKE_CURRENT_BINARY_DIR}/txtsetup.sif @ONLY)
+add_cd_file(FILE ${CMAKE_CURRENT_BINARY_DIR}/txtsetup.sif DESTINATION reactos NO_CAB FOR bootcd regtest)
 
 add_custom_target(converted_caroots_inf DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/caroots.inf)
 utf16le_convert(${CMAKE_CURRENT_SOURCE_DIR}/caroots.inf ${CMAKE_CURRENT_BINARY_DIR}/caroots.inf)
@@ -15,6 +46,15 @@ add_registry_inf(
     hivesft.inf
     hivesys.inf
     hivebcd.inf)
+
+if(ARCH STREQUAL "arm64")
+    add_registry_inf(hivesys_arm64.inf)
+endif()
+
+# Service Pack (CSDVersion) value, generated from REACTOS_TARGET_CSDVERSION so
+# it is configurable per target at CMake time instead of being hardcoded.
+configure_file(csdversion.inf.in ${CMAKE_CURRENT_BINARY_DIR}/csdversion.inf @ONLY)
+add_registry_inf(${CMAKE_CURRENT_BINARY_DIR}/csdversion.inf)
 
 # Regtest
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/regtest.cmd DESTINATION reactos/bin FOR all)
@@ -49,8 +89,19 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/welcome_config/)
 endif()
 
 # freeldr.ini
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd.ini DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR bootcd)
+if(KDBG AND _WINKD_)
+    set(KDNET_BOOT_HOST_MAC_OPTION "")
+    if(NOT KDNET_BOOT_HOST_MAC STREQUAL "")
+        set(KDNET_BOOT_HOST_MAC_OPTION "/HOSTMAC=${KDNET_BOOT_HOST_MAC}")
+    endif()
+    configure_file(${CMAKE_CURRENT_SOURCE_DIR}/dualdebug.ini.in
+                   ${CMAKE_CURRENT_BINARY_DIR}/dualdebug.ini @ONLY)
+    add_cd_file(FILE ${CMAKE_CURRENT_BINARY_DIR}/dualdebug.ini DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR bootcd)
+else()
+    add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd.ini DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR bootcd)
+endif()
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd_regtest.ini DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR regtest)
+add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/kmtestcd/kmtestcd.ini DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR kmtestcd)
 
 # Unattend
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd/unattend.inf DESTINATION reactos NO_CAB FOR bootcd)
@@ -58,7 +109,12 @@ add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/unattend.inf DESTINAT
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/unattend.inf DESTINATION reactos NO_CAB FOR livecd)
 
 # LiveImage shortcuts
-add_custom_target(livecd_links)
+#
+# ALL, because the .lnk files are outputs of custom commands that nothing else
+# depends on: without it a plain `ninja` leaves them unbuilt, and anything that
+# consumes the livecd file list without building the livecd image itself sees a
+# manifest entry with no source behind it.
+add_custom_target(livecd_links ALL)
 function(add_livecd_shortcut name path)
     # Only handle DESTINATION; transfer all the other parameters verbatim to add_link()
     cmake_parse_arguments(_shortcut "" "" "DESTINATION" ${ARGN})
@@ -128,6 +184,13 @@ add_livecd_shortcut("ReactOS Explorer"
     "shell:windows\\explorer.exe" ICON_INDEX 1
     WORKDIR "${envvar_homedrive}${envvar_homepath}"
     DESTINATION "${dir_startmenu_programs}" "${dir_quicklaunch}")
+# Mirrors shortcuts.inf,[ProgramShortcuts].  On a LiveCD the syssetup
+# [Finalize] section that would normally place iexplore.exe never runs, so the
+# file is shipped straight to "Program Files\Internet Explorer" by
+# base/applications/iexplore/CMakeLists.txt and this shortcut points there.
+add_livecd_shortcut("Internet Browser"
+    "shell:programfiles\\Internet Explorer\\iexplore.exe" ICON_INDEX 0
+    DESTINATION "${dir_allusers_desktop}" "${dir_startmenu_programs}")
 add_livecd_shortcut("Overpaw"
     "shell:system\\overpaw.exe" ICON_INDEX 0
     DESTINATION "${dir_startmenu_programs}")
@@ -159,6 +222,9 @@ add_livecd_shortcut("On-Screen Keyboard"
 add_livecd_shortcut("Remote Desktop Connection"
     "shell:system\\mstsc.exe" ICON_INDEX 0
     WORKDIR "${envvar_homedrive}${envvar_homepath}"
+    DESTINATION "${dir_startmenu_comms}")
+add_livecd_shortcut("Wireless Networks"
+    "shell:system\\wlanui.exe" ICON_INDEX 0
     DESTINATION "${dir_startmenu_comms}")
 add_livecd_shortcut("Multimedia Player"
     "shell:system\\mplay32.exe" ICON_INDEX 0

@@ -340,6 +340,44 @@ RtlAddAccessAllowedObjectAce(IN OUT PACL Acl,
  */
 NTSTATUS
 NTAPI
+RtlAddMandatoryAce(IN OUT PACL Acl,
+                   IN ULONG Revision,
+                   IN ULONG Flags,
+                   IN ULONG MandatoryPolicy,
+                   IN UCHAR AceType,
+                   IN PSID LabelSid)
+{
+    static const SID_IDENTIFIER_AUTHORITY LabelAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+    PAGED_CODE_RTL();
+
+    /* A label is a SID of its own family, with one level */
+    if (AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE ||
+        (MandatoryPolicy & ~SYSTEM_MANDATORY_LABEL_VALID_MASK))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (!RtlValidSid(LabelSid)) return STATUS_INVALID_SID;
+    if (!RtlEqualMemory(RtlIdentifierAuthoritySid(LabelSid),
+                        &LabelAuthority,
+                        sizeof(LabelAuthority)))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    return RtlpAddKnownAce(Acl,
+                           Revision,
+                           Flags,
+                           MandatoryPolicy,
+                           LabelSid,
+                           AceType);
+}
+
+/*
+ * @implemented
+ */
+NTSTATUS
+NTAPI
 RtlAddAccessDeniedAce(IN PACL Acl,
                       IN ULONG Revision,
                       IN ACCESS_MASK AccessMask,
@@ -631,7 +669,7 @@ RtlAddAce(IN PACL Acl,
 
     /* Update the header and return */
     Acl->AceCount += NewAceCount;
-    Acl->AclRevision = (UCHAR)min(Acl->AclRevision, AclRevision);
+    Acl->AclRevision = (UCHAR)max(Acl->AclRevision, AclRevision);
     return STATUS_SUCCESS;
 }
 

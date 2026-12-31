@@ -562,6 +562,38 @@ EnumProcessModules(HANDLE hProcess,
 
 /*
  * @implemented
+ *
+ * Gives the modules of the caller's own kind. A 64-bit caller cannot read the
+ * list of 32-bit modules in a WOW64 process yet, and is told so.
+ */
+BOOL
+WINAPI
+EnumProcessModulesEx(HANDLE hProcess,
+                     HMODULE *lphModule,
+                     DWORD cb,
+                     LPDWORD lpcbNeeded,
+                     DWORD dwFilterFlag)
+{
+    if (dwFilterFlag & ~(DWORD)LIST_MODULES_ALL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+#ifdef _WIN64
+    if (dwFilterFlag == LIST_MODULES_32BIT)
+    {
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return FALSE;
+    }
+#endif
+
+    return EnumProcessModules(hProcess, lphModule, cb, lpcbNeeded);
+}
+
+
+/*
+ * @implemented
  */
 DWORD
 WINAPI

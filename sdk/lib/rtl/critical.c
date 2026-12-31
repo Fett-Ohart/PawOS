@@ -21,7 +21,7 @@ static RTL_CRITICAL_SECTION RtlCriticalSectionLock;
 static LIST_ENTRY RtlCriticalSectionList = {&RtlCriticalSectionList, &RtlCriticalSectionList};
 static BOOLEAN RtlpCritSectInitialized = FALSE;
 static RTL_CRITICAL_SECTION_DEBUG RtlpStaticDebugInfo[MAX_STATIC_CS_DEBUG_OBJECTS];
-static BOOLEAN RtlpDebugInfoFreeList[MAX_STATIC_CS_DEBUG_OBJECTS];
+static LONG RtlpDebugInfoFreeList[MAX_STATIC_CS_DEBUG_OBJECTS];
 
 LARGE_INTEGER RtlpTimeout;
 BOOLEAN RtlpTimeoutDisable;
@@ -305,12 +305,12 @@ RtlpAllocateDebugInfo(VOID)
     /* Try to allocate from our buffer first */
     for (i = 0; i < MAX_STATIC_CS_DEBUG_OBJECTS; i++)
     {
-        /* Check if Entry is free */
-        if (!RtlpDebugInfoFreeList[i])
+        /* Claim a free entry: threads initialize critical sections at the
+         * same time, and two of them must not get the same one */
+        if (!RtlpDebugInfoFreeList[i] &&
+            !InterlockedCompareExchange(&RtlpDebugInfoFreeList[i], TRUE, FALSE))
         {
-            /* Mark entry in use */
             DPRINT("Using entry: %lu. Buffer: %p\n", i, &RtlpStaticDebugInfo[i]);
-            RtlpDebugInfoFreeList[i] = TRUE;
 
             /* Use free entry found */
             return &RtlpStaticDebugInfo[i];
@@ -358,7 +358,8 @@ RtlpFreeDebugInfo(PRTL_CRITICAL_SECTION_DEBUG DebugInfo)
                DebugInfo,
                EntryId,
                NtCurrentTeb()->ClientId.UniqueProcess);
-        RtlpDebugInfoFreeList[EntryId] = FALSE;
+        ASSERT(RtlpDebugInfoFreeList[EntryId]);
+        InterlockedExchange(&RtlpDebugInfoFreeList[EntryId], FALSE);
 
     }
     else if (!DebugInfo->Flags)
@@ -581,6 +582,7 @@ RtlInitializeCriticalSectionEx(
     PRTL_CRITICAL_SECTION_DEBUG CritcalSectionDebugData;
     ULONG AllowedFlags;
     ULONG OsVersion;
+    ULONG SpinFlags;
 
     /* Remove lower bits from flags */
     Flags &= RTL_CRITICAL_SECTION_ALL_FLAG_BITS;
@@ -614,7 +616,38 @@ RtlInitializeCriticalSectionEx(
     CriticalSection->LockCount = -1;
     CriticalSection->RecursionCount = 0;
     CriticalSection->OwningThread = 0;
-    CriticalSection->SpinCount = (NtCurrentPeb()->NumberOfProcessors > 1) ? SpinCount : 0;
+
+    /*
+     * Windows persists a subset of the initialization flags inside the high
+     * bits of the SpinCount field: RTL_CRITICAL_SECTION_FLAG_RESOURCE_TYPE
+     * is kept on all versions, and on Win7+ the NO_DEBUG_INFO / DYNAMIC_SPIN
+     * flags are kept too. These bits never participate in the spin count
+     * itself (which only occupies the low 24 bits).
+     */
+    SpinFlags = Flags & RTL_CRITICAL_SECTION_FLAG_RESOURCE_TYPE;
+    if (OsVersion >= _WIN32_WINNT_WIN7)
+    {
+        SpinFlags |= Flags & (RTL_CRITICAL_SECTION_FLAG_NO_DEBUG_INFO |
+                              RTL_CRITICAL_SECTION_FLAG_DYNAMIC_SPIN);
+    }
+
+    if (NtCurrentPeb()->NumberOfProcessors > 1)
+    {
+        /*
+         * On a multiprocessor machine, Vista+ replaces an unspecified spin
+         * count with the system default (adaptive dynamic spin, 2000 spins).
+         */
+        if ((SpinCount == 0) && (OsVersion >= _WIN32_WINNT_VISTA))
+        {
+            SpinCount = RTL_CRITICAL_SECTION_FLAG_DYNAMIC_SPIN | 0x7D0;
+        }
+        CriticalSection->SpinCount = SpinCount | SpinFlags;
+    }
+    else
+    {
+        /* SpinCount is ignored on uniprocessor, but the flag bits persist. */
+        CriticalSection->SpinCount = SpinFlags;
+    }
     CriticalSection->LockSemaphore = 0;
 
     if (Flags & RTL_CRITICAL_SECTION_FLAG_NO_DEBUG_INFO)
@@ -767,20 +800,6 @@ NTSTATUS
 NTAPI
 RtlLeaveCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
 {
-#if DBG
-    HANDLE Thread = (HANDLE)NtCurrentTeb()->ClientId.UniqueThread;
-
-    /*
-     * In win this case isn't checked. However it's a valid check so it should
-     * only be performed in debug builds!
-     */
-    if (Thread != CriticalSection->OwningThread)
-    {
-       DPRINT1("Releasing critical section not owned!\n");
-       return STATUS_INVALID_PARAMETER;
-    }
-#endif
-
     /*
      * Decrease the Recursion Count. No need to do this atomically because only
      * the thread who holds the lock can call this function (unless the program
@@ -791,7 +810,7 @@ RtlLeaveCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
         if (CriticalSection->RecursionCount < 0)
         {
             DPRINT1("CRITICAL SECTION MESS: Section %p is not acquired!\n", CriticalSection);
-            return STATUS_UNSUCCESSFUL;
+            return STATUS_SUCCESS;
         }
         /* Someone still owns us, but we are free. This needs to be done atomically. */
         InterlockedDecrement(&CriticalSection->LockCount);

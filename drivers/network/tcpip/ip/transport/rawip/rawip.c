@@ -10,6 +10,12 @@
 
 #include "precomp.h"
 
+/* Silence the TCPIP-* trace prints below by default; comment out the
+ * "#define NDEBUG" to re-enable. */
+#define NDEBUG
+#undef UNIMPLEMENTED
+#include <reactos/debug.h>
+
 NTSTATUS AddGenericHeaderIPv4(
     PADDRESS_FILE AddrFile,
     PIP_ADDRESS RemoteAddress,
@@ -61,7 +67,7 @@ NTSTATUS AddGenericHeaderIPv4(
     /* Length of header and data */
     IPHeader->TotalLength = WH2N((USHORT)IPPacket->TotalSize);
     /* Identification */
-    IPHeader->Id = (USHORT)Random();
+    IPHeader->Id = NextDatagramId();
     /* One fragment at offset 0 */
     IPHeader->FlagsFragOfs = 0;
     /* Time-to-Live */
@@ -197,6 +203,8 @@ NTSTATUS RawIPSendDatagram(
     TI_DbgPrint(MID_TRACE,("Sending Datagram(%x %x %x %d)\n",
 			   AddrFile, ConnInfo, BufferData, DataSize));
     TI_DbgPrint(MID_TRACE,("RemoteAddressTa: %x\n", RemoteAddressTa));
+    DPRINT("TCPIP-RAWIP: SendDatagram AddrFile=%p DataSize=%u Protocol=%d\n",
+             AddrFile, DataSize, AddrFile->Protocol);
 
     switch( RemoteAddressTa->Address[0].AddressType ) {
         case TDI_ADDRESS_TYPE_IP:
@@ -208,28 +216,63 @@ NTSTATUS RawIPSendDatagram(
 
         default:
             UnlockObject(AddrFile);
+            DPRINT("TCPIP-RAWIP: bad AddressType %d; returning STATUS_UNSUCCESSFUL\n",
+                     RemoteAddressTa->Address[0].AddressType);
             return STATUS_UNSUCCESSFUL;
     }
 
+    DPRINT("TCPIP-RAWIP: RemoteAddr=0x%08x LocalAddr=0x%08x\n",
+             RemoteAddress.Address.IPv4Address,
+             AddrFile->Address.Address.IPv4Address);
     TI_DbgPrint(MID_TRACE,("About to get route to destination\n"));
 
     LocalAddress = AddrFile->Address;
-    if (AddrIsUnspecified(&LocalAddress))
+    if (AddrFile->UnicastIfIndex != 0)
+    {
+        /* IP_UNICAST_IF pins this address file to one outgoing interface */
+        PIP_INTERFACE Interface = GetInterfaceByIndex(AddrFile->UnicastIfIndex);
+        if (!Interface) {
+            UnlockObject(AddrFile);
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        NCE = RouteGetRouteToDestinationOnInterface( &RemoteAddress, Interface );
+        if (!NCE) {
+            UnlockObject(AddrFile);
+            return STATUS_NETWORK_UNREACHABLE;
+        }
+
+        if (AddrIsUnspecified(&LocalAddress))
+        {
+            /* Use the address of the interface we were told to send from */
+            LocalAddress = Interface->Unicast;
+        }
+    }
+    else if (AddrIsUnspecified(&LocalAddress))
     {
         /* If the local address is unspecified (0),
          * then use the unicast address of the
          * interface we're sending over
          */
-        if(!(NCE = RouteGetRouteToDestination( &RemoteAddress ))) {
+        NCE = RouteGetRouteToDestination( &RemoteAddress );
+        DPRINT("TCPIP-RAWIP: RouteGetRouteToDestination(0x%08x) -> NCE=%p\n",
+                 RemoteAddress.Address.IPv4Address, NCE);
+        if(!NCE) {
             UnlockObject(AddrFile);
+            DPRINT("TCPIP-RAWIP: NETWORK_UNREACHABLE - no route\n");
             return STATUS_NETWORK_UNREACHABLE;
         }
 
         LocalAddress = NCE->Interface->Unicast;
+        DPRINT("TCPIP-RAWIP: Using Interface unicast as LocalAddr=0x%08x state=0x%x\n",
+                 LocalAddress.Address.IPv4Address, NCE->State);
     }
     else
     {
-        if(!(NCE = NBLocateNeighbor( &LocalAddress, NULL ))) {
+        NCE = NBLocateNeighbor( &LocalAddress, NULL );
+        DPRINT("TCPIP-RAWIP: NBLocateNeighbor(local=0x%08x) -> NCE=%p\n",
+                 LocalAddress.Address.IPv4Address, NCE);
+        if(!NCE) {
             UnlockObject(AddrFile);
             return STATUS_INVALID_PARAMETER;
         }
@@ -243,6 +286,7 @@ NTSTATUS RawIPSendDatagram(
                                AddrFile->Port,
                                BufferData,
                                DataSize );
+    DPRINT("TCPIP-RAWIP: BuildRawIpPacket -> 0x%08x\n", Status);
 
     UnlockObject(AddrFile);
 
@@ -252,6 +296,7 @@ NTSTATUS RawIPSendDatagram(
     TI_DbgPrint(MID_TRACE,("About to send datagram\n"));
 
     Status = IPSendDatagram(&Packet, NCE);
+    DPRINT("TCPIP-RAWIP: IPSendDatagram -> 0x%08x\n", Status);
     if (!NT_SUCCESS(Status))
         return Status;
 

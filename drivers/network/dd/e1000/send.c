@@ -56,6 +56,7 @@ MiniportSend(
     ULONG TransmitLength;
     PHYSICAL_ADDRESS TransmitBuffer;
     NDIS_STATUS Status;
+    KIRQL OldIrql;
 
     sgList = NDIS_PER_PACKET_INFO_FROM_PACKET(Packet, ScatterGatherListPacketInfo);
 
@@ -64,8 +65,13 @@ MiniportSend(
     ASSERT((sgList->Elements[0].Address.LowPart & 3) == 0);
     ASSERT(sgList->Elements[0].Length <= MAXIMUM_FRAME_SIZE);
 
+    /* The check for a full ring must not be torn from the send itself: when the
+     * card is done in between, an empty ring would count as full for ever. */
+    KeAcquireSpinLock(&Adapter->TransmitLock, &OldIrql);
+
     if (Adapter->TxFull)
     {
+        KeReleaseSpinLock(&Adapter->TransmitLock, OldIrql);
         NDIS_DbgPrint(MIN_TRACE, ("All TX descriptors are full\n"));
         return NDIS_STATUS_RESOURCES;
     }
@@ -75,6 +81,7 @@ MiniportSend(
     Adapter->TransmitPackets[Adapter->CurrentTxDesc] = Packet;
 
     Status = NICTransmitPacket(Adapter, TransmitBuffer, TransmitLength);
+    KeReleaseSpinLock(&Adapter->TransmitLock, OldIrql);
     if (Status != NDIS_STATUS_SUCCESS)
     {
         NDIS_DbgPrint(MIN_TRACE, ("Transmit packet failed\n"));

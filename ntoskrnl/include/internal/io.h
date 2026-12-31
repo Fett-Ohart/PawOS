@@ -529,6 +529,8 @@ typedef enum _DEVICE_ACTION
     PiActionStartDevice,
     PiActionQueryState,
     PiActionAssignResources,
+    PiActionQueryRemoveDevice,
+    PiActionRemovePendingCloses,
 } DEVICE_ACTION;
 
 //
@@ -1088,6 +1090,20 @@ IopDereferenceVpbAndFree(
     IN PVPB Vpb
 );
 
+ULONG
+FASTCALL
+IopInterlockedIncrementUlong(
+    IN KSPIN_LOCK_QUEUE_NUMBER Queue,
+    IN PULONG Ulong
+);
+
+ULONG
+FASTCALL
+IopInterlockedDecrementUlong(
+    IN KSPIN_LOCK_QUEUE_NUMBER Queue,
+    IN PULONG Ulong
+);
+
 VOID
 NTAPI
 IoInitFileSystemImplementation(
@@ -1125,6 +1141,10 @@ IoGetRelatedTargetDevice(
     IN PFILE_OBJECT FileObject,
     OUT PDEVICE_OBJECT *DeviceObject
 );
+
+VOID
+IopCheckUnloadDriver(
+    _In_ PDRIVER_OBJECT DriverObject);
 
 VOID
 NTAPI
@@ -1589,6 +1609,10 @@ PiQueueDeviceAction(
     _In_ DEVICE_ACTION Action,
     _In_opt_ PKEVENT CompletionEvent,
     _Out_opt_ NTSTATUS *CompletionStatus);
+
+VOID
+PiNotifyDeviceObjectClosed(
+    _In_ PDEVICE_OBJECT DeviceObject);
 
 NTSTATUS
 PiPerformSyncDeviceAction(

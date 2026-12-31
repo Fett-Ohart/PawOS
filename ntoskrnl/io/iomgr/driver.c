@@ -457,7 +457,8 @@ IopInitializeDriverModule(
     _Out_ PDRIVER_OBJECT *OutDriverObject,
     _Out_ NTSTATUS *DriverEntryStatus)
 {
-    UNICODE_STRING DriverName, RegistryPath, ServiceName;
+    UNICODE_STRING DriverName, ServiceName;
+    PUNICODE_STRING RegistryPath = NULL;
     NTSTATUS Status;
 
     PAGED_CODE();
@@ -482,7 +483,15 @@ IopInitializeDriverModule(
     ASSERT(ModuleObject->SizeOfImage == ROUND_TO_PAGES(NtHeaders->OptionalHeader.SizeOfImage));
     ASSERT(ModuleObject->EntryPoint == RVA(ModuleObject->DllBase, NtHeaders->OptionalHeader.AddressOfEntryPoint));
 
-    /* Obtain the registry path for the DriverInit routine */
+    /*
+     * Obtain the registry path for the DriverInit routine.
+     *
+     * Windows passes DriverInit a page-aligned allocation that holds the
+     * UNICODE_STRING header immediately followed by its character buffer
+     * (RegistryPath->Buffer == RegistryPath + 1), with MaximumLength == Length.
+     * We build the same layout here. A page-sized pool allocation is returned
+     * page-aligned by the pool allocator.
+     */
     PKEY_NAME_INFORMATION nameInfo;
     ULONG infoLength;
     Status = ZwQueryKey(ServiceHandle, KeyNameInformation, NULL, 0, &infoLength);
@@ -498,14 +507,30 @@ IopInitializeDriverModule(
                                 &infoLength);
             if (NT_SUCCESS(Status))
             {
-                RegistryPath.Length = nameInfo->NameLength;
-                RegistryPath.MaximumLength = nameInfo->NameLength;
-                RegistryPath.Buffer = nameInfo->Name;
+                /* The registry key name must fit alongside the header in one page */
+                if (sizeof(UNICODE_STRING) + nameInfo->NameLength > PAGE_SIZE)
+                {
+                    Status = STATUS_NAME_TOO_LONG;
+                }
+                else
+                {
+                    RegistryPath = ExAllocatePoolWithTag(PagedPool, PAGE_SIZE, TAG_IO);
+                    if (RegistryPath)
+                    {
+                        RegistryPath->Length = (USHORT)nameInfo->NameLength;
+                        RegistryPath->MaximumLength = (USHORT)nameInfo->NameLength;
+                        RegistryPath->Buffer = (PWCHAR)(RegistryPath + 1);
+                        RtlCopyMemory(RegistryPath->Buffer,
+                                      nameInfo->Name,
+                                      nameInfo->NameLength);
+                    }
+                    else
+                    {
+                        Status = STATUS_INSUFFICIENT_RESOURCES;
+                    }
+                }
             }
-            else
-            {
-                ExFreePoolWithTag(nameInfo, TAG_IO);
-            }
+            ExFreePoolWithTag(nameInfo, TAG_IO);
         }
         else
         {
@@ -549,7 +574,7 @@ IopInitializeDriverModule(
                             (PVOID*)&driverObject);
     if (!NT_SUCCESS(Status))
     {
-        ExFreePoolWithTag(nameInfo, TAG_IO); // container for RegistryPath
+        ExFreePoolWithTag(RegistryPath, TAG_IO);
         RtlFreeUnicodeString(&ServiceName);
         RtlFreeUnicodeString(&DriverName);
         MmUnloadSystemImage(ModuleObject);
@@ -587,7 +612,7 @@ IopInitializeDriverModule(
     Status = ObInsertObject(driverObject, NULL, FILE_READ_DATA, 0, NULL, &hDriver);
     if (!NT_SUCCESS(Status))
     {
-        ExFreePoolWithTag(nameInfo, TAG_IO);
+        ExFreePoolWithTag(RegistryPath, TAG_IO);
         RtlFreeUnicodeString(&ServiceName);
         RtlFreeUnicodeString(&DriverName);
         return Status;
@@ -606,7 +631,7 @@ IopInitializeDriverModule(
 
     if (!NT_SUCCESS(Status))
     {
-        ExFreePoolWithTag(nameInfo, TAG_IO); // container for RegistryPath
+        ExFreePoolWithTag(RegistryPath, TAG_IO);
         RtlFreeUnicodeString(&ServiceName);
         RtlFreeUnicodeString(&DriverName);
         return Status;
@@ -624,7 +649,7 @@ IopInitializeDriverModule(
     {
         ObMakeTemporaryObject(driverObject);
         ObDereferenceObject(driverObject);
-        ExFreePoolWithTag(nameInfo, TAG_IO); // container for RegistryPath
+        ExFreePoolWithTag(RegistryPath, TAG_IO);
         RtlFreeUnicodeString(&ServiceName);
         RtlFreeUnicodeString(&DriverName);
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -635,11 +660,12 @@ IopInitializeDriverModule(
     RtlFreeUnicodeString(&ServiceName);
     driverObject->DriverExtension->ServiceKeyName = serviceKeyName;
 
-    /* Make a copy of the driver name to store in the driver object */
+    /* Make a copy of the driver name to store in the driver object.
+     * Windows stores the name with MaximumLength == Length (no extra space
+     * for a terminating NUL), so allocate exactly the string length. */
     UNICODE_STRING driverNamePaged;
     driverNamePaged.Length = 0;
-    // NULL-terminate for Windows compatibility
-    driverNamePaged.MaximumLength = DriverName.MaximumLength + sizeof(UNICODE_NULL);
+    driverNamePaged.MaximumLength = DriverName.Length;
     driverNamePaged.Buffer = ExAllocatePoolWithTag(PagedPool,
                                                    driverNamePaged.MaximumLength,
                                                    TAG_IO);
@@ -647,7 +673,7 @@ IopInitializeDriverModule(
     {
         ObMakeTemporaryObject(driverObject);
         ObDereferenceObject(driverObject);
-        ExFreePoolWithTag(nameInfo, TAG_IO); // container for RegistryPath
+        ExFreePoolWithTag(RegistryPath, TAG_IO);
         RtlFreeUnicodeString(&DriverName);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -656,7 +682,7 @@ IopInitializeDriverModule(
     driverObject->DriverName = driverNamePaged;
 
     /* Finally, call its init function */
-    Status = driverObject->DriverInit(driverObject, &RegistryPath);
+    Status = driverObject->DriverInit(driverObject, RegistryPath);
     *DriverEntryStatus = Status;
     if (!NT_SUCCESS(Status))
     {
@@ -695,7 +721,7 @@ IopInitializeDriverModule(
 
     // TODO: for legacy drivers, unload the driver if it didn't create any DO
 
-    ExFreePoolWithTag(nameInfo, TAG_IO); // container for RegistryPath
+    ExFreePoolWithTag(RegistryPath, TAG_IO); // page-aligned RegistryPath block
     RtlFreeUnicodeString(&DriverName);
 
     if (!NT_SUCCESS(Status))
@@ -920,7 +946,7 @@ IopInitializeBuiltinDriver(IN PLDR_DATA_TABLE_ENTRY BootLdrEntry)
     /*
      * Initialize the driver
      */
-    NTSTATUS driverEntryStatus;
+    NTSTATUS driverEntryStatus = STATUS_NOT_SUPPORTED;
     Status = IopInitializeDriverModule(LdrEntry,
                                        serviceHandle,
                                        &DriverObject,
@@ -928,7 +954,13 @@ IopInitializeBuiltinDriver(IN PLDR_DATA_TABLE_ENTRY BootLdrEntry)
 
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("Driver '%wZ' load failed, status (%x)\n", ModuleName, Status);
+        DPRINT1("DRIVERHARVEST: boot driver '%wZ' load failed status=0x%08lx DriverEntry=0x%08lx image=%p entry=%p size=0x%lx\n",
+                ModuleName,
+                Status,
+                driverEntryStatus,
+                LdrEntry->DllBase,
+                LdrEntry->EntryPoint,
+                LdrEntry->SizeOfImage);
         return FALSE;
     }
 
@@ -1115,6 +1147,9 @@ IopInitializeBootDrivers(VOID)
         BootEntry = CONTAINING_RECORD(NextEntry,
                                       BOOT_DRIVER_LIST_ENTRY,
                                       Link);
+        DPRINT("BOOTDRV: registry path %wZ, file %wZ\n",
+               &BootEntry->RegistryPath,
+               &BootEntry->FilePath);
 
         // FIXME: TODO: This LdrEntry is to be used in a special handling
         // for SETUPLDR (a similar procedure is done on Windows), where
@@ -1141,8 +1176,14 @@ IopInitializeBootDrivers(VOID)
                                           NULL,
                                           &BootEntry->RegistryPath,
                                           KEY_READ);
-            DPRINT("IopOpenRegistryKeyEx(%wZ) returned 0x%08lx\n", &BootEntry->RegistryPath, Status);
-#if 0
+            DPRINT("BOOTDRV: open %wZ returned 0x%08lx\n",
+                   &BootEntry->RegistryPath,
+                   Status);
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+            /* Win7+ removed SetupLdrBlock; setup is detected via a load option */
+            if ((NT_SUCCESS(Status)) || /* ReactOS HACK for SETUPLDR */
+                (ExpInTextModeSetup && ((KeyHandle = (PVOID)1)))) // yes, it's an assignment!
+#elif 0
             if (NT_SUCCESS(Status))
 #else // Hack still needed...
             if ((NT_SUCCESS(Status)) || /* ReactOS HACK for SETUPLDR */
@@ -1213,13 +1254,19 @@ IopInitializeBootDrivers(VOID)
             LdrEntry = DriverInfo->DataTableEntry->LdrEntry;
 
             /* Initialize it */
+            DPRINT("BOOTDRV: initializing %wZ\n", &LdrEntry->BaseDllName);
             if (IopInitializeBuiltinDriver(LdrEntry))
             {
+                DPRINT("BOOTDRV: initialized %wZ\n", &LdrEntry->BaseDllName);
                 // it does not make sense to enumerate the tree if there are no new devices added
                 PiQueueDeviceAction(IopRootDeviceNode->PhysicalDeviceObject,
                                     PiActionEnumRootDevices,
                                     NULL,
                                     NULL);
+            }
+            else
+            {
+                DPRINT1("BOOTDRV: failed to initialize %wZ\n", &LdrEntry->BaseDllName);
             }
         }
 
@@ -1240,10 +1287,8 @@ IopInitializeBootDrivers(VOID)
 
     DbgPrint("BOOT DRIVERS LOADED\n");
 
-    PiQueueDeviceAction(IopRootDeviceNode->PhysicalDeviceObject,
-                        PiActionEnumDeviceTree,
-                        NULL,
-                        NULL);
+    PiPerformSyncDeviceAction(IopRootDeviceNode->PhysicalDeviceObject,
+                              PiActionEnumDeviceTree);
 }
 
 CODE_SEG("INIT")
@@ -1253,10 +1298,18 @@ IopInitializeSystemDrivers(VOID)
 {
     PUNICODE_STRING *DriverList, *SavedList;
 
-    PiPerformSyncDeviceAction(IopRootDeviceNode->PhysicalDeviceObject, PiActionEnumDeviceTree);
-
+#if (NTDDI_VERSION < NTDDI_WIN7)
     /* HACK: No system drivers on the BootCD */
-    if (KeLoaderBlock->SetupLdrBlock) return;
+    if (KeLoaderBlock->SetupLdrBlock)
+        return;
+#else
+    /* Win7+ removed SetupLdrBlock; setup is detected via a load option.
+     * HACK: No system drivers on the BootCD */
+    if (ExpInTextModeSetup)
+        return;
+#endif
+
+    PiPerformSyncDeviceAction(IopRootDeviceNode->PhysicalDeviceObject, PiActionEnumDeviceTree);
 
     /* Get the driver list */
     SavedList = DriverList = CmGetSystemDriverList();
@@ -1315,6 +1368,8 @@ IopUnloadDriver(PUNICODE_STRING DriverServiceName, BOOLEAN UnloadPnpDrivers)
     UNICODE_STRING ImagePath;
     UNICODE_STRING ServiceName;
     UNICODE_STRING ObjectName;
+    OBJECT_ATTRIBUTES ServiceAttributes;
+    HANDLE ServiceHandle;
     PDRIVER_OBJECT DriverObject;
     PDEVICE_OBJECT DeviceObject;
     PEXTENDED_DEVOBJ_EXTENSION DeviceExtension;
@@ -1375,25 +1430,24 @@ IopUnloadDriver(PUNICODE_STRING DriverServiceName, BOOLEAN UnloadPnpDrivers)
     /*
      * Construct the driver object name
      */
-    Status = RtlUShortAdd(sizeof(DRIVER_ROOT_NAME),
-                          ServiceName.Length,
-                          &ObjectName.MaximumLength);
+    /* Use the same name resolution as load: filesystem drivers live under
+     * \FileSystem, and ObjectName can override the default service name. */
+    InitializeObjectAttributes(&ServiceAttributes,
+                               &CapturedServiceName,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+    Status = ZwOpenKey(&ServiceHandle, KEY_QUERY_VALUE, &ServiceAttributes);
+    if (NT_SUCCESS(Status))
+    {
+        Status = IopGetDriverNames(ServiceHandle, &ObjectName, NULL);
+        ZwClose(ServiceHandle);
+    }
     if (!NT_SUCCESS(Status))
     {
         ReleaseCapturedUnicodeString(&CapturedServiceName, PreviousMode);
         return Status;
     }
-    ObjectName.Length = 0;
-    ObjectName.Buffer = ExAllocatePoolWithTag(PagedPool,
-                                              ObjectName.MaximumLength,
-                                              TAG_IO);
-    if (!ObjectName.Buffer)
-    {
-        ReleaseCapturedUnicodeString(&CapturedServiceName, PreviousMode);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-    NT_VERIFY(NT_SUCCESS(RtlAppendUnicodeToString(&ObjectName, DRIVER_ROOT_NAME)));
-    NT_VERIFY(NT_SUCCESS(RtlAppendUnicodeStringToString(&ObjectName, &ServiceName)));
 
     /*
      * Find the driver object
@@ -1428,6 +1482,24 @@ IopUnloadDriver(PUNICODE_STRING DriverServiceName, BOOLEAN UnloadPnpDrivers)
     }
 
     /*
+     * Check whether the driver may be unloaded at all. A driver without an
+     * unload routine, or a PnP driver (when not explicitly unloading those),
+     * cannot be unloaded; Windows returns STATUS_INVALID_DEVICE_REQUEST here,
+     * before performing any further work (such as querying the image path).
+     */
+    if (!DriverObject->DriverUnload || !DriverObject->DriverSection ||
+        !(UnloadPnpDrivers || (DriverObject->Flags & DRVO_LEGACY_DRIVER) ||
+          (!DriverObject->DeviceObject && !DriverObject->DriverExtension->AddDevice)))
+    {
+        DPRINT1("Cannot unload '%wZ': routine %p, image %p, flags %lx\n",
+                &DriverObject->DriverName, DriverObject->DriverUnload,
+                DriverObject->DriverSection, DriverObject->Flags);
+        ObDereferenceObject(DriverObject);
+        ReleaseCapturedUnicodeString(&CapturedServiceName, PreviousMode);
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
+
+    /*
      * Get path of service...
      */
     RtlZeroMemory(QueryTable, sizeof(QueryTable));
@@ -1444,13 +1516,11 @@ IopUnloadDriver(PUNICODE_STRING DriverServiceName, BOOLEAN UnloadPnpDrivers)
                                     NULL,
                                     NULL);
 
-    /* We no longer need service name */
-    ReleaseCapturedUnicodeString(&CapturedServiceName, PreviousMode);
-
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("RtlQueryRegistryValues() failed (Status %x)\n", Status);
         ObDereferenceObject(DriverObject);
+        ReleaseCapturedUnicodeString(&CapturedServiceName, PreviousMode);
         return Status;
     }
 
@@ -1458,6 +1528,8 @@ IopUnloadDriver(PUNICODE_STRING DriverServiceName, BOOLEAN UnloadPnpDrivers)
      * Normalize the image path for all later processing.
      */
     Status = IopNormalizeImagePath(&ImagePath, &ServiceName);
+    /* ServiceName borrows storage from CapturedServiceName. */
+    ReleaseCapturedUnicodeString(&CapturedServiceName, PreviousMode);
 
     if (!NT_SUCCESS(Status))
     {
@@ -1473,64 +1545,53 @@ IopUnloadDriver(PUNICODE_STRING DriverServiceName, BOOLEAN UnloadPnpDrivers)
      * Unload the module and release the references to the device object
      */
 
-    /* Call the load/unload routine, depending on current process */
-    if (DriverObject->DriverUnload && DriverObject->DriverSection &&
-        (UnloadPnpDrivers || (DriverObject->Flags & DRVO_LEGACY_DRIVER)))
+    /* Call the load/unload routine, depending on current process.
+     * Eligibility (unload routine present, not a PnP driver unless requested)
+     * was already verified above. */
+
+    /* Loop through each device object of the driver
+       and set DOE_UNLOAD_PENDING flag */
+    DeviceObject = DriverObject->DeviceObject;
+    while (DeviceObject)
     {
-        /* Loop through each device object of the driver
-           and set DOE_UNLOAD_PENDING flag */
-        DeviceObject = DriverObject->DeviceObject;
-        while (DeviceObject)
+        /* Set the unload pending flag for the device */
+        DeviceExtension = IoGetDevObjExtension(DeviceObject);
+        DeviceExtension->ExtensionFlags |= DOE_UNLOAD_PENDING;
+
+        /* Make sure there are no attached devices or no reference counts */
+        if ((DeviceObject->ReferenceCount) || (DeviceObject->AttachedDevice))
         {
-            /* Set the unload pending flag for the device */
-            DeviceExtension = IoGetDevObjExtension(DeviceObject);
-            DeviceExtension->ExtensionFlags |= DOE_UNLOAD_PENDING;
+            /* Not safe to unload */
+            DPRINT1("Drivers device object is referenced or has attached devices\n");
 
-            /* Make sure there are no attached devices or no reference counts */
-            if ((DeviceObject->ReferenceCount) || (DeviceObject->AttachedDevice))
-            {
-                /* Not safe to unload */
-                DPRINT1("Drivers device object is referenced or has attached devices\n");
-
-                SafeToUnload = FALSE;
-            }
-
-            DeviceObject = DeviceObject->NextDevice;
+            SafeToUnload = FALSE;
         }
 
-        /* If not safe to unload, then return success */
-        if (!SafeToUnload)
-        {
-            ObDereferenceObject(DriverObject);
-            return STATUS_SUCCESS;
-        }
-
-        DPRINT1("Unloading driver '%wZ' (manual)\n", &DriverObject->DriverName);
-
-        /* Set the unload invoked flag and call the unload routine */
-        DriverObject->Flags |= DRVO_UNLOAD_INVOKED;
-        Status = IopDoLoadUnloadDriver(NULL, &DriverObject);
-        ASSERT(Status == STATUS_SUCCESS);
-
-        /* Mark the driver object temporary, so it could be deleted later */
-        ObMakeTemporaryObject(DriverObject);
-
-        /* Dereference it 2 times */
-        ObDereferenceObject(DriverObject);
-        ObDereferenceObject(DriverObject);
-
-        return Status;
+        DeviceObject = DeviceObject->NextDevice;
     }
-    else
+
+    /* If not safe to unload, then return success */
+    if (!SafeToUnload)
     {
-        DPRINT1("No DriverUnload function! '%wZ' will not be unloaded!\n", &DriverObject->DriverName);
-
-        /* Dereference one time (refd inside this function) */
         ObDereferenceObject(DriverObject);
-
-        /* Return unloading failure */
-        return STATUS_INVALID_DEVICE_REQUEST;
+        return STATUS_SUCCESS;
     }
+
+    DPRINT1("Unloading driver '%wZ' (manual)\n", &DriverObject->DriverName);
+
+    /* Set the unload invoked flag and call the unload routine */
+    DriverObject->Flags |= DRVO_UNLOAD_INVOKED;
+    Status = IopDoLoadUnloadDriver(NULL, &DriverObject);
+    ASSERT(Status == STATUS_SUCCESS);
+
+    /* Mark the driver object temporary, so it could be deleted later */
+    ObMakeTemporaryObject(DriverObject);
+
+    /* Dereference it 2 times */
+    ObDereferenceObject(DriverObject);
+    ObDereferenceObject(DriverObject);
+
+    return Status;
 }
 
 VOID

@@ -624,10 +624,19 @@ ReconcileThisDatabaseWithMasterWorker(IN PVOID Parameter)
         goto ReleaseRDS;
     }
 
-    /* Mark mounted only if not unloading */
+    /* Mark mounted only if not unloading.
+     *
+     * MountState is a boolean, not a counter: its only reader,
+     * MountMgrTargetDeviceNotification() in notify.c, tests it for exactly
+     * TRUE.  Incrementing it wedged it at >= 1 permanently whenever a volume
+     * was reconciled twice before its first GUID_IO_VOLUME_MOUNT arrived (a
+     * volume that fails to mount, a multi-volume disk, hot-plug), after which
+     * every mount notification took the "not mounted yet" branch and queued
+     * yet another reconcile.  Set it instead, so it always matches its
+     * reader. */
     if (!(DeviceObject->Flags & DO_UNLOAD_PENDING))
     {
-        InterlockedExchangeAdd(&ListDeviceInfo->MountState, 1);
+        InterlockedExchange(&ListDeviceInfo->MountState, 1);
     }
 
     ObDereferenceObject(FileObject);
@@ -1842,6 +1851,7 @@ OpenRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
     HANDLE Database;
     NTSTATUS Status;
     BOOLEAN PreviousMode;
+    ULONG CreateDisposition;
     IO_STATUS_BLOCK IoStatusBlock;
     OBJECT_ATTRIBUTES ObjectAttributes;
     UNICODE_STRING DeviceRemoteDatabase;
@@ -1873,6 +1883,18 @@ OpenRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
     /* Disable hard errors */
     PreviousMode = IoSetThreadHardErrorMode(FALSE);
 
+    CreateDisposition = (!MigrateDatabase || DeviceInformation->Migrated == 0) ? FILE_OPEN_IF : FILE_OPEN;
+    if (CreateDisposition == FILE_OPEN_IF)
+    {
+        Status = RtlCreateSystemVolumeInformationFolder(&DeviceInformation->DeviceName);
+        if (!NT_SUCCESS(Status))
+        {
+            IoSetThreadHardErrorMode(PreviousMode);
+            FreePool(DeviceRemoteDatabase.Buffer);
+            return 0;
+        }
+    }
+
     Status = IoCreateFile(&Database,
                           SYNCHRONIZE | READ_CONTROL | FILE_WRITE_ATTRIBUTES |
                           FILE_READ_ATTRIBUTES | FILE_WRITE_EA | FILE_READ_EA |
@@ -1882,7 +1904,7 @@ OpenRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
                           NULL,
                           FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_HIDDEN,
                           0,
-                          (!MigrateDatabase || DeviceInformation->Migrated == 0) ? FILE_OPEN_IF : FILE_OPEN,
+                          CreateDisposition,
                           FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_ALERT,
                           NULL,
                           0,

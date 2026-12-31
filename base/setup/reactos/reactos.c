@@ -1267,6 +1267,15 @@ SummaryDlgProc(
                                           ARRAYSIZE(CurrentItemText));
                     SetDlgItemTextW(hwndDlg, IDC_KEYBOARD, CurrentItemText);
 
+                    if (InstallPartition->New)
+                    {
+                        WCHAR SizeText[32];
+                        StrFormatByteSizeW(GetPartEntrySizeInBytes(InstallPartition), SizeText, ARRAYSIZE(SizeText));
+                        StringCchPrintfW(CurrentItemText, ARRAYSIZE(CurrentItemText),
+                                         L"%s that was empty on drive %lu. All other partitions stay as they are.",
+                                         SizeText, InstallPartition->DiskEntry->DiskNumber);
+                    }
+                    else
                     if (InstallVolume->Info.DriveLetter)
                     {
 #if 0
@@ -1928,10 +1937,6 @@ FileCopyCallback(PVOID Context,
         {
             CopyContext->CompletedOperations++;
 
-            /* SYSREG checkpoint */
-            if (CopyContext->TotalOperations >> 1 == CopyContext->CompletedOperations)
-                DPRINT1("CHECKPOINT:HALF_COPIED\n");
-
             SendMessageW(UiContext.hWndProgress, PBM_STEPIT, 0, 0);
             break;
         }
@@ -2043,7 +2048,9 @@ PrepareAndDoCopyThread(
     SetDlgItemTextW(hwndDlg, IDC_ITEM, L"");
 
     /* Find or set the active system partition before starting formatting */
-    Success = InitSystemPartition(pSetupData->PartitionList,
+    Success = InitSystemPartition(pSetupData->USetupData.ArchType,
+                                  pSetupData->RepairUpdateFlag,
+                                  pSetupData->PartitionList,
                                   InstallPartition,
                                   &SystemPartition,
                                   FsVolCallback,
@@ -3721,6 +3728,12 @@ static const struct
      MAKEINTRESOURCEW(IDD_DEVICEPAGE),
      MAKEINTRESOURCEW(IDS_DEVICETITLE), MAKEINTRESOURCEW(IDS_DEVICESUBTITLE),
      DeviceDlgProc},
+
+    /* Install next to another system, or choose the drive oneself */
+    {FALSE, PSP_USEHEADERTITLE | PSP_USEHEADERSUBTITLE,
+     MAKEINTRESOURCEW(IDD_BESIDEPAGE),
+     L"Where should PawOS go?", L"This is what Setup found on the drives of this PC.",
+     BesideDlgProc},
 
     /* Install device settings page / boot method / install directory */
     {TRUE, PSP_USEHEADERTITLE | PSP_USEHEADERSUBTITLE,

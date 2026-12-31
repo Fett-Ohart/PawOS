@@ -66,7 +66,7 @@ add_library(win32_registry STATIC
 )
 
 add_dependencies(win32_registry advapi32_rpc_headers)
-target_link_libraries(win32_registry ${PSEH_LIB})
+target_link_libraries(win32_registry wow64reg ${PSEH_LIB})
 target_compile_definitions(win32_registry PRIVATE _KERNEL32_ UNICODE _UNICODE)
 
 add_library(advapi32 MODULE
@@ -84,3 +84,6 @@ endif()
 add_delay_importlibs(advapi32 secur32)
 add_importlibs(advapi32 advapi32_vista rpcrt4 kernel32 ntdll)
 add_cd_file(TARGET advapi32 DESTINATION reactos/system32 FOR all)
+if(ARCH STREQUAL "arm64")
+    add_cd_file(TARGET advapi32 DESTINATION ${ARCH}/system32 NO_CAB FOR bootcd regtest)
+endif()

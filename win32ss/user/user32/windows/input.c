@@ -690,7 +690,11 @@ GetLastInputInfo(PLASTINPUTINFO plii)
         return FALSE;
     }
 
+#if !defined(BUILD_WOW6432)
     plii->dwTime = gpsi->dwLastRITEventTickCount;
+#else
+    plii->dwTime = WOW64_READ_ULONG_FIELD(gpsi, SERVERINFO, dwLastRITEventTickCount);
+#endif
     return TRUE;
 }
 
@@ -1289,7 +1293,7 @@ IntLoadKeyboardLayout(
     if (hNewKL)
     {
         /* Initialize the IME hot keys */
-        CliImmInitializeHotKeys(SETIMEHOTKEY_ADD, UlongToHandle(dwNewKL));
+        CliImmInitializeHotKeys(SETIMEHOTKEY_ADD, LongToHandle(dwNewKL));
     }
 
     return hNewKL;
@@ -1601,21 +1605,6 @@ mouse_event(
     Input.mi.dwExtraInfo = dwExtraInfo;
 
     NtUserSendInput(1, &Input, sizeof(INPUT));
-}
-
-BOOL
-WINAPI
-EnableMouseInPointer(_In_ BOOL fEnable)
-{
-    UNIMPLEMENTED;
-    return TRUE;
-}
-
-BOOL
-WINAPI
-IsMouseInPointerEnabled(VOID)
-{
-    return FALSE;
 }
 
 /* EOF */

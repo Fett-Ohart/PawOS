@@ -289,6 +289,172 @@ GraphCtrl_RedrawOnHeightChange(PTM_GRAPH_CONTROL inst, INT nh)
     GraphCtrl_RedrawBitmap(inst, nh);
 }
 
+/*
+ * One small graph for every processor
+ */
+static struct
+{
+    ULONG     Count;           /* Number of processors */
+    UINT      NumberOfPoints;  /* Points we remember for each */
+    UINT      CurrIndex;       /* Newest point */
+    PBYTE     Points;          /* For each processor: total, then kernel */
+    TM_FORMAT Format;
+} ProcGraphs;
+
+#define PROC_POINTS(i, Plot) \
+    (ProcGraphs.Points + ((i) * NUM_PLOTS + (Plot)) * ProcGraphs.NumberOfPoints)
+
+BOOL
+ProcessorGraphs_Create(ULONG Count, PTM_FORMAT fmt)
+{
+    ProcGraphs.NumberOfPoints = GetSystemMetrics(SM_CXSCREEN) / PLOT_SHIFT;
+    ProcGraphs.CurrIndex = 0;
+    ProcGraphs.Format = *fmt;
+    ProcGraphs.Count = 0;
+    ProcGraphs.Points = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                  Count * NUM_PLOTS * ProcGraphs.NumberOfPoints);
+    if (!ProcGraphs.Points)
+        return FALSE;
+
+    ProcGraphs.Count = Count;
+    return TRUE;
+}
+
+void
+ProcessorGraphs_Dispose(void)
+{
+    ProcGraphs.Count = 0;
+    if (ProcGraphs.Points)
+        HeapFree(GetProcessHeap(), 0, ProcGraphs.Points);
+    ProcGraphs.Points = NULL;
+}
+
+BOOL
+ProcessorGraphs_IsVisible(void)
+{
+    return TaskManagerSettings.CPUHistory_OneGraphPerCPU && (ProcGraphs.Count > 1);
+}
+
+void
+ProcessorGraphs_AddPoints(void)
+{
+    ULONG i;
+    UINT Next;
+
+    if (!ProcGraphs.Count)
+        return;
+
+    Next = (ProcGraphs.CurrIndex + 1) % ProcGraphs.NumberOfPoints;
+    for (i = 0; i < ProcGraphs.Count; i++)
+    {
+        PerfDataGetProcessorUsageOf(i, PROC_POINTS(i, 0) + Next, PROC_POINTS(i, 1) + Next);
+    }
+    ProcGraphs.CurrIndex = Next;
+}
+
+static void
+ProcessorGraphs_DrawPlot(HDC hdc, const RECT *Cell, PBYTE Points)
+{
+    INT Height = Cell->bottom - Cell->top - 1;
+    INT x = Cell->right - 1;
+    UINT Index = ProcGraphs.CurrIndex, i;
+
+    MoveToEx(hdc, x, Cell->bottom - 1 - Points[Index] * Height / 100, NULL);
+    for (i = 1; (i < ProcGraphs.NumberOfPoints) && (x > Cell->left); i++)
+    {
+        Index = (Index ? Index : ProcGraphs.NumberOfPoints) - 1;
+        x -= PLOT_SHIFT;
+        LineTo(hdc, x, Cell->bottom - 1 - Points[Index] * Height / 100);
+    }
+}
+
+void
+ProcessorGraphs_Draw(HDC hdc, INT cx, INT cy)
+{
+    HDC hdcMem;
+    HBITMAP hbm, hbmOld;
+    HBRUSH hbrBack;
+    HPEN hPenGrid, hPen0, hPen1, hPenOld;
+    RECT rc, Cell;
+    INT Cols, Rows, p;
+    ULONG i;
+
+    /* One row for up to 8 processors. After that, wide enough for the
+     * cells to be about as wide as they are high */
+    Cols = ProcGraphs.Count;
+    Rows = 1;
+    while ((Cols > 8) && (cx / Cols < cy / Rows))
+    {
+        Rows++;
+        Cols = (ProcGraphs.Count + Rows - 1) / Rows;
+    }
+
+    hdcMem = CreateCompatibleDC(hdc);
+    hbm = CreateCompatibleBitmap(hdc, cx, cy);
+    if (!hdcMem || !hbm)
+    {
+        if (hbm) DeleteObject(hbm);
+        if (hdcMem) DeleteDC(hdcMem);
+        return;
+    }
+
+    hbrBack = CreateSolidBrush(ProcGraphs.Format.clrBack);
+    hPenGrid = CreatePen(PS_SOLID, 0, ProcGraphs.Format.clrGrid);
+    hPen0 = CreatePen(PS_SOLID, 0, ProcGraphs.Format.clrPlot0);
+    hPen1 = CreatePen(PS_SOLID, 0, ProcGraphs.Format.clrPlot1);
+    hbmOld = SelectObject(hdcMem, hbm);
+    hPenOld = SelectObject(hdcMem, hPenGrid);
+
+    /* The gaps between the graphs */
+    SetRect(&rc, 0, 0, cx, cy);
+    FillRect(hdcMem, &rc, GetSysColorBrush(COLOR_BTNFACE));
+
+    for (i = 0; i < ProcGraphs.Count; i++)
+    {
+        Cell.left = (i % Cols) * (cx + 2) / Cols;
+        Cell.right = (i % Cols + 1) * (cx + 2) / Cols - 2;
+        Cell.top = (i / Cols) * (cy + 2) / Rows;
+        Cell.bottom = (i / Cols + 1) * (cy + 2) / Rows - 2;
+
+        FillRect(hdcMem, &Cell, hbrBack);
+        SaveDC(hdcMem);
+        IntersectClipRect(hdcMem, Cell.left, Cell.top, Cell.right, Cell.bottom);
+
+        SelectObject(hdcMem, hPenGrid);
+        for (p = Cell.bottom - ProcGraphs.Format.GridCellHeight; p >= Cell.top; p -= ProcGraphs.Format.GridCellHeight)
+        {
+            MoveToEx(hdcMem, Cell.left, p, NULL);
+            LineTo(hdcMem, Cell.right, p);
+        }
+        for (p = Cell.right - ProcGraphs.Format.GridCellWidth; p >= Cell.left; p -= ProcGraphs.Format.GridCellWidth)
+        {
+            MoveToEx(hdcMem, p, Cell.top, NULL);
+            LineTo(hdcMem, p, Cell.bottom);
+        }
+
+        if (TaskManagerSettings.ShowKernelTimes)
+        {
+            SelectObject(hdcMem, hPen1);
+            ProcessorGraphs_DrawPlot(hdcMem, &Cell, PROC_POINTS(i, 1));
+        }
+        SelectObject(hdcMem, hPen0);
+        ProcessorGraphs_DrawPlot(hdcMem, &Cell, PROC_POINTS(i, 0));
+
+        RestoreDC(hdcMem, -1);
+    }
+
+    BitBlt(hdc, 0, 0, cx, cy, hdcMem, 0, 0, SRCCOPY);
+
+    SelectObject(hdcMem, hPenOld);
+    SelectObject(hdcMem, hbmOld);
+    DeleteObject(hbm);
+    DeleteObject(hPen0);
+    DeleteObject(hPen1);
+    DeleteObject(hPenGrid);
+    DeleteObject(hbrBack);
+    DeleteDC(hdcMem);
+}
+
 extern TM_GRAPH_CONTROL PerformancePageCpuUsageHistoryGraph;
 extern TM_GRAPH_CONTROL PerformancePageMemUsageHistoryGraph;
 extern HWND hPerformancePageCpuUsageHistoryGraph;
@@ -393,6 +559,12 @@ GraphCtrl_WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 
             hdc = BeginPaint(hWnd, &ps);
             GetClientRect(hWnd, &rcClient);
+            if ((graph == &PerformancePageCpuUsageHistoryGraph) && ProcessorGraphs_IsVisible())
+            {
+                ProcessorGraphs_Draw(hdc, rcClient.right, rcClient.bottom);
+                EndPaint(hWnd, &ps);
+                return 0;
+            }
             BitBlt(hdc, 0, 0,
                    rcClient.right,
                    rcClient.bottom,

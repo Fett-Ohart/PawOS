@@ -2784,11 +2784,25 @@ static BOOL CNG_PrepareSignatureECC(BYTE *encoded_sig, DWORD encoded_size, BYTE 
 {
     CERT_ECC_SIGNATURE *ecc_sig;
     DWORD size, r_size, s_size, r_offset, s_offset;
+    BYTE *reversed_sig;
     int i;
 
-    if (!CryptDecodeObjectEx(X509_ASN_ENCODING, X509_ECC_SIGNATURE, encoded_sig, encoded_size,
-            CRYPT_DECODE_ALLOC_FLAG, NULL, &ecc_sig, &size))
+    /* The ECC signature is decoded from the byte-reversed signature value. */
+    if (!(reversed_sig = CryptMemAlloc(encoded_size)))
+    {
+        SetLastError(ERROR_OUTOFMEMORY);
         return FALSE;
+    }
+    for (i = 0; i < (int)encoded_size; i++)
+        reversed_sig[i] = encoded_sig[encoded_size - i - 1];
+
+    if (!CryptDecodeObjectEx(X509_ASN_ENCODING, X509_ECC_SIGNATURE, reversed_sig, encoded_size,
+            CRYPT_DECODE_ALLOC_FLAG, NULL, &ecc_sig, &size))
+    {
+        CryptMemFree(reversed_sig);
+        return FALSE;
+    }
+    CryptMemFree(reversed_sig);
 
     if (!(r_size = ecc_sig->r.cbData) || !(s_size = ecc_sig->s.cbData))
     {
@@ -2819,11 +2833,35 @@ static BOOL CNG_PrepareSignatureECC(BYTE *encoded_sig, DWORD encoded_size, BYTE 
     return TRUE;
 }
 
+static BOOL CNG_PrepareSignatureRSA(BYTE *encoded_sig, DWORD encoded_size, BYTE **sig_value, DWORD *sig_len)
+{
+    DWORD i;
+
+    /* The signature value decoded from a certificate is stored byte-reversed,
+     * which is why the ECDSA path above has to reverse it before it can
+     * ASN.1-decode the X509_ECC_SIGNATURE. An RSA PKCS#1 v1.5 signature is not
+     * ASN.1-encoded, but it is stored in that same reversed order, so it must
+     * be reversed as well to obtain the big-endian octet string that
+     * BCryptVerifySignature expects. Passing it through unreversed makes every
+     * RSA-signed certificate fail with STATUS_INVALID_SIGNATURE. */
+    *sig_len = encoded_size;
+    if (!(*sig_value = CryptMemAlloc(encoded_size)))
+    {
+        SetLastError(ERROR_OUTOFMEMORY);
+        return FALSE;
+    }
+    for (i = 0; i < encoded_size; i++)
+        (*sig_value)[i] = encoded_sig[encoded_size - i - 1];
+    return TRUE;
+}
+
 BOOL cng_prepare_signature(const char *alg_oid, BYTE *encoded_sig, DWORD encoded_sig_len,
     BYTE **sig_value, DWORD *sig_len)
 {
     if (!strcmp(alg_oid, szOID_ECC_PUBLIC_KEY))
         return CNG_PrepareSignatureECC(encoded_sig, encoded_sig_len, sig_value, sig_len);
+    if (!strcmp(alg_oid, szOID_RSA_RSA))
+        return CNG_PrepareSignatureRSA(encoded_sig, encoded_sig_len, sig_value, sig_len);
 
     FIXME("Unsupported public key type: %s\n", debugstr_a(alg_oid));
     SetLastError(NTE_BAD_ALGID);
@@ -2833,29 +2871,17 @@ BOOL cng_prepare_signature(const char *alg_oid, BYTE *encoded_sig, DWORD encoded
 static BOOL CNG_PrepareCertSignature(CERT_PUBLIC_KEY_INFO *pubKeyInfo, const CERT_SIGNED_CONTENT_INFO *signedCert,
     BYTE **sig_value, DWORD *sig_len)
 {
-    BYTE *encoded_sig;
-    BOOL ret = FALSE;
-    int i;
-
     if (!signedCert->Signature.cbData)
     {
         SetLastError(ERROR_INVALID_DATA);
         return FALSE;
     }
 
-    if (!(encoded_sig = CryptMemAlloc(signedCert->Signature.cbData)))
-    {
-        SetLastError(ERROR_OUTOFMEMORY);
-        return FALSE;
-    }
-
-    for (i = 0; i < signedCert->Signature.cbData; i++)
-        encoded_sig[i] = signedCert->Signature.pbData[signedCert->Signature.cbData - i - 1];
-
-    ret = cng_prepare_signature(pubKeyInfo->Algorithm.pszObjId, encoded_sig, signedCert->Signature.cbData,
+    /* Pass the signature value through in its original (certificate) byte
+     * order; both the ECDSA and the RSA path reverse it internally. */
+    return cng_prepare_signature(pubKeyInfo->Algorithm.pszObjId,
+            signedCert->Signature.pbData, signedCert->Signature.cbData,
             sig_value, sig_len);
-    CryptMemFree(encoded_sig);
-    return ret;
 }
 
 static BOOL CNG_VerifySignature(HCRYPTPROV_LEGACY hCryptProv, DWORD dwCertEncodingType,
@@ -2876,7 +2902,15 @@ static BOOL CNG_VerifySignature(HCRYPTPROV_LEGACY hCryptProv, DWORD dwCertEncodi
             ret = CNG_PrepareCertSignature(pubKeyInfo, signedCert, &sig_value, &sig_len);
             if (ret)
             {
-                status = BCryptVerifySignature(key, NULL, hash_value, hash_len, sig_value, sig_len, 0);
+                /* RSA needs to be told which padding to expect, elliptic curves have none */
+                if (!strcmp(pubKeyInfo->Algorithm.pszObjId, szOID_RSA_RSA))
+                {
+                    BCRYPT_PKCS1_PADDING_INFO padding = { info->pwszCNGAlgid };
+
+                    status = BCryptVerifySignature(key, &padding, hash_value, hash_len, sig_value, sig_len, BCRYPT_PAD_PKCS1);
+                }
+                else
+                    status = BCryptVerifySignature(key, NULL, hash_value, hash_len, sig_value, sig_len, 0);
                 if (status)
                 {
                     FIXME("Failed to verify signature: %08lx\n", status);

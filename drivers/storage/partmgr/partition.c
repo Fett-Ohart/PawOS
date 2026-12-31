@@ -181,11 +181,15 @@ PartitionHandleStartDevice(
     status = IoSetDeviceInterfaceState(&interfaceName, TRUE);
     if (!NT_SUCCESS(status))
     {
+        ERR("IoSetDeviceInterfaceState VOLUME for %wZ failed 0x%08lx\n",
+            &PartExt->DeviceName, status);
         RtlFreeUnicodeString(&interfaceName);
         RtlInitUnicodeString(&PartExt->VolumeInterfaceName, NULL);
         return status;
     }
 
+    DPRINT1("partmgr: %wZ ready, MountMgr will be notified via %wZ\n",
+            &PartExt->DeviceName, &PartExt->VolumeInterfaceName);
     return STATUS_SUCCESS;
 }
 
@@ -359,11 +363,18 @@ PartitionHandleRemove(
 
     if (FinalRemove)
     {
-        ASSERT(PartExt->DeviceName.Buffer);
         if (PartExt->DeviceName.Buffer)
         {
             INFO("Removed device %wZ\n", &PartExt->DeviceName);
             RtlFreeUnicodeString(&PartExt->DeviceName);
+        }
+        else
+        {
+            /*
+             * DeviceName was never allocated (e.g. surprise removal
+             * arrived before the partition was fully started).
+             */
+            DPRINT1("PartitionHandleRemove: DeviceName already NULL, skipping free\n");
         }
 
         IoDeleteDevice(PartExt->DeviceObject);
@@ -771,6 +782,8 @@ PartitionHandleDeviceControl(
         case IOCTL_DISK_VERIFY:
         {
             PVERIFY_INFORMATION verifyInfo = Irp->AssociatedIrp.SystemBuffer;
+            PIO_STACK_LOCATION nextStack;
+
             if (!VerifyIrpInBufferSize(Irp, sizeof(*verifyInfo)))
             {
                 status = STATUS_INFO_LENGTH_MISMATCH;
@@ -778,8 +791,11 @@ PartitionHandleDeviceControl(
             }
 
             // Partition device should just adjust the starting offset
+            IoCopyCurrentIrpStackLocationToNext(Irp);
+            nextStack = IoGetNextIrpStackLocation(Irp);
             verifyInfo->StartingOffset.QuadPart += partExt->StartingOffset;
-            return ForwardIrpAndForget(DeviceObject, Irp);
+            nextStack->Parameters.DeviceIoControl.Type3InputBuffer = verifyInfo;
+            return IoCallDriver(partExt->LowerDevice, Irp);
         }
         case IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES:
         {
@@ -976,9 +992,9 @@ PartitionHandleDeviceControl(
         {
             PMOUNTDEV_NAME name = Irp->AssociatedIrp.SystemBuffer;
 
-            if (!VerifyIrpOutBufferSize(Irp, sizeof(USHORT)))
+            if (!VerifyIrpOutBufferSize(Irp, sizeof(MOUNTDEV_NAME)))
             {
-                status = STATUS_BUFFER_TOO_SMALL;
+                status = STATUS_INVALID_PARAMETER;
                 break;
             }
 
@@ -987,7 +1003,7 @@ PartitionHandleDeviceControl(
             // return NameLength back
             if (!VerifyIrpOutBufferSize(Irp, sizeof(USHORT) + name->NameLength))
             {
-                Irp->IoStatus.Information = sizeof(USHORT);
+                Irp->IoStatus.Information = sizeof(MOUNTDEV_NAME);
                 status = STATUS_BUFFER_OVERFLOW;
                 break;
             }
@@ -1005,10 +1021,10 @@ PartitionHandleDeviceControl(
             PBASIC_VOLUME_UNIQUE_ID basicVolId = (PBASIC_VOLUME_UNIQUE_ID)&uniqueId->UniqueId;
             PUNICODE_STRING InterfaceName;
 
-            // Check whether the minimal header size was provided
-            if (!VerifyIrpOutBufferSize(Irp, headerSize))
+            // Check whether the minimal structure size was provided
+            if (!VerifyIrpOutBufferSize(Irp, sizeof(MOUNTDEV_UNIQUE_ID)))
             {
-                status = STATUS_BUFFER_TOO_SMALL;
+                status = STATUS_INVALID_PARAMETER;
                 break;
             }
 
@@ -1043,7 +1059,7 @@ PartitionHandleDeviceControl(
             if (!VerifyIrpOutBufferSize(Irp, headerSize + uniqueId->UniqueIdLength))
             {
                 PartMgrReleaseLayoutLock(fdoExtension);
-                Irp->IoStatus.Information = headerSize;
+                Irp->IoStatus.Information = sizeof(MOUNTDEV_UNIQUE_ID);
                 status = STATUS_BUFFER_OVERFLOW;
                 break;
             }
@@ -1085,6 +1101,14 @@ PartitionHandleDeviceControl(
             break;
         }
         case IOCTL_MOUNTDEV_QUERY_SUGGESTED_LINK_NAME:
+        {
+            // A basic volume suggests no drive letter
+            if (!VerifyIrpOutBufferSize(Irp, sizeof(MOUNTDEV_SUGGESTED_LINK_NAME)))
+                status = STATUS_INVALID_PARAMETER;
+            else
+                status = STATUS_NOT_FOUND;
+            break;
+        }
         case IOCTL_MOUNTDEV_LINK_CREATED:
         case IOCTL_MOUNTDEV_LINK_DELETED:
 #if (NTDDI_VERSION >= NTDDI_WS03)

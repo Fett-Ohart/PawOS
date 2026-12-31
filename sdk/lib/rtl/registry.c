@@ -178,6 +178,12 @@ RtlpCallQueryRegistryRoutine(IN PRTL_QUERY_REGISTRY_TABLE QueryTable,
         Length = QueryTable->DefaultLength;
         if (!Length)
         {
+            if (!Data &&
+                ((Type == REG_SZ) ||
+                 (Type == REG_EXPAND_SZ) ||
+                 (Type == REG_MULTI_SZ)))
+                return STATUS_DATA_OVERRUN;
+
             /* No default length given, try to calculate it */
             p = Data;
             if ((Type == REG_SZ) || (Type == REG_EXPAND_SZ))
@@ -1018,6 +1024,25 @@ RtlpNtSetValueKey(IN HANDLE KeyHandle,
                          Type,
                          Data,
                          DataLength);
+}
+
+/*
+ * @implemented
+ *
+ * RtlQueryRegistryValuesEx shares RtlQueryRegistryValues' prototype and
+ * contract. KMDF (wdf01000) resolves it via MmGetSystemRoutineAddress and
+ * calls it during driver init, so on ARM64 it must be a real export rather
+ * than a raising stub (which bugchecks 0x7E in the storport/cdrom boot path).
+ */
+NTSTATUS
+NTAPI
+RtlQueryRegistryValuesEx(IN ULONG RelativeTo,
+                         IN PCWSTR Path,
+                         IN PRTL_QUERY_REGISTRY_TABLE QueryTable,
+                         IN PVOID Context,
+                         IN PVOID Environment OPTIONAL)
+{
+    return RtlQueryRegistryValues(RelativeTo, Path, QueryTable, Context, Environment);
 }
 
 /*

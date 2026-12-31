@@ -33,11 +33,15 @@
 
 #define ADDRESS_ALL        1
 
+#define STORE_ACTIVE       1
+#define STORE_PERSISTENT   2
+
 static FN_HANDLE_CMD IpAddAddress;
 static FN_HANDLE_CMD IpAddDns;
 static FN_HANDLE_CMD IpDeleteAddress;
 static FN_HANDLE_CMD IpDeleteArpCache;
 static FN_HANDLE_CMD IpDeleteDns;
+static FN_HANDLE_CMD IpDeleteWins;
 static FN_HANDLE_CMD IpSetAddress;
 static FN_HANDLE_CMD IpSetDns;
 static FN_HANDLE_CMD IpShowAddresses;
@@ -59,7 +63,8 @@ IpDeleteCommands[] =
 {
     {L"address", IpDeleteAddress, IDS_HLP_IP_DELETE_ADDRESS, IDS_HLP_IP_DELETE_ADDRESS_EX, 0},
     {L"arpcache", IpDeleteArpCache, IDS_HLP_IP_DELETE_ARPCACHE, IDS_HLP_IP_DELETE_ARPCACHE_EX, 0},
-    {L"dns", IpDeleteDns, IDS_HLP_IP_DELETE_DNS, IDS_HLP_IP_DELETE_DNS_EX, 0}
+    {L"dns", IpDeleteDns, IDS_HLP_IP_DELETE_DNS, IDS_HLP_IP_DELETE_DNS_EX, 0},
+    {L"wins", IpDeleteWins, IDS_HLP_IP_DELETE_WINS, IDS_HLP_IP_DELETE_WINS_EX, 0}
 };
 
 static
@@ -95,6 +100,123 @@ IpTopCommands[] =
 {
     {L"reset", IpReset, IDS_HLP_IP_RESET, IDS_HLP_IP_RESET_EX, 0}
 };
+
+#if (NTDDI_VERSION < NTDDI_VISTA)
+/* Older IP Helper versions expose the index/GUID mapping through this table. */
+static
+DWORD
+FindLegacyInterface(
+    _Inout_ NET_IFINDEX *pInterfaceIndex,
+    _Inout_ GUID *pInterfaceGuid,
+    _In_ BOOL ByIndex)
+{
+    IP_INTERFACE_NAME_INFO *pTable = NULL;
+    DWORD dwCount = 0, i;
+    DWORD dwError;
+
+    dwError = NhpAllocateAndGetInterfaceInfoFromStack(&pTable, &dwCount,
+                                                    FALSE, GetProcessHeap(), 0);
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
+
+    dwError = ERROR_NOT_FOUND;
+    for (i = 0; i < dwCount; i++)
+    {
+        if (ByIndex ? pTable[i].Index == *pInterfaceIndex :
+                      IsEqualGUID(&pTable[i].DeviceGuid, pInterfaceGuid))
+        {
+            if (ByIndex)
+                *pInterfaceGuid = pTable[i].DeviceGuid;
+            else
+                *pInterfaceIndex = pTable[i].Index;
+            dwError = ERROR_SUCCESS;
+            break;
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, pTable);
+    return dwError;
+}
+#endif
+
+
+/*
+ * Like Windows, take an interface index wherever an interface name is
+ * expected: "netsh interface ip set address 42 static ..."
+ */
+static
+DWORD
+GetInterfaceGuid(
+    _In_ PWSTR pszName,
+    _Out_ GUID *pInterfaceGuid)
+{
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+    NET_LUID InterfaceLuid;
+#endif
+    PWSTR pszEnd;
+    ULONG ulIndex;
+    DWORD dwError;
+
+    dwError = NhGetGuidFromInterfaceName(pszName, pInterfaceGuid, 0, 0);
+    if (dwError == ERROR_SUCCESS)
+        return dwError;
+
+    ulIndex = wcstoul(pszName, &pszEnd, 10);
+    if ((pszEnd == pszName) || (*pszEnd != UNICODE_NULL))
+        return dwError;
+
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+    if ((ConvertInterfaceIndexToLuid(ulIndex, &InterfaceLuid) != NO_ERROR) ||
+        (ConvertInterfaceLuidToGuid(&InterfaceLuid, pInterfaceGuid) != NO_ERROR))
+#else
+    if (FindLegacyInterface(&ulIndex, pInterfaceGuid, TRUE) != ERROR_SUCCESS)
+#endif
+    {
+        return dwError;
+    }
+
+    return ERROR_SUCCESS;
+}
+
+/* Sets the address of the interface in the TCP/IP driver only */
+static
+DWORD
+SetActiveAddress(
+    _In_ GUID *pInterfaceGuid,
+    _In_ IN_ADDR *pAddress,
+    _In_ IN_ADDR *pMask)
+{
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+    NET_LUID InterfaceLuid;
+#endif
+    NET_IFINDEX InterfaceIndex;
+    ULONG NteContext = 0, NteInstance = 0;
+    DWORD dwError;
+
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+    dwError = ConvertInterfaceGuidToLuid(pInterfaceGuid, &InterfaceLuid);
+    if (dwError == NO_ERROR)
+        dwError = ConvertInterfaceLuidToIndex(&InterfaceLuid, &InterfaceIndex);
+#else
+    dwError = FindLegacyInterface(&InterfaceIndex, pInterfaceGuid, FALSE);
+#endif
+    if (dwError != NO_ERROR)
+    {
+        DPRINT1("Interface not found (Error %lu)\n", dwError);
+        return dwError;
+    }
+
+    /* The TCP/IP driver has one address per interface and replaces it */
+    dwError = AddIPAddress(pAddress->S_un.S_addr,
+                           pMask->S_un.S_addr,
+                           InterfaceIndex,
+                           &NteContext,
+                           &NteInstance);
+    if (dwError != NO_ERROR)
+        DPRINT1("AddIPAddress() failed (Error %lu)\n", dwError);
+
+    return dwError;
+}
 
 
 static
@@ -570,12 +692,10 @@ IpAddAddress(
         {
             case 0: /* name */
                 DPRINT("Tag: name (%S)\n", argv[i + dwCurrentIndex]);
-                dwError = NhGetGuidFromInterfaceName(argv[i + dwCurrentIndex],
-                                                     &InterfaceGUID,
-                                                     0, 0);
+                dwError = GetInterfaceGuid(argv[i + dwCurrentIndex], &InterfaceGUID);
                 if (dwError != ERROR_SUCCESS)
                 {
-                    DPRINT1("NhGetGuidFromInterfaceName() failed (Error %lu)\n", dwError);
+                    DPRINT1("GetInterfaceGuid() failed (Error %lu)\n", dwError);
                     PrintMessageFromModule(hDllInstance,
                                            IDS_ERROR_INVALID_INTERFACE,
                                            argv[i + dwCurrentIndex]);
@@ -848,12 +968,10 @@ IpAddDns(
         {
             case 0: /* name */
                 DPRINT1("Tag: name (%S)\n", argv[i + dwCurrentIndex]);
-                dwError = NhGetGuidFromInterfaceName(argv[i + dwCurrentIndex],
-                                                     &InterfaceGUID,
-                                                     0, 0);
+                dwError = GetInterfaceGuid(argv[i + dwCurrentIndex], &InterfaceGUID);
                 if (dwError != ERROR_SUCCESS)
                 {
-                    DPRINT1("NhGetGuidFromInterfaceName() failed (Error %lu)\n", dwError);
+                    DPRINT1("GetInterfaceGuid() failed (Error %lu)\n", dwError);
                     PrintMessageFromModule(hDllInstance,
                                            IDS_ERROR_INVALID_INTERFACE,
                                            argv[i + dwCurrentIndex]);
@@ -1028,12 +1146,10 @@ IpDeleteAddress(
         {
             case 0: /* name */
                 DPRINT("Tag: name (%S)\n", argv[i + dwCurrentIndex]);
-                dwError = NhGetGuidFromInterfaceName(argv[i + dwCurrentIndex],
-                                                     &InterfaceGUID,
-                                                     0, 0);
+                dwError = GetInterfaceGuid(argv[i + dwCurrentIndex], &InterfaceGUID);
                 if (dwError != ERROR_SUCCESS)
                 {
-                    DPRINT1("NhGetGuidFromInterfaceName() failed (Error %lu)\n", dwError);
+                    DPRINT1("GetInterfaceGuid() failed (Error %lu)\n", dwError);
                     PrintMessageFromModule(hDllInstance,
                                            IDS_ERROR_INVALID_INTERFACE,
                                            argv[i + dwCurrentIndex]);
@@ -1246,12 +1362,10 @@ IpDeleteArpCache(
         {
             case 0: /* name */
                 DPRINT("Tag: name (%S)\n", argv[i + dwCurrentIndex]);
-                dwError = NhGetGuidFromInterfaceName(argv[i + dwCurrentIndex],
-                                                     &InterfaceGUID,
-                                                     0, 0);
+                dwError = GetInterfaceGuid(argv[i + dwCurrentIndex], &InterfaceGUID);
                 if (dwError != ERROR_SUCCESS)
                 {
-                    DPRINT("NhGetGuidFromInterfaceName() failed (Error %lu)\n", dwError);
+                    DPRINT("GetInterfaceGuid() failed (Error %lu)\n", dwError);
                     PrintMessageFromModule(hDllInstance,
                                            IDS_ERROR_INVALID_INTERFACE,
                                            argv[i + dwCurrentIndex]);
@@ -1376,12 +1490,10 @@ IpDeleteDns(
         {
             case 0: /* name */
                 DPRINT1("Tag: name (%S)\n", argv[i + dwCurrentIndex]);
-                dwError = NhGetGuidFromInterfaceName(argv[i + dwCurrentIndex],
-                                                     &InterfaceGUID,
-                                                     0, 0);
+                dwError = GetInterfaceGuid(argv[i + dwCurrentIndex], &InterfaceGUID);
                 if (dwError != ERROR_SUCCESS)
                 {
-                    DPRINT1("NhGetGuidFromInterfaceName() failed (Error %lu)\n", dwError);
+                    DPRINT1("GetInterfaceGuid() failed (Error %lu)\n", dwError);
                     PrintMessageFromModule(hDllInstance,
                                            IDS_ERROR_INVALID_INTERFACE,
                                            argv[i + dwCurrentIndex]);
@@ -1494,6 +1606,182 @@ done:
 }
 
 
+/*
+ * The WINS servers of an interface are the NameServerList of its
+ * NetBT interface. Without NetBT on the interface, there is nothing
+ * to delete.
+ */
+static
+DWORD
+WINAPI
+IpDeleteWins(
+    LPCWSTR pwszMachine,
+    LPWSTR *argv,
+    DWORD dwCurrentIndex,
+    DWORD dwArgCount,
+    DWORD dwFlags,
+    LPCVOID pvData,
+    BOOL *pbDone)
+{
+    TAG_TYPE pttTags[] = {{L"name", NS_REQ_ZERO, FALSE},
+                          {L"addr", NS_REQ_ZERO, FALSE}};
+    TOKEN_VALUE ptvAddress[] = {{L"all", ADDRESS_ALL}};
+    WCHAR szGuid[40];
+    GUID InterfaceGUID;
+    PDWORD pdwTagType = NULL;
+    DWORD i, dwAddress, dwType, dwSize;
+    BOOL bHaveName = FALSE, bHaveAddress = FALSE;
+    IN_ADDR Address;
+    PWSTR pszAddress = NULL, pszList = NULL, pszEntry, pszOut;
+    WCHAR szKeyName[128];
+    PCWSTR Term;
+    HKEY hKey = NULL;
+    NTSTATUS Status;
+    DWORD dwError = ERROR_SUCCESS;
+
+    DPRINT("IpDeleteWins()\n");
+
+    pdwTagType = HeapAlloc(GetProcessHeap(),
+                           0,
+                           (dwArgCount - dwCurrentIndex) * sizeof(DWORD));
+    if (pdwTagType == NULL)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    dwError = MatchTagsInCmdLine(hDllInstance,
+                                 argv,
+                                 dwCurrentIndex,
+                                 dwArgCount,
+                                 pttTags,
+                                 ARRAYSIZE(pttTags),
+                                 pdwTagType);
+    if (dwError != ERROR_SUCCESS)
+    {
+        HeapFree(GetProcessHeap(), 0, pdwTagType);
+        return dwError;
+    }
+
+    for (i = 0; i < (dwArgCount - dwCurrentIndex); i++)
+    {
+        switch (pdwTagType[i])
+        {
+            case 0: /* name */
+                dwError = GetInterfaceGuid(argv[i + dwCurrentIndex], &InterfaceGUID);
+                if (dwError != ERROR_SUCCESS)
+                {
+                    PrintMessageFromModule(hDllInstance,
+                                           IDS_ERROR_INVALID_INTERFACE,
+                                           argv[i + dwCurrentIndex]);
+                    dwError = ERROR_SUPPRESS_OUTPUT;
+                    break;
+                }
+                bHaveName = TRUE;
+                break;
+
+            case 1: /* addr */
+                dwError = MatchEnumTag(hDllInstance,
+                                       argv[i + dwCurrentIndex],
+                                       ARRAYSIZE(ptvAddress),
+                                       ptvAddress,
+                                       &dwAddress);
+                if (dwError == ERROR_SUCCESS)
+                {
+                    pszAddress = NULL;
+                }
+                else
+                {
+                    dwError = ERROR_SUCCESS;
+                    Status = RtlIpv4StringToAddressW(argv[i + dwCurrentIndex],
+                                                     TRUE,
+                                                     &Term,
+                                                     &Address);
+                    if (Status != 0 /*STATUS_SUCCESS*/)
+                    {
+                        PrintMessageFromModule(hDllInstance,
+                                               IDS_ERROR_BAD_VALUE,
+                                               argv[i + dwCurrentIndex],
+                                               pttTags[pdwTagType[i]].pwszTag);
+                        dwError = ERROR_SUPPRESS_OUTPUT;
+                        break;
+                    }
+                    pszAddress = argv[i + dwCurrentIndex];
+                }
+                bHaveAddress = TRUE;
+                break;
+
+            default:
+                DPRINT1("Unknown tag type %lu\n", pdwTagType[i]);
+                break;
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, pdwTagType);
+
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
+
+    if (!bHaveName || !bHaveAddress)
+        return ERROR_INVALID_SYNTAX;
+
+    StringFromGUID2(&InterfaceGUID, szGuid, ARRAYSIZE(szGuid));
+    StringCchPrintfW(szKeyName, ARRAYSIZE(szKeyName),
+                     L"SYSTEM\\CurrentControlSet\\Services\\NetBT\\Parameters\\Interfaces\\Tcpip_%s",
+                     szGuid);
+
+    dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE, szKeyName, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &hKey);
+    if (dwError == ERROR_FILE_NOT_FOUND)
+        return ERROR_SUCCESS;
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
+
+    if (pszAddress == NULL)
+    {
+        dwError = RegDeleteValueW(hKey, L"NameServerList");
+        if (dwError == ERROR_FILE_NOT_FOUND)
+            dwError = ERROR_SUCCESS;
+        goto done;
+    }
+
+    dwSize = 0;
+    dwError = RegQueryValueExW(hKey, L"NameServerList", NULL, &dwType, NULL, &dwSize);
+    if ((dwError == ERROR_FILE_NOT_FOUND) || (dwType != REG_MULTI_SZ))
+    {
+        dwError = ERROR_SUCCESS;
+        goto done;
+    }
+    if (dwError != ERROR_SUCCESS)
+        goto done;
+
+    pszList = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, dwSize + 2 * sizeof(WCHAR));
+    if (pszList == NULL)
+    {
+        dwError = ERROR_NOT_ENOUGH_MEMORY;
+        goto done;
+    }
+
+    dwError = RegQueryValueExW(hKey, L"NameServerList", NULL, &dwType, (PBYTE)pszList, &dwSize);
+    if (dwError != ERROR_SUCCESS)
+        goto done;
+
+    /* Remove the address from the list in place */
+    for (pszEntry = pszList, pszOut = pszList; *pszEntry; pszEntry += wcslen(pszEntry) + 1)
+    {
+        if (_wcsicmp(pszEntry, pszAddress) == 0)
+            continue;
+        MoveMemory(pszOut, pszEntry, (wcslen(pszEntry) + 1) * sizeof(WCHAR));
+        pszOut += wcslen(pszOut) + 1;
+    }
+    *pszOut++ = UNICODE_NULL;
+
+    dwError = RegSetValueExW(hKey, L"NameServerList", 0, REG_MULTI_SZ, (PBYTE)pszList,
+                             (DWORD)((pszOut - pszList) * sizeof(WCHAR)));
+
+done:
+    if (pszList)
+        HeapFree(GetProcessHeap(), 0, pszList);
+    RegCloseKey(hKey);
+    return dwError;
+}
+
 static
 DWORD
 WINAPI
@@ -1511,13 +1799,16 @@ IpSetAddress(
                           {L"addr", NS_REQ_ZERO, FALSE},
                           {L"mask", NS_REQ_ZERO, FALSE},
                           {L"gateway", NS_REQ_ZERO, FALSE},
-                          {L"gwmetric", NS_REQ_ZERO, FALSE}};
+                          {L"gwmetric", NS_REQ_ZERO, FALSE},
+                          {L"store", NS_REQ_ZERO, FALSE}};
     TOKEN_VALUE ptvSource[] = {{L"static", SOURCE_STATIC},
                                {L"dhcp", SOURCE_DHCP}};
     TOKEN_VALUE ptvGateway[] = {{L"none", GATEWAY_NONE}};
+    TOKEN_VALUE ptvStore[] = {{L"active", STORE_ACTIVE},
+                              {L"persistent", STORE_PERSISTENT}};
     GUID InterfaceGUID;
     PDWORD pdwTagType = NULL;
-    DWORD i, dwSource = SOURCE_UNCHANGED, dwGateway = 0;
+    DWORD i, dwSource = SOURCE_UNCHANGED, dwGateway = 0, dwStore = STORE_PERSISTENT;
     BOOL bHaveName = FALSE, bHaveSource = FALSE, bHaveAddress = FALSE,
          bHaveMask = FALSE, bHaveGateway = FALSE, bHaveMetric = FALSE;
     IN_ADDR Address, Mask, Gateway;
@@ -1563,12 +1854,10 @@ IpSetAddress(
         {
             case 0: /* name */
                 DPRINT("Tag: name (%S)\n", argv[i + dwCurrentIndex]);
-                dwError = NhGetGuidFromInterfaceName(argv[i + dwCurrentIndex],
-                                                     &InterfaceGUID,
-                                                     0, 0);
+                dwError = GetInterfaceGuid(argv[i + dwCurrentIndex], &InterfaceGUID);
                 if (dwError != ERROR_SUCCESS)
                 {
-                    DPRINT("NhGetGuidFromInterfaceName() failed (Error %lu)\n", dwError);
+                    DPRINT("GetInterfaceGuid() failed (Error %lu)\n", dwError);
                     PrintMessageFromModule(hDllInstance,
                                            IDS_ERROR_INVALID_INTERFACE,
                                            argv[i + dwCurrentIndex]);
@@ -1700,6 +1989,24 @@ IpSetAddress(
                 bHaveMetric = TRUE;
                 break;
 
+            case 6: /* store */
+                DPRINT("Tag: store (%S)\n", argv[i + dwCurrentIndex]);
+                dwError = MatchEnumTag(hDllInstance,
+                                       argv[i + dwCurrentIndex],
+                                       ARRAYSIZE(ptvStore),
+                                       ptvStore,
+                                       &dwStore);
+                if (dwError != ERROR_SUCCESS)
+                {
+                    PrintMessageFromModule(hDllInstance,
+                                           IDS_ERROR_BAD_VALUE,
+                                           argv[i + dwCurrentIndex],
+                                           pttTags[pdwTagType[i]].pwszTag);
+                    dwError = ERROR_SUPPRESS_OUTPUT;
+                    break;
+                }
+                break;
+
             default:
                 DPRINT1("Unknown tag type %lu\n", pdwTagType[i]);
                 break;
@@ -1735,6 +2042,31 @@ IpSetAddress(
     /* If we have a static source, we need an address or a gateway */
     if ((dwSource == SOURCE_STATIC) && !bHaveAddress && !bHaveGateway)
         return ERROR_INVALID_SYNTAX;
+
+    /*
+     * An active-only static address goes to the TCP/IP driver and not to
+     * the registry, so it is gone with the next restart of the interface.
+     */
+    if (dwStore == STORE_ACTIVE)
+    {
+        if ((dwSource != SOURCE_STATIC) || !bHaveAddress || bHaveGateway)
+        {
+            DPRINT1("Only a static address can be set with store=active\n");
+            return ERROR_NOT_SUPPORTED;
+        }
+
+        dwError = SetActiveAddress(&InterfaceGUID, &Address, &Mask);
+        if (dwError != ERROR_SUCCESS)
+        {
+            PrintMessageFromModule(hDllInstance,
+                                   IDS_ERROR_SET_ADDRESS,
+                                   pszName,
+                                   dwError);
+            return ERROR_SUPPRESS_OUTPUT;
+        }
+
+        return ERROR_SUCCESS;
+    }
 
     hr = GetInterfaceProperties(&InterfaceGUID, &pProperties);
     if (FAILED(hr))
@@ -1877,12 +2209,10 @@ IpSetDns(
         {
             case 0: /* name */
                 DPRINT("Tag: name (%S)\n", argv[i + dwCurrentIndex]);
-                dwError = NhGetGuidFromInterfaceName(argv[i + dwCurrentIndex],
-                                                     &InterfaceGUID,
-                                                     0, 0);
+                dwError = GetInterfaceGuid(argv[i + dwCurrentIndex], &InterfaceGUID);
                 if (dwError != ERROR_SUCCESS)
                 {
-                    DPRINT("NhGetGuidFromInterfaceName() failed (Error %lu)\n", dwError);
+                    DPRINT("GetInterfaceGuid() failed (Error %lu)\n", dwError);
                     PrintMessageFromModule(hDllInstance,
                                            IDS_ERROR_INVALID_INTERFACE,
                                            argv[i + dwCurrentIndex]);

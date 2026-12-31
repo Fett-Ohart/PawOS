@@ -87,7 +87,7 @@ BaseQuerySystemFirmware(
 {
     SYSTEM_FIRMWARE_TABLE_INFORMATION* SysFirmwareInfo;
     ULONG Result = 0, ReturnedSize;
-    ULONG TotalSize = BufferSize + sizeof(SYSTEM_FIRMWARE_TABLE_INFORMATION);
+    ULONG TotalSize = BufferSize + FIELD_OFFSET(SYSTEM_FIRMWARE_TABLE_INFORMATION, TableBuffer);
     NTSTATUS Status;
 
     SysFirmwareInfo = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, TotalSize);
@@ -96,34 +96,63 @@ BaseQuerySystemFirmware(
         SetLastError(ERROR_INVALID_PARAMETER);
         return 0;
     }
-    _SEH2_TRY
+    SysFirmwareInfo->ProviderSignature = FirmwareTableProviderSignature;
+    SysFirmwareInfo->TableID = FirmwareTableID;
+    SysFirmwareInfo->Action = Action;
+    SysFirmwareInfo->TableBufferLength = BufferSize;
+
+    Status = NtQuerySystemInformation(SystemFirmwareTableInformation, SysFirmwareInfo, TotalSize, &ReturnedSize);
+
+    if (NT_SUCCESS(Status) || Status == STATUS_BUFFER_TOO_SMALL)
+        Result = SysFirmwareInfo->TableBufferLength;
+
+    if (NT_SUCCESS(Status) && pFirmwareTableBuffer)
     {
-        SysFirmwareInfo->ProviderSignature = FirmwareTableProviderSignature;
-        SysFirmwareInfo->TableID = FirmwareTableID;
-        SysFirmwareInfo->Action = Action;
-        SysFirmwareInfo->TableBufferLength = BufferSize;
-
-        Status = NtQuerySystemInformation(SystemFirmwareTableInformation, SysFirmwareInfo, TotalSize, &ReturnedSize);
-
-        if (NT_SUCCESS(Status) || Status == STATUS_BUFFER_TOO_SMALL)
-            Result = SysFirmwareInfo->TableBufferLength;
-
-        if (NT_SUCCESS(Status) && pFirmwareTableBuffer)
+        /* An invalid caller buffer fails with ERROR_NOACCESS, the size is still returned */
+        _SEH2_TRY
         {
             RtlCopyMemory(pFirmwareTableBuffer, SysFirmwareInfo->TableBuffer, SysFirmwareInfo->TableBufferLength);
         }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
     }
-    _SEH2_FINALLY
-    {
-        RtlFreeHeap(RtlGetProcessHeap(), 0, SysFirmwareInfo);
-    }
-    _SEH2_END;
+
+    RtlFreeHeap(RtlGetProcessHeap(), 0, SysFirmwareInfo);
 
     BaseSetLastNTError(Status);
     return Result;
 }
 
 /* PUBLIC FUNCTIONS ***********************************************************/
+
+/*
+ * @implemented
+ */
+DWORD
+WINAPI
+GetActiveProcessorCount(IN WORD GroupNumber)
+{
+    SYSTEM_INFO SystemInfo;
+
+    if ((GroupNumber != 0) && (GroupNumber != ALL_PROCESSOR_GROUPS))
+        return 0;
+
+    GetNativeSystemInfo(&SystemInfo);
+    return SystemInfo.dwNumberOfProcessors ? SystemInfo.dwNumberOfProcessors : 1;
+}
+
+/*
+ * @implemented
+ */
+WORD
+WINAPI
+GetActiveProcessorGroupCount(VOID)
+{
+    return 1;
+}
 
 /*
  * @implemented
@@ -223,6 +252,26 @@ GetNativeSystemInfo(IN LPSYSTEM_INFO lpSystemInfo)
     if (!NT_SUCCESS(Status)) return;
 
     GetSystemInfoInternal(&BasicInfo, &ProcInfo, lpSystemInfo);
+}
+
+/*
+ * @implemented
+ */
+DWORD
+WINAPI
+GetMaximumProcessorCount(IN WORD GroupNumber)
+{
+    return GetActiveProcessorCount(GroupNumber);
+}
+
+/*
+ * @implemented
+ */
+WORD
+WINAPI
+GetMaximumProcessorGroupCount(VOID)
+{
+    return GetActiveProcessorGroupCount();
 }
 
 /*
@@ -597,11 +646,43 @@ SetSystemFileCacheSize(IN SIZE_T MinimumFileCacheSize,
 
 /*
  * @unimplemented
+ *
+ * Win8+ packaged-app identity probes.  ReactOS never runs packaged apps,
+ * so every entry returns APPMODEL_ERROR_NO_PACKAGE.  That's the value
+ * Windows uses to tell the caller "this process is not packaged" - the
+ * documented signal for legacy-app fallback paths in Win8+ runtimes.
  */
 LONG
 WINAPI
 GetCurrentPackageId(UINT32 *BufferLength,
                     BYTE *Buffer)
+{
+    STUB;
+    return APPMODEL_ERROR_NO_PACKAGE;
+}
+
+LONG
+WINAPI
+GetCurrentPackageFullName(UINT32 *PackageFullNameLength,
+                          PWSTR PackageFullName)
+{
+    STUB;
+    return APPMODEL_ERROR_NO_PACKAGE;
+}
+
+LONG
+WINAPI
+GetCurrentPackageFamilyName(UINT32 *PackageFamilyNameLength,
+                            PWSTR PackageFamilyName)
+{
+    STUB;
+    return APPMODEL_ERROR_NO_PACKAGE;
+}
+
+LONG
+WINAPI
+GetCurrentPackagePath(UINT32 *PathLength,
+                      PWSTR Path)
 {
     STUB;
     return APPMODEL_ERROR_NO_PACKAGE;

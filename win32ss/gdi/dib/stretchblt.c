@@ -19,6 +19,7 @@ BOOLEAN DIB_XXBPP_StretchBlt(SURFOBJ *DestSurf, SURFOBJ *SourceSurf, SURFOBJ *Ma
                             RECTL *DestRect, RECTL *SourceRect,
                             POINTL *MaskOrigin, BRUSHOBJ *Brush,
                             POINTL *BrushOrigin, XLATEOBJ *ColorTranslation,
+                            ULONG Mode,
                             ROP4 ROP)
 {
   LONG sx = 0;
@@ -194,7 +195,132 @@ BOOLEAN DIB_XXBPP_StretchBlt(SURFOBJ *DestSurf, SURFOBJ *SourceSurf, SURFOBJ *Ma
         if (sx >= 0 && sy >= 0 &&
           SourceSurf->sizlBitmap.cx > sx && SourceCy > sy)
         {
-          Source = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, sx, sy));
+          if (((Mode == BLACKONWHITE) || (Mode == WHITEONBLACK)) &&
+              ((ROP & 0xFF) == R3_OPINDEX_SRCCOPY) &&
+              !bLeftToRight && !bTopToBottom &&
+              (DstWidth == 1) && (DstHeight == 1) &&
+              !(SourceSurf->fjBitmap & BMF_TOPDOWN) &&
+              (SrcWidth > DstWidth) && (SrcHeight > DstHeight))
+          {
+            LONG SrcX1, SrcX2, SrcY1, SrcY2, SrcX, SrcY;
+
+            SrcX1 = SourceRect->left;
+            SrcX2 = SourceRect->right - 1;
+            SrcY1 = SourceRect->top;
+            SrcY2 = SourceRect->bottom - 1;
+
+            Source = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, sx, sy));
+            for (SrcY = SrcY1; SrcY <= SrcY2; SrcY++)
+            {
+              if (SrcY < 0 || SourceCy <= SrcY)
+                continue;
+
+              for (SrcX = SrcX1; SrcX <= SrcX2; SrcX++)
+              {
+                ULONG Pixel;
+
+                if (SrcX < 0 || SourceSurf->sizlBitmap.cx <= SrcX)
+                  continue;
+
+                Pixel = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, SrcX, SrcY));
+                if (Mode == BLACKONWHITE)
+                  Source &= Pixel;
+                else
+                  Source |= Pixel;
+              }
+            }
+          }
+          else if (((Mode == BLACKONWHITE) || (Mode == WHITEONBLACK)) &&
+              ((ROP & 0xFF) == R3_OPINDEX_SRCCOPY) &&
+              !bLeftToRight && !bTopToBottom &&
+              (SrcWidth > DstWidth))
+          {
+            LONG SrcX1, SrcX2, SrcX;
+
+            SrcX1 = SourceRect->left + (DesX - DestRect->left) * SrcWidth / DstWidth;
+            SrcX2 = SourceRect->left + (DesX + 1 - DestRect->left) * SrcWidth / DstWidth - 1;
+            if (DstWidth == 1)
+              SrcX2--;
+
+            Source = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, sx, sy));
+            for (SrcX = SrcX1; SrcX <= SrcX2; SrcX++)
+            {
+              ULONG Pixel;
+
+              if (SrcX < 0 || SourceSurf->sizlBitmap.cx <= SrcX)
+                continue;
+
+              Pixel = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, SrcX, sy));
+              if (Mode == BLACKONWHITE)
+                Source &= Pixel;
+              else
+                Source |= Pixel;
+            }
+          }
+          else if (((Mode == BLACKONWHITE) || (Mode == WHITEONBLACK)) &&
+                   ((ROP & 0xFF) == R3_OPINDEX_SRCCOPY) &&
+                   bLeftToRight && !bTopToBottom &&
+                   (DstWidth == 1) &&
+                   (SrcWidth > DstWidth))
+          {
+            LONG SrcX1, SrcX2, SrcX;
+
+            SrcX1 = sx - SrcWidth + 1;
+            SrcX2 = sx;
+
+            Source = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, sx, sy));
+            for (SrcX = SrcX1; SrcX <= SrcX2; SrcX++)
+            {
+              ULONG Pixel;
+
+              if (SrcX < 0 || SourceSurf->sizlBitmap.cx <= SrcX)
+                continue;
+
+              Pixel = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, SrcX, sy));
+              if (Mode == BLACKONWHITE)
+                Source &= Pixel;
+              else
+                Source |= Pixel;
+            }
+          }
+          else if ((Mode == HALFTONE) &&
+                   ((ROP & 0xFF) == R3_OPINDEX_SRCCOPY) &&
+                   (xxBPPMask >= 0xFFFFFF) &&
+                   !bLeftToRight && !bTopToBottom &&
+                   ((SrcWidth > DstWidth) || (SrcHeight > DstHeight)))
+          {
+            /* A smaller picture: the average of all pixels that end up in this
+             * one. Every format with 24 or 32 bits has one byte per colour. */
+            LONG SrcX2, SrcY2, SrcX, SrcY;
+            ULONG Pixel, Count = 0, Sum[4] = { 0, 0, 0, 0 };
+
+            SrcX2 = SourceRect->left + (DesX + 1 - DestRect->left) * SrcWidth / DstWidth;
+            SrcY2 = SourceRect->top + (DesY + 1 - DestRect->top) * SrcHeight / DstHeight;
+            SrcX2 = min(max(SrcX2, sx + 1), SourceSurf->sizlBitmap.cx);
+            SrcY2 = min(max(SrcY2, sy + 1), SourceCy);
+
+            for (SrcY = sy; SrcY < SrcY2; SrcY++)
+            {
+              for (SrcX = sx; SrcX < SrcX2; SrcX++)
+              {
+                Pixel = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, SrcX, SrcY));
+                Sum[0] += Pixel & 0xFF;
+                Sum[1] += (Pixel >> 8) & 0xFF;
+                Sum[2] += (Pixel >> 16) & 0xFF;
+                Sum[3] += Pixel >> 24;
+                Count++;
+              }
+            }
+
+            Source = ((Sum[0] + Count / 2) / Count) |
+                     (((Sum[1] + Count / 2) / Count) << 8) |
+                     (((Sum[2] + Count / 2) / Count) << 16) |
+                     (((Sum[3] + Count / 2) / Count) << 24);
+          }
+          else
+          {
+            Source = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, sx, sy));
+          }
         }
         else
         {

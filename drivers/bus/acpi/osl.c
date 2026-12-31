@@ -20,9 +20,58 @@ static BOOLEAN AcpiInterruptHandlerRegistered = FALSE;
 static ACPI_OSD_HANDLER AcpiIrqHandler = NULL;
 static PVOID AcpiIrqContext = NULL;
 static ULONG AcpiIrqNumber = 0;
-/* TODO: Replace these local declarations with <ndk/kefuncs.h> once the
+static ULONG AcpiSciVector = 0;
+static KIRQL AcpiSciIrql = PASSIVE_LEVEL;
+static volatile LONG AcpiSciMasked = 0;
+/* SCI delivery: ISR (DIRQL) just queues the DPC; the DPC (DISPATCH_LEVEL)
+ * runs the ACPICA service routine, where AcpiOsExecute() may safely
+ * allocate non-paged pool and queue a worker. The ISR masks the
+ * level-triggered SCI until the DPC clears its status bits; otherwise a
+ * firmware-pending SCI can immediately retrigger forever and starve the DPC. */
+static KDPC AcpiSciDpc;
+/* The SCI is a shareable level line: on this hardware other devices (the
+ * ASUS X550DP routes OHCI to the same link) can assert it while ACPI owns
+ * nothing. Claiming unconditionally starves the sharing device's ISR and
+ * turns its pending interrupt into an endless ghost-SCI storm. Cache the
+ * PM1/GPE register ports from the FADT so the ISR can test the
+ * architectural SCI condition (STS & EN) at DIRQL and decline interrupts
+ * that are not ours. */
+static struct
+{
+    USHORT Pm1aSts;
+    USHORT Pm1aEn;
+    USHORT Pm1bSts;
+    USHORT Pm1bEn;
+    USHORT Gpe0Sts;
+    USHORT Gpe0En;
+    USHORT Gpe1Sts;
+    USHORT Gpe1En;
+    UCHAR Gpe0Half;
+    UCHAR Gpe1Half;
+    BOOLEAN Ready;
+} AcpiSciHw;
+static volatile ULONG AcpiSciTotalCount = 0;
+static volatile ULONG AcpiSciOwnedCount = 0;
+static volatile ULONG AcpiSciGhostCount = 0;
+static ULONG AcpiSciConsecutiveGhosts = 0;
+/* TODO: Replace these local declarations with the NDK headers once the
  * acpi.sys build context can consume the required NDK dependencies cleanly.
  */
+NTHALAPI
+VOID
+NTAPI
+HalDisableSystemInterrupt(
+    _In_ ULONG Vector,
+    _In_ KIRQL Irql);
+
+NTHALAPI
+BOOLEAN
+NTAPI
+HalEnableSystemInterrupt(
+    _In_ ULONG Vector,
+    _In_ KIRQL Irql,
+    _In_ KINTERRUPT_MODE InterruptMode);
+
 extern NTSYSAPI PLOADER_PARAMETER_BLOCK KeLoaderBlock;
 extern NTSYSAPI
 PCONFIGURATION_COMPONENT_DATA
@@ -107,7 +156,7 @@ ACPI_PHYSICAL_ADDRESS
 AcpiBuildLoaderRootPointer(VOID)
 {
     PACPI_BIOS_MULTI_NODE NodeData;
-    ACPI_TABLE_HEADER *RootTable;
+    ACPI_TABLE_HEADER *RootTable = NULL;
     PHYSICAL_ADDRESS PhysicalAddress;
 
     if (AcpiLoaderRsdp != NULL)
@@ -196,6 +245,8 @@ AcpiOsInitialize (void)
 {
     DPRINT("AcpiOsInitialize called\n");
 
+    AcpiBuildLoaderRootPointer();
+
 #ifndef NDEBUG
     /* Verboseness level of the acpica core */
     AcpiDbgLevel = 0x00FFFFFF;
@@ -238,6 +289,10 @@ AcpiOsGetRootPointer (
         PhysicalAddress = MmGetPhysicalAddress(AcpiLoaderRsdp);
         return (ACPI_PHYSICAL_ADDRESS)PhysicalAddress.QuadPart;
     }
+
+    pa = AcpiBuildLoaderRootPointer();
+    if (pa != 0)
+        return pa;
 
     AcpiFindRootPointer(&pa);
     return pa;
@@ -296,18 +351,68 @@ AcpiOsPhysicalTableOverride(
     return AE_OK;
 }
 
+static
+BOOLEAN
+OslIsRamRange(
+    ULONG64 Start,
+    ULONG64 Length)
+{
+    static ULONG64 RamBase = 0, RamEnd = 0;
+    ULONG64 End = Start + Length;
+
+    if (RamEnd == 0)
+    {
+        PPHYSICAL_MEMORY_RANGE Ranges, Range;
+
+        Ranges = MmGetPhysicalMemoryRanges();
+        if (!Ranges)
+            return FALSE;
+
+        RamBase = ~0ULL;
+        for (Range = Ranges; Range->NumberOfBytes.QuadPart != 0; Range++)
+        {
+            ULONG64 RangeStart = (ULONG64)Range->BaseAddress.QuadPart;
+            ULONG64 RangeEnd = RangeStart + (ULONG64)Range->NumberOfBytes.QuadPart;
+
+            if (RangeStart < RamBase) RamBase = RangeStart;
+            if (RangeEnd > RamEnd) RamEnd = RangeEnd;
+        }
+        ExFreePool(Ranges);
+
+        if (RamEnd == 0)
+            return FALSE;
+    }
+
+    /*
+     * Treat the whole RAM envelope as RAM-backed: the ACPI tables live in
+     * firmware reclaim/NVS regions that the memory manager excludes from
+     * its physical memory ranges, yet they are ordinary RAM. MMIO sits
+     * outside the RAM envelope on the supported platforms.
+     */
+    return (Start >= RamBase) && (End <= RamEnd);
+}
+
 void *
 AcpiOsMapMemory (
     ACPI_PHYSICAL_ADDRESS   phys,
     ACPI_SIZE               length)
 {
     PHYSICAL_ADDRESS Address;
+    MEMORY_CACHING_TYPE CacheType;
     PVOID Ptr;
 
     DPRINT("AcpiOsMapMemory(phys 0x%p  size 0x%X)\n", phys, length);
 
+    /*
+     * ACPI tables live in RAM and ACPICA accesses them with arbitrary
+     * (unaligned, byte-granular) loads and stores. Map RAM-backed ranges
+     * cached: on ARM64 a non-cached mapping has Device memory semantics,
+     * where unaligned accesses take alignment faults. Only real MMIO
+     * (operation regions on device memory) gets a non-cached mapping.
+     */
     Address.QuadPart = (ULONGLONG)phys;
-    Ptr = MmMapIoSpace(Address, length, MmNonCached);
+    CacheType = OslIsRamRange((ULONG64)phys, length) ? MmCached : MmNonCached;
+    Ptr = MmMapIoSpace(Address, length, CacheType);
     if (!Ptr)
     {
         DPRINT1("Mapping failed\n");
@@ -412,35 +517,50 @@ AcpiOsGetThreadId (void)
     return (ULONG_PTR)PsGetCurrentThreadId() + 1;
 }
 
+typedef struct _ACPI_OSL_WORK_ITEM
+{
+    WORK_QUEUE_ITEM         Item;
+    ACPI_OSD_EXEC_CALLBACK  Function;
+    void                   *Context;
+} ACPI_OSL_WORK_ITEM, *PACPI_OSL_WORK_ITEM;
+
+static
+VOID
+NTAPI
+AcpiOsExecuteWorker(IN PVOID Parameter)
+{
+    PACPI_OSL_WORK_ITEM WorkItem = (PACPI_OSL_WORK_ITEM)Parameter;
+    ACPI_OSD_EXEC_CALLBACK Function = WorkItem->Function;
+    void *Context = WorkItem->Context;
+
+    ExFreePoolWithTag(WorkItem, 'IpcA');
+    Function(Context);
+}
+
 ACPI_STATUS
 AcpiOsExecute (
     ACPI_EXECUTE_TYPE       Type,
     ACPI_OSD_EXEC_CALLBACK  Function,
     void                    *Context)
 {
-    HANDLE ThreadHandle;
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    NTSTATUS Status;
+    PACPI_OSL_WORK_ITEM WorkItem;
 
     DPRINT("AcpiOsExecute\n");
 
-    InitializeObjectAttributes(&ObjectAttributes,
-                               NULL,
-                               OBJ_KERNEL_HANDLE,
-                               NULL,
-                               NULL);
+    /*
+     * ACPICA may call this from the SCI ISR (DIRQL) - e.g. when dispatching
+     * GPE Notify() handlers for hot-plug events. Creating a thread directly
+     * would assert at PASSIVE_LEVEL; instead queue a system worker that
+     * runs the callback at PASSIVE_LEVEL.
+     */
+    WorkItem = ExAllocatePoolWithTag(NonPagedPool, sizeof(*WorkItem), 'IpcA');
+    if (!WorkItem)
+        return AE_NO_MEMORY;
 
-    Status = PsCreateSystemThread(&ThreadHandle,
-                                  THREAD_ALL_ACCESS,
-                                  &ObjectAttributes,
-                                  NULL,
-                                  NULL,
-                                  (PKSTART_ROUTINE)Function,
-                                  Context);
-    if (!NT_SUCCESS(Status))
-        return AE_ERROR;
-
-    ZwClose(ThreadHandle);
+    WorkItem->Function = Function;
+    WorkItem->Context = Context;
+    ExInitializeWorkItem(&WorkItem->Item, AcpiOsExecuteWorker, WorkItem);
+    ExQueueWorkItem(&WorkItem->Item, DelayedWorkQueue);
 
     return AE_OK;
 }
@@ -459,11 +579,31 @@ AcpiOsStall (UINT32 microseconds)
     KeStallExecutionProcessor(microseconds);
 }
 
+/*
+ * ACPICA does not release mutexes in the reverse order it acquires them.
+ * AcpiExReleaseAllMutexes() force-releases every mutex a control method still
+ * owns when the method is aborted, walking Thread->AcquiredMutexList, and
+ * AcpiExLinkMutex() keeps that list ordered by SyncLevel - not by acquisition
+ * order.  AML is free to nest Acquire()/Release() in any order as well.
+ *
+ * That rules out FAST_MUTEX, which stores the caller's IRQL *inside the lock*
+ * and restores it on release: releasing lock A hands IRQL back to whatever A
+ * saw, regardless of any lock acquired after it.  One out-of-order release
+ * therefore drops IRQL below APC_LEVEL while another mutex is still held, and
+ * the next ExReleaseFastMutex() trips its ASSERT(KeGetCurrentIrql() ==
+ * APC_LEVEL).  A guarded mutex is no better: it asserts the saved
+ * SpecialApcDisable matches on release, which is the same LIFO requirement.
+ *
+ * Use a synchronization event instead - a binary semaphore, which is exactly
+ * what ACPICA models a mutex as (see ACPI_BINARY_SEMAPHORE in acenv.h).  It
+ * touches neither IRQL nor the APC state, so release order does not matter,
+ * and it can honour the Timeout that the old code silently ignored.
+ */
 ACPI_STATUS
 AcpiOsCreateMutex(
     ACPI_MUTEX *OutHandle)
 {
-    PFAST_MUTEX Mutex;
+    PKEVENT Event;
 
     if (!OutHandle)
     {
@@ -471,12 +611,13 @@ AcpiOsCreateMutex(
         return AE_BAD_PARAMETER;
     }
 
-    Mutex = ExAllocatePoolWithTag(NonPagedPool, sizeof(FAST_MUTEX), 'LpcA');
-    if (!Mutex) return AE_NO_MEMORY;
+    Event = ExAllocatePoolWithTag(NonPagedPool, sizeof(KEVENT), 'LpcA');
+    if (!Event) return AE_NO_MEMORY;
 
-    ExInitializeFastMutex(Mutex);
+    /* Signalled means "available" */
+    KeInitializeEvent(Event, SynchronizationEvent, TRUE);
 
-    *OutHandle = (ACPI_MUTEX)Mutex;
+    *OutHandle = (ACPI_MUTEX)Event;
 
     return AE_OK;
 }
@@ -499,24 +640,41 @@ AcpiOsAcquireMutex(
     ACPI_MUTEX Handle,
     UINT16 Timeout)
 {
+    LARGE_INTEGER Timeout100Ns;
+    PLARGE_INTEGER Interval;
+    NTSTATUS Status;
+
     if (!Handle)
     {
         DPRINT1("Bad parameter\n");
         return AE_BAD_PARAMETER;
     }
 
-    /* Check what the caller wants us to do */
-    if (Timeout == ACPI_DO_NOT_WAIT)
+    /*
+     * ACPI_DO_NOT_WAIT is 0, which is already the "poll, do not block"
+     * encoding for a relative wait, so it needs no special case.  Any other
+     * value is a millisecond count and must actually time out: AML can pass
+     * one straight through from an Acquire() opcode, and firmware relies on
+     * getting control back.
+     */
+    if (Timeout == ACPI_WAIT_FOREVER)
     {
-        /* Try to acquire without waiting */
-        if (!ExTryToAcquireFastMutex((PFAST_MUTEX)Handle))
-            return AE_TIME;
+        Interval = NULL;
     }
     else
     {
-        /* Block until we get it */
-        ExAcquireFastMutex((PFAST_MUTEX)Handle);
+        /* Relative timeouts are negative 100-ns units */
+        Timeout100Ns.QuadPart = (LONGLONG)Timeout * -10000;
+        Interval = &Timeout100Ns;
     }
+
+    Status = KeWaitForSingleObject(Handle,
+                                   Executive,
+                                   KernelMode,
+                                   FALSE,
+                                   Interval);
+    if (Status == STATUS_TIMEOUT) return AE_TIME;
+    if (!NT_SUCCESS(Status)) return AE_ERROR;
 
     return AE_OK;
 }
@@ -531,7 +689,7 @@ AcpiOsReleaseMutex(
         return;
     }
 
-    ExReleaseFastMutex((PFAST_MUTEX)Handle);
+    KeSetEvent((PKEVENT)Handle, IO_NO_INCREMENT, FALSE);
 }
 
 typedef struct _ACPI_SEM {
@@ -721,19 +879,214 @@ AcpiOsReleaseLock(
     }
 }
 
+static
+VOID
+NTAPI
+OslSciDpcRoutine(
+    IN PKDPC Dpc,
+    IN PVOID DeferredContext,
+    IN PVOID SystemArgument1,
+    IN PVOID SystemArgument2)
+{
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(DeferredContext);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    if (AcpiIrqHandler)
+        (*AcpiIrqHandler)(AcpiIrqContext);
+
+    /* Make the ISR eligible to queue us before unmasking the level line. */
+    if (InterlockedExchange(&AcpiSciMasked, 0))
+    {
+        if (!HalEnableSystemInterrupt(AcpiSciVector,
+                                      AcpiSciIrql,
+                                      LevelSensitive))
+        {
+            /* IoConnectInterrupt may still be finishing the first connection.
+             * Leave the state armed so the install path can retry once the
+             * interrupt object is fully connected. */
+            InterlockedExchange(&AcpiSciMasked, 1);
+            DPRINT1("ACPITRACE: failed to re-enable SCI vector %lu\n",
+                    AcpiSciVector);
+        }
+    }
+}
+
+/* Extract an I/O port from the preferred extended GAS, falling back to the
+ * legacy 32-bit block address (which is I/O space by definition). Returns 0
+ * when the block is absent or not in system I/O space. */
+static
+USHORT
+OslSciBlockPort(
+    const ACPI_GENERIC_ADDRESS *ExtendedBlock,
+    UINT32 LegacyBlock)
+{
+    if ((ExtendedBlock != NULL) && (ExtendedBlock->Address != 0))
+    {
+        if ((ExtendedBlock->SpaceId != ACPI_ADR_SPACE_SYSTEM_IO) ||
+            (ExtendedBlock->Address > 0xFFFF))
+        {
+            return 0;
+        }
+        return (USHORT)ExtendedBlock->Address;
+    }
+    if (LegacyBlock > 0xFFFF)
+    {
+        return 0;
+    }
+    return (USHORT)LegacyBlock;
+}
+
+static
+VOID
+OslSciHwInit(VOID)
+{
+    /* AcpiGbl_FADT is ACPICA's canonicalized copy: the extended GAS fields
+     * are synthesized from the legacy ones for pre-revision-2 tables, so it
+     * is safe to consume regardless of the firmware's FADT revision (the
+     * raw table from AcpiGetTable is not: QEMU ships revision 1 without any
+     * X fields at all). */
+    const ACPI_TABLE_FADT *Fadt = &AcpiGbl_FADT;
+    USHORT Port;
+    UCHAR Half;
+
+    RtlZeroMemory(&AcpiSciHw, sizeof(AcpiSciHw));
+
+    /* PM1a is mandatory: without it we cannot evaluate the SCI condition
+     * and keep the historical claim-everything behavior. */
+    Port = OslSciBlockPort(&Fadt->XPm1aEventBlock, Fadt->Pm1aEventBlock);
+    if ((Port == 0) || (Fadt->Pm1EventLength < 4))
+    {
+        DPRINT1("ACPITRACE: PM1a event block unusable; "
+                "SCI ownership check disabled\n");
+        return;
+    }
+    AcpiSciHw.Pm1aSts = Port;
+    AcpiSciHw.Pm1aEn = Port + (Fadt->Pm1EventLength / 2);
+
+    Port = OslSciBlockPort(&Fadt->XPm1bEventBlock, Fadt->Pm1bEventBlock);
+    if (Port != 0)
+    {
+        AcpiSciHw.Pm1bSts = Port;
+        AcpiSciHw.Pm1bEn = Port + (Fadt->Pm1EventLength / 2);
+    }
+
+    Port = OslSciBlockPort(&Fadt->XGpe0Block, Fadt->Gpe0Block);
+    Half = Fadt->Gpe0BlockLength / 2;
+    if ((Port != 0) && (Half != 0) && (Half <= 32))
+    {
+        AcpiSciHw.Gpe0Sts = Port;
+        AcpiSciHw.Gpe0En = Port + Half;
+        AcpiSciHw.Gpe0Half = Half;
+    }
+
+    Port = OslSciBlockPort(&Fadt->XGpe1Block, Fadt->Gpe1Block);
+    Half = Fadt->Gpe1BlockLength / 2;
+    if ((Port != 0) && (Half != 0) && (Half <= 32))
+    {
+        AcpiSciHw.Gpe1Sts = Port;
+        AcpiSciHw.Gpe1En = Port + Half;
+        AcpiSciHw.Gpe1Half = Half;
+    }
+
+    AcpiSciHw.Ready = TRUE;
+    DPRINT1("ACPITRACE: SCI ownership check armed: PM1a %x/%x PM1b %x/%x "
+            "GPE0 %x/%x+%u GPE1 %x/%x+%u\n",
+            AcpiSciHw.Pm1aSts, AcpiSciHw.Pm1aEn,
+            AcpiSciHw.Pm1bSts, AcpiSciHw.Pm1bEn,
+            AcpiSciHw.Gpe0Sts, AcpiSciHw.Gpe0En, AcpiSciHw.Gpe0Half,
+            AcpiSciHw.Gpe1Sts, AcpiSciHw.Gpe1En, AcpiSciHw.Gpe1Half);
+}
+
+/* The architectural SCI assert condition: any PM1 fixed-event or GPE with
+ * both its status and enable bits set. Raw port reads only; this runs at
+ * DIRQL where no ACPICA lock may be taken. */
+static
+BOOLEAN
+OslSciIsAsserted(VOID)
+{
+    USHORT Pending;
+    UCHAR i;
+
+    Pending = READ_PORT_USHORT((PUSHORT)(ULONG_PTR)AcpiSciHw.Pm1aSts) &
+              READ_PORT_USHORT((PUSHORT)(ULONG_PTR)AcpiSciHw.Pm1aEn);
+    if (AcpiSciHw.Pm1bSts != 0)
+    {
+        Pending |= READ_PORT_USHORT((PUSHORT)(ULONG_PTR)AcpiSciHw.Pm1bSts) &
+                   READ_PORT_USHORT((PUSHORT)(ULONG_PTR)AcpiSciHw.Pm1bEn);
+    }
+    if (Pending != 0)
+    {
+        return TRUE;
+    }
+
+    for (i = 0; i < AcpiSciHw.Gpe0Half; i++)
+    {
+        if (READ_PORT_UCHAR((PUCHAR)(ULONG_PTR)(AcpiSciHw.Gpe0Sts + i)) &
+            READ_PORT_UCHAR((PUCHAR)(ULONG_PTR)(AcpiSciHw.Gpe0En + i)))
+        {
+            return TRUE;
+        }
+    }
+    for (i = 0; i < AcpiSciHw.Gpe1Half; i++)
+    {
+        if (READ_PORT_UCHAR((PUCHAR)(ULONG_PTR)(AcpiSciHw.Gpe1Sts + i)) &
+            READ_PORT_UCHAR((PUCHAR)(ULONG_PTR)(AcpiSciHw.Gpe1En + i)))
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 BOOLEAN NTAPI
 OslIsrStub(
   PKINTERRUPT Interrupt,
   PVOID ServiceContext)
 {
-  INT32 Status;
+  UNREFERENCED_PARAMETER(Interrupt);
+  UNREFERENCED_PARAMETER(ServiceContext);
 
-  Status = (*AcpiIrqHandler)(AcpiIrqContext);
+  AcpiSciTotalCount++;
 
-  if (Status == ACPI_INTERRUPT_HANDLED)
-    return TRUE;
+  /* Decline interrupts that are not ours so the ISR of a device sharing
+   * the level line gets its turn; claiming them would leave that device
+   * asserted forever. Every 256th consecutive ghost is claimed anyway as a
+   * pressure valve: if nobody on the line owns the assert (firmware bug),
+   * this degrades to the historical mask-and-scan behavior at 1/256 duty
+   * instead of an unthrottled DIRQL storm. */
+  if ((AcpiSciHw.Ready) && (!OslSciIsAsserted()))
+  {
+      AcpiSciGhostCount++;
+      if ((AcpiSciGhostCount & 0x3FFF) == 1)
+      {
+          DPRINT1("ACPITRACE: ghost SCI %lu (total %lu owned %lu)\n",
+                  AcpiSciGhostCount, AcpiSciTotalCount, AcpiSciOwnedCount);
+      }
+      if ((++AcpiSciConsecutiveGhosts & 0xFF) != 0)
+      {
+          return FALSE;
+      }
+  }
   else
-    return FALSE;
+  {
+      AcpiSciConsecutiveGhosts = 0;
+      AcpiSciOwnedCount++;
+  }
+
+  /* SCI is level-triggered shared with the ACPI dispatcher. The ACPICA
+   * handler may dispatch GPE Notify() callbacks via AcpiOsExecute, which
+   * needs to allocate from non-paged pool and is therefore not legal at
+   * DIRQL. Mask the asserted level line before deferring the handler; the
+   * DPC clears the SCI source and then unmasks the line. */
+  if (InterlockedCompareExchange(&AcpiSciMasked, 1, 0) == 0)
+  {
+      HalDisableSystemInterrupt(AcpiSciVector, AcpiSciIrql);
+      KeInsertQueueDpc(&AcpiSciDpc, NULL, NULL);
+  }
+
+  return TRUE;
 }
 
 UINT32
@@ -743,8 +1096,10 @@ AcpiOsInstallInterruptHandler (
     void                    *Context)
 {
     ULONG Vector;
+    ULONG SystemInterrupt;
     KIRQL DIrql;
     KAFFINITY Affinity;
+    KAFFINITY InterruptAffinity;
     NTSTATUS Status;
 
     if (AcpiInterruptHandlerRegistered)
@@ -760,18 +1115,60 @@ AcpiOsInstallInterruptHandler (
     }
 
     DPRINT("AcpiOsInstallInterruptHandler()\n");
+    SystemInterrupt = InterruptNumber;
+#ifdef _M_AMD64
+    if ((SystemInterrupt < 16) &&
+        !HalpTranslateIsaInterrupt(SystemInterrupt, &SystemInterrupt))
+    {
+        DPRINT1("ACPITRACE: SCI IRQ %lu has no supported IOAPIC route\n",
+                InterruptNumber);
+        return AE_ERROR;
+    }
+#endif
+
     Vector = HalGetInterruptVector(
         Internal,
         0,
-        InterruptNumber,
-        InterruptNumber,
+        SystemInterrupt,
+        SystemInterrupt,
         &DIrql,
         &Affinity);
 
-    AcpiIrqNumber = InterruptNumber;
+    DPRINT("ACPITRACE: SCI IRQ %lu/GSI %lu mapped to vector %lu IRQL %u affinity %p\n",
+            InterruptNumber,
+            SystemInterrupt,
+            Vector,
+            DIrql,
+            (PVOID)(ULONG_PTR)Affinity);
+
+    /* The SCI is one physical, level-triggered line. IoConnectInterrupt
+     * creates one interrupt object per processor in its affinity mask, all
+     * sharing a spin lock, while the APIC HAL retargets the same I/O APIC
+     * entry as each object is connected. An already-asserted SCI can then be
+     * delivered on the old and new destination CPUs concurrently, leaving a
+     * CPU spinning in KiInterruptDispatch before our ISR gets a chance to
+     * mask the line. Route the SCI to one processor; the DPC can still run on
+     * any processor selected by the scheduler. */
+    InterruptAffinity = Affinity & (0 - Affinity);
+    if (InterruptAffinity == 0)
+    {
+        DPRINT1("ACPITRACE: SCI has no usable processor affinity\n");
+        return AE_ERROR;
+    }
+    DPRINT("ACPITRACE: SCI connection affinity restricted to %p\n",
+            (PVOID)(ULONG_PTR)InterruptAffinity);
+
+    OslSciHwInit();
+
+    AcpiIrqNumber = SystemInterrupt;
+    AcpiSciVector = Vector;
+    AcpiSciIrql = DIrql;
+    InterlockedExchange(&AcpiSciMasked, 0);
     AcpiIrqHandler = ServiceRoutine;
     AcpiIrqContext = Context;
     AcpiInterruptHandlerRegistered = TRUE;
+
+    KeInitializeDpc(&AcpiSciDpc, OslSciDpcRoutine, NULL);
 
     Status = IoConnectInterrupt(
         &AcpiInterrupt,
@@ -783,13 +1180,41 @@ AcpiOsInstallInterruptHandler (
         DIrql,
         LevelSensitive,
         TRUE,
-        Affinity,
+        InterruptAffinity,
         FALSE);
+
+    DPRINT("ACPITRACE: SCI IoConnectInterrupt returned 0x%08lx object %p\n",
+            Status,
+            AcpiInterrupt);
 
     if (!NT_SUCCESS(Status))
     {
+        AcpiInterruptHandlerRegistered = FALSE;
+        AcpiIrqHandler = NULL;
+        AcpiIrqContext = NULL;
         DPRINT("Could not connect to interrupt %d\n", Vector);
         return AE_ERROR;
+    }
+
+    /* An asserted SCI can run the DPC before IoConnectInterrupt returns. If
+     * HAL rejected that early unmask, retry now that the connection and its
+     * vector mapping are stable. */
+    if (InterlockedExchange(&AcpiSciMasked, 0))
+    {
+        if (!HalEnableSystemInterrupt(AcpiSciVector,
+                                      AcpiSciIrql,
+                                      LevelSensitive))
+        {
+            DPRINT1("ACPITRACE: failed final SCI enable for vector %lu\n",
+                    AcpiSciVector);
+            IoDisconnectInterrupt(AcpiInterrupt);
+            AcpiInterrupt = NULL;
+            AcpiInterruptHandlerRegistered = FALSE;
+            AcpiIrqHandler = NULL;
+            AcpiIrqContext = NULL;
+            return AE_ERROR;
+        }
+        DPRINT("ACPITRACE: final SCI enable retry succeeded\n");
     }
     return AE_OK;
 }
@@ -1058,9 +1483,8 @@ AcpiOsVprintf (
     const char              *Fmt,
     va_list                 Args)
 {
-#ifndef NDEBUG
+    /* Keep ACPICA bring-up diagnostics observable on the boot debugger. */
     vDbgPrintEx (-1, DPFLTR_ERROR_LEVEL, Fmt, Args);
-#endif
     return;
 }
 

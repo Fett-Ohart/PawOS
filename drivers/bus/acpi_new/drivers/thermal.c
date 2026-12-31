@@ -45,7 +45,7 @@
      UACPINT_THERMAL_WORK_ACTIVE | UACPINT_THERMAL_WORK_TEMPERATURE | UACPINT_THERMAL_WORK_COMPLETE)
 
 /* IOCTL_THERMAL_QUERY_INFORMATION output for the target release */
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+#if (UACPINT_NTDDI >= NTDDI_WIN10)
 typedef struct _UACPINT_THERMAL_QUERY
 {
     ULONG ThermalStamp;
@@ -63,7 +63,7 @@ typedef struct _UACPINT_THERMAL_QUERY
     ULONG OverThrottleThreshold;
 } UACPINT_THERMAL_QUERY, *PUACPINT_THERMAL_QUERY;
 C_ASSERT(sizeof(UACPINT_THERMAL_QUERY) == 88);
-#elif (NTDDI_VERSION >= NTDDI_WIN8)
+#elif (UACPINT_NTDDI >= NTDDI_WIN8)
 typedef struct _UACPINT_THERMAL_QUERY
 {
     ULONG ThermalStamp;
@@ -108,7 +108,7 @@ static WMIGUIDREGINFO UacpiNtThermalWmiGuids[] =
 static LONG UacpiNtThermalWmiStamp;
 static LONG UacpiNtThermalQuerySizeReported;
 
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+#if (UACPINT_NTDDI >= NTDDI_WIN10)
 /* Thermal extensions _DSM {14D399CD-7A27-4B18-8FB4-7CB7B9F4E500}, revision 0 */
 static const GUID UacpiNtThermalDsmUuid =
     { 0x14d399cd, 0x7a27, 0x4b18, { 0x8f, 0xb4, 0x7c, 0xb7, 0xb9, 0xf4, 0xe5, 0x00 } };
@@ -210,7 +210,7 @@ UacpiNtThermalResolveReference(
     return Node;
 }
 
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+#if (UACPINT_NTDDI >= NTDDI_WIN10)
 static
 BOOLEAN
 NTAPI
@@ -382,7 +382,7 @@ NTAPI
 UacpiNtThermalInit(
     _Inout_ PUACPINT_PDO Pdo)
 {
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+#if (UACPINT_NTDDI >= NTDDI_WIN10)
     uacpi_object *Result;
     uacpi_data_view View;
 
@@ -403,7 +403,7 @@ UacpiNtThermalInit(
     Pdo->Thermal.DtiArmed = FALSE;
 }
 
-#if (NTDDI_VERSION < NTDDI_WIN8)
+#if (UACPINT_NTDDI < NTDDI_WIN8)
 /* No ACPI to NT processor map exists, so any listed processor means all of them */
 static
 KAFFINITY
@@ -451,7 +451,7 @@ UacpiNtThermalReadTrips(
     Info->PassiveTripPoint = UacpiNtThermalEvalDefault(Node, "_PSV", 0);
     Info->CriticalTripPoint = UacpiNtThermalEvalDefault(Node, "_CRT", 0);
 
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+#if (UACPINT_NTDDI >= NTDDI_WIN10)
     /* Reported in milliseconds, _TSP is in tenths of a second */
     if (!UacpiNtThermalEvalInteger(Node, "_TFP", &Info->SamplingPeriod))
         Info->SamplingPeriod = UacpiNtThermalEvalDefault(Node, "_TSP", 0) * 100;
@@ -461,7 +461,7 @@ UacpiNtThermalReadTrips(
     Info->SamplingPeriod = UacpiNtThermalEvalDefault(Node, "_TSP", 0);
 #endif
 
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
     Info->S4TripPoint = UacpiNtThermalEvalDefault(Node, "_HOT", 0);
     Pdo->Thermal.TripDelta = UacpiNtThermalEvalDefault(Node, "_NTT", 0);
 #endif
@@ -469,9 +469,9 @@ UacpiNtThermalReadTrips(
     RtlZeroMemory(Info->ActiveTripPoint, sizeof(Info->ActiveTripPoint));
     Info->ActiveTripPointCount = UacpiNtThermalReadActiveTrips(Node, Info->ActiveTripPoint);
 
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+#if (UACPINT_NTDDI >= NTDDI_WIN10)
     UacpiNtThermalReadThrottleLimits(Pdo);
-#elif (NTDDI_VERSION < NTDDI_WIN8)
+#elif (UACPINT_NTDDI < NTDDI_WIN8)
     Info->Processors = UacpiNtThermalPassiveProcessors(Pdo);
 #endif
 
@@ -544,7 +544,7 @@ UacpiNtThermalRunActive(
     }
 }
 
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
 /* TRUE when a trip point lies between the last notify temperature and now */
 static
 BOOLEAN
@@ -562,7 +562,7 @@ UacpiNtThermalCrossedTrip(
     TripPoints[Count++] = Info->PassiveTripPoint;
     TripPoints[Count++] = Info->CriticalTripPoint;
     TripPoints[Count++] = Info->S4TripPoint;
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+#if (UACPINT_NTDDI >= NTDDI_WIN10)
     TripPoints[Count++] = Info->StandbyTripPoint;
 #endif
     for (Index = 0; Index < Info->ActiveTripPointCount; Index++)
@@ -636,7 +636,7 @@ UacpiNtThermalReadTemperature(
     if (UacpiNtThermalEvalInteger(Pdo->Node, "_TMP", &Temperature))
         Zone->Info.CurrentTemperature = Temperature;
 
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
     UacpiNtThermalCheckDti(Pdo);
 #endif
 }
@@ -663,13 +663,13 @@ UacpiNtThermalFillQuery(
     for (Index = 0; Index < RTL_NUMBER_OF(Query->ActiveTripPoint); Index++)
         Query->ActiveTripPoint[Index] = Info->ActiveTripPoint[Index];
 
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
     Query->S4TransitionTripPoint = Info->S4TripPoint;
 #else
     Query->Processors = Info->Processors;
 #endif
 
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+#if (UACPINT_NTDDI >= NTDDI_WIN10)
     Query->ThermalStandbyTripPoint = Info->StandbyTripPoint;
     Query->MinimumThrottle = Info->MinimumThrottle;
     Query->OverThrottleThreshold = Info->OverThrottleThreshold;
@@ -743,7 +743,7 @@ UacpiNtThermalCompleteIrps(
                 Information = sizeof(UACPINT_THERMAL_QUERY);
                 break;
 
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+#if (UACPINT_NTDDI >= NTDDI_WIN10)
             case IOCTL_UACPINT_THERMAL_DESCRIPTION:
                 UacpiNtThermalCopyDescription(Zone, Irp->AssociatedIrp.SystemBuffer);
                 Information = sizeof(UNICODE_STRING);
@@ -790,7 +790,7 @@ UacpiNtThermalWorker(
         FanLevel = Zone->FanLevel;
         KeReleaseSpinLock(&Zone->Lock, OldIrql);
 
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
         /* Any step other than the reading itself is followed by a fresh reading */
         if (Work & (UACPINT_THERMAL_WORK_INIT | UACPINT_THERMAL_WORK_TRIPS |
                     UACPINT_THERMAL_WORK_ACTIVE))
@@ -924,13 +924,13 @@ UacpiNtThermalRequestSizes(
 
         case IOCTL_THERMAL_SET_COOLING_POLICY:
         case IOCTL_RUN_ACTIVE_COOLING_METHOD:
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
         case IOCTL_THERMAL_SET_PASSIVE_LIMIT:
 #endif
             *InputSize = sizeof(UCHAR);
             return TRUE;
 
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+#if (UACPINT_NTDDI >= NTDDI_WIN10)
         case IOCTL_UACPINT_THERMAL_DESCRIPTION:
             *OutputSize = sizeof(UNICODE_STRING);
             return TRUE;
@@ -1019,7 +1019,7 @@ UacpiNtThermalDeviceControl(
             DPRINT("uACPI-NT: %s active cooling level %u\n", Pdo->Name, Zone->FanLevel);
             break;
 
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
         /* Only recorded, nothing drives a thermal cooling interface yet */
         case IOCTL_THERMAL_SET_PASSIVE_LIMIT:
             Zone->ThrottleLimit = *(PUCHAR)Buffer;

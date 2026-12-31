@@ -1,5 +1,6 @@
 #pragma once
 
+#if !(defined(BUILD_WOW6432) && defined(_M_IX86))
 static __inline PVOID
 SharedPtrToUser(PVOID Ptr)
 {
@@ -7,22 +8,42 @@ SharedPtrToUser(PVOID Ptr)
     ASSERT(gSharedInfo.ulSharedDelta != 0);
     return (PVOID)((ULONG_PTR)Ptr - gSharedInfo.ulSharedDelta);
 }
+#else
+static __inline UINT64
+SharedPtrToUser(UINT64 Ptr)
+{
+    ASSERT(Ptr != 0);
+    ASSERT(gSharedInfo.ulSharedDelta != 0);
+    return Ptr - gSharedInfo.ulSharedDelta;
+}
+#endif
 
 static __inline PVOID
+#if !(defined(BUILD_WOW6432) && defined(_M_IX86))
 DesktopPtrToUser(PVOID Ptr)
+#else
+DesktopPtrToUserImpl(PVOID Ptr)
+#define DesktopPtrToUser(Ptr) DesktopPtrToUserImpl((PVOID)(ULONG_PTR)Ptr)
+#endif
 {
     PCLIENTINFO pci;
     PDESKTOPINFO pdi;
     GetW32ThreadInfo();
     pci = GetWin32ClientInfo();
-    pdi = pci->pDeskInfo;
+    pdi = WOW64_CAST_TO_PTR(pci->pDeskInfo);
+
+    if (!Ptr || !pdi)
+    {
+        __debugbreak();
+        return NULL;
+    }
 
     ASSERT(Ptr != NULL);
     ASSERT(pdi != NULL);
     if ((ULONG_PTR)Ptr >= (ULONG_PTR)pdi->pvDesktopBase &&
         (ULONG_PTR)Ptr < (ULONG_PTR)pdi->pvDesktopLimit)
     {
-        return (PVOID)((ULONG_PTR)Ptr - pci->ulClientDelta);
+        return (PVOID)((ULONG_PTR)Ptr - (ULONG_PTR)pci->ulClientDelta);
     }
     else
     {
@@ -36,7 +57,7 @@ DesktopPtrToUser(PVOID Ptr)
 static __inline BOOL
 IsThreadHooked(PCLIENTINFO pci)
 {
-    return (pci->fsHooks|pci->pDeskInfo->fsHooks) != 0;
+    return (pci->fsHooks|((PDESKTOPINFO)WOW64_CAST_TO_PTR(pci->pDeskInfo))->fsHooks) != 0;
 }
 
 static __inline PDESKTOPINFO
@@ -47,7 +68,7 @@ GetThreadDesktopInfo(VOID)
 
     ti = GetW32ThreadInfo();
     if (ti != NULL)
-        di = GetWin32ClientInfo()->pDeskInfo;
+        di = WOW64_CAST_TO_PTR(GetWin32ClientInfo()->pDeskInfo);
 
     return di;
 }
@@ -84,6 +105,7 @@ static __inline BOOL STATIC_update_uistate(HWND hwnd, BOOL unicode)
 
 static __inline void LoadUserApiHook()
 {
+#if !(defined(BUILD_WOW6432) && defined(_M_IX86))
    if (!gfServerProcess &&
        !IsInsideUserApiHook() &&
        (gpsi->dwSRVIFlags & SRVINFO_APIHOOK) &&
@@ -91,6 +113,9 @@ static __inline void LoadUserApiHook()
    {
       NtUserCallNoParam(NOPARAM_ROUTINE_LOADUSERAPIHOOK);
    }
+#else
+    /* FIXME */
+#endif
 }
 
 #define UserHasDlgFrameStyle(Style, ExStyle)                                   \
@@ -109,7 +134,7 @@ static __inline void LoadUserApiHook()
 
 #define HOOKID_TO_FLAG(HookId) (1 << ((HookId) + 1))
 #define ISITHOOKED(HookId) (GetWin32ClientInfo()->fsHooks & HOOKID_TO_FLAG(HookId) ||\
-                           (GetWin32ClientInfo()->pDeskInfo && GetWin32ClientInfo()->pDeskInfo->fsHooks & HOOKID_TO_FLAG(HookId)))
+                           (GetWin32ClientInfo()->pDeskInfo && ((PDESKTOPINFO)WOW64_CAST_TO_PTR(GetWin32ClientInfo()->pDeskInfo))->fsHooks & HOOKID_TO_FLAG(HookId)))
 
 /* FIXME: WINE's winnt.h should already contain this macro */
 #ifndef ARRAY_SIZE

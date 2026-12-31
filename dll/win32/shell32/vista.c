@@ -216,3 +216,29 @@ cleanup:
 
     return result;
 }
+
+#include <shlobj.h>
+
+/*************************************************************************
+ * SHSetKnownFolderPath           [SHELL32.@]
+ */
+HRESULT WINAPI SHSetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags, HANDLE hToken, LPCWSTR pszPath)
+{
+    FIXME("(%p, 0x%lx, %p, %s): stub\n", rfid, dwFlags, hToken, debugstr_w(pszPath));
+    return E_NOTIMPL;
+}
+
+/*************************************************************************
+ * Shell_NotifyIconGetRect          [SHELL32.@]
+ *
+ * Returns the bounding rect on screen of a notify-area icon.
+ * ReactOS does not yet plumb identifier-keyed notify-icon lookup, so
+ * answer "not found" and let callers fall back to default placement.
+ */
+HRESULT WINAPI Shell_NotifyIconGetRect(const void *identifier, RECT *iconLocation)
+{
+    FIXME("(%p, %p): stub\n", identifier, iconLocation);
+    if (iconLocation)
+        SetRectEmpty(iconLocation);
+    return E_NOTIMPL;
+}

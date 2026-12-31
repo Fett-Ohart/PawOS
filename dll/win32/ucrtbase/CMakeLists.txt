@@ -14,6 +14,7 @@ add_compile_definitions(
 )
 
 add_library(ucrtbase SHARED
+    cxxguard.cpp
     printf.c
     stubs.c
     ucrtbase_stubs.c
@@ -27,6 +28,13 @@ endif()
 if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
     # Silence warnings in ucrtbase_stubs.c
     target_compile_options(ucrtbase PRIVATE -Wno-incompatible-library-redeclaration)
+    target_compile_options(ucrtbase PRIVATE
+        -fno-builtin-_lrotl
+        -fno-builtin-_lrotr
+        -fno-builtin-_rotl
+        -fno-builtin-_rotr
+        -fno-builtin-_rotl64
+        -fno-builtin-_rotr64)
 endif()
 
 set_entrypoint(ucrtbase __acrt_DllMain 12)
@@ -44,11 +52,17 @@ target_link_libraries(ucrtbase
 # Implicitly link to vcstartup
 target_link_libraries(libucrtbase INTERFACE vcstartup)
 
+# On x86, Clang emits calls to ceilf/floorf/sqrtf that ucrtbase.dll does not
+# export there - see sdk/lib/crt/ucrtex.cmake. Spelled as the same condition
+# rather than if(TARGET ucrtex) because dll/ is configured before sdk/lib/,
+# so the target does not exist yet here (link targets resolve at generate
+# time, so the forward reference is fine).
+if(ARCH STREQUAL "i386" AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND NOT MSVC)
+    target_link_libraries(libucrtbase INTERFACE ucrtex)
+endif()
+
 if(MSVC)
     target_link_libraries(ucrtbase runtmchk)
-else()
-    # For __cxa_guard_acquire / __cxa_guard_release
-    target_link_libraries(ucrtbase libsupc++)
 endif()
 
 add_importlibs(ucrtbase kernel32 ntdll)

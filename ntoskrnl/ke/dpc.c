@@ -14,6 +14,13 @@
 #define NDEBUG
 #include <debug.h>
 
+/* DebugDpcTime removed from KPRCB at Vista+ */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#define KiResetDebugDpcTime(Prcb) ((void)0)
+#else
+#define KiResetDebugDpcTime(Prcb) ((Prcb)->DebugDpcTime = 0)
+#endif
+
 /* GLOBALS *******************************************************************/
 
 ULONG KiMaximumDpcQueueDepth = 4;
@@ -21,6 +28,12 @@ ULONG KiMinimumDpcRate = 3;
 ULONG KiAdjustDpcThreshold = 20;
 ULONG KiIdealDpcRate = 20;
 BOOLEAN KeThreadDpcEnable;
+
+/* Diagnostic - last DPC routine fed to KiRetireDpcList / KiTimerExpiration */
+PVOID KiLastDpcDeferredRoutine = NULL;
+PVOID KiLastDpcDeferredContext = NULL;
+PVOID KiLastDpcSysArg1 = NULL;
+PVOID KiLastDpcSysArg2 = NULL;
 FAST_MUTEX KiGenericCallDpcMutex;
 KDPC KiTimerExpireDpc;
 ULONG KiTimeLimitIsrMicroseconds;
@@ -92,7 +105,9 @@ KiTimerExpiration(IN PKDPC Dpc,
     ULONG Period;
     DPC_QUEUE_ENTRY DpcEntry[MAX_TIMER_DPCS];
     PKSPIN_LOCK_QUEUE LockQueue;
+#if defined(CONFIG_SMP) || (DBG && (NTDDI_VERSION < NTDDI_LONGHORN))
     PKPRCB Prcb = KeGetCurrentPrcb();
+#endif
 
     /* Disable interrupts */
     _disable();
@@ -227,8 +242,14 @@ KiTimerExpiration(IN PKDPC Dpc,
                     {
 #if DBG
                         /* Clear DPC Time */
-                        Prcb->DebugDpcTime = 0;
+                        KiResetDebugDpcTime(Prcb);
 #endif
+
+                        /* Diagnostic: track which TimerDpc is being invoked */
+                        KiLastDpcDeferredRoutine = (PVOID)DpcEntry[i].Routine;
+                        KiLastDpcDeferredContext = DpcEntry[i].Context;
+                        KiLastDpcSysArg1 = UlongToPtr(SystemTime.LowPart);
+                        KiLastDpcSysArg2 = UlongToPtr(SystemTime.HighPart);
 
                         /* Call the DPC */
                         DpcEntry[i].Routine(DpcEntry[i].Dpc,
@@ -250,6 +271,20 @@ KiTimerExpiration(IN PKDPC Dpc,
                 /* Check if the timer list is empty */
                 if (NextEntry != ListHead)
                 {
+                    /* Diagnostic: capture state when assertion would fire */
+                    if (KiTimerTableListHead[Index].Time.QuadPart >
+                        Timer->DueTime.QuadPart)
+                    {
+                        DPRINT1("TIMER-ASSERT Index=%lu head.Time=%llx Timer=%p "
+                                "Timer->DueTime=%llx Flink=%p Blink=%p "
+                                "InterruptTime=%llx\n",
+                                Index,
+                                (ULONGLONG)KiTimerTableListHead[Index].Time.QuadPart,
+                                Timer,
+                                (ULONGLONG)Timer->DueTime.QuadPart,
+                                ListHead->Flink, ListHead->Blink,
+                                (ULONGLONG)InterruptTime.QuadPart);
+                    }
                     /* Sanity check */
                     ASSERT(KiTimerTableListHead[Index].Time.QuadPart <=
                            Timer->DueTime.QuadPart);
@@ -275,8 +310,14 @@ KiTimerExpiration(IN PKDPC Dpc,
                     {
 #if DBG
                         /* Clear DPC Time */
-                        Prcb->DebugDpcTime = 0;
+                        KiResetDebugDpcTime(Prcb);
 #endif
+
+                        /* Diagnostic: track which TimerDpc is being invoked */
+                        KiLastDpcDeferredRoutine = (PVOID)DpcEntry[i].Routine;
+                        KiLastDpcDeferredContext = DpcEntry[i].Context;
+                        KiLastDpcSysArg1 = UlongToPtr(SystemTime.LowPart);
+                        KiLastDpcSysArg2 = UlongToPtr(SystemTime.HighPart);
 
                         /* Call the DPC */
                         DpcEntry[i].Routine(DpcEntry[i].Dpc,
@@ -313,7 +354,7 @@ KiTimerExpiration(IN PKDPC Dpc,
         {
 #if DBG
             /* Clear DPC Time */
-            Prcb->DebugDpcTime = 0;
+            KiResetDebugDpcTime(Prcb);
 #endif
 
             /* Call the DPC */
@@ -346,7 +387,9 @@ KiTimerListExpire(IN PLIST_ENTRY ExpiredListHead,
     PKDPC TimerDpc;
     ULONG Period;
     DPC_QUEUE_ENTRY DpcEntry[MAX_TIMER_DPCS];
+#if defined(CONFIG_SMP) || (DBG && (NTDDI_VERSION < NTDDI_LONGHORN))
     PKPRCB Prcb = KeGetCurrentPrcb();
+#endif
 
     /* Query system */
     KeQuerySystemTime((PLARGE_INTEGER)&SystemTime);
@@ -449,7 +492,7 @@ KiTimerListExpire(IN PLIST_ENTRY ExpiredListHead,
         {
 #if DBG
             /* Clear DPC Time */
-            Prcb->DebugDpcTime = 0;
+            KiResetDebugDpcTime(Prcb);
 #endif
 
             /* Call the DPC */
@@ -571,7 +614,10 @@ FASTCALL
 KiRetireDpcList(IN PKPRCB Prcb)
 {
     PKDPC_DATA DpcData;
-    PLIST_ENTRY ListHead, DpcEntry;
+    PLIST_ENTRY DpcEntry;
+#if (NTDDI_VERSION < NTDDI_LONGHORN)
+    PLIST_ENTRY ListHead;
+#endif
     PKDPC Dpc;
     PKDEFERRED_ROUTINE DeferredRoutine;
     PVOID DeferredContext, SystemArgument1, SystemArgument2;
@@ -582,7 +628,9 @@ KiRetireDpcList(IN PKPRCB Prcb)
 
     /* Get data and list variables before starting anything else */
     DpcData = &Prcb->DpcData[DPC_NORMAL];
+#if (NTDDI_VERSION < NTDDI_LONGHORN)
     ListHead = &DpcData->DpcListHead;
+#endif
 
     /* Main outer loop */
     do
@@ -608,6 +656,30 @@ KiRetireDpcList(IN PKPRCB Prcb)
         {
             /* Lock the DPC data and get the DPC entry*/
             KeAcquireSpinLockAtDpcLevel(&DpcData->DpcLock);
+
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+            /* Vista+: KDPC_LIST uses SINGLE_LIST_ENTRY */
+            {
+                PSINGLE_LIST_ENTRY SListEntry = PopEntryList(&DpcData->DpcList.ListHead);
+                if (SListEntry)
+                {
+                    DpcEntry = (PLIST_ENTRY)SListEntry;
+                    Dpc = CONTAINING_RECORD(DpcEntry, KDPC, DpcListEntry);
+                    /* Clear LastEntry if list is now empty */
+                    if (!DpcData->DpcList.ListHead.Next)
+                        DpcData->DpcList.LastEntry = NULL;
+                }
+                else
+                {
+                    DpcEntry = NULL;
+                    Dpc = NULL;
+                }
+            }
+
+            /* Make sure we have an entry */
+            if (Dpc)
+            {
+#else
             DpcEntry = ListHead->Flink;
 
             /* Make sure we have an entry */
@@ -616,6 +688,7 @@ KiRetireDpcList(IN PKPRCB Prcb)
                 /* Remove the DPC from the list */
                 RemoveEntryList(DpcEntry);
                 Dpc = CONTAINING_RECORD(DpcEntry, KDPC, DpcListEntry);
+#endif
 
                 /* Clear its DPC data and save its parameters */
                 Dpc->DpcData = NULL;
@@ -629,7 +702,7 @@ KiRetireDpcList(IN PKPRCB Prcb)
 
 #if DBG
                 /* Clear DPC Time */
-                Prcb->DebugDpcTime = 0;
+                KiResetDebugDpcTime(Prcb);
 #endif
 
                 /* Release the lock */
@@ -637,6 +710,12 @@ KiRetireDpcList(IN PKPRCB Prcb)
 
                 /* Re-enable interrupts */
                 _enable();
+
+                /* Diagnostic: stash routine identity before invoking */
+                KiLastDpcDeferredRoutine = (PVOID)DeferredRoutine;
+                KiLastDpcDeferredContext = DeferredContext;
+                KiLastDpcSysArg1 = SystemArgument1;
+                KiLastDpcSysArg2 = SystemArgument2;
 
                 /* Call the DPC */
                 DeferredRoutine(Dpc,
@@ -760,9 +839,6 @@ KeInsertQueueDpc(IN PKDPC Dpc,
         Cpu = Prcb->Number;
     }
 
-    /* ROS Sanity Check */
-    ASSERT(Prcb == CurrentPrcb);
-
     /* Check if this is a threaded DPC and threaded DPCs are enabled */
     if ((Dpc->Type == ThreadedDpcObject) && (Prcb->ThreadDpcEnable))
     {
@@ -791,13 +867,29 @@ KeInsertQueueDpc(IN PKDPC Dpc,
         /* Check if this is a high importance DPC */
         if (Dpc->Importance == HighImportance)
         {
-            /* Pre-empty other DPCs */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+            /* Vista+: push to head of singly-linked list */
+            PushEntryList(&DpcData->DpcList.ListHead, (PSINGLE_LIST_ENTRY)&Dpc->DpcListEntry);
+            if (!DpcData->DpcList.LastEntry)
+                DpcData->DpcList.LastEntry = (PSINGLE_LIST_ENTRY)&Dpc->DpcListEntry;
+#else
             InsertHeadList(&DpcData->DpcListHead, &Dpc->DpcListEntry);
+#endif
         }
         else
         {
-            /* Add it at the end */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+            /* Vista+: append to tail of singly-linked list */
+            PSINGLE_LIST_ENTRY Entry = (PSINGLE_LIST_ENTRY)&Dpc->DpcListEntry;
+            Entry->Next = NULL;
+            if (DpcData->DpcList.LastEntry)
+                DpcData->DpcList.LastEntry->Next = Entry;
+            else
+                DpcData->DpcList.ListHead.Next = Entry;
+            DpcData->DpcList.LastEntry = Entry;
+#else
             InsertTailList(&DpcData->DpcListHead, &Dpc->DpcListEntry);
+#endif
         }
 
         /* Check if this is the DPC on the threaded list */
@@ -819,15 +911,16 @@ KeInsertQueueDpc(IN PKDPC Dpc,
                 if (Prcb != CurrentPrcb)
                 {
                     /*
-                     * Check if the DPC is of high importance or above the
-                     * maximum depth. If it is, then make sure that the CPU
-                     * isn't idle, or that it's sleeping.
+                     * Check if the DPC is of high or medium-high importance,
+                     * or above the maximum depth. If it is, interrupt the
+                     * other CPU, even an idle one: our idle loop halts instead
+                     * of polling the DPC queue, and would otherwise only see
+                     * the DPC on its next clock tick.
                      */
-                    if (((Dpc->Importance == HighImportance) ||
+                    if ((Dpc->Importance == HighImportance) ||
+                        (Dpc->Importance == MediumHighImportance) ||
                         (DpcData->DpcQueueDepth >=
-                         Prcb->MaximumDpcQueueDepth)) &&
-                        (!(AFFINITY_MASK(Cpu) & KiIdleSummary) ||
-                         (Prcb->Sleeping)))
+                         Prcb->MaximumDpcQueueDepth))
                     {
                         /* Set interrupt requested */
                         Prcb->DpcInterruptRequested = TRUE;
@@ -905,7 +998,22 @@ KeRemoveQueueDpc(IN PKDPC Dpc)
         {
             /* Remove the DPC */
             DpcData->DpcQueueDepth--;
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+            {
+                /* Vista+: singly-linked list removal - find previous entry */
+                PSINGLE_LIST_ENTRY Prev = &DpcData->DpcList.ListHead;
+                PSINGLE_LIST_ENTRY Cur = (PSINGLE_LIST_ENTRY)&Dpc->DpcListEntry;
+                while (Prev->Next && Prev->Next != Cur) Prev = Prev->Next;
+                if (Prev->Next == Cur)
+                {
+                    Prev->Next = Cur->Next;
+                    if (DpcData->DpcList.LastEntry == Cur)
+                        DpcData->DpcList.LastEntry = (Prev == &DpcData->DpcList.ListHead && !Prev->Next) ? NULL : Prev;
+                }
+            }
+#else
             RemoveEntryList(&Dpc->DpcListEntry);
+#endif
             Dpc->DpcData = NULL;
             Removed = TRUE;
         }
@@ -931,7 +1039,7 @@ KeFlushQueuedDpcs(VOID)
 {
     PKTHREAD Thread = KeGetCurrentThread();
     BOOLEAN WasSystemAffinity = Thread->SystemAffinityActive;
-    KAFFINITY PreviousAffinity = Thread->Affinity;
+    KAFFINITY PreviousAffinity = Thread->Affinity.Mask;
     BOOLEAN IsMoved = FALSE;
     ULONG ProcessorIndex;
     PKPRCB TargetPrcb;
@@ -944,9 +1052,15 @@ KeFlushQueuedDpcs(VOID)
         /* Get the target processor's PRCB */
         TargetPrcb = KiProcessorBlock[ProcessorIndex];
 
-        /* Check if there are DPCs on either queues */
+        /*
+         * Check if there are DPCs on either queues, or if the processor is
+         * running some: they are not in a queue anymore, and the DPC of an
+         * expired timer never was in one, but the caller may be about to free
+         * what they use.
+         */
         if ((TargetPrcb->DpcData[DPC_NORMAL].DpcQueueDepth > 0) ||
-            (TargetPrcb->DpcData[DPC_THREADED].DpcQueueDepth > 0))
+            (TargetPrcb->DpcData[DPC_THREADED].DpcQueueDepth > 0) ||
+            *(volatile BOOLEAN *)&TargetPrcb->DpcRoutineActive)
         {
             /* Check if this is the current processor */
             if (TargetPrcb == KeGetCurrentPrcb())
@@ -981,8 +1095,24 @@ BOOLEAN
 NTAPI
 KeIsExecutingDpc(VOID)
 {
-    /* Return if the Dpc Routine is active */
-    return KeGetCurrentPrcb()->DpcRoutineActive;
+    /* Return if the Dpc Routine is active. Read the flag in one access to
+     * the processor's own PCR: the caller can be at PASSIVE_LEVEL, and a
+     * thread that is preempted between taking its PRCB and reading the flag
+     * can resume on another processor, and then read the flag of a
+     * processor that is running DPCs. */
+#if defined(_M_AMD64)
+    return __readgsbyte(FIELD_OFFSET(KIPCR, Prcb.DpcRoutineActive));
+#elif defined(_M_IX86)
+    return __readfsbyte(FIELD_OFFSET(KIPCR, PrcbData.DpcRoutineActive));
+#else
+    BOOLEAN Active;
+    KIRQL OldIrql;
+
+    KeRaiseIrql(HIGH_LEVEL, &OldIrql);
+    Active = KeGetCurrentPrcb()->DpcRoutineActive;
+    KeLowerIrql(OldIrql);
+    return Active;
+#endif
 }
 
 /*
@@ -1009,6 +1139,26 @@ KeSetTargetProcessorDpc(IN PKDPC Dpc,
     /* Set a target CPU */
     ASSERT_DPC(Dpc);
     Dpc->Number = Number + MAXIMUM_PROCESSORS;
+}
+
+/*
+ * @implemented
+ */
+NTSTATUS
+NTAPI
+KeSetTargetProcessorDpcEx(
+    _Inout_ PKDPC Dpc,
+    _In_ PPROCESSOR_NUMBER ProcNumber)
+{
+    /* ReactOS only supports processor group 0 */
+    if ((ProcNumber->Group != 0) ||
+        (ProcNumber->Number >= KeQueryMaximumProcessorCount()))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    KeSetTargetProcessorDpc(Dpc, (CCHAR)ProcNumber->Number);
+    return STATUS_SUCCESS;
 }
 
 /*

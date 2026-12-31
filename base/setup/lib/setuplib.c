@@ -327,6 +327,21 @@ CheckUnattendedSetup(
             pSetupData->FsType = IntValue;
     }
 
+    /*
+     * Search for 'Upgrade' (optional): when set to "yes", request an in-place
+     * update of an existing installation instead of a fresh install (mirrors
+     * the interactive upgrade/repair path). Defaults to FALSE (fresh install).
+     */
+    if (SpInfFindFirstLine(UnattendInf, L"Unattend", L"Upgrade", &Context))
+    {
+        if (INF_GetData(&Context, NULL, &Value))
+        {
+            if (_wcsicmp(Value, L"yes") == 0)
+                pSetupData->RepairUpdate = TRUE;
+            INF_FreeData(Value);
+        }
+    }
+
 Quit:
     SpInfCloseInfFile(UnattendInf);
     return IsUnattendedSetup;
@@ -804,6 +819,8 @@ LoadSetupInf(
 BOOLEAN
 NTAPI
 InitSystemPartition(
+    _In_ ARCHITECTURE_TYPE ArchType,
+    _In_ BOOLEAN RepairUpdate,
     /**/_In_ PPARTLIST PartitionList,       /* HACK HACK! */
     /**/_In_ PPARTENTRY InstallPartition,   /* HACK HACK! */
     /**/_Out_ PPARTENTRY* pSystemPartition, /* HACK HACK! */
@@ -814,10 +831,27 @@ InitSystemPartition(
     PPARTENTRY SystemPartition;
     PPARTENTRY OldActivePart;
 
+    /* An update already selected and validated InstallPartition.  It does not
+     * create or alter a system partition (bootloader installation is skipped
+     * later), so do not let setup-media ordering make recovery fail while
+     * trying to rediscover one here. */
+    if (RepairUpdate)
+    {
+        *pSystemPartition = InstallPartition;
+        return TRUE;
+    }
+
     /*
      * If we install on a fixed disk, try to find a supported system
      * partition on the system. Otherwise if we install on a removable disk
      * use the install partition as the system partition.
+     *
+     * On UEFI platforms the legacy notion of an "active" BIOS system
+     * partition does not apply: the firmware boots an EFI application from a
+     * FAT EFI System Partition. FreeLoader's UEFI loader (uefildr.efi) and its
+     * configuration are placed directly on the (FAT) installation partition,
+     * which the firmware can read, so use that partition as the system
+     * partition -- exactly as is already done for removable media below.
      */
     if (IsEfiFirmware())
     {
@@ -852,7 +886,7 @@ InitSystemPartition(
                 return FALSE;
         }
     }
-    else // if (InstallPartition->DiskEntry->MediaType == RemovableMedia)
+    else // RemovableMedia, or any UEFI install (the installation partition is the ESP)
     {
         SystemPartition = InstallPartition;
         /* Don't specify any old active partition hint */
@@ -1074,6 +1108,24 @@ InitDestinationPaths(
 #endif
             DPRINT1("Fixed disk found by BIOS, using MULTI ARC path '%S'\n", PathBuffer);
         }
+        else if (pSetupData->ArchType == ARCH_Efi)
+        {
+            /*
+             * On UEFI there is no BIOS INT13 disk table, so BiosFound is never
+             * set. The UEFI FreeLoader enumerates the firmware block devices and
+             * names each fixed disk 'multi(0)disk(0)rdisk(N)' (N being the
+             * 0-based fixed-disk index, see uefidisk.c!GetHarddiskInformation),
+             * and never registers any 'scsi(...)' ARC name. Emitting a SCSI ARC
+             * path here would make freeldr.ini unresolvable at boot and the
+             * loader would fail to read the kernel and the registry hives. Use
+             * the MULTI form matching the loader's own naming instead.
+             */
+            Status = RtlStringCchPrintfW(PathBuffer, ARRAYSIZE(PathBuffer),
+                             L"multi(0)disk(0)rdisk(%lu)partition(%lu)\\",
+                             DiskEntry->DiskNumber,
+                             PartEntry->OnDiskPartitionNumber);
+            DPRINT1("UEFI fixed disk, using MULTI ARC path '%S'\n", PathBuffer);
+        }
         else
         {
             Status = RtlStringCchPrintfW(PathBuffer, ARRAYSIZE(PathBuffer),
@@ -1240,12 +1292,16 @@ InitializeSetup(
     DPRINT1("SourceRootDir (2): '%wZ'\n", &pSetupData->SourceRootDir);
 
     /* Retrieve the target machine architecture type */
-    // FIXME: This should be determined at runtime!!
     // FIXME: Allow for (pre-)installing on an architecture
     //        different from the current one?
 #if defined(SARCH_XBOX)
     pSetupData->ArchType = ARCH_Xbox;
 // #elif defined(SARCH_PC98)
+#elif defined(_M_ARM64) || defined(_M_ARM)
+    /* ARM/ARM64 ReactOS is booted exclusively by UEFI firmware: there is no
+     * legacy-BIOS boot path on these platforms, so the firmware type is known
+     * at compile time and need not be probed at runtime. */
+    pSetupData->ArchType = ARCH_Efi;
 #else // TODO: Arc
     pSetupData->ArchType = (IsEfiFirmware() ? ARCH_Efi : IsNEC_98 ? ARCH_NEC98x86 : ARCH_PcAT);
 #endif

@@ -417,12 +417,19 @@ FormatDlgProcWorker(
 
             if (SetupData.bUnattend)
             {
-                /* In unattended mode, preselect the file system */
+                /* In unattended mode, preselect the file system. Same encoding
+                 * as the 'FsType' key in unattend.inf and the usetup TUI path:
+                 * 1 == BtrFS, 2 == NTFS, anything else (incl. 0) == FAT. */
                 switch (SetupData.USetupData.FsType)
                 {
                     /* 0 is for FAT */
                     case 0:
                         DefaultFs = L"FAT";
+                        break;
+
+                    /* 2 is for NTFS */
+                    case 2:
+                        DefaultFs = L"NTFS";
                         break;
 
                     /* 1 is for BtrFS, which is also the default */
@@ -1392,10 +1399,34 @@ DrawPartitionList(
         PrintDiskData(hWndList, NULL, DiskEntry);
     }
 
-    /* Select the first usable partition/empty space */
+    /* Suggest the largest empty space: nothing that exists is lost there.
+     * Otherwise select the first usable partition. */
     {
-    HTLITEM hItem;
-    if (!FindPartitionItem(hWndList, NULL, &hItem))
+    HTLITEM hItem = NULL;
+    PPARTENTRY Largest = NULL;
+
+    for (Entry = List->DiskListHead.Flink;
+         Entry != &List->DiskListHead;
+         Entry = Entry->Flink)
+    {
+        PDISKENTRY DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
+        PLIST_ENTRY PartLink;
+
+        for (PartLink = DiskEntry->PrimaryPartListHead.Flink;
+             PartLink != &DiskEntry->PrimaryPartListHead;
+             PartLink = PartLink->Flink)
+        {
+            PPARTENTRY PartEntry = CONTAINING_RECORD(PartLink, PARTENTRY, ListEntry);
+
+            if (!PartEntry->IsPartitioned && GetPartEntrySizeInBytes(PartEntry) >= 2048ULL * MB &&
+                (!Largest || GetPartEntrySizeInBytes(PartEntry) > GetPartEntrySizeInBytes(Largest)))
+            {
+                Largest = PartEntry;
+            }
+        }
+    }
+    if ((!Largest || !FindPartitionItem(hWndList, Largest, &hItem) || !hItem) &&
+        !FindPartitionItem(hWndList, NULL, &hItem))
         hItem = (HTLITEM)1; // If none, select the first item, whatever it is.
     TreeList_SelectItem(hWndList, hItem);
     }
@@ -1769,8 +1800,11 @@ SelectInstallPartition(
 
         /* In unattended setup, try auto-formatting if required,
          * otherwise show the dialog to ask the user what to do */
-        if (pSetupData->bUnattend && pSetupData->USetupData.FormatPartition)
+        if ((pSetupData->bUnattend && pSetupData->USetupData.FormatPartition) ||
+            pSetupData->BesideState == BesideChosen)
+        {
             PartCreateCtx.AutoFormat = TRUE;
+        }
 
         /* Show the formatting dialog. In unattended setup, auto-format with
          * "default" filesystem, or popup the dialog asking the user what to do. */
@@ -2285,6 +2319,36 @@ DisableWizNext:
                     /* Keep the "Next" button disabled. It will be enabled
                      * only when the user selects a valid partition. */
                     PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK);
+
+                    /* Going back from the summary to "Install next to the other system":
+                     * give the empty space back, and go on to that page */
+                    if (pSetupData->BesideState == BesideDone)
+                    {
+                        HTLITEM hItem;
+                        PPARTITEM PartItem;
+
+                        pSetupData->BesideState = BesideNotChosen;
+                        hList = GetDlgItem(hwndDlg, IDC_PARTITION);
+                        PartItem = FindPartitionItem(hList, InstallPartition, &hItem);
+                        if (PartItem && InstallPartition->New)
+                            DoDeletePartition(hList, pSetupData->PartitionList, &hItem, PartItem);
+                        InstallPartition = NULL;
+                        SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, -1);
+                        return TRUE;
+                    }
+
+                    /* That was chosen: use the empty space, there is nothing to ask here.
+                     * If it doesn't work out, the user sees this page. */
+                    if (pSetupData->BesideState == BesideChosen)
+                    {
+                        BOOLEAN Success = SelectInstallPartition(pSetupData, hwndDlg, pSetupData->BesideSpace);
+                        pSetupData->BesideState = Success ? BesideDone : BesideNotChosen;
+                        if (Success)
+                        {
+                            SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, -1);
+                            return TRUE;
+                        }
+                    }
 
                     /* In unattended mode, switch directly to the next page.
                      * TODO: *UNLESS* there are inconsistencies in the data,

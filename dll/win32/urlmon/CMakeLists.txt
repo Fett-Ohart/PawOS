@@ -1,4 +1,9 @@
 
+# urlmon is Wine code and uses the conforming swprintf(buf, count, fmt, ...).
+# _CRT_NON_CONFORMING_SWPRINTFS would bind those calls to msvcrt's two-argument
+# _swprintf, making the count argument land in the format-string slot.
+remove_definitions(-D_CRT_NON_CONFORMING_SWPRINTFS)
+
 add_definitions(
     -D_URLMON_
     -DENTRY_PREFIX=URLMON_
@@ -49,6 +54,13 @@ add_library(urlmon MODULE
 
 set_module_type(urlmon win32dll)
 add_idl_reg_scripts(urlmon registry urlmon_urlmon.idl)
+# PROXY_CLSID_IS contains commas in braces which CMake/ninja can mangle.
+# Use a forced-include to define it via a header file instead.
+if(MSVC)
+    target_compile_options(urlmon PRIVATE /FI${CMAKE_CURRENT_SOURCE_DIR}/proxy_clsid.h)
+else()
+    target_compile_options(urlmon PRIVATE "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/proxy_clsid.h")
+endif()
 target_link_libraries(urlmon msvcrtex uuid wine oldnames)
 add_delay_importlibs(urlmon advpack)
 add_importlibs(urlmon rpcrt4 propsys ole32 oleaut32 shlwapi shell32 wininet normaliz user32 advapi32 kernel32_vista msvcrt kernel32 ntdll)

@@ -102,8 +102,14 @@ AllocateAndInitLPB(
     Extension = &WinLdrSystemBlock->Extension;
     LoaderBlock->Extension = Extension;
     Extension->Size = sizeof(LOADER_PARAMETER_EXTENSION);
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    /* Win7+ moved version info to the LOADER_PARAMETER_BLOCK itself */
+    LoaderBlock->OsMajorVersion = (VersionToBoot & 0xFF00) >> 8;
+    LoaderBlock->OsMinorVersion = (VersionToBoot & 0xFF);
+#else
     Extension->MajorVersion = (VersionToBoot & 0xFF00) >> 8;
     Extension->MinorVersion = (VersionToBoot & 0xFF);
+#endif
 
 #ifdef UEFIBOOT
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
@@ -172,6 +178,7 @@ WinLdrInitializePhase1(
 // SetupBlock->ArcSetupDeviceName must be the path to the setup **SOURCE**,
 // and not the setup boot path. Indeed they may differ!!
 //
+#if (NTDDI_VERSION < NTDDI_WIN7)
     if (LoaderBlock->SetupLdrBlock)
     {
         PSETUP_LOADER_BLOCK SetupBlock = LoaderBlock->SetupLdrBlock;
@@ -183,6 +190,9 @@ WinLdrInitializePhase1(
         /* Convert the setup block pointer */
         LoaderBlock->SetupLdrBlock = PaToVa(LoaderBlock->SetupLdrBlock);
     }
+#else
+    /* TODO: Win7+ removed SetupLdrBlock from LOADER_PARAMETER_BLOCK */
+#endif
 
     /* Fill the firmware system loader / "HAL" partition ARC device path */
     LoaderBlock->ArcHalDeviceName = WinLdrSystemBlock->ArcHalDeviceName;
@@ -268,7 +278,10 @@ WinLdrInitializePhase1(
 
     if (OperatingSystemVersion >= _WIN32_WINNT_VISTA)
     {
+#if (OSVER(NTDDI_VERSION) == NTDDI_LONGHORN)
+        /* Vista-only flag: not present at Win7+ */
         Extension->BootViaWinload = 1;
+#endif
         Extension->LoaderPerformanceData = PaToVa(&WinLdrSystemBlock->LoaderPerformanceData);
 
         InitializeListHead(&Extension->BootApplicationPersistentData);
@@ -434,10 +447,25 @@ WinLdrLoadBootDrivers(PLOADER_PARAMETER_BLOCK LoaderBlock,
         }
         else
         {
-            /* Loading failed: cry loudly */
-            ERR("Cannot load boot driver '%wZ'!\n", &BootDriver->FilePath);
-            UiMessageBox("Cannot load boot driver '%wZ'!", &BootDriver->FilePath);
-            ret = FALSE;
+            /*
+             * Loading failed. How loudly we complain depends on the driver's
+             * ErrorControl, just like the NT kernel loader: a driver marked
+             * SERVICE_ERROR_IGNORE or _NORMAL is optional, so we log the
+             * failure and keep booting without bothering the user; only a
+             * SEVERE/CRITICAL driver is important enough to interrupt with a
+             * message box. This prevents a stale or wrong-architecture
+             * boot-start registration (e.g. an SD/eMMC bus driver that only
+             * applies to another platform) from wedging every boot behind a
+             * modal dialog.
+             */
+            ERR("Cannot load boot driver '%wZ' (ErrorControl %lu)!\n",
+                &BootDriver->FilePath, DriverNode->ErrorControl);
+
+            if (DriverNode->ErrorControl >= SERVICE_ERROR_SEVERE)
+            {
+                UiMessageBox("Cannot load boot driver '%wZ'!", &BootDriver->FilePath);
+                ret = FALSE;
+            }
 
             /* Remove it from the list and try to continue */
             RemoveEntryList(&BootDriver->Link);
@@ -518,8 +546,12 @@ WinLdrDetectVersion(VOID)
     }
     RegCloseKey(hKey);
 
-    /* We may here want to read the value of ProductVersion */
-    return _WIN32_WINNT_WS03;
+    /* TODO: read CurrentControlSet\Control\Windows\CSDVersion or the
+     * ProductVersion under the installed Software hive. Until that lands,
+     * fall back to the version this freeldr was built to load - the same
+     * build emits both freeldr and ntoskrnl, so the build-time target is
+     * a sound default. */
+    return FRLDR_TARGET_NT_VERSION;
 }
 
 static
@@ -810,8 +842,11 @@ LoadWindowsCore(IN USHORT OperatingSystemVersion,
     }
 
     /* Check the (NO)EXECUTE options */
-    if ((OperatingSystemVersion > _WIN32_WINNT_WIN2K) &&
-        !LoaderBlock->SetupLdrBlock)
+    if ((OperatingSystemVersion > _WIN32_WINNT_WIN2K)
+#if (NTDDI_VERSION < NTDDI_WIN7)
+        && !LoaderBlock->SetupLdrBlock
+#endif
+        )
     {
         /* Disable NX by default on x86, otherwise enable it */
 #ifdef _M_IX86
@@ -863,6 +898,18 @@ LoadWindowsCore(IN USHORT OperatingSystemVersion,
 #ifdef _M_IX86
     /* DETECTHAL takes precedence over HAL= and KERNEL= */
     DetectHal = (NtLdrGetOption(BootOptions, "DETECTHAL") != NULL);
+#endif
+#ifdef _M_AMD64
+    /* On amd64 the MP HAL/kernel pair handles UP transparently
+     * (HalStartNextProcessor caps itself at HalpApicInfoTable.ProcessorCount,
+     * so on a 1-CPU system no AP startup is attempted). Default to the MP
+     * binaries so that -smp >=2 actually brings the secondary CPUs online.
+     * The pair must match: pairing halmp.dll with ntoskrnl.exe (or hal.dll
+     * with ntkrnlmp.exe) hits the Prcb->BuildType vs HalpBuildType check at
+     * hal/halx86/generic/halinit.c:122 and bugchecks 0x79 (2, ...). The
+     * explicit /HAL= and /KERNEL= options below still override this. */
+    RtlStringCbCopyA(HalFileName, sizeof(HalFileName), "halmp.dll");
+    RtlStringCbCopyA(KernelFileName, sizeof(KernelFileName), "ntkrnlmp.exe");
 #endif
 
     Option = NtLdrGetOptionEx(BootOptions, "HAL=", &OptionLength);
@@ -1250,7 +1297,7 @@ LoadAndBootWindows(
     if (_stricmp(ArgValue, "Windows") == 0 ||
         _stricmp(ArgValue, "Windows2003") == 0)
     {
-        OperatingSystemVersion = _WIN32_WINNT_WS03;
+        OperatingSystemVersion = _WIN32_WINNT;
     }
     else if (_stricmp(ArgValue, "WindowsNT40") == 0)
     {
@@ -1394,8 +1441,14 @@ LoadAndBootWindows(
     /* Fixup the version number using data from the registry */
     if (OperatingSystemVersion == 0)
         OperatingSystemVersion = WinLdrDetectVersion();
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    /* Win7+ stores version in the LOADER_PARAMETER_BLOCK itself */
+    LoaderBlock->OsMajorVersion = (OperatingSystemVersion & 0xFF00) >> 8;
+    LoaderBlock->OsMinorVersion = (OperatingSystemVersion & 0xFF);
+#else
     LoaderBlock->Extension->MajorVersion = (OperatingSystemVersion & 0xFF00) >> 8;
     LoaderBlock->Extension->MinorVersion = (OperatingSystemVersion & 0xFF);
+#endif
 
     /* Load NLS data, OEM font, and prepare boot drivers list */
     Success = WinLdrScanSystemHive(LoaderBlock, BootPath);
@@ -1518,10 +1571,33 @@ LoadAndBootWindowsCommon(
             DebugPort = "COM"; DebugPortLength = 3;
         }
 
-        /* It is booting in debug mode, show the banner */
-        TuiPrintf("You need to connect a debugger on port %.*s\n"
-                  "For more information, visit https://reactos.org/wiki/Debugging.\n",
-                  DebugPortLength, DebugPort);
+        /* It is booting in debug mode, show the appropriate banner. */
+        if ((DebugPortLength == 4 ||
+             (DebugPortLength > 4 && DebugPort[4] == ':')) &&
+            _strnicmp(DebugPort, "FILE", 4) == 0)
+        {
+            if (DebugPortLength > 5)
+            {
+                TuiPrintf("Kernel debug output will be written to %.*s\n",
+                          DebugPortLength - 5, DebugPort + 5);
+            }
+            else
+            {
+                TuiPrintf("Kernel debug output will be written to "
+                          "\\SystemRoot\\debug.log\n");
+            }
+        }
+        else if (DebugPortLength == 6 &&
+                 _strnicmp(DebugPort, "SCREEN", 6) == 0)
+        {
+            TuiPrintf("Kernel debug output will be displayed on screen.\n");
+        }
+        else
+        {
+            TuiPrintf("You need to connect a debugger on port %.*s\n"
+                      "For more information, visit https://reactos.org/wiki/Debugging.\n",
+                      DebugPortLength, DebugPort);
+        }
     }
 
     /* Debugging... */
@@ -1536,8 +1612,10 @@ LoadAndBootWindowsCommon(
     /* Set processor context */
     WinLdrSetProcessorContext(OperatingSystemVersion);
 
+#if (NTDDI_VERSION < NTDDI_WIN8)
     /* Save final value of LoaderPagesSpanned */
     LoaderBlock->Extension->LoaderPagesSpanned = MmGetLoaderPagesSpanned();
+#endif
 
     TRACE("Hello from paged mode, KiSystemStartup %p, LoaderBlockVA %p!\n",
           KiSystemStartup, LoaderBlockVA);

@@ -642,7 +642,7 @@ LRESULT co_UserFreeWindow(PWND Window,
 
    UserClipboardFreeWindow(Window);
 
-   DestroyTimersForWindow(ThreadData, Window);
+   DestroyTimersForWindow(Window);
 
    /* Unregister hot keys */
    UnregisterWindowHotKeys(Window);
@@ -2708,8 +2708,13 @@ NtUserCreateWindowEx(
 
     if ( (dwStyle & (WS_POPUP|WS_CHILD)) != WS_CHILD)
     {
+        BOOL bValidMenu;
+
         /* check hMenu is valid handle */
-        if (hMenu && !UserGetMenuObject(hMenu))
+        UserEnterShared();
+        bValidMenu = !hMenu || UserGetMenuObject(hMenu);
+        UserLeave();
+        if (!bValidMenu)
         {
             ERR("NtUserCreateWindowEx: Got an invalid menu handle!\n");
             EngSetLastError(ERROR_INVALID_MENU_HANDLE);
@@ -2923,12 +2928,7 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
       IntSendParentNotify(Window, WM_DESTROY);
    }
 
-   if (!Window->spwndOwner && !IntGetParent(Window))
-   {
-      co_IntShellHookNotify(HSHELL_WINDOWDESTROYED, (WPARAM) hWnd, 0);
-   }
-
-   /* Hide the window */
+   /* Hide the window; hiding reports HSHELL_WINDOWDESTROYED to the shell */
    if (Window->style & WS_VISIBLE)
    {
       if (Window->style & WS_CHILD)

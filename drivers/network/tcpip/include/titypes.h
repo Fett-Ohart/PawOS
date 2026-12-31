@@ -123,6 +123,8 @@ typedef struct _ADDRESS_FILE {
     UINT DF;                              /* Don't fragment */
     UINT BCast;                           /* Receive broadcast packets */
     UINT HeaderIncl;                      /* Include header in RawIP packets */
+    UINT UnicastIfIndex;                  /* Interface index to send from (IP_UNICAST_IF),
+                                             host byte order, 0 means unset */
     DATAGRAM_COMPLETION_ROUTINE Complete; /* Completion routine for delete request */
     PVOID Context;                        /* Delete request context */
     DATAGRAM_SEND_ROUTINE Send;           /* Routine to send a datagram */
@@ -234,6 +236,23 @@ typedef struct _TDI_BUCKET {
     ULONG Information;
 } TDI_BUCKET, *PTDI_BUCKET;
 
+struct tcp_pcb;
+
+#define PENDING_ACCEPT_PCB_TAG 'aPCT'
+
+/* A connection whose handshake lwIP completed while no TDI listen request
+ * was queued on the listener. It is held on the listener's PendingAcceptPcbs
+ * queue (bounded by ListenBacklog) until the next TDI_LISTEN arrives, instead
+ * of being reset. Allocated from NonPagedPool; the PCB may only be touched
+ * from the lwIP tcpip-thread context. Each entry holds a reference on the
+ * listener. */
+typedef struct _PENDING_ACCEPT_PCB {
+    LIST_ENTRY Entry;
+    struct tcp_pcb *NewPcb;
+    struct _CONNECTION_ENDPOINT *Listener;
+    BOOLEAN Dead;
+} PENDING_ACCEPT_PCB, *PPENDING_ACCEPT_PCB;
+
 /* Transport connection context structure A.K.A. Transmission Control Block
    (TCB) in TCP terminology. The FileObject->FsContext2 field holds a pointer
    to this structure */
@@ -253,7 +272,20 @@ typedef struct _CONNECTION_ENDPOINT {
     LIST_ENTRY SendRequest;    /* Queued send requests */
     LIST_ENTRY ShutdownRequest;/* Queued shutdown requests */
 
+    /* Listener state: established connections waiting for a TDI listen
+     * request (see PENDING_ACCEPT_PCB), bounded by ListenBacklog */
+    LIST_ENTRY PendingAcceptPcbs;
+    ULONG PendingAcceptCount;
+    ULONG ListenBacklog;
+
     LIST_ENTRY PacketQueue;    /* Queued received packets waiting to be processed */
+
+    /* Receive window credit owed to lwIP for data the client has already
+     * consumed. tcp_recved() may only be called in the tcpip-thread context,
+     * while the data is consumed in the caller's context, so the byte count is
+     * accumulated here and applied later (see LibTCPAccountRecvCredit). */
+    LONG PendingRecvCredit;
+    PVOID RecvCreditMsg;       /* Pre-allocated tcpip callback message */
 
     /* Disconnect Timer */
     KTIMER DisconnectTimer;
@@ -298,9 +330,18 @@ typedef struct _TRANSPORT_CONTEXT {
 
 typedef struct _TI_QUERY_CONTEXT {
     PIRP Irp;
-    PMDL InputMdl;
-    PMDL OutputMdl;
+    PMDL InputMdl;     /* legacy NDIS_BUFFER expected by InfoTdiQuery* */
+    PMDL OutputMdl;    /* legacy NDIS_BUFFER expected by Info* helpers */
     TCP_REQUEST_QUERY_INFORMATION_EX QueryInfo;
+    /* dev-nt6-1: kernel-pool copies of the user buffers. ReactOS's
+     * MmProbeAndLockPages raises STATUS_ACCESS_VIOLATION on valid user
+     * stack pointers, so we copy in/out via SEH and pass MDLs that map
+     * the kernel-pool copies through to InfoTdi*. */
+    PVOID UserInputBuffer;       /* original user-mode input ptr */
+    PVOID UserOutputBuffer;      /* original user-mode output ptr (or NULL) */
+    ULONG UserOutputLength;      /* original user-mode output length */
+    PVOID KernelInputBuffer;     /* kernel-pool copy of input */
+    PVOID KernelOutputBuffer;    /* kernel-pool buffer for output */
 } TI_QUERY_CONTEXT, *PTI_QUERY_CONTEXT;
 
 /* EOF */

@@ -19,6 +19,7 @@ UNICODE_STRING NoDefaultCurrentDirectoryInExePath = RTL_CONSTANT_STRING(L"NoDefa
 
 UNICODE_STRING BaseWindowsSystemDirectory, BaseWindowsDirectory;
 UNICODE_STRING BaseDefaultPathAppend, BaseDefaultPath, BaseDllDirectory;
+static ULONG BaseDefaultDllDirectories;
 
 PVOID gpTermsrvGetWindowsDirectoryA;
 PVOID gpTermsrvGetWindowsDirectoryW;
@@ -849,6 +850,86 @@ BasepIsCurDirAllowedForPlainExeNames(VOID)
 }
 
 /* PUBLIC FUNCTIONS ***********************************************************/
+
+/*
+ * @implemented
+ */
+DLL_DIRECTORY_COOKIE
+WINAPI
+AddDllDirectory(IN PCWSTR NewDirectory)
+{
+    PUNICODE_STRING Cookie;
+
+    if (!NewDirectory || !*NewDirectory)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    if (RtlDetermineDosPathNameType_U(NewDirectory) == RtlPathTypeRelative)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    Cookie = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(*Cookie));
+    if (!Cookie)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+
+    if (!RtlCreateUnicodeString(Cookie, NewDirectory))
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Cookie);
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+
+    return Cookie;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+RemoveDllDirectory(IN DLL_DIRECTORY_COOKIE Cookie)
+{
+    PUNICODE_STRING Directory = Cookie;
+
+    if (!Directory)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    RtlFreeUnicodeString(Directory);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Directory);
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+SetDefaultDllDirectories(IN DWORD DirectoryFlags)
+{
+    const DWORD ValidFlags = LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+                             LOAD_LIBRARY_SEARCH_USER_DIRS |
+                             LOAD_LIBRARY_SEARCH_SYSTEM32 |
+                             LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+
+    if (!DirectoryFlags || (DirectoryFlags & ~ValidFlags))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    BaseDefaultDllDirectories = DirectoryFlags;
+    return TRUE;
+}
 
 /*
  * @implemented
@@ -2431,35 +2512,122 @@ GetSystemWindowsDirectoryW(OUT LPWSTR lpBuffer,
     return ReturnLength / sizeof(WCHAR);
 }
 
+#if defined(_WIN64) || defined(BUILD_WOW6432)
 /*
- * @unimplemented
+ * The WoW64 system directory is "SysWOW64" in the Windows directory.
+ * The caller frees the buffer with RtlFreeUnicodeString.
+ */
+static
+NTSTATUS
+BasepGetWow64Directory(OUT PUNICODE_STRING Wow64Directory)
+{
+    static const UNICODE_STRING SysWow64 = RTL_CONSTANT_STRING(L"\\SysWOW64");
+    ULONG MaximumLength;
+
+    MaximumLength = BaseWindowsDirectory.Length + SysWow64.Length + sizeof(UNICODE_NULL);
+    if (MaximumLength > UNICODE_STRING_MAX_BYTES)
+        return STATUS_NAME_TOO_LONG;
+
+    Wow64Directory->Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, MaximumLength);
+    if (!Wow64Directory->Buffer)
+        return STATUS_NO_MEMORY;
+    Wow64Directory->Length = 0;
+    Wow64Directory->MaximumLength = (USHORT)MaximumLength;
+
+    RtlCopyUnicodeString(Wow64Directory, &BaseWindowsDirectory);
+    RtlAppendUnicodeStringToString(Wow64Directory, &SysWow64);
+    Wow64Directory->Buffer[Wow64Directory->Length / sizeof(WCHAR)] = UNICODE_NULL;
+    return STATUS_SUCCESS;
+}
+#endif
+
+/*
+ * @implemented
  */
 UINT
 WINAPI
 GetSystemWow64DirectoryW(OUT LPWSTR lpBuffer,
                          IN UINT uSize)
 {
-#ifdef _WIN64
-    UNIMPLEMENTED;
-    return 0;
+#if defined(_WIN64) || defined(BUILD_WOW6432)
+    UNICODE_STRING Wow64Directory;
+    NTSTATUS Status;
+    UINT Length;
+
+    Status = BasepGetWow64Directory(&Wow64Directory);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return 0;
+    }
+
+    /* Like GetSystemDirectoryW: the size with the terminator when too small */
+    Length = Wow64Directory.Length / sizeof(WCHAR);
+    if (uSize > Length)
+    {
+        RtlCopyMemory(lpBuffer, Wow64Directory.Buffer, Wow64Directory.Length + sizeof(UNICODE_NULL));
+    }
+    else
+    {
+        Length++;
+    }
+
+    RtlFreeUnicodeString(&Wow64Directory);
+    return Length;
 #else
+    /* There is no WoW64 on a 32-bit system */
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return 0;
 #endif
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 UINT
 WINAPI
 GetSystemWow64DirectoryA(OUT LPSTR lpBuffer,
                          IN UINT uSize)
 {
-#ifdef _WIN64
-    UNIMPLEMENTED;
-    return 0;
+#if defined(_WIN64) || defined(BUILD_WOW6432)
+    UNICODE_STRING Wow64Directory;
+    ANSI_STRING AnsiString;
+    NTSTATUS Status;
+    ULONG AnsiLength;
+    UINT Result;
+
+    Status = BasepGetWow64Directory(&Wow64Directory);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return 0;
+    }
+
+    /* The size with the terminator */
+    AnsiLength = BasepUnicodeStringTo8BitSize(&Wow64Directory);
+    if (uSize < AnsiLength)
+    {
+        Result = AnsiLength;
+    }
+    else
+    {
+        RtlInitEmptyAnsiString(&AnsiString, lpBuffer, (USHORT)min(uSize, MAXUSHORT));
+        Status = BasepUnicodeStringTo8BitString(&AnsiString, &Wow64Directory, FALSE);
+        if (NT_SUCCESS(Status))
+        {
+            Result = AnsiString.Length;
+        }
+        else
+        {
+            BaseSetLastNTError(Status);
+            Result = 0;
+        }
+    }
+
+    RtlFreeUnicodeString(&Wow64Directory);
+    return Result;
 #else
+    /* There is no WoW64 on a 32-bit system */
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return 0;
 #endif

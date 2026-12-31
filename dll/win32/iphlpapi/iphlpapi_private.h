@@ -33,6 +33,7 @@
 #include <ndk/obfuncs.h>
 #include <ndk/rtlfuncs.h>
 #include <iphlpapi.h>
+#include <netioapi.h>
 #include <iphlpapi_undoc.h>
 #include "resinfo.h"
 #include <wine/debug.h>
@@ -143,6 +144,7 @@ typedef enum _IPHLPAddrType {
 
 /** Prototypes **/
 NTSTATUS getNthIpEntity( HANDLE tcpFile, DWORD index, TDIEntityID *ent );
+NTSTATUS getIpEntityByInterfaceIndex( HANDLE tcpFile, DWORD index, TDIEntityID *ent );
 NTSTATUS tdiGetIpAddrsForIpEntity( HANDLE tcpFile, TDIEntityID *ent,
 				   IPAddrEntry **addrs, PDWORD numAddrs );
 int GetLongestChildKeyName( HANDLE RegHandle );
@@ -165,6 +167,10 @@ NTSTATUS getIPAddrEntryForIf(HANDLE tcpFile,
                              char *name,
                              DWORD index,
                              IFInfo *ifInfo);
+NTSTATUS getInterfaceInfoByIndex(HANDLE tcpFile,
+                                 DWORD index,
+                                 IFInfo *ifInfo);
+VOID luidFromInterface(DWORD Index, DWORD Type, const BYTE *Name, ULONG NameLength, PNET_LUID InterfaceLuid);
 DWORD TCPSendIoctl(HANDLE hDevice, DWORD dwIoControlCode, LPVOID lpInBuffer, PULONG pInBufferSize, LPVOID lpOutBuffer, PULONG pOutBufferSize);
 
 #include <w32api.h>

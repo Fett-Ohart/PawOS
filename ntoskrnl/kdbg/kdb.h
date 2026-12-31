@@ -33,7 +33,7 @@ typedef struct _KDB_BREAKPOINT
    PVOID                  Condition;
    union {
       /* KdbBreakPointSoftware */
-      UCHAR               SavedInstruction;
+      KD_BREAKPOINT_TYPE  SavedInstruction;
       /* KdbBreakPointHardware */
       struct {
          UCHAR            DebugReg : 2;
@@ -245,6 +245,14 @@ KdbpSetEnterCondition(
    IN LONG ExceptionNr,
    IN BOOLEAN FirstChance,
    IN KDB_ENTER_CONDITION Condition);
+
+PEPROCESS
+KdbpFindProcess(
+    _In_ HANDLE ProcessId);
+
+PETHREAD
+KdbpFindThread(
+    _In_ HANDLE ThreadId);
 
 BOOLEAN
 KdbpAttachToThread(

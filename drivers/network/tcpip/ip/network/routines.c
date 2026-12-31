@@ -10,20 +10,21 @@
 
 #include "precomp.h"
 
-static UINT RandomNumber = 0x12345678;
+static volatile LONG LastDatagramId = 0x1234;
 
 
-UINT Random(
+USHORT NextDatagramId(
     VOID)
 /*
- * FUNCTION: Returns a pseudo random number
+ * FUNCTION: Returns the identification for a new IP datagram
  * RETURNS:
- *     Pseudo random number
+ *     A number that comes again only after 65535 other datagrams
+ * NOTES:
+ *     The receiver sorts the fragments of datagrams by this number.  Two large
+ *     ones under way at once with the same number would be put together wrong
  */
 {
-    RandomNumber ^= 0x78563412;
-
-    return RandomNumber;
+    return (USHORT)InterlockedIncrement(&LastDatagramId);
 }
 
 #if DBG

@@ -6,7 +6,7 @@ list(APPEND SOURCE
 
 add_library(vgapnp MODULE ${SOURCE} vbemp.rc)
 set_module_type(vgapnp kernelmodedriver)
-add_importlibs(vgapnp videoprt)
+add_importlibs(vgapnp videoprt ntoskrnl)
 add_pch(vgapnp vbemp.h SOURCE)
 target_link_libraries(vgapnp libcntpr)
 

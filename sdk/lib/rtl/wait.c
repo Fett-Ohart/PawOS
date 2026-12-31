@@ -16,10 +16,16 @@
 #define NDEBUG
 #include <debug.h>
 
+/* Where a wait stands. Only the wait's own thread moves it between idle and
+ * callback, and only a deregistration makes it cancelled, which is final. */
+#define WAIT_STATE_IDLE      0
+#define WAIT_STATE_CALLBACK  1
+#define WAIT_STATE_CANCELLED 2
+
 typedef struct _RTLP_WAIT
 {
     HANDLE Object;
-    BOOLEAN CallbackInProgress;
+    LONG State;
     HANDLE CancelEvent;
     LONG DeleteCount;
     HANDLE CompletionEvent;
@@ -27,6 +33,7 @@ typedef struct _RTLP_WAIT
     WAITORTIMERCALLBACKFUNC Callback;
     PVOID Context;
     ULONG Milliseconds;
+    HANDLE CallbackThread;
 } RTLP_WAIT, *PRTLP_WAIT;
 
 /* PRIVATE FUNCTIONS *******************************************************/
@@ -47,7 +54,7 @@ Wait_thread_proc(LPVOID Arg)
     BOOLEAN alertable = (Wait->Flags & WT_EXECUTEINIOTHREAD) != 0;
     HANDLE handles[2] = { Wait->CancelEvent, Wait->Object };
     LARGE_INTEGER timeout;
-    HANDLE completion_event;
+    HANDLE completion_event = NULL;
 
 //    TRACE("\n");
 
@@ -77,9 +84,20 @@ Wait_thread_proc(LPVOID Arg)
     //                Wait->Context );
                 TimerOrWaitFired = TRUE;
             }
-            Wait->CallbackInProgress = TRUE;
+            Wait->CallbackThread = NtCurrentTeb()->ClientId.UniqueThread;
+
+            /* No callback may start once the wait is cancelled */
+            if (InterlockedCompareExchange( &Wait->State, WAIT_STATE_CALLBACK, WAIT_STATE_IDLE ) != WAIT_STATE_IDLE)
+                break;
+
             Wait->Callback( Wait->Context, TimerOrWaitFired );
-            Wait->CallbackInProgress = FALSE;
+
+            /* Cancelled while the callback ran: we tell whoever waits for its end */
+            if (InterlockedCompareExchange( &Wait->State, WAIT_STATE_IDLE, WAIT_STATE_CALLBACK ) != WAIT_STATE_CALLBACK)
+            {
+                completion_event = Wait->CompletionEvent;
+                break;
+            }
 
             if (Wait->Flags & WT_EXECUTEONLYONCE)
                 break;
@@ -88,14 +106,13 @@ Wait_thread_proc(LPVOID Arg)
             break;
     }
 
-    completion_event = Wait->CompletionEvent;
-    if (completion_event) NtSetEvent( completion_event, NULL );
-
     if (InterlockedIncrement( &Wait->DeleteCount ) == 2 )
     {
        NtClose( Wait->CancelEvent );
        RtlFreeHeap( RtlGetProcessHeap(), 0, Wait );
     }
+
+    if (completion_event) NtSetEvent( completion_event, NULL );
 }
 
 
@@ -150,9 +167,10 @@ RtlRegisterWait(PHANDLE NewWaitObject,
     Wait->Context = Context;
     Wait->Milliseconds = Milliseconds;
     Wait->Flags = Flags;
-    Wait->CallbackInProgress = FALSE;
+    Wait->State = WAIT_STATE_IDLE;
     Wait->DeleteCount = 0;
     Wait->CompletionEvent = NULL;
+    Wait->CallbackThread = NULL;
 
     Status = NtCreateEvent( &Wait->CancelEvent,
                              EVENT_ALL_ACCESS,
@@ -192,9 +210,12 @@ RtlRegisterWait(PHANDLE NewWaitObject,
  *
  * PARAMS
  *  WaitObject [I] Handle to the wait object to free.
+ *  CompletionEvent [I] Event to signal once no callback runs any more. It is
+ *                      always signalled, also when none was running.
+ *                      INVALID_HANDLE_VALUE: return only when that is the case.
  *
  * RETURNS
- *  Success: STATUS_SUCCESS.
+ *  Success: STATUS_SUCCESS, or STATUS_PENDING while a callback still runs.
  *  Failure: Any NTSTATUS code.
  */
 NTSTATUS
@@ -204,43 +225,58 @@ RtlDeregisterWaitEx(HANDLE WaitHandle,
 {
     PRTLP_WAIT Wait = (PRTLP_WAIT) WaitHandle;
     NTSTATUS Status = STATUS_SUCCESS;
+    HANDLE BlockEvent = NULL;
+    BOOLEAN Running, CalledFromCallback;
 
     //TRACE( "(%p)\n", WaitHandle );
 
-    NtSetEvent( Wait->CancelEvent, NULL );
-    if (Wait->CallbackInProgress)
+    /* If we are being called from within our own wait callback, the callback
+     * can never be "still pending" from the caller's point of view: the caller
+     * is the callback. Complete synchronously instead of reporting STATUS_PENDING
+     * (and avoid deadlocking on our own completion event). This matches Windows,
+     * where UnregisterWait() issued from inside the callback succeeds. */
+    CalledFromCallback = (Wait->State == WAIT_STATE_CALLBACK &&
+                          Wait->CallbackThread == NtCurrentTeb()->ClientId.UniqueThread);
+
+    if (CompletionEvent == INVALID_HANDLE_VALUE)
     {
-        if (CompletionEvent != NULL)
+        CompletionEvent = NULL;
+        if (!CalledFromCallback)
         {
-            if (CompletionEvent == INVALID_HANDLE_VALUE)
-            {
-                Status = NtCreateEvent( &CompletionEvent,
-                                         EVENT_ALL_ACCESS,
-                                         NULL,
-                                         NotificationEvent,
-                                         FALSE );
+            Status = NtCreateEvent( &BlockEvent,
+                                    EVENT_ALL_ACCESS,
+                                    NULL,
+                                    NotificationEvent,
+                                    FALSE );
+            if (Status != STATUS_SUCCESS)
+                return Status;
 
-                if (Status != STATUS_SUCCESS)
-                    return Status;
-
-                (void)InterlockedExchangePointer( &Wait->CompletionEvent, CompletionEvent );
-
-                if (Wait->CallbackInProgress)
-                    NtWaitForSingleObject( CompletionEvent, FALSE, NULL );
-
-                NtClose( CompletionEvent );
-            }
-            else
-            {
-                (void)InterlockedExchangePointer( &Wait->CompletionEvent, CompletionEvent );
-
-                if (Wait->CallbackInProgress)
-                    Status = STATUS_PENDING;
-            }
+            CompletionEvent = BlockEvent;
         }
-        else
-            Status = STATUS_PENDING;
     }
+
+    /* The event must be in place before the callback's thread can see the change */
+    Wait->CompletionEvent = CompletionEvent;
+    Running = (InterlockedExchange( &Wait->State, WAIT_STATE_CANCELLED ) == WAIT_STATE_CALLBACK);
+    NtSetEvent( Wait->CancelEvent, NULL );
+
+    if (!Running)
+    {
+        /* No callback runs and none will start, so nobody else signals the event */
+        if (CompletionEvent != NULL && BlockEvent == NULL)
+            NtSetEvent( CompletionEvent, NULL );
+    }
+    else if (BlockEvent != NULL)
+    {
+        NtWaitForSingleObject( BlockEvent, FALSE, NULL );
+    }
+    else if (!CalledFromCallback)
+    {
+        Status = STATUS_PENDING;
+    }
+
+    if (BlockEvent != NULL)
+        NtClose( BlockEvent );
 
     if (InterlockedIncrement( &Wait->DeleteCount ) == 2 )
     {

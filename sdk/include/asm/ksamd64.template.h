@@ -243,7 +243,7 @@ CONSTANT(INITIAL_MXCSR),
 
 HEADER("Misc constants"),
 CONSTANT(CONTEXT_XSTATE),
-//CONSTANT(CONTEXT_EX_LENGTH),
+CONSTANTX(CONTEXT_EX_LENGTH, 32),
 CONSTANT(EVENT_INCREMENT),
 //CONSTANT(KI_SPINLOCK_ORDER_PRCB_LOCK),
 //CONSTANT(KTHREAD_UMS_DIRECTED_SWITCH_ENABLE_BIT),
@@ -469,7 +469,7 @@ OFFSET(PbRspBase, KPRCB, RspBase),
 OFFSET(PbPrcbLock, KPRCB, PrcbLock),
 #if (NTDDI_VERSION >= NTDDI_VISTA)
 OFFSET(PbPriorityState, KPRCB, PriorityState),
-#endif /* (NTDDI_VERSION >= NTDDI_VISTA) */
+#endif
 OFFSET(PbSetMember, KPRCB, SetMember), // not Win 10
 OFFSET(PbProcessorState, KPRCB, ProcessorState),
 OFFSET(PbCpuType, KPRCB, CpuType),
@@ -842,8 +842,8 @@ OFFSET(UcbUmsTeb, UMS_CONTROL_BLOCK, UmsTeb),
 HEADER("XSTATE_CONFIGURATION offsets"),
 OFFSET(XcfgEnabledFeatures, XSTATE_CONFIGURATION, EnabledFeatures),
 #if (NTDDI_VERSION >= NTDDI_WIN10)
-OFFSET(XcfgEnabledVolatileFeatures, XSTATE_CONFIGURATION, EnabledFeatures),
-OFFSET(XcfgEnabledSupervisorFeatures, XSTATE_CONFIGURATION, EnabledSupervisorFeaturestures),
+OFFSET(XcfgEnabledVolatileFeatures, XSTATE_CONFIGURATION, EnabledVolatileFeatures),
+OFFSET(XcfgEnabledSupervisorFeatures, XSTATE_CONFIGURATION, EnabledSupervisorFeatures),
 #endif
 
 HEADER("XSTATE_CONTEXT offsets"),
@@ -858,22 +858,26 @@ SIZE(XsaHeaderLength, XSAVE_AREA_HEADER),
 
 //CONSTANT(CFlushSize),
 
+#if (NTDDI_VERSION >= NTDDI_WIN7)
 HEADER("KTHREAD offsets"),
-#if (NTDDI_VERSION >= NTDDI_VISTA)
-OFFSET(ThTebMappedLowVa, KTHREAD, TebMappedLowVa), // not Win 10
+OFFSET(ThTebMappedLowVa, KTHREAD, TebMappedLowVa),
 OFFSET(ThUcb, KTHREAD, Ucb),
-//OFFSET(ThBase, KTHREAD, Base?),
-//OFFSET(ThLimit, KTHREAD, Limit?),
 #endif
 
 #if (NTDDI_VERSION >= NTDDI_VISTA)
 HEADER("KPROCESS offsets"),
-OFFSET(PrLdtSystemDescriptor, KPROCESS, LdtSystemDescriptor), // not Win 10
-OFFSET(PrLdtBaseAddress, KPROCESS, LdtBaseAddress), // not Win 10
+OFFSET(PrLdtSystemDescriptor, KPROCESS, LdtSystemDescriptor),
+OFFSET(PrLdtBaseAddress, KPROCESS, LdtBaseAddress),
 #endif
 
 
 /// ROS definitions
+
+HEADER("EPROCESS offsets"),
+OFFSET(PrInstrumentationCallback, EPROCESS, InstrumentationCallback),
+
+HEADER("ETHREAD offsets"),
+OFFSET(EtInstrumentationCallback, ETHREAD, InstrumentationCallback),
 
 HEADER("CONTEXT"),
 OFFSET(CONTEXT_P1Home, CONTEXT, P1Home),
@@ -1047,7 +1051,17 @@ OFFSET(KTHREAD_TrapFrame, KTHREAD, TrapFrame),
 OFFSET(KTHREAD_PreviousMode, KTHREAD, PreviousMode),
 OFFSET(KTHREAD_KernelStack, KTHREAD, KernelStack),
 OFFSET(KTHREAD_UserApcPending, KTHREAD, ApcState.UserApcPending),
+/* LargeStack moved from KTHREAD to ETHREAD in Win8.
+ * Define both offsets unconditionally so the generated .inc is
+ * safe regardless of which NTDDI the asm preprocessor resolves.
+ * trap.S selects the correct one with its own #if guard. */
+#if (NTDDI_VERSION < NTDDI_WIN8)
 OFFSET(KTHREAD_LargeStack, KTHREAD, LargeStack),
+CONSTANTX(ETHREAD_LargeStack, 0),
+#else
+CONSTANTX(KTHREAD_LargeStack, 0),
+OFFSET(ETHREAD_LargeStack, ETHREAD, LargeStack),
+#endif
 
 HEADER("KINTERRUPT"),
 OFFSET(KINTERRUPT_Type, KINTERRUPT, Type),

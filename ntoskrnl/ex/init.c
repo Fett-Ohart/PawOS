@@ -97,6 +97,11 @@ PVOID ExpNlsSectionPointer;
 BOOLEAN ExCmosClockIsSane = TRUE;
 BOOLEAN ExpRealTimeIsUniversal;
 
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+/* Boot environment, for SystemBootEnvironmentInformation */
+SYSTEM_BOOT_ENVIRONMENT_INFORMATION ExpBootEnvironmentInformation;
+#endif
+
 /* FUNCTIONS ****************************************************************/
 
 CODE_SEG("INIT")
@@ -854,6 +859,13 @@ ExpInitSystemPhase1(VOID)
         return FALSE;
     }
 
+    /* Initialize preallocated APC and I/O completion reserve objects */
+    if (ExpInitializeReserveObjectImplementation() == FALSE)
+    {
+        DPRINT1("Executive: Reserve object initialization failed\n");
+        return FALSE;
+    }
+
     /* Initialize Win32K */
     if (ExpWin32kInit() == FALSE)
     {
@@ -902,14 +914,25 @@ ExpIsLoaderValid(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     /* Validate the size (Windows 2003 loader doesn't provide more) */
     if (Extension->Size < LOADER_PARAMETER_EXTENSION_MIN_SIZE) return FALSE;
 
-    /* Don't validate upper versions */
-    if (Extension->MajorVersion > VER_PRODUCTMAJORVERSION) return TRUE;
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    /* Win7+ stores version in the LOADER_PARAMETER_BLOCK itself */
+    {
+        ULONG MajorVer = LoaderBlock->OsMajorVersion;
+        ULONG MinorVer = LoaderBlock->OsMinorVersion;
+#else
+    {
+        ULONG MajorVer = Extension->MajorVersion;
+        ULONG MinorVer = Extension->MinorVersion;
+#endif
+        /* Don't validate upper versions */
+        if (MajorVer > VER_PRODUCTMAJORVERSION) return TRUE;
 
-    /* Fail if this is NT 4 */
-    if (Extension->MajorVersion < VER_PRODUCTMAJORVERSION) return FALSE;
+        /* Fail if this is NT 4 */
+        if (MajorVer < VER_PRODUCTMAJORVERSION) return FALSE;
 
-    /* Fail if this is XP */
-    if (Extension->MinorVersion < VER_PRODUCTMINORVERSION) return FALSE;
+        /* Fail if this is XP */
+        if (MinorVer < VER_PRODUCTMINORVERSION) return FALSE;
+    }
 
     /* This is 2003 or newer, approve it */
     return TRUE;
@@ -1073,8 +1096,13 @@ ExpInitializeExecutive(IN ULONG Cpu,
         KeBugCheckEx(MISMATCHED_HAL,
                      3,
                      LoaderBlock->Extension->Size,
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+                     LoaderBlock->OsMajorVersion,
+                     LoaderBlock->OsMinorVersion);
+#else
                      LoaderBlock->Extension->MajorVersion,
                      LoaderBlock->Extension->MinorVersion);
+#endif
     }
 
     /* Initialize PRCB pool lookaside pointers */
@@ -1098,6 +1126,7 @@ ExpInitializeExecutive(IN ULONG Cpu,
     ExpInTextModeSetup = FALSE;
     IoRemoteBootClient = FALSE;
 
+#if (NTDDI_VERSION < NTDDI_WIN7)
     /* Check if we have a setup loader block */
     if (LoaderBlock->SetupLdrBlock)
     {
@@ -1115,6 +1144,15 @@ ExpInitializeExecutive(IN ULONG Cpu,
             ASSERT(!_memicmp(LoaderBlock->ArcBootDeviceName, "net(0)", 6));
         }
     }
+#else
+    /* Win7+ removed SETUP_LOADER_BLOCK from LOADER_PARAMETER_BLOCK;
+     * the loader flags text-mode setup via a dedicated load option */
+    if (LoaderBlock->LoadOptions &&
+        strstr(LoaderBlock->LoadOptions, "TEXTSETUP"))
+    {
+        ExpInTextModeSetup = TRUE;
+    }
+#endif
 
     /* Set phase to 0 */
     ExpInitializationPhase = 0;
@@ -1247,6 +1285,12 @@ ExpInitializeExecutive(IN ULONG Cpu,
         /* Setup headless terminal settings */
         HeadlessInit(LoaderBlock);
     }
+
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    /* Remember which firmware booted us */
+    ExpBootEnvironmentInformation.FirmwareType =
+        LoaderBlock->FirmwareInformation.FirmwareTypeEfi ? FirmwareTypeUefi : FirmwareTypeBios;
+#endif
 
     /* Set system ranges */
 #ifdef _M_AMD64
@@ -1509,11 +1553,54 @@ Phase1InitializationDiscard(IN PVOID Context)
     /* Set to phase 1 */
     ExpInitializationPhase = 1;
 
+#if defined(_M_ARM64)
+    {
+        extern BOOLEAN NTAPI KdEnterDebugger(PKTRAP_FRAME, PKEXCEPTION_FRAME);
+        extern VOID NTAPI KdExitDebugger(BOOLEAN);
+        ULONG64 D0, D1, D2, D3;
+        BOOLEAN DiagEnable;
+        KIRQL DiagOldIrql;
+        LONG HltBefore, HltAfter;
+        (void)DiagEnable; (void)KdEnterDebugger; (void)KdExitDebugger;
+        HltBefore = KeGetCurrentPrcb()->InHighLevelTransition;
+        __asm__ __volatile__("mrs %0, daif" : "=r"(D0));
+        KeRaiseIrql(HIGH_LEVEL, &DiagOldIrql);
+        __asm__ __volatile__("mrs %0, daif" : "=r"(D1));
+        KeLowerIrql(DiagOldIrql);
+        __asm__ __volatile__("mrs %0, daif" : "=r"(D2));
+        HltAfter = KeGetCurrentPrcb()->InHighLevelTransition;
+        DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
+                   "DAIF-CKPT high-roundtrip: before=%llx at-high=%llx after=%llx HLT=%ld/%ld\n",
+                   D0, D1, D2, HltBefore, HltAfter);
+        __asm__ __volatile__("mrs %0, daif" : "=r"(D3));
+        DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
+                   "DAIF-CKPT after-full-print: %llx\n", D3);
+    }
+#endif
+
     /* Set us at maximum priority */
     KeSetPriorityThread(KeGetCurrentThread(), HIGH_PRIORITY);
 
+#if defined(_M_ARM64)
+    { ULONG64 D__; __asm__ __volatile__("mrs %0, daif" : "=r"(D__)); DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL, "DAIF-CKPT after-setprio: %llx irql=%u\n", D__, KeGetCurrentIrql()); }
+#endif
+
     /* Do Phase 1 HAL Initialization */
     if (!HalInitSystem(1, LoaderBlock)) KeBugCheck(HAL1_INITIALIZATION_FAILED);
+
+#if defined(_M_ARM64)
+    /*
+     * The GIC is fully configured now, so switch IRQL transitions from the
+     * early boot DAIF-only masking to the HAL's GIC priority mask path.
+     * Without this, raising to a device IRQL never masks that device's
+     * interrupt and ISRs preempt their own interrupt spinlock holders.
+     */
+    ExArchPostHalInitSystemPhase1();
+#endif
+#if defined(_M_ARM64)
+    { ULONG64 D__; __asm__ __volatile__("mrs %0, daif" : "=r"(D__)); DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL, "DAIF-CKPT after-hal1: %llx irql=%u\n", D__, KeGetCurrentIrql()); }
+#endif
+
 
     /* Get the command line and upcase it */
     CommandLine = (LoaderBlock->LoadOptions ? _strupr(LoaderBlock->LoadOptions) : NULL);
@@ -1643,6 +1730,10 @@ Phase1InitializationDiscard(IN PVOID Context)
 
     /* Initialize Power Subsystem in Phase 0 */
     if (!PoInitSystem(0)) KeBugCheck(INTERNAL_POWER_ERROR);
+#if defined(_M_ARM64)
+    { ULONG64 D__; __asm__ __volatile__("mrs %0, daif" : "=r"(D__)); DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL, "DAIF-CKPT after-po0: %llx irql=%u\n", D__, KeGetCurrentIrql()); }
+#endif
+
 
     /* Check for Y2K hack */
     Y2KHackRequired = CommandLine ? strstr(CommandLine, "YEAR") : NULL;
@@ -1728,6 +1819,15 @@ Phase1InitializationDiscard(IN PVOID Context)
     if (!HalAllProcessorsStarted()) KeBugCheck(HAL1_INITIALIZATION_FAILED);
 
 #ifdef CONFIG_SMP
+    /*
+     * The System process was created in phase 0, when only the boot
+     * processor was active, and every thread created in it (worker threads,
+     * driver system threads) and every process descending from it took that
+     * one-processor affinity. Give it, and its threads, all of them, as NT
+     * does once the application processors are started.
+     */
+    KeSetAffinityProcess(&PsInitialSystemProcess->Pcb, KeActiveProcessors);
+
     /* HACK: We should use RtlFindMessage and not only fallback to this */
     MpString = "MultiProcessor Kernel\r\n";
 #endif
@@ -1781,6 +1881,10 @@ Phase1InitializationDiscard(IN PVOID Context)
 
     /* Call OB initialization again */
     if (!ObInitSystem()) KeBugCheck(OBJECT1_INITIALIZATION_FAILED);
+#if defined(_M_ARM64)
+    { ULONG64 D__; __asm__ __volatile__("mrs %0, daif" : "=r"(D__)); DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL, "DAIF-CKPT after-ob1: %llx irql=%u\n", D__, KeGetCurrentIrql()); }
+#endif
+
 
     /* Initialize Basic System Objects and Worker Threads */
     if (!ExInitSystem()) KeBugCheckEx(PHASE1_INITIALIZATION_FAILED, 0, 0, 1, 0);
@@ -1811,6 +1915,10 @@ Phase1InitializationDiscard(IN PVOID Context)
 
     /* Set up Region Maps, Sections and the Paging File */
     if (!MmInitSystem(1, LoaderBlock)) KeBugCheck(MEMORY1_INITIALIZATION_FAILED);
+#if defined(_M_ARM64)
+    { ULONG64 D__; __asm__ __volatile__("mrs %0, daif" : "=r"(D__)); DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL, "DAIF-CKPT after-mm1: %llx irql=%u\n", D__, KeGetCurrentIrql()); }
+#endif
+
 
     /* Create NLS section */
     ExpInitNls(LoaderBlock);
@@ -1863,6 +1971,10 @@ Phase1InitializationDiscard(IN PVOID Context)
 
     /* Call the debugger DLL */
     KdDebuggerInitialize1(LoaderBlock);
+#if defined(_M_ARM64)
+    { ULONG64 D__; __asm__ __volatile__("mrs %0, daif" : "=r"(D__)); DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL, "DAIF-CKPT after-kd1: %llx irql=%u\n", D__, KeGetCurrentIrql()); }
+#endif
+
 
     /* Setup PnP Manager in phase 1 */
     if (!PpInitSystem()) KeBugCheck(PP1_INITIALIZATION_FAILED);
@@ -1974,6 +2086,9 @@ Phase1InitializationDiscard(IN PVOID Context)
     InbvSetProgressBarSubset(25, 75);
 
     /* Initialize the I/O Subsystem */
+#if defined(_M_ARM64)
+    { ULONG64 D__; __asm__ __volatile__("mrs %0, daif" : "=r"(D__)); DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL, "DAIF-CKPT before-io1: %llx irql=%u\n", D__, KeGetCurrentIrql()); }
+#endif
     if (!IoInitSystem(LoaderBlock)) KeBugCheck(IO1_INITIALIZATION_FAILED);
 
     /* Set maximum update to 100% */

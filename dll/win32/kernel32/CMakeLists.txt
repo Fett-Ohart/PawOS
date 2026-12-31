@@ -34,6 +34,7 @@ list(APPEND SOURCE
     client/pathansi.c
     client/perfcnt.c
     client/power.c
+    client/privns.c
     client/proc.c
     client/procansi.c
     client/resntfy.c
@@ -118,6 +119,9 @@ elseif(ARCH STREQUAL "arm")
     list(APPEND ASM_SOURCE
         client/arm/fiber.S
         client/arm/thread.S)
+elseif(ARCH STREQUAL "arm64")
+    list(APPEND SOURCE
+        client/arm64/fiber.c)
 endif()
 
 add_asm_files(kernel32_asm ${ASM_SOURCE})
@@ -142,3 +146,6 @@ add_importlibs(kernel32 ntdll)
 add_pch(kernel32 k32.h SOURCE)
 add_dependencies(kernel32 psdk errcodes asm)
 add_cd_file(TARGET kernel32 DESTINATION reactos/system32 FOR all)
+if(ARCH STREQUAL "arm64")
+    add_cd_file(TARGET kernel32 DESTINATION ${ARCH}/system32 NO_CAB FOR bootcd regtest)
+endif()

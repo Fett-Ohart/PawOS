@@ -43,7 +43,7 @@ extern SIZE_T MmDriverCommit;
 extern SIZE_T MmProcessCommit;
 extern SIZE_T MmPagedPoolCommit;
 extern SIZE_T MmPeakCommitment;
-extern SIZE_T MmtotalCommitLimitMaximum;
+extern SIZE_T MmTotalCommitLimitMaximum;
 
 extern PVOID MiDebugMapping; // internal
 extern PMMPTE MmDebugPte; // internal
@@ -83,7 +83,7 @@ typedef ULONG_PTR SWAPENTRY;
 //
 #define MMDBG_COPY_MAX_SIZE         0x8
 
-#if defined(_X86_) // intenal for marea.c
+#if defined(_X86_) || defined(_M_ARM64) // internal for marea.c
 #define MI_STATIC_MEMORY_AREAS              (14)
 #else
 #define MI_STATIC_MEMORY_AREAS              (13)
@@ -143,6 +143,7 @@ typedef ULONG_PTR SWAPENTRY;
      PAGE_EXECUTE_READWRITE | \
      PAGE_EXECUTE_WRITECOPY | \
      PAGE_NOACCESS | \
+     PAGE_GUARD | \
      PAGE_NOCACHE | \
      PAGE_WRITECOMBINE)
 
@@ -175,7 +176,7 @@ typedef ULONG_PTR SWAPENTRY;
 //
 #ifdef _M_IX86
 #define MM_WAIT_ENTRY            0x7ffffc00
-#elif defined(_M_AMD64)
+#elif defined(_M_AMD64) || defined(_M_ARM64) || defined(__aarch64__)
 #define MM_WAIT_ENTRY            0x7FFFFFFFFFFFFC00ULL
 #else
 #error Unsupported architecture!
@@ -199,6 +200,7 @@ typedef struct _MM_SECTION_SEGMENT
 {
     LONG64 RefCount;
     PFILE_OBJECT FileObject;
+    LIST_ENTRY FileObjectList;
 
     FAST_MUTEX Lock;		/* lock which protects the page directory */
     LARGE_INTEGER RawLength;		/* length of the segment which is part of the mapped file */
@@ -219,6 +221,14 @@ typedef struct _MM_SECTION_SEGMENT
 
 	ULONG SegFlags;
 
+	/* Number of MmMapViewInSystemSpace views currently mapping this segment.
+	 * System-space views carry no per-process rmap, so the rmap-blind reclaim
+	 * paths (the pageout trimmer and MiPurgeDataSegmentForClose on file close)
+	 * cannot find such a view and would free a frame it still maps. Both honor
+	 * this count and leave the segment's pages resident while it is nonzero. */
+	LONG SystemMapCount;
+	LONG UserMapCount;
+
     ULONGLONG LastPage;
 
 	RTL_GENERIC_TABLE PageTable;
@@ -238,11 +248,16 @@ typedef struct _MM_IMAGE_SECTION_OBJECT
     PMM_SECTION_SEGMENT Segments;
 } MM_IMAGE_SECTION_OBJECT, *PMM_IMAGE_SECTION_OBJECT;
 
+PMM_IMAGE_SECTION_OBJECT
+ImageSectionObjectFromSegment(
+    _In_ PMM_SECTION_SEGMENT Segment);
+
 #define MM_PHYSICALMEMORY_SEGMENT           (0x1)
 #define MM_DATAFILE_SEGMENT                 (0x2)
 #define MM_SEGMENT_INDELETE                 (0x4)
 #define MM_SEGMENT_INCREATE                 (0x8)
 #define MM_IMAGE_SECTION_FLUSH_DELETE       (0x10)
+#define MM_DATAFILE_SEGMENT_FILE_REF        (0x20)
 
 
 #define MA_GetStartingAddress(_MemoryArea) ((_MemoryArea)->VadNode.StartingVpn << PAGE_SHIFT)
@@ -261,6 +276,7 @@ typedef struct _MEMORY_AREA
     {
         LONGLONG ViewOffset;
         PMM_SECTION_SEGMENT Segment;
+        PVOID SectionObject;
         LIST_ENTRY RegionListHead;
     } SectionData;
 } MEMORY_AREA, *PMEMORY_AREA;
@@ -520,6 +536,7 @@ typedef struct _MMPAGING_FILE
     PFN_NUMBER MinimumSize;
     PFN_NUMBER FreeSpace;
     PFN_NUMBER CurrentUsage;
+    PFN_NUMBER PeakUsage;
     PFILE_OBJECT FileObject;
     UNICODE_STRING PageFileName;
     PRTL_BITMAP Bitmap;
@@ -641,8 +658,36 @@ MmFindGap(
     PMMSUPPORT AddressSpace,
     SIZE_T Length,
     ULONG_PTR Granularity,
-    BOOLEAN TopDown
+    BOOLEAN TopDown,
+    ULONG_PTR HighestAddress
 );
+
+BOOLEAN
+NTAPI
+MiZeroBitsToHighestAddress(
+    _In_ ULONG_PTR ZeroBits,
+    _Out_ PULONG_PTR HighestAddress
+);
+
+/* The last 64 KB below 2 GB (4 GB) are not usable by a 32-bit program, but
+   zero bits can't express that limit */
+FORCEINLINE
+ULONG_PTR
+MiLimitHighestAddress(
+    _In_ PEPROCESS Process,
+    _In_ ULONG_PTR HighestAddress)
+{
+#ifdef _WIN64
+    if ((Process->Wow64Process != NULL) &&
+        ((HighestAddress == 0x7FFFFFFF) || (HighestAddress == 0xFFFFFFFF)))
+    {
+        HighestAddress -= MM_VIRTMEM_GRANULARITY;
+    }
+#else
+    UNREFERENCED_PARAMETER(Process);
+#endif
+    return HighestAddress;
+}
 
 /* npool.c *******************************************************************/
 
@@ -693,6 +738,14 @@ MmReturnPoolQuota(
 
 VOID
 NTAPI
+MmProbeAndLockSelectedPages(
+    IN OUT PMDL MemoryDescriptorList,
+    IN LARGE_INTEGER PageList[],
+    IN KPROCESSOR_MODE AccessMode,
+    IN LOCK_OPERATION Operation);
+
+VOID
+NTAPI
 MmBuildMdlFromPages(
     PMDL Mdl,
     PPFN_NUMBER Pages
@@ -709,9 +762,27 @@ MmInitSystem(IN ULONG Phase,
 
 /* pagefile.c ****************************************************************/
 
+/* A swap entry names a slot as (paging file index, slot number + 1). The +1
+ * bias is load-bearing: zero is what "no slot" looks like both here and in the
+ * PageFileHigh field of a software PTE. */
+#define FILE_FROM_ENTRY(i) ((i) & 0x0f)
+#define OFFSET_FROM_ENTRY(i) ((i) >> 11)
+#define ENTRY_FROM_FILE_OFFSET(i, j) ((i) | ((j) << 11) | 0x400)
+
+/* How many pages one page-file write may carry. 128 KB per IRP, which is what
+ * turns paging out from a per-page seek into a streaming write. */
+#define MI_PAGEFILE_WRITE_CLUSTER 32
+
 SWAPENTRY
 NTAPI
 MmAllocSwapPage(VOID);
+
+/* Reserves up to Count consecutive slots and returns how many it got */
+ULONG
+NTAPI
+MiAllocSwapPageRun(
+    _In_ ULONG Count,
+    _Out_ SWAPENTRY *FirstEntry);
 
 VOID
 NTAPI
@@ -728,6 +799,17 @@ MmIsFileObjectAPagingFile(PFILE_OBJECT FileObject);
 
 NTSTATUS
 NTAPI
+MmQueryPagingFiles(
+    _Out_writes_bytes_to_(Length, *ReturnLength) PVOID Buffer,
+    _In_ ULONG Length,
+    _Out_ PULONG ReturnLength);
+
+VOID
+NTAPI
+MmFreePagingFileNames(VOID);
+
+NTSTATUS
+NTAPI
 MmReadFromSwapPage(
     SWAPENTRY SwapEntry,
     PFN_NUMBER Page
@@ -738,6 +820,15 @@ NTAPI
 MmWriteToSwapPage(
     SWAPENTRY SwapEntry,
     PFN_NUMBER Page
+);
+
+/* Same, for a whole cluster of pages into consecutive slots */
+NTSTATUS
+NTAPI
+MmWriteToSwapPages(
+    SWAPENTRY FirstEntry,
+    PPFN_NUMBER Pages,
+    ULONG Count
 );
 
 VOID
@@ -852,6 +943,16 @@ MmAccessFault(
     IN PVOID TrapInformation
 );
 
+NTSTATUS
+NTAPI
+MmAccessFaultEx(
+    IN ULONG FaultCode,
+    IN PVOID Address,
+    IN KPROCESSOR_MODE Mode,
+    IN PVOID TrapInformation,
+    IN BOOLEAN AddressSpaceLocked
+);
+
 /* process.c *****************************************************************/
 
 PVOID
@@ -863,32 +964,30 @@ NTAPI
 MmDeleteKernelStack(PVOID Stack,
                     BOOLEAN GuiStack);
 
-/* balance.c / pagefile.c******************************************************/
+/* freelist.c ****************************************************************/
 
-FORCEINLINE VOID UpdateTotalCommittedPages(LONG Delta)
-{
-    /*
-     * Add up all the used "Committed" memory + pagefile.
-     * Not sure this is right. 8^\
-     * MmTotalCommittedPages should be adjusted consistently with
-     * other counters at different places.
-     *
-       MmTotalCommittedPages = MiMemoryConsumers[MC_SYSTEM].PagesUsed +
-                               MiMemoryConsumers[MC_USER].PagesUsed +
-                               MiUsedSwapPages;
-     */
+//
+// Commitment accounting. MmTotalCommittedPages counts memory that has been
+// *promised* to somebody (private committed VADs, pagefile-backed sections),
+// not memory that is currently resident: that is what makes it usable as an
+// admission control against MmTotalCommitLimit, which covers RAM plus the
+// paging files. Charging only once a page is actually consumed - which is what
+// this used to do - can never refuse an allocation up front, so the system
+// happily promises more memory than exists and only discovers the shortfall in
+// the fault path, where there is nothing left to do but thrash.
+//
+BOOLEAN
+NTAPI
+MiChargeCommitment(
+    _In_ SIZE_T QuotaCharge,
+    _In_ BOOLEAN Force
+);
 
-    /* Update Commitment */
-    SIZE_T TotalCommittedPages = InterlockedExchangeAddSizeT(&MmTotalCommittedPages, Delta) + Delta;
-
-    /* Update Peak = max(Peak, Total) in a lockless way */
-    SIZE_T PeakCommitment = MmPeakCommitment;
-    while (TotalCommittedPages > PeakCommitment &&
-           InterlockedCompareExchangeSizeT(&MmPeakCommitment, TotalCommittedPages, PeakCommitment) != PeakCommitment)
-    {
-        PeakCommitment = MmPeakCommitment;
-    }
-}
+VOID
+NTAPI
+MiReleaseCommitment(
+    _In_ SIZE_T QuotaCharge
+);
 
 /* balance.c *****************************************************************/
 
@@ -984,6 +1083,46 @@ PMM_SECTION_SEGMENT
 NTAPI
 MmGetSectionAssociation(PFN_NUMBER Page,
                         PLARGE_INTEGER Offset);
+
+#if DBG
+VOID
+NTAPI
+MmTracePte(
+    UCHAR Op,
+    PVOID Va,
+    ULONG_PTR OldPte,
+    ULONG_PTR NewPte,
+    PVOID Caller
+);
+
+VOID
+NTAPI
+MmDumpRmapTrace(
+    PFN_NUMBER Page,
+    struct _EPROCESS *Process,
+    PVOID Address
+);
+
+VOID
+NTAPI
+MmDumpPteTrace(PVOID Va);
+
+VOID
+NTAPI
+MmValidateRmapChain(
+    PFN_NUMBER Page,
+    struct _EPROCESS *Process,
+    PVOID Address
+);
+#endif
+
+BOOLEAN
+NTAPI
+MmRmapEntryExists(
+    PFN_NUMBER Page,
+    struct _EPROCESS *Process,
+    PVOID Address
+);
 
 /* freelist.c **********************************************************/
 _IRQL_raises_(DISPATCH_LEVEL)
@@ -1297,6 +1436,21 @@ MmDeletePhysicalMapping(
     _Out_opt_ PPFN_NUMBER Page
 );
 
+VOID
+MiInvalidateTlbEntryAllProcessors(IN PVOID Address);
+
+_Success_(return)
+BOOLEAN
+MmDeleteVirtualMappingNoBroadcast(
+    _Inout_opt_ PEPROCESS Process,
+    _In_ PVOID Address,
+    _Out_opt_ BOOLEAN * WasDirty,
+    _Out_opt_ PPFN_NUMBER Page
+);
+
+VOID
+MiInvalidateTlbEntryAllProcessors(IN PVOID Address);
+
 /* arch/procsup.c ************************************************************/
 
 BOOLEAN
@@ -1348,7 +1502,13 @@ MmFindRegion(
 
 /* section.c *****************************************************************/
 
+#ifdef _WIN64
+/* On 64-bit the share count lives above the PFN field (see the SSE layout
+ * comment below), so mask it off before extracting the PFN. */
+#define PFN_FROM_SSE(E)          ((PFN_NUMBER)(((E) & 0xFFFFFFF000ULL) >> PAGE_SHIFT))
+#else
 #define PFN_FROM_SSE(E)          ((PFN_NUMBER)((E) >> PAGE_SHIFT))
+#endif
 #define IS_SWAP_FROM_SSE(E)      ((E) & 0x00000001)
 #define MM_IS_WAIT_PTE(E)        \
     (IS_SWAP_FROM_SSE(E) && SWAPENTRY_FROM_SSE(E) == MM_WAIT_ENTRY)
@@ -1360,16 +1520,45 @@ MmFindRegion(
 #define IS_DIRTY_SSE(E)          ((E) & 2)
 #define WRITE_SSE(E)             ((E) | 4)
 #define IS_WRITE_SSE(E)          ((E) & 4)
+/*
+ * Section-Segment Entry (SSE) bit layout for a resident (non-swap) page.
+ *
+ * A swap entry is distinguished by bit 0 (IS_SWAP_FROM_SSE); it occupies the
+ * whole word and is encoded/decoded only through MAKE_SWAP_SSE/SWAPENTRY_FROM_SSE,
+ * so the share-count widening below does not affect it.
+ *
+ * 32-bit (ULONG SSE):
+ *   bit  0      : swap flag (always 0 for a resident page)
+ *   bit  1      : dirty
+ *   bit  2      : write
+ *   bits 3..11  : share count (9 bits, max 511)
+ *   bits 12..31 : PFN (PAGE_FROM_SSE mask 0xFFFFF000)
+ *
+ * 64-bit (ULONG_PTR SSE): the PFN field is capped at bit 39 (PAGE_FROM_SSE mask
+ * 0xFFFFFFF000, i.e. a 40-bit / 1 TB physical address space), leaving bits
+ * 40..63 unused. We relocate the share count there to give it 24 bits, so a
+ * heavily-shared image page (cmd.exe/ntdll/kernel32 mapped by thousands of
+ * processes) no longer overflows the old 9-bit field and bugchecks. Bits 3..11
+ * stay reserved/unused on 64-bit. The low flag bits (0..2) and the PFN field are
+ * unchanged, so PFN_FROM_SSE / PAGE_FROM_SSE / DIRTY / WRITE / swap all keep
+ * working as before.
+ */
 #ifdef _WIN64
 #define PAGE_FROM_SSE(E)         ((E) & 0xFFFFFFF000ULL)
+#define SHARE_COUNT_SSE_SHIFT    40
+#define MAX_SHARE_COUNT          0xFFFFFF
+#define SHARE_COUNT_FROM_SSE(E)  (((E) >> SHARE_COUNT_SSE_SHIFT) & MAX_SHARE_COUNT)
+#define MAKE_SSE(P, C)           ((ULONG_PTR)((P) | ((ULONG_PTR)(C) << SHARE_COUNT_SSE_SHIFT)))
+#define BUMPREF_SSE(E)           (PAGE_FROM_SSE(E) | ((ULONG_PTR)(SHARE_COUNT_FROM_SSE(E) + 1) << SHARE_COUNT_SSE_SHIFT) | ((E) & 0x7))
+#define DECREF_SSE(E)            (PAGE_FROM_SSE(E) | ((ULONG_PTR)(SHARE_COUNT_FROM_SSE(E) - 1) << SHARE_COUNT_SSE_SHIFT) | ((E) & 0x7))
 #else
 #define PAGE_FROM_SSE(E)         ((E) & 0xFFFFF000)
-#endif
-#define SHARE_COUNT_FROM_SSE(E)  (((E) & 0x00000FFC) >> 3)
 #define MAX_SHARE_COUNT          0x1FF
+#define SHARE_COUNT_FROM_SSE(E)  (((E) & 0x00000FFC) >> 3)
 #define MAKE_SSE(P, C)           ((ULONG_PTR)((P) | ((C) << 3)))
 #define BUMPREF_SSE(E)           (PAGE_FROM_SSE(E) | ((SHARE_COUNT_FROM_SSE(E) + 1) << 3) | ((E) & 0x7))
 #define DECREF_SSE(E)            (PAGE_FROM_SSE(E) | ((SHARE_COUNT_FROM_SSE(E) - 1) << 3) | ((E) & 0x7))
+#endif
 
 VOID
 NTAPI
@@ -1391,6 +1580,13 @@ VOID
 NTAPI
 MmGetImageInformation(
     OUT PSECTION_IMAGE_INFORMATION ImageInformation
+);
+
+NTSTATUS
+NTAPI
+MmGetImageInformationProcess(
+    OUT PSECTION_IMAGE_INFORMATION ImageInformation,
+    IN PEPROCESS Process
 );
 
 PFILE_OBJECT
@@ -1505,6 +1701,13 @@ MmFlushSegment(
     _In_ ULONG Length,
     _Out_opt_ PIO_STATUS_BLOCK Iosb);
 
+BOOLEAN
+NTAPI
+MmGetNextSegmentPageTable(
+    _In_ PSECTION_OBJECT_POINTERS SectionObjectPointer,
+    _In_ LONGLONG Offset,
+    _Out_ PLONGLONG NextOffset);
+
 NTSTATUS
 NTAPI
 MmMakeDataSectionResident(
@@ -1526,7 +1729,8 @@ MmCheckDirtySegment(
     PMM_SECTION_SEGMENT Segment,
     PLARGE_INTEGER Offset,
     BOOLEAN ForceDirty,
-    BOOLEAN PageOut);
+    BOOLEAN PageOut,
+    PIO_STATUS_BLOCK Iosb OPTIONAL);
 
 BOOLEAN
 NTAPI
@@ -1673,6 +1877,12 @@ MmGrowKernelStack(
     IN PVOID StackPointer
 );
 
+NTSTATUS
+NTAPI
+MmGrowKernelStackEx(
+    _In_ PVOID StackPointer,
+    _In_ ULONG GrowSize);
+
 
 FORCEINLINE
 VOID
@@ -1684,14 +1894,30 @@ MmLockAddressSpace(PMMSUPPORT AddressSpace)
     ASSERT(!PsGetCurrentThread()->OwnsSystemWorkingSetShared);
     ASSERT(!PsGetCurrentThread()->OwnsSessionWorkingSetExclusive);
     ASSERT(!PsGetCurrentThread()->OwnsSessionWorkingSetShared);
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    /*
+     * At Vista+, AddressCreationLock is EX_PUSH_LOCK.
+     * Enter guarded region to disable APCs - callers downstream
+     * (MiLockProcessWorkingSetUnsafe) assert APCs are disabled.
+     * KeAcquireGuardedMutex did this implicitly at pre-Vista.
+     */
+    KeEnterGuardedRegion();
+    ExAcquirePushLockExclusive(&CONTAINING_RECORD(AddressSpace, EPROCESS, Vm)->AddressCreationLock);
+#else
     KeAcquireGuardedMutex(&CONTAINING_RECORD(AddressSpace, EPROCESS, Vm)->AddressCreationLock);
+#endif
 }
 
 FORCEINLINE
 VOID
 MmUnlockAddressSpace(PMMSUPPORT AddressSpace)
 {
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    ExReleasePushLockExclusive(&CONTAINING_RECORD(AddressSpace, EPROCESS, Vm)->AddressCreationLock);
+    KeLeaveGuardedRegion();
+#else
     KeReleaseGuardedMutex(&CONTAINING_RECORD(AddressSpace, EPROCESS, Vm)->AddressCreationLock);
+#endif
 }
 
 FORCEINLINE
@@ -1793,10 +2019,74 @@ MmCopyVirtualMemory(IN PEPROCESS SourceProcess,
                     OUT PSIZE_T ReturnSize);
 
 /* wslist.cpp ****************************************************************/
+extern KEVENT MmWorkingSetManagerEvent;
+extern SIZE_T MmMinimumWorkingSetSize;
+extern SIZE_T MmMaximumWorkingSetSize;
+
 _Requires_exclusive_lock_held_(WorkingSet->WorkingSetMutex)
 VOID
 NTAPI
 MiInitializeWorkingSetList(_Inout_ PMMSUPPORT WorkingSet);
+
+/* Gives back the pages the WSLE array grew into. The working set must be
+ * empty, and the caller must hold its lock exclusively. */
+_Requires_exclusive_lock_held_(Vm->WorkingSetMutex)
+VOID
+NTAPI
+MiDestroyWorkingSetList(_Inout_ PMMSUPPORT Vm);
+
+_Requires_exclusive_lock_held_(Vm->WorkingSetMutex)
+VOID
+NTAPI
+MiInsertInWorkingSetList(
+    _Inout_ PMMSUPPORT Vm,
+    _In_ PVOID Address,
+    _In_ ULONG Protection);
+
+_Requires_exclusive_lock_held_(Vm->WorkingSetMutex)
+VOID
+NTAPI
+MiRemoveFromWorkingSetList(
+    _Inout_ PMMSUPPORT Vm,
+    _In_ PVOID Address);
+
+/* Same, for callers that already hold the PFN lock */
+_Requires_exclusive_lock_held_(Vm->WorkingSetMutex)
+VOID
+NTAPI
+MiRemoveFromWorkingSetListPfnHeld(
+    _Inout_ PMMSUPPORT Vm,
+    _In_ PVOID Address);
+
+/* Returns the number of pages actually written out to the page file */
+ULONG
+NTAPI
+MmWorkingSetManager(VOID);
+
+/* How many available pages the pager works towards, and the level at which an
+ * allocation wakes it. Set once by MmInitializeBalancer. */
+extern PFN_NUMBER MmPagerReserve;
+
+/* Scaling for the above: a fraction of RAM, clamped at both ends. */
+#define MI_PAGER_RESERVE_RATIO      8
+#define MI_PAGER_RESERVE_MIN_PAGES  4096      /*  16 MB */
+#define MI_PAGER_RESERVE_MAX_PAGES  262144    /*   1 GB */
+
+/* The pages nobody but the pager may take. See MmThrottleForPager. */
+extern PFN_NUMBER MmPagerHardReserve;
+
+#define MI_PAGER_HARD_RESERVE_RATIO     64
+#define MI_PAGER_HARD_RESERVE_MIN_PAGES 1024  /*   4 MB */
+#define MI_PAGER_HARD_RESERVE_MAX_PAGES 8192  /*  32 MB */
+
+/* How many 10ms rounds a throttled thread waits before giving up */
+#define MI_THROTTLE_MAX_ROUNDS 500            /*   5 s  */
+
+/* Waits, if need be, until the pager's reserve is back. Must be called with no
+ * memory management lock held, below DISPATCH_LEVEL. */
+VOID
+NTAPI
+MmThrottleForPager(VOID);
 
 #ifdef __cplusplus
 } // extern "C"

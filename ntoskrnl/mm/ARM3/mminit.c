@@ -222,6 +222,72 @@ PFN_COUNT MmNumberOfPhysicalPages;
 //
 SIZE_T MmBootImageSize;
 
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+static
+BOOLEAN
+MiIsBootLoaderMappedMemoryType(IN TYPE_OF_MEMORY MemoryType)
+{
+    switch (MemoryType)
+    {
+        case LoaderLoadedProgram:
+        case LoaderOsloaderStack:
+        case LoaderFirmwareTemporary:
+        case LoaderExceptionBlock:
+        case LoaderSystemBlock:
+        case LoaderFirmwarePermanent:
+        case LoaderSystemCode:
+        case LoaderHalCode:
+        case LoaderBootDriver:
+        case LoaderConsoleInDriver:
+        case LoaderConsoleOutDriver:
+        case LoaderStartupDpcStack:
+        case LoaderStartupKernelStack:
+        case LoaderStartupPanicStack:
+        case LoaderStartupPcrPage:
+        case LoaderStartupPdrPage:
+        case LoaderRegistryData:
+        case LoaderMemoryData:
+        case LoaderNlsData:
+        case LoaderXIPRom:
+        case LoaderOsloaderHeap:
+            return TRUE;
+
+        default:
+            return FALSE;
+    }
+}
+#endif
+
+static
+SIZE_T
+MiGetBootImageSize(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
+{
+#if (NTDDI_VERSION < NTDDI_WIN8)
+    return LoaderBlock->Extension->LoaderPagesSpanned * PAGE_SIZE;
+#else
+    PLIST_ENTRY NextEntry;
+    PMEMORY_ALLOCATION_DESCRIPTOR MdBlock;
+    PFN_NUMBER LastLoaderPage = 0;
+
+    for (NextEntry = LoaderBlock->MemoryDescriptorListHead.Flink;
+         NextEntry != &LoaderBlock->MemoryDescriptorListHead;
+         NextEntry = NextEntry->Flink)
+    {
+        MdBlock = CONTAINING_RECORD(NextEntry,
+                                    MEMORY_ALLOCATION_DESCRIPTOR,
+                                    ListEntry);
+
+        if (MiIsBootLoaderMappedMemoryType(MdBlock->MemoryType) &&
+            (MdBlock->BasePage + MdBlock->PageCount > LastLoaderPage))
+        {
+            LastLoaderPage = MdBlock->BasePage + MdBlock->PageCount;
+        }
+    }
+
+    return LastLoaderPage * PAGE_SIZE;
+#endif
+}
+
 //
 // These three variables keep track of the core separation of address space that
 // exists between kernel mode and user mode.
@@ -663,7 +729,7 @@ VOID
 NTAPI
 MiMapPfnDatabase(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 {
-    PFN_NUMBER FreePage, FreePageCount, PagesLeft, BasePage, PageCount;
+    PFN_NUMBER FreePage, FreePageCount, BasePage, PageCount;
     PLIST_ENTRY NextEntry;
     PMEMORY_ALLOCATION_DESCRIPTOR MdBlock;
     PMMPTE PointerPte, LastPte;
@@ -672,7 +738,6 @@ MiMapPfnDatabase(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     /* Get current page data, since we won't be using MxGetNextPage as it would corrupt our state */
     FreePage = MxFreeDescriptor->BasePage;
     FreePageCount = MxFreeDescriptor->PageCount;
-    PagesLeft = 0;
 
     /* Loop the memory descriptors */
     NextEntry = LoaderBlock->MemoryDescriptorListHead.Flink;
@@ -734,7 +799,6 @@ MiMapPfnDatabase(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
                 }
 
                 /* Write out this PTE */
-                PagesLeft++;
                 MI_WRITE_VALID_PTE(PointerPte, TempPte);
 
                 /* Zero this page */
@@ -989,6 +1053,9 @@ MiBuildPfnDatabaseFromLoaderBlock(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
                 while (PageCount--)
                 {
                     /* Check if the page is really unused */
+#if defined(_M_ARM64)
+                    MiArm64MapKseg0Page(PageFrameIndex);
+#endif
                     PointerPde = MiAddressToPde(KSEG0_BASE + (PageFrameIndex << PAGE_SHIFT));
                     if (!Pfn1->u3.e2.ReferenceCount)
                     {
@@ -1065,8 +1132,23 @@ VOID
 NTAPI
 MiInitializePfnDatabase(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 {
-    /* Scan memory and start setting up PFN entries */
+#if !defined(_M_ARM64)
+    /* Scan memory and start setting up PFN entries. This scan assumes the
+     * x86 layout where the whole PDE space is contiguously mapped; on ARM64,
+     * dereferencing PDE space for ranges whose upper translation levels are
+     * not present faults before the free lists exist. The equivalent work is
+     * done there by the level-checked walkers (MiArm64RegisterFreeLdrPageTables
+     * and MiArm64InitLoaderMappedPfnEntries in mm/ARM3/arm64/init.c). */
     MiBuildPfnDatabaseFromPages(LoaderBlock);
+#else
+    /* Level-checked walk over the boot-loaded module mappings. This gives
+     * every page table PFN ShareCount = 1 + (valid leaf PTEs), the invariant
+     * MiDeleteSystemPageableVm relies on when it discards INIT sections:
+     * each PTE delete decrements the page table once, and the table must not
+     * reach ShareCount 0 while it still maps live pages. The FreeLdr table
+     * registration alone leaves leaf counts at the baseline of 1. */
+    MiArm64BuildPfnDatabaseFromPages(LoaderBlock);
+#endif
 
     /* Add the zero page */
     MiBuildPfnDatabaseZeroPage();
@@ -1202,6 +1284,13 @@ MiAdjustWorkingSetManagerParameters(IN BOOLEAN Client)
         /* Double the minimum amount of pages we consider for a "plenty free" scenario */
         MmPlentyFreePages *= 2;
     }
+
+    /* Default working set limits, in pages. Without these the limits are all
+     * zero, and every process looks to the working set manager as if it were
+     * over its maximum. */
+    MmMinimumWorkingSetSize = 20;
+    MmMaximumWorkingSetSize = (MmNumberOfPhysicalPages > 512) ?
+                              (MmNumberOfPhysicalPages - 512) : MmNumberOfPhysicalPages;
 }
 
 CODE_SEG("INIT")
@@ -1425,6 +1514,26 @@ MiAddHalIoMappings(VOID)
 
     while (PointerPde <= LastPde)
     {
+#if (_MI_PAGING_LEVELS == 4)
+        /* Without a valid PXE, the PPE/PDE space below it is unmapped and
+         * dereferencing PointerPde itself would fault */
+        if (MiAddressToPxe(BaseAddress)->u.Hard.Valid == 0)
+        {
+            BaseAddress = (PVOID)((ULONG_PTR)BaseAddress + PDE_MAPPED_VA);
+            PointerPde++;
+            continue;
+        }
+#endif
+#if (_MI_PAGING_LEVELS >= 3)
+        /* Same for the PPE and the PDE space below it */
+        if (MiAddressToPpe(BaseAddress)->u.Hard.Valid == 0)
+        {
+            BaseAddress = (PVOID)((ULONG_PTR)BaseAddress + PDE_MAPPED_VA);
+            PointerPde++;
+            continue;
+        }
+#endif
+
         /* Does the HAL own this mapping? */
         if ((PointerPde->u.Hard.Valid == 1) &&
             (MI_IS_PAGE_LARGE(PointerPde) == FALSE))
@@ -1441,7 +1550,7 @@ MiAddHalIoMappings(VOID)
                     if (!MiGetPfnEntry(PageFrameIndex))
                     {
                         /* FIXME: For PAT, we need to track I/O cache attributes for coherency */
-                        DPRINT1("HAL I/O Mapping at %p is unsafe\n", BaseAddress);
+                        DPRINT("HAL I/O Mapping at %p is unsafe\n", BaseAddress);
                     }
                 }
 
@@ -1807,7 +1916,7 @@ MiBuildPagedPool(VOID)
     if (MmSizeOfPagedPoolInBytes == 0 || MmSizeOfPagedPoolInBytes == MI_MIN_INIT_PAGED_POOLSIZE)
     {
         MmSizeOfPagedPoolInBytes = ((SIZE_T)MmNumberOfPhysicalPages << PAGE_SHIFT) / 2;
-        MmSizeOfPagedPoolInBytes = min(MmSizeOfPagedPoolInBytes, 16ULL * 1024 * _1MB);
+        MmSizeOfPagedPoolInBytes = min(MmSizeOfPagedPoolInBytes, min(16ULL * 1024 * _1MB, MI_PAGED_POOL_SIZE));
     }
 #endif // _M_AMD64
 
@@ -2082,6 +2191,7 @@ MmArmInitSystem(IN ULONG Phase,
     IncludeType[LoaderBad] = FALSE;
     IncludeType[LoaderFirmwarePermanent] = FALSE;
     IncludeType[LoaderSpecialMemory] = FALSE;
+    IncludeType[LoaderHALCachedMemory] = FALSE;
     IncludeType[LoaderBBTMemory] = FALSE;
     if (Phase == 0)
     {
@@ -2128,8 +2238,7 @@ MmArmInitSystem(IN ULONG Phase,
         // whatever follows are separate from the PDEs that boot loader might've
         // already created (and later, we can blow all that away if we want to).
         //
-        MmBootImageSize = KeLoaderBlock->Extension->LoaderPagesSpanned;
-        MmBootImageSize *= PAGE_SIZE;
+        MmBootImageSize = MiGetBootImageSize(KeLoaderBlock);
         MmBootImageSize = (MmBootImageSize + PDE_MAPPED_VA - 1) & ~(PDE_MAPPED_VA - 1);
         ASSERT((MmBootImageSize % PDE_MAPPED_VA) == 0);
 
@@ -2168,6 +2277,9 @@ MmArmInitSystem(IN ULONG Phase,
 
         /* Set up the zero page event */
         KeInitializeEvent(&MmZeroingPageEvent, NotificationEvent, FALSE);
+
+        /* Set up the event the balance set manager waits on to trim working sets */
+        KeInitializeEvent(&MmWorkingSetManagerEvent, SynchronizationEvent, FALSE);
 
         /* Initialize the dead stack S-LIST */
         InitializeSListHead(&MmDeadStackSListHead);

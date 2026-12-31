@@ -41,6 +41,14 @@
 #define KdpGetParameterThree(Context)  ((Context)->R3)
 #define KdpGetParameterFour(Context)   ((Context)->R4)
 
+#elif defined(_M_ARM64)
+
+//
+// X2/X3 on ARM64
+//
+#define KdpGetParameterThree(Context)  ((Context)->X2)
+#define KdpGetParameterFour(Context)   ((Context)->X3)
+
 #else
 #error Unsupported Architecture
 #endif
@@ -162,10 +170,28 @@ KdpTrap(IN PKTRAP_FRAME TrapFrame,
         {
             /* DbgPrint */
             case BREAKPOINT_PRINT:
+            {
+                ULONG ComponentId = (ULONG)KdpGetParameterThree(ContextRecord);
+                ULONG Level = (ULONG)KdpGetParameterFour(ContextRecord);
+
+#if defined(_AMD64_)
+                /*
+                 * A WoW64 (compat-mode) thread issues int 2Dh using the i386
+                 * DebugService convention, which passes the ComponentId and
+                 * Level in EBX/EDI rather than the amd64 R8/R9 that
+                 * KdpGetParameterThree/Four read. Without this the filter state
+                 * is queried with garbage and the output is silently dropped.
+                 */
+                if (ContextRecord->SegCs == (KGDT64_R3_CMCODE | RPL_MASK))
+                {
+                    ComponentId = (ULONG)ContextRecord->Rbx;
+                    Level = (ULONG)ContextRecord->Rdi;
+                }
+#endif
 
                 /* Call the worker routine */
-                ReturnStatus = KdpPrint((ULONG)KdpGetParameterThree(ContextRecord),
-                                        (ULONG)KdpGetParameterFour(ContextRecord),
+                ReturnStatus = KdpPrint(ComponentId,
+                                        Level,
                                         (PCHAR)ExceptionRecord->ExceptionInformation[1],
                                         (USHORT)ExceptionRecord->ExceptionInformation[2],
                                         PreviousMode,
@@ -176,9 +202,17 @@ KdpTrap(IN PKTRAP_FRAME TrapFrame,
                 /* Update the return value for the caller */
                 KeSetContextReturnRegister(ContextRecord, ReturnStatus);
                 break;
+            }
 
             /* DbgPrompt */
             case BREAKPOINT_PROMPT:
+
+                /* Without a debugger, forward the service to user mode. */
+                if (KdDebuggerNotPresent)
+                {
+                    Handled = FALSE;
+                    break;
+                }
 
                 /* Call the worker routine */
                 ReturnLength = KdpPrompt((PCHAR)ExceptionRecord->ExceptionInformation[1],
@@ -188,10 +222,13 @@ KdpTrap(IN PKTRAP_FRAME TrapFrame,
                                          PreviousMode,
                                          TrapFrame,
                                          ExceptionFrame);
-                Handled = TRUE;
+                Handled = (ReturnLength != 0);
 
-                /* Update the return value for the caller */
-                KeSetContextReturnRegister(ContextRecord, ReturnLength);
+                /* Update the return value only when KD handled the prompt. */
+                if (Handled)
+                {
+                    KeSetContextReturnRegister(ContextRecord, ReturnLength);
+                }
                 break;
 
             /* DbgUnLoadImageSymbols */
@@ -239,23 +276,46 @@ KdpTrap(IN PKTRAP_FRAME TrapFrame,
          * If the PC was not updated, we'll increment it ourselves so execution
          * continues past the breakpoint.
          */
-        if (ProgramCounter == KeGetContextPc(ContextRecord))
+        if (Handled && (ProgramCounter == KeGetContextPc(ContextRecord)))
         {
             /* Update it */
             KeSetContextPc(ContextRecord,
                            ProgramCounter + KD_BREAKPOINT_SIZE);
         }
+
     }
     else
     {
-        /* Call the worker routine */
-        Handled = KdpReport(TrapFrame,
-                            ExceptionFrame,
-                            ExceptionRecord,
-                            ContextRecord,
-                            PreviousMode,
-                            SecondChanceException);
+        /* Forward first-chance user assertions to the process. */
+        if ((PreviousMode == UserMode) &&
+            !SecondChanceException &&
+            ((ExceptionRecord->ExceptionCode == STATUS_ASSERTION_FAILURE) ||
+             KdDebuggerNotPresent))
+        {
+            Handled = FALSE;
+        }
+        else
+        {
+            /* Call the worker routine */
+            Handled = KdpReport(TrapFrame,
+                                ExceptionFrame,
+                                ExceptionRecord,
+                                ContextRecord,
+                                PreviousMode,
+                                SecondChanceException);
+        }
     }
+
+#if defined(_AMD64_)
+    /* AMD64 exposes only the service number for unhandled INT 2Dh calls. */
+    if (!Handled &&
+        (PreviousMode == UserMode) &&
+        (ExceptionRecord->ExceptionCode == STATUS_BREAKPOINT) &&
+        (ExceptionRecord->NumberParameters == 3))
+    {
+        ExceptionRecord->NumberParameters = 1;
+    }
+#endif
 
     /* Return TRUE or FALSE to caller */
     return Handled;

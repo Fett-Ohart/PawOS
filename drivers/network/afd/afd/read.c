@@ -10,6 +10,12 @@
 
 #include "afd.h"
 
+/* Silence the trace prints below by default; comment out the
+ * "#define NDEBUG" to re-enable. */
+#define NDEBUG
+#undef UNIMPLEMENTED
+#include <reactos/debug.h>
+
 static VOID RefillSocketBuffer( PAFD_FCB FCB )
 {
     /* Make sure nothing's in flight first */
@@ -156,8 +162,6 @@ static NTSTATUS ReceiveActivity( PAFD_FCB FCB, PIRP Irp ) {
     UINT TotalBytesCopied = 0;
     NTSTATUS Status = STATUS_SUCCESS, RetStatus = STATUS_PENDING;
 
-    AFD_DbgPrint(MID_TRACE,("%p %p\n", FCB, Irp));
-
     AFD_DbgPrint(MID_TRACE,("FCB %p Receive data waiting %u\n",
                             FCB, FCB->Recv.Content));
 
@@ -259,18 +263,46 @@ static NTSTATUS ReceiveActivity( PAFD_FCB FCB, PIRP Irp ) {
     return RetStatus;
 }
 
+/*
+ * The connected-socket receive IRP is allocated by TdiReceive with
+ * IoAllocateIrp, so that a receive left pending when its arming thread (or
+ * process) exits is not cancelled by IopCancelIrpsInThread -- the connection
+ * may legitimately be inherited or duplicated to a forked child.  Because the
+ * IRP is driver-owned, AFD frees it (and the MDL TdiReceive locked over the
+ * receive window) itself on every completion path, and returns
+ * STATUS_MORE_PROCESSING_REQUIRED so the I/O manager does no further processing.
+ */
+static VOID FreeReceiveIrp( PIRP Irp )
+{
+    PMDL Mdl, NextMdl;
+
+    for( Mdl = Irp->MdlAddress; Mdl; Mdl = NextMdl )
+    {
+        NextMdl = Mdl->Next;
+        MmUnlockPages( Mdl );
+        IoFreeMdl( Mdl );
+    }
+    Irp->MdlAddress = NULL;
+
+    IoFreeIrp( Irp );
+}
+
 NTSTATUS NTAPI
 AcceptExReceiveComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
 {
     PAFD_FCB FCB = (PAFD_FCB)Context;
 
     if (!SocketAcquireStateLock(FCB))
-        return STATUS_FILE_CLOSED;
+    {
+        FreeReceiveIrp(Irp);
+        return STATUS_MORE_PROCESSING_REQUIRED;
+    }
 
     ASSERT(FCB->ReceiveIrp.InFlightRequest == Irp);
     ASSERT(FCB->AcceptIrp != NULL);
     FCB->ReceiveIrp.InFlightRequest = NULL;
-    FCB->SharedData.State = SOCKET_STATE_CONNECTED;
+    if (FCB->SharedData.State != SOCKET_STATE_CLOSED)
+        FCB->SharedData.State = SOCKET_STATE_CONNECTED;
 
     /* Complete the AcceptEx IRP as the data has been received */
     MmUnlockPages((PMDL)FCB->AcceptIrp->Tail.Overlay.DriverContext[3]);
@@ -283,11 +315,22 @@ AcceptExReceiveComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
     IoCompleteRequest(FCB->AcceptIrp, IO_NETWORK_INCREMENT);
     FCB->AcceptIrp = NULL;
 
-    /* Continue receive activity */
-    ReceiveActivity(FCB, NULL);
+    /* Continue receive activity. These bytes went straight to the program, so
+     * the socket's own buffer is still empty, but it has to ask for the next ones */
+    if (FCB->SharedData.State != SOCKET_STATE_CLOSED)
+    {
+        if (Irp->IoStatus.Status == STATUS_SUCCESS && Irp->IoStatus.Information != 0)
+            RefillSocketBuffer(FCB);
+        else
+            HandleReceiveComplete(FCB, Irp->IoStatus.Status, 0);
+
+        ReceiveActivity(FCB, NULL);
+    }
 
     SocketStateUnlock(FCB);
-    return STATUS_SUCCESS;
+
+    FreeReceiveIrp(Irp);
+    return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
 NTSTATUS NTAPI ReceiveComplete
@@ -305,7 +348,10 @@ NTSTATUS NTAPI ReceiveComplete
     AFD_DbgPrint(MID_TRACE,("Called\n"));
 
     if( !SocketAcquireStateLock( FCB ) )
-        return STATUS_FILE_CLOSED;
+    {
+        FreeReceiveIrp( Irp );
+        return STATUS_MORE_PROCESSING_REQUIRED;
+    }
 
     ASSERT(FCB->ReceiveIrp.InFlightRequest == Irp);
     FCB->ReceiveIrp.InFlightRequest = NULL;
@@ -325,11 +371,13 @@ NTSTATUS NTAPI ReceiveComplete
             IoCompleteRequest( NextIrp, IO_NETWORK_INCREMENT );
         }
         SocketStateUnlock( FCB );
-        return STATUS_FILE_CLOSED;
+        FreeReceiveIrp( Irp );
+        return STATUS_MORE_PROCESSING_REQUIRED;
     } else if( FCB->SharedData.State == SOCKET_STATE_LISTENING ) {
         AFD_DbgPrint(MIN_TRACE,("!!! LISTENER GOT A RECEIVE COMPLETE !!!\n"));
         SocketStateUnlock( FCB );
-        return STATUS_INVALID_PARAMETER;
+        FreeReceiveIrp( Irp );
+        return STATUS_MORE_PROCESSING_REQUIRED;
     }
 
     HandleReceiveComplete( FCB, Irp->IoStatus.Status, Irp->IoStatus.Information );
@@ -338,7 +386,8 @@ NTSTATUS NTAPI ReceiveComplete
 
     SocketStateUnlock( FCB );
 
-    return STATUS_SUCCESS;
+    FreeReceiveIrp( Irp );
+    return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
 /*
@@ -480,6 +529,9 @@ AfdConnectedSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PFILE_OBJECT FileObject = IrpSp->FileObject;
     PAFD_FCB FCB = FileObject->FsContext;
     PAFD_RECV_INFO RecvReq;
+#ifdef _WIN64
+    PAFD_RECV_INFO32 RecvReq32;
+#endif
     UINT TotalBytesCopied = 0;
     PAFD_STORED_DATAGRAM DatagramRecv;
     PLIST_ENTRY ListEntry;
@@ -499,20 +551,60 @@ AfdConnectedSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         FCB->SharedData.State != SOCKET_STATE_CONNECTING ) {
         AFD_DbgPrint(MIN_TRACE,("Called recv on wrong kind of socket (s%x)\n",
                                 FCB->SharedData.State));
-        return UnlockAndMaybeComplete( FCB, STATUS_INVALID_PARAMETER,
-                                       Irp, 0 );
+        SocketStateUnlock(FCB);
+        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NETWORK_INCREMENT);
+        return STATUS_INVALID_PARAMETER;
     }
 
     if( !(RecvReq = LockRequest( Irp, IrpSp, FALSE, &LockMode )) )
         return UnlockAndMaybeComplete( FCB, STATUS_NO_MEMORY,
                                        Irp, 0 );
 
-    AFD_DbgPrint(MID_TRACE,("Recv flags %x\n", RecvReq->AfdFlags));
+#ifdef _WIN64
+    if ((IrpSp->MajorFunction == IRP_MJ_DEVICE_CONTROL ||
+         IrpSp->MajorFunction == IRP_MJ_INTERNAL_DEVICE_CONTROL) &&
+        IoIs32bitProcess(Irp))
+    {
+        RecvReq32 = (PAFD_RECV_INFO32)RecvReq;
+        RecvReq = ExAllocatePoolWithTag(NonPagedPool,
+                                        sizeof(*RecvReq),
+                                        TAG_AFD_DATA_BUFFER);
 
-    RecvReq->BufferArray = LockBuffers( RecvReq->BufferArray,
-                                       RecvReq->BufferCount,
-                                       NULL, NULL,
-                                       TRUE, FALSE, LockMode );
+        if (!RecvReq)
+        {
+            return UnlockAndMaybeComplete(FCB, 
+                                          STATUS_NO_MEMORY,
+                                          Irp, 0);
+        }
+
+        RecvReq->BufferCount     = RecvReq32->BufferCount;
+        RecvReq->BufferArray     = UlongToPtr(RecvReq32->BufferArray);
+        RecvReq->AfdFlags        = RecvReq32->AfdFlags;
+        RecvReq->TdiFlags        = RecvReq32->TdiFlags;
+        
+        Irp->Tail.Overlay.DriverContext[0] = RecvReq;
+        
+        ExFreePoolWithTag(RecvReq32, TAG_AFD_DATA_BUFFER);
+
+        AFD_DbgPrint(MID_TRACE,("Recv flags %x\n", RecvReq->AfdFlags));
+
+        RecvReq->BufferArray = LockBuffers(RecvReq->BufferArray,
+                                           RecvReq->BufferCount,
+                                           NULL, NULL,
+                                           TRUE, FALSE, LockMode,
+                                           TRUE);
+    }
+    else
+#endif
+    {
+        RecvReq->BufferArray = LockBuffers(RecvReq->BufferArray,
+                                           RecvReq->BufferCount,
+                                           NULL, NULL,
+                                           TRUE, FALSE, LockMode,
+                                           FALSE);
+    }
 
     if( !RecvReq->BufferArray ) {
         return UnlockAndMaybeComplete( FCB, STATUS_ACCESS_VIOLATION,
@@ -611,10 +703,15 @@ PacketSocketRecvComplete(
     PAFD_STORED_DATAGRAM DatagramRecv;
     UINT DGSize = Irp->IoStatus.Information + sizeof( AFD_STORED_DATAGRAM );
     PLIST_ENTRY NextIrpEntry, DatagramRecvEntry;
+    static volatile LONG PsrCount = 0;
+    LONG psr = InterlockedIncrement(&PsrCount);
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
-    AFD_DbgPrint(MID_TRACE,("Called on %p\n", FCB));
+    if (psr <= 10)
+        DPRINT("AFD-RX: PacketSocketRecvComplete #%ld FCB=%p Status=0x%08lx Info=%lu\n",
+                 psr, FCB, (ULONG)Irp->IoStatus.Status,
+                 (ULONG)Irp->IoStatus.Information);
 
     if( !SocketAcquireStateLock( FCB ) )
         return STATUS_FILE_CLOSED;
@@ -781,13 +878,37 @@ AfdPacketSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     if( !(RecvReq = LockRequest( Irp, IrpSp, FALSE, &LockMode )) )
         return UnlockAndMaybeComplete(FCB, STATUS_NO_MEMORY, Irp, 0);
 
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        PAFD_RECV_INFO_UDP32 RecvReq32 = (PAFD_RECV_INFO_UDP32)RecvReq;
+
+        RecvReq = ExAllocatePoolWithTag(NonPagedPool,
+                                        sizeof(*RecvReq),
+                                        TAG_AFD_DATA_BUFFER);
+        if (!RecvReq)
+            return UnlockAndMaybeComplete(FCB, STATUS_NO_MEMORY, Irp, 0);
+
+        RecvReq->BufferArray   = UlongToPtr(RecvReq32->BufferArray);
+        RecvReq->BufferCount   = RecvReq32->BufferCount;
+        RecvReq->AfdFlags      = RecvReq32->AfdFlags;
+        RecvReq->TdiFlags      = RecvReq32->TdiFlags;
+        RecvReq->Address       = UlongToPtr(RecvReq32->Address);
+        RecvReq->AddressLength = UlongToPtr(RecvReq32->AddressLength);
+
+        Irp->Tail.Overlay.DriverContext[0] = RecvReq;
+        ExFreePoolWithTag(RecvReq32, TAG_AFD_DATA_BUFFER);
+    }
+#endif
+
     AFD_DbgPrint(MID_TRACE,("Recv flags %x\n", RecvReq->AfdFlags));
 
     RecvReq->BufferArray = LockBuffers( RecvReq->BufferArray,
                                         RecvReq->BufferCount,
                                         RecvReq->Address,
                                         RecvReq->AddressLength,
-                                        TRUE, TRUE, LockMode );
+                                        TRUE, TRUE, LockMode,
+                                        IoIs32bitProcess(Irp));
 
     if( !RecvReq->BufferArray ) { /* access violation in userspace */
         return UnlockAndMaybeComplete(FCB, STATUS_ACCESS_VIOLATION, Irp, 0);

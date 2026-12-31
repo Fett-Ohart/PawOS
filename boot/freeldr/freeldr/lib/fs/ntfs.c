@@ -727,6 +727,9 @@ NtfsFindMftRecord(
         IndexEntryEnd = (PNTFS_INDEX_ENTRY)(IndexRecord + IndexRootCtx->Record.Resident.ValueLength);
         NtfsReleaseAttributeContext(IndexRootCtx);
 
+        TRACE("NtfsFindMft: '%s' in %I64u flags=0x%x\n",
+              FileName, MFTIndex, IndexRoot->IndexHeader.Flags);
+
         TRACE("IndexRecordSize: %x IndexBlockSize: %x\n", Volume->IndexRecordSize, IndexRoot->IndexBlockSize);
 
         while (IndexEntry < IndexEntryEnd &&
@@ -878,7 +881,7 @@ static BOOLEAN NtfsLookupFile(PNTFS_VOLUME_INFO Volume, PCSTR FileName, PNTFS_MF
         TRACE("- Lookup: %s\n", PathPart);
         if (!NtfsFindMftRecord(Volume, CurrentMFTIndex, PathPart, &CurrentMFTIndex, &FileAttributes))
         {
-            TRACE("- Failed\n");
+            TRACE("NtfsLookup FAIL: '%s' in MFT %I64u\n", PathPart, CurrentMFTIndex);
             return FALSE;
         }
         TRACE("- Lookup: %x\n", CurrentMFTIndex);
@@ -1108,7 +1111,22 @@ const DEVVTBL* NtfsMount(ULONG DeviceId)
     //
     // Calculate cluster size and MFT record size
     //
-    Volume->ClusterSize = Volume->BootSector.SectorsPerCluster * Volume->BootSector.BytesPerSector;
+    //
+    // SectorsPerCluster is the count up to 0x80; above, it is 256 - log2(count),
+    // the form Windows 10 1709+ writes for clusters over 64 KiB (up to 2 MiB).
+    //
+    if (Volume->BootSector.SectorsPerCluster <= 0x80)
+        Volume->ClusterSize = Volume->BootSector.SectorsPerCluster;
+    else if (Volume->BootSector.SectorsPerCluster >= 0xF4)
+        Volume->ClusterSize = 1UL << (256 - Volume->BootSector.SectorsPerCluster);
+    else
+        Volume->ClusterSize = 0;
+    Volume->ClusterSize *= Volume->BootSector.BytesPerSector;
+    if (Volume->ClusterSize == 0)
+    {
+        FrLdrTempFree(Volume, TAG_NTFS_VOLUME);
+        return NULL;
+    }
     if (Volume->BootSector.ClustersPerMftRecord > 0)
         Volume->MftRecordSize = Volume->BootSector.ClustersPerMftRecord * Volume->ClusterSize;
     else
@@ -1147,6 +1165,24 @@ const DEVVTBL* NtfsMount(ULONG DeviceId)
     if (Status != ESUCCESS || Count != Volume->MftRecordSize)
     {
         FileSystemError("Failed to read the Master File Table record.");
+        FrLdrTempFree(Volume->MasterFileTable, TAG_NTFS_MFT);
+        FrLdrTempFree(Volume, TAG_NTFS_VOLUME);
+        return NULL;
+    }
+
+    /*
+     * Apply the update sequence array fixups, as NtfsReadMftRecord() does for
+     * every other MFT record. This record is read directly from its location
+     * given by the boot sector, so nothing has done it for us yet: without
+     * this, the last two bytes of each of its sectors still contain the update
+     * sequence number instead of the real data. When the $MFT is fragmented
+     * enough that the mapping pairs of its $DATA attribute extend past the
+     * first sector boundary, the run list decodes into garbage from that point
+     * on and every MFT record living in a later run becomes unreadable.
+     */
+    if (!NtfsFixupRecord(Volume, (PNTFS_RECORD)Volume->MasterFileTable))
+    {
+        FileSystemError("Invalid Master File Table record.");
         FrLdrTempFree(Volume->MasterFileTable, TAG_NTFS_MFT);
         FrLdrTempFree(Volume, TAG_NTFS_VOLUME);
         return NULL;

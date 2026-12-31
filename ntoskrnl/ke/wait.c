@@ -69,7 +69,7 @@ KiUnlinkThread(IN PKTHREAD Thread,
         RemoveEntryList(&WaitBlock->WaitListEntry);
 
         /* Go to the next one */
-        WaitBlock = WaitBlock->NextWaitBlock;
+        WaitBlock = KiGetNextWaitBlock(WaitBlock);
     } while (WaitBlock != Thread->WaitBlockList);
 
     /* Remove the thread from the wait list! */
@@ -232,6 +232,14 @@ KiExitDispatcher(IN KIRQL OldIrql)
     NextThread = Prcb->NextThread;
     Thread = Prcb->CurrentThread;
 
+    /* Another processor may have taken it since the unlocked check above
+     * (KiStealStandbyThread) */
+    if (NextThread == NULL)
+    {
+        KiReleasePrcbLock(Prcb);
+        goto Quickie;
+    }
+
     /* Set current thread's swap busy to true */
     KiSetThreadSwapBusy(Thread);
 
@@ -346,6 +354,16 @@ KeDelayExecutionThread(IN KPROCESSOR_MODE WaitMode,
         {
             /* Unlock the dispatcher */
             KiReleaseDispatcherLock(Thread->WaitIrql);
+
+            /*
+             * The pending kernel APC is normally delivered by the APC software
+             * interrupt as soon as the IRQL drops. That interrupt may already have
+             * been taken in another thread's context, or arrive late under some
+             * hypervisors (e.g. QEMU with WHPX does not exit when CR8 is lowered),
+             * and then this loop would spin forever without ever delivering it.
+             * Deliver it ourselves.
+             */
+            if (Thread->WaitIrql == PASSIVE_LEVEL) KiCheckForKernelApcDelivery();
         }
         else
         {
@@ -469,6 +487,16 @@ KeWaitForSingleObject(IN PVOID Object,
         {
             /* Unlock the dispatcher */
             KiReleaseDispatcherLock(Thread->WaitIrql);
+
+            /*
+             * The pending kernel APC is normally delivered by the APC software
+             * interrupt as soon as the IRQL drops. That interrupt may already have
+             * been taken in another thread's context, or arrive late under some
+             * hypervisors (e.g. QEMU with WHPX does not exit when CR8 is lowered),
+             * and then this loop would spin forever without ever delivering it.
+             * Deliver it ourselves.
+             */
+            if (Thread->WaitIrql == PASSIVE_LEVEL) KiCheckForKernelApcDelivery();
         }
         else
         {
@@ -676,6 +704,16 @@ KeWaitForMultipleObjects(IN ULONG Count,
         {
             /* Unlock the dispatcher */
             KiReleaseDispatcherLock(Thread->WaitIrql);
+
+            /*
+             * The pending kernel APC is normally delivered by the APC software
+             * interrupt as soon as the IRQL drops. That interrupt may already have
+             * been taken in another thread's context, or arrive late under some
+             * hypervisors (e.g. QEMU with WHPX does not exit when CR8 is lowered),
+             * and then this loop would spin forever without ever delivering it.
+             * Deliver it ourselves.
+             */
+            if (Thread->WaitIrql == PASSIVE_LEVEL) KiCheckForKernelApcDelivery();
         }
         else
         {
@@ -775,7 +813,7 @@ KeWaitForMultipleObjects(IN ULONG Count,
                         KiSatisfyObjectWait(CurrentObject, Thread);
 
                         /* Go to the next block */
-                        WaitBlock = WaitBlock->NextWaitBlock;
+                        WaitBlock = KiGetNextWaitBlock(WaitBlock);
                     } while(WaitBlock != WaitBlockArray);
 
                     /* Set the wait status and get out */
@@ -804,12 +842,15 @@ KeWaitForMultipleObjects(IN ULONG Count,
                 /* It didn't, so activate it */
                 Timer->Header.Inserted = TRUE;
 
-                /* Link the wait blocks */
-                WaitBlock->NextWaitBlock = TimerBlock;
+                /* Link the timeout block into the wait chain and timer */
+                KiSetNextWaitBlock(WaitBlock, TimerBlock);
+                Timer->Header.WaitListHead.Flink = &TimerBlock->WaitListEntry;
+                Timer->Header.WaitListHead.Blink = &TimerBlock->WaitListEntry;
             }
 
             /* Insert into Object's Wait List*/
             WaitBlock = WaitBlockArray;
+            Index = 0;
             do
             {
                 /* Get the Current Object */
@@ -820,8 +861,9 @@ KeWaitForMultipleObjects(IN ULONG Count,
                                &WaitBlock->WaitListEntry);
 
                 /* Move to the next Wait Block */
-                WaitBlock = WaitBlock->NextWaitBlock;
-            } while (WaitBlock != WaitBlockArray);
+                WaitBlock = KiGetNextWaitBlock(WaitBlock);
+                Index++;
+            } while (Index < Count);
 
             /* Handle Kernel Queues */
             if (Thread->Queue) KiActivateWaiterQueue(Thread->Queue);

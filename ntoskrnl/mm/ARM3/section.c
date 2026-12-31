@@ -706,7 +706,16 @@ MiSegmentDelete(IN PSEGMENT Segment)
         }
 
         /* Zero the PTE and keep going */
+#if DBG
+        {
+            ULONG_PTR _oldpte = PointerPte->u.Long;
+            PointerPte->u.Long = 0;
+            if (_oldpte)
+                MmTracePte('S', MiPteToAddress(PointerPte), _oldpte, 0, _ReturnAddress());
+        }
+#else
         PointerPte->u.Long = 0;
+#endif
         PointerPte++;
     }
 
@@ -950,7 +959,7 @@ MiSessionCommitPageTables(IN PVOID StartVa,
     Index = ((ULONG_PTR)StartVa - (ULONG_PTR)MmSessionBase) >> 22;
     while (StartPde <= EndPde)
     {
-#ifndef _M_AMD64
+#if (_MI_PAGING_LEVELS < 3)
         /* If we don't already have a page table for it, increment count */
         if (MmSessionSpace->PageTables[Index].u.Long == 0) PageCount++;
 #endif
@@ -969,7 +978,7 @@ MiSessionCommitPageTables(IN PVOID StartVa,
     /* Loop each PDE while holding the working set lock */
 //  MiLockWorkingSet(PsGetCurrentThread(),
 //                   &MmSessionSpace->GlobalVirtualAddress->Vm);
-#ifdef _M_AMD64
+#if (_MI_PAGING_LEVELS >= 3)
 _WARN("MiSessionCommitPageTables halfplemented for amd64")
     DBG_UNREFERENCED_LOCAL_VARIABLE(OldIrql);
     DBG_UNREFERENCED_LOCAL_VARIABLE(Color);
@@ -1181,6 +1190,7 @@ MiMapViewOfDataSection(
     PMMPTE PointerPte, LastPte;
     MMPTE TempPte;
     ULONG Granularity = MM_VIRTMEM_GRANULARITY;
+    ULONG_PTR HighestVadAddress;
 
     DPRINT("Mapping ARM3 data section\n");
 
@@ -1384,11 +1394,20 @@ MiMapViewOfDataSection(
         return Status;
     }
 
+    /* Translate a non-zero ZeroBits into the highest permitted address (count
+     * regime on x64, classic shift on x86). ZeroBits == 0 keeps the exact
+     * legacy ceiling (MAXULONG_PTR), and a direct kernel caller passing a value
+     * NtMapViewOfSection would have rejected falls back to the legacy shift. */
+    if (ZeroBits == 0 || !MiZeroBitsToHighestAddress(ZeroBits, &HighestVadAddress))
+        HighestVadAddress = MAXULONG_PTR >> ZeroBits;
+    else
+        HighestVadAddress = MiLimitHighestAddress(Process, HighestVadAddress);
+
     /* Insert the VAD */
     Status = MiInsertVadEx((PMMVAD)Vad,
                            &StartAddress,
                            ViewSizeInPages * PAGE_SIZE,
-                           MAXULONG_PTR >> ZeroBits,
+                           HighestVadAddress,
                            Granularity,
                            AllocationType);
     if (!NT_SUCCESS(Status))
@@ -1625,25 +1644,51 @@ MiGetFileObjectForVad(
     return FileObject;
 }
 
-VOID
+NTSTATUS
 NTAPI
-MmGetImageInformation (OUT PSECTION_IMAGE_INFORMATION ImageInformation)
+MmGetImageInformationProcess(
+    OUT PSECTION_IMAGE_INFORMATION ImageInformation,
+    IN PEPROCESS Process)
 {
     PSECTION SectionObject;
 
-    /* Get the section object of this process*/
-    SectionObject = PsGetCurrentProcess()->SectionObject;
-    ASSERT(SectionObject != NULL);
+    /* Get the image section object backing this process */
+    SectionObject = Process->SectionObject;
+
+    /*
+     * A terminating/terminated process has already released its image section
+     * (PspExitProcess nulls SectionObject). Report that without touching the
+     * caller's buffer, exactly as Windows does.
+     */
+    if (SectionObject == NULL)
+    {
+        return STATUS_PROCESS_IS_TERMINATING;
+    }
+
     ASSERT(MiIsRosSectionObject(SectionObject) == TRUE);
 
+    /* A non-image section carries no image information */
     if (SectionObject->u.Flags.Image == 0)
     {
         RtlZeroMemory(ImageInformation, sizeof(*ImageInformation));
-        return;
+        return STATUS_SUCCESS;
     }
 
     /* Return the image information */
     *ImageInformation = ((PMM_IMAGE_SECTION_OBJECT)SectionObject->Segment)->ImageInformation;
+    return STATUS_SUCCESS;
+}
+
+VOID
+NTAPI
+MmGetImageInformation (OUT PSECTION_IMAGE_INFORMATION ImageInformation)
+{
+    NTSTATUS Status;
+
+    /* The calling process always has a live image section */
+    Status = MmGetImageInformationProcess(ImageInformation, PsGetCurrentProcess());
+    ASSERT(NT_SUCCESS(Status));
+    (VOID)Status;
 }
 
 static
@@ -1773,15 +1818,31 @@ MiQueryMemorySectionName(IN HANDLE ProcessHandle,
     PEPROCESS Process;
     NTSTATUS Status;
     UNICODE_STRING ModuleFileName;
-    PMEMORY_SECTION_NAME SectionName = NULL;
+    PMEMORY_SECTION_NAME SectionName = MemoryInformation;
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    KAPC_STATE ApcState;
+    SIZE_T RequiredLength;
+    BOOLEAN Attached = FALSE;
 
+    /* Vista+ Windows accepts either PROCESS_QUERY_INFORMATION or
+     * PROCESS_QUERY_LIMITED_INFORMATION for NtQueryVirtualMemory; fall
+     * back to the latter to match handles opened by Cygwin/MSYS2 fork
+     * emulation. */
     Status = ObReferenceObjectByHandle(ProcessHandle,
                                        PROCESS_QUERY_INFORMATION,
-                                       NULL,
+                                       PsProcessType,
                                        PreviousMode,
                                        (PVOID*)(&Process),
                                        NULL);
+    if (Status == STATUS_ACCESS_DENIED)
+    {
+        Status = ObReferenceObjectByHandle(ProcessHandle,
+                                           PROCESS_QUERY_LIMITED_INFORMATION,
+                                           PsProcessType,
+                                           PreviousMode,
+                                           (PVOID*)(&Process),
+                                           NULL);
+    }
 
     if (!NT_SUCCESS(Status))
     {
@@ -1789,22 +1850,48 @@ MiQueryMemorySectionName(IN HANDLE ProcessHandle,
         return Status;
     }
 
+    if (Process != PsGetCurrentProcess())
+    {
+        KeStackAttachProcess(&Process->Pcb, &ApcState);
+        Attached = TRUE;
+    }
+
     Status = MmGetFileNameForAddress(BaseAddress, &ModuleFileName);
+    if (Attached)
+        KeUnstackDetachProcess(&ApcState);
+
+    if (Status == STATUS_SECTION_NOT_IMAGE)
+        Status = STATUS_INVALID_ADDRESS;
 
     if (NT_SUCCESS(Status))
     {
-        SectionName = MemoryInformation;
+        RequiredLength = sizeof(*SectionName) +
+                         ModuleFileName.Length + sizeof(WCHAR);
+
+        if (MemoryInformationLength < sizeof(*SectionName))
+            Status = STATUS_INFO_LENGTH_MISMATCH;
+        else if (MemoryInformationLength < RequiredLength)
+            Status = STATUS_BUFFER_OVERFLOW;
+
         if (PreviousMode != KernelMode)
         {
             _SEH2_TRY
             {
-                RtlInitEmptyUnicodeString(&SectionName->SectionFileName,
-                                          (PWSTR)(SectionName + 1),
-                                          MemoryInformationLength - sizeof(MEMORY_SECTION_NAME));
-                RtlCopyUnicodeString(&SectionName->SectionFileName, &ModuleFileName);
+                if (ReturnLength)
+                    *ReturnLength = RequiredLength;
 
-                if (ReturnLength) *ReturnLength = ModuleFileName.Length + sizeof(MEMORY_SECTION_NAME);
-
+                if (NT_SUCCESS(Status))
+                {
+                    SectionName->SectionFileName.Buffer = (PWSTR)(SectionName + 1);
+                    SectionName->SectionFileName.Length = ModuleFileName.Length;
+                    SectionName->SectionFileName.MaximumLength =
+                        ModuleFileName.Length + sizeof(WCHAR);
+                    RtlCopyMemory(SectionName->SectionFileName.Buffer,
+                                  ModuleFileName.Buffer,
+                                  ModuleFileName.Length);
+                    SectionName->SectionFileName.Buffer[
+                        ModuleFileName.Length / sizeof(WCHAR)] = UNICODE_NULL;
+                }
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
@@ -1814,13 +1901,21 @@ MiQueryMemorySectionName(IN HANDLE ProcessHandle,
         }
         else
         {
-            RtlInitEmptyUnicodeString(&SectionName->SectionFileName,
-                                      (PWSTR)(SectionName + 1),
-                                      MemoryInformationLength - sizeof(MEMORY_SECTION_NAME));
-            RtlCopyUnicodeString(&SectionName->SectionFileName, &ModuleFileName);
+            if (ReturnLength)
+                *ReturnLength = RequiredLength;
 
-            if (ReturnLength) *ReturnLength = ModuleFileName.Length + sizeof(MEMORY_SECTION_NAME);
-
+            if (NT_SUCCESS(Status))
+            {
+                SectionName->SectionFileName.Buffer = (PWSTR)(SectionName + 1);
+                SectionName->SectionFileName.Length = ModuleFileName.Length;
+                SectionName->SectionFileName.MaximumLength =
+                    ModuleFileName.Length + sizeof(WCHAR);
+                RtlCopyMemory(SectionName->SectionFileName.Buffer,
+                              ModuleFileName.Buffer,
+                              ModuleFileName.Length);
+                SectionName->SectionFileName.Buffer[
+                    ModuleFileName.Length / sizeof(WCHAR)] = UNICODE_NULL;
+            }
         }
 
         RtlFreeUnicodeString(&ModuleFileName);
@@ -2010,16 +2105,48 @@ MiRemoveMappedPtes(IN PVOID BaseAddress,
             }
         }
 
+        /* MiRemoveMappedPtes is the section-view-unmap path; ARM3 has no
+         * rmap awareness so it cannot clean up legacy MM rmap entries here.
+         * If a rmap entry exists at this point, the upstream view-unmap path
+         * forgot to call MmDeleteRmap, and the next fault on this address
+         * would trip section.c:1971 dup-rmap ASSERT. Trap the producer here
+         * with full PFN context so we catch the leak at its origin. */
+#if DBG
+        if (PteContents.u.Hard.Valid == 1)
+        {
+            PFN_NUMBER UnmapPfn = PFN_FROM_PTE(&PteContents);
+            if (MmGetRmapListHeadPage(UnmapPfn) != NULL)
+            {
+                PVOID UnmapVa = MiPteToAddress(PointerPte);
+                DbgPrint("MiRemoveMappedPtes: stale rmap on PFN %p VA %p Proc %p\n",
+                         (PVOID)UnmapPfn, UnmapVa, PsGetCurrentProcess());
+                MmDumpRmapTrace(UnmapPfn, PsGetCurrentProcess(), UnmapVa);
+                ASSERT(MmGetRmapListHeadPage(UnmapPfn) == NULL);
+            }
+        }
+#endif
+
         /* Make the PTE into a zero PTE */
+#if DBG
+        {
+            ULONG_PTR _oldpte = PointerPte->u.Long;
+            PointerPte->u.Long = 0;
+            if (_oldpte)
+                MmTracePte('R', MiPteToAddress(PointerPte), _oldpte, 0, _ReturnAddress());
+        }
+#else
         PointerPte->u.Long = 0;
+#endif
 
         /* Move to the next PTE */
         PointerPte++;
         NumberOfPtes--;
     }
 
-    /* Flush the TLB */
-    KeFlushCurrentTb();
+    /* Flush the TLB on every processor: a system-space view is reachable
+     * from any core, and the pages referenced by the zeroed PTEs are
+     * released to the free list right below */
+    KeFlushEntireTb(TRUE, TRUE);
 
     /* Acquire the PFN lock */
     OldIrql = MiAcquirePfnLock();
@@ -2027,6 +2154,33 @@ MiRemoveMappedPtes(IN PVOID BaseAddress,
     /* Decrement the accounting counters */
     ControlArea->NumberOfUserReferences--;
     ControlArea->NumberOfMappedViews--;
+
+    /*
+     * MiResolveDemandZeroFault writes a hardware-valid PTE directly into
+     * the prototype PTE for pagefile-backed sections, but MiSegmentDelete
+     * later requires the proto to be 0 / Soft.Transition / Soft.PageFileHigh.
+     * On the last view of such a section, walk the prototype array and
+     * release the proto's residual ShareCount before MiCheckControlArea
+     * can hand the segment off to MiSegmentDelete.
+     */
+    if ((ControlArea->NumberOfMappedViews == 0) &&
+        (ControlArea->NumberOfSectionReferences == 0) &&
+        !ControlArea->u.Flags.Image &&
+        (ControlArea->FilePointer == NULL))
+    {
+        PSUBSECTION Sub = (PSUBSECTION)(ControlArea + 1);
+        PMMPTE Proto = Sub->SubsectionBase;
+        PMMPTE LastProto = Proto + Sub->PtesInSubsection;
+        for (; Proto < LastProto; Proto++)
+        {
+            if (Proto->u.Hard.Valid)
+            {
+                PMMPFN ProtoPfn = MiGetPfnEntry(PFN_FROM_PTE(Proto));
+                MiDecrementShareCount(ProtoPfn, PFN_FROM_PTE(Proto));
+                Proto->u.Long = 0;
+            }
+        }
+    }
 
     /* Check if we should destroy the CA and release the lock */
     MiCheckControlArea(ControlArea, OldIrql);
@@ -2152,6 +2306,17 @@ MmCreateArm3Section(OUT PVOID *SectionObject,
     /* Convert section flag to page flag */
     if (AllocationAttributes & SEC_NOCACHE)
         SectionPageProtection |= PAGE_NOCACHE;
+
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    /* Windows 10 reads the maximum size before it validates the page
+     * protection. The size is mandatory for every section that reaches this
+     * function (a pagefile-backed section needs it, and the file-backed path
+     * uses it as the view size), so reading it through a NULL pointer raises an
+     * access violation here instead of returning STATUS_INVALID_PAGE_PROTECTION
+     * below. The volatile access keeps the read from being hoisted past the
+     * protection check. */
+    (void)*(volatile LONGLONG *)&InputMaximumSize->QuadPart;
+#endif
 
     /* Check to make sure the protection is correct. Nt* does this already */
     ProtectionMask = MiMakeProtectionMask(SectionPageProtection);
@@ -2536,6 +2701,17 @@ MmCreateArm3Section(OUT PVOID *SectionObject,
     return Status;
 }
 
+//
+// Windows 10 collapsed the parameter-indexed STATUS_INVALID_PARAMETER_N
+// mapping-validation failures in MmMapViewOfArm3Section/NtMapViewOfSection to a
+// bare STATUS_INVALID_PARAMETER. Gate on the build's NTDDI to match.
+//
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+#define MI_MAPVIEW_INVALID_PARAMETER(n) STATUS_INVALID_PARAMETER
+#else
+#define MI_MAPVIEW_INVALID_PARAMETER(n) STATUS_INVALID_PARAMETER_##n
+#endif
+
 /*
  * @implemented
  */
@@ -2579,11 +2755,17 @@ MmMapViewOfArm3Section(
     ASSERT(Section->u.Flags.WriteCombined == 0);
     ASSERT(ControlArea->u.Flags.PhysicalMemory == 0);
 
-    /* FIXME */
+    /*
+     * MEM_RESERVE is only meaningful when mapping a view larger than the
+     * backing of an image- or file-backed section, so that the excess
+     * address space is merely reserved.  Pagefile-backed sections (which is
+     * all ARM3 currently handles here) have no such backing, so Windows
+     * rejects the request rather than implementing a no-op reservation.
+     */
     if ((AllocationType & MEM_RESERVE) != 0)
     {
-        DPRINT1("MmMapViewOfArm3Section called with MEM_RESERVE, this is not implemented yet!!!\n");
-        return STATUS_NOT_IMPLEMENTED;
+        DPRINT1("MEM_RESERVE is not valid for a pagefile-backed section\n");
+        return MI_MAPVIEW_INVALID_PARAMETER(9);
     }
 
     /* Check if the mapping protection is compatible with the create */
@@ -2691,16 +2873,15 @@ MmDisableModifiedWriteOfSection(IN PSECTION_OBJECT_POINTERS SectionObjectPointer
 }
 
 /*
- * @unimplemented
+ * @implemented
+ *
+ * The real implementation lives in ntoskrnl/mm/section.c next to the
+ * legacy data-section helpers it depends on (MiGrabDataSection,
+ * MmDereferenceSegment).  This stub used to return UNIMPLEMENTED here,
+ * which is the chain of consequences documented in
+ * Kreijstal/reactos#14.  See the kmtest in
+ * modules/rostests/kmtests/ntos_mm/MmForceSectionClosed.c.
  */
-BOOLEAN
-NTAPI
-MmForceSectionClosed(IN PSECTION_OBJECT_POINTERS SectionObjectPointer,
-                     IN BOOLEAN DelayClose)
-{
-   UNIMPLEMENTED;
-   return FALSE;
-}
 
 /*
  * @implemented
@@ -3109,6 +3290,11 @@ NtCreateSection(OUT PHANDLE SectionHandle,
     NTSTATUS Status;
     PAGED_CODE();
 
+    if (AllocationAttributes == MAXULONG)
+    {
+        return STATUS_INVALID_PARAMETER_6;
+    }
+
     /* Check for non-existing flags */
     if ((AllocationAttributes & ~(SEC_COMMIT | SEC_RESERVE | SEC_BASED |
                                   SEC_LARGE_PAGES | SEC_IMAGE | SEC_NOCACHE |
@@ -3118,6 +3304,23 @@ NtCreateSection(OUT PHANDLE SectionHandle,
         {
             DPRINT1("Bogus allocation attribute: %lx\n", AllocationAttributes);
             return STATUS_INVALID_PARAMETER_6;
+        }
+    }
+
+    if ((FileHandle == NULL) &&
+        ((AllocationAttributes & (SEC_LARGE_PAGES | SEC_COMMIT)) ==
+         (SEC_LARGE_PAGES | SEC_COMMIT)))
+    {
+        ULONG LargePageMinimum = SharedUserData->LargePageMinimum;
+
+        if (LargePageMinimum == 0)
+            LargePageMinimum = 4 * 1024 * 1024;
+
+        if ((MaximumSize != NULL) &&
+            ((MaximumSize->QuadPart <= 0) ||
+             ((MaximumSize->QuadPart & (LargePageMinimum - 1)) != 0)))
+        {
+            return STATUS_INVALID_PARAMETER_4;
         }
     }
 
@@ -3315,7 +3518,7 @@ NtMapViewOfSection(
     if (AllocationType & ~ValidAllocationType)
     {
         DPRINT1("Invalid allocation type\n");
-        return STATUS_INVALID_PARAMETER_9;
+        return MI_MAPVIEW_INVALID_PARAMETER(9);
     }
 
     /* Convert the protection mask, and validate it */
@@ -3366,19 +3569,48 @@ NtMapViewOfSection(
     if (SafeBaseAddress > MM_HIGHEST_VAD_ADDRESS)
     {
         DPRINT1("Kernel base not allowed\n");
-        return STATUS_INVALID_PARAMETER_3;
+        return MI_MAPVIEW_INVALID_PARAMETER(3);
     }
 
     /* Check for range entering kernel-mode */
     if (((ULONG_PTR)MM_HIGHEST_VAD_ADDRESS - (ULONG_PTR)SafeBaseAddress) < SafeViewSize)
     {
         DPRINT1("Overflowing into kernel base not allowed\n");
-        return STATUS_INVALID_PARAMETER_3;
+        return MI_MAPVIEW_INVALID_PARAMETER(3);
     }
 
     /* Check for invalid zero bits */
     if (ZeroBits)
     {
+#if defined(_M_AMD64) && (NTDDI_VERSION >= NTDDI_WIN8)
+        ULONG_PTR HighestZeroBitsAddress;
+
+        /* A ZeroBits value of -1 requests no high-bit constraint. */
+        if (ZeroBits == (ULONG_PTR)-1)
+        {
+            ZeroBits = 0;
+        }
+
+        /* On x64 Win8+ a small count (1..21) limits the upper (32 + count) bits;
+         * 22..31 are invalid; 32 is the WoW64 "low 4 GB" mask. Reject anything
+         * MiZeroBitsToHighestAddress cannot translate, and verify a requested
+         * base address fits under the resulting ceiling. */
+        if (ZeroBits != 0)
+        {
+            if (!MiZeroBitsToHighestAddress(ZeroBits, &HighestZeroBitsAddress))
+            {
+                DPRINT1("Invalid zero bits\n");
+                return MI_MAPVIEW_INVALID_PARAMETER(4);
+            }
+
+            if (SafeBaseAddress != NULL &&
+                ((ULONG_PTR)SafeBaseAddress + SafeViewSize - 1) > HighestZeroBitsAddress)
+            {
+                DPRINT1("Base address violates zero bits\n");
+                return MI_MAPVIEW_INVALID_PARAMETER(4);
+            }
+        }
+#else
         if (ZeroBits > MI_MAX_ZERO_BITS)
         {
             DPRINT1("Invalid zero bits\n");
@@ -3396,6 +3628,7 @@ NtMapViewOfSection(
             DPRINT1("Invalid zero bits\n");
             return STATUS_INVALID_PARAMETER_4;
         }
+#endif
     }
 
     /* Reference the process */
@@ -3406,6 +3639,13 @@ NtMapViewOfSection(
                                        (PVOID*)&Process,
                                        NULL);
     if (!NT_SUCCESS(Status)) return Status;
+
+    if ((AllocationType & MEM_DOS_LIM) &&
+        (Process != PsGetCurrentProcess()))
+    {
+        ObDereferenceObject(Process);
+        return MI_MAPVIEW_INVALID_PARAMETER(9);
+    }
 
     /* Reference the section */
     Status = ObReferenceObjectByHandle(SectionHandle,
@@ -3422,6 +3662,10 @@ NtMapViewOfSection(
 
     if (Section->u.Flags.PhysicalMemory)
     {
+#if (NTDDI_VERSION < NTDDI_WIN10)
+        /* Before Windows 10, user mode was not allowed to map a physical memory
+         * view that extended past the highest physical page. Windows 10 dropped
+         * that restriction and lets the mapping succeed. */
         if (PreviousMode == UserMode &&
             SafeSectionOffset.QuadPart + SafeViewSize > MmHighestPhysicalPage << PAGE_SHIFT)
         {
@@ -3430,6 +3674,16 @@ NtMapViewOfSection(
             ObDereferenceObject(Process);
             return STATUS_INVALID_PARAMETER_6;
         }
+#endif
+    }
+    else if (MiIsRosSectionObject(Section) &&
+             !Section->u.Flags.Image &&
+             (AllocationType & MEM_RESERVE) &&
+             !(Win32Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)))
+    {
+        ObDereferenceObject(Section);
+        ObDereferenceObject(Process);
+        return STATUS_SECTION_PROTECTION;
     }
     else if (!(AllocationType & MEM_DOS_LIM))
     {

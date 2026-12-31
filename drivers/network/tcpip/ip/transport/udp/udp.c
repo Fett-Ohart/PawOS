@@ -10,6 +10,12 @@
 
 #include "precomp.h"
 
+/* Silence the TCPIP-* trace prints below by default; comment out the
+ * "#define NDEBUG" to re-enable. */
+#define NDEBUG
+#undef UNIMPLEMENTED
+#include <reactos/debug.h>
+
 BOOLEAN UDPInitialized = FALSE;
 PORT_SET UDPPorts;
 
@@ -235,7 +241,29 @@ NTSTATUS UDPSendDatagram(
     }
 
     LocalAddress = AddrFile->Address;
-    if (AddrIsUnspecified(&LocalAddress))
+    if (AddrFile->UnicastIfIndex != 0)
+    {
+        /* IP_UNICAST_IF pins this address file to one outgoing interface */
+        PIP_INTERFACE Interface = GetInterfaceByIndex(AddrFile->UnicastIfIndex);
+        if (!Interface) {
+            UnlockObject(AddrFile);
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        if(!(NCE = RouteGetRouteToDestinationOnInterface( &RemoteAddress, Interface ))) {
+            UnlockObject(AddrFile);
+            return STATUS_NETWORK_UNREACHABLE;
+        }
+
+        if (AddrIsUnspecified(&LocalAddress))
+        {
+            /* Use the address of the interface we were told to send from.
+             * This is still 0.0.0.0 while the interface is unconfigured,
+             * which is exactly what a DHCP DISCOVER has to carry */
+            LocalAddress = Interface->Unicast;
+        }
+    }
+    else if (AddrIsUnspecified(&LocalAddress))
     {
         /* If the local address is unspecified (0),
          * then use the unicast address of the
@@ -376,11 +404,27 @@ VOID UDPReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
      request on the address file object, call the associated receive
      handler. If no receive handler is registered, drop the packet */
 
+  {
+      static volatile LONG UdpRxCount = 0;
+      LONG uc = InterlockedIncrement(&UdpRxCount);
+      if (uc <= 10)
+      {
+          DPRINT("TCPIP-UDP: UDPReceive #%ld dst=0x%08x:%u src=0x%08x:%u len=%u\n",
+                   uc, DstAddress->Address.IPv4Address, WH2N(UDPHeader->DestPort),
+                   SrcAddress->Address.IPv4Address, WH2N(UDPHeader->SourcePort),
+                   DataSize);
+      }
+  }
+
   AddrFile = AddrSearchFirst(DstAddress,
                              UDPHeader->DestPort,
                              IPPROTO_UDP,
                              &SearchContext);
   if (AddrFile) {
+    static volatile LONG UdpDelivered = 0;
+    LONG ud = InterlockedIncrement(&UdpDelivered);
+    if (ud <= 10)
+        DPRINT("TCPIP-UDP: delivering to matched AddrFile=%p\n", AddrFile);
     do {
       DGDeliverData(AddrFile,
 		    SrcAddress,
@@ -393,11 +437,30 @@ VOID UDPReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
     } while ((AddrFile = AddrSearchNext(&SearchContext)) != NULL);
   } else {
     /* There are no open address files that will take this datagram */
-    /* FIXME: IPv4 only */
-    TI_DbgPrint(MID_TRACE, ("Cannot deliver IPv4 UDP datagram to address (0x%X).\n",
-      DN2H(DstAddress->Address.IPv4Address)));
-
-    /* FIXME: Send ICMP reply */
+    static volatile LONG UdpUnmatched = 0;
+    LONG uu = InterlockedIncrement(&UdpUnmatched);
+    if (uu <= 10)
+    {
+        /* Walk the address file list to see what IS bound. */
+        extern LIST_ENTRY AddressFileListHead;
+        extern KSPIN_LOCK AddressFileListLock;
+        PLIST_ENTRY entry;
+        KIRQL OldIrql;
+        DPRINT("TCPIP-UDP: no match for dst=0x%08x:%u proto=UDP; listing all bound:\n",
+                 DstAddress->Address.IPv4Address, WH2N(UDPHeader->DestPort));
+        TcpipAcquireSpinLock(&AddressFileListLock, &OldIrql);
+        for (entry = AddressFileListHead.Flink;
+             entry != &AddressFileListHead;
+             entry = entry->Flink)
+        {
+            PADDRESS_FILE Af = CONTAINING_RECORD(entry, ADDRESS_FILE, ListEntry);
+            UNREFERENCED_PARAMETER(Af);
+            DPRINT("TCPIP-UDP:   bound: addr=0x%08x port=%u proto=%d\n",
+                     Af->Address.Address.IPv4Address,
+                     WN2H(Af->Port), Af->Protocol);
+        }
+        TcpipReleaseSpinLock(&AddressFileListLock, OldIrql);
+    }
   }
   TI_DbgPrint(MAX_TRACE, ("Leaving.\n"));
 }

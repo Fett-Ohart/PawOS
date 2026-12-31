@@ -44,15 +44,24 @@ endif()
 # note: -fno-common is default since GCC 10
 add_compile_options(-pipe -fms-extensions -fno-strict-aliasing -fno-common)
 
-# A long double is 64 bits
-add_compile_options(-mlong-double-64)
+# A long double is 64 bits. Clang's aarch64 Windows target already uses this
+# ABI and rejects the x86-specific command-line option.
+if(NOT ARCH STREQUAL "arm64")
+    add_compile_options(-mlong-double-64)
+endif()
 
 # Prevent GCC from searching any of the default directories.
 # The case for C++ is handled through the reactos_c++ INTERFACE library
 add_compile_options("$<$<NOT:$<COMPILE_LANGUAGE:CXX>>:-nostdinc>")
 
+
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     add_compile_options(-fno-aggressive-loop-optimizations)
+    # GCC 14+ made -Wincompatible-pointer-types and -Wint-conversion hard errors.
+    # Demote them back to warnings for compatibility with older C code.
+    if(CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 14)
+        add_compile_options(-Wno-error=incompatible-pointer-types -Wno-error=int-conversion)
+    endif()
     if (DBG)
         add_compile_options("$<$<COMPILE_LANGUAGE:C>:-Wold-style-declaration>")
     endif()
@@ -139,6 +148,19 @@ elseif(CMAKE_C_COMPILER_ID STREQUAL "Clang")
         add_compile_options(-fno-builtin-stpcpy)
     endif()
 
+    if(ARCH STREQUAL "arm64")
+        # With native SEH, clang turns recognized mem* calls into LLVM
+        # intrinsics whose late libcall expansion is not covered by the
+        # __try scope tables, so a fault inside e.g.
+        # __try { RtlCopyMemory(UserBuffer, ...) } bypasses the __except
+        # and becomes an unhandled exception. Keep these as plain calls
+        # so they get a proper SEH scope.
+        add_compile_options(-fno-builtin-memcpy)
+        add_compile_options(-fno-builtin-memmove)
+        add_compile_options(-fno-builtin-memset)
+        add_compile_options(-fno-builtin-memcmp)
+    endif()
+
     set(CMAKE_LINK_DEF_FILE_FLAG "")
     set(CMAKE_STATIC_LIBRARY_SUFFIX ".a")
     set(CMAKE_LINK_LIBRARY_SUFFIX "")
@@ -168,7 +190,9 @@ endif()
 add_compile_options(-march=${OARCH} -mtune=${TUNE})
 
 # Warnings, errors
-if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
+option(ENABLE_WERROR "Treat compilation warnings as errors" ON)
+if(ENABLE_WERROR AND
+   NOT CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
    NOT ARCH STREQUAL "amd64" AND
    NOT CMAKE_BUILD_TYPE STREQUAL "Release" AND
    NOT CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo" AND
@@ -190,6 +214,10 @@ add_compile_options(
     -Wno-format
     -Wno-maybe-uninitialized
     -Wno-nonnull-compare
+    # GCC 16 diagnoses many more set-but-unused variables; Release already
+    # suppressed this globally, extend it to all build types so a fresh
+    # -Werror Debug build survives current toolchains.
+    -Wno-unused-but-set-variable
 )
 
 if(ARCH STREQUAL "arm")
@@ -253,6 +281,8 @@ elseif(ARCH STREQUAL "amd64")
     if (CMAKE_C_COMPILER_ID STREQUAL "GNU")
         add_compile_options(-mpreferred-stack-boundary=4)
     endif()
+elseif(ARCH STREQUAL "arm64")
+    add_compile_options(-mstrict-align)
 endif()
 
 # Other
@@ -262,6 +292,22 @@ if(ARCH STREQUAL "amd64")
 elseif(ARCH STREQUAL "arm")
     add_definitions(-U_UNICODE -UUNICODE)
     add_definitions(-D__MSVCRT__) # DUBIOUS
+endif()
+
+# ARM64 has no PSEH backend; Clang provides real __try/__except, so use it.
+if(ARCH STREQUAL "arm64" AND CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    add_definitions(-D_USE_NATIVE_SEH=1)
+    # By default Clang only considers call instructions as potentially
+    # throwing, so a plain memory access inside __try gets no scope-table
+    # entry and a hardware fault there is never matched to its __except.
+    # Async-exception semantics (MSVC /EHa) put every faulting instruction
+    # in scope. The driver does not forward the flag for mingw targets, so
+    # pass it at the cc1 level. C only: combining it with C++ exceptions
+    # crashes the clang frontend (and C++ SEH users keep call coverage).
+    # Byte-compressed jump tables are sized before the async-EH expansion
+    # and their 8-bit offsets can overflow ("value evaluated as N is out of
+    # range" at assembly time), so keep jump table entries word-sized.
+    add_compile_options("$<$<COMPILE_LANGUAGE:C>:-Xclang;-fasync-exceptions;-mllvm;-aarch64-enable-compress-jump-tables=false>")
 endif()
 
 # Fix build with GLIBCXX + our c++ headers
@@ -316,7 +362,7 @@ if(SEPARATE_DBG)
         "${CMAKE_STRIP} --only-keep-debug <TARGET> -o ${REACTOS_BINARY_DIR}/symbols/${SYMBOL_FILE}"
         ${strip_debug})
     set(CMAKE_RC_CREATE_SHARED_LIBRARY
-        "<CMAKE_C_COMPILER> -Wl,--start-group <CMAKE_SHARED_LIBRARY_C_FLAGS> <LINK_FLAGS> <CMAKE_SHARED_LIBRARY_CREATE_C_FLAGS> -o <TARGET> <OBJECTS> <LINK_LIBRARIES> -Wl,--end-group"
+        "<CMAKE_C_COMPILER> -shared -Wl,--start-group <CMAKE_SHARED_LIBRARY_C_FLAGS> <LINK_FLAGS> -o <TARGET> <OBJECTS> <LINK_LIBRARIES> -Wl,--end-group"
         "${CMAKE_STRIP} --only-keep-debug <TARGET> -o ${REACTOS_BINARY_DIR}/symbols/${SYMBOL_FILE}"
         ${strip_debug})
 elseif(NO_ROSSYM)
@@ -326,7 +372,7 @@ elseif(NO_ROSSYM)
     set(CMAKE_CXX_LINK_EXECUTABLE "<CMAKE_CXX_COMPILER> -Wl,--start-group ${CMAKE_CXX_FLAGS} <CMAKE_CXX_LINK_FLAGS> <LINK_FLAGS> -o <TARGET> <OBJECTS> <LINK_LIBRARIES> -Wl,--end-group")
     set(CMAKE_C_CREATE_SHARED_LIBRARY "<CMAKE_C_COMPILER> -Wl,--start-group ${CMAKE_C_FLAGS} <CMAKE_SHARED_LIBRARY_C_FLAGS> <LINK_FLAGS> <CMAKE_SHARED_LIBRARY_CREATE_C_FLAGS> -o <TARGET> <OBJECTS> <LINK_LIBRARIES> -Wl,--end-group")
     set(CMAKE_CXX_CREATE_SHARED_LIBRARY "<CMAKE_CXX_COMPILER> -Wl,--start-group ${CMAKE_CXX_FLAGS} <CMAKE_SHARED_LIBRARY_CXX_FLAGS> <LINK_FLAGS> <CMAKE_SHARED_LIBRARY_CREATE_CXX_FLAGS> -o <TARGET> <OBJECTS> <LINK_LIBRARIES> -Wl,--end-group")
-    set(CMAKE_RC_CREATE_SHARED_LIBRARY "<CMAKE_C_COMPILER> -Wl,--start-group ${CMAKE_C_FLAGS} <CMAKE_SHARED_LIBRARY_C_FLAGS> <LINK_FLAGS> <CMAKE_SHARED_LIBRARY_CREATE_C_FLAGS> -o <TARGET> <OBJECTS> <LINK_LIBRARIES> -Wl,--end-group")
+    set(CMAKE_RC_CREATE_SHARED_LIBRARY "<CMAKE_C_COMPILER> -shared -Wl,--start-group ${CMAKE_C_FLAGS} <CMAKE_SHARED_LIBRARY_C_FLAGS> <LINK_FLAGS> -o <TARGET> <OBJECTS> <LINK_LIBRARIES> -Wl,--end-group")
 else()
     # Normal rsym build
     get_target_property(RSYM native-rsym IMPORTED_LOCATION)
@@ -344,7 +390,7 @@ else()
         "<CMAKE_CXX_COMPILER> -Wl,--start-group ${CMAKE_CXX_FLAGS} <CMAKE_SHARED_LIBRARY_CXX_FLAGS> <LINK_FLAGS> <CMAKE_SHARED_LIBRARY_CREATE_CXX_FLAGS> -o <TARGET> <OBJECTS> <LINK_LIBRARIES> -Wl,--end-group"
         "${RSYM} -s ${REACTOS_SOURCE_DIR} <TARGET> <TARGET>")
     set(CMAKE_RC_CREATE_SHARED_LIBRARY
-        "<CMAKE_C_COMPILER> -Wl,--start-group ${CMAKE_C_FLAGS} <CMAKE_SHARED_LIBRARY_C_FLAGS> <LINK_FLAGS> <CMAKE_SHARED_LIBRARY_CREATE_C_FLAGS> -o <TARGET> <OBJECTS> <LINK_LIBRARIES> -Wl,--end-group")
+        "<CMAKE_C_COMPILER> -shared -Wl,--start-group ${CMAKE_C_FLAGS} <CMAKE_SHARED_LIBRARY_C_FLAGS> <LINK_FLAGS> -o <TARGET> <OBJECTS> <LINK_LIBRARIES> -Wl,--end-group")
 endif()
 
 set(CMAKE_C_CREATE_SHARED_MODULE ${CMAKE_C_CREATE_SHARED_LIBRARY})
@@ -357,7 +403,18 @@ set(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS_INIT} -Wl,--disable-s
 
 set(CMAKE_C_COMPILE_OBJECT "<CMAKE_C_COMPILER> <DEFINES> ${_compress_debug_sections_flag} <INCLUDES> <FLAGS> -o <OBJECT> -c <SOURCE>")
 # FIXME: Once the GCC toolchain bugs are fixed, add _compress_debug_sections_flag to CXX too
-set(CMAKE_CXX_COMPILE_OBJECT "<CMAKE_CXX_COMPILER> <DEFINES> <INCLUDES> <FLAGS> -o <OBJECT> -c <SOURCE>")
+if(ARCH STREQUAL "arm64" AND DEFINED LLVM_MINGW_LIBCXX_INCLUDE)
+    # libc++'s headers must be searched before ReactOS' own C headers, otherwise
+    # <cstddef> & co. pick up sdk/include/crt/stddef.h instead of libc++'s
+    # wrapper and abort. The <INCLUDES> slot (the project include directories)
+    # comes before <FLAGS>, so neither add_compile_options nor CMAKE_CXX_FLAGS
+    # can win the ordering; inject the libc++ -I into the compile rule itself,
+    # ahead of <INCLUDES>. It only holds the C++ standard library and so does
+    # not shadow any ReactOS header.
+    set(CMAKE_CXX_COMPILE_OBJECT "<CMAKE_CXX_COMPILER> -I${LLVM_MINGW_LIBCXX_INCLUDE} <DEFINES> <INCLUDES> <FLAGS> -o <OBJECT> -c <SOURCE>")
+else()
+    set(CMAKE_CXX_COMPILE_OBJECT "<CMAKE_CXX_COMPILER> <DEFINES> <INCLUDES> <FLAGS> -o <OBJECT> -c <SOURCE>")
+endif()
 set(CMAKE_ASM_COMPILE_OBJECT "<CMAKE_ASM_COMPILER> ${_compress_debug_sections_flag} -x assembler-with-cpp -o <OBJECT> -I${REACTOS_SOURCE_DIR}/sdk/include/asm -I${REACTOS_BINARY_DIR}/sdk/include/asm <INCLUDES> <FLAGS> <DEFINES> -D__ASM__ -c <SOURCE>")
 
 set(CMAKE_RC_COMPILE_OBJECT "<CMAKE_RC_COMPILER> -O coff <INCLUDES> <FLAGS> -DRC_INVOKED -D__WIN32__=1 -D__FLAT__=1 ${I18N_DEFS} <DEFINES> <SOURCE> <OBJECT>")
@@ -374,7 +431,11 @@ set(CMAKE_DEPFILE_FLAGS_RC "--preprocessor=\"${CMAKE_C_COMPILER}\" ${RC_PREPROCE
 # Optional 3rd parameter: stdcall stack bytes
 function(set_entrypoint MODULE ENTRYPOINT)
     if(${ENTRYPOINT} STREQUAL "0")
-        target_link_options(${MODULE} PRIVATE "-Wl,-entry,0")
+        if(ARCH STREQUAL "arm64")
+            target_link_options(${MODULE} PRIVATE "-Wl,--entry=")
+        else()
+            target_link_options(${MODULE} PRIVATE "-Wl,-entry,0")
+        endif()
     elseif(ARCH STREQUAL "i386")
         set(_entrysymbol _${ENTRYPOINT})
         if(${ARGC} GREATER 2)
@@ -397,7 +458,7 @@ endfunction()
 function(set_module_type_toolchain MODULE TYPE)
     # Set the PE image version numbers from the NT OS version ReactOS is based on
     target_link_options(${MODULE} PRIVATE
-        -Wl,--major-image-version,5 -Wl,--minor-image-version,01 -Wl,--major-os-version,5 -Wl,--minor-os-version,01)
+        -Wl,--major-image-version,${_NT_MAJOR} -Wl,--minor-image-version,0${_NT_MINOR} -Wl,--major-os-version,${_NT_MAJOR} -Wl,--minor-os-version,0${_NT_MINOR})
 
     if(TYPE IN_LIST KERNEL_MODULE_TYPES)
         # "kmdfdriver" is treated the same way as "wdmdriver" in toolchain-specific set_module_type
@@ -407,18 +468,22 @@ function(set_module_type_toolchain MODULE TYPE)
 
         target_link_options(${MODULE} PRIVATE -Wl,--exclude-all-symbols,-file-alignment=0x1000,-section-alignment=0x1000)
 
-        if(${TYPE} STREQUAL "wdmdriver")
+        if(${TYPE} STREQUAL "wdmdriver" AND NOT (ARCH STREQUAL "arm64" AND CMAKE_C_COMPILER_ID STREQUAL "Clang"))
             target_link_options(${MODULE} PRIVATE "-Wl,--wdmdriver")
         endif()
 
-        # Place INIT &.rsrc section at the tail of the module, before .reloc
-        add_linker_script(${MODULE} ${REACTOS_SOURCE_DIR}/sdk/cmake/init-section.lds)
+        # Place INIT &.rsrc section at the tail of the module, before .reloc.
+        # lld-link's MinGW/COFF frontend used for ARM64 does not support GNU
+        # linker scripts.
+        if(NOT (ARCH STREQUAL "arm64" AND CMAKE_C_COMPILER_ID STREQUAL "Clang"))
+            add_linker_script(${MODULE} ${REACTOS_SOURCE_DIR}/sdk/cmake/init-section.lds)
+        endif()
 
         # Fixup section characteristics
         #  - Remove flags that LD overzealously puts (alignment flag, Initialized flags for code sections)
         #  - INIT section is made discardable
         #  - .rsrc is made read-only and discardable
-        #  - PAGE & .edata sections are made pageable.
+        #  - PAGE sections and non-kernel-DLL .edata sections are made pageable.
         add_custom_command(TARGET ${MODULE} POST_BUILD
             COMMAND native-pefixup --${TYPE} $<TARGET_FILE:${MODULE}>)
 
@@ -434,7 +499,19 @@ function(add_delay_importlibs _module)
     endif()
     foreach(_lib ${ARGN})
         get_filename_component(_basename "${_lib}" NAME_WE)
-        target_link_libraries(${_module} lib${_basename}_delayed)
+        if(ARCH STREQUAL "arm64")
+            # llvm-dlltool cannot create delay-load import libraries, so link
+            # the regular import library and have LLD turn its imports into
+            # delay-loads (resolved through delayimp's __delayLoadHelper2).
+            get_filename_component(_ext "${_lib}" EXT)
+            if(NOT _ext)
+                set(_ext ".dll")
+            endif()
+            target_link_libraries(${_module} lib${_basename})
+            target_link_options(${_module} PRIVATE "LINKER:--delayload=${_basename}${_ext}")
+        else()
+            target_link_libraries(${_module} lib${_basename}_delayed)
+        endif()
     endforeach()
     target_link_libraries(${_module} delayimp)
 endfunction()
@@ -649,8 +726,9 @@ if(LIBWINPTHREAD_LOCATION MATCHES "mingw32")
     string(STRIP ${LIBWINPTHREAD_LOCATION} LIBWINPTHREAD_LOCATION)
     message(STATUS "Using libwinpthread from ${LIBWINPTHREAD_LOCATION}")
     set_target_properties(libwinpthread PROPERTIES IMPORTED_LOCATION ${LIBWINPTHREAD_LOCATION})
-    # libwinpthread needs kernel32 imports, a CRT and msvcrtex
-    target_link_libraries(libwinpthread INTERFACE libkernel32 libmsvcrt msvcrtex)
+    # Some MinGW runtimes call Vista-era kernel32 exports such as GetTickCount64.
+    # An appropriate CRT must be linked manually by the final target.
+    target_link_libraries(libwinpthread INTERFACE libkernel32_vista libkernel32)
 else()
     add_library(libwinpthread INTERFACE)
 endif()
@@ -658,6 +736,25 @@ endif()
 add_library(libgcc STATIC IMPORTED)
 execute_process(COMMAND ${GXX_EXECUTABLE} -print-file-name=libgcc.a OUTPUT_VARIABLE LIBGCC_LOCATION)
 string(STRIP ${LIBGCC_LOCATION} LIBGCC_LOCATION)
+if(NOT EXISTS "${LIBGCC_LOCATION}" OR LIBGCC_LOCATION STREQUAL "libgcc.a")
+    execute_process(COMMAND ${GXX_EXECUTABLE} -print-libgcc-file-name OUTPUT_VARIABLE LIBGCC_LOCATION)
+    string(STRIP ${LIBGCC_LOCATION} LIBGCC_LOCATION)
+endif()
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND ARCH STREQUAL "arm64" AND
+   (NOT EXISTS "${LIBGCC_LOCATION}" OR LIBGCC_LOCATION STREQUAL "libgcc.a"))
+    execute_process(COMMAND ${CMAKE_C_COMPILER} -print-libgcc-file-name OUTPUT_VARIABLE LIBGCC_LOCATION)
+    string(STRIP ${LIBGCC_LOCATION} LIBGCC_LOCATION)
+endif()
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND ARCH STREQUAL "arm64")
+    execute_process(
+        COMMAND ${CMAKE_C_COMPILER} --print-resource-dir
+        OUTPUT_VARIABLE CLANG_RESOURCE_DIR
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+    set(CLANG_ARM64_BUILTINS "${CLANG_RESOURCE_DIR}/lib/windows/libclang_rt.builtins-aarch64.a")
+    if(EXISTS "${CLANG_ARM64_BUILTINS}")
+        set(LIBGCC_LOCATION "${CLANG_ARM64_BUILTINS}")
+    endif()
+endif()
 set_target_properties(libgcc PROPERTIES IMPORTED_LOCATION ${LIBGCC_LOCATION})
 # libgcc needs kernel32 and winpthread (an appropriate CRT must be linked manually)
 target_link_libraries(libgcc INTERFACE libwinpthread libkernel32)
@@ -673,6 +770,11 @@ endif()
 add_library(libsupc++ STATIC IMPORTED GLOBAL)
 execute_process(COMMAND ${GXX_EXECUTABLE} -print-file-name=libsupc++.a OUTPUT_VARIABLE LIBSUPCXX_LOCATION)
 string(STRIP ${LIBSUPCXX_LOCATION} LIBSUPCXX_LOCATION)
+if(NOT EXISTS "${LIBSUPCXX_LOCATION}" OR LIBSUPCXX_LOCATION STREQUAL "libsupc++.a")
+    execute_process(COMMAND ${GXX_EXECUTABLE} -print-file-name=libc++abi.a OUTPUT_VARIABLE LIBSUPCXX_LOCATION)
+    string(STRIP ${LIBSUPCXX_LOCATION} LIBSUPCXX_LOCATION)
+    set(USE_LLVM_CXXABI TRUE)
+endif()
 set_target_properties(libsupc++ PROPERTIES IMPORTED_LOCATION ${LIBSUPCXX_LOCATION})
 target_link_libraries(libsupc++ INTERFACE libgcc_eh libgcc stdc++compat)
 
@@ -683,15 +785,66 @@ set_target_properties(libmingwex PROPERTIES IMPORTED_LOCATION ${LIBMINGWEX_LOCAT
 # libmingwex requires a CRT and imports from kernel32
 target_link_libraries(libmingwex INTERFACE libmsvcrt libkernel32)
 
+if(USE_LLVM_CXXABI)
+    execute_process(COMMAND ${GXX_EXECUTABLE} -print-file-name=libc++.a OUTPUT_VARIABLE LIBCXX_LOCATION)
+    string(STRIP ${LIBCXX_LOCATION} LIBCXX_LOCATION)
+    execute_process(COMMAND ${GXX_EXECUTABLE} -print-file-name=libunwind.a OUTPUT_VARIABLE LIBUNWIND_LOCATION)
+    string(STRIP ${LIBUNWIND_LOCATION} LIBUNWIND_LOCATION)
+    target_link_libraries(libsupc++ INTERFACE ${LIBCXX_LOCATION} ${LIBUNWIND_LOCATION} libmingwex oldnames)
+endif()
+
+# MSYS2/ucrt64's libsupc++ and libwinpthread are compiled with stack protector
+# and __mingw_snprintf, pulling in symbols not available in ReactOS's msvcrt.
+# Detect this and link a small compat shim instead of the full libmingwex
+# (which itself depends on ucrt-specific symbols).
+find_program(_nm_executable NAMES nm)
+if(_nm_executable)
+    execute_process(
+        COMMAND ${_nm_executable} ${LIBSUPCXX_LOCATION}
+        OUTPUT_VARIABLE _supcxx_syms
+        ERROR_QUIET)
+    if(_supcxx_syms MATCHES "__stack_chk_fail")
+        message(STATUS "libsupc++ needs stack protector shim (MSYS2/ucrt64 toolchain)")
+        target_link_libraries(libsupc++ INTERFACE gcc_ssp_compat)
+        target_link_libraries(libwinpthread INTERFACE gcc_ssp_compat)
+    endif()
+endif()
+
 add_library(libstdc++ STATIC IMPORTED GLOBAL)
 execute_process(COMMAND ${GXX_EXECUTABLE} -print-file-name=libstdc++.a OUTPUT_VARIABLE LIBSTDCCXX_LOCATION)
 string(STRIP ${LIBSTDCCXX_LOCATION} LIBSTDCCXX_LOCATION)
+if(NOT EXISTS "${LIBSTDCCXX_LOCATION}" OR LIBSTDCCXX_LOCATION STREQUAL "libstdc++.a")
+    execute_process(COMMAND ${GXX_EXECUTABLE} -print-file-name=libc++.a OUTPUT_VARIABLE LIBSTDCCXX_LOCATION)
+    string(STRIP ${LIBSTDCCXX_LOCATION} LIBSTDCCXX_LOCATION)
+endif()
 set_target_properties(libstdc++ PROPERTIES IMPORTED_LOCATION ${LIBSTDCCXX_LOCATION})
 # libstdc++ requires libsupc++ and mingwex provided by GCC
 target_link_libraries(libstdc++ INTERFACE libsupc++ libmingwex oldnames)
+if(ARCH STREQUAL "arm64" AND LIBSTDCCXX_LOCATION MATCHES "libc\\+\\+\\.a$")
+    target_link_libraries(libstdc++ INTERFACE libucrtbase)
+endif()
 # this is for our SAL annotations
 target_compile_definitions(libstdc++ INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:PAL_STDCPP_COMPAT>")
 
+# Re-add C++ standard library include paths for targets that use the STL.
+# We use -nostdinc globally for C++, so we need to explicitly add back the
+# C++ headers and the system MinGW C headers (for #include_next from C++ headers).
+execute_process(COMMAND ${GXX_EXECUTABLE} -print-file-name=include OUTPUT_VARIABLE _gcc_include)
+string(STRIP "${_gcc_include}" _gcc_include)
+execute_process(COMMAND ${GXX_EXECUTABLE} -print-file-name=include-fixed OUTPUT_VARIABLE _gcc_include_fixed)
+string(STRIP "${_gcc_include_fixed}" _gcc_include_fixed)
+execute_process(COMMAND ${CMAKE_C_COMPILER} -dumpmachine OUTPUT_VARIABLE _gcc_target)
+string(STRIP "${_gcc_target}" _gcc_target)
+get_filename_component(_gcc_libdir "${_gcc_include}" DIRECTORY)
+get_filename_component(_gcc_sysroot "${_gcc_libdir}/../../../../${_gcc_target}" ABSOLUTE)
+set(_cxx_ver "${CMAKE_CXX_COMPILER_VERSION}")
+# Provide an interface library for the system C++ include paths
+# For C++ targets using the STL, we need to ensure that system C headers
+# (used internally by libstdc++) are not shadowed by ReactOS CRT headers.
+# We use -nostdinc to clear default paths, then re-add system C++ and C
+# paths via -isystem, and demote ReactOS CRT/vcruntime to -idirafter.
+add_library(cxx_system_includes INTERFACE)
+target_link_libraries(libstdc++ INTERFACE cxx_system_includes)
+
 # Create our alias libraries
 add_library(cppstl ALIAS libstdc++)
-

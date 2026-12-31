@@ -7,6 +7,10 @@
 
 #include <uefildr.h>
 
+#if defined(_M_ARM64)
+#include <reactos/arm64/early_uart.h>
+#endif
+
 #include <debug.h>
 DBG_DEFAULT_CHANNEL(WARNING);
 
@@ -68,9 +72,21 @@ EfiEntry(
 {
     PCSTR CmdLine;
 
-    SystemTable->ConOut->OutputString(SystemTable->ConOut, L"UEFI EntryPoint: Starting freeldr from UEFI");
     GlobalImageHandle = ImageHandle;
     GlobalSystemTable = SystemTable;
+
+#if defined(_M_ARM64)
+    /* Detect the platform serial port from ACPI SPCR/DBG2 while the UEFI
+     * configuration tables are still mapped. Everything downstream
+     * (EarlyUartPuts diagnostics, the UART page-table mappings, the
+     * loader-block hand-off to the kernel) keys off this detection; without
+     * it EarlyUartBaseAddress stays 0 and all of it silently no-ops. */
+    EarlyUartInitialize(0);
+    /* EUART-DIAG (uncommitted): prove the detection outcome on the wire */
+    EarlyUartPuts("[EFI] uefildr entry, early UART detected\n");
+#endif
+    /* If there is more than one system on this PC, ask which one to start */
+    UefiChooseSystem();
 
     CmdLine = UefiGetCommandLine(ImageHandle, SystemTable);
 

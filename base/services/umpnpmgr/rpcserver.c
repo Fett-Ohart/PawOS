@@ -41,8 +41,22 @@ LUID LoadDriverPrivilege = {SE_LOAD_DRIVER_PRIVILEGE, 0};
 
 LIST_ENTRY NotificationListHead;
 RTL_RESOURCE NotificationListLock;
+static HANDLE hPnpMutationMutex;
 
 /* FUNCTIONS *****************************************************************/
+
+static VOID
+LockPnpMutation(VOID)
+{
+    WaitForSingleObject(hPnpMutationMutex, INFINITE);
+}
+
+
+static VOID
+UnlockPnpMutation(VOID)
+{
+    ReleaseMutex(hPnpMutationMutex);
+}
 
 DWORD WINAPI
 RpcServerThread(LPVOID lpParameter)
@@ -56,6 +70,9 @@ RpcServerThread(LPVOID lpParameter)
 
     InitializeListHead(&NotificationListHead);
     RtlInitializeResource(&NotificationListLock);
+    hPnpMutationMutex = CreateMutexW(NULL, FALSE, NULL);
+    if (hPnpMutationMutex == NULL)
+        return 0;
 
 #if 0
     /* 2k/XP/2k3-compatible protocol sequence/endpoint */
@@ -146,6 +163,9 @@ NtStatusToCrError(NTSTATUS Status)
         case STATUS_OBJECT_NAME_NOT_FOUND:
             return CR_NO_SUCH_VALUE;
 
+        case STATUS_PLUGPLAY_QUERY_VETOED:
+            return CR_REMOVE_VETOED;
+
         default:
             return CR_FAILURE;
     }
@@ -217,9 +237,11 @@ ClearDeviceStatus(
     PlugPlayData.DeviceStatus = ulStatus;
     PlugPlayData.DeviceProblem = ulProblem;
 
+    LockPnpMutation();
     Status = NtPlugPlayControl(PlugPlayControlDeviceStatus,
                                (PVOID)&PlugPlayData,
                                sizeof(PLUGPLAY_CONTROL_STATUS_DATA));
+    UnlockPnpMutation();
     if (!NT_SUCCESS(Status))
         ret = NtStatusToCrError(Status);
 
@@ -282,9 +304,11 @@ SetDeviceStatus(
     PlugPlayData.DeviceStatus = ulStatus;
     PlugPlayData.DeviceProblem = ulProblem;
 
+    LockPnpMutation();
     Status = NtPlugPlayControl(PlugPlayControlDeviceStatus,
                                (PVOID)&PlugPlayData,
                                sizeof(PLUGPLAY_CONTROL_STATUS_DATA));
+    UnlockPnpMutation();
     if (!NT_SUCCESS(Status))
         ret = NtStatusToCrError(Status);
 
@@ -315,9 +339,11 @@ DisableDeviceInstance(
     QueryRemoveData.VetoName = pszVetoName;
     QueryRemoveData.NameLength = ulNameLength;
 
+    LockPnpMutation();
     Status = NtPlugPlayControl(PlugPlayControlQueryAndRemoveDevice,
                                &QueryRemoveData,
                                sizeof(PLUGPLAY_CONTROL_QUERY_REMOVE_DATA));
+    UnlockPnpMutation();
     if (Status == STATUS_NO_SUCH_DEVICE)
     {
         ret = CR_INVALID_DEVNODE;
@@ -841,7 +867,6 @@ PNP_ValidateDeviceInstance(
     HKEY hDeviceKey = NULL;
 
     UNREFERENCED_PARAMETER(hBinding);
-    UNREFERENCED_PARAMETER(ulFlags);
 
     DPRINT("PNP_ValidateDeviceInstance(%p %S 0x%08lx)\n",
            hBinding, pDeviceID, ulFlags);
@@ -860,7 +885,15 @@ PNP_ValidateDeviceInstance(
         goto Done;
     }
 
-    /* FIXME: add more tests */
+    /* Only CM_LOCATE_DEVNODE_PHANTOM finds a device that is not present */
+    if (!(ulFlags & CM_LOCATE_DEVNODE_PHANTOM) &&
+        !IsRootDeviceInstanceID(pDeviceID) &&
+        !IsPresentDeviceInstanceID(pDeviceID))
+    {
+        DPRINT("Device %S is not present\n", pDeviceID);
+        ret = CR_NO_SUCH_DEVNODE;
+        goto Done;
+    }
 
 Done:
     if (hDeviceKey != NULL)
@@ -2284,12 +2317,17 @@ PNP_SetDeviceRegProp(
 
     DPRINT("Value name: %S\n", lpValueName);
 
+    LockPnpMutation();
+
     if (RegOpenKeyExW(hEnumKey,
                       pDeviceId,
                       0,
                       KEY_SET_VALUE,
                       &hKey))
+    {
+        UnlockPnpMutation();
         return CR_INVALID_DEVNODE;
+    }
 
     if (ulLength == 0)
     {
@@ -2309,6 +2347,7 @@ PNP_SetDeviceRegProp(
     }
 
     RegCloseKey(hKey);
+    UnlockPnpMutation();
 
     DPRINT("PNP_SetDeviceRegProp() done (returns %lx)\n", ret);
 
@@ -2351,6 +2390,8 @@ PNP_GetClassInstance(
                                0);
     if (ret == CR_SUCCESS)
         return ret;
+
+    LockPnpMutation();
 
     ulTransferLength = sizeof(szClassGuid);
     ulDataLength = sizeof(szClassGuid);
@@ -2428,6 +2469,8 @@ done:
     if (hDeviceClassKey != NULL)
         RegCloseKey(hDeviceClassKey);
 
+    UnlockPnpMutation();
+
     return ret;
 }
 
@@ -2456,6 +2499,8 @@ PNP_CreateKey(
 
     if (!IsValidDeviceInstanceID(pszSubKey))
         return CR_INVALID_DEVINST;
+
+    LockPnpMutation();
 
     dwError = RegOpenKeyExW(hEnumKey,
                             pszSubKey,
@@ -2491,6 +2536,8 @@ done:
 
     if (hDeviceKey != NULL)
         RegCloseKey(hDeviceKey);
+
+    UnlockPnpMutation();
 
     return ret;
 }
@@ -2720,7 +2767,9 @@ PNP_GetInterfaceDeviceList(
     DPRINT("PNP_GetInterfaceDeviceList(%p %p %S %p %p 0x%08lx)\n",
            hBinding, InterfaceGuid, pszDeviceID, Buffer, pulLength, ulFlags);
 
-    if (!IsValidDeviceInstanceID(pszDeviceID))
+    /* Without a device, list the interfaces of all devices */
+    if (pszDeviceID != NULL && *pszDeviceID != UNICODE_NULL &&
+        !IsValidDeviceInstanceID(pszDeviceID))
         return CR_INVALID_DEVINST;
 
     RtlInitUnicodeString(&PlugPlayData.DeviceInstance,
@@ -2736,7 +2785,23 @@ PNP_GetInterfaceDeviceList(
                                sizeof(PLUGPLAY_CONTROL_INTERFACE_DEVICE_LIST_DATA));
     if (NT_SUCCESS(Status))
     {
+        PWSTR pszInterface;
+        BOOL bFilled = (PlugPlayData.BufferSize <= *pulLength);
+
         *pulLength = PlugPlayData.BufferSize;
+
+        /*
+         * The kernel names the interfaces "\??\...". Callers open them
+         * with CreateFile, so give them the Win32 form "\\?\..." like
+         * Windows does.
+         */
+        for (pszInterface = (PWSTR)Buffer;
+             bFilled && *pszInterface != UNICODE_NULL;
+             pszInterface += wcslen(pszInterface) + 1)
+        {
+            if (wcsncmp(pszInterface, L"\\??\\", 4) == 0)
+                pszInterface[1] = L'\\';
+        }
     }
     else
     {
@@ -2767,7 +2832,9 @@ PNP_GetInterfaceDeviceListSize(
     DPRINT("PNP_GetInterfaceDeviceListSize(%p %p %p %S 0x%08lx)\n",
            hBinding, pulLen, InterfaceGuid, pszDeviceID, ulFlags);
 
-    if (!IsValidDeviceInstanceID(pszDeviceID))
+    /* Without a device, list the interfaces of all devices */
+    if (pszDeviceID != NULL && *pszDeviceID != UNICODE_NULL &&
+        !IsValidDeviceInstanceID(pszDeviceID))
         return CR_INVALID_DEVINST;
 
     RtlInitUnicodeString(&PlugPlayData.DeviceInstance,
@@ -2837,9 +2904,11 @@ PNP_RegisterDeviceClassAssociation(
     PlugPlayData.SymbolicLinkName = pszSymLink;
     PlugPlayData.SymbolicLinkNameLength = *pulLength;
 
+    LockPnpMutation();
     Status = NtPlugPlayControl(PlugPlayControlDeviceClassAssociation,
                                &PlugPlayData,
                                sizeof(PLUGPLAY_CONTROL_CLASS_ASSOCIATION_DATA));
+    UnlockPnpMutation();
     if (NT_SUCCESS(Status))
     {
         *pulLength = PlugPlayData.SymbolicLinkNameLength;
@@ -2883,9 +2952,11 @@ PNP_UnregisterDeviceClassAssociation(
     PlugPlayData.SymbolicLinkName = pszInterfaceDevice;
     PlugPlayData.SymbolicLinkNameLength = wcslen(pszInterfaceDevice) + 1;
 
+    LockPnpMutation();
     Status = NtPlugPlayControl(PlugPlayControlDeviceClassAssociation,
                                &PlugPlayData,
                                sizeof(PLUGPLAY_CONTROL_CLASS_ASSOCIATION_DATA));
+    UnlockPnpMutation();
     if (!NT_SUCCESS(Status))
         ret = NtStatusToCrError(Status);
 
@@ -3068,6 +3139,8 @@ PNP_SetClassRegProp(
             return CR_INVALID_PROPERTY;
     }
 
+    LockPnpMutation();
+
     lError = RegOpenKeyExW(hClassKey,
                            pszClassGuid,
                            0,
@@ -3118,6 +3191,8 @@ done:
 
     if (hInstKey != NULL)
         RegCloseKey(hInstKey);
+
+    UnlockPnpMutation();
 
     return ret;
 }
@@ -3323,10 +3398,18 @@ PNP_CreateDevInst(
 
     if (ulFlags & CM_CREATE_DEVNODE_GENERATE_ID)
     {
+        LockPnpMutation();
         ret = GenerateDeviceID(pszDeviceID,
                                ulLength);
         if (ret != CR_SUCCESS)
+        {
+            UnlockPnpMutation();
             return ret;
+        }
+    }
+    else
+    {
+        LockPnpMutation();
     }
 
     /* Try to open the device instance key */
@@ -3363,6 +3446,10 @@ PNP_CreateDevInst(
             RegOpenKeyEx(hEnumKey, pszDeviceID, 0, KEY_READ | KEY_WRITE, &hKey);
         }
 
+        /* The caller installs the device itself */
+        if (ulFlags & CM_CREATE_DEVNODE_DO_NOT_INSTALL)
+            AddDoNotInstallDevice(pszDeviceID);
+
         /* Create a device node for the device */
         RtlInitUnicodeString(&ControlData.DeviceInstance, pszDeviceID);
         Status = NtPlugPlayControl(PlugPlayControlInitializeDevice,
@@ -3389,6 +3476,8 @@ PNP_CreateDevInst(
 done:
     if (hKey)
         RegCloseKey(hKey);
+
+    UnlockPnpMutation();
 
     DPRINT("PNP_CreateDevInst() done (returns %lx)\n", ret);
 
@@ -3550,6 +3639,8 @@ PNP_DeviceInstanceAction(
            hBinding, ulMajorAction, ulMinorAction,
            pszDeviceInstance1, pszDeviceInstance2);
 
+    LockPnpMutation();
+
     switch (ulMajorAction)
     {
         case PNP_DEVINST_SETUP:
@@ -3570,6 +3661,8 @@ PNP_DeviceInstanceAction(
             DPRINT1("Unknown device action %lu: not implemented\n", ulMajorAction);
             ret = CR_CALL_NOT_IMPLEMENTED;
     }
+
+    UnlockPnpMutation();
 
     DPRINT("PNP_DeviceInstanceAction() done (returns %lx)\n", ret);
 
@@ -3678,17 +3771,20 @@ PNP_SetDeviceProblem(
     if (!IsValidDeviceInstanceID(pDeviceID))
         return CR_INVALID_DEVINST;
 
+    LockPnpMutation();
+
     ret = GetDeviceStatus(pDeviceID,
                           &ulOldStatus,
                           &ulOldProblem);
     if (ret != CR_SUCCESS)
-        return ret;
+        goto done;
 
     if (((ulFlags & CM_SET_DEVNODE_PROBLEM_OVERRIDE) == 0) &&
         (ulOldProblem != 0) &&
         (ulOldProblem != ulProblem))
     {
-        return CR_FAILURE;
+        ret = CR_FAILURE;
+        goto done;
     }
 
     if (ulProblem == 0)
@@ -3703,6 +3799,9 @@ PNP_SetDeviceProblem(
                               DN_HAS_PROBLEM,
                               ulProblem);
     }
+
+done:
+    UnlockPnpMutation();
 
     return ret;
 }
@@ -3746,8 +3845,62 @@ PNP_UninstallDevInst(
     LPWSTR pDeviceID,
     DWORD ulFlags)
 {
-    UNIMPLEMENTED;
-    return CR_CALL_NOT_IMPLEMENTED;
+    WCHAR szDriver[MAX_PATH];
+    DWORD dwType, dwSize;
+    HKEY hDeviceKey;
+    CONFIGRET ret = CR_SUCCESS;
+
+    UNREFERENCED_PARAMETER(hBinding);
+
+    DPRINT("PNP_UninstallDevInst(%p %S 0x%08lx)\n",
+           hBinding, pDeviceID, ulFlags);
+
+    if (ulFlags != 0)
+        return CR_INVALID_FLAG;
+
+    if (!IsValidDeviceInstanceID(pDeviceID) ||
+        IsRootDeviceInstanceID(pDeviceID))
+        return CR_INVALID_DEVINST;
+
+    /* Only a device that is not present (a phantom) can be uninstalled */
+    if (IsPresentDeviceInstanceID(pDeviceID))
+        return CR_INVALID_DEVINST;
+
+    LockPnpMutation();
+
+    if (RegOpenKeyExW(hEnumKey, pDeviceID, 0, KEY_QUERY_VALUE, &hDeviceKey) != ERROR_SUCCESS)
+    {
+        ret = CR_NO_SUCH_DEVINST;
+        goto done;
+    }
+
+    /* The software key of the device, Control\Class\{guid}\nnnn */
+    dwSize = sizeof(szDriver) - sizeof(WCHAR);
+    if (RegQueryValueExW(hDeviceKey, L"Driver", NULL, &dwType,
+                         (LPBYTE)szDriver, &dwSize) != ERROR_SUCCESS ||
+        dwType != REG_SZ)
+    {
+        szDriver[0] = UNICODE_NULL;
+    }
+    szDriver[dwSize / sizeof(WCHAR)] = UNICODE_NULL;
+    RegCloseKey(hDeviceKey);
+
+    /* The hardware key of the device */
+    if (SHDeleteKeyW(hEnumKey, pDeviceID) != ERROR_SUCCESS)
+    {
+        ret = CR_REGISTRY_ERROR;
+        goto done;
+    }
+
+    if (szDriver[0] != UNICODE_NULL)
+        SHDeleteKeyW(hClassKey, szDriver);
+
+done:
+    UnlockPnpMutation();
+
+    DPRINT("PNP_UninstallDevInst() done (returns %lx)\n", ret);
+
+    return ret;
 }
 
 
@@ -3814,6 +3967,8 @@ PNP_AddID(
     DPRINT("PNP_AddID(%p %S %S 0x%08lx)\n",
            hBinding, pszDeviceID, pszID, ulFlags);
 
+    LockPnpMutation();
+
     if (RegOpenKeyExW(hEnumKey,
                       pszDeviceID,
                       0,
@@ -3821,6 +3976,7 @@ PNP_AddID(
                       &hDeviceKey) != ERROR_SUCCESS)
     {
         DPRINT("Failed to open the device key!\n");
+        UnlockPnpMutation();
         return CR_INVALID_DEVNODE;
     }
 
@@ -3894,6 +4050,8 @@ Done:
     if (pszDeviceIdList)
         HeapFree(GetProcessHeap(), 0, pszDeviceIdList);
 
+    UnlockPnpMutation();
+
     DPRINT("PNP_AddID() done (returns %lx)\n", ret);
 
     return ret;
@@ -3962,11 +4120,16 @@ PNP_QueryRemove(
     PlugPlayData.NameLength = ulNameLength;
 //    PlugPlayData.Flags =
 
+    LockPnpMutation();
     Status = NtPlugPlayControl(PlugPlayControlQueryAndRemoveDevice,
                                &PlugPlayData,
                                sizeof(PlugPlayData));
+    UnlockPnpMutation();
     if (!NT_SUCCESS(Status))
         ret = NtStatusToCrError(Status);
+
+    if (ret == CR_REMOVE_VETOED && pVetoType != NULL)
+        *pVetoType = PlugPlayData.VetoType;
 
     return ret;
 }
@@ -4010,11 +4173,16 @@ PNP_RequestDeviceEject(
     PlugPlayData.NameLength = ulNameLength;
 //    PlugPlayData.Flags =
 
+    LockPnpMutation();
     Status = NtPlugPlayControl(PlugPlayControlQueryAndRemoveDevice,
                                &PlugPlayData,
                                sizeof(PlugPlayData));
+    UnlockPnpMutation();
     if (!NT_SUCCESS(Status))
         ret = NtStatusToCrError(Status);
+
+    if (ret == CR_REMOVE_VETOED && pVetoType != NULL)
+        *pVetoType = PlugPlayData.VetoType;
 
     return ret;
 }
@@ -4358,6 +4526,8 @@ PNP_AddEmptyLogConf(
     if (!IsValidDeviceInstanceID(pDeviceID) || IsRootDeviceInstanceID(pDeviceID))
         return CR_INVALID_DEVNODE;
 
+    LockPnpMutation();
+
     ret = OpenConfigurationKey(pDeviceID,
                                ulFlags & LOG_CONF_BITS,
                                &hConfigKey);
@@ -4540,6 +4710,8 @@ done:
 
     DPRINT("PNP_AddEmptyLogConf() returns %lu\n", ret);
 
+    UnlockPnpMutation();
+
     return ret;
 }
 
@@ -4569,6 +4741,8 @@ PNP_FreeLogConf(
 
     if (!IsValidDeviceInstanceID(pDeviceID))
         return CR_INVALID_DEVNODE;
+
+    LockPnpMutation();
 
     ret = OpenConfigurationKey(pDeviceID,
                                ulLogConfType,
@@ -4728,6 +4902,8 @@ done:
         RegCloseKey(hConfigKey);
 
     DPRINT("PNP_FreeLogConf() returns %lu\n", ret);
+
+    UnlockPnpMutation();
 
     return ret;
 }
@@ -5605,6 +5781,59 @@ PNP_GetObjectPropKeys(
 }
 
 
+/*
+ * The unified device properties of a device instance are stored under
+ * Enum\<id>\Properties\{fmtid}\<pid>, mirroring Windows. The value type is
+ * the DEVPROPTYPE and the data is the property value.
+ */
+static
+CONFIGRET
+OpenDevicePropertyKey(
+    _In_ LPWSTR pDeviceID,
+    _In_ const DEVPROPKEY *PropertyKey,
+    _In_ BOOL Create,
+    _Out_ PHKEY phKey)
+{
+    WCHAR szSubKey[MAX_PATH];
+    HKEY hDeviceKey, hPropertiesKey;
+    LONG lError;
+
+    lError = RegOpenKeyExW(hEnumKey, pDeviceID, 0,
+                           Create ? KEY_READ | KEY_WRITE : KEY_READ, &hDeviceKey);
+    if (lError != ERROR_SUCCESS)
+        return CR_NO_SUCH_DEVINST;
+
+    if (Create)
+        lError = RegCreateKeyExW(hDeviceKey, L"Properties", 0, NULL, REG_OPTION_NON_VOLATILE,
+                                 KEY_READ | KEY_WRITE, NULL, &hPropertiesKey, NULL);
+    else
+        lError = RegOpenKeyExW(hDeviceKey, L"Properties", 0, KEY_READ, &hPropertiesKey);
+    RegCloseKey(hDeviceKey);
+    if (lError != ERROR_SUCCESS)
+        return CR_NO_SUCH_VALUE;
+
+    _snwprintf(szSubKey, _countof(szSubKey),
+             L"{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}\\%04lX",
+             PropertyKey->fmtid.Data1, PropertyKey->fmtid.Data2, PropertyKey->fmtid.Data3,
+             PropertyKey->fmtid.Data4[0], PropertyKey->fmtid.Data4[1],
+             PropertyKey->fmtid.Data4[2], PropertyKey->fmtid.Data4[3],
+             PropertyKey->fmtid.Data4[4], PropertyKey->fmtid.Data4[5],
+             PropertyKey->fmtid.Data4[6], PropertyKey->fmtid.Data4[7],
+             PropertyKey->pid);
+
+    if (Create)
+        lError = RegCreateKeyExW(hPropertiesKey, szSubKey, 0, NULL, REG_OPTION_NON_VOLATILE,
+                                 KEY_READ | KEY_WRITE, NULL, phKey, NULL);
+    else
+        lError = RegOpenKeyExW(hPropertiesKey, szSubKey, 0, KEY_READ, phKey);
+    RegCloseKey(hPropertiesKey);
+    if (lError != ERROR_SUCCESS)
+        return Create ? CR_REGISTRY_ERROR : CR_NO_SUCH_VALUE;
+
+    return CR_SUCCESS;
+}
+
+
 /* Function 66 */
 DWORD
 WINAPI
@@ -5620,10 +5849,73 @@ PNP_GetObjectProp(
     BYTE *PropertyBuffer,
     DWORD Flags)
 {
-    UNIMPLEMENTED;
-    return CR_CALL_NOT_IMPLEMENTED;
-}
+    HKEY hKey;
+    CONFIGRET ret;
+    LONG lError;
+    DWORD dwType = 0, dwSize;
 
+    UNREFERENCED_PARAMETER(hBinding);
+    UNREFERENCED_PARAMETER(PropertyCultureName);
+
+    DPRINT("PNP_GetObjectProp(%p %S %lu %p %p %p %p %p 0x%lx)\n",
+           hBinding, ObjectName, ObjectType, PropertyKey, PropertyType,
+           PropertySize, TransferLen, PropertyBuffer, Flags);
+
+    if (ObjectType != PNP_OBJECT_TYPE_DEVICE)
+        return CR_CALL_NOT_IMPLEMENTED;
+    if (ObjectName == NULL || PropertyKey == NULL || PropertyType == NULL ||
+        PropertySize == NULL || TransferLen == NULL)
+        return CR_INVALID_POINTER;
+    if (Flags != 0)
+        return CR_INVALID_FLAG;
+    if (!IsValidDeviceInstanceID(ObjectName))
+        return CR_INVALID_DEVINST;
+
+    ret = OpenDevicePropertyKey(ObjectName, PropertyKey, FALSE, &hKey);
+    if (ret != CR_SUCCESS)
+    {
+        *PropertySize = 0;
+        *TransferLen = 0;
+        return ret;
+    }
+
+    /* The value's type is the DEVPROPTYPE, stored in the "Type" value */
+    dwSize = sizeof(DEVPROPTYPE);
+    lError = RegQueryValueExW(hKey, L"Type", NULL, NULL, (LPBYTE)PropertyType, &dwSize);
+    if (lError != ERROR_SUCCESS)
+    {
+        RegCloseKey(hKey);
+        *PropertySize = 0;
+        *TransferLen = 0;
+        return CR_NO_SUCH_VALUE;
+    }
+
+    dwSize = *PropertySize;
+    lError = RegQueryValueExW(hKey, L"Data", NULL, &dwType,
+                              (dwSize != 0) ? PropertyBuffer : NULL, &dwSize);
+    RegCloseKey(hKey);
+
+    if (lError == ERROR_MORE_DATA)
+    {
+        *PropertySize = dwSize;
+        *TransferLen = 0;
+        ret = CR_BUFFER_SMALL;
+    }
+    else if (lError != ERROR_SUCCESS)
+    {
+        *PropertySize = 0;
+        *TransferLen = 0;
+        ret = CR_NO_SUCH_VALUE;
+    }
+    else
+    {
+        *PropertySize = dwSize;
+        *TransferLen = dwSize;
+        ret = CR_SUCCESS;
+    }
+
+    return ret;
+}
 
 /* Function 67 */
 DWORD
@@ -5639,9 +5931,57 @@ PNP_SetObjectProp(
     BYTE *PropertyBuffer,
     DWORD Flags)
 {
-    UNIMPLEMENTED;
-    return CR_CALL_NOT_IMPLEMENTED;
+    HKEY hKey;
+    CONFIGRET ret;
+    LONG lError;
+
+    UNREFERENCED_PARAMETER(hBinding);
+    UNREFERENCED_PARAMETER(PropertyCultureName);
+
+    DPRINT("PNP_SetObjectProp(%p %S %lu %p 0x%lx %lu %p 0x%lx)\n",
+           hBinding, ObjectName, ObjectType, PropertyKey, PropertyType,
+           PropertySize, PropertyBuffer, Flags);
+
+    if (ObjectType != PNP_OBJECT_TYPE_DEVICE)
+        return CR_CALL_NOT_IMPLEMENTED;
+    if (ObjectName == NULL || PropertyKey == NULL)
+        return CR_INVALID_POINTER;
+    if (Flags != 0)
+        return CR_INVALID_FLAG;
+    if (!IsValidDeviceInstanceID(ObjectName))
+        return CR_INVALID_DEVINST;
+
+    /* A zero size (and NULL data) deletes the property */
+    if (PropertySize == 0)
+    {
+        ret = OpenDevicePropertyKey(ObjectName, PropertyKey, FALSE, &hKey);
+        if (ret != CR_SUCCESS)
+            return ret;
+        RegDeleteValueW(hKey, L"Type");
+        RegDeleteValueW(hKey, L"Data");
+        RegCloseKey(hKey);
+        return CR_SUCCESS;
+    }
+
+    if (PropertyBuffer == NULL)
+        return CR_INVALID_POINTER;
+
+    ret = OpenDevicePropertyKey(ObjectName, PropertyKey, TRUE, &hKey);
+    if (ret != CR_SUCCESS)
+        return ret;
+
+    lError = RegSetValueExW(hKey, L"Type", 0, REG_BINARY,
+                            (const BYTE *)&PropertyType, sizeof(DEVPROPTYPE));
+    if (lError == ERROR_SUCCESS)
+        lError = RegSetValueExW(hKey, L"Data", 0, REG_BINARY, PropertyBuffer, PropertySize);
+    RegCloseKey(hKey);
+
+    if (lError != ERROR_SUCCESS)
+        return CR_REGISTRY_ERROR;
+
+    return CR_SUCCESS;
 }
+
 
 
 /* Function 68 */
