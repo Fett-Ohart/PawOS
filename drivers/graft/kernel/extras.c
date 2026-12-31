@@ -24,17 +24,27 @@
 
 /* ---- Firmware: files in system32\drivers\firmware. We ship none. ---- */
 
+static char fw_path[100]; /* Linux's own option: firmware_class.path=D:/firmware looks there first. Without a drive's letter it counts from PawOS's folder */
+#undef MODULE_PARAM_PREFIX
+#define MODULE_PARAM_PREFIX "firmware_class."
+module_param_string(path, fw_path, sizeof(fw_path), 0);
 int firmware_request_nowarn(const struct firmware **out, const char *name, struct device *d)
 {
 	struct firmware *f;
 	char path[200];
 	void *data;
+	int e = -1;
 
 	*out = NULL;
 	if (strstr(name, "..") || snprintf(path, sizeof(path), "system32/drivers/firmware/%s", name) >= sizeof(path)) return -EINVAL;
 	f = kzalloc(sizeof(*f), GFP_KERNEL);
 	if (!f) return -ENOMEM;
-	if (host_file_read(path, &data, &f->size)) { kfree(f); return -ENOENT; }
+	if (*fw_path) {
+		char own[220];
+		if (snprintf(own, sizeof(own), strchr(fw_path, ':') ? "/??/%s/%s" : "%s/%s", fw_path, name) < sizeof(own)) e = host_file_read(own, &data, &f->size);
+	}
+	if (e == -1) e = host_file_read(path, &data, &f->size);
+	if (e) { kfree(f); return e == -2 ? -ENOMEM : -ENOENT; }
 	f->data = f->priv = data;
 	*out = f;
 	return 0;
@@ -141,6 +151,10 @@ struct device *hwmon_device_register_with_groups(struct device *p, const char *n
 	if (device_register(d)) { put_device(d); return ERR_PTR(-ENOMEM); }
 	return d;
 }
+struct device *hwmon_device_register_with_info(struct device *p, const char *name, void *data, const struct hwmon_chip_info *i, const struct attribute_group **g)
+{
+	return hwmon_device_register_with_groups(p, name, data, g);
+}
 void hwmon_device_unregister(struct device *d) { device_unregister(d); }
 
 static void backlight_release(struct device *d) { kfree(to_backlight_device(d)); }
@@ -203,13 +217,31 @@ struct platform_device *platform_device_register_full(const struct platform_devi
 	return p;
 }
 
+/* The same in steps */
+struct platform_device *platform_device_alloc(const char *name, int id)
+{
+	struct platform_device *p = kzalloc(sizeof(*p), GFP_KERNEL);
+	if (!p || !(p->name = kstrdup(name, GFP_KERNEL))) { kfree(p); return NULL; }
+	p->id = id;
+	p->platform_dma_mask = DMA_BIT_MASK(32);
+	p->dev.dma_mask = &p->platform_dma_mask;
+	p->dev.coherent_dma_mask = p->platform_dma_mask;
+	device_initialize(&p->dev);
+	p->dev.bus = &platform_bus_type;
+	p->dev.release = platform_release;
+	return p;
+}
+int platform_device_add(struct platform_device *p) { int r = dev_set_name(&p->dev, p->id < 0 ? "%s" : "%s.%d", p->name, p->id); return r ? r : device_add(&p->dev); }
+void platform_device_put(struct platform_device *p) { if (!IS_ERR_OR_NULL(p)) put_device(&p->dev); }
+
 /* No sysfs: nobody reads these files, so not making them is fine */
 int device_create_file(struct device *d, const struct device_attribute *a) { return 0; }
 void device_remove_file(struct device *d, const struct device_attribute *a) { }
 int devm_device_add_group(struct device *d, const struct attribute_group *g) { return 0; }
 struct device_link *device_link_add(struct device *user, struct device *used, u32 flags) { return NULL; }
 void device_link_del(struct device_link *l) { }
-int perf_pmu_register(struct pmu *p, const char *name, int type) { return -EOPNOTSUPP; }
+/* Counters for Linux's perf tool: taken, and never asked, because there is no such tool here. xe doesn't start without a yes */
+int perf_pmu_register(struct pmu *p, const char *name, int type) { return 0; }
 int perf_pmu_unregister(struct pmu *p) { return 0; }
 void perf_event_update_userpage(struct perf_event *e) { }
 #ifdef CONFIG_POWER_SUPPLY

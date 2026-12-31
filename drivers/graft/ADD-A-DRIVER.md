@@ -49,6 +49,13 @@ For anybody who wants to put another Linux driver on the graft. You need a Linux
 - Each `.sys` carries its own copy of the translator. Two grafted drivers can't call each other. If one needs another's Linux code, take both families into one `.sys`.
 - Linux's firmware files stay out of this public repo. They are read from `system32\drivers\firmware`.
 - `new-linux.py take` rewrites the folder `linux/`. After a merge, run `try` and `take` again instead of solving conflicts in there by hand.
+- Linux's setup program leaves out what nobody asked for, even settings that are normally on. A driver can compile, link and load without its PCI part. Look for `default y` in its `Kconfig`.
+- `FOLDERS` in a driver's `CMakeLists.txt` names folders below `linux/` where its files look for their own headers.
+- A Linux function with a parameter called `jiffies` calls it as a function, because ours is a macro. `kernel/include/linux/jiffies.h` leaves the macro out for such files
+  (`GRAFT_FILE_<file>`).
+- PawOS starts with `ntkrnlmp.exe` and `halmp.dll`. Replacing only `ntoskrnl.exe` on a disc tests nothing.
+- A driver that has never met its card gets `CAREFUL` in CMakeLists.txt: it isn't on the disc and stays off until somebody starts it (registry value `Careful`).
+- Never touch an adapter or card after its stop, NT may still ask. Look at `Enter` in `ndis/ndis_glue.c`.
 
 ## House rules
 

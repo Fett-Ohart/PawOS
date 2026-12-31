@@ -8,11 +8,10 @@
 #include <ntifs.h>
 #include <stdio.h>
 #include <graft/host.h>
-#include "../core/message_irq.h"
 
 #define MAX_CARDS 4
 
-typedef struct { void *Dev; PKINTERRUPT Interrupt; KDPC Dpc; ULONG Bus, Devfn; MESSAGE_IRQ Message; } CARD; /* Interrupt: the wire, if it uses one */
+typedef struct { void *Dev, *Interrupt; } CARD;
 static CARD Cards[MAX_CARDS];
 static ULONG Count;
 static PDEVICE_OBJECT Device; /* nobody opens it (programs open the ones from door/door_nt.c), but NT only lets a driver leave that has one */
@@ -26,20 +25,6 @@ static void Say(const char *Format, ...)
     Line[sizeof(Line) - 1] = 0;
     va_end(a);
     host_log(Line);
-}
-
-static VOID NTAPI Dpc(PKDPC d, PVOID Context, PVOID a, PVOID b)
-{
-    CARD *Card = Context;
-    kpi_irq_work(Card->Dev);
-}
-
-static BOOLEAN NTAPI Isr(PKINTERRUPT i, PVOID Context)
-{
-    CARD *Card = Context;
-    if (!Card->Dev || !kpi_irq_quiet(Card->Dev)) return FALSE;
-    KeInsertQueueDpc(&Card->Dpc, NULL, NULL);
-    return TRUE;
 }
 
 static ULONG Pci(ULONG Bus, ULONG Devfn, ULONG At)
@@ -91,41 +76,17 @@ static void ReadCard(ULONG Bus, ULONG Devfn, struct kpi_pci_info *Info)
     PciSet(Bus, Devfn, 4, Command | 3);
 }
 
-static void StopInterrupt(CARD *Card)
-{
-    MessageIrqStop(&Card->Message);
-    if (Card->Interrupt) IoDisconnectInterrupt(Card->Interrupt);
-    KeFlushQueuedDpcs();
-    Card->Interrupt = NULL;
-}
-
 static void Start(struct kpi_pci_info *Info)
 {
     CARD *Card = &Cards[Count];
-    KIRQL Irql;
-    KAFFINITY Affinity;
-    ULONG Vector;
     int e;
 
-    KeInitializeDpc(&Card->Dpc, Dpc, Card);
-    Card->Bus = Info->bus;
-    Card->Devfn = Info->devfn;
-    if (MessageIrqStart(&Card->Message, Device, Info->bus, Info->devfn, Isr, Card)) { Info->msi = 1; if (!Info->irq || Info->irq == 0xFF) Info->irq = 200 + Count; }
-    else if (Info->irq && Info->irq != 0xFF)
-    {
-        Vector = HalGetInterruptVector(PCIBus, Info->bus, Info->irq, Info->irq, &Irql, &Affinity);
-        if (!NT_SUCCESS(IoConnectInterrupt(&Card->Interrupt, Isr, Card, NULL, Vector, Irql, Irql, LevelSensitive, TRUE, Affinity, FALSE)))
-        {
-            Say("graft: NT refused interrupt %u\n", Info->irq);
-            Card->Interrupt = NULL;
-            Info->irq = 0;
-        }
-    }
+    Card->Interrupt = host_irq_start(Device, Info, Count, &Card->Dev);
     e = kpi_pci_probe(Info, &Card->Dev);
     Say("graft: card %04x:%04x at %u:%02x.%u, irq %u: %s (%d)\n", Info->vendor, Info->device, Info->bus, Info->devfn >> 3, Info->devfn & 7,
         Info->irq, e ? "the Linux driver doesn't take it" : "runs", e);
     if (!e) { Count++; return; }
-    StopInterrupt(Card);
+    host_irq_stop(Card->Interrupt);
 }
 
 static VOID NTAPI Unload(PDRIVER_OBJECT Driver)
@@ -134,7 +95,7 @@ static VOID NTAPI Unload(PDRIVER_OBJECT Driver)
     while (Count--)
     {
         kpi_pci_remove(Cards[Count].Dev);
-        StopInterrupt(&Cards[Count]);
+        host_irq_stop(Cards[Count].Interrupt);
     }
     kpi_end();
     IoDeleteDevice(Device);

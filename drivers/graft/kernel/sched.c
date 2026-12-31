@@ -105,6 +105,19 @@ void _raw_read_lock(rwlock_t *l) { level_enter(); arch_read_lock(&l->raw_lock); 
 void _raw_read_unlock(rwlock_t *l) { arch_read_unlock(&l->raw_lock); level_leave(); }
 void _raw_write_lock(rwlock_t *l) { level_enter(); arch_write_lock(&l->raw_lock); }
 void _raw_write_unlock(rwlock_t *l) { arch_write_unlock(&l->raw_lock); level_leave(); }
+/* "bh" is counted twice, as above */
+void _raw_read_lock_bh(rwlock_t *l) { level_enter(); _raw_read_lock(l); }
+void _raw_read_unlock_bh(rwlock_t *l) { _raw_read_unlock(l); level_leave(); }
+void _raw_write_lock_bh(rwlock_t *l) { level_enter(); _raw_write_lock(l); }
+void _raw_write_unlock_bh(rwlock_t *l) { _raw_write_unlock(l); level_leave(); }
+unsigned long _raw_read_lock_irqsave(rwlock_t *l) { unsigned long f; level_enter(); f = arch_local_irq_save(); arch_read_lock(&l->raw_lock); return f; }
+void _raw_read_unlock_irqrestore(rwlock_t *l, unsigned long f) { arch_read_unlock(&l->raw_lock); arch_local_irq_restore(f); level_leave(); }
+unsigned long _raw_write_lock_irqsave(rwlock_t *l) { unsigned long f; level_enter(); f = arch_local_irq_save(); arch_write_lock(&l->raw_lock); return f; }
+void _raw_write_unlock_irqrestore(rwlock_t *l, unsigned long f) { arch_write_unlock(&l->raw_lock); arch_local_irq_restore(f); level_leave(); }
+void _raw_read_lock_irq(rwlock_t *l) { _raw_read_lock_irqsave(l); }
+void _raw_read_unlock_irq(rwlock_t *l) { _raw_read_unlock_irqrestore(l, X86_EFLAGS_IF); }
+void _raw_write_lock_irq(rwlock_t *l) { _raw_write_lock_irqsave(l); }
+void _raw_write_unlock_irq(rwlock_t *l) { _raw_write_unlock_irqrestore(l, X86_EFLAGS_IF); }
 
 /* ---- Threads: each NT thread that comes by gets a Linux task ---- */
 
@@ -195,12 +208,16 @@ static noinline struct graft_task *task_enter(void) { task_exit(); return (struc
 
 /* ---- Programs: their threads come in through kernel/door.c and leave again ---- */
 
+/* A driver may want to write into a program's memory after the program's call has returned. We can't do that yet. This stand-in for
+ * "the program's memory" always says that the program is gone (mm_users is 0), so such a driver gives up in order instead of crashing. */
+static struct mm_struct graft_no_mm = { .mm_count = ATOMIC_INIT(1), .mmap_lock = __RWSEM_INITIALIZER(graft_no_mm.mmap_lock) };
 noinline void graft_program_enter(u32 pid, const char *name)
 {
 	struct graft_task *g = task_enter();
 	g->t.flags &= ~PF_KTHREAD;
 	g->t.tgid = pid;
 	strscpy(g->t.comm, name, sizeof(g->t.comm));
+	g->t.mm = &graft_no_mm;
 	g->program = true;
 }
 noinline void graft_program_leave(void) { task_exit(); }
@@ -270,6 +287,16 @@ signed long schedule_timeout(signed long timeout)
 	return timeout < 0 ? 0 : timeout;
 }
 signed long schedule_timeout_interruptible(signed long t) { __set_current_state(TASK_INTERRUPTIBLE); return schedule_timeout(t); }
+/* The same with a finer clock. NT wakes us on a tick, so a short nap can last 10 to 16 ms. */
+int schedule_hrtimeout(ktime_t *end, const enum hrtimer_mode mode)
+{
+	u64 until;
+	if (!end) { schedule(); return -EINTR; }
+	if (!*end) { __set_current_state(TASK_RUNNING); return 0; }
+	until = *end + (mode & HRTIMER_MODE_REL ? host_time_ns() : 0);
+	task_sleep(until);
+	return host_time_ns() >= until ? 0 : -EINTR;
+}
 long io_schedule_timeout(long t) { return schedule_timeout(t); }
 int io_schedule_prepare(void) { return 0; }
 void io_schedule_finish(int token) { }
@@ -321,6 +348,7 @@ void wake_up_q(struct wake_q_head *h)
 }
 
 void sched_set_fifo(struct task_struct *t) { }
+void sched_set_fifo_low(struct task_struct *t) { }
 pid_t __task_pid_nr_ns(struct task_struct *t, enum pid_type type, struct pid_namespace *ns) { return t ? t->pid : current->pid; }
 void put_pid(struct pid *p) { }
 struct task_struct *pid_task(struct pid *p, enum pid_type type) { return NULL; }
@@ -335,6 +363,7 @@ unsigned long graft_jiffies(void) { return jiffies = div_u64(host_time_ns(), NSE
 #define jiffies graft_jiffies()
 ktime_t ktime_get(void) { return host_time_ns(); }
 ktime_t ktime_get_with_offset(enum tk_offsets o) { return o == TK_OFFS_REAL ? host_wall_ns() : host_time_ns(); }
+ktime_t ktime_get_coarse_with_offset(enum tk_offsets o) { return ktime_get_with_offset(o); }
 void ktime_get_real_ts64(struct timespec64 *ts) { *ts = ns_to_timespec64(host_wall_ns()); }
 time64_t ktime_get_seconds(void) { return div_u64(host_time_ns(), NSEC_PER_SEC); }
 time64_t ktime_get_real_seconds(void) { return div_u64(host_wall_ns(), NSEC_PER_SEC); }
@@ -376,7 +405,8 @@ struct timespec64 ns_to_timespec64(s64 ns)
 	return ts;
 }
 void msleep(unsigned int ms) { host_msleep(ms); }
-void usleep_range_state(unsigned long min, unsigned long max, unsigned int state) { host_msleep(DIV_ROUND_UP(min, 1000)); }
+/* NT can only sleep until its next tick, 10 to 16 ms. Drivers nap for a few microseconds in loops, hundreds of times. Those naps are spent awake. */
+void usleep_range_state(unsigned long min, unsigned long max, unsigned int state) { if (min < 200) host_udelay(min); else host_msleep(DIV_ROUND_UP(min, 1000)); }
 void __udelay(unsigned long us) { host_udelay(us); }
 void __const_udelay(unsigned long x) { host_udelay(DIV_ROUND_UP(x, 0x10c7)); }
 void __ndelay(unsigned long ns) { host_udelay(DIV_ROUND_UP(ns, 1000)); }
@@ -913,10 +943,10 @@ struct kthread_start
 {
 	int (*fn)(void *);
 	void *data;
-	struct completion up, ended;
+	struct completion up, ended, parked;
 	struct task_struct *task;
 	int result;
-	bool stop;
+	bool stop, park;
 	char name[16];
 };
 #define KT(task) (((struct graft_task *)(task))->kt)
@@ -944,6 +974,7 @@ static struct task_struct *kthread_make(int (*fn)(void *), void *data, const cha
 	s->data = data;
 	init_completion(&s->up);
 	init_completion(&s->ended);
+	init_completion(&s->parked);
 	vsnprintf(s->name, sizeof(s->name), fmt, a);
 	if (!host_thread_start(kthread_run_it, s)) { kfree(s); return ERR_PTR(-ENOMEM); }
 	wait_for_completion(&s->up);
@@ -962,16 +993,46 @@ static struct task_struct *kthread_go(int (*fn)(void *), void *data, const char 
 	if (!IS_ERR(t)) wake_up_process(t);
 	return t;
 }
+/* Parking: the thread waits at a place of its own choice until it is let go again */
+int kthread_park(struct task_struct *t)
+{
+	struct kthread_start *s = KT(t);
+	if (completion_done(&s->ended)) return -ENOSYS;
+	if (WARN_ON_ONCE(READ_ONCE(s->park))) return -EBUSY;
+	WRITE_ONCE(s->park, true);
+	if (t != current) { wake_up_process(t); wait_for_completion(&s->parked); }
+	return 0;
+}
+void kthread_unpark(struct task_struct *t)
+{
+	struct kthread_start *s = KT(t);
+	if (!READ_ONCE(s->park)) return;
+	WRITE_ONCE(s->park, false);
+	wake_up_state(t, TASK_PARKED);
+}
+bool kthread_should_park(void) { struct kthread_start *s = KT(current); return s && READ_ONCE(s->park); }
+void kthread_parkme(void)
+{
+	struct kthread_start *s = KT(current);
+	for (;;) {
+		set_current_state(TASK_PARKED);
+		if (!READ_ONCE(s->park)) break;
+		complete(&s->parked);
+		schedule();
+	}
+	__set_current_state(TASK_RUNNING);
+}
 int kthread_stop(struct task_struct *t)
 {
 	struct kthread_start *s = KT(t);
 	WRITE_ONCE(s->stop, true);
+	kthread_unpark(t);
 	wake_up_process(t);
 	wait_for_completion(&s->ended);
 	return s->result;
 }
 bool kthread_should_stop(void) { struct kthread_start *s = KT(current); return s && READ_ONCE(s->stop); }
-bool kthread_should_stop_or_park(void) { return kthread_should_stop(); }
+bool kthread_should_stop_or_park(void) { return kthread_should_stop() || kthread_should_park(); }
 unsigned long __usecs_to_jiffies(const unsigned int u) { return DIV_ROUND_UP(u, USEC_PER_MSEC); }
 unsigned long msleep_interruptible(unsigned int ms) { msleep(ms); return 0; }
 void yield(void) { if (host_irql() < 2) host_msleep(0); }

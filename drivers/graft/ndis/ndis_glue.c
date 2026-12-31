@@ -35,6 +35,9 @@ typedef struct _ADAPTER
 #endif
 
     volatile BOOLEAN Ready;     /* MiniportInitialize is done */
+    volatile BOOLEAN Gone;      /* MiniportHalt has begun */
+    volatile LONG Inside;       /* calls from NDIS that are using the card now, see Enter */
+    struct _ADAPTER *NextGone;
     ULONG Filter;
     UCHAR Multicast[64][6];
     ULONG MulticastCount;
@@ -58,7 +61,8 @@ typedef struct _SEND_NOTE
 } SEND_NOTE;
 #define NOTE(Packet) ((SEND_NOTE *)(Packet)->MiniportReservedEx)
 
-static NDIS_HANDLE WrapperHandle;
+static PADAPTER GoneAdapters; /* stopped, their memory is given back by Unload */
+NDIS_HANDLE WrapperHandle; /* wifi_door.c needs it too */
 
 /* ---- What the Linux side asks for ---- */
 
@@ -77,6 +81,8 @@ static BOOLEAN NTAPI MessageIsr(PKINTERRUPT Interrupt, PVOID Context)
     return a->Kpi && kpi_irq(a->Kpi);
 }
 #endif
+
+void host_net_early(void *host, void *kpi) { ((PADAPTER)host)->Kpi = kpi; }
 
 int host_irq_connect(void *host)
 {
@@ -160,6 +166,21 @@ void host_net_link(void *host, int up)
     host_dpc_queue(&a->LinkDpc);
 }
 
+/* PawOS may ask a card something, or send with it, while it stops and even after (tcpip did, a second later). So
+ * these calls knock first, MiniportHalt waits for them, and what they look at stays in memory until the driver goes. */
+static BOOLEAN Enter(PADAPTER a)
+{
+    InterlockedIncrement(&a->Inside);
+    if (!a->Gone && a->Kpi) return TRUE;
+    InterlockedDecrement(&a->Inside);
+    return FALSE;
+}
+
+static void Leave(PADAPTER a)
+{
+    InterlockedDecrement(&a->Inside);
+}
+
 /* ---- Interrupts. The Linux handler runs right here, its poll function in a DPC. ---- */
 
 static VOID NTAPI MiniportISR(PBOOLEAN Recognized, PBOOLEAN QueueDpc, NDIS_HANDLE Context)
@@ -216,6 +237,7 @@ static void CopyPacket(void *ctx, void *to)
 static VOID NTAPI MiniportSendPackets(NDIS_HANDLE Context, PPNDIS_PACKET Packets, UINT Count)
 {
     PADAPTER a = Context;
+    BOOLEAN here = Enter(a);
     UINT i;
 
     for (i = 0; i < Count; i++)
@@ -224,7 +246,7 @@ static VOID NTAPI MiniportSendPackets(NDIS_HANDLE Context, PPNDIS_PACKET Packets
         int err;
 
         NdisQueryPacket(Packets[i], NULL, NULL, NULL, &length);
-        err = kpi_net_send(a->Kpi, length, CopyPacket, Packets[i]);
+        err = here ? kpi_net_send(a->Kpi, length, CopyPacket, Packets[i]) : -1;
         NDIS_SET_PACKET_STATUS(Packets[i], err ? NDIS_STATUS_FAILURE : NDIS_STATUS_SUCCESS);
         NOTE(Packets[i])->Next = NULL;
 
@@ -235,6 +257,7 @@ static VOID NTAPI MiniportSendPackets(NDIS_HANDLE Context, PPNDIS_PACKET Packets
         NdisReleaseSpinLock(&a->DoneLock);
     }
     host_dpc_queue(&a->DoneDpc);
+    if (here) Leave(a);
 }
 
 static VOID NTAPI MiniportReturnPacket(NDIS_HANDLE Context, PNDIS_PACKET Packet)
@@ -271,9 +294,11 @@ static NDIS_STATUS NTAPI MiniportQueryInformation(NDIS_HANDLE Context, NDIS_OID 
     ULONG64 v64;
     USHORT v16;
 
-    kpi_net_state(a->Kpi, &st);
-    from = &v;
     *Written = *Needed = 0;
+    if (!Enter(a)) return NDIS_STATUS_ADAPTER_NOT_READY;
+    kpi_net_state(a->Kpi, &st);
+    Leave(a);
+    from = &v;
 
     switch (Oid)
     {
@@ -331,9 +356,11 @@ static NDIS_STATUS NTAPI MiniportQueryInformation(NDIS_HANDLE Context, NDIS_OID 
 static void ApplyFilter(PADAPTER a)
 {
     int flags = 0;
+    if (!Enter(a)) return;
     if (a->Filter & NDIS_PACKET_TYPE_PROMISCUOUS) flags |= KPI_RX_PROMISC;
     if (a->Filter & NDIS_PACKET_TYPE_ALL_MULTICAST) flags |= KPI_RX_ALLMULTI;
     kpi_net_rx_mode(a->Kpi, flags, (const h_u8 (*)[6])a->Multicast, a->MulticastCount);
+    Leave(a);
 }
 
 static NDIS_STATUS NTAPI MiniportSetInformation(NDIS_HANDLE Context, NDIS_OID Oid, PVOID Buffer,
@@ -379,7 +406,10 @@ static NDIS_STATUS NTAPI MiniportSetInformation(NDIS_HANDLE Context, NDIS_OID Oi
 
 static BOOLEAN NTAPI MiniportCheckForHang(NDIS_HANDLE Context)
 {
-    kpi_net_check(((PADAPTER)Context)->Kpi);
+    PADAPTER a = Context;
+    if (!Enter(a)) return FALSE;
+    kpi_net_check(a->Kpi);
+    Leave(a);
     return FALSE;
 }
 
@@ -391,7 +421,7 @@ static NDIS_STATUS NTAPI MiniportReset(PBOOLEAN AddressingReset, NDIS_HANDLE Con
     return NDIS_STATUS_SUCCESS;
 }
 
-static void FreeAdapter(PADAPTER a)
+static void StopAdapter(PADAPTER a)
 {
 #ifdef GRAFT_KERNEL
     MessageIrqStop(&a->Message);
@@ -400,6 +430,11 @@ static void FreeAdapter(PADAPTER a)
     if (a->RxBufferPool) NdisFreeBufferPool(a->RxBufferPool);
     if (a->RxPacketPool) NdisFreePacketPool(a->RxPacketPool);
     NdisFreeSpinLock(&a->RxLock);
+}
+
+static void FreeAdapter(PADAPTER a)
+{
+    StopAdapter(a);
     NdisFreeSpinLock(&a->DoneLock);
     ExFreePoolWithTag(a, GLUE_TAG);
 }
@@ -414,10 +449,15 @@ static VOID NTAPI MiniportHalt(NDIS_HANDLE Context)
 #ifdef GRAFT_WIFI
     WifiDoorStop(a);
 #endif
+    a->Gone = TRUE;
+    MemoryBarrier();
+    while (a->Inside > 0) NdisMSleep(1000);
     kpi_net_stop(kpi);
     a->Kpi = NULL;
     kpi_remove(kpi);
-    FreeAdapter(a);
+    StopAdapter(a);
+    do a->NextGone = GoneAdapters;
+    while (InterlockedCompareExchangePointer((PVOID *)&GoneAdapters, a, a->NextGone) != a->NextGone);
 }
 
 /* Reads the card's own address registers and looks up how long each region is */
@@ -584,6 +624,14 @@ Fail:
 static VOID NTAPI Unload(PDRIVER_OBJECT DriverObject)
 {
     UNREFERENCED_PARAMETER(DriverObject);
+    host_dpc_flush();
+    while (GoneAdapters)
+    {
+        PADAPTER a = GoneAdapters;
+        GoneAdapters = a->NextGone;
+        NdisFreeSpinLock(&a->DoneLock);
+        ExFreePoolWithTag(a, GLUE_TAG);
+    }
     kpi_exit();
 #ifdef GRAFT_KERNEL
     host_threads_wait();
@@ -593,18 +641,23 @@ static VOID NTAPI Unload(PDRIVER_OBJECT DriverObject)
 
 #ifdef GRAFT_KERNEL
 /* A driver that has never met this card must not freeze the PC again at every start. With the registry value Careful
- * it starts once: 1 = go, then it's 2 = not again until somebody asks (tests/start-wifi.c), 0 or none = always. */
+ * it starts once: 1 = go, then it's 2 = not again until somebody asks (tests/start-wifi.c), 0 = always. Without the
+ * value a driver built with GRAFT_CAREFUL stays off: NT may put a driver in again from its .inf at any start. */
 static BOOLEAN MayStart(PUNICODE_STRING RegistryPath)
 {
     UNICODE_STRING Name = RTL_CONSTANT_STRING(L"Careful");
     OBJECT_ATTRIBUTES oa;
     ULONG_PTR Room[8];
     PKEY_VALUE_PARTIAL_INFORMATION v = (PVOID)Room;
+#ifdef GRAFT_CAREFUL
+    ULONG n, State = 2;
+#else
     ULONG n, State = 0;
+#endif
     HANDLE Key;
 
     InitializeObjectAttributes(&oa, RegistryPath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_READ | KEY_WRITE, &oa))) return TRUE;
+    if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_READ | KEY_WRITE, &oa))) return State != 2;
     if (NT_SUCCESS(ZwQueryValueKey(Key, &Name, KeyValuePartialInformation, v, sizeof(Room), &n)) && v->Type == REG_DWORD)
         State = *(PULONG)v->Data;
     if (State == 1)

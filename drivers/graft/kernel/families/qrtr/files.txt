@@ -1,0 +1,3 @@
+# Qualcomm's newer Wi-Fi chips (ath11k, ath12k) are a little computer with a mailbox of its own. Linux talks to it through
+# a kind of sockets (qrtr). socket.c here has just enough of them. Goes on "net wifi wifi-chips"
+without OWN/families/net/nosock.c

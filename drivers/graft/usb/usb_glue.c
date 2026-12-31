@@ -16,6 +16,9 @@
 #ifdef GRAFT_BLUETOOTH
 #include <graft/host_bt.h> /* the driver has a door for PawOS's Bluetooth service, a device of its own */
 #endif
+#ifdef GRAFT_USB_DOOR
+#include <graft/usb_door.h>
+#endif
 
 #define TAG 'bUxL'
 #define ENDPOINTS 32 /* 0-15 out, 16-31 in */
@@ -33,6 +36,7 @@ typedef struct _GADGET
     USB_BUS_INTERFACE_USBDI_V1 Calls;
     BOOLEAN HaveCalls, Gone;
     IO_REMOVE_LOCK Busy;
+    PVOID Door;                                 /* for programs, if this driver has one (usb_door.h) */
 } GADGET;
 
 typedef struct _SHOT /* one request under way */
@@ -222,7 +226,13 @@ BORDER int host_usb_submit(void *host, struct host_usb_transfer *t)
     Shot->Gadget = g;
     Shot->Transfer = t;
 
-    if (t->type == HOST_USB_CONTROL)
+    if (t->type == HOST_USB_CONTROL && t->setup[0] == 0x80 && t->setup[1] == USB_REQUEST_GET_DESCRIPTOR &&
+        (t->setup[3] == USB_DEVICE_DESCRIPTOR_TYPE || t->setup[3] == USB_CONFIGURATION_DESCRIPTOR_TYPE))
+    {
+        /* Asked this way, a piece of a gadget with several functions tells only about itself */
+        UsbBuildGetDescriptorRequest(&Shot->Urb, sizeof(struct _URB_CONTROL_DESCRIPTOR_REQUEST), t->setup[3], t->setup[2], 0, t->buffer, NULL, t->length, NULL);
+    }
+    else if (t->type == HOST_USB_CONTROL)
     {
         struct _URB_CONTROL_TRANSFER *c = &Shot->Urb.UrbControlTransfer;
         c->Hdr.Function = URB_FUNCTION_CONTROL_TRANSFER;
@@ -453,6 +463,9 @@ static int Speed(GADGET *g)
 static void LetGo(GADGET *g)
 {
     g->Gone = TRUE;
+#ifdef GRAFT_USB_DOOR
+    if (g->Door) UsbDoorShut(g->Door);
+#endif
     if (g->Dev) { void *Dev = g->Dev; g->Dev = NULL; kpi_usb_remove(Dev); }
     if (g->HaveCalls) { g->HaveCalls = FALSE; g->Calls.InterfaceDereference(g->Calls.BusContext); }
 }
@@ -481,6 +494,10 @@ static NTSTATUS NTAPI Pnp(PDEVICE_OBJECT Device, PIRP Irp)
                 e = kpi_usb_probe(g, Speed(g), &g->Dev);
                 Say("graft usb: %d, %d interfaces have a Linux driver\n", e, e ? 0 : kpi_usb_driven(g->Dev));
                 if (e) Status = STATUS_DEVICE_CONFIGURATION_ERROR;
+#ifdef GRAFT_USB_DOOR
+                if (!e) Status = UsbDoorOpen(g->Door, g->Dev);
+                if (!NT_SUCCESS(Status)) LetGo(g);
+#endif
             }
             Irp->IoStatus.Status = Status;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -495,6 +512,9 @@ static NTSTATUS NTAPI Pnp(PDEVICE_OBJECT Device, PIRP Irp)
         case IRP_MN_REMOVE_DEVICE:
             LetGo(g);
             IoReleaseRemoveLockAndWait(&g->Busy, Irp);
+#ifdef GRAFT_USB_DOOR
+            UsbDoorFree(g->Door);
+#endif
             Irp->IoStatus.Status = STATUS_SUCCESS;
             IoSkipCurrentIrpStackLocation(Irp);
             Status = IoCallDriver(g->Below, Irp);
@@ -533,6 +553,14 @@ static NTSTATUS NTAPI PassOn(PDEVICE_OBJECT Device, PIRP Irp)
     return IoCallDriver(g->Below, Irp);
 }
 
+#ifdef GRAFT_USB_DOOR
+static NTSTATUS NTAPI Door(PDEVICE_OBJECT Device, PIRP Irp)
+{
+    GADGET *g = Device->DeviceExtension;
+    return UsbDoorDispatch(g->Door, Irp);
+}
+#endif
+
 static NTSTATUS NTAPI AddDevice(PDRIVER_OBJECT Driver, PDEVICE_OBJECT Bus)
 {
     PDEVICE_OBJECT Device;
@@ -545,8 +573,20 @@ static NTSTATUS NTAPI AddDevice(PDRIVER_OBJECT Driver, PDEVICE_OBJECT Bus)
     g->Bus = Bus;
     KeInitializeSpinLock(&g->Lock);
     IoInitializeRemoveLock(&g->Busy, TAG, 0, 0);
+#ifdef GRAFT_USB_DOOR
+    Status = UsbDoorCreate(Bus, &g->Door);
+    if (!NT_SUCCESS(Status)) { IoDeleteDevice(Device); return Status; }
+    Device->Flags |= DO_DIRECT_IO;
+#endif
     g->Below = IoAttachDeviceToDeviceStack(Device, Bus);
-    if (!g->Below) { IoDeleteDevice(Device); return STATUS_NO_SUCH_DEVICE; }
+    if (!g->Below)
+    {
+#ifdef GRAFT_USB_DOOR
+        UsbDoorFree(g->Door);
+#endif
+        IoDeleteDevice(Device);
+        return STATUS_NO_SUCH_DEVICE;
+    }
     Device->Flags |= DO_POWER_PAGABLE;
     Device->Flags &= ~DO_DEVICE_INITIALIZING;
     return STATUS_SUCCESS;
@@ -652,6 +692,10 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
     }
     if (host_registry_text(Path, L"Options", Options, sizeof(Options))) kpi_options(Options);
     for (i = 0; i <= IRP_MJ_MAXIMUM_FUNCTION; i++) Driver->MajorFunction[i] = PassOn;
+#ifdef GRAFT_USB_DOOR
+    Driver->MajorFunction[IRP_MJ_CREATE] = Driver->MajorFunction[IRP_MJ_CLOSE] = Driver->MajorFunction[IRP_MJ_CLEANUP] = Door;
+    Driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = Door;
+#endif
     Driver->MajorFunction[IRP_MJ_PNP] = Pnp;
     Driver->MajorFunction[IRP_MJ_POWER] = Power;
     Driver->DriverExtension->AddDevice = AddDevice;

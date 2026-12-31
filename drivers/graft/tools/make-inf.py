@@ -12,9 +12,10 @@ text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
 numbers = dict(re.findall(r'#define\s+(\w+)\s+\(?(0x[0-9A-Fa-f]+)\b', text))
 number = lambda w: int(w if w.startswith('0x') else numbers[w], 16)
 cards = []
-for table in re.findall(r'struct pci_device_id \w+\[\] = \{(.*?)\n\};', text, re.S):
-    for vdevice, vendor, device in re.findall(r'PCI_(V?)DEVICE(?:_DATA)?\(\s*(\w+)\s*,\s*(\w+)', table):
+for table in re.findall(r'struct pci_device_id \w+\[\](?: \w+)? = \{(.*?)\n\};', text, re.S):
+    for vdevice, vendor, device in re.findall(r'\bPCI_(V?)DEVICE(?:_DATA)?\(\s*(\w+)\s*,\s*(\w+)', table):
         cards.append((number(('PCI_VENDOR_ID_' if vdevice else '') + vendor), number(device)))
+    for device in re.findall(r'IWL_PCI_DEVICE\((\w+)', table): cards.append((0x8086, number(device)))
     for vendor, device in re.findall(r'PCI_DEVICE_SUB\(\s*(\w+)\s*,\s*(\w+)', table): cards.append((number(vendor), number(device)))
 cards = sorted(set(cards))
 if not cards: sys.exit('no cards found')

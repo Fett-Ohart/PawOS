@@ -182,7 +182,12 @@ BORDER void kpi_irq_work(void *dev)
 }
 
 /* NT picks the kind of interrupt when it sets the card up, one for each card. So one it is. */
-int pci_alloc_irq_vectors(struct pci_dev *d, unsigned int min, unsigned int max, unsigned int flags) { return min > 1 ? -ENOSPC : !d->irq ? -ENODEV : 1; }
+int pci_alloc_irq_vectors(struct pci_dev *d, unsigned int min, unsigned int max, unsigned int flags) 
+{
+	if (min > 1) return -ENOSPC;
+	if (!d->irq) return -ENODEV;
+	return flags & (d->msi_enabled ? PCI_IRQ_MSI : PCI_IRQ_INTX) ? 1 : -ENOSPC; /* a driver sets the card up for the kind it is told */
+}
 int pci_alloc_irq_vectors_affinity(struct pci_dev *d, unsigned int min, unsigned int max, unsigned int flags, struct irq_affinity *a) { return pci_alloc_irq_vectors(d, min, max, flags); }
 const struct cpumask *pci_irq_get_affinity(struct pci_dev *d, int n) { return NULL; } /* any */
 int __irq_apply_affinity_hint(unsigned int irq, const struct cpumask *m, bool set) { return 0; } /* NT chooses the processor */
@@ -246,6 +251,33 @@ void irq_domain_remove(struct irq_domain *d)
 int generic_handle_domain_irq(struct irq_domain *d, irq_hw_number_t hw)
 {
 	struct line *l = domain_line(d, hw);
+	if (!l) return -EINVAL;
+	local_bh_disable();
+	line_run(l);
+	local_bh_enable();
+	return 0;
+}
+/* The same without a domain: a driver makes up a number and hands it to another driver */
+int __irq_alloc_descs(int irq, unsigned int from, unsigned int count, int node, struct module *owner, const struct irq_affinity_desc *a)
+{
+	int n = count == 1 ? atomic_inc_return(&next_made_up) : -EINVAL;
+	return n < 0 || line_get(n, true) ? n : -ENOMEM;
+}
+void irq_free_descs(unsigned int irq, unsigned int count)
+{
+	struct line *l = line_get(irq, false);
+	unsigned long f;
+	if (!l) return;
+	synchronize_irq(irq);
+	spin_lock_irqsave(&irq_lock, f);
+	list_del(&l->link);
+	spin_unlock_irqrestore(&irq_lock, f);
+	kfree(l);
+}
+int irq_set_chip_data(unsigned int irq, void *data) { return 0; }
+int generic_handle_irq_safe(unsigned int irq)
+{
+	struct line *l = line_get(irq, false);
 	if (!l) return -EINVAL;
 	local_bh_disable();
 	line_run(l);
