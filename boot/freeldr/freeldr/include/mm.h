@@ -143,6 +143,7 @@ PVOID    MmAllocateMemory(SIZE_T MemorySize);
 PVOID    MmAllocateMemoryWithType(SIZE_T MemorySize, TYPE_OF_MEMORY MemoryType);
 VOID    MmFreeMemory(PVOID MemoryPointer);
 PVOID    MmAllocateMemoryAtAddress(SIZE_T MemorySize, PVOID DesiredAddress, TYPE_OF_MEMORY MemoryType);
+PVOID MmAllocateUnmappedMemoryBelowAddress(ULONGLONG MemorySize, ULONGLONG Limit, TYPE_OF_MEMORY MemoryType);
 PVOID    MmAllocateHighestMemoryBelowAddress(SIZE_T MemorySize, PVOID DesiredAddress, TYPE_OF_MEMORY MemoryType);
 
 PFN_NUMBER MmGetHighestPhysicalPage(VOID);

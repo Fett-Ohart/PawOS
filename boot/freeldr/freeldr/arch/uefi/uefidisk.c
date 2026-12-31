@@ -1615,6 +1615,10 @@ UefiInitializeBootDevices(VOID)
 
     UefiSetupBlockDevices();
 
+    /* The image came over the network, this PC may have no drive at all */
+    if (UefiRamStart && gInitRamDiskBase)
+        return UefiStartFromRam(FrLdrBootPath, sizeof(FrLdrBootPath));
+
     if (PcBiosDiskCount == 0)
     {
         ERR("No block devices found\n");
@@ -1626,6 +1630,9 @@ UefiInitializeBootDevices(VOID)
         ERR("Failed to set boot path\n");
         return FALSE;
     }
+
+    if (UefiRamStart)
+        return UefiStartFromRam(FrLdrBootPath, sizeof(FrLdrBootPath));
 
     /* Handle CD-ROM boot device registration */
     ArcDriveIndex = PublicBootArcDisk;

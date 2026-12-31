@@ -20,6 +20,7 @@ EFI_HANDLE GlobalImageHandle;
 EFI_SYSTEM_TABLE *GlobalSystemTable;
 PVOID UefiServiceStack;
 PVOID BasicStack;
+BOOLEAN UefiRamStart = FALSE;
 
 void _changestack(VOID);
 
@@ -85,10 +86,13 @@ EfiEntry(
     /* EUART-DIAG (uncommitted): prove the detection outcome on the wire */
     EarlyUartPuts("[EFI] uefildr entry, early UART detected\n");
 #endif
-    /* If there is more than one system on this PC, ask which one to start */
-    UefiChooseSystem();
-
     CmdLine = UefiGetCommandLine(ImageHandle, SystemTable);
+
+    /* A start from memory leaves this PC's drives and start menu alone.
+     * Otherwise, if there is more than one system on it, ask which one to start. */
+    UefiRamStart = UefiRamStartRequested(CmdLine);
+    if (!UefiRamStart)
+        UefiChooseSystem();
 
     /* Load the default settings from the command-line */
     LoadSettings(CmdLine);

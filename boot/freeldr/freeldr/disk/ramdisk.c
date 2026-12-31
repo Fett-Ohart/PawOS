@@ -227,6 +227,11 @@ RamDiskRegisterArcDevice(VOID)
     if (!RamDiskBase || RamDiskFileSize < sizeof(MASTER_BOOT_RECORD))
         return;
 
+    /* A volume without a partition table starts with a jump, there is no disk to tell about.
+     * The kernel would look for it among the real disks and give up. */
+    if (*(PUCHAR)RamDiskBase == 0xEB || *(PUCHAR)RamDiskBase == 0xE9)
+        return;
+
     if (!RamDiskComputeMbrMetadata(RamDiskBase,
                                    RamDiskFileSize,
                                    &Signature,

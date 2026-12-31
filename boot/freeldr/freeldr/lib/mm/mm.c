@@ -212,6 +212,31 @@ PVOID MmAllocateHighestMemoryBelowAddress(SIZE_T MemorySize, PVOID DesiredAddres
     return MemPointer;
 }
 
+/*
+ * For something large that only the kernel's drivers will use, such as a RAM disk.
+ * It isn't counted in LoaderPagesSpanned, so the loader neither maps it for the
+ * kernel nor takes the scarce low memory for it. Returns NULL if there's no room.
+ * The caller can touch this memory only where the firmware maps all of it (UEFI).
+ */
+PVOID MmAllocateUnmappedMemoryBelowAddress(ULONGLONG MemorySize, ULONGLONG Limit, TYPE_OF_MEMORY MemoryType)
+{
+    PFN_NUMBER PagesNeeded = (PFN_NUMBER)((MemorySize + MM_PAGE_SIZE - 1) / MM_PAGE_SIZE);
+    PFN_NUMBER LastPage = (PFN_NUMBER)min(Limit / MM_PAGE_SIZE, TotalPagesInLookupTable);
+    PFN_NUMBER FirstPage;
+
+    if (PagesNeeded == 0 || FreePagesInLookupTable < PagesNeeded)
+        return NULL;
+
+    FirstPage = MmFindAvailablePagesBeforePage(PageLookupTableAddress, TotalPagesInLookupTable, PagesNeeded, LastPage);
+    if (FirstPage == 0)
+        return NULL;
+
+    MmAllocatePagesInLookupTable(PageLookupTableAddress, FirstPage, PagesNeeded, MemoryType);
+    FreePagesInLookupTable -= PagesNeeded;
+
+    return (PVOID)((ULONG_PTR)FirstPage * MM_PAGE_SIZE);
+}
+
 VOID MmFreeMemory(PVOID MemoryPointer)
 {
 }

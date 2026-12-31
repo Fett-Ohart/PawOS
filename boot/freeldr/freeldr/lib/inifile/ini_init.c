@@ -22,6 +22,11 @@
 #include <debug.h>
 DBG_DEFAULT_CHANNEL(INIFILE);
 
+#ifdef UEFIBOOT
+extern BOOLEAN UefiRamStart;
+BOOLEAN UefiParseRamIni(VOID);
+#endif
+
 BOOLEAN IniFileInitialize(VOID)
 {
     FILEINFORMATION FileInformation;
@@ -32,6 +37,12 @@ BOOLEAN IniFileInitialize(VOID)
     BOOLEAN Success;
 
     TRACE("IniFileInitialize()\n");
+
+#ifdef UEFIBOOT
+    /* A start from an image in memory brings its own settings */
+    if (UefiRamStart)
+        return UefiParseRamIni();
+#endif
 
     /* Try to open freeldr.ini */
     Status = FsOpenFile("freeldr.ini", FrLdrBootPath, OpenReadOnly, &FileId);

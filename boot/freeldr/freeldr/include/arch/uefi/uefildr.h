@@ -38,3 +38,8 @@ typedef struct _REACTOS_INTERNAL_BGCONTEXT
 
 VOID __cdecl BootMain(IN PCCH CmdLine);
 VOID UefiChooseSystem(VOID);
+
+extern BOOLEAN UefiRamStart;
+BOOLEAN UefiParseRamIni(VOID);
+BOOLEAN UefiRamStartRequested(_In_ PCSTR CmdLine);
+BOOLEAN UefiStartFromRam(_Inout_updates_bytes_(PathSize) PSTR BootPath, _In_ SIZE_T PathSize);
