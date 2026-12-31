@@ -3122,7 +3122,32 @@ LRESULT CDefView::OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL 
         ListExBits |= SHELL_GetIconUnderlineFlags();
     }
     m_ListView.SetExtendedListViewStyle(ListExBits, ListExMask);
+
+    /* The room for each icon follows the size of the letters. Keep the icons in the
+     * same places of the new grid, or the names would run into the icons below them. */
+    DWORD dwOld = (DWORD)m_ListView.SendMessage(LVM_GETITEMSPACING, FALSE, 0);
     m_ListView.SendMessage(uMsg, wParam, lParam);
+    DWORD dwNew = (DWORD)m_ListView.SendMessage(LVM_GETITEMSPACING, FALSE, 0);
+    if (dwOld != dwNew && LOWORD(dwOld) && HIWORD(dwOld) &&
+        (m_ListView.GetStyle() & LVS_TYPEMASK) == LVS_ICON)
+    {
+        BOOL bFits = !(m_ListView.GetStyle() & LVS_AUTOARRANGE);
+        RECT rcView;
+        m_ListView.GetClientRect(&rcView);
+        for (INT i = 0, cItems = m_ListView.GetItemCount(); i < cItems && bFits; ++i)
+        {
+            POINT pt;
+            if (!m_ListView.SendMessage(LVM_GETITEMPOSITION, i, (LPARAM)&pt))
+                continue;
+            pt.x = MulDiv(pt.x, LOWORD(dwNew), LOWORD(dwOld));
+            pt.y = MulDiv(pt.y, HIWORD(dwNew), HIWORD(dwOld));
+            if (m_FolderSettings.fFlags & FWF_DESKTOP)
+                bFits = pt.x + LOWORD(dwNew) <= rcView.right && pt.y + HIWORD(dwNew) <= rcView.bottom;
+            m_ListView.SendMessage(LVM_SETITEMPOSITION32, i, (LPARAM)&pt);
+        }
+        if (!bFits)
+            m_ListView.SendMessage(LVM_ARRANGE, LVA_DEFAULT, 0);
+    }
     return S_OK;
 }
 

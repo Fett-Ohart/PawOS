@@ -1995,6 +1995,13 @@ static struct ThemeInfo
 } Themes[] = {
     { MAKEINTRESOURCE(IDB_MOONGLASS), IDS_MOONGLASS, L"themes\\moonglass\\moonglass.msstyles" },
     { MAKEINTRESOURCE(IDB_MIDNIGHTRUNE), IDS_MIDNIGHTRUNE, L"themes\\midnightrune\\midnightrune.msstyles" },
+    { MAKEINTRESOURCE(IDB_SUNNYHILLS), IDS_SUNNYHILLS, L"themes\\sunnyhills\\sunnyhills.msstyles" },
+    { MAKEINTRESOURCE(IDB_DEEPBLUE), IDS_DEEPBLUE, L"themes\\deepblue\\deepblue.msstyles" },
+    { MAKEINTRESOURCE(IDB_CLOCKWORKCABIN), IDS_CLOCKWORKCABIN, L"themes\\clockworkcabin\\clockworkcabin.msstyles" },
+    { MAKEINTRESOURCE(IDB_CASSETTESUNSET), IDS_CASSETTESUNSET, L"themes\\cassettesunset\\cassettesunset.msstyles" },
+    { MAKEINTRESOURCE(IDB_RAINYWINDOW), IDS_RAINYWINDOW, L"themes\\rainywindow\\rainywindow.msstyles" },
+    { MAKEINTRESOURCE(IDB_COPPERCOAT), IDS_COPPERCOAT, L"themes\\coppercoat\\coppercoat.msstyles" },
+    { MAKEINTRESOURCE(IDB_FRESHTRACKS), IDS_FRESHTRACKS, L"themes\\freshtracks\\freshtracks.msstyles" },
     { MAKEINTRESOURCE(IDB_CLASSIC), IDS_CLASSIC, NULL },
     { MAKEINTRESOURCE(IDB_LAUTUS), IDS_LAUTUS, L"themes\\lautus\\lautus.msstyles" },
     { MAKEINTRESOURCE(IDB_LUNAR), IDS_LUNAR, L"themes\\lunar\\lunar.msstyles" },
