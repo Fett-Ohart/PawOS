@@ -50,6 +50,16 @@ NTSTATUS registry_load_volume_options(device_extension* Vcb) {
     options->compress_force = mount_compress_force;
     options->compress_type = mount_compress_type > BTRFS_COMPRESS_ZSTD ? 0 : mount_compress_type;
     options->readonly = mount_readonly;
+#ifdef __REACTOS__
+    /* Leave the volumes of other systems as they are: no new files, no tidying up, and no throwing
+     * away of the log of a system that lost power. The Readonly value of a volume overrules this. */
+    if (*get_made_mark(&Vcb->superblock) != PAWOS_MADE_MAGIC) {
+        if (is_starting_up()) // we live on it: it is from before there was a mark
+            *get_made_mark(&Vcb->superblock) = PAWOS_MADE_MAGIC;
+        else
+            options->readonly = true;
+    }
+#endif
     options->zlib_level = mount_zlib_level;
     options->zstd_level = mount_zstd_level;
     options->flush_interval = mount_flush_interval;

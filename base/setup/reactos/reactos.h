@@ -162,6 +162,15 @@ typedef struct _SETUPDATA
     PGENERIC_LIST NtOsInstallsList;
 
 
+    /* "Install next to the other system", see besidepage.c */
+    enum
+    {
+        BesideNotChosen,
+        BesideChosen,   /* The drive page makes the partition in BesideSpace */
+        BesideDone      /* It has been made */
+    } BesideState;
+    PPARTENTRY BesideSpace;
+
     /* Settings */
     LONG DestPartSize; // if partition doesn't exist, size of partition
 
@@ -216,6 +225,17 @@ ConvertNtPathToWin32Path(
     OUT PWSTR pwszPath,
     IN DWORD cchPathMax,
     IN PCWSTR pwszNTPath);
+
+
+/* besidepage.c */
+
+INT_PTR
+CALLBACK
+BesideDlgProc(
+    _In_ HWND hwndDlg,
+    _In_ UINT uMsg,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam);
 
 
 /* drivepage.c */

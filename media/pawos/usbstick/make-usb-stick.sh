@@ -1,16 +1,20 @@
 #!/bin/bash
 # Makes a picture of a USB stick that starts PawOS on a PC with UEFI.
-#   make-usb-stick.sh BUILD-FOLDER OUTPUT.img
+#   make-usb-stick.sh BUILD-FOLDER OUTPUT.img             starts PawOS from the stick, and can install it
+#   make-usb-stick.sh --try-only BUILD-FOLDER OUTPUT.img  only starts it: no driver for the PC's own drives
 # Needs a finished "ninja bootcd", and mtools, dosfstools and sfdisk.
 set -euo pipefail
+LIST=bootcd DROP=/dev/null EXTRA=()
+[ "$1" = --try-only ] && { shift; TRY=1; LIST=livecd; }
 B=$(realpath "$1"); OUT=$(realpath -m "$2"); HERE=$(dirname "$(realpath "$0")"); SRC=$(realpath "$HERE/../../..")
+[ "${TRY:-}" ] && { DROP=$HERE/internal-drives.txt; EXTRA=("$HERE/try-only.inf"); }
 W=$(mktemp -d -p "$(dirname "$OUT")"); trap 'rm -rf "$W"' EXIT
 
 mkdir "$W/hives"
 "$B/host-tools/bin/mkhive" -h:SYSTEM,SOFTWARE,DEFAULT,SAM,SECURITY -d:"$W/hives" "$B/boot/bootdata/registry.inf" \
-    "$SRC/boot/bootdata/"{livecd,caroots,hiveinst}.inf "$HERE/usbstick.inf"
+    "$SRC/boot/bootdata/"{livecd,caroots,hiveinst}.inf "$HERE/usbstick.inf" "${EXTRA[@]}"
 
-python3 - "$B/boot/livecd.Debug.lst" "$HERE/internal-drives.txt" "$W" <<'P'
+python3 - "$B/boot/$LIST.Debug.lst" "$DROP" "$W" <<'P'
 import os, sys
 lst, drop, w = sys.argv[1:]
 drop = {l.strip().lower() for l in open(drop) if l.strip()}
@@ -25,7 +29,7 @@ def folder(path):                       # FAT doesn't tell Reactos from reactos
 gone = []
 for line in open(lst):
     dst, eq, src = line.rstrip('\n').partition('=')
-    if not eq: continue
+    if not eq or dst.lower().startswith('efi/') or dst.lower() == '/autorun.inf': continue
     dst = dst.strip('/')
     if os.path.isdir(src): folder(dst); continue
     up, _, name = dst.rpartition('/')
@@ -35,7 +39,7 @@ for line in open(lst):
     elif up.lower() == 'reactos/system32/config' and os.path.exists(w + '/hives/' + name):
         src = w + '/hives/' + name
     to = folder(up) + '/' + name
-    if up.lower() == 'reactos/inf' and name.lower() in ('scsi.inf', 'hdc.inf'):
+    if up.lower() == 'reactos/inf' and drop and name.lower() in ('scsi.inf', 'hdc.inf'):
         # Setup wants these lists of drive controllers. Give it empty ones.
         raw = open(src, 'rb').read(); enc = 'utf-16' if raw[:2] == b'\xff\xfe' else 'latin-1'
         out, skip = [], False
@@ -49,8 +53,8 @@ for line in open(lst):
 print('Left off the stick:', ' '.join(sorted(gone)))
 P
 mkdir -p "$W/files/EFI/BOOT"
-ln -s "$B/boot/freeldr/freeldr/uefildr.efi" "$W/files/EFI/BOOT/BOOTX64.EFI"
-cp "$HERE/freeldr.ini" "$W/files/freeldr.ini"
+ln -sf "$B/boot/freeldr/freeldr/uefildr.efi" "$W/files/EFI/BOOT/BOOTX64.EFI"
+cp --remove-destination "$HERE/freeldr.ini" "$W/files/freeldr.ini"
 
 MB=$(( $(du -smL "$W/files" | cut -f1) * 5 / 4 + 400 ))
 rm -f "$OUT"; truncate -s $((MB + 1))M "$OUT"

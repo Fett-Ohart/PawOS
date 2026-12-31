@@ -13,6 +13,7 @@
 #include "usbrndis.h"
 
 /* Enable debug output for troubleshooting */
+#define NDEBUG
 #include <debug.h>
 
 static
@@ -892,7 +893,6 @@ RndisSendNetBufferListsInternal(
     NTSTATUS Status;
     BOOLEAN DispatchLevel;
     BOOLEAN FirstPacketSent = FALSE;
-    BOOLEAN TxSyncComplete = FALSE;
 
     DPRINT("USBRNDIS: RndisSendNetBufferLists called\n");
 
@@ -963,7 +963,6 @@ RndisSendNetBufferListsInternal(
      */
     {
         BOOLEAN ShouldQueue = FALSE;
-        BOOLEAN KickTx = FALSE;
 
         NdisAcquireSpinLock(&Adapter->TxLock);
         if ((!TxAlreadyOwned && Adapter->TxHot.TxBusy) || Adapter->TxHot.TxNcmPartialNbl != NULL ||
@@ -977,10 +976,6 @@ RndisSendNetBufferListsInternal(
                 Adapter->TxHot.PendingTxNblCount = 0;
                 Adapter->TxHot.PendingTxDatagramCount = 0;
             }
-            if (!Adapter->TxHot.TxBusy && Adapter->TxHot.TxNcmPartialNbl == NULL)
-            {
-                KickTx = TRUE;
-            }
         }
         NdisReleaseSpinLock(&Adapter->TxLock);
 
@@ -989,11 +984,9 @@ RndisSendNetBufferListsInternal(
             /* Push all NBLs to lock-free queue */
             RndisTxQueuePushChain(Adapter, NetBufferList);
 
-            /* Kick TX processing via owner-drain */
-            if (KickTx)
-            {
-                RndisTxKick(Adapter);
-            }
+            /* Always kick: the running transfer may have finished before
+             * the push, and then nobody else would send these */
+            RndisTxKick(Adapter);
             return;
         }
     }
@@ -1489,7 +1482,6 @@ FailCurrentNbl:
                 Adapter->TxBytes += DataLength;
             }
             FirstPacketSent = TRUE;
-            TxSyncComplete = FALSE;
         }
         else if (NT_SUCCESS(Status))
         {
@@ -1508,7 +1500,6 @@ FailCurrentNbl:
                 Adapter->TxBytes += DataLength;
             }
             FirstPacketSent = TRUE;
-            TxSyncComplete = TRUE;
         }
         else
         {
@@ -1567,22 +1558,12 @@ FailCurrentNbl:
         }
     }
 
-    /* If the last send completed synchronously, kick queued sends */
-    if (TxSyncComplete && !Adapter->Halting)
+    /* Our transfer may already be finished, and its completion routine may
+     * have run before we queued the rest. The kick does nothing while a
+     * transfer is running, or when a kick further up called us. */
+    if (!RndisTxQueueIsEmpty(Adapter))
     {
-        BOOLEAN ShouldKick = FALSE;
-
-        NdisAcquireSpinLock(&Adapter->TxLock);
-        if (!RndisTxQueueIsEmpty(Adapter) && Adapter->TxHot.TxNcmPartialNbl == NULL)
-        {
-            ShouldKick = TRUE;
-        }
-        NdisReleaseSpinLock(&Adapter->TxLock);
-
-        if (ShouldKick)
-        {
-            RndisTxKick(Adapter);
-        }
+        RndisTxKick(Adapter);
     }
 
     /* Complete failed NBLs */

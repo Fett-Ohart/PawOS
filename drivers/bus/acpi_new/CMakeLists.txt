@@ -53,6 +53,7 @@ list(APPEND SOURCE
      sys/glue.c
      sys/guid.c
      sys/hal.c
+     sys/i2cinfo.c
      sys/interfaces.c
      sys/ioctl.c
      sys/irqarb.c
