@@ -224,3 +224,32 @@ ssize_t simple_read_from_buffer(void __user *to, size_t count, loff_t *at, const
 	*at += count;
 	return count;
 }
+
+/* Counting bits. Linux calls these from inside a line of assembler and tells the compiler that only the result changes.
+ * So they must put back every register they use. lib/hweight.c doesn't, on Linux a PC never uses that one. */
+#define TIDY __attribute__((no_caller_saved_registers, used, optimize("no-tree-vectorize")))
+TIDY unsigned int __sw_hweight32(unsigned int w)
+{
+	w -= (w >> 1) & 0x55555555;
+	w = (w & 0x33333333) + ((w >> 2) & 0x33333333);
+	w = (w + (w >> 4)) & 0x0f0f0f0f;
+	return (w * 0x01010101) >> 24;
+}
+TIDY unsigned long __sw_hweight64(__u64 w)
+{
+	w -= (w >> 1) & 0x5555555555555555ull;
+	w = (w & 0x3333333333333333ull) + ((w >> 2) & 0x3333333333333333ull);
+	w = (w + (w >> 4)) & 0x0f0f0f0f0f0f0f0full;
+	return (w * 0x0101010101010101ull) >> 56;
+}
+
+/* A text from a program, at most n bytes with its end */
+long strncpy_from_user(char *to, const char __user *from, long n)
+{
+	long i;
+	for (i = 0; i < n; i++) {
+		if (copy_from_user(to + i, from + i, 1)) return -EFAULT;
+		if (!to[i]) return i;
+	}
+	return n;
+}

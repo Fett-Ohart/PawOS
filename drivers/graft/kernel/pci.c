@@ -49,6 +49,20 @@ u8 pci_find_capability(struct pci_dev *d, int cap)
 	}
 	return 0;
 }
+u8 pci_find_next_capability(struct pci_dev *d, u8 at, int cap)
+{
+	int left = 48; /* a broken list may go in circles */
+	u8 id;
+	while (left--) {
+		pci_read_config_byte(d, at + PCI_CAP_LIST_NEXT, &at);
+		at &= ~3;
+		if (at < 0x40) break;
+		pci_read_config_byte(d, at, &id);
+		if (id == 0xff) break;
+		if (id == cap) return at;
+	}
+	return 0;
+}
 /* Beyond the first 256 bytes. An NT without memory-mapped settings can't reach them: then there simply are none. */
 u16 pci_find_ext_capability(struct pci_dev *d, int cap)
 {
@@ -120,6 +134,9 @@ struct pci_dev *graft_pci_new(struct pci_bus *b, unsigned int devfn)
 	c->p.dev.bus = &pci_bus_type;
 	c->p.dev.release = card_release;
 	c->p.dev.dma_mask = &c->p.dma_mask;
+	c->p.dev.dma_parms = &c->p.dma_parms;
+	c->p.dma_parms.max_segment_size = SZ_64K;
+	c->p.dma_parms.segment_boundary_mask = U32_MAX;
 	dev_set_name(&c->p.dev, "0000:%02x:%02x.%d", b->number, PCI_SLOT(devfn), PCI_FUNC(devfn));
 	return &c->p;
 }
@@ -208,6 +225,12 @@ static struct pci_dev *next_card(struct pci_dev *from, unsigned int class, unsig
 	pci_dev_put(from);
 	return found;
 }
+struct pci_dev *pci_get_device(unsigned int vendor, unsigned int device, struct pci_dev *from)
+{
+	do from = next_card(from, 0, 0);
+	while (from && ((vendor != PCI_ANY_ID && from->vendor != vendor) || (device != PCI_ANY_ID && from->device != device)));
+	return from;
+}
 struct pci_dev *pci_get_class(unsigned int class, struct pci_dev *from) { return next_card(from, class, 0xffffff); }
 struct pci_dev *pci_get_base_class(unsigned int class, struct pci_dev *from) { return next_card(from, class << 16, 0xff0000); }
 bool pci_device_is_present(struct pci_dev *d) { u16 v; pci_read_config_word(d, PCI_VENDOR_ID, &v); return v != 0xffff && v; }
@@ -218,6 +241,14 @@ int pci_rebar_bytes_to_size(u64 bytes) { return max(ilog2(roundup_pow_of_two(max
 int pci_rebar_get_max_size(struct pci_dev *d, int bar) { return -ENOTSUPP; }
 int pci_resize_resource(struct pci_dev *d, int bar, int size, int exclude) { return -ENOTSUPP; }
 int pci_wake_from_d3(struct pci_dev *d, bool on) { return 0; } /* NT decides who may wake the computer */
+
+void __iomem *pci_iomap_range(struct pci_dev *d, int bar, unsigned long from, unsigned long most)
+{
+	resource_size_t n = pci_resource_len(d, bar);
+	if (n <= from || !(pci_resource_flags(d, bar) & IORESOURCE_MEM)) return NULL;
+	n -= from;
+	return ioremap(pci_resource_start(d, bar) + from, most && n > most ? most : n);
+}
 
 /* ---- Switches ---- */
 

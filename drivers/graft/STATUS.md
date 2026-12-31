@@ -53,7 +53,8 @@ but no test has forced it to run.
 | Kernel threads, `kthread_stop`, `kthread_worker` | enough | read | |
 | RCU, SRCU | real | seen | Simple and slow. All SRCU users share one waiting room |
 | `kmalloc`, caches | real | seen | Cut from real pages, so a card can be told where they are. Freeing twice stops the system on purpose |
-| `vmalloc` | enough | seen | NT's nonpaged pool. `vmalloc_to_page` doesn't work on it |
+| `vmalloc` | real | seen | Single pages seen through a window, like on Linux. `vmalloc_to_page` works |
+| Buses that Linux code brings itself (`bus_register`, `driver_register`) | real | seen | For virtio, whose card holds a device that a second driver takes |
 | `alloc_pages`, `struct page` | real | seen | 2 MB blocks from NT, given out in pieces, handed back when the driver leaves. No piece above 2 MB |
 | `ioremap`, write-combining | real | seen | |
 | `vmap` | real | read | |
@@ -164,6 +165,27 @@ been read. AMD's driver without a card has no door, so its own questions haven't
 Found on the way: buses had no `sysdata`, so `pci_domain_nr` crashed. AMD's driver asks that too. And `_SEH2_TRY` only catches anything when
 `${PSEH_LIB}` is linked to the very target that compiles it. Without it there is no warning, the catch is just missing.
 
+## 3D (December 31, 2026)
+
+`lxvirtio`, Linux's own virtio-gpu driver (18 files, unchanged), with QEMU 8.2's `virtio-gpu-gl-pci`. It hands 3D work to the computer QEMU runs on. There,
+in our container, Mesa draws it with the processor, so the speed says nothing about a real card.
+
+- [`tests/draw.c`](tests/draw.c) turns a cube through the door: memory for points, picture and depth, two shaders, 3 calls and a wait for each picture. The background is
+  the colour we asked for, the cube has the right size, and the same scene gives the same picture bit for bit.
+- 1 processor: 301 pictures, about 100 a second. 4 processors: three programs at once, 1,501 pictures each, 139 a second in the one we watched; 262 when alone.
+- `tests/door.c` on it: 37,560 right, 0 wrong on 4 processors. Four starts and stops, drawing again afterwards.
+- Everything older again: `lxedu` 46 right, `lxamdgpu` 3 starts, `lxvgem`, `lxbochs` with 19 sizes, on 1 and 4 processors.
+
+What it brought to light, both would have hit AMD's driver:
+
+- **Counting bits** (`hweight32`): Linux calls it from inside assembler and trusts it to leave every other register alone. The C version we used
+  didn't, so now and then a neighbouring value was lost.
+- Cards had no `dma_parms`, so drivers couldn't say how big a piece they take.
+
+Not tried: Mesa, blobs (memory of the host seen by a program), sharing between programs. QEMU 8.2 has no Vulkan (venus) for this card.
+How to start QEMU for it: `-vga none -device virtio-gpu-gl-pci -device VGA -display sdl,gl=on`, in that order, or QEMU stops with "Couldn't find current GLX
+or EGL context". Changing the CD a second time crashed `cdfs.sys` (80000016).
+
 ## Open questions
 
 - Switching a network card off while the system runs (`DIF_PROPERTYCHANGE`) is refused. ReactOS's own `e1000` card
@@ -176,6 +198,6 @@ says: [amd-count.md](amd-count.md).
 
 1. What else the first real chip needs: [first-card.md](first-card.md).
 2. **Move the network driver** onto the newer translator, so that one is enough.
-3. **Mesa on the door**, tried with `virtio-gpu`: the first real 3D library that uses it.
+3. **Mesa on the door**, with `lxvirtio`: the first real 3D library that uses it.
 4. **AMD's screen glue**: today `lxamdgpu` only has the plain frame, NT couldn't draw on it.
 5. A real chip, when Fett decides it's time.

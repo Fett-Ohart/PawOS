@@ -97,7 +97,6 @@ lib/ctype.c
 lib/devres.c
 lib/find_bit.c
 lib/hexdump.c
-lib/hweight.c
 lib/idr.c
 lib/interval_tree.c
 lib/iomap.c

@@ -117,7 +117,8 @@ list(APPEND GRAFT_KERNEL_FLAGS
     -include ${GRAFT_LINUX}/include/linux/compiler_types.h
     -include ${GRAFT_DIR}/include/graft/hidden.h
     -D__KERNEL__)
-set(GRAFT_KERNEL_OWN sched mm device pci irq extras misc waiting drm door missing)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GRAFT_DIR}/kernel/files.txt)
+set(GRAFT_KERNEL_OWN sched mm device bus pci irq extras misc waiting drm door missing)
 
 # graft_kernel_object(<name> <sources>...) builds <name>_linux.obj from these, Linux's core and kernel/, sets <name>_OBJ
 function(graft_kernel_object _name)
@@ -189,4 +190,5 @@ add_subdirectory(e100)
 add_subdirectory(bochs)
 add_subdirectory(edu)
 add_subdirectory(vgem)
+add_subdirectory(virtio)
 add_subdirectory(amdgpu)

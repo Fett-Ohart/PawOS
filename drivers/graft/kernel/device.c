@@ -50,8 +50,18 @@ int dev_set_name(struct device *d, const char *fmt, ...)
 }
 struct device *get_device(struct device *d) { if (d) kobject_get(&d->kobj); return d; }
 void put_device(struct device *d) { if (d) kobject_put(&d->kobj); }
-int device_add(struct device *d) { get_device(d); if (d->parent) get_device(d->parent); return 0; }
-void device_del(struct device *d) { struct device *p = d->parent; put_device(d); put_device(p); }
+int graft_bus_add(struct device *d); /* bus.c */
+void graft_bus_del(struct device *d);
+int device_add(struct device *d)
+{
+	int err;
+	get_device(d);
+	if (d->parent) get_device(d->parent);
+	err = graft_bus_add(d);
+	if (err) { put_device(d->parent); put_device(d); }
+	return err;
+}
+void device_del(struct device *d) { struct device *p = d->parent; graft_bus_del(d); put_device(d); put_device(p); }
 int device_register(struct device *d) { device_initialize(d); return device_add(d); }
 void device_unregister(struct device *d) { device_del(d); put_device(d); }
 const char *dev_driver_string(const struct device *d) { return d->driver ? d->driver->name : d->bus ? d->bus->name : d->class ? d->class->name : ""; }
@@ -200,6 +210,8 @@ int pcim_enable_device(struct pci_dev *p) { return 0; }
 int pci_enable_device(struct pci_dev *p) { return 0; }
 void pci_disable_device(struct pci_dev *p) { }
 int pci_request_region(struct pci_dev *p, int bar, const char *name) { return 0; }
+int pci_request_selected_regions(struct pci_dev *p, int bars, const char *name) { return 0; }
+void pci_release_selected_regions(struct pci_dev *p, int bars) { }
 void pci_release_regions(struct pci_dev *p) { }
 struct resource *__request_region(struct resource *r, resource_size_t s, resource_size_t n, const char *name, int f) { return r; }
 void __release_region(struct resource *r, resource_size_t s, resource_size_t n) { }

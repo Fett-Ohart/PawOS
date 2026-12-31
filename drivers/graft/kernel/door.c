@@ -152,6 +152,14 @@ vm_fault_t vmf_insert_pfn_prot(struct vm_area_struct *vma, unsigned long addr, u
 	return VM_FAULT_NOPAGE;
 }
 vm_fault_t vmf_insert_pfn(struct vm_area_struct *vma, unsigned long addr, unsigned long pfn) { return vmf_insert_pfn_prot(vma, addr, pfn, vma->vm_page_prot); }
+/* Some drivers hand over everything at once in mmap */
+int remap_pfn_range(struct vm_area_struct *vma, unsigned long addr, unsigned long pfn, unsigned long size, pgprot_t prot)
+{
+	unsigned long at;
+	for (at = 0; at < size; at += PAGE_SIZE)
+		if (vmf_insert_pfn_prot(vma, addr + at, pfn + (at >> PAGE_SHIFT), prot) != VM_FAULT_NOPAGE) return -EINVAL;
+	return 0;
+}
 int __vma_start_write(struct vm_area_struct *vma, int state) { return 0; }
 
 /* Asks the driver for the pages from the first missing one on, as if the program had touched them */
@@ -189,7 +197,10 @@ static void view_free(struct view *v)
 static int view_fill(struct view *v)
 {
 	int err, tries, i;
-	if (!v->vma.vm_ops || !v->vma.vm_ops->fault) return -ENODEV;
+	if (!v->vma.vm_ops || !v->vma.vm_ops->fault) {
+		for (i = 0; i < v->map.count; i++) if (v->map.pfns[i] == NO_PAGE) return -ENODEV;
+		return 0;
+	}
 	/* Every driver whose memory can move uses Linux's memory manager TTM, and says so here. Looking at the first page brings
 	 * it to a place where a program can see it, then it is held there. Somebody may move it away in between: look again. */
 	for (tries = 0; tries < 5; tries++) {

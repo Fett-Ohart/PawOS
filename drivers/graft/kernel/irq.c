@@ -164,6 +164,9 @@ BORDER void kpi_irq_work(void *dev)
 
 /* NT picks the kind of interrupt when it sets the card up, one for each card. So one it is. */
 int pci_alloc_irq_vectors(struct pci_dev *d, unsigned int min, unsigned int max, unsigned int flags) { return min > 1 ? -ENOSPC : !d->irq ? -ENODEV : 1; }
+int pci_alloc_irq_vectors_affinity(struct pci_dev *d, unsigned int min, unsigned int max, unsigned int flags, struct irq_affinity *a) { return pci_alloc_irq_vectors(d, min, max, flags); }
+const struct cpumask *pci_irq_get_affinity(struct pci_dev *d, int n) { return NULL; } /* any */
+int __irq_apply_affinity_hint(unsigned int irq, const struct cpumask *m, bool set) { return 0; } /* NT chooses the processor */
 void pci_free_irq_vectors(struct pci_dev *d) { }
 int pci_irq_vector(struct pci_dev *d, unsigned int n) { return n ? -EINVAL : d->irq; }
 void pci_restore_msi_state(struct pci_dev *d) { }

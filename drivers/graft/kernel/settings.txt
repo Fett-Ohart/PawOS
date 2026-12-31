@@ -33,6 +33,11 @@ CONFIG_DRM_AMD_DC_FP=y
 CONFIG_I2C=y
 CONFIG_HWMON=y
 CONFIG_FW_LOADER=y
+CONFIG_VIRTIO_MENU=y
+CONFIG_VIRTIO_PCI=y
+CONFIG_VIRTIO_PCI_LEGACY=n
+CONFIG_DRM_VIRTIO_GPU=y
+CONFIG_DRM_VIRTIO_GPU_KMS=y
 
 # Switched off afterwards: jobs our translator does itself, or that need Linux's own boot code
 without CONFIG_ARCH_USE_QUEUED_RWLOCKS

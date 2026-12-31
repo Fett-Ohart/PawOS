@@ -215,9 +215,6 @@ void *krealloc_node_align_noprof(const void *p, size_t n, unsigned long align, g
 	if (q && !ZERO_OR_NULL_PTR(p)) { memcpy(q, p, min(n, ksize(p))); kfree(p); }
 	return q;
 }
-void *__kvmalloc_node_noprof(size_t n, unsigned long align, gfp_t f, int node) { return n > PAGE_SIZE * 8 ? get(n, max(align, 8UL)) : km(n, max(align, 8UL), f); }
-void *kvrealloc_node_align_noprof(const void *p, size_t n, unsigned long align, gfp_t f, int node) { return krealloc_node_align_noprof(p, n, align, f, node); }
-void kvfree(const void *p) { kfree(p); }
 
 struct kmem_cache *__kmem_cache_create_args(const char *name, unsigned int size, struct kmem_cache_args *a, slab_flags_t f)
 {
@@ -241,17 +238,6 @@ unsigned int kmem_cache_size(struct kmem_cache *s) { return s->size; }
 void kmem_cache_destroy(struct kmem_cache *s) { if (s) put(s); }
 
 kmem_buckets *kmem_buckets_create(const char *name, slab_flags_t f, unsigned int o, unsigned int u, void (*ctor)(void *)) { return NULL; } /* all share one pool */
-
-/* "Virtual" allocations are the same thing here, only page aligned. NT's pool has no size worry at our scale. */
-void *vmalloc_noprof(unsigned long n) { return get(PAGE_ALIGN(n), PAGE_SIZE); }
-void *vzalloc_noprof(unsigned long n) { return vmalloc_noprof(n); }
-void *__vmalloc_noprof(unsigned long n, gfp_t f) { return vmalloc_noprof(n); }
-void *__vmalloc_node_range_noprof(unsigned long n, unsigned long align, unsigned long a, unsigned long b, gfp_t f,
-	pgprot_t p, unsigned long flags, int node, const void *c) { return get(PAGE_ALIGN(n), max(align, PAGE_SIZE)); }
-void *vrealloc_node_align_noprof(const void *p, size_t n, unsigned long align, gfp_t f, int node) { return krealloc_node_align_noprof(p, n, align, f, node); }
-void vfree(const void *p) { kfree(p); }
-bool is_vmalloc_addr(const void *p) { return false; }
-int is_vmalloc_or_module_addr(const void *p) { return 0; }
 
 /* ---- Pages: blocks of 2 MB from NT, each with its own row of struct page ---- */
 
@@ -415,7 +401,8 @@ unsigned long cachemode2protval(enum page_cache_mode m)
 pgprot_t pgprot_writecombine(pgprot_t p) { return __pgprot((pgprot_val(p) & ~_PAGE_CACHE_MASK) | cachemode2protval(_PAGE_CACHE_MODE_WC)); }
 pgprot_t vm_get_page_prot(unsigned long f) { return PAGE_KERNEL; }
 
-struct window { struct window *next; void *va, *cookie; size_t size; bool io; };
+struct window { struct window *next; void *va, *cookie; size_t size; bool io; struct pages_of *own; };
+struct pages_of;
 static struct window *windows;
 static DEFINE_SPINLOCK(windows_lock);
 
@@ -460,6 +447,85 @@ void *vmap(struct page **pages, unsigned int n, unsigned long flags, pgprot_t pr
 	return window_add(va, (size_t)n * PAGE_SIZE, cookie, false);
 }
 void vunmap(const void *va) { if (va) window_drop((void *)va); }
+
+/*
+ * ---- vmalloc: single pages, seen in a row through a window ----
+ * Drivers ask for the page behind each piece of it, to tell a card. Under a spinlock none of this works, on Linux neither.
+ */
+struct pages_of { unsigned int count; struct page *pages[]; };
+
+/* A page seen anywhere but at its own address is seen through a window */
+bool is_vmalloc_addr(const void *p)
+{
+	struct page *g = ZERO_OR_NULL_PTR(p) ? NULL : graft_virt_to_page(p);
+	return g && graft_page_to_virt(g) != (void *)((unsigned long)p & PAGE_MASK);
+}
+int is_vmalloc_or_module_addr(const void *p) { return is_vmalloc_addr(p); }
+
+static struct window *window_of(const void *va)
+{
+	struct window *w;
+	unsigned long f;
+	spin_lock_irqsave(&windows_lock, f);
+	for (w = windows; w && w->va != va; w = w->next) ;
+	spin_unlock_irqrestore(&windows_lock, f);
+	return w;
+}
+static void pages_drop(struct pages_of *o) { unsigned int i; for (i = 0; i < o->count; i++) __free_pages(o->pages[i], 0); put(o); }
+static void *vm(size_t size, gfp_t gfp, pgprot_t prot)
+{
+	unsigned int n = PAGE_ALIGN(size) >> PAGE_SHIFT;
+	struct pages_of *o;
+	void *va;
+	if (!n || size > SZ_1G) return NULL;
+	o = get(struct_size(o, pages, n), 8);
+	if (!o) return NULL;
+	for (; o->count < n; o->count++)
+		if (!(o->pages[o->count] = pages_get(gfp & (__GFP_ZERO | __GFP_DMA32), 0))) { pages_drop(o); return NULL; }
+	va = vmap(o->pages, n, 0, prot);
+	if (!va) { pages_drop(o); return NULL; }
+	window_of(va)->own = o;
+	return va;
+}
+void vfree(const void *va)
+{
+	struct window *w = va ? window_of(va) : NULL;
+	struct pages_of *o = w ? w->own : NULL;
+	if (!va) return;
+	window_drop((void *)va);
+	if (o) pages_drop(o);
+}
+void *vmalloc_noprof(unsigned long n) { return vm(n, 0, PAGE_KERNEL); }
+void *vzalloc_noprof(unsigned long n) { return vm(n, __GFP_ZERO, PAGE_KERNEL); }
+void *__vmalloc_noprof(unsigned long n, gfp_t f) { return vm(n, f, PAGE_KERNEL); }
+void *__vmalloc_node_range_noprof(unsigned long n, unsigned long align, unsigned long a, unsigned long b, gfp_t f,
+	pgprot_t p, unsigned long flags, int node, const void *c) { return align > PAGE_SIZE ? NULL : vm(n, f, p); }
+void *__kvmalloc_node_noprof(size_t n, unsigned long align, gfp_t f, int node) { return n > PAGE_SIZE * 8 ? vm(n, f, PAGE_KERNEL) : km(n, max(align, 8UL), f); }
+void kvfree(const void *p) { if (is_vmalloc_addr(p)) vfree(p); else kfree(p); }
+void *kvrealloc_node_align_noprof(const void *p, size_t n, unsigned long align, gfp_t f, int node)
+{
+	size_t old = ZERO_OR_NULL_PTR(p) ? 0 : is_vmalloc_addr(p) ? window_of(p)->size : ksize(p);
+	void *q;
+	if (!n) { kvfree(p); return ZERO_SIZE_PTR; }
+	if (n <= old) return (void *)p;
+	q = __kvmalloc_node_noprof(n, align, f, node);
+	if (!q) return NULL;
+	if (old) memcpy(q, p, old);
+	kvfree(p);
+	return q;
+}
+void *vrealloc_node_align_noprof(const void *p, size_t n, unsigned long align, gfp_t f, int node) { return kvrealloc_node_align_noprof(p, n, align, f, node); }
+
+void *alloc_pages_exact_noprof(size_t n, gfp_t f)
+{
+	unsigned int order = get_order(n), i, want = PAGE_ALIGN(n) >> PAGE_SHIFT;
+	struct page *p = pages_get(f & ~__GFP_COMP, order);
+	if (!p) return NULL;
+	split_page(p, order);
+	for (i = want; i < 1u << order; i++) __free_pages(p + i, 0);
+	return graft_page_to_virt(p);
+}
+void free_pages_exact(void *va, size_t n) { size_t i; for (i = 0; i < PAGE_ALIGN(n); i += PAGE_SIZE) __free_pages(graft_virt_to_page(va + i), 0); }
 
 static void __iomem *io(resource_size_t a, unsigned long n, int cache)
 {
@@ -569,6 +635,12 @@ int dma_map_sgtable(struct device *d, struct sg_table *t, enum dma_data_directio
 	return 0;
 }
 void dma_unmap_sg_attrs(struct device *d, struct scatterlist *s, int n, enum dma_data_direction dir, unsigned long attrs) { }
+/* Card and processor see the same memory on a PC, caches and all */
+void __dma_sync_single_for_cpu(struct device *d, dma_addr_t a, size_t n, enum dma_data_direction dir) { }
+void __dma_sync_single_for_device(struct device *d, dma_addr_t a, size_t n, enum dma_data_direction dir) { }
+void __dma_sync_sg_for_cpu(struct device *d, struct scatterlist *s, int n, enum dma_data_direction dir) { }
+void __dma_sync_sg_for_device(struct device *d, struct scatterlist *s, int n, enum dma_data_direction dir) { }
+bool __dma_need_sync(struct device *d, dma_addr_t a) { return false; }
 size_t dma_max_mapping_size(struct device *d) { return SIZE_MAX; }
 
 /* ---- Bookkeeping that Linux's memory manager would do ---- */
