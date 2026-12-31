@@ -163,6 +163,8 @@ int wmain(int argc, WCHAR **argv)
     BOOL Hang = FALSE, HasPassword;
     RASCONNSTATUSW Status = { sizeof(Status) };
     HRASCONN Connection = NULL;
+    RASCONNW *All;
+    DWORD Count;
     DWORD Error;
     HANDLE Done;
     int i, n = 0;
@@ -212,6 +214,19 @@ int wmain(int argc, WCHAR **argv)
             return Failed(Error);
         lstrcpyW(Params.szPhoneNumber, Server);
     }
+
+    All = Connections(&Count);
+    for (i = 0; i < (int)Count; i++)
+    {
+        if (!lstrcmpiW(All[i].szEntryName, Params.szEntryName))
+        {
+            wprintf(L"You are already connected to %ls.\n", All[i].szEntryName);
+            free(All);
+            SecureZeroMemory(Params.szPassword, sizeof(Params.szPassword));
+            return 0;
+        }
+    }
+    free(All);
 
     wprintf(L"Connecting to %ls...\n", Params.szEntryName);
     Done = CreateEventW(NULL, TRUE, FALSE, NULL);
