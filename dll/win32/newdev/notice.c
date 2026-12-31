@@ -82,6 +82,15 @@ static BOOL
 SetupIsActive(VOID)
 {
     DWORD Active = 0, Size = sizeof(Active);
+    HKEY hKey;
+
+    /* The desktop from the stick says "Setup" all the time, but nobody restarts it later */
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\MiniNT",
+                      0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        RegCloseKey(hKey);
+        return FALSE;
+    }
 
     return SHGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\Setup", L"SystemSetupInProgress",
                        NULL, &Active, &Size) == ERROR_SUCCESS && Active;
