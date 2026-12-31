@@ -1,4 +1,5 @@
 # Which picture goes on which icon file. "drive+net" puts a small net on the corner of drive.
+# "speaker@72" is one picture of 72 pixels instead of the usual sizes.
 # Lines with a folder set where the names below it live.
 
 [dll/win32/shell32/res/icons]
@@ -156,6 +157,7 @@ speaker: 3004 4354 4363 4367 4368 4372 4379
 mic: 4369 4378 4380
 music: 4353
 speaker+stop: 4390 4393
+speaker@72: speaker
 camera: 4364
 games: 4361
 
