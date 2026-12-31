@@ -32,6 +32,8 @@
 
 #define FEATURE_MUTE        1
 #define FEATURE_VOLUME      2
+
+#define USBA_START_VOLUME_DB    (-20 * 0x10000)
 #define ENDPOINT_RATE       1
 
 #define WORD(p)     ((USHORT)((p)[0] | ((p)[1] << 8)))
@@ -452,7 +454,8 @@ CUsbSound::FindVolume(
 
 void
 CUsbSound::ReadVolume(
-    PUSBA_VOLUME Volume)
+    PUSBA_VOLUME Volume,
+    BOOLEAN Capture)
 {
     USHORT Index = (USHORT)((Volume->Unit << 8) | m_ControlInterface);
     SHORT Value[4] = { 0, 0, 0, 0 };
@@ -499,6 +502,11 @@ CUsbSound::ReadVolume(
         Volume->ChannelCount = 0;
     }
 
+    /* A headset remembers what the last PC told it, such as muted at full volume.
+       Begin at a friendly level, and only then let it be heard. */
+    if (Volume->ChannelCount && !Capture)
+        SetVolume(FALSE, MAXULONG, USBA_START_VOLUME_DB);
+
     if (Volume->HasMute)
     {
         ClassRequest(URB_FUNCTION_CLASS_INTERFACE, FALSE, SET_CUR, FEATURE_MUTE << 8,
@@ -532,8 +540,11 @@ CUsbSound::ParseVolumes(void)
             if (FindVolume(d[7], m_Format[0].Terminal, &Volume, 0) && !m_Volume[0].Unit)
             {
                 m_Volume[0] = Volume;
-                /* 0x0302 headphones, 0x04xx headsets; the rest of 0x03xx are speakers */
-                m_IsSpeaker = (Type >> 8) == 3 && Type != 0x0302 && Type != 0x0303;
+                /*
+                 * 0x0302 headphones, 0x04xx headsets; the rest of 0x03xx are speakers. But many
+                 * headsets, such as Razer's, say speaker, too: the microphone gives them away.
+                 */
+                m_IsSpeaker = (Type >> 8) == 3 && Type != 0x0302 && Type != 0x0303 && !m_HasFormat[1];
             }
         }
         else if (Type == TERMINAL_USB_STREAM && m_HasFormat[1] && d[3] == m_Format[1].Terminal)
@@ -541,8 +552,8 @@ CUsbSound::ParseVolumes(void)
             FindVolume(d[7], 0, &m_Volume[1], 0);
         }
     }
-    ReadVolume(&m_Volume[0]);
-    ReadVolume(&m_Volume[1]);
+    ReadVolume(&m_Volume[0], FALSE);
+    ReadVolume(&m_Volume[1], TRUE);
 }
 
 NTSTATUS

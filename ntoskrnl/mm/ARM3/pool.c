@@ -861,6 +861,11 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
         return NULL;
     }
 
+    /* The pages back no commitment any more. They stay in the pool when they
+     * are freed, so the charge does too. It is never refused: the pager needs
+     * pool to write pages out. */
+    MiChargeCommitment(SizeInPages, MiCommitForce);
+
     //
     // Loop the pages
     //

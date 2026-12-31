@@ -732,9 +732,9 @@ PspTerminateProcessCallback(
     }
 
     /* Terminate the process */
-    Status = PsTerminateProcess(Process, ExitStatus);
+    Status = PspTerminateProcessInJob(Process, ExitStatus);
 
-    /* PsTerminateProcess can return STATUS_NOTHING_TO_TERMINATE
+    /* It can return STATUS_NOTHING_TO_TERMINATE
        when it finds no threads (the ordinary process exit remains
        responsible for completing job accounting in that case),
        that should be treated as a no-op for job traversal */

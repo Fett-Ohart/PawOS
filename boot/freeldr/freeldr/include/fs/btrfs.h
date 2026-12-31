@@ -66,6 +66,8 @@ typedef u64 __u64;
 #define BTRFS_FILE_EXTENT_REG 1
 #define BTRFS_FILE_EXTENT_PREALLOC 2
 
+#define BTRFS_FEATURE_INCOMPAT_DEFAULT_SUBVOL 0x0002
+
 #define BTRFS_MAX_LEVEL 8
 /* Room for so many chunks at first, it doubles when that is not enough */
 #define BTRFS_MAX_CHUNK_ENTRIES 256
@@ -438,6 +440,20 @@ typedef struct {
 
 ULONGLONG
 BtrFsGetVolumeSize(
+    _In_ ULONG DeviceId);
+
+/* TRUE while an update gets its one try, see pawtry.h */
+BOOLEAN
+BtrFsIsTrying(VOID);
+
+/* The tree of files that BtrFsOpen looks into, or 0 if this isn't Btrfs */
+ULONGLONG
+BtrFsGetSubvolume(
+    _In_ ULONG DeviceId);
+
+/* Call this once it is sure that PawOS gets started from the device: takes one try off, see pawtry.h */
+VOID
+BtrFsUseTry(
     _In_ ULONG DeviceId);
 
 const DEVVTBL* BtrFsMount(ULONG DeviceId);

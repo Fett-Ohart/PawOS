@@ -35,15 +35,17 @@ KEVENT MmWorkingSetManagerEvent;
  * as many entries as the machine has pages. */
 #define MI_TRIM_MAX_SCAN 8192
 
+/* Under heavy pressure, only processes with at least this fraction of the
+ * largest working set are trimmed. */
+#define MI_TRIM_LARGEST_RATIO 4
+
 /* How many visits a page survives untouched before it may be taken. */
 #define MI_TRIM_MIN_AGE 3
 
-/* How many available pages the pager works towards. The same watermark that
- * wakes it from the allocation path, so that it stops exactly where it was
- * asked to start rather than chasing a second, unrelated number. */
+/* How many available pages the pager works towards */
 static PFN_NUMBER MiTrimGoalPages(VOID)
 {
-    return MmPagerReserve;
+    return MmPagerGoal();
 }
 
 /* LOCAL FUNCTIONS ************************************************************/
@@ -953,13 +955,16 @@ MiInitializeWorkingSetList(_Inout_ PMMSUPPORT WorkingSet)
 
 static
 ULONG
-MiTrimWorkingSetsPass(PULONG ScannedOut)
+MiTrimWorkingSetsPass(PULONG ScannedOut, SIZE_T *LargestWs)
 {
+    SIZE_T Threshold = *LargestWs / MI_TRIM_LARGEST_RATIO;
     PLIST_ENTRY VmListEntry;
     PMMSUPPORT Vm = NULL;
     KIRQL OldIrql;
     ULONG TotalWritten = 0;
     ULONG TotalScanned = 0;
+
+    *LargestWs = 0;
 
     OldIrql = MiAcquireExpansionLock();
 
@@ -1010,6 +1015,13 @@ MiTrimWorkingSetsPass(PULONG ScannedOut)
          * mark the ordinary age-based choice reclaims idle pages gently. */
         BOOLEAN Aggressive = MmAvailablePages < (MiTrimGoalPages() / 2);
 
+        /* Taking pages regardless of their age strips a process of what it is
+         * using. Do that to the processes that hold the memory, not to all of
+         * them alike: a small process gives next to nothing, and would then
+         * have to wait for its few pages behind the one that uses up memory. */
+        if (WsPages > *LargestWs) *LargestWs = WsPages;
+        BOOLEAN Spare = Aggressive && (WsPages < Threshold);
+
         /* Every page taken costs one synchronous page file write, so take few
          * of them per visit while the shortage is mild and the whole cluster
          * once the reserve is genuinely running out. */
@@ -1028,7 +1040,7 @@ MiTrimWorkingSetsPass(PULONG ScannedOut)
          * first would mean never trimming at all: the default maximum is very
          * nearly the whole of RAM, so no single process reaches it before the
          * free list runs dry. */
-        if ((WsPages > MinimumWs) &&
+        if (!Spare && (WsPages > MinimumWs) &&
             MiConvertSharedWorkingSetLockToExclusive(PsGetCurrentThread(), Vm))
         {
             /* We're done */
@@ -1077,6 +1089,14 @@ NTAPI
 MmWorkingSetManager(VOID)
 {
     ULONG TotalWritten = 0;
+    SIZE_T LargestWs = 0;
+
+    /* Private pages can only go to a paging file. Without one that has room
+     * left -- a live session has none -- taking them out of working sets
+     * frees nothing: they are parked on the modified list, still not
+     * available, until their owner faults them straight back. */
+    if (MiFreeSwapPages == 0)
+        return 0;
 
     /* Taking one cluster from each process and then going back to sleep for a
      * second reclaims far less than a running process dirties in that second,
@@ -1088,8 +1108,17 @@ MmWorkingSetManager(VOID)
         if (MmAvailablePages >= MiTrimGoalPages())
             break;
 
+        /* The pages of mapped files and images can hold more memory than any
+         * working set. The pager may have taken them out of all of them
+         * already, and they only wait to be written. Processes that are small
+         * next to that are to be left alone just the same: their pages would
+         * come straight back, and the writes of the file wait for the disk
+         * meanwhile. Not so if the pager gets nothing out of the consumers. */
+        if (MmPagerFreesConsumers)
+            LargestWs = max(LargestWs, (SIZE_T)MiMemoryConsumers[MC_USER].PagesUsed);
+
         ULONG Scanned = 0;
-        ULONG Written = MiTrimWorkingSetsPass(&Scanned);
+        ULONG Written = MiTrimWorkingSetsPass(&Scanned, &LargestWs);
 
         /* A pass that wrote nothing has not necessarily failed: the first
          * sweep over a large working set finds every page freshly accessed

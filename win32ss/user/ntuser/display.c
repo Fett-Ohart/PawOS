@@ -212,9 +212,9 @@ UserRefreshDisplay(IN PPDEVOBJ ppdev)
     PDEVOBJ_vRelease(ppdev);
 }
 
+static
 NTSTATUS
-NTAPI
-UserEnumDisplayDevices(
+IntEnumDisplayDevices(
     PUNICODE_STRING pustrDevice,
     DWORD iDevNum,
     PDISPLAY_DEVICEW pdispdev,
@@ -369,6 +369,26 @@ UserEnumDisplayDevices(
     }
 
     return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+UserEnumDisplayDevices(
+    PUNICODE_STRING pustrDevice,
+    DWORD iDevNum,
+    PDISPLAY_DEVICEW pdispdev,
+    DWORD dwFlags)
+{
+    NTSTATUS Status;
+
+    /* Asking for monitors makes their list anew, and the USER lock is only
+     * shared here. Without this lock two threads that ask at the same time free
+     * the same list twice. */
+    EngAcquireSemaphore(ghsemMonitorDevices);
+    Status = IntEnumDisplayDevices(pustrDevice, iDevNum, pdispdev, dwFlags);
+    EngReleaseSemaphore(ghsemMonitorDevices);
+
+    return Status;
 }
 
 //NTSTATUS

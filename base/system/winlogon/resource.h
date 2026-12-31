@@ -40,4 +40,7 @@
 #define IDS_TIMEOUTLONGFORMAT            1696
 #define IDS_REACTOSISRESTARTING          1697
 
+/* a block of 16 of its own: only the English texts have it */
+#define IDS_UPDATEGOESIN                 1712
+
 #define IDS_FAILEDACTIVATEUSERSHELL 1001

@@ -20,17 +20,8 @@ typedef struct
     APPLET_PROC AppletProc;
 } APPLET, *PAPPLET;
 
-typedef struct
-{
-    WCHAR szTarget[MAX_PATH];
-    WCHAR szWorkingDirectory[MAX_PATH];
-    WCHAR szDescription[MAX_PATH];
-    WCHAR szLinkName[MAX_PATH];
-} CREATE_LINK_CONTEXT, *PCREATE_LINK_CONTEXT;
-
-
 extern HINSTANCE hApplet;
 
-void ShowLastWin32Error(HWND hWndOwner);
+void ShowControllers(HINSTANCE hInstance, HWND hParent); /* window.c */
 
 /* EOF */

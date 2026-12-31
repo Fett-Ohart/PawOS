@@ -106,6 +106,9 @@ typedef struct _VIDEO_PORT_DEVICE_EXTENSTION
    AGP_BUS_INTERFACE_STANDARD AgpInterface;
    KMUTEX DeviceLock;
    LIST_ENTRY DmaAdapterList, ChildDeviceList;
+   /* Held while ChildDeviceList is filled or read: the PnP manager may be adding
+    * monitors while win32k asks for them on another processor */
+   KMUTEX ChildListLock;
    LIST_ENTRY HwResetListEntry;
    ULONG SessionId;
    USHORT AdapterNumber;

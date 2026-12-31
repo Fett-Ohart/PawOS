@@ -358,6 +358,12 @@ PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestination(PIP_ADDRESS Destination)
     PrintTree(RouteCache);
 #endif
 
+    if (AddrIsMulticast(Destination)) {
+	/* A group isn't behind a router. It is asked for on the network that leads to the outside */
+	NCE = RouterGetRoute(Destination, NULL);
+	return NBFindOrCreateNeighbor(NCE ? NCE->Interface : GetDefaultInterface(), Destination, FALSE);
+    }
+
     /* Check if the destination is on-link */
     Interface = FindOnLinkInterface(Destination);
     if (Interface) {
@@ -396,6 +402,7 @@ PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestinationOnInterface(PIP_ADDRESS Destinat
      * Note that an interface without an address (netmask 0.0.0.0) treats every
      * destination as on-link, which is what a DHCP client needs */
     if (AddrIsUnspecified(Destination) ||
+        AddrIsMulticast(Destination) ||
         Destination->Address.IPv4Address == IP_BCASTADDR_IPv4 ||
         AddrIsEqual(Destination, &Interface->Broadcast) ||
         IsOnLinkInterface(Destination, Interface))
@@ -405,6 +412,38 @@ PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestinationOnInterface(PIP_ADDRESS Destinat
 
     /* Otherwise the packet needs a router that lives on this interface */
     return RouterGetRoute(Destination, Interface);
+}
+
+PNEIGHBOR_CACHE_ENTRY RouteGetRouteFromAddress(PIP_ADDRESS Destination,
+                                               PIP_ADDRESS Source)
+/*
+ * FUNCTION: Locates an NCE describing the next hop to a destination for a
+ *           socket that is bound to one of our own addresses
+ * ARGUMENTS:
+ *     Destination = Pointer to destination address to find a route to
+ *     Source      = Pointer to the address the socket is bound to
+ * RETURNS:
+ *     Pointer to NCE for the next hop, NULL if there is none or if the
+ *     source isn't an address of ours
+ */
+{
+    PIP_INTERFACE Interface, Target;
+    PNEIGHBOR_CACHE_ENTRY NCE;
+
+    Interface = AddrLocateInterface(Source);
+    if (!Interface)
+        return NULL;
+
+    /* To ourselves the way is always the same, whatever address is used */
+    Target = AddrLocateInterface(Destination);
+    if (Interface == Loopback || FindOnLinkInterface(Destination) == Loopback ||
+        (Target && AddrIsEqual(&Target->Unicast, Destination)))
+    {
+        return RouteGetRouteToDestination(Destination);
+    }
+
+    NCE = RouteGetRouteToDestinationOnInterface(Destination, Interface);
+    return NCE ? NCE : RouteGetRouteToDestination(Destination);
 }
 
 VOID RouterRemoveRoutesForInterface(PIP_INTERFACE Interface)

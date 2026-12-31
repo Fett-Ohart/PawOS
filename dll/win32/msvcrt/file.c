@@ -738,7 +738,14 @@ void msvcrt_init_io(void)
     count = min(count, MSVCRT_MAX_FILES);
     for (i = 0; i < count; i++)
     {
+#ifdef __REACTOS__
+      /* Don't ask a pipe for its type: when another process is reading from it
+         that waits until the read ends, and we would never get started. */
+      if ((*wxflag_ptr & WX_OPEN) &&
+          ((*wxflag_ptr & WX_PIPE) || GetFileType(*handle_ptr) != FILE_TYPE_UNKNOWN))
+#else
       if ((*wxflag_ptr & WX_OPEN) && GetFileType(*handle_ptr) != FILE_TYPE_UNKNOWN)
+#endif
       {
         fdinfo = get_ioinfo_alloc_fd(i);
         if(fdinfo != &MSVCRT___badioinfo)

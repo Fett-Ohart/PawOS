@@ -998,6 +998,13 @@ DATA_SEG("INITDATA") CM_SYSTEM_CONTROL_VECTOR CmControlVector[] =
         NULL
     },
     {
+        L"CrashControl",
+        L"KeepLog",
+        &KdKeepLog,
+        NULL,
+        NULL
+    },
+    {
         NULL,
         NULL,
         NULL,

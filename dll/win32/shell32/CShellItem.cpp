@@ -67,7 +67,13 @@ HRESULT CShellItem::get_parent_shellfolder(IShellFolder **ppsf)
     {
         hr = SHGetDesktopFolder(&desktop);
         if (SUCCEEDED(hr))
-            hr = desktop->BindToObject(parent_pidl, NULL, IID_PPV_ARG(IShellFolder, ppsf));
+        {
+            /* The desktop does not bind to itself */
+            if (_ILIsDesktop(parent_pidl))
+                *ppsf = desktop.Detach();
+            else
+                hr = desktop->BindToObject(parent_pidl, NULL, IID_PPV_ARG(IShellFolder, ppsf));
+        }
         ILFree(parent_pidl);
     }
 

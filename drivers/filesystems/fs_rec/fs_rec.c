@@ -164,6 +164,12 @@ FsRecFsControl(IN PDEVICE_OBJECT DeviceObject,
             Status = FsRecExtFsControl(DeviceObject, Irp);
             break;
 
+        case FS_TYPE_EXFAT:
+
+            /* Send EXFAT command */
+            Status = FsRecExfatFsControl(DeviceObject, Irp);
+            break;
+
         case FS_TYPE_BTRFS:
 
             /* Send BTRFS command */
@@ -450,6 +456,17 @@ DriverEntry(IN PDRIVER_OBJECT DriverObject,
                              L"\\FileSystem\\ExtCdRomRecognizer",
                              FS_TYPE_EXT,
                              FILE_DEVICE_CD_ROM_FILE_SYSTEM,
+                             0);
+    if (NT_SUCCESS(Status)) DeviceCount++;
+
+    /* Register EXFAT */
+    Status = FsRecRegisterFs(DriverObject,
+                             NULL,
+                             NULL,
+                             L"\\ExFatRecognizer",
+                             L"\\FileSystem\\ExfatRecognizer",
+                             FS_TYPE_EXFAT,
+                             FILE_DEVICE_DISK_FILE_SYSTEM,
                              0);
     if (NT_SUCCESS(Status)) DeviceCount++;
 

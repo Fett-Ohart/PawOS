@@ -134,6 +134,8 @@ RtlpSRWLockPark(IN OUT volatile LONG *WaitState,
     LARGE_INTEGER Timeout;
     NTSTATUS Status;
 
+    RtlpEndProcessIfNobodyIsLeft();
+
     /* Announce that we are about to park before re-testing the condition. A
        releaser only signals waiters it sees as BLOCKING, so a wake that lands
        between the caller's test and this exchange would be missed entirely if
@@ -198,8 +200,10 @@ static BOOLEAN
 NTAPI
 RtlpSRWLockBeginWake(IN OUT volatile LONG *WaitState)
 {
+    /* A waiter that was ended with its process never takes the signal, and
+       NtReleaseKeyedEvent() would wait for it forever. */
     return (InterlockedExchange((PLONG)WaitState, RTLP_SRWLOCK_WAIT_WOKEN) ==
-            RTLP_SRWLOCK_WAIT_BLOCKING);
+            RTLP_SRWLOCK_WAIT_BLOCKING) && !RtlDllShutdownInProgress();
 }
 
 
@@ -412,6 +416,7 @@ RtlpAcquireWaitBlockLock(IN OUT PRTL_SRWLOCK SRWLock)
         if (!(PrevValue & RTL_SRWLOCK_CONTENTION_LOCK))
             break;
 
+        RtlpEndProcessIfNobodyIsLeft();
         YieldProcessor();
     }
 

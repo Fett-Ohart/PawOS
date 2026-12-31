@@ -4866,6 +4866,14 @@ static NTSTATUS mount_vol(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIRP Irp) {
         goto exit;
     }
 
+#ifdef __REACTOS__
+    // The loader took everything so far from this tree, so go on with the same one
+    if (boot_subvol != 0 && is_starting_from(readobj, Vcb->superblock.fsid)) {
+        ERR("starting from tree %I64x\n", boot_subvol);
+        Vcb->options.subvol_id = boot_subvol;
+    }
+#endif
+
     if (pdode) {
         if (RtlCompareMemory(&boot_uuid, &pdode->uuid, BTRFS_UUID_SIZE) == BTRFS_UUID_SIZE && boot_subvol != 0)
             Vcb->options.subvol_id = boot_subvol;

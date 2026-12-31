@@ -33,6 +33,7 @@
 
 #include "wine/debug.h"
 #include "printui_private.h"
+#include "queue.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(printui);
 
@@ -218,7 +219,9 @@ static BOOL parse_rundll(context_t * cx)
 void WINAPI PrintUIEntryW(HWND hWnd, HINSTANCE hInst, LPCWSTR pCommand, DWORD nCmdShow)
 {
     context_t cx;
-    BOOL  res = FALSE;
+    BOOL  res = FALSE, begun;
+    LPCWSTR name;
+    ULONG_PTR cookie;
 
     TRACE("(%p, %p, %s, 0x%lx)\n", hWnd, hInst, debugstr_w(pCommand), nCmdShow);
 
@@ -234,9 +237,35 @@ void WINAPI PrintUIEntryW(HWND hWnd, HINSTANCE hInst, LPCWSTR pCommand, DWORD nC
         res = parse_rundll(&cx);
     }
 
-    if (res && cx.command) {
+    name = cx.options[OPT_N];
+    begun = BeginModernLook(&cookie);
+
+    /* "/y" alone makes a printer the default one */
+    if (res && !cx.command && cx.flags[FLAG_Y] && name) {
+        MakeDefaultPrinter(hWnd, name);
+    }
+    else if (res && cx.command) {
         switch (cx.command)
         {
+            case 'o':
+                if (name) ShowPrintQueue(hWnd, name);
+                break;
+
+            case 'e':
+                if (name) ShowPrinterDefaults(hWnd, name);
+                break;
+
+            case 'k':
+                if (name) PrintTestPage(hWnd, name);
+                break;
+
+            case 'i':
+                ShowAddPrinter(hWnd);
+                break;
+
+            case 'd':
+                if (name && cx.subcommand != 'd') RemovePrinter(hWnd, name, cx.flags[FLAG_Q]);
+                break;
 
             default:
             {
@@ -249,10 +278,11 @@ void WINAPI PrintUIEntryW(HWND hWnd, HINSTANCE hInst, LPCWSTR pCommand, DWORD nC
         }
     }
 
-    if ((res == FALSE) || (cx.command == '\0')) {
+    if ((res == FALSE) || ((cx.command == '\0') && !cx.flags[FLAG_Y])) {
         FIXME("dialog: Printer / The operation was not successful\n");
     }
 
+    EndModernLook(begun, cookie);
     LocalFree(cx.argv);
 
 }

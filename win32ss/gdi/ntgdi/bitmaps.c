@@ -314,7 +314,9 @@ IntCreateCompatibleBitmap(
         /* Set flags */
         psurf->flags = API_BITMAP;
         psurf->hdc = NULL; // FIXME:
-        psurf->SurfObj.hdev = (HDEV)Dc->ppdev;
+        /* The page device of a printer goes away together with its DC */
+        if (!(Dc->ppdev->flFlags & PDEV_PRINTER))
+            psurf->SurfObj.hdev = (HDEV)Dc->ppdev;
         SURFACE_ShareUnlockSurface(psurf);
     }
     else
@@ -348,7 +350,8 @@ IntCreateCompatibleBitmap(
             /* Set flags */
             psurfBmp->flags = API_BITMAP;
             psurfBmp->hdc = NULL; // FIXME:
-            psurfBmp->SurfObj.hdev = (HDEV)Dc->ppdev;
+            if (!(Dc->ppdev->flFlags & PDEV_PRINTER))
+                psurfBmp->SurfObj.hdev = (HDEV)Dc->ppdev;
             SURFACE_ShareUnlockSurface(psurfBmp);
         }
         else if (Count == sizeof(DIBSECTION))

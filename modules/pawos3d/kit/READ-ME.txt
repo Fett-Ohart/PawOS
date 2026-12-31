@@ -1,16 +1,25 @@
-GameKit: The Witcher 3 on PawOS, first try
-=========================================
+GameKit: Steam games on PawOS, first try
+========================================
 
-What it is: the open parts that turn DirectX 11 into pictures. The processor draws everything, so expect seconds per picture, not pictures per second. Step 5 is the long shot: letting the AMD chip draw instead.
+What it is: the open parts that turn DirectX, Vulkan and OpenGL into pictures. The processor draws everything, so small games may work, and big ones show seconds per picture instead of pictures per second. Step 5 is the long shot: letting an AMD chip draw instead.
 
-1. Double-click 1-get-ready. It copies the parts to C:\GameKit and shows a spinning cube.
-2. Install Steam and sign in (you do this, on your account). The game needs about 50 GB, so check that drive C has 60 GB free.
-   BEFORE you download: right-click The Witcher 3, Properties, BETAS, and pick CLASSIC. The new Remastered version needs DirectX 12 and Windows 11, Classic is the one with DirectX 11. Then install.
-3. Keep Steam open and double-click 2-play. If it can't find the game, drag witcher3.exe (in the game's bin\x64 folder) onto 2-play.
+1. Double-click 1-get-ready. It copies the parts to C:\GameKit and shows two spinning cubes, one for new games (64-bit) and one for older ones (32-bit). The first picture can take a while.
+2. Install Steam, sign in, and download a game (you do this, on your account). The kit has parts for 64-bit games and for older 32-bit ones. DirectX 12 is for 64-bit games only.
+3. Keep Steam open and double-click 2-play. It lists your games: type the number, press Enter. You can also drag a game's .exe file onto 2-play.
+   If the game closes right away, try the Play button in Steam. The parts are in place then.
 4. Whatever happens, double-click 3-save-logs. It makes the folder logs-for-claude. Zip it and drop it in the chat.
 5. The long shot, only on a PC with an AMD chip and with your files saved elsewhere: first start-amd in the folder paw-amd, then 4-try-the-amd-chip. If both cubes spin, do step 3 again. If the PC froze, restart it and run 1-get-ready, then 3-save-logs. This has never run on a real chip.
 
-Undo: delete C:\GameKit, then in Steam choose "Verify integrity of game files" and delete the game's bin\x64\d3d11.dll, dxgi.dll and steam_appid.txt.
+The Sims 2 (Legacy Collection, 17 GB, a 32-bit game with DirectX 9): never tried here, because nobody here owns it. Other 32-bit DirectX 9 programs draw correctly.
+- Start it with 2-play the first time. The kit then asks for a small window (800x600) by itself.
+- In the game's options, put every graphics setting on the lowest first. The game may believe it has a much stronger card than it has.
+- Be patient: loading can take many minutes. If nothing at all changes for 15 minutes, close it and do step 4.
+- If it says "no DirectX 9.0c compatible graphics card", write that down and do step 4.
+- It's drawn by the processor, so expect a slide show.
 
-What's inside, all open source: Mesa (MIT, changed by us), libdrm (MIT, changed by us), LLVM (Apache-2.0 with exception), Vulkan loader (Apache-2.0, changed by us), DXVK (zlib), VKD3D-Proton (LGPL-2.1), Wine's Visual C++, XAudio2 and XInput libraries (LGPL-2.1 or later, three of them with one name changed), GCC's libraries (GPL with runtime exception), libxml2, zlib, zstd, libffi, libiconv, libintl, tre, SPIRV-Tools. Nothing from Microsoft.
+The Witcher 3: needs about 50 GB, and a real graphics card. BEFORE you download, right-click it, Properties, BETAS, and pick CLASSIC. The new Remastered version needs DirectX 12 and Windows 11.
+
+Undo: 5-take-the-parts-out removes what 2-play put next to a game. Then delete C:\GameKit.
+
+What's inside, all open source: Mesa (MIT, changed by us), libdrm (MIT, changed by us), LLVM (Apache-2.0 with exception), Vulkan loader (Apache-2.0, changed by us), DXVK (zlib, changed by us), VKD3D-Proton (LGPL-2.1), Wine's Visual C++, XAudio2 and XInput libraries (LGPL-2.1 or later, changed by us), GCC's libraries (GPL with runtime exception), libxml2, zlib, zstd, libffi, libiconv, libintl, tre, SPIRV-Tools. Nothing from Microsoft.
 Sources: https://github.com/Fett-Ohart/PawOS (folder modules/pawos3d), mesa3d.org, dri.freedesktop.org/libdrm, llvm.org, github.com/KhronosGroup/Vulkan-Loader, github.com/doitsujin/dxvk, github.com/HansKristian-Work/vkd3d-proton, winehq.org, packages.msys2.org

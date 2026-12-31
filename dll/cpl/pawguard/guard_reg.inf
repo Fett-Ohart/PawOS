@@ -1,3 +1,7 @@
 ; Paw Guard: shows a card in the corner when there is a good reason
 [AddReg]
 HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Run","PawGuard",0x00020000,"rundll32.exe guard.cpl,GuardWatch"
+
+; Right-click on any file
+HKCR,"*\shell\PawGuardCloud","",0x00000000,"Check this file with the cloud"
+HKCR,"*\shell\PawGuardCloud\command","",0x00020000,"rundll32.exe guard.cpl,GuardCloud ""%1"""

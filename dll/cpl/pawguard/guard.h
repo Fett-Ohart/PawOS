@@ -71,6 +71,13 @@ VOID BlurCanvas(PCANVAS Canvas, int Radius);
 VOID DrawBox(PCANVAS Canvas, const RECT *rc, int Radius, DWORD Top, DWORD Bottom, int Alpha);
 VOID DrawFrame(PCANVAS Canvas, const RECT *rc, int Radius, DWORD Color, int Alpha);
 VOID DrawPicture(PCANVAS Canvas, int x, int y, UINT idPicture, int cxFit);
+
+/* Moving pictures play once and never in a loop */
+#define MOVIE_FRAMES    24
+#define MOVIE_FRAME_MS  50
+VOID DrawMovie(PCANVAS Canvas, int x, int y, UINT idPicture, int cxFit, int Frame);
+/* Which frame to show dwStart (GetTickCount) later. The last one if the user has animations turned off. */
+int MovieFrame(DWORD dwStart);
 /* Returns the height the text needs */
 int DrawWords(PCANVAS Canvas, const RECT *rc, PCWSTR Text, FONT Font, DWORD Color, UINT uFormat);
 int WordsHeight(HDC hdc, int cx, PCWSTR Text, FONT Font);
@@ -136,9 +143,48 @@ ULONG ReadEvents(PGUARD_EVENT Events, ULONG Max);
 /* Reasons to speak up about a program that has a visitor. 0 = none, else the text for the card. */
 UINT WhyOdd(PCWSTR Win32Path);
 
+/* cloud.c ********************************************************************/
+
+typedef enum _CLOUD_ANSWER
+{
+    CloudSilent,        /* couldn't be asked */
+    CloudUnknown,
+    CloudDoubt,         /* known, but from a source that isn't quite trusted */
+    CloudKnown,         /* a file that others have too. Not a promise that it's harmless. */
+    CloudBad,
+} CLOUD_ANSWER;
+
+typedef enum _CLOUD_STEP
+{
+    CloudQuestion,      /* nothing was sent yet */
+    CloudAsking,
+    CloudAnswered,
+    CloudUnreadable,    /* couldn't read the file, so nobody was asked */
+} CLOUD_STEP;
+
+typedef struct _CLOUD
+{
+    volatile CLOUD_STEP Step;
+    volatile BOOL bStop;
+    HANDLE hThread;
+    WCHAR Path[PAWGUARD_MAX_PATH];
+    WCHAR Sha1[41], Sha256[65];
+    CLOUD_ANSWER Here;              /* our own scanner */
+    CLOUD_ANSWER Circl, Cymru;
+    WCHAR Product[100];             /* what CIRCL says it belongs to, may be empty */
+    int Percent;                    /* of the scanners that Team Cymru asked */
+} CLOUD, *PCLOUD;
+
+#define WM_CLOUD    (WM_APP + 2)    /* the answers are there */
+
+/* Asks for Cloud->Path, on a thread of its own */
+BOOL StartCloud(HWND hwnd, PCLOUD Cloud);
+VOID EndCloud(PCLOUD Cloud);
+
 /* window.c *******************************************************************/
 
-VOID ShowGuardWindow(HWND hwndParent, BOOL bCheck);
+/* With CloudPath it opens at "Check this file with the cloud" */
+VOID ShowGuardWindow(HWND hwndParent, BOOL bCheck, PCWSTR CloudPath);
 
 /* card.c *********************************************************************/
 

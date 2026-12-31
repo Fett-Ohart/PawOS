@@ -66,10 +66,26 @@ _StartDocPrinterSpooled(PSPOOLER_HANDLE pHandle, PDOC_INFO_1W pDocInfo1, PADDJOB
 {
     DWORD cbNeeded;
     DWORD dwErrorCode;
+#ifndef _WIN64
+    BOOL bRedirection;
+    PVOID pOldValue;
+#endif
     PJOB_INFO_1W pJobInfo1 = NULL;
 
     // Create the spool file.
+#ifndef _WIN64
+    // The path is the one of the spooler. On a 64-bit system, we would end up in "SysWOW64" with it.
+    bRedirection = Wow64DisableWow64FsRedirection(&pOldValue);
+#endif
     pHandle->hSPLFile = CreateFileW(pAddJobInfo1->Path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
+#ifndef _WIN64
+    if (bRedirection)
+    {
+        dwErrorCode = GetLastError();
+        Wow64RevertWow64FsRedirection(pOldValue);
+        SetLastError(dwErrorCode);
+    }
+#endif
     if (pHandle->hSPLFile == INVALID_HANDLE_VALUE)
     {
         dwErrorCode = GetLastError();
@@ -182,7 +198,7 @@ AbortPrinter(HANDLE hPrinter)
     // Do the RPC call.
     RpcTryExcept
     {
-        dwErrorCode = _RpcAbortPrinter(&pHandle->hPrinter);
+        dwErrorCode = _RpcAbortPrinter(pHandle->hPrinter);
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -466,7 +482,7 @@ DeletePrinter(HANDLE hPrinter)
     // Do the RPC call.
     RpcTryExcept
     {
-        dwErrorCode = _RpcDeletePrinter(&pHandle->hPrinter);
+        dwErrorCode = _RpcDeletePrinter(pHandle->hPrinter);
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -530,7 +546,7 @@ DeviceCapabilitiesA(LPCSTR pDevice, LPCSTR pPort, WORD fwCapability, LPSTR pOutp
 {
     PWSTR pwszDeviceName = NULL;
     PDEVMODEW pdmwInput = NULL;
-    BOOL bReturnValue = GDI_ERROR;
+    DWORD bReturnValue = GDI_ERROR;
     DWORD cch;
 
     FIXME("DeviceCapabilitiesA(%s, %s, %hu, %p, %p)\n", pDevice, pPort, fwCapability, pOutput, pDevMode);
@@ -557,6 +573,41 @@ DeviceCapabilitiesA(LPCSTR pDevice, LPCSTR pPort, WORD fwCapability, LPSTR pOutp
     }
 
     // pPort is ignored so no need to pass it.
+    if (pOutput && (fwCapability == DC_PAPERNAMES || fwCapability == DC_BINNAMES))
+    {
+        // These are lists of names with a fixed length, which have to be converted.
+        const DWORD cchName = (fwCapability == DC_PAPERNAMES) ? 64 : 24;
+        DWORD i, dwCount;
+        PWSTR pwszNames;
+
+        dwCount = DeviceCapabilitiesW( pwszDeviceName, NULL, fwCapability, NULL, (const DEVMODEW*) pdmwInput );
+        if (dwCount == GDI_ERROR || dwCount == 0)
+        {
+            bReturnValue = dwCount;
+            goto Cleanup;
+        }
+
+        pwszNames = HeapAlloc(hProcessHeap, HEAP_ZERO_MEMORY, dwCount * cchName * sizeof(WCHAR));
+        if (!pwszNames)
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            goto Cleanup;
+        }
+
+        bReturnValue = DeviceCapabilitiesW( pwszDeviceName, NULL, fwCapability, pwszNames, (const DEVMODEW*) pdmwInput );
+        if (bReturnValue == dwCount)
+        {
+            for (i = 0; i < dwCount; i++)
+            {
+                WideCharToMultiByte(CP_ACP, 0, pwszNames + i * cchName, -1, pOutput + i * cchName, cchName, NULL, NULL);
+                pOutput[i * cchName + cchName - 1] = 0;
+            }
+        }
+
+        HeapFree(hProcessHeap, 0, pwszNames);
+        goto Cleanup;
+    }
+
     bReturnValue = DeviceCapabilitiesW( pwszDeviceName, NULL, fwCapability, (LPWSTR)pOutput, (const DEVMODEW*) pdmwInput );
 
 Cleanup:
@@ -818,7 +869,7 @@ DestroyUIUserData( ULONG_PTR *puserdata )
 
 BOOL
 FASTCALL
-IntFixUpDevModeNames( PDOCUMENTPROPERTYHEADER pdphdr )
+IntFixUpDevModeNames( PDOCUMENTPROPERTYHEADER pdphdr, BOOL bCopyDefault )
 {
     PRINTER_INFO_2W *pi2 = NULL;
     DWORD needed = 0;
@@ -845,17 +896,21 @@ IntFixUpDevModeNames( PDOCUMENTPROPERTYHEADER pdphdr )
 
     if (res)
     {
-        /* Check if the provided buffer is large enough */
-        DWORD cbDevMode = pi2->pDevMode->dmSize + pi2->pDevMode->dmDriverExtra;
-        if (pdphdr->cbOut < cbDevMode)
+        /* A driver has already merged everything. Without one, the default has to do */
+        if (bCopyDefault)
         {
-            ERR("cbOut (%lu) < cbDevMode(%u)\n", pdphdr->cbOut, cbDevMode);
-            res = FALSE;
-            goto Exit;
-        }
+            /* Check if the provided buffer is large enough */
+            DWORD cbDevMode = pi2->pDevMode->dmSize + pi2->pDevMode->dmDriverExtra;
+            if (pdphdr->cbOut < cbDevMode)
+            {
+                ERR("cbOut (%lu) < cbDevMode(%u)\n", pdphdr->cbOut, cbDevMode);
+                res = FALSE;
+                goto Exit;
+            }
 
-        /* Copy the devmode */
-        RtlCopyMemory(pdphdr->pdmOut, pi2->pDevMode, cbDevMode);
+            /* Copy the devmode */
+            RtlCopyMemory(pdphdr->pdmOut, pi2->pDevMode, cbDevMode);
+        }
 
         TRACE("IFUDMN : Get Printer Name %S\n", pi2->pPrinterName);
         StringCchCopyW( pdphdr->pdmOut->dmDeviceName, CCHDEVICENAME-1, pi2->pPrinterName );
@@ -963,7 +1018,7 @@ DocumentPropertySheets( PPROPSHEETUI_INFO pCPSUIInfo, LPARAM lparam )
 
                 if ( Result > 0 )
                 {
-                    IntFixUpDevModeNames( pdphdr );
+                    IntFixUpDevModeNames( pdphdr, !fpDocumentPropertySheets );
                 }
 
                 return Result;
@@ -1056,7 +1111,7 @@ DocumentPropertySheets( PPROPSHEETUI_INFO pCPSUIInfo, LPARAM lparam )
                 pCPSUIInfo->Result = psri->Result;
                 if ( pCPSUIInfo->Result > 0 )
                 {
-                    IntFixUpDevModeNames( pdphdr );
+                    IntFixUpDevModeNames( pdphdr, TRUE );
                 }
                 Result = CPSUI_OK;
                 break;
@@ -1223,17 +1278,32 @@ DocumentPropertiesW(HWND hWnd, HANDLE hPrinter, LPWSTR pDeviceName, PDEVMODEW pD
     {
         Result = CPSUI_CANCEL;
 
+        // Our own driver brings a simple window instead of a property sheet.
+        LONG (WINAPI *pfnSettingsDialog)(HWND, PDOCUMENTPROPERTYHEADER) = NULL;
+        HMODULE hLibrary = LoadPrinterDriver( hUseHandle );
+
+        if ( hLibrary )
+            pfnSettingsDialog = (PVOID)GetProcAddress( hLibrary, "DrvPawSettingsDialog" );
+
+        if ( pfnSettingsDialog )
+        {
+            Result = pfnSettingsDialog( hWnd, &docprophdr );
+            if ( Result == IDOK )
+                IntFixUpDevModeNames( &docprophdr, FALSE );
+        }
         //
         // Now call the Property Sheet for Print > Properties.
         //
-        if ( CallCommonPropertySheetUI( hWnd, (PFNPROPSHEETUI)DocumentPropertySheets, (LPARAM)&docprophdr, (LPDWORD)&Result ) < 0 )
+        else if ( CallCommonPropertySheetUI( hWnd, (PFNPROPSHEETUI)DocumentPropertySheets, (LPARAM)&docprophdr, (LPDWORD)&Result ) < 0 )
         {
             FIXME("CallCommonPropertySheetUI return error\n");
             Result = ERR_CPSUI_GETLASTERROR;
         }
         else
             Result = (Result == CPSUI_OK) ? IDOK : IDCANCEL;
-        FIXME("CallCommonPropertySheetUI returned\n");
+
+        if ( hLibrary )
+            FreeLibrary( hLibrary );
     }
     else
     {
@@ -1334,6 +1404,10 @@ EndDocPrinter(HANDLE hPrinter)
 
     if (pHandle->hSPLFile != INVALID_HANDLE_VALUE)
     {
+        // Close the spool file handle first, the spooler starts to read right away.
+        CloseHandle(pHandle->hSPLFile);
+        pHandle->hSPLFile = INVALID_HANDLE_VALUE;
+
         // For spooled jobs, the document is finished by calling _RpcScheduleJob.
         RpcTryExcept
         {
@@ -1345,9 +1419,6 @@ EndDocPrinter(HANDLE hPrinter)
             ERR("_RpcScheduleJob failed with exception code %lu!\n", dwErrorCode);
         }
         RpcEndExcept;
-
-        // Close the spool file handle.
-        CloseHandle(pHandle->hSPLFile);
     }
     else
     {
@@ -2965,9 +3036,64 @@ ResetPrinterA(HANDLE hPrinter, PPRINTER_DEFAULTSA pDefault)
 BOOL WINAPI
 ResetPrinterW(HANDLE hPrinter, PPRINTER_DEFAULTSW pDefault)
 {
+    DWORD dwErrorCode;
+    DWORD dwFlags = 0;
+    PSPOOLER_HANDLE pHandle = (PSPOOLER_HANDLE)hPrinter;
+    PWSTR pwszDatatype = NULL;
+    WINSPOOL_DEVMODE_CONTAINER DevModeContainer = { 0, NULL };
+
     TRACE("ResetPrinterW(%p, %p)\n", hPrinter, pDefault);
-    UNIMPLEMENTED;
-    return FALSE;
+
+    // Sanity checks.
+    if (!pHandle)
+    {
+        dwErrorCode = ERROR_INVALID_HANDLE;
+        goto Cleanup;
+    }
+
+    if (!pDefault)
+    {
+        dwErrorCode = ERROR_INVALID_PARAMETER;
+        goto Cleanup;
+    }
+
+    // -1 asks for the default of the printer.
+    if (pDefault->pDatatype == (PWSTR)-1)
+        dwFlags |= RESETPRINTERDEFAULTDATATYPE;
+    else
+        pwszDatatype = pDefault->pDatatype;
+
+    if (pDefault->pDevMode == (PDEVMODEW)-1)
+    {
+        dwFlags |= RESETPRINTERDEFAULTDEVMODE;
+    }
+    else if (pDefault->pDevMode)
+    {
+        if (!IsValidDevmodeNoSizeW(pDefault->pDevMode))
+        {
+            dwErrorCode = ERROR_INVALID_PARAMETER;
+            goto Cleanup;
+        }
+
+        DevModeContainer.cbBuf = pDefault->pDevMode->dmSize + pDefault->pDevMode->dmDriverExtra;
+        DevModeContainer.pDevMode = (PBYTE)pDefault->pDevMode;
+    }
+
+    // Do the RPC call.
+    RpcTryExcept
+    {
+        dwErrorCode = _RpcResetPrinterEx(pHandle->hPrinter, pwszDatatype, &DevModeContainer, dwFlags);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwErrorCode = RpcExceptionCode();
+        ERR("_RpcResetPrinterEx failed with exception code %lu!\n", dwErrorCode);
+    }
+    RpcEndExcept;
+
+Cleanup:
+    SetLastError(dwErrorCode);
+    return (dwErrorCode == ERROR_SUCCESS);
 }
 
 BOOL WINAPI
@@ -3337,7 +3463,10 @@ SetPrinterW(HANDLE hPrinter, DWORD Level, PBYTE pPrinter, DWORD Command)
 
     // Sanity checks
     if (!pHandle)
-        return ERROR_INVALID_HANDLE;
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
 
     DevModeContainer.cbBuf = 0;
     DevModeContainer.pDevMode = NULL;

@@ -282,19 +282,16 @@ RtlpLowFragHeapAllocate(PHEAP Heap,
 
     Bucket = &Context->Buckets[Index];
 
-    /* Find a subsegment that still has a free block (non-full ones are kept at
-       the head of the list). */
+    /* Subsegments with a free block are at the head of the list and full ones
+       behind them, so the first one tells. Looking through all of the full ones
+       instead takes longer and longer as a heap grows, with its lock held. */
     SubSegment = NULL;
-    for (Entry = Bucket->SubSegments.Flink;
-         Entry != &Bucket->SubSegments;
-         Entry = Entry->Flink)
+    Entry = Bucket->SubSegments.Flink;
+    if (Entry != &Bucket->SubSegments)
     {
-        PHEAP_LFH_SUBSEGMENT Candidate = CONTAINING_RECORD(Entry, HEAP_LFH_SUBSEGMENT, ListEntry);
-        if (Candidate->FreeCount != 0)
-        {
-            SubSegment = Candidate;
-            break;
-        }
+        PHEAP_LFH_SUBSEGMENT First = CONTAINING_RECORD(Entry, HEAP_LFH_SUBSEGMENT, ListEntry);
+        if (First->FreeCount != 0)
+            SubSegment = First;
     }
 
     if (SubSegment == NULL)

@@ -495,6 +495,7 @@ static const struct
     /* the microphone of a headset in the combined jack */
     { 0x10ec0256, 0x104318b1, 0x19, 0x03a11020 },   /* ASUS MJ401TA */
     { 0x10ec0256, 0x104318f1, 0x19, 0x03a11020 },   /* ASUS TUF FX505DT */
+    { 0x10ec0235, 0x104318f1, 0x19, 0x03a11020 },   /* the same, as its chip really answers */
     { 0x10ec0256, 0x1d721901, 0x19, 0x03a11020 },   /* RedmiBook 14 */
     { 0x10ec0256, 0x1d721945, 0x19, 0x03a11020 },   /* Redmi G */
 };
@@ -1125,7 +1126,13 @@ CHDACodec::StartRealtek(void)
             WriteCoef(REALTEK_COEF_NID, 0x1b, 0x0e6b);
             break;
 
+        case 0x0235:
         case 0x0255:
+            UpdateCoef(0x57, 0x04, 0x0007, 0x0004);
+            UpdateCoef(REALTEK_COEF_NID, 0x46, 3 << 12, 0);
+            UpdateCoef(0x53, 0x02, 0x8000, 1 << 15);
+            UpdateCoef(0x53, 0x02, 0x8000, 0);
+            WriteCoef(REALTEK_COEF_NID, 0x36, 0x5757);
             WriteCoef(REALTEK_COEF_NID, 0x45, 0xd489);
             WriteCoef(REALTEK_COEF_NID, 0x1b, 0x0c2b);
             WriteCoef(0x57, 0x03, 0x8ea6);
