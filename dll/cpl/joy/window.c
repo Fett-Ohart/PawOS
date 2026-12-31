@@ -701,7 +701,7 @@ ShowControllers(HINSTANCE hInstance, HWND hParent)
     if (FAILED(DirectInput8Create(hInstance, DIRECTINPUT_VERSION, &IID_IDirectInput8W, (void **)&g.Input, NULL)))
         g.Input = NULL;
     GetSystemDirectoryW(Path, _countof(Path) - 16);
-    lstrcatW(Path, L"\\bthprops.cpl");
+    lstrcatW(Path, L"\\bthserv.exe");      /* without it the Bluetooth window can't connect anything */
     g.HaveBluetooth = GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES;
 
     Class.lpfnWndProc = WindowProc;
