@@ -38,8 +38,10 @@ but no test has forced it to run.
 
 ## Tests so far
 
-All in QEMU without hardware acceleration, one processor core, on ReactOS's ready-made 64-bit system
+All in QEMU without hardware acceleration, one processor core. Most ran on ReactOS's ready-made 64-bit system
 0.4.17-dev-1613 with our `lxe100.sys` added. Never on a real computer.
+
+- PawOS built whole by us (GCC 8.4, graft included): starts, gets online, ping 4 of 4, 10 MB each way correct.
 
 - Before: `ipconfig` shows no network card. After: address by DHCP, ping 4 of 4.
 - `tests/nettest.c` (with `tests/echo.py` on the other end) sends random-looking data to an echo server and compares every byte that comes back.
@@ -54,8 +56,6 @@ All in QEMU without hardware acceleration, one processor core, on ReactOS's read
 
 - Switching a network card off while the system runs (`DIF_PROPERTYCHANGE`) is refused. ReactOS's own `e1000` card
   is refused the same way, so that isn't the graft. It means NT itself has never called our `MiniportHalt`.
-- PawOS built whole with GCC, graft included, builds without errors but stops early while starting
-  (`Assertion failed: Heap != NULL`, `sdk/lib/rtl/heap.c`), before `lxe100.sys` loads.
 
 ## Next, on the way to AMD graphics
 
