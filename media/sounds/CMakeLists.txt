@@ -1,5 +1,6 @@
 
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/ReactOS_Critical_Stop.wav DESTINATION reactos/media FOR all)
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/ReactOS_Startup.wav DESTINATION reactos/media FOR all)
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/ReactOS_Notify.wav DESTINATION reactos/media FOR all)
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/ReactOS_Recycle.wav DESTINATION reactos/media FOR all)
+# PawOS: made by media/pawos/sounds/make_sounds.py
+file(GLOB PAWOS_SOUNDS ${CMAKE_CURRENT_SOURCE_DIR}/PawOS_*.wav)
+foreach(sound ${PAWOS_SOUNDS})
+    add_cd_file(FILE ${sound} DESTINATION reactos/media FOR all)
+endforeach()

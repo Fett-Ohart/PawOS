@@ -40,6 +40,7 @@ IDI_STARTMENU2      ICON "res/ico/257.ico"
 \*******************************************************************************/
 
 IDB_START                           BITMAP "res/bmp/143.bmp"
+IDB_PAWSTART_USER                   BITMAP "res/bmp/pawuser.bmp"
 IDB_TASKBARPROP_AUTOHIDE            BITMAP "res/bmp/145.bmp"
 IDB_TASKBARPROP_LOCK_GROUP_QL       BITMAP "res/bmp/146.bmp"
 IDB_TASKBARPROP_NOLOCK_GROUP_QL     BITMAP "res/bmp/147.bmp"
@@ -71,6 +72,20 @@ STRINGTABLE
 BEGIN
     //IDS_HELP_COMMAND "helpctr.exe>-FromStartHelp"
     IDS_HELP_COMMAND "https://reactos.org/"
+    IDS_PAWSTART_ALL "All Programs"
+    IDS_PAWSTART_BACK "Back"
+    IDS_PAWSTART_SEARCH "Search programs and files"
+    IDS_PAWSTART_FIND "Look in my files..."
+    IDS_PAWSTART_LOGOFF "Log off"
+    IDS_PAWSTART_POWER "Shut down or restart"
+    IDS_PAWSTART_DEVICES "Devices"
+    IDS_PAWSTART_RUN "Run..."
+    IDS_PAWSTART_HELP "Help"
+    IDS_PAWSTART_OPEN "&Open"
+    IDS_PAWSTART_KEEP "&Keep on this list"
+    IDS_PAWSTART_REMOVE "&Remove from this list"
+    IDS_PAWSTART_FILES "Files"
+    IDS_PAWSTART_SHOW "Open its &folder"
 END
 
 IDA_TASKBAR  ACCELERATORS

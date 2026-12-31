@@ -396,6 +396,29 @@ MenuInit(VOID)
 }
 
 
+/* PawOS: a theme can bring its own menu font, so make the menu fonts again */
+VOID
+MenuUpdateFonts(VOID)
+{
+  HFONT hOld = ghMenuFont, hOldBold = ghMenuFontBold;
+
+  if (!hOld || !hOldBold)
+    return;
+
+  ghMenuFont = ghMenuFontBold = NULL;
+  if (!MenuInit())
+  {
+    ghMenuFont = hOld;
+    ghMenuFontBold = hOldBold;
+    return;
+  }
+
+  GreSetObjectOwner(hOld, GDI_OBJ_HMGR_POWNED);
+  GreDeleteObject(hOld);
+  GreSetObjectOwner(hOldBold, GDI_OBJ_HMGR_POWNED);
+  GreDeleteObject(hOldBold);
+}
+
 /**********************************************************************
  *		MENU_depth
  *
@@ -1645,6 +1668,28 @@ static void FASTCALL MENU_GetBitmapItemSize(PITEM lpitem, SIZE *size, PWND WndOw
     }
 }
 
+/* PawOS: does any dot of this 32 bit picture say how solid it is? */
+static BOOL
+MENU_HasAlpha(HBITMAP hbmp)
+{
+    BOOL Found = FALSE;
+    LONG x, y;
+    PSURFACE psurf = SURFACE_ShareLockSurface(hbmp);
+    if (!psurf)
+        return FALSE;
+    if (psurf->SurfObj.iBitmapFormat == BMF_32BPP && psurf->SurfObj.pvScan0)
+    {
+        for (y = 0; y < psurf->SurfObj.sizlBitmap.cy && !Found; y++)
+        {
+            const BYTE *Line = (const BYTE *)psurf->SurfObj.pvScan0 + y * psurf->SurfObj.lDelta;
+            for (x = 0; x < psurf->SurfObj.sizlBitmap.cx && !Found; x++)
+                Found = Line[x * 4 + 3] != 0;
+        }
+    }
+    SURFACE_ShareUnlockSurface(psurf);
+    return Found;
+}
+
 /***********************************************************************
  *           MenuDrawBitmapItem
  *
@@ -1791,6 +1836,15 @@ static void FASTCALL MENU_DrawBitmapItem(HDC hdc, PITEM lpitem, const RECT *rect
     {
         ++left;
         ++top;
+    }
+    /* PawOS: pictures that say themselves where they are see-through keep their colors on the marked line too */
+    if (!IS_MAGIC_BITMAP(hbmToDraw) && bm.bmBitsPixel == 32 && MENU_HasAlpha(bmp))
+    {
+        BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+        INT cx = min(w, bm.bmWidth), cy = min(h, bm.bmHeight);
+        NtGdiAlphaBlend(hdc, left, top, cx, cy, hdcMem, 0, 0, cx, cy, blend, NULL);
+        IntGdiDeleteDC( hdcMem, FALSE );
+        return;
     }
     NtGdiBitBlt( hdc, left, top, w, h, hdcMem, bmp_xoffset, 0, rop , CLR_INVALID, 0);
     IntGdiDeleteDC( hdcMem, FALSE );

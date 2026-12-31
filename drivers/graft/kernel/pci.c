@@ -420,6 +420,20 @@ void pci_unmap_rom(struct pci_dev *d, void __iomem *p)
 	pci_read_config_dword(d, d->rom_base_reg, &v);
 	pci_write_config_dword(d, d->rom_base_reg, v & ~PCI_ROM_ADDRESS_ENABLE);
 }
+int pci_enable_rom(struct pci_dev *d)
+{
+	u32 v;
+	pci_read_config_dword(d, d->rom_base_reg, &v);
+	if (!(v & PCI_ROM_ADDRESS_MASK)) return -1; /* nobody gave it an address */
+	pci_write_config_dword(d, d->rom_base_reg, v | PCI_ROM_ADDRESS_ENABLE);
+	return 0;
+}
+void pci_disable_rom(struct pci_dev *d)
+{
+	u32 v;
+	pci_read_config_dword(d, d->rom_base_reg, &v);
+	pci_write_config_dword(d, d->rom_base_reg, v & ~PCI_ROM_ADDRESS_ENABLE);
+}
 
 /* Puts the card itself to sleep or wakes it. The PC's own switches (ACPI) stay untouched */
 int pci_set_power_state(struct pci_dev *d, pci_power_t want)

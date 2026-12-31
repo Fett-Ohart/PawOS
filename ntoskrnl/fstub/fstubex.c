@@ -416,7 +416,7 @@ FstubCreateDiskEFI(IN PDEVICE_OBJECT DeviceObject,
     /* Set first usable LBA: Legacy MBR + GPT header + Partitions entries */
     FirstUsableLBA = SectorsForPartitions + 2;
     /* Set last usable LBA: Last sector - GPT header - Partitions entries */
-    LastUsableLBA = Disk->SectorCount - SectorsForPartitions - 1;
+    LastUsableLBA = Disk->SectorCount - SectorsForPartitions - 2;
 
     /* First, write primary table */
     Status = FstubWritePartitionTableEFI(Disk,
@@ -944,11 +944,8 @@ FstubReadHeaderEFI(IN PDISK_INFORMATION Disk,
             return Status;
         }
 
-        /* Then complete checksum by computing on each partition */
-        for (i = 0; i < LonelyPartitions; i++)
-        {
-            PreviousCRC32 = RtlComputeCrc32(PreviousCRC32, Sector + i * PARTITION_ENTRY_SIZE, PARTITION_ENTRY_SIZE);
-        }
+        /* Then complete checksum with what is used of that sector (this is a size in bytes) */
+        PreviousCRC32 = RtlComputeCrc32(PreviousCRC32, Sector, LonelyPartitions);
     }
 
     /* Finally, release memory */
@@ -1033,7 +1030,7 @@ FstubReadPartitionTableEFI(IN PDISK_INFORMATION Disk,
             /* Then set first usable LBA: Legacy MBR + GPT header + Partitions entries */
             EfiHeader->FirstUsableLBA = SectorsForPartitions + 2;
             /* Then set last usable LBA: Last sector - GPT header - Partitions entries */
-            EfiHeader->LastUsableLBA = Disk->SectorCount - SectorsForPartitions - 1;
+            EfiHeader->LastUsableLBA = Disk->SectorCount - SectorsForPartitions - 2;
             /* Inform that we'll rewrite partition table */
             UpdatedPartitionTable = TRUE;
         }
@@ -2515,7 +2512,7 @@ IoWritePartitionTableEx(IN PDEVICE_OBJECT DeviceObject,
                     /* Set first usable LBA: Legacy MBR + GPT header + Partitions entries */
                     FirstUsableLBA = SectorsForPartitions + 2;
                     /* Set last usable LBA: Last sector - GPT header - Partitions entries */
-                    LastUsableLBA = Disk->SectorCount - SectorsForPartitions - 1;
+                    LastUsableLBA = Disk->SectorCount - SectorsForPartitions - 2;
                     /* Write primary table */
                     Status = FstubWritePartitionTableEFI(Disk,
                                                          DiskGuid,

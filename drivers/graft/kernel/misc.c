@@ -3,6 +3,7 @@
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/radix-tree.h>
+#include <linux/maple_tree.h>
 #include <linux/random.h>
 #include <linux/crc32.h>
 #include <linux/crc32poly.h>
@@ -26,6 +27,9 @@
 
 /* ---- The log ---- */
 
+static bool talkative; /* the option graft.talkative=1: debug messages too. Which ones, the driver's own options say, such as drm.debug=0x6 */
+__module_param_call("graft.", talkative, &param_ops_bool, &talkative, 0, -1, 0);
+
 int _printk(const char *fmt, ...)
 {
 	char line[400];
@@ -36,7 +40,7 @@ int _printk(const char *fmt, ...)
 	n = vscnprintf(line, sizeof(line), fmt, a);
 	va_end(a);
 	while (p[0] == KERN_SOH_ASCII && p[1]) {
-		if (p[1] == '7') return n; /* debug */
+		if (p[1] == '7' && !talkative) return n; /* debug */
 		p += 2;
 	}
 	host_log(p);
@@ -157,6 +161,7 @@ u32 get_random_u32(void) { return get_random_u64(); }
 u16 get_random_u16(void) { return get_random_u64(); }
 u8 get_random_u8(void) { return get_random_u64(); }
 u32 __get_random_u32_below(u32 n) { return mul_u64_u32_shr(get_random_u32(), n, 32); }
+/* Linux's own uses a table that its build makes. Few ask, and only for short pieces. */
 u32 crc32_le(u32 crc, const void *p, size_t n)
 {
 	const u8 *b = p;
@@ -214,6 +219,7 @@ SETTER(ulong, unsigned long, kstrtoul) SETTER(ullong, unsigned long long, kstrto
 static int set_bool(const char *v, const struct kernel_param *p) { return kstrtobool(v, (bool *)p->arg); }
 static int set_bint(const char *v, const struct kernel_param *p) { bool b; int e = kstrtobool(v, &b); if (!e) *(int *)p->arg = b; return e; }
 static int set_charp(const char *v, const struct kernel_param *p) { *(const char **)p->arg = v; return 0; } /* our copy stays as long as the driver */
+static int set_string(const char *v, const struct kernel_param *p) { return strscpy(p->str->string, v, p->str->maxlen) < 0 ? -ENOSPC : 0; }
 /* "name=1,2,3": a list */
 static int set_array(const char *v, const struct kernel_param *p)
 {
@@ -232,7 +238,7 @@ static int set_array(const char *v, const struct kernel_param *p)
 	return 0;
 }
 const struct kernel_param_ops param_array_ops = { .set = set_array };
-const struct kernel_param_ops param_ops_bool = { .set = set_bool }, param_ops_bint = { .set = set_bint }, param_ops_charp = { .set = set_charp }, param_ops_string;
+const struct kernel_param_ops param_ops_bool = { .set = set_bool }, param_ops_bint = { .set = set_bint }, param_ops_charp = { .set = set_charp }, param_ops_string = { .set = set_string };
 
 extern const struct kernel_param __param_start[], __param_end[];
 static char options[256];
@@ -250,8 +256,9 @@ static void set_options(void)
 		*value++ = 0;
 		if (*value == '"') { rest = ++value; strsep(&rest, "\""); } else { rest = value; strsep(&rest, " "); }
 		for (p = __param_start; p < __param_end; p++) {
-			const char *name = strrchr(p->name, '.');
-			if (strcmp(name ? name + 1 : p->name, one)) continue;
+			const char *name = strrchr(p->name, '.'), *dot = strchr(one, '.');
+			if (strcmp(name ? name + 1 : p->name, dot ? dot + 1 : one)) continue;
+			if (dot && strncmp(p->name, one, dot - one)) continue; /* "nouveau.debug" is the one in nouveau_drm, not the graphics core's */
 			e = p->ops->set ? p->ops->set(value, p) : -EINVAL;
 			break;
 		}
@@ -268,6 +275,7 @@ BORDER int kpi_start(void)
 	printk("graft: base %px\n", kpi_start);
 	graft_cpu_init();
 	radix_tree_init();
+	maple_tree_init();
 	graft_sched_init();
 	set_options();
 	for (c = __initcalls_start; c < __initcalls_end; c++) {

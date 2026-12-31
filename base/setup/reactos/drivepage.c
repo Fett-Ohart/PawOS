@@ -17,6 +17,7 @@
 #include <ntddscsi.h>
 
 #include "resource.h"
+#include <driveteam/teamdlg.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -419,21 +420,21 @@ FormatDlgProcWorker(
                 /* In unattended mode, preselect the file system */
                 switch (SetupData.USetupData.FsType)
                 {
-                    /* 1 is for BtrFS */
-                    case 1:
-                        DefaultFs = L"BTRFS";
+                    /* 0 is for FAT */
+                    case 0:
+                        DefaultFs = L"FAT";
                         break;
 
-                    /* If we don't understand input, default to FAT */
+                    /* 1 is for BtrFS, which is also the default */
                     default:
-                        DefaultFs = L"FAT";
+                        DefaultFs = L"BTRFS";
                         break;
                 }
             }
             else
             {
-                /* By default select the "FAT" file system */
-                DefaultFs = L"FAT";
+                /* By default select the "BTRFS" file system */
+                DefaultFs = L"BTRFS";
             }
 
             /* Retrieve the selected volume and create information */
@@ -917,7 +918,7 @@ GetPartitionTypeString(
     {
         /* Do the table lookup */
         PCSTR Description = LookupPartitionTypeString(PartEntry->DiskEntry->DiskStyle,
-                                                      &PartEntry->PartitionType);
+                                                      GetPartEntryType(PartEntry));
         if (Description)
         {
             StringCchCopyA(strBuffer, cchBuffer, Description);
@@ -1112,6 +1113,8 @@ PrintPartitionData(
                          L"%S",
                          PartType);
     }
+    if (IsTeamPartition(PartEntry))
+        StringCchCopyW(LineBuffer, ARRAYSIZE(LineBuffer), L"Drive team");
     TreeList_SetItemText(hWndList, htiPart, 1, LineBuffer);
 
     /* Format the partition size */
@@ -1621,6 +1624,45 @@ DoDeletePartition(
 }
 
 
+/**
+ * @brief
+ * Tells whether PawOS may go on the given disk region. This is what keeps a
+ * quick click on "Next" from putting it on the partition that starts the
+ * computer, or on somebody's Windows drive.
+ **/
+static BOOL
+CanInstallOnPartition(
+    _In_ PSETUPDATA pSetupData,
+    _In_ PPARTITEM PartItem)
+{
+    PPARTENTRY PartEntry = PartItem->PartEntry;
+    ULONGLONG SizeInMB = GetPartEntrySizeInBytes(PartEntry) / (1024 * 1024);
+
+    /* Too small? (~0: the needed size is not known) */
+    if (pSetupData->USetupData.RequiredPartitionDiskSpace != ~0 &&
+        SizeInMB < pSetupData->USetupData.RequiredPartitionDiskSpace)
+    {
+        return FALSE;
+    }
+
+    if (!PartEntry->IsPartitioned)
+        return (PartitionCreateChecks(PartEntry, 0ULL, 0) == NOT_AN_ERROR);
+
+    if (!PartEntry->Volume || IsEfiSystemPartition(PartEntry))
+        return FALSE;
+
+    /* We cannot live on NTFS. The user has to ask for formatting it first */
+    if (PartEntry->Volume->FormatState == Formatted &&
+        _wcsicmp(PartEntry->Volume->Info.FileSystem, L"NTFS") == 0 &&
+        !(PartItem->VolCreate && *PartItem->VolCreate->FileSystemName) &&
+        !(pSetupData->bUnattend && pSetupData->USetupData.FormatPartition))
+    {
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
 static BOOLEAN
 SelectInstallPartition(
     _In_ PSETUPDATA pSetupData,
@@ -1647,6 +1689,9 @@ SelectInstallPartition(
         return FALSE; // Fail
     PartEntry = PartItem->PartEntry;
     ASSERT(PartEntry);
+
+    if (!CanInstallOnPartition(pSetupData, PartItem))
+        return FALSE; // Fail
 
     /*
      * Check whether the user wants to install ReactOS on a disk that
@@ -1704,16 +1749,12 @@ SelectInstallPartition(
     ASSERT(!IsContainerPartition(PartEntry->PartitionType));
     ASSERT(PartEntry->Volume);
 
-#if 0 // TODO: Implement!
-    if (!IsPartitionLargeEnough(PartEntry))
-    {
-        MUIDisplayError(ERROR_INSUFFICIENT_PARTITION_SIZE, Ir, POPUP_WAIT_ANY_KEY,
-                        USetupData.RequiredPartitionDiskSpace);
-        return FALSE; // Fail
-    }
-#endif
-
     /* Force formatting only if the partition doesn't have a volume (may or may not be formatted) */
+    if (IsTeamPartition(PartEntry) && PartEntry->Volume->FormatState == Formatted)
+    {
+        /* Formatting one drive of a team would break it. It is ready as it is. */;
+    }
+    else
     if (PartEntry->Volume &&
         ((PartEntry->Volume->FormatState == Formatted) ||
          (PartItem->VolCreate && *PartItem->VolCreate->FileSystemName)) &&
@@ -1752,6 +1793,64 @@ SelectInstallPartition(
            (PartItem->VolCreate && *PartItem->VolCreate->FileSystemName));
     InstallPartition = PartEntry;
     return TRUE;
+}
+
+/**
+ * @brief
+ * Lets the user make one big, fast or safe drive out of several,
+ * and shows the drives as they are afterwards.
+ **/
+static VOID
+TeamUpDrives(
+    _In_ PSETUPDATA pSetupData,
+    _In_ HWND hwndDlg)
+{
+    HWND hList = GetDlgItem(hwndDlg, IDC_PARTITION);
+    DRIVETEAM_DIALOG Team = {0};
+    PLIST_ENTRY Entry;
+    PVOLENTRY Volume;
+    PPARTLIST List;
+    HTLITEM hItem;
+    HCURSOR hOldCursor;
+
+    /* The boot loader can't start from a team, so each drive gets a small partition for it */
+    Team.Gpt = (pSetupData->USetupData.ArchType == ARCH_Efi);
+    Team.BootSize = 300 * MB;
+    Team.Label = L"PawOS";
+    Team.Finish = FormatTeamBootPartitions;
+    if (DriveTeamDialog(GetParent(hwndDlg), pSetupData->hInstance, &Team) != IDOK)
+        return;
+
+    /* All that we knew about the drives is out of date */
+    hOldCursor = SetCursor(LoadCursorW(NULL, (PCWSTR)IDC_WAIT));
+    List = RecreatePartitionList(pSetupData->PartitionList);
+    if (!List)
+    {
+        SetCursor(hOldCursor);
+        DisplayMessage(hwndDlg, MB_ICONERROR | MB_OK, NULL,
+                       L"The drives are teamed up, but could not be listed again.\n"
+                       L"Please close Setup and start it once more.");
+        return;
+    }
+    TreeList_DeleteAllItems(hList);
+    InstallPartition = NULL;
+    DestroyPartitionList(pSetupData->PartitionList);
+    pSetupData->PartitionList = List;
+    DrawPartitionList(hList, List);
+    SetCursor(hOldCursor);
+
+    /* Suggest the team for installing */
+    for (Entry = List->VolumesList.Flink; Entry != &List->VolumesList; Entry = Entry->Flink)
+    {
+        Volume = CONTAINING_RECORD(Entry, VOLENTRY, ListEntry);
+        if (Volume->PartEntry && _wcsicmp(Volume->Info.DeviceName, Team.Name) == 0)
+        {
+            if (FindPartitionItem(hList, Volume->PartEntry, &hItem) && hItem)
+                TreeList_SelectItem(hList, hItem);
+            break;
+        }
+    }
+    SetFocus(hList);
 }
 
 INT_PTR
@@ -1816,6 +1915,10 @@ DriveDlgProc(
                                 (LPARAM)pSetupData);
                 return TRUE;
             }
+
+            case IDC_TEAMUP:
+                TeamUpDrives(pSetupData, hwndDlg);
+                return TRUE;
 
             case IDC_INITDISK:
             {
@@ -1901,6 +2004,7 @@ DriveDlgProc(
 
             case IDC_PARTFORMAT:
             {
+                HTLITEM hItem;
                 PPARTITEM PartItem;
                 PPARTENTRY PartEntry;
                 INT_PTR ret;
@@ -1930,6 +2034,14 @@ DriveDlgProc(
                                       hwndDlg,
                                       FormatDlgProc,
                                       (LPARAM)&PartCreateCtx);
+
+                /* A partition that was no good for installing may be now:
+                 * reselect it so that the "Next" button is up-to-date */
+                if (GetSelectedPartition(hList, &hItem))
+                {
+                    TreeList_SetItemState(hList, hItem, 0, TVIS_SELECTED);
+                    TreeList_SetItemState(hList, hItem, TVIS_SELECTED, TVIS_SELECTED);
+                }
                 DBG_UNREFERENCED_PARAMETER(ret);
                 break;
             }
@@ -1969,7 +2081,10 @@ DriveDlgProc(
                 if (DisplayMessage(GetParent(hwndDlg),
                                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
                                    MAKEINTRESOURCEW(IDS_WARN_DELETE_PARTITION_TITLE),
-                                   MAKEINTRESOURCEW(uIDWarnMsg)) == IDYES)
+                                   IsTeamPartition(PartEntry)
+                                       ? L"This partition belongs to a drive team. Deleting it can cost\n"
+                                         L"you everything on the whole team.\n\nDo you really want to delete it?"
+                                       : MAKEINTRESOURCEW(uIDWarnMsg)) == IDYES)
                 {
                     /* ... make it so! */
                     if (!DoDeletePartition(hList, pSetupData->PartitionList,
@@ -2105,7 +2220,7 @@ DriveDlgProc(
                             /* Show the "Format" button, but enable it only
                              * if a formattable volume is present */
                             ShowDlgItem(hwndDlg, IDC_PARTFORMAT, SW_SHOW);
-                            EnableDlgItem(hwndDlg, IDC_PARTFORMAT, !!PartEntry->Volume);
+                            EnableDlgItem(hwndDlg, IDC_PARTFORMAT, PartEntry->Volume && !IsTeamPartition(PartEntry));
                         }
 
                         /* Show the "Delete" partition button, but enable it
@@ -2132,7 +2247,7 @@ DriveDlgProc(
 
                         // TODO: In the future: first test needs to be augmented with:
                         // (... && PartEntry->Volume->IsSimpleVolume)
-                        if ((PartEntry->IsPartitioned && PartEntry->Volume) || CanBePartitioned)
+                        if (CanInstallOnPartition(pSetupData, PartItem))
                         {
                             // ASSERT(PartEntry != PartEntry->DiskEntry->ExtendedPartition);
                             ASSERT(!IsContainerPartition(PartEntry->PartitionType));

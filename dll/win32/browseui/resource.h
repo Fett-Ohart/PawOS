@@ -24,6 +24,12 @@
 #define IDM_FILE_CLOSE                   0xA021
 #define IDM_FILE_EXPLORE_MENU            0xA027
 #define IDM_BACKSPACE                    0xA032
+#define IDM_FILE_NEWTAB                  0xA040  /* PawOS: folder tabs, up to 0xA047 */
+#define IDM_TAB_COPY                     0xA041
+#define IDM_TAB_WINDOW                   0xA042
+#define IDM_TAB_CLOSE                    0xA043
+#define IDM_TAB_CLOSEOTHERS              0xA044
+#define IDM_TAB_REOPEN                   0xA045
 #define IDM_EXPLORE_ITEM_FIRST           0xA470
 #define IDM_EXPLORE_ITEM_LAST            0xA570
 #define IDM_FILE_EXPLORE_SEP             0xA028
@@ -183,6 +189,14 @@
 
 #define IDS_PARSE_ADDR_ERR_TITLE 9600
 #define IDS_PARSE_ADDR_ERR_TEXT  9601
+
+/* PawOS: folder tabs. In a block of 16 of their own, so languages without them get the English ones */
+#define IDS_TAB_NEW              9664
+#define IDS_TAB_COPY             9665
+#define IDS_TAB_WINDOW           9666
+#define IDS_TAB_CLOSE            9667
+#define IDS_TAB_CLOSEOTHERS      9668
+#define IDS_TAB_REOPEN           9669
 
 #define COL_NAME_INDEX      0
 #define COL_LOCATION_INDEX  1

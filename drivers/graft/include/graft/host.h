@@ -171,7 +171,7 @@ BORDER void *host_iomap_as(h_u64 phys, size_t size, int cache);
 BORDER void *host_block_alloc(size_t size, h_u64 max_phys); /* one piece of real memory, aligned to its size */
 BORDER void host_on_each_cpu(host_fn fn, void *arg);    /* one after the other, in this thread. PASSIVE_LEVEL */
 BORDER int host_pci_space(h_u32 bus, h_u32 devfn, h_u32 at, void *data, h_u32 size, int write); /* returns bytes done */
-BORDER int host_file_read(const char *name, void **data, size_t *size); /* below \\SystemRoot. PASSIVE_LEVEL. 0: done */
+BORDER int host_file_read(const char *name, void **data, size_t *size); /* below \\SystemRoot, or a whole NT path: /??/D:/x. PASSIVE_LEVEL. 0: done, -1: not there, -2: there, but no memory for it or can't be read */
 BORDER int host_is_ram(h_u64 pfn);
 BORDER int host_ram_in(h_u64 phys, h_u64 size);         /* is any of it NT's ordinary memory */
 BORDER void *host_acpi_table(const char *name, h_u64 *phys, h_u32 *size); /* a copy for host_free, and where the real one is */
@@ -188,8 +188,8 @@ BORDER void host_stay_loaded(void *driver_object);
 BORDER void host_panic(const char *why);
 
 /* A graphics card, as the video glue sees it */
-struct kpi_mode { h_u32 width, height, hz; };
-struct kpi_screen { h_u32 width, height, pitch, bpp; h_u64 phys, size; };
+struct kpi_mode { h_u32 width, height, hz, pitch; };
+struct kpi_screen { h_u32 width, height, pitch, bpp; h_u64 phys, size; void *virt; }; /* virt: the picture isn't in one piece of real memory, but it is here */
 BORDER int kpi_start(void);                                          /* once, before anything else here */
 BORDER void *kpi_drm_probe(const struct kpi_pci_info *info, void *host);
 BORDER int kpi_drm_modes(void *kpi, struct kpi_mode *list, int max);  /* returns how many */

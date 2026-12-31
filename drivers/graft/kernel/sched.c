@@ -208,12 +208,16 @@ static noinline struct graft_task *task_enter(void) { task_exit(); return (struc
 
 /* ---- Programs: their threads come in through kernel/door.c and leave again ---- */
 
+/* A driver may want to write into a program's memory after the program's call has returned. We can't do that yet. This stand-in for
+ * "the program's memory" always says that the program is gone (mm_users is 0), so such a driver gives up in order instead of crashing. */
+static struct mm_struct graft_no_mm = { .mm_count = ATOMIC_INIT(1), .mmap_lock = __RWSEM_INITIALIZER(graft_no_mm.mmap_lock) };
 noinline void graft_program_enter(u32 pid, const char *name)
 {
 	struct graft_task *g = task_enter();
 	g->t.flags &= ~PF_KTHREAD;
 	g->t.tgid = pid;
 	strscpy(g->t.comm, name, sizeof(g->t.comm));
+	g->t.mm = &graft_no_mm;
 	g->program = true;
 }
 noinline void graft_program_leave(void) { task_exit(); }
@@ -283,6 +287,16 @@ signed long schedule_timeout(signed long timeout)
 	return timeout < 0 ? 0 : timeout;
 }
 signed long schedule_timeout_interruptible(signed long t) { __set_current_state(TASK_INTERRUPTIBLE); return schedule_timeout(t); }
+/* The same with a finer clock. NT wakes us on a tick, so a short nap can last 10 to 16 ms. */
+int schedule_hrtimeout(ktime_t *end, const enum hrtimer_mode mode)
+{
+	u64 until;
+	if (!end) { schedule(); return -EINTR; }
+	if (!*end) { __set_current_state(TASK_RUNNING); return 0; }
+	until = *end + (mode & HRTIMER_MODE_REL ? host_time_ns() : 0);
+	task_sleep(until);
+	return host_time_ns() >= until ? 0 : -EINTR;
+}
 long io_schedule_timeout(long t) { return schedule_timeout(t); }
 int io_schedule_prepare(void) { return 0; }
 void io_schedule_finish(int token) { }
@@ -391,7 +405,8 @@ struct timespec64 ns_to_timespec64(s64 ns)
 	return ts;
 }
 void msleep(unsigned int ms) { host_msleep(ms); }
-void usleep_range_state(unsigned long min, unsigned long max, unsigned int state) { host_msleep(DIV_ROUND_UP(min, 1000)); }
+/* NT can only sleep until its next tick, 10 to 16 ms. Drivers nap for a few microseconds in loops, hundreds of times. Those naps are spent awake. */
+void usleep_range_state(unsigned long min, unsigned long max, unsigned int state) { if (min < 200) host_udelay(min); else host_msleep(DIV_ROUND_UP(min, 1000)); }
 void __udelay(unsigned long us) { host_udelay(us); }
 void __const_udelay(unsigned long x) { host_udelay(DIV_ROUND_UP(x, 0x10c7)); }
 void __ndelay(unsigned long ns) { host_udelay(DIV_ROUND_UP(ns, 1000)); }

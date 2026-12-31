@@ -52,4 +52,7 @@
 #define IDB_PROGRESS_BAR    21
 #define IDB_COPYRIGHT       22
 
-#define IDB_MAX_RESOURCES   IDB_COPYRIGHT
+#define IDB_PAW             23
+#define IDB_BOOTFX          24
+#define IDB_BOOTSND         25
+#define IDB_MAX_RESOURCES   IDB_BOOTSND

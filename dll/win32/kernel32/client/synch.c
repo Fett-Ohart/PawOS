@@ -18,6 +18,11 @@
 #undef InterlockedExchangeAdd
 #undef InterlockedCompareExchange
 
+/* The headers only have this for Vista and up */
+#ifndef CREATE_WAITABLE_TIMER_MANUAL_RESET
+#define CREATE_WAITABLE_TIMER_MANUAL_RESET 0x1
+#endif
+
 /* FUNCTIONS *****************************************************************/
 
 /*
@@ -336,6 +341,31 @@ CreateWaitableTimerW(IN LPSECURITY_ATTRIBUTES lpTimerAttributes OPTIONAL,
                                lpTimerAttributes,
                                lpTimerName,
                                bManualReset ? NotificationTimer : SynchronizationTimer);
+}
+
+/*
+ * @implemented
+ */
+HANDLE
+WINAPI
+CreateWaitableTimerExW(IN LPSECURITY_ATTRIBUTES lpTimerAttributes OPTIONAL,
+                       IN LPCWSTR lpTimerName OPTIONAL,
+                       IN DWORD dwFlags,
+                       IN DWORD dwDesiredAccess)
+{
+    /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (2) is refused too, like Windows did
+       before version 1803. Programs that ask for it then use a normal timer. */
+    if (dwFlags & ~CREATE_WAITABLE_TIMER_MANUAL_RESET)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    CreateNtObjectFromWin32Api(WaitableTimer, Timer, dwDesiredAccess,
+                               lpTimerAttributes,
+                               lpTimerName,
+                               (dwFlags & CREATE_WAITABLE_TIMER_MANUAL_RESET) ?
+                               NotificationTimer : SynchronizationTimer);
 }
 
 /*

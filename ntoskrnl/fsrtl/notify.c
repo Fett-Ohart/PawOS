@@ -424,7 +424,8 @@ FsRtlNotifyCompleteIrpList(IN PNOTIFY_CHANGE NotifyChange,
 
     DataLength = NotifyChange->DataLength;
 
-    NotifyChange->Flags &= (NOTIFY_IMMEDIATELY | WATCH_TREE);
+    /* What is being watched doesn't change with the first notification */
+    NotifyChange->Flags &= (NOTIFY_IMMEDIATELY | WATCH_TREE | WATCH_ROOT);
     NotifyChange->DataLength = 0;
     NotifyChange->LastEntry = 0;
 
@@ -858,6 +859,7 @@ FsRtlNotifyFilterChangeDirectory(IN PNOTIFY_SYNC NotifySync,
             {
                 SavedLength = NotifyChange->DataLength;
                 NotifyChange->DataLength = 0;
+                NotifyChange->LastEntry = 0;
                 FsRtlNotifyCompleteIrp(NotifyIrp, NotifyChange, SavedLength, STATUS_SUCCESS, FALSE);
             }
 
@@ -1216,6 +1218,7 @@ FsRtlNotifyFilterReportChange(IN PNOTIFY_SYNC NotifySync,
                                 }
                                 /* Now, we start looking for matching parts (unless we watch root) */
                                 TargetNumberOfParts = 0;
+                                LastPartOffset = 0;
                                 if (!(NotifyChange->Flags & WATCH_ROOT))
                                 {
                                     FullNumberOfParts = 1;

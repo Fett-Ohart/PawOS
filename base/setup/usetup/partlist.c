@@ -51,7 +51,7 @@ GetPartitionTypeString(
     {
         /* Do the table lookup */
         PCSTR Description = LookupPartitionTypeString(PartEntry->DiskEntry->DiskStyle,
-                                                      &PartEntry->PartitionType);
+                                                      GetPartEntryType(PartEntry));
         if (Description)
         {
             RtlStringCchCopyA(strBuffer, cchBuffer, Description);

@@ -250,6 +250,8 @@ BEGIN
     IDS_LAUTUS "Lautus"
     IDS_LUNAR "Lunar"
     IDS_MIZU "Mizu"
+    IDS_MIDNIGHTRUNE "Midnight Rune"
+    IDS_MOONGLASS "Moon Glass"
 END
 
 STRINGTABLE

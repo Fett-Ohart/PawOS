@@ -33,7 +33,7 @@ static NTSTATUS mountdev_query_stable_guid(device_extension* Vcb, PIRP Irp) {
     if (IrpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(MOUNTDEV_STABLE_GUID))
         return STATUS_INVALID_PARAMETER;
 
-    RtlCopyMemory(&msg->StableGuid, &Vcb->superblock.uuid, sizeof(GUID));
+    RtlCopyMemory(&msg->StableGuid, &Vcb->superblock.fsid, sizeof(GUID));
 
     Irp->IoStatus.Information = sizeof(MOUNTDEV_STABLE_GUID);
 
@@ -71,6 +71,14 @@ static NTSTATUS query_filesystems(void* data, ULONG length) {
         device_extension* Vcb = CONTAINING_RECORD(le, device_extension, list_entry);
         btrfs_filesystem_device* bfd;
 
+#ifdef __REACTOS__
+        // its drives are gone, only open files keep it around
+        if (Vcb->removing) {
+            le = le->Flink;
+            continue;
+        }
+#endif
+
         if (bfs) {
             bfs->next_entry = itemsize;
             bfs = (btrfs_filesystem*)((uint8_t*)bfs + itemsize);
@@ -86,7 +94,7 @@ static NTSTATUS query_filesystems(void* data, ULONG length) {
         length -= offsetof(btrfs_filesystem, device);
 
         bfs->next_entry = 0;
-        RtlCopyMemory(&bfs->uuid, &Vcb->superblock.uuid, sizeof(BTRFS_UUID));
+        RtlCopyMemory(&bfs->uuid, &Vcb->superblock.fsid, BTRFS_UUID_SIZE);
 
         ExAcquireResourceSharedLite(&Vcb->tree_lock, true);
 
@@ -113,7 +121,7 @@ static NTSTATUS query_filesystems(void* data, ULONG length) {
             itemsize += (ULONG)offsetof(btrfs_filesystem_device, name[0]);
             length -= (ULONG)offsetof(btrfs_filesystem_device, name[0]);
 
-            RtlCopyMemory(&bfd->uuid, &dev->devitem.device_uuid, sizeof(BTRFS_UUID));
+            RtlCopyMemory(&bfd->uuid, &dev->devitem.uuid, BTRFS_UUID_SIZE);
 
             if (dev->devobj) {
                 Status = dev_ioctl(dev->devobj, IOCTL_MOUNTDEV_QUERY_DEVICE_NAME, NULL, 0, &mdn, sizeof(MOUNTDEV_NAME), true, NULL);
@@ -150,6 +158,17 @@ static NTSTATUS query_filesystems(void* data, ULONG length) {
 
         le = le->Flink;
     }
+
+#ifdef __REACTOS__
+    if (!bfs) {
+        if (length < sizeof(btrfs_filesystem)) {
+            Status = STATUS_BUFFER_OVERFLOW;
+            goto end;
+        }
+
+        RtlZeroMemory(data, sizeof(btrfs_filesystem));
+    }
+#endif
 
     Status = STATUS_SUCCESS;
 

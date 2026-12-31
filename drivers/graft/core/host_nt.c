@@ -606,7 +606,7 @@ int host_file_read(const char *name, void **data, size_t *size)
     void *p = NULL;
     int i;
 
-    if (_snprintf(path, sizeof(path), "\\SystemRoot\\%s", name) < 0) return -1;
+    if (_snprintf(path, sizeof(path), *name == '/' ? "%s" : "\\SystemRoot\\%s", name) < 0) return -1;
     path[sizeof(path) - 1] = 0;
     for (i = 0; (wide[i] = path[i] == '/' ? '\\' : (UCHAR)path[i]); i++) ;
     RtlInitUnicodeString(&us, wide);
@@ -625,7 +625,7 @@ int host_file_read(const char *name, void **data, size_t *size)
         }
     }
     ZwClose(h);
-    if (!p) return -1;
+    if (!p) return -2;
     *data = p;
     *size = info.EndOfFile.LowPart;
     return 0;

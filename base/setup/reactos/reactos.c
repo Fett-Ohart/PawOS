@@ -1215,12 +1215,42 @@ SummaryDlgProc(
                     else
                     {
                         StringCchCopyW(CurrentItemText, ARRAYSIZE(CurrentItemText),
-                                       L"New ReactOS installation");
+                                       L"New PawOS installation");
                     }
                     SetDlgItemTextW(hwndDlg, IDC_INSTALLTYPE, CurrentItemText);
 
-                    SetDlgItemTextW(hwndDlg, IDC_INSTALLSOURCE, L"n/a");
-                    SetDlgItemTextW(hwndDlg, IDC_ARCHITECTURE, L"n/a");
+                    /* The disc or folder that Setup runs from */
+                    if (GetWindowsDirectoryW(CurrentItemText, ARRAYSIZE(CurrentItemText)) && CurrentItemText[1] == L':')
+                    {
+                        WCHAR Label[MAX_PATH] = L"";
+                        CurrentItemText[3] = UNICODE_NULL;
+                        GetVolumeInformationW(CurrentItemText, Label, ARRAYSIZE(Label), NULL, NULL, NULL, NULL, 0);
+                        CurrentItemText[2] = UNICODE_NULL;
+                        if (*Label)
+                        {
+                            StringCchCatW(CurrentItemText, ARRAYSIZE(CurrentItemText), L" \x2014 ");
+                            StringCchCatW(CurrentItemText, ARRAYSIZE(CurrentItemText), Label);
+                        }
+                    }
+                    else
+                    {
+                        StringCchCopyNW(CurrentItemText, ARRAYSIZE(CurrentItemText),
+                                        pSetupData->USetupData.SourceRootPath.Buffer,
+                                        pSetupData->USetupData.SourceRootPath.Length / sizeof(WCHAR));
+                    }
+                    SetDlgItemTextW(hwndDlg, IDC_INSTALLSOURCE, CurrentItemText);
+
+                    StringCchPrintfW(CurrentItemText, ARRAYSIZE(CurrentItemText), L"%s, %s",
+#if defined(_M_AMD64)
+                                     L"64-bit (x64)",
+#elif defined(_M_IX86)
+                                     L"32-bit (x86)",
+#else
+                                     L"ARM",
+#endif
+                                     (pSetupData->USetupData.ArchType == ARCH_Efi) ? L"UEFI" :
+                                     (pSetupData->USetupData.ArchType == ARCH_PcAT) ? L"BIOS" : L"other");
+                    SetDlgItemTextW(hwndDlg, IDC_ARCHITECTURE, CurrentItemText);
 
                     GetSettingDescription(GetCurrentListEntry(pSetupData->USetupData.ComputerList),
                                           CurrentItemText,
@@ -1640,6 +1670,20 @@ FsVolCallback(
          * If none, don't format it. */
         VolCreate = FindVolCreateInTreeByVolume(UiContext.hPartList,
                                                 FmtInfo->Volume);
+        if (!VolCreate && FmtInfo->Volume->PartEntry &&
+            IsEfiSystemPartition(FmtInfo->Volume->PartEntry))
+        {
+            /* The user doesn't get to see the EFI system partition we made.
+             * The firmware wants FAT there. */
+            static VOL_CREATE_INFO EfiVolCreate;
+
+            RtlZeroMemory(&EfiVolCreate, sizeof(EfiVolCreate));
+            EfiVolCreate.Volume = FmtInfo->Volume;
+            StringCchCopyW(EfiVolCreate.FileSystemName, _countof(EfiVolCreate.FileSystemName), L"FAT32");
+            EfiVolCreate.MediaFlag = FMIFS_HARDDISK;
+            EfiVolCreate.QuickFormat = TRUE;
+            VolCreate = &EfiVolCreate;
+        }
         if (!VolCreate)
             return FSVOL_SKIP;
         ASSERT(VolCreate->Volume == FmtInfo->Volume);
@@ -2254,7 +2298,23 @@ PrepareAndDoCopyThread(
                            ? 1 /* Install MBR and VBR */
                            : 0 /* Install VBR only */);
             if (Status == STATUS_SUCCESS)
+            {
+                /* On a team of drives, any of them should be able to start PawOS */
+                Status = InstallTeamBootManagers(
+                            pSetupData->USetupData.ArchType,
+                            pSetupData->PartitionList,
+                            SystemPartition,
+                            InstallVolume,
+                            &pSetupData->USetupData.SourceRootPath,
+                            &pSetupData->USetupData.DestinationArcPath);
+                if (Status != STATUS_SUCCESS)
+                {
+                    DisplayMessage(hWndParent, MB_ICONWARNING | MB_OK, NULL,
+                                   L"PawOS is installed on your drive team, but one of the other drives\n"
+                                   L"could not be made ready to start the computer.");
+                }
                 break; /* Successful installation */
+            }
 
             if (Status == ERROR_WRITE_BOOT)
             {

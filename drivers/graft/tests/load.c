@@ -1,4 +1,5 @@
-/* load NAME FILE [rounds]: starts and stops a driver, a few times over; 0 rounds: starts it and leaves it running. NAME is the service, FILE its .sys, a full path or one below drivers */
+/* load NAME FILE [rounds ["OPTIONS"]]: starts and stops a driver, a few times over; 0 rounds: starts it and leaves it running. NAME is the service, FILE its .sys, a full path or one below drivers.
+ * OPTIONS as on Linux's command line, such as "debug=debug" */
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +12,13 @@ int main(int c, char **v)
     s = CreateServiceA(m, v[1], v[1], SERVICE_ALL_ACCESS, SERVICE_KERNEL_DRIVER, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, path, NULL, NULL, NULL, NULL, NULL);
     if (!s) s = OpenServiceA(m, v[1], SERVICE_ALL_ACCESS);
     if (!s) { printf("no service: %lu\n", GetLastError()); return 1; }
+    if (c > 4)
+    {
+        char key[200]; HKEY k;
+        sprintf(key, "SYSTEM\\CurrentControlSet\\Services\\%s", v[1]);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, key, 0, KEY_SET_VALUE, &k) || RegSetValueExA(k, "Options", 0, REG_SZ, (const BYTE *)v[4], strlen(v[4]) + 1)) { printf("no options\n"); return 1; }
+        RegCloseKey(k);
+    }
     if (!n) { i = StartServiceA(s, 0, NULL); printf(i ? "runs\n" : "start says %lu\n", GetLastError()); return !i; }
     for (i = 0; i < n && !bad; i++)
     {

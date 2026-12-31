@@ -141,12 +141,19 @@ GetSnapActivationPoint(PWND Wnd, POINT pt)
 {
     // TODO: SPI_GETMOUSEDOCKTHRESHOLD
     RECT wa;
+    LONG corner;
     if (!GetSnapSetting(bDockMoving))
         return HTNOWHERE;
+    if (IS_KEY_DOWN(gafAsyncKeyState, VK_SHIFT))
+        return HTNOWHERE; /* The PawOS Kit puts it in one of the user's own places */
     UserSystemParametersInfo(SPI_GETWORKAREA, 0, &wa, 0); /* FIXME: MultiMon of PWND */
 
-    if (pt.x <= wa.left) return HTLEFT;
-    if (pt.x >= wa.right-1) return HTRIGHT;
+    /* The same places as in base/applications/pawkit/zones.cpp, which shows where the window will land */
+    corner = (wa.bottom - wa.top) / 5;
+    if (pt.x <= wa.left)
+        return pt.y < wa.top + corner ? HTTOPLEFT : pt.y >= wa.bottom - corner ? HTBOTTOMLEFT : HTLEFT;
+    if (pt.x >= wa.right-1)
+        return pt.y < wa.top + corner ? HTTOPRIGHT : pt.y >= wa.bottom - corner ? HTBOTTOMRIGHT : HTRIGHT;
     if (pt.y <= wa.top) return HTTOP; /* Maximize */
     return HTNOWHERE;
 }

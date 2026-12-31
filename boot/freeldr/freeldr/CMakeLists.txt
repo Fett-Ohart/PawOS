@@ -44,6 +44,7 @@ list(APPEND FREELDR_BOOTLIB_SOURCE
     lib/fs/fs.c
     lib/fs/iso.c
     lib/fs/ntfs.c
+    lib/fs/zstd.c
     lib/inifile/ini_init.c
     lib/inifile/inifile.c
     lib/inifile/parse.c
@@ -90,6 +91,11 @@ list(APPEND FREELDR_BASE_SOURCE
     freeldr.c
     ntldr/ntldropts.c # Is in rosload, but is currently needed by machpc.c and ramdisk.c
     lib/rtl/libsupp.c)
+
+# One unit made of third-party sources, keep it small and out of the precompiled header
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    set_source_files_properties(lib/fs/zstd.c PROPERTIES COMPILE_OPTIONS "-Os" SKIP_PRECOMPILE_HEADERS ON)
+endif()
 
 if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
     # Must be included together with disk/scsiport.c

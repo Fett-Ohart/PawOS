@@ -33,6 +33,56 @@ Format(
              Callback);
 }
 
+/* A team of drives (Btrfs on several of them) is one volume. Formatting just one of its pieces while the team is in use
+ * would take a drive out from under it, or everything if nothing is kept twice. */
+static BOOLEAN
+IsPieceOfRunningTeam(
+    _In_ PUNICODE_STRING Volume)
+{
+    static const UCHAR Magic[8] = { '_', 'B', 'H', 'R', 'f', 'S', '_', 'M' };
+    ULONGLONG Buffer[4096 / sizeof(ULONGLONG)];
+    const UCHAR* Id = (PUCHAR)Buffer + 32;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK Iosb;
+    LARGE_INTEGER Position;
+    UNICODE_STRING TeamName;
+    WCHAR Name[64];
+    NTSTATUS Status;
+    HANDLE Handle;
+
+    InitializeObjectAttributes(&ObjectAttributes, Volume, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&Handle, FILE_READ_DATA | SYNCHRONIZE, &ObjectAttributes, &Iosb,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    /* The superblock: id at 32, magic at 64, number of drives at 136 */
+    Position.QuadPart = 0x10000;
+    Status = NtReadFile(Handle, NULL, NULL, NULL, &Iosb, Buffer, sizeof(Buffer), &Position, NULL);
+    NtClose(Handle);
+    if (!NT_SUCCESS(Status) || Iosb.Information != sizeof(Buffer) ||
+        memcmp((PUCHAR)Buffer + 64, Magic, sizeof(Magic)) != 0 ||
+        Buffer[136 / sizeof(ULONGLONG)] < 2)
+    {
+        return FALSE;
+    }
+
+    /* In use means that the team can be opened */
+    RtlStringCchPrintfW(Name, ARRAYSIZE(Name),
+                        L"\\Device\\Btrfs{%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x}\\",
+                        Id[0], Id[1], Id[2], Id[3], Id[4], Id[5], Id[6], Id[7],
+                        Id[8], Id[9], Id[10], Id[11], Id[12], Id[13], Id[14], Id[15]);
+    RtlInitUnicodeString(&TeamName, Name);
+    InitializeObjectAttributes(&ObjectAttributes, &TeamName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&Handle, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &ObjectAttributes, &Iosb,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_SYNCHRONOUS_IO_NONALERT);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    NtClose(Handle);
+    return TRUE;
+}
+
 /* FMIFS.7 */
 VOID
 NTAPI
@@ -87,6 +137,13 @@ FormatEx(
 
     /* Trim the trailing backslash since we will work with a device object */
     usDriveRoot.Length -= sizeof(WCHAR);
+
+    if (IsPieceOfRunningTeam(&usDriveRoot))
+    {
+        DPRINT1("%wZ belongs to a team of drives that is in use, not formatting it\n", &usDriveRoot);
+        RtlFreeUnicodeString(&usDriveRoot);
+        goto Quit;
+    }
 
     RtlInitUnicodeString(&usLabel, Label);
 

@@ -14,6 +14,7 @@ list(APPEND SOURCE
     geninst.cpp
     gui.cpp
     integrity.cpp
+    leftovers.cpp
     loaddlg.cpp
     misc.cpp
     settings.cpp
@@ -29,6 +30,8 @@ list(APPEND SOURCE
     include/defines.h
     include/dialogs.h
     include/gui.h
+    include/leftovers.h
+    include/leftrules.h
     include/misc.h
     include/rapps.h
     include/resource.h

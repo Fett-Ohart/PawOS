@@ -2268,8 +2268,8 @@ static LRESULT WINAPI SysLinkWindowProc(HWND hwnd, UINT message,
         infoPtr->HasFocus = FALSE;
         infoPtr->MouseDownID = -1;
         infoPtr->TextColor = comctl32_color.clrWindowText;
-        infoPtr->LinkColor = comctl32_color.clrHighlight;
-        infoPtr->VisitedColor = comctl32_color.clrHighlight;
+        infoPtr->LinkColor = GetSysColor(COLOR_HOTLIGHT);
+        infoPtr->VisitedColor = GetSysColor(COLOR_HOTLIGHT);
         infoPtr->BreakChar = ' ';
         infoPtr->IgnoreReturn = infoPtr->Style & LWS_IGNORERETURN;
         TRACE("SysLink Ctrl creation, hwnd=%p\n", hwnd);

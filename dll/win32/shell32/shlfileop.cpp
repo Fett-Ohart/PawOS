@@ -23,6 +23,7 @@
  */
 
 #include "precomp.h"
+#include "PawTags.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -533,6 +534,7 @@ static DWORD SHNotifyRemoveDirectoryW(LPCWSTR path)
     }
     if (ret)
     {
+      PawTag_Gone(path);
       SHChangeNotify(SHCNE_RMDIR, SHCNF_PATHW, path, NULL);
       return ERROR_SUCCESS;
     }
@@ -715,6 +717,7 @@ static DWORD SHNotifyDeleteFileW(FILE_OPERATION *op, LPCWSTR path)
     {
         // Bit of a hack to make the progress bar move. We don't have progress inside the file, so inform when done.
         SHCopyProgressRoutine(FileSize, FileSize, FileSize, FileSize, 0, CALLBACK_STREAM_SWITCH, NULL, NULL, op);
+        PawTag_Gone(path);
         SHChangeNotify(SHCNE_DELETE, SHCNF_PATHW, path, NULL);
         return ERROR_SUCCESS;
     }
@@ -838,6 +841,7 @@ static DWORD SHNotifyMoveFileW(FILE_OPERATION *op, LPCWSTR src, LPCWSTR dest, BO
         }
         else
         {
+            PawTag_Moved(src, dest, isdir || PathIsDirectoryW(dest));
             SHChangeNotify(isdir ? SHCNE_MKDIR : SHCNE_CREATE, SHCNF_PATHW, dest, NULL);
             SHChangeNotify(isdir ? SHCNE_RMDIR : SHCNE_DELETE, SHCNF_PATHW, src, NULL);
         }
@@ -914,6 +918,7 @@ static DWORD SHNotifyCopyFileW(FILE_OPERATION *op, LPCWSTR src, LPCWSTR dest, BO
             SetFileAttributesW(dest, attribs);
         }
 
+        PawTag_Copied(src, dest);
         SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW, dest, NULL);
         return ERROR_SUCCESS;
     }
@@ -1459,6 +1464,7 @@ static void copy_dir_to_dir(FILE_OPERATION *op, const FILE_ENTRY *feFrom, LPCWST
 
     szTo[lstrlenW(szTo) + 1] = '\0';
     SHNotifyCreateDirectoryW(szTo, NULL);
+    PawTag_Copied(feFrom->szFullPath, szTo);
 
     PathCombineW(szFrom, feFrom->szFullPath, L"*.*");
     szFrom[lstrlenW(szFrom) + 1] = '\0';
@@ -1815,7 +1821,10 @@ static void move_dir_to_dir(FILE_OPERATION *op, const FILE_ENTRY *feFrom, LPCWST
 
     BOOL success = FALSE;
     if (PathIsDirectoryEmptyW(feFrom->szFullPath))
+    {
+        PawTag_Moved(feFrom->szFullPath, szDestPath, FALSE);
         success = Win32RemoveDirectoryW(feFrom->szFullPath);
+    }
     FileOpCallback(op, FOCE_POSTMOVEITEM, feFrom->szFullPath, szDestPath, attrib, success ? S_OK : E_FAIL);
 }
 

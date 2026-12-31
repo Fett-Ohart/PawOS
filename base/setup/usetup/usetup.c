@@ -1631,7 +1631,8 @@ SelectPartitionPage(PINPUT_RECORD Ir)
         // the partition doesn't contain a recognized volume/none exists.
         // We also don't check whether IsPartitioned is TRUE, because if
         // the partition is still empty space, we'll try to partition it.
-        if (CurrentPartition && !IsContainerPartition(CurrentPartition->PartitionType))
+        if (CurrentPartition && !IsContainerPartition(CurrentPartition->PartitionType) &&
+            !IsEfiSystemPartition(CurrentPartition))
             goto CreateInstallPartition;
 
         if (USetupData.AutoPartition)
@@ -1708,6 +1709,10 @@ SelectPartitionPage(PINPUT_RECORD Ir)
 
             /* Don't select an extended partition for OS installation */
             if (IsContainerPartition(CurrentPartition->PartitionType))
+                continue;
+
+            /* Nor the partition the firmware starts the computer from */
+            if (IsEfiSystemPartition(CurrentPartition))
                 continue;
 
             /*
@@ -2431,21 +2436,21 @@ Restart:
         /* In unattended mode, preselect the file system */
         switch (USetupData.FsType)
         {
-            /* 1 is for BtrFS */
-            case 1:
-                DefaultFs = L"BTRFS";
+            /* 0 is for FAT */
+            case 0:
+                DefaultFs = L"FAT";
                 break;
 
-            /* If we don't understand input, default to FAT */
+            /* 1 is for BtrFS, which is also the default */
             default:
-                DefaultFs = L"FAT";
+                DefaultFs = L"BTRFS";
                 break;
         }
     }
     else
     {
-        /* By default select the "FAT" file system */
-        DefaultFs = L"FAT";
+        /* By default select the "BTRFS" file system */
+        DefaultFs = L"BTRFS";
     }
 
     /* Create the file system list */
@@ -2656,9 +2661,9 @@ FsVolCallback(
             // or use an external drive as the system drive/partition
             // (e.g. floppy, USB drive, etc...)
             //
-            PopupError("The ReactOS Setup could not find a supported system partition\n"
+            PopupError("The PawOS Setup could not find a supported system partition\n"
                        "on your system or could not create a new one. Without such a partition\n"
-                       "the Setup program cannot install ReactOS.\n"
+                       "the Setup program cannot install PawOS.\n"
                        "Press ENTER to return to the partition selection list.",
                        MUIGetString(STRING_CONTINUE),
                        Ir, POPUP_WAIT_ENTER);
@@ -2822,6 +2827,16 @@ FsVolCallback(
         FSVOL_OP Result;
 
         ASSERT((FSVOL_OP)Param2 == FSVOL_FORMAT);
+
+        /* No questions about the EFI system partition: the firmware wants FAT */
+        if (FmtInfo->Volume->PartEntry && IsEfiSystemPartition(FmtInfo->Volume->PartEntry))
+        {
+            static FILE_SYSTEM_ITEM EfiFileSystem;
+            EfiFileSystem.FileSystem = L"FAT32";
+            EfiFileSystem.QuickFormat = TRUE;
+            StartFormat(FmtInfo, &EfiFileSystem);
+            return FSVOL_DOIT;
+        }
 
         /* Select the file system */
         Result = SelectFileSystemPage(FsVolContext, FmtInfo->Volume);

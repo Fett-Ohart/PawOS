@@ -125,6 +125,23 @@
 #define IDS_ADVANCED_DISPLAY_ADMINTOOLS             30476
 #define IDS_ADVANCED_SMALL_START_MENU               30477
 
+/* PawOS: the two column Start menu */
+#define IDB_PAWSTART_USER                           1430
+#define IDS_PAWSTART_ALL                            30608
+#define IDS_PAWSTART_BACK                           30609
+#define IDS_PAWSTART_SEARCH                         30610
+#define IDS_PAWSTART_FIND                           30611
+#define IDS_PAWSTART_LOGOFF                         30612
+#define IDS_PAWSTART_POWER                          30613
+#define IDS_PAWSTART_DEVICES                        30614
+#define IDS_PAWSTART_RUN                            30615
+#define IDS_PAWSTART_HELP                           30616
+#define IDS_PAWSTART_OPEN                           30617
+#define IDS_PAWSTART_KEEP                           30618
+#define IDS_PAWSTART_REMOVE                         30619
+#define IDS_PAWSTART_FILES                          30620
+#define IDS_PAWSTART_SHOW                           30621
+
 /*******************************************************************************\
 |*                              Control Resources                              *|
 \*******************************************************************************/

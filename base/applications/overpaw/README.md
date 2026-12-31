@@ -1,0 +1,99 @@
+# Overpaw
+
+The graphics card control center of PawOS: watch the card, tune it, test it, and give each game its own settings.
+What AMD's Adrenalin does on Windows, without ads, an account or anything that counts what you do. It never goes online.
+
+It is one program for every card. It asks the driver that is loaded what the card can do and shows only that, so an
+AMD card gets its full set of controls, an NVIDIA card gets what its open driver offers, and a PC with both gets a
+switcher. The older Linux version (Rust) lives in Rune Paw's own tools; this one is written anew for PawOS in C.
+
+## What works today, without a graphics driver
+
+| Page | Works now |
+|---|---|
+| Home | Processor, memory and screen of this PC, most played game |
+| Games | A list of games, start them, time played, own settings for each, a tuning set that comes and goes with the game |
+| Live | Graphs with the exact value under the mouse, a log that is on the disk every second |
+| Tuning, Stress test | Everything, on a **pretend card** (Home, "Try a pretend card", or `overpaw /pretend`) |
+| Graphics | Choices are saved, but **nothing acts on them yet** |
+| Display | Resolution and refresh rate, with a 15 second way back |
+| Capture | Screenshots (Ctrl+Shift+S) and the strip with the numbers (Ctrl+Shift+O) |
+| Settings | Staying next to the clock, keys, what is in this PC |
+
+Never tried on a real graphics card.
+Tried in PawOS itself in QEMU, with pretend cards: tuning, the test, screen sizes, screenshots and the number strip.
+The live disc is read-only, so there Overpaw says that it can't keep anything. To test saving on it, attach a writable
+disk and set `TEMP` to a folder on it before starting Overpaw: that is where it looks when the user's folders fail.
+
+## What each feature still needs
+
+"Card files" is the small device in `pawcard.h`: the graft passes the Linux driver's own text files on.
+"3D" is a 3D driver for PawOS (Mesa's RADV for AMD, NVK for NVIDIA) and a hook where it shows each finished frame.
+
+| In Adrenalin | In Overpaw | Needs |
+|---|---|---|
+| Temperatures, clocks, fan speed, power, memory | Live, Home | Card files |
+| Tuning: clocks, undervolt, power limit, fan curve | Tuning | Card files, and the helper service (below) |
+| Fan curve on RX 7000 and newer | not yet | The driver's `gpu_od/fan_ctrl` files; another format |
+| Stress test | Stress test (rehearsal) | 3D: work that has a known right answer |
+| HYPR-RX and its Eco version | "One press" on Home (power limit only so far) | Card files, later 3D |
+| Radeon Super Resolution | Auto-FSR, off until you say so | 3D: scale the finished frame (FSR 1 is open, MIT) |
+| Image Sharpening | Sharpen | 3D, the same place |
+| Frame Rate Target Control, Chill | Frame limit, Calm when you stand still | 3D: wait before the next frame |
+| Anti-Lag | Low lag | 3D |
+| Integer scaling, GPU scaling | Whole-pixel scaling, Scaling | The display part of the driver |
+| FreeSync, 10-bit color, 120 and 240 Hz | Display | The display part of the driver, and passing its modes on to PawOS |
+| Metrics overlay | Strip over windows and the desktop | 3D for full-screen games and frames per second |
+| Record, instant replay, stream | not yet | The card's video encoder (Mesa's VA-API or Vulkan Video) |
+| Fluid Motion Frames | not yet | 3D, and an open way to make in-between frames |
+| Noise suppression, AI chat, image tools | not planned | They aren't about the graphics card |
+| Ads, news, account | never | |
+
+The choices on the page Graphics are in `HKCU\Software\PawOS\Graphics`, a game's own ones below it in
+`Games\NAME.exe`. Whatever draws the frames later reads them there, and so can PawOS's own Display settings.
+
+## What the NVIDIA driver lets a program do
+
+Read in nouveau's source (Linux master, 2026-12-31), not tried on a card:
+
+| Card | Readable | Changeable |
+|---|---|---|
+| Up to the GTX 10 series | Temperature; on many cards also fan speed, power and voltage | Fan (on some), temperature limits, and on some old ones the speed step, by hand, in a debug file |
+| GTX 16, RTX 20 and newer | **Nothing**, when the card runs its own GSP firmware, which is the default: that keeps the sensors to itself, and nouveau starts none of its sensor code | Nothing |
+
+Patches that would read temperature, power, clocks and load on the newer cards were posted in July 2026
+([message](https://lkml.iu.edu/2607.2/08790.html)); the sensor code in master doesn't use them yet. Overpaw doesn't
+steer an NVIDIA fan yet: nouveau counts it in percent where AMD counts to 255.
+
+## The safety net
+
+1. New settings go back by themselves unless somebody presses Keep. A black screen is fine.
+2. "Try and test it" puts the old ones back at the first wrong answer, or when it gets too hot.
+3. Before the first change a mark goes to the disk, and every clean end takes it away. If it is there at a start, the
+   PC died with own settings on: the card then runs as it came, and Overpaw says so.
+4. Voltage only goes down, by 150 mV at most. The driver doesn't check this itself on some cards.
+5. An own fan curve gives at least 60 % at 90 degrees and always 100 % within 10 degrees of the limit.
+6. If going back fails, it is tried every second, and nothing new is taken until it worked.
+7. If the driver drops the speeds, which it does when it restarts the card, everything goes back.
+
+**Real cards are look-only in this version.** The engine still runs inside the window, so if the window crashed, a fan
+set by hand would stay where it was. It has to move into a small service first; `real_write` in `cards.c` refuses
+until then.
+
+## Parts
+
+| File | What |
+|---|---|
+| `card.c` | Reads the driver's files |
+| `engine.c` | Changes the card, with the safety net. No Windows calls, so it is tested anywhere |
+| `pretend.c` | Three pretend cards: a Radeon with everything, a GeForce with a few sensors, a GeForce with none |
+| `cards.c` | The cards in this PC, their history, the test |
+| `games.c`, `system.c` | Settings and games; screen modes, screenshots, processor, log |
+| `draw.c`, `ui.c` | Shapes, text and controls, drawn by the processor in the Moon Glass look |
+| `pages.c`, `main.c` | The pages; the window |
+| `res/make_res.py` | Makes the pictures (from `media/pawos/icons`) and the fonts (Nunito, OFL) |
+
+    cc -Wall -I. tests/test.c card.c engine.c pretend.c -lm -o /tmp/t && /tmp/t     # the safety net
+    ninja overpaw                                                                    # in a PawOS build
+
+FSR, FreeSync, Radeon, GeForce and Adrenalin are names of AMD and NVIDIA. Nothing here is taken from their programs.
