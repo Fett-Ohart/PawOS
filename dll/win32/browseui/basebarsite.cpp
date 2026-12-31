@@ -713,7 +713,7 @@ LRESULT CBaseBarSite::OnCustomDraw(LPNMCUSTOMDRAW pnmcd)
                 WCHAR wszTitle[MAX_PATH];
                 DWORD index;
                 UINT pad = GetSystemMetrics(SM_CXEDGE), leftpad = max(pad * 2, 4);
-                UINT btnw = 20, btnh = 18, btnarea = 1 + btnw + 1;
+                UINT btnw = PawStrip_Scale(20), btnh = PawStrip_Scale(18), btnarea = 1 + btnw + 1;
                 HFONT newFont, oldFont;
 
                 index = SendMessage(RB_IDTOINDEX, fCurrentActiveBar->fBandID , 0);
@@ -745,7 +745,7 @@ LRESULT CBaseBarSite::OnCustomDraw(LPNMCUSTOMDRAW pnmcd)
             {
                 DrawEdge(pnmcd->hdc, &pnmcd->rc, EDGE_ETCHED, BF_BOTTOM);
                 // We also resize our close button
-                ::SetWindowPos(toolbarWnd, HWND_TOP, 0, 2, 20, 18, SWP_SHOWWINDOW);
+                ::SetWindowPos(toolbarWnd, HWND_TOP, 0, 2, PawStrip_Scale(20), PawStrip_Scale(18), SWP_SHOWWINDOW);
             }
             return CDRF_SKIPDEFAULT;
         default:
