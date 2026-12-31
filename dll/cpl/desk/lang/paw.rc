@@ -1,0 +1,7 @@
+/* Texts of PawOS that ReactOS doesn't have. Languages without their own show these. */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_THEMES_BACK "&Bring my old look back"
+END
