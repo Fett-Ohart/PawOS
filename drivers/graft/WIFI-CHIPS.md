@@ -48,6 +48,27 @@ After the changes to shared files: `lxe1000e` and `lxigb` got an address and pin
 
 **Not tested:** loading firmware into a chip, a scan, joining a network, speed, sleep, two cards at once, more than two cores, 5 and 6 GHz rules, switching a card off while in use.
 
+## WPA3 (December 31, 2026)
+
+All Wi-Fi drivers join WPA3 networks with a password. The handshake is ours, `kernel/families/wifi/sae.c`: group 19 only (every WPA3 network must have it),
+both ways from the password to the key ("hash to element" and the older "hunting and pecking"), a busy access point's token, always the same steps on the curve so that
+timing tells nothing. `join.c` prefers WPA3 when a name has both, and doesn't fall back to WPA2 if WPA3 fails. The messages that manage a connection are protected for
+WPA3, and for WPA2 if the access point can.
+
+**Seen, outside PawOS:** the numbers of the 802.11 standard's example come out right, and 400 joins against hostapd's own code: no difference, wrong passwords and mangled letters included.
+
+**Seen, in QEMU with the pretend radio** ("PawNet 3", or "PawNet" for WPA2; the access point is ours too, so it shares our misunderstandings):
+
+| Network | Cores | |
+|---|---|---|
+| WPA3, the newer way, token | 4 | on the network, address, new group key every 20 s, forged "please leave" every 15 s ignored |
+| WPA3, the older way (`old_wpa3=1`), token | 1 | on the network, address |
+| WPA3, wrong password | 1 | "WPA3 says the password is wrong", nobody gets in |
+| WPA2 with protected management frames (`protect=1`) | 1 | as the first line |
+| WPA2 | 4 | on the network, address |
+
+**Not there:** company sign-in, WPA3's group 20 and up, "Enhanced Open" (OWE), networks that take only the SHA-256 kind of WPA2, 6 GHz networks (they need the newer way, which is here, but nothing was tried), fast roaming, passwords in the 64-digit form (WPA2 only).
+
 ## What these drivers needed
 
 - **Interrupts while they start.** Their chips report "firmware is up" with an interrupt, long before there is a network card. `host_net_early` lets them through.

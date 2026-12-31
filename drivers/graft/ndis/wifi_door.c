@@ -52,7 +52,7 @@ static void Leave(void) { KeSetEvent(&Door.Lock, IO_NO_INCREMENT, FALSE); KeLeav
 
 /* ---- What's in the air ---- */
 
-/* Can join.c do it? It wants WPA2 with a password and AES, and no obligatory protection of management frames */
+/* Can join.c do it? It wants WPA2 or WPA3 with a password and AES */
 static ULONG Security(const struct kpi_wifi_network *n)
 {
     const h_u8 *e = n->elements, *end = e + n->elements_length;
@@ -76,9 +76,8 @@ static ULONG Security(const struct kpi_wifi_network *n)
         for (p += 2; i-- > 0; p += 4)
         {
             if (stop - p < 4) return PAWWIFI_NOT_YET;
-            if (!p[0] && p[1] == 0x0F && p[2] == 0xAC && p[3] == 2) password = 1;
+            if (!p[0] && p[1] == 0x0F && p[2] == 0xAC && (p[3] == 2 || p[3] == 8)) password = 1; /* 8: WPA3 */
         }
-        if (stop - p >= 2 && p[0] & 0x40) return PAWWIFI_NOT_YET;
         return aes && password ? PAWWIFI_WPA2 : PAWWIFI_NOT_YET;
     }
     return n->capability & 0x10 ? PAWWIFI_NOT_YET : PAWWIFI_OPEN; /* privacy without RSN: WEP or the first WPA */
