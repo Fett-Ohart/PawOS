@@ -474,6 +474,7 @@
 @ stdcall NtQueryValueKey(long long long long long long)
 @ stdcall NtQueryVirtualMemory(long ptr long ptr long ptr)
 @ stdcall NtQueryVolumeInformationFile(long ptr ptr long long)
+@ stdcall -version=0x602+ NtQueryWnfStateData(ptr ptr ptr ptr ptr ptr)
 @ stdcall NtQueueApcThread(long ptr long long long)
 @ stdcall NtRaiseException(ptr ptr long)
 @ stdcall NtRaiseHardError(long long long ptr long ptr)

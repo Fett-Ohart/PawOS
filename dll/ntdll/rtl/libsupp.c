@@ -1346,4 +1346,27 @@ RtlGetTickCount(VOID)
     return KiTickCountToMs(TickCount);
 }
 
+/*
+ * Windows' notification service, "WNF": programs ask it whether the user wants
+ * to be left alone, for example (Thunderbird). Nobody ever told it anything
+ * here, and that is what it answers: change stamp 0, and no data.
+ */
+NTSTATUS
+NTAPI
+NtQueryWnfStateData(
+    _In_ const VOID *StateName,
+    _In_opt_ const VOID *TypeId,
+    _In_opt_ const VOID *ExplicitScope,
+    _Out_ PULONG ChangeStamp,
+    _Out_writes_bytes_opt_(*BufferSize) PVOID Buffer,
+    _Inout_ PULONG BufferSize)
+{
+    if (!StateName || !ChangeStamp || !BufferSize)
+        return STATUS_INVALID_PARAMETER;
+
+    *ChangeStamp = 0;
+    *BufferSize = 0;
+    return STATUS_SUCCESS;
+}
+
 /* EOF */
