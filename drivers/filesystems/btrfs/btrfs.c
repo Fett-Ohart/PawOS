@@ -2198,6 +2198,10 @@ void uninit(_In_ device_extension* Vcb) {
     while (!IsListEmpty(&Vcb->devices)) {
         device* dev = CONTAINING_RECORD(RemoveHeadList(&Vcb->devices), device, list_entry);
 
+        while (!IsListEmpty(&dev->space_dropped)) {
+            ExFreePool(CONTAINING_RECORD(RemoveHeadList(&dev->space_dropped), space, list_entry));
+        }
+
         while (!IsListEmpty(&dev->space)) {
             LIST_ENTRY* le2 = RemoveHeadList(&dev->space);
             space* s = CONTAINING_RECORD(le2, space, list_entry);
@@ -3399,6 +3403,7 @@ device* find_device_from_uuid(_In_ device_extension* Vcb, _In_ uint8_t* uuid) {
                 dev->part_num = vc->part_num;
                 dev->num_trim_entries = 0;
                 InitializeListHead(&dev->trim_list);
+                InitializeListHead(&dev->space_dropped);
 
                 add_device_to_list(Vcb, dev);
                 Vcb->devices_loaded++;
@@ -3486,6 +3491,7 @@ void init_device(_In_ device_extension* Vcb, _Inout_ device* dev, _In_ bool get_
     dev->num_trim_entries = 0;
     dev->stats_changed = false;
     InitializeListHead(&dev->trim_list);
+    InitializeListHead(&dev->space_dropped);
 
     if (!dev->readonly) {
         Status = dev_ioctl(dev->devobj, IOCTL_DISK_IS_WRITABLE, NULL, 0,
@@ -3636,6 +3642,7 @@ static NTSTATUS load_chunk_root(_In_ _Requires_lock_held_(_Curr_->tree_lock) dev
                                 // Missing device, so we keep dev->devobj as NULL
                                 RtlCopyMemory(&dev->devitem, di, min(tp.item->size, sizeof(struct btrfs_dev_item)));
                                 InitializeListHead(&dev->trim_list);
+                                InitializeListHead(&dev->space_dropped);
 
                                 add_device_to_list(Vcb, dev);
                                 Vcb->devices_loaded++;

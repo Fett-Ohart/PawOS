@@ -550,6 +550,7 @@ typedef struct {
     LIST_ENTRY list_entry;
     ULONG num_trim_entries;
     LIST_ENTRY trim_list;
+    LIST_ENTRY space_dropped; // of chunks dropped in this commit, free once it is on disk and TRIM is through
 } device;
 
 typedef struct {

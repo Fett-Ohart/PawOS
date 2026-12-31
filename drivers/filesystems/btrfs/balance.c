@@ -2917,6 +2917,10 @@ static NTSTATUS finish_removing_device(_Requires_exclusive_lock_held_(_Curr_->tr
             trim_whole_device(dev);
     }
 
+    while (!IsListEmpty(&dev->space_dropped)) {
+        ExFreePool(CONTAINING_RECORD(RemoveHeadList(&dev->space_dropped), space, list_entry));
+    }
+
     while (!IsListEmpty(&dev->space)) {
         LIST_ENTRY* le2 = RemoveHeadList(&dev->space);
         space* s = CONTAINING_RECORD(le2, space, list_entry);

@@ -5806,7 +5806,7 @@ static NTSTATUS drop_chunk(device_extension* Vcb, chunk* c, LIST_ENTRY* batchlis
                         if (c->chunk_item->stripe[i].offset < Vcb->balance.opts[0].drange_start) {
                             uint64_t end = min(c->chunk_item->stripe[i].offset + de->length, Vcb->balance.opts[0].drange_start);
 
-                            Status = space_list_add2(&c->devices[i]->space, NULL,
+                            Status = space_list_add2(&c->devices[i]->space_dropped, NULL,
                                                      c->chunk_item->stripe[i].offset,
                                                      end - c->chunk_item->stripe[i].offset,
                                                      NULL, NULL);
@@ -5814,7 +5814,7 @@ static NTSTATUS drop_chunk(device_extension* Vcb, chunk* c, LIST_ENTRY* batchlis
                                 return Status;
                         }
                     } else {
-                        Status = space_list_add2(&c->devices[i]->space, NULL,
+                        Status = space_list_add2(&c->devices[i]->space_dropped, NULL,
                                                  c->chunk_item->stripe[i].offset,
                                                  de->length, NULL, NULL);
                         if (!NT_SUCCESS(Status))
@@ -5832,7 +5832,7 @@ static NTSTATUS drop_chunk(device_extension* Vcb, chunk* c, LIST_ENTRY* batchlis
                 if (c->chunk_item->stripe[i].offset < Vcb->balance.opts[0].drange_start) {
                     uint64_t end = min(c->chunk_item->stripe[i].offset + len, Vcb->balance.opts[0].drange_start);
 
-                    Status = space_list_add2(&c->devices[i]->space, NULL,
+                    Status = space_list_add2(&c->devices[i]->space_dropped, NULL,
                                              c->chunk_item->stripe[i].offset,
                                              end - c->chunk_item->stripe[i].offset,
                                              NULL, NULL);
@@ -5840,7 +5840,7 @@ static NTSTATUS drop_chunk(device_extension* Vcb, chunk* c, LIST_ENTRY* batchlis
                         return Status;
                 }
             } else {
-                Status = space_list_add2(&c->devices[i]->space, NULL,
+                Status = space_list_add2(&c->devices[i]->space_dropped, NULL,
                                          c->chunk_item->stripe[i].offset,
                                          len, NULL, NULL);
                 if (!NT_SUCCESS(Status))
@@ -8032,6 +8032,26 @@ static NTSTATUS do_write2(device_extension* Vcb, PIRP Irp) {
     Status = clean_space_cache(Vcb);
     if (!NT_SUCCESS(Status))
         goto end;
+
+    // Only now may the space of dropped chunks be used again. Any earlier and a new chunk
+    // could land on it within the same commit: the TRIM above would then wipe what was just
+    // written, and a power cut would find the old chunk overwritten.
+    le = Vcb->devices.Flink;
+    while (le != &Vcb->devices) {
+        device* dev = CONTAINING_RECORD(le, device, list_entry);
+
+        while (!IsListEmpty(&dev->space_dropped)) {
+            space* s = CONTAINING_RECORD(RemoveHeadList(&dev->space_dropped), space, list_entry);
+
+            Status = space_list_add2(&dev->space, NULL, s->address, s->size, NULL, NULL);
+            ExFreePool(s);
+
+            if (!NT_SUCCESS(Status))
+                goto end;
+        }
+
+        le = le->Flink;
+    }
 
     le = Vcb->chunks.Flink;
     while (le != &Vcb->chunks) {
