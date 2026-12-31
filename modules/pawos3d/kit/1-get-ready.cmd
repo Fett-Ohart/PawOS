@@ -1,13 +1,14 @@
 @echo off
 title GameKit 1: get ready
-echo Copying the 3D parts to C:\GameKit (about 250 MB) ...
-if exist C:\GameKit\3d rd /s /q C:\GameKit\3d
+echo Copying the 3D parts to C:\GameKit (about 550 MB) ...
+for %%d in (3d 3d32 runtime runtime32) do if exist C:\GameKit\%%d rd /s /q C:\GameKit\%%d
 if not exist C:\GameKit md C:\GameKit
 xcopy "%~dp0*.*" C:\GameKit\ /E /I /Y /Q
 if not exist C:\GameKit\3d\d3d11.dll goto bad
 call C:\GameKit\0-settings.cmd
 reg delete HKLM\SOFTWARE\Khronos\Vulkan\Drivers /v C:\GameKit\3d\amd_icd.json /f > nul 2>&1
 reg add HKLM\SOFTWARE\Khronos\Vulkan\Drivers /v C:\GameKit\3d\lvp_icd.json /t REG_DWORD /d 0 /f > nul
+reg add HKLM\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers /v C:\GameKit\3d32\lvp_icd.json /t REG_DWORD /d 0 /f > nul
 echo.
 echo Checking the parts games need ...
 cd /d C:\GameKit\runtime
@@ -19,7 +20,12 @@ cd /d C:\GameKit\3d
 d3d11cube.exe 20 > %LOGS%\cube.txt 2>&1
 type %LOGS%\cube.txt
 echo.
-echo Did you see the cube? Then the 3D part works. Go on with Steam.
+echo And one with DirectX 9, as older 32-bit games use it, for 15 seconds.
+cd /d C:\GameKit\3d32
+d3d9cube.exe 15 > %LOGS%\cube9.txt 2>&1
+type %LOGS%\cube9.txt
+echo.
+echo Did you see both cubes? Then the 3D part works. Go on with Steam.
 pause
 exit /b
 :bad
