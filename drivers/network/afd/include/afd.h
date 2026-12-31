@@ -170,7 +170,15 @@ typedef struct _AFD_IN_FLIGHT_REQUEST {
 typedef struct _AFD_DATA_WINDOW {
     PCHAR Window;
     UINT BytesUsed, Size, Content;
+    /* Datagram sockets only: how much may wait to be read (Size is that of the buffer that
+     * the next datagram arrives in), and how many do. Each counts AFD_DATAGRAM_COST more than
+     * its length, or a flood of empty ones would never fill the room */
+    UINT Room, Waiting;
 } AFD_DATA_WINDOW, *PAFD_DATA_WINDOW;
+
+#define AFD_DEFAULT_DATAGRAM_ROOM 0x10000
+#define AFD_MAX_DATAGRAM_ROOM     0x100000
+#define AFD_DATAGRAM_COST         0x80
 
 typedef struct _AFD_STORED_DATAGRAM {
     LIST_ENTRY ListEntry;

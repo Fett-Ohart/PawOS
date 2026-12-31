@@ -3117,7 +3117,8 @@ LRESULT CDefView::OnChangeNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &
             break;
         case SHCNE_UPDATEDIR:
         case SHCNE_ATTRIBUTES:
-            if (child0)
+            // PawOS: this folder itself (as Network Connections below My Computer), not something in it
+            if (child0 && !(lEvent == SHCNE_UPDATEDIR && ILIsEqual(Pidls[0], m_pidlParent)))
                 LV_UpdateItem(child0);
             else
                 Refresh();
@@ -3397,6 +3398,7 @@ HRESULT WINAPI CDefView::Refresh()
 
     m_ListView.DeleteAllItems();
     FillList();
+    UpdateStatusbar(); // PawOS: the number of objects can be another one now
 
     return S_OK;
 }

@@ -378,7 +378,9 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     FCB->DeviceExt = DeviceExt;
     FCB->AddressFile.Handle = INVALID_HANDLE_VALUE;
     FCB->Connection.Handle = INVALID_HANDLE_VALUE;
-    FCB->Recv.Size = AfdReceiveWindowSize;
+    /* For datagrams, the bind asks how large one can be */
+    FCB->Recv.Size = (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS) ? 0 : AfdReceiveWindowSize;
+    FCB->Recv.Room = AFD_DEFAULT_DATAGRAM_ROOM;
     FCB->Send.Size = AfdSendWindowSize;
 
     KeInitializeMutex( &FCB->Mutex, 0 );

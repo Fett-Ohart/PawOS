@@ -4243,12 +4243,42 @@ DWORD WINAPI GetIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row)
     return NO_ERROR;
 }
 
+static DWORD
+setInterfaceMtu(NET_IFINDEX Index, ULONG Mtu)
+{
+    BYTE Buffer[sizeof(TCP_REQUEST_SET_INFORMATION_EX) + sizeof(IFEntry)] = { 0 };
+    TCP_REQUEST_SET_INFORMATION_EX *Request = (TCP_REQUEST_SET_INFORMATION_EX *)Buffer;
+    IFEntry *Entry = (IFEntry *)Request->Buffer;
+    HANDLE TcpFile;
+    IFInfo Info;
+    DWORD ret, Returned;
+
+    if (!NT_SUCCESS(openTcpFile(&TcpFile, FILE_READ_DATA | FILE_WRITE_DATA)))
+        return ERROR_NOT_SUPPORTED;
+    if (!NT_SUCCESS(getInterfaceInfoByIndex(TcpFile, Index, &Info)))
+    {
+        closeTcpFile(TcpFile);
+        return ERROR_NOT_FOUND;
+    }
+
+    Request->ID.toi_class = INFO_CLASS_PROTOCOL;
+    Request->ID.toi_type = INFO_TYPE_PROVIDER;
+    Request->ID.toi_id = IF_MIB_STATS_ID;
+    Request->ID.toi_entity = Info.entity_id;
+    Request->BufferSize = sizeof(IFEntry);
+    Entry->if_index = Index;
+    Entry->if_mtu = Mtu;
+    ret = DeviceIoControl(TcpFile, IOCTL_TCP_SET_INFORMATION_EX, Buffer, sizeof(Buffer),
+                          NULL, 0, &Returned, NULL) ? NO_ERROR : GetLastError();
+    closeTcpFile(TcpFile);
+    return ret;
+}
+
 /******************************************************************
  *    SetIpInterfaceEntry (IPHLPAPI.@)
  *
  * NOTES
- *  The TCP/IP driver takes the MTU from the adapter and has nothing
- *  to change, so only a row matching the current one is accepted.
+ *  Only the MTU can be changed, to at most what the adapter carries.
  */
 DWORD WINAPI SetIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row)
 {
@@ -4267,12 +4297,9 @@ DWORD WINAPI SetIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row)
     if (ret != NO_ERROR)
         return ret;
 
-    if (Row->NlMtu != Current.NlMtu)
-    {
-        FIXME("Changing the MTU of interface %lu from %lu to %lu is not supported\n",
-              Current.InterfaceIndex, Current.NlMtu, Row->NlMtu);
-        return ERROR_NOT_SUPPORTED;
-    }
+    /* -1 is what InitializeIpInterfaceEntry leaves in it */
+    if (Row->NlMtu != Current.NlMtu && Row->NlMtu != (ULONG)-1)
+        return setInterfaceMtu(Current.InterfaceIndex, Row->NlMtu);
 
     return NO_ERROR;
 }
@@ -4753,4 +4780,202 @@ DWORD WINAPI CancelMibChangeNotify2(HANDLE NotificationHandle)
     CloseHandle(Watch->Stop);
     HeapFree(GetProcessHeap(), 0, Watch);
     return NO_ERROR;
+}
+
+/* The addresses of this PC as Windows Vista and later see them. PawOS has one IPv4 address for each interface. */
+
+static VOID
+unicastRowFromAddrRow(const MIB_IPADDRROW *AddrRow, PMIB_UNICASTIPADDRESS_ROW Row)
+{
+    MIB_IFROW IfRow;
+    DWORD Mask = ntohl(AddrRow->dwMask);
+
+    InitializeUnicastIpAddressEntry(Row);
+    Row->Address.Ipv4.sin_family = AF_INET;
+    Row->Address.Ipv4.sin_addr.s_addr = AddrRow->dwAddr;
+    Row->InterfaceIndex = AddrRow->dwIndex;
+    IfRow.dwIndex = AddrRow->dwIndex;
+    if (GetIfEntry(&IfRow) == NO_ERROR)
+        luidFromMibIfRow(&IfRow, &Row->InterfaceLuid);
+    for (Row->OnLinkPrefixLength = 0; Mask & 0x80000000; Mask <<= 1)
+        ++Row->OnLinkPrefixLength;
+    Row->PrefixOrigin = IpPrefixOriginManual;
+    Row->SuffixOrigin = IpSuffixOriginManual;
+    Row->DadState = IpDadStatePreferred;
+}
+
+/* NO_ERROR and the interface, if the row names an IPv4 address on one */
+static DWORD
+checkUnicastRow(const MIB_UNICASTIPADDRESS_ROW *Row, PNET_IFINDEX Index)
+{
+    if (!Row)
+        return ERROR_INVALID_PARAMETER;
+    if (Row->Address.si_family == AF_INET6)
+        return ERROR_NOT_SUPPORTED;
+    if (Row->Address.si_family != AF_INET)
+        return ERROR_INVALID_PARAMETER;
+    return resolveInterfaceIndex(&Row->InterfaceLuid, Row->InterfaceIndex, Index);
+}
+
+/******************************************************************
+ *    InitializeUnicastIpAddressEntry (IPHLPAPI.@)
+ */
+VOID WINAPI InitializeUnicastIpAddressEntry(PMIB_UNICASTIPADDRESS_ROW Row)
+{
+    ZeroMemory(Row, sizeof(*Row));
+    Row->PrefixOrigin = IpPrefixOriginUnchanged;
+    Row->SuffixOrigin = IpSuffixOriginUnchanged;
+    Row->ValidLifetime = 0xFFFFFFFF;
+    Row->PreferredLifetime = 0xFFFFFFFF;
+    Row->OnLinkPrefixLength = 255;
+}
+
+/******************************************************************
+ *    GetUnicastIpAddressTable (IPHLPAPI.@)
+ */
+DWORD WINAPI GetUnicastIpAddressTable(ADDRESS_FAMILY Family, PMIB_UNICASTIPADDRESS_TABLE *Table)
+{
+    PMIB_IPADDRTABLE AddrTable = NULL;
+    PMIB_UNICASTIPADDRESS_TABLE Result;
+    DWORD ret, i, Count = 0;
+
+    if (!Table || (Family != AF_INET && Family != AF_INET6 && Family != AF_UNSPEC))
+        return ERROR_INVALID_PARAMETER;
+    if (Family != AF_INET6)
+    {
+        ret = AllocateAndGetIpAddrTableFromStack(&AddrTable, FALSE, GetProcessHeap(), 0);
+        if (ret != NO_ERROR)
+            return ret;
+        Count = AddrTable->dwNumEntries;
+    }
+
+    Result = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                       FIELD_OFFSET(MIB_UNICASTIPADDRESS_TABLE, Table[max(Count, 1)]));
+    if (!Result)
+    {
+        HeapFree(GetProcessHeap(), 0, AddrTable);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    for (i = 0; i < Count; ++i)
+    {
+        /* An interface without an address */
+        if (AddrTable->table[i].dwAddr)
+            unicastRowFromAddrRow(&AddrTable->table[i], &Result->Table[Result->NumEntries++]);
+    }
+    if (AddrTable)
+        HeapFree(GetProcessHeap(), 0, AddrTable);
+    *Table = Result;
+    return NO_ERROR;
+}
+
+/******************************************************************
+ *    GetUnicastIpAddressEntry (IPHLPAPI.@)
+ */
+DWORD WINAPI GetUnicastIpAddressEntry(PMIB_UNICASTIPADDRESS_ROW Row)
+{
+    PMIB_UNICASTIPADDRESS_TABLE Table;
+    NET_IFINDEX Index;
+    DWORD ret, i;
+
+    ret = checkUnicastRow(Row, &Index);
+    if (ret != NO_ERROR)
+        return ret;
+    ret = GetUnicastIpAddressTable(AF_INET, &Table);
+    if (ret != NO_ERROR)
+        return ret;
+    ret = ERROR_NOT_FOUND;
+    for (i = 0; i < Table->NumEntries; ++i)
+    {
+        if (Table->Table[i].InterfaceIndex == Index &&
+            Table->Table[i].Address.Ipv4.sin_addr.s_addr == Row->Address.Ipv4.sin_addr.s_addr)
+        {
+            *Row = Table->Table[i];
+            ret = NO_ERROR;
+            break;
+        }
+    }
+    FreeMibTable(Table);
+    return ret;
+}
+
+/******************************************************************
+ *    CreateUnicastIpAddressEntry (IPHLPAPI.@)
+ */
+DWORD WINAPI CreateUnicastIpAddressEntry(const MIB_UNICASTIPADDRESS_ROW *Row)
+{
+    MIB_UNICASTIPADDRESS_ROW Existing;
+    ULONG Context, Instance, Length;
+    NET_IFINDEX Index;
+    DWORD ret;
+
+    TRACE("Row %p\n", Row);
+
+    ret = checkUnicastRow(Row, &Index);
+    if (ret != NO_ERROR)
+        return ret;
+    /* 255 stands for a network of its own */
+    Length = Row->OnLinkPrefixLength == 255 ? 32 : Row->OnLinkPrefixLength;
+    if (Length > 32)
+        return ERROR_INVALID_PARAMETER;
+    Existing = *Row;
+    if (GetUnicastIpAddressEntry(&Existing) == NO_ERROR)
+        return ERROR_OBJECT_ALREADY_EXISTS;
+    return AddIPAddress(Row->Address.Ipv4.sin_addr.s_addr, Length ? htonl(0xFFFFFFFF << (32 - Length)) : 0,
+                        Index, &Context, &Instance);
+}
+
+/******************************************************************
+ *    SetUnicastIpAddressEntry (IPHLPAPI.@)
+ */
+DWORD WINAPI SetUnicastIpAddressEntry(const MIB_UNICASTIPADDRESS_ROW *Row)
+{
+    MIB_UNICASTIPADDRESS_ROW Existing;
+    ULONG Context, Instance;
+    NET_IFINDEX Index;
+    DWORD ret;
+
+    ret = checkUnicastRow(Row, &Index);
+    if (ret != NO_ERROR)
+        return ret;
+    Existing = *Row;
+    ret = GetUnicastIpAddressEntry(&Existing);
+    if (ret != NO_ERROR)
+        return ret;
+    if (Row->OnLinkPrefixLength > 32 || Row->OnLinkPrefixLength == Existing.OnLinkPrefixLength)
+        return NO_ERROR;
+    return AddIPAddress(Row->Address.Ipv4.sin_addr.s_addr,
+                        Row->OnLinkPrefixLength ? htonl(0xFFFFFFFF << (32 - Row->OnLinkPrefixLength)) : 0,
+                        Index, &Context, &Instance);
+}
+
+/******************************************************************
+ *    DeleteUnicastIpAddressEntry (IPHLPAPI.@)
+ */
+DWORD WINAPI DeleteUnicastIpAddressEntry(const MIB_UNICASTIPADDRESS_ROW *Row)
+{
+    MIB_UNICASTIPADDRESS_ROW Existing;
+    NET_IFINDEX Index;
+    DWORD ret;
+
+    ret = checkUnicastRow(Row, &Index);
+    if (ret != NO_ERROR)
+        return ret;
+    Existing = *Row;
+    ret = GetUnicastIpAddressEntry(&Existing);
+    if (ret != NO_ERROR)
+        return ret;
+    /* The TCP/IP driver knows an address by its interface */
+    return DeleteIPAddress(Index);
+}
+
+/******************************************************************
+ *    InitializeIpForwardEntry (IPHLPAPI.@)
+ */
+VOID WINAPI InitializeIpForwardEntry(PMIB_IPFORWARD_ROW2 Row)
+{
+    ZeroMemory(Row, sizeof(*Row));
+    Row->ValidLifetime = 0xFFFFFFFF;
+    Row->PreferredLifetime = 0xFFFFFFFF;
+    Row->Metric = 0xFFFFFFFF;
+    Row->Protocol = (NL_ROUTE_PROTOCOL)MIB_IPPROTO_NETMGMT;
 }

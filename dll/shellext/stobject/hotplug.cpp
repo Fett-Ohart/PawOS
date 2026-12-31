@@ -341,9 +341,16 @@ HRESULT STDMETHODCALLTYPE Hotplug_Message(_In_ CSysTray * pSysTray, UINT uMsg, W
                 case DBT_DEVICEQUERYREMOVEFAILED:
                     break;
                 case DBT_DEVICEREMOVECOMPLETE:
-                    WCHAR strInfo[128];
-                    _swprintf(strInfo, L"The %wS can now be safely removed from the system.", g_strMenuSel);
-                    NotifyBalloon(pSysTray, L"Safe to Remove Hardware", strInfo);
+                    /* PawOS: only for the device that was picked in the menu. Others come and go by
+                       themselves, like the network card of a VPN */
+                    if (g_strMenuSel[0])
+                    {
+                        WCHAR strInfo[DISPLAY_NAME_LEN + 64];
+                        _snwprintf(strInfo, _countof(strInfo), L"The %wS can now be safely removed from the system.", g_strMenuSel);
+                        strInfo[_countof(strInfo) - 1] = UNICODE_NULL;
+                        g_strMenuSel[0] = UNICODE_NULL;
+                        NotifyBalloon(pSysTray, L"Safe to Remove Hardware", strInfo);
+                    }
 
                     lResult = true;
                     break;

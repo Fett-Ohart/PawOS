@@ -147,6 +147,8 @@ typedef struct _SEND_RECV_STATS {
 } SEND_RECV_STATS, *PSEND_RECV_STATS;
 
 /* Information about an IP interface */
+#define IP_MINIMUM_MTU 576
+
 typedef struct _IP_INTERFACE {
     LIST_ENTRY ListEntry;         /* Entry on list */
     OBJECT_FREE_ROUTINE Free;     /* Routine used to free resources used by the object */
@@ -155,6 +157,7 @@ typedef struct _IP_INTERFACE {
     UINT  HeaderSize;             /* Size of link level header */
     UINT  MinFrameSize;           /* Minimum frame size in bytes */
     UINT  MTU;                    /* Maximum transmission unit */
+    UINT  WantedMTU;              /* The one from the registry, 0 = none */
     UINT  Speed;                  /* Link speed */
     UINT  Metric;                 /* Interface metric */
     IP_ADDRESS Unicast;           /* Unicast address */

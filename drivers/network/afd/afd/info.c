@@ -32,7 +32,7 @@ AfdGetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     _SEH2_TRY {
         switch( InfoReq->InformationClass ) {
         case AFD_INFO_RECEIVE_WINDOW_SIZE:
-            InfoReq->Information.Ulong = FCB->Recv.Size;
+            InfoReq->Information.Ulong = (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS) ? FCB->Recv.Room : FCB->Recv.Size;
             break;
 
         case AFD_INFO_SEND_WINDOW_SIZE:
@@ -128,13 +128,14 @@ AfdSetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                     FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS)
                 {
                     /*
-                     * A bound datagram socket always has a request waiting that
-                     * writes to the current buffer, so it can't be freed here.
-                     * Unless a size was set before the bind, it already has room
-                     * for the largest datagram.
+                     * For datagrams this is how much may wait to be read. Each has
+                     * memory of its own, and the buffer they arrive in always holds
+                     * the largest one.
                      */
-                    if ((FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS) && FCB->Recv.Window)
+                    if (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS)
                     {
+                        if (InfoReq->Information.Ulong > 0)
+                            FCB->Recv.Room = min(InfoReq->Information.Ulong, AFD_MAX_DATAGRAM_ROOM);
                         Status = STATUS_SUCCESS;
                     }
                     /* FIXME: likely not right, check tcpip.sys for TDI_QUERY_MAX_DATAGRAM_INFO */

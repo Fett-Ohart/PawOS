@@ -50,3 +50,7 @@ endif()
 if(_E1000E_NT_NUM GREATER_EQUAL 1536 AND _WINKD_)
     add_subdirectory(kdnetshare)
 endif()
+# The virtual card of VPN connections, NDIS 6.20.
+if(_E1000E_NT_NUM GREATER_EQUAL 1536)
+    add_subdirectory(wintun)
+endif()

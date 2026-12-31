@@ -1,0 +1,17 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_TYPE_VPN "Virtual Private Network"
+    IDS_TYPE_WIZARD "Wizard"
+    IDS_NEWCONNECTION "New Connection Wizard"
+    IDS_VPN_CONNECT "C&onnect"
+    IDS_VPN_DISCONNECT "Disc&onnect"
+    IDS_VPN_OPEN "&Open"
+    IDS_VPN_TIP "Connected"
+    IDS_VPN_NOWCONNECTED "%1 is now connected"
+    IDS_VPN_CLICKHERE "Click here for its status, or to disconnect."
+    IDS_VPN_MENUSTATUS "&Status"
+    IDS_VPN_OPENFOLDER "Open &Network Connections"
+    IDS_VPN_STATE_OFF "Disconnected"
+END

@@ -3,6 +3,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <io.h>
 
 #define WIN32_NO_STATUS
 #define _INC_WINDOWS
@@ -136,5 +137,8 @@ DnsIntCacheGetEntries(
 
 BOOL
 ReadHostsFile(VOID);
+
+VOID
+CheckHostsFile(VOID);
 
 #endif /* _DNSRSLVR_PCH_ */

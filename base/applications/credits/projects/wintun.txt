@@ -1,0 +1,9 @@
+Name: Wintun
+By: WireGuard LLC
+For: The virtual network card that VPN connections go through.
+Web: https://www.wintun.net
+License: GNU General Public License, version 2
+Text: GPL-2.0.txt
+
+Copyright (C) 2018-2021 WireGuard LLC. All Rights Reserved.
+Changed for PawOS, see drivers/network/dd/wintun/README.md in its source code.
