@@ -10,7 +10,7 @@
  */
 
 #include "reactos.h"
-#include <winioctl.h>
+#include <ntddstor.h>
 #include <shlwapi.h>
 
 #define NTOS_MODE_USER
@@ -32,9 +32,12 @@ typedef struct _BESIDE_INFO
     PDISKENTRY SystemDisk[MAX_SYSTEMS];
     ULONG SystemCount;
     BOOL AnyPartition;      /* Something is on one of the drives */
+    BOOL UnknownData;       /* A drive has no partitions, but isn't blank */
     BOOL SmallSpace;        /* There is empty space, but not enough */
     BOOL WrongStyle;        /* There is enough, but we couldn't start from that drive */
     PPARTENTRY Space;       /* The empty space for PawOS */
+    PDISKENTRY UsedDisk;    /* The drive with partitions, if it is only one */
+    ULONG UsedDisks;
 } BESIDE_INFO, *PBESIDE_INFO;
 
 /* Read the start of a file on a partition, for which there may be no drive letter */
@@ -185,6 +188,7 @@ LookAtDrives(
     ULONG SetupDisk = GetSetupDisk();
     PLIST_ENTRY DiskLink, PartLink;
     BOOL IsEfi = (pSetupData->USetupData.ArchType == ARCH_Efi);
+    BOOL Used;
 
     ZeroMemory(Info, sizeof(*Info));
 
@@ -195,6 +199,7 @@ LookAtDrives(
         /* Leave sticks alone, above all our own */
         if (DiskEntry->MediaType != FixedMedia || DiskEntry->DiskNumber == SetupDisk)
             continue;
+        Used = FALSE;
 
         for (PartLink = DiskEntry->PrimaryPartListHead.Flink;
              PartLink != &DiskEntry->PrimaryPartListHead;
@@ -205,7 +210,7 @@ LookAtDrives(
 
             if (PartEntry->IsPartitioned)
             {
-                Info->AnyPartition = TRUE;
+                Info->AnyPartition = Used = TRUE;
                 LookForSystem(Info, PartEntry);
                 continue;
             }
@@ -213,6 +218,12 @@ LookAtDrives(
             /* A gap for alignment is nothing to talk about */
             if (Size < 64 * MB)
                 continue;
+            /* Somebody's backup, or part of a RAID: never offer that */
+            if (DiskEntry->UnknownData)
+            {
+                Info->AnyPartition = Info->UnknownData = Used = TRUE;
+                continue;
+            }
             if (Size < MINIMUM_SPACE)
             {
                 Info->SmallSpace = TRUE;
@@ -236,6 +247,12 @@ LookAtDrives(
             PPARTENTRY PartEntry = CONTAINING_RECORD(PartLink, PARTENTRY, ListEntry);
             if (PartEntry->IsPartitioned)
                 LookForSystem(Info, PartEntry);
+        }
+
+        if (Used)
+        {
+            ++Info->UsedDisks;
+            Info->UsedDisk = DiskEntry;
         }
     }
 }
@@ -326,6 +343,9 @@ ShowPlan(
         if (Info.WrongStyle)
             Problem = L"There is empty space, but this PC could not start PawOS from that drive, "
                       L"because its partition table is of the old kind (MBR).\n\n";
+        else if (Info.UnknownData)
+            Problem = L"There is a drive without partitions, but it isn't blank: it may be a backup, or part "
+                      L"of a RAID. PawOS leaves it alone.\n\n";
         else if (Info.SmallSpace)
             Problem = L"There is empty space, but too little.\n\n";
         else
@@ -406,6 +426,24 @@ ShowPlan(
         StringCchCatW(Text, ARRAYSIZE(Text), L"Nothing is written before you press Install on the next page.");
     }
 
+    /* With more than one used drive, it would be too easy to erase the wrong one */
+    pSetupData->EraseDisk = ~0;
+    if (Info.UsedDisks == 1 &&
+        !(pSetupData->USetupData.ArchType == ARCH_Efi && Info.UsedDisk->DiskStyle == PARTITION_STYLE_MBR))
+    {
+        WCHAR EraseText[256];
+
+        pSetupData->EraseDisk = Info.UsedDisk->DiskNumber;
+        DescribeDisk(Info.UsedDisk, DiskText, ARRAYSIZE(DiskText));
+        StringCchPrintfW(EraseText, ARRAYSIZE(EraseText), L"&Erase %s and give PawOS the whole drive",
+                         Count ? Names : L"everything");
+        SetDlgItemTextW(hwndDlg, IDC_ERASEDRIVE, EraseText);
+        StringCchPrintfW(EraseText, ARRAYSIZE(EraseText), L"Everything on %s will be gone.", DiskText);
+        SetDlgItemTextW(hwndDlg, IDC_ERASETEXT, EraseText);
+    }
+    ShowWindow(GetDlgItem(hwndDlg, IDC_ERASEDRIVE), pSetupData->EraseDisk != ~0 ? SW_SHOW : SW_HIDE);
+    ShowWindow(GetDlgItem(hwndDlg, IDC_ERASETEXT), pSetupData->EraseDisk != ~0 ? SW_SHOW : SW_HIDE);
+
     SetDlgItemTextW(hwndDlg, IDC_BESIDE, Title);
     SetDlgItemTextW(hwndDlg, Problem ? IDC_BESIDEPROBLEM : IDC_BESIDETEXT, Text);
     ShowWindow(GetDlgItem(hwndDlg, IDC_BESIDEPROBLEM), Problem ? SW_SHOW : SW_HIDE);
@@ -435,6 +473,7 @@ BesideDlgProc(
             if (pSetupData->hBoldFont)
             {
                 SendDlgItemMessageW(hwndDlg, IDC_BESIDE, WM_SETFONT, (WPARAM)pSetupData->hBoldFont, TRUE);
+                SendDlgItemMessageW(hwndDlg, IDC_ERASEDRIVE, WM_SETFONT, (WPARAM)pSetupData->hBoldFont, TRUE);
                 SendDlgItemMessageW(hwndDlg, IDC_CHOOSEMYSELF, WM_SETFONT, (WPARAM)pSetupData->hBoldFont, TRUE);
             }
             return TRUE;
@@ -445,6 +484,17 @@ BesideDlgProc(
             switch (((LPNMHDR)lParam)->code)
             {
                 case PSN_SETACTIVE:
+                    /* Coming back here means starting over. Above all, a partition that was only
+                     * planned to be deleted must not be offered as empty space. */
+                    if (pSetupData->BesideSeen && !ReloadDrives(pSetupData))
+                    {
+                        DisplayMessage(GetParent(hwndDlg), MB_ICONERROR | MB_OK, NULL,
+                                       L"The drives could not be listed again. Nothing has been written.\n"
+                                       L"Please close Setup and start it once more.");
+                        PropSheet_SetWizButtons(GetParent(hwndDlg), 0);
+                        return TRUE;
+                    }
+                    pSetupData->BesideSeen = TRUE;
                     pSetupData->BesideState = BesideNotChosen;
                     ShowPlan(hwndDlg, pSetupData);
                     PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK | PSWIZB_NEXT);
@@ -457,7 +507,25 @@ BesideDlgProc(
 
                 case PSN_WIZNEXT:
                     if (pSetupData->BesideSpace && IsDlgButtonChecked(hwndDlg, IDC_BESIDE) == BST_CHECKED)
+                    {
                         pSetupData->BesideState = BesideChosen;
+                    }
+                    else if (pSetupData->EraseDisk != ~0 && IsDlgButtonChecked(hwndDlg, IDC_ERASEDRIVE) == BST_CHECKED)
+                    {
+                        WCHAR What[256];
+
+                        GetDlgItemTextW(hwndDlg, IDC_ERASETEXT, What, ARRAYSIZE(What));
+                        if (DisplayMessage(GetParent(hwndDlg), MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
+                                           L"Erase the whole drive?",
+                                           L"%s\nThat means every system on it, and all files. Nobody can bring them back.\n\n"
+                                           L"Are your files saved somewhere else, and do you want to go on?",
+                                           What) != IDYES)
+                        {
+                            SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, -1);
+                            return TRUE;
+                        }
+                        pSetupData->BesideState = EraseChosen;
+                    }
                     return TRUE;
 
                 case PSN_QUERYCANCEL:
