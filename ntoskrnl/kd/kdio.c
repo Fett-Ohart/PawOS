@@ -124,22 +124,28 @@ KdpLoggerThread(PVOID Context)
 {
     ULONG beg, end, num;
     IO_STATUS_BLOCK Iosb;
+    LARGE_INTEGER Timeout;
+    KIRQL OldIrql;
 
     ASSERT(ExGetPreviousMode() == KernelMode);
 
     KdpLoggingEnabled = TRUE;
 
+    /* Look every 100 ms. Messages are printed with KdEnteredDebugger set,
+     * when KdpPrintToLogFile can't signal the event. */
+    Timeout.QuadPart = -100 * 10000LL;
+
     while (TRUE)
     {
-        KeWaitForSingleObject(&KdpLoggerThreadEvent, Executive, KernelMode, FALSE, NULL);
+        KeWaitForSingleObject(&KdpLoggerThreadEvent, Executive, KernelMode, FALSE, &Timeout);
 
-        /* Bug */
         /* Keep KdpCurrentPosition and KdpFreeBytes values in local
-         * variables to avoid their possible change from Producer part,
-         * KdpPrintToLogFile function
+         * variables, because KdpPrintToLogFile changes them on any processor
          */
+        OldIrql = KdbpAcquireLock(&KdpDebugLogSpinLock);
         end = KdpCurrentPosition;
         num = KdpFreeBytes;
+        KdbpReleaseLock(&KdpDebugLogSpinLock, OldIrql);
 
         /* Now securely calculate values, based on local variables */
         beg = (end + num) % KdpBufferSize;
@@ -187,7 +193,7 @@ KdpPrintToLogFile(
     {
         end = (beg + num) % KdpBufferSize;
         KdpCurrentPosition = end;
-        KdpFreeBytes -= num;
+        (VOID)InterlockedExchangeAddUL(&KdpFreeBytes, (ULONG)-(LONG)num);
 
         if (end > beg)
         {

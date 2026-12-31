@@ -283,6 +283,40 @@ BOOLEAN DIB_XXBPP_StretchBlt(SURFOBJ *DestSurf, SURFOBJ *SourceSurf, SURFOBJ *Ma
                 Source |= Pixel;
             }
           }
+          else if ((Mode == HALFTONE) &&
+                   ((ROP & 0xFF) == R3_OPINDEX_SRCCOPY) &&
+                   (xxBPPMask >= 0xFFFFFF) &&
+                   !bLeftToRight && !bTopToBottom &&
+                   ((SrcWidth > DstWidth) || (SrcHeight > DstHeight)))
+          {
+            /* A smaller picture: the average of all pixels that end up in this
+             * one. Every format with 24 or 32 bits has one byte per colour. */
+            LONG SrcX2, SrcY2, SrcX, SrcY;
+            ULONG Pixel, Count = 0, Sum[4] = { 0, 0, 0, 0 };
+
+            SrcX2 = SourceRect->left + (DesX + 1 - DestRect->left) * SrcWidth / DstWidth;
+            SrcY2 = SourceRect->top + (DesY + 1 - DestRect->top) * SrcHeight / DstHeight;
+            SrcX2 = min(max(SrcX2, sx + 1), SourceSurf->sizlBitmap.cx);
+            SrcY2 = min(max(SrcY2, sy + 1), SourceCy);
+
+            for (SrcY = sy; SrcY < SrcY2; SrcY++)
+            {
+              for (SrcX = sx; SrcX < SrcX2; SrcX++)
+              {
+                Pixel = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, SrcX, SrcY));
+                Sum[0] += Pixel & 0xFF;
+                Sum[1] += (Pixel >> 8) & 0xFF;
+                Sum[2] += (Pixel >> 16) & 0xFF;
+                Sum[3] += Pixel >> 24;
+                Count++;
+              }
+            }
+
+            Source = ((Sum[0] + Count / 2) / Count) |
+                     (((Sum[1] + Count / 2) / Count) << 8) |
+                     (((Sum[2] + Count / 2) / Count) << 16) |
+                     (((Sum[3] + Count / 2) / Count) << 24);
+          }
           else
           {
             Source = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, sx, sy));
