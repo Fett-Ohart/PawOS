@@ -1,0 +1,30 @@
+#include <windef.h>
+#include <winuser.h>
+
+#include "resource.h"
+
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Paw Guard"
+#define REACTOS_STR_INTERNAL_NAME     "guard"
+#define REACTOS_STR_ORIGINAL_FILENAME "guard.cpl"
+#include <reactos/version.rc>
+
+IDI_GUARD ICON "resources/guard.ico"
+
+IDP_SHIELD_BIG RCDATA "resources/shield_big.bin"
+IDP_SHIELD RCDATA "resources/shield.bin"
+IDP_NET RCDATA "resources/net.bin"
+IDP_SCAN RCDATA "resources/scan.bin"
+IDP_DOG RCDATA "resources/dog.bin"
+IDP_APP RCDATA "resources/app.bin"
+IDP_DOG_SMALL RCDATA "resources/dog_small.bin"
+
+#include <reactos/manifest_hosted.rc>
+
+/* UTF-8 */
+#pragma code_page(65001)
+
+/* English only for now. Every language falls back to it. */
+#include "lang/en-US.rc"
