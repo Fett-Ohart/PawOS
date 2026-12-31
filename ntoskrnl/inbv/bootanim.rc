@@ -31,3 +31,6 @@ IDB_PAW             BITMAP "inbv/resources/paw.bmp"
 
 /* PawOS: not one bitmap but the pictures of bootfx.c. Type 2 is a bitmap, so that FindBitmapResource() finds it. */
 IDB_BOOTFX          2 "inbv/resources/bootfx.bin"
+
+/* PawOS: the sound of the full color boot animation, played by bootsnd.c */
+IDB_BOOTSND         2 "inbv/resources/bootsnd.bin"

@@ -1,0 +1,535 @@
+/*
+ * PROJECT:     Overpaw, the graphics card control center of PawOS
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     The window, its keys and its clock
+ * COPYRIGHT:   Copyright 2026 Rune Paw
+ *
+ * overpaw.exe [/pretend] [/page:NUMBER]
+ *   /pretend  starts with the pretend cards
+ *   /page     opens a page, counted from 0
+ */
+#include "overpaw.h"
+#include <windowsx.h>
+
+int Page;
+HWND Window;
+char Said[200];
+double SaidUntil;
+
+static CANVAS Canvas, Backdrop, Strip;
+static HWND Overlay;
+static float Scroll, PageHeight, Scale = 1;
+static BOOL Leaving, Tracking;
+static HINSTANCE Inst;
+
+#define SIDE 206
+#define HEAD 70
+#define WM_TRAY (WM_APP + 1)
+
+void say(const char *format, ...)
+{
+    va_list va;
+    va_start(va, format);
+    _vsnprintf(Said, sizeof(Said) - 1, format, va);
+    va_end(va);
+    SaidUntil = seconds() + 8;
+}
+
+/* The bar at the bottom that counts down. Returns its height. */
+static float bar(float w, float h)
+{
+    static int at_start;
+    CARD *c = THE_CARD;
+    BOOL card = c && c->engine.pending && !Test.on;
+    float x = SIDE + 24, y = h - 62;
+    double left;
+    char text[96];
+
+    if (!card && !ModeBack)
+    {
+        if (SaidUntil < seconds())
+            return 0;
+        draw_box(&Canvas, SIDE + 12, h - 50, w - SIDE - 24, 38, 11, 0xf0241352, 0xf0241352);
+        draw_edge(&Canvas, SIDE + 12, h - 50, w - SIDE - 24, 38, 11, 1.4f, 0x8cd6c4ff);
+        draw_text(&Canvas, x + 2, h - 41, 14, WHITE, LEFT, w - SIDE - 56, Said);
+        return 50;
+    }
+    draw_box(&Canvas, SIDE + 12, y - 4, w - SIDE - 24, 54, 13, 0xf0382064, 0xf0382064);
+    draw_edge(&Canvas, SIDE + 12, y - 4, w - SIDE - 24, 54, 13, 1.5f, AMBER);
+    left = (ModeBack ? ModeBack : c->engine.pending_end) - seconds();
+    lstrcpynA(text, f(ModeBack ? "Can you read this? Goes back in %d s." : "The old settings come back in %d s.", max(0, (int)left + 1)), sizeof(text));
+    draw_text(&Canvas, x + 4, y + 13, 14 | BOLD, WHITE, LEFT, 0, text);
+    x = w - 24;
+    if (ui_button(x - 100, y + 5, 90, "Go back", PLAIN))
+    {
+        if (ModeBack)
+            mode_back();
+        else if (!engine_undo(&c->engine))
+            say("%s", c->engine.error);
+    }
+    if (ui_button(x - 200, y + 5, 90, "Keep", MAIN))
+    {
+        if (ModeBack)
+            mode_keep();
+        else
+            say(engine_keep(&c->engine, at_start) ? "Kept. \"As it came\" on the page Tuning undoes it." : "%s", c->engine.error);
+    }
+    if (!ModeBack && w > 900)
+    {
+        ui_switch(x - 262, y + 11, &at_start);
+        draw_text(&Canvas, x - 272, y + 13, 14, WHITE, RIGHT, 0, "at every start");
+    }
+    return 66;
+}
+
+static void draw(void)
+{
+    static const int pics[PAGE_COUNT] = {PIC_ORB, PIC_GAMES, PIC_RADAR, PIC_GEAR, PIC_CLOCK, PIC_MOON, PIC_COMPUTER, PIC_CAMERA, PIC_CHIP};
+    static int before = PAGE_COUNT;
+    float w = Canvas.w / Canvas.s, h = Canvas.h / Canvas.s, step, foot, y;
+    int i, page = Page;
+    CARD *c = THE_CARD;
+
+    CopyMemory(Canvas.px, Backdrop.px, (size_t)Canvas.w * Canvas.h * 4);
+    Ui.c = &Canvas;
+    Ui.count = Ui.hot = 0;
+    Ui.enabled = TRUE;
+    Ui.typing = FALSE;
+    Ui.focus_h = 0;
+    canvas_unclip(&Canvas);
+
+    draw_pic(&Canvas, PIC_ORB, 18, 16, 38, 1);
+    draw_text(&Canvas, 66, 20, 22 | BOLD, WHITE, LEFT, 0, "Overpaw");
+    step = (h - 78 - 46) / PAGE_COUNT;
+    step = step > 48 ? 48 : step < 34 ? 34 : step;
+    for (i = 0; i < PAGE_COUNT; i++)
+        if (ui_nav(12, 74 + i * step, SIDE - 24, step - 4, pics[i], PageNames[i], i == Page))
+        {
+            Page = i;
+            Scroll = 0;
+        }
+    if (h > 74 + PAGE_COUNT * step + 40)
+        draw_text(&Canvas, 24, h - 32, 13, c && c->pretend ? AMBER : SOFT, LEFT, SIDE - 30, c ? c->pretend ? "Pretend card" : c->name : "No card driver yet");
+    draw_line(&Canvas, SIDE, 16, SIDE, h - 16, 1, LINE);
+
+    /* The bar comes first, so its buttons keep their numbers on every page. */
+    foot = bar(w, h);
+    if (Ui.count != before && Ui.focus > PAGE_COUNT)
+        Ui.focus = max(0, Ui.focus + Ui.count - before); /* stay on the same control when the bar comes or goes */
+    before = Ui.count;
+    canvas_clip(&Canvas, SIDE + 1, 0, w - SIDE - 1, h - foot);
+    Ui.left = SIDE + 28;
+    Ui.width = min(w - SIDE - 56, 900);
+    Ui.y = Ui.top = HEAD - Scroll;
+    draw_text(&Canvas, Ui.left, 22 - Scroll, 24 | BOLD, WHITE, LEFT, 0, PageNames[page]);
+    page_draw(page);
+    if (page != Page)
+        return;
+    PageHeight = Ui.y + Scroll + 20;
+    y = max(0, PageHeight - (h - foot));
+    if (Scroll > y)
+        Scroll = y;
+    if (y > 0)
+    {
+        float room = h - foot - 16, size = max(30, room * (h - foot) / PageHeight);
+        draw_box(&Canvas, w - 10, 8 + (room - size) * Scroll / y, 4, size, 2, 0x70d6c4ff, 0x70d6c4ff);
+    }
+    canvas_unclip(&Canvas);
+}
+
+/* Once for what the person did, once more to show what came of it. */
+static void frame(BOOL input)
+{
+    RECT r;
+    int w, h;
+
+    GetClientRect(Window, &r);
+    w = r.right, h = r.bottom;
+    if (w < 1 || h < 1)
+        return;
+    if (Canvas.w != w || Canvas.h != h || Canvas.s != Scale)
+    {
+        if (!canvas_size(&Canvas, w, h, Scale) || !canvas_size(&Backdrop, w, h, Scale))
+            return;
+        draw_backdrop(&Backdrop);
+    }
+    draw();
+    if (input)
+    {
+        BOOL was = Ui.released;
+        Ui.pressed = Ui.released = FALSE;
+        Ui.key = 0;
+        if (was)
+            Ui.active = 0;
+        if (Ui.changed || was)
+        {
+            Ui.changed = FALSE;
+            draw();
+        }
+    }
+    InvalidateRect(Window, NULL, FALSE);
+}
+
+static void tray(BOOL on)
+{
+    NOTIFYICONDATAW n;
+    ZeroMemory(&n, sizeof(n));
+    n.cbSize = sizeof(n);
+    n.hWnd = Window;
+    n.uID = 1;
+    n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    n.uCallbackMessage = WM_TRAY;
+    n.hIcon = LoadIconW(Inst, MAKEINTRESOURCEW(IDI_OVERPAW));
+    lstrcpyW(n.szTip, L"Overpaw");
+    Shell_NotifyIconW(on ? NIM_ADD : NIM_DELETE, &n);
+}
+
+static void come_back(void)
+{
+    if (!IsWindowVisible(Window))
+        tray(FALSE);
+    ShowWindow(Window, IsIconic(Window) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(Window);
+    frame(FALSE);
+}
+
+static LRESULT CALLBACK strip_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    PAINTSTRUCT ps;
+    if (msg == WM_PAINT)
+    {
+        BeginPaint(hwnd, &ps);
+        if (Strip.dc)
+            BitBlt(ps.hdc, 0, 0, Strip.w, Strip.h, Strip.dc, 0, 0, SRCCOPY);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_NCHITTEST)
+        return HTTRANSPARENT;
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void strip_tick(void)
+{
+    if (!Overlay || !canvas_size(&Strip, (int)(700 * Scale), (int)(28 * Scale), Scale))
+        return;
+    canvas_unclip(&Strip);
+    overlay_draw(&Strip);
+    SetWindowPos(Overlay, HWND_TOPMOST, (int)(12 * Scale), (int)(12 * Scale), Strip.clip.right, Strip.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(Overlay, NULL, FALSE);
+}
+
+void overlay_show(BOOL on)
+{
+    if (on && !Overlay)
+        Overlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, L"OverpawStrip", L"", WS_POPUP, 0, 0, 10, 10, NULL, NULL, Inst, NULL);
+    else if (!on && Overlay)
+    {
+        DestroyWindow(Overlay);
+        Overlay = NULL;
+    }
+    strip_tick();
+}
+
+static void focus_into_view(void)
+{
+    float h = Canvas.h / Canvas.s - 70;
+    if (Ui.focus <= PAGE_COUNT || !Ui.focus_h)
+        return;
+    if (Ui.focus_y < 10)
+        Scroll = max(0, Scroll + Ui.focus_y - 60);
+    else if (Ui.focus_y + Ui.focus_h > h)
+        Scroll += Ui.focus_y + Ui.focus_h - h + 40;
+}
+
+static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    static int second;
+    PAINTSTRUCT ps;
+    int old;
+
+    switch (msg)
+    {
+        case WM_CREATE:
+            Window = hwnd;
+            SetTimer(hwnd, 1, 1000, NULL);
+            RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_SHIFT, 'P');
+            RegisterHotKey(hwnd, 2, MOD_CONTROL | MOD_SHIFT, 'S');
+            RegisterHotKey(hwnd, 3, MOD_CONTROL | MOD_SHIFT, 'O');
+            return 0;
+        case WM_SIZE:
+            if (wp != SIZE_MINIMIZED)
+                frame(FALSE);
+            return 0;
+        case WM_GETMINMAXINFO:
+            ((MINMAXINFO *)lp)->ptMinTrackSize.x = (int)(780 * Scale);
+            ((MINMAXINFO *)lp)->ptMinTrackSize.y = (int)(480 * Scale);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT:
+            BeginPaint(hwnd, &ps);
+            if (Canvas.dc)
+                BitBlt(ps.hdc, ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right - ps.rcPaint.left, ps.rcPaint.bottom - ps.rcPaint.top, Canvas.dc, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
+            EndPaint(hwnd, &ps);
+            return 0;
+        case WM_TIMER:
+            second++;
+            cards_tick();
+            games_tick(second);
+            if (ModeBack && seconds() >= ModeBack)
+                mode_back();
+            if (Options.log)
+                log_line();
+            if (Overlay)
+                strip_tick();
+            if (IsWindowVisible(hwnd) && !IsIconic(hwnd))
+                frame(FALSE);
+            return 0;
+        case WM_MOUSEMOVE:
+            old = Ui.hot;
+            Ui.mx = GET_X_LPARAM(lp) / Scale;
+            Ui.my = GET_Y_LPARAM(lp) / Scale;
+            if (!Tracking)
+            {
+                TRACKMOUSEEVENT t = {sizeof(t), TME_LEAVE, hwnd, 0};
+                Tracking = TrackMouseEvent(&t);
+            }
+            draw();
+            if (Ui.changed)
+            {
+                Ui.changed = FALSE;
+                draw();
+            }
+            if (Ui.hot != old || Ui.down || Page == PAGE_LIVE)
+                InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_MOUSELEAVE:
+            Tracking = FALSE;
+            Ui.mx = Ui.my = -1000;
+            frame(FALSE);
+            return 0;
+        case WM_LBUTTONDOWN:
+            SetCapture(hwnd);
+            Ui.mx = GET_X_LPARAM(lp) / Scale;
+            Ui.my = GET_Y_LPARAM(lp) / Scale;
+            Ui.down = Ui.pressed = TRUE;
+            Ui.focus = 0;
+            frame(TRUE);
+            return 0;
+        case WM_LBUTTONUP:
+            if (!Ui.down)
+                return 0;
+            Ui.mx = GET_X_LPARAM(lp) / Scale;
+            Ui.my = GET_Y_LPARAM(lp) / Scale;
+            Ui.down = FALSE;
+            Ui.released = TRUE;
+            ReleaseCapture();
+            frame(TRUE);
+            return 0;
+        case WM_CAPTURECHANGED:
+            if (Ui.down)
+            {
+                Ui.down = FALSE;
+                Ui.active = 0;
+            }
+            return 0;
+        case WM_MOUSEWHEEL:
+            Scroll = max(0, Scroll - GET_WHEEL_DELTA_WPARAM(wp) * 0.7f);
+            frame(FALSE); /* finds out where the page ends */
+            frame(FALSE);
+            return 0;
+        case WM_KEYDOWN:
+            switch (wp)
+            {
+                case VK_TAB:
+                    if (GetKeyState(VK_CONTROL) < 0)
+                    {
+                        Page = (Page + (GetKeyState(VK_SHIFT) < 0 ? PAGE_COUNT - 1 : 1)) % PAGE_COUNT;
+                        Scroll = 0;
+                        Ui.focus = Page + 1;
+                    }
+                    else
+                    {
+                        Ui.focus += GetKeyState(VK_SHIFT) < 0 ? -1 : 1;
+                        if (Ui.focus < 1)
+                            Ui.focus = Ui.count;
+                        if (Ui.focus > Ui.count)
+                            Ui.focus = 1;
+                    }
+                    Ui.show_focus = TRUE;
+                    frame(FALSE);
+                    focus_into_view();
+                    frame(FALSE);
+                    return 0;
+                case VK_PRIOR:
+                case VK_NEXT:
+                    Scroll = max(0, Scroll + (wp == VK_NEXT ? 400 : -400));
+                    frame(FALSE);
+                    frame(FALSE);
+                    return 0;
+                case VK_RETURN:
+                case VK_SPACE:
+                    if (Ui.typing)
+                        return 0;
+                    Ui.key = VK_SPACE;
+                    frame(TRUE);
+                    return 0;
+                case VK_LEFT: case VK_RIGHT: case VK_UP: case VK_DOWN:
+                    Ui.key = (int)wp;
+                    frame(TRUE);
+                    return 0;
+            }
+            return 0;
+        case WM_CHAR:
+            if (Ui.typing)
+            {
+                page_typed((WCHAR)wp);
+                frame(FALSE);
+            }
+            return 0;
+        case WM_HOTKEY:
+            if (wp == 1)
+                come_back();
+            if (wp == 2)
+            {
+                char text[200];
+                screenshot(text, sizeof(text));
+                say("%s", text);
+            }
+            if (wp == 3)
+            {
+                Options.overlay = !Options.overlay;
+                overlay_show(Options.overlay);
+                settings_save();
+            }
+            frame(FALSE);
+            return 0;
+        case WM_ADDGAME:
+            game_ask();
+            frame(FALSE);
+            return 0;
+        case WM_TRAY:
+            if (lp == WM_LBUTTONUP || lp == WM_RBUTTONUP)
+            {
+                if (lp == WM_LBUTTONUP)
+                    come_back();
+                else
+                {
+                    HMENU m = CreatePopupMenu();
+                    POINT p;
+                    int got;
+                    AppendMenuW(m, 0, 1, L"Open Overpaw");
+                    AppendMenuW(m, 0, 2, L"Close it completely");
+                    GetCursorPos(&p);
+                    SetForegroundWindow(hwnd);
+                    got = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, NULL);
+                    DestroyMenu(m);
+                    if (got == 1)
+                        come_back();
+                    if (got == 2)
+                    {
+                        Leaving = TRUE;
+                        DestroyWindow(hwnd);
+                    }
+                }
+            }
+            return 0;
+        case WM_DISPLAYCHANGE:
+            modes_load();
+            frame(FALSE);
+            return 0;
+        case WM_CLOSE:
+            if (Options.tray && !Leaving)
+            {
+                tray(TRUE);
+                ShowWindow(hwnd, SW_HIDE);
+                return 0;
+            }
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_ENDSESSION:
+            if (wp)
+            {
+                cards_finish();
+                settings_save();
+                ini_flush();
+            }
+            return 0;
+        case WM_DESTROY:
+            if (!IsWindowVisible(hwnd))
+                tray(FALSE);
+            if (ModeBack)
+                mode_back();
+            cards_finish();
+            log_stop();
+            settings_save();
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
+{
+    const WCHAR *arg;
+    WNDCLASSEXW wc;
+    RECT area, r;
+    HDC screen;
+    HWND other;
+    MSG msg;
+    int w, h;
+
+    Inst = inst;
+    other = FindWindowW(L"Overpaw", NULL);
+    if (other)
+    {
+        PostMessageW(other, WM_HOTKEY, 1, 0);
+        return 0;
+    }
+    CoInitialize(NULL);
+    screen = GetDC(NULL);
+    Scale = GetDeviceCaps(screen, LOGPIXELSX) / 96.0f;
+    ReleaseDC(NULL, screen);
+    if (!draw_start(inst))
+        return 1;
+    settings_load();
+    cards_start(wcsstr(cmd, L"/pretend") != NULL);
+    modes_load();
+    cards_tick();
+    arg = wcsstr(cmd, L"/page:");
+    if (arg)
+        Page = max(0, min(PAGE_COUNT - 1, _wtoi(arg + 6)));
+
+    ZeroMemory(&wc, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = strip_proc;
+    wc.hInstance = inst;
+    wc.lpszClassName = L"OverpawStrip";
+    RegisterClassExW(&wc);
+    wc.lpfnWndProc = proc;
+    wc.hIcon = wc.hIconSm = LoadIconW(inst, MAKEINTRESOURCEW(IDI_OVERPAW));
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    wc.lpszClassName = L"Overpaw";
+    if (!RegisterClassExW(&wc))
+        return 1;
+
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0);
+    SetRect(&r, 0, 0, (int)(1060 * Scale), (int)(700 * Scale));
+    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    w = min(r.right - r.left, area.right - area.left);
+    h = min(r.bottom - r.top, area.bottom - area.top);
+    if (!CreateWindowExW(0, L"Overpaw", L"Overpaw", WS_OVERLAPPEDWINDOW, area.left + (area.right - area.left - w) / 2, area.top + (area.bottom - area.top - h) / 2, w, h, NULL, NULL, inst, NULL))
+        return 1;
+    ShowWindow(Window, show);
+    if (Options.overlay)
+        overlay_show(TRUE);
+
+    while (GetMessageW(&msg, NULL, 0, 0) > 0)
+    {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    CoUninitialize();
+    return (int)msg.wParam;
+}
