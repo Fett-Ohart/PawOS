@@ -147,6 +147,9 @@ KeConnectInterrupt(IN PKINTERRUPT Interrupt)
             goto Cleanup;
         }
 
+        /* It becomes the first one if those before it are disconnected */
+        Interrupt->DispatchAddress = KiInterruptDispatch;
+
         /* Insert the new interrupt into the connected interrupt's list */
         InsertTailList(&ConnectedInterrupt->InterruptListEntry,
                        &Interrupt->InterruptListEntry);

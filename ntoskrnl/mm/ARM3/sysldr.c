@@ -1167,12 +1167,22 @@ MiResolveImageReferences(IN PVOID ImageBase,
                          OUT PWCHAR *MissingDriver,
                          OUT PLOAD_IMPORTS *LoadImports)
 {
-    static UNICODE_STRING DriversFolderName = RTL_CONSTANT_STRING(L"drivers\\");
+    /* Where to look for an import that isn't beside the driver */
+    static const struct
+    {
+        BOOLEAN Beside; /* Folder starts at the driver's own */
+        UNICODE_STRING Folder;
+    } ImportFolders[] =
+    {
+        { TRUE, RTL_CONSTANT_STRING(L"drivers\\") },
+        { FALSE, RTL_CONSTANT_STRING(L"\\SystemRoot\\System32\\drivers\\") },
+        { FALSE, RTL_CONSTANT_STRING(L"\\SystemRoot\\System32\\") },
+    };
     PCHAR MissingApiBuffer = *MissingApi, ImportName;
     PIMAGE_IMPORT_DESCRIPTOR ImportDescriptor, CurrentImport;
     ULONG ImportSize, ImportCount = 0, LoadedImportsSize, ExportSize;
     PLOAD_IMPORTS LoadedImports, NewImports;
-    ULONG i;
+    ULONG i, Folder;
     BOOLEAN GdiLink, NormalLink;
     BOOLEAN ReferenceNeeded, Loaded;
     ANSI_STRING TempString;
@@ -1367,17 +1377,25 @@ CheckDllState:
                                        (PVOID *)&DllEntry,
                                        &DllBase);
 
-            /* win32k / GDI drivers can also import from system32 folder */
-            if ((Status == STATUS_OBJECT_NAME_NOT_FOUND) &&
-                (MI_IS_SESSION_ADDRESS(ImageBase) || 1)) // HACK
+            /*
+             * Not beside the driver. win32k and the GDI drivers import from the
+             * folder below, and a driver that runs from somewhere else, such as
+             * the driver store, finds the system's own ones where they always are.
+             */
+            for (Folder = 0;
+                 Folder < RTL_NUMBER_OF(ImportFolders) &&
+                 (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND);
+                 Folder++)
             {
                 /* Free the old name buffer */
                 ExFreePoolWithTag(DllName.Buffer, TAG_LDR_WSTR);
 
-                /* Calculate size for a string the adds 'drivers\' */
-                DllName.MaximumLength += DriversFolderName.Length;
-
-                /* Allocate the new buffer */
+                /* Allocate one with room for the folder */
+                DllName.MaximumLength = (ImportFolders[Folder].Beside ? ImageFileDirectory->Length : 0) +
+                                        ImportFolders[Folder].Folder.Length +
+                                        NameString.Length +
+                                        sizeof(UNICODE_NULL);
+                DllName.Length = 0;
                 DllName.Buffer = ExAllocatePoolWithTag(NonPagedPool,
                                                        DllName.MaximumLength,
                                                        TAG_LDR_WSTR);
@@ -1388,11 +1406,11 @@ CheckDllState:
                     goto Failure;
                 }
 
-                /* Copy image directory and append 'drivers\' folder name */
-                RtlCopyUnicodeString(&DllName, ImageFileDirectory);
-                RtlAppendUnicodeStringToString(&DllName, &DriversFolderName);
-
-                /* Now add the import name */
+                /* Put the name together */
+                if (ImportFolders[Folder].Beside)
+                    RtlCopyUnicodeString(&DllName, ImageFileDirectory);
+                RtlAppendUnicodeStringToString(&DllName,
+                                               (PUNICODE_STRING)&ImportFolders[Folder].Folder);
                 RtlAppendUnicodeStringToString(&DllName, &NameString);
 
                 /* Try once again to load the image */
@@ -1500,7 +1518,7 @@ CheckDllState:
                      * one, so that one try tells the whole story */
                     DPRINT1("Missing import: %S!%s (status 0x%lx)\n",
                             *MissingDriver,
-                            IMAGE_SNAP_BY_ORDINAL(OrigThunk[-1].u1.Ordinal) ?
+                            (OrigThunk[-1].u1.Ordinal < (ULONG_PTR)ImageBase) ?
                                 "(by number)" : *MissingApi,
                             Status);
                     if (NT_SUCCESS(ImportStatus)) ImportStatus = Status;

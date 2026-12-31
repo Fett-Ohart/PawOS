@@ -224,6 +224,11 @@ ULONG NTAPI NdisProcessorNumberToIndex(_In_ PROCESSOR_NUMBER ProcNum)
     return ProcNum.Number;
 }
 
+ULONG NTAPI NdisCurrentProcessorIndex(VOID)
+{
+    return KeGetCurrentProcessorNumber();
+}
+
 NDIS_STATUS NTAPI NdisProcessorIndexToNumber(_In_ ULONG ProcIndex, _Out_ PPROCESSOR_NUMBER ProcNum)
 {
     RtlZeroMemory(ProcNum, sizeof(*ProcNum));
@@ -243,14 +248,61 @@ PROCESSOR_NUMBER NTAPI NdisCurrentGroupAndProcessor(VOID)
     return Number;
 }
 
-/* Spreading receives over processors: drivers stay with one queue on "no" */
+/* NDIS_RSS_PROCESSOR */
+typedef struct _NDIS6_RSS_PROCESSOR
+{
+    PROCESSOR_NUMBER ProcNum;
+    USHORT PreferenceIndex;
+    USHORT Reserved;
+} NDIS6_RSS_PROCESSOR, *PNDIS6_RSS_PROCESSOR;
+
+/* NDIS_RSS_PROCESSOR_INFO, revision 1 */
+typedef struct _NDIS6_RSS_PROCESSOR_INFO
+{
+    NDIS_OBJECT_HEADER Header;
+    ULONG Flags;
+    PROCESSOR_NUMBER RssBaseProcessor;
+    ULONG MaxNumRssProcessors;
+    USHORT PreferredNumaNode;
+    ULONG RssProcessorArrayOffset;
+    ULONG RssProcessorCount;
+    ULONG RssProcessorEntrySize;
+} NDIS6_RSS_PROCESSOR_INFO, *PNDIS6_RSS_PROCESSOR_INFO;
+
+/*
+ * Which processors a card can spread what it receives over. Nobody sets that
+ * up in PawOS yet (no protocol asks for it), so it is one processor. Drivers
+ * size their queues with this: no answer means no queues at all to some.
+ */
 NDIS_STATUS NTAPI NdisGetRssProcessorInformation(
     _In_ NDIS_HANDLE NdisHandle, _Out_ PVOID RssProcessorInfo, _Inout_ PSIZE_T Size)
 {
+    PNDIS6_RSS_PROCESSOR_INFO Info = RssProcessorInfo;
+    PNDIS6_RSS_PROCESSOR Processor;
+    SIZE_T Needed = sizeof(*Info) + sizeof(*Processor);
+
     UNREFERENCED_PARAMETER(NdisHandle);
-    UNREFERENCED_PARAMETER(RssProcessorInfo);
-    UNREFERENCED_PARAMETER(Size);
-    return NDIS_STATUS_NOT_SUPPORTED;
+
+    if (Info == NULL || *Size < Needed)
+    {
+        *Size = Needed;
+        return NDIS_STATUS_BUFFER_TOO_SHORT;
+    }
+
+    RtlZeroMemory(Info, Needed);
+    Info->Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+    Info->Header.Revision = 1;
+    Info->Header.Size = sizeof(*Info);
+    Info->MaxNumRssProcessors = 1;
+    Info->RssProcessorArrayOffset = sizeof(*Info);
+    Info->RssProcessorCount = 1;
+    Info->RssProcessorEntrySize = sizeof(*Processor);
+
+    Processor = (PNDIS6_RSS_PROCESSOR)(Info + 1);
+    RtlZeroMemory(Processor, sizeof(*Processor));
+
+    *Size = Needed;
+    return NDIS_STATUS_SUCCESS;
 }
 
 NDIS_STATUS NTAPI NdisGetHypervisorInfo(_Inout_ PVOID HypervisorInfo)
@@ -269,9 +321,23 @@ NdisSetOptionalHandlers(
 {
     PNDIS_OBJECT_HEADER Header = OptionalHandlers;
 
-    UNREFERENCED_PARAMETER(NdisHandle);
+    if (Header->Type == NDIS_OBJECT_TYPE_MINIPORT_PNP_CHARACTERISTICS)
+    {
+        PNDIS6_DRIVER_BLOCK Block = NdisHandle;
+        PVOID *Handlers = (PVOID *)((PUCHAR)OptionalHandlers + sizeof(PVOID));
 
-    /* They are for extras (direct requests, offload of whole connections,
+        /* NDIS_MINIPORT_PNP_CHARACTERISTICS: the header and four functions */
+        if (Header->Size < 5 * sizeof(PVOID))
+            return NDIS_STATUS_INVALID_PARAMETER;
+
+        Block->MiniportAddDevice = Handlers[0];
+        Block->MiniportRemoveDevice = Handlers[1];
+        Block->MiniportFilterResourceRequirements = Handlers[2];
+        Block->MiniportStartDevice = Handlers[3];
+        return NDIS_STATUS_SUCCESS;
+    }
+
+    /* The rest is for extras (direct requests, offload of whole connections,
      * SR-IOV) that PawOS never asks a driver for, so none gets called. */
     DbgPrint("NDIS6: optional handlers of type 0x%x noted, not used\n", Header->Type);
     return NDIS_STATUS_SUCCESS;
@@ -482,6 +548,75 @@ VOID NTAPI NdisCopyReceiveNetBufferListInfo(_In_ PNET_BUFFER_LIST Dest, _In_ PNE
 VOID NTAPI NdisCopySendNetBufferListInfo(_In_ PNET_BUFFER_LIST Dest, _In_ PNET_BUFFER_LIST Source)
 {
     RtlCopyMemory(Dest->NetBufferListInfo, Source->NetBufferListInfo, sizeof(Dest->NetBufferListInfo));
+}
+
+/* VIRTUAL FUNCTIONS **********************************************************/
+
+/* Cards that can split themselves up between virtual machines (SR-IOV). There
+ * is no hypervisor to hand the parts to, so the driver is told that it can't.
+ * Intel's drivers import these for every card, also those that can't do it. */
+NDIS_STATUS NTAPI NdisMEnableVirtualization(_In_ NDIS_HANDLE NdisMiniportHandle, _In_ USHORT NumVFs,
+                                            _In_ BOOLEAN EnableVFMigration,
+                                            _In_ BOOLEAN EnableMigrationInterrupt,
+                                            _In_ BOOLEAN EnableVirtualization)
+{
+    UNREFERENCED_PARAMETER(NdisMiniportHandle);
+    UNREFERENCED_PARAMETER(NumVFs);
+    UNREFERENCED_PARAMETER(EnableVFMigration);
+    UNREFERENCED_PARAMETER(EnableMigrationInterrupt);
+    return EnableVirtualization ? NDIS_STATUS_NOT_SUPPORTED : NDIS_STATUS_SUCCESS;
+}
+
+/* Returns the number of bytes read */
+ULONG NTAPI NdisMGetVirtualFunctionBusData(_In_ NDIS_HANDLE NdisMiniportHandle, _In_ USHORT VFId,
+                                           _Out_ PVOID Buffer, _In_ ULONG Offset, _In_ ULONG Length)
+{
+    UNREFERENCED_PARAMETER(NdisMiniportHandle);
+    UNREFERENCED_PARAMETER(VFId);
+    UNREFERENCED_PARAMETER(Offset);
+    /* What the bus answers where there is no device */
+    RtlFillMemory(Buffer, Length, 0xFF);
+    return 0;
+}
+
+/* Returns the number of bytes written */
+ULONG NTAPI NdisMSetVirtualFunctionBusData(_In_ NDIS_HANDLE NdisMiniportHandle, _In_ USHORT VFId,
+                                           _In_ PVOID Buffer, _In_ ULONG Offset, _In_ ULONG Length)
+{
+    UNREFERENCED_PARAMETER(NdisMiniportHandle);
+    UNREFERENCED_PARAMETER(VFId);
+    UNREFERENCED_PARAMETER(Buffer);
+    UNREFERENCED_PARAMETER(Offset);
+    UNREFERENCED_PARAMETER(Length);
+    return 0;
+}
+
+NDIS_STATUS NTAPI NdisMGetVirtualFunctionLocation(_In_ NDIS_HANDLE NdisMiniportHandle, _In_ USHORT VFId,
+                                                  _Out_ PUSHORT SegmentNumber, _Out_ PUCHAR BusNumber,
+                                                  _Out_ PUCHAR FunctionNumber)
+{
+    UNREFERENCED_PARAMETER(NdisMiniportHandle);
+    UNREFERENCED_PARAMETER(VFId);
+    *SegmentNumber = 0;
+    *BusNumber = 0;
+    *FunctionNumber = 0;
+    return NDIS_STATUS_NOT_SUPPORTED;
+}
+
+NDIS_STATUS NTAPI NdisMQueryProbedBars(_In_ NDIS_HANDLE NdisMiniportHandle,
+                                       _Out_writes_(6) PULONG BaseRegisterValues)
+{
+    UNREFERENCED_PARAMETER(NdisMiniportHandle);
+    RtlZeroMemory(BaseRegisterValues, 6 * sizeof(ULONG));
+    return NDIS_STATUS_NOT_SUPPORTED;
+}
+
+/* The Vista form of NdisGetProcessorInformationEx. Drivers that get no answer
+ * spread their work over the processors without knowing which belong together. */
+NDIS_STATUS NTAPI NdisGetProcessorInformation(_Inout_ PVOID SystemProcessorInfo)
+{
+    UNREFERENCED_PARAMETER(SystemProcessorInfo);
+    return NDIS_STATUS_NOT_SUPPORTED;
 }
 
 /* PORTS, IDLE, RESET *********************************************************/

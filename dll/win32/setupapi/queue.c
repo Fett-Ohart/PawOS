@@ -1025,6 +1025,10 @@ static BOOL do_file_copyW( LPCWSTR source, LPCWSTR target, DWORD style,
     TRACE("copy %s to %s style 0x%x\n",debugstr_w(source),debugstr_w(target),style);
 
 #ifdef __REACTOS__
+    /* Files that stay in the driver store (dirid 13) are there already */
+    if (!_wcsicmp(source, target) && GetFileAttributesW(target) != INVALID_FILE_ATTRIBUTES)
+        return TRUE;
+
     /* Pick a directory for the intermediate (LZ-extracted) temp file.
      * Prefer the target's own directory: create_full_pathW has already
      * been called for it, so it exists and is writable; using it makes

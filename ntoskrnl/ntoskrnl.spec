@@ -1784,6 +1784,8 @@
 @ stdcall -version=0x600+ ExInitializeLookasideListEx(ptr ptr ptr long long long long long)
 @ stdcall -version=0x600+ ExInitializePushLock(ptr) ExpDrvInitializePushLock
 @ stdcall -version=0x600+ ExQueryTimerResolution(ptr ptr ptr)
+@ stdcall -version=0x600+ KeConvertAuxiliaryCounterToPerformanceCounter(int64 ptr ptr)
+@ stdcall -version=0x600+ KeConvertPerformanceCounterToAuxiliaryCounter(int64 ptr ptr)
 @ stdcall -version=0x600+ ExReleasePushLockEx(ptr long)
 @ stdcall -version=0x600+ ExReleasePushLockExclusiveEx(ptr long)
 @ stdcall -version=0x600+ ExReleasePushLockSharedEx(ptr long)
