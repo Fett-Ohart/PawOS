@@ -276,6 +276,9 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no Intel graphics (QEMU h
   (four, two and one processors). For that `kernel/drm.c` now feeds every screen that is plugged in, `perf_pmu_register` nods instead of saying no, and
   `firmware_class.path` without a drive's letter counts from PawOS's folder. Afterwards again: `lxi915` 3 of 3, `lxi915v` desktop with two processors,
   `lxvgem` 3 of 3, `lxbochs` starts PawOS's screen.
+- Monitors that come and go (`kernel/drm.c`, `cable()`): tried with `lxi915v` and `lxxev` on PawOS's desktop. While no screen is there, the card goes on
+  showing, so that NT can go on drawing into the same memory. For Intel's and NVIDIA's settings `CONFIG_DRM_CLIENT` is now on, or Linux wouldn't tell us;
+  NVIDIA's driver hasn't been built with it yet. Afterwards `lxi915` and `lxxe` 3 of 3.
 - New words for everybody, for now only read: groups of interrupt numbers a driver hands out itself (`irq_alloc_descs`), `platform_device_alloc`, `vmap_pfn`,
   `apply_to_page_range`. A program's call into a driver now has a stand-in for `current->mm`, so a driver that looks there doesn't crash.
 

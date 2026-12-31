@@ -46,10 +46,12 @@ What the newer one showed the same day:
   five times in a row with the built-in screen and three times with HDMI as well, four processors.
 - **PawOS's whole desktop runs on `lxxev.sys`**, 1920x1080, with four, two and one processors. Plain picture only.
 - **Two screens show the same picture.** Before, a laptop with a monitor plugged in got no picture at all, with either driver. A screen that can't do the
-  first one's size stays dark. Two different pictures aren't possible yet.
+  first one's size shows the upper left part in the largest size that fits. Two different pictures aren't possible yet.
+- **A monitor may come and go while PawOS runs**, with both drivers: plugged into the laptop and out again, and as a PC's only screen. In QEMU's monitor
+  `qom-set /machine/peripheral/intel cable off` pulls the pretend HDMI cable.
 - The security processor (GSC) only matters for copy-protected video. It gets its firmware, but the helper it wants from Linux (MEI) isn't built.
 
-**Not tried, because the pretend chips can't or don't yet:** DisplayPort and USB-C on the outside, plugging a screen in while PawOS runs, drawing, sleep.
+**Not tried, because the pretend chips can't or don't yet:** DisplayPort and USB-C on the outside, starting without any screen, drawing, sleep.
 
 It is an imitation by the same hands that made the translator, so a real chip will find things it doesn't.
 

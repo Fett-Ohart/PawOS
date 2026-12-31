@@ -588,6 +588,41 @@ static bool group_write(PawLunar *g, int gt, uint32_t a, uint32_t v) /* register
     return false;
 }
 
+/* ---- Lists of changes to the screen side, which the chip carries out by itself at the right moment (DSB): three for each screen part ---- */
+
+#define LIST(p, n) (0x70b00 + (p) * 0x1000 + (n) * 0x100)
+static void reg_write(PawLunar *g, uint32_t a, uint32_t v);
+static void changes(PawLunar *g, int p, int n, bool new_frame)
+{
+    uint32_t b = LIST(p, n), at = get(g, b + 0x2c), end = get(g, b + 4), i;
+
+    if (!(get(g, b + 8) & 1)) return;           /* nothing to do */
+    if (get(g, b + 8) & 1 << 28 && !new_frame) return; /* starts with a new frame */
+    put(g, b + 8, get(g, b + 8) & ~(1u << 28));
+    while (at < end) {
+        uint32_t v = ggtt_word(g, at), o = ggtt_word(g, at + 4), a = o & 0xfffff, have, keep = 0;
+        at += 8;
+        put(g, b + 0x2c, at);
+        switch (o >> 24) {
+        case 1:                                 /* write, all of it or only some bytes */
+            for (i = 0; i < 4; i++) if (!(o >> 20 & 1u << i)) keep |= 0xffu << (i * 8);
+            have = get(g, a);
+            reg_write(g, a, (v & ~keep) | (have & keep));
+            break;
+        case 4: put(g, b + 8, get(g, b + 8) | 1 << 28); return; /* go on in the next frame */
+        case 7:
+            put(g, b + 0x28, get(g, b + 0x28) | 1);
+            if (get(g, b + 0x28) & 1 << 16) seen(g, PIPE_IRQ(p), 1u << (13 + n));
+            break;
+        case 9:
+            for (i = 0; i < v && i < 4096; i++) reg_write(g, a, ggtt_word(g, at + i * 4));
+            at += (v + 1) / 2 * 8;
+            break;
+        }
+    }
+    put(g, b + 8, get(g, b + 8) & ~1u);
+}
+
 static void reg_write(PawLunar *g, uint32_t a, uint32_t v)
 {
     int i;
@@ -596,6 +631,7 @@ static void reg_write(PawLunar *g, uint32_t a, uint32_t v)
     switch (a) {
     case TILE: put(g, a, v & 0x80000000 ? 0x80000000 : get(g, a) & (v ? 0x80000000 : 0)); ring_bell(g); return;
     case MASTER: return;
+    case 0xc4030: v = (v & 0xccccccccu) | (get(g, a) & ~v & 0x33333333); put(g, a, v); return; /* which cable moved, and whom to tell */
     case BANK(0): case BANK(1):
         i = a == BANK(1);
         for (int k = 0; k < 32; k++) if ((v & 1u << k) && !g->bells[i][k]) put(g, a, get(g, a) & ~(1u << k));
@@ -631,6 +667,14 @@ static void reg_write(PawLunar *g, uint32_t a, uint32_t v)
         if (g->log) fprintf(g->log, "PICTURE of screen part %c begins at %" PRIx64 "\n", 'A' + (a >> 12 & 3), ldq_le_p(g->r + GGTT + (v >> 12) * 8));
         break;
     case GMBUS + 4: put(g, a, v); gmbus(g, v); return;
+#define EACH(o) case LIST(0, 0) + (o): case LIST(0, 1) + (o): case LIST(0, 2) + (o): case LIST(1, 0) + (o): case LIST(1, 1) + (o): case LIST(1, 2) + (o): \
+    case LIST(2, 0) + (o): case LIST(2, 1) + (o): case LIST(2, 2) + (o): case LIST(3, 0) + (o): case LIST(3, 1) + (o): case LIST(3, 2) + (o)
+    EACH(0x28): put(g, a, (v & 0x3f0000) | (get(g, a) & 0x3f & ~v)); return;
+    EACH(8): put(g, a, v & ~1u); return;
+    EACH(4):
+        put(g, a, v);
+        if (get(g, a + 4) & 0x80000000) { put(g, a + 4, get(g, a + 4) | 1); put(g, a + 0x28, get(g, a - 4)); changes(g, (a - 0x70000) >> 12, (a >> 8 & 15) - 11, false); }
+        return;
     case GMBUS + 8: return;
     case 0xc7204: put(g, 0xc7200, v & 1 ? 0x80000008 : 0); break; /* the panel's power */
     }
@@ -681,6 +725,7 @@ static void frame(void *o) /* 60 times a second */
             if (get(g, s + 0x10) != get(g, s)) { put(g, s + 0x10, get(g, s)); bits |= 1u << (3 + i); if (!i) put(g, 0x70044 + b, get(g, 0x70044 + b) + 1); }
         }
         seen(g, PIPE_IRQ(p), bits);
+        for (i = 0; i < 3; i++) changes(g, p, i, true);
     }
     for (gt = 0; gt < 2; gt++) if (g->guc[gt]->talks && !g->working) for (i = 0; i < 65536; i++) if (g->guc[gt]->c[i].waits) run(g, gt, i);
     timer_mod(g->clock, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + FRAME);
@@ -791,6 +836,20 @@ static Property pawlunar_properties[] = {
     DEFINE_PROP_STRING("trace", PawLunar, trace),
     DEFINE_PROP_END_OF_LIST(),
 };
+/* The HDMI cable, while everything runs. In QEMU's monitor: qom-set /machine/peripheral/intel cable off */
+static bool cable_get(Object *o, Error **e) { return PAWLUNAR(o)->screen; }
+static void cable_set(Object *o, bool on, Error **e)
+{
+    PawLunar *g = PAWLUNAR(o);
+    if (on == g->screen) return;
+    g->screen = on;
+    put(g, PCH_IRQ, on ? get(g, PCH_IRQ) | 1 << 17 : get(g, PCH_IRQ) & ~(1 << 17));
+    if (!(get(g, 0xc4030) & 8 << 4)) return;   /* nobody wants to hear of it */
+    put(g, 0xc4030, get(g, 0xc4030) | 2 << 4);
+    if (!(get(g, PCH_IRQ + 4) & 1 << 17)) put(g, PCH_IRQ + 8, get(g, PCH_IRQ + 8) | 1 << 17);
+    ring_bell(g);
+}
+
 static void pawlunar_class_init(ObjectClass *c, void *data)
 {
     DeviceClass *d = DEVICE_CLASS(c);
@@ -804,6 +863,7 @@ static void pawlunar_class_init(ObjectClass *c, void *data)
     d->reset = pawlunar_reset;
     d->vmsd = &pawlunar_state;
     device_class_set_props(d, pawlunar_properties);
+    object_class_property_add_bool(c, "cable", cable_get, cable_set);
     set_bit(DEVICE_CATEGORY_DISPLAY, d->categories);
 }
 static const TypeInfo pawlunar_info = {

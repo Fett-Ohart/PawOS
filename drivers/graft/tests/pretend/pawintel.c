@@ -362,6 +362,7 @@ static void reg_write(PawIntel *g, uint32_t a, uint32_t v)
     }
     switch (a) {
     case MASTER: put(g, a, v & 0x80000000); ring_bell(g); return;
+    case 0xc4030: v = (v & ~0x03030303u) | (get(g, a) & ~v & 0x03030303); put(g, a, v); return; /* which cable moved, and whom to tell */
     case GT_IRQ(0) + 8: case GT_IRQ(1) + 8: case GT_IRQ(2) + 8: case GT_IRQ(3) + 8:
     case PIPE_IRQ(0) + 8: case PIPE_IRQ(1) + 8: case PIPE_IRQ(2) + 8:
     case PORT_IRQ + 8: case MISC_IRQ + 8: case PCU_IRQ + 8: case PCH_IRQ + 8: put(g, a, old & ~v); return;
@@ -540,6 +541,21 @@ static Property pawintel_properties[] = {
     DEFINE_PROP_STRING("trace", PawIntel, trace),
     DEFINE_PROP_END_OF_LIST(),
 };
+/* The HDMI cable, while everything runs. In QEMU's monitor: qom-set /machine/peripheral/intel cable off */
+static bool cable_get(Object *o, Error **e) { return PAWINTEL(o)->screen; }
+static void cable_set(Object *o, bool on, Error **e)
+{
+    PawIntel *g = PAWINTEL(o);
+    if (on == g->screen) return;
+    g->screen = on;
+    put(g, PCH_IRQ, on ? get(g, PCH_IRQ) | 1 << 21 : get(g, PCH_IRQ) & ~(1 << 21));
+    put(g, 0xc2014, on ? 1 << 2 : 0);
+    if (!(get(g, 0xc4030) & 1 << 4)) return;   /* nobody wants to hear of it */
+    put(g, 0xc4030, get(g, 0xc4030) | 2);
+    if (!(get(g, PCH_IRQ + 4) & 1 << 21)) put(g, PCH_IRQ + 8, get(g, PCH_IRQ + 8) | 1 << 21);
+    ring_bell(g);
+}
+
 static void pawintel_class_init(ObjectClass *c, void *data)
 {
     DeviceClass *d = DEVICE_CLASS(c);
@@ -553,6 +569,7 @@ static void pawintel_class_init(ObjectClass *c, void *data)
     d->reset = pawintel_reset;
     d->vmsd = &pawintel_state;
     device_class_set_props(d, pawintel_properties);
+    object_class_property_add_bool(c, "cable", cable_get, cable_set);
     set_bit(DEVICE_CATEGORY_DISPLAY, d->categories);
 }
 static const TypeInfo pawintel_info = {
