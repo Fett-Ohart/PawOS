@@ -412,15 +412,14 @@ leave:
     return ret;
 }
 /****************************************************************************
- * SIC_LoadIcon                [internal]
+ * SIC_ExtractIcons            [internal]
  *
  * NOTES
- *  gets small/big icon by number from a file
+ *  gets small/big icon by number from a file, with the shortcut arrow if asked for
  */
-static INT SIC_LoadIcon (LPCWSTR sSourceFile, INT dwSourceIndex, DWORD dwFlags)
+static BOOL SIC_ExtractIcons(LPCWSTR sSourceFile, INT dwSourceIndex, DWORD &dwFlags, HICON &hiconLarge, HICON &hiconSmall)
 {
-    HICON hiconLarge = NULL, hiconSmall = NULL;
-    UINT ret;
+    hiconLarge = hiconSmall = NULL;
 
     PrivateExtractIconsW(sSourceFile, dwSourceIndex, ShellLargeIconSize, ShellLargeIconSize,
                          &hiconLarge, NULL, 1, LR_COPYFROMRESOURCE);
@@ -432,7 +431,7 @@ static INT SIC_LoadIcon (LPCWSTR sSourceFile, INT dwSourceIndex, DWORD dwFlags)
         WARN("failure loading icon %i from %s (%p %p)\n", dwSourceIndex, debugstr_w(sSourceFile), hiconLarge, hiconSmall);
         if(hiconLarge) DestroyIcon(hiconLarge);
         if(hiconSmall) DestroyIcon(hiconSmall);
-        return INVALID_INDEX;
+        return FALSE;
     }
 
     if (0 != (dwFlags & GIL_FORSHORTCUT))
@@ -454,6 +453,23 @@ static INT SIC_LoadIcon (LPCWSTR sSourceFile, INT dwSourceIndex, DWORD dwFlags)
             dwFlags &= ~ GIL_FORSHORTCUT;
         }
     }
+
+    return TRUE;
+}
+
+/****************************************************************************
+ * SIC_LoadIcon                [internal]
+ *
+ * NOTES
+ *  gets small/big icon by number from a file and puts them into the cache
+ */
+static INT SIC_LoadIcon (LPCWSTR sSourceFile, INT dwSourceIndex, DWORD dwFlags)
+{
+    HICON hiconLarge, hiconSmall;
+    UINT ret;
+
+    if (!SIC_ExtractIcons(sSourceFile, dwSourceIndex, dwFlags, hiconLarge, hiconSmall))
+        return INVALID_INDEX;
 
     ret = SIC_IconAppend (sSourceFile, dwSourceIndex, hiconSmall, hiconLarge, dwFlags);
     DestroyIcon(hiconLarge);
@@ -648,6 +664,53 @@ void SIC_Destroy(void)
 
     LeaveCriticalSection(&SHELL32_SicCS);
     //DeleteCriticalSection(&SHELL32_SicCS); //static
+}
+
+/*****************************************************************************
+ * SIC_Reload                [internal]
+ *
+ * Reads every icon in the cache again, in its old place. For when another look with other icons was chosen.
+ * All windows of a program get the news, but only the first one has something to do.
+ */
+void SIC_Reload(void)
+{
+    static WCHAR s_szLook[MAX_PATH];
+    WCHAR szLook[MAX_PATH] = L"";
+    DWORD cbLook = sizeof(szLook);
+
+    if (SHGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager",
+                    L"DllName", NULL, szLook, &cbLook) != ERROR_SUCCESS)
+    {
+        szLook[0] = UNICODE_NULL;
+    }
+
+    EnterCriticalSection(&SHELL32_SicCS);
+    if (sic_hdpa && lstrcmpiW(szLook, s_szLook) != 0)
+    {
+        StringCchCopyW(s_szLook, _countof(s_szLook), szLook);
+
+        /* The shortcut arrow comes out of the cache too, so icons that wear it have to wait for the second round */
+        for (DWORD dwRound = 0; dwRound <= GIL_FORSHORTCUT; dwRound += GIL_FORSHORTCUT)
+        {
+            for (INT i = 0; i < DPA_GetPtrCount(sic_hdpa); i++)
+            {
+                LPSIC_ENTRY entry = (LPSIC_ENTRY)DPA_GetPtr(sic_hdpa, i);
+                DWORD dwFlags = entry->dwFlags;
+                HICON hiconLarge, hiconSmall;
+
+                if ((dwFlags & GIL_FORSHORTCUT) != dwRound ||
+                    !SIC_ExtractIcons(entry->sSourceFile, entry->dwSourceIndex, dwFlags, hiconLarge, hiconSmall))
+                {
+                    continue;
+                }
+                ImageList_ReplaceIcon(ShellBigIconList, entry->dwListIndex, hiconLarge);
+                ImageList_ReplaceIcon(ShellSmallIconList, entry->dwListIndex, hiconSmall);
+                DestroyIcon(hiconLarge);
+                DestroyIcon(hiconSmall);
+            }
+        }
+    }
+    LeaveCriticalSection(&SHELL32_SicCS);
 }
 
 /*****************************************************************************

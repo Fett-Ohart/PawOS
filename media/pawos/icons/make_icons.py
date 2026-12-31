@@ -5,6 +5,10 @@
     python3 make_icons.py --only X   the same for the icons whose folder or picture has X in its name
     python3 make_icons.py --moving   draws the moving pictures into moving/: all frames side by side, see README.md there
     python3 make_icons.py --sheet F  only draws an overview picture into F
+    python3 make_icons.py --set clockwork ClockworkCabin
+                                     packs the pictures in clockwork/ as the icons of the look Clockwork Cabin (see README.md)
+
+After a change to the Paper Moon icons the last one has to run again, because it finds each icon by its old picture.
 
 The pictures are drawn in paper.py. Every size is drawn from the original, never shrunk from a bigger one.
 Needs Python 3 with Pillow and numpy, and Node with Playwright (its Chromium turns the drawings into pixels).
@@ -103,6 +107,91 @@ def ico(spec, pics):
     return out + b''.join(parts)
 
 
+def parts_of(f):
+    """The pictures in an .ico file: [(size, data)]."""
+    b = f.read_bytes()
+    for i in range(struct.unpack_from('<H', b, 4)[0]):
+        w, *_, size, at = struct.unpack_from('<BBBBHHII', b, 6 + 16 * i)
+        yield w or 256, b[at:at + size]
+
+
+def fnv(data):
+    """The checksum PawIcons_Find in user32 works out."""
+    h = 0xcbf29ce484222325
+    for c in data:
+        h = (h ^ c) * 0x100000001b3 & 0xffffffffffffffff
+    return h
+
+
+class Set:
+    """A folder with one big picture for each name, instead of drawings that know every size."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.whole = lru_cache(None)(self.whole)
+
+    def whole(self, name):
+        """The picture without the empty space around it, or None."""
+        f = self.folder / f'{name}.png'
+        if not f.exists():
+            return None
+        im = Image.open(f).convert('RGBA')
+        if name.endswith('mark'):  # lies on top of another icon, in the corner at the bottom left
+            top, im = im.crop(im.getbbox()), Image.new('RGBA', (256, 256))
+            im.paste(shrink(top, 130, 130), (3, 124))
+            return im
+        x0, y0, x1, y1 = im.getchannel('A').point(lambda a: 255 * (a > 24)).getbbox()
+        r = max(x1 - x0, y1 - y0, im.width * .6) / 2 + 1
+        x, y = (x0 + x1) / 2, (y0 + y1) / 2
+        return im.crop((round(x - r), round(y - r), round(x + r), round(y + r)))
+
+    def draw(self, spec, size):
+        base, _, badge = spec.partition('+')
+        a, b = self.whole(base), badge and self.whole(badge)
+        if a is None or b is None:
+            return None
+        im = shrink(a, size, size)
+        if badge:
+            n = round(size * (.54 if size > 24 else .62))
+            top = shrink(b, n, n)
+            # a dark edge keeps the small picture apart from the big one
+            edge = Image.new('RGBA', im.size)
+            edge.paste((24, 12, 6, 255), (size - n, size - n), top.getchannel('A').filter(ImageFilter.MaxFilter(3)))
+            im.alpha_composite(edge)
+            im.alpha_composite(top, (size - n, size - n))
+        if size <= 48:
+            rgb = im.convert('RGB').filter(ImageFilter.UnsharpMask(.8, 70 if size > 24 else 110, 0))
+            rgb.putalpha(im.getchannel('A'))
+            im = rgb
+        return im
+
+
+def pack(name, look):
+    """Writes the icons of a look into media/themes/LOOK/icons.pak. Format: win32ss/user/user32/misc/pawicons.c."""
+    pictures, found, left = Set(HERE / name), {}, set()
+    for spec, f in table():
+        spec = spec.partition('@')[0]
+        for size, data in parts_of(f):
+            im = pictures.draw(spec, size)
+            if im is None:
+                left.add(spec)
+                continue
+            png = io.BytesIO()
+            im.save(png, 'PNG', optimize=True)
+            found[fnv(data)] = png.getvalue()
+    head, body, at = b'PAWICONS' + struct.pack('<II', len(found), 0), b'', 16 + 16 * len(found)
+    where = {}  # the same picture is stored once
+    for h in sorted(found):
+        png = found[h]
+        if png not in where:
+            where[png] = at + len(body)
+            body += png
+        head += struct.pack('<QII', h, where[png], len(png))
+    out = ROOT / 'media/themes' / look / 'icons.pak'
+    out.write_bytes(head + body)
+    print(len(found), 'pictures,', out.stat().st_size // 1024, 'KB. Stay as they are:', *sorted(left))
+
+
 def table():
     folder = None
     for line in (HERE / 'icons.txt').read_text().splitlines():
@@ -120,6 +209,9 @@ def table():
 
 
 def main():
+    if '--set' in sys.argv:
+        pack(*sys.argv[-2:])
+        return
     jobs = list(table())
     if '--sheet' in sys.argv:
         specs = sorted({s.partition('@')[0] for s, _ in jobs})
