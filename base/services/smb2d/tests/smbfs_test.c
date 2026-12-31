@@ -152,6 +152,14 @@ int main(int argc, char **argv)
     smbfs_init(&h);
     setvbuf(stdout, NULL, _IOLBF, 0);
 
+    if (argc == 3 && !strcmp(argv[2], "meddler")) {
+        /* Somebody in between talks the server or us into something weaker */
+        s = smbfs_check(OWNER, SRV, "Family", &st);
+        printf("      dialect %x, %08x\n", st.dialect, s);
+        CHECK("somebody in between is noticed", s != 0);
+        return s == 0;
+    }
+
     /* Signing in */
     memset(&st, 0, sizeof(st));
     IS("sign in", smbfs_check(OWNER, SRV, "Family", &st), 0);

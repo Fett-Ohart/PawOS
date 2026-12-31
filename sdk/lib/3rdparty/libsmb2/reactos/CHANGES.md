@@ -9,6 +9,8 @@ marked `PawOS:` in the code. Tests: `base/services/smb2d/tests/run_smbfs_test.sh
 - With a password given, a guest session or an unsigned last sign-in answer is refused (`libsmb2.c`): it means nobody
   proved to be the real server.
 - `smb2_set_seal_if_possible()`: encrypt whenever the server can. `smb2_get_session_state()` tells what was agreed.
+- `smb2_check_negotiation_async()` (`libsmb2.c`): with SMB 3.0.2 and older, checks that nobody in between crossed out the
+  newer versions.
 - The number once used for encryption is a counter, not a random number (`smb3-seal.c`).
 - `random()` comes from the system's random numbers (`rx-posix-stubs.c`), also for the client's id.
 
@@ -24,5 +26,4 @@ marked `PawOS:` in the code. Tests: `base/services/smb2d/tests/run_smbfs_test.sh
 - `aes-fast.c`: AES with the processor's own instructions, with plain C where there are none.
 
 **Still missing**
-- SMB 3.0 and older: checking that nobody talked the two sides down to an older version (FSCTL_VALIDATE_NEGOTIATE_INFO).
 - AES-GCM and AES-256.

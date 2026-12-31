@@ -937,6 +937,10 @@ negotiate_cb(struct smb2_context *smb2, int status,
         smb2->max_write_size    = rep->max_write_size;
         smb2->dialect           = rep->dialect_revision;
         smb2->cypher            = rep->cypher;
+        /* PawOS: for smb2_check_negotiation_async() */
+        smb2->said_capabilities  = rep->capabilities;
+        smb2->said_security_mode = rep->security_mode;
+        memcpy(smb2->said_guid, rep->server_guid, sizeof(smb2->said_guid));
 
         if (smb2->seal_if_possible) {
                 /* On 3.1.1 the server names the cipher it picked. We only
@@ -4331,3 +4335,105 @@ int smb2_serve_port(struct smb2_server *server, const int max_connections, smb2_
         return err;
 }
 
+/* PawOS: up to SMB 3.0.2 the first words between the two sides aren't
+ * protected, so somebody in between could have crossed out the newer versions.
+ * Now that there is a key, ask the server what it heard and what it said
+ * (MS-SMB2 3.2.5.5). 3.1.1 has this built in. */
+struct check_data {
+        smb2_command_cb cb;
+        void *cb_data;
+        uint8_t question[34];
+};
+
+static void
+check_negotiation_cb(struct smb2_context *smb2, int status,
+                     void *command_data, void *private_data)
+{
+        struct check_data *data = private_data;
+        /* With an error comes an error reply, not this */
+        struct smb2_ioctl_reply *rep = status == SMB2_STATUS_SUCCESS ?
+                                       command_data : NULL;
+        int result = -EACCES;
+
+        if (status == SMB2_STATUS_PENDING) {
+                return;
+        }
+        if (status == SMB2_STATUS_SUCCESS) {
+                const uint8_t *p = rep ? rep->output : NULL;
+
+                if (p && rep->output_count == 24 &&
+                    (p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24) ==
+                        smb2->said_capabilities &&
+                    !memcmp(p + 4, smb2->said_guid, 16) &&
+                    (p[20] | p[21] << 8) == smb2->said_security_mode &&
+                    (p[22] | p[23] << 8) == smb2->dialect) {
+                        result = 0;
+                }
+        } else if ((uint32_t)status == SMB2_STATUS_INVALID_DEVICE_REQUEST ||
+                   (uint32_t)status == SMB2_STATUS_NOT_SUPPORTED ||
+                   (uint32_t)status == SMB2_STATUS_FILE_CLOSED ||
+                   (uint32_t)status == SMB2_STATUS_INVALID_PARAMETER) {
+                /* A server from before SMB 3 doesn't know the question. The
+                 * answer is signed, so it is the server saying that. */
+                result = 0;
+        }
+        if (rep && rep->output) {
+                smb2_free_data(smb2, rep->output);
+        }
+        data->cb(smb2, result, NULL, data->cb_data);
+        free(data);
+}
+
+int
+smb2_check_negotiation_async(struct smb2_context *smb2, smb2_command_cb cb,
+                             void *cb_data)
+{
+        static const uint16_t dialects[] = {
+                SMB2_VERSION_0202, SMB2_VERSION_0210, SMB2_VERSION_0300,
+                SMB2_VERSION_0302, SMB2_VERSION_0311
+        };
+        struct smb2_ioctl_request req;
+        struct check_data *data;
+        struct smb2_pdu *pdu;
+        uint32_t caps = SMB2_GLOBAL_CAP_LARGE_MTU | SMB2_GLOBAL_CAP_ENCRYPTION;
+        uint8_t *p;
+        int i;
+
+        if (smb2->version != SMB2_VERSION_ANY) {
+                smb2_set_error(smb2, "Only for all versions together");
+                return -EINVAL;
+        }
+        data = calloc(1, sizeof(*data));
+        if (data == NULL) {
+                return -ENOMEM;
+        }
+        data->cb = cb;
+        data->cb_data = cb_data;
+
+        /* The same as in connect_cb() */
+        p = data->question;
+        p[0] = (uint8_t)caps;
+        memcpy(p + 4, smb2_get_client_guid(smb2), 16);
+        p[20] = (uint8_t)smb2->security_mode;
+        p[21] = (uint8_t)(smb2->security_mode >> 8);
+        p[22] = 5;
+        for (i = 0; i < 5; i++) {
+                p[24 + i * 2] = (uint8_t)dialects[i];
+                p[25 + i * 2] = (uint8_t)(dialects[i] >> 8);
+        }
+
+        memset(&req, 0, sizeof(req));
+        req.ctl_code = SMB2_FSCTL_VALIDATE_NEGOTIATE_INFO;
+        memset(req.file_id, 0xff, SMB2_FD_SIZE);
+        req.input_count = sizeof(data->question);
+        req.input = data->question;
+        req.flags = SMB2_0_IOCTL_IS_FSCTL;
+
+        pdu = smb2_cmd_ioctl_async(smb2, &req, check_negotiation_cb, data);
+        if (pdu == NULL) {
+                free(data);
+                return -ENOMEM;
+        }
+        smb2_queue_pdu(smb2, pdu);
+        return 0;
+}

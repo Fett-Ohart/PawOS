@@ -57,6 +57,7 @@ static uint64_t now_ms(void)
 #define ECHO_MS         4000
 #define IDLE_MS         45000   /* silent for so long: ask if it's still there */
 #define DROP_MS         300000  /* nobody uses it any more: hang up */
+#define QUICK_MS        1000
 #define SULK_MS         5000    /* don't knock again right after "nobody home" */
 #define AHEAD           (256 * 1024)
 #define AHEAD_MS        2000
@@ -92,6 +93,7 @@ struct conn {
     uint32_t generation;
     uint32_t epoch;             /* counts our writes, ends read-ahead */
     uint64_t last_used, failed_at;
+    unsigned sulk;      /* how long not to knock again after a failure */
     nts failed;
 };
 
@@ -221,6 +223,17 @@ static void connect_cb(struct smb2_context *smb2, int status, void *data,
     o->done = 1;
 }
 
+static void check_cb(struct smb2_context *smb2, int status, void *data,
+                     void *arg)
+{
+    op *o = arg;
+
+    (void)smb2;
+    (void)data;
+    o->status = status ? NTS_ACCESS_DENIED : NTS_OK;
+    o->done = 1;
+}
+
 /* ---- connecting ---- */
 
 static nts dial(const char *server, const char *share,
@@ -266,6 +279,15 @@ static nts dial(const char *server, const char *share,
         smb2_destroy_context(smb2);
         return s;
     }
+    if (login->user[0] && smb2_get_dialect(smb2) < SMB2_VERSION_0311) {
+        memset(&o, 0, sizeof(o));
+        if (smb2_check_negotiation_async(smb2, check_cb, &o) ||
+            !pump(smb2, &o, CONNECT_MS) || o.status) {
+            o.done = 1;
+            smb2_destroy_context(smb2);
+            return NTS_ACCESS_DENIED;
+        }
+    }
     smb2_set_passthrough(smb2, 1);
     *result = smb2;
     return NTS_OK;
@@ -295,7 +317,7 @@ static nts wake(conn *c)
     }
     if (c->smb2)
         return NTS_OK;
-    if (c->failed && now - c->failed_at < SULK_MS)
+    if (c->failed && now - c->failed_at < c->sulk)
         return c->failed;
 
     memset(&login, 0, sizeof(login));
@@ -305,6 +327,9 @@ static nts wake(conn *c)
     memset(&login, 0, sizeof(login));
     c->failed = s;
     c->failed_at = c->last_used = now_ms();
+    /* A quick "nobody home" is a server that is starting. Slow ones would keep
+     * programs waiting, and wrong passwords can lock an account. */
+    c->sulk = s == NTS_BAD_NETWORK_PATH && c->failed_at - now < QUICK_MS ? QUICK_MS : SULK_MS;
     return s;
 }
 

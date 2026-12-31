@@ -21,7 +21,7 @@ server smb3 encryption algorithms = AES-256-GCM|311|signed
 server smb3 signing algorithms = AES-128-CMAC|311|encrypted
 L
     wait
-    grep -H "FAIL\|good,\|error\|ERROR" $t/* | sed "s|$t/||"
+    grep -H "FAIL\|good,\|noticed\|error\|ERROR" $t/* | sed "s|$t/||"
     ! grep -q "FAIL\|error\|ERROR" $t/*
     exit
 fi
@@ -85,6 +85,13 @@ head -c 20000000 /dev/urandom > $W/share/big.bin
 for i in $(seq 600); do : > "$W/share/bulk/A rather long file name, number $i.txt"; done
 smbd -D -s $W/smb.conf; sleep 1
 r=0; timeout 170 $W/smbfs_test $port $W/run/smbd.pid ${3:-311} ${4:-encrypted} || r=$?
+for how in old plain; do
+    # What there is to cross out depends on the version
+    case $how/${3:-311} in old/202|old/210|plain/311|plain/2*) continue;; esac
+    python3 $here/meddler.py $((port + 1000)) $port $how & m=$!
+    sleep .5; timeout 20 $W/smbfs_test $((port + 1000)) meddler || r=$?
+    kill $m; wait $m 2>/dev/null || :
+done
 kill "$(cat $W/run/smbd.pid)"
 [ -n "$KEEP" ] && echo "kept: $W" || rm -rf "$W"
 exit $r

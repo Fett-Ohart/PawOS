@@ -155,6 +155,10 @@ struct smb2_context {
 
         uint16_t security_mode;
         uint32_t capabilities;
+        /* PawOS: what the server said before anybody could check it */
+        uint8_t said_guid[16];
+        uint32_t said_capabilities;
+        uint16_t said_security_mode;
         int use_cached_creds;
 
         enum smb2_negotiate_version version;
