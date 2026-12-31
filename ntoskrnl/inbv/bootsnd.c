@@ -687,6 +687,12 @@ SndThread(
 
     SndFree(Snd);
     ExFreePoolWithTag(Snd, TAG_SND);
+
+    /* Without a sound chip this is over at once, and other processors may still
+     * be setting up what a thread needs to end (LPC lock, reaper) */
+    while (ExpInitializationPhase < 2)
+        SndSleep(100);
+
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
