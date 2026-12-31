@@ -963,7 +963,7 @@ ShowBluetoothWindow(HINSTANCE hInstance, HWND hwndParent)
     WNDCLASSW Class = { 0 };
     WINDOW *Window;
     HWND hWnd = FindWindowW(WINDOW_CLASS, NULL);
-    RECT rc;
+    RECT rc, rcWork = { 0 };
     PAWUI Ui = { 0 };
     MSG Msg;
 
@@ -991,7 +991,10 @@ ShowBluetoothWindow(HINSTANCE hInstance, HWND hwndParent)
     SetRect(&rc, 0, 0, PawUi_Scale(&Ui, 500), PawUi_Scale(&Ui, 480));
     PawUi_Free(&Ui);
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-    hWnd = CreateWindowExW(0, WINDOW_CLASS, L"Bluetooth", WS_OVERLAPPEDWINDOW | WS_VSCROLL, CW_USEDEFAULT, CW_USEDEFAULT,
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &rcWork, 0);
+    hWnd = CreateWindowExW(0, WINDOW_CLASS, L"Bluetooth", WS_OVERLAPPEDWINDOW | WS_VSCROLL,
+                           max(rcWork.left, (rcWork.left + rcWork.right - rc.right + rc.left) / 2),
+                           max(rcWork.top, (rcWork.top + rcWork.bottom - rc.bottom + rc.top) / 2),
                            rc.right - rc.left, rc.bottom - rc.top, hwndParent, NULL, hInstance, Window);
     if (hWnd)
     {
