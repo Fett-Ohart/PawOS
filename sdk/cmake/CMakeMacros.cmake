@@ -264,9 +264,9 @@ macro(dir_to_num dir var)
         set(${var} 84)
 
     elseif(${dir} STREQUAL reactos/Globalization)
-        set(${var} 82)
+        set(${var} 90)
     elseif(${dir} STREQUAL reactos/Globalization/Sorting)
-        set(${var} 83)
+        set(${var} 91)
 
     # PawOS themes. Numbers from 100 on, to stay clear of the ones ReactOS adds
     elseif(${dir} STREQUAL reactos/Resources/Themes/MidnightRune)

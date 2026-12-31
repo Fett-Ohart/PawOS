@@ -105,8 +105,8 @@ Signature = "$Windows NT$"
 83 = system32\lua
 84 = system32\lua\ops
 
-82 = Globalization
-83 = Globalization\Sorting
+90 = Globalization
+91 = Globalization\Sorting
 
 ; PawOS themes
 100 = Resources\Themes\MidnightRune
