@@ -28,7 +28,6 @@ list(APPEND SOURCE
     dma.c
     present.c
     sync.c
-    vidsch.c
     vidpn.c
     d3dkmt.c
     display.c
@@ -44,6 +43,6 @@ add_importlibs(dxgkrnl ntoskrnl hal)
 add_pch(dxgkrnl dxgkrnl_private.h "${SOURCE}")
 add_cd_file(TARGET dxgkrnl DESTINATION reactos/system32/drivers FOR all)
 
-# Preregister the WDDM kernel display stack (dxgmms1/dxgkrnl/softgpu) into the
+# Preregister the WDDM kernel display stack (dxgkrnl/softgpu) into the
 # livecd SYSTEM hive so it loads at boot and replaces the legacy XPDM path.
 add_registry_inf(wddm_reg.inf)
