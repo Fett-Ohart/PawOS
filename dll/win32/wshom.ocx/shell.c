@@ -1512,7 +1512,14 @@ static HRESULT WINAPI WshShell3_ExpandEnvironmentStrings(IWshShell3 *iface, BSTR
     if (!Src || !Dst) return E_POINTER;
 
     ret = ExpandEnvironmentStringsW(Src, NULL, 0);
-    *Dst = SysAllocStringLen(NULL, ret);
+    if (!ret)
+    {
+        *Dst = NULL;
+        return HRESULT_FROM_WIN32(GetLastError());
+    }
+    /* ret counts the final null too, which must not become part of the string:
+     * a script that adds a path behind it would lose that path */
+    *Dst = SysAllocStringLen(NULL, ret - 1);
     if (!*Dst) return E_OUTOFMEMORY;
 
     if (ExpandEnvironmentStringsW(Src, *Dst, ret))
