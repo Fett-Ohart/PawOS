@@ -224,17 +224,77 @@ UvcNegotiate(
     _In_ ULONG Interval,
     _Out_ PUVC_PROBE Result);
 
+/* Where the pictures come from: uvc.c and usbstream.c, or a Linux driver
+ * (drivers/graft/lxuvc). Camera->Format says which picture is wanted. */
+
 NTSTATUS
-UvcGetProperty(
+SourceGetProperty(
     _In_ PCAMERA_EXTENSION Camera,
     _Inout_ PPAWCAM_PROPERTY Property);
 
 NTSTATUS
-UvcSetProperty(
+SourceSetProperty(
     _In_ PCAMERA_EXTENSION Camera,
     _In_ PPAWCAM_PROPERTY Property);
 
+NTSTATUS
+SourcePrepare(
+    _In_ PCAMERA_EXTENSION Camera,
+    _Inout_ PULONG Interval);
+
+NTSTATUS
+SourceGo(
+    _In_ PCAMERA_EXTENSION Camera);
+
+VOID
+SourceStop(
+    _In_ PCAMERA_EXTENSION Camera);
+
+VOID
+SourceFree(
+    _In_ PCAMERA_EXTENSION Camera);
+
+/* door.c */
+
+NTSTATUS
+CompleteIrp(
+    _In_ PIRP Irp,
+    _In_ NTSTATUS Status,
+    _In_ ULONG_PTR Information);
+
+VOID
+DoorInitialize(
+    _In_ PCAMERA_EXTENSION Camera);
+
+NTSTATUS
+DoorOpen(
+    _In_ PCAMERA_EXTENSION Camera);
+
+VOID
+DoorShut(
+    _In_ PCAMERA_EXTENSION Camera);
+
+NTSTATUS
+DoorDispatch(
+    _In_ PCAMERA_EXTENSION Camera,
+    _In_ PIRP Irp);
+
 /* stream.c */
+
+/* Putting pictures together, with StreamLock held */
+VOID
+FrameBegin(
+    _In_ PCAMERA_EXTENSION Camera);
+
+VOID
+FrameAppend(
+    _In_ PCAMERA_EXTENSION Camera,
+    _In_reads_bytes_(Length) const UCHAR *Data,
+    _In_ ULONG Length);
+
+VOID
+FrameEnd(
+    _In_ PCAMERA_EXTENSION Camera);
 
 NTSTATUS
 StreamStart(
@@ -255,7 +315,6 @@ StreamRead(
     _In_ ULONG Length,
     _Out_ PULONG_PTR Written);
 
-/* Before the device goes away: nobody can read any more */
 /* What the desktop sees and says */
 NTSTATUS
 StreamWatch(
@@ -274,6 +333,7 @@ StreamForgetWatcher(
     _In_ PCAMERA_EXTENSION Camera,
     _In_ PFILE_OBJECT FileObject);
 
+/* Before the device goes away: nobody can read any more */
 VOID
 StreamCleanup(
     _In_ PCAMERA_EXTENSION Camera);

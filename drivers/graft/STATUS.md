@@ -147,9 +147,11 @@ PawOS's own USB driver finds the gadget, gives it its address and moves the byte
 |---|---|---|---|
 | Finding a gadget, reading descriptors, choosing a configuration | real | seen | The address and the wake-up times (SET_SEL) are PawOS's business, Linux gets a nod |
 | Control and interrupt transfers, in and out | real | seen | Buttons, sticks, rumble |
-| Bulk transfers, closing packet of length zero | real | read | |
-| Isochronous transfers (webcams, sound) | real | **read** | Up to 1024 packets each |
-| `usb_set_interface`, `usb_clear_halt`, `usb_reset_device` | real | **read** | |
+| Bulk transfers | real | seen | In from a pretend webcam; out and the closing packet of length zero only read |
+| Isochronous transfers (webcams, sound) | real | seen, in only | Up to 1024 packets each; full 720p pictures, none lost |
+| `usb_set_interface` | real | seen | |
+| `usb_clear_halt`, `usb_reset_device` | real | **read** | |
+| One function of a gadget with several (`&MI_00`) | real | seen | Linux sees only that function; the rest stays with PawOS's own drivers |
 | USB 3 streams | says no | | |
 | Unplugging, driver leaves, comes back | real | seen | Nothing left behind |
 | Sleep | nods | | Autosuspend is off |
@@ -159,6 +161,25 @@ Seen in QEMU with PawOS's new USB driver (`usbxhci` + `usbhub3`), a pretend Xbox
 
 Two things were missing in the common part: `device_is_registered()` always said no, so USB drivers never heard that their gadget was gone; and a
 driver on a bus may now bring devices of its own on the same bus.
+
+## Cameras (December 31, 2026)
+
+Families `camera usb`, driver `lxuvc`: Linux's `uvcvideo`, unchanged, for the 84 webcams that Linux's own list says need special handling. All other
+standard webcams use `drivers/usb/pawcam`, which also has the door, the question card and the camera sign for both (`door.c`, `stream.c`).
+
+| Part | How real | Tested | Notes |
+|---|---|---|---|
+| Linux's camera nodes, picture queue and list of settings | real | seen | |
+| Opening `/dev/videoN` and its ioctls | enough | seen | `camera.c` plays the one program that opens it; `video_ioctl2` is our own small one with only what `uvcvideo` answers |
+| Steady (isochronous) and bulk pictures, YUY2 and MJPEG | real | seen | 320x240 to 1280x720 at 15 and 30 pictures a second |
+| Unplugging idle and mid-picture, driver leaves and comes back | real | seen | One or two 24-byte pieces are left each time and cleaned up |
+| Reading brightness and the like | real | seen | Setting them: **read** |
+| Buttons on the camera, its metadata, pictures shared with a graphics card | refused | | |
+
+Seen in QEMU with a pretend webcam that carries the numbers of two cameras from the list (isochronous and bulk), 4 cores and 1 core, 64-bit and 32-bit
+programs, DirectShow and Media Foundation, and next to a second webcam on `pawcam`. On 1 core, emulated and overloaded, the steady stream lost
+about one picture in ten at worst, and once gave several run together as one. **Not tested:** any real camera, so none of the special handling itself; the
+camera's microphone; the old USB driver. Webcams from before the standard need Linux's `gspca`, which isn't here.
 
 ## Bluetooth (December 31, 2026)
 
