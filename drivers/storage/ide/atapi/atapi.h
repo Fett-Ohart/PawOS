@@ -204,6 +204,12 @@ typedef struct _ATAPORT_IO_CONTEXT
 /* Maximum size (ATA Information VPD page) */
 #define ATA_LOCAL_BUFFER_SIZE    572
 
+/** The TRIM command takes 512-byte blocks of 8-byte ranges, a range holds up to 65535 sectors */
+#define ATA_TRIM_BLOCK_SIZE           512
+#define ATA_TRIM_RANGES_PER_BLOCK     (ATA_TRIM_BLOCK_SIZE / sizeof(ULONG64))
+#define ATA_TRIM_MAX_RANGE_SECTORS    0xFFFF
+#define ATA_TRIM_MAX_BLOCKS           8
+
 #define MAX_SLOTS        32
 
 #define ATA_MAX_LBA_28      0x0FFFFFFFULL

@@ -199,6 +199,111 @@ NvmpBuildReadWrite(
 
 
 /**
+ * @brief Builds an NVM Dataset Management (Deallocate) command from a SCSI UNMAP.
+ *
+ * @return TRUE if the request is ready to post, FALSE if it was already completed.
+ */
+BOOLEAN
+NvmpBuildUnmap(
+    _In_ PNVME_ADAPTER_EXTENSION Adapter,
+    _In_ PVOID Srb,
+    _In_ PNVME_NAMESPACE Namespace,
+    _In_ PNVME_REQUEST_CONTEXT Context)
+{
+    PNVME_COMMAND Command = &Context->Command;
+    PNVME_LBA_RANGE Range = NvmpContextPage(Context);
+    PUNMAP_LIST_HEADER List = NULL;
+    PHYSICAL_ADDRESS Address;
+    USHORT DescriptorLength;
+    ULONG Length = SrbGetDataTransferLength(Srb);
+    ULONG PhysicalLength;
+    ULONG Descriptors;
+    ULONG Count = 0;
+    ULONG Index;
+
+    if (!Adapter->DatasetManagement)
+    {
+        NvmpCompleteIllegalRequest(Adapter, Srb, SRB_STATUS_INVALID_REQUEST,
+                                   SCSI_ADSENSE_ILLEGAL_COMMAND);
+        return FALSE;
+    }
+
+    /* An empty parameter list is allowed and does nothing */
+    if (Length == 0)
+    {
+        NvmpCompleteRequest(Adapter, Srb, SRB_STATUS_SUCCESS);
+        return FALSE;
+    }
+
+    if (Length < sizeof(*List) ||
+        StorPortGetSystemAddress(Adapter, Srb, (PVOID*)&List) != STOR_STATUS_SUCCESS)
+    {
+        NvmpCompleteIllegalRequest(Adapter, Srb, SRB_STATUS_INVALID_REQUEST,
+                                   SCSI_ADSENSE_INVALID_CDB);
+        return FALSE;
+    }
+
+    REVERSE_BYTES_SHORT(&DescriptorLength, List->BlockDescrDataLength);
+    Descriptors = DescriptorLength / sizeof(UNMAP_BLOCK_DESCRIPTOR);
+
+    if (DescriptorLength > Length - sizeof(*List) || Descriptors > NVME_MAX_DSM_RANGES)
+    {
+        NvmpCompleteIllegalRequest(Adapter, Srb, SRB_STATUS_INVALID_REQUEST,
+                                   SCSI_ADSENSE_INVALID_FIELD_PARAMETER_LIST);
+        return FALSE;
+    }
+
+    for (Index = 0; Index < Descriptors; Index++)
+    {
+        ULONGLONG BlockAddress;
+        ULONG BlockCount;
+
+        REVERSE_BYTES_QUAD(&BlockAddress, List->Descriptors[Index].StartingLba);
+        REVERSE_BYTES(&BlockCount, List->Descriptors[Index].LbaCount);
+
+        if (BlockCount == 0)
+            continue;
+
+        if (BlockAddress >= Namespace->BlockCount ||
+            BlockCount > Namespace->BlockCount - BlockAddress)
+        {
+            NvmpCompleteIllegalRequest(Adapter, Srb, SRB_STATUS_INVALID_REQUEST,
+                                       SCSI_ADSENSE_ILLEGAL_BLOCK);
+            return FALSE;
+        }
+
+        Range[Count].Attributes.AsUlong = 0;
+        Range[Count].LogicalBlockCount = BlockCount;
+        Range[Count].StartingLBA = BlockAddress;
+        Count++;
+    }
+
+    if (Count == 0)
+    {
+        NvmpCompleteRequest(Adapter, Srb, SRB_STATUS_SUCCESS);
+        return FALSE;
+    }
+
+    /* The page is aligned, so one PRP entry covers every range */
+    Address = StorPortGetPhysicalAddress(Adapter, NULL, Range, &PhysicalLength);
+    if (Address.QuadPart == 0 || PhysicalLength < Count * sizeof(*Range))
+    {
+        DPRINT1("Range list is not addressable\n");
+        NvmpCompleteRequest(Adapter, Srb, SRB_STATUS_ERROR);
+        return FALSE;
+    }
+
+    Command->CDW0.OPC = NVME_NVM_COMMAND_DATASET_MANAGEMENT;
+    Command->NSID = Namespace->NamespaceId;
+    Command->PRP1 = Address.QuadPart;
+    Command->u.DATASETMANAGEMENT.CDW10.NR = Count - 1;
+    Command->u.DATASETMANAGEMENT.CDW11.AD = 1;
+
+    return TRUE;
+}
+
+
+/**
  * @brief Builds an NVM Flush for SYNCHRONIZE CACHE (10).
  *
  * @return TRUE if the request is ready to post, FALSE if it was already completed.

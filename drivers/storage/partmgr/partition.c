@@ -772,6 +772,72 @@ PartitionHandleDeviceControl(
             verifyInfo->StartingOffset.QuadPart += partExt->StartingOffset;
             return ForwardIrpAndForget(DeviceObject, Irp);
         }
+        case IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES:
+        {
+            PDEVICE_MANAGE_DATA_SET_ATTRIBUTES dsm = Irp->AssociatedIrp.SystemBuffer;
+            ULONG inputLength = ioStack->Parameters.DeviceIoControl.InputBufferLength;
+            PDEVICE_DATA_SET_RANGE ranges;
+            ULONG count;
+
+            if (inputLength < sizeof(*dsm))
+            {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            // The ranges are relative to the partition, but the disk below expects them
+            // relative to itself. Passing them on as they are would trim the wrong data,
+            // so everything that cannot be translated is refused.
+            if (dsm->Action != DeviceDsmAction_Trim ||
+                (dsm->Flags & DEVICE_DSM_FLAG_ENTIRE_DATA_SET_RANGE))
+            {
+                status = STATUS_NOT_SUPPORTED;
+                break;
+            }
+
+            if (dsm->DataSetRangesOffset < sizeof(*dsm) ||
+                dsm->DataSetRangesOffset > inputLength ||
+                dsm->DataSetRangesLength > inputLength - dsm->DataSetRangesOffset ||
+                dsm->DataSetRangesLength < sizeof(*ranges) ||
+                (dsm->DataSetRangesLength % sizeof(*ranges)) != 0 ||
+                (dsm->DataSetRangesOffset % sizeof(ULONGLONG)) != 0)
+            {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            ranges = (PDEVICE_DATA_SET_RANGE)((PUCHAR)dsm + dsm->DataSetRangesOffset);
+            count = dsm->DataSetRangesLength / sizeof(*ranges);
+            status = STATUS_SUCCESS;
+
+            PartMgrAcquireLayoutLock(fdoExtension);
+
+            // Check all of them before changing any
+            for (ULONG i = 0; i < count; i++)
+            {
+                if (ranges[i].StartingOffset < 0 ||
+                    (ULONGLONG)ranges[i].StartingOffset > partExt->PartitionLength ||
+                    ranges[i].LengthInBytes >
+                        partExt->PartitionLength - (ULONGLONG)ranges[i].StartingOffset)
+                {
+                    status = STATUS_INVALID_PARAMETER;
+                    break;
+                }
+            }
+
+            if (NT_SUCCESS(status))
+            {
+                for (ULONG i = 0; i < count; i++)
+                    ranges[i].StartingOffset += partExt->StartingOffset;
+            }
+
+            PartMgrReleaseLayoutLock(fdoExtension);
+
+            if (!NT_SUCCESS(status))
+                break;
+
+            return ForwardIrpAndForget(DeviceObject, Irp);
+        }
         case IOCTL_DISK_UPDATE_PROPERTIES:
         {
             fdoExtension->LayoutValid = FALSE;
