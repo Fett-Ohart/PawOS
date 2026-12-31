@@ -4826,8 +4826,10 @@ void CDefView::_HandleStatusBarResize(int nWidth)
         return;
     }
 
-    int nFileSizePartLength = 125;
-    const int nLocationPartLength = 150;
+    /* Written for 16 pixel icons */
+    const int nIcon = GetSystemMetrics(SM_CXSMICON);
+    int nFileSizePartLength = MulDiv(125, nIcon, 16);
+    const int nLocationPartLength = MulDiv(150, nIcon, 16);
     const int nRightPartsLength = nFileSizePartLength + nLocationPartLength;
     int nObjectsPartLength = nWidth - nRightPartsLength;
 
