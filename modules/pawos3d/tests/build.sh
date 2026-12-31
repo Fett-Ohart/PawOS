@@ -12,3 +12,7 @@ $CC -static -mavx -Wa,-muse-unaligned-vector-move avxfault.c -o avxfault64.exe
 $CC -static -mavx2 -mfma -mf16c -mbmi2 -mlzcnt -mbmi -Wa,-muse-unaligned-vector-move avxops.c -o avxops64.exe
 $CC cbwalk.c -o cbwalk64.exe -luser32
 $CC netadapt.c -o netadapt64.exe -lws2_32 -liphlpapi -lole32 -loleaut32 -luuid
+# where libraries are looked for, one folder per half: SET/64 and SET/32
+for a in x86_64:64 i686:32; do g="/usr/bin/${a%:*}-w64-mingw32-gcc -O2 -s -static"; d=dllsearch${a#*:}; mkdir -p $d/side
+ echo '__declspec(dllexport) int help(void){return 1;}' > $d/h.c; echo '__declspec(dllimport) int help(void);__declspec(dllexport) int mine(void){return help();}' > $d/m.c
+ $g -shared $d/h.c -o $d/side/dllhelp.dll -Wl,--out-implib,$d/h.a; $g -shared $d/m.c $d/h.a -o $d/side/dllmain.dll; $g -shared $d/h.c -o $d/dllapp.dll; $g -I. dllsearch.c -o $d/dllsearch.exe; rm $d/h.c $d/m.c $d/h.a; done
