@@ -172,7 +172,7 @@ standard webcams use `drivers/usb/pawcam`, which also has the door, the question
 | Linux's camera nodes, picture queue and list of settings | real | seen | |
 | Opening `/dev/videoN` and its ioctls | enough | seen | `camera.c` plays the one program that opens it; `video_ioctl2` is our own small one with only what `uvcvideo` answers |
 | Steady (isochronous) and bulk pictures, YUY2 and MJPEG | real | seen | 320x240 to 1280x720 at 15 and 30 pictures a second |
-| Unplugging idle and mid-picture, driver leaves and comes back | real | seen | One 24-byte piece is left each time and cleaned up |
+| Unplugging idle and mid-picture, driver leaves and comes back | real | seen | One or two 24-byte pieces are left each time and cleaned up |
 | Reading brightness and the like | real | seen | Setting them: **read** |
 | Buttons on the camera, its metadata, pictures shared with a graphics card | refused | | |
 
