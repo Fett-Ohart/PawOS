@@ -37,7 +37,7 @@ finds servers. `sdk/include/reactos/pawshares.h` is what the parts say to each o
 - So far: QEMU only, against Samba. Never a real NAS, a real Windows PC or a real Wi-Fi yet.
 
 ## Not there yet
-- Sharing a folder *from* PawOS.
+- Sharing a folder *from* PawOS is a service of its own: `base/services/pawshare`.
 - AES-GCM and AES-256: AES-128-CCM is what we speak. A server that only takes the others gets a signed
   connection, or none if it insists on encryption.
 - News about changes other PCs make in an open folder (F5 shows them). Changes from this PC show at once.
