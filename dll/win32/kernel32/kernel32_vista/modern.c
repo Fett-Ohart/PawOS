@@ -639,3 +639,38 @@ GetPackageFamilyName(
     *packageFamilyNameLength = 0;
     return 15700; /* APPMODEL_ERROR_NO_PACKAGE */
 }
+
+LONG
+WINAPI
+GetPackageFullName(
+    _In_ HANDLE hProcess,
+    _Inout_ UINT32 *packageFullNameLength,
+    _Out_opt_ PWSTR packageFullName)
+{
+    return GetPackageFamilyName(hProcess, packageFullNameLength, packageFullName);
+}
+
+LONG
+WINAPI
+GetPackageId(
+    _In_ HANDLE hProcess,
+    _Inout_ UINT32 *bufferLength,
+    _Out_opt_ BYTE *buffer)
+{
+    return GetPackageFamilyName(hProcess, bufferLength, (PWSTR)buffer);
+}
+
+LONG
+WINAPI
+GetPackagePath(
+    _In_ const void *packageId,
+    _In_ UINT32 reserved,
+    _Inout_ UINT32 *pathLength,
+    _Out_opt_ PWSTR path)
+{
+    if (!packageId || reserved || !pathLength)
+        return ERROR_INVALID_PARAMETER;
+
+    *pathLength = 0;
+    return ERROR_NOT_FOUND;
+}

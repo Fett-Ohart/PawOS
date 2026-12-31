@@ -1306,6 +1306,9 @@
 @ stdcall -version=0x602+ GetCurrentPackageId(ptr ptr)
 @ stdcall -version=0x602+ GetCurrentPackageFamilyName(ptr ptr)
 @ stdcall -version=0x602+ GetCurrentPackagePath(ptr ptr)
+@ stdcall -version=0x602+ GetPackageFullName(ptr ptr ptr)
+@ stdcall -version=0x602+ GetPackageId(ptr ptr ptr)
+@ stdcall -version=0x602+ GetPackagePath(ptr long ptr ptr)
 @ stdcall -version=0x600+ WakeAllConditionVariable(ptr) ntdll.RtlWakeAllConditionVariable
 @ stdcall -version=0x602+ WakeByAddressAll(ptr) ntdll.RtlWakeAddressAll
 @ stdcall -version=0x602+ WakeByAddressSingle(ptr) ntdll.RtlWakeAddressSingle

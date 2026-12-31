@@ -757,3 +757,41 @@ BOOL WINAPI InjectSyntheticPointerInput(HANDLE device, CONST VOID *pointerInfo, 
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
 }
+
+/* A screen reader asks for all touches here. There are none to hand on yet. */
+BOOL WINAPI RegisterPointerInputTarget(HWND hwnd, DWORD pointerType)
+{
+    UNREFERENCED_PARAMETER(hwnd);
+    UNREFERENCED_PARAMETER(pointerType);
+    SetLastError(ERROR_ACCESS_DENIED);
+    return FALSE;
+}
+
+BOOL WINAPI RegisterPointerInputTargetEx(HWND hwnd, DWORD pointerType, BOOL fObserve)
+{
+    UNREFERENCED_PARAMETER(fObserve);
+    return RegisterPointerInputTarget(hwnd, pointerType);
+}
+
+BOOL WINAPI UnregisterPointerInputTarget(HWND hwnd, DWORD pointerType)
+{
+    return RegisterPointerInputTarget(hwnd, pointerType);
+}
+
+BOOL WINAPI UnregisterPointerInputTargetEx(HWND hwnd, DWORD pointerType)
+{
+    return RegisterPointerInputTarget(hwnd, pointerType);
+}
+
+/* PawOS doesn't put a pale copy in front of a window that stopped answering */
+HWND WINAPI GhostWindowFromHungWindow(HWND hwnd)
+{
+    UNREFERENCED_PARAMETER(hwnd);
+    return NULL;
+}
+
+HWND WINAPI HungWindowFromGhostWindow(HWND hwnd)
+{
+    UNREFERENCED_PARAMETER(hwnd);
+    return NULL;
+}
