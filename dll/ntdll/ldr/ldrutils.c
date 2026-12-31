@@ -1189,16 +1189,25 @@ SkipCheck:
                 HardErrorParameters[0] = (ULONG_PTR)&HardErrorDllName;
                 HardErrorParameters[1] = (ULONG_PTR)&HardErrorDllPath;
 
-                /* Raise the hard error */
-                NtRaiseHardError(STATUS_DLL_NOT_FOUND,
-                                 2,
-                                 0x00000003,
-                                 HardErrorParameters,
-                                 OptionOk,
-                                 &Response);
+                DPRINT1("%wZ was not found in %wZ\n", &HardErrorDllName, &HardErrorDllPath);
 
-                /* We're back, where we initializing? */
-                if (LdrpInLdrInit) LdrpFatalHardErrorCount++;
+                /*
+                 * Only a program that can't start gets the message box. When a running
+                 * program loads a library, it gets the error back and decides itself,
+                 * often by trying another way (as Vulkan's loader does).
+                 */
+                if (LdrpInLdrInit)
+                {
+                    /* Raise the hard error */
+                    NtRaiseHardError(STATUS_DLL_NOT_FOUND,
+                                     2,
+                                     0x00000003,
+                                     HardErrorParameters,
+                                     OptionOk,
+                                     &Response);
+
+                    LdrpFatalHardErrorCount++;
+                }
             }
 
             /* Return failure */

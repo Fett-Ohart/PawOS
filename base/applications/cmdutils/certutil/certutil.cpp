@@ -18,8 +18,13 @@ typedef struct
 } Verb;
 
 
+static BOOL hash_file_default(LPCWSTR Filename)
+{
+    return hash_file(Filename, NULL);
+}
+
 Verb verbs[] = {
-    { L"hashfile", hash_file },
+    { L"hashfile", hash_file_default },
     { L"asn", asn_dump },
 };
 
@@ -27,6 +32,7 @@ static void print_usage()
 {
     ConPuts(StdOut, L"Verbs:\n");
     ConPuts(StdOut, L"  -hashfile           -- Display cryptographic hash over a file\n");
+    ConPuts(StdOut, L"                         -hashfile File [MD2 | MD4 | MD5 | SHA1 | SHA256 | SHA384 | SHA512]\n");
     ConPuts(StdOut, L"  -asn                -- Display ASN.1 encoding of a file\n");
     ConPuts(StdOut, L"\n");
     ConPuts(StdOut, L"CertUtil -?           -- Display a list of all verbs\n");
@@ -75,7 +81,10 @@ int wmain(int argc, WCHAR *argv[])
 
         if (verb)
         {
-            if (argc != 3)
+            /* Only -hashfile takes a second, optional one: the kind of hash */
+            BOOL IsHash = (verb->pfn == hash_file_default);
+
+            if (argc != 3 && !(IsHash && argc == 4))
             {
                 ConPrintf(StdOut, L"CertUtil: -%s expected 1 argument, got %d\n", verb->Name, argc - 2);
                 return EXIT_FAILURE;
@@ -87,13 +96,13 @@ int wmain(int argc, WCHAR *argv[])
                 return EXIT_SUCCESS;
             }
 
-            if (!verb->pfn(argv[n+1]))
+            if (!((argc == 4) ? hash_file(argv[n+1], argv[n+2]) : verb->pfn(argv[n+1])))
             {
                 /* The verb prints the failure */
                 return EXIT_FAILURE;
             }
 
-            ConPrintf(StdOut, L"CertUtil: -%s command completed successfully\n", verb->Name);
+            ConPrintf(StdOut, L"CertUtil: -%s command completed successfully.\n", verb->Name);
             return EXIT_SUCCESS;
         }
         else

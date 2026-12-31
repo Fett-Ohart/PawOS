@@ -1500,6 +1500,13 @@ MmFindRegion(
     PVOID* RegionBaseAddress
 );
 
+/* pawgate.c *****************************************************************/
+
+NTSTATUS
+NTAPI
+MiAskImageGate(
+    _In_ PFILE_OBJECT FileObject);
+
 /* section.c *****************************************************************/
 
 #ifdef _WIN64

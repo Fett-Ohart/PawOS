@@ -199,6 +199,14 @@ MiTrimMemoryConsumer(ULONG Consumer, ULONG InitialTarget)
     return (Target > NrFreedPages) ? (Target - NrFreedPages) : 0;
 }
 
+static VOID
+MiDropPageReference(PFN_NUMBER Page)
+{
+    KIRQL OldIrql = MiAcquirePfnLock();
+    MmDereferencePage(Page);
+    MiReleasePfnLock(OldIrql);
+}
+
 NTSTATUS
 MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
 {
@@ -225,6 +233,8 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
                 {
                     FirstPage = 0;
                 }
+                /* Give our own reference back, or the page never becomes free */
+                MiDropPageReference(CurrentPage);
                 CurrentPage = MmGetLRUFirstUserPage();
                 if (FirstPage == 0)
                 {
@@ -351,6 +361,8 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
                     {
                         FirstPage = 0;
                     }
+                    /* Give our own reference back, or the page never becomes free */
+                    MiDropPageReference(CurrentPage);
                     CurrentPage = MmGetLRUFirstUserPage();
                     if (FirstPage == 0)
                     {
@@ -372,15 +384,14 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
         }
         else if (CurrentPage == FirstPage)
         {
-            return STATUS_SUCCESS;
+            /* Once around; the reference is dropped below */
+            break;
         }
     }
 
     if (CurrentPage)
     {
-        KIRQL OldIrql = MiAcquirePfnLock();
-        MmDereferencePage(CurrentPage);
-        MiReleasePfnLock(OldIrql);
+        MiDropPageReference(CurrentPage);
     }
 
     return STATUS_SUCCESS;
