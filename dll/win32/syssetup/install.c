@@ -849,8 +849,16 @@ StatusMessageWindowProc(
 
                 hdcMem = CreateCompatibleDC(lpDis->hDC);
                 hOld = SelectObject(hdcMem, pDlgData->hBarBitmap);
-                BitBlt(lpDis->hDC, off, 0, iw - off, ih, hdcMem, 0, 0, SRCCOPY);
-                BitBlt(lpDis->hDC, 0, 0, off, ih, hdcMem, iw - off, 0, SRCCOPY);
+                /* PawOS: as wide as the window */
+                {
+                    INT cx = lpDis->rcItem.right, cxOff = MulDiv(off, cx, iw);
+
+                    SetStretchBltMode(lpDis->hDC, COLORONCOLOR);
+                    if (iw > off)
+                        StretchBlt(lpDis->hDC, cxOff, 0, cx - cxOff, ih, hdcMem, 0, 0, iw - off, ih, SRCCOPY);
+                    if (off)
+                        StretchBlt(lpDis->hDC, 0, 0, cxOff, ih, hdcMem, iw - off, 0, off, ih, SRCCOPY);
+                }
                 SelectObject(hdcMem, hOld);
                 DeleteDC(hdcMem);
                 return TRUE;
@@ -863,7 +871,15 @@ StatusMessageWindowProc(
                 BITMAP bm;
 
                 GetObject(pDlgData->hLogoBitmap, sizeof(bm), &bm);
-                BitBlt(lpDis->hDC, 0, 0, bm.bmWidth, bm.bmHeight, hdcMem, 0, 0, SRCCOPY);
+                /* PawOS: centered, the picture's edges fill the rest */
+                {
+                    INT cx = lpDis->rcItem.right, x = max(0, (cx - bm.bmWidth) / 2);
+
+                    StretchBlt(lpDis->hDC, 0, 0, x, bm.bmHeight, hdcMem, 0, 0, 1, bm.bmHeight, SRCCOPY);
+                    StretchBlt(lpDis->hDC, x + bm.bmWidth, 0, max(0, cx - x - bm.bmWidth), bm.bmHeight,
+                               hdcMem, bm.bmWidth - 1, 0, 1, bm.bmHeight, SRCCOPY);
+                    BitBlt(lpDis->hDC, x, 0, bm.bmWidth, bm.bmHeight, hdcMem, 0, 0, SRCCOPY);
+                }
                 SelectObject(hdcMem, hOld);
                 DeleteDC(hdcMem);
                 return TRUE;

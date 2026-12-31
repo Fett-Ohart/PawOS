@@ -1107,7 +1107,7 @@ WriteDefaultLogonData(LPWSTR Domain)
 }
 
 
-/* lpBuffer will be filled with a 15-char string (plus the null terminator) */
+/* lpBuffer will be filled with a 13-char string (plus the null terminator) */
 static void
 GenerateComputerName(LPWSTR lpBuffer)
 {
@@ -1115,15 +1115,15 @@ GenerateComputerName(LPWSTR lpBuffer)
     static const unsigned cChars = sizeof(Chars) / sizeof(WCHAR) - 1;
     unsigned i;
 
-    wcscpy(lpBuffer, L"REACTOS-");
+    wcscpy(lpBuffer, L"PAWOS-");
 
     srand(GetTickCount());
 
     /* fill in 7 characters */
-    for (i = 8; i < 15; i++)
+    for (i = 6; i < 13; i++)
         lpBuffer[i] = Chars[rand() % cChars];
 
-    lpBuffer[15] = UNICODE_NULL; /* NULL-terminate */
+    lpBuffer[13] = UNICODE_NULL; /* NULL-terminate */
 }
 
 static INT_PTR CALLBACK
@@ -2135,6 +2135,7 @@ static struct ThemeInfo
     LPCWSTR ThemeFile;
 
 } Themes[] = {
+    { MAKEINTRESOURCE(IDB_MOONGLASS), IDS_MOONGLASS, L"themes\\moonglass\\moonglass.msstyles" },
     { MAKEINTRESOURCE(IDB_MIDNIGHTRUNE), IDS_MIDNIGHTRUNE, L"themes\\midnightrune\\midnightrune.msstyles" },
     { MAKEINTRESOURCE(IDB_CLASSIC), IDS_CLASSIC, NULL },
     { MAKEINTRESOURCE(IDB_LAUTUS), IDS_LAUTUS, L"themes\\lautus\\lautus.msstyles" },

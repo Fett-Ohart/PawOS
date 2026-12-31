@@ -9756,6 +9756,10 @@ static LRESULT LISTVIEW_NCCreate(HWND hwnd, WPARAM wParam, const CREATESTRUCTW *
   /* infoPtr->notifyFormat will be filled in WM_CREATE */
 
   /* initialize color information  */
+#ifdef __REACTOS__
+  /* Before its first window, a program may have missed that a theme changed the colors */
+  COMCTL32_RefreshSysColors();
+#endif
   infoPtr->clrBk = CLR_NONE;
   infoPtr->clrText = CLR_DEFAULT;
   infoPtr->clrTextBk = CLR_DEFAULT;
