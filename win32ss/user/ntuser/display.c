@@ -1026,7 +1026,10 @@ UserLoadLayout(VOID)
     /* Somebody may have plugged something in */
     EngpUpdateGraphicsDeviceList();
     for (i = 0; (pGraphicsDevice = EngpFindGraphicsDevice(NULL, i)) != NULL; i++)
+    {
         EngpUpdateMonitorDevices(pGraphicsDevice);
+        EngpRefreshModeList(pGraphicsDevice);
+    }
 
     for (i = 0; pmdev->cDev < MAX_DISPLAYS && (pGraphicsDevice = EngpFindGraphicsDevice(NULL, i)) != NULL; i++)
     {

@@ -18,6 +18,11 @@ EngFileWrite(
     _In_ SIZE_T nLength,
     _Out_ PSIZE_T lpBytesWritten);
 
+BOOL
+NTAPI
+EngpRefreshModeList(
+    _Inout_ PGRAPHICS_DEVICE pGraphicsDevice);
+
 NTSTATUS
 NTAPI
 EngpUpdateMonitorDevices(

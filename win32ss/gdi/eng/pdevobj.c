@@ -427,18 +427,13 @@ PDEVOBJ_bDisableDisplay(
     return assertVal;
 }
 
-VOID
+/* Asks the driver again: another monitor can have other modes */
+BOOL
 NTAPI
-PDEVOBJ_vRefreshModeList(
-    PPDEVOBJ ppdev)
+EngpRefreshModeList(
+    _Inout_ PGRAPHICS_DEVICE pGraphicsDevice)
 {
-    PGRAPHICS_DEVICE pGraphicsDevice;
     PDEVMODEINFO pdminfo, pdmiNext;
-
-    /* Lock the PDEV */
-    EngAcquireSemaphore(ppdev->hsemDevLock);
-
-    pGraphicsDevice = ppdev->pGraphicsDevice;
 
     /* Clear out the modes */
     for (pdminfo = pGraphicsDevice->pdevmodeInfo;
@@ -449,11 +444,23 @@ PDEVOBJ_vRefreshModeList(
         ExFreePoolWithTag(pdminfo, GDITAG_DEVMODE);
     }
     pGraphicsDevice->pdevmodeInfo = NULL;
-    ExFreePoolWithTag(pGraphicsDevice->pDevModeList, GDITAG_GDEVICE);
+    if (pGraphicsDevice->pDevModeList)
+        ExFreePoolWithTag(pGraphicsDevice->pDevModeList, GDITAG_GDEVICE);
     pGraphicsDevice->pDevModeList = NULL;
 
     /* Update available display mode list */
-    LDEVOBJ_bBuildDevmodeList(pGraphicsDevice);
+    return LDEVOBJ_bBuildDevmodeList(pGraphicsDevice);
+}
+
+VOID
+NTAPI
+PDEVOBJ_vRefreshModeList(
+    PPDEVOBJ ppdev)
+{
+    /* Lock the PDEV */
+    EngAcquireSemaphore(ppdev->hsemDevLock);
+
+    EngpRefreshModeList(ppdev->pGraphicsDevice);
 
     /* Unlock PDEV */
     EngReleaseSemaphore(ppdev->hsemDevLock);
