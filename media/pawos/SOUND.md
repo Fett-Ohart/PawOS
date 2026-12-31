@@ -44,6 +44,11 @@ Plug in a USB headset and everything that plays moves there after about half a s
   `device_add usb-audio,audiodev=a,bus=x.0,id=hs` and `device_del hs`. Wait until the desktop takes typing first.
 - **Not tried:** a USB microphone, and any real headset.
 
+Bluetooth headsets: the Bluetooth service (`base/services/bthserv`) takes the whole sound over with `AeTakeOver` and plays it through the air. For the microphone it
+offers a ring with `AeBringMicrophone`: 48 kHz, float, both sides the same. The engine then records from there instead of a card. `Wanted` in the ring says whether a program is listening:
+only then does the service start a call with the headset, because the music stops for that. Every program that records gets the headset's microphone; the switch is in the
+Bluetooth window.
+
 ## Surround sound in headphones
 
 Off until somebody switches it on: click the speaker beside the clock, "Surround sound in headphones" (or press S there).

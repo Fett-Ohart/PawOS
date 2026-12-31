@@ -9,6 +9,7 @@
  *                open on|off         others can find this PC, and offer to pair. Off by itself after 30 seconds too
  *                pair|forget|connect|disconnect ADDRESS TYPE
  *                answer yes|no [code]
+ *                microphone on|off ADDRESS TYPE   whether programs may use the one of this headset
  *                power on|off
  *              For programs, through bluetoothapis.dll:
  *                radio               this PC's adapter: address and name
@@ -50,7 +51,8 @@ static const char *Kind(GADGET *g)
     return g->Can & IS_SINK ? "sound" : "other";
 }
 
-/* number N / adapter there power scanning open / question kind address type value / gadget address type paired connected ready busy rssi battery kind|name|trouble */
+/* microphone (0 none, 1 not wanted, 2 there, 3 in use) belongs to the gadget before it. The others:
+   number N / adapter there power scanning open / question kind address type value / gadget address type paired connected ready busy rssi battery kind|name|trouble */
 static int State(char *b, int Room)
 {
     GADGET *g;
@@ -62,6 +64,7 @@ static int State(char *b, int Room)
     {
         if (!g->Paired && !g->Busy && !g->Connected && (!g->Seen || GetTickCount() - g->Seen > 40000)) continue;
         n += _snprintf(b + n, Room - n, "gadget %s %d %d %d %d %d %d %d %s|%s|%s\n", Text(&g->Who), g->Who.Type, g->Paired, g->Connected, g->Ready, g->Busy, g->Rssi, g->Battery, Kind(g), g->Name, g->Trouble);
+        if (HandsState(g)) n += _snprintf(b + n, Room - n, "microphone %d\n", HandsState(g));
     }
     LeaveCriticalSection(&Lock);
     return n;
@@ -159,6 +162,19 @@ static int Do(char *b, int n, int Room, OFFER **o)
     else if (!strcmp(b, "open")) { OpenUntil = On ? GetTickCount() + 30000 : 0; n = OpenHouse(On); }
     else if (!strcmp(b, "power")) n = Power(On);
     else if (!strcmp(b, "answer")) { char *c = strchr(a, ' '); n = Answer(!strncmp(a, "yes", 3), c ? c + 1 : ""); }
+    else if (!strcmp(b, "microphone") && a[0])
+    {
+        On = a[1] == 'n';
+        n = 1;
+        if (Address(a + (On ? 3 : 4), &w))
+        {
+            EnterCriticalSection(&Lock);
+            g = Find(&w, FALSE);
+            if (g) InterlockedIncrement(&g->Running);
+            LeaveCriticalSection(&Lock);
+            if (g) { HandsAllow(g, On); InterlockedDecrement(&g->Running); Changed(); n = 0; }
+        }
+    }
     else if (!Address(a, &w)) { strcpy(b, Sorry); return sizeof(Sorry) - 1; }
     else if (!strcmp(b, "sdp")) { char u[33] = ""; if (strlen(a) >= 20 + 32) memcpy(u, a + 20, 32); return Sdp(&w, u, b, Room); }
     else if (!strcmp(b, "pair"))

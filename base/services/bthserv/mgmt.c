@@ -7,7 +7,7 @@
 
 enum { READ_INDEXES = 3, READ_INFO, SET_POWER, SET_DISCOVERABLE, SET_CONNECTABLE, SET_FAST_CONNECTABLE, SET_BONDABLE, SET_SSP = 0xB, SET_LE = 0xD, SET_CLASS,
        SET_NAME, LOAD_LINK_KEYS = 0x12, LOAD_LTKS, DISCONNECT, PIN_REPLY = 0x16, PIN_REFUSE, SET_IO = 0x18, PAIR, CANCEL_PAIR, UNPAIR, CONFIRM_YES, CONFIRM_NO,
-       PASSKEY_REPLY, PASSKEY_NO, START_LOOKING = 0x23, STOP_LOOKING, CONFIRM_NAME, SET_DEVICE_ID = 0x28, SET_SECURE = 0x2D, LOAD_IRKS = 0x30,
+       PASSKEY_REPLY, PASSKEY_NO, START_LOOKING = 0x23, STOP_LOOKING, CONFIRM_NAME, SET_DEVICE_ID = 0x28, SET_SECURE = 0x2D, LOAD_IRKS = 0x30, SET_WIDEBAND = 0x47,
        ADD_DEVICE = 0x33, REMOVE_DEVICE };
 enum { DONE = 1, STATUS, INDEX_ADDED = 4, INDEX_REMOVED, NEW_SETTINGS, NAME_CHANGED = 8, NEW_LINK_KEY, NEW_LTK, CONNECTED, DISCONNECTED, CONNECT_FAILED,
        ASK_PIN, ASK_CONFIRMATION, ASK_PASSKEY, AUTH_FAILED, FOUND, LOOKING, UNPAIRED = 0x16, SHOW_PASSKEY, NEW_IRK };
@@ -213,6 +213,8 @@ static DWORD WINAPI Prepare(void *Nothing)
     Us.Settings = D(Info + 13);
     Log("adapter %d, version %d, can %x, is %x", Us.Index, Info[6], D(Info + 9), Us.Settings);
 
+    Us.Wide = !!(D(Info + 9) & 1 << 17);
+
     /* The keys first: after the power is on gadgets may call at any moment */
     Keys = malloc(8192);
     if (!Keys) return 0;
@@ -235,6 +237,7 @@ static DWORD WINAPI Prepare(void *Nothing)
 
     Switch(SET_LE, 1);
     Switch(SET_SSP, 1);
+    if (Us.Wide) Us.Wide = !Switch(SET_WIDEBAND, 1);
     Switch(SET_SECURE, 1);
     { BYTE Io = 4; Mgmt(SET_IO, &Io, 1, NULL, 0, 5000); }
     Mgmt(SET_DEVICE_ID, Id, 8, NULL, 0, 5000);

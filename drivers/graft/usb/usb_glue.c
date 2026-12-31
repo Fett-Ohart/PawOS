@@ -30,6 +30,7 @@ typedef struct _GADGET
     void *Dev;                                  /* what the Linux side calls it */
     KSPIN_LOCK Lock;
     USBD_PIPE_HANDLE Pipe[ENDPOINTS];
+    ULONG NextFrame[ENDPOINTS];                 /* where a stream of sound to a gadget goes on */
     USBD_CONFIGURATION_HANDLE Configuration;
     PUSB_CONFIGURATION_DESCRIPTOR Descriptor;
     USBD_INTERFACE_HANDLE Interface[32];
@@ -201,6 +202,26 @@ static NTSTATUS NTAPI Done(PDEVICE_OBJECT Device, PIRP Irp, PVOID Context)
     return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
+/* A stream to a gadget that got behind. PawOS (like Windows) would throw away the pieces whose moment has passed. Linux's
+   drivers count on every piece being sent, just later: a lost piece cuts a packet of theirs in half. So then we name the
+   moment ourselves. Only for USB 1 speed, where one piece is one frame, and only where the controller's driver tells the time */
+static BOOLEAN StartsLate(GADGET *g, struct host_usb_transfer *t, ULONG *Frame)
+{
+    ULONG Now = 0, *Next = &g->NextFrame[SLOT(t->endpoint)];
+    BOOLEAN Late;
+    KIRQL Irql;
+
+    if (t->endpoint & 0x80 || !g->HaveCalls || g->Calls.IsDeviceHighSpeed(g->Calls.BusContext)) return FALSE;
+    if (!NT_SUCCESS(g->Calls.QueryBusTime(g->Calls.BusContext, &Now)) || !Now) return FALSE; /* usbport says yes and tells nothing */
+    KeAcquireSpinLock(&g->Lock, &Irql);
+    Late = (LONG)(*Next - Now) < 2 || (LONG)(*Next - Now) > 1000;
+    if (Late) *Next = Now + 5;
+    *Frame = *Next;
+    *Next += t->packets;
+    KeReleaseSpinLock(&g->Lock, Irql);
+    return Late;
+}
+
 BORDER int host_usb_submit(void *host, struct host_usb_transfer *t)
 {
     GADGET *g = host;
@@ -248,7 +269,7 @@ BORDER int host_usb_submit(void *host, struct host_usb_transfer *t)
         c->Hdr.Function = URB_FUNCTION_ISOCH_TRANSFER;
         c->Hdr.Length = (USHORT)GET_ISO_URB_SIZE(t->packets);
         c->PipeHandle = Pipe;
-        c->TransferFlags = Way | USBD_START_ISO_TRANSFER_ASAP;
+        c->TransferFlags = Way | (StartsLate(g, t, &c->StartFrame) ? 0 : USBD_START_ISO_TRANSFER_ASAP);
         c->TransferBufferLength = t->length;
         c->TransferBuffer = t->buffer;
         c->NumberOfPackets = t->packets;

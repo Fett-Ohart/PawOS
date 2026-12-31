@@ -23,6 +23,7 @@ typedef struct SOUND
     HANDLE Signal, Media, Reader, Player;
     HANDLE Came, News;                  /* an answer came; something changed */
     volatile BOOL End, Gone, Theirs;    /* Theirs: they called us, so let them begin */
+    volatile BOOL Hold;                 /* there's a call, see hands.c */
     CRITICAL_SECTION One;
     volatile int State;
     BYTE Turn, Asked, Seid;             /* Seid: their end */
@@ -225,12 +226,12 @@ static BOOL Tell(SOUND *s, BYTE Signal)
 
 /* ---- The audio engine ---- */
 
-static BOOL Request(SOUND *s, AE_REQUEST *q, AE_REPLY *r)
+BOOL EngineAsk(HANDLE Pipe, AE_REQUEST *q, AE_REPLY *r)
 {
     DWORD n, All = 0;
     q->Version = AE_VERSION;
-    if (!WriteFile(s->Pipe, q, sizeof(*q), &n, NULL) || n != sizeof(*q)) return FALSE;
-    while (All < sizeof(*r)) if (!ReadFile(s->Pipe, (BYTE *)r + All, sizeof(*r) - All, &n, NULL) || !n) return FALSE; else All += n;
+    if (!WriteFile(Pipe, q, sizeof(*q), &n, NULL) || n != sizeof(*q)) return FALSE;
+    while (All < sizeof(*r)) if (!ReadFile(Pipe, (BYTE *)r + All, sizeof(*r) - All, &n, NULL) || !n) return FALSE; else All += n;
     return r->Status >= 0;
 }
 
@@ -252,30 +253,40 @@ static void Wake(void)
     CloseServiceHandle(m);
 }
 
+HANDLE EngineDial(volatile BOOL *End)
+{
+    AE_REQUEST q = { 0 };
+    AE_REPLY r = { 0 };
+    HANDLE Pipe = INVALID_HANDLE_VALUE;
+    int i;
+
+    for (i = 0; i < 100 && !*End; i++)
+    {
+        Pipe = CreateFileW(AE_PIPE_NAME, GENERIC_READ | FILE_WRITE_DATA, 0, NULL, OPEN_EXISTING, 0, NULL);
+        if (Pipe != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() == ERROR_PIPE_BUSY) WaitNamedPipeW(AE_PIPE_NAME, 200);
+        else { if (!i) Wake(); Sleep(50); }
+    }
+    if (Pipe == INVALID_HANDLE_VALUE) { Log("no audio engine"); return NULL; }
+    q.Op = AeHello;
+    q.Index = GetCurrentProcessId();
+    EngineAsk(Pipe, &q, &r); /* "no sound card" is a fine answer */
+    return Pipe;
+}
+
 /* From here on what the PC plays comes to us instead of the sound card */
 static BOOL TakeOver(SOUND *s, int Delay)
 {
     AE_REQUEST q = { 0 };
     AE_REPLY r = { 0 };
-    int i;
 
-    for (i = 0; i < 100 && !s->End; i++)
-    {
-        s->Pipe = CreateFileW(AE_PIPE_NAME, GENERIC_READ | FILE_WRITE_DATA, 0, NULL, OPEN_EXISTING, 0, NULL);
-        if (s->Pipe != INVALID_HANDLE_VALUE) break;
-        s->Pipe = NULL;
-        if (GetLastError() == ERROR_PIPE_BUSY) WaitNamedPipeW(AE_PIPE_NAME, 200);
-        else { if (!i) Wake(); Sleep(50); }
-    }
-    if (!s->Pipe) { Log("no audio engine"); return FALSE; }
-    q.Op = AeHello;
-    q.Index = GetCurrentProcessId();
-    Request(s, &q, &r); /* "no sound card" is a fine answer */
+    s->Pipe = EngineDial(&s->End);
+    if (!s->Pipe) return FALSE;
     q.Op = AeOpenStream;
     q.Loopback = 1;
     q.Frames = RING;
     q.Channels = AE_CHANNELS;
-    if (!Request(s, &q, &r) || r.Rate != RATE) { Log("the audio engine doesn't let us listen (%lx)", r.Status); Release(s); return FALSE; }
+    if (!EngineAsk(s->Pipe, &q, &r) || r.Rate != RATE) { Log("the audio engine doesn't let us listen (%lx)", r.Status); Release(s); return FALSE; }
     s->Section = (HANDLE)(ULONG_PTR)r.Section;
     s->Ring = MapViewOfFile(s->Section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
     q.Op = AeTakeOver;
@@ -283,10 +294,10 @@ static BOOL TakeOver(SOUND *s, int Delay)
     EnterCriticalSection(&Lock);
     if (!MultiByteToWideChar(CP_UTF8, 0, s->Of->Name, -1, q.Session.Name, AE_NAME_LENGTH)) wcscpy(q.Session.Name, L"Bluetooth headphones");
     LeaveCriticalSection(&Lock);
-    if (!s->Ring || !Request(s, &q, &r)) { Log("the audio engine keeps its card (%lx)", r.Status); Release(s); return FALSE; }
+    if (!s->Ring || !EngineAsk(s->Pipe, &q, &r)) { Log("the audio engine keeps its card (%lx)", r.Status); Release(s); return FALSE; }
     q.Op = AeStart;
     q.Event = (ULONG_PTR)s->Heard;
-    if (!Request(s, &q, &r)) { Log("the audio engine doesn't start (%lx)", r.Status); Release(s); return FALSE; }
+    if (!EngineAsk(s->Pipe, &q, &r)) { Log("the audio engine doesn't start (%lx)", r.Status); Release(s); return FALSE; }
     return TRUE;
 }
 
@@ -346,6 +357,20 @@ static void Play(SOUND *s)
         if (WaitForSingleObject(s->Pipe, 0) == WAIT_FAILED) break;
         Write = s->Ring->Write;
         MemoryBarrier();
+        if (s->Hold)
+        {
+            if (s->State == STREAMING && Tell(s, SUSPEND)) { s->State = OPENED; Log("%s: the music waits", Text(&s->Who)); }
+            if (Write < Read || Write - Read > RATE / 5) Read = Write - RATE / 50;
+            while (Read < Write)
+            {
+                int n = (int)min(Write - Read, RING - Read % RING);
+                HandsPlay(s->Of, &s->Ring->Data[Read % RING * 2], n);
+                Read += n;
+            }
+            s->Ring->Read = Read;
+            Last = GetTickCount();
+            continue;
+        }
         if (Write == Read)
         {
             if (GetTickCount() - Last > 4000)
@@ -410,6 +435,7 @@ static DWORD WINAPI Player(void *Param)
         WORD Room = 8192;
         BtSet(s->Media, 1, 7, &(DWORD){ Room }, 4); /* SO_SNDBUF: a short queue, so what is played is fresh */
         ButtonsStart(g);
+        HandsStart(g);
         WaitForSingleObject(s->News, 300); /* most tell their delay now */
         while (!s->End && !s->Gone)
         {
@@ -460,11 +486,28 @@ BOOL SoundPlays(GADGET *g)
     return Yes;
 }
 
+void SoundHold(GADGET *g, BOOL On)
+{
+    SOUND *s;
+    int i;
+    BOOL Wait = On;
+    for (i = 0; i < 100 && (!i || Wait); i++) /* most can't do both at once, so the music has to end first */
+    {
+        EnterCriticalSection(&Lock);
+        s = g->Sound;
+        if (s) { s->Hold = On; SetEvent(s->News); }
+        Wait = On && s && s->State == STREAMING && !s->Gone && !s->End;
+        LeaveCriticalSection(&Lock);
+        if (Wait) Sleep(10);
+    }
+}
+
 /* Without Lock */
 void SoundStop(GADGET *g)
 {
     SOUND *s;
     ButtonsStop(g);
+    HandsStop(g);
     EnterCriticalSection(&Lock);
     s = g->Sound;
     g->Sound = NULL;

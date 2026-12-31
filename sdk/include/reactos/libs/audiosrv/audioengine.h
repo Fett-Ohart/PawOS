@@ -37,6 +37,9 @@ enum
     AeSetSurround,      /* Virtual surround sound for headphones: on (Index 1) or off (0) */
     AeTakeOver,         /* Only for the system, on a loopback stream: what it hears is played somewhere else, by a device
                            called Session.Name, Index milliseconds later. The card stays quiet until this connection ends. */
+    AeBringMicrophone,  /* Only for the system, on a stream that plays: what it writes is what programs record from now on,
+                           from a microphone called Session.Name. Ring->Wanted says whether anybody listens, and AeStart's
+                           event is set when that changes. The PC's own microphone rests until this connection ends. */
 };
 
 #define AE_FIELD_VOLUME     0x1
@@ -97,7 +100,8 @@ typedef struct _AE_RING
     volatile LONG Lost;         /* Recording: grows when the program was too slow */
     volatile LONG64 Played;     /* Frames that left the speakers... */
     volatile LONG64 PlayedTime; /* ...at this performance counter value */
-    LONG64 Reserved[2];
+    volatile LONG64 Wanted;     /* AeBringMicrophone: 1 while a program records */
+    LONG64 Reserved;
     float Data[1];              /* Frames * channels */
 } AE_RING, *PAE_RING;
 

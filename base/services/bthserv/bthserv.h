@@ -29,6 +29,8 @@ int BtSet(HANDLE h, int Level, int Option, const void *Data, int Size);
 int BtGet(HANDLE h, int Level, int Option, void *Data, int Room);
 int BtSecurity(HANDLE h, int Level);
 HANDLE BtL2cap(const WHO *w, WORD Psm, WORD Cid, int Level, int Ms, int *Error); /* a finished connection */
+HANDLE BtRfcomm(const WHO *w, BYTE Channel, int Level, int Ms, int *Error);
+HANDLE BtVoice(const WHO *w, BOOL Wide, int Ms, int *Error); /* a call. Wide: packed by us, else plain 8 kHz samples */
 void BtShut(HANDLE h);  /* whoever waits on it wakes up */
 BOOL HidDo(HANDLE h, DWORD Code, const void *In, DWORD Size, void *Out, DWORD Room, DWORD *Got);
 
@@ -58,6 +60,8 @@ struct GADGET
     struct HID *Hid;            /* hid.c */
     void *Sound;                /* sound.c */
     void *Buttons;              /* buttons.c */
+    void *Hands;                /* hands.c */
+    BOOL NoMicrophone;          /* the user doesn't want it used */
     LONG Running;               /* threads that hold it */
     BOOL Forgotten;
 };
@@ -84,6 +88,7 @@ void SaveBytes(GADGET *g, const char *Name, const void *Data, int Size);
 /* ---- mgmt.c ---- */
 typedef struct
 {
+    BOOL Wide;                  /* it can carry the better kind of calls */
     BOOL There, Power, Scanning, Open; /* Open: others may find and pair with us, only while the window is up */
     WORD Index;
     BYTE Address[6];
@@ -144,11 +149,25 @@ void SoundStart(GADGET *g); /* the same for headphones and speakers */
 void SoundStop(GADGET *g);
 DWORD WINAPI SoundListen(void *Nothing);
 BOOL SoundPlays(GADGET *g); /* right now */
+void SoundHold(GADGET *g, BOOL On); /* the music connection rests, sound goes to HandsPlay */
+struct _AE_REQUEST;
+struct _AE_REPLY;
+HANDLE EngineDial(volatile BOOL *End); /* a line to the audio engine */
+BOOL EngineAsk(HANDLE Pipe, struct _AE_REQUEST *q, struct _AE_REPLY *r);
 
 /* ---- buttons.c ---- */
 void ButtonsStart(GADGET *g);
 void ButtonsStop(GADGET *g);
 DWORD WINAPI ButtonsListen(void *Nothing);
+
+/* ---- hands.c ---- */
+#define HANDS_CHANNEL 29    /* where headsets call us */
+void HandsStart(GADGET *g);
+void HandsStop(GADGET *g);
+int HandsState(GADGET *g);
+void HandsAllow(GADGET *g, BOOL Yes);
+BOOL HandsPlay(GADGET *g, const float *Data, int n);
+DWORD WINAPI HandsListen(void *Nothing);
 
 /* ---- pipe.c ---- */
 DWORD WINAPI PipeThread(void *Nothing);

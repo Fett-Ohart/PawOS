@@ -175,14 +175,24 @@ Seen in QEMU with a pretend USB adapter (`tests/btstick.py`) and pretend gadgets
 | Find, pair, services, sockets for programs (`tests/btprog.c`) | 1, 4 | 64-bit; USB 1 and USB 3 |
 | Pulling the adapter out while music plays, four times | 1, 4 | USB 1 and USB 3 |
 | A Realtek RTL8821C that wants its firmware | 4 | every byte arrived as in the file |
+| A Realtek RTL8822C (13d3:3548, the one in Crackio), firmware and a call in 16 kHz (mSBC) | 4 | |
+| Microphone of a headset (`tests/btrec.c`), sound both ways, the music back afterwards | 1, 4 | 8 kHz (CVSD); USB 3 only |
+| Pulling the adapter out during a call and putting it back | 4 | the recording goes on |
+| A headset that dials the PC by itself, also while the PC dials it | 4 | |
 
 Not tested: any real adapter or gadget, an installed PawOS, 32-bit programs. The numbers question while pairing and "Forget" were never clicked in the window.
 
-Missing: microphones of headsets, better sound formats than SBC, Low Energy functions for programs (GATT), files from a phone, sleep. On a PC without any sound card,
+Microphones work only on USB 3 controllers: PawOS's driver for USB 1 controllers (uhci) can't do the steady kind of transfer (isochronous) that voice needs, USB 2 wasn't tried.
+Earpieces for one ear that know only calls, no music, don't show up as sound devices.
+
+Missing: better sound formats than SBC, Low Energy functions for programs (GATT), files from a phone, sleep. On a PC without any sound card,
 older programs (waveOut) don't see the headphones.
 
 - Firmware isn't in the repository. Without its file a chip that needs one stays off.
 - If the driver didn't get through its start twice in a row, it stays off: `Unfinished` in its service key. Set that to 0 to try again.
+- Voice in a stream to a gadget that gets behind: Windows' way (`USBD_START_ISO_TRANSFER_ASAP`) drops the pieces whose moment has passed, Linux's drivers expect them later.
+  `StartsLate()` in `usb/usb_glue.c` names the moment then. Without it headsets heard small gaps on one core.
+- A Realtek chip whose firmware file has nothing for its ROM version stays off without a word (`-ENODATA` in btrtl.c).
 - A transfer refused while it is being sent must report back a tick later (`refuse()` in `families/usb/bridge.c`). Reporting at once let btusb send again without end
   after the adapter was pulled out.
 

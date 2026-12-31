@@ -5,7 +5,7 @@ ordinary adapter: commands on endpoint 0, events on 0x81, data on 0x82 and 0x02,
   chardev-add socket,id=bt1,host=127.0.0.1,port=PORT
   device_add usb-redir,chardev=bt1,id=stick1
 and pulling it out:  device_del stick1
-STICK_IS=realtek: it says it is a Realtek RTL8821C and wants firmware first. STICK=1: say every command and event
+STICK_IS=realtek: it says it is a Realtek RTL8821C and wants firmware first. =rtl8822c: the one in Crackio, which knows the clearer kind of voice. STICK=1: say every command and event
 """
 import asyncio, hashlib, os, struct, time
 
@@ -24,6 +24,8 @@ class Stick:
     def __init__(self, vendor=0x1209, product=0x0001):
         self.maker = None
         if os.environ.get('STICK_IS') == 'realtek': vendor, product, self.maker = 0x0BDA, 0xC820, self.realtek
+        if os.environ.get('STICK_IS') == 'rtl8822c': vendor, product, self.maker = 0x13D3, 0x3548, self.realtek
+        self.lmp, self.rev, self.version = (0x8822, 0xC, 0xA) if product == 0x3548 else (0x8821, 0xC, 8)
         self.ids = vendor, product
         self.chip = self.w = None
         self.source = self.sink = self
@@ -37,13 +39,14 @@ class Stick:
 
     def clear(self):
         self.alt, self.configured, self.listening, self.out = [0, 0], 1, False, b''
+        self.voice_in, self.voice_out, self.voice_task = b'', b'', self.stop_voice()
         self.events, self.data, self.wants, self.end = [], [], [], False
 
     def realtek(self, op, data):
-        """What a Realtek RTL8821C says before and while it gets its firmware. True: answered here"""
-        if op == 0x1001: answer = struct.pack('<BHBHH', 8, 0xC, 8, 0x5D, 0x8821 if not self.ready else 0x1234)
-        elif op == 0xFC61: answer = {0x38: b'\x21\x88', 0x3A: b'\x0c\0'}.get(data[1], b'\0\0')
-        elif op == 0xFC6D: answer = b'\0'
+        """What a Realtek chip says before and while it gets its firmware. True: answered here"""
+        if op == 0x1001: answer = struct.pack('<BHBHH', self.version, self.rev, self.version, 0x5D, self.lmp if not self.ready else 0x1234)
+        elif op == 0xFC61: answer = {0x38: struct.pack('<H', self.lmp), 0x3A: struct.pack('<H', self.rev)}.get(data[1], b'\0\0')
+        elif op == 0xFC6D: answer = b'\3' if self.lmp == 0x8822 else b'\0' # its firmware is only for that one
         elif op == 0xFC20:
             if data[0] & 0x7F == 0 and not self.firmware: self.parts = 0
             self.parts += 1; self.firmware += data[1:]; answer = data[:1]
@@ -84,6 +87,35 @@ class Stick:
                     self.end = len(part) == room and room % 64 == 0  # the PC can't tell yet that this was all
             self.bulk(number, 0x82, OK, len(part), part)
             self.count('bytes in', len(part))
+
+    # A call. A packet each millisecond both ways, as big as the setting of interface 1 says
+    voice_task = None
+    def stop_voice(self):
+        if self.voice_task: self.voice_task.cancel()
+
+    async def voice(self):
+        begin, sent, number, made, since = time.monotonic(), 0, 0, 0, 0
+        while True:
+            await asyncio.sleep(.004)
+            size, call = VOICE[self.alt[1]], getattr(self.chip, 'call', None)
+            while sent < (time.monotonic() - begin) * 1000:
+                if not call: made, since = 0, sent
+                elif size and len(self.voice_in) < size and made <= (sent - since) * (8 if call.gadget.wide else 16): # so many bytes in a thousandth
+                    n = {9: 24, 17: 48, 25: 72}.get(size, 48)  # with their three bytes in front these fill three packets
+                    self.voice_in += struct.pack('<HB', call.handle, n) + call.gadget.speak(n); made += n
+                part, self.voice_in = self.voice_in[:size], self.voice_in[size:]
+                self.send(ISO, number, struct.pack('<BBH', 0x83, OK, len(part)) + part)
+                self.count('voice in', len(part)); sent += 1; number += 1
+
+    def heard(self, data):
+        self.voice_out += data; self.count('voice out', len(data)); self.count(f'packets of {len(data)}', 1)
+        call = getattr(self.chip, 'call', None)
+        while call and len(self.voice_out) >= 3:
+            handle, n = struct.unpack_from('<HB', self.voice_out)
+            if handle & 0xFFF != call.handle or not n: self.voice_out = self.voice_out[1:]; self.count('voice bytes out of step', 1); continue
+            if len(self.voice_out) < 3 + n: break
+            call.gadget.heard(self.voice_out[3:3 + n]); self.voice_out = self.voice_out[3 + n:]
+        if not call: self.voice_out = b''
 
     def control(self, number, request, kind, value, index, length, data):
         status, answer = OK, b''
@@ -150,10 +182,15 @@ class Stick:
                 elif kind in (INT_START, INT_STOP):
                     self.listening = kind == INT_START; self.note('listening', self.listening)
                     self.send(INT_IS, number, bytes([OK, b[0]])); self.flow()
-                elif kind in (ISO_START, ISO_STOP): self.send(ISO_IS, number, bytes([OK, b[0]]))
-                elif kind == ISO: self.count('voice out', len(b) - 4)
+                elif kind in (ISO_START, ISO_STOP):
+                    self.send(ISO_IS, number, bytes([OK, b[0]])); self.note('voice', b.hex(), kind == ISO_START)
+                    if b[0] == 0x03 and kind == ISO_STOP: self.log('stick: voice,', self.counts, flush=True)
+                    if b[0] == 0x83:
+                        self.stop_voice(); self.voice_in = b''
+                        self.voice_task = asyncio.ensure_future(self.voice()) if kind == ISO_START else None
+                elif kind == ISO: self.heard(b[4:])
         except (asyncio.IncompleteReadError, ConnectionError): pass
-        if self.w is w: self.w = None
+        if self.w is w: self.w = None; self.stop_voice()
         for c in [*self.chip.classic_connections.values(), *self.chip.le_connections.values()]:  # out of reach for everybody
             self.chip.on_packet(b'\x01\x06\x04\x03' + struct.pack('<HB', c.handle, 8))
         self.log('stick: pulled out,', self.counts, flush=True)

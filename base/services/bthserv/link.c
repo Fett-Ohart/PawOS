@@ -87,7 +87,7 @@ HANDLE BtAccept(HANDLE Listener, int Kind, int Protocol, WHO *From)
     c.handle = (ULONG_PTR)Listener;
     c.ms = -1;
     if (Call(h, &c, NULL, 0, NULL, 0) < 0) { CloseHandle(h); return NULL; }
-    if (From) { From->Type = Protocol == PAWBT_L2CAP ? a->type : 0; memcpy(From->Address, a->address, 6); }
+    if (From) { From->Type = Protocol == PAWBT_L2CAP ? a->type : 0; memcpy(From->Address, Protocol == PAWBT_L2CAP ? a->address : ((struct pawbt_rfcomm *)a)->address, 6); }
     return h;
 }
 
@@ -102,6 +102,43 @@ void BtShut(HANDLE h)
     struct pawbt_call c = { PAWBT_SHUTDOWN };
     c.a = 2;
     if (h) HidDo(h, IOCTL_PAWBT, &c, sizeof(c), &c, sizeof(c), NULL);
+}
+
+static HANDLE Finish(HANDLE h, struct pawbt_call *c, int Ms, int *Error)
+{
+    int e;
+    c->op = PAWBT_CONNECT;
+    c->ms = Ms;
+    e = h ? Call(h, c, NULL, 0, NULL, 0) : GONE;
+    if (Error) *Error = e;
+    if (h && e < 0) { CloseHandle(h); h = NULL; }
+    return h;
+}
+
+HANDLE BtRfcomm(const WHO *w, BYTE Channel, int Level, int Ms, int *Error)
+{
+    struct pawbt_call c = { 0 };
+    struct pawbt_rfcomm *a = (void *)c.name;
+    HANDLE h = BtNew(PAWBT_STREAM, PAWBT_RFCOMM);
+    a->family = PAWBT_FAMILY;
+    a->channel = Channel;
+    memcpy(a->address, w->Address, 6);
+    c.name_size = sizeof(*a);
+    if (h) BtSecurity(h, Level);
+    return Finish(h, &c, Ms, Error);
+}
+
+HANDLE BtVoice(const WHO *w, BOOL Wide, int Ms, int *Error)
+{
+    struct pawbt_call c = { 0 };
+    struct pawbt_rfcomm *a = (void *)c.name; /* the same without a channel */
+    HANDLE h = BtNew(PAWBT_SEQPACKET, PAWBT_SCO);
+    WORD How = Wide ? 0x0003 : 0x0060;
+    a->family = PAWBT_FAMILY;
+    memcpy(a->address, w->Address, 6);
+    c.name_size = 8;
+    if (h) BtSet(h, 274, 11, &How, 2); /* BT_VOICE */
+    return Finish(h, &c, Ms, Error);
 }
 
 HANDLE BtL2cap(const WHO *w, WORD Psm, WORD Cid, int Level, int Ms, int *Error)

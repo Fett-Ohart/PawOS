@@ -6,6 +6,7 @@ include_directories(
 list(APPEND SOURCE
     buttons.c
     gatt.c
+    hands.c
     hid.c
     link.c
     main.c

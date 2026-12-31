@@ -36,6 +36,7 @@ typedef struct
     INT Type;
     BOOL Paired, Connected, Ready, Busy;
     INT Battery;                /* -1: unknown */
+    INT Microphone;             /* 0: none, 1: not wanted, 2: there, 3: a program listens */
     WCHAR Kind[12], Name[128], Trouble[160];
 } GADGET;
 
@@ -54,7 +55,7 @@ typedef struct
 } STATE;
 
 /* What can be clicked. Place() makes the list anew whenever something changes, painting and the mouse both use it. */
-enum { DO_NOTHING, DO_POWER, DO_CHOOSE, DO_PAIR, DO_CONNECT, DO_DISCONNECT, DO_FORGET, DO_YES, DO_NO };
+enum { DO_NOTHING, DO_POWER, DO_CHOOSE, DO_PAIR, DO_CONNECT, DO_DISCONNECT, DO_FORGET, DO_MICROPHONE, DO_YES, DO_NO };
 typedef struct { RECT rc; INT What, Gadget; PCWSTR Text; UINT Kind; } SPOT;
 
 /* Shared by the window and the thread that waits for news; whoever is last throws it away */
@@ -70,7 +71,7 @@ typedef struct
     LINE *Line;
     PAWUI Ui;
     STATE *State;
-    SPOT Spots[MAX_GADGETS * 3 + 8];
+    SPOT Spots[MAX_GADGETS * 4 + 8];
     INT Count, Hot, Focus, Height, Scroll;
     BOOL Keys;                  /* moved with the keyboard: show where it is */
     INT Forget;                 /* the first click on Forget asks, the second does it */
@@ -248,6 +249,8 @@ Understand(PWSTR Text)
             Take(Gadget->Trouble, ARRAYSIZE(Gadget->Trouble), Bar2 + 1, wcslen(Bar2 + 1));
             State->Count++;
         }
+        else if (State->Count)
+            swscanf(Line, L"microphone %d", &State->Gadgets[State->Count - 1].Microphone);
     }
     return State;
 }
@@ -546,6 +549,8 @@ Walk(WINDOW *Window, HDC hdc)
                 wcscpy(Text, !wcscmp(Gadget->Kind, L"keyboard") ? L"Keyboard" : !wcscmp(Gadget->Kind, L"mouse") ? L"Mouse" : !wcscmp(Gadget->Kind, L"pad") ? L"Game controller" :
                        !wcscmp(Gadget->Kind, L"sound") ? L"Headphones or speaker" : !wcscmp(Gadget->Kind, L"phone") ? L"Phone" : !wcscmp(Gadget->Kind, L"computer") ? L"Computer" :
                        !wcscmp(Gadget->Kind, L"watch") ? L"Watch" : L"Gadget");
+            else if (Gadget->Connected && Gadget->Microphone == 3)
+                wcscpy(Text, L"Connected, a program is listening");
             else if (Gadget->Connected && Gadget->Battery >= 0)
                 _snwprintf(Text, ARRAYSIZE(Text), L"Connected, battery %d%%", Gadget->Battery);
             else
@@ -555,6 +560,14 @@ Walk(WINDOW *Window, HDC hdc)
             WRITE(Ui->Bold, Color, Gadget->Name[0] ? Gadget->Name : Gadget->Address, Left + S(40), y + S(6), End, S(20), 0);
             WRITE(Ui->Font, State2 & PAWUI_CHOSEN ? Color : Ui->Dim, Text, Left + S(40), y + S(26), End, S(20), 0);
             y += S(56);
+            if (!Part && Chosen && Gadget->Microphone)
+            {
+                WRITE(Ui->Font, Ui->Text, L"Use its microphone", Left + S(40), y, Right - S(60), S(20), 0);
+                WRITE(Ui->Font, Ui->Dim, Gadget->Microphone > 1 ? L"While a program listens, music sounds like a phone call." : L"Music always keeps its full sound.",
+                      Left + S(40), y + S(20), Right - S(60), S(36), DT_WORDBREAK | DT_NOPREFIX);
+                Spot(Window, Right - S(44), y + S(2), Right - S(8), y + S(22), DO_MICROPHONE, i, NULL, 0);
+                y += S(60);
+            }
         }
         if (Part)
         {
@@ -581,6 +594,8 @@ Done:
         rc = Spot->rc;
         if (Spot->What == DO_POWER)
             PawUi_Switch(Ui, hdc, &rc, (State->Power ? PAWUI_CHOSEN : 0) | Hot);
+        else if (Spot->What == DO_MICROPHONE)
+            PawUi_Switch(Ui, hdc, &rc, (State->Gadgets[Spot->Gadget].Microphone > 1 ? PAWUI_CHOSEN : 0) | Hot);
         else if (Spot->Text)
             PawUi_Button(Ui, hdc, &rc, Spot->Text, Spot->Kind, Hot);
         else if (Hot & PAWUI_FOCUS)
@@ -702,6 +717,9 @@ Do(WINDOW *Window, INT Index)
             if (Forget)
                 Say(L"forget %s %d", Gadget->Address, Gadget->Type);
             Window->Forget = !Forget;
+            break;
+        case DO_MICROPHONE:
+            Say(L"microphone %s %s %d", Gadget->Microphone > 1 ? L"off" : L"on", Gadget->Address, Gadget->Type);
             break;
         case DO_YES:
             if (State->Ask == ASK_TYPE)

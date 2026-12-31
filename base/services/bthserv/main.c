@@ -93,6 +93,7 @@ static void Begin(void)
     Run(HidListen, (void *)19);
     Run(SoundListen, NULL);
     Run(ButtonsListen, NULL);
+    Run(HandsListen, NULL);
 }
 
 static DWORD WINAPI Control(DWORD Code, DWORD Type, void *Data, void *Context)

@@ -9,12 +9,14 @@ That is a Bluetooth adapter then, and lxbtwire.sys is the driver for it. PORT ca
 adapter for lxbtusb.sys, see btstick.py. Around it are pretend gadgets:
   lekb lemouse    a keyboard and a mouse of the modern kind (Low Energy)
   kb mouse        the same of the older kind (Classic)
-  phones          headphones (A2DP). What they are sent goes to CONTROL.sbc
+  phones          headphones (A2DP) with a microphone (HFP) that hears 600 Hz. What they are sent goes to CONTROL.sbc
+                  PHONES=plain: phone quality only. PHONES=call: only they call, the PC can't find where. For the better quality:
+                  touch config.h; gcc -shared -fPIC -O2 -DSBC_EXPORT= -I. -o libsbc.so sdk/lib/3rdparty/sbc/sbc*.c   and SBC_LIB=.../libsbc.so
   phone           a phone with a serial port (RFCOMM, service 00001101-...): see Phone
 CONTROL: a socket for commands, one a line: "type NAME text", "move NAME dx dy buttons", "off NAME", "on NAME", "list"
 """
-import asyncio, functools, logging, os, sys, random
-from bumble import hci, lmp, core, data_types, gatt, hid, sdp, l2cap, avdtp, a2dp, avc, avrcp, rfcomm, controller as bc
+import asyncio, ctypes, functools, logging, math, os, struct, sys, random
+from bumble import hci, lmp, core, data_types, gatt, hid, sdp, l2cap, avdtp, a2dp, avc, avrcp, rfcomm, hfp, controller as bc
 from bumble.controller import Controller
 from bumble.core import AdvertisingData, BT_HUMAN_INTERFACE_DEVICE_SERVICE, BT_L2CAP_PROTOCOL_ID, BT_HIDP_PROTOCOL_ID
 from bumble.device import Device, DeviceConfiguration
@@ -44,7 +46,10 @@ class Adapter(Controller):
         F = hci.LmpFeatureMask
         self.lmp_features = (F.LE_SUPPORTED_CONTROLLER | F.EXTENDED_FEATURES | F.SECURE_SIMPLE_PAIRING_CONTROLLER_SUPPORT | F.EXTENDED_INQUIRY_RESPONSE
                              | F.RSSI_WITH_INQUIRY_RESULTS | F.ENCRYPTION | F.ROLE_SWITCH | F.SIMULTANEOUS_LE_AND_BR_EDR_TO_SAME_DEVICE_CAPABLE_CONTROLLER
-                             | F.SECURE_SIMPLE_PAIRING_HOST_SUPPORT | F.LE_SUPPORTED_HOST)
+                             | F.SECURE_SIMPLE_PAIRING_HOST_SUPPORT | F.LE_SUPPORTED_HOST | F.SCO_LINK | F.HV2_PACKETS | F.HV3_PACKETS | F.CVSD_SYNCHRONOUS_DATA
+                             | F.TRANSPARENT_SYNCHRONOUS_DATA | F.EXTENDED_SCO_LINK_EV3_PACKETS | F.ENHANCED_DATA_RATE_ESCO_2_MBPS_MODE)
+        self.call = None
+        self.supported_commands = {*self.supported_commands, 0x0C25, 0x0C26}  # without these Linux thinks it can't carry voice
         self.le_features &= ~hci.LeFeatureMask.LL_PRIVACY  # Bumble's chip says it can, but then doesn't act like it
         self.looking = None
 
@@ -106,6 +111,29 @@ class Adapter(Controller):
         for a, x in ((self, n), (o, m)):
             if x: a.send_hci_packet(hci.HCI_Encryption_Change_Event(status=0, connection_handle=x.handle, encryption_enabled=c.encryption_enable))
 
+    # Calls. The chip that asks gets one, voice then goes straight to the gadget: speak(n) and heard(data)
+    def on_hci_read_buffer_size_command(self, c):
+        return hci.HCI_Read_Buffer_Size_ReturnParameters(status=0, hc_acl_data_packet_length=self.acl_data_packet_length, hc_synchronous_data_packet_length=255,
+                                                         hc_total_num_acl_data_packets=self.total_num_acl_data_packets, hc_total_num_synchronous_data_packets=8)
+
+    def begin_call(self, c, wide):
+        n = self.find_classic_connection_by_handle(struct.unpack_from('<H', bytes(c), 4)[0])
+        self._send_hci_command_status(hci.HCI_COMMAND_STATUS_PENDING if n else hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR, c.op_code)
+        if not n: return
+        o, kind = self.across(n)[0], hci.HCI_Connection_Complete_Event.LinkType.ESCO
+        self.call = bc.ScoLink(handle=self.allocate_connection_handle(), link_type=kind, peer_address=n.peer_address)
+        self.call.gadget = o.gadget
+        self.sco_links[n.peer_address] = self.call
+        o.gadget.call_begins(wide)
+        self.send_hci_packet(hci.HCI_Synchronous_Connection_Complete_Event(status=0, connection_handle=self.call.handle, bd_addr=n.peer_address, link_type=kind,
+                             transmission_interval=12, retransmission_window=2, rx_packet_length=60, tx_packet_length=60, air_mode=3 if wide else 2))
+
+    def on_hci_setup_synchronous_connection_command(self, c): self.begin_call(c, bytes(c)[16] & 3 == 3)
+    def on_hci_enhanced_setup_synchronous_connection_command(self, c): self.begin_call(c, bytes(c)[14] == 3)
+
+    def on_classic_sco_disconnected(self, address, reason):
+        if self.call: self.call.gadget.call_ends(); self.call = None; super().on_classic_sco_disconnected(address, reason)
+
     def on_hci_read_encryption_key_size_command(self, c):
         return hci.HCI_Read_Encryption_Key_Size_ReturnParameters(status=0, connection_handle=c.connection_handle, key_size=16)
 
@@ -138,7 +166,7 @@ class Adapter(Controller):
     def on_hci_command(self, c):
         h = bytes(c)[4:6]
         more = {0x0C38: b'\1', 0x0C23: self.cod.to_bytes(3, 'little'), 0x0C39: b'\1\x33\x8b\x9e', 0x0C46: b'\0', 0x0C1B: b'\0\x08\x12\0', 0x0C58: b'\0', 0x0C5A: b'\0',
-                0x0C0D: bytes(4), 0x0C57: bytes(32), 0x0C7D: bytes(64), 0x0C2D: h + b'\0', 0x1405: h + b'\xce', 0x1408: h + b'\x10', 0x1407: h + bytes(6), 0x100B: bytes(2), 0x2007: b'\0'}.get(c.op_code)
+                0x0C0D: bytes(4), 0x0C25: b'\x60\0', 0x0C57: bytes(32), 0x0C7D: bytes(64), 0x0C2D: h + b'\0', 0x1405: h + b'\xce', 0x1408: h + b'\x10', 0x1407: h + bytes(6), 0x100B: bytes(2), 0x2007: b'\0'}.get(c.op_code)
         if more is not None: return hci.HCI_GenericReturnParameters(data=b'\0' + more)
         if isinstance(c, hci.HCI_SyncCommand) and ('_WRITE_' in c.name or '_SET_' in c.name or c.name.startswith('HCI_DELETE')):  # settings without meaning in here
             return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
@@ -168,6 +196,7 @@ class Gadget:
         self.name, self.link = name, link
         self.address = f'C{n}:E2:03:04:05:0{n}'
         self.chip = Adapter(name, link=link, public_address=self.address)
+        self.chip.gadget = self
         self.title = ''
 
     def device(self, title, classic, le, io=PairingDelegate.IoCapability.NO_OUTPUT_NO_INPUT, cod=0):
@@ -261,7 +290,13 @@ class Phones(Gadget):
     def __init__(self, link, n, name, out):
         super().__init__(link, n, name)
         d = self.device('Paw Beats', True, False, cod=0x240404)
-        d.sdp_service_records = {0x10001: a2dp.make_audio_sink_service_sdp_records(0x10001)}
+        self.kind = os.environ.get('PHONES', '')
+        self.sbc = ctypes.CDLL(os.environ['SBC_LIB']) if os.environ.get('SBC_LIB') and self.kind != 'plain' else None
+        codecs = [hfp.AudioCodec.CVSD] + [hfp.AudioCodec.MSBC] * bool(self.sbc)
+        self.hands = hfp.HfConfiguration([hfp.HfFeature.REMOTE_VOLUME_CONTROL, hfp.HfFeature.HF_INDICATORS] + [hfp.HfFeature.CODEC_NEGOTIATION] * bool(self.sbc), [hfp.HfIndicator.BATTERY_LEVEL], codecs)
+        channel = rfcomm.Server(d).listen(self.talk)
+        d.sdp_service_records = {0x10001: a2dp.make_audio_sink_service_sdp_records(0x10001), 0x10002: hfp.make_hf_sdp_records(0x10002, channel, self.hands)}
+        if self.kind == 'call': del d.sdp_service_records[0x10002]; d.on('connection', lambda c: c.on('connection_encryption_change', lambda *k: asyncio.ensure_future(self.ring(c))))
         self.out = open(out, 'wb')
         self.count = 0
 
@@ -279,6 +314,56 @@ class Phones(Gadget):
         self.remote.listen(self.d)
         self.remote.on('connection', lambda: say(f'{self.name}: remote control connected'))
         await Gadget_on(self)
+    # The microphone
+    async def ring(self, c):
+        await asyncio.sleep(1)
+        found = await hfp.find_ag_sdp_record(c)
+        say(f'{self.name}: the PC takes calls on {found}')
+        self.talk(await (await rfcomm.Client(c).start()).open_dlc(found[0]))
+
+    def talk(self, line):
+        self.words = hfp.HfProtocol(line, self.hands)
+        self.words.on('ag_indicator', lambda i: say(f'{self.name}: {i.indicator.value} {i.current_status}'))
+        self.words.on('codec_negotiation', lambda c: say(f'{self.name}: packed as {c.name}'))
+        asyncio.ensure_future(self.words.run())
+        async def battery(): await asyncio.sleep(3); await self.words.execute_command('AT+BIEV=2,73'); say(f'{self.name}: told about the battery')
+        asyncio.ensure_future(battery())
+
+    def call_begins(self, wide):
+        self.wide, self.rate, self.time, self.packed, self.got, self.pcm, self.turn = wide, 16000 if wide else 8000, 0, b'', b'', b'', 0
+        say(f'{self.name}: a call, {"wide" if wide else "plain"}')
+        if wide:
+            self.pack, self.unpack = ctypes.create_string_buffer(256), ctypes.create_string_buffer(256)
+            for s in (self.pack, self.unpack): self.sbc.sbc_init_msbc(s, ctypes.c_ulong(0))
+
+    def call_ends(self):
+        n = len(self.pcm) // 2
+        s = struct.unpack(f'<{n}h', self.pcm[:n * 2])
+        open(sys.argv[2] + '.call', 'wb').write(self.pcm)
+        s = s[self.rate // 2:self.rate * 5 // 2]  # how strong these tones were, half a second after the beginning
+        def tone(f): return round(2 * abs(sum(v * complex(math.cos(6.2831853 * f * i / self.rate), math.sin(6.2831853 * f * i / self.rate)) for i, v in enumerate(s))) / max(1, len(s)))
+        say(f'{self.name}: the call ends, heard {n / self.rate:.1f} s,', ', '.join(f'{f} Hz: {tone(f)}' for f in (440, 600, 880, 1320)), 'loudest', max(map(abs, s), default=0))
+
+    def speak(self, n):
+        while len(self.packed) < n:
+            s = struct.pack('<120h', *(int(8000 * math.sin(6.2831853 * 600 * (self.time + i) / self.rate)) for i in range(120))); self.time += 120
+            if self.wide:
+                out, k = ctypes.create_string_buffer(57), ctypes.c_ssize_t()
+                self.sbc.sbc_encode(self.pack, s, ctypes.c_size_t(240), out, ctypes.c_size_t(57), ctypes.byref(k))
+                s = bytes([1, (8, 0x38, 0xC8, 0xF8)[self.turn & 3]]) + out.raw + b'\0'; self.turn += 1
+            self.packed += s
+        part, self.packed = self.packed[:n], self.packed[n:]
+        return part
+
+    def heard(self, data):
+        self.got += data
+        if not self.wide: self.pcm, self.got = self.pcm + self.got, b''; return
+        while len(self.got) >= 60:
+            if self.got[0] != 1 or self.got[2] != 0xAD: self.got = self.got[1:]; continue
+            out, k = ctypes.create_string_buffer(240), ctypes.c_size_t()
+            self.sbc.sbc_decode(self.unpack, self.got[2:59], ctypes.c_size_t(57), out, ctypes.c_size_t(240), ctypes.byref(k))
+            self.pcm += out.raw; self.got = self.got[60:]
+
     async def on(self): await Gadget_on(self)
     async def press(self, what):
         k = avc.PassThroughFrame.OperationId[what.upper()]

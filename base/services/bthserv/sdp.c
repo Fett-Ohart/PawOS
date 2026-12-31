@@ -122,7 +122,10 @@ static const BYTE Source[] = { HANDLE_(1), ID(1), SEQ(3), U16(0x110A), ID(4), SE
     ID(9), SEQ(8), SEQ(6), U16(0x110D), N16(0x103), ID(0x100), 0x25, 5, 'P', 'a', 'w', 'O', 'S', ID(0x311), N16(1) };
 static const BYTE Target[] = { HANDLE_(2), ID(1), SEQ(3), U16(0x110C), ID(4), SEQ(16), SEQ(6), U16(0x100), N16(0x17), SEQ(6), U16(0x17), N16(0x100), PUBLIC,
     ID(9), SEQ(8), SEQ(6), U16(0x110E), N16(0x100), ID(0x311), N16(1) };
-static const PART Records[] = { { PnP, sizeof(PnP) }, { Source, sizeof(Source) }, { Target, sizeof(Target) } };
+/* To headsets with a microphone we are a phone, see hands.c */
+static const BYTE Gateway[] = { HANDLE_(3), ID(1), SEQ(6), U16(0x111F), U16(0x1203), ID(4), SEQ(12), SEQ(3), U16(0x100), SEQ(5), U16(3), 0x08, HANDS_CHANNEL, PUBLIC,
+    ID(9), SEQ(8), SEQ(6), U16(0x111E), N16(0x107), ID(0x100), 0x25, 5, 'P', 'a', 'w', 'O', 'S', ID(0x301), 0x08, 0, ID(0x311), N16(0x20) };
+static const PART Records[] = { { PnP, sizeof(PnP) }, { Source, sizeof(Source) }, { Target, sizeof(Target) }, { Gateway, sizeof(Gateway) } };
 #define OURS ((int)RTL_NUMBER_OF(Records))
 
 /* What programs offer, as long as they are connected to us. Behind ours */
