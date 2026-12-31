@@ -42,6 +42,7 @@ const bool graft_low_memory = true; /* mm.c */
 static LIST_HEAD(net_cards);
 static struct net_card *starting;       /* the card whose driver starts right now. NT starts one at a time, start_lock makes sure */
 static DEFINE_MUTEX(start_lock);
+static DECLARE_WAIT_QUEUE_HEAD(start_wait);
 static int last_index;
 static const struct ethtool_ops no_ethtool;
 struct Qdisc noop_qdisc; /* an always empty queue: mac80211 looks into it before it scans while connected */
@@ -70,6 +71,7 @@ struct net_device *dev_get_by_index(struct net *n, int i)
 struct net_device *graft_net_device(void *kpi) { return ((struct net_card *)kpi)->dev; }
 void *graft_net_card(struct net_device *d) { return NET_CARD(d); }
 /* What Wi-Fi's join.c has to say. Weak: a wired card has none of it. */
+const int __weak graft_net_patience = 0; /* ms. Many Wi-Fi drivers load their firmware first and make the network card after their start */
 void __weak graft_net_gone(void) { }
 bool __weak graft_net_filter(void *kpi, struct sk_buff *s) { return false; }
 bool __weak graft_net_usable(void *kpi) { return true; }
@@ -454,7 +456,8 @@ int register_netdevice(struct net_device *d)
 	if (d->addr_len) memcpy(d->perm_addr, d->dev_addr, d->addr_len);
 	if (starting && !starting->dev) {
 		rcu_assign_pointer(d->rx_handler_data, starting);
-		starting->dev = d;
+		smp_store_release(&starting->dev, d);
+		wake_up_all(&start_wait);
 	}
 	call_netdevice_notifiers(NETDEV_REGISTER, d);
 	return 0;
@@ -650,12 +653,21 @@ BORDER void *kpi_probe(const struct kpi_pci_info *info, void *host)
 	mutex_lock(&start_lock);
 	list_add_rcu(&c->link, &net_cards);
 	starting = c;
-	err = kpi_pci_probe(info, (void **)&c->pci);
+	host_net_early(host, c); /* the driver may wait for an interrupt while it starts */
+	err = host_irq_connect(host) ? -EIO : kpi_pci_probe(info, (void **)&c->pci);
+	/* Until the network card is there, the driver has given up, or it has taken too long */
+	if (!err && graft_net_patience) {
+		unsigned long end = jiffies + msecs_to_jiffies(graft_net_patience);
+		while (!smp_load_acquire(&c->dev) && READ_ONCE(c->pci->driver) && time_before(jiffies, end))
+			wait_event_timeout(start_wait, READ_ONCE(c->dev), HZ / 10);
+	}
 	starting = NULL;
 	mutex_unlock(&start_lock);
 	if (!err && !c->dev) { printk("graft: the driver took the card but made no network card of it\n"); kpi_pci_remove(c->pci); err = -ENODEV; }
-	if (!err && host_irq_connect(host)) { kpi_pci_remove(c->pci); err = -EIO; }
 	if (err) {
+		host_net_early(host, NULL);
+		host_irq_disconnect(host);
+		host_dpc_flush();
 		printk("graft: card %04x:%04x didn't start: %d\n", info->vendor, info->device, err);
 		cancel_work_sync(&c->link_work);
 		card_free(c);

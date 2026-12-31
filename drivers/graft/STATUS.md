@@ -256,6 +256,10 @@ The log says for each one whether it was taken. `careful` takes them as its last
 `qxl` keeps programs' pictures in the PC's memory, so it never proved that card memory works. That is why `vram/` exists: it moves each picture into the card
 and falls back to the PC's memory when the card is full.
 
+## Wi-Fi chips (December 31, 2026)
+
+Intel, Realtek, MediaTek, Atheros and Qualcomm: which drivers, which cards, what was seen and what wasn't is in [WIFI-CHIPS.md](WIFI-CHIPS.md). Built and loaded, no real chip yet.
+
 ## Open questions
 
 - Switching a network card off while the system runs (`DIF_PROPERTYCHANGE`) is refused. ReactOS's own `e1000` card

@@ -78,6 +78,8 @@ static BOOLEAN NTAPI MessageIsr(PKINTERRUPT Interrupt, PVOID Context)
 }
 #endif
 
+void host_net_early(void *host, void *kpi) { ((PADAPTER)host)->Kpi = kpi; }
+
 int host_irq_connect(void *host)
 {
     PADAPTER a = host;

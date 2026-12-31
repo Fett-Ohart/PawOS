@@ -379,6 +379,12 @@ static void give_back(struct page *p, unsigned int order)
 }
 void __free_pages(struct page *p, unsigned int order) { if (put_page_testzero(p)) give_back(p, order); }
 struct page *__alloc_pages_noprof(gfp_t gfp, unsigned int order, int nid, nodemask_t *m) { return pages_get(gfp, order); }
+unsigned long alloc_pages_bulk_noprof(gfp_t gfp, int nid, nodemask_t *m, int n, struct page **to) /* fills the empty places */
+{
+	int i;
+	for (i = 0; i < n; i++) if (!to[i] && !(to[i] = pages_get(gfp, 0))) break;
+	return i;
+}
 void free_frozen_pages(struct page *p, unsigned int order) { give_back(p, order); }
 void __folio_put(struct folio *f) { give_back(&f->page, folio_order(f)); }
 unsigned long get_free_pages_noprof(gfp_t gfp, unsigned int order)
@@ -660,6 +666,11 @@ dma_addr_t dma_map_page_attrs(struct device *d, struct page *p, size_t off, size
 	if (d->dma_mask && a + n - 1 > *d->dma_mask) { dev_err_once(d, "can't reach memory at %llx\n", a); return DMA_MAPPING_ERROR; }
 	return a;
 }
+dma_addr_t dma_map_phys(struct device *d, phys_addr_t at, size_t n, enum dma_data_direction dir, unsigned long attrs)
+{
+	return dma_map_page_attrs(d, phys_to_page(at), offset_in_page(at), n, dir, attrs);
+}
+void dma_unmap_phys(struct device *d, dma_addr_t a, size_t n, enum dma_data_direction dir, unsigned long attrs) { }
 void dma_unmap_page_attrs(struct device *d, dma_addr_t a, size_t n, enum dma_data_direction dir, unsigned long attrs) { }
 int dma_map_sgtable(struct device *d, struct sg_table *t, enum dma_data_direction dir, unsigned long attrs)
 {
