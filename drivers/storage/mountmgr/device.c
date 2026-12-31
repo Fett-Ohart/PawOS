@@ -1951,10 +1951,11 @@ MountMgrDeletePoints(IN PDEVICE_EXTENSION DeviceExtension,
         if (Link == 0 && !CreateNoDrive)
         {
             /* Then, delete everything */
-            UniqueId = AllocatePool(MountPoints->MountPoints[Link].UniqueIdLength);
+            UniqueId = AllocatePool(MountPoints->MountPoints[Link].UniqueIdLength + sizeof(MOUNTDEV_UNIQUE_ID));
             if (UniqueId)
             {
-                RtlCopyMemory(UniqueId,
+                UniqueId->UniqueIdLength = MountPoints->MountPoints[Link].UniqueIdLength;
+                RtlCopyMemory(UniqueId->UniqueId,
                               (PMOUNTDEV_UNIQUE_ID)((ULONG_PTR)MountPoints + MountPoints->MountPoints[Link].UniqueIdOffset),
                               MountPoints->MountPoints[Link].UniqueIdLength);
 
