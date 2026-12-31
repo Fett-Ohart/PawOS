@@ -398,7 +398,8 @@ PlayLogoffShutdownSound(
     _In_ PWLSESSION Session,
     _In_ BOOL bShutdown)
 {
-    if (!ImpersonateLoggedOnUser(Session->UserToken))
+    /* On a live CD nobody logged on: there is no token, play as ourselves */
+    if (Session->UserToken && !ImpersonateLoggedOnUser(Session->UserToken))
         return;
 
     /* NOTE: Logoff and shutdown sounds play synchronously */
@@ -417,7 +418,8 @@ PlayEventSound(
 {
     BOOL bRet;
 
-    if (!ImpersonateLoggedOnUser(Session->UserToken))
+    /* On a live CD nobody logged on: there is no token, play as ourselves */
+    if (Session->UserToken && !ImpersonateLoggedOnUser(Session->UserToken))
         return FALSE;
 
     bRet = PlaySoundRoutine(EventName, FALSE, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
@@ -1145,6 +1147,23 @@ UninitializeSAS(
     UnregisterClassW(WINLOGON_SAS_CLASS, hAppInstance);
 }
 
+/* A live CD runs its desktop from here without anyone logging on */
+static
+BOOL
+IsLiveCD(VOID)
+{
+    HKEY hKey;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SYSTEM\\CurrentControlSet\\Control\\MiniNT",
+                      0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+    {
+        return FALSE;
+    }
+    RegCloseKey(hKey);
+    return TRUE;
+}
+
 NTSTATUS
 HandleShutdown(
     IN OUT PWLSESSION Session,
@@ -1162,6 +1181,10 @@ HandleShutdown(
 
     // SwitchDesktop(Session->WinlogonDesktop);
     DisplayStatusMessage(Session, Session->WinlogonDesktop, uMsgId);
+
+    /* HandleLogoff() plays this otherwise */
+    if (IsLiveCD())
+        PlayLogoffShutdownSound(Session, TRUE);
 
     /* Invoke Shutdown notifications and notify GINA */
     CallNotificationDlls(Session, ShutdownHandler);

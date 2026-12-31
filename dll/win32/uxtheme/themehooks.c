@@ -509,12 +509,19 @@ ThemeDlgPostWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_
             HDC hdc = (HDC)wParam;
             HBRUSH* phbrush = (HBRUSH*)ret;
             HTHEME hTheme;
+            WCHAR controlClass[32];
 
             /* An app that didn't pick a text color gets the theme's one */
             if (IsAppThemed() && GetTextColor(hdc) == RGB(0, 0, 0))
                 SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
 
             if(!IsAppThemed() || !(GetThemeAppProperties() & STAP_ALLOW_NONCLIENT))
+                break;
+
+            /* A disabled edit box or drop-down list keeps its plain color.
+             * The texture comes out white in them. */
+            GetClassNameW(hwndTarget, controlClass, ARRAYSIZE(controlClass));
+            if (lstrcmpiW(controlClass, WC_EDITW) == 0 || lstrcmpiW(controlClass, WC_COMBOBOXW) == 0)
                 break;
 
             if (!IsThemeDialogTextureEnabled (hWnd))
@@ -531,9 +538,6 @@ ThemeDlgPostWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_
 
 #if 1
             {
-                WCHAR controlClass[32];
-                GetClassNameW (hwndTarget, controlClass, sizeof(controlClass) / sizeof(controlClass[0]));
-
                 /* This is a hack for the static class. Windows have a v6 static class just for this. */
                 if (lstrcmpiW (controlClass, WC_STATICW) == 0)
                     HackFillStaticBg(hwndTarget, hdc, phbrush);
