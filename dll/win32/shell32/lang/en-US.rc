@@ -1083,4 +1083,5 @@ END
 STRINGTABLE
 BEGIN
     IDS_PAWSMALLER "&Make smaller copies..."
+    IDS_PAWTAB "Open in new &tab"
 END

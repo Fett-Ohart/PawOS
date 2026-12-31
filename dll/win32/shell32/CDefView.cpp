@@ -3165,6 +3165,21 @@ HRESULT WINAPI CDefView::TranslateAccelerator(LPMSG lpmsg)
     if (m_isEditing)
         return S_FALSE;
 
+    /* The middle button opens a folder in a tab behind this one */
+    if (lpmsg->message == WM_MBUTTONUP && m_ListView && lpmsg->hwnd == m_ListView.m_hWnd && m_pShellBrowser)
+    {
+        LVHITTESTINFO hit = { { GET_X_LPARAM(lpmsg->lParam), GET_Y_LPARAM(lpmsg->lParam) } };
+        INT iItem = m_ListView.HitTest(&hit);
+        PCUITEMID_CHILD pidl = iItem >= 0 && (hit.flags & LVHT_ONITEM) ? _PidlByItem(iItem) : NULL;
+        SFGAOF folders = SFGAO_FOLDER | SFGAO_STREAM;
+        if (pidl && m_pSFParent && SUCCEEDED(m_pSFParent->GetAttributesOf(1, &pidl, &folders)) &&
+            (folders & (SFGAO_FOLDER | SFGAO_STREAM)) == SFGAO_FOLDER &&
+            PawTab_Open(m_pShellBrowser, m_pidlParent, 1, &pidl))
+        {
+            return S_OK;
+        }
+    }
+
     if (lpmsg->message == WM_KEYDOWN && m_ListView && lpmsg->hwnd == m_ListView.m_hWnd)
     {
         INT iItem = m_ListView.GetNextItem(-1, LVNI_SELECTED | LVNI_FOCUSED);

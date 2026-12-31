@@ -207,8 +207,7 @@ static void Blur(DWORD *bits, INT cx, INT cy, INT r)
     delete[] line;
 }
 
-/* Copies the screen behind the window and makes the empty glass panel from it */
-BOOL CCanvas::Glass(INT x, INT y, INT width, INT height, INT margin)
+BOOL CCanvas::Make(INT width, INT height)
 {
     Free();
     cx = width;
@@ -225,10 +224,32 @@ BOOL CCanvas::Glass(INT x, INT y, INT width, INT height, INT margin)
             DeleteObject(m_hbm);
         hdc = NULL;
         m_Bits = NULL;
+        m_hbm = NULL;
         ReleaseDC(NULL, screen);
         return FALSE;
     }
     m_hbmOld = (HBITMAP)SelectObject(hdc, m_hbm);
+    ReleaseDC(NULL, screen);
+    return TRUE;
+}
+
+BOOL CCanvas::Plain(INT width, INT height, COLORREF back)
+{
+    if (!Make(width, height))
+        return FALSE;
+    m_Back = new DWORD[cx * cy];
+    for (INT i = 0; i < cx * cy; i++)
+        m_Back[i] = 0xFF000000 | (GetRValue(back) << 16) | (GetGValue(back) << 8) | GetBValue(back);
+    Clear();
+    return TRUE;
+}
+
+/* Copies the screen behind the window and makes the empty glass panel from it */
+BOOL CCanvas::Glass(INT x, INT y, INT width, INT height, INT margin)
+{
+    if (!Make(width, height))
+        return FALSE;
+    HDC screen = GetDC(NULL);
     BitBlt(hdc, 0, 0, cx, cy, screen, x, y, SRCCOPY);
     ReleaseDC(NULL, screen);
     GdiFlush();

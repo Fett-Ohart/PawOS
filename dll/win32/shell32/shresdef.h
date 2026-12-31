@@ -432,6 +432,7 @@
 #define IDS_PICK_ICON_FILTER 0x4125
 
 #define IDS_PAWSMALLER 0x4180
+#define IDS_PAWTAB 0x4181
 
 /* Properties dialog */
 #define IDD_FILE_PROPERTIES        8
@@ -869,6 +870,7 @@
 #define FCIDM_SHVIEW_RENAME          0x7012
 #define FCIDM_SHVIEW_PROPERTIES      0x7013
 #define FCIDM_SHVIEW_PAWSMALLER      0x7014  /* PawOS: smaller copies of pictures */
+#define FCIDM_SHVIEW_PAWTAB          0x7015  /* PawOS: folders in new tabs */
 #define FCIDM_SHVIEW_CUT             0x7018
 #define FCIDM_SHVIEW_COPY            0x7019
 #define FCIDM_SHVIEW_INSERT          0x701A
@@ -912,6 +914,7 @@
 #define IDM_DELETE (FCIDM_SHVIEW_DELETE - 0x7000)
 #define IDM_RENAME (FCIDM_SHVIEW_RENAME - 0x7000)
 #define IDM_PAWSMALLER (FCIDM_SHVIEW_PAWSMALLER - 0x7000)
+#define IDM_PAWTAB (FCIDM_SHVIEW_PAWTAB - 0x7000)
 #define IDM_COPYTO (FCIDM_SHVIEW_COPYTO - 0x7000)
 #define IDM_MOVETO (FCIDM_SHVIEW_MOVETO - 0x7000)
 #define MENU_SHV_FILEPROPERTIES 211

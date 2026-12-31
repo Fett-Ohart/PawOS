@@ -7,6 +7,7 @@
 
 #include "precomp.h"
 #include <reactos/pawkit.h>
+#include <reactos/pawtabcmd.h>
 #include "PawPeek.h"
 
 #define TYPING_MS 500   /* the list forgets the letters after about as long */
@@ -212,4 +213,45 @@ BOOL PawKit_MakeSmaller(LPCITEMIDLIST pidlFolder, UINT cidl, PCUITEMID_CHILD_ARR
     }
     CloseHandle(hWrite);
     return done;
+}
+
+/***** folder tabs, which live in browseui *****/
+
+static IOleCommandTarget *GetTabs(IUnknown *site)
+{
+    CComPtr<IShellBrowser> browser;
+    IOleCommandTarget *target = NULL;
+    OLECMD command = { PAWTAB_OPEN, 0 };
+    if (!site || FAILED(IUnknown_QueryService(site, SID_IShellBrowser, IID_PPV_ARG(IShellBrowser, &browser))) ||
+        FAILED(browser->QueryInterface(IID_PPV_ARG(IOleCommandTarget, &target))))
+    {
+        return NULL;
+    }
+    if (SUCCEEDED(target->QueryStatus(&CGID_PawTabs, 1, &command, NULL)) && (command.cmdf & OLECMDF_ENABLED))
+        return target;
+    target->Release();
+    return NULL;
+}
+
+BOOL PawTab_Can(IUnknown *site)
+{
+    CComPtr<IOleCommandTarget> tabs;
+    tabs.Attach(GetTabs(site));
+    return tabs != NULL;
+}
+
+BOOL PawTab_Open(IUnknown *site, LPCITEMIDLIST pidlFolder, UINT cidl, PCUITEMID_CHILD_ARRAY apidl)
+{
+    CComPtr<IOleCommandTarget> tabs;
+    tabs.Attach(GetTabs(site));
+    for (UINT i = 0; tabs && i < cidl; i++)
+    {
+        CComHeapPtr<ITEMIDLIST> pidl(ILCombine(pidlFolder, apidl[i]));
+        VARIANT var;
+        V_VT(&var) = VT_BYREF;
+        V_BYREF(&var) = (LPITEMIDLIST)pidl;
+        if (!pidl || FAILED(tabs->Exec(&CGID_PawTabs, PAWTAB_OPEN, OLECMDEXECOPT_DODEFAULT, &var, NULL)))
+            return FALSE;
+    }
+    return tabs != NULL;
 }
