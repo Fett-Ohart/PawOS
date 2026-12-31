@@ -1809,6 +1809,45 @@ AhciProcessIO (
     return;
 }// -- AhciProcessIO();
 
+/** Text in the IDENTIFY data has its letters swapped in pairs: "aSsmnu g" */
+static
+VOID
+AhciCopyIdentifyString (
+    __out PUCHAR Destination,
+    __in const UCHAR* Source,
+    __in ULONG Length
+    )
+{
+    ULONG Index;
+
+    for (Index = 0; Index < Length; Index++)
+    {
+        Destination[Index] = Source[Index ^ 1];
+    }
+    Destination[Length] = '\0';
+}
+
+/** Copies up to the end of the text and fills the rest with blanks */
+static
+VOID
+AhciFillInquiryString (
+    __out PUCHAR Destination,
+    __in const UCHAR* Source,
+    __in ULONG Length
+    )
+{
+    ULONG Index;
+
+    for (Index = 0; Index < Length && Source[Index] != '\0'; Index++)
+    {
+        Destination[Index] = Source[Index];
+    }
+    for (; Index < Length; Index++)
+    {
+        Destination[Index] = ' ';
+    }
+}
+
 /**
  * @name AtapiInquiryCompletion
  * @implemented
@@ -1878,6 +1917,8 @@ InquiryCompletion (
     PAHCI_SRB_EXTENSION SrbExtension;
     PAHCI_ADAPTER_EXTENSION AdapterExtension;
     PIDENTIFY_DEVICE_DATA IdentifyDeviceData;
+    PUCHAR Model;
+    ULONG Index;
 
     AhciDebugPrint("InquiryCompletion()\n");
 
@@ -1955,14 +1996,10 @@ InquiryCompletion (
 
         PortExtension->DeviceParams.BytesPerPhysicalSector = DEVICE_ATA_BLOCK_SIZE;
 
-        // last byte should be NULL
-        StorPortCopyMemory(PortExtension->DeviceParams.VendorId, IdentifyDeviceData->ModelNumber, sizeof(PortExtension->DeviceParams.VendorId) - 1);
-        StorPortCopyMemory(PortExtension->DeviceParams.RevisionID, IdentifyDeviceData->FirmwareRevision, sizeof(PortExtension->DeviceParams.RevisionID) - 1);
-        StorPortCopyMemory(PortExtension->DeviceParams.SerialNumber, IdentifyDeviceData->SerialNumber, sizeof(PortExtension->DeviceParams.SerialNumber) - 1);
-
-        PortExtension->DeviceParams.VendorId[sizeof(PortExtension->DeviceParams.VendorId) - 1] = '\0';
-        PortExtension->DeviceParams.RevisionID[sizeof(PortExtension->DeviceParams.RevisionID) - 1] = '\0';
-        PortExtension->DeviceParams.SerialNumber[sizeof(PortExtension->DeviceParams.SerialNumber) - 1] = '\0';
+        // the text ends with NULL
+        AhciCopyIdentifyString(PortExtension->DeviceParams.VendorId, IdentifyDeviceData->ModelNumber, sizeof(PortExtension->DeviceParams.VendorId) - 1);
+        AhciCopyIdentifyString(PortExtension->DeviceParams.RevisionID, IdentifyDeviceData->FirmwareRevision, sizeof(PortExtension->DeviceParams.RevisionID) - 1);
+        AhciCopyIdentifyString(PortExtension->DeviceParams.SerialNumber, IdentifyDeviceData->SerialNumber, sizeof(PortExtension->DeviceParams.SerialNumber) - 1);
 
         // LBA48 support and addressable sector count.
         PortExtension->DeviceParams.Lba48BitMode =
@@ -2019,13 +2056,27 @@ InquiryCompletion (
     InquiryData->RemovableMedia = PortExtension->DeviceParams.RemovableDevice;
 
     // Fill VendorID, Product Revision Level and other string fields
-    StorPortCopyMemory(InquiryData->VendorId, PortExtension->DeviceParams.VendorId, sizeof(InquiryData->VendorId) - 1);
-    StorPortCopyMemory(InquiryData->ProductId, PortExtension->DeviceParams.RevisionID, sizeof(PortExtension->DeviceParams.RevisionID));
-    StorPortCopyMemory(InquiryData->ProductRevisionLevel, PortExtension->DeviceParams.SerialNumber, sizeof(InquiryData->ProductRevisionLevel) - 1);
+    // The drive gives its name in one piece. "Samsung SSD 860": the first word is the maker,
+    // if it is short enough. The fields are filled up with blanks and don't end with NULL
+    Model = PortExtension->DeviceParams.VendorId;
+    for (Index = 0; Index <= sizeof(InquiryData->VendorId); Index++)
+    {
+        if (Model[Index] == ' ' || Model[Index] == '\0')
+            break;
+    }
 
-    InquiryData->VendorId[sizeof(InquiryData->VendorId) - 1] = '\0';
-    InquiryData->ProductId[sizeof(InquiryData->ProductId) - 1] = '\0';
-    InquiryData->ProductRevisionLevel[sizeof(InquiryData->ProductRevisionLevel) - 1] = '\0';
+    if (Index == 0 || Index > sizeof(InquiryData->VendorId) || Model[Index] == '\0')
+    {
+        AhciFillInquiryString(InquiryData->VendorId, (PUCHAR)"ATA", sizeof(InquiryData->VendorId));
+        AhciFillInquiryString(InquiryData->ProductId, Model, sizeof(InquiryData->ProductId));
+    }
+    else
+    {
+        AhciFillInquiryString(InquiryData->VendorId, Model, Index);
+        AhciFillInquiryString(&InquiryData->VendorId[Index], (PUCHAR)"", sizeof(InquiryData->VendorId) - Index);
+        AhciFillInquiryString(InquiryData->ProductId, &Model[Index + 1], sizeof(InquiryData->ProductId));
+    }
+    AhciFillInquiryString(InquiryData->ProductRevisionLevel, PortExtension->DeviceParams.RevisionID, sizeof(InquiryData->ProductRevisionLevel));
 
     // send queue depth
     status = StorPortSetDeviceQueueDepth(PortExtension->AdapterExtension,
@@ -2592,7 +2643,7 @@ DeviceInquiryRequest (
         NT_ASSERT(SrbExtension != NULL);
 
         SrbExtension->AtaFunction = ATA_FUNCTION_ATA_IDENTIFY;
-        SrbExtension->Flags |= ATA_FLAGS_DATA_IN;
+        SrbExtension->Flags = ATA_FLAGS_DATA_IN;
         SrbExtension->CompletionRoutine = InquiryCompletion;
         SrbExtension->CommandReg = IDE_COMMAND_NOT_VALID;
 
