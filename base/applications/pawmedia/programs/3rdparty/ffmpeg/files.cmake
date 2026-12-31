@@ -37,6 +37,7 @@ set(FFMPEG_SOURCE
     libavcodec/apedec.c
     libavcodec/atsc_a53.c
     libavcodec/av1_parse.c
+    libavcodec/av1_parser.c
     libavcodec/avcodec.c
     libavcodec/avdct.c
     libavcodec/bitstream.c
@@ -55,6 +56,7 @@ set(FFMPEG_SOURCE
     libavcodec/cbrt_data.c
     libavcodec/cbrt_tablegen_common.c
     libavcodec/cbs.c
+    libavcodec/cbs_av1.c
     libavcodec/cbs_bsf.c
     libavcodec/cbs_vp9.c
     libavcodec/celp_filters.c
@@ -124,6 +126,7 @@ set(FFMPEG_SOURCE
     libavcodec/kbdwin.c
     libavcodec/latm_parser.c
     libavcodec/lcevctab.c
+    libavcodec/libdav1d.c
     libavcodec/lossless_audiodsp.c
     libavcodec/lsp.c
     libavcodec/mathtables.c
