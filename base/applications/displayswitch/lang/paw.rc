@@ -1,0 +1,17 @@
+/* PawOS, the box for Win+P: English, for every language until somebody translates it */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_TITLE       "Screens"
+    IDS_ONLYONE     "Only one screen is connected."
+    IDS_FAILED      "That didn't work. The screens stay as they were."
+    110             "PC screen only"
+    111             "The other screen goes dark."
+    112             "Duplicate"
+    113             "Both show the same picture."
+    114             "Extend"
+    115             "One big desktop over both."
+    116             "Second screen only"
+    117             "This PC's own screen goes dark."
+END

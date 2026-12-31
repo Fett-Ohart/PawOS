@@ -45,6 +45,7 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IN HWND hWndOwner, ICont
 #define IDHK_DESKTOP 0x1fe
 #define IDHK_PAGER 0x1ff
 #define IDHK_EMOJI 0x200
+#define IDHK_SCREENS 0x204
 
 #define IDHK_ACTIVATE_TASK 0x209
 
@@ -850,6 +851,10 @@ public:
             break;
         case IDHK_SYS_PROPERTIES:
             ShellExecuteW(m_hWnd, NULL, L"sysdm.cpl", NULL, NULL, SW_NORMAL);
+            break;
+        case IDHK_SCREENS:
+            /* This screen, both the same, one big desktop, or the other screen */
+            ShellExecuteW(m_hWnd, NULL, L"displayswitch.exe", NULL, NULL, SW_NORMAL);
             break;
         case IDHK_NEXT_TASK:
             break;
@@ -2528,6 +2533,7 @@ ChangePos:
             MAKELONG(IDHK_SYS_PROPERTIES, MAKEWORD(VK_PAUSE, MOD_WIN)),
             MAKELONG(IDHK_DESKTOP,        MAKEWORD('D', MOD_WIN)),
             MAKELONG(IDHK_PAGER,          MAKEWORD('B', MOD_WIN)),
+            MAKELONG(IDHK_SCREENS,        MAKEWORD('P', MOD_WIN)),
             MAKELONG(IDHK_EMOJI,          MAKEWORD(VK_OEM_PERIOD, MOD_WIN)),
             MAKELONG(IDHK_EMOJI,          MAKEWORD(VK_OEM_1, MOD_WIN)),
 

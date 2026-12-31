@@ -14,4 +14,11 @@ BEGIN
     IDS_LIVE_BROKEN     "PawOS couldn't read this video. It may be damaged or not a video at all."
     IDS_LIVE_NO_DECODER "PawOS can't play this kind of video, so it can't be your wallpaper. An MP4 or WebM video usually works."
     IDS_LIVE_NEEDS_H264 "This kind of video (H.264) needs a free decoder that PawOS doesn't have yet.\n\nOpen the video once in PawOS Player and let it get the decoder. After that you can choose the video here."
+
+    /* Several monitors */
+    IDS_MULTIMON_DEVICE     "%d. %s"
+    IDS_MULTIMON_PRIMARY    "&Use this device as the primary monitor"
+    IDS_MULTIMON_EXTEND     "&Extend my desktop onto this monitor"
+    IDS_MULTIMON_SAME       "Show the sa&me picture as on the primary monitor"
+    IDS_MULTIMON_IDENTIFY   "&Identify"
 END

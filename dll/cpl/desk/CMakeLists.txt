@@ -18,6 +18,7 @@ list(APPEND SOURCE
     effappdlg.c
     settings.c
     monslctl.c
+    multimon.c
     general.c
     draw.c
     theme.c
