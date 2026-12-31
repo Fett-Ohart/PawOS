@@ -8,12 +8,12 @@
 #include "pawcard.h"
 
 const METRIC Metrics[M_COUNT] = {
-    {"GPU temperature", "\xC2\xB0""C", "%.0f", PINK}, {"Memory temperature", "\xC2\xB0""C", "%.0f", VIOLET},
-    {"GPU load", "%", "%.0f", TEAL},                  {"Power draw", "W", "%.0f", AMBER},
-    {"GPU clock", "MHz", "%.0f", TEAL},               {"Memory clock", "MHz", "%.0f", VIOLET},
-    {"Fan speed", "RPM", "%.0f", TEAL},               {"Graphics memory", "GB", "%.1f", VIOLET},
-    {"GPU voltage", "mV", "%.0f", AMBER},             {"Processor load", "%", "%.0f", TEAL},
-    {"PC memory", "GB", "%.1f", VIOLET}};
+    {"GPU temperature", "\xC2\xB0""C", "%.0f", &Skin.heading}, {"Memory temperature", "\xC2\xB0""C", "%.0f", &Skin.info},
+    {"GPU load", "%", "%.0f", &Skin.accent},                  {"Power draw", "W", "%.0f", &Skin.warn},
+    {"GPU clock", "MHz", "%.0f", &Skin.accent},               {"Memory clock", "MHz", "%.0f", &Skin.info},
+    {"Fan speed", "RPM", "%.0f", &Skin.accent},               {"Graphics memory", "GB", "%.1f", &Skin.info},
+    {"GPU voltage", "mV", "%.0f", &Skin.warn},             {"Processor load", "%", "%.0f", &Skin.accent},
+    {"PC memory", "GB", "%.1f", &Skin.info}};
 
 CARD Cards[MAX_CARDS];
 int CardCount, CardNow = -1;

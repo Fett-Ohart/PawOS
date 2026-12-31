@@ -16,7 +16,7 @@ HWND Window;
 char Said[200];
 double SaidUntil;
 
-static CANVAS Canvas, Backdrop, Strip;
+static CANVAS Canvas, Strip;
 static HWND Overlay;
 static float Scroll, PageHeight, Scale = 1;
 static BOOL Leaving, Tracking;
@@ -49,16 +49,16 @@ static float bar(float w, float h)
     {
         if (SaidUntil < seconds())
             return 0;
-        draw_box(&Canvas, SIDE + 12, h - 50, w - SIDE - 24, 38, 11, 0xf0241352, 0xf0241352);
-        draw_edge(&Canvas, SIDE + 12, h - 50, w - SIDE - 24, 38, 11, 1.4f, 0x8cd6c4ff);
-        draw_text(&Canvas, x + 2, h - 41, 14, WHITE, LEFT, w - SIDE - 56, Said);
+        draw_box(&Canvas, SIDE + 12, h - 50, w - SIDE - 24, 38, 11, Skin.face, Skin.face);
+        draw_edge(&Canvas, SIDE + 12, h - 50, w - SIDE - 24, 38, 11, 1.4f, Skin.line);
+        draw_text(&Canvas, x + 2, h - 41, 14, Skin.text, LEFT, w - SIDE - 56, Said);
         return 50;
     }
-    draw_box(&Canvas, SIDE + 12, y - 4, w - SIDE - 24, 54, 13, 0xf0382064, 0xf0382064);
-    draw_edge(&Canvas, SIDE + 12, y - 4, w - SIDE - 24, 54, 13, 1.5f, AMBER);
+    draw_box(&Canvas, SIDE + 12, y - 4, w - SIDE - 24, 54, 13, Skin.face, Skin.face);
+    draw_edge(&Canvas, SIDE + 12, y - 4, w - SIDE - 24, 54, 13, 1.5f, Skin.warn);
     left = (ModeBack ? ModeBack : c->engine.pending_end) - seconds();
     lstrcpynA(text, f(ModeBack ? "Can you read this? Goes back in %d s." : "The old settings come back in %d s.", max(0, (int)left + 1)), sizeof(text));
-    draw_text(&Canvas, x + 4, y + 13, 14 | BOLD, WHITE, LEFT, 0, text);
+    draw_text(&Canvas, x + 4, y + 13, 14 | BOLD, Skin.text, LEFT, 0, text);
     x = w - 24;
     if (ui_button(x - 100, y + 5, 90, "Go back", PLAIN))
     {
@@ -77,7 +77,7 @@ static float bar(float w, float h)
     if (!ModeBack && w > 900)
     {
         ui_switch(x - 262, y + 11, &at_start);
-        draw_text(&Canvas, x - 272, y + 13, 14, WHITE, RIGHT, 0, "at every start");
+        draw_text(&Canvas, x - 272, y + 13, 14, Skin.text, RIGHT, 0, "at every start");
     }
     return 66;
 }
@@ -90,16 +90,16 @@ static void draw(void)
     int i, page = Page;
     CARD *c = THE_CARD;
 
-    CopyMemory(Canvas.px, Backdrop.px, (size_t)Canvas.w * Canvas.h * 4);
     Ui.c = &Canvas;
     Ui.count = Ui.hot = 0;
     Ui.enabled = TRUE;
     Ui.typing = FALSE;
     Ui.focus_h = 0;
     canvas_unclip(&Canvas);
+    draw_box(&Canvas, -1, -1, w + 2, h + 2, 0, Skin.face, Skin.face);
 
     draw_pic(&Canvas, PIC_ORB, 18, 16, 38, 1);
-    draw_text(&Canvas, 66, 20, 22 | BOLD, WHITE, LEFT, 0, "Overpaw");
+    draw_text(&Canvas, 66, 20, 22 | BOLD, Skin.text, LEFT, 0, "Overpaw");
     step = (h - 78 - 46) / PAGE_COUNT;
     step = step > 48 ? 48 : step < 34 ? 34 : step;
     for (i = 0; i < PAGE_COUNT; i++)
@@ -109,8 +109,8 @@ static void draw(void)
             Scroll = 0;
         }
     if (h > 74 + PAGE_COUNT * step + 40)
-        draw_text(&Canvas, 24, h - 32, 13, c && c->pretend ? AMBER : SOFT, LEFT, SIDE - 30, c ? c->pretend ? "Pretend card" : c->name : "No card driver yet");
-    draw_line(&Canvas, SIDE, 16, SIDE, h - 16, 1, LINE);
+        draw_text(&Canvas, 24, h - 32, 13, c && c->pretend ? Skin.warn : Skin.dim, LEFT, SIDE - 30, c ? c->pretend ? "Pretend card" : c->name : "No card driver yet");
+    draw_line(&Canvas, SIDE, 16, SIDE, h - 16, 1, Skin.line);
 
     /* The bar comes first, so its buttons keep their numbers on every page. */
     foot = bar(w, h);
@@ -121,7 +121,7 @@ static void draw(void)
     Ui.left = SIDE + 28;
     Ui.width = min(w - SIDE - 56, 900);
     Ui.y = Ui.top = HEAD - Scroll;
-    draw_text(&Canvas, Ui.left, 22 - Scroll, 24 | BOLD, WHITE, LEFT, 0, PageNames[page]);
+    draw_text(&Canvas, Ui.left, 22 - Scroll, 24 | BOLD, Skin.text, LEFT, 0, PageNames[page]);
     page_draw(page);
     if (page != Page)
         return;
@@ -132,7 +132,7 @@ static void draw(void)
     if (y > 0)
     {
         float room = h - foot - 16, size = max(30, room * (h - foot) / PageHeight);
-        draw_box(&Canvas, w - 10, 8 + (room - size) * Scroll / y, 4, size, 2, 0x70d6c4ff, 0x70d6c4ff);
+        draw_box(&Canvas, w - 10, 8 + (room - size) * Scroll / y, 4, size, 2, TINT(Skin.text, 112), TINT(Skin.text, 112));
     }
     canvas_unclip(&Canvas);
 }
@@ -149,9 +149,8 @@ static void frame(BOOL input)
         return;
     if (Canvas.w != w || Canvas.h != h || Canvas.s != Scale)
     {
-        if (!canvas_size(&Canvas, w, h, Scale) || !canvas_size(&Backdrop, w, h, Scale))
+        if (!canvas_size(&Canvas, w, h, Scale))
             return;
-        draw_backdrop(&Backdrop);
     }
     draw();
     if (input)
@@ -435,6 +434,13 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
             }
             return 0;
+        case WM_THEMECHANGED:
+        case WM_SYSCOLORCHANGE:
+        case WM_SETTINGCHANGE:
+            Scale = skin_load(hwnd);
+            strip_tick();
+            frame(FALSE);
+            return 0;
         case WM_DISPLAYCHANGE:
             modes_load();
             frame(FALSE);
@@ -475,7 +481,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
     const WCHAR *arg;
     WNDCLASSEXW wc;
     RECT area, r;
-    HDC screen;
     HWND other;
     MSG msg;
     int w, h;
@@ -488,9 +493,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
         return 0;
     }
     CoInitialize(NULL);
-    screen = GetDC(NULL);
-    Scale = GetDeviceCaps(screen, LOGPIXELSX) / 96.0f;
-    ReleaseDC(NULL, screen);
+    Scale = skin_load(NULL);
     if (!draw_start(inst))
         return 1;
     settings_load();

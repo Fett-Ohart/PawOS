@@ -89,7 +89,8 @@ until then.
 | `pretend.c` | Three pretend cards: a Radeon with everything, a GeForce with a few sensors, a GeForce with none |
 | `cards.c` | The cards in this PC, their history, the test |
 | `games.c`, `system.c` | Settings and games; screen modes, screenshots, processor, log |
-| `draw.c`, `ui.c` | Shapes, text and controls, drawn by the processor in the Moon Glass look |
+| `draw.c`, `ui.c` | Shapes, text and controls, drawn by the processor |
+| `skin.c` | Every color, taken from the look that PawOS wears (`media/pawos/STYLE.md`). Use `Skin`, never a color of your own |
 | `pages.c`, `main.c` | The pages; the window |
 | `res/make_res.py` | Makes the pictures (from `media/pawos/icons`) and the fonts (Nunito, OFL) |
 

@@ -56,7 +56,7 @@ typedef struct CARD
 typedef struct METRIC
 {
     const char *name, *unit, *digits;
-    COLOR col;
+    const COLOR *col;
 } METRIC;
 extern const METRIC Metrics[M_COUNT];
 
@@ -172,14 +172,20 @@ typedef struct UI
 } UI;
 extern UI Ui;
 
-#define WHITE  0xffffffff
-#define SOFT   0xffd9cef6
-#define TEAL   0xff5ff3e0
-#define PINK   0xffff9fce
-#define AMBER  0xffffc66b
-#define VIOLET 0xffc7a6ff
-#define NIGHT  0xff07222e
-#define LINE   0x40d6c4ff
+/* Every color of the window. They come from the look that PawOS wears (media/pawos/STYLE.md). */
+typedef struct SKIN
+{
+    COLOR face, page;     /* the window; graphs and fields */
+    COLOR text, dim, off; /* words, second lines, what can't be used */
+    COLOR line, heading;
+    COLOR accent, on_accent;
+    COLOR pick, on_pick;  /* the page on show */
+    COLOR warn, bad, info;
+} SKIN;
+extern SKIN Skin;
+/* The same color, but the window shows through: 0 to 255. */
+#define TINT(col, alpha) (((col) & 0xffffff) | (COLOR)(alpha) << 24)
+float skin_load(HWND hwnd); /* returns pixels in a point */
 
 enum { PLAIN, MAIN, ON };
 const char *f(const char *format, ...); /* a few short-lived texts */
