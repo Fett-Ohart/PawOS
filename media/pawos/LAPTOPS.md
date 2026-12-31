@@ -9,6 +9,7 @@ Nothing here has run on a real laptop yet (2026-12-31).
 | Older PS/2 touchpad and built-in keyboard | Work as a plain mouse and keyboard | `drivers/input/i8042prt` |
 | Battery level, charger | Works in the pretend laptop | `drivers/acpi/cmbatt`, `drivers/battery`, `ntoskrnl/po/power.c` |
 | Phone internet over the USB cable | See `drivers/usb/usbrndis` | RNDIS (most Android phones), CDC-ECM, CDC-NCM (newer phones) |
+| Wi-Fi | The window (`pawwifi`), the sign beside the clock, wrong password, open networks, remembering, joining by itself: work with the graft's pretend radio. The Realtek driver has never met a real chip | `base/applications/network/pawwifi`, radio drivers: `drivers/graft` on its own branch |
 | Closing the lid | Nothing happens, on purpose: there is no sleep yet | |
 | Sleep, screen brightness, function keys | Missing | |
 
@@ -23,6 +24,16 @@ Nothing here has run on a real laptop yet (2026-12-31).
   finger is down and seldom when idle.
 - The finger logic has a test that runs on any Linux PC:
   in `drivers/i2c/i2chid/tests`: `gcc -DPAD_TEST -I.. -fsanitize=address,undefined touchtest.c ../touchpad.c && ./a.out`
+
+## Wi-Fi
+
+- A grafted Linux radio driver looks like a plain network card to PawOS, and adds a door for programs, `\\.\PawWifi0`.
+  `sdk/include/reactos/pawwifi.h` describes it: state, look around, list, join, leave, forget.
+- The driver keeps the known networks and joins them by itself, so it works before anybody has signed in. They are in
+  `HKLM\SYSTEM\CurrentControlSet\Control\PawWifi`, which only SYSTEM and Administrators may open. The passwords are
+  not encrypted there.
+- `pawwifi.exe` is the window. The sign beside the clock opens it when the door is there, else the older `wlanui.exe`.
+- Missing: WPA3-only networks, company networks with a user name, several radios at once, wlansvc for programs.
 
 ## Firmware that names missing parts
 

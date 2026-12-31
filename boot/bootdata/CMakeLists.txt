@@ -206,6 +206,9 @@ if(PAWOS_MEDIA)
         "shell:system\\pawread.exe" ICON_INDEX 0
         DESTINATION "${dir_startmenu_programs}")
 endif()
+add_livecd_shortcut("Test this PC"
+    "shell:system\\pawtest.exe" ICON_INDEX 0
+    DESTINATION "${dir_allusers_desktop}" "${dir_startmenu_programs}")
 add_livecd_shortcut("Command Prompt"
     "shell:system\\cmd.exe" ICON_INDEX 0
     WORKDIR "${envvar_homedrive}${envvar_homepath}"
