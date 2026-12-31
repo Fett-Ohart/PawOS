@@ -477,6 +477,12 @@ void *vmap(struct page **pages, unsigned int n, unsigned long flags, pgprot_t pr
 	kfree(pfns);
 	return window_add(va, (size_t)n * PAGE_SIZE, cookie, false);
 }
+void *vmap_pfn(unsigned long *pfns, unsigned int n, pgprot_t prot) /* the same for memory in a card */
+{
+	unsigned long c = pgprot_val(prot) & _PAGE_CACHE_MASK;
+	void *cookie = NULL, *va = host_map_pages((const h_u64 *)pfns, n, !c ? HOST_CACHED : c == _PAGE_PWT ? HOST_WRITECOMBINE : HOST_UNCACHED, &cookie);
+	return window_add(va, (size_t)n * PAGE_SIZE, cookie, false);
+}
 void vunmap(const void *va) { if (va) window_drop((void *)va); }
 
 /*

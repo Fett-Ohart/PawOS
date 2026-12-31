@@ -18,6 +18,8 @@ a card. See [amd-count.md](amd-count.md).
 
 Fourth, in the same waiting room: `lxnouveau.sys`, Linux's open driver for NVIDIA cards. See [nvidia-count.md](nvidia-count.md).
 
+Fifth and sixth: `lxxe.sys` and `lxi915.sys`, Linux's two drivers for Intel graphics, new and older. See [intel-count.md](intel-count.md).
+
 ## What is where
 
 | Folder | What it is | Whose |
@@ -33,8 +35,9 @@ Fourth, in the same waiting room: `lxnouveau.sys`, Linux's open driver for NVIDI
 | `e100/` | Name, card list (`.inf`) and build recipe of the first driver | ours |
 | `kernel/` | The newer, bigger translator: Linux's **real** headers, and our code only where Linux touches the processor, threads, memory or devices | ours |
 | `kernel/include/` | Our stand-ins for the few headers that must be different here, and Linux's build settings (`graft/config.h`) | ours |
+| `kernel/families/` | Settings, files and translator parts that only one kind of driver needs, such as `net` | ours |
 | `kernel/generated/` | Headers Linux's own build makes with those settings | made by Linux's build |
-| `kernel/files.txt`, `files-amd.txt`, `files-nvidia.txt` | Which Linux files every graphics driver brings along, and what AMD's or NVIDIA's needs on top | ours |
+| `kernel/files.txt`, `files-amd.txt`, `files-nvidia.txt`, `files-xe.txt`, `files-i915.txt` | Which Linux files every graphics driver brings along, and what each big one needs on top | ours |
 | `kernel/settings.txt` | How we set Linux's own setup program | ours |
 | `tools/new-linux.py` | Moves the graft to another Linux version, and builds AMD's driver | ours |
 | `plain/plain_glue.c` | The plainest frame for a Linux driver, for trying one out: start and stop it like a service | ours |
@@ -45,7 +48,7 @@ Fourth, in the same waiting room: `lxnouveau.sys`, Linux's open driver for NVIDI
 | `virtio/` | Name and build recipe of Linux's driver for QEMU's pretend 3D card, our rehearsal for a real one | ours |
 | `edu/` | Our test driver for QEMU's practice card (`-device edu`), and `freeze.c`, which freezes the PC on purpose | ours |
 | `watch/` | The restart timer: Linux's drivers for the countdown chip on a mainboard, started and stopped by hand | recipe and `watch.c` ours |
-| `amdgpu/`, `nouveau/` | Build recipes for AMD's driver and for the open NVIDIA driver. Their files aren't here | ours |
+| `amdgpu/`, `nouveau/`, `xe/`, `i915/` | Build recipes for AMD's driver, the open NVIDIA driver and Intel's two. Their files aren't here | ours |
 | `video/video_glue.c` | Makes a Linux graphics driver look like a normal NT one (video miniport) | ours |
 | `bochs/` | Name, card list and build recipe of the second driver | ours |
 
@@ -110,7 +113,11 @@ differently. So everything on the Linux side is built by Linux's own gcc (13.3 s
 `BORDER`, which makes both compilers use the Windows way there. The converter stops the build if the Linux side
 calls anything beyond that border, and keeps its names private.
 
-## Adding another network driver
+## Adding another driver
+
+Step by step: [ADD-A-DRIVER.md](ADD-A-DRIVER.md).
+
+### On the older, small translator (network only)
 
 1. Copy its files, unchanged, into `linux/` at the same path as in Linux, and update `SHA256SUMS`.
 2. Make a folder like `e100/` with `add_grafted_net_driver(...)`, an `.inf` with its device ids, and an `.rc`.
@@ -135,7 +142,8 @@ The first such move, from 6.12 to 7.4, took one night. The last state on 6.12.12
 `python3 tools/new-linux.py try LINUX --with-amd`, then `... join LINUX amd.obj`, then build with `-DGRAFT_AMD=/path/to/amd.obj`.
 Try it with `tests/load.c`: `load lxamdgpu d:\lxamdgpu.sys 5` starts and stops it five times.
 
-The NVIDIA driver is built the same way, with `--with-nvidia` and `-DGRAFT_NVIDIA=`. One of the two per `try` and `join`.
+The NVIDIA driver is built the same way, with `--with-nvidia` and `-DGRAFT_NVIDIA=`. Intel's two with `--with-xe` or `--with-i915`, and `-DGRAFT_XE=`,
+`-DGRAFT_I915=`. One driver per `try` and `join`.
 
 ## Not there yet
 

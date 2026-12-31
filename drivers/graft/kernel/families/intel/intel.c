@@ -23,6 +23,17 @@
 #include <linux/utsname.h>
 #include <linux/wait_bit.h>
 #include <linux/hash.h>
+#include <linux/interrupt.h>
+#include <linux/oom.h>
+#include <linux/random.h>
+#include <linux/rcupdate.h>
+#include <linux/scatterlist.h>
+#include <linux/srcu.h>
+#include <linux/stop_machine.h>
+#include <linux/timer.h>
+#include <linux/vmalloc.h>
+#include <linux/workqueue.h>
+#include <asm/tsc.h>
 #include <drm/intel/i915_drm.h>
 #include <drm/intel/pciids.h>
 #include <graft/host.h>
@@ -40,7 +51,7 @@ static const struct pci_device_id old_place[] = {
 	INTEL_RKL_IDS(INTEL_VGA_DEVICE, 0), INTEL_ADLS_IDS(INTEL_VGA_DEVICE, 0), INTEL_ADLP_IDS(INTEL_VGA_DEVICE, 0), INTEL_ADLN_IDS(INTEL_VGA_DEVICE, 0),
 	INTEL_RPLS_IDS(INTEL_VGA_DEVICE, 0), INTEL_RPLU_IDS(INTEL_VGA_DEVICE, 0), INTEL_RPLP_IDS(INTEL_VGA_DEVICE, 0), { }
 };
-void graft_intel_stolen(struct pci_dev *d)
+static void stolen(struct pci_dev *d)
 {
 	bool newer = pci_match_id(new_place, d);
 	u32 low, high = 0, n;
@@ -59,6 +70,14 @@ void graft_intel_stolen(struct pci_dev *d)
 	intel_graphics_stolen_res = (struct resource)DEFINE_RES_MEM(base, size);
 	printk("graft: the graphics chip's own piece of memory: %llx, %llx bytes\n", base, size);
 }
+
+static int __init stolen_start(void)
+{
+	struct pci_dev *d = NULL;
+	while ((d = pci_get_base_class(PCI_BASE_CLASS_DISPLAY, d))) stolen(d);
+	return 0;
+}
+fs_initcall(stolen_start);
 
 /* ---- PCI ---- */
 
@@ -79,6 +98,19 @@ int pci_bus_read_config_word(struct pci_bus *b, unsigned int devfn, int at, u16 
 	struct pci_dev like = { .bus = b, .devfn = devfn };
 	return pci_read_config_word(&like, at, v);
 }
+int pci_bus_read_config_byte(struct pci_bus *b, unsigned int devfn, int at, u8 *v)
+{
+	struct pci_dev like = { .bus = b, .devfn = devfn };
+	return pci_read_config_byte(&like, at, v);
+}
+int pci_bus_write_config_byte(struct pci_bus *b, unsigned int devfn, int at, u8 v)
+{
+	struct pci_dev like = { .bus = b, .devfn = devfn };
+	return pci_write_config_byte(&like, at, v);
+}
+void pci_d3cold_enable(struct pci_dev *d) { }
+void pci_d3cold_disable(struct pci_dev *d) { }
+unsigned long pci_mem_start = 0x10000000;
 int pci_dev_present(const struct pci_device_id *ids)
 {
 	struct pci_dev *d = NULL;
@@ -137,9 +169,6 @@ void configfs_unregister_subsystem(struct configfs_subsystem *s) { }
 
 /* ---- Programs ---- */
 
-/* A driver may want to write into a program's memory after the program's call has returned. We can't do that yet. This stand-in for
- * "the program's memory" always says that the program is gone (mm_users is 0), so such a driver gives up in order instead of crashing. */
-struct mm_struct graft_no_mm = { .mm_count = ATOMIC_INIT(1), .mmap_lock = __RWSEM_INITIALIZER(graft_no_mm.mmap_lock) };
 void __mmdrop(struct mm_struct *mm) { WARN_ON(1); }
 void kthread_use_mm(struct mm_struct *mm) { WARN_ON(1); }
 void kthread_unuse_mm(struct mm_struct *mm) { }
@@ -190,7 +219,163 @@ void wake_up_var(void *var)
 	if (waitqueue_active(q)) __wake_up(q, TASK_NORMAL, 1, &key);
 }
 
+/* The same for one bit */
+static int bit_wake(struct wait_queue_entry *e, unsigned int mode, int sync, void *arg)
+{
+	struct wait_bit_key *key = __var_wake_key(e, arg);
+	return key && !test_bit(key->bit_nr, key->flags) ? autoremove_wake_function(e, mode, sync, key) : 0;
+}
+int bit_wait(struct wait_bit_key *key, int mode) { schedule(); return signal_pending_state(mode, current) ? -EINTR : 0; }
+int out_of_line_wait_on_bit(unsigned long *word, int bit, wait_bit_action_f *action, unsigned int mode)
+{
+	wait_queue_head_t *q = __var_waitqueue(word);
+	struct wait_bit_queue_entry e;
+	int r = 0;
+	init_wait_var_entry(&e, word, 0);
+	e.key.bit_nr = bit;
+	e.wq_entry.func = bit_wake;
+	do {
+		prepare_to_wait(q, &e.wq_entry, mode);
+		if (test_bit(bit, word)) r = action(&e.key, mode);
+	} while (test_bit_acquire(bit, word) && !r);
+	finish_wait(q, &e.wq_entry);
+	return r;
+}
+void wake_up_bit(unsigned long *word, int bit)
+{
+	struct wait_bit_key key = __WAIT_BIT_KEY_INITIALIZER(word, bit);
+	wait_queue_head_t *q = __var_waitqueue(word);
+	if (waitqueue_active(q)) __wake_up(q, TASK_NORMAL, 1, &key);
+}
+
+/* ---- Tasklets: small jobs that run soon, at DISPATCH_LEVEL, each of them on one processor at a time ---- */
+
+static struct tasklet_struct *jobs, **jobs_end = &jobs;
+static DEFINE_SPINLOCK(jobs_lock);
+static host_opaque jobs_dpc;
+static void jobs_kick(struct timer_list *t);
+static DEFINE_TIMER(jobs_later, jobs_kick);
+static BORDER void jobs_run(void *unused)
+{
+	struct tasklet_struct *t, *next;
+	unsigned long f;
+	bool again = false;
+
+	spin_lock_irqsave(&jobs_lock, f);
+	t = jobs;
+	jobs = NULL;
+	jobs_end = &jobs;
+	spin_unlock_irqrestore(&jobs_lock, f);
+	for (; t; t = next) {
+		next = t->next;
+		if (tasklet_trylock(t)) {
+			if (!atomic_read(&t->count)) {
+				clear_bit(TASKLET_STATE_SCHED, &t->state);
+				if (t->use_callback) t->callback(t); else t->func(t->data);
+				tasklet_unlock(t);
+				continue;
+			}
+			tasklet_unlock(t);
+		}
+		/* running elsewhere, or switched off for the moment: later. As on Linux this goes round until somebody switches it on */
+		t->next = NULL;
+		spin_lock_irqsave(&jobs_lock, f);
+		*jobs_end = t;
+		jobs_end = &t->next;
+		spin_unlock_irqrestore(&jobs_lock, f);
+		again = true;
+	}
+	if (again) mod_timer(&jobs_later, jiffies + 1);
+}
+static void jobs_kick(struct timer_list *t) { host_dpc_queue(&jobs_dpc); }
+static int __init jobs_start(void) { host_dpc_init(&jobs_dpc, jobs_run, NULL); return 0; }
+early_initcall(jobs_start);
+static void __exit jobs_stop(void) { timer_delete_sync(&jobs_later); host_dpc_flush(); }
+__exitcall(jobs_stop);
+void __tasklet_schedule(struct tasklet_struct *t)
+{
+	unsigned long f;
+	t->next = NULL;
+	spin_lock_irqsave(&jobs_lock, f);
+	*jobs_end = t;
+	jobs_end = &t->next;
+	spin_unlock_irqrestore(&jobs_lock, f);
+	host_dpc_queue(&jobs_dpc);
+}
+void __tasklet_hi_schedule(struct tasklet_struct *t) { __tasklet_schedule(t); }
+void tasklet_setup(struct tasklet_struct *t, void (*fn)(struct tasklet_struct *)) { *t = (struct tasklet_struct){ .callback = fn, .use_callback = true }; }
+void tasklet_unlock(struct tasklet_struct *t) { smp_mb__before_atomic(); clear_bit(TASKLET_STATE_RUN, &t->state); smp_mb__after_atomic(); wake_up_var(&t->state); }
+void tasklet_unlock_spin_wait(struct tasklet_struct *t) { while (test_bit(TASKLET_STATE_RUN, &t->state)) cpu_relax(); }
+void tasklet_unlock_wait(struct tasklet_struct *t) { wait_var_event(&t->state, !test_bit(TASKLET_STATE_RUN, &t->state)); }
+void tasklet_kill(struct tasklet_struct *t)
+{
+	wait_var_event(&t->state, !test_and_set_bit(TASKLET_STATE_SCHED, &t->state));
+	tasklet_unlock_wait(t);
+	clear_bit(TASKLET_STATE_SCHED, &t->state);
+	wake_up_var(&t->state);
+}
+
+/* ---- Waiting until nobody looks at old data any more. sched.c has one waiting room for all of SRCU ---- */
+
+int init_srcu_struct_generic(struct srcu_struct *s) { return 0; }
+void cleanup_srcu_struct(struct srcu_struct *s) { }
+void synchronize_srcu_expedited(struct srcu_struct *s) { synchronize_srcu(s); }
+void synchronize_rcu_expedited(void) { synchronize_rcu(); }
+unsigned long get_state_synchronize_rcu(void) { return 0; }
+void cond_synchronize_rcu(unsigned long state) { synchronize_rcu(); } /* waits although it might not have to: slower, never wrong */
+static void rcu_work_ready(struct rcu_head *h) { struct rcu_work *w = container_of(h, struct rcu_work, rcu); queue_work(w->wq, &w->work); }
+bool queue_rcu_work(struct workqueue_struct *q, struct rcu_work *w) { w->wq = q; call_rcu(&w->rcu, rcu_work_ready); return true; }
+
+/* ---- Memory ---- */
+
+unsigned int dma_map_sg_attrs(struct device *d, struct scatterlist *sg, int n, enum dma_data_direction dir, unsigned long attrs)
+{
+	struct scatterlist *s;
+	int i;
+	for_each_sg(sg, s, n, i) { s->dma_address = sg_phys(s); sg_dma_len(s) = s->length; }
+	return n;
+}
+pteval_t __supported_pte_mask = ~0;
+bool pat_enabled(void) { return true; }
+void zap_special_vma_range(struct vm_area_struct *v, unsigned long at, unsigned long size) { } /* the view that failed is thrown away as a whole */
+int register_oom_notifier(struct notifier_block *n) { return 0; } /* NT never asks us to give memory back */
+int unregister_oom_notifier(struct notifier_block *n) { return 0; }
+int register_vmap_purge_notifier(struct notifier_block *n) { return 0; }
+int unregister_vmap_purge_notifier(struct notifier_block *n) { return 0; }
+/* i915 keeps one file for all its views and asks whether it is still alive. Saying no only means that each view gets its own. */
+struct file *get_file_active(struct file **f) { return NULL; }
+
 /* ---- The rest ---- */
+
+bool synchronize_hardirq(unsigned int irq) { synchronize_irq(irq); return true; }
+int stop_machine(cpu_stop_fn_t fn, void *data, const struct cpumask *cpus)
+{
+	int r;
+	preempt_disable(); /* only this processor stands still. Asked for on Broxton with an IOMMU, and PawOS has no IOMMU */
+	r = fn(data);
+	preempt_enable();
+	return r;
+}
+unsigned long round_jiffies_up(unsigned long j) { return j; } /* Linux bundles such timers to save power */
+unsigned long round_jiffies_up_relative(unsigned long j) { return j; }
+u64 ktime_get_raw_fast_ns(void) { return host_time_ns(); }
+u16 get_random_u16(void) { return get_random_u32(); }
+struct pid *get_task_pid(struct task_struct *t, enum pid_type type) { return NULL; }
+void *__symbol_get(const char *name) { return NULL; }
+int __i2c_transfer(struct i2c_adapter *a, struct i2c_msg *m, int n) { return a->algo && a->algo->xfer ? a->algo->xfer(a, m, n) : -EOPNOTSUPP; }
+int device_create_bin_file(struct device *d, const struct bin_attribute *a) { return 0; }
+void device_remove_bin_file(struct device *d, const struct bin_attribute *a) { }
+unsigned int tsc_khz; /* how fast the processor's own clock runs */
+static int __init tsc_start(void)
+{
+	u64 t = host_time_ns(), c = rdtsc();
+	host_msleep(20);
+	t = host_time_ns() - t;
+	tsc_khz = t ? div64_u64((rdtsc() - c) * 1000000, t) : 2000000;
+	return 0;
+}
+early_initcall(tsc_start);
+
 
 u64 local_clock(void) { return host_time_ns(); }
 struct device_driver *driver_find(const char *name, const struct bus_type *b) { return NULL; }

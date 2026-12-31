@@ -204,14 +204,16 @@ static noinline struct graft_task *task_enter(void) { task_exit(); return (struc
 
 /* ---- Programs: their threads come in through kernel/door.c and leave again ---- */
 
-extern struct mm_struct graft_no_mm;
+/* A driver may want to write into a program's memory after the program's call has returned. We can't do that yet. This stand-in for
+ * "the program's memory" always says that the program is gone (mm_users is 0), so such a driver gives up in order instead of crashing. */
+static struct mm_struct graft_no_mm = { .mm_count = ATOMIC_INIT(1), .mmap_lock = __RWSEM_INITIALIZER(graft_no_mm.mmap_lock) };
 noinline void graft_program_enter(u32 pid, const char *name)
 {
 	struct graft_task *g = task_enter();
 	g->t.flags &= ~PF_KTHREAD;
 	g->t.tgid = pid;
 	strscpy(g->t.comm, name, sizeof(g->t.comm));
-	g->t.mm = &graft_no_mm; /* intel.c */
+	g->t.mm = &graft_no_mm;
 	g->program = true;
 }
 noinline void graft_program_leave(void) { task_exit(); }
