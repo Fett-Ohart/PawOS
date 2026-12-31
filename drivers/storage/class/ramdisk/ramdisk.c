@@ -1529,11 +1529,9 @@ RamdiskQueryDeviceRelations(IN DEVICE_RELATION_TYPE Type,
     /* Now loop our drives again */
     ListHead = &DeviceExtension->DiskList;
     NextEntry = ListHead->Flink;
+    DriveDeviceObject = &OurDeviceRelations->Objects[Count];
     while (NextEntry != ListHead)
     {
-        /* Go to the end of the list */
-        DriveDeviceObject = &OurDeviceRelations->Objects[Count];
-
         /* Get the drive state */
         DriveExtension = CONTAINING_RECORD(NextEntry,
                                            RAMDISK_DRIVE_EXTENSION,
@@ -1552,8 +1550,8 @@ RamdiskQueryDeviceRelations(IN DEVICE_RELATION_TYPE Type,
         }
         else
         {
-            /* First time it's enumerated, reference the device object */
-            ObReferenceObject(DriveExtension->DeviceObject);
+            /* The PnP manager drops one reference to each object we return */
+            ObReferenceObject(DriveExtension->PhysicalDeviceObject);
 
             /* Save the object pointer and move on */
             *DriveDeviceObject++ = DriveExtension->PhysicalDeviceObject;
