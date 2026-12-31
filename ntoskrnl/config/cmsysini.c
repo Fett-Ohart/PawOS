@@ -1384,7 +1384,6 @@ CmpGetRegistryPath(VOID)
  * A pointer to a boolean value, if both hives are the same
  * it returns TRUE. Otherwise it returns FALSE.
  */
-#if (NTDDI_VERSION < NTDDI_VISTA)
 static
 VOID
 CmpHasAlternateHiveDiverged(
@@ -1434,7 +1433,6 @@ CmpHasAlternateHiveDiverged(
 
     CmpDestroyHive(CmiAlternateHive);
 }
-#endif /* NTDDI_VERSION < NTDDI_VISTA */
 
 _Function_class_(KSTART_ROUTINE)
 VOID
@@ -1597,7 +1595,6 @@ CmpLoadHiveThread(IN PVOID StartContext)
             }
             else
             {
-#if (NTDDI_VERSION < NTDDI_VISTA)
                 /*
                  * Check whether the both primary and alternate hives are the same,
                  * or that the primary or alternate were created for the first time.
@@ -1617,10 +1614,6 @@ CmpLoadHiveThread(IN PVOID StartContext)
                         goto Exit;
                     }
                 }
-#else
-                /* TODO: Vista+ uses dual-log mechanism instead of alternate hives */
-                UNREFERENCED_PARAMETER(HasDiverged);
-#endif /* NTDDI_VERSION < NTDDI_VISTA */
             }
 
             /* Finally, set our allocated hive to the same hive we've had */
@@ -1629,9 +1622,7 @@ CmpLoadHiveThread(IN PVOID StartContext)
         }
     }
 
-#if (NTDDI_VERSION < NTDDI_VISTA)
 Exit:
-#endif
     /* We're done */
     CmpMachineHiveList[i].ThreadFinished = TRUE;
 
@@ -2185,8 +2176,8 @@ CmpLockRegistryExclusive(VOID)
     KeEnterCriticalRegion();
     ExAcquireResourceExclusiveLite(&CmpRegistryLock, TRUE);
 
-    /* Sanity check */
-    ASSERT(CmpFlushStarveWriters == 0);
+    /* CmpFlushStarveWriters may be set here: the lazy flusher raises it before
+     * it waits for the lock we just got (see CmpLazyFlushWorker). */
     RtlGetCallersAddress(&CmpRegistryLockCaller, &CmpRegistryLockCallerCaller);
 }
 

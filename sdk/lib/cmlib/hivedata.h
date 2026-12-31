@@ -351,9 +351,10 @@ typedef struct _HHIVE
     BOOLEAN ReadOnly;
 #if (NTDDI_VERSION < NTDDI_VISTA) // NTDDI_LONGHORN
     BOOLEAN Log;
-    BOOLEAN Alternate;
 #endif
     BOOLEAN DirtyFlag;
+    /* PawOS: kept for Vista+ too, as we have no dual logs. Sits in padding. */
+    BOOLEAN Alternate;
 #if (NTDDI_VERSION >= NTDDI_VISTA) // NTDDI_LONGHORN
     ULONG HvBinHeadersUse;
     ULONG HvFreeCellsUse;
