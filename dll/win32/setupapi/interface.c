@@ -174,12 +174,14 @@ SETUP_CreateInterfaceList(
         dwLength = sizeof(KeyBuffer) - sizeof(WCHAR);
         rc = RegQueryValueExW(hKey, ClassGUID, NULL, NULL, (LPBYTE)KeyBuffer, &dwLength);
         RegCloseKey(hKey);
-        if (rc != ERROR_SUCCESS)
-            continue;
-        KeyBuffer[dwLength / sizeof(WCHAR)] = '\0';
-        KeyBuffer[37] = '\0'; /* Replace the } by a NULL character */
-        if (UuidFromStringW(&KeyBuffer[1], &ClassGuid) != RPC_S_OK)
-            continue;
+        if (rc == ERROR_SUCCESS)
+        {
+            KeyBuffer[dwLength / sizeof(WCHAR)] = '\0';
+            KeyBuffer[37] = '\0'; /* Replace the } by a NULL character */
+        }
+        /* A device that was just plugged in has no class until its driver is installed */
+        if (rc != ERROR_SUCCESS || UuidFromStringW(&KeyBuffer[1], &ClassGuid) != RPC_S_OK)
+            ClassGuid = GUID_NULL;
         TRACE("ClassGUID %s\n", debugstr_guid(&ClassGuid));
 
         /* If current device doesn't match the list GUID (if any), skip this entry */
