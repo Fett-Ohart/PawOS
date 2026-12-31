@@ -18,6 +18,19 @@ and `7z`. What users see of it: [UPDATES.md](../UPDATES.md).
 Every program differs in every build if the compiler writes the time into it. An update is as big as what really differs, so
 look at the size that `make` prints.
 
+## Test PCs
+
+A virtual PC doesn't have to be installed anew for every build:
+
+1. Once: `make_update.py key test.pem --no-password`. Everybody makes one of their own, and it stays out of shared folders.
+2. Build with `-DPAWOS_UPDATE_TEST_KEY=<make_update.py show test.pem>` (both `cmake` calls, the 32-bit half too), install that
+   disc in the virtual PC, and keep it.
+3. For the next build, give it a higher version: `-DPAWOS_VERSION=0.1.0.1`, then `0.1.0.2` and so on.
+4. `test_update.sh OLD.iso NEW.iso 0.1.0.1 test.pem update.iso`, put `update.iso` into the PC and start `go.cmd` on it. OLD is the
+   disc the PC was installed from or last updated to. Files it has from somewhere in between are put right too.
+
+Not with a new loader, with other default settings for users, or on a PC whose drive isn't Btrfs: those need Setup.
+
 ## Lists for Paw Guard
 
 `make_update.py lists --number 7 --out out rules.yar wanted.txt`, sign `out/lists.txt`, and put everything into the release

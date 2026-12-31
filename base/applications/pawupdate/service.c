@@ -764,16 +764,47 @@ static void Finish(void)
     Log(L"A good start. PawOS " TEXT(PAWOS_VERSION_STR) L" stays.");
 }
 
-/* The desktop has been there for 20 seconds, or nobody logged on for 3 minutes and nothing broke */
+/* Is somebody logged on who should have the usual desktop? */
+static BOOL WantsDesktop(void)
+{
+    WCHAR shell[MAX_PATH] = L"", name[128];
+    DWORD size = sizeof(shell) - sizeof(WCHAR), i;
+    HKEY key;
+
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", 0, KEY_QUERY_VALUE, &key))
+    {
+        RegQueryValueExW(key, L"Shell", NULL, NULL, (BYTE *)shell, &size);
+        RegCloseKey(key);
+    }
+    if (_wcsnicmp(shell, L"explorer", 8))
+        return FALSE;
+    for (i = 0; !RegEnumKeyW(HKEY_USERS, i, name, _countof(name)); i++)
+    {
+        if (!wcsncmp(name, L"S-1-5-21-", 9))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* Good: the desktop has been there for 20 seconds, or nobody logged on for 3 minutes and nothing broke */
 static void Judge(void)
 {
-    UINT seconds, seen = 0;
+    UINT idle = 0, missing = 0, seen = 0;
     s_Local.State = PS_TRYING;
     Publish();
-    for (seconds = 0; seen < 20 && seconds < 180; seconds += 2)
+    while (seen < 20 && idle < 180)
     {
         BOOL quit = WaitForSingleObject(s_Quit, 2000) == WAIT_OBJECT_0;
         seen = ExplorerRuns() ? seen + 2 : 0;
+        if (!seen && WantsDesktop())
+            missing += 2;
+        else if (!seen)
+            idle += 2;
+        if (missing >= 300)
+        {
+            Log(L"Somebody is logged on, and there is no desktop. The next start is the PawOS from before.");
+            return;
+        }
         if (!quit)
             continue;
         /* switched off early, but by somebody who could. Without a desktop the old one is the better bet. */
@@ -858,6 +889,7 @@ static void WINAPI Main(DWORD argc, LPWSTR *argv)
         return;
     GetWindowsDirectoryW(windows, _countof(windows));
     s_Root[0] = windows[0];
+    WantPrivileges();
     s_Local.CanInstall = Tracks_Init() && Tracks_CanSwitch() && Trees_CanTry();
     MakeShared();
     Report(SERVICE_RUNNING);

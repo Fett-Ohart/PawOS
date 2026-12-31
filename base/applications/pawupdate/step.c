@@ -19,6 +19,23 @@
 #define HIVE_SYSTEM     L"PawUpdateSystem"
 #define HIVE_SOFTWARE   L"PawUpdateSoftware"
 
+/* What SYSTEM may do, but only after it says that it wants to. By number: asking for the numbers by name needs lsass, and that
+ * one doesn't answer any more while the PC shuts down. */
+void WantPrivileges(void)
+{
+    static const ULONG Numbers[] = { 17 /* backup */, 18 /* restore */, 28 /* manage volume */ };
+    NTSTATUS status;
+    BOOLEAN old;
+    UINT i;
+
+    for (i = 0; i < _countof(Numbers); i++)
+    {
+        status = RtlAdjustPrivilege(Numbers[i], TRUE, FALSE, &old);
+        if (!NT_SUCCESS(status))
+            Log(L"Privilege %lu isn't there: %08lx", Numbers[i], status);
+    }
+}
+
 /***** the two trees *****/
 
 static NTSTATUS Fsctl(LPCWSTR path, ULONG code, void *in, ULONG insize, void *out, ULONG outsize)
@@ -556,6 +573,7 @@ int Step_Run(void)
 
     if (armed != 1 && armed != 2)
         return 0;
+    WantPrivileges();
     ReadText(armed == 1 ? L"Ready" : L"Installed", version, _countof(version));
     if (!Tracks_Init() || !Tracks_CanSwitch() || !Trees_CanTry())
     {

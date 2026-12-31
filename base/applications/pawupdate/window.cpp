@@ -274,8 +274,9 @@ static INT DrawParts(INT y)
         s_Canvas.Picture(s_PartPics[pic], s_Canvas.S(EDGE + 4), s_Canvas.S(y + 6));
         Words(EDGE + 50, y + 2, 470, CWide(part.Title), CWide(part.About));
         s_Canvas.Text(s_Ui.Font, s_Ui.Text, s_Now.PartFiles[i] ? (LPCWSTR)CSize(s_Now.PartBytes[i]) : (LPCWSTR)CStr(IDS_NONE),
-                      Box(CX_WINDOW - EDGE - 190, y + 10, 136, 22), DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
-        Switch(HIT_PART + i, y, IsOn(i), s_View == VIEW_FOUND && part.Ask != PU_ALWAYS && s_Now.PartFiles[i]);
+                      Box(CX_WINDOW - EDGE - 190, y + 10, s_Now.PartFiles[i] ? 136 : 190, 22), DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+        if (s_Now.PartFiles[i])
+            Switch(HIT_PART + i, y, IsOn(i), s_View == VIEW_FOUND && part.Ask != PU_ALWAYS);
         y += 46;
         ThinLine(y - 1);
     }

@@ -166,7 +166,8 @@ def tree(iso, out):
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(['7z', 'x', '-y', f'-o{tmp}/iso', iso], check=True, stdout=subprocess.DEVNULL)
         source = next(os.path.join(t, d) for t, dirs, _ in os.walk(f'{tmp}/iso') for d in dirs if d.lower() == 'amd64')
-        names = {n.lower(): os.path.join(source, n) for n in os.listdir(source)}
+        names = {os.path.relpath(os.path.join(top, n), source).lower(): os.path.join(top, n)
+                 for top, _, found in os.walk(source) for n in found}
         subprocess.run(['7z', 'x', '-y', f'-o{tmp}/cab', names['reactos.cab']], check=True, stdout=subprocess.DEVNULL)
         infs = [open(names[n], 'rb').read() for n in ('txtsetup.sif', 'reactos.inf')]
         place(names, cabinet(f'{tmp}/cab'), infs, out)
@@ -207,15 +208,21 @@ def place(names, cab, infs, out):
             if section in ('directories', 'winntdirectories'):
                 right = right.split(',')[0].strip().strip('"')
                 folders[kind, left.lower()] = ('S/' if right.startswith('\\') and len(right) > 1 else 'W/') + right.strip('\\')
-            elif section == 'sourcefiles' or section == 'sourcedisksfiles':
-                f = [x.strip().strip('"') for x in right.split(',')]
+            elif section == 'sourcefiles':
                 base = left.replace('\\', '/').lower()
-                source = cab.get(base) or names.get(base)
-                where = folders.get((kind, f[0].lower())) if section == 'sourcefiles' else \
-                    folders.get((kind, f[7].lower())) if len(f) > 7 and f[7] else None
-                if source and where:
-                    put(source, where, os.path.basename(left.replace('\\', '/')))
+                where = folders.get((kind, right.split(',')[0].strip().lower()))
+                if base in cab and where:
+                    put(cab[base], where, os.path.basename(left.replace('\\', '/')))
                     count += 1
+            # what the disc itself starts with: the kernel, the drivers for drives. For one processor and for several.
+            elif section in ('sourcedisksfiles', 'sourcedisksfiles.amd64', 'files.x64_up', 'files.x64_mp'):
+                f = [x.strip().strip('"') for x in right.split(',')] + [''] * 13
+                where, there = folders.get((kind, f[7].lower())), folders.get((kind, f[12].lower()))
+                source = names.get('/'.join(x for x in ((there or 'W/')[2:].replace('\\', '/').strip('/').lower(), left.lower()) if x))
+                if not source or not where:
+                    sys.exit(f'{line}: the disc has no such file')
+                put(source, where, f[10] or left)
+                count += 1
     for name in sorted(names):
         if name.endswith('.inf') and re.match(r'hive(sys|sft|cls)|registry|caroots', name):
             shutil.copyfile(names[name], os.path.join(out, name))

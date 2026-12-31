@@ -117,6 +117,7 @@ int Lists_Run(void);                    /* pawupdate /lists */
 /***** step.c *****/
 
 int Step_Run(void);                     /* pawupdate /step, from winlogon */
+void WantPrivileges(void);
 typedef struct { ULONGLONG Subvolume, Default, Try; ULONG Tries; } TREES;
 BOOL Trees_Get(TREES *trees);
 BOOL Trees_SetTry(LPCWSTR tree, ULONG tries);
