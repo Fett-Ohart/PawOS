@@ -47,8 +47,7 @@ def prepare():
     leave_out = re.compile(
         r'unittest|embeddertest|test_support|/skia/|/android/|/apple/|/linux/|posix|_pa\.cpp|/brotli/|/tiff/|/gif/|/png/|'
         r'/bmp/|rust|progressive_decoder|codec_memory|fontations|libjpeg_jpeg_context|cfx_memorystream|/css/|libyuv|'
-        r'mapped_data_bytes|scoped_locale|fake_time_test|/fpdfxfa/|_test\.c|testing|fuzz|test_with|cpdf_fontsubsetter|'
-        r'cpdf_creator|fpdf_save')
+        r'mapped_data_bytes|scoped_locale|fake_time_test|/fpdfxfa/|_test\.c|testing|fuzz|test_with|cpdf_fontsubsetter')
     files = []
     for top in ('core', 'fpdfsdk'):
         for d, _, names in os.walk(top):
@@ -93,7 +92,7 @@ def take():
                 if real.startswith(root + '/'):
                     used.add(os.path.normpath(place + real[len(root) + 1:]))
     used |= {'public/' + n for n in os.listdir(os.path.join(src, 'public')) if n.endswith('.h') and n in (
-        'fpdfview.h', 'fpdf_text.h', 'fpdf_doc.h', 'fpdf_formfill.h', 'fpdf_annot.h')}
+        'fpdfview.h', 'fpdf_text.h', 'fpdf_doc.h', 'fpdf_formfill.h', 'fpdf_annot.h', 'fpdf_fwlevent.h', 'fpdf_save.h')}
     # licences: every folder on the way to a used file
     folders = set()
     for f in list(used):

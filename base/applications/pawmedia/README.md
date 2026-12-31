@@ -9,7 +9,7 @@ as the PawOS Kit (`../pawkit/canvas.cpp`). MIDI files and audio CDs still open i
 | `player.cpp` | The player's window: buttons, full screen, next song in the folder, messages |
 | `engine.cpp` | Reading, decoding, keeping sound and picture together. The sound card is the clock |
 | `h264.cpp`, `cisco.cpp` | H.264 video through Cisco's library, and fetching that library |
-| `reader.cpp` | The PDF window: scrolling, zoom, find, copy, links, printing |
+| `reader.cpp` | The PDF window: scrolling, zoom, find, copy, links, forms, saving, printing |
 | `ui.h`, `draw.cpp` | The little pictures on the buttons |
 | `make_icons.py` | The two program icons, from `media/pawos/icons/art` |
 
@@ -26,12 +26,23 @@ the temp folder). Only the one file whose SHA-256 is in `cisco.cpp` is
 ever loaded. Cisco's conditions are met by the menu "Phone videos (H.264)": a switch, Cisco's line, and the full licence
 (`cisco-licence.txt`).
 
-**HEVC** (H.265, newer iPhones), AV1 and WMV 9 pictures cannot be shown yet. The player says so, and still plays the sound.
+**HEVC** (H.265, newer iPhones) pictures are not shown. We looked for somebody like Cisco (December 2026) and found
+nobody: the fees go to two patent pools (Access Advance, Via LA) and to owners outside of both, and nobody pays them for a
+decoder that everyone may use. Graphics chips can decode HEVC themselves; using that needs our graphics drivers first, and
+a look at whose fee is paid then. Until then: iPhone, Settings, Camera, Formats, "Most Compatible" records H.264.
+AV1 and WMV 9 pictures cannot be shown yet. The player says so for all three, and still plays the sound.
 
 ## PDF safety
 
 PDFium is built without JavaScript and without XFA forms. Nothing in a PDF can start a program. A link to the web asks
-first, and only `http`, `https` and `mailto` work. Filling in forms isn't there yet, filled-in ones are shown.
+first, and only `http`, `https` and `mailto` work.
+
+## Forms
+
+Text boxes, ticks, choices and lists can be filled in, saved and printed. The light blue that shows where one can type is
+never printed. The first save always asks where to, so that an empty form isn't replaced by accident; after that, Ctrl+S
+saves to the same place. A PDF with a password keeps it. What doesn't work: boxes that add up by themselves (that is
+JavaScript), "send" buttons, XFA forms, and signing. Saving a form that somebody has signed breaks their signature.
 
 ## Building
 

@@ -41,6 +41,7 @@ BEGIN
     IDS_READER "Reader"
     IDS_R_EMPTY "Drop a PDF here, or press the folder button to pick one."
     IDS_R_BROKEN "%s can't be opened. It may be damaged, or not a PDF at all."
+    IDS_R_GONE "%s isn't there any more. Was it moved, or on a disc or stick that is out?"
     IDS_R_LOCKED "%s is locked with a password."
     IDS_R_FILTER "PDF files|*.pdf|All files|*.*|"
     IDS_R_PASSWORD "This PDF is locked. What's its password?"
@@ -52,6 +53,8 @@ BEGIN
     IDS_R_NOTFOUND """%s"" isn't in this file. Scanned pages are pictures, so their words can't be found."
     IDS_R_LINK "This link leads out of the PDF. Open it?\n\n%s"
     IDS_R_PRINTFAIL "Printing didn't work. Is a printer set up and switched on?"
+    IDS_R_SAVE "What you filled in isn't saved yet. Save it in %s?"
+    IDS_R_SAVEFAIL "%s couldn't be saved. Is the drive full, or are you not allowed to write there? What you typed is still here, so you can try another place."
     IDS_R_TIP "Open"
     IDS_R_TIP+1 "Print"
     IDS_R_TIP+2 "Smaller"
@@ -61,4 +64,5 @@ BEGIN
     IDS_R_TIP+6 "Turn"
     IDS_R_TIP+7 "Find the one before"
     IDS_R_TIP+8 "Find the next"
+    IDS_R_TIP+9 "Save what you filled in"
 END
