@@ -1,0 +1,9 @@
+Name: libmpg123
+By: the mpg123 project
+For: Plays MP3 music.
+Web: https://www.mpg123.de
+License: GNU Lesser General Public License, version 2.1
+Text: LGPL-2.1.txt
+
+Copyright (c) 1995-2020 by Michael Hipp and others,
+free software under the terms of the LGPL v2.1

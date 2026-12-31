@@ -75,9 +75,9 @@ InstallSoftwareDeviceInterface(IN LPGUID DeviceId,
     DeviceInterfaceData.cbSize = sizeof(SP_DEVICE_INTERFACE_DATA);
     if (!SetupDiEnumDeviceInterfaces(hDevInfo, NULL, &SWBusGuid, 0, &DeviceInterfaceData))
     {
-        // failed
+        // the software device bus isn't there yet
         SetupDiDestroyDeviceInfoList(hDevInfo);
-        return GetLastError();
+        return ERROR_DEV_NOT_EXIST;
     }
 
     DeviceInterfaceDetailData = (PSP_DEVICE_INTERFACE_DETAIL_DATA_W)HeapAlloc(GetProcessHeap(), 0, MAX_PATH * sizeof(WCHAR) + sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W));
@@ -103,7 +103,7 @@ InstallSoftwareDeviceInterface(IN LPGUID DeviceId,
         // failed
         HeapFree(GetProcessHeap(), 0, DeviceInterfaceDetailData);
         SetupDiDestroyDeviceInfoList(hDevInfo);
-        return GetLastError();
+        return ERROR_DEV_NOT_EXIST;
     }
 
     InstallInterface  = (PSWENUM_INSTALL_INTERFACE)HeapAlloc(GetProcessHeap(), 0, sizeof(SWENUM_INSTALL_INTERFACE) + wcslen(ReferenceString) * sizeof(WCHAR));
@@ -177,6 +177,34 @@ InstallSoftwareDeviceInterfaceInf(IN LPWSTR InfName,
 }
 
 
+/*
+ * We are only called once. If it was too early, put the command back, for the
+ * next device that is installed or the next logon.
+ */
+static
+VOID
+TryAgainLater(IN LPCWSTR lpszCmdLine,
+              IN const GUID *Guids)
+{
+    static const WCHAR Prefix[] = L"rundll32.exe streamci.dll,StreamingDeviceSetup ";
+    WCHAR Command[512], Name[64];
+    HKEY hKey;
+
+    if (FAILED(StringCchPrintfW(Command, _countof(Command), L"%s%s", Prefix, lpszCmdLine)) ||
+        FAILED(StringCchPrintfW(Name, _countof(Name), L"streamci %08lX %08lX", Guids[0].Data1, Guids[1].Data1)))
+    {
+        return;
+    }
+
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE,
+                        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+                        0, NULL, 0, KEY_SET_VALUE, NULL, &hKey, NULL) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(hKey, Name, 0, REG_SZ, (LPBYTE)Command, (wcslen(Command) + 1) * sizeof(WCHAR));
+        RegCloseKey(hKey);
+    }
+}
+
 VOID
 WINAPI
 StreamingDeviceSetupW(IN HWND hwnd,
@@ -236,6 +264,8 @@ StreamingDeviceSetupW(IN HWND hwnd,
 
 
     dwResult = InstallSoftwareDeviceInterface(&Guids[0], &Guids[1], pStr);
+    if (dwResult == ERROR_DEV_NOT_EXIST)
+        TryAgainLater(lpszCmdLine, Guids);
     if (dwResult == ERROR_SUCCESS)
     {
         pStr = wcstok(NULL, L",\t\"");

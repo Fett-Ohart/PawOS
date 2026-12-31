@@ -1175,3 +1175,172 @@ Exit:
 }
 
 /* EOF */
+
+/*
+ * See-through popups (PawOS)
+ *
+ * Programs that count on a compositing desktop (Firefox's menus, for one) call
+ * DwmExtendFrameIntoClientArea with margins of -1 on a borderless popup and then
+ * copy premultiplied ARGB pixels into it; the compositor blends them with what
+ * lies beneath. We have no compositor, so rounded corners and shadows came out
+ * black. Here the pixels beneath the popup are remembered when it appears, moves
+ * or grows, and each copy into it is blended with them first. The window stays
+ * an ordinary one for clipping. Something that changes underneath an open popup
+ * is only picked up when the popup is shown or moved again.
+ */
+
+typedef struct _GLASS_PROP
+{
+   HBITMAP hbmBack, hbmBackOld, hbmComp, hbmCompOld;
+   HDC     hdcBack, hdcComp;
+   RECTL   rc;          /* where hdcBack was taken, in screen coordinates */
+} GLASS_PROP, *PGLASS_PROP;
+
+LONG gcGlassWindows = 0; /* windows that hold a background right now */
+
+VOID
+FASTCALL
+IntGlassFree(
+   _In_ PWND pWnd)
+{
+   PGLASS_PROP Glass = UserGetProp(pWnd, AtomGlass, TRUE);
+   if (!Glass)
+      return;
+   UserRemoveProp(pWnd, AtomGlass, TRUE);
+   IntLayeredFreeMemoryDC(&Glass->hdcBack, &Glass->hbmBack, &Glass->hbmBackOld);
+   IntLayeredFreeMemoryDC(&Glass->hdcComp, &Glass->hbmComp, &Glass->hbmCompOld);
+   ExFreePoolWithTag(Glass, USERTAG_REDIRECT);
+   InterlockedDecrement(&gcGlassWindows);
+}
+
+VOID
+FASTCALL
+IntGlassSet(
+   _In_ PWND pWnd,
+   _In_ BOOL Set)
+{
+   if (Set && (pWnd->style & WS_POPUP) && (pWnd->style & WS_CAPTION) != WS_CAPTION)
+   {
+      pWnd->state2 |= WNDS2_PAWGLASS;
+   }
+   else if (pWnd->state2 & WNDS2_PAWGLASS)
+   {
+      pWnd->state2 &= ~WNDS2_PAWGLASS;
+      IntGlassFree(pWnd);
+   }
+}
+
+/**
+ * @brief
+ * Remembers the screen beneath the window's coming place. Must run while the
+ * window still has its old rectangle and nothing is drawn at the new one.
+ **/
+VOID
+FASTCALL
+IntGlassMoving(
+   _In_ PWND pWnd,
+   _In_ const RECTL *prcNew,
+   _In_ BOOL Showing)
+{
+   PGLASS_PROP Glass, Old = UserGetProp(pWnd, AtomGlass, TRUE);
+   INT cx = prcNew->right - prcNew->left, cy = prcNew->bottom - prcNew->top;
+   BOOL Ok;
+   HDC hdc;
+
+   if (!Showing && (!Old || RtlEqualMemory(&Old->rc, prcNew, sizeof(RECTL))))
+      return;
+   if (cx <= 0 || cy <= 0 || !pWnd->spwndParent)
+   {
+      IntGlassFree(pWnd);
+      return;
+   }
+
+   hdc = UserGetDCEx(pWnd->spwndParent, NULL, DCX_CACHE | DCX_WINDOW);
+   if (!hdc)
+      return;
+
+   Glass = ExAllocatePoolZero(PagedPool, sizeof(GLASS_PROP), USERTAG_REDIRECT);
+   if (Glass)
+   {
+      Glass->rc = *prcNew;
+      Glass->hdcBack = IntLayeredMakeMemoryDC(hdc, cx, cy, &Glass->hbmBack, &Glass->hbmBackOld);
+      Glass->hdcComp = IntLayeredMakeMemoryDC(hdc, cx, cy, &Glass->hbmComp, &Glass->hbmCompOld);
+      Ok = Glass->hdcBack && Glass->hdcComp &&
+           NtGdiBitBlt(Glass->hdcBack, 0, 0, cx, cy, hdc, prcNew->left, prcNew->top, SRCCOPY, CLR_INVALID, 0);
+
+      /* Where the window already was, the screen shows the window itself */
+      if (Ok && Old && !Showing)
+      {
+         NtGdiBitBlt(Glass->hdcBack,
+                     Old->rc.left - prcNew->left,
+                     Old->rc.top - prcNew->top,
+                     Old->rc.right - Old->rc.left,
+                     Old->rc.bottom - Old->rc.top,
+                     Old->hdcBack, 0, 0, SRCCOPY, CLR_INVALID, 0);
+      }
+
+      IntGlassFree(pWnd);
+      InterlockedIncrement(&gcGlassWindows);
+      if (!UserSetProp(pWnd, AtomGlass, Glass, TRUE))
+         Ok = FALSE;
+      if (!Ok)
+      {
+         UserRemoveProp(pWnd, AtomGlass, TRUE);
+         IntLayeredFreeMemoryDC(&Glass->hdcBack, &Glass->hbmBack, &Glass->hbmBackOld);
+         IntLayeredFreeMemoryDC(&Glass->hdcComp, &Glass->hbmComp, &Glass->hbmCompOld);
+         ExFreePoolWithTag(Glass, USERTAG_REDIRECT);
+         InterlockedDecrement(&gcGlassWindows);
+      }
+   }
+
+   UserReleaseDC(NULL, hdc, FALSE);
+}
+
+/**
+ * @brief
+ * A plain copy into a see-through popup.
+ * @return TRUE if it was done here, FALSE if the caller should copy as usual.
+ **/
+BOOL
+FASTCALL
+IntGlassBitBlt(
+   _In_ HDC hdcDest,
+   _In_ INT x,
+   _In_ INT y,
+   _In_ INT cx,
+   _In_ INT cy,
+   _In_ HDC hdcSrc,
+   _In_ INT sx,
+   _In_ INT sy)
+{
+   static const BLENDFUNCTION Blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+   PGLASS_PROP Glass;
+   BOOL Ret = FALSE;
+   PWND pWnd;
+   HWND hWnd;
+   INT bx, by;
+
+   /* Win32k's own drawing goes straight through */
+   if (cx <= 0 || cy <= 0 || UserIsEntered())
+      return FALSE;
+
+   UserEnterExclusive();
+
+   hWnd = IntWindowFromDC(hdcDest);
+   pWnd = hWnd ? ValidateHwndNoErr(hWnd) : NULL;
+   if (pWnd && (pWnd->state2 & WNDS2_PAWGLASS) &&
+       (Glass = UserGetProp(pWnd, AtomGlass, TRUE)) &&
+       RtlEqualMemory(&Glass->rc, &pWnd->rcWindow, sizeof(RECTL)))
+   {
+      /* A borderless popup: its client area is all of it */
+      bx = x + pWnd->rcClient.left - pWnd->rcWindow.left;
+      by = y + pWnd->rcClient.top - pWnd->rcWindow.top;
+
+      Ret = NtGdiBitBlt(Glass->hdcComp, bx, by, cx, cy, Glass->hdcBack, bx, by, SRCCOPY, CLR_INVALID, 0) &&
+            NtGdiAlphaBlend(Glass->hdcComp, bx, by, cx, cy, hdcSrc, sx, sy, cx, cy, Blend, 0) &&
+            NtGdiBitBlt(hdcDest, x, y, cx, cy, Glass->hdcComp, bx, by, SRCCOPY, CLR_INVALID, 0);
+   }
+
+   UserLeave();
+   return Ret;
+}

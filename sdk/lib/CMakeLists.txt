@@ -45,6 +45,7 @@ add_subdirectory(kdnet)
 add_subdirectory(lsalib)
 add_subdirectory(nt)
 add_subdirectory(pathcch)
+add_subdirectory(pawui)
 add_subdirectory(poguid)
 add_subdirectory(pseh)
 

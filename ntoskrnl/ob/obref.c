@@ -286,9 +286,11 @@ ObReferenceFileObjectForWrite(IN HANDLE Handle,
 
             /* No match, deny write access */
             Status = STATUS_ACCESS_DENIED;
-
-            ExUnlockHandleTableEntry(HandleTable, HandleEntry);
         }
+
+        /* Unlock the entry on both failures. Writing to a handle that is not a
+           file used to leave it locked, and the next user of it hung forever. */
+        ExUnlockHandleTableEntry(HandleTable, HandleEntry);
     }
     else
     {

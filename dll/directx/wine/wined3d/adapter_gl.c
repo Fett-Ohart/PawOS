@@ -5003,28 +5003,18 @@ static float wined3d_adapter_find_fill_offset(struct wined3d_caps_gl_ctx *ctx)
 }
 
 #ifdef __REACTOS__
-static DWORD WINAPI wined3d_no_3d_warning_proc(void *param)
-{
-    MessageBoxW(NULL,
-            L"ReactOS DirectX Needs at least OpenGL 2.0 or better\n\n"
-            L"Install a display driver that provides an OpenGL ICD to enable 3D "
-            L"acceleration. Or install Mesa3D from RAPPS",
-            L"ReactOS - no 3D acceleration",
-            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
-    return 0;
-}
+/* Set once this process has found out that its display driver has no usable
+ * OpenGL. That won't change while it runs, and looking is slow (a tenth of a
+ * second or more), while programs may ask for a new factory over and over.
+ *
+ * No message box: a program that gets a no carries on without 3D (Firefox
+ * does), and the person at the screen can't do anything about it. */
+static LONG wined3d_no_3d;
 
 static void wined3d_warn_no_3d(void)
 {
-    static LONG warned;
-    HANDLE thread;
-
-    /* Only warn once per process */
-    if (InterlockedCompareExchange(&warned, 1, 0))
-        return;
-
-    if ((thread = CreateThread(NULL, 0, wined3d_no_3d_warning_proc, NULL, 0, NULL)))
-        CloseHandle(thread);
+    if (!InterlockedExchange(&wined3d_no_3d, 1))
+        ERR("No display driver with OpenGL 2.0 or better, so no 3D for this program.\n");
 }
 #endif /* __REACTOS__ */
 
@@ -5190,6 +5180,11 @@ static BOOL wined3d_adapter_gl_init(struct wined3d_adapter_gl *adapter_gl,
 struct wined3d_adapter *wined3d_adapter_gl_create(unsigned int ordinal, unsigned int wined3d_creation_flags)
 {
     struct wined3d_adapter_gl *adapter;
+
+#ifdef __REACTOS__
+    if (wined3d_no_3d)
+        return NULL;
+#endif
 
     if (!(adapter = calloc(1, sizeof(*adapter))))
         return NULL;
