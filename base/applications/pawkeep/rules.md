@@ -10,6 +10,10 @@ real hardware. This file was put here by PawOS; notes of your own go into `notes
 - **Graphics drivers only when the owner says so**, for each one. A test PC can have a damaged board.
 - **Only this system's own drive.** Other systems and other drives in this PC are not for changing, formatting or
   "repairing". Don't open the owner's private folders on them.
+- **Does PawOS run from a USB stick?** (`reg query HKLM\SYSTEM\CurrentControlSet\Control /v SystemStartOptions` says `MININT`.) Then the
+  drives inside this PC belong to somebody's real system. Never write to them, never start Setup, and never add or
+  start a driver for drives (SATA, NVMe, RAID, SD cards), not even as a test. Settings and drivers are forgotten at every
+  restart, files on the stick stay. Restarting may lead to the other system, so ask the owner before you do it.
 - Never ask for passwords or codes. Never put serial numbers, network names, addresses or the owner's name into anything
   that leaves this PC.
 - Save what you found in `notes.md` **before** a step that may crash the PC, and write down which step it is. After a
