@@ -528,7 +528,6 @@ HvSyncHive(
         return FALSE;
     }
 
-#if (NTDDI_VERSION < NTDDI_VISTA)
     /* Update the alternate hive file if present */
     if (RegistryHive->Alternate)
     {
@@ -541,7 +540,6 @@ HvSyncHive(
             return FALSE;
         }
     }
-#endif
 
     /* Clear dirty bitmap. */
     RtlClearAllBits(&RegistryHive->DirtyVector);
@@ -634,10 +632,9 @@ HvWriteHive(
  * FALSE otherwise.
  *
  * @note
- * Vista+ replaced alternate hives with a dual-log mechanism.
- * This function is only available pre-Vista.
+ * Vista+ replaced alternate hives with a dual-log mechanism, which we don't
+ * have, so PawOS keeps the alternate hive whatever version it is built for.
  */
-#if (NTDDI_VERSION < NTDDI_VISTA)
 BOOLEAN
 CMAPI
 HvWriteAlternateHive(
@@ -645,9 +642,7 @@ HvWriteAlternateHive(
 {
     ASSERT(!RegistryHive->ReadOnly);
     ASSERT(RegistryHive->Signature == HV_HHIVE_SIGNATURE);
-#if (NTDDI_VERSION < NTDDI_VISTA)
     ASSERT(RegistryHive->Alternate);
-#endif
 
 #if !defined(_BLDR_)
     /* Update hive header modification time */
@@ -663,7 +658,6 @@ HvWriteAlternateHive(
 
     return TRUE;
 }
-#endif /* NTDDI_VERSION < NTDDI_VISTA */
 
 /**
  * @brief

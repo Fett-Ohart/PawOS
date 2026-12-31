@@ -39,10 +39,11 @@
 
 /* GLOBALS *******************************************************************/
 
-LIST_ENTRY DirtyVacbListHead;
+/* Valid from the start: the balancer thread may look at them before CcInitView runs */
+LIST_ENTRY DirtyVacbListHead = { &DirtyVacbListHead, &DirtyVacbListHead };
 /* Pass counter for CcRosFlushDirtyPages; VACBs are stamped with it (see ROS_VACB::FlushPass). */
 static ULONGLONG CcRosFlushPassSequence = 0;
-static LIST_ENTRY VacbLruListHead;
+static LIST_ENTRY VacbLruListHead = { &VacbLruListHead, &VacbLruListHead };
 
 NPAGED_LOOKASIDE_LIST iBcbLookasideList;
 static NPAGED_LOOKASIDE_LIST SharedCacheMapLookasideList;
@@ -1348,8 +1349,10 @@ CcFlushCache (
     OUT PIO_STATUS_BLOCK IoStatus)
 {
     PROS_SHARED_CACHE_MAP SharedCacheMap;
+    PFILE_OBJECT CacheFileObject;
     LONGLONG FlushStart, FlushEnd;
     NTSTATUS Status;
+    KIRQL OldIrql;
 
     CCTRACE(CC_API_DEBUG, "SectionObjectPointers=%p FileOffset=0x%I64X Length=%lu\n",
         SectionObjectPointers, FileOffset ? FileOffset->QuadPart : 0LL, Length);
@@ -1360,7 +1363,20 @@ CcFlushCache (
         goto quit;
     }
 
-    if (!SectionObjectPointers->SharedCacheMap)
+    /* Closing the last file must not free the shared map underneath this flush,
+     * nor close its file object: take part in the count, as the lazy writer
+     * and CcPurgeCacheSection do. */
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+    SharedCacheMap = SectionObjectPointers->SharedCacheMap;
+    if (SharedCacheMap)
+    {
+        SharedCacheMap->OpenCount++;
+        CacheFileObject = SharedCacheMap->FileObject;
+        ObReferenceObject(CacheFileObject);
+    }
+    KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+
+    if (!SharedCacheMap)
     {
         if (IoStatus)
         {
@@ -1379,14 +1395,12 @@ CcFlushCache (
         return;
     }
 
-    SharedCacheMap = SectionObjectPointers->SharedCacheMap;
-    ASSERT(SharedCacheMap);
     if (FileOffset)
     {
         FlushStart = FileOffset->QuadPart;
         Status = RtlLongLongAdd(FlushStart, Length, &FlushEnd);
         if (!NT_SUCCESS(Status))
-            goto quit;
+            goto release;
     }
     else
     {
@@ -1515,6 +1529,16 @@ CcFlushCache (
     }
 
     KeReleaseGuardedMutex(&SharedCacheMap->FlushCacheLock);
+
+release:
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+    ASSERT(SharedCacheMap->OpenCount != 0);
+    if (--SharedCacheMap->OpenCount == 0)
+        CcRosDeleteFileCache(CacheFileObject, SharedCacheMap, &OldIrql);
+    KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+
+    /* The caller may hold locks of the file system, so don't close from here */
+    ObDereferenceObjectDeferDelete(CacheFileObject);
 
 quit:
     if (IoStatus)
