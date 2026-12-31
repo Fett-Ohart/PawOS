@@ -43,6 +43,15 @@ typedef struct _PAWFW_QUESTION
     WCHAR Program[PAWFW_MAX_PATH];
 } PAWFW_QUESTION, *PPAWFW_QUESTION;
 
+/* A door for the home network, see IOCTL_PAWFW_OPEN_HOME. Network byte order. */
+typedef struct _PAWFW_HOME_DOOR
+{
+    ULONG Address;              /* our own IPv4 address on that network */
+    ULONG Router;               /* its router, which never comes in. 0 = none */
+    USHORT LocalPort;           /* host byte order */
+    USHORT Protocol;            /* 6 = TCP, 17 = UDP */
+} PAWFW_HOME_DOOR, *PPAWFW_HOME_DOOR;
+
 #define PAWFW_CTL(Function, Access) \
     CTL_CODE(FILE_DEVICE_NETWORK, 0xA00 + (Function), METHOD_BUFFERED, (Access))
 
@@ -57,3 +66,8 @@ typedef struct _PAWFW_QUESTION
 /* out: PAWFW_QUESTION, and takes it off the list.
    STATUS_NO_MORE_ENTRIES if there is nothing to ask. */
 #define IOCTL_PAWFW_NEXT_QUESTION   PAWFW_CTL(4, FILE_WRITE_ACCESS)
+/* in: PAWFW_HOME_DOOR. Lets PCs of that adapter's own subnet reach a socket of
+   the calling program, and nobody else. A rule that blocks the program is
+   stronger. The door closes with this handle, with the program, and as soon as
+   the adapter loses that address. */
+#define IOCTL_PAWFW_OPEN_HOME       PAWFW_CTL(5, FILE_WRITE_ACCESS)

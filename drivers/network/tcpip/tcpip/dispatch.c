@@ -10,6 +10,7 @@
  */
 
 #include "precomp.h"
+#include <firewall.h>
 
 #include <datagram.h>
 #include <pseh/pseh2.h>
@@ -1833,6 +1834,7 @@ NTSTATUS DispTdiSetIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
                 break;
             }
 
+            FwAddressGone( IF );
             IPRemoveInterfaceRoute( IF );
 
             IF->Unicast.Type = IP_ADDRESS_V4;
@@ -1875,6 +1877,7 @@ NTSTATUS DispTdiDeleteIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
 
     ForEachInterface(IF) {
         if( IF->Index == *NteIndex ) {
+            FwAddressGone( IF );
             IPRemoveInterfaceRoute( IF );
             IF->Unicast.Type = IP_ADDRESS_V4;
             IF->Unicast.Address.IPv4Address = 0;
