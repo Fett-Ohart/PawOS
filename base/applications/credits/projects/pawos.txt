@@ -1,0 +1,9 @@
+Name: PawOS
+By: Rune Paw
+For: The parts we added: the looks, the Start menu, Overpaw and more.
+Web: https://github.com/fett-ohart/pawos
+License: GNU General Public License, version 2 or later
+Text: GPL-2.0.txt
+
+Made by Rune Paw, on top of ReactOS and the other projects in this list.
+The whole source code is public, at the address above.
