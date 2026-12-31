@@ -36,8 +36,7 @@ FsRecGetDeviceSectors(IN PDEVICE_OBJECT DeviceObject,
     /* Only needed for disks */
     if (DeviceObject->DeviceType != FILE_DEVICE_DISK) return FALSE;
 
-    /* Only the partition length is needed. The legacy partition-information
-     * query rejects GPT before the NTFS driver can recognize its boot sector. */
+    /* Build the length IRP. (IOCTL_DISK_GET_PARTITION_INFO fails on GPT disks) */
     KeInitializeEvent(&Event, SynchronizationEvent, FALSE);
     Irp = IoBuildDeviceIoControlRequest(IOCTL_DISK_GET_LENGTH_INFO,
                                         DeviceObject,

@@ -9,6 +9,7 @@
  */
 
 #include "precomp.h"
+#include <math.h>
 #include "canvas.h"
 #include "find.h"
 #include "clip.h"

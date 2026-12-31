@@ -9761,6 +9761,10 @@ static LRESULT LISTVIEW_NCCreate(HWND hwnd, WPARAM wParam, const CREATESTRUCTW *
   /* infoPtr->notifyFormat will be filled in WM_CREATE */
 
   /* initialize color information  */
+#ifdef __REACTOS__
+  /* Before its first window, a program may have missed that a theme changed the colors */
+  COMCTL32_RefreshSysColors();
+#endif
   infoPtr->clrBk = CLR_NONE;
   infoPtr->clrText = CLR_DEFAULT;
   infoPtr->clrTextBk = CLR_DEFAULT;
@@ -10951,7 +10955,13 @@ static LRESULT LISTVIEW_NCPaint(const LISTVIEW_INFO *infoPtr, HRGN region)
     if (infoPtr->hwndHeader && LISTVIEW_IsHeaderEnabled(infoPtr))
     {
         GetWindowRect(infoPtr->hwndHeader, &window_rect);
+#ifdef __REACTOS__
+        /* r starts at 0 already */
+        MapWindowPoints(NULL, infoPtr->hwndSelf, (POINT *)&window_rect, 2);
+        OffsetRect(&window_rect, cxEdge, cyEdge);
+#else
         OffsetRect(&window_rect, -r.left, -r.top);
+#endif
         ExcludeClipRect(dc, window_rect.left, window_rect.top, window_rect.right, window_rect.bottom);
     }
 

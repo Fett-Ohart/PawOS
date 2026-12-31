@@ -104,6 +104,7 @@ static ULONG InbvTerminalBkgdColor = 40;
 /* FUNCTIONS *****************************************************************/
 
 #define RT_BITMAP   MAKEINTRESOURCE(2)
+#define RT_RCDATA   MAKEINTRESOURCE(10)
 
 CODE_SEG("INIT")
 static
@@ -146,6 +147,8 @@ FindBitmapResource(
     {
         /* Try to find the resource */
         ResourceInfo.Type = RT_BITMAP;
+        if (ResourceId == IDB_BOOTFX || ResourceId == IDB_BOOTSND)
+            ResourceInfo.Type = RT_RCDATA;
         ResourceInfo.Name = ResourceId;
         ResourceInfo.Language = MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL);
 

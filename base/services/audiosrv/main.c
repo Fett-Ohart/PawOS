@@ -150,6 +150,9 @@ ServiceMain(DWORD argc, LPWSTR argv)
         return;
     }
 
+    if (!StartAudioEngine())
+        DPRINT1("The audio engine didn't start\n");
+
     DPRINT("* Service started\n");
     /* Tell SCM we are now running, and we may be stopped */
     service_status.dwCurrentState = SERVICE_RUNNING;

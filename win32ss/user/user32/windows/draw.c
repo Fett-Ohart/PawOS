@@ -1248,6 +1248,7 @@ IntDrawState(HDC hdc, HBRUSH hbr, DRAWSTATEPROC func, LPARAM lp, WPARAM wp,
     HBITMAP hbm, hbmsave;
     HFONT hfsave;
     HBRUSH hbsave, hbrtmp = 0;
+    BOOL Dark = FALSE;
     HDC memdc;
     RECT rc;
     UINT dtflags = DT_NOCLIP;
@@ -1385,13 +1386,20 @@ IntDrawState(HDC hdc, HBRUSH hbr, DRAWSTATEPROC func, LPARAM lp, WPARAM wp,
         if(!tmp) goto cleanup;
     }
 
+    /* A light edge around disabled text makes it blurry on a dark background */
+    if (flags & DSS_DISABLED)
+    {
+        COLORREF Face = GetSysColor(COLOR_3DFACE);
+        Dark = (GetRValue(Face) * 3 + GetGValue(Face) * 6 + GetBValue(Face) < 1280);
+    }
+
     if (flags & DSS_DISABLED)
         hbrtmp = GetSysColorBrush(COLOR_3DHILIGHT);
     else if (flags & DSS_DEFAULT)
         hbrtmp = GetSysColorBrush(COLOR_3DSHADOW);
 
     /* Draw light or dark shadow */
-    if (flags & (DSS_DISABLED|DSS_DEFAULT))
+    if ((flags & (DSS_DISABLED|DSS_DEFAULT)) && !Dark)
     {
         if(!hbrtmp) goto cleanup;
         hbsave = (HBRUSH)SelectObject(hdc, hbrtmp);
@@ -1402,7 +1410,7 @@ IntDrawState(HDC hdc, HBRUSH hbr, DRAWSTATEPROC func, LPARAM lp, WPARAM wp,
 
     if (flags & DSS_DISABLED)
     {
-        hbr = hbrtmp = GetSysColorBrush(COLOR_3DSHADOW);
+        hbr = hbrtmp = GetSysColorBrush(Dark ? COLOR_GRAYTEXT : COLOR_3DSHADOW);
         if(!hbrtmp) goto cleanup;
     }
     else if (!hbr)

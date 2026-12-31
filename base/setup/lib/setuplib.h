@@ -62,6 +62,7 @@ typedef enum _ARCHITECTURE_TYPE
 #include "bootcode.h"
 #include "fsutil.h"
 #include "bootsup.h"
+#include "teamsup.h"
 #include "registry.h"
 #include "mui.h"
 #include "settings.h"

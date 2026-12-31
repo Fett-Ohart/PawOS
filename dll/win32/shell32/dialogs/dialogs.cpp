@@ -1096,8 +1096,9 @@ int WINAPI RestartDialogEx(HWND hWndOwner, LPCWSTR lpwstrReason, DWORD uFlags, D
 
 #define FONT_POINT_SIZE                 13
 
-#define DARK_GREY_COLOR                 RGB(244, 244, 244)
-#define LIGHT_GREY_COLOR                RGB(38, 38, 38)
+/* PawOS: these belong to dlg_bg.bmp, see media/pawos/logos/make_logos.py */
+#define FANCY_TEXT_COLOR                RGB(240, 236, 252)
+#define FANCY_MIDDLE_COLOR              RGB(36, 22, 76)
 
 /* Bitmap's size for buttons */
 #define CX_BITMAP                       33
@@ -1406,7 +1407,7 @@ static VOID FancyLogoffOnInit(HWND hwnd, PLOGOFF_DLG_CONTEXT pContext)
     pContext->hfFont = CreateFontW(lfHeight, 0, 0, 0, FW_MEDIUM, FALSE, 0, 0, 0, 0, 0, 0, 0, L"MS Shell Dlg");
     SendDlgItemMessageW(hwnd, IDC_LOG_OFF_TEXT_STATIC, WM_SETFONT, (WPARAM)pContext->hfFont, TRUE);
 
-    pContext->hBrush = CreateSolidBrush(DARK_GREY_COLOR);
+    pContext->hBrush = CreateSolidBrush(FANCY_MIDDLE_COLOR);
 
     pContext->hImageStrip = LoadBitmapW(shell32_hInstance, MAKEINTRESOURCEW(IDB_IMAGE_STRIP));
 
@@ -1502,13 +1503,13 @@ INT_PTR CALLBACK LogOffDialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
             switch (StaticID)
             {
                 case IDC_LOG_OFF_TEXT_STATIC:
-                   SetTextColor(hdcStatic, DARK_GREY_COLOR);
+                   SetTextColor(hdcStatic, FANCY_TEXT_COLOR);
                    SetBkMode(hdcStatic, TRANSPARENT);
                    return (INT_PTR)GetStockObject(HOLLOW_BRUSH);
 
                 case IDC_LOG_OFF_STATIC:
                 case IDC_SWITCH_USER_STATIC:
-                    SetTextColor(hdcStatic, LIGHT_GREY_COLOR);
+                    SetTextColor(hdcStatic, FANCY_TEXT_COLOR);
                     SetBkMode(hdcStatic, TRANSPARENT);
                     return (LONG_PTR)pContext->hBrush;
             }

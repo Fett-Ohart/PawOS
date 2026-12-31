@@ -27,6 +27,7 @@
 #define IDB_REACTOS   106
 #define IDB_LINE      107
 #define IDB_MIDNIGHTRUNE 108
+#define IDB_MOONGLASS 109
 
 #define IDI_ICON1 10
 #define IDI_ICON2 11
@@ -174,6 +175,7 @@
 #define IDS_LUNAR   3802
 #define IDS_MIZU    3803
 #define IDS_MIDNIGHTRUNE 3804
+#define IDS_MOONGLASS 3805
 
 #define IDS_INSTALLATIONTITLE           3900
 #define IDS_INSTALLATIONSUBTITLE        3901

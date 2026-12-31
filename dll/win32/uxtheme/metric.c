@@ -52,6 +52,22 @@ BOOL WINAPI GetThemeSysBool(HTHEME hTheme, int iBoolID)
     return FALSE;
 }
 
+#ifdef __REACTOS__
+/* PawOS: for the colors a theme doesn't name, in the order of COLOR_xxx. With the present color instead,
+ * a light theme chosen after a dark one had white letters on white. */
+static const COLORREF g_PlainColors[] =
+{
+    RGB(212, 208, 200), RGB(8, 6, 18), RGB(10, 36, 106), RGB(128, 128, 128),
+    RGB(212, 208, 200), RGB(255, 255, 255), RGB(0, 0, 0), RGB(0, 0, 0),
+    RGB(0, 0, 0), RGB(255, 255, 255), RGB(212, 208, 200), RGB(212, 208, 200),
+    RGB(128, 128, 128), RGB(10, 36, 106), RGB(255, 255, 255), RGB(212, 208, 200),
+    RGB(128, 128, 128), RGB(128, 128, 128), RGB(0, 0, 0), RGB(212, 208, 200),
+    RGB(255, 255, 255), RGB(64, 64, 64), RGB(212, 208, 200), RGB(0, 0, 0),
+    RGB(255, 255, 225), RGB(181, 181, 181), RGB(0, 0, 128), RGB(166, 202, 240),
+    RGB(192, 192, 192), RGB(49, 106, 197), RGB(236, 233, 216)
+};
+#endif
+
 /***********************************************************************
  *      GetThemeSysColor                                    (UXTHEME.@)
  */
@@ -72,6 +88,10 @@ COLORREF WINAPI GetThemeSysColor(HTHEME hTheme, int iColorID)
             else
                 SetLastError(hr);
        }
+#ifdef __REACTOS__
+        else if (iColorID >= 0 && iColorID < ARRAYSIZE(g_PlainColors) && iColorID != COLOR_DESKTOP)
+            return g_PlainColors[iColorID];
+#endif
     }
     return GetSysColor(iColorID);
 }

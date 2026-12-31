@@ -1,3 +1,6 @@
+PawOS: dlg_bg.bmp, image_strip.bmp and reactos_flag.bmp are now drawn by
+media/pawos/logos/make_logos.py. What follows is about the ReactOS originals.
+
 The following bitmaps are made by Splitwirez (Splitwirez@gmail.com).
 
 dlg_bg.bmp

@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include "PawTags.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shcn);
 
@@ -676,6 +677,8 @@ EXTERN_C void WINAPI
 SHChangeNotify(LONG wEventId, UINT uFlags, LPCVOID dwItem1, LPCVOID dwItem2)
 {
     TRACE("(0x%08x,0x%08x,%p,%p)\n", wEventId, uFlags, dwItem1, dwItem2);
+
+    PawTag_Notified(wEventId, uFlags, dwItem1, dwItem2);
 
     if (!GetNotificationServer(FALSE))
         return;

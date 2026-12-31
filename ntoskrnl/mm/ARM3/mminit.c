@@ -1910,19 +1910,15 @@ MiBuildPagedPool(VOID)
     }
 #elif defined(_M_AMD64)
     //
-    // Size paged pool the same way as x86 (twice the size of nonpaged pool),
-    // but bound it to the VA window dedicated to paged pool. On x64 the nonpaged
-    // pool expansion area lives in a separate, far higher region, so it cannot
-    // be used as the upper bound the way it is on x86. Leaving paged pool at the
-    // 32 MB static minimum (as happened when this whole block was x86-only) made
-    // every allocation larger than that fail outright.
+    // Address space is no concern here, so only physical memory limits paged
+    // pool: allow half of it, up to 16GB. The pool still grows on demand.
     //
-    MmSizeOfPagedPoolInBytes = 2 * MmMaximumNonPagedPoolInBytes;
-    if (MmSizeOfPagedPoolInBytes > MI_PAGED_POOL_SIZE)
+    if (MmSizeOfPagedPoolInBytes == 0 || MmSizeOfPagedPoolInBytes == MI_MIN_INIT_PAGED_POOLSIZE)
     {
-        MmSizeOfPagedPoolInBytes = MI_PAGED_POOL_SIZE;
+        MmSizeOfPagedPoolInBytes = ((SIZE_T)MmNumberOfPhysicalPages << PAGE_SHIFT) / 2;
+        MmSizeOfPagedPoolInBytes = min(MmSizeOfPagedPoolInBytes, min(16ULL * 1024 * _1MB, MI_PAGED_POOL_SIZE));
     }
-#endif // _M_IX86
+#endif // _M_AMD64
 
     //
     // Get the size in pages and make sure paged pool is at least 32MB.

@@ -404,8 +404,11 @@ AtaPdoHandleStorageManageDataSetAttributes(
 {
     PAGED_CODE();
 
-    // TODO: Implement
-    return Irp->IoStatus.Status;
+    /*
+     * The class driver sends SCSI UNMAP commands when told that this is not supported.
+     * Leaving the status alone would tell it that nothing is left to do.
+     */
+    return STATUS_NOT_SUPPORTED;
 }
 
 static

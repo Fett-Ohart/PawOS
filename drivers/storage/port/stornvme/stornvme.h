@@ -45,6 +45,9 @@
 #define NVME_IO_QUEUE_ID        1
 #define NVME_IO_QUEUE_DEPTH     1024
 
+/* Ranges one Dataset Management command can hold, they fill exactly one 4K page */
+#define NVME_MAX_DSM_RANGES     256
+
 /* PRP entries that fit in one list page */
 #define NVME_MAX_PRP_ENTRIES    (PAGE_SIZE / sizeof(ULONGLONG))
 
@@ -193,6 +196,9 @@ typedef struct _NVME_ADAPTER_EXTENSION
 
     /* VWC, flushes are required */
     BOOLEAN VolatileWriteCache;
+
+    /* ONCS, blocks can be deallocated (TRIM) */
+    BOOLEAN DatasetManagement;
 
     /* Indexed by NSID - 1 */
     NVME_NAMESPACE Namespaces[NVME_MAX_NAMESPACES];
@@ -379,6 +385,13 @@ NvmpBuildReadWrite(
     _In_ PNVME_NAMESPACE Namespace,
     _In_ PNVME_REQUEST_CONTEXT Context,
     _In_ PCDB Cdb);
+
+BOOLEAN
+NvmpBuildUnmap(
+    _In_ PNVME_ADAPTER_EXTENSION Adapter,
+    _In_ PVOID Srb,
+    _In_ PNVME_NAMESPACE Namespace,
+    _In_ PNVME_REQUEST_CONTEXT Context);
 
 BOOLEAN
 NvmpBuildFlush(

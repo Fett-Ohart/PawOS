@@ -80,6 +80,8 @@ CMiniportWaveCyclicStream::~CMiniportWaveCyclicStream ()
 
     // Release the scatter/gather table.
     BDList_Free();
+
+    obj_Release((PVOID *)&m_DmaChannel);
 }
 
 /*****************************************************************************
@@ -107,6 +109,23 @@ NTSTATUS CMiniportWaveCyclicStream::Init_()
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    //
+    // Create the DMA channel that holds the sound of this stream.
+    //
+    NTSTATUS ntStatus = Miniport->Port->NewMasterDmaChannel (&m_DmaChannel,
+                                                             NULL,
+                                                             NULL,
+                                                             0x1FFFE,
+                                                             TRUE,
+                                                             FALSE,
+                                                             Width32Bits,
+                                                             MaximumDmaSpeed);
+    if (!NT_SUCCESS (ntStatus))
+    {
+        DOUT (DBG_ERROR, ("Failed on NewMasterDmaChannel!"));
+        return ntStatus;
+    }
+
     return ResizeBuffer();
 }
 
@@ -129,7 +148,7 @@ NTSTATUS CMiniportWaveCyclicStream::ResizeBuffer(void)
     DWORD totalSize = bufferSize * NBUFFERS;
 
     // allocate buffer
-    PDMACHANNEL DmaChannel = Miniport->DmaChannel;
+    PDMACHANNEL DmaChannel = m_DmaChannel;
     DWORD allocSize = DmaChannel->AllocatedBufferSize();
     if(totalSize > allocSize)
     {
