@@ -88,6 +88,15 @@ VOID PgSetLessMemory(BOOL bLess);
 ULONG PgEngineMemory(PBOOL pLoading);
 BOOL PgIsEngine(DWORD ProcessId);
 ULONG PgEngineRules(VOID);
+/* Changes when an engine gets ready: what was clean before may not be clean now */
+ULONG PgEngineTurn(VOID);
 PBYTE PgBeginAsk(VOID);
 BOOL PgAskEngines(ULONG Size, PPG_FINDING Finding, PBOOL pAllAnswered);
 VOID PgEndAsk(VOID);
+VOID PgReloadEngine(PCWSTR Folder);
+DWORD PgRunHelper(PCWSTR Program, PCWSTR Arguments, BOOL bWeak, HANDLE hStopEvent, DWORD dwTimeout);
+
+/* fresh.c: new virus lists once a day */
+VOID PgInitFresh(HANDLE hStop);
+VOID PgFetchNow(VOID);
+#define PG_CONTROL_FETCH    128     /* sc control PawGuard 128 */

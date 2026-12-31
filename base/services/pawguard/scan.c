@@ -266,23 +266,23 @@ ReadAt(const PG_SOURCE *Source, HANDLE hEvent, ULONGLONG Offset, PVOID Buffer, U
 }
 
 /* Files that every engine found clean, so that copies and second looks are quick. Forgotten when
-   the rules change: a restart of an engine brings another number of rules. */
+   an engine gets ready, because it may have new rules. */
 #define CLEAN_FILES     4096
 static BYTE CleanFiles[CLEAN_FILES][PG_HASH_SIZE];
-static ULONG CleanRules;
+static ULONG CleanTurn;
 
 static
 BOOL
 IsKnownClean(const BYTE *Hash)
 {
-    ULONG Slot = (*(const ULONG*)Hash) % CLEAN_FILES, Rules = PgEngineRules();
+    ULONG Slot = (*(const ULONG*)Hash) % CLEAN_FILES, Turn = PgEngineTurn();
     BOOL bClean = FALSE;
 
     EnterCriticalSection(&WantedLock);
-    if (Rules != CleanRules)
+    if (Turn != CleanTurn)
     {
         ZeroMemory(CleanFiles, sizeof(CleanFiles));
-        CleanRules = Rules;
+        CleanTurn = Turn;
     }
     else
     {
@@ -296,7 +296,7 @@ static
 ULONG
 AskEngines(const PG_SOURCE *Source, HANDLE hEvent, PPG_FINDING Finding)
 {
-    ULONG Verdict = PAWGUARD_VERDICT_CLEAN, Size = 0, Rules = PgEngineRules();
+    ULONG Verdict = PAWGUARD_VERDICT_CLEAN, Size = 0, Turn = PgEngineTurn();
     BOOL bAll = TRUE, bWhole;
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG cbRead;
@@ -319,10 +319,10 @@ AskEngines(const PG_SOURCE *Source, HANDLE hEvent, PPG_FINDING Finding)
     {
         Verdict = PAWGUARD_VERDICT_BAD;
     }
-    else if (bWhole && bAll && Rules == PgEngineRules())
+    else if (bWhole && bAll && Turn == PgEngineTurn())
     {
         EnterCriticalSection(&WantedLock);
-        if (Rules == CleanRules)
+        if (Turn == CleanTurn)
             CopyMemory(CleanFiles[(*(ULONG*)Finding->Hash) % CLEAN_FILES], Finding->Hash, PG_HASH_SIZE);
         LeaveCriticalSection(&WantedLock);
     }

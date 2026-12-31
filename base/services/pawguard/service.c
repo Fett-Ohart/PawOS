@@ -412,6 +412,10 @@ ControlHandler(DWORD dwControl, DWORD dwEventType, LPVOID lpEventData, LPVOID lp
         case SERVICE_CONTROL_INTERROGATE:
             SetServiceStatus(hStatus, &ServiceStatus);
             return NO_ERROR;
+
+        case PG_CONTROL_FETCH:
+            PgFetchNow();
+            return NO_ERROR;
     }
     return ERROR_CALL_NOT_IMPLEMENTED;
 }
@@ -435,6 +439,7 @@ ServiceMain(DWORD argc, LPWSTR *argv)
     PgInitScan();
     PgInitDog();
     PgInitEngines(hStopEvent, PgReadValue(L"LessMemory", 0));
+    PgInitFresh(hStopEvent);
 
     hThread = CreateThread(NULL, 0, PipeThread, NULL, 0, NULL);
     if (hThread)

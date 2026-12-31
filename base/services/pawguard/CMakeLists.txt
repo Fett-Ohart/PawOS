@@ -2,6 +2,7 @@
 add_executable(pawguard
     dog.c
     engines.c
+    fresh.c
     locker.c
     odd.c
     scan.c

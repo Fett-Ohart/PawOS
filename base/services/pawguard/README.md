@@ -12,6 +12,7 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 | The checker: reads the file, compares, locks up | `base/services/pawguard` | The door lets everything through |
 | The guard dog: watches what programs do, and asks | `base/services/pawguard/dog.c` | Checking goes on |
 | The two scanner engines, each its own program | `base/services/pawguard/engines` | Only the wanted list is checked |
+| Fresh lists, once a day | `base/services/pawguard/fresh.c`, `engines/clam/pawfresh.c` | The lists get old |
 | The window and the corner card | `dll/cpl/pawguard` | Checking goes on, only silently |
 | What they say to each other | `sdk/include/reactos/drivers/pawguard` | |
 
@@ -70,6 +71,27 @@ start of a program takes the extra time. New signatures make it forget.
 
 A YARA rule can say how bad its find is: `meta: paw_level = 0` to `3`. Without it, it is 2. ClamAV has no levels, so
 `pawclam.c` guesses from the signature's name.
+
+## Fresh lists
+
+Once a day, at a random minute, the checker starts two other programs and waits for them. It has no internet code of its
+own. A new PC starts 2 to 5 minutes after it is on, one that was off for longer than a day after 5 to 30 minutes. Without
+internet it tries again about every hour. There is no card and no question.
+
+- `pawfresh.exe`, beside `pawclam.exe`, is ClamAV's own updater library. It asks `database.clamav.net` for ClamAV's lists,
+  usually only for what changed, and checks them against ClamAV's certificate before the old ones go. It has no
+  administrator rights. ClamAV's servers see the internet address and a random number the program made up for itself,
+  nothing about files or programs. When they say "not so often", it waits.
+- `pawupdate.exe /lists` fetches our own YARA rules and wanted list, once there are any, and checks who made them. It puts
+  the folder with the newest ones into `HKLM\SOFTWARE\Rune Paw\PawOS\Lists`, value `Folder`. The checker copies them
+  from there. It is only asked when the value `Ready` in that key is 1, because older updaters don't know `/lists`.
+
+An engine starts again when its rules are new. Until it has loaded them, the other one goes on alone. The time of the last
+good look is in the same key, value `Refreshed`. `FreshLists` = 0 under `Services\PawGuard\Parameters` turns all of it off, and
+`sc control PawGuard 128` does it right away. `ListsResult` says how it went (see `pawfresh.c`).
+
+PawOS's name lookup can't ask for text entries yet, so `pawfresh.exe` finds out over the web what is newest. That works, and
+is a little more for ClamAV's servers to do.
 
 They are built outside the normal build, because they need other tools:
 

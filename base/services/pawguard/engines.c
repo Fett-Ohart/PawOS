@@ -44,6 +44,7 @@ static CRITICAL_SECTION StartLock;  /* one start at a time. Never taken together
 static WCHAR szEngines[MAX_PATH];
 static HANDLE hStop;
 static volatile LONG LessMemory;
+static volatile LONG Turn;          /* another number each time an engine gets ready */
 
 /* STARTING *******************************************************************/
 
@@ -205,7 +206,9 @@ EngineThread(PVOID Parameter)
                 {
                     Engine->Rules = Answer.Level;
                     SetPriorityClass(Engine->hProcess, NORMAL_PRIORITY_CLASS);
+                    InterlockedIncrement(&Turn);
                     InterlockedExchange(&Engine->Ready, TRUE);
+                    InterlockedIncrement(&Turn);
                     dwPause = 2000;
                 }
                 else
@@ -229,6 +232,77 @@ EngineThread(PVOID Parameter)
             return 0;
         dwPause = min(dwPause * 2, 600000);
     }
+}
+
+/* Runs a program that fetches something, and waits for it. bWeak: with as few rights as an
+   engine. Returns its exit code, 2 if it couldn't be started or took too long. */
+DWORD
+PgRunHelper(PCWSTR Program, PCWSTR Arguments, BOOL bWeak, HANDLE hStopEvent, DWORD dwTimeout)
+{
+    WCHAR szCommand[4 * MAX_PATH];
+    PROCESS_INFORMATION Process;
+    STARTUPINFOW Startup;
+    HANDLE hToken = NULL, hJob, Wait[2];
+    DWORD dwResult = 2;
+    BOOL bStarted;
+
+    if (GetFileAttributesW(Program) == INVALID_FILE_ATTRIBUTES)
+        return 2;
+    StringCchPrintfW(szCommand, _countof(szCommand), L"\"%s\" %s", Program, Arguments);
+    hJob = MakeFence();
+    if (bWeak)
+        hToken = MakeWeakToken();
+    if (hJob && (hToken || !bWeak))
+    {
+        ZeroMemory(&Startup, sizeof(Startup));
+        Startup.cb = sizeof(Startup);
+        if (bWeak)
+        {
+            bStarted = CreateProcessAsUserW(hToken, Program, szCommand, NULL, NULL, FALSE,
+                                            CREATE_SUSPENDED | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                                            NULL, NULL, &Startup, &Process);
+        }
+        else
+        {
+            bStarted = CreateProcessW(Program, szCommand, NULL, NULL, FALSE,
+                                      CREATE_SUSPENDED | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                                      NULL, NULL, &Startup, &Process);
+        }
+        if (bStarted)
+        {
+            if (AssignProcessToJobObject(hJob, Process.hProcess))
+            {
+                ResumeThread(Process.hThread);
+                Wait[0] = Process.hProcess;
+                Wait[1] = hStopEvent;
+                if (WaitForMultipleObjects(2, Wait, FALSE, dwTimeout) == WAIT_OBJECT_0)
+                    GetExitCodeProcess(Process.hProcess, &dwResult);
+            }
+            TerminateProcess(Process.hProcess, 2);
+            CloseHandle(Process.hThread);
+            CloseHandle(Process.hProcess);
+        }
+    }
+    Drop(&hToken);
+    Drop(&hJob);
+    return dwResult;
+}
+
+/* Its rules are new: its thread sees the end and starts it again */
+VOID
+PgReloadEngine(PCWSTR Folder)
+{
+    ULONG i;
+
+    EnterCriticalSection(&AskLock);
+    for (i = 0; i < ENGINE_COUNT; i++)
+    {
+        if (!Engines[i].hProcess || lstrcmpiW(Engines[i].Folder, Folder))
+            continue;
+        InterlockedExchange(&Engines[i].Ready, FALSE);
+        TerminateProcess(Engines[i].hProcess, 1);
+    }
+    LeaveCriticalSection(&AskLock);
 }
 
 VOID
@@ -331,6 +405,12 @@ PgEngineMemory(PBOOL pLoading)
     LastMemory = (ULONG)(Bytes / (1024 * 1024));
     LeaveCriticalSection(&AskLock);
     return LastMemory;
+}
+
+ULONG
+PgEngineTurn(VOID)
+{
+    return Turn;
 }
 
 ULONG
