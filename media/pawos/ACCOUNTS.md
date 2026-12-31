@@ -31,6 +31,9 @@ the first person gets a **window station** (WinSta1, WinSta2 and so on) in the s
 | Who may change accounts, the closed password store | `dll/win32/samsrv/access.c` |
 | Who may install and change services | `ScmGetAllowedAccess` in `base/system/services/rpcserver.c` |
 | Limited users change their own password, logons without extra rights | `dll/win32/lsasrv/authport.c`, `authpackage.c` |
+| Windows, keys and messages of somebody else are out of reach | `IntIsWindowOfSomebodyElse` in `win32ss/user/ntuser/window.c`, `GetAsyncKeyState` |
+| Network, icons and certificates for limited accounts (they had none) | `drivers/network/tcpip`, `dll/win32/wshtcpip`, `shell32/wine/shellpath.c`, `crypt32` |
+| Welcome screen and lock screen | `dll/win32/msgina/welcome.cpp`, `gui.c` |
 | The window | `dll/cpl/usrmgr/accounts.c` |
 | Pictures of the accounts | `sdk/lib/pawui/userpic.c`, drawn by `media/pawos/art/accounts/make_pictures.py` |
 
@@ -41,6 +44,20 @@ of its caller's token.
 
 `privacy.c` works once per PC and once per profile, and remembers that under `ProfileList` (`PawProtected`,
 `PawPrivate`). FAT32 has no permissions: files are not private there.
+
+**Services:** a limited account may look at services and start installed ones, because sound, the installer and
+network folders start theirs in the name of the person. It can't stop, change or install any. So a service must
+check its own switch when it starts, and end if it is off.
+
+## How to test it
+
+Use a fresh install: accounts from an older build keep the old permissions. Make two accounts, one limited.
+
+1. Switch both ways with a program open, also from the lock screen. The taskbar must come back complete.
+2. As the limited one, try to open the other's folder, write to `C:\ReactOS`, change `HKLM`, add an account and
+   change a password with a wrong old one. Everything must be refused, and say so.
+3. Turn on "Keep other administrators out" and look at that folder as another administrator: access denied.
+4. Make a password while signed in, then lock the PC: the lock screen must ask for it.
 
 ## Limits
 
