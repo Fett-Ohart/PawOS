@@ -1267,6 +1267,7 @@ static NTSTATUS update_tree_extents(device_extension* Vcb, tree* t, PIRP Irp) {
 
                                     if (ce) {
                                         LIST_ENTRY* le2;
+                                        bool listed = false, old_listed = false;
 
                                         le2 = ce->refs.Flink;
                                         while (le2 != &ce->refs) {
@@ -1275,6 +1276,7 @@ static NTSTATUS update_tree_extents(device_extension* Vcb, tree* t, PIRP Irp) {
                                             if (cer->type == BTRFS_SHARED_DATA_REF_KEY && cer->offset == t->header.bytenr) {
                                                 ce->count--;
                                                 cer->sdr.count--;
+                                                listed = true;
                                                 break;
                                             }
 
@@ -1287,6 +1289,7 @@ static NTSTATUS update_tree_extents(device_extension* Vcb, tree* t, PIRP Irp) {
 
                                             if (cer->type == BTRFS_SHARED_DATA_REF_KEY && cer->offset == t->header.bytenr) {
                                                 ce->old_count--;
+                                                old_listed = true;
 
                                                 if (cer->sdr.count > 1)
                                                     cer->sdr.count--;
@@ -1300,6 +1303,15 @@ static NTSTATUS update_tree_extents(device_extension* Vcb, tree* t, PIRP Irp) {
 
                                             le2 = le2->Flink;
                                         }
+
+                                        // update_changed_extent_ref starts with the refcount of the extent item, which
+                                        // has the shared ref in it, but doesn't list that one. Without this the count
+                                        // never gets to 0, and the space stays "used" when the extent is gone.
+                                        if (!listed)
+                                            ce->count--;
+
+                                        if (!old_listed)
+                                            ce->old_count--;
                                     }
                                 }
                             }

@@ -38,6 +38,17 @@
 #define FSCTL_BTRFS_RESIZE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x848, METHOD_IN_DIRECT, FILE_ANY_ACCESS)
 #define IOCTL_BTRFS_UNLOAD CTL_CODE(FILE_DEVICE_UNKNOWN, 0x849, METHOD_NEITHER, FILE_ANY_ACCESS)
 #define FSCTL_BTRFS_GET_CSUM_INFO CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84a, METHOD_BUFFERED, FILE_READ_ACCESS)
+#ifdef __REACTOS__
+// On the root of a subvolume: the volume shows this one from the next start on. The one in use stays until then.
+#define FSCTL_BTRFS_SET_DEFAULT_SUBVOL CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84b, METHOD_NEITHER, FILE_ANY_ACCESS)
+// Which subvolume the file is in, and which one the volume shows from the next start on
+#define FSCTL_BTRFS_GET_DEFAULT_SUBVOL CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84c, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+typedef struct {
+    uint64_t subvol;
+    uint64_t default_subvol;
+} btrfs_default_subvol;
+#endif
 
 typedef struct {
     uint64_t subvol;

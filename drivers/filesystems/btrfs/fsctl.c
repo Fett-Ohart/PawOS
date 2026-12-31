@@ -5431,6 +5431,161 @@ static NTSTATUS get_csum_info(device_extension* Vcb, PFILE_OBJECT FileObject, bt
     return Status;
 }
 
+#ifdef __REACTOS__
+static const char default_name[] = "default";
+#define DEFAULT_NAME_CRC32 0x8dbfc2d2
+
+// Finds the entry in the root tree that says which subvolume a volume starts with
+static NTSTATUS find_default_item(device_extension* Vcb, traverse_ptr* tp, PIRP Irp) {
+    struct btrfs_key searchkey;
+    struct btrfs_dir_item* di;
+    NTSTATUS Status;
+
+    searchkey.objectid = Vcb->superblock.root_dir_objectid;
+    searchkey.type = BTRFS_DIR_ITEM_KEY;
+    searchkey.offset = DEFAULT_NAME_CRC32;
+
+    Status = find_item(Vcb, Vcb->root_root, tp, &searchkey, false, Irp);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (keycmp(tp->item->key, searchkey))
+        return STATUS_NOT_FOUND;
+
+    di = (struct btrfs_dir_item*)tp->item->data;
+
+    if (tp->item->size != sizeof(struct btrfs_dir_item) + sizeof(default_name) - 1 || di->name_len != sizeof(default_name) - 1 ||
+        RtlCompareMemory(&di[1], default_name, di->name_len) != di->name_len || di->location.type != BTRFS_ROOT_ITEM_KEY) {
+        ERR("the default subvolume's entry is not as expected\n");
+        return STATUS_FILE_CORRUPT_ERROR;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS set_default_subvol(device_extension* Vcb, PFILE_OBJECT FileObject, PIRP Irp) {
+    NTSTATUS Status;
+    traverse_ptr tp;
+    struct btrfs_dir_item *old, *di;
+    struct btrfs_key key;
+    fcb* fcb;
+    uint16_t size = sizeof(struct btrfs_dir_item) + sizeof(default_name) - 1;
+
+    if (!SeSinglePrivilegeCheck(RtlConvertLongToLuid(SE_MANAGE_VOLUME_PRIVILEGE), Irp->RequestorMode))
+        return STATUS_PRIVILEGE_NOT_HELD;
+
+    if (!FileObject || !FileObject->FsContext || FileObject->FsContext == Vcb->volume_fcb)
+        return STATUS_INVALID_PARAMETER;
+
+    fcb = FileObject->FsContext;
+
+    if (fcb == Vcb->dummy_fcb || !fcb->subvol || fcb->ads || fcb->inode != fcb->subvol->root_item.root_dirid)
+        return STATUS_INVALID_PARAMETER;
+
+    // The system can't run from something it can't write to
+    if (fcb->subvol->root_item.flags & BTRFS_ROOT_SUBVOL_RDONLY)
+        return STATUS_MEDIA_WRITE_PROTECTED;
+
+    if (Vcb->readonly)
+        return STATUS_MEDIA_WRITE_PROTECTED;
+
+    ExAcquireResourceExclusiveLite(&Vcb->tree_lock, true);
+
+    // Everything in the new subvolume has to be on the disk before anything points to it
+    flush_fcb_caches(Vcb);
+
+    if (Vcb->need_write) {
+        Status = do_write(Vcb, Irp);
+        if (!NT_SUCCESS(Status))
+            goto end;
+    }
+
+    free_trees(Vcb);
+
+    Status = find_default_item(Vcb, &tp, Irp);
+    if (!NT_SUCCESS(Status)) {
+        ERR("find_default_item returned %08lx\n", Status);
+        goto end;
+    }
+
+    old = (struct btrfs_dir_item*)tp.item->data;
+
+    if (old->location.objectid != fcb->subvol->id) {
+        di = ExAllocatePoolWithTag(PagedPool, size, ALLOC_TAG);
+        if (!di) {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto end;
+        }
+
+        RtlCopyMemory(di, old, size);
+        di->location.objectid = fcb->subvol->id;
+        di->location.offset = 0xffffffffffffffff;
+        key = tp.item->key;
+
+        Status = delete_tree_item(Vcb, &tp);
+        if (!NT_SUCCESS(Status)) {
+            ERR("delete_tree_item returned %08lx\n", Status);
+            ExFreePool(di);
+            goto end;
+        }
+
+        Status = insert_tree_item(Vcb, Vcb->root_root, key.objectid, key.type, key.offset, di, size, NULL, Irp);
+        if (!NT_SUCCESS(Status)) {
+            // Nothing was written yet. Forget the change, a later commit must not write half of it.
+            ERR("insert_tree_item returned %08lx\n", Status);
+            ExFreePool(di);
+            free_trees(Vcb);
+            goto end;
+        }
+    }
+
+    if (fcb->subvol->id != BTRFS_FS_TREE_OBJECTID)
+        Vcb->superblock.incompat_flags |= BTRFS_FEATURE_INCOMPAT_DEFAULT_SUBVOL;
+
+    Vcb->need_write = true;
+    Status = do_write(Vcb, Irp);
+
+end:
+    free_trees(Vcb);
+    ExReleaseResourceLite(&Vcb->tree_lock);
+
+    return Status;
+}
+
+static NTSTATUS get_default_subvol(device_extension* Vcb, PFILE_OBJECT FileObject, btrfs_default_subvol* out, ULONG outlen, ULONG_PTR* retlen, PIRP Irp) {
+    NTSTATUS Status;
+    traverse_ptr tp;
+    fcb* fcb;
+
+    if (!FileObject || !FileObject->FsContext || FileObject->FsContext == Vcb->volume_fcb)
+        return STATUS_INVALID_PARAMETER;
+
+    fcb = FileObject->FsContext;
+
+    if (fcb == Vcb->dummy_fcb || !fcb->subvol || !out || outlen < sizeof(btrfs_default_subvol))
+        return STATUS_INVALID_PARAMETER;
+
+    ExAcquireResourceSharedLite(&Vcb->tree_lock, true);
+
+    out->subvol = fcb->subvol->id;
+    out->default_subvol = BTRFS_FS_TREE_OBJECTID;
+    Status = STATUS_SUCCESS;
+
+    if (Vcb->superblock.incompat_flags & BTRFS_FEATURE_INCOMPAT_DEFAULT_SUBVOL) {
+        Status = find_default_item(Vcb, &tp, Irp);
+        if (NT_SUCCESS(Status))
+            out->default_subvol = ((struct btrfs_dir_item*)tp.item->data)->location.objectid;
+    }
+
+    ExReleaseResourceLite(&Vcb->tree_lock);
+
+    if (NT_SUCCESS(Status))
+        *retlen = sizeof(btrfs_default_subvol);
+
+    return Status;
+}
+#endif
+
 NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
     PIRP Irp = *Pirp;
     PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
@@ -6026,6 +6181,17 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
             Status = resize_device(DeviceObject->DeviceExtension, Irp->AssociatedIrp.SystemBuffer,
                                    IrpSp->Parameters.FileSystemControl.InputBufferLength, Irp);
             break;
+
+#ifdef __REACTOS__
+        case FSCTL_BTRFS_SET_DEFAULT_SUBVOL:
+            Status = set_default_subvol(DeviceObject->DeviceExtension, IrpSp->FileObject, Irp);
+            break;
+
+        case FSCTL_BTRFS_GET_DEFAULT_SUBVOL:
+            Status = get_default_subvol(DeviceObject->DeviceExtension, IrpSp->FileObject, Irp->AssociatedIrp.SystemBuffer,
+                                        IrpSp->Parameters.FileSystemControl.OutputBufferLength, &Irp->IoStatus.Information, Irp);
+            break;
+#endif
 
         case FSCTL_BTRFS_GET_CSUM_INFO:
             Status = get_csum_info(DeviceObject->DeviceExtension, IrpSp->FileObject, Irp->AssociatedIrp.SystemBuffer,
