@@ -1988,6 +1988,67 @@ AddGptPartitionsToDisk(
     ScanForUnpartitionedDiskSpace(DiskEntry);
 }
 
+/*
+ * Tell whether a disk without partitions holds something nevertheless. Many file
+ * systems, encrypted disks, LVM and RAID need no partition table; all of them
+ * leave something in the first or in the last megabyte. When in doubt, say yes.
+ */
+static
+BOOLEAN
+HoldsUnknownData(
+    _In_ HANDLE FileHandle,
+    _In_ PDISKENTRY DiskEntry)
+{
+    const ULONG BufferSize = 64 * 1024;
+    const ULONGLONG AreaSize = 1024 * 1024;
+    ULONGLONG DiskSize = DiskEntry->SectorCount.QuadPart * DiskEntry->BytesPerSector;
+    LARGE_INTEGER Offset;
+    IO_STATUS_BLOCK Iosb;
+    PULONG Buffer;
+    ULONG Area, Skip, i;
+    ULONGLONG Position;
+    BOOLEAN Found = FALSE;
+    NTSTATUS Status;
+
+    if (DiskSize < 2 * AreaSize)
+        return FALSE;
+
+    Buffer = RtlAllocateHeap(ProcessHeap, 0, BufferSize);
+    if (!Buffer)
+        return TRUE;
+
+    for (Area = 0; Area < 2 && !Found; ++Area)
+    {
+        for (Position = 0; Position < AreaSize && !Found; Position += BufferSize)
+        {
+            Offset.QuadPart = Position + (Area ? DiskSize - AreaSize : 0);
+            Status = NtReadFile(FileHandle, NULL, NULL, NULL, &Iosb, Buffer, BufferSize, &Offset, NULL);
+            if (!NT_SUCCESS(Status) || Iosb.Information != BufferSize)
+            {
+                DPRINT1("Disk %lu: can't read at %I64u, status 0x%08lx\n", DiskEntry->DiskNumber, Offset.QuadPart, Status);
+                Found = TRUE;
+                break;
+            }
+
+            /* An empty partition table is nothing to worry about */
+            Skip = (Offset.QuadPart == 0 && DiskEntry->OnDiskStyle == PARTITION_STYLE_MBR) ? DiskEntry->BytesPerSector : 0;
+            for (i = Skip / sizeof(ULONG); i < BufferSize / sizeof(ULONG); ++i)
+            {
+                if (Buffer[i])
+                {
+                    Found = TRUE;
+                    break;
+                }
+            }
+        }
+    }
+
+    RtlFreeHeap(ProcessHeap, 0, Buffer);
+    if (Found)
+        DPRINT1("Disk %lu has no partitions, but it isn't blank\n", DiskEntry->DiskNumber);
+    return Found;
+}
+
 static
 VOID
 AddDiskToList(
@@ -2383,6 +2444,7 @@ AddDiskToList(
             DiskEntry->LayoutBuffer->PartitionEntry[i].RewritePartition = TRUE;
         }
 
+        DiskEntry->UnknownData = HoldsUnknownData(FileHandle, DiskEntry);
         SetEmptyDiskStyle(DiskEntry);
     }
     else
@@ -2401,7 +2463,10 @@ AddDiskToList(
 
         /* A table with nothing in it */
         if (IsListEmpty(&DiskEntry->PrimaryPartListHead))
+        {
+            DiskEntry->UnknownData = HoldsUnknownData(FileHandle, DiskEntry);
             SetEmptyDiskStyle(DiskEntry);
+        }
     }
 
     ScanForUnpartitionedDiskSpace(DiskEntry);
