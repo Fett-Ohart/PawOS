@@ -3,6 +3,66 @@
 #define NDEBUG
 #include <debug.h>
 
+static
+HDC
+IntCreatePrinterDC(
+    LPCWSTR lpwszDevice,
+    LPCWSTR lpwszOutput,
+    const DEVMODEW *lpInitData,
+    ULONG iType)
+{
+    UNICODE_STRING Device;
+    PLDC pLDC;
+    HDC hdc;
+
+    if (!ghSpooler || !lpwszDevice || !*lpwszDevice)
+    {
+        SetLastError(ERROR_INVALID_PRINTER_NAME);
+        return NULL;
+    }
+
+    pLDC = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*pLDC));
+    if (!pLDC)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    pLDC->iType = LDC_LDC;
+    if (iType) pLDC->Flags |= LDC_INFODC;
+
+    if (!fpOpenPrinterW((LPWSTR)lpwszDevice, &pLDC->hPrinter, NULL))
+    {
+        DPRINT1("There is no printer called %S\n", lpwszDevice);
+        pLDC->hPrinter = NULL;
+        goto Failed;
+    }
+
+    pLDC->pdm = IntGetPrinterDevmode(pLDC->hPrinter, lpwszDevice, lpInitData);
+    if (!pLDC->pdm)
+        goto Failed;
+
+    /* Programs usually give us the port of the printer, which it knows itself.
+     * Only FILE: changes anything. */
+    if (lpwszOutput && !_wcsicmp(lpwszOutput, L"FILE:"))
+    {
+        pLDC->pwszPort = HeapAlloc(GetProcessHeap(), 0, sizeof(L"FILE:"));
+        if (pLDC->pwszPort) wcscpy(pLDC->pwszPort, L"FILE:");
+    }
+
+    RtlInitUnicodeString(&Device, lpwszDevice);
+    hdc = NtGdiOpenDCW(&Device, pLDC->pdm, NULL, iType, FALSE, NULL, NULL);
+    if (!hdc)
+        goto Failed;
+
+    pLDC->hDC = hdc;
+    GdiSetLDC(hdc, pLDC);
+    return hdc;
+
+Failed:
+    IntDeletePrinterLDC(pLDC);
+    return NULL;
+}
+
 HDC
 FASTCALL
 IntCreateDICW(
@@ -56,9 +116,10 @@ IntCreateDICW(
     // Handle Print device or something else.
     if (!Display)
     {
-        // WIP - GDI Print Commit coming in soon.
-        DPRINT1("Not a DISPLAY device! %wZ\n", &Device);
-        return NULL; // Return NULL until then.....
+        return IntCreatePrinterDC((lpwszDevice && *lpwszDevice) ? lpwszDevice : lpwszDriver,
+                                  lpwszOutput,
+                                  lpInitData,
+                                  iType);
     }
 
     hdc = NtGdiOpenDCW((Default ? NULL : &Device),
@@ -281,6 +342,7 @@ BOOL
 WINAPI
 DeleteDC(HDC hdc)
 {
+    PLDC pLDC;
     ULONG hType = GDI_HANDLE_GET_TYPE(hdc);
 
     if (hType != GDILoObjType_LO_DC_TYPE)
@@ -290,6 +352,14 @@ DeleteDC(HDC hdc)
 
     //if ( ghICM || pdcattr->pvLIcm )
     //    IcmDeleteLocalDC( hdc, pdcattr, NULL );
+
+    pLDC = GdiGetLDC(hdc);
+    if (pLDC && pLDC->iType == LDC_LDC)
+    {
+        /* A printer DC also holds on to the spooler */
+        GdiSetLDC(hdc, NULL);
+        IntDeletePrinterLDC(pLDC);
+    }
 
     return NtGdiDeleteObjectApp(hdc);
 }
@@ -1287,7 +1357,33 @@ ResetDCW(
     _In_ HDC hdc,
     _In_ CONST DEVMODEW *lpInitData)
 {
-    NtGdiResetDC ( hdc, (PDEVMODEW)lpInitData, NULL, NULL, NULL);
+    PLDC pLDC;
+    PDEVMODEW pdm;
+    BOOL Banding;
+
+    if (GDI_HANDLE_GET_TYPE(hdc) != GDILoObjType_LO_DC_TYPE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return NULL;
+    }
+
+    /* Only printers have settings, and they can't change halfway a page */
+    pLDC = GdiGetLDC(hdc);
+    if (!pLDC || pLDC->iType != LDC_LDC || (pLDC->Flags & LDC_INIT_PAGE))
+        return NULL;
+
+    pdm = IntGetPrinterDevmode(pLDC->hPrinter, NULL, lpInitData);
+    if (!pdm)
+        return NULL;
+
+    if (!NtGdiResetDC(hdc, pdm, &Banding, NULL, NULL))
+    {
+        HeapFree(GetProcessHeap(), 0, pdm);
+        return NULL;
+    }
+
+    HeapFree(GetProcessHeap(), 0, pLDC->pdm);
+    pLDC->pdm = pdm;
     return hdc;
 }
 
@@ -1303,9 +1399,9 @@ ResetDCA(
 {
     LPDEVMODEW InitDataW;
 
-    InitDataW = GdiConvertToDevmodeW((LPDEVMODEA)lpInitData);
+    InitDataW = lpInitData ? GdiConvertToDevmodeW((LPDEVMODEA)lpInitData) : NULL;
 
-    NtGdiResetDC ( hdc, InitDataW, NULL, NULL, NULL);
+    hdc = ResetDCW(hdc, InitDataW);
     HEAP_free(InitDataW);
     return hdc;
 }

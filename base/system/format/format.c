@@ -634,8 +634,8 @@ int wmain(int argc, WCHAR *argv[])
         else
         if (_wcsicmp(FileSystem, L"EXFAT") == 0)
         {
-            len = 15; // Windows allows up to 15 characters for EXFAT
-            ConResPuts(StdOut, STRING_ENTER_LABEL_15);
+            len = 11; // what fits on the drive
+            ConResPuts(StdOut, STRING_ENTER_LABEL_11);
         }
         else
         {

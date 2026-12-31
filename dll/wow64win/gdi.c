@@ -1483,8 +1483,9 @@ NTSTATUS WINAPI wow64_NtGdiOpenDCW( UINT *args )
     DRIVER_INFO_2W *driver_info = get_ptr( &args );
     void *pdev = get_ptr( &args );
 #else
-    DRIVER_INFO_2W32 *driver_info32 = get_ptr( &args );
-    DRIVER_INFO_2W driverInfo;
+    /* Our last argument receives the device of a user mode driver */
+    ULONG *dev32 = get_ptr( &args );
+    HANDLE dev = NULL;
 #endif
 
     UNICODE_STRING device, output;
@@ -1493,9 +1494,9 @@ NTSTATUS WINAPI wow64_NtGdiOpenDCW( UINT *args )
 #ifndef __REACTOS__
                             is_display, hspool, driver_info, pdev );
 #else
-                            is_display, hspool, DriverInfo2W32To64(&driverInfo, driver_info32));
-                        
-    DriverInfo2W64To32(&driverInfo, driver_info32);
+                            is_display, hspool, dev32 ? &dev : NULL );
+
+    if (dev32) *dev32 = HandleToUlong( dev );
 #endif
     return HandleToUlong( ret );
 }

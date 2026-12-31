@@ -110,6 +110,15 @@ VOID IPAddressFree(
 }
 
 
+BOOLEAN AddrIsMulticast(PIP_ADDRESS Address)
+/*
+ * FUNCTION: Tells whether an address stands for a group (224.0.0.0/4)
+ */
+{
+    return Address->Type == IP_ADDRESS_V4 &&
+           (((PUCHAR)&Address->Address.IPv4Address)[0] & 0xF0) == 0xE0;
+}
+
 BOOLEAN AddrIsUnspecified(
     PIP_ADDRESS Address)
 /*

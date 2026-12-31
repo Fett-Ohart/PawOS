@@ -55,9 +55,17 @@ DoSystemShutdown(
     if (!pShutdownParams->bShuttingDown)
         return TRUE;
 
-    Success = ExitWindowsEx((pShutdownParams->bRebootAfterShutdown ? EWX_REBOOT : EWX_POWEROFF) |
-                            (pShutdownParams->bForceAppsClosed ? EWX_FORCE : 0),
-                             pShutdownParams->dwReason);
+    /*
+     * Ask our own SAS window to log the user off first and shut down then, as
+     * Win32k does when the request comes from the Start menu. ExitWindowsEx()
+     * wouldn't do that: called from Winlogon it closes everything at once, the
+     * services too. The logoff that comes after it then waits minutes for them,
+     * to play the goodbye sound for example.
+     */
+    Success = PostMessageW(WLSession->SASWindow, WM_LOGONNOTIFY, LN_LOGOFF,
+                           EWX_SHUTDOWN |
+                           (pShutdownParams->bRebootAfterShutdown ? EWX_REBOOT : EWX_POWEROFF) |
+                           (pShutdownParams->bForceAppsClosed ? EWX_FORCE : 0));
     if (!Success)
     {
         /* Something went wrong, cancel shutdown */

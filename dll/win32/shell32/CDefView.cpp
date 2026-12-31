@@ -588,6 +588,7 @@ public:
     MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBackground)
     MESSAGE_HANDLER(WM_PRINTCLIENT, OnPrintClient)
     MESSAGE_HANDLER(WM_SYSCOLORCHANGE, OnSysColorChange)
+    MESSAGE_HANDLER(WM_THEMECHANGED, OnThemeChanged)
     MESSAGE_HANDLER(CWM_GETISHELLBROWSER, OnGetShellBrowser)
     MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
     MESSAGE_HANDLER(WM_INITMENUPOPUP, OnInitMenuPopup)
@@ -603,7 +604,6 @@ public:
     MESSAGE_HANDLER(SHV_PAWBROWSE, OnPawColumns)
     MESSAGE_HANDLER(SHV_PAWCHANGED, OnPawColumns)
     MESSAGE_HANDLER(SHV_PAWSIDE, OnPawSide)
-    MESSAGE_HANDLER(WM_THEMECHANGED, OnThemeChanged)
     END_MSG_MAP()
 
     BEGIN_COM_MAP(CDefView)
@@ -3956,6 +3956,8 @@ LRESULT CDefView::OnPawSide(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHand
 
 LRESULT CDefView::OnThemeChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
 {
+    /* A look may bring its own icons */
+    SIC_Reload();
     UpdateListColors();
     m_Tiles.LookChanged();
     LayoutList();

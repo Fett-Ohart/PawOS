@@ -29,7 +29,6 @@ void canvas_clip(CANVAS *c, float x, float y, float w, float h);
 void canvas_unclip(CANVAS *c);
 
 BOOL draw_start(HINSTANCE inst); /* fonts and pictures */
-void draw_backdrop(CANVAS *c);
 void draw_box(CANVAS *c, float x, float y, float w, float h, float r, COLOR top, COLOR bottom);
 void draw_edge(CANVAS *c, float x, float y, float w, float h, float r, float thick, COLOR col);
 void draw_glow(CANVAS *c, float x, float y, float w, float h, float r, float size, COLOR col);

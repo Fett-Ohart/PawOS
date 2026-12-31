@@ -94,6 +94,10 @@ InitializePortList(void)
         else
             bReturnValue = ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnEnumPorts(NULL, 1, NULL, 0, &cbNeeded, &dwReturned);
 
+        // A monitor without any ports has nothing to complain about.
+        if (bReturnValue)
+            continue;
+
         // Check the returned error code.
         if (GetLastError() != ERROR_INSUFFICIENT_BUFFER)
         {

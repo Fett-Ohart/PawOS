@@ -67,6 +67,9 @@ StartSystemAudioServices(VOID);
 BOOL
 StartAudioEngine(VOID);
 
+VOID
+AudioDevicesChanged(VOID);
+
 #endif
 
 #endif /* _AUDIOSRV_PCH_ */

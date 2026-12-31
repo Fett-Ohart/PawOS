@@ -52,13 +52,14 @@ static HANDLE s_hStartupMutex = NULL;
  * [in] dir - the dir to run the command in. If it is NULL, then the current dir is used.
  * [in] wait - whether to wait for the run program to finish before returning.
  * [in] minimized - Whether to ask the program to run minimized.
+ * [in] timeout - the longest time to wait for something to happen, in milliseconds.
  *
  * Returns:
  * If running the process failed, returns INVALID_RUNCMD_RETURN. Use GetLastError to get the error code.
  * If wait is FALSE - returns 0 if successful.
  * If wait is TRUE - returns the program's return value.
  */
-static int runCmd(LPWSTR cmdline, LPCWSTR dir, BOOL wait, BOOL minimized)
+static int runCmd(LPWSTR cmdline, LPCWSTR dir, BOOL wait, BOOL minimized, DWORD timeout = INFINITE)
 {
     STARTUPINFOW si;
     PROCESS_INFORMATION info;
@@ -94,7 +95,7 @@ static int runCmd(LPWSTR cmdline, LPCWSTR dir, BOOL wait, BOOL minimized)
         {
             /* We need to keep processing messages,
                otherwise we will hang anything that is trying to send a message to us */
-            dwWait = MsgWaitForMultipleObjects(nCount, Handles, FALSE, INFINITE, QS_ALLINPUT);
+            dwWait = MsgWaitForMultipleObjects(nCount, Handles, FALSE, timeout, QS_ALLINPUT);
 
             /* WAIT_OBJECT_0 + nCount signals an event in the message queue,
                so anything other than that means we are done. */
@@ -123,6 +124,27 @@ static int runCmd(LPWSTR cmdline, LPCWSTR dir, BOOL wait, BOOL minimized)
     return exit_code;
 }
 
+
+/**
+ * Did somebody switch this program off? Task Manager and other tools leave the mark in
+ * Explorer\\StartupApproved: the first byte is odd when the program must not start.
+ */
+static BOOL IsStartupSwitchedOff(HKEY hkRoot, LPCWSTR pszList, LPCWSTR pszName)
+{
+    WCHAR szKey[128];
+    BYTE Mark[12];
+    DWORD cbMark = sizeof(Mark), dwType;
+    HKEY hKey;
+    LONG Error;
+
+    StringCbPrintfW(szKey, sizeof(szKey),
+                    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\%s", pszList);
+    if (RegOpenKeyExW(hkRoot, szKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+        return FALSE;
+    Error = RegQueryValueExW(hKey, pszName, NULL, &dwType, Mark, &cbMark);
+    RegCloseKey(hKey);
+    return Error == ERROR_SUCCESS && dwType == REG_BINARY && cbMark >= 1 && (Mark[0] & 1);
+}
 
 /**
  * Process a "Run" type registry key.
@@ -253,6 +275,10 @@ static BOOL ProcessRunKeys(HKEY hkRoot, LPCWSTR szKeyName, BOOL bDelete,
 
         /* safe mode - force to run if prefixed with asterisk */
         if (GetSystemMetrics(SM_CLEANBOOT) && (szValue[0] != L'*')) continue;
+
+        /* The entries that run once have no switch */
+        if (!bDelete && IsStartupSwitchedOff(hkRoot, szKeyName, szValue))
+            continue;
 
         if (bDelete && (res = RegDeleteValueW(hkRun, szValue)) != ERROR_SUCCESS)
         {
@@ -425,6 +451,12 @@ AutoStartupApplications(INT nCSIDL_Folder)
         if (FoundData.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN)
             continue;
 
+        if (IsStartupSwitchedOff(nCSIDL_Folder == CSIDL_COMMON_STARTUP ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER,
+                                 L"StartupFolder", FoundData.cFileName))
+        {
+            continue;
+        }
+
         // Build the path
         szPath[cchPathLen + 1] = UNICODE_NULL;
         StringCbCatW(szPath, sizeof(szPath), FoundData.cFileName);
@@ -487,6 +519,14 @@ INT ProcessStartupItems(BOOL bRunOnce)
             res = ProcessRunKeys(HKEY_LOCAL_MACHINE, L"RunOnce", TRUE, TRUE);
 
         return !res;
+    }
+
+    /* A graphics driver may have brought an app that nobody asked for. Overpaw marks it as switched off, so this has
+     * to be finished before the programs start. */
+    if (bNormalBoot)
+    {
+        WCHAR szCheck[] = L"overpaw.exe /check";
+        runCmd(szCheck, NULL, TRUE, FALSE, 5000);
     }
 
     if (res && bNormalBoot && (SHRestricted(REST_NOLOCALMACHINERUN) == 0))

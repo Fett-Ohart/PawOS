@@ -958,6 +958,10 @@ HRESULT CMenuFocusManager::PopMenuBar(CMenuBand * mb)
         return hr;
     }
 
+    /* Nothing is tracked: opening it failed halfway, for lack of memory */
+    if (hr == S_FALSE)
+        return hr;
+
     _ASSERT(type == MenuBarEntry);
     if (type != MenuBarEntry)
         return E_FAIL;
@@ -996,7 +1000,8 @@ HRESULT CMenuFocusManager::PopMenuPopup(CMenuBand * mb)
         m_entryUnderMouse = NULL;
     }
 
-    m_menuDepth--;
+    if (m_menuDepth > 0)
+        m_menuDepth--;
 
     hr = PopFromArray(&type, &mbc, NULL);
     if (FAILED_UNEXPECTEDLY(hr))
@@ -1004,6 +1009,10 @@ HRESULT CMenuFocusManager::PopMenuPopup(CMenuBand * mb)
         UpdateFocus();
         return hr;
     }
+
+    /* Nothing is tracked: opening it failed halfway, for lack of memory */
+    if (hr == S_FALSE)
+        return hr;
 
     _ASSERT(type == MenuPopupEntry);
     if (type != MenuPopupEntry)
@@ -1044,6 +1053,10 @@ HRESULT CMenuFocusManager::PopTrackedPopup(HMENU popup)
         UpdateFocus();
         return hr;
     }
+
+    /* Nothing is tracked: opening it failed halfway, for lack of memory */
+    if (hr == S_FALSE)
+        return hr;
 
     _ASSERT(type == TrackedMenuEntry);
     if (type != TrackedMenuEntry)

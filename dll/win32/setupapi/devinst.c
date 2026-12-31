@@ -4816,47 +4816,32 @@ static BOOL
 CheckDeviceInstallParameters(
         IN PSP_DEVINSTALL_PARAMS_W DeviceInstallParams)
 {
-    DWORD SupportedFlags =
-        DI_NOVCP |                            /* 0x00000008 */
-        DI_DIDCOMPAT |                        /* 0x00000010 */
-        DI_DIDCLASS |                         /* 0x00000020 */
-        DI_NEEDRESTART |                      /* 0x00000080 */
-        DI_NEEDREBOOT |                       /* 0x00000100 */
-        DI_RESOURCEPAGE_ADDED |               /* 0x00002000 */
-        DI_PROPERTIES_CHANGE |                /* 0x00004000 */
-        DI_ENUMSINGLEINF |                    /* 0x00010000 */
-        DI_DONOTCALLCONFIGMG |                /* 0x00020000 */
-        DI_CLASSINSTALLPARAMS |               /* 0x00100000 */
-        DI_NODI_DEFAULTACTION |               /* 0x00200000 */
-        DI_QUIETINSTALL |                     /* 0x00800000 */
-        DI_NOFILECOPY |                       /* 0x01000000 */
-        DI_DRIVERPAGE_ADDED;                  /* 0x04000000 */
-    DWORD SupportedFlagsEx =
-        DI_FLAGSEX_CI_FAILED |                /* 0x00000004 */
-        DI_FLAGSEX_DIDINFOLIST |              /* 0x00000010 */
-        DI_FLAGSEX_DIDCOMPATINFO |            /* 0x00000020 */
-        DI_FLAGSEX_ALLOWEXCLUDEDDRVS |        /* 0x00000800 */
-        DI_FLAGSEX_NO_DRVREG_MODIFY |         /* 0x00008000 */
-        DI_FLAGSEX_INSTALLEDDRIVER;           /* 0x04000000 */
+    const DWORD KnownFlags =
+        DI_NOVCP | DI_DIDCOMPAT | DI_DIDCLASS | DI_NEEDRESTART | DI_NEEDREBOOT |
+        DI_RESOURCEPAGE_ADDED | DI_PROPERTIES_CHANGE | DI_ENUMSINGLEINF |
+        DI_DONOTCALLCONFIGMG | DI_CLASSINSTALLPARAMS | DI_NODI_DEFAULTACTION |
+        DI_QUIETINSTALL | DI_NOFILECOPY | DI_DRIVERPAGE_ADDED;
+    const DWORD KnownFlagsEx =
+        DI_FLAGSEX_CI_FAILED | DI_FLAGSEX_DIDINFOLIST | DI_FLAGSEX_DIDCOMPATINFO |
+        DI_FLAGSEX_ALLOWEXCLUDEDDRVS | DI_FLAGSEX_NO_DRVREG_MODIFY |
+        DI_FLAGSEX_APPENDDRIVERLIST | DI_FLAGSEX_INSTALLEDDRIVER;
     BOOL ret = FALSE;
 
-    /* FIXME: add support for more flags */
+    /*
+     * Installers set flags that we don't act on yet (Internet drivers, backups
+     * and more). Refusing those would stop the whole installation, so only
+     * tell it in the log.
+     */
+    if (DeviceInstallParams->Flags & ~KnownFlags)
+        FIXME("Flags without effect: 0x%08lx\n", DeviceInstallParams->Flags & ~KnownFlags);
+    if (DeviceInstallParams->FlagsEx & ~KnownFlagsEx)
+        FIXME("FlagsEx without effect: 0x%08lx\n", DeviceInstallParams->FlagsEx & ~KnownFlagsEx);
 
     /* FIXME: DI_CLASSINSTALLPARAMS flag is not correctly used.
      * It should be checked before accessing to other values
      * of the SP_DEVINSTALL_PARAMS structure */
 
-    if (DeviceInstallParams->Flags & ~SupportedFlags)
-    {
-        FIXME("Unknown Flags: 0x%08lx\n", DeviceInstallParams->Flags & ~SupportedFlags);
-        SetLastError(ERROR_INVALID_FLAGS);
-    }
-    else if (DeviceInstallParams->FlagsEx & ~SupportedFlagsEx)
-    {
-        FIXME("Unknown FlagsEx: 0x%08lx\n", DeviceInstallParams->FlagsEx & ~SupportedFlagsEx);
-        SetLastError(ERROR_INVALID_FLAGS);
-    }
-    else if ((DeviceInstallParams->Flags & DI_NOVCP)
+    if ((DeviceInstallParams->Flags & DI_NOVCP)
         && (DeviceInstallParams->FileQueue == NULL || DeviceInstallParams->FileQueue == (HSPFILEQ)INVALID_HANDLE_VALUE))
         SetLastError(ERROR_INVALID_USER_BUFFER);
     else

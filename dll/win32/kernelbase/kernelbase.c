@@ -107,14 +107,79 @@ BOOL WINAPI IsWow64Process2(HANDLE Process, USHORT *ProcessMachine,
 /*
  * @implemented
  *
- * Cygwin uses VirtualAlloc2 only when wincap.has_extended_mem_api() is true,
- * which it is not for the major-version-6 caps profile that ReactOS reports.
- * msys-2.0.dll uses the same probe but degrades to plain VirtualAlloc when
- * the extended path returns NULL.  Forwarding to VirtualAllocEx without
- * honoring the MEM_EXTENDED_PARAMETER list is therefore both correct (the
- * documented behaviour when the parameters are unsupported) and sufficient
- * for the runtimes in question.
+ * Of the extended parameters, the address requirements (alignment, lowest and
+ * highest address) are honored: JavaScriptCore and other garbage collectors
+ * reserve blocks that way and stop if one isn't aligned. A wish for a memory
+ * node is only a hint. Anything else is refused, so that callers go their
+ * other way instead of getting memory that isn't what they asked for.
  */
+typedef struct
+{
+    PVOID Lowest;
+    PVOID Highest;      /* the last byte that may be used, NULL: no limit */
+    SIZE_T Alignment;   /* 0: the usual 64 KB */
+} ADDRESS_REQUIREMENTS;
+
+typedef struct
+{
+    ULONG64 Type;       /* the low 8 bits: 1 address requirements, 3 node */
+    union
+    {
+        ULONG64 Number;
+        PVOID Pointer;
+    } u;
+} EXTENDED_PARAMETER;
+
+static PVOID AllocateWhere(HANDLE Process, SIZE_T Size, ULONG AllocationType, ULONG PageProtection,
+                           const ADDRESS_REQUIREMENTS *Where)
+{
+    MEMORY_BASIC_INFORMATION Region;
+    SYSTEM_INFO System;
+    ULONG_PTR Step, Lowest, Highest, Start, At, End;
+    PVOID Memory;
+
+    GetSystemInfo(&System);
+    Step = System.dwAllocationGranularity;
+    if (Where->Alignment)
+    {
+        if (Where->Alignment < Step || (Where->Alignment & (Where->Alignment - 1)))
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return NULL;
+        }
+        Step = Where->Alignment;
+    }
+    Lowest = max((ULONG_PTR)Where->Lowest, (ULONG_PTR)System.lpMinimumApplicationAddress);
+    Highest = (ULONG_PTR)System.lpMaximumApplicationAddress;
+    if (Where->Highest)
+        Highest = min(Highest, (ULONG_PTR)Where->Highest);
+    if (!Size || Lowest > Highest || Size - 1 > Highest - Lowest)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    for (At = Lowest; At <= Highest; At = End)
+    {
+        if (VirtualQueryEx(Process, (PVOID)At, &Region, sizeof(Region)) != sizeof(Region))
+            break;
+        End = (ULONG_PTR)Region.BaseAddress + Region.RegionSize;
+        if (End <= At)
+            break;
+        if (Region.State != MEM_FREE)
+            continue;
+        Start = (At + Step - 1) & ~(Step - 1);
+        if (Start < At || Start >= End || End - Start < Size || Start > Highest || Highest - Start < Size - 1)
+            continue;
+        /* Another thread may be faster: then simply go on with the next region */
+        Memory = VirtualAllocEx(Process, (PVOID)Start, Size, AllocationType, PageProtection);
+        if (Memory)
+            return Memory;
+    }
+    SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return NULL;
+}
+
 LPVOID WINAPI VirtualAlloc2(HANDLE Process,
                             PVOID BaseAddress,
                             SIZE_T Size,
@@ -123,12 +188,38 @@ LPVOID WINAPI VirtualAlloc2(HANDLE Process,
                             PVOID /* MEM_EXTENDED_PARAMETER* */ ExtendedParameters,
                             ULONG ParameterCount)
 {
-    (void)ExtendedParameters;
-    (void)ParameterCount;
+    const EXTENDED_PARAMETER *Parameters = ExtendedParameters;
+    const ADDRESS_REQUIREMENTS *Where = NULL;
+    ULONG i;
 
     if (Process == NULL)
         Process = GetCurrentProcess();
 
+    for (i = 0; i < ParameterCount; ++i)
+    {
+        switch (Parameters[i].Type & 0xFF)
+        {
+            case 1:
+                Where = Parameters[i].u.Pointer;
+                break;
+            case 3:
+                break;
+            default:
+                SetLastError(ERROR_INVALID_PARAMETER);
+                return NULL;
+        }
+    }
+
+    if (Where && (Where->Alignment || Where->Lowest || Where->Highest))
+    {
+        /* Either a place or wishes about the place, not both */
+        if (BaseAddress)
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return NULL;
+        }
+        return AllocateWhere(Process, Size, AllocationType, PageProtection, Where);
+    }
     return VirtualAllocEx(Process, BaseAddress, Size, AllocationType, PageProtection);
 }
 

@@ -293,4 +293,6 @@ BEGIN
     IDS_LEFT_SETTINGS "Settings and saves"
     IDS_LEFT_REGISTRY "Registry entry"
     IDS_LEFT_FAILED "These couldn't be removed, maybe because something still uses them:\n"
+    IDS_PLACED "\nWhat it put on this PC:"
+    IDS_PLACED_MORE "\n    and %d more"
 END

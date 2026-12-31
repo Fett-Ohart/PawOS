@@ -1,0 +1,5 @@
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "USB Printer Driver"
+#define REACTOS_STR_INTERNAL_NAME     "usbprint"
+#define REACTOS_STR_ORIGINAL_FILENAME "usbprint.sys"
+#include <reactos/version.rc>

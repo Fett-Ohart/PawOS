@@ -1,0 +1,24 @@
+#include <windef.h>
+#include <winuser.h>
+#include <commctrl.h>
+#include "resource.h"
+
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+
+#define REACTOS_STR_FILE_DESCRIPTION  "PawOS Update"
+#define REACTOS_STR_INTERNAL_NAME     "pawupdate"
+#define REACTOS_STR_ORIGINAL_FILENAME "pawupdate.exe"
+#include <reactos/version.rc>
+
+IDI_UPDATE ICON "update.ico"
+IDI_CHIP ICON "chip.ico"
+IDI_GUARD ICON "shield.ico"
+IDI_BRUSH ICON "brush.ico"
+IDI_BACKUP ICON "../pawbackup/backup.ico"
+IDI_APP ICON "app.ico"
+
+#include <reactos/manifest_exe.rc>
+
+/* UTF-8 */
+#pragma code_page(65001)
+#include "lang/en-US.rc"

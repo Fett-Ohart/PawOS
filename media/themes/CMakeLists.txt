@@ -20,3 +20,6 @@ add_subdirectory(SunnyHills)
 foreach(_look CassetteSunset ClockworkCabin CopperCoat DeepBlue FreshTracks MidnightRune MoonGlass RainyWindow SeaGlass SunnyHills)
     add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/${_look}/preview.jpg DESTINATION reactos/Resources/Themes/${_look} FOR all)
 endforeach()
+
+# A look with an icons.pak beside its .msstyles brings its own icons (media/pawos/icons/make_icons.py --set)
+add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/ClockworkCabin/icons.pak DESTINATION reactos/Resources/Themes/ClockworkCabin FOR all)

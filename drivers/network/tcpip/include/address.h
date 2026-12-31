@@ -54,6 +54,8 @@ BOOLEAN AddrIsEqualIPv4(
     PIP_ADDRESS Address1,
     IPv4_RAW_ADDRESS Address2);
 
+BOOLEAN AddrIsMulticast(PIP_ADDRESS Address);
+
 PIP_INTERFACE AddrLocateInterface(
     PIP_ADDRESS MatchAddress);
 

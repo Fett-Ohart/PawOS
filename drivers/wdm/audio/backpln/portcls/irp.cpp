@@ -113,12 +113,21 @@ PortClsPnp(
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
             return Status;
 
+        case IRP_MN_SURPRISE_REMOVAL:
+            // a USB headset was pulled out: tell those who use it, so that they let go
+            PcDisableInterfaces(DeviceExt);
+            Irp->IoStatus.Status = STATUS_SUCCESS;
+            Status = PcForwardIrpSynchronous(DeviceObject, Irp);
+            return PcCompleteIrp(DeviceObject, Irp, Status);
+
         case IRP_MN_REMOVE_DEVICE:
             // Clean up
             DPRINT("IRP_MN_REMOVE_DEVICE\n");
 
             // sanity check
             PC_ASSERT(DeviceExt);
+
+            PcDisableInterfaces(DeviceExt);
 
             // FIXME more cleanup */
             if (DeviceExt->resources)

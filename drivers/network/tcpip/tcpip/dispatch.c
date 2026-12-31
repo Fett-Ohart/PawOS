@@ -132,24 +132,25 @@ VOID NTAPI DispCancelRequest(
     PCONNECTION_ENDPOINT Connection;
     BOOLEAN DequeuedIrp = TRUE;
 
-    IoReleaseCancelSpinLock(Irp->CancelIrql);
-
     TI_DbgPrint(DEBUG_IRP, ("Called.\n"));
 
+    /* IRPFinish takes the cancel lock before it completes a request, so this
+     * one exists as long as we hold that lock. Afterwards another processor
+     * may be done with it, and only whoever takes it off its queue owns it. */
     IrpSp         = IoGetCurrentIrpStackLocation(Irp);
     FileObject    = IrpSp->FileObject;
     TranContext   = (PTRANSPORT_CONTEXT)FileObject->FsContext;
     MinorFunction = IrpSp->MinorFunction;
+    ObReferenceObject(FileObject);
 
     TI_DbgPrint(DEBUG_IRP, ("IRP at (0x%X)  MinorFunction (0x%X)  IrpSp (0x%X).\n", Irp, MinorFunction, IrpSp));
-
-    Irp->IoStatus.Status = STATUS_CANCELLED;
-    Irp->IoStatus.Information = 0;
 
 #if DBG
     if (!Irp->Cancel)
         TI_DbgPrint(MIN_TRACE, ("Irp->Cancel is FALSE, should be TRUE.\n"));
 #endif
+
+    IoReleaseCancelSpinLock(Irp->CancelIrql);
 
     /* Try canceling the request */
     switch(MinorFunction) {
@@ -200,7 +201,12 @@ VOID NTAPI DispCancelRequest(
     }
 
     if (DequeuedIrp)
-       IRPFinish(Irp, STATUS_CANCELLED);
+    {
+        Irp->IoStatus.Information = 0;
+        IRPFinish(Irp, STATUS_CANCELLED);
+    }
+
+    ObDereferenceObject(FileObject);
 
     TI_DbgPrint(MAX_TRACE, ("Leaving.\n"));
 }
@@ -221,14 +227,14 @@ VOID NTAPI DispCancelListenRequest(
     PFILE_OBJECT FileObject;
     PCONNECTION_ENDPOINT Connection;
 
-    IoReleaseCancelSpinLock(Irp->CancelIrql);
-
     TI_DbgPrint(DEBUG_IRP, ("Called.\n"));
 
+    /* See DispCancelRequest: nothing of the request may be touched unlocked */
     IrpSp         = IoGetCurrentIrpStackLocation(Irp);
     FileObject    = IrpSp->FileObject;
     TranContext   = (PTRANSPORT_CONTEXT)FileObject->FsContext;
     ASSERT( TDI_LISTEN == IrpSp->MinorFunction);
+    ObReferenceObject(FileObject);
 
     TI_DbgPrint(DEBUG_IRP, ("IRP at (0x%X).\n", Irp));
 
@@ -236,6 +242,8 @@ VOID NTAPI DispCancelListenRequest(
     if (!Irp->Cancel)
         TI_DbgPrint(MIN_TRACE, ("Irp->Cancel is FALSE, should be TRUE.\n"));
 #endif
+
+    IoReleaseCancelSpinLock(Irp->CancelIrql);
 
     /* Try canceling the request */
     Connection = (PCONNECTION_ENDPOINT)TranContext->Handle.ConnectionContext;
@@ -246,6 +254,8 @@ VOID NTAPI DispCancelListenRequest(
         Irp->IoStatus.Information = 0;
         IRPFinish(Irp, STATUS_CANCELLED);
     }
+
+    ObDereferenceObject(FileObject);
 
     TI_DbgPrint(MAX_TRACE, ("Leaving.\n"));
 }

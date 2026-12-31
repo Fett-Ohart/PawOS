@@ -3173,6 +3173,37 @@ static NTSTATUS search_manifest_in_module( struct actctx_loader* acl, struct ass
 }
 #endif // __REACTOS__
 
+#ifdef __REACTOS__
+/* Reads a small file into memory of its own. Windows looks for the manifests of a new process
+ * from outside of it, so programs that watch what gets mapped in their own process (the sandbox
+ * of Firefox and Chromium does, from before the first import is resolved) never see that. If they
+ * see the plain file of a DLL here, they take it for a loaded module, follow its addresses
+ * and crash. */
+static PVOID read_small_file( HANDLE file )
+{
+    FILE_STANDARD_INFORMATION info;
+    IO_STATUS_BLOCK io;
+    LARGE_INTEGER offset;
+    PVOID base = NULL;
+    SIZE_T size;
+
+    if (NtQueryInformationFile( file, &io, &info, sizeof(info), FileStandardInformation )) return NULL;
+    if (info.EndOfFile.QuadPart < sizeof(IMAGE_DOS_HEADER) || info.EndOfFile.QuadPart > 0x1000000) return NULL;
+
+    size = info.EndOfFile.LowPart;
+    if (NtAllocateVirtualMemory( GetCurrentProcess(), &base, 0, &size, MEM_COMMIT, PAGE_READWRITE )) return NULL;
+
+    offset.QuadPart = 0;
+    if (!NtReadFile( file, NULL, NULL, NULL, &io, base, info.EndOfFile.LowPart, &offset, NULL ) &&
+        io.Information == info.EndOfFile.LowPart)
+        return base;
+
+    size = 0;
+    NtFreeVirtualMemory( GetCurrentProcess(), &base, &size, MEM_RELEASE );
+    return NULL;
+}
+#endif
+
 static NTSTATUS get_manifest_in_pe_file( struct actctx_loader* acl, struct assembly_identity* ai,
                                          LPCWSTR filename, LPCWSTR directory, BOOL shared,
                                          HANDLE file, LPCWSTR resname, ULONG lang )
@@ -3186,6 +3217,9 @@ static NTSTATUS get_manifest_in_pe_file( struct actctx_loader* acl, struct assem
     void               *base;
     WCHAR resnameBuf[20];
     LPCWSTR resptr = resname;
+#ifdef __REACTOS__
+    BOOLEAN copied = FALSE;
+#endif
 
     if ((!((ULONG_PTR)resname >> 16)))
     {
@@ -3194,6 +3228,15 @@ static NTSTATUS get_manifest_in_pe_file( struct actctx_loader* acl, struct assem
     }
 
     DPRINT( "looking for res %S in %S\n", resptr, filename ? filename : L"<NULL>");
+
+#ifdef __REACTOS__
+    base = read_small_file( file );
+    if (base)
+    {
+        copied = TRUE;
+        goto have_base;
+    }
+#endif
 
     attr.Length                   = sizeof(attr);
     attr.RootDirectory            = 0;
@@ -3215,6 +3258,9 @@ static NTSTATUS get_manifest_in_pe_file( struct actctx_loader* acl, struct assem
     NtClose( mapping );
     if (status != STATUS_SUCCESS) return status;
 
+#ifdef __REACTOS__
+have_base:
+#endif
     if (RtlImageNtHeader(base)) /* we got a PE file */
     {
         HANDLE module = (HMODULE)((ULONG_PTR)base | 1);  /* make it a LOAD_LIBRARY_AS_DATAFILE handle */
@@ -3225,6 +3271,14 @@ static NTSTATUS get_manifest_in_pe_file( struct actctx_loader* acl, struct assem
     }
     else status = STATUS_INVALID_IMAGE_FORMAT;
 
+#ifdef __REACTOS__
+    if (copied)
+    {
+        count = 0;
+        NtFreeVirtualMemory( GetCurrentProcess(), &base, &count, MEM_RELEASE );
+        return status;
+    }
+#endif
     NtUnmapViewOfSection( GetCurrentProcess(), base );
     return status;
 }

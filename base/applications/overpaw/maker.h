@@ -1,0 +1,87 @@
+/*
+ * PROJECT:     Overpaw, the graphics card control center of PawOS
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Cards that run on AMD's or NVIDIA's own driver, and the apps that come with it
+ * COPYRIGHT:   Copyright 2026 Rune Paw
+ */
+#pragma once
+
+/* ---- driver.c: which driver runs a card ---- */
+
+enum
+{
+    DRIVER_NONE,   /* nothing but the plain screen driver */
+    DRIVER_OURS,   /* the open Linux driver inside PawOS */
+    DRIVER_MAKER,  /* the maker's own, and it runs */
+    DRIVER_ASLEEP  /* the maker's own is installed, but doesn't run */
+};
+
+typedef struct FOUND
+{
+    int vendor, bus, driver;
+    int problem; /* PawOS's number for why it doesn't run, or 0 */
+    char name[96], version[32], date[32];
+    WCHAR service[64];
+} FOUND;
+
+#define MAX_FOUND 8
+extern FOUND Found[MAX_FOUND];
+extern int FoundCount;
+
+BOOL drivers_look(void);               /* TRUE when something has changed since the last look */
+const char *maker_name(int vendor);    /* "AMD", "NVIDIA" */
+const char *driver_words(const FOUND *d);
+
+/* ---- maker.c: what the maker's driver tells ---- */
+
+typedef struct FACT { char name[44], value[84]; } FACT;
+#define MAX_FACTS 72
+
+typedef struct TOLD
+{
+    int bus;    /* on which PCI bus the card sits */
+    BOOL fresh; /* the driver answered at the last try */
+    READING r;
+    int count;
+    FACT facts[MAX_FACTS];
+} TOLD;
+
+void maker_start(int vendor);
+void maker_stop(void);
+BOOL maker_told(int vendor, int bus, TOLD *t); /* FALSE while there is no answer yet */
+const char *maker_state(int vendor);           /* why there is no answer, in plain words, or "" */
+
+/* ---- makerapp.c: the app that comes with the maker's driver ---- */
+
+typedef struct MAKERAPP
+{
+    int vendor;
+    const char *name;
+    WCHAR exe[MAX_PATH];
+    BOOL there;
+    int on;      /* the person wants it: Overpaw keeps its paws off that maker's cards */
+    BOOL failed; /* couldn't be switched off, most likely no administrator */
+} MAKERAPP;
+
+extern MAKERAPP Apps[2];
+MAKERAPP *app_new(void);               /* looks, switches off what nobody asked for; the app that needs a note, or NULL */
+MAKERAPP *app_in_charge(int vendor);   /* the app the person switched on, or NULL; vendor 0: any */
+BOOL app_switch(MAKERAPP *a, BOOL on);
+void app_open(const MAKERAPP *a);
+int app_check(void);                   /* overpaw /check: once at every logon */
+int app_note(HINSTANCE inst);          /* overpaw /note: says what has just been switched off */
+
+/* The words of the box, all in one place (decided 2026-12-31). */
+#define APP_OFF_HEAD  "We switched off the extra app that came with your graphics driver"
+#define APP_OFF_WORDS "Your driver is untouched and works as normal. We did this because the app is full of ads, bloatware, tracking and privacy problems.*"
+#define APP_OFF_STAR  "* That's our opinion, even if a great many people share it. If you still want to use it, we respect that, and Overpaw will step aside."
+/* What the app collects: only what the maker's own page says, read on 2026-12-31. Check the page before changing a word. */
+#define AMD_SAYS      "What AMD says itself: its User Experience Program collects, only if you agree, your language and country, your PC's hardware, the games you " \
+                      "play, the features and programs you use and for how long, and crashes."
+#define AMD_PAGE      L"https://www.amd.com/en/legal/privacy/user-experience-program.html"
+#define NVIDIA_SAYS   "What NVIDIA says itself, about GeForce Experience: it needs to know your PC's hardware, your software for gaming and content creation, which " \
+                      "features you use, and your region. Recommendations and error logs only if you agree."
+#define NVIDIA_PAGE   L"https://www.nvidia.com/en-us/privacy-center/"
+/* The short note when it happens; %s is the app's name. */
+#define APP_NOTE_HEAD "%s is installed, but switched off"
+#define APP_NOTE      "Its driver works as usual. Click here to see why, and to switch the app on if you want it."

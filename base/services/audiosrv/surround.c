@@ -256,7 +256,7 @@ SpeakersOf(HANDLE Filter, PBOOL Known)
 }
 
 BOOL
-BuiltInSpeakersPlay(VOID)
+BuiltInSpeakersPlay(BOOL Usb)
 {
     static const GUID Audio = { STATIC_KSCATEGORY_AUDIO };
     SP_DEVICE_INTERFACE_DATA Interface;
@@ -284,6 +284,9 @@ BuiltInSpeakersPlay(VOID)
         /* The part of the card that knows about its jacks, not the one that plays */
         Name = wcsrchr(Detail.Data.DevicePath, L'\\');
         if (!Name || _wcsicmp(Name + 1, L"Topology"))
+            continue;
+        /* Only the card that plays */
+        if ((_wcsnicmp(Detail.Data.DevicePath, L"\\\\?\\usb#", 8) == 0) != !!Usb)
             continue;
         Filter = CreateFileW(Detail.Data.DevicePath, GENERIC_READ | GENERIC_WRITE,
                              FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
