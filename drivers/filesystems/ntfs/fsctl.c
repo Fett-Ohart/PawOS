@@ -44,7 +44,6 @@ static
 NTSTATUS
 NtfsHasFileSystem(PDEVICE_OBJECT DeviceToMount)
 {
-    PARTITION_INFORMATION PartitionInfo;
     DISK_GEOMETRY DiskGeometry;
     ULONG ClusterSize, Size, k;
     PBOOT_SECTOR BootSector;
@@ -66,29 +65,8 @@ NtfsHasFileSystem(PDEVICE_OBJECT DeviceToMount)
         return Status;
     }
 
-    if (DiskGeometry.MediaType == FixedMedia)
-    {
-        /* We have found a hard disk */
-        Size = sizeof(PARTITION_INFORMATION);
-        Status = NtfsDeviceIoControl(DeviceToMount,
-                                     IOCTL_DISK_GET_PARTITION_INFO,
-                                     NULL,
-                                     0,
-                                     &PartitionInfo,
-                                     &Size,
-                                     TRUE);
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("NtfsDeviceIoControl() failed (Status %lx)\n", Status);
-            return Status;
-        }
-
-        if (PartitionInfo.PartitionType != PARTITION_IFS)
-        {
-            DPRINT1("Invalid partition type\n");
-            return STATUS_UNRECOGNIZED_VOLUME;
-        }
-    }
+    /* The partition's type doesn't matter: GPT disks have no such number, and
+     * asking for it fails there. The boot sector below says what it is. */
 
     DPRINT("BytesPerSector: %lu\n", DiskGeometry.BytesPerSector);
     BootSector = ExAllocatePoolWithTag(NonPagedPool,
