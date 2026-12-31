@@ -150,6 +150,7 @@ list(APPEND SOURCE
     user/ntuser/prop.c
     user/ntuser/rawinput.c
     user/ntuser/rdp.c
+    user/ntuser/scale.c
     user/ntuser/scrollbar.c
     user/ntuser/scrollex.c
     user/ntuser/security.c

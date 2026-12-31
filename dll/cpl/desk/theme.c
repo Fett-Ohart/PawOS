@@ -966,7 +966,10 @@ ActivateTheme(IN PTHEME_SELECTION pSelectedTheme)
 static INT
 IconSpacing(const LOGFONTW *plf, INT iPerPixel)
 {
-    return 75 + max(0, abs(plf->lfHeight) - 13) * iPerPixel;
+    HDC hdc = GetDC(NULL);
+    INT iDpi = GetDeviceCaps(hdc, LOGPIXELSY);
+    ReleaseDC(NULL, hdc);
+    return MulDiv(75 + max(0, MulDiv(abs(plf->lfHeight), 96, iDpi) - 13) * iPerPixel, iDpi, 96);
 }
 
 BOOL

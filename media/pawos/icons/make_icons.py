@@ -6,7 +6,7 @@
 
 Needs Python 3 with Pillow and numpy. New pictures come from render.py.
 """
-import re, struct, sys
+import io, re, struct, sys
 from functools import lru_cache
 from pathlib import Path
 import numpy as np
@@ -14,7 +14,8 @@ from PIL import Image, ImageFilter
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-SIZES = (48, 32, 24, 16)
+SIZES = (48, 32, 24, 16, 20, 40, 64, 96)  # the first four for 100 and 150 %, the rest for 125, 200 and 300 %
+PACKED = (40, 64, 96)  # stored as PNG, or the disc would grow by 30 MB
 BIG = 256
 
 
@@ -62,6 +63,11 @@ def ico(spec):
     sizes = (int(only),) if only else SIZES
     parts = []
     for s in sizes:
+        if s in PACKED:
+            png = io.BytesIO()
+            draw(spec, s).save(png, 'PNG', optimize=True)
+            parts.append(png.getvalue())
+            continue
         a = np.asarray(draw(spec, s))[::-1]
         mask = np.packbits(a[..., 3] < 128, axis=1)
         mask = np.pad(mask, ((0, 0), (0, -mask.shape[1] % 4)))

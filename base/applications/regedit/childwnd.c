@@ -7,6 +7,7 @@
  */
 
 #include "regedit.h"
+#include <reactos/pawstrip.h>
 #include <shldisp.h>
 #include <shlguid.h>
 
@@ -429,10 +430,8 @@ LRESULT CALLBACK ChildWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                                                           0, 0, 0, 0,
                                                           hWnd, NULL, hInst, NULL);
 
-        g_pChildWnd->hGoButtonNormal = ImageList_LoadImageW(hInst, MAKEINTRESOURCEW(IDB_GO_NORMAL),
-                                                            20, 0, RGB(255, 0, 255), IMAGE_BITMAP, LR_CREATEDIBSECTION);
-        g_pChildWnd->hGoButtonHot = ImageList_LoadImageW(hInst, MAKEINTRESOURCEW(IDB_GO_HOT),
-                                                         20, 0, RGB(255, 0, 255), IMAGE_BITMAP, LR_CREATEDIBSECTION);
+        g_pChildWnd->hGoButtonNormal = PawStrip_Load(hInst, IDB_GO_NORMAL, 20);
+        g_pChildWnd->hGoButtonHot = PawStrip_Load(hInst, IDB_GO_HOT, 20);
         SendMessageW(g_pChildWnd->hAddressToolBarWnd, TB_SETIMAGELIST, iBitmap, (LPARAM)g_pChildWnd->hGoButtonNormal);
         SendMessageW(g_pChildWnd->hAddressToolBarWnd, TB_SETHOTIMAGELIST, iBitmap, (LPARAM)g_pChildWnd->hGoButtonHot);
         tbButtons[1].iString = (INT_PTR)SendMessageW(g_pChildWnd->hAddressToolBarWnd, TB_ADDSTRINGW, (WPARAM)hInst, IDS_GO);

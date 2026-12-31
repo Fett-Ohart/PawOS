@@ -50,6 +50,8 @@ extern UINT64 gHandleTable;
 extern UINT64 gHandleEntries;
 #endif
 extern BOOLEAN gfLogonProcess;
+
+VOID ReloadSystemCursors(VOID);
 extern BOOLEAN gfServerProcess;
 extern CRITICAL_SECTION U32AccelCacheLock;
 extern HINSTANCE ghImm32;

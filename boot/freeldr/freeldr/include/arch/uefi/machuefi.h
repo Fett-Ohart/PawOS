@@ -23,6 +23,10 @@ UefiInitializeVideo(VOID);
 VOID
 UefiVideoSetBootMode(VOID);
 
+BOOLEAN
+UefiVideoGetEdid(
+    _Out_writes_bytes_(128) PUCHAR Edid);
+
 VOID
 UefiHwPrepareForReactOS(VOID);
 

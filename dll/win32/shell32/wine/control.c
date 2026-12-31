@@ -558,7 +558,7 @@ static LRESULT WINAPI	Control_WndProc(HWND hWnd, UINT wMsg,
                  {
                      WCHAR appName[MAX_STRING_LEN];
                      HICON icon = LoadImageW(shell32_hInstance, MAKEINTRESOURCEW(IDI_SHELL_CONTROL_PANEL),
-                                             IMAGE_ICON, 48, 48, LR_SHARED);
+                                             IMAGE_ICON, MulDiv(48, GetSystemMetrics(SM_CXICON), 32), MulDiv(48, GetSystemMetrics(SM_CYICON), 32), LR_SHARED);
 
                      LoadStringW(shell32_hInstance, IDS_CPANEL_TITLE, appName,
                          sizeof(appName) / sizeof(appName[0]));

@@ -215,6 +215,17 @@ IntVideoPortChildQueryId(
                                               sizeof(ChildExtension->ChildDescriptor));
                         ZwClose(hKey);
                     }
+
+                    /* PawOS: also where win32k finds the screen that is there right now, it wants to know how big it is */
+                    if (ChildExtension->EdidValid)
+                    {
+                        RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP,
+                                              L"VIDEO",
+                                              L"ScreenEdid",
+                                              REG_BINARY,
+                                              ChildExtension->ChildDescriptor,
+                                              sizeof(ChildExtension->ChildDescriptor));
+                    }
                     break;
                 default:
                     ASSERT(FALSE);

@@ -251,17 +251,35 @@ public:
 
         SetWindowTheme(m_hWnd, L"Start", NULL);
 
-        /* PawOS: the picture is wider than it is tall, to keep the text clear of the badge */
-        const INT START_IMAGE_WIDTH = 31;
-        m_ImageList = ImageList_LoadImageW(hExplorerInstance,
-                                           MAKEINTRESOURCEW(IDB_START),
-                                           START_IMAGE_WIDTH, 0, 0,
-                                           IMAGE_BITMAP,
-                                           LR_LOADTRANSPARENT | LR_CREATEDIBSECTION);
+        UpdateImage();
+        UpdateSize();
+    }
+
+    VOID UpdateImage()
+    {
+        /* PawOS: the paw belongs to the theme's Start button. This empty picture
+         * is wider than it is tall and only keeps the word clear of the paw. */
+        INT cx = MulDiv(31, GetSystemMetrics(SM_CXICON), 32), cy = MulDiv(20, GetSystemMetrics(SM_CYICON), 32);
+        INT cxOld = 0, cyOld = 0;
+
+        if (m_ImageList && ImageList_GetIconSize(m_ImageList, &cxOld, &cyOld) && cxOld == cx && cyOld == cy)
+            return;
+
+        HIMAGELIST himlOld = m_ImageList;
+        BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), cx, cy, 1, 32, BI_RGB } };
+        PVOID pvBits;
+        HBITMAP hbm = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, &pvBits, NULL, 0);
+        m_ImageList = ImageList_Create(cx, cy, ILC_COLOR32 | ILC_MASK, 1, 0);
+        if (hbm)
+        {
+            ImageList_AddMasked(m_ImageList, hbm, RGB(0, 0, 0));
+            DeleteObject(hbm);
+        }
 
         BUTTON_IMAGELIST bil = {m_ImageList, {1,1,1,1}, BUTTON_IMAGELIST_ALIGN_LEFT};
         SendMessageW(BCM_SETIMAGELIST, 0, (LPARAM) &bil);
-        UpdateSize();
+        if (himlOld)
+            ImageList_Destroy(himlOld);
     }
 
     HWND Create(HWND hwndParent)
@@ -2579,6 +2597,8 @@ ChangePos:
         {
             SendMessage(m_TrayNotify, uMsg, wParam, lParam);
             SendMessage(m_TaskSwitch, uMsg, wParam, lParam);
+            m_StartButton.UpdateImage();
+            m_StartButton.UpdateSize();
             UpdateFonts();
             AlignControls(NULL);
             CheckTrayWndPosition();

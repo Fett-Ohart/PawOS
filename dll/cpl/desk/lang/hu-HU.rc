@@ -144,6 +144,8 @@ BEGIN
     GROUPBOX "&Színek", 1817, 125, 127, 115, 43
     COMBOBOX IDC_SETTINGS_BPP, 131, 137, 103, 80, CBS_DROPDOWNLIST | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
     CONTROL "", IDC_SETTINGS_SPECTRUM, "Static", SS_OWNERDRAW | SS_SUNKEN, 131, 155, 103, 9
+    LTEXT "Size of e&verything:", IDC_SETTINGS_SCALE_LABEL, 3, 177, 68, 9
+    COMBOBOX IDC_SETTINGS_SCALE, 72, 175, 92, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON "&Haladóknak...", IDC_SETTINGS_ADVANCED, 170, 174, 70, 15
 END
 
@@ -298,6 +300,8 @@ END
 STRINGTABLE
 BEGIN
     IDS_DISPLAY_SETTINGS "Megjelenítési beállítások"
+    IDS_SCALE_PERCENT "%u%%"
+    IDS_SCALE_RECOMMENDED "%u%% (recommended)"
     IDS_APPLY_FAILED "Nem sikerült alkalmazni az új beállításokat..."
     IDS_APPLY_NEEDS_RESTART "A változtatások életbe lépéséhez újra kell indítania a számítógépet."
     IDS_TIMEOUTTEXT "Visszalépés az előző beállításokra %d másodperc múlva."

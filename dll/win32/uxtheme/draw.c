@@ -164,7 +164,7 @@ static PTHEME_PROPERTY UXTHEME_SelectImage(HTHEME hTheme, HDC hdc, int iPartId, 
 
     if(imageselecttype == IST_DPI) {
         int reqdpi = 0;
-        int screendpi = GetDeviceCaps(hdc, LOGPIXELSX);
+        int screendpi = 96; /* the theme is written for 96, art.c makes its pictures bigger */
         for(i=4; i>=0; i--) {
             reqdpi = 0;
             if(SUCCEEDED(GetThemeInt(hTheme, iPartId, iStateId, i + TMT_MINDPI1, &reqdpi))) {
@@ -195,11 +195,10 @@ static PTHEME_PROPERTY UXTHEME_SelectImage(HTHEME hTheme, HDC hdc, int iPartId, 
 
                 lstrcpynW(szPath, fileProp->lpValue, 
                     min(fileProp->dwValueLen+1, sizeof(szPath)/sizeof(szPath[0])));
-                hBmp = MSSTYLES_LoadBitmap(pClass, szPath, &hasAlpha);
-                if(!hBmp) continue;
-
                 GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_IMAGELAYOUT, &imagelayout);
                 GetThemeInt(hTheme, iPartId, iStateId, TMT_IMAGECOUNT, &imagecount);
+                hBmp = MSSTYLES_LoadBitmap(pClass, szPath, imagecount, imagelayout == IL_VERTICAL, &hasAlpha);
+                if(!hBmp) continue;
 
                 GetObjectW(hBmp, sizeof(bmp), &bmp);
                 if(imagelayout == IL_VERTICAL) {
@@ -248,15 +247,14 @@ HRESULT UXTHEME_LoadImage(HTHEME hTheme, HDC hdc, int iPartId, int iStateId, con
         return E_PROP_ID_UNSUPPORTED;
     }
     lstrcpynW(szPath, tp->lpValue, min(tp->dwValueLen+1, sizeof(szPath)/sizeof(szPath[0])));
-    *hBmp = MSSTYLES_LoadBitmap(pClass, szPath, hasImageAlpha);
+    GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_IMAGELAYOUT, &imagelayout);
+    GetThemeInt(hTheme, iPartId, iStateId, TMT_IMAGECOUNT, &imagecount);
+    *hBmp = MSSTYLES_LoadBitmap(pClass, szPath, imagecount, imagelayout == IL_VERTICAL, hasImageAlpha);
     if(!*hBmp) {
         TRACE("Failed to load bitmap %s\n", debugstr_w(szPath));
         return HRESULT_FROM_WIN32(GetLastError());
     }
     
-    GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_IMAGELAYOUT, &imagelayout);
-    GetThemeInt(hTheme, iPartId, iStateId, TMT_IMAGECOUNT, &imagecount);
-
     imagenum = max (min (imagecount, iStateId), 1) - 1;
     GetObjectW(*hBmp, sizeof(bmp), &bmp);
 
@@ -610,6 +608,31 @@ static HRESULT UXTHEME_DrawBorderRectangle(HTHEME hTheme, HDC hdc, int iPartId,
     GetThemeInt(hTheme, iPartId, iStateId, TMT_BORDERSIZE, &bordersize);
     if(bordersize > 0) {
         POINT ptCorners[5];
+        if(bordersize > 1) {
+            /* a thick pen draws on both sides of the line, so fill four bars instead */
+            RECT rc = *pRect;
+            InflateRect(pRect, -bordersize, -bordersize);
+            if(pOptions->dwFlags & DTBG_OMITBORDER)
+                return S_OK;
+            GetThemeColor(hTheme, iPartId, iStateId, TMT_BORDERCOLOR, &bordercolor);
+            {
+                HBRUSH hbr = CreateSolidBrush(bordercolor);
+                RECT bar = rc;
+                bar.bottom = min(rc.bottom, rc.top + bordersize);
+                FillRect(hdc, &bar, hbr);
+                bar.top = max(rc.top, rc.bottom - bordersize);
+                bar.bottom = rc.bottom;
+                FillRect(hdc, &bar, hbr);
+                bar.top = rc.top;
+                bar.right = min(rc.right, rc.left + bordersize);
+                FillRect(hdc, &bar, hbr);
+                bar.right = rc.right;
+                bar.left = max(rc.left, rc.right - bordersize);
+                FillRect(hdc, &bar, hbr);
+                DeleteObject(hbr);
+            }
+            return S_OK;
+        }
         ptCorners[0].x = pRect->left;
         ptCorners[0].y = pRect->top;
         ptCorners[1].x = pRect->right-1;

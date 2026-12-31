@@ -11,6 +11,7 @@
  * changed, plus as many others as there is time for, so the sky keeps moving
  * without slowing down the boot. Whole numbers only: no floating point here.
  * Pictures are made by media/pawos/boot/make_fx.py for a 1920x1080 screen.
+ * On a 4K screen every pixel is drawn as 2x2, which costs little more than 1080p.
  */
 
 #ifndef FX_TEST
@@ -63,6 +64,7 @@ typedef struct _FX_CONTEXT
     PUCHAR Frame;
     ULONG Pitch;
     LONG Width, Height, TilesX, TilesY;
+    LONG Zoom;              /* Screen pixels per device pixel, each way */
     ULONG Scale;            /* Device pixels per picture pixel, 1/65536 */
     ULONG SkyStep;          /* Sky pixels per device pixel, 1/65536 */
     const UCHAR* Data;
@@ -526,14 +528,21 @@ FxDrawTile(FX_CONTEXT* Fx, LONG Column, LONG Row)
 
     for (y = 0; y < Tile.Height; ++y)
     {
-        volatile ULONG* Pixel = (volatile ULONG*)(Fx->Frame + (Tile.Top + y) * Fx->Pitch) + Tile.Left;
-        LONG (*Sum)[3] = &Fx->Sum[y * FX_TILE_W];
+        LONG (*Sum)[3] = &Fx->Sum[y * FX_TILE_W], zx, zy;
+        ULONG Line[FX_TILE_W];
         for (x = 0; x < Tile.Width; ++x)
         {
             LONG c[3], d = Even[y & 3][x & 3];
             for (k = 0; k < 3; ++k)
                 c[k] = min(((Sum[x][k] * Fx->Out >> 10) + d) >> 4, 255);
-            Pixel[x] = 0xFF000000 | (c[2] << 16) | (c[1] << 8) | c[0];
+            Line[x] = 0xFF000000 | (c[2] << 16) | (c[1] << 8) | c[0];
+        }
+        for (zy = 0; zy < Fx->Zoom; ++zy)
+        {
+            volatile ULONG* Pixel = (volatile ULONG*)(Fx->Frame + ((Tile.Top + y) * Fx->Zoom + zy) * Fx->Pitch) + Tile.Left * Fx->Zoom;
+            for (x = 0; x < Tile.Width; ++x)
+                for (zx = 0; zx < Fx->Zoom; ++zx)
+                    *Pixel++ = Line[x];
         }
     }
     Fx->Dirty[Row * Fx->TilesX + Column] = 0;
@@ -619,12 +628,19 @@ FX_CONTEXT*
 FxCreate(PVOID FrameBuffer, ULONG Width, ULONG Height, ULONG Pitch, const UCHAR* Data, BOOLEAN Hat)
 {
     FX_CONTEXT* Fx;
-    ULONG i, Seed = 2004;
+    ULONG i, Seed = 2004, Zoom = 1;
+
+    while (Width / Zoom > 2560 || Height / Zoom > 1600)
+        ++Zoom;
 
     Fx = ExAllocatePoolWithTag(PagedPool, sizeof(*Fx), TAG_FX);
     if (!Fx) return NULL;
     RtlZeroMemory(Fx, sizeof(*Fx));
-    Fx->Frame = FrameBuffer;
+    Fx->Zoom = Zoom;
+    /* If it doesn't come out even, the leftover is split between the two sides */
+    Fx->Frame = (PUCHAR)FrameBuffer + Height % Zoom / 2 * Pitch + Width % Zoom / 2 * sizeof(ULONG);
+    Width /= Zoom;
+    Height /= Zoom;
     Fx->Width = Width;
     Fx->Height = Height;
     Fx->Pitch = Pitch;

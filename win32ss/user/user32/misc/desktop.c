@@ -349,6 +349,9 @@ RealSystemParametersInfoW(UINT uiAction,
 {
   switch(uiAction)
   {
+    case SPI_SETCURSORS:
+      ReloadSystemCursors();
+      return TRUE;
 
     case SPI_SETDESKWALLPAPER:
       {

@@ -153,7 +153,7 @@ void CALLBACK MACRO_About(void)
 {
     WCHAR name[256];
     HICON icon = LoadImageW( Globals.hInstance, MAKEINTRESOURCEW(IDI_WINHELP),
-                             IMAGE_ICON, 48, 48, LR_SHARED );
+                             IMAGE_ICON, MulDiv(48, GetSystemMetrics(SM_CXICON), 32), MulDiv(48, GetSystemMetrics(SM_CYICON), 32), LR_SHARED );
     LoadStringW( Globals.hInstance, STID_WINE_HELP, name, ARRAY_SIZE( name ));
     ShellAboutW( MACRO_CurrentWindow()->hMainWnd, name, NULL, icon );
 }

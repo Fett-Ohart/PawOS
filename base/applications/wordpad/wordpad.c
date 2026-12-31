@@ -1017,7 +1017,7 @@ static void DialogOpenFile(void)
 
 static void dialog_about(void)
 {
-    HICON icon = LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDI_WORDPAD), IMAGE_ICON, 48, 48, LR_SHARED);
+    HICON icon = LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDI_WORDPAD), IMAGE_ICON, MulDiv(48, GetSystemMetrics(SM_CXICON), 32), MulDiv(48, GetSystemMetrics(SM_CYICON), 32), LR_SHARED);
     ShellAboutW(hMainWnd, wszAppTitle, NULL, icon);
 }
 

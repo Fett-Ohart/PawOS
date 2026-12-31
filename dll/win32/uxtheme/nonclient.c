@@ -8,7 +8,7 @@
 
 #include "uxthemep.h"
 
-#define NC_PREVIEW_MSGBOX_HALF_WIDTH 75
+#define NC_PREVIEW_MSGBOX_HALF_WIDTH UXTHEME_Scale(75)
 #define NC_PREVIEW_MSGBOX_OFFSET_X -29
 #define NC_PREVIEW_MSGBOX_OFFSET_Y 71
 
@@ -252,8 +252,8 @@ static void ThemeCalculateCaptionButtonsPosEx(WINDOWINFO* wi, HWND hWnd, HTHEME 
 
     captionBtnWidth = MulDiv(ButtonSize.cx, buttonHeight, ButtonSize.cy);
 
-    captionBtnHeight = buttonHeight - 4;
-    captionBtnWidth -= 4;
+    captionBtnHeight = buttonHeight - UXTHEME_Scale(4);
+    captionBtnWidth -= UXTHEME_Scale(4);
 
     for (i = CLOSEBUTTON; i <= HELPBUTTON; i++)
     {
@@ -414,7 +414,7 @@ ThemeDrawCaption(PDRAW_CONTEXT pcontext, RECT* prcCurrent)
         ThemeDrawCaptionButton(pcontext, &rcPart, HELPBUTTON, iState);
     }
 
-    rcPart.top += 3 ;
+    rcPart.top += UXTHEME_Scale(3);
 
     /* Draw the icon */
     if (hIcon)
@@ -422,10 +422,10 @@ ThemeDrawCaption(PDRAW_CONTEXT pcontext, RECT* prcCurrent)
         int IconHeight = GetSystemMetrics(SM_CYSMICON);
         int IconWidth = GetSystemMetrics(SM_CXSMICON);
         DrawIconEx(pcontext->hDC, rcPart.left, rcPart.top , hIcon, IconWidth, IconHeight, 0, NULL, DI_NORMAL);
-        rcPart.left += IconWidth + 4;
+        rcPart.left += IconWidth + UXTHEME_Scale(4);
     }
 
-    rcPart.right -= 4;
+    rcPart.right -= UXTHEME_Scale(4);
 
     /* Draw the caption. iState is the state of the buttons by now, the text has the state of the window */
     ThemeDrawCaptionText(pcontext, &rcPart, iPart, pcontext->Active ? FS_ACTIVE : FS_INACTIVE);

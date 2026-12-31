@@ -891,6 +891,11 @@ UserChangeDisplaySettings(
             // Font is realized and this dc was previously set to internal DC_ATTR.
             gpsi->cxSysFontChar = IntGetCharDimensions(hSystemBM, &tmw, (DWORD*)&gpsi->cySysFontChar);
             gpsi->tmSysFont     = tmw;
+
+            /* Another screen size may call for another scale, but a game that borrows
+             * the screen for a while doesn't change the desktop */
+            if (!(flags & CDS_FULLSCREEN))
+                UserApplyScale();
         }
 
         /*

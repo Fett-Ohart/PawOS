@@ -428,14 +428,21 @@ HRESULT STDMETHODCALLTYPE CBaseBarSite::SetDeskBarSite(IUnknown *punkSite)
             CCS_NOMOVEY | CCS_NORESIZE | CCS_NOPARENTALIGN | CCS_NODIVIDER
             , 0, 0, 0, 0, m_hWnd, NULL, _AtlBaseModule.GetModuleInstance(), NULL);
 
-        toolImageList = ImageList_Create(13, 11, ILC_COLOR24 | ILC_MASK, 3, 0);
+        if (PawStrip_Scale(13) > 13)
+        {
+            toolImageList = PawStrip_Load(_AtlBaseModule.GetModuleInstance(), IDB_BANDBUTTONS, 13);
+        }
+        else
+        {
+            toolImageList = ImageList_Create(13, 11, ILC_COLOR24 | ILC_MASK, 3, 0);
 
-        hBmp = (HBITMAP)LoadImage(_AtlBaseModule.GetModuleInstance(),
-            MAKEINTRESOURCE(IDB_BANDBUTTONS), IMAGE_BITMAP, 0, 0,
-            LR_LOADTRANSPARENT);
+            hBmp = (HBITMAP)LoadImage(_AtlBaseModule.GetModuleInstance(),
+                MAKEINTRESOURCE(IDB_BANDBUTTONS), IMAGE_BITMAP, 0, 0,
+                LR_LOADTRANSPARENT);
 
-        ImageList_AddMasked(toolImageList, hBmp, RGB(192, 192, 192));
-        DeleteObject(hBmp);
+            ImageList_AddMasked(toolImageList, hBmp, RGB(192, 192, 192));
+            DeleteObject(hBmp);
+        }
 
         SendMessage(toolbarWnd, TB_SETIMAGELIST, 0, (LPARAM)toolImageList);
 
