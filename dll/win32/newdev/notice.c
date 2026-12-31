@@ -82,6 +82,15 @@ static BOOL
 SetupIsActive(VOID)
 {
     DWORD Active = 0, Size = sizeof(Active);
+    HKEY hKey;
+
+    /* The desktop from the stick says "Setup" all the time, but nobody restarts it later */
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\MiniNT",
+                      0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        RegCloseKey(hKey);
+        return FALSE;
+    }
 
     return SHGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\Setup", L"SystemSetupInProgress",
                        NULL, &Active, &Size) == ERROR_SUCCESS && Active;
@@ -114,6 +123,7 @@ ShowDeviceNotice(
     _In_ PDEVINSTDATA DevInstData)
 {
     static const DWORD Properties[] = { SPDRP_COMPATIBLEIDS, SPDRP_HARDWAREID };
+    static WCHAR Desktop[] = L"WinSta0\\Default";
     WCHAR Ids[1024], Kind[64], Name[128], CommandLine[256], *p;
     STARTUPINFOW StartupInfo;
     PROCESS_INFORMATION ProcessInfo;
@@ -167,6 +177,8 @@ ShowDeviceNotice(
 
     ZeroMemory(&StartupInfo, sizeof(StartupInfo));
     StartupInfo.cb = sizeof(StartupInfo);
+    /* The installing runs in the desktop of the services, where nobody sees anything */
+    StartupInfo.lpDesktop = Desktop;
     if (CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
     {
         CloseHandle(ProcessInfo.hThread);

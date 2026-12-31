@@ -906,8 +906,8 @@ ImageView_ResetSettings(VOID)
     g_Settings.Maximized = FALSE;
     g_Settings.X         = CW_USEDEFAULT;
     g_Settings.Y         = CW_USEDEFAULT;
-    g_Settings.Width     = 520;
-    g_Settings.Height    = 400;
+    g_Settings.Width     = 900;
+    g_Settings.Height    = 640;
 }
 
 static BOOL
@@ -1540,6 +1540,7 @@ Preview_OnCommand(HWND hwnd, WPARAM wParam, LPARAM lParam)
             if (g_pImage)
             {
                 GdipImageRotateFlip(g_pImage, Rotate90FlipNone);
+                Preview_ResetZoom(pData); /* It's as high now as it was wide */
                 Preview_UpdateImage(pData);
             }
             break;
@@ -1548,6 +1549,7 @@ Preview_OnCommand(HWND hwnd, WPARAM wParam, LPARAM lParam)
             if (g_pImage)
             {
                 GdipImageRotateFlip(g_pImage, Rotate270FlipNone);
+                Preview_ResetZoom(pData); /* It's as high now as it was wide */
                 Preview_UpdateImage(pData);
             }
             break;
@@ -1644,6 +1646,13 @@ Preview_OnDropFiles(HWND hwnd, HDROP hDrop)
     DragFinish(hDrop);
 }
 
+static INT
+Preview_ToolBarHeight(PPREVIEW_DATA pData)
+{
+    RECT rc;
+    return GetWindowRect(pData->m_hwndToolBar, &rc) ? rc.bottom - rc.top : 0;
+}
+
 LRESULT CALLBACK
 PreviewWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
@@ -1654,6 +1663,22 @@ PreviewWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             if (!Preview_OnCreate(hwnd, (LPCREATESTRUCT)lParam))
                 return -1;
             break;
+        }
+        case WM_ERASEBKGND:
+        {
+            /* The picture covers all of the window but the flat toolbar, which
+               asks us for its background. The class has no brush, so paint it here. */
+            PPREVIEW_DATA pData = Preview_GetData(hwnd);
+            HDC hdc = (HDC)wParam;
+            RECT rc;
+
+            if (!pData || !pData->m_hwndToolBar)
+                break;
+            GetClientRect(hwnd, &rc);
+            if (WindowFromDC(hdc) == hwnd)
+                rc.top = rc.bottom - Preview_ToolBarHeight(pData);
+            FillRect(hdc, &rc, GetSysColorBrush(COLOR_3DFACE));
+            return TRUE;
         }
         case WM_COMMAND:
         {
