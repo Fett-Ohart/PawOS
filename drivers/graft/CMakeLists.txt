@@ -5,36 +5,82 @@ if(NOT ARCH STREQUAL "amd64" OR MSVC)
     return()
 endif()
 
+if(POLICY CMP0116)
+    cmake_policy(SET CMP0116 NEW)
+endif()
+
+# Linux code is compiled by a Linux compiler, because it expects 64-bit "long"s and Linux's way of
+# passing parameters. tools/elf2coff.py turns the result into an object file our linker takes.
+find_program(GRAFT_LINUX_CC NAMES x86_64-linux-gnu-gcc gcc PATHS /usr/bin NO_DEFAULT_PATH)
+find_program(GRAFT_LINUX_LD NAMES x86_64-linux-gnu-ld ld PATHS /usr/bin NO_DEFAULT_PATH)
+find_program(GRAFT_PYTHON NAMES python3 python)
+if(NOT GRAFT_LINUX_CC OR NOT GRAFT_LINUX_LD OR NOT GRAFT_PYTHON)
+    message(WARNING "Driver graft left out: it needs Linux's own gcc and ld in /usr/bin, and Python 3")
+    return()
+endif()
+
 option(GRAFT_DEBUGCON "Copy the grafted drivers' messages to QEMU's debug port" OFF)
 option(GRAFT_SELFTEST "Start and stop each grafted card 20 times and run Linux's own card test at boot" OFF)
-set(GRAFT_LINUX ${CMAKE_CURRENT_SOURCE_DIR}/linux-6.12.124)
+option(GRAFT_BOCHS "Let Linux's driver run the Bochs/QEMU graphics card instead of ReactOS's bochsmp" OFF)
+set(GRAFT_AMD "" CACHE FILEPATH "AMD's driver, built by tools/new-linux.py join. Empty: leave it out")
+set(GRAFT_LINUX ${CMAKE_CURRENT_SOURCE_DIR}/linux) # which version: see linux/VERSION, and tools/new-linux.py
+set(GRAFT_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
-# add_grafted_net_driver(<name> DESCRIPTION <text> INF <file> RC <file> LINUX <files under linux-6.12.124>)
+# No SSE/x87 (kernel), no red zone (NT interrupts use the same stack), position independent and
+# everything hidden (plain relative addresses only, no GOT).
+set(GRAFT_LINUX_FLAGS
+    -std=gnu11 -O2 -fPIE -ffreestanding -fno-builtin -fno-common -fno-strict-aliasing -fwrapv
+    -fno-delete-null-pointer-checks -fno-stack-protector -fno-asynchronous-unwind-tables
+    -fno-jump-tables -fcf-protection=none -fvisibility=hidden -mno-red-zone
+    -mno-sse -mno-mmx -mno-80387 -mcmodel=small
+    -include ${GRAFT_DIR}/include/graft/hidden.h
+    -Wall -Wno-pointer-sign -Wno-sign-compare -Wno-pointer-arith
+    -Werror=implicit-function-declaration -Werror=incompatible-pointer-types)
+
+# graft_linux_object(<name> <KBUILD_MODNAME> <sources>...) builds <name>.obj, sets <name>_OBJ
+function(graft_linux_object _name _modname)
+    set(_objs)
+    foreach(_src ${ARGN})
+        file(RELATIVE_PATH _rel ${GRAFT_DIR} ${_src})
+        string(REPLACE "/" "_" _rel ${_rel})
+        set(_o ${CMAKE_CURRENT_BINARY_DIR}/${_name}.dir/${_rel}.o)
+        add_custom_command(OUTPUT ${_o}
+            COMMAND ${GRAFT_LINUX_CC} ${GRAFT_LINUX_FLAGS}
+                -I${GRAFT_DIR}/include -I${GRAFT_LINUX}/include/uapi -I${GRAFT_LINUX}/include
+                -D__KERNEL__ -DKBUILD_MODNAME=\"${_modname}\"
+                -MD -MF ${_o}.d -MT ${_o} -c ${_src} -o ${_o}
+            DEPENDS ${_src} DEPFILE ${_o}.d
+            COMMENT "Building Linux object ${_rel}" VERBATIM)
+        list(APPEND _objs ${_o})
+    endforeach()
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${_name}.dir)
+    set(_obj ${CMAKE_CURRENT_BINARY_DIR}/${_name}.obj)
+    add_custom_command(OUTPUT ${_obj}
+        COMMAND ${GRAFT_LINUX_LD} -r -o ${_name}.dir/all.o ${_objs}
+        COMMAND ${GRAFT_PYTHON} ${GRAFT_DIR}/tools/elf2coff.py --border host_ --entry kpi_
+            ${_name}.dir/all.o ${_obj}
+        DEPENDS ${_objs} ${GRAFT_DIR}/tools/elf2coff.py
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+        COMMENT "Converting ${_name}.obj" VERBATIM)
+    set_source_files_properties(${_obj} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    set(${_name}_OBJ ${_obj} PARENT_SCOPE)
+endfunction()
+
+# add_grafted_net_driver(<name> DESCRIPTION <text> INF <file> RC <file> LINUX <files under linux>)
 function(add_grafted_net_driver _name)
     cmake_parse_arguments(_G "" "DESCRIPTION;INF;RC" "LINUX" ${ARGN})
 
-    # The Linux side: Linux's names and types, no NT headers. Bit fields must be laid out
-    # the way Linux's compiler does it, because the hardware reads them.
+    # The Linux side: Linux's names and types, no NT headers.
     list(TRANSFORM _G_LINUX PREPEND ${GRAFT_LINUX}/)
-    add_library(${_name}_linux OBJECT ${_G_LINUX} ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/core/linuxkpi.c)
-    target_include_directories(${_name}_linux BEFORE PRIVATE
-        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/include
-        ${GRAFT_LINUX}/include
-        ${GRAFT_LINUX}/include/uapi)
-    target_include_directories(${_name}_linux PRIVATE ${GRAFT_LINUX}/include/uapi ${GRAFT_LINUX}/include)
-    target_compile_definitions(${_name}_linux PRIVATE __KERNEL__ KBUILD_MODNAME="${_name}")
-    target_compile_options(${_name}_linux PRIVATE
-        -std=gnu11 -ffreestanding -fno-builtin -mno-ms-bitfields -mno-sse -mno-mmx -mno-80387
-        -fno-delete-null-pointer-checks -fwrapv -Wno-pointer-sign -Wno-sign-compare -Wno-pointer-arith
-        -Werror=implicit-function-declaration -Werror=incompatible-pointer-types)
+    graft_linux_object(${_name}_linux ${_name} ${_G_LINUX} ${GRAFT_DIR}/core/linuxkpi.c)
 
     # The NT side
     add_library(${_name} MODULE
-        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/core/host_nt.c
-        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ndis/ndis_glue.c
-        $<TARGET_OBJECTS:${_name}_linux>
+        ${GRAFT_DIR}/core/host_nt.c
+        ${GRAFT_DIR}/ndis/ndis_glue.c
+        ${${_name}_linux_OBJ}
         ${_G_RC})
-    target_include_directories(${_name} PRIVATE ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/include)
+    target_include_directories(${_name} PRIVATE ${GRAFT_DIR}/include)
     target_compile_definitions(${_name} PRIVATE
         NDIS50_MINIPORT NDIS_MINIPORT_DRIVER NDIS_LEGACY_MINIPORT=1 GRAFT_DESCRIPTION="${_G_DESCRIPTION}")
     if(GRAFT_SELFTEST)
@@ -49,4 +95,103 @@ function(add_grafted_net_driver _name)
     add_driver_inf(${_name} ${_G_INF})
 endfunction()
 
+# The newer way, for drivers too big for our own short headers: Linux's real headers, our kernel/include
+# in front of them for everything that touches the processor, and Linux's own library code.
+set(GRAFT_KERNEL_FLAGS ${GRAFT_LINUX_FLAGS})
+list(FILTER GRAFT_KERNEL_FLAGS EXCLUDE REGEX "^(-include|.*/hidden[.]h)$")
+list(APPEND GRAFT_KERNEL_FLAGS
+    -nostdinc -fshort-wchar -fms-extensions
+    -Wno-address-of-packed-member -Wno-format-overflow -Wno-format-truncation -Wno-unused -Wno-missing-braces -Wno-override-init
+    -I${GRAFT_DIR}/kernel/include
+    -I${GRAFT_LINUX}/arch/x86/include
+    -I${GRAFT_DIR}/kernel/generated/arch/generated
+    -I${GRAFT_LINUX}/include
+    -I${GRAFT_LINUX}/arch/x86/include/uapi
+    -I${GRAFT_DIR}/kernel/generated/arch/generated/uapi
+    -I${GRAFT_LINUX}/include/uapi
+    -I${GRAFT_DIR}/kernel/generated/include
+    -I${GRAFT_LINUX}
+    -idirafter ${GRAFT_DIR}/include
+    -include ${GRAFT_LINUX}/include/linux/compiler-version.h
+    -include ${GRAFT_DIR}/kernel/include/graft/kconfig.h
+    -include ${GRAFT_LINUX}/include/linux/compiler_types.h
+    -include ${GRAFT_DIR}/include/graft/hidden.h
+    -D__KERNEL__)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GRAFT_DIR}/kernel/files.txt)
+set(GRAFT_KERNEL_OWN acpi sched mm device bus pci irq extras misc waiting drm door missing)
+
+# graft_kernel_object(<name> <sources>...) builds <name>_linux.obj from these, Linux's core and kernel/, sets <name>_OBJ
+function(graft_kernel_object _name)
+    file(STRINGS ${GRAFT_DIR}/kernel/files.txt _files)
+    list(TRANSFORM _files PREPEND ${GRAFT_LINUX}/)
+    list(APPEND _files ${ARGN})
+    foreach(_own ${GRAFT_KERNEL_OWN})
+        list(APPEND _files ${GRAFT_DIR}/kernel/${_own}.c)
+    endforeach()
+
+    set(_dir ${CMAKE_CURRENT_BINARY_DIR}/${_name}_linux.dir)
+    file(MAKE_DIRECTORY ${_dir})
+    set(_objs)
+    foreach(_src ${_files})
+        file(RELATIVE_PATH _rel ${GRAFT_DIR} ${_src})
+        string(REPLACE "/" "_" _rel ${_rel})
+        get_filename_component(_mod ${_src} NAME_WE)
+        string(REPLACE "-" "_" _mod ${_mod})
+        get_filename_component(_srcdir ${_src} DIRECTORY)
+        set(_o ${_dir}/${_rel}.o)
+        add_custom_command(OUTPUT ${_o}
+            COMMAND ${GRAFT_LINUX_CC} ${GRAFT_KERNEL_FLAGS} -I${_srcdir}
+                -DKBUILD_MODNAME=\"${_mod}\" -DKBUILD_BASENAME=\"${_mod}\" -DKBUILD_MODFILE=\"${_mod}\"
+                -D__KBUILD_MODNAME=kmod_${_mod}
+                -MD -MF ${_o}.d -MT ${_o} -c ${_src} -o ${_o}
+            DEPENDS ${_src} DEPFILE ${_o}.d
+            COMMENT "Building Linux object ${_rel}" VERBATIM)
+        list(APPEND _objs ${_o})
+    endforeach()
+    set(_obj ${CMAKE_CURRENT_BINARY_DIR}/${_name}_linux.obj)
+    add_custom_command(OUTPUT ${_obj}
+        COMMAND ${GRAFT_LINUX_LD} -r -T ${GRAFT_DIR}/kernel/linux.lds -o ${_dir}/all.o ${_objs}
+        COMMAND ${GRAFT_PYTHON} ${GRAFT_DIR}/tools/elf2coff.py --border host_ --entry kpi_ ${_dir}/all.o ${_obj}
+        DEPENDS ${_objs} ${GRAFT_DIR}/kernel/linux.lds ${GRAFT_DIR}/tools/elf2coff.py
+        COMMENT "Converting ${_name}_linux.obj" VERBATIM)
+    set_source_files_properties(${_obj} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    set(${_name}_OBJ ${_obj} PARENT_SCOPE)
+endfunction()
+
+# The NT side: core/host_nt.c plus one glue file
+function(add_grafted_driver _name _glue _obj _rc _description)
+    # NT's miniport headers and its kernel headers don't mix, so the host side is a library of its own
+    add_library(${_name}_host OBJECT ${GRAFT_DIR}/core/host_nt.c ${GRAFT_DIR}/door/door_nt.c)
+    target_include_directories(${_name}_host PRIVATE ${GRAFT_DIR}/include)
+    target_compile_definitions(${_name}_host PRIVATE GRAFT_KERNEL)
+    target_link_libraries(${_name}_host PRIVATE ${PSEH_LIB}) # brings the compiler's helper for _SEH2_TRY; without it the "catch" is silently left out
+    if(GRAFT_DEBUGCON)
+        target_compile_definitions(${_name}_host PRIVATE GRAFT_DEBUGCON)
+    endif()
+    add_dependencies(${_name}_host psdk xdk)
+
+    add_library(${_name} MODULE ${GRAFT_DIR}/${_glue} $<TARGET_OBJECTS:${_name}_host> ${_obj} ${_rc})
+    target_include_directories(${_name} PRIVATE ${GRAFT_DIR}/include)
+    target_compile_definitions(${_name} PRIVATE GRAFT_DESCRIPTION="${_description}")
+    target_link_libraries(${_name} ${PSEH_LIB})
+    set_module_type(${_name} kernelmodedriver)
+    add_importlibs(${_name} ${ARGN} ntoskrnl hal)
+endfunction()
+
+# add_grafted_video_driver(<name> DESCRIPTION <text> RC <file> LINUX <files under linux>)
+function(add_grafted_video_driver _name)
+    cmake_parse_arguments(_G "" "DESCRIPTION;RC" "LINUX" ${ARGN})
+    list(TRANSFORM _G_LINUX PREPEND ${GRAFT_LINUX}/)
+    graft_kernel_object(${_name} ${_G_LINUX})
+    add_grafted_driver(${_name} video/video_glue.c ${${_name}_OBJ} ${_G_RC} "${_G_DESCRIPTION}" videoprt)
+endfunction()
+
 add_subdirectory(e100)
+add_subdirectory(bochs)
+add_subdirectory(edu)
+add_subdirectory(vgem)
+add_subdirectory(vram)
+add_subdirectory(virtio)
+add_subdirectory(qxl)
+add_subdirectory(watch)
+add_subdirectory(amdgpu)
