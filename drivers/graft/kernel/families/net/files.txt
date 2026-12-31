@@ -1,0 +1,19 @@
+# Network drivers don't need the graphics half of the common list
+without drivers/gpu/
+without drivers/dma-buf/
+without drivers/video/
+without OWN/drm.c
+without OWN/door.c
+
+# Linux's own network core
+net/core/skbuff.c
+net/core/utils.c
+net/core/dev_addr_lists.c
+net/core/netdev_work.c
+net/ethernet/eth.c
+net/ethtool/common.c
+kernel/time/timecounter.c
+lib/dynamic_queue_limits.c
+lib/bitrev.c
+lib/hweight.c
+drivers/base/property.c

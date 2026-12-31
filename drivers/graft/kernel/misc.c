@@ -161,7 +161,9 @@ int execute_with_initialized_rng(struct notifier_block *nb) { return nb->notifie
 /* ---- Things that don't exist here, and saying so is the right answer ---- */
 
 int __request_module(bool wait, const char *fmt, ...) { return -ENOENT; }
+#ifdef CONFIG_DRM
 struct backlight_device *devm_of_find_backlight(struct device *d) { return NULL; }
+#endif
 bool device_property_present(const struct device *d, const char *name) { return false; }
 bool video_is_primary_device(struct device *d) { return true; } /* NT asked us to run this one */
 bool video_firmware_drivers_only(void) { return false; }
