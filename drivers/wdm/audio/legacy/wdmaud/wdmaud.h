@@ -64,6 +64,7 @@ typedef struct
     LIST_ENTRY WdmAudClientList;
 
     ULONG SysAudioDeviceCount;
+    ULONG SysAudioChanges;
     PIO_WORKITEM WorkItem;
     KEVENT InitializationCompletionEvent;
     KEVENT InitializationLock;
@@ -255,6 +256,10 @@ WdmAudGetControlDetails(
     IN  PWDMAUD_DEVICE_INFO DeviceInfo,
     IN  PWDMAUD_CLIENT ClientInfo);
 
+VOID
+WdmAudLookForDevices(
+    IN PDEVICE_OBJECT DeviceObject);
+
 NTSTATUS
 WdmAudMixerInitialize(
     IN PDEVICE_OBJECT DeviceObject);
@@ -326,6 +331,11 @@ WdmAudGetPnpNameByIndexAndType(
 ULONG
 GetSysAudioDeviceCount(
     IN  PDEVICE_OBJECT DeviceObject);
+
+ULONG
+GetSysAudioDevices(
+    IN  PDEVICE_OBJECT DeviceObject,
+    OUT PULONG Changes);
 
 
 PVOID

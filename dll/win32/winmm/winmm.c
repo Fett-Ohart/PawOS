@@ -40,6 +40,9 @@
  */
 
 #include "winemm.h"
+#ifdef __REACTOS__
+#include <audiosrv/audioengine.h>
+#endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(winmm);
 
@@ -2541,6 +2544,11 @@ UINT WINAPI waveOutMessage(HWAVEOUT hWaveOut, UINT uMessage,
     LPWINE_MLD		wmld;
 
     TRACE("(%p, %u, %ld, %ld)\n", hWaveOut, uMessage, dwParam1, dwParam2);
+
+#ifdef __REACTOS__
+    if (uMessage == AE_WINMM_LOOK_AGAIN && hWaveOut == (HWAVEOUT)(UINT_PTR)WAVE_MAPPER)
+        return MMDRV_Reload();
+#endif
 
     if ((wmld = MMDRV_Get(hWaveOut, MMDRV_WAVEOUT, FALSE)) == NULL) {
 	if ((wmld = MMDRV_Get(hWaveOut, MMDRV_WAVEOUT, TRUE)) != NULL) {

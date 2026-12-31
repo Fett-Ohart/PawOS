@@ -19,14 +19,13 @@ IO_WORKITEM_ROUTINE WdmAudInitWorkerRoutine;
 IO_TIMER_ROUTINE WdmAudTimerRoutine;
 
 /* Opens sysaudio if that's still to do, and looks for devices again if their number changed */
-static
 VOID
 WdmAudLookForDevices(
     IN PDEVICE_OBJECT DeviceObject)
 {
     NTSTATUS Status;
     PWDMAUD_DEVICE_EXTENSION DeviceExtension;
-    ULONG DeviceCount;
+    ULONG DeviceCount, Changes;
 
     /* get device extension */
     DeviceExtension = (PWDMAUD_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
@@ -48,12 +47,12 @@ WdmAudLookForDevices(
 
 
     /* get device count */
-    DeviceCount = GetSysAudioDeviceCount(DeviceObject);
+    DeviceCount = GetSysAudioDevices(DeviceObject, &Changes);
 
     DPRINT("WdmAudInitWorkerRoutine SysAudioDeviceCount %ld\n", DeviceCount);
 
     /* was a device added / removed */
-    if (DeviceCount != DeviceExtension->SysAudioDeviceCount)
+    if (DeviceCount != DeviceExtension->SysAudioDeviceCount || Changes != DeviceExtension->SysAudioChanges)
     {
         /* init mmixer library */
         Status = WdmAudMixerInitialize(DeviceObject);
@@ -61,6 +60,7 @@ WdmAudLookForDevices(
 
         /* store sysaudio device count */
         DeviceExtension->SysAudioDeviceCount = DeviceCount;
+        DeviceExtension->SysAudioChanges = Changes;
     }
 
     /* signal completion */
