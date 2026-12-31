@@ -22,7 +22,7 @@ endif()
 option(GRAFT_DEBUGCON "Copy the grafted drivers' messages to QEMU's debug port" OFF)
 option(GRAFT_SELFTEST "Start and stop each grafted card 20 times and run Linux's own card test at boot" OFF)
 option(GRAFT_BOCHS "Let Linux's driver run the Bochs/QEMU graphics card instead of ReactOS's bochsmp" OFF)
-set(GRAFT_LINUX ${CMAKE_CURRENT_SOURCE_DIR}/linux-6.12.124)
+set(GRAFT_LINUX ${CMAKE_CURRENT_SOURCE_DIR}/linux) # which version: see linux/VERSION, and tools/new-linux.py
 set(GRAFT_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
 # No SSE/x87 (kernel), no red zone (NT interrupts use the same stack), position independent and
@@ -65,7 +65,7 @@ function(graft_linux_object _name _modname)
     set(${_name}_OBJ ${_obj} PARENT_SCOPE)
 endfunction()
 
-# add_grafted_net_driver(<name> DESCRIPTION <text> INF <file> RC <file> LINUX <files under linux-6.12.124>)
+# add_grafted_net_driver(<name> DESCRIPTION <text> INF <file> RC <file> LINUX <files under linux>)
 function(add_grafted_net_driver _name)
     cmake_parse_arguments(_G "" "DESCRIPTION;INF;RC" "LINUX" ${ARGN})
 
@@ -118,7 +118,7 @@ list(APPEND GRAFT_KERNEL_FLAGS
     -D__KERNEL__)
 set(GRAFT_KERNEL_OWN sched mm device misc waiting drm missing)
 
-# add_grafted_video_driver(<name> DESCRIPTION <text> RC <file> LINUX <files under linux-6.12.124>)
+# add_grafted_video_driver(<name> DESCRIPTION <text> RC <file> LINUX <files under linux>)
 function(add_grafted_video_driver _name)
     cmake_parse_arguments(_G "" "DESCRIPTION;RC" "LINUX" ${ARGN})
     file(STRINGS ${GRAFT_DIR}/kernel/files.txt _files)

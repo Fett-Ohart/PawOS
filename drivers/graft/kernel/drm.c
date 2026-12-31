@@ -12,7 +12,9 @@
 #include <drm/drm_file.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
-#include <drm/drm_gem_vram_helper.h>
+#include <drm/drm_gem.h>
+#include <drm/drm_modeset_helper_vtables.h>
+#include <drm/drm_panic.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_print.h>
 #include <graft/host.h>
@@ -21,7 +23,7 @@
 
 struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in);
 
-struct card { struct pci_dev *pci; struct drm_device *drm; struct drm_client_dev client; struct drm_client_buffer *mem; struct drm_framebuffer *fb; u32 fb_id; };
+struct card { struct pci_dev *pci; struct drm_device *drm; struct drm_client_dev client; struct drm_client_buffer *mem; struct drm_framebuffer *fb; u32 fb_id; size_t size; };
 static const struct drm_client_funcs client_funcs = { };
 
 BORDER void *kpi_drm_probe(const struct kpi_pci_info *info, void *host)
@@ -63,8 +65,25 @@ BORDER int kpi_drm_modes(void *kpi, struct kpi_mode *list, int max)
 }
 
 /*
- * One piece of picture memory, big enough for the largest size, serves all sizes. So its address
- * never moves, and NT may keep it mapped and go back to an earlier size whenever it likes.
+ * NT draws straight into the memory that the card shows. Every driver can say where that is, because
+ * Linux needs it to write a last message when it crashes ("panic screen"). Tiled memory won't do.
+ */
+static int find_picture(struct card *c, struct drm_plane *plane, u32 width, u32 height, struct kpi_screen *out)
+{
+	const struct drm_plane_helper_funcs *f = plane->helper_private;
+	struct drm_scanout_buffer sb = { };
+	int err = f && f->get_scanout_buffer ? f->get_scanout_buffer(plane, &sb) : -EOPNOTSUPP;
+
+	if (!err && (sb.set_pixel || sb.pages || iosys_map_is_null(&sb.map[0]) || sb.width != width || sb.height != height)) err = -EOPNOTSUPP;
+	if (err) { printk("graft: the driver doesn't say where its picture is: %d\n", err); return err; }
+	*out = (struct kpi_screen){ .width = width, .height = height, .bpp = 32, .pitch = sb.pitch[0],
+		.phys = host_phys(sb.map[0].is_iomem ? (void __force *)sb.map[0].vaddr_iomem : sb.map[0].vaddr), .size = c->size };
+	return 0;
+}
+
+/*
+ * One buffer, big enough for the largest size, serves all sizes, so that changing the size never runs
+ * out of memory halfway.
  */
 static int get_memory(struct card *c, struct drm_connector *con)
 {
@@ -75,7 +94,8 @@ static int get_memory(struct card *c, struct drm_connector *con)
 	list_for_each_entry(m, &con->modes, head)
 		if (m->hdisplay * m->vdisplay > w * h) { w = m->hdisplay; h = m->vdisplay; }
 	mutex_unlock(&c->drm->mode_config.mutex);
-	c->mem = drm_client_framebuffer_create(&c->client, w, h, DRM_FORMAT_XRGB8888);
+	c->mem = drm_client_buffer_create_dumb(&c->client, w, h, DRM_FORMAT_XRGB8888);
+	c->size = (size_t)w * h * 4;
 	if (!IS_ERR(c->mem)) return 0;
 	printk("graft: no picture memory for %ux%u: %ld\n", w, h, PTR_ERR(c->mem));
 	c->mem = NULL;
@@ -137,8 +157,8 @@ BORDER int kpi_drm_set_mode(void *kpi, h_u32 width, h_u32 height, h_u32 bpp, str
 	c->fb_id = cmd.fb_id;
 	if (old) { drm_framebuffer_put(old); drm_mode_rmfb(c->drm, old_id, file); }
 
-	*out = (struct kpi_screen){ .width = width, .height = height, .bpp = 32, .pitch = fb->pitches[0],
-		.phys = pci_resource_start(c->pci, 0) + drm_gem_vram_offset(drm_gem_vram_of_gem(gem)), .size = gem->size };
+	err = find_picture(c, set->crtc->primary, width, height, out);
+	if (err) return err;
 	printk("graft: showing %ux%u, picture memory at %llx\n", width, height, out->phys);
 	return 0;
 }

@@ -12,6 +12,7 @@
 #include <linux/file.h>
 #include <linux/cdev.h>
 #include <linux/shmem_fs.h>
+#include <linux/pagemap.h>
 #include <linux/component.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
@@ -56,11 +57,12 @@ const char *dev_driver_string(const struct device *d) { return d->driver ? d->dr
 
 struct class *class_create(const char *name) { struct class *c = kzalloc(sizeof(*c), GFP_KERNEL); if (!c) return ERR_PTR(-ENOMEM); c->name = name; return c; }
 void class_destroy(const struct class *c) { kfree(c); }
-int class_create_file_ns(const struct class *c, const struct class_attribute *a, const void *ns) { return 0; }
-void class_remove_file_ns(const struct class *c, const struct class_attribute *a, const void *ns) { }
+int class_create_file_ns(const struct class *c, const struct class_attribute *a, const struct ns_common *ns) { return 0; }
+void class_remove_file_ns(const struct class *c, const struct class_attribute *a, const struct ns_common *ns) { }
 ssize_t show_class_attr_string(const struct class *c, const struct class_attribute *a, char *b) { return 0; }
 int component_add(struct device *d, const struct component_ops *o) { return 0; }
 void component_del(struct device *d, const struct component_ops *o) { }
+void platform_device_unregister(struct platform_device *d) { if (!IS_ERR_OR_NULL(d)) device_unregister(&d->dev); }
 int kobject_uevent(struct kobject *k, enum kobject_action a) { return 0; } /* nobody listens */
 int kobject_uevent_env(struct kobject *k, enum kobject_action a, char *env[]) { return 0; }
 const struct bus_type platform_bus_type = { .name = "platform" };
@@ -198,11 +200,43 @@ struct inode *alloc_anon_inode(struct super_block *s)
 	i->i_data.i_mmap = RB_ROOT_CACHED;
 	return i;
 }
-void iput(struct inode *i) { if (i && atomic_dec_and_test(&i->i_count)) kfree(i); }
+void iput(struct inode *i) { if (i && atomic_dec_and_test(&i->i_count)) { shmem_truncate_range(i, 0, -1); xa_destroy(&i->i_data.i_pages); kfree(i); } }
 void unmap_mapping_range(struct address_space *m, loff_t start, loff_t len, int even) { } /* nobody has it mapped */
 
-/* NODS: Linux would give these buffers swappable memory. Nobody fills them yet. */
-struct file *shmem_file_setup(const char *name, loff_t size, unsigned long flags)
+/* Memory that Linux could swap out. Ours stays in RAM: pages appear at first use, and go with the file. */
+struct folio *shmem_read_folio_gfp(struct address_space *m, pgoff_t at, gfp_t gfp)
+{
+	struct page *p = xa_load(&m->i_pages, at), *was;
+	if (!p) {
+		p = alloc_page(gfp | __GFP_ZERO);
+		if (!p) return ERR_PTR(-ENOMEM);
+		p->mapping = m;
+		page_folio(p)->index = at;
+		was = xa_cmpxchg_irq(&m->i_pages, at, NULL, p, GFP_KERNEL);
+		if (was) {
+			__free_page(p);
+			if (xa_is_err(was)) return ERR_PTR(xa_err(was));
+			p = was;
+		}
+	}
+	folio_get(page_folio(p));
+	return page_folio(p);
+}
+struct page *shmem_read_mapping_page_gfp(struct address_space *m, pgoff_t at, gfp_t gfp)
+{
+	struct folio *f = shmem_read_folio_gfp(m, at, gfp);
+	return IS_ERR(f) ? ERR_CAST(f) : &f->page;
+}
+void shmem_truncate_range(struct inode *i, loff_t from, uoff_t to)
+{
+	struct page *p;
+	unsigned long at;
+	xa_for_each_range(&i->i_data.i_pages, at, p, DIV_ROUND_UP(from, PAGE_SIZE), to >> PAGE_SHIFT) {
+		xa_erase_irq(&i->i_data.i_pages, at);
+		put_page(p);
+	}
+}
+struct file *shmem_file_setup(const char *name, loff_t size, vma_flags_t flags)
 {
 	struct file *f = kzalloc(sizeof(*f), GFP_KERNEL);
 	if (!f) return ERR_PTR(-ENOMEM);
@@ -210,12 +244,16 @@ struct file *shmem_file_setup(const char *name, loff_t size, unsigned long flags
 	if (IS_ERR(f->f_inode)) { kfree(f); return ERR_PTR(-ENOMEM); }
 	f->f_inode->i_size = size;
 	f->f_mapping = f->f_inode->i_mapping;
-	atomic_long_set(&f->f_count, 1);
+	file_ref_init(&f->f_ref, 1);
 	return f;
+}
+bool __file_ref_put(file_ref_t *r, unsigned long left)
+{
+	return left == FILE_REF_NOREF && atomic_long_try_cmpxchg_release(&r->refcnt, &left, FILE_REF_DEAD);
 }
 void fput(struct file *f)
 {
-	if (!atomic_long_dec_and_test(&f->f_count)) return;
+	if (!file_ref_put(&f->f_ref)) return;
 	iput(f->f_inode);
 	kfree(f);
 }

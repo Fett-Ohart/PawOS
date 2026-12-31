@@ -12,6 +12,7 @@
 #include <linux/stddef.h>
 #define LOCK_PREFIX_HERE ""
 #define LOCK_PREFIX "\n\tlock "
+#undef ANNOTATE_IGNORE_ALTERNATIVE
 #define ANNOTATE_IGNORE_ALTERNATIVE ""
 #define ALTERNATIVE(old, new, f) old "\n"
 #define ALTERNATIVE_2(old, n1, f1, n2, f2) old "\n"

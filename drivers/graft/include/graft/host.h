@@ -158,7 +158,12 @@ BORDER h_u64 host_ram_pages(void);
 
 enum { HOST_CACHED, HOST_UNCACHED, HOST_WRITECOMBINE };
 BORDER void *host_iomap_as(h_u64 phys, size_t size, int cache);
-BORDER void *host_block_alloc(size_t size);             /* one piece of real memory, aligned to its size */
+BORDER void *host_block_alloc(size_t size, h_u64 max_phys); /* one piece of real memory, aligned to its size */
+BORDER void host_on_each_cpu(host_fn fn, void *arg);    /* one after the other, in this thread. PASSIVE_LEVEL */
+BORDER int host_pci_space(h_u32 bus, h_u32 devfn, h_u32 at, void *data, h_u32 size, int write); /* returns bytes done */
+BORDER int host_file_read(const char *name, void **data, size_t *size); /* below \\SystemRoot. PASSIVE_LEVEL. 0: done */
+BORDER int host_is_ram(h_u64 pfn);
+BORDER void host_power(int restart);                    /* 0: switch off in order, 1: restart at once */
 BORDER void host_block_free(void *p);
 BORDER h_u64 host_phys(void *p);
 BORDER void *host_map_pages(const h_u64 *pfns, unsigned int count, int cache, void **cookie);
@@ -174,3 +179,14 @@ BORDER void *kpi_drm_probe(const struct kpi_pci_info *info, void *host);
 BORDER int kpi_drm_modes(void *kpi, struct kpi_mode *list, int max);  /* returns how many */
 BORDER int kpi_drm_set_mode(void *kpi, h_u32 width, h_u32 height, h_u32 bpp, struct kpi_screen *out);
 BORDER void kpi_drm_off(void *kpi);
+
+/* Interrupts. The first runs in the interrupt itself, says whether it was ours, and quiets the card.
+ * If it says 1, call the second in a DPC: that's where Linux's handlers run. dev is what probe gave. */
+BORDER int kpi_irq_quiet(void *dev);
+BORDER void kpi_irq_work(void *dev);
+
+/* For drivers without a glue of their own, and for tests */
+BORDER void *kpi_pci_probe(const struct kpi_pci_info *info, void **error);
+BORDER void kpi_pci_remove(void *dev);
+BORDER void kpi_end(void);                               /* every driver's exit function, last one first */
+BORDER int kpi_test(int stage);

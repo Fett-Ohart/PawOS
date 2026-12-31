@@ -19,6 +19,8 @@
 #include <linux/srcu.h>
 #include <linux/irq_work.h>
 #include <linux/ktime.h>
+#include <linux/hrtimer.h>
+#include <linux/hrtimer_bases.h>
 #include <linux/timekeeping.h>
 #include <linux/delay.h>
 #include <linux/percpu_counter.h>
@@ -108,6 +110,7 @@ struct graft_task {
 	struct task_struct t;
 	host_opaque wake;
 	void *id;
+	struct kthread_start *kt;
 	struct graft_task *next;
 	struct work_struct *work;
 };
@@ -119,6 +122,8 @@ static struct cred the_cred = { .usage = ATOMIC_INIT(1 << 20), .cap_effective = 
 
 static struct graft_task *tasks[256];
 static raw_spinlock_t tasks_lock = __RAW_SPIN_LOCK_UNLOCKED(tasks_lock);
+
+void __put_task_struct_rcu_cb(struct rcu_head *h) { }
 
 struct task_struct *graft_current(void)
 {
@@ -158,6 +163,10 @@ struct task_struct *graft_current(void)
 
 void __put_task_struct(struct task_struct *t) { }
 
+/* Our own threads say goodbye, so that a later thread at the same address doesn't inherit their task */
+static void task_exit(void) { WRITE_ONCE(((struct graft_task *)current)->id, NULL); }
+static void task_enter(void) { task_exit(); (void)current; }
+
 /* Sleeps until somebody wakes this thread. ns 0: without a limit */
 static void task_sleep(u64 until_ns)
 {
@@ -184,7 +193,8 @@ void schedule(void)
 	}
 	task_sleep(0);
 }
-void schedule_preempt_disabled(void) { schedule(); }
+/* Called with switching off, once. Linux turns it on for the nap and off again. */
+void schedule_preempt_disabled(void) { level_leave(); schedule(); level_enter(); }
 
 signed long schedule_timeout(signed long timeout)
 {
@@ -250,6 +260,7 @@ void wake_up_q(struct wake_q_head *h)
 void sched_set_fifo(struct task_struct *t) { }
 pid_t __task_pid_nr_ns(struct task_struct *t, enum pid_type type, struct pid_namespace *ns) { return t ? t->pid : current->pid; }
 void put_pid(struct pid *p) { }
+struct task_struct *pid_task(struct pid *p, enum pid_type type) { return NULL; }
 
 /* ---- Time ---- */
 
@@ -259,9 +270,10 @@ ktime_t ktime_get_with_offset(enum tk_offsets o) { return o == TK_OFFS_REAL ? ho
 void ktime_get_real_ts64(struct timespec64 *ts) { *ts = ns_to_timespec64(host_wall_ns()); }
 time64_t ktime_get_real_seconds(void) { return div_u64(host_wall_ns(), NSEC_PER_SEC); }
 unsigned long __msecs_to_jiffies(const unsigned int m) { return (int)m < 0 ? MAX_JIFFY_OFFSET : m; }
-unsigned int jiffies_to_msecs(const unsigned long j) { return j; }
 unsigned long nsecs_to_jiffies(u64 n) { return div_u64(n, NSEC_PER_MSEC); }
 u64 nsecs_to_jiffies64(u64 n) { return div_u64(n, NSEC_PER_MSEC); }
+ktime_t ktime_get_raw(void) { return host_time_ns(); }
+u64 ktime_get_mono_fast_ns(void) { return host_time_ns(); }
 struct timespec64 ns_to_timespec64(s64 ns)
 {
 	s32 rem;
@@ -282,16 +294,21 @@ void __ndelay(unsigned long ns) { host_udelay(DIV_ROUND_UP(ns, 1000)); }
 static LIST_HEAD(timers); /* struct timer_list.entry is an hlist_node, two pointers just like list_head */
 static raw_spinlock_t timers_lock = __RAW_SPIN_LOCK_UNLOCKED(timers_lock);
 static struct timer_list *volatile timer_running;
+static bool timers_busy, timers_again; /* one processor at a time goes through the list */
 static host_opaque timer_host;
+static LIST_HEAD(hrtimers); /* chained through the queue link inside, of which a list needs two words */
+static struct hrtimer *volatile hrtimer_running;
+#define H_LINK(h) ((struct list_head *)&(h)->node.node)
+#define H_FROM(l) container_of((struct rb_node_linked *)(l), struct hrtimer, node.node)
 #define T_LINK(t) ((struct list_head *)&(t)->entry)
 #define T_FROM(l) container_of((struct hlist_node *)(l), struct timer_list, entry)
 
 static void timers_arm(void)
 {
-	long wait;
-	if (list_empty(&timers)) return;
-	wait = T_FROM(timers.next)->expires - jiffies;
-	host_timer_set(&timer_host, clamp(wait, 1L, 1000L * 3600));
+	long wait = LONG_MAX;
+	if (!list_empty(&timers)) wait = T_FROM(timers.next)->expires - jiffies;
+	if (!list_empty(&hrtimers)) wait = min(wait, (long)div_s64(H_FROM(hrtimers.next)->node.expires - (s64)host_time_ns() + NSEC_PER_MSEC - 1, NSEC_PER_MSEC));
+	if (wait != LONG_MAX) host_timer_set(&timer_host, clamp(wait, 1L, 1000L * 3600));
 }
 
 static bool timer_out(struct timer_list *t)
@@ -303,12 +320,34 @@ static bool timer_out(struct timer_list *t)
 	return true;
 }
 
+static void hrtimer_in(struct hrtimer *h);
+
 static BORDER void timers_run(void *arg)
 {
 	struct timer_list *t;
 	unsigned long f;
 
 	raw_spin_lock_irqsave(&timers_lock, f);
+	if (timers_busy) {
+		timers_again = true;
+		raw_spin_unlock_irqrestore(&timers_lock, f);
+		return;
+	}
+	timers_busy = true;
+again:
+	timers_again = false;
+	while (!list_empty(&hrtimers) && H_FROM(hrtimers.next)->node.expires <= (s64)host_time_ns()) {
+		struct hrtimer *h = H_FROM(hrtimers.next);
+		enum hrtimer_restart r;
+		list_del(H_LINK(h));
+		WRITE_ONCE(h->is_queued, false);
+		hrtimer_running = h;
+		raw_spin_unlock_irqrestore(&timers_lock, f);
+		r = ACCESS_PRIVATE(h, function)(h);
+		raw_spin_lock_irqsave(&timers_lock, f);
+		if (r == HRTIMER_RESTART && !h->is_queued) hrtimer_in(h);
+		hrtimer_running = NULL;
+	}
 	while (!list_empty(&timers) && time_after_eq(jiffies, (t = T_FROM(timers.next))->expires)) {
 		void (*fn)(struct timer_list *) = t->function;
 		timer_out(t);
@@ -318,11 +357,13 @@ static BORDER void timers_run(void *arg)
 		raw_spin_lock_irqsave(&timers_lock, f);
 		timer_running = NULL;
 	}
+	if (timers_again) goto again;
+	timers_busy = false;
 	timers_arm();
 	raw_spin_unlock_irqrestore(&timers_lock, f);
 }
 
-void init_timer_key(struct timer_list *t, void (*fn)(struct timer_list *), unsigned int flags, const char *name, struct lock_class_key *k)
+void timer_init_key(struct timer_list *t, void (*fn)(struct timer_list *), unsigned int flags, const char *name, struct lock_class_key *k)
 {
 	t->entry.pprev = NULL;
 	t->entry.next = NULL;
@@ -367,6 +408,60 @@ int timer_delete_sync(struct timer_list *t)
 	return was;
 }
 
+/* Exact timers. The order is exact, but NT wakes us only with its clock tick, so they can be late by one. */
+static void hrtimer_in(struct hrtimer *h)
+{
+	struct list_head *at;
+	for (at = hrtimers.prev; at != &hrtimers && H_FROM(at)->node.expires > h->node.expires; at = at->prev) ;
+	list_add(H_LINK(h), at);
+	WRITE_ONCE(h->is_queued, true);
+}
+static struct hrtimer_clock_base mono_base = { .clockid = CLOCK_MONOTONIC }, real_base = { .clockid = CLOCK_REALTIME };
+void hrtimer_setup(struct hrtimer *h, enum hrtimer_restart (*fn)(struct hrtimer *), clockid_t clock, enum hrtimer_mode mode)
+{
+	memset(h, 0, sizeof(*h));
+	h->base = clock == CLOCK_REALTIME ? &real_base : &mono_base;
+	ACCESS_PRIVATE(h, function) = fn;
+}
+void hrtimer_update_function(struct hrtimer *h, enum hrtimer_restart (*fn)(struct hrtimer *)) { ACCESS_PRIVATE(h, function) = fn; }
+bool hrtimer_active(const struct hrtimer *h) { return READ_ONCE(h->is_queued) || hrtimer_running == h; }
+ktime_t hrtimer_cb_get_time(const struct hrtimer *h) { return h->base == &real_base ? host_wall_ns() : host_time_ns(); }
+ktime_t __hrtimer_get_remaining(const struct hrtimer *h, bool adjust) { return h->node.expires - host_time_ns(); }
+void hrtimer_start_range_ns(struct hrtimer *h, ktime_t t, u64 range, const enum hrtimer_mode mode)
+{
+	unsigned long f;
+	raw_spin_lock_irqsave(&timers_lock, f);
+	if (h->is_queued) list_del(H_LINK(h));
+	if (mode & HRTIMER_MODE_REL) t = ktime_add_safe(t, host_time_ns());
+	else if (h->base == &real_base) t -= host_wall_ns() - host_time_ns();
+	h->node.expires = h->_softexpires = t;
+	hrtimer_in(h);
+	if (hrtimers.next == H_LINK(h)) timers_arm();
+	raw_spin_unlock_irqrestore(&timers_lock, f);
+}
+int hrtimer_try_to_cancel(struct hrtimer *h)
+{
+	unsigned long f;
+	int r = 0;
+	raw_spin_lock_irqsave(&timers_lock, f);
+	if (hrtimer_running == h) r = -1;
+	else if (h->is_queued) { list_del(H_LINK(h)); WRITE_ONCE(h->is_queued, false); r = 1; }
+	raw_spin_unlock_irqrestore(&timers_lock, f);
+	return r;
+}
+int hrtimer_cancel(struct hrtimer *h) { int r; while ((r = hrtimer_try_to_cancel(h)) < 0) cpu_relax(); return r; }
+u64 hrtimer_forward(struct hrtimer *h, ktime_t now, ktime_t step)
+{
+	s64 late = now - h->node.expires;
+	u64 n;
+	if (late < 0) return 0;
+	n = div64_s64(late, step) + 1;
+	h->node.expires += n * step;
+	h->_softexpires = h->node.expires;
+	return n;
+}
+ktime_t ktime_add_safe(const ktime_t a, const ktime_t b) { ktime_t r = ktime_add_unsafe(a, b); return r < 0 || r < a || r < b ? KTIME_MAX : r; }
+
 /* ---- Work queues ---- */
 
 struct workqueue_struct {
@@ -402,11 +497,10 @@ static struct work_struct *work_next(struct workqueue_struct *wq)
 static BORDER void wq_thread(void *arg)
 {
 	struct workqueue_struct *wq = arg;
-	struct graft_task *me = (struct graft_task *)current;
+	struct graft_task *me = (task_enter(), (struct graft_task *)current);
 	unsigned long f;
 	int slot;
 
-	current->__state = TASK_RUNNING;
 	current->flags |= PF_WQ_WORKER;
 	me->work = NULL;
 	strscpy(current->comm, wq->name, sizeof(current->comm));
@@ -444,6 +538,7 @@ static BORDER void wq_thread(void *arg)
 	wq->threads--;
 	raw_spin_unlock_irqrestore(&wq->lock, f);
 	wake_up_all(&wq->done);
+	task_exit();
 }
 
 static struct workqueue_struct *wq_new(const char *name, int threads)
@@ -461,7 +556,7 @@ static struct workqueue_struct *wq_new(const char *name, int threads)
 	return wq;
 }
 
-struct workqueue_struct *alloc_workqueue(const char *fmt, unsigned int flags, int max_active, ...)
+struct workqueue_struct *alloc_workqueue_noprof(const char *fmt, unsigned int flags, int max_active, ...)
 {
 	char name[32];
 	va_list a;
@@ -531,7 +626,7 @@ bool cancel_work_sync(struct work_struct *w)
 /* Between "queued with a delay" and "queued", the wish waits in the timer with the pending bit set */
 void delayed_work_timer_fn(struct timer_list *t)
 {
-	struct delayed_work *d = from_timer(d, t, timer);
+	struct delayed_work *d = timer_container_of(d, t, timer);
 	atomic_long_andnot(WORK_STRUCT_PENDING, &d->work.data);
 	queue_work_on(0, d->wq, &d->work);
 }
@@ -584,38 +679,79 @@ void destroy_workqueue(struct workqueue_struct *wq)
 	kfree_rcu_mightsleep(wq);
 }
 struct work_struct *current_work(void) { return ((struct graft_task *)current)->work; }
-int schedule_on_each_cpu(work_func_t fn) { struct work_struct w; INIT_WORK_ONSTACK(&w, fn); fn(&w); return 0; }
+static BORDER void each_cpu_fn(void *arg) { struct work_struct w; INIT_WORK_ONSTACK(&w, (work_func_t)arg); ((work_func_t)arg)(&w); }
+int schedule_on_each_cpu(work_func_t fn) { host_on_each_cpu(each_cpu_fn, fn); return 0; }
 
 static void irq_work_kick(struct work_struct *w) { }
 bool irq_work_queue(struct irq_work *w) { w->func(w); return true; } /* at once: our log can be called from anywhere */
 
 /* ---- Threads made by Linux code ---- */
 
-struct kthread_start { int (*fn)(void *); void *data; struct completion up; struct task_struct *task; char name[16]; };
+struct kthread_start
+{
+	int (*fn)(void *);
+	void *data;
+	struct completion up, ended;
+	struct task_struct *task;
+	int result;
+	bool stop;
+	char name[16];
+};
+#define KT(task) (((struct graft_task *)(task))->kt)
 
 static BORDER void kthread_run_it(void *arg)
 {
 	struct kthread_start *s = arg;
-	int (*fn)(void *) = s->fn;
-	void *data = s->data;
-	current->__state = TASK_RUNNING;
+	task_enter();
 	strscpy(current->comm, s->name, sizeof(current->comm));
+	KT(current) = s;
 	s->task = current;
+	__set_current_state(TASK_UNINTERRUPTIBLE); /* born asleep: the maker wakes it */
 	complete(&s->up);
-	fn(data);
+	schedule();
+	if (!s->stop) s->result = s->fn(s->data); else s->result = -EINTR;
+	task_exit();
+	complete(&s->ended);
 }
 
+static struct task_struct *kthread_make(int (*fn)(void *), void *data, const char *fmt, va_list a)
+{
+	struct kthread_start *s = kzalloc(sizeof(*s), GFP_KERNEL); /* stays, like its task, so kthread_stop() may come late */
+	if (!s) return ERR_PTR(-ENOMEM);
+	s->fn = fn;
+	s->data = data;
+	init_completion(&s->up);
+	init_completion(&s->ended);
+	vsnprintf(s->name, sizeof(s->name), fmt, a);
+	if (!host_thread_start(kthread_run_it, s)) { kfree(s); return ERR_PTR(-ENOMEM); }
+	wait_for_completion(&s->up);
+	return s->task;
+}
+struct task_struct *kthread_create_on_node(int (*fn)(void *), void *data, int node, const char fmt[], ...)
+{
+	struct task_struct *t;
+	va_list a;
+	va_start(a, fmt); t = kthread_make(fn, data, fmt, a); va_end(a);
+	return t;
+}
 static struct task_struct *kthread_go(int (*fn)(void *), void *data, const char *name)
 {
-	struct kthread_start s = { .fn = fn, .data = data };
-	init_completion(&s.up);
-	strscpy(s.name, name, sizeof(s.name));
-	if (!host_thread_start(kthread_run_it, &s)) return ERR_PTR(-ENOMEM);
-	wait_for_completion(&s.up);
-	return s.task;
+	struct task_struct *t = kthread_create_on_node(fn, data, NUMA_NO_NODE, "%s", name);
+	if (!IS_ERR(t)) wake_up_process(t);
+	return t;
 }
-
-bool kthread_should_stop_or_park(void) { return false; }
+int kthread_stop(struct task_struct *t)
+{
+	struct kthread_start *s = KT(t);
+	WRITE_ONCE(s->stop, true);
+	wake_up_process(t);
+	wait_for_completion(&s->ended);
+	return s->result;
+}
+bool kthread_should_stop(void) { struct kthread_start *s = KT(current); return s && READ_ONCE(s->stop); }
+bool kthread_should_stop_or_park(void) { return kthread_should_stop(); }
+void yield(void) { if (host_irql() < 2) host_msleep(0); }
+char *__get_task_comm(char *to, size_t n, struct task_struct *t) { strscpy(to, t->comm, n); return to; }
 
 struct kworker { struct kthread_worker w; wait_queue_head_t more, done; bool stop, gone; };
 
@@ -647,7 +783,7 @@ static int kworker_thread(void *data)
 	return 0;
 }
 
-struct kthread_worker *kthread_create_worker(unsigned int flags, const char fmt[], ...)
+struct kthread_worker *kthread_create_worker_on_node(unsigned int flags, int node, const char fmt[], ...)
 {
 	struct kworker *k = kzalloc(sizeof(*k), GFP_KERNEL);
 	char name[16];
@@ -780,9 +916,9 @@ void call_rcu(struct rcu_head *h, rcu_callback_t fn)
 	queue_work(system_unbound_wq, &rcu_work);
 }
 void rcu_barrier(void) { queue_work(system_unbound_wq, &rcu_work); flush_work(&rcu_work); }
-void kvfree_call_rcu(struct rcu_head *h, void *p)
+void kvfree_call_rcu(struct kvfree_rcu_head *h, void *p)
 {
-	if (h) call_rcu(h, (rcu_callback_t)((void *)h - p));
+	if (h) call_rcu(&h->head, (rcu_callback_t)((void *)h - p));
 	else { synchronize_rcu(); kvfree(p); }
 }
 

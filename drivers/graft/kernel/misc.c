@@ -8,6 +8,8 @@
 #include <linux/cpuhotplug.h>
 #include <linux/i2c.h>
 #include <linux/property.h>
+#include <linux/backlight.h>
+#include <asm/video.h>
 #include <linux/fb.h>
 #include <linux/sysctl.h>
 #include <linux/notifier.h>
@@ -73,8 +75,8 @@ void graft_missing(const char *name) { printk("graft: MISSING WORD used: %s\n", 
 struct cpuinfo_x86 boot_cpu_data __read_mostly; /* no features claimed: drivers then use their plain code */
 void kernel_fpu_begin_mask(unsigned int m) { }   /* NT lets kernel code use SSE registers */
 void kernel_fpu_end(void) { }
-int wbinvd_on_all_cpus(void) { wbinvd(); return 0; } /* NODS: this processor only */
-void wbinvd_on_cpu(int c) { wbinvd(); }
+static BORDER void flush_one(void *arg) { wbinvd(); }
+void wbinvd_on_all_cpus(void) { host_on_each_cpu(flush_one, NULL); }
 int __cpuhp_setup_state(enum cpuhp_state s, const char *n, bool i, int (*up)(unsigned int), int (*down)(unsigned int), bool m) { return 0; }
 bool static_key_initialized = true;
 
@@ -89,6 +91,7 @@ u64 get_random_u64(void)
 	return x ^ (x >> 31);
 }
 u32 get_random_u32(void) { return get_random_u64(); }
+u32 __get_random_u32_below(u32 n) { return mul_u64_u32_shr(get_random_u32(), n, 32); }
 void get_random_bytes(void *b, size_t n)
 {
 	while (n) { u64 r = get_random_u64(); size_t k = min(n, sizeof(r)); memcpy(b, &r, k); b += k; n -= k; }
@@ -99,6 +102,9 @@ int execute_with_initialized_rng(struct notifier_block *nb) { return nb->notifie
 
 const struct kernel_param_ops param_ops_bool, param_ops_int, param_ops_uint, param_ops_ulong, param_ops_charp, param_ops_string;
 int __request_module(bool wait, const char *fmt, ...) { return -ENOENT; }
+struct backlight_device *devm_of_find_backlight(struct device *d) { return NULL; }
+bool device_property_present(const struct device *d, const char *name) { return false; }
+bool video_is_primary_device(struct device *d) { return true; } /* NT asked us to run this one */
 bool video_firmware_drivers_only(void) { return false; }
 const char *video_get_options(const char *n) { return NULL; }
 #undef dev_fwnode
@@ -106,6 +112,8 @@ struct fwnode_handle *__dev_fwnode(struct device *d) { return NULL; }
 unsigned int fwnode_count_parents(const struct fwnode_handle *f) { return 0; }
 const char *fwnode_get_name(const struct fwnode_handle *f) { return ""; }
 const char *fwnode_get_name_prefix(const struct fwnode_handle *f) { return ""; }
+bool fwnode_device_is_available(const struct fwnode_handle *f) { return false; }
+struct fwnode_handle *fwnode_find_reference(const struct fwnode_handle *f, const char *n, unsigned int i) { return ERR_PTR(-ENOENT); }
 struct fwnode_handle *fwnode_get_nth_parent(struct fwnode_handle *f, unsigned int d) { return NULL; }
 int i2c_transfer(struct i2c_adapter *a, struct i2c_msg *m, int n) { return a->algo && a->algo->master_xfer ? a->algo->master_xfer(a, m, n) : -EOPNOTSUPP; }
 struct i2c_client *i2c_new_client_device(struct i2c_adapter *a, struct i2c_board_info const *i) { return ERR_PTR(-ENODEV); }

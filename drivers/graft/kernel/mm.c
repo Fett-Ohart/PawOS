@@ -8,13 +8,14 @@
 #include <linux/gfp.h>
 #include <linux/percpu.h>
 #include <linux/io.h>
-#include <linux/pagevec.h>
+#include <linux/folio_batch.h>
 #include <linux/shrinker.h>
 #include <linux/dma-mapping.h>
 #include <linux/scatterlist.h>
 #include <linux/hash.h>
 #include <linux/jump_label.h>
 #include <graft/host.h>
+#include "mm/internal.h"
 
 /* ---- The compiler calls these by itself ---- */
 
@@ -93,15 +94,20 @@ void *__kmalloc_node_noprof(size_t n, gfp_t f, int node) { return get(n, 8); }
 void *__kmalloc_cache_noprof(struct kmem_cache *s, gfp_t f, size_t n) { return get(n, 8); }
 void *__kmalloc_cache_node_noprof(struct kmem_cache *s, gfp_t f, int node, size_t n) { return get(n, 8); }
 void *__kmalloc_node_track_caller_noprof(size_t n, gfp_t f, int node, unsigned long c) { return get(n, 8); }
-void *krealloc_noprof(const void *p, size_t n, gfp_t f)
+void *__kmalloc_large_noprof(size_t n, gfp_t f) { return get(n, 8); }
+void *__kmalloc_large_node_noprof(size_t n, gfp_t f, int node) { return get(n, 8); }
+void *krealloc_node_align_noprof(const void *p, size_t n, unsigned long align, gfp_t f, int node)
 {
 	void *q;
 	if (!n) { kfree(p); return ZERO_SIZE_PTR; }
 	if (!ZERO_OR_NULL_PTR(p) && n <= NOTE(p)->size) { NOTE(p)->size = n; return (void *)p; }
-	q = get(n, 8);
+	q = get(n, max(align, 8UL));
 	if (q && !ZERO_OR_NULL_PTR(p)) { memcpy(q, p, NOTE(p)->size); kfree(p); }
 	return q;
 }
+void *__kvmalloc_node_noprof(size_t n, unsigned long align, gfp_t f, int node) { return get(n, max(align, 8UL)); }
+void *kvrealloc_node_align_noprof(const void *p, size_t n, unsigned long align, gfp_t f, int node) { return krealloc_node_align_noprof(p, n, align, f, node); }
+void kvfree(const void *p) { kfree(p); }
 
 struct kmem_cache *__kmem_cache_create_args(const char *name, unsigned int size, struct kmem_cache_args *a, slab_flags_t f)
 {
@@ -132,7 +138,7 @@ void *vzalloc_noprof(unsigned long n) { return vmalloc_noprof(n); }
 void *__vmalloc_noprof(unsigned long n, gfp_t f) { return vmalloc_noprof(n); }
 void *__vmalloc_node_range_noprof(unsigned long n, unsigned long align, unsigned long a, unsigned long b, gfp_t f,
 	pgprot_t p, unsigned long flags, int node, const void *c) { return get(PAGE_ALIGN(n), max(align, PAGE_SIZE)); }
-void *vrealloc_noprof(const void *p, size_t n, gfp_t f) { return krealloc_noprof(p, n, f); }
+void *vrealloc_node_align_noprof(const void *p, size_t n, unsigned long align, gfp_t f, int node) { return krealloc_node_align_noprof(p, n, align, f, node); }
 void vfree(const void *p) { kfree(p); }
 bool is_vmalloc_addr(const void *p) { return false; }
 int is_vmalloc_or_module_addr(const void *p) { return 0; }
@@ -156,7 +162,7 @@ static struct block *blocks, *by_pfn[256];
 static DEFINE_SPINLOCK(blocks_lock);
 static DEFINE_MUTEX(grow_lock);
 
-static struct block *block_new(void)
+static struct block *block_new(u64 max_phys)
 {
 	struct block *b;
 	unsigned long f;
@@ -166,7 +172,7 @@ static struct block *block_new(void)
 	BUILD_BUG_ON(sizeof(struct block) > BLOCK_ALIGN);
 	b = get(sizeof(*b), BLOCK_ALIGN);
 	if (!b) return NULL;
-	b->va = host_block_alloc(BLOCK_PAGES * PAGE_SIZE);
+	b->va = host_block_alloc(BLOCK_PAGES * PAGE_SIZE, max_phys);
 	if (!b->va) { printk("graft: NT has no whole 2 MB block left\n"); kfree(b); return NULL; }
 	b->pfn = host_phys(b->va) >> PAGE_SHIFT;
 	b->free = BLOCK_PAGES;
@@ -180,7 +186,7 @@ static struct block *block_new(void)
 	return b;
 }
 
-static struct page *take(unsigned int order)
+static struct page *take(unsigned int order, u64 max_phys)
 {
 	unsigned int n = 1u << order;
 	struct block *b;
@@ -189,7 +195,7 @@ static struct page *take(unsigned int order)
 
 	spin_lock_irqsave(&blocks_lock, f);
 	for (b = blocks; b && !p; b = b->next) {
-		if (b->free < n) continue;
+		if (b->free < n || (u64)b->pfn << PAGE_SHIFT > max_phys) continue;
 		i = bitmap_find_next_zero_area(b->used, BLOCK_PAGES, 0, n, n - 1);
 		if (i >= BLOCK_PAGES) continue;
 		bitmap_set(b->used, i, n);
@@ -204,13 +210,14 @@ struct page *__alloc_pages_noprof(gfp_t gfp, unsigned int order, int nid, nodema
 {
 	struct page *p;
 	unsigned int i;
+	u64 max_phys = gfp & (__GFP_DMA32 | __GFP_DMA) ? DMA_BIT_MASK(32) : DMA_BIT_MASK(44); /* 44: the oldest AMD cards see no further */
 
 	if (order > 9) return NULL;
-	p = take(order);
+	p = take(order, max_phys);
 	if (!p && host_irql() < 2) {
 		mutex_lock(&grow_lock);
-		p = take(order);
-		if (!p && block_new()) p = take(order);
+		p = take(order, max_phys);
+		if (!p && block_new(max_phys)) p = take(order, max_phys);
 		mutex_unlock(&grow_lock);
 	}
 	if (!p) return NULL;
@@ -222,13 +229,15 @@ struct page *__alloc_pages_noprof(gfp_t gfp, unsigned int order, int nid, nodema
 	set_page_count(p, 1);
 	if ((gfp & __GFP_COMP) && order) {
 		__SetPageHead(p);
-		((struct folio *)p)->_flags_1 = order;
-		((struct folio *)p)->_folio_nr_pages = 1u << order;
-		for (i = 1; i < (1u << order); i++) set_compound_head(&p[i], p);
+		for (i = 1; i < (1u << order); i++) set_compound_head(&p[i], p, order);
+		prep_compound_head(p, order);
 	}
 	if (gfp & __GFP_ZERO) memset(graft_page_to_virt(p), 0, PAGE_SIZE << order);
 	return p;
 }
+
+struct page *alloc_pages_node_noprof(int nid, gfp_t gfp, unsigned int order) { return __alloc_pages_noprof(gfp, order, nid, NULL); }
+void split_page(struct page *p, unsigned int order) { unsigned int i; for (i = 1; i < (1u << order); i++) set_page_count(&p[i], 1); }
 
 static void give_back(struct page *p, unsigned int order)
 {
@@ -406,6 +415,8 @@ size_t dma_max_mapping_size(struct device *d) { return SIZE_MAX; }
 
 /* ---- Bookkeeping that Linux's memory manager would do ---- */
 
+struct pglist_data contig_page_data; /* read for its page count, to limit how much the graphics core keeps in stock */
+void mod_node_page_state(struct pglist_data *n, enum node_stat_item i, long by) { }
 atomic_long_t _totalram_pages;
 s32 vm_committed_as_batch = 32;
 DEFINE_STATIC_KEY_FALSE(init_on_free);
@@ -420,8 +431,10 @@ void shrinker_register(struct shrinker *s) { } /* NT never asks us to give memor
 void shrinker_free(struct shrinker *s) { kfree(s); }
 void si_meminfo(struct sysinfo *i) { memset(i, 0, sizeof(*i)); i->totalram = i->freeram = host_ram_pages(); i->mem_unit = PAGE_SIZE; }
 
+bool current_is_kswapd(void) { return false; }
 int graft_mm_init(void)
 {
 	atomic_long_set(&_totalram_pages, host_ram_pages());
+	atomic_long_set(&contig_page_data.node_zones[ZONE_NORMAL].managed_pages, host_ram_pages());
 	return graft_percpu_init();
 }

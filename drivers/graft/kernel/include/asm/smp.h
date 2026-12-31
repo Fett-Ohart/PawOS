@@ -14,6 +14,5 @@ DECLARE_PER_CPU_READ_MOSTLY(u32, x86_cpu_to_apicid);
 static inline void arch_smp_send_reschedule(int cpu) { }
 void arch_send_call_function_single_ipi(int cpu);
 void arch_send_call_function_ipi_mask(const struct cpumask *mask);
-int wbinvd_on_all_cpus(void);
-void wbinvd_on_cpu(int cpu);
+void wbinvd_on_all_cpus(void);
 #endif

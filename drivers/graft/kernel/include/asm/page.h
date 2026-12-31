@@ -42,6 +42,9 @@ static __always_inline u64 __is_canonical_address(u64 v, u8 b) { return __canoni
 #define __page_to_pfn(p) graft_page_to_pfn(p)
 #define page_to_pfn(p) graft_page_to_pfn(p)
 #define pfn_to_page(p) graft_pfn_to_page(p)
+#define page_to_phys(p) PFN_PHYS(page_to_pfn(p))
+#define phys_to_page(a) pfn_to_page(PHYS_PFN(a))
+static __always_inline unsigned long task_size_max(void) { return (1ul << 47) - PAGE_SIZE; }
 #endif
 #include <asm-generic/getorder.h>
 #endif

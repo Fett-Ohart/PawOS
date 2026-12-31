@@ -266,14 +266,14 @@ void *host_iomap_as(h_u64 phys, size_t size, int cache)
     return MmMapIoSpace(a, size, CacheTypes[cache]);
 }
 
-void *host_block_alloc(size_t size)
+void *host_block_alloc(size_t size, h_u64 max_phys)
 {
     PHYSICAL_ADDRESS low, high, boundary;
     void *p;
 
     /* A block that may not cross a multiple of its own size has to start on one */
     low.QuadPart = 0;
-    high.QuadPart = -1;
+    high.QuadPart = max_phys;
     boundary.QuadPart = size;
     p = MmAllocateContiguousMemorySpecifyCache(size, low, high, boundary, MmCached);
     if (p && (MmGetPhysicalAddress(p).QuadPart & (size - 1)))
@@ -308,6 +308,83 @@ void host_unmap_pages(void *p, void *cookie)
 {
     MmUnmapLockedPages(p, cookie);
     IoFreeMdl(cookie);
+}
+
+void host_on_each_cpu(host_fn fn, void *arg)
+{
+    KAFFINITY all = KeQueryActiveProcessors(), one;
+    for (one = 1; one; one <<= 1)
+    {
+        if (!(all & one)) continue;
+        KeSetSystemAffinityThread(one);
+        fn(arg);
+    }
+    KeRevertToUserAffinityThread();
+}
+
+int host_pci_space(h_u32 bus, h_u32 devfn, h_u32 at, void *data, h_u32 size, int write)
+{
+    PCI_SLOT_NUMBER slot;
+    slot.u.AsULONG = 0;
+    slot.u.bits.DeviceNumber = devfn >> 3;
+    slot.u.bits.FunctionNumber = devfn & 7;
+    return write ? HalSetBusDataByOffset(PCIConfiguration, bus, slot.u.AsULONG, data, at, size)
+                 : HalGetBusDataByOffset(PCIConfiguration, bus, slot.u.AsULONG, data, at, size);
+}
+
+int host_file_read(const char *name, void **data, size_t *size)
+{
+    char path[256];
+    WCHAR wide[256];
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK io;
+    FILE_STANDARD_INFORMATION info;
+    HANDLE h;
+    LARGE_INTEGER zero;
+    void *p = NULL;
+    int i;
+
+    if (_snprintf(path, sizeof(path), "\\SystemRoot\\%s", name) < 0) return -1;
+    path[sizeof(path) - 1] = 0;
+    for (i = 0; (wide[i] = path[i] == '/' ? '\\' : (UCHAR)path[i]); i++) ;
+    RtlInitUnicodeString(&us, wide);
+    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwCreateFile(&h, GENERIC_READ | SYNCHRONIZE, &oa, &io, NULL, 0, FILE_SHARE_READ, FILE_OPEN,
+                                 FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))) return -1;
+    zero.QuadPart = 0;
+    if (NT_SUCCESS(ZwQueryInformationFile(h, &io, &info, sizeof(info), FileStandardInformation)) &&
+        info.EndOfFile.QuadPart > 0 && info.EndOfFile.QuadPart < 256 << 20 && (p = host_alloc((size_t)info.EndOfFile.QuadPart)))
+    {
+        if (!NT_SUCCESS(ZwReadFile(h, NULL, NULL, NULL, &io, p, info.EndOfFile.LowPart, &zero, NULL)) ||
+            io.Information != info.EndOfFile.LowPart)
+        {
+            host_free(p);
+            p = NULL;
+        }
+    }
+    ZwClose(h);
+    if (!p) return -1;
+    *data = p;
+    *size = info.EndOfFile.LowPart;
+    return 0;
+}
+
+int host_is_ram(h_u64 pfn)
+{
+    PPHYSICAL_MEMORY_RANGE r = MmGetPhysicalMemoryRanges(), i;
+    int yes = 0;
+    if (!r) return 0;
+    for (i = r; i->NumberOfBytes.QuadPart; i++)
+        if (pfn - (i->BaseAddress.QuadPart >> PAGE_SHIFT) < (h_u64)(i->NumberOfBytes.QuadPart >> PAGE_SHIFT)) yes = 1;
+    ExFreePool(r);
+    return yes;
+}
+
+void host_power(int restart)
+{
+    if (restart) HalReturnToFirmware(HalRebootRoutine);
+    NtShutdownSystem(ShutdownPowerOff);
 }
 
 void host_stay_loaded(void *driver_object) { ObReferenceObject(driver_object); }

@@ -233,7 +233,7 @@ int mod_timer(struct timer_list *t, unsigned long expires)
     return 0;
 }
 
-int del_timer_sync(struct timer_list *t)
+int timer_delete_sync(struct timer_list *t)
 {
     int was;
     WRITE_ONCE(t->stopping, 1);

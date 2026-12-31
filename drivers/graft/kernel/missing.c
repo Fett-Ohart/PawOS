@@ -15,5 +15,11 @@ NOTHING(get_task_mm) NOTHING(mmput) NOTHING(inode_set_bytes) NOTHING(iov_iter_ad
 NOTHING(mm_compute_batch) NOTHING(unpin_user_page) NOTHING(strnlen_user)
 REFUSE(__mm_populate) REFUSE(alloc_file_pseudo) REFUSE(anon_inode_getfile) REFUSE(d_path) REFUSE(dentry_open) REFUSE(do_mmap)
 REFUSE(dynamic_dname) REFUSE(file_path) REFUSE(get_unused_fd_flags) REFUSE(iov_iter_extract_pages) REFUSE(memory_read_from_buffer)
-REFUSE(proc_dointvec) REFUSE(proc_dointvec_minmax) REFUSE(proc_doulongvec_minmax) REFUSE(shmem_read_folio_gfp)
-REFUSE(shmem_read_mapping_page_gfp) REFUSE(vmf_insert_pfn_prot) NOTHING(init_pseudo)
+REFUSE(proc_dointvec) REFUSE(proc_dointvec_minmax) REFUSE(proc_doulongvec_minmax)
+REFUSE(vmf_insert_pfn_prot) NOTHING(init_pseudo)
+/* Memory of ordinary programs, and memory that goes to the disk */
+NOTHING(__copy_remote_mm_str) NOTHING(__folio_lock) NOTHING(folio_unlock) NOTHING(folio_clear_dirty_for_io) REFUSE(shmem_write_folio)
+NOTHING(__vma_start_write) NOTHING(do_munmap) NOTHING(file_update_time) NOTHING(invalidate_mapping_pages) NOTHING(is_free_buddy_page)
+REFUSE(map_discontig_kernel_pages_complete) REFUSE(map_discontig_kernel_pages_prepare) REFUSE(map_kernel_pages_complete) REFUSE(map_kernel_pages_prepare)
+REFUSE(remap_pfn_range_complete) REFUSE(remap_pfn_range_prepare) REFUSE(simple_ioremap_prepare) REFUSE(mmap_prepare_validate) REFUSE(mm_get_unmapped_area)
+NOTHING(seq_mangle_path) REFUSE(vmf_insert_pfn) NOTHING(zap_vma_range) NOTHING(vma_dummy_vm_ops)

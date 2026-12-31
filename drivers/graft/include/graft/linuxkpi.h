@@ -175,9 +175,8 @@ struct timer_list
 };
 void timer_setup(struct timer_list *t, void (*fn)(struct timer_list *), unsigned int flags);
 int  mod_timer(struct timer_list *t, unsigned long expires);
-int  del_timer_sync(struct timer_list *t);
-#define timer_delete_sync(t) del_timer_sync(t)
-#define from_timer(var, t, field) container_of(t, __typeof__(*var), field)
+int  timer_delete_sync(struct timer_list *t);
+#define timer_container_of(var, t, field) container_of(t, __typeof__(*var), field)
 
 struct work_struct
 {
@@ -671,3 +670,7 @@ void rtnl_unlock(void);
 #define netif_err(p, type, d, fmt, ...)  netif_printk(p, type, KERN_ERR, d, fmt, ##__VA_ARGS__)
 #define netif_warn(p, type, d, fmt, ...) netif_printk(p, type, KERN_WARNING, d, fmt, ##__VA_ARGS__)
 #define netif_info(p, type, d, fmt, ...) netif_printk(p, type, KERN_INFO, d, fmt, ##__VA_ARGS__)
+
+/* Newer spellings, Linux 7 */
+#define PCI_DEVICE(v, d) .vendor = (v), .device = (d), .subvendor = PCI_ANY_ID, .subdevice = PCI_ANY_ID
+#define kzalloc_objs(type, n) ((typeof(type) *)kcalloc(n, sizeof(type), GFP_KERNEL))
