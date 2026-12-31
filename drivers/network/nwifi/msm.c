@@ -344,7 +344,7 @@ NwifiAggregateBssList(
 {
     PNWIFI_ADAPTER Adapter = Msm->Adapter;
     PDOT11_BYTE_ARRAY ByteArray;
-    ULONG BufferSize = 16 * 1024;       /* generous; typical lists are < 4 KB */
+    ULONG BufferSize = 64 * 1024;       /* a block of flats fills 16 KB and more */
     ULONG Got = 0;
     NDIS_STATUS Status;
     PUCHAR Cursor;
