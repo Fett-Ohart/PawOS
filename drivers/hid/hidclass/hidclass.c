@@ -167,7 +167,9 @@ HidClass_Create(
     RtlZeroMemory(Context, sizeof(HIDCLASS_FILEOP_CONTEXT));
     Context->DeviceExtension = Pdo;
     InitializeListHead(&Context->WaitingReads);
-    Context->DesiredAccess = IoStack->Parameters.Create.SecurityContext->DesiredAccess;
+    /* what the kernel has already checked and granted is no longer among the desired ones */
+    Context->DesiredAccess = IoStack->Parameters.Create.SecurityContext->DesiredAccess |
+                             IoStack->Parameters.Create.SecurityContext->AccessState->PreviouslyGrantedAccess;
     Context->ShareAccess = IoStack->Parameters.Create.ShareAccess;
 
     /* a handle that can neither read nor write only asks questions, and is always welcome */

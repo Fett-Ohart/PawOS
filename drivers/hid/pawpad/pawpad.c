@@ -31,6 +31,7 @@
 #define PAWPAD_TAG 'dPwP'
 #define PAWPAD_PACKET_BYTES 64
 #define PAWPAD_PLAYERS 4
+#define PAWPAD_INTERFACES 8 /* real ones have up to four */
 
 /* Vendor specific USB interfaces */
 #define XUSB_SUBCLASS   0x5D    /* Xbox 360 */
@@ -786,11 +787,11 @@ PawPad_Configure(
     _In_ PPAWPAD_DEVICE Device)
 {
     PUSB_CONFIGURATION_DESCRIPTOR Configuration = NULL;
-    USBD_INTERFACE_LIST_ENTRY Interfaces[2];
+    USBD_INTERFACE_LIST_ENTRY Interfaces[PAWPAD_INTERFACES + 1];
     PUSBD_INTERFACE_INFORMATION Information;
-    PUSB_INTERFACE_DESCRIPTOR Interface;
+    PUSB_INTERFACE_DESCRIPTOR Interface, Other;
     PUSB_DEVICE_DESCRIPTOR Descriptor;
-    ULONG Length, Index;
+    ULONG Length, Index, Number;
     NTSTATUS Status;
     PURB Urb;
 
@@ -853,8 +854,15 @@ PawPad_Configure(
         goto Cleanup;
     }
 
+    /* the USB stack only switches a device on with all its parts named, headset plug and all */
     RtlZeroMemory(Interfaces, sizeof(Interfaces));
-    Interfaces[0].InterfaceDescriptor = Interface;
+    for (Index = Number = 0; Index < 256 && Number < Configuration->bNumInterfaces && Number < PAWPAD_INTERFACES; Index++)
+    {
+        Other = (UCHAR)Index == Interface->bInterfaceNumber ? Interface :
+                USBD_ParseConfigurationDescriptorEx(Configuration, Configuration, Index, 0, -1, -1, -1);
+        if (Other)
+            Interfaces[Number++].InterfaceDescriptor = Other;
+    }
     Urb = USBD_CreateConfigurationRequestEx(Configuration, Interfaces);
     if (!Urb)
     {
@@ -867,6 +875,8 @@ PawPad_Configure(
         Device->Configured = TRUE;
         Device->InPipe = Device->OutPipe = NULL;
         Information = &Urb->UrbSelectConfiguration.Interface;
+        while (Information->InterfaceNumber != Interface->bInterfaceNumber && --Number)
+            Information = (PUSBD_INTERFACE_INFORMATION)((PUCHAR)Information + Information->Length);
         for (Index = 0; Index < Information->NumberOfPipes; Index++)
         {
             if (Information->Pipes[Index].PipeType != UsbdPipeTypeInterrupt)
