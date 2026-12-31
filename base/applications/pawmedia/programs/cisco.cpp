@@ -18,6 +18,7 @@ extern "C"
 #include <libavutil/sha.h>
 }
 #include "cisco.h"
+#include "extras.h"
 
 /* A test build can use a file and a server of its own */
 #ifndef CISCO_URL
@@ -70,10 +71,8 @@ static BOOL IsRight(const BYTE *data, DWORD size)
 }
 
 /* Keeps the file open, so nothing can change it between the check and the loading */
-static HANDLE OpenCheckedIn(LPWSTR path, BOOL passing)
+static HANDLE OpenCheckedAt(LPCWSTR path)
 {
-    if (!FilePath(path, FALSE, passing))
-        return INVALID_HANDLE_VALUE;
     HANDLE hFile = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (hFile == INVALID_HANDLE_VALUE)
         return hFile;
@@ -91,8 +90,14 @@ static HANDLE OpenCheckedIn(LPWSTR path, BOOL passing)
 
 static HANDLE OpenChecked(LPWSTR path)
 {
-    HANDLE hFile = OpenCheckedIn(path, FALSE);
-    return hFile != INVALID_HANDLE_VALUE ? hFile : OpenCheckedIn(path, TRUE);
+    HANDLE hFile = INVALID_HANDLE_VALUE;
+    if (Extras_Path(path, L"openh264.dll"))     /* fetched for everybody on this PC, by Setup */
+        hFile = OpenCheckedAt(path);
+    if (hFile == INVALID_HANDLE_VALUE && FilePath(path, FALSE, FALSE))
+        hFile = OpenCheckedAt(path);
+    if (hFile == INVALID_HANDLE_VALUE && FilePath(path, FALSE, TRUE))
+        hFile = OpenCheckedAt(path);
+    return hFile;
 }
 
 static BOOL Save(const BYTE *data, DWORD size, BOOL passing)
