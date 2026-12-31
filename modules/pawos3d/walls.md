@@ -75,6 +75,13 @@ In the sandbox where this was tested all secure traffic is re-signed by a gatewa
 - The window callback path blanked a thread's working registers (rbx, rbp, rsi, rdi, r12 to r15) while the program's own code ran inside it. A debugger or a profiler that walks the stack from there ends at address 0. Chromium has such a profiler and crashed at random.
 - AFD cut every overlapped send off at its 8 KB window and reported it as finished. The first long answer of the client (names of all gamepad buttons) never arrived whole, and the page waited for it for ever. A send now stays in line until all of it went through the window. The pieces are sent in a loop: on one PC each is done before the call returns, and nesting them used up the kernel stack.
 
+**"Connected, but no internet" (fixed, test `netadapt`):**
+
+- `GetAdaptersAddresses` never listed the router. Windows' network list calls a PC without one "local network only", and so did ours, to every program that asked.
+- A connected UDP socket gave 0.0.0.0 as its own address, the list of own addresses held only 0.0.0.0, and asking "which address would I use to get there" wasn't there.
+
+**A jam with several cores (fixed):** e1000 and NDIS assumed that sending and "that packet is out" never happen at the same moment. With four cores the ring of the card could count as full for ever while it was empty, and a waiting packet could miss its last wake-up call. All downloads stopped. The ring has a lock now, and NDIS looks once more after it has put a packet in line.
+
 ### What the client's files ask for
 
 The first check against `claude/pawos-clean` (77b59c6b) found 24 functions missing. They exist now, most of them small and honest: event tracing (`Event*`) with nobody listening,

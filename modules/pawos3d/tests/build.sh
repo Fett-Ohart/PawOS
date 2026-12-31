@@ -8,3 +8,4 @@ for a in x86_64:64 i686:32; do for t in netcheck:ws2_32 certcheck:crypt32 filech
 # 64-bit only: 32-bit Windows programs have no function tables
 $CC fntable.c -o fntable64.exe
 $CC cbwalk.c -o cbwalk64.exe -luser32
+$CC netadapt.c -o netadapt64.exe -lws2_32 -liphlpapi -lole32 -loleaut32 -luuid

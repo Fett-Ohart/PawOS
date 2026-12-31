@@ -14,6 +14,7 @@
 #include <msafd.h>
 
 #include <winuser.h>
+#include <iprtrmib.h>
 #include <wchar.h>
 
 HANDLE GlobalHeap;
@@ -2554,6 +2555,73 @@ WSPShutdown(SOCKET Handle,
 }
 
 
+/* The PC's own IPv4 addresses, without loopback.  Loaded on demand: IPHLPAPI
+ * itself depends on WS2_32. */
+static
+PMIB_IPADDRTABLE
+MsafdGetAddressTable(VOID)
+{
+    DWORD (WINAPI *pGetIpAddrTable)(PMIB_IPADDRTABLE, PULONG, BOOL);
+    HMODULE IpHlpApi = LoadLibraryW(L"iphlpapi.dll");
+    PMIB_IPADDRTABLE Table = NULL;
+    ULONG Size = 0;
+
+    if (!IpHlpApi)
+        return NULL;
+
+    pGetIpAddrTable = (PVOID)GetProcAddress(IpHlpApi, "GetIpAddrTable");
+    while (pGetIpAddrTable && pGetIpAddrTable(Table, &Size, FALSE) == ERROR_INSUFFICIENT_BUFFER)
+    {
+        if (Table)
+            HeapFree(GlobalHeap, 0, Table);
+        Table = HeapAlloc(GlobalHeap, HEAP_ZERO_MEMORY, Size);
+        if (!Table)
+            break;
+    }
+
+    FreeLibrary(IpHlpApi);
+    return Table;
+}
+
+/* Which of our IPv4 addresses a packet to Destination leaves from, or 0 */
+static
+ULONG
+MsafdGetSourceAddress(ULONG Destination)
+{
+    DWORD (WINAPI *pGetBestInterface)(ULONG, PDWORD);
+    HMODULE IpHlpApi;
+    PMIB_IPADDRTABLE Table;
+    DWORD Index = 0, i;
+    ULONG Address = 0;
+
+    if ((Destination & 0xff) == 127)
+        return htonl(INADDR_LOOPBACK);
+
+    IpHlpApi = LoadLibraryW(L"iphlpapi.dll");
+    if (!IpHlpApi)
+        return 0;
+
+    pGetBestInterface = (PVOID)GetProcAddress(IpHlpApi, "GetBestInterface");
+    if (pGetBestInterface && pGetBestInterface(Destination, &Index) == NO_ERROR)
+    {
+        Table = MsafdGetAddressTable();
+        for (i = 0; Table && i < Table->dwNumEntries; i++)
+        {
+            if (Table->table[i].dwIndex == Index && Table->table[i].dwAddr != 0)
+            {
+                Address = Table->table[i].dwAddr;
+                break;
+            }
+        }
+        if (Table)
+            HeapFree(GlobalHeap, 0, Table);
+    }
+
+    FreeLibrary(IpHlpApi);
+    return Address;
+}
+
+
 INT
 WSPAPI
 WSPGetSockName(IN SOCKET Handle,
@@ -2636,6 +2704,25 @@ WSPGetSockName(IN SOCKET Handle,
                            SocketAddress->Address[0].Address,
                            SocketAddress->Address[0].AddressLength);
             *NameLength = Socket->SharedData->SizeOfLocalAddress;
+
+            /* A connected datagram socket that was never bound to one address
+             * tells which one its packets leave from.  Many programs find out
+             * their own address like this, without sending anything. */
+            if (Name->sa_family == AF_INET &&
+                ((struct sockaddr_in *)Name)->sin_addr.s_addr == INADDR_ANY &&
+                Socket->SharedData->SocketType == SOCK_DGRAM &&
+                Socket->SharedData->State == SocketConnected)
+            {
+                struct sockaddr_in Peer;
+                INT PeerLength = sizeof(Peer), PeerError;
+
+                if (WSPGetPeerName(Handle, (LPSOCKADDR)&Peer, &PeerLength, &PeerError) == 0 &&
+                    Peer.sin_family == AF_INET && Peer.sin_addr.s_addr != INADDR_ANY)
+                {
+                    ((struct sockaddr_in *)Name)->sin_addr.s_addr =
+                        MsafdGetSourceAddress(Peer.sin_addr.s_addr);
+                }
+            }
             TRACE("NameLength %d Address: %x Port %x\n",
                           *NameLength, ((struct sockaddr_in *)Name)->sin_addr.s_addr,
                           ((struct sockaddr_in *)Name)->sin_port);
@@ -2952,34 +3039,92 @@ WSPIoctl(IN  SOCKET Handle,
 
             break;
         case SIO_ADDRESS_LIST_QUERY:
-            if (IS_INTRESOURCE(lpvOutBuffer) || cbOutBuffer == 0)
-            {
-                cbRet = sizeof(SOCKET_ADDRESS_LIST) + sizeof(Socket->SharedData->WSLocalAddress);
-                Errno = WSAEFAULT;
-                break;
-            }
-            if (cbOutBuffer < sizeof(INT))
+        {
+            PMIB_IPADDRTABLE Table;
+            LPSOCKET_ADDRESS_LIST List = lpvOutBuffer;
+            struct sockaddr_in *Address;
+            DWORD i, Count = 0;
+
+            if (cbOutBuffer != 0 && !IS_INTRESOURCE(lpvOutBuffer) && cbOutBuffer < sizeof(INT))
             {
                 Errno = WSAEINVAL;
                 break;
             }
 
-            cbRet = sizeof(SOCKET_ADDRESS_LIST) + sizeof(Socket->SharedData->WSLocalAddress);
-
-            ((SOCKET_ADDRESS_LIST*)lpvOutBuffer)->iAddressCount = 1;
-
-            if (cbOutBuffer < (sizeof(SOCKET_ADDRESS_LIST) + sizeof(Socket->SharedData->WSLocalAddress)))
+            Table = MsafdGetAddressTable();
+            for (i = 0; Table && i < Table->dwNumEntries; i++)
             {
+                if (Table->table[i].dwAddr != 0 && (Table->table[i].dwAddr & 0xff) != 127)
+                    Count++;
+            }
+
+            cbRet = FIELD_OFFSET(SOCKET_ADDRESS_LIST, Address[Count]) + Count * sizeof(struct sockaddr_in);
+
+            if (IS_INTRESOURCE(lpvOutBuffer) || cbOutBuffer < cbRet)
+            {
+                if (!IS_INTRESOURCE(lpvOutBuffer) && cbOutBuffer != 0)
+                    List->iAddressCount = Count;
+                if (Table)
+                    HeapFree(GlobalHeap, 0, Table);
                 Errno = WSAEFAULT;
                 break;
             }
 
-            ((SOCKET_ADDRESS_LIST*)lpvOutBuffer)->Address[0].iSockaddrLength = sizeof(Socket->SharedData->WSLocalAddress);
-            ((SOCKET_ADDRESS_LIST*)lpvOutBuffer)->Address[0].lpSockaddr = &Socket->SharedData->WSLocalAddress;
+            List->iAddressCount = Count;
+            Address = (struct sockaddr_in *)&List->Address[Count];
+            for (i = 0, Count = 0; Table && i < Table->dwNumEntries; i++)
+            {
+                if (Table->table[i].dwAddr == 0 || (Table->table[i].dwAddr & 0xff) == 127)
+                    continue;
 
+                RtlZeroMemory(&Address[Count], sizeof(Address[Count]));
+                Address[Count].sin_family = AF_INET;
+                Address[Count].sin_addr.s_addr = Table->table[i].dwAddr;
+                List->Address[Count].iSockaddrLength = sizeof(Address[Count]);
+                List->Address[Count].lpSockaddr = (LPSOCKADDR)&Address[Count];
+                Count++;
+            }
+
+            if (Table)
+                HeapFree(GlobalHeap, 0, Table);
             Errno = NO_ERROR;
             Ret = NO_ERROR;
             break;
+        }
+        case SIO_ROUTING_INTERFACE_QUERY:
+        {
+            struct sockaddr_in *Remote = lpvInBuffer, *Local = lpvOutBuffer;
+            ULONG Source;
+
+            if (IS_INTRESOURCE(lpvInBuffer) || cbInBuffer < sizeof(*Remote) ||
+                IS_INTRESOURCE(lpvOutBuffer) || cbOutBuffer < sizeof(*Local))
+            {
+                cbRet = sizeof(*Local);
+                Errno = WSAEFAULT;
+                break;
+            }
+
+            if (Remote->sin_family != AF_INET)
+            {
+                Errno = WSAEAFNOSUPPORT;
+                break;
+            }
+
+            Source = MsafdGetSourceAddress(Remote->sin_addr.s_addr);
+            if (Source == 0)
+            {
+                Errno = WSAENETUNREACH;
+                break;
+            }
+
+            RtlZeroMemory(Local, sizeof(*Local));
+            Local->sin_family = AF_INET;
+            Local->sin_addr.s_addr = Source;
+            cbRet = sizeof(*Local);
+            Errno = NO_ERROR;
+            Ret = NO_ERROR;
+            break;
+        }
         default:
             Errno = Socket->HelperData->WSHIoctl(Socket->HelperContext,
                                                  Handle,
