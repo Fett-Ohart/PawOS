@@ -113,6 +113,7 @@ enum fill_status
 };
 
 #define TABLE_FLAG_DYNAMIC 0x00000001
+#define TABLE_FLAG_PRIVATE 0x00000002
 
 struct table
 {
@@ -126,8 +127,6 @@ struct table
     UINT flags;
     struct list entry;
     LONG refs;
-    CRITICAL_SECTION cs;
-    BOOL removed;
 };
 
 struct property
