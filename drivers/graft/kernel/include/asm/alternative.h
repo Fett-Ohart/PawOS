@@ -20,8 +20,8 @@
 #define ALTERNATIVE_TERNARY(old, f, yes, no) no "\n"
 #define alternative(old, new, f) asm volatile(old : : : "memory")
 #define alternative_2(old, n1, f1, n2, f2) asm volatile(old : : : "memory")
-#define alternative_input(old, new, f, input...) asm volatile(old : : input)
-#define alternative_io(old, new, f, output, input...) asm volatile(old : output : input)
+#define alternative_input(old, new, f, input...) asm volatile(old : : "i" (0), ## input) /* the "i" (0) keeps the numbers of the operands as Linux counts them */
+#define alternative_io(old, new, f, output, input...) asm volatile(old : output : "i" (0), ## input)
 #define ASM_OUTPUT2(a...) a
 #define ASM_NO_INPUT_CLOBBER(clbr...) "i" (0) : clbr
 #define ALT_OUTPUT_SP(...) ASM_CALL_CONSTRAINT, ## __VA_ARGS__

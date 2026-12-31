@@ -3,12 +3,15 @@
 
   new-linux.py settings LINUX         ask Linux's own setup program for our settings (kernel/settings.txt)
   new-linux.py try LINUX [WORD...]    compile everything against it, outside the source tree, and list what's wrong
-                                      WORD: only files with that in their name
+                                      WORD: only files with that in their name.
                                       --with-amd: AMD's driver too. --with-nvidia: Nouveau, for GeForce cards
-  new-linux.py words LINUX            what is still missing, who asks for it, and which Linux file has it
+  new-linux.py words LINUX            what is still missing, who asks for it, and which Linux file has it (right after "try" with the same --family)
   new-linux.py join LINUX OUT.obj     after try --with-amd or --with-nvidia: that whole driver as one file, for
                                       -DGRAFT_AMD= or -DGRAFT_NVIDIA=. One card maker at a time
   new-linux.py take LINUX             copy exactly the files we need to linux/, unchanged, with their checksums
+
+A family (kernel/families/NAME) is a kind of driver with settings, Linux files and translator parts of its own, such as net.
+Drivers of a family carry FAMILY NAME in their CMakeLists.txt. "try LINUX --family NAME" compiles only that family.
 
 LINUX is an unpacked linux-X.Y.tar.xz from kernel.org. Check its sha256 first. Work goes to $GRAFT_WORK (/tmp/graft-work).
 """
@@ -31,8 +34,21 @@ def version(linux):
     return f"{m['VERSION']}.{m['PATCHLEVEL']}" + (f".{m['SUBLEVEL']}" if m['SUBLEVEL'] != '0' else '')
 
 
+def families(): return sorted(os.listdir(KERNEL + '/families')) if os.path.isdir(KERNEL + '/families') else []
+
+
 def settings(linux):
-    want = lines(KERNEL + '/settings.txt')
+    base = lines(KERNEL + '/settings.txt')
+    for f in families():  # a family's own line beats the common one
+        more = lines(f'{KERNEL}/families/{f}/settings.txt')
+        key = lambda l: l.split()[-1].split('=')[0]
+        mine = {key(l) for l in more}
+        settings_for(linux, [l for l in base if key(l) not in mine] + more, f'{KERNEL}/families/{f}/include/graft')
+    settings_for(linux, base, KERNEL + '/include/graft')  # last, so Linux's folder stays set up for the common one
+
+
+def settings_for(linux, want, where):
+    os.makedirs(where, exist_ok=True)
     ask = [l for l in want if l.startswith('CONFIG_')]
     os.makedirs(WORK, exist_ok=True)
     open(WORK + '/ask', 'w').write('\n'.join(ask) + '\n')
@@ -50,11 +66,26 @@ def settings(linux):
     out = [l for l in out if len(l.split()) < 2 or l.split()[1] not in drop]
     have = {l.split()[1] for l in out if l.startswith('#define')}
     out += [f'#define {l.split()[1]} 1' for l in want if l.startswith('with ') and l.split()[1] not in have]
-    open(KERNEL + '/include/graft/config.h', 'w').write('\n'.join(l for l in out if l) + '\n')
+    open(where + '/config.h', 'w').write('\n'.join(l for l in out if l) + '\n')
     kc = read(linux + '/include/linux/kconfig.h')
     assert '#include <generated/autoconf.h>' in kc
     open(KERNEL + '/include/graft/kconfig.h', 'w').write(kc.replace('#include <generated/autoconf.h>', '#include <graft/config.h>'))
-    print('settings for Linux', version(linux), 'written')
+    print('settings for Linux', version(linux), 'written to', where)
+
+
+def family_of(folder):
+    """"net", or "bt+usb+net" for a driver of several families: the first one's settings count"""
+    m = re.search(r'\bFAMILY\s+"?([\w;]+)', read(f'{GRAFT}/{folder}/CMakeLists.txt'))
+    return m[1].replace(';', '+') if m else ''
+
+
+def common_without(names):
+    """The common files of Linux's and of our own that remain in these families, and what the families add"""
+    more = [l for n in names for l in lines(f'{KERNEL}/families/{n}/files.txt')]
+    out = tuple(l.split()[1] for l in more if l.startswith('without '))
+    keep = [f for f in lines(KERNEL + '/files.txt') + [f'OWN/{n}.c' for n in own()] if not f.startswith(out or '?')]
+    keep += [l for l in more if not l.startswith('without ')]
+    return keep + [f'OWN/families/{n}/{f}' for n in names for f in sorted(os.listdir(f'{KERNEL}/families/{n}')) if f.endswith('.c')]
 
 
 def driver_files():
@@ -74,7 +105,7 @@ def big_plan(linux, maker):
     plan = {}
     for m in re.finditer(r'^.*\bgcc (-Wp.*?) -c -o (\S+\.o) (\S+\.c)\b', out, re.M):
         src = os.path.normpath(m[3])
-        if src in core or not src.startswith('drivers/gpu/drm/') or '/tiny/' in src or '/drm/virtio/' in src: continue
+        if src in core or not src.startswith('drivers/gpu/drm/') or '/tiny/' in src or '/drm/virtio/' in src or '/drm/qxl/' in src: continue
         if any(src.startswith(d) for k, (d, _) in BIG.items() if k != maker): continue
         flags = []
         for x in m[1].replace('-I ', '-I').split():
@@ -98,14 +129,19 @@ def base_flags(linux):
     return first + m.split()
 
 
-def objname(src): return WORK + '/o/' + src[:-2].replace('/', '_') + '.o'
+def objname(src): return WORK + '/o/' + src[:-2].replace('/', '_').replace(':', '__').replace('+', '_') + '.o'  # "net:lib/x.c" is lib/x.c for the family net
 
 
 def everything(linux, maker):
     plan = {f: [] for f in lines(KERNEL + '/files.txt')}
-    for fs in driver_files().values(): plan.update({f: [] for f in fs})
+    for d, fs in driver_files().items(): plan.update({(family_of(d) + ':' if family_of(d) else '') + f: [] for f in fs})
     if maker: plan.update(big_plan(linux, maker)); plan.update({f: [] for f in lines(KERNEL + BIG[maker][1])})
     plan.update({f'OWN/{n}.c': [] for n in own()})
+    for fam in set(families()) | {family_of(d) for d in driver_files()} - {''}:
+        plan.update({f'{fam}:{f}': [] for f in common_without(fam.split('+'))})
+    if '--family' in sys.argv:
+        fam = sys.argv[sys.argv.index('--family') + 1]
+        plan = {k: v for k, v in plan.items() if k.startswith(fam + ':')}
     return plan
 
 
@@ -115,18 +151,20 @@ def compile_all(linux, words, maker):
     json.dump(plan, open(WORK + '/plan.json', 'w'))
     base = base_flags(linux)
 
-    def one(src):
+    def one(whole):
+        fam, src = whole.split(':') if ':' in whole else ('', whole)
+        extra = [f'-I{KERNEL}/families/{f}/include' for f in fam.split('+')] if fam else []
         path = src.replace('OWN/', KERNEL + '/') if src.startswith('OWN/') else linux + '/' + src
-        if not os.path.exists(path): return src, ['this file is gone in this Linux version']
+        if not os.path.exists(path): return whole, ['this file is gone in this Linux version']
         m = os.path.basename(src)[:-2].replace('-', '_')
-        o = objname(src)
+        o = objname(whole)
         # these drivers warn by the thousand under our flags, none of it new to Linux
-        r = subprocess.run(['/usr/bin/gcc'] + base + (['-Wno-all'] if any(d in src for d, _ in BIG.values()) else []) + plan[src] +
+        r = subprocess.run(['/usr/bin/gcc'] + extra + base + (['-Wno-all'] if any(d in src for d, _ in BIG.values()) else []) + plan[whole] +
                            ['-I' + os.path.dirname(path), '-I' + linux, f'-DKBUILD_MODNAME="{m}"', f'-DKBUILD_BASENAME="{m}"',
                             f'-DKBUILD_MODFILE="{m}"', f'-D__KBUILD_MODNAME=kmod_{m}', '-MD', '-c', path, '-o', o],
                            capture_output=True, text=True)
         if r.returncode and os.path.exists(o): os.remove(o)
-        return src, [l for l in r.stderr.split('\n') if 'error:' in l] or ['?'] if r.returncode else []
+        return whole, [l for l in r.stderr.split('\n') if 'error:' in l] or ['?'] if r.returncode else []
 
     todo = [s for s in plan if not words or any(w in s for w in words)]
     bad = 0
@@ -179,6 +217,7 @@ def take(linux):
     need = {'COPYING', 'include/linux/compiler-version.h'}
     plan = json.load(open(WORK + '/plan.json'))
     ours = set(everything(linux, None))
+    if ours - set(plan): sys.exit('compile everything first: new-linux.py try LINUX, without --family and without words')
     big_only = lambda s: s not in ours
     keep_big = maker_asked()
     gen = set()
@@ -229,7 +268,7 @@ def read_any(p): return open(p, encoding='utf-8', errors='replace').read()
 
 
 if __name__ == '__main__':
-    a = [x for x in sys.argv[1:] if not x.startswith('--')]
+    a = [x for i, x in enumerate(sys.argv[1:]) if not x.startswith('--') and sys.argv[i] != '--family']
     if len(a) < 2 or a[0] not in ('settings', 'try', 'words', 'join', 'take') or (a[0] == 'join') != (len(a) == 3) and a[0] != 'try': sys.exit(__doc__)
     linux = os.path.abspath(a[1])
     if a[0] == 'settings': settings(linux)

@@ -19,6 +19,7 @@
 #include <drm/drm_gem.h>
 #include <drm/drm_ioctl.h>
 #include <drm/ttm/ttm_bo.h>
+#include <linux/poll.h>
 #include <linux/dma-resv.h>
 #include <linux/sched/signal.h>
 #include <graft/host.h>
@@ -120,17 +121,116 @@ static bool allowed(struct door *d, unsigned int cmd)
 	return drm_ioctl_flags(nr, &flags) && flags & DRM_RENDER_ALLOW;
 }
 
+/* 32-bit programs. The numbers in Linux's structures lie where 64-bit ones have them, because Windows compilers put 8-byte numbers at
+ * multiples of 8 (Linux's 32-bit ones don't). Only two old calls hold addresses and lengths of the program's own size. The size of
+ * the structure is part of the call's number, so these two can be told apart from the 64-bit ones. */
+struct version32 { int major, minor, patch; u32 name_len, name, date_len, date, desc_len, desc; };
+struct unique32 { u32 len, unique; };
+#define VERSION32 DRM_IOWR(0x00, struct version32)
+#define GET_UNIQUE32 DRM_IOWR(0x01, struct unique32)
+
+static long ioctl32(struct file *f, unsigned int cmd, unsigned long arg)
+{
+	void __user *user = (void __user *)arg;
+	long r;
+	if (cmd == VERSION32) {
+		struct version32 a;
+		struct drm_version v = {};
+		if (copy_from_user(&a, user, sizeof(a))) return -EFAULT;
+		v.name_len = a.name_len; v.name = u64_to_user_ptr(a.name);
+		v.date_len = a.date_len; v.date = u64_to_user_ptr(a.date);
+		v.desc_len = a.desc_len; v.desc = u64_to_user_ptr(a.desc);
+		r = drm_ioctl_kernel(f, drm_version, &v, DRM_RENDER_ALLOW);
+		if (r) return r;
+		a = (struct version32){ v.version_major, v.version_minor, v.version_patchlevel, v.name_len, a.name, v.date_len, a.date, v.desc_len, a.desc };
+		return copy_to_user(user, &a, sizeof(a)) ? -EFAULT : 0;
+	} else {
+		struct unique32 a;
+		struct drm_unique u = {};
+		if (copy_from_user(&a, user, sizeof(a))) return -EFAULT;
+		u.unique_len = a.len; u.unique = u64_to_user_ptr(a.unique);
+		r = drm_ioctl_kernel(f, drm_getunique, &u, 0);
+		if (r) return r;
+		a.len = u.unique_len;
+		return copy_to_user(user, &a, sizeof(a)) ? -EFAULT : 0;
+	}
+}
+
+static long ask(struct file *f, unsigned int cmd, unsigned long arg)
+{
+	long r;
+	if (!f->f_op->unlocked_ioctl) return -ENOTTY;
+	do r = f->f_op->unlocked_ioctl(f, cmd, arg);
+	while (r == -ERESTARTSYS && !signal_pending(current));
+	return r == -ERESTARTSYS || r == -ERESTARTNOINTR || r == -ERESTARTNOHAND ? -EINTR : r;
+}
+
 BORDER long long kpi_door_ioctl(void *door, h_u32 cmd, h_u64 arg, h_u32 pid, const char *name)
 {
 	struct door *d = door;
 	long r;
 	if (!allowed(d, cmd)) return -EACCES;
 	graft_program_enter(pid, name);
-	do r = d->f.f_op->unlocked_ioctl(&d->f, cmd, arg);
-	while (r == -ERESTARTSYS && !signal_pending(current));
+	r = cmd == VERSION32 || cmd == GET_UNIQUE32 ? ioctl32(&d->f, cmd, arg) : ask(&d->f, cmd, arg);
 	graft_program_leave();
-	return r == -ERESTARTSYS || r == -ERESTARTNOINTR || r == -ERESTARTNOHAND ? -EINTR : r;
+	return r;
 }
+
+/* ---- Files that programs share: memory (dma_buf) and fences (syncobj, sync_file) ---- */
+
+BORDER long long kpi_file_ioctl(void *file, h_u32 cmd, h_u64 arg, h_u32 pid, const char *name)
+{
+	long r;
+	graft_program_enter(pid, name);
+	r = ask(file, cmd, arg);
+	graft_program_leave();
+	return r;
+}
+
+BORDER h_i64 kpi_file_size(void *file)
+{
+	struct file *f = file;
+	return f->f_op->llseek ? f->f_op->llseek(f, 0, SEEK_END) : -ESPIPE;
+}
+
+/* Linux's poll() for one file: the file says which queue wakes us, and is asked again after each wake */
+struct waiter { poll_table table; wait_queue_entry_t entry[2]; wait_queue_head_t *head[2]; int n, err; };
+static void wait_here(struct file *f, wait_queue_head_t *head, poll_table *t)
+{
+	struct waiter *w = container_of(t, struct waiter, table);
+	if (w->n == ARRAY_SIZE(w->entry)) { w->err = -EINVAL; return; }
+	init_waitqueue_entry(&w->entry[w->n], current);
+	w->head[w->n] = head;
+	add_wait_queue(head, &w->entry[w->n++]);
+}
+BORDER int kpi_file_wait(void *file, int write, h_i64 ns, h_u32 pid, const char *name)
+{
+	struct file *f = file;
+	__poll_t want = write ? EPOLLOUT : EPOLLIN, got;
+	struct waiter w = { .n = 0 };
+	long left = ns < 0 ? MAX_SCHEDULE_TIMEOUT : nsecs_to_jiffies(ns) + (ns > 0);
+	int err;
+
+	if (!f->f_op->poll) return -EINVAL;
+	graft_program_enter(pid, name);
+	init_poll_funcptr(&w.table, wait_here);
+	w.table._key = want | EPOLLERR | EPOLLHUP;
+	for (;;) {
+		set_current_state(TASK_INTERRUPTIBLE);
+		got = f->f_op->poll(f, &w.table);
+		w.table._qproc = NULL;
+		err = got & EPOLLERR ? -EIO : got & want ? 0 : w.err ? w.err : signal_pending(current) ? -EINTR : !left ? -ETIME : 1;
+		if (err <= 0) break;
+		left = schedule_timeout(left);
+	}
+	__set_current_state(TASK_RUNNING);
+	while (w.n--) remove_wait_queue(w.head[w.n], &w.entry[w.n]);
+	graft_program_leave();
+	return err;
+}
+
+void graft_files_flush(void);
+BORDER void kpi_door_end(void) { graft_files_flush(); }
 
 /* ---- Memory ---- */
 
@@ -225,9 +325,8 @@ static int view_fill(struct view *v)
 	return err;
 }
 
-BORDER int kpi_door_map(void *door, h_u64 offset, h_u64 size, h_u32 pid, const char *name, struct kpi_map *out)
+static int map_file(struct file *file, h_u64 offset, h_u64 size, h_u32 pid, const char *name, struct kpi_map *out)
 {
-	struct door *d = door;
 	struct view *v;
 	unsigned int i, ram = 0;
 	int err;
@@ -247,11 +346,11 @@ BORDER int kpi_door_map(void *door, h_u64 offset, h_u64 size, h_u32 pid, const c
 	v->vma.vm_end = v->vma.vm_start + size;
 	v->vma.vm_pgoff = offset >> PAGE_SHIFT;
 	v->vma.vm_page_prot = PAGE_KERNEL;
-	v->vma.vm_file = &d->f;
+	v->vma.vm_file = file;
 	vm_flags_init(&v->vma, VM_READ | VM_WRITE | VM_SHARED | VM_MAYREAD | VM_MAYWRITE | VM_MAYSHARE);
 
 	graft_program_enter(pid, name);
-	err = d->f.f_op->mmap(&d->f, &v->vma);
+	err = file->f_op->mmap ? file->f_op->mmap(file, &v->vma) : -ENODEV;
 	if (err) { v->vma.vm_ops = NULL; goto out; }
 	err = view_fill(v);
 	for (i = 0; !err && i < v->map.count; i++) ram += pfn_valid(v->map.pfns[i]);
@@ -264,4 +363,12 @@ out:
 	return err;
 }
 
+BORDER int kpi_door_map(void *door, h_u64 offset, h_u64 size, h_u32 pid, const char *name, struct kpi_map *out)
+{
+	return map_file(&((struct door *)door)->f, offset, size, pid, name, out);
+}
+BORDER int kpi_file_map(void *file, h_u64 offset, h_u64 size, h_u32 pid, const char *name, struct kpi_map *out)
+{
+	return map_file(file, offset, size, pid, name, out);
+}
 BORDER void kpi_door_unmap(struct kpi_map *map) { view_free(map->cookie); }

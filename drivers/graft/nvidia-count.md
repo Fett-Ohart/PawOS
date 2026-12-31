@@ -19,7 +19,7 @@ Fett's choice: Linux's open driver (Nouveau) with Mesa's open Vulkan driver (NVK
 
 QEMU has no NVIDIA card, so we made one: `tests/pretend/pawgpu.c`. It has the right number on the door, a clock, memory, and registers that
 remember what was written. It computes and draws nothing. To build it: put the file into QEMU's `hw/misc`, add
-`system_ss.add(when: 'CONFIG_PCI', if_true: files('pawgpu.c'))` to the `meson.build` there (made with QEMU 8.2.2), and run
+`system_ss.add(files('pawgpu.c'))` to the `meson.build` there (made with QEMU 8.2.2), and run
 `python3 tests/pretend/rom.py card.rom` for its BIOS, which is all ours. Then `-device pawgpu,rom=card.rom`.
 
 What it showed on December 31, 2026:

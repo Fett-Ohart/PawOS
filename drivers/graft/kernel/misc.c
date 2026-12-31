@@ -5,6 +5,11 @@
 #include <linux/radix-tree.h>
 #include <linux/maple_tree.h>
 #include <linux/random.h>
+#include <linux/crc32.h>
+#include <linux/crc32poly.h>
+#include <crypto/chacha.h>
+#include <asm/archrandom.h>
+#include <asm/cpuid/api.h>
 #include <linux/moduleparam.h>
 #include <linux/cpuhotplug.h>
 #include <linux/i2c.h>
@@ -96,21 +101,61 @@ void wbinvd_on_all_cpus(void) { host_on_each_cpu(flush_one, NULL); }
 int __cpuhp_setup_state(enum cpuhp_state s, const char *n, bool i, int (*up)(unsigned int), int (*down)(unsigned int), bool m) { return 0; }
 bool static_key_initialized = true;
 
-/* ---- Randomness: good enough for hash keys, not for secrets ---- */
+/*
+ * ---- Randomness ----
+ * Linux's own ChaCha20 stretches a key. The key comes from the processor's random number generator where there is one, and from when things
+ * happen, counted in processor cycles. Half of every block replaces the key, so nobody can work out later what came before.
+ */
+static struct chacha_state pool = { .x = { 0x61707865, 0x3320646e, 0x79622d32, 0x6b206574 } };
+static DEFINE_RAW_SPINLOCK(pool_lock);
+static bool pool_ready;
 
-u64 get_random_u64(void)
+static void pool_stir(void) /* under the lock */
 {
-	static u64 s;
-	u64 x = (s += 0x9e3779b97f4a7c15ULL ^ rdtsc());
-	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-	x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-	return x ^ (x >> 31);
+	u8 out[CHACHA_BLOCK_SIZE] __aligned(4);
+	unsigned long r = 0;
+	int i, k, have = 0;
+	bool seed = cpuid_eax(0) >= 7 && cpuid_ebx(7) & BIT(18), rand = cpuid_ecx(1) & BIT(30);
+	for (i = 0; i < 64; i++) {
+		if (seed) have += rdseed_long(&r);
+		else if (rand) have += rdrand_long(&r);
+		r ^= rol64(rdtsc(), i) ^ host_time_ns();
+		pool.x[4 + i % 4 * 2] ^= r;
+		pool.x[5 + i % 4 * 2] ^= r >> 32;
+		chacha20_block(&pool, out);
+		for (k = 0; k < 8; k++) pool.x[4 + k] ^= ((u32 *)out)[k];
+	}
+	memzero_explicit(out, sizeof(out));
+	if (!pool_ready) pr_info("random: %d of 64 numbers from the processor, the rest from timing\n", have);
+	pool_ready = true;
 }
-u32 get_random_u32(void) { return get_random_u64(); }
-u32 __get_random_u32_below(u32 n) { return mul_u64_u32_shr(get_random_u32(), n, 32); }
 void get_random_bytes(void *b, size_t n)
 {
-	while (n) { u64 r = get_random_u64(); size_t k = min(n, sizeof(r)); memcpy(b, &r, k); b += k; n -= k; }
+	u8 out[CHACHA_BLOCK_SIZE] __aligned(4);
+	static u32 since;
+	while (n) {
+		size_t k = min_t(size_t, n, 32);
+		unsigned long f;
+		raw_spin_lock_irqsave(&pool_lock, f);
+		if (!pool_ready || ++since > 1 << 16) { pool_stir(); since = 0; }
+		pool.x[14] ^= rdtsc();
+		chacha20_block(&pool, out);
+		memcpy(&pool.x[4], out, 32);
+		raw_spin_unlock_irqrestore(&pool_lock, f);
+		memcpy(b, out + 32, k);
+		b += k; n -= k;
+	}
+	memzero_explicit(out, sizeof(out));
+}
+u64 get_random_u64(void) { u64 r; get_random_bytes(&r, sizeof(r)); return r; }
+u32 get_random_u32(void) { return get_random_u64(); }
+u32 __get_random_u32_below(u32 n) { return mul_u64_u32_shr(get_random_u32(), n, 32); }
+u32 crc32_le(u32 crc, const void *p, size_t n)
+{
+	const u8 *b = p;
+	int i;
+	while (n--) for (crc ^= *b++, i = 0; i < 8; i++) crc = crc >> 1 ^ (crc & 1 ? CRC32_POLY_LE : 0);
+	return crc;
 }
 int execute_with_initialized_rng(struct notifier_block *nb) { return nb->notifier_call(nb, 0, NULL); }
 
@@ -126,7 +171,9 @@ u32 crc32_le(u32 crc, const void *data, size_t n)
 /* ---- Things that don't exist here, and saying so is the right answer ---- */
 
 int __request_module(bool wait, const char *fmt, ...) { return -ENOENT; }
+#ifdef CONFIG_DRM
 struct backlight_device *devm_of_find_backlight(struct device *d) { return NULL; }
+#endif
 bool device_property_present(const struct device *d, const char *name) { return false; }
 bool video_is_primary_device(struct device *d) { return true; } /* NT asked us to run this one */
 bool video_firmware_drivers_only(void) { return false; }

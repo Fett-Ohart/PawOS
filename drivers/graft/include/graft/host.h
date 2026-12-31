@@ -35,6 +35,7 @@ typedef unsigned char      h_u8;
 typedef unsigned short     h_u16;
 typedef unsigned int       h_u32;
 typedef unsigned long long h_u64;
+typedef long long h_i64;
 
 /* Room for one NT object (KDPC, KTIMER...). The NT side checks that it is big enough. */
 typedef struct host_opaque
@@ -160,6 +161,7 @@ BORDER void host_event_init(host_opaque *e);
 BORDER void host_event_set(host_opaque *e);
 BORDER void host_event_wait(host_opaque *e, h_u64 ms);  /* ms 0: as long as it takes */
 BORDER h_u64 host_time_ns(void);                        /* since boot, fine-grained */
+BORDER void host_clock_fine(int on);                     /* NT's clock ticks every millisecond while on. PASSIVE_LEVEL */
 BORDER h_u64 host_wall_ns(void);                        /* since 1970 */
 BORDER h_u64 host_ram_pages(void);
 
@@ -202,6 +204,18 @@ BORDER long long kpi_door_ioctl(void *door, h_u32 request, h_u64 argument, h_u32
 BORDER int kpi_door_map(void *door, h_u64 offset, h_u64 size, h_u32 pid, const char *name, struct kpi_map *out);
 BORDER void kpi_door_unmap(struct kpi_map *map);
 BORDER void kpi_door_close(void *door);
+BORDER void kpi_door_end(void);         /* waits until everything programs let go of is really gone */
+/* A file that programs share, by NT handle. door/door_nt.c has the handles, kernel/door.c and device.c the files. Handles are the calling program's */
+BORDER int host_file_new(void);                 /* a handle without a file yet, below 0: Linux's error */
+BORDER int host_file_give(int handle, void *file);  /* 0: the handle owns the file now */
+BORDER void host_file_drop(int handle);
+BORDER void *host_file_get(int handle);         /* held once more, or NULL */
+BORDER void kpi_file_hold(void *file);
+BORDER void kpi_file_put(void *file);
+BORDER long long kpi_file_ioctl(void *file, h_u32 request, h_u64 argument, h_u32 pid, const char *name);
+BORDER h_i64 kpi_file_size(void *file);
+BORDER int kpi_file_wait(void *file, int write, h_i64 ns, h_u32 pid, const char *name); /* ns below 0: as long as it takes */
+BORDER int kpi_file_map(void *file, h_u64 offset, h_u64 size, h_u32 pid, const char *name, struct kpi_map *out);
 /* door/door_nt.c. driver_object NULL: makes one of its own, for frames whose own one belongs to somebody else */
 int door_start(void *driver_object);
 void door_end(void);

@@ -13,7 +13,14 @@
  *                       memory (CREATE_DUMB, MAP_DUMB, DESTROY_DUMB). For drivers that have no render node
  *
  * A handle is what an open file is on Linux: memory and contexts belong to it and go when it is closed.
- * 64-bit programs only, so far.
+ *
+ * Sharing. Where Linux gives a program a file descriptor for memory or a fence (DRM_IOCTL_PRIME_HANDLE_TO_FD, SYNCOBJ_HANDLE_TO_FD) or
+ * takes one (PRIME_FD_TO_HANDLE, SYNCOBJ_FD_TO_HANDLE), the number is an ordinary NT handle of the calling program. Close it with
+ * CloseHandle. Pass it to another program with DuplicateHandle or by inheritance (SetHandleInformation); the number is only good in the program it
+ * was made for. IOCTL, MAP, UNMAP, SIZE and WAIT below work on such a handle too. Two cards share only if one driver runs both.
+ *
+ * 32-bit programs use the same structures: every number has the same size and place there. Linux's own structures too, as Windows
+ * compilers lay them out. Put addresses into 64-bit fields without a sign: (unsigned __int64)(ULONG_PTR)pointer.
  */
 #pragma once
 
@@ -51,4 +58,16 @@ struct pawdoor_info
     unsigned int domain, bus, slot, function;
     int card_minor, render_minor;                       /* Linux's numbers, -1: has none */
     char driver[32];                                    /* "amdgpu" */
+};
+
+/* For a shared handle only. How big the memory behind it is, Linux's lseek(fd, 0, SEEK_END). Out: __int64, below zero is an error number */
+#define IOCTL_PAWDOOR_SIZE CTL_CODE(FILE_DEVICE_VIDEO, 0x914, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+/* For a shared handle only: Linux's poll(). A fence: until it is done. Memory: until nobody writes to it any more, with "write" until
+ * nobody uses it at all. In and out: this structure. result: 0 done, -62 time is up, -22 this kind can't be waited for */
+#define IOCTL_PAWDOOR_WAIT CTL_CODE(FILE_DEVICE_VIDEO, 0x915, METHOD_BUFFERED, FILE_ANY_ACCESS)
+struct pawdoor_wait
+{
+    __int64 nanoseconds;                                /* below zero: as long as it takes */
+    int write, result;
 };

@@ -203,7 +203,9 @@ void device_link_del(struct device_link *l) { }
 int perf_pmu_register(struct pmu *p, const char *name, int type) { return -EOPNOTSUPP; }
 int perf_pmu_unregister(struct pmu *p) { return 0; }
 void perf_event_update_userpage(struct perf_event *e) { }
+#ifdef CONFIG_POWER_SUPPLY
 int power_supply_is_system_supplied(void) { return 1; } /* NODS: a laptop on battery should say 0 */
+#endif
 
 /* ---- The computer as a whole ---- */
 

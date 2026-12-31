@@ -501,7 +501,11 @@ int timer_shutdown_sync(struct timer_list *t)
 	return timer_delete_sync(t);
 }
 
-/* Exact timers. The order is exact, but NT wakes us only with its clock tick, so they can be late by one. */
+/* Exact timers. The order is exact, but NT wakes us only with its clock tick, so they can be late by one. The first
+ * exact timer asks NT for a tick each millisecond, until the driver leaves. */
+static bool fine_wanted, fine;
+static void fine_on(struct work_struct *w) { host_clock_fine(1); fine = true; }
+static DECLARE_WORK(fine_work, fine_on);
 static void hrtimer_in(struct hrtimer *h)
 {
 	struct list_head *at;
@@ -516,6 +520,7 @@ void hrtimer_setup(struct hrtimer *h, enum hrtimer_restart (*fn)(struct hrtimer 
 	h->base = clock == CLOCK_REALTIME ? &real_base : &mono_base;
 	ACCESS_PRIVATE(h, function) = fn;
 }
+void hrtimer_setup_on_stack(struct hrtimer *h, enum hrtimer_restart (*fn)(struct hrtimer *), clockid_t clock, enum hrtimer_mode mode) { hrtimer_setup(h, fn, clock, mode); }
 void hrtimer_update_function(struct hrtimer *h, enum hrtimer_restart (*fn)(struct hrtimer *)) { ACCESS_PRIVATE(h, function) = fn; }
 bool hrtimer_active(const struct hrtimer *h) { return READ_ONCE(h->is_queued) || hrtimer_running == h; }
 ktime_t hrtimer_cb_get_time(const struct hrtimer *h) { return h->base == &real_base ? host_wall_ns() : host_time_ns(); }
@@ -531,6 +536,7 @@ void hrtimer_start_range_ns(struct hrtimer *h, ktime_t t, u64 range, const enum 
 	hrtimer_in(h);
 	if (hrtimers.next == H_LINK(h)) timers_arm();
 	raw_spin_unlock_irqrestore(&timers_lock, f);
+	if (!READ_ONCE(fine_wanted) && !xchg(&fine_wanted, true)) schedule_work(&fine_work);
 }
 int hrtimer_try_to_cancel(struct hrtimer *h)
 {
@@ -1102,6 +1108,8 @@ void graft_sched_end(void)
 	int i;
 	unsigned int n = 0;
 	for (i = 0; i < ARRAY_SIZE(q); i++) destroy_workqueue(q[i]);
+	if (fine) host_clock_fine(0);
+	fine = fine_wanted = false;
 	host_timer_cancel(&timer_host);
 	host_dpc_flush();
 	if (!list_empty(&timers) || !list_empty(&hrtimers)) printk("graft: somebody left a timer running\n");

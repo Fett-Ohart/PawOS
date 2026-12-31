@@ -121,14 +121,36 @@ list(APPEND GRAFT_KERNEL_FLAGS
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GRAFT_DIR}/kernel/files.txt)
 set(GRAFT_KERNEL_OWN acpi sched mm device bus pci irq extras misc waiting drm door missing)
 
-# graft_kernel_object(<name> <sources>...) builds <name>_linux.obj from these, Linux's core and kernel/, sets <name>_OBJ
+# graft_kernel_object(<name> [FAMILY <family>...] SOURCES <sources>...) builds <name>_linux.obj from these, Linux's core and kernel/, sets <name>_OBJ.
+# A family (kernel/families/) brings its own Linux settings, more of Linux's files and more translator, and can leave common files out.
+# With several families the first one's settings count. Without a family SOURCES may be left away.
 function(graft_kernel_object _name)
-    file(STRINGS ${GRAFT_DIR}/kernel/files.txt _files)
+    cmake_parse_arguments(_K "" "" "FAMILY;SOURCES" ${ARGN})
+    file(STRINGS ${GRAFT_DIR}/kernel/files.txt _files REGEX "^[^#]")
     list(TRANSFORM _files PREPEND ${GRAFT_LINUX}/)
-    list(APPEND _files ${ARGN})
     foreach(_own ${GRAFT_KERNEL_OWN})
         list(APPEND _files ${GRAFT_DIR}/kernel/${_own}.c)
     endforeach()
+    set(_family_flags)
+    foreach(_f ${_K_FAMILY})
+        set(_family ${GRAFT_DIR}/kernel/families/${_f})
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_family}/files.txt)
+        file(STRINGS ${_family}/files.txt _more REGEX "^[^#]")
+        foreach(_line ${_more})
+            if(_line MATCHES "^without OWN/(.*)")
+                list(REMOVE_ITEM _files ${GRAFT_DIR}/kernel/${CMAKE_MATCH_1})
+            elseif(_line MATCHES "^without (.*)")
+                list(FILTER _files EXCLUDE REGEX "^${GRAFT_LINUX}/${CMAKE_MATCH_1}")
+            else()
+                list(APPEND _files ${GRAFT_LINUX}/${_line})
+            endif()
+        endforeach()
+        file(GLOB _more CONFIGURE_DEPENDS ${_family}/*.c)
+        list(APPEND _files ${_more})
+        list(APPEND _family_flags -I${_family}/include)
+    endforeach()
+    list(APPEND _files ${_K_SOURCES} ${_K_UNPARSED_ARGUMENTS})
+    list(REMOVE_DUPLICATES _files)
 
     set(_dir ${CMAKE_CURRENT_BINARY_DIR}/${_name}_linux.dir)
     file(MAKE_DIRECTORY ${_dir})
@@ -141,7 +163,7 @@ function(graft_kernel_object _name)
         get_filename_component(_srcdir ${_src} DIRECTORY)
         set(_o ${_dir}/${_rel}.o)
         add_custom_command(OUTPUT ${_o}
-            COMMAND ${GRAFT_LINUX_CC} ${GRAFT_KERNEL_FLAGS} -I${_srcdir}
+            COMMAND ${GRAFT_LINUX_CC} ${_family_flags} ${GRAFT_KERNEL_FLAGS} -I${_srcdir}
                 -DKBUILD_MODNAME=\"${_mod}\" -DKBUILD_BASENAME=\"${_mod}\" -DKBUILD_MODFILE=\"${_mod}\"
                 -D__KBUILD_MODNAME=kmod_${_mod}
                 -MD -MF ${_o}.d -MT ${_o} -c ${_src} -o ${_o}
@@ -191,7 +213,9 @@ add_subdirectory(e100)
 add_subdirectory(bochs)
 add_subdirectory(edu)
 add_subdirectory(vgem)
+add_subdirectory(vram)
 add_subdirectory(virtio)
+add_subdirectory(qxl)
 add_subdirectory(watch)
 add_subdirectory(amdgpu)
 add_subdirectory(nouveau)
