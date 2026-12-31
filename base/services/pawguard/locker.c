@@ -52,7 +52,8 @@ PgOpenNtPath(PCWSTR Path, ACCESS_MASK Access, ULONG Share, ULONG Disposition)
 VOID
 PgFriendlyPath(PCWSTR NtPath, PWSTR Out, SIZE_T cchOut)
 {
-    WCHAR szDrive[3] = L"A:", szTarget[MAX_PATH];
+    WCHAR szDrive[3] = L"A:", szTarget[MAX_PATH], szWindows[MAX_PATH];
+    UINT i;
     SIZE_T cch;
 
     if (!wcsncmp(NtPath, L"\\??\\", 4))
@@ -60,8 +61,12 @@ PgFriendlyPath(PCWSTR NtPath, PWSTR Out, SIZE_T cchOut)
         StringCchCopyW(Out, cchOut, NtPath + 4);
         return;
     }
-    for (; szDrive[0] <= L'Z'; szDrive[0]++)
+    /* A drive can have two letters. PawOS's own files keep the one that PawOS itself uses, so ask
+       for that one first. The live system has C: and X: for the same drive. */
+    GetWindowsDirectoryW(szWindows, _countof(szWindows));
+    for (i = 0; i <= 26; i++)
     {
+        szDrive[0] = i ? L'A' + i - 1 : szWindows[0];
         if (!QueryDosDeviceW(szDrive, szTarget, _countof(szTarget)))
             continue;
         cch = wcslen(szTarget);

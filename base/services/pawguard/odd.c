@@ -72,7 +72,7 @@ PgWhyOdd(PCWSTR Win32Path)
 
     /* A PawOS name in the wrong folder */
     cch = GetWindowsDirectoryW(szWindows, _countof(szWindows));
-    if (PgIsOneOf(Name, SystemNames) &&
+    if (PgIsOneOf(Name, SystemNames) && Win32Path[0] && Win32Path[1] == L':' &&
         (_wcsnicmp(Win32Path, szWindows, cch) || Win32Path[cch] != L'\\'))
     {
         return PG_ODD_SYSTEM;
