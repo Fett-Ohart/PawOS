@@ -431,7 +431,7 @@ Walk(WINDOW *Window, HDC hdc)
     else if (!State->Power)
         wcscpy(Text, L"Off");
     else
-        _snwprintf(Text, ARRAYSIZE(Text), L"On. Others can see this PC as \"%s\" right now.", State->Name);
+        _snwprintf(Text, ARRAYSIZE(Text), L"On. Others can see this PC as \"%s\".", State->Name);
     WRITE(Ui->Font, Ui->Dim, Text, Left, y, Right, S(20), 0);
     y += S(20);
 

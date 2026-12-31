@@ -49,6 +49,8 @@ Fifth and sixth: `lxxe.sys` and `lxi915.sys`, Linux's two drivers for Intel grap
 | `qxl/`, `vram/` | Linux's driver for QEMU's qxl card, and our own test driver that keeps pictures in the card's own memory | ours |
 | `virtio/` | Name and build recipe of Linux's driver for QEMU's pretend 3D card, our rehearsal for a real one | ours |
 | `edu/` | Our test driver for QEMU's practice card (`-device edu`), and `freeze.c`, which freezes the PC on purpose | ours |
+| `bt/` | NT's side of Bluetooth: the door `\\.\PawBluetooth` (manual: `include/graft/pawbt.h`), `\Device\RfComm` for programs, and `lxbtwire.sys`, a driver for an adapter on a serial port, only for tests | ours |
+| `btusb/` | Name, model list (made by `tools/make-bt-inf.py`) and build recipe of `lxbtusb.sys`, Linux's driver for USB Bluetooth adapters | ours |
 | `watch/` | The restart timer: Linux's drivers for the countdown chip on a mainboard, started and stopped by hand | recipe and `watch.c` ours |
 | `amdgpu/`, `nouveau/`, `xe/`, `i915/` | Build recipes for AMD's driver, the open NVIDIA driver and Intel's two. Their files aren't here | ours |
 | `video/video_glue.c` | Makes a Linux graphics driver look like a normal NT one (video miniport) | ours |
