@@ -1,0 +1,25 @@
+# The PawOS look
+
+Everything that makes PawOS look like PawOS, and the scripts that draw it.
+
+| Folder | What it makes |
+|---|---|
+| `theme` | The Midnight Rune theme in `media/themes/MidnightRune`: `python3 make_theme.py midnight-rune` |
+| `boot` | The loading, shutdown and setup text screens in `ntoskrnl/inbv/resources`: `python3 make_boot.py` |
+| `shell` | The paw on the Start button and the banner beside the Start menu: `python3 make_shell.py` |
+| `logos` | The PawOS name and badge in dialogs: "Please wait", log on, shut down, About, the live CD window, Setup: `python3 make_logos.py` |
+| `wallpaper` | The wallpapers, always on the CD. `src` has the scripts that drew them (Blender's `bpy`, numpy, Pillow, scipy) |
+| `art` | The 3D paw badge that the others use |
+| `fonts` | Nunito, for the word PawOS (SIL Open Font License, see `Nunito-OFL.txt`) |
+
+The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.
+After changing a picture, touch the `.rc` file that names it, or the build keeps the old one.
+
+**A new theme** needs an entry in `LOOKS` in `make_theme.py`, a line in `media/themes/CMakeLists.txt`, and its folder in
+both `sdk/cmake/CMakeMacros.cmake` and `boot/bootdata/packages/reactos.dff.in` (numbers from 100 on are ours).
+
+**Which theme PawOS starts with** is in `boot/bootdata/bootcd/unattend.inf` and `boot/bootdata/livecd/unattend.inf`,
+the wallpaper in `boot/bootdata/hivedef.inf`: Midnight Rune (the paw in the stars). Midnight Rune Hills comes along as a second choice.
+
+The theme is based on Lautus, the grey theme that comes with ReactOS (by Pisarz, GPL 2.0). The pictures are by Rune Paw.
+The loading screen has 16 colors in all, shared by every picture on it. From December 20 to 31 the badge wears a hat.

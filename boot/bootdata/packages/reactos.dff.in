@@ -105,6 +105,9 @@ Signature = "$Windows NT$"
 82 = Globalization
 83 = Globalization\Sorting
 
+; PawOS themes
+100 = Resources\Themes\MidnightRune
+
 .InfEnd
 
 ; Contents of disk

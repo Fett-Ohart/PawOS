@@ -262,6 +262,10 @@ macro(dir_to_num dir var)
     elseif(${dir} STREQUAL reactos/Globalization/Sorting)
         set(${var} 83)
 
+    # PawOS themes. Numbers from 100 on, to stay clear of the ones ReactOS adds
+    elseif(${dir} STREQUAL reactos/Resources/Themes/MidnightRune)
+        set(${var} 100)
+
     else()
         message(FATAL_ERROR "Wrong destination: ${dir}")
     endif()

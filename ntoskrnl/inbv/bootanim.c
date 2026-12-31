@@ -94,6 +94,10 @@ static UCHAR RotBarBuffer[24 * 9];
 static UCHAR RotLineBuffer[SCREEN_WIDTH * 6];
 #endif // INBV_ROTBAR_IMPLEMENTED
 
+/* PawOS: the progress bar is a trail of paw prints. This is one lit print, 4bpp */
+static UCHAR PawBuffer[VID_PAW_SIZE / 2 * VID_PAW_SIZE];
+static BOOLEAN PawBufferValid = FALSE;
+
 
 /* FADE-IN FUNCTION **********************************************************/
 
@@ -318,25 +322,31 @@ NTAPI
 BootAnimTickProgressBar(
     _In_ ULONG SubPercentTimes100)
 {
-    ULONG FillCount;
+    ULONG FillCount, i;
 
     /* Make sure the progress bar is enabled, that we own and are installed */
     ASSERT(ShowProgressBar &&
            InbvBootDriverInstalled &&
            (InbvGetDisplayState() == INBV_DISPLAY_STATE_OWNED));
 
-    /* Compute fill count */
-    FillCount = VID_PROGRESS_BAR_WIDTH * SubPercentTimes100 / (100 * 100);
+    /* Compute how many paw prints are lit */
+    FillCount = min(VID_PAW_COUNT * SubPercentTimes100 / (100 * 100), VID_PAW_COUNT);
+    if (!PawBufferValid)
+        return;
 
     /* Acquire the lock */
     InbvAcquireLock();
 
-    /* Fill the progress bar */
-    VidSolidColorFill(ProgressBarLeft,
-                      ProgressBarTop,
-                      ProgressBarLeft + FillCount,
-                      ProgressBarTop + VID_PROGRESS_BAR_HEIGHT,
-                      BV_COLOR_WHITE);
+    /* Light up the prints, left foot and right foot in turn */
+    for (i = 0; i < FillCount; ++i)
+    {
+        VidBufferToScreenBlt(PawBuffer,
+                             ProgressBarLeft + i * VID_PAW_STEP,
+                             ProgressBarTop + ((i % 2) ? 0 : VID_PAW_STAGGER),
+                             VID_PAW_SIZE,
+                             VID_PAW_SIZE,
+                             VID_PAW_SIZE / 2);
+    }
 
     /* Release the lock */
     InbvReleaseLock();
@@ -507,7 +517,7 @@ NTAPI
 DisplayBootBitmap(
     _In_ BOOLEAN TextMode)
 {
-    PVOID BootCopy = NULL, BootProgress = NULL, BootLogo = NULL, Header = NULL, Footer = NULL;
+    PVOID BootCopy = NULL, BootProgress = NULL, BootPaw = NULL, BootLogo = NULL, Header = NULL, Footer = NULL;
 
 #ifdef INBV_ROTBAR_IMPLEMENTED
     UCHAR Buffer[RTL_NUMBER_OF(RotBarBuffer)];
@@ -663,8 +673,8 @@ DisplayBootBitmap(
             BitBltAligned(BootLogo,
                           TRUE,
                           AL_HORIZONTAL_CENTER,
-                          AL_VERTICAL_CENTER,
-                          0, 0, 0, 34);
+                          AL_VERTICAL_TOP,
+                          0, VID_LOGO_TOP, 0, 0);
 
 #ifdef INBV_ROTBAR_IMPLEMENTED
             /* Choose progress bar */
@@ -695,19 +705,26 @@ DisplayBootBitmap(
 
         /* Load and draw progress bar bitmap */
         BootProgress = InbvGetResourceAddress(IDB_PROGRESS_BAR);
-        BitBltAligned(BootProgress,
-                      TRUE,
-                      AL_HORIZONTAL_CENTER,
-                      AL_VERTICAL_CENTER,
-                      0, 118, 0, 0);
+        BootPaw = InbvGetResourceAddress(IDB_PAW);
+        if (BootPaw)
+        {
+            /* Draw the lit print where the first one goes and keep a copy of
+             * it. The palette is still black, so this can't be seen. */
+            BitBltPalette(BootPaw, TRUE, VID_PROGRESS_BAR_LEFT, VID_PROGRESS_BAR_TOP);
+            InbvScreenToBufferBlt(PawBuffer, VID_PROGRESS_BAR_LEFT, VID_PROGRESS_BAR_TOP,
+                                  VID_PAW_SIZE, VID_PAW_SIZE, VID_PAW_SIZE / 2);
+            PawBufferValid = TRUE;
+        }
+        if (BootProgress)
+            BitBltPalette(BootProgress, TRUE, VID_PROGRESS_BAR_LEFT, VID_PROGRESS_BAR_TOP);
 
         /* Load and draw copyright text bitmap */
         BootCopy = InbvGetResourceAddress(IDB_COPYRIGHT);
         BitBltAligned(BootCopy,
                       TRUE,
-                      AL_HORIZONTAL_LEFT,
+                      AL_HORIZONTAL_CENTER,
                       AL_VERTICAL_BOTTOM,
-                      22, 0, 0, 20);
+                      0, 0, 0, 16);
 
 #ifdef REACTOS_SKUS
         /* Draw the SKU text if it exits */
@@ -870,7 +887,7 @@ GetFamousQuote(VOID)
         "I have come here to chew bubble gum and kick ass,\r\n"
             "and I'm all out of bubble gum!",
         "That's the way the cookie crumbles ;-)",
-        "ReactOS is ready to be booted again ;-)",
+        "PawOS is ready to be booted again ;-)",
         "NOOOO!! DON'T HIT THE BUTTON! I wouldn't do it to you!",
         "Don't abandon your computer, he wouldn't do it to you.",
         "Oh, come on. I got a headache. Leave me alone, will ya?",
@@ -906,7 +923,7 @@ GetFamousQuote(VOID)
             "reaper! - Death in Bill and Ted's Bogus Journey",
         "Final Surrender",
         "If you see this screen...",
-        "From ReactOS with Love",
+        "From PawOS with Love",
         // "<Place your Ad here>"
     };
 
