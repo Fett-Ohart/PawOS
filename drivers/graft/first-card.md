@@ -36,7 +36,7 @@ Vega 8 shares the PC's memory and is slow: fine to prove that it works, no showc
 
 | | State |
 |---|---|
-| One processor core is enough to start with (boot menu) | works |
+| One processor core is enough to start with (boot menu) | works; 2 and 4 pass our tests in QEMU too |
 | Real memory types (`set_pages_*`), or the chip reads old data | written, page tables checked in QEMU; a real cache hasn't been seen |
 | The chip's piece of memory is reserved in PawOS and reached by its real address | not looked at |
 | The video BIOS from ACPI's VFCT table | missing |

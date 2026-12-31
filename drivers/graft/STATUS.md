@@ -130,6 +130,18 @@ Three mistakes of ours came to light on the way:
 - `kmalloc` memory had no `struct page`, so mapping it for a card crashed.
 - A stopped driver wasn't let go by NT, because it had no device object.
 
+## Several processors (December 31, 2026)
+
+PawOS's own multi-core build (branch `claude/project-thread-vk0zva`, commit bd0230cf9) in QEMU without KVM, 2 and 4 processors:
+
+- `lxedu`: 46 right, 0 wrong, two rounds on each. In the crowd test every processor took part.
+- `lxbochs`: the desktop, and 95 size changes on each, 0 bad. `setmode` now tells apart "drawn wrong" and "covered by the taskbar": PawOS sometimes
+  puts the taskbar above a window that is on top.
+- `lxamdgpu`: five starts and stops on 4 processors. No card.
+- `lxe100`: the system froze within a few 5 MB rounds. Not the graft: `tcpip.sys` took two locks in opposite order (fixed in this branch, "One lock for
+  datagrams being put together"). After that 20 rounds of 5 MB each way on 4 processors, all correct, and pings of 9000 bytes.
+- Not tried: more than 4 processors, KVM, a real PC, stopping the network driver while others use it.
+
 ## Open questions
 
 - Switching a network card off while the system runs (`DIF_PROPERTYCHANGE`) is refused. ReactOS's own `e1000` card
@@ -140,8 +152,7 @@ Three mistakes of ours came to light on the way:
 AMD's driver has been built against the new translator, all of it. What is missing, what is too weak and what the firmware's licence
 says: [amd-count.md](amd-count.md).
 
-1. **Several cores**: tests on 2 and 4. Four places that only worked with one were fixed by reading (December 31, 2026), none seen running there.
-   What else the first real chip needs: [first-card.md](first-card.md).
+1. What else the first real chip needs: [first-card.md](first-card.md).
 2. **Move the network driver** onto the newer translator, so that one is enough.
 3. **Programs opening the card**, tried with `virtio-gpu` and Mesa.
 4. **AMD's screen glue**: today `lxamdgpu` only has the plain frame, NT couldn't draw on it.
