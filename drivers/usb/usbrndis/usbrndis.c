@@ -11,6 +11,7 @@
 #include "usbrndis.h"
 
 /* Enable debug output for troubleshooting */
+#define NDEBUG
 #include <debug.h>
 
 /* Global NDIS Miniport Driver Handle */
@@ -1490,6 +1491,27 @@ RndisTxQueueReverse(
 }
 
 /*
+ * RndisTxMustWait
+ *
+ * TRUE while a transfer is running, or when nothing may be sent any more.
+ */
+static
+BOOLEAN
+RndisTxMustWait(
+    IN PRNDIS_ADAPTER Adapter)
+{
+    BOOLEAN Wait;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Adapter->TxLock.SpinLock, &OldIrql);
+    Wait = Adapter->Halting || Adapter->TxHot.TxBusy ||
+           Adapter->TxHot.TxNcmPartialNbl != NULL;
+    KeReleaseSpinLock(&Adapter->TxLock.SpinLock, OldIrql);
+
+    return Wait;
+}
+
+/*
  * RndisTxKick
  *
  * Owner-drain pattern implementation for TX processing.
@@ -1509,34 +1531,40 @@ RndisTxKick(
         return;
     }
 
-    /* We are the owner - drain the queue */
+    /*
+     * We are the owner - drain the queue, but only while the device is free.
+     * One transfer runs at a time. Popping packets while it runs would only
+     * put them back, for ever: its completion may need this very processor.
+     * The completion routine kicks again once the transfer is done.
+     */
     for (;;)
     {
-        Chain = RndisTxQueuePopAll(Adapter);
-        if (Chain == NULL)
+        if (!RndisTxMustWait(Adapter))
         {
-            /* Queue is empty - release ownership */
-            InterlockedExchange(&Adapter->TxHot.TxOwner, 0);
-
-            /*
-             * Memory barrier and recheck for race:
-             * Another thread could have pushed between our PopAll and ownership release.
-             * If queue is non-empty and we can reclaim ownership, continue draining.
-             */
-            if (QueryDepthSList(&Adapter->TxHot.TxQueue) == 0)
+            Chain = RndisTxQueuePopAll(Adapter);
+            if (Chain != NULL)
             {
-                break;  /* Queue is truly empty */
+                /* PopAll already returns FIFO order - process directly */
+                RndisTxDrainChain(Adapter, Chain);
+                continue;
             }
-
-            /* Try to reclaim ownership */
-            if (InterlockedCompareExchange(&Adapter->TxHot.TxOwner, 1, 0) != 0)
-            {
-                break;  /* Someone else got it */
-            }
-            continue;  /* We reclaimed - continue draining */
         }
 
-        /* PopAll already returns FIFO order - process directly */
-        RndisTxDrainChain(Adapter, Chain);
+        /* Nothing to do now - release ownership (full memory barrier) */
+        InterlockedExchange(&Adapter->TxHot.TxOwner, 0);
+
+        /*
+         * A packet may have been pushed, or the transfer may have finished,
+         * while we still were the owner; that kick was ignored. Look again.
+         */
+        if (RndisTxMustWait(Adapter) || RndisTxQueueIsEmpty(Adapter))
+        {
+            break;
+        }
+
+        if (InterlockedCompareExchange(&Adapter->TxHot.TxOwner, 1, 0) != 0)
+        {
+            break;  /* Someone else got it */
+        }
     }
 }

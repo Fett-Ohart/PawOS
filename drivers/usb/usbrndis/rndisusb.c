@@ -11,6 +11,7 @@
 #include "usbrndis.h"
 
 /* Enable debug output for troubleshooting */
+#define NDEBUG
 #include <debug.h>
 
 /* External helper functions from usbrndis.c */
@@ -1756,11 +1757,11 @@ RndisInterruptComplete(
                            MediaConnectStateConnected :
                            MediaConnectStateDisconnected;
 
-                DPRINT1("USBRNDIS: CDC NETWORK_CONNECTION notification: %s\n",
-                        (NewState == MediaConnectStateConnected) ? "Connected" : "Disconnected");
-
+                /* Some devices repeat this many times a second */
                 if (Adapter->MediaState != NewState)
                 {
+                    DPRINT1("USBRNDIS: CDC NETWORK_CONNECTION notification: %s\n",
+                            (NewState == MediaConnectStateConnected) ? "Connected" : "Disconnected");
                     Adapter->MediaState = NewState;
                     RndisIndicateLinkState(Adapter);
                 }

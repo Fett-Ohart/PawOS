@@ -2322,18 +2322,18 @@ XHCI_SubmitInterruptTransfer(IN PXHCI_EXTENSION XhciExtension,
     PHYSICAL_ADDRESS NormalTrbPA;
     PXHCI_RING EndpointTransferRing;
     
-    DPRINT1("XHCI_SubmitInterruptTransfer: function initiated\n");
+    DPRINT("XHCI_SubmitInterruptTransfer: function initiated\n");
     
     TransferParameters = XhciTransfer->TransferParameters;
     TransferLength = TransferParameters->TransferBufferLength;
     
     // Get the slot ID for this endpoint
     SlotId = *(PULONG)&XhciEndpoint->FirstTD;  // Stored in FirstTD field during endpoint creation
-    DPRINT1("XHCI_SubmitInterruptTransfer: Retrieved slot ID %d from endpoint\n", SlotId);
+    DPRINT("XHCI_SubmitInterruptTransfer: Retrieved slot ID %d from endpoint\n", SlotId);
     
     // Calculate the context index (DCI) for this endpoint
     ContextIndex = XhciEndpoint->ContextIndex;
-    DPRINT1("XHCI_SubmitInterruptTransfer: Using context index %d for endpoint\n", ContextIndex);
+    DPRINT("XHCI_SubmitInterruptTransfer: Using context index %d for endpoint\n", ContextIndex);
     
     // Use the endpoint's transfer ring
     EndpointTransferRing = &XhciEndpoint->TransferRing;
@@ -2342,14 +2342,14 @@ XHCI_SubmitInterruptTransfer(IN PXHCI_EXTENSION XhciExtension,
         return MP_STATUS_FAILURE;
     }
     
-    DPRINT1("XHCI_SubmitInterruptTransfer: Using endpoint transfer ring at %p\n", EndpointTransferRing);
+    DPRINT("XHCI_SubmitInterruptTransfer: Using endpoint transfer ring at %p\n", EndpointTransferRing);
     
     // Get buffer physical address if data transfer is needed
     if (TransferLength > 0 && SgList && SgList->SgElementCount > 0)
     {
         // Get physical address from scatter-gather list
         BufferPA = SgList->SgElement[0].SgPhysicalAddress;
-        DPRINT1("XHCI_SubmitInterruptTransfer: Using buffer PA from SG list: 0x%I64x (length=%d)\n", 
+        DPRINT("XHCI_SubmitInterruptTransfer: Using buffer PA from SG list: 0x%I64x (length=%d)\n", 
                 BufferPA.QuadPart, TransferLength);
     }
     else
@@ -2368,7 +2368,7 @@ XHCI_SubmitInterruptTransfer(IN PXHCI_EXTENSION XhciExtension,
                                 (1 << 5) | // IOC (Interrupt on Completion)
                                 1; // Cycle bit (will be overridden by enqueue function)
     
-    DPRINT1("XHCI_SubmitInterruptTransfer: Created Normal TRB with length %d, IOC=1\n", TransferLength);
+    DPRINT("XHCI_SubmitInterruptTransfer: Created Normal TRB with length %d, IOC=1\n", TransferLength);
     
     // Enqueue Normal TRB onto the endpoint's transfer ring
     Status = XHCI_EnqueueTRBOnTransferRing(EndpointTransferRing, &NormalTrb, &NormalTrbPA);
@@ -2390,11 +2390,11 @@ XHCI_SubmitInterruptTransfer(IN PXHCI_EXTENSION XhciExtension,
     }
     else
     {
-        DPRINT1("XHCI_SubmitInterruptTransfer: Transfer registered in tracking system\n");
+        DPRINT("XHCI_SubmitInterruptTransfer: Transfer registered in tracking system\n");
     }
     
     // Ring doorbell to notify the controller (using the endpoint's context index)
-    DPRINT1("XHCI_SubmitInterruptTransfer: About to ring doorbell for slot %d, endpoint %d\n", SlotId, ContextIndex);
+    DPRINT("XHCI_SubmitInterruptTransfer: About to ring doorbell for slot %d, endpoint %d\n", SlotId, ContextIndex);
     Status = XHCI_RingDoorbell(XhciExtension, SlotId, ContextIndex);
     if (Status != MP_STATUS_SUCCESS)
     {
@@ -2402,7 +2402,7 @@ XHCI_SubmitInterruptTransfer(IN PXHCI_EXTENSION XhciExtension,
         return MP_STATUS_FAILURE;
     }
     
-    DPRINT1("XHCI_SubmitInterruptTransfer: Interrupt transfer submitted successfully\n");
+    DPRINT("XHCI_SubmitInterruptTransfer: Interrupt transfer submitted successfully\n");
     
     // Process events after submission to catch any completions
     XHCI_ProcessEvent(XhciExtension);
