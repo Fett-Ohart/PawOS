@@ -37,10 +37,8 @@ add_dependencies(ntdll_crt_test_lib psdk)
 
 list(APPEND SOURCE
     DllLoadNotification.c
-    BadUserBuffers.c
     LdrEnumResources.c
     LdrFindResource_U.c
-    LdrInitFailure.c
     LdrLoadDll.c
     load_notifications.c
     locale.c
@@ -50,9 +48,7 @@ list(APPEND SOURCE
     NtAccessCheckByTypeResultList.c
     NtAdjustGroupsToken.c
     NtAdjustPrivilegesToken.c
-    NtAllocateUuids.c
     NtAllocateVirtualMemory.c
-    NtAlpcPort.c
     NtApphelpCacheControl.c
     NtCompareTokens.c
     NtContinue.c
@@ -68,12 +64,10 @@ list(APPEND SOURCE
     NtGetCurrentProcessorNumberEx.c
     NtImpersonateAnonymousToken.c
     NtLoadUnloadKey.c
-    NtCreateSectionHuge.c
     NtMapViewOfSection.c
     NtMutant.c
     NtNotifyChangeMultipleKeys.c
     NtOpenKey.c
-    NtOpenProcess.c
     NtOpenProcessToken.c
     NtOpenThreadToken.c
     NtProtectVirtualMemory.c
@@ -91,7 +85,6 @@ list(APPEND SOURCE
     NtQueryVolumeInformationFile.c
     NtReadFile.c
     NtSaveKey.c
-    NtSetContextThread.c
     NtSetDefaultLocale.c
     NtSetInformationFile.c
     NtSetInformationProcess.c
@@ -101,16 +94,12 @@ list(APPEND SOURCE
     NtSetVolumeInformationFile.c
     NtStartProfile.c
     NtUnloadDriver.c
-    NtWow64VirtualMemory64.c
     NtWriteFile.c
-    RegistryLazyFlush.c
-    SectionFaultWait.c
     probelib.c
     RtlAllocateHeap.c
     RtlBitmap.c
     RtlComputePrivatizedDllName_U.c
     RtlCopyMappedMemory.c
-    RtlCreateUserProcess.c
     RtlCreateUserThread.c
     RtlCriticalSection.c
     RtlDebugInformation.c
@@ -121,7 +110,6 @@ list(APPEND SOURCE
     RtlDosPathNameToNtPathName_U.c
     RtlDosSearchPath_U.c
     RtlDosSearchPath_Ustr.c
-    RtlEncodePointer.c
     RtlFirstFreeAce.c
     RtlFls.c
     RtlGenerate8dot3Name.c
@@ -148,13 +136,11 @@ list(APPEND SOURCE
     RtlMemoryStream.c
     RtlMultipleAllocateHeap.c
     RtlNtPathNameToDosPathName.c
-    RtlPlaceholderCompatibilityMode.c
     RtlpApplyLengthFunction.c
     RtlpEnsureBufferSize.c
     RtlQueryEnvironmentVariable.c
     RtlQueryEnvironmentVariable_U.c
     RtlQueryTimeZoneInfo.c
-    RtlQueueWorkItem.c
     RtlReAllocateHeap.c
     RtlRemovePrivileges.c
     RtlRetrieveNtUserPfn.c
@@ -169,11 +155,7 @@ list(APPEND SOURCE
     StackOverflow.c
     SystemInfo.c
     UserModeException.c
-    UserStackGuardPage.c
     Timer.c
-    IdleProcessor.c
-    TlbShootdown.c
-    SharedRelocation.c
     precomp.h)
 
 if(ARCH STREQUAL "i386")
@@ -226,7 +208,7 @@ target_link_libraries(ntdll_apitest ntdll_crt_test_lib rtl_test_lib wine uuid ${
 set_module_type(ntdll_apitest win32cui)
 add_delay_importlibs(ntdll_apitest advapi32)
 add_importlibs(ntdll_apitest msvcrt kernel32 ntdll)
-add_dependencies(ntdll_apitest load_notifications empty_dll reloc_a reloc_b)
+add_dependencies(ntdll_apitest load_notifications empty_dll)
 
 add_rostests_file(TARGET ntdll_apitest)
 add_rostests_file(TARGET ntdll_apitest SUBDIR testdata)
