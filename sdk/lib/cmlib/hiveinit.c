@@ -1425,8 +1425,8 @@ HvInitialize(
     Hive->Version = HSYS_MINOR;
 #if (NTDDI_VERSION < NTDDI_VISTA)
     Hive->Log = (FileType == HFILE_TYPE_LOG);
-    Hive->Alternate = (FileType == HFILE_TYPE_ALTERNATE);
 #endif
+    Hive->Alternate = (FileType == HFILE_TYPE_ALTERNATE);
     Hive->HiveFlags = HiveFlags & ~HIVE_NOLAZYFLUSH;
 
     // TODO: The CellRoutines point to different callbacks
