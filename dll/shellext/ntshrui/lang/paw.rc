@@ -40,5 +40,6 @@ BEGIN
     IDS_NO_CARD         "This PC isn't connected to a network right now."
     IDS_REMARK          ""
     IDS_NOT_HOME        "Shared, but this PC isn't on your home network right now, so nobody can get in."
+    IDS_INSIDE          "Others can already open this folder, because it is inside %s, which you share."
     IDS_FULL            "You already share 32 folders, and that's the most PawOS can do. Stop sharing one of them first."
 END

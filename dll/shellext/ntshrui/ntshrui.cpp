@@ -72,6 +72,28 @@ FindShare(PCWSTR path, SHARE *found)
     return FALSE;
 }
 
+// Whoever gets into a shared folder also sees everything inside it
+static BOOL
+FindShareAround(PCWSTR path, SHARE *found)
+{
+    CHeapPtr<SHARE> all;
+    if (!all.Allocate(PAWSHARE_MAX))
+        return FALSE;
+    DWORD count = SharesRead(all, PAWSHARE_MAX);
+    for (DWORD i = 0; i < count; i++)
+    {
+        int length = lstrlenW(all[i].path);
+        while (length && all[i].path[length - 1] == L'\\')
+            length--;
+        if (length && !StrCmpNIW(all[i].path, path, length) && path[length] == L'\\' && path[length + 1])
+        {
+            *found = all[i];
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 // The drive or folder that PawOS is in, everything inside its folder, and other PCs' folders
 static BOOL
 IsForbidden(PCWSTR path)
@@ -213,6 +235,7 @@ void
 CPage::Status()
 {
     CStringW line;
+    SHARE around;
 
     if (m_Locked)
     {
@@ -220,7 +243,10 @@ CPage::Status()
     }
     else if (!m_Shared)
     {
-        line = Text(m_NetworkCount ? IDS_NOT_SHARED : IDS_NO_CARD);
+        if (FindShareAround(m_Path, &around))
+            line.Format(Text(IDS_INSIDE), around.path);
+        else
+            line = Text(m_NetworkCount ? IDS_NOT_SHARED : IDS_NO_CARD);
     }
     else
     {
