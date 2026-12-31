@@ -3,6 +3,7 @@
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/radix-tree.h>
+#include <linux/maple_tree.h>
 #include <linux/random.h>
 #include <linux/moduleparam.h>
 #include <linux/cpuhotplug.h>
@@ -113,6 +114,15 @@ void get_random_bytes(void *b, size_t n)
 }
 int execute_with_initialized_rng(struct notifier_block *nb) { return nb->notifier_call(nb, 0, NULL); }
 
+/* Linux's own uses a table that its build makes. Few ask, and only for short pieces. */
+u32 crc32_le(u32 crc, const void *data, size_t n)
+{
+	const u8 *p = data;
+	int i;
+	while (n--) for (crc ^= *p++, i = 0; i < 8; i++) crc = crc >> 1 ^ (crc & 1 ? 0xedb88320 : 0);
+	return crc;
+}
+
 /* ---- Things that don't exist here, and saying so is the right answer ---- */
 
 const struct kernel_param_ops param_ops_bool, param_ops_int, param_ops_uint, param_ops_ulong, param_ops_charp, param_ops_string;
@@ -159,6 +169,7 @@ BORDER int kpi_start(void)
 	printk("graft: base %px\n", kpi_start);
 	graft_cpu_init();
 	radix_tree_init();
+	maple_tree_init();
 	graft_sched_init();
 	for (c = __initcalls_start; c < __initcalls_end; c++) {
 		int r = (*c)();

@@ -3,9 +3,11 @@
 
   new-linux.py settings LINUX         ask Linux's own setup program for our settings (kernel/settings.txt)
   new-linux.py try LINUX [WORD...]    compile everything against it, outside the source tree, and list what's wrong
-                                      WORD: only files with that in their name. --with-amd: AMD's driver too
+                                      WORD: only files with that in their name
+                                      --with-amd: AMD's driver too. --with-nvidia: Nouveau, for GeForce cards
   new-linux.py words LINUX            what is still missing, who asks for it, and which Linux file has it
-  new-linux.py join LINUX OUT.obj     after try --with-amd: AMD's whole driver as one file for -DGRAFT_AMD=
+  new-linux.py join LINUX OUT.obj     after try --with-amd or --with-nvidia: that whole driver as one file, for
+                                      -DGRAFT_AMD= or -DGRAFT_NVIDIA=. One card maker at a time
   new-linux.py take LINUX             copy exactly the files we need to linux/, unchanged, with their checksums
 
 LINUX is an unpacked linux-X.Y.tar.xz from kernel.org. Check its sha256 first. Work goes to $GRAFT_WORK (/tmp/graft-work).
@@ -16,7 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 GRAFT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KERNEL = GRAFT + '/kernel'
 WORK = os.environ.get('GRAFT_WORK', '/tmp/graft-work')
-AMD = 'drivers/gpu/drm/amd/'
+# drivers too big to keep here: where Linux has them, and what they need besides kernel/files.txt
+BIG = {'amd': ('drivers/gpu/drm/amd/', '/files-amd.txt'), 'nvidia': ('drivers/gpu/drm/nouveau/', '/files-nvidia.txt')}
 CPUS = os.cpu_count() or 1
 
 
@@ -64,16 +67,17 @@ def driver_files():
     return r
 
 
-def amd_plan(linux):
-    """AMD's files and the shared ones they bring, each with the extra flags that Linux's own build gives it"""
+def big_plan(linux, maker):
+    """One card maker's files and the shared ones they bring, each with the extra flags that Linux's own build gives it"""
     out = subprocess.run(['make', '-C', linux, '-n', 'V=1', 'drivers/gpu/drm/'], capture_output=True, text=True).stdout
     core = set(lines(KERNEL + '/files.txt'))
     plan = {}
     for m in re.finditer(r'^.*\bgcc (-Wp.*?) -c -o (\S+\.o) (\S+\.c)\b', out, re.M):
         src = os.path.normpath(m[3])
         if src in core or not src.startswith('drivers/gpu/drm/') or '/tiny/' in src or '/drm/virtio/' in src: continue
+        if any(src.startswith(d) for k, (d, _) in BIG.items() if k != maker): continue
         flags = []
-        for x in m[1].split():
+        for x in m[1].replace('-I ', '-I').split():
             if x.startswith('-I') and 'drivers/' in x: flags.append('-I' + os.path.normpath(os.path.join(linux, x[2:])))
             elif x.startswith('-D') and 'KBUILD' not in x and x != '-D__KERNEL__' and 'CONFIG' not in x: flags.append(x)
             elif x in ('-mhard-float', '-msse', '-msse2', '-mfpmath=sse', '-mpreferred-stack-boundary=4', '-mstack-alignment=16'): flags.append(x)
@@ -97,17 +101,17 @@ def base_flags(linux):
 def objname(src): return WORK + '/o/' + src[:-2].replace('/', '_') + '.o'
 
 
-def everything(linux, amd):
+def everything(linux, maker):
     plan = {f: [] for f in lines(KERNEL + '/files.txt')}
     for fs in driver_files().values(): plan.update({f: [] for f in fs})
-    if amd: plan.update(amd_plan(linux)); plan.update({f: [] for f in lines(KERNEL + '/files-amd.txt')})
+    if maker: plan.update(big_plan(linux, maker)); plan.update({f: [] for f in lines(KERNEL + BIG[maker][1])})
     plan.update({f'OWN/{n}.c': [] for n in own()})
     return plan
 
 
-def compile_all(linux, words, amd):
+def compile_all(linux, words, maker):
     os.makedirs(WORK + '/o', exist_ok=True)
-    plan = everything(linux, amd)
+    plan = everything(linux, maker)
     json.dump(plan, open(WORK + '/plan.json', 'w'))
     base = base_flags(linux)
 
@@ -116,8 +120,8 @@ def compile_all(linux, words, amd):
         if not os.path.exists(path): return src, ['this file is gone in this Linux version']
         m = os.path.basename(src)[:-2].replace('-', '_')
         o = objname(src)
-        # AMD's code warns by the thousand under our flags, none of it new to Linux
-        r = subprocess.run(['/usr/bin/gcc'] + base + (['-Wno-all'] if AMD in src else []) + plan[src] +
+        # these drivers warn by the thousand under our flags, none of it new to Linux
+        r = subprocess.run(['/usr/bin/gcc'] + base + (['-Wno-all'] if any(d in src for d, _ in BIG.values()) else []) + plan[src] +
                            ['-I' + os.path.dirname(path), '-I' + linux, f'-DKBUILD_MODNAME="{m}"', f'-DKBUILD_BASENAME="{m}"',
                             f'-DKBUILD_MODFILE="{m}"', f'-D__KBUILD_MODNAME=kmod_{m}', '-MD', '-c', path, '-o', o],
                            capture_output=True, text=True)
@@ -160,11 +164,11 @@ def missing(linux):
 
 
 def join(linux, out):
-    """AMD's driver as one Windows object file, from what "try --with-amd" compiled"""
+    """A big driver as one Windows object file, from what "try --with-..." compiled"""
     plan = json.load(open(WORK + '/plan.json'))
     tiny = {f for fs in driver_files().values() for f in fs}
     objs = [objname(s) for s in plan if s not in tiny]
-    whole = WORK + '/amd.o'
+    whole = WORK + '/big.o'
     if subprocess.run(['/usr/bin/ld', '-r', '-T', KERNEL + '/linux.lds', '-o', whole] + objs).returncode: sys.exit('could not join them')
     subprocess.run([sys.executable, GRAFT + '/tools/elf2coff.py', '--border', 'host_', '--entry', 'kpi_', whole, out], check=True)
     print(f'{len(objs)} files joined: {os.path.getsize(out) >> 20} MB')
@@ -174,12 +178,12 @@ def take(linux):
     dest = GRAFT + '/linux'
     need = {'COPYING', 'include/linux/compiler-version.h'}
     plan = json.load(open(WORK + '/plan.json'))
-    ours = set(everything(linux, False))
-    amd_only = lambda s: s not in ours
-    keep_amd = '--with-amd' in sys.argv
+    ours = set(everything(linux, None))
+    big_only = lambda s: s not in ours
+    keep_big = maker_asked()
     gen = set()
     for src in plan:
-        if amd_only(src) and not keep_amd: continue
+        if big_only(src) and not keep_big: continue
         for f in re.split(r'[\s\\]+', read(objname(src)[:-2] + '.d')):
             f = os.path.normpath(f)
             if not f.startswith(linux + '/'): continue
@@ -217,6 +221,10 @@ def take(linux):
     print(f'took {len(sums)} files of Linux {version(linux)}, and {len(gen)} that its build makes')
 
 
+def maker_asked():
+    return next((k for k in BIG if '--with-' + k in sys.argv), None)
+
+
 def read_any(p): return open(p, encoding='utf-8', errors='replace').read()
 
 
@@ -226,6 +234,6 @@ if __name__ == '__main__':
     linux = os.path.abspath(a[1])
     if a[0] == 'settings': settings(linux)
     elif a[0] == 'join': join(linux, os.path.abspath(a[2]))
-    elif a[0] == 'try': sys.exit(compile_all(linux, a[2:], '--with-amd' in sys.argv) and 1)
+    elif a[0] == 'try': sys.exit(compile_all(linux, a[2:], maker_asked()) and 1)
     elif a[0] == 'words': missing(linux)
     else: take(linux)

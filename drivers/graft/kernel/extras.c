@@ -118,6 +118,10 @@ struct device *hwmon_device_register_with_groups(struct device *p, const char *n
 	if (device_register(d)) { put_device(d); return ERR_PTR(-ENOMEM); }
 	return d;
 }
+struct device *hwmon_device_register_with_info(struct device *p, const char *name, void *data, const struct hwmon_chip_info *i, const struct attribute_group **g)
+{
+	return hwmon_device_register_with_groups(p, name, data, g);
+}
 void hwmon_device_unregister(struct device *d) { device_unregister(d); }
 
 static void backlight_release(struct device *d) { kfree(to_backlight_device(d)); }

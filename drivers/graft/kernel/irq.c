@@ -169,6 +169,8 @@ const struct cpumask *pci_irq_get_affinity(struct pci_dev *d, int n) { return NU
 int __irq_apply_affinity_hint(unsigned int irq, const struct cpumask *m, bool set) { return 0; } /* NT chooses the processor */
 void pci_free_irq_vectors(struct pci_dev *d) { }
 int pci_irq_vector(struct pci_dev *d, unsigned int n) { return n ? -EINVAL : d->irq; }
+int pci_enable_msi(struct pci_dev *d) { return d->msi_enabled ? 0 : -ENODEV; }
+void pci_disable_msi(struct pci_dev *d) { } /* it stays as NT set it up */
 void pci_restore_msi_state(struct pci_dev *d) { }
 
 /* ---- Interrupts inside a card: AMD's chips send numbered messages, and some numbers belong to others ---- */

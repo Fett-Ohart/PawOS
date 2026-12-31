@@ -103,6 +103,17 @@ void _raw_read_lock(rwlock_t *l) { level_enter(); arch_read_lock(&l->raw_lock); 
 void _raw_read_unlock(rwlock_t *l) { arch_read_unlock(&l->raw_lock); level_leave(); }
 void _raw_write_lock(rwlock_t *l) { level_enter(); arch_write_lock(&l->raw_lock); }
 void _raw_write_unlock(rwlock_t *l) { arch_write_unlock(&l->raw_lock); level_leave(); }
+unsigned long _raw_read_lock_irqsave(rwlock_t *l)
+{
+	unsigned long f;
+	level_enter();
+	f = arch_local_irq_save();
+	arch_read_lock(&l->raw_lock);
+	return f;
+}
+void _raw_read_unlock_irqrestore(rwlock_t *l, unsigned long f) { arch_read_unlock(&l->raw_lock); arch_local_irq_restore(f); level_leave(); }
+void _raw_write_lock_irq(rwlock_t *l) { level_enter(); arch_local_irq_disable(); arch_write_lock(&l->raw_lock); }
+void _raw_write_unlock_irq(rwlock_t *l) { arch_write_unlock(&l->raw_lock); arch_local_irq_enable(); level_leave(); }
 
 /* ---- Threads: each NT thread that comes by gets a Linux task ---- */
 
@@ -266,6 +277,16 @@ signed long schedule_timeout(signed long timeout)
 	task_sleep(host_time_ns() + (u64)timeout * NSEC_PER_MSEC);
 	timeout = end - jiffies;
 	return timeout < 0 ? 0 : timeout;
+}
+/* The same with a finer clock. NT wakes us on a tick, so a short nap can last 10 to 16 ms. */
+int schedule_hrtimeout(ktime_t *end, const enum hrtimer_mode mode)
+{
+	u64 until;
+	if (!end) { schedule(); return -EINTR; }
+	if (!*end) { __set_current_state(TASK_RUNNING); return 0; }
+	until = *end + (mode & HRTIMER_MODE_REL ? host_time_ns() : 0);
+	task_sleep(until);
+	return host_time_ns() >= until ? 0 : -EINTR;
 }
 long io_schedule_timeout(long t) { return schedule_timeout(t); }
 int io_schedule_prepare(void) { return 0; }
@@ -715,6 +736,15 @@ bool cancel_work_sync(struct work_struct *w)
 	was = work_take_back(w);
 	flush_work(w);
 	atomic_long_sub(OFF_ONE, &w->data);
+	return was;
+}
+
+bool disable_work_sync(struct work_struct *w)
+{
+	bool was;
+	atomic_long_add(OFF_ONE, &w->data);
+	was = work_take_back(w);
+	flush_work(w);
 	return was;
 }
 

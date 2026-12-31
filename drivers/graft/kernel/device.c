@@ -101,7 +101,7 @@ static void dev_say(const struct device *d, const char *kind, struct va_format *
 }
 #define SAY(fn, kind) void fn(const struct device *d, const char *fmt, ...) \
 	{ struct va_format v; va_list a; va_start(a, fmt); v.fmt = fmt; v.va = &a; dev_say(d, kind, &v); va_end(a); }
-SAY(_dev_emerg, KERN_EMERG) SAY(_dev_err, KERN_ERR) SAY(_dev_warn, KERN_WARNING) SAY(_dev_info, KERN_INFO) SAY(_dev_notice, KERN_NOTICE)
+SAY(_dev_emerg, KERN_EMERG) SAY(_dev_crit, KERN_CRIT) SAY(_dev_err, KERN_ERR) SAY(_dev_warn, KERN_WARNING) SAY(_dev_info, KERN_INFO) SAY(_dev_notice, KERN_NOTICE)
 void _dev_printk(const char *level, const struct device *d, const char *fmt, ...)
 	{ struct va_format v; va_list a; va_start(a, fmt); v.fmt = fmt; v.va = &a; dev_say(d, level, &v); va_end(a); }
 int dev_err_probe(const struct device *d, int err, const char *fmt, ...)

@@ -23,6 +23,7 @@ option(GRAFT_DEBUGCON "Copy the grafted drivers' messages to QEMU's debug port" 
 option(GRAFT_SELFTEST "Start and stop each grafted card 20 times and run Linux's own card test at boot" OFF)
 option(GRAFT_BOCHS "Let Linux's driver run the Bochs/QEMU graphics card instead of ReactOS's bochsmp" OFF)
 set(GRAFT_AMD "" CACHE FILEPATH "AMD's driver, built by tools/new-linux.py join. Empty: leave it out")
+set(GRAFT_NVIDIA "" CACHE FILEPATH "Nouveau, for NVIDIA cards, built by tools/new-linux.py join. Empty: leave it out")
 set(GRAFT_LINUX ${CMAKE_CURRENT_SOURCE_DIR}/linux) # which version: see linux/VERSION, and tools/new-linux.py
 set(GRAFT_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -193,3 +194,4 @@ add_subdirectory(vgem)
 add_subdirectory(virtio)
 add_subdirectory(watch)
 add_subdirectory(amdgpu)
+add_subdirectory(nouveau)

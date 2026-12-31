@@ -236,6 +236,37 @@ void *kmem_cache_alloc_lru_noprof(struct kmem_cache *s, struct list_lru *l, gfp_
 void kmem_cache_free(struct kmem_cache *s, void *p) { kfree(p); }
 unsigned int kmem_cache_size(struct kmem_cache *s) { return s->size; }
 void kmem_cache_destroy(struct kmem_cache *s) { if (s) put(s); }
+void kmem_cache_free_bulk(struct kmem_cache *s, size_t n, void **p) { while (n--) kfree(p[n]); }
+
+/* A sheaf: pieces fetched beforehand, for code that can't bear a "no memory" halfway through */
+struct slab_sheaf { unsigned int size, room; void *objects[]; };
+int kmem_cache_refill_sheaf(struct kmem_cache *s, gfp_t f, struct slab_sheaf **sheaf, unsigned int size)
+{
+	struct slab_sheaf *h = *sheaf;
+	if (!h || h->room < size) {
+		h = kmalloc(struct_size(h, objects, size), f);
+		if (!h) return -ENOMEM;
+		h->room = size;
+		h->size = 0;
+		if (*sheaf) { memcpy(h->objects, (*sheaf)->objects, (*sheaf)->size * sizeof(void *)); h->size = (*sheaf)->size; kfree(*sheaf); }
+		*sheaf = h;
+	}
+	while (h->size < size) {
+		void *p = kmem_cache_alloc_noprof(s, f);
+		if (!p) return -ENOMEM;
+		h->objects[h->size++] = p;
+	}
+	return 0;
+}
+void kmem_cache_return_sheaf(struct kmem_cache *s, gfp_t f, struct slab_sheaf *h) { kmem_cache_free_bulk(s, h->size, h->objects); kfree(h); }
+struct slab_sheaf *kmem_cache_prefill_sheaf(struct kmem_cache *s, gfp_t f, unsigned int size)
+{
+	struct slab_sheaf *h = NULL;
+	if (kmem_cache_refill_sheaf(s, f, &h, size)) { if (h) kmem_cache_return_sheaf(s, f, h); return NULL; }
+	return h;
+}
+void *kmem_cache_alloc_from_sheaf_noprof(struct kmem_cache *s, gfp_t f, struct slab_sheaf *h) { return h->size ? h->objects[--h->size] : NULL; }
+unsigned int kmem_cache_sheaf_size(struct slab_sheaf *h) { return h->size; }
 
 kmem_buckets *kmem_buckets_create(const char *name, slab_flags_t f, unsigned int o, unsigned int u, void (*ctor)(void *)) { return NULL; } /* all share one pool */
 
@@ -624,6 +655,12 @@ void dma_free_attrs(struct device *d, size_t n, void *va, dma_addr_t a, unsigned
 {
 	if (va) __free_pages(pfn_to_page(a >> PAGE_SHIFT), get_order(n));
 }
+struct page *dma_alloc_pages(struct device *d, size_t n, dma_addr_t *a, enum dma_data_direction dir, gfp_t gfp)
+{
+	void *va = dma_alloc_attrs(d, n, a, gfp, 0);
+	return va ? pfn_to_page(*a >> PAGE_SHIFT) : NULL;
+}
+void dma_free_pages(struct device *d, size_t n, struct page *p, dma_addr_t a, enum dma_data_direction dir) { __free_pages(p, get_order(n)); }
 dma_addr_t dma_map_page_attrs(struct device *d, struct page *p, size_t off, size_t n, enum dma_data_direction dir, unsigned long attrs)
 {
 	return page_to_phys(p) + off;

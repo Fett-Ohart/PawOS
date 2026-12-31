@@ -420,3 +420,17 @@ void pci_unmap_rom(struct pci_dev *d, void __iomem *p)
 	pci_read_config_dword(d, d->rom_base_reg, &v);
 	pci_write_config_dword(d, d->rom_base_reg, v & ~PCI_ROM_ADDRESS_ENABLE);
 }
+int pci_enable_rom(struct pci_dev *d)
+{
+	u32 v;
+	pci_read_config_dword(d, d->rom_base_reg, &v);
+	if (!(v & PCI_ROM_ADDRESS_MASK)) return -1; /* nobody gave it an address */
+	pci_write_config_dword(d, d->rom_base_reg, v | PCI_ROM_ADDRESS_ENABLE);
+	return 0;
+}
+void pci_disable_rom(struct pci_dev *d)
+{
+	u32 v;
+	pci_read_config_dword(d, d->rom_base_reg, &v);
+	pci_write_config_dword(d, d->rom_base_reg, v & ~PCI_ROM_ADDRESS_ENABLE);
+}
