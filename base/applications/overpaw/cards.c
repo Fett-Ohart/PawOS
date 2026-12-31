@@ -1,0 +1,287 @@
+/*
+ * PROJECT:     Overpaw, the graphics card control center of PawOS
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     The cards in this PC, and what they said lately
+ * COPYRIGHT:   Copyright 2026 Rune Paw
+ */
+#include "overpaw.h"
+#include "pawcard.h"
+
+const METRIC Metrics[M_COUNT] = {
+    {"GPU temperature", "\xC2\xB0""C", "%.0f", PINK}, {"Memory temperature", "\xC2\xB0""C", "%.0f", VIOLET},
+    {"GPU load", "%", "%.0f", TEAL},                  {"Power draw", "W", "%.0f", AMBER},
+    {"GPU clock", "MHz", "%.0f", TEAL},               {"Memory clock", "MHz", "%.0f", VIOLET},
+    {"Fan speed", "RPM", "%.0f", TEAL},               {"Graphics memory", "GB", "%.1f", VIOLET},
+    {"GPU voltage", "mV", "%.0f", AMBER},             {"Processor load", "%", "%.0f", TEAL},
+    {"PC memory", "GB", "%.1f", VIOLET}};
+
+CARD Cards[MAX_CARDS];
+int CardCount, CardNow = -1;
+float History[M_COUNT][HISTORY];
+TEST Test;
+
+double seconds(void)
+{
+    static LARGE_INTEGER per;
+    LARGE_INTEGER t;
+    if (!per.QuadPart)
+        QueryPerformanceFrequency(&per);
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart / per.QuadPart;
+}
+
+/* ---- the real card, through the driver (pawcard.h) ---- */
+
+static int real_read(void *ctx, const char *name, char *buf, int size)
+{
+    DWORD n;
+    return DeviceIoControl(((CARD *)ctx)->device, IOCTL_PAWCARD_READ, (void *)name, lstrlenA(name) + 1, buf, size, &n, NULL) ? (int)n : -1;
+}
+
+/*
+ * This version only looks at a real card. Changing one waits for the helper
+ * service: a crash of this window must not leave a fan standing still.
+ */
+static int real_write(void *ctx, const char *name, const char *text)
+{
+    return 0;
+}
+
+/* ---- where the engine remembers things: Overpaw's ini file ---- */
+
+static int marked(void *ctx) { return ini_int(((CARD *)ctx)->section, L"OwnSettingsAreOn", 0); }
+static int mark(void *ctx, int on) { return ini_put(((CARD *)ctx)->section, L"OwnSettingsAreOn", on) && ini_flush(); }
+
+static int load(void *ctx, SAVED *s)
+{
+    const WCHAR *sec = ((CARD *)ctx)->section;
+    ZeroMemory(s, sizeof(*s));
+    s->there = ini_int(sec, L"Saved", 0);
+    s->at_start = ini_int(sec, L"AtStart", 0);
+    s->held_back = ini_int(sec, L"HeldBack", 0);
+    settings_from_ini(sec, &s->s);
+    return 1;
+}
+
+static int save(void *ctx, const SAVED *s)
+{
+    const WCHAR *sec = ((CARD *)ctx)->section;
+    settings_to_ini(sec, &s->s);
+    return ini_put(sec, L"Saved", s->there) && ini_put(sec, L"HeldBack", s->held_back) && ini_put(sec, L"AtStart", s->at_start) && ini_flush();
+}
+
+static void add(CARD *c)
+{
+    c->vendor = card_vendor(&c->files);
+    c->store.marked = marked;
+    c->store.mark = mark;
+    c->store.load = load;
+    c->store.save = save;
+    c->store.ctx = c;
+    engine_start(&c->engine, &c->files, &c->store, seconds);
+    CardCount++;
+}
+
+void cards_start(BOOL pretend)
+{
+    static const char *const names[] = {"Pretend Radeon RX 6800", "Pretend GeForce (GTX kind)", "Pretend GeForce (RTX kind)"};
+    int i;
+
+    for (i = 0; i < MAX_CARDS && !pretend; i++)
+    {
+        CARD *c = &Cards[CardCount];
+        WCHAR path[32];
+        char who[96];
+        wsprintfW(path, PAWCARD_DEVICE, i);
+        ZeroMemory(c, sizeof(*c));
+        c->device = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (c->device == INVALID_HANDLE_VALUE)
+            continue;
+        c->files.read = real_read;
+        c->files.write = real_write;
+        c->files.ctx = c;
+        card_text(&c->files, "name", c->name, sizeof(c->name));
+        c->name[strcspn(c->name, "\r\n")] = 0;
+        if (!c->name[0])
+            lstrcpyA(c->name, "Graphics card");
+        card_text(&c->files, "unique_id", who, 17);
+        who[strcspn(who, "\r\n]")] = 0;
+        wsprintfW(c->section, L"Card%d %S", i, who);
+        add(c);
+    }
+    for (i = 0; i < 3 && pretend; i++)
+    {
+        CARD *c = &Cards[CardCount];
+        ZeroMemory(c, sizeof(*c));
+        c->pretend = TRUE;
+        c->device = INVALID_HANDLE_VALUE;
+        lstrcpyA(c->name, names[i]);
+        wsprintfW(c->section, L"Pretend%d", i);
+        pretend_start(&c->p, i, &c->files, seconds);
+        add(c);
+    }
+    for (i = 0; i < M_COUNT * HISTORY; i++)
+        (&History[0][0])[i] = (float)NONE;
+    cards_show(CardCount ? 0 : -1);
+}
+
+void cards_show(int i)
+{
+    int m, k;
+    if (Test.on)
+        test_stop("Stopped, because another card was picked.", FALSE);
+    CardNow = i;
+    for (m = 0; m < M_CPU; m++)
+        for (k = 0; k < HISTORY; k++)
+            History[m][k] = (float)NONE;
+    sets_load();
+    if (i >= 0)
+        card_read(&Cards[i].files, &Cards[i].r);
+}
+
+double metric_now(int m)
+{
+    return History[m][HISTORY - 1];
+}
+
+double metric_top(int m)
+{
+    CARD *c = THE_CARD;
+    double top = 100;
+    int i;
+    MEMORYSTATUSEX ms = {sizeof(ms)};
+
+    switch (m)
+    {
+        case M_POWER: top = c && HAVE(c->r.power_cap) ? c->r.power_cap * 1.05 : 150; break;
+        case M_CORE: top = c && c->engine.limits.core.ok ? c->engine.limits.core.hi : 2500; break;
+        case M_MEM: top = c && HAVE(c->r.memtop) ? c->r.memtop * 1.1 : 1000; break;
+        case M_FAN: top = 3300; break;
+        case M_VRAM: top = c && c->r.vram_total > 0 ? c->r.vram_total : 8; break;
+        case M_VOLT: top = 1300; break;
+        case M_RAM: GlobalMemoryStatusEx(&ms); top = ms.ullTotalPhys / 1073741824.0; break;
+    }
+    for (i = 0; i < HISTORY; i++)
+        if (History[m][i] > top)
+            top = History[m][i];
+    return top;
+}
+
+BOOL card_tunable(const CARD *c, const char **why)
+{
+    const LIMITS *l;
+    if (!c)
+        *why = "There is no card here that Overpaw can talk to yet.";
+    else if (!c->pretend)
+        *why = "This version only looks at a real card. Changing one comes together with the helper that puts everything back if Overpaw itself crashes.";
+    else
+    {
+        l = &c->engine.limits;
+        if (l->core.ok || l->mem.ok || l->power.ok || l->fan || l->level || l->volt || c->engine.trouble)
+            return TRUE;
+        *why = c->vendor == VENDOR_NVIDIA ? "The open NVIDIA driver doesn't let programs change this card's speeds, voltage or power limit. If it learns to, the controls show up here by themselves."
+                                          : "The driver doesn't let programs change this card.";
+    }
+    return FALSE;
+}
+
+void test_start(int length, const SETTINGS *trying)
+{
+    CARD *c = THE_CARD;
+    const char *why;
+    if (!card_tunable(c, &why) || Test.on)
+        return;
+    ZeroMemory(&Test, sizeof(Test));
+    if (trying)
+    {
+        /* The engine takes everything back by itself if this window hangs. */
+        if (!engine_try(&c->engine, trying, length + 30))
+        {
+            say("%s", c->engine.error);
+            return;
+        }
+        Test.trying = TRUE;
+    }
+    Test.on = TRUE;
+    Test.length = length;
+    Test.end = seconds() + length;
+    c->p.load = 0.98;
+}
+
+void test_stop(const char *result, BOOL good)
+{
+    CARD *c = THE_CARD;
+    Test.on = FALSE;
+    Test.good = good;
+    lstrcpynA(Test.result, result, sizeof(Test.result));
+    if (!c)
+        return;
+    c->p.load = 0.06;
+    if (Test.trying && !good)
+        engine_undo(&c->engine);
+}
+
+void cards_tick(void)
+{
+    CARD *c = THE_CARD;
+    MEMORYSTATUSEX ms = {sizeof(ms)};
+    double v[M_COUNT];
+    int i;
+
+    for (i = 0; i < CardCount; i++)
+        engine_tick(&Cards[i].engine);
+    for (i = 0; i < M_COUNT; i++)
+        v[i] = NONE;
+    if (c)
+    {
+        READING *r = &c->r;
+        card_read(&c->files, r);
+        v[M_TEMP] = HAVE(r->hotspot) ? r->hotspot : r->edge;
+        v[M_MEMTEMP] = r->memtemp;
+        v[M_BUSY] = r->busy;
+        v[M_POWER] = r->power;
+        v[M_CORE] = r->core;
+        v[M_MEM] = r->mem;
+        v[M_FAN] = r->fan_rpm;
+        v[M_VRAM] = r->vram_used;
+        v[M_VOLT] = r->volts;
+    }
+    v[M_CPU] = cpu_busy();
+    if (GlobalMemoryStatusEx(&ms))
+        v[M_RAM] = (ms.ullTotalPhys - ms.ullAvailPhys) / 1073741824.0;
+    for (i = 0; i < M_COUNT; i++)
+    {
+        MoveMemory(&History[i][0], &History[i][1], (HISTORY - 1) * sizeof(float));
+        History[i][HISTORY - 1] = (float)v[i];
+    }
+
+    if (Test.on && c)
+    {
+        double limit = HAVE(c->r.hotspot_limit) ? c->r.hotspot_limit : 100;
+        if (v[M_TEMP] > Test.hottest)
+            Test.hottest = (float)v[M_TEMP];
+        if (Test.trying && !c->engine.pending)
+            test_stop(c->engine.note[0] ? c->engine.note : "The settings went back during the test.", FALSE);
+        else if (!HAVE(v[M_TEMP]))
+            test_stop("Stopped: the temperature can't be read.", FALSE);
+        else if (v[M_TEMP] >= limit - 3)
+            test_stop("Stopped: the card got too hot.", FALSE);
+        else if (seconds() > Test.end - Test.length + 5 && pretend_miscalculates(&c->p))
+            test_stop("Failed: the card gave wrong answers with these settings.", FALSE);
+        else if (seconds() >= Test.end)
+            test_stop("Passed. Every answer was right.", TRUE);
+    }
+}
+
+void cards_finish(void)
+{
+    int i;
+    if (Test.on)
+        test_stop("", FALSE);
+    for (i = 0; i < CardCount; i++)
+    {
+        engine_finish(&Cards[i].engine);
+        if (Cards[i].device != INVALID_HANDLE_VALUE)
+            CloseHandle(Cards[i].device);
+    }
+}
