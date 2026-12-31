@@ -149,3 +149,10 @@ Broadcom's `brcmfmac` has a whole Wi-Fi of its own on the card. If its firmware 
 
 Linux's setup program leaves out every setting nobody asked for, even those that are normally on. `lxath9k` compiled, linked and loaded without the part
 that knows PCI cards (`CONFIG_ATH9K_PCI`). Compare a driver's `Kconfig` for `default y` with `config.h`.
+
+## Later the same day, after the last rebuild
+
+In QEMU with PawOS 6e52b7ee95f: WPA3 (4 cores), WPA2 (2 cores) and `lxe1000e` (2 cores) each got an address and three of three pings.
+`lxbrcmfmac` as 14e4:43ec and `lxbrcmsmac` as 14e4:4727 on the practice card, `lxbrcmfmacu` as a pretend stick 0a5c:bd27: right driver, no sense from the "chip", left cleanly.
+
+PawOS also has its own old driver for the Intel 82574L (`nete1000e.inf`, an exact match), so it wins over `lxe1000e` there, and in the same QEMU it got no address.
