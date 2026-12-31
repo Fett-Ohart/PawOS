@@ -11,18 +11,73 @@ a locker where it can't do anything. ("Paw Guard" is a working name.)
 | The door: holds the start until there is an answer | `drivers/filters/pawguard` | Programs start as always |
 | The checker: reads the file, compares, locks up | `base/services/pawguard` | The door lets everything through |
 | The guard dog: watches what programs do, and asks | `base/services/pawguard/dog.c` | Checking goes on |
+| The two scanner engines, each its own program | `base/services/pawguard/engines` | Only the wanted list is checked |
 | The window and the corner card | `dll/cpl/pawguard` | Checking goes on, only silently |
 | What they say to each other | `sdk/include/reactos/drivers/pawguard` | |
 
 | Data | Place |
 | --- | --- |
 | Wanted list, one program a line: SHA-256, level (0 test, 1 low, 2 medium, 3 severe), name | `%SystemRoot%\PawGuard\wanted.txt` |
+| Engines | `%SystemRoot%\PawGuard\Engines\ClamAV\pawclam.exe`, `...\YARA-X\pawyara.exe` |
+| Their signatures and rules | the folder `Rules` beside each engine. ClamAV also needs its `certs` folder there |
 | Locker | `%SystemRoot%\PawGuard\Locker` |
 | On or off, and files you took back | `HKLM\SYSTEM\CurrentControlSet\Services\PawGuard\Parameters` |
 | What the window shows under "Lately", for each user | `HKCU\Software\PawOS\Paw Guard` |
 
 PawOS comes without a wanted list so far. Out of the box the checker only knows EICAR, the harmless file that everybody
-tests virus scanners with. The two scanner engines, with their millions of signatures, are the next step.
+tests virus scanners with. The two engines are not on the disc yet, and neither are their signatures.
+
+## The two engines
+
+ClamAV knows millions of bad files one by one. YARA-X looks for tell-tale patterns. The checker asks both about every
+program it hasn't seen before; one "bad" is enough, and the worse of two levels counts.
+
+They read files that somebody may have built to break them, so they live behind a fence (`engines.c`):
+
+- They never open the file. The checker copies up to 64 MB of it into memory they can only read.
+- They run without administrator rights and privileges, can't start other programs, and get at most 3 GB of memory.
+- On a drive with file permissions they can't change PawOS. FAT32 has none, so there a captured engine could still write
+  files. The guard needs its file filter for that.
+- An engine that crashes, or doesn't answer within 10 seconds, is ended and started again, with longer breaks if it keeps
+  happening. Meanwhile the other engine and the wanted list go on.
+- What they say to each other is described in `engines/engine.h`.
+
+One file gets 8 seconds. If that isn't enough, the program starts, isn't remembered as clean, and is looked at again the
+next time. ClamAV's own memory of clean files is off, because it also keeps files whose time ran out.
+
+ClamAV's full list (3.6 million signatures, December 2026) takes 110 MB on the drive, about 1.1 GB of memory and, on a
+normal Linux machine, 10 to 15 seconds to load. Until it is loaded, programs are only checked by YARA-X and the wanted
+list. `clamav-mingw.patch` also makes the checking itself faster: ClamAV read every logical signature again as text for
+every file, and jumped all over the memory to compare patterns. On the same Linux machine, with ClamAV's daily list:
+
+| | Before | After |
+| --- | --- | --- |
+| 15 KB program | 190 ms | 19 ms |
+| `calc.exe`, 0.7 MB | 590 ms | 110 ms |
+| `shell32.dll`, 18 MB | 8.0 s | 2.3 s |
+
+2,124 files, half of them made to match signatures, got the same answer from both.
+
+"Use less memory" in the window (off unless someone turns it on) starts ClamAV without the pattern signatures of its daily
+list. In an emulated PC that took it from 1,097 to 424 MB and from 3.63 to 3.35 million signatures. The ones left out are
+the newer patterns, which also catch slightly changed copies, so it is a real loss.
+
+On PawOS this was only tried in an emulated PC, which is many times slower than a real one: about 2 minutes to load the
+full list, 0.2 seconds for a small program, 8 seconds for the 4 MB `explorer.exe`. A real PC hasn't been timed.
+
+The checker remembers the last 4096 programs that both engines called clean, by their fingerprint, so only the first
+start of a program takes the extra time. New signatures make it forget.
+
+A YARA rule can say how bad its find is: `meta: paw_level = 0` to `3`. Without it, it is 2. ClamAV has no levels, so
+`pawclam.c` guesses from the signature's name.
+
+They are built outside the normal build, because they need other tools:
+
+    engines/clam/build.sh /tmp/clam
+    cargo build --release --target x86_64-pc-windows-gnu      (in engines/yara)
+
+ClamAV is GPL 2 only and YARA-X has parts under Apache 2.0, which don't mix in one program. Keep them apart.
+`engines/clam/build.sh` leaves out ClamAV's unrar, because its licence isn't free, so it can't look inside RAR archives.
 
 ## When it speaks up
 

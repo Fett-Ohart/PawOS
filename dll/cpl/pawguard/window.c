@@ -27,6 +27,7 @@ typedef enum _PAGE
     PageVisitors,
     PageLocker,
     PageDog,
+    PageMemory,
     PageAskFirewall,        /* really turn it off? */
     PageAskScanner,
     PageAskBack,            /* really give it back? */
@@ -41,6 +42,8 @@ typedef enum _ACTION
     ActScanner,
     ActVisitors,
     ActLocker,
+    ActMemory,
+    ActLessMemory,
     ActHome,
     ActFirewallOff,
     ActScannerOff,
@@ -71,6 +74,8 @@ typedef struct _WINDOW_DATA
     int Firewall, Scanner, Dog;
     BOOL bLearn, bHow;
     ULONG LearnDays;
+    BOOL bLessMemory, bLoading;
+    ULONG Memory;           /* of the scanner, in MB */
     PAWGUARD_ITEM Chosen;
     BOOL bFailed;           /* the last thing didn't work */
 
@@ -408,6 +413,11 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
          ActFirewall, IDS_FIREWALL_LINK, ActVisitors);
     Tile(pData, Canvas, 1, IDP_SCAN, IDS_SCANNER, IDS_SCANNER_TEXT, pData->Scanner,
          ActScanner, IDS_SCANNER_LINK, ActLocker);
+    if (pData->Scanner == 1)
+    {
+        Button(pData, Canvas, EDGE + COLUMN_CX + COLUMN_GAP, COLUMN_Y + 102, COLUMN_CX, 20,
+               Words(IDS_MEMORY_LINK, NULL, NULL), LookLink, ActMemory, 0);
+    }
     Tile(pData, Canvas, 2, IDP_DOG, IDS_DOG, IDS_DOG_TEXT, pData->Dog,
          ActDog, IDS_DOG_LINK, ActDogPage);
     DrawLately(pData, Canvas);
@@ -566,6 +576,26 @@ DrawDog(PWINDOW_DATA pData, PCANVAS Canvas)
     Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
 }
 
+static
+VOID
+DrawMemory(PWINDOW_DATA pData, PCANVAS Canvas)
+{
+    WCHAR szMemory[16];
+
+    DrawPageTop(pData, Canvas, IDP_SCAN, Words(IDS_MEMORY, NULL, NULL), Words(IDS_MEMORY_SUB, NULL, NULL));
+    Say(Canvas, EDGE + 62, 130, 400, 24, Words(IDS_MEMORY_LESS, NULL, NULL), FontHead, COLOR_WHITE, ONE_LINE);
+    Say(Canvas, EDGE + 62, 158, 540, 68, Words(IDS_MEMORY_LESS_SUB, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+    if (pData->Scanner >= 0)
+        Button(pData, Canvas, WINDOW_CX - EDGE - 44, 132, 44, 24, L"",
+               pData->bLessMemory ? LookSwitchOn : LookSwitchOff, ActLessMemory, 0);
+
+    StringCchPrintfW(szMemory, _countof(szMemory), L"%lu", pData->Memory);
+    Say(Canvas, EDGE + 62, 226, 640, 22, Words(IDS_MEMORY_NOW, szMemory, NULL), FontBold, COLOR_WHITE, ONE_LINE);
+    if (pData->bLoading)
+        Say(Canvas, EDGE + 62, 250, 600, 40, Words(IDS_MEMORY_LOADING, NULL, NULL), FontText, COLOR_AMBER, DT_WORDBREAK);
+    Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
+}
+
 /* A question in the middle of the window. The safe answer is the teal one, and Enter gives it. */
 static
 VOID
@@ -638,6 +668,7 @@ PaintWindow(HWND hwnd, PWINDOW_DATA pData)
             case PageVisitors:  DrawVisitors(pData, &Canvas); break;
             case PageLocker:    DrawLocker(pData, &Canvas); break;
             case PageDog:       DrawDog(pData, &Canvas); break;
+            case PageMemory:    DrawMemory(pData, &Canvas); break;
             default:            DrawQuestion(pData, &Canvas); break;
         }
         BitBlt(hdc, 0, 0, WINDOW_CX, WINDOW_CY, Canvas.hdc, 0, 0, SRCCOPY);
@@ -665,6 +696,9 @@ LookAgain(HWND hwnd, PWINDOW_DATA pData)
         pData->Dog = Reply.Status.Dog ? 1 : 0;
         pData->bLearn = Reply.Status.Learn != 0;
         pData->LearnDays = Reply.Status.LearnDays;
+        pData->bLessMemory = Reply.Status.LessMemory != 0;
+        pData->bLoading = Reply.Status.Loading != 0;
+        pData->Memory = Reply.Status.Memory;
     }
     InvalidateRect(hwnd, NULL, FALSE);
 }
@@ -791,6 +825,14 @@ Press(HWND hwnd, PWINDOW_DATA pData, ACTION Action, int Index)
         case ActErase:
             bOk = GuardCall(PawGuardForgetNotes, 0, 0, NULL, &Reply) == ERROR_SUCCESS;
             GoTo(pData, PageDog);
+            break;
+
+        case ActMemory:
+            GoTo(pData, PageMemory);
+            break;
+
+        case ActLessMemory:
+            bOk = GuardCall(PawGuardSetLessMemory, !pData->bLessMemory, 0, NULL, &Reply) == ERROR_SUCCESS;
             break;
 
         case ActHome:

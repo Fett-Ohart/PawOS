@@ -77,6 +77,13 @@ BEGIN
     IDS_BACK_TITLE "Give %1 back?"
     IDS_BACK_SUB "It is on the list of dangerous programs (%1). Only do this if you are sure that's a mistake. I will trust it from then on."
     IDS_LEAVE_LOCKED "Leave it locked up"
+    IDS_MEMORY_LINK "Memory it uses"
+    IDS_MEMORY "Memory the scanner uses"
+    IDS_MEMORY_SUB "It keeps its list of dangerous programs ready in memory, so checks are quick."
+    IDS_MEMORY_LESS "Use less memory"
+    IDS_MEMORY_LESS_SUB "Frees more than half of it, by leaving out part of the list. Newer nasties are then more likely to get past me. Best left off, unless this PC is short on memory."
+    IDS_MEMORY_NOW "Right now: about %1 MB."
+    IDS_MEMORY_LOADING "Getting the list ready. Until that's done, fewer dangerous programs are recognized."
     IDS_FAILED "That didn't work. Nothing was changed."
 END
 

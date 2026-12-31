@@ -78,6 +78,14 @@
 #define IDS_LEAVE_LOCKED    1098
 #define IDS_FAILED          1099
 
+#define IDS_MEMORY_LINK     1100
+#define IDS_MEMORY          1101
+#define IDS_MEMORY_SUB      1102
+#define IDS_MEMORY_LESS     1103
+#define IDS_MEMORY_LESS_SUB 1104
+#define IDS_MEMORY_NOW      1105
+#define IDS_MEMORY_LOADING  1106
+
 #define IDS_CARD_ODD        1110
 #define IDS_ODD_DISGUISE    1111
 #define IDS_ODD_SYSTEM      1112

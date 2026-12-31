@@ -50,7 +50,7 @@ VOID PgLoadWanted(VOID);
 ULONG PgKnownCount(VOID);
 VOID PgHashToText(const BYTE *Hash, WCHAR Text[PG_HASH_SIZE * 2 + 1]);
 /* Returns a PAWGUARD_VERDICT. Finding is only filled in for a bad file. */
-ULONG PgScan(const PG_SOURCE *Source, PPG_FINDING Finding);
+ULONG PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding);
 /* Trusts a file from now on, although it is on the wanted list */
 BOOL PgTrust(const BYTE *Hash);
 
@@ -81,3 +81,13 @@ VOID PgItsFine(PCWSTR Path);
 /* service.c: numbers under PG_KEY */
 DWORD PgReadValue(PCWSTR Name, DWORD dwDefault);
 DWORD PgWriteValue(PCWSTR Name, DWORD dwValue);
+
+/* engines.c: the scanner engines, each in a program of its own */
+VOID PgInitEngines(HANDLE hStopEvent, BOOL bLessMemory);
+VOID PgSetLessMemory(BOOL bLess);
+ULONG PgEngineMemory(PBOOL pLoading);
+BOOL PgIsEngine(DWORD ProcessId);
+ULONG PgEngineRules(VOID);
+PBYTE PgBeginAsk(VOID);
+BOOL PgAskEngines(ULONG Size, PPG_FINDING Finding, PBOOL pAllAnswered);
+VOID PgEndAsk(VOID);
