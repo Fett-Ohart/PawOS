@@ -18,6 +18,9 @@
 #include "rasterdrv.h"
 #include "queue.h"
 
+#include <wine/debug.h>
+WINE_DEFAULT_DEBUG_CHANNEL(printui);
+
 #define WM_ADD_DONE     (WM_APP + 1)
 #define REFRESH_TIMER   1
 #define XCV_NAME        L",XcvMonitor PawOS Network Printers"
@@ -34,6 +37,34 @@ static HINSTANCE
 _Instance(void)
 {
     return GetModuleHandleW(L"printui.dll");
+}
+
+BOOL
+BeginModernLook(ULONG_PTR *pCookie)
+{
+    static HANDLE hContext = NULL;
+    ACTCTXW Context = { sizeof(Context) };
+    HANDLE h;
+
+    if (!hContext)
+    {
+        Context.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID;
+        Context.hModule = _Instance();
+        Context.lpResourceName = MAKEINTRESOURCEW(123);
+        h = CreateActCtxW(&Context);
+        if (h == INVALID_HANDLE_VALUE)
+            return FALSE;
+        if (InterlockedCompareExchangePointer(&hContext, h, NULL))
+            ReleaseActCtx(h);
+    }
+    return ActivateActCtx(hContext, pCookie);
+}
+
+void
+EndModernLook(BOOL bBegun, ULONG_PTR Cookie)
+{
+    if (bBegun)
+        DeactivateActCtx(0, Cookie);
 }
 
 static void
@@ -137,7 +168,10 @@ ShowPrinterDefaults(HWND hWndParent, LPCWSTR pszPrinter)
     }
 
     if (lResult < 0 || (lResult == IDOK && !bOk))
+    {
+        ERR("Saving the settings failed: result %ld, error %lu\n", lResult, GetLastError());
         _Say(hWndParent, pszPrinter, IDS_FAILED, MB_ICONWARNING);
+    }
     return bOk;
 }
 
@@ -515,8 +549,13 @@ _QueueDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 void
 ShowPrintQueue(HWND hWndParent, LPCWSTR pszPrinter)
 {
+    BOOL bBegun;
+    ULONG_PTR Cookie;
+
     InitCommonControls();
+    bBegun = BeginModernLook(&Cookie);
     DialogBoxParamW(_Instance(), MAKEINTRESOURCEW(IDD_QUEUE), hWndParent, _QueueDlgProc, (LPARAM)pszPrinter);
+    EndModernLook(bBegun, Cookie);
 }
 
 static DWORD WINAPI
@@ -682,5 +721,10 @@ _AddDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 void
 ShowAddPrinter(HWND hWndParent)
 {
+    BOOL bBegun;
+    ULONG_PTR Cookie;
+
+    bBegun = BeginModernLook(&Cookie);
     DialogBoxParamW(_Instance(), MAKEINTRESOURCEW(IDD_ADD), hWndParent, _AddDlgProc, 0);
+    EndModernLook(bBegun, Cookie);
 }

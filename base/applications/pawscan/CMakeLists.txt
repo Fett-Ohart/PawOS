@@ -13,7 +13,7 @@ add_executable(pawscan
 
 set_module_type(pawscan win32gui UNICODE)
 target_link_libraries(pawscan wine)
-add_importlibs(pawscan gdiplus ole32 comdlg32 shlwapi shell32 advapi32 user32 gdi32 ws2_32 iphlpapi msvcrt kernel32 ntdll)
+add_importlibs(pawscan gdiplus ole32 comdlg32 shlwapi shell32 uxtheme advapi32 user32 gdi32 ws2_32 iphlpapi msvcrt kernel32 ntdll)
 add_delay_importlibs(pawscan winhttp)
 target_link_libraries(pawscan delayimp)
 add_cd_file(TARGET pawscan DESTINATION reactos/system32 FOR all)

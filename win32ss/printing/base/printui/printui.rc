@@ -38,6 +38,8 @@
 #include <commctrl.h>
 #include "rasterdrv.h"
 
+#include <reactos/manifest_hosted.rc>
+
 LANGUAGE LANG_ENGLISH, SUBLANG_DEFAULT
 
 IDD_SETTINGS DIALOGEX 0, 0, 220, 190

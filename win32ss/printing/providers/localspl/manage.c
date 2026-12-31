@@ -782,6 +782,9 @@ Cleanup:
     if (bLists)
         PostMessageW(HWND_BROADCAST, WM_DEVMODECHANGE, 0, 0);
 
+    if (dwErrorCode != ERROR_SUCCESS)
+        ERR("SetPrinter level %lu, command %lu failed with error %lu!\n", Level, Command, dwErrorCode);
+
     SetLastError(dwErrorCode);
     return (dwErrorCode == ERROR_SUCCESS);
 }

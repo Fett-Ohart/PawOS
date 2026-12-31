@@ -28,6 +28,7 @@
 
 #include "wine/debug.h"
 #include "rasterdrv.h"
+#include "queue.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(printui);
 
@@ -299,10 +300,14 @@ FillDevmode(PDOCUMENTPROPERTYHEADER pHeader, HWND hWndOwner, BOOL bPrompt)
 
     if (bPrompt)
     {
+        ULONG_PTR Cookie;
+        BOOL bBegun = BeginModernLook(&Cookie);
+
         Data.pdm = pdm;
         Data.pCaps = pCaps;
         Result = (LONG)DialogBoxParamW(ghInstPrintUI, MAKEINTRESOURCEW(IDD_SETTINGS),
                                        hWndOwner, SettingsDlgProc, (LPARAM)&Data);
+        EndModernLook(bBegun, Cookie);
     }
 
     if (pHeader->pdmOut && (pHeader->fMode & DM_OUT_BUFFER) && Result != IDCANCEL && Result != -1)

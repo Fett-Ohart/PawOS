@@ -219,8 +219,9 @@ static BOOL parse_rundll(context_t * cx)
 void WINAPI PrintUIEntryW(HWND hWnd, HINSTANCE hInst, LPCWSTR pCommand, DWORD nCmdShow)
 {
     context_t cx;
-    BOOL  res = FALSE;
+    BOOL  res = FALSE, begun;
     LPCWSTR name;
+    ULONG_PTR cookie;
 
     TRACE("(%p, %p, %s, 0x%lx)\n", hWnd, hInst, debugstr_w(pCommand), nCmdShow);
 
@@ -237,6 +238,7 @@ void WINAPI PrintUIEntryW(HWND hWnd, HINSTANCE hInst, LPCWSTR pCommand, DWORD nC
     }
 
     name = cx.options[OPT_N];
+    begun = BeginModernLook(&cookie);
 
     /* "/y" alone makes a printer the default one */
     if (res && !cx.command && cx.flags[FLAG_Y] && name) {
@@ -280,6 +282,7 @@ void WINAPI PrintUIEntryW(HWND hWnd, HINSTANCE hInst, LPCWSTR pCommand, DWORD nC
         FIXME("dialog: Printer / The operation was not successful\n");
     }
 
+    EndModernLook(begun, cookie);
     LocalFree(cx.argv);
 
 }

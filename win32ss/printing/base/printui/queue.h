@@ -12,3 +12,7 @@ BOOL ShowPrinterDefaults(HWND hWndParent, LPCWSTR pszPrinter);
 BOOL RemovePrinter(HWND hWndParent, LPCWSTR pszPrinter, BOOL bQuiet);
 BOOL PrintTestPage(HWND hWndParent, LPCWSTR pszPrinter);
 BOOL MakeDefaultPrinter(HWND hWndParent, LPCWSTR pszPrinter);
+
+/* Windows from a DLL look old, whatever the user picked, unless they ask for the new controls */
+BOOL BeginModernLook(ULONG_PTR *pCookie);
+void EndModernLook(BOOL bBegun, ULONG_PTR Cookie);

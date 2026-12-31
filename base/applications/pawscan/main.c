@@ -10,6 +10,7 @@
 #include <objbase.h>
 #include <gdiplus.h>
 #include <shlwapi.h>
+#include <uxtheme.h>
 
 #define MAX_SCANNERS    32
 #define MAX_PAGES       500
@@ -513,7 +514,9 @@ DrawPicture(const DRAWITEMSTRUCT *pItem)
     RECT rc = pItem->rcItem;
     WCHAR wszText[128];
 
-    FillRect(pItem->hDC, &rc, GetSysColorBrush(COLOR_BTNFACE));
+    /* Some looks give their windows another color than COLOR_BTNFACE */
+    if (FAILED(DrawThemeParentBackground(pItem->hwndItem, pItem->hDC, &rc)))
+        FillRect(pItem->hDC, &rc, GetSysColorBrush(COLOR_BTNFACE));
     if (iPage >= cPages)
     {
         SetBkMode(pItem->hDC, TRANSPARENT);

@@ -8,6 +8,7 @@ Everything here was tried with pretend printers and a pretend scanner, never wit
 |---|---|---|
 | Printers on the network | Show up by themselves within a minute, with their papers, color and both sides | `win32ss/printing/monitors/ippmon` |
 | Printers on a USB cable | Show up by themselves, if they speak IPP over USB. Pulled out and back in, they go on printing | `ippmon/usb.c`, `drivers/usb/usbprint` |
+| WordPad, and other programs that use its text box (`EM_FORMATRANGE`) | Works, black on white in dark looks too | `dll/win32/riched20/paint.c` |
 | Printing from programs, 64-bit and 32-bit | Works | `win32ss/gdi/eng/printpdev.c`, `gdi32/objects/rasterdoc.c`, `printui/rasterdrv.c` |
 | Queue window, Printing Settings, Add a Printer, test page | Work | `win32ss/printing/base/printui` |
 | Scan: glass and feeder, saves PDF, PNG and JPEG, prints copies | Works | `base/applications/pawscan` |
