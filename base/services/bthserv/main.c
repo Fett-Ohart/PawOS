@@ -19,13 +19,13 @@ void Log(const char *Format, ...)
     char s[600];
     va_list a;
     DWORD n;
-    if (!Talk) return;
+    if (!Talk && !LogFile) return;
     va_start(a, Format);
     n = _vsnprintf(s, sizeof(s) - 3, Format, a);
     va_end(a);
     if (n > sizeof(s) - 3) n = sizeof(s) - 3;
     strcpy(s + n, "\r\n");
-    printf("%s", s);
+    if (Talk) printf("%s", s);
     fflush(stdout);
     if (LogFile) WriteFile(LogFile, s, n + 2, &n, NULL);
 }
@@ -72,6 +72,13 @@ void Arrange(GADGET *g)
         if (w) { *w = g->Who; if (!Run(Expect_, w)) free(w); }
     }
     if (g->Can & IS_HID || g->Who.Type) HidStart(g);
+    else if (g->Can & IS_SINK) SoundStart(g);
+}
+
+static void OpenLog(const char *Name)
+{
+    LogFile = CreateFileA(Name, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
+    if (LogFile == INVALID_HANDLE_VALUE) LogFile = NULL;
 }
 
 static void Begin(void)
@@ -84,6 +91,8 @@ static void Begin(void)
     Run(SdpServer, NULL);
     Run(HidListen, (void *)17);
     Run(HidListen, (void *)19);
+    Run(SoundListen, NULL);
+    Run(ButtonsListen, NULL);
 }
 
 static DWORD WINAPI Control(DWORD Code, DWORD Type, void *Data, void *Context)
@@ -103,12 +112,18 @@ static void WINAPI Main(DWORD argc, WCHAR **argv)
     GADGET *g;
     Handle = RegisterServiceCtrlHandlerExW(L"BthServ", Control, NULL);
     if (!Handle) return;
+    /* For finding out what goes wrong: a text value LogFile in the service's Parameters names a file */
+    {
+        char Name[MAX_PATH];
+        DWORD Size = sizeof(Name);
+        if (!RegGetValueA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Services\\BthServ\\Parameters", "LogFile", RRF_RT_REG_SZ, NULL, Name, &Size)) OpenLog(Name);
+    }
     Begin();
     Status.dwCurrentState = SERVICE_RUNNING;
     Status.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
     SetServiceStatus(Handle, &Status);
     WaitForSingleObject(Stop, INFINITE);
-    for (g = Gadgets; g; g = g->Next) HidStop(g);
+    for (g = Gadgets; g; g = g->Next) { HidStop(g); SoundStop(g); }
     Status.dwCurrentState = SERVICE_STOPPED;
     Status.dwControlsAccepted = 0;
     SetServiceStatus(Handle, &Status);
@@ -120,7 +135,7 @@ int main(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "-console"))
     {
         Talk = TRUE;
-        if (argc > 2 && (LogFile = CreateFileA(argv[2], GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, 0, NULL)) == INVALID_HANDLE_VALUE) LogFile = NULL;
+        if (argc > 2) OpenLog(argv[2]);
         Begin();
         WaitForSingleObject(Stop, INFINITE);
         return 0;

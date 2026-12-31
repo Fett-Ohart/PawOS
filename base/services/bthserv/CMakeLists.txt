@@ -4,6 +4,7 @@ include_directories(
     ${REACTOS_SOURCE_DIR}/sdk/include/reactos/drivers)
 
 list(APPEND SOURCE
+    buttons.c
     gatt.c
     hid.c
     link.c
@@ -11,10 +12,12 @@ list(APPEND SOURCE
     mgmt.c
     pipe.c
     sdp.c
+    sound.c
     store.c)
 
 add_executable(bthserv ${SOURCE} bthserv.rc)
 set_module_type(bthserv win32cui)
+target_link_libraries(bthserv sbc)
 add_importlibs(bthserv advapi32 msvcrt kernel32 ntdll)
 add_cd_file(TARGET bthserv DESTINATION reactos/system32 FOR all)
 

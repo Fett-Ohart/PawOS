@@ -10,6 +10,11 @@
  *                pair|forget|connect|disconnect ADDRESS TYPE
  *                answer yes|no [code]
  *                power on|off
+ *              For programs, through bluetoothapis.dll:
+ *                radio               this PC's adapter: address and name
+ *                list                the older kind of gadgets: address, class, paired, connected, seconds since seen, name
+ *                sdp ADDRESS TYPE UUID   what a gadget says about a service (32 hexadecimal digits), in hexadecimal digits
+ *                offer RECORD        tell others about a service of this PC (an SDP record in hexadecimal digits), until the pipe closes
  */
 #include "bthserv.h"
 #include <sddl.h>
@@ -62,6 +67,39 @@ static int State(char *b, int Room)
     return n;
 }
 
+static int List(char *b, int Room)
+{
+    GADGET *g;
+    int n = 0;
+    b[0] = 0;
+    EnterCriticalSection(&Lock);
+    for (g = Gadgets; g && Room - n > 400; g = g->Next)
+        if (!g->Who.Type && (g->Paired || g->Connected || g->Seen))
+            n += _snprintf(b + n, Room - n, "device %s %lu %d %d %lu %s\n", Text(&g->Who), g->Class, g->Paired, g->Connected, g->Seen ? (GetTickCount() - g->Seen) / 1000 : 999999, g->Name);
+    LeaveCriticalSection(&Lock);
+    if (!n) n = sprintf(b, "none\n");
+    return n;
+}
+
+static int Sdp(const WHO *w, const char *a, char *b, int Room)
+{
+    BYTE Uuid[16], *d;
+    unsigned v;
+    int i, n;
+    for (i = 0; i < 16; i++) if (sscanf(a + 2 * i, "%2x", &v) != 1) return sprintf(b, "no 1\n"); else Uuid[i] = (BYTE)v;
+    if (!(d = malloc(12000))) return sprintf(b, "no 1\n");
+    n = SdpAskLong(w, Uuid, d, 12000);
+    if (n < 0) n = sprintf(b, "no %d\n", -n);
+    else
+    {
+        char *o = b + sprintf(b, "sdp ");
+        for (i = 0; i < n; i++) o += sprintf(o, "%02x", d[i]);
+        n = (int)(o - b);
+    }
+    free(d);
+    return n;
+}
+
 static BOOL Address(const char *s, WHO *w)
 {
     unsigned a[6], t, i;
@@ -73,7 +111,19 @@ static BOOL Address(const char *s, WHO *w)
 
 static DWORD WINAPI PairThread(void *p) { PairWith(p); free(p); return 0; }
 
-static int Do(char *b, int n, int Room)
+static int Offer(OFFER **o, const char *a, char *b)
+{
+    BYTE *d = malloc(strlen(a) / 2 + 1);
+    unsigned v;
+    int n;
+    for (n = 0; d && sscanf(a + 2 * n, "%2x", &v) == 1; n++) d[n] = (BYTE)v;
+    if (*o) SdpWithdraw(*o);
+    *o = d ? SdpOffer(d, n) : NULL;
+    free(d);
+    return *o ? sprintf(b, "offered %lu\n", SdpHandle(*o)) : sprintf(b, "no 1\n");
+}
+
+static int Do(char *b, int n, int Room, OFFER **o)
 {
     static const char Sorry[] = "What?\n", Fine[] = "ok\n";
     WHO w, *Copy;
@@ -87,6 +137,14 @@ static int Do(char *b, int n, int Room)
     if (a) *a++ = 0; else a = b + strlen(b);
     On = !strcmp(a, "on");
     if (!strcmp(b, "state")) return State(b, Room);
+    if (!strcmp(b, "list")) return List(b, Room);
+    if (!strcmp(b, "offer")) return Offer(o, a, b);
+    if (!strcmp(b, "radio"))
+    {
+        WHO Own = { 0 };
+        memcpy(Own.Address, Us.Address, 6);
+        return Us.There ? sprintf(b, "radio %s %d %d %s\n", Text(&Own), Us.Power, Us.Open, Us.Name) : sprintf(b, "none\n");
+    }
     if (!strcmp(b, "wait"))
     {
         HANDLE h = NULL;
@@ -102,6 +160,7 @@ static int Do(char *b, int n, int Room)
     else if (!strcmp(b, "power")) n = Power(On);
     else if (!strcmp(b, "answer")) { char *c = strchr(a, ' '); n = Answer(!strncmp(a, "yes", 3), c ? c + 1 : ""); }
     else if (!Address(a, &w)) { strcpy(b, Sorry); return sizeof(Sorry) - 1; }
+    else if (!strcmp(b, "sdp")) { char u[33] = ""; if (strlen(a) >= 20 + 32) memcpy(u, a + 20, 32); return Sdp(&w, u, b, Room); }
     else if (!strcmp(b, "pair"))
     {
         n = 0;
@@ -118,6 +177,7 @@ static int Do(char *b, int n, int Room)
         if (g && !strcmp(b, "forget"))
         {
             HidStop(g);
+            SoundStop(g);
             Unpair(&w);
             n = 0;
             EnterCriticalSection(&Lock);
@@ -127,7 +187,7 @@ static int Do(char *b, int n, int Room)
             LeaveCriticalSection(&Lock);
         }
         if (g && !strcmp(b, "connect")) { g->Quiet = FALSE; Arrange(g); n = 0; }
-        if (g && !strcmp(b, "disconnect")) { g->Quiet = TRUE; HidStop(g); n = CutOff(&w); }
+        if (g && !strcmp(b, "disconnect")) { g->Quiet = TRUE; HidStop(g); SoundStop(g); n = CutOff(&w); }
         if (g) InterlockedDecrement(&g->Running);
         Changed();
     }
@@ -140,12 +200,14 @@ static DWORD WINAPI Client(void *Param)
 {
     HANDLE p = Param;
     char *b = malloc(32768);
+    OFFER *Offer = NULL;
     DWORD n;
-    while (b && ReadFile(p, b, 1000, &n, NULL) && n)
+    while (b && ReadFile(p, b, 8200, &n, NULL) && n)
     {
-        n = Do(b, n, 32768);
+        n = Do(b, n, 32768, &Offer);
         if (!WriteFile(p, b, n, &n, NULL)) break;
     }
+    if (Offer) SdpWithdraw(Offer);
     free(b);
     DisconnectNamedPipe(p);
     CloseHandle(p);
@@ -169,7 +231,7 @@ static DWORD WINAPI Housekeeping(void *Nothing)
         if (OpenUntil && (int)(GetTickCount() - OpenUntil) > 0) { OpenUntil = 0; OpenHouse(FALSE); }
         EnterCriticalSection(&Lock); /* strangers who went away */
         for (q = &Gadgets; (g = *q);)
-            if (!g->Paired && !g->Busy && !g->Connected && !g->Running && !g->Hid && GetTickCount() - g->Seen > 120000) { *q = g->Next; free(g); }
+            if (!g->Paired && !g->Busy && !g->Connected && !g->Running && !g->Hid && !g->Sound && GetTickCount() - g->Seen > 120000) { *q = g->Next; free(g); }
             else q = &g->Next;
         LeaveCriticalSection(&Lock);
     }

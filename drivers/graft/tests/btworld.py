@@ -9,10 +9,11 @@ That is a Bluetooth adapter then, and lxbtwire.sys is the driver for it. Around 
   lekb lemouse    a keyboard and a mouse of the modern kind (Low Energy)
   kb mouse        the same of the older kind (Classic)
   phones          headphones (A2DP). What they are sent goes to CONTROL.sbc
+  phone           a phone with a serial port (RFCOMM, service 00001101-...): see Phone
 CONTROL: a socket for commands, one a line: "type NAME text", "move NAME dx dy buttons", "off NAME", "on NAME", "list"
 """
 import asyncio, functools, logging, os, sys, random
-from bumble import hci, lmp, core, data_types, gatt, hid, sdp, l2cap, avdtp, a2dp, controller as bc
+from bumble import hci, lmp, core, data_types, gatt, hid, sdp, l2cap, avdtp, a2dp, avc, avrcp, rfcomm, controller as bc
 from bumble.controller import Controller
 from bumble.core import AdvertisingData, BT_HUMAN_INTERFACE_DEVICE_SERVICE, BT_L2CAP_PROTOCOL_ID, BT_HIDP_PROTOCOL_ID
 from bumble.device import Device, DeviceConfiguration
@@ -273,12 +274,71 @@ class Phones(Gadget):
             sink.on('rtp_packet', self.sound)
             for e in ('configuration', 'open', 'start', 'suspend', 'close'): sink.on(e, lambda *k, e=e: say(f'{self.name}: {e}'))
         l.on('connection', met)
+        self.remote = avrcp.Protocol()
+        self.remote.listen(self.d)
+        self.remote.on('connection', lambda: say(f'{self.name}: remote control connected'))
         await Gadget_on(self)
     async def on(self): await Gadget_on(self)
+    async def press(self, what):
+        k = avc.PassThroughFrame.OperationId[what.upper()]
+        for down in (True, False): say(f'{self.name}: {what} {down}: {(await self.remote.send_key_event(k, down)).response}'); await asyncio.sleep(.1)
     def sound(self, p):
         self.out.write(p.payload[1:]); self.out.flush()
         self.count += 1
         if self.count % 200 == 1: say(f'{self.name}: {self.count} sound packets')
+
+
+class Phone(Gadget):
+    """Sends every line back in capitals. "big N": N bytes, counted up. "sum N": adds up the N bytes that follow"""
+    SERIAL, OFFER = core.UUID('00001101-0000-1000-8000-00805F9B34FB'), core.UUID('11223344-5566-7788-99AA-BBCCDDEEFF00')
+
+    def __init__(self, link, n, name):
+        super().__init__(link, n, name)
+        d = self.device('Paw Phone', True, False, cod=0x5A020C)
+        self.peer = None
+        d.on('connection', lambda c: setattr(self, 'peer', c.peer_address))
+        s = rfcomm.Server(d)
+        n = s.listen(self.met, 7)
+        r = rfcomm.make_service_sdp_records(0x10001, n, self.SERIAL)
+        r.append(sdp.ServiceAttribute(0x100, sdp.DataElement.text_string(b'Paw Port')))
+        d.sdp_service_records = {0x10001: r}
+
+    def met(self, line):
+        say(f'{self.name}: somebody called')
+        have, left, total = b'', 0, 0
+        def got(data):
+            nonlocal have, left, total
+            while data:
+                if left:
+                    k = min(left, len(data)); total += sum(data[:k]); left -= k; data = data[k:]
+                    if not left: line.write(b'sum %d\n' % total)
+                    continue
+                a, nl, data = data.partition(b'\n')
+                have += a
+                if not nl: return
+                w = have.split(); have = b''
+                if w[:1] == [b'big']: line.write(bytes(i & 255 for i in range(int(w[1]))))
+                elif w[:1] == [b'sum']: left, total = int(w[1]), 0
+                elif w[:1] == [b'bye']: asyncio.ensure_future(line.disconnect())
+                else: line.write(b' '.join(w).upper() + b'\n')
+        line.sink = got
+        line.on('close', lambda: say(f'{self.name}: hung up'))
+
+    async def press(self, what):
+        """"press phone hello": calls the service OFFER of the PC and says hello"""
+        c = next(iter(self.d.connections.values()), None) or await self.d.connect(self.peer, transport=core.PhysicalTransport.BR_EDR)
+        n = await rfcomm.find_rfcomm_channel_with_uuid(c, self.OFFER)
+        say(f'{self.name}: the PC offers it on channel {n}')
+        if not n: return
+        client = rfcomm.Client(c)
+        m = await client.start()
+        line = await m.open_dlc(n)
+        line.sink = lambda data: say(f'{self.name}: the PC says {data}')
+        line.on('close', lambda: say(f'{self.name}: the PC hung up'))
+        line.write(what.encode() + b'\n')
+
+    async def start(self): await self.d.power_on(); await Gadget_on(self)
+    async def on(self): await Gadget_on(self)
 
 
 async def Gadget_on(g): await g.d.set_discoverable(True); await g.d.set_connectable(True)
@@ -303,6 +363,7 @@ async def command(world, line):
     elif w[0] == 'move':
         x, y, b = (int(i) for i in (w[2] + ' 0').split()[:3])
         await g.report(2, bytes([b, x & 255, y & 255, 0]))
+    elif w[0] == 'press': await g.press(w[2])
     elif w[0] == 'off': await g.off()
     elif w[0] == 'on': await g.on()
     else: return '?'
@@ -321,7 +382,8 @@ async def main():
                     'lemouse': lambda: LeHid(link, i, k, 'Paw Mouse', 0x3C2, MOUSE, 2, 4, IO.NO_OUTPUT_NO_INPUT),
                     'kb': lambda: ClassicHid(link, i, k, 'Old Keys', 0x2540, KEYBOARD, 0x40, IO.NO_OUTPUT_NO_INPUT),
                     'mouse': lambda: ClassicHid(link, i, k, 'Old Mouse', 0x2580, MOUSE, 0x80, IO.NO_OUTPUT_NO_INPUT),
-                    'phones': lambda: Phones(link, i, k, control + '.sbc')}[k]()
+                    'phones': lambda: Phones(link, i, k, control + '.sbc'),
+                    'phone': lambda: Phone(link, i, k)}[k]()
         await world[k].start()
 
     async def ask(r, w):

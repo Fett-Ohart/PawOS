@@ -33,38 +33,39 @@ typedef struct HID
 
 /* ---- Common ---- */
 
-static BOOL Plug(HID *h)
+HANDLE PadPlug(GADGET *g, WORD Vendor, WORD Product, WORD Version, const void *Descriptor, int Size, volatile BOOL *End)
 {
-    struct { PAWHID_GADGET g; BYTE d[4096]; } *c = calloc(1, sizeof(*c));
-    const BYTE *b = h->Who.Address;
+    PAWHID_GADGET *c = calloc(1, sizeof(*c) + Size);
+    const BYTE *b = g->Who.Address;
+    HANDLE Pad = NULL;
     int i;
-    BOOL ok = FALSE;
 
-    if (!c) return FALSE;
-    c->g.Vendor = h->a.Vendor;
-    c->g.Product = h->a.Product;
-    c->g.Version = h->a.Version;
-    c->g.DescriptorSize = h->a.Size;
-    memcpy(c->d, h->a.Descriptor, h->a.Size);
+    if (!c) return NULL;
+    c->Vendor = Vendor;
+    c->Product = Product;
+    c->Version = Version;
+    c->DescriptorSize = (WORD)Size;
+    memcpy(c + 1, Descriptor, Size);
     EnterCriticalSection(&Lock);
-    if (!MultiByteToWideChar(CP_UTF8, 0, h->Of->Name, -1, c->g.Name, RTL_NUMBER_OF(c->g.Name)) || !c->g.Name[0]) wcscpy(c->g.Name, L"Bluetooth gadget");
+    if (!MultiByteToWideChar(CP_UTF8, 0, g->Name, -1, c->Name, RTL_NUMBER_OF(c->Name)) || !c->Name[0]) wcscpy(c->Name, L"Bluetooth gadget");
     LeaveCriticalSection(&Lock);
-    wcscpy(c->g.Maker, L"Bluetooth");
-    _snwprintf(c->g.Serial, RTL_NUMBER_OF(c->g.Serial) - 1, L"%02X%02X%02X%02X%02X%02X", b[5], b[4], b[3], b[2], b[1], b[0]);
-    for (i = 0; i < 40 && !h->End; i++) /* the last one of that name may still be on its way out */
+    wcscpy(c->Maker, L"Bluetooth");
+    _snwprintf(c->Serial, RTL_NUMBER_OF(c->Serial) - 1, L"%02X%02X%02X%02X%02X%02X", b[5], b[4], b[3], b[2], b[1], b[0]);
+    for (i = 0; i < 40 && !*End; i++) /* the last one of that name may still be on its way out */
     {
-        h->Pad = CreateFileW(PAWHID_DEVICE, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-        if (h->Pad == INVALID_HANDLE_VALUE) { h->Pad = NULL; Log("no pawhidbus: %lu", GetLastError()); break; }
-        ok = HidDo(h->Pad, IOCTL_PAWHID_CREATE, c, sizeof(c->g) + h->a.Size, NULL, 0, NULL);
-        if (ok) break;
+        Pad = CreateFileW(PAWHID_DEVICE, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+        if (Pad == INVALID_HANDLE_VALUE) { Pad = NULL; Log("no pawhidbus: %lu", GetLastError()); break; }
+        if (HidDo(Pad, IOCTL_PAWHID_CREATE, c, sizeof(*c) + Size, NULL, 0, NULL)) break;
         Log("plugging in: %lu", GetLastError());
-        CloseHandle(h->Pad);
-        h->Pad = NULL;
+        CloseHandle(Pad);
+        Pad = NULL;
         Sleep(250);
     }
     free(c);
-    return ok;
+    return Pad;
 }
+
+static BOOL Plug(HID *h) { return (h->Pad = PadPlug(h->Of, h->a.Vendor, h->a.Product, h->a.Version, h->a.Descriptor, h->a.Size, &h->End)) != NULL; }
 
 static void Input(HID *h, const BYTE *Data, int Size) { if (h->Pad && Size > 0) HidDo(h->Pad, IOCTL_PAWHID_INPUT, Data, Size, NULL, 0, NULL); }
 
@@ -94,19 +95,12 @@ static void StopLater(HID *h) /* from its own threads */
     if (!Run(StopThread, h->Of)) InterlockedDecrement(&h->Of->Running);
 }
 
-static void Shut(HANDLE s)
-{
-    struct pawbt_call c = { PAWBT_SHUTDOWN };
-    c.a = 2;
-    if (s) HidDo(s, IOCTL_PAWBT, &c, sizeof(c), &c, sizeof(c), NULL);
-}
-
 static void Free(HID *h)
 {
     int i;
     h->End = TRUE;
-    Shut(h->Interrupt);
-    Shut(h->Control);
+    BtShut(h->Interrupt);
+    BtShut(h->Control);
     if (h->Gatt) GattClose(h->Gatt);
     SetEvent(h->Came);
     for (i = 0; i < 3; i++) if (h->Thread[i])

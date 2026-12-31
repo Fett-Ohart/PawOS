@@ -55,6 +55,7 @@ int bt_door_irp(void *Device, void *Request, int *Result)
     PIO_STACK_LOCATION s = IoGetCurrentIrpStackLocation(Irp);
     NTSTATUS Status = STATUS_INVALID_DEVICE_REQUEST;
 
+    if (rfcomm_irp(Device, Request, Result)) return 1;
     if (!Door || Device != Door) return 0;
     Irp->IoStatus.Information = 0;
     KeEnterCriticalRegion(); /* nobody may freeze this thread while it holds the driver's locks */
@@ -89,11 +90,13 @@ int bt_door_start(void *Driver)
     if (!NT_SUCCESS(Status)) { Door = NULL; return -1; }
     IoCreateSymbolicLink(&Link, &Name);
     Door->Flags &= ~DO_DEVICE_INITIALIZING;
+    rfcomm_start(Driver); /* without it only programs' own sockets are missing */
     return 0;
 }
 
 void bt_door_end(void)
 {
+    rfcomm_end();
     if (!Door) return;
     IoDeleteSymbolicLink(&Link);
     IoDeleteDevice(Door);

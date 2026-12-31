@@ -257,7 +257,7 @@ static DWORD WINAPI Prepare(void *Nothing)
         EnterCriticalSection(&Lock);
         g = Find(&All[i], FALSE);
         LeaveCriticalSection(&Lock);
-        if (g && g->Can & IS_HID) HidStart(g);
+        if (g) Arrange(g);
     }
     Changed();
     return 0;
@@ -289,6 +289,7 @@ static void FromEir(GADGET *g, const BYTE *p, int n)
         p += p[0] + 1;
     }
     if ((g->Class >> 8 & 31) == 5) g->Can |= IS_HID;
+    if ((g->Class >> 8 & 31) == 4 && g->Class & 0x200000 && (g->Class >> 2 & 63) != 2) g->Can |= IS_SINK; /* sound, and more than a phone headset */
 }
 
 static void Ask(int What, const BYTE *p, DWORD Number, BOOL Pin)
@@ -341,9 +342,10 @@ static void PinQuestion(const BYTE *p)
     Quick(PIN_REPLY, b, 24);
 }
 
-static void Lost(GADGET *g) { HidStop(g); }
+static void Lost(GADGET *g) { HidStop(g); SoundStop(g); }
 static DWORD WINAPI LostThread(void *p) { GADGET *g = p; Lost(g); InterlockedDecrement(&g->Running); return 0; }
-static DWORD WINAPI ArrangeThread(void *p) { GADGET *g = p; Arrange(g); InterlockedDecrement(&g->Running); return 0; }
+/* Headphones that are switched on call by themselves, first give them time for it */
+static DWORD WINAPI ArrangeThread(void *p) { GADGET *g = p; if (!g->Who.Type) Sleep(3000); if (g->Connected) Arrange(g); InterlockedDecrement(&g->Running); return 0; }
 
 static void Event(WORD Code, WORD Index, const BYTE *p, int n)
 {
@@ -430,7 +432,7 @@ static void Event(WORD Code, WORD Index, const BYTE *p, int n)
         g->Connected = TRUE;
         g->Seen = GetTickCount();
         Log("connected: %s", Text(&w));
-        if (g->Paired && w.Type && !g->Busy) { InterlockedIncrement(&g->Running); if (!Run(ArrangeThread, g)) InterlockedDecrement(&g->Running); }
+        if (g->Paired && (w.Type || g->Can & IS_SINK) && !g->Busy) { InterlockedIncrement(&g->Running); if (!Run(ArrangeThread, g)) InterlockedDecrement(&g->Running); }
         break;
     case DISCONNECTED:
         g->Connected = g->Ready = FALSE;

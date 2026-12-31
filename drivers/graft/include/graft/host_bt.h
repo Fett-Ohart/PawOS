@@ -21,7 +21,11 @@ BORDER void host_bt_wire_send(void *host, const void *packet, h_u32 count);     
 
 /* NT side (bt/btdoor_nt.c) */
 #ifndef __KERNEL__
-int  bt_door_start(void *driver_object);                     /* adds \\\\.\\PawBluetooth. Returns 0 when it's there */
+int  bt_door_start(void *driver_object);                     /* adds \\\\.\\PawBluetooth. Returns 0 when it's there. The driver has to pass on create, cleanup, close, device control and internal device control */
 int  bt_door_irp(void *device, void *irp, int *status);      /* 1: it was for that device, and is done */
 void bt_door_end(void);
+/* bt/rfcomm_nt.c, \\Device\\RfComm for Winsock. btdoor_nt.c calls these */
+int  rfcomm_start(void *driver_object);
+int  rfcomm_irp(void *device, void *irp, int *status);
+void rfcomm_end(void);
 #endif

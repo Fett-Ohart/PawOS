@@ -1,14 +1,14 @@
 @ stub BluetoothAddressToString
-@ stub BluetoothAuthenticateDevice
-@ stub BluetoothAuthenticateDeviceEx
-@ stub BluetoothAuthenticateMultipleDevices
+@ stdcall -import BluetoothAuthenticateDevice(ptr ptr ptr wstr long)
+@ stdcall -import BluetoothAuthenticateDeviceEx(ptr ptr ptr ptr long)
+@ stdcall -import BluetoothAuthenticateMultipleDevices(ptr ptr long ptr)
 @ stub BluetoothAuthenticationAgent
-@ stub BluetoothDisconnectDevice
-@ stub BluetoothDisplayDeviceProperties
-@ stub BluetoothEnableDiscovery
-@ stub BluetoothEnableIncomingConnections
-@ stub BluetoothEnumerateInstalledServices
-@ stub BluetoothEnumerateInstalledServicesEx
+@ stdcall -import BluetoothDisconnectDevice(ptr ptr)
+@ stdcall -import BluetoothDisplayDeviceProperties(ptr ptr)
+@ stdcall -import BluetoothEnableDiscovery(ptr long)
+@ stdcall -import BluetoothEnableIncomingConnections(ptr long)
+@ stdcall -import BluetoothEnumerateInstalledServices(ptr ptr ptr ptr)
+@ stdcall -import BluetoothEnumerateInstalledServicesEx(ptr ptr ptr ptr long)
 @ stub BluetoothFindBrowseGroupClose
 @ stub BluetoothFindClassIdClose
 @ stdcall -import BluetoothFindDeviceClose(ptr)
@@ -34,29 +34,29 @@
 @ stub BluetoothFindProtocolEntryClose
 @ stdcall -import BluetoothFindRadioClose(ptr)
 @ stub BluetoothFindServiceClose
-@ stub BluetoothGetDeviceInfo
+@ stdcall -import BluetoothGetDeviceInfo(ptr ptr)
 @ stdcall -import BluetoothGetRadioInfo(ptr ptr)
-@ stub BluetoothIsConnectable
-@ stub BluetoothIsDiscoverable
-@ stub BluetoothIsVersionAvailable
+@ stdcall -import BluetoothIsConnectable(ptr)
+@ stdcall -import BluetoothIsDiscoverable(ptr)
+@ stdcall -import BluetoothIsVersionAvailable(long long)
 @ stub BluetoothMapClassOfDeviceToImageIndex
 @ stub BluetoothMapClassOfDeviceToString
-@ stub BluetoothRegisterForAuthentication
+@ stdcall -import BluetoothRegisterForAuthentication(ptr ptr ptr ptr)
 @ stdcall -import BluetoothRegisterForAuthenticationEx(ptr ptr ptr ptr)
-@ stub BluetoothRemoveDevice
+@ stdcall -import BluetoothRemoveDevice(ptr)
 @ stdcall -import BluetoothSdpEnumAttributes(ptr long ptr ptr)
 @ stdcall -import BluetoothSdpGetAttributeValue(ptr long long ptr)
 @ stdcall -import BluetoothSdpGetContainerElementData(ptr long ptr ptr)
 @ stdcall -import BluetoothSdpGetElementData(ptr long ptr)
-@ stub BluetoothSdpGetString
-@ stub BluetoothSelectDevices
-@ stub BluetoothSelectDevicesFree
-@ stub BluetoothSendAuthenticationResponse
-@ stub BluetoothSendAuthenticationResponseEx
+@ stdcall -import BluetoothSdpGetString(ptr long ptr long ptr ptr)
+@ stdcall -import BluetoothSelectDevices(ptr)
+@ stdcall -import BluetoothSelectDevicesFree(ptr)
+@ stdcall -import BluetoothSendAuthenticationResponse(ptr ptr wstr)
+@ stdcall -import BluetoothSendAuthenticationResponseEx(ptr ptr)
 @ stub BluetoothSetLocalServiceInfo
-@ stub BluetoothSetServiceState
-@ stdcall -import BluetoothUnregisterAuthentication(long)
-@ stub BluetoothUpdateDeviceRecord
+@ stdcall -import BluetoothSetServiceState(ptr ptr ptr long)
+@ stdcall -import BluetoothUnregisterAuthentication(ptr)
+@ stdcall -import BluetoothUpdateDeviceRecord(ptr)
 @ stub BthpEnableAllServices
 @ stub BthpFindPnpInfo
 @ stub BthpMapStatusToErr

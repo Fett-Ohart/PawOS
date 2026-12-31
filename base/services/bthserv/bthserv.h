@@ -29,6 +29,7 @@ int BtSet(HANDLE h, int Level, int Option, const void *Data, int Size);
 int BtGet(HANDLE h, int Level, int Option, void *Data, int Room);
 int BtSecurity(HANDLE h, int Level);
 HANDLE BtL2cap(const WHO *w, WORD Psm, WORD Cid, int Level, int Ms, int *Error); /* a finished connection */
+void BtShut(HANDLE h);  /* whoever waits on it wakes up */
 BOOL HidDo(HANDLE h, DWORD Code, const void *In, DWORD Size, void *Out, DWORD Room, DWORD *Got);
 
 /* ---- The gadgets we know, main.c ---- */
@@ -55,6 +56,8 @@ struct GADGET
     DWORD Keys;
     BYTE LinkKey[25], Ltk[2][36], Irk[23];
     struct HID *Hid;            /* hid.c */
+    void *Sound;                /* sound.c */
+    void *Buttons;              /* buttons.c */
     LONG Running;               /* threads that hold it */
     BOOL Forgotten;
 };
@@ -108,8 +111,13 @@ int Rename(const char *Name);
 typedef struct { const BYTE *p; int n; } PART;
 BOOL SdpNext(PART *From, int *Type, PART *Out);     /* the next element. Types are SDP's: 1 number, 3 uuid, 4 text, 5 boolean, 6 sequence */
 DWORD SdpNumber(PART p);
+int SdpAskLong(const WHO *w, const BYTE Uuid[16], BYTE *Out, int Room); /* the same for a long one, as it is sent */
 int SdpAsk(const WHO *w, WORD Uuid, BYTE *Out, int Room); /* every attribute of every record with this service; size or negative */
 BOOL SdpAttribute(PART Record, WORD Id, int *Type, PART *Out);
+typedef struct OFFER OFFER;
+OFFER *SdpOffer(const BYTE *d, int n);  /* something a program of this PC offers to others */
+DWORD SdpWithdraw(OFFER *o);
+DWORD SdpHandle(const OFFER *o);
 DWORD WINAPI SdpServer(void *Nothing);
 
 /* ---- gatt.c ---- */
@@ -129,6 +137,18 @@ int GattWrite(GATT *g, WORD Handle, const BYTE *Data, int Size, BOOL Answer);
 void HidStart(GADGET *g);   /* paired and reachable: make it a keyboard, mouse or pad */
 void HidStop(GADGET *g);    /* without Lock */
 DWORD WINAPI HidListen(void *Psm);
+HANDLE PadPlug(GADGET *g, WORD Vendor, WORD Product, WORD Version, const void *Descriptor, int Size, volatile BOOL *End); /* closing it unplugs */
+
+/* ---- sound.c ---- */
+void SoundStart(GADGET *g); /* the same for headphones and speakers */
+void SoundStop(GADGET *g);
+DWORD WINAPI SoundListen(void *Nothing);
+BOOL SoundPlays(GADGET *g); /* right now */
+
+/* ---- buttons.c ---- */
+void ButtonsStart(GADGET *g);
+void ButtonsStop(GADGET *g);
+DWORD WINAPI ButtonsListen(void *Nothing);
 
 /* ---- pipe.c ---- */
 DWORD WINAPI PipeThread(void *Nothing);

@@ -97,6 +97,13 @@ int BtSet(HANDLE h, int Level, int Option, const void *Data, int Size) { struct 
 int BtGet(HANDLE h, int Level, int Option, void *Data, int Room) { struct pawbt_call c = { PAWBT_GETOPT }; c.a = Level; c.b = Option; return Call(h, &c, NULL, 0, Data, Room); }
 int BtSecurity(HANDLE h, int Level) { BYTE s[2] = { (BYTE)Level, 0 }; return BtSet(h, 274, 4, s, 2); } /* SOL_BLUETOOTH, BT_SECURITY */
 
+void BtShut(HANDLE h)
+{
+    struct pawbt_call c = { PAWBT_SHUTDOWN };
+    c.a = 2;
+    if (h) HidDo(h, IOCTL_PAWBT, &c, sizeof(c), &c, sizeof(c), NULL);
+}
+
 HANDLE BtL2cap(const WHO *w, WORD Psm, WORD Cid, int Level, int Ms, int *Error)
 {
     HANDLE h = BtNew(PAWBT_SEQPACKET, PAWBT_L2CAP);

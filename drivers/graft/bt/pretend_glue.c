@@ -186,7 +186,7 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
     Say("bluetooth: adapter added (%d)\n", e);
     if (e || bt_door_start(Driver)) { End(); return STATUS_UNSUCCESSFUL; }
     Driver->MajorFunction[IRP_MJ_CREATE] = Driver->MajorFunction[IRP_MJ_CLEANUP] = Driver->MajorFunction[IRP_MJ_CLOSE] =
-        Driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = Dispatch;
+        Driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = Driver->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL] = Dispatch;
     Driver->DriverUnload = Unload;
     return STATUS_SUCCESS;
 }
