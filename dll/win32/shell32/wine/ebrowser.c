@@ -35,7 +35,9 @@
 #include <wine/debug.h>
 #include <wine/unicode.h>
 
+#include "pidl.h"
 #include "shell32_main.h"
+#include "debughlp.h"
 
 #ifndef CWM_GETISHELLBROWSER
 #define CWM_GETISHELLBROWSER (WM_USER + 7)
