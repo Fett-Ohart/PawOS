@@ -170,6 +170,21 @@ TellWhereGitIs(VOID)
     }
 }
 
+/* PawOS on a stick keeps its temporary files in memory, 32 MB of it. That's far too little for Claude Code. */
+static VOID
+TellWhereRoomIs(VOID)
+{
+    WCHAR Path[MAX_PATH];
+
+    CreateDirectoryW(g_Place, NULL);
+    _snwprintf(Path, _countof(Path), L"%s\\temp", g_Place);
+    CreateDirectoryW(Path, NULL);
+    if (GetFileAttributesW(Path) == INVALID_FILE_ATTRIBUTES)
+        return;
+    SetEnvironmentVariableW(L"TEMP", Path);
+    SetEnvironmentVariableW(L"TMP", Path);
+}
+
 static VOID
 MakePlace(VOID)
 {
@@ -227,6 +242,7 @@ Start(PCWSTR Command, BOOL Visible, PCWSTR Title)
     PROCESS_INFORMATION Process;
     WCHAR Line[1024];
 
+    TellWhereRoomIs();
     lstrcpynW(Line, Command, _countof(Line));
     Startup.lpTitle = (PWSTR)Title;
     if (!CreateProcessW(NULL, Line, NULL, NULL, FALSE, Visible ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW, NULL, g_Place, &Startup, &Process))

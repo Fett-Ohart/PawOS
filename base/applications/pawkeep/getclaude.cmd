@@ -4,7 +4,10 @@ setlocal
 title Get Claude Code
 set PLACE=%SystemDrive%\Claude
 set BASH=%PLACE%\git\bin\bash.exe
-md "%PLACE%" 2>nul
+md "%PLACE%\temp" 2>nul
+rem On a stick the usual folder for this is in memory and far too small
+set TEMP=%PLACE%\temp
+set TMP=%TEMP%
 
 echo.
 echo  This downloads two things to this PC, about 400 MB together:

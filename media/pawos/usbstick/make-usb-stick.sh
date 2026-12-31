@@ -2,10 +2,19 @@
 # Makes a picture of a USB stick that starts PawOS on a PC with UEFI.
 #   make-usb-stick.sh BUILD-FOLDER OUTPUT.img             starts PawOS from the stick, and can install it
 #   make-usb-stick.sh --try-only BUILD-FOLDER OUTPUT.img  only starts it: no driver for the PC's own drives
+# Before BUILD-FOLDER, if wanted:
+#   --room MB      this much more free space, for example 2500 for Claude Code (media/pawos/CLAUDE-CODE.md)
+#   --add FOLDER   copies what is in FOLDER onto the stick, too
 # Needs a finished "ninja bootcd", and mtools, dosfstools and sfdisk.
 set -euo pipefail
 LIST=bootcd DROP=/dev/null EXTRA=()
-[ "$1" = --try-only ] && { shift; TRY=1; LIST=livecd; }
+ROOM=400 ADD=
+while :; do case $1 in
+    --try-only) TRY=1; LIST=livecd; shift;;
+    --room) ROOM=$((400 + $2)); shift 2;;
+    --add) ADD=$(realpath "$2"); shift 2;;
+    *) break;;
+esac; done
 B=$(realpath "$1"); OUT=$(realpath -m "$2"); HERE=$(dirname "$(realpath "$0")"); SRC=$(realpath "$HERE/../../..")
 [ "${TRY:-}" ] && { DROP=$HERE/internal-drives.txt; EXTRA=("$HERE/try-only.inf"); }
 W=$(mktemp -d -p "$(dirname "$OUT")"); trap 'rm -rf "$W"' EXIT
@@ -59,7 +68,9 @@ cp --remove-destination "$HERE/freeldr.ini" "$W/files/freeldr.ini"
 # "Test this PC" knows the stick by a pawos.log in its root, and saves its report next to it.
 printf 'The start log of this stick is in the folder reactos, in the file debug.log.\r\n' > "$W/files/pawos.log"
 
-MB=$(( $(du -smL "$W/files" | cut -f1) * 5 / 4 + 400 ))
+[ "$ADD" ] && cp -r --remove-destination "$ADD/." "$W/files/"
+
+MB=$(( $(du -smL "$W/files" | cut -f1) * 5 / 4 + ROOM ))
 rm -f "$OUT"; truncate -s $((MB + 1))M "$OUT"
 printf 'label: dos\nlabel-id: 0x50415753\nstart=2048, type=c, bootable\n' | sfdisk -q "$OUT"
 mkfs.fat -F 32 -n PAWOS --offset 2048 "$OUT" $((MB * 1024)) >/dev/null

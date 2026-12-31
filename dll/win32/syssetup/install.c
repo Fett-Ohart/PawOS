@@ -48,6 +48,51 @@ LiveTempFormatCallback(CALLBACKCOMMAND Command, ULONG Modifier, PVOID Argument)
     return TRUE;
 }
 
+static VOID
+SetLiveTempPath(PCWSTR TempPath)
+{
+    const DWORD Size = (wcslen(TempPath) + 1) * sizeof(WCHAR);
+    HKEY hKey;
+
+    SetEnvironmentVariableW(L"TEMP", TempPath);
+    SetEnvironmentVariableW(L"TMP", TempPath);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+                      0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(hKey, L"TEMP", 0, REG_SZ, (const BYTE*)TempPath, Size);
+        RegSetValueExW(hKey, L"TMP", 0, REG_SZ, (const BYTE*)TempPath, Size);
+        RegCloseKey(hKey);
+    }
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(hKey, L"TEMP", 0, REG_SZ, (const BYTE*)TempPath, Size);
+        RegSetValueExW(hKey, L"TMP", 0, REG_SZ, (const BYTE*)TempPath, Size);
+        RegCloseKey(hKey);
+    }
+}
+
+/* A PawOS stick with lots of room can hold the temporary files itself.
+ * Setups like Firefox's don't fit into the RAM disk. */
+static BOOL
+UseStickForLiveTemp(VOID)
+{
+    WCHAR TempPath[MAX_PATH];
+    ULARGE_INTEGER Free;
+
+    if (!GetEnvironmentVariableW(L"SystemDrive", TempPath, _countof(TempPath) - 8))
+        return FALSE;
+    wcscat(TempPath, L"\\");
+    if (!GetDiskFreeSpaceExW(TempPath, &Free, NULL, NULL) || Free.QuadPart < 2048ULL * 1024 * 1024)
+        return FALSE;
+    wcscat(TempPath, L"Temp");
+    if (!CreateDirectoryW(TempPath, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+        return FALSE;
+
+    SetLiveTempPath(TempPath);
+    return TRUE;
+}
+
 static BOOL
 CreateLiveTempRamDisk(VOID)
 {
@@ -59,7 +104,6 @@ CreateLiveTempRamDisk(VOID)
     IO_STATUS_BLOCK IoStatus;
     HANDLE hRamdisk;
     NTSTATUS Status;
-    HKEY hKey;
     DWORD Attempts;
     const WCHAR TempPath[] = L"R:\\Temp";
 
@@ -107,22 +151,7 @@ CreateLiveTempRamDisk(VOID)
     if (!CreateDirectoryW(TempPath, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
         return FALSE;
 
-    SetEnvironmentVariableW(L"TEMP", TempPath);
-    SetEnvironmentVariableW(L"TMP", TempPath);
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-                      L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
-                      0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
-    {
-        RegSetValueExW(hKey, L"TEMP", 0, REG_SZ, (const BYTE*)TempPath, sizeof(TempPath));
-        RegSetValueExW(hKey, L"TMP", 0, REG_SZ, (const BYTE*)TempPath, sizeof(TempPath));
-        RegCloseKey(hKey);
-    }
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
-    {
-        RegSetValueExW(hKey, L"TEMP", 0, REG_SZ, (const BYTE*)TempPath, sizeof(TempPath));
-        RegSetValueExW(hKey, L"TMP", 0, REG_SZ, (const BYTE*)TempPath, sizeof(TempPath));
-        RegCloseKey(hKey);
-    }
+    SetLiveTempPath(TempPath);
     DPRINT1("LiveCD temp RAM disk ready at R:\\Temp\n");
     return TRUE;
 }
@@ -1360,7 +1389,7 @@ InstallLiveCD(VOID)
     if (!CommonInstall(FALSE))
         goto error;
 
-    if (!CreateLiveTempRamDisk())
+    if (!UseStickForLiveTemp() && !CreateLiveTempRamDisk())
         DPRINT1("LiveCD is continuing without a writable temporary directory\n");
 
     /* Install the TCP/IP protocol driver */

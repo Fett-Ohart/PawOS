@@ -281,11 +281,9 @@ E1000FreeRxQueue(
                 RxBuffer->VirtualAddress = NULL;
             }
 
-            if (RxBuffer->NetBufferList != NULL)
-            {
-                NdisFreeNetBufferList(RxBuffer->NetBufferList);
-                RxBuffer->NetBufferList = NULL;
-            }
+            /* The NBL is not ours to free here: every one that was indicated has come back
+             * through E1000ReturnNetBufferLists, which freed it */
+            RxBuffer->NetBufferList = NULL;
         }
 
         NdisFreeMemory(RxQueue->Buffers, sizeof(E1000_RX_BUFFER) * RxQueue->Count, 0);

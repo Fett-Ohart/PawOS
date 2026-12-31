@@ -13,7 +13,17 @@ Claude Code itself.
 2. The line for "Windows CMD" from Claude's website, typed into PawOS's command window (`cmd`).
 3. `%USERPROFILE%\.local\bin\claude`, then sign in. Like on Windows, plain `claude` only works once that folder is in the PATH (the installer says so).
 
-It needs about 700 MB, more than the live stick has free: install PawOS to a drive first.
+It needs about 700 MB, more than a normal PawOS stick has free: install PawOS to a drive first, or make a stick with room.
+
+## From a stick, without installing PawOS
+
+`make-usb-stick.sh --try-only --room 2500 BUILD-FOLDER OUT.img` makes one for sticks of 8 GB and more. `--add FOLDER` can put
+Git on it beforehand, as `Claude/git`. The "try only" kind has no driver for the drives inside the PC, so whatever runs
+there can't write to them.
+
+What's different: files on the stick stay, settings and drivers are forgotten at every restart. So the switch has to be
+turned on again after each start, and after a crash somebody has to start the stick again. The sign-in is a file on the
+stick: whoever has the stick has it, too. Sign out (`claude auth logout`) or erase the stick when you're done.
 
 ## Testing a PC on its own
 
