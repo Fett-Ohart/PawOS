@@ -234,6 +234,20 @@ static void start_service(void)
     CloseServiceHandle(manager);
 }
 
+/* Another program could offer a pipe with the same name before the service starts,
+ * and get to hear what this one plays. The owner of the real one is the system. */
+static BOOL is_engine(HANDLE pipe)
+{
+    char buffer[sizeof(SECURITY_DESCRIPTOR) + 2 * SECURITY_MAX_SID_SIZE];
+    PSID owner;
+    BOOL defaulted;
+    DWORD size;
+
+    return GetKernelObjectSecurity(pipe, OWNER_SECURITY_INFORMATION, buffer, sizeof(buffer), &size) &&
+           GetSecurityDescriptorOwner(buffer, &owner, &defaulted) && owner &&
+           IsWellKnownSid(owner, WinLocalSystemSid);
+}
+
 /* Connects and asks about the device of a flow */
 static HRESULT engine_connect(EDataFlow flow, HANDLE *pipe, AE_REPLY *reply)
 {
@@ -264,6 +278,13 @@ static HRESULT engine_connect(EDataFlow flow, HANDLE *pipe, AE_REPLY *reply)
     if (*pipe == INVALID_HANDLE_VALUE)
     {
         WARN("No audio engine (%u)\n", GetLastError());
+        return AUDCLNT_E_SERVICE_NOT_RUNNING;
+    }
+    if (!is_engine(*pipe))
+    {
+        ERR("The audio engine's pipe isn't from the audio engine\n");
+        CloseHandle(*pipe);
+        *pipe = INVALID_HANDLE_VALUE;
         return AUDCLNT_E_SERVICE_NOT_RUNNING;
     }
 

@@ -24,6 +24,9 @@
 #include <winreg.h>
 #include <audiosrv/audioengine.h>
 
+/* Not in our headers yet */
+WINADVAPI BOOL WINAPI IsTokenRestricted(HANDLE Token);
+
 #define NDEBUG
 #include <debug.h>
 
@@ -38,11 +41,23 @@
 #define IDLE_CLOSE_MS       1500
 #define RETRY_MS            500
 #define JACK_CHECK_MS       700
+#define LOOK_MS             2000    /* For users who sign out */
 #define CHANGE_WAIT_MS      400     /* A headset arrives in several parts */
 
 C_ASSERT(AE_SURROUND == SURROUND_CHANNELS);
 C_ASSERT(PERIOD_FRAMES <= SURROUND_MAX_FRAMES);
 C_ASSERT(PERIOD_FRAMES == DEVICE_PERIOD);
+
+/* Who asks, from the token of the connection */
+typedef struct _CALLER
+{
+    WCHAR User[128];            /* SID */
+    POWNER Owner;
+    ULONG SessionId;
+    BOOL System;
+    BOOL Person;                /* Signed in at this PC, not a service or a visitor over the network */
+    BOOL Sandboxed;             /* A program that was given fewer rights than its user has */
+} CALLER, *PCALLER;
 
 typedef struct _SESSION
 {
@@ -51,6 +66,8 @@ typedef struct _SESSION
     ULONG Streams;
     AE_SESSION_INFO Info;
     PROGRAM Program;
+    POWNER Owner;
+    BOOL System;                /* PawOS's own sounds, which everybody may turn down */
     GUID Wanted;                /* The device the user sent it to, or zero */
 } SESSION, *PSESSION;
 
@@ -65,6 +82,8 @@ typedef struct _STREAM
     BOOL Recording;             /* The engine produces, the program consumes */
     BOOL Loopback;
     BOOL Running;
+    BOOL System;
+    ULONG SessionId;            /* The logon session it records for */
     GUID DeviceId;              /* The device the program chose, or zero */
     BOOL Follows;               /* That was the default. The stream goes along when it changes. */
     PDEVICE Device;             /* Where it is now. NULL: a device that's gone, so silence. */
@@ -271,15 +290,24 @@ FindSession(const AE_SESSION_INFO *Info)
     return NULL;
 }
 
+/* Nobody can see or change what the programs of another user do */
+static BOOL
+MayTouch(const CALLER *Caller, PSESSION Session)
+{
+    return Session->Owner == Caller->Owner || Session->System;
+}
+
 /* Process is the program that asks. Only it can make sessions of its own. */
 static PSESSION
-GetSession(const AE_SESSION_INFO *Info, HANDLE Process, ULONG Pid)
+GetSession(const AE_SESSION_INFO *Info, HANDLE Process, ULONG Pid, const CALLER *Caller)
 {
     PSESSION Session;
 
     PurgeSessions();
 
     Session = FindSession(Info);
+    if (Session && !MayTouch(Caller, Session))
+        return NULL;
     if (Session || Info->Pid != Pid || SessionCount >= MAX_SESSIONS)
         return Session;
 
@@ -294,6 +322,8 @@ GetSession(const AE_SESSION_INFO *Info, HANDLE Process, ULONG Pid)
         return NULL;
     }
 
+    Session->Owner = Caller->Owner;
+    Session->System = Caller->System;
     Session->Info.Guid = Info->Guid;
     Session->Info.Pid = Pid;
     Session->Info.Flow = Info->Flow;
@@ -378,25 +408,26 @@ static PDEVICE
 StreamDevice(PSTREAM Stream)
 {
     ULONG Flow = Stream->Session->Info.Flow;
+    POWNER Owner = Stream->Session->Owner;
     PDEVICE Device = NULL;
 
     if (Stream->Generation == DevicesGeneration)
         return Stream->Device;
 
     if (!Stream->Loopback && !IsEqualGUID(&Stream->Session->Wanted, &ZeroId))
-        Device = FindDevice(&Stream->Session->Wanted);
+        Device = FindDevice(Owner, &Stream->Session->Wanted);
 
     if (!Device)
     {
         if (IsEqualGUID(&Stream->DeviceId, &ZeroId))
-            Device = Stream->Loopback ? Speakers : DefaultDevice(Flow);
+            Device = Stream->Loopback ? Speakers : DefaultDevice(Owner, Flow);
         else if (Stream->Follows)
-            Device = DefaultDevice(Flow);
+            Device = DefaultDevice(Owner, Flow);
         else
-            Device = FindDevice(&Stream->DeviceId);
+            Device = FindDevice(Owner, &Stream->DeviceId);
     }
     if (!Device && !Stream->Recording)
-        Device = DefaultDevice(AE_FLOW_RENDER);
+        Device = DefaultDevice(Owner, AE_FLOW_RENDER);
 
     Stream->Device = Device;
     Stream->Generation = DevicesGeneration;
@@ -557,12 +588,23 @@ AddStream(PSTREAM Stream, ULONG BufferIndex)
     Stream->InBuffer[BufferIndex] = Count;
 }
 
+/*
+ * With several people signed in, only the programs of the one at the screen
+ * hear anything. The others would listen in on that person.
+ */
+static BOOL
+MayHear(PSTREAM Stream)
+{
+    return Stream->System || Stream->SessionId == WTSGetActiveConsoleSessionId();
+}
+
 /* Hands recorded sound to a program */
 static VOID
 FeedStream(PSTREAM Stream, const float *Data, ULONG Count)
 {
     PAE_RING Ring = Stream->Ring;
     LONG64 Used = Stream->Position - Ring->Read;
+    BOOL Hears = MayHear(Stream);
     ULONG Index, i;
 
     if (Used < 0 || Used + Count > Stream->Frames)
@@ -575,8 +617,8 @@ FeedStream(PSTREAM Stream, const float *Data, ULONG Count)
         Index = (ULONG)((ULONG64)Stream->Position % Stream->Frames);
         for (i = 0; i < Count; i++)
         {
-            Ring->Data[Index * 2] = Data[i * 2];
-            Ring->Data[Index * 2 + 1] = Data[i * 2 + 1];
+            Ring->Data[Index * 2] = Hears ? Data[i * 2] : 0.0f;
+            Ring->Data[Index * 2 + 1] = Hears ? Data[i * 2 + 1] : 0.0f;
             if (++Index == Stream->Frames)
                 Index = 0;
         }
@@ -1057,11 +1099,64 @@ TransferAll(HANDLE Pipe, PVOID Buffer, ULONG Length, BOOL Write)
     return TRUE;
 }
 
+static BOOL
+IdentifyCaller(HANDLE Token, PCALLER Caller)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    union
+    {
+        TOKEN_USER User;
+        TOKEN_MANDATORY_LABEL Label;
+        UCHAR Bytes[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } Info;
+    PSID Interactive;
+    PWSTR Sid;
+    ULONG Length;
+
+    memset(Caller, 0, sizeof(*Caller));
+    if (!GetTokenInformation(Token, TokenUser, &Info, sizeof(Info), &Length) ||
+        !ConvertSidToStringSidW(Info.User.User.Sid, &Sid))
+    {
+        return FALSE;
+    }
+    lstrcpynW(Caller->User, Sid, RTL_NUMBER_OF(Caller->User));
+    Caller->System = !wcscmp(Sid, L"S-1-5-18");
+    LocalFree(Sid);
+
+    if (!GetTokenInformation(Token, TokenSessionId, &Caller->SessionId, sizeof(ULONG), &Length))
+        return FALSE;
+
+    Caller->Person = Caller->System;
+    if (!Caller->System &&
+        AllocateAndInitializeSid(&NtAuthority, 1, SECURITY_INTERACTIVE_RID, 0, 0, 0, 0, 0, 0, 0, &Interactive))
+    {
+        if (!CheckTokenMembership(Token, Interactive, &Caller->Person))
+            Caller->Person = FALSE;
+        FreeSid(Interactive);
+    }
+
+    Caller->Sandboxed = IsTokenRestricted(Token);
+    if (GetTokenInformation(Token, TokenIntegrityLevel, &Info, sizeof(Info), &Length) &&
+        *GetSidSubAuthority(Info.Label.Label.Sid, 0) < SECURITY_MANDATORY_MEDIUM_RID)
+    {
+        Caller->Sandboxed = TRUE;
+    }
+
+    EnterCriticalSection(&EngineLock);
+    Caller->Owner = GetOwner(Caller->User);
+    if (Caller->Owner && Caller->Person)
+        OwnerSeen(Caller->Owner, Caller->SessionId);
+    LeaveCriticalSection(&EngineLock);
+    SetEvent(SaveEvent);        /* That thread also looks who signs out */
+    return Caller->Owner != NULL;
+}
+
 /* Opened with the rights of the program, so it can't name someone else's */
 static HANDLE
-OpenClient(HANDLE Pipe, ULONG Pid)
+OpenClient(HANDLE Pipe, ULONG Pid, PCALLER Caller)
 {
-    HANDLE Process;
+    HANDLE Process, Token;
+    BOOL Known = FALSE;
 
     if (!ImpersonateNamedPipeClient(Pipe))
     {
@@ -1069,10 +1164,23 @@ OpenClient(HANDLE Pipe, ULONG Pid)
         return NULL;
     }
     Process = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_INFORMATION | SYNCHRONIZE, FALSE, Pid);
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token))
+        Token = NULL;
     if (!RevertToSelf())
     {
         /* Never go on with the wrong rights */
         ExitProcess(1);
+    }
+
+    if (Token)
+    {
+        Known = IdentifyCaller(Token, Caller);
+        CloseHandle(Token);
+    }
+    if (!Known && Process)
+    {
+        CloseHandle(Process);
+        Process = NULL;
     }
     return Process;
 }
@@ -1111,7 +1219,8 @@ DoHello(const AE_REQUEST *Request, PAE_REPLY Reply)
 }
 
 static PSTREAM
-OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid, const GUID *DeviceId)
+OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid, const GUID *DeviceId,
+           const CALLER *Caller)
 {
     PSTREAM Stream;
     HANDLE Section, Theirs;
@@ -1122,6 +1231,13 @@ OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid
           Request->Session.Flow == AE_FLOW_CAPTURE)))
     {
         Reply->Status = E_INVALIDARG;
+        return NULL;
+    }
+
+    /* Services and visitors have no business with the microphone */
+    if ((Request->Loopback || Request->Session.Flow == AE_FLOW_CAPTURE) && !Caller->Person)
+    {
+        Reply->Status = E_ACCESSDENIED;
         return NULL;
     }
 
@@ -1153,14 +1269,17 @@ OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid
     Stream->Loopback = Request->Loopback != 0;
     Stream->Recording = Stream->Loopback || Request->Session.Flow == AE_FLOW_CAPTURE;
 
+    Stream->System = Caller->System;
+    Stream->SessionId = Caller->SessionId;
+
     EnterCriticalSection(&EngineLock);
-    Stream->Session = GetSession(&Request->Session, Process, Pid);
+    Stream->Session = GetSession(&Request->Session, Process, Pid, Caller);
     if (Stream->Session)
     {
-        PDEVICE Device = FindDevice(DeviceId);
+        PDEVICE Device = FindDevice(Caller->Owner, DeviceId);
 
         Stream->DeviceId = *DeviceId;
-        Stream->Follows = Device && !Stream->Loopback && Device == DefaultDevice(Request->Session.Flow);
+        Stream->Follows = Device && !Stream->Loopback && Device == DefaultDevice(Caller->Owner, Request->Session.Flow);
         Stream->Session->Streams++;
         InsertTailList(&StreamList, &Stream->Entry);
     }
@@ -1218,7 +1337,8 @@ StartStream(PSTREAM Stream, const AE_REQUEST *Request, HANDLE Process)
 }
 
 static VOID
-DoSession(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, HANDLE Process, ULONG Pid)
+DoSession(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, HANDLE Process, ULONG Pid,
+          const CALLER *Caller)
 {
     PSESSION Session = NULL;
     PPROGRAM Program = NULL;
@@ -1234,14 +1354,14 @@ DoSession(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, HANDLE Proces
         for (Entry = SessionList.Flink; Entry != &SessionList; Entry = Entry->Flink)
         {
             Session = CONTAINING_RECORD(Entry, SESSION, Entry);
-            if (Session->Info.Flow == Request->Session.Flow && Index++ == Request->Index)
+            if (Session->Info.Flow == Request->Session.Flow && MayTouch(Caller, Session) && Index++ == Request->Index)
                 break;
             Session = NULL;
         }
     }
     else
     {
-        Session = GetSession(&Request->Session, Process, Pid);
+        Session = GetSession(&Request->Session, Process, Pid, Caller);
     }
 
     if (Session)
@@ -1354,14 +1474,16 @@ JackThread(PVOID Parameter)
 /* THE MADE-UP DEVICES ********************************************************/
 
 static PSESSION
-NextSession(ULONG Index)
+NextSession(const CALLER *Caller, ULONG Index)
 {
     PLIST_ENTRY Entry;
 
     for (Entry = SessionList.Flink; Entry != &SessionList; Entry = Entry->Flink)
     {
-        if (!Index--)
-            return CONTAINING_RECORD(Entry, SESSION, Entry);
+        PSESSION Session = CONTAINING_RECORD(Entry, SESSION, Entry);
+
+        if (MayTouch(Caller, Session) && !Index--)
+            return Session;
     }
     return NULL;
 }
@@ -1369,7 +1491,7 @@ NextSession(ULONG Index)
 static VOID
 GetPlayer(PSESSION Session, PAE_PLAYER_INFO Info)
 {
-    PDEVICE Device = DefaultDevice(Session->Info.Flow);
+    PDEVICE Device = DefaultDevice(Session->Owner, Session->Info.Flow);
     PLIST_ENTRY Entry;
 
     for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
@@ -1398,9 +1520,11 @@ GetPlayer(PSESSION Session, PAE_PLAYER_INFO Info)
 }
 
 static VOID
-DoDevices(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, GUID *ConnectionDevice)
+DoDevices(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, GUID *ConnectionDevice,
+          const CALLER *Caller)
 {
     static const HRESULT NotFound = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    POWNER Owner = Caller->Owner;
     AE_SESSION_INFO Key;
     PPROGRAM Program = NULL;
     PSESSION Session;
@@ -1412,7 +1536,7 @@ DoDevices(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, GUID *Connect
     {
         case AeUseDevice:
             Reply->Status = S_OK;
-            if (!IsEqualGUID(&Request->Device.Id, &ZeroId) && !FindDevice(&Request->Device.Id))
+            if (!IsEqualGUID(&Request->Device.Id, &ZeroId) && !FindDevice(Owner, &Request->Device.Id))
                 Reply->Status = NotFound;
             else
                 *ConnectionDevice = Request->Device.Id;
@@ -1420,12 +1544,12 @@ DoDevices(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, GUID *Connect
 
         case AeGetDevice:
         case AeEnumDevice:
-            Device = Request->Op == AeGetDevice ? FindDevice(&Request->Device.Id) : NextDevice(Request->Index);
+            Device = Request->Op == AeGetDevice ? FindDevice(Owner, &Request->Device.Id) : NextDevice(Owner, Request->Index);
             Reply->Status = Device ? S_OK : NotFound;
             Reply->Section = DevicesGeneration;
             if (!Device)
                 break;
-            GetDevice(Device, &Reply->Device);
+            GetDevice(Owner, Device, &Reply->Device);
             if (Device == Speakers || Device == Microphone)
             {
                 /* After surround, and also while nothing is mixed */
@@ -1435,34 +1559,34 @@ DoDevices(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, GUID *Connect
             break;
 
         case AeSetDevice:
-            Reply->Status = SetDevice(&Request->Device, Request->Fields);
+            Reply->Status = SetDevice(Owner, &Request->Device, Request->Fields);
             break;
 
         case AeDeleteDevice:
-            Reply->Status = DeleteDevice(&Request->Device.Id);
+            Reply->Status = DeleteDevice(Owner, &Request->Device.Id);
             break;
 
         case AeSetDefault:
             Reply->Status = Request->Index <= AE_FLOW_CAPTURE ?
-                            SetDefaultDevice(&Request->Device.Id, Request->Index) : E_INVALIDARG;
+                            SetDefaultDevice(Owner, &Request->Device.Id, Request->Index) : E_INVALIDARG;
             break;
 
         case AeEnumRoute:
-            Reply->Status = GetRoute(Request->Index, &Reply->Route);
+            Reply->Status = GetRoute(Owner, Request->Index, &Reply->Route);
             break;
 
         case AeSetRoute:
-            Reply->Status = SetRoute(&Request->Route);
+            Reply->Status = SetRoute(Owner, &Request->Route);
             break;
 
         case AeDeleteRoute:
-            Reply->Status = DeleteRoute(&Request->Route);
+            Reply->Status = DeleteRoute(Owner, &Request->Route);
             break;
 
         case AeEnumPlayer:
             if (!Request->Index)
                 PurgeSessions();
-            Session = NextSession(Request->Index);
+            Session = NextSession(Caller, Request->Index);
             Reply->Status = Session ? S_OK : NotFound;
             if (Session)
                 GetPlayer(Session, &Reply->Player);
@@ -1473,7 +1597,9 @@ DoDevices(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, GUID *Connect
             Key.Pid = Request->Player.Pid;
             Key.Flow = Request->Player.Flow;
             Session = FindSession(&Key);
-            Device = FindDevice(&Request->Player.Wanted);
+            if (Session && Session->Owner != Owner)
+                Session = NULL;
+            Device = FindDevice(Owner, &Request->Player.Wanted);
             Reply->Status = Session ? S_OK : NotFound;
             if (!Session)
                 break;
@@ -1518,16 +1644,45 @@ DoDevices(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, GUID *Connect
 static DWORD WINAPI
 SaveThread(PVOID Parameter)
 {
+    BOOL Look = FALSE;
+
     UNREFERENCED_PARAMETER(Parameter);
 
     for (;;)
     {
-        WaitForSingleObject(SaveEvent, INFINITE);
+        WaitForSingleObject(SaveEvent, Look ? LOOK_MS : INFINITE);
         Sleep(1000);
+        Look = OwnersCheck(&EngineLock);
         if (DevicesUnsaved)
             DevicesSave(&EngineLock);
     }
     return 0;
+}
+
+/*
+ * Playing and recording is for all programs of a person. Changing how the sound
+ * goes, or what other programs do, isn't for one that was locked in a sandbox,
+ * nor for services and visitors.
+ */
+static BOOL
+MayAsk(const CALLER *Caller, const AE_REQUEST *Request, ULONG Pid)
+{
+    switch (Request->Op)
+    {
+        case AeSetSession:
+            return !Request->Session.Pid || Request->Session.Pid == Pid ||
+                   (Caller->Person && !Caller->Sandboxed);
+
+        case AeSetSurround:
+        case AeSetDevice:
+        case AeDeleteDevice:
+        case AeSetDefault:
+        case AeSetRoute:
+        case AeDeleteRoute:
+        case AeSetPlayer:
+            return Caller->Person && !Caller->Sandboxed;
+    }
+    return TRUE;
 }
 
 static DWORD WINAPI
@@ -1539,6 +1694,7 @@ ConnectionThread(PVOID Parameter)
     AE_REPLY Reply;
     ULONG Pid = 0;
     GUID DeviceId = ZeroId;
+    CALLER Caller;
 
     while (TransferAll(Pipe, &Request, sizeof(Request), FALSE))
     {
@@ -1546,7 +1702,7 @@ ConnectionThread(PVOID Parameter)
         {
             /* The first request says who it is */
             Pid = Request.Index;
-            Process = OpenClient(Pipe, Pid);
+            Process = OpenClient(Pipe, Pid, &Caller);
             if (!Process)
                 break;
             if (Request.Op != AeHello)
@@ -1559,9 +1715,13 @@ ConnectionThread(PVOID Parameter)
         Reply.Surround = SurroundOn;
         Reply.Status = E_INVALIDARG;
 
-        if (Request.Version == AE_VERSION && Request.Op >= AeUseDevice)
+        if (Request.Version == AE_VERSION && !MayAsk(&Caller, &Request, Pid))
         {
-            DoDevices(&Request, &Reply, Pipe, &DeviceId);
+            Reply.Status = E_ACCESSDENIED;
+        }
+        else if (Request.Version == AE_VERSION && Request.Op >= AeUseDevice)
+        {
+            DoDevices(&Request, &Reply, Pipe, &DeviceId, &Caller);
         }
         else if (Request.Version == AE_VERSION && Request.Session.Flow <= AE_FLOW_CAPTURE)
         {
@@ -1578,7 +1738,7 @@ ConnectionThread(PVOID Parameter)
                     if (!Stream)
                     {
                         Request.Session.Pid = Pid;
-                        Stream = OpenStream(&Request, &Reply, Process, Pid, &DeviceId);
+                        Stream = OpenStream(&Request, &Reply, Process, Pid, &DeviceId, &Caller);
                     }
                     break;
 
@@ -1600,7 +1760,7 @@ ConnectionThread(PVOID Parameter)
                 case AeGetSession:
                 case AeSetSession:
                 case AeEnumSession:
-                    DoSession(&Request, &Reply, Pipe, Process, Pid);
+                    DoSession(&Request, &Reply, Pipe, Process, Pid, &Caller);
                     break;
 
                 case AeGetPeak:
@@ -1637,9 +1797,11 @@ ListenThread(PVOID Parameter)
 
     UNREFERENCED_PARAMETER(Parameter);
 
-    /* Everyone may connect, only we may offer the pipe (no FILE_CREATE_PIPE_INSTANCE) */
+    /* Everyone on this PC may connect, but nobody from another one (NU) or without a name
+       (AN). Only we may offer the pipe (no FILE_CREATE_PIPE_INSTANCE), and mmdevapi looks
+       that it really is ours (O:SY). */
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"D:(A;;GA;;;SY)(A;;0x12019b;;;WD)", SDDL_REVISION_1,
+            L"O:SYD:(D;;FA;;;NU)(D;;FA;;;AN)(A;;FA;;;SY)(A;;0x12019b;;;WD)", SDDL_REVISION_1,
             &Attributes.lpSecurityDescriptor, NULL))
     {
         DPRINT1("No security descriptor for the audio engine (%lu)\n", GetLastError());

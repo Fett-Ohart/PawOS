@@ -13,6 +13,25 @@
 
 typedef struct _DEVICE *PDEVICE;
 
+/*
+ * Somebody with an account on this PC. Everyone has made-up devices, routes and
+ * defaults of their own. Nobody sees, hears or changes those of somebody else.
+ */
+typedef struct _OWNER *POWNER;
+
+/* Made when there's none yet. NULL: no memory, or too many. */
+POWNER GetOwner(PCWSTR User);
+
+/* A program of this user connected, in this logon session */
+VOID OwnerSeen(POWNER Owner, ULONG SessionId);
+
+/* The user is signed in and it's their turn at the screen. Only then is their
+   mixer given the microphone. */
+BOOL OwnerPresent(POWNER Owner);
+
+/* Looks who signed out. Without the lock, it asks the registry. TRUE: look again later. */
+BOOL OwnersCheck(PCRITICAL_SECTION Lock);
+
 /* The engine lock is held for all of these, but not for DevicesInit and DevicesSave */
 
 VOID DevicesInit(VOID);
@@ -26,8 +45,9 @@ VOID DevicesSave(PCRITICAL_SECTION Lock);
 
 extern PDEVICE Speakers, Microphone;
 
-PDEVICE FindDevice(const GUID *Id);
-PDEVICE DefaultDevice(ULONG Flow);
+/* The real devices, and those of the owner */
+PDEVICE FindDevice(POWNER Owner, const GUID *Id);
+PDEVICE DefaultDevice(POWNER Owner, ULONG Flow);
 const GUID *DeviceId(PDEVICE Device);
 ULONG DeviceKind(PDEVICE Device);
 
@@ -47,11 +67,11 @@ VOID DevicesForget(VOID);
 /* Whether the sound of From arrives at To, on any way that isn't muted */
 BOOL DeviceReaches(PDEVICE From, PDEVICE To);
 
-VOID GetDevice(PDEVICE Device, PAE_DEVICE_INFO Info);
-PDEVICE NextDevice(ULONG Index);
-HRESULT SetDevice(const AE_DEVICE_INFO *Info, ULONG Fields);
-HRESULT DeleteDevice(const GUID *Id);
-HRESULT SetDefaultDevice(const GUID *Id, ULONG Flow);
-HRESULT GetRoute(ULONG Index, PAE_ROUTE_INFO Info);
-HRESULT SetRoute(const AE_ROUTE_INFO *Info);
-HRESULT DeleteRoute(const AE_ROUTE_INFO *Info);
+VOID GetDevice(POWNER Owner, PDEVICE Device, PAE_DEVICE_INFO Info);
+PDEVICE NextDevice(POWNER Owner, ULONG Index);
+HRESULT SetDevice(POWNER Owner, const AE_DEVICE_INFO *Info, ULONG Fields);
+HRESULT DeleteDevice(POWNER Owner, const GUID *Id);
+HRESULT SetDefaultDevice(POWNER Owner, const GUID *Id, ULONG Flow);
+HRESULT GetRoute(POWNER Owner, ULONG Index, PAE_ROUTE_INFO Info);
+HRESULT SetRoute(POWNER Owner, const AE_ROUTE_INFO *Info);
+HRESULT DeleteRoute(POWNER Owner, const AE_ROUTE_INFO *Info);

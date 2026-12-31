@@ -66,14 +66,32 @@ signed: they live in the engine, and `mmdevapi` lists them beside the real ones,
 - The speakers and the microphone are always in the list, under the same two ids. They stand for whatever the engine uses
   now, so a route to the speakers follows a headset that is plugged in.
 - `AeSetDefault` says where programs play that don't choose. `AeSetPlayer` sends one program somewhere, and the engine remembers it.
-- It all stays after the program that made it has ended, and after a restart (`HKLM\SOFTWARE\PawOS\Sound\Devices`).
-- Any program may do this, as it may change another's volume. The words are in `sdk/include/reactos/libs/audiosrv/audioengine.h`,
+- It all stays after the program that made it has ended, and after a restart (`HKLM\SOFTWARE\PawOS\Sound\Devices`,
+  a key for each user).
+- Any program of a user may do this, as it may change another's volume. See "Who may do what". The words are in `sdk/include/reactos/libs/audiosrv/audioengine.h`,
   from `AeUseDevice` on.
 - `base/services/audiosrv/test/channels.cpp` tries all of it and says what is wrong. Build it with
   `x86_64-w64-mingw32-g++ -static -I<folder of audioengine.h> channels.cpp -lole32 -luuid -lksuser`.
 - **Not there:** a program that has a device open isn't told when the list changes, it has to look again. The old waveOut
   programs only see the default. Eight channels into a made-up output are mixed down to two without the surround effect. Such a
   device's volume can't be changed through `IAudioEndpointVolume`.
+
+## Who may do what
+
+There is no driver, so nothing here runs inside the kernel. The engine is a service, and programs talk to it over a pipe.
+
+- **Everyone has channels, routes and defaults of their own.** Nobody sees, records, reroutes or deletes those of another
+  user, or sees and mutes their programs. The engine goes by the token of the connection, not by what a program says.
+- **Only the user at the screen is heard and recorded.** Programs of somebody who is signed in but not there get silence from
+  the microphone and from recording the speakers, and their microphone routes are closed. Signing out closes them too.
+- **Services** (other than the system) and visitors can't record.
+- **Programs in a sandbox** (a token with restrictions, or low integrity) can play and record when their sandbox lets them
+  reach the engine, but not change channels, routes or other programs.
+- **Other PCs** can't reach the pipe, nor can anybody without a name. `mmdevapi` checks that the pipe belongs to the system,
+  so another program can't pose as the engine.
+- **What this doesn't stop:** a program you start yourself can record your microphone and change your channels, as in
+  Windows. An administrator can do anything.
+- `base/services/audiosrv/test/users.cpp` tries to break in as another user, from a sandbox and as a visitor.
 
 ## Surround sound in headphones
 

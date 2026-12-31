@@ -1507,8 +1507,8 @@ LsaApLogonUserEx2_Network(
 {
     NTSTATUS Status;
     PMSV1_0_LM20_LOGON LogonInfo;
-    MSV1_0_LM20_LOGON LocalLogonInfo;
     ULONG_PTR PtrOffset;
+    PSTRING Password;
 
     *LogonProfile = NULL;
     *LogonProfileSize = 0;
@@ -1528,29 +1528,30 @@ LsaApLogonUserEx2_Network(
         }
 
         LogonInfo32 = ProtocolSubmitBuffer;
-        RtlZeroMemory(&LocalLogonInfo, sizeof(LocalLogonInfo));
+        /* The caller goes on using it, so it can't live here */
+        RtlZeroMemory(&LogonPwdData->LogonInfo64, sizeof(LogonPwdData->LogonInfo64));
 
-        LocalLogonInfo.MessageType = LogonInfo32->MessageType;
-        LocalLogonInfo.LogonDomainName.Length = LogonInfo32->LogonDomainName.Length;
-        LocalLogonInfo.LogonDomainName.MaximumLength = LogonInfo32->LogonDomainName.MaximumLength;
-        LocalLogonInfo.LogonDomainName.Buffer = (PWSTR)(ULONG_PTR)LogonInfo32->LogonDomainName.Buffer;
-        LocalLogonInfo.UserName.Length = LogonInfo32->UserName.Length;
-        LocalLogonInfo.UserName.MaximumLength = LogonInfo32->UserName.MaximumLength;
-        LocalLogonInfo.UserName.Buffer = (PWSTR)(ULONG_PTR)LogonInfo32->UserName.Buffer;
-        LocalLogonInfo.Workstation.Length = LogonInfo32->Workstation.Length;
-        LocalLogonInfo.Workstation.MaximumLength = LogonInfo32->Workstation.MaximumLength;
-        LocalLogonInfo.Workstation.Buffer = (PWSTR)(ULONG_PTR)LogonInfo32->Workstation.Buffer;
-        RtlCopyMemory(LocalLogonInfo.ChallengeToClient,
+        LogonPwdData->LogonInfo64.MessageType = LogonInfo32->MessageType;
+        LogonPwdData->LogonInfo64.LogonDomainName.Length = LogonInfo32->LogonDomainName.Length;
+        LogonPwdData->LogonInfo64.LogonDomainName.MaximumLength = LogonInfo32->LogonDomainName.MaximumLength;
+        LogonPwdData->LogonInfo64.LogonDomainName.Buffer = (PWSTR)(ULONG_PTR)LogonInfo32->LogonDomainName.Buffer;
+        LogonPwdData->LogonInfo64.UserName.Length = LogonInfo32->UserName.Length;
+        LogonPwdData->LogonInfo64.UserName.MaximumLength = LogonInfo32->UserName.MaximumLength;
+        LogonPwdData->LogonInfo64.UserName.Buffer = (PWSTR)(ULONG_PTR)LogonInfo32->UserName.Buffer;
+        LogonPwdData->LogonInfo64.Workstation.Length = LogonInfo32->Workstation.Length;
+        LogonPwdData->LogonInfo64.Workstation.MaximumLength = LogonInfo32->Workstation.MaximumLength;
+        LogonPwdData->LogonInfo64.Workstation.Buffer = (PWSTR)(ULONG_PTR)LogonInfo32->Workstation.Buffer;
+        RtlCopyMemory(LogonPwdData->LogonInfo64.ChallengeToClient,
                       LogonInfo32->ChallengeToClient,
-                      sizeof(LocalLogonInfo.ChallengeToClient));
-        LocalLogonInfo.CaseSensitiveChallengeResponse.Length = LogonInfo32->CaseSensitiveChallengeResponse.Length;
-        LocalLogonInfo.CaseSensitiveChallengeResponse.MaximumLength = LogonInfo32->CaseSensitiveChallengeResponse.MaximumLength;
-        LocalLogonInfo.CaseSensitiveChallengeResponse.Buffer = (PCHAR)(ULONG_PTR)LogonInfo32->CaseSensitiveChallengeResponse.Buffer;
-        LocalLogonInfo.CaseInsensitiveChallengeResponse.Length = LogonInfo32->CaseInsensitiveChallengeResponse.Length;
-        LocalLogonInfo.CaseInsensitiveChallengeResponse.MaximumLength = LogonInfo32->CaseInsensitiveChallengeResponse.MaximumLength;
-        LocalLogonInfo.CaseInsensitiveChallengeResponse.Buffer = (PCHAR)(ULONG_PTR)LogonInfo32->CaseInsensitiveChallengeResponse.Buffer;
-        LocalLogonInfo.ParameterControl = LogonInfo32->ParameterControl;
-        LogonInfo = &LocalLogonInfo;
+                      sizeof(LogonPwdData->LogonInfo64.ChallengeToClient));
+        LogonPwdData->LogonInfo64.CaseSensitiveChallengeResponse.Length = LogonInfo32->CaseSensitiveChallengeResponse.Length;
+        LogonPwdData->LogonInfo64.CaseSensitiveChallengeResponse.MaximumLength = LogonInfo32->CaseSensitiveChallengeResponse.MaximumLength;
+        LogonPwdData->LogonInfo64.CaseSensitiveChallengeResponse.Buffer = (PCHAR)(ULONG_PTR)LogonInfo32->CaseSensitiveChallengeResponse.Buffer;
+        LogonPwdData->LogonInfo64.CaseInsensitiveChallengeResponse.Length = LogonInfo32->CaseInsensitiveChallengeResponse.Length;
+        LogonPwdData->LogonInfo64.CaseInsensitiveChallengeResponse.MaximumLength = LogonInfo32->CaseInsensitiveChallengeResponse.MaximumLength;
+        LogonPwdData->LogonInfo64.CaseInsensitiveChallengeResponse.Buffer = (PCHAR)(ULONG_PTR)LogonInfo32->CaseInsensitiveChallengeResponse.Buffer;
+        LogonPwdData->LogonInfo64.ParameterControl = LogonInfo32->ParameterControl;
+        LogonInfo = &LogonPwdData->LogonInfo64;
     }
 
     /* Fix-up pointers in the authentication info */
@@ -1564,6 +1565,29 @@ LsaApLogonUserEx2_Network(
     {
         return STATUS_INVALID_PARAMETER;
     }
+
+    /*
+     * LogonUser sends the password itself. An answer to a challenge can't be
+     * checked yet, so refuse it: SamValidateUser needs the password.
+     */
+    Password = &LogonInfo->CaseSensitiveChallengeResponse;
+    if (!(LogonInfo->ParameterControl & MSV1_0_CLEARTEXT_PASSWORD_ALLOWED) ||
+        LogonInfo->CaseInsensitiveChallengeResponse.Length)
+    {
+        ERR("Network logon without a password is not supported yet\n");
+        return STATUS_NOT_SUPPORTED;
+    }
+    if (Password->Length &&
+        (Password->Length % sizeof(WCHAR) || Password->Length > SubmitBufferSize ||
+         (ULONG_PTR)Password->Buffer < (ULONG_PTR)ProtocolSubmitBuffer ||
+         (ULONG_PTR)Password->Buffer - (ULONG_PTR)ProtocolSubmitBuffer > SubmitBufferSize - Password->Length))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    LogonPwdData->NetworkPwd.Length = Password->Length;
+    LogonPwdData->NetworkPwd.MaximumLength = Password->Length;
+    LogonPwdData->NetworkPwd.Buffer = (PWSTR)Password->Buffer;
+    LogonPwdData->PlainPwd = &LogonPwdData->NetworkPwd;
 
     LogonPwdData->IsNetwork = TRUE;
     LogonPwdData->LogonInfo = LogonInfo;

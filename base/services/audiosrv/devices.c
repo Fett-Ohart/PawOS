@@ -9,6 +9,9 @@
  * record from one as if it were a microphone. Routes carry the sound of a
  * device on to others, and to the real speakers. All of it lives here and in
  * the registry, so it goes on working while the mixer program is closed.
+ *
+ * All of that belongs to the user who made it (OWNER). Only the real devices
+ * are there for everybody.
  */
 
 #include "audiosrv.h"
@@ -21,8 +24,12 @@
 #define NDEBUG
 #include <debug.h>
 
-#define MAX_DEVICES         64
-#define MAX_ROUTES          512
+#define MAX_DEVICES         192
+#define MAX_ROUTES          1024
+#define MAX_OWN_DEVICES     62      /* So one user can't leave nothing for the others */
+#define MAX_OWN_ROUTES      340
+#define MAX_OWNERS          64
+#define USER_LENGTH         128     /* A SID as text */
 #define FULL_VOLUME         10000
 #define MUTED               0x80000000
 
@@ -31,8 +38,18 @@
 #define HEARD_START         (DEVICE_PERIOD * 2)
 #define HEARD_MOST          (DEVICE_PERIOD * 6)
 
+struct _OWNER
+{
+    WCHAR User[USER_LENGTH];
+    PDEVICE Defaults[2];        /* By flow */
+    ULONG SessionId;
+    BOOL SignedIn;              /* In SessionId, which says nothing while this is FALSE */
+    BOOL Changed;               /* Something has to be saved */
+};
+
 struct _DEVICE
 {
+    POWNER Owner;               /* NULL: a real device */
     AE_DEVICE_INFO Info;
     ULONG Waiting;              /* Only while the order is made */
     float Mix[DEVICE_PERIOD * AE_CHANNELS];
@@ -40,6 +57,7 @@ struct _DEVICE
 
 typedef struct _ROUTE
 {
+    POWNER Owner;               /* Not NULL, also between real devices */
     PDEVICE From, To;
     ULONG Mute;
     float Volume;
@@ -54,7 +72,8 @@ static PDEVICE Devices[MAX_DEVICES];
 static ULONG DeviceCount;
 static ROUTE Routes[MAX_ROUTES];
 static ULONG RouteCount;
-static PDEVICE Defaults[2];         /* By flow */
+static POWNER Owners[MAX_OWNERS];
+static volatile ULONG OwnerCount;   /* Only grows */
 
 static float Heard[HEARD_FRAMES * AE_CHANNELS];
 static ULONG HeardFirst, HeardCount;
@@ -75,23 +94,106 @@ CheckVolume(float Volume)
 
 /* FINDING ********************************************************************/
 
+static POWNER
+FindOwner(PCWSTR User)
+{
+    ULONG i;
+
+    for (i = 0; i < OwnerCount; i++)
+    {
+        if (!wcscmp(Owners[i]->User, User))
+            return Owners[i];
+    }
+    return NULL;
+}
+
+POWNER
+GetOwner(PCWSTR User)
+{
+    POWNER Owner = FindOwner(User);
+
+    if (Owner)
+        return Owner;
+    if (!User[0] || wcslen(User) >= USER_LENGTH || OwnerCount == MAX_OWNERS)
+        return NULL;
+    Owner = calloc(1, sizeof(*Owner));
+    if (!Owner)
+        return NULL;
+    wcscpy(Owner->User, User);
+    Owner->Defaults[AE_FLOW_RENDER] = Speakers;
+    Owner->Defaults[AE_FLOW_CAPTURE] = Microphone;
+    Owners[OwnerCount] = Owner;
+    MemoryBarrier();
+    OwnerCount++;
+    return Owner;
+}
+
+VOID
+OwnerSeen(POWNER Owner, ULONG SessionId)
+{
+    Owner->SessionId = SessionId;
+    Owner->SignedIn = TRUE;
+}
+
+BOOL
+OwnerPresent(POWNER Owner)
+{
+    return Owner->SignedIn && Owner->SessionId == WTSGetActiveConsoleSessionId();
+}
+
+BOOL
+OwnersCheck(PCRITICAL_SECTION Lock)
+{
+    BOOL Again = FALSE;
+    ULONG i;
+
+    for (i = 0; i < OwnerCount; i++)
+    {
+        LONG Error;
+        HKEY Key;
+
+        if (!Owners[i]->SignedIn)
+            continue;
+
+        /* The settings of a user are only there while they are signed in */
+        Error = RegOpenKeyExW(HKEY_USERS, Owners[i]->User, 0, KEY_QUERY_VALUE, &Key);
+        if (Error == ERROR_SUCCESS)
+            RegCloseKey(Key);
+        if (Error != ERROR_FILE_NOT_FOUND)
+        {
+            Again = TRUE;
+            continue;
+        }
+        EnterCriticalSection(Lock);
+        Owners[i]->SignedIn = FALSE;
+        LeaveCriticalSection(Lock);
+    }
+    return Again;
+}
+
+static BOOL
+IsVisible(POWNER Owner, PDEVICE Device)
+{
+    return !Device->Owner || Device->Owner == Owner;
+}
+
 PDEVICE
-FindDevice(const GUID *Id)
+FindDevice(POWNER Owner, const GUID *Id)
 {
     ULONG i;
 
     for (i = 0; i < DeviceCount; i++)
     {
-        if (IsEqualGUID(&Devices[i]->Info.Id, Id))
+        if (IsVisible(Owner, Devices[i]) && IsEqualGUID(&Devices[i]->Info.Id, Id))
             return Devices[i];
     }
     return NULL;
 }
 
 PDEVICE
-DefaultDevice(ULONG Flow)
+DefaultDevice(POWNER Owner, ULONG Flow)
 {
-    return Defaults[Flow];
+    return Owner->Defaults[Flow];
 }
 
 const GUID *
@@ -107,32 +209,47 @@ DeviceKind(PDEVICE Device)
 }
 
 PDEVICE
-NextDevice(ULONG Index)
+NextDevice(POWNER Owner, ULONG Index)
 {
-    return Index < DeviceCount ? Devices[Index] : NULL;
+    ULONG i;
+
+    for (i = 0; i < DeviceCount; i++)
+    {
+        if (IsVisible(Owner, Devices[i]) && !Index--)
+            return Devices[i];
+    }
+    return NULL;
 }
 
 VOID
-GetDevice(PDEVICE Device, PAE_DEVICE_INFO Info)
+GetDevice(POWNER Owner, PDEVICE Device, PAE_DEVICE_INFO Info)
 {
     *Info = Device->Info;
-    if (Device == Defaults[AE_FLOW_RENDER])
+    if (Device == Owner->Defaults[AE_FLOW_RENDER])
         Info->Kind |= AE_DEVICE_DEFAULT_PLAY;
-    if (Device == Defaults[AE_FLOW_CAPTURE])
+    if (Device == Owner->Defaults[AE_FLOW_CAPTURE])
         Info->Kind |= AE_DEVICE_DEFAULT_RECORD;
 }
 
 static PROUTE
-FindRoute(PDEVICE From, PDEVICE To)
+FindRoute(POWNER Owner, PDEVICE From, PDEVICE To)
 {
     ULONG i;
 
     for (i = 0; i < RouteCount; i++)
     {
-        if (Routes[i].From == From && Routes[i].To == To)
+        if (Routes[i].Owner == Owner && Routes[i].From == From && Routes[i].To == To)
             return &Routes[i];
     }
     return NULL;
+}
+
+/* Whether a route carries sound. The microphone hears whoever sits at the PC,
+   so it isn't for the mixer of a user who isn't there. */
+static BOOL
+IsOpen(PROUTE Route)
+{
+    return !Route->Mute && (Route->From != Microphone || OwnerPresent(Route->Owner));
 }
 
 /* Devices is in order, so once through is enough */
@@ -154,7 +271,7 @@ Reaches(PDEVICE From, PDEVICE To, BOOL Heard)
             continue;
         for (r = 0; r < RouteCount; r++)
         {
-            if (Routes[r].From != Devices[i] || (Heard && Routes[r].Mute))
+            if (Routes[r].From != Devices[i] || (Heard && !IsOpen(&Routes[r])))
                 continue;
             for (t = i + 1; t < DeviceCount; t++)
             {
@@ -306,7 +423,7 @@ DevicesRun(VOID)
             float *To = Routes[r].To->Mix;
 
             Volume = Routes[r].Volume;
-            if (Routes[r].From != Device || Routes[r].Mute || Volume == 0.0f)
+            if (Routes[r].From != Device || Volume == 0.0f || !IsOpen(&Routes[r]))
                 continue;
             for (i = 0; i < DEVICE_PERIOD * AE_CHANNELS; i++)
                 To[i] += Device->Mix[i] * Volume;
@@ -316,16 +433,27 @@ DevicesRun(VOID)
 
 /* CHANGING *******************************************************************/
 
+static VOID
+Changed(POWNER Owner)
+{
+    Owner->Changed = TRUE;
+    DevicesUnsaved = TRUE;
+}
+
 static PDEVICE
-AddDevice(const GUID *Id, ULONG Kind, PCWSTR Name)
+AddDevice(POWNER Owner, const GUID *Id, ULONG Kind, PCWSTR Name)
 {
     PDEVICE Device;
+    ULONG i, Own = 0;
 
-    if (DeviceCount == MAX_DEVICES)
+    for (i = 0; i < DeviceCount; i++)
+        Own += Devices[i]->Owner == Owner;
+    if (DeviceCount == MAX_DEVICES || Own >= MAX_OWN_DEVICES)
         return NULL;
     Device = calloc(1, sizeof(*Device));
     if (!Device)
         return NULL;
+    Device->Owner = Owner;
     Device->Info.Id = *Id;
     Device->Info.Kind = Kind;
     Device->Info.Volume = 1.0f;
@@ -336,10 +464,10 @@ AddDevice(const GUID *Id, ULONG Kind, PCWSTR Name)
 }
 
 HRESULT
-SetDevice(const AE_DEVICE_INFO *Info, ULONG Fields)
+SetDevice(POWNER Owner, const AE_DEVICE_INFO *Info, ULONG Fields)
 {
     static const GUID Zero;
-    PDEVICE Device = FindDevice(&Info->Id);
+    PDEVICE Device = FindDevice(Owner, &Info->Id);
     WCHAR Name[AE_NAME_LENGTH];
 
     if (Device == Speakers || (Device == Microphone && (Fields & (AE_FIELD_NAME | AE_FIELD_KIND))))
@@ -356,7 +484,7 @@ SetDevice(const AE_DEVICE_INFO *Info, ULONG Fields)
         {
             return E_INVALIDARG;
         }
-        Device = AddDevice(&Info->Id, Info->Kind, Name);
+        Device = AddDevice(Owner, &Info->Id, Info->Kind, Name);
         if (!Device)
             return E_OUTOFMEMORY;
     }
@@ -369,10 +497,10 @@ SetDevice(const AE_DEVICE_INFO *Info, ULONG Fields)
             if (Device->Info.Kind != Info->Kind)
             {
                 Device->Info.Kind = Info->Kind;
-                if (!(Info->Kind & AE_DEVICE_PLAYS) && Defaults[AE_FLOW_RENDER] == Device)
-                    Defaults[AE_FLOW_RENDER] = Speakers;
-                if (!(Info->Kind & AE_DEVICE_RECORDS) && Defaults[AE_FLOW_CAPTURE] == Device)
-                    Defaults[AE_FLOW_CAPTURE] = Microphone;
+                if (!(Info->Kind & AE_DEVICE_PLAYS) && Owner->Defaults[AE_FLOW_RENDER] == Device)
+                    Owner->Defaults[AE_FLOW_RENDER] = Speakers;
+                if (!(Info->Kind & AE_DEVICE_RECORDS) && Owner->Defaults[AE_FLOW_CAPTURE] == Device)
+                    Owner->Defaults[AE_FLOW_CAPTURE] = Microphone;
                 DevicesGeneration++;
             }
         }
@@ -387,14 +515,14 @@ SetDevice(const AE_DEVICE_INFO *Info, ULONG Fields)
         Device->Info.Volume = CheckVolume(Info->Volume);
     if (Fields & AE_FIELD_MUTE)
         Device->Info.Mute = Info->Mute != 0;
-    DevicesUnsaved = TRUE;
+    Changed(Owner);
     return S_OK;
 }
 
 HRESULT
-DeleteDevice(const GUID *Id)
+DeleteDevice(POWNER Owner, const GUID *Id)
 {
-    PDEVICE Device = FindDevice(Id);
+    PDEVICE Device = FindDevice(Owner, Id);
     ULONG i, Kept = 0;
 
     if (!Device)
@@ -416,50 +544,66 @@ DeleteDevice(const GUID *Id)
     }
     DeviceCount = Kept;
 
-    if (Defaults[AE_FLOW_RENDER] == Device)
-        Defaults[AE_FLOW_RENDER] = Speakers;
-    if (Defaults[AE_FLOW_CAPTURE] == Device)
-        Defaults[AE_FLOW_CAPTURE] = Microphone;
+    if (Owner->Defaults[AE_FLOW_RENDER] == Device)
+        Owner->Defaults[AE_FLOW_RENDER] = Speakers;
+    if (Owner->Defaults[AE_FLOW_CAPTURE] == Device)
+        Owner->Defaults[AE_FLOW_CAPTURE] = Microphone;
     free(Device);
     DevicesGeneration++;
-    DevicesUnsaved = TRUE;
+    Changed(Owner);
     return S_OK;
 }
 
 HRESULT
-SetDefaultDevice(const GUID *Id, ULONG Flow)
+SetDefaultDevice(POWNER Owner, const GUID *Id, ULONG Flow)
 {
-    PDEVICE Device = FindDevice(Id);
+    PDEVICE Device = FindDevice(Owner, Id);
 
     if (!Device)
         return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
     if (!(Device->Info.Kind & (Flow == AE_FLOW_CAPTURE ? AE_DEVICE_RECORDS : AE_DEVICE_PLAYS)))
         return E_INVALIDARG;
-    if (Defaults[Flow] != Device)
+    if (Owner->Defaults[Flow] != Device)
     {
-        Defaults[Flow] = Device;
+        Owner->Defaults[Flow] = Device;
         DevicesGeneration++;
-        DevicesUnsaved = TRUE;
+        Changed(Owner);
     }
     return S_OK;
 }
 
-HRESULT
-GetRoute(ULONG Index, PAE_ROUTE_INFO Info)
+/* All of an owner, by number */
+static PROUTE
+NextRoute(POWNER Owner, ULONG Index)
 {
-    if (Index >= RouteCount)
+    ULONG i;
+
+    for (i = 0; i < RouteCount; i++)
+    {
+        if (Routes[i].Owner == Owner && !Index--)
+            return &Routes[i];
+    }
+    return NULL;
+}
+
+HRESULT
+GetRoute(POWNER Owner, ULONG Index, PAE_ROUTE_INFO Info)
+{
+    PROUTE Route = NextRoute(Owner, Index);
+
+    if (!Route)
         return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
-    Info->From = Routes[Index].From->Info.Id;
-    Info->To = Routes[Index].To->Info.Id;
-    Info->Mute = Routes[Index].Mute;
-    Info->Volume = Routes[Index].Volume;
+    Info->From = Route->From->Info.Id;
+    Info->To = Route->To->Info.Id;
+    Info->Mute = Route->Mute;
+    Info->Volume = Route->Volume;
     return S_OK;
 }
 
 HRESULT
-SetRoute(const AE_ROUTE_INFO *Info)
+SetRoute(POWNER Owner, const AE_ROUTE_INFO *Info)
 {
-    PDEVICE From = FindDevice(&Info->From), To = FindDevice(&Info->To);
+    PDEVICE From = FindDevice(Owner, &Info->From), To = FindDevice(Owner, &Info->To);
     PROUTE Route;
 
     if (!From || !To)
@@ -467,43 +611,45 @@ SetRoute(const AE_ROUTE_INFO *Info)
     if (From == Speakers || To == Microphone)
         return E_INVALIDARG;
 
-    Route = FindRoute(From, To);
+    Route = FindRoute(Owner, From, To);
     if (!Route)
     {
         /* Never in a circle, not even through a muted route: somebody may unmute it */
         if (Reaches(To, From, FALSE))
             return HRESULT_FROM_WIN32(ERROR_CIRCULAR_DEPENDENCY);
-        if (RouteCount == MAX_ROUTES)
+        if (RouteCount == MAX_ROUTES || NextRoute(Owner, MAX_OWN_ROUTES - 1))
             return E_OUTOFMEMORY;
         Route = &Routes[RouteCount++];
+        Route->Owner = Owner;
         Route->From = From;
         Route->To = To;
         SortDevices();
     }
     Route->Mute = Info->Mute != 0;
     Route->Volume = CheckVolume(Info->Volume);
-    DevicesUnsaved = TRUE;
+    Changed(Owner);
     return S_OK;
 }
 
 HRESULT
-DeleteRoute(const AE_ROUTE_INFO *Info)
+DeleteRoute(POWNER Owner, const AE_ROUTE_INFO *Info)
 {
-    PDEVICE From = FindDevice(&Info->From), To = FindDevice(&Info->To);
-    PROUTE Route = From && To ? FindRoute(From, To) : NULL;
+    PDEVICE From = FindDevice(Owner, &Info->From), To = FindDevice(Owner, &Info->To);
+    PROUTE Route = From && To ? FindRoute(Owner, From, To) : NULL;
 
     if (!Route)
         return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
     *Route = Routes[--RouteCount];
-    DevicesUnsaved = TRUE;
+    Changed(Owner);
     return S_OK;
 }
 
 /* REMEMBERING ****************************************************************/
 
 /*
- * Devices\{id}: Name, Kind, Level and one Level for each device it sends to
- * (the value is named by its id). Devices itself holds the two defaults.
+ * Devices\SID of the user\{id}: Name, Kind, Level and one Level for each device
+ * it sends to (the value is named by its id). The key of the user holds the two
+ * defaults. The microphone's own volume is the same for all, in Devices itself.
  */
 
 static ULONG
@@ -567,18 +713,18 @@ ReadString(HKEY Key, PCWSTR Name, PWSTR Text, ULONG Count)
 }
 
 static VOID
-LoadDefault(HKEY Root, PCWSTR Value, ULONG Flow)
+LoadDefault(POWNER Owner, HKEY Root, PCWSTR Value, ULONG Flow)
 {
     WCHAR Text[40];
     GUID Id;
 
     if (ReadString(Root, Value, Text, RTL_NUMBER_OF(Text)) && TextToId(Text, &Id))
-        SetDefaultDevice(&Id, Flow);
+        SetDefaultDevice(Owner, &Id, Flow);
 }
 
 /* First all devices, then what they send, because that needs both ends */
 static VOID
-LoadDevice(HKEY Root, PCWSTR IdText, BOOL SecondTime)
+LoadDevice(POWNER Owner, HKEY Root, PCWSTR IdText, BOOL SecondTime)
 {
     AE_DEVICE_INFO Info;
     AE_ROUTE_INFO Route;
@@ -603,10 +749,11 @@ LoadDevice(HKEY Root, PCWSTR IdText, BOOL SecondTime)
             Info.Volume = UnpackVolume(Level);
             Info.Mute = Level & MUTED;
         }
-        if (IsEqualGUID(&Info.Id, &MicrophoneId))
-            SetDevice(&Info, Fields & (AE_FIELD_VOLUME | AE_FIELD_MUTE));
-        else if (ReadString(Key, L"Name", Info.Name, AE_NAME_LENGTH) && ReadNumber(Key, L"Kind", &Info.Kind))
-            SetDevice(&Info, Fields);
+        if (!IsEqualGUID(&Info.Id, &MicrophoneId) &&
+            ReadString(Key, L"Name", Info.Name, AE_NAME_LENGTH) && ReadNumber(Key, L"Kind", &Info.Kind))
+        {
+            SetDevice(Owner, &Info, Fields);
+        }
     }
     else for (Index = 0; ; Index++)
     {
@@ -624,7 +771,37 @@ LoadDevice(HKEY Root, PCWSTR IdText, BOOL SecondTime)
         Route.From = Info.Id;
         Route.Volume = UnpackVolume(Level);
         Route.Mute = Level & MUTED;
-        SetRoute(&Route);
+        SetRoute(Owner, &Route);
+    }
+    RegCloseKey(Key);
+}
+
+static VOID
+LoadOwner(HKEY Root, PCWSTR User)
+{
+    WCHAR Text[64];
+    ULONG Round, Index, Count;
+    POWNER Owner;
+    HKEY Key;
+
+    if (wcsncmp(User, L"S-1-", 4) || RegOpenKeyExW(Root, User, 0, KEY_READ, &Key) != ERROR_SUCCESS)
+        return;
+    Owner = GetOwner(User);
+    for (Round = 0; Owner && Round < 2; Round++)
+    {
+        for (Index = 0; ; Index++)
+        {
+            Count = RTL_NUMBER_OF(Text);
+            if (RegEnumKeyExW(Key, Index, Text, &Count, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+                break;
+            LoadDevice(Owner, Key, Text, Round != 0);
+        }
+    }
+    if (Owner)
+    {
+        LoadDefault(Owner, Key, L"DefaultPlay", AE_FLOW_RENDER);
+        LoadDefault(Owner, Key, L"DefaultRecord", AE_FLOW_CAPTURE);
+        Owner->Changed = FALSE;
     }
     RegCloseKey(Key);
 }
@@ -632,31 +809,29 @@ LoadDevice(HKEY Root, PCWSTR IdText, BOOL SecondTime)
 VOID
 DevicesInit(VOID)
 {
-    WCHAR Text[64];
-    ULONG Round, Index, Count;
+    WCHAR Text[USER_LENGTH];
+    ULONG Index, Count, Level;
     HKEY Root;
 
-    Microphone = AddDevice(&MicrophoneId, AE_DEVICE_RECORDS | AE_DEVICE_REAL, L"");
-    Speakers = AddDevice(&SpeakersId, AE_DEVICE_PLAYS | AE_DEVICE_REAL, L"");
+    Microphone = AddDevice(NULL, &MicrophoneId, AE_DEVICE_RECORDS | AE_DEVICE_REAL, L"");
+    Speakers = AddDevice(NULL, &SpeakersId, AE_DEVICE_PLAYS | AE_DEVICE_REAL, L"");
     if (!Microphone || !Speakers)
         ExitProcess(1);
-    Defaults[AE_FLOW_RENDER] = Speakers;
-    Defaults[AE_FLOW_CAPTURE] = Microphone;
 
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, DevicesKey, 0, KEY_READ, &Root) != ERROR_SUCCESS)
         return;
-    for (Round = 0; Round < 2; Round++)
+    if (ReadNumber(Root, L"Microphone", &Level))
     {
-        for (Index = 0; ; Index++)
-        {
-            Count = RTL_NUMBER_OF(Text);
-            if (RegEnumKeyExW(Root, Index, Text, &Count, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
-                break;
-            LoadDevice(Root, Text, Round != 0);
-        }
+        Microphone->Info.Volume = UnpackVolume(Level);
+        Microphone->Info.Mute = (Level & MUTED) != 0;
     }
-    LoadDefault(Root, L"DefaultPlay", AE_FLOW_RENDER);
-    LoadDefault(Root, L"DefaultRecord", AE_FLOW_CAPTURE);
+    for (Index = 0; ; Index++)
+    {
+        Count = RTL_NUMBER_OF(Text);
+        if (RegEnumKeyExW(Root, Index, Text, &Count, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+            break;
+        LoadOwner(Root, Text);
+    }
     RegCloseKey(Root);
     DevicesUnsaved = FALSE;
 }
@@ -677,8 +852,8 @@ typedef struct _SAVED
 {
     GUID Defaults[2];
     ULONG DeviceCount, RouteCount;
-    AE_DEVICE_INFO Devices[MAX_DEVICES];
-    AE_ROUTE_INFO Routes[MAX_ROUTES];
+    AE_DEVICE_INFO Devices[MAX_OWN_DEVICES + 1];    /* And the microphone, for its routes */
+    AE_ROUTE_INFO Routes[MAX_OWN_ROUTES];
 } SAVED, *PSAVED;
 
 static BOOL
@@ -713,8 +888,8 @@ SaveDevice(HKEY Root, const SAVED *Saved, const AE_DEVICE_INFO *Device)
     {
         WriteString(Key, L"Name", Device->Name);
         WriteNumber(Key, L"Kind", Device->Kind);
+        WriteNumber(Key, L"Level", PackVolume(Device->Volume, Device->Mute));
     }
-    WriteNumber(Key, L"Level", PackVolume(Device->Volume, Device->Mute));
 
     for (i = 0; i < Saved->RouteCount; i++)
     {
@@ -747,56 +922,90 @@ SaveDevice(HKEY Root, const SAVED *Saved, const AE_DEVICE_INFO *Device)
     RegCloseKey(Key);
 }
 
+static VOID
+SaveOwner(HKEY Root, const SAVED *Saved)
+{
+    WCHAR Text[64];
+    ULONG i, Count;
+
+    for (i = 0; i < Saved->DeviceCount; i++)
+        SaveDevice(Root, Saved, &Saved->Devices[i]);
+
+    if (RegQueryInfoKeyW(Root, NULL, NULL, NULL, &Count, NULL, NULL, NULL, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+        Count = 0;
+    while (Count--)
+    {
+        ULONG Length = RTL_NUMBER_OF(Text);
+
+        if (RegEnumKeyExW(Root, Count, Text, &Length, NULL, NULL, NULL, NULL) == ERROR_SUCCESS &&
+            !IsSaved(Saved, Text))
+        {
+            RegDeleteKeyW(Root, Text);
+        }
+    }
+
+    IdToText(&Saved->Defaults[0], Text);
+    WriteString(Root, L"DefaultPlay", Text);
+    IdToText(&Saved->Defaults[1], Text);
+    WriteString(Root, L"DefaultRecord", Text);
+}
+
 VOID
 DevicesSave(PCRITICAL_SECTION Lock)
 {
     PSAVED Saved = malloc(sizeof(*Saved));
-    WCHAR Text[64];
-    ULONG i, Count;
-    HKEY Root;
+    ULONG o, i, Level;
+    HKEY Root, Key;
 
     if (!Saved)
         return;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, DevicesKey, 0, NULL, 0, KEY_READ | KEY_WRITE | DELETE,
+                        NULL, &Root, NULL) != ERROR_SUCCESS)
+    {
+        free(Saved);
+        return;
+    }
 
-    /* The sound can't wait for the registry, so only the copy is made with the lock */
     EnterCriticalSection(Lock);
     DevicesUnsaved = FALSE;
-    Saved->Defaults[0] = Defaults[0]->Info.Id;
-    Saved->Defaults[1] = Defaults[1]->Info.Id;
-    Saved->DeviceCount = Saved->RouteCount = 0;
-    for (i = 0; i < DeviceCount; i++)
-    {
-        if (Devices[i] != Speakers)
-            Saved->Devices[Saved->DeviceCount++] = Devices[i]->Info;
-    }
-    for (i = 0; i < RouteCount; i++)
-        GetRoute(i, &Saved->Routes[Saved->RouteCount++]);
+    Level = PackVolume(Microphone->Info.Volume, Microphone->Info.Mute);
     LeaveCriticalSection(Lock);
+    WriteNumber(Root, L"Microphone", Level);
 
-    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, DevicesKey, 0, NULL, 0, KEY_READ | KEY_WRITE | DELETE,
-                        NULL, &Root, NULL) == ERROR_SUCCESS)
+    for (o = 0; o < OwnerCount; o++)
     {
-        for (i = 0; i < Saved->DeviceCount; i++)
-            SaveDevice(Root, Saved, &Saved->Devices[i]);
+        POWNER Owner = Owners[o];
 
-        if (RegQueryInfoKeyW(Root, NULL, NULL, NULL, &Count, NULL, NULL, NULL, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
-            Count = 0;
-        while (Count--)
+        /* The sound can't wait for the registry, so only the copy is made with the lock */
+        EnterCriticalSection(Lock);
+        if (!Owner->Changed)
         {
-            ULONG Length = RTL_NUMBER_OF(Text);
-
-            if (RegEnumKeyExW(Root, Count, Text, &Length, NULL, NULL, NULL, NULL) == ERROR_SUCCESS &&
-                !IsSaved(Saved, Text))
-            {
-                RegDeleteKeyW(Root, Text);
-            }
+            LeaveCriticalSection(Lock);
+            continue;
         }
+        Owner->Changed = FALSE;
+        Saved->Defaults[0] = Owner->Defaults[0]->Info.Id;
+        Saved->Defaults[1] = Owner->Defaults[1]->Info.Id;
+        Saved->DeviceCount = Saved->RouteCount = 0;
+        for (i = 0; i < DeviceCount; i++)
+        {
+            if (Devices[i]->Owner == Owner || Devices[i] == Microphone)
+                Saved->Devices[Saved->DeviceCount++] = Devices[i]->Info;
+        }
+        while (Saved->RouteCount < MAX_OWN_ROUTES &&
+               GetRoute(Owner, Saved->RouteCount, &Saved->Routes[Saved->RouteCount]) == S_OK)
+        {
+            Saved->RouteCount++;
+        }
+        LeaveCriticalSection(Lock);
 
-        IdToText(&Saved->Defaults[0], Text);
-        WriteString(Root, L"DefaultPlay", Text);
-        IdToText(&Saved->Defaults[1], Text);
-        WriteString(Root, L"DefaultRecord", Text);
-        RegCloseKey(Root);
+        if (RegCreateKeyExW(Root, Owner->User, 0, NULL, 0, KEY_READ | KEY_WRITE | DELETE,
+                            NULL, &Key, NULL) == ERROR_SUCCESS)
+        {
+            SaveOwner(Key, Saved);
+            RegCloseKey(Key);
+        }
     }
+    RegCloseKey(Root);
     free(Saved);
 }
