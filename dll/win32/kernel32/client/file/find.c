@@ -30,6 +30,10 @@ typedef enum _FIND_DATA_TYPE
     FindLink   = 3
 } FIND_DATA_TYPE;
 
+/* A large fetch and skipping entries that aren't on the disk only ask for speed,
+ * so accepting them without doing anything special is right */
+#define FIND_FIRST_EX_SUPPORTED_FLAGS (FIND_FIRST_EX_CASE_SENSITIVE | 0x2 /* LARGE_FETCH */ | 0x4 /* ON_DISK_ENTRIES_ONLY */)
+
 /*
  * FILE_FULL_DIR_INFORMATION and FILE_BOTH_DIR_INFORMATION structures layout.
  *
@@ -615,7 +619,7 @@ FindFirstFileExA(IN LPCSTR lpFileName,
 
     if ((fInfoLevelId != FindExInfoStandard && fInfoLevelId != FindExInfoBasic) ||
         fSearchOp == FindExSearchLimitToDevices ||
-        dwAdditionalFlags & ~FIND_FIRST_EX_CASE_SENSITIVE /* only supported flag for now */)
+        dwAdditionalFlags & ~FIND_FIRST_EX_SUPPORTED_FLAGS)
     {
         SetLastError(fSearchOp == FindExSearchLimitToDevices
                                 ? ERROR_NOT_SUPPORTED
@@ -691,7 +695,7 @@ FindFirstFileExW(IN LPCWSTR lpFileName,
 
     if ((fInfoLevelId != FindExInfoStandard && fInfoLevelId != FindExInfoBasic) ||
         fSearchOp == FindExSearchLimitToDevices ||
-        dwAdditionalFlags & ~FIND_FIRST_EX_CASE_SENSITIVE /* only supported flag for now */)
+        dwAdditionalFlags & ~FIND_FIRST_EX_SUPPORTED_FLAGS)
     {
         SetLastError(fSearchOp == FindExSearchLimitToDevices
                                 ? ERROR_NOT_SUPPORTED

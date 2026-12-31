@@ -21,6 +21,9 @@ Steam's own program has been 64-bit since December 2025, so 32-bit programs matt
   never noticed that its connection was up. `tests/netcheck.c`, 32-bit: 7 wrong before, 1 after; the 64-bit one always had 1. The one left: an extra "you can write" event after sending.
   The two accept requests are only built, not tested.
 - **Certificates.** `crypt32` didn't tell `bcrypt` which RSA padding to expect, so every certificate signed with RSA and SHA-2 counted as forged. `tests/certcheck.c` shows it.
+- **Moving the unpacked files into place.** Steam lists the unpacked folder with `FindFirstFileEx` and the "large fetch" hint. Our kernel32 refused the hint, Steam saw an empty folder,
+  moved nothing and started over, forever. `tests/filecheck.c` asks that way now. It also wants `ktmw32.dll` and `MoveFileTransacted`: our versions change files right away
+  and can't undo, `dll/win32/ktmw32/ktmw32.c` says what that means.
 
 In the sandbox where this was tested all secure traffic is re-signed by a gateway, so its certificate was added to the test VM by hand. A normal PC doesn't need that.
 
