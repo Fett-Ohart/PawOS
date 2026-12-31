@@ -1643,3 +1643,26 @@ HRESULT WINAPI CheckThemeSignature(LPCWSTR pszThemeFileName)
     MSSTYLES_CloseThemeFile(pt);
     return S_OK;
 }
+
+/* The little bounce of a window that a finger scrolls past its end */
+BOOL WINAPI BeginPanningFeedback(HWND hwnd)
+{
+    UNREFERENCED_PARAMETER(hwnd);
+    return FALSE;
+}
+
+BOOL WINAPI EndPanningFeedback(HWND hwnd, BOOL fAnimateBack)
+{
+    UNREFERENCED_PARAMETER(hwnd);
+    UNREFERENCED_PARAMETER(fAnimateBack);
+    return FALSE;
+}
+
+BOOL WINAPI UpdatePanningFeedback(HWND hwnd, LONG lTotalOverpanOffsetX, LONG lTotalOverpanOffsetY, BOOL fInInertia)
+{
+    UNREFERENCED_PARAMETER(hwnd);
+    UNREFERENCED_PARAMETER(lTotalOverpanOffsetX);
+    UNREFERENCED_PARAMETER(lTotalOverpanOffsetY);
+    UNREFERENCED_PARAMETER(fInInertia);
+    return FALSE;
+}
