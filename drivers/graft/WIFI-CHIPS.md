@@ -54,9 +54,16 @@ The registry value `Options` comes after them, so it can say otherwise.
 **The maker's driver wins.** `tools/make-inf.py` names our cards as "compatible" only and dates every driver 2001: setupapi takes a maker's exact match first, then the newer date.
 `PawOS = 1` in `[Version]` is how programs recognize our drivers.
 
-**A driver that takes PawOS down steps aside** (`core/guard_nt.c`, every network driver): a note goes onto the disk before the card is touched and comes off after a quiet minute,
-an orderly failure or a shutdown. A note found at the start is a strike: the driver stays off this time and tries again the next. After three in a row it stays off
+**A driver that takes PawOS down steps aside** (`core/guard_nt.c`, every network driver): a small file, `system32\drivers\NAME.starting`, goes onto the disk before the card
+is touched and comes off after a quiet minute, an orderly failure or a shutdown. A file and not the registry, because at a normal start drivers come before the registry may be
+written. A note found at the start is a strike: the driver stays off this time and tries again the next. After three in a row it stays off
 until somebody deletes `Strikes` in the driver's registry key. On a stick or a disc, which forget everything, drivers marked `CAREFUL` stay off.
+
+Seen on PawOS installed on a Btrfs disk, with a pretend radio told to crash (`fall=1`): crash, desktop, crash, desktop, crash, desktop, then it stayed off for good.
+
+**Changing over, seen on the same PC:** a maker's driver (exact number, newer date) put in with `UpdateDriverForPlugAndPlayDevices` took the card from ours and was online after a restart.
+Back: the same call with our .inf and `INSTALLFLAG_FORCE`, then a restart, online again. Uninstalling the card (`DIF_REMOVE`) and deleting the .inf is not a way back yet:
+PawOS keeps the maker's driver on the card. PawOS also says "no restart needed" where one is needed.
 
 ## USB: known gaps
 

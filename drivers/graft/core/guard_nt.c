@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-only (https://spdx.org/licenses/GPL-2.0-only)
  * PURPOSE:     A network driver that takes PawOS down steps aside by itself
  *
- * Before a card is touched, the driver's registry key gets the note "Starting", all the way onto the disk. After a quiet
+ * Before a card is touched, a note goes onto the disk: system32\drivers\NAME.starting. After a quiet
  * minute, an orderly failure or a proper shutdown it is taken away again. Whoever finds it at the start knows that the PC
  * stopped halfway: the driver counts a strike and stays off this time, so that every second start works whatever happens.
  * After three strikes in a row it stays off until somebody asks: delete "Strikes", or tests/start-wifi.c.
@@ -51,20 +51,46 @@ static void Set(HANDLE Key, PCWSTR Name, ULONG Value) /* 0: take it away */
     if (Value) ZwSetValueKey(Key, &s, 0, REG_DWORD, &Value, sizeof(Value));
     else ZwDeleteValueKey(Key, &s);
 }
-static void OntoTheDisk(HANDLE Key)
+/* The note is a small file: at a normal start drivers come before PawOS may write its registry onto the disk */
+static HANDLE OpenNote(ULONG Disposition, ACCESS_MASK Access, ULONG Options)
 {
-    WCHAR Room[] = L"\\??\\C:";
-    UNICODE_STRING Name = RTL_CONSTANT_STRING(Room);
+    static WCHAR Room[260];                 /* only with Turn, or in DriverEntry */
+    UNICODE_STRING Name = { 0, sizeof(Room), Room }, Service = Path;
     OBJECT_ATTRIBUTES oa;
     IO_STATUS_BLOCK io;
-    PFILE_OBJECT File;
-    HANDLE Volume;
-    ZwFlushKey(Key);
-    Room[4] = SharedUserData->NtSystemRoot[0];
+    HANDLE File;
+    USHORT i;
+    for (i = Path.Length / sizeof(WCHAR); i && Path.Buffer[i - 1] != L'\\'; i--) ;
+    Service.Buffer += i;
+    Service.Length -= i * sizeof(WCHAR);
+    RtlAppendUnicodeToString(&Name, L"\\SystemRoot\\System32\\drivers\\");
+    RtlAppendUnicodeStringToString(&Name, &Service);
+    RtlAppendUnicodeToString(&Name, L".starting");
     InitializeObjectAttributes(&oa, &Name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwOpenFile(&Volume, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &oa, &io, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT))) return;
+    return NT_SUCCESS(ZwCreateFile(&File, Access | SYNCHRONIZE, &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, Disposition,
+                                   Options | FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0)) ? File : NULL;
+}
+static BOOLEAN NoteThere(void)
+{
+    HANDLE File = OpenNote(FILE_OPEN, FILE_READ_ATTRIBUTES, 0);
+    if (File) ZwClose(File);
+    return File != NULL;
+}
+static void NoteAway(void)
+{
+    HANDLE File = OpenNote(FILE_OPEN, DELETE, FILE_DELETE_ON_CLOSE);
+    if (File) ZwClose(File);
+}
+static void WriteNote(void) /* all the way onto the disk */
+{
+    static CHAR Text[] = "PawOS puts this file here while a network driver starts and takes it away when all went well.\r\n";
+    HANDLE Handle = OpenNote(FILE_OVERWRITE_IF, GENERIC_WRITE, FILE_WRITE_THROUGH);
+    IO_STATUS_BLOCK io;
+    PFILE_OBJECT File;
+    if (!Handle) { DbgPrint("graft: couldn't leave the note for the next start\n"); return; }
+    ZwWriteFile(Handle, NULL, NULL, NULL, &io, Text, sizeof(Text) - 1, NULL, NULL);
     /* PawOS's kernel doesn't offer ZwFlushBuffersFile to drivers, so ask the file system itself */
-    if (NT_SUCCESS(ObReferenceObjectByHandle(Volume, 0, *IoFileObjectType, KernelMode, (PVOID *)&File, NULL)))
+    if (NT_SUCCESS(ObReferenceObjectByHandle(Handle, 0, *IoFileObjectType, KernelMode, (PVOID *)&File, NULL)))
     {
         PDEVICE_OBJECT Device = IoGetRelatedDeviceObject(File);
         KEVENT Event;
@@ -78,7 +104,7 @@ static void OntoTheDisk(HANDLE Key)
         }
         ObDereferenceObject(File);
     }
-    ZwClose(Volume);
+    ZwClose(Handle);
 }
 /* A stick or disc keeps the registry in memory only: a note would be forgotten, and a freeze would come back at every start */
 static BOOLEAN Forgets(void)
@@ -106,11 +132,13 @@ static BOOLEAN Forgets(void)
 static void Note(BOOLEAN Starting)
 {
     HANDLE Key;
-    if (Noted == Starting || !(Key = OpenKey())) return;
-    Set(Key, L"Starting", Starting);
-    if (!Starting) Set(Key, L"Strikes", 0);
-    if (Starting) OntoTheDisk(Key);
-    ZwClose(Key);
+    if (Noted == Starting) return;
+    if (Starting) WriteNote();
+    else
+    {
+        NoteAway();
+        if ((Key = OpenKey())) { Set(Key, L"Strikes", 0); ZwClose(Key); }
+    }
     Noted = Starting;
 }
 
@@ -143,20 +171,24 @@ int host_guard_open(void *RegistryPath, int NeverMetAChip)
     if (!(Key = OpenKey())) return !NeverMetAChip;
     Careful = Get(Key, L"Careful", 99);
     Strikes = Get(Key, L"Strikes", 0);
-    if (Careful <= 2)
+    if (Careful == 1 && !NoteThere())
     {
-        May = Careful != 2;
-        if (Careful == 1) Set(Key, L"Careful", 2);
+        Set(Key, L"Careful", 2);
+        ZwFlushKey(Key);
+        On = TRUE;
+    }
+    else if (Careful <= 2)
+    {
+        May = !Careful;
+        if (Careful) Set(Key, L"Careful", 2);
         if (Strikes) Set(Key, L"Strikes", 0);
-        if (Get(Key, L"Starting", 0)) Set(Key, L"Starting", 0);
-        if (Careful == 1) OntoTheDisk(Key);
+        NoteAway();
     }
     else if (Forgets()) May = !NeverMetAChip;
-    else if (Get(Key, L"Starting", 0))
+    else if (NoteThere())
     {
-        Set(Key, L"Starting", 0);
-        Set(Key, L"Strikes", ++Strikes);
-        OntoTheDisk(Key);
+        Set(Key, L"Strikes", ++Strikes);    /* PawOS saves this by itself a little later: this start will work */
+        NoteAway();
         DbgPrint("graft: the PC stopped while this driver was starting. It stays off this time (strike %lu)\n", Strikes);
         May = 0;
     }
