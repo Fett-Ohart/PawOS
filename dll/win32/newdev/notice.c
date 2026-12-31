@@ -123,6 +123,7 @@ ShowDeviceNotice(
     _In_ PDEVINSTDATA DevInstData)
 {
     static const DWORD Properties[] = { SPDRP_COMPATIBLEIDS, SPDRP_HARDWAREID };
+    static WCHAR Desktop[] = L"WinSta0\\Default";
     WCHAR Ids[1024], Kind[64], Name[128], CommandLine[256], *p;
     STARTUPINFOW StartupInfo;
     PROCESS_INFORMATION ProcessInfo;
@@ -176,6 +177,8 @@ ShowDeviceNotice(
 
     ZeroMemory(&StartupInfo, sizeof(StartupInfo));
     StartupInfo.cb = sizeof(StartupInfo);
+    /* The installing runs in the desktop of the services, where nobody sees anything */
+    StartupInfo.lpDesktop = Desktop;
     if (CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
     {
         CloseHandle(ProcessInfo.hThread);
