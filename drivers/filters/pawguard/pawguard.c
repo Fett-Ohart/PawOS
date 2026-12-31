@@ -14,6 +14,14 @@
 #define NDEBUG
 #include <debug.h>
 
+/* Exported by the kernel, but in no header */
+NTSTATUS
+NTAPI
+ObSetSecurityObjectByPointer(
+    _In_ PVOID Object,
+    _In_ SECURITY_INFORMATION SecurityInformation,
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor);
+
 #define PG_TAG              'drGP'
 #define PG_ANSWER_SECONDS   20
 

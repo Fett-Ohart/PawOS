@@ -10,16 +10,17 @@ On by default. It keeps uninvited network traffic out and stays out of your way 
 | Pings from outside | Not answered |
 | Traffic inside the PC (127.0.0.1) | Never touched |
 
-When another computer knocks on a program that is waiting for connections, PawOS asks once: let it in, or keep it
-out? Until you answer, it stays out. Programs in `system32` never cause a question, they just stay closed.
-Change your mind in Control Panel > Firewall.
+When another computer knocks on a program that is waiting for connections, it stays outside. PawOS writes one quiet line
+in Control Panel > Paw Guard, with a "Let them in" button, and doesn't interrupt anybody. It only shows a card in the
+corner if the program itself looks odd (the reasons are in `base/services/pawguard/README.md`). Programs in `system32`
+don't cause either, they just stay closed.
 
 ## Where things are
 
 | Part | File |
 | --- | --- |
 | The firewall itself | `tcpip/firewall.c`, hooks called from `ip/network/ip.c` (in) and `ip/network/transmit.c` (out) |
-| Its window and the question | `dll/cpl/firewall`. The firewall works without it. |
+| The window and the corner card | `dll/cpl/pawguard`. The firewall works without it. |
 | What the two say to each other | `sdk/include/reactos/drivers/pawfw/pawfw.h` |
 | Settings | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Firewall`: `Enabled` (0 = off, anything else or missing = on), and `Programs`, one value per program (1 = let in, 0 = keep out) |
 
