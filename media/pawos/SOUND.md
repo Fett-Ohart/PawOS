@@ -55,6 +55,11 @@ Plug in a USB headset and everything that plays moves there after about half a s
 - **Tried in QEMU:** those three, playing and recording, surround, volume keys, out and in again while playing.
   **Not tried:** any real headset.
 
+Bluetooth headsets: the Bluetooth service (`base/services/bthserv`) takes the whole sound over with `AeTakeOver` and plays it through the air. For the microphone it
+offers a ring with `AeBringMicrophone`: 48 kHz, float, both sides the same. The engine then records from there instead of a card. `Wanted` in the ring says whether a program is listening:
+only then does the service start a call with the headset, because the music stops for that. Every program that records gets the headset's microphone; the switch is in the
+Bluetooth window.
+
 ## Channels: devices that aren't there
 
 A mixer program (Lantern Audio, for example) can make sound devices of its own. No driver is needed and nothing has to be

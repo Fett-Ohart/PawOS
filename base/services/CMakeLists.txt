@@ -2,6 +2,7 @@
 add_subdirectory(audiosrv)
 add_subdirectory(bfe)
 add_subdirectory(browser)
+add_subdirectory(bthserv)
 add_subdirectory(dcomlaunch)
 add_subdirectory(dhcpcsvc)
 add_subdirectory(dnsrslvr)
