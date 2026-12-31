@@ -1,1 +1,3 @@
 OWN/families/intel/i915/picture.c
+# The BIOS's letter to the driver, see families/intel/first.h
+drivers/gpu/drm/i915/display/intel_opregion.c
