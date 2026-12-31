@@ -5,4 +5,7 @@ Web: https://crates.io
 License: MIT, Apache License 2.0 and others
 Text: Rust-parts.txt
 
-The long list with every name and license follows.
+The long list with every name and license follows. The Rust standard library is built in, too:
+Copyright (c) The Rust Project Contributors, MIT or Apache License 2.0.
+
+The source of every part is beside the PawOS download.
