@@ -2994,6 +2994,82 @@ ActionToStr(
 }
 #endif
 
+/**
+ * @brief      Lets a device whose drivers were removed, but which is still there, get drivers again
+ *
+ * Its bus driver still reports the same PDO, so the instance path, the IDs and
+ * the registry key stay as they are: initializing it once more would find
+ * the device itself as a duplicate.
+ */
+static
+VOID
+PiReviveRemovedDevNode(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    PDEVICE_OBJECT DeviceObject = DeviceNode->PhysicalDeviceObject;
+
+    ASSERT(DeviceNode->State == DeviceNodeRemoved);
+
+    /* IopSendRemoveDevice gave the reference of the started device back */
+    ObReferenceObject(DeviceObject);
+
+    /* The PDO may get a new stack */
+    IoGetDevObjExtension(DeviceObject)->ExtensionFlags &=
+        ~(DOE_REMOVE_PENDING | DOE_REMOVE_PROCESSED);
+
+    if (DeviceNode->ResourceRequirements != NULL)
+        IopDeviceNodeSetFlag(DeviceNode, DNF_RESOURCE_REQUIREMENTS_NEED_FILTERED);
+
+    PiSetDevNodeState(DeviceNode, DeviceNodeInitialized);
+}
+
+/**
+ * @brief      Makes a device whose previous driver failed ready for another try
+ *
+ * Called when a driver was just installed for the device, or when the user
+ * enables it. Problems of the device itself (no resources, hardware gone) stay.
+ */
+static
+VOID
+PiPrepareDriverRetry(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    if (DeviceNode->Flags & DNF_DEVICE_GONE)
+        return;
+
+    if (DeviceNode->Flags & DNF_HAS_PROBLEM)
+    {
+        switch (DeviceNode->Problem)
+        {
+            case CM_PROB_REGISTRY:
+            case CM_PROB_OUT_OF_MEMORY:
+            case CM_PROB_FAILED_START:
+            case CM_PROB_FAILED_INSTALL:
+            case CM_PROB_FAILED_ADD:
+            case CM_PROB_FAILED_POST_START:
+            case CM_PROB_DISABLED_SERVICE:
+            case CM_PROB_FAILED_DRIVER_ENTRY:
+            case CM_PROB_DRIVER_FAILED_LOAD:
+            case CM_PROB_DRIVER_SERVICE_KEY_INVALID:
+                break;
+            default:
+                return;
+        }
+    }
+
+    if (DeviceNode->State == DeviceNodeRemoved)
+    {
+        PiReviveRemovedDevNode(DeviceNode);
+    }
+    else if (DeviceNode->State != DeviceNodeInitialized)
+    {
+        return;
+    }
+
+    if (DeviceNode->Flags & DNF_HAS_PROBLEM)
+        PiClearDevNodeProblem(DeviceNode);
+}
+
 static
 VOID
 NTAPI
@@ -3052,13 +3128,10 @@ PipDeviceActionWorker(
 
             case PiActionResetDevice:
                 // TODO: the operation is a no-op for everything except removed nodes
-                // for removed nodes, it returns them back to DeviceNodeUninitialized
+                // for removed nodes, it returns them back to DeviceNodeInitialized
                 if (deviceNode->State == DeviceNodeRemoved)
                 {
-                    /* The PDO may get a new stack */
-                    IoGetDevObjExtension(Request->DeviceObject)->ExtensionFlags &=
-                        ~(DOE_REMOVE_PENDING | DOE_REMOVE_PROCESSED);
-                    deviceNode->State = DeviceNodeUninitialized;
+                    PiReviveRemovedDevNode(deviceNode);
                 }
                 status = STATUS_SUCCESS;
                 break;
@@ -3066,6 +3139,7 @@ PipDeviceActionWorker(
             case PiActionStartDevice:
                 // This action is triggered from usermode, when a driver is installed
                 // for a non-critical PDO
+                PiPrepareDriverRetry(deviceNode);
                 if (deviceNode->State == DeviceNodeInitialized &&
                     !(deviceNode->Flags & DNF_HAS_PROBLEM))
                 {

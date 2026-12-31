@@ -167,17 +167,21 @@ InfCacheGetPaths(
     return TRUE;
 }
 
+/*
+ * The first line of the cache file. The number stands for the names, sizes and
+ * dates of all INF files: a driver that was copied here keeps the date it was
+ * made, so looking for files newer than the cache would miss it.
+ */
 static BOOL
-InfCacheIsCurrent(IN LPCWSTR InfDir, IN LPCWSTR CacheFile)
+InfCacheGetHeader(
+    IN LPCWSTR InfDir,
+    OUT LPWSTR Header,
+    IN DWORD HeaderCch)
 {
-    WIN32_FILE_ATTRIBUTE_DATA CacheAttrs;
     WIN32_FIND_DATAW FindData;
     WCHAR Pattern[MAX_PATH];
     HANDLE FindHandle;
-    BOOL Current = TRUE;
-
-    if (!GetFileAttributesExW(CacheFile, GetFileExInfoStandard, &CacheAttrs))
-        return FALSE;
+    ULONGLONG Sum = 0;
 
     if (lstrlenW(InfDir) + 6 > MAX_PATH)
         return FALSE;
@@ -190,15 +194,26 @@ InfCacheIsCurrent(IN LPCWSTR InfDir, IN LPCWSTR CacheFile)
 
     do
     {
-        if (CompareFileTime(&FindData.ftLastWriteTime, &CacheAttrs.ftLastWriteTime) > 0)
-        {
-            Current = FALSE;
-            break;
-        }
+        ULONGLONG Hash = 0xCBF29CE484222325ULL;
+        DWORD Numbers[3], i;
+        LPCWSTR Char;
+
+        Numbers[0] = FindData.nFileSizeLow;
+        Numbers[1] = FindData.ftLastWriteTime.dwLowDateTime;
+        Numbers[2] = FindData.ftLastWriteTime.dwHighDateTime;
+        for (Char = FindData.cFileName; *Char; Char++)
+            Hash = (Hash ^ tolowerW(*Char)) * 0x100000001B3ULL;
+        for (i = 0; i < ARRAYSIZE(Numbers); i++)
+            Hash = (Hash ^ Numbers[i]) * 0x100000001B3ULL;
+
+        /* Adding up, because the order of the files doesn't matter */
+        Sum += Hash ^ (Hash >> 32);
     } while (FindNextFileW(FindHandle, &FindData));
 
     FindClose(FindHandle);
-    return Current;
+    _snwprintf(Header, HeaderCch, L"PawOS INF Cache 2 %016I64x", Sum);
+    Header[HeaderCch - 1] = UNICODE_NULL;
+    return TRUE;
 }
 
 static LPWSTR
@@ -225,12 +240,11 @@ InfCacheNextField(IN OUT LPWSTR *Cursor)
 }
 
 static BOOL
-InfCacheLoad(IN LPCWSTR CacheFile, OUT PLIST_ENTRY ListHead)
+InfCacheLoad(IN LPCWSTR CacheFile, IN LPCWSTR Header, OUT PLIST_ENTRY ListHead)
 {
     HANDLE File;
     DWORD Size, Read;
     LPWSTR Buffer, Line, NextLine;
-    static const WCHAR Header[] = L"ReactOS INF Cache 1";
     BOOL Ret = FALSE;
 
     File = CreateFileW(CacheFile, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -324,13 +338,12 @@ done:
 }
 
 static BOOL
-InfCacheSave(IN LPCWSTR CacheFile, IN PLIST_ENTRY ListHead)
+InfCacheSave(IN LPCWSTR CacheFile, IN LPCWSTR Header, IN PLIST_ENTRY ListHead)
 {
     HANDLE File;
     DWORD Written;
     WCHAR Line[4 * MAX_PATH];
     static const WCHAR Bom = 0xFEFF;
-    static const WCHAR Header[] = L"ReactOS INF Cache 1\r\n";
     PLIST_ENTRY Entry;
 
     File = CreateFileW(CacheFile, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
@@ -340,6 +353,7 @@ InfCacheSave(IN LPCWSTR CacheFile, IN PLIST_ENTRY ListHead)
 
     WriteFile(File, &Bom, sizeof(Bom), &Written, NULL);
     WriteFile(File, Header, lstrlenW(Header) * sizeof(WCHAR), &Written, NULL);
+    WriteFile(File, L"\r\n", 2 * sizeof(WCHAR), &Written, NULL);
 
     for (Entry = ListHead->Flink; Entry != ListHead; Entry = Entry->Flink)
     {
@@ -1149,13 +1163,16 @@ InfCacheLoadOrBuild(
     OUT LPWSTR InfDir,
     IN DWORD InfDirCch)
 {
-    WCHAR CacheFile[MAX_PATH];
+    WCHAR CacheFile[MAX_PATH], Header[64];
+    BOOL HaveHeader;
 
     InfCacheInit(CacheList);
     if (!InfCacheGetPaths(InfDir, InfDirCch, CacheFile, ARRAYSIZE(CacheFile)))
         return FALSE;
 
-    if (InfCacheIsCurrent(InfDir, CacheFile) && InfCacheLoad(CacheFile, CacheList))
+    /* Before building: what is added meanwhile then makes it out of date */
+    HaveHeader = InfCacheGetHeader(InfDir, Header, ARRAYSIZE(Header));
+    if (HaveHeader && InfCacheLoad(CacheFile, Header, CacheList))
         return TRUE;
 
     InfCacheFree(CacheList);
@@ -1164,7 +1181,8 @@ InfCacheLoadOrBuild(
     if (!InfCacheBuild(InfDir, CacheList))
         return FALSE;
 
-    InfCacheSave(CacheFile, CacheList);
+    if (HaveHeader)
+        InfCacheSave(CacheFile, Header, CacheList);
     return TRUE;
 }
 
@@ -1312,6 +1330,18 @@ InfCacheBuildDriverInfoList(
     return Ret;
 }
 
+/* Reads a text from the key of an installed driver; empty when it isn't there */
+static VOID
+GetInstalledDriverString(
+    IN HKEY hKey,
+    IN LPCWSTR ValueName,
+    OUT LPWSTR Text,
+    IN DWORD Size)
+{
+    if (RegGetValueW(hKey, NULL, ValueName, RRF_RT_REG_SZ, NULL, Text, &Size) != ERROR_SUCCESS)
+        *Text = UNICODE_NULL;
+}
+
 /***********************************************************************
  *		SetupDiBuildDriverInfoList (SETUPAPI.@)
  */
@@ -1407,9 +1437,14 @@ SetupDiBuildDriverInfoList(
             ULONG RequiredSize;
             struct DeviceInfo *devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
             struct InfFileDetails *infFileDetails = NULL;
+            WCHAR Description[LINE_LEN], Provider[LINE_LEN], Manufacturer[LINE_LEN], Version[64];
+            WCHAR MatchingId[MAX_DEVICE_ID_LEN];
+            ULONG Part[4] = {0, 0, 0, 0};
+            HKEY hDeviceKey;
+            LPWSTR Digit;
             FILETIME DriverDate;
             LONG rc;
-            DWORD len;
+            DWORD len, i;
 
             /* Prepend inf directory name to file name */
             len = sizeof(InfFileName) / sizeof(InfFileName[0]);
@@ -1423,7 +1458,11 @@ SetupDiBuildDriverInfoList(
             /* Read some information from registry, before creating the driver structure */
             hDriverKey = SETUPDI_OpenDrvKey(((struct DeviceInfoSet *)DeviceInfoSet)->HKLM, devInfo, KEY_QUERY_VALUE);
             if (hDriverKey == INVALID_HANDLE_VALUE)
+            {
+                /* A device without a driver has nothing to add to the list */
+                ret = (GetLastError() == ERROR_FILE_NOT_FOUND);
                 goto done;
+            }
             RequiredSize = (len - strlenW(InfFileName)) * sizeof(WCHAR);
             rc = RegGetValueW(
                 hDriverKey,
@@ -1461,8 +1500,31 @@ SetupDiBuildDriverInfoList(
                 CloseHandle(hDriverKey);
                 goto done;
             }
-            DriverDate.dwLowDateTime = DriverDate.dwHighDateTime = 0; /* FIXME */
+            /* What SetupDiInstallDevice noted when it installed the driver */
+            GetInstalledDriverString(hDriverKey, REGSTR_VAL_DRVDESC, Description, sizeof(Description));
+            GetInstalledDriverString(hDriverKey, REGSTR_VAL_PROVIDER_NAME, Provider, sizeof(Provider));
+            GetInstalledDriverString(hDriverKey, REGSTR_VAL_MATCHINGDEVID, MatchingId, sizeof(MatchingId));
+            GetInstalledDriverString(hDriverKey, L"DriverVersion", Version, sizeof(Version));
+            for (i = 0, Digit = Version; i < 4 && *Digit; i++)
+            {
+                Part[i] = strtolW(Digit, &Digit, 10) & 0xffff;
+                if (*Digit) Digit++;
+            }
+            DriverVersion = ((DWORDLONG)Part[0] << 48) | ((DWORDLONG)Part[1] << 32) | (Part[2] << 16) | Part[3];
+            RequiredSize = sizeof(DriverDate);
+            if (RegGetValueW(hDriverKey, NULL, L"DriverDateData", RRF_RT_REG_BINARY, NULL,
+                             &DriverDate, &RequiredSize) != ERROR_SUCCESS || RequiredSize != sizeof(DriverDate))
+                DriverDate.dwLowDateTime = DriverDate.dwHighDateTime = 0;
             CloseHandle(hDriverKey);
+
+            *Manufacturer = UNICODE_NULL;
+            hDeviceKey = SETUPDI_OpenDevKey(((struct DeviceInfoSet *)DeviceInfoSet)->HKLM, devInfo, KEY_QUERY_VALUE);
+            if (hDeviceKey != INVALID_HANDLE_VALUE)
+            {
+                GetInstalledDriverString(hDeviceKey, REGSTR_VAL_MFG, Manufacturer, sizeof(Manufacturer));
+                RegCloseKey(hDeviceKey);
+            }
+
             ret = AddKnownDriverToList(
                 pDriverListHead,
                 SPDIT_COMPATDRIVER,
@@ -1470,12 +1532,12 @@ SetupDiBuildDriverInfoList(
                 infFileDetails,
                 InfFileName,
                 InfFileSection, /* Yes, we don't care of section extension */
-                L"DriverDescription", /* FIXME */
-                L"ProviderName", /* FIXME */
-                L"ManufacturerName", /* FIXME */
-                L"MatchingId", /* FIXME */
+                Description,
+                Provider,
+                Manufacturer,
+                MatchingId,
                 DriverDate,
-                0, /* FIXME: DriverVersion */
+                DriverVersion,
                 0);
             if (!ret)
                 DereferenceInfFile(infFileDetails);

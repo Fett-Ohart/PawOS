@@ -109,7 +109,8 @@ ScmGetControlSetValues(
 
 static
 DWORD
-ScmSetLastKnownGoodControlSet(
+ScmSetSelectValue(
+    PCWSTR pszValueName,
     DWORD dwControlSet)
 {
     HKEY hSelectKey;
@@ -124,7 +125,7 @@ ScmSetLastKnownGoodControlSet(
         return dwError;
 
     dwError = RegSetValueExW(hSelectKey,
-                             L"LastKnownGood",
+                             pszValueName,
                              0,
                              REG_DWORD,
                              (LPBYTE)&dwControlSet,
@@ -271,6 +272,15 @@ ScmDeleteControlSet(
 }
 
 
+static
+DWORD
+ScmSetLastKnownGoodControlSet(
+    DWORD dwControlSet)
+{
+    return ScmSetSelectValue(L"LastKnownGood", dwControlSet);
+}
+
+
 DWORD
 ScmCreateLastKnownGoodControlSet(VOID)
 {
@@ -286,6 +296,36 @@ ScmCreateLastKnownGoodControlSet(VOID)
                                      &dwLastKnownGoodControlSet);
     if (dwError != ERROR_SUCCESS)
         return dwError;
+
+    /*
+     * Did the user start the 'Last Known Good' configuration? Then stay with
+     * it from now on, and keep the one that didn't work as 'Failed'.
+     */
+    if ((ScmGetSetupInProgress() == 0) &&
+        (dwCurrentControlSet != dwDefaultControlSet) &&
+        (dwCurrentControlSet == dwLastKnownGoodControlSet))
+    {
+        DPRINT1("Going back to control set %lu, control set %lu failed\n",
+                dwCurrentControlSet, dwDefaultControlSet);
+
+        /* Only one failed control set is kept */
+        if ((dwFailedControlSet != 0) &&
+            (dwFailedControlSet != dwCurrentControlSet) &&
+            (dwFailedControlSet != dwDefaultControlSet))
+        {
+            ScmDeleteControlSet(dwFailedControlSet);
+        }
+
+        dwError = ScmSetSelectValue(L"Failed", dwDefaultControlSet);
+        if (dwError != ERROR_SUCCESS)
+            return dwError;
+        dwFailedControlSet = dwDefaultControlSet;
+
+        dwError = ScmSetSelectValue(L"Default", dwCurrentControlSet);
+        if (dwError != ERROR_SUCCESS)
+            return dwError;
+        dwDefaultControlSet = dwCurrentControlSet;
+    }
 
     /* First boot after setup? */
     if ((ScmGetSetupInProgress() == 0) &&

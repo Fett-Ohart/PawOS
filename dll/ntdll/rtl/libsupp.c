@@ -741,6 +741,87 @@ NTSTATUS get_buffer(LPWSTR *buffer, SIZE_T needed, PUNICODE_STRING CallerBuffer,
 
 HANDLE NTAPI RtlpGetSystemDefaultActivationContext(VOID);
 
+extern UNICODE_STRING LdrpKnownDllPath;
+
+/*
+ * Builds the path of a DLL whose manifest entry says where to load it from:
+ * <file name="version.dll" loadFrom="%SystemRoot%\system32\" />
+ * A path that ends with a backslash is a directory, the DLL name is added to it.
+ */
+static NTSTATUS get_load_from_path( const ACTCTX_SECTION_KEYED_DATA *data, PUNICODE_STRING pnameW,
+                                    LPWSTR *fullname, PUNICODE_STRING CallerBuffer, BOOLEAN bAllocateBuffer )
+{
+    const ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *dll = data->lpData;
+    const ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_SEGMENT *segment;
+    UNICODE_STRING source, path, system;
+    WCHAR *buffer, *p;
+    SIZE_T length = 0, needed;
+    NTSTATUS status;
+    ULONG i;
+
+    segment = (const VOID *)((const BYTE *)data->lpSectionBase + dll->PathSegmentOffset);
+    for (i = 0; i < dll->PathSegmentCount; i++) length += segment[i].Length;
+    if (length >= UNICODE_STRING_MAX_BYTES) return STATUS_NAME_TOO_LONG;
+
+    /* Room for the joined segments, then for the expanded path */
+    path.MaximumLength = (USHORT)min( length + 1024 * sizeof(WCHAR), UNICODE_STRING_MAX_BYTES );
+    if (!(buffer = RtlAllocateHeap( RtlGetProcessHeap(), 0, length + path.MaximumLength + sizeof(WCHAR) )))
+        return STATUS_NO_MEMORY;
+
+    source.Buffer = buffer;
+    source.Length = source.MaximumLength = (USHORT)length;
+    for (i = 0, p = buffer; i < dll->PathSegmentCount; i++)
+    {
+        memcpy( p, (const BYTE *)data->lpSectionBase + segment[i].Offset, segment[i].Length );
+        p += segment[i].Length / sizeof(WCHAR);
+    }
+
+    if (dll->Flags & ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_EXPAND)
+    {
+        path.Buffer = p;
+        path.Length = 0;
+        status = RtlExpandEnvironmentStrings_U( NULL, &source, &path, NULL );
+        if (!NT_SUCCESS(status)) goto done;
+    }
+    else path = source;
+
+    status = STATUS_SXS_KEY_NOT_FOUND;
+    if (!path.Length) goto done;
+
+    needed = path.Length + sizeof(WCHAR);
+    if (path.Buffer[path.Length / sizeof(WCHAR) - 1] == '\\')
+    {
+        /* Use the loader's own spelling of the system directory. A 32-bit process has its DLLs in SysWOW64. */
+        RtlInitUnicodeString( &system, SharedUserData->NtSystemRoot );
+        if (LdrpKnownDllPath.Length && RtlPrefixUnicodeString( &system, &path, TRUE ) &&
+            path.Length - system.Length == sizeof(L"\\system32\\") - sizeof(WCHAR) &&
+            !_wcsnicmp( path.Buffer + system.Length / sizeof(WCHAR), L"\\system32\\", 10 ))
+        {
+            path = LdrpKnownDllPath;
+            needed = path.Length + 2 * sizeof(WCHAR);
+        }
+        needed += pnameW->Length;
+    }
+
+    status = get_buffer( fullname, needed, CallerBuffer, bAllocateBuffer );
+    if (!NT_SUCCESS(status)) goto done;
+
+    p = *fullname;
+    memcpy( p, path.Buffer, path.Length );
+    p += path.Length / sizeof(WCHAR);
+    if (needed > path.Length + sizeof(WCHAR))
+    {
+        if (p[-1] != '\\') *p++ = '\\';
+        memcpy( p, pnameW->Buffer, pnameW->Length );
+        p += pnameW->Length / sizeof(WCHAR);
+    }
+    *p = 0;
+
+done:
+    RtlFreeHeap( RtlGetProcessHeap(), 0, buffer );
+    return status;
+}
+
 /* NOTE: Remove this one once our actctx support becomes better */
 NTSTATUS find_actctx_dll( PUNICODE_STRING pnameW, LPWSTR *fullname, PUNICODE_STRING CallerBuffer, BOOLEAN bAllocateBuffer)
 {
@@ -760,6 +841,13 @@ NTSTATUS find_actctx_dll( PUNICODE_STRING pnameW, LPWSTR *fullname, PUNICODE_STR
     if (status != STATUS_SUCCESS)
     {
         //DPRINT1("RtlFindActivationContextSectionString returned 0x%x for %wZ\n", status, pnameW);
+        return status;
+    }
+
+    if (data.lpData && ((const ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *)data.lpData)->PathSegmentCount)
+    {
+        status = get_load_from_path( &data, pnameW, fullname, CallerBuffer, bAllocateBuffer );
+        if (data.hActCtx) RtlReleaseActivationContext( data.hActCtx );
         return status;
     }
 

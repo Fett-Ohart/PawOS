@@ -73,7 +73,29 @@ struct inf_file
     struct field    *fields;
     int              strings_section; /* index of [Strings] section or -1 if none */
     WCHAR           *filename;        /* filename of the INF */
+    struct inf_file *next_open;       /* next in the list of open INFs */
+    unsigned int    *section_hash;    /* section index + 1 by name, 0 for a free entry */
+    unsigned int     section_hash_size; /* power of 2, or 0 if there is no table */
+    struct line_ref *line_hash;       /* lines by section and key */
+    unsigned int     line_hash_size;  /* power of 2, or 0 if there is no table */
 };
+
+struct line_ref
+{
+    unsigned int section;             /* section index + 1, 0 for a free entry */
+    unsigned int line;                /* index in the section */
+};
+
+/* All open INFs, so that closing a handle twice does no harm */
+static struct inf_file *open_infs;
+static CRITICAL_SECTION open_infs_cs;
+static CRITICAL_SECTION_DEBUG open_infs_cs_debug =
+{
+    0, 0, &open_infs_cs,
+    { &open_infs_cs_debug.ProcessLocksList, &open_infs_cs_debug.ProcessLocksList },
+    0, 0, { (DWORD_PTR)(__FILE__ ": open_infs_cs") }
+};
+static CRITICAL_SECTION open_infs_cs = { &open_infs_cs_debug, -1, 0, 0, 0, 0 };
 
 /* parser definitions */
 
@@ -173,10 +195,86 @@ static const WCHAR *get_inf_dir( const struct inf_file *file, unsigned int *len 
 }
 
 
+/* hash of the first len characters of a name, upper and lower case are the same */
+static unsigned int hash_name( const WCHAR *name, unsigned int len )
+{
+    unsigned int hash = 0;
+
+    while (len--) hash = hash * 65599 + tolowerW( *name++ );
+    return hash ^ (hash >> 15);
+}
+
+
+/* put a section into the hash table. Entries are never removed, so the first of two equal names is found first */
+static void hash_section( struct inf_file *file, unsigned int index )
+{
+    const WCHAR *name = file->sections[index]->name;
+    unsigned int pos = hash_name( name, strlenW(name) ) & (file->section_hash_size - 1);
+
+    while (file->section_hash[pos]) pos = (pos + 1) & (file->section_hash_size - 1);
+    file->section_hash[pos] = index + 1;
+}
+
+
+/* drivers for graphics cards have thousands of sections: keep the table at most half full */
+static void grow_section_hash( struct inf_file *file )
+{
+    unsigned int i, size = file->section_hash_size ? file->section_hash_size * 2 : 64;
+
+    if (file->nb_sections && !file->section_hash_size) return;  /* no memory before, go on without the table */
+    HeapFree( GetProcessHeap(), 0, file->section_hash );
+    file->section_hash_size = 0;
+    file->section_hash = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, size * sizeof(*file->section_hash) );
+    if (!file->section_hash) return;
+    file->section_hash_size = size;
+    for (i = 0; i < file->nb_sections; i++) hash_section( file, i );
+}
+
+
+/* make the table of all lines that have a key, once the file is complete */
+static void build_line_hash( struct inf_file *file )
+{
+    unsigned int i, j, pos, count = 0, size = 64;
+
+    for (i = 0; i < file->nb_sections; i++)
+        for (j = 0; j < file->sections[i]->nb_lines; j++)
+            if (file->sections[i]->lines[j].key_field != -1) count++;
+    while (size < count * 2) size *= 2;
+
+    file->line_hash = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, size * sizeof(*file->line_hash) );
+    if (!file->line_hash) return;
+    file->line_hash_size = size;
+
+    for (i = 0; i < file->nb_sections; i++)
+    {
+        struct section *section = file->sections[i];
+        for (j = 0; j < section->nb_lines; j++)
+        {
+            const WCHAR *key;
+            if (section->lines[j].key_field == -1) continue;
+            key = file->fields[section->lines[j].key_field].text;
+            pos = (hash_name( key, strlenW(key) ) + i) & (size - 1);
+            while (file->line_hash[pos].section) pos = (pos + 1) & (size - 1);
+            file->line_hash[pos].section = i + 1;
+            file->line_hash[pos].line = j;
+        }
+    }
+}
+
+
 /* find a section by name */
 static int find_section( const struct inf_file *file, const WCHAR *name )
 {
     unsigned int i;
+
+    if (file->section_hash_size)
+    {
+        unsigned int mask = file->section_hash_size - 1;
+
+        for (i = hash_name( name, strlenW(name) ) & mask; file->section_hash[i]; i = (i + 1) & mask)
+            if (!strcmpiW( name, file->sections[file->section_hash[i] - 1]->name )) return file->section_hash[i] - 1;
+        return -1;
+    }
 
     for (i = 0; i < file->nb_sections; i++)
         if (!strcmpiW( name, file->sections[i]->name )) return i;
@@ -184,21 +282,45 @@ static int find_section( const struct inf_file *file, const WCHAR *name )
 }
 
 
-/* find a line by name */
-static struct line *find_line( struct inf_file *file, int section_index, const WCHAR *name )
+/* find a line by name; the name does not have to end after len characters */
+static struct line *find_line_len( const struct inf_file *file, int section_index, const WCHAR *name, unsigned int len )
 {
     struct section *section;
     struct line *line;
+    const WCHAR *key;
     unsigned int i;
 
     if (section_index < 0 || section_index >= file->nb_sections) return NULL;
     section = file->sections[section_index];
+
+    if (file->line_hash_size)
+    {
+        unsigned int mask = file->line_hash_size - 1;
+
+        for (i = (hash_name( name, len ) + section_index) & mask; file->line_hash[i].section; i = (i + 1) & mask)
+        {
+            if (file->line_hash[i].section != section_index + 1) continue;
+            line = &section->lines[file->line_hash[i].line];
+            key = file->fields[line->key_field].text;
+            if (!strncmpiW( name, key, len ) && !key[len]) return line;
+        }
+        return NULL;
+    }
+
     for (i = 0, line = section->lines; i < section->nb_lines; i++, line++)
     {
         if (line->key_field == -1) continue;
-        if (!strcmpiW( name, file->fields[line->key_field].text )) return line;
+        key = file->fields[line->key_field].text;
+        if (!strncmpiW( name, key, len ) && !key[len]) return line;
     }
     return NULL;
+}
+
+
+/* find a line by name */
+static struct line *find_line( struct inf_file *file, int section_index, const WCHAR *name )
+{
+    return find_line_len( file, section_index, name, strlenW(name) );
 }
 
 
@@ -216,7 +338,9 @@ static int add_section( struct inf_file *file, const WCHAR *name )
     section->name        = name;
     section->nb_lines    = 0;
     section->alloc_lines = sizeof(section->lines)/sizeof(section->lines[0]);
+    if (file->nb_sections * 2 >= file->section_hash_size) grow_section_hash( file );
     file->sections[file->nb_sections] = section;
+    if (file->section_hash_size) hash_section( file, file->nb_sections );
     return file->nb_sections++;
 }
 
@@ -311,10 +435,8 @@ static const WCHAR *get_string_subst( const struct inf_file *file, const WCHAR *
 {
     static const WCHAR percent = '%';
 
-    struct section *strings_section;
-    struct line *line;
+    struct line *line, *translated;
     struct field *field;
-    unsigned int i, j;
     int dirid;
     WCHAR *dirid_str, *end;
     const WCHAR *ret = NULL;
@@ -327,56 +449,21 @@ static const WCHAR *get_string_subst( const struct inf_file *file, const WCHAR *
         return &percent;
     }
     if (file->strings_section == -1) goto not_found;
-    strings_section = file->sections[file->strings_section];
-    for (j = 0, line = strings_section->lines; j < strings_section->nb_lines; j++, line++)
-    {
-        if (line->key_field == -1) continue;
-        if (strncmpiW( str, file->fields[line->key_field].text, *len )) continue;
-        if (!file->fields[line->key_field].text[*len]) break;
-    }
-    if (j == strings_section->nb_lines || !line->nb_fields) goto not_found;
+    line = find_line_len( file, file->strings_section, str, *len );
+    if (!line || !line->nb_fields) goto not_found;
     field = &file->fields[line->first_field];
     GetLocaleInfo(LOCALE_SYSTEM_DEFAULT, LOCALE_ILANGUAGE, Lang, sizeof(Lang)/sizeof(TCHAR)); // get the current system locale for translated strings
 
     strcpyW(StringLangId + 8, Lang + 2);
     // now you have e.g. Strings.07 for german neutral translations
-    for (i = 0; i < file->nb_sections; i++) // search in all sections
-    {
-        if (!strcmpiW(file->sections[i]->name,StringLangId)) // if the section is a Strings.* section
-        {
-            strings_section = file->sections[i]; // select this section for further use
-            for (j = 0, line = strings_section->lines; j < strings_section->nb_lines; j++, line++) // process all lines in this section
-            {
-                if (line->key_field == -1) continue; // if no key then skip
-                if (strncmpiW( str, file->fields[line->key_field].text, *len )) continue; // if wrong key name, then skip
-                if (!file->fields[line->key_field].text[*len]) // if value exist
-                {
-                    field = &file->fields[line->first_field]; // then extract value and
-                    break; // no more search necessary
-                }
-            }
-        }
-    }
+    translated = find_line_len( file, find_section( file, StringLangId ), str, *len );
+    if (translated && translated->nb_fields) field = &file->fields[translated->first_field];
 
     strcpyW(StringLangId + 8, Lang); // append the Language identifier from GetLocaleInfo
     // now you have e.g. Strings.0407 for german translations
-    for (i = 0; i < file->nb_sections; i++) // search in all sections
-    {
-        if (!strcmpiW(file->sections[i]->name,StringLangId)) // if the section is a Strings.* section
-        {
-            strings_section = file->sections[i]; // select this section for further use
-            for (j = 0, line = strings_section->lines; j < strings_section->nb_lines; j++, line++) // process all lines in this section
-            {
-                if (line->key_field == -1) continue; // if no key then skip
-                if (strncmpiW( str, file->fields[line->key_field].text, *len )) continue; // if wrong key name, then skip
-                if (!file->fields[line->key_field].text[*len]) // if value exist
-                {
-                    field = &file->fields[line->first_field]; // then extract value and
-                    break; // no more search necessary
-                }
-            }
-        }
-    }
+    translated = find_line_len( file, find_section( file, StringLangId ), str, *len );
+    if (translated && translated->nb_fields) field = &file->fields[translated->first_field];
+
     *len = strlenW( field->text ); // set length
     ret = field->text; // return the english or translated string
     return ret;
@@ -903,6 +990,8 @@ static void free_inf_file( struct inf_file *file )
     HeapFree( GetProcessHeap(), 0, file->sections );
     HeapFree( GetProcessHeap(), 0, file->fields );
     HeapFree( GetProcessHeap(), 0, file->strings );
+    HeapFree( GetProcessHeap(), 0, file->section_hash );
+    HeapFree( GetProcessHeap(), 0, file->line_hash );
     HeapFree( GetProcessHeap(), 0, file );
 }
 
@@ -952,6 +1041,8 @@ static DWORD parse_buffer( struct inf_file *file, const WCHAR *buffer, const WCH
         if (error_line) *error_line = parser.line_pos;
         return parser.error;
     }
+
+    build_line_hash( file );
 
     /* find the [strings] section */
     file->strings_section = find_section( file, Strings );
@@ -1071,6 +1162,13 @@ static struct inf_file *parse_file( HANDLE handle, UINT *error_line, DWORD style
         if (file) free_inf_file( file );
         SetLastError( err );
         file = NULL;
+    }
+    else
+    {
+        EnterCriticalSection( &open_infs_cs );
+        file->next_open = open_infs;
+        open_infs = file;
+        LeaveCriticalSection( &open_infs_cs );
     }
     return file;
 }
@@ -1399,11 +1497,18 @@ HINF WINAPI SetupOpenMasterInf( VOID )
  */
 void WINAPI SetupCloseInfFile( HINF hinf )
 {
-    struct inf_file *file = hinf;
+    struct inf_file *file, **ptr;
 
     if (!hinf || (hinf == INVALID_HANDLE_VALUE)) return;
 
-    free_inf_file( file );
+    /* Installers do close a handle twice; Windows takes no notice of it */
+    EnterCriticalSection( &open_infs_cs );
+    for (ptr = &open_infs; (file = *ptr) && file != hinf; ptr = &file->next_open);
+    if (file) *ptr = file->next_open;
+    LeaveCriticalSection( &open_infs_cs );
+
+    if (file) free_inf_file( file );
+    else WARN( "%p is not an open INF\n", hinf );
 }
 
 
@@ -1712,7 +1817,14 @@ BOOL WINAPI SetupFindNextMatchLineW( PINFCONTEXT context_in, PCWSTR key,
 
     section = file->sections[context_in->Section];
 
-    for (i = context_in->Line+1, line = &section->lines[i]; i < section->nb_lines; i++, line++)
+    i = context_in->Line + 1;
+    if (!i)  /* a search from the start can go straight to the first match */
+    {
+        line = find_line( file, context_in->Section, key );
+        i = line ? line - section->lines : section->nb_lines;
+    }
+
+    for (line = &section->lines[i]; i < section->nb_lines; i++, line++)
     {
         if (line->key_field == -1) continue;
         if (!strcmpiW( key, file->fields[line->key_field].text ))

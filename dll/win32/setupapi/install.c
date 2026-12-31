@@ -2415,6 +2415,9 @@ static int compare_files( HANDLE file1, HANDLE file2 )
     DWORD size1;
     DWORD size2;
 
+    /* The first file is compared with several others: start over each time */
+    SetFilePointer(file1, 0, NULL, FILE_BEGIN);
+
     while( ReadFile(file1, buffer1, sizeof(buffer1), &size1, NULL) &&
            ReadFile(file2, buffer2, sizeof(buffer2), &size2, NULL) )
     {
@@ -2583,6 +2586,7 @@ BOOL WINAPI SetupCopyOEMInfW(
                                 debugstr_w(SourceInfFileName), debugstr_w(pFileName));
                             AlreadyExists = TRUE;
                         }
+                        CloseHandle(hDestFile);
                     }
                 } while (!AlreadyExists && FindNextFileW(hSearch, &FindFileData));
             }
@@ -2614,43 +2618,46 @@ BOOL WINAPI SetupCopyOEMInfW(
             goto cleanup;
         }
 
-        /* Search the number to give to OEM??.INF */
-        strcpyW(pFileName, OemFileMask);
-        hSearch = FindFirstFileW(pFullFileName, &FindFileData);
-        if (hSearch == INVALID_HANDLE_VALUE)
+        if (!AlreadyExists)
         {
-            if (GetLastError() != ERROR_FILE_NOT_FOUND)
-                goto cleanup;
-        }
-        else
-        {
-            do
+            /* Search the number to give to OEM??.INF */
+            strcpyW(pFileName, OemFileMask);
+            hSearch = FindFirstFileW(pFullFileName, &FindFileData);
+            if (hSearch == INVALID_HANDLE_VALUE)
             {
-                DWORD CurrentNumber;
-                if (swscanf(FindFileData.cFileName, OemFileSpecification, &CurrentNumber) == 1
-                    && CurrentNumber <= 99999)
+                if (GetLastError() != ERROR_FILE_NOT_FOUND)
+                    goto cleanup;
+            }
+            else
+            {
+                do
                 {
-                    if (CurrentNumber >= NextFreeNumber)
-                        NextFreeNumber = CurrentNumber + 1;
-                }
-            } while (FindNextFileW(hSearch, &FindFileData));
-        }
+                    DWORD CurrentNumber;
+                    if (swscanf(FindFileData.cFileName, OemFileSpecification, &CurrentNumber) == 1
+                        && CurrentNumber <= 99999)
+                    {
+                        if (CurrentNumber >= NextFreeNumber)
+                            NextFreeNumber = CurrentNumber + 1;
+                    }
+                } while (FindNextFileW(hSearch, &FindFileData));
+            }
 
-        if (NextFreeNumber > 99999)
-        {
-            ERR("Too much custom .inf files\n");
-            SetLastError(ERROR_GEN_FAILURE);
-            goto cleanup;
-        }
+            if (NextFreeNumber > 99999)
+            {
+                ERR("Too much custom .inf files\n");
+                SetLastError(ERROR_GEN_FAILURE);
+                goto cleanup;
+            }
 
-        /* Create the full path: %WINDIR%\Inf\OEM{XXXXX}.inf */
-        sprintfW(pFileName, OemFileSpecification, NextFreeNumber);
-        TRACE("Next available file is %s\n", debugstr_w(pFileName));
+            /* Create the full path: %WINDIR%\Inf\OEM{XXXXX}.inf */
+            sprintfW(pFileName, OemFileSpecification, NextFreeNumber);
+            TRACE("Next available file is %s\n", debugstr_w(pFileName));
 
-        if (!CopyFileW(SourceInfFileName, pFullFileName, TRUE))
-        {
-            TRACE("CopyFileW() failed with error 0x%lx\n", GetLastError());
-            goto cleanup;
+            if (!CopyFileW(SourceInfFileName, pFullFileName, TRUE))
+            {
+                TRACE("CopyFileW() failed with error 0x%lx\n", GetLastError());
+                goto cleanup;
+            }
         }
 
         /* Devices get the files of the package from the driver store */

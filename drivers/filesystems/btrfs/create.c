@@ -189,6 +189,11 @@ NTSTATUS find_file_in_dir(PUNICODE_STRING filename, fcb* fcb, root** subvol, uin
     uint8_t c;
     bool locked = false;
 
+    // "folder\\\\file": there is no name between the two backslashes
+    Status = check_file_name_valid(filename, false, false);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     if (!case_sensitive) {
         Status = RtlUpcaseUnicodeString(&fnus, filename, true);
 
@@ -198,10 +203,6 @@ NTSTATUS find_file_in_dir(PUNICODE_STRING filename, fcb* fcb, root** subvol, uin
         }
     } else
         fnus = *filename;
-
-    Status = check_file_name_valid(filename, false, false);
-    if (!NT_SUCCESS(Status))
-        return Status;
 
     hash = calc_crc32c(0xffffffff, (uint8_t*)fnus.Buffer, fnus.Length);
 

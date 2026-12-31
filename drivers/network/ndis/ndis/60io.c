@@ -651,6 +651,8 @@ Ndis6IsrWrapper(
 
     if (Recognized && QueueDpc)
         KeInsertQueueDpc(&Ext->InterruptDpc, NULL, NULL);
+    else if (Recognized && TargetCpus)
+        Ndis6MessageDpcQueue(Ext, 0, TargetCpus, NULL);
 
     return Recognized;
 }
@@ -668,18 +670,19 @@ Ndis6DpcWrapper(
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
 
+    /* NDIS_RECEIVE_THROTTLE_PARAMETERS, written to by today's drivers */
+    ULONG_PTR Throttle[4] = { MAXULONG, 0, 0, 0 };
+
     if (Ext == NULL || Ext->IntChars.InterruptDpcHandler == NULL)
         return;
 
     /* The NDIS 6 DPC handler signature takes:
      *   (MiniportInterruptContext, MiniportDpcContext,
-     *    ReceiveThrottleParameters, NdisReserved2)
-     * Drivers tolerate NULL for the latter three; e1000e
-     * (interrupt_ndis6.c:743 and on) ignores them. */
+     *    ReceiveThrottleParameters, NdisReserved2) */
     Ext->IntChars.InterruptDpcHandler(
         Ext->MiniportInterruptContext,
         NULL,
-        NULL,
+        Throttle,
         NULL);
 }
 
@@ -735,10 +738,38 @@ Ndis6MsiIsrWrapper(
         return FALSE;
     }
 
+    /* The message's own deferred call, here or where the driver wants it */
     if (Recognized && QueueDpc)
-        KeInsertQueueDpc(&Ext->InterruptDpc, NULL, NULL);
+        Ndis6MessageDpcQueue(Ext, MessageId, (KAFFINITY)1 << KeGetCurrentProcessorNumber(), NULL);
+    else if (Recognized && TargetCpus)
+        Ndis6MessageDpcQueue(Ext, MessageId, TargetCpus, NULL);
 
     return Recognized;
+}
+
+/* How many interrupt messages the card got from Plug and Play */
+static ULONG
+Ndis6CountMessages(
+    _In_ PNDIS6_ADAPTER_EXT Ext)
+{
+    PCM_RESOURCE_LIST List = Ext->AllocatedResources;
+    ULONG i, Count = 0;
+
+    if (List != NULL && List->Count != 0)
+    {
+        PCM_PARTIAL_RESOURCE_LIST Partial = &List->List[0].PartialResourceList;
+
+        for (i = 0; i < Partial->Count; i++)
+        {
+            PCM_PARTIAL_RESOURCE_DESCRIPTOR Desc = &Partial->PartialDescriptors[i];
+
+            if (Desc->Type != CmResourceTypeInterrupt)
+                continue;
+            Count += (Desc->Flags & CM_RESOURCE_INTERRUPT_MESSAGE)
+                         ? max(1, Desc->u.MessageInterrupt.Raw.MessageCount) : 1;
+        }
+    }
+    return max(1, Count);
 }
 
 NDIS_STATUS
@@ -786,6 +817,16 @@ NdisMRegisterInterruptEx(
      * connection on its own via FallBackServiceRoutine. */
     WantsMsi = (Ext->IntChars.MsiSupported &&
                 Ext->PhysicalDeviceObject != NULL);
+
+    /* Before connecting: the first message can come right away. How many
+     * there will be is only known afterwards, so ask for the most a card gets. */
+    {
+        ULONG Messages = WantsMsi ? Ndis6CountMessages(Ext) : 1;
+
+        Ndis6MessageDpcsDelete(Ext);
+        if (Ndis6MessageDpcsCreate(Ext, Messages) != NDIS_STATUS_SUCCESS)
+            return NDIS_STATUS_RESOURCES;
+    }
 
     if (WantsMsi)
     {
@@ -927,11 +968,25 @@ NdisMDeregisterInterruptEx(
      * wrapper doesn't run after Ext->IntChars is gone. */
     KeRemoveQueueDpc(&Ext->InterruptDpc);
 
-    if (Ext->InterruptObject != NULL)
+    if (Ext->MsiConnected)
+    {
+        /* Every message has its own connection */
+        IO_DISCONNECT_INTERRUPT_PARAMETERS Disconnect;
+
+        Disconnect.Version = CONNECT_MESSAGE_BASED;
+        Disconnect.ConnectionContext.InterruptMessageTable = Ext->MsiTable;
+        IoDisconnectInterruptEx(&Disconnect);
+        Ext->MsiConnected    = FALSE;
+        Ext->MsiTable        = NULL;
+        Ext->InterruptObject = NULL;
+    }
+    else if (Ext->InterruptObject != NULL)
     {
         IoDisconnectInterrupt(Ext->InterruptObject);
         Ext->InterruptObject = NULL;
     }
+
+    Ndis6MessageDpcsDelete(Ext);
 
     Ext->IntChars.InterruptHandler    = NULL;
     Ext->IntChars.InterruptDpcHandler = NULL;

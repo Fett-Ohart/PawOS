@@ -1016,7 +1016,6 @@ static BOOL do_file_copyW( LPCWSTR source, LPCWSTR target, DWORD style,
     BOOL docopy = TRUE;
 #ifdef __REACTOS__
     INT hSource, hTemp;
-    OFSTRUCT OfStruct;
     WCHAR TempPath[MAX_PATH];
     WCHAR TempFile[MAX_PATH];
     LONG lRes;
@@ -1049,10 +1048,10 @@ static BOOL do_file_copyW( LPCWSTR source, LPCWSTR target, DWORD style,
     }
 
     /* Try to open the source file */
-    hSource = LZOpenFileW((LPWSTR)source, &OfStruct, OF_READ);
+    hSource = OpenLZFile(source, FALSE);
     if (hSource < 0)
     {
-        TRACE("LZOpenFileW(1) error %d %s\n", (int)hSource, debugstr_w(source));
+        TRACE("OpenLZFile(1) error %d %s\n", (int)hSource, debugstr_w(source));
         return FALSE;
     }
 
@@ -1072,12 +1071,12 @@ static BOOL do_file_copyW( LPCWSTR source, LPCWSTR target, DWORD style,
     }
 
     /* Extract the compressed file to a temp location */
-    hTemp = LZOpenFileW(TempFile, &OfStruct, OF_CREATE);
+    hTemp = OpenLZFile(TempFile, TRUE);
     if (hTemp < 0)
     {
         dwLastError = GetLastError();
 
-        ERR("LZOpenFileW(2) error %d %s\n", (int)hTemp, debugstr_w(TempFile));
+        ERR("OpenLZFile(2) error %d %s\n", (int)hTemp, debugstr_w(TempFile));
 
         /* Close the source handle */
         LZClose(hSource);
@@ -1085,7 +1084,7 @@ static BOOL do_file_copyW( LPCWSTR source, LPCWSTR target, DWORD style,
         /* Delete temp file if an error is signaled */
         DeleteFileW(TempFile);
 
-        /* Restore error condition triggered by LZOpenFileW */
+        /* Restore error condition triggered by OpenLZFile */
         SetLastError(dwLastError);
 
         return FALSE;
