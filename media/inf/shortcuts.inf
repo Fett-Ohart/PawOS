@@ -22,6 +22,7 @@ QuickLaunchShortcuts=26, Microsoft\Internet Explorer\Quick Launch
 [ProgramShortcuts]
 %SystemRoot%\explorer.exe, %EXPLORER_TITLE%, %EXPLORER_DESC%, 1, %HOMEDRIVE%%HOMEPATH%
 %SystemRoot%\system32\rapps.exe, %RAPPS_TITLE%, %RAPPS_DESC%, 0
+%SystemRoot%\system32\pawtest.exe, "Test this PC", "Finds out what PawOS knows about this PC, for reports", 0
 %SystemRoot%\system32\overpaw.exe, Overpaw, "Watch, tune and test the graphics card", 0
 %SystemRoot%\system32\phonepics.exe, Phone Photos, "Copy photos and videos from a phone or camera", 0
 %16422%\Internet Explorer\iexplore.exe, %IEXPLORE_TITLE%, %IEXPLORE_DESC%, 0

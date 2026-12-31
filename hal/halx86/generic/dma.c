@@ -1584,6 +1584,29 @@ HalpGrowMapBufferWorker(IN PVOID DeferredContext)
 }
 
 /**
+ * @name HalpQueueGrowMapBuffers
+ *
+ * Has a worker make more map registers and hand them to the adapters that wait.
+ */
+static
+VOID
+HalpQueueGrowMapBuffers(IN PADAPTER_OBJECT AdapterObject,
+                        IN ULONG NumberOfMapRegisters)
+{
+    PGROW_WORK_ITEM WorkItem;
+
+    WorkItem = ExAllocatePoolWithTag(NonPagedPool, sizeof(GROW_WORK_ITEM), TAG_DMA);
+    if (WorkItem)
+    {
+        ExInitializeWorkItem(&WorkItem->WorkQueueItem, HalpGrowMapBufferWorker, WorkItem);
+        WorkItem->AdapterObject = AdapterObject;
+        WorkItem->NumberOfMapRegisters = NumberOfMapRegisters;
+
+        ExQueueWorkItem(&WorkItem->WorkQueueItem, DelayedWorkQueue);
+    }
+}
+
+/**
  * @name HalAllocateAdapterChannel
  *
  * Setup map registers for an adapter object.
@@ -1615,7 +1638,6 @@ HalAllocateAdapterChannel(IN PADAPTER_OBJECT AdapterObject,
                           IN PDRIVER_CONTROL ExecutionRoutine)
 {
     PADAPTER_OBJECT MasterAdapter;
-    PGROW_WORK_ITEM WorkItem;
     ULONG Index = MAXULONG;
     ULONG Result;
     KIRQL OldIrql;
@@ -1692,17 +1714,7 @@ HalAllocateAdapterChannel(IN PADAPTER_OBJECT AdapterObject,
         {
             InsertTailList(&MasterAdapter->AdapterQueue, &AdapterObject->AdapterQueue);
 
-            WorkItem = ExAllocatePoolWithTag(NonPagedPool,
-                                             sizeof(GROW_WORK_ITEM),
-                                             TAG_DMA);
-            if (WorkItem)
-            {
-                ExInitializeWorkItem(&WorkItem->WorkQueueItem, HalpGrowMapBufferWorker, WorkItem);
-                WorkItem->AdapterObject = AdapterObject;
-                WorkItem->NumberOfMapRegisters = NumberOfMapRegisters;
-
-                ExQueueWorkItem(&WorkItem->WorkQueueItem, DelayedWorkQueue);
-            }
+            HalpQueueGrowMapBuffers(AdapterObject, NumberOfMapRegisters);
 
             KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
 
@@ -1805,6 +1817,9 @@ IoFreeAdapterChannel(IN PADAPTER_OBJECT AdapterObject)
 
     for (;;)
     {
+        /* Every request has to find its own registers */
+        Index = MAXULONG;
+
         /*
          * To keep map registers, call here with AdapterObject->
          * NumberOfMapRegisters set to zero. This trick is used in
@@ -1827,7 +1842,14 @@ IoFreeAdapterChannel(IN PADAPTER_OBJECT AdapterObject)
         AdapterObject->CurrentWcb = WaitContextBlock;
         AdapterObject->NumberOfMapRegisters = WaitContextBlock->NumberOfMapRegisters;
 
-        if ((WaitContextBlock->NumberOfMapRegisters) && (AdapterObject->MasterAdapter))
+        /*
+         * An adapter that reaches all memory has no use for map registers. Asking
+         * for them here, for a request that only waited because another processor
+         * held the channel, left the request stuck when there were too few.
+         */
+        if ((WaitContextBlock->NumberOfMapRegisters) &&
+            (AdapterObject->NeedsMapRegisters) &&
+            (MasterAdapter != NULL))
         {
             ASSERT(MasterAdapter != NULL);
             ASSERT(WaitContextBlock->NumberOfMapRegisters <= AdapterObject->MapRegistersPerChannel);
@@ -1852,8 +1874,12 @@ IoFreeAdapterChannel(IN PADAPTER_OBJECT AdapterObject)
             if (Index == MAXULONG)
             {
                 InsertTailList(&MasterAdapter->AdapterQueue, &AdapterObject->AdapterQueue);
+#ifndef _MINIHAL_
+                HalpQueueGrowMapBuffers(AdapterObject, WaitContextBlock->NumberOfMapRegisters);
+#endif
                 KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
-                break;
+                /* Whoever grants the registers goes on from here */
+                return;
             }
 
             KeReleaseSpinLock(&MasterAdapter->SpinLock, OldIrql);
