@@ -125,9 +125,15 @@ FillResetComboBox(HWND hwnd)
 static VOID
 WriteGlobalData(PGLOBAL_DATA pGlobalData)
 {
-    DWORD dwDisposition;
-    HKEY hKey;
-    LONG lError;
+    DWORD *pdwFlags[] =
+    {
+        &pGlobalData->stickyKeys.dwFlags,
+        &pGlobalData->filterKeys.dwFlags,
+        &pGlobalData->toggleKeys.dwFlags,
+        &pGlobalData->mouseKeys.dwFlags,
+        &pGlobalData->highContrast.dwFlags
+    };
+    INT i;
 
     SystemParametersInfo(SPI_SETACCESSTIMEOUT,
                          sizeof(ACCESSTIMEOUT),
@@ -139,33 +145,32 @@ WriteGlobalData(PGLOBAL_DATA pGlobalData)
                          &pGlobalData->serialKeys,
                          SPIF_UPDATEINIFILE | SPIF_SENDCHANGE /*0*/);
 
-    lError = RegCreateKeyEx(HKEY_CURRENT_USER,
-                            _T("Control Panel\\Accessibility"),
-                            0,
-                            NULL,
-                            REG_OPTION_NON_VOLATILE,
-                            KEY_SET_VALUE,
-                            NULL,
-                            &hKey,
-                            &dwDisposition);
-    if (lError != ERROR_SUCCESS)
+    /* The two notifications are flags of each feature, with the same values everywhere */
+    if (pGlobalData->bWarningSounds == !!(pGlobalData->stickyKeys.dwFlags & SKF_CONFIRMHOTKEY) &&
+        pGlobalData->bSoundOnActivation == !!(pGlobalData->stickyKeys.dwFlags & SKF_HOTKEYSOUND))
+    {
         return;
+    }
 
-    RegSetValueEx(hKey,
-                  _T("Warning Sounds"),
-                  0,
-                  REG_DWORD,
-                  (LPBYTE)&pGlobalData->bWarningSounds,
-                  sizeof(BOOL));
+    for (i = 0; i < ARRAYSIZE(pdwFlags); i++)
+    {
+        *pdwFlags[i] &= ~(SKF_CONFIRMHOTKEY | SKF_HOTKEYSOUND);
+        if (pGlobalData->bWarningSounds)
+            *pdwFlags[i] |= SKF_CONFIRMHOTKEY;
+        if (pGlobalData->bSoundOnActivation)
+            *pdwFlags[i] |= SKF_HOTKEYSOUND;
+    }
 
-    RegSetValueEx(hKey,
-                  _T("Sound On Activation"),
-                  0,
-                  REG_DWORD,
-                  (LPBYTE)&pGlobalData->bSoundOnActivation,
-                  sizeof(BOOL));
-
-    RegCloseKey(hKey);
+    SystemParametersInfo(SPI_SETSTICKYKEYS, sizeof(STICKYKEYS), &pGlobalData->stickyKeys,
+                         SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+    SystemParametersInfo(SPI_SETFILTERKEYS, sizeof(FILTERKEYS), &pGlobalData->filterKeys,
+                         SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+    SystemParametersInfo(SPI_SETTOGGLEKEYS, sizeof(TOGGLEKEYS), &pGlobalData->toggleKeys,
+                         SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+    SystemParametersInfo(SPI_SETMOUSEKEYS, sizeof(MOUSEKEYS), &pGlobalData->mouseKeys,
+                         SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+    SystemParametersInfo(SPI_SETHIGHCONTRAST, sizeof(HIGHCONTRAST), &pGlobalData->highContrast,
+                         SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
 }
 
 
@@ -232,7 +237,7 @@ GeneralPageProc(HWND hwndDlg,
                     break;
 
                 case IDC_RESET_COMBO:
-                    if (HIWORD(wParam) == CBN_CLOSEUP)
+                    if (HIWORD(wParam) == CBN_SELCHANGE)
                     {
                         INT nSel;
                         nSel = SendDlgItemMessage(hwndDlg, IDC_RESET_COMBO, CB_GETCURSEL, 0, 0);
@@ -257,11 +262,7 @@ GeneralPageProc(HWND hwndDlg,
                     break;
 
                 case IDC_SERIAL_BUTTON:
-                    if (DialogBoxParam(hApplet,
-                                       MAKEINTRESOURCE(IDD_SERIALKEYSOPTIONS),
-                                       hwndDlg,
-                                       SerialKeysDlgProc,
-                                       (LPARAM)pGlobalData))
+                    if (EditSettings(hwndDlg, IDD_SERIALKEYSOPTIONS, SerialKeysDlgProc, pGlobalData))
                         PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
                     break;
 

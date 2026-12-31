@@ -627,6 +627,7 @@ RawInputThreadMain(VOID)
             else if (pSignaledObject == MasterTimer)
             {
                 ProcessTimers();
+                AccessProcessTimers();
             }
             else if (pSignaledObject == ShutdownEvent)
             {

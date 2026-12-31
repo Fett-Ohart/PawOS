@@ -180,6 +180,46 @@ BOOL WINAPI SetDeskWallpaper(LPCSTR filename)
 	return SystemParametersInfoA(SPI_SETDESKWALLPAPER,0,(PVOID)filename,TRUE);
 }
 
+/*
+ * The color scheme for high contrast is a name in the registry. Programs get a pointer
+ * to it that they don't free, so it stays here.
+ */
+static const WCHAR szHighContrastKey[] = L"Control Panel\\Accessibility\\HighContrast";
+static const WCHAR szHighContrastValue[] = L"High Contrast Scheme";
+static WCHAR awcHighContrastScheme[128];
+static CHAR achHighContrastScheme[256];
+
+static VOID
+LoadHighContrastScheme(VOID)
+{
+    WCHAR awc[_countof(awcHighContrastScheme)];
+    DWORD dwType, cb = sizeof(awc) - sizeof(WCHAR);
+    HKEY hKey;
+
+    RtlZeroMemory(awc, sizeof(awc));
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, szHighContrastKey, 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        if (RegQueryValueExW(hKey, szHighContrastValue, NULL, &dwType, (PBYTE)awc, &cb) != ERROR_SUCCESS ||
+            dwType != REG_SZ)
+        {
+            awc[0] = UNICODE_NULL;
+        }
+        RegCloseKey(hKey);
+    }
+    RtlCopyMemory(awcHighContrastScheme, awc, sizeof(awc));
+}
+
+static VOID
+StoreHighContrastScheme(PCWSTR pszScheme)
+{
+    HKEY hKey;
+
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, szHighContrastKey, 0, NULL, 0, KEY_SET_VALUE, NULL, &hKey, NULL) != ERROR_SUCCESS)
+        return;
+    RegSetValueExW(hKey, szHighContrastValue, 0, REG_SZ, (const BYTE *)pszScheme, (wcslen(pszScheme) + 1) * sizeof(WCHAR));
+    RegCloseKey(hKey);
+}
+
 BOOL WINAPI
 RealSystemParametersInfoA(UINT uiAction,
 		      UINT uiParam,
@@ -337,6 +377,38 @@ RealSystemParametersInfoA(UINT uiAction,
 
           return Ret;
       }
+
+      case SPI_GETHIGHCONTRAST:
+      {
+          LPHIGHCONTRASTA pContrastA = pvParam;
+          HIGHCONTRASTW ContrastW = { sizeof(ContrastW) };
+
+          if (!pContrastA || pContrastA->cbSize != sizeof(*pContrastA) ||
+              !SystemParametersInfoW(uiAction, 0, &ContrastW, fWinIni))
+          {
+              return FALSE;
+          }
+          WideCharToMultiByte(CP_ACP, 0, ContrastW.lpszDefaultScheme, -1,
+                              achHighContrastScheme, sizeof(achHighContrastScheme), NULL, NULL);
+          pContrastA->dwFlags = ContrastW.dwFlags;
+          pContrastA->lpszDefaultScheme = achHighContrastScheme;
+          return TRUE;
+      }
+
+      case SPI_SETHIGHCONTRAST:
+      {
+          LPHIGHCONTRASTA pContrastA = pvParam;
+          HIGHCONTRASTW ContrastW = { sizeof(ContrastW) };
+          WCHAR awc[_countof(awcHighContrastScheme)] = L"";
+
+          if (!pContrastA || pContrastA->cbSize != sizeof(*pContrastA))
+              return FALSE;
+          if (pContrastA->lpszDefaultScheme)
+              MultiByteToWideChar(CP_ACP, 0, pContrastA->lpszDefaultScheme, -1, awc, _countof(awc) - 1);
+          ContrastW.dwFlags = pContrastA->dwFlags;
+          ContrastW.lpszDefaultScheme = awc;
+          return SystemParametersInfoW(uiAction, 0, &ContrastW, fWinIni);
+      }
     }
     return NtUserSystemParametersInfo(uiAction, uiParam, pvParam, fWinIni);
 }
@@ -349,6 +421,29 @@ RealSystemParametersInfoW(UINT uiAction,
 {
   switch(uiAction)
   {
+    case SPI_GETHIGHCONTRAST:
+      {
+          LPHIGHCONTRASTW pContrast = pvParam;
+
+          if (!NtUserSystemParametersInfo(uiAction, uiParam, pvParam, fWinIni))
+              return FALSE;
+          LoadHighContrastScheme();
+          pContrast->lpszDefaultScheme = awcHighContrastScheme;
+          return TRUE;
+      }
+
+    case SPI_SETHIGHCONTRAST:
+      {
+          LPHIGHCONTRASTW pContrast = pvParam;
+
+          /* Before the call, because it already makes the new colors appear */
+          if (pContrast && pContrast->cbSize == sizeof(*pContrast) && (fWinIni & SPIF_UPDATEINIFILE) &&
+              pContrast->lpszDefaultScheme && *pContrast->lpszDefaultScheme)
+          {
+              StoreHighContrastScheme(pContrast->lpszDefaultScheme);
+          }
+          return NtUserSystemParametersInfo(uiAction, uiParam, pvParam, fWinIni);
+      }
 
     case SPI_SETDESKWALLPAPER:
       {

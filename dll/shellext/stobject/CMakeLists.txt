@@ -10,7 +10,7 @@ list(APPEND SOURCE
     csystray.cpp
     stobject.cpp
     hotplug.cpp
-    mouse.cpp
+    keys.cpp
     power.cpp
     volume.cpp
     wireless.cpp

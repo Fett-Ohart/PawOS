@@ -758,6 +758,7 @@
 @ stdcall SwapMouseButton(long)
 @ stdcall SwitchDesktop(long) NtUserSwitchDesktop
 @ stdcall SwitchToThisWindow(long long)
+@ stdcall -version=0x600+ SoundSentry() NtUserSoundSentry
 @ stdcall SystemParametersInfoA(long long ptr long)
 @ stdcall -version=0xA00+ SystemParametersInfoForDpi(long long ptr long long)
 @ stdcall SystemParametersInfoW(long long ptr long)

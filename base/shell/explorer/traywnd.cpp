@@ -251,17 +251,44 @@ public:
 
         SetWindowTheme(m_hWnd, L"Start", NULL);
 
+        UpdatePicture();
+        UpdateSize();
+    }
+
+    VOID UpdatePicture()
+    {
         /* PawOS: the picture is wider than it is tall, to keep the text clear of the badge */
         const INT START_IMAGE_WIDTH = 31;
+        HIMAGELIST hOldList = m_ImageList;
         m_ImageList = ImageList_LoadImageW(hExplorerInstance,
                                            MAKEINTRESOURCEW(IDB_START),
                                            START_IMAGE_WIDTH, 0, 0,
                                            IMAGE_BITMAP,
                                            LR_LOADTRANSPARENT | LR_CREATEDIBSECTION);
 
+        /* The badge itself comes from the theme. Without one (classic look, high contrast) it is an icon */
+        INT cx, cy;
+        if (!IsAppThemed() && m_ImageList && ImageList_GetIconSize(m_ImageList, &cx, &cy))
+        {
+            HICON hPaw = NULL;
+            PrivateExtractIconsW(L"%SystemRoot%\\system32\\shell32.dll", 23, cy, cy, &hPaw, NULL, 1, 0);
+            if (hPaw)
+            {
+                HIMAGELIST hPawList = ImageList_Create(cy + 4, cy, ILC_COLOR32 | ILC_MASK, 1, 0);
+                if (hPawList)
+                {
+                    ImageList_AddIcon(hPawList, hPaw);
+                    ImageList_Destroy(m_ImageList);
+                    m_ImageList = hPawList;
+                }
+                DestroyIcon(hPaw);
+            }
+        }
+
         BUTTON_IMAGELIST bil = {m_ImageList, {1,1,1,1}, BUTTON_IMAGELIST_ALIGN_LEFT};
         SendMessageW(BCM_SETIMAGELIST, 0, (LPARAM) &bil);
-        UpdateSize();
+        if (hOldList)
+            ImageList_Destroy(hOldList);
     }
 
     HWND Create(HWND hwndParent)
@@ -2569,6 +2596,14 @@ ChangePos:
             SetWindowStyle(m_hWnd, WS_THICKFRAME | WS_BORDER, WS_THICKFRAME | WS_BORDER);
         }
         SetWindowPos(NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+
+        /* The first time comes before there is a button */
+        if (m_StartButton.m_hWnd)
+        {
+            m_StartButton.UpdatePicture();
+            m_StartButton.UpdateSize();
+            AlignControls(NULL);
+        }
 
         return TRUE;
     }

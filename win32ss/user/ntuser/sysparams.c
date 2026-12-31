@@ -111,6 +111,14 @@ static const WCHAR* VAL_MOUSEKEYS_FLAGS = L"Flags";
 static const WCHAR* VAL_MOUSEKEYS_MAX = L"MaximumSpeed";
 static const WCHAR* VAL_MOUSEKEYS_TIMETOMAX = L"TimeToMaximumSpeed";
 
+static const WCHAR* KEY_STICKYKEYS = L"Control Panel\\Accessibility\\StickyKeys";
+static const WCHAR* KEY_TOGGLEKEYS = L"Control Panel\\Accessibility\\ToggleKeys";
+static const WCHAR* KEY_KBDRESPONSE = L"Control Panel\\Accessibility\\Keyboard Response";
+static const WCHAR* KEY_ACCESSTIMEOUT = L"Control Panel\\Accessibility\\TimeOut";
+static const WCHAR* KEY_SOUNDSENTRY = L"Control Panel\\Accessibility\\SoundSentry";
+static const WCHAR* KEY_HIGHCONTRAST = L"Control Panel\\Accessibility\\HighContrast";
+static const WCHAR* VAL_ACCESS_FLAGS = L"Flags";
+
 /** Loading the settings ******************************************************/
 
 static
@@ -331,17 +339,37 @@ SpiUpdatePerUserSystemParameters(VOID)
     gspv.bFastTaskSwitch = TRUE;
 
     gspv.accesstimeout.cbSize = sizeof(ACCESSTIMEOUT);
+    gspv.accesstimeout.dwFlags = SpiLoadInt(KEY_ACCESSTIMEOUT, VAL_ACCESS_FLAGS, ATF_ONOFFFEEDBACK);
+    gspv.accesstimeout.iTimeOutMSec = SpiLoadInt(KEY_ACCESSTIMEOUT, L"TimeToWait", 300000);
+
     gspv.filterkeys.cbSize = sizeof(FILTERKEYS);
+    gspv.filterkeys.dwFlags = SpiLoadInt(KEY_KBDRESPONSE, VAL_ACCESS_FLAGS, 126) | FKF_AVAILABLE;
+    gspv.filterkeys.iWaitMSec = SpiLoadInt(KEY_KBDRESPONSE, L"DelayBeforeAcceptance", 1000);
+    gspv.filterkeys.iDelayMSec = SpiLoadInt(KEY_KBDRESPONSE, L"AutoRepeatDelay", 1000);
+    gspv.filterkeys.iRepeatMSec = SpiLoadInt(KEY_KBDRESPONSE, L"AutoRepeatRate", 500);
+    gspv.filterkeys.iBounceMSec = SpiLoadInt(KEY_KBDRESPONSE, L"BounceTime", 0);
+
     gspv.togglekeys.cbSize = sizeof(TOGGLEKEYS);
+    gspv.togglekeys.dwFlags = SpiLoadInt(KEY_TOGGLEKEYS, VAL_ACCESS_FLAGS, 62) | TKF_AVAILABLE;
+
     gspv.mousekeys.cbSize = sizeof(MOUSEKEYS);
-    gspv.mousekeys.dwFlags = SpiLoadInt(KEY_MOUSEKEYS, VAL_MOUSEKEYS_FLAGS, 62);
+    gspv.mousekeys.dwFlags = SpiLoadInt(KEY_MOUSEKEYS, VAL_MOUSEKEYS_FLAGS, 254) | MKF_AVAILABLE;
     gspv.mousekeys.iMaxSpeed = SpiLoadInt(KEY_MOUSEKEYS, VAL_MOUSEKEYS_MAX, 80);
     gspv.mousekeys.iTimeToMaxSpeed = SpiLoadInt(KEY_MOUSEKEYS, VAL_MOUSEKEYS_TIMETOMAX, 3000);
     gspv.mousekeys.iCtrlSpeed = 8; // FIXME
+
     gspv.stickykeys.cbSize = sizeof(STICKYKEYS);
+    gspv.stickykeys.dwFlags = SpiLoadInt(KEY_STICKYKEYS, VAL_ACCESS_FLAGS, 510) | SKF_AVAILABLE;
+
     gspv.serialkeys.cbSize = sizeof(SERIALKEYS);
+
     gspv.soundsentry.cbSize = sizeof(SOUNDSENTRYW);
+    gspv.soundsentry.dwFlags = SpiLoadInt(KEY_SOUNDSENTRY, VAL_ACCESS_FLAGS, 2) | SSF_AVAILABLE;
+    gspv.soundsentry.iWindowsEffect = SpiLoadInt(KEY_SOUNDSENTRY, L"WindowsEffect", SSWF_TITLE);
+
+    /* The name of the color scheme is user32's business */
     gspv.highcontrast.cbSize = sizeof(HIGHCONTRASTW);
+    gspv.highcontrast.dwFlags = SpiLoadInt(KEY_HIGHCONTRAST, VAL_ACCESS_FLAGS, 126) | HCF_AVAILABLE;
     gspv.animationinfo.cbSize = sizeof(ANIMATIONINFO);
 
     g_bWindowSnapEnabled = SpiLoadInt(KEY_DESKTOP, VAL_SNAP_ENABLED, TRUE);
@@ -388,6 +416,7 @@ NtUserUpdatePerUserSystemParameters(
     UserEnterExclusive();
 
     SpiUpdatePerUserSystemParameters();
+    AccessUserChanged();
     if(bEnable)
         g_PaintDesktopVersion = SpiLoadDWord(KEY_DESKTOP, VAL_PAINTDESKVER, 0);
     else
@@ -1162,11 +1191,17 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
 
             if (!SpiSet(&gspv.filterkeys, pvParam, sizeof(FILTERKEYS), fl))
                 return 0;
+            gspv.filterkeys.dwFlags |= FKF_AVAILABLE;
 
             if (fl & SPIF_UPDATEINIFILE)
             {
-                // FIXME: What to do?
+                SpiStoreSzInt(KEY_KBDRESPONSE, VAL_ACCESS_FLAGS, gspv.filterkeys.dwFlags);
+                SpiStoreSzInt(KEY_KBDRESPONSE, L"DelayBeforeAcceptance", gspv.filterkeys.iWaitMSec);
+                SpiStoreSzInt(KEY_KBDRESPONSE, L"AutoRepeatDelay", gspv.filterkeys.iDelayMSec);
+                SpiStoreSzInt(KEY_KBDRESPONSE, L"AutoRepeatRate", gspv.filterkeys.iRepeatMSec);
+                SpiStoreSzInt(KEY_KBDRESPONSE, L"BounceTime", gspv.filterkeys.iBounceMSec);
             }
+            AccessSettingsChanged(ACCESS_FILTERKEYS);
             return (UINT_PTR)KEY_DESKTOP;
         }
 
@@ -1195,10 +1230,11 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
 
             if (!SpiSet(&gspv.togglekeys, pvParam, sizeof(TOGGLEKEYS), fl))
                 return 0;
+            gspv.togglekeys.dwFlags |= TKF_AVAILABLE;
 
             if (fl & SPIF_UPDATEINIFILE)
             {
-                // FIXME: What to do?
+                SpiStoreSzInt(KEY_TOGGLEKEYS, VAL_ACCESS_FLAGS, gspv.togglekeys.dwFlags);
             }
             return (UINT_PTR)KEY_DESKTOP;
         }
@@ -1219,6 +1255,7 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
         case SPI_SETMOUSEKEYS:
         {
             LPMOUSEKEYS MouseKeys = (LPMOUSEKEYS)pvParam;
+            DWORD dwNew, dwOld = gspv.mousekeys.dwFlags;
 
             if (uiParam != 0 && uiParam != sizeof(MOUSEKEYS))
                 return 0;
@@ -1229,12 +1266,18 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
             if (!SpiSet(&gspv.mousekeys, pvParam, sizeof(MOUSEKEYS), fl))
                 return 0;
 
+            /* What is latched or pressed right now is not for programs to change */
+            dwNew = gspv.mousekeys.dwFlags;
+            gspv.mousekeys.dwFlags = dwOld;
+            gspv.mousekeys.dwFlags = AccessKeepMouseState(dwNew);
+
             if (fl & SPIF_UPDATEINIFILE)
             {
-                SpiStoreSzInt(KEY_MOUSEKEYS, VAL_MOUSEKEYS_FLAGS, gspv.mousekeys.dwFlags);
+                SpiStoreSzInt(KEY_MOUSEKEYS, VAL_MOUSEKEYS_FLAGS, gspv.mousekeys.dwFlags & 0xFFFF);
                 SpiStoreSzInt(KEY_MOUSEKEYS, VAL_MOUSEKEYS_MAX, gspv.mousekeys.iMaxSpeed);
                 SpiStoreSzInt(KEY_MOUSEKEYS, VAL_MOUSEKEYS_TIMETOMAX, gspv.mousekeys.iTimeToMaxSpeed);
             }
+            AccessSettingsChanged(ACCESS_MOUSEKEYS);
             return (UINT_PTR)KEY_DESKTOP;
         }
 
@@ -1260,6 +1303,7 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
         case SPI_SETSTICKYKEYS:
         {
             LPSTICKYKEYS StickyKeys = (LPSTICKYKEYS)pvParam;
+            DWORD dwNew, dwOld = gspv.stickykeys.dwFlags;
 
             if (uiParam != 0 && uiParam != sizeof(STICKYKEYS))
                 return 0;
@@ -1270,10 +1314,16 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
             if (!SpiSet(&gspv.stickykeys, pvParam, sizeof(STICKYKEYS), fl))
                 return 0;
 
+            /* What is latched or pressed right now is not for programs to change */
+            dwNew = gspv.stickykeys.dwFlags;
+            gspv.stickykeys.dwFlags = dwOld;
+            gspv.stickykeys.dwFlags = AccessKeepStickyState(dwNew);
+
             if (fl & SPIF_UPDATEINIFILE)
             {
-                // FIXME: What to do?
+                SpiStoreSzInt(KEY_STICKYKEYS, VAL_ACCESS_FLAGS, gspv.stickykeys.dwFlags & 0xFFFF);
             }
+            AccessSettingsChanged(ACCESS_STICKYKEYS);
             return (UINT_PTR)KEY_DESKTOP;
         }
 
@@ -1309,7 +1359,8 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
 
             if (fl & SPIF_UPDATEINIFILE)
             {
-                // FIXME: What to do?
+                SpiStoreSzInt(KEY_ACCESSTIMEOUT, VAL_ACCESS_FLAGS, gspv.accesstimeout.dwFlags);
+                SpiStoreSzInt(KEY_ACCESSTIMEOUT, L"TimeToWait", gspv.accesstimeout.iTimeOutMSec);
             }
             return (UINT_PTR)KEY_DESKTOP;
         }
@@ -1373,9 +1424,13 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
             if (!SpiSet(&gspv.soundsentry, pvParam, sizeof(SOUNDSENTRYW), fl))
                 return 0;
 
+            gspv.soundsentry.dwFlags |= SSF_AVAILABLE;
+            gspv.soundsentry.lpszWindowsEffectDLL = NULL; /* An address of the calling program */
+
             if (fl & SPIF_UPDATEINIFILE)
             {
-                // FIXME: What to do?
+                SpiStoreSzInt(KEY_SOUNDSENTRY, VAL_ACCESS_FLAGS, gspv.soundsentry.dwFlags);
+                SpiStoreSzInt(KEY_SOUNDSENTRY, L"WindowsEffect", gspv.soundsentry.iWindowsEffect);
             }
             return (UINT_PTR)KEY_DESKTOP;
         }
@@ -1396,6 +1451,7 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
         case SPI_SETHIGHCONTRAST:
         {
             LPHIGHCONTRASTW highcontrast = (LPHIGHCONTRASTW)pvParam;
+            DWORD dwOld = gspv.highcontrast.dwFlags;
 
             if (uiParam != 0 && uiParam != sizeof(HIGHCONTRASTW))
                 return 0;
@@ -1406,10 +1462,17 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
             if (!SpiSet(&gspv.highcontrast, pvParam, sizeof(HIGHCONTRASTW), fl))
                 return 0;
 
+            gspv.highcontrast.dwFlags |= HCF_AVAILABLE;
+            gspv.highcontrast.lpszDefaultScheme = NULL; /* An address of the calling program */
+
             if (fl & SPIF_UPDATEINIFILE)
             {
-                // FIXME: What to do?
+                SpiStoreSzInt(KEY_HIGHCONTRAST, VAL_ACCESS_FLAGS, gspv.highcontrast.dwFlags);
             }
+
+            /* Also when it stays on: the color scheme may be another one */
+            if ((dwOld | gspv.highcontrast.dwFlags) & HCF_HIGHCONTRASTON)
+                AccessSettingsChanged(ACCESS_HIGHCONTRAST);
             return (UINT_PTR)KEY_DESKTOP;
         }
 

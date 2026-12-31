@@ -339,6 +339,8 @@ AppearancePageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
                         ApplyScheme(&g->Scheme, &g->ActiveTheme);
                         if (g->ActiveTheme.ThemeActive == FALSE)
                             g->ClassicTheme = g->ActiveTheme;
+                        else
+                            LeaveHighContrast();
                     }
 
                     AppearancePage_UpdateThemePreview(hwndDlg, g);
