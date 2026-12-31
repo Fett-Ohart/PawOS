@@ -819,6 +819,11 @@ HKCR,"CLSID\{4315d437-5b8c-11d0-bd3b-00a0c911ce86}","",0x00000000,"Device Monike
 HKCR,"CLSID\{4315d437-5b8c-11d0-bd3b-00a0c911ce86}\InprocServer32","",0x00020000,"%SystemRoot%\system32\devenum.dll"
 HKCR,"CLSID\{4315d437-5b8c-11d0-bd3b-00a0c911ce86}\InprocServer32","ThreadingModel",0x00000000,"Both"
 
+; The file lists in newer "Open" and "Save as" windows
+HKCR,"CLSID\{71f96385-ddd6-48d3-a0c1-ae06e8b055fb}","",0x00000000,"ExplorerBrowser"
+HKCR,"CLSID\{71f96385-ddd6-48d3-a0c1-ae06e8b055fb}\InprocServer32","",0x00020000,"%SystemRoot%\system32\shell32.dll"
+HKCR,"CLSID\{71f96385-ddd6-48d3-a0c1-ae06e8b055fb}\InprocServer32","ThreadingModel",0x00000000,"Apartment"
+
 ; Media Foundation
 HKCR,"CLSID\{48e2ed0f-98c2-4a37-bed5-166312ddd83f}","",0x00000000,"Media Foundation Source Reader"
 HKCR,"CLSID\{48e2ed0f-98c2-4a37-bed5-166312ddd83f}\InprocServer32","",0x00020000,"%SystemRoot%\system32\mfreadwrite.dll"
