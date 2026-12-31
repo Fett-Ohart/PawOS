@@ -77,13 +77,12 @@ NtfsHasFileSystem(PDEVICE_OBJECT DeviceToMount)
                                      &PartitionInfo,
                                      &Size,
                                      TRUE);
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("NtfsDeviceIoControl() failed (Status %lx)\n", Status);
-            return Status;
-        }
-
-        if (PartitionInfo.PartitionType != PARTITION_IFS)
+        /*
+         * GPT partitions have no such type, and the request fails for them:
+         * go by what is in the boot sector then. Passing the failure on would
+         * also keep the other file systems from looking at the volume.
+         */
+        if (NT_SUCCESS(Status) && PartitionInfo.PartitionType != PARTITION_IFS)
         {
             DPRINT1("Invalid partition type\n");
             return STATUS_UNRECOGNIZED_VOLUME;

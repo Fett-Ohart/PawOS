@@ -1454,6 +1454,9 @@ static NTSTATUS NTAPI FormatEx2(PUNICODE_STRING DriveRoot, FMIFS_MEDIA_FLAG Medi
         Label = &empty_label;
     }
 
+    // The size on record has to be a whole number of sectors, or Linux warns about it
+    gli.Length.QuadPart -= gli.Length.QuadPart % sector_size;
+
     Status = write_btrfs(h, gli.Length.QuadPart, Label, sector_size, node_size, incompat_flags);
 
     NtFsControlFile(h, NULL, NULL, NULL, &iosb, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0);

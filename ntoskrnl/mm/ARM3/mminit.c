@@ -1799,7 +1799,17 @@ MiBuildPagedPool(VOID)
         MmSizeOfPagedPoolInBytes = (ULONG_PTR)MmNonPagedPoolExpansionStart -
                                    (ULONG_PTR)MmPagedPoolStart;
     }
-#endif // _M_IX86
+#elif defined(_M_AMD64)
+    //
+    // Address space is no concern here, so only physical memory limits paged
+    // pool: allow half of it, up to 16GB. The pool still grows on demand.
+    //
+    if (MmSizeOfPagedPoolInBytes == 0 || MmSizeOfPagedPoolInBytes == MI_MIN_INIT_PAGED_POOLSIZE)
+    {
+        MmSizeOfPagedPoolInBytes = ((SIZE_T)MmNumberOfPhysicalPages << PAGE_SHIFT) / 2;
+        MmSizeOfPagedPoolInBytes = min(MmSizeOfPagedPoolInBytes, 16ULL * 1024 * _1MB);
+    }
+#endif // _M_AMD64
 
     //
     // Get the size in pages and make sure paged pool is at least 32MB.

@@ -719,6 +719,27 @@ FUNC KiUnexpectedInterrupt
     call KeBugCheckWithTf
     jmp $
 #endif
+
+    /*
+     * A device can fire before its driver connected the interrupt, for example
+     * an NVMe drive with MSI-X while it is being set up. Without an EOI the
+     * vector stays in service and holds back every interrupt below it, among
+     * them the APC and DPC interrupts. Exceptions have no in-service bit, so
+     * look at that bit first and never end somebody else's interrupt.
+     */
+    mov eax, [rbp + KTRAP_FRAME_ErrorCode]
+    add eax, 128 // see UnexpectedVectorStub
+    and eax, 255
+    mov ecx, eax
+    shr ecx, 5
+    shl ecx, 4
+    mov rdx, APIC_EOI + HEX(50) // the first in-service register
+    mov edx, dword ptr [rdx + rcx]
+    bt edx, eax
+    jnc UnexpectedNotInService
+    mov dword ptr [APIC_EOI], 0
+UnexpectedNotInService:
+
     /* Return */
     ExitTrap TF_SAVE_ALL
 ENDFUNC

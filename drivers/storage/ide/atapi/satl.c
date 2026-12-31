@@ -340,7 +340,7 @@ AtaReqTerminateInvalidField(
     return AtaReqSetFixedSenseData(Srb, SenseCode);
 }
 
-/* static */
+static
 UCHAR
 AtaReqTerminateInvalidFieldParameter(
     _In_ PSCSI_REQUEST_BLOCK Srb)
@@ -682,6 +682,162 @@ AtaReqScsiSynchronizeCache(
     Request->TaskFile.Command = Command;
 
     /* NOTE: This command may take longer than 30 seconds to complete */
+    return SRB_STATUS_PENDING;
+}
+
+/** @return The number of 512-byte range blocks one TRIM command can carry, 0 without TRIM */
+static
+ULONG
+AtaDevTrimBlocks(
+    _In_ PATAPORT_DEVICE_EXTENSION DevExt)
+{
+    ULONG MaxBlocks;
+
+    /* There is no PIO form of the command, and its LBAs are 48 bits wide */
+    if (!AtaDevHasTrimFunction(&DevExt->IdentifyDeviceData) ||
+        !(DevExt->Device.DeviceFlags & DEVICE_LBA48) ||
+        (DevExt->Device.DeviceFlags & DEVICE_PIO_ONLY))
+    {
+        return 0;
+    }
+
+    /* Word 105, zero means that the device does not say */
+    MaxBlocks = DevExt->IdentifyDeviceData.DsmCap;
+    if (MaxBlocks == 0)
+        MaxBlocks = 1;
+
+    return min(MaxBlocks, ATA_TRIM_MAX_BLOCKS);
+}
+
+/**
+ * Half of the ranges are for the descriptors themselves,
+ * the other half for splitting those longer than a range can be.
+ */
+static
+ULONG
+AtaDevTrimMaxDescriptors(
+    _In_ PATAPORT_DEVICE_EXTENSION DevExt)
+{
+    return AtaDevTrimBlocks(DevExt) * ATA_TRIM_RANGES_PER_BLOCK / 2;
+}
+
+static
+ATA_COMPLETION_ACTION
+AtaReqCompleteUnmap(
+    _In_ PATA_DEVICE_REQUEST Request)
+{
+    /* Report the size of the UNMAP list, not of our range list */
+    Request->DataTransferLength = Request->Srb->DataTransferLength;
+
+    return COMPLETE_IRP;
+}
+
+static
+UCHAR
+AtaReqScsiUnmap(
+    _In_ PATAPORT_DEVICE_EXTENSION DevExt,
+    _In_ PATA_DEVICE_REQUEST Request,
+    _In_ PSCSI_REQUEST_BLOCK Srb)
+{
+    PATA_TASKFILE TaskFile = &Request->TaskFile;
+    PUNMAP_LIST_HEADER List;
+    PULONG64 Ranges;
+    PVOID BaseAddress;
+    PMDL Mdl;
+    ULONG Blocks, MaxRanges, DescriptorLength, Descriptors, Index, Count = 0;
+
+    Blocks = AtaDevTrimBlocks(DevExt);
+    if (Blocks == 0)
+        return AtaReqTerminateInvalidOpCode(Srb);
+
+    /* An empty parameter list is allowed and does nothing */
+    if (Srb->DataTransferLength == 0)
+        return SRB_STATUS_SUCCESS;
+
+    Mdl = Request->Irp->MdlAddress;
+    if (Srb->DataTransferLength < sizeof(*List) || !Mdl)
+        return AtaReqTerminateInvalidField(Srb);
+
+    BaseAddress = MmGetSystemAddressForMdlSafe(Mdl, HighPagePriority);
+    if (!BaseAddress)
+        return SRB_STATUS_INSUFFICIENT_RESOURCES;
+
+    List = (PVOID)((ULONG_PTR)BaseAddress +
+                   (ULONG_PTR)Srb->DataBuffer -
+                   (ULONG_PTR)MmGetMdlVirtualAddress(Mdl));
+
+    DescriptorLength = (List->BlockDescrDataLength[0] << 8) | List->BlockDescrDataLength[1];
+    if (DescriptorLength > Srb->DataTransferLength - sizeof(*List))
+        return AtaReqTerminateInvalidFieldParameter(Srb);
+
+    Descriptors = DescriptorLength / sizeof(UNMAP_BLOCK_DESCRIPTOR);
+    MaxRanges = Blocks * ATA_TRIM_RANGES_PER_BLOCK;
+
+    ASSERT(Request->TrimBuffer == NULL);
+    Ranges = ExAllocatePoolZero(NonPagedPool, Blocks * ATA_TRIM_BLOCK_SIZE, ATAPORT_TAG);
+    if (!Ranges)
+        return SRB_STATUS_INSUFFICIENT_RESOURCES;
+
+    /* Freed together with the other resources of the request, also when we fail below */
+    Request->TrimBuffer = Ranges;
+
+    for (Index = 0; Index < Descriptors; Index++)
+    {
+        ULONG64 Lba;
+        ULONG SectorCount;
+
+        RtlCopyMemory(&Lba, List->Descriptors[Index].StartingLba, sizeof(Lba));
+        RtlCopyMemory(&SectorCount, List->Descriptors[Index].LbaCount, sizeof(SectorCount));
+        Lba = RtlUlonglongByteSwap(Lba);
+        SectorCount = RtlUlongByteSwap(SectorCount);
+
+        if (SectorCount == 0)
+            continue;
+
+        if (Lba >= DevExt->Device.TotalSectors ||
+            SectorCount > DevExt->Device.TotalSectors - Lba)
+        {
+            return AtaReqTerminateInvalidRange(Srb);
+        }
+
+        while (SectorCount != 0)
+        {
+            ULONG Step = min(SectorCount, ATA_TRIM_MAX_RANGE_SECTORS);
+
+            /* Cannot happen as long as the block limits we report are honored */
+            if (Count >= MaxRanges)
+                return AtaReqTerminateInvalidFieldParameter(Srb);
+
+            /* Little endian: LBA in bits 0-47, sector count in bits 48-63 */
+            Ranges[Count++] = Lba | ((ULONG64)Step << 48);
+
+            Lba += Step;
+            SectorCount -= Step;
+        }
+    }
+
+    if (Count == 0)
+        return SRB_STATUS_SUCCESS;
+
+    Blocks = (Count + ATA_TRIM_RANGES_PER_BLOCK - 1) / ATA_TRIM_RANGES_PER_BLOCK;
+
+    Request->Flags = REQUEST_FLAG_DATA_OUT |
+                     REQUEST_FLAG_LBA48 |
+                     REQUEST_FLAG_SET_DEVICE_REGISTER |
+                     REQUEST_DMA_FLAGS;
+    Request->DataBuffer = Ranges;
+    Request->DataTransferLength = Blocks * ATA_TRIM_BLOCK_SIZE;
+
+    if (!AtaReqAllocateMdl(Request))
+        return SRB_STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlZeroMemory(TaskFile, sizeof(*TaskFile));
+    TaskFile->Command = IDE_COMMAND_DATA_SET_MANAGEMENT;
+    TaskFile->Feature = 0x01; // TRIM
+    TaskFile->SectorCount = (UCHAR)Blocks;
+    TaskFile->DriveSelect = DevExt->Device.DeviceSelect | IDE_LBA_MODE;
+
+    Request->Complete = AtaReqCompleteUnmap;
     return SRB_STATUS_PENDING;
 }
 
@@ -1436,21 +1592,20 @@ AtaReqScsiInquiryBlockLimits(
     BlockLimitsPage->PageLength[0] = (UCHAR)(PageLength >> 8);
     BlockLimitsPage->PageLength[1] = (UCHAR)PageLength;
 
-    // TODO: Implement
-#if 0
-    if (AtaDevHasTrimFunction(&DevExt->IdentifyDeviceData))
+    if (AtaDevTrimBlocks(DevExt) != 0)
     {
-        BlockLimitsPage->MaximumUnmapLBACount[0] = 0;
-        BlockLimitsPage->MaximumUnmapLBACount[1] = 0;
-        BlockLimitsPage->MaximumUnmapLBACount[2] = 0;
-        BlockLimitsPage->MaximumUnmapLBACount[4] = 0;
+        ULONG Descriptors = AtaDevTrimMaxDescriptors(DevExt);
+        ULONG MaxSectors = RtlUlongByteSwap(Descriptors * ATA_TRIM_MAX_RANGE_SECTORS);
 
-        BlockLimitsPage->MaximumUnmapBlockDescriptorCount[0] = 0;
-        BlockLimitsPage->MaximumUnmapBlockDescriptorCount[1] = 0;
-        BlockLimitsPage->MaximumUnmapBlockDescriptorCount[2] = 0;
-        BlockLimitsPage->MaximumUnmapBlockDescriptorCount[3] = 0;
+        Descriptors = RtlUlongByteSwap(Descriptors);
+
+        RtlCopyMemory(BlockLimitsPage->MaximumUnmapLBACount,
+                      &MaxSectors,
+                      sizeof(MaxSectors));
+        RtlCopyMemory(BlockLimitsPage->MaximumUnmapBlockDescriptorCount,
+                      &Descriptors,
+                      sizeof(Descriptors));
     }
-#endif
 
     return sizeof(*BlockLimitsPage);
 }
@@ -1489,11 +1644,13 @@ AtaReqScsiInquiryLogicalBlockProvisioning(
         FIELD_OFFSET(VPD_LOGICAL_BLOCK_PROVISIONING_PAGE, ProvisioningGroupDescr) -
         RTL_SIZEOF_THROUGH_FIELD(VPD_LOGICAL_BLOCK_PROVISIONING_PAGE, PageLength);
 
+    if (AtaDevTrimBlocks(DevExt) != 0)
+        LogicalBlockProvisioningPage->LBPU = 1; // UNMAP
+
     if (AtaDevHasTrimFunction(&DevExt->IdentifyDeviceData))
     {
         // TODO: Implement
 #if 0
-        LogicalBlockProvisioningPage->LBPU = 1; // UNMAP
         LogicalBlockProvisioningPage->LBPWS = 1; // WRITE SAME (16) + UNMAP
         LogicalBlockProvisioningPage->LBPWS10 = 1; // WRITE SAME (10) + UNMAP
 #endif
@@ -1972,6 +2129,9 @@ AtaReqExecuteScsiAta(
         case SCSIOP_SYNCHRONIZE_CACHE:
         case SCSIOP_SYNCHRONIZE_CACHE16:
             return AtaReqScsiSynchronizeCache(DevExt, Request, Srb);
+
+        case SCSIOP_UNMAP:
+            return AtaReqScsiUnmap(DevExt, Request, Srb);
 
         case SCSIOP_VERIFY:
         case SCSIOP_VERIFY12:
