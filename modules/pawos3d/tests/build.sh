@@ -6,6 +6,7 @@ $CC vkcube.c -o vkcube.exe ../dl/x/loader/mingw64/lib/libvulkan-1.dll.a -lgdi32 
 for a in x86_64:64 i686:32; do for t in netcheck:ws2_32 certcheck:crypt32 filecheck:kernel32 timecheck:kernel32 listcheck:kernel32 tokencheck:advapi32 proclist:kernel32 waitreg:kernel32 patchchild:kernel32 srwcheck:kernel32 ldrlock:kernel32 rtcheck:kernel32 pausestress:user32 viewstress:kernel32 mmclock:winmm loopcheck:ws2_32 acceptex:ws2_32 bigsend:ws2_32; do
   /usr/bin/${a%:*}-w64-mingw32-gcc -O2 -s -static -D_WIN32_WINNT=0x0601 -I. ${t%:*}.c -o ${t%:*}${a#*:}.exe -l${t#*:}; done; done
 /usr/bin/i686-w64-mingw32-gcc -O2 -s -static d3d9cube.c -o d3d9cube.exe -ld3d9 -lgdi32
+for a in x86_64:64 i686:32; do /usr/bin/${a%:*}-w64-mingw32-gcc -O2 -s -static exitlock.c -o exitlock${a#*:}.exe; done
 # 64-bit only: 32-bit Windows programs have no function tables
 $CC fntable.c -o fntable64.exe
 $CC -mavx avxcheck.c -o avxcheck64.exe

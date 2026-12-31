@@ -18,12 +18,13 @@ Seen in QEMU, one processor core, no graphics card. The processor draws everythi
 
 The numbers say little: QEMU also imitates the processor there. The same DirectX 11 cube makes about 500 frames a second under Wine on the same computer.
 | SuperTuxKart 64-bit, four cores | PawOS's own OpenGL, and Vulkan → lavapipe | loads and drives a race, in slow motion |
+| Irrlicht's SpecialFX demo (32-bit, four cores) | DirectX 9 → DXVK → lavapipe, all 32-bit | the whole scene: textures, water, light; 0.2 pictures a second in QEMU |
 | OpenTTD 16, Battle for Wesnoth 1.18 (64-bit, four cores) | DirectX 11 → DXVK → lavapipe | menus and mouse work; in OpenTTD a new game runs |
 | `vkcube`, `d3d11cube` on AMD's driver | RADV → libdrm + `pawdrm/` → a pretend Raven chip | run, pictures black: the pretend chip answers but doesn't draw |
 
-**Not tried:** a real graphics card, 32-bit 3D programs.
+**Not tried:** a real graphics card, The Sims 2, any game downloaded through Steam.
 
-`kit/` is the GameKit: double-click steps for trying any 64-bit Steam game on a real PC (get ready, play, save the logs, try the AMD chip, take the parts out again).
+`kit/` is the GameKit: double-click steps for trying Steam games, 64-bit and 32-bit, on a real PC (get ready, play, save the logs, try the AMD chip, take the parts out again).
 `play.c` finds the installed games and puts the parts next to the chosen one.
 `pawdrm/` lets libdrm talk to the graft's `\\.\PawCard0`; `tools/build-radv.sh MESA LIBDRM OUT` builds AMD's Vulkan driver on top.
 
@@ -44,7 +45,7 @@ The numbers say little: QEMU also imitates the processor there. The same DirectX
 
 ## The parts, and their licences
 
-None of these are in this repository. The tests used the ready 64-bit packages of [MSYS2](https://packages.msys2.org) (mingw64); VKD3D-Proton was built from its source.
+None of these are in this repository. The tests used the ready 64-bit packages of [MSYS2](https://packages.msys2.org) (mingw64); VKD3D-Proton was built from its source. The 32-bit Mesa and DXVK are built from source too, see `walls.md`, "The 32-bit half of the kit".
 
 | Part | Version | Licence |
 |---|---|---|

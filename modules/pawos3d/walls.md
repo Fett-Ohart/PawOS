@@ -127,6 +127,22 @@ Three games run in PawOS with the processor drawing (QEMU, four cores, slow). On
 - A running program that can't load a library no longer gets a message box from ntdll; it gets the error, as on Windows.
 - When a picture looks frozen, check first if it is an old picture behind a window that doesn't paint.
 
+### The 32-bit half of the kit
+
+For older games such as The Sims 2 (32-bit, DirectX 9). The game itself has never been tried here.
+
+- **How it's built:** Mesa 26.3.2 (lavapipe, llvmpipe) and DXVK 3.1.1 as i686, with LLVM 21.1.8 from MSYS2's i686 packages. The kit's folders are `3d32` and `runtime32`; `play.exe` picks them by looking
+  at the game's own header.
+- **The trap:** MSYS2's LLVM 21.1.8-4 needs the C++ library of GCC 15 (`gcc-libs 15.2.0-10`). With the one from 16.2.0 everything links, and then jumps to address 0 at the first shader.
+- **Where the driver is registered:** 32-bit programs look under `HKLM\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers`.
+- **Addresses:** the libraries all wanted the same place in memory and were moved one by one at each start. `tools/rebase.py` gives each its own.
+- **First picture:** 60 to 100 seconds in QEMU, because LLVM compiles the shaders under emulation. In Wine on a real processor it's there at once.
+- **Tests:** `tests/d3d9cube.c`, and Irrlicht 1.8.5's demos (zlib licence).
+- The 32-bit XAudio2 8 and 9 are Wine's own, without our fix for PCs without a sound device.
+
+- **Stuck at quitting:** when a program ends, Windows first ends all its threads but one and then lets the libraries clean up. DXVK's cleanup took a lock that belonged to one of the ended threads, and
+  waited forever: the game's window stayed. `sdk/lib/rtl` (`srw.c`, `condvar.c`, `waitaddr.c`) now ends the program in that situation, as Windows does. Test: `tests/exitlock.c` (nine cases, both halves).
+
 ## B. The game
 
 | Step | State | What breaks first |
