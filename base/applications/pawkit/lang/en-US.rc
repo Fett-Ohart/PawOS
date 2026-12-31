@@ -1,0 +1,79 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_FIND_TITLE "Search"
+    IDS_FIND_HINT "Find a file, a program or a setting, or type a sum"
+    IDS_FIND_FILES "%s files and folders"
+    IDS_FIND_READING "Still reading your drives: %s so far"
+    IDS_FIND_RESULTS "%s found"
+    IDS_FIND_KEYS "Enter opens it, Ctrl+Enter shows its folder"
+    IDS_FIND_NOTHING "Nothing here by that name"
+    IDS_FIND_PROGRAM "Program"
+    IDS_FIND_SETTING "Setting"
+    IDS_FIND_SUM "Enter copies the answer"
+    IDS_FIND_TIP1 "holiday beach|Any words from the name or its folders, in any order"
+    IDS_FIND_TIP1+1 "*.jpg|Everything of one kind"
+    IDS_FIND_TIP1+2 "15% * 80|Sums, with the answer as you type"
+    IDS_FIND_TIP1+3 "screen size|Settings, by what you'd call them"
+    IDS_MENU_OPEN "&Open"
+    IDS_MENU_FOLDER "&Show in its folder"
+    IDS_MENU_COPY "&Copy its path"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_SETTING "Screen size and colors|display resolution monitor screen size colors settings"
+    IDS_SETTING+1 "Wallpaper|desktop background picture wallpaper"
+    IDS_SETTING+2 "Theme and looks|theme appearance colors dark mode style fonts looks"
+    IDS_SETTING+3 "Screen saver|screensaver screen saver lock"
+    IDS_SETTING+4 "Sound|sound audio volume speakers headphones microphone"
+    IDS_SETTING+5 "Volume|volume mixer louder quieter mute sound"
+    IDS_SETTING+6 "Mouse|mouse pointer cursor speed double click"
+    IDS_SETTING+7 "Keyboard|keyboard typing repeat keys"
+    IDS_SETTING+8 "Languages and formats|language region numbers currency date format keyboard layout"
+    IDS_SETTING+9 "Date and time|clock date time zone"
+    IDS_SETTING+10 "Network connections|network internet wifi ethernet ip address connections"
+    IDS_SETTING+11 "Add or remove programs|uninstall remove programs apps install software"
+    IDS_SETTING+12 "Device Manager|devices drivers hardware graphics card"
+    IDS_SETTING+13 "Add hardware|add new hardware device driver"
+    IDS_SETTING+14 "System|system computer name memory processor version about environment variables"
+    IDS_SETTING+15 "Power|power sleep battery energy saver"
+    IDS_SETTING+16 "Users|users accounts password login"
+    IDS_SETTING+17 "Accessibility|accessibility ease contrast sticky keys"
+    IDS_SETTING+18 "Game controllers|joystick gamepad controller game"
+    IDS_SETTING+19 "Task Manager|task manager processes running close program performance"
+    IDS_SETTING+20 "Services|services background"
+    IDS_SETTING+21 "Printers|printer print"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_PEEK_CHANGED "Changed %s, %s"
+    IDS_PEEK_EMPTY "This folder is empty"
+    IDS_PEEK_MORE "and %u more"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_CLIP_TITLE "Clipboard history"
+    IDS_CLIP_OFFER "Want to paste the thing from three copies ago? PawOS can remember the last 25 things you copy, and Win+V brings them back.\n\nThey stay in this PC's memory, are never saved or sent, and are gone when you log off. Copies that a password manager marks as private are skipped."
+    IDS_CLIP_TURNON "Turn it on"
+    IDS_CLIP_TURNOFF "Turn off"
+    IDS_CLIP_CLEAR "Clear all"
+    IDS_CLIP_EMPTY "Copy something and it shows up here"
+    IDS_CLIP_PICTURE "Picture, %d x %d"
+    IDS_CLIP_KEYS "Enter pastes it, Delete forgets it"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_SHOT_HOW "Drag a box, or click a window. Enter takes everything, Esc stops."
+    IDS_SHOT_FOLDER "Screenshots"
+    IDS_SHOT_NAME "Screenshot %04u-%02u-%02u %02u.%02u.%02u.png"
+    IDS_SHOT_COPIED "Screenshot copied"
+    IDS_SHOT_ONLYSAVED "Screenshot saved"
+    IDS_SHOT_SAVED "Also in My Pictures, Screenshots. Click to see it."
+    IDS_SHOT_NOTSAVED "It couldn't be saved as a file."
+    IDS_SHOT_FAILED "The screenshot didn't work"
+END
