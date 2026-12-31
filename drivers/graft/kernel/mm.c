@@ -259,6 +259,8 @@ void *kmem_cache_alloc_noprof(struct kmem_cache *s, gfp_t f)
 }
 void *kmem_cache_alloc_lru_noprof(struct kmem_cache *s, struct list_lru *l, gfp_t f) { return kmem_cache_alloc_noprof(s, f); }
 void kmem_cache_free(struct kmem_cache *s, void *p) { kfree(p); }
+void kfree_sensitive(const void *p) { if (p) { memzero_explicit((void *)p, ksize(p)); kfree(p); } }
+void kvfree_atomic(const void *p) { kvfree(p); }
 void *kmem_cache_alloc_node_noprof(struct kmem_cache *s, gfp_t f, int node) { return kmem_cache_alloc_noprof(s, f); }
 void kmem_cache_free_bulk(struct kmem_cache *s, size_t n, void **p) { while (n--) kfree(p[n]); }
 bool kmem_cache_alloc_bulk_noprof(struct kmem_cache *s, gfp_t f, size_t n, void **p)
@@ -302,7 +304,7 @@ unsigned int kmem_cache_sheaf_size(struct slab_sheaf *h) { return h->size; }
 
 kmem_buckets *kmem_buckets_create(const char *name, slab_flags_t f, unsigned int o, unsigned int u, void (*ctor)(void *)) { return NULL; } /* all share one pool */
 
-/* ---- Pages: blocks of 2 MB from NT, each with its own row of struct page ---- */
+/* ---- Pages: blocks of 2 MB from NT, each with its own row of struct page. Smaller ones when memory is chopped up. ---- */
 
 #define BLOCK_PAGES 512
 #define ROW_BYTES (BLOCK_PAGES * sizeof(struct page))
@@ -311,7 +313,7 @@ struct block {
 	void *va;
 	unsigned long pfn;
 	struct block *next_hash, *next;
-	unsigned int free;
+	unsigned int count, free;        /* pages it really has, and those nobody uses */
 	bool odd;                        /* some page was once made uncached */
 	DECLARE_BITMAP(used, BLOCK_PAGES);
 };
@@ -323,23 +325,28 @@ static DEFINE_SPINLOCK(blocks_lock);
 static DEFINE_MUTEX(grow_lock);
 static unsigned int pages_free;
 
-static struct block *block_new(u64 max_phys)
+/* Many cards reach only the first 4 GB. A driver family that needs little memory sets this and never has to think about it. */
+const bool __weak graft_low_memory = false;
+
+static struct block *block_new(u64 max_phys, unsigned int order)
 {
 	struct block *b;
 	unsigned long f;
-	int i;
+	int i, n;
 
 	BUILD_BUG_ON(ROW_BYTES > BLOCK_ALIGN / 2);
 	BUILD_BUG_ON(sizeof(struct block) > BLOCK_ALIGN);
 	b = get(sizeof(*b), BLOCK_ALIGN);
 	if (!b) return NULL;
-	b->va = host_block_alloc(BLOCK_PAGES * PAGE_SIZE, max_phys);
-	if (!b->va) { printk("graft: NT has no whole 2 MB block left\n"); put(b); return NULL; }
+	for (n = BLOCK_PAGES; n >= 32 && n >= 1 << order; n /= 4) if ((b->va = host_block_alloc(n * PAGE_SIZE, max_phys))) break;
+	if (!b->va) { printk("graft: NT has no piece of %lu KB left\n", max(32UL, 1UL << order) * PAGE_SIZE / 1024); put(b); return NULL; }
+	b->count = n;
+	bitmap_set(b->used, n, BLOCK_PAGES - n);
 	b->pfn = host_phys(b->va) >> PAGE_SHIFT;
-	b->free = BLOCK_PAGES;
+	b->free = n;
 	for (i = 0; i < BLOCK_PAGES; i++) atomic_set(&b->pages[i]._mapcount, -1);
 	spin_lock_irqsave(&blocks_lock, f);
-	pages_free += BLOCK_PAGES;
+	pages_free += n;
 	b->next = blocks;
 	blocks = b;
 	b->next_hash = by_pfn[(b->pfn / BLOCK_PAGES) & 255];
@@ -352,7 +359,7 @@ static struct block *block_new(u64 max_phys)
 static void grow_fn(struct work_struct *w)
 {
 	mutex_lock(&grow_lock);
-	if (READ_ONCE(pages_free) < 256) block_new(DMA_BIT_MASK(32));
+	if (READ_ONCE(pages_free) < 256) block_new(DMA_BIT_MASK(32), 0);
 	mutex_unlock(&grow_lock);
 }
 static DECLARE_WORK(grow_work, grow_fn);
@@ -386,14 +393,14 @@ static struct page *pages_get(gfp_t gfp, unsigned int order)
 {
 	struct page *p;
 	unsigned int i;
-	u64 max_phys = gfp & (__GFP_DMA32 | __GFP_DMA) ? DMA_BIT_MASK(32) : DMA_BIT_MASK(44); /* 44: the oldest AMD cards see no further */
+	u64 max_phys = graft_low_memory || gfp & (__GFP_DMA32 | __GFP_DMA) ? DMA_BIT_MASK(32) : DMA_BIT_MASK(44); /* 44: the oldest AMD cards see no further */
 
 	if (order > 9) return NULL;
 	p = take(order, max_phys);
 	if (!p && host_irql() < 2) {
 		mutex_lock(&grow_lock);
 		p = take(order, max_phys);
-		if (!p && block_new(max_phys)) p = take(order, max_phys);
+		if (!p && block_new(max_phys, order)) p = take(order, max_phys);
 		mutex_unlock(&grow_lock);
 	}
 	if (!p) return NULL;
@@ -427,6 +434,12 @@ static void give_back(struct page *p, unsigned int order)
 }
 void __free_pages(struct page *p, unsigned int order) { if (put_page_testzero(p)) give_back(p, order); }
 struct page *__alloc_pages_noprof(gfp_t gfp, unsigned int order, int nid, nodemask_t *m) { return pages_get(gfp, order); }
+unsigned long alloc_pages_bulk_noprof(gfp_t gfp, int nid, nodemask_t *m, int n, struct page **to) /* fills the empty places */
+{
+	int i;
+	for (i = 0; i < n; i++) if (!to[i] && !(to[i] = pages_get(gfp, 0))) break;
+	return i;
+}
 void free_frozen_pages(struct page *p, unsigned int order) { give_back(p, order); }
 void __folio_put(struct folio *f) { give_back(&f->page, folio_order(f)); }
 unsigned long get_free_pages_noprof(gfp_t gfp, unsigned int order)
@@ -442,7 +455,7 @@ struct page *graft_pfn_to_page(unsigned long pfn)
 {
 	struct block *b;
 	for (b = smp_load_acquire(&by_pfn[(pfn / BLOCK_PAGES) & 255]); b; b = b->next_hash)
-		if (pfn - b->pfn < BLOCK_PAGES) return &b->pages[pfn - b->pfn];
+		if (pfn - b->pfn < b->count) return &b->pages[pfn - b->pfn];
 	return NULL;
 }
 int graft_pfn_valid(unsigned long pfn) { return graft_pfn_to_page(pfn) != NULL; }
@@ -601,6 +614,7 @@ void free_pages_exact(void *va, size_t n) { size_t i; for (i = 0; i < PAGE_ALIGN
 static void __iomem *io(resource_size_t a, unsigned long n, int cache)
 {
 	void *va;
+	if (!a || !n) { printk("graft: REFUSED a window onto address %llx, %lx bytes: the card's window was never given a place\n", a, n); return NULL; } /* NT would stop the PC */
 	/* The same rule as in Linux: a driver that wants a window onto everybody's memory has a wrong address */
 	if (!host_irql() && host_ram_in(a, n)) { printk("graft: REFUSED a window onto %llx, %lx bytes: that is PawOS's own memory\n", a, n); return NULL; }
 	va = host_iomap_as(a, n, cache);
@@ -611,6 +625,36 @@ void __iomem *ioremap(resource_size_t a, unsigned long n) { return io(a, n, HOST
 void __iomem *ioremap_uc(resource_size_t a, unsigned long n) { return io(a, n, HOST_UNCACHED); }
 void __iomem *ioremap_wc(resource_size_t a, unsigned long n) { return io(a, n, HOST_WRITECOMBINE); }
 void __iomem *ioremap_cache(resource_size_t a, unsigned long n) { return io(a, n, HOST_CACHED); }
+/*
+ * For the first start on a real chip, the option graft.steps=1: every touch of the card's registers goes into the log
+ * BEFORE it happens, so the last line names the one that froze the PC. Only files that kernel/include/asm/io.h names do
+ * this. The place is counted in bytes from the start of the card's window. The last number leads to the function that
+ * asked: how far it stands before graft_step in lxamdgpu.sys. With interrupts off a line waits in memory for the next quiet moment.
+ */
+bool graft_steps;
+__module_param_call("graft.", steps, &param_ops_bool, &graft_steps, 0, -1, 0);
+void graft_step(char kind, const volatile void *p, u64 v, unsigned long from)
+{
+	static struct { char kind; const volatile void *p; u64 v; } last;
+	static unsigned int same;
+	struct window *w;
+	unsigned long f, at = (unsigned long)p;
+	unsigned int n = 0;
+	bool again;
+
+	spin_lock_irqsave(&windows_lock, f);
+	again = last.kind == kind && last.p == p && last.v == v;
+	if (again) same++;
+	else {
+		n = same; same = 0; last.kind = kind; last.p = p; last.v = v;
+		for (w = windows; w; w = w->next) if (at - (unsigned long)w->va < w->size) { at -= (unsigned long)w->va; break; }
+	}
+	spin_unlock_irqrestore(&windows_lock, f);
+	if (again) return; /* waiting for an answer: one line is enough */
+	if (n) printk("  %u times more\n", n);
+	if (kind == 'R') printk("R %lx   %lx\n", at, (unsigned long)graft_step - from);
+	else printk("%c %lx %llx   %lx\n", kind, at, v, (unsigned long)graft_step - from);
+}
 void iounmap(volatile void __iomem *p) { if (p) window_drop((void *)p); }
 void *memremap(resource_size_t a, size_t n, unsigned long flags) { return (void __force *)io(a, n, flags & MEMREMAP_WB ? HOST_CACHED : HOST_WRITECOMBINE); }
 void memunmap(void *p) { iounmap((void __iomem *)p); }
@@ -686,7 +730,7 @@ void free_percpu(void __percpu *p) { } /* the room is not used again; few driver
 
 void *dma_alloc_attrs(struct device *d, size_t n, dma_addr_t *a, gfp_t gfp, unsigned long attrs)
 {
-	struct page *p = pages_get(gfp | GFP_KERNEL | __GFP_ZERO, get_order(n));
+	struct page *p = pages_get(gfp | GFP_KERNEL | __GFP_ZERO | (d && d->coherent_dma_mask < DMA_BIT_MASK(44) ? __GFP_DMA32 : 0), get_order(n));
 	if (!p) return NULL;
 	*a = page_to_phys(p);
 	return graft_page_to_virt(p);
@@ -716,8 +760,15 @@ void *dmam_alloc_attrs(struct device *d, size_t n, dma_addr_t *a, gfp_t gfp, uns
 }
 dma_addr_t dma_map_page_attrs(struct device *d, struct page *p, size_t off, size_t n, enum dma_data_direction dir, unsigned long attrs)
 {
-	return page_to_phys(p) + off;
+	dma_addr_t a = page_to_phys(p) + off;
+	if (d->dma_mask && a + n - 1 > *d->dma_mask) { dev_err_once(d, "can't reach memory at %llx\n", a); return DMA_MAPPING_ERROR; }
+	return a;
 }
+dma_addr_t dma_map_phys(struct device *d, phys_addr_t at, size_t n, enum dma_data_direction dir, unsigned long attrs)
+{
+	return dma_map_page_attrs(d, phys_to_page(at), offset_in_page(at), n, dir, attrs);
+}
+void dma_unmap_phys(struct device *d, dma_addr_t a, size_t n, enum dma_data_direction dir, unsigned long attrs) { }
 void dma_unmap_page_attrs(struct device *d, dma_addr_t a, size_t n, enum dma_data_direction dir, unsigned long attrs) { }
 int dma_map_sgtable(struct device *d, struct sg_table *t, enum dma_data_direction dir, unsigned long attrs)
 {
@@ -778,8 +829,8 @@ void graft_mm_end(void)
 			if (!p->__folio_index) __free_pages(p, 0);
 		}
 	memset(by_pfn, 0, sizeof(by_pfn)); /* from here on everything left is NT's pool */
-	for (b = blocks; b; b = n) { n = b->next; pages += BLOCK_PAGES - b->free;
-		for (c = 0; b->odd && c < BLOCK_PAGES; c++) { /* NT gets it back as it was */
+	for (b = blocks; b; b = n) { n = b->next; pages += b->count - b->free;
+		for (c = 0; b->odd && c < b->count; c++) { /* NT gets it back as it was */
 			void *va = b->va + c * PAGE_SIZE;
 			if (host_get_cache(va) > HOST_CACHED) host_set_cache(&va, 1, HOST_CACHED);
 		}

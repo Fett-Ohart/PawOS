@@ -388,7 +388,7 @@ MiBuildSystemPteSpace(VOID)
      */
     MmNumberOfSystemPtes = MI_NUMBER_SYSTEM_PTES;
     MmNumberOfSystemPtes += (PFN_COUNT)min(MmNumberOfPhysicalPages, (16ULL * 1024 * _1MB) >> PAGE_SHIFT);
-    NonPagedSystemSize = (MmNumberOfSystemPtes + 1) * PAGE_SIZE;
+    NonPagedSystemSize = ((SIZE_T)MmNumberOfSystemPtes + 1) * PAGE_SIZE;
 
     /* Put system PTEs at the start of the system VA space */
     MiSystemPteSpaceStart = MmNonPagedSystemStart;

@@ -253,12 +253,24 @@ void host_udelay(unsigned int us)
     KeStallExecutionProcessor(us);
 }
 
+NTSYSAPI NTSTATUS NTAPI ZwYieldExecution(VOID);
+static volatile LONG ShortSleeps;
 void host_msleep(unsigned int ms)
 {
     LARGE_INTEGER t;
     if (KeGetCurrentIrql() > APC_LEVEL)
     {
         host_udelay(ms * 1000);
+        return;
+    }
+    /* NT's clock ticks every 10 to 16 ms, Linux's every 1 to 4. A driver that looks 2000 times with msleep(1) between would take half a
+     * minute instead of two seconds. So the short ones are counted out, letting others run; every eighth really sleeps, for those who get
+     * no turn otherwise. */
+    if (ms && ms <= 2 && KeGetCurrentIrql() == PASSIVE_LEVEL && (InterlockedIncrement(&ShortSleeps) & 7))
+    {
+        LARGE_INTEGER hz, end = KeQueryPerformanceCounter(&hz);
+        end.QuadPart += hz.QuadPart * ms / 1000;
+        do { KeStallExecutionProcessor(20); ZwYieldExecution(); } while (KeQueryPerformanceCounter(NULL).QuadPart < end.QuadPart);
         return;
     }
     t.QuadPart = -10000LL * ms;

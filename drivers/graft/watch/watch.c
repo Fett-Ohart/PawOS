@@ -8,14 +8,15 @@
 #include <linux/module.h>
 #include <linux/watchdog.h>
 
-#define SECONDS 90
+static unsigned int seconds = 90; /* the option graft.seconds */
+__module_param_call("graft.", seconds, &param_ops_uint, &seconds, 0, -1, 0);
 
-int watchdog_init_timeout(struct watchdog_device *w, unsigned int wanted, const struct device *d) { w->timeout = SECONDS; return 0; }
+int watchdog_init_timeout(struct watchdog_device *w, unsigned int wanted, const struct device *d) { w->timeout = seconds; return 0; }
 
 int watchdog_register_device(struct watchdog_device *w)
 {
 	int err = 0;
-	if (w->ops->set_timeout) err = w->ops->set_timeout(w, SECONDS); else w->timeout = SECONDS;
+	if (w->ops->set_timeout) err = w->ops->set_timeout(w, seconds); else w->timeout = seconds;
 	if (!err) err = w->ops->start(w);
 	if (err) { pr_err("graft: %s: the restart timer doesn't start: %d\n", w->info->identity, err); return err; }
 	set_bit(WDOG_ACTIVE, &w->status);

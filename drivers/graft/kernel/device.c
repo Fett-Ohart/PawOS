@@ -57,11 +57,12 @@ int device_add(struct device *d)
 	int err;
 	get_device(d);
 	if (d->parent) get_device(d->parent);
+	d->kobj.state_in_sysfs = 1; /* that's how device_is_registered() asks. Without it USB never tells a driver that its gadget is gone */
 	err = graft_bus_add(d);
-	if (err) { put_device(d->parent); put_device(d); }
+	if (err) { d->kobj.state_in_sysfs = 0; put_device(d->parent); put_device(d); }
 	return err;
 }
-void device_del(struct device *d) { struct device *p = d->parent; graft_bus_del(d); put_device(d); put_device(p); }
+void device_del(struct device *d) { struct device *p = d->parent; graft_bus_del(d); d->kobj.state_in_sysfs = 0; put_device(d); put_device(p); }
 int device_register(struct device *d) { device_initialize(d); return device_add(d); }
 void device_unregister(struct device *d) { device_del(d); put_device(d); }
 const char *dev_driver_string(const struct device *d) { return d->driver ? d->driver->name : d->bus ? d->bus->name : d->class ? d->class->name : ""; }
@@ -198,12 +199,18 @@ struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early)
 	pci_dev_put(p);
 	return ERR_PTR(err);
 }
+/* A driver may also give a card back by itself, when it finds out later that it can't run it */
+void graft_pci_let_go(struct pci_dev *p)
+{
+	struct pci_driver *drv = xchg(&p->driver, NULL);
+	if (!drv) return;
+	if (drv->remove) drv->remove(p);
+	devres_release_all(&p->dev);
+	p->dev.driver = NULL;
+}
 void graft_pci_remove(struct pci_dev *p)
 {
-	if (p->driver->remove) p->driver->remove(p);
-	devres_release_all(&p->dev);
-	p->driver = NULL;
-	p->dev.driver = NULL;
+	graft_pci_let_go(p);
 	p->msi_enabled = 0;
 	device_del(&p->dev);
 	pci_dev_put(p);

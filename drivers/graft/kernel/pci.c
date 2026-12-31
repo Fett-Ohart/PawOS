@@ -455,6 +455,7 @@ int pci_set_power_state(struct pci_dev *d, pci_power_t want)
 
 int pci_enable_device_mem(struct pci_dev *d) { return pci_enable_device(d); }
 int pci_request_selected_regions_exclusive(struct pci_dev *d, int bars, const char *name) { return pci_request_selected_regions(d, bars, name); }
+int pci_request_regions(struct pci_dev *d, const char *name) { return 0; }
 int pci_select_bars(struct pci_dev *d, unsigned long flags)
 {
 	int i, bars = 0;

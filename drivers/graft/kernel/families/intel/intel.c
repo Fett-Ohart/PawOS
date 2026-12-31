@@ -142,8 +142,6 @@ void i2c_put_adapter(struct i2c_adapter *a) { }
 struct i2c_adapter *i2c_verify_adapter(struct device *d) { return NULL; }
 int i2c_transfer_buffer_flags(const struct i2c_client *c, char *buf, int count, u16 flags) { return -EOPNOTSUPP; }
 
-int bus_register_notifier(const struct bus_type *b, struct notifier_block *n) { return 0; }
-int bus_unregister_notifier(const struct bus_type *b, struct notifier_block *n) { return 0; }
 int device_for_each_child(struct device *d, void *data, device_iter_t fn) { return 0; } /* only asked by screens on MIPI cables that bring a driver along */
 int device_create_managed_software_node(struct device *d, const struct property_entry *p, const struct software_node *parent) { return 0; }
 void device_link_remove(void *user, struct device *used) { }
@@ -179,134 +177,6 @@ int anon_inode_getfd(const char *name, const struct file_operations *o, void *pr
 }
 int perf_allow_cpu(void) { return -EACCES; } /* watching what other programs do on the card */
 ssize_t perf_event_sysfs_show(struct device *d, struct device_attribute *a, char *page) { return 0; }
-
-/* ---- Waiting for a variable, from Linux's kernel/sched/wait_bit.c ---- */
-
-#define VAR_BITS 6
-static wait_queue_head_t var_queues[1 << VAR_BITS];
-static int __init var_start(void)
-{
-	int i;
-	for (i = 0; i < ARRAY_SIZE(var_queues); i++) init_waitqueue_head(&var_queues[i]);
-	return 0;
-}
-early_initcall(var_start);
-wait_queue_head_t *__var_waitqueue(void *p) { return var_queues + hash_ptr(p, VAR_BITS); }
-struct wait_bit_key *__var_wake_key(struct wait_queue_entry *e, void *arg); /* waiting.c */
-static int var_wake(struct wait_queue_entry *e, unsigned int mode, int sync, void *arg)
-{
-	struct wait_bit_key *key = __var_wake_key(e, arg);
-	return key ? autoremove_wake_function(e, mode, sync, key) : 0;
-}
-void init_wait_var_entry(struct wait_bit_queue_entry *e, void *var, int flags)
-{
-	*e = (struct wait_bit_queue_entry){
-		.key = { .flags = var, .bit_nr = -1 },
-		.wq_entry = { .flags = flags, .private = current, .func = var_wake, .entry = LIST_HEAD_INIT(e->wq_entry.entry) },
-	};
-}
-void wake_up_var(void *var)
-{
-	struct wait_bit_key key = __WAIT_BIT_KEY_INITIALIZER(var, -1);
-	wait_queue_head_t *q = __var_waitqueue(var);
-	if (waitqueue_active(q)) __wake_up(q, TASK_NORMAL, 1, &key);
-}
-
-/* The same for one bit */
-static int bit_wake(struct wait_queue_entry *e, unsigned int mode, int sync, void *arg)
-{
-	struct wait_bit_key *key = __var_wake_key(e, arg);
-	return key && !test_bit(key->bit_nr, key->flags) ? autoremove_wake_function(e, mode, sync, key) : 0;
-}
-int bit_wait(struct wait_bit_key *key, int mode) { schedule(); return signal_pending_state(mode, current) ? -EINTR : 0; }
-int out_of_line_wait_on_bit(unsigned long *word, int bit, wait_bit_action_f *action, unsigned int mode)
-{
-	wait_queue_head_t *q = __var_waitqueue(word);
-	struct wait_bit_queue_entry e;
-	int r = 0;
-	init_wait_var_entry(&e, word, 0);
-	e.key.bit_nr = bit;
-	e.wq_entry.func = bit_wake;
-	do {
-		prepare_to_wait(q, &e.wq_entry, mode);
-		if (test_bit(bit, word)) r = action(&e.key, mode);
-	} while (test_bit_acquire(bit, word) && !r);
-	finish_wait(q, &e.wq_entry);
-	return r;
-}
-void wake_up_bit(unsigned long *word, int bit)
-{
-	struct wait_bit_key key = __WAIT_BIT_KEY_INITIALIZER(word, bit);
-	wait_queue_head_t *q = __var_waitqueue(word);
-	if (waitqueue_active(q)) __wake_up(q, TASK_NORMAL, 1, &key);
-}
-
-/* ---- Tasklets: small jobs that run soon, at DISPATCH_LEVEL, each of them on one processor at a time ---- */
-
-static struct tasklet_struct *jobs, **jobs_end = &jobs;
-static DEFINE_SPINLOCK(jobs_lock);
-static host_opaque jobs_dpc;
-static void jobs_kick(struct timer_list *t);
-static DEFINE_TIMER(jobs_later, jobs_kick);
-static BORDER void jobs_run(void *unused)
-{
-	struct tasklet_struct *t, *next;
-	unsigned long f;
-	bool again = false;
-
-	spin_lock_irqsave(&jobs_lock, f);
-	t = jobs;
-	jobs = NULL;
-	jobs_end = &jobs;
-	spin_unlock_irqrestore(&jobs_lock, f);
-	for (; t; t = next) {
-		next = t->next;
-		if (tasklet_trylock(t)) {
-			if (!atomic_read(&t->count)) {
-				clear_bit(TASKLET_STATE_SCHED, &t->state);
-				if (t->use_callback) t->callback(t); else t->func(t->data);
-				tasklet_unlock(t);
-				continue;
-			}
-			tasklet_unlock(t);
-		}
-		/* running elsewhere, or switched off for the moment: later. As on Linux this goes round until somebody switches it on */
-		t->next = NULL;
-		spin_lock_irqsave(&jobs_lock, f);
-		*jobs_end = t;
-		jobs_end = &t->next;
-		spin_unlock_irqrestore(&jobs_lock, f);
-		again = true;
-	}
-	if (again) mod_timer(&jobs_later, jiffies + 1);
-}
-static void jobs_kick(struct timer_list *t) { host_dpc_queue(&jobs_dpc); }
-static int __init jobs_start(void) { host_dpc_init(&jobs_dpc, jobs_run, NULL); return 0; }
-early_initcall(jobs_start);
-static void __exit jobs_stop(void) { timer_delete_sync(&jobs_later); host_dpc_flush(); }
-__exitcall(jobs_stop);
-void __tasklet_schedule(struct tasklet_struct *t)
-{
-	unsigned long f;
-	t->next = NULL;
-	spin_lock_irqsave(&jobs_lock, f);
-	*jobs_end = t;
-	jobs_end = &t->next;
-	spin_unlock_irqrestore(&jobs_lock, f);
-	host_dpc_queue(&jobs_dpc);
-}
-void __tasklet_hi_schedule(struct tasklet_struct *t) { __tasklet_schedule(t); }
-void tasklet_setup(struct tasklet_struct *t, void (*fn)(struct tasklet_struct *)) { *t = (struct tasklet_struct){ .callback = fn, .use_callback = true }; }
-void tasklet_unlock(struct tasklet_struct *t) { smp_mb__before_atomic(); clear_bit(TASKLET_STATE_RUN, &t->state); smp_mb__after_atomic(); wake_up_var(&t->state); }
-void tasklet_unlock_spin_wait(struct tasklet_struct *t) { while (test_bit(TASKLET_STATE_RUN, &t->state)) cpu_relax(); }
-void tasklet_unlock_wait(struct tasklet_struct *t) { wait_var_event(&t->state, !test_bit(TASKLET_STATE_RUN, &t->state)); }
-void tasklet_kill(struct tasklet_struct *t)
-{
-	wait_var_event(&t->state, !test_and_set_bit(TASKLET_STATE_SCHED, &t->state));
-	tasklet_unlock_wait(t);
-	clear_bit(TASKLET_STATE_SCHED, &t->state);
-	wake_up_var(&t->state);
-}
 
 /* ---- Waiting until nobody looks at old data any more. sched.c has one waiting room for all of SRCU ---- */
 
@@ -350,7 +220,6 @@ int stop_machine(cpu_stop_fn_t fn, void *data, const struct cpumask *cpus)
 	return r;
 }
 u64 ktime_get_raw_fast_ns(void) { return host_time_ns(); }
-u16 get_random_u16(void) { return get_random_u32(); }
 struct pid *get_task_pid(struct task_struct *t, enum pid_type type) { return NULL; }
 void *__symbol_get(const char *name) { return NULL; }
 int __i2c_transfer(struct i2c_adapter *a, struct i2c_msg *m, int n) { return a->algo && a->algo->xfer ? a->algo->xfer(a, m, n) : -EOPNOTSUPP; }

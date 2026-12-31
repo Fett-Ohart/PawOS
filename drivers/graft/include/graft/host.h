@@ -101,6 +101,7 @@ BORDER void  host_mutex_unlock(host_opaque *m);
 
 BORDER int   host_pci_config(void *host, int offset, void *buffer, int size, int write);
 BORDER int   host_irq_connect(void *host);
+BORDER void  host_net_early(void *host, void *kpi); /* interrupts may go to kpi already, though kpi_probe() hasn't returned. NULL: no more */
 BORDER void  host_irq_disconnect(void *host);
 BORDER void  host_net_receive(void *host, const void *frame, h_u32 length);
 BORDER void  host_net_link(void *host, int up);

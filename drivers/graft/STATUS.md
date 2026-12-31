@@ -54,7 +54,7 @@ but no test has forced it to run.
 | RCU, SRCU | real | seen | Simple and slow. All SRCU users share one waiting room |
 | `kmalloc`, caches | real | seen | Cut from real pages, so a card can be told where they are. Freeing twice stops the system on purpose |
 | `vmalloc` | real | seen | Single pages seen through a window, like on Linux. `vmalloc_to_page` works |
-| Buses that Linux code brings itself (`bus_register`, `driver_register`) | real | seen | For virtio, whose card holds a device that a second driver takes |
+| Buses that Linux code brings itself (`bus_register`, `driver_register`) | real | seen | For virtio, whose card holds a device that a second driver takes, and for USB |
 | `alloc_pages`, `struct page` | real | seen | 2 MB blocks from NT, given out in pieces, handed back when the driver leaves. No piece above 2 MB |
 | `ioremap`, write-combining | real | seen | |
 | `vmap` | real | read | |
@@ -137,6 +137,28 @@ Three mistakes of ours came to light on the way:
   6.12 had that too, it just hadn't bitten yet.
 - `kmalloc` memory had no `struct page`, so mapping it for a card crashed.
 - A stopped driver wasn't let go by NT, because it had no device object.
+
+## USB (December 31, 2026)
+
+Family `usb`: Linux's whole USB core, unchanged, on a pretend controller (`kernel/families/usb/bridge.c`) with two hubs, USB 2 and USB 3, eight ports each.
+PawOS's own USB driver finds the gadget, gives it its address and moves the bytes (`usb/usb_glue.c`). Linux reads the descriptors and picks its driver.
+
+| Part | How real | Tested | Notes |
+|---|---|---|---|
+| Finding a gadget, reading descriptors, choosing a configuration | real | seen | The address and the wake-up times (SET_SEL) are PawOS's business, Linux gets a nod |
+| Control and interrupt transfers, in and out | real | seen | Buttons, sticks, rumble |
+| Bulk transfers, closing packet of length zero | real | read | |
+| Isochronous transfers (webcams, sound) | real | **read** | Up to 1024 packets each |
+| `usb_set_interface`, `usb_clear_halt`, `usb_reset_device` | real | **read** | |
+| USB 3 streams | says no | | |
+| Unplugging, driver leaves, comes back | real | seen | Nothing left behind |
+| Sleep | nods | | Autosuspend is off |
+
+Seen in QEMU with PawOS's new USB driver (`usbxhci` + `usbhub3`), a pretend Xbox 360 and a pretend Xbox One pad, and Linux's `xpad` as `lxxpad.sys`:
+2 cores, plugged and pulled out four times; 1 and 4 cores, both pads at once. Not tested: the old USB driver, fast (USB 2 high speed) and USB 3 gadgets, real ones.
+
+Two things were missing in the common part: `device_is_registered()` always said no, so USB drivers never heard that their gadget was gone; and a
+driver on a bus may now bring devices of its own on the same bus.
 
 ## Several processors (December 31, 2026)
 
@@ -240,6 +262,10 @@ The log says for each one whether it was taken. `careful` takes them as its last
 `qxl` keeps programs' pictures in the PC's memory, so it never proved that card memory works. That is why `vram/` exists: it moves each picture into the card
 and falls back to the PC's memory when the card is full.
 
+## Wi-Fi chips (December 31, 2026)
+
+Intel, Realtek, MediaTek, Atheros and Qualcomm: which drivers, which cards, what was seen and what wasn't is in [WIFI-CHIPS.md](WIFI-CHIPS.md). Built and loaded, no real chip yet.
+
 ## NVIDIA's open driver, Nouveau (December 31, 2026)
 
 QEMU, disc PawOS-2026-12-31d, one and four processors, no real NVIDIA card. Details: [nvidia-count.md](nvidia-count.md).
@@ -289,10 +315,42 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no Intel graphics (QEMU h
 - New words for everybody, for now only read: groups of interrupt numbers a driver hands out itself (`irq_alloc_descs`), `platform_device_alloc`, `vmap_pfn`,
   `apply_to_page_range`. A program's call into a driver now has a stand-in for `current->mm`, so a driver that looks there doesn't crash.
 
-## Open questions
+## Everything joined (December 31, 2026)
 
-- Switching a network card off while the system runs (`DIF_PROPERTYCHANGE`) is refused. ReactOS's own `e1000` card
-  is refused the same way, so that isn't the graft. It means NT itself has never called our `MiniportHalt`.
+USB core, seven Wi-Fi families, Nouveau, i915, xe and amdgpu in one tree, Linux 7.4. QEMU without KVM, 2 cores, no real cards.
+
+- `lxamdgpu`, `lxnouveau`, `lxvgem`, `lxi915`, `lxxe`: three starts and stops each. Door test on `lxvgem` 16,778 right, 0 wrong; `share` 82 right, 0 wrong.
+- `lxigb` alone, and `lxe1000e` with the pretend Wi-Fi card in one PC: 10 of 10 pings each.
+- `start-wifi` from a USB stick, 2 and 4 cores: joins the pretend network. The machine cut off in the middle of a start: it comes back with the driver off,
+  asks for one restart, and works again after that.
+- **A network card switched off** (`DIF_PROPERTYCHANGE`, `tests/onoff.c`): PawOS crashed, because tcpip kept asking the card things after `MiniportHalt`. PawOS's NDIS
+  has a cure of its own since fb064232d. The glue doesn't rely on it any more: NDIS's calls knock first (`Enter`), Halt waits for them, and the adapter's memory stays
+  until the driver leaves. Tested on an older NDIS without the cure: five times off, no crash. **Switching on again fails there with error 31** and needs a restart.
+- **The 2 GB window**: with 3 GB of memory or more the first version stopped PawOS at its very start, because a size was calculated in 32 bits. An earlier "it starts" in
+  this file's history was worth nothing: the disc loads `ntkrnlmp.exe` and only `ntoskrnl.exe` had been replaced. Fixed; the desktop comes up with 3 and 8 GB, 4 cores, BIOS.
+
+Not tested here: `lxedu`, `lxvirtio`, `lxbochs` and Nouveau on the pretend GTX with everything joined, `lxr8169` and `lxigc` with any card at all.
+
+## AMD's driver on a pretend Vega 8 (December 31, 2026)
+
+`tests/pretend/pawvega.c` is a device for QEMU that answers like the Vega 8 in a Ryzen 5 3550H (1002:15D8): registers, firmware loading, rings, page tables,
+interrupts, a video BIOS from ACPI (`make-vfct.py`). It says yes to much that a real chip might refuse, so a pass here proves our translator, not the chip.
+**Nothing in this table has met a real card.**
+
+| | What was seen |
+|---|---|
+| Start, gentle settings | Whole driver starts, door opens. One and four cores, UEFI, behind a PCI Express bridge, from the USB stick |
+| Work (`tests/amdjob.c`) | 300 rounds on the 3D, compute and copy rings, 64 MB to the card's memory and back: all right |
+| `door` | 9,054 right, 0 wrong |
+| Start and stop twice, then start again | works; `kernel/sched.c` closes the work queue that the driver itself forgets |
+| One in seven interrupts lost | the driver notices by itself, all jobs right |
+| Told it is a real PC (`-cpu max,-hypervisor`) | works with the memory laid out as in a laptop. NT refuses the 2 GB window, the driver manages without |
+| Video part on | the pretend chip has none: the driver gives up cleanly, PawOS lives on |
+| Every touch written down (`graft.steps=1`) | about 1,800 lines, each on the disk before the touch happens. `tools/steps.py` names registers and functions |
+
+Not tested: a real chip, a picture on the screen, sleep, the restart timer of AMD mainboards (`sp5100_tco`).
+
+The Realtek cable driver (`lxr8169`) met a pretend card too (`tests/pretend/pawcable.c`): address, 2 MB out and back, all right on four cores.
 
 ## Next, on the way to AMD graphics
 
@@ -303,4 +361,5 @@ says: [amd-count.md](amd-count.md).
 2. **Move the network driver** onto the newer translator, so that one is enough.
 3. **Mesa on the door**, with `lxvirtio`: the first real 3D library that uses it.
 4. **AMD's screen glue**: today `lxamdgpu` only has the plain frame, NT couldn't draw on it.
-5. A real chip, when Fett decides it's time.
+5. Values for a card at its start (`StartValues`): power limit, deep sleep off, PCI Express speed.
+6. A real chip, with Fett there.
