@@ -1,6 +1,7 @@
 add_grafted_wifi_driver(lxrtw88
     DESCRIPTION "Realtek Wi-Fi (Linux rtw88), grafted"
     RC lxrtw88.rc
+    INF netlxrtw88.inf
     FAMILY net wifi
     LINUX
     drivers/net/wireless/realtek/rtw88/main.c

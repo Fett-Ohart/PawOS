@@ -6,8 +6,11 @@
 
 #include <ndis.h>
 #include <graft/host.h>
+#ifdef GRAFT_KERNEL
+#include "../core/message_irq.h"
+#endif
 #ifdef GRAFT_WIFI
-#include <graft/host_wifi.h>
+#include "wifi_door.h"
 #endif
 
 #define GLUE_TAG        'dGrG'
@@ -27,6 +30,9 @@ typedef struct _ADAPTER
     BOOLEAN IrqShared, IrqFound, IrqConnected;
     NDIS_INTERRUPT_MODE IrqMode;
     NDIS_MINIPORT_INTERRUPT Interrupt;
+#ifdef GRAFT_KERNEL
+    MESSAGE_IRQ Message;        /* used instead of all that when card and PawOS can */
+#endif
 
     volatile BOOLEAN Ready;     /* MiniportInitialize is done */
     ULONG Filter;
@@ -63,11 +69,23 @@ int host_pci_config(void *host, int offset, void *buffer, int size, int write)
                  : NdisReadPciSlotInformation(a->Handle, 0, offset, buffer, size);
 }
 
+#ifdef GRAFT_KERNEL
+static BOOLEAN NTAPI MessageIsr(PKINTERRUPT Interrupt, PVOID Context)
+{
+    PADAPTER a = Context;
+    UNREFERENCED_PARAMETER(Interrupt);
+    return a->Kpi && kpi_irq(a->Kpi);
+}
+#endif
+
 int host_irq_connect(void *host)
 {
     PADAPTER a = host;
     NDIS_STATUS s;
 
+#ifdef GRAFT_KERNEL
+    if (a->Message.At) return 0;
+#endif
     if (!a->IrqFound || a->IrqConnected) return -1;
     a->IrqConnected = TRUE;
     s = NdisMRegisterInterrupt(&a->Interrupt, a->Handle, a->IrqVector, a->IrqLevel,
@@ -84,6 +102,9 @@ int host_irq_connect(void *host)
 void host_irq_disconnect(void *host)
 {
     PADAPTER a = host;
+#ifdef GRAFT_KERNEL
+    if (a->Message.At) return; /* stays until FreeAdapter */
+#endif
     if (!a->IrqConnected) return;
     NdisMDeregisterInterrupt(&a->Interrupt);
     a->IrqConnected = FALSE;
@@ -138,16 +159,6 @@ void host_net_link(void *host, int up)
     a->Link = up;
     host_dpc_queue(&a->LinkDpc);
 }
-
-#ifdef GRAFT_WIFI
-/* NDIS 5 has nobody to tell. kernel/families/wifi/join.c does the joining, this only leaves a trace in the log. */
-BORDER void host_wifi_event(void *host, const struct host_wifi_event *e)
-{
-    static const char *const Names[] = { "?", "scanned", "connected", "refused", "left", "bad MIC", "radio" };
-    UNREFERENCED_PARAMETER(host);
-    DbgPrint("graft: Wi-Fi: %s, status %d, %u MHz\n", Names[e->kind < RTL_NUMBER_OF(Names) ? e->kind : 0], e->status, e->mhz);
-}
-#endif
 
 /* ---- Interrupts. The Linux handler runs right here, its poll function in a DPC. ---- */
 
@@ -382,6 +393,9 @@ static NDIS_STATUS NTAPI MiniportReset(PBOOLEAN AddressingReset, NDIS_HANDLE Con
 
 static void FreeAdapter(PADAPTER a)
 {
+#ifdef GRAFT_KERNEL
+    MessageIrqStop(&a->Message);
+#endif
     host_dpc_flush();
     if (a->RxBufferPool) NdisFreeBufferPool(a->RxBufferPool);
     if (a->RxPacketPool) NdisFreePacketPool(a->RxPacketPool);
@@ -397,6 +411,9 @@ static VOID NTAPI MiniportHalt(NDIS_HANDLE Context)
 
     host_log("graft: stopping " GRAFT_DESCRIPTION "\n");
     a->Ready = FALSE;
+#ifdef GRAFT_WIFI
+    WifiDoorStop(a);
+#endif
     kpi_net_stop(kpi);
     a->Kpi = NULL;
     kpi_remove(kpi);
@@ -464,6 +481,9 @@ static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT 
     PADAPTER a;
     struct kpi_pci_info info;
     ULONG id[4];
+#ifdef GRAFT_KERNEL
+    PDEVICE_OBJECT Pdo;
+#endif
     NDIS_STATUS s;
     UINT i;
     int err;
@@ -499,17 +519,23 @@ static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT 
 #ifdef GRAFT_KERNEL
     {
         /* Where on the bus: Linux's own files read and write the card's settings themselves */
-        PDEVICE_OBJECT pdo;
         ULONG at, got;
-        NdisMGetDeviceProperty(Handle, &pdo, NULL, NULL, NULL, NULL);
+        NdisMGetDeviceProperty(Handle, &Pdo, NULL, NULL, NULL, NULL);
         s = NDIS_STATUS_FAILURE;
-        if (!NT_SUCCESS(IoGetDeviceProperty(pdo, DevicePropertyBusNumber, sizeof(info.bus), &info.bus, &got)) ||
-            !NT_SUCCESS(IoGetDeviceProperty(pdo, DevicePropertyAddress, sizeof(at), &at, &got))) goto Fail;
+        if (!NT_SUCCESS(IoGetDeviceProperty(Pdo, DevicePropertyBusNumber, sizeof(info.bus), &info.bus, &got)) ||
+            !NT_SUCCESS(IoGetDeviceProperty(Pdo, DevicePropertyAddress, sizeof(at), &at, &got))) goto Fail;
         info.devfn = (at >> 16 & 31) << 3 | (at & 7);
     }
 #endif
     s = ReadResources(a, ConfigContext, &info);
     if (s != NDIS_STATUS_SUCCESS) goto Fail;
+#ifdef GRAFT_KERNEL
+    if (MessageIrqStart(&a->Message, Pdo, info.bus, info.devfn, MessageIsr, a))
+    {
+        info.msi = 1;
+        if (!info.irq) info.irq = 200;
+    }
+#endif
 
     s = NDIS_STATUS_FAILURE;
 #ifdef GRAFT_SELFTEST
@@ -544,6 +570,9 @@ static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT 
 
     a->LinkShown = a->Link;
     a->Ready = TRUE;
+#ifdef GRAFT_WIFI
+    WifiDoorStart(a, a->Kpi);
+#endif
     host_log("graft: " GRAFT_DESCRIPTION " is running\n");
     return NDIS_STATUS_SUCCESS;
 

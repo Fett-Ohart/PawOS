@@ -38,6 +38,7 @@ struct net_card {
 #define NET_CARD(d) ((struct net_card *)rcu_access_pointer((d)->rx_handler_data)) /* nobody else uses this field here */
 #define MOST_WAITING 512
 
+const bool graft_low_memory = true; /* mm.c */
 static LIST_HEAD(net_cards);
 static struct net_card *starting;       /* the card whose driver starts right now. NT starts one at a time, start_lock makes sure */
 static DEFINE_MUTEX(start_lock);
