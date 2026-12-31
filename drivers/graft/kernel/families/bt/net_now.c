@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Stand-in until kernel/families/net/ has these for real */
+/* Bluetooth's packets and sockets mention network cards here and there. There are none in this driver, so it does
+ * without the family net */
 #include <linux/netdevice.h>
 #include <linux/skbuff.h>
 #include <linux/slab.h>
@@ -46,15 +47,6 @@ bool gfp_pfmemalloc_allowed(gfp_t f) { return false; }
 DEFINE_STATIC_KEY_MAYBE(CONFIG_INIT_ON_ALLOC_DEFAULT_ON, init_on_alloc);
 void __copy_overflow(int size, unsigned long count) { WARN(1, "copy too long: %d < %lu\n", size, count); }
 
-void *kmem_cache_alloc_node_noprof(struct kmem_cache *c, gfp_t f, int node) { return kmem_cache_alloc_noprof(c, f); }
-bool kmem_cache_alloc_bulk_noprof(struct kmem_cache *c, gfp_t f, size_t n, void **p)
-{
-	size_t i;
-	for (i = 0; i < n; i++) if (!(p[i] = kmem_cache_alloc_noprof(c, f))) { kmem_cache_free_bulk(c, i, p); return false; }
-	return true;
-}
-void kmem_cache_free_bulk(struct kmem_cache *c, size_t n, void **p) { while (n--) kmem_cache_free(c, p[n]); }
-
 const struct pipe_buf_operations default_pipe_buf_ops;
 ssize_t splice_to_pipe(struct pipe_inode_info *p, struct splice_pipe_desc *d) { return -EINVAL; }
 size_t fault_in_readable(const char __user *a, size_t n) { return n; }
@@ -66,9 +58,5 @@ __wsum csum_and_copy_from_user(const void __user *s, void *d, int n) { return 0;
 __wsum csum_and_copy_to_user(const void *s, void __user *d, int n) { return 0; }
 __wsum csum_partial_copy_nocheck(const void *s, void *d, int n) { memcpy(d, s, n); return csum_partial(d, n, 0); }
 
-struct cpumask __cpu_online_mask = { { 1 } };
-unsigned int nr_cpu_ids = NR_CPUS;
 bool folio_ref_count_over_limit_slowpath(const struct folio *f, unsigned int n) { return false; }
 const struct vm_operations_struct vma_dummy_vm_ops; /* shows memory to programs: never here */
-struct page *__alloc_pages_noprof(gfp_t f, unsigned int order, int node, nodemask_t *m) { return alloc_pages_node_noprof(0, f, order); }
-void free_frozen_pages(struct page *p, unsigned int order) { set_page_count(p, 1); __free_pages(p, order); }

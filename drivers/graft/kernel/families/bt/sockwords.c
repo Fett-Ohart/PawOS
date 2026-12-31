@@ -32,5 +32,4 @@ struct __kernel_old_timeval ns_to_kernel_old_timeval(s64 ns)
 	struct timespec64 t = ns_to_timespec64(ns);
 	return (struct __kernel_old_timeval){ .tv_sec = t.tv_sec, .tv_usec = t.tv_nsec / 1000 };
 }
-void kfree_sensitive(const void *p) { size_t n = ksize(p); if (n) memzero_explicit((void *)p, n); kfree(p); }
 void __noreturn __module_put_and_kthread_exit(struct module *m, long code) { for (;;) schedule(); }
