@@ -1969,7 +1969,10 @@ IopSendRemoveChildDevices(PDEVICE_NODE ParentDeviceNode)
         NextDeviceNode = ChildDeviceNode->Sibling;
         KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
 
-        IopSendRemoveDevice(ChildDeviceNode->PhysicalDeviceObject);
+        /* A removed child stays in the tree as long as a program has it open.
+         * Removing it again would take away the reference that keeps it alive */
+        if (ChildDeviceNode->State != DeviceNodeRemoved)
+            IopSendRemoveDevice(ChildDeviceNode->PhysicalDeviceObject);
 
         ChildDeviceNode = NextDeviceNode;
 
@@ -2118,6 +2121,15 @@ IopQueryRemoveChildDevices(PDEVICE_NODE ParentDeviceNode, BOOLEAN Force)
     {
         NextDeviceNode = ChildDeviceNode->Sibling;
         KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+
+        /* Already removed, but still open, see IopSendRemoveChildDevices */
+        if (ChildDeviceNode->State == DeviceNodeRemoved)
+        {
+            KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+            ChildDeviceNode = NextDeviceNode;
+            continue;
+        }
+
         PiSetDevNodeState(ChildDeviceNode, DeviceNodeAwaitingQueuedRemoval);
 
         Status = IopPrepareDeviceForRemoval(ChildDeviceNode->PhysicalDeviceObject, Force);
@@ -2299,6 +2311,12 @@ IopRemoveDevice(PDEVICE_NODE DeviceNode)
         while (child)
         {
             PDEVICE_NODE next = child->Sibling;
+            /* Already removed, but still open, see IopSendRemoveChildDevices */
+            if (child->State == DeviceNodeRemoved)
+            {
+                child = next;
+                continue;
+            }
             /* Mark as surprise-removed if the parent was surprise-removed */
             if (surpriseRemoval)
                 child->Flags |= DNF_DEVICE_GONE;

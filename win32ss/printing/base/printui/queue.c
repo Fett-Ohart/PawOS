@@ -429,12 +429,22 @@ _JobCommand(HWND hDlg, UINT uButton)
     _RefreshQueue(hDlg);
 }
 
+/** The list lies on the window itself, without a box behind it. */
+static void
+_ColorList(HWND hList)
+{
+    ListView_SetBkColor(hList, GetSysColor(COLOR_BTNFACE));
+    ListView_SetTextBkColor(hList, CLR_NONE);
+    ListView_SetTextColor(hList, GetSysColor(COLOR_BTNTEXT));
+    InvalidateRect(hList, NULL, TRUE);
+}
+
 static INT_PTR CALLBACK
 _QueueDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
     static const struct { UINT uId; int cx; } aColumns[] =
     {
-        { IDS_COL_DOCUMENT, 40 }, { IDS_COL_STATUS, 30 }, { IDS_COL_PAGES, 10 }, { IDS_COL_OWNER, 16 }
+        { IDS_COL_DOCUMENT, 44 }, { IDS_COL_STATUS, 30 }, { IDS_COL_PAGES, 10 }, { IDS_COL_OWNER, 16 }
     };
 
     switch (uMsg)
@@ -452,6 +462,7 @@ _QueueDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
             SendMessageW(hDlg, WM_SETICON, ICON_SMALL, (LPARAM)LoadIconW(_Instance(), MAKEINTRESOURCEW(IDI_PRINTER)));
 
             ListView_SetExtendedListViewStyle(hList, LVS_EX_FULLROWSELECT);
+            _ColorList(hList);
             GetClientRect(hList, &rc);
             for (i = 0; i < _countof(aColumns); i++)
             {
@@ -465,6 +476,11 @@ _QueueDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
             SetTimer(hDlg, REFRESH_TIMER, 1500, NULL);
             return TRUE;
         }
+
+        case WM_SYSCOLORCHANGE:
+        case WM_THEMECHANGED:
+            _ColorList(GetDlgItem(hDlg, IDC_QUEUE_LIST));
+            return FALSE;
 
         case WM_TIMER:
             _RefreshQueue(hDlg);
