@@ -63,7 +63,7 @@ static void meet(const struct bus_type *t, struct device *d, struct device_drive
 	d->driver = drv;
 	err = t->probe ? t->probe(d) : drv->probe ? drv->probe(d) : 0;
 	if (!err) return;
-	dev_err(d, "the driver doesn't take it: %d\n", err);
+	if (err != -ENODEV && err != -ENXIO) dev_err(d, "the driver doesn't take it: %d\n", err); /* these two only mean "not mine" */
 	devres_release_all(d);
 	d->driver = NULL;
 }

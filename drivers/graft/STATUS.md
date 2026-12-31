@@ -54,7 +54,7 @@ but no test has forced it to run.
 | RCU, SRCU | real | seen | Simple and slow. All SRCU users share one waiting room |
 | `kmalloc`, caches | real | seen | Cut from real pages, so a card can be told where they are. Freeing twice stops the system on purpose |
 | `vmalloc` | real | seen | Single pages seen through a window, like on Linux. `vmalloc_to_page` works |
-| Buses that Linux code brings itself (`bus_register`, `driver_register`) | real | seen | For virtio, whose card holds a device that a second driver takes |
+| Buses that Linux code brings itself (`bus_register`, `driver_register`) | real | seen | For virtio, whose card holds a device that a second driver takes, and for USB |
 | `alloc_pages`, `struct page` | real | seen | 2 MB blocks from NT, given out in pieces, handed back when the driver leaves. No piece above 2 MB |
 | `ioremap`, write-combining | real | seen | |
 | `vmap` | real | read | |
@@ -137,6 +137,28 @@ Three mistakes of ours came to light on the way:
   6.12 had that too, it just hadn't bitten yet.
 - `kmalloc` memory had no `struct page`, so mapping it for a card crashed.
 - A stopped driver wasn't let go by NT, because it had no device object.
+
+## USB (December 31, 2026)
+
+Family `usb`: Linux's whole USB core, unchanged, on a pretend controller (`kernel/families/usb/bridge.c`) with two hubs, USB 2 and USB 3, eight ports each.
+PawOS's own USB driver finds the gadget, gives it its address and moves the bytes (`usb/usb_glue.c`). Linux reads the descriptors and picks its driver.
+
+| Part | How real | Tested | Notes |
+|---|---|---|---|
+| Finding a gadget, reading descriptors, choosing a configuration | real | seen | The address and the wake-up times (SET_SEL) are PawOS's business, Linux gets a nod |
+| Control and interrupt transfers, in and out | real | seen | Buttons, sticks, rumble |
+| Bulk transfers, closing packet of length zero | real | read | |
+| Isochronous transfers (webcams, sound) | real | **read** | Up to 1024 packets each |
+| `usb_set_interface`, `usb_clear_halt`, `usb_reset_device` | real | **read** | |
+| USB 3 streams | says no | | |
+| Unplugging, driver leaves, comes back | real | seen | Nothing left behind |
+| Sleep | nods | | Autosuspend is off |
+
+Seen in QEMU with PawOS's new USB driver (`usbxhci` + `usbhub3`), a pretend Xbox 360 and a pretend Xbox One pad, and Linux's `xpad` as `lxxpad.sys`:
+2 cores, plugged and pulled out four times; 1 and 4 cores, both pads at once. Not tested: the old USB driver, fast (USB 2 high speed) and USB 3 gadgets, real ones.
+
+Two things were missing in the common part: `device_is_registered()` always said no, so USB drivers never heard that their gadget was gone; and a
+driver on a bus may now bring devices of its own on the same bus.
 
 ## Several processors (December 31, 2026)
 

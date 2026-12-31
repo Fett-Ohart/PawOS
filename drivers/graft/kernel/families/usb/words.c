@@ -19,7 +19,6 @@ void graft_missing(const char *word);
 const struct vm_operations_struct vma_dummy_vm_ops;
 struct uts_namespace init_uts_ns = { .name = { .sysname = "Linux", .release = "7.4", .version = "PawOS graft", .machine = "x86_64" } };
 void add_device_randomness(const void *p, size_t n) { }
-time64_t ktime_get_seconds(void) { return ktime_divns(ktime_get(), NSEC_PER_SEC); }
 int init_srcu_struct_generic(struct srcu_struct *s) { graft_missing("init_srcu_struct"); return -ENOMEM; }
 void device_set_of_node_from_dev(struct device *d, const struct device *from) { }
 
@@ -32,6 +31,13 @@ static int __init bh_start(void)
 	return system_bh_wq && system_bh_highpri_wq ? 0 : -ENOMEM;
 }
 early_initcall(bh_start);
+/* The pretend hubs are gone by then (kpi_usb_end), nobody asks for these two any more. Their threads would keep the driver from leaving */
+static void __exit bh_end(void)
+{
+	destroy_workqueue(system_bh_wq);
+	destroy_workqueue(system_bh_highpri_wq);
+}
+__exitcall(bh_end);
 
 int param_set_copystring(const char *v, const struct kernel_param *p)
 {
