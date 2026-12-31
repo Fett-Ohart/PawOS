@@ -28,8 +28,7 @@ What it showed on December 31, 2026:
   gave up with -12. Fixed in `kernel/device.c`.
 - Nouveau now starts completely, says "4096 MiB", opens `\\.\PawCard0` and leaves again. Leaving takes 15 seconds, because the pretend card never finishes the last order
   and Linux waits that long. A real card that hangs would do the same.
-- `tests/nvidia.c` asks through the door what NVK asks first: 108 of 108 right on one processor and, before its clock check could pass, 107 of 108 on four (the pretend card
-  lacked that clock; not repeated there). Memory in the PC and on the card, up to 16 MB, filled and read; addresses on the card given and taken away.
+- `tests/nvidia.c` asks through the door what NVK asks first: 108 of 108 right on one processor and on four. Memory in the PC and on the card, up to 16 MB, filled and read; addresses on the card given and taken away.
 - Card gone in the middle (`dies=N`, after 20 to 78,650 accesses, eight tries): never a hang, never a crash, everything put away. Nouveau grumbles "mm not clean" when it dies early.
   That is its own note about its own card memory.
 - The real firmware (570.144) loads, the 28.5 MB file included, and Nouveau reads its version. The next step needs signed code out of a real card's BIOS and stops with -22, cleanly.

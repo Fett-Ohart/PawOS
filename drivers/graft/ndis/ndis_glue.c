@@ -483,6 +483,18 @@ static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT 
     NdisReadPciSlotInformation(Handle, 0, FIELD_OFFSET(PCI_COMMON_CONFIG, u.type0.SubVendorID), id, sizeof(ULONG));
     info.subvendor = (USHORT)id[0];
     info.subdevice = (USHORT)(id[0] >> 16);
+#ifdef GRAFT_KERNEL
+    {
+        /* Where on the bus: Linux's own files read and write the card's settings themselves */
+        PDEVICE_OBJECT pdo;
+        ULONG at, got;
+        NdisMGetDeviceProperty(Handle, &pdo, NULL, NULL, NULL, NULL);
+        s = NDIS_STATUS_FAILURE;
+        if (!NT_SUCCESS(IoGetDeviceProperty(pdo, DevicePropertyBusNumber, sizeof(info.bus), &info.bus, &got)) ||
+            !NT_SUCCESS(IoGetDeviceProperty(pdo, DevicePropertyAddress, sizeof(at), &at, &got))) goto Fail;
+        info.devfn = (at >> 16 & 31) << 3 | (at & 7);
+    }
+#endif
     s = ReadResources(a, ConfigContext, &info);
     if (s != NDIS_STATUS_SUCCESS) goto Fail;
 
@@ -531,6 +543,10 @@ static VOID NTAPI Unload(PDRIVER_OBJECT DriverObject)
 {
     UNREFERENCED_PARAMETER(DriverObject);
     kpi_exit();
+#ifdef GRAFT_KERNEL
+    host_threads_wait();
+    host_log_close();
+#endif
 }
 
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -541,6 +557,13 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING Registry
     NdisMInitializeWrapper(&WrapperHandle, DriverObject, RegistryPath, NULL);
     if (!WrapperHandle) return STATUS_UNSUCCESSFUL;
 
+#ifdef GRAFT_KERNEL
+    {
+        char options[256];
+        host_log_open(RegistryPath);
+        if (host_registry_text(RegistryPath, L"Options", options, sizeof(options))) kpi_options(options);
+    }
+#endif
     if (kpi_init())
     {
         NdisTerminateWrapper(WrapperHandle, NULL);

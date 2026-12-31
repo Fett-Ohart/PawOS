@@ -249,6 +249,10 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no real NVIDIA card. Deta
 - Found that way, in parts every driver shares: a card's 64-bit windows weren't marked as such, text options (`param_ops_string`) did nothing, `usleep_range` of a few
   microseconds lasted a whole tick, and an option can now name its module (`nouveau.debug`). Afterwards, one and four processors: `lxamdgpu` 3 of 3, `lxedu` 46 right and the same 1 wrong,
   door test on `lxvgem` 11,000 right on one, 6,958 right and the same 1 wrong on four.
+- After joining with the exact timers, the sharing between programs, the network family and the Intel thread's fix that lets every driver say goodbye (`module_exit`), one and four processors:
+  Nouveau on the pretend card 3 of 3 each, `nvidia` 108 of 108 twice on each, card gone 2 of 2, `lxamdgpu` 3 of 3, `lxedu` 50 right and the same 1 wrong, `share` on `lxvgem` 82 right.
+  `door` on `lxvgem`: all right on one processor; on four, 3 wrong, all because **NT had no whole 2 MB block left** (1.5 GB machine). That is a real limit: `kernel/mm.c` needs a way to live
+  with smaller blocks. The network drivers were built, not run.
 - Trap: Nouveau's settings switch on `IOMMU_API`, and then AMD's driver wants an IOMMU. `settings.txt` switches it off again.
 
 ## Open questions
