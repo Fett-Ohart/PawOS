@@ -1228,6 +1228,12 @@ ShutdownDialogProc(
             return TRUE;
         }
 
+        case WM_CTLCOLORBTN:
+            /* Leaves the picture from WM_ERASEBKGND alone */
+            if (pContext && pContext->bFriendlyUI)
+                return (INT_PTR)GetStockObject(HOLLOW_BRUSH);
+            return FALSE;
+
         case WM_CTLCOLORSTATIC:
         {
             /* Either make background transparent or fill it with color for required static controls */

@@ -470,7 +470,7 @@ def packs(look, dest):
             glass_look.F = f
             glass_look.paint(look, plain, lambda p, im: drawn.__setitem__(p.name, im), load)
             glass_look.F = 1
-        table, data, at = b'', b'', 8 + 72 * len(names)
+        table, data, at = b'', b'', 8 + struct.calcsize('<52sHHIII') * len(names)
         for name, file in names:
             im = drawn.get(file)
             if im is None:
@@ -482,6 +482,7 @@ def packs(look, dest):
             z = zlib.compress(d.tobytes(), 9)
             table += struct.pack('<52sHHIII', name.encode(), im.width, im.height, a.shape[-1], at + len(data), len(z))
             data += z
+        assert len(table) + 8 == at, 'the places in the table are wrong'
         (dest / 'art' / f'{dpi}.bin').write_bytes(struct.pack('<4sHH', b'PART', dpi, len(names)) + table + data)
 
 
