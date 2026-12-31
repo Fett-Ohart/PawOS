@@ -1948,6 +1948,30 @@ done:
 }
 
 
+/* Setup was interrupted before: is the file it left there a whole hive, or was that cut off too? */
+static
+BOOL
+IsWholeHive(
+    _In_ PCWSTR FileName)
+{
+    HANDLE hFile;
+    DWORD Header[11], dwRead = 0, dwSize;
+
+    hFile = CreateFileW(FileName, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    dwSize = GetFileSize(hFile, NULL);
+    if (!ReadFile(hFile, Header, sizeof(Header), &dwRead, NULL))
+        dwRead = 0;
+    CloseHandle(hFile);
+
+    /* "regf", both counters the same, and all of its data there */
+    return (dwRead == sizeof(Header) && dwSize != INVALID_FILE_SIZE && dwSize > 4096 &&
+            Header[0] == 0x66676572 && Header[1] == Header[2] &&
+            Header[10] != 0 && Header[10] <= dwSize - 4096);
+}
+
 static
 DWORD
 SaveDefaultUserHive(VOID)
@@ -1991,6 +2015,9 @@ SaveDefaultUserHive(VOID)
         wcscpy(szBackupHive, szDefaultUserHive);
         wcscpy(&szBackupHive[wcslen(szBackupHive) - 4], L".bak");
 
+        /* With only the backup privilege on, opening the file to rename it is refused */
+        pSetupEnablePrivilege(SE_BACKUP_NAME, FALSE);
+
         /* Back up the existing default user hive by renaming it, replacing any possible existing old backup */
         if (!MoveFileExW(szDefaultUserHive,
                          szBackupHive,
@@ -1999,9 +2026,16 @@ SaveDefaultUserHive(VOID)
             dwError = GetLastError();
             DPRINT1("Failed to create a default-user hive backup '%S', MoveFileExW failed (Error %lu)\n",
                     szBackupHive, dwError);
+            LogItem(NULL, L"SaveDefaultUserHive: MoveFileExW failed (Error %lu)", dwError);
+
+            /* Without this Setup would stop here at every start from now on */
+            if (IsWholeHive(szDefaultUserHive))
+                dwError = ERROR_SUCCESS;
         }
         else
         {
+            pSetupEnablePrivilege(SE_BACKUP_NAME, TRUE);
+
             /* The backup has been done, retry saving the Default hive */
             dwError = RegSaveKeyExW(hUserKey,
                                     szDefaultUserHive,
