@@ -380,8 +380,8 @@ KdbSymInit(
 
         /* Check the command line for LOADSYMBOLS, NOLOADSYMBOLS,
          * LOADSYMBOLS={YES|NO}, NOLOADSYMBOLS={YES|NO} */
-        ASSERT(KeLoaderBlock);
-        CommandLine = KeLoaderBlock->LoadOptions;
+        /* It's long gone when a blue screen turns the debugger on */
+        CommandLine = KeLoaderBlock ? KeLoaderBlock->LoadOptions : "";
         while (*CommandLine)
         {
             /* Skip any whitespace */
