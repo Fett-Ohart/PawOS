@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS Kernel Security Support Provider Interface Driver
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
- * PURPOSE:     Random number generation and entropy gathering
+ * PURPOSE:     Entropy gathering (the generator itself is in rng.c)
  * COPYRIGHT:   Copyright 2014-2017 Timo Kreuzer <timo.kreuzer@reactos.org>
  */
 
@@ -13,42 +13,7 @@
 #include <debug.h>
 
 
-/* GLOBALS ********************************************************************/
-
-static ULONG KsecRandomSeed = 0x62b409a1;
-
-
 /* FUNCTIONS ******************************************************************/
-
-NTSTATUS
-NTAPI
-KsecGenRandom(
-    PVOID Buffer,
-    SIZE_T Length)
-{
-    LARGE_INTEGER TickCount;
-    ULONG i, RandomValue;
-    PULONG P;
-
-    /* Try to generate a more random seed */
-    KeQueryTickCount(&TickCount);
-    KsecRandomSeed ^= _rotl(TickCount.LowPart, (KsecRandomSeed % 23));
-
-    P = Buffer;
-    for (i = 0; i < Length / sizeof(ULONG); i++)
-    {
-        P[i] = RtlRandomEx(&KsecRandomSeed);
-    }
-
-    Length &= (sizeof(ULONG) - 1);
-    if (Length > 0)
-    {
-        RandomValue = RtlRandomEx(&KsecRandomSeed);
-        RtlCopyMemory(&P[i], &RandomValue, Length);
-    }
-
-    return STATUS_SUCCESS;
-}
 
 VOID
 NTAPI
@@ -105,6 +70,9 @@ KsecGatherEntropyData(
     ULONG ReturnLength;
     NTSTATUS Status;
 
+    /* Sources that fail must not leave old stack or pool contents behind */
+    RtlZeroMemory(EntropyData, sizeof(*EntropyData));
+
     /* Query some generic values */
     EntropyData->CurrentProcessId = PsGetCurrentProcessId();
     EntropyData->CurrentThreadId = PsGetCurrentThreadId();
@@ -156,7 +124,8 @@ KsecGatherEntropyData(
                                       &ReturnLength);
     if (!NT_SUCCESS(Status))
     {
-        return Status;
+        /* One source less, but the others still count */
+        DPRINT("Entropy source not available: 0x%lx\n", Status);
     }
 
     /* Query system performance information */
@@ -166,7 +135,8 @@ KsecGatherEntropyData(
                                       &ReturnLength);
     if (!NT_SUCCESS(Status))
     {
-        return Status;
+        /* One source less, but the others still count */
+        DPRINT("Entropy source not available: 0x%lx\n", Status);
     }
 
     /* Query exception information */
@@ -176,7 +146,8 @@ KsecGatherEntropyData(
                                       &ReturnLength);
     if (!NT_SUCCESS(Status))
     {
-        return Status;
+        /* One source less, but the others still count */
+        DPRINT("Entropy source not available: 0x%lx\n", Status);
     }
 
     /* Query lookaside information */
@@ -186,7 +157,8 @@ KsecGatherEntropyData(
                                       &ReturnLength);
     if (!NT_SUCCESS(Status))
     {
-        return Status;
+        /* One source less, but the others still count */
+        DPRINT("Entropy source not available: 0x%lx\n", Status);
     }
 
     /* Query interrupt information */
@@ -196,7 +168,8 @@ KsecGatherEntropyData(
                                       &ReturnLength);
     if (!NT_SUCCESS(Status))
     {
-        return Status;
+        /* One source less, but the others still count */
+        DPRINT("Entropy source not available: 0x%lx\n", Status);
     }
 
     /* Query process information */
@@ -206,7 +179,8 @@ KsecGatherEntropyData(
                                       &ReturnLength);
     if (!NT_SUCCESS(Status))
     {
-        return Status;
+        /* One source less, but the others still count */
+        DPRINT("Entropy source not available: 0x%lx\n", Status);
     }
 
     return STATUS_SUCCESS;
