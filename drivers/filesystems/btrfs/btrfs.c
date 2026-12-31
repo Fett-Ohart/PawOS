@@ -3877,6 +3877,9 @@ static NTSTATUS load_chunk_root(_In_ _Requires_lock_held_(_Curr_->tree_lock) dev
                 c->used = c->oldused = 0;
                 c->cache = c->old_cache = NULL;
                 c->created = false;
+#ifdef __REACTOS__
+                c->trimmed = false;
+#endif
                 c->readonly = false;
                 c->reloc = false;
                 c->cache_loaded = false;

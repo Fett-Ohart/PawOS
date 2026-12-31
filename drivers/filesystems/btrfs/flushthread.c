@@ -171,7 +171,11 @@ static void add_trim_entry(device* dev, uint64_t address, uint64_t size) {
     InsertTailList(&dev->trim_list, &s->list_entry);
 }
 
+#ifdef __REACTOS__
+void add_trim_entries_chunk(device_extension* Vcb, chunk* c, LIST_ENTRY* list) {
+#else
 static void clean_space_cache_chunk(device_extension* Vcb, chunk* c) {
+#endif
     LIST_ENTRY* le;
     ULONG type;
 
@@ -194,8 +198,12 @@ static void clean_space_cache_chunk(device_extension* Vcb, chunk* c) {
     else // SINGLE
         type = BTRFS_BLOCK_GROUP_DUP;
 
-    le = c->deleting.Flink;
-    while (le != &c->deleting) {
+#ifndef __REACTOS__
+    LIST_ENTRY* list = &c->deleting;
+#endif
+
+    le = list->Flink;
+    while (le != list) {
         space* s = CONTAINING_RECORD(le, space, list_entry);
 
         if (!Vcb->options.no_barrier || !(c->chunk_item->type & BTRFS_BLOCK_GROUP_METADATA)) {
@@ -447,7 +455,11 @@ static NTSTATUS clean_space_cache(device_extension* Vcb) {
 
             if (c->space_changed) {
                 if (Vcb->trim && !Vcb->options.no_trim)
+#ifdef __REACTOS__
+                    add_trim_entries_chunk(Vcb, c, &c->deleting);
+#else
                     clean_space_cache_chunk(Vcb, c);
+#endif
 
                 Status = space_list_merge(&c->space, &c->space_size,
                                           &c->deleting);
@@ -4992,7 +5004,13 @@ cont:
             extent_range* er2 = CONTAINING_RECORD(le->Flink, extent_range, list_entry);
 
             if (er->chunk == er2->chunk) {
+#ifdef __REACTOS__
+                // Not across a hole: each side would point to the extent in its own way, and then it doesn't
+                // count as belonging to this file alone any more
+                if (er2->address == er->address + er->length && er2->offset == er->offset + er->length) {
+#else
                 if (er2->address == er->address + er->length && er2->offset >= er->offset + er->length) {
+#endif
                     if (er->length + er2->length <= MAX_EXTENT_SIZE) {
                         er->length += er2->length;
                         er->changed = true;

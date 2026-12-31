@@ -39,11 +39,85 @@
 #define IOCTL_BTRFS_UNLOAD CTL_CODE(FILE_DEVICE_UNKNOWN, 0x849, METHOD_NEITHER, FILE_ANY_ACCESS)
 #define FSCTL_BTRFS_GET_CSUM_INFO CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84a, METHOD_BUFFERED, FILE_READ_ACCESS)
 
+// PawOS: for the Disk Defragmenter, see defrag.c
+#define FSCTL_BTRFS_GET_SPACE_MAP CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8a0, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define FSCTL_BTRFS_GET_LAYOUT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8a1, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define FSCTL_BTRFS_MOVE_EXTENTS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8a2, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define FSCTL_BTRFS_COMMIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8a3, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define FSCTL_BTRFS_TRIM CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8a4, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 typedef struct {
     uint64_t subvol;
     uint64_t inode;
     BOOL top;
 } btrfs_get_file_ids;
+
+typedef struct {
+    uint64_t address;
+    uint64_t length;
+} btrfs_space_range;
+
+typedef struct {
+    uint64_t address;       // the first chunk at or after this one
+    uint32_t skip;          // free ranges that the caller already has
+    uint32_t reserved;
+} btrfs_space_map_in;
+
+typedef struct {
+    uint64_t dev_id;
+    uint64_t offset;        // on the device
+} btrfs_space_map_stripe;
+
+#define BTRFS_SPACE_MAP_STRIPES 8
+
+typedef struct {
+    uint64_t address;       // logical, like the addresses of files
+    uint64_t length;
+    uint64_t type;
+    uint32_t num_stripes;   // may be more than there are in the array
+    uint32_t data_stripes;  // how many different parts the content is spread over
+    uint32_t can_move_here;
+    uint32_t total_free;
+    uint32_t num_free;      // in this answer
+    uint32_t reserved;
+    btrfs_space_map_stripe stripes[BTRFS_SPACE_MAP_STRIPES];
+    btrfs_space_range free[1];
+} btrfs_space_map;
+
+#define BTRFS_LAYOUT_COMPRESSED 1
+#define BTRFS_LAYOUT_SHARED     2   // also belongs to a snapshot or another file
+#define BTRFS_LAYOUT_PREALLOC   4
+
+typedef struct {
+    uint64_t file_offset;
+    uint64_t num_bytes;     // in the file
+    uint64_t address;       // logical
+    uint64_t disk_bytes;    // on the disk
+    uint32_t flags;
+    uint32_t reserved;
+} btrfs_layout_extent;
+
+typedef struct {
+    uint32_t num_extents;
+    uint32_t more;          // ask again, starting after the last one
+    uint32_t can_move;
+    uint32_t reserved;
+    btrfs_layout_extent extents[1];
+} btrfs_layout;
+
+typedef struct {
+    uint64_t file_offset;
+    uint64_t length;
+    uint64_t target;        // logical, has to be free
+} btrfs_move_extents;
+
+#define BTRFS_TRIM_UNALLOCATED 0xffffffffffffffff
+
+typedef struct {
+    uint64_t bytes;
+    uint32_t was_clean;     // nothing to do, and nothing was sent to the drive
+    uint32_t reserved;
+} btrfs_trim_out;
 
 typedef struct {
     HANDLE subvol;
