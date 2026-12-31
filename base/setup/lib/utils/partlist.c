@@ -347,9 +347,36 @@ AssignDriveLetters(
     PPARTENTRY PartEntry;
     PLIST_ENTRY Entry1;
     PLIST_ENTRY Entry2;
+    PPARTENTRY NewPartition;
     WCHAR Letter;
 
     Letter = L'C';
+
+    /* PawOS goes to a new partition, if there is one. Beside another system,
+     * programs still expect it to be drive C: */
+    NewPartition = NULL;
+    for (Entry1 = List->DiskListHead.Flink;
+         Entry1 != &List->DiskListHead && !NewPartition;
+         Entry1 = Entry1->Flink)
+    {
+        DiskEntry = CONTAINING_RECORD(Entry1, DISKENTRY, ListEntry);
+
+        for (Entry2 = DiskEntry->PrimaryPartListHead.Flink;
+             Entry2 != &DiskEntry->PrimaryPartListHead;
+             Entry2 = Entry2->Flink)
+        {
+            PartEntry = CONTAINING_RECORD(Entry2, PARTENTRY, ListEntry);
+            if (PartEntry->New && PartEntry->Volume && PartEntry->IsPartitioned &&
+                !IsEfiSystemPartition(PartEntry) && !IsTeamBootPartition(PartEntry) &&
+                !IsLaterTeamPartition(List, PartEntry) &&
+                !IsContainerPartition(PartEntry->PartitionType))
+            {
+                NewPartition = PartEntry;
+                ++Letter;
+                break;
+            }
+        }
+    }
 
     /* Assign drive letters to primary partitions */
     for (Entry1 = List->DiskListHead.Flink;
@@ -385,7 +412,9 @@ AssignDriveLetters(
                 (IsRecognizedPartition(PartEntry->PartitionType) ||
                  PartEntry->SectorCount.QuadPart != 0LL))
             {
-                if (Letter <= L'Z')
+                if (PartEntry == NewPartition)
+                    PartEntry->Volume->Info.DriveLetter = L'C';
+                else if (Letter <= L'Z')
                     PartEntry->Volume->Info.DriveLetter = Letter++;
             }
         }
@@ -3865,6 +3894,112 @@ IsSupportedActivePartition(
     return TRUE;
 }
 
+/**
+ * @brief
+ * Whether a directory of a volume holds anything besides the names in Known.
+ * If it cannot be looked at, assume that it does.
+ **/
+static
+BOOLEAN
+HoldsOtherFiles(
+    _In_ PCWSTR VolumeName,
+    _In_ PCWSTR Directory,
+    _In_ const PCWSTR* Known,
+    _In_ ULONG KnownCount)
+{
+    NTSTATUS Status;
+    HANDLE DirHandle;
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK Iosb;
+    WCHAR Path[MAX_PATH];
+    ULONG_PTR Buffer[(sizeof(FILE_DIRECTORY_INFORMATION) + MAX_PATH * sizeof(WCHAR)) / sizeof(ULONG_PTR) + 1];
+    PFILE_DIRECTORY_INFORMATION Info = (PVOID)Buffer;
+    BOOLEAN Restart = TRUE, Others = FALSE;
+    ULONG i;
+
+    RtlStringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\%s", VolumeName, Directory);
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&DirHandle,
+                        FILE_LIST_DIRECTORY | SYNCHRONIZE,
+                        &ObjectAttributes,
+                        &Iosb,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_SYNCHRONOUS_IO_NONALERT | FILE_DIRECTORY_FILE);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND)
+        return FALSE;
+    if (!NT_SUCCESS(Status))
+        return TRUE;
+
+    while (!Others)
+    {
+        Status = NtQueryDirectoryFile(DirHandle, NULL, NULL, NULL, &Iosb,
+                                      Buffer, sizeof(Buffer),
+                                      FileDirectoryInformation,
+                                      TRUE, NULL, Restart);
+        if (Status == STATUS_NO_MORE_FILES || Status == STATUS_NO_SUCH_FILE)
+            break;
+        if (!NT_SUCCESS(Status))
+        {
+            Others = TRUE;
+            break;
+        }
+        Restart = FALSE;
+
+        Name.Buffer = Info->FileName;
+        Name.Length = Name.MaximumLength = (USHORT)Info->FileNameLength;
+        Others = TRUE;
+        for (i = 0; i < KnownCount && Others; ++i)
+        {
+            UNICODE_STRING KnownName;
+            RtlInitUnicodeString(&KnownName, Known[i]);
+            Others = !RtlEqualUnicodeString(&Name, &KnownName, TRUE);
+        }
+    }
+
+    NtClose(DirHandle);
+    return Others;
+}
+
+/**
+ * @brief
+ * Whether we may put our boot loader on an EFI system partition.
+ *
+ * We may if it is new, empty, or was made by us before. The one of another
+ * system is left alone, so that the other system starts as it always did:
+ * then we make one of our own, see CreateEfiSystemPartition().
+ **/
+static
+BOOLEAN
+IsEfiSystemPartitionForUs(
+    _In_ PPARTENTRY PartEntry)
+{
+    static const PCWSTR OurRoot[] = { L".", L"..", L"EFI", L"freeldr.ini", L"PawOS.txt" };
+    static const PCWSTR OurEfi[] = { L".", L"..", L"BOOT" };
+    static const PCWSTR OurBoot[] = { L".", L"..", L"bootx64.efi", L"bootia32.efi", L"bootaa64.efi", L"bootarm.efi" };
+    PCWSTR VolumeName;
+
+    if (!PartEntry->Volume)
+        return FALSE;
+    if (PartEntry->New)
+        return TRUE;
+    if (_wcsnicmp(PartEntry->Volume->Info.FileSystem, L"FAT", 3) != 0)
+        return FALSE;
+
+    VolumeName = PartEntry->Volume->Info.DeviceName;
+    if (HoldsOtherFiles(VolumeName, L"", OurRoot, ARRAYSIZE(OurRoot)) ||
+        HoldsOtherFiles(VolumeName, L"EFI", OurEfi, ARRAYSIZE(OurEfi)) ||
+        HoldsOtherFiles(VolumeName, L"EFI\\BOOT", OurBoot, ARRAYSIZE(OurBoot)))
+    {
+        return FALSE;
+    }
+
+    /* A boot loader without our settings belongs to somebody else */
+    return (DoesFileExist_2(VolumeName, L"freeldr.ini") ||
+            !HoldsOtherFiles(VolumeName, L"EFI\\BOOT", OurBoot, 2));
+}
+
 PPARTENTRY
 FindSupportedSystemPartition(
     IN PPARTLIST List,
@@ -3881,6 +4016,7 @@ FindSupportedSystemPartition(
     /*
      * EFI firmware starts from an EFI system partition. We always want it on
      * the disk we install on: then the disk works on its own, in any computer.
+     * The one of another system on that disk is not for us.
      * If there is none yet, see CreateEfiSystemPartition().
      */
     if (IsEfiFirmware())
@@ -3889,13 +4025,17 @@ FindSupportedSystemPartition(
         if (!DiskEntry || DiskEntry->DiskStyle != PARTITION_STYLE_GPT)
             return NULL;
 
-        ActivePartition = GetActiveDiskPartition(DiskEntry);
-        if (ActivePartition && ActivePartition != AlternativePart &&
-            ActivePartition->Volume &&
-            (ActivePartition->Volume->FormatState == Unformatted ||
-             _wcsnicmp(ActivePartition->Volume->Info.FileSystem, L"FAT", 3) == 0))
+        for (ListEntry = DiskEntry->PrimaryPartListHead.Flink;
+             ListEntry != &DiskEntry->PrimaryPartListHead;
+             ListEntry = ListEntry->Flink)
         {
-            return ActivePartition;
+            PartEntry = CONTAINING_RECORD(ListEntry, PARTENTRY, ListEntry);
+            if (PartEntry == AlternativePart || !IsEfiSystemPartition(PartEntry))
+                continue;
+            if (IsEfiSystemPartitionForUs(PartEntry))
+                return PartEntry;
+            DPRINT1("Leave the EFI system partition %lu alone, it belongs to another system\n",
+                    PartEntry->PartitionNumber);
         }
         return NULL;
     }
@@ -4208,8 +4348,8 @@ UseAlternativePartition:
  * @brief
  * Make an EFI system partition on the disk where we install.
  *
- * It goes into free space if there is some. Otherwise it takes a piece off the
- * start of the installation partition, if that one doesn't exist yet either.
+ * It takes a piece off the start of the installation partition, if that one
+ * doesn't exist yet either. Otherwise it goes into free space if there is some.
  * A partition that exists is never made smaller.
  **/
 PPARTENTRY
@@ -4231,27 +4371,8 @@ CreateEfiSystemPartition(
 
     SectorCount = AlignUp(EFI_SYSTEM_PARTITION_SIZE / DiskEntry->BytesPerSector, DiskEntry->SectorAlignment);
 
-    for (ListEntry = DiskEntry->PrimaryPartListHead.Flink;
-         ListEntry != &DiskEntry->PrimaryPartListHead;
-         ListEntry = ListEntry->Flink)
+    if (InstallPartition->New && InstallPartition->SectorCount.QuadPart >= 2 * SectorCount)
     {
-        PartEntry = CONTAINING_RECORD(ListEntry, PARTENTRY, ListEntry);
-        if (!PartEntry->IsPartitioned && PartEntry->SectorCount.QuadPart >= SectorCount)
-        {
-            Region = PartEntry;
-            break;
-        }
-    }
-
-    if (!Region)
-    {
-        /* Need at least as much for ourselves */
-        if (!InstallPartition->New || InstallPartition->SectorCount.QuadPart < 2 * SectorCount)
-        {
-            DPRINT1("No room for an EFI system partition on disk %lu\n", DiskEntry->DiskNumber);
-            return NULL;
-        }
-
         /* Insert before the installation partition */
         Region = CreateInsertBlankRegion(DiskEntry,
                                          &InstallPartition->ListEntry,
@@ -4262,6 +4383,26 @@ CreateEfiSystemPartition(
             return NULL;
         InstallPartition->StartSector.QuadPart += SectorCount;
         InstallPartition->SectorCount.QuadPart -= SectorCount;
+    }
+    else
+    {
+        for (ListEntry = DiskEntry->PrimaryPartListHead.Flink;
+             ListEntry != &DiskEntry->PrimaryPartListHead;
+             ListEntry = ListEntry->Flink)
+        {
+            PartEntry = CONTAINING_RECORD(ListEntry, PARTENTRY, ListEntry);
+            if (!PartEntry->IsPartitioned && PartEntry->SectorCount.QuadPart >= SectorCount)
+            {
+                Region = PartEntry;
+                break;
+            }
+        }
+    }
+
+    if (!Region)
+    {
+        DPRINT1("No room for an EFI system partition on disk %lu\n", DiskEntry->DiskNumber);
+        return NULL;
     }
 
     if (!CreatePartition(List, Region, SectorCount * DiskEntry->BytesPerSector, PARTITION_EFI_SYSTEM))

@@ -2023,7 +2023,9 @@ InquiryCompletion (
                                          Srb->Lun,
                                          AHCI_Global_Port_CAP_NCS(AdapterExtension->CAP));
 
-    NT_ASSERT(status == TRUE);
+    // The port driver doesn't know the unit yet while it still looks for units
+    if (!status)
+        AhciDebugPrint("\tQueue depth not set\n");
     return;
 }// -- InquiryCompletion();
 
