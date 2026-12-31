@@ -918,7 +918,7 @@ IntDefWindowProc(
                    if (topWnd->style & WS_MAXIMIZE)
                        co_IntSendMessage(hwndTop, WM_SYSCOMMAND, SC_RESTORE, MAKELONG(0, 1));
                    else if (snapped)
-                       co_IntUnsnapWindow(topWnd);
+                       co_IntSnapWindow(topWnd, IntGetNextSnapEdge(snapped, VK_DOWN));
                    else
                        co_IntSendMessage(hwndTop, WM_SYSCOMMAND, SC_MINIMIZE, MAKELONG(0, 1));
                }
@@ -926,13 +926,14 @@ IntDefWindowProc(
                {
                    if (topWnd->style & WS_MINIMIZE)
                        co_IntSendMessage(hwndTop, WM_SYSCOMMAND, SC_RESTORE, MAKELONG(0, 1));
+                   else if (snapped && !(topWnd->style & WS_MAXIMIZE))
+                       co_IntSnapWindow(topWnd, IntGetNextSnapEdge(snapped, VK_UP));
                    else
                        co_IntSendMessage(hwndTop, WM_SYSCOMMAND, SC_MAXIMIZE, MAKELONG(0, 1));
                }
                else if (wParam == VK_LEFT || wParam == VK_RIGHT)
                {
                   UINT edge = wParam == VK_LEFT ? HTLEFT : HTRIGHT;
-                  UINT otherEdge = edge == HTLEFT ? HTRIGHT : HTLEFT;
 
                   if (topWnd->style & WS_MAXIMIZE)
                   {
@@ -944,16 +945,9 @@ IntDefWindowProc(
                      IntSetSnapInfo(topWnd, edge, &normalRect); /* Reset the real place to unsnap to */
                      snapped = HTNOWHERE; /* Force snap */
                   }
-#if 0 /* Windows 8 does this but is it a good feature? */
-                  else if (snapped == edge)
-                  {
-                     /* Already snapped to this edge, snap to the opposite side */
-                     edge = otherEdge;
-                  }
-#endif
 
-                  if (snapped == otherEdge)
-                     co_IntUnsnapWindow(topWnd);
+                  if (snapped)
+                     co_IntSnapWindow(topWnd, IntGetNextSnapEdge(snapped, wParam));
                   else
                      co_IntSnapWindow(topWnd, edge);
                }

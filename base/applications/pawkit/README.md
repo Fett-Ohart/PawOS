@@ -8,6 +8,10 @@ Small comforts, in two programs. All of it is our own code, and nothing here goe
 | Space in a folder or on the desktop | Peek: photos, text, folders, facts about anything else. Arrows go to the next file, Space or Esc closes. |
 | Win+V | Clipboard history. Off until the user turns it on. |
 | Win+Shift+S | Screenshot: drag a box, click a window, or Enter for everything. Copies it and saves a PNG in My Pictures\Screenshots. |
+| Win+Z | Window layouts: pick a place for the window you are using, or save how the windows lie now as a layout of your own (up to four). |
+| Shift while dragging a window | Drops it into the layout used last. |
+
+Dragging a window to an edge or corner, and Win+arrows, work without the kit: that part is in win32k (`IntGetNextSnapEdge`, `GetSnapActivationPoint`). The kit only draws the pink outline that shows where the window will land, so `EdgePlace` in `zones.cpp` has to know the same places.
 
 - `pawkit.exe` starts with the user's session (Run key in `boot/bootdata/hivedef.inf`) and owns the keys.
 - `pawpeek.exe` shows the peek window. It is a program of its own, so a broken file can't take the desktop down. The Space key itself is in `dll/win32/shell32/PawPeek.cpp`; the switch is in Folder Options, View.

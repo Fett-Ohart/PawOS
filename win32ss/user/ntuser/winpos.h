@@ -73,6 +73,7 @@ BOOL UserHasWindowEdge(DWORD,DWORD);
 VOID UserGetWindowBorders(DWORD,DWORD,SIZE*,BOOL);
 
 UINT FASTCALL IntGetWindowSnapEdge(PWND Wnd);
+UINT FASTCALL IntGetNextSnapEdge(UINT Edge, UINT Key);
 VOID FASTCALL co_IntCalculateSnapPosition(PWND Wnd, UINT Edge, OUT RECT *Pos);
 VOID FASTCALL co_IntSnapWindow(PWND Wnd, UINT Edge);
 VOID FASTCALL IntSetSnapEdge(PWND Wnd, UINT Edge);

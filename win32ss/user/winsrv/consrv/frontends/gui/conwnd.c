@@ -2379,6 +2379,12 @@ ConWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 
                 break;
             }
+            /* Win+arrow snaps the window, which DefWindowProc does */
+            if (msg == WM_KEYDOWN && wParam >= VK_LEFT && wParam <= VK_DOWN &&
+                (GetAsyncKeyState(VK_LWIN) < 0 || GetAsyncKeyState(VK_RWIN) < 0))
+            {
+                return DefWindowProcW(hWnd, msg, wParam, lParam);
+            }
             /* Detect Alt-Esc/Space/Tab presses defer to DefWindowProc */
             if ( (HIWORD(lParam) & KF_ALTDOWN) && (wParam == VK_ESCAPE || wParam == VK_SPACE || wParam == VK_TAB))
             {
