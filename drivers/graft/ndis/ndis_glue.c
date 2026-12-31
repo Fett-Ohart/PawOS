@@ -58,7 +58,7 @@ typedef struct _SEND_NOTE
 } SEND_NOTE;
 #define NOTE(Packet) ((SEND_NOTE *)(Packet)->MiniportReservedEx)
 
-static NDIS_HANDLE WrapperHandle;
+NDIS_HANDLE WrapperHandle; /* wifi_door.c needs it too */
 
 /* ---- What the Linux side asks for ---- */
 
@@ -595,18 +595,23 @@ static VOID NTAPI Unload(PDRIVER_OBJECT DriverObject)
 
 #ifdef GRAFT_KERNEL
 /* A driver that has never met this card must not freeze the PC again at every start. With the registry value Careful
- * it starts once: 1 = go, then it's 2 = not again until somebody asks (tests/start-wifi.c), 0 or none = always. */
+ * it starts once: 1 = go, then it's 2 = not again until somebody asks (tests/start-wifi.c), 0 = always. Without the
+ * value a driver built with GRAFT_CAREFUL stays off: NT may put a driver in again from its .inf at any start. */
 static BOOLEAN MayStart(PUNICODE_STRING RegistryPath)
 {
     UNICODE_STRING Name = RTL_CONSTANT_STRING(L"Careful");
     OBJECT_ATTRIBUTES oa;
     ULONG_PTR Room[8];
     PKEY_VALUE_PARTIAL_INFORMATION v = (PVOID)Room;
+#ifdef GRAFT_CAREFUL
+    ULONG n, State = 2;
+#else
     ULONG n, State = 0;
+#endif
     HANDLE Key;
 
     InitializeObjectAttributes(&oa, RegistryPath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_READ | KEY_WRITE, &oa))) return TRUE;
+    if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_READ | KEY_WRITE, &oa))) return State != 2;
     if (NT_SUCCESS(ZwQueryValueKey(Key, &Name, KeyValuePartialInformation, v, sizeof(Room), &n)) && v->Type == REG_DWORD)
         State = *(PULONG)v->Data;
     if (State == 1)
