@@ -197,7 +197,8 @@ KeContextToTrapFrame(IN PCONTEXT Context,
         TrapFrame->Dr1 = Context->Dr1;
         TrapFrame->Dr2 = Context->Dr2;
         TrapFrame->Dr3 = Context->Dr3;
-        TrapFrame->Dr6 = Context->Dr6;
+        /* DR6 bits 63:32 must be zero, loading anything else faults */
+        TrapFrame->Dr6 = Context->Dr6 & 0xE00F;
         TrapFrame->Dr7 = Context->Dr7 & DR7_LEGAL;
 
         if (PreviousMode != KernelMode)
@@ -342,13 +343,28 @@ KeTrapFrameToContext(IN PKTRAP_FRAME TrapFrame,
     /* Handle debug registers */
     if (ContextFlags & CONTEXT_DEBUG_REGISTERS)
     {
-        /* Copy the debug registers */
-        Context->Dr0 = TrapFrame->Dr0;
-        Context->Dr1 = TrapFrame->Dr1;
-        Context->Dr2 = TrapFrame->Dr2;
-        Context->Dr3 = TrapFrame->Dr3;
-        Context->Dr6 = TrapFrame->Dr6;
-        Context->Dr7 = TrapFrame->Dr7;
+        /* Entries from user mode save the debug registers only while the thread
+           has them active, otherwise the trap frame fields hold stack garbage */
+        if ((TrapFrame->SegCs & MODE_MASK) &&
+            !(KeGetCurrentThread()->Header.DebugActive & 0xFF))
+        {
+            Context->Dr0 = 0;
+            Context->Dr1 = 0;
+            Context->Dr2 = 0;
+            Context->Dr3 = 0;
+            Context->Dr6 = 0;
+            Context->Dr7 = 0;
+        }
+        else
+        {
+            /* Copy the debug registers */
+            Context->Dr0 = TrapFrame->Dr0;
+            Context->Dr1 = TrapFrame->Dr1;
+            Context->Dr2 = TrapFrame->Dr2;
+            Context->Dr3 = TrapFrame->Dr3;
+            Context->Dr6 = TrapFrame->Dr6;
+            Context->Dr7 = TrapFrame->Dr7;
+        }
     }
 
     /* Restore IRQL */
