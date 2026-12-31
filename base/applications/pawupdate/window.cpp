@@ -405,7 +405,8 @@ static void Draw()
             StringCchCopyW(sub, _countof(sub), CStr(IDS_NOSERVICE));
         else if (s_Now.Error)
             StringCchCopyW(sub, _countof(sub), CStr(IDS_ERROR + s_Now.Error));
-        else if (s_Failed[0])
+        /* Somebody who is being offered a newer one has no use for old news */
+        else if (s_Failed[0] && ((s_View != VIEW_FOUND && s_View != VIEW_READY) || !lstrcmpW(s_Failed, next.Text)))
             StringCchCopyW(sub, _countof(sub), CStr(IDS_FAILED, s_Failed));
         else
             color = s_Ui.Dim;
