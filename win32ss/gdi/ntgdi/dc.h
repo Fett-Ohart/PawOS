@@ -249,6 +249,18 @@ DC_UnlockDc(PDC pdc)
     GDIOBJ_vUnlockObject(&pdc->BaseObject);
 }
 
+/* Page device for printer DCs, see eng/printpdev.c */
+BOOL
+NTAPI
+PRNPDEV_bStartPage(
+    _Inout_ PDC pdc);
+
+BOOL
+NTAPI
+PRNPDEV_bReset(
+    _Inout_ PDC pdc,
+    _In_opt_ PDEVMODEW pdm);
+
 FORCEINLINE
 VOID
 DC_vSelectSurface(PDC pdc, PSURFACE psurfNew)

@@ -126,10 +126,65 @@ NtGdiResetDC(
     _In_opt_ DRIVER_INFO_2W *pDriverInfo2,
     _At_((PUMDHPDEV*)ppUMdhpdev, _Out_) PVOID ppUMdhpdev)
 {
-    /* According to a comment in Windows SDK the size of the buffer for
-       pdm is (pdm->dmSize + pdm->dmDriverExtra) */
-    UNIMPLEMENTED;
-    return FALSE;
+    DEVMODEW * _SEH2_VOLATILE pdmSafe = NULL;
+    PDC pdc;
+    BOOL bResult = FALSE;
+
+    /* The size of the buffer for pdm is (pdm->dmSize + pdm->dmDriverExtra) */
+    _SEH2_TRY
+    {
+        if (pdm)
+        {
+            WORD dmSize, dmDriverExtra;
+
+            ProbeForRead(pdm, sizeof(DEVMODEW), 1);
+            dmSize = pdm->dmSize;
+            dmDriverExtra = pdm->dmDriverExtra;
+            if (dmSize < sizeof(DEVMODEW))
+                ExRaiseStatus(STATUS_INVALID_PARAMETER);
+            ProbeForRead(pdm, dmSize + dmDriverExtra, 1);
+
+            pdmSafe = ExAllocatePoolWithTag(PagedPool | POOL_RAISE_IF_ALLOCATION_FAILURE,
+                                            dmSize + dmDriverExtra,
+                                            TAG_DC);
+            RtlCopyMemory(pdmSafe, pdm, dmSize + dmDriverExtra);
+            pdmSafe->dmSize = dmSize;
+            pdmSafe->dmDriverExtra = dmDriverExtra;
+        }
+
+        if (pbBanding)
+        {
+            ProbeForWrite(pbBanding, sizeof(BOOL), 1);
+            *pbBanding = FALSE;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        if (pdmSafe)
+            ExFreePoolWithTag(pdmSafe, TAG_DC);
+        SetLastNtError(_SEH2_GetExceptionCode());
+        _SEH2_YIELD(return FALSE);
+    }
+    _SEH2_END;
+
+    pdc = DC_LockDc(hdc);
+    if (!pdc)
+    {
+        EngSetLastError(ERROR_INVALID_HANDLE);
+    }
+    else
+    {
+        /* Only the paper of a printer can change this way */
+        if (pdc->dctype != DCTYPE_MEMORY && (pdc->ppdev->flFlags & PDEV_PRINTER))
+            bResult = PRNPDEV_bReset(pdc, pdmSafe);
+
+        DC_UnlockDc(pdc);
+    }
+
+    if (pdmSafe)
+        ExFreePoolWithTag(pdmSafe, TAG_DC);
+
+    return bResult;
 }
 
 

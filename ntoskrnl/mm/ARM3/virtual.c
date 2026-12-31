@@ -83,7 +83,7 @@ MiCalculatePageCommitment(IN ULONG_PTR StartingAddress,
             if (PointerPxe->u.Long == 0)
             {
                 PointerPxe++;
-                PointerPte = MiPxeToPte(PointerPde);
+                PointerPte = MiPxeToPte(PointerPxe);
                 continue;
             }
 
@@ -1145,8 +1145,16 @@ MiDoPoolCopy(IN PEPROCESS SourceProcess,
         // Allocate pool
         //
         PoolAddress = ExAllocatePoolWithTag(NonPagedPool, TotalSize, 'VmRw');
-        if (!PoolAddress) ASSERT(FALSE);
-        HavePoolAddress = TRUE;
+        if (PoolAddress)
+        {
+            HavePoolAddress = TRUE;
+        }
+        else
+        {
+            /* No memory: the stack will do, in smaller pieces */
+            PoolAddress = (PVOID)StackBuffer;
+            CurrentSize = MI_POOL_COPY_BYTES;
+        }
     }
 
     //
@@ -1428,14 +1436,7 @@ MmFlushVirtualMemory(IN PEPROCESS Process,
 {
     PAGED_CODE();
 
-    UNIMPLEMENTED;
-
-    // Report actual state.
-    IoStatusBlock->Status = STATUS_NOT_IMPLEMENTED;
-    IoStatusBlock->Information = 0;
-
-    // Pretend success.
-    return STATUS_SUCCESS; // STATUS_NOT_IMPLEMENTED
+    return MmFlushMappedView(Process, BaseAddress, RegionSize, IoStatusBlock);
 }
 
 ULONG
@@ -3854,8 +3855,7 @@ MiLockVirtualMemory(
             TempStatus = MmAccessFault(TRUE, CurrentVa, KernelMode, (PVOID)(ULONG_PTR)0xBADBADA3BADBADA3ULL);
             if (!NT_SUCCESS(TempStatus))
             {
-                // This should only happen, when remote backing storage is not accessible
-                ASSERT(FALSE);
+                // Remote backing storage is not accessible, or no memory is left
                 Status = TempStatus;
                 goto Cleanup;
             }
@@ -4511,7 +4511,7 @@ NtFlushVirtualMemory(IN HANDLE ProcessHandle,
         // Return data to user
         //
         *BaseAddress = PAGE_ALIGN(CapturedBaseAddress);
-        *NumberOfBytesToFlush = 0;
+        *NumberOfBytesToFlush = CapturedBytesToFlush;
         *IoStatusBlock = LocalStatusBlock;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -5368,7 +5368,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
         if (Vad->u.VadFlags.MemCommit)
         {
             CommitCharge = PRegionSize >> PAGE_SHIFT;
-            if (!MiChargeCommitment(CommitCharge, FALSE))
+            if (!MiChargeCommitment(CommitCharge, MiCommitUser))
             {
                 DPRINT1("Committing %Iu pages would exceed the commit limit "
                         "(%Iu of %Iu charged)\n",
@@ -5395,27 +5395,14 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
                                PRegionSize,
                                HighestAddress,
                                MM_VIRTMEM_GRANULARITY,
-                               AllocationType);
+                               AllocationType,
+                               CommitCharge);
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("Failed to insert the VAD!\n");
             if (CommitCharge) MiReleaseCommitment(CommitCharge);
             ExFreePoolWithTag(Vad, 'SdaV');
             goto FailPathNoLock;
-        }
-
-        //
-        // The commitment is now owned by the process, so account for it there
-        // too. This used to be missed entirely on this path, which left the
-        // matching subtraction in the free path taking the counter negative.
-        //
-        if (CommitCharge)
-        {
-            Process->CommitCharge += CommitCharge;
-            if (Process->CommitCharge > Process->CommitChargePeak)
-            {
-                Process->CommitChargePeak = Process->CommitCharge;
-            }
         }
 
         //
@@ -5600,6 +5587,19 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
         PointerPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(FoundVad, StartingAddress >> PAGE_SHIFT);
         LastPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(FoundVad, EndingAddress >> PAGE_SHIFT);
         QuotaCharge = (ULONG)(LastPte - PointerPte + 1);
+
+        //
+        // Charge the whole range against the commit limit up front, the pages
+        // that turn out to be committed already are given back below
+        //
+        if (!MiChargeCommitment(QuotaCharge, MiCommitUser))
+        {
+            DPRINT1("Committing %lu section pages would exceed the commit limit "
+                    "(%Iu of %Iu charged)\n",
+                    QuotaCharge, MmTotalCommittedPages, MmTotalCommitLimit);
+            Status = STATUS_COMMITMENT_LIMIT;
+            goto FailPath;
+        }
         KeAcquireGuardedMutexUnsafe(&MmSectionCommitMutex);
 
         //
@@ -5629,7 +5629,9 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
         ASSERT(QuotaCharge >= QuotaFree);
         QuotaCharge -= QuotaFree;
         FoundVad->ControlArea->Segment->NumberOfCommittedPages += QuotaCharge;
+        InterlockedExchangeAddSizeT(&MmSharedCommit, QuotaCharge);
         KeReleaseGuardedMutexUnsafe(&MmSectionCommitMutex);
+        if (QuotaFree) MiReleaseCommitment(QuotaFree);
 
         //
         // We are done with committing the section pages
@@ -5674,10 +5676,32 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
 
     //
     // Charge the newly committed pages against the system-wide commit limit
-    // before promising them to the caller.
+    // before promising them to the caller. Committing a page again is allowed
+    // and costs nothing, so the pages that are committed already are left out.
+    // The address space lock keeps that number from changing.
+    //
+    // The stack of a critical process is not refused: this is a fault on a
+    // guard page (MiCheckForUserStackOverflow), nobody is there to handle the
+    // failure, and csrss without room to dispatch an exception takes the
+    // system down. The limit leaves out the pager's reserve, which can hold
+    // these few pages.
+    //
+    // The stacks of all others may use what is kept back from programs. They
+    // are the last ones that can cope with a "no": without this, whoever fills
+    // the memory takes the desktop along, which only wanted to open a menu.
     //
     CommitCharge = 1 + LastPte - PointerPte;
-    if (!MiChargeCommitment(CommitCharge, FALSE))
+    MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
+    CommitCharge -= MiCalculatePageCommitment(StartingAddress,
+                                              EndingAddress,
+                                              FoundVad,
+                                              Process);
+    MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
+    if ((CommitCharge != 0) &&
+        !MiChargeCommitment(CommitCharge,
+                            ((PreviousMode == KernelMode) && (Protect & PAGE_GUARD)) ?
+                                (Process->BreakOnTermination ? MiCommitForce : MiCommitSystem) :
+                                MiCommitUser))
     {
         DPRINT1("Committing %Iu pages would exceed the commit limit "
                 "(%Iu of %Iu charged)\n",
@@ -5691,8 +5715,8 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     // if this commit charge was now higher than the last recorded peak, in which
     // case we also update the peak
     //
-    FoundVad->u.VadFlags.CommitCharge += (1 + LastPte - PointerPte);
-    Process->CommitCharge += (1 + LastPte - PointerPte);
+    FoundVad->u.VadFlags.CommitCharge += CommitCharge;
+    Process->CommitCharge += CommitCharge;
     if (Process->CommitCharge > Process->CommitChargePeak)
     {
         Process->CommitChargePeak = Process->CommitCharge;

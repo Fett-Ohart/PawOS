@@ -518,6 +518,7 @@ MmAllocatePagesForMdlEx(IN PHYSICAL_ADDRESS LowAddress,
                         IN ULONG Flags)
 {
     MI_PFN_CACHE_ATTRIBUTE CacheAttribute;
+    PMDL Mdl;
 
     //
     // Check for invalid cache type
@@ -538,25 +539,32 @@ MmAllocatePagesForMdlEx(IN PHYSICAL_ADDRESS LowAddress,
     }
 
     //
-    // Only these flags are allowed
+    // Vista and later know more flags than Windows Server 2003:
+    // 4 = all of it or nothing, 8 = don't wait, 0x10 = in one piece if you can.
+    // 0x20 (each piece must be in one) can't be promised here.
     //
-    if (Flags & ~(MM_DONT_ZERO_ALLOCATION | MM_ALLOCATE_FROM_LOCAL_NODE_ONLY))
+    if (Flags & ~(MM_DONT_ZERO_ALLOCATION | MM_ALLOCATE_FROM_LOCAL_NODE_ONLY | 0x1C))
     {
-        //
-        // Silently fail
-        //
+        DPRINT1("MmAllocatePagesForMdlEx: flags 0x%lx not supported\n", Flags);
         return NULL;
     }
 
     //
     // Call the internal routine
     //
-    return MiAllocatePagesForMdl(LowAddress,
-                                 HighAddress,
-                                 SkipBytes,
-                                 TotalBytes,
-                                 CacheAttribute,
-                                 Flags);
+    Mdl = MiAllocatePagesForMdl(LowAddress,
+                                HighAddress,
+                                SkipBytes,
+                                TotalBytes,
+                                CacheAttribute,
+                                Flags & (MM_DONT_ZERO_ALLOCATION | MM_ALLOCATE_FROM_LOCAL_NODE_ONLY));
+    if (Mdl && (Flags & 4) && MmGetMdlByteCount(Mdl) < TotalBytes)
+    {
+        MmFreePagesFromMdl(Mdl);
+        ExFreePool(Mdl);
+        Mdl = NULL;
+    }
+    return Mdl;
 }
 
 /*
@@ -569,6 +577,7 @@ MmFreePagesFromMdl(IN PMDL Mdl)
     PVOID Base;
     PPFN_NUMBER Pages;
     LONG NumberOfPages;
+    PFN_NUMBER PagesFreed = 0;
     PMMPFN Pfn1;
     KIRQL OldIrql;
     DPRINT("Freeing MDL: %p\n", Mdl);
@@ -642,12 +651,20 @@ MmFreePagesFromMdl(IN PMDL Mdl)
         // Clear this page and move on
         //
         *Pages++ = LIST_HEAD;
+        PagesFreed++;
     } while (--NumberOfPages != 0);
+
+    //
+    // These pages were charged to resident available memory when
+    // MiAllocatePagesForMdl handed them out
+    //
+    InterlockedExchangeAddSizeT(&MmResidentAvailablePages, PagesFreed);
 
     //
     // Release the lock
     //
     MiReleasePfnLock(OldIrql);
+    MiReleaseCommitment(PagesFreed);
 
     //
     // Remove the pages locked flag

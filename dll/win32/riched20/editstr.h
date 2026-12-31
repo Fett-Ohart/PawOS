@@ -458,6 +458,8 @@ typedef struct tagME_TextEditor
   struct list style_list;
   struct list reobj_list;
   struct wine_rb_tree marked_paras;
+
+  FORMATRANGE last_format; /* for EM_DISPLAYBAND */
 } ME_TextEditor;
 
 typedef struct tagME_Context
@@ -469,6 +471,10 @@ typedef struct tagME_Context
   int nAvailWidth;
   ME_Style *current_style;
   HFONT orig_font;
+
+  /* On paper there is no selection, and the text is black whatever the screen looks like */
+  BOOL printing;
+  CHARRANGE print_range;
 
   /* those are valid inside ME_WrapTextParagraph and related */
   ME_TextEditor *editor;

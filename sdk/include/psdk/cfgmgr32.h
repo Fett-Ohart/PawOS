@@ -1768,6 +1768,29 @@ CM_Set_DevNode_Property_ExW(
   _In_ ULONG ulFlags,
   _In_opt_ HMACHINE hMachine);
 
+CMAPI
+CONFIGRET
+WINAPI
+CM_Get_Device_Interface_PropertyW(
+  _In_ LPCWSTR pszDeviceInterface,
+  _In_ const DEVPROPKEY *PropertyKey,
+  _Out_ DEVPROPTYPE *PropertyType,
+  _Out_writes_bytes_opt_(*PropertyBufferSize) PBYTE PropertyBuffer,
+  _Inout_ PULONG PropertyBufferSize,
+  _In_ ULONG ulFlags);
+
+CMAPI
+CONFIGRET
+WINAPI
+CM_Get_Device_Interface_Property_ExW(
+  _In_ LPCWSTR pszDeviceInterface,
+  _In_ const DEVPROPKEY *PropertyKey,
+  _Out_ DEVPROPTYPE *PropertyType,
+  _Out_writes_bytes_opt_(*PropertyBufferSize) PBYTE PropertyBuffer,
+  _Inout_ PULONG PropertyBufferSize,
+  _In_ ULONG ulFlags,
+  _In_opt_ HMACHINE hMachine);
+
 #ifdef UNICODE
 #define CM_Get_DevNode_Property CM_Get_DevNode_PropertyW
 #define CM_Get_DevNode_Property_Ex CM_Get_DevNode_Property_ExW

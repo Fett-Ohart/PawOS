@@ -36,6 +36,7 @@ typedef struct _CONSOLE_FONT
 #define FONT_BOLD       0x01
 #define FONT_UNDERLINE  0x02
 #define FONT_MAXNO      0x04
+#define FONT_FALLBACK   FONT_MAXNO
 
 typedef struct _GUI_CONSOLE_DATA
 {
@@ -83,7 +84,7 @@ typedef struct _GUI_CONSOLE_DATA
 
 //  PVOID   ScreenBuffer;       /* Hardware screen buffer */
 
-    HFONT Font[FONT_MAXNO];
+    HFONT Font[FONT_MAXNO + 1];     /* the last one draws what the others don't have */
     UINT CharWidth;     /* The character width and height should be the same for */
     UINT CharHeight;    /* both normal and bold/underlined fonts...              */
 /*****************************************************/

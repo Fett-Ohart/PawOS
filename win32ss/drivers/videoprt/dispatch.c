@@ -633,6 +633,9 @@ VideoPortEnumMonitorPdo(
     ULONG i;
     PLIST_ENTRY CurrentEntry;
 
+    /* The count and the list must fit together, or the end mark is missing */
+    KeWaitForSingleObject(&DeviceExtension->ChildListLock, Executive, KernelMode, FALSE, NULL);
+
     /* Count the children */
     i = 0;
     CurrentEntry = DeviceExtension->ChildDeviceList.Flink;
@@ -646,7 +649,10 @@ VideoPortEnumMonitorPdo(
                                          sizeof(VIDEO_MONITOR_DEVICE) * (i + 1),
                                          TAG_VIDEO_PORT);
     if (!pMonitorDevices)
+    {
+        KeReleaseMutex(&DeviceExtension->ChildListLock, FALSE);
         return STATUS_INSUFFICIENT_RESOURCES;
+    }
 
     /* Add the children */
     i = 0;
@@ -659,6 +665,8 @@ VideoPortEnumMonitorPdo(
         pMonitorDevices[i++].pdo = ChildExtension->PhysicalDeviceObject;
         CurrentEntry = CurrentEntry->Flink;
     }
+
+    KeReleaseMutex(&DeviceExtension->ChildListLock, FALSE);
 
     *ppMonitorDevices = pMonitorDevices;
     *Information = sizeof(pMonitorDevices);
@@ -1001,10 +1009,16 @@ IntVideoPortQueryBusRelations(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         WARN_(VIDEOPRT, "Skipping child enumeration because device is not opened\n");
         return STATUS_INSUFFICIENT_RESOURCES;
     }
+
+    KeWaitForSingleObject(&DeviceExtension->ChildListLock, Executive, KernelMode, FALSE, NULL);
+
     /* Query children of the device */
     Status = IntVideoPortEnumerateChildren(DeviceObject, Irp);
     if (!NT_SUCCESS(Status))
+    {
+        KeReleaseMutex(&DeviceExtension->ChildListLock, FALSE);
         return Status;
+    }
 
     /* Count the children */
     i = 0;
@@ -1016,11 +1030,18 @@ IntVideoPortQueryBusRelations(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     }
 
     if (i == 0)
+    {
+        KeReleaseMutex(&DeviceExtension->ChildListLock, FALSE);
         return Irp->IoStatus.Status;
+    }
 
     DeviceRelations = ExAllocatePool(PagedPool,
                                      sizeof(DEVICE_RELATIONS) + ((i - 1) * sizeof(PVOID)));
-    if (!DeviceRelations) return STATUS_NO_MEMORY;
+    if (!DeviceRelations)
+    {
+        KeReleaseMutex(&DeviceExtension->ChildListLock, FALSE);
+        return STATUS_NO_MEMORY;
+    }
 
     DeviceRelations->Count = i;
 
@@ -1037,6 +1058,8 @@ IntVideoPortQueryBusRelations(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         i++;
         CurrentEntry = CurrentEntry->Flink;
     }
+
+    KeReleaseMutex(&DeviceExtension->ChildListLock, FALSE);
 
     INFO_(VIDEOPRT, "Reported %d PDOs\n", i);
     Irp->IoStatus.Information = (ULONG_PTR)DeviceRelations;

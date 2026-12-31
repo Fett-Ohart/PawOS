@@ -23,7 +23,7 @@ add_library(devenum MODULE
 add_idl_reg_scripts(devenum registry devenum_classes.idl)
 
 set_module_type(devenum win32dll UNICODE)
-target_link_libraries(devenum wine wine_dll_canunload dmoguids strmiids uuid oldnames)
+target_link_libraries(devenum pawcamlib wine wine_dll_canunload dmoguids strmiids uuid oldnames)
 add_delay_importlibs(devenum msvfw32)
 add_importlibs(devenum
     ole32 oleaut32 avicap32 winmm user32 advapi32 advapi32_vista dsound msdmo

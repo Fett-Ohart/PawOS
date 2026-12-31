@@ -613,6 +613,10 @@ InitFonts(
                           max(FW_BOLD, FontData.Weight),
                           TRUE,
                           FALSE);
+    GuiData->Font[FONT_FALLBACK] =
+        CreateFontW(GuiData->CharHeight, GuiData->CharWidth, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
+                    FIXED_PITCH | FF_MODERN, L"Lucida Console");
 
     /*
      * Save the new font characteristics.

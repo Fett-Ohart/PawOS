@@ -415,7 +415,21 @@ typedef struct
     DEVICE_POWER_STATE DevicePowerState;
     SYSTEM_POWER_STATE  SystemPowerState;
 
+    // names under which programs find us, to take back when the device is pulled out
+    LIST_ENTRY InterfaceList;
+
 } PCLASS_DEVICE_EXTENSION, *PPCLASS_DEVICE_EXTENSION;
+
+C_ASSERT(sizeof(PCLASS_DEVICE_EXTENSION) <= PORT_CLASS_DEVICE_EXTENSION_SIZE);
+
+VOID
+PcRememberInterface(
+    IN PPCLASS_DEVICE_EXTENSION DeviceExt,
+    IN PUNICODE_STRING SymbolicLink);
+
+VOID
+PcDisableInterfaces(
+    IN PPCLASS_DEVICE_EXTENSION DeviceExt);
 
 
 typedef struct

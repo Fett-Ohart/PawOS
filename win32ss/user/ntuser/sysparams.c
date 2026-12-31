@@ -80,6 +80,7 @@ static const WCHAR* VAL_SCRLLCHARS = L"WheelScrollChars";
 #endif
 static const WCHAR* VAL_USERPREFMASK = L"UserPreferencesMask";
 static const WCHAR* VAL_SNAP_ENABLED = L"WindowArrangementActive";
+static const WCHAR* VAL_CLIENTANIM = L"ClientAreaAnimation";
 static const WCHAR* VAL_SNAP_DOCKMOVING = L"DockMoving";
 
 static const WCHAR* KEY_MDALIGN = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows";
@@ -346,6 +347,10 @@ SpiUpdatePerUserSystemParameters(VOID)
 
     g_bWindowSnapEnabled = SpiLoadInt(KEY_DESKTOP, VAL_SNAP_ENABLED, TRUE);
     gspv.bDockMoving = SpiLoadInt(KEY_DESKTOP, VAL_SNAP_DOCKMOVING, TRUE);
+#if (_WIN32_WINNT >= 0x0600)
+    /* Programs show no animations at all without this */
+    gspv.bClientAreaAnimation = SpiLoadInt(KEY_DESKTOP, VAL_CLIENTANIM, TRUE);
+#endif
 
     /* Make sure we don't use broken values */
     SpiFixupValues();
@@ -1775,7 +1780,7 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
             return SpiGetInt(pvParam, &gspv.bClientAreaAnimation, fl);
 
         case SPI_SETCLIENTAREAANIMATION:
-            return SpiSetBool(&gspv.bClientAreaAnimation, uiParam, KEY_MOUSE, L"", fl);
+            return SpiSetBool(&gspv.bClientAreaAnimation, PtrToUlong(pvParam), KEY_DESKTOP, VAL_CLIENTANIM, fl);
 
         case SPI_GETCLEARTYPE:
             return SpiGetInt(pvParam, &gspv.bClearType, fl);

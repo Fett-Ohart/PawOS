@@ -1,6 +1,7 @@
 #pragma once
 
-/* Weekly: 1 if the user wants PawOS to look once a week. Asked: when it last did, in hours. Skipped: a version */
+/* Weekly: 1 if the user wants PawOS to look once a week. Asked: when it last did, in hours. Remind: not before that hour,
+ * because the user said "next week" */
 #define UPDATE_KEY      L"Software\\Rune Paw\\PawOS\\Updates"
 #define UPDATE_HOURS    (7 * 24)
 

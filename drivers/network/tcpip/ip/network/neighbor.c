@@ -564,6 +564,12 @@ PNEIGHBOR_CACHE_ENTRY NBFindOrCreateNeighbor(
             TI_DbgPrint(MID_TRACE,("Packet targeted at broadcast addr or point-to-point link\n"));
             NCE = NBAddNeighbor(Interface, Address, NULL,
                                 Interface->AddressLength, NUD_PERMANENT, 0);
+        } else if (AddrIsMulticast(Address) && Interface->AddressLength == 6) {
+            /* Groups have fixed hardware addresses, made from the lower 23 bits (RFC 1112) */
+            PUCHAR Group = (PUCHAR)&Address->Address.IPv4Address;
+            UCHAR LinkAddress[6] = { 0x01, 0x00, 0x5E, Group[1] & 0x7F, Group[2], Group[3] };
+            NCE = NBAddNeighbor(Interface, Address, LinkAddress,
+                                Interface->AddressLength, NUD_PERMANENT, 0);
         } else {
             NCE = NBAddNeighbor(Interface, Address, NULL,
                                 Interface->AddressLength, NUD_INCOMPLETE, NoTimeout ? 0 : ARP_INCOMPLETE_TIMEOUT);

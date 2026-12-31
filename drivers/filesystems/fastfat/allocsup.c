@@ -4019,6 +4019,17 @@ Arguments:
             FatUnlockFreeClusterBitMap( Vcb );
             ReleaseMutex = FALSE;
 
+#ifdef __REACTOS__
+            //
+            //  A flush may have come between, see FatSetFatRun
+            //
+
+            Lbo = OffsetIntoVolumeFile & ~(SectorSize - 1);
+            FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb, (VBO) Lbo, Lbo, SectorSize );
+            Lbo = (OffsetIntoVolumeFile + 1) & ~(SectorSize - 1);
+            FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb, (VBO) Lbo, Lbo, SectorSize );
+#endif
+
         } else if (Vcb->AllocationSupport.FatIndexBitSize == 32) {
 
             //
@@ -4070,6 +4081,14 @@ Arguments:
                 *PinnedFatEntry32 = FatEntry;
             }
 
+#ifdef __REACTOS__
+            //
+            //  A flush may have come between, see FatSetFatRun
+            //
+
+            FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb, (VBO) Lbo, Lbo, SectorSize );
+#endif
+
 #ifdef ALPHA
             FatUnlockFreeClusterBitMap( Vcb );
             ReleaseMutex = FALSE;
@@ -4119,6 +4138,14 @@ Arguments:
 #endif // ALPHA
 
             *PinnedFatEntry = (USHORT)FatEntry;
+
+#ifdef __REACTOS__
+            //
+            //  A flush may have come between, see FatSetFatRun
+            //
+
+            FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb, (VBO) Lbo, Lbo, SectorSize );
+#endif
 
 #ifdef ALPHA
             FatUnlockFreeClusterBitMap( Vcb );
@@ -4358,6 +4385,19 @@ Return Value:
             FatUnlockFreeClusterBitMap( Vcb );
             ReleaseMutex = FALSE;
 
+#ifdef __REACTOS__
+            //
+            //  A flush does not wait for our pins in ReactOS.  If one ran since we
+            //  marked the sectors dirty, it wrote the old entries and took them out
+            //  of the Mcb, so add them again.  Unpinning makes the pages dirty again.
+            //
+
+            for (Lbo = StartSectorLbo; Lbo <= FinalSectorLbo; Lbo += SectorSize) {
+
+                FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb, (VBO) Lbo, Lbo, SectorSize );
+            }
+#endif
+
         } else if (Vcb->AllocationSupport.FatIndexBitSize == 32) {
 
             //
@@ -4471,6 +4511,19 @@ Return Value:
 
                     *(FatEntry-1) = FAT_CLUSTER_LAST;
                 }
+
+#ifdef __REACTOS__
+                //
+                //  A flush does not wait for our pins in ReactOS.  If one ran since we
+                //  marked the sectors dirty, it wrote the old entries and took them out
+                //  of the Mcb, so add them again.  Unpinning makes the pages dirty again.
+                //
+
+                for (Lbo = StartSectorLbo; Lbo <= FinalSectorLbo; Lbo += SectorSize) {
+
+                    FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb, (VBO) Lbo, Lbo, SectorSize );
+                }
+#endif
 
 #ifdef ALPHA
                 FatUnlockFreeClusterBitMap( Vcb );
@@ -4620,6 +4673,19 @@ Return Value:
                 *(FatEntry-1) = (USHORT)FAT_CLUSTER_LAST;
 
             }
+
+#ifdef __REACTOS__
+            //
+            //  A flush does not wait for our pins in ReactOS.  If one ran since we
+            //  marked the sectors dirty, it wrote the old entries and took them out
+            //  of the Mcb, so add them again.  Unpinning makes the pages dirty again.
+            //
+
+            for (Lbo = StartSectorLbo; Lbo <= FinalSectorLbo; Lbo += SectorSize) {
+
+                FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb, (VBO) Lbo, Lbo, SectorSize );
+            }
+#endif
 #ifdef ALPHA
             FatUnlockFreeClusterBitMap( Vcb );
             ReleaseMutex = FALSE;

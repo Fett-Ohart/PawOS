@@ -215,26 +215,29 @@ DrawFrame(PCANVAS Canvas, const RECT *rc, int Radius, DWORD Color, int Alpha)
 
 /* PICTURES *******************************************************************/
 
+/* Frame number Frame of Frames, which stand side by side */
+static
 VOID
-DrawPicture(PCANVAS Canvas, int x, int y, UINT idPicture, int cxFit)
+DrawPart(PCANVAS Canvas, int x, int y, UINT idPicture, int cxFit, int Frame, int Frames)
 {
     HRSRC hResource = FindResourceW(hApplet, MAKEINTRESOURCEW(idPicture), (LPCWSTR)RT_RCDATA);
     const BYTE *Data = hResource ? LockResource(LoadResource(hApplet, hResource)) : NULL;
-    int cx, cy, i, j;
+    int cx, cy, cxAll, i, j;
 
     if (!Data || SizeofResource(hApplet, hResource) < 4)
         return;
-    cx = Data[0] | (Data[1] << 8);
+    cxAll = Data[0] | (Data[1] << 8);
     cy = Data[2] | (Data[3] << 8);
-    if (SizeofResource(hApplet, hResource) < 4 + (DWORD)cx * cy * 4)
+    if (SizeofResource(hApplet, hResource) < 4 + (DWORD)cxAll * cy * 4)
         return;
-    Data += 4;
+    cx = cxAll / Frames;
+    Data += 4 + Frame * cx * 4;
 
     /* In the middle of a square of cxFit */
     x += (cxFit - cx) / 2;
     y += (cxFit - cy) / 2;
     GdiFlush();
-    for (j = 0; j < cy; j++)
+    for (j = 0; j < cy; j++, Data += (cxAll - cx) * 4)
     {
         for (i = 0; i < cx; i++, Data += 4)
         {
@@ -250,6 +253,29 @@ DrawPicture(PCANVAS Canvas, int x, int y, UINT idPicture, int cxFit)
                      (Data[0] + (Old & 0xFF) * Rest / 255);
         }
     }
+}
+
+VOID
+DrawPicture(PCANVAS Canvas, int x, int y, UINT idPicture, int cxFit)
+{
+    DrawPart(Canvas, x, y, idPicture, cxFit, 0, 1);
+}
+
+VOID
+DrawMovie(PCANVAS Canvas, int x, int y, UINT idPicture, int cxFit, int Frame)
+{
+    DrawPart(Canvas, x, y, idPicture, cxFit, max(0, min(Frame, MOVIE_FRAMES - 1)), MOVIE_FRAMES);
+}
+
+int
+MovieFrame(DWORD dwStart)
+{
+    DWORD Frame = (GetTickCount() - dwStart) / MOVIE_FRAME_MS;
+    BOOL bOn = TRUE;
+
+    if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &bOn, 0))
+        bOn = TRUE;
+    return bOn && Frame < MOVIE_FRAMES ? (int)Frame : MOVIE_FRAMES - 1;
 }
 
 /* WORDS **********************************************************************/

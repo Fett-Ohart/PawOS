@@ -12,7 +12,7 @@ from fontTools.varLib.instancer import instantiateVariableFont
 
 here = os.path.dirname(os.path.abspath(__file__))
 # The same order as the PIC_ list in overpaw.h.
-PICS = "orb games chart gear radar card computer camera key chip clock film moon shield".split()
+PICS = "overpaw games chart gear radar card computer camera key chip clock film moon shield".split()
 SIZE = 80
 out = b""
 for name in PICS:
@@ -21,8 +21,6 @@ for name in PICS:
     a[..., :3] = a[..., :3] * a[..., 3:] // 255  # premultiplied, blue first
     out += a[..., [2, 1, 0, 3]].astype(np.uint8).tobytes()
 open(os.path.join(here, "pics.bin"), "wb").write(out)
-Image.open(os.path.join(sys.argv[1], "card.png")).convert("RGBA").save(
-    os.path.join(here, "overpaw.ico"), sizes=[(16, 16), (24, 24), (32, 32), (48, 48)], bitmap_format="bmp")
 
 for weight, style in ((500, "Regular"), (800, "Bold")):
     f = instantiateVariableFont(TTFont(sys.argv[2]), {"wght": weight})

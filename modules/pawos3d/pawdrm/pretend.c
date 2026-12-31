@@ -146,7 +146,7 @@ int pawdrm_pretend(DWORD code, void *data)
 {
     if (!chip)
         for (uint32_t i = 0; i < num_amdgpu_devices; i++)
-            if (!_stricmp(amdgpu_devices[i].name, "raven")) chip = &amdgpu_devices[i];
+            if (!_stricmp(amdgpu_devices[i].name, getenv("PAWDRM_CHIP") ? getenv("PAWDRM_CHIP") : "raven")) chip = &amdgpu_devices[i];
     if (code == IOCTL_PAWDOOR_IOCTL)
     {
         struct pawdoor_ioctl *c = data;

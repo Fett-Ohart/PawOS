@@ -1892,6 +1892,14 @@ co_WinPosSetWindowPos(
    dump_winpos_flags(flags);
 #endif
 
+   /* Moving windows calls programs, and those can move windows again. Stop while there is
+      still room to go back: running out of kernel stack takes the whole system down. */
+   if (IoGetRemainingStackSize() < 2 * PAGE_SIZE)
+   {
+      ERR("Kernel stack is almost used up, window %p stays where it is\n", Window);
+      return FALSE;
+   }
+
    /* FIXME: Get current active window from active queue. Why? since r2915. */
 
    bPointerInWindow = IntPtInWindow(Window, gpsi->ptCursor.x, gpsi->ptCursor.y);

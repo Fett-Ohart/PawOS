@@ -12,8 +12,12 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 #include <reactos/version.rc>
 
 IDI_GUARD ICON "resources/guard.ico"
+IDI_GUARD_DOG ICON "resources/guarddog.ico"
 
-IDP_SHIELD_BIG RCDATA "resources/shield_big.bin"
+IDP_GLINT RCDATA "resources/glint.bin"
+IDP_GLINT_DOG RCDATA "resources/glint_dog.bin"
+IDP_DOGSITS RCDATA "resources/dogsits.bin"
+IDP_GLINT_SMALL RCDATA "resources/glint_small.bin"
 IDP_SHIELD RCDATA "resources/shield.bin"
 IDP_NET RCDATA "resources/net.bin"
 IDP_SCAN RCDATA "resources/scan.bin"

@@ -739,7 +739,7 @@ INTSAFE_NAME(ULongLongMult)(
 }
 
 
-#define DEFINE_SAFE_MULT_U32(_Name, _Type, _Convert) \
+#define DEFINE_SAFE_MULT_U32(_Name, _Type, _Convert, _Out) \
 _Must_inspect_result_ \
 __forceinline \
 INTSAFE_RESULT \
@@ -749,13 +749,14 @@ INTSAFE_NAME(_Name)( \
     _Out_ _Deref_out_range_(==, Multiplicand * Multiplier) _Type* pOutput) \
 { \
     ULONGLONG Result = UInt32x32To64(Multiplicand, Multiplier); \
-    return INTSAFE_NAME(_Convert)(Result, pOutput); \
+    /* As large as ULONG on 32 bits, but not always the same type */ \
+    return INTSAFE_NAME(_Convert)(Result, (_Out*)pOutput); \
 }
 
-DEFINE_SAFE_MULT_U32(ULongMult, ULONG, ULongLongToULong)
+DEFINE_SAFE_MULT_U32(ULongMult, ULONG, ULongLongToULong, ULONG)
 #ifndef _WIN64
-DEFINE_SAFE_MULT_U32(SizeTMult, size_t, ULongLongToSizeT)
-DEFINE_SAFE_MULT_U32(SIZETMult, SIZE_T, ULongLongToSIZET)
+DEFINE_SAFE_MULT_U32(SizeTMult, size_t, ULongLongToSizeT, UINT)
+DEFINE_SAFE_MULT_U32(SIZETMult, SIZE_T, ULongLongToSIZET, ULONG)
 #endif
 
 #define DEFINE_SAFE_MULT_U16(_Name, _Type, _Convert) \

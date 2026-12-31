@@ -1,0 +1,5 @@
+add_library(usbprint MODULE usbprint.c guid.c usbprint.rc)
+set_module_type(usbprint kernelmodedriver)
+add_importlibs(usbprint ntoskrnl hal usbd)
+add_cd_file(TARGET usbprint DESTINATION reactos/system32/drivers NO_CAB FOR all)
+add_driver_inf(usbprint usbprint.inf)

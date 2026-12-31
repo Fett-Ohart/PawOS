@@ -527,6 +527,24 @@ CInstalledApplicationInfo::ShowAppInfo(CAppRichEdit *RichEdit)
     AddApplicationRegString(RichEdit, IDS_INFO_INSTLOCATION, L"InstallLocation", 0);
     AddApplicationRegString(RichEdit, IDS_INFO_INSTALLSRC, L"InstallSource", 0);
 
+    // PawOS: noted while its installer ran
+    CAtlArray<CStringW> Placed;
+    ReadPlaced(szIdentifier, Placed);
+    if (Placed.GetCount())
+    {
+        const SIZE_T nShown = 25;
+        CStringW List;
+        for (SIZE_T i = 0; i < Placed.GetCount() && i < nShown; i++)
+            List += L"\n    " + Placed[i];
+        if (Placed.GetCount() > nShown)
+        {
+            CStringW More;
+            More.Format(IDS_PLACED_MORE, (INT)(Placed.GetCount() - nShown));
+            List += More;
+        }
+        RichEdit->InsertTextWithString(IDS_PLACED, List, 0);
+    }
+
     if (m_szUninstallString.IsEmpty())
     {
         RetrieveUninstallStrings();

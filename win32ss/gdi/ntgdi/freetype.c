@@ -2833,11 +2833,13 @@ IntGetFontRenderMode(LOGFONTW *logfont)
     case DRAFT_QUALITY:
         return FT_RENDER_MODE_LIGHT;
     case CLEARTYPE_QUALITY:
-        if (!gspv.bFontSmoothing)
-            break;
-        if (!gspv.uiFontSmoothingType)
-            break;
-        return FT_RENDER_MODE_LCD;
+        /*
+         * FIXME: FT_RENDER_MODE_LCD gives a mask of three bytes per pixel, one for
+         * each color, but the glyphs are drawn with one byte per pixel. That made
+         * the letters three times too wide. Use plain smoothing until the drawing
+         * code can blend the colors separately.
+         */
+        break;
     }
     return FT_RENDER_MODE_NORMAL;
 }

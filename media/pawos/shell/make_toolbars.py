@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE.parent / 'icons'))
 import make_icons as icons
 
 K = 16  # drawing units per pixel of a 16 pixel picture
-TEAL, PINK, LILAC, PAPER, INK, GOLD = '#1fc9b8', '#e2478c', '#a58be6', '#efe9ff', '#5a4594', '#f2b04a'
+TEAL, PINK, LILAC, PAPER, INK, GOLD = '#14b8ae', '#ff4f9e', '#a58be6', '#fff3dc', '#5a4594', '#ffc857'  # as in icons/paper.py
 
 
 class Pen:

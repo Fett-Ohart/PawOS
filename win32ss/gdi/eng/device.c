@@ -18,6 +18,7 @@ static PGRAPHICS_DEVICE gpVgaGraphicsDevice;
 static PGRAPHICS_DEVICE gpGraphicsDeviceFirst = NULL;
 static PGRAPHICS_DEVICE gpGraphicsDeviceLast = NULL;
 static HSEMAPHORE ghsemGraphicsDeviceList;
+HSEMAPHORE ghsemMonitorDevices; /* Protects dwMonCnt and pvMonDev of all graphics devices */
 static ULONG giDevNum = 1;
 
 static
@@ -61,6 +62,10 @@ InitDeviceImpl(VOID)
 {
     ghsemGraphicsDeviceList = EngCreateSemaphore();
     if (!ghsemGraphicsDeviceList)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    ghsemMonitorDevices = EngCreateSemaphore();
+    if (!ghsemMonitorDevices)
         return STATUS_INSUFFICIENT_RESOURCES;
 
     return STATUS_SUCCESS;

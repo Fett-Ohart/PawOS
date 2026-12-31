@@ -277,7 +277,7 @@ KeUserModeCallback(
     OUT PVOID *Result,
     OUT PULONG ResultLength)
 {
-    ULONG_PTR OldStack;
+    ULONG_PTR OldStack, StackPage;
     PUCHAR UserArguments;
     PUCALLOUT_FRAME CalloutFrame;
     PULONG_PTR UserStackPointer;
@@ -306,6 +306,22 @@ KeUserModeCallback(
 
         /* The callout frame is below the arguments */
         CalloutFrame = ((PUCALLOUT_FRAME)UserArguments) - 1;
+
+        /*
+         * The arguments can be larger than a page, for example the text of a
+         * window that is created with it. Only the page next to the used part
+         * of the stack is a guard page that makes it grow, so touch the pages
+         * one after the other, from the top down.
+         */
+        if ((OldStack <= MmUserProbeAddress) && ((ULONG_PTR)CalloutFrame < OldStack))
+        {
+            for (StackPage = OldStack - PAGE_SIZE;
+                 StackPage > (ULONG_PTR)CalloutFrame;
+                 StackPage -= PAGE_SIZE)
+            {
+                (void)*(volatile UCHAR *)StackPage;
+            }
+        }
 
         /* Make sure it's all writable */
         ProbeForWrite(CalloutFrame,
