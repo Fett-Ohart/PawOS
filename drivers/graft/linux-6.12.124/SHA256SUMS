@@ -1,0 +1,13 @@
+fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0  ./COPYING
+8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f  ./LICENSES/exceptions/Linux-syscall-note
+f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79  ./LICENSES/preferred/GPL-2.0
+be3ebc8b5ade68ffe6e542bee69d196243a3bf7241f752412bd01d7f78573eef  ./drivers/net/ethernet/intel/e100.c
+6a5b927ee5f9bbb358fa3c44d71bc62f3329885843896978b77f557a363f4bf7  ./drivers/net/mii.c
+4cd70ccd58c513e660ab36400ecd2e2450cf8386c01245c7fcf113ae6011955a  ./include/linux/mii.h
+2c148e92b8318deeb767fabd60822113e575ee664ff09a1873aed8f7a495793c  ./include/uapi/asm-generic/errno-base.h
+fb7b5a504015f3a9074c641e7371b250d867d751d90e4a22a8ac17fced3d50af  ./include/uapi/asm-generic/errno.h
+0828c9a43d421b39c97c72ca7c14cf6f8b02572b006367fb833d2763aa816af0  ./include/uapi/linux/const.h
+4be22c4913b6e5180b9c617743e0eb6bff61153e73a63fb483736ab144fb1949  ./include/uapi/linux/ethtool.h
+4a352ac1313b891cf8028eab09077baba664a99cdf33025ccd8ba548e19f02a5  ./include/uapi/linux/if_ether.h
+b0260b7f7d093788954660a8cdc3eda738673690604e7528db121c860c3905ae  ./include/uapi/linux/mii.h
+b792da3f0021f3a1bb667053b2418c368af9c92d77b8e59be8b955a529623ce4  ./include/uapi/linux/pci_regs.h
