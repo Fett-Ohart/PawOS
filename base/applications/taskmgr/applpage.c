@@ -103,7 +103,7 @@ ApplicationPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
         nApplicationPageHeight = rc.bottom;
 
         /* Update window position */
-        SetWindowPos(hDlg, NULL, 15, 30, 0, 0, SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSIZE|SWP_NOZORDER);
+        SetWindowPos(hDlg, NULL, SCALED(15), SCALED(30), 0, 0, SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSIZE|SWP_NOZORDER);
 
         /* Get handles to the controls */
         hApplicationPageListCtrl = GetDlgItem(hDlg, IDC_APPLIST);
@@ -118,12 +118,12 @@ ApplicationPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 
         LoadStringW(hInst, IDS_TAB_TASK, szTemp, 256);
         column.pszText = szTemp;
-        column.cx = 250;
+        column.cx = SCALED(250);
         (void)ListView_InsertColumn(hApplicationPageListCtrl, 0, &column);    /* Add the "Task" column */
         column.mask = LVCF_TEXT|LVCF_WIDTH;
         LoadStringW(hInst, IDS_TAB_STATUS, szTemp, 256);
         column.pszText = szTemp;
-        column.cx = 95;
+        column.cx = SCALED(95);
         (void)ListView_InsertColumn(hApplicationPageListCtrl, 1, &column);    /* Add the "Status" column */
 
         (void)ListView_SetImageList(hApplicationPageListCtrl, ImageList_Create(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), GetSystemColorDepth()|ILC_MASK, 0, 1), LVSIL_SMALL);

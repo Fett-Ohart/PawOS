@@ -10,7 +10,7 @@
 #pragma once
 
 #define NUM_PLOTS    2
-#define PLOT_SHIFT   2
+#define PLOT_SHIFT   SCALED(2)
 
 #ifdef __cplusplus
 extern "C" {

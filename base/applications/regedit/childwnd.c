@@ -420,7 +420,7 @@ LRESULT CALLBACK ChildWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         if (!g_pChildWnd) return 0;
 
         wcsncpy(g_pChildWnd->szPath, buffer, MAX_PATH);
-        g_pChildWnd->nSplitPos = 190;
+        g_pChildWnd->nSplitPos = MulDiv(190, GetSystemMetrics(SM_CXSMICON), 16);
         g_pChildWnd->hWnd = hWnd;
 
         /* The horizontal line above the toolbar is hidden with the CCS_NODIVIDER style */

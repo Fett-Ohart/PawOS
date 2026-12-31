@@ -38,9 +38,9 @@ GraphCtrl_Create(PTM_GRAPH_CONTROL inst, HWND hWnd, HWND hParentWnd, PTM_FORMAT 
     inst->CurrIndex = 0;
 
     /* Styling */
-    inst->hPenGrid = CreatePen(PS_SOLID, 0, fmt->clrGrid);
-    inst->hPen0 = CreatePen(PS_SOLID, 0, fmt->clrPlot0);
-    inst->hPen1 = CreatePen(PS_SOLID, 0, fmt->clrPlot1);
+    inst->hPenGrid = CreatePen(PS_SOLID, SCALED(1), fmt->clrGrid);
+    inst->hPen0 = CreatePen(PS_SOLID, SCALED(1), fmt->clrPlot0);
+    inst->hPen1 = CreatePen(PS_SOLID, SCALED(1), fmt->clrPlot1);
     inst->hBrushBack = CreateSolidBrush(fmt->clrBack);
 
     if (!inst->hPenGrid ||
@@ -399,9 +399,9 @@ ProcessorGraphs_Draw(HDC hdc, INT cx, INT cy)
     }
 
     hbrBack = CreateSolidBrush(ProcGraphs.Format.clrBack);
-    hPenGrid = CreatePen(PS_SOLID, 0, ProcGraphs.Format.clrGrid);
-    hPen0 = CreatePen(PS_SOLID, 0, ProcGraphs.Format.clrPlot0);
-    hPen1 = CreatePen(PS_SOLID, 0, ProcGraphs.Format.clrPlot1);
+    hPenGrid = CreatePen(PS_SOLID, SCALED(1), ProcGraphs.Format.clrGrid);
+    hPen0 = CreatePen(PS_SOLID, SCALED(1), ProcGraphs.Format.clrPlot0);
+    hPen1 = CreatePen(PS_SOLID, SCALED(1), ProcGraphs.Format.clrPlot1);
     hbmOld = SelectObject(hdcMem, hbm);
     hPenOld = SelectObject(hdcMem, hPenGrid);
 

@@ -79,6 +79,7 @@
 #include "winnls.h"
 #include "commctrl.h"
 #include "comctl32.h"
+#include <pawstrip.h>
 #ifdef __REACTOS__
 #include "uxtheme.h"
 #include "vssym32.h"
@@ -126,6 +127,7 @@ typedef struct
     INT      nButtonWidth;
     INT      nBitmapHeight;
     INT      nBitmapWidth;
+    SIZE     szPicture;       /* PawOS: size of the program's own small pictures, if we draw them larger, else 0 */
     INT      nIndent;
     INT      nRows;           /* number of button rows */
     INT      nMaxTextRows;    /* maximum number of text rows */
@@ -207,9 +209,6 @@ typedef enum
     IMAGE_LIST_DISABLED
 } IMAGE_LIST_TYPE;
 
-/* PawOS: sizes for 100%, in the real pixels of this screen */
-#define SCALED(n)          MulDiv((n), GetSystemMetrics(SM_CXSMICON), 16)
-
 #define SEPARATOR_WIDTH    SCALED(8)
 #define TOP_BORDER         2
 #define BOTTOM_BORDER      2
@@ -226,7 +225,7 @@ typedef enum
 #define DEFSPACE_CY 6
 #endif
 
-#define DEFLISTGAP 4
+#define DEFLISTGAP SCALED(4)
 
 /* vertical padding used in list mode when image is present */
 #ifdef __REACTOS__
@@ -2950,6 +2949,8 @@ TOOLBAR_CustomizeDialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
     }
 }
 
+static LRESULT TOOLBAR_SetBitmapSize (TOOLBAR_INFO *infoPtr, WPARAM wParam, LPARAM lParam);
+
 static BOOL
 TOOLBAR_AddBitmapToImageList(TOOLBAR_INFO *infoPtr, HIMAGELIST himlDef, const TBITMAP_INFO *bitmap)
 {
@@ -2961,6 +2962,46 @@ TOOLBAR_AddBitmapToImageList(TOOLBAR_INFO *infoPtr, HIMAGELIST himlDef, const TB
     INT nIndex;
 
     TRACE("adding hInst=%p nID=%d nButtons=%d\n", bitmap->hInst, bitmap->nID, bitmap->nButtons);
+    ImageList_GetIconSize(himlDef, &cxIcon, &cyIcon);
+
+    /* PawOS: the program only knows small pictures, but the screen is a sharp one */
+    if (infoPtr->szPicture.cx && (cxIcon > infoPtr->szPicture.cx || cyIcon > infoPtr->szPicture.cy))
+    {
+        INT cx = infoPtr->szPicture.cx, cy = infoPtr->szPicture.cy;
+        COLORREF key = comctl32_color.clrBtnFace;
+        HBITMAP hbmGrown;
+
+        if (bitmap->hInst == COMCTL32_hModule)
+        {
+            /* Our own pictures exist in 24 x 24 too, start from those */
+            UINT nID = bitmap->nID;
+
+            if (cx == 16 && (nID == IDB_STD_SMALL || nID == IDB_VIEW_SMALL || nID == IDB_HIST_SMALL))
+            {
+                nID++;
+                cx = cy = 24;
+            }
+            hbmLoad = LoadImageW(bitmap->hInst, MAKEINTRESOURCEW(nID), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+        }
+        else
+        {
+            if (bitmap->hInst == NULL)
+                hbmLoad = CopyImage(ULongToHandle(bitmap->nID), IMAGE_BITMAP, 0, 0, 0);
+            else
+                hbmLoad = CreateMappedBitmap(bitmap->hInst, bitmap->nID, 0, NULL, 0);
+            if (hbmLoad)
+                COMCTL32_EnsureBitmapSize(&hbmLoad, cx * (INT)bitmap->nButtons, cy, key);
+        }
+        hbmGrown = hbmLoad ? PawStrip_Grow(hbmLoad, cx, cy, cxIcon, cyIcon, key) : NULL;
+        if (hbmLoad)
+            DeleteObject(hbmLoad);
+        if (!hbmGrown)
+            return FALSE;
+        nIndex = ImageList_Add(himlDef, hbmGrown, NULL);
+        DeleteObject(hbmGrown);
+        goto added;
+    }
+
     /* Add bitmaps to the default image list */
     if (bitmap->hInst == NULL)         /* a handle was passed */
         hbmLoad = CopyImage(ULongToHandle(bitmap->nID), IMAGE_BITMAP, 0, 0, 0);
@@ -2977,6 +3018,7 @@ TOOLBAR_AddBitmapToImageList(TOOLBAR_INFO *infoPtr, HIMAGELIST himlDef, const TB
     
     nIndex = ImageList_AddMasked(himlDef, hbmLoad, comctl32_color.clrBtnFace);
     DeleteObject(hbmLoad);
+added:
     if (nIndex == -1)
         return FALSE;
     
@@ -3109,6 +3151,19 @@ TOOLBAR_AddBitmap (TOOLBAR_INFO *infoPtr, INT count, const TBADDBITMAP *lpAddBmp
             infoPtr->bitmaps[i].nID == info.nID)
             return iSumButtons;
         iSumButtons += infoPtr->bitmaps[i].nButtons;
+    }
+
+    /*
+     * PawOS: pictures for 100% on a sharper screen come from a program that doesn't know about
+     * sharp screens. Draw them larger, so they fit the letters.
+     */
+    if (!infoPtr->szPicture.cx && infoPtr->nNumBitmapInfos == 0 && SCALED(16) > 16 &&
+        infoPtr->nBitmapWidth <= 24 && infoPtr->nBitmapHeight <= 24 &&
+        infoPtr->nBitmapWidth < SCALED(16) && infoPtr->nBitmapWidth >= 8 && infoPtr->nBitmapHeight >= 8)
+    {
+        infoPtr->szPicture.cx = infoPtr->nBitmapWidth;
+        infoPtr->szPicture.cy = infoPtr->nBitmapHeight;
+        TOOLBAR_SetBitmapSize(infoPtr, 0, MAKELPARAM(infoPtr->szPicture.cx, infoPtr->szPicture.cy));
     }
 
     if (!infoPtr->cimlDef) {
@@ -4322,6 +4377,17 @@ TOOLBAR_ReplaceBitmap (TOOLBAR_INFO *infoPtr, const TBREPLACEBITMAP *lpReplace)
     else
         hBitmap = CopyImage((HBITMAP)lpReplace->nIDNew, IMAGE_BITMAP, 0, 0, 0);
 
+    if (hBitmap && infoPtr->szPicture.cx)
+    {
+        HBITMAP hbmGrown = PawStrip_Grow(hBitmap, infoPtr->szPicture.cx, infoPtr->szPicture.cy,
+                                         infoPtr->nBitmapWidth, infoPtr->nBitmapHeight, comctl32_color.clrBtnFace);
+        if (hbmGrown)
+        {
+            DeleteObject(hBitmap);
+            hBitmap = hbmGrown;
+        }
+    }
+
     himlDef = GETDEFIMAGELIST(infoPtr, 0); /* fixme: correct? */
     nOldBitmaps = ImageList_GetImageCount(himlDef);
 
@@ -4646,6 +4712,24 @@ TOOLBAR_SetBitmapSize (TOOLBAR_INFO *infoPtr, WPARAM wParam, LPARAM lParam)
          * values to compute button sizes */
         FIXME("Negative bitmap sizes not supported (%d, %d)\n", width, height);
         return FALSE;
+    }
+
+    /* PawOS: we draw this program's pictures larger than it knows */
+    if (infoPtr->szPicture.cx)
+    {
+        if (width > 24 || height > 24)
+        {
+            infoPtr->szPicture.cx = infoPtr->szPicture.cy = 0;
+        }
+        else
+        {
+            if (width != -1)
+                infoPtr->szPicture.cx = width;
+            if (height != -1)
+                infoPtr->szPicture.cy = height;
+            width = SCALED(infoPtr->szPicture.cx);
+            height = SCALED(infoPtr->szPicture.cy);
+        }
     }
 
     /* width or height of -1 means no change */

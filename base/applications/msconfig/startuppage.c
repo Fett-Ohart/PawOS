@@ -43,19 +43,19 @@ StartupPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 
         LoadString(hInst, IDS_STARTUP_COLUMN_ELEMENT, szTemp, 256);
         column.pszText = szTemp;
-        column.cx = 150;
+        column.cx = MulDiv(150, GetSystemMetrics(SM_CXSMICON), 16);
         (void)ListView_InsertColumn(hStartupListCtrl, 0, &column);
 
         column.mask = LVCF_TEXT | LVCF_WIDTH;
         LoadString(hInst, IDS_STARTUP_COLUMN_CMD, szTemp, 256);
         column.pszText = szTemp;
-        column.cx = 150;
+        column.cx = MulDiv(150, GetSystemMetrics(SM_CXSMICON), 16);
         (void)ListView_InsertColumn(hStartupListCtrl, 1, &column);
 
         column.mask = LVCF_TEXT | LVCF_WIDTH;
         LoadString(hInst, IDS_STARTUP_COLUMN_PATH, szTemp, 256);
         column.pszText = szTemp;
-        column.cx = 250;
+        column.cx = MulDiv(250, GetSystemMetrics(SM_CXSMICON), 16);
         (void)ListView_InsertColumn(hStartupListCtrl, 2, &column);
 
         GetAutostartEntriesFromRegistry(HKEY_LOCAL_MACHINE, _T("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"));

@@ -346,13 +346,13 @@ typedef struct tagLISTVIEW_INFO
 #define DISP_TEXT_SIZE 260
 
 /* padding for items in list and small icon display modes */
-#define WIDTH_PADDING 12
+#define WIDTH_PADDING SCALED(12)
 
 /* padding for items in list, report and small icon display modes */
-#define HEIGHT_PADDING 1
+#define HEIGHT_PADDING SCALED(1)
 
 /* offset of items in report display mode */
-#define REPORT_MARGINX 2
+#define REPORT_MARGINX SCALED(2)
 
 /* padding for icon in large icon display mode
  *   ICON_TOP_PADDING_NOTHITABLE - space between top of box and area
@@ -366,32 +366,32 @@ typedef struct tagLISTVIEW_INFO
  *   ICON_LR_PADDING - additional width above icon size.
  *   ICON_LR_HALF - half of the above value
  */
-#define ICON_TOP_PADDING_NOTHITABLE  2
-#define ICON_TOP_PADDING_HITABLE     2
+#define ICON_TOP_PADDING_NOTHITABLE  SCALED(2)
+#define ICON_TOP_PADDING_HITABLE     SCALED(2)
 #define ICON_TOP_PADDING (ICON_TOP_PADDING_NOTHITABLE + ICON_TOP_PADDING_HITABLE)
-#define ICON_BOTTOM_PADDING          4
-#define LABEL_HOR_PADDING            5
-#define LABEL_VERT_PADDING           7
-#define ICON_LR_PADDING              16
+#define ICON_BOTTOM_PADDING          SCALED(4)
+#define LABEL_HOR_PADDING            SCALED(5)
+#define LABEL_VERT_PADDING           SCALED(7)
+#define ICON_LR_PADDING              SCALED(16)
 #define ICON_LR_HALF                 (ICON_LR_PADDING/2)
 
 /* default label width for items in list and small icon display modes */
-#define DEFAULT_LABEL_WIDTH 40
+#define DEFAULT_LABEL_WIDTH SCALED(40)
 /* maximum select rectangle width for empty text item in LV_VIEW_DETAILS */
-#define MAX_EMPTYTEXT_SELECT_WIDTH 80
+#define MAX_EMPTYTEXT_SELECT_WIDTH SCALED(80)
 
 /* default column width for items in list display mode */
-#define DEFAULT_COLUMN_WIDTH 128
+#define DEFAULT_COLUMN_WIDTH SCALED(128)
 
 /* Size of "line" scroll for V & H scrolls */
-#define LISTVIEW_SCROLL_ICON_LINE_SIZE 37
+#define LISTVIEW_SCROLL_ICON_LINE_SIZE SCALED(37)
 
 /* Padding between image and label */
-#define IMAGE_PADDING  2
+#define IMAGE_PADDING  SCALED(2)
 
 /* Padding behind the label */
-#define TRAILING_LABEL_PADDING  12
-#define TRAILING_HEADER_PADDING  11
+#define TRAILING_LABEL_PADDING  SCALED(12)
+#define TRAILING_HEADER_PADDING  SCALED(11)
 
 /* Border for the icon caption */
 #define CAPTION_BORDER  2

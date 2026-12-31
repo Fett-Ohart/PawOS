@@ -151,20 +151,12 @@ GetPossibleSettings(IN LPCTSTR DeviceName, OUT DWORD* pSettingsCount, OUT PSETTI
     DWORD iMode = 0;
     DWORD dwFlags = 0;
     PSETTINGS_ENTRY Settings = NULL;
-    HDC hDC;
     PSETTINGS_ENTRY Current;
     DWORD bpp, xres, yres;
     DWORD curDispFreq;
 
     /* Get current settings */
     *CurrentSettings = NULL;
-    hDC = CreateIC(NULL, DeviceName, NULL, NULL);
-    bpp = GetDeviceCaps(hDC, PLANES);
-    bpp *= GetDeviceCaps(hDC, BITSPIXEL);
-    xres = GetDeviceCaps(hDC, HORZRES);
-    yres = GetDeviceCaps(hDC, VERTRES);
-    DeleteDC(hDC);
-
     /* List all settings */
     devmode.dmSize = (WORD)sizeof(devmode);
     devmode.dmDriverExtra = 0;
@@ -172,6 +164,9 @@ GetPossibleSettings(IN LPCTSTR DeviceName, OUT DWORD* pSettingsCount, OUT PSETTI
     if (!EnumDisplaySettingsEx(DeviceName, ENUM_CURRENT_SETTINGS, &devmode, dwFlags))
         return NULL;
 
+    bpp = devmode.dmBitsPerPel;
+    xres = devmode.dmPelsWidth;
+    yres = devmode.dmPelsHeight;
     curDispFreq = devmode.dmDisplayFrequency;
 
     while (EnumDisplaySettingsEx(DeviceName, iMode, &devmode, dwFlags))
@@ -393,7 +388,12 @@ SettingsOnInitDialog(IN HWND hwndDlg)
     displayDevice.cb = sizeof(displayDevice);
     while (EnumDisplayDevices(NULL, iDevNum, &displayDevice, EDD_GET_DEVICE_INTERFACE_NAME))
     {
-        if ((displayDevice.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0)
+        /*
+         * PawOS: the plain picture memory from the start of the PC is listed too, beside the
+         * real driver of the same screen. With one screen, only the one in use counts.
+         */
+        if ((displayDevice.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0 &&
+            (GetSystemMetrics(SM_CMONITORS) > 1 || (displayDevice.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0))
         {
             if (AddDisplayDevice(pData, &displayDevice))
                 Result++;

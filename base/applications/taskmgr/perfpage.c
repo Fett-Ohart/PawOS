@@ -121,7 +121,7 @@ PerformancePageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
             nPerformancePageHeight = rc.bottom;
 
             /* Update window position */
-            SetWindowPos(hDlg, NULL, 15, 30, 0, 0, SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSIZE|SWP_NOZORDER);
+            SetWindowPos(hDlg, NULL, SCALED(15), SCALED(30), 0, 0, SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSIZE|SWP_NOZORDER);
 
             /*
              * Get handles to all the controls
@@ -159,7 +159,7 @@ PerformancePageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
             fmt.clrGrid = RGB(0, 128, 64);
             fmt.clrPlot0 = RGB(0, 255, 0);
             fmt.clrPlot1 = RGB(255, 0, 0);
-            fmt.GridCellWidth = fmt.GridCellHeight = 12;
+            fmt.GridCellWidth = fmt.GridCellHeight = SCALED(12);
             fmt.DrawSecondaryPlot = TaskManagerSettings.ShowKernelTimes;
             bGraph = GraphCtrl_Create(&PerformancePageCpuUsageHistoryGraph, hPerformancePageCpuUsageHistoryGraph, hDlg, &fmt);
             if (!bGraph)

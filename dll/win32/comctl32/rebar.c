@@ -217,8 +217,6 @@ typedef struct
 #define REBAR_POST_TEXT  4
 
 /* Height of vertical gripper in a CCS_VERT rebar.                 */
-/* PawOS: sizes for 100%, in the real pixels of this screen */
-#define SCALED(n)       MulDiv((n), GetSystemMetrics(SM_CXSMICON), 16)
 #define GRIPPER_HEIGHT  SCALED(16)
 
 /* Blank (background color) space before Gripper (if present).     */

@@ -152,7 +152,7 @@ void Graph_DrawCpuUsageGraph(HDC hDC, HWND hWnd)
      * Draw the font text onto the graph
      */
     rcText = rcClient;
-    InflateRect(&rcText, -2, -2);
+    InflateRect(&rcText, -SCALED(2), -SCALED(2));
     crPrevForeground = SetTextColor(hDC, RGB(0, 255, 0));
     hOldFont = SelectObject(hDC, GetStockObject(DEFAULT_GUI_FONT));
     DrawTextW(hDC, Text, -1, &rcText, DT_BOTTOM | DT_CENTER | DT_NOPREFIX | DT_SINGLELINE);
@@ -162,7 +162,7 @@ void Graph_DrawCpuUsageGraph(HDC hDC, HWND hWnd)
     /*
      * Draw the graph. So first find out how many bars we can fit
      */
-    nBars = ((rcClient.bottom - rcClient.top) - 25) / 3;
+    nBars = ((rcClient.bottom - rcClient.top) - SCALED(25)) / SCALED(3);
     nBarsUsed = (nBars * CpuUsage) / 100;
     if ((CpuUsage) && (nBarsUsed == 0))
     {
@@ -183,12 +183,12 @@ void Graph_DrawCpuUsageGraph(HDC hDC, HWND hWnd)
     /*
      * Draw the bar graph
      */
-    rcBarLeft.left =  ((rcClient.right - rcClient.left) - 33) / 2;
-    rcBarLeft.right =  rcBarLeft.left + 16;
-    rcBarRight.left = rcBarLeft.left + 17;
-    rcBarRight.right = rcBarLeft.right + 17;
-    rcBarLeft.top = rcBarRight.top = 5;
-    rcBarLeft.bottom = rcBarRight.bottom = 7;
+    rcBarLeft.left =  ((rcClient.right - rcClient.left) - SCALED(33)) / 2;
+    rcBarLeft.right =  rcBarLeft.left + SCALED(16);
+    rcBarRight.left = rcBarLeft.left + SCALED(17);
+    rcBarRight.right = rcBarLeft.right + SCALED(17);
+    rcBarLeft.top = rcBarRight.top = SCALED(5);
+    rcBarLeft.bottom = rcBarRight.bottom = SCALED(7);
 
     if (nBarsUsed < 0)     nBarsUsed = 0;
     if (nBarsUsed > nBars) nBarsUsed = nBars;
@@ -207,11 +207,11 @@ void Graph_DrawCpuUsageGraph(HDC hDC, HWND hWnd)
         FillSolidRect(hDC, &rcBarLeft, DARK_GREEN);
         FillSolidRect(hDC, &rcBarRight, DARK_GREEN);
 
-        rcBarLeft.top += 3;
-        rcBarLeft.bottom += 3;
+        rcBarLeft.top += SCALED(3);
+        rcBarLeft.bottom += SCALED(3);
 
-        rcBarRight.top += 3;
-        rcBarRight.bottom += 3;
+        rcBarRight.top += SCALED(3);
+        rcBarRight.bottom += SCALED(3);
     }
 
     /*
@@ -225,11 +225,11 @@ void Graph_DrawCpuUsageGraph(HDC hDC, HWND hWnd)
             FillSolidRect(hDC, &rcBarLeft, MEDIUM_GREEN);
             FillSolidRect(hDC, &rcBarRight, MEDIUM_GREEN);
 
-            rcBarLeft.top += 3;
-            rcBarLeft.bottom += 3;
+            rcBarLeft.top += SCALED(3);
+            rcBarLeft.bottom += SCALED(3);
 
-            rcBarRight.top += 3;
-            rcBarRight.bottom += 3;
+            rcBarRight.top += SCALED(3);
+            rcBarRight.bottom += SCALED(3);
         }
     }
     nlastBarsUsed = nBarsUsed;
@@ -243,33 +243,33 @@ void Graph_DrawCpuUsageGraph(HDC hDC, HWND hWnd)
         FillSolidRect(hDC, &rcBarLeft, BRIGHT_GREEN);
         FillSolidRect(hDC, &rcBarRight, BRIGHT_GREEN);
 
-        rcBarLeft.top += 3;
-        rcBarLeft.bottom += 3;
+        rcBarLeft.top += SCALED(3);
+        rcBarLeft.bottom += SCALED(3);
 
-        rcBarRight.top += 3;
-        rcBarRight.bottom += 3;
+        rcBarRight.top += SCALED(3);
+        rcBarRight.bottom += SCALED(3);
     }
 
     /*
      * Draw the "used" kernel bars
      */
 
-    rcBarLeft.top -=3;
-    rcBarLeft.bottom -=3;
+    rcBarLeft.top -=SCALED(3);
+    rcBarLeft.bottom -=SCALED(3);
 
-    rcBarRight.top -=3;
-    rcBarRight.bottom -=3;
+    rcBarRight.top -=SCALED(3);
+    rcBarRight.bottom -=SCALED(3);
 
     for (i=0; i<nBarsUsedKernel; i++)
     {
         FillSolidRect(hDC, &rcBarLeft, RED);
         FillSolidRect(hDC, &rcBarRight, RED);
 
-        rcBarLeft.top -=3;
-        rcBarLeft.bottom -=3;
+        rcBarLeft.top -=SCALED(3);
+        rcBarLeft.bottom -=SCALED(3);
 
-        rcBarRight.top -=3;
-        rcBarRight.bottom -=3;
+        rcBarRight.top -=SCALED(3);
+        rcBarRight.bottom -=SCALED(3);
     }
 
     SelectObject(hDC, hOldFont);
@@ -317,7 +317,7 @@ void Graph_DrawMemUsageGraph(HDC hDC, HWND hWnd)
      * Draw the font text onto the graph
      */
     rcText = rcClient;
-    InflateRect(&rcText, -2, -2);
+    InflateRect(&rcText, -SCALED(2), -SCALED(2));
     crPrevForeground = SetTextColor(hDC, RGB(0, 255, 0));
     hOldFont = SelectObject(hDC, GetStockObject(DEFAULT_GUI_FONT));
     DrawTextW(hDC, Text, -1, &rcText, DT_BOTTOM | DT_CENTER | DT_NOPREFIX | DT_SINGLELINE);
@@ -327,7 +327,7 @@ void Graph_DrawMemUsageGraph(HDC hDC, HWND hWnd)
     /*
      * Draw the graph. So first find out how many bars we can fit
      */
-    nBars = ((rcClient.bottom - rcClient.top) - 25) / 3;
+    nBars = ((rcClient.bottom - rcClient.top) - SCALED(25)) / SCALED(3);
         if (CommitChargeLimit)
     nBarsUsed = (nBars * (int)((CommitChargeTotal * 100) / CommitChargeLimit)) / 100;
     nBarsFree = nBars - nBarsUsed;
@@ -341,12 +341,12 @@ void Graph_DrawMemUsageGraph(HDC hDC, HWND hWnd)
     /*
      * Draw the bar graph
      */
-    rcBarLeft.left =  ((rcClient.right - rcClient.left) - 33) / 2;
-    rcBarLeft.right =  rcBarLeft.left + 16;
-    rcBarRight.left = rcBarLeft.left + 17;
-    rcBarRight.right = rcBarLeft.right + 17;
-    rcBarLeft.top = rcBarRight.top = 5;
-    rcBarLeft.bottom = rcBarRight.bottom = 7;
+    rcBarLeft.left =  ((rcClient.right - rcClient.left) - SCALED(33)) / 2;
+    rcBarLeft.right =  rcBarLeft.left + SCALED(16);
+    rcBarRight.left = rcBarLeft.left + SCALED(17);
+    rcBarRight.right = rcBarLeft.right + SCALED(17);
+    rcBarLeft.top = rcBarRight.top = SCALED(5);
+    rcBarLeft.bottom = rcBarRight.bottom = SCALED(7);
 
     /*
      * Draw the "free" bars
@@ -356,11 +356,11 @@ void Graph_DrawMemUsageGraph(HDC hDC, HWND hWnd)
         FillSolidRect(hDC, &rcBarLeft, DARK_GREEN);
         FillSolidRect(hDC, &rcBarRight, DARK_GREEN);
 
-        rcBarLeft.top += 3;
-        rcBarLeft.bottom += 3;
+        rcBarLeft.top += SCALED(3);
+        rcBarLeft.bottom += SCALED(3);
 
-        rcBarRight.top += 3;
-        rcBarRight.bottom += 3;
+        rcBarRight.top += SCALED(3);
+        rcBarRight.bottom += SCALED(3);
     }
 
     /*
@@ -371,11 +371,11 @@ void Graph_DrawMemUsageGraph(HDC hDC, HWND hWnd)
         FillSolidRect(hDC, &rcBarLeft, BRIGHT_GREEN);
         FillSolidRect(hDC, &rcBarRight, BRIGHT_GREEN);
 
-        rcBarLeft.top += 3;
-        rcBarLeft.bottom += 3;
+        rcBarLeft.top += SCALED(3);
+        rcBarLeft.bottom += SCALED(3);
 
-        rcBarRight.top += 3;
-        rcBarRight.bottom += 3;
+        rcBarRight.top += SCALED(3);
+        rcBarRight.bottom += SCALED(3);
     }
 
     SelectObject(hDC, hOldFont);

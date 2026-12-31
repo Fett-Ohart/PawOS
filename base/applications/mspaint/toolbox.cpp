@@ -45,13 +45,8 @@ BOOL CPaintToolBar::DoCreate(HWND hwndParent)
     if (!CWindow::Create(TOOLBARCLASSNAMEW, hwndParent, toolbarPos, NULL, style))
         return FALSE;
 
-    HIMAGELIST hImageList = ImageList_Create(16, 16, ILC_COLOR24 | ILC_MASK, 16, 0);
+    HIMAGELIST hImageList = PawStrip_LoadSmall(g_hinstExe, IDB_TOOLBARICONS, 16, RGB(255, 0, 255));
     SendMessage(TB_SETIMAGELIST, 0, (LPARAM)hImageList);
-
-    HBITMAP hbmIcons = (HBITMAP)::LoadImageW(g_hinstExe, MAKEINTRESOURCEW(IDB_TOOLBARICONS),
-                                             IMAGE_BITMAP, 256, 16, 0);
-    ImageList_AddMasked(hImageList, hbmIcons, RGB(255, 0, 255));
-    ::DeleteObject(hbmIcons);
 
     SendMessage(TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
 

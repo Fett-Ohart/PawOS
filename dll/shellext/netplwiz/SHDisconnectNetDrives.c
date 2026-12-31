@@ -26,12 +26,12 @@ VOID InitializeListView(HWND hDlg)
 
     column.mask = LVCF_WIDTH | LVCF_TEXT;
     column.pszText = szLetter;
-    column.cx = 75;
+    column.cx = MulDiv(75, GetSystemMetrics(SM_CXSMICON), 16);
     ListView_InsertColumn(hListView, 0, &column);
 
     column.mask = LVCF_WIDTH | LVCF_TEXT;
     column.pszText = szPath;
-    column.cx = 150;
+    column.cx = MulDiv(150, GetSystemMetrics(SM_CXSMICON), 16);
     ListView_InsertColumn(hListView, 1, &column);
 }
 

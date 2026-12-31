@@ -55,6 +55,153 @@ static __inline HBITMAP PawStrip_Shrink(const BYTE *Src, LONG SrcStride, INT Fro
     return hbm;
 }
 
+/*
+ * For old programs that have small pictures only: a strip of pictures From.cx x From.cy big, drawn
+ * larger with clean edges (each corner is rounded off by looking at the neighbors, the "Scale2x"
+ * way) instead of blurred. Key is the color that means see-through in a picture without alpha.
+ * The result is a 32-bit DIB section with alpha.
+ */
+static __inline DWORD *PawStrip_Twice(const DWORD *Src, INT cx, INT cy)
+{
+    DWORD *dst = (DWORD *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)cx * cy * 4 * sizeof(DWORD));
+    INT x, y;
+
+    if (!dst)
+        return NULL;
+    for (y = 0; y < cy; y++)
+        for (x = 0; x < cx; x++)
+        {
+            const DWORD *s = Src + y * cx + x;
+            DWORD e = *s, up = y ? s[-cx] : e, down = y < cy - 1 ? s[cx] : e;
+            DWORD left = x ? s[-1] : e, right = x < cx - 1 ? s[1] : e, *d = dst + (y * 2) * (cx * 2) + x * 2;
+
+            d[0] = d[1] = d[cx * 2] = d[cx * 2 + 1] = e;
+            if (up != down && left != right)
+            {
+                if (left == up) d[0] = left;
+                if (right == up) d[1] = right;
+                if (left == down) d[cx * 2] = left;
+                if (right == down) d[cx * 2 + 1] = right;
+            }
+        }
+    return dst;
+}
+
+static __inline HBITMAP PawStrip_Grow(HBITMAP hbm, INT cx, INT cy, INT cxTo, INT cyTo, COLORREF Key)
+{
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), 0, 0, 1, 32, BI_RGB } };
+    DWORD *src = NULL, *cell, *next, *dst, key = RGB(GetBValue(Key), GetGValue(Key), GetRValue(Key));
+    HBITMAP hbmNew = NULL;
+    INT count, n, x, y, sx, sy, c, w, h;
+    BOOL alpha = FALSE;
+    BITMAP bm;
+    HDC hdc;
+
+    if (!GetObjectW(hbm, sizeof(bm), &bm) || cx <= 0 || cy <= 0 || bm.bmHeight < cy || bm.bmWidth < cx)
+        return NULL;
+    count = bm.bmWidth / cx;
+
+    hdc = CreateCompatibleDC(NULL);
+    src = (DWORD *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)bm.bmWidth * bm.bmHeight * 4);
+    bmi.bmiHeader.biWidth = bm.bmWidth;
+    bmi.bmiHeader.biHeight = -bm.bmHeight;
+    if (hdc && src && GetDIBits(hdc, hbm, 0, bm.bmHeight, src, &bmi, DIB_RGB_COLORS))
+    {
+        bmi.bmiHeader.biWidth = cxTo * count;
+        bmi.bmiHeader.biHeight = -cyTo;
+        bmi.bmiHeader.biSizeImage = 0;
+        hbmNew = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, (void **)&dst, NULL, 0);
+    }
+    if (hbmNew)
+    {
+        for (n = 0; n < bm.bmWidth * bm.bmHeight && bm.bmBitsPixel == 32 && !alpha; n++)
+            alpha = (src[n] & 0xff000000) != 0;
+        for (n = 0; n < bm.bmWidth * bm.bmHeight; n++)
+        {
+            if (!alpha)
+                src[n] = (src[n] & 0xffffff) == key ? 0 : src[n] | 0xff000000;
+            else if (!(src[n] & 0xff000000))
+                src[n] = 0;
+        }
+        for (n = 0; n < count; n++)
+        {
+            cell = (DWORD *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)cx * cy * 4);
+            if (!cell)
+                break;
+            for (y = 0; y < cy; y++)
+                for (x = 0; x < cx; x++)
+                    cell[y * cx + x] = src[y * bm.bmWidth + n * cx + x];
+            for (w = cx, h = cy; w < cxTo || h < cyTo; w *= 2, h *= 2)
+            {
+                next = PawStrip_Twice(cell, w, h);
+                if (!next)
+                    break;
+                HeapFree(GetProcessHeap(), 0, cell);
+                cell = next;
+            }
+
+            /* Then down to the size asked for: the average of the area, colors count by how solid they are */
+            for (y = 0; y < cyTo; y++)
+                for (x = 0; x < cxTo; x++)
+                {
+                    INT x1 = x * w, x2 = x1 + w, y1 = y * h, y2 = y1 + h;
+                    ULONGLONG sum[4] = { 0 }, all = 0;
+                    BYTE *d = (BYTE *)&dst[y * cxTo * count + n * cxTo + x];
+
+                    for (sy = y1 / cyTo; sy * cyTo < y2; sy++)
+                        for (sx = x1 / cxTo; sx * cxTo < x2; sx++)
+                        {
+                            const BYTE *s = (const BYTE *)&cell[sy * w + sx];
+                            ULONGLONG part = (ULONGLONG)(min(x2, (sx + 1) * cxTo) - max(x1, sx * cxTo)) *
+                                             (min(y2, (sy + 1) * cyTo) - max(y1, sy * cyTo));
+                            all += part;
+                            sum[3] += part * s[3];
+                            for (c = 0; c < 3; c++)
+                                sum[c] += part * s[3] * s[c];
+                        }
+                    for (c = 0; c < 3; c++)
+                        d[c] = sum[3] ? (BYTE)((sum[c] + sum[3] / 2) / sum[3]) : 0;
+                    d[3] = (BYTE)((sum[3] + all / 2) / all);
+                }
+            HeapFree(GetProcessHeap(), 0, cell);
+        }
+    }
+    if (hdc)
+        DeleteDC(hdc);
+    if (src)
+        HeapFree(GetProcessHeap(), 0, src);
+    return hbmNew;
+}
+
+/* Strips that exist for 100% only, with the color Key for see-through */
+static __inline HIMAGELIST PawStrip_LoadSmall(HINSTANCE hInst, UINT Id, INT Size, COLORREF Key)
+{
+    INT want = PawStrip_Scale(Size);
+    HIMAGELIST himl = NULL;
+    HBITMAP hbm, grown;
+    BITMAP bm;
+
+    if (want <= Size)
+        return ImageList_LoadImageW(hInst, MAKEINTRESOURCEW(Id), Size, 0, Key, IMAGE_BITMAP, LR_CREATEDIBSECTION);
+
+    hbm = (HBITMAP)LoadImageW(hInst, MAKEINTRESOURCEW(Id), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+    if (!hbm)
+        return NULL;
+    if (GetObjectW(hbm, sizeof(bm), &bm))
+    {
+        grown = PawStrip_Grow(hbm, Size, min(Size, bm.bmHeight), want, PawStrip_Scale(min(Size, bm.bmHeight)), Key);
+        if (grown)
+        {
+            himl = ImageList_Create(want, PawStrip_Scale(min(Size, bm.bmHeight)), ILC_COLOR32 | ILC_MASK, bm.bmWidth / Size, 0);
+            if (himl)
+                ImageList_Add(himl, grown, NULL);
+            DeleteObject(grown);
+        }
+    }
+    DeleteObject(hbm);
+    return himl;
+}
+
 /* Size is the size of one picture at 100% */
 static __inline HIMAGELIST PawStrip_Load(HINSTANCE hInst, UINT Id, INT Size)
 {
@@ -89,7 +236,7 @@ static __inline HIMAGELIST PawStrip_Load(HINSTANCE hInst, UINT Id, INT Size)
     }
 
     if (!himl)
-        himl = ImageList_LoadImageW(hInst, MAKEINTRESOURCEW(Id), Size, 0, RGB(255, 0, 255), IMAGE_BITMAP, LR_CREATEDIBSECTION);
+        himl = PawStrip_LoadSmall(hInst, Id, Size, RGB(255, 0, 255));
     return himl;
 }
 

@@ -604,6 +604,17 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
         }
     }
 
+    /* PawOS: ends that fill the whole picture leave no middle to stretch, and the slider's track had a hole there */
+    if (sizingtype == ST_STRETCH)
+    {
+        LONG cx = rcSrc.right - rcSrc.left, cy = rcSrc.bottom - rcSrc.top;
+
+        if (cx > 2 && sm.cxLeftWidth + sm.cxRightWidth >= cx && dstSize.x > cx)
+            sm.cxLeftWidth = sm.cxRightWidth = (cx - 1) / 2;
+        if (cy > 2 && sm.cyTopHeight + sm.cyBottomHeight >= cy && dstSize.y > cy)
+            sm.cyTopHeight = sm.cyBottomHeight = (cy - 1) / 2;
+    }
+
     DrawStream.signature = 0x44727753;
     DrawStream.reserved = 0;
     DrawStream.unknown1 = 1;

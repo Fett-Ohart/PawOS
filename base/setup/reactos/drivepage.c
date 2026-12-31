@@ -765,7 +765,7 @@ CreateTreeListColumns(
     for (i = 0; i < nNumOfColumns; i++)
     {
         tlC.iSubItem = i;
-        tlC.cx = pColsWidth[i];
+        tlC.cx = MulDiv(pColsWidth[i], GetSystemMetrics(SM_CXSMICON), 16);
         tlC.fmt = pColsAlign[i];
 
         LoadStringW(hInstance, pIDs[i], szText, ARRAYSIZE(szText));

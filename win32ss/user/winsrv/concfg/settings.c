@@ -10,6 +10,7 @@
 /* INCLUDES *******************************************************************/
 
 #include "precomp.h"
+#include <winuser.h>
 
 // /* Undocumented user definitions */
 // #include <undocuser.h>
@@ -163,11 +164,37 @@ ConCfgOpenUserSettings(
     return Success;
 }
 
+static VOID
+SetDefaultFont(
+    IN OUT PCONSOLE_STATE_INFO ConsoleInfo)
+{
+    // wcsncpy(ConsoleInfo->FaceName, L"DejaVu Sans Mono", LF_FACESIZE);
+    // ConsoleInfo->FontSize = MAKELONG(8, 12); // 0x000C0008; // font is 8x12
+
+    StringCchCopyW(ConsoleInfo->FaceName, ARRAYSIZE(ConsoleInfo->FaceName), L"VGA"); // HACK: !!
+    // ConsoleInfo->FaceName[0] = UNICODE_NULL;
+    // ConsoleInfo->FontSize.X = 8;
+    // ConsoleInfo->FontSize.Y = 12;
+    ConsoleInfo->FontSize.X = 0;  // HACK: !!
+    ConsoleInfo->FontSize.Y = 16; // HACK: !!
+    ConsoleInfo->FontFamily = FF_DONTCARE;
+    ConsoleInfo->FontWeight = FW_NORMAL; // FW_DONTCARE;
+
+    /* PawOS: the VGA letters exist in one size only. On a sharper screen take letters that can grow. */
+    if (GetSystemMetrics(SM_CYICON) > 32)
+    {
+        StringCchCopyW(ConsoleInfo->FaceName, ARRAYSIZE(ConsoleInfo->FaceName), L"DejaVu Sans Mono");
+        ConsoleInfo->FontSize.Y = (SHORT)MulDiv(16, GetSystemMetrics(SM_CYICON), 32);
+        ConsoleInfo->FontFamily = FIXED_PITCH | FF_MODERN | TMPF_VECTOR | TMPF_TRUETYPE;
+    }
+}
+
 BOOLEAN
 ConCfgReadUserSettings(
     IN OUT PCONSOLE_STATE_INFO ConsoleInfo,
     IN BOOLEAN DefaultSettings)
 {
+    DWORD FontScale, cbScale;
     BOOLEAN Success = FALSE;
     HKEY  hKey;
     DWORD dwNumValues = 0;
@@ -336,6 +363,26 @@ ConCfgReadUserSettings(
         }
     }
 
+    /*
+     * PawOS: the letter size is saved in pixels. When the size of everything
+     * has changed since then, let the letters follow it.
+     */
+    dwType = 0;
+    cbScale = sizeof(FontScale);
+    if (RegQueryValueExW(hKey, L"FontScale", NULL, &dwType, (PBYTE)&FontScale, &cbScale) == ERROR_SUCCESS &&
+        dwType == REG_DWORD && FontScale != 0 && FontScale != (DWORD)GetSystemMetrics(SM_CYICON))
+    {
+        if (!wcscmp(ConsoleInfo->FaceName, L"VGA"))
+        {
+            SetDefaultFont(ConsoleInfo);
+        }
+        else
+        {
+            ConsoleInfo->FontSize.X = (SHORT)MulDiv(ConsoleInfo->FontSize.X, GetSystemMetrics(SM_CYICON), FontScale);
+            ConsoleInfo->FontSize.Y = (SHORT)MulDiv(ConsoleInfo->FontSize.Y, GetSystemMetrics(SM_CYICON), FontScale);
+        }
+    }
+
     RegCloseKey(hKey);
     return Success;
 }
@@ -386,6 +433,9 @@ do {                                                                            
 
     Storage = MAKELONG(ConsoleInfo->FontSize.X, ConsoleInfo->FontSize.Y); // Width, Height
     SetConsoleSetting(L"FontSize", REG_DWORD, sizeof(DWORD), &Storage, 0);
+
+    Storage = GetSystemMetrics(SM_CYICON);
+    SetConsoleSetting(L"FontScale", REG_DWORD, sizeof(DWORD), &Storage, 0);
 
     SetConsoleSetting(L"FontWeight", REG_DWORD, sizeof(DWORD), &ConsoleInfo->FontWeight, FW_DONTCARE);
 
@@ -442,25 +492,7 @@ ConCfgInitDefaultSettings(
 
 /// HKCU,"Console","LoadConIme",0x00010003,1
 
-    // wcsncpy(ConsoleInfo->FaceName, L"DejaVu Sans Mono", LF_FACESIZE);
-    // ConsoleInfo->FontSize = MAKELONG(8, 12); // 0x000C0008; // font is 8x12
-
-    StringCchCopyW(ConsoleInfo->FaceName, ARRAYSIZE(ConsoleInfo->FaceName), L"VGA"); // HACK: !!
-    // ConsoleInfo->FaceName[0] = UNICODE_NULL;
-    // ConsoleInfo->FontSize.X = 8;
-    // ConsoleInfo->FontSize.Y = 12;
-    ConsoleInfo->FontSize.X = 0;  // HACK: !!
-    ConsoleInfo->FontSize.Y = 16; // HACK: !!
-    ConsoleInfo->FontFamily = FF_DONTCARE;
-    ConsoleInfo->FontWeight = FW_NORMAL; // FW_DONTCARE;
-
-    /* PawOS: the VGA letters exist in one size only. On a sharper screen take letters that can grow. */
-    if (GetSystemMetrics(SM_CYICON) > 32)
-    {
-        StringCchCopyW(ConsoleInfo->FaceName, ARRAYSIZE(ConsoleInfo->FaceName), L"DejaVu Sans Mono");
-        ConsoleInfo->FontSize.Y = (SHORT)MulDiv(16, GetSystemMetrics(SM_CYICON), 32);
-        ConsoleInfo->FontFamily = FIXED_PITCH | FF_MODERN | TMPF_VECTOR | TMPF_TRUETYPE;
-    }
+    SetDefaultFont(ConsoleInfo);
 
     /* Initialize the default properties */
 

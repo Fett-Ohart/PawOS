@@ -36,6 +36,8 @@
 #include <wine/unicode.h>
 
 #include "wordpad.h"
+#include <commctrl.h>
+#include <reactos/pawstrip.h>
 
 #ifdef NONAMELESSUNION
 # define U(x)  (x).u
@@ -1868,20 +1870,20 @@ static LRESULT OnCreate( HWND hWnd )
 
     hFontListWnd = CreateWindowExW(0, WC_COMBOBOXEXW, NULL,
                       WS_BORDER | WS_VISIBLE | WS_CHILD | CBS_DROPDOWN | CBS_SORT,
-                      0, 0, 200, 150, hReBarWnd, (HMENU)IDC_FONTLIST, hInstance, NULL);
+                      0, 0, PawStrip_Scale(200), PawStrip_Scale(150), hReBarWnd, (HMENU)IDC_FONTLIST, hInstance, NULL);
 
     rbb.hwndChild = hFontListWnd;
-    rbb.cx = 200;
+    rbb.cx = PawStrip_Scale(200);
     rbb.wID = BANDID_FONTLIST;
 
     SendMessageW(hReBarWnd, RB_INSERTBANDW, -1, (LPARAM)&rbb);
 
     hSizeListWnd = CreateWindowExW(0, WC_COMBOBOXEXW, NULL,
                       WS_BORDER | WS_VISIBLE | WS_CHILD | CBS_DROPDOWN,
-                      0, 0, 50, 150, hReBarWnd, (HMENU)IDC_SIZELIST, hInstance, NULL);
+                      0, 0, PawStrip_Scale(50), PawStrip_Scale(150), hReBarWnd, (HMENU)IDC_SIZELIST, hInstance, NULL);
 
     rbb.hwndChild = hSizeListWnd;
-    rbb.cx = 50;
+    rbb.cx = PawStrip_Scale(50);
     rbb.fStyle ^= RBBS_BREAK;
     rbb.wID = BANDID_SIZELIST;
 
