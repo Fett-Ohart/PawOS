@@ -39,6 +39,9 @@ Memory that seems left behind after programs were there (11 pieces of 1 KB per p
 
 ## Building it
 
+Nouveau has settings of its own in `kernel/families/nvidia`. After changing one, run `new-linux.py settings LINUX` first; the first build in a new work folder needs it too.
+
+    python3 tools/new-linux.py settings LINUX
     python3 tools/new-linux.py try LINUX --with-nvidia
     python3 tools/new-linux.py join LINUX /some/where/nouveau.obj
     cmake ... -DGRAFT_NVIDIA=/some/where/nouveau.obj    then    ninja lxnouveau
