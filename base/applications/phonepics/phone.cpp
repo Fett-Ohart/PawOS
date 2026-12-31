@@ -738,7 +738,15 @@ static void ReadPhone()
     }
     free(Storages);
     if (!s_Ptp.IsBroken())
+    {
+        {
+            CLock Lock;
+            /* "Plug it in again": it is */
+            if (g_Phone.Copy == COPY_UNPLUGGED)
+                g_Phone.Copy = COPY_NOTHING;
+        }
         SetState(PHONE_READY);
+    }
 }
 
 static DWORD WINAPI Worker(PVOID)
