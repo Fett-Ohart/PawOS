@@ -431,6 +431,14 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
         set(CMAKE_PDB_OUTPUT_DIRECTORY "${REACTOS_BINARY_DIR}/symbols")
     endif()
 
+    # The PawOS Player and Reader (base/applications/pawmedia) need C++23 and 64 bits
+    if(ARCH STREQUAL "amd64" AND CMAKE_C_COMPILER_ID STREQUAL "GNU" AND NOT CMAKE_CXX_COMPILER_VERSION VERSION_LESS 13)
+        set(PAWOS_MEDIA TRUE)
+    else()
+        set(PAWOS_MEDIA FALSE)
+        message(STATUS "Player and Reader are left out: they need a 64-bit build with GCC 13 or newer")
+    endif()
+
     # WoW64 in one command: -DREACTOS_WOW64_GUEST=ON on an amd64 configure
     # provisions the 32-bit guest world itself. The guest inherently needs a
     # second ARCH=i386 SARCH=wow64 build tree; instead of requiring the user to

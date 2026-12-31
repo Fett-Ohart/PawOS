@@ -1,0 +1,24 @@
+// Stands in for Chromium's file of the same name: PawOS builds this library only for 64-bit Windows programs, with GCC.
+#ifndef BUILD_BUILD_CONFIG_H_
+#define BUILD_BUILD_CONFIG_H_
+#define BUILDFLAG_CAT_INDIRECT(a, b) a ## b
+#define BUILDFLAG_CAT(a, b) BUILDFLAG_CAT_INDIRECT(a, b)
+#define BUILDFLAG(flag) (BUILDFLAG_CAT(BUILDFLAG_INTERNAL_, flag)())
+#define BUILDFLAG_INTERNAL_IS_WIN() (1)
+#define BUILDFLAG_INTERNAL_IS_ANDROID() (0)
+#define BUILDFLAG_INTERNAL_IS_APPLE() (0)
+#define BUILDFLAG_INTERNAL_IS_ASMJS() (0)
+#define BUILDFLAG_INTERNAL_IS_CHROMEOS() (0)
+#define BUILDFLAG_INTERNAL_IS_FUCHSIA() (0)
+#define BUILDFLAG_INTERNAL_IS_IOS() (0)
+#define BUILDFLAG_INTERNAL_IS_LINUX() (0)
+#define BUILDFLAG_INTERNAL_IS_MAC() (0)
+#define BUILDFLAG_INTERNAL_IS_POSIX() (0)
+#define COMPILER_GCC 1
+#define ARCH_CPU_X86_FAMILY 1
+#define ARCH_CPU_X86_64 1
+#define ARCH_CPU_64_BITS 1
+#define ARCH_CPU_LITTLE_ENDIAN 1
+#define WCHAR_T_IS_16_BIT 1
+#define WCHAR_T_IS_UTF16 1
+#endif
