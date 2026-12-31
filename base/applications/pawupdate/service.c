@@ -731,6 +731,28 @@ static BOOL TakeReady(void)
     return FALSE;
 }
 
+/* What is in it for the window, without reading every file of the PC again: whatever got downloaded was needed */
+static void CountReady(void)
+{
+    WCHAR path[MAX_PATH];
+    UINT i;
+
+    for (i = 0; i < s_List.Count; i++)
+    {
+        const PU_ENTRY *entry = &s_List.Entries[i];
+        if (entry->What == PU_PUT)
+        {
+            StagePath(s_Root, s_Local.Note.Version, i, path);
+            if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+                continue;
+            s_Local.PartBytes[entry->Part] += entry->Packed;
+        }
+        else if (entry->What == PU_DROP)
+            continue;
+        s_Local.PartFiles[entry->Part]++;
+    }
+}
+
 /***** was that a good start? *****/
 
 static BOOL ExplorerRuns(void)
@@ -835,6 +857,8 @@ static void AfterStart(void)
         Trees_SetTry(root, 0);
         WriteText(L"Failed", version);
         WriteText(L"Trying", NULL);
+        /* Not offered again as if nothing had happened. Whoever looks and wants it still can, most of it is here already. */
+        WriteText(L"Ready", NULL);
     }
 }
 
@@ -895,7 +919,10 @@ static void WINAPI Main(DWORD argc, LPWSTR *argv)
     Report(SERVICE_RUNNING);
     AfterStart();
     if (TakeReady())
+    {
+        CountReady();
         s_Local.State = PS_READY;
+    }
     Publish();
 
     wait[0] = s_Quit;
