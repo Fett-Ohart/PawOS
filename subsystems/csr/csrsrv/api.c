@@ -886,6 +886,51 @@ CsrApiRequestThread(
     return Status;
 }
 
+/*
+ * Everyone may connect to the API port, also programs that run with a
+ * restricted token, like the helpers of a browser. No other rights for them.
+ */
+static
+NTSTATUS
+CsrpCreateApiPortSD(OUT PSECURITY_DESCRIPTOR *ApiPortSd)
+{
+    static const SID SystemSid = {SID_REVISION, 1, {SECURITY_NT_AUTHORITY}, {SECURITY_LOCAL_SYSTEM_RID}};
+    static const SID WorldSid = {SID_REVISION, 1, {SECURITY_WORLD_SID_AUTHORITY}, {SECURITY_WORLD_RID}};
+    static const SID RestrictedSid = {SID_REVISION, 1, {SECURITY_NT_AUTHORITY}, {SECURITY_RESTRICTED_CODE_RID}};
+    PSECURITY_DESCRIPTOR Sd;
+    PACL Dacl;
+    ULONG Length;
+    NTSTATUS Status;
+
+    /* Every ACE holds the first ULONG of its SID already */
+    Length = sizeof(ACL) + 3 * (sizeof(ACCESS_ALLOWED_ACE) + sizeof(SID));
+
+    Sd = RtlAllocateHeap(CsrHeap, 0, SECURITY_DESCRIPTOR_MIN_LENGTH + Length);
+    if (!Sd) return STATUS_NO_MEMORY;
+    Dacl = (PACL)((ULONG_PTR)Sd + SECURITY_DESCRIPTOR_MIN_LENGTH);
+
+    Status = RtlCreateSecurityDescriptor(Sd, SECURITY_DESCRIPTOR_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlCreateAcl(Dacl, Length, ACL_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, PORT_ALL_ACCESS, (PSID)&SystemSid);
+    if (NT_SUCCESS(Status))
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, PORT_CONNECT | READ_CONTROL, (PSID)&WorldSid);
+    if (NT_SUCCESS(Status))
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, PORT_CONNECT | READ_CONTROL, (PSID)&RestrictedSid);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetDaclSecurityDescriptor(Sd, TRUE, Dacl, FALSE);
+
+    if (!NT_SUCCESS(Status))
+    {
+        RtlFreeHeap(CsrHeap, 0, Sd);
+        return Status;
+    }
+
+    *ApiPortSd = Sd;
+    return STATUS_SUCCESS;
+}
+
 /*++
  * @name CsrApiPortInitialize
  *
@@ -905,6 +950,7 @@ NTAPI
 CsrApiPortInitialize(VOID)
 {
     ULONG Size;
+    PSECURITY_DESCRIPTOR PortSd;
     OBJECT_ATTRIBUTES ObjectAttributes;
     NTSTATUS Status;
     HANDLE hRequestEvent, hThread;
@@ -932,14 +978,16 @@ CsrApiPortInitialize(VOID)
                 sizeof(CSR_API_CONNECTINFO), sizeof(CSR_API_MESSAGE));
     }
 
-    /* FIXME: Create a Security Descriptor */
+    /* Create Security Descriptor for this Port */
+    Status = CsrpCreateApiPortSD(&PortSd);
+    if (!NT_SUCCESS(Status)) return Status;
 
     /* Initialize the Attributes */
     InitializeObjectAttributes(&ObjectAttributes,
                                &CsrApiPortName,
                                0,
                                NULL,
-                               NULL /* FIXME: Use the Security Descriptor */);
+                               PortSd);
 
     /* Create the Port Object */
     Status = NtCreatePort(&CsrApiPort,
@@ -947,6 +995,7 @@ CsrApiPortInitialize(VOID)
                           sizeof(CSR_API_CONNECTINFO),
                           sizeof(CSR_API_MESSAGE),
                           16 * PAGE_SIZE);
+    RtlFreeHeap(CsrHeap, 0, PortSd);
     if (NT_SUCCESS(Status))
     {
         /* Create the event the Port Thread will use */

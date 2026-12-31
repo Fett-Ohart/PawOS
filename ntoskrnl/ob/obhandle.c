@@ -3186,6 +3186,7 @@ ObInsertObject(IN PVOID Object,
     PVOID InsertObject;
     PSECURITY_DESCRIPTOR ParentDescriptor = NULL;
     BOOLEAN SdAllocated = FALSE;
+    BOOLEAN KeepSecurity;
     POBJECT_HEADER_NAME_INFO ObjectNameInfo;
     OBP_LOOKUP_CONTEXT Context;
     ACCESS_STATE LocalAccessState;
@@ -3233,7 +3234,19 @@ ObInsertObject(IN PVOID Object,
 
     /* Check if the object is unnamed and also doesn't have security */
     PreviousMode = KeGetPreviousMode();
-    if (!(ObjectType->TypeInfo.SecurityRequired) && !(ObjectName))
+    KeepSecurity = ObjectType->TypeInfo.SecurityRequired;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    /* An unnamed object keeps the security descriptor a program gave it, so that
+     * DuplicateHandle can't add access the descriptor doesn't allow. Chromium
+     * checks that its read-only shared memory really can't be made writable. */
+    if ((PreviousMode != KernelMode) &&
+        (ObjectCreateInfo->SecurityDescriptor) &&
+        (ObjectType->TypeInfo.SecurityProcedure == SeDefaultObjectMethod))
+    {
+        KeepSecurity = TRUE;
+    }
+#endif
+    if (!(KeepSecurity) && !(ObjectName))
     {
         /* Assume failure */
         *Handle = NULL;
@@ -3390,7 +3403,7 @@ ObInsertObject(IN PVOID Object,
     if (InsertObject == Object)
     {
         /* Check if it's named or forces security */
-        if ((ObjectName) || (ObjectType->TypeInfo.SecurityRequired))
+        if ((ObjectName) || (KeepSecurity))
         {
             /* Make sure it's inserted into an object directory */
             if ((ObjectNameInfo) && (ObjectNameInfo->Directory))

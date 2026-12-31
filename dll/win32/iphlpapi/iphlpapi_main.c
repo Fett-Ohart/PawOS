@@ -623,6 +623,189 @@ DWORD WINAPI ConvertInterfaceGuidToLuid(const GUID *InterfaceGuid,
     return ERROR_NOT_FOUND;
 }
 
+/* The name the user sees for a network connection, "Local Area Connection" */
+static VOID
+aliasFromGuid(const GUID *InterfaceGuid, PWSTR Alias, SIZE_T Length)
+{
+    WCHAR KeyName[160], Name[IF_MAX_STRING_SIZE + 1];
+    DWORD Size = sizeof(Name) - sizeof(WCHAR), Type;
+    HKEY Key;
+
+    StringCchPrintfW(KeyName, ARRAYSIZE(KeyName),
+                     L"SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\"
+                     L"{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}\\Connection",
+                     InterfaceGuid->Data1, InterfaceGuid->Data2, InterfaceGuid->Data3,
+                     InterfaceGuid->Data4[0], InterfaceGuid->Data4[1], InterfaceGuid->Data4[2],
+                     InterfaceGuid->Data4[3], InterfaceGuid->Data4[4], InterfaceGuid->Data4[5],
+                     InterfaceGuid->Data4[6], InterfaceGuid->Data4[7]);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, KeyName, 0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS)
+        return;
+    ZeroMemory(Name, sizeof(Name));
+    if (RegQueryValueExW(Key, L"Name", NULL, &Type, (LPBYTE)Name, &Size) == ERROR_SUCCESS && Type == REG_SZ)
+        StringCchCopyW(Alias, Length, Name);
+    RegCloseKey(Key);
+}
+
+DWORD WINAPI AllocateAndGetIfTableFromStack(PMIB_IFTABLE *ppIfTable, BOOL bOrder, HANDLE heap, DWORD flags);
+
+/* What the old row and the adapter list know, in the shape of the new row */
+static VOID
+ifRow2FromMibIfRow(const MIB_IFROW *Row, const IP_ADAPTER_INFO *Adapters, PMIB_IF_ROW2 Row2)
+{
+    const IP_ADAPTER_INFO *Adapter;
+    BOOL Loopback = (Row->dwType == IF_TYPE_SOFTWARE_LOOPBACK);
+
+    ZeroMemory(Row2, sizeof(*Row2));
+    luidFromMibIfRow(Row, &Row2->InterfaceLuid);
+    Row2->InterfaceIndex = Row->dwIndex;
+
+    interfaceNameFromRow(Row, Row2->Description, ARRAYSIZE(Row2->Description));
+    StringCchCopyW(Row2->Alias, ARRAYSIZE(Row2->Alias), Row2->Description);
+    if (guidFromInterfaceName(Row->bDescr, Row->dwDescrLen, &Row2->InterfaceGuid))
+        aliasFromGuid(&Row2->InterfaceGuid, Row2->Alias, ARRAYSIZE(Row2->Alias));
+    for (Adapter = Adapters; Adapter; Adapter = Adapter->Next)
+    {
+        if (Adapter->Index == Row->dwIndex && Adapter->Description[0])
+        {
+            MultiByteToWideChar(CP_ACP, 0, Adapter->Description, -1,
+                                Row2->Description, ARRAYSIZE(Row2->Description));
+            break;
+        }
+    }
+
+    Row2->PhysicalAddressLength = min(Row->dwPhysAddrLen, IF_MAX_PHYS_ADDRESS_LENGTH);
+    Row2->PhysicalAddressLength = min(Row2->PhysicalAddressLength, sizeof(Row->bPhysAddr));
+    CopyMemory(Row2->PhysicalAddress, Row->bPhysAddr, Row2->PhysicalAddressLength);
+    CopyMemory(Row2->PermanentPhysicalAddress, Row->bPhysAddr, Row2->PhysicalAddressLength);
+    Row2->Mtu = Row->dwMtu;
+    Row2->Type = Row->dwType;
+    Row2->TunnelType = TUNNEL_TYPE_NONE;
+    Row2->MediaType = Loopback ? NdisMediumLoopback : NdisMedium802_3;
+    Row2->PhysicalMediumType = NdisPhysicalMediumUnspecified;
+    Row2->AccessType = Loopback ? NET_IF_ACCESS_LOOPBACK : NET_IF_ACCESS_BROADCAST;
+    Row2->DirectionType = NET_IF_DIRECTION_SENDRECEIVE;
+    Row2->InterfaceAndOperStatusFlags.HardwareInterface = !Loopback;
+    Row2->InterfaceAndOperStatusFlags.ConnectorPresent = !Loopback;
+    Row2->ConnectionType = NET_IF_CONNECTION_DEDICATED;
+    Row2->AdminStatus = NET_IF_ADMIN_STATUS_UP;
+
+    if (Row->dwOperStatus >= MIB_IF_OPER_STATUS_CONNECTED || Loopback)
+    {
+        Row2->OperStatus = IfOperStatusUp;
+        Row2->MediaConnectState = MediaConnectStateConnected;
+    }
+    else
+    {
+        Row2->OperStatus = IfOperStatusDown;
+        Row2->MediaConnectState = MediaConnectStateDisconnected;
+        Row2->InterfaceAndOperStatusFlags.NotMediaConnected = TRUE;
+    }
+
+    Row2->TransmitLinkSpeed = Row2->ReceiveLinkSpeed = Row->dwSpeed;
+    Row2->InOctets = Row2->InUcastOctets = Row->dwInOctets;
+    Row2->InUcastPkts = Row->dwInUcastPkts;
+    Row2->InNUcastPkts = Row->dwInNUcastPkts;
+    Row2->InDiscards = Row->dwInDiscards;
+    Row2->InErrors = Row->dwInErrors;
+    Row2->InUnknownProtos = Row->dwInUnknownProtos;
+    Row2->OutOctets = Row2->OutUcastOctets = Row->dwOutOctets;
+    Row2->OutUcastPkts = Row->dwOutUcastPkts;
+    Row2->OutNUcastPkts = Row->dwOutNUcastPkts;
+    Row2->OutDiscards = Row->dwOutDiscards;
+    Row2->OutErrors = Row->dwOutErrors;
+    Row2->OutQLen = Row->dwOutQLen;
+}
+
+VOID WINAPI FreeMibTable(PVOID Memory)
+{
+    TRACE("(%p)\n", Memory);
+    HeapFree(GetProcessHeap(), 0, Memory);
+}
+
+DWORD WINAPI GetIfTable2Ex(MIB_IF_TABLE_LEVEL Level, PMIB_IF_TABLE2 *Table)
+{
+    PIP_ADAPTER_INFO Adapters = NULL;
+    PMIB_IF_TABLE2 Table2;
+    PMIB_IFTABLE Rows;
+    ULONG Size = 0;
+    DWORD i, ret;
+
+    TRACE("(%d, %p)\n", Level, Table);
+
+    if (!Table || Level < MibIfTableNormal || Level > MibIfTableNormalWithoutStatistics)
+        return ERROR_INVALID_PARAMETER;
+    *Table = NULL;
+
+    ret = AllocateAndGetIfTableFromStack(&Rows, TRUE, GetProcessHeap(), 0);
+    if (ret != NO_ERROR)
+        return ret;
+
+    /* Only for the names of the cards, the rows do without them */
+    if (GetAdaptersInfo(NULL, &Size) == ERROR_BUFFER_OVERFLOW)
+    {
+        Adapters = HeapAlloc(GetProcessHeap(), 0, Size);
+        if (Adapters && GetAdaptersInfo(Adapters, &Size) != NO_ERROR)
+        {
+            HeapFree(GetProcessHeap(), 0, Adapters);
+            Adapters = NULL;
+        }
+    }
+
+    Table2 = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                       FIELD_OFFSET(MIB_IF_TABLE2, Table) + (SIZE_T)max(Rows->dwNumEntries, 1) * sizeof(MIB_IF_ROW2));
+    if (Table2)
+    {
+        for (i = 0; i < Rows->dwNumEntries; i++)
+            ifRow2FromMibIfRow(&Rows->table[i], Adapters, &Table2->Table[i]);
+        Table2->NumEntries = Rows->dwNumEntries;
+        *Table = Table2;
+    }
+
+    if (Adapters)
+        HeapFree(GetProcessHeap(), 0, Adapters);
+    HeapFree(GetProcessHeap(), 0, Rows);
+    return Table2 ? NO_ERROR : ERROR_NOT_ENOUGH_MEMORY;
+}
+
+DWORD WINAPI GetIfTable2(PMIB_IF_TABLE2 *Table)
+{
+    return GetIfTable2Ex(MibIfTableNormal, Table);
+}
+
+DWORD WINAPI GetIfEntry2Ex(MIB_IF_TABLE_LEVEL Level, PMIB_IF_ROW2 Row)
+{
+    PMIB_IF_TABLE2 Table;
+    DWORD i, ret;
+
+    TRACE("(%d, %p)\n", Level, Row);
+
+    if (!Row || (!Row->InterfaceLuid.Value && !Row->InterfaceIndex))
+        return ERROR_INVALID_PARAMETER;
+
+    ret = GetIfTable2Ex(Level, &Table);
+    if (ret != NO_ERROR)
+        return ret;
+
+    /* The LUID counts when both are given */
+    ret = ERROR_FILE_NOT_FOUND;
+    for (i = 0; i < Table->NumEntries && ret != NO_ERROR; i++)
+    {
+        if (Row->InterfaceLuid.Value ? Table->Table[i].InterfaceLuid.Value == Row->InterfaceLuid.Value
+                                     : Table->Table[i].InterfaceIndex == Row->InterfaceIndex)
+        {
+            *Row = Table->Table[i];
+            ret = NO_ERROR;
+        }
+    }
+    FreeMibTable(Table);
+    return ret;
+}
+
+DWORD WINAPI GetIfEntry2(PMIB_IF_ROW2 Row)
+{
+    return GetIfEntry2Ex(MibIfTableNormal, Row);
+}
+
 /******************************************************************
  *    AllocateAndGetIfTableFromStack (IPHLPAPI.@)
  *

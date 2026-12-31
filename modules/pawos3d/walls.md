@@ -7,11 +7,11 @@ State: December 31, 2026. "Seen" means tried in PawOS. "Read" means looked up in
 | Step | State | What breaks first |
 |---|---|---|
 | 1. `SteamSetup.exe` runs (32-bit) | seen: runs to its last page on an installed PawOS | done |
-| 2. `Steam.exe` starts and updates itself (about 66 64-bit and 29 32-bit files) | seen: it starts, reaches Valve's server and downloads its update | four bugs of ours, all fixed, see "What stopped Steam" |
-| 3. The client's main window | not tried | read: its libraries ask for 24 functions PawOS doesn't have; a missing name stops a program before it starts. The full list is below |
-| 4. The built-in web browser (Chromium, `steamwebhelper.exe`), which draws nearly everything | not tried | read: its sandbox wants process rules, app containers and event tracing. Then drawing: it can use software drawing (guess) |
+| 2. `Steam.exe` starts and updates itself (about 66 64-bit and 29 32-bit files) | seen: both rounds of updates install, then the newest 64-bit version starts by itself | done, bugs of ours on the way, see "What stopped Steam" |
+| 3. The client itself | seen: starts, its window shows the loading picture | everything after that is drawn by the web browser of step 4 |
+| 4. The built-in web browser (Chromium, `steamwebhelper.exe`), which draws nearly everything | seen: its main process runs; the locked-down helper processes are being worked on | see "What stopped the web browser" |
 | 5. Signing in, buying, downloading 50 GB or more | **the owner's own step, on their own account** | needs a drive that holds up under long writing. FAT32 can't hold files over 4 GB, so NTFS or Btrfs |
-| 6. Steam's service (`SteamService.exe`, 32-bit) | not tried | guess: installing a service from a 32-bit program |
+| 6. Steam's service (`SteamService.exe`, 32-bit) | seen: installs and starts | it crashed on `CloseTrace`, fixed |
 
 Steam's own program has been 64-bit since December 2025, so 32-bit programs matter for its installer, service and helpers, not for its window.
 
@@ -26,6 +26,23 @@ Steam's own program has been 64-bit since December 2025, so 32-bit programs matt
   and can't undo, `dll/win32/ktmw32/ktmw32.c` says what that means.
 - **One file missing from a big folder's listing.** `FindNextFile` dropped a file when its name ended on the very last byte of the 16 KB buffer (`<=` where `<` was right, `dll/win32/kernel32/client/file/find.c`).
   Steam missed one of its 6,923 files, a different one each time, and installed everything again. `tests/listcheck.c` finds it. The line came from ReactOS, so any program there can meet it.
+
+### What stopped the web browser
+
+Steam's window is Chromium 126. It runs its helpers locked down, and asks far more of the system than an ordinary program. In the order they showed up:
+
+- **Process times and counters refused.** `NtQueryInformationProcess` wanted full query rights where Windows takes the limited ones.
+- **Shared memory that must stay read-only.** A security descriptor given to an unnamed object was thrown away, so any copy of the handle could get writing back. `ObInsertObject` keeps it now.
+- **Missing or empty functions:** `QueryUnbiasedInterruptTimePrecise`, `CompareObjectHandles`, `GetPointerDevice`, `NetGetAadJoinInformation`, `SHGetPropertyStoreForWindow`,
+  `GetIfTable2` and its family (the list of network cards), `SetProcessDpiAwareness`, `WSASendMsg`, `FreeLibraryWhenCallbackReturns`. `tools/stubhits.py` lists the empty ones a program folder asks for.
+  `CancelSynchronousIo` and `SHGetPropertyStoreForWindow` still only say "not implemented", politely.
+- **Integrity levels.** The kernel didn't know them, so no locked-down token could be made. Tokens now carry, copy and report a level. **Nothing is denied because of it yet**, so this sandbox is weaker than on Windows.
+- **A token that pointed at freed memory.** `NtFilterToken` copied the list of restricting SIDs but not the SIDs. The bug came from ReactOS; it can hand out wrong rights or crash.
+- **The door to CSRSS** (`\Windows\ApiPort`) was closed to restricted programs, so none could start. Everyone may connect now, as on Windows.
+- **The shape of system calls.** Chromium reroutes some calls and only does it when ntdll's stubs look byte for byte like Windows'. Ours had the first two instructions swapped.
+
+`tests/tokencheck.c` makes the two kinds of token and starts a child with each: 0 wrong in 64-bit. The 32-bit one found that the kernel laid out token groups four bytes too tight
+for the 32-bit layer; fixed, not run again yet.
 
 In the sandbox where this was tested all secure traffic is re-signed by a gateway, so its certificate was added to the test VM by hand. A normal PC doesn't need that.
 

@@ -1,12 +1,15 @@
 """vm.py NAME shot FILE | type TEXT | key K... | mon CMD | wait SECS   (several can follow each other with ,)"""
 import socket,sys,time
 from PIL import Image
-D='/home/user/w3d/vm/'+sys.argv[1]; K={' ':'spc','\\':'backslash','.':'dot',':':'shift-semicolon','-':'minus','/':'slash','&':'shift-7','%':'shift-5','>':'shift-dot','|':'shift-backslash','=':'equal','"':'shift-apostrophe',',':'comma','_':'shift-minus','(':'shift-9',')':'shift-0','+':'shift-equal',';':'semicolon','*':'shift-8'}
+D='/home/user/w3d/vm/'+sys.argv[1]; K={'~':'shift-grave_accent',' ':'spc','\\':'backslash','.':'dot',':':'shift-semicolon','-':'minus','/':'slash','&':'shift-7','%':'shift-5','>':'shift-dot','|':'shift-backslash','=':'equal','"':'shift-apostrophe',',':'comma','_':'shift-minus','(':'shift-9',')':'shift-0','+':'shift-equal',';':'semicolon','*':'shift-8'}
 def mon(cs,gap=.06):
     s=socket.socket(socket.AF_UNIX);s.connect(D+'/mon.sock');s.settimeout(120);out=''
     def rd():
         b=b''
-        while not b.rstrip().endswith(b'(qemu)'):b+=s.recv(65536)
+        while not b.rstrip().endswith(b"(qemu)"):
+            x=s.recv(65536)
+            if not x:sys.exit()
+            b+=x
         return b.decode(errors='replace')
     rd()
     for c in cs:s.send(c.encode()+b'\n');out+=rd();time.sleep(gap)

@@ -261,3 +261,24 @@ WerRegisterRuntimeExceptionModule(
     UNREFERENCED_PARAMETER(pContext);
     return E_NOTIMPL;
 }
+
+BOOL
+WINAPI
+CompareObjectHandles(
+    _In_ HANDLE hFirstObjectHandle,
+    _In_ HANDLE hSecondObjectHandle)
+{
+    return K32pResult(NtCompareObjects(hFirstObjectHandle, hSecondObjectHandle));
+}
+
+/* The kernel can't reach into another thread's waiting call. Callers are
+ * told so and wait for the call to end by itself. */
+BOOL
+WINAPI
+CancelSynchronousIo(
+    _In_ HANDLE hThread)
+{
+    UNREFERENCED_PARAMETER(hThread);
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}
