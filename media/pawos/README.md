@@ -42,6 +42,11 @@ real loading progress. Everything else falls back to the 16 color screen.
   1024x768 on BIOS computers and the biggest that fits on UEFI ones). The text mode Setup doesn't use it.
 - A blue screen goes back to that video mode by itself on BIOS computers (`hal/halx86/generic/x86bios.c`).
 
+**Its sound** is `boot/bootsound.wav`, made in code except for one bark (Freesound 630648, public domain, CC0).
+`python3 boot/make_bootsound.py` packs it into `ntoskrnl/inbv/resources/bootsnd.bin`, and `ntoskrnl/inbv/bootsnd.c` plays it
+before there are any drivers. It knows Intel HD Audio, which most PCs have, and Intel's AC'97. On other sound chips, and on USB sound,
+the loading screen is silent. The start-up never waits for it. The boot option `/NOBOOTSOUND` turns it off.
+
 ## The Start menu
 
 `base/shell/explorer/pawstart.cpp` is the two column menu: programs on the left (the ones kept there, then the ones

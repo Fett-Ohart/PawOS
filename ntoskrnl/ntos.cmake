@@ -124,6 +124,7 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/fstub/translate.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/inbv/bootanim.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/inbv/bootfx.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/inbv/bootsnd.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/inbv/inbv.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/inbv/inbvgop.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/inbv/inbvport.c

@@ -110,6 +110,7 @@ NTSTATUS
 #define ACPI_HAL_DISPATCH_TABLE_VERSION     4
 #define ACPI_HAL_DISPATCH_INIT_PM_SLOT      13
 #else
-#define ACPI_HAL_DISPATCH_TABLE_VERSION     3
+/* PawOS: our HAL stamps the version of the build target, on the same table layout */
+#define ACPI_HAL_DISPATCH_TABLE_VERSION     HAL_DISPATCH_VERSION
 #define ACPI_HAL_DISPATCH_INIT_PM_SLOT      14
 #endif

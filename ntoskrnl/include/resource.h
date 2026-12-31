@@ -55,4 +55,5 @@
 
 #define IDB_PAW             24
 #define IDB_BOOTFX          25
-#define IDB_MAX_RESOURCES   IDB_BOOTFX
+#define IDB_BOOTSND         26
+#define IDB_MAX_RESOURCES   IDB_BOOTSND
