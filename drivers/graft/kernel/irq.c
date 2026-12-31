@@ -121,6 +121,25 @@ const void *free_irq(unsigned int irq, void *dev)
 	kfree(found);
 	return name;
 }
+struct irq_kept { unsigned int irq; void *dev; };
+static void irq_let_go(struct device *d, void *res) { struct irq_kept *k = res; free_irq(k->irq, k->dev); }
+static int irq_same(struct device *d, void *res, void *what) { struct irq_kept *a = res, *b = what; return a->irq == b->irq && a->dev == b->dev; }
+int devm_request_threaded_irq(struct device *d, unsigned int irq, irq_handler_t fn, irq_handler_t late, unsigned long flags, const char *name, void *dev)
+{
+	struct irq_kept *k = devres_alloc(irq_let_go, sizeof(*k), GFP_KERNEL);
+	int err;
+	if (!k) return -ENOMEM;
+	err = request_threaded_irq(irq, fn, late, flags, name ?: dev_name(d), dev);
+	if (err) { devres_free(k); return err; }
+	*k = (struct irq_kept){ irq, dev };
+	devres_add(d, k);
+	return 0;
+}
+void devm_free_irq(struct device *d, unsigned int irq, void *dev)
+{
+	struct irq_kept k = { irq, dev };
+	WARN_ON(devres_release(d, irq_let_go, irq_same, &k));
+}
 void disable_irq_nosync(unsigned int irq)
 {
 	struct line *l = line_get(irq, true);

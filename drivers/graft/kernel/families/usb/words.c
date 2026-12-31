@@ -105,9 +105,4 @@ void *gen_pool_dma_alloc_align(struct gen_pool *p, size_t n, dma_addr_t *a, int 
 void gen_pool_free_owner(struct gen_pool *p, unsigned long va, size_t n, void **owner) { }
 void *devm_memremap(struct device *d, resource_size_t at, size_t n, unsigned long flags) { return ERR_PTR(-ENOMEM); }
 
-/* A port wants a handle on its "state" file, to wake whoever reads it. Nobody reads it here, but without a handle the hub gives up */
-static struct kernfs_node nobody_reads;
-struct kernfs_node *kernfs_find_and_get_ns(struct kernfs_node *parent, const char *name, const struct ns_common *ns) { return &nobody_reads; }
-void kernfs_get(struct kernfs_node *kn) { }
-void kernfs_put(struct kernfs_node *kn) { }
-void kernfs_notify(struct kernfs_node *kn) { }
+struct kernfs_node graft_nobody_reads; /* include/linux/kernfs.h of this family */

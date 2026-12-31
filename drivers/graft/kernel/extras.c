@@ -46,6 +46,29 @@ int request_firmware(const struct firmware **out, const char *name, struct devic
 	return err;
 }
 int request_firmware_direct(const struct firmware **out, const char *name, struct device *d) { return firmware_request_nowarn(out, name, d); }
+/* "Tell me when you have it": looked for by a worker, as in Linux, because it is often asked where nobody may wait */
+struct fw_later { struct work_struct work; char name[120]; struct device *dev; void *ctx; void (*then)(const struct firmware *, void *); };
+static void fw_later(struct work_struct *w)
+{
+	struct fw_later *l = container_of(w, struct fw_later, work);
+	const struct firmware *f;
+	if (request_firmware(&f, l->name, l->dev)) f = NULL;
+	l->then(f, l->ctx);
+	put_device(l->dev);
+	kfree(l);
+}
+int request_firmware_nowait(struct module *m, bool uevent, const char *name, struct device *d, gfp_t gfp, void *ctx, void (*then)(const struct firmware *, void *))
+{
+	struct fw_later *l = kzalloc(sizeof(*l), gfp);
+	if (!l) return -ENOMEM;
+	if (strscpy(l->name, name) < 0) { kfree(l); return -EINVAL; }
+	l->dev = get_device(d);
+	l->ctx = ctx;
+	l->then = then;
+	INIT_WORK(&l->work, fw_later);
+	schedule_work(&l->work);
+	return 0;
+}
 void release_firmware(const struct firmware *f) { if (f) { host_free(f->priv); kfree(f); } }
 
 /* ---- DMA promises ---- */

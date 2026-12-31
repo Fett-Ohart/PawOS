@@ -36,7 +36,8 @@ def families(): return sorted(os.listdir(KERNEL + '/families')) if os.path.isdir
 
 def settings(linux):
     base = lines(KERNEL + '/settings.txt')
-    for f in families():  # a family's own line beats the common one
+    for f in families():  # a family's own line beats the common one. One without settings.txt sits on top of another
+        if not os.path.exists(f'{KERNEL}/families/{f}/settings.txt'): continue
         more = lines(f'{KERNEL}/families/{f}/settings.txt')
         key = lambda l: l.split()[-1].split('=')[0]
         mine = {key(l) for l in more}
@@ -72,8 +73,8 @@ def settings_for(linux, want, where):
 
 def family_of(folder):
     """"net", or "bt+usb+net" for a driver of several families: the first one's settings count"""
-    m = re.search(r'\bFAMILY\s+"?([\w;]+)', read(f'{GRAFT}/{folder}/CMakeLists.txt'))
-    return m[1].replace(';', '+') if m else ''
+    m = re.search(r'\bFAMILY[ \t]+"?([\w; \t]+)', read(f'{GRAFT}/{folder}/CMakeLists.txt'))
+    return '+'.join(w for w in re.split(r'[; \t]+', m[1]) if w and w not in ('SOURCES', 'LINUX')) if m else ''
 
 
 def common_without(names):
@@ -133,7 +134,8 @@ def everything(linux, amd):
     for d, fs in driver_files().items(): plan.update({(family_of(d) + ':' if family_of(d) else '') + f: [] for f in fs})
     if amd: plan.update(amd_plan(linux)); plan.update({f: [] for f in lines(KERNEL + '/files-amd.txt')})
     plan.update({f'OWN/{n}.c': [] for n in own()})
-    for fam in set(families()) | {family_of(d) for d in driver_files()} - {''}:
+    alone = {f for f in families() if os.path.exists(f'{KERNEL}/families/{f}/settings.txt')}
+    for fam in alone | {family_of(d) for d in driver_files()} - {''}:
         plan.update({f'{fam}:{f}': [] for f in common_without(fam.split('+'))})
     if '--family' in sys.argv:
         fam = sys.argv[sys.argv.index('--family') + 1]

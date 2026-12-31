@@ -17,12 +17,13 @@
 #include <net/netdev_lock.h>
 #include <net/netdev_rx_queue.h>
 #include <net/core/dev.h>
+#include <linux/notifier.h>
 #include <graft/host.h>
 
-/* One real card. Its net_device appears while the driver starts. */
+/* One real card. Its net_device appears while the driver starts. One driver per card as a rule, so the list is short. */
 struct net_card {
-	struct list_head link;
 	void *host;                     /* NT's adapter */
+	struct list_head link;
 	struct pci_dev *pci;
 	struct net_device *dev;
 	struct sk_buff_head waiting;    /* to be sent, because the card was full */
@@ -37,10 +38,12 @@ struct net_card {
 #define NET_CARD(d) ((struct net_card *)rcu_access_pointer((d)->rx_handler_data)) /* nobody else uses this field here */
 #define MOST_WAITING 512
 
+const bool graft_low_memory = true; /* mm.c */
 static LIST_HEAD(net_cards);
 static struct net_card *starting;       /* the card whose driver starts right now. NT starts one at a time, start_lock makes sure */
 static DEFINE_MUTEX(start_lock);
 static int last_index;
+static const struct ethtool_ops no_ethtool;
 
 struct net init_net;
 DEFINE_PER_CPU_ALIGNED(struct softnet_data, softnet_data);
@@ -48,6 +51,30 @@ DEFINE_PER_CPU_ALIGNED(struct softnet_data, softnet_data);
 /* ---- The big lock of Linux's network code ---- */
 
 static DEFINE_MUTEX(rtnl_mutex);
+struct net_device *dev_get_by_index_rcu(struct net *n, int i)
+{
+	struct net_card *c;
+	list_for_each_entry_rcu(c, &net_cards, link, true) if (c->dev && c->dev->ifindex == i) return c->dev;
+	return NULL;
+}
+struct net_device *dev_get_by_index(struct net *n, int i)
+{
+	struct net_device *d;
+	rcu_read_lock();
+	d = dev_get_by_index_rcu(n, i);
+	dev_hold(d);
+	rcu_read_unlock();
+	return d;
+}
+struct net_device *graft_net_device(void *kpi) { return ((struct net_card *)kpi)->dev; }
+void *graft_net_card(struct net_device *d) { return NET_CARD(d); }
+/* What Wi-Fi's join.c has to say. Weak: a wired card has none of it. */
+void __weak graft_net_gone(void) { }
+bool __weak graft_net_filter(void *kpi, struct sk_buff *s) { return false; }
+bool __weak graft_net_usable(void *kpi) { return true; }
+void __weak graft_net_opened(void *kpi) { }
+void __weak graft_net_closing(void *kpi) { }
+void *graft_net_host(struct net_device *d) { struct net_card *c = d ? NET_CARD(d) : NULL; return c && c->connected ? c->host : NULL; }
 void rtnl_lock(void) { mutex_lock(&rtnl_mutex); }
 void rtnl_unlock(void) { mutex_unlock(&rtnl_mutex); }
 void __rtnl_unlock(void) { mutex_unlock(&rtnl_mutex); }
@@ -190,6 +217,7 @@ static int packet_in(struct sk_buff *s)
 	struct net_card *c = s->dev ? NET_CARD(s->dev) : NULL;
 
 	if (!c || !c->connected || skb_vlan_tag_present(s) || skb_linearize(s)) { kfree_skb(s); return NET_RX_DROP; }
+	if (graft_net_filter(c, s)) return NET_RX_SUCCESS;
 	/* Linux has already moved past the Ethernet header. NT wants it. */
 	__skb_push(s, s->data - skb_mac_header(s));
 	host_net_receive(c->host, s->data, s->len);
@@ -262,7 +290,7 @@ static void link_work(struct work_struct *w)
 	rtnl_lock();
 	d = c->dev;
 	if (d) {
-		up = netif_carrier_ok(d);
+		up = netif_carrier_ok(d) && graft_net_usable(c);
 		if (up && d->ethtool_ops->get_link_ksettings) {
 			netdev_lock_ops(d);
 			if (!d->ethtool_ops->get_link_ksettings(d, &k) && k.base.speed != (u32)SPEED_UNKNOWN) c->mbps = k.base.speed;
@@ -289,7 +317,6 @@ void netif_carrier_off(struct net_device *d)
 
 /* ---- Making a net_device ---- */
 
-static const struct ethtool_ops no_ethtool;
 
 struct net_device *alloc_netdev_mqs(int priv, const char *name, unsigned char assign, void (*setup)(struct net_device *), unsigned int txqs, unsigned int rxqs)
 {
@@ -410,6 +437,8 @@ int register_netdevice(struct net_device *d)
 	d->ifindex = ++last_index;
 	if (strchr(d->name, '%')) { char n[IFNAMSIZ]; snprintf(n, sizeof(n), d->name, d->ifindex - 1); strscpy(d->name, n); }
 	if (d->netdev_ops->ndo_init && (err = d->netdev_ops->ndo_init(d))) return err > 0 ? -EIO : err;
+	err = notifier_to_errno(call_netdevice_notifiers(NETDEV_POST_INIT, d));
+	if (err) { if (d->netdev_ops->ndo_uninit) d->netdev_ops->ndo_uninit(d); return err; }
 	if (d->pcpu_stat_type == NETDEV_PCPU_STAT_TSTATS) d->tstats = netdev_alloc_pcpu_stats(struct pcpu_sw_netstats);
 	d->wanted_features = d->features & d->hw_features;
 	device_initialize(&d->dev);
@@ -425,6 +454,7 @@ int register_netdevice(struct net_device *d)
 		rcu_assign_pointer(d->rx_handler_data, starting);
 		starting->dev = d;
 	}
+	call_netdevice_notifiers(NETDEV_REGISTER, d);
 	return 0;
 }
 int register_netdev(struct net_device *d) { int e; rtnl_lock(); e = register_netdevice(d); rtnl_unlock(); return e; }
@@ -433,6 +463,7 @@ static void card_close(struct net_device *d)
 {
 	struct net_card *c = NET_CARD(d);
 	if (!(d->flags & IFF_UP)) return;
+	call_netdevice_notifiers(NETDEV_GOING_DOWN, d);
 	clear_bit(__LINK_STATE_START, &d->state);
 	smp_mb__after_atomic();
 	synchronize_net();
@@ -440,8 +471,10 @@ static void card_close(struct net_device *d)
 	if (d->netdev_ops->ndo_stop) d->netdev_ops->ndo_stop(d);
 	d->flags &= ~IFF_UP;
 	netdev_unlock_ops(d);
+	call_netdevice_notifiers(NETDEV_DOWN, d);
 	if (c) skb_queue_purge(&c->waiting);
 }
+void dev_close(struct net_device *d) { card_close(d); }
 void unregister_netdevice_queue(struct net_device *d, struct list_head *l)
 {
 	struct net_card *c = NET_CARD(d);
@@ -453,6 +486,7 @@ void unregister_netdevice_queue(struct net_device *d, struct list_head *l)
 	if (c) { rcu_assign_pointer(d->rx_handler_data, NULL); c->dev = NULL; }
 	synchronize_net();
 	netdev_work_cancel_all(d);
+	call_netdevice_notifiers(NETDEV_UNREGISTER, d);
 	if (d->netdev_ops->ndo_uninit) d->netdev_ops->ndo_uninit(d);
 	for (i = 0; refcount_read(&d->dev_refcnt) > 1 && i < 1000; i++) msleep(1);
 	if (refcount_read(&d->dev_refcnt) > 1) netdev_warn(d, "somebody still holds this card: %u\n", refcount_read(&d->dev_refcnt));
@@ -484,9 +518,33 @@ int __dev_set_promiscuity(struct net_device *d, int inc, bool notify)
 	return 0;
 }
 int netif_pre_changeaddr_notify(struct net_device *d, const char *a, struct netlink_ext_ack *x) { return 0; }
-int call_netdevice_notifiers(unsigned long what, struct net_device *d) { return NOTIFY_DONE; } /* no Linux stack listens */
-int register_netdevice_notifier(struct notifier_block *n) { return 0; }
-int unregister_netdevice_notifier(struct notifier_block *n) { return 0; }
+
+/* No Linux stack listens here, but Wi-Fi follows its cards this way */
+static RAW_NOTIFIER_HEAD(listeners);
+int register_netdevice_notifier(struct notifier_block *n) { int e; rtnl_lock(); e = raw_notifier_chain_register(&listeners, n); rtnl_unlock(); return e; }
+int unregister_netdevice_notifier(struct notifier_block *n) { int e; rtnl_lock(); e = raw_notifier_chain_unregister(&listeners, n); rtnl_unlock(); return e; }
+int call_netdevice_notifiers(unsigned long what, struct net_device *d)
+{
+	struct netdev_notifier_info i = { .dev = d };
+	return raw_notifier_call_chain(&listeners, what, &i);
+}
+
+/* One network world, no others */
+int register_pernet_device(struct pernet_operations *o) { return o->init ? o->init(&init_net) : 0; }
+void unregister_pernet_device(struct pernet_operations *o) { if (o->pre_exit) o->pre_exit(&init_net); if (o->exit) o->exit(&init_net); }
+int register_pernet_subsys(struct pernet_operations *o) { return register_pernet_device(o); }
+void unregister_pernet_subsys(struct pernet_operations *o) { unregister_pernet_device(o); }
+
+int dev_alloc_name(struct net_device *d, const char *name)
+{
+	char n[IFNAMSIZ];
+	snprintf(n, sizeof(n), name, last_index);
+	strscpy(d->name, n);
+	return last_index;
+}
+void netdev_set_default_ethtool_ops(struct net_device *d, const struct ethtool_ops *o) { if (d->ethtool_ops == &no_ethtool) d->ethtool_ops = o; }
+static void dummy_setup(struct net_device *d) { d->reg_state = NETREG_DUMMY; }
+struct net_device *alloc_netdev_dummy(int priv) { return alloc_netdev(priv, "dummy#", NET_NAME_UNKNOWN, dummy_setup); }
 
 /* ---- Counting ---- */
 
@@ -561,6 +619,16 @@ static void mode_work(struct work_struct *w)
 	kfree(list);
 }
 
+static void card_free(struct net_card *c)
+{
+	mutex_lock(&start_lock);
+	list_del_rcu(&c->link);
+	mutex_unlock(&start_lock);
+	synchronize_net();
+	skb_queue_purge(&c->waiting);
+	kfree(c);
+}
+
 BORDER int kpi_init(void) { return kpi_start(); }
 BORDER void kpi_exit(void) { kpi_end(); }
 
@@ -578,6 +646,7 @@ BORDER void *kpi_probe(const struct kpi_pci_info *info, void *host)
 	host_dpc_init(&c->irq_dpc, irq_dpc, c);
 	host_dpc_init(&c->tx_dpc, tx_dpc, c);
 	mutex_lock(&start_lock);
+	list_add_rcu(&c->link, &net_cards);
 	starting = c;
 	err = kpi_pci_probe(info, (void **)&c->pci);
 	starting = NULL;
@@ -587,8 +656,7 @@ BORDER void *kpi_probe(const struct kpi_pci_info *info, void *host)
 	if (err) {
 		printk("graft: card %04x:%04x didn't start: %d\n", info->vendor, info->device, err);
 		cancel_work_sync(&c->link_work);
-		host_dpc_flush();
-		kfree(c);
+		card_free(c);
 		return NULL;
 	}
 	c->connected = true;
@@ -599,12 +667,11 @@ BORDER void kpi_remove(void *kpi)
 	struct net_card *c = kpi;
 	c->connected = false;
 	kpi_pci_remove(c->pci);
+	graft_net_gone();
 	host_irq_disconnect(c->host);
 	cancel_work_sync(&c->link_work);
 	cancel_work_sync(&c->mode_work);
-	host_dpc_flush();
-	skb_queue_purge(&c->waiting);
-	kfree(c);
+	card_free(c);
 }
 
 BORDER int kpi_net_open(void *kpi)
@@ -614,8 +681,10 @@ BORDER int kpi_net_open(void *kpi)
 	int err = 0;
 
 	rtnl_lock();
+	if (d->flags & IFF_UP) { rtnl_unlock(); return 0; }
+	err = notifier_to_errno(call_netdevice_notifiers(NETDEV_PRE_UP, d));
 	netdev_lock_ops(d);
-	if (!(d->flags & IFF_UP)) {
+	if (!err) {
 		set_bit(__LINK_STATE_START, &d->state);
 		if (d->netdev_ops->ndo_validate_addr) err = d->netdev_ops->ndo_validate_addr(d);
 		if (!err && d->netdev_ops->ndo_open) err = d->netdev_ops->ndo_open(d);
@@ -623,13 +692,15 @@ BORDER int kpi_net_open(void *kpi)
 		else { d->flags |= IFF_UP | IFF_BROADCAST | IFF_MULTICAST; netif_rx_mode_run(d); }
 	}
 	netdev_unlock_ops(d);
+	if (!err) call_netdevice_notifiers(NETDEV_UP, d);
 	rtnl_unlock();
-	if (!err) { schedule_work(&c->mode_work); schedule_work(&c->link_work); }
+	if (!err) { schedule_work(&c->mode_work); schedule_work(&c->link_work); graft_net_opened(c); }
 	return err;
 }
 BORDER void kpi_net_stop(void *kpi)
 {
 	struct net_card *c = kpi;
+	graft_net_closing(c);
 	rtnl_lock();
 	if (c->dev) card_close(c->dev);
 	rtnl_unlock();
@@ -653,6 +724,18 @@ BORDER int kpi_net_send(void *kpi, h_u32 length, kpi_fill_fn fill, void *ctx)
 	send_waiting(c);
 	return 0;
 }
+void graft_net_xmit(void *kpi, struct sk_buff *s)
+{
+	struct net_card *c = kpi;
+	s->dev = c->dev;
+	skb_reset_mac_header(s);
+	skb_set_network_header(s, ETH_HLEN);
+	s->protocol = eth_hdr(s)->h_proto;
+	skb_set_queue_mapping(s, 0);
+	skb_queue_tail(&c->waiting, s);
+	send_waiting(c);
+}
+void graft_net_link_again(void *kpi) { schedule_work(&((struct net_card *)kpi)->link_work); }
 BORDER void kpi_net_rx_mode(void *kpi, int flags, const h_u8 (*list)[6], int count)
 {
 	struct net_card *c = kpi;
@@ -674,7 +757,7 @@ BORDER void kpi_net_state(void *kpi, struct kpi_net_state *st)
 	if (!d) return;
 	dev_get_stats(d, &s);
 	memcpy(st->mac, d->dev_addr, ETH_ALEN);
-	st->link = netif_carrier_ok(d);
+	st->link = netif_carrier_ok(d) && graft_net_usable(c);
 	st->mtu = d->mtu;
 	st->speed_mbps = c->mbps;
 	st->rx_ok = s.rx_packets; st->tx_ok = s.tx_packets;

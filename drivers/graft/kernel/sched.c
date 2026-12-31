@@ -17,6 +17,7 @@
 #include <linux/wait.h>
 #include <linux/rcupdate.h>
 #include <linux/srcu.h>
+#include <linux/interrupt.h>
 #include <linux/irq_work.h>
 #include <linux/ktime.h>
 #include <linux/hrtimer.h>
@@ -268,6 +269,7 @@ signed long schedule_timeout(signed long timeout)
 	timeout = end - jiffies;
 	return timeout < 0 ? 0 : timeout;
 }
+signed long schedule_timeout_interruptible(signed long t) { __set_current_state(TASK_INTERRUPTIBLE); return schedule_timeout(t); }
 long io_schedule_timeout(long t) { return schedule_timeout(t); }
 int io_schedule_prepare(void) { return 0; }
 void io_schedule_finish(int token) { }
@@ -325,10 +327,16 @@ struct task_struct *pid_task(struct pid *p, enum pid_type type) { return NULL; }
 
 /* ---- Time ---- */
 
-unsigned long graft_jiffies(void) { return div_u64(host_time_ns(), NSEC_PER_MSEC); }
+/* Most code asks the clock itself. Some (Wi-Fi, see families/wifi/include/net/mac80211.h) reads Linux's variable, which is
+ * as fresh as the last time anybody asked, or a timer, piece of work, tasklet or interrupt began. */
+#undef jiffies
+unsigned long volatile jiffies;
+unsigned long graft_jiffies(void) { return jiffies = div_u64(host_time_ns(), NSEC_PER_MSEC); }
+#define jiffies graft_jiffies()
 ktime_t ktime_get(void) { return host_time_ns(); }
 ktime_t ktime_get_with_offset(enum tk_offsets o) { return o == TK_OFFS_REAL ? host_wall_ns() : host_time_ns(); }
 void ktime_get_real_ts64(struct timespec64 *ts) { *ts = ns_to_timespec64(host_wall_ns()); }
+time64_t ktime_get_seconds(void) { return div_u64(host_time_ns(), NSEC_PER_SEC); }
 time64_t ktime_get_real_seconds(void) { return div_u64(host_wall_ns(), NSEC_PER_SEC); }
 unsigned long __msecs_to_jiffies(const unsigned int m) { return (int)m < 0 ? MAX_JIFFY_OFFSET : m; }
 unsigned long nsecs_to_jiffies(u64 n) { return div_u64(n, NSEC_PER_MSEC); }
@@ -628,6 +636,7 @@ static BORDER void wq_thread(void *arg)
 			me->work = w;
 			wq->busy++;
 			raw_spin_unlock_irqrestore(&wq->lock, f);
+			graft_jiffies();
 			fn(w); /* w may be gone after this */
 			raw_spin_lock_irqsave(&wq->lock, f);
 			me->work = NULL;
@@ -842,6 +851,61 @@ bool irq_work_queue(struct irq_work *w)
 	return true;
 }
 void irq_work_sync(struct irq_work *w) { while (atomic_read(&w->node.a_flags) & IRQ_WORK_BUSY) cpu_relax(); }
+
+/* Tasklets: small jobs for a DPC. One that is switched off waits for a later round, a millisecond on. */
+static struct tasklet_struct *tasklets, **tasklets_end = &tasklets;
+static DEFINE_RAW_SPINLOCK(tasklets_lock);
+static host_opaque tasklet_dpc, tasklet_timer;
+static void tasklet_add(struct tasklet_struct *t)
+{
+	unsigned long f;
+	raw_spin_lock_irqsave(&tasklets_lock, f);
+	t->next = NULL;
+	*tasklets_end = t;
+	tasklets_end = &t->next;
+	raw_spin_unlock_irqrestore(&tasklets_lock, f);
+}
+static BORDER void tasklets_run(void *arg)
+{
+	struct tasklet_struct *t, *next;
+	unsigned long f;
+	bool later = false;
+
+	graft_jiffies();
+	raw_spin_lock_irqsave(&tasklets_lock, f);
+	t = tasklets;
+	tasklets = NULL;
+	tasklets_end = &tasklets;
+	raw_spin_unlock_irqrestore(&tasklets_lock, f);
+	for (; t; t = next) {
+		next = t->next;
+		if (tasklet_trylock(t)) {
+			if (!atomic_read(&t->count)) {
+				clear_bit(TASKLET_STATE_SCHED, &t->state);
+				if (t->use_callback) t->callback(t); else t->func(t->data);
+				tasklet_unlock(t);
+				continue;
+			}
+			tasklet_unlock(t);
+		}
+		tasklet_add(t);
+		later = true;
+	}
+	if (later) host_timer_set(&tasklet_timer, 1);
+}
+void __tasklet_schedule(struct tasklet_struct *t) { tasklet_add(t); host_dpc_queue(&tasklet_dpc); }
+void __tasklet_hi_schedule(struct tasklet_struct *t) { __tasklet_schedule(t); }
+void tasklet_setup(struct tasklet_struct *t, void (*fn)(struct tasklet_struct *)) { *t = (struct tasklet_struct){ .callback = fn, .use_callback = true }; }
+void tasklet_init(struct tasklet_struct *t, void (*fn)(unsigned long), unsigned long data) { *t = (struct tasklet_struct){ .func = fn, .data = data }; }
+void tasklet_unlock(struct tasklet_struct *t) { smp_mb__before_atomic(); clear_bit(TASKLET_STATE_RUN, &t->state); }
+void tasklet_unlock_wait(struct tasklet_struct *t) { while (test_bit(TASKLET_STATE_RUN, &t->state)) if (host_irql() < 2) msleep(1); else cpu_relax(); }
+void tasklet_unlock_spin_wait(struct tasklet_struct *t) { while (test_bit(TASKLET_STATE_RUN, &t->state)) cpu_relax(); }
+void tasklet_kill(struct tasklet_struct *t)
+{
+	while (test_and_set_bit(TASKLET_STATE_SCHED, &t->state)) msleep(1);
+	tasklet_unlock_wait(t);
+	clear_bit(TASKLET_STATE_SCHED, &t->state);
+}
 
 /* ---- Threads made by Linux code ---- */
 
@@ -1089,10 +1153,15 @@ int __srcu_read_lock(struct srcu_struct *s) { return readers_enter(&srcu); }
 void __srcu_read_unlock(struct srcu_struct *s, int i) { readers_leave(&srcu, i); }
 void synchronize_srcu(struct srcu_struct *s) { readers_wait(&srcu); }
 
+void wait_bit_init(void);
 void graft_sched_init(void)
 {
+	wait_bit_init();
 	host_timer_init(&timer_host, timers_run, NULL);
 	host_dpc_init(&irq_work_dpc, irq_works_run, NULL);
+	host_dpc_init(&tasklet_dpc, tasklets_run, NULL);
+	host_timer_init(&tasklet_timer, tasklets_run, NULL);
+	graft_jiffies();
 	system_wq = system_percpu_wq = system_dfl_wq = system_highpri_wq = system_freezable_wq = system_power_efficient_wq = wq_new("events", 4);
 	system_unbound_wq = wq_new("events_unbound", 4);
 	system_long_wq = wq_new("events_long", 2);
@@ -1107,6 +1176,7 @@ void graft_sched_end(void)
 	if (fine) host_clock_fine(0);
 	fine = fine_wanted = false;
 	host_timer_cancel(&timer_host);
+	host_timer_cancel(&tasklet_timer);
 	host_dpc_flush();
 	if (!list_empty(&timers) || !list_empty(&hrtimers)) printk("graft: somebody left a timer running\n");
 	host_threads_wait();
