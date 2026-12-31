@@ -33,7 +33,7 @@
 #include "compat.h"
 
 #include "portable-endian.h"
-#include "aes.h"
+#include "aes-fast.h"
 
 static void aes_ccm_generate_b0(unsigned char *nonce, size_t nlen,
                                 size_t alen, size_t plen, size_t mlen,
@@ -53,102 +53,51 @@ static void aes_ccm_generate_b0(unsigned char *nonce, size_t nlen,
         memcpy(&buf[1], nonce, nlen);
 }
 
-static inline void bxory(unsigned char *b, unsigned char *y, size_t num)
+/* PawOS: the same sums as upstream, but the key is prepared once and whole runs
+ * of blocks go to aes-fast.c. */
+static void ccm_mac(const aes128_key *k,
+                    unsigned char *nonce, size_t nlen,
+                    unsigned char *aad, size_t alen,
+                    unsigned char *p, size_t plen,
+                    unsigned char mac[16], size_t mlen)
 {
-        int i;
+        unsigned char b[16];
+        size_t l;
 
-        for(i = 0; i < (int)num; i++) {
-                b[i] = b[i] ^ y[i];
-        }
-}
-
-static void ccm_generate_T(unsigned char *key,
-                           unsigned char *nonce, size_t nlen,
-                           unsigned char *aad, size_t alen,
-                           unsigned char *p, size_t plen,
-                           unsigned char *m, size_t mlen)
-{
-        unsigned char b[16] _U_, y[16]_U_;
-        uint16_t l;
-
+        memset(mac, 0, 16);
         aes_ccm_generate_b0(nonce, nlen, alen, plen, mlen, &b[0]);
-        AES128_ECB_encrypt(b, key, y);
+        aes128_cbc_mac(k, mac, b, 1);
 
-        /* Create Aad */
         if (alen) {
-                /* First block */
                 memset(b, 0, 16);
-                l = htobe16((uint16_t)alen);
-                memcpy(b, &l, 2);
-
-                l = (alen > 14) ? 14 : (uint16_t)alen;
+                b[0] = (unsigned char)(alen >> 8);
+                b[1] = (unsigned char)alen;
+                l = (alen > 14) ? 14 : alen;
                 memcpy(&b[2], aad, l);
-                aad  += l;
-                alen -= l;
-
-                bxory(b, y, 16);
-                AES128_ECB_encrypt(b, key, y);
-
-                while (alen) {
+                aes128_cbc_mac(k, mac, b, 1);
+                for (aad += l, alen -= l; alen; aad += l, alen -= l) {
+                        l = (alen > 16) ? 16 : alen;
                         memset(b, 0, 16);
-                        l = (alen > 16) ? 16 : (uint16_t)alen;
                         memcpy(b, aad, l);
-                        aad  += l;
-                        alen -= l;
-
-                        bxory(b, y, 16);
-                        AES128_ECB_encrypt(b, key, y);
+                        aes128_cbc_mac(k, mac, b, 1);
                 }
         }
 
-        /* Create Payload */
-        while (plen) {
+        aes128_cbc_mac(k, mac, p, plen / 16);
+        if (plen % 16) {
                 memset(b, 0, 16);
-                l = (plen > 16) ? 16 : (uint16_t)plen;
-                memcpy(b, p, l);
-                p    += l;
-                plen -= l;
-
-                bxory(b, y, 16);
-                AES128_ECB_encrypt(b, key, y);
+                memcpy(b, p + plen / 16 * 16, plen % 16);
+                aes128_cbc_mac(k, mac, b, 1);
         }
-
-        memcpy(m, y, mlen);
 }
 
-static void ccm_generate_s(unsigned char *key, unsigned char *nonce, size_t nlen,
-                           size_t plen, int i, unsigned char *s)
+static void ccm_counter(unsigned char *nonce, size_t nlen, unsigned char i,
+                        unsigned char ctr[16])
 {
-        uint32_t l;
-
-        memset(s, 0, 16);
-        s[0] |= (15 - nlen - 1) & 0x07;
-
-        l = htobe32(i);
-        memcpy(&s[12], &l, 4);
-
-        memcpy(&s[1], nonce, nlen);
-
-        AES128_ECB_encrypt(s, key, s);
-}
-
-static void aes_ccm_crypt(unsigned char *key,
-                          unsigned char *nonce, size_t nlen,
-                          unsigned char *p, size_t plen)
-{
-        int j;
-        size_t l;
-        unsigned char s[16] _U_;
-
-        j = 0;
-        while (plen) {
-                l = (plen > 16) ? 16 : plen;
-                ccm_generate_s(key, nonce, nlen, plen, j + 1, &s[0]);
-                bxory(&p[j * 16], &s[0], l);
-
-                j++;
-                plen -= l;
-        }
+        memset(ctr, 0, 16);
+        ctr[0] = (15 - nlen - 1) & 0x07;
+        memcpy(&ctr[1], nonce, nlen);
+        ctr[15] = i;
 }
 
 void aes128ccm_encrypt(unsigned char *key,
@@ -157,13 +106,16 @@ void aes128ccm_encrypt(unsigned char *key,
                        unsigned char *p, size_t plen,
                        unsigned char *m, size_t mlen)
 {
-        unsigned char s[16] _U_;
+        unsigned char ctr[16], mac[16];
+        aes128_key k;
 
-        ccm_generate_T(key, nonce, nlen, aad, alen, p, plen, m, mlen);
-        ccm_generate_s(key, nonce, nlen, plen, 0, &s[0]);
-        bxory(m, &s[0], mlen);
-
-        aes_ccm_crypt(key, nonce, nlen, p, plen);
+        aes128_prepare(&k, key);
+        ccm_mac(&k, nonce, nlen, aad, alen, p, plen, mac, mlen);
+        ccm_counter(nonce, nlen, 0, ctr);
+        aes128_ctr(&k, ctr, mac, 16);
+        memcpy(m, mac, mlen);
+        ccm_counter(nonce, nlen, 1, ctr);
+        aes128_ctr(&k, ctr, p, plen);
 }
 
 int aes128ccm_decrypt(unsigned char *key,
@@ -172,14 +124,18 @@ int aes128ccm_decrypt(unsigned char *key,
                       unsigned char *p, size_t plen,
                       unsigned char *m, size_t mlen)
 {
-        unsigned char s[16] _U_;
-        unsigned char tmp[16];
+        unsigned char ctr[16], mac[16], diff = 0;
+        aes128_key k;
+        size_t i;
 
-        aes_ccm_crypt(key, nonce, nlen, p, plen);
-
-        ccm_generate_T(key, nonce, nlen, aad, alen, p, plen, tmp, mlen);
-        ccm_generate_s(key, nonce, nlen, plen, 0, &s[0]);
-        bxory(tmp, &s[0], mlen);
-
-        return memcmp(tmp, m, mlen);
+        aes128_prepare(&k, key);
+        ccm_counter(nonce, nlen, 1, ctr);
+        aes128_ctr(&k, ctr, p, plen);
+        ccm_mac(&k, nonce, nlen, aad, alen, p, plen, mac, mlen);
+        ccm_counter(nonce, nlen, 0, ctr);
+        aes128_ctr(&k, ctr, mac, 16);
+        for (i = 0; i < mlen; i++) {
+                diff |= mac[i] ^ m[i];
+        }
+        return diff;
 }

@@ -597,6 +597,9 @@ typedef struct {
     bool cache_loaded;
     bool changed;
     bool space_changed;
+#ifdef __REACTOS__
+    bool trimmed; // the drive knows all the free room in here, what gets free later is told at every commit
+#endif
     bool using_fst_bitmaps;
     uint64_t last_alloc;
     uint16_t last_stripe;
@@ -814,6 +817,9 @@ typedef struct _device_extension {
     PNOTIFY_SYNC NotifySync;
     LIST_ENTRY DirNotifyList;
     bool need_write;
+#ifdef __REACTOS__
+    bool unalloc_trimmed; // the same for the room outside of the chunks
+#endif
     bool stats_changed;
     uint64_t data_flags;
     uint64_t metadata_flags;
@@ -1659,6 +1665,19 @@ NTSTATUS query_balance(device_extension* Vcb, void* data, ULONG length);
 NTSTATUS pause_balance(device_extension* Vcb, KPROCESSOR_MODE processor_mode);
 NTSTATUS resume_balance(device_extension* Vcb, KPROCESSOR_MODE processor_mode);
 NTSTATUS stop_balance(device_extension* Vcb, KPROCESSOR_MODE processor_mode);
+#ifdef __REACTOS__
+NTSTATUS send_trim_list(device* dev, uint64_t* trimmed);
+NTSTATUS trim_unalloc_space(_Requires_lock_held_(_Curr_->tree_lock) device_extension* Vcb, device* dev, uint64_t* trimmed);
+void add_trim_entries_chunk(device_extension* Vcb, chunk* c, LIST_ENTRY* list);
+NTSTATUS fcb_load_csums(_Requires_lock_held_(_Curr_->tree_lock) device_extension* Vcb, fcb* fcb, PIRP Irp);
+
+// in defrag.c
+NTSTATUS defrag_get_space_map(device_extension* Vcb, void* buf, ULONG inlen, ULONG outlen, ULONG_PTR* retlen, PIRP Irp);
+NTSTATUS defrag_get_layout(device_extension* Vcb, PFILE_OBJECT FileObject, void* buf, ULONG inlen, ULONG outlen, ULONG_PTR* retlen, PIRP Irp);
+NTSTATUS defrag_move_extents(device_extension* Vcb, PFILE_OBJECT FileObject, void* buf, ULONG inlen, ULONG outlen, ULONG_PTR* retlen, PIRP Irp);
+NTSTATUS defrag_commit(device_extension* Vcb, PIRP Irp);
+NTSTATUS defrag_trim(device_extension* Vcb, void* buf, ULONG inlen, ULONG outlen, ULONG_PTR* retlen, PIRP Irp);
+#endif
 NTSTATUS look_for_balance_item(_Requires_lock_held_(_Curr_->tree_lock) device_extension* Vcb);
 NTSTATUS remove_device(device_extension* Vcb, void* data, ULONG length, KPROCESSOR_MODE processor_mode);
 

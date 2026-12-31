@@ -444,6 +444,12 @@ int smb2_process_query_info_variable(struct smb2_context *smb2,
                                  NULL};
         void *ptr = NULL;
 
+        if (smb2->passthrough) {
+                /* PawOS: upstream still unpacks the classes it knows and
+                 * passes on only the others */
+                goto raw;
+        }
+
         switch (pdu->info_type) {
         case SMB2_0_INFO_FILE:
                 switch (pdu->file_info_class) {
@@ -667,11 +673,16 @@ int smb2_process_query_info_variable(struct smb2_context *smb2,
                 return -1;
         }
 
+raw:
         if (!ptr) {
                 if (smb2->passthrough) {
                         ptr = smb2_alloc_init(smb2,
-                                        rep->output_buffer_length);
-                        memcpy(ptr, vec.buf, vec.len);
+                                        rep->output_buffer_length + 1);
+                        if (!ptr || vec.len < rep->output_buffer_length) {
+                                smb2_set_error(smb2, "Bad query info reply");
+                                return -1;
+                        }
+                        memcpy(ptr, vec.buf, rep->output_buffer_length);
                 } else {
                         smb2_set_error(smb2, "Can not decode info_type/"
                                        "info_class %d/%d yet",

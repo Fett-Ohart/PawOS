@@ -256,6 +256,8 @@
 #define IDS_LEFT_SETTINGS                       1016
 #define IDS_LEFT_REGISTRY                       1017
 #define IDS_LEFT_FAILED                         1018
+#define IDS_PLACED                              1019
+#define IDS_PLACED_MORE                         1020
 
 /* Accelerators */
 #define HOTKEYS                  715
@@ -264,3 +266,6 @@
 #ifndef IDC_STATIC
 #define IDC_STATIC               -1
 #endif
+
+/* Our list of programs */
+#define IDR_PROGRAMS 2000

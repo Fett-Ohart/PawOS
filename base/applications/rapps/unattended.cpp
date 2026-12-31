@@ -355,7 +355,7 @@ ParseCmdAndExecute(LPWSTR lpCmdLine, BOOL bIsFirstLaunch, int nCmdShow)
     if (!bAppwizMode)
     {
         CUpdateDatabaseMutex lock;
-        if (SettingsInfo.bUpdateAtStart || bIsFirstLaunch)
+        if (SettingsInfo.bUpdateAtStart)
             db.RemoveCached();
 
         db.UpdateAvailable();

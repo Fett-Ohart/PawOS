@@ -10,6 +10,7 @@
 #include "precomp.h"
 #include "devmgmt.h"
 #include "MainWindow.h"
+#include <reactos/pawstrip.h>
 
 /* DATA *****************************************************/
 
@@ -81,6 +82,7 @@ CDeviceManager::CDeviceManager(void) :
     m_hMainWnd(NULL),
     m_hStatusBar(NULL),
     m_hToolBar(NULL),
+    m_hToolImages(NULL),
     m_CmdShow(0),
     m_RefreshPending(false),
     m_ClosePending(false)
@@ -168,8 +170,8 @@ CDeviceManager::Initialize(_In_z_ LPCTSTR lpCaption,
                                      WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                                      CW_USEDEFAULT,
                                      CW_USEDEFAULT,
-                                     860,
-                                     640,
+                                     PawStrip_Scale(860),
+                                     PawStrip_Scale(640),
                                      NULL,
                                      NULL,
                                      g_hThisInstance,
@@ -289,8 +291,6 @@ CDeviceManager::RefreshView(_In_ ViewType Type,
 bool
 CDeviceManager::CreateToolBar(void)
 {
-    TBADDBITMAP TbAddBitmap;
-
     DWORD dwStyles = WS_CHILDWINDOW | TBSTYLE_FLAT | TBSTYLE_WRAPABLE | TBSTYLE_TOOLTIPS | CCS_NODIVIDER;
     DWORD dwExStyles = WS_EX_LEFT | WS_EX_LTRREADING | WS_EX_RIGHTSCROLLBAR;
 
@@ -321,9 +321,17 @@ CDeviceManager::CreateToolBar(void)
                  sizeof(TBBUTTON),
                  0);
 
-    TbAddBitmap.hInst = g_hThisInstance;
-    TbAddBitmap.nID = IDB_TOOLBAR;
-    SendMessageW(m_hToolBar, TB_ADDBITMAP, _countof(TbButtons), (LPARAM)&TbAddBitmap);
+    // The toolbar's pictures are icons, so that they have soft edges and follow the look
+    m_hToolImages = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK, 6, 0);
+    if (m_hToolImages == NULL)
+        return false;
+    for (int i = IDI_TOOL_PROPERTIES; i <= IDI_TOOL_UNINSTALL; i++)
+    {
+        HICON hIcon = (HICON)LoadImageW(g_hThisInstance, MAKEINTRESOURCEW(i), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+        ImageList_AddIcon(m_hToolImages, hIcon);
+        DestroyIcon(hIcon);
+    }
+    SendMessageW(m_hToolBar, TB_SETIMAGELIST, 0, (LPARAM)m_hToolImages);
 
     SendMessageW(m_hToolBar, TB_ADDBUTTONSW, _countof(TbButtons), (LPARAM)TbButtons);
     SendMessageW(m_hToolBar, TB_AUTOSIZE, 0, 0);
@@ -339,7 +347,7 @@ CDeviceManager::CreateToolBar(void)
 bool
 CDeviceManager::CreateStatusBar(void)
 {
-    int StatWidths[] = {110, -1}; // widths of status bar
+    int StatWidths[] = {PawStrip_Scale(110), -1}; // widths of status bar
     bool bRet = FALSE;
 
     // Create the status bar
@@ -735,6 +743,10 @@ CDeviceManager::OnDestroy(void)
     // Kill the object
     delete m_DeviceView;
     m_DeviceView = NULL;
+
+    // The toolbar does not free its pictures itself
+    ImageList_Destroy(m_hToolImages);
+    m_hToolImages = NULL;
 
     // Clear the user data pointer
     SetWindowLongPtr(m_hMainWnd, GWLP_USERDATA, 0);

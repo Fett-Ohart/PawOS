@@ -18,6 +18,7 @@ static PGRAPHICS_DEVICE gpVgaGraphicsDevice;
 static PGRAPHICS_DEVICE gpGraphicsDeviceFirst = NULL;
 static PGRAPHICS_DEVICE gpGraphicsDeviceLast = NULL;
 static HSEMAPHORE ghsemGraphicsDeviceList;
+HSEMAPHORE ghsemMonitorDevices; /* Protects dwMonCnt and pvMonDev of all graphics devices */
 static ULONG giDevNum = 1;
 
 static
@@ -61,6 +62,10 @@ InitDeviceImpl(VOID)
 {
     ghsemGraphicsDeviceList = EngCreateSemaphore();
     if (!ghsemGraphicsDeviceList)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    ghsemMonitorDevices = EngCreateSemaphore();
+    if (!ghsemMonitorDevices)
         return STATUS_INSUFFICIENT_RESOURCES;
 
     return STATUS_SUCCESS;
@@ -485,6 +490,93 @@ EngpGetDisplayDriverParameters(
     return Status;
 }
 
+/* Is this display part of the desktop, and where? */
+VOID
+EngpGetDisplayAttachment(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _Out_ PBOOL pbAttach,
+    _Out_ PBOOL pbPosition,
+    _Out_ PPOINTL pptl)
+{
+    HKEY hKey;
+    DWORD dwAttach, x, y;
+
+    /* A display that we don't know yet becomes a part of the desktop */
+    *pbAttach = TRUE;
+    *pbPosition = FALSE;
+    pptl->x = pptl->y = 0;
+
+    hKey = EngpGetRegistryHandleFromDeviceMap(pGraphicsDevice);
+    if (!hKey)
+        return;
+
+    /* "Attach.RelativeX" alone means nothing: every mode change used to write
+     * a zero there. "Attach.ToDesktop" is only written with a real layout. */
+    if (RegReadDWORD(hKey, L"Attach.ToDesktop", &dwAttach))
+    {
+        *pbAttach = (dwAttach != 0);
+        if (dwAttach &&
+            RegReadDWORD(hKey, L"Attach.RelativeX", &x) &&
+            RegReadDWORD(hKey, L"Attach.RelativeY", &y))
+        {
+            *pbPosition = TRUE;
+            pptl->x = (LONG)x;
+            pptl->y = (LONG)y;
+        }
+    }
+
+    ZwClose(hKey);
+}
+
+VOID
+EngpSetDisplayAttachment(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _In_ BOOL bAttach,
+    _In_ POINTL ptl)
+{
+    HKEY hKey;
+
+    hKey = EngpGetRegistryHandleFromDeviceMap(pGraphicsDevice);
+    if (!hKey)
+        return;
+
+    RegWriteDWORD(hKey, L"Attach.ToDesktop", bAttach);
+    if (bAttach)
+    {
+        RegWriteDWORD(hKey, L"Attach.RelativeX", ptl.x);
+        RegWriteDWORD(hKey, L"Attach.RelativeY", ptl.y);
+    }
+    ZwClose(hKey);
+}
+
+/* Sets the DISPLAY_DEVICE_* flags that depend on the layout */
+VOID
+EngpUpdateDisplayFlags(
+    _In_ PMDEVOBJ pmdev)
+{
+    PGRAPHICS_DEVICE pGraphicsDevice;
+    ULONG i;
+
+    EngAcquireSemaphore(ghsemGraphicsDeviceList);
+
+    for (pGraphicsDevice = gpGraphicsDeviceFirst;
+         pGraphicsDevice;
+         pGraphicsDevice = pGraphicsDevice->pNextGraphicsDevice)
+    {
+        pGraphicsDevice->StateFlags &= ~(DISPLAY_DEVICE_PRIMARY_DEVICE | DISPLAY_DEVICE_ATTACHED_TO_DESKTOP);
+        for (i = 0; i < pmdev->cDev; i++)
+        {
+            if (pmdev->dev[i].pGraphicsDevice != pGraphicsDevice)
+                continue;
+            pGraphicsDevice->StateFlags |= DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
+            if (i == pmdev->iPrimary)
+                pGraphicsDevice->StateFlags |= DISPLAY_DEVICE_PRIMARY_DEVICE;
+        }
+    }
+
+    EngReleaseSemaphore(ghsemGraphicsDeviceList);
+}
+
 DWORD
 EngpGetDisplayDriverAccelerationLevel(
     _In_ PGRAPHICS_DEVICE pGraphicsDevice)
@@ -518,7 +610,7 @@ EngpGetDisplayDriverAccelerationLevel(
 }
 
 extern VOID
-UserRefreshDisplay(IN PPDEVOBJ ppdev);
+UserRefreshDisplay(VOID);
 
 // PVIDEO_WIN32K_CALLOUT
 VOID
@@ -549,7 +641,7 @@ VideoPortCallout(
             if (CallbackParams->Param == TRUE)
             {
                 /* Re-enable the display */
-                UserRefreshDisplay(gpmdev->ppdevGlobal);
+                UserRefreshDisplay();
             }
             else
             {
@@ -844,17 +936,6 @@ EngpRegisterGraphicsDevice(
 
     /* Unlock loader */
     EngReleaseSemaphore(ghsemGraphicsDeviceList);
-
-    /* HACK: already in graphic mode; display wallpaper on this new display */
-    if (ScreenDeviceContext)
-    {
-        UNICODE_STRING DriverName = RTL_CONSTANT_STRING(L"DISPLAY");
-        UNICODE_STRING DisplayName;
-        HDC hdc;
-        RtlInitUnicodeString(&DisplayName, pGraphicsDevice->szWinDeviceName);
-        hdc = IntGdiCreateDC(&DriverName, &DisplayName, NULL, NULL, FALSE);
-        IntPaintDesktop(hdc);
-    }
 
     return pGraphicsDevice;
 }

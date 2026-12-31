@@ -300,7 +300,9 @@ AddKbLayoutsToRegistry(
 
         RtlStringCchPrintfW(szLayoutID, _countof(szLayoutID), L"%08lx", MuiLayouts[uIndex].LayoutID);
 
-        if ((KLID)MuiLayouts[uIndex].LangID == MuiLayouts[uIndex].LayoutID)
+        /* An IME stands for itself, too */
+        if ((KLID)MuiLayouts[uIndex].LangID == MuiLayouts[uIndex].LayoutID ||
+            (MuiLayouts[uIndex].LayoutID & 0xF0000000) == 0xE0000000)
         {
             /* Main keyboard layout */
             Status = NtSetValueKey(KeyHandle,

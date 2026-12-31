@@ -3877,6 +3877,9 @@ static NTSTATUS load_chunk_root(_In_ _Requires_lock_held_(_Curr_->tree_lock) dev
                 c->used = c->oldused = 0;
                 c->cache = c->old_cache = NULL;
                 c->created = false;
+#ifdef __REACTOS__
+                c->trimmed = false;
+#endif
                 c->readonly = false;
                 c->reloc = false;
                 c->cache_loaded = false;
@@ -4865,6 +4868,14 @@ static NTSTATUS mount_vol(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIRP Irp) {
 
         goto exit;
     }
+
+#ifdef __REACTOS__
+    // The loader took everything so far from this tree, so go on with the same one
+    if (boot_subvol != 0 && is_starting_from(readobj, Vcb->superblock.fsid)) {
+        ERR("starting from tree %I64x\n", boot_subvol);
+        Vcb->options.subvol_id = boot_subvol;
+    }
+#endif
 
     if (pdode) {
         if (RtlCompareMemory(&boot_uuid, &pdode->uuid, BTRFS_UUID_SIZE) == BTRFS_UUID_SIZE && boot_subvol != 0)

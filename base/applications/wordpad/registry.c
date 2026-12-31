@@ -25,6 +25,8 @@
 #include <richedit.h>
 
 #include "wordpad.h"
+#include <commctrl.h>
+#include <reactos/pawstrip.h>
 
 static const WCHAR key_recentfiles[] = {'R','e','c','e','n','t',' ','f','i','l','e',
                                         ' ','l','i','s','t',0};
@@ -116,7 +118,7 @@ void registry_read_winrect(RECT* rc)
     if(registry_get_handle(&hKey, 0, key_options) != ERROR_SUCCESS ||
        RegQueryValueExW(hKey, var_framerect, 0, NULL, (LPBYTE)rc, &size) !=
        ERROR_SUCCESS || size != sizeof(RECT))
-        SetRect(rc, 0, 0, 600, 300);
+        SetRect(rc, 0, 0, PawStrip_Scale(600), PawStrip_Scale(300));
 
     RegCloseKey(hKey);
 }

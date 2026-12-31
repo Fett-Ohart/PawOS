@@ -6,6 +6,7 @@ list(APPEND SOURCE
     forms.c
     jobs.c
     main.c
+    manage.c
     monitors.c
     ports.c
     precomp.h

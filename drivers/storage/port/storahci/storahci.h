@@ -7,6 +7,7 @@
 
 #include <ntddk.h>
 #include <ata.h>
+#include <reactos/drivers/ata/identify_funcs.h>
 #include <storport.h>
 
 #define NDEBUG
@@ -26,6 +27,12 @@
 #define MAXIMUM_TRANSFER_LENGTH             (128*1024) // 128 KB
 
 #define DEVICE_ATA_BLOCK_SIZE               512
+
+// TRIM: one block with ranges for the drive. A range holds up to 65535 sectors, and a piece
+// that is no multiple of that needs one range more. So allow half as many pieces as ranges
+#define AHCI_TRIM_RANGES                    (DEVICE_ATA_BLOCK_SIZE / sizeof(ULONG64))
+#define AHCI_TRIM_RANGE_SECTORS             0xFFFF
+#define AHCI_TRIM_DESCRIPTORS               (AHCI_TRIM_RANGES / 2)
 
 // device type (DeviceParams)
 #define AHCI_DEVICE_TYPE_ATA                1
@@ -484,6 +491,7 @@ typedef struct _AHCI_PORT_EXTENSION
         UCHAR AccessType;
         UCHAR DeviceType;
         UCHAR IsActive;
+        UCHAR WriteCache;
         LARGE_INTEGER MaxLba;
         ULONG BytesPerLogicalSector;
         ULONG BytesPerPhysicalSector;
@@ -570,6 +578,7 @@ typedef struct _AHCI_SRB_EXTENSION
     LOCAL_SCATTER_GATHER_LIST Sgl;
     PLOCAL_SCATTER_GATHER_LIST pSgl;
     PAHCI_COMPLETION_ROUTINE CompletionRoutine;
+    ULONG64 TrimRanges[AHCI_TRIM_RANGES];               // what DeviceRequestUnmap sends to the drive
 
     // for alignment purpose -- 128 byte alignment
     // do not try to access (R/W) this field
@@ -617,6 +626,18 @@ IsPortValid (
     );
 
 UCHAR DeviceRequestSense (
+    __in PAHCI_ADAPTER_EXTENSION AdapterExtension,
+    __in PSCSI_REQUEST_BLOCK Srb,
+    __in PCDB Cdb
+    );
+
+UCHAR DeviceRequestFlush (
+    __in PAHCI_ADAPTER_EXTENSION AdapterExtension,
+    __in PSCSI_REQUEST_BLOCK Srb,
+    __in PCDB Cdb
+    );
+
+UCHAR DeviceRequestUnmap (
     __in PAHCI_ADAPTER_EXTENSION AdapterExtension,
     __in PSCSI_REQUEST_BLOCK Srb,
     __in PCDB Cdb
@@ -670,6 +691,12 @@ FORCEINLINE
 PAHCI_SRB_EXTENSION
 GetSrbExtension(
     __in PSCSI_REQUEST_BLOCK Srb
+    );
+
+FORCEINLINE
+BOOLEAN
+AhciCanTrim (
+    __in PAHCI_PORT_EXTENSION PortExtension
     );
 
 FORCEINLINE

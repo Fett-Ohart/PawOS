@@ -43,6 +43,18 @@ MIXER_CONTEXT MixerContext =
     FreeEventData
 };
 
+/*
+ * The lists from before a device came or went. Programs may still have their mixers
+ * open in there, so they stay; they're small.
+ */
+typedef struct _OLD_MIXERS
+{
+    struct _OLD_MIXERS *Next;
+    MIXER_CONTEXT Context;
+} OLD_MIXERS, *POLD_MIXERS;
+
+static POLD_MIXERS volatile OldMixers;
+
 GUID CategoryGuid = {STATIC_KSCATEGORY_AUDIO};
 
 MIXER_STATUS
@@ -381,9 +393,32 @@ WdmAudMixerInitialize(
     IN PDEVICE_OBJECT DeviceObject)
 {
     MIXER_STATUS Status;
+    MIXER_CONTEXT NewContext = MixerContext;
+    POLD_MIXERS Old = NULL;
 
-    /* initialize the mixer library */
-    Status = MMixerInitialize(&MixerContext, Enum, (PVOID)DeviceObject);
+    if (MixerContext.MixerContext)
+    {
+        Old = AllocateItem(NonPagedPool, sizeof(*Old));
+        if (!Old)
+            return STATUS_INSUFFICIENT_RESOURCES;
+        Old->Context = MixerContext;
+        Old->Next = OldMixers;
+    }
+
+    /* initialize the mixer library. The others keep using the old list until the new one is complete. */
+    NewContext.MixerContext = NULL;
+    Status = MMixerInitialize(&NewContext, Enum, (PVOID)DeviceObject);
+
+    if (Status == MM_STATUS_SUCCESS)
+    {
+        if (Old)
+            InterlockedExchangePointer((PVOID volatile *)&OldMixers, Old);
+        InterlockedExchangePointer(&MixerContext.MixerContext, NewContext.MixerContext);
+    }
+    else if (Old)
+    {
+        FreeItem(Old);
+    }
 
     if (Status != MM_STATUS_SUCCESS)
     {
@@ -479,8 +514,15 @@ WdmAudControlCloseMixer(
     IN  PWDMAUD_CLIENT ClientInfo,
     IN  ULONG Index)
 {
-    /* Remove event associated to this client */
-    if (MMixerClose(&MixerContext, DeviceInfo->DeviceIndex, ClientInfo, EventCallback) != MM_STATUS_SUCCESS)
+    POLD_MIXERS Old = OldMixers;
+    MIXER_STATUS Status;
+
+    /* Remove event associated to this client. It may have opened the mixer before a device came or went. */
+    Status = MMixerClose(&MixerContext, DeviceInfo->DeviceIndex, ClientInfo, EventCallback);
+    for (; Status != MM_STATUS_SUCCESS && Old; Old = Old->Next)
+        Status = MMixerClose(&Old->Context, DeviceInfo->DeviceIndex, ClientInfo, EventCallback);
+
+    if (Status != MM_STATUS_SUCCESS)
     {
         DPRINT1("Failed to close mixer\n");
         return SetIrpIoStatus(Irp, STATUS_UNSUCCESSFUL, sizeof(WDMAUD_DEVICE_INFO));
@@ -504,6 +546,7 @@ WdmAudCloseAllMixers(
     IN ULONG Index)
 {
     ULONG DeviceCount, DeviceIndex;
+    POLD_MIXERS Old;
 
     /* Get all mixers */
     DeviceCount = GetSysAudioDeviceCount(DeviceObject);
@@ -513,8 +556,16 @@ WdmAudCloseAllMixers(
     {
         if (MMixerClose(&MixerContext, DeviceIndex, ClientInfo, EventCallback) != MM_STATUS_SUCCESS)
         {
-            DPRINT1("Failed to close mixer for device %lu\n", DeviceIndex);
+            DPRINT("Failed to close mixer for device %lu\n", DeviceIndex);
         }
+    }
+
+    /* And those from before a device came or went, or its events would go to a client that's gone */
+    for (Old = OldMixers; Old; Old = Old->Next)
+    {
+        DeviceCount = MMixerGetCount(&Old->Context);
+        for (DeviceIndex = 0; DeviceIndex < DeviceCount; DeviceIndex++)
+            MMixerClose(&Old->Context, DeviceIndex, ClientInfo, EventCallback);
     }
 
     /* Dereference event */

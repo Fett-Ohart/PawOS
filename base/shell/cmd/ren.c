@@ -174,7 +174,7 @@ INT cmd_rename (LPTSTR param)
             if (*srcFILE==_T('\\')) nSlash++ ;
             if (!_tcschr(srcFILE, _T('\\'))) break;
         }
-        _tcsncpy(srcPath,srcPattern,_tcslen(srcPattern)-_tcslen(srcFILE));
+        lstrcpyn(srcPath, srcPattern, min(srcFILE - srcPattern + 1, MAX_PATH));
 
         if (_tcschr(dstPattern, _T('\\'))) //Checking if the Destiny (dstPattern)is also a Path.And splitting dstPattern in dstPath and srcPath.
         {
@@ -186,7 +186,7 @@ INT cmd_rename (LPTSTR param)
                 if (*dstFILE==_T('\\')) nSlash++ ;
                 if (!_tcschr(dstFILE, _T('\\'))) break;
             }
-            _tcsncpy(dstPath,dstPattern,_tcslen(dstPattern)-_tcslen(dstFILE));
+            lstrcpyn(dstPath, dstPattern, min(dstFILE - dstPattern + 1, MAX_PATH));
 
             if ((_tcslen(dstPath)!=_tcslen(srcPath))||(_tcsncmp(srcPath,dstPath,_tcslen(srcPath))!=0)) //If it has a Path,then MUST be equal than srcPath
             {
@@ -229,6 +229,8 @@ INT cmd_rename (LPTSTR param)
     if (hFile == INVALID_HANDLE_VALUE)
     {
         if (!(dwFlags & REN_ERROR)) error_file_not_found();
+        freep(arg);
+        return 1;
     }
     do
     {

@@ -1,0 +1,13 @@
+# Settings for Nouveau, the open driver for NVIDIA cards, on top of ../../settings.txt. A line here beats the same one there.
+CONFIG_DRM_AMDGPU=n
+CONFIG_DRM_AMD_DC=n
+CONFIG_DRM_AMD_DC_FP=n
+CONFIG_BACKLIGHT_CLASS_DEVICE=y
+CONFIG_DRM_NOUVEAU=y
+CONFIG_NOUVEAU_DEBUG=5
+CONFIG_DRM_NOUVEAU_BACKLIGHT=y
+CONFIG_DRM_NOUVEAU_CH7006=n
+CONFIG_DRM_NOUVEAU_SIL164=n
+
+# Linux would only switch this on for a text console of its own. We need it to hear of cables that come and go
+with CONFIG_DRM_CLIENT

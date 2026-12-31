@@ -3,6 +3,8 @@
 
 #define TAG_GDEV 'gdev'
 
+extern HSEMAPHORE ghsemMonitorDevices;
+
 VOID
 NTAPI
 PDEVOBJ_vRefreshModeList(
@@ -54,6 +56,23 @@ EngpGetDisplayDriverParameters(
 DWORD
 EngpGetDisplayDriverAccelerationLevel(
     _In_ PGRAPHICS_DEVICE pGraphicsDevice);
+
+VOID
+EngpGetDisplayAttachment(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _Out_ PBOOL pbAttach,
+    _Out_ PBOOL pbPosition,
+    _Out_ PPOINTL pptl);
+
+VOID
+EngpSetDisplayAttachment(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _In_ BOOL bAttach,
+    _In_ POINTL ptl);
+
+VOID
+EngpUpdateDisplayFlags(
+    _In_ struct _MDEVOBJ *pmdev);
 
 CODE_SEG("INIT")
 NTSTATUS

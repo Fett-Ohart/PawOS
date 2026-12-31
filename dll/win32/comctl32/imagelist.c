@@ -2444,6 +2444,13 @@ ImageList_Remove (HIMAGELIST himl, INT i)
             himl->hbmMask = hbmNewMask;
         }
 
+#ifdef __REACTOS__
+        /* The flags move along with their images. Otherwise an icon without alpha that takes the place of
+         * one with alpha is drawn as if it were fully transparent. */
+        memmove( &himl->item_flags[i], &himl->item_flags[i + 1],
+                 (himl->cCurImage - i - 1) * sizeof(*himl->item_flags) );
+        himl->item_flags[himl->cCurImage - 1] = 0;
+#endif
         himl->cCurImage--;
     }
 

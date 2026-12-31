@@ -66,7 +66,7 @@ IsLayoutExists(PWSTR szLayoutID, PWSTR szLangID)
             }
             else
             {
-                if ((wcscmp(szPreload, szLayoutID) == 0) && (IsLangExists))
+                if ((_wcsicmp(szPreload, szLayoutID) == 0) && (IsLangExists))
                 {
                     RegCloseKey(hKey);
                     return TRUE;
@@ -144,7 +144,12 @@ AddNewLayout(PWSTR szLayoutID, PWSTR szLangID)
                 return FALSE;
             }
 
-            if (GetLayoutCount(Lang) >= 1)
+            if (szLayoutID[0] == L'E' || szLayoutID[0] == L'e')
+            {
+                /* An IME stands for itself */
+                SubPath[0] = L'\0';
+            }
+            else if (GetLayoutCount(Lang) >= 1)
             {
                 wsprintf(SubPath, L"d%03d%s", GetLayoutCount(Lang), Lang);
             }

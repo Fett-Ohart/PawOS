@@ -174,6 +174,19 @@ IntDesktopObjectParse(IN PVOID ParseObject,
     return STATUS_SUCCESS;
 }
 
+/* Takes a message queue off the desktop it is the active one of */
+static VOID
+IntDetachMessageQueue(PUSER_MESSAGE_QUEUE Queue)
+{
+    PDESKTOP pdo = InterlockedExchangePointer((PVOID*)&Queue->Desktop, NULL);
+
+    if (pdo &&
+        InterlockedCompareExchangePointer((PVOID*)&pdo->ActiveMessageQueue, NULL, Queue) == Queue)
+    {
+        IntDereferenceMessageQueue(Queue);
+    }
+}
+
 NTSTATUS
 NTAPI
 IntDesktopObjectDelete(
@@ -193,6 +206,10 @@ IntDesktopObjectDelete(
 
     if (pdesk->spwndMessage)
         co_UserDestroyWindow(pdesk->spwndMessage);
+
+    /* A queue that was active here must not remember a desktop that is gone */
+    if (pdesk->ActiveMessageQueue)
+        IntDetachMessageQueue(pdesk->ActiveMessageQueue);
 
     /* Remove the desktop from the window station's list of associated desktops */
     RemoveEntryList(&pdesk->ListEntry);
@@ -1356,10 +1373,22 @@ IntSetFocusMessageQueue(PUSER_MESSAGE_QUEUE NewQueue)
     }
     if (NewQueue != NULL)
     {
+        if (NewQueue->Desktop == pdo)
+        {
+            /* It is there already. Another desktop may have been in the foreground since. */
+            if (gpqForeground != NewQueue)
+            {
+                gpqForegroundPrev = gpqForeground;
+                gpqForeground = NewQueue;
+            }
+            return;
+        }
         if (NewQueue->Desktop != NULL)
         {
-            TRACE("Message Queue already attached to another desktop!\n");
-            return;
+            /* Its thread has moved on to this desktop. Take it off the one it was active on:
+               refusing here means it can never be in the foreground again. */
+            TRACE("Message Queue %p comes from another desktop\n", NewQueue);
+            IntDetachMessageQueue(NewQueue);
         }
         IntReferenceMessageQueue(NewQueue);
         (void)InterlockedExchangePointer((PVOID*)&NewQueue->Desktop, pdo);
@@ -1505,7 +1534,14 @@ DesktopWindowProc(PWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam, LRESULT *lRe
             return TRUE;
 
         case WM_DISPLAYCHANGE:
-            co_WinPosSetWindowPos(Wnd, 0, 0, 0, LOWORD(lParam), HIWORD(lParam), SWP_NOZORDER | SWP_NOACTIVATE);
+            /* lParam is the size of the primary display. The desktop covers all of them */
+            co_WinPosSetWindowPos(Wnd,
+                                  NULL,
+                                  UserGetSystemMetrics(SM_XVIRTUALSCREEN),
+                                  UserGetSystemMetrics(SM_YVIRTUALSCREEN),
+                                  UserGetSystemMetrics(SM_CXVIRTUALSCREEN),
+                                  UserGetSystemMetrics(SM_CYVIRTUALSCREEN),
+                                  SWP_NOZORDER | SWP_NOACTIVATE);
             return TRUE;
 
         case WM_ERASEBKGND:
@@ -1654,7 +1690,7 @@ UserRedrawDesktop(VOID)
 
 
 NTSTATUS FASTCALL
-co_IntShowDesktop(PDESKTOP Desktop, ULONG Width, ULONG Height, BOOL bRedraw)
+co_IntShowDesktop(PDESKTOP Desktop, BOOL bRedraw)
 {
     PWND pwnd = Desktop->pDeskInfo->spwnd;
     UINT flags = SWP_NOACTIVATE|SWP_NOZORDER|SWP_SHOWWINDOW;
@@ -1663,7 +1699,13 @@ co_IntShowDesktop(PDESKTOP Desktop, ULONG Width, ULONG Height, BOOL bRedraw)
     if (!bRedraw)
         flags |= SWP_NOREDRAW;
 
-    co_WinPosSetWindowPos(pwnd, NULL, 0, 0, Width, Height, flags);
+    co_WinPosSetWindowPos(pwnd,
+                          NULL,
+                          UserGetSystemMetrics(SM_XVIRTUALSCREEN),
+                          UserGetSystemMetrics(SM_YVIRTUALSCREEN),
+                          UserGetSystemMetrics(SM_CXVIRTUALSCREEN),
+                          UserGetSystemMetrics(SM_CYVIRTUALSCREEN),
+                          flags);
 
     /* Every program paints when it gets to it: a hanging one must not hold up the switch */
     if (bRedraw)
@@ -1879,7 +1921,7 @@ IntFreeDesktopHeap(IN OUT PDESKTOP Desktop)
 
 static VOID
 IntCalcWallpaperCoordinates(
-    _In_ PWND pwndDesktop,
+    _In_ const RECTL *prclDisplay,
     _Out_ PSIZE pszDesk,
     _Out_ PSIZE pszSrc,
     _Out_ PSIZE pszDst,
@@ -1891,8 +1933,8 @@ IntCalcWallpaperCoordinates(
     SIZE szDesk, szSrc, szDst;
     int scaledWidth, scaledHeight;
 
-    szDesk.cx = pwndDesktop->rcWindow.right - pwndDesktop->rcWindow.left;
-    szDesk.cy = pwndDesktop->rcWindow.bottom - pwndDesktop->rcWindow.top;
+    szDesk.cx = prclDisplay->right - prclDisplay->left;
+    szDesk.cy = prclDisplay->bottom - prclDisplay->top;
 
     /*
      * A desktop gets its size when it is switched to. While that happens, the
@@ -2019,29 +2061,159 @@ IntCalcWallpaperCoordinates(
     *pptDst = ptDst;
 }
 
+/*
+ * Enlarges a picture without blocks or blur: every new pixel is mixed from the
+ * four nearest ones in each direction (a Catmull-Rom curve). Both bitmaps are
+ * compatible with the screen. FALSE when it isn't 32 bits deep or memory is short.
+ */
+static BOOL
+IntEnlargeSmoothly(
+    _In_ HBITMAP hbmSrc,
+    _In_ HBITMAP hbmDst,
+    _In_ POINT ptDst,
+    _In_ SIZE szSrc,
+    _In_ SIZE szDst)
+{
+    PSURFACE psurfSrc, psurfDst;
+    PSHORT Weights = NULL, Rows = NULL, Row[4], w;
+    PLONG First = NULL;
+    LONG RowOf[4] = { -10, -10, -10, -10 };
+    LONG x, y, i, c, n, Pos, xLeft, xRight, Value, cMax = max(szDst.cx, szDst.cy);
+    BOOL Ret = FALSE;
+
+    psurfSrc = SURFACE_ShareLockSurface(hbmSrc);
+    psurfDst = SURFACE_ShareLockSurface(hbmDst);
+    if (!psurfSrc || !psurfDst || !psurfSrc->SurfObj.pvScan0 || !psurfDst->SurfObj.pvScan0 ||
+        psurfSrc->SurfObj.iBitmapFormat != BMF_32BPP || psurfDst->SurfObj.iBitmapFormat != BMF_32BPP)
+    {
+        goto Quit;
+    }
+
+    /* The four weights (their sum is 2048) and the first of the four pixels, for columns and then rows */
+    Weights = ExAllocatePoolWithTag(PagedPool, (SIZE_T)cMax * 2 * 4 * sizeof(SHORT), USERTAG_WINDOWLIST);
+    First = ExAllocatePoolWithTag(PagedPool, (SIZE_T)cMax * 2 * sizeof(LONG), USERTAG_WINDOWLIST);
+    Rows = ExAllocatePoolWithTag(PagedPool, (SIZE_T)szDst.cx * 4 * 3 * sizeof(SHORT), USERTAG_WINDOWLIST);
+    if (!Weights || !First || !Rows)
+        goto Quit;
+
+    for (n = 0; n < 2; n++)
+    {
+        LONG cSrc = n ? szSrc.cy : szSrc.cx, cDst = n ? szDst.cy : szDst.cx;
+
+        for (i = 0; i < cDst; i++)
+        {
+            /* The middle of the new pixel in the old picture, in 1/256 */
+            LONGLONG llPos = (((LONGLONG)(2 * i + 1) * cSrc) << 8) / (2 * cDst) - 128;
+            LONG t, t2, t3;
+
+            Pos = (LONG)llPos + 256; /* never negative */
+            First[n * cMax + i] = (Pos >> 8) - 2;
+            t = Pos & 255;
+            t2 = (t * t) >> 8;
+            t3 = (t2 * t) >> 8;
+            w = &Weights[(n * cMax + i) * 4];
+            w[0] = (SHORT)((-t + 2 * t2 - t3) * 4);
+            w[2] = (SHORT)((t + 4 * t2 - 3 * t3) * 4);
+            w[3] = (SHORT)((t3 - t2) * 4);
+            w[1] = (SHORT)(2048 - w[0] - w[2] - w[3]);
+        }
+    }
+
+    for (i = 0; i < 4; i++)
+        Row[i] = Rows + (SIZE_T)i * szDst.cx * 3;
+
+    /* Only what lies on the bitmap */
+    xLeft = max(0, -ptDst.x);
+    xRight = min(szDst.cx, psurfDst->SurfObj.sizlBitmap.cx - ptDst.x);
+
+    for (y = max(0, -ptDst.y); y < min(szDst.cy, psurfDst->SurfObj.sizlBitmap.cy - ptDst.y); y++)
+    {
+        PSHORT Use[4];
+        PUCHAR Out = (PUCHAR)psurfDst->SurfObj.pvScan0 + (y + ptDst.y) * psurfDst->SurfObj.lDelta + (xLeft + ptDst.x) * 4;
+
+        /* The four old rows around this one, widened. Most are there from the row before */
+        for (i = 0; i < 4; i++)
+        {
+            LONG ySrc = First[cMax + y] + i, Slot = ySrc & 3;
+
+            Use[i] = Row[Slot];
+            if (RowOf[Slot] != ySrc)
+            {
+                PUCHAR In = (PUCHAR)psurfSrc->SurfObj.pvScan0 +
+                            min(max(ySrc, 0), szSrc.cy - 1) * psurfSrc->SurfObj.lDelta;
+
+                for (x = xLeft; x < xRight; x++)
+                {
+                    LONG f = First[x];
+                    PUCHAR p0 = In + min(max(f, 0), szSrc.cx - 1) * 4;
+                    PUCHAR p1 = In + min(max(f + 1, 0), szSrc.cx - 1) * 4;
+                    PUCHAR p2 = In + min(max(f + 2, 0), szSrc.cx - 1) * 4;
+                    PUCHAR p3 = In + min(max(f + 3, 0), szSrc.cx - 1) * 4;
+
+                    w = &Weights[x * 4];
+                    for (c = 0; c < 3; c++)
+                        Row[Slot][x * 3 + c] = (SHORT)((p0[c] * w[0] + p1[c] * w[1] + p2[c] * w[2] + p3[c] * w[3]) >> 5);
+                }
+                RowOf[Slot] = ySrc;
+            }
+        }
+
+        w = &Weights[(cMax + y) * 4];
+        for (x = xLeft; x < xRight; x++, Out += 4)
+        {
+            for (c = 0; c < 3; c++)
+            {
+                i = x * 3 + c;
+                Value = (Use[0][i] * w[0] + Use[1][i] * w[1] + Use[2][i] * w[2] + Use[3][i] * w[3] + (1 << 16)) >> 17;
+                Out[c] = (UCHAR)min(max(Value, 0), 255);
+            }
+            Out[3] = 0;
+        }
+    }
+    Ret = TRUE;
+
+Quit:
+    if (Rows)
+        ExFreePoolWithTag(Rows, USERTAG_WINDOWLIST);
+    if (First)
+        ExFreePoolWithTag(First, USERTAG_WINDOWLIST);
+    if (Weights)
+        ExFreePoolWithTag(Weights, USERTAG_WINDOWLIST);
+    if (psurfDst)
+        SURFACE_ShareUnlockSurface(psurfDst);
+    if (psurfSrc)
+        SURFACE_ShareUnlockSurface(psurfSrc);
+    return Ret;
+}
+
+/* Every display has its own copy of the wallpaper. The result covers the whole
+ * virtual screen. */
 HBITMAP
 IntStretchWallpaper(
-    _In_ PWND pwndDesktop,
     _In_ HBITMAP hBitmap)
 {
     HDC hWallpaperDC;
     HBITMAP hNewBitmap;
     POINT ptSrc, ptDst;
     SIZE szDesk, szSrc, szDst;
+    LONG xVirtual = UserGetSystemMetrics(SM_XVIRTUALSCREEN);
+    LONG yVirtual = UserGetSystemMetrics(SM_YVIRTUALSCREEN);
+    ULONG i;
 
     if (!hBitmap)
         return NULL;
 
-    IntCalcWallpaperCoordinates(pwndDesktop, &szDesk, &szSrc, &szDst, &ptSrc, &ptDst);
-
     hWallpaperDC = NtGdiCreateCompatibleDC(ScreenDeviceContext);
     if (hWallpaperDC)
     {
-        hNewBitmap = NtGdiCreateCompatibleBitmap(ScreenDeviceContext, szDesk.cx, szDesk.cy);
+        hNewBitmap = NtGdiCreateCompatibleBitmap(ScreenDeviceContext,
+                                                 UserGetSystemMetrics(SM_CXVIRTUALSCREEN),
+                                                 UserGetSystemMetrics(SM_CYVIRTUALSCREEN));
         if (hNewBitmap)
         {
-            HBITMAP hOldBitmap1, hOldBitmap2;
+            HBITMAP hOldBitmap1, hOldBitmap2, hSmall = NULL;
             INT iOldMode;
+            BOOL Done = FALSE;
 
             hOldBitmap1 = NtGdiSelectBitmap(hSystemBM, hNewBitmap);
             hOldBitmap2 = NtGdiSelectBitmap(hWallpaperDC, hBitmap);
@@ -2056,18 +2228,47 @@ IntStretchWallpaper(
              * combines their bits, which leaves specks.
              */
             iOldMode = GreSetStretchBltMode(hSystemBM, HALFTONE);
-            NtGdiStretchBlt(hSystemBM,
-                            ptDst.x,
-                            ptDst.y,
-                            szDst.cx,
-                            szDst.cy,
-                            hWallpaperDC,
-                            ptSrc.x,
-                            ptSrc.y,
-                            szSrc.cx,
-                            szSrc.cy,
-                            SRCCOPY,
-                            0);
+            for (i = 0; i < gpmdev->cDev; i++)
+            {
+                const RECTL *prcl = &gpmdev->dev[i].rcl;
+
+                if (gpmdev->dev[i].iMaster != i)
+                    continue;
+
+                IntCalcWallpaperCoordinates(prcl, &szDesk, &szSrc, &szDst, &ptSrc, &ptDst);
+                ptDst.x += prcl->left - xVirtual;
+                ptDst.y += prcl->top - yVirtual;
+                Done = FALSE;
+                if (szSrc.cx > 0 && szSrc.cy > 0 && szDst.cx >= szSrc.cx && szDst.cy >= szSrc.cy &&
+                    (szDst.cx > szSrc.cx || szDst.cy > szSrc.cy))
+                {
+                    /* The part of the picture that will show, with the screen's kind of pixels */
+                    hSmall = NtGdiCreateCompatibleBitmap(ScreenDeviceContext, szSrc.cx, szSrc.cy);
+                    if (hSmall)
+                    {
+                        NtGdiSelectBitmap(hSystemBM, hSmall);
+                        NtGdiBitBlt(hSystemBM, 0, 0, szSrc.cx, szSrc.cy, hWallpaperDC, ptSrc.x, ptSrc.y, SRCCOPY, 0, 0);
+                        NtGdiSelectBitmap(hSystemBM, hNewBitmap);
+                        Done = IntEnlargeSmoothly(hSmall, hNewBitmap, ptDst, szSrc, szDst);
+                        NtGdiDeleteObjectApp(hSmall);
+                    }
+                }
+                if (Done)
+                    continue;
+
+                NtGdiStretchBlt(hSystemBM,
+                                ptDst.x,
+                                ptDst.y,
+                                szDst.cx,
+                                szDst.cy,
+                                hWallpaperDC,
+                                ptSrc.x,
+                                ptSrc.y,
+                                szSrc.cx,
+                                szSrc.cy,
+                                SRCCOPY,
+                                0);
+            }
             GreSetStretchBltMode(hSystemBM, iOldMode);
 
             NtGdiSelectBitmap(hSystemBM, hOldBitmap1);
@@ -2082,21 +2283,23 @@ IntStretchWallpaper(
     return NULL;
 }
 
-static BOOL
-IntPaintWallpaper(HDC hDC, PWND pwndDesktop)
+/* prclDisplay is the place of the display in the coordinates of hDC, prclClip is
+ * the part of it that has to be painted. ptBitmap is where the display is on a
+ * stretched wallpaper. */
+static VOID
+IntPaintWallpaperOnDisplay(
+    _In_ HDC hDC,
+    _In_ PWND pwndDesktop,
+    _In_ const RECTL *prclDisplay,
+    _In_ const RECTL *prclClip,
+    _In_ POINT ptBitmap)
 {
-    HBRUSH DesktopBrush, PreviousBrush;
-    HBITMAP hOldBitmap;
+    HBRUSH PreviousBrush;
     POINT ptSrc, ptDst;
     SIZE szDesk, szSrc, szDst;
-    RECT Rect;
+    RECTL rcl;
 
-    if (GdiGetClipBox(hDC, &Rect) == ERROR)
-        return FALSE;
-
-    DesktopBrush = (HBRUSH)pwndDesktop->pcls->hbrBackground;
-
-    IntCalcWallpaperCoordinates(pwndDesktop, &szDesk, &szSrc, &szDst, &ptSrc, &ptDst);
+    IntCalcWallpaperCoordinates(prclDisplay, &szDesk, &szSrc, &szDst, &ptSrc, &ptDst);
 
     /* Fill in the area that the bitmap is not going to cover */
     if (ptDst.x > 0 || ptDst.y > 0)
@@ -2104,64 +2307,119 @@ IntPaintWallpaper(HDC hDC, PWND pwndDesktop)
         /* FIXME: Clip out the bitmap
            can be replaced with "NtGdiPatBlt(hDC, x, y, gspv.cxWallpaper, gspv.cyWallpaper, PATCOPY | DSTINVERT);"
            once we support DSTINVERT */
-        PreviousBrush = NtGdiSelectBrush(hDC, DesktopBrush);
-        NtGdiPatBlt(hDC, Rect.left, Rect.top, Rect.right, Rect.bottom, PATCOPY);
+        PreviousBrush = NtGdiSelectBrush(hDC, (HBRUSH)pwndDesktop->pcls->hbrBackground);
+        NtGdiPatBlt(hDC,
+                    prclClip->left,
+                    prclClip->top,
+                    prclClip->right - prclClip->left,
+                    prclClip->bottom - prclClip->top,
+                    PATCOPY);
         NtGdiSelectBrush(hDC, PreviousBrush);
     }
 
-    hOldBitmap = NtGdiSelectBitmap(hSystemBM, gspv.hbmWallpaper);
-
-    if (gspv.WallpaperMode == wmStretch ||
-        gspv.WallpaperMode == wmFit ||
-        gspv.WallpaperMode == wmFill)
-    {
-        NtGdiBitBlt(hDC,
-                    ptDst.x,
-                    ptDst.y,
-                    szDst.cx,
-                    szDst.cy,
-                    hSystemBM,
-                    ptDst.x,
-                    ptDst.y,
-                    SRCCOPY,
-                    CLR_INVALID,
-                    0);
-    }
-    else if (gspv.WallpaperMode == wmTile)
+    if (gspv.WallpaperMode == wmTile)
     {
         /* Paint the bitmap across the screen then down */
-        for (int y = 0; y < Rect.bottom; y += gspv.cyWallpaper)
+        for (int y = prclDisplay->top; y < prclClip->bottom; y += gspv.cyWallpaper)
         {
-            for (int x = 0; x < Rect.right; x += gspv.cxWallpaper)
+            for (int x = prclDisplay->left; x < prclClip->right; x += gspv.cxWallpaper)
             {
+                RECTL_vSetRect(&rcl, x, y, x + gspv.cxWallpaper, y + gspv.cyWallpaper);
+                if (!RECTL_bIntersectRect(&rcl, &rcl, prclClip))
+                    continue;
+
                 NtGdiBitBlt(hDC,
-                            x,
-                            y,
-                            szDst.cx,
-                            szDst.cy,
+                            rcl.left,
+                            rcl.top,
+                            rcl.right - rcl.left,
+                            rcl.bottom - rcl.top,
                             hSystemBM,
-                            ptSrc.x,
-                            ptSrc.y,
+                            rcl.left - x,
+                            rcl.top - y,
                             SRCCOPY,
                             CLR_INVALID,
                             0);
             }
         }
+        return;
     }
-    else /* wmCenter */
+
+    /* A centered wallpaper can be larger than the display */
+    RECTL_vSetRect(&rcl,
+                   prclDisplay->left + ptDst.x,
+                   prclDisplay->top + ptDst.y,
+                   prclDisplay->left + ptDst.x + szDst.cx,
+                   prclDisplay->top + ptDst.y + szDst.cy);
+    if (!RECTL_bIntersectRect(&rcl, &rcl, prclClip))
+        return;
+
+    if (gspv.WallpaperMode == wmCenter)
     {
-        NtGdiBitBlt(hDC,
-                    ptDst.x,
-                    ptDst.y,
-                    szDst.cx,
-                    szDst.cy,
-                    hSystemBM,
-                    ptSrc.x,
-                    ptSrc.y,
-                    SRCCOPY,
-                    CLR_INVALID,
-                    0);
+        ptSrc.x = rcl.left - prclDisplay->left - ptDst.x;
+        ptSrc.y = rcl.top - prclDisplay->top - ptDst.y;
     }
+    else
+    {
+        /* Already stretched, see IntStretchWallpaper */
+        ptSrc.x = rcl.left - prclDisplay->left + ptBitmap.x;
+        ptSrc.y = rcl.top - prclDisplay->top + ptBitmap.y;
+    }
+
+    NtGdiBitBlt(hDC,
+                rcl.left,
+                rcl.top,
+                rcl.right - rcl.left,
+                rcl.bottom - rcl.top,
+                hSystemBM,
+                ptSrc.x,
+                ptSrc.y,
+                SRCCOPY,
+                CLR_INVALID,
+                0);
+}
+
+static BOOL
+IntPaintWallpaper(HDC hDC, PWND pwndDesktop)
+{
+    HBITMAP hOldBitmap;
+    POINT ptOrigin, ptBitmap;
+    RECT Rect;
+    RECTL rclDisplay, rclClip;
+    PDC pdc;
+    ULONG i;
+
+    if (GdiGetClipBox(hDC, &Rect) == ERROR)
+        return FALSE;
+
+    /* Where is (0,0) of the DC on the screen? Whoever paints the desktop into
+     * memory first starts in the corner of the virtual screen. */
+    ptOrigin.x = UserGetSystemMetrics(SM_XVIRTUALSCREEN);
+    ptOrigin.y = UserGetSystemMetrics(SM_YVIRTUALSCREEN);
+    pdc = DC_LockDc(hDC);
+    if (!pdc)
+        return FALSE;
+    if (pdc->dctype == DCTYPE_DIRECT)
+    {
+        ptOrigin.x = pdc->ptlDCOrig.x - pdc->ptlDevOff.x;
+        ptOrigin.y = pdc->ptlDCOrig.y - pdc->ptlDevOff.y;
+    }
+    DC_UnlockDc(pdc);
+
+    hOldBitmap = NtGdiSelectBitmap(hSystemBM, gspv.hbmWallpaper);
+
+    for (i = 0; i < gpmdev->cDev; i++)
+    {
+        if (gpmdev->dev[i].iMaster != i)
+            continue;
+
+        rclDisplay = gpmdev->dev[i].rcl;
+        ptBitmap.x = rclDisplay.left - UserGetSystemMetrics(SM_XVIRTUALSCREEN);
+        ptBitmap.y = rclDisplay.top - UserGetSystemMetrics(SM_YVIRTUALSCREEN);
+        RECTL_vOffsetRect(&rclDisplay, -ptOrigin.x, -ptOrigin.y);
+        if (RECTL_bIntersectRect(&rclClip, &rclDisplay, &Rect))
+            IntPaintWallpaperOnDisplay(hDC, pwndDesktop, &rclDisplay, &rclClip, ptBitmap);
+    }
+
     NtGdiSelectBitmap(hSystemBM, hOldBitmap);
     return TRUE;
 }
@@ -3197,7 +3455,7 @@ NtUserSwitchDesktop(HDESK hdesk)
     ptiLastInput = NULL;
 
     /* Show the new desktop window */
-    co_IntShowDesktop(pdesk, UserGetSystemMetrics(SM_CXSCREEN), UserGetSystemMetrics(SM_CYSCREEN), bRedrawDesktop);
+    co_IntShowDesktop(pdesk, bRedrawDesktop);
 
     // TODO: Request hard-error popups to be respawned to the new desktop.
 

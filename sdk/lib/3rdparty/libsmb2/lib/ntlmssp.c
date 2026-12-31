@@ -257,8 +257,10 @@ encoder(const void *buffer, size_t size, void *ptr)
                         free(tmp);
                         return -1;
                 }
-                memcpy(auth_data->buf, tmp, auth_data->len);
-                free(tmp);
+                if (tmp) {
+                        memcpy(auth_data->buf, tmp, auth_data->len);
+                        free(tmp);
+                }
         }
 
         if (auth_data->buf == NULL) {

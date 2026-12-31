@@ -8,6 +8,50 @@
 #include "precomp.h"
 #include <marshalling/printers.h>
 
+/**
+ * The DevMode and the security descriptor travel in containers of their own, next to the printer information.
+ * Put them back to where they belong.
+ */
+static DWORD
+_UnpackPrinterInfo(WINSPOOL_PRINTER_CONTAINER* pPrinterContainer, WINSPOOL_DEVMODE_CONTAINER* pDevModeContainer, WINSPOOL_SECURITY_CONTAINER* pSecurityContainer)
+{
+    PBYTE pInfo = (PBYTE)pPrinterContainer->PrinterInfo.pPrinterInfo1;
+    PDEVMODEW pDevMode = NULL;
+    PSECURITY_DESCRIPTOR pSecurity = NULL;
+
+    if (pPrinterContainer->Level && !pInfo)
+        return ERROR_INVALID_PARAMETER;
+
+    if (pDevModeContainer && pDevModeContainer->pDevMode)
+    {
+        pDevMode = (PDEVMODEW)pDevModeContainer->pDevMode;
+        if (pDevModeContainer->cbBuf < FIELD_OFFSET(DEVMODEW, dmFields) || pDevModeContainer->cbBuf < (DWORD)pDevMode->dmSize + pDevMode->dmDriverExtra)
+            return ERROR_INVALID_PARAMETER;
+    }
+
+    if (pSecurityContainer && pSecurityContainer->cbBuf)
+        pSecurity = (PSECURITY_DESCRIPTOR)pSecurityContainer->pSecurity;
+
+    switch (pPrinterContainer->Level)
+    {
+        case 2:
+            ((PPRINTER_INFO_2W)pInfo)->pDevMode = pDevMode;
+            ((PPRINTER_INFO_2W)pInfo)->pSecurityDescriptor = pSecurity;
+            break;
+
+        case 3:
+            ((PPRINTER_INFO_3)pInfo)->pSecurityDescriptor = pSecurity;
+            break;
+
+        case 8:
+        case 9:
+            ((PPRINTER_INFO_9W)pInfo)->pDevMode = pDevMode;
+            break;
+    }
+
+    return ERROR_SUCCESS;
+}
+
 DWORD
 _RpcAbortPrinter(WINSPOOL_PRINTER_HANDLE hPrinter)
 {
@@ -30,15 +74,55 @@ _RpcAbortPrinter(WINSPOOL_PRINTER_HANDLE hPrinter)
 DWORD
 _RpcAddPrinter(WINSPOOL_HANDLE pName, WINSPOOL_PRINTER_CONTAINER* pPrinterContainer, WINSPOOL_DEVMODE_CONTAINER* pDevModeContainer, WINSPOOL_SECURITY_CONTAINER* pSecurityContainer, WINSPOOL_PRINTER_HANDLE* pHandle)
 {
-    UNIMPLEMENTED;
-    return ERROR_INVALID_FUNCTION;
+    DWORD dwErrorCode;
+    HANDLE hPrinter;
+
+    dwErrorCode = _UnpackPrinterInfo(pPrinterContainer, pDevModeContainer, pSecurityContainer);
+    if (dwErrorCode != ERROR_SUCCESS)
+        return dwErrorCode;
+
+    dwErrorCode = RpcImpersonateClient(NULL);
+    if (dwErrorCode != ERROR_SUCCESS)
+    {
+        ERR("RpcImpersonateClient failed with error %lu!\n", dwErrorCode);
+        return dwErrorCode;
+    }
+
+    hPrinter = AddPrinterW(pName, pPrinterContainer->Level, (PBYTE)pPrinterContainer->PrinterInfo.pPrinterInfo1);
+    if (hPrinter)
+        *pHandle = hPrinter;
+    else
+        dwErrorCode = GetLastError();
+
+    RpcRevertToSelf();
+    return dwErrorCode;
 }
 
 DWORD
 _RpcAddPrinterEx(WINSPOOL_HANDLE pName, WINSPOOL_PRINTER_CONTAINER* pPrinterContainer, WINSPOOL_DEVMODE_CONTAINER* pDevModeContainer, WINSPOOL_SECURITY_CONTAINER* pSecurityContainer, WINSPOOL_SPLCLIENT_CONTAINER* pClientInfo, WINSPOOL_PRINTER_HANDLE* pHandle)
 {
-    UNIMPLEMENTED;
-    return ERROR_INVALID_FUNCTION;
+    DWORD dwErrorCode;
+    HANDLE hPrinter;
+
+    dwErrorCode = _UnpackPrinterInfo(pPrinterContainer, pDevModeContainer, pSecurityContainer);
+    if (dwErrorCode != ERROR_SUCCESS)
+        return dwErrorCode;
+
+    dwErrorCode = RpcImpersonateClient(NULL);
+    if (dwErrorCode != ERROR_SUCCESS)
+    {
+        ERR("RpcImpersonateClient failed with error %lu!\n", dwErrorCode);
+        return dwErrorCode;
+    }
+
+    hPrinter = AddPrinterW(pName, pPrinterContainer->Level, (PBYTE)pPrinterContainer->PrinterInfo.pPrinterInfo1);
+    if (hPrinter)
+        *pHandle = hPrinter;
+    else
+        dwErrorCode = GetLastError();
+
+    RpcRevertToSelf();
+    return dwErrorCode;
 }
 
 DWORD
@@ -311,8 +395,24 @@ _RpcSeekPrinter( WINSPOOL_PRINTER_HANDLE hPrinter, LARGE_INTEGER liDistanceToMov
 DWORD
 _RpcSetPrinter(WINSPOOL_PRINTER_HANDLE hPrinter, WINSPOOL_PRINTER_CONTAINER* pPrinterContainer, WINSPOOL_DEVMODE_CONTAINER* pDevModeContainer, WINSPOOL_SECURITY_CONTAINER* pSecurityContainer, DWORD Command)
 {
-    UNIMPLEMENTED;
-    return ERROR_INVALID_FUNCTION;
+    DWORD dwErrorCode;
+
+    dwErrorCode = _UnpackPrinterInfo(pPrinterContainer, pDevModeContainer, pSecurityContainer);
+    if (dwErrorCode != ERROR_SUCCESS)
+        return dwErrorCode;
+
+    dwErrorCode = RpcImpersonateClient(NULL);
+    if (dwErrorCode != ERROR_SUCCESS)
+    {
+        ERR("RpcImpersonateClient failed with error %lu!\n", dwErrorCode);
+        return dwErrorCode;
+    }
+
+    if (!SetPrinterW(hPrinter, pPrinterContainer->Level, (PBYTE)pPrinterContainer->PrinterInfo.pPrinterInfo1, Command))
+        dwErrorCode = GetLastError();
+
+    RpcRevertToSelf();
+    return dwErrorCode;
 }
 
 DWORD

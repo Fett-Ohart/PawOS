@@ -497,6 +497,19 @@ read_more_data:
                         smb2->next_pdu = NULL;
                         return 0;
                 }
+                /* PawOS: upstream believes an unsigned answer in a signed
+                 * session, and a readable one in an encrypted session, so
+                 * anybody in between could slip in their own. */
+                if (!smb2_is_server(smb2) && smb2->session_protected &&
+                    ((smb2->seal && !has_xfrmhdr) ||
+                     (!smb2->seal &&
+                      !(smb2->hdr.flags & SMB2_FLAGS_SIGNED) &&
+                      smb2->hdr.status != SMB2_STATUS_PENDING &&
+                      smb2->hdr.message_id != 0xffffffffffffffffULL))) {
+                        smb2_set_error(smb2, "received an unprotected reply");
+                        return -1;
+                }
+
                 /* Record the offset for the start of payload data. */
                 smb2->payload_offset = smb2->in.num_done;
 

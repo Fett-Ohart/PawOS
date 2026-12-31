@@ -60,7 +60,7 @@ BOOL FASTCALL IntIsWindowFullscreen(PWND Window)
         return FALSE;
     }
 
-    pMonitor = UserGetPrimaryMonitor();
+    pMonitor = UserMonitorFromRect(&rclWindow, MONITOR_DEFAULTTOPRIMARY);
     if (!pMonitor)
     {
         RECTL_vSetRect(&rclMonitor, 0, 0,
@@ -772,6 +772,7 @@ co_IntSetForegroundMessageQueue(
    PTHREADINFO ptiChg, ptiPrev;
    PUSER_MESSAGE_QUEUE pumq, pumqChg, pumqPrev;
    BOOL Removed, Ret = TRUE;
+   DWORD BeingActivated;
 
    if (Wnd && !VerifyWnd(Wnd))
    {
@@ -881,7 +882,13 @@ co_IntSetForegroundMessageQueue(
 
                  UpdateShellHook(Wnd);
 
+                 /* This window is being activated right here. If the foreground went elsewhere meanwhile,
+                    or could not be taken, moving the window to the top must not start all over again:
+                    that would go on until the kernel stack is used up. */
+                 BeingActivated = Wnd->state & WNDS_BEINGACTIVATED;
+                 Wnd->state |= WNDS_BEINGACTIVATED;
                  co_WinPosSetWindowPos(Wnd, HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
+                 if (!BeingActivated) Wnd->state &= ~WNDS_BEINGACTIVATED;
               }
               else
               {

@@ -699,10 +699,11 @@ E1000EnableInterrupts(
     /* Store mask for later reference */
     Adapter->InterruptMask = InterruptMask;
 
-    /* Clear pending interrupts first */
-    E1000_READ_REG(Adapter, E1000_REG_ICR);
-
-    /* Enable interrupts */
+    /*
+     * Don't read ICR here, that would clear it. Packets that came in while the DPC was at work
+     * are waiting in it, and nothing else tells about them: the card interrupts for them as soon
+     * as the mask is written.
+     */
     E1000_WRITE_REG(Adapter, E1000_REG_IMS, InterruptMask);
 
     /*
@@ -855,8 +856,7 @@ E1000MiniportInterrupt(
  * Implements NAPI-style budget-based processing:
  *   - TX completion is always processed fully (cheap operation)
  *   - RX processing is limited by budget to prevent monopolizing CPU
- *   - If budget is exhausted, interrupts are NOT re-enabled to allow
- *     NDIS to reschedule the DPC
+ *   - If budget is exhausted, the card is asked for another interrupt
  *   - Adaptive ITR is updated based on traffic patterns
  * ============================================================================ */
 
@@ -1017,26 +1017,19 @@ E1000MiniportInterruptDpc(
      */
     E1000UpdateAdaptiveItr(Adapter, RxWorkDone, TxCompleted, TotalRxBytes, TotalTxBytes);
 
+    /* Give the buffers that are free again back to the card, also the last few */
+    E1000RefillRxBuffers(&Adapter->RxQueues[0]);
+    if (Adapter->RxQueueCount > 1)
+        E1000RefillRxBuffers(&Adapter->RxQueues[1]);
+
+    E1000EnableInterrupts(Adapter);
+
     /*
-     * Re-enable interrupts only if we did not exhaust the budget.
-     *
-     * If budget was exhausted (BudgetExhausted == TRUE), there is likely
-     * more work pending. By not re-enabling interrupts, NDIS will reschedule
-     * this DPC to continue processing without interrupt overhead.
-     *
-     * This is the key to NAPI-style efficiency - during high traffic, we
-     * process in batches without interrupt storm.
+     * There is more to do. NDIS doesn't call us again by itself, and the card has already told
+     * about these packets, so have it interrupt once more.
      */
-    if (!BudgetExhausted)
-    {
-        E1000EnableInterrupts(Adapter);
-    }
-    /*
-     * If budget exhausted, interrupts stay disabled.
-     * NDIS will call us again with ReceiveThrottleParameters
-     * when it's ready for more packets. We'll re-enable interrupts
-     * when we finally process all pending work.
-     */
+    if (BudgetExhausted)
+        E1000_WRITE_REG(Adapter, E1000_REG_ICS, E1000_IMS_RXT0);
 }
 
 

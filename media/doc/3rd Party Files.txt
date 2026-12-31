@@ -266,6 +266,12 @@ Used Version: 1.26.1
 License: LGPL-2.1 (https://spdx.org/licenses/LGPL-2.1.html)
 URL: http://www.mpg123.de/
 
+Title: libwebp (reading half)
+Path: sdk/lib/3rdparty/libwebp
+Used Version: 1.6.0
+License: BSD-3-Clause (https://spdx.org/licenses/BSD-3-Clause.html)
+URL: https://chromium.googlesource.com/webm/libwebp
+
 Title: libsamplerate
 Path: sdk/lib/3rdparty/libsamplerate
 Used Version: 0.1.9
@@ -349,3 +355,9 @@ Path: sdk/include/ddk/d3dkmthk.h
 Used Version: git commit 045831e
 License: MIT (https://spdx.org/licenses/MIT.html)
 URL: https://github.com/microsoft/libdxg
+
+Title: Linux exFAT file system
+Path: drivers/filesystems/exfat/core
+Used Version: 6.6 (linux-msft-wsl-6.6.y)
+License: GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later.html)
+URL: https://github.com/microsoft/WSL2-Linux-Kernel

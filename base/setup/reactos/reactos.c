@@ -616,7 +616,7 @@ CreateListViewColumns(
     for (i = 0; i < nNumOfColumns; i++)
     {
         lvC.iSubItem = i;
-        lvC.cx = pColsWidth[i];
+        lvC.cx = MulDiv(pColsWidth[i], GetSystemMetrics(SM_CXSMICON), 16);
         lvC.fmt = pColsAlign[i];
 
         LoadStringW(hInstance, pIDs[i], szText, ARRAYSIZE(szText));

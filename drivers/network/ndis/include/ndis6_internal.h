@@ -59,6 +59,16 @@ typedef struct _NDIS6_DRIVER_BLOCK
      * client keeps its AddDevice and dispatch table, and the class
      * extension drives the adapters through NdisWdfPnpPowerEventHandler. */
     BOOLEAN                                 IsNetCx;
+
+    /* Handlers from NdisSetOptionalHandlers (NDIS_MINIPORT_PNP_CHARACTERISTICS).
+     * They come in at AddDevice, for the resource requirements and at the start. */
+    NDIS_STATUS (NTAPI *MiniportAddDevice)(NDIS_HANDLE NdisMiniportHandle, NDIS_HANDLE MiniportDriverContext);
+    VOID (NTAPI *MiniportRemoveDevice)(NDIS_HANDLE MiniportAddDeviceContext);
+    NDIS_STATUS (NTAPI *MiniportFilterResourceRequirements)(NDIS_HANDLE MiniportAddDeviceContext, PIRP Irp);
+    NDIS_STATUS (NTAPI *MiniportStartDevice)(NDIS_HANDLE MiniportAddDeviceContext, PIRP Irp);
+
+    /* A Wi-Fi driver that came through NdisMRegisterWdiMiniportDriver (60wdi.c) */
+    struct _WDI_DRIVER*                     WdiDriver;
 } NDIS6_DRIVER_BLOCK, *PNDIS6_DRIVER_BLOCK;
 
 extern LIST_ENTRY g_Ndis6DriverList;
@@ -79,6 +89,15 @@ typedef struct _NDIS6_ADAPTER_EXT
     /* Driver-supplied per-adapter context, returned via NdisMSetMiniportAttributes
      * and passed to every subsequent callback into the driver. */
     NDIS_HANDLE                     MiniportAdapterContext;
+
+    /* The layer between NDIS and a WDI driver, or NULL (60wdi.c) */
+    struct _WDI_ADAPTER*            WdiAdapter;
+
+    /* What the driver's MiniportAddDevice handler wants to get back */
+    NDIS_HANDLE                     MiniportAddDeviceContext;
+
+    /* The way to the PCI configuration space of this very card */
+    BUS_INTERFACE_STANDARD          BusInterface;
 
     /* Saved copies of the attribute objects the driver passed in. We keep
      * the bytes around so we can answer cached OID queries without round-
@@ -131,6 +150,12 @@ typedef struct _NDIS6_ADAPTER_EXT
      * message vector. MsiTable is that pointer (or NULL for line-based). */
     PIO_INTERRUPT_MESSAGE_INFO      MsiTable;
     BOOLEAN                         MsiConnected;
+    BOOLEAN                         LineConnected;    /* fell back to the line: IoDisconnectInterruptEx */
+
+    /* One deferred call per message and processor (60msg.c) */
+    PVOID                           MessageDpcs;
+    ULONG                           MessageDpcCount;
+    ULONG                           MessageDpcProcessors;
 
     /* DMA adapter for AllocateCommonBuffer / scatter-gather. */
     struct _DMA_ADAPTER*            DmaAdapter;
@@ -375,6 +400,23 @@ Ndis6IoInitDmaAdapter(
 VOID
 Ndis6IoFreeDmaAdapter(
     _In_ PNDIS6_ADAPTER_EXT     Ext);
+
+/* 60msg.c */
+NDIS_STATUS
+Ndis6MessageDpcsCreate(
+    _In_ PNDIS6_ADAPTER_EXT     Ext,
+    _In_ ULONG                  MessageCount);
+
+VOID
+Ndis6MessageDpcsDelete(
+    _In_ PNDIS6_ADAPTER_EXT     Ext);
+
+KAFFINITY
+Ndis6MessageDpcQueue(
+    _In_ PNDIS6_ADAPTER_EXT     Ext,
+    _In_ ULONG                  MessageId,
+    _In_ KAFFINITY              Processors,
+    _In_opt_ PVOID              DpcContext);
 
 /* 60oid.c — legacy NDIS_REQUEST dispatcher for NDIS 6 adapters.
  * Called from MiniDoRequest (miniport.c) when Adapter->IsNdis6 is TRUE,

@@ -68,6 +68,7 @@
 #define IDC_APPLY_CUR_USER_DEF_PROFILE 349
 #define IDC_CONV_TABLES                350
 #define IDC_SORTLIST_COMBO             351
+#define IDC_UILANG_COMBO               352
 
 /* Strings */
 #define IDS_CPLNAME         1000
@@ -92,3 +93,9 @@
 
 #define IDS_APPLY_DEFAULT_TITLE       1100
 #define IDS_APPLY_DEFAULT_TEXT        1101
+
+/* Only in lang/paw.rc, a block of their own */
+#define IDS_UILANG_TITLE              1200
+#define IDS_UILANG_TEXT               1201
+#define IDS_UILANG_NOTE               1202
+#define IDS_UILANG_DONE               1203

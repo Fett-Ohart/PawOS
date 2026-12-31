@@ -68,8 +68,6 @@ RpcServerThread(LPVOID lpParameter)
 
     DPRINT("RpcServerThread() called\n");
 
-    InitializeListHead(&NotificationListHead);
-    RtlInitializeResource(&NotificationListLock);
     hPnpMutationMutex = CreateMutexW(NULL, FALSE, NULL);
     if (hPnpMutationMutex == NULL)
         return 0;

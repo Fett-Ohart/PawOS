@@ -218,7 +218,14 @@ LoadAlternateHive:
 
     // FIXME: Load SYSTEM.SAV if GUI setup installation is still in progress
 
-    /* Initialize the 'CurrentControlSet' link */
+    /* Initialize the 'CurrentControlSet' link. When the user asked for the
+     * last known good configuration, use that one if there is one. */
+    if (!Setup && (BootOptionChoice == LKG_CONFIG))
+    {
+        if (RegInitCurrentControlSet(TRUE))
+            return TRUE;
+        UiMessageBox("There is no last known good configuration yet.\nStarting normally.");
+    }
     if (!RegInitCurrentControlSet(FALSE))
     {
         UiMessageBox("Initializing CurrentControlSet link failed!");

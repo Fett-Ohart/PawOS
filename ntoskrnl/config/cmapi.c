@@ -1524,6 +1524,32 @@ CmpQueryFlagsInformation(
 
     return STATUS_SUCCESS;
 }
+#else
+static
+NTSTATUS
+CmpQueryFlagsInformation(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb,
+    _Out_writes_bytes_(Length) PVOID KeyFlagsInfo,
+    _In_ ULONG Length,
+    _In_ PULONG ResultLength)
+{
+    /* Since Vista: WOW64 flags, key flags (REG_FLAG_VOLATILE, REG_FLAG_LINK), control flags */
+    PULONG Flags = KeyFlagsInfo;
+
+    *ResultLength = 3 * sizeof(ULONG);
+    if (Length < *ResultLength)
+        return STATUS_BUFFER_TOO_SMALL;
+
+    Flags[0] = 0;
+    Flags[1] = 0;
+    if (HvGetCellType(Kcb->KeyCell) == Volatile)
+        Flags[1] |= 0x0001; /* REG_FLAG_VOLATILE */
+    if (Kcb->Flags & KEY_SYM_LINK)
+        Flags[1] |= 0x0002; /* REG_FLAG_LINK */
+    Flags[2] = 0;
+
+    return STATUS_SUCCESS;
+}
 #endif /* NTDDI_VERSION < NTDDI_VISTA */
 
 static
@@ -1696,16 +1722,11 @@ CmQueryKey(_In_ PCM_KEY_CONTROL_BLOCK Kcb,
 
             case KeyFlagsInformation:
             {
-#if (NTDDI_VERSION < NTDDI_VISTA)
                 /* Call the internal API */
                 Status = CmpQueryFlagsInformation(Kcb,
                                                   KeyInformation,
                                                   Length,
                                                   ResultLength);
-#else
-                /* KEY_USER_FLAGS_INFORMATION removed at Vista+ */
-                Status = STATUS_INVALID_PARAMETER;
-#endif
                 break;
             }
 
@@ -2536,7 +2557,8 @@ CmpEnumerateOpenSubKeys(
     PCM_KEY_CONTROL_BLOCK ParentKcb;
     ULONG ParentKeyCount;
     ULONG i, j;
-    ULONG SubKeys = 0;
+    ULONG SubKeys;
+    BOOLEAN Removed;
 
     DPRINT("CmpEnumerateOpenSubKeys() called\n");
 
@@ -2549,6 +2571,10 @@ CmpEnumerateOpenSubKeys(
         DPRINT("Open sub keys: 0\n");
         return 0;
     }
+
+Again:
+    SubKeys = 0;
+    Removed = FALSE;
 
     /* Enumerate all hash lists */
     for (i = 0; i < CmpHashTableSize; i++)
@@ -2622,6 +2648,7 @@ CmpEnumerateOpenSubKeys(
 
                         /* Remove the current cache entry */
                         CmpCleanUpKcbCacheWithLock(CachedKcb, TRUE);
+                        Removed = TRUE;
 
                         /* Restart, because the hash list has changed */
                         Entry = CmpCacheTable[i].Entry;
@@ -2634,6 +2661,11 @@ CmpEnumerateOpenSubKeys(
             Entry = Entry->NextHash;
         }
     }
+
+    /* A cached key holds a reference to its parent. If the parent came first, it was counted
+     * as in use although nobody but that key had it, so look again. */
+    if (Removed && SubKeys > 0)
+        goto Again;
 
     if (SubKeys > 0)
         DPRINT1("Open sub keys: %u\n", SubKeys);

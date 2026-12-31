@@ -70,6 +70,8 @@
 #define IDC_SETTINGS_MONSEL          206
 #define IDC_SETTINGS_SPECTRUM        207
 #define IDC_SETTINGS_MONTEXT         208
+#define IDC_SETTINGS_SCALE           209
+#define IDC_SETTINGS_SCALE_LABEL     210
 
 #define IDB_SPECTRUM_4  209
 #define IDB_SPECTRUM_8  210
@@ -161,8 +163,21 @@
 
 #define IDS_DISPLAY_SETTINGS 3400
 
+/* Several monitors, see multimon.c and lang/paw.rc */
+#define IDC_MULTIMON_PRIMARY    220
+#define IDC_MULTIMON_EXTEND     221
+#define IDC_MULTIMON_SAME       222
+#define IDC_MULTIMON_IDENTIFY   223
+#define IDS_MULTIMON_DEVICE     3420
+#define IDS_MULTIMON_PRIMARY    3421
+#define IDS_MULTIMON_EXTEND     3422
+#define IDS_MULTIMON_SAME       3423
+#define IDS_MULTIMON_IDENTIFY   3424
+
 #define IDS_APPLY_FAILED        3500
 #define IDS_APPLY_NEEDS_RESTART 3501
+#define IDS_SCALE_PERCENT       3502
+#define IDS_SCALE_RECOMMENDED   3503
 
 /* Effects Appearance Dialog */
 #define IDC_EFFAPPEARANCE_KEYBOARDCUES    3601

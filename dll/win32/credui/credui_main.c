@@ -369,6 +369,55 @@ static LRESULT CALLBACK CredDialogPasswordSubclassProc(HWND hwnd, UINT uMsg,
     return DefSubclassProc(hwnd, uMsg, wParam, lParam);
 }
 
+/* Without a picture of the program's own the room above the message goes away,
+ * and the message gets as many lines as it needs */
+static void CredDialogArrange(HWND hwndDlg, const struct cred_dialog_params *params)
+{
+    HWND hwndMessage = GetDlgItem(hwndDlg, IDC_MESSAGE), hwnd;
+    HFONT hfont = (HFONT)SendMessageW(hwndMessage, WM_GETFONT, 0, 0);
+    INT up = 0, down, len = GetWindowTextLengthW(hwndMessage);
+    RECT message, text, rect;
+    WCHAR *string;
+    HGDIOBJ old;
+    HDC hdc;
+
+    GetWindowRect(hwndMessage, &message);
+    MapWindowPoints(NULL, hwndDlg, (POINT *)&message, 2);
+
+    string = HeapAlloc(GetProcessHeap(), 0, (len + 1) * sizeof(WCHAR));
+    if (!string)
+        return;
+    GetWindowTextW(hwndMessage, string, len + 1);
+    hdc = GetDC(hwndMessage);
+    old = SelectObject(hdc, hfont);
+    SetRect(&text, 0, 0, message.right - message.left, 0);
+    DrawTextW(hdc, string, -1, &text, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(hdc, old);
+    ReleaseDC(hwndMessage, hdc);
+    HeapFree(GetProcessHeap(), 0, string);
+
+    if (!params->hbmBanner)
+    {
+        up = message.top - message.left;
+    }
+    down = max(0, text.bottom - (message.bottom - message.top)) - up;
+
+    for (hwnd = GetWindow(hwndDlg, GW_CHILD); hwnd; hwnd = GetWindow(hwnd, GW_HWNDNEXT))
+    {
+        GetWindowRect(hwnd, &rect);
+        MapWindowPoints(NULL, hwndDlg, (POINT *)&rect, 2);
+        if (up && rect.bottom <= message.top)
+            ShowWindow(hwnd, SW_HIDE);
+        else if (rect.top >= message.bottom)
+            SetWindowPos(hwnd, NULL, rect.left, rect.top + down, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    SetWindowPos(hwndMessage, NULL, message.left, message.top - up, message.right - message.left,
+                 max(text.bottom, message.bottom - message.top), SWP_NOZORDER | SWP_NOACTIVATE);
+    GetWindowRect(hwndDlg, &rect);
+    SetWindowPos(hwndDlg, NULL, rect.left, rect.top - down / 2, rect.right - rect.left,
+                 rect.bottom - rect.top + down, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 static BOOL CredDialogInit(HWND hwndDlg, struct cred_dialog_params *params)
 {
     HWND hwndUsername = GetDlgItem(hwndDlg, IDC_USERNAME);
@@ -390,6 +439,7 @@ static BOOL CredDialogInit(HWND hwndDlg, struct cred_dialog_params *params)
         swprintf(message, ARRAY_SIZE(message), format, params->pszTargetName);
         SetDlgItemTextW(hwndDlg, IDC_MESSAGE, message);
     }
+    CredDialogArrange(hwndDlg, params);
     SetWindowTextW(hwndUsername, params->pszUsername);
     SetWindowTextW(hwndPassword, params->pszPassword);
 

@@ -549,6 +549,14 @@ extern ULONG KdPrintRolloverCount;
 extern PCHAR KdPrintCircularBuffer;
 extern ULONG KdPrintBufferSize;
 extern BOOLEAN KdBufferPrintsOnly;
+
+/* The log that is still there after a crash, kdkeep.c */
+extern ULONG KdKeepLog;
+VOID NTAPI KdKeepLogInit(VOID);
+VOID NTAPI KdKeepLogLastWords(_In_ PCSTR Driver, _In_opt_ PKTRAP_FRAME TrapFrame);
+ULONG64 NTAPI KdpGetDbgPrintLogEnd(VOID);
+VOID NTAPI KdpGrowDbgPrintLog(_In_ PCHAR Buffer, _In_ ULONG BufferSize);
+ULONG NTAPI KdpReadDbgPrintLog(_Inout_ PULONG64 Position, _Out_writes_bytes_(Length) PCHAR Buffer, _In_ ULONG Length, _Out_ PULONG64 Lost);
 extern ULONG KdPrintBufferChanges;
 extern KSPIN_LOCK KdpPrintSpinLock;
 

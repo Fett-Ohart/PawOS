@@ -171,7 +171,11 @@ static void add_trim_entry(device* dev, uint64_t address, uint64_t size) {
     InsertTailList(&dev->trim_list, &s->list_entry);
 }
 
+#ifdef __REACTOS__
+void add_trim_entries_chunk(device_extension* Vcb, chunk* c, LIST_ENTRY* list) {
+#else
 static void clean_space_cache_chunk(device_extension* Vcb, chunk* c) {
+#endif
     LIST_ENTRY* le;
     ULONG type;
 
@@ -194,8 +198,12 @@ static void clean_space_cache_chunk(device_extension* Vcb, chunk* c) {
     else // SINGLE
         type = BTRFS_BLOCK_GROUP_DUP;
 
-    le = c->deleting.Flink;
-    while (le != &c->deleting) {
+#ifndef __REACTOS__
+    LIST_ENTRY* list = &c->deleting;
+#endif
+
+    le = list->Flink;
+    while (le != list) {
         space* s = CONTAINING_RECORD(le, space, list_entry);
 
         if (!Vcb->options.no_barrier || !(c->chunk_item->type & BTRFS_BLOCK_GROUP_METADATA)) {
@@ -447,7 +455,11 @@ static NTSTATUS clean_space_cache(device_extension* Vcb) {
 
             if (c->space_changed) {
                 if (Vcb->trim && !Vcb->options.no_trim)
+#ifdef __REACTOS__
+                    add_trim_entries_chunk(Vcb, c, &c->deleting);
+#else
                     clean_space_cache_chunk(Vcb, c);
+#endif
 
                 Status = space_list_merge(&c->space, &c->space_size,
                                           &c->deleting);
@@ -1267,6 +1279,7 @@ static NTSTATUS update_tree_extents(device_extension* Vcb, tree* t, PIRP Irp) {
 
                                     if (ce) {
                                         LIST_ENTRY* le2;
+                                        bool listed = false, old_listed = false;
 
                                         le2 = ce->refs.Flink;
                                         while (le2 != &ce->refs) {
@@ -1275,6 +1288,7 @@ static NTSTATUS update_tree_extents(device_extension* Vcb, tree* t, PIRP Irp) {
                                             if (cer->type == BTRFS_SHARED_DATA_REF_KEY && cer->offset == t->header.bytenr) {
                                                 ce->count--;
                                                 cer->sdr.count--;
+                                                listed = true;
                                                 break;
                                             }
 
@@ -1287,6 +1301,7 @@ static NTSTATUS update_tree_extents(device_extension* Vcb, tree* t, PIRP Irp) {
 
                                             if (cer->type == BTRFS_SHARED_DATA_REF_KEY && cer->offset == t->header.bytenr) {
                                                 ce->old_count--;
+                                                old_listed = true;
 
                                                 if (cer->sdr.count > 1)
                                                     cer->sdr.count--;
@@ -1300,6 +1315,15 @@ static NTSTATUS update_tree_extents(device_extension* Vcb, tree* t, PIRP Irp) {
 
                                             le2 = le2->Flink;
                                         }
+
+                                        // update_changed_extent_ref starts with the refcount of the extent item, which
+                                        // has the shared ref in it, but doesn't list that one. Without this the count
+                                        // never gets to 0, and the space stays "used" when the extent is gone.
+                                        if (!listed)
+                                            ce->count--;
+
+                                        if (!old_listed)
+                                            ce->old_count--;
                                     }
                                 }
                             }
@@ -4992,7 +5016,13 @@ cont:
             extent_range* er2 = CONTAINING_RECORD(le->Flink, extent_range, list_entry);
 
             if (er->chunk == er2->chunk) {
+#ifdef __REACTOS__
+                // Not across a hole: each side would point to the extent in its own way, and then it doesn't
+                // count as belonging to this file alone any more
+                if (er2->address == er->address + er->length && er2->offset == er->offset + er->length) {
+#else
                 if (er2->address == er->address + er->length && er2->offset >= er->offset + er->length) {
+#endif
                     if (er->length + er2->length <= MAX_EXTENT_SIZE) {
                         er->length += er2->length;
                         er->changed = true;

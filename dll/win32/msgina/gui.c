@@ -12,6 +12,7 @@
 #include <winnls.h>
 #include <ndk/exfuncs.h>
 #include <reactos/rosbrand.h>
+#include <reactos/pawstrip.h>
 
 typedef struct _DISPLAYSTATUSMSG
 {
@@ -80,13 +81,9 @@ LoadBrandingBitmaps(VOID)
     if (!hBrand)
         return;
 
-    hBanner = LoadImageW(hBrand,
-                         MAKEINTRESOURCEW(IDB_BRAND_BANNER),
-                         IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+    hBanner = PawPicture_Load(hBrand, IDB_BRAND_BANNER);
 
-    hBannerLine = LoadImageW(hBrand,
-                             MAKEINTRESOURCEW(IDB_BRAND_BANNERLINE),
-                             IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
+    hBannerLine = PawPicture_Load(hBrand, IDB_BRAND_BANNERLINE);
 
     FreeLibrary(hBrand);
 }

@@ -216,6 +216,10 @@ PDEVOBJ_bEnablePDEV(
     if (ppdev->gdiinfo.ulLogPixelsY == 0)
         ppdev->gdiinfo.ulLogPixelsY = 96;
 
+    /* Drivers don't know how big the user wants everything on the screen */
+    if (ppdev->pGraphicsDevice && ppdev->gdiinfo.ulTechnology == DT_RASDISPLAY)
+        ppdev->gdiinfo.ulLogPixelsX = ppdev->gdiinfo.ulLogPixelsY = gulSystemDpi;
+
     /* Set raster caps */
     ppdev->gdiinfo.flRaster = RC_OP_DX_OUTPUT | RC_GDI20_OUTPUT | RC_BIGFONT;
     if ((ppdev->gdiinfo.ulTechnology != DT_PLOTTER) && (ppdev->gdiinfo.ulTechnology != DT_CHARSTREAM))
@@ -261,6 +265,10 @@ PDEVOBJ_vFilterDriverHooks(
     if (!pldev->pGdiDriverInfo)
         return;
     if (pldev->ldevtype != LDEV_DEVICE_DISPLAY)
+        return;
+
+    /* PawOS: this driver lets GDI do all the drawing, and its hooks are how it learns what to show */
+    if (ppdev->pSurface && ppdev->pSurface->SurfObj.iType == STYPE_BITMAP)
         return;
 
     if (dwAccelerationLevel >= 1)
@@ -510,7 +518,15 @@ PDEVOBJ_Create(
 
     /* Try to get a display driver */
     if (ldevtype == LDEV_DEVICE_META)
-        pldev = LDEVOBJ_pLoadInternal(MultiEnableDriver, ldevtype);
+    {
+        /* Part of win32k, so it's loaded once and stays: one reference is ours */
+        static PLDEVOBJ s_pldevMulti = NULL;
+        if (!s_pldevMulti)
+            s_pldevMulti = LDEVOBJ_pLoadInternal(MultiEnableDriver, ldevtype);
+        pldev = s_pldevMulti;
+        if (pldev)
+            pldev->cRefs++;
+    }
     else
         pldev = LDEVOBJ_pLoadDriver(pdm->dmDeviceName, ldevtype);
     if (!pldev)
@@ -772,6 +788,8 @@ PDEVOBJ_bSwitchMode(
     /* Update primary display capabilities */
     if (ppdev == gpmdev->ppdevGlobal)
     {
+        RECTL_vSetRect(&gpmdev->rclVirtual, 0, 0, ppdev->gdiinfo.ulHorzRes, ppdev->gdiinfo.ulVertRes);
+        gpmdev->dev[0].rcl = gpmdev->rclVirtual;
         PDEVOBJ_vGetDeviceCaps(ppdev, &GdiHandleTable->DevCaps);
     }
 
@@ -845,170 +863,363 @@ EngpGetPDEV(
     return ppdev;
 }
 
+/* Creates the MDEV when the desktop starts. No DC exists yet. */
 LONG
-PDEVOBJ_lChangeDisplaySettings(
-    _In_opt_ PUNICODE_STRING pustrDeviceName,
-    _In_opt_ PDEVMODEW RequestedMode,
-    _In_opt_ PMDEVOBJ pmdevOld,
-    _Out_ PMDEVOBJ *ppmdevNew,
-    _In_ BOOL bSearchClosestMode)
+PDEVOBJ_lInitializeDisplays(
+    _Out_ PMDEVOBJ *ppmdev)
 {
-    PGRAPHICS_DEVICE pGraphicsDevice = NULL;
-    PMDEVOBJ pmdev = NULL;
-    PDEVMODEW pdm = NULL;
-    ULONG lRet = DISP_CHANGE_SUCCESSFUL;
+    PMDEVOBJ pmdev;
+    PPDEVOBJ ppdevMeta;
+    ULONG i;
+
+    *ppmdev = NULL;
+
+    pmdev = MDEVOBJ_Create();
+    if (!pmdev)
+    {
+        ERR("Failed to create new MDEV\n");
+        return DISP_CHANGE_FAILED;
+    }
+
+    if (pmdev->cDev > 1)
+    {
+        /* Enable MultiDriver */
+        ppdevMeta = PDEVOBJ_Create(NULL, (PDEVMODEW)pmdev, 0, LDEV_DEVICE_META);
+        if (ppdevMeta)
+        {
+            pmdev->ppdevGlobal = ppdevMeta;
+        }
+        else
+        {
+            WARN("Failed to create meta-device. Using only the primary display\n");
+            for (i = 0; i < pmdev->cDev; i++)
+            {
+                if (i != pmdev->iPrimary)
+                {
+                    PDEVOBJ_bDisableDisplay(pmdev->dev[i].ppdev);
+                    PDEVOBJ_vRelease(pmdev->dev[i].ppdev);
+                }
+            }
+            pmdev->dev[0] = pmdev->dev[pmdev->iPrimary];
+            pmdev->cDev = 1;
+            MDEVOBJ_vArrange(pmdev);
+        }
+    }
+
+    if (pmdev->cDev == 1)
+        pmdev->ppdevGlobal = pmdev->dev[0].ppdev;
+    else
+        MULTI_bStart(pmdev->ppdevGlobal);
+
+    EngpUpdateDisplayFlags(pmdev);
+    *ppmdev = pmdev;
+    return DISP_CHANGE_SUCCESSFUL;
+}
+
+/* Exchanges everything between two PDEVs but their identity. This way the
+ * global PDEV, which DCs point to, can change between being a single display
+ * and being the meta device. The caller holds ghsemPDEV and the lock of ppdev1. */
+static
+BOOL
+PDEVOBJ_bSwapContents(
+    _Inout_ PPDEVOBJ ppdev1,
+    _Inout_ PPDEVOBJ ppdev2)
+{
+    PPDEVOBJ apdev[2] = {ppdev1, ppdev2};
+    PPDEVOBJ ppdevTmp;
+    ULONG i;
+
+    ppdevTmp = ExAllocatePoolWithTag(PagedPool, 2 * sizeof(PDEVOBJ), GDITAG_PDEV);
+    if (!ppdevTmp)
+        return FALSE;
+
+    ppdevTmp[0] = *ppdev1;
+    ppdevTmp[1] = *ppdev2;
+
+    for (i = 0; i < 2; i++)
+    {
+        PPDEVOBJ ppdev = apdev[i];
+        PPDEVOBJ ppdevOld = &ppdevTmp[i];
+
+        *ppdev = ppdevTmp[1 - i];
+
+        /* The identity stays */
+        ppdev->BaseObject = ppdevOld->BaseObject;
+        ppdev->ppdevNext = ppdevOld->ppdevNext;
+        ppdev->cPdevRefs = ppdevOld->cPdevRefs;
+        ppdev->cPdevOpenRefs = ppdevOld->cPdevOpenRefs;
+        ppdev->hsemDevLock = ppdevOld->hsemDevLock;
+
+        /* Everybody has to know the new HDEV */
+        if (ppdev->pSurface)
+            ppdev->pSurface->SurfObj.hdev = (HDEV)ppdev;
+        ppdev->pfn.CompletePDEV(ppdev->dhpdev, (HDEV)ppdev);
+        if (ppdev->pEDDgpl)
+        {
+            ppdev->pEDDgpl->hDev = (HDEV)ppdev;
+            ppdev->pEDDgpl->dhpdev = ppdev->dhpdev;
+        }
+    }
+
+    ExFreePoolWithTag(ppdevTmp, GDITAG_PDEV);
+    return TRUE;
+}
+
+static
+VOID
+PDEVOBJ_vPaintBlack(
+    _In_ PPDEVOBJ ppdev)
+{
+    RECTL rcl;
+
+    if (!ppdev->pSurface || (ppdev->flFlags & (PDEV_DISABLED | PDEV_META_DEVICE)))
+        return;
+
+    RECTL_vSetRect(&rcl, 0, 0, ppdev->pSurface->SurfObj.sizlBitmap.cx, ppdev->pSurface->SurfObj.sizlBitmap.cy);
+    IntEngBitBlt(&ppdev->pSurface->SurfObj,
+                 NULL,
+                 NULL,
+                 (CLIPOBJ*)&gxcoTrivial,
+                 NULL,
+                 &rcl,
+                 NULL,
+                 NULL,
+                 NULL,
+                 NULL,
+                 ROP4_FROM_INDEX(R3_OPINDEX_BLACKNESS));
+}
+
+/* Takes the mouse pointer off a PDEV that is about to change its role */
+static
+VOID
+PDEVOBJ_vRemovePointer(
+    _Inout_ PPDEVOBJ ppdev)
+{
+    if (!ppdev->pSurface)
+        return;
+
+    if (ppdev->flFlags & PDEV_HARDWARE_POINTER)
+        ppdev->pfnMovePointer(&ppdev->pSurface->SurfObj, -1, -1, NULL);
+    if (ppdev->flFlags & PDEV_SOFTWARE_POINTER)
+        EngMovePointer(&ppdev->pSurface->SurfObj, -1, -1, NULL);
+}
+
+static
+BOOL
+PDEVOBJ_bSameMode(
+    _In_ const DEVMODEW *pdm1,
+    _In_ const DEVMODEW *pdm2)
+{
+    return pdm1->dmPelsWidth == pdm2->dmPelsWidth &&
+           pdm1->dmPelsHeight == pdm2->dmPelsHeight &&
+           pdm1->dmBitsPerPel == pdm2->dmBitsPerPel &&
+           pdm1->dmDisplayFrequency == pdm2->dmDisplayFrequency;
+}
+
+BOOL
+PDEVOBJ_bChangeLayout(
+    _Inout_ PMDEVOBJ pmdevNew)
+{
+    PMDEVOBJ pmdevOld = gpmdev;
+    PPDEVOBJ ppdevGlobal = pmdevOld->ppdevGlobal;
+    PPDEVOBJ ppdev, ppdevMeta;
+    BOOL bWasMeta = (ppdevGlobal->flFlags & PDEV_META_DEVICE) != 0;
+    BOOL bResult = FALSE;
+    DEVMODEW *pdmOld[MAX_DISPLAYS] = {NULL};
     ULONG i, j;
 
-    TRACE("PDEVOBJ_lChangeDisplaySettings('%wZ' '%dx%dx%d (%d Hz)' %p %p)\n",
-        pustrDeviceName,
-        RequestedMode ? RequestedMode->dmPelsWidth : 0,
-        RequestedMode ? RequestedMode->dmPelsHeight : 0,
-        RequestedMode ? RequestedMode->dmBitsPerPel : 0,
-        RequestedMode ? RequestedMode->dmDisplayFrequency : 0,
-        pmdevOld, ppmdevNew);
+    ASSERT(pmdevNew->cDev > 0);
 
-    if (pustrDeviceName)
+    /* Nobody draws from now on */
+    EngAcquireSemaphore(ppdevGlobal->hsemDevLock);
+    EngAcquireSemaphore(ghsemPDEV);
+
+    PDEVOBJ_vRemovePointer(ppdevGlobal);
+
+    /* Get a PDEV with the right mode for every display. pmdevNew owns a
+     * reference to each of them. */
+    for (i = 0; i < pmdevNew->cDev; i++)
     {
-        pGraphicsDevice = EngpFindGraphicsDevice(pustrDeviceName, 0);
-        if (!pGraphicsDevice)
+        PMDEVDISPLAY pDisplay = &pmdevNew->dev[i];
+
+        pDisplay->ppdev = NULL;
+        for (j = 0; j < pmdevOld->cDev; j++)
         {
-            ERR("Wrong device name provided: '%wZ'\n", pustrDeviceName);
-            lRet = DISP_CHANGE_BADPARAM;
-            goto cleanup;
+            if (pmdevOld->dev[j].ppdev->pGraphicsDevice == pDisplay->pGraphicsDevice)
+                break;
         }
-    }
-    else if (RequestedMode)
-    {
-        pGraphicsDevice = EngpFindGraphicsDevice(NULL, 0);
-        if (!pGraphicsDevice)
+
+        if (j < pmdevOld->cDev)
         {
-            ERR("Wrong device'\n");
-            lRet = DISP_CHANGE_BADPARAM;
-            goto cleanup;
-        }
-    }
-
-    if (pGraphicsDevice)
-    {
-        if (!LDEVOBJ_bProbeAndCaptureDevmode(pGraphicsDevice, RequestedMode, &pdm, bSearchClosestMode))
-        {
-            ERR("DrvProbeAndCaptureDevmode() failed\n");
-            lRet = DISP_CHANGE_BADMODE;
-            goto cleanup;
-        }
-    }
-
-    /* Here, we know that input parameters were correct */
-
-    {
-        /* Create new MDEV. Note that if we provide a device name,
-         * MDEV will only contain one device.
-         * */
-
-        if (pmdevOld)
-        {
-            /* Disable old MDEV */
-            if (MDEVOBJ_bDisable(pmdevOld))
+            ppdev = pmdevOld->dev[j].ppdev;
+            if (!PDEVOBJ_bSameMode(ppdev->pdmwDev, pDisplay->pdm))
             {
-                /* Create new MDEV. On failure, reenable old MDEV */
-                pmdev = MDEVOBJ_Create(pustrDeviceName, pdm);
-                if (!pmdev)
-                    MDEVOBJ_vEnable(pmdevOld);
+                /* In case something else fails */
+                SIZE_T cjSize = ppdev->pdmwDev->dmSize + ppdev->pdmwDev->dmDriverExtra;
+                pdmOld[j] = ExAllocatePoolWithTag(PagedPool, cjSize, GDITAG_DEVMODE);
+                if (!pdmOld[j])
+                    goto Failed;
+                RtlCopyMemory(pdmOld[j], ppdev->pdmwDev, cjSize);
+
+                if (!PDEVOBJ_bSwitchMode(ppdev, pDisplay->pdm))
+                {
+                    ERR("Failed to set the mode of '%S'\n", pDisplay->pGraphicsDevice->szWinDeviceName);
+                    ExFreePoolWithTag(pdmOld[j], GDITAG_DEVMODE);
+                    pdmOld[j] = NULL;
+                    goto Failed;
+                }
             }
+            PDEVOBJ_vReference(ppdev);
         }
         else
         {
-            pmdev = MDEVOBJ_Create(pustrDeviceName, pdm);
-        }
-
-        if (!pmdev)
-        {
-            ERR("Failed to create new MDEV\n");
-            lRet = DISP_CHANGE_FAILED;
-            goto cleanup;
-        }
-
-        lRet = DISP_CHANGE_SUCCESSFUL;
-        *ppmdevNew = pmdev;
-
-        /* We now have to do the mode switch */
-
-        if (pustrDeviceName && pmdevOld)
-        {
-            /* We changed settings of one device. Add other devices which were already present */
-            for (i = 0; i < pmdevOld->cDev; i++)
+            ppdev = PDEVOBJ_Create(pDisplay->pGraphicsDevice,
+                                   pDisplay->pdm,
+                                   EngpGetDisplayDriverAccelerationLevel(pDisplay->pGraphicsDevice),
+                                   LDEV_DEVICE_DISPLAY);
+            if (!ppdev)
             {
-                for (j = 0; j < pmdev->cDev; j++)
-                {
-                    if (pmdev->dev[j].ppdev->pGraphicsDevice == pmdevOld->dev[i].ppdev->pGraphicsDevice)
-                    {
-                        if (PDEVOBJ_bDynamicModeChange(pmdevOld->dev[i].ppdev, pmdev->dev[j].ppdev))
-                        {
-                            PPDEVOBJ tmp = pmdevOld->dev[i].ppdev;
-                            pmdevOld->dev[i].ppdev = pmdev->dev[j].ppdev;
-                            pmdev->dev[j].ppdev = tmp;
-                        }
-                        else
-                        {
-                            ERR("Failed to apply new settings\n");
-                            UNIMPLEMENTED;
-                            ASSERT(FALSE);
-                        }
-                        break;
-                    }
-                }
-                if (j == pmdev->cDev)
-                {
-                    PDEVOBJ_vReference(pmdevOld->dev[i].ppdev);
-                    pmdev->dev[pmdev->cDev].ppdev = pmdevOld->dev[i].ppdev;
-                    pmdev->cDev++;
-                }
+                ERR("Failed to switch on '%S'\n", pDisplay->pGraphicsDevice->szWinDeviceName);
+                goto Failed;
             }
         }
+        pDisplay->ppdev = ppdev;
+    }
 
-        if (pmdev->cDev == 1)
+    if (pmdevNew->cDev > 1)
+    {
+        ppdevMeta = PDEVOBJ_Create(NULL, (PDEVMODEW)pmdevNew, 0, LDEV_DEVICE_META);
+        if (!ppdevMeta)
+            goto Failed;
+
+        if (!MULTI_bStart(ppdevGlobal) || !PDEVOBJ_bSwapContents(ppdevGlobal, ppdevMeta))
         {
-            pmdev->ppdevGlobal = pmdev->dev[0].ppdev;
+            PDEVOBJ_vRelease(ppdevMeta);
+            goto Failed;
+        }
+
+        if (bWasMeta)
+        {
+            /* This is the old meta device now */
+            PDEVOBJ_vRelease(ppdevMeta);
         }
         else
         {
-            /* Enable MultiDriver */
-            pmdev->ppdevGlobal = PDEVOBJ_Create(NULL, (PDEVMODEW)pmdev, 0, LDEV_DEVICE_META);
-            if (!pmdev->ppdevGlobal)
+            /* This is the display now that was alone before */
+            for (i = 0; i < pmdevNew->cDev; i++)
             {
-                WARN("Failed to create meta-device. Using only first display\n");
-                PDEVOBJ_vReference(pmdev->dev[0].ppdev);
-                pmdev->ppdevGlobal = pmdev->dev[0].ppdev;
-            }
-        }
-
-        if (pmdevOld)
-        {
-            /* Search PDEVs which were in pmdevOld, but are not anymore in pmdev, and disable them */
-            for (i = 0; i < pmdevOld->cDev; i++)
-            {
-                for (j = 0; j < pmdev->cDev; j++)
+                if (pmdevNew->dev[i].ppdev == ppdevGlobal)
                 {
-                    if (pmdev->dev[j].ppdev->pGraphicsDevice == pmdevOld->dev[i].ppdev->pGraphicsDevice)
-                        break;
+                    pmdevNew->dev[i].ppdev = ppdevMeta;
+                    MULTI_vReplaceDisplay(ppdevGlobal, ppdevGlobal, ppdevMeta);
+                    PDEVOBJ_vReference(ppdevMeta);
+                    PDEVOBJ_vRelease(ppdevGlobal);
                 }
-                if (j == pmdev->cDev)
-                    PDEVOBJ_bDisableDisplay(pmdevOld->dev[i].ppdev);
             }
+            /* pmdevOld owned the reference that we got from PDEVOBJ_Create, see below */
+            pmdevOld->dev[0].ppdev = ppdevMeta;
         }
-    }
 
-cleanup:
-    if (lRet != DISP_CHANGE_SUCCESSFUL)
+        /* The parts that no desktop covers stay black */
+        for (i = 0; i < pmdevNew->cDev; i++)
+            PDEVOBJ_vPaintBlack(pmdevNew->dev[i].ppdev);
+    }
+    else if (pmdevNew->dev[0].ppdev != ppdevGlobal)
     {
-        *ppmdevNew = NULL;
-        if (pmdev)
-            MDEVOBJ_vDestroy(pmdev);
-        if (pdm && pdm != RequestedMode)
-            ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
+        ppdev = pmdevNew->dev[0].ppdev;
+        if (!PDEVOBJ_bSwapContents(ppdevGlobal, ppdev))
+            goto Failed;
+
+        if (bWasMeta)
+        {
+            /* ppdev is the old meta device now. pmdevNew's reference goes here,
+             * pmdevOld's below: that ends it. */
+            PDEVOBJ_vRelease(ppdev);
+        }
+        else
+        {
+            /* ppdev is the display now that was alone before */
+            pmdevOld->dev[0].ppdev = ppdev;
+        }
+        pmdevNew->dev[0].ppdev = ppdevGlobal;
+    }
+    else
+    {
+        /* Still the same single display, only its mode may have changed. Its
+         * reference stays, the second one goes. */
+        PDEVOBJ_vRelease(ppdevGlobal);
+        pmdevOld->cDev = 0;
     }
 
-    return lRet;
+    /* Switch off the displays that are not used anymore, and give the
+     * references of the old MDEV back. The reference to the global PDEV
+     * belongs to whatever MDEV is the current one. */
+    for (j = 0; j < pmdevOld->cDev; j++)
+    {
+        ppdev = pmdevOld->dev[j].ppdev;
+        if (ppdev == ppdevGlobal)
+            continue;
+
+        for (i = 0; i < pmdevNew->cDev; i++)
+        {
+            if (pmdevNew->dev[i].ppdev == ppdev)
+                break;
+        }
+        if (i == pmdevNew->cDev && !(ppdev->flFlags & PDEV_META_DEVICE))
+        {
+            PDEVOBJ_vPaintBlack(ppdev);
+            ppdev->pGraphicsDevice->StateFlags &= ~DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
+            PDEVOBJ_bDisableDisplay(ppdev);
+        }
+        PDEVOBJ_vRelease(ppdev);
+    }
+
+    pmdevNew->ppdevGlobal = ppdevGlobal;
+    gpmdev = pmdevNew;
+    ExFreePoolWithTag(pmdevOld, GDITAG_MDEV);
+
+    EngpUpdateDisplayFlags(pmdevNew);
+    PDEVOBJ_vGetDeviceCaps(ppdevGlobal, &GdiHandleTable->DevCaps);
+    MULTI_vMarkDirty(ppdevGlobal, NULL);
+    bResult = TRUE;
+    goto Leave;
+
+Failed:
+    for (i = 0; i < pmdevNew->cDev; i++)
+    {
+        if (!pmdevNew->dev[i].ppdev)
+            continue;
+
+        for (j = 0; j < pmdevOld->cDev; j++)
+        {
+            if (pmdevOld->dev[j].ppdev == pmdevNew->dev[i].ppdev)
+                break;
+        }
+        if (j == pmdevOld->cDev)
+        {
+            /* Was not on before */
+            pmdevNew->dev[i].pGraphicsDevice->StateFlags &= ~DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
+            PDEVOBJ_bDisableDisplay(pmdevNew->dev[i].ppdev);
+        }
+        PDEVOBJ_vRelease(pmdevNew->dev[i].ppdev);
+        pmdevNew->dev[i].ppdev = NULL;
+    }
+    for (j = 0; j < pmdevOld->cDev; j++)
+    {
+        if (pdmOld[j])
+            PDEVOBJ_bSwitchMode(pmdevOld->dev[j].ppdev, pdmOld[j]);
+    }
+    MULTI_vMarkDirty(ppdevGlobal, NULL);
+
+Leave:
+    for (j = 0; j < MAX_DISPLAYS; j++)
+    {
+        if (pdmOld[j])
+            ExFreePoolWithTag(pdmOld[j], GDITAG_DEVMODE);
+    }
+    EngReleaseSemaphore(ghsemPDEV);
+    EngReleaseSemaphore(ppdevGlobal->hsemDevLock);
+    return bResult;
 }
 
 INT
@@ -1151,6 +1362,11 @@ NtGdiGetDeviceCaps(
 
     /* Get the data */
     PDEVOBJ_vGetDeviceCaps(pdc->ppdev, &devcaps);
+    if (pdc->pgdDisplay && pdc->dctype == DCTYPE_DIRECT)
+    {
+        devcaps.ulHorzRes = devcaps.ulDesktopHorzRes = pdc->dclevel.sizl.cx;
+        devcaps.ulVertRes = devcaps.ulDesktopVertRes = pdc->dclevel.sizl.cy;
+    }
 
     /* Unlock the DC */
     DC_UnlockDc(pdc);
@@ -1301,6 +1517,11 @@ NtGdiGetDeviceCapsAll(
 
     /* Get the data */
     PDEVOBJ_vGetDeviceCaps(pdc->ppdev, &devcaps);
+    if (pdc->pgdDisplay && pdc->dctype == DCTYPE_DIRECT)
+    {
+        devcaps.ulHorzRes = devcaps.ulDesktopHorzRes = pdc->dclevel.sizl.cx;
+        devcaps.ulVertRes = devcaps.ulDesktopVertRes = pdc->dclevel.sizl.cy;
+    }
 
     /* Unlock the DC */
     DC_UnlockDc(pdc);

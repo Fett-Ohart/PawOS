@@ -1115,4 +1115,8 @@ BEGIN
     IDS_PAWTAG_MENU "Color ta&g"
     IDS_PAWTAG_NONE "&No color"
     IDS_PAWTAG_NAMES "Name the &colors...   "
+    IDS_PAWNET_MAP "&Map Network Drive..."
+    IDS_PAWNET_ON "%s on %s"
+    IDS_PAWNET_UNMAP "Dis&connect Network Drive..."
+    IDS_PAWNET_FAILED "%1 can't be opened.\n\n%2"
 END

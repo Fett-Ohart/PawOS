@@ -194,6 +194,17 @@ UserProcessMouseInput(PINPUT_DEVICE_INFO pDeviceInfo, PMOUSE_INPUT_DATA mid)
     /* If something has changed, send input to user */
     if (mi.dwFlags)
         UserSendMouseInput(&mi, FALSE);
+
+    /* StickyKeys: a click uses up Ctrl, Shift or Alt like a key does */
+    if (mid->ButtonFlags & ~(MOUSE_WHEEL | MOUSE_HWHEEL))
+    {
+        AccessMouseButtonEvent(!!(mid->ButtonFlags & (MOUSE_LEFT_BUTTON_DOWN | MOUSE_RIGHT_BUTTON_DOWN |
+                                                      MOUSE_MIDDLE_BUTTON_DOWN | MOUSE_BUTTON_4_DOWN |
+                                                      MOUSE_BUTTON_5_DOWN)),
+                               !!(mid->ButtonFlags & (MOUSE_LEFT_BUTTON_UP | MOUSE_RIGHT_BUTTON_UP |
+                                                      MOUSE_MIDDLE_BUTTON_UP | MOUSE_BUTTON_4_UP |
+                                                      MOUSE_BUTTON_5_UP)));
+    }
 }
 
 /*
@@ -259,8 +270,10 @@ UserSendMouseInput(MOUSEINPUT *pmi, BOOL bInjected)
         else if (pmi->dwFlags & MOUSEEVENTF_VIRTUALDESK)
         {
             /* Absolute move in virtual screen units */
-            ptCursor.x = pmi->dx * UserGetSystemMetrics(SM_CXVIRTUALSCREEN) >> 16;
-            ptCursor.y = pmi->dy * UserGetSystemMetrics(SM_CYVIRTUALSCREEN) >> 16;
+            ptCursor.x = UserGetSystemMetrics(SM_XVIRTUALSCREEN) +
+                         (LONG)(((LONGLONG)pmi->dx * UserGetSystemMetrics(SM_CXVIRTUALSCREEN)) >> 16);
+            ptCursor.y = UserGetSystemMetrics(SM_YVIRTUALSCREEN) +
+                         (LONG)(((LONGLONG)pmi->dy * UserGetSystemMetrics(SM_CYVIRTUALSCREEN)) >> 16);
         }
         else
         {

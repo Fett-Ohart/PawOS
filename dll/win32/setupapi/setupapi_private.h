@@ -319,6 +319,7 @@ SETUP_CreateDevicesList(
 
 /* driverstore.c */
 
+INT OpenLZFile(LPCWSTR path, BOOL create);
 BOOL
 SETUP_GetDriverPackageDirectory(
     _In_ PCWSTR OemInf,

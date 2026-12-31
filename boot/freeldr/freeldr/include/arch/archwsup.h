@@ -57,4 +57,11 @@ FldrCreateComponentKey(
     _In_ ULONG Size,
     _Out_ PCONFIGURATION_COMPONENT_DATA* ComponentKey);
 
+/* PawOS: writes down how big the screen is, as its EDID tells it */
+VOID
+FldrCreateMonitorKey(
+    _In_ PCONFIGURATION_COMPONENT_DATA ControllerKey,
+    _In_reads_bytes_(128) const UCHAR *Edid,
+    _In_ PCSTR Identifier);
+
 /* EOF */

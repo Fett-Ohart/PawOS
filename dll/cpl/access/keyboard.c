@@ -129,8 +129,7 @@ StickyKeysDlgProc(HWND hwndDlg,
                     break;
 
                 case IDOK:
-                    EndDialog(hwndDlg,
-                              (pGlobalData->stickyKeys.dwFlags != pGlobalData->oldStickyKeys.dwFlags));
+                    EndDialog(hwndDlg, TRUE);
                     break;
 
                 case IDCANCEL:
@@ -197,7 +196,7 @@ BounceKeysDlgProc(HWND hwndDlg,
                  AddComboBoxTime(hwndDlg, IDC_BOUNCE_TIME_COMBO, nBounceArray[i]);
             }
 
-            SendDlgItemMessage(hwndDlg, IDC_BOUNCE_TIME_COMBO, CB_SETCURSEL, n, 0);
+            SendDlgItemMessage(hwndDlg, IDC_BOUNCE_TIME_COMBO, CB_SETCURSEL, max(n, 0), 0);
             break;
 
         case WM_COMMAND:
@@ -280,7 +279,7 @@ RepeatKeysDlgProc(HWND hwndDlg,
                  AddComboBoxTime(hwndDlg, IDC_REPEAT_DELAY_COMBO, nDelayArray[i]);
             }
 
-            SendDlgItemMessage(hwndDlg, IDC_REPEAT_DELAY_COMBO, CB_SETCURSEL, n, 0);
+            SendDlgItemMessage(hwndDlg, IDC_REPEAT_DELAY_COMBO, CB_SETCURSEL, max(n, 0), 0);
 
             /* Initialize the repeat combobox */
             for (n = 0; n < REPEATTICKS; n++)
@@ -295,7 +294,7 @@ RepeatKeysDlgProc(HWND hwndDlg,
                  AddComboBoxTime(hwndDlg, IDC_REPEAT_REPEAT_COMBO, nRepeatArray[i]);
             }
 
-            SendDlgItemMessage(hwndDlg, IDC_REPEAT_REPEAT_COMBO, CB_SETCURSEL, n, 0);
+            SendDlgItemMessage(hwndDlg, IDC_REPEAT_REPEAT_COMBO, CB_SETCURSEL, max(n, 0), 0);
 
             /* Disable the delay and repeat comboboxes if needed */
             if (pGlobalData->filterKeys.iDelayMSec == 0)
@@ -331,6 +330,10 @@ RepeatKeysDlgProc(HWND hwndDlg,
                     break;
 
                 case IDC_REPEAT_REPEAT_RADIO:
+                    i = SendDlgItemMessage(hwndDlg, IDC_REPEAT_DELAY_COMBO, CB_GETCURSEL, 0, 0);
+                    pGlobalData->filterKeys.iDelayMSec = nDelayArray[max(i, 0)];
+                    i = SendDlgItemMessage(hwndDlg, IDC_REPEAT_REPEAT_COMBO, CB_GETCURSEL, 0, 0);
+                    pGlobalData->filterKeys.iRepeatMSec = nRepeatArray[max(i, 0)];
                     EnableWindow(GetDlgItem(hwndDlg, IDC_REPEAT_DELAY_COMBO), TRUE);
                     EnableWindow(GetDlgItem(hwndDlg, IDC_REPEAT_REPEAT_COMBO), TRUE);
                     break;
@@ -453,22 +456,22 @@ FilterKeysDlgProc(HWND hwndDlg,
                     pGlobalData->filterKeys.dwFlags ^= FKF_HOTKEYACTIVE;
                     break;
 
+                /* Ignoring repeated keys and waiting for held ones exclude each other */
                 case IDC_FILTER_BOUNCE_RADIO:
+                    if (pGlobalData->filterKeys.iBounceMSec == 0)
+                        pGlobalData->filterKeys.iBounceMSec = nBounceArray[0];
                     EnableWindow(GetDlgItem(hwndDlg, IDC_FILTER_BOUNCE_BUTTON), TRUE);
                     EnableWindow(GetDlgItem(hwndDlg, IDC_FILTER_REPEAT_BUTTON), FALSE);
                     break;
 
                 case IDC_FILTER_REPEAT_RADIO:
+                    pGlobalData->filterKeys.iBounceMSec = 0;
                     EnableWindow(GetDlgItem(hwndDlg, IDC_FILTER_BOUNCE_BUTTON), FALSE);
                     EnableWindow(GetDlgItem(hwndDlg, IDC_FILTER_REPEAT_BUTTON), TRUE);
                     break;
 
                 case IDC_FILTER_BOUNCE_BUTTON:
-                    DialogBoxParam(hApplet,
-                                   MAKEINTRESOURCE(IDD_BOUNCEKEYSOPTIONS),
-                                   hwndDlg,
-                                   BounceKeysDlgProc,
-                                   (LPARAM)pGlobalData);
+                    EditSettings(hwndDlg, IDD_BOUNCEKEYSOPTIONS, BounceKeysDlgProc, pGlobalData);
                     break;
 
                 case IDC_FILTER_TEST_EDIT:
@@ -489,11 +492,7 @@ FilterKeysDlgProc(HWND hwndDlg,
                     break;
 
                 case IDC_FILTER_REPEAT_BUTTON:
-                    DialogBoxParam(hApplet,
-                                   MAKEINTRESOURCE(IDD_REPEATKEYSOPTIONS),
-                                   hwndDlg,
-                                   RepeatKeysDlgProc,
-                                   (LPARAM)pGlobalData);
+                    EditSettings(hwndDlg, IDD_REPEATKEYSOPTIONS, RepeatKeysDlgProc, pGlobalData);
                     break;
 
                 case IDC_FILTER_STATUS_CHECK:
@@ -501,8 +500,7 @@ FilterKeysDlgProc(HWND hwndDlg,
                     break;
 
                 case IDOK:
-                    EndDialog(hwndDlg,
-                              (pGlobalData->filterKeys.dwFlags != pGlobalData->oldFilterKeys.dwFlags));
+                    EndDialog(hwndDlg, TRUE);
                     break;
 
                 case IDCANCEL:
@@ -553,8 +551,7 @@ ToggleKeysDlgProc(HWND hwndDlg,
                     break;
 
                 case IDOK:
-                    EndDialog(hwndDlg,
-                              (pGlobalData->toggleKeys.dwFlags != pGlobalData->oldToggleKeys.dwFlags));
+                    EndDialog(hwndDlg, TRUE);
                     break;
 
                 case IDCANCEL:
@@ -618,11 +615,7 @@ KeyboardPageProc(HWND hwndDlg,
                     break;
 
                 case IDC_STICKY_BUTTON:
-                    if (DialogBoxParam(hApplet,
-                                       MAKEINTRESOURCE(IDD_STICKYKEYSOPTIONS),
-                                       hwndDlg,
-                                       StickyKeysDlgProc,
-                                       (LPARAM)pGlobalData))
+                    if (EditSettings(hwndDlg, IDD_STICKYKEYSOPTIONS, StickyKeysDlgProc, pGlobalData))
                         PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
                     break;
 
@@ -632,11 +625,7 @@ KeyboardPageProc(HWND hwndDlg,
                     break;
 
                 case IDC_FILTER_BUTTON:
-                    if (DialogBoxParam(hApplet,
-                                       MAKEINTRESOURCE(IDD_FILTERKEYSOPTIONS),
-                                       hwndDlg,
-                                       FilterKeysDlgProc,
-                                       (LPARAM)pGlobalData))
+                    if (EditSettings(hwndDlg, IDD_FILTERKEYSOPTIONS, FilterKeysDlgProc, pGlobalData))
                         PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
                     break;
 
@@ -646,11 +635,7 @@ KeyboardPageProc(HWND hwndDlg,
                     break;
 
                 case IDC_TOGGLE_BUTTON:
-                    if (DialogBoxParam(hApplet,
-                                       MAKEINTRESOURCE(IDD_TOGGLEKEYSOPTIONS),
-                                       hwndDlg,
-                                       ToggleKeysDlgProc,
-                                       (LPARAM)pGlobalData))
+                    if (EditSettings(hwndDlg, IDD_TOGGLEKEYSOPTIONS, ToggleKeysDlgProc, pGlobalData))
                         PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
                     break;
 

@@ -590,6 +590,39 @@ IMAGE_RESOURCE_DIRECTORY *find_first_entry( IMAGE_RESOURCE_DIRECTORY *dir,
                                             void *root, int want_dir );
 int push_language( USHORT *list, ULONG pos, WORD lang );
 
+/*
+ * The language that the user wants to read menus and dialogs in (Regional Options). It is asked for
+ * once in a process: a change counts from the next logon on, and the answer comes from the registry.
+ */
+static LANGID get_ui_language(LCID UserLocale, LCID *FirstLocale)
+{
+    static LANGID UiLanguage;
+    static LCID UserLocaleAtStart;
+    LANGID Language;
+
+    if (!UiLanguage)
+    {
+        UserLocaleAtStart = UserLocale;
+        if (!NT_SUCCESS(NtQueryDefaultUILanguage(&Language)) || !Language)
+            Language = MAKELANGID(LANG_ENGLISH, SUBLANG_DEFAULT);
+        UiLanguage = Language;
+    }
+    *FirstLocale = UserLocaleAtStart;
+    return UiLanguage;
+}
+
+/* The same language as it is spoken in another country. Never for Chinese: that's another script */
+static WORD find_related_language( const IMAGE_RESOURCE_DIRECTORY *dir, LANGID Language )
+{
+    const IMAGE_RESOURCE_DIRECTORY_ENTRY *entry = (const IMAGE_RESOURCE_DIRECTORY_ENTRY *)(dir + 1);
+    int i;
+
+    if (PRIMARYLANGID(Language) == LANG_CHINESE) return Language;
+    for (i = dir->NumberOfNamedEntries; i < dir->NumberOfNamedEntries + dir->NumberOfIdEntries; i++)
+        if (PRIMARYLANGID(entry[i].Id) == PRIMARYLANGID(Language)) return entry[i].Id;
+    return Language;
+}
+
 /**********************************************************************
  *  find_entry
  *
@@ -601,9 +634,10 @@ NTSTATUS find_entry( PVOID BaseAddress, LDR_RESOURCE_INFO *info,
     ULONG size;
     void *root;
     IMAGE_RESOURCE_DIRECTORY *resdirptr;
-    USHORT list[9];  /* list of languages to try */
+    USHORT list[12];  /* list of languages to try */
     int i, pos = 0;
-    LCID user_lcid, system_lcid;
+    LCID user_lcid, system_lcid, first_lcid;
+    LANGID ui_language;
 
     root = RtlImageDirectoryEntryToData( BaseAddress, TRUE, IMAGE_DIRECTORY_ENTRY_RESOURCE, &size );
     if (!root) return STATUS_RESOURCE_DATA_NOT_FOUND;
@@ -636,15 +670,32 @@ NTSTATUS find_entry( PVOID BaseAddress, LDR_RESOURCE_INFO *info,
         /* user defaults, unless SYS_DEFAULT sublanguage specified  */
         if (SUBLANGID(info->Language) != SUBLANG_SYS_DEFAULT)
         {
-            /* 4. current thread locale language */
-            pos = push_language( list, pos, LANGIDFROMLCID(NtCurrentTeb()->CurrentLocale) );
+            if (!NT_SUCCESS(NtQueryDefaultLocale(TRUE, &user_lcid)))
+                user_lcid = 0;
 
-            if (NT_SUCCESS(NtQueryDefaultLocale(TRUE, &user_lcid)))
+            ui_language = get_ui_language(user_lcid, &first_lcid);
+
+            /* 4. current thread locale language, if the program chose one. A thread also has
+               another one than the user when that was changed after the thread began */
+            if (NtCurrentTeb()->CurrentLocale != user_lcid && NtCurrentTeb()->CurrentLocale != first_lcid)
+                pos = push_language( list, pos, LANGIDFROMLCID(NtCurrentTeb()->CurrentLocale) );
+
+            /* 5. the language for menus and dialogs, also from other countries */
+            pos = push_language( list, pos, ui_language );
+            pos = push_language( list, pos, MAKELANGID( PRIMARYLANGID(ui_language), SUBLANG_NEUTRAL ) );
+            pos = push_language( list, pos, find_related_language( *ret, ui_language ) );
+
+            /* English is in every file. Someone who reads English, but writes dates
+               as they do in Germany, doesn't want German menus */
+            if (PRIMARYLANGID(ui_language) == LANG_ENGLISH)
+                pos = push_language( list, pos, MAKELANGID( LANG_ENGLISH, SUBLANG_DEFAULT ) );
+
+            if (user_lcid)
             {
-                /* 5. user locale language */
+                /* 6. user locale language */
                 pos = push_language( list, pos, LANGIDFROMLCID(user_lcid) );
 
-                /* 6. user locale language with neutral sublanguage  */
+                /* 7. user locale language with neutral sublanguage  */
                 pos = push_language( list, pos, MAKELANGID( PRIMARYLANGID(user_lcid), SUBLANG_NEUTRAL ) );
             }
         }
@@ -653,14 +704,14 @@ NTSTATUS find_entry( PVOID BaseAddress, LDR_RESOURCE_INFO *info,
 
         if (NT_SUCCESS(NtQueryDefaultLocale(FALSE, &system_lcid)))
         {
-            /* 7. system locale language */
+            /* 8. system locale language */
             pos = push_language( list, pos, LANGIDFROMLCID( system_lcid ) );
 
-            /* 8. system locale language with neutral sublanguage */
+            /* 9. system locale language with neutral sublanguage */
             pos = push_language( list, pos, MAKELANGID( PRIMARYLANGID(system_lcid), SUBLANG_NEUTRAL ) );
         }
 
-        /* 9. English */
+        /* 10. English */
         pos = push_language( list, pos, MAKELANGID( LANG_ENGLISH, SUBLANG_DEFAULT ) );
     }
 
@@ -741,6 +792,87 @@ NTSTATUS get_buffer(LPWSTR *buffer, SIZE_T needed, PUNICODE_STRING CallerBuffer,
 
 HANDLE NTAPI RtlpGetSystemDefaultActivationContext(VOID);
 
+extern UNICODE_STRING LdrpKnownDllPath;
+
+/*
+ * Builds the path of a DLL whose manifest entry says where to load it from:
+ * <file name="version.dll" loadFrom="%SystemRoot%\system32\" />
+ * A path that ends with a backslash is a directory, the DLL name is added to it.
+ */
+static NTSTATUS get_load_from_path( const ACTCTX_SECTION_KEYED_DATA *data, PUNICODE_STRING pnameW,
+                                    LPWSTR *fullname, PUNICODE_STRING CallerBuffer, BOOLEAN bAllocateBuffer )
+{
+    const ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *dll = data->lpData;
+    const ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_SEGMENT *segment;
+    UNICODE_STRING source, path, system;
+    WCHAR *buffer, *p;
+    SIZE_T length = 0, needed;
+    NTSTATUS status;
+    ULONG i;
+
+    segment = (const VOID *)((const BYTE *)data->lpSectionBase + dll->PathSegmentOffset);
+    for (i = 0; i < dll->PathSegmentCount; i++) length += segment[i].Length;
+    if (length >= UNICODE_STRING_MAX_BYTES) return STATUS_NAME_TOO_LONG;
+
+    /* Room for the joined segments, then for the expanded path */
+    path.MaximumLength = (USHORT)min( length + 1024 * sizeof(WCHAR), UNICODE_STRING_MAX_BYTES );
+    if (!(buffer = RtlAllocateHeap( RtlGetProcessHeap(), 0, length + path.MaximumLength + sizeof(WCHAR) )))
+        return STATUS_NO_MEMORY;
+
+    source.Buffer = buffer;
+    source.Length = source.MaximumLength = (USHORT)length;
+    for (i = 0, p = buffer; i < dll->PathSegmentCount; i++)
+    {
+        memcpy( p, (const BYTE *)data->lpSectionBase + segment[i].Offset, segment[i].Length );
+        p += segment[i].Length / sizeof(WCHAR);
+    }
+
+    if (dll->Flags & ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION_PATH_EXPAND)
+    {
+        path.Buffer = p;
+        path.Length = 0;
+        status = RtlExpandEnvironmentStrings_U( NULL, &source, &path, NULL );
+        if (!NT_SUCCESS(status)) goto done;
+    }
+    else path = source;
+
+    status = STATUS_SXS_KEY_NOT_FOUND;
+    if (!path.Length) goto done;
+
+    needed = path.Length + sizeof(WCHAR);
+    if (path.Buffer[path.Length / sizeof(WCHAR) - 1] == '\\')
+    {
+        /* Use the loader's own spelling of the system directory. A 32-bit process has its DLLs in SysWOW64. */
+        RtlInitUnicodeString( &system, SharedUserData->NtSystemRoot );
+        if (LdrpKnownDllPath.Length && RtlPrefixUnicodeString( &system, &path, TRUE ) &&
+            path.Length - system.Length == sizeof(L"\\system32\\") - sizeof(WCHAR) &&
+            !_wcsnicmp( path.Buffer + system.Length / sizeof(WCHAR), L"\\system32\\", 10 ))
+        {
+            path = LdrpKnownDllPath;
+            needed = path.Length + 2 * sizeof(WCHAR);
+        }
+        needed += pnameW->Length;
+    }
+
+    status = get_buffer( fullname, needed, CallerBuffer, bAllocateBuffer );
+    if (!NT_SUCCESS(status)) goto done;
+
+    p = *fullname;
+    memcpy( p, path.Buffer, path.Length );
+    p += path.Length / sizeof(WCHAR);
+    if (needed > path.Length + sizeof(WCHAR))
+    {
+        if (p[-1] != '\\') *p++ = '\\';
+        memcpy( p, pnameW->Buffer, pnameW->Length );
+        p += pnameW->Length / sizeof(WCHAR);
+    }
+    *p = 0;
+
+done:
+    RtlFreeHeap( RtlGetProcessHeap(), 0, buffer );
+    return status;
+}
+
 /* NOTE: Remove this one once our actctx support becomes better */
 NTSTATUS find_actctx_dll( PUNICODE_STRING pnameW, LPWSTR *fullname, PUNICODE_STRING CallerBuffer, BOOLEAN bAllocateBuffer)
 {
@@ -760,6 +892,13 @@ NTSTATUS find_actctx_dll( PUNICODE_STRING pnameW, LPWSTR *fullname, PUNICODE_STR
     if (status != STATUS_SUCCESS)
     {
         //DPRINT1("RtlFindActivationContextSectionString returned 0x%x for %wZ\n", status, pnameW);
+        return status;
+    }
+
+    if (data.lpData && ((const ACTIVATION_CONTEXT_DATA_DLL_REDIRECTION *)data.lpData)->PathSegmentCount)
+    {
+        status = get_load_from_path( &data, pnameW, fullname, CallerBuffer, bAllocateBuffer );
+        if (data.hActCtx) RtlReleaseActivationContext( data.hActCtx );
         return status;
     }
 
@@ -1345,5 +1484,40 @@ RtlGetTickCount(VOID)
     /* Convert to milliseconds */
     return KiTickCountToMs(TickCount);
 }
+
+/*
+ * Windows' notification service, "WNF": programs ask it whether the user wants
+ * to be left alone, for example (Thunderbird). Nobody ever told it anything
+ * here, and that is what it answers: change stamp 0, and no data.
+ */
+NTSTATUS
+NTAPI
+NtQueryWnfStateData(
+    _In_ const VOID *StateName,
+    _In_opt_ const VOID *TypeId,
+    _In_opt_ const VOID *ExplicitScope,
+    _Out_ PULONG ChangeStamp,
+    _Out_writes_bytes_opt_(*BufferSize) PVOID Buffer,
+    _Inout_ PULONG BufferSize)
+{
+    if (!StateName || !ChangeStamp || !BufferSize)
+        return STATUS_INVALID_PARAMETER;
+
+    *ChangeStamp = 0;
+    *BufferSize = 0;
+    return STATUS_SUCCESS;
+}
+
+#ifdef _M_AMD64
+/* Is there ARM64 code that only looks like x64 at this address? Never on a PC. */
+BOOLEAN
+NTAPI
+RtlIsEcCode(
+    _In_ ULONG_PTR CodePointer)
+{
+    UNREFERENCED_PARAMETER(CodePointer);
+    return FALSE;
+}
+#endif
 
 /* EOF */

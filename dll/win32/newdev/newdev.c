@@ -29,12 +29,6 @@
 /* Global variables */
 HINSTANCE hDllInstance;
 
-static BOOL
-SearchDriver(
-    IN PDEVINSTDATA DevInstData,
-    IN LPCWSTR Directory OPTIONAL,
-    IN LPCWSTR InfFile OPTIONAL);
-
 BOOL
 SetFailedInstall(
     IN HDEVINFO DeviceInfoSet,
@@ -329,7 +323,7 @@ UpdateDriverForPlugAndPlayDevicesA(
 }
 
 /* Directory and InfFile MUST NOT be specified simultaneously */
-static BOOL
+BOOL
 SearchDriver(
     IN PDEVINSTDATA DevInstData,
     IN LPCWSTR Directory OPTIONAL,

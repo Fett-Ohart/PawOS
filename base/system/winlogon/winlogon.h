@@ -435,6 +435,17 @@ StartSystemShutdown(
     IN BOOLEAN bRebootAfterShutdown,
     IN ULONG dwReason);
 
+/* access.c */
+VOID
+HandleAccessNotify(
+    _In_ PWLSESSION Session,
+    _In_ LPARAM lParam);
+
+BOOL
+StartUserProgram(
+    _In_ PWLSESSION Session,
+    _In_ PCWSTR CommandLine);
+
 /* winlogon.c */
 PWSTR
 WlStrDup(

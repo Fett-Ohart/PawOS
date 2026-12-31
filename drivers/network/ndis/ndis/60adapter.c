@@ -392,7 +392,7 @@ Ndis6CreateLogicalAdapter(
         if (PoolStatus != NDIS_STATUS_SUCCESS)
             Ext->RxLegacyBufferPool = NULL;
 
-        NdisAllocatePacketPool(&PoolStatus, &Ext->RxLegacyPacketPool, 64,
+        NdisAllocatePacketPool(&PoolStatus, &Ext->RxLegacyPacketPool, 512,
                                sizeof(PVOID) * 4);
         DbgPrint("NDIS6-INIT: NdisAllocatePacketPool -> 0x%08lx, handle=%p\n",
                  (ULONG)PoolStatus, Ext->RxLegacyPacketPool);
@@ -473,6 +473,98 @@ Ndis6CreateLogicalAdapter(
     return NDIS_STATUS_SUCCESS;
 }
 
+/* NDIS_PCI_DEVICE_CUSTOM_PROPERTIES, revision 2 */
+typedef struct _NDIS6_PCI_PROPERTIES
+{
+    NDIS_OBJECT_HEADER Header;
+    UINT32 DeviceType;
+    UINT32 CurrentSpeedAndMode;
+    UINT32 CurrentPayloadSize;
+    UINT32 MaxPayloadSize;
+    UINT32 MaxReadRequestSize;
+    UINT32 CurrentLinkSpeed;
+    UINT32 CurrentLinkWidth;
+    UINT32 MaxLinkSpeed;
+    UINT32 MaxLinkWidth;
+    UINT32 PciExpressVersion;
+    UINT32 InterruptType;
+    UINT32 MaxInterruptMessages;
+} NDIS6_PCI_PROPERTIES, *PNDIS6_PCI_PROPERTIES;
+
+ULONG NTAPI NdisMGetBusData(_In_ NDIS_HANDLE NdisMiniportHandle, _In_ ULONG DataType, _In_ ULONG Offset,
+                            _Out_ PVOID Buffer, _In_ ULONG Length);
+
+/* Reads how the card is connected from its PCI configuration space */
+static BOOLEAN
+Ndis6QueryPciProperties(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _Out_ PNDIS6_PCI_PROPERTIES Pci)
+{
+    USHORT Vendor, Status, Flags, Control;
+    ULONG Capabilities;
+    UCHAR Offset, Header[2];
+    ULONG Count;
+
+    RtlZeroMemory(Pci, sizeof(*Pci));
+    Pci->Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+    Pci->Header.Revision = 2;
+    Pci->Header.Size = sizeof(*Pci);
+    Pci->InterruptType = 1; /* a wire */
+    Pci->MaxInterruptMessages = 1;
+
+    if (NdisMGetBusData(Adapter, PCI_WHICHSPACE_CONFIG, 0, &Vendor, sizeof(Vendor)) != sizeof(Vendor) ||
+        Vendor == 0xFFFF ||
+        NdisMGetBusData(Adapter, PCI_WHICHSPACE_CONFIG, 6, &Status, sizeof(Status)) != sizeof(Status))
+    {
+        return FALSE;
+    }
+    if (!(Status & PCI_STATUS_CAPABILITIES_LIST))
+        return TRUE;
+
+    NdisMGetBusData(Adapter, PCI_WHICHSPACE_CONFIG, 0x34, &Offset, sizeof(Offset));
+    for (Count = 0; Count < 48 && (Offset & ~3) >= 0x40; Count++, Offset = Header[1])
+    {
+        Offset &= ~3;
+        NdisMGetBusData(Adapter, PCI_WHICHSPACE_CONFIG, Offset, Header, sizeof(Header));
+        NdisMGetBusData(Adapter, PCI_WHICHSPACE_CONFIG, Offset + 2, &Flags, sizeof(Flags));
+
+        if (Header[0] == 0x05) /* message interrupts */
+        {
+            Pci->InterruptType |= 2;
+            Pci->MaxInterruptMessages = max(Pci->MaxInterruptMessages, 1u << ((Flags >> 1) & 7));
+        }
+        else if (Header[0] == 0x11) /* the extended ones */
+        {
+            Pci->InterruptType |= 4;
+            Pci->MaxInterruptMessages = max(Pci->MaxInterruptMessages, (Flags & 0x7FFu) + 1);
+        }
+        else if (Header[0] == 0x10) /* PCI Express */
+        {
+            /* The type in the capability, as the numbers of DevProp_PciDevice_DeviceType */
+            switch ((Flags >> 4) & 0xF)
+            {
+                case 1: Pci->DeviceType = 3; break;  /* legacy endpoint */
+                case 9: Pci->DeviceType = 4; break;  /* part of the root complex */
+                default: Pci->DeviceType = 2; break;
+            }
+            Pci->PciExpressVersion = Flags & 0xF;
+
+            NdisMGetBusData(Adapter, PCI_WHICHSPACE_CONFIG, Offset + 4, &Capabilities, sizeof(Capabilities));
+            Pci->MaxPayloadSize = Capabilities & 7;
+            NdisMGetBusData(Adapter, PCI_WHICHSPACE_CONFIG, Offset + 8, &Control, sizeof(Control));
+            Pci->CurrentPayloadSize = (Control >> 5) & 7;
+            Pci->MaxReadRequestSize = (Control >> 12) & 7;
+            NdisMGetBusData(Adapter, PCI_WHICHSPACE_CONFIG, Offset + 0xC, &Capabilities, sizeof(Capabilities));
+            Pci->MaxLinkSpeed = Capabilities & 0xF;
+            Pci->MaxLinkWidth = (Capabilities >> 4) & 0x3F;
+            NdisMGetBusData(Adapter, PCI_WHICHSPACE_CONFIG, Offset + 0x12, &Control, sizeof(Control));
+            Pci->CurrentLinkSpeed = Control & 0xF;
+            Pci->CurrentLinkWidth = (Control >> 4) & 0x3F;
+        }
+    }
+    return TRUE;
+}
+
 /* ============================================================================
  *  Ndis6CallMiniportInitializeEx
  *
@@ -489,6 +581,7 @@ Ndis6CallMiniportInitializeEx(
     _In_ PLOGICAL_ADAPTER Adapter)
 {
     NDIS_MINIPORT_INIT_PARAMETERS  Params;
+    NDIS6_PCI_PROPERTIES           PciProperties;
     PNDIS6_ADAPTER_EXT             Ext;
     NDIS_STATUS                    Status;
 
@@ -521,11 +614,12 @@ Ndis6CallMiniportInitializeEx(
     }
     Params.IMDeviceInstanceContext   = NULL;
     /* NetAdapterCx: the context given to NdisWdfPnPAddDevice */
-    Params.MiniportAddDeviceContext  = Ext->IsNetCx ? Adapter->NdisMiniportBlock.DeviceContext : NULL;
+    Params.MiniportAddDeviceContext  = Ext->IsNetCx ? Adapter->NdisMiniportBlock.DeviceContext :
+                                                      Ext->MiniportAddDeviceContext;
     Params.IfIndex                   = 0;
     Params.NetLuid.Value             = 0;
     Params.DefaultPortAuthStates     = NULL;
-    Params.PciDeviceCustomProperties = NULL;
+    Params.PciDeviceCustomProperties = Ndis6QueryPciProperties(Adapter, &PciProperties) ? &PciProperties : NULL;
 
     /* Call the driver. The handle we hand it is the LOGICAL_ADAPTER
      * pointer, which the driver round-trips back to us via every

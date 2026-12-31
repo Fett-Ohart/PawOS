@@ -1,0 +1,5 @@
+# What the Wi-Fi chips of Intel, Realtek (rtw89), MediaTek, Atheros and Qualcomm need on top. Goes on "net wifi"
+lib/bsearch.c
+lib/kfifo.c
+mm/dmapool.c
+net/core/tso.c

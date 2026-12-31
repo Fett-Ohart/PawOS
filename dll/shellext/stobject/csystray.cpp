@@ -14,6 +14,8 @@
 #include <dbt.h>
 #include <ndisguid.h>
 
+#include <initguid.h>
+#include <drivers/pawcam.h>
 #include <regstr.h>
 #include <undocshell.h>
 #include <shellutils.h>
@@ -29,9 +31,12 @@ const int g_NumIcons = _countof(g_IconHandlers);
 
 SysTrayIconHandlers_t g_StandaloneHandlers[] = {
     { MOUSE_SERVICE_FLAG, MouseKeys_Init, MouseKeys_Shutdown, MouseKeys_Update, MouseKeys_Message },
+    { CAMERA_SERVICE_FLAG, Camera_Init, Camera_Shutdown, Camera_Update, Camera_Message },
+    { SKEYS_SERVICE_FLAG, StickyKeys_Init, StickyKeys_Shutdown, StickyKeys_Update, Keys_Message },
+    { FKEYS_SERVICE_FLAG, FilterKeys_Init, FilterKeys_Shutdown, FilterKeys_Update, Keys_Message },
 };
 
-CSysTray::CSysTray() : m_hNetDeviceNotify(NULL), dwServicesEnabled(0)
+CSysTray::CSysTray() : m_hNetDeviceNotify(NULL), m_hCameraNotify(NULL), dwServicesEnabled(0)
 {
     wm_SHELLHOOK = RegisterWindowMessageW(L"SHELLHOOK");
 }
@@ -150,6 +155,11 @@ HRESULT CSysTray::ShutdownNetShell()
 HRESULT CSysTray::InitIcons()
 {
     TRACE("Initializing Notification icons...\n");
+    // These come first: a PC without sound, for example, ends the loop below early
+    for (UINT i = 0; i < _countof(g_StandaloneHandlers); ++i)
+    {
+        g_StandaloneHandlers[i].pfnInit(this);
+    }
     for (UINT i = 0; i < g_NumIcons; i++)
     {
         if (this->dwServicesEnabled & g_IconHandlers[i].dwServiceFlag)
@@ -159,11 +169,6 @@ HRESULT CSysTray::InitIcons()
                 return hr;
         }
     }
-    for (UINT i = 0; i < _countof(g_StandaloneHandlers); ++i)
-    {
-        g_StandaloneHandlers[i].pfnInit(this);
-    }
-
     return InitNetShell();
 }
 
@@ -371,6 +376,10 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
         {
             MouseKeys_Update(this);
         }
+        else if (wParam == HSHELL_ACCESSIBILITYSTATE && lParam == ACCESS_FILTERKEYS)
+        {
+            FilterKeys_Update(this);
+        }
         lResult = 0L;
         return TRUE;
     }
@@ -392,6 +401,8 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
         Filter.dbcc_classguid = GUID_DEVINTERFACE_NET;
         m_hNetDeviceNotify = RegisterDeviceNotificationW(hWnd, &Filter,
                                                           DEVICE_NOTIFY_WINDOW_HANDLE);
+        Filter.dbcc_classguid = GUID_DEVINTERFACE_PAWCAM;
+        m_hCameraNotify = RegisterDeviceNotificationW(hWnd, &Filter, DEVICE_NOTIFY_WINDOW_HANDLE);
         GetServicesEnabled();
         InitIcons();
         RegisterShellHookWindow(hWnd);
@@ -409,6 +420,8 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
     case WM_SETTINGCHANGE:
         if (wParam == SPI_SETSTICKYKEYS)
             StickyKeys_Update(this);
+        if (wParam == SPI_SETFILTERKEYS)
+            FilterKeys_Update(this);
         if (wParam == SPI_SETMOUSEKEYS)
             MouseKeys_Update(this);
         break;
@@ -427,6 +440,8 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
                     reinterpret_cast<PDEV_BROADCAST_DEVICEINTERFACE_W>(Header);
                 if (IsEqualGUID(Interface->dbcc_classguid, GUID_DEVINTERFACE_NET))
                     InitNetShell();
+                else if (IsEqualGUID(Interface->dbcc_classguid, GUID_DEVINTERFACE_PAWCAM))
+                    Camera_Message(this, uMsg, wParam, lParam, lResult);
             }
         }
         break;
@@ -437,6 +452,11 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
         {
             UnregisterDeviceNotification(m_hNetDeviceNotify);
             m_hNetDeviceNotify = NULL;
+        }
+        if (m_hCameraNotify)
+        {
+            UnregisterDeviceNotification(m_hCameraNotify);
+            m_hCameraNotify = NULL;
         }
         DeregisterShellHookWindow(hWnd);
         ShutdownIcons();

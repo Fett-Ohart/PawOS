@@ -135,7 +135,9 @@ HKCR,"cplfile\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shell32.dll,-154
 HKCR,"cplfile\shell\cplopen","",0x00000000,%CPLFILE_OPENWITH%
 ;;HKCR,"cplfile\shell\cplopen","MUIVerb",0x00020000,"@%SystemRoot%\system32\shell32.dll,-154"
 HKCR,"cplfile\shell\cplopen\command","",0x00020000,"%SystemRoot%\system32\rundll32.exe shell32.dll,Control_RunDLL ""%1"",%*"
+HKCR,"cplfile\shell\runas","ProgrammaticAccessOnly",0x00000000,""
 HKCR,"cplfile\shell\runas\command","",0x00020000,"%SystemRoot%\system32\rundll32.exe shell32.dll,Control_RunDLLAsUser ""%1"",%*"
+HKCR,"cplfile\shell\runasuser\command","",0x00020000,"%SystemRoot%\system32\rundll32.exe shell32.dll,Control_RunDLLAsUser ""%1"",%*"
 
 ; Cursors
 HKCR,".cur","",0x00000000,"curfile"
@@ -181,7 +183,9 @@ HKCR,"exefile","EditFlags",0x00010001,0x00000010
 HKCR,"exefile","FriendlyTypeName",0x00020000,"@%SystemRoot%\system32\shell32.dll,-208"
 HKCR,"exefile\DefaultIcon","",0x00000000,"%1"
 HKCR,"exefile\shell\open\command","",0x00000000,"""%1"" %*"
+HKCR,"exefile\shell\runas","ProgrammaticAccessOnly",0x00000000,""
 HKCR,"exefile\shell\runas\command","",0x00020000,"""%1"" %*"
+HKCR,"exefile\shell\runasuser\command","",0x00020000,"""%1"" %*"
 HKCR,"exefile\shellex\DropHandler","",0x00000000,"{86C86720-42A0-1069-A2E8-08002B30309D}"
 
 ; National Language Support File
@@ -346,6 +350,28 @@ HKCR,"pngfile","FriendlyTypeName",0x00020000,"@%SystemRoot%\system32\shimgvw.dll
 HKCR,"pngfile\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shimgvw.dll,2"
 HKCR,"pngfile\shell\open\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_Fullscreen %1"
 HKCR,"pngfile\shell\edit\command","",0x00020000,"%SystemRoot%\system32\mspaint.exe ""%1"""
+
+; WebP Images
+HKCR,".webp","",0x00000000,"webpfile"
+HKCR,".webp","Content Type",0x00000000,"image/webp"
+HKCR,".webp","PerceivedType",0x00000000,"image"
+HKCR,"webpfile","",0x00000000,"WebP Image"
+HKCR,"webpfile","FriendlyTypeName",0x00020000,"@%SystemRoot%\system32\shimgvw.dll,-308"
+HKCR,"webpfile\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shimgvw.dll,2"
+HKCR,"webpfile\shell\open\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_Fullscreen %1"
+HKCR,"webpfile\shell\edit\command","",0x00020000,"%SystemRoot%\system32\mspaint.exe ""%1"""
+
+; iPhone Images. The viewer shows them once a reader is there, and says what to do until then
+HKCR,".heic","",0x00000000,"heicfile"
+HKCR,".heic","Content Type",0x00000000,"image/heic"
+HKCR,".heic","PerceivedType",0x00000000,"image"
+HKCR,".heif","",0x00000000,"heicfile"
+HKCR,".heif","Content Type",0x00000000,"image/heif"
+HKCR,".heif","PerceivedType",0x00000000,"image"
+HKCR,"heicfile","",0x00000000,"iPhone Picture (HEIC)"
+HKCR,"heicfile","FriendlyTypeName",0x00020000,"@%SystemRoot%\system32\shimgvw.dll,-309"
+HKCR,"heicfile\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shimgvw.dll,0"
+HKCR,"heicfile\shell\open\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_Fullscreen %1"
 
 ; TIF Images
 HKCR,".tif","",0x00000000,"TIFImage.Document"
@@ -594,6 +620,13 @@ HKCR,"WSFFile\shell\Open2\command","",0x00020000,"""%SystemRoot%\system32\CScrip
 
 HKCR,"CLSID",,0x00000012
 
+; Scheduled Tasks in the Control Panel (the window is schedtasks.exe)
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}","",0x00000000,"Scheduled Tasks"
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}","InfoTip",0x00000000,"Have the computer run programs by itself, at the times you pick."
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}\DefaultIcon","",0x00020000,"%SystemRoot%\system32\schedtasks.exe,0"
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}\Shell\Open\Command","",0x00020000,"%SystemRoot%\system32\schedtasks.exe"
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}\ShellFolder","Attributes",0x00010001,0x00000000
+
 ; For Shell32.dll
 HKCR,"CLSID\{1F4DE370-D627-11D1-BA4F-00A0C91EEDBA}","",0x00000000,"Computer Search Results Folder"
 HKCR,"CLSID\{1F4DE370-D627-11D1-BA4F-00A0C91EEDBA}","LocalizedString",0x00020000,"@%SystemRoot%\system32\shell32.dll,-30521"
@@ -808,6 +841,8 @@ HKCR,"MIME\Database\Rfc1766","0435",0x00000000,"zu;Zulu"
 
 ; SystemFileAssociations
 HKCR,"SystemFileAssociations\.txt","PerceivedType",0x00000000,"text"
+HKCR,"SystemFileAssociations\image\shell\print\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_PrintTo ""%1"""
+HKCR,"SystemFileAssociations\image\shell\printto\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_PrintTo /pt ""%1"" ""%2"""
 HKCR,"SystemFileAssociations\text\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shell32.dll,-152"
 HKCR,"SystemFileAssociations\text\OpenWithList\notepad.exe","",0x00000000,""
 HKCR,"SystemFileAssociations\text\OpenWithList\wordpad.exe","",0x00000000,""
@@ -820,6 +855,25 @@ HKCR,"SystemFileAssociations\image\shell\setdesktopwallpaper\command","",0x00020
 HKCR,"CLSID\{4315d437-5b8c-11d0-bd3b-00a0c911ce86}","",0x00000000,"Device Moniker"
 HKCR,"CLSID\{4315d437-5b8c-11d0-bd3b-00a0c911ce86}\InprocServer32","",0x00020000,"%SystemRoot%\system32\devenum.dll"
 HKCR,"CLSID\{4315d437-5b8c-11d0-bd3b-00a0c911ce86}\InprocServer32","ThreadingModel",0x00000000,"Both"
+
+; The file lists in newer "Open" and "Save as" windows
+HKCR,"CLSID\{71f96385-ddd6-48d3-a0c1-ae06e8b055fb}","",0x00000000,"ExplorerBrowser"
+HKCR,"CLSID\{71f96385-ddd6-48d3-a0c1-ae06e8b055fb}\InprocServer32","",0x00020000,"%SystemRoot%\system32\shell32.dll"
+HKCR,"CLSID\{71f96385-ddd6-48d3-a0c1-ae06e8b055fb}\InprocServer32","ThreadingModel",0x00000000,"Apartment"
+
+; Media Foundation
+HKCR,"CLSID\{48e2ed0f-98c2-4a37-bed5-166312ddd83f}","",0x00000000,"Media Foundation Source Reader"
+HKCR,"CLSID\{48e2ed0f-98c2-4a37-bed5-166312ddd83f}\InprocServer32","",0x00020000,"%SystemRoot%\system32\mfreadwrite.dll"
+HKCR,"CLSID\{48e2ed0f-98c2-4a37-bed5-166312ddd83f}\InprocServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{477ec299-1421-4bdd-971f-7ccb933f21ad}","",0x00000000,"File Scheme Handler"
+HKCR,"CLSID\{477ec299-1421-4bdd-971f-7ccb933f21ad}\InprocServer32","",0x00020000,"%SystemRoot%\system32\mf.dll"
+HKCR,"CLSID\{477ec299-1421-4bdd-971f-7ccb933f21ad}\InprocServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{44cb442b-9da9-49df-b3fd-023777b16e50}","",0x00000000,"Http Scheme Handler"
+HKCR,"CLSID\{44cb442b-9da9-49df-b3fd-023777b16e50}\InprocServer32","",0x00020000,"%SystemRoot%\system32\mf.dll"
+HKCR,"CLSID\{44cb442b-9da9-49df-b3fd-023777b16e50}\InprocServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{37a61c8b-7f8e-4d08-b12b-248d73e9ab4f}","",0x00000000,"Secure Http Scheme Handler"
+HKCR,"CLSID\{37a61c8b-7f8e-4d08-b12b-248d73e9ab4f}\InprocServer32","",0x00020000,"%SystemRoot%\system32\mf.dll"
+HKCR,"CLSID\{37a61c8b-7f8e-4d08-b12b-248d73e9ab4f}\InprocServer32","ThreadingModel",0x00000000,"Both"
 
 ; DirectShow: ActiveMovie filter categories
 HKCR,"CLSID\{da4e3da0-d07d-11d0-bd50-00a0c911ce86}","",0x00000000,"ActiveMovie Filter Categories"

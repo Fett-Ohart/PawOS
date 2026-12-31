@@ -65,6 +65,8 @@ void settings_to_ini(const WCHAR *sec, const SETTINGS *s)
     ini_put(sec, L"Voltage", s->volt);
     ini_put(sec, L"PowerLimit", s->power);
     ini_put(sec, L"SpeedMode", s->level);
+    ini_put(sec, L"NoIdleSleep", s->awake);
+    ini_put(sec, L"PciExpress", s->link);
     for (i = 0; i < s->fan_n; i++)
         p += wsprintfW(p, L"%d:%d ", s->fan[i][0], s->fan[i][1]);
     ini_text(sec, L"FanCurve", t);
@@ -80,6 +82,8 @@ void settings_from_ini(const WCHAR *sec, SETTINGS *s)
     s->volt = ini_int(sec, L"Voltage", 0);
     s->power = ini_int(sec, L"PowerLimit", 0);
     s->level = ini_int(sec, L"SpeedMode", 0);
+    s->awake = ini_int(sec, L"NoIdleSleep", 0);
+    s->link = ini_int(sec, L"PciExpress", 0);
     GetPrivateProfileStringW(sec, L"FanCurve", L"", t, ARRAYSIZE(t), ini());
     while (*p && s->fan_n < FAN_POINTS)
     {
@@ -329,12 +333,12 @@ void games_tick(int second)
     }
     if (c && set && !c->engine.in_game && !c->engine.pending && !c->engine.trouble)
     {
-        if (engine_game(&c->engine, &Sets[set - 1].s))
+        if (tune_game(c, &Sets[set - 1].s))
             say("Game on: the card runs \"%s\" now.", Sets[set - 1].name);
     }
     else if (c && !set && c->engine.in_game)
     {
-        engine_game_over(&c->engine);
+        tune_game_over(c);
         say("Game over: the card is back to what it ran before.");
     }
 }

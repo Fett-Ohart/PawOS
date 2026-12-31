@@ -246,6 +246,7 @@ private:
     CComPtr<IShellFolderViewDual> m_pShellFolderViewDual;
     ClipboardViewerChain      m_ClipboardChain;
     CListView                 m_ListView;
+    INT                       m_cxLargeIcons = 0;
     HWND                      m_hWndParent;
     FOLDERSETTINGS            m_FolderSettings;
     HMENU                     m_hMenu;                // Handle to the menu bar of the browser
@@ -400,7 +401,6 @@ public:
     void LayoutList();
     void UpdateSide();
     LRESULT OnPawSide(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
-    LRESULT OnThemeChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
 
     // *** IOleWindow methods ***
     STDMETHOD(GetWindow)(HWND *lphwnd) override;
@@ -517,6 +517,7 @@ public:
     LRESULT OnEraseBackground(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnPrintClient(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSysColorChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnThemeChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnGetShellBrowser(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnNCCreate(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnCreate(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
@@ -1034,6 +1035,7 @@ BOOL CDefView::InitList()
     Shell_GetImageLists(&big_icons, &small_icons);
     m_ListView.SetImageList(big_icons, LVSIL_NORMAL);
     m_ListView.SetImageList(small_icons, LVSIL_SMALL);
+    m_cxLargeIcons = ShellLargeIconSize;
 
     m_hMenuArrangeModes = CreateMenu();
 
@@ -3041,19 +3043,21 @@ LRESULT CDefView::OnChangeNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &
 
     // Translate child IDLs.
     // SHSimpleIDListFromPathW creates fake PIDLs (lacking some attributes)
+    // PawOS: only My Computer itself is a special folder here, not a drive in it. A new drive
+    // put a second My Computer on the desktop.
     HRESULT hr;
     PITEMID_CHILD child0 = NULL, child1 = NULL;
     CComHeapPtr<ITEMIDLIST_RELATIVE> pidl0Temp, pidl1Temp;
     if (lEvent != SHCNE_UPDATEIMAGE && lEvent < SHCNE_EXTENDED_EVENT)
     {
-        if (_ILIsSpecialFolder(Pidls[0]) || ILIsParentOrSpecialParent(m_pidlParent, Pidls[0]))
+        if ((_ILIsSpecialFolder(Pidls[0]) && _ILIsPidlSimple(Pidls[0])) || ILIsParentOrSpecialParent(m_pidlParent, Pidls[0]))
         {
             child0 = ILFindLastID(Pidls[0]);
             hr = SHGetRealIDL(m_pSFParent, child0, &pidl0Temp);
             if (SUCCEEDED(hr))
                 child0 = pidl0Temp;
         }
-        if (_ILIsSpecialFolder(Pidls[1]) || ILIsParentOrSpecialParent(m_pidlParent, Pidls[1]))
+        if ((_ILIsSpecialFolder(Pidls[1]) && _ILIsPidlSimple(Pidls[1])) || ILIsParentOrSpecialParent(m_pidlParent, Pidls[1]))
         {
             child1 = ILFindLastID(Pidls[1]);
             hr = SHGetRealIDL(m_pSFParent, child1, &pidl1Temp);
@@ -3156,6 +3160,24 @@ LRESULT CDefView::OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL 
         ListExBits |= SHELL_GetIconUnderlineFlags();
     }
     m_ListView.SetExtendedListViewStyle(ListExBits, ListExMask);
+
+    /* Everything on the screen got a new size? The icons follow. */
+    if (wParam == SPI_SETNONCLIENTMETRICS)
+    {
+        HIMAGELIST big_icons, small_icons;
+        INT cx = 0, cy = 0;
+
+        SIC_UpdateSize();
+        Shell_GetImageLists(&big_icons, &small_icons);
+        ImageList_GetIconSize(big_icons, &cx, &cy);
+        if (cx != m_cxLargeIcons)
+        {
+            m_cxLargeIcons = cx;
+            m_ListView.SetImageList(big_icons, LVSIL_NORMAL);
+            m_ListView.SetImageList(small_icons, LVSIL_SMALL);
+            m_ListView.InvalidateRect(NULL, TRUE);
+        }
+    }
 
     /* The room for each icon follows the size of the letters. Keep the icons in the
      * same places of the new grid, or the names would run into the icons below them. */
@@ -3956,6 +3978,8 @@ LRESULT CDefView::OnPawSide(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHand
 
 LRESULT CDefView::OnThemeChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
 {
+    /* A look may bring its own icons */
+    SIC_Reload();
     UpdateListColors();
     m_Tiles.LookChanged();
     LayoutList();
@@ -4966,8 +4990,10 @@ void CDefView::_HandleStatusBarResize(int nWidth)
         return;
     }
 
-    int nFileSizePartLength = 125;
-    const int nLocationPartLength = 150;
+    /* Written for 16 pixel icons */
+    const int nIcon = GetSystemMetrics(SM_CXSMICON);
+    int nFileSizePartLength = MulDiv(125, nIcon, 16);
+    const int nLocationPartLength = MulDiv(150, nIcon, 16);
     const int nRightPartsLength = nFileSizePartLength + nLocationPartLength;
     int nObjectsPartLength = nWidth - nRightPartsLength;
 

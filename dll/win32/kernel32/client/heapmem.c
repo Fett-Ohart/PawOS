@@ -50,7 +50,7 @@ HeapCreate(DWORD flOptions,
     ULONG Flags;
 
     /* Remove non-Win32 flags and tag this allocation */
-    Flags = (flOptions & (HEAP_GENERATE_EXCEPTIONS | HEAP_NO_SERIALIZE)) |
+    Flags = (flOptions & (HEAP_GENERATE_EXCEPTIONS | HEAP_NO_SERIALIZE | HEAP_CREATE_ENABLE_EXECUTE)) |
             HEAP_CLASS_1;
 
     /* Check if heap is growable and ensure max size is correct */
@@ -1349,7 +1349,9 @@ GlobalMemoryStatusEx(LPMEMORYSTATUSEX lpBuffer)
     lpBuffer->ullTotalPageFile *= PageSize;
 
     /* Calculate how many pages are left */
-    PageFile = PerformanceInfo.CommitLimit - PerformanceInfo.CommittedPages;
+    /* The kernel can charge a few pages past the limit */
+    PageFile = (PerformanceInfo.CommitLimit > PerformanceInfo.CommittedPages) ?
+               (PerformanceInfo.CommitLimit - PerformanceInfo.CommittedPages) : 0;
 
     /* Save the total */
     lpBuffer->ullAvailPageFile = min(PageFile,

@@ -162,6 +162,10 @@ VOID NwifiMsmIndicateStatus(
     _In_ struct _NWIFI_ADAPTER *Adapter,
     _In_ PNDIS_STATUS_INDICATION StatusIndication);
 
+/* A connection is being made; the lower link state says nothing yet. */
+BOOLEAN NwifiMsmIsConnecting(
+    _In_ struct _NWIFI_ADAPTER *Adapter);
+
 /* protocol.c OidRequestComplete: an async OID we issued has completed. */
 VOID NwifiMsmOidComplete(
     _In_ struct _NWIFI_ADAPTER *Adapter,

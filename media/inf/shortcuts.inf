@@ -20,10 +20,16 @@ QuickLaunchShortcuts=26, Microsoft\Internet Explorer\Quick Launch
 %SystemRoot%\system32\rapps.exe, %RAPPS_TITLE_SHORT%, %RAPPS_DESC%, 0
 
 [ProgramShortcuts]
+%SystemRoot%\system32\pawupdate.exe, PawOS Update, "See if there is something new", 0
 %SystemRoot%\explorer.exe, %EXPLORER_TITLE%, %EXPLORER_DESC%, 1, %HOMEDRIVE%%HOMEPATH%
 %SystemRoot%\system32\rapps.exe, %RAPPS_TITLE%, %RAPPS_DESC%, 0
 %SystemRoot%\system32\pawtest.exe, "Test this PC", "Finds out what PawOS knows about this PC, for reports", 0
+%SystemRoot%\system32\pawkeep.exe, "Let Claude keep testing", "A switch: Claude Code tests this PC, also after a restart or a crash", 0
 %SystemRoot%\system32\overpaw.exe, Overpaw, "Watch, tune and test the graphics card", 0
+%SystemRoot%\system32\phonepics.exe, Phone Photos, "Copy photos and videos from a phone or camera", 0
+%SystemRoot%\system32\pawplay.exe, Player, "Play songs and videos", 0
+%SystemRoot%\system32\pawread.exe, Reader, "Read PDF files", 0
+%SystemRoot%\system32\pawbackup.exe, Backup, "Go back to an earlier day, or get one file back", 0
 %16422%\Internet Explorer\iexplore.exe, %IEXPLORE_TITLE%, %IEXPLORE_DESC%, 0
 
 [AdminToolsShortcuts]
@@ -42,11 +48,14 @@ QuickLaunchShortcuts=26, Microsoft\Internet Explorer\Quick Launch
 %SystemRoot%\system32\notepad.exe, %NOTEPAD_TITLE%, %NOTEPAD_DESC%, 0, %HOMEDRIVE%%HOMEPATH%
 %SystemRoot%\system32\wordpad.exe, %WORDPAD_TITLE%, %WORDPAD_DESC%, 0, %HOMEDRIVE%%HOMEPATH%
 %SystemRoot%\system32\mspaint.exe, %MSPAINT_TITLE%, %MSPAINT_DESC%, 0, %HOMEDRIVE%%HOMEPATH%
+%SystemRoot%\system32\pawscan.exe, Scan, "Scan paper to a PDF or a picture", 0, %HOMEDRIVE%%HOMEPATH%
 
 [SystemToolsShortcuts]
 %SystemRoot%\system32\charmap.exe, %CHARMAP_TITLE%, %CHARMAP_DESC%, 0
 %SystemRoot%\system32\clipbrd.exe, %CLIPBRD_TITLE%, %CLIPBRD_DESC%, 0
+%SystemRoot%\system32\dfrgui.exe, "Disk Defragmenter", "Puts files back in one piece, and keeps SSDs clean", 0
 %SystemRoot%\system32\kbswitch.exe, %KBSWITCH_TITLE%, %KBSWITCH_DESC%, 0
+%SystemRoot%\system32\schedtasks.exe, Scheduled Tasks, "Have the computer run programs by itself, at the times you pick", 0
 %SystemRoot%\regedit.exe, %REGEDIT_TITLE%, %REGEDIT_DESC%, 0
 %SystemRoot%\system32\taskmgr.exe, %TASKMGR_TITLE%, %TASKMGR_DESC%, 0
 %SystemRoot%\system32\dxdiag.exe, %DXDIAG_TITLE%, %DXDIAG_DESC%, 0

@@ -561,38 +561,6 @@ typedef struct _DRIVER_INFO_2W32
     ULONG pConfigFile;
 } DRIVER_INFO_2W32, *PDRIVER_INFO_2W32;
 
-static 
-inline 
-PDRIVER_INFO_2W 
-DriverInfo2W32To64(PDRIVER_INFO_2W         pDriverInfo64,
-                   const DRIVER_INFO_2W32* pDriverInfo32)
-{
-    pDriverInfo64->cVersion = pDriverInfo32->cVersion;
-    pDriverInfo64->pName = UlongToPtr(pDriverInfo32->pName);
-    pDriverInfo64->pEnvironment = UlongToPtr(pDriverInfo32->pEnvironment);
-    pDriverInfo64->pDriverPath = UlongToPtr(pDriverInfo32->pDriverPath);
-    pDriverInfo64->pDataFile = UlongToPtr(pDriverInfo32->pDataFile);
-    pDriverInfo64->pConfigFile = UlongToPtr(pDriverInfo32->pConfigFile);
-    
-    return pDriverInfo64;
-}
-
-static 
-inline 
-PDRIVER_INFO_2W32
-DriverInfo2W64To32(const DRIVER_INFO_2W* pDriverInfo64,
-                   PDRIVER_INFO_2W32     pDriverInfo32)
-{
-    pDriverInfo32->cVersion = pDriverInfo64->cVersion;
-    pDriverInfo32->pName = PtrToUlong(pDriverInfo64->pName);
-    pDriverInfo32->pEnvironment = PtrToUlong(pDriverInfo64->pEnvironment);
-    pDriverInfo32->pDriverPath = PtrToUlong(pDriverInfo64->pDriverPath);
-    pDriverInfo32->pDataFile = PtrToUlong(pDriverInfo64->pDataFile);
-    pDriverInfo32->pConfigFile = PtrToUlong(pDriverInfo64->pConfigFile);
-    
-    return pDriverInfo32;
-}
-
 static inline void set_last_error32(DWORD err)
 {
     /* wow64.dll copies the value from the native TEB after the call */

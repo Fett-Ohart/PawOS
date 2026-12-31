@@ -29,6 +29,7 @@
  */
 
 #include "ndis6_internal.h"
+#include "ndis6_wdi.h"
 
 /* ETH_HEADER_SIZE — fixed Ethernet II header length. Used to derive
  * OID_GEN_MAXIMUM_TOTAL_SIZE from the MTU the driver reported. */
@@ -244,6 +245,10 @@ NdisMOidRequestComplete(
 
     Ext = NDIS6_EXT(Adapter);
     if (Ext == NULL)
+        return;
+
+    /* A command of ours to a WDI driver */
+    if (Ext->WdiAdapter != NULL && WdiOidRequestComplete(Ext->WdiAdapter, OidRequest, Status))
         return;
 
     RequestId = OidRequest->RequestId;

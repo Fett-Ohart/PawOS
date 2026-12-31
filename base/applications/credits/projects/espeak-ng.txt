@@ -1,6 +1,6 @@
 Name: eSpeak NG
 By: Jonathan Duddington, Reece H. Dunn and contributors
-For: The voice that reads the screen out loud.
+For: The voice that reads the screen out loud and speaks for your programs.
 Web: https://github.com/espeak-ng/espeak-ng
 License: GNU General Public License, version 3 or later
 Text: GPL-3.0.txt

@@ -450,8 +450,8 @@ ULONG MiNumberDescriptors = 0;
 /* Number of free pages in the loader block */
 PFN_NUMBER MiNumberOfFreePages = 0;
 
-/* Timeout value for critical sections (2.5 minutes) */
-ULONG MmCritsectTimeoutSeconds = 150; // NT value: 720 * 60 * 60; (30 days)
+/* Timeout value for critical sections */
+ULONG MmCritsectTimeoutSeconds = 720 * 60 * 60; // 30 days: on a busy PC a long wait is no deadlock
 LARGE_INTEGER MmCriticalSectionTimeout;
 
 //
@@ -2667,9 +2667,19 @@ MmArmInitSystem(IN ULONG Phase,
         /* Initialize the system cache */
         //MiInitializeSystemCache(MmSystemCacheWsMinimum, MmAvailablePages);
 
-        /* Update the commit limit */
+        /* Update the commit limit. The reserve the pager works towards cannot
+         * back anything promised here. Once the paging files are full, what is
+         * committed stays in memory, and the rest is all there is for the code
+         * of every process, the file cache and the kernel. With the reserve in
+         * the limit, a process filling memory left them nothing, and starved
+         * in the throttle (MmThrottleForPager) before anything refused it. */
+        ASSERT(MmPagerReserve != 0);
         MmTotalCommitLimit = MmAvailablePages;
         if (MmTotalCommitLimit > 1024) MmTotalCommitLimit -= 1024;
+        if (MmTotalCommitLimit > MmPagerReserve) MmTotalCommitLimit -= MmPagerReserve;
+
+        /* What is charged already is not among the available pages */
+        MmTotalCommitLimit += MmTotalCommittedPages;
         MmTotalCommitLimitMaximum = MmTotalCommitLimit;
 
         /* Size up paged pool and build the shadow system page directory */

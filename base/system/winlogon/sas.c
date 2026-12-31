@@ -234,6 +234,10 @@ SetDefaultLanguage(
         goto cleanup;
     }
 
+    /* Use the language for menus and dialogs that the user chose in the last session, if any */
+    if (UserProfile)
+        NtSetDefaultUILanguage(0);
+
     ret = TRUE;
 
 cleanup:
@@ -397,22 +401,70 @@ PlayLogonSound(
     CloseHandle(hThread);
 }
 
+typedef struct _GOODBYE_SOUND
+{
+    HANDLE Token;
+    BOOL IsShutdown;
+} GOODBYE_SOUND, *PGOODBYE_SOUND;
+
+static
+DWORD
+WINAPI
+GoodbyeSoundThread(
+    _In_ LPVOID lpParameter)
+{
+    PGOODBYE_SOUND Sound = (PGOODBYE_SOUND)lpParameter;
+
+    if (!Sound->Token || ImpersonateLoggedOnUser(Sound->Token))
+    {
+        PlaySoundRoutine(Sound->IsShutdown ? L"SystemExit" : L"WindowsLogoff",
+                         FALSE,
+                         SND_ALIAS | SND_NODEFAULT);
+        RevertToSelf();
+    }
+
+    if (Sound->Token)
+        CloseHandle(Sound->Token);
+    HeapFree(GetProcessHeap(), 0, Sound);
+    return 0;
+}
+
 static
 VOID
 PlayLogoffShutdownSound(
     _In_ PWLSESSION Session,
     _In_ BOOL bShutdown)
 {
-    /* On a live CD nobody logged on: there is no token, play as ourselves */
-    if (Session->UserToken && !ImpersonateLoggedOnUser(Session->UserToken))
+    PGOODBYE_SOUND Sound;
+    HANDLE hThread;
+
+    Sound = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Sound));
+    if (!Sound)
         return;
+    Sound->IsShutdown = bShutdown;
 
-    /* NOTE: Logoff and shutdown sounds play synchronously */
-    PlaySoundRoutine(bShutdown ? L"SystemExit" : L"WindowsLogoff",
-                     FALSE,
-                     SND_ALIAS | SND_NODEFAULT);
+    /* On a live CD nobody logged on: there is no token, play as ourselves.
+     * The thread gets a token of its own, because it may outlive the session. */
+    if (Session->UserToken &&
+        !DuplicateTokenEx(Session->UserToken, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &Sound->Token))
+    {
+        HeapFree(GetProcessHeap(), 0, Sound);
+        return;
+    }
 
-    RevertToSelf();
+    hThread = CreateThread(NULL, 0, GoodbyeSoundThread, Sound, 0, NULL);
+    if (!hThread)
+    {
+        if (Sound->Token)
+            CloseHandle(Sound->Token);
+        HeapFree(GetProcessHeap(), 0, Sound);
+        return;
+    }
+
+    /* The sound is played to its end, but a sound card that doesn't answer must not keep the PC from shutting down */
+    if (WaitForSingleObject(hThread, 8000) == WAIT_TIMEOUT)
+        ERR("WL: The goodbye sound doesn't end, going on without it\n");
+    CloseHandle(hThread);
 }
 
 static
@@ -573,6 +625,46 @@ FreeWlxMprInfo(
     }
 }
 
+/*
+ * Once somebody has been logged on for a minute, what is set up now is what the
+ * 'Last Known Good Configuration' goes back to. The minute is there so that a
+ * new driver that takes the desktop down with it isn't remembered as good.
+ */
+static
+DWORD
+WINAPI
+AcceptBootThread(
+    IN PVOID Parameter)
+{
+    Sleep(60 * 1000);
+
+    if (!NotifyBootConfigStatus(TRUE) &&
+        (GetLastError() != ERROR_BOOT_ALREADY_ACCEPTED))
+    {
+        WARN("WL: NotifyBootConfigStatus() failed (Error %lu)\n", GetLastError());
+    }
+    return 0;
+}
+
+static
+VOID
+AcceptBootAfterLogon(VOID)
+{
+    static LONG Started = 0;
+    HANDLE hThread;
+
+    /* Starting in safe mode says nothing about the drivers it leaves out */
+    if (GetSystemMetrics(SM_CLEANBOOT) != 0)
+        return;
+
+    if (InterlockedExchange(&Started, 1) != 0)
+        return;
+
+    hThread = CreateThread(NULL, 0, AcceptBootThread, NULL, 0, NULL);
+    if (hThread)
+        CloseHandle(hThread);
+}
+
 static
 BOOL
 HandleLogon(
@@ -693,6 +785,7 @@ HandleLogon(
     /* NOTE: The logon timestamp has to be set after calling PlayLogonSound
      * to correctly detect the startup event (first logon) */
     SetLogonTimestamp(Session);
+    AcceptBootAfterLogon();
     ret = TRUE;
 
 cleanup:
@@ -1268,6 +1361,52 @@ IsLiveCD(VOID)
     return TRUE;
 }
 
+/*
+ * An update of PawOS goes in now if the user said so, or comes off. All programs are closed. It works on a copy
+ * of the system, so it does no harm if it takes too long and gets cut off. See base/applications/pawupdate/step.c.
+ */
+static
+VOID
+RunUpdateStep(
+    IN OUT PWLSESSION Session)
+{
+    HKEY hKey;
+    DWORD dwArmed = 0, cbArmed = sizeof(dwArmed), dwType;
+    STARTUPINFOW StartupInfo = { sizeof(StartupInfo) };
+    PROCESS_INFORMATION ProcessInfo;
+    WCHAR szPath[MAX_PATH], szCommand[] = L"pawupdate.exe /step";
+
+    if (IsLiveCD())
+        return;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SOFTWARE\\Rune Paw\\PawOS\\Updates",
+                      0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+    {
+        return;
+    }
+    if (RegQueryValueExW(hKey, L"Armed", NULL, &dwType, (PBYTE)&dwArmed, &cbArmed) != ERROR_SUCCESS || dwType != REG_DWORD)
+        dwArmed = 0;
+    RegCloseKey(hKey);
+    if (!dwArmed)
+        return;
+
+    DisplayStatusMessage(Session, Session->WinlogonDesktop, IDS_UPDATEGOESIN);
+    GetSystemDirectoryW(szPath, ARRAYSIZE(szPath) - 20);
+    StringCchCatW(szPath, ARRAYSIZE(szPath), L"\\pawupdate.exe");
+    if (!CreateProcessW(szPath, szCommand, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
+    {
+        ERR("The update can't start, error %lu\n", GetLastError());
+        return;
+    }
+    if (WaitForSingleObject(ProcessInfo.hProcess, 30 * 60 * 1000) != WAIT_OBJECT_0)
+    {
+        ERR("The update takes too long\n");
+        TerminateProcess(ProcessInfo.hProcess, 1);
+    }
+    CloseHandle(ProcessInfo.hThread);
+    CloseHandle(ProcessInfo.hProcess);
+}
+
 NTSTATUS
 HandleShutdown(
     IN OUT PWLSESSION Session,
@@ -1298,6 +1437,8 @@ HandleShutdown(
     Status = RunLogoffShutdownThread(Session, NULL, wlxAction);
     if (!NT_SUCCESS(Status))
         ERR("Failed to start the Shutdown thread, Status 0x%08lx\n", Status);
+
+    RunUpdateStep(Session);
 
     /* Show again the shutdown message */
     // SwitchDesktop(Session->WinlogonDesktop); // Re-enable if you notice the desktop may have switched to something else.
@@ -1828,7 +1969,7 @@ SASWindowProc(
                 case IDHK_WIN_U:
                 {
                     TRACE("SAS: WIN+U\n");
-                    // PostMessageW(Session->SASWindow, WM_LOGONNOTIFY, LN_ACCESSIBILITY, 0);
+                    StartUserProgram(Session, L"utilman.exe");
                     return TRUE;
                 }
             }
@@ -1872,8 +2013,10 @@ SASWindowProc(
                 }
                 case LN_SHELL_EXITED:
                 {
-                    /* lParam is the exit code */
+                    /* lParam is the exit code. On the live system nobody logged
+                     * on, there is no token: userinit looks after the shell. */
                     if (lParam != 1 &&
+                        Session->UserToken &&
                         Session->LogonState != STATE_LOGGED_OFF &&
                         Session->LogonState != STATE_LOGGED_OFF_SAS)
                     {
@@ -1896,13 +2039,11 @@ SASWindowProc(
                     DispatchSAS(Session, WLX_SAS_TYPE_SCRNSVR_TIMEOUT);
                     break;
                 }
-#if 0
-                case LN_ACCESSIBILITY:
+                case LN_ACCESSNOTIFY:
                 {
-                    ERR("LN_ACCESSIBILITY(lParam = %lu)\n", lParam);
+                    HandleAccessNotify(Session, lParam);
                     break;
                 }
-#endif
                 case LN_LOCK_WORKSTATION:
                 {
                     DoGenericAction(Session, WLX_SAS_ACTION_LOCK_WKSTA);

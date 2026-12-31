@@ -5,6 +5,7 @@ BEGIN
     IDS_APPTITLE "PawOS Picture and Fax Viewer"
     IDS_SETASDESKBG "Set as Desktop Background"
     IDS_NOPREVIEW "No preview available."
+    IDS_NOHEIC "This picture is in the iPhone's own format (HEIC), and PawOS can't read that yet.\n\nOn the iPhone, open the picture, tap Share, then Options, and choose Most Compatible before you send it.\n\nFor new pictures: Settings > Camera > Formats > Most Compatible."
     IDS_PREVIEW "Preview"
     /* Tooltips */
     IDS_TOOLTIP_NEXT_PIC "Next Picture"
@@ -34,4 +35,6 @@ BEGIN
     IDS_PNG_FILE    "PNG Image"
     IDS_TIF_FILE    "TIF Image"
     IDS_WMF_FILE    "WMF Image"
+    IDS_WEBP_FILE   "WebP Image"
+    IDS_HEIC_FILE   "iPhone Picture (HEIC)"
 END

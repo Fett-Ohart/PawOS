@@ -110,23 +110,9 @@ static int wait_for_reply(struct smb2_context *smb2,
                         /* DIAG/STALL-WATCHDOG: the socket is idle and the op is
                          * not finished.  If this persists, we are wedged (lost
                          * response or a queued PDU that the credit gate will not
-                         * release).  Dump the decisive state once and bail with
-                         * an error so a single stuck op cannot hang the whole
+                         * release).  Bail with an error so a single stuck op cannot hang the whole
                          * single-threaded daemon forever. */
                         if (++idle_polls == 20) {
-                                FILE *df = fopen("C:\\smb2d_stall.log", "a");
-                                if (df) {
-                                        fprintf(df,
-                                          "STALL: idle=%ds finished=%d dialect=0x%x "
-                                          "credits=%d outqueue=%s waitqueue=%s events=0x%x fd=%lld\n",
-                                          idle_polls, cb_data->is_finished,
-                                          (unsigned)smb2->dialect, smb2->credits,
-                                          smb2->outqueue ? "PRESENT" : "null",
-                                          smb2->waitqueue ? "PRESENT" : "null",
-                                          smb2_which_events(smb2),
-                                          (long long)smb2->fd);
-                                        fclose(df);
-                                }
                                 smb2_set_error(smb2, "wait_for_reply stalled "
                                           "(idle socket, op not finished)");
                                 return -1;

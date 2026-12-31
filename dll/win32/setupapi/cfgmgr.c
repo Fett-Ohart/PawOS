@@ -9048,6 +9048,154 @@ CM_Get_DevNode_Property_ExW(
 }
 
 
+static const GUID InterfacePropertyGuid =
+    {0x026e516e, 0xb814, 0x414b, {0x83, 0xcd, 0x85, 0x6d, 0x6f, 0xef, 0x48, 0x22}};
+static const GUID InstanceIdPropertyGuid =
+    {0x78c34fc8, 0x104a, 0x4aca, {0x9e, 0xa4, 0x52, 0x4d, 0x52, 0x99, 0x6e, 0x57}};
+
+/***********************************************************************
+ * CM_Get_Device_Interface_PropertyW [SETUPAPI.@]
+ */
+CONFIGRET
+WINAPI
+CM_Get_Device_Interface_PropertyW(
+    _In_ LPCWSTR pszDeviceInterface,
+    _In_ const DEVPROPKEY *PropertyKey,
+    _Out_ DEVPROPTYPE *PropertyType,
+    _Out_writes_bytes_opt_(*PropertyBufferSize) PBYTE PropertyBuffer,
+    _Inout_ PULONG PropertyBufferSize,
+    _In_ ULONG ulFlags)
+{
+    return CM_Get_Device_Interface_Property_ExW(pszDeviceInterface, PropertyKey, PropertyType,
+                                                PropertyBuffer, PropertyBufferSize, ulFlags, NULL);
+}
+
+
+/***********************************************************************
+ * CM_Get_Device_Interface_Property_ExW [SETUPAPI.@]
+ */
+CONFIGRET
+WINAPI
+CM_Get_Device_Interface_Property_ExW(
+    _In_ LPCWSTR pszDeviceInterface,
+    _In_ const DEVPROPKEY *PropertyKey,
+    _Out_ DEVPROPTYPE *PropertyType,
+    _Out_writes_bytes_opt_(*PropertyBufferSize) PBYTE PropertyBuffer,
+    _Inout_ PULONG PropertyBufferSize,
+    _In_ ULONG ulFlags,
+    _In_opt_ HMACHINE hMachine)
+{
+    WCHAR szPath[MAX_PATH + 80], szInstance[MAX_DEVICE_ID_LEN];
+    WCHAR *pszName, *p;
+    LPCWSTR pszGuid = NULL, q;
+    WCHAR szGuid[MAX_GUID_STRING_LEN];
+    DEVPROP_BOOLEAN bEnabled;
+    HKEY hClassesKey, hKey, hControlKey;
+    DWORD dwSize, dwLinked = 0, dwType;
+    const VOID *pData;
+    ULONG ulLength;
+    GUID Guid;
+    LONG lError;
+
+    TRACE("CM_Get_Device_Interface_Property_ExW(%s %p %p %p %p %lx %p)\n",
+          debugstr_w(pszDeviceInterface), PropertyKey, PropertyType, PropertyBuffer,
+          PropertyBufferSize, ulFlags, hMachine);
+
+    if (pszDeviceInterface == NULL || PropertyKey == NULL ||
+        PropertyType == NULL || PropertyBufferSize == NULL)
+        return CR_INVALID_POINTER;
+    if (ulFlags != 0)
+        return CR_INVALID_FLAG;
+    if (hMachine != NULL)
+        return CR_CALL_NOT_IMPLEMENTED;
+
+    /* The name is "\\?\" + device + "#{class}", maybe with "\reference" behind */
+    if (wcslen(pszDeviceInterface) < 4 || wcslen(pszDeviceInterface) >= MAX_PATH)
+        return CR_NO_SUCH_DEVICE_INTERFACE;
+    for (q = pszDeviceInterface; (q = wcsstr(q, L"#{")) != NULL; q += 2)
+        pszGuid = q + 1;
+    if (pszGuid == NULL)
+        return CR_NO_SUCH_DEVICE_INTERFACE;
+    lstrcpynW(szGuid, pszGuid, ARRAYSIZE(szGuid));
+    if (pSetupGuidFromString(szGuid, &Guid) != ERROR_SUCCESS)
+        return CR_NO_SUCH_DEVICE_INTERFACE;
+
+    /* HKLM\...\DeviceClasses\{class}\##?#device#{class}, the reference has a key of its own below */
+    lstrcpyW(szPath, szGuid);
+    lstrcatW(szPath, L"\\");
+    pszName = szPath + wcslen(szPath);
+    lstrcpynW(pszName, pszDeviceInterface,
+              (int)(pszGuid - pszDeviceInterface) + ARRAYSIZE(szGuid));
+    for (p = pszName; *p; p++)
+        if (*p == L'\\') *p = L'#';
+    /* The kernel's own form of the prefix */
+    if (pszName[0] == L'#' && pszName[1] == L'?' && pszName[2] == L'?')
+        pszName[1] = L'#';
+
+    hClassesKey = SetupDiOpenClassRegKeyExW(NULL, KEY_READ, DIOCR_INTERFACE, NULL, NULL);
+    if (hClassesKey == INVALID_HANDLE_VALUE)
+        return CR_REGISTRY_ERROR;
+    lError = RegOpenKeyExW(hClassesKey, szPath, 0, KEY_READ, &hKey);
+    RegCloseKey(hClassesKey);
+    if (lError != ERROR_SUCCESS)
+        return CR_NO_SUCH_DEVICE_INTERFACE;
+
+    dwSize = sizeof(szInstance) - sizeof(WCHAR);
+    ZeroMemory(szInstance, sizeof(szInstance));
+    lError = RegQueryValueExW(hKey, L"DeviceInstance", NULL, &dwType, (PBYTE)szInstance, &dwSize);
+
+    lstrcpyW(szPath, L"#");
+    if (pszGuid[MAX_GUID_STRING_LEN - 1] == L'\\')
+        lstrcatW(szPath, pszGuid + MAX_GUID_STRING_LEN);
+    lstrcatW(szPath, L"\\Control");
+    if (RegOpenKeyExW(hKey, szPath, 0, KEY_READ, &hControlKey) == ERROR_SUCCESS)
+    {
+        dwSize = sizeof(dwLinked);
+        if (RegQueryValueExW(hControlKey, L"Linked", NULL, NULL, (PBYTE)&dwLinked, &dwSize) != ERROR_SUCCESS)
+            dwLinked = 0;
+        RegCloseKey(hControlKey);
+    }
+    RegCloseKey(hKey);
+    if (lError != ERROR_SUCCESS || dwType != REG_SZ)
+        return CR_NO_SUCH_DEVICE_INTERFACE;
+
+    if (IsEqualGUID(&PropertyKey->fmtid, &InstanceIdPropertyGuid) && PropertyKey->pid == 256)
+    {
+        *PropertyType = DEVPROP_TYPE_STRING;
+        pData = szInstance;
+        ulLength = (ULONG)(wcslen(szInstance) + 1) * sizeof(WCHAR);
+    }
+    else if (IsEqualGUID(&PropertyKey->fmtid, &InterfacePropertyGuid) && PropertyKey->pid == 3)
+    {
+        *PropertyType = DEVPROP_TYPE_BOOLEAN;
+        bEnabled = dwLinked ? DEVPROP_TRUE : DEVPROP_FALSE;
+        pData = &bEnabled;
+        ulLength = sizeof(bEnabled);
+    }
+    else if (IsEqualGUID(&PropertyKey->fmtid, &InterfacePropertyGuid) && PropertyKey->pid == 4)
+    {
+        *PropertyType = DEVPROP_TYPE_GUID;
+        pData = &Guid;
+        ulLength = sizeof(Guid);
+    }
+    else
+    {
+        *PropertyType = DEVPROP_TYPE_EMPTY;
+        *PropertyBufferSize = 0;
+        return CR_NO_SUCH_VALUE;
+    }
+
+    if (PropertyBuffer == NULL || *PropertyBufferSize < ulLength)
+    {
+        *PropertyBufferSize = ulLength;
+        return CR_BUFFER_SMALL;
+    }
+    CopyMemory(PropertyBuffer, pData, ulLength);
+    *PropertyBufferSize = ulLength;
+    return CR_SUCCESS;
+}
+
+
 /***********************************************************************
  * CM_Set_DevNode_PropertyW [SETUPAPI.@]
  */
