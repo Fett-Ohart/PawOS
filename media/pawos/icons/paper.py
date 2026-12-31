@@ -152,6 +152,9 @@ def i_calc(): return rr(42, 10, 172, 236, 24, V) + rr(60, 30, 136, 54, 10, MINT)
 def i_font(): return p('M22 224L104 34Q110 22 120 22H136Q146 22 152 34L234 224H180L166 184H90L76 224Z', V2) + p('M106 142L128 82L150 142Z', NIGHT, 0) + big(leaf(200, 96, .8, 24)) + big(star(56, 66, 20, GOLD, 1))
 def i_chart(): return rr(12, 208, 232, 26, 13, BARK) + tree(54, 212, 90, PINK, .62) + tree(118, 212, 140, GOLD, .46) + tree(192, 212, 196, TEAL, .4)
 def i_tasks(): return rr(12, 30, 232, 172, 22, V2) + rr(28, 46, 200, 140, 10, NIGHT) + p('M28 150Q60 120 84 138T128 92T176 122T228 74V176Q228 186 218 186H38Q28 186 28 176Z', TEAL) + ln('M28 116Q56 86 84 104T128 66T176 88T228 50' if not _small else 'M40 112Q60 86 84 104T128 66T176 88T216 60', PINK, 10) + rr(74, 216, 108, 20, 10, BARK)
+def i_defrag():  # little blocks lining up, the last one drops into its place
+    k = [(x, y) for y in range(3) for x in range(3)][:8]
+    return rr(14, 14, 228, 228, 26, V2) + rr(32, 32, 192, 192, 12, NIGHT) + ''.join(rr(42 + 60 * x, 162 - 60 * y, 52, 52, 9, (TEAL, GOLD, PINK)[y], 0 if _small else 1) for x, y in k) + rr(168, 34, 52, 52, 9, CREAM, 1, 16)
 def i_clock(): return c(128, 128, 114, V2) + c(128, 128, 94, CREAM) + ''.join(c(128 + 76 * math.sin(a * 1.5708), 128 - 76 * math.cos(a * 1.5708), 7, V, 0) for a in range(4)) + ln('M128 128V72', NIGHT, 14) + ln('M128 128L166 148', PINK, 14) + c(128, 128, 11, GOLD, 0) + big(moon(98, 158, 20, LILAC))
 def i_cards(): return rr(30, 40, 124, 180, 16, V, 1, -14) + big(g(moon(0, 0, 32, GOLD), 88, 128, 1, -14)) + rr(94, 34, 132, 192, 16, CREAM, 1, 9) + g(p('M0 34C-46 -4 -40 -46 -14 -46C-4 -46 0 -36 0 -30C0 -36 4 -46 14 -46C40 -46 46 -4 0 34Z', RED), 160, 136, 1.05, 9) + big(c(122, 66, 9, RED, 0))
 def i_find(): return ln('M170 172L226 228', BARK, 32, 1) + c(108, 108, 98, GOLD) + clip('<circle cx="108" cy="108" r="78"/>', hills(28, 28, 160, 160, NIGHT, 1)) + big(ln('M54 92Q62 66 86 56', CREAM, 10))

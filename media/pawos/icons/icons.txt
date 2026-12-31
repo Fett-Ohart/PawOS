@@ -65,7 +65,7 @@ font: 155 156 157
 bin+stop: 161
 backup: 165
 drive+find: 166
-tasks: 167
+defrag: 167
 printer+ok: 168 170 1002
 printer+net: 169
 tasks: 171
@@ -538,6 +538,7 @@ overpaw: overpaw
 readaloud: readaloud
 [dll/cpl/pawguard/resources]
 guard: guard
+guarddog: guarddog
 [base/applications/pawbackup]
 backup: backup
 
@@ -550,6 +551,8 @@ app: app
 
 [base/applications/pawtest]
 computer+find: pawtest
+[base/applications/pawkeep]
+computer+update: pawkeep
 [base/applications/pawscan/res]
 scanner: scan
 [base/applications/phonepics]
