@@ -94,6 +94,11 @@ BOOL CanBeMinimized(HWND hwnd)
     if (::IsWindowVisible(hwnd) && !::IsIconic(hwnd) && ::IsWindowEnabled(hwnd) &&
         !::IsHungAppWindow(hwnd))
     {
+        // The desktop itself, while a moving wallpaper is on (shell32, CLiveDesktop.cpp)
+        WCHAR szClass[16];
+        if (::GetClassNameW(hwnd, szClass, _countof(szClass)) && !wcscmp(szClass, L"WorkerW"))
+            return FALSE;
+
         if (::GetClassLongPtrW(hwnd, GCW_ATOM) == (ULONG_PTR)WC_DIALOG)
             return TRUE;
 

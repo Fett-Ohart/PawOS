@@ -205,3 +205,14 @@
 /* Confirm Settings Dialog */
 #define IDC_TIMEOUTTEXT      5100
 #define IDS_TIMEOUTTEXT      3800
+
+/* Live wallpapers (lang/paw.rc) */
+#define LIVE_SCENES          5
+#define IDC_LIVE_ON_BATTERY  5200
+#define IDS_LIVE_SCENE       5210 /* and the next ones, LIVE_SCENES in all */
+#define IDS_LIVE_TITLE       5230
+#define IDS_LIVE_ON_BATTERY  5231
+#define IDS_LIVE_VIDEO       5232
+#define IDS_LIVE_BROKEN      5233
+#define IDS_LIVE_NO_DECODER  5234
+#define IDS_LIVE_NEEDS_H264  5235

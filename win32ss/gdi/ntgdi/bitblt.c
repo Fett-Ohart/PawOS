@@ -201,6 +201,14 @@ NtGdiBitBlt(
         return TRUE;
     }
 
+    /* PawOS: moving pictures behind the desktop icons */
+    if (gcLiveWindows)
+    {
+        if (dwRop == SRCCOPY && IntLiveRead(hDCDest, XDest, YDest, Width, Height, hDCSrc, XSrc, YSrc))
+            return TRUE;
+        IntLiveStretchBlt(hDCDest, XDest, YDest, Width, Height, hDCSrc, XSrc, YSrc, Width, Height, dwRop);
+    }
+
     /* Forward to NtGdiMaskBlt */
     // TODO: What's fl for? LOL not to send this to MaskBit!
     return NtGdiMaskBlt(hDCDest,
@@ -891,6 +899,12 @@ NtGdiStretchBlt(
     }
 
     dwRop3 = dwRop3 & ~(NOMIRRORBITMAP|CAPTUREBLT);
+
+    if (gcLiveWindows)
+    {
+        IntLiveStretchBlt(hDCDest, XOriginDest, YOriginDest, WidthDest, HeightDest,
+                          hDCSrc, XOriginSrc, YOriginSrc, WidthSrc, HeightSrc, dwRop3);
+    }
 
     return GreStretchBltMask(
                 hDCDest,

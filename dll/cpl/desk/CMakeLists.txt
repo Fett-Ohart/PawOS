@@ -24,7 +24,8 @@ list(APPEND SOURCE
     themes.c)
 
 list(APPEND SOURCE
-    highcontrast.c)
+    highcontrast.c
+    live.c)
 
 list(APPEND PCH_SKIP_SOURCE
     guid.c)

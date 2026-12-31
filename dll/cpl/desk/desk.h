@@ -201,4 +201,22 @@ SaveDesktopSettings(PDESKTOP_DATA pData);
 VOID
 SetDesktopSettings(PDESKTOP_DATA pData);
 
+/* background.c */
+BOOL ConvertWallpaper(PCWSTR Source, PCWSTR Target);
+
+/* live.c: live wallpapers. The numbers are pawlive.exe's exit codes */
+typedef enum { LIVE_OK, LIVE_BROKEN, LIVE_NEEDS_H264, LIVE_NO_DECODER } LIVE_RESULT;
+
+BOOL Live_IsThere(VOID);
+PCWSTR Live_GetVideoTypes(VOID);
+BOOL Live_IsVideo(PCWSTR File);
+BOOL Live_GetScene(UINT Index, PWSTR Source, PWSTR Name, UINT cchName, PWSTR Picture);
+BOOL Live_GetCurrent(PWSTR Source);
+LIVE_RESULT Live_MakePreview(PCWSTR Video, PWSTR Picture);
+VOID Live_ShowProblem(HWND hwndOwner, LIVE_RESULT Result);
+LIVE_RESULT Live_Set(PCWSTR Source, PCWSTR Picture);
+VOID Live_Clear(VOID);
+VOID Live_SetOnBattery(BOOL bOn);
+VOID Live_CreateBatteryBox(HWND hwndDlg);
+
 #endif /* _DESK_H */

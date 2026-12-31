@@ -88,12 +88,18 @@ VIS_ComputeVisibleRegion(
                       REGION_UnlockRgn(SiblingClipRgn);
                   }
                }
+               if (CurrentSibling->state2 & WNDS2_PAWDESKTOP)
+                  IntLiveClip(CurrentSibling, ClipRgn);
                IntGdiCombineRgn(VisRgn, VisRgn, ClipRgn, RGN_DIFF);
                REGION_Delete(ClipRgn);
             }
             CurrentSibling = CurrentSibling->spwndNext;
          }
       }
+
+      /* PawOS: where the desktop icons' window has nothing to show, what lies behind it is seen */
+      if (PreviousWindow->state2 & WNDS2_PAWDESKTOP)
+         IntLiveClip(PreviousWindow, VisRgn);
 
       PreviousWindow = CurrentWindow;
       CurrentWindow = CurrentWindow->spwndParent;
@@ -121,6 +127,8 @@ VIS_ComputeVisibleRegion(
                    REGION_UnlockRgn(CurrentRgnClip);
                }
             }
+            if (CurrentWindow->state2 & WNDS2_PAWDESKTOP)
+               IntLiveClip(CurrentWindow, ClipRgn);
             IntGdiCombineRgn(VisRgn, VisRgn, ClipRgn, RGN_DIFF);
             REGION_Delete(ClipRgn);
          }

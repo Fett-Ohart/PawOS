@@ -116,6 +116,10 @@ if(TEST_CISCO_URL)
     target_compile_definitions(pawplay PRIVATE "CISCO_URL=L\"${TEST_CISCO_URL}\"" "CISCO_HASH=\"${TEST_CISCO_HASH}\"")
 endif()
 
+add_program(pawlive live.cpp scenes.cpp h264.cpp cisco.cpp live.rc)
+target_include_directories(pawlive PRIVATE ${_3rd}/openh264)
+target_link_libraries(pawlive PRIVATE ffmpeg bzip2 gdiplus comctl32 shlwapi shell32 ole32 winmm wininet gdi32 user32 advapi32)
+
 add_program(pawread reader.cpp reader.rc)
 target_link_libraries(pawread PRIVATE pdfium comctl32 comdlg32 shlwapi shell32 ole32 msimg32 winspool gdi32 user32 advapi32)
 if(PAWOS_MAP)

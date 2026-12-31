@@ -507,6 +507,13 @@ NtGdiSetDIBitsToDeviceInternal(
 
     if (!Bits) return 0;
 
+    /* PawOS: moving pictures behind the desktop icons */
+    if (gcLiveWindows)
+    {
+        IntLiveSetDIBits(hDC, XDest, YDest, Width, Height, XSrc, YSrc, StartScan, ScanLines, Bits, bmi,
+                         ColorUse, cjMaxBits, cjMaxInfo);
+    }
+
     pbmiSafe = ExAllocatePoolWithTag(PagedPool, cjMaxInfo, 'pmTG');
     if (!pbmiSafe) return 0;
 
@@ -1261,6 +1268,13 @@ NtGdiGetDIBitsInternal(
     if (cjMaxInfo < sizeof(BITMAPCOREHEADER))
     {
         return 0;
+    }
+
+    /* PawOS: moving pictures behind the desktop icons */
+    if (gcLiveWindows)
+    {
+        IntLiveStretchDIBits(hdc, xDst, yDst, cxDst, cyDst, xSrc, ySrc, cxSrc, cySrc, pjInit, pbmi,
+                             dwUsage, dwRop, cjMaxInfo, cjMaxBits);
     }
 
     /* Use maximum size */

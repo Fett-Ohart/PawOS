@@ -10,6 +10,7 @@ list(APPEND SOURCE
     CDesktopBrowser.cpp
     CDirectoryWatcher.cpp
     CDirectoryList.cpp
+    CLiveDesktop.cpp
     dde.cpp)
 
 add_library(shelldesktop OBJECT ${SOURCE})
