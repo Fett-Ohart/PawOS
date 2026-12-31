@@ -229,7 +229,16 @@ ThemeStartBufferedPaint(PDRAW_CONTEXT pcontext, int cx, int cy)
 
     pcontext->hDCScreen = pcontext->hDC;
     pcontext->hDC = CreateCompatibleDC(pcontext->hDCScreen);
-    hbmp = CreateCompatibleBitmap(pcontext->hDCScreen, cx, cy);
+    hbmp = pcontext->hDC ? CreateCompatibleBitmap(pcontext->hDCScreen, cx, cy) : NULL;
+    if (!hbmp)
+    {
+        /* Out of memory: draw right into the window. That may flicker, but a black title bar is worse. */
+        if (pcontext->hDC)
+            DeleteDC(pcontext->hDC);
+        pcontext->hDC = pcontext->hDCScreen;
+        pcontext->hDCScreen = NULL;
+        return;
+    }
     pcontext->hbmpOld = (HBITMAP)SelectObject(pcontext->hDC, hbmp);
 }
 
@@ -237,6 +246,10 @@ static void
 ThemeEndBufferedPaint(PDRAW_CONTEXT pcontext, int x, int y, int cx, int cy)
 {
     HBITMAP hbmp;
+
+    if (!pcontext->hDCScreen)
+        return;
+
     BitBlt(pcontext->hDCScreen, 0, 0, cx, cy, pcontext->hDC, x, y, SRCCOPY);
     hbmp = (HBITMAP) SelectObject(pcontext->hDC, pcontext->hbmpOld);
     DeleteObject(pcontext->hDC);
