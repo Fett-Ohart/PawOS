@@ -351,6 +351,28 @@ HKCR,"pngfile\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shimgvw.dll,2"
 HKCR,"pngfile\shell\open\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_Fullscreen %1"
 HKCR,"pngfile\shell\edit\command","",0x00020000,"%SystemRoot%\system32\mspaint.exe ""%1"""
 
+; WebP Images
+HKCR,".webp","",0x00000000,"webpfile"
+HKCR,".webp","Content Type",0x00000000,"image/webp"
+HKCR,".webp","PerceivedType",0x00000000,"image"
+HKCR,"webpfile","",0x00000000,"WebP Image"
+HKCR,"webpfile","FriendlyTypeName",0x00020000,"@%SystemRoot%\system32\shimgvw.dll,-308"
+HKCR,"webpfile\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shimgvw.dll,2"
+HKCR,"webpfile\shell\open\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_Fullscreen %1"
+HKCR,"webpfile\shell\edit\command","",0x00020000,"%SystemRoot%\system32\mspaint.exe ""%1"""
+
+; iPhone Images. The viewer shows them once a reader is there, and says what to do until then
+HKCR,".heic","",0x00000000,"heicfile"
+HKCR,".heic","Content Type",0x00000000,"image/heic"
+HKCR,".heic","PerceivedType",0x00000000,"image"
+HKCR,".heif","",0x00000000,"heicfile"
+HKCR,".heif","Content Type",0x00000000,"image/heif"
+HKCR,".heif","PerceivedType",0x00000000,"image"
+HKCR,"heicfile","",0x00000000,"iPhone Picture (HEIC)"
+HKCR,"heicfile","FriendlyTypeName",0x00020000,"@%SystemRoot%\system32\shimgvw.dll,-309"
+HKCR,"heicfile\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shimgvw.dll,0"
+HKCR,"heicfile\shell\open\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_Fullscreen %1"
+
 ; TIF Images
 HKCR,".tif","",0x00000000,"TIFImage.Document"
 HKCR,".tif","Content Type",0x00000000,"image/tiff"
@@ -598,6 +620,13 @@ HKCR,"WSFFile\shell\Open2\command","",0x00020000,"""%SystemRoot%\system32\CScrip
 
 HKCR,"CLSID",,0x00000012
 
+; Scheduled Tasks in the Control Panel (the window is schedtasks.exe)
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}","",0x00000000,"Scheduled Tasks"
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}","InfoTip",0x00000000,"Have the computer run programs by itself, at the times you pick."
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}\DefaultIcon","",0x00020000,"%SystemRoot%\system32\schedtasks.exe,0"
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}\Shell\Open\Command","",0x00020000,"%SystemRoot%\system32\schedtasks.exe"
+HKCR,"CLSID\{D6277990-4C6A-11CF-8D87-00AA0060F5BF}\ShellFolder","Attributes",0x00010001,0x00000000
+
 ; For Shell32.dll
 HKCR,"CLSID\{1F4DE370-D627-11D1-BA4F-00A0C91EEDBA}","",0x00000000,"Computer Search Results Folder"
 HKCR,"CLSID\{1F4DE370-D627-11D1-BA4F-00A0C91EEDBA}","LocalizedString",0x00020000,"@%SystemRoot%\system32\shell32.dll,-30521"
@@ -812,11 +841,15 @@ HKCR,"MIME\Database\Rfc1766","0435",0x00000000,"zu;Zulu"
 
 ; SystemFileAssociations
 HKCR,"SystemFileAssociations\.txt","PerceivedType",0x00000000,"text"
+HKCR,"SystemFileAssociations\image\shell\print\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_PrintTo ""%1"""
+HKCR,"SystemFileAssociations\image\shell\printto\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_PrintTo /pt ""%1"" ""%2"""
 HKCR,"SystemFileAssociations\text\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shell32.dll,-152"
 HKCR,"SystemFileAssociations\text\OpenWithList\notepad.exe","",0x00000000,""
 HKCR,"SystemFileAssociations\text\OpenWithList\wordpad.exe","",0x00000000,""
 HKCR,"SystemFileAssociations\text\shell\edit\command","",0x00020000,"%SystemRoot%\system32\notepad.exe %1"
 HKCR,"SystemFileAssociations\text\shell\open\command","",0x00020000,"%SystemRoot%\system32\notepad.exe %1"
+HKCR,"SystemFileAssociations\image\shell\setdesktopwallpaper","MUIVerb",0x00020000,"@%SystemRoot%\system32\shimgvw.dll,-101"
+HKCR,"SystemFileAssociations\image\shell\setdesktopwallpaper\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_SetWallpaper %1"
 
 ; DirectShow: quartz and devenum are chicken and egg.
 HKCR,"CLSID\{4315d437-5b8c-11d0-bd3b-00a0c911ce86}","",0x00000000,"Device Moniker"

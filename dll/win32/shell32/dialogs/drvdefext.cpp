@@ -443,7 +443,7 @@ CDrvDefExt::InitGeneralPage(HWND hwndDlg)
     /* volume label textbox */
     SendMessage(GetDlgItem(hwndDlg, 14000), EM_SETREADONLY, !bCanSetLabel, 0);
 
-    HICON hIcon = (HICON)LoadImage(shell32_hInstance, MAKEINTRESOURCE(IconId), IMAGE_ICON, 32, 32, LR_SHARED);
+    HICON hIcon = (HICON)LoadImage(shell32_hInstance, MAKEINTRESOURCE(IconId), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED);
     if (hIcon)
         SendDlgItemMessageW(hwndDlg, 14016, STM_SETICON, (WPARAM)hIcon, 0);
     if (TypeStrId && LoadStringW(shell32_hInstance, TypeStrId, wszBuf, _countof(wszBuf)))
@@ -641,7 +641,14 @@ CDrvDefExt::ExtraPageProc(
 
                         StringCbPrintfW(wszCmd, sizeof(wszCmd), wszBuf, pDrvDefExt->m_wszDrive[0]);
 
-                        if (ShellExecuteW(hwndDlg, NULL, wszCmd, NULL, NULL, SW_SHOW) <= (HINSTANCE)32)
+                        /* The drive is an argument, not a part of the program's name */
+                        LPWSTR wszArgs = PathGetArgsW(wszCmd);
+                        if (wszArgs && *wszArgs)
+                            wszArgs[-1] = UNICODE_NULL;
+                        else
+                            wszArgs = NULL;
+
+                        if (ShellExecuteW(hwndDlg, NULL, wszCmd, wszArgs, NULL, SW_SHOW) <= (HINSTANCE)32)
                             ERR("Failed to create defrag process %ls\n", wszCmd);
                     }
                     break;

@@ -556,7 +556,7 @@ SetupDiGetClassImageListExW(
 
         ilMask |= ILC_MASK;
 
-        ClassImageListData->ImageList = ImageList_Create(16, 16, ilMask, 100, 10);
+        ClassImageListData->ImageList = ImageList_Create(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), ilMask, 100, 10);
         if (!ClassImageListData->ImageList)
             goto cleanup;
 
@@ -581,7 +581,7 @@ SetupDiGetClassImageListExW(
                 }
                 else if(!DllName)
                 {
-                    hIcon = LoadImage(hInstance, MAKEINTRESOURCE(miniIconIndex), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+                    hIcon = LoadImage(hInstance, MAKEINTRESOURCE(miniIconIndex), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
                     list->IconIndexes[i] = ImageList_AddIcon(ClassImageListData->ImageList, hIcon);
                 }
 
@@ -602,7 +602,7 @@ SetupDiGetClassImageListExW(
         /* Finally, add the overlay icons to the image list */
         for (i = 0; i <= 2; i++)
         {
-            hIcon = LoadImage(hInstance, MAKEINTRESOURCE(500 + i), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+            hIcon = LoadImage(hInstance, MAKEINTRESOURCE(500 + i), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
             if (hIcon)
             {
                 idx = ImageList_AddIcon(ClassImageListData->ImageList, hIcon);
@@ -685,7 +685,7 @@ SetupDiLoadClassIcon(
             if(DllName)
                 iconIndex = UNKNOWN_ICON_INDEX;
 
-            hIcon = LoadImage(hInstance, MAKEINTRESOURCE(iconIndex), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+            hIcon = LoadImage(hInstance, MAKEINTRESOURCE(iconIndex), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
 
             if(!hIcon)
                 goto cleanup;

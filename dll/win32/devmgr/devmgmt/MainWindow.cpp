@@ -10,6 +10,7 @@
 #include "precomp.h"
 #include "devmgmt.h"
 #include "MainWindow.h"
+#include <reactos/pawstrip.h>
 
 /* DATA *****************************************************/
 
@@ -169,8 +170,8 @@ CDeviceManager::Initialize(_In_z_ LPCTSTR lpCaption,
                                      WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                                      CW_USEDEFAULT,
                                      CW_USEDEFAULT,
-                                     860,
-                                     640,
+                                     PawStrip_Scale(860),
+                                     PawStrip_Scale(640),
                                      NULL,
                                      NULL,
                                      g_hThisInstance,
@@ -346,7 +347,7 @@ CDeviceManager::CreateToolBar(void)
 bool
 CDeviceManager::CreateStatusBar(void)
 {
-    int StatWidths[] = {110, -1}; // widths of status bar
+    int StatWidths[] = {PawStrip_Scale(110), -1}; // widths of status bar
     bool bRet = FALSE;
 
     // Create the status bar

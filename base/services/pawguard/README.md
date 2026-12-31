@@ -59,7 +59,7 @@ every file, and jumped all over the memory to compare patterns. On the same Linu
 
 2,124 files, half of them made to match signatures, got the same answer from both.
 
-"Use less memory" in the window (off unless someone turns it on) starts ClamAV without the pattern signatures of its daily
+"Use less memory" in the window (off unless someone turns it on, on by itself with less than 6 GB of memory) starts ClamAV without the pattern signatures of its daily
 list. In an emulated PC that took it from 1,097 to 424 MB and from 3.63 to 3.35 million signatures. The ones left out are
 the newer patterns, which also catch slightly changed copies, so it is a real loss.
 
@@ -76,7 +76,8 @@ A YARA rule can say how bad its find is: `meta: paw_level = 0` to `3`. Without i
 
 Once a day, at a random minute, the checker starts two other programs and waits for them. It has no internet code of its
 own. A new PC starts 2 to 5 minutes after it is on, one that was off for longer than a day after 5 to 30 minutes. Without
-internet it tries again about every hour. There is no card and no question.
+internet it tries again about every hour, and every 8 to 15 minutes as long as a PC has no list at all. There is no card
+and no question. Until the first list is there, the window says "Almost ready" instead of "You're safe".
 
 - `pawfresh.exe`, beside `pawclam.exe`, is ClamAV's own updater library. It asks `database.clamav.net` for ClamAV's lists,
   usually only for what changed, and checks them against ClamAV's certificate before the old ones go. It has no

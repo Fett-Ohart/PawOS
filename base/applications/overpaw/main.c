@@ -12,6 +12,7 @@
  *   /page     opens a page, counted from 0
  */
 #include "overpaw.h"
+#include <math.h>
 #include <windowsx.h>
 
 int Page;
@@ -42,6 +43,7 @@ void say(const char *format, ...)
 static float bar(float w, float h)
 {
     static int at_start;
+    static double asked;
     CARD *c = THE_CARD;
     BOOL card = c && c->engine.pending && !Test.on;
     float x = SIDE + 24, y = h - 62;
@@ -67,7 +69,7 @@ static float bar(float w, float h)
     {
         if (ModeBack)
             mode_back();
-        else if (!engine_undo(&c->engine))
+        else if (!tune_undo(c))
             say("%s", c->engine.error);
     }
     if (ui_button(x - 200, y + 5, 90, "Keep", MAIN))
@@ -75,12 +77,19 @@ static float bar(float w, float h)
         if (ModeBack)
             mode_keep();
         else
-            say(engine_keep(&c->engine, at_start) ? "Kept. \"As it came\" on the page Tuning undoes it." : "%s", c->engine.error);
+            say(tune_keep(c, at_start) ? "Kept. \"As it came\" on the page Tuning undoes it." : "%s", c->engine.error);
     }
     if (!ModeBack && w > 900)
     {
+        /* A new question starts with what is chosen on the page Tuning; that is off until somebody turns it on. */
+        if (asked != c->engine.pending_end)
+        {
+            if (fabs(asked - c->engine.pending_end) > 2)
+                at_start = c->engine.saved.at_start;
+            asked = c->engine.pending_end;
+        }
         ui_switch(x - 262, y + 11, &at_start);
-        draw_text(&Canvas, x - 272, y + 13, 14, Skin.text, RIGHT, 0, "at every start");
+        draw_text(&Canvas, x - 272, y + 13, 14, Skin.text, RIGHT, 0, "Set on boot");
     }
     return 66;
 }

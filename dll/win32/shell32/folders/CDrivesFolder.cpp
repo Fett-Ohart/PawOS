@@ -1309,6 +1309,22 @@ HRESULT WINAPI CDrivesFolder::GetUIObjectOf(HWND hwndOwner,
 /**************************************************************************
 *    CDrivesFolder::GetDisplayNameOf
 */
+/* PawOS: "Photos on NAS", as in XP. Known without asking the server */
+static BOOL GetNetDriveLabel(LPCWSTR pszDrive, LPWSTR pszLabel, UINT cchMax)
+{
+    WCHAR szLocal[3] = { pszDrive[0], L':', UNICODE_NULL }, szRemote[MAX_PATH], szFormat[64];
+    DWORD cchRemote = _countof(szRemote);
+
+    if (WNetGetConnectionW(szLocal, szRemote, &cchRemote) != WN_SUCCESS || szRemote[0] != L'\\' || szRemote[1] != L'\\')
+        return FALSE;
+    LPWSTR pszShare = wcschr(szRemote + 2, L'\\');
+    if (!pszShare || !pszShare[1])
+        return FALSE;
+    *pszShare++ = UNICODE_NULL;
+    return LoadStringW(shell32_hInstance, IDS_PAWNET_ON, szFormat, _countof(szFormat)) &&
+           SUCCEEDED(StringCchPrintfW(pszLabel, cchMax, szFormat, pszShare, szRemote + 2));
+}
+
 HRESULT WINAPI CDrivesFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD dwFlags, LPSTRRET strRet)
 {
     WCHAR szDrive[8];
@@ -1362,7 +1378,10 @@ HRESULT WINAPI CDrivesFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD dwFla
                 pszLabel += wsprintfW(pszPath, L"(%c:) ", szDrive[0]);
         }
 
-        HRESULT LabelHr = bEditLabel
+        HRESULT LabelHr = !bEditLabel && GetCachedDriveType(szDrive) == DRIVE_REMOTE &&
+                          GetNetDriveLabel(szDrive, pszLabel, MAX_PATH - 7)
+            ? S_OK
+            : bEditLabel
             ? GetDriveLabelSync(szDrive, pszLabel, MAX_PATH - 7)
             : GetDriveLabel(szDrive, pszLabel, MAX_PATH - 7);
         if (LabelHr != S_OK && !bEditLabel)

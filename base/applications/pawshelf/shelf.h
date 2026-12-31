@@ -255,6 +255,9 @@ inline Texts SaveNames(const Text &title, const Text &installFolder)
     if (colon != Text::npos)
         all.push_back(Plain(title.substr(colon + 1)));
     all.push_back(Plain(installFolder));
+    /* It leaves the front of its name out */
+    if (all[0].compare(0, 16, L"battleforwesnoth") == 0)
+        all.push_back(L"wesnoth");
     for (size_t i = 0; i < all.size(); i++)
     {
         bool usable = all[i].size() >= 3;
@@ -270,9 +273,12 @@ inline Texts SaveNames(const Text &title, const Text &installFolder)
 
 inline bool Matches(const Texts &saveNames, const Text &folder)
 {
-    Text plain = Plain(folder);
+    /* "Wesnoth1.18" is Wesnoth. Only with a dot: "Fallout4" is not Fallout */
+    size_t end = folder.find_last_not_of(L"0123456789.");
+    Text version = end == Text::npos ? Text() : folder.substr(end + 1);
+    Text plain = Plain(folder), bare = version.find(L'.', 1) != Text::npos ? Plain(folder.substr(0, end + 1)) : plain;
     for (size_t i = 0; i < saveNames.size(); i++)
-        if (saveNames[i] == plain)
+        if (saveNames[i] == plain || saveNames[i] == bare)
             return true;
     return false;
 }

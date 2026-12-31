@@ -230,6 +230,10 @@ SetDefaultLanguage(
         goto cleanup;
     }
 
+    /* Use the language for menus and dialogs that the user chose in the last session, if any */
+    if (UserProfile)
+        NtSetDefaultUILanguage(0);
+
     ret = TRUE;
 
 cleanup:
@@ -1798,7 +1802,7 @@ SASWindowProc(
                 case IDHK_WIN_U:
                 {
                     TRACE("SAS: WIN+U\n");
-                    // PostMessageW(Session->SASWindow, WM_LOGONNOTIFY, LN_ACCESSIBILITY, 0);
+                    StartUserProgram(Session, L"utilman.exe");
                     return TRUE;
                 }
             }
@@ -1858,13 +1862,11 @@ SASWindowProc(
                     DispatchSAS(Session, WLX_SAS_TYPE_SCRNSVR_TIMEOUT);
                     break;
                 }
-#if 0
-                case LN_ACCESSIBILITY:
+                case LN_ACCESSNOTIFY:
                 {
-                    ERR("LN_ACCESSIBILITY(lParam = %lu)\n", lParam);
+                    HandleAccessNotify(Session, lParam);
                     break;
                 }
-#endif
                 case LN_LOCK_WORKSTATION:
                 {
                     DoGenericAction(Session, WLX_SAS_ACTION_LOCK_WKSTA);

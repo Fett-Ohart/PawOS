@@ -15,6 +15,7 @@ typedef struct _SETTINGS_DATA
     HBITMAP hSpectrumBitmaps[NUM_SPECTRUM_BITMAPS];
     int cxSource[NUM_SPECTRUM_BITMAPS];
     int cySource[NUM_SPECTRUM_BITMAPS];
+    INT iScale;     /* the size of everything now, in steps from the recommended one */
 } SETTINGS_DATA, *PSETTINGS_DATA;
 
 typedef struct _TIMEOUTDATA
@@ -23,6 +24,66 @@ typedef struct _TIMEOUTDATA
     TCHAR szCookedBuffer[256];
     INT nTimeout;
 } TIMEOUTDATA, *PTIMEOUTDATA;
+
+/* The size of everything. win32ss/user/ntuser/scale.c has the same steps and the same limit. */
+#ifndef SPI_GETLOGICALDPIOVERRIDE
+#define SPI_GETLOGICALDPIOVERRIDE 0x009E
+#define SPI_SETLOGICALDPIOVERRIDE 0x009F
+#endif
+static const UINT g_ScaleSteps[] = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
+
+static VOID
+InitScale(IN HWND hwndDlg, IN PSETTINGS_DATA pData)
+{
+    HWND hCombo = GetDlgItem(hwndDlg, IDC_SETTINGS_SCALE);
+    INT cx = GetSystemMetrics(SM_CXSCREEN), cy = GetSystemMetrics(SM_CYSCREEN), dpi, i, iNow = 0, iItem;
+    WCHAR szFormat[64], szText[64];
+    HDC hDC = GetDC(NULL);
+
+    dpi = GetDeviceCaps(hDC, LOGPIXELSY);
+    ReleaseDC(NULL, hDC);
+    for (i = 0; i < (INT)_countof(g_ScaleSteps); i++)
+    {
+        if ((INT)g_ScaleSteps[i] * 96 <= dpi * 100)
+            iNow = i;
+    }
+
+    pData->iScale = 0;
+    if (!SystemParametersInfoW(SPI_GETLOGICALDPIOVERRIDE, 0, &pData->iScale, 0))
+        EnableWindow(hCombo, FALSE);
+
+    SendMessageW(hCombo, CB_RESETCONTENT, 0, 0);
+    for (i = 0; i < (INT)_countof(g_ScaleSteps); i++)
+    {
+        /* a window needs 800 x 600 of the usual pixels */
+        if (i > iNow && (cx * 100 / (INT)g_ScaleSteps[i] < 800 || cy * 100 / (INT)g_ScaleSteps[i] < 600))
+            break;
+        LoadStringW(hApplet, i - iNow + pData->iScale == 0 ? IDS_SCALE_RECOMMENDED : IDS_SCALE_PERCENT,
+                    szFormat, _countof(szFormat));
+        StringCchPrintfW(szText, _countof(szText), szFormat, g_ScaleSteps[i]);
+        iItem = (INT)SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)szText);
+        SendMessageW(hCombo, CB_SETITEMDATA, iItem, i - iNow + pData->iScale);
+        if (i == iNow)
+            SendMessageW(hCombo, CB_SETCURSEL, iItem, 0);
+    }
+}
+
+static VOID
+ApplyScale(IN HWND hwndDlg, IN PSETTINGS_DATA pData)
+{
+    HWND hCombo = GetDlgItem(hwndDlg, IDC_SETTINGS_SCALE);
+    INT iItem = (INT)SendMessageW(hCombo, CB_GETCURSEL, 0, 0), iScale;
+
+    if (iItem == CB_ERR)
+        return;
+    iScale = (INT)SendMessageW(hCombo, CB_GETITEMDATA, iItem, 0);
+    if (iScale != pData->iScale && SystemParametersInfoW(SPI_SETLOGICALDPIOVERRIDE, iScale, NULL, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE))
+    {
+        /* pointers come in more than one size, too */
+        SystemParametersInfoW(SPI_SETCURSORS, 0, NULL, SPIF_SENDCHANGE);
+        pData->iScale = iScale;
+    }
+}
 
 static VOID
 UpdateDisplay(IN HWND hwndDlg, PSETTINGS_DATA pData, IN BOOL bUpdateThumb)
@@ -90,20 +151,12 @@ GetPossibleSettings(IN LPCTSTR DeviceName, OUT DWORD* pSettingsCount, OUT PSETTI
     DWORD iMode = 0;
     DWORD dwFlags = 0;
     PSETTINGS_ENTRY Settings = NULL;
-    HDC hDC;
     PSETTINGS_ENTRY Current;
     DWORD bpp, xres, yres;
     DWORD curDispFreq;
 
     /* Get current settings */
     *CurrentSettings = NULL;
-    hDC = CreateIC(NULL, DeviceName, NULL, NULL);
-    bpp = GetDeviceCaps(hDC, PLANES);
-    bpp *= GetDeviceCaps(hDC, BITSPIXEL);
-    xres = GetDeviceCaps(hDC, HORZRES);
-    yres = GetDeviceCaps(hDC, VERTRES);
-    DeleteDC(hDC);
-
     /* List all settings */
     devmode.dmSize = (WORD)sizeof(devmode);
     devmode.dmDriverExtra = 0;
@@ -111,6 +164,9 @@ GetPossibleSettings(IN LPCTSTR DeviceName, OUT DWORD* pSettingsCount, OUT PSETTI
     if (!EnumDisplaySettingsEx(DeviceName, ENUM_CURRENT_SETTINGS, &devmode, dwFlags))
         return NULL;
 
+    bpp = devmode.dmBitsPerPel;
+    xres = devmode.dmPelsWidth;
+    yres = devmode.dmPelsHeight;
     curDispFreq = devmode.dmDisplayFrequency;
 
     while (EnumDisplaySettingsEx(DeviceName, iMode, &devmode, dwFlags))
@@ -325,12 +381,19 @@ SettingsOnInitDialog(IN HWND hwndDlg)
 
     SetWindowLongPtr(hwndDlg, DWLP_USER, (LONG_PTR)pData);
 
+    InitScale(hwndDlg, pData);
+
     /* Get video cards list */
     pData->DisplayDeviceList = NULL;
     displayDevice.cb = sizeof(displayDevice);
     while (EnumDisplayDevices(NULL, iDevNum, &displayDevice, EDD_GET_DEVICE_INTERFACE_NAME))
     {
-        if ((displayDevice.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0)
+        /*
+         * PawOS: the plain picture memory from the start of the PC is listed too, beside the
+         * real driver of the same screen. With one screen, only the one in use counts.
+         */
+        if ((displayDevice.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0 &&
+            (GetSystemMetrics(SM_CMONITORS) > 1 || (displayDevice.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0))
         {
             if (AddDisplayDevice(pData, &displayDevice))
                 Result++;
@@ -960,6 +1023,8 @@ SettingsPageProc(IN HWND hwndDlg, IN UINT uMsg, IN WPARAM wParam, IN LPARAM lPar
             }
             else if (controlId == IDC_SETTINGS_BPP && command == CBN_SELCHANGE)
                 OnBPPChanged(hwndDlg, pData);
+            else if (controlId == IDC_SETTINGS_SCALE && command == CBN_SELCHANGE)
+                PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
             break;
         }
         case WM_HSCROLL:
@@ -997,6 +1062,8 @@ SettingsPageProc(IN HWND hwndDlg, IN UINT uMsg, IN WPARAM wParam, IN LPARAM lPar
                     /* Apply new settings */
                     ApplyDisplaySettings(hwndDlg, pData);
                 }
+                ApplyScale(hwndDlg, pData);
+                InitScale(hwndDlg, pData);
             }
             else if (lpnm->code == MSLN_MONITORCHANGED)
             {

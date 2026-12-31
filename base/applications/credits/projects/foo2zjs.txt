@@ -1,0 +1,8 @@
+Name: foo2zjs
+By: Rick Richardson
+For: Prints on small lasers from HP, Konica Minolta, Oki and others.
+Web: https://www.openprinting.org/driver/foo2zjs
+License: GNU General Public License, version 2 or later
+Text: GPL-2.0.txt
+
+Copyright (c) 2003-2014 Rick Richardson

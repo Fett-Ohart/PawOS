@@ -1421,7 +1421,7 @@ HRESULT STDMETHODCALLTYPE CInternetToolbar::GetBitmapSize(long *paramC)
 {
     if (paramC == NULL)
         return E_POINTER;
-    *paramC = MAKELONG(24, 24);
+    *paramC = MAKELONG(PawStrip_Scale(24), PawStrip_Scale(24));
     return S_OK;
 }
 

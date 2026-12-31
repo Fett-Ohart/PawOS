@@ -26,11 +26,6 @@ APPLET Applets[NUM_APPLETS] =
 static BOOL
 ReadSettings(PGLOBAL_DATA pGlobalData)
 {
-    DWORD dwDisposition;
-    DWORD dwLength;
-    HKEY hKey;
-    LONG lError;
-
     /* Get sticky keys information */
     pGlobalData->stickyKeys.cbSize = sizeof(STICKYKEYS);
     if (!SystemParametersInfo(SPI_GETSTICKYKEYS,
@@ -68,6 +63,13 @@ ReadSettings(PGLOBAL_DATA pGlobalData)
                          sizeof(HIGHCONTRAST),
                          &pGlobalData->highContrast,
                          0);
+    if (pGlobalData->highContrast.lpszDefaultScheme)
+    {
+        lstrcpynW(pGlobalData->szContrastScheme,
+                  pGlobalData->highContrast.lpszDefaultScheme,
+                  ARRAYSIZE(pGlobalData->szContrastScheme));
+    }
+    pGlobalData->highContrast.lpszDefaultScheme = pGlobalData->szContrastScheme;
 
     SystemParametersInfo(SPI_GETCARETWIDTH,
                          0,
@@ -111,44 +113,31 @@ ReadSettings(PGLOBAL_DATA pGlobalData)
                          &pGlobalData->serialKeys,
                          0);
 
-    pGlobalData->bWarningSounds = TRUE;
-    pGlobalData->bSoundOnActivation = TRUE;
-
-    lError = RegCreateKeyEx(HKEY_CURRENT_USER,
-                            _T("Control Panel\\Accessibility"),
-                            0,
-                            NULL,
-                            REG_OPTION_NON_VOLATILE,
-                            KEY_EXECUTE | KEY_QUERY_VALUE,
-                            NULL,
-                            &hKey,
-                            &dwDisposition);
-    if (lError != ERROR_SUCCESS)
-        return TRUE;
-
-    dwLength = sizeof(BOOL);
-    lError = RegQueryValueEx(hKey,
-                             _T("Warning Sounds"),
-                             NULL,
-                             NULL,
-                             (LPBYTE)&pGlobalData->bWarningSounds,
-                             &dwLength);
-    if (lError != ERROR_SUCCESS)
-        pGlobalData->bWarningSounds = TRUE;
-
-    dwLength = sizeof(BOOL);
-    lError = RegQueryValueEx(hKey,
-                             _T("Sound On Activation"),
-                             NULL,
-                             NULL,
-                             (LPBYTE)&pGlobalData->bSoundOnActivation,
-                             &dwLength);
-    if (lError != ERROR_SUCCESS)
-        pGlobalData->bSoundOnActivation = TRUE;
-
-    RegCloseKey(hKey);
+    pGlobalData->bWarningSounds = !!(pGlobalData->stickyKeys.dwFlags & SKF_CONFIRMHOTKEY);
+    pGlobalData->bSoundOnActivation = !!(pGlobalData->stickyKeys.dwFlags & SKF_HOTKEYSOUND);
 
     return TRUE;
+}
+
+
+/* Shows a settings window. With Cancel, everything is as it was before. */
+BOOL
+EditSettings(HWND hwndPage, UINT uDialog, DLGPROC DlgProc, PGLOBAL_DATA pGlobalData)
+{
+    PGLOBAL_DATA pBefore;
+    INT_PTR ret;
+
+    pBefore = HeapAlloc(GetProcessHeap(), 0, sizeof(*pBefore));
+    if (!pBefore)
+        return FALSE;
+    *pBefore = *pGlobalData;
+
+    ret = DialogBoxParam(hApplet, MAKEINTRESOURCE(uDialog), hwndPage, DlgProc, (LPARAM)pGlobalData);
+    if (ret != TRUE)
+        *pGlobalData = *pBefore;
+
+    HeapFree(GetProcessHeap(), 0, pBefore);
+    return ret == TRUE;
 }
 
 

@@ -1,13 +1,36 @@
 /*
- * smb2d - shared definitions between service.c and daemon.c.
+ * PROJECT:     PawOS network files service
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     What the parts of the service share
  */
-#ifndef _SMB2D_H_
-#define _SMB2D_H_
+#pragma once
 
-#define SMB2D_SERVICE_NAME_W  L"smb2d"
-#define SMB2D_SERVICE_NAME_A   "smb2d"
-#define SMB2D_LOG_PATH_A      "\\SystemRoot\\Temp\\smb2d.log"
+#define WIN32_NO_STATUS
+#include <winsock2.h>
+#include <windows.h>
+#include <winioctl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 
-DWORD Smb2dDaemonLoop(HANDLE hStopEvent);
+#include "smbfs.h"
 
-#endif /* _SMB2D_H_ */
+/* work.c: does what the driver asks for */
+BOOL WorkStart(VOID);
+VOID WorkStop(VOID);
+
+/* logins.c: names and passwords */
+VOID LoginsInit(VOID);
+VOID LoginsGet(uint64_t owner, const char *server, smbfs_login *login);
+VOID LoginsSet(uint64_t owner, PCWSTR sid, const char *server,
+               const smbfs_login *login, BOOL remember);
+VOID LoginsForget(uint64_t owner, PCWSTR sid, const char *server);
+
+/* pipe.c: answers programs */
+BOOL PipeStart(VOID);
+VOID PipeStop(VOID);
+
+#define ToUtf8(from, to, size) \
+    WideCharToMultiByte(CP_UTF8, 0, from, -1, to, size, NULL, NULL)
+#define ToWide(from, to, count) \
+    MultiByteToWideChar(CP_UTF8, 0, from, -1, to, count)

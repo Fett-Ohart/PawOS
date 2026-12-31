@@ -108,7 +108,7 @@ AddNewPrinter(const ENDPOINT *pEndpoint, PPRINTER_INFO pInfo, PCWSTR pwszWanted,
     if (!pDevMode)
         return ERROR_NOT_ENOUGH_MEMORY;
 
-    if (!wcscmp(pEndpoint->wszHost, L"127.0.0.1"))
+    if (!wcscmp(pEndpoint->wszHost, L"127.0.0.1") || pEndpoint->wszDriver[0])
         StringCchCopyW(wszLocation, _countof(wszLocation), L"USB cable");
     else
         StringCchPrintfW(wszLocation, _countof(wszLocation), L"Network, %s", pEndpoint->wszHost);

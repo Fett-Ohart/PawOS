@@ -216,7 +216,15 @@ static COLORREF get_text_color( ME_Context *c, ME_Style *style, BOOL highlight )
     if (highlight)
         color = get_sys_color( c, COLOR_HIGHLIGHTTEXT );
     else if ((style->fmt.dwMask & CFM_LINK) && (style->fmt.dwEffects & CFE_LINK))
-        color = RGB(0,0,255);
+    {
+        /* PawOS: pure blue can't be read on the dark windows of our looks */
+        COLORREF back = ITextHost_TxGetSysColor( c->editor->texthost, COLOR_WINDOW );
+
+        if (GetRValue( back ) * 3 + GetGValue( back ) * 6 + GetBValue( back ) < 128 * 10)
+            color = RGB(120,190,255);
+        else
+            color = RGB(0,0,255);
+    }
     else if ((style->fmt.dwMask & CFM_COLOR) && (style->fmt.dwEffects & CFE_AUTOCOLOR))
         color = get_sys_color( c, COLOR_WINDOWTEXT );
     else

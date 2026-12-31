@@ -650,6 +650,10 @@ static BOOL MULTIMEDIA_PlaySound(const void* pszSound, HMODULE hmod, DWORD fdwSo
           pszSound, hmod, fdwSound);
 
     /* SND_NOWAIT is ignored in w95/2k/xp. */
+    /* Show it, for those who can't hear it */
+    if (pszSound && (fdwSound & SND_SENTRY))
+        SoundSentry();
+
     if ((fdwSound & SND_NOSTOP) && PlaySoundCurrent != NULL)
         return FALSE;
 

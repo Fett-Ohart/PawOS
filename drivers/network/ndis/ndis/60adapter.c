@@ -392,7 +392,7 @@ Ndis6CreateLogicalAdapter(
         if (PoolStatus != NDIS_STATUS_SUCCESS)
             Ext->RxLegacyBufferPool = NULL;
 
-        NdisAllocatePacketPool(&PoolStatus, &Ext->RxLegacyPacketPool, 64,
+        NdisAllocatePacketPool(&PoolStatus, &Ext->RxLegacyPacketPool, 512,
                                sizeof(PVOID) * 4);
         DbgPrint("NDIS6-INIT: NdisAllocatePacketPool -> 0x%08lx, handle=%p\n",
                  (ULONG)PoolStatus, Ext->RxLegacyPacketPool);

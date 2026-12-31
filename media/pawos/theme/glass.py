@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 K = 8  # drawn this many times bigger, then shrunk for smooth edges
+F = 1  # the size of everything: 1 = 100 %, 2 = 200 %. All numbers below are for 100 %
 ICONS = Path(__file__).resolve().parents[1] / 'icons' / 'art'
 DEFAULTS = dict(
     white='#ffffff',         # what a button turns towards when it gets lighter
@@ -42,6 +43,29 @@ def full(L):
     return L
 
 
+def P(v):
+    """So many pixels at this size."""
+    return int(v * F + .5)
+
+
+def T():
+    """How thick a thin line is: always whole pixels, so it stays sharp."""
+    return max(1, int(F + .3))
+
+
+def new(mode, size, *a):
+    return Image.new(mode, (P(size[0]), P(size[1])), *a)
+
+
+def rule(d, x0, y0, x1, y1, c):
+    """A thin line. The one at the far end of a picture stays at its far end."""
+    a = lambda v: 0 if v == 0 else P(v + 1) - T()
+    if y0 == y1:
+        d.rectangle((P(x0), a(y0), P(x1 + 1) - 1, a(y0) + T() - 1), c)
+    else:
+        d.rectangle((a(x0), P(y0), a(x0) + T() - 1, P(y1 + 1) - 1), c)
+
+
 hexa = lambda h: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
 
 
@@ -56,9 +80,11 @@ def shrink(im, w, h):
 
 def plate(w, h, r, colors=None, edge=None, alpha=1.0, inset=0, line=None, under=None, shine=0, corners=(1, 1, 1, 1)):
     """A rounded plate. colors: top to bottom. edge: outline color. under: short glowing line at the bottom."""
-    W, H = w * K, h * K
+    W, H = P(w) * K, P(h) * K
     out = Image.new('RGBA', (W, H))
-    box = [inset * K, inset * K, W - inset * K - 1, H - inset * K - 1]
+    gap = P(inset) * K
+    box = [gap, gap, W - gap - 1, H - gap - 1]
+    k = K * F
     corners = [bool(c) for c in corners]
     if colors:
         y = np.linspace(0, 1, H)
@@ -67,23 +93,23 @@ def plate(w, h, r, colors=None, edge=None, alpha=1.0, inset=0, line=None, under=
         col = np.stack([np.interp(y, stops, [c[i] for c in cs]) for i in range(3)], -1)
         fill = Image.fromarray(np.repeat(col[:, None], W, 1).round().astype('uint8'), 'RGB').convert('RGBA')
         m = Image.new('L', (W, H))
-        ImageDraw.Draw(m).rounded_rectangle(box, r * K, round(255 * alpha), corners=corners)
+        ImageDraw.Draw(m).rounded_rectangle(box, r * k, round(255 * alpha), corners=corners)
         fill.putalpha(m)
         out.alpha_composite(fill)
     if edge:
         e = Image.new('RGBA', (W, H))
         c, a = edge if isinstance(edge, tuple) and len(edge) == 2 else (edge, 1.0)
-        ImageDraw.Draw(e).rounded_rectangle(box, r * K, None, (hexa(c) if isinstance(c, str) else c) + (round(255 * a),),
-                                            width=K, corners=corners)
+        ImageDraw.Draw(e).rounded_rectangle(box, r * k, None, (hexa(c) if isinstance(c, str) else c) + (round(255 * a),),
+                                            width=T() * K, corners=corners)
         out.alpha_composite(e)
     if shine:
         e = Image.new('RGBA', (W, H))
-        ImageDraw.Draw(e).line(((inset + r) * K, (inset + 1.5) * K, W - (inset + r) * K, (inset + 1.5) * K),
-                               (255, 255, 255, round(255 * shine)), K)
+        ImageDraw.Draw(e).line(((inset + r) * k, (inset + 1.5) * k, W - (inset + r) * k, (inset + 1.5) * k),
+                               (255, 255, 255, round(255 * shine)), T() * K)
         out.alpha_composite(e)
     if under:
-        ImageDraw.Draw(out).rounded_rectangle((r * K, H - 3 * K, W - r * K, H - 1), K, hexa(under) + (255,))
-    return shrink(out, w, h)
+        ImageDraw.Draw(out).rounded_rectangle((r * k, H - P(3) * K, W - r * k, H - 1), k, hexa(under) + (255,))
+    return shrink(out, P(w), P(h))
 
 
 def stack(ims):
@@ -104,10 +130,10 @@ def on(color, im):
 
 def glyph(kind, w, h, color, u=1.0, alpha=1.0):
     """The small signs: thick strokes with round ends."""
-    im = Image.new('RGBA', (w * K, h * K))
+    im = Image.new('RGBA', (P(w) * K, P(h) * K))
     d = ImageDraw.Draw(im)
     c = (hexa(color) if isinstance(color, str) else color) + (round(255 * alpha),)
-    cx, cy, k = w * K / 2, h * K / 2, K * u
+    cx, cy, k = P(w) * K / 2, P(h) * K / 2, K * u * F
 
     def line(*p, t=1.8):
         q = [(cx + x * k, cy + y * k) for x, y in p]
@@ -142,7 +168,7 @@ def glyph(kind, w, h, color, u=1.0, alpha=1.0):
         line((-2, 0), (2, 0), t=1.3); line((0, -2), (0, 2), t=1.3)
     elif kind == 'minus':
         line((-2, 0), (2, 0), t=1.3)
-    return shrink(im, w, h)
+    return shrink(im, P(w), P(h))
 
 
 def over(*ims):
@@ -221,7 +247,7 @@ def paint(L, out, save, load):
     put('TASKBANDSCROLLARROWS', on(face, stack([plate(17, 17, 4, [soft], line) for _ in range(16)])))
     for name, size in (('SCROLLSHAFTVERTICAL', (15, 68)), ('SCROLLSHAFTHORIZONTAL', (17, 60)),
                        ('TASKBANDSCROLLSHAFTVERTICAL', (17, 68)), ('TASKBANDSCROLLSHAFTHORIZONTAL', (17, 68))):
-        put(name, Image.new('RGB', size, hexa(track)))
+        put(name, new('RGB', size, hexa(track)))
     thumbs = (mix(track, L['thumb'], L['thumb_mix']), mix(track, teal, .62), teal, mix(track, L['thumb'], .15))
     v = stack([plate(15, 22, 4.5, [c], inset=3) for c in thumbs])
     h = stack([plate(22, 15, 4.5, [c], inset=3) for c in thumbs])
@@ -230,14 +256,14 @@ def paint(L, out, save, load):
         put(pre + 'SCROLLTHUMBHORIZONTAL', on(track, h))
         for part in ('VERTICAL', 'HORIZONTAL'):  # no ridges on the thumb
             f = f'{pre}SCROLLTHUMBGRIPPER{part}'
-            put(f, Image.new('RGB', load(out / f'NORMAL_{f}.bmp').size, MAGENTA))
+            put(f, new('RGB', load(out / f'NORMAL_{f}.bmp').size, MAGENTA))
 
     # tabs: normal, pointer on it, chosen, off, focused
     def tab(top=False):
         up = dict(w=18, h=18, r=5, corners=(1, 1, 0, 0))
         chosen = plate(**up, colors=[mix(face, teal, .20), face], edge=mix(face, teal, .75))
         a = np.asarray(chosen).copy()
-        a[-1, 1:-1] = hexa(face) + (255,)  # open at the bottom, one with the page
+        a[-T():, T():-T()] = hexa(face) + (255,)  # open at the bottom, one with the page
         return key(stack([plate(**up, colors=[mix(page, soft, .55), mix(page, soft, .35)], edge=edge),
                           plate(**up, colors=[mix(soft, teal, .22), mix(page, soft, .5)], edge=teal),
                           Image.fromarray(a, 'RGBA'),
@@ -245,18 +271,18 @@ def paint(L, out, save, load):
                           Image.fromarray(a, 'RGBA')]), face)
     for n in ('', 'BOTH', 'LEFT', 'RIGHT', 'TOP', 'TOPBOTH', 'TOPLEFT', 'TOPRIGHT'):
         put('TABITEM' + n, tab())
-    pane = Image.new('RGB', (48, 48), hexa(face))
-    ImageDraw.Draw(pane).line((0, 0, 47, 0), hexa(edge))  # one line below the tabs, no box around the page
+    pane = new('RGB', (48, 48), hexa(face))
+    rule(ImageDraw.Draw(pane), 0, 0, 47, 0, hexa(edge))  # one line below the tabs, no box around the page
     put('TABPANEEDGE', pane)
-    put('TABBACKGROUND', Image.new('RGB', (10, 600), hexa(face)))
+    put('TABBACKGROUND', new('RGB', (10, 600), hexa(face)))
     # no box around a group: its name and one thin line beside it are enough
-    a = np.zeros((20, 22, 4), 'uint8')
-    a[0, 10:] = hexa(edge) + (255,)  # the name stands where it begins
+    a = np.zeros((P(20), P(22), 4), 'uint8')
+    a[:T(), P(10):] = hexa(edge) + (255,)  # the name stands where it begins
     put('GROUPBOX', key(Image.fromarray(a, 'RGBA'), face))
 
     # tool bars, list headings, status bar: flat, with one thin line
     def tool(w, h, back, **kw):
-        n = Image.new('RGBA', (w, h))
+        n = new('RGBA', (w, h))
         return key(stack([n, plate(w, h, 5, [mix(back, soft, .9)], line, **kw), plate(w, h, 5, [mix(back, teal, .25)], teal, **kw), n,
                           plate(w, h, 5, [mix(back, teal, .18)], mix(back, teal, .6), **kw), plate(w, h, 5, [mix(back, teal, .3)], teal, **kw)]), back)
     for pre in ('TOOLBARBUTTONS', 'EXPLORERBARTOOLBARBUTTONS'):
@@ -264,20 +290,21 @@ def paint(L, out, save, load):
             w, h = load(out / f'NORMAL_{pre}{n}.bmp').size
             put(pre + n, tool(w, h // 6, face))
     put('PLACEBARBUTTONS', tool(24, 25, page))
-    put('PLACEBARBACKGROUND', Image.new('RGB', (17, 17), hexa(page)))
+    put('PLACEBARBACKGROUND', new('RGB', (17, 17), hexa(page)))
     for n in ('TOOLBARBACKGROUND', 'EXPLORERBARTOOLBARBACKGROUND', 'STATUSBACKGROUND'):
-        im = Image.new('RGB', load(out / f'NORMAL_{n}.bmp').size, hexa(face))
+        w, h = load(out / f'NORMAL_{n}.bmp').size
+        im = new('RGB', (w, h), hexa(face))
         if n != 'STATUSBACKGROUND':
-            ImageDraw.Draw(im).line((0, im.height - 1, im.width, im.height - 1), mix(face, edge, .5))
+            rule(ImageDraw.Draw(im), 0, h - 1, w, h - 1, mix(face, edge, .5))
         put(n, im)
     heads = []
     for c in (mix(page, soft, .35), mix(page, teal, .25), mix(page, teal, .38), mix(page, soft, .35), mix(page, soft, .45)):
-        im = Image.new('RGB', (18, 18), c)
+        im = new('RGB', (18, 18), c)
         d = ImageDraw.Draw(im)
-        d.line((0, 17, 17, 17), hexa(edge)); d.line((17, 3, 17, 14), hexa(edge))
+        rule(d, 0, 17, 17, 17, hexa(edge)); rule(d, 17, 3, 17, 14, hexa(edge))
         heads.append(im.convert('RGBA'))
     put('LISTVIEWHEADER', stack(heads).convert('RGB'))
-    put('LISTVIEWHEADERBACKGROUND', heads[0].crop((4, 0, 8, 18)).convert('RGB'))
+    put('LISTVIEWHEADERBACKGROUND', heads[0].crop((P(4), 0, P(8), P(18))).convert('RGB'))
     put('TREEEXPANDCOLLAPSE', on(page, stack([over(plate(9, 9, 2.5, [soft], line), glyph(g, 9, 9, text)) for g in ('plus', 'minus')])))
 
     # progress and sliders
@@ -303,17 +330,17 @@ def paint(L, out, save, load):
 
     def caption(h, r, top, rim, end):
         im = key(plate(32, h * 2, r, top + [end] * len(top), rim), top[0])
-        im = im.crop((0, 0, 32, h))
-        y = np.linspace(0, 1, h)
+        im = im.crop((0, 0, P(32), P(h)))
+        y = np.linspace(0, 1, P(h))
         stops = np.linspace(0, 1, len(top) + 1)
         cs = [hexa(c) if isinstance(c, str) else c for c in (top + [end] if L['seam'] else top + top[-1:])]
         a = np.asarray(im).copy()
         inside = (a != MAGENTA).any(-1)
-        inside[0] = False
+        inside[:T()] = False
         edge_px = (np.abs(a.astype(int) - np.array(hexa(rim) if isinstance(rim, str) else rim)).sum(-1) < 60)
         col = np.stack([np.interp(y, stops, [c[i] for c in cs]) for i in range(3)], -1).round().astype('uint8')
         fill = inside & ~edge_px
-        a[fill] = np.repeat(col[:, None], 32, 1)[fill]
+        a[fill] = np.repeat(col[:, None], P(32), 1)[fill]
         return Image.fromarray(a, 'RGB').convert('RGBA')
     clear = L['clear']
 
@@ -340,20 +367,20 @@ def paint(L, out, save, load):
     flat = []
     for top, rim, end in both:
         im = caption(30, 0, top, rim, end)
-        flat.append(im.crop((8, 1, 24, 31)).resize((32, 30)))
+        flat.append(im.crop((P(8), T(), P(24), P(30) + T())).resize((P(32), P(30))))
     put('FRAMEMAXIMIZED', stack(flat).convert('RGB'))
     side = []
     for _, rim, end in both:
-        im = Image.new('RGB', (5, 16), hexa(end))
-        ImageDraw.Draw(im).line((0, 0, 0, 15), rim if isinstance(rim, tuple) else hexa(rim))
+        im = new('RGB', (5, 16), hexa(end))
+        rule(ImageDraw.Draw(im), 0, 0, 0, 15, rim if isinstance(rim, tuple) else hexa(rim))
         side.append(im.convert('RGBA'))
     put('FRAMELEFT', stack(side).convert('RGB'))
     put('FRAMERIGHT', stack([i.transpose(Image.FLIP_LEFT_RIGHT) for i in side]).convert('RGB'))
     foot = []
     for _, rim, end in both:
-        im = Image.new('RGB', (32, 5), hexa(end))
+        im = new('RGB', (32, 5), hexa(end))
         d, c = ImageDraw.Draw(im), rim if isinstance(rim, tuple) else hexa(rim)
-        d.line((0, 0, 0, 4), c); d.line((31, 0, 31, 4), c); d.line((0, 4, 31, 4), c)
+        rule(d, 0, 0, 0, 4, c); rule(d, 31, 0, 31, 4, c); rule(d, 0, 4, 31, 4, c)
         foot.append(im.convert('RGBA'))
     put('FRAMEBOTTOM', stack(foot).convert('RGB'))
 
@@ -376,38 +403,38 @@ def paint(L, out, save, load):
     put('CLOSEBUTTON', tops('close', True))
     for n, g in (('MINBUTTON', 'min'), ('MAXBUTTON', 'max'), ('RESTOREBUTTON', 'restore'), ('HELPBUTTON', 'help')):
         put(n, tops(g, False))
-    put('CLOSEGLYPH9', Image.new('RGB', (15, 88), MAGENTA))  # the sign is on the button; this one only sets how wide it gets
+    put('CLOSEGLYPH9', new('RGB', (15, 88), MAGENTA))  # the sign is on the button; this one only sets how wide it gets
     put('SMALLCLOSEBUTTON', tops('close', True, 14, 14, 4, .62))
     put('MDICAPTIONBUTTON', on(face, stack([plate(16, 14, 4, [f], None) for f, _ in states])))
     for n, g in (('CLOSE', 'close'), ('MINIMIZE', 'min'), ('RESTORE', 'restore')):
         put('MDIGLYPH' + n, keyed(stack([glyph(g, 10, 10, text if i < 3 else L['dim'], .7) for i in range(4)])))
 
     # taskbar: one calm strip, the clock sits right on it
-    y = np.linspace(0, 1, 36)[:, None, None]
+    y = np.linspace(0, 1, P(36))[:, None, None]
     strip = np.array(hexa(L['bar'][0])) * (1 - y) + np.array(hexa(L['bar'][1])) * y
-    strip[0] = hexa(L['bar_line'])
-    strip = np.repeat(strip, 24, 1).round().astype('uint8')
+    strip[:T()] = hexa(L['bar_line'])
+    strip = np.repeat(strip, P(24), 1).round().astype('uint8')
     im = Image.fromarray(strip, 'RGB')
     if clear:
         a = np.dstack([strip, np.full(strip.shape[:2], round(bar_ * 255), 'uint8')])
-        a[0, :, 3] = 235
+        a[:T(), :, 3] = 235
         im = Image.fromarray(a, 'RGBA')
-    put('TASKBARBACKGROUND', im.crop((0, 0, 8, 36)))
-    put('TASKBARBACKGROUNDVERTICAL', sideways(im.crop((0, 0, 8, 36))))
+    put('TASKBARBACKGROUND', im.crop((0, 0, P(8), P(36))))
+    put('TASKBARBACKGROUNDVERTICAL', sideways(im.crop((0, 0, P(8), P(36)))))
     if clear:  # the clock sits on the taskbar's own glass
         im = Image.new('RGBA', im.size)
         im.putpixel((0, 0), (0, 0, 0, 1))
     put('TASKBARTRAY', im)
     put('TASKBARTRAYVERTICAL', im.transpose(Image.ROTATE_270))
     for n, size in (('TOP', (15, 2)), ('BOTTOM', (15, 2)), ('LEFT', (2, 15)), ('RIGHT', (2, 15))):
-        put(f'TASKBARSIZINGBAR{n}', Image.new('RGB', size, hexa(L['bar_line'])))
+        put(f'TASKBARSIZINGBAR{n}', new('RGB', size, hexa(L['bar_line'])))
     t = dict(w=26, h=26, r=7)
     bp, on_c, mark = L['bar_plate'], L['bar_on'], L['mark']
     states = [plate(**t, colors=[bp], edge=(bp, .14), alpha=.08), plate(**t, colors=[bp], edge=(bp, .3), alpha=.17),
               plate(**t, colors=[on_c], edge=(mark, .8), alpha=.3), plate(**t, colors=[bp], alpha=.04),
               plate(**t, colors=[on_c], edge=(L['bar_on_edge'], .5), alpha=L['bar_on_alpha'], under=mark),
               plate(**t, colors=[on_c], edge=(L['bar_on_edge'], .8), alpha=L['bar_on_alpha'] * 1.5, under=mark)]
-    empty = Image.new('RGBA', (26, 26))
+    empty = new('RGBA', (26, 26))
     empty.putpixel((0, 0), (0, 0, 0, 1))
     for n in ('', 'VERTICAL'):
         put('TASKBANDBUTTON' + n, stack(states))
@@ -420,26 +447,27 @@ def paint(L, out, save, load):
     w_ = (255, 255, 255)
     for f, c in ((0, w_), (.18, w_), (.25, (0, 0, 0))):
         im = plate(100, 36, L['rs'], [mix(k, c, f) for k in L['go']], (w_, .28), inset=3, shine=.45)
-        im.alpha_composite(orb.convert('RGBa').resize((24, 24), Image.LANCZOS).convert('RGBA'), (7, 6))
+        im.alpha_composite(orb.convert('RGBa').resize((P(24), P(24)), Image.LANCZOS).convert('RGBA'), (P(7), P(6)))
         go.append(im)
     put('STARTBUTTON', stack(go))
-    stack(go).save(out / 'NORMAL_STARTBUTTON.png')  # builds for newer Windows versions take this one
+    if F == 1:
+        stack(go).save(out / 'NORMAL_STARTBUTTON.png')  # builds for newer Windows versions take this one
 
     for n, wide in (('SHOWDESKTOP', False), ('SHOWDESKTOPVERTICAL', True)):  # normal, pointer on it, pressed
         w, h = load(out / f'NORMAL_{n}.bmp').size
-        put(n, stack([Image.new('RGBA', (w, h // 3), mix(L['bar'][0], bp, f) + (255,)) for f in (.06, .25, .15)]).convert('RGB'))
+        put(n, stack([new('RGBA', (w, h // 3), mix(L['bar'][0], bp, f) + (255,)) for f in (.06, .25, .15)]).convert('RGB'))
 
     # menus
     hot = plate(46, 22, 5, [mix(page, teal, .30), mix(page, teal, .24)], mix(page, teal, .8), inset=1)
-    red = Image.new('RGB', (46, 22), (255, 0, 0))
+    red = new('RGB', (46, 22), (255, 0, 0))
     menu = out / 'NORMAL_STARTGROUPTOOLBARBUTTON.bmp'
     save(menu, Image.fromarray(np.vstack([np.asarray(red)] + [np.asarray(on(page, hot))] * 2), 'RGB'))
-    put('STARTGROUPBACKGROUND', Image.new('RGB', (46, 22), hexa(page)))
-    put('TASKBANDHOVER', on(page, stack([Image.new('RGBA', (30, 23)), plate(30, 23, 5, [mix(page, teal, .3)], teal), plate(30, 23, 5, [mix(page, teal, .3)], teal)])))
+    put('STARTGROUPBACKGROUND', new('RGB', (46, 22), hexa(page)))
+    put('TASKBANDHOVER', on(page, stack([new('RGBA', (30, 23)), plate(30, 23, 5, [mix(page, teal, .3)], teal), plate(30, 23, 5, [mix(page, teal, .3)], teal)])))
     for n in ('NORMALGROUPHEAD', 'SPECIALGROUPHEAD'):
-        put(n, Image.new('RGB', (32, 28), hexa(face)))
+        put(n, new('RGB', (32, 28), hexa(face)))
     for n in ('NORMALGROUPBACKGROUND', 'SPECIALGROUPBACKGROUND', 'EXPLORERBARHEADERBACKGROUND'):
-        put(n, Image.new('RGB', load(out / f'NORMAL_{n}.bmp').size, hexa(face)))
+        put(n, new('RGB', load(out / f'NORMAL_{n}.bmp').size, hexa(face)))
 
 
 def style_sheet(L, text):

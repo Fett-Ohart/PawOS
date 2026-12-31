@@ -976,6 +976,9 @@ AhciHwStartIo (
                     case SCSIOP_SYNCHRONIZE_CACHE16:
                         Srb->SrbStatus = DeviceRequestFlush(AdapterExtension, Srb, cdb);
                         break;
+                    case SCSIOP_UNMAP:
+                        Srb->SrbStatus = DeviceRequestUnmap(AdapterExtension, Srb, cdb);
+                        break;
                     default:
                     {
                         PAHCI_PORT_EXTENSION PortExt = &AdapterExtension->PortExtension[Srb->PathId];
@@ -2433,6 +2436,131 @@ DeviceRequestFlush (
 }// -- DeviceRequestFlush();
 
 /**
+ * @name DeviceRequestUnmap
+ * @implemented
+ *
+ * Handle SCSIOP_UNMAP: tell an SSD which sectors are free (ATA calls it TRIM)
+ *
+ * @param AdapterExtension
+ * @param Srb
+ * @param Cdb
+ *
+ * @return
+ * return STOR status for DeviceRequestUnmap
+ */
+UCHAR
+DeviceRequestUnmap (
+    __in PAHCI_ADAPTER_EXTENSION AdapterExtension,
+    __in PSCSI_REQUEST_BLOCK Srb,
+    __in PCDB Cdb
+    )
+{
+    PAHCI_SRB_EXTENSION SrbExtension;
+    PAHCI_PORT_EXTENSION PortExtension;
+    PUNMAP_LIST_HEADER List;
+    USHORT DescriptorLength;
+    ULONG Index, Count, Offset, Length, Sectors, Step;
+    ULONG64 Lba, MaxLba;
+
+    PortExtension = &AdapterExtension->PortExtension[Srb->PathId];
+    SrbExtension = GetSrbExtension(Srb);
+
+    if (PortExtension->DeviceParams.DeviceType == AHCI_DEVICE_TYPE_ATAPI)
+    {
+        return AhciATAPICommand(AdapterExtension, Srb, Cdb);
+    }
+
+    if (!AhciCanTrim(PortExtension))
+    {
+        return SRB_STATUS_INVALID_REQUEST;
+    }
+
+    // An empty list is allowed and does nothing
+    if (Srb->DataTransferLength == 0)
+    {
+        return SRB_STATUS_SUCCESS;
+    }
+
+    List = (PUNMAP_LIST_HEADER)Srb->DataBuffer;
+    if (List == NULL || Srb->DataTransferLength < sizeof(*List))
+    {
+        return SRB_STATUS_INVALID_REQUEST;
+    }
+
+    REVERSE_BYTES_SHORT(&DescriptorLength, List->BlockDescrDataLength);
+    if (DescriptorLength > Srb->DataTransferLength - sizeof(*List))
+    {
+        return SRB_STATUS_INVALID_REQUEST;
+    }
+
+    AhciZeroMemory((PCHAR)SrbExtension->TrimRanges, sizeof(SrbExtension->TrimRanges));
+    MaxLba = PortExtension->DeviceParams.MaxLba.QuadPart;
+    Count = 0;
+
+    for (Index = 0; Index < DescriptorLength / sizeof(UNMAP_BLOCK_DESCRIPTOR); Index++)
+    {
+        REVERSE_BYTES_QUAD(&Lba, List->Descriptors[Index].StartingLba);
+        REVERSE_BYTES(&Sectors, List->Descriptors[Index].LbaCount);
+
+        // Never pass on anything that isn't completely on this drive
+        if (Lba >= MaxLba || Sectors > MaxLba - Lba)
+        {
+            return SRB_STATUS_INVALID_REQUEST;
+        }
+
+        while (Sectors != 0)
+        {
+            // Can't happen as long as nobody asks for more than the block limits page allows
+            if (Count >= AHCI_TRIM_RANGES)
+            {
+                return SRB_STATUS_INVALID_REQUEST;
+            }
+
+            // The sector is in bits 0 to 47, the count in bits 48 to 63
+            Step = min(Sectors, AHCI_TRIM_RANGE_SECTORS);
+            SrbExtension->TrimRanges[Count++] = Lba | ((ULONG64)Step << 48);
+            Lba += Step;
+            Sectors -= Step;
+        }
+    }
+
+    if (Count == 0)
+    {
+        return SRB_STATUS_SUCCESS;
+    }
+
+    AhciZeroMemory((PCHAR)&SrbExtension->AtaFunction,
+                   FIELD_OFFSET(AHCI_SRB_EXTENSION, SlotIndex) - FIELD_OFFSET(AHCI_SRB_EXTENSION, AtaFunction));
+
+    // Our own list goes to the drive, not the caller's
+    SrbExtension->Sgl.NumberOfElements = 0;
+    for (Offset = 0; Offset < sizeof(SrbExtension->TrimRanges); Offset += Length)
+    {
+        Index = SrbExtension->Sgl.NumberOfElements++;
+        SrbExtension->Sgl.List[Index].PhysicalAddress =
+            StorPortGetPhysicalAddress(AdapterExtension, NULL, (PUCHAR)SrbExtension->TrimRanges + Offset, &Length);
+        if (Length == 0)
+        {
+            return SRB_STATUS_ERROR;
+        }
+
+        Length = min(Length, sizeof(SrbExtension->TrimRanges) - Offset);
+        SrbExtension->Sgl.List[Index].Length = Length;
+    }
+
+    SrbExtension->pSgl = &SrbExtension->Sgl;
+    SrbExtension->CompletionRoutine = NULL;
+    SrbExtension->AtaFunction = ATA_FUNCTION_ATA_COMMAND;
+    SrbExtension->Flags = ATA_FLAGS_DATA_OUT | ATA_FLAGS_USE_DMA | ATA_FLAGS_48BIT_COMMAND;
+    SrbExtension->CommandReg = IDE_COMMAND_DATA_SET_MANAGEMENT;
+    SrbExtension->FeaturesLow = 0x01; // TRIM
+    SrbExtension->SectorCountLow = 1; // one block of ranges
+    SrbExtension->Device = (0xA0 | IDE_LBA_MODE);
+
+    return SRB_STATUS_PENDING;
+}// -- DeviceRequestUnmap();
+
+/**
  * @name DeviceRequestCapacity
  * @implemented
  *
@@ -2616,6 +2744,7 @@ DeviceInquiryRequest (
     PAHCI_SRB_EXTENSION SrbExtension;
     PAHCI_PORT_EXTENSION PortExtension;
     PVPD_SUPPORTED_PAGES_PAGE VpdOutputBuffer;
+    PIDENTIFY_DEVICE_DATA IdentifyDeviceData;
     ULONG DataBufferLength, RequiredDataBufferLength;
 
     AhciDebugPrint("DeviceInquiryRequest()\n");
@@ -2667,6 +2796,7 @@ DeviceInquiryRequest (
     {
         AhciDebugPrint("\tVPD Inquired\n");
 
+        IdentifyDeviceData = PortExtension->IdentifyDeviceData;
         DataBuffer = Srb->DataBuffer;
         DataBufferLength = Srb->DataTransferLength;
         RequiredDataBufferLength = DataBufferLength; // make the compiler happy :p
@@ -2683,7 +2813,7 @@ DeviceInquiryRequest (
             case VPD_SUPPORTED_PAGES:
                 {
                     AhciDebugPrint("\tVPD_SUPPORTED_PAGES\n");
-                    RequiredDataBufferLength = sizeof(VPD_SUPPORTED_PAGES_PAGE) + 1;
+                    RequiredDataBufferLength = sizeof(VPD_SUPPORTED_PAGES_PAGE) + 4;
 
                     if (DataBufferLength < RequiredDataBufferLength)
                     {
@@ -2696,10 +2826,12 @@ DeviceInquiryRequest (
                     VpdOutputBuffer->DeviceType = PortExtension->DeviceParams.AccessType;
                     VpdOutputBuffer->DeviceTypeQualifier = 0;
                     VpdOutputBuffer->PageCode = VPD_SUPPORTED_PAGES;
-                    VpdOutputBuffer->PageLength = 1;
+                    VpdOutputBuffer->PageLength = 4;
                     VpdOutputBuffer->SupportedPageList[0] = VPD_SUPPORTED_PAGES;
-                    //VpdOutputBuffer->SupportedPageList[1] = VPD_SERIAL_NUMBER;
-                    //VpdOutputBuffer->SupportedPageList[2] = VPD_DEVICE_IDENTIFIERS;
+                    VpdOutputBuffer->SupportedPageList[1] = VPD_BLOCK_LIMITS;
+                    VpdOutputBuffer->SupportedPageList[2] = VPD_BLOCK_DEVICE_CHARACTERISTICS;
+                    VpdOutputBuffer->SupportedPageList[3] = VPD_LOGICAL_BLOCK_PROVISIONING;
+                    // not there yet: VPD_SERIAL_NUMBER, VPD_DEVICE_IDENTIFIERS
 
                     NT_ASSERT(VpdOutputBuffer->DeviceType == DIRECT_ACCESS_DEVICE);
                 }
@@ -2712,6 +2844,64 @@ DeviceInquiryRequest (
             case VPD_DEVICE_IDENTIFIERS:
                 {
                     AhciDebugPrint("\tVPD_DEVICE_IDENTIFIERS\n");
+                }
+                break;
+            case VPD_BLOCK_LIMITS:
+                {
+                    // How much one SCSIOP_UNMAP may hold. All zero: the drive has no TRIM
+                    PVPD_BLOCK_LIMITS_PAGE Limits = (PVPD_BLOCK_LIMITS_PAGE)DataBuffer;
+                    ULONG Descriptors = AHCI_TRIM_DESCRIPTORS;
+                    ULONG Sectors = AHCI_TRIM_DESCRIPTORS * AHCI_TRIM_RANGE_SECTORS;
+
+                    RequiredDataBufferLength = sizeof(*Limits);
+                    if (DataBufferLength < RequiredDataBufferLength)
+                        return SRB_STATUS_INVALID_REQUEST;
+
+                    Limits->DeviceType = PortExtension->DeviceParams.AccessType;
+                    Limits->PageCode = VPD_BLOCK_LIMITS;
+                    Limits->PageLength[1] = sizeof(*Limits) - RTL_SIZEOF_THROUGH_FIELD(VPD_BLOCK_LIMITS_PAGE, PageLength);
+                    if (AhciCanTrim(PortExtension))
+                    {
+                        REVERSE_BYTES(Limits->MaximumUnmapLBACount, &Sectors);
+                        REVERSE_BYTES(Limits->MaximumUnmapBlockDescriptorCount, &Descriptors);
+                    }
+                }
+                break;
+            case VPD_BLOCK_DEVICE_CHARACTERISTICS:
+                {
+                    // Tells a drive that spins (its speed) from an SSD (1). 0: the drive doesn't say
+                    PVPD_BLOCK_DEVICE_CHARACTERISTICS_PAGE Characteristics = (PVPD_BLOCK_DEVICE_CHARACTERISTICS_PAGE)DataBuffer;
+                    USHORT RotationRate = AtaDevMediumRotationRate(IdentifyDeviceData);
+
+                    RequiredDataBufferLength = sizeof(*Characteristics);
+                    if (DataBufferLength < RequiredDataBufferLength)
+                        return SRB_STATUS_INVALID_REQUEST;
+
+                    Characteristics->DeviceType = PortExtension->DeviceParams.AccessType;
+                    Characteristics->PageCode = VPD_BLOCK_DEVICE_CHARACTERISTICS;
+                    Characteristics->PageLength = sizeof(*Characteristics) - RTL_SIZEOF_THROUGH_FIELD(VPD_BLOCK_DEVICE_CHARACTERISTICS_PAGE, PageLength);
+                    Characteristics->MediumRotationRateMsb = (UCHAR)(RotationRate >> 8);
+                    Characteristics->MediumRotationRateLsb = (UCHAR)RotationRate;
+                    Characteristics->NominalFormFactor = AtaDevNominalFormFactor(IdentifyDeviceData);
+                }
+                break;
+            case VPD_LOGICAL_BLOCK_PROVISIONING:
+                {
+                    PVPD_LOGICAL_BLOCK_PROVISIONING_PAGE Provisioning = (PVPD_LOGICAL_BLOCK_PROVISIONING_PAGE)DataBuffer;
+
+                    RequiredDataBufferLength = FIELD_OFFSET(VPD_LOGICAL_BLOCK_PROVISIONING_PAGE, ProvisioningGroupDescr);
+                    if (DataBufferLength < RequiredDataBufferLength)
+                        return SRB_STATUS_INVALID_REQUEST;
+
+                    Provisioning->DeviceType = PortExtension->DeviceParams.AccessType;
+                    Provisioning->PageCode = VPD_LOGICAL_BLOCK_PROVISIONING;
+                    Provisioning->PageLength[1] = (UCHAR)(RequiredDataBufferLength - RTL_SIZEOF_THROUGH_FIELD(VPD_LOGICAL_BLOCK_PROVISIONING_PAGE, PageLength));
+                    if (AhciCanTrim(PortExtension))
+                    {
+                        Provisioning->LBPU = 1; // SCSIOP_UNMAP works
+                        Provisioning->ANC_SUP = AtaDevHasDratFunction(IdentifyDeviceData) ? 1 : 0;
+                        Provisioning->LBPRZ = AtaDevHasRzatFunction(IdentifyDeviceData) ? 1 : 0;
+                    }
                 }
                 break;
             default:
@@ -2970,3 +3160,25 @@ AhciGetLba (
 
     return lba;
 }// -- AhciGetLba();
+
+/**
+ * @name AhciCanTrim
+ * @implemented
+ *
+ * Does the drive know TRIM? The command only exists with 48-bit addresses
+ *
+ * @param PortExtension
+ *
+ * @return
+ * return TRUE if the drive takes a list of free sectors
+ *
+ */
+FORCEINLINE
+BOOLEAN
+AhciCanTrim (
+    __in PAHCI_PORT_EXTENSION PortExtension
+    )
+{
+    return PortExtension->DeviceParams.Lba48BitMode &&
+           AtaDevHasTrimFunction(PortExtension->IdentifyDeviceData);
+}// -- AhciCanTrim();

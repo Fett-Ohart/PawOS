@@ -28,6 +28,7 @@
 #include <windowsx.h>
 #include <commdlg.h>
 #include <commctrl.h>
+#include <reactos/pawstrip.h>
 #include <stdlib.h>
 #define _USE_MATH_DEFINES /* for M_PI */
 #include <math.h>

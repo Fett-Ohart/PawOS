@@ -399,9 +399,20 @@ _RefreshQueue(HWND hDlg)
         _SetCell(hList, iRow, 2, wszText);
         _SetCell(hList, iRow, 3, pJobs[i].pUserName ? pJobs[i].pUserName : L"");
     }
+
+    /* A document in trouble says why, and there's more room for that up here than in its row */
+    _Text(uState, wszText, _countof(wszText));
+    for (i = 0; i < cJobs && uState == IDS_STATE_READY; i++)
+    {
+        if ((pJobs[i].Status & (JOB_STATUS_ERROR | JOB_STATUS_OFFLINE | JOB_STATUS_PAPEROUT | JOB_STATUS_USER_INTERVENTION)) &&
+            pJobs[i].pStatus && *pJobs[i].pStatus)
+        {
+            lstrcpynW(wszText, pJobs[i].pStatus, _countof(wszText));
+            break;
+        }
+    }
     free(pJobs);
 
-    _Text(uState, wszText, _countof(wszText));
     GetDlgItemTextW(hDlg, IDC_QUEUE_STATE, wszOld, _countof(wszOld));
     if (wcscmp(wszText, wszOld) != 0)
         SetDlgItemTextW(hDlg, IDC_QUEUE_STATE, wszText);

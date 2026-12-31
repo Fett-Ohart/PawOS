@@ -1277,6 +1277,10 @@ IntEngMaskBlt(
                             &ptMask,
                             pbo,
                             pptlBrushOrg);
+
+        /* A driver that keeps the picture in normal memory has to hear what changed */
+        if (ret)
+            IntEngFlushChange(psoDest, &rcDest, pco);
     }
 
     return ret;

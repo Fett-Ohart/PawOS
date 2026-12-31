@@ -266,3 +266,6 @@
 #ifndef IDC_STATIC
 #define IDC_STATIC               -1
 #endif
+
+/* Our list of programs */
+#define IDR_PROGRAMS 2000

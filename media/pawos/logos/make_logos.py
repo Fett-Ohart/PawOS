@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Draws the PawOS name and badge for the dialogs: "Please wait", log on, shut down, About, the live CD window and Setup.
 
-    python3 make_logos.py
+    python3 make_logos.py          everything
+    python3 make_logos.py --big    only the ones for 200 and 300 percent, see sdk/include/reactos/pawstrip.h
 
 Needs Python 3 with Pillow and numpy.
 """
@@ -18,6 +19,7 @@ import make_boot as boot
 
 PLUM, DEEP, LILAC = (74, 50, 130), (30, 17, 54), (190, 176, 228)
 K = 4
+F = 1       # how many times as big as at 100%
 
 
 def save_clear(im, path):
@@ -72,7 +74,7 @@ SKY = (150, 128, 240)
 
 def round_button(kind, color, state):
     """One 33x33 round button of the shut down and log off boxes, on their middle color."""
-    s, n = 16, 33
+    s, n = 16, 33       # n pixels at 100%
     c = np.array(color, float)
     ink = DEEP if sum(color) > 480 else (255, 255, 255)
     if state == 'pressed':
@@ -122,44 +124,55 @@ def round_button(kind, color, state):
         for y, k in ((m - 3.4, 1), (m + 3.4, -1)):
             stroke((m - 6.6 * k, y), (m + 6.6 * k, y))
             stroke((m + 3.6 * k, y - 3), (m + 6.6 * k, y), (m + 3.6 * k, y + 3))
-    return im.resize((n, n), Image.LANCZOS)
+    return im.resize((n * F, n * F), Image.LANCZOS)
 
 
 def strip(*buttons):
-    im = Image.new('RGB', (33, 33 * len(buttons)))
+    im = Image.new('RGB', (33 * F, 33 * F * len(buttons)))
     for i, b in enumerate(buttons):
-        im.paste(round_button(*b), (0, 33 * i))
+        im.paste(round_button(*b), (0, 33 * F * i))
     return im
 
 
+def big(path):
+    path = Path(path)
+    return path if F == 1 else path.with_name(f'{path.stem}x{F}{path.suffix}')
+
+
 def save(im, *path):
-    im.convert('RGB').save(ROOT.joinpath(*path))
+    im.convert('RGB').save(big(ROOT.joinpath(*path)))
 
 
 def main():
+    global F
+    for F in (3,) if '--big' in sys.argv else (1, 3):
+        draw()
+
+
+def draw():
     # "Please wait", log on, About
-    im = name(night(413, 72), None, 2, 52, 42)
-    ImageDraw.Draw(im).text((206, 63), 'Built on ReactOS. Copyright 1996-2026 ReactOS Team & Contributors', LILAC,
-                            boot.font(10, 700), anchor='mm')
+    im = name(night(413 * F, 72 * F), None, 2 * F, 52 * F, 42 * F, gap=8 * F)
+    ImageDraw.Draw(im).text((206 * F, 63 * F), 'Built on ReactOS. Copyright 1996-2026 ReactOS Team & Contributors', LILAC,
+                            boot.font(10 * F, 700), anchor='mm')
     save(im, 'dll', 'branding', 'rosbrand', 'resources', 'bmp', 'brand_banner.bmp')
-    save(line(413, 5), 'dll', 'branding', 'rosbrand', 'resources', 'bmp', 'brand_bannerline.bmp')
+    save(line(413 * F, 5 * F), 'dll', 'branding', 'rosbrand', 'resources', 'bmp', 'brand_bannerline.bmp')
 
     # Live CD window and System settings: a picture and its see-through mask, on a light background
-    im = np.asarray(name(Image.new('RGBA', (320, 159), PLUM + (0,)), None, 32, 96, 58))
+    im = np.asarray(name(Image.new('RGBA', (320 * F, 159 * F), PLUM + (0,)), None, 32 * F, 96 * F, 58 * F, gap=8 * F))
     alpha = Image.fromarray(im[..., 3])
     for res in (('base', 'system', 'userinit', 'res'), ('dll', 'cpl', 'sysdm', 'resources')):
         save(Image.fromarray(im[..., :3]), *res, 'rosbitmap.bmp')
-        alpha.save(ROOT.joinpath(*res, 'rosbitmap_mask.bmp'))
+        alpha.save(big(ROOT.joinpath(*res, 'rosbitmap_mask.bmp')))
 
     # Shut down and log off
-    im = Image.new('RGB', (312, 198), MIDDLE)
-    im.paste(night(312, 45), (0, 0))
-    im.paste(night(312, 44), (0, 154))
-    im.paste(line(312, 2), (0, 44))
+    im = Image.new('RGB', (312 * F, 198 * F), MIDDLE)
+    im.paste(night(312 * F, 45 * F), (0, 0))
+    im.paste(night(312 * F, 44 * F), (0, 154 * F))
+    im.paste(line(312 * F, 2 * F), (0, 44 * F))
     save(im, 'dll', 'win32', 'msgina', 'resources', 'dlg_bg.bmp')
     save(im, 'dll', 'win32', 'shell32', 'res', 'bitmaps', 'dlg_bg.bmp')
-    im = night(312, 45).crop((264, 2, 312, 42)).convert('RGBA')
-    im.alpha_composite(badge(34), (7, 3))
+    im = night(312 * F, 45 * F).crop((264 * F, 2 * F, 312 * F, 42 * F)).convert('RGBA')
+    im.alpha_composite(badge(34 * F), (7 * F, 3 * F))
     save(im, 'dll', 'win32', 'msgina', 'resources', 'reactos_flag.bmp')
     save(im, 'dll', 'win32', 'shell32', 'res', 'bitmaps', 'reactos_flag.bmp')
     states = ('normal', 'pressed', 'focused')
@@ -171,17 +184,19 @@ def main():
          'dll', 'win32', 'shell32', 'res', 'bitmaps', 'image_strip.bmp')
 
     # Setup wizard: tall side picture and small corner picture
-    y = np.linspace(0, 1, 400)[:, None, None]
-    im = Image.fromarray(np.repeat(np.array(PLUM) * (1 - y) + np.array(DEEP) * y, 164, 1).round().astype('uint8'), 'RGB').convert('RGBA')
-    im.alpha_composite(badge(112), (26, 26))
-    big = Image.new('RGB', (164 * K, 60 * K))
-    boot.word(ImageDraw.Draw(big), 82 * K, 0, 40 * K)
-    mask = np.asarray(big).max(-1)
-    im.paste(big.resize((164, 60), Image.LANCZOS), (0, 140), Image.fromarray(mask).resize((164, 60), Image.LANCZOS))
-    save(im.convert('RGB').quantize(256, dither=Image.Dither.NONE).convert('RGB'), 'dll', 'win32', 'syssetup', 'resources', 'watermark.bmp')
-    im = Image.new('RGBA', (49, 49))
-    im.alpha_composite(badge(43), (3, 3))
-    save_clear(im, ROOT / 'dll/win32/syssetup/resources/header.bmp')
+    y = np.linspace(0, 1, 400 * F)[:, None, None]
+    im = Image.fromarray(np.repeat(np.array(PLUM) * (1 - y) + np.array(DEEP) * y, 164 * F, 1).round().astype('uint8'), 'RGB').convert('RGBA')
+    im.alpha_composite(badge(112 * F), (26 * F, 26 * F))
+    big_ = Image.new('RGB', (164 * K * F, 60 * K * F))
+    boot.word(ImageDraw.Draw(big_), 82 * K * F, 0, 40 * K * F)
+    mask = np.asarray(big_).max(-1)
+    small = 164 * F, 60 * F
+    im.paste(big_.resize(small, Image.LANCZOS), (0, 140 * F), Image.fromarray(mask).resize(small, Image.LANCZOS))
+    im = im.convert('RGB')
+    save(im if F > 1 else im.quantize(256, dither=Image.Dither.NONE).convert('RGB'), 'dll', 'win32', 'syssetup', 'resources', 'watermark.bmp')
+    im = Image.new('RGBA', (49 * F, 49 * F))
+    im.alpha_composite(badge(43 * F), (3 * F, 3 * F))
+    save_clear(im, big(ROOT / 'dll/win32/syssetup/resources/header.bmp'))
 
 
 if __name__ == '__main__':

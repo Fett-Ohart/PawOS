@@ -44,6 +44,7 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IN HWND hWndOwner, ICont
 #define IDHK_SYS_PROPERTIES 0x1fd
 #define IDHK_DESKTOP 0x1fe
 #define IDHK_PAGER 0x1ff
+#define IDHK_EMOJI 0x200
 
 #define IDHK_ACTIVATE_TASK 0x209
 
@@ -251,17 +252,53 @@ public:
 
         SetWindowTheme(m_hWnd, L"Start", NULL);
 
-        /* PawOS: the picture is wider than it is tall, to keep the text clear of the badge */
-        const INT START_IMAGE_WIDTH = 31;
-        m_ImageList = ImageList_LoadImageW(hExplorerInstance,
-                                           MAKEINTRESOURCEW(IDB_START),
-                                           START_IMAGE_WIDTH, 0, 0,
-                                           IMAGE_BITMAP,
-                                           LR_LOADTRANSPARENT | LR_CREATEDIBSECTION);
+        UpdateImage();
+        UpdateSize();
+    }
+
+    VOID UpdateImage(BOOL bAlways = FALSE)
+    {
+        /* PawOS: the paw belongs to the theme's Start button. This empty picture
+         * is wider than it is tall and only keeps the word clear of the paw. */
+        INT cx = MulDiv(31, GetSystemMetrics(SM_CXICON), 32), cy = MulDiv(20, GetSystemMetrics(SM_CYICON), 32);
+        INT cxOld = 0, cyOld = 0;
+
+        if (!bAlways && m_ImageList && ImageList_GetIconSize(m_ImageList, &cxOld, &cyOld) && cxOld == cx && cyOld == cy)
+            return;
+
+        HIMAGELIST himlOld = m_ImageList;
+        BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), cx, cy, 1, 32, BI_RGB } };
+        PVOID pvBits;
+        HBITMAP hbm = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, &pvBits, NULL, 0);
+        m_ImageList = ImageList_Create(cx, cy, ILC_COLOR32 | ILC_MASK, 1, 0);
+        if (hbm)
+        {
+            ImageList_AddMasked(m_ImageList, hbm, RGB(0, 0, 0));
+            DeleteObject(hbm);
+        }
+
+        /* The badge itself comes from the theme. Without one (classic look, high contrast) it is an icon */
+        if (!IsAppThemed() && m_ImageList)
+        {
+            HICON hPaw = NULL;
+            PrivateExtractIconsW(L"%SystemRoot%\\system32\\shell32.dll", 23, cy, cy, &hPaw, NULL, 1, 0);
+            if (hPaw)
+            {
+                HIMAGELIST hPawList = ImageList_Create(cy + 4, cy, ILC_COLOR32 | ILC_MASK, 1, 0);
+                if (hPawList)
+                {
+                    ImageList_AddIcon(hPawList, hPaw);
+                    ImageList_Destroy(m_ImageList);
+                    m_ImageList = hPawList;
+                }
+                DestroyIcon(hPaw);
+            }
+        }
 
         BUTTON_IMAGELIST bil = {m_ImageList, {1,1,1,1}, BUTTON_IMAGELIST_ALIGN_LEFT};
         SendMessageW(BCM_SETIMAGELIST, 0, (LPARAM) &bil);
-        UpdateSize();
+        if (himlOld)
+            ImageList_Destroy(himlOld);
     }
 
     HWND Create(HWND hwndParent)
@@ -822,6 +859,21 @@ public:
         case IDHK_DESKTOP:
             ToggleDesktop();
             break;
+        case IDHK_EMOJI:
+        {
+            /* Not by ShellExecute: the program in front must stay in front */
+            WCHAR szPath[MAX_PATH];
+            STARTUPINFOW si = { sizeof(si) };
+            PROCESS_INFORMATION pi;
+            if (GetSystemDirectoryW(szPath, _countof(szPath) - 16) &&
+                SUCCEEDED(StringCchCatW(szPath, _countof(szPath), L"\\pawemoji.exe")) &&
+                CreateProcessW(szPath, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+            {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+            break;
+        }
         case IDHK_PAGER:
             break;
         }
@@ -2471,6 +2523,8 @@ ChangePos:
             MAKELONG(IDHK_SYS_PROPERTIES, MAKEWORD(VK_PAUSE, MOD_WIN)),
             MAKELONG(IDHK_DESKTOP,        MAKEWORD('D', MOD_WIN)),
             MAKELONG(IDHK_PAGER,          MAKEWORD('B', MOD_WIN)),
+            MAKELONG(IDHK_EMOJI,          MAKEWORD(VK_OEM_PERIOD, MOD_WIN)),
+            MAKELONG(IDHK_EMOJI,          MAKEWORD(VK_OEM_1, MOD_WIN)),
 
             MAKELONG(IDHK_ACTIVATE_TASK,  MAKEWORD('1', MOD_WIN)),
             MAKELONG(IDHK_ACTIVATE_TASK,  MAKEWORD('2', MOD_WIN)),
@@ -2570,6 +2624,14 @@ ChangePos:
         }
         SetWindowPos(NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
 
+        /* The first time comes before there is a button */
+        if (m_StartButton.m_hWnd)
+        {
+            m_StartButton.UpdateImage(TRUE);
+            m_StartButton.UpdateSize();
+            AlignControls(NULL);
+        }
+
         return TRUE;
     }
 
@@ -2579,7 +2641,11 @@ ChangePos:
         {
             SendMessage(m_TrayNotify, uMsg, wParam, lParam);
             SendMessage(m_TaskSwitch, uMsg, wParam, lParam);
+            m_StartButton.UpdateImage();
+            m_StartButton.UpdateSize();
             UpdateFonts();
+            if (g_TaskbarSettings.UpdateDpi())
+                RegLoadSettings();
             AlignControls(NULL);
             CheckTrayWndPosition();
         }

@@ -45,6 +45,7 @@ list(APPEND SOURCE
 #   60driver.c  - NdisMRegisterMiniportDriver + AddDevice + attributes
 #   60adapter.c - LOGICAL_ADAPTER lifecycle + MiniportInitializeEx
 #   60oid.c     - Legacy NDIS 5 OID dispatcher for NDIS 6 adapters
+#   60wdi*.c   - WDI, the Wi-Fi drivers of Windows 10
 #   60wdf.c     - NdisWdf* private interface for NetAdapterCx
 set(NDIS6_SOURCE
     ndis/60stubs.c
@@ -59,6 +60,10 @@ set(NDIS6_SOURCE
     ndis/60filter.c
     ndis/60util.c
     ndis/60wdf.c
+    ndis/60wdi.c
+    ndis/60wdi_data.c
+    ndis/60wdi_tlv.c
+    include/ndis6_wdi.h
     include/ndis6_internal.h)
 set_source_files_properties(${NDIS6_SOURCE} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
@@ -77,3 +82,5 @@ set_module_type(ndis kernelmodedriver)
 add_importlibs(ndis ntoskrnl hal)
 add_pch(ndis include/ndissys.h SOURCE)
 add_cd_file(TARGET ndis DESTINATION reactos/system32/drivers FOR all)
+
+add_subdirectory(tests/wdicard)

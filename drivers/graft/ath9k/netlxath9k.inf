@@ -1,0 +1,64 @@
+;
+; PawOS driver graft: Atheros Wi-Fi 4, run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/net/wireless/ath/ath9k/pci.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 01/01/2001,1.00
+PawOS      = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0023
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0024
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0027
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0029
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_002A
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_002B
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_002C
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_002D
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_002E
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0030
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0032
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0033
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0034
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0036
+%Card% = LXATH9K_Inst.ndi,,PCI\VEN_168C&DEV_0037
+
+[LXATH9K_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 5 ; PCIBus
+AddReg = LXATH9K_AddReg.NT
+CopyFiles = LXATH9K_CopyFiles.NT
+
+[LXATH9K_CopyFiles.NT]
+lxath9k.sys
+
+[LXATH9K_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxath9k"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXATH9K_Inst.ndi.NT.Services]
+AddService = lxath9k, 0x00000002, LXATH9K_Service_Inst
+
+[LXATH9K_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxath9k.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "Atheros Wi-Fi 4"

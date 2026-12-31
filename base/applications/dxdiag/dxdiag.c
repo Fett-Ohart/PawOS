@@ -211,7 +211,7 @@ InitializeDxDiagDialog(HWND hwndDlg)
     InitializeTabCtrl(hwndDlg, pContext);
 
     /* load application icon */
-    hIcon = LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON, 16, 16, 0);
+    hIcon = LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
     if (!hIcon)
         return;
     /* display icon */

@@ -440,6 +440,7 @@ ResizeConWnd(PGUI_CONSOLE_DATA GuiData, DWORD WidthUnit, DWORD HeightUnit)
 {
     PCONSOLE_SCREEN_BUFFER Buff = GuiData->ActiveBuffer;
     SCROLLINFO sInfo;
+    RECT Client;
 
     DWORD Width, Height;
 
@@ -485,6 +486,23 @@ ResizeConWnd(PGUI_CONSOLE_DATA GuiData, DWORD WidthUnit, DWORD HeightUnit)
                  SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOCOPYBITS);
     // NOTE: The SWP_NOCOPYBITS flag can be replaced by a subsequent call
     // to: InvalidateRect(GuiData->hWindow, NULL, TRUE);
+
+    /*
+     * PawOS: the frame of the chosen look isn't always as wide as the numbers above say.
+     * Take the difference away, or a strip that nobody paints stays beside the text.
+     */
+    if (GetClientRect(GuiData->hWindow, &Client) && Client.right > 0 && Client.bottom > 0 &&
+        !IsIconic(GuiData->hWindow) && !IsZoomed(GuiData->hWindow))
+    {
+        INT dx = (INT)(Buff->ViewSize.X * WidthUnit) - Client.right;
+        INT dy = (INT)(Buff->ViewSize.Y * HeightUnit) - Client.bottom;
+
+        if (dx || dy)
+        {
+            SetWindowPos(GuiData->hWindow, NULL, 0, 0, Width + dx, Height + dy,
+                         SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+        }
+    }
 }
 
 

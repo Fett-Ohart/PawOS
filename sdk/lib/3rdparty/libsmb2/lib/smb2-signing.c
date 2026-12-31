@@ -66,6 +66,7 @@
 #endif
 
 #include "aes.h"
+#include "aes-fast.h"
 #include "sha.h"
 #include "sha-private.h"
 
@@ -136,6 +137,7 @@ void smb3_aes_cmac_128(uint8_t key[AES128_KEY_LEN],
         uint64_t rem = msg_len % AES128_KEY_LEN;
         uint64_t i = 0;
         int is_last_block_complete = n != 0 && rem == 0;
+        aes128_key k;
 
         if (n == 0) {
                 n = 1;
@@ -145,11 +147,10 @@ void smb3_aes_cmac_128(uint8_t key[AES128_KEY_LEN],
 
         memset(mac, 0, AES128_KEY_LEN);
 
-        for (i = 0; i < n - 1; i++) {
-                aes_cmac_xor(mac, &msg[i*AES128_KEY_LEN]);
-                AES128_ECB_encrypt(mac, key, scratch);
-                memcpy(mac, scratch, AES128_KEY_LEN);
-        }
+        /* PawOS: prepare the key once, see aes-fast.c */
+        i = n - 1;
+        aes128_prepare(&k, key);
+        aes128_cbc_mac(&k, mac, msg, (size_t)i);
 
         if (is_last_block_complete) {
                 memcpy(scratch, &msg[i*AES128_KEY_LEN], AES128_KEY_LEN);

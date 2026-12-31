@@ -339,10 +339,11 @@ InputList_AddInputMethodToUserRegistry(
     DWORD dwPhysicalKLID, dwLogicalKLID, cbValue;
     HKL hKL = pNode->hkl;
 
-    if (IS_IME_HKL(hKL)) /* IME? */
+    if (IS_IME_HKL(hKL) || (pNode->pLayout && IS_IME_KLID(pNode->pLayout->dwKLID))) /* IME? */
     {
-        /* Do not substitute the IME KLID */
-        dwLogicalKLID = dwPhysicalKLID = HandleToUlong(hKL);
+        /* Do not substitute the IME KLID. A new entry has no HKL yet */
+        dwPhysicalKLID = pNode->pLayout ? pNode->pLayout->dwKLID : HandleToUlong(hKL);
+        dwLogicalKLID = dwPhysicalKLID;
     }
     else
     {
@@ -507,6 +508,20 @@ InputList_Add(LOCALE_LIST_NODE *pLocale, LAYOUT_LIST_NODE *pLayout)
     if (pLocale == NULL || pLayout == NULL)
     {
         return FALSE;
+    }
+
+    if (IS_IME_KLID(pLayout->dwKLID))
+    {
+        /* An IME always belongs to its own language */
+        LOCALE_LIST_NODE *pOwn;
+        for (pOwn = LocaleList_GetFirst(); pOwn != NULL; pOwn = pOwn->pNext)
+        {
+            if (LOWORD(pOwn->dwId) == LOWORD(pLayout->dwKLID))
+            {
+                pLocale = pOwn;
+                break;
+            }
+        }
     }
 
     for (pInput = _InputList; pInput != NULL; pInput = pInput->pNext)

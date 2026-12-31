@@ -11,6 +11,7 @@
 
 #include "timedate.h"
 #include <tzlib.h>
+#include <reactos/pawstrip.h>
 
 typedef struct _TIMEZONE_ENTRY
 {
@@ -333,7 +334,12 @@ TimeZonePageProc(HWND hwndDlg,
             /* Update DST checkbox based on the selected timezone's DST support */
             UpdateDstCheckbox(hwndDlg);
 
-            hBitmap = LoadImageW(hApplet, MAKEINTRESOURCEW(IDC_WORLD), IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
+            {
+                RECT rcWorld;
+
+                GetClientRect(GetDlgItem(hwndDlg, IDC_WORLD_BACKGROUND), &rcWorld);
+                hBitmap = PawPicture_LoadSize(hApplet, MAKEINTRESOURCEW(IDC_WORLD), rcWorld.right, rcWorld.bottom);
+            }
             if (hBitmap != NULL)
             {
                 GetObjectW(hBitmap, sizeof(bitmap), &bitmap);

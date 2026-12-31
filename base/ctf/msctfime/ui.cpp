@@ -137,7 +137,7 @@ void CCompButtonFrameWindow::Init()
     m_pFinalizeButton->Initialize();
     m_pFinalizeButton->Init();
 
-    HICON hIcon = (HICON)::LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_DOWN), IMAGE_ICON, 16, 16, 0);
+    HICON hIcon = (HICON)::LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_DOWN), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
     m_pFinalizeButton->SetIcon(hIcon);
 
     WCHAR szText[256];
@@ -217,7 +217,7 @@ void CDefCompFrameWindow::Init()
         m_pFinalizeButton->Initialize();
         m_pFinalizeButton->Init();
 
-        HICON hIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_DOWN), IMAGE_ICON, 16, 16, 0);
+        HICON hIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_DOWN), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
         m_pFinalizeButton->SetIcon(hIcon);
 
         WCHAR szText[256];

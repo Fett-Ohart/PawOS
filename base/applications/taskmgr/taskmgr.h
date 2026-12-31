@@ -14,9 +14,12 @@
 #define RUN_PERF_PAGE
 
 #define STATUS_WINDOW	2001
-#define STATUS_SIZE1	85
-#define STATUS_SIZE2	157 // he-IL.rc determines minimum width: 72 == 157 - 85
-#define STATUS_SIZE3	400
+/* PawOS: a size meant for 100%, in the real pixels of this screen */
+#define SCALED(n) MulDiv((n), GetSystemMetrics(SM_CXSMICON), 16)
+
+#define STATUS_SIZE1	SCALED(85)
+#define STATUS_SIZE2	SCALED(157) // he-IL.rc determines minimum width: 72 == 157 - 85
+#define STATUS_SIZE3	SCALED(400)
 
 typedef struct
 {

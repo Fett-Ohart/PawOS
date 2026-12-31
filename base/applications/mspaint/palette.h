@@ -7,9 +7,9 @@
 
 #pragma once
 
-#define CXY_COLORBOX   16 /* width / height of a normal color box */
+#define CXY_COLORBOX   PawStrip_Scale(16) /* width / height of a normal color box */
 #define CXY_BIGBOX     (CXY_COLORBOX * 2) /* width / height of the big box */
-#define CY_PALETTE     (8 + CXY_BIGBOX + 8)
+#define CY_PALETTE     (PawStrip_Scale(8) + CXY_BIGBOX + PawStrip_Scale(8))
 
 class CPaletteWindow : public CWindowImpl<CPaletteWindow>
 {

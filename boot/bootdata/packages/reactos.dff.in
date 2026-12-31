@@ -127,6 +127,9 @@ Signature = "$Windows NT$"
 110 = credits\licenses
 111 = credits\pictures
 
+; Dictionaries for typing Japanese, Chinese and Korean
+130 = ime
+
 .InfEnd
 
 ; Contents of disk

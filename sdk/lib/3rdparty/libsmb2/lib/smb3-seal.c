@@ -96,9 +96,17 @@ smb3_encrypt_pdu(struct smb2_context *smb2,
         }
 
         memcpy(&pdu->crypt[0], xfer, 4);
-        for (i = 20; i < 31; i++) {
-                pdu->crypt[i] = random()&0xff;
+        /* PawOS: a nonce must never come twice under one key, or the
+         * encryption can be undone. Upstream takes 11 bytes from random();
+         * we count, which can't repeat. */
+        if (smb2->seal_nonce == 0) {
+                for (i = 0; i < 3; i++) {
+                        smb2->seal_nonce_salt[i] = random() & 0xff;
+                }
         }
+        smb2->seal_nonce++;
+        memcpy(&pdu->crypt[20], &smb2->seal_nonce, 8);
+        memcpy(&pdu->crypt[28], smb2->seal_nonce_salt, 3);
         u32 = htole32(spl - 52);
         memcpy(&pdu->crypt[36], &u32, 4);
         u16 = htole16(SMB_ENCRYPTION_AES128_CCM);

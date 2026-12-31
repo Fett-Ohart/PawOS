@@ -28,8 +28,8 @@ typedef struct _PAWWIFI_NAME
 
 /* Security */
 #define PAWWIFI_OPEN        0
-#define PAWWIFI_WPA2        1   /* with a password. Also "WPA2/WPA3" */
-#define PAWWIFI_NOT_YET     2   /* only WPA3, WPA1, WEP or a company sign-in: these drivers can't join it yet */
+#define PAWWIFI_WPA2        1   /* with a password: WPA2, WPA3, or both */
+#define PAWWIFI_NOT_YET     2   /* WPA1, WEP or a company sign-in: these drivers can't join it yet */
 
 typedef struct _PAWWIFI_NETWORK
 {

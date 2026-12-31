@@ -3,6 +3,10 @@
 
     python3 make_theme.py midnight-rune      (or moon-glass, or any other name in LOOKS)
     python3 make_theme.py check              (is all text readable?)
+    python3 make_theme.py all                (every look)
+
+Each look is drawn once for every size in SIZES (125 % to 300 %). Those go into one pack per
+size, art/<dpi>.bin; dll/win32/uxtheme/art.c reads them and says how they are built.
 
 Lautus gives the layout. Every picture is recolored, and the parts that make up
 the PawOS look (title bars, toe bean buttons, taskbar, Start button) are drawn
@@ -10,7 +14,7 @@ here from scratch. A new look only needs a new entry in LOOKS.
 
 Needs Python 3 with Pillow and numpy.
 """
-import re, shutil, struct, sys
+import re, shutil, struct, sys, zlib
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -131,6 +135,8 @@ LOOKS = {
         plate='#ffffff', plate_alpha=.45, plate_edge=.85, sign='#0b4a56', plate_off=.25, sign_off='#3a6670',
         seam=False, r=9, rb=6, dark3d='#6fa3a8', desk3d='#b4d6d8', shadow='#7fa9ae'),
 }
+
+SIZES = 120, 144, 168, 192, 216, 240, 288  # dots per inch, 96 = 100 %
 
 MAGENTA, RED = (255, 0, 255), (255, 0, 0)
 rgb = lambda h: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
@@ -429,6 +435,70 @@ def paint(look, out):
         put(n, gloss(32, 28, c))
 
 
+def cells(ini):
+    """How many pictures there are in each file: name -> (count, below each other?)"""
+    out = {}
+    for part in re.split(r'(?m)^\[', ini)[1:]:
+        value = lambda k, d: (re.findall(rf'(?mi)^{k} *= *(.*?) *$', part) or [d])[-1]
+        n, down = int(value('ImageCount', '1')), value('ImageLayout', 'horizontal').lower() == 'vertical'
+        for f in re.findall(r'(?mi)^(?:Glyph|Stock)?ImageFile\d? *= *(.*?) *$', part):
+            f = re.sub(r'[\\/.]', '_', f).upper()
+            if n > 1 or f not in out:
+                out[f] = n, down
+    return out
+
+
+def enlarge(im, f, n, down):
+    """A picture nobody draws at this size: every cell by itself, and see-through stays see-through."""
+    a = np.asarray(im)
+    w, h = (im.width, im.height // n) if down else (im.width // n, im.height)
+    W, H = int(w * f + .5), int(h * f + .5)
+    parts = []
+    for i in range(n):
+        c = a[i * h:(i + 1) * h] if down else a[:, i * w:(i + 1) * w]
+        rgb_ = c[..., :3]
+        keys = [k for k in (MAGENTA, RED) if (rgb_ == k).all(-1).any()]
+        solid = ~np.logical_or.reduce([(rgb_ == k).all(-1) for k in keys]) if keys else np.ones(c.shape[:2], bool)
+        alpha = c[..., 3] if c.shape[-1] == 4 else solid * np.uint8(255)
+        big = Image.fromarray(np.dstack([rgb_, alpha]), 'RGBA').convert('RGBa').resize((W, H), Image.BICUBIC).convert('RGBA')
+        big = np.asarray(big).copy()
+        if c.shape[-1] == 3:
+            hole = big[..., 3] < 128
+            big = big[..., :3]
+            if keys:
+                big[hole] = keys[0]
+        parts.append(big)
+    return Image.fromarray(np.concatenate(parts, 0 if down else 1), im.mode)
+
+
+def packs(look, dest):
+    """art/<dpi>.bin for every size. The pictures for 100 % must be there already."""
+    plain = dest / 'bitmaps'
+    count = cells((dest / 'textfiles' / 'NormalNormal.INI').read_bytes().decode('latin-1').replace('\r\n', '\n'))
+    names = re.findall(r'(?mi)^(\w+_BMP)\s+BITMAP\s.*?"bitmaps/(.*?)"', next(dest.glob('*.rc')).read_text(encoding='utf-8', errors='replace'))
+    (dest / 'art').mkdir(exist_ok=True)
+    for dpi in SIZES:
+        f, drawn = dpi / 96, {}
+        if look.get('style') == 'glass':
+            glass_look.F = f
+            glass_look.paint(look, plain, lambda p, im: drawn.__setitem__(p.name, im), load)
+            glass_look.F = 1
+        table, data, at = b'', b'', 8 + struct.calcsize('<52sHHIII') * len(names)
+        for name, file in names:
+            im = drawn.get(file)
+            if im is None:
+                im = enlarge(load(plain / file), f, *count.get(name.upper(), (1, True)))
+            a = np.asarray(im)[::-1]
+            a = a[..., [2, 1, 0, 3]] if im.mode == 'RGBA' else a[..., [2, 1, 0]]
+            d = a.copy()
+            d[1:] = a[1:] - a[:-1]
+            z = zlib.compress(d.tobytes(), 9)
+            table += struct.pack('<52sHHIII', name.encode(), im.width, im.height, a.shape[-1], at + len(data), len(z))
+            data += z
+        assert len(table) + 8 == at, 'the places in the table are wrong'
+        (dest / 'art' / f'{dpi}.bin').write_bytes(struct.pack('<4sHH', b'PART', dpi, len(names)) + table + data)
+
+
 def style_sheet(look, text, size='NormalNormal'):
     L = look
     ramps = L.get('style') != 'glass' and [(0, L['ink']), (.55, L['ink']), (.7, L['mid']), (.88, L['edge']), (.94, L['face']), (1, '#ffffff')]
@@ -530,18 +600,29 @@ def check():
 def main():
     if sys.argv[1] == 'check':
         return check()
-    look = LOOKS[sys.argv[1]]
+    for name in LOOKS if sys.argv[1] == 'all' else sys.argv[1:]:
+        make(LOOKS[name])
+
+
+def make(look):
     top = THEMES / look['folder']
     dest = top / f"{look['file']}.msstyles"
-    for d in ('bitmaps', 'textfiles', 'lang'):
+    for d in ('bitmaps', 'textfiles', 'lang', 'art'):
         (dest / d).mkdir(parents=True, exist_ok=True)
     (top / 'CMakeLists.txt').write_text(f"\nadd_subdirectory({look['file']}.msstyles)\n")
     cm = (SOURCE / 'CMakeLists.txt').read_text().replace('Lautus', look['folder']).replace('lautus', look['file'])
+    cm = cm.replace('if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)\n    add_definitions(-DUSE_PNG_IMAGES)\nendif()',
+                    '# This theme only has .bmp pictures, so USE_PNG_IMAGES stays off')
+    cm = cm.replace('PROPERTIES OBJECT_DEPENDS "${_converted_files}")', 'PROPERTIES OBJECT_DEPENDS "${_converted_files};${ART}")')
+    cm = cm.replace('\nset_source_files_properties(', '\n# the pictures for 125 % and more, see dll/win32/uxtheme/art.c\n'
+                    'file(GLOB ART ${CMAKE_CURRENT_SOURCE_DIR}/art/*.bin)\nset_source_files_properties(', 1)
     (dest / 'CMakeLists.txt').write_text(cm)
     rc = (SOURCE / 'lautus.rc').read_text(encoding='utf-8', errors='surrogateescape')
     rc = rc.replace('"Lautus', f"\"{look['title']}").replace('lautus', look['file'])
     # one set of names in every language
-    rc = re.sub(r'(?s)#ifdef LANGUAGE_.*', '', rc).rstrip() + '\n\n#include "lang/en-US.rc"\n'
+    rc = re.sub(r'(?s)#ifdef LANGUAGE_.*', '', rc).rstrip()
+    rc += '\n\n/* the same pictures for 125 % and more, see dll/win32/uxtheme/art.c */\n'
+    rc += ''.join(f'ART{d} PAWART "art/{d}.bin"\n' for d in SIZES) + '\n#include "lang/en-US.rc"\n'
     (dest / f"{look['file']}.rc").write_text(rc, encoding='utf-8', errors='surrogateescape')
     lang = (SOURCE / 'lang' / 'en-US.rc').read_text().replace('ENGLISH, SUBLANG_ENGLISH_US', 'NEUTRAL, SUBLANG_NEUTRAL')
     for n, s in ((1000, look['title']), (2000, f"PawOS {look['title']}"), (5000, look['title']), (5002, 'Rune Paw'),
@@ -555,6 +636,7 @@ def main():
         t = source.read_bytes().decode('latin-1').replace('\r\n', '\n')
         (dest / 'textfiles' / f.name).write_text(style_sheet(look, t, f.stem), encoding='latin-1')
     paint(look, dest / 'bitmaps')
+    packs(look, dest)
 
 
 if __name__ == '__main__':

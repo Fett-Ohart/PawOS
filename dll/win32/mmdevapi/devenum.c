@@ -529,6 +529,40 @@ static HRESULT load_driver_devices(EDataFlow flow)
     return S_OK;
 }
 
+/* Made-up devices (a mixer program's channels) come and go while programs run */
+static void refresh_devices(void)
+{
+    static CRITICAL_SECTION lock;
+    static LONG ready;
+    static ULONG64 last;
+    ULONG64 now;
+    DWORD i;
+
+    if (!drvs.pGetGeneration)
+        return;
+
+    if (InterlockedCompareExchange(&ready, 1, 0) == 0)
+    {
+        InitializeCriticalSection(&lock);
+        InterlockedExchange(&ready, 2);
+    }
+    while (ready != 2)
+        Sleep(1);
+
+    EnterCriticalSection(&lock);
+    now = drvs.pGetGeneration();
+    if (now && now != last)
+    {
+        for (i = 0; i < MMDevice_count; ++i)
+            MMDevice_head[i]->state = DEVICE_STATE_NOTPRESENT;
+        MMDevice_def_play = MMDevice_def_rec = NULL;
+        load_driver_devices(eRender);
+        load_driver_devices(eCapture);
+        last = now;
+    }
+    LeaveCriticalSection(&lock);
+}
+
 static void MMDevice_Destroy(MMDevice *This)
 {
     DWORD i;
@@ -611,7 +645,7 @@ static HRESULT WINAPI MMDevice_Activate(IMMDevice *iface, REFIID riid, DWORD cls
             IsEqualIID(riid, &IID_IAudioEndpointVolumeEx))
         hr = AudioEndpointVolume_Create(This, (IAudioEndpointVolumeEx**)ppv);
     else if (IsEqualIID(riid, &IID_IAudioMeterInformation))
-        hr = AudioMeter_Create(This->flow, (IAudioMeterInformation**)ppv);
+        hr = AudioMeter_Create(&This->devguid, This->flow, (IAudioMeterInformation**)ppv);
     else if (IsEqualIID(riid, &IID_IAudioSessionManager)
              || IsEqualIID(riid, &IID_IAudioSessionManager2))
     {
@@ -973,6 +1007,7 @@ static HRESULT WINAPI MMDevEnum_EnumAudioEndpoints(IMMDeviceEnumerator *iface, E
         return E_INVALIDARG;
     if (mask & ~DEVICE_STATEMASK_ALL)
         return E_INVALIDARG;
+    refresh_devices();
     return MMDevCol_Create(devices, flow, mask);
 }
 
@@ -998,6 +1033,8 @@ static HRESULT WINAPI MMDevEnum_GetDefaultAudioEndpoint(IMMDeviceEnumerator *ifa
 
     if(!drvs.module_name[0])
         return E_NOTFOUND;
+
+    refresh_devices();
 
     lstrcpyW(reg_key, drv_keyW);
     lstrcatW(reg_key, slashW);

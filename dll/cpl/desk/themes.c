@@ -425,6 +425,7 @@ ApplyLook(HWND hwndDlg, PTHEMES_PAGE pPage)
         g_GlobalData.ThemeSerial++;
         pPage->iActive = pPage->iChosen;
         ShowWayBack(hwndDlg, pPage);
+        LeaveHighContrast();
 
         /* The colors came one after the other: draw this window once more, with all of them */
         RedrawWindow(hwndSheet, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);

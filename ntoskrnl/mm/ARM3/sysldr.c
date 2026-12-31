@@ -1158,6 +1158,57 @@ Done:
     return STATUS_SUCCESS;
 }
 
+#ifdef _WIN64
+/*
+ * "ext-ms-win-..." isn't a file. It names a group of functions a system may
+ * have or not, and a driver that imports one has to live without it. What the
+ * kernel exports is bound, the rest answers "not implemented".
+ * See "Windows API sets" in Microsoft's documentation.
+ */
+static
+NTSTATUS
+NTAPI
+MiExtensionNotPresent(VOID)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+static
+VOID
+MiBindExtensionImports(
+    _In_ PVOID ImageBase,
+    _In_ PIMAGE_IMPORT_DESCRIPTOR ImportDescriptor)
+{
+    PIMAGE_THUNK_DATA Name = (PVOID)((ULONG_PTR)ImageBase + ImportDescriptor->OriginalFirstThunk);
+    PIMAGE_THUNK_DATA Address = (PVOID)((ULONG_PTR)ImageBase + ImportDescriptor->FirstThunk);
+    PLDR_DATA_TABLE_ENTRY Kernel;
+    PVOID Function;
+
+    /* The kernel is the first module of the list */
+    Kernel = CONTAINING_RECORD(PsLoadedModuleList.Flink, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+
+    for (; Name->u1.AddressOfData; Name++, Address++)
+    {
+        PIMAGE_IMPORT_BY_NAME Import = NULL;
+
+        Function = NULL;
+        if (!IMAGE_SNAP_BY_ORDINAL(Name->u1.Ordinal))
+        {
+            Import = (PVOID)((ULONG_PTR)ImageBase + Name->u1.AddressOfData);
+            Function = RtlFindExportedRoutineByName(Kernel->DllBase, (PCHAR)Import->Name);
+        }
+        if (Function == NULL)
+        {
+            DPRINT1("Optional, and we don't have it: %s!%s\n",
+                    (PCHAR)ImageBase + ImportDescriptor->Name,
+                    Import ? (PCHAR)Import->Name : "(by number)");
+            Function = (PVOID)MiExtensionNotPresent;
+        }
+        Address->u1.Function = (ULONG_PTR)Function;
+    }
+}
+#endif /* _WIN64 */
+
 NTSTATUS
 NTAPI
 MiResolveImageReferences(IN PVOID ImageBase,
@@ -1295,6 +1346,24 @@ MiResolveImageReferences(IN PVOID ImageBase,
             /* Reference these modules */
             ReferenceNeeded = TRUE;
         }
+
+#ifdef _WIN64
+        /* Functions that may be missing */
+        if (!_strnicmp(ImportName, "ext-ms-win-", sizeof("ext-ms-win-") - 1))
+        {
+            MiBindExtensionImports(ImageBase, ImportDescriptor);
+
+            /* The last one also has to report what an earlier one missed */
+            if (!NT_SUCCESS(ImportStatus) &&
+                (!ImportDescriptor[1].Name || !ImportDescriptor[1].OriginalFirstThunk))
+            {
+                Status = ImportStatus;
+                goto Failure;
+            }
+            ImportDescriptor++;
+            continue;
+        }
+#endif
 
         /* Now setup a unicode string for the import */
         RtlInitAnsiString(&TempString, ImportName);

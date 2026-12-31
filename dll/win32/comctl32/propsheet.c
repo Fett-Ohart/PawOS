@@ -60,6 +60,10 @@
 #include "prsht.h"
 #include "comctl32.h"
 
+#ifdef __REACTOS__
+#include <reactos/pawstrip.h>
+#endif
+
 #include "wine/debug.h"
 
 #define HPROPSHEETPAGE_MAGIC 0x5A9234E3
@@ -1682,6 +1686,13 @@ static VOID PROPSHEET_LoadWizardBitmaps(PropSheetInfo *psInfo)
     if ((psInfo->ppshheader.dwFlags & PSH_WATERMARK) &&
         !(psInfo->ppshheader.dwFlags & PSH_USEHBMWATERMARK))
     {
+#ifdef __REACTOS__
+      /* PawOS: in the size that fits the screen */
+      if (PawStrip_Scale(96) != 96)
+        psInfo->ppshheader.hbmWatermark =
+          PawPicture_LoadSize(psInfo->ppshheader.hInstance, psInfo->ppshheader.pszbmWatermark, 0, 0);
+      else
+#endif
       psInfo->ppshheader.hbmWatermark =
         CreateMappedBitmap(psInfo->ppshheader.hInstance, (INT_PTR)psInfo->ppshheader.pszbmWatermark, 0, NULL, 0);
     }
@@ -1694,11 +1705,11 @@ static VOID PROPSHEET_LoadWizardBitmaps(PropSheetInfo *psInfo)
       /* PawOS: a 32-bit picture keeps its see-through parts */
       BITMAP bm;
       psInfo->ppshheader.hbmHeader =
-        LoadImageW(psInfo->ppshheader.hInstance, psInfo->ppshheader.pszbmHeader,
-                   IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+        PawPicture_LoadSize(psInfo->ppshheader.hInstance, psInfo->ppshheader.pszbmHeader, 0, 0);
       if (psInfo->ppshheader.hbmHeader)
       {
-        if (GetObjectW(psInfo->ppshheader.hbmHeader, sizeof(bm), &bm) && PROPSHEET_HasAlpha(&bm))
+        if (PawStrip_Scale(96) != 96 ||
+            (GetObjectW(psInfo->ppshheader.hbmHeader, sizeof(bm), &bm) && PROPSHEET_HasAlpha(&bm)))
           return;
         DeleteObject(psInfo->ppshheader.hbmHeader);
       }
@@ -3552,20 +3563,29 @@ static LRESULT PROPSHEET_Paint(HWND hwnd, HDC hdcParam)
 
                 /* Draw the header bitmap. It's always centered like a
                  * common 49 x 49 bitmap. */
+#ifdef __REACTOS__
+                const int box = PawStrip_Scale(49);
+                margin = (rzone.bottom - box) / 2;
+#else
                 margin = (rzone.bottom - 49) / 2;
+#endif
 #ifdef __REACTOS__
                 if (psInfo->ppshheader.hbmHeader && PROPSHEET_HasAlpha(&bm))
                 {
                     BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-                    GdiAlphaBlend(hdc, rzone.right - 49 - margin, margin,
-                                  min(bm.bmWidth, 49), min(bm.bmHeight, 49), hdcSrc, 0, 0,
-                                  min(bm.bmWidth, 49), min(bm.bmHeight, 49), bf);
+                    GdiAlphaBlend(hdc, rzone.right - box - margin, margin,
+                                  min(bm.bmWidth, box), min(bm.bmHeight, box), hdcSrc, 0, 0,
+                                  min(bm.bmWidth, box), min(bm.bmHeight, box), bf);
                 }
                 else
-#endif
+                BitBlt(hdc, rzone.right - box - margin, margin,
+                        min(bm.bmWidth, box), min(bm.bmHeight, box),
+                        hdcSrc, 0, 0, SRCCOPY);
+#else
                 BitBlt(hdc, rzone.right - 49 - margin, margin,
                         min(bm.bmWidth, 49), min(bm.bmHeight, 49),
                         hdcSrc, 0, 0, SRCCOPY);
+#endif
 
                 /* NOTE: Native COMCTL32 draws a white stripe over the bitmap
                  * if its height is smaller than 49 pixels. Because the reason
@@ -3585,13 +3605,13 @@ static LRESULT PROPSHEET_Paint(HWND hwnd, HDC hdcParam)
 	oldBkMode = SetBkMode (hdc, TRANSPARENT); 
 
 	if (flags & PSP_USEHEADERTITLE) {
-	    SetRect(&r, 20, 10, 0, 0);
+	    SetRect(&r, PawStrip_Scale(20), PawStrip_Scale(10), 0, 0);
             HPSP_draw_text(hpsp, hdc, TRUE, &r, DT_LEFT | DT_SINGLELINE | DT_NOCLIP);
 	}
 
 	if (flags & PSP_USEHEADERSUBTITLE) {
 	    SelectObject(hdc, psInfo->hFont);
-	    SetRect(&r, 40, 25, rzone.right - 69, rzone.bottom);
+	    SetRect(&r, PawStrip_Scale(40), PawStrip_Scale(25), rzone.right - PawStrip_Scale(69), rzone.bottom);
             HPSP_draw_text(hpsp, hdc, FALSE, &r, DT_LEFT | DT_WORDBREAK);
 	}
 
@@ -3624,7 +3644,7 @@ static LRESULT PROPSHEET_Paint(HWND hwnd, HDC hdcParam)
 	hbmp = SelectObject(hdcSrc, psInfo->ppshheader.hbmWatermark);
 
         /* The watermark is truncated to a width of 164 pixels */
-        r.right = min(r.right, 164);
+        r.right = min(r.right, PawStrip_Scale(164));
 	BitBlt(hdc, 0, offsety, min(bm.bmWidth, r.right),
 	       min(bm.bmHeight, r.bottom), hdcSrc, 0, 0, SRCCOPY);
 

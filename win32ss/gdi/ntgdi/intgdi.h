@@ -131,6 +131,7 @@ IntGetSystemPaletteEntries(HDC  hDC,
                            LPPALETTEENTRY  pe);
 
 VOID  FASTCALL CreateStockObjects (VOID);
+VOID  FASTCALL StockFontsSetDpi (ULONG Dpi);
 VOID  FASTCALL CreateSysColorObjects (VOID);
 
 PPOINT GDI_Bezier (const POINT *Points, INT count, PINT nPtsOut);

@@ -200,4 +200,13 @@ NORMAL_NORMALGROUPEXPAND_BMP BITMAP "bitmaps/dummy.bmp"
 /* UTF-8 */
 #pragma code_page(65001)
 
+/* the same pictures for 125 % and more, see dll/win32/uxtheme/art.c */
+ART120 PAWART "art/120.bin"
+ART144 PAWART "art/144.bin"
+ART168 PAWART "art/168.bin"
+ART192 PAWART "art/192.bin"
+ART216 PAWART "art/216.bin"
+ART240 PAWART "art/240.bin"
+ART288 PAWART "art/288.bin"
+
 #include "lang/en-US.rc"
