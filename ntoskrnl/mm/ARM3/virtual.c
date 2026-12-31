@@ -1145,8 +1145,16 @@ MiDoPoolCopy(IN PEPROCESS SourceProcess,
         // Allocate pool
         //
         PoolAddress = ExAllocatePoolWithTag(NonPagedPool, TotalSize, 'VmRw');
-        if (!PoolAddress) ASSERT(FALSE);
-        HavePoolAddress = TRUE;
+        if (PoolAddress)
+        {
+            HavePoolAddress = TRUE;
+        }
+        else
+        {
+            /* No memory: the stack will do, in smaller pieces */
+            PoolAddress = (PVOID)StackBuffer;
+            CurrentSize = MI_POOL_COPY_BYTES;
+        }
     }
 
     //
@@ -3847,8 +3855,7 @@ MiLockVirtualMemory(
             TempStatus = MmAccessFault(TRUE, CurrentVa, KernelMode, (PVOID)(ULONG_PTR)0xBADBADA3BADBADA3ULL);
             if (!NT_SUCCESS(TempStatus))
             {
-                // This should only happen, when remote backing storage is not accessible
-                ASSERT(FALSE);
+                // Remote backing storage is not accessible, or no memory is left
                 Status = TempStatus;
                 goto Cleanup;
             }
@@ -5679,6 +5686,10 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     // system down. The limit leaves out the pager's reserve, which can hold
     // these few pages.
     //
+    // The stacks of all others may use what is kept back from programs. They
+    // are the last ones that can cope with a "no": without this, whoever fills
+    // the memory takes the desktop along, which only wanted to open a menu.
+    //
     CommitCharge = 1 + LastPte - PointerPte;
     MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
     CommitCharge -= MiCalculatePageCommitment(StartingAddress,
@@ -5688,9 +5699,9 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
     if ((CommitCharge != 0) &&
         !MiChargeCommitment(CommitCharge,
-                            ((PreviousMode == KernelMode) &&
-                             (Protect & PAGE_GUARD) &&
-                             Process->BreakOnTermination) ? MiCommitForce : MiCommitUser))
+                            ((PreviousMode == KernelMode) && (Protect & PAGE_GUARD)) ?
+                                (Process->BreakOnTermination ? MiCommitForce : MiCommitSystem) :
+                                MiCommitUser))
     {
         DPRINT1("Committing %Iu pages would exceed the commit limit "
                 "(%Iu of %Iu charged)\n",
