@@ -267,6 +267,10 @@ PDEVOBJ_vFilterDriverHooks(
     if (pldev->ldevtype != LDEV_DEVICE_DISPLAY)
         return;
 
+    /* PawOS: this driver lets GDI do all the drawing, and its hooks are how it learns what to show */
+    if (ppdev->pSurface && ppdev->pSurface->SurfObj.iType == STYPE_BITMAP)
+        return;
+
     if (dwAccelerationLevel >= 1)
     {
         ppdev->apfn[INDEX_DrvSetPointerShape] = NULL;

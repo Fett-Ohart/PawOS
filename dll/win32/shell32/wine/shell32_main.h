@@ -55,6 +55,7 @@ SH32_ExtCoCreateInstance(
 /* Iconcache */
 #define INVALID_INDEX -1
 BOOL SIC_Initialize(void);
+BOOL SIC_UpdateSize(void);
 void SIC_Destroy(void) DECLSPEC_HIDDEN;
 BOOL PidlToSicIndex (IShellFolder * sh, LPCITEMIDLIST pidl, BOOL bBigIcon, UINT uFlags, int * pIndex) DECLSPEC_HIDDEN;
 INT SIC_GetIconIndex (LPCWSTR sSourceFile, INT dwSourceIndex, DWORD dwFlags ) DECLSPEC_HIDDEN;

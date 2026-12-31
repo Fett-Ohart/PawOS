@@ -13,6 +13,7 @@
 #include <windowsx.h>
 #include <commctrl.h>
 #include <ndk/pofuncs.h>
+#include <reactos/pawstrip.h>
 
 /* Macros for fancy shutdown dialog */
 #define FONT_POINT_SIZE                 13
@@ -22,8 +23,8 @@
 #define FANCY_MIDDLE_COLOR              RGB(36, 22, 76)
 
 /* Bitmap's size for buttons */
-#define CX_BITMAP                       33
-#define CY_BITMAP                       33
+#define CX_BITMAP                       PawStrip_Scale(33)
+#define CY_BITMAP                       PawStrip_Scale(33)
 
 #define NUMBER_OF_BUTTONS               4
 
@@ -945,7 +946,7 @@ ShutdownOnFriendlyInit(
     pContext->hBrush = CreateSolidBrush(FANCY_MIDDLE_COLOR);
 
     /* Gather image strip */
-    pContext->hImageStrip = LoadBitmapW(pgContext->hDllInstance, MAKEINTRESOURCEW(IDB_IMAGE_STRIP));
+    pContext->hImageStrip = PawPicture_LoadSize(pgContext->hDllInstance, MAKEINTRESOURCEW(IDB_IMAGE_STRIP), CX_BITMAP, 10 * CY_BITMAP);
 
     /* Set the boolean flags to false */
     pContext->bIsSleepButtonReplaced = FALSE;
@@ -1107,6 +1108,8 @@ ShutdownDialogProc(
             pContext = (PSHUTDOWN_DLG_CONTEXT)lParam;
             SetWindowLongPtrW(hDlg, GWLP_USERDATA, (LONG_PTR)pContext);
             ShutdownOnInit(hDlg, pContext);
+            PawPicture_Set(hDlg, IDC_DLG_BG, pContext->pgContext->hDllInstance, IDI_DLG_BG, TRUE);
+            PawPicture_Set(hDlg, IDC_ROSLOGO_WHITE, pContext->pgContext->hDllInstance, IDI_ROSLOGO_FLAG, FALSE);
             return TRUE;
         }
 

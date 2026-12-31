@@ -454,6 +454,14 @@ ConCfgInitDefaultSettings(
     ConsoleInfo->FontFamily = FF_DONTCARE;
     ConsoleInfo->FontWeight = FW_NORMAL; // FW_DONTCARE;
 
+    /* PawOS: the VGA letters exist in one size only. On a sharper screen take letters that can grow. */
+    if (GetSystemMetrics(SM_CYICON) > 32)
+    {
+        StringCchCopyW(ConsoleInfo->FaceName, ARRAYSIZE(ConsoleInfo->FaceName), L"DejaVu Sans Mono");
+        ConsoleInfo->FontSize.Y = (SHORT)MulDiv(16, GetSystemMetrics(SM_CYICON), 32);
+        ConsoleInfo->FontFamily = FIXED_PITCH | FF_MODERN | TMPF_VECTOR | TMPF_TRUETYPE;
+    }
+
     /* Initialize the default properties */
 
 // #define DEFAULT_HISTORY_COMMANDS_NUMBER 50

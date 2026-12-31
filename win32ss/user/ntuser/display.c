@@ -895,7 +895,30 @@ UserChangeDisplaySettings(
             /* Another screen size may call for another scale, but a game that borrows
              * the screen for a while doesn't change the desktop */
             if (!(flags & CDS_FULLSCREEN))
+            {
+                PWND pwndDesktop = UserGetDesktopWindow();
+
+                /* The wallpaper is stretched to the size of this window */
+                if (pwndDesktop)
+                {
+                    co_WinPosSetWindowPos(pwndDesktop, NULL, 0, 0,
+                                          gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN],
+                                          SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+                }
+
                 UserApplyScale();
+
+                /* The wallpaper was stretched for the old size */
+                if (gspv.hbmWallpaper && gspv.awcWallpaper[0])
+                {
+                    WCHAR awcWallpaper[MAX_PATH + 1];
+                    UNICODE_STRING ustrWallpaper;
+
+                    RtlCopyMemory(awcWallpaper, gspv.awcWallpaper, sizeof(awcWallpaper));
+                    RtlInitUnicodeString(&ustrWallpaper, awcWallpaper);
+                    UserSystemParametersInfo(SPI_SETDESKWALLPAPER, 0, &ustrWallpaper, 0);
+                }
+            }
         }
 
         /*

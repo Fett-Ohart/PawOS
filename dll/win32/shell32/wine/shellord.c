@@ -1995,7 +1995,10 @@ BOOL WINAPI WriteCabinetState(CABINETSTATE *cs)
  */
 BOOL WINAPI FileIconInit(BOOL bFullInit)
 {
-    return SIC_Initialize();
+    BOOL ret = SIC_Initialize();
+    if (bFullInit)
+        SIC_UpdateSize();
+    return ret;
 }
 
 /*************************************************************************

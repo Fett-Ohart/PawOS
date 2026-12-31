@@ -1277,6 +1277,13 @@ IntEngMaskBlt(
                             &ptMask,
                             pbo,
                             pptlBrushOrg);
+
+        /* A driver that keeps the picture in normal memory has to hear what changed */
+        if (ret && psoDest->hdev &&
+            (CONTAINING_RECORD(psoDest, SURFACE, SurfObj)->flags & HOOK_COPYBITS))
+        {
+            GDIDEVFUNCS(psoDest).CopyBits(psoDest, psoDest, NULL, NULL, &rcDest, (PPOINTL)&rcDest);
+        }
     }
 
     return ret;

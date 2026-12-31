@@ -473,53 +473,6 @@ UefiHwPrepareForReactOS(VOID)
     FramebufData->Revision = 3;
 }
 
-/* PawOS: how big the screen really is, in millimeters. Win32k picks the size of everything by it. */
-static VOID
-DetectMonitor(
-    _In_ PCONFIGURATION_COMPONENT_DATA ControllerKey)
-{
-    PCONFIGURATION_COMPONENT_DATA MonitorKey;
-    PCM_PARTIAL_RESOURCE_LIST PartialResourceList;
-    PCM_MONITOR_DEVICE_DATA MonitorData;
-    UCHAR Edid[128];
-    ULONG Size;
-
-    if (!UefiVideoGetEdid(Edid) || !Edid[21] || !Edid[22])
-        return;
-
-    Size = sizeof(CM_PARTIAL_RESOURCE_LIST) + sizeof(*MonitorData);
-    PartialResourceList = FrLdrHeapAlloc(Size, TAG_HW_RESOURCE_LIST);
-    if (PartialResourceList == NULL)
-        return;
-
-    RtlZeroMemory(PartialResourceList, Size);
-    PartialResourceList->Version  = 1;
-    PartialResourceList->Revision = 1;
-    PartialResourceList->Count = 1;
-    PartialResourceList->PartialDescriptors[0].Type = CmResourceTypeDeviceSpecific;
-    PartialResourceList->PartialDescriptors[0].ShareDisposition = CmResourceShareUndetermined;
-    PartialResourceList->PartialDescriptors[0].u.DeviceSpecificData.DataSize = sizeof(*MonitorData);
-
-    MonitorData = (PCM_MONITOR_DEVICE_DATA)(PartialResourceList + 1);
-    MonitorData->Version = 1;
-    MonitorData->Revision = 1;
-    MonitorData->HorizontalScreenSize = Edid[21] * 10;
-    MonitorData->VerticalScreenSize = Edid[22] * 10;
-    MonitorData->HorizontalResolution = Edid[56] | ((Edid[58] & 0xF0) << 4);
-    MonitorData->VerticalResolution = Edid[59] | ((Edid[61] & 0xF0) << 4);
-
-    FldrCreateComponentKey(ControllerKey,
-                           PeripheralClass,
-                           MonitorPeripheral,
-                           Output | ConsoleOut,
-                           0,
-                           0xFFFFFFFF,
-                           "UEFI Screen",
-                           PartialResourceList,
-                           Size,
-                           &MonitorKey);
-}
-
 static VOID
 DetectDisplayController(
     _In_ PCONFIGURATION_COMPONENT_DATA BusKey)
@@ -528,6 +481,7 @@ DetectDisplayController(
     PCM_PARTIAL_RESOURCE_LIST PartialResourceList;
     PCM_PARTIAL_RESOURCE_DESCRIPTOR PartialDescriptor;
     PCM_FRAMEBUF_DEVICE_DATA FramebufData;
+    UCHAR Edid[128];
     ULONG Size;
 
     if (!VramAddress || (VramSize == 0) || !FrameBufferData)
@@ -581,7 +535,9 @@ DetectDisplayController(
                            Size,
                            &ControllerKey);
 
-    DetectMonitor(ControllerKey);
+    /* PawOS: how big the screen really is */
+    if (UefiVideoGetEdid(Edid))
+        FldrCreateMonitorKey(ControllerKey, Edid, "UEFI Screen");
 }
 
 static

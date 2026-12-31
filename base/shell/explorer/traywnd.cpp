@@ -2600,6 +2600,8 @@ ChangePos:
             m_StartButton.UpdateImage();
             m_StartButton.UpdateSize();
             UpdateFonts();
+            if (g_TaskbarSettings.UpdateDpi())
+                RegLoadSettings();
             AlignControls(NULL);
             CheckTrayWndPosition();
         }

@@ -45,6 +45,7 @@
 #include <reactos/version.h>
 #include <reactos/buildno.h>
 #include <reactos/rosbrand.h>
+#include <reactos/pawstrip.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -1093,12 +1094,8 @@ static INT_PTR CALLBACK AboutDlgProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM
                 HMODULE hBrand = LoadLibraryExW(L"rosbrand.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
                 if (hBrand)
                 {
-                    hLogoBmp = LoadImage(hBrand,
-                                         MAKEINTRESOURCE(IDB_BRAND_BANNER),
-                                         IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
-                    hLineBmp = LoadImage(hBrand,
-                                         MAKEINTRESOURCE(IDB_BRAND_BANNERLINE),
-                                         IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
+                    hLogoBmp = PawPicture_Load(hBrand, IDB_BRAND_BANNER);
+                    hLineBmp = PawPicture_Load(hBrand, IDB_BRAND_BANNERLINE);
                 }
 
                 if (hLogoBmp && hLineBmp)

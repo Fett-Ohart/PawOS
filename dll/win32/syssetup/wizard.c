@@ -27,6 +27,7 @@
 
 #define NDEBUG
 #include <debug.h>
+#include <reactos/pawstrip.h>
 
 typedef struct _REGISTRATIONDATA
 {
@@ -2036,14 +2037,14 @@ ThemePageDlgProc(HWND hwndDlg,
             hListView = GetDlgItem(hwndDlg, IDC_THEMEPICKER);
 
             /* Common */
-            himl = ImageList_Create(180, 163, ILC_COLOR32 | ILC_MASK, ARRAYSIZE(Themes), 1);
+            himl = ImageList_Create(PawStrip_Scale(180), PawStrip_Scale(163), ILC_COLOR32 | ILC_MASK, ARRAYSIZE(Themes), 1);
             lvi.mask = LVIF_TEXT | LVIF_IMAGE |LVIF_STATE;
 
             for (n = 0; n < ARRAYSIZE(Themes); ++n)
             {
                 WCHAR DisplayName[100] = {0};
                 /* Load the bitmap */
-                HANDLE image = LoadImageW(hDllInstance, Themes[n].PreviewBitmap, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+                HANDLE image = PawPicture_LoadSize(hDllInstance, Themes[n].PreviewBitmap, PawStrip_Scale(180), PawStrip_Scale(163));
                 ImageList_AddMasked(himl, image, RGB(255,0,255));
 
                 /* Load the string */
@@ -2063,7 +2064,7 @@ ThemePageDlgProc(HWND hwndDlg,
             ListView_SetBkColor(hListView, CLR_NONE);
             ListView_SetTextBkColor(hListView, CLR_NONE);
             /* Reduce the size between the items */
-            ListView_SetIconSpacing(hListView, 190, 173);
+            ListView_SetIconSpacing(hListView, PawStrip_Scale(190), PawStrip_Scale(173));
             break;
         }
 

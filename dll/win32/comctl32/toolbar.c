@@ -140,6 +140,7 @@ typedef struct
     INT      nOldHit;
     INT      nHotItem;        /* index of the "hot" item */
     SIZE     szPadding;       /* padding values around button */
+    BOOL     bPaddingSet;     /* the program chose the padding, so it doesn't follow the screen's scale */
 #ifdef __REACTOS__
     SIZE     szBarPadding;       /* padding values around the toolbar (NOT USED BUT STORED) */
     SIZE     szSpacing;       /* spacing values between buttons */
@@ -206,15 +207,18 @@ typedef enum
     IMAGE_LIST_DISABLED
 } IMAGE_LIST_TYPE;
 
-#define SEPARATOR_WIDTH    8
+/* PawOS: sizes for 100%, in the real pixels of this screen */
+#define SCALED(n)          MulDiv((n), GetSystemMetrics(SM_CXSMICON), 16)
+
+#define SEPARATOR_WIDTH    SCALED(8)
 #define TOP_BORDER         2
 #define BOTTOM_BORDER      2
-#define DDARROW_WIDTH      11
-#define ARROW_HEIGHT       3
+#define DDARROW_WIDTH      SCALED(11)
+#define ARROW_HEIGHT       SCALED(3)
 #define INSERTMARK_WIDTH   2
 
-#define DEFPAD_CX 7
-#define DEFPAD_CY 6
+#define DEFPAD_CX SCALED(7)
+#define DEFPAD_CY SCALED(6)
 
 #ifdef __REACTOS__
 /* default space between buttons and between rows */
@@ -623,6 +627,19 @@ TOOLBAR_DrawArrow (HDC hdc, INT left, INT top, COLORREF clr)
 {
     INT x, y;
     HPEN hPen, hOldPen;
+
+    if (ARROW_HEIGHT > 3)
+    {
+        /* A triangle, one line after the other */
+        COLORREF clrOld = SetBkColor(hdc, clr);
+        for (y = 0; y < ARROW_HEIGHT; y++)
+        {
+            RECT rc = { left + SCALED(2) + y, top + y, left + SCALED(2) + 2 * ARROW_HEIGHT - 1 - y, top + y + 1 };
+            ExtTextOutW(hdc, 0, 0, ETO_OPAQUE, &rc, NULL, 0, NULL);
+        }
+        SetBkColor(hdc, clrOld);
+        return;
+    }
 
     if (!(hPen = CreatePen( PS_SOLID, 1, clr))) return;
     hOldPen = SelectObject ( hdc, hPen );
@@ -1846,6 +1863,12 @@ TOOLBAR_CalcToolbar (TOOLBAR_INFO *infoPtr)
 {
     SIZE  sizeString, sizeButton;
     BOOL validImageList = FALSE;
+
+    if (!infoPtr->bPaddingSet)
+    {
+        infoPtr->szPadding.cx = DEFPAD_CX;
+        infoPtr->szPadding.cy = DEFPAD_CY;
+    }
 
     TOOLBAR_CalcStrings (infoPtr, &sizeString);
 
@@ -5073,6 +5096,7 @@ TOOLBAR_SetMetrics(TOOLBAR_INFO *infoPtr, TBMETRICS *pMetrics)
 
     if (pMetrics->dwMask & TBMF_PAD)
     {
+        infoPtr->bPaddingSet = TRUE;
         infoPtr->szPadding.cx = pMetrics->cxPad;
         infoPtr->szPadding.cy = pMetrics->cyPad;
         changed = TRUE;
@@ -5116,6 +5140,7 @@ TOOLBAR_SetPadding (TOOLBAR_INFO *infoPtr, LPARAM lParam)
     DWORD  oldPad;
 
     oldPad = MAKELONG(infoPtr->szPadding.cx, infoPtr->szPadding.cy);
+    infoPtr->bPaddingSet = TRUE;
     infoPtr->szPadding.cx = min(LOWORD((DWORD)lParam), GetSystemMetrics(SM_CXEDGE));
     infoPtr->szPadding.cy = min(HIWORD((DWORD)lParam), GetSystemMetrics(SM_CYEDGE));
     TRACE("cx %ld, cy %ld\n", infoPtr->szPadding.cx, infoPtr->szPadding.cy);

@@ -26,8 +26,8 @@ The graft is built on 7.4 already. FRL is a switch in `amdgpu.dcfeaturemask`, bi
 | Sound over the cable, stereo and surround | half: the card sends it, and tells which formats the TV takes (ELD) | our HD Audio driver has to find the card's own sound part, read the ELD, and offer 2, 6 and 8 channels |
 | TV goes to sleep or changes input, then comes back | yes: it notices the plug and trains the connection again | NT must keep the desktop as it was while no screen is there, and not fall back to 1024x768 |
 | HDR | yes | nothing in PawOS knows HDR yet; later |
-| Turning the TV on and off with the PC (CEC) | not on these cards' HDMI port | needs an extra adapter; skip |
-| Readable from the couch | - | done here: the size of everything, `win32ss/user/ntuser/scale.c` |
+| Turning the TV on and off with the PC (CEC) | the driver has the hooks for it; whether an RX 6800's HDMI port has the wire is not checked | later, if at all |
+| Readable from the couch | - | done here: the size of everything, `win32ss/user/ntuser/scale.c`. A screen 87 cm or wider counts as a TV; it reads the EDID that videoprt keeps in `HARDWARE\DEVICEMAP\VIDEO`, value `ScreenEdid`, or what the PC's firmware told the boot loader |
 
 ## Order of work
 

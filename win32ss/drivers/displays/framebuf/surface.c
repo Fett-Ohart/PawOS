@@ -96,6 +96,35 @@ DrvEnableSurface(
    ScreenSize.cx = ppdev->ScreenWidth;
    ScreenSize.cy = ppdev->ScreenHeight;
 
+   /*
+    * PawOS: let GDI draw in normal memory and copy what changes to the screen,
+    * see shadow.c. Without the memory for it, GDI draws on the screen itself.
+    */
+   ppdev->ShadowPtr = NULL;
+   hSurface = (HSURF)EngCreateBitmap(ScreenSize, 0, BitmapType, BMF_TOPDOWN | BMF_KMSECTION, NULL);
+   if (hSurface != NULL)
+   {
+      SURFOBJ *pso = EngLockSurface(hSurface);
+
+      if (pso != NULL)
+      {
+         ppdev->ShadowPtr = pso->pvScan0;
+         ppdev->ShadowDelta = pso->lDelta;
+         EngUnlockSurface(pso);
+      }
+      if (ppdev->ShadowPtr != NULL &&
+          EngAssociateSurface(hSurface, ppdev->hDevEng,
+                              HOOK_BITBLT | HOOK_COPYBITS | HOOK_SYNCHRONIZE | HOOK_TEXTOUT |
+                              HOOK_LINETO | HOOK_STROKEPATH | HOOK_FILLPATH | HOOK_STROKEANDFILLPATH |
+                              HOOK_STRETCHBLT | HOOK_ALPHABLEND | HOOK_TRANSPARENTBLT | HOOK_GRADIENTFILL))
+      {
+         ppdev->hSurfEng = hSurface;
+         return hSurface;
+      }
+      ppdev->ShadowPtr = NULL;
+      EngDeleteSurface(hSurface);
+   }
+
    hSurface = (HSURF)EngCreateBitmap(ScreenSize, ppdev->ScreenDelta, BitmapType,
                                      (ppdev->ScreenDelta > 0) ? BMF_TOPDOWN : 0,
                                      ppdev->ScreenPtr);
@@ -139,6 +168,7 @@ DrvDisableSurface(
 
    EngDeleteSurface(ppdev->hSurfEng);
    ppdev->hSurfEng = NULL;
+   ppdev->ShadowPtr = NULL;
 
 #ifdef EXPERIMENTAL_MOUSE_CURSOR_SUPPORT
    /* Clear all mouse pointer surfaces. */
@@ -188,6 +218,9 @@ DrvAssertMode(
       {
 	     IntSetPalette(dhpdev, ppdev->PaletteEntries, 0, 256);
       }
+
+      /* The screen may have lost its picture, the shadow didn't */
+      ShadowShow(ppdev, NULL);
 
       return TRUE;
    }

@@ -21,12 +21,36 @@
 #include "uxthemep.h"
 
 #include <stdlib.h>
+#include <reactos/pawstrip.h>
 
 /***********************************************************************
  * Defines and global variables
  */
 
 extern ATOM atDialogThemeEnabled;
+
+/* A smooth, smaller copy of a part of a picture with see-through parts */
+static HBITMAP UXTHEME_ShrinkPart(HDC hdc, HBITMAP hbm, const RECT *prc, LONG cx, LONG cy)
+{
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), prc->right - prc->left, -(prc->bottom - prc->top), 1, 32, BI_RGB } };
+    HDC hdcFrom = CreateCompatibleDC(hdc), hdcTo = CreateCompatibleDC(hdc);
+    HBITMAP hbmPart = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, NULL, NULL, 0), hbmNew = NULL;
+
+    if (hdcFrom && hdcTo && hbmPart)
+    {
+        HGDIOBJ hOldFrom = SelectObject(hdcFrom, hbm), hOldTo = SelectObject(hdcTo, hbmPart);
+        BOOL ok = BitBlt(hdcTo, 0, 0, prc->right - prc->left, prc->bottom - prc->top, hdcFrom, prc->left, prc->top, SRCCOPY);
+        GdiFlush();
+        SelectObject(hdcFrom, hOldFrom);
+        SelectObject(hdcTo, hOldTo);
+        if (ok)
+            hbmNew = PawPicture_Resize(hbmPart, cx, cy);
+    }
+    if (hbmPart) DeleteObject(hbmPart);
+    if (hdcFrom) DeleteDC(hdcFrom);
+    if (hdcTo) DeleteDC(hdcTo);
+    return hbmNew;
+}
 
 /***********************************************************************/
 
@@ -525,6 +549,7 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
     BOOL hasAlpha;
     MARGINS sm;
     GDI_DRAW_STREAM DrawStream;
+    HBITMAP hbmSmall = NULL;
 
     hr = UXTHEME_LoadImage(hTheme, hdc, iPartId, iStateId, pRect, FALSE, &bmpSrc, &rcSrc, &hasAlpha);
     if(FAILED(hr)) 
@@ -561,6 +586,24 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
         *pRect = rcDst;
     }
 
+    /* PawOS: a picture that only stretches sideways, but is taller than its place (the Start
+     * button on a slim taskbar). Make all of it smaller, or its ends would look squashed. */
+    if (hasAlpha && sizingtype == ST_STRETCH && !sm.cyTopHeight && !sm.cyBottomHeight &&
+        dstSize.y > 0 && dstSize.y < rcSrc.bottom - rcSrc.top)
+    {
+        LONG cx = rcSrc.right - rcSrc.left, cy = rcSrc.bottom - rcSrc.top;
+        LONG cxNew = max(MulDiv(cx, dstSize.y, cy), 1);
+
+        hbmSmall = UXTHEME_ShrinkPart(hdc, bmpSrc, &rcSrc, cxNew, dstSize.y);
+        if (hbmSmall)
+        {
+            bmpSrc = hbmSmall;
+            SetRect(&rcSrc, 0, 0, cxNew, dstSize.y);
+            sm.cxLeftWidth = MulDiv(sm.cxLeftWidth, dstSize.y, cy);
+            sm.cxRightWidth = MulDiv(sm.cxRightWidth, dstSize.y, cy);
+        }
+    }
+
     DrawStream.signature = 0x44727753;
     DrawStream.reserved = 0;
     DrawStream.unknown1 = 1;
@@ -587,7 +630,10 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
         DrawStream.drawOption |= DS_TRUESIZE;
 
     GdiDrawStream(hdc, sizeof(DrawStream), &DrawStream);  
-    return HRESULT_FROM_WIN32(GetLastError());
+    hr = HRESULT_FROM_WIN32(GetLastError());
+    if (hbmSmall)
+        DeleteObject(hbmSmall);
+    return hr;
 }
 
 /***********************************************************************

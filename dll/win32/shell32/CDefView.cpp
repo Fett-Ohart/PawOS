@@ -245,6 +245,7 @@ private:
     CComPtr<IShellFolderViewDual> m_pShellFolderViewDual;
     ClipboardViewerChain      m_ClipboardChain;
     CListView                 m_ListView;
+    INT                       m_cxLargeIcons = 0;
     HWND                      m_hWndParent;
     FOLDERSETTINGS            m_FolderSettings;
     HMENU                     m_hMenu;                // Handle to the menu bar of the browser
@@ -1014,6 +1015,7 @@ BOOL CDefView::InitList()
     Shell_GetImageLists(&big_icons, &small_icons);
     m_ListView.SetImageList(big_icons, LVSIL_NORMAL);
     m_ListView.SetImageList(small_icons, LVSIL_SMALL);
+    m_cxLargeIcons = ShellLargeIconSize;
 
     m_hMenuArrangeModes = CreateMenu();
 
@@ -3122,6 +3124,24 @@ LRESULT CDefView::OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL 
         ListExBits |= SHELL_GetIconUnderlineFlags();
     }
     m_ListView.SetExtendedListViewStyle(ListExBits, ListExMask);
+
+    /* Everything on the screen got a new size? The icons follow. */
+    if (wParam == SPI_SETNONCLIENTMETRICS)
+    {
+        HIMAGELIST big_icons, small_icons;
+        INT cx = 0, cy = 0;
+
+        SIC_UpdateSize();
+        Shell_GetImageLists(&big_icons, &small_icons);
+        ImageList_GetIconSize(big_icons, &cx, &cy);
+        if (cx != m_cxLargeIcons)
+        {
+            m_cxLargeIcons = cx;
+            m_ListView.SetImageList(big_icons, LVSIL_NORMAL);
+            m_ListView.SetImageList(small_icons, LVSIL_SMALL);
+            m_ListView.InvalidateRect(NULL, TRUE);
+        }
+    }
 
     /* The room for each icon follows the size of the letters. Keep the icons in the
      * same places of the new grid, or the names would run into the icons below them. */

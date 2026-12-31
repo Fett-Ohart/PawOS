@@ -63,9 +63,10 @@ static INT
 SIC_GetLargeIconSize(VOID)
 {
     // NOTE: Shell icon size is always square
+    // The stored size is meant for 100%, it grows with the screen's scale
     INT nDefaultSize = GetSystemMetrics(SM_CXICON);
-    INT nIconSize = SIC_GetMetricsValue(L"Shell Icon Size", nDefaultSize);
-    return (nIconSize > 0) ? nIconSize : nDefaultSize;
+    INT nIconSize = SIC_GetMetricsValue(L"Shell Icon Size", 32);
+    return (nIconSize > 0) ? MulDiv(nIconSize, nDefaultSize, 32) : nDefaultSize;
 }
 
 static INT
@@ -73,8 +74,8 @@ SIC_GetSmallIconSize(VOID)
 {
     // NOTE: Shell icon size is always square
     INT nDefaultSize = GetSystemMetrics(SM_CXSMICON);
-    INT nIconSize = SIC_GetMetricsValue(L"Shell Small Icon Size", nDefaultSize);
-    return (nIconSize > 0) ? nIconSize : nDefaultSize;
+    INT nIconSize = SIC_GetMetricsValue(L"Shell Small Icon Size", 16);
+    return (nIconSize > 0) ? MulDiv(nIconSize, nDefaultSize, 16) : nDefaultSize;
 }
 
 static INT
@@ -412,15 +413,15 @@ leave:
     return ret;
 }
 /****************************************************************************
- * SIC_LoadIcon                [internal]
+ * SIC_ExtractIcons            [internal]
  *
  * NOTES
- *  gets small/big icon by number from a file
+ *  gets small/big icon by number from a file, with the shortcut arrow if wanted
  */
-static INT SIC_LoadIcon (LPCWSTR sSourceFile, INT dwSourceIndex, DWORD dwFlags)
+static BOOL SIC_ExtractIcons(LPCWSTR sSourceFile, INT dwSourceIndex, DWORD &dwFlags,
+                             HICON &hiconLarge, HICON &hiconSmall)
 {
-    HICON hiconLarge = NULL, hiconSmall = NULL;
-    UINT ret;
+    hiconLarge = hiconSmall = NULL;
 
     PrivateExtractIconsW(sSourceFile, dwSourceIndex, ShellLargeIconSize, ShellLargeIconSize,
                          &hiconLarge, NULL, 1, LR_COPYFROMRESOURCE);
@@ -432,7 +433,8 @@ static INT SIC_LoadIcon (LPCWSTR sSourceFile, INT dwSourceIndex, DWORD dwFlags)
         WARN("failure loading icon %i from %s (%p %p)\n", dwSourceIndex, debugstr_w(sSourceFile), hiconLarge, hiconSmall);
         if(hiconLarge) DestroyIcon(hiconLarge);
         if(hiconSmall) DestroyIcon(hiconSmall);
-        return INVALID_INDEX;
+        hiconLarge = hiconSmall = NULL;
+        return FALSE;
     }
 
     if (0 != (dwFlags & GIL_FORSHORTCUT))
@@ -454,6 +456,23 @@ static INT SIC_LoadIcon (LPCWSTR sSourceFile, INT dwSourceIndex, DWORD dwFlags)
             dwFlags &= ~ GIL_FORSHORTCUT;
         }
     }
+
+    return TRUE;
+}
+
+/****************************************************************************
+ * SIC_LoadIcon                [internal]
+ *
+ * NOTES
+ *  gets small/big icon by number from a file and adds it to the cache
+ */
+static INT SIC_LoadIcon (LPCWSTR sSourceFile, INT dwSourceIndex, DWORD dwFlags)
+{
+    HICON hiconLarge, hiconSmall;
+    INT ret;
+
+    if (!SIC_ExtractIcons(sSourceFile, dwSourceIndex, dwFlags, hiconLarge, hiconSmall))
+        return INVALID_INDEX;
 
     ret = SIC_IconAppend (sSourceFile, dwSourceIndex, hiconSmall, hiconLarge, dwFlags);
     DestroyIcon(hiconLarge);
@@ -618,6 +637,91 @@ end:
     TRACE("hIconSmall=%p hIconBig=%p\n",ShellSmallIconList, ShellBigIconList);
 
     return result;
+}
+
+/*************************************************************************
+ * SIC_UpdateSize            [internal]
+ *
+ * Loads every icon again when the size of everything on the screen has changed.
+ * The lists and the place of each icon in them stay the same, so whoever holds
+ * an index only has to draw again. Returns TRUE if there is something new to draw.
+ */
+BOOL SIC_UpdateSize(void)
+{
+    LPSIC_ENTRY *ppEntries;
+    INT cxSmall, cxLarge, cEntries, cImages, i;
+    HICON hSm, hLg, hSmDefault, hLgDefault;
+
+    if (!sic_hdpa)
+        return FALSE;
+
+    cxSmall = SIC_GetSmallIconSize();
+    cxLarge = SIC_GetLargeIconSize();
+
+    EnterCriticalSection(&SHELL32_SicCS);
+
+    cImages = ImageList_GetImageCount(ShellBigIconList);
+    if ((cxSmall == ShellSmallIconSize && cxLarge == ShellLargeIconSize) ||
+        !(ppEntries = (LPSIC_ENTRY *)SHAlloc((cImages + 1) * sizeof(*ppEntries))))
+    {
+        LeaveCriticalSection(&SHELL32_SicCS);
+        return FALSE;
+    }
+
+    ZeroMemory(ppEntries, (cImages + 1) * sizeof(*ppEntries));
+    cEntries = DPA_GetPtrCount(sic_hdpa);
+    for (i = 0; i < cEntries; ++i)
+    {
+        LPSIC_ENTRY pEntry = (LPSIC_ENTRY)DPA_GetPtr(sic_hdpa, i);
+        if (pEntry && pEntry->dwListIndex < (DWORD)cImages)
+            ppEntries[pEntry->dwListIndex] = pEntry;
+    }
+
+    ShellSmallIconSize = cxSmall;
+    ShellLargeIconSize = cxLarge;
+    ImageList_SetIconSize(ShellSmallIconList, cxSmall, cxSmall);
+    ImageList_SetIconSize(ShellBigIconList, cxLarge, cxLarge);
+
+    /* Stands in for icons whose file is gone */
+    hSmDefault = (HICON)LoadImageW(shell32_hInstance, MAKEINTRESOURCEW(IDI_SHELL_FILE),
+                                   IMAGE_ICON, cxSmall, cxSmall, LR_DEFAULTCOLOR);
+    hLgDefault = (HICON)LoadImageW(shell32_hInstance, MAKEINTRESOURCEW(IDI_SHELL_FILE),
+                                   IMAGE_ICON, cxLarge, cxLarge, LR_DEFAULTCOLOR);
+
+    /* First all of them without the shortcut arrow, because the arrow itself is
+     * taken from the lists. Then those with it replace their stand-in. */
+    for (i = 0; i < cImages; ++i)
+    {
+        DWORD dwFlags = 0;
+
+        hSm = hLg = NULL;
+        if (ppEntries[i] && !(ppEntries[i]->dwFlags & GIL_FORSHORTCUT))
+            SIC_ExtractIcons(ppEntries[i]->sSourceFile, ppEntries[i]->dwSourceIndex, dwFlags, hLg, hSm);
+        ImageList_AddIcon(ShellSmallIconList, hSm ? hSm : hSmDefault);
+        ImageList_AddIcon(ShellBigIconList, hLg ? hLg : hLgDefault);
+        if (hSm) DestroyIcon(hSm);
+        if (hLg) DestroyIcon(hLg);
+    }
+    for (i = 0; i < cImages; ++i)
+    {
+        DWORD dwFlags = GIL_FORSHORTCUT;
+
+        if (!ppEntries[i] || !(ppEntries[i]->dwFlags & GIL_FORSHORTCUT))
+            continue;
+        if (!SIC_ExtractIcons(ppEntries[i]->sSourceFile, ppEntries[i]->dwSourceIndex, dwFlags, hLg, hSm))
+            continue;
+        ImageList_ReplaceIcon(ShellSmallIconList, i, hSm);
+        ImageList_ReplaceIcon(ShellBigIconList, i, hLg);
+        DestroyIcon(hSm);
+        DestroyIcon(hLg);
+    }
+
+    if (hSmDefault) DestroyIcon(hSmDefault);
+    if (hLgDefault) DestroyIcon(hLgDefault);
+    SHFree(ppEntries);
+
+    LeaveCriticalSection(&SHELL32_SicCS);
+    return TRUE;
 }
 
 /*************************************************************************
