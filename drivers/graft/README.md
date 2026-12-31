@@ -40,7 +40,8 @@ a card. See [amd-count.md](amd-count.md).
 | `include/graft/pawdoor.h` | How a program uses the door. MIT licence, copy it freely | ours |
 | `vgem/` | Name and build recipe of a Linux graphics driver without a card, for trying the door | ours |
 | `virtio/` | Name and build recipe of Linux's driver for QEMU's pretend 3D card, our rehearsal for a real one | ours |
-| `edu/` | Our test driver for QEMU's practice card (`-device edu`) | ours |
+| `edu/` | Our test driver for QEMU's practice card (`-device edu`), and `freeze.c`, which freezes the PC on purpose | ours |
+| `watch/` | The restart timer: Linux's drivers for the countdown chip on a mainboard, started and stopped by hand | recipe and `watch.c` ours |
 | `amdgpu/` | Build recipe for AMD's driver. Its files aren't here | ours |
 | `video/video_glue.c` | Makes a Linux graphics driver look like a normal NT one (video miniport) | ours |
 | `bochs/` | Name, card list and build recipe of the second driver | ours |
@@ -74,6 +75,18 @@ away while a program sees it. And nobody but PawOS itself may change the screen.
 
 A wrong address in a question gives `-EFAULT`, as on Linux. A program that ends without tidying up loses its views first, then its memory.
 Every new driver frame calls `door_start` when its card runs and `door_end` before it goes.
+
+## A careful first start
+
+`tests/careful.c` is for a card that no grafted driver has met yet:
+
+    careful lxamdgpu lxamdgpu.sys E:\graft.txt
+
+1. The driver's messages go to that file. An ordinary thread doesn't go on before its line is on the disk, so after a freeze the last
+   line is the last thing that worked. Any driver with the plain frame does this when its registry key has the value `LogFile`.
+2. `lxwatch.sys` starts the countdown chip on the mainboard: 90 seconds, then the PC restarts, however frozen it is.
+   Linux's drivers for AMD mainboards (`sp5100_tco`) and QEMU's `-device i6300esb` are in it. Without such a chip `careful` says so and asks.
+3. The driver starts. Whoever can read the question on the screen presses Y, and the countdown stops.
 
 ## How a packet travels
 

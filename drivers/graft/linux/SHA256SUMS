@@ -290,6 +290,9 @@ e813fca117636b9938c8b7de9d9aa8b81040eb6a265be847289565d01f53cd3b  ./drivers/virt
 e6774102c865cb40815d4a21b548a06d5356e0d1774cfdf8b5c07ca107c682d0  ./drivers/virtio/virtio_pci_modern.c
 3382268afb5b1b6a3f1368dcb70cc17e99c178cf39a9de148f428e582c5a75d7  ./drivers/virtio/virtio_pci_modern_dev.c
 156fc4fd4364cf742a83cd3738efae05030ae79a39d367a539715bb823f420b1  ./drivers/virtio/virtio_ring.c
+dfd27d4bda6a77fc5394b3614720b75349cad902824befdbec2b577924d50250  ./drivers/watchdog/i6300esb.c
+2443c07393d2eb0616f8bb8de74edebc20052b0546aadb114c6572bddad21345  ./drivers/watchdog/sp5100_tco.c
+aa37caf4fb629443737b6bd37c6a11e02ac60bb8047d76d19465bb4f2ae846fe  ./drivers/watchdog/sp5100_tco.h
 2e3a2bf871c0ce6e2dda13d80278992f8b142d32101bc3314e77de701a94aecd  ./include/acpi/acbuffer.h
 1e87de397b114748efe424522928d14be5ae8e25248bc0dd0990972d969a0434  ./include/acpi/acconfig.h
 8776ebc8cd754af50ee9f4a393cc6b1ee082fe9ab8246e48fec5a49ffc0d7c09  ./include/acpi/acexcep.h
@@ -752,6 +755,7 @@ bcfa93377425a783d62416ab29e9c5f7fa0b8cab92f972ecf3ebbdb875ca1006  ./include/linu
 9c8a9feb749281b6be1b9934af72c042bd3d8fbc8801bef85fe18c6429e3d766  ./include/linux/migrate_mode.h
 4cd70ccd58c513e660ab36400ecd2e2450cf8386c01245c7fcf113ae6011955a  ./include/linux/mii.h
 868c4a1b713884abd69265df4fd07b9d3b70e1f2dd3e15235b5ae6217ae18c11  ./include/linux/minmax.h
+f8f16cfd4bea07af64a2fd522286cdbb93a26bcc3458e10488e9a01a05159780  ./include/linux/miscdevice.h
 ea1ac8ca32e2b16c5acd1755fcd5f881bbaaeb0d5a5b22079cd99b5e010a0ea7  ./include/linux/mm.h
 bdd1bdfe9055f79fa61d9b23f0d4bfe3b40738b09323489493a4a609d8936987  ./include/linux/mm_inline.h
 bb090f9efa234f9fd21d0b5f37a4d32e54dca4b4fc7052d821bb90946db80567  ./include/linux/mm_types.h
@@ -1056,6 +1060,7 @@ b57e760b7ba52daf3d0ac00118df5dae27bf7f868f2d2f6a0404465af3e5c094  ./include/linu
 aae202fc7088d263991541c763d5b0b36a9a385edf8ab9a8018c60172500076c  ./include/linux/wait.h
 d9693a1b45dbefcaeaa2deeb3069b0c1817804324c7823fbdd2a5beb550a053f  ./include/linux/wait_api.h
 2a656c3f2c7a84406d584f7a65d59d2b7a3216c2a2db4379b647d87985048134  ./include/linux/wait_bit.h
+f03e9e9e2ebe7ade0f78b4db2f42568a40653f7e4f490d5cc5ed5068b414bbaf  ./include/linux/watchdog.h
 a9b5b1238f881d6354bf8f312516b93b1519a58bde78bbfef9148799b9768bbe  ./include/linux/win_minmax.h
 1622fd72851be5e59a98553f5220dd6082bdf3cfecfca45230573cb9cd751391  ./include/linux/wordpart.h
 35606686a0a0acb1a36b05174c215ac9195e20bd0fd047c5ad5284bec0effcd6  ./include/linux/workqueue.h
@@ -1204,6 +1209,7 @@ a569645840e482111fdfb6830bbb8336934bad5c1a7d939c17898d97e108a02f  ./include/uapi
 5c047eb319a61e211442af30493b420eb9e721a1eceee552258dce0d5a26dede  ./include/uapi/linux/limits.h
 a19a8afbe91fbc57d8245a23c6e37ebd11b3cfc068771288beace8b24f3c09bb  ./include/uapi/linux/lsm.h
 7d027aa6b313483db0c9f3fb3fef40b45be753842c5a575bdbeb96ee4c3ac31d  ./include/uapi/linux/magic.h
+72449477cba9b6b34685b7dae2bb7c23f134ed515966c39f6ec6acb373b87e38  ./include/uapi/linux/major.h
 f2931410fac752d66cee5d0c2bd9822107da55592f63a3968ea5f1bddb3f2f45  ./include/uapi/linux/media-bus-format.h
 ada6726c7eb1ec6a7e5b13fb30ebc7375adf194069e71ee073c3b9583d61f343  ./include/uapi/linux/mempolicy.h
 897ce033d949279d7139835cdc9363aefb92a47166f0e998c9c90c6f804e9b14  ./include/uapi/linux/mii.h
@@ -1268,6 +1274,7 @@ c847089630fad9e30bdbe91c527f3ad2bbd3528723ca32e3192fb9110fe765bb  ./include/uapi
 fbe121a1bdfedfe6bc511d293cdbff1de37db5acf62cd35048e81309de6dd512  ./include/uapi/linux/virtio_pci.h
 d5c9d2126e22415141e8d569fdb16584e920adfd4e30e38cd2031b6f741bb92f  ./include/uapi/linux/virtio_ring.h
 3a6bf6debdb7873b234ca57693a61a77b6b43c68b90d60bfc14ae5fcce5d6d09  ./include/uapi/linux/virtio_types.h
+ab900b7b0f962fbf818ab3ea1d0f1f9df63cf33c78a27d31daff0b1a6dc951d4  ./include/uapi/linux/watchdog.h
 0538e81ebb5fb1f9ffac7c7939fe5e116a33f946826ebd4ec4fc42df6f4b1e17  ./include/uapi/linux/xattr.h
 b13e2614850271c934eff1a7ea3e64d844793b39de33a065670868a7f20d0171  ./include/uapi/linux/xfrm.h
 3ce89c5936d46da3523fd8dc30769f99fde770e317a0c8ecf409e31f8e18dbf2  ./include/uapi/regulator/regulator.h

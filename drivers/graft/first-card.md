@@ -8,13 +8,13 @@ facts from other people's reports have a link. Written on December 31, 2026.
 | | Vega 8 inside a Ryzen 5 3550H ("Picasso", 1002:15D8), PawOS started straight from USB | Radeon RX 6800 (Navi 21, 1002:73BF), lent to a virtual machine |
 |---|---|---|
 | Memory | A piece of the PC's own memory, set aside by the BIOS. The driver reaches it directly by its real address, so PawOS must never use that piece | 16 GB of its own, reached through a window in the card |
-| Its BIOS (video BIOS) | Not on a chip of its own. The driver asks ACPI (table VFCT), then looks at the start of the video memory, then the ROM. **ACPI is switched off in our build, so the first way is missing** | On the card. QEMU can hand it over |
+| Its BIOS (video BIOS) | Not on a chip of its own. The driver asks ACPI (table VFCT), then looks at the start of the video memory, then the ROM. ACPI is switched off in our build, so our translator reads that table itself | On the card. QEMU can hand it over |
 | Firmware files | `raven_*` and `picasso_*`: `gpu_info asd ta ce pfp me mec mec2 rlc sdma vcn`, `raven_dmcu` for the screen, `picasso_rlc_am4` for desktop chips only. The power processor's own program comes from the PC's BIOS | `sienna_cichlid_*`: `sos ta smc ce pfp me mec mec2 rlc sdma vcn dmcub`. The driver has to start the security and power processors itself, which is more to go wrong |
 | Screen part | DCN 1.0, the simplest of the new ones. The built-in panel (eDP) must be switched on in the right order, with its light | DCN 3.0, with a processor of its own (DMCUB). Cable to a monitor |
 | Power | An older power part (SMU 10), separate code | SMU 11 |
 | Stuck chip | The driver doesn't reset this family by itself (`soc15_asic_reset` does nothing for Raven). Then only a restart of the PC helps, or holding the power button | Reported to come back fine in a virtual machine ([vendor-reset, issue 35](https://github.com/gnif/vendor-reset/issues/35)), though not by everybody |
 | Protection | None. A wrong address can write over any of PawOS's memory | The host's IOMMU keeps mistakes inside the virtual machine |
-| Our log | No serial port. Needs the network or a file on the stick | Easy, out of the virtual machine |
+| Our log | No serial port. A file on the stick | Easy, out of the virtual machine |
 
 **Easier first: the Vega 8, started directly.** Fewer processors to wake up, a simpler screen part, and nothing of the PC's own system has to give up its screen.
 The price is no safety net around it, so the start must be careful (below). The RX 6800 stays the better second one: it is what modern AMD cards look like.
@@ -38,12 +38,13 @@ Vega 8 shares the PC's memory and is slow: fine to prove that it works, no showc
 |---|---|
 | One processor core is enough to start with (boot menu) | works; 2 and 4 pass our tests in QEMU too |
 | Real memory types (`set_pages_*`), or the chip reads old data | written, page tables checked in QEMU; a real cache hasn't been seen |
-| The chip's piece of memory is reserved in PawOS and reached by its real address | not looked at |
-| The video BIOS from ACPI's VFCT table | missing |
+| The chip's piece of memory is reserved in PawOS and reached by its real address | the BIOS reports it as reserved, NT leaves such memory alone, and the translator refuses windows onto NT's own memory. A 2 GB window works in QEMU with the change in `ntoskrnl/mm/amd64/init.c`; the kernel on the stick needs it too |
+| The video BIOS from ACPI's VFCT table | works in QEMU with a table of our own |
 | MSI interrupts (one is enough) | read, not seen |
 | PCI Express settings beyond 256 bytes | read, not seen; QEMU's `q35` can test it |
 | The driver lets go when something fails half-way | seen only without a card |
-| A log that survives a freeze | only in a virtual machine |
+| A log that survives a freeze | works in QEMU on a FAT32 drive, a USB stick not tried |
+| The PC restarts by itself after a freeze | works in QEMU; the chip on AMD mainboards has its Linux driver in place, not seen |
 | Firmware files in `system32\drivers\firmware\amdgpu`, never in this repository | place works |
 | Our screen frame (NT draws on the chip) | not there. A first test can do without: a log, then one test picture |
 | PawOS itself starts from USB on that PC, with the plain display driver | not tried on any real PC. **Comes before everything else here** |
@@ -53,7 +54,8 @@ Vega 8 shares the PC's memory and is slow: fine to prove that it works, no showc
 1. PawOS always starts with the plain display driver, which draws in the picture the PC's BIOS made. AMD's driver is never in the list of drivers that start by themselves.
 2. It is started by hand from the desktop. A live USB keeps no changes, so every restart is a plain start again.
    Later, with changes kept: write "trying" before the start and wipe it after a minute of good picture. If "trying" is still there at the next start, the driver stays off.
-3. Before it takes the screen, a timer is set: no "I can see it" key within 30 seconds, and the PC restarts by itself. If the PC is frozen solid, holding the power button does it.
+3. `careful` (README.md) starts it: first the log, then the countdown chip on the mainboard, then the driver. No Y within 90 seconds, and the PC restarts by itself,
+   even when it is frozen solid. Should that chip not work there, `careful` says so before anything starts, and holding the power button does it.
 4. There is no way back to the plain driver without a restart once AMD's driver has set the screen up anew.
 5. Small steps, a restart between them: find the parts of the chip and stop; memory and one interrupt; a picture on the panel; only then the 3D part.
 

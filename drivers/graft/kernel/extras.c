@@ -152,6 +152,17 @@ struct backlight_device *devm_backlight_device_register(struct device *d, const 
 	return r ? ERR_PTR(r) : b;
 }
 
+/* Devices without a bus: a driver brings one along itself, and both meet by name */
+static int platform_same(struct device *d, const struct device_driver *drv) { return !strcmp(to_platform_device(d)->name, drv->name); }
+static int platform_probe_one(struct device *d) { struct platform_driver *p = to_platform_driver(d->driver); return p->probe ? p->probe(to_platform_device(d)) : 0; }
+static void platform_remove_one(struct device *d) { struct platform_driver *p = to_platform_driver(d->driver); if (p->remove) p->remove(to_platform_device(d)); }
+const struct bus_type platform_bus_type = { .name = "platform", .match = platform_same, .probe = platform_probe_one, .remove = platform_remove_one };
+static int __init platform_start(void) { return bus_register(&platform_bus_type); }
+core_initcall(platform_start);
+void graft_platform_end(void) { bus_unregister(&platform_bus_type); } /* after every driver has left */
+int __platform_driver_register(struct platform_driver *p, struct module *owner, const char *name) { p->driver.owner = owner; p->driver.bus = &platform_bus_type; return driver_register(&p->driver); }
+void platform_driver_unregister(struct platform_driver *p) { driver_unregister(&p->driver); }
+
 static void platform_release(struct device *d) { struct platform_device *p = to_platform_device(d); kfree(p->name); kfree(p); }
 struct platform_device *platform_device_register_full(const struct platform_device_info *i)
 {

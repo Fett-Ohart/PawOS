@@ -381,8 +381,13 @@ MiBuildSystemPteSpace(VOID)
     PMMPTE PointerPte;
     SIZE_T NonPagedSystemSize;
 
-    /* Use the default number of system PTEs */
+    /*
+     * The default number of system PTEs covers less than 2 GB, but a graphics driver may want one
+     * window onto its whole memory. So add as many as there are pages of memory, up to 16 GB.
+     * That costs 0.2% of the memory. The address range has room for 128 GB.
+     */
     MmNumberOfSystemPtes = MI_NUMBER_SYSTEM_PTES;
+    MmNumberOfSystemPtes += (PFN_COUNT)min(MmNumberOfPhysicalPages, (16ULL * 1024 * _1MB) >> PAGE_SHIFT);
     NonPagedSystemSize = (MmNumberOfSystemPtes + 1) * PAGE_SIZE;
 
     /* Put system PTEs at the start of the system VA space */

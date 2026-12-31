@@ -190,6 +190,53 @@ static void kinds_test(struct edu *d)
 	if (next) __free_page(next);
 }
 
+/* What a chip inside a processor needs: a big window onto memory it doesn't share with NT, and its BIOS from the PC's tables */
+void graft_rom_from_firmware(struct pci_dev *d);
+static void reserved_memory(struct edu *d)
+{
+	struct page *own = alloc_page(GFP_KERNEL);
+	struct pci_dev *big = pci_get_device(0x1af4, 0x1110, NULL); /* ivshmem-plain with a memory-backend-ram of 2 GB */
+	void __iomem *w;
+
+	if (own) {
+		dev_info(&d->pci->dev, "the next refusal is part of the test\n");
+		w = ioremap(page_to_phys(own), PAGE_SIZE);
+		CHECK("no window onto NT's own memory", !w);
+		if (w) iounmap(w);
+		__free_page(own);
+	}
+	if (big && pci_resource_n(big, 2)) {
+		u32 lo, hi;
+		u64 at, n;
+		pci_read_config_dword(big, PCI_BASE_ADDRESS_2, &lo);
+		pci_read_config_dword(big, PCI_BASE_ADDRESS_3, &hi);
+		at = (u64)hi << 32 | (lo & ~15u);
+		if (at) {
+			pci_write_config_word(big, PCI_COMMAND, PCI_COMMAND_MEMORY);
+			for (n = SZ_256M; n <= SZ_2G; n <<= 1) {
+				w = ioremap_wc(at, n);
+				dev_info(&d->pci->dev, "a window of %llu MB at %llx: %s\n", n >> 20, at, w ? "open" : "refused");
+				if (!w) continue;
+				writel(0x600df00d + n, w + n - 4);
+				writel(n, w);
+				mb();
+				CHECK("both ends of a big window", readl(w + n - 4) == 0x600df00d + (u32)n && readl(w) == (u32)n);
+				iounmap(w);
+			}
+		}
+	}
+	pci_dev_put(big);
+
+	d->pci->rom = 0;
+	graft_rom_from_firmware(d->pci);
+	if (d->pci->rom && (w = ioremap(d->pci->rom, d->pci->romlen))) {
+		u32 i, wrong = readw(w) != 0xaa55;
+		for (i = 2; i < d->pci->romlen; i++) wrong += readb(w + i) != (u8)(i * 7 + 3);
+		CHECK("the BIOS from table VFCT", !wrong);
+		iounmap(w);
+	}
+}
+
 static int edu_probe(struct pci_dev *pci, const struct pci_device_id *id)
 {
 	struct edu *d = devm_kzalloc(&pci->dev, sizeof(*d), GFP_KERNEL);
@@ -216,6 +263,8 @@ static int edu_probe(struct pci_dev *pci, const struct pci_device_id *id)
 
 	writel(0x12345678, d->io + 4);
 	CHECK("the card answers", readl(d->io + 4) == ~0x12345678u);
+
+	reserved_memory(d);
 
 	/* settings */
 	CHECK("a 64-bit promise", !dma_set_mask_and_coherent(&pci->dev, DMA_BIT_MASK(32)) && dma_get_mask(&pci->dev) == DMA_BIT_MASK(32));

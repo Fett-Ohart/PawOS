@@ -47,6 +47,10 @@ typedef void (BORDER *host_fn)(void *arg);
 /* ---- NT side, called by the Linux side (core/host_nt.c) ---- */
 
 BORDER void  host_log(const char *line);
+#ifndef __KERNEL__
+void host_log_open(void *registry_path); /* DriverEntry's second parameter; the value LogFile there names the file */
+void host_log_close(void);
+#endif
 
 /* Nonpaged and zeroed. Up to DISPATCH_LEVEL. */
 BORDER void *host_alloc(size_t size);
@@ -164,6 +168,8 @@ BORDER void host_on_each_cpu(host_fn fn, void *arg);    /* one after the other, 
 BORDER int host_pci_space(h_u32 bus, h_u32 devfn, h_u32 at, void *data, h_u32 size, int write); /* returns bytes done */
 BORDER int host_file_read(const char *name, void **data, size_t *size); /* below \\SystemRoot. PASSIVE_LEVEL. 0: done */
 BORDER int host_is_ram(h_u64 pfn);
+BORDER int host_ram_in(h_u64 phys, h_u64 size);         /* is any of it NT's ordinary memory */
+BORDER void *host_acpi_table(const char *name, h_u64 *phys, h_u32 *size); /* a copy for host_free, and where the real one is */
 BORDER void host_power(int restart);                    /* 0: switch off in order, 1: restart at once */
 BORDER void host_block_free(void *p);
 /* Changes how the processors reach pages of ours at their usual address, and empties their caches. Returns how many it

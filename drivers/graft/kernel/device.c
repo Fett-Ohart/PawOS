@@ -93,7 +93,7 @@ void component_del(struct device *d, const struct component_ops *o) { }
 void platform_device_unregister(struct platform_device *d) { if (!IS_ERR_OR_NULL(d)) device_unregister(&d->dev); }
 int kobject_uevent(struct kobject *k, enum kobject_action a) { return 0; } /* nobody listens */
 int kobject_uevent_env(struct kobject *k, enum kobject_action a, char *env[]) { return 0; }
-const struct bus_type platform_bus_type = { .name = "platform" };
+
 
 static void dev_say(const struct device *d, const char *kind, struct va_format *v)
 {
@@ -145,6 +145,7 @@ struct pci_bus *graft_pci_bus(int nr);
 struct pci_dev *graft_pci_find(int bus, unsigned int devfn);
 struct pci_dev *graft_pci_new(struct pci_bus *b, unsigned int devfn);
 void graft_pci_setup(struct pci_dev *d);
+void graft_rom_from_firmware(struct pci_dev *d);
 
 /* Finds the Linux driver for a card and starts it. Returns the device or an error pointer. */
 struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early)
@@ -169,6 +170,7 @@ struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early)
 			.flags = in->bar[i].is_io ? IORESOURCE_IO : IORESOURCE_MEM };
 	}
 	err = device_add(&p->dev);
+	if (pci_is_display(p)) graft_rom_from_firmware(p);
 	err = -ENODEV;
 	list_for_each_entry(e, &pci_drivers, link) {
 		const struct pci_device_id *id = pci_match_id(e->drv->id_table, p);
@@ -211,6 +213,7 @@ int pci_enable_device(struct pci_dev *p) { return 0; }
 void pci_disable_device(struct pci_dev *p) { }
 int pci_request_region(struct pci_dev *p, int bar, const char *name) { return 0; }
 int pci_request_selected_regions(struct pci_dev *p, int bars, const char *name) { return 0; }
+void pci_release_region(struct pci_dev *p, int bar) { }
 void pci_release_selected_regions(struct pci_dev *p, int bars) { }
 void pci_release_regions(struct pci_dev *p) { }
 struct resource *__request_region(struct resource *r, resource_size_t s, resource_size_t n, const char *name, int f) { return r; }

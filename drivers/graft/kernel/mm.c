@@ -529,7 +529,10 @@ void free_pages_exact(void *va, size_t n) { size_t i; for (i = 0; i < PAGE_ALIGN
 
 static void __iomem *io(resource_size_t a, unsigned long n, int cache)
 {
-	void *va = host_iomap_as(a, n, cache);
+	void *va;
+	/* The same rule as in Linux: a driver that wants a window onto everybody's memory has a wrong address */
+	if (!host_irql() && host_ram_in(a, n)) { printk("graft: REFUSED a window onto %llx, %lx bytes: that is PawOS's own memory\n", a, n); return NULL; }
+	va = host_iomap_as(a, n, cache);
 	if (!va) printk("graft: NT refused a window onto %llx, %lx bytes, kind %d\n", a, n, cache);
 	return (void __iomem *)window_add(va, n, NULL, true);
 }

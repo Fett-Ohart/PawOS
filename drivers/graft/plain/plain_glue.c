@@ -130,6 +130,7 @@ static VOID NTAPI Unload(PDRIVER_OBJECT Driver)
     kpi_end();
     IoDeleteDevice(Device);
     Say("graft: " GRAFT_DESCRIPTION " has left\n");
+    host_log_close();
 }
 
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
@@ -139,9 +140,11 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
 
     if (!NT_SUCCESS(Status)) return Status;
 
+    host_log_open(Path);
     Say("graft: " GRAFT_DESCRIPTION " starts\n");
     if (kpi_start())
     {
+        host_log_close();
         IoDeleteDevice(Device);
         return STATUS_INSUFFICIENT_RESOURCES;
     }

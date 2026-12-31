@@ -168,11 +168,13 @@ BORDER int kpi_start(void)
 }
 
 /* The same way back: every exit function, the last one first, then our own threads and memory */
+void graft_platform_end(void);
 BORDER void kpi_end(void)
 {
 	exitcall_t *c;
 	if (!started) return;
 	for (c = __exitcalls_end; c-- > __exitcalls_start;) (*c)();
+	graft_platform_end();
 	rcu_barrier();
 	graft_irq_end();
 	graft_pci_forget();

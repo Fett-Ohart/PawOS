@@ -67,6 +67,8 @@ but no test has forced it to run.
 | Bigger windows onto a card (resizable BAR) | says no | | NT has already given out the addresses |
 | Interrupts, threaded ones, `disable_irq` | real | seen | The card is muted in the interrupt, Linux's handlers run in a DPC. One interrupt per card. MSI: read |
 | Interrupts inside a card (`irq_domain`) | real | seen | |
+| ACPI | one table | seen | Off for Linux, PawOS runs it. `kernel/acpi.c` looks up the video BIOS in table VFCT and hands it over in `pci_dev.rom` |
+| Platform devices and drivers | real | seen | Meet by name (`kernel/bus.c`, `extras.c`) |
 | Firmware files | real | seen | From `system32\drivers\firmware`. None come with PawOS |
 | I2C (the screen's data cable) | real | read | |
 | Brightness, temperature, `device_create_file` | enough | read | They exist for the driver, but PawOS doesn't look at them yet |
@@ -185,6 +187,26 @@ What it brought to light, both would have hit AMD's driver:
 Not tried: Mesa, blobs (memory of the host seen by a program), sharing between programs. QEMU 8.2 has no Vulkan (venus) for this card.
 How to start QEMU for it: `-vga none -device virtio-gpu-gl-pci -device VGA -display sdl,gl=on`, in that order, or QEMU stops with "Couldn't find current GLX
 or EGL context". Changing the CD a second time crashed `cdfs.sys` (80000016).
+
+## Before a first real chip (December 31, 2026)
+
+QEMU only, one core unless it says otherwise. "New disc" is PawOS-2026-12-31c (branch `claude/pawos-clean`).
+
+| | What was seen |
+|---|---|
+| Log on a disk | FAT32 on an IDE drive, new disc. `lxfreeze` prints four lines, two of them where writing isn't possible, then switches interrupts off for good. All four were in the file afterwards |
+| Restart timer | The frozen machine restarted by itself. After a Y it still ran 85 seconds later, timer off. Only Linux's `i6300esb` was seen; `sp5100_tco`, the one for AMD mainboards, starts and says that there is no such chip |
+| Video BIOS from ACPI | A table VFCT with two images, one of another chip: the right one is found, every byte right, old and new disc. AMD's driver finds it through `pci_dev.rom` (read in its code, not seen) |
+| Windows onto memory | One onto NT's own memory is refused, as in Linux. 256 MB, 512 MB, 1 GB: both ends right. **2 GB was refused: NT had room for 1.85 GB of windows in all.** `MiBuildSystemPteSpace` now adds as much room as there is memory, up to 16 GB more (0.2% of the memory). With that, 2 GB passes three times over. Without it AMD's driver should go on with small windows (read, not seen) |
+
+Again after all this: `lxedu` 47 right on one and four cores (51 where the big window is there, plus one wrong on discs without our test firmware file),
+`lxamdgpu` two starts and stops without a card on one and four cores, desktop on `lxbochs` with the door test 48,070 right, the cube 301 pictures, on four cores.
+
+Not tested: the log on a USB stick, a file system other than FAT32, a real countdown chip, reserved memory on a real PC. On our own older disc a stick plugged
+in while running got no drive letter, and the machine once stopped in its USB driver; the new disc has newer USB code.
+`KeBugCheck` and other stops of PawOS leave the countdown running, so they end in a restart too.
+
+`new-linux.py words` lists the `watchdog_` words as missing: `watch/watch.c` has them, and it is only in `lxwatch`.
 
 ## Open questions
 

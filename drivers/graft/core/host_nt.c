@@ -20,12 +20,160 @@ NTHALAPI VOID NTAPI HalReturnToFirmware(FIRMWARE_REENTRY Action);
 
 NTKERNELAPI VOID NTAPI KeFlushQueuedDpcs(VOID);
 
+#ifdef GRAFT_KERNEL
+/*
+ * ---- A log that survives a freeze ----
+ * A line printed by an ordinary thread is on the disk before that thread goes on, so when the PC stands still,
+ * the last line in the file is the last thing that worked. Where writing isn't possible (interrupts, spinlocks)
+ * the line waits in memory for the next ordinary one, or for our writer, who looks ten times a second.
+ */
+static char LogWaiting[65536];
+static ULONG LogCount, LogLost;
+static KSPIN_LOCK LogLock;
+static KMUTEX LogTurn;      /* one writer at a time, so that the lines stay in order */
+static HANDLE LogFile;
+static PETHREAD LogWriter;
+static KEVENT LogStop;
+
+static void LogKeep(const char *line, ULONG n)
+{
+    KIRQL old;
+    KeRaiseIrql(HIGH_LEVEL, &old);
+    KeAcquireSpinLockAtDpcLevel(&LogLock);
+    if (n <= sizeof(LogWaiting) - LogCount) { RtlCopyMemory(LogWaiting + LogCount, line, n); LogCount += n; }
+    else LogLost++;
+    KeReleaseSpinLockFromDpcLevel(&LogLock);
+    KeLowerIrql(old);
+}
+
+/* "Everything really onto the disk now." NT has no Zw function for it that a driver may call. */
+static void LogPush(void)
+{
+    PFILE_OBJECT file;
+    PDEVICE_OBJECT device;
+    IO_STATUS_BLOCK io;
+    KEVENT done;
+    PIRP irp;
+
+    if (!NT_SUCCESS(ObReferenceObjectByHandle(LogFile, 0, *IoFileObjectType, KernelMode, (PVOID *)&file, NULL))) return;
+    device = IoGetRelatedDeviceObject(file);
+    KeInitializeEvent(&done, NotificationEvent, FALSE);
+    if ((irp = IoBuildSynchronousFsdRequest(IRP_MJ_FLUSH_BUFFERS, device, NULL, 0, NULL, &done, &io)))
+    {
+        IoGetNextIrpStackLocation(irp)->FileObject = file;
+        if (IoCallDriver(device, irp) == STATUS_PENDING) KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);
+    }
+    ObDereferenceObject(file);
+}
+
+static void LogWrite(void)
+{
+    static char now[4096]; /* guarded by LogTurn */
+    LARGE_INTEGER end;
+    IO_STATUS_BLOCK io;
+    BOOLEAN any = FALSE;
+    ULONG n, lost;
+    KIRQL old;
+
+    end.HighPart = -1;
+    end.LowPart = FILE_WRITE_TO_END_OF_FILE;
+    KeWaitForSingleObject(&LogTurn, Executive, KernelMode, FALSE, NULL);
+    for (;;)
+    {
+        KeRaiseIrql(HIGH_LEVEL, &old);
+        KeAcquireSpinLockAtDpcLevel(&LogLock);
+        n = min(LogCount, sizeof(now) - 80);
+        RtlCopyMemory(now, LogWaiting, n);
+        LogCount -= n;
+        RtlMoveMemory(LogWaiting, LogWaiting + n, LogCount);
+        lost = LogCount ? 0 : LogLost;
+        if (lost) LogLost = 0;
+        KeReleaseSpinLockFromDpcLevel(&LogLock);
+        KeLowerIrql(old);
+        if (lost) n += _snprintf(now + n, 80, "graft: %lu lines came too fast and are missing here\r\n", lost);
+        if (!n || !LogFile) break;
+        ZwWriteFile(LogFile, NULL, NULL, NULL, &io, now, n, &end, NULL);
+        any = TRUE;
+    }
+    if (any) LogPush();
+    KeReleaseMutex(&LogTurn, FALSE);
+}
+
+static VOID NTAPI LogThread(PVOID nothing)
+{
+    LARGE_INTEGER often;
+    often.QuadPart = -1000000; /* a tenth of a second */
+    while (KeWaitForSingleObject(&LogStop, Executive, KernelMode, FALSE, &often) == STATUS_TIMEOUT) if (LogCount) LogWrite();
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/* The value LogFile in the driver's own registry key says where. Without it there is no file. */
+void host_log_open(void *registry_path)
+{
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"LogFile"), path;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK io;
+    HANDLE key, thread;
+    ULONG_PTR room[70];
+    PKEY_VALUE_PARTIAL_INFORMATION v = (PVOID)room;
+    ULONG n;
+
+    InitializeObjectAttributes(&oa, registry_path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (LogFile || !NT_SUCCESS(ZwOpenKey(&key, KEY_READ, &oa))) return;
+    if (!NT_SUCCESS(ZwQueryValueKey(key, &name, KeyValuePartialInformation, v, sizeof(room), &n)) || v->Type != REG_SZ || v->DataLength < 4) v = NULL;
+    ZwClose(key);
+    if (!v) return;
+    path.Buffer = (PWSTR)v->Data;
+    path.Length = path.MaximumLength = (USHORT)(v->DataLength - sizeof(WCHAR));
+
+    KeInitializeSpinLock(&LogLock);
+    KeInitializeMutex(&LogTurn, 0);
+    KeInitializeEvent(&LogStop, NotificationEvent, FALSE);
+    LogCount = LogLost = 0;
+    InitializeObjectAttributes(&oa, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwCreateFile(&key, FILE_APPEND_DATA | SYNCHRONIZE, &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN_IF,
+                                 FILE_WRITE_THROUGH | FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0)))
+    {
+        host_log("graft: the log file can't be opened, so no log\n");
+        return;
+    }
+    LogFile = key;
+    if (NT_SUCCESS(PsCreateSystemThread(&thread, THREAD_ALL_ACCESS, NULL, NULL, NULL, LogThread, NULL)))
+    {
+        ObReferenceObjectByHandle(thread, SYNCHRONIZE, *PsThreadType, KernelMode, (PVOID *)&LogWriter, NULL);
+        ZwClose(thread);
+    }
+    host_log("\ngraft: ---- log opened ----\n");
+}
+
+void host_log_close(void)
+{
+    HANDLE file = LogFile;
+    if (!file) return;
+    if (LogWriter)
+    {
+        KeSetEvent(&LogStop, 0, FALSE);
+        KeWaitForSingleObject(LogWriter, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(LogWriter);
+        LogWriter = NULL;
+    }
+    LogWrite();
+    LogFile = NULL;
+    ZwClose(file);
+}
+#endif
+
 void host_log(const char *line)
 {
     DbgPrint("%s", line);
 #ifdef GRAFT_DEBUGCON
     /* Virtual machines only: QEMU writes port 0xE9 to a file (-debugcon file:NAME) */
     WRITE_PORT_BUFFER_UCHAR((PUCHAR)0xE9, (PUCHAR)line, (ULONG)strlen(line));
+#endif
+#ifdef GRAFT_KERNEL
+    if (!LogFile) return;
+    LogKeep(line, (ULONG)strlen(line));
+    if (KeGetCurrentIrql() == PASSIVE_LEVEL && (__readeflags() & 0x200) && !KeAreAllApcsDisabled()) LogWrite();
 #endif
 }
 
@@ -470,6 +618,101 @@ int host_is_ram(h_u64 pfn)
         if (pfn - (i->BaseAddress.QuadPart >> PAGE_SHIFT) < (h_u64)(i->NumberOfBytes.QuadPart >> PAGE_SHIFT)) yes = 1;
     ExFreePool(r);
     return yes;
+}
+
+/* Is any of it ordinary memory, which NT gives to everybody? PASSIVE_LEVEL. */
+int host_ram_in(h_u64 phys, h_u64 size)
+{
+    PPHYSICAL_MEMORY_RANGE r = MmGetPhysicalMemoryRanges(), i;
+    int yes = 0;
+    if (!r) return 0;
+    for (i = r; i->NumberOfBytes.QuadPart; i++)
+        if (phys < (h_u64)(i->BaseAddress.QuadPart + i->NumberOfBytes.QuadPart) && (h_u64)i->BaseAddress.QuadPart < phys + size) yes = 1;
+    ExFreePool(r);
+    return yes;
+}
+
+/*
+ * ---- Tables the PC's own BIOS left in memory (ACPI) ----
+ * PawOS's loader writes down where the list of them is. Drivers may read it, nobody has to run any ACPI code for that.
+ */
+static void AcpiRoots(h_u64 root[2])
+{
+    static const WCHAR Top[] = L"\\Registry\\Machine\\Hardware\\Description\\System\\MultifunctionAdapter\\%lu";
+    UNICODE_STRING us, id = RTL_CONSTANT_STRING(L"Identifier"), data = RTL_CONSTANT_STRING(L"Configuration Data");
+    WCHAR path[100];
+    OBJECT_ATTRIBUTES oa;
+    HANDLE key;
+    ULONG i, n;
+    PKEY_VALUE_PARTIAL_INFORMATION v = ExAllocatePoolWithTag(PagedPool, 65536, GRAFT_TAG);
+
+    for (i = 0; v && !root[0] && i < 64; i++)
+    {
+        _snwprintf(path, 100, Top, i);
+        RtlInitUnicodeString(&us, path);
+        InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+        if (!NT_SUCCESS(ZwOpenKey(&key, KEY_READ, &oa))) break;
+        if (NT_SUCCESS(ZwQueryValueKey(key, &id, KeyValuePartialInformation, v, 65536, &n)) &&
+            v->DataLength >= 18 && !_wcsnicmp((PWSTR)v->Data, L"ACPI BIOS", 9) &&
+            NT_SUCCESS(ZwQueryValueKey(key, &data, KeyValuePartialInformation, v, 65536, &n)) &&
+            v->DataLength >= sizeof(CM_FULL_RESOURCE_DESCRIPTOR) + 2 * sizeof(h_u64))
+        {
+            PCM_FULL_RESOURCE_DESCRIPTOR d = (PVOID)v->Data;
+            if (d->PartialResourceList.Count == 1 && d->PartialResourceList.PartialDescriptors[0].Type == CmResourceTypeDeviceSpecific)
+                RtlCopyMemory(root, d + 1, 2 * sizeof(h_u64));
+        }
+        ZwClose(key);
+    }
+    if (v) ExFreePoolWithTag(v, GRAFT_TAG);
+}
+
+typedef struct { char Name[4]; ULONG Length; UCHAR Rest[28]; } ACPI_HEAD;
+
+/* A copy of the whole table, or NULL. host_free gives it back. */
+static ACPI_HEAD *AcpiCopy(h_u64 at)
+{
+    PHYSICAL_ADDRESS a;
+    ACPI_HEAD *p, *copy = NULL;
+    ULONG n, i;
+    UCHAR sum = 0;
+
+    a.QuadPart = at;
+    if (!at || !(p = MmMapIoSpace(a, sizeof(*p), MmNonCached))) return NULL;
+    n = p->Length;
+    MmUnmapIoSpace(p, sizeof(*p));
+    if (n < sizeof(*p) || n > 16 << 20 || !(p = MmMapIoSpace(a, n, MmNonCached))) return NULL;
+    if ((copy = host_alloc(n))) RtlCopyMemory(copy, p, n);
+    MmUnmapIoSpace(p, n);
+    for (i = 0; copy && i < n; i++) sum += ((UCHAR *)copy)[i];
+    if (copy && sum) { host_free(copy); copy = NULL; }
+    return copy;
+}
+
+/* Finds a table by its four letters. Gives a copy, and where the real one lies. */
+void *host_acpi_table(const char *name, h_u64 *phys, h_u32 *size)
+{
+    ACPI_HEAD *root = NULL, *t = NULL;
+    h_u64 roots[2] = { 0 }; /* the newer loader notes the pointer to the list first and the list itself second, the older one only the list */
+    ULONG wide, at, i;
+
+    AcpiRoots(roots);
+    for (i = 0; !root && i < 2 && roots[i] >= PAGE_SIZE; i++)
+    {
+        root = AcpiCopy(roots[i]);
+        if (root && memcmp(root->Name, "RSDT", 4) && memcmp(root->Name, "XSDT", 4)) { host_free(root); root = NULL; }
+    }
+    if (!root) { host_log("graft: the PC's list of ACPI tables wasn't found\n"); return NULL; }
+    wide = root->Name[0] == 'X' ? 8 : 4;
+    for (at = sizeof(*root); !t && at + wide <= root->Length; at += wide)
+    {
+        h_u64 where = 0;
+        RtlCopyMemory(&where, (UCHAR *)root + at, wide);
+        t = AcpiCopy(where);
+        if (t && memcmp(t->Name, name, 4)) { host_free(t); t = NULL; }
+        if (t) { *phys = where; *size = t->Length; }
+    }
+    host_free(root);
+    return t;
 }
 
 void host_power(int restart)

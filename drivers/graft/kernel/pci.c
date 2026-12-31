@@ -242,6 +242,10 @@ int pci_rebar_get_max_size(struct pci_dev *d, int bar) { return -ENOTSUPP; }
 int pci_resize_resource(struct pci_dev *d, int bar, int size, int exclude) { return -ENOTSUPP; }
 int pci_wake_from_d3(struct pci_dev *d, bool on) { return 0; } /* NT decides who may wake the computer */
 
+void __iomem *pci_ioremap_bar(struct pci_dev *d, int bar)
+{
+	return pci_resource_flags(d, bar) & IORESOURCE_MEM ? ioremap(pci_resource_start(d, bar), pci_resource_len(d, bar)) : NULL;
+}
 void __iomem *pci_iomap_range(struct pci_dev *d, int bar, unsigned long from, unsigned long most)
 {
 	resource_size_t n = pci_resource_len(d, bar);
