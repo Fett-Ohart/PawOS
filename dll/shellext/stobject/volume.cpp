@@ -9,6 +9,7 @@
 #include "precomp.h"
 
 #include <mmddk.h>
+#include <reactos/pawkit.h>
 
 HICON g_hIconVolume;
 HICON g_hIconMute;
@@ -20,6 +21,7 @@ DWORD  g_muteControlID;
 UINT g_mmDeviceChange;
 
 static BOOL g_IsMute = FALSE;
+static BOOL s_IsSecondClick = FALSE;
 
 static HRESULT __stdcall Volume_FindMixerControl(CSysTray * pSysTray)
 {
@@ -208,6 +210,18 @@ HRESULT Volume_OnDeviceChange(_In_ CSysTray * pSysTray, WPARAM wParam, LPARAM lP
     return Volume_FindMixerControl(pSysTray);
 }
 
+/* PawOS: the panel with a slider for each program. FALSE: the kit isn't running */
+static BOOL _OpenPanel()
+{
+    HWND hwnd = FindWindowW(PAWKIT_CLASS, NULL);
+    DWORD pid;
+    if (!hwnd)
+        return FALSE;
+    GetWindowThreadProcessId(hwnd, &pid);
+    AllowSetForegroundWindow(pid);
+    return PostMessageW(hwnd, PAWKIT_OPEN_VOLUME, 0, 0);
+}
+
 static void _RunVolume(BOOL bTray)
 {
     ShellExecuteW(NULL,
@@ -304,13 +318,18 @@ HRESULT STDMETHODCALLTYPE Volume_Message(_In_ CSysTray * pSysTray, UINT uMsg, WP
             switch (lParam)
             {
                 case WM_LBUTTONDOWN:
-                    SetTimer(pSysTray->GetHWnd(), VOLUME_TIMER_ID, GetDoubleClickTime(), NULL);
+                    s_IsSecondClick = FALSE;
+                    if (!FindWindowW(PAWKIT_CLASS, NULL))
+                        SetTimer(pSysTray->GetHWnd(), VOLUME_TIMER_ID, GetDoubleClickTime(), NULL);
                     break;
 
                 case WM_LBUTTONUP:
+                    if (!s_IsSecondClick)
+                        _OpenPanel();
                     break;
 
                 case WM_LBUTTONDBLCLK:
+                    s_IsSecondClick = TRUE;
                     KillTimer(pSysTray->GetHWnd(), VOLUME_TIMER_ID);
                     _RunVolume(FALSE);
                     break;

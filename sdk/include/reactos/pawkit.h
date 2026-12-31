@@ -11,6 +11,7 @@
 #define PAWKIT_EXE          L"pawkit.exe"
 
 #define PAWKIT_OPEN_FIND    (WM_APP + 1)        /* opens the search box, or closes it */
+#define PAWKIT_OPEN_VOLUME  (WM_APP + 2)        /* the same for the volume of the PC and of each program */
 
 /*
  * Files for a search somewhere else, such as in the Start menu:

@@ -20,6 +20,8 @@
 #include "zones.h"
 #include "renamebox.h"
 #include "pack.h"
+#include "volume.h"
+#include "updateset.h"
 
 #define WM_DRIVE_READ   (WM_APP + 100)
 #define WM_ANSWER       (WM_APP + 101)
@@ -28,6 +30,9 @@
 #define HOTKEY_SHOT     2
 #define HOTKEY_ZONES    3
 #define HOTKEY_PACKS    4
+
+#define TIMER_UPDATE    1
+#define UPDATE_EVERY    (60 * 60 * 1000)
 
 HINSTANCE g_hInstance;
 static HWND s_hwndNextViewer;
@@ -66,12 +71,32 @@ static void Answer(CAsk *ask)
     delete ask;
 }
 
+/* Only if the user has ticked the box for it. pawupdate.exe notes down when it got an answer, so without internet it
+ * tries again an hour later */
+static void LookForUpdates()
+{
+    DWORD asked = 0, cb = sizeof(asked), now = Update_Hour();
+    if (!Update_IsWeekly())
+        return;
+    SHGetValueW(HKEY_CURRENT_USER, UPDATE_KEY, L"Asked", NULL, &asked, &cb);
+    if (asked <= now && now - asked < UPDATE_HOURS)
+        return;
+    WCHAR exe[MAX_PATH];
+    GetSystemDirectoryW(exe, _countof(exe));
+    PathAppendW(exe, L"pawupdate.exe");
+    ShellExecuteW(NULL, NULL, exe, L"/quiet", NULL, SW_SHOWNORMAL);
+}
+
 static LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message)
     {
         case PAWKIT_OPEN_FIND:
             Find_Toggle();
+            return 0;
+
+        case PAWKIT_OPEN_VOLUME:
+            Volume_Toggle();
             return 0;
 
         case WM_HOTKEY:
@@ -97,6 +122,11 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
                 s_hwndNextViewer = (HWND)lParam;
             else if (s_hwndNextViewer)
                 SendMessageW(s_hwndNextViewer, message, wParam, lParam);
+            return 0;
+
+        case WM_TIMER:
+            if (wParam == TIMER_UPDATE)
+                LookForUpdates();
             return 0;
 
         case WM_DRIVE_READ:
@@ -196,12 +226,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int)
     Clip_Init(hwnd);
     Shot_Init();
     Zones_Init();
+    Volume_Init();
     s_hwndNextViewer = SetClipboardViewer(hwnd);
     RegisterHotKey(hwnd, HOTKEY_CLIP, MOD_WIN, 'V');
     RegisterHotKey(hwnd, HOTKEY_SHOT, MOD_WIN | MOD_SHIFT, 'S');
     RegisterHotKey(hwnd, HOTKEY_ZONES, MOD_WIN, 'Z');
     RegisterHotKey(hwnd, HOTKEY_PACKS, MOD_WIN | MOD_SHIFT, 'Z');
     Drives_Init(hwnd, WM_DRIVE_READ);
+    SetTimer(hwnd, TIMER_UPDATE, UPDATE_EVERY, NULL);
     if (find)
         PostMessageW(hwnd, PAWKIT_OPEN_FIND, 0, 0);
     if (pack)

@@ -108,6 +108,34 @@
 #define IDS_FIND_PACK       344
 #define IDS_ZONES_PACK      345
 
+#define IDS_VOLUME_TITLE    350
+#define IDS_VOLUME_ALL      351
+#define IDS_VOLUME_SYSTEM   352
+#define IDS_VOLUME_MUTED    353
+#define IDS_VOLUME_EMPTY    354
+#define IDS_VOLUME_NOCARD   355
+#define IDS_VOLUME_SETTINGS 356
+#define IDS_VOLUME_MIXER    357
+
+#define IDS_UPDATE_HAVE     360
+#define IDS_UPDATE_NOTYET   361
+#define IDS_UPDATE_LOOKING  362
+#define IDS_UPDATE_NEWEST   363
+#define IDS_UPDATE_NEWER    364
+#define IDS_UPDATE_NEWERDATE 365
+#define IDS_UPDATE_ERROR    366
+#define IDS_UPDATE_NOBROWSER 367
+
+#define IDD_UPDATE          450
+#define IDC_UPDATE_HAVE     451
+#define IDC_UPDATE_STATUS   452
+#define IDC_UPDATE_NEWS     453
+#define IDC_UPDATE_LOOK     454
+#define IDC_UPDATE_GET      455
+#define IDC_UPDATE_SKIP     456
+#define IDC_UPDATE_WEEKLY   457
+#define IDC_UPDATE_PROGRAMS 458
+
 #define IDD_PACKS           430
 #define IDC_PACK_LIST       431
 #define IDC_PACK_OPEN       432
