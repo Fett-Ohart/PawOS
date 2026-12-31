@@ -259,7 +259,7 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no real NVIDIA card. Deta
   Nouveau on the pretend card 3 of 3 each, `nvidia` 108 of 108 twice on each, card gone 2 of 2, `lxamdgpu` 3 of 3, `lxedu` 50 right and the same 1 wrong, `share` on `lxvgem` 82 right.
   `door` on `lxvgem`: all right on one processor; on four, 3 wrong, all because **NT had no whole 2 MB block left** (1.5 GB machine). That is a real limit: `kernel/mm.c` needs a way to live
   with smaller blocks. The network drivers were built, not run.
-- Nouveau's settings are a family of their own now (`kernel/families/nvidia`), so the others no longer see them. Tested again afterwards, one and four processors: same results.
+- Nouveau's settings are a family of their own now (`kernel/families/nvidia`), so the others no longer see them. Tested again afterwards, one and four processors: same results. And once more with the cache repair (8a4cbbc0) and monitors that come and go: the same.
 - Trap: Nouveau's settings switch on `IOMMU_API`, which nobody here has. The common `settings.txt` switches it off for every family.
 
 ## Intel's drivers, xe and i915 (December 31, 2026)
