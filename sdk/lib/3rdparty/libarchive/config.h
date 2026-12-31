@@ -35,7 +35,7 @@
 #define SIZEOF_LONG_LONG 8
 #define SIZEOF_WCHAR_T 2
 #ifndef __GNUC__
-typedef ptrdiff_t ssize_t;
+#include <sys/types.h> /* ssize_t */
 #endif
 
 /* What the archives inside can be packed with */

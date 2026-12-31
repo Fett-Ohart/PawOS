@@ -2,6 +2,10 @@
 
 #include <stdlib.h>
 
+#ifdef _MSC_VER
+#pragma function(lldiv)
+#endif
+
 lldiv_t __cdecl lldiv(long long numer, long long denom)
 {
     lldiv_t result;

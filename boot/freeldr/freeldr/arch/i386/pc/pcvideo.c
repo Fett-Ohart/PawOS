@@ -22,6 +22,11 @@
 #include <debug.h>
 DBG_DEFAULT_CHANNEL(UI);
 
+/* Implemented in pcvesa.c */
+USHORT  BiosIsVesaSupported(VOID);
+BOOLEAN BiosIsVesaDdcSupported(VOID);
+BOOLEAN BiosVesaReadEdid(VOID);
+
 #define VIDEOPORT_PALETTE_READ      0x03C7
 #define VIDEOPORT_PALETTE_WRITE     0x03C8
 #define VIDEOPORT_PALETTE_DATA      0x03C9
