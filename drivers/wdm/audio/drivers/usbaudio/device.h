@@ -98,7 +98,7 @@ private:
     void ParseVolumes(void);
     PUCHAR FindUnit(UCHAR Id);
     BOOLEAN FindVolume(UCHAR Id, UCHAR Terminal, PUSBA_VOLUME Volume, ULONG Depth);
-    void ReadVolume(PUSBA_VOLUME Volume);
+    void ReadVolume(PUSBA_VOLUME Volume, BOOLEAN Capture);
 
     PDEVICE_OBJECT m_LowerDevice;
     PUSB_CONFIGURATION_DESCRIPTOR m_Config;

@@ -691,6 +691,7 @@ USBCCGP_BuildConfigurationDescriptor(
     // store final size
     //
     Urb->UrbControlDescriptorRequest.TransferBufferLength = Size;
+    Urb->UrbHeader.Status = USBD_STATUS_SUCCESS;
 
     //
     // free buffer
@@ -1010,6 +1011,7 @@ PDO_HandleInternalDeviceControl(
                 //
                 ASSERT(Urb->UrbControlDescriptorRequest.TransferBuffer);
                 RtlCopyMemory(Urb->UrbControlDescriptorRequest.TransferBuffer, &PDODeviceExtension->DeviceDescriptor, sizeof(USB_DEVICE_DESCRIPTOR));
+                Urb->UrbHeader.Status = USBD_STATUS_SUCCESS;
                 Irp->IoStatus.Status = STATUS_SUCCESS;
                 IoCompleteRequest(Irp, IO_NO_INCREMENT);
                 return STATUS_SUCCESS;
@@ -1146,6 +1148,13 @@ PDO_Dispatch(
             return PDO_HandleInternalDeviceControl(DeviceObject, Irp);
         case IRP_MJ_POWER:
             return PDO_HandlePower(DeviceObject, Irp);
+        case IRP_MJ_DEVICE_CONTROL:
+            /* Nobody above wanted it, or they are gone and a program still has the device open */
+            Status = STATUS_INVALID_DEVICE_REQUEST;
+            Irp->IoStatus.Status = Status;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return Status;
         default:
             DPRINT1("PDO_Dispatch Function %x not implemented\n", IoStack->MajorFunction);
             Status = Irp->IoStatus.Status;
