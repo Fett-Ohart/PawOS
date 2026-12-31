@@ -12,6 +12,8 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 | `art` | The 3D paw badge that the others use |
 | `fonts` | Nunito, for the word PawOS (SIL Open Font License, see `Nunito-OFL.txt`) |
 
+[MULTICORE.md](MULTICORE.md) is about something else: running on several processor cores.
+
 The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.
 After changing a picture, touch the `.rc` file that names it, or the build keeps the old one.
 
