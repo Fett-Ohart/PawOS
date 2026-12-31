@@ -107,6 +107,7 @@ AddReg=Classes
 11,,netprofm.dll,1
 11,,netshell.dll,1
 11,,ntobjshex.dll,1
+11,,ntshrui.dll,1
 11,,objsel.dll,1
 11,,oleacc.dll,1
 11,,oleaut32.dll,1

@@ -31,6 +31,7 @@ LONG ShareRemove(PCWSTR name);
  * NT hash, and only the system can read that. */
 void PersonRead(WCHAR user[64]);
 LONG PersonWrite(PCWSTR user, PCWSTR password);
+LONG PersonRename(PCWSTR user);
 BOOL PersonHash(BYTE hash[16]);             /* the service only */
 
 DWORD NetworksRead(NETWORK *all, DWORD max);

@@ -180,6 +180,12 @@ PersonWrite(PCWSTR user, PCWSTR password)
     return WriteText(ROOT, L"User", user);
 }
 
+LONG
+PersonRename(PCWSTR user)
+{
+    return WriteText(ROOT, L"User", user);
+}
+
 BOOL
 PersonHash(BYTE hash[16])
 {
@@ -222,6 +228,7 @@ NetworksRead(NETWORK *all, DWORD max)
     IP_ADAPTER_INFO *cards = NULL, *card;
     ULONG size = 0, number[2], length;
     DWORD count = 0;
+    WCHAR path[200];
     HKEY list, key;
 
     if (GetAdaptersInfo(NULL, &size) != ERROR_BUFFER_OVERFLOW ||
@@ -256,7 +263,15 @@ NetworksRead(NETWORK *all, DWORD max)
                  length == 6)
             _snwprintf(n->key, 39, L"%02x-%02x-%02x-%02x-%02x-%02x", mac[0],
                        mac[1], mac[2], mac[3], mac[4], mac[5]);
-        MultiByteToWideChar(CP_ACP, 0, card->Description, -1, n->card, 131);
+        /* As it's called in Network Connections */
+        _snwprintf(path, 199, L"SYSTEM\\CurrentControlSet\\Control\\Network\\"
+                   L"{4D36E972-E325-11CE-BFC1-08002BE10318}\\%hs\\Connection",
+                   card->AdapterName);
+        path[199] = 0;
+        if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &key)) {
+            ReadText(key, L"Name", n->card, 132);
+            RegCloseKey(key);
+        }
         if (n->key[0] && list && !RegOpenKeyExW(list, n->key, 0, KEY_READ,
                                                 &key)) {
             n->home = ReadNumber(key, L"Home", 0);
@@ -289,13 +304,15 @@ SharingApply(void)
     SC_HANDLE manager, service = NULL;
     SERVICE_STATUS state;
     LONG error = 0;
+    int tries;
 
     free(all);
     manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
     if (manager)
         service = OpenServiceW(manager, PAWSHARE_SERVICE,
                                SERVICE_CHANGE_CONFIG | SERVICE_START |
-                               SERVICE_STOP | SERVICE_USER_DEFINED_CONTROL);
+                               SERVICE_STOP | SERVICE_QUERY_STATUS |
+                               SERVICE_USER_DEFINED_CONTROL);
     /* Starts with the PC only while something is shared */
     if (!service ||
         !ChangeServiceConfigW(service, SERVICE_NO_CHANGE,
@@ -307,9 +324,16 @@ SharingApply(void)
         if (!ControlService(service, SERVICE_CONTROL_STOP, &state) &&
             GetLastError() != ERROR_SERVICE_NOT_ACTIVE)
             error = GetLastError();
-    } else if (!ControlService(service, PAWSHARE_RELOAD, &state) &&
-               !StartServiceW(service, 0, NULL)) {
-        error = GetLastError();
+    } else if (!ControlService(service, PAWSHARE_RELOAD, &state)) {
+        /* It may still be stopping, because somebody just changed their mind */
+        for (tries = 0; tries < 100; tries++) {
+            if (!QueryServiceStatus(service, &state) ||
+                state.dwCurrentState != SERVICE_STOP_PENDING)
+                break;
+            Sleep(100);
+        }
+        if (!StartServiceW(service, 0, NULL))
+            error = GetLastError();
     }
     if (service)
         CloseServiceHandle(service);
