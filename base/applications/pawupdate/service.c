@@ -768,6 +768,30 @@ static BOOL ExplorerRuns(void)
     return found;
 }
 
+/* What was downloaded for this version, or for one that never went in. How to take this one off stays. */
+static void ThrowOut(void)
+{
+    WCHAR windows[MAX_PATH], path[MAX_PATH];
+    WIN32_FIND_DATAW data;
+    HANDLE find;
+
+    GetWindowsDirectoryW(windows, _countof(windows));
+    StringCchPrintfW(path, _countof(path), L"%s\\UpdateFiles\\*", windows);
+    find = FindFirstFileW(path, &data);
+    if (find == INVALID_HANDLE_VALUE)
+        return;
+    do
+    {
+        /* Folders of a version begin with a number, and nothing else is ours to delete */
+        if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || data.cFileName[0] < L'0' || data.cFileName[0] > L'9')
+            continue;
+        StringCchPrintfW(path, _countof(path), L"%s\\UpdateFiles\\%s", windows, data.cFileName);
+        DeleteTree(path);
+    }
+    while (FindNextFileW(find, &data));
+    FindClose(find);
+}
+
 static void Finish(void)
 {
     TREES trees;
@@ -783,6 +807,7 @@ static void Finish(void)
     }
     Trees_SetTry(root, 0);
     WriteNumberValue(L"New", 0);
+    ThrowOut();
     Log(L"A good start. PawOS " TEXT(PAWOS_VERSION_STR) L" stays.");
 }
 
