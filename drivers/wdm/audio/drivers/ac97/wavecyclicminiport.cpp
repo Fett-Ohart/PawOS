@@ -176,7 +176,7 @@ STDMETHODIMP CMiniportWaveCyclic::NewStream
     // Save the pointers.
     //
     *Stream = (PMINIPORTWAVECYCLICSTREAM)pWaveCyclicStream;
-    obj_AddRef(DmaChannel, (PVOID *)DmaChannel_);
+    obj_AddRef(pWaveCyclicStream->GetDmaChannel (), (PVOID *)DmaChannel_);
 
     return STATUS_SUCCESS;
 }
