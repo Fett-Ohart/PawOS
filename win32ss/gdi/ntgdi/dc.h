@@ -134,6 +134,10 @@ typedef struct _DC
   ULONG       ulCopyCount;
   PVOID       pSurfInfo;
   POINTL      ptlDoBanding;
+  /* ReactOS specific, for desktops on several displays */
+  POINTL      ptlDevOff;    /* The part of ptlDCOrig that comes from the PDEV: the
+                               virtual screen may start at negative coordinates */
+  struct _GRAPHICS_DEVICE *pgdDisplay; /* DC of one named display ("\\\\.\\DISPLAY2") */
 } DC;
 // typedef struct _DC *PDC;
 
@@ -174,6 +178,7 @@ COLORREF FASTCALL  IntGdiSetTextColor(HDC hDC, COLORREF color);
 UINT FASTCALL IntGdiSetTextAlign(HDC  hDC, UINT  Mode);
 VOID FASTCALL DCU_SetDcUndeletable(HDC);
 BOOL FASTCALL IntSetDefaultRegion(PDC);
+VOID FASTCALL DC_vGetDefaultRect(PDC pdc, RECTL *prcl);
 ULONG TranslateCOLORREF(PDC pdc, COLORREF crColor);
 int FASTCALL GreSetStretchBltMode(HDC hdc, int iStretchMode);
 int FASTCALL GreGetBkMode(HDC);
@@ -196,12 +201,13 @@ BOOL FASTCALL DC_InvertXform(const XFORM *xformSrc, XFORM *xformDest);
 VOID FASTCALL DC_vUpdateViewportExt(PDC pdc);
 VOID FASTCALL DC_vCopyState(PDC pdcSrc, PDC pdcDst, BOOL To);
 VOID FASTCALL DC_vFinishBlit(PDC pdc1, PDC pdc2);
+VOID FASTCALL GreUpdateDisplayDC(_In_ HDC hdc);
 VOID FASTCALL DC_vPrepareDCsForBlit(PDC pdcDest, const RECT* rcDest, PDC pdcSrc, const RECT* rcSrc);
 
 VOID NTAPI DC_vRestoreDC(IN PDC pdc, INT iSaveLevel);
 
 VOID NTAPI DC_vFreeDcAttr(PDC pdc);
-VOID NTAPI DC_vInitDc(PDC pdc, DCTYPE dctype, PPDEVOBJ ppdev);
+VOID NTAPI DC_vInitDc(PDC pdc, DCTYPE dctype, PPDEVOBJ ppdev, struct _GRAPHICS_DEVICE *pgdDisplay);
 
 HDC FASTCALL IntGdiCreateDisplayDC(HDEV hDev, ULONG DcType, BOOL EmptyDC);
 BOOL FASTCALL IntGdiCleanDC(HDC hDC);

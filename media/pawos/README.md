@@ -25,6 +25,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 [DRIVES.md](DRIVES.md) is about something else: several drives that work as one.
 [DEFRAG.md](DEFRAG.md) is about the Disk Defragmenter: hard drives, SSDs, and what it never touches.
 [BESIDE.md](BESIDE.md) is about installing next to another system on the same drive.
+[SCREENS.md](SCREENS.md) is about several screens: Win+P, Display settings, and how one desktop gets onto all of them.
 [STICKS-AND-PHONES.md](STICKS-AND-PHONES.md) is about big USB sticks, memory cards, and photos from a phone.
 [BACKUP.md](BACKUP.md) is about Backup and going back to an earlier day.
 [UPDATES.md](UPDATES.md) is about updates: how they go in, and how to make one.
