@@ -45,6 +45,9 @@
 #endif
 #include "winspool.h"
 #include "setupapi.h"
+#ifdef __REACTOS__
+#include "cfgmgr32.h"
+#endif
 #include "ntddstor.h"
 
 #include "wine/debug.h"
@@ -304,6 +307,37 @@ static const struct column col_physicalmemory[] =
     { L"PartNumber",           CIM_STRING },
     { L"SerialNumber",         CIM_STRING },
 };
+#ifdef __REACTOS__
+/* also Win32_IDEController, Win32_SCSIController and Win32_USBHub */
+static const struct column col_pnpentity[] =
+{
+    { L"Caption",                CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"ClassGuid",              CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"ConfigManagerErrorCode", CIM_UINT32 },
+    { L"Description",            CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"DeviceID",               CIM_STRING|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
+    { L"Manufacturer",           CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"Name",                   CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"PNPClass",               CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"PNPDeviceID",            CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"Present",                CIM_BOOLEAN },
+    { L"Service",                CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"Status",                 CIM_STRING },
+};
+static const struct column col_pnpsigneddriver[] =
+{
+    { L"ClassGuid",              CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"Description",            CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"DeviceClass",            CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"DeviceID",               CIM_STRING|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
+    { L"DeviceName",             CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"DriverProviderName",     CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"DriverVersion",          CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"HardWareID",             CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"InfName",                CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"Manufacturer",           CIM_STRING|COL_FLAG_DYNAMIC },
+};
+#else
 static const struct column col_pnpentity[] =
 {
     { L"Caption",              CIM_STRING },
@@ -312,6 +346,7 @@ static const struct column col_pnpentity[] =
     { L"Manufacturer",         CIM_STRING },
     { L"Name",                 CIM_STRING },
 };
+#endif
 static const struct column col_printer[] =
 {
     { L"Attributes",           CIM_UINT32 },
@@ -799,6 +834,36 @@ struct record_physicalmemory
     const WCHAR *partnumber;
     const WCHAR *serial;
 };
+#ifdef __REACTOS__
+struct record_pnpentity
+{
+    const WCHAR *caption;
+    const WCHAR *class_guid;
+    UINT32       error_code;
+    const WCHAR *description;
+    const WCHAR *device_id;
+    const WCHAR *manufacturer;
+    const WCHAR *name;
+    const WCHAR *pnp_class;
+    const WCHAR *pnpdevice_id;
+    int          present;
+    const WCHAR *service;
+    const WCHAR *status;
+};
+struct record_pnpsigneddriver
+{
+    const WCHAR *class_guid;
+    const WCHAR *description;
+    const WCHAR *device_class;
+    const WCHAR *device_id;
+    const WCHAR *device_name;
+    const WCHAR *provider;
+    const WCHAR *version;
+    const WCHAR *hardware_id;
+    const WCHAR *inf_name;
+    const WCHAR *manufacturer;
+};
+#else
 struct record_pnpentity
 {
     const WCHAR *caption;
@@ -807,6 +872,7 @@ struct record_pnpentity
     const WCHAR *manufacturer;
     const WCHAR *name;
 };
+#endif
 struct record_printer
 {
     UINT32       attributes;
@@ -3283,6 +3349,163 @@ static enum fill_status fill_physicalmemory( struct table *table, const struct e
     return status;
 }
 
+#ifdef __REACTOS__
+static WCHAR *get_device_str( HDEVINFO set, SP_DEVINFO_DATA *devinfo, DWORD property )
+{
+    WCHAR buf[512];
+
+    /* the last character stays free, so that the text always ends */
+    memset( buf, 0, sizeof(buf) );
+    if (!SetupDiGetDeviceRegistryPropertyW( set, devinfo, property, NULL, (BYTE *)buf,
+                                            sizeof(buf) - sizeof(WCHAR), NULL )) return NULL;
+    return buf[0] ? wcsdup( buf ) : NULL;
+}
+
+/* class: only devices of this class, or NULL for all */
+static HDEVINFO enum_devices( const GUID *class, UINT *count )
+{
+    HDEVINFO set = SetupDiGetClassDevsW( class, NULL, NULL, (class ? 0 : DIGCF_ALLCLASSES) | DIGCF_PRESENT );
+    SP_DEVINFO_DATA devinfo = { sizeof(devinfo) };
+
+    *count = 0;
+    if (set != INVALID_HANDLE_VALUE) while (SetupDiEnumDeviceInfo( set, *count, &devinfo )) (*count)++;
+    return set;
+}
+
+static enum fill_status fill_devices( struct table *table, const struct expr *cond, const GUID *class,
+                                      const WCHAR *only_service )
+{
+    struct record_pnpentity *rec;
+    enum fill_status status = FILL_STATUS_UNFILTERED;
+    SP_DEVINFO_DATA devinfo = { sizeof(devinfo) };
+    WCHAR device_id[MAX_PATH], guid[GUID_SIZE];
+    UINT idx, count, row = 0;
+    HDEVINFO set = enum_devices( class, &count );
+
+    if (set == INVALID_HANDLE_VALUE) return FILL_STATUS_FAILED;
+    if (count && !resize_table( table, count, sizeof(*rec) ))
+    {
+        SetupDiDestroyDeviceInfoList( set );
+        return FILL_STATUS_FAILED;
+    }
+
+    for (idx = 0; idx < count && SetupDiEnumDeviceInfo( set, idx, &devinfo ); idx++)
+    {
+        ULONG node_status, problem = 0;
+        WCHAR *service;
+
+        if (!SetupDiGetDeviceInstanceIdW( set, &devinfo, device_id, ARRAY_SIZE(device_id), NULL )) continue;
+        service = get_device_str( set, &devinfo, SPDRP_SERVICE );
+        if (only_service && (!service || wcsnicmp( service, only_service, wcslen( only_service ) )))
+        {
+            free( service );
+            continue;
+        }
+        if (CM_Get_DevNode_Status( &node_status, &problem, devinfo.DevInst, 0 ) != CR_SUCCESS ||
+            !(node_status & DN_HAS_PROBLEM)) problem = 0;
+        StringFromGUID2( &devinfo.ClassGuid, guid, ARRAY_SIZE(guid) );
+
+        rec = (struct record_pnpentity *)table->data + row;
+        rec->class_guid   = wcsdup( wcslwr( guid ) );
+        rec->error_code   = problem;
+        rec->description  = get_device_str( set, &devinfo, SPDRP_DEVICEDESC );
+        rec->device_id    = wcsdup( device_id );
+        rec->manufacturer = get_device_str( set, &devinfo, SPDRP_MFG );
+        rec->name         = get_device_str( set, &devinfo, SPDRP_FRIENDLYNAME );
+        if (!rec->name && rec->description) rec->name = wcsdup( rec->description );
+        rec->caption      = rec->name ? wcsdup( rec->name ) : NULL;
+        rec->pnp_class    = get_device_str( set, &devinfo, SPDRP_CLASS );
+        rec->pnpdevice_id = wcsdup( device_id );
+        rec->present      = -1;
+        rec->service      = service;
+        rec->status       = problem ? L"Error" : L"OK";
+        if (!match_row( table, row, cond, &status )) free_row_values( table, row );
+        else row++;
+    }
+
+    SetupDiDestroyDeviceInfoList( set );
+    TRACE( "created %u rows\n", row );
+    table->num_rows = row;
+    return status;
+}
+
+static enum fill_status fill_pnpentity( struct table *table, const struct expr *cond )
+{
+    return fill_devices( table, cond, NULL, NULL );
+}
+
+static enum fill_status fill_idecontroller( struct table *table, const struct expr *cond )
+{
+    static const GUID class = { 0x4d36e96a, 0xe325, 0x11ce, { 0xbf,0xc1,0x08,0x00,0x2b,0xe1,0x03,0x18 } };
+    return fill_devices( table, cond, &class, NULL );
+}
+
+static enum fill_status fill_scsicontroller( struct table *table, const struct expr *cond )
+{
+    static const GUID class = { 0x4d36e97b, 0xe325, 0x11ce, { 0xbf,0xc1,0x08,0x00,0x2b,0xe1,0x03,0x18 } };
+    return fill_devices( table, cond, &class, NULL );
+}
+
+static enum fill_status fill_usbhub( struct table *table, const struct expr *cond )
+{
+    static const GUID class = { 0x36fc9e60, 0xc465, 0x11cf, { 0x80,0x56,0x44,0x45,0x53,0x54,0x00,0x00 } };
+    return fill_devices( table, cond, &class, L"usbhub" );
+}
+
+static enum fill_status fill_pnpsigneddriver( struct table *table, const struct expr *cond )
+{
+    static const WCHAR class_path[] = L"System\\CurrentControlSet\\Control\\Class\\";
+    struct record_pnpsigneddriver *rec;
+    enum fill_status status = FILL_STATUS_UNFILTERED;
+    SP_DEVINFO_DATA devinfo = { sizeof(devinfo) };
+    WCHAR device_id[MAX_PATH], guid[GUID_SIZE], path[MAX_PATH + ARRAY_SIZE(class_path)];
+    UINT idx, count, row = 0;
+    HDEVINFO set = enum_devices( NULL, &count );
+
+    if (set == INVALID_HANDLE_VALUE) return FILL_STATUS_FAILED;
+    if (count && !resize_table( table, count, sizeof(*rec) ))
+    {
+        SetupDiDestroyDeviceInfoList( set );
+        return FILL_STATUS_FAILED;
+    }
+
+    for (idx = 0; idx < count && SetupDiEnumDeviceInfo( set, idx, &devinfo ); idx++)
+    {
+        WCHAR *driver, *name;
+
+        if (!SetupDiGetDeviceInstanceIdW( set, &devinfo, device_id, ARRAY_SIZE(device_id), NULL )) continue;
+        driver = get_device_str( set, &devinfo, SPDRP_DRIVER );
+        StringFromGUID2( &devinfo.ClassGuid, guid, ARRAY_SIZE(guid) );
+
+        rec = (struct record_pnpsigneddriver *)table->data + row;
+        memset( rec, 0, sizeof(*rec) );
+        rec->class_guid   = wcsdup( wcslwr( guid ) );
+        rec->description  = get_device_str( set, &devinfo, SPDRP_DEVICEDESC );
+        rec->device_class = get_device_str( set, &devinfo, SPDRP_CLASS );
+        rec->device_id    = wcsdup( device_id );
+        name              = get_device_str( set, &devinfo, SPDRP_FRIENDLYNAME );
+        rec->device_name  = name ? name : rec->description ? wcsdup( rec->description ) : NULL;
+        rec->hardware_id  = get_device_str( set, &devinfo, SPDRP_HARDWAREID );
+        rec->manufacturer = get_device_str( set, &devinfo, SPDRP_MFG );
+        if (driver && wcslen( driver ) < MAX_PATH)
+        {
+            wcscpy( path, class_path );
+            wcscat( path, driver );
+            rec->provider = get_reg_str( HKEY_LOCAL_MACHINE, path, L"ProviderName" );
+            rec->version  = get_reg_str( HKEY_LOCAL_MACHINE, path, L"DriverVersion" );
+            rec->inf_name = get_reg_str( HKEY_LOCAL_MACHINE, path, L"InfPath" );
+        }
+        free( driver );
+        if (!match_row( table, row, cond, &status )) free_row_values( table, row );
+        else row++;
+    }
+
+    SetupDiDestroyDeviceInfoList( set );
+    TRACE( "created %u rows\n", row );
+    table->num_rows = row;
+    return status;
+}
+#else
 static enum fill_status fill_pnpentity( struct table *table, const struct expr *cond )
 {
     struct record_pnpentity *rec;
@@ -3334,6 +3557,7 @@ static enum fill_status fill_pnpentity( struct table *table, const struct expr *
 
     return status;
 }
+#endif
 
 static enum fill_status fill_printer( struct table *table, const struct expr *cond )
 {
@@ -4435,6 +4659,12 @@ static struct table cimv2_builtin_classes[] =
     { L"Win32_PhysicalMedia", C(col_physicalmedia), D(data_physicalmedia) },
     { L"Win32_PhysicalMemory", C(col_physicalmemory), 0, 0, NULL, fill_physicalmemory },
     { L"Win32_PnPEntity", C(col_pnpentity), 0, 0, NULL, fill_pnpentity },
+#ifdef __REACTOS__
+    { L"Win32_IDEController", C(col_pnpentity), 0, 0, NULL, fill_idecontroller },
+    { L"Win32_SCSIController", C(col_pnpentity), 0, 0, NULL, fill_scsicontroller },
+    { L"Win32_USBHub", C(col_pnpentity), 0, 0, NULL, fill_usbhub },
+    { L"Win32_PnPSignedDriver", C(col_pnpsigneddriver), 0, 0, NULL, fill_pnpsigneddriver },
+#endif
     { L"Win32_Printer", C(col_printer), 0, 0, NULL, fill_printer },
     { L"Win32_Process", C(col_process), 0, 0, NULL, fill_process },
     { L"Win32_Processor", C(col_processor), 0, 0, NULL, fill_processor },
