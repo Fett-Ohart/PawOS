@@ -231,15 +231,50 @@ IsTestFile(const BYTE *Data, SIZE_T Size)
     return TRUE;
 }
 
+/* Reads from an open program. *pcbRead is 0 at the end. */
+static
+NTSTATUS
+ReadAt(HANDLE hFile, HANDLE hDevice, HANDLE hEvent, ULONGLONG Offset, PVOID Buffer, ULONG cb, PULONG pcbRead)
+{
+    PAWGUARD_READ Read = { (ULONG_PTR)hFile, Offset };
+    LARGE_INTEGER Where;
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status;
+
+    *pcbRead = 0;
+    if (hDevice)
+    {
+        /* From the door: opened for running, so the driver has to read it for us */
+        Status = NtDeviceIoControlFile(hDevice, hEvent, NULL, NULL, &Iosb, IOCTL_PAWGUARD_READ,
+                                       &Read, sizeof(Read), Buffer, cb);
+    }
+    else
+    {
+        Where.QuadPart = Offset;
+        Status = NtReadFile(hFile, hEvent, NULL, NULL, &Iosb, Buffer, cb, &Where, NULL);
+    }
+    if (Status == STATUS_PENDING)
+    {
+        WaitForSingleObject(hEvent, INFINITE);
+        Status = Iosb.Status;
+    }
+    if (Status == STATUS_END_OF_FILE)
+        return STATUS_SUCCESS;
+    if (NT_SUCCESS(Status))
+        *pcbRead = (ULONG)Iosb.Information;
+    return Status;
+}
+
 ULONG
-PgScanHandle(HANDLE hFile, PPG_FINDING Finding)
+PgScanHandle(HANDLE hFile, HANDLE hDevice, PPG_FINDING Finding)
 {
     ULONG Verdict = PAWGUARD_VERDICT_UNREADABLE;
     FILE_POSITION_INFORMATION Position;
     BOOL bPosition = FALSE, bTest = FALSE;
     mbedtls_sha256_context Sha;
     IO_STATUS_BLOCK Iosb;
-    LARGE_INTEGER Offset;
+    ULONGLONG Offset;
+    ULONG cbRead;
     PBYTE Buffer = NULL;
     HANDLE hEvent;
     NTSTATUS Status;
@@ -260,22 +295,21 @@ PgScanHandle(HANDLE hFile, PPG_FINDING Finding)
     bPosition = NT_SUCCESS(NtQueryInformationFile(hFile, &Iosb, &Position, sizeof(Position),
                                                   FilePositionInformation));
 
-    for (Offset.QuadPart = 0; ; Offset.QuadPart += Iosb.Information)
+    for (Offset = 0; ; Offset += cbRead)
     {
-        Status = NtReadFile(hFile, hEvent, NULL, NULL, &Iosb, Buffer, CHUNK_SIZE, &Offset, NULL);
-        if (Status == STATUS_PENDING)
-        {
-            WaitForSingleObject(hEvent, INFINITE);
-            Status = Iosb.Status;
-        }
-        if (Status == STATUS_END_OF_FILE || (NT_SUCCESS(Status) && Iosb.Information == 0))
-            break;
+        Status = ReadAt(hFile, hDevice, hEvent, Offset, Buffer, CHUNK_SIZE, &cbRead);
         if (!NT_SUCCESS(Status))
+        {
+            if (Status == STATUS_FILE_LOCK_CONFLICT)
+                Verdict = PAWGUARD_VERDICT_LOCKED;
             goto Done;
+        }
+        if (!cbRead)
+            break;
 
-        if (Offset.QuadPart == 0)
-            bTest = IsTestFile(Buffer, Iosb.Information);
-        mbedtls_sha256_update_ret(&Sha, Buffer, Iosb.Information);
+        if (Offset == 0)
+            bTest = IsTestFile(Buffer, cbRead);
+        mbedtls_sha256_update_ret(&Sha, Buffer, cbRead);
     }
     mbedtls_sha256_finish_ret(&Sha, Finding->Hash);
     Verdict = PAWGUARD_VERDICT_CLEAN;

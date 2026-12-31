@@ -197,7 +197,7 @@ PgLockUp(PCWSTR Path, const PG_FINDING *Finding, PPAWGUARD_ITEM Item)
 
     /* It has to be the same file, not one that took its place meanwhile */
     if (Header &&
-        PgScanHandle(hFile, &Again) == PAWGUARD_VERDICT_BAD &&
+        PgScanHandle(hFile, NULL, &Again) == PAWGUARD_VERDICT_BAD &&
         !memcmp(Again.Hash, Finding->Hash, PG_HASH_SIZE) &&
         RtlGenRandom((PVOID)&Item->Id, sizeof(Item->Id)) &&
         RtlGenRandom(Header->Pattern, sizeof(Header->Pattern)))

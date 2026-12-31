@@ -107,7 +107,7 @@ WorkerThread(PVOID Parameter)
         Answer.Verdict = PAWGUARD_VERDICT_UNREADABLE;
         if (Request.File)
         {
-            Answer.Verdict = PgScanHandle((HANDLE)(ULONG_PTR)Request.File, &Finding);
+            Answer.Verdict = PgScanHandle((HANDLE)(ULONG_PTR)Request.File, hDevice, &Finding);
             CloseHandle((HANDLE)(ULONG_PTR)Request.File);
         }
         DeviceIoControl(hDevice, IOCTL_PAWGUARD_ANSWER, &Answer, sizeof(Answer), NULL, 0, &cb, NULL);
@@ -210,13 +210,13 @@ CheckFile(PCWSTR Path, PULONG pBad)
     hFile = PgOpenNtPath(szNtPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN);
     if (hFile == INVALID_HANDLE_VALUE)
         return GetLastError();
-    Verdict = PgScanHandle(hFile, &Finding);
+    Verdict = PgScanHandle(hFile, NULL, &Finding);
     CloseHandle(hFile);
 
     *pBad = Verdict == PAWGUARD_VERDICT_BAD;
     if (*pBad)
         HandleBadFile(szNtPath, &Finding);
-    return Verdict == PAWGUARD_VERDICT_UNREADABLE ? ERROR_READ_FAULT : ERROR_SUCCESS;
+    return Verdict == PAWGUARD_VERDICT_UNREADABLE || Verdict == PAWGUARD_VERDICT_LOCKED ? ERROR_READ_FAULT : ERROR_SUCCESS;
 }
 
 static

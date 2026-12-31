@@ -118,9 +118,14 @@ PgImageGate(
         PgCounts.Stopped++;
         Status = STATUS_VIRUS_INFECTED;
     }
-    else if (Waiting.Verdict == PAWGUARD_VERDICT_UNREADABLE)
+    else if (Waiting.Verdict == PAWGUARD_VERDICT_LOCKED)
     {
         Status = STATUS_ACCESS_DENIED;
+    }
+    else if (Waiting.Verdict == PAWGUARD_VERDICT_UNREADABLE)
+    {
+        PgCounts.Unchecked++;
+        DPRINT1("Couldn't look into %wZ\n", Waiting.Name ? &Waiting.Name->Name : NULL);
     }
     else
     {
@@ -276,6 +281,48 @@ PgAnswer(
     return Status;
 }
 
+static
+NTSTATUS
+PgRead(
+    _In_ PPAWGUARD_READ Read,
+    _Out_writes_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Length,
+    _Out_ PULONG_PTR Information)
+{
+    HANDLE File = (HANDLE)(ULONG_PTR)Read->File, Event;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK Iosb;
+    LARGE_INTEGER Offset;
+    PVOID FileObject;
+    NTSTATUS Status;
+
+    if (PgChecker != PsGetCurrentProcess())
+        return STATUS_ACCESS_DENIED;
+
+    /* The read below asks for no rights, so ask here. This also keeps out kernel handles. */
+    Status = ObReferenceObjectByHandle(File, FILE_READ_DATA, *IoFileObjectType, UserMode, &FileObject, NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    ObDereferenceObject(FileObject);
+
+    InitializeObjectAttributes(&ObjectAttributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwCreateEvent(&Event, EVENT_ALL_ACCESS, &ObjectAttributes, NotificationEvent, FALSE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Offset.QuadPart = Read->Offset;
+    Status = ZwReadFile(File, Event, NULL, NULL, &Iosb, Buffer, Length, &Offset, NULL);
+    if (Status == STATUS_PENDING)
+    {
+        ZwWaitForSingleObject(Event, FALSE, NULL);
+        Status = Iosb.Status;
+    }
+    ZwClose(Event);
+    if (NT_SUCCESS(Status))
+        *Information = Iosb.Information;
+    return Status;
+}
+
 static DRIVER_DISPATCH PgDispatch;
 
 static
@@ -320,6 +367,17 @@ PgDispatch(
                     else
                         Status = PgAnswer(Buffer);
                     break;
+
+                case IOCTL_PAWGUARD_READ:
+                {
+                    PVOID Out = Irp->MdlAddress ? MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority) : NULL;
+
+                    if (InLength < sizeof(PAWGUARD_READ) || Out == NULL)
+                        Status = STATUS_INVALID_PARAMETER;
+                    else
+                        Status = PgRead(Buffer, Out, OutLength, &Information);
+                    break;
+                }
 
                 case IOCTL_PAWGUARD_GET_COUNTS:
                     if (OutLength < sizeof(PAWGUARD_COUNTS))

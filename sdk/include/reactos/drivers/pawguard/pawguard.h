@@ -27,7 +27,8 @@ typedef struct _PAWGUARD_REQUEST
 
 #define PAWGUARD_VERDICT_CLEAN      0
 #define PAWGUARD_VERDICT_BAD        1
-#define PAWGUARD_VERDICT_UNREADABLE 2   /* couldn't look inside, so it doesn't start */
+#define PAWGUARD_VERDICT_UNREADABLE 2   /* couldn't look inside. It starts, and counts as unchecked. */
+#define PAWGUARD_VERDICT_LOCKED     3   /* somebody locked the file against reading, so it doesn't start */
 
 typedef struct _PAWGUARD_ANSWER
 {
@@ -36,11 +37,17 @@ typedef struct _PAWGUARD_ANSWER
     ULONG Reserved;
 } PAWGUARD_ANSWER, *PPAWGUARD_ANSWER;
 
+typedef struct _PAWGUARD_READ
+{
+    ULONGLONG File;                     /* the handle from the request */
+    ULONGLONG Offset;
+} PAWGUARD_READ, *PPAWGUARD_READ;
+
 typedef struct _PAWGUARD_COUNTS
 {
     ULONGLONG Checked;
     ULONGLONG Stopped;
-    ULONGLONG Unchecked;                /* let through because no answer came in time */
+    ULONGLONG Unchecked;                /* let through: no answer in time, or unreadable */
 } PAWGUARD_COUNTS, *PPAWGUARD_COUNTS;
 
 #define PAWGUARD_CTL(Function, Access) \
@@ -53,6 +60,11 @@ typedef struct _PAWGUARD_COUNTS
 #define IOCTL_PAWGUARD_ANSWER       PAWGUARD_CTL(1, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 /* out: PAWGUARD_COUNTS */
 #define IOCTL_PAWGUARD_GET_COUNTS   PAWGUARD_CTL(2, FILE_READ_ACCESS)
+
+/* in: PAWGUARD_READ, out: the bytes. A program is opened for running, not for reading, and some
+   file systems (Btrfs) then refuse the checker's own reads. The driver may. */
+#define IOCTL_PAWGUARD_READ \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0xA43, METHOD_OUT_DIRECT, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 
 /* CHECKER <-> WINDOW *********************************************************/
 

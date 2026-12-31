@@ -39,7 +39,7 @@ VOID PgLoadWanted(VOID);
 ULONG PgKnownCount(VOID);
 VOID PgHashToText(const BYTE *Hash, WCHAR Text[PG_HASH_SIZE * 2 + 1]);
 /* Returns a PAWGUARD_VERDICT. Finding is only filled in for a bad file. */
-ULONG PgScanHandle(HANDLE hFile, PPG_FINDING Finding);
+ULONG PgScanHandle(HANDLE hFile, HANDLE hDevice, PPG_FINDING Finding);
 /* Trusts a file from now on, although it is on the wanted list */
 BOOL PgTrust(const BYTE *Hash);
 

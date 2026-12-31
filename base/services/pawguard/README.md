@@ -41,6 +41,10 @@ never takes the keyboard, waits while something fills the whole screen, and igno
 
 - If the checker doesn't answer within 20 seconds, the program starts and is counted as unchecked. A PC that can't start
   anything would be worse.
+- A file that can't be read also starts and is counted as unchecked. Only a file that somebody locked against reading
+  is refused, because that is a way to hide from the checker.
+- Programs are opened for running, not for reading, and Btrfs then refuses reads from outside the kernel. So the driver
+  reads the file for the checker, through the same open file.
 - Files under the Windows folder are stopped but never moved, so a mistake can't break the PC.
 - "Give it back" also trusts exactly that file from then on. Changed files are checked again.
 - Only the system and administrators can talk to the door and the checker.
