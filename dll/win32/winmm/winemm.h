@@ -159,6 +159,7 @@ BOOL	MMDRV_Install(LPCSTR drvRegName, LPCSTR drvFileName, BOOL bIsMapper);
 BOOL LoadRegistryMMEDrivers(char* key);
 BOOL		MMDRV_Init(void);
 void            MMDRV_Exit(void);
+UINT            MMDRV_Reload(void);
 UINT		MMDRV_GetNum(UINT);
 LPWINE_MLD	MMDRV_Alloc(UINT size, UINT type, LPHANDLE hndl, DWORD* dwFlags,
                             DWORD_PTR* dwCallback, DWORD_PTR* dwInstance);

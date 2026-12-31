@@ -16,6 +16,9 @@
 
 #define AE_PIPE_NAME        L"\\\\.\\pipe\\PawAudioEngine"
 #define AE_VERSION          2
+
+/* For waveOutMessage(WAVE_MAPPER): let winmm load its drivers again. Only while nothing is open. */
+#define AE_WINMM_LOOK_AGAIN 0x50E0
 #define AE_CHANNELS         2
 #define AE_SURROUND         8
 #define AE_NAME_LENGTH      64
