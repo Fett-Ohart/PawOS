@@ -957,6 +957,7 @@ AhciHwStartIo (
                         Srb->SrbStatus = DeviceReportLuns(AdapterExtension, Srb, cdb);
                         break;
                     case SCSIOP_READ_CAPACITY:
+                    case SCSIOP_READ_CAPACITY16:
                         Srb->SrbStatus = DeviceRequestCapacity(AdapterExtension, Srb, cdb);
                         break;
                     case SCSIOP_TEST_UNIT_READY:
@@ -967,7 +968,13 @@ AhciHwStartIo (
                         break;
                     case SCSIOP_READ:
                     case SCSIOP_WRITE:
+                    case SCSIOP_READ16:
+                    case SCSIOP_WRITE16:
                         Srb->SrbStatus = DeviceRequestReadWrite(AdapterExtension, Srb, cdb);
+                        break;
+                    case SCSIOP_SYNCHRONIZE_CACHE:
+                    case SCSIOP_SYNCHRONIZE_CACHE16:
+                        Srb->SrbStatus = DeviceRequestFlush(AdapterExtension, Srb, cdb);
                         break;
                     default:
                     {
@@ -1961,6 +1968,10 @@ InquiryCompletion (
         PortExtension->DeviceParams.Lba48BitMode =
             (UCHAR)IdentifyDeviceData->CommandSetSupport.BigLba;
 
+        // Without the bit in the drive's answer, better flush once too often
+        PortExtension->DeviceParams.WriteCache =
+            IdentifyDeviceData->CommandSetActive.WriteCache || !IdentifyDeviceData->CommandSetSupport.WriteCache;
+
         PortExtension->DeviceParams.MaxLba.QuadPart = 0;
         if (PortExtension->DeviceParams.Lba48BitMode &&
             IdentifyDeviceData->Max48BitLBA[0] != 0)
@@ -2153,7 +2164,9 @@ DeviceRequestSense (
     )
 {
     PMODE_PARAMETER_HEADER ModeHeader;
+    PMODE_CACHING_PAGE CachingPage;
     PAHCI_PORT_EXTENSION PortExtension;
+    ULONG Length;
 
     AhciDebugPrint("DeviceRequestSense()\n");
 
@@ -2173,15 +2186,27 @@ DeviceRequestSense (
 
     AhciZeroMemory((PCHAR)ModeHeader, Srb->DataTransferLength);
 
-    ModeHeader->ModeDataLength = sizeof(MODE_PARAMETER_HEADER);
-    ModeHeader->MediumType = 0;
-    ModeHeader->DeviceSpecificParameter = 0;
-    ModeHeader->BlockDescriptorLength = 0;
+    Length = sizeof(MODE_PARAMETER_HEADER);
 
-    if (Cdb->MODE_SENSE.PageCode == MODE_SENSE_CURRENT_VALUES)
+    if (Cdb->MODE_SENSE.PageCode == MODE_PAGE_CACHING ||
+        Cdb->MODE_SENSE.PageCode == MODE_SENSE_RETURN_ALL)
     {
-        ModeHeader->ModeDataLength = sizeof(MODE_PARAMETER_HEADER) + sizeof(MODE_PARAMETER_BLOCK);
-        ModeHeader->BlockDescriptorLength = sizeof(MODE_PARAMETER_BLOCK);
+        // Tell the disk driver about the write cache, or it never asks us to flush it
+        if (Srb->DataTransferLength >= Length + sizeof(MODE_CACHING_PAGE))
+        {
+            CachingPage = (PMODE_CACHING_PAGE)(ModeHeader + 1);
+            CachingPage->PageCode = MODE_PAGE_CACHING;
+            CachingPage->PageLength = sizeof(MODE_CACHING_PAGE) - 2;
+            CachingPage->WriteCacheEnable = PortExtension->DeviceParams.WriteCache;
+            Length += sizeof(MODE_CACHING_PAGE);
+        }
+    }
+
+    // The length doesn't count its own byte
+    if (Srb->DataTransferLength >= sizeof(MODE_PARAMETER_HEADER))
+    {
+        ModeHeader->ModeDataLength = (UCHAR)(Length - 1);
+        Srb->DataTransferLength = Length;
     }
 
     return SRB_STATUS_SUCCESS;
@@ -2216,7 +2241,8 @@ DeviceRequestReadWrite (
     AhciDebugPrint("DeviceRequestReadWrite()\n");
 
     NT_ASSERT(IsPortValid(AdapterExtension, Srb->PathId));
-    NT_ASSERT((Cdb->CDB10.OperationCode == SCSIOP_READ) || (Cdb->CDB10.OperationCode == SCSIOP_WRITE));
+    NT_ASSERT((Cdb->CDB10.OperationCode == SCSIOP_READ) || (Cdb->CDB10.OperationCode == SCSIOP_WRITE) ||
+              (Cdb->CDB10.OperationCode == SCSIOP_READ16) || (Cdb->CDB10.OperationCode == SCSIOP_WRITE16));
 
     SrbExtension = GetSrbExtension(Srb);
     PortExtension = &AdapterExtension->PortExtension[Srb->PathId];
@@ -2238,10 +2264,12 @@ DeviceRequestReadWrite (
     Srb->DataTransferLength = SectorCount * BytesPerSector;
 
     StartOffset = AhciGetLba(Cdb, Srb->CdbLength);
-    IsReading = (Cdb->CDB10.OperationCode == SCSIOP_READ);
+    IsReading = (Cdb->CDB10.OperationCode == SCSIOP_READ) ||
+                (Cdb->CDB10.OperationCode == SCSIOP_READ16);
 
     NT_ASSERT(SectorCount > 0);
 
+    SrbExtension->Flags = 0;
     SrbExtension->AtaFunction = ATA_FUNCTION_ATA_READ;
     SrbExtension->Flags |= ATA_FLAGS_USE_DMA;
     SrbExtension->CompletionRoutine = NULL;
@@ -2283,7 +2311,11 @@ DeviceRequestReadWrite (
     }
     else
     {
-        NT_ASSERT(FALSE);
+        // Old and small drives: 28 bits of address, the top four go into the device byte
+        SrbExtension->Device |= (StartOffset >> 24) & 0x0F;
+        SrbExtension->LBA3 = 0;
+        SrbExtension->LBA4 = 0;
+        SrbExtension->LBA5 = 0;
     }
 
     SrbExtension->FeaturesHigh = 0;
@@ -2297,6 +2329,57 @@ DeviceRequestReadWrite (
 
     return SRB_STATUS_PENDING;
 }// -- DeviceRequestReadWrite();
+
+/**
+ * @name DeviceRequestFlush
+ * @implemented
+ *
+ * Handle SCSIOP_SYNCHRONIZE_CACHE: the drive writes down everything it still holds in its cache
+ *
+ * @param AdapterExtension
+ * @param Srb
+ * @param Cdb
+ *
+ * @return
+ * return STOR status for DeviceRequestFlush
+ */
+UCHAR
+DeviceRequestFlush (
+    __in PAHCI_ADAPTER_EXTENSION AdapterExtension,
+    __in PSCSI_REQUEST_BLOCK Srb,
+    __in PCDB Cdb
+    )
+{
+    PAHCI_SRB_EXTENSION SrbExtension;
+    PAHCI_PORT_EXTENSION PortExtension;
+
+    PortExtension = &AdapterExtension->PortExtension[Srb->PathId];
+    SrbExtension = GetSrbExtension(Srb);
+
+    if (PortExtension->DeviceParams.DeviceType == AHCI_DEVICE_TYPE_ATAPI)
+    {
+        return AhciATAPICommand(AdapterExtension, Srb, Cdb);
+    }
+
+    // The whole drive, no matter which part was asked for; there is no smaller command
+    AhciZeroMemory((PCHAR)&SrbExtension->AtaFunction,
+                   FIELD_OFFSET(AHCI_SRB_EXTENSION, SlotIndex) - FIELD_OFFSET(AHCI_SRB_EXTENSION, AtaFunction));
+    SrbExtension->pSgl = NULL;
+    SrbExtension->CompletionRoutine = NULL;
+    SrbExtension->AtaFunction = ATA_FUNCTION_ATA_COMMAND;
+    SrbExtension->Device = (0xA0 | IDE_LBA_MODE);
+    if (PortExtension->DeviceParams.Lba48BitMode)
+    {
+        SrbExtension->Flags = ATA_FLAGS_48BIT_COMMAND;
+        SrbExtension->CommandReg = IDE_COMMAND_FLUSH_CACHE_EXT;
+    }
+    else
+    {
+        SrbExtension->CommandReg = IDE_COMMAND_FLUSH_CACHE;
+    }
+
+    return SRB_STATUS_PENDING;
+}// -- DeviceRequestFlush();
 
 /**
  * @name DeviceRequestCapacity
@@ -2319,13 +2402,12 @@ DeviceRequestCapacity (
     )
 {
     ULONG MaxLba, BytesPerLogicalSector;
+    ULONG64 LastLba;
     PREAD_CAPACITY_DATA ReadCapacity;
+    PREAD_CAPACITY16_DATA ReadCapacity16;
     PAHCI_PORT_EXTENSION PortExtension;
 
     AhciDebugPrint("DeviceRequestCapacity()\n");
-
-    UNREFERENCED_PARAMETER(AdapterExtension);
-    UNREFERENCED_PARAMETER(Cdb);
 
     NT_ASSERT(Srb->DataBuffer != NULL);
     NT_ASSERT(IsPortValid(AdapterExtension, Srb->PathId));
@@ -2338,29 +2420,38 @@ DeviceRequestCapacity (
         return AhciATAPICommand(AdapterExtension, Srb, Cdb);
     }
 
+    BytesPerLogicalSector = PortExtension->DeviceParams.BytesPerLogicalSector;
+    LastLba = PortExtension->DeviceParams.MaxLba.QuadPart - 1;
+
     if (Cdb->CDB10.OperationCode == SCSIOP_READ_CAPACITY)
     {
+        if (Srb->DataTransferLength < sizeof(READ_CAPACITY_DATA))
+            return SRB_STATUS_INVALID_REQUEST;
+
         ReadCapacity = (PREAD_CAPACITY_DATA)Srb->DataBuffer;
-
-        BytesPerLogicalSector = PortExtension->DeviceParams.BytesPerLogicalSector;
-        MaxLba = (ULONG)PortExtension->DeviceParams.MaxLba.QuadPart - 1;
-
-        // I trust you windows :D
-        NT_ASSERT(Srb->DataTransferLength >= sizeof(READ_CAPACITY_DATA));
-
-        // I trust you user :D
-        NT_ASSERT(PortExtension->DeviceParams.MaxLba.QuadPart < (ULONG)-1);
-
-        // Actually I don't trust anyone :p
         Srb->DataTransferLength = sizeof(READ_CAPACITY_DATA);
+
+        // All ones means: too big for this answer (over 2 TB), ask with READ CAPACITY(16)
+        MaxLba = (LastLba >= MAXULONG) ? MAXULONG : (ULONG)LastLba;
 
         REVERSE_BYTES(&ReadCapacity->BytesPerBlock, &BytesPerLogicalSector);
         REVERSE_BYTES(&ReadCapacity->LogicalBlockAddress, &MaxLba);
     }
     else
     {
-        AhciDebugPrint("\tSCSIOP_READ_CAPACITY16 not supported\n");
-        NT_ASSERT(FALSE);
+        if (Cdb->READ_CAPACITY16.ServiceAction != SERVICE_ACTION_READ_CAPACITY16 ||
+            Srb->DataTransferLength < RTL_SIZEOF_THROUGH_FIELD(READ_CAPACITY16_DATA, BytesPerBlock))
+        {
+            return SRB_STATUS_INVALID_REQUEST;
+        }
+
+        ReadCapacity16 = (PREAD_CAPACITY16_DATA)Srb->DataBuffer;
+        if (Srb->DataTransferLength > sizeof(READ_CAPACITY16_DATA))
+            Srb->DataTransferLength = sizeof(READ_CAPACITY16_DATA);
+        AhciZeroMemory((PCHAR)ReadCapacity16, Srb->DataTransferLength);
+
+        REVERSE_BYTES(&ReadCapacity16->BytesPerBlock, &BytesPerLogicalSector);
+        REVERSE_BYTES_QUAD(&ReadCapacity16->LogicalBlockAddress, &LastLba);
     }
 
     return SRB_STATUS_SUCCESS;
