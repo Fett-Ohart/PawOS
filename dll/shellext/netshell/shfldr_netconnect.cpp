@@ -162,7 +162,7 @@ HRESULT WINAPI CNetworkConnections::GetAttributesOf(
         SFGAO_FILESYSANCESTOR | SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_HASSUBFOLDER | SFGAO_CANRENAME | SFGAO_CANDELETE;
 
     static const DWORD dwNetConnectItemAttributes = SFGAO_HASPROPSHEET | SFGAO_STORAGEANCESTOR |
-        SFGAO_FILESYSANCESTOR | SFGAO_CANRENAME;
+        SFGAO_FILESYSANCESTOR | SFGAO_CANRENAME | SFGAO_CANDELETE;
 
     if (!rgfInOut)
         return E_INVALIDARG;
@@ -192,6 +192,10 @@ HRESULT WINAPI CNetworkConnections::GetAttributesOf(
 
             if (!(pdata->dwCharacter & NCCF_ALLOW_RENAME))
                 *rgfInOut &= ~SFGAO_CANRENAME;
+
+            /* The menu has the same condition. Network cards can't be deleted here */
+            if (pdata->MediaType != NCM_TUNNEL || !(pdata->dwCharacter & NCCF_ALLOW_REMOVAL))
+                *rgfInOut &= ~SFGAO_CANDELETE;
 
             apidl++;
             cidl--;
