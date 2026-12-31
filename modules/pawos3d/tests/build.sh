@@ -1,0 +1,4 @@
+#!/bin/bash
+# build.sh : build the 3D test programs with mingw-w64
+cd "$(dirname "$0")"; CC="/usr/bin/x86_64-w64-mingw32-gcc -O2 -s -static -I."
+$CC vkcube.c -o vkcube.exe ../dl/x/loader/mingw64/lib/libvulkan-1.dll.a -lgdi32 && $CC d3d11cube.c -o d3d11cube.exe -ld3d11 -ldxgi && $CC d3d12cube.c -o d3d12cube.exe -ld3d12 -ldxgi && $CC wait.c -o waitcheck.exe && $CC tls.c -o tlscheck.exe && $CC -shared tlsdll.c -o tlsdll.dll && cp *.exe ../set/ && mkdir -p ../cd/tls && for i in $(seq 0 39); do cp tlsdll.dll ../cd/tls/t$i.dll; done
