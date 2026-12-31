@@ -1847,6 +1847,11 @@ USBPORT_AllocateBandwidthUSB2(IN PDEVICE_OBJECT FdoDevice,
         return TRUE;
     }
 
+    /* A slow device without a translator in a hub above it: only an xHCI port has
+       those, and that controller plans its own time. The tables here are for EHCI. */
+    if (EndpointProperties->DeviceSpeed != UsbHighSpeed && !Endpoint->TtExtension)
+        return TRUE;
+
     if (Endpoint->TtExtension)
         TtExtension = Endpoint->TtExtension;
     else
@@ -2063,6 +2068,10 @@ USBPORT_FreeBandwidthUSB2(IN PDEVICE_OBJECT FdoDevice,
     EndpointBandwidth = Endpoint->EndpointProperties.UsbBandwidth;
 
     InitializeListHead(&RebalanceList);
+
+    /* nothing was taken, see USBPORT_AllocateBandwidthUSB2 */
+    if (Endpoint->EndpointProperties.DeviceSpeed != UsbHighSpeed && !Endpoint->TtExtension)
+        return;
 
     TransferType = Endpoint->EndpointProperties.TransferType;
 
