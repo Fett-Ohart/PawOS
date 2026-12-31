@@ -576,6 +576,24 @@ CcPreparePinWrite (
     return CcPinRead(FileObject, FileOffset, Length, Flags, Bcb, Buffer);
 }
 
+static
+VOID
+CcpMarkBcbDirty(
+    IN PINTERNAL_BCB Bcb)
+{
+    PROS_VACB Vacb = Bcb->Vacb;
+
+    /* Tell Mm */
+    MmMakeSegmentDirty(Vacb->SharedCacheMap->FileObject->SectionObjectPointer,
+                       Bcb->PFCB.MappedFileOffset.QuadPart,
+                       Bcb->PFCB.MappedLength);
+
+    if (!Vacb->Dirty)
+    {
+        CcRosMarkDirtyVacb(Vacb);
+    }
+}
+
 /*
  * @implemented
  */
@@ -585,19 +603,11 @@ CcSetDirtyPinnedData (
     IN PLARGE_INTEGER Lsn)
 {
     PINTERNAL_BCB iBcb = CONTAINING_RECORD(Bcb, INTERNAL_BCB, PFCB);
-    PROS_VACB Vacb = iBcb->Vacb;
 
     CCTRACE(CC_API_DEBUG, "Bcb=%p Lsn=%p\n", Bcb, Lsn);
 
-    /* Tell Mm */
-    MmMakeSegmentDirty(Vacb->SharedCacheMap->FileObject->SectionObjectPointer,
-                       iBcb->PFCB.MappedFileOffset.QuadPart,
-                       iBcb->PFCB.MappedLength);
-
-    if (!Vacb->Dirty)
-    {
-        CcRosMarkDirtyVacb(Vacb);
-    }
+    iBcb->Dirty = TRUE;
+    CcpMarkBcbDirty(iBcb);
 }
 
 
@@ -626,6 +636,18 @@ CcUnpinDataForThread (
     PROS_SHARED_CACHE_MAP SharedCacheMap = iBcb->Vacb->SharedCacheMap;
 
     CCTRACE(CC_API_DEBUG, "Bcb=%p ResourceThreadId=%lu\n", Bcb, ResourceThreadId);
+
+    /*
+     * File systems may call CcSetDirtyPinnedData first and change the data
+     * afterwards, as long as they hold the pin (fastfat does so for the FAT).
+     * Our flushes don't wait for pins, so one may have written the old data
+     * and marked the pages clean in between. Mark them again, now that the
+     * caller is done, or the change never reaches the disk.
+     */
+    if (iBcb->Dirty)
+    {
+        CcpMarkBcbDirty(iBcb);
+    }
 
     if (iBcb->Pinned)
     {
