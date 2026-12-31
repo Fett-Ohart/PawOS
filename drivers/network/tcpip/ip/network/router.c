@@ -283,7 +283,8 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination, PIP_INTERFACE Inte
     PLIST_ENTRY NextEntry;
     PFIB_ENTRY Current;
     UCHAR State;
-    UINT Length, BestLength = 0, MaskLength;
+    UINT Length, BestLength = 0, MaskLength, BestMetric = 0;
+    BOOLEAN Usable, BestUsable = FALSE;
     PNEIGHBOR_CACHE_ENTRY NCE, BestNCE = NULL;
 
     TI_DbgPrint(DEBUG_ROUTER, ("Called. Destination (0x%X)\n", Destination));
@@ -311,11 +312,21 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination, PIP_INTERFACE Inte
 	TI_DbgPrint(DEBUG_ROUTER,("This-Route: %s (Sharing %d bits)\n",
 				  A2S(&NCE->Address), Length));
 
-	if(Length >= MaskLength && (Length > BestLength || !BestNCE) &&
-           ((!(State & NUD_STALE) && !(State & NUD_INCOMPLETE)) || !BestNCE)) {
+	/* The most specific network wins, then the lowest metric. How well we know
+	 * the router only decides between equals: a router nobody used yet is
+	 * always "incomplete", and must still win for its own network */
+	Usable = !(State & NUD_STALE) && !(State & NUD_INCOMPLETE);
+	if (Length >= MaskLength &&
+	    (!BestNCE ||
+	     MaskLength > BestLength ||
+	     (MaskLength == BestLength &&
+	      (Current->Metric < BestMetric ||
+	       (Current->Metric == BestMetric && Usable && !BestUsable))))) {
 	    /* This seems to be a better router */
 	    BestNCE    = NCE;
-	    BestLength = Length;
+	    BestLength = MaskLength;
+	    BestMetric = Current->Metric;
+	    BestUsable = Usable;
 	    TI_DbgPrint(DEBUG_ROUTER,("Route selected\n"));
 	}
 
