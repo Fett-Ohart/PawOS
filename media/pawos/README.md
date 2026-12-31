@@ -22,6 +22,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 [LAPTOPS.md](LAPTOPS.md) is about touchpads, batteries and what else laptops need.
 [PRINTING.md](PRINTING.md) is about printers and scanners.
 [DRIVES.md](DRIVES.md) is about something else: several drives that work as one.
+[DEFRAG.md](DEFRAG.md) is about the Disk Defragmenter: hard drives, SSDs, and what it never touches.
 [BESIDE.md](BESIDE.md) is about installing next to another system on the same drive.
 [STICKS-AND-PHONES.md](STICKS-AND-PHONES.md) is about big USB sticks, memory cards, and photos from a phone.
 [BACKUP.md](BACKUP.md) is about Backup and going back to an earlier day.
