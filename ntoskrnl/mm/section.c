@@ -4626,8 +4626,12 @@ MmCanFileBeTruncated(
     PMM_SECTION_SEGMENT Segment;
     PCONTROL_AREA ControlArea;
 
-    /* Check whether an ImageSectionObject exists */
-    if (SectionObjectPointer->ImageSectionObject != NULL)
+    /*
+     * An image section stays around after the last program using it has ended,
+     * because its pages are kept. Drop it when nothing maps it any more.
+     */
+    if ((SectionObjectPointer->ImageSectionObject != NULL) &&
+        !MmFlushImageSection(SectionObjectPointer, MmFlushForWrite))
     {
         DPRINT1("ERROR: File can't be truncated because it has an image section\n");
         return FALSE;

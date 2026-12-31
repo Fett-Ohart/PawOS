@@ -1231,11 +1231,11 @@ wow64_NtUserUnregisterClass(UINT* pArgs)
 {
     PUNICODE_STRING32 pClassName32 = get_ptr(&pArgs);
     HINSTANCE hInstance = get_handle(&pArgs);
-    PCLSMENUNAME32 pClassMenuName32 = get_ptr(&pArgs);;
-    
+    PCLSMENUNAME32 pClassMenuName32 = get_ptr(&pArgs);
+
     UNICODE_STRING ClassName;
-    CLSMENUNAME ClassMenuName;
-    
+    CLSMENUNAME ClassMenuName = {0};
+
     if (!NtUserUnregisterClass(unicode_str_32to64(&ClassName, pClassName32),
                                hInstance,
                                &ClassMenuName))
@@ -1243,9 +1243,13 @@ wow64_NtUserUnregisterClass(UINT* pArgs)
         return FALSE;
     }
     
-    pClassMenuName32->pszClientAnsiMenuName = PtrToUlong(ClassMenuName.pszClientAnsiMenuName);
-    pClassMenuName32->pwszClientUnicodeMenuName = PtrToUlong(ClassMenuName.pwszClientUnicodeMenuName);
-    pClassMenuName32->pusMenuName = PtrToUlong(ClassMenuName.pusMenuName);
+    /* user32 does not ask for the menu names */
+    if (pClassMenuName32)
+    {
+        pClassMenuName32->pszClientAnsiMenuName = PtrToUlong(ClassMenuName.pszClientAnsiMenuName);
+        pClassMenuName32->pwszClientUnicodeMenuName = PtrToUlong(ClassMenuName.pwszClientUnicodeMenuName);
+        pClassMenuName32->pusMenuName = PtrToUlong(ClassMenuName.pusMenuName);
+    }
 
     return TRUE;
 }

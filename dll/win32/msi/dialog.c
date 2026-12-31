@@ -759,6 +759,29 @@ static void text_on_settext( HWND hWnd )
     InvalidateRect( hParent, &rc, TRUE );
 }
 
+/*
+ * Installers rarely set a colour, or ask for plain black, and expect a light
+ * window. With a dark theme that is unreadable, so black follows the theme
+ * there. Text on top of a picture keeps black unless the picture is dark.
+ */
+static COLORREF text_get_color( HDC hdc, const struct msi_text_info *info )
+{
+    COLORREF color = info->font ? info->font->color : 0, back;
+
+    if( color != 0 && color != MSI_NULL_INTEGER )
+        return color;
+
+    if( !( info->attributes & msidbControlAttributesTransparent ) )
+        return GetSysColor( COLOR_BTNTEXT );
+
+    back = GetPixel( hdc, 0, 0 );
+    if( back != CLR_INVALID &&
+        GetRValue( back ) * 3 + GetGValue( back ) * 6 + GetBValue( back ) < 1000 )
+        return GetSysColor( COLOR_BTNTEXT );
+
+    return 0;
+}
+
 static LRESULT WINAPI MSIText_WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     struct msi_text_info *info;
@@ -772,12 +795,13 @@ static LRESULT WINAPI MSIText_WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
        ( info->attributes & msidbControlAttributesTransparent ) )
     {
         SetBkMode( (HDC)wParam, TRANSPARENT );
+        SetTextColor( (HDC)wParam, text_get_color( (HDC)wParam, info ) );
         return (LRESULT) GetStockObject(NULL_BRUSH);
     }
 
     r = CallWindowProcW(info->oldproc, hWnd, msg, wParam, lParam);
-    if ( info->font )
-        SetTextColor( (HDC)wParam, info->font->color );
+    if ( msg == WM_CTLCOLORSTATIC )
+        SetTextColor( (HDC)wParam, text_get_color( (HDC)wParam, info ) );
 
     switch( msg )
     {
