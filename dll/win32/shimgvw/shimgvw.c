@@ -1288,6 +1288,7 @@ ZoomWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         {
             if (!ZoomWnd_OnSetCursor(hwnd, uMsg, wParam, lParam))
                 return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+            return TRUE;
         }
         case WM_LBUTTONUP:
         case WM_MBUTTONUP:
