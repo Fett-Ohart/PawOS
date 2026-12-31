@@ -24,6 +24,7 @@ QuickLaunchShortcuts=26, Microsoft\Internet Explorer\Quick Launch
 %SystemRoot%\explorer.exe, %EXPLORER_TITLE%, %EXPLORER_DESC%, 1, %HOMEDRIVE%%HOMEPATH%
 %SystemRoot%\system32\rapps.exe, %RAPPS_TITLE%, %RAPPS_DESC%, 0
 %SystemRoot%\system32\pawtest.exe, "Test this PC", "Finds out what PawOS knows about this PC, for reports", 0
+%SystemRoot%\system32\pawkeep.exe, "Let Claude keep testing", "A switch: Claude Code tests this PC, also after a restart or a crash", 0
 %SystemRoot%\system32\overpaw.exe, Overpaw, "Watch, tune and test the graphics card", 0
 %SystemRoot%\system32\phonepics.exe, Phone Photos, "Copy photos and videos from a phone or camera", 0
 %SystemRoot%\system32\pawplay.exe, Player, "Play songs and videos", 0

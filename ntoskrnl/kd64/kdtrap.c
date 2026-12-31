@@ -341,6 +341,13 @@ KdpStub(IN PKTRAP_FRAME TrapFrame,
          (ExceptionCommand == BREAKPOINT_COMMAND_STRING) ||
          (ExceptionCommand == BREAKPOINT_PRINT)))
     {
+        /* Without a debugger, a print only goes into the log, and only if that is kept */
+        if ((ExceptionCommand == BREAKPOINT_PRINT) && KdKeepLog)
+        {
+            KdpTrap(TrapFrame, ExceptionFrame, ExceptionRecord, ContextRecord, PreviousMode, SecondChanceException);
+            return TRUE;
+        }
+
         /* This we can handle: simply bump the Program Counter */
         KeSetContextPc(ContextRecord,
                        KeGetContextPc(ContextRecord) + KD_BREAKPOINT_SIZE);

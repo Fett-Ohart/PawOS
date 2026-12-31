@@ -1363,27 +1363,27 @@ FdoHandleSurpriseRemoval(
 {
     PAGED_CODE();
 
-    // all enumerated child devices receive IRP_MN_REMOVE_DEVICE themselves,
-    // removing only non-enumerated ones here
     PartMgrAcquireLayoutLock(FdoExtension);
-    for (PSINGLE_LIST_ENTRY prevEntry = &FdoExtension->PartitionList, curEntry = prevEntry->Next;
-         curEntry != NULL;
-         curEntry = prevEntry->Next)
+
+    // all enumerated child devices should receive IRP_MN_REMOVE_DEVICE
+    // removing only non-enumerated ones here
+    PSINGLE_LIST_ENTRY prevEntry = &FdoExtension->PartitionList;
+    while (prevEntry->Next != NULL)
     {
-        PPARTITION_EXTENSION partExt = CONTAINING_RECORD(curEntry,
+        PPARTITION_EXTENSION partExt = CONTAINING_RECORD(prevEntry->Next,
                                                          PARTITION_EXTENSION,
                                                          ListEntry);
 
         if (partExt->IsEnumerated)
         {
-            prevEntry = curEntry;
+            prevEntry = prevEntry->Next;
+            continue;
         }
-        else
-        {
-            prevEntry->Next = curEntry->Next;
-            partExt->Attached = FALSE;
-            PartitionHandleRemove(partExt, TRUE);
-        }
+
+        prevEntry->Next = partExt->ListEntry.Next;
+        partExt->Attached = FALSE;
+        FdoExtension->EnumeratedPartitionsTotal--;
+        PartitionHandleRemove(partExt, TRUE);
     }
     PartMgrReleaseLayoutLock(FdoExtension);
 

@@ -198,6 +198,9 @@ add_livecd_shortcut("Internet Browser"
 add_livecd_shortcut("Overpaw"
     "shell:system\\overpaw.exe" ICON_INDEX 0
     DESTINATION "${dir_startmenu_programs}")
+add_livecd_shortcut("Let Claude keep testing"
+    "shell:system\\pawkeep.exe" ICON_INDEX 0
+    DESTINATION "${dir_startmenu_programs}")
 add_livecd_shortcut("Test this PC"
     "shell:system\\pawtest.exe" ICON_INDEX 0
     DESTINATION "${dir_allusers_desktop}" "${dir_startmenu_programs}")

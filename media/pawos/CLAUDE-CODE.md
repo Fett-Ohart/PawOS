@@ -1,12 +1,35 @@
 # Claude Code on PawOS
 
-Claude Code is Anthropic's helper for the command window. It isn't part of PawOS and never comes with it: whoever wants it gets it from Claude's website and signs in on their own. Nothing in PawOS starts it, listens for it or talks to it.
+Claude Code is Anthropic's helper for the command window. It isn't part of PawOS and never comes with it: whoever wants it gets it from Claude's website and signs in on their own. Nothing in PawOS starts it, unless somebody turns on *Let Claude keep testing* (below).
 
-## Getting it
+## Getting it, the short way
+
+Start menu, Programs, *Let Claude keep testing*: *Get Claude Code*, then *Sign in*. The switch stays off if you only want
+Claude Code itself.
+
+## Getting it by hand
 
 1. Git for Windows, from git-scm.com. Claude Code works through the command window that comes with it.
 2. The line for "Windows CMD" from Claude's website, typed into PawOS's command window (`cmd`).
-3. `claude`, then sign in.
+3. `%USERPROFILE%\.local\bin\claude`, then sign in. Like on Windows, plain `claude` only works once that folder is in the PATH (the installer says so).
+
+It needs about 700 MB, more than the live stick has free: install PawOS to a drive first.
+
+## Testing a PC on its own
+
+*Let Claude keep testing* (base/applications/pawkeep, more in its README) keeps Claude Code running with Remote Control,
+also after a restart or a blue screen, and saves notes about crashes. Off by default. These commands were added for it and
+are useful without it, too:
+
+| Command | For |
+| --- | --- |
+| `pnputil` | devices with their problems; drivers in and out; devices off, on, removed |
+| `driverquery` | which drivers there are and which run |
+| `wevtutil` | reading, saving and clearing the event logs |
+| `systeminfo` | about this PC, as text |
+| `pawdesk` | pictures of the screen, windows, mouse and keyboard from a script |
+
+They take the options that people know from Windows, as far as they have them; `/?` shows which.
 
 ## What it needed from PawOS
 
@@ -20,6 +43,7 @@ It's a good test for modern command-line programs, so this list also helps with 
 | Colors, cursor moves, the second screen, questions to the window, keys as text | win32ss/user/winsrv/consrv/frontends/vt.c |
 | Writing UTF-8 reports the number of bytes, not of letters | consrv/condrv/text.c, `ConDrvWriteConsole` |
 | Symbols the window's font doesn't have come from Lucida Console | consrv/frontends/gui/text.c, `GuiTextOut` |
+| Deleting files the new way is answered on FAT so that programs go back to the old way | drivers/filesystems/fastfat/fileinfo.c, vfatfs/finfo.c |
 | Waiting for the network the way libuv, Node and Bun do it (AFD poll) | drivers/network/afd/afd/select.c |
 
 The window has 16 colors. Finer ones become the nearest of them, so pictures made of colored text look coarser than on Windows 11.

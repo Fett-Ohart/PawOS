@@ -292,6 +292,35 @@ Quit:
     return Status;
 }
 
+/* The disk's list must not keep a partition whose device is about to go */
+static
+CODE_SEG("PAGE")
+VOID
+PartitionDetachFromDisk(
+    _In_ PPARTITION_EXTENSION PartExt)
+{
+    PFDO_EXTENSION fdoExtension = PartExt->LowerDevice->DeviceExtension;
+
+    PAGED_CODE();
+
+    PartMgrAcquireLayoutLock(fdoExtension);
+
+    for (PSINGLE_LIST_ENTRY entry = &fdoExtension->PartitionList;
+         PartExt->Attached && entry->Next != NULL;
+         entry = entry->Next)
+    {
+        if (entry->Next == &PartExt->ListEntry)
+        {
+            entry->Next = PartExt->ListEntry.Next;
+            PartExt->Attached = FALSE;
+            fdoExtension->EnumeratedPartitionsTotal--;
+            break;
+        }
+    }
+
+    PartMgrReleaseLayoutLock(fdoExtension);
+}
+
 CODE_SEG("PAGE")
 NTSTATUS
 PartitionHandleRemove(
@@ -583,6 +612,7 @@ PartitionHandlePnp(
         }
         case IRP_MN_REMOVE_DEVICE:
         {
+            PartitionDetachFromDisk(partExt);
             status = PartitionHandleRemove(partExt, TRUE);
             break;
         }

@@ -392,22 +392,70 @@ PlayLogonSound(
     CloseHandle(hThread);
 }
 
+typedef struct _GOODBYE_SOUND
+{
+    HANDLE Token;
+    BOOL IsShutdown;
+} GOODBYE_SOUND, *PGOODBYE_SOUND;
+
+static
+DWORD
+WINAPI
+GoodbyeSoundThread(
+    _In_ LPVOID lpParameter)
+{
+    PGOODBYE_SOUND Sound = (PGOODBYE_SOUND)lpParameter;
+
+    if (!Sound->Token || ImpersonateLoggedOnUser(Sound->Token))
+    {
+        PlaySoundRoutine(Sound->IsShutdown ? L"SystemExit" : L"WindowsLogoff",
+                         FALSE,
+                         SND_ALIAS | SND_NODEFAULT);
+        RevertToSelf();
+    }
+
+    if (Sound->Token)
+        CloseHandle(Sound->Token);
+    HeapFree(GetProcessHeap(), 0, Sound);
+    return 0;
+}
+
 static
 VOID
 PlayLogoffShutdownSound(
     _In_ PWLSESSION Session,
     _In_ BOOL bShutdown)
 {
-    /* On a live CD nobody logged on: there is no token, play as ourselves */
-    if (Session->UserToken && !ImpersonateLoggedOnUser(Session->UserToken))
+    PGOODBYE_SOUND Sound;
+    HANDLE hThread;
+
+    Sound = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Sound));
+    if (!Sound)
         return;
+    Sound->IsShutdown = bShutdown;
 
-    /* NOTE: Logoff and shutdown sounds play synchronously */
-    PlaySoundRoutine(bShutdown ? L"SystemExit" : L"WindowsLogoff",
-                     FALSE,
-                     SND_ALIAS | SND_NODEFAULT);
+    /* On a live CD nobody logged on: there is no token, play as ourselves.
+     * The thread gets a token of its own, because it may outlive the session. */
+    if (Session->UserToken &&
+        !DuplicateTokenEx(Session->UserToken, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &Sound->Token))
+    {
+        HeapFree(GetProcessHeap(), 0, Sound);
+        return;
+    }
 
-    RevertToSelf();
+    hThread = CreateThread(NULL, 0, GoodbyeSoundThread, Sound, 0, NULL);
+    if (!hThread)
+    {
+        if (Sound->Token)
+            CloseHandle(Sound->Token);
+        HeapFree(GetProcessHeap(), 0, Sound);
+        return;
+    }
+
+    /* The sound is played to its end, but a sound card that doesn't answer must not keep the PC from shutting down */
+    if (WaitForSingleObject(hThread, 8000) == WAIT_TIMEOUT)
+        ERR("WL: The goodbye sound doesn't end, going on without it\n");
+    CloseHandle(hThread);
 }
 
 static
