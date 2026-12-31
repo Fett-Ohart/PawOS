@@ -64,6 +64,22 @@ DestroyDeviceInterface(
     return HeapFree(GetProcessHeap(), 0, deviceInterface);
 }
 
+/* Whether the driver said that this interface is gone. One that never said anything counts as there */
+static BOOL
+IsSwitchedOff(HKEY hReferenceKey)
+{
+    BOOL bOff;
+    DWORD dwLength = sizeof(DWORD), dwLinked = 1, dwType;
+    HKEY hControlKey;
+
+    if (RegOpenKeyExW(hReferenceKey, Control, 0, KEY_QUERY_VALUE, &hControlKey) != ERROR_SUCCESS)
+        return FALSE;
+    bOff = RegQueryValueExW(hControlKey, Linked, NULL, &dwType, (LPBYTE)&dwLinked, &dwLength) == ERROR_SUCCESS &&
+           dwType == REG_DWORD && !dwLinked;
+    RegCloseKey(hControlKey);
+    return bOff;
+}
+
 LONG
 SETUP_CreateInterfaceList(
     struct DeviceInfoSet *list,
@@ -230,6 +246,10 @@ SETUP_CreateInterfaceList(
                 rc = ERROR_GEN_FAILURE;
                 goto cleanup;
             }
+
+            /* Unplugged ones stay in the registry, and their name may lead to somebody else by now */
+            if (OnlyPresentInterfaces && IsSwitchedOff(hReferenceKey))
+                continue;
 
             /* We have found a device */
             /* Step 1. Create a device info element */

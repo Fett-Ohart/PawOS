@@ -357,6 +357,56 @@ FillMedia(PPAWPRINT_MEDIA pOut, const MEDIA_SIZE *pIn, const LONG *plMargin, PLO
         pOut->lPaper = (*plNextPaper)++;
 }
 
+/** The same for a printer whose driver counts its papers in numbers. The names are filled in here. */
+DWORD
+MakeCaps(PPRINTER_INFO pInfo, PAWPRINT_MEDIA *pMedia, ULONG cMedia)
+{
+    DWORD dwPaper = 0;
+    LONG alMargin[4], lNextPaper = PAWPRINT_PAPER_FIRST;
+    MEDIA_SIZE Size;
+    PPAWPRINT_CAPS pCaps;
+    ULONG i;
+
+    pInfo->cbCaps = max(FIELD_OFFSET(PAWPRINT_CAPS, aMedia) + cMedia * sizeof(PAWPRINT_MEDIA), sizeof(PAWPRINT_CAPS));
+    pCaps = pInfo->pCaps = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, pInfo->cbCaps);
+    pInfo->paszMedia = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, max(cMedia, 1) * sizeof(*pInfo->paszMedia));
+    if (!pCaps || !pInfo->paszMedia)
+    {
+        FreePrinterInfo(pInfo);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    pCaps->ulVersion = PAWPRINT_CAPS_VERSION;
+    pCaps->ulFlags = (pInfo->bColor ? PAWPRINT_CAP_COLOR : 0) | (pInfo->bDuplex ? PAWPRINT_CAP_DUPLEX : 0) | PAWPRINT_CAP_COPIES;
+    pCaps->ulMaxCopies = 99;
+    pCaps->ulDpi = pInfo->ulDpi;
+    for (i = 2; pCaps->ulDpi > 400; i++)
+    {
+        if (!(pInfo->ulDpi % i))
+            pCaps->ulDpi = pInfo->ulDpi / i;
+    }
+
+    /* These printers don't say what is in them, so it's the usual paper of the country */
+    GetLocaleInfoW(LOCALE_SYSTEM_DEFAULT, LOCALE_IPAPERSIZE | LOCALE_RETURN_NUMBER, (PWSTR)&dwPaper, sizeof(dwPaper) / sizeof(WCHAR));
+
+    pCaps->cMedia = cMedia;
+    for (i = 0; i < cMedia; i++)
+    {
+        ZeroMemory(&Size, sizeof(Size));
+        strcpy(Size.szKeyword, dwPaper == DMPAPER_A4 ? "mm" : "in");
+        Size.ulWidth = pMedia[i].ulWidth;
+        Size.ulHeight = pMedia[i].ulHeight;
+        alMargin[0] = pMedia[i].ulMarginLeft;
+        alMargin[1] = pMedia[i].ulMarginTop;
+        alMargin[2] = pMedia[i].ulMarginRight;
+        alMargin[3] = pMedia[i].ulMarginBottom;
+        FillMedia(&pCaps->aMedia[i], &Size, alMargin, &lNextPaper);
+        if (pCaps->aMedia[i].lPaper == (LONG)dwPaper)
+            pCaps->iDefaultMedia = i;
+    }
+    return ERROR_SUCCESS;
+}
+
 DWORD
 QueryPrinter(const ENDPOINT *pEndpoint, PPRINTER_INFO pInfo)
 {
@@ -377,6 +427,9 @@ QueryPrinter(const ENDPOINT *pEndpoint, PPRINTER_INFO pInfo)
     PQUERY pQuery;
     ULONG i, iKind, ulBest = 0, ulPage;
     WORD wStatus = 0;
+
+    if (pEndpoint->wszDriver[0])
+        return QueryOldPrinter(pEndpoint, pInfo);
 
     ZeroMemory(pInfo, sizeof(*pInfo));
 

@@ -78,6 +78,7 @@ void EnableCommandIfVerbExists(UINT ImageId, HWND hwnd, UINT CmdId, PCWSTR Verb,
 void ShellExecuteVerb(HWND hwnd, PCWSTR Verb, PCWSTR File, BOOL Quit);
 UINT ErrorBox(HWND hwnd, UINT Error);
 void DisplayHelp(HWND hwnd);
+VOID PrintFromCommandLine(HWND hwnd, PCWSTR Arguments);
 
 static inline LPVOID QuickAlloc(SIZE_T cbSize, BOOL bZero)
 {
