@@ -12,7 +12,7 @@ base/applications/pawupdate/FORMAT.md.
 
 Needs Python 3 with zstandard, and openssl. "tree" also needs 7z.
 """
-import argparse, fnmatch, getpass, gzip, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile
+import argparse, collections, fnmatch, getpass, gzip, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile
 
 HEAD = b'PAWOS SIGNED 1\n'
 
@@ -168,28 +168,47 @@ def tree(iso, out):
         source = next(os.path.join(t, d) for t, dirs, _ in os.walk(f'{tmp}/iso') for d in dirs if d.lower() == 'amd64')
         names = {os.path.relpath(os.path.join(top, n), source).lower(): os.path.join(top, n)
                  for top, _, found in os.walk(source) for n in found}
-        subprocess.run(['7z', 'x', '-y', f'-o{tmp}/cab', names['reactos.cab']], check=True, stdout=subprocess.DEVNULL)
         infs = [open(names[n], 'rb').read() for n in ('txtsetup.sif', 'reactos.inf')]
-        place(names, cabinet(f'{tmp}/cab'), infs, out)
+        place(names, cabinet(names['reactos.cab'], f'{tmp}/cab'), infs, out)
         # the 32-bit half has the same names in a cabinet of its own
         if 'wow64.cab' in names:
-            subprocess.run(['7z', 'x', '-y', f'-o{tmp}/cab32', names['wow64.cab']], check=True, stdout=subprocess.DEVNULL)
-            place({}, cabinet(f'{tmp}/cab32'), [b'', open(names['wow64.inf'], 'rb').read()], out)
+            place({}, cabinet(names['wow64.cab'], f'{tmp}/cab32'), [b'', open(names['wow64.inf'], 'rb').read()], out)
 
 
-def cabinet(folder):
-    return {os.path.relpath(os.path.join(top, name), folder).lower(): os.path.join(top, name)
-            for top, _, files in os.walk(folder) for name in files}
+def cabinet(path, folder):
+    """Every file in the cabinet, by name. A name can be there more than once (the two comctl32.dll), so each has a list."""
+    os.makedirs(folder)
+    listing = subprocess.run(['7z', 'l', '-slt', path], check=True, capture_output=True, text=True).stdout.split('----------')[1]
+    found, count = {}, 0
+    # all of them one after the other, in the order of the list
+    with subprocess.Popen(['7z', 'x', '-so', path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as out:
+        for name, size in re.findall(r'^Path = (.*)\nSize = (\d+)$', listing, re.M):
+            count += 1
+            target = os.path.join(folder, str(count))
+            with open(target, 'wb') as f:
+                data = out.stdout.read(int(size))
+                if len(data) != int(size):
+                    sys.exit(f'{path}: {name} is too short')
+                f.write(data)
+            found.setdefault(name.replace('\\', '/').lower(), []).append(target)
+        if out.stdout.read(1):
+            sys.exit(f'{path}: more in it than in its list')
+    return found
 
 
 def place(names, cab, infs, out):
     folders, section, count = {}, '', 0
+    # the first line with a name means the first file with that name, like in Setup
+    seen = collections.Counter()
 
     def text(data):
         return data.decode('utf-16') if data[:2] == b'\xff\xfe' else data.decode('utf-8-sig', 'replace')
 
     def put(source, folder, name):
         folder = folder.strip('\\/').replace('\\', '/')
+        # the first start takes this one to its own folder
+        if name.lower() == 'iexplore.exe' and folder == 'W':
+            folder = 'S/Program Files/Internet Explorer'
         # in Setup's lists a folder with a backslash first is on the drive, any other in Windows
         target = os.path.join(out, 'files', folder, name)
         os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -211,9 +230,14 @@ def place(names, cab, infs, out):
             elif section == 'sourcefiles':
                 base = left.replace('\\', '/').lower()
                 where = folders.get((kind, right.split(',')[0].strip().lower()))
-                if base in cab and where:
-                    put(cab[base], where, os.path.basename(left.replace('\\', '/')))
+                if base not in cab:
+                    continue
+                if len(cab[base]) <= seen[base]:
+                    sys.exit(f'{line}: the cabinet has fewer files with that name')
+                if where:
+                    put(cab[base][seen[base]], where, os.path.basename(left.replace('\\', '/')))
                     count += 1
+                seen[base] += 1
             # what the disc itself starts with: the kernel, the drivers for drives. For one processor and for several.
             elif section in ('sourcedisksfiles', 'sourcedisksfiles.amd64', 'files.x64_up', 'files.x64_mp'):
                 f = [x.strip().strip('"') for x in right.split(',')] + [''] * 13
@@ -229,7 +253,7 @@ def place(names, cab, infs, out):
     # hives first, the rest changes them
     for name in sorted(cab):
         if re.match(r'(.*/)?(hive(sys|sft|cls)|registry|caroots)\.inf$', name):
-            shutil.copyfile(cab[name], os.path.join(out, os.path.basename(name)))
+            shutil.copyfile(cab[name][0], os.path.join(out, os.path.basename(name)))
     print(f'{count} files')
 
 
