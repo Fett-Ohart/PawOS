@@ -87,7 +87,7 @@ typedef struct _WINDOW_DATA
 
     BOOL bLearn, bHow;
     ULONG LearnDays;
-    BOOL bLessMemory, bLoading;
+    BOOL bLessMemory, bLoading, bNoList;
     ULONG Memory;           /* of the scanner, in MB */
     PAWGUARD_ITEM Chosen;
     BOOL bFailed;           /* the last thing didn't work */
@@ -398,8 +398,8 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
     }
     else
     {
-        Title = Words(IDS_SAFE, NULL, NULL);
-        Sub = Words(IDS_SAFE_SUB, NULL, NULL);
+        Title = Words(pData->bNoList ? IDS_NO_LIST : IDS_SAFE, NULL, NULL);
+        Sub = Words(pData->bNoList ? IDS_NO_LIST_SUB : IDS_SAFE_SUB, NULL, NULL);
         if (pData->bDone)
         {
             StringCchCopyW(szResult, _countof(szResult),
@@ -836,6 +836,7 @@ LookAgain(HWND hwnd, PWINDOW_DATA pData)
         pData->LearnDays = Reply.Status.LearnDays;
         pData->bLessMemory = Reply.Status.LessMemory != 0;
         pData->bLoading = Reply.Status.Loading != 0;
+        pData->bNoList = Reply.Status.ListMissing != 0;
         pData->Memory = Reply.Status.Memory;
     }
     /* The pup trots in when the dog goes on, and out again when it goes off */
