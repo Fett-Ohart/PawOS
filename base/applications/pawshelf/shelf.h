@@ -340,38 +340,54 @@ inline void AddNote(Texts &notes, const Text &note)
     notes.push_back(note);
 }
 
+struct Note
+{
+    unsigned Maker;         /* number of the part of the installer that made it */
+    Text Path;
+};
+typedef std::vector<Note> Notes;
+
 /* Shares out what one installer made. One program in it: everything is that program's. More than
- * one, such as a game that brings a runtime along: only what clearly belongs to one of them */
-inline std::vector<Texts> ShareOut(const Texts &notes, const std::vector<Program> &programs)
+ * one, such as a game that brings a runtime along: what clearly belongs to one of them, and what was
+ * made by a part of the installer that worked for only one of them */
+inline std::vector<Texts> ShareOut(const Notes &notes, const std::vector<Program> &programs)
 {
     std::vector<Texts> shares(programs.size());
     std::vector<size_t> involved;
     for (size_t p = 0; p < programs.size(); p++)
         for (size_t i = 0; i < notes.size(); i++)
-            if (IsOf(notes[i], programs[p]))
+            if (IsOf(notes[i].Path, programs[p]))
             {
                 involved.push_back(p);
                 break;
             }
     for (size_t i = 0; i < notes.size(); i++)
     {
-        size_t owners = 0, owner = 0;
+        std::vector<size_t> owners;
         for (size_t j = 0; j < involved.size(); j++)
+            if (IsOf(notes[i].Path, programs[involved[j]]))
+                owners.push_back(involved[j]);
+        for (size_t j = 0; owners.empty() && j < involved.size(); j++)
+            for (size_t k = 0; k < notes.size(); k++)
+                if ((involved.size() == 1 || notes[k].Maker == notes[i].Maker) && IsOf(notes[k].Path, programs[involved[j]]))
+                {
+                    owners.push_back(involved[j]);
+                    /* and nobody else? */
+                    for (size_t l = j + 1; l < involved.size() && owners.size() == 1; l++)
+                        for (size_t m = 0; m < notes.size(); m++)
+                            if (notes[m].Maker == notes[i].Maker && IsOf(notes[m].Path, programs[involved[l]]))
+                            {
+                                owners.push_back(involved[l]);
+                                break;
+                            }
+                    break;
+                }
+        for (size_t j = 0; j < owners.size(); j++)
         {
-            const Program &program = programs[involved[j]];
-            if (involved.size() > 1 && !IsOf(notes[i], program))
-                continue;
-            Text narrow = Narrow(notes[i], program);
-            if (narrow != notes[i])
-            {
-                AddNote(shares[involved[j]], narrow);
-                continue;
-            }
-            owners++;
-            owner = involved[j];
+            Text narrow = Narrow(notes[i].Path, programs[owners[j]]);
+            if (owners.size() == 1 || narrow != notes[i].Path)
+                AddNote(shares[owners[j]], narrow);
         }
-        if (owners == 1)
-            AddNote(shares[owner], notes[i]);
     }
     return shares;
 }

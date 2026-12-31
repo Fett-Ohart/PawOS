@@ -361,7 +361,11 @@ CLeftovers::AddPlaced()
         CSIDL_WINDOWS, CSIDL_PROGRAM_FILES_COMMON, CSIDL_PROGRAM_FILES_COMMONX86, CSIDL_PERSONAL, CSIDL_MYMUSIC,
         CSIDL_MYPICTURES, CSIDL_MYVIDEO, CSIDL_COMMON_DOCUMENTS
     };
-    static const INT programs[] = { CSIDL_PROGRAM_FILES, CSIDL_PROGRAM_FILESX86 };
+    static const struct { INT Folder; CItem::KIND Kind; } kinds[] =
+    {
+        { CSIDL_PROGRAM_FILES, CItem::PROGRAM }, { CSIDL_PROGRAM_FILESX86, CItem::PROGRAM },
+        { CSIDL_STARTMENU, CItem::SHORTCUT }, { CSIDL_COMMON_STARTMENU, CItem::SHORTCUT }
+    };
     WCHAR path[MAX_PATH], desktop[MAX_PATH] = L"", home[MAX_PATH];
     CAtlArray<CStringW> texts;
     CAtlArray<LPCWSTR> never;
@@ -386,12 +390,12 @@ CLeftovers::AddPlaced()
         if (!MayOffer(item, desktop, never.GetData(), never.GetCount()))
             continue;
         CItem::KIND kind = CItem::SETTINGS;
-        for (UINT j = 0; j < _countof(programs); j++)
+        for (UINT j = 0; j < _countof(kinds); j++)
         {
-            if (SUCCEEDED(SHGetFolderPathW(NULL, programs[j] | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, path)) &&
+            if (SUCCEEDED(SHGetFolderPathW(NULL, kinds[j].Folder | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, path)) &&
                 path[0] && IsInside(item, path))
             {
-                kind = CItem::PROGRAM;
+                kind = kinds[j].Kind;
             }
         }
         if (!m_Folder.IsEmpty() && IsInside(item, m_Folder))

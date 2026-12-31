@@ -42,7 +42,7 @@ A rule reaches from one folder in the user's own profile to another one in it, w
 
 A program that was started from somewhere else than Windows, Program Files, a Steam library or `AppData\Local` (Temp counts as somewhere else), or `msiexec`, with all it starts, apart from the programs it has just installed. Installed programs, games and mod managers are never followed. Notes of a program that adds nothing to "Add or Remove Programs" are dropped as soon as it is closed. Nothing leaves the PC.
 
-A folder the installer made is one line, whatever is in it. If one installer brings several programs along, each only gets what clearly belongs to it. After an uninstall, things in Windows, Common Files, Documents, Saved Games and Downloads are never offered, other programs' things neither, and only program files and shortcuts are ticked.
+A folder the installer made is one line, whatever is in it. If one installer brings several programs along, each gets what clearly belongs to it and what was made by a part of the installer that worked for it alone. The rest is in no list. After an uninstall, things in Windows, Common Files, Documents, Saved Games and Downloads are never offered, other programs' things neither, and only program files and shortcuts are ticked.
 
 ## How a game is told from another program
 

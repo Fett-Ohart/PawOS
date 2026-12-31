@@ -58,24 +58,30 @@ int main(int argc, char **argv)
         std::vector<Program> all;
         all.push_back(other);
         all.push_back(foo);
-        Texts notes;
-        notes.push_back(L"C:\\Games\\");
-        notes.push_back(L"C:\\Users\\A\\Desktop\\Foo Quest.lnk");
-        notes.push_back(L"C:\\ProgramData\\Zed\\");
+        Note made[] =
+        {
+            { 1, L"C:\\Games\\" }, { 1, L"C:\\Users\\A\\Desktop\\Play it.lnk" }, { 1, L"C:\\ProgramData\\Zed\\" },
+            { 2, L"C:\\ProgramData\\Cache\\" }, { 2, L"C:\\Windows\\system32\\rt.dll" }, { 3, L"C:\\Nobody\\" }
+        };
+        Notes notes(made, made + 3);
         std::vector<Texts> shares = ShareOut(notes, all);
         CHECK(shares[0].empty() && shares[1].size() == 3 && shares[1][0] == L"C:\\Games\\Foo\\");
         all.push_back(runtime);
-        notes.push_back(L"C:\\ProgramData\\Cache\\");
-        notes.push_back(L"C:\\Windows\\system32\\rt.dll");
+        notes.assign(made, made + 6);
         shares = ShareOut(notes, all);
-        CHECK(shares[0].empty() && shares[1].size() == 2 && shares[2].size() == 1 && shares[2][0] == L"C:\\ProgramData\\Cache\\");
+        CHECK(shares[0].empty() && shares[1].size() == 3 && shares[2].size() == 2 && shares[2][0] == L"C:\\ProgramData\\Cache\\");
+        /* one part made it all: only what is clear */
+        for (size_t i = 0; i < notes.size(); i++)
+            notes[i].Maker = 1;
+        shares = ShareOut(notes, all);
+        CHECK(shares[1].size() == 1 && shares[2].size() == 1);
         CHECK(!IsOf(L"C:\\Games\\Foobar\\", foo) && IsOf(L"C:\\Games\\Foo\\new.dll", foo) && !IsOf(L"C:\\Games", foo));
         Texts list;
         AddNote(list, L"C:\\A\\");
         AddNote(list, L"c:\\a\\b.txt");
         AddNote(list, L"C:\\Ab.txt");
         CHECK(list.size() == 2);
-        CHECK(ShareOut(Texts(), all)[1].empty() && ShareOut(notes, std::vector<Program>()).empty());
+        CHECK(ShareOut(Notes(), all)[1].empty() && ShareOut(notes, std::vector<Program>()).empty());
     }
 
     if (argc > 1)

@@ -50,9 +50,10 @@ static void WatchFolder(const Text &folder, BOOL deep, DWORD what)
     s_Watches.push_back(watch);
 }
 
-static void StopWatching()
+/* From this one on */
+static void StopWatching(size_t from)
 {
-    for (size_t i = 0; i < s_Watches.size(); i++)
+    for (size_t i = from; i < s_Watches.size(); i++)
     {
         if (s_Watches[i].hKey)
         {
@@ -64,7 +65,7 @@ static void StopWatching()
             FindCloseChangeNotification(s_Watches[i].hChange);
         }
     }
-    s_Watches.clear();
+    s_Watches.resize(from);
 }
 
 /* False if nothing happened for that long */
@@ -117,35 +118,42 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR cmdLine, int)
     if (RegCreateKeyExW(HKEY_CURRENT_USER, TIDY_KEY, 0, NULL, 0, KEY_QUERY_VALUE, NULL, &hKey, NULL) == ERROR_SUCCESS)
         RegCloseKey(hKey);
 
+    if (once)
+    {
+        SyncShelves();
+        return rules ? 0 : 1;
+    }
+
     for (;;)
     {
-        bool complete = SyncShelves();
-        if (once)
-            return rules ? 0 : 1;
-        SyncPlaced();
-        if (hInstallers)
-        {
-            Watch watch = { NULL, NULL, hInstallers };
-            s_Watches.push_back(watch);
-        }
-
+        /* Watch first and look then, so that nothing slips through in between */
         static const WCHAR installed[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
         WatchKey(HKEY_LOCAL_MACHINE, installed, KEY_WOW64_64KEY);
         WatchKey(HKEY_LOCAL_MACHINE, installed, KEY_WOW64_32KEY);
         WatchKey(HKEY_CURRENT_USER, installed, 0);
         WatchKey(HKEY_CURRENT_USER, TIDY_KEY, 0);
+        if (hInstallers)
+        {
+            Watch watch = { NULL, NULL, hInstallers };
+            s_Watches.push_back(watch);
+        }
         Texts shops = ShopFolders();
         for (size_t i = 0; i < shops.size(); i++)
             WatchFolder(shops[i], FALSE, FILE_NOTIFY_CHANGE_FILE_NAME);
         /* A game makes its folder of saves when it is played for the first time */
-        if (!complete)
-            WatchFolder(KnownFolder(FOLDERID_SavedGames), TRUE, FILE_NOTIFY_CHANGE_DIR_NAME);
+        size_t others = s_Watches.size();
+        WatchFolder(KnownFolder(FOLDERID_SavedGames), TRUE, FILE_NOTIFY_CHANGE_DIR_NAME);
+
+        LoadRules();
+        bool complete = SyncShelves();
+        SyncPlaced();
+        if (complete && s_Watches.size() > others)
+            StopWatching(others);
 
         while (!WaitForChange(INFINITE))
             ;
         while (WaitForChange(QUIET_MS))
             ;
-        StopWatching();
-        LoadRules();
+        StopWatching(0);
     }
 }

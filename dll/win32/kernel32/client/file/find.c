@@ -686,7 +686,7 @@ FindFirstFileExA(IN LPCSTR lpFileName,
 static PWSTR
 FindTidyPlace(IN LPCWSTR lpFileName)
 {
-    ULONG Length = sizeof(FILE_NAME_INFORMATION) + MAXUSHORT;
+    ULONG Length = FIELD_OFFSET(FILE_NAME_INFORMATION, FileName) + UNICODE_STRING_MAX_BYTES;
     PFILE_NAME_INFORMATION NameInfo;
     PWSTR Asked = NULL, Real = NULL;
     IO_STATUS_BLOCK IoStatusBlock;

@@ -58,12 +58,14 @@ static Texts PassingPlaces()
 }
 
 /* What is really there now, and will stay */
-static Texts WhatStayed(const WCHAR *names, const WCHAR *end)
+static Notes WhatStayed(const WCHAR *names, const WCHAR *end)
 {
-    Texts notes, passing = PassingPlaces();
+    Notes notes;
+    Texts passing = PassingPlaces();
     for (; names < end && *names; names += lstrlenW(names) + 1)
     {
-        Text note = names, path = NoSlash(note);
+        Note made = { (unsigned)names[0], names + 1 };
+        Text note = made.Path, path = NoSlash(note);
         DWORD attributes = GetFileAttributesW(path.c_str());
         bool folder = note.size() != path.size();
         if (attributes == INVALID_FILE_ATTRIBUTES || folder != ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0))
@@ -72,7 +74,7 @@ static Texts WhatStayed(const WCHAR *names, const WCHAR *end)
         for (size_t i = 0; i < passing.size(); i++)
             stays = stays && !IsIn(path, passing[i]);
         if (stays)
-            notes.push_back(note);
+            notes.push_back(made);
     }
     return notes;
 }
@@ -137,7 +139,7 @@ void SyncPlaced()
     DWORD returned;
     while (DeviceIoControl(s_hDriver, IOCTL_PAWPATHS_TAKE_PLACED, NULL, 0, placed, PAWPATHS_PLACED_SIZE, &returned, NULL))
     {
-        Texts notes = WhatStayed(placed->Names, (const WCHAR *)((const BYTE *)placed + returned));
+        Notes notes = WhatStayed(placed->Names, (const WCHAR *)((const BYTE *)placed + returned));
         std::vector<Texts> shares = ShareOut(notes, programs);
         for (size_t p = 0; p < programs.size(); p++)
         {

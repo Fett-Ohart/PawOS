@@ -27,6 +27,7 @@ typedef struct _PL_NOTE
     LIST_ENTRY Link;
     PDEVICE_OBJECT Volume;      /* referenced */
     BOOLEAN IsFolder;
+    USHORT Maker;
     UNICODE_STRING Path;
     WCHAR Buffer[ANYSIZE_ARRAY];
 } PL_NOTE, *PPL_NOTE;
@@ -37,6 +38,7 @@ typedef struct _PL_INSTALLER
     LIST_ENTRY Notes;
     UNICODE_STRING Sid;
     ULONG Running;              /* programs that belong to it */
+    USHORT LastNumber;
     ULONG Count;
     ULONG Text;
     BOOLEAN NotAll;
@@ -46,6 +48,7 @@ typedef struct _PL_PROGRAM
 {
     LIST_ENTRY Link;
     HANDLE Id;
+    USHORT Number;              /* tells the parts of one installer apart, never 0 */
     PPL_INSTALLER Installer;
 } PL_PROGRAM, *PPL_PROGRAM;
 
@@ -265,6 +268,9 @@ PlProgramStarts(
     {
         Installer->Running++;
         Program->Installer = Installer;
+        if (Installer->LastNumber < MAXUSHORT)
+            Installer->LastNumber++;
+        Program->Number = Installer->LastNumber;
         InsertTailList(&PlPrograms, &Program->Link);
         Program = NULL;
     }
@@ -376,6 +382,7 @@ PlFileNote(
     while (Note->Path.Length > sizeof(WCHAR) && Note->Buffer[Note->Path.Length / sizeof(WCHAR) - 1] == L'\\')
         Note->Path.Length -= sizeof(WCHAR);
     Note->Volume = Volume;
+    Note->Maker = Program->Number;
     Note->IsFolder = IsFolder;
 
     /* The second stream of a file isn't a file of its own */
@@ -511,7 +518,7 @@ PlTake(
     ULONG Room, At = 0;
     NTSTATUS Status;
 
-    /* Big enough for all there can be: every name also gets its drive, a mark and a zero */
+    /* Big enough for all there can be: every name also gets its maker, its drive, a mark and a zero */
     *Written = 0;
     if (Length < PAWPATHS_PLACED_SIZE)
         return STATUS_BUFFER_TOO_SMALL;
@@ -555,11 +562,12 @@ PlTake(
         DriveLength = Drive.Length / sizeof(WCHAR);
         if (DriveLength == 0)
             continue;       /* pulled out, or it never had a letter */
-        if (At + DriveLength + PathLength + 2 > Room)
+        if (At + DriveLength + PathLength + 3 > Room)
         {
             Placed->NotAll = TRUE;
             break;
         }
+        Placed->Names[At++] = Note->Maker;
         RtlCopyMemory(&Placed->Names[At], Drive.Buffer, Drive.Length);
         At += DriveLength;
         RtlCopyMemory(&Placed->Names[At], Note->Buffer, Note->Path.Length);

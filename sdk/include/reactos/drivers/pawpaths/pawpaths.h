@@ -30,8 +30,9 @@ typedef struct _PAWPATHS_RULE
 #define IOCTL_PAWPATHS_WAKE \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x901, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
-/* What one installer made: "C:\Path\file", with a backslash at the end if it is a folder. What
-   is in such a folder isn't listed. An empty name is the end. */
+/* What one installer made: a character that is the number of the program in it that did it, then
+   "C:\Path\file", with a backslash at the end if it is a folder. What is in such a folder isn't
+   listed. An empty name is the end. */
 typedef struct _PAWPATHS_PLACED
 {
     ULONG NotAll;       /* there was too much */
