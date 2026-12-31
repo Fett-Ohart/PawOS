@@ -9,6 +9,7 @@
 
 #include "rapps.h"
 #include "appview.h"
+#include "leftovers.h"
 
 static inline AppsCategories
 ClampAvailableCategory(AppsCategories Category)
@@ -698,6 +699,18 @@ CInstalledApplicationInfo::UninstallApplication(UninstallCommandFlags Flags)
                 cmd = silentcmd;
             }
         }
+    }
+
+    // PawOS: afterwards, offer to clean up what stayed. Not when nobody is looking.
+    BOOL bAsk = !(Flags & (UCF_MODIFY | UCF_SILENT | UCF_SAMEPROCESS)) && hMainWnd;
+    if (bAsk && iCategory == ENUM_INSTALLED_APPLICATIONS)
+    {
+        CLeftovers Leftovers(*this, m_KeyInfo);
+        if (!RunUninstaller(hMainWnd, cmd))
+            return FALSE;
+        WriteLogMessage(EVENTLOG_SUCCESS, MSG_SUCCESS_REMOVE, szDisplayName);
+        Leftovers.Offer(hMainWnd);
+        return TRUE;
     }
 
     BOOL bSuccess = StartProcess(cmd, TRUE);
