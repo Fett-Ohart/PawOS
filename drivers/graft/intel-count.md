@@ -33,7 +33,8 @@ What it showed on December 31, 2026, four processors:
   Four starts and stops, four processors.
 - The driver's own start-up checks pass: it fills all four engines' contexts, sends orders through its own page tables and gets the interrupts.
 - The memory a BIOS sets aside for the chip is found.
-- **Not tried, because the pretend chip can't or doesn't yet:** DisplayPort on the outside, drawing, sleep, firmware. `xe` hasn't met it, it wants newer chips.
+- **Intel's real firmware for the screen's sleep states (DMC) loads**, from linux-firmware 20261224, read from a folder of our choice (`firmware_class.path=D:/fw`).
+- **Not tried, because the pretend chip can't or doesn't yet:** DisplayPort on the outside, drawing, sleep, the chip's own scheduler (GuC). `xe` hasn't met it, it wants newer chips.
 
 It is an imitation by the same hands that made the translator, so a real chip will find things it doesn't.
 
