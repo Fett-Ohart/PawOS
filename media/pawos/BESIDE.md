@@ -41,6 +41,10 @@ From Linux: `sudo efibootmgr` shows the number of the entry *PawOS*, `sudo efibo
 number). Then delete the two partitions of PawOS (about 260 MB, and the big one) with any partition tool. Nothing else was
 changed. If the entry stays, the PC skips it when its partition is gone.
 
+**Careful in Mint's Disks program:** after the first delete it jumps to partition 1, and that is the other system's own start
+partition. A second quick press on minus would aim at that one. So stop, click PawOS's small FAT partition (about 260 MB), look, then
+delete. (Found by Claudio, tried in a pretend PC with Linux Mint 22.3.)
+
 ## What PawOS does with things that aren't its own
 
 - **Drives without partitions that aren't blank** (a backup, an encrypted drive, one of a RAID): Setup never offers them, and
