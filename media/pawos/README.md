@@ -23,6 +23,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 [PRINTING.md](PRINTING.md) is about printers and scanners.
 [DRIVES.md](DRIVES.md) is about something else: several drives that work as one.
 [BESIDE.md](BESIDE.md) is about installing next to another system on the same drive.
+[STICKS-AND-PHONES.md](STICKS-AND-PHONES.md) is about big USB sticks, memory cards, and photos from a phone.
 
 The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.
 After changing a picture, touch the `.rc` file that names it, or the build keeps the old one.
