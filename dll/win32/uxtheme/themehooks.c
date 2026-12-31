@@ -482,6 +482,10 @@ void HackFillStaticBg(HWND hwnd, HDC hdc, HBRUSH* result)
     GetClientRect(hwnd, &rcStatic);
     FillRect(hdc, &rcStatic, *result);
 
+    /* The fill can leave the text color black, which can't be read on a dark theme */
+    if (GetTextColor(hdc) == RGB(0, 0, 0))
+        SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
+
     SetBkMode (hdc, TRANSPARENT);
     *result = GetStockObject (NULL_BRUSH);
 }
@@ -505,6 +509,10 @@ ThemeDlgPostWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_
             HDC hdc = (HDC)wParam;
             HBRUSH* phbrush = (HBRUSH*)ret;
             HTHEME hTheme;
+
+            /* An app that didn't pick a text color gets the theme's one */
+            if (IsAppThemed() && GetTextColor(hdc) == RGB(0, 0, 0))
+                SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
 
             if(!IsAppThemed() || !(GetThemeAppProperties() & STAP_ALLOW_NONCLIENT))
                 break;

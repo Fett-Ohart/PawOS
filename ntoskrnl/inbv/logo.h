@@ -16,15 +16,19 @@
 #define VID_SCROLL_AREA_RIGHT     631
 #define VID_SCROLL_AREA_BOTTOM    400
 
-#define VID_PROGRESS_BAR_LEFT     259
-#define VID_PROGRESS_BAR_TOP      352
-#define VID_PROGRESS_BAR_WIDTH    121
-#define VID_PROGRESS_BAR_HEIGHT   12
+/* The PawOS logo, and eight paw prints that light up while it loads */
+#define VID_LOGO_TOP               48
+#define VID_PROGRESS_BAR_LEFT     204
+#define VID_PROGRESS_BAR_TOP      344
+#define VID_PAW_COUNT               8
+#define VID_PAW_SIZE               24
+#define VID_PAW_STEP               30
+#define VID_PAW_STAGGER             8
 
 /* 16px space between shutdown logo and message */
 #define VID_SHUTDOWN_LOGO_LEFT    225
 #define VID_SHUTDOWN_LOGO_TOP     114
-#define VID_SHUTDOWN_MSG_LEFT     213
+#define VID_SHUTDOWN_MSG_LEFT     150
 #define VID_SHUTDOWN_MSG_TOP      354
 
 #define VID_SKU_AREA_LEFT         418
