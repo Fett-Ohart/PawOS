@@ -10,7 +10,7 @@
 
 HANDLE hSearchNow;
 
-/** The printer that uses a port. FALSE if there is none. */
+/** The printer that uses a port, with PawOS's own driver. FALSE if there is none. */
 static BOOL
 FindPrinterByPort(PCWSTR pwszPort, PWSTR pwszPrinter, DWORD cchPrinter)
 {
@@ -30,7 +30,8 @@ FindPrinterByPort(PCWSTR pwszPort, PWSTR pwszPrinter, DWORD cchPrinter)
     {
         for (i = 0; i < c && !bFound; i++)
         {
-            if (!_wcsicmp(pi2[i].pPortName, pwszPort))
+            /* What a maker's driver told about the printer isn't ours to change */
+            if (!_wcsicmp(pi2[i].pPortName, pwszPort) && !_wcsicmp(pi2[i].pDriverName, PAWPRINT_DRIVER_NAME))
             {
                 StringCchCopyW(pwszPrinter, cchPrinter, pi2[i].pPrinterName);
                 bFound = TRUE;
@@ -65,19 +66,14 @@ CleanName(PWSTR pwszName)
         *--p = 0;
 }
 
-static DWORD
-AddNewPrinter(const ENDPOINT *pEndpoint, PPRINTER_INFO pInfo, PCWSTR pwszWanted, PCWSTR pwszUuid, PWSTR pwszPrinter, DWORD cchPrinter)
+/** The port is named after something that stays the same when the address changes. */
+static VOID
+NamePort(const ENDPOINT *pEndpoint, PCWSTR pwszUuid, PWSTR pwszPort, DWORD cchPort)
 {
-    DWORD dwError, i;
-    HANDLE hPrinter = NULL;
     PBYTE pj;
-    PDEVMODEW pDevMode;
-    PORT_INFO_1W Port;
-    PRINTER_INFO_2W Printer;
     ULONG ulHash = 0x811C9DC5;
-    WCHAR wszBase[100], wszIdentity[320], wszLocation[64], wszName[110], wszPort[32];
+    WCHAR wszIdentity[320];
 
-    /* The port is named after something that stays the same when the address changes */
     if (pwszUuid[0])
         StringCchCopyW(wszIdentity, _countof(wszIdentity), pwszUuid);
     else
@@ -85,7 +81,20 @@ AddNewPrinter(const ENDPOINT *pEndpoint, PPRINTER_INFO pInfo, PCWSTR pwszWanted,
     _wcslwr(wszIdentity);
     for (pj = (PBYTE)wszIdentity; pj < (PBYTE)(wszIdentity + wcslen(wszIdentity)); pj++)
         ulHash = (ulHash ^ *pj) * 0x01000193;
-    StringCchPrintfW(wszPort, _countof(wszPort), L"NET_%08lX:", ulHash);
+    StringCchPrintfW(pwszPort, cchPort, L"NET_%08lX:", ulHash);
+}
+
+static DWORD
+AddNewPrinter(const ENDPOINT *pEndpoint, PPRINTER_INFO pInfo, PCWSTR pwszWanted, PCWSTR pwszUuid, PWSTR pwszPrinter, DWORD cchPrinter)
+{
+    DWORD dwError, i;
+    HANDLE hPrinter = NULL;
+    PDEVMODEW pDevMode;
+    PORT_INFO_1W Port;
+    PRINTER_INFO_2W Printer;
+    WCHAR wszBase[100], wszLocation[64], wszName[110], wszPort[32];
+
+    NamePort(pEndpoint, pwszUuid, wszPort, _countof(wszPort));
 
     /* Somebody may add a printer again that they had removed */
     if (FindPrinterByPort(wszPort, pwszPrinter, cchPrinter))
@@ -182,6 +191,7 @@ HandleFound(PFOUND_PRINTER pFound)
     PIPPMON_PORT pPort;
     PLIST_ENTRY pEntry;
     PRINTER_INFO Info;
+    PORT_INFO_1W Port;
     WCHAR wszName[256], wszPort[64];
 
     EnterCriticalSection(&PortLock);
@@ -192,6 +202,10 @@ HandleFound(PFOUND_PRINTER pFound)
             (!_wcsicmp(pPort->Endpoint.wszHost, pFound->Endpoint.wszHost) && pPort->Endpoint.wPort == pFound->Endpoint.wPort &&
              !wcscmp(pPort->Endpoint.wszPath, pFound->Endpoint.wszPath)))
         {
+            /* There is a driver for it now: from here on it is like a new one */
+            if (!wcscmp(pPort->Endpoint.wszDriver, NO_DRIVER) && wcscmp(pFound->Endpoint.wszDriver, NO_DRIVER))
+                break;
+
             bKnown = TRUE;
             bRefresh = !pPort->bChecked || memcmp(&pPort->Endpoint, &pFound->Endpoint, sizeof(ENDPOINT));
             StringCchCopyW(wszPort, _countof(wszPort), pPort->wszName);
@@ -209,6 +223,16 @@ HandleFound(PFOUND_PRINTER pFound)
             SavePort(wszPort, pFound->wszUuid, &pFound->Endpoint);
             RefreshPrinter(pFound, wszPort);
         }
+        return;
+    }
+
+    if (!wcscmp(pFound->Endpoint.wszDriver, NO_DRIVER))
+    {
+        /* Only its maker's own driver can print on it. That needs a port to talk to, the user installs the rest */
+        NamePort(&pFound->Endpoint, pFound->wszUuid, wszPort, _countof(wszPort));
+        SavePort(wszPort, pFound->wszUuid, &pFound->Endpoint);
+        Port.pName = wszPort;
+        AddPortExW(NULL, 1, (PBYTE)&Port, MONITOR_NAME);
         return;
     }
 

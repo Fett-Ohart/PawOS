@@ -62,6 +62,9 @@ CreateLiveTempRamDisk(VOID)
     HKEY hKey;
     DWORD Attempts;
     const WCHAR TempPath[] = L"R:\\Temp";
+    const ULONGLONG OneMegabyte = 1024 * 1024;
+    MEMORYSTATUSEX Memory;
+    ULONGLONG Size;
 
     RtlInitUnicodeString(&DeviceName, L"\\Device\\Ramdisk");
     InitializeObjectAttributes(&ObjectAttributes, &DeviceName,
@@ -80,12 +83,24 @@ CreateLiveTempRamDisk(VOID)
     Input.Version = sizeof(Input);
     Input.DiskGuid = TempDiskGuid;
     Input.DiskType = RAMDISK_VOLATILE_DISK;
-    /* Writable workspace for LiveCD applications and profiles. */
-    Input.DiskLength.QuadPart = 32 * 1024 * 1024;
     Input.DriveLetter = L'R';
-    Status = NtDeviceIoControlFile(hRamdisk, NULL, NULL, NULL, &IoStatus,
-                                   FSCTL_CREATE_RAM_DISK,
-                                   &Input, sizeof(Input), NULL, 0);
+
+    /* Writable workspace for LiveCD applications and profiles: an eighth of
+     * the memory, because big prints, downloads and printer drivers go there.
+     * It is one piece of nonpaged memory. If there is none that big, take less */
+    Memory.dwLength = sizeof(Memory);
+    Size = GlobalMemoryStatusEx(&Memory) ? Memory.ullTotalPhys / 8 : 0;
+    Size = min(max(Size, 32 * OneMegabyte), 512 * OneMegabyte) & ~(OneMegabyte - 1);
+    for (;;)
+    {
+        Input.DiskLength.QuadPart = Size;
+        Status = NtDeviceIoControlFile(hRamdisk, NULL, NULL, NULL, &IoStatus,
+                                       FSCTL_CREATE_RAM_DISK,
+                                       &Input, sizeof(Input), NULL, 0);
+        if (NT_SUCCESS(Status) || Size <= 32 * OneMegabyte)
+            break;
+        Size = max((Size / 2) & ~(OneMegabyte - 1), 32 * OneMegabyte);
+    }
     NtClose(hRamdisk);
     if (!NT_SUCCESS(Status))
     {

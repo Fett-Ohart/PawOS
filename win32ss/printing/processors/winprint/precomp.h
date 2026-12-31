@@ -34,6 +34,10 @@ typedef struct _WINPRINT_HANDLE
 }
 WINPRINT_HANDLE, *PWINPRINT_HANDLE;
 
+// maker.c
+BOOL HasMakerDriver(PCWSTR pwszPrinterAndJob);
+DWORD PrintWithMakerDriver(PWINPRINT_HANDLE pHandle, PCWSTR pwszPrinterAndJob, HANDLE hPrintMonitor);
+
 // raw.c
 DWORD PrintRawJob(PWINPRINT_HANDLE pHandle, PWSTR pwszPrinterAndJob);
 

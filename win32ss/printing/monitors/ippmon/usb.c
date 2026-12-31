@@ -518,16 +518,28 @@ IntroduceOld(PUSB_PRINTER pPrinter)
     PWSTR p, pwszEnd;
 
     ZeroMemory(&Found, sizeof(Found));
-    if (!ReadUsbId(pPrinter->hDevice, Found.Endpoint.wszId, _countof(Found.Endpoint.wszId), NULL) || !ChooseDriver(&Found.Endpoint))
+    if (!ReadUsbId(pPrinter->hDevice, Found.Endpoint.wszId, _countof(Found.Endpoint.wszId), NULL))
+    {
+        ERR("The USB printer %04x:%04x doesn't tell its name\n", pPrinter->Info.idVendor, pPrinter->Info.idProduct);
+        return;
+    }
+    if (!ChooseDriver(&Found.Endpoint))
     {
         ERR("No driver for the USB printer %04x:%04x, it calls itself \"%S\"\n",
             pPrinter->Info.idVendor, pPrinter->Info.idProduct, Found.Endpoint.wszId);
+        StringCchCopyW(Found.Endpoint.wszDriver, _countof(Found.Endpoint.wszDriver), NO_DRIVER);
+    }
+    else if (QueryPrinter(&Found.Endpoint, &Info) != ERROR_SUCCESS)
+    {
         return;
     }
-    if (QueryPrinter(&Found.Endpoint, &Info) != ERROR_SUCCESS)
-        return;
-    ERR("The USB printer %04x:%04x works with %S as \"%S\"\n",
-        pPrinter->Info.idVendor, pPrinter->Info.idProduct, Found.Endpoint.wszDriver, Info.wszModel);
+    else
+    {
+        ERR("The USB printer %04x:%04x works with %S as \"%S\"\n",
+            pPrinter->Info.idVendor, pPrinter->Info.idProduct, Found.Endpoint.wszDriver, Info.wszModel);
+        StringCchCopyW(Found.wszName, _countof(Found.wszName), Info.wszModel);
+        FreePrinterInfo(&Info);
+    }
 
     StringCchCopyW(Found.Endpoint.wszHost, _countof(Found.Endpoint.wszHost), L"usb");
     StringCchCopyW(Found.Endpoint.wszPath, _countof(Found.Endpoint.wszPath), L"/");
@@ -542,8 +554,6 @@ IntroduceOld(PUSB_PRINTER pPrinter)
         StringCchCatNW(Found.wszUuid, _countof(Found.wszUuid), p, pwszEnd - p);
     }
 
-    StringCchCopyW(Found.wszName, _countof(Found.wszName), Info.wszModel);
-    FreePrinterInfo(&Info);
     HandleFound(&Found);
 }
 
