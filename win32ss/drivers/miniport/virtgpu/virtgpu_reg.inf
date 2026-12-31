@@ -17,8 +17,8 @@ HKLM,"SYSTEM\CurrentControlSet\Services\virtgpu\Video","Service",0x00000000,"vir
 HKLM,"SYSTEM\CurrentControlSet\Services\virtgpu\Device0","InstalledDisplayDrivers",0x00010000,"virtgpu"
 HKLM,"SYSTEM\CurrentControlSet\Services\virtgpu\Device0","DefaultSettings.VRefresh",0x00010001,0x00000001
 HKLM,"SYSTEM\CurrentControlSet\Services\virtgpu\Device0","DefaultSettings.BitsPerPel",0x00010001,0x00000020
-HKLM,"SYSTEM\CurrentControlSet\Services\virtgpu\Device0","DefaultSettings.XResolution",0x00010001,0x00000500
-HKLM,"SYSTEM\CurrentControlSet\Services\virtgpu\Device0","DefaultSettings.YResolution",0x00010001,0x000003c0
+HKLM,"SYSTEM\CurrentControlSet\Services\virtgpu\Device0","DefaultSettings.XResolution",0x00010001,1920
+HKLM,"SYSTEM\CurrentControlSet\Services\virtgpu\Device0","DefaultSettings.YResolution",0x00010001,1080
 HKLM,"SYSTEM\CurrentControlSet\Services\virtgpu\Device0","Device Description",0x00000000,"VirtIO GPU Adapter"
 HKLM,"SYSTEM\CurrentControlSet\Services\virtgpu\Device0","VgaCompatible",0x00010001,0x00000000
 
