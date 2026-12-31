@@ -13,6 +13,38 @@
 
 #include "partmgr.h"
 
+DRIVER_DISPATCH PartMgrCreateClose;
+NTSTATUS
+NTAPI
+PartMgrCreateClose(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
+    PPARTITION_EXTENSION partExt = DeviceObject->DeviceExtension;
+
+    if (!partExt->IsFDO)
+    {
+        NTSTATUS status;
+
+        if (!partExt->IsEnumerated)
+        {
+            status = STATUS_DEVICE_DOES_NOT_EXIST;
+        }
+        else
+        {
+            status = STATUS_SUCCESS;
+        }
+
+        Irp->IoStatus.Status = status;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return status;
+    }
+
+    IoSkipCurrentIrpStackLocation(Irp);
+    return IoCallDriver(partExt->LowerDevice, Irp);
+}
+
 
 static
 CODE_SEG("PAGE")
@@ -913,6 +945,168 @@ FdoIoctlDiskUpdateProperties(
 static
 CODE_SEG("PAGE")
 NTSTATUS
+FdoIoctlDiskGrowPartition(
+    _In_ PFDO_EXTENSION FdoExtension,
+    _In_ PIRP Irp)
+{
+    PDISK_GROW_PARTITION input = Irp->AssociatedIrp.SystemBuffer;
+    PPARTITION_EXTENSION partExt = NULL;
+    PDRIVE_LAYOUT_INFORMATION_EX layoutEx, cache;
+    INT64 bytesToGrow;
+    UINT64 oldEnd, newEnd, newLength;
+    BOOLEAN matched;
+    size_t layoutSize;
+    NTSTATUS status;
+
+    PAGED_CODE();
+
+    if (!VerifyIrpInBufferSize(Irp, sizeof(*input)))
+    {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+
+    bytesToGrow = input->BytesToGrow.QuadPart;
+    if (bytesToGrow <= 0)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    PartMgrAcquireLayoutLock(FdoExtension);
+
+    // Only MBR disks are supported for now.
+    if (FdoExtension->DiskData.PartitionStyle != PARTITION_STYLE_MBR)
+    {
+        PartMgrReleaseLayoutLock(FdoExtension);
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
+
+    if (!FdoExtension->LayoutValid || !FdoExtension->LayoutCache)
+    {
+        PartMgrReleaseLayoutLock(FdoExtension);
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    // Locate the target partition device by its reported (detected) number.
+    for (PSINGLE_LIST_ENTRY entry = FdoExtension->PartitionList.Next;
+         entry != NULL;
+         entry = entry->Next)
+    {
+        PPARTITION_EXTENSION pe = CONTAINING_RECORD(entry, PARTITION_EXTENSION, ListEntry);
+        if (pe->DetectedNumber == input->PartitionNumber)
+        {
+            partExt = pe;
+            break;
+        }
+    }
+    if (partExt == NULL)
+    {
+        PartMgrReleaseLayoutLock(FdoExtension);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    oldEnd = partExt->StartingOffset + partExt->PartitionLength;
+    newLength = partExt->PartitionLength + (UINT64)bytesToGrow;
+    newEnd = partExt->StartingOffset + newLength;
+
+    // The grown partition must still fit on the physical disk.
+    if (newEnd > (UINT64)FdoExtension->DiskData.DiskSize)
+    {
+        PartMgrReleaseLayoutLock(FdoExtension);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    // The grown region [oldEnd, newEnd) must not collide with any other partition.
+    for (PSINGLE_LIST_ENTRY entry = FdoExtension->PartitionList.Next;
+         entry != NULL;
+         entry = entry->Next)
+    {
+        PPARTITION_EXTENSION pe = CONTAINING_RECORD(entry, PARTITION_EXTENSION, ListEntry);
+        if (pe == partExt)
+            continue;
+        if (pe->StartingOffset >= oldEnd && pe->StartingOffset < newEnd)
+        {
+            PartMgrReleaseLayoutLock(FdoExtension);
+            return STATUS_INVALID_PARAMETER;
+        }
+    }
+
+    // Copy the cached layout and enlarge only the target entry, rewriting just
+    // that MBR slot so existing entries stay byte-for-byte identical on disk.
+    cache = FdoExtension->LayoutCache;
+    layoutSize = FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry[0]) +
+                 cache->PartitionCount * sizeof(PARTITION_INFORMATION_EX);
+
+    layoutEx = ExAllocatePoolWithTag(PagedPool, layoutSize, TAG_PARTMGR);
+    if (layoutEx == NULL)
+    {
+        PartMgrReleaseLayoutLock(FdoExtension);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlCopyMemory(layoutEx, cache, layoutSize);
+
+    matched = FALSE;
+    for (UINT32 i = 0; i < layoutEx->PartitionCount; i++)
+    {
+        PPARTITION_INFORMATION_EX pi = &layoutEx->PartitionEntry[i];
+
+        pi->RewritePartition = FALSE;
+        if (!matched &&
+            pi->StartingOffset.QuadPart == (LONGLONG)partExt->StartingOffset &&
+            pi->PartitionLength.QuadPart == (LONGLONG)partExt->PartitionLength)
+        {
+            pi->PartitionLength.QuadPart = (LONGLONG)newLength;
+            pi->RewritePartition = TRUE;
+            matched = TRUE;
+        }
+    }
+    if (!matched)
+    {
+        ExFreePoolWithTag(layoutEx, TAG_PARTMGR);
+        PartMgrReleaseLayoutLock(FdoExtension);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    // Persist the enlarged partition table.
+    status = IoWritePartitionTableEx(FdoExtension->LowerDevice, layoutEx);
+    if (!NT_SUCCESS(status))
+    {
+        ExFreePoolWithTag(layoutEx, TAG_PARTMGR);
+        PartMgrReleaseLayoutLock(FdoExtension);
+        return status;
+    }
+
+    // Grow the existing partition device in place: the same \Device\HarddiskVolumeN
+    // (and its mounted file system) now simply reports a larger size, so a
+    // subsequent FSCTL_EXTEND_VOLUME can extend the file system into it.
+    partExt->PartitionLength = newLength;
+
+    if (FdoExtension->LayoutCache)
+        ExFreePool(FdoExtension->LayoutCache);
+    FdoExtension->LayoutCache = layoutEx;
+    FdoExtension->LayoutValid = TRUE;
+    FdoExtension->IsSuperFloppy = PartMgrIsDiskSuperFloppy(FdoExtension);
+
+    PartMgrReleaseLayoutLock(FdoExtension);
+
+    // Notify listeners that the on-disk layout changed.
+    TARGET_DEVICE_CUSTOM_NOTIFICATION notification;
+    notification.Event = GUID_IO_DISK_LAYOUT_CHANGE;
+    notification.Version = 1;
+    notification.Size = FIELD_OFFSET(TARGET_DEVICE_CUSTOM_NOTIFICATION, CustomDataBuffer);
+    notification.FileObject = NULL;
+    notification.NameBufferOffset = -1;
+    IoReportTargetDeviceChangeAsynchronous(FdoExtension->PhysicalDiskDO,
+                                           &notification,
+                                           NULL,
+                                           NULL);
+
+    Irp->IoStatus.Information = 0;
+    return STATUS_SUCCESS;
+}
+
+static
+CODE_SEG("PAGE")
+NTSTATUS
 FdoIoctlDiskCreateDisk(
     _In_ PFDO_EXTENSION FdoExtension,
     _In_ PIRP Irp)
@@ -1086,11 +1280,12 @@ FdoHandleDeviceRelations(
         // now fill the DeviceRelations structure
         TRACE("Reporting %u partitions\n", FdoExtension->EnumeratedPartitionsTotal);
 
+        ULONG partCount = FdoExtension->EnumeratedPartitionsTotal;
         PDEVICE_RELATIONS deviceRelations =
             ExAllocatePoolWithTag(PagedPool,
                                   sizeof(DEVICE_RELATIONS)
                                   + sizeof(PDEVICE_OBJECT)
-                                  * (FdoExtension->EnumeratedPartitionsTotal - 1),
+                                  * (partCount > 0 ? partCount - 1 : 0),
                                   TAG_PARTMGR);
 
         if (!deviceRelations)
@@ -1125,6 +1320,8 @@ FdoHandleDeviceRelations(
 
         Irp->IoStatus.Information = (ULONG_PTR)deviceRelations;
         Irp->IoStatus.Status = STATUS_SUCCESS;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
     }
 
     IoSkipCurrentIrpStackLocation(Irp);
@@ -1308,7 +1505,11 @@ PartMgrDeviceControl(
         case IOCTL_DISK_DELETE_DRIVE_LAYOUT:
             status = FdoIoctlDiskDeleteDriveLayout(fdoExtension, Irp);
             break;
-        // case IOCTL_DISK_GROW_PARTITION: // todo
+
+        case IOCTL_DISK_GROW_PARTITION:
+            status = FdoIoctlDiskGrowPartition(fdoExtension, Irp);
+            break;
+
         default:
             return ForwardIrpAndForget(DeviceObject, Irp);
     }
@@ -1398,7 +1599,6 @@ PartMgrReadWrite(
     _In_ PIRP Irp)
 {
     PPARTITION_EXTENSION partExt = DeviceObject->DeviceExtension;
-    PIO_STACK_LOCATION ioStack = IoGetCurrentIrpStackLocation(Irp);
 
     if (!partExt->IsFDO)
     {
@@ -1410,7 +1610,12 @@ PartMgrReadWrite(
         }
         else
         {
-            ioStack->Parameters.Read.ByteOffset.QuadPart += partExt->StartingOffset;
+            PIO_STACK_LOCATION nextStack;
+
+            IoCopyCurrentIrpStackLocationToNext(Irp);
+            nextStack = IoGetNextIrpStackLocation(Irp);
+            nextStack->Parameters.Read.ByteOffset.QuadPart += partExt->StartingOffset;
+            return IoCallDriver(partExt->LowerDevice, Irp);
         }
     }
 
@@ -1511,8 +1716,8 @@ DriverEntry(
 {
     DriverObject->DriverUnload = PartMgrUnload;
     DriverObject->DriverExtension->AddDevice = PartMgrAddDevice;
-    DriverObject->MajorFunction[IRP_MJ_CREATE]         = ForwardIrpAndForget;
-    DriverObject->MajorFunction[IRP_MJ_CLOSE]          = ForwardIrpAndForget;
+    DriverObject->MajorFunction[IRP_MJ_CREATE]         = PartMgrCreateClose;
+    DriverObject->MajorFunction[IRP_MJ_CLOSE]          = PartMgrCreateClose;
     DriverObject->MajorFunction[IRP_MJ_READ]           = PartMgrReadWrite;
     DriverObject->MajorFunction[IRP_MJ_WRITE]          = PartMgrReadWrite;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = PartMgrDeviceControl;

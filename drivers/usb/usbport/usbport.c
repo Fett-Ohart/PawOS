@@ -22,6 +22,109 @@ LIST_ENTRY USBPORT_USB2FdoList = {NULL, NULL};
 KSPIN_LOCK USBPORT_SpinLock;
 BOOLEAN USBPORT_Initialized = FALSE;
 
+/* --- reboot-flush claim-window instrumentation (temporary) ---------------
+ * Ring + balance counters, read at a KD break during a wedged shutdown flush.
+ * See usbport.h for the site codes and the failure it is meant to catch.     */
+USBPORT_CLAIM_TRACE_ENTRY UsbPortClaimTrace[USBPORT_CLAIM_TRACE_COUNT];
+LONG volatile UsbPortClaimTraceSeq = 0;
+
+/* At a fully-drained endpoint these agree:
+ *   Inserted == DoneWon + FlushCancelWon   (every active IRP got claimed once)
+ *   IoCompleted >= DoneWon + FlushCancelWon (claims plus pending-path completes)
+ * A wedge shows Inserted > (DoneWon + FlushCancelWon) -- an IRP inserted and
+ * never claimed -- or a claim win with no matching IoComplete.               */
+LONG volatile UsbPortActiveInserted = 0;
+LONG volatile UsbPortDoneWon = 0;
+LONG volatile UsbPortDoneDeferred = 0;
+LONG volatile UsbPortFlushCancelWon = 0;
+LONG volatile UsbPortFlushCancelDeferred = 0;
+LONG volatile UsbPortCancelReq = 0;
+LONG volatile UsbPortIoCompleted = 0;
+
+VOID
+NTAPI
+USBPORT_ClaimTrace(IN ULONG Site,
+                   IN ULONG Aux,
+                   IN PVOID Transfer,
+                   IN PVOID Irp)
+{
+    LONG Seq;
+    ULONG Index;
+    PUSBPORT_CLAIM_TRACE_ENTRY Entry;
+
+    Seq = InterlockedIncrement(&UsbPortClaimTraceSeq);
+    Index = ((ULONG)Seq - 1) & (USBPORT_CLAIM_TRACE_COUNT - 1);
+    Entry = &UsbPortClaimTrace[Index];
+
+    Entry->Seq = Seq;
+    Entry->Site = Site;
+    Entry->Aux = Aux;
+    Entry->Transfer = Transfer;
+    Entry->Irp = Irp;
+
+    switch (Site)
+    {
+        case USBPORT_CLAIM_SITE_INSERT:
+            InterlockedIncrement(&UsbPortActiveInserted);
+            break;
+        case USBPORT_CLAIM_SITE_DONE:
+            if (Aux)
+                InterlockedIncrement(&UsbPortDoneWon);
+            else
+                InterlockedIncrement(&UsbPortDoneDeferred);
+            break;
+        case USBPORT_CLAIM_SITE_FLUSHCANCEL:
+            if (Aux)
+                InterlockedIncrement(&UsbPortFlushCancelWon);
+            else
+                InterlockedIncrement(&UsbPortFlushCancelDeferred);
+            break;
+        case USBPORT_CLAIM_SITE_CANCELREQ:
+            InterlockedIncrement(&UsbPortCancelReq);
+            break;
+        case USBPORT_CLAIM_SITE_IOCOMPLETE:
+            InterlockedIncrement(&UsbPortIoCompleted);
+            break;
+    }
+}
+
+#if DBG
+static
+VOID
+USBPORT_ValidateScatterGatherList(IN PUSBPORT_TRANSFER Transfer)
+{
+    PUSBPORT_SCATTER_GATHER_LIST SgList;
+    ULONG TransferLength;
+    ULONG SgIdx;
+    SIZE_T SubmittedLength;
+    SIZE_T ExpectedOffset;
+
+    ASSERT(Transfer != NULL);
+    ASSERT(Transfer->TransferParameters.TransferBufferLength != 0);
+
+    SgList = &Transfer->SgList;
+    TransferLength = Transfer->TransferParameters.TransferBufferLength;
+    SubmittedLength = 0;
+    ExpectedOffset = 0;
+
+    ASSERT(SgList->SgElementCount != 0);
+
+    for (SgIdx = 0; SgIdx < SgList->SgElementCount; SgIdx++)
+    {
+        PUSBPORT_SCATTER_GATHER_ELEMENT SgElement = &SgList->SgElement[SgIdx];
+
+        ASSERT(SgElement->SgTransferLength != 0);
+        ASSERT(SgElement->SgOffset == ExpectedOffset);
+
+        SubmittedLength += SgElement->SgTransferLength;
+        ExpectedOffset += SgElement->SgTransferLength;
+    }
+
+    ASSERT(SubmittedLength == TransferLength);
+    ASSERT(ExpectedOffset == TransferLength);
+}
+#endif
+
 PDEVICE_OBJECT
 NTAPI
 USBPORT_FindUSB2Controller(IN PDEVICE_OBJECT FdoDevice)
@@ -567,8 +670,11 @@ USBPORT_MiniportInterrupts(IN PDEVICE_OBJECT FdoDevice,
 
     IsLock = (Packet->MiniPortFlags & USB_MINIPORT_FLAGS_NOT_LOCK_INT) == 0;
 
+    /* USBPORT_IsrDpc enables the interrupts again when it has seen the flag */
+    KeAcquireSpinLock(&FdoExtension->MiniportInterruptsSpinLock, &OldIrql);
+
     if (IsLock)
-        KeAcquireSpinLock(&FdoExtension->MiniportSpinLock, &OldIrql);
+        KeAcquireSpinLockAtDpcLevel(&FdoExtension->MiniportSpinLock);
 
     if (IsEnable)
     {
@@ -582,7 +688,9 @@ USBPORT_MiniportInterrupts(IN PDEVICE_OBJECT FdoDevice,
     }
 
     if (IsLock)
-        KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, OldIrql);
+        KeReleaseSpinLockFromDpcLevel(&FdoExtension->MiniportSpinLock);
+
+    KeReleaseSpinLock(&FdoExtension->MiniportInterruptsSpinLock, OldIrql);
 }
 
 VOID
@@ -711,6 +819,8 @@ USBPORT_WorkerRequestDpc(IN PRKDPC Dpc,
     FdoDevice = DeferredContext;
     FdoExtension = FdoDevice->DeviceExtension;
 
+    USBPORT_FlushDoneTransfers(FdoDevice);
+
     if (!InterlockedIncrement(&FdoExtension->IsrDpcHandlerCounter))
     {
         USBPORT_DpcHandler(FdoDevice);
@@ -748,7 +858,37 @@ USBPORT_DoneTransfer(IN PUSBPORT_TRANSFER Transfer)
         IoSetCancelRoutine(Irp, NULL);
         IoReleaseCancelSpinLock(CancelIrql);
 
-        USBPORT_RemoveActiveTransferIrp(FdoDevice, Irp);
+        if (USBPORT_RemoveActiveTransferIrp(FdoDevice, Irp) == NULL)
+        {
+            USBPORT_ClaimTrace(USBPORT_CLAIM_SITE_DONE, 0, Transfer, Irp);
+
+            /* The IRP was not in the active table, so this transfer does not
+             * own it any more.  An IRP is inserted there in exactly one place
+             * (USBPORT_FlushPendingTransfers) and removed in exactly two -
+             * here and USBPORT_FlushCancelList - and the other remover always
+             * completes what it took.  So a NULL means the other path has
+             * claimed the IRP and is completing it; it has also re-armed the
+             * cancel routine we just cleared.
+             *
+             * Completing it here anyway is a double completion: IoCompleteRequest
+             * trips ASSERT(!Irp->CancelRoutine) on the re-armed routine, and the
+             * URB's back-pointer to its transfer gets cleared underneath the
+             * owner, which later faults in USBPORT_QueueActiveUrbToEndpoint.
+             *
+             * Detach the IRP and let the owner finish it.  The transfer itself
+             * is still torn down below - USBPORT_CompleteTransfer flushes and
+             * frees the map registers, frees the transfer and signals the
+             * event, and skips the completion because Transfer->Irp is NULL. */
+            DPRINT1("USBPORT_DoneTransfer: Irp %p not in active table; "
+                    "owned elsewhere, not completing\n", Irp);
+
+            Transfer->Irp = NULL;
+            Irp = NULL;
+        }
+        else
+        {
+            USBPORT_ClaimTrace(USBPORT_CLAIM_SITE_DONE, 1, Transfer, Irp);
+        }
     }
 
     KeReleaseSpinLock(&FdoExtension->FlushTransferSpinLock, OldIrql);
@@ -757,6 +897,41 @@ USBPORT_DoneTransfer(IN PUSBPORT_TRANSFER Transfer)
     USBPORT_CompleteTransfer(Urb, Urb->UrbHeader.Status);
 
     DPRINT_CORE("USBPORT_DoneTransfer: exit\n");
+}
+
+static
+VOID
+USBPORT_FinishMiniportTransfer(IN PUSBPORT_TRANSFER Transfer,
+                               IN USBD_STATUS USBDStatus,
+                               IN ULONG TransferLength);
+
+/* An xHCI miniport reports finished transfers from its event ring, on any
+ * processor and without the lock of the endpoint. The transfer list belongs to
+ * that lock, so the transfers are taken off the list here, where it can be
+ * acquired. */
+static
+VOID
+USBPORT_FlushReportedTransfers(IN PUSBPORT_DEVICE_EXTENSION FdoExtension)
+{
+    PUSBPORT_TRANSFER Transfer;
+    PUSBPORT_ENDPOINT Endpoint;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    while ((Entry = ExInterlockedRemoveHeadList(&FdoExtension->ReportedTransferList,
+                                                &FdoExtension->DoneTransferSpinLock)))
+    {
+        Transfer = CONTAINING_RECORD(Entry, USBPORT_TRANSFER, ReportLink);
+
+        /* The endpoint stays as long as the transfer is on its list */
+        Endpoint = Transfer->Endpoint;
+
+        KeAcquireSpinLock(&Endpoint->EndpointSpinLock, &OldIrql);
+        USBPORT_FinishMiniportTransfer(Transfer,
+                                       Transfer->USBDStatus,
+                                       Transfer->CompletedTransferLen);
+        KeReleaseSpinLock(&Endpoint->EndpointSpinLock, OldIrql);
+    }
 }
 
 VOID
@@ -775,6 +950,8 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
 
     FdoExtension = FdoDevice->DeviceExtension;
     DoneTransferList = &FdoExtension->DoneTransferList;
+
+    USBPORT_FlushReportedTransfers(FdoExtension);
 
     while (TRUE)
     {
@@ -841,6 +1018,7 @@ USBPORT_QueueDoneTransfer(IN PUSBPORT_TRANSFER Transfer,
 {
     PDEVICE_OBJECT FdoDevice;
     PUSBPORT_DEVICE_EXTENSION  FdoExtension;
+    BOOLEAN Queued;
 
     DPRINT_CORE("USBPORT_QueueDoneTransfer: Transfer - %p, USBDStatus - %p\n",
                 Transfer,
@@ -856,7 +1034,20 @@ USBPORT_QueueDoneTransfer(IN PUSBPORT_TRANSFER Transfer,
                                 &Transfer->TransferLink,
                                 &FdoExtension->DoneTransferSpinLock);
 
-    return KeInsertQueueDpc(&FdoExtension->TransferFlushDpc, NULL, NULL);
+    Queued = KeInsertQueueDpc(&FdoExtension->TransferFlushDpc, NULL, NULL);
+
+    if (!Queued)
+    {
+        /*
+         * The flush DPC can be running while observing an empty list.  A
+         * transfer inserted in that small window would not queue another DPC
+         * and would otherwise remain on DoneTransferList indefinitely.  Do not
+         * flush inline here: some callers hold EndpointSpinLock.
+         */
+        KeInsertQueueDpc(&FdoExtension->WorkerRequestDpc, NULL, NULL);
+    }
+
+    return Queued;
 }
 
 VOID
@@ -949,7 +1140,7 @@ USBPORT_IsrDpcHandler(IN PDEVICE_OBJECT FdoDevice,
 
     ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
 
-    DPRINT_CORE("USBPORT_IsrDpcHandler: IsDpcHandler - %x\n", IsDpcHandler);
+    DPRINT("USBPORT_IsrDpcHandler: IsDpcHandler - %x\n", IsDpcHandler);
 
     FdoExtension = FdoDevice->DeviceExtension;
     Packet = &FdoExtension->MiniPortInterface->Packet;
@@ -977,7 +1168,7 @@ USBPORT_IsrDpcHandler(IN PDEVICE_OBJECT FdoDevice,
                                      USBPORT_ENDPOINT,
                                      StateChangeLink);
 
-        DPRINT_CORE("USBPORT_IsrDpcHandler: Endpoint - %p\n", Endpoint);
+        DPRINT("USBPORT_IsrDpcHandler: Processing Endpoint - %p\n", Endpoint);
 
         /* Save the next entry before we potentially remove this one */
         NextList = List->Flink;
@@ -1586,6 +1777,354 @@ USBPORT_SynchronizeControllersStart(IN PDEVICE_OBJECT FdoDevice)
     DPRINT_TIMER("USBPORT_SynchronizeControllersStart: exit\n");
 }
 
+/*
+ * Report endpoints whose queue has stopped moving.
+ *
+ * A transfer that is never handed to the miniport produces no log line
+ * anywhere: the miniport cannot report what it was never given, the abort
+ * path walks an empty list, and the endpoint simply stops being serviced.
+ * That is the ASUS X550DP failure -- usbstor's watchdog fires every 11 s for
+ * the rest of the boot while usbport says nothing at all.
+ *
+ * Three separate latches can produce it and they are indistinguishable from
+ * the outside, so print all of them: Endpoint->LockCounter (leaked, so
+ * USBPORT_DpcHandler skips the endpoint forever), Endpoint->FlushPendingLock
+ * (leaked, so USBPORT_FlushPendingTransfers returns immediately forever), and
+ * StateLast/StateNext (parked in a state for which USBPORT_DmaEndpointWorker
+ * does nothing).  The transfer's own flags say which queue it is sitting in
+ * and whether it was ever submitted.
+ *
+ * An endpoint is reported only once its queue head has been unchanged for
+ * five seconds, which healthy traffic never manages, so a working boot stays
+ * silent without needing a cap tuned to it.
+ */
+#define USBPORT_STALL_WATCH_SLOTS    8
+#define USBPORT_STALL_WATCH_AGE      (5 * 10000000ULL)  /* 5 s */
+#define USBPORT_STALL_WATCH_REPEAT   (15 * 10000000ULL) /* re-report every 15 s */
+#define USBPORT_STALL_WATCH_MAX      24
+
+typedef struct _USBPORT_STALL_WATCH
+{
+    PUSBPORT_ENDPOINT Endpoint;
+    PVOID Head;
+    ULONGLONG FirstSeen;
+    ULONGLONG LastReported;
+} USBPORT_STALL_WATCH;
+
+static USBPORT_STALL_WATCH UsbPortStallWatch[USBPORT_STALL_WATCH_SLOTS];
+static ULONG UsbPortStallDumpsLeft = USBPORT_STALL_WATCH_MAX;
+
+/*
+ * Map-transfer watch.
+ *
+ * USBPORT_FlushMapTransfers takes a transfer off MapTransferList and hands it
+ * to AllocateAdapterChannel, which returns STATUS_SUCCESS both when it maps
+ * immediately and when it defers until map registers are free.  If the deferred
+ * call never arrives, the transfer is on no list anywhere: off usbport's queue,
+ * never given to the miniport, with nothing logged.  The endpoint watchdog
+ * cannot see it, because it is no longer on an endpoint queue.
+ *
+ * The ASUS X550DP loses exactly one transfer that way -- the first 64 KB bulk
+ * IN, which needs ~17 map registers where every transfer before it needed one
+ * or two.  This records each hand-off and reports any that is never mapped.
+ */
+#define USBPORT_MAP_WATCH_SLOTS 16
+#define USBPORT_MAP_WATCH_AGE   (5 * 10000000ULL)   /* 5 s */
+#define USBPORT_MAP_WATCH_MAX   16
+
+typedef struct _USBPORT_MAP_WATCH
+{
+    PUSBPORT_TRANSFER Transfer;
+    ULONGLONG Queued;
+    ULONG Length;
+    ULONG MapRegisters;
+    NTSTATUS Status;
+    BOOLEAN Reported;
+} USBPORT_MAP_WATCH;
+
+static USBPORT_MAP_WATCH UsbPortMapWatch[USBPORT_MAP_WATCH_SLOTS];
+static ULONG UsbPortMapDumpsLeft = USBPORT_MAP_WATCH_MAX;
+static ULONG UsbPortMapOverflow = 0;
+
+static VOID
+USBPORT_MapWatchQueued(IN PUSBPORT_TRANSFER Transfer,
+                       IN ULONG Length,
+                       IN ULONG MapRegisters)
+{
+    LARGE_INTEGER Now;
+    ULONG i;
+
+    KeQuerySystemTime(&Now);
+
+    for (i = 0; i < USBPORT_MAP_WATCH_SLOTS; i++)
+    {
+        if (UsbPortMapWatch[i].Transfer == NULL)
+        {
+            UsbPortMapWatch[i].Transfer = Transfer;
+            UsbPortMapWatch[i].Queued = (ULONGLONG)Now.QuadPart;
+            UsbPortMapWatch[i].Length = Length;
+            UsbPortMapWatch[i].MapRegisters = MapRegisters;
+            UsbPortMapWatch[i].Status = STATUS_PENDING;
+            UsbPortMapWatch[i].Reported = FALSE;
+            return;
+        }
+    }
+
+    /* Every slot busy is itself a finding: that many transfers awaiting map
+     * registers at once is not normal traffic. */
+    ++UsbPortMapOverflow;
+}
+
+static VOID
+USBPORT_MapWatchStatus(IN PUSBPORT_TRANSFER Transfer, IN NTSTATUS Status)
+{
+    ULONG i;
+
+    for (i = 0; i < USBPORT_MAP_WATCH_SLOTS; i++)
+    {
+        if (UsbPortMapWatch[i].Transfer == Transfer)
+        {
+            UsbPortMapWatch[i].Status = Status;
+            return;
+        }
+    }
+}
+
+static VOID
+USBPORT_MapWatchMapped(IN PUSBPORT_TRANSFER Transfer)
+{
+    ULONG i;
+
+    for (i = 0; i < USBPORT_MAP_WATCH_SLOTS; i++)
+    {
+        if (UsbPortMapWatch[i].Transfer == Transfer)
+        {
+            UsbPortMapWatch[i].Transfer = NULL;
+            return;
+        }
+    }
+}
+
+static VOID
+USBPORT_MapWatchdog(VOID)
+{
+    LARGE_INTEGER Now;
+    ULONGLONG Age;
+    ULONG i;
+
+    if (UsbPortMapDumpsLeft == 0)
+        return;
+
+    KeQuerySystemTime(&Now);
+
+    for (i = 0; i < USBPORT_MAP_WATCH_SLOTS; i++)
+    {
+        if (UsbPortMapWatch[i].Transfer == NULL || UsbPortMapWatch[i].Reported)
+            continue;
+
+        Age = (ULONGLONG)Now.QuadPart - UsbPortMapWatch[i].Queued;
+
+        if (Age < USBPORT_MAP_WATCH_AGE)
+            continue;
+
+        UsbPortMapWatch[i].Reported = TRUE;
+
+        DPRINT1("USBPORT_MAP[lost]: transfer %p len %lx mapregs %lu "
+                "allocstatus %lx age %I64ums overflow %lu -- "
+                "AllocateAdapterChannel never called back\n",
+                UsbPortMapWatch[i].Transfer,
+                UsbPortMapWatch[i].Length,
+                UsbPortMapWatch[i].MapRegisters,
+                UsbPortMapWatch[i].Status,
+                Age / 10000,
+                UsbPortMapOverflow);
+
+        if (--UsbPortMapDumpsLeft == 0)
+        {
+            DPRINT1("USBPORT_MAP[lost]: report limit reached\n");
+            return;
+        }
+    }
+}
+
+static VOID
+NTAPI
+USBPORT_ReportStalledEndpoint(IN PUSBPORT_ENDPOINT Endpoint,
+                              IN ULONGLONG AgeMs)
+{
+    PUSBPORT_TRANSFER Transfer = NULL;
+    PLIST_ENTRY Entry;
+    ULONG TransferCount = 0;
+    ULONG PendingCount = 0;
+    ULONG Submitted = 0;
+
+    /* Never wait: this runs from the timer DPC purely to observe, and blocking
+     * behind the very lock a wedged endpoint may be holding would turn a
+     * diagnostic into a second bug. */
+    if (!KeTryToAcquireSpinLockAtDpcLevel(&Endpoint->EndpointSpinLock))
+    {
+        DPRINT1("USBPORT_EP[stalled]: ep=%p dev=%u addr=0x%02x EndpointSpinLock held; "
+                "state=%lu/%lu flags=0x%08lx lock=%ld flush=%ld age=%I64ums\n",
+                Endpoint,
+                Endpoint->EndpointProperties.DeviceAddress,
+                Endpoint->EndpointProperties.EndpointAddress,
+                Endpoint->StateLast, Endpoint->StateNext,
+                Endpoint->Flags, Endpoint->LockCounter,
+                Endpoint->FlushPendingLock, AgeMs);
+        return;
+    }
+
+    for (Entry = Endpoint->TransferList.Flink;
+         Entry != NULL && Entry != &Endpoint->TransferList && TransferCount < 64;
+         Entry = Entry->Flink)
+    {
+        PUSBPORT_TRANSFER Current = CONTAINING_RECORD(Entry,
+                                                      USBPORT_TRANSFER,
+                                                      TransferLink);
+        if (Transfer == NULL)
+            Transfer = Current;
+        if (Current->Flags & TRANSFER_FLAG_SUBMITED)
+            Submitted++;
+        TransferCount++;
+    }
+
+    for (Entry = Endpoint->PendingTransferList.Flink;
+         Entry != NULL && Entry != &Endpoint->PendingTransferList && PendingCount < 64;
+         Entry = Entry->Flink)
+    {
+        if (Transfer == NULL)
+            Transfer = CONTAINING_RECORD(Entry, USBPORT_TRANSFER, TransferLink);
+        PendingCount++;
+    }
+
+    DPRINT1("USBPORT_EP[stalled]: ep=%p dev=%u addr=0x%02x type=%lu state=%lu/%lu "
+            "flags=0x%08lx lock=%ld flush=%ld active=%lu(%lu submited) pending=%lu age=%I64ums\n",
+            Endpoint,
+            Endpoint->EndpointProperties.DeviceAddress,
+            Endpoint->EndpointProperties.EndpointAddress,
+            Endpoint->EndpointProperties.TransferType,
+            Endpoint->StateLast, Endpoint->StateNext,
+            Endpoint->Flags, Endpoint->LockCounter, Endpoint->FlushPendingLock,
+            TransferCount, Submitted, PendingCount, AgeMs);
+
+    if (Transfer != NULL)
+    {
+        DPRINT1("USBPORT_EP[stalled]: transfer=%p flags=0x%08lx usbdstatus=0x%08lx "
+                "urb=%p irp=%p mp=%p timeout=%lu\n",
+                Transfer, Transfer->Flags, Transfer->USBDStatus,
+                Transfer->Urb, Transfer->Irp, Transfer->MiniportTransfer,
+                Transfer->TimeOut);
+    }
+
+    KeReleaseSpinLockFromDpcLevel(&Endpoint->EndpointSpinLock);
+}
+
+VOID
+NTAPI
+USBPORT_StalledEndpointWatchdog(IN PDEVICE_OBJECT FdoDevice)
+{
+    PUSBPORT_DEVICE_EXTENSION FdoExtension;
+    PUSBPORT_ENDPOINT Endpoint;
+    PLIST_ENTRY Entry;
+    ULONGLONG Now;
+    ULONG i;
+
+    if (UsbPortStallDumpsLeft == 0)
+        return;
+
+    FdoExtension = FdoDevice->DeviceExtension;
+    Now = KeQueryInterruptTime();
+
+    KeAcquireSpinLockAtDpcLevel(&FdoExtension->EndpointListSpinLock);
+
+    for (Entry = FdoExtension->EndpointList.Flink;
+         Entry != NULL && Entry != &FdoExtension->EndpointList;
+         Entry = Endpoint->EndpointLink.Flink)
+    {
+        PVOID Head;
+        USBPORT_STALL_WATCH *Slot = NULL;
+        ULONGLONG Age;
+
+        Endpoint = CONTAINING_RECORD(Entry, USBPORT_ENDPOINT, EndpointLink);
+
+        if (Endpoint->Flags & ENDPOINT_FLAG_ROOTHUB_EP0)
+            continue;
+
+        /* Reading a list head under EndpointListSpinLock is safe; the queue
+         * itself is only walked once we own the endpoint lock. */
+        Head = IsListEmpty(&Endpoint->TransferList)
+             ? (IsListEmpty(&Endpoint->PendingTransferList)
+                ? NULL : Endpoint->PendingTransferList.Flink)
+             : Endpoint->TransferList.Flink;
+
+        for (i = 0; i < USBPORT_STALL_WATCH_SLOTS; i++)
+        {
+            if (UsbPortStallWatch[i].Endpoint == Endpoint)
+            {
+                Slot = &UsbPortStallWatch[i];
+                break;
+            }
+        }
+
+        if (Head == NULL)
+        {
+            if (Slot != NULL)
+                Slot->Endpoint = NULL;
+            continue;
+        }
+
+        if (Slot == NULL)
+        {
+            for (i = 0; i < USBPORT_STALL_WATCH_SLOTS; i++)
+            {
+                if (UsbPortStallWatch[i].Endpoint == NULL)
+                {
+                    Slot = &UsbPortStallWatch[i];
+                    break;
+                }
+            }
+            if (Slot == NULL)
+                continue;
+
+            Slot->Endpoint = Endpoint;
+            Slot->Head = Head;
+            Slot->FirstSeen = Now;
+            Slot->LastReported = 0;
+            continue;
+        }
+
+        if (Slot->Head != Head)
+        {
+            Slot->Head = Head;
+            Slot->FirstSeen = Now;
+            Slot->LastReported = 0;
+            continue;
+        }
+
+        Age = Now - Slot->FirstSeen;
+        if (Age < USBPORT_STALL_WATCH_AGE)
+            continue;
+
+        /* Keep reporting while the wedge lasts, but at a bounded rate.  The
+         * age must stay a true age, so the repeat interval is tracked
+         * separately rather than by moving FirstSeen forward. */
+        if (Slot->LastReported != 0 &&
+            (Now - Slot->LastReported) < USBPORT_STALL_WATCH_REPEAT)
+        {
+            continue;
+        }
+
+        Slot->LastReported = Now;
+        UsbPortStallDumpsLeft--;
+        USBPORT_ReportStalledEndpoint(Endpoint, Age / 10000);
+
+        if (UsbPortStallDumpsLeft == 0)
+            break;
+    }
+
+    KeReleaseSpinLockFromDpcLevel(&FdoExtension->EndpointListSpinLock);
+}
+
 VOID
 NTAPI
 USBPORT_TimerDpc(IN PRKDPC Dpc,
@@ -1652,6 +2191,11 @@ USBPORT_TimerDpc(IN PRKDPC Dpc,
     }
 
     USBPORT_IsrDpcHandler(FdoDevice, FALSE);
+
+    /* After the DPC handler, so an endpoint that was just serviced is not
+     * mistaken for a stalled one. */
+    USBPORT_StalledEndpointWatchdog(FdoDevice);
+    USBPORT_MapWatchdog();
 
     DPRINT_TIMER("USBPORT_TimerDpc: USBPORT_TimeoutAllEndpoints UNIMPLEMENTED.\n");
     //USBPORT_TimeoutAllEndpoints(FdoDevice);
@@ -1796,6 +2340,10 @@ USBPORT_AllocateCommonBuffer(IN PDEVICE_OBJECT FdoDevice,
 
     RtlZeroMemory((PVOID)StartBufferVA, BufferLength + LengthPadded);
 
+    DPRINT("USBPORT_DMATRACE: alloc PA=%08lx..%08lx VA=%p len=%lx caller=%p\n",
+           StartBufferPA, StartBufferPA + Length, (PVOID)StartBufferVA,
+           (ULONG)Length, _ReturnAddress());
+
 Exit:
     return HeaderBuffer;
 }
@@ -1815,6 +2363,12 @@ USBPORT_FreeCommonBuffer(IN PDEVICE_OBJECT FdoDevice,
 
     DmaAdapter = FdoExtension->DmaAdapter;
     DmaOperations = DmaAdapter->DmaOperations;
+
+    DPRINT("USBPORT_DMATRACE: free  PA=%08lx VA=%p len=%lx caller=%p\n",
+            HeaderBuffer->PhysicalAddress,
+            (PVOID)HeaderBuffer->VirtualAddress,
+            HeaderBuffer->Length,
+            _ReturnAddress());
 
     DmaOperations->FreeCommonBuffer(FdoExtension->DmaAdapter,
                                     HeaderBuffer->Length,
@@ -1987,6 +2541,7 @@ USBPORT_AddDevice(IN PDRIVER_OBJECT DriverObject,
 
     InitializeListHead(&FdoExtension->EndpointList);
     InitializeListHead(&FdoExtension->DoneTransferList);
+    InitializeListHead(&FdoExtension->ReportedTransferList);
     InitializeListHead(&FdoExtension->WorkerList);
     InitializeListHead(&FdoExtension->EpStateChangeList);
     InitializeListHead(&FdoExtension->MapTransferList);
@@ -2029,10 +2584,8 @@ USBPORT_MiniportCompleteTransfer(IN PVOID MiniPortExtension,
                                  IN ULONG TransferLength)
 {
     PUSBPORT_TRANSFER Transfer;
-    PUSBPORT_TRANSFER ParentTransfer;
-    PUSBPORT_TRANSFER SplitTransfer;
-    PLIST_ENTRY SplitHead;
-    PLIST_ENTRY Entry;
+    PUSBPORT_DEVICE_EXTENSION FdoExtension;
+    BOOLEAN IsNew;
     KIRQL OldIrql;
 
     DPRINT_CORE("USBPORT_MiniportCompleteTransfer: USBDStatus - %x, TransferLength - %x\n",
@@ -2043,8 +2596,51 @@ USBPORT_MiniportCompleteTransfer(IN PVOID MiniPortExtension,
                                  USBPORT_TRANSFER,
                                  TransferParameters);
 
+    FdoExtension = Transfer->Endpoint->FdoDevice->DeviceExtension;
+
+    if (!(FdoExtension->MiniPortInterface->Packet.MiniPortFlags & USB_MINIPORT_FLAGS_USB3))
+    {
+        /* Called by PollEndpoint, which holds the lock of the endpoint */
+        USBPORT_FinishMiniportTransfer(Transfer, USBDStatus, TransferLength);
+        return;
+    }
+
+    KeAcquireSpinLock(&FdoExtension->DoneTransferSpinLock, &OldIrql);
+
+    IsNew = !Transfer->IsReported;
+
+    if (IsNew)
+    {
+        Transfer->IsReported = TRUE;
+        Transfer->USBDStatus = USBDStatus;
+        Transfer->CompletedTransferLen = TransferLength;
+        InsertTailList(&FdoExtension->ReportedTransferList, &Transfer->ReportLink);
+    }
+
+    KeReleaseSpinLock(&FdoExtension->DoneTransferSpinLock, OldIrql);
+
+    if (IsNew && !KeInsertQueueDpc(&FdoExtension->TransferFlushDpc, NULL, NULL))
+        KeInsertQueueDpc(&FdoExtension->WorkerRequestDpc, NULL, NULL);
+}
+
+/* The caller holds the lock of the endpoint */
+static
+VOID
+USBPORT_FinishMiniportTransfer(IN PUSBPORT_TRANSFER Transfer,
+                               IN USBD_STATUS USBDStatus,
+                               IN ULONG TransferLength)
+{
+    PUSBPORT_TRANSFER ParentTransfer;
+    PUSBPORT_TRANSFER SplitTransfer;
+    PLIST_ENTRY SplitHead;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
     Transfer->Flags |= TRANSFER_FLAG_COMPLETED;
     Transfer->CompletedTransferLen = TransferLength;
+    
+    DPRINT("USBPORT_MiniportCompleteTransfer: Setting CompletedTransferLen = %d (0x%x)\n",
+            TransferLength, TransferLength);
 
     if (((Transfer->Flags & TRANSFER_FLAG_SPLITED) == 0) ||
         TransferLength >= Transfer->TransferParameters.TransferBufferLength)
@@ -2058,13 +2654,24 @@ USBPORT_MiniportCompleteTransfer(IN PVOID MiniPortExtension,
 
     if (IsListEmpty(&ParentTransfer->SplitTransfersList))
     {
+        KeReleaseSpinLock(&ParentTransfer->TransferSpinLock, OldIrql);
         goto Exit;
     }
 
     SplitHead = &ParentTransfer->SplitTransfersList;
-    Entry = SplitHead->Flink;
 
-    while (Entry && !IsListEmpty(SplitHead))
+    /*
+     * Walk the circular list of split transfers. The terminator must be the
+     * list head itself: the previous condition (Entry && !IsListEmpty(SplitHead))
+     * never became false for a non-empty list -- this loop unlinks no entries,
+     * so IsListEmpty() stays FALSE and Entry (a Flink) is never NULL. Once Entry
+     * wrapped back to the head sentinel the walk spun forever, flooding the
+     * debug log from USBPORT_MiniportCompleteTransfer and pinning the CPU
+     * whenever a device issued split transfers (e.g. large USB mass-storage I/O).
+     */
+    for (Entry = SplitHead->Flink;
+         Entry != SplitHead;
+         Entry = Entry->Flink)
     {
         SplitTransfer = CONTAINING_RECORD(Entry,
                                           USBPORT_TRANSFER,
@@ -2072,12 +2679,10 @@ USBPORT_MiniportCompleteTransfer(IN PVOID MiniPortExtension,
 
         if (!(SplitTransfer->Flags & TRANSFER_FLAG_SUBMITED))
         {
-            DPRINT1("USBPORT_MiniportCompleteTransfer: SplitTransfer->Flags - %X\n",
-                    SplitTransfer->Flags);
+            DPRINT("USBPORT_MiniportCompleteTransfer: SplitTransfer->Flags - %X\n",
+                   SplitTransfer->Flags);
             //Add TRANSFER_FLAG_xxx
         }
-
-        Entry = Entry->Flink;
     }
 
     KeReleaseSpinLock(&ParentTransfer->TransferSpinLock, OldIrql);
@@ -2260,6 +2865,9 @@ USBPORT_CompleteTransfer(IN PURB Urb,
     Status = USBPORT_USBDStatusToNtStatus(Urb, TransferStatus);
 
     UrbTransfer->TransferBufferLength = Transfer->CompletedTransferLen;
+    
+    DPRINT("USBPORT_CompleteTransfer: URB TransferBufferLength set to %d (0x%x) from CompletedTransferLen\n",
+            Transfer->CompletedTransferLen, Transfer->CompletedTransferLen);
 
     if (Transfer->Flags & TRANSFER_FLAG_DMA_MAPPED)
     {
@@ -2298,13 +2906,23 @@ USBPORT_CompleteTransfer(IN PURB Urb,
     if (Urb->UrbHeader.UsbdFlags & USBD_FLAG_ALLOCATED_MDL)
     {
         IoFreeMdl(Transfer->TransferBufferMDL);
-        Urb->UrbHeader.UsbdFlags |= ~USBD_FLAG_ALLOCATED_MDL;
+        Urb->UrbHeader.UsbdFlags &= ~USBD_FLAG_ALLOCATED_MDL;
     }
 
     Urb->UrbControlTransfer.hca.Reserved8[0] = NULL;
-    Urb->UrbHeader.UsbdFlags |= ~USBD_FLAG_ALLOCATED_TRANSFER;
+    Urb->UrbHeader.UsbdFlags &= ~USBD_FLAG_ALLOCATED_TRANSFER;
 
     Irp = Transfer->Irp;
+    Event = Transfer->Event;
+
+    /*
+     * Completion routines are allowed to resubmit the same IRP before
+     * IoCompleteRequest returns.  USBSTOR does this for BOT CBW -> data -> CSW.
+     * Do not keep the old transfer allocated across the callback; pool reuse
+     * can otherwise hand this same block to the resubmitted URB and the
+     * post-callback free below would release the new active transfer.
+     */
+    ExFreePoolWithTag(Transfer, USB_PORT_TAG);
 
     if (Irp)
     {
@@ -2321,19 +2939,17 @@ USBPORT_CompleteTransfer(IN PURB Urb,
         Irp->IoStatus.Status = Status;
         Irp->IoStatus.Information = 0;
 
+        USBPORT_ClaimTrace(USBPORT_CLAIM_SITE_IOCOMPLETE, (ULONG)Status, Transfer, Irp);
+
         KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         KeLowerIrql(OldIrql);
     }
 
-    Event = Transfer->Event;
-
     if (Event)
     {
         KeSetEvent(Event, EVENT_INCREMENT, FALSE);
     }
-
-    ExFreePoolWithTag(Transfer, USB_PORT_TAG);
 
     DPRINT_CORE("USBPORT_CompleteTransfer: exit\n");
 }
@@ -2356,7 +2972,8 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
     SIZE_T CurrentLength;
     ULONG ix;
     BOOLEAN WriteToDevice;
-    PHYSICAL_ADDRESS PhAddr = {{0, 0}};
+    ULONG SgElementLimit;
+    BOOLEAN MapFailed = FALSE;
     PHYSICAL_ADDRESS PhAddress = {{0, 0}};
     ULONG TransferLength;
     SIZE_T SgCurrentLength;
@@ -2374,6 +2991,16 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
     DmaOperations = DmaAdapter->DmaOperations;
 
     Transfer = Context;
+
+    USBPORT_MapWatchMapped(Transfer);
+
+    /* The wait context block has done its job. Start the next transfer: it is
+     * queued on the adapter until this function returns. */
+    KeAcquireSpinLockAtDpcLevel(&FdoExtension->MapTransferSpinLock);
+    FdoExtension->MapTransferBusy = FALSE;
+    KeReleaseSpinLockFromDpcLevel(&FdoExtension->MapTransferSpinLock);
+
+    USBPORT_FlushMapTransfers(FdoDevice);
 
     Urb = Transfer->Urb;
     Endpoint = Transfer->Endpoint;
@@ -2393,6 +3020,14 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
     ix = 0;
     CurrentLength = 0;
 
+    /*
+     * USBPORT_AllocateTransfer sized SgElement[] from the pages this buffer
+     * spans, so that is the hard limit on how many elements may be written:
+     * the array is the last field of the pool block holding the transfer, and
+     * anything beyond it lands in the next nonpaged pool allocation.
+     */
+    SgElementLimit = Transfer->NumberOfMapRegisters + 1;
+
     do
     {
         WriteToDevice = Transfer->Direction == USBPORT_DMA_DIRECTION_TO_DEVICE;
@@ -2410,11 +3045,40 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
                PhAddress.HighPart,
                TransferLength);
 
+        /*
+         * A round that maps nothing makes no progress, so the loop below
+         * would spin forever appending elements.  That, and not the address
+         * comparison this used to do, is the condition worth guarding: two
+         * consecutive rounds may legitimately return the same physical
+         * address, because an MDL is allowed to name the same page more than
+         * once, and because the bounce buffer a run is mapped through does
+         * not have to differ from the address the previous run ended at.
+         */
+        if (TransferLength == 0)
+        {
+            DPRINT1("USBPORT_MapTransfer: MapTransfer mapped nothing at offset %lx of %lx\n",
+                    CurrentLength,
+                    (ULONG)Transfer->TransferParameters.TransferBufferLength);
+            MapFailed = TRUE;
+            break;
+        }
+
         PhAddress.HighPart = 0;
         SgCurrentLength = TransferLength;
 
         do
         {
+            if (ix >= SgElementLimit)
+            {
+                DPRINT1("USBPORT_MapTransfer: scatter/gather list full (%lu element(s)) "
+                        "at offset %lx of %lx\n",
+                        SgElementLimit,
+                        CurrentLength,
+                        (ULONG)Transfer->TransferParameters.TransferBufferLength);
+                MapFailed = TRUE;
+                break;
+            }
+
             ElementLength = PAGE_SIZE - (PhAddress.LowPart & (PAGE_SIZE - 1));
 
             if (ElementLength > SgCurrentLength)
@@ -2437,13 +3101,8 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
         }
         while (SgCurrentLength);
 
-        if (PhAddr.QuadPart == PhAddress.QuadPart)
-        {
-            DPRINT1("USBPORT_MapTransfer: PhAddr == PhAddress\n");
-            ASSERT(FALSE);
-        }
-
-        PhAddr = PhAddress;
+        if (MapFailed)
+            break;
 
         CurrentLength += TransferLength;
         CurrentVa += TransferLength;
@@ -2454,6 +3113,44 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
     while (CurrentLength != Transfer->TransferParameters.TransferBufferLength);
 
     sgList->SgElementCount = ix;
+
+    if (MapFailed)
+    {
+        /*
+         * The buffer is only partially described, so it must not be handed to
+         * the miniport.  Keep TRANSFER_FLAG_DMA_MAPPED set so that
+         * USBPORT_CompleteTransfer still flushes and releases the map
+         * registers, and complete the URB with an error.
+         */
+        Transfer->Flags |= TRANSFER_FLAG_DMA_MAPPED;
+
+        InitializeListHead(&Transfer->TransferLink);
+
+        DeviceHandle = Urb->UrbHeader.UsbdDeviceHandle;
+
+        KeAcquireSpinLock(&Endpoint->EndpointSpinLock,
+                          &Endpoint->EndpointOldIrql);
+
+        USBPORT_QueueDoneTransfer(Transfer, USBD_STATUS_INSUFFICIENT_RESOURCES);
+
+        KeReleaseSpinLock(&Endpoint->EndpointSpinLock,
+                          Endpoint->EndpointOldIrql);
+
+        InterlockedDecrement(&DeviceHandle->DeviceHandleLock);
+
+        if (USBPORT_EndpointWorker(Endpoint, 0))
+        {
+            USBPORT_InvalidateEndpointHandler(FdoDevice,
+                                              Endpoint,
+                                              INVALIDATE_ENDPOINT_WORKER_THREAD);
+        }
+
+        return DeallocateObjectKeepRegisters;
+    }
+
+#if DBG
+    USBPORT_ValidateScatterGatherList(Transfer);
+#endif
 
     if (Endpoint->EndpointProperties.DeviceSpeed == UsbHighSpeed)
     {
@@ -2518,7 +3215,6 @@ NTAPI
 USBPORT_FlushMapTransfers(IN PDEVICE_OBJECT FdoDevice)
 {
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
-    PLIST_ENTRY MapTransferList;
     PUSBPORT_TRANSFER Transfer;
     ULONG NumMapRegisters;
     PMDL Mdl;
@@ -2537,19 +3233,26 @@ USBPORT_FlushMapTransfers(IN PDEVICE_OBJECT FdoDevice)
 
     while (TRUE)
     {
-        MapTransferList = &FdoExtension->MapTransferList;
+        KeAcquireSpinLockAtDpcLevel(&FdoExtension->MapTransferSpinLock);
 
-        if (IsListEmpty(&FdoExtension->MapTransferList))
+        /* AllocateAdapterChannel keeps its arguments in the one wait context
+         * block of the FDO until it calls USBPORT_MapTransfer. A second
+         * processor must not start another request before that. The transfer it
+         * came for is taken by USBPORT_MapTransfer or by this loop. */
+        if (FdoExtension->MapTransferBusy ||
+            IsListEmpty(&FdoExtension->MapTransferList))
         {
+            KeReleaseSpinLockFromDpcLevel(&FdoExtension->MapTransferSpinLock);
             KeLowerIrql(OldIrql);
             return;
         }
 
-        Transfer = CONTAINING_RECORD(MapTransferList->Flink,
+        FdoExtension->MapTransferBusy = TRUE;
+        Transfer = CONTAINING_RECORD(RemoveHeadList(&FdoExtension->MapTransferList),
                                      USBPORT_TRANSFER,
                                      TransferLink);
 
-        RemoveHeadList(MapTransferList);
+        KeReleaseSpinLockFromDpcLevel(&FdoExtension->MapTransferSpinLock);
 
         Mdl = Transfer->Urb->UrbControlTransfer.TransferBufferMDL;
         TransferBufferLength = Transfer->TransferParameters.TransferBufferLength;
@@ -2560,14 +3263,49 @@ USBPORT_FlushMapTransfers(IN PDEVICE_OBJECT FdoDevice)
 
         Transfer->NumberOfMapRegisters = NumMapRegisters;
 
+        USBPORT_MapWatchQueued(Transfer,
+                               (ULONG)TransferBufferLength,
+                               NumMapRegisters);
+
         Status = DmaOperations->AllocateAdapterChannel(FdoExtension->DmaAdapter,
                                                        FdoDevice,
                                                        NumMapRegisters,
                                                        USBPORT_MapTransfer,
                                                        Transfer);
 
+        USBPORT_MapWatchStatus(Transfer, Status);
+
         if (!NT_SUCCESS(Status))
-            ASSERT(FALSE);
+        {
+            /*
+             * RemoveHeadList above already took the transfer off
+             * MapTransferList, so it is on no queue at all.  A bare
+             * ASSERT(FALSE) here is a no-op in a release build and the
+             * transfer is then never completed: the URB stays pending
+             * forever, the endpoint watchdog cannot see it, and the class
+             * driver retries against a request that no longer exists.
+             * Complete it with an error instead.
+             */
+            DPRINT1("USBPORT_FlushMapTransfers: AllocateAdapterChannel failed "
+                    "%lx for transfer %p len %Ix mapregs %lu\n",
+                    Status, Transfer, TransferBufferLength, NumMapRegisters);
+
+            /*
+             * USBPORT_QueueDoneTransfer unlinks the transfer itself, and
+             * RemoveHeadList left TransferLink pointing back into
+             * MapTransferList.  Make it point at itself so that unlink is a
+             * no-op rather than a write through stale pointers into the list
+             * we just took it from.
+             */
+            InitializeListHead(&Transfer->TransferLink);
+
+            KeAcquireSpinLockAtDpcLevel(&FdoExtension->MapTransferSpinLock);
+            FdoExtension->MapTransferBusy = FALSE;
+            KeReleaseSpinLockFromDpcLevel(&FdoExtension->MapTransferSpinLock);
+
+            USBPORT_QueueDoneTransfer(Transfer,
+                                      USBD_STATUS_INSUFFICIENT_RESOURCES);
+        }
     }
 
     KeLowerIrql(OldIrql);

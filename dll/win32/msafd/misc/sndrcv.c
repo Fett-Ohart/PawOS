@@ -104,6 +104,8 @@ WSPGetOverlappedResult(
     PSOCKET_INFORMATION     Socket;
     PIO_STATUS_BLOCK        IoStatusBlock;
     BOOL                    Ret;
+    HANDLE                  WaitHandle;
+    ULONG                   RetryCount;
 
     TRACE("Called (%x)\n", Handle);
 
@@ -123,10 +125,17 @@ WSPGetOverlappedResult(
     }
 
     IoStatusBlock = (PIO_STATUS_BLOCK)lpOverlapped;
+
     Ret = GetOverlappedResult((HANDLE)Handle, lpOverlapped, lpdwBytes, fWait);
 
-    /* HACK: Allow APC to be processed */
-    SleepEx(0, TRUE);
+    for (RetryCount = 0;
+         !Ret && !fWait && IoStatusBlock->Status == STATUS_PENDING && RetryCount < 20;
+         RetryCount++)
+    {
+        WaitHandle = lpOverlapped->hEvent ? lpOverlapped->hEvent : (HANDLE)Handle;
+        WaitForSingleObjectEx(WaitHandle, 1, TRUE);
+        Ret = GetOverlappedResult((HANDLE)Handle, lpOverlapped, lpdwBytes, FALSE);
+    }
 
     if (!fWait && IoStatusBlock->Status == STATUS_PENDING)
     {
@@ -344,7 +353,8 @@ WSPRecv(SOCKET Handle,
             Event = lpOverlapped->hEvent;
             
             APCFunction = NULL;
-            if (Event)
+            /* An event doesn't keep it off the completion port, only a set lowest bit does */
+            if ((ULONG_PTR)Event & 1)
             {
                 APCContext = NULL;
             }
@@ -581,7 +591,8 @@ WSPRecvFrom(SOCKET Handle,
             Event = lpOverlapped->hEvent;
             
             APCFunction = NULL;
-            if (Event)
+            /* An event doesn't keep it off the completion port, only a set lowest bit does */
+            if ((ULONG_PTR)Event & 1)
             {
                 APCContext = NULL;
             }
@@ -776,7 +787,8 @@ WSPSend(SOCKET Handle,
             Event = lpOverlapped->hEvent;
             
             APCFunction = NULL;
-            if (Event)
+            /* An event doesn't keep it off the completion port, only a set lowest bit does */
+            if ((ULONG_PTR)Event & 1)
             {
                 APCContext = NULL;
             }
@@ -784,15 +796,6 @@ WSPSend(SOCKET Handle,
             {
                 APCContext = (PMSAFD_SEND_APC_CONTEXT)lpOverlapped;
             }
-        }
-        
-        Event = lpOverlapped->hEvent;
-        // APCContext is unsupported when using event
-        if (Event)
-        {
-            if (lpCompletionRoutine)
-                HeapFree(GetProcessHeap(), 0, APCContext);
-            APCContext = NULL;
         }
 
         SendInfo.AfdFlags |= AFD_OVERLAPPED;
@@ -994,7 +997,8 @@ WSPSendTo(SOCKET Handle,
             Event = lpOverlapped->hEvent;
             
             APCFunction = NULL;
-            if (Event)
+            /* An event doesn't keep it off the completion port, only a set lowest bit does */
+            if ((ULONG_PTR)Event & 1)
             {
                 APCContext = NULL;
             }

@@ -1,7 +1,5 @@
 
-if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
-    add_definitions(-DUSE_PNG_IMAGES)
-endif()
+# This theme only has .bmp pictures, so USE_PNG_IMAGES stays off
 
 list(APPEND TEXTFILES
     textfiles/ExtraLargeNormal.INI

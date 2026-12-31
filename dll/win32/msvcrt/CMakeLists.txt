@@ -4,7 +4,7 @@
 ###############################################################################
 
 # This requires NT6
-remove_definitions(-D_WIN32_WINNT=0x502 -DWINVER=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT} -DWINVER=${REACTOS_TARGET_NT})
 add_definitions(-D_WIN32_WINNT=0x601 -DWINVER=0x601)
 
 # Replace the global CRT include directory with the msvcrt include directory
@@ -29,6 +29,12 @@ add_definitions(
     -Dasm_sqrt=sqrt
     -Dasm_sqrtf=sqrtf
 )
+
+if(NOT DLL_EXPORT_VERSION LESS 0x600)
+    # Vista+ msvcrt validates NULL buffers/formats in the legacy printf
+    # entry points instead of faulting (apitests: msvcrt sprintf/_vsnprintf)
+    add_definitions(-DMSVCRT_NT6_PRINTF_VALIDATION)
+endif()
 
 if(ARCH STREQUAL "i386")
     add_definitions(
@@ -131,6 +137,7 @@ add_dependencies(msvcrt_shared psdk asm)
 list(APPEND MSVCRT_SOURCE
     ${SHARED_SOURCE}
     ${msvcrt_shared_asm}
+    reactos/ucrt_compat.c
     reactos/misc.c
     reactos/system.cpp
     concurrency.c

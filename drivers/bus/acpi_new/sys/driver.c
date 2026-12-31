@@ -339,7 +339,7 @@ UacpiNtSetProcessorInformation(VOID)
     CHAR Vendor[64];
     HANDLE Key;
     PCHAR Stepping;
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+#if (UACPINT_NTDDI >= NTDDI_WIN10)
     ULONG Length;
     ULONG i;
 #endif
@@ -375,7 +375,7 @@ UacpiNtSetProcessorInformation(VOID)
 
     ZwClose(Key);
 
-#if (NTDDI_VERSION >= NTDDI_WIN10)
+#if (UACPINT_NTDDI >= NTDDI_WIN10)
     if (NT_SUCCESS(ZwQuerySystemInformation(UACPINT_SYSTEM_PROCESSOR_BRAND_STRING,
                                             UacpiNtProcessorBrand,
                                             sizeof(UacpiNtProcessorBrand) - 1,

@@ -1,0 +1,9 @@
+Name: SADIE II Database
+By: AudioLab, University of York
+For: Surround sound in plain headphones.
+Web: https://zenodo.org/records/12092466
+License: Apache License 2.0
+Text: Apache-2.0.txt
+
+Copyright 2018, University of York.
+PawOS uses 7 of its 8802 directions, turned down evenly and saved in another format.

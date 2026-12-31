@@ -277,7 +277,7 @@ ProIndicatePacket(
   KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
     {
       BufferedLength = CopyPacketToBuffer(LookaheadBuffer, Packet, 0, PacketLength);
-      Adapter->NdisMiniportBlock.IndicatedPacket[KeGetCurrentProcessorNumber()] = Packet;
+      Adapter->NdisMiniportBlock.IndicatedPacket[NdisCurrentProcessorIndex()] = Packet;
     }
   KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
 
@@ -297,7 +297,7 @@ ProIndicatePacket(
 
   KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
     {
-      Adapter->NdisMiniportBlock.IndicatedPacket[KeGetCurrentProcessorNumber()] = NULL;
+      Adapter->NdisMiniportBlock.IndicatedPacket[NdisCurrentProcessorIndex()] = NULL;
     }
   KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
 
@@ -331,17 +331,7 @@ ProRequest(
 
   MacBlock->Binding = &AdapterBinding->NdisOpenBlock;
 
-#if WORKER_TEST
-  MiniQueueWorkItem(Adapter, NdisWorkItemRequest, NdisRequest, FALSE);
-  return NDIS_STATUS_PENDING;
-#else
-  if (MiniIsBusy(Adapter, NdisWorkItemRequest)) {
-      MiniQueueWorkItem(Adapter, NdisWorkItemRequest, NdisRequest, FALSE);
-      return NDIS_STATUS_PENDING;
-  }
-
   return MiniDoRequest(Adapter, NdisRequest);
-#endif
 }
 
 
@@ -394,13 +384,25 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
 #else
    KIRQL RaiseOldIrql;
    NDIS_STATUS NdisStatus;
+   LONG SendsDone;
 
    NDIS_DbgPrint(MAX_TRACE, ("Called.\n"));
+
+   /* dev-nt6-1: NDIS 6 adapters get the real Phase 3 TX thunk in
+    * 60thunk_tx.c. Ndis6TxSendPacket wraps the legacy NDIS_PACKET in
+    * an NBL and calls the miniport's SendNetBufferListsHandler. */
+   if (Adapter->IsNdis6)
+   {
+       extern NDIS_STATUS Ndis6TxSendPacket(PLOGICAL_ADAPTER, PNDIS_PACKET);
+       return Ndis6TxSendPacket(Adapter, Packet);
+   }
+
+   SendsDone = InterlockedCompareExchange(&Adapter->SendsDone, 0, 0);
 
    if(MiniIsBusy(Adapter, NdisWorkItemSend)) {
       NDIS_DbgPrint(MID_TRACE, ("Busy: NdisWorkItemSend.\n"));
 
-      MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, FALSE);
+      MiniQueueSend(Adapter, Packet, FALSE, SendsDone);
       return NDIS_STATUS_PENDING;
    }
 
@@ -424,13 +426,13 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
                (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.SendPacketsHandler)(
                 Adapter->NdisMiniportBlock.MiniportAdapterContext, &Packet, 1);
             }
-            KeLowerIrql(RaiseOldIrql);
 
             NdisStatus = NDIS_GET_PACKET_STATUS(Packet);
             if (NdisStatus == NDIS_STATUS_RESOURCES) {
-                MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, TRUE);
+                MiniQueueSend(Adapter, Packet, TRUE, SendsDone);
                 NdisStatus = NDIS_STATUS_PENDING;
             }
+            KeLowerIrql(RaiseOldIrql);
         }
 
         if (NdisStatus != NDIS_STATUS_PENDING) {
@@ -452,12 +454,12 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
             NdisStatus = (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.SendHandler)(
                           Adapter->NdisMiniportBlock.MiniportAdapterContext, Packet, Packet->Private.Flags);
             NDIS_DbgPrint(MAX_TRACE, ("back from miniport's send handler\n"));
-            KeLowerIrql(RaiseOldIrql);
 
             if (NdisStatus == NDIS_STATUS_RESOURCES) {
-                MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, TRUE);
+                MiniQueueSend(Adapter, Packet, TRUE, SendsDone);
                 NdisStatus = NDIS_STATUS_PENDING;
             }
+            KeLowerIrql(RaiseOldIrql);
         }
 
         if (NdisStatus != NDIS_STATUS_PENDING) {
@@ -525,6 +527,16 @@ ProSend(
         return ProIndicatePacket(Adapter, Packet);
 #endif
     } else {
+        /* dev-nt6-1: NDIS 6 adapters do their own DMA via the bridge.
+         * The legacy SystemAdapterObject is NULL, so the SG-DMA path
+         * below would crash. Skip directly to proSendPacketToMiniport
+         * (which has its own NDIS 6 placeholder until the Phase 3 thunk
+         * lands). */
+        if (Adapter->IsNdis6)
+        {
+            return proSendPacketToMiniport(Adapter, Packet);
+        }
+
         if (Adapter->NdisMiniportBlock.ScatterGatherListSize != 0)
         {
             NDIS_DbgPrint(MID_TRACE, ("Using Scatter/Gather DMA\n"));
@@ -584,6 +596,23 @@ ProSendPackets(
     KIRQL RaiseOldIrql;
     NDIS_STATUS NdisStatus;
     UINT i;
+
+    /* dev-nt6-1: NDIS 6 adapters get the Phase 3 TX thunk. B1: use the
+     * batched Ndis6TxSendPackets entry which wraps each NDIS_PACKET in
+     * an NBL, chains them via NET_BUFFER_LIST_NEXT_NBL, and hands the
+     * whole chain to the miniport's SendNetBufferListsHandler in ONE
+     * call. Failed wraps are completed synchronously inside the thunk. */
+    if (Adapter->IsNdis6)
+    {
+        extern ULONG Ndis6TxSendPackets(PLOGICAL_ADAPTER, PPNDIS_PACKET, UINT);
+        for (i = 0; i < NumberOfPackets; i++)
+        {
+            if (PacketArray[i] != NULL)
+                PacketArray[i]->Reserved[1] = (ULONG_PTR)NdisBindingHandle;
+        }
+        Ndis6TxSendPackets(Adapter, PacketArray, NumberOfPackets);
+        return;
+    }
 
     if(Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.SendPacketsHandler)
     {
@@ -661,16 +690,26 @@ ProTransferData(
 
     NDIS_DbgPrint(MAX_TRACE, ("Called.\n"));
 
+    /* dev-nt6-1: NDIS 6 miniports never get TransferDataHandler calls —
+     * the NDIS 6 receive path always delivers the full payload in the
+     * NB chain, so the lookahead-mismatch path that legacy protocols
+     * would take is unused. Return NOT_SUPPORTED defensively. */
+    if (Adapter->IsNdis6)
+    {
+        *BytesTransferred = 0;
+        return NDIS_STATUS_NOT_SUPPORTED;
+    }
+
     /* FIXME: Interrupts must be disabled for adapter */
     /* XXX sd - why is that true? */
 
-    if (Adapter->NdisMiniportBlock.IndicatedPacket[KeGetCurrentProcessorNumber()]) {
+    if (Adapter->NdisMiniportBlock.IndicatedPacket[NdisCurrentProcessorIndex()]) {
 	NDIS_DbgPrint(MAX_TRACE, ("LoopPacket\n"));
         /* NDIS is responsible for looping this packet */
         NdisCopyFromPacketToPacket(Packet,
                                    ByteOffset + Adapter->MediumHeaderSize,
                                    BytesToTransfer + Adapter->MediumHeaderSize,
-                                   Adapter->NdisMiniportBlock.IndicatedPacket[KeGetCurrentProcessorNumber()],
+                                   Adapter->NdisMiniportBlock.IndicatedPacket[NdisCurrentProcessorIndex()],
                                    0,
                                    BytesTransferred);
         return NDIS_STATUS_SUCCESS;
@@ -745,7 +784,12 @@ NdisDeregisterProtocol(
 
     NDIS_DbgPrint(MAX_TRACE, ("Called.\n"));
 
-    /* FIXME: Make sure no adapter bindings exist */
+    if (!IsListEmpty(&Protocol->AdapterListHead))
+    {
+        NDIS_DbgPrint(MIN_TRACE, ("Protocol still has adapter bindings; not freeing\n"));
+        *Status = NDIS_STATUS_SUCCESS;
+        return;
+    }
 
     /* Remove protocol from global list */
     ExInterlockedRemoveEntryList(&Protocol->ListEntry, &ProtocolListLock);
@@ -867,6 +911,22 @@ NdisOpenAdapter(
   /* Put protocol on adapter's bound protocols list */
   NDIS_DbgPrint(MAX_TRACE, ("acquiring miniport block lock\n"));
   ExInterlockedInsertTailList(&Adapter->ProtocolListHead, &AdapterBinding->AdapterListEntry, &Adapter->NdisMiniportBlock.Lock);
+
+  if (Adapter->IsNdis6)
+    {
+      extern NDIS_STATUS Ndis6CallMiniportRestartEx(PLOGICAL_ADAPTER Adapter);
+      NDIS_STATUS RestartStatus;
+
+      RestartStatus = Ndis6CallMiniportRestartEx(Adapter);
+      if (!NT_SUCCESS(RestartStatus))
+        {
+          ExInterlockedRemoveEntryList(&AdapterBinding->AdapterListEntry, &Adapter->NdisMiniportBlock.Lock);
+          ExInterlockedRemoveEntryList(&AdapterBinding->ProtocolListEntry, &Protocol->Lock);
+          ExFreePool(AdapterBinding);
+          *Status = RestartStatus;
+          return;
+        }
+    }
 
   *NdisBindingHandle = (NDIS_HANDLE)AdapterBinding;
 
@@ -1222,6 +1282,11 @@ NdisRegisterProtocol(
       ExFreePool(PnPEvent);
   }
 
+  if (*Status != NDIS_STATUS_SUCCESS && !IsListEmpty(&Protocol->AdapterListHead))
+  {
+      *Status = NDIS_STATUS_SUCCESS;
+  }
+
   if (*Status == NDIS_STATUS_SUCCESS) {
       ExInterlockedInsertTailList(&ProtocolListHead, &Protocol->ListEntry, &ProtocolListLock);
   } else {
@@ -1342,6 +1407,22 @@ NdisReEnumerateProtocolBindings(IN NDIS_HANDLE NdisProtocolHandle)
     NDIS_STATUS NdisStatus;
 
     ndisBindMiniportsToProtocol(&NdisStatus, NdisProtocolHandle);
+}
+
+VOID
+ndisRebindAllProtocols(VOID)
+{
+    PLIST_ENTRY CurrentEntry;
+    PPROTOCOL_BINDING ProtocolBinding;
+    NDIS_STATUS NdisStatus;
+
+    CurrentEntry = ProtocolListHead.Flink;
+    while (CurrentEntry != &ProtocolListHead)
+    {
+        ProtocolBinding = CONTAINING_RECORD(CurrentEntry, PROTOCOL_BINDING, ListEntry);
+        ndisBindMiniportsToProtocol(&NdisStatus, ProtocolBinding);
+        CurrentEntry = CurrentEntry->Flink;
+    }
 }
 
 

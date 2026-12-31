@@ -14,6 +14,17 @@
 #define NDEBUG
 #include <debug.h>
 
+/* TEB.HasFiberData was renamed to DbgHasFiberData (a bit in SameTebFlags) at
+ * Vista. Map both spellings to a single accessor so this code compiles
+ * regardless of NTDDI level. */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#define TEB_HAS_FIBER_DATA(t)        ((t)->DbgHasFiberData)
+#define TEB_SET_FIBER_DATA(t, v)     ((t)->DbgHasFiberData = (v))
+#else
+#define TEB_HAS_FIBER_DATA(t)        ((t)->HasFiberData)
+#define TEB_SET_FIBER_DATA(t, v)     ((t)->HasFiberData = (v))
+#endif
+
 #ifdef _M_IX86
 C_ASSERT(FIELD_OFFSET(FIBER, ExceptionList) == 0x04);
 C_ASSERT(FIELD_OFFSET(FIBER, StackBase) == 0x08);
@@ -53,7 +64,7 @@ BaseRundownFls(_In_ PVOID FlsData)
 
     for (n = 1; n <= FlsHighIndex; ++n)
     {
-        lpCallback = NtCurrentPeb()->FlsCallback[n];
+        lpCallback = FLS_GET_CALLBACK(NtCurrentPeb(), n);
         if (lpCallback && pFlsData->Data[n])
         {
             lpCallback(pFlsData->Data[n]);
@@ -406,7 +417,7 @@ FlsAlloc(PFLS_CALLBACK_FUNCTION lpCallback)
 
     if (!Peb->FlsCallback &&
         !(Peb->FlsCallback = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY,
-                                             FLS_MAXIMUM_AVAILABLE * sizeof(PVOID))))
+                                             FLS_CALLBACK_ARRAY_SIZE(FLS_MAXIMUM_AVAILABLE))))
     {
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         dwFlsIndex = FLS_OUT_OF_INDEXES;
@@ -432,7 +443,7 @@ FlsAlloc(PFLS_CALLBACK_FUNCTION lpCallback)
                 }
 
                 pFlsData->Data[dwFlsIndex] = NULL; /* clear the value */
-                Peb->FlsCallback[dwFlsIndex] = lpCallback;
+                FLS_SET_CALLBACK(Peb, dwFlsIndex, lpCallback);
 
                 if (dwFlsIndex > Peb->FlsHighIndex)
                     Peb->FlsHighIndex = dwFlsIndex;
@@ -487,7 +498,7 @@ FlsFree(DWORD dwFlsIndex)
             PFLS_CALLBACK_FUNCTION lpCallback;
 
             RtlClearBits(Peb->FlsBitmap, dwFlsIndex, 1);
-            lpCallback = Peb->FlsCallback[dwFlsIndex];
+            lpCallback = FLS_GET_CALLBACK(Peb, dwFlsIndex);
 
             for (Entry = Peb->FlsListHead.Flink; Entry != &Peb->FlsListHead; Entry = Entry->Flink)
             {
@@ -503,7 +514,7 @@ FlsFree(DWORD dwFlsIndex)
                     pFlsData->Data[dwFlsIndex] = NULL;
                 }
             }
-            Peb->FlsCallback[dwFlsIndex] = NULL;
+            FLS_SET_CALLBACK(Peb, dwFlsIndex, NULL);
         }
         else
         {

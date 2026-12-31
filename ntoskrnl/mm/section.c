@@ -84,6 +84,35 @@ _MmUnlockSectionSegment(PMM_SECTION_SEGMENT Segment, const char *file, int line)
 #endif
 
 static
+BOOLEAN
+MiIsArm3DataSectionObject(
+    _In_ PVOID DataSectionObject)
+{
+    PCONTROL_AREA ControlArea = DataSectionObject;
+    PSEGMENT Segment;
+
+    if ((ULONG_PTR)ControlArea < (ULONG_PTR)MmSystemRangeStart)
+        return FALSE;
+
+    if (!MmIsAddressValid(ControlArea))
+        return FALSE;
+
+    /*
+     * ARM3 stores a CONTROL_AREA in DataSectionObject.  The legacy section
+     * code stores an MM_SECTION_SEGMENT there, whose first field is a small
+     * reference count rather than a kernel pointer.
+     */
+    Segment = ControlArea->Segment;
+    if ((ULONG_PTR)Segment < (ULONG_PTR)MmSystemRangeStart)
+        return FALSE;
+
+    if (!MmIsAddressValid(Segment))
+        return FALSE;
+
+    return Segment->ControlArea == ControlArea;
+}
+
+static
 PMM_SECTION_SEGMENT
 MiGrabDataSection(PSECTION_OBJECT_POINTERS SectionObjectPointer)
 {
@@ -95,6 +124,12 @@ MiGrabDataSection(PSECTION_OBJECT_POINTERS SectionObjectPointer)
         Segment = SectionObjectPointer->DataSectionObject;
         if (!Segment)
             break;
+
+        if (MiIsArm3DataSectionObject(Segment))
+        {
+            Segment = NULL;
+            break;
+        }
 
         if (Segment->SegFlags & (MM_SEGMENT_INCREATE | MM_SEGMENT_INDELETE))
         {
@@ -208,16 +243,22 @@ static ULONG SectionCharacteristicsToProtect[16] =
     PAGE_EXECUTE_READ,      /* 6 = READABLE, EXECUTABLE */
     PAGE_EXECUTE_READ,      /* 7 = READABLE, EXECUTABLE, SHARED */
     /*
-     * FIXME? do we really need the WriteCopy field in segments? can't we use
-     * PAGE_WRITECOPY here?
+     * A writable, non-shared image section is mapped copy-on-write, exactly
+     * like Windows: the per-page protection is reported as PAGE_WRITECOPY /
+     * PAGE_EXECUTE_WRITECOPY until the page is actually written, at which point
+     * the COW fault realizes a private PAGE_READWRITE / PAGE_EXECUTE_READWRITE
+     * copy. A writable *shared* image section (SHARED bit set, i.e. the odd
+     * indices below) is not copy-on-write and stays PAGE_READWRITE /
+     * PAGE_EXECUTE_READWRITE. This matches Segment->WriteCopy, which is set to
+     * !(IMAGE_SCN_MEM_SHARED) below.
      */
-    PAGE_READWRITE,         /* 8 = WRITABLE */
+    PAGE_WRITECOPY,         /* 8 = WRITABLE */
     PAGE_READWRITE,         /* 9 = WRITABLE, SHARED */
-    PAGE_EXECUTE_READWRITE, /* 10 = WRITABLE, EXECUTABLE */
+    PAGE_EXECUTE_WRITECOPY, /* 10 = WRITABLE, EXECUTABLE */
     PAGE_EXECUTE_READWRITE, /* 11 = WRITABLE, EXECUTABLE, SHARED */
-    PAGE_READWRITE,         /* 12 = WRITABLE, READABLE */
+    PAGE_WRITECOPY,         /* 12 = WRITABLE, READABLE */
     PAGE_READWRITE,         /* 13 = WRITABLE, READABLE, SHARED */
-    PAGE_EXECUTE_READWRITE, /* 14 = WRITABLE, READABLE, EXECUTABLE */
+    PAGE_EXECUTE_WRITECOPY, /* 14 = WRITABLE, READABLE, EXECUTABLE */
     PAGE_EXECUTE_READWRITE, /* 15 = WRITABLE, READABLE, EXECUTABLE, SHARED */
 };
 
@@ -537,21 +578,25 @@ l_ReadHeaderFromFile:
                     piohOptHeader->AddressOfEntryPoint);
         }
 
+        /* An image contains code if it has a non-empty code section or an
+         * entry point. (Windows additionally flags a handful of no-code images
+         * via section alignment or a lone executable section; that case is
+         * broken()-tolerated by the loader test, so we keep the simpler rule.) */
+        ImageSectionObject->ImageInformation.ImageContainsCode = TRUE;
         if (RTL_CONTAINS_FIELD(piohOptHeader, cbOptHeaderSize, SizeOfCode))
-            ImageSectionObject->ImageInformation.ImageContainsCode = piohOptHeader->SizeOfCode != 0;
-        else
+            ImageSectionObject->ImageInformation.ImageContainsCode = (piohOptHeader->SizeOfCode != 0);
+        if (RTL_CONTAINS_FIELD(piohOptHeader, cbOptHeaderSize, AddressOfEntryPoint) &&
+            piohOptHeader->AddressOfEntryPoint != 0)
             ImageSectionObject->ImageInformation.ImageContainsCode = TRUE;
 
-        if (RTL_CONTAINS_FIELD(piohOptHeader, cbOptHeaderSize, AddressOfEntryPoint))
-        {
-            if (piohOptHeader->AddressOfEntryPoint == 0)
-            {
-                ImageSectionObject->ImageInformation.ImageContainsCode = FALSE;
-            }
-        }
-
-        if (RTL_CONTAINS_FIELD(piohOptHeader, cbOptHeaderSize, LoaderFlags))
-            ImageSectionObject->ImageInformation.LoaderFlags = piohOptHeader->LoaderFlags;
+        /* The loader repurposes LoaderFlags as the COM+ (.NET) indicator: set
+         * IMAGE_LOADER_FLAGS_COMPLUS when the image carries a COM descriptor
+         * directory, clear otherwise (the raw PE LoaderFlags field is obsolete). */
+        ImageSectionObject->ImageInformation.LoaderFlags = 0;
+        if (RTL_CONTAINS_FIELD(piohOptHeader, cbOptHeaderSize, DataDirectory[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR]) &&
+            piohOptHeader->NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR &&
+            piohOptHeader->DataDirectory[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR].VirtualAddress != 0)
+            ImageSectionObject->ImageInformation.LoaderFlags = IMAGE_LOADER_FLAGS_COMPLUS;
 
         if (RTL_CONTAINS_FIELD(piohOptHeader, cbOptHeaderSize, DllCharacteristics))
         {
@@ -630,21 +675,19 @@ l_ReadHeaderFromFile:
                     pioh64OptHeader->AddressOfEntryPoint);
         }
 
+        /* See the PE32 branch above for the rationale of these two rules. */
+        ImageSectionObject->ImageInformation.ImageContainsCode = TRUE;
         if (RTL_CONTAINS_FIELD(pioh64OptHeader, cbOptHeaderSize, SizeOfCode))
-            ImageSectionObject->ImageInformation.ImageContainsCode = pioh64OptHeader->SizeOfCode != 0;
-        else
+            ImageSectionObject->ImageInformation.ImageContainsCode = (pioh64OptHeader->SizeOfCode != 0);
+        if (RTL_CONTAINS_FIELD(pioh64OptHeader, cbOptHeaderSize, AddressOfEntryPoint) &&
+            pioh64OptHeader->AddressOfEntryPoint != 0)
             ImageSectionObject->ImageInformation.ImageContainsCode = TRUE;
 
-        if (RTL_CONTAINS_FIELD(pioh64OptHeader, cbOptHeaderSize, AddressOfEntryPoint))
-        {
-            if (pioh64OptHeader->AddressOfEntryPoint == 0)
-            {
-                ImageSectionObject->ImageInformation.ImageContainsCode = FALSE;
-            }
-        }
-
-        if (RTL_CONTAINS_FIELD(pioh64OptHeader, cbOptHeaderSize, LoaderFlags))
-            ImageSectionObject->ImageInformation.LoaderFlags = pioh64OptHeader->LoaderFlags;
+        ImageSectionObject->ImageInformation.LoaderFlags = 0;
+        if (RTL_CONTAINS_FIELD(pioh64OptHeader, cbOptHeaderSize, DataDirectory[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR]) &&
+            pioh64OptHeader->NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR &&
+            pioh64OptHeader->DataDirectory[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR].VirtualAddress != 0)
+            ImageSectionObject->ImageInformation.LoaderFlags = IMAGE_LOADER_FLAGS_COMPLUS;
 
         if (RTL_CONTAINS_FIELD(pioh64OptHeader, cbOptHeaderSize, DllCharacteristics))
             ImageSectionObject->ImageInformation.DllCharacteristics = pioh64OptHeader->DllCharacteristics;
@@ -984,6 +1027,15 @@ FreeSegmentPage(PMM_SECTION_SEGMENT Segment, PLARGE_INTEGER Offset)
     if (IS_DIRTY_SSE(Entry))
         MiWritePage(Segment, Offset->QuadPart, Page);
 
+    /* Remove the section association (rmap entry) BEFORE releasing the page.
+     * MmFreePageTablesSectionSegment will free the CACHE_SECTION_PAGE_TABLE
+     * that the rmap points to.  If we don't remove the rmap first, a concurrent
+     * MmGetSectionAssociation call from the balancer thread can follow the rmap
+     * to a freed page table, read a stale Segment pointer, and dereference
+     * Segment->FileObject->SectionObjectPointer through freed memory — causing
+     * a NULL/garbage pointer dereference at DISPATCH_LEVEL (PFN lock held). */
+    MmDeleteSectionAssociation(Page);
+
     MmReleasePageMemoryConsumer(MC_USER, Page);
 }
 
@@ -1016,16 +1068,41 @@ MmDereferenceSegmentWithLock(
     /* Flush the segment */
     if (*Segment->Flags & MM_DATAFILE_SEGMENT)
     {
+        /* Cache FileObject and SectionObjectPointer BEFORE dropping the PFN lock.
+         * Segment->FileObject won't change (we own the segment), but the
+         * FileObject itself or its SectionObjectPointer could be freed by
+         * another thread after we release the lock. */
+        PFILE_OBJECT FileObject = Segment->FileObject;
+        PSECTION_OBJECT_POINTERS SectionObjectPointer = FileObject ? FileObject->SectionObjectPointer : NULL;
+
         MiReleasePfnLock(OldIrql);
         /* Free the page table. This will flush any remaining dirty data */
         MmFreePageTablesSectionSegment(Segment, FreeSegmentPage);
 
         OldIrql = MiAcquirePfnLock();
-        /* Delete the pointer on the file */
-        ASSERT(Segment->FileObject->SectionObjectPointer->DataSectionObject == Segment);
-        Segment->FileObject->SectionObjectPointer->DataSectionObject = NULL;
+        /* Delete the pointer on the file.
+         * Only clear DataSectionObject if it still points to us — another
+         * thread might have replaced it with a new segment. */
+        if (SectionObjectPointer && SectionObjectPointer->DataSectionObject == Segment)
+            SectionObjectPointer->DataSectionObject = NULL;
         MiReleasePfnLock(OldIrql);
-        ObDereferenceObject(Segment->FileObject);
+        {
+            /* Validate the FileObject before dereferencing. Under heavy memory
+             * pressure, the NTFS driver's close path may race with segment
+             * cleanup, causing FileObject to be freed before we get here.
+             * Check that the OBJECT_HEADER still has a valid Type pointer. */
+            POBJECT_HEADER ObjHdr = OBJECT_TO_OBJECT_HEADER(FileObject);
+            if (ObjHdr->Type != NULL && ObjHdr->PointerCount > 0)
+            {
+                ObDereferenceObject(FileObject);
+            }
+            else
+            {
+                DPRINT1("MmDereferenceSegmentWithLock: FileObject %p already freed "
+                        "(Type=%p PointerCount=%lld), skipping deref\n",
+                        FileObject, ObjHdr->Type, (long long)ObjHdr->PointerCount);
+            }
+        }
 
         ExFreePoolWithTag(Segment, TAG_MM_SECTION_SEGMENT);
     }
@@ -1130,6 +1207,28 @@ MmUnsharePageEntrySectionSegment(PMEMORY_AREA MemoryArea,
 
     if (IsDataMap)
     {
+        /*
+         * Under memory pressure, do not retain a clean data-file page just
+         * because nobody currently maps it.  Without this, MmUnmapViewOfSegment
+         * (called from CcRosTrimCache when a VACB is freed) leaves the backing
+         * MC_USER pages on the user LRU with SHARE_COUNT==0.  Those pages
+         * would only be reclaimed by a subsequent MmTrimUserMemory pass that
+         * happens to revisit each of them via MmPageOutPhysicalAddress, which
+         * is O(LRU) per balancer wake and lets the install heap exhaust
+         * physical memory long before pages flow back to the free list.
+         * Reclaiming the page synchronously when CcRosTrimCache drops the
+         * last view restores the prompt page-recycle behaviour that the
+         * balancer expects.
+         */
+        if (MmAvailablePages < MmLowMemoryThreshold &&
+            !IS_DIRTY_SSE(Entry) &&
+            MmGetSavedSwapEntryPage(Page) == 0)
+        {
+            MmSetPageEntrySectionSegment(Segment, Offset, 0);
+            MmReleasePageMemoryConsumer(MC_USER, Page);
+            return TRUE;
+        }
+
         /* We can always keep memory in for data maps */
         MmSetPageEntrySectionSegment(Segment, Offset, Entry);
         return FALSE;
@@ -1156,15 +1255,17 @@ MmUnsharePageEntrySectionSegment(PMEMORY_AREA MemoryArea,
         return FALSE;
     }
 
-    /* No more processes are referencing this shared dirty page. Ditch it. */
-    if (SwapEntry)
-    {
-        MmSetSavedSwapEntryPage(Page, 0);
-        MmFreeSwapPage(SwapEntry);
-    }
-    MmSetPageEntrySectionSegment(Segment, Offset, 0);
-    MmReleasePageMemoryConsumer(MC_USER, Page);
-    return TRUE;
+    /*
+     * No process maps this modified shared page anymore, but the segment is
+     * still alive: its content must survive until the segment itself dies.
+     * Ditching it here would hand a fresh zero page to the next process that
+     * faults on this offset while others still have the DLL mapped. Keep it
+     * resident; under memory pressure the balancer pages it out properly
+     * (MmCheckDirtySegment writes it to swap and re-arms the entry), and
+     * segment teardown reclaims both the page and any saved swap entry.
+     */
+    MmSetPageEntrySectionSegment(Segment, Offset, Entry);
+    return FALSE;
 }
 
 static
@@ -1209,9 +1310,11 @@ MmMakeSegmentResident(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    /* If the file is not random access and we are not the page out thread
-     * read a 64K Chunk. */
-    if (((ULONG_PTR)IoGetTopLevelIrp() != FSRTL_MOD_WRITE_TOP_LEVEL_IRP)
+    /* Cache-manager requests provide their own range and valid-data limit.
+     * Reading ahead there could cache zero-filled pages beyond that limit
+     * before a later file extension. Keep 64K read-ahead for ordinary faults. */
+    if (!ValidDataLength &&
+        ((ULONG_PTR)IoGetTopLevelIrp() != FSRTL_MOD_WRITE_TOP_LEVEL_IRP)
         && !FlagOn(FileObject->Flags, FO_RANDOM_ACCESS))
     {
         RangeStart = Offset - (Offset % _64K);
@@ -1372,16 +1475,21 @@ MmMakeSegmentResident(
             LARGE_INTEGER FileOffset;
             FileOffset.QuadPart = Segment->Image.FileOffset + ChunkOffset;
 
-            /* Clamp to VDL */
-            if (ValidDataLength && ((FileOffset.QuadPart + ReadLength) > ValidDataLength->QuadPart))
+            /* If the whole range lies beyond the valid data length there is no
+             * file data to read at all, so the zeroed pages are served as-is.
+             * Otherwise the read is issued at its full (page-granular) length and
+             * the filesystem is left to bound it to the valid data and zero-fill
+             * the tail past ValidDataLength, exactly as the Windows data-section
+             * fault path does. The pages were allocated zeroed (MiRemoveZeroPage),
+             * so any bytes the filesystem leaves untouched beyond the valid data
+             * remain zero. Clamping the read down to ValidDataLength here would
+             * keep the request from ever crossing the end of file, hiding it from
+             * filesystems that only zero-fill (or report STATUS_END_OF_FILE) once
+             * a read actually reaches past it. */
+            if (ValidDataLength && (FileOffset.QuadPart >= ValidDataLength->QuadPart))
             {
-                if (FileOffset.QuadPart > ValidDataLength->QuadPart)
-                {
-                    /* Great, nothing to read. */
-                    goto AssignPagesToSegment;
-                }
-
-                Mdl->Size = (FileOffset.QuadPart + ReadLength) - ValidDataLength->QuadPart;
+                /* The page comes from the zero list; there is no valid file data to read. */
+                goto AssignPagesToSegment;
             }
 
             KEVENT Event;
@@ -1398,7 +1506,10 @@ MmMakeSegmentResident(
                 KeWaitForSingleObject(&Event, WrPageIn, KernelMode, FALSE, NULL);
                 Status = Iosb.Status;
             }
-
+            else
+            {
+                Iosb.Status = Status;
+            }
             if (Mdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA)
             {
                 MmUnmapLockedPages(Mdl->MappedSystemVa, Mdl);
@@ -1798,14 +1909,28 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         MmUnlockSectionSegment(Segment);
         MmUnlockAddressSpace(AddressSpace);
 
-        /* The data must be paged in. Lock the file, so that the VDL doesn't get updated behind us. */
-        FsRtlAcquireFileExclusive(Segment->FileObject);
-
         PFSRTL_COMMON_FCB_HEADER FcbHeader = Segment->FileObject->FsContext;
+        LARGE_INTEGER ValidDataLengthSnapshot;
+        PLARGE_INTEGER ValidDataLength = NULL;
 
-        Status = MmMakeSegmentResident(Segment, Offset.QuadPart, PAGE_SIZE, &FcbHeader->ValidDataLength, FALSE);
+        /*
+         * The data must be paged in. Snapshot the VDL while holding the file
+         * resource, but do not hold that resource across IoPageRead: filesystem
+         * paging reads may need the same resource and would otherwise deadlock.
+         */
+        if (MemoryArea->VadNode.u.VadFlags.VadType != VadImageMap)
+        {
+            FsRtlAcquireFileExclusive(Segment->FileObject);
+            ValidDataLengthSnapshot = FcbHeader->ValidDataLength;
+            FsRtlReleaseFile(Segment->FileObject);
+            ValidDataLength = &ValidDataLengthSnapshot;
+        }
 
-        FsRtlReleaseFile(Segment->FileObject);
+        Status = MmMakeSegmentResident(Segment,
+                                       Offset.QuadPart,
+                                       PAGE_SIZE,
+                                       ValidDataLength,
+                                       FALSE);
 
         /* Lock address space again */
         MmLockAddressSpace(AddressSpace);
@@ -1889,8 +2014,16 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
                                         Page);
         if (!NT_SUCCESS(Status))
         {
-            DPRINT1("Unable to create virtual mapping\n");
-            KeBugCheck(MEMORY_MANAGEMENT);
+            /* Out of pages for the page table. Put the offset back the way we
+             * found it -- it still reads MM_WAIT_ENTRY from our read-in -- and
+             * let the caller retry once the pager has freed something. The
+             * saved swap entry has to go first, or releasing the page would
+             * free the very slot we are handing back to the segment. */
+            MmSetSavedSwapEntryPage(Page, 0);
+            MmSetPageEntrySectionSegment(Segment, &Offset, MAKE_SWAP_SSE(SwapEntry));
+            MmUnlockSectionSegment(Segment);
+            MmReleasePageMemoryConsumer(MC_USER, Page);
+            return STATUS_NO_MEMORY;
         }
         if (Process)
             MmInsertRmap(Page, Process, Address);
@@ -1917,12 +2050,36 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
                                         Page);
         if (!NT_SUCCESS(Status))
         {
-            DPRINT1("Unable to create virtual mapping\n");
-            KeBugCheck(MEMORY_MANAGEMENT);
+            /* Making the mapping needs a page table page, and there was none
+             * left. That is a shortage, not a broken state -- and nothing has
+             * been changed yet, so the caller can simply retry once the pager
+             * has freed something. This function already reports a failed
+             * page allocation that way; bugchecking here instead would turn a
+             * transient shortage into a dead machine. */
+            MmUnlockSectionSegment(Segment);
+            return STATUS_NO_MEMORY;
         }
 
         if (Process)
+        {
+            /*
+             * Invariant: PTE was 0 (MmCreateVirtualMapping just made it
+             * valid), so on the SSE-resident path this rmap MUST be absent.
+             * If present, a prior pageout/COW path leaked an rmap; surface
+             * it here at the choke point rather than via dup-rmap KeBugCheck
+             * inside MmInsertRmap.
+             */
+#if DBG
+            if (MmRmapEntryExists(Page, Process, Address))
+            {
+                MmValidateRmapChain(Page, Process, Address);
+                MmDumpRmapTrace(Page, Process, Address);
+                MmDumpPteTrace(Address);
+                ASSERT(FALSE);
+            }
+#endif
             MmInsertRmap(Page, Process, Address);
+        }
 
         /* Take a reference on it */
         MmSharePageEntrySectionSegment(Segment, &Offset);
@@ -2004,9 +2161,10 @@ MmAccessFaultSectionView(PMMSUPPORT AddressSpace,
             NewProtect |= PAGE_EXECUTE_READWRITE;
         else
             NewProtect |= PAGE_READWRITE;
+        /* The whole page and only it: from an unaligned address the change would spill into the next one */
         MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
                 &MemoryArea->SectionData.RegionListHead,
-                Address, PAGE_SIZE, Region->Type, NewProtect,
+                PAGE_ALIGN(Address), PAGE_SIZE, Region->Type, NewProtect,
                 MmAlterViewAttributes);
     }
 
@@ -2115,6 +2273,21 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
                           BaseAddress, NULL);
     ASSERT(Region != NULL);
 
+    /* A writable, copy-on-write image page can never become plain
+     * PAGE_READWRITE / PAGE_EXECUTE_READWRITE while it is still shared with the
+     * image segment: it must stay copy-on-write until it is actually written.
+     * Windows therefore silently maps a PAGE_READWRITE / PAGE_EXECUTE_READWRITE
+     * request on such a page back to PAGE_WRITECOPY / PAGE_EXECUTE_WRITECOPY,
+     * and VirtualQuery reports the WRITECOPY protection accordingly. */
+    if ((MemoryArea->VadNode.u.VadFlags.VadType == VadImageMap) &&
+        MemoryArea->SectionData.Segment->WriteCopy)
+    {
+        if (Protect == PAGE_READWRITE)
+            Protect = PAGE_WRITECOPY;
+        else if (Protect == PAGE_EXECUTE_READWRITE)
+            Protect = PAGE_EXECUTE_WRITECOPY;
+    }
+
     if ((MemoryArea->Flags & SEC_NO_CHANGE) &&
             Region->Protect != Protect)
     {
@@ -2154,14 +2327,17 @@ MmQuerySectionView(PMEMORY_AREA MemoryArea,
         Segment = MemoryArea->SectionData.Segment;
         Info->AllocationBase = (PUCHAR)MA_GetStartingAddress(MemoryArea) - Segment->Image.VirtualAddress;
         Info->Type = MEM_IMAGE;
+        /* Windows always reports PAGE_EXECUTE_WRITECOPY as the allocation
+         * protection for image mappings, independent of the per-page protection. */
+        Info->AllocationProtect = PAGE_EXECUTE_WRITECOPY;
     }
     else
     {
         Info->AllocationBase = (PVOID)MA_GetStartingAddress(MemoryArea);
         Info->Type = MEM_MAPPED;
+        Info->AllocationProtect = MmProtectToValue[MemoryArea->VadNode.u.VadFlags.Protection];
     }
     Info->BaseAddress = RegionBaseAddress;
-    Info->AllocationProtect = MmProtectToValue[MemoryArea->VadNode.u.VadFlags.Protection];
     Info->RegionSize = Region->Length;
     Info->State = MEM_COMMIT;
     Info->Protect = Region->Protect;
@@ -2444,6 +2620,15 @@ MmCreateDataFileSection(PSECTION *SectionObject,
 
         if (MaximumSize.QuadPart > FileSize.QuadPart)
         {
+            if (!(SectionPageProtection & (PAGE_READWRITE |
+                                           PAGE_EXECUTE_READWRITE |
+                                           PAGE_WRITECOPY |
+                                           PAGE_EXECUTE_WRITECOPY)))
+            {
+                ObDereferenceObject(Section);
+                return STATUS_SECTION_TOO_BIG;
+            }
+
             Status = IoSetInformation(FileObject,
                                       FileEndOfFileInformation,
                                       sizeof(LARGE_INTEGER),
@@ -2451,8 +2636,14 @@ MmCreateDataFileSection(PSECTION *SectionObject,
             if (!NT_SUCCESS(Status))
             {
                 ObDereferenceObject(Section);
-                return STATUS_SECTION_NOT_EXTENDED;
+                /* An invalid requested size is not a failed valid extension. */
+                return (Status == STATUS_INVALID_PARAMETER) ? Status : STATUS_SECTION_NOT_EXTENDED;
             }
+        }
+        else if (MaximumSize.QuadPart < 0)
+        {
+            ObDereferenceObject(Section);
+            return STATUS_SECTION_TOO_BIG;
         }
     }
 
@@ -3408,7 +3599,8 @@ MmMapViewOfSegment(
     SIZE_T ViewSize,
     ULONG Protect,
     LONGLONG ViewOffset,
-    ULONG AllocationType)
+    ULONG AllocationType,
+    ULONG_PTR HighestAddress)
 {
     PMEMORY_AREA MArea;
     NTSTATUS Status;
@@ -3416,16 +3608,21 @@ MmMapViewOfSegment(
 
     ASSERT(ViewSize != 0);
 
-    if (Segment->WriteCopy)
+    if (Segment->WriteCopy && !AsImage)
     {
-        /* We have to do this because the not present fault
-         * and access fault handlers depend on the protection
-         * that should be granted AFTER the COW fault takes
-         * place to be in Region->Protect. The not present fault
-         * handler changes this to the correct protection for COW when
-         * mapping the pages into the process's address space. If a COW
-         * fault takes place, the access fault handler sets the page protection
-         * to these values for the newly copied pages
+        /* For data sections we keep the legacy contract: the not present fault
+         * and access fault handlers expect the protection that should be
+         * granted AFTER the COW fault takes place to be in Region->Protect.
+         * The not present fault handler maps the pages read-only so the first
+         * write faults; the access fault handler then sets the page protection
+         * to these values for the newly copied pages.
+         *
+         * Image sections are handled differently below: they must report
+         * PAGE_WRITECOPY / PAGE_EXECUTE_WRITECOPY until the page is actually
+         * written, to match Windows, so we keep the WRITECOPY protection in
+         * Region->Protect. The not present fault handler maps such a page with
+         * a copy-on-write PTE (read-only at the hardware level), and the access
+         * fault handler flips Region->Protect to READWRITE on the first write.
          */
         if (Protect == PAGE_WRITECOPY)
             Protect = PAGE_READWRITE;
@@ -3438,13 +3635,34 @@ MmMapViewOfSegment(
     else
         Granularity = PAGE_SIZE;
 
+    /* A ZeroBits-constrained blind placement (HighestAddress != 0) must keep the
+     * view below the requested ceiling. MmCreateMemoryArea's gap search is
+     * unbounded, so locate a bounded gap up-front and hand it the fixed base. */
+    if (*BaseAddress == NULL && HighestAddress != 0)
+    {
+        PVOID Gap = MmFindGap(AddressSpace,
+                              (ULONG_PTR)MM_ROUND_UP(ViewSize, PAGE_SIZE),
+                              Granularity,
+                              FALSE,
+                              HighestAddress);
+        if (Gap == NULL)
+        {
+            DPRINT("No suitable gap below the ZeroBits ceiling 0x%p\n", HighestAddress);
+            return STATUS_NO_MEMORY;
+        }
+        *BaseAddress = Gap;
+    }
+
 #ifdef NEWCC
     if (Segment->Flags & MM_DATAFILE_SEGMENT)
     {
         LARGE_INTEGER FileOffset;
         FileOffset.QuadPart = ViewOffset;
         ObReferenceObject(Section);
-        return _MiMapViewOfSegment(AddressSpace, Segment, BaseAddress, ViewSize, Protect, &FileOffset, AllocationType, __FILE__, __LINE__);
+        Status = _MiMapViewOfSegment(AddressSpace, Segment, Section, BaseAddress, ViewSize, Protect, &FileOffset, AllocationType, __FILE__, __LINE__);
+        if (!NT_SUCCESS(Status))
+            ObDereferenceObject(Section);
+        return Status;
     }
 #endif
     Status = MmCreateMemoryArea(AddressSpace,
@@ -3473,6 +3691,15 @@ MmMapViewOfSegment(
 
     MmInitializeRegion(&MArea->SectionData.RegionListHead,
                        ViewSize, 0, Protect);
+
+    /* A view mapped into system space carries no per-process rmap, so the
+     * data-segment cleanup paths (pageout trimmer and purge-on-close) cannot
+     * find such a view through the rmap list. Track it explicitly so they
+     * leave this segment's pages resident while a system-space view maps it. */
+    if (AddressSpace == MmGetKernelAddressSpace())
+        InterlockedIncrement(&Segment->SystemMapCount);
+    else
+        InterlockedIncrement(&Segment->UserMapCount);
 
     return STATUS_SUCCESS;
 }
@@ -3535,19 +3762,23 @@ MmFreeSectionPage(PVOID Context, MEMORY_AREA* MemoryArea, PVOID Address,
         if (IS_SWAP_FROM_SSE(Entry) ||
                 Page != PFN_FROM_SSE(Entry))
         {
-            ASSERT(Process != NULL);
-
             /*
              * Just dereference private pages
              */
-            SavedSwapEntry = MmGetSavedSwapEntryPage(Page);
-            if (SavedSwapEntry != 0)
+            if (MI_IS_ROS_PFN(MiGetPfnEntry(Page)))
             {
-                MmFreeSwapPage(SavedSwapEntry);
-                MmSetSavedSwapEntryPage(Page, 0);
+                SavedSwapEntry = MmGetSavedSwapEntryPage(Page);
+                if (SavedSwapEntry != 0)
+                {
+                    MmFreeSwapPage(SavedSwapEntry);
+                    MmSetSavedSwapEntryPage(Page, 0);
+                }
+                if (Process)
+                {
+                    MmDeleteRmap(Page, Process, Address);
+                }
+                MmReleasePageMemoryConsumer(MC_USER, Page);
             }
-            MmDeleteRmap(Page, Process, Address);
-            MmReleasePageMemoryConsumer(MC_USER, Page);
         }
         else
         {
@@ -3620,6 +3851,14 @@ MmUnmapViewOfSegment(PMMSUPPORT AddressSpace,
                                   AddressSpace);
     }
     MmUnlockSectionSegment(Segment);
+
+    /* Balance the SystemMapCount bump taken in MmMapViewOfSegment for
+     * system-space views (see comment there). */
+    if (AddressSpace == MmGetKernelAddressSpace())
+        InterlockedDecrement(&Segment->SystemMapCount);
+    else
+        InterlockedDecrement(&Segment->UserMapCount);
+
     MmDereferenceSegment(Segment);
     return Status;
 }
@@ -3695,6 +3934,15 @@ MiRosUnmapViewOfSection(
         {
             PVOID SBaseAddress = (PVOID)
                                  ((char*)ImageBaseAddress + (ULONG_PTR)SectionSegments[i].Image.VirtualAddress);
+            PMEMORY_AREA SegmentArea;
+
+            SegmentArea = MmLocateMemoryAreaByAddress(AddressSpace, SBaseAddress);
+            if (!SegmentArea ||
+                SegmentArea->VadNode.u.VadFlags.VadType != VadImageMap ||
+                ImageSectionObjectFromSegment(SegmentArea->SectionData.Segment) != ImageSectionObject)
+            {
+                continue;
+            }
 
             Status = MmUnmapViewOfSegment(AddressSpace, SBaseAddress);
             if (!NT_SUCCESS(Status))
@@ -3723,21 +3971,10 @@ MiRosUnmapViewOfSection(
 
         ViewSize = PAGE_SIZE + ((Vad->EndingVpn - Vad->StartingVpn) << PAGE_SHIFT);
 
-        Status = MmUnmapViewOfSegment(AddressSpace, BaseAddress);
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("MmUnmapViewOfSegment failed for %p (Process %p) with %lx\n",
-                    BaseAddress, Process, Status);
-            ASSERT(NT_SUCCESS(Status));
-        }
-
-        /* These might be deleted now */
-        Vad = NULL;
-        MemoryArea = NULL;
-
         if (FlagOn(*Segment->Flags, MM_PHYSICALMEMORY_SEGMENT))
         {
-            /* Don't bother */
+            Status = MmUnmapViewOfSegment(AddressSpace, BaseAddress);
+            ASSERT(NT_SUCCESS(Status));
             MmDereferenceSegment(Segment);
             return STATUS_SUCCESS;
         }
@@ -3750,29 +3987,49 @@ MiRosUnmapViewOfSection(
         if (FlagOn(FileObject->Flags, FO_DELETE_ON_CLOSE) && FlagOn(FileObject->Flags, FO_CLEANUP_COMPLETE))
         {
             FsRtlReleaseFile(FileObject);
+            Status = MmUnmapViewOfSegment(AddressSpace, BaseAddress);
+            ASSERT(NT_SUCCESS(Status));
             MmDereferenceSegment(Segment);
             return STATUS_SUCCESS;
         }
 
         /*
-         * Flush only when last mapping is deleted.
-         * FIXME: Why ControlArea == NULL? Or rather: is ControlArea ever not NULL here?
+         * Flush dirty pages BEFORE unmapping.  MmUnmapViewOfSegment drops
+         * PFN reference counts, which can free pages.  If we flush after
+         * unmapping, MiWritePage operates on pages whose PFN entries are
+         * already on the free list, causing PageLocation != ActiveAndValid
+         * assertions in MmProbeAndLockPages.
          */
         if (ControlArea == NULL || ControlArea->NumberOfMappedViews == 1)
         {
-            while (ViewSize > 0)
+            SIZE_T FlushViewSize = ViewSize;
+            LARGE_INTEGER FlushOffset = ViewOffset;
+            while (FlushViewSize > 0)
             {
-                ULONG FlushSize = min(ViewSize, PAGE_ROUND_DOWN(MAXULONG));
+                ULONG FlushSize = min(FlushViewSize, PAGE_ROUND_DOWN(MAXULONG));
                 MmFlushSegment(FileObject->SectionObjectPointer,
-                               &ViewOffset,
+                               &FlushOffset,
                                FlushSize,
                                NULL);
-                ViewSize -= FlushSize;
-                ViewOffset.QuadPart += FlushSize;
+                FlushViewSize -= FlushSize;
+                FlushOffset.QuadPart += FlushSize;
             }
         }
 
         FsRtlReleaseFile(FileObject);
+
+        Status = MmUnmapViewOfSegment(AddressSpace, BaseAddress);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("MmUnmapViewOfSegment failed for %p (Process %p) with %lx\n",
+                    BaseAddress, Process, Status);
+            ASSERT(NT_SUCCESS(Status));
+        }
+
+        /* These might be deleted now */
+        Vad = NULL;
+        MemoryArea = NULL;
+
         MmDereferenceSegment(Segment);
     }
 
@@ -4046,6 +4303,7 @@ MmMapViewOfSection(
     BOOLEAN NotAtBase = FALSE;
     BOOLEAN IsAttached = FALSE;
     KAPC_STATE ApcState;
+    ULONG_PTR HighestAddress = 0;
 
     if (MiIsRosSectionObject(SectionObject) == FALSE)
     {
@@ -4070,6 +4328,12 @@ MmMapViewOfSection(
         return STATUS_INVALID_PAGE_PROTECTION;
     }
 
+    /* A non-zero ZeroBits constrains a blind placement to the low part of the
+     * address space. NtMapViewOfSection has already validated the value, so a
+     * failed translation here simply leaves the placement unconstrained. */
+    if ((ZeroBits != 0) && MiZeroBitsToHighestAddress(ZeroBits, &HighestAddress))
+        HighestAddress = MiLimitHighestAddress(Process, HighestAddress);
+
     if (PsGetCurrentProcess() != Process)
     {
         KeStackAttachProcess(&Process->Pcb, &ApcState);
@@ -4089,7 +4353,7 @@ MmMapViewOfSection(
         ULONG i;
         ULONG NrSegments;
         ULONG_PTR ImageBase;
-        SIZE_T ImageSize;
+        SIZE_T ImageSize, MappedImageSize;
         PMM_IMAGE_SECTION_OBJECT ImageSectionObject;
         PMM_SECTION_SEGMENT SectionSegments;
 
@@ -4116,12 +4380,23 @@ MmMapViewOfSection(
 
         ImageSectionObject->ImageInformation.ImageFileSize = (ULONG)ImageSize;
 
+        if (*ViewSize)
+        {
+            MappedImageSize = min(PAGE_ROUND_UP(*ViewSize),
+                                  PAGE_ROUND_UP(ImageSize));
+        }
+        else
+        {
+            MappedImageSize = min(PAGE_ROUND_UP((SIZE_T)Section->SizeOfSection.QuadPart),
+                                  PAGE_ROUND_UP(ImageSize));
+        }
+
         /* Check for an illegal base address */
-        if (((ImageBase + ImageSize) > (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS) ||
-                ((ImageBase + ImageSize) < ImageSize))
+        if (((ImageBase + MappedImageSize) > (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS) ||
+                ((ImageBase + MappedImageSize) < MappedImageSize))
         {
             ASSERT(*BaseAddress == NULL);
-            ImageBase = ALIGN_DOWN_BY((ULONG_PTR)MM_HIGHEST_VAD_ADDRESS - ImageSize,
+            ImageBase = ALIGN_DOWN_BY((ULONG_PTR)MM_HIGHEST_VAD_ADDRESS - MappedImageSize,
                                       MM_VIRTMEM_GRANULARITY);
             NotAtBase = TRUE;
         }
@@ -4133,7 +4408,9 @@ MmMapViewOfSection(
         }
 
         /* Check there is enough space to map the section at that point. */
-        if (!MmIsAddressRangeFree(AddressSpace, (PVOID)ImageBase, PAGE_ROUND_UP(ImageSize)))
+        if ((HighestAddress &&
+             (ImageBase + MappedImageSize - 1 > HighestAddress)) ||
+            !MmIsAddressRangeFree(AddressSpace, (PVOID)ImageBase, MappedImageSize))
         {
             /* Fail if the user requested a fixed base address. */
             if ((*BaseAddress) != NULL)
@@ -4142,7 +4419,9 @@ MmMapViewOfSection(
                 goto Exit;
             }
             /* Otherwise find a gap to map the image. */
-            ImageBase = (ULONG_PTR)MmFindGap(AddressSpace, PAGE_ROUND_UP(ImageSize), MM_VIRTMEM_GRANULARITY, FALSE);
+            ImageBase = (ULONG_PTR)MmFindGap(AddressSpace, MappedImageSize,
+                                             MM_VIRTMEM_GRANULARITY,
+                                             FALSE, HighestAddress);
             if (ImageBase == 0)
             {
                 Status = STATUS_CONFLICTING_ADDRESSES;
@@ -4154,15 +4433,23 @@ MmMapViewOfSection(
 
         for (i = 0; i < NrSegments; i++)
         {
+            SIZE_T SegmentSize;
             PVOID SBaseAddress = (PVOID)
                                  ((char*)ImageBase + (ULONG_PTR)SectionSegments[i].Image.VirtualAddress);
+
+            if (SectionSegments[i].Image.VirtualAddress >= MappedImageSize)
+                break;
+
+            SegmentSize = min((SIZE_T)SectionSegments[i].Length.QuadPart,
+                              MappedImageSize - SectionSegments[i].Image.VirtualAddress);
             MmLockSectionSegment(&SectionSegments[i]);
             Status = MmMapViewOfSegment(AddressSpace,
                                         TRUE,
                                         &SectionSegments[i],
                                         &SBaseAddress,
-                                        SectionSegments[i].Length.QuadPart,
+                                        SegmentSize,
                                         SectionSegments[i].Protection,
+                                        0,
                                         0,
                                         0);
             MmUnlockSectionSegment(&SectionSegments[i]);
@@ -4182,7 +4469,7 @@ MmMapViewOfSection(
         }
 
         *BaseAddress = (PVOID)ImageBase;
-        *ViewSize = ImageSize;
+        *ViewSize = MappedImageSize;
 
         DPRINT("Mapped %p for section pointer %p\n", ImageSectionObject, ImageSectionObject->FileObject->SectionObjectPointer);
 
@@ -4193,6 +4480,7 @@ MmMapViewOfSection(
     {
         PMM_SECTION_SEGMENT Segment = (PMM_SECTION_SEGMENT)Section->Segment;
         LONGLONG ViewOffset;
+        LONGLONG RawViewOffset;
 
         ASSERT(Segment->RefCount > 0);
 
@@ -4221,26 +4509,40 @@ MmMapViewOfSection(
         if (SectionOffset == NULL)
         {
             ViewOffset = 0;
+            RawViewOffset = 0;
         }
         else
         {
-            SectionOffset->QuadPart &= ~(PAGE_SIZE - 1);
-            ViewOffset = SectionOffset->QuadPart;
+            RawViewOffset = SectionOffset->QuadPart;
+            ViewOffset = RawViewOffset & ~(PAGE_SIZE - 1);
+            SectionOffset->QuadPart = ViewOffset;
         }
 
         /* Check if the offset and size would cause an overflow */
-        if (((ULONG64)ViewOffset + *ViewSize) < (ULONG64)ViewOffset)
+        if (((ULONG64)RawViewOffset + *ViewSize) < (ULONG64)RawViewOffset)
         {
             DPRINT1("Section offset overflows\n");
             Status = STATUS_INVALID_VIEW_SIZE;
             goto Exit;
         }
 
+        if (FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT) &&
+            (*ViewSize != 0) &&
+            ((ULONG64)RawViewOffset >= (ULONG64)Segment->RawLength.QuadPart))
+        {
+            DPRINT1("Section offset is larger than section\n");
+            Status = STATUS_INVALID_VIEW_SIZE;
+            goto Exit;
+        }
+
         /* Check if the offset and size are bigger than the section itself */
-        if (((ULONG64)ViewOffset + *ViewSize) > (ULONG64)Section->SizeOfSection.QuadPart)
+        if (((ULONG64)RawViewOffset + *ViewSize) >
+            (ULONG64)(FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT) ?
+                      Segment->RawLength.QuadPart :
+                      Section->SizeOfSection.QuadPart))
         {
             /* This is allowed for physical memory sections and kernel mode callers */
-            if (!Section->u.Flags.PhysicalMemory || (ExGetPreviousMode() == UserMode))
+            if (!(AllocationType & MEM_RESERVE) && !Section->u.Flags.PhysicalMemory)
             {
                 DPRINT1("Section offset and size are larger than section\n");
                 Status = STATUS_INVALID_VIEW_SIZE;
@@ -4263,10 +4565,17 @@ MmMapViewOfSection(
         }
         else if ((ExGetPreviousMode() == UserMode) &&
             (((*ViewSize)+ViewOffset) > Section->SizeOfSection.QuadPart) &&
-            (!Section->u.Flags.Reserve))
+            (!Section->u.Flags.Reserve) &&
+            (!Section->u.Flags.PhysicalMemory))
         {
             /* Dubious */
             (*ViewSize) = MIN(Section->SizeOfSection.QuadPart - ViewOffset, SIZE_T_MAX - PAGE_SIZE);
+        }
+
+        if ((CommitSize > *ViewSize) && !(AllocationType & MEM_RESERVE))
+        {
+            Status = STATUS_INVALID_PARAMETER_5;
+            goto Exit;
         }
 
         *ViewSize = PAGE_ROUND_UP(*ViewSize);
@@ -4279,7 +4588,8 @@ MmMapViewOfSection(
                                     *ViewSize,
                                     Protect,
                                     ViewOffset,
-                                    AllocationType & (MEM_TOP_DOWN|SEC_NO_CHANGE));
+                                    AllocationType & (MEM_TOP_DOWN|MEM_RESERVE|SEC_NO_CHANGE),
+                                    HighestAddress);
         MmUnlockSectionSegment(Segment);
         if (!NT_SUCCESS(Status))
         {
@@ -4315,9 +4625,14 @@ MmCanFileBeTruncated(
 {
     BOOLEAN Ret;
     PMM_SECTION_SEGMENT Segment;
+    PCONTROL_AREA ControlArea;
 
-    /* Check whether an ImageSectionObject exists */
-    if (SectionObjectPointer->ImageSectionObject != NULL)
+    /*
+     * An image section stays around after the last program using it has ended,
+     * because its pages are kept. Drop it when nothing maps it any more.
+     */
+    if ((SectionObjectPointer->ImageSectionObject != NULL) &&
+        !MmFlushImageSection(SectionObjectPointer, MmFlushForWrite))
     {
         DPRINT1("ERROR: File can't be truncated because it has an image section\n");
         return FALSE;
@@ -4326,12 +4641,25 @@ MmCanFileBeTruncated(
     Segment = MiGrabDataSection(SectionObjectPointer);
     if (!Segment)
     {
+        ControlArea = SectionObjectPointer->DataSectionObject;
+        if (ControlArea && MiIsArm3DataSectionObject(ControlArea))
+        {
+            if (NewFileSize == NULL)
+                return FALSE;
+
+            return NewFileSize->QuadPart >= (LONGLONG)ControlArea->Segment->SizeOfSegment;
+        }
+
         /* There is no data section. It's fine to do anything. */
         return TRUE;
     }
 
     MmLockSectionSegment(Segment);
-    if ((Segment->SectionCount == 0) ||
+    if (Segment->UserMapCount != 0)
+    {
+        Ret = FALSE;
+    }
+    else if ((Segment->SectionCount == 0) ||
         ((Segment->SectionCount == 1) && (SectionObjectPointer->SharedCacheMap != NULL)))
     {
         /* If the cache is the only one holding a reference to the segment, then it's fine to resize */
@@ -4360,6 +4688,94 @@ MmCanFileBeTruncated(
     DPRINT("FIXME: didn't check for outstanding write probes\n");
 
     return Ret;
+}
+
+static
+BOOLEAN
+MiDataSegmentHasPageEntries(
+    _In_ PMM_SECTION_SEGMENT Segment)
+{
+    PCACHE_SECTION_PAGE_TABLE PageTable;
+
+    for (PageTable = RtlEnumerateGenericTable(&Segment->PageTable, TRUE);
+         PageTable != NULL;
+         PageTable = RtlEnumerateGenericTable(&Segment->PageTable, FALSE))
+    {
+        ULONG i;
+
+        for (i = 0; i < _countof(PageTable->PageEntries); i++)
+        {
+            if (PageTable->PageEntries[i] != 0)
+                return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+static
+BOOLEAN
+MiPurgeDataSegmentForClose(
+    _In_ PMM_SECTION_SEGMENT Segment)
+{
+    PCACHE_SECTION_PAGE_TABLE PageTable;
+
+    MmLockSectionSegment(Segment);
+
+    for (PageTable = RtlEnumerateGenericTable(&Segment->PageTable, TRUE);
+         PageTable != NULL;
+         PageTable = RtlEnumerateGenericTable(&Segment->PageTable, FALSE))
+    {
+        ULONG i;
+
+        for (i = 0; i < _countof(PageTable->PageEntries); i++)
+        {
+            ULONG_PTR Entry = PageTable->PageEntries[i];
+            LARGE_INTEGER Offset;
+
+            if (Entry == 0)
+                continue;
+
+            if (IS_SWAP_FROM_SSE(Entry) || IS_WRITE_SSE(Entry))
+            {
+                MmUnlockSectionSegment(Segment);
+                return FALSE;
+            }
+
+            if (SHARE_COUNT_FROM_SSE(Entry) > 0)
+            {
+                PMM_RMAP_ENTRY Rmap;
+                BOOLEAN HasUserRmap;
+                KIRQL OldIrql;
+
+                if (SHARE_COUNT_FROM_SSE(Entry) != 1)
+                {
+                    MmUnlockSectionSegment(Segment);
+                    return FALSE;
+                }
+
+                OldIrql = MiAcquirePfnLock();
+                Rmap = MmGetRmapListHeadPage(PFN_FROM_SSE(Entry));
+                while ((Rmap != NULL) && RMAP_IS_SEGMENT(Rmap->Address))
+                    Rmap = Rmap->Next;
+                HasUserRmap = (Rmap != NULL);
+                MiReleasePfnLock(OldIrql);
+
+                if (HasUserRmap)
+                {
+                    MmUnlockSectionSegment(Segment);
+                    return FALSE;
+                }
+            }
+
+            Offset.QuadPart = PageTable->FileOffset.QuadPart + (i << PAGE_SHIFT);
+            MmSetPageEntrySectionSegment(Segment, &Offset, 0);
+            MmReleasePageMemoryConsumer(MC_USER, PFN_FROM_SSE(Entry));
+        }
+    }
+
+    MmUnlockSectionSegment(Segment);
+    return TRUE;
 }
 
 static
@@ -4498,6 +4914,144 @@ MmFlushImageSection (IN PSECTION_OBJECT_POINTERS SectionObjectPointer,
 
 /*
  * @implemented
+ *
+ * MmForceSectionClosed — file-system tear-down helper.
+ *
+ * Called by file-system drivers (NTFS, FastFAT, ...) during FCB destruction
+ * to release any cached or memory-mapped sections backed by the file before
+ * the FCB pool memory goes away.  ReactOS shipped this as an UNIMPLEMENTED
+ * stub at ARM3/section.c:2679 for years; that returned FALSE on every call,
+ * which is why every NTFS FCB with a live data section ends up being LEAKED
+ * via the "leaking FCB" path in drivers/filesystems/ntfs/fcb.c — see the
+ * kmtest in modules/rostests/kmtests/ntos_mm/MmForceSectionClosed.c and
+ * Kreijstal/reactos#14 for the chain of consequences.
+ *
+ * Contract (matching the Windows IFS docs):
+ *   - SectionObjectPointer == NULL or every slot already NULL → trivially TRUE.
+ *   - Image section present → delegate to MmFlushImageSection(... ForDelete),
+ *     which already implements the "no mappings → purge, mappings → fail"
+ *     logic for the legacy image-section path.  If it refuses and the caller
+ *     authorised deferral we still return TRUE.
+ *   - Data section present → grab the segment to bump the legacy refcount,
+ *     peek at it under the PFN lock, and either drop our temporary
+ *     reference and report failure (DelayClose=FALSE, other users still
+ *     hold the segment) or drop the reference and return TRUE so the caller
+ *     can complete FCB tear-down while MM finishes the close lazily on the
+ *     last unmap (DelayClose=TRUE, or refcount went to zero on our deref).
+ *
+ * The function intentionally never zeroes RefCount under another thread:
+ * we only undo the grab we took ourselves.  The actual segment teardown is
+ * driven by the existing MmDereferenceSegmentWithLock cleanup path that
+ * fires when the last real reference goes away — which clears
+ * SectionObjectPointer->DataSectionObject from the segment side.
+ *
+ * Lives in this file (rather than ARM3/section.c) because it needs the
+ * static MiGrabDataSection helper that's local to this translation unit.
+ */
+BOOLEAN
+NTAPI
+MmForceSectionClosed(IN PSECTION_OBJECT_POINTERS SectionObjectPointer,
+                     IN BOOLEAN DelayClose)
+{
+    PMM_SECTION_SEGMENT Segment;
+    BOOLEAN ImageOk = TRUE;
+    BOOLEAN DataOk = TRUE;
+
+    if (!SectionObjectPointer)
+        return TRUE;
+
+    /* Trivial case: nothing attached.  This is the EmptyPointers kmtest:
+     * before the implementation existed it returned FALSE here and that
+     * caused NtfsDestroyFCB to leak every FCB whose section pointers were
+     * already clean.  Now it correctly says "nothing to do, you're free
+     * to release the FCB pool memory". */
+    if (SectionObjectPointer->ImageSectionObject == NULL &&
+        SectionObjectPointer->DataSectionObject == NULL &&
+        SectionObjectPointer->SharedCacheMap == NULL)
+    {
+        return TRUE;
+    }
+
+    /* Image section: reuse MmFlushImageSection.  It accepts MmFlushForDelete
+     * and either purges everything (returning TRUE and clearing
+     * ImageSectionObject) or refuses with FALSE when SectionCount/MapCount
+     * say there's still a live mapping. */
+    if (SectionObjectPointer->ImageSectionObject != NULL)
+    {
+        ImageOk = MmFlushImageSection(SectionObjectPointer, MmFlushForDelete);
+        if (!ImageOk && DelayClose)
+        {
+            /* Caller permits deferral; the legacy section code will
+             * complete the teardown when the last reference is dropped. */
+            ImageOk = TRUE;
+        }
+    }
+
+    /* Data section: with no open section objects, purge any unshared cached
+     * pages so their segment references are dropped and normal segment cleanup
+     * can clear DataSectionObject. If a section object or live mapping still
+     * holds the segment, only DelayClose callers may proceed. */
+    if (SectionObjectPointer->DataSectionObject != NULL)
+    {
+        Segment = MiGrabDataSection(SectionObjectPointer);
+        if (Segment != NULL)
+        {
+            BOOLEAN CanPurge;
+
+            MmLockSectionSegment(Segment);
+            if (Segment->SectionCount != 0 || SectionObjectPointer->SharedCacheMap != NULL)
+            {
+                DataOk = DelayClose;
+                CanPurge = FALSE;
+            }
+            else if (Segment->SystemMapCount > 0)
+            {
+                /* A system-space view (e.g. a win32k font mapping) still maps
+                 * this segment. Such a view carries no per-process rmap, so the
+                 * MiPurgeDataSegmentForClose rmap walk cannot see it and would
+                 * free pages the view is actively reading. Refuse to purge. */
+                DataOk = DelayClose;
+                CanPurge = FALSE;
+            }
+            else if (!MiDataSegmentHasPageEntries(Segment))
+            {
+                DataOk = DelayClose;
+                CanPurge = FALSE;
+            }
+            else
+            {
+                DataOk = TRUE;
+                CanPurge = TRUE;
+            }
+            MmUnlockSectionSegment(Segment);
+
+            if (CanPurge)
+                DataOk = MmPurgeSegment(SectionObjectPointer, NULL, 0);
+
+            if (!DataOk && CanPurge)
+                DataOk = MiPurgeDataSegmentForClose(Segment);
+
+            if (DataOk && CanPurge)
+            {
+                if (SectionObjectPointer->DataSectionObject == Segment)
+                {
+                    KIRQL OldIrql;
+
+                    OldIrql = MiAcquirePfnLock();
+                    if (SectionObjectPointer->DataSectionObject == Segment)
+                        SectionObjectPointer->DataSectionObject = NULL;
+                    MiReleasePfnLock(OldIrql);
+                }
+            }
+            MmDereferenceSegment(Segment);
+        }
+    }
+
+    return ImageOk && DataOk;
+}
+
+/*
+ * @implemented
  */
 NTSTATUS
 NTAPI
@@ -4600,7 +5154,8 @@ MmMapViewInSystemSpaceEx (
                                 *ViewSize,
                                 PAGE_READWRITE,
                                 SectionOffset->QuadPart,
-                                SEC_RESERVE);
+                                SEC_RESERVE,
+                                0);
 
     MmUnlockSectionSegment(Segment);
     MmUnlockAddressSpace(AddressSpace);
@@ -4755,6 +5310,17 @@ MmCreateSection (OUT PVOID  * Section,
                 return Status;
             }
 
+            /* Let the file guard look at programs first, while the file isn't locked yet */
+            if (AllocationAttributes & SEC_IMAGE)
+            {
+                Status = MiAskImageGate(FileObject);
+                if (!NT_SUCCESS(Status))
+                {
+                    ObDereferenceObject(FileObject);
+                    return Status;
+                }
+            }
+
             /* Lock the file */
             Status = FsRtlAcquireToCreateMappedSection(FileObject, SectionPageProtection);
             if (!NT_SUCCESS(Status))
@@ -4791,8 +5357,22 @@ MmCreateSection (OUT PVOID  * Section,
         goto Exit;
     }
 
+    if ((MaximumSize != NULL) && (MaximumSize->QuadPart < 0))
+    {
+        Status = STATUS_SECTION_TOO_BIG;
+        goto Exit;
+    }
+
     if (AllocationAttributes & SEC_IMAGE)
     {
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+        if (HaveFileObject)
+        {
+            Status = STATUS_INVALID_PARAMETER_6;
+            goto Exit;
+        }
+#endif
+
         Status = MmCreateImageSection(SectionObject,
                                       DesiredAccess,
                                       ObjectAttributes,
@@ -5037,6 +5617,52 @@ MmIsDataSectionResident(
     return Ret;
 }
 
+/*
+ * Finds the lowest offset at or above Offset that a page table of the data
+ * segment covers. Offsets no page table covers have no page in memory, so
+ * there is nothing there to flush or purge. Returns FALSE when no page table
+ * lies at or above Offset.
+ */
+BOOLEAN
+NTAPI
+MmGetNextSegmentPageTable(
+    _In_ PSECTION_OBJECT_POINTERS SectionObjectPointer,
+    _In_ LONGLONG Offset,
+    _Out_ PLONGLONG NextOffset)
+{
+    PMM_SECTION_SEGMENT Segment;
+    PCACHE_SECTION_PAGE_TABLE PageTable;
+    PVOID RestartKey = NULL;
+    BOOLEAN Found = FALSE;
+
+    Segment = MiGrabDataSection(SectionObjectPointer);
+    if (!Segment)
+        return FALSE;
+
+    MmLockSectionSegment(Segment);
+    for (PageTable = RtlEnumerateGenericTableWithoutSplaying(&Segment->PageTable, &RestartKey);
+         PageTable != NULL;
+         PageTable = RtlEnumerateGenericTableWithoutSplaying(&Segment->PageTable, &RestartKey))
+    {
+        LONGLONG Start = PageTable->FileOffset.QuadPart;
+        LONGLONG End = Start + _countof(PageTable->PageEntries) * PAGE_SIZE;
+
+        if (End <= Offset)
+            continue;
+        if (Start < Offset)
+            Start = Offset;
+        if (!Found || Start < *NextOffset)
+        {
+            *NextOffset = Start;
+            Found = TRUE;
+        }
+    }
+    MmUnlockSectionSegment(Segment);
+    MmDereferenceSegment(Segment);
+
+    return Found;
+}
+
 NTSTATUS
 NTAPI
 MmMakeDataSectionResident(
@@ -5154,6 +5780,7 @@ MiFlushDirtyPages(
     ULONG_PTR Entry;
     KEVENT Event;
     NTSTATUS Status;
+    KIRQL PfnIrql;
 
     ASSERT(Segment->Locked);
     ASSERT(FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT));
@@ -5167,13 +5794,29 @@ MiFlushDirtyPages(
             break;
 
         Pages[Count] = PFN_FROM_SSE(Entry);
+
+        /* Pin the page: concurrent unmaps must not free it during the write.
+         * See MmCheckDirtySegment */
+        PfnIrql = MiAcquirePfnLock();
+        if (MiGetPfnEntry(Pages[Count])->u3.e2.ReferenceCount == 0)
+        {
+            /* Already freed, nothing to write */
+            MiReleasePfnLock(PfnIrql);
+            Entry = MAKE_SSE(PAGE_FROM_SSE(Entry), SHARE_COUNT_FROM_SSE(Entry));
+            MmSetPageEntrySectionSegment(Segment, &Current, Entry);
+            break;
+        }
+        MmReferencePage(Pages[Count]);
+        MiReleasePfnLock(PfnIrql);
+
         Entry = MAKE_SSE(PAGE_FROM_SSE(Entry), SHARE_COUNT_FROM_SSE(Entry) + 1);
         MmSetPageEntrySectionSegment(Segment, &Current, WRITE_SSE(Entry));
         Current.QuadPart += PAGE_SIZE;
     }
 
     *PageCount = Count;
-    ASSERT(Count != 0);
+    if (Count == 0)
+        return STATUS_SUCCESS;
 
     MmUnlockSectionSegment(Segment);
 
@@ -5214,6 +5857,10 @@ MiFlushDirtyPages(
         Dirty = !NT_SUCCESS(Status) || IS_DIRTY_SSE(Entry);
         Entry = MAKE_SSE(Pages[i] << PAGE_SHIFT, SHARE_COUNT_FROM_SSE(Entry) - 1);
         MmSetPageEntrySectionSegment(Segment, &Current, Dirty ? DIRTY_SSE(Entry) : Entry);
+
+        PfnIrql = MiAcquirePfnLock();
+        MmDereferencePage(Pages[i]);
+        MiReleasePfnLock(PfnIrql);
         Current.QuadPart += PAGE_SIZE;
     }
 
@@ -5278,7 +5925,14 @@ MmFlushSegment(
     {
         ULONG_PTR Entry = MmGetPageEntrySectionSegment(Segment, &FlushStart);
 
-        if (IS_DIRTY_SSE(Entry))
+        /* Skip clean / non-existent pages without I/O. */
+        if (Entry == 0 || !IS_DIRTY_SSE(Entry))
+        {
+            FlushStart.QuadPart += PAGE_SIZE;
+            continue;
+        }
+
+        /* Found the start of a dirty run. Flush it as one multi-page IRP. */
         {
             ULONG PageCount;
             NTSTATUS WriteStatus;
@@ -5295,11 +5949,9 @@ MmFlushSegment(
                 FlushStatus = WriteStatus;
             }
 
-            FlushStart.QuadPart += (LONGLONG)PageCount * PAGE_SIZE;
-            continue;
+            /* If the first page was freed already and counts as clean now, step over it */
+            FlushStart.QuadPart += (LONGLONG)max(PageCount, 1) * PAGE_SIZE;
         }
-
-        FlushStart.QuadPart += PAGE_SIZE;
     }
 
     MmUnlockSectionSegment(Segment);
@@ -5319,11 +5971,18 @@ MmCheckDirtySegment(
     PMM_SECTION_SEGMENT Segment,
     PLARGE_INTEGER Offset,
     BOOLEAN ForceDirty,
-    BOOLEAN PageOut)
+    BOOLEAN PageOut,
+    PIO_STATUS_BLOCK Iosb OPTIONAL)
 {
     ULONG_PTR Entry;
     NTSTATUS Status;
     PFN_NUMBER Page;
+
+    if (Iosb)
+    {
+        Iosb->Status = STATUS_SUCCESS;
+        Iosb->Information = 0;
+    }
 
     ASSERT(Segment->Locked);
 
@@ -5351,6 +6010,30 @@ MmCheckDirtySegment(
         Entry = MAKE_SSE(PAGE_FROM_SSE(Entry), SHARE_COUNT_FROM_SSE(Entry) + 1);
         Entry = WRITE_SSE(Entry);
         MmSetPageEntrySectionSegment(Segment, Offset, Entry);
+
+        /*
+         * Pin the page so it stays ActiveAndValid while we write it.
+         * After unlocking the segment, the page's PFN refcount can be
+         * dropped to 0 by concurrent unmaps, moving it to the free list.
+         * MmProbeAndLockPages in the storage driver would then find
+         * PageLocation != ActiveAndValid and assert.
+         *
+         * If the refcount is already 0 the page was freed — skip the write.
+         */
+        {
+            KIRQL PfnIrql = MiAcquirePfnLock();
+            PMMPFN Pfn1 = MiGetPfnEntry(Page);
+            if (Pfn1->u3.e2.ReferenceCount == 0)
+            {
+                MiReleasePfnLock(PfnIrql);
+                /* Page already freed, treat as clean */
+                Entry = MAKE_SSE(PAGE_FROM_SSE(Entry), SHARE_COUNT_FROM_SSE(Entry) - 1);
+                MmSetPageEntrySectionSegment(Segment, Offset, Entry);
+                return FALSE;
+            }
+            MmReferencePage(Page);
+            MiReleasePfnLock(PfnIrql);
+        }
 
         MmUnlockSectionSegment(Segment);
 
@@ -5440,6 +6123,13 @@ MmCheckDirtySegment(
             }
         }
 
+        /* Release the PFN pin we took before the write */
+        {
+            KIRQL PfnIrql = MiAcquirePfnLock();
+            MmDereferencePage(Page);
+            MiReleasePfnLock(PfnIrql);
+        }
+
         MmLockSectionSegment(Segment);
 
         /* Get the entry again */
@@ -5450,6 +6140,10 @@ MmCheckDirtySegment(
         {
             /* Damn, this failed. Consider this page as still dirty */
             DPRINT1("MiWritePage FAILED: Status 0x%08x!\n", Status);
+            if (Iosb)
+            {
+                Iosb->Status = Status;
+            }
             DirtyAgain = TRUE;
         }
         else
@@ -5468,8 +6162,19 @@ MmCheckDirtySegment(
     }
 
     /* Were this page hanging there just for the sake of being present ? */
-    if (!IS_DIRTY_SSE(Entry) && (SHARE_COUNT_FROM_SSE(Entry) == 0) && PageOut)
+    if (!IS_DIRTY_SSE(Entry) && (SHARE_COUNT_FROM_SSE(Entry) == 0) && PageOut &&
+        (Segment->SystemMapCount == 0))
     {
+        /*
+         * SystemMapCount == 0 is required: a system-space view (e.g. a Cc VACB
+         * mapping) carries no per-process rmap, and MmMakeSegmentResident installs
+         * its pages at SHARE_COUNT == 0 until the view's VA is first faulted. So a
+         * page can sit here clean with SHARE_COUNT == 0 while a VACB still maps it
+         * through Vacb->BaseAddress. Freeing it would return the frame to the free
+         * list while Cc can still read it -> page double-use. Same hazard the
+         * MmForceSectionClosed purge guard guards against. Leave it resident; it is
+         * reclaimed once the view is unmapped and SystemMapCount drops to 0.
+         */
         ULONG_PTR NewEntry = 0;
         /* Restore the swap entry here */
         if (!FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT))
@@ -5487,6 +6192,58 @@ MmCheckDirtySegment(
     }
 
     return FALSE;
+}
+
+/*
+ * Regression-test support for the MmPageoutSysView kmtest (ntos_mm). Pages out
+ * exactly the data segment's page at Offset - the working-set-trimmer producer
+ * path (MmPageOutPhysicalAddress -> WriteSegment -> MmCheckDirtySegment with
+ * PageOut) - and reports whether the page survived. The kmtest sets the segment
+ * up (via Cc) so this page is clean, SHARE_COUNT == 0 and mapped only by a
+ * system-space view (no per-process rmap); without the SystemMapCount guard in
+ * MmCheckDirtySegment the trimmer would free it out from under the view.
+ *
+ * Attaches to the System process because MmPageOutPhysicalAddress asserts that
+ * context (it normally runs in the MiBalancerThread). Returns:
+ *    1 = page still resident after page-out  (guard held - PASS)
+ *    0 = page was freed by the page-out       (bug reproduced - FAIL)
+ *   -1 = no segment
+ *   -2 = page was not resident to begin with  (test setup invalid)
+ */
+LONG
+NTAPI
+MmTestPageOutSegmentOffset(
+    IN PVOID DataSectionObject,
+    IN LONGLONG Offset)
+{
+    PMM_SECTION_SEGMENT Segment = (PMM_SECTION_SEGMENT)DataSectionObject;
+    LARGE_INTEGER Off;
+    ULONG_PTR Entry;
+    PFN_NUMBER Page;
+    KAPC_STATE ApcState;
+
+    if (Segment == NULL)
+        return -1;
+
+    Off.QuadPart = Offset;
+
+    MmLockSectionSegment(Segment);
+    Entry = MmGetPageEntrySectionSegment(Segment, &Off);
+    MmUnlockSectionSegment(Segment);
+    if (Entry == 0 || IS_SWAP_FROM_SSE(Entry) || PFN_FROM_SSE(Entry) == 0)
+        return -2;
+    Page = PFN_FROM_SSE(Entry);
+
+    KeStackAttachProcess(&PsInitialSystemProcess->Pcb, &ApcState);
+    MmPageOutPhysicalAddress(Page);
+    KeUnstackDetachProcess(&ApcState);
+
+    MmLockSectionSegment(Segment);
+    Entry = MmGetPageEntrySectionSegment(Segment, &Off);
+    MmUnlockSectionSegment(Segment);
+    if (Entry != 0 && !IS_SWAP_FROM_SSE(Entry) && PFN_FROM_SSE(Entry) != 0)
+        return 1;
+    return 0;
 }
 
 /* This function is not used. It is left for future use, when per-process

@@ -23,8 +23,8 @@
 
 #include <fslib/vfatlib.h>
 #include <fslib/btrfslib.h>
-#include <fslib/ntfslib.h>
 // #include <fslib/ext2lib.h>
+#include <fslib/ntfslib.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -162,10 +162,10 @@ static FILE_SYSTEM RegisteredFileSystems[] =
      * determine whether to use FAT12/16 or FAT32. */
     { L"FAT"  , VfatFormat, VfatChkdsk },
     { L"FAT32", VfatFormat, VfatChkdsk },
-    { L"NTFS" , NtfsFormat, NtfsChkdsk },
 #if 0
     { L"FATX" , VfatxFormat, VfatxChkdsk },
 #endif
+    { L"NTFS" , NtfsFormat, NtfsChkdsk },
     { L"BTRFS", BtrfsFormat, BtrfsChkdsk },
 #if 0
     { L"EXT2" , Ext2Format, Ext2Chkdsk },
@@ -1145,8 +1145,16 @@ FsVolCommitOpsQueue(
      * we must perform a file system check of both the system and the
      * installation volumes.
      */
-    SystemVolume->NeedsCheck = TRUE;
-    InstallVolume->NeedsCheck = TRUE;
+    /* Only volumes that are actually formatted can be checked. An unformatted
+     * one is about to go through the format queue; DoFormatting() schedules the
+     * check itself once the format has succeeded. Scheduling it here regardless
+     * meant that a volume whose format was skipped or failed still entered the
+     * check queue, which then tripped ASSERT(Volume->FormatState == Formatted)
+     * (observed on a fresh install onto a newly created partition). */
+    if (SystemVolume->FormatState == Formatted)
+        SystemVolume->NeedsCheck = TRUE;
+    if (InstallVolume->FormatState == Formatted)
+        InstallVolume->NeedsCheck = TRUE;
 
     Result = FsVolCallback(Context,
                            FSVOLNOTIFY_STARTQUEUE,
@@ -1249,8 +1257,12 @@ NextFormat:
         Success = FALSE;
         goto Quit;
     }
-    /* Schedule a check for this volume */
-    Volume->NeedsCheck = TRUE;
+    /* Schedule a check for this volume, but only if it really did get
+     * formatted: DoFormatting() also returns here when the format was skipped
+     * (callback != FSVOL_DOIT) or failed and the error was skipped, and an
+     * unformatted volume cannot be checked. */
+    if (Volume->FormatState == Formatted)
+        Volume->NeedsCheck = TRUE;
     /* Go to the next volume to be formatted */
     goto NextFormat;
 

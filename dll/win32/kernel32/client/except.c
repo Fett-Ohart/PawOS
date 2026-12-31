@@ -84,6 +84,12 @@ _dump_context(PCONTEXT pc)
     DbgPrint("R4:  %08lx   R5:  %08lx   R6:  %08lx   R7:  %08lx\n", pc->R4, pc->R5, pc->R6, pc->R7);
     DbgPrint("R8:  %08lx   R9:  %08lx   R10: %08lx   R11: %08lx\n", pc->R8, pc->R9, pc->R10, pc->R11);
     DbgPrint("R12: %08lx   CPSR: %08lx  FPSCR: %08lx\n", pc->R12, pc->Cpsr, pc->Fpscr);
+#elif defined(_M_ARM64)
+    DbgPrint("PC:  %I64x   LR:  %I64x   SP:  %I64x\n", pc->Pc, pc->Lr, pc->Sp);
+    DbgPrint("X0:  %I64x   X1:  %I64x   X2:  %I64x   X3:  %I64x\n", pc->X0, pc->X1, pc->X2, pc->X3);
+    DbgPrint("X4:  %I64x   X5:  %I64x   X6:  %I64x   X7:  %I64x\n", pc->X4, pc->X5, pc->X6, pc->X7);
+    DbgPrint("X8:  %I64x   X9:  %I64x   X10: %I64x   X11: %I64x\n", pc->X8, pc->X9, pc->X10, pc->X11);
+    DbgPrint("X12: %I64x   FP:  %I64x   CPSR: %08lx\n", pc->X12, pc->Fp, pc->Cpsr);
 #else
     #error "Unknown architecture"
 #endif
@@ -150,6 +156,32 @@ PrintStackTrace(IN PEXCEPTION_POINTERS ExceptionInfo)
                 break;
 
             Frame = (PULONG)Frame[0];
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        DbgPrint("<error dumping stack trace: 0x%x>\n", _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+#elif defined(_M_AMD64)
+    /* No frame pointers to follow here, so list the values on the stack that
+     * point into a loaded module. Some of them are leftovers of older calls. */
+    DbgPrint("Possible callers:\n");
+
+    _SEH2_TRY
+    {
+        UINT i, Found = 0;
+        PULONG64 Stack = (PULONG64)(ContextRecord->Rsp & ~7ULL);
+
+        for (i = 0; i < 512 && Found < 24 && (PVOID)&Stack[i] < NtCurrentTeb()->NtTib.StackBase; i++)
+        {
+            if (!RtlPcToFileHeader((PVOID)Stack[i], &StartAddr))
+                continue;
+
+            _module_name_from_addr((const void*)Stack[i], &StartAddr,
+                                   szMod, sizeof(szMod), &szModFile);
+            DbgPrint("<%s:%x>\n", szModFile, (ULONG_PTR)Stack[i] - (ULONG_PTR)StartAddr);
+            Found++;
         }
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -784,6 +816,80 @@ SetErrorMode(IN UINT uMode)
 /*
  * @implemented
  */
+DWORD
+WINAPI
+GetThreadErrorMode(VOID)
+{
+    ULONG RtlErrorMode;
+    DWORD ErrorMode = 0;
+
+    /* The per-thread error mode lives in the TEB in its RTL form */
+    RtlErrorMode = RtlGetThreadErrorMode();
+
+    /* Translate the RTL flags back to their Win32 SEM_* counterparts */
+    if (RtlErrorMode & RTL_SEM_FAILCRITICALERRORS)
+        ErrorMode |= SEM_FAILCRITICALERRORS;
+    if (RtlErrorMode & RTL_SEM_NOGPFAULTERRORBOX)
+        ErrorMode |= SEM_NOGPFAULTERRORBOX;
+    if (RtlErrorMode & RTL_SEM_NOALIGNMENTFAULTEXCEPT)
+        ErrorMode |= SEM_NOOPENFILEERRORBOX;
+
+    return ErrorMode;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+SetThreadErrorMode(IN DWORD dwNewMode,
+                   OUT LPDWORD lpOldMode OPTIONAL)
+{
+    NTSTATUS Status;
+    ULONG RtlNewMode = 0, RtlOldMode = 0;
+
+    /* Only these three Win32 flags are accepted (note: not SEM_NOALIGNMENTFAULTEXCEPT) */
+    if (dwNewMode & ~(SEM_FAILCRITICALERRORS |
+                      SEM_NOGPFAULTERRORBOX |
+                      SEM_NOOPENFILEERRORBOX))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    /* Translate the Win32 SEM_* flags to their RTL counterparts */
+    if (dwNewMode & SEM_FAILCRITICALERRORS)
+        RtlNewMode |= RTL_SEM_FAILCRITICALERRORS;
+    if (dwNewMode & SEM_NOGPFAULTERRORBOX)
+        RtlNewMode |= RTL_SEM_NOGPFAULTERRORBOX;
+    if (dwNewMode & SEM_NOOPENFILEERRORBOX)
+        RtlNewMode |= RTL_SEM_NOALIGNMENTFAULTEXCEPT;
+
+    Status = RtlSetThreadErrorMode(RtlNewMode, &RtlOldMode);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    /* Return the previous mode, translated back to the Win32 flags */
+    if (lpOldMode)
+    {
+        *lpOldMode = 0;
+        if (RtlOldMode & RTL_SEM_FAILCRITICALERRORS)
+            *lpOldMode |= SEM_FAILCRITICALERRORS;
+        if (RtlOldMode & RTL_SEM_NOGPFAULTERRORBOX)
+            *lpOldMode |= SEM_NOGPFAULTERRORBOX;
+        if (RtlOldMode & RTL_SEM_NOALIGNMENTFAULTEXCEPT)
+            *lpOldMode |= SEM_NOOPENFILEERRORBOX;
+    }
+
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
 LPTOP_LEVEL_EXCEPTION_FILTER
 WINAPI
 DECLSPEC_HOTPATCH
@@ -815,7 +921,7 @@ IsBadReadPtr(IN LPCVOID lp,
     if (!lp) return TRUE;
 
     /* Get the page size */
-    PageSize = BaseStaticServerData->SysInfo.PageSize;
+    PageSize = WOW64_READ_ULONG_FIELD(BaseStaticServerData, BASE_STATIC_SERVER_DATA, SysInfo.PageSize);
 
     /* Calculate start and end */
     Current = (volatile CHAR*)lp;
@@ -893,7 +999,7 @@ IsBadWritePtr(IN LPVOID lp,
     if (!lp) return TRUE;
 
     /* Get the page size */
-    PageSize = BaseStaticServerData->SysInfo.PageSize;
+    PageSize = WOW64_READ_ULONG_FIELD(BaseStaticServerData, BASE_STATIC_SERVER_DATA, SysInfo.PageSize);
 
     /* Calculate start and end */
     Current = (volatile CHAR*)lp;
@@ -1044,5 +1150,30 @@ GetLastError(VOID)
     /* Return the current value */
     return NtCurrentTeb()->LastErrorValue;
 }
+
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+/*
+ * @implemented
+ *
+ * Win7+ fail-fast exception API: terminate the process unconditionally
+ * with the fail-fast status, bypassing all unhandled-exception filters.
+ * Used by CRT __fastfail and friends to abort on integrity violations
+ * (stack-cookie failure, heap corruption, etc.).  Real Windows can
+ * optionally route through a Watson-style reporter; we just terminate,
+ * which is the documented worst-case behaviour and matches the runtime
+ * contract callers rely on.
+ */
+VOID
+WINAPI
+RaiseFailFastException(IN PEXCEPTION_RECORD ExceptionRecord OPTIONAL,
+                       IN PCONTEXT ContextRecord OPTIONAL,
+                       IN DWORD Flags)
+{
+    (void)ExceptionRecord;
+    (void)ContextRecord;
+    (void)Flags;
+    TerminateProcess(GetCurrentProcess(), STATUS_FAIL_FAST_EXCEPTION);
+}
+#endif
 
 /* EOF */

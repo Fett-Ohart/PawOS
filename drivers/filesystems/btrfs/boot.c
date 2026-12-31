@@ -46,6 +46,88 @@ typedef struct {
     ULONG ExtensionFlags;
 } DEVOBJ_EXTENSION2;
 
+#ifdef __REACTOS__
+static bool get_system_root();
+
+static bool query_link(UNICODE_STRING* name, UNICODE_STRING* target) {
+    OBJECT_ATTRIBUTES objatt;
+    NTSTATUS Status;
+    HANDLE h;
+
+    InitializeObjectAttributes(&objatt, name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+
+    Status = ZwOpenSymbolicLinkObject(&h, GENERIC_READ, &objatt);
+    if (!NT_SUCCESS(Status))
+        return false;
+
+    target->Length = 0;
+    Status = ZwQuerySymbolicLinkObject(h, target, NULL);
+    NtClose(h);
+
+    return NT_SUCCESS(Status);
+}
+
+// Is this the volume that we are being started from right now? Until it is
+// mounted, \\SystemRoot points to its ARC name, and that to its device. Other
+// volumes may well be looked at before that moment.
+bool is_starting_from(PDEVICE_OBJECT devobj, uint8_t* uuid) {
+    PDEVICE_OBJECT base;
+    NTSTATUS Status;
+    static const WCHAR system_root[] = L"\\SystemRoot";
+    static const WCHAR arc_prefix[] = L"\\ArcName\\";
+    UNICODE_STRING name, target, prefix;
+    WCHAR buf[2][128];
+    struct {
+        OBJECT_NAME_INFORMATION info;
+        WCHAR buf[128];
+    } devname;
+    ULONG retlen, n, i;
+
+    // a team of drives has its UUID in the ARC name
+    if (get_system_root() && RtlCompareMemory(uuid, boot_uuid, BTRFS_UUID_SIZE) == BTRFS_UUID_SIZE)
+        return true;
+
+    // filters on top have no name
+    base = IoGetDeviceAttachmentBaseRef(devobj);
+    Status = ObQueryNameString(base, &devname.info, sizeof(devname), &retlen);
+    ObDereferenceObject(base);
+    if (!NT_SUCCESS(Status) || devname.info.Name.Length == 0)
+        return false;
+
+    RtlInitUnicodeString(&name, system_root);
+    RtlInitUnicodeString(&prefix, arc_prefix);
+
+    target.Buffer = buf[0];
+    target.MaximumLength = sizeof(buf[0]);
+
+    if (!query_link(&name, &target) || !RtlPrefixUnicodeString(&prefix, &target, true))
+        return false;
+
+    // cut off the folder
+    for (i = prefix.Length / sizeof(WCHAR); i < target.Length / sizeof(WCHAR); i++) {
+        if (target.Buffer[i] == '\\') {
+            target.Length = (USHORT)(i * sizeof(WCHAR));
+            break;
+        }
+    }
+
+    // from the ARC name to \Device\Harddisk0\Partition1, and on to \Device\HarddiskVolume1
+    for (n = 1; n < 5; n++) {
+        name = target;
+        target.Buffer = buf[n & 1];
+        target.MaximumLength = sizeof(buf[0]);
+
+        if (!query_link(&name, &target))
+            return false;
+
+        if (RtlEqualUnicodeString(&target, &devname.info.Name, true))
+            return true;
+    }
+
+    return false;
+}
+#endif
+
 static bool get_system_root() {
     NTSTATUS Status;
     HANDLE h;

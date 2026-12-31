@@ -47,7 +47,6 @@ static    LPWINE_TIMERENTRY 	TIME_TimersList;
 static    HANDLE                TIME_hKillEvent;
 static    HANDLE                TIME_hWakeEvent;
 static    BOOL                  TIME_TimeToDie = TRUE;
-static    LARGE_INTEGER         TIME_qpcFreq;
 
 /*
  * Some observations on the behavior of winmm on Windows.
@@ -425,13 +424,6 @@ MMRESULT WINAPI timeBeginPeriod(UINT wPeriod)
     if (wPeriod < MMSYSTIME_MININTERVAL || wPeriod > MMSYSTIME_MAXINTERVAL)
         return TIMERR_NOCANDO;
 
-    /*  High resolution timer requested, use QPC */
-    if (wPeriod <= 5 && TIME_qpcFreq.QuadPart == 0)
-    {
-        if (QueryPerformanceFrequency(&TIME_qpcFreq))
-            TIME_qpcFreq.QuadPart /= 1000;
-    }
-
     if (wPeriod > MMSYSTIME_MININTERVAL)
     {
         WARN("Stub; we set our timer resolution at minimum\n");
@@ -448,10 +440,6 @@ MMRESULT WINAPI timeEndPeriod(UINT wPeriod)
     if (wPeriod < MMSYSTIME_MININTERVAL || wPeriod > MMSYSTIME_MAXINTERVAL)
         return TIMERR_NOCANDO;
 
-    /*  High resolution timer no longer requested, stop using QPC */
-    if (wPeriod <= 5 && TIME_qpcFreq.QuadPart != 0)
-        TIME_qpcFreq.QuadPart = 0;
-
     if (wPeriod > MMSYSTIME_MININTERVAL)
     {
         WARN("Stub; we set our timer resolution at minimum\n");
@@ -460,12 +448,70 @@ MMRESULT WINAPI timeEndPeriod(UINT wPeriod)
 }
 
 /**************************************************************************
+ *           TIME_Now
+ *
+ * The time since the start of the system in units of 100 ns, on the same clock
+ * as GetTickCount, so everyone in the system agrees on it. That clock only moves
+ * with the timer interrupt. The performance counter fills in the steps between
+ * two interrupts, but never leads further away than one of them. The result
+ * never goes backwards, whatever timeBeginPeriod and timeEndPeriod do.
+ */
+static LONGLONG TIME_Now(void)
+{
+    /* KUSER_SHARED_DATA.InterruptTime, at the same address in every program */
+    static volatile struct { ULONG Low; LONG High1; LONG High2; } *const Clock = (void *)0x7FFE0008;
+    static LONGLONG Frequency, Tick, Offset, Last;
+    LONGLONG Base, Fine, Now, Seen, OldOffset;
+    LARGE_INTEGER Counter;
+
+    if (!Frequency)
+    {
+        DWORD Adjustment, Increment;
+        BOOL Disabled;
+
+        Tick = 156250;
+        if (GetSystemTimeAdjustment(&Adjustment, &Increment, &Disabled) && Increment)
+            Tick = Increment;
+        if (!QueryPerformanceFrequency(&Counter) || Counter.QuadPart <= 0)
+            Counter.QuadPart = -1;
+        InterlockedExchange64(&Frequency, Counter.QuadPart);
+    }
+
+    do
+    {
+        Base = ((LONGLONG)Clock->High1 << 32) | Clock->Low;
+    } while ((LONG)(Base >> 32) != Clock->High2);
+
+    Now = Base;
+    if (Frequency > 0 && QueryPerformanceCounter(&Counter))
+    {
+        Fine = (Counter.QuadPart / Frequency) * 10000000 +
+               (Counter.QuadPart % Frequency) * 10000000 / Frequency;
+
+        OldOffset = InterlockedCompareExchange64(&Offset, 0, 0);
+        Now = Fine + OldOffset;
+        if (Now < Base || Now > Base + Tick)
+        {
+            Now = (Now < Base) ? Base : Base + Tick;
+            InterlockedCompareExchange64(&Offset, Now - Fine, OldOffset);
+        }
+    }
+
+    /* Another thread may have been told a later time already */
+    for (;;)
+    {
+        Seen = InterlockedCompareExchange64(&Last, 0, 0);
+        if (Now <= Seen) return Seen;
+        if (InterlockedCompareExchange64(&Last, Now, Seen) == Seen) return Now;
+    }
+}
+
+/**************************************************************************
  * 				timeGetTime    [MMSYSTEM.607]
  * 				timeGetTime    [WINMM.@]
  */
 DWORD WINAPI timeGetTime(void)
 {
-    LARGE_INTEGER perfCount;
 #if defined(COMMENTOUTPRIORTODELETING)
     DWORD       count;
 
@@ -475,12 +521,5 @@ DWORD WINAPI timeGetTime(void)
     if (pFnReleaseThunkLock) pFnReleaseThunkLock(&count);
     if (pFnRestoreThunkLock) pFnRestoreThunkLock(count);
 #endif
-    /* Use QPC if a high-resolution timer was requested (<= 5ms) */
-    if (TIME_qpcFreq.QuadPart != 0)
-    {
-        QueryPerformanceCounter(&perfCount);
-        return (DWORD)(perfCount.QuadPart / TIME_qpcFreq.QuadPart);
-    }
-    /* Otherwise continue using GetTickCount */
-    return GetTickCount();
+    return (DWORD)(TIME_Now() / 10000);
 }

@@ -8,6 +8,12 @@
 #include "precomp.h"
 #include <checksum.h>
 
+/* Silence the TCPIP-* trace prints below by default; comment out the
+ * "#define NDEBUG" to re-enable. */
+#define NDEBUG
+#undef UNIMPLEMENTED
+#include <reactos/debug.h>
+
 typedef struct _ICMP_PACKET_CONTEXT
 {
     TDI_REQUEST TdiRequest;
@@ -172,7 +178,8 @@ ReceiveDatagram(
     KeWaitForSingleObject(&Context->InitializationFinishedEvent, Executive, KernelMode, FALSE, NULL);
     KeClearEvent(&Context->DatagramProcessedEvent);
 
-    ASSERT(SourceAddressLength == sizeof(IPAddr));
+    /* The source is a TRANSPORT_ADDRESS (TA_IP_ADDRESS for IPv4) */
+    ASSERT(SourceAddressLength == sizeof(TA_IP_ADDRESS));
     TI_DbgPrint(DEBUG_ICMP, ("Received datagram Context: 0x%p\n", TdiEventContext));
 
     CurrentTime = KeQueryPerformanceCounter(NULL).QuadPart;
@@ -183,7 +190,7 @@ ReceiveDatagram(
     {
         TI_DbgPrint(DEBUG_ICMP, ("RemainingSize: %u, RoundTripTime: %u\n", Context->RemainingSize, RoundTripTime));
 
-        memcpy(&CurrentReply->Address, SourceAddress, sizeof(CurrentReply->Address));
+        CurrentReply->Address = ((PTA_IP_ADDRESS)SourceAddress)->Address[0].Address[0].in_addr;
         CurrentReply->Status = GetReplyStatus(IcmpHeader);
         CurrentReply->RoundTripTime = RoundTripTime;
         CurrentReply->Reserved = 0;
@@ -289,12 +296,19 @@ DispEchoRequest(
     UINT8 SavedTtl;
 
     TI_DbgPrint(DEBUG_ICMP, ("About to send datagram, OutputBufferLength: %u, SystemBuffer: %p\n", OutputBufferLength, Irp->AssociatedIrp.SystemBuffer));
+    DPRINT("TCPIP-ICMP: DispEchoRequest ENTER OutBuf=%u InBuf=%u Request=%p\n",
+             OutputBufferLength, InputBufferLength, Request);
 
     // check buffers
     if (OutputBufferLength < sizeof(ICMP_ECHO_REPLY) || InputBufferLength < sizeof(ICMP_ECHO_REQUEST))
     {
+        DPRINT("TCPIP-ICMP: REJECT - buffer size (out=%u<%u or in=%u<%u)\n",
+                 OutputBufferLength, (ULONG)sizeof(ICMP_ECHO_REPLY),
+                 InputBufferLength, (ULONG)sizeof(ICMP_ECHO_REQUEST));
         return STATUS_INVALID_PARAMETER;
     }
+    DPRINT("TCPIP-ICMP: Request target=0x%08x DataSize=%u Ttl=%u Timeout=%u\n",
+             Request->Address, Request->DataSize, Request->Ttl, Request->Timeout);
 
     // check request parameters
     if ((Request->DataSize > UINT16_MAX - sizeof(ICMP_HEADER) - sizeof(IPv4_HEADER)) ||
@@ -330,10 +344,13 @@ DispEchoRequest(
     LocalAddressTa.Address[0].Address[0].in_addr = 0;
 
     Status = FileOpenAddress(&SendContext->TdiRequest, &LocalAddressTa, IPPROTO_ICMP, FALSE, NULL);
+    DPRINT("TCPIP-ICMP: FileOpenAddress(ICMP) -> 0x%08x handle=%p\n",
+             Status, SendContext->TdiRequest.Handle.AddressHandle);
 
     if (!NT_SUCCESS(Status))
     {
         TI_DbgPrint(DEBUG_ICMP, ("Failed to open address file status: 0x%x\n", Status));
+        DPRINT("TCPIP-ICMP: ABORT - FileOpenAddress failed\n");
 
         ExFreePoolWithTag(SendContext, OUT_DATA_TAG);
 
@@ -393,7 +410,11 @@ DispEchoRequest(
 
     UnlockObject(AddrFile);
 
+    DPRINT("TCPIP-ICMP: calling AddrFile->Send(%p) RequestSize=%u target=0x%08x\n",
+             AddrFile->Send, RequestSize, Request->Address);
     Status = AddrFile->Send(AddrFile, &ConnectionInfo, (PCHAR)Buffer, RequestSize, &DataUsed);
+    DPRINT("TCPIP-ICMP: AddrFile->Send returned 0x%08x DataUsed=%u\n",
+             Status, DataUsed);
 
     // From this point we may receive a reply packet.
     // But we are not ready for it thus InitializationFinishedEvent is needed (see below)

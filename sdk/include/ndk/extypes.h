@@ -55,6 +55,12 @@ extern "C" {
 //
 typedef USHORT RTL_ATOM, *PRTL_ATOM;
 
+typedef enum _MEMORY_RESERVE_OBJECT_TYPE
+{
+    MemoryReserveObjectTypeUserApc,
+    MemoryReserveObjectTypeIoCompletion
+} MEMORY_RESERVE_OBJECT_TYPE, *PMEMORY_RESERVE_OBJECT_TYPE;
+
 #ifndef NTOS_MODE_USER
 
 //
@@ -815,8 +821,16 @@ typedef struct _HANDLE_TABLE
         ULONG Flags;
         UCHAR StrictFIFO:1;
     };
-    LONG FirstFreeHandle;
-    PHANDLE_TABLE_ENTRY LastFreeHandleEntry;
+    union
+    {
+        LONG FirstFreeHandle;
+        ULONG FirstFree;        /* ReactOS compat: same offset, same size */
+    };
+    union
+    {
+        PHANDLE_TABLE_ENTRY LastFreeHandleEntry;
+        ULONG LastFree;         /* ReactOS compat: uses low 32 bits of pointer slot */
+    };
     LONG HandleCount;
     ULONG NextHandleNeedingPool;
 #else

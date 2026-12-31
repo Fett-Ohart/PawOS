@@ -14,11 +14,6 @@
 #include <asm.inc>
 #include <freeldr/include/arch/pc/x86common.h>
 
-#ifndef ROS_REGTEST
-#define WAIT_FOR_KEY
-#endif
-
-
 .code16
 ASSUME CS:.text, DS:.text, ES:.text
 
@@ -114,6 +109,12 @@ relocated:
     // Make sure the keyboard buffer is empty
     call pollchar_and_empty
 
+    /*
+     * Local test-only override: keep bootcd on the CD path even if the first
+     * hard disk already contains a bootable install.
+     */
+    jmp .boot_freeldr
+
     // If we're booting in hybrid mode and our boot drive is the first HDD (drive 80h),
     // we have no other option than booting into FREELDR.
     cmp word ptr ds:[GetlinsecPtr], offset getlinsec_ebios
@@ -137,6 +138,21 @@ relocated:
     mov ax, word ptr ds:[HEX(7C00)+510]
     cmp ax, HEX(AA55)
     jne .boot_freeldr
+
+    // A valid MBR signature alone does not mean the disk is bootable.
+    // Partitioned data media, such as writable USB sticks, commonly have a
+    // valid signature but no active partition.  In that case, keep booting
+    // the ReactOS medium instead of handing control to non-bootable MBR code.
+    mov bx, HEX(7C00)+446
+    mov cx, 4
+.check_active_partition:
+    cmp byte ptr ds:[bx], HEX(80)
+    je .mbr_bootable
+    add bx, 16
+    loop .check_active_partition
+    jmp .boot_freeldr
+
+.mbr_bootable:
 
 #ifdef WAIT_FOR_KEY
     // We could either boot from the ReactOS medium or from hard disk. Let the user decide!

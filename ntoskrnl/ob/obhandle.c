@@ -21,6 +21,42 @@ PHANDLE_TABLE ObpKernelHandleTable = NULL;
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+/*
+ * Starting with Windows Vista, process and thread handles implicitly carry
+ * the "limited" rights whenever the corresponding full right was granted:
+ * PROCESS_QUERY_INFORMATION implies PROCESS_QUERY_LIMITED_INFORMATION, and
+ * THREAD_QUERY_INFORMATION / THREAD_SET_INFORMATION imply
+ * THREAD_QUERY_LIMITED_INFORMATION / THREAD_SET_LIMITED_INFORMATION.
+ * See "Process Security and Access Rights" in the PSDK. Windows applies this
+ * whenever a handle table entry is created (open, duplicate, inheritance).
+ */
+FORCEINLINE
+ACCESS_MASK
+ObpAddImpliedAccessRights(
+    _In_ POBJECT_TYPE ObjectType,
+    _In_ ACCESS_MASK GrantedAccess)
+{
+    if (ObjectType == PsProcessType)
+    {
+        if (GrantedAccess & PROCESS_QUERY_INFORMATION)
+            GrantedAccess |= PROCESS_QUERY_LIMITED_INFORMATION;
+    }
+    else if (ObjectType == PsThreadType)
+    {
+        if (GrantedAccess & THREAD_QUERY_INFORMATION)
+            GrantedAccess |= THREAD_QUERY_LIMITED_INFORMATION;
+        if (GrantedAccess & THREAD_SET_INFORMATION)
+            GrantedAccess |= THREAD_SET_LIMITED_INFORMATION;
+        if (GrantedAccess & THREAD_SUSPEND_RESUME)
+            GrantedAccess |= THREAD_RESUME;
+    }
+    return GrantedAccess;
+}
+#else
+#define ObpAddImpliedAccessRights(ObjectType, GrantedAccess) (GrantedAccess)
+#endif
+
 PHANDLE_TABLE
 NTAPI
 ObReferenceProcessHandleTable(IN PEPROCESS Process)
@@ -80,6 +116,197 @@ ObGetProcessHandleCount(IN PEPROCESS Process)
     return HandleCount;
 }
 
+typedef struct _OBP_PROCESS_HANDLE_SNAPSHOT_CONTEXT
+{
+    PPROCESS_HANDLE_SNAPSHOT_INFORMATION Snapshot;
+    ULONG_PTR Capacity;
+    ULONG_PTR Count;
+} OBP_PROCESS_HANDLE_SNAPSHOT_CONTEXT, *POBP_PROCESS_HANDLE_SNAPSHOT_CONTEXT;
+
+static
+BOOLEAN
+NTAPI
+ObpProcessHandleSnapshotCallback(
+    _In_ PHANDLE_TABLE_ENTRY HandleTableEntry,
+    _In_ HANDLE Handle,
+    _Inout_ PVOID Context)
+{
+    POBP_PROCESS_HANDLE_SNAPSHOT_CONTEXT SnapshotContext = Context;
+    PPROCESS_HANDLE_TABLE_ENTRY_INFO Entry;
+    POBJECT_HEADER ObjectHeader;
+
+    if (SnapshotContext->Count >= SnapshotContext->Capacity)
+    {
+        return TRUE;
+    }
+
+    ObjectHeader = ObpGetHandleObject(HandleTableEntry);
+    Entry = &SnapshotContext->Snapshot->Handles[SnapshotContext->Count++];
+
+    Entry->HandleValue = Handle;
+    Entry->HandleCount = ObjectHeader->HandleCount;
+    Entry->PointerCount = ObjectHeader->PointerCount;
+    Entry->GrantedAccess = HandleTableEntry->GrantedAccess;
+    Entry->ObjectTypeIndex = ObjectHeader->Type ? ObjectHeader->Type->Index : 0;
+    Entry->HandleAttributes = HandleTableEntry->ObAttributes & OBJ_HANDLE_ATTRIBUTES;
+    Entry->Reserved = 0;
+
+    return FALSE;
+}
+
+NTSTATUS
+NTAPI
+ObQueryProcessHandleInformation(
+    _In_ PEPROCESS Process,
+    _Out_writes_bytes_(ProcessInformationLength) PPROCESS_HANDLE_SNAPSHOT_INFORMATION ProcessInformation,
+    _In_ ULONG ProcessInformationLength,
+    _Out_opt_ PULONG ReturnLength)
+{
+    PHANDLE_TABLE HandleTable;
+    ULONG_PTR HandleCount;
+    ULONG_PTR RequiredLength;
+    OBP_PROCESS_HANDLE_SNAPSHOT_CONTEXT Context;
+
+    ASSERT(Process);
+
+    HandleTable = ObReferenceProcessHandleTable(Process);
+    if (HandleTable == NULL)
+    {
+        RequiredLength = FIELD_OFFSET(PROCESS_HANDLE_SNAPSHOT_INFORMATION, Handles);
+
+        if (ReturnLength)
+            *ReturnLength = (ULONG)RequiredLength;
+
+        if (ProcessInformationLength < RequiredLength)
+            return STATUS_INFO_LENGTH_MISMATCH;
+
+        ProcessInformation->NumberOfHandles = 0;
+        ProcessInformation->Reserved = 0;
+        return STATUS_SUCCESS;
+    }
+
+    HandleCount = HandleTable->HandleCount;
+    RequiredLength = FIELD_OFFSET(PROCESS_HANDLE_SNAPSHOT_INFORMATION, Handles) +
+                     HandleCount * sizeof(PROCESS_HANDLE_TABLE_ENTRY_INFO);
+
+    if (ReturnLength)
+        *ReturnLength = (ULONG)RequiredLength;
+
+    if (ProcessInformationLength < RequiredLength)
+    {
+        ObDereferenceProcessHandleTable(Process);
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+
+    ProcessInformation->NumberOfHandles = 0;
+    ProcessInformation->Reserved = 0;
+
+    Context.Snapshot = ProcessInformation;
+    Context.Capacity = HandleCount;
+    Context.Count = 0;
+
+    ExEnumHandleTable(HandleTable,
+                      ObpProcessHandleSnapshotCallback,
+                      &Context,
+                      NULL);
+
+    ProcessInformation->NumberOfHandles = Context.Count;
+
+    ObDereferenceProcessHandleTable(Process);
+    return STATUS_SUCCESS;
+}
+
+typedef struct _OBP_PROCESS_HANDLE_VALUES_CONTEXT
+{
+    PULONG Values;
+    ULONG Capacity;
+    ULONG Count;
+} OBP_PROCESS_HANDLE_VALUES_CONTEXT, *POBP_PROCESS_HANDLE_VALUES_CONTEXT;
+
+static
+BOOLEAN
+NTAPI
+ObpProcessHandleValuesCallback(
+    _In_ PHANDLE_TABLE_ENTRY HandleTableEntry,
+    _In_ HANDLE Handle,
+    _Inout_ PVOID Context)
+{
+    POBP_PROCESS_HANDLE_VALUES_CONTEXT ValuesContext = Context;
+
+    UNREFERENCED_PARAMETER(HandleTableEntry);
+
+    if (ValuesContext->Count >= ValuesContext->Capacity)
+        return TRUE;
+
+    ValuesContext->Values[ValuesContext->Count++] = HandleToUlong(Handle);
+    return FALSE;
+}
+
+/*
+ * ProcessHandleTable: the bare values of the process's handles, 32 bits each.
+ * As many as fit are returned, ReturnLength says how much was written.
+ * The caller must guard this with SEH, ProcessInformation may be a user buffer.
+ */
+NTSTATUS
+NTAPI
+ObQueryProcessHandleTable(
+    _In_ PEPROCESS Process,
+    _Out_writes_bytes_(ProcessInformationLength) PULONG ProcessInformation,
+    _In_ ULONG ProcessInformationLength,
+    _Out_opt_ PULONG ReturnLength)
+{
+    PHANDLE_TABLE HandleTable;
+    OBP_PROCESS_HANDLE_VALUES_CONTEXT Context = { NULL, 0, 0 };
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    HandleTable = ObReferenceProcessHandleTable(Process);
+    if (HandleTable != NULL)
+    {
+        Context.Capacity = min(HandleTable->HandleCount,
+                               ProcessInformationLength / sizeof(ULONG));
+        if (Context.Capacity != 0)
+        {
+            /* The user's buffer may be bad, so it isn't touched while the table is held */
+            Context.Values = ExAllocatePoolWithTag(PagedPool,
+                                                   Context.Capacity * sizeof(ULONG),
+                                                   'tHbO');
+            if (Context.Values != NULL)
+            {
+                ExEnumHandleTable(HandleTable,
+                                  ObpProcessHandleValuesCallback,
+                                  &Context,
+                                  NULL);
+            }
+            else
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+            }
+        }
+
+        ObDereferenceProcessHandleTable(Process);
+    }
+
+    if (Context.Values != NULL)
+    {
+        _SEH2_TRY
+        {
+            RtlCopyMemory(ProcessInformation, Context.Values, Context.Count * sizeof(ULONG));
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+
+        ExFreePoolWithTag(Context.Values, 'tHbO');
+    }
+
+    if (NT_SUCCESS(Status) && ReturnLength)
+        *ReturnLength = Context.Count * sizeof(ULONG);
+
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 ObpReferenceProcessObjectByHandle(IN HANDLE Handle,
@@ -108,7 +335,11 @@ ObpReferenceProcessObjectByHandle(IN HANDLE Handle,
         {
             /* Return handle info */
             HandleInformation->HandleAttributes = 0;
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+            HandleInformation->GrantedAccess = Process->ImagePathHash;
+#else
             HandleInformation->GrantedAccess = Process->GrantedAccess;
+#endif
 
             /* No audit mask */
             *AuditMask = 0;
@@ -128,7 +359,11 @@ ObpReferenceProcessObjectByHandle(IN HANDLE Handle,
         {
             /* Return handle information */
             HandleInformation->HandleAttributes = 0;
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+            HandleInformation->GrantedAccess = Thread->SpareUlong0;
+#else
             HandleInformation->GrantedAccess = Thread->GrantedAccess;
+#endif
 
             /* Reference ourselves */
             ObjectHeader = OBJECT_TO_OBJECT_HEADER(Thread);
@@ -483,6 +718,41 @@ ObpChargeQuotaForObject(IN POBJECT_HEADER ObjectHeader,
     return STATUS_SUCCESS;
 }
 
+/*
+ * Whether a SACL needs ACCESS_SYSTEM_SECURITY (and so SeSecurityPrivilege)
+ * to be set. Since Vista, mandatory label ACEs are not audit settings: any
+ * caller may label the object it creates, so a SACL holding nothing else
+ * does not need the privilege.
+ */
+static
+BOOLEAN
+ObpSaclNeedsSystemSecurity(
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor)
+{
+    BOOLEAN Present, Defaulted;
+    PACL Sacl;
+    PACE_HEADER Ace;
+    ULONG i;
+
+    if (!NT_SUCCESS(RtlGetSaclSecurityDescriptor(SecurityDescriptor, &Present, &Sacl, &Defaulted)) ||
+        !Present || !Sacl)
+    {
+        /* A present but NULL SACL still clears the auditing settings */
+        return Present;
+    }
+
+    for (i = 0; i < Sacl->AceCount; i++)
+    {
+        if (!NT_SUCCESS(RtlGetAce(Sacl, i, (PVOID *)&Ace)) ||
+            Ace->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+        {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
 NTSTATUS
 NTAPI
 ObpValidateAccessMask(IN PACCESS_STATE AccessState)
@@ -493,9 +763,10 @@ ObpValidateAccessMask(IN PACCESS_STATE AccessState)
     SecurityDescriptor = AccessState->SecurityDescriptor;
     if (SecurityDescriptor)
     {
-        /* Check if the SD has a system ACL but hasn't been granted access to get/set it */
+        /* Check if the SD has auditing settings but hasn't been granted access to get/set them */
         if ((SecurityDescriptor->Control & SE_SACL_PRESENT) &&
-            !(AccessState->PreviouslyGrantedAccess & ACCESS_SYSTEM_SECURITY))
+            !(AccessState->PreviouslyGrantedAccess & ACCESS_SYSTEM_SECURITY) &&
+            ObpSaclNeedsSystemSecurity(SecurityDescriptor))
         {
             /* We're gonna need access */
             AccessState->RemainingDesiredAccess |= ACCESS_SYSTEM_SECURITY;
@@ -1027,6 +1298,9 @@ ObpIncrementHandleCount(IN PVOID Object,
                                                     ProcessHandleCount);
         ObpCalloutEnd(CalloutIrql, "Open", ObjectType, Object);
 
+        if (NT_SUCCESS(Status) && AccessState)
+            AccessState->PreviouslyGrantedAccess = *GrantedAccess;
+
         /* Check if the open procedure failed */
         if (!NT_SUCCESS(Status))
         {
@@ -1415,6 +1689,9 @@ ObpCreateUnnamedHandle(IN PVOID Object,
     GrantedAccess = DesiredAccess & (ObjectType->TypeInfo.ValidAccessMask |
                                      ACCESS_SYSTEM_SECURITY);
 
+    /* Add the implied process/thread rights */
+    GrantedAccess = ObpAddImpliedAccessRights(ObjectType, GrantedAccess);
+
     /* Handle extra references */
     if (AdditionalReferences)
     {
@@ -1622,6 +1899,9 @@ ObpCreateHandle(IN OB_OPEN_REASON OpenReason,
     /* Mask out the internal attributes */
     NewEntry.ObAttributes |= (HandleAttributes & OBJ_HANDLE_ATTRIBUTES);
 
+    /* Add the implied process/thread rights */
+    GrantedAccess = ObpAddImpliedAccessRights(ObjectType, GrantedAccess);
+
     /* Update the value in the access state */
     AccessState->PreviouslyGrantedAccess = GrantedAccess;
 
@@ -1766,8 +2046,23 @@ ObpCloseHandle(IN HANDLE Handle,
     OBTRACE(OB_HANDLE_DEBUG,
             "%s - Closing handle: %p\n", __FUNCTION__, Handle);
 
-    if (AccessMode == KernelMode && Handle == (HANDLE)-1)
+    /*
+     * Closing the current-process pseudo-handle ((HANDLE)-1, NtCurrentProcess)
+     * silently succeeds on Windows 10+, whereas earlier releases reject it with
+     * STATUS_INVALID_HANDLE. Honor the behavior of the targeted NT version. On
+     * earlier versions a user-mode close of this value would otherwise reach the
+     * same STATUS_INVALID_HANDLE result via the "handle not found" path below
+     * (it is exempt from the invalid-handle exception/bugcheck there), so this
+     * short-circuit keeps the value handled identically in every processor mode.
+     */
+    if (Handle == NtCurrentProcess())
+    {
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+        return STATUS_SUCCESS;
+#else
         return STATUS_INVALID_HANDLE;
+#endif
+    }
 
     /* Check if we're dealing with a kernel handle */
     if (ObpIsKernelHandle(Handle, AccessMode))
@@ -2378,9 +2673,6 @@ ObDuplicateObject(IN PEPROCESS SourceProcess,
                             OBJ_AUDIT_OBJECT_CLOSE;
     }
 
-    /* Check if we're duplicating the access */
-    if (Options & DUPLICATE_SAME_ACCESS) DesiredAccess = SourceAccess;
-
     /* Get object data */
     ObjectHeader = OBJECT_TO_OBJECT_HEADER(SourceObject);
     ObjectType = ObjectHeader->Type;
@@ -2390,43 +2682,52 @@ ObDuplicateObject(IN PEPROCESS SourceProcess,
     NewHandleEntry.Object = ObjectHeader;
     NewHandleEntry.ObAttributes |= (HandleAttributes & OBJ_HANDLE_ATTRIBUTES);
 
-    /* Check if we're using a generic mask */
-    if (DesiredAccess & GENERIC_ACCESS)
+    /* Same-access duplication preserves the already validated handle mask. */
+    if (Options & DUPLICATE_SAME_ACCESS)
     {
-        /* Map it */
-        RtlMapGenericMask(&DesiredAccess,
-                          &ObjectType->TypeInfo.GenericMapping);
-    }
-
-    /* Set the target access, always propagate ACCESS_SYSTEM_SECURITY */
-    TargetAccess = DesiredAccess & (ObjectType->TypeInfo.ValidAccessMask |
-                                    ACCESS_SYSTEM_SECURITY);
-    NewHandleEntry.GrantedAccess = TargetAccess;
-
-    /* Check if we're asking for new access */
-    if (TargetAccess & ~SourceAccess)
-    {
-        /* We are. We need the security procedure to validate this */
-        if (ObjectType->TypeInfo.SecurityProcedure == SeDefaultObjectMethod)
-        {
-            /* Use our built-in access state */
-            PassedAccessState = &AccessState;
-            Status = SeCreateAccessState(&AccessState,
-                                         &AuxData,
-                                         TargetAccess,
-                                         &ObjectType->TypeInfo.GenericMapping);
-        }
-        else
-        {
-            /* Otherwise we can't allow this privilege elevation */
-            Status = STATUS_ACCESS_DENIED;
-        }
+        TargetAccess = SourceAccess;
+        Status = STATUS_SUCCESS;
     }
     else
     {
-        /* We don't need an access state */
-        Status = STATUS_SUCCESS;
+        /* Map generic access before validating the caller's new request. */
+        if (DesiredAccess & GENERIC_ACCESS)
+        {
+            RtlMapGenericMask(&DesiredAccess,
+                              &ObjectType->TypeInfo.GenericMapping);
+        }
+
+        /* Set the target access, always propagate ACCESS_SYSTEM_SECURITY. */
+        TargetAccess = DesiredAccess & (ObjectType->TypeInfo.ValidAccessMask |
+                                        ACCESS_SYSTEM_SECURITY);
+        TargetAccess = ObpAddImpliedAccessRights(ObjectType, TargetAccess);
+
+        /* Bits the type doesn't know are dropped, not refused: Chromium asks for
+         * EVENT_MODIFY_STATE on a mutex and gets its handle on Windows. */
+
+        /* Check if we're asking for new access. */
+        if (TargetAccess & ~SourceAccess)
+        {
+            if (ObjectType->TypeInfo.SecurityProcedure == SeDefaultObjectMethod)
+            {
+                PassedAccessState = &AccessState;
+                Status = SeCreateAccessState(&AccessState,
+                                             &AuxData,
+                                             TargetAccess,
+                                             &ObjectType->TypeInfo.GenericMapping);
+            }
+            else
+            {
+                Status = STATUS_ACCESS_DENIED;
+            }
+        }
+        else
+        {
+            Status = STATUS_SUCCESS;
+        }
     }
+
+    NewHandleEntry.GrantedAccess = TargetAccess;
 
     /* Make sure the access state was created OK */
     if (NT_SUCCESS(Status))
@@ -2973,6 +3274,7 @@ ObInsertObject(IN PVOID Object,
     PVOID InsertObject;
     PSECURITY_DESCRIPTOR ParentDescriptor = NULL;
     BOOLEAN SdAllocated = FALSE;
+    BOOLEAN KeepSecurity;
     POBJECT_HEADER_NAME_INFO ObjectNameInfo;
     OBP_LOOKUP_CONTEXT Context;
     ACCESS_STATE LocalAccessState;
@@ -3020,7 +3322,19 @@ ObInsertObject(IN PVOID Object,
 
     /* Check if the object is unnamed and also doesn't have security */
     PreviousMode = KeGetPreviousMode();
-    if (!(ObjectType->TypeInfo.SecurityRequired) && !(ObjectName))
+    KeepSecurity = ObjectType->TypeInfo.SecurityRequired;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    /* An unnamed object keeps the security descriptor a program gave it, so that
+     * DuplicateHandle can't add access the descriptor doesn't allow. Chromium
+     * checks that its read-only shared memory really can't be made writable. */
+    if ((PreviousMode != KernelMode) &&
+        (ObjectCreateInfo->SecurityDescriptor) &&
+        (ObjectType->TypeInfo.SecurityProcedure == SeDefaultObjectMethod))
+    {
+        KeepSecurity = TRUE;
+    }
+#endif
+    if (!(KeepSecurity) && !(ObjectName))
     {
         /* Assume failure */
         *Handle = NULL;
@@ -3177,7 +3491,7 @@ ObInsertObject(IN PVOID Object,
     if (InsertObject == Object)
     {
         /* Check if it's named or forces security */
-        if ((ObjectName) || (ObjectType->TypeInfo.SecurityRequired))
+        if ((ObjectName) || (KeepSecurity))
         {
             /* Make sure it's inserted into an object directory */
             if ((ObjectNameInfo) && (ObjectNameInfo->Directory))

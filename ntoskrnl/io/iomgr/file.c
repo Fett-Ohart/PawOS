@@ -135,31 +135,44 @@ NTAPI
 IopCheckDeviceAndDriver(IN POPEN_PACKET OpenPacket,
                         IN PDEVICE_OBJECT DeviceObject)
 {
+    NTSTATUS Status;
+    KIRQL OldIrql;
+
+    /* Checked and referenced under the database lock: PnP marks stacks for removal under it */
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
+
     /* Make sure the object is valid */
-    if ((DeviceObject->Flags & DO_DEVICE_INITIALIZING) ||
-        (IoGetDevObjExtension(DeviceObject)->ExtensionFlags &
-         (DOE_UNLOAD_PENDING | DOE_DELETE_PENDING |
-          DOE_REMOVE_PENDING | DOE_REMOVE_PROCESSED)))
+    if (DeviceObject->Flags & DO_DEVICE_INITIALIZING)
     {
-        /* It's initializing or unloading, so fail */
+        /* It's initializing, so fail */
         DPRINT1("\nYou are seeing this because the following ROS driver: %wZ\n"
                 "sucks. Please fix its AddDevice routine.\n",
                 &DeviceObject->DriverObject->DriverName);
-        return STATUS_NO_SUCH_DEVICE;
+        Status = STATUS_NO_SUCH_DEVICE;
+    }
+    else if (IoGetDevObjExtension(DeviceObject)->ExtensionFlags &
+             (DOE_UNLOAD_PENDING | DOE_DELETE_PENDING |
+              DOE_REMOVE_PENDING | DOE_REMOVE_PROCESSED))
+    {
+        /* It's unloading or being removed, so fail */
+        Status = STATUS_NO_SUCH_DEVICE;
     }
     else if ((DeviceObject->Flags & DO_EXCLUSIVE) &&
              (DeviceObject->ReferenceCount) &&
              !(OpenPacket->RelatedFileObject) &&
              !(OpenPacket->Options & IO_ATTACH_DEVICE))
     {
-        return STATUS_ACCESS_DENIED;
+        Status = STATUS_ACCESS_DENIED;
     }
     else
     {
         /* Increase reference count */
         InterlockedIncrement(&DeviceObject->ReferenceCount);
-        return STATUS_SUCCESS;
+        Status = STATUS_SUCCESS;
     }
+
+    KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, OldIrql);
+    return Status;
 }
 
 VOID
@@ -613,7 +626,7 @@ IopParseDevice(IN PVOID ParseObject,
                 Vpb = OpenPacket->RelatedFileObject->Vpb;
 
                 /* Reference it */
-                InterlockedIncrement((PLONG)&Vpb->ReferenceCount);
+                IopInterlockedIncrementUlong(LockQueueIoVpbLock, &Vpb->ReferenceCount);
 
                 /* Check if we were given a specific top level device to use */
                 if (OpenPacket->InternalFlags & IOP_USE_TOP_LEVEL_DEVICE_HINT)
@@ -1219,7 +1232,7 @@ IopParseDevice(IN PVOID ParseObject,
 
         /* And re-associate with the actual one */
         Vpb = FileObject->Vpb;
-        if (Vpb) InterlockedIncrement((PLONG)&Vpb->ReferenceCount);
+        if (Vpb) IopInterlockedIncrementUlong(LockQueueIoVpbLock, &Vpb->ReferenceCount);
     }
 
     /* Make sure we are not using a dummy */
@@ -1415,7 +1428,7 @@ IopDeleteFile(IN PVOID ObjectBody)
         if ((Vpb) && !(FileObject->Flags & FO_DIRECT_DEVICE_OPEN))
         {
             /* Dereference the VPB before the close */
-            InterlockedDecrement((PLONG)&Vpb->ReferenceCount);
+            IopInterlockedDecrementUlong(LockQueueIoVpbLock, &Vpb->ReferenceCount);
         }
 
         /* Check if the FS will never disappear by itself */
@@ -1950,7 +1963,7 @@ IopQueryNameInternal(IN PVOID ObjectBody,
     POBJECT_NAME_INFORMATION LocalInfo;
     PFILE_NAME_INFORMATION LocalFileInfo;
     PFILE_OBJECT FileObject = (PFILE_OBJECT)ObjectBody;
-    ULONG LocalReturnLength, FileLength;
+    ULONG LocalReturnLength, FileLength, AllocLength;
     BOOLEAN LengthMismatch = FALSE;
     NTSTATUS Status;
     PWCHAR p;
@@ -1962,13 +1975,28 @@ IopQueryNameInternal(IN PVOID ObjectBody,
     /* Validate length */
     if (Length < sizeof(OBJECT_NAME_INFORMATION))
     {
-        /* Wrong length, fail */
+#if (NTDDI_VERSION < NTDDI_VISTA)
+        /*
+         * On Windows <= 2003 a buffer too small to even hold the structure
+         * fails immediately, reporting only the structure size.
+         */
         *ReturnLength = sizeof(OBJECT_NAME_INFORMATION);
         return STATUS_INFO_LENGTH_MISMATCH;
+#else
+        /*
+         * On Vista+ the full required length is still computed and returned
+         * (with STATUS_INFO_LENGTH_MISMATCH), so keep going. The name lengths
+         * are probed through a structure-sized scratch buffer instead of the
+         * caller's (too-small) one, and nothing is written back to it.
+         */
+        NOTHING;
+#endif
     }
 
-    /* Allocate Buffer */
-    LocalInfo = ExAllocatePoolWithTag(PagedPool, Length, TAG_IO);
+    /* Allocate the scratch buffer, large enough to at least probe the name */
+    AllocLength = (Length >= sizeof(OBJECT_NAME_INFORMATION)) ?
+                  Length : sizeof(OBJECT_NAME_INFORMATION);
+    LocalInfo = ExAllocatePoolWithTag(PagedPool, AllocLength, TAG_IO);
     if (!LocalInfo) return STATUS_INSUFFICIENT_RESOURCES;
 
     /* Query DOS name if the caller asked to */
@@ -2055,8 +2083,9 @@ IopQueryNameInternal(IN PVOID ObjectBody,
                           Length : LocalReturnLength);
         }
 
-        /* Set buffer pointer */
-        ObjectNameInfo->Name.Buffer = p;
+        /* Set buffer pointer (only when the caller's buffer can hold it) */
+        if (Length >= sizeof(OBJECT_NAME_INFORMATION))
+            ObjectNameInfo->Name.Buffer = p;
 
         /* Advance in buffer */
         p += (LocalInfo->Name.Length / sizeof(WCHAR));
@@ -2084,7 +2113,7 @@ IopQueryNameInternal(IN PVOID ObjectBody,
             BooleanFlagOn(FileObject->Flags, FO_SYNCHRONOUS_IO))
         {
             Status = IopGetFileInformation(FileObject,
-                                           LengthMismatch ? Length : FileLength,
+                                           LengthMismatch ? AllocLength : FileLength,
                                            FileNameInformation,
                                            LocalFileInfo,
                                            &LocalReturnLength);
@@ -2093,7 +2122,7 @@ IopQueryNameInternal(IN PVOID ObjectBody,
         {
             Status = IoQueryFileInformation(FileObject,
                                             FileNameInformation,
-                                            LengthMismatch ? Length : FileLength,
+                                            LengthMismatch ? AllocLength : FileLength,
                                             LocalFileInfo,
                                             &LocalReturnLength);
         }
@@ -2127,8 +2156,13 @@ IopQueryNameInternal(IN PVOID ObjectBody,
             /* Add the required length */
             *ReturnLength += LocalFileInfo->FileNameLength;
 
-            /* Free the allocated buffer and return failure */
-            Status = STATUS_BUFFER_OVERFLOW;
+            /*
+             * Free the allocated buffer and return failure. A buffer too small
+             * to even hold the structure reports the classic length mismatch;
+             * a partially-fitting one overflows.
+             */
+            Status = (Length >= sizeof(OBJECT_NAME_INFORMATION)) ?
+                     STATUS_BUFFER_OVERFLOW : STATUS_INFO_LENGTH_MISMATCH;
             _SEH2_LEAVE;
         }
 
@@ -2591,6 +2625,10 @@ IopCreateFile(OUT PHANDLE FileHandle,
         AccessMode = ExGetPreviousMode();
     }
 
+    /* User-mode file handles must request at least one access right. */
+    if ((AccessMode != KernelMode) && (DesiredAccess == 0))
+        return STATUS_ACCESS_DENIED;
+
     /* Check if we need to do parameter checking */
     if ((AccessMode != KernelMode) || (Options & IO_CHECK_CREATE_PARAMETERS))
     {
@@ -2989,7 +3027,7 @@ IoCheckQuerySetFileInformation(IN FILE_INFORMATION_CLASS FileInformationClass,
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 NTSTATUS
 NTAPI
@@ -2997,8 +3035,38 @@ IoCheckQuotaBufferValidity(IN PFILE_QUOTA_INFORMATION QuotaBuffer,
                            IN ULONG QuotaLength,
                            OUT PULONG ErrorOffset)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    ULONG Offset = 0, Size, Next;
+    PFILE_QUOTA_INFORMATION Entry;
+#ifdef _WIN64
+    const ULONG Alignment = sizeof(ULONGLONG);
+#else
+    const ULONG Alignment = sizeof(ULONG);
+#endif
+
+    PAGED_CODE();
+
+    for (;;)
+    {
+        Entry = (PVOID)((PUCHAR)QuotaBuffer + Offset);
+        if (QuotaLength < FIELD_OFFSET(FILE_QUOTA_INFORMATION, Sid) +
+                          FIELD_OFFSET(SID, SubAuthority))
+            break;
+        if (Entry->SidLength > QuotaLength - FIELD_OFFSET(FILE_QUOTA_INFORMATION, Sid) ||
+            Entry->SidLength < FIELD_OFFSET(SID, SubAuthority) ||
+            !RtlValidSid(&Entry->Sid) || RtlLengthSid(&Entry->Sid) != Entry->SidLength)
+            break;
+        Size = FIELD_OFFSET(FILE_QUOTA_INFORMATION, Sid) + Entry->SidLength;
+        Next = Entry->NextEntryOffset;
+        if (Next == 0)
+            return STATUS_SUCCESS;
+        if (Next < Size || Next >= QuotaLength || (Next & (Alignment - 1)))
+            break;
+        Offset += Next;
+        QuotaLength -= Next;
+    }
+
+    *ErrorOffset = Offset;
+    return STATUS_QUOTA_LIST_INCONSISTENT;
 }
 
 /*
@@ -3158,7 +3226,7 @@ IoCreateStreamFileObjectEx(IN PFILE_OBJECT FileObject OPTIONAL,
     if (DeviceObject->Vpb)
     {
         /* Reference it */
-         InterlockedIncrement((PLONG)&DeviceObject->Vpb->ReferenceCount);
+         IopInterlockedIncrementUlong(LockQueueIoVpbLock, &DeviceObject->Vpb->ReferenceCount);
     }
 
     /* Check if the caller wants the handle */
@@ -3251,7 +3319,7 @@ IoCreateStreamFileObjectLite(IN PFILE_OBJECT FileObject OPTIONAL,
     if (DeviceObject->Vpb)
     {
         /* Reference it */
-         InterlockedIncrement((PLONG)&DeviceObject->Vpb->ReferenceCount);
+         IopInterlockedIncrementUlong(LockQueueIoVpbLock, &DeviceObject->Vpb->ReferenceCount);
     }
 
     /* Return the file object */

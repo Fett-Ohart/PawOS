@@ -954,9 +954,19 @@ ActivateTheme(IN PTHEME_SELECTION pSelectedTheme)
     if (pSelectedTheme->ThemeActive)
     {
        CloseThemeFile(hThemeFile);
+       if (SUCCEEDED(hret))
+           SetThemeWallpaper(pSelectedTheme->Theme->ThemeFileName);
     }
 
     return SUCCEEDED(hret);
+}
+
+/* Room between the desktop's icons: 75 pixels, and more when the names below them
+ * have bigger letters. Distances that somebody chose themselves are left alone. */
+static INT
+IconSpacing(const LOGFONTW *plf, INT iPerPixel)
+{
+    return 75 + max(0, abs(plf->lfHeight) - 13) * iPerPixel;
 }
 
 BOOL
@@ -965,6 +975,7 @@ LoadSchemeFromTheme(OUT PCOLOR_SCHEME scheme, IN PTHEME_SELECTION pSelectedTheme
     HTHEMEFILE hThemeFile = 0;
     HRESULT hret;
     HTHEME hTheme;
+    BOOL bAutoSpacing;
     int i;
 
     hret = OpenThemeFile(pSelectedTheme->Theme->ThemeFileName,
@@ -1002,7 +1013,14 @@ LoadSchemeFromTheme(OUT PCOLOR_SCHEME scheme, IN PTHEME_SELECTION pSelectedTheme
     GetThemeSysFont(hTheme, TMT_MENUFONT, &scheme->ncMetrics.lfMenuFont );
     GetThemeSysFont(hTheme, TMT_STATUSFONT, &scheme->ncMetrics.lfStatusFont);
     GetThemeSysFont(hTheme, TMT_MSGBOXFONT, &scheme->ncMetrics.lfMessageFont);
+    bAutoSpacing = scheme->icMetrics.iHorzSpacing == IconSpacing(&scheme->icMetrics.lfFont, 4) &&
+                   scheme->icMetrics.iVertSpacing == IconSpacing(&scheme->icMetrics.lfFont, 3);
     GetThemeSysFont(hTheme, TMT_ICONTITLEFONT, &scheme->icMetrics.lfFont);
+    if (bAutoSpacing)
+    {
+        scheme->icMetrics.iHorzSpacing = IconSpacing(&scheme->icMetrics.lfFont, 4);
+        scheme->icMetrics.iVertSpacing = IconSpacing(&scheme->icMetrics.lfFont, 3);
+    }
 
     scheme->bFlatMenus = GetThemeSysBool(hTheme, TMT_FLATMENUS);
 

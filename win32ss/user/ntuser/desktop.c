@@ -253,6 +253,10 @@ IntDesktopObjectClose(
 {
     NTSTATUS Ret;
     PWIN32_CLOSEMETHOD_PARAMETERS CloseParameters = Parameters;
+    /* A process can hold several handles to one desktop. Its shared view
+     * must survive until the final handle closes. The count is before close. */
+    if (CloseParameters->ProcessHandleCount > 1)
+        return STATUS_SUCCESS;
     PPROCESSINFO ppi = PsGetProcessWin32Process(CloseParameters->Process);
     if (ppi == NULL)
     {
@@ -1983,6 +1987,7 @@ IntStretchWallpaper(
         if (hNewBitmap)
         {
             HBITMAP hOldBitmap1, hOldBitmap2;
+            INT iOldMode;
 
             hOldBitmap1 = NtGdiSelectBitmap(hSystemBM, hNewBitmap);
             hOldBitmap2 = NtGdiSelectBitmap(hWallpaperDC, hBitmap);
@@ -1993,7 +1998,10 @@ IntStretchWallpaper(
              * and then simply blit the result to an ouput hDC
              * to show the bitmap on the desktop.
              * Fixes improper wallpaper painting.
+             * HALFTONE mixes the pixels of a bigger picture; the default mode
+             * combines their bits, which leaves specks.
              */
+            iOldMode = GreSetStretchBltMode(hSystemBM, HALFTONE);
             NtGdiStretchBlt(hSystemBM,
                             ptDst.x,
                             ptDst.y,
@@ -2006,6 +2014,7 @@ IntStretchWallpaper(
                             szSrc.cy,
                             SRCCOPY,
                             0);
+            GreSetStretchBltMode(hSystemBM, iOldMode);
 
             NtGdiSelectBitmap(hSystemBM, hOldBitmap1);
             NtGdiSelectBitmap(hWallpaperDC, hOldBitmap2);
@@ -2700,6 +2709,9 @@ NtUserOpenDesktop(
     NTSTATUS Status;
     HDESK Desktop;
 
+    /* Every desktop handle implicitly grants access to its user objects. */
+    dwDesiredAccess |= DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS;
+
     Status = ObOpenObjectByName(
                  ObjectAttributes,
                  ExDesktopObjectType,
@@ -2743,6 +2755,9 @@ HDESK UserOpenInputDesktop(DWORD dwFlags,
     }
 
     if (fInherit) HandleAttributes = OBJ_INHERIT;
+
+    /* Every desktop handle implicitly grants access to its user objects. */
+    dwDesiredAccess |= DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS;
 
     /* Create a new handle to the object */
     Status = ObOpenObjectByPointer(

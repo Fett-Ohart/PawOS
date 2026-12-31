@@ -51,7 +51,13 @@ PUBLIC KiCallUserMode
 
 
 /*!
- * \brief Exits to user mode, restores only rsp and rip, zeroes the rest.
+ * \brief Exits to user mode, restores rsp, rip and the non-volatile integer
+ *        registers, zeroes the rest.
+ *
+ * The non-volatile registers must have the values they had at the system call:
+ * an exception, a debugger or a profiler unwinds from the callback through
+ * KiUserCallbackDispatcher into the function that made the system call, and that
+ * one may use any of them as its frame pointer.
  *
  * \todo Merge this with KiCallUserMode + KiUserModeCallout and skip the trap frame.
  *
@@ -66,16 +72,16 @@ KiUserCallbackExit:
     /* Point rsp to the trap frame */
     mov rsp, rcx
 
-    /* Zero non-volatile registers for KiUserCallbackDispatcher.
+    /* Load the non-volatile registers, as KiSystemCallEntry64 saved them.
        This must be done before dispatching a pending user APC. */
-    xor rbx, rbx
-    xor rdi, rdi
-    xor rsi, rsi
-    xor rbp, rbp
-    xor r12, r12
-    xor r13, r13
-    xor r14, r14
-    xor r15, r15
+    mov rbx, [rsp + KTRAP_FRAME_Rbx]
+    mov rdi, [rsp + KTRAP_FRAME_Rdi]
+    mov rsi, [rsp + KTRAP_FRAME_Rsi]
+    mov rbp, [rsp + KTRAP_FRAME_Rbp]
+    mov r12, [rsp + KTRAP_FRAME_P1Home]
+    mov r13, [rsp + KTRAP_FRAME_P2Home]
+    mov r14, [rsp + KTRAP_FRAME_P3Home]
+    mov r15, [rsp + KTRAP_FRAME_P4Home]
     pxor xmm6, xmm6
     pxor xmm7, xmm7
     pxor xmm8, xmm8

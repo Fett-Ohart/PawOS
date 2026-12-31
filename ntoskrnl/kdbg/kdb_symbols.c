@@ -80,20 +80,34 @@ KdbpSymFindModule(
 {
     LONG Count = 0;
     PEPROCESS CurrentProcess;
+    BOOLEAN Locked, Found;
+    ULONG Tries;
 
-    /* First try to look up the module in the kernel module list. */
-    KeAcquireSpinLockAtDpcLevel(&PsLoadedModuleSpinLock);
-    if(KdbpSymSearchModuleList(PsLoadedModuleList.Flink,
-                               &PsLoadedModuleList,
-                               &Count,
-                               Address,
-                               Index,
-                               pLdrEntry))
+    /*
+     * First try to look up the module in the kernel module list. The debugger
+     * calls us with the other processors frozen, and one of them may have been
+     * stopped while it holds the lock (RtlPcToFileHeader is called all the
+     * time): waiting for it would never end. Look without the lock then, the
+     * list can't change as long as its owner is frozen.
+     */
+    for (Tries = 0; Tries < 1000000; Tries++)
     {
-        KeReleaseSpinLockFromDpcLevel(&PsLoadedModuleSpinLock);
-        return TRUE;
+        Locked = KeTryToAcquireSpinLockAtDpcLevel(&PsLoadedModuleSpinLock);
+        if (Locked)
+            break;
+        YieldProcessor();
     }
-    KeReleaseSpinLockFromDpcLevel(&PsLoadedModuleSpinLock);
+
+    Found = KdbpSymSearchModuleList(PsLoadedModuleList.Flink,
+                                    &PsLoadedModuleList,
+                                    &Count,
+                                    Address,
+                                    Index,
+                                    pLdrEntry);
+    if (Locked)
+        KeReleaseSpinLockFromDpcLevel(&PsLoadedModuleSpinLock);
+    if (Found)
+        return TRUE;
 
     /* That didn't succeed. Try the module list of the current process now. */
     CurrentProcess = PsGetCurrentProcess();

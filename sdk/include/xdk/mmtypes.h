@@ -141,6 +141,10 @@ typedef enum _MM_PAGE_PRIORITY {
   HighPagePriority = 32
 } MM_PAGE_PRIORITY;
 
+/* MM_PAGE_PRIORITY flags, honored since Windows 8 (older systems ignore them) */
+#define MdlMappingNoWrite     0x80000000
+#define MdlMappingNoExecute   0x40000000
+
 typedef enum _MM_SYSTEM_SIZE {
   MmSmallSystem,
   MmMediumSystem,
@@ -195,6 +199,9 @@ typedef union _MM_PREFETCH_FLAGS {
   struct {
     ULONG Priority : SYSTEM_PAGE_PRIORITY_BITS;
     ULONG RepurposePriority : SYSTEM_PAGE_PRIORITY_BITS;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    ULONG PriorityProtection : 1;
+#endif
   } Flags;
   ULONG AllFlags;
 } MM_PREFETCH_FLAGS, *PMM_PREFETCH_FLAGS;

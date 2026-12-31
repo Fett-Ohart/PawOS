@@ -5,7 +5,7 @@ if(ARCH STREQUAL "i386")
         i386/seh_prolog.s)
 endif()
 
-if(MSVC OR ((CMAKE_C_COMPILER_ID STREQUAL "Clang") AND (ARCH STREQUAL "amd64")))
+if(MSVC OR ((CMAKE_C_COMPILER_ID STREQUAL "Clang") AND ((ARCH STREQUAL "amd64") OR (ARCH STREQUAL "arm64"))))
     list(APPEND SOURCE dummy.c)
     add_asm_files(pseh_asm ${ASM_SOURCE})
     add_library(pseh ${SOURCE} ${pseh_asm})
@@ -20,6 +20,12 @@ elseif((CMAKE_C_COMPILER_ID STREQUAL "GNU") AND (ARCH STREQUAL "amd64"))
     else()
         target_compile_options(pseh INTERFACE $<$<COMPILE_LANGUAGE:C,CXX>:-fplugin=$<TARGET_FILE:native-gcc_plugin_seh>>)
     endif()
+    # gcc_plugin_seh records the SEH scope as [__seh2$$begin_try__, __seh2$$end_try__).
+    # GCC's basic-block reordering can move code of the try body outside those
+    # labels, leaving the faulting RIP outside the recorded range so
+    # __C_specific_handler skips the handler and the exception escapes.
+    # The plugin turns block reordering off itself; the flag documents it.
+    target_compile_options(pseh INTERFACE $<$<COMPILE_LANGUAGE:C,CXX>:-fno-reorder-blocks>)
 else()
 
     if(USE_PSEH3)

@@ -58,9 +58,10 @@ def draw(spec, size):
 
 @lru_cache(None)
 def ico(spec):
-    # a star behind the picture's name: a window draws it large, so it gets a large size too
-    sizes = (128,) + SIZES if spec.endswith('*') else SIZES
-    spec = spec.rstrip('*')
+    # name@48: only that size. name*: a window draws it large, so it gets a large size too
+    big = spec.endswith('*')
+    spec, _, only = spec.rstrip('*').partition('@')
+    sizes = (int(only),) if only else (128,) + SIZES if big else SIZES
     parts = []
     for s in sizes:
         a = np.asarray(draw(spec, s))[::-1]
@@ -93,7 +94,7 @@ def table():
 def main():
     jobs = list(table())
     if '--sheet' in sys.argv:
-        specs = sorted({s.rstrip('*') for s, _ in jobs})
+        specs = sorted({s.rstrip('*') for s, _ in jobs if '@' not in s})
         sheet = Image.new('RGB', (16 * 100, (len(specs) + 15) // 16 * 56), (236, 232, 245))
         for i, s in enumerate(specs):
             x, y = i % 16 * 100 + 4, i // 16 * 56 + 4

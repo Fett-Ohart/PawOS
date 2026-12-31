@@ -2,11 +2,16 @@
 set WINETEST_DEBUG=0
 set WINETEST_PLATFORM=reactos
 
+:: A host control disk, if attached, names the test(s) to run.  This is an
+:: explicit one-shot request, so do not defer it through the Run key bootstrap.
+set ROSTEST_SEL=
+for %%d in (C D E F G H I J K L M N O P Q R S T U V W X Y Z) do if exist %%d:\ROSTEST.CMD set ROSTEST_SEL=%%d:\ROSTEST.CMD
+
 :: On the first boot, we're started through RunOnce.
 :: Add us to the Run key, so we're also started on the next reboot in case ReactOS crashed *and* the registry has been saved.
 :: Exit right after that, because Explorer processes the Run key right after RunOnce and therefore picks up regtest.cmd a second time during the first boot.
-reg query HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v regtest
-if "%errorlevel%"=="1" (
+if not defined ROSTEST_SEL reg query HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v regtest
+if not defined ROSTEST_SEL if "%errorlevel%"=="1" (
     reg add HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v regtest /t REG_SZ /d "%SystemRoot%\system32\cmd.exe /c \"%WINDIR%\bin\regtest.cmd\""
     exit 0
 )
@@ -21,4 +26,8 @@ if exist "%WINDIR%\bin\AHKAppTests.cmd" (
 
 dbgprint --process "ipconfig"
 cd "%WINDIR%\bin"
-start rosautotest /r /s /n
+if defined ROSTEST_SEL (
+    call "%ROSTEST_SEL%"
+) else (
+    start rosautotest /r /s /n
+)

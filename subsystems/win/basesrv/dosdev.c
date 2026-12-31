@@ -359,9 +359,7 @@ BaseSrvBSMThread(PVOID StartupContext)
     --BaseSrvpBSMThreadCount;
     RtlLeaveCriticalSection(&BaseSrvDDDBSMCritSec);
 
-#if (NTDDI_VERSION < NTDDI_LONGHORN)
-    NtCurrentTeb()->FreeStackOnTermination = TRUE;
-#endif
+    TEB_FREE_STACK_ON_TERMINATION(NtCurrentTeb()) = TRUE;
     NtTerminateThread(NtCurrentThread(), ExitStatus);
 
     return ExitStatus;

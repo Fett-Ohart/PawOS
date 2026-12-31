@@ -79,6 +79,29 @@ RtlpCheckForActiveDebugger(VOID)
     return FALSE;
 }
 
+DECLSPEC_NORETURN
+VOID
+NTAPI
+RtlpUnattendedAssertionFailure(
+    _In_ PVOID FailedAssertion,
+    _In_ PVOID FileName,
+    _In_ ULONG LineNumber)
+{
+    /*
+     * Raising STATUS_ASSERTION_FAILURE here would let RtlDispatchException
+     * unwind every frame between the ASSERT and the nearest SEH handler
+     * (typically the system call's user-buffer guard) without running the
+     * lock releases those frames still owe, so one failed invariant turns
+     * into a system-wide deadlock a long way from its cause.  Stop right
+     * here instead, with the assertion text still on the debug output.
+     */
+    KeBugCheckEx(KMODE_EXCEPTION_NOT_HANDLED,
+                 STATUS_ASSERTION_FAILURE,
+                 (ULONG_PTR)FailedAssertion,
+                 (ULONG_PTR)FileName,
+                 LineNumber);
+}
+
 BOOLEAN
 NTAPI
 RtlpSetInDbgPrint(VOID)
@@ -143,6 +166,13 @@ RtlReleasePebLock(VOID)
 NTSTATUS
 NTAPI
 LdrShutdownThread(VOID)
+{
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+LdrShutdownProcess(VOID)
 {
     return STATUS_SUCCESS;
 }
@@ -314,7 +344,7 @@ RtlpHandleDpcStackException(IN PEXCEPTION_REGISTRATION_RECORD RegistrationFrame,
     return FALSE;
 }
 
-#if !defined(_ARM_) && !defined(_AMD64_)
+#if !defined(_ARM_) && !defined(_AMD64_) && !defined(_ARM64_)
 
 BOOLEAN
 NTAPI
@@ -328,7 +358,7 @@ RtlpCaptureStackLimits(IN ULONG_PTR Ebp,
     if (KeGetCurrentIrql() > DISPATCH_LEVEL) return FALSE;
 
     /* Start with defaults */
-    *StackBegin = Thread->StackLimit;
+    *StackBegin = (ULONG_PTR)Thread->StackLimit;
     *StackEnd = (ULONG_PTR)Thread->StackBase;
 
     /* Check if EBP is inside the stack */
@@ -340,7 +370,11 @@ RtlpCaptureStackLimits(IN ULONG_PTR Ebp,
     else
     {
         /* Now we're going to assume we're on the DPC stack */
+#ifdef _M_ARM64
+        *StackEnd = (ULONG_PTR)(KeGetPcr()->Prcb.DpcStack);
+#else
         *StackEnd = (ULONG_PTR)(KeGetPcr()->Prcb->DpcStack);
+#endif
         *StackBegin = *StackEnd - KERNEL_STACK_SIZE;
 
         /* Check if we seem to be on the DPC stack */
@@ -391,6 +425,8 @@ RtlWalkFrameChain(OUT PVOID *Callers,
     __asm__("mr %0,1" : "=r" (Stack) : );
 #elif defined(_M_ARM)
     __asm__("mov sp, %0" : "=r"(Stack) : );
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    __asm__("mov %0, x29" : "=r"(Stack) : );
 #else
 #error Unknown architecture
 #endif
@@ -434,6 +470,8 @@ RtlWalkFrameChain(OUT PVOID *Callers,
             Stack = TrapFrame->Ebp;
 #elif defined(_M_PPC)
             Stack = TrapFrame->Gpr1;
+#elif defined(_M_ARM64) || defined(__aarch64__)
+            Stack = TrapFrame->Fp;
 #else
 #error Unknown architecture
 #endif
@@ -858,3 +896,46 @@ RtlpLookupDynamicFunctionEntry(
 #endif
 
 /* EOF */
+
+/*
+ * The locale code of the RTL (wine/locale.c) guards its tables with SRW locks.
+ * Those of srw.c wait by thread ID and look at the loader and the TEB, which
+ * only user mode has. A push lock has the same size and the same initial value.
+ */
+C_ASSERT(sizeof(RTL_SRWLOCK) == sizeof(EX_PUSH_LOCK));
+
+VOID
+NTAPI
+RtlAcquireSRWLockExclusive(
+    _Inout_ PRTL_SRWLOCK SRWLock)
+{
+    KeEnterCriticalRegion();
+    ExAcquirePushLockExclusive((PEX_PUSH_LOCK)SRWLock);
+}
+
+VOID
+NTAPI
+RtlReleaseSRWLockExclusive(
+    _Inout_ PRTL_SRWLOCK SRWLock)
+{
+    ExReleasePushLockExclusive((PEX_PUSH_LOCK)SRWLock);
+    KeLeaveCriticalRegion();
+}
+
+VOID
+NTAPI
+RtlAcquireSRWLockShared(
+    _Inout_ PRTL_SRWLOCK SRWLock)
+{
+    KeEnterCriticalRegion();
+    ExAcquirePushLockShared((PEX_PUSH_LOCK)SRWLock);
+}
+
+VOID
+NTAPI
+RtlReleaseSRWLockShared(
+    _Inout_ PRTL_SRWLOCK SRWLock)
+{
+    ExReleasePushLockShared((PEX_PUSH_LOCK)SRWLock);
+    KeLeaveCriticalRegion();
+}

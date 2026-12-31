@@ -123,9 +123,15 @@ KiGetFeatureBits(VOID)
     if (VersionInfo.Edx.Bits.HTT)
     {
         /* Set the number of logical CPUs */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        Prcb->LogicalProcessorsPerCore =
+            VersionInfo.Ebx.Bits.MaximumAddressableIdsForLogicalProcessors;
+        if (Prcb->LogicalProcessorsPerCore > 1)
+#else
         Prcb->LogicalProcessorsPerPhysicalProcessor =
             VersionInfo.Ebx.Bits.MaximumAddressableIdsForLogicalProcessors;
         if (Prcb->LogicalProcessorsPerPhysicalProcessor > 1)
+#endif
         {
             /* We're on dual-core */
             KiSMTProcessorsPresent = TRUE;
@@ -134,7 +140,11 @@ KiGetFeatureBits(VOID)
     else
     {
         /* We only have a single CPU */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        Prcb->LogicalProcessorsPerCore = 1;
+#else
         Prcb->LogicalProcessorsPerPhysicalProcessor = 1;
+#endif
     }
 
     /* Check if CPUID_THERMAL_POWER_MANAGEMENT (0x06) is supported */
@@ -237,6 +247,11 @@ KiGetFeatureBits(VOID)
     {
         FeatureBits |= KF_AUTHENTICAMD;
         FeatureBits |= KF_BRANCH;
+
+        /* Erratum 1386: on family 17h (Zen, Zen+, Zen 2) XSAVES can lose register
+           contents. XSAVEOPT does the same job there, nothing needs XSAVES. */
+        if (Prcb->CpuType == 0x17)
+            FeatureBits &= ~KF_XSAVES;
 
         /* Check extended cpuid features */
         if ((extendedFunction.MaxLeaf & 0xffffff00) == 0x80000000)
@@ -482,6 +497,20 @@ KiRestoreProcessorState(
     KiRestoreProcessorControlState(&Prcb->ProcessorState);
 }
 
+#ifdef CONFIG_SMP
+static
+ULONG_PTR
+NTAPI
+KiFlushCurrentTbWorker(IN ULONG_PTR Argument)
+{
+    UNREFERENCED_PARAMETER(Argument);
+
+    /* Flush this processor's TLB */
+    KeFlushCurrentTb();
+    return 0;
+}
+#endif
+
 VOID
 NTAPI
 KeFlushEntireTb(IN BOOLEAN Invalid,
@@ -489,8 +518,26 @@ KeFlushEntireTb(IN BOOLEAN Invalid,
 {
     KIRQL OldIrql;
 
-    // FIXME: halfplemented
-    /* Raise the IRQL for the TB Flush */
+    UNREFERENCED_PARAMETER(Invalid);
+
+#ifdef CONFIG_SMP
+    /*
+     * If requested, flush the TLB on every processor.  KeIpiGenericCall runs
+     * the worker on all processors (including this one) at IPI_LEVEL and does
+     * not return until they have all completed, giving real cross-processor
+     * TLB coherency to the ARM3 invalidation paths that call us.
+     */
+    if (AllProcessors && (KeActiveProcessors & ~KeGetCurrentPrcb()->SetMember))
+    {
+        KeIpiGenericCall(KiFlushCurrentTbWorker, 0);
+        InterlockedExchangeAdd(&KiTbFlushTimeStamp, 1);
+        return;
+    }
+#else
+    UNREFERENCED_PARAMETER(AllProcessors);
+#endif
+
+    /* Uniprocessor (or this is the only active CPU): just flush locally */
     OldIrql = KeRaiseIrqlToSynchLevel();
 
     /* Flush the TB for the Current CPU, and update the flush stamp */
@@ -499,7 +546,6 @@ KeFlushEntireTb(IN BOOLEAN Invalid,
     /* Update the flush stamp and return to original IRQL */
     InterlockedExchangeAdd(&KiTbFlushTimeStamp, 1);
     KeLowerIrql(OldIrql);
-
 }
 
 NTSTATUS

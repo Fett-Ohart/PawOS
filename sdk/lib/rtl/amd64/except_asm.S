@@ -85,22 +85,34 @@ PUBLIC RtlCaptureContext
     jnz RtlCaptureContextUM
 
     /* Store xmm registers */
-    movaps [rcx + CxXmm0], xmm0
-    movaps [rcx + CxXmm1], xmm1
-    movaps [rcx + CxXmm2], xmm2
-    movaps [rcx + CxXmm3], xmm3
-    movaps [rcx + CxXmm4], xmm4
-    movaps [rcx + CxXmm5], xmm5
-    movaps [rcx + CxXmm6], xmm6
-    movaps [rcx + CxXmm7], xmm7
-    movaps [rcx + CxXmm8], xmm8
-    movaps [rcx + CxXmm9], xmm9
-    movaps [rcx + CxXmm10], xmm10
-    movaps [rcx + CxXmm11], xmm11
-    movaps [rcx + CxXmm12], xmm12
-    movaps [rcx + CxXmm13], xmm13
-    movaps [rcx + CxXmm14], xmm14
-    movaps [rcx + CxXmm15], xmm15
+    movups [rcx + CxXmm0], xmm0
+    movups [rcx + CxXmm1], xmm1
+    movups [rcx + CxXmm2], xmm2
+    movups [rcx + CxXmm3], xmm3
+    movups [rcx + CxXmm4], xmm4
+    movups [rcx + CxXmm5], xmm5
+    movups [rcx + CxXmm6], xmm6
+    movups [rcx + CxXmm7], xmm7
+    movups [rcx + CxXmm8], xmm8
+    movups [rcx + CxXmm9], xmm9
+    movups [rcx + CxXmm10], xmm10
+    movups [rcx + CxXmm11], xmm11
+    movups [rcx + CxXmm12], xmm12
+    movups [rcx + CxXmm13], xmm13
+    movups [rcx + CxXmm14], xmm14
+    movups [rcx + CxXmm15], xmm15
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    /*
+     * Windows 8+ initializes the minimal floating-point save header even for
+     * kernel callers, without saving the legacy floating-point registers.
+     */
+    mov word ptr [rcx + CxFltSave + LfControlWord], HEX(27f)
+    mov word ptr [rcx + CxFltSave + LfStatusWord], 0
+    mov byte ptr [rcx + CxFltSave + LfTagWord], 0
+    mov byte ptr [rcx + CxFltSave + LfTagWord + 1], 0
+    stmxcsr [rcx + CxFltSave + LfMxCsr]
+#endif
 
     jmp RtlCaptureContextExit
 
@@ -108,6 +120,18 @@ RtlCaptureContextUM:
 
     /* Store MXCSR, legacy floating point, MMX and XMM registers */
     fxsave [rcx + CxFltSave]
+
+    /*
+     * Match Windows' normalized XSAVE header values. Some CPUs/VMs expose a
+     * narrower MXCSR mask through FXSAVE, and FXSAVE can preserve stale x87
+     * exception instruction/data pointers.
+     */
+    mov dword ptr [rcx + CxFltSave + LfMxCsr_Mask], HEX(2ffff)
+    mov word ptr [rcx + CxFltSave + LfErrorOpcode], 0
+    mov dword ptr [rcx + CxFltSave + LfErrorOffset], 0
+    mov word ptr [rcx + CxFltSave + LfErrorSelector], 0
+    mov dword ptr [rcx + CxFltSave + LfDataOffset], 0
+    mov word ptr [rcx + CxFltSave + LfDataSelector], 0
 
 RtlCaptureContextExit:
 
@@ -181,22 +205,22 @@ PUBLIC RtlpRestoreContextInternal
     ldmxcsr [rcx + CxMxCsr]
 
     /* Restore xmm registers */
-    movaps xmm0, [rcx + CxXmm0]
-    movaps xmm1, [rcx + CxXmm1]
-    movaps xmm2, [rcx + CxXmm2]
-    movaps xmm3, [rcx + CxXmm3]
-    movaps xmm4, [rcx + CxXmm4]
-    movaps xmm5, [rcx + CxXmm5]
-    movaps xmm6, [rcx + CxXmm6]
-    movaps xmm7, [rcx + CxXmm7]
-    movaps xmm8, [rcx + CxXmm8]
-    movaps xmm9, [rcx + CxXmm9]
-    movaps xmm10, [rcx + CxXmm10]
-    movaps xmm11, [rcx + CxXmm11]
-    movaps xmm12, [rcx + CxXmm12]
-    movaps xmm13, [rcx + CxXmm13]
-    movaps xmm14, [rcx + CxXmm14]
-    movaps xmm15, [rcx + CxXmm15]
+    movups xmm0, [rcx + CxXmm0]
+    movups xmm1, [rcx + CxXmm1]
+    movups xmm2, [rcx + CxXmm2]
+    movups xmm3, [rcx + CxXmm3]
+    movups xmm4, [rcx + CxXmm4]
+    movups xmm5, [rcx + CxXmm5]
+    movups xmm6, [rcx + CxXmm6]
+    movups xmm7, [rcx + CxXmm7]
+    movups xmm8, [rcx + CxXmm8]
+    movups xmm9, [rcx + CxXmm9]
+    movups xmm10, [rcx + CxXmm10]
+    movups xmm11, [rcx + CxXmm11]
+    movups xmm12, [rcx + CxXmm12]
+    movups xmm13, [rcx + CxXmm13]
+    movups xmm14, [rcx + CxXmm14]
+    movups xmm15, [rcx + CxXmm15]
 
     jmp RtlRestoreContextExit
 
@@ -335,5 +359,3 @@ RaiseStatus:
 
 
 END
-
-

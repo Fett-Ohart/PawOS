@@ -95,7 +95,7 @@ FatOverflowPagingFileRead (
 //
 
 #define CollectReadStats(VCB,OPEN_TYPE,BYTE_COUNT) {                                         \
-    PFILESYSTEM_STATISTICS Stats = &(VCB)->Statistics[KeGetCurrentProcessorNumber() % FatData.NumberProcessors].Common; \
+    PFILESYSTEM_STATISTICS Stats = &(VCB)->Statistics[FatGetCurrentProcessorIndex() % FatData.NumberProcessors].Common; \
     if (((OPEN_TYPE) == UserFileOpen)) {                                                     \
         Stats->UserFileReads += 1;                                                           \
         Stats->UserFileReadBytes += (ULONG)(BYTE_COUNT);                                     \
@@ -644,6 +644,16 @@ Return Value:
 
     NT_ASSERT( Vcb != NULL );
 
+    if ((TypeOfOpen == UserFileOpen) &&
+        !PagingIo &&
+        !SynchronousIo &&
+        (StartingByte.QuadPart == (LONGLONG)-2)) {
+
+        Irp->IoStatus.Information = 0;
+        FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );
+        return STATUS_INVALID_PARAMETER;
+    }
+
     //
     //  Save callers who try to do cached IO to the raw volume from themselves.
     //
@@ -843,7 +853,7 @@ Return Value:
             //  Virtual volume file open -- increment performance counters.
             //
 
-            Vcb->Statistics[KeGetCurrentProcessorNumber() % FatData.NumberProcessors].Common.MetaDataDiskReads += 1;
+            Vcb->Statistics[FatGetCurrentProcessorIndex() % FatData.NumberProcessors].Common.MetaDataDiskReads += 1;
 
         }
 
@@ -1154,6 +1164,18 @@ Return Value:
                 //
 
                 SectorSize = (ULONG)Vcb->Bpb.BytesPerSector;
+
+                if (FcbOrDcb->Header.AllocationSize.QuadPart == FCB_LOOKUP_ALLOCATIONSIZE_HINT) {
+
+                    FatLookupFileAllocationSize( IrpContext, FcbOrDcb );
+                }
+
+                if ( FileSize > FcbOrDcb->Header.AllocationSize.LowPart ) {
+
+                    FatPopUpFileCorrupt( IrpContext, FcbOrDcb );
+
+                    FatRaiseStatus( IrpContext, STATUS_FILE_CORRUPT_ERROR );
+                }
 
                 //
                 //  Start by zeroing any part of the read after Valid Data
@@ -1562,9 +1584,9 @@ Return Value:
 
         if ( TypeOfOpen == UserDirectoryOpen ) {
 
-            DebugTrace( 0, Dbg, "CommonRead -> STATUS_INVALID_PARAMETER\n", 0);
+            DebugTrace( 0, Dbg, "CommonRead -> STATUS_INVALID_DEVICE_REQUEST\n", 0);
 
-            try_return( Status = STATUS_INVALID_PARAMETER );
+            try_return( Status = STATUS_INVALID_DEVICE_REQUEST );
         }
 
         //
@@ -1742,6 +1764,3 @@ Return Value:
 
     return;
 }
-
-
-

@@ -40,6 +40,17 @@ WINE_DEFAULT_DEBUG_CHANNEL(actctx);
 #define wcsicmp _wcsicmp
 extern LPCSTR debugstr_us( const UNICODE_STRING *str ) DECLSPEC_HIDDEN;
 
+#if (NTDDI_VERSION < NTDDI_VISTA)
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlRunOnceExecuteOnce(
+    _Inout_ PRTL_RUN_ONCE RunOnce,
+    _In_ __inner_callback PRTL_RUN_ONCE_INIT_FN InitFn,
+    _Inout_opt_ PVOID Parameter,
+    _Outptr_opt_result_maybenull_ PVOID *Context);
+#endif
+
 #undef RT_MANIFEST
 #undef CREATEPROCESS_MANIFEST_RESOURCE_ID
 
@@ -619,6 +630,9 @@ typedef struct _ACTIVATION_CONTEXT
     DWORD               sections;
     struct strsection_header  *wndclass_section;
     struct strsection_header  *dllredirect_section;
+#ifdef __REACTOS__
+    struct strsection_header  *assembly_section;
+#endif
     struct strsection_header  *progid_section;
     struct strsection_header  *activatable_class_section;
     struct guidsection_header *tlib_section;
@@ -696,6 +710,7 @@ static const struct olemisc_entry olemisc_values[] =
 static ACTIVATION_CONTEXT system_actctx = { ACTCTX_MAGIC, 1 };
 static ACTIVATION_CONTEXT *process_actctx = &system_actctx;
 static ACTIVATION_CONTEXT *implicit_actctx = &system_actctx;
+static RTL_RUN_ONCE implicit_actctx_run_once = RTL_RUN_ONCE_INIT;
 
 static WCHAR *strdupW(const WCHAR* str)
 {
@@ -1172,6 +1187,9 @@ static void actctx_release( ACTIVATION_CONTEXT *actctx )
         RtlFreeHeap( GetProcessHeap(), 0, actctx->appdir.info );
         RtlFreeHeap( GetProcessHeap(), 0, actctx->assemblies );
         RtlFreeHeap( GetProcessHeap(), 0, actctx->dllredirect_section );
+#ifdef __REACTOS__
+        RtlFreeHeap( GetProcessHeap(), 0, actctx->assembly_section );
+#endif
         RtlFreeHeap( GetProcessHeap(), 0, actctx->wndclass_section );
         RtlFreeHeap( GetProcessHeap(), 0, actctx->tlib_section );
         RtlFreeHeap( GetProcessHeap(), 0, actctx->comserver_section );
@@ -2988,6 +3006,11 @@ static NTSTATUS parse_manifest( struct actctx_loader* acl, struct assembly_ident
         status = parse_manifest_buffer( acl, assembly, ai, &xmlbuf );
         RtlFreeHeap( GetProcessHeap(), 0, new_buff );
     }
+    DPRINT("actctx: parse_manifest('%S', dir='%S', shared=%d) -> 0x%08lx\n",
+           filename ? filename : L"(module)",
+           directory ? directory : L"(null)",
+           shared,
+           status);
     return status;
 }
 
@@ -3334,6 +3357,8 @@ static WCHAR *lookup_manifest_file( HANDLE dir, struct assembly_identity *ai )
 
         for (;;)
         {
+            WCHAR *entry_name;
+
             if (data_pos >= data_len)
             {
                 if (NtQueryDirectoryFile( dir, 0, NULL, NULL, &io, buffer, sizeof(buffer),
@@ -3347,20 +3372,55 @@ static WCHAR *lookup_manifest_file( HANDLE dir, struct assembly_identity *ai )
             if (dir_info->NextEntryOffset) data_pos += dir_info->NextEntryOffset;
             else data_pos = data_len;
 
-            tmp = (WCHAR *)dir_info->FileName + (wcschr(lookup, '*') - lookup);
+            entry_name = RtlAllocateHeap( GetProcessHeap(), 0, dir_info->FileNameLength + sizeof(WCHAR) );
+            if (!entry_name) break;
+            memcpy( entry_name, dir_info->FileName, dir_info->FileNameLength );
+            entry_name[dir_info->FileNameLength / sizeof(WCHAR)] = 0;
+
+            tmp = entry_name + (wcschr(lookup, '*') - lookup);
             build = wcstoul( tmp, NULL, 10 );
-            if (build < min_build) continue;
-            tmp = wcschr(tmp, '.') + 1;
+            if (build < min_build)
+            {
+                RtlFreeHeap( GetProcessHeap(), 0, entry_name );
+                continue;
+            }
+            tmp = wcschr(tmp, '.');
+            if (!tmp)
+            {
+                RtlFreeHeap( GetProcessHeap(), 0, entry_name );
+                continue;
+            }
+            tmp++;
             revision = wcstoul( tmp, NULL, 10 );
-            if (build == min_build && revision < min_revision) continue;
-            tmp = wcschr(tmp, '_') + 1;
-            tmp = wcschr(tmp, '_') + 1;
-            if (dir_info->FileNameLength - (tmp - dir_info->FileName) * sizeof(WCHAR) == sizeof(wine_trailerW) &&
+            if (build == min_build && revision < min_revision)
+            {
+                RtlFreeHeap( GetProcessHeap(), 0, entry_name );
+                continue;
+            }
+            tmp = wcschr(tmp, '_');
+            if (!tmp)
+            {
+                RtlFreeHeap( GetProcessHeap(), 0, entry_name );
+                continue;
+            }
+            tmp++;
+            tmp = wcschr(tmp, '_');
+            if (!tmp)
+            {
+                RtlFreeHeap( GetProcessHeap(), 0, entry_name );
+                continue;
+            }
+            tmp++;
+            if (dir_info->FileNameLength - (tmp - entry_name) * sizeof(WCHAR) == sizeof(wine_trailerW) &&
                 !wcsnicmp( tmp, wine_trailerW, ARRAY_SIZE( wine_trailerW )))
             {
                 /* prefer a non-Wine manifest if we already have one */
                 /* we'll still load the builtin dll if specified through DllOverrides */
-                if (ret) continue;
+                if (ret)
+                {
+                    RtlFreeHeap( GetProcessHeap(), 0, entry_name );
+                    continue;
+                }
             }
             else
             {
@@ -3372,12 +3432,16 @@ static WCHAR *lookup_manifest_file( HANDLE dir, struct assembly_identity *ai )
             RtlFreeHeap( GetProcessHeap(), 0, ret );
             if ((ret = RtlAllocateHeap( GetProcessHeap(), 0, dir_info->FileNameLength + sizeof(WCHAR) )))
             {
-                memcpy( ret, dir_info->FileName, dir_info->FileNameLength );
+                memcpy( ret, entry_name, dir_info->FileNameLength );
                 ret[dir_info->FileNameLength/sizeof(WCHAR)] = 0;
             }
+            RtlFreeHeap( GetProcessHeap(), 0, entry_name );
         }
     }
-    else WARN("no matching file for %s\n", debugstr_w(lookup));
+    if (ret)
+        DPRINT("actctx: lookup_manifest_file matched '%S' for pattern '%S'\n", ret, lookup);
+    else
+        WARN("no matching file for %s\n", debugstr_w(lookup));
     RtlFreeHeap( GetProcessHeap(), 0, lookup );
     return ret;
 }
@@ -3423,6 +3487,8 @@ static NTSTATUS lookup_winsxs(struct actctx_loader* acl, struct assembly_identit
     }
     if (!file)
     {
+        DPRINT("actctx: lookup_winsxs found no manifest for %S %s\n",
+               ai->name, debugstr_version(&ai->version));
         RtlFreeUnicodeString( &path_us );
         return STATUS_NO_SUCH_FILE;
     }
@@ -3443,10 +3509,15 @@ static NTSTATUS lookup_winsxs(struct actctx_loader* acl, struct assembly_identit
 
     if (!open_nt_file( &handle, &path_us ))
     {
+        DPRINT("actctx: lookup_winsxs opening '%S' with directory key '%S'\n",
+               path_us.Buffer, file);
         io.Status = get_manifest_in_manifest_file(acl, &sxs_ai, path_us.Buffer, file, TRUE, handle);
         NtClose( handle );
     }
     else io.Status = STATUS_NO_SUCH_FILE;
+
+    DPRINT("actctx: lookup_winsxs('%S' %s) -> 0x%08lx\n",
+           ai->name, debugstr_version(&ai->version), io.Status);
 
     RtlFreeHeap( GetProcessHeap(), 0, file );
     RtlFreeUnicodeString( &path_us );
@@ -3547,7 +3618,12 @@ static NTSTATUS parse_depend_manifests(struct actctx_loader* acl)
 
     for (i = 0; i < acl->num_dependencies; i++)
     {
-        if (lookup_assembly(acl, &acl->dependencies[i]) != STATUS_SUCCESS)
+        NTSTATUS dep_status = lookup_assembly(acl, &acl->dependencies[i]);
+        DPRINT("actctx: dependency '%S' (%s) lookup -> 0x%08lx\n",
+               acl->dependencies[i].name,
+               debugstr_version(&acl->dependencies[i].version),
+               dep_status);
+        if (dep_status != STATUS_SUCCESS)
         {
             if (!acl->dependencies[i].optional && !acl->dependencies[i].delayed)
             {
@@ -3583,6 +3659,11 @@ static NTSTATUS find_query_actctx( HANDLE *handle, DWORD flags, ULONG class )
         if (*handle) return STATUS_INVALID_PARAMETER;
 
         *handle = get_current_actctx_no_addref();
+#ifdef __REACTOS__
+        /* Without an active context, the process default one is active */
+        if (!*handle && (class != ActivationContextBasicInformation))
+            *handle = process_actctx;
+#endif
     }
     else if (flags & (RTL_QUERY_ACTIVATION_CONTEXT_FLAG_IS_ADDRESS | RTL_QUERY_ACTIVATION_CONTEXT_FLAG_IS_HMODULE))
     {
@@ -3826,6 +3907,214 @@ static NTSTATUS find_dll_redirection(ACTIVATION_CONTEXT* actctx, const UNICODE_S
 
     return STATUS_SUCCESS;
 }
+
+#ifdef __REACTOS__
+#include <pshpack4.h>
+typedef struct _ACTIVATION_CONTEXT_DATA_ASSEMBLY_INFORMATION
+{
+    ULONG Size;
+    ULONG Flags;
+    ULONG EncodedAssemblyIdentityLength;
+    ULONG EncodedAssemblyIdentityOffset;  /* offset to the section base */
+    ULONG ManifestPathType;
+    ULONG ManifestPathLength;
+    ULONG ManifestPathOffset;             /* offset to the section base */
+    LARGE_INTEGER ManifestLastWriteTime;
+    ULONG PolicyPathType;
+    ULONG PolicyPathLength;
+    ULONG PolicyPathOffset;               /* offset to the section base */
+    LARGE_INTEGER PolicyLastWriteTime;
+    ULONG MetadataSatelliteRosterIndex;
+    ULONG Unused2;
+    ULONG ManifestVersionMajor;
+    ULONG ManifestVersionMinor;
+    ULONG PolicyVersionMajor;
+    ULONG PolicyVersionMinor;
+    ULONG AssemblyDirectoryNameLength;
+    ULONG AssemblyDirectoryNameOffset;    /* offset to the section base */
+    ULONG NumOfFilesInAssembly;
+    ULONG LanguageLength;
+    ULONG LanguageOffset;                 /* offset to the section base */
+} ACTIVATION_CONTEXT_DATA_ASSEMBLY_INFORMATION;
+#include <poppack.h>
+
+/* The manifest path that AssemblyDetailedInformationInActivationContext reports */
+static const WCHAR *get_assembly_manifest_path(const struct assembly *assembly)
+{
+    if (assembly->type != ASSEMBLY_MANIFEST && assembly->type != ASSEMBLY_SHARED_MANIFEST)
+        return NULL;
+    return assembly->manifest.info;
+}
+
+/* The last write time of the manifest file, or 0 when there is none */
+static LARGE_INTEGER get_assembly_manifest_time(const struct assembly *assembly)
+{
+    const WCHAR *path = get_assembly_manifest_path(assembly);
+    FILE_NETWORK_OPEN_INFORMATION info;
+    OBJECT_ATTRIBUTES attr;
+    UNICODE_STRING nt_name;
+    LARGE_INTEGER time;
+
+    time.QuadPart = 0;
+    if (!path || !RtlDosPathNameToNtPathName_U(path, &nt_name, NULL, NULL))
+        return time;
+
+    InitializeObjectAttributes(&attr, &nt_name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (NT_SUCCESS(NtQueryFullAttributesFile(&attr, &info)))
+        time = info.LastWriteTime;
+    RtlFreeUnicodeString(&nt_name);
+    return time;
+}
+
+/* One entry per assembly, keyed by its name: the data is followed by the
+   encoded identity, then the manifest path and directory, both terminated */
+static NTSTATUS build_assembly_section(ACTIVATION_CONTEXT* actctx, struct strsection_header **section)
+{
+    unsigned int i, count = 0;
+    ULONG total_len = sizeof(struct strsection_header), name_offset;
+    struct strsection_header *header;
+    struct string_index *index;
+    WCHAR **ids;
+
+    ids = RtlAllocateHeap(GetProcessHeap(), HEAP_ZERO_MEMORY, max(actctx->num_assemblies, 1) * sizeof(*ids));
+    if (!ids) return STATUS_NO_MEMORY;
+
+    for (i = 0; i < actctx->num_assemblies; i++)
+    {
+        struct assembly *assembly = &actctx->assemblies[i];
+        const WCHAR *path = get_assembly_manifest_path(assembly);
+        ULONG data_len;
+
+        if (!assembly->id.name) continue;
+        if (!(ids[i] = build_assembly_id(&assembly->id)))
+        {
+            while (i--) RtlFreeHeap(GetProcessHeap(), 0, ids[i]);
+            RtlFreeHeap(GetProcessHeap(), 0, ids);
+            return STATUS_NO_MEMORY;
+        }
+
+        data_len = sizeof(ACTIVATION_CONTEXT_DATA_ASSEMBLY_INFORMATION) +
+                   (wcslen(ids[i]) + (path ? wcslen(path) : 0) +
+                    (assembly->directory ? wcslen(assembly->directory) : 0) + 2) * sizeof(WCHAR);
+        total_len += sizeof(*index);
+        total_len += aligned_string_len((wcslen(assembly->id.name) + 1) * sizeof(WCHAR));
+        total_len += aligned_string_len(data_len);
+        count++;
+    }
+
+    header = RtlAllocateHeap(GetProcessHeap(), HEAP_ZERO_MEMORY, total_len);
+    if (!header)
+    {
+        for (i = 0; i < actctx->num_assemblies; i++) RtlFreeHeap(GetProcessHeap(), 0, ids[i]);
+        RtlFreeHeap(GetProcessHeap(), 0, ids);
+        return STATUS_NO_MEMORY;
+    }
+
+    header->magic = STRSECTION_MAGIC;
+    header->size  = sizeof(*header);
+    header->count = count;
+    header->index_offset = sizeof(*header);
+    index = (struct string_index*)((BYTE*)header + header->index_offset);
+    name_offset = header->index_offset + header->count * sizeof(*index);
+
+    for (i = 0; i < actctx->num_assemblies; i++)
+    {
+        struct assembly *assembly = &actctx->assemblies[i];
+        const WCHAR *path = get_assembly_manifest_path(assembly);
+        ACTIVATION_CONTEXT_DATA_ASSEMBLY_INFORMATION *data;
+        UNICODE_STRING str;
+        ULONG offset, len;
+
+        if (!ids[i]) continue;
+
+        RtlInitUnicodeString(&str, assembly->id.name);
+        RtlHashUnicodeString(&str, TRUE, HASH_STRING_ALGORITHM_X65599, &index->hash);
+        index->name_offset = name_offset;
+        index->name_len = str.Length;
+        memcpy((BYTE*)header + name_offset, str.Buffer, str.Length);
+        name_offset += aligned_string_len(str.Length + sizeof(WCHAR));
+        index->data_offset = name_offset;
+        index->rosterindex = i + 1;
+
+        data = (ACTIVATION_CONTEXT_DATA_ASSEMBLY_INFORMATION*)((BYTE*)header + index->data_offset);
+        data->Size = sizeof(*data);
+        data->ManifestPathType = assembly->manifest.type;
+        data->PolicyPathType = ACTIVATION_CONTEXT_PATH_TYPE_NONE;
+        data->ManifestLastWriteTime = get_assembly_manifest_time(assembly);
+        data->ManifestVersionMajor = 1;
+        data->NumOfFilesInAssembly = assembly->num_dlls;
+        offset = index->data_offset + data->Size;
+
+        /* The encoded identity is not terminated */
+        len = wcslen(ids[i]) * sizeof(WCHAR);
+        data->EncodedAssemblyIdentityLength = len;
+        data->EncodedAssemblyIdentityOffset = offset;
+        memcpy((BYTE*)header + offset, ids[i], len);
+        offset += len;
+
+        len = path ? wcslen(path) * sizeof(WCHAR) : 0;
+        data->ManifestPathLength = len;
+        data->ManifestPathOffset = len ? offset : 0;
+        if (len) memcpy((BYTE*)header + offset, path, len);
+        offset += len + sizeof(WCHAR);
+
+        len = assembly->directory ? wcslen(assembly->directory) * sizeof(WCHAR) : 0;
+        data->AssemblyDirectoryNameLength = len;
+        data->AssemblyDirectoryNameOffset = len ? offset : 0;
+        if (len) memcpy((BYTE*)header + offset, assembly->directory, len);
+        offset += len + sizeof(WCHAR);
+
+        index->data_len = offset - index->data_offset;
+        name_offset += aligned_string_len(index->data_len);
+        index++;
+
+        RtlFreeHeap(GetProcessHeap(), 0, ids[i]);
+    }
+    RtlFreeHeap(GetProcessHeap(), 0, ids);
+
+    *section = header;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS find_assembly_information(ACTIVATION_CONTEXT* actctx, const UNICODE_STRING *name,
+                                          PACTCTX_SECTION_KEYED_DATA data)
+{
+    struct string_index *index;
+
+    if (!actctx->num_assemblies) return STATUS_SXS_KEY_NOT_FOUND;
+
+    if (!actctx->assembly_section)
+    {
+        struct strsection_header *section;
+
+        NTSTATUS status = build_assembly_section(actctx, &section);
+        if (status) return status;
+
+        if (InterlockedCompareExchangePointer((void**)&actctx->assembly_section, section, NULL))
+            RtlFreeHeap(GetProcessHeap(), 0, section);
+    }
+
+    index = find_string_index(actctx->assembly_section, name);
+    if (!index) return STATUS_SXS_KEY_NOT_FOUND;
+
+    if (data)
+    {
+        data->ulDataFormatVersion = 1;
+        data->lpData = (BYTE *)actctx->assembly_section + index->data_offset;
+        data->ulLength = index->data_len;
+        data->lpSectionGlobalData = NULL;
+        data->ulSectionGlobalDataLength = 0;
+        data->lpSectionBase = actctx->assembly_section;
+        data->ulSectionTotalLength = RtlSizeHeap( GetProcessHeap(), 0, actctx->assembly_section );
+        data->hActCtx = NULL;
+
+        if (data->cbSize >= FIELD_OFFSET(ACTCTX_SECTION_KEYED_DATA, ulAssemblyRosterIndex) + sizeof(ULONG))
+            data->ulAssemblyRosterIndex = index->rosterindex;
+    }
+
+    return STATUS_SUCCESS;
+}
+#endif // __REACTOS__
 
 static inline struct string_index *get_wndclass_first_index(ACTIVATION_CONTEXT *actctx)
 {
@@ -5374,8 +5663,8 @@ static NTSTATUS find_string(ACTIVATION_CONTEXT* actctx, ULONG section_kind,
     {
 #ifdef __REACTOS__
     case ACTIVATION_CONTEXT_SECTION_ASSEMBLY_INFORMATION:
-        DPRINT1("Unsupported yet section_kind %x\n", section_kind);
-        return STATUS_SXS_KEY_NOT_FOUND;
+        status = find_assembly_information(actctx, section_name, data);
+        break;
 #endif // __REACTOS__
     case ACTIVATION_CONTEXT_SECTION_DLL_REDIRECTION:
         status = find_dll_redirection(actctx, section_name, data);
@@ -5401,6 +5690,14 @@ static NTSTATUS find_string(ACTIVATION_CONTEXT* actctx, ULONG section_kind,
 
     if (data && (flags & FIND_ACTCTX_SECTION_KEY_RETURN_HACTCTX))
     {
+#ifdef __REACTOS__
+        /* The system default context has no handle, a hit in it returns NULL */
+        if (actctx == implicit_actctx)
+        {
+            data->hActCtx = NULL;
+            return STATUS_SUCCESS;
+        }
+#endif
         actctx_addref(actctx);
         data->hActCtx = actctx;
     }
@@ -5435,6 +5732,14 @@ static NTSTATUS find_guid(ACTIVATION_CONTEXT* actctx, ULONG section_kind,
 
     if (flags & FIND_ACTCTX_SECTION_KEY_RETURN_HACTCTX)
     {
+#ifdef __REACTOS__
+        /* The system default context has no handle, a hit in it returns NULL */
+        if (actctx == implicit_actctx)
+        {
+            data->hActCtx = NULL;
+            return STATUS_SUCCESS;
+        }
+#endif
         actctx_addref(actctx);
         data->hActCtx = actctx;
     }
@@ -5483,6 +5788,52 @@ void actctx_init(void)
     NtCurrentTeb()->Peb->ActivationContextData = process_actctx;
 #endif // __REACTOS__
 }
+
+static ULONG NTAPI init_implicit_actctx_once( PRTL_RUN_ONCE once, PVOID parameter, PVOID *context )
+{
+    ACTCTXW ctx;
+    HANDLE handle;
+    WCHAR buffer[1024];
+    NTSTATUS status;
+
+    ctx.cbSize   = sizeof(ctx);
+    ctx.dwFlags  = 0;
+    ctx.hModule  = NULL;
+    ctx.lpResourceName = NULL;
+    ctx.lpSource = buffer;
+    RtlStringCchCopyW(buffer, RTL_NUMBER_OF(buffer), SharedUserData->NtSystemRoot);
+    RtlStringCchCatW(buffer, RTL_NUMBER_OF(buffer), L"\\winsxs\\manifests\\systemcompatible.manifest");
+    DPRINT("actctx implicit source '%S'\n", buffer);
+
+    status = RtlCreateActivationContext(0, (PVOID)&ctx, 0, NULL, NULL, &handle);
+    if (NT_SUCCESS(status))
+    {
+        implicit_actctx = check_actctx(handle);
+        return TRUE;
+    }
+
+    DPRINT1("Failed to create the implicit act ctx. Status: 0x%x!!!\n", status);
+    return FALSE;
+}
+
+static void init_implicit_actctx(void)
+{
+    RtlRunOnceExecuteOnce(&implicit_actctx_run_once,
+                          init_implicit_actctx_once,
+                          NULL,
+                          NULL);
+}
+
+#ifdef __REACTOS__
+/* Returns a reference to the system default context, which section lookups
+ * report with a NULL handle */
+HANDLE NTAPI RtlpGetSystemDefaultActivationContext(VOID)
+{
+    init_implicit_actctx();
+    actctx_addref(implicit_actctx);
+    return implicit_actctx;
+}
+#endif // __REACTOS__
 
 
 /***********************************************************************
@@ -5579,19 +5930,23 @@ RtlCreateActivationContext(IN ULONG Flags,
             memcpy(source+dir_len+1, pActCtx->lpSource, (source_len+1)*sizeof(WCHAR));
         }
 
+        DPRINT("actctx source '%S'\n", source ? source : pActCtx->lpSource);
         ret = RtlDosPathNameToNtPathName_U(source ? source : pActCtx->lpSource, &nameW, NULL, NULL);
         RtlFreeHeap( GetProcessHeap(), 0, source );
         if (!ret)
         {
+            DPRINT1("actctx source conversion failed\n");
             status = STATUS_NO_SUCH_FILE;
             goto error;
         }
         status = open_nt_file( &file, &nameW );
         if (!NT_SUCCESS(status))
         {
+            DPRINT1("actctx open '%wZ' failed 0x%08lx\n", &nameW, status);
             RtlFreeUnicodeString( &nameW );
             goto error;
         }
+        DPRINT("actctx open '%wZ' succeeded\n", &nameW);
     }
 
     acl.actctx = actctx;
@@ -5924,6 +6279,16 @@ NTSTATUS WINAPI RtlQueryInformationActivationContext( ULONG flags, HANDLE handle
             if (!subinst) return STATUS_INVALID_PARAMETER;
 
             index = *(DWORD*)subinst;
+#ifdef __REACTOS__
+            /* Roster index 0 is the empty entry that every context has */
+            if (!index)
+            {
+                if (retlen) *retlen = sizeof(*afdi);
+                if (!buffer || bufsize < sizeof(*afdi)) return STATUS_BUFFER_TOO_SMALL;
+                RtlZeroMemory(afdi, sizeof(*afdi));
+                break;
+            }
+#endif
             if (!index || index > actctx->num_assemblies) return STATUS_INVALID_PARAMETER;
 
             assembly = &actctx->assemblies[index - 1];
@@ -5949,10 +6314,15 @@ NTSTATUS WINAPI RtlQueryInformationActivationContext( ULONG flags, HANDLE handle
             afdi->ulEncodedAssemblyIdentityLength = (id_len - 1) * sizeof(WCHAR);
             afdi->ulManifestPathType = assembly->manifest.type;
             afdi->ulManifestPathLength = assembly->manifest.info ? (path_len - 1) * sizeof(WCHAR) : 0;
+#ifdef __REACTOS__
+            afdi->liManifestLastWriteTime = get_assembly_manifest_time(assembly);
+            afdi->liPolicyLastWriteTime.QuadPart = 0;
+#else
             /* FIXME afdi->liManifestLastWriteTime = 0; */
+            /* FIXME afdi->liPolicyLastWriteTime = 0; */
+#endif
             afdi->ulPolicyPathType = ACTIVATION_CONTEXT_PATH_TYPE_NONE; /* FIXME */
             afdi->ulPolicyPathLength = 0;
-            /* FIXME afdi->liPolicyLastWriteTime = 0; */
             afdi->ulMetadataSatelliteRosterIndex = 0; /* FIXME */
             afdi->ulManifestVersionMajor = 1;
             afdi->ulManifestVersionMinor = 0;
@@ -6188,7 +6558,10 @@ NTSTATUS WINAPI RtlFindActivationContextSectionString( ULONG flags, const GUID *
         status = find_string( process_actctx, section_kind, section_name, flags, data );
 
     if (status != STATUS_SUCCESS)
+    {
+        init_implicit_actctx();
         status = find_string( implicit_actctx, section_kind, section_name, flags, data );
+    }
 
     DPRINT("RtlFindActivationContextSectionString() returns status %x\n", status);
     return status;
@@ -6231,7 +6604,10 @@ NTSTATUS WINAPI RtlFindActivationContextSectionGuid( ULONG flags, const GUID *ex
         status = find_guid( process_actctx, section_kind, guid, flags, data );
 
     if (status != STATUS_SUCCESS)
+    {
+        init_implicit_actctx();
         status = find_guid( implicit_actctx, section_kind, guid, flags, data );
+    }
 
     return status;
 }
@@ -6443,11 +6819,6 @@ NTSTATUS
 NTAPI
 RtlpInitializeActCtx(PVOID* pOldShimData)
 {
-    ACTCTXW ctx;
-    HANDLE handle;
-    WCHAR buffer[1024];
-    NTSTATUS Status;
-
     /* Initialize trace flags to WARN and ERR */
     __wine_dbch_actctx.flags = 0x03;
 
@@ -6457,25 +6828,7 @@ RtlpInitializeActCtx(PVOID* pOldShimData)
        Now that we have found the process_actctx we can initialize the process compat subsystem */
     LdrpInitializeProcessCompat(process_actctx, pOldShimData);
 
-    ctx.cbSize   = sizeof(ctx);
-    ctx.dwFlags  = 0;
-    ctx.hModule  = NULL;
-    ctx.lpResourceName = NULL;
-    ctx.lpSource = buffer;
-    RtlStringCchCopyW(buffer, RTL_NUMBER_OF(buffer), SharedUserData->NtSystemRoot);
-    RtlStringCchCatW(buffer, RTL_NUMBER_OF(buffer), L"\\winsxs\\manifests\\systemcompatible.manifest");
-
-    Status = RtlCreateActivationContext(0, (PVOID)&ctx, 0, NULL, NULL, &handle);
-    if (NT_SUCCESS(Status))
-    {
-        implicit_actctx = check_actctx(handle);
-    }
-    else
-    {
-        DPRINT1("Failed to create the implicit act ctx. Status: 0x%x!!!\n", Status);
-    }
-
-    return Status;
+    return STATUS_SUCCESS;
 }
 
 #endif // __REACTOS__

@@ -26,7 +26,48 @@ MmRebalanceMemoryConsumersAndWait(VOID);
 BOOLEAN UserPdeFault = FALSE;
 #endif
 
+/* Failed page file reads are reported once: at shutdown they arrive in a
+ * burst, one per surviving paged-out page, and the message is only worth the
+ * serial line the first time. */
+static ULONG MiInPageErrorCount = 0;
+
 /* PRIVATE FUNCTIONS **********************************************************/
+
+#ifdef CONFIG_SMP
+//
+// Invalidate a single VA in the TLB of every processor.  Runs on each core via
+// KeIpiGenericCall.  Used by the copy-on-write handler: after a private copy
+// replaces the shared page, other processors that ran a thread of this process
+// may still cache the old read-only translation and read the stale (or, once
+// the old page is recycled, a foreign) page.
+//
+static
+ULONG_PTR
+NTAPI
+MiFlushSingleTbWorker(
+    _In_ ULONG_PTR Argument)
+{
+    KeInvalidateTlbEntry((PVOID)Argument);
+    return 0;
+}
+#endif
+
+/*
+ * Minimum amount of committed stack the kernel keeps available below the
+ * point where it raises STATUS_STACK_OVERFLOW, reserved for the user-mode
+ * exception dispatcher. On amd64 a single __except after a stack overflow
+ * runs KiUserExceptionDispatcher -> RtlDispatchException -> RtlpUnwindInternal
+ * (find handler) -> language handler -> RtlUnwindEx -> RtlpUnwindInternal
+ * (unwind); each RtlpUnwindInternal frame alone holds two full CONTEXT
+ * structures (~1.2 KB each on amd64) and the chain nests, so a few KB are
+ * needed. x86 needs far less. This mirrors the per-thread stack guarantee
+ * Windows keeps for stack-overflow recovery (see RtlSetThreadStackGuarantee).
+ */
+#ifdef _WIN64
+#define MI_STACK_OVERFLOW_GUARANTEE (4 * PAGE_SIZE)
+#else
+#define MI_STACK_OVERFLOW_GUARANTEE PAGE_SIZE
+#endif
 
 static
 NTSTATUS
@@ -37,7 +78,7 @@ MiCheckForUserStackOverflow(IN PVOID Address,
     PETHREAD CurrentThread = PsGetCurrentThread();
     PTEB Teb = CurrentThread->Tcb.Teb;
     PVOID StackBase, DeallocationStack, NextStackAddress;
-    SIZE_T GuaranteedSize;
+    SIZE_T GuaranteedSize, RegionSize;
     NTSTATUS Status;
 
     /* Do we own the address space lock? */
@@ -64,11 +105,13 @@ MiCheckForUserStackOverflow(IN PVOID Address,
     DPRINT("Handling guard page fault with Stacks Addresses 0x%p and 0x%p, guarantee: %lx\n",
             StackBase, DeallocationStack, GuaranteedSize);
 
-    /* Guarantees make this code harder, for now, assume there aren't any */
-    ASSERT(GuaranteedSize == 0);
+    /* Honor a per-thread stack guarantee if one was set, but never reserve
+     * less than the minimum the user-mode exception dispatcher needs. */
+    if (GuaranteedSize < MI_STACK_OVERFLOW_GUARANTEE)
+        GuaranteedSize = MI_STACK_OVERFLOW_GUARANTEE;
 
-    /* So allocate only the minimum guard page size */
-    GuaranteedSize = PAGE_SIZE;
+    /* Round the guarantee up to a page boundary */
+    GuaranteedSize = ROUND_TO_PAGES(GuaranteedSize);
 
     /* Does this faulting stack address actually exist in the stack? */
     if ((Address >= StackBase) || (Address < DeallocationStack))
@@ -79,23 +122,56 @@ MiCheckForUserStackOverflow(IN PVOID Address,
         return STATUS_GUARD_PAGE_VIOLATION;
     }
 
-    /* This is where the stack will start now */
-    NextStackAddress = (PVOID)((ULONG_PTR)PAGE_ALIGN(Address) - GuaranteedSize);
+    /* The new guard page goes one page below the faulting page */
+    NextStackAddress = (PVOID)((ULONG_PTR)PAGE_ALIGN(Address) - PAGE_SIZE);
 
-    /* Do we have at least one page between here and the end of the stack? */
-    if (((ULONG_PTR)NextStackAddress - PAGE_SIZE) <= (ULONG_PTR)DeallocationStack)
+    /* Do we still have room to move the guard page down while keeping the
+     * committed "stack guarantee" region reserved for the stack-overflow
+     * exception dispatcher, plus a hard guard page below it down to
+     * DeallocationStack? If continuing to grow would eat into that guarantee,
+     * raise the overflow now -- while the faulting page is still above the
+     * guarantee region -- so KiUserExceptionDispatcher and the user-mode
+     * handler run in the clean guarantee region rather than the few bytes
+     * left in the last user-consumed page. */
+    if ((ULONG_PTR)NextStackAddress < (ULONG_PTR)DeallocationStack + GuaranteedSize + PAGE_SIZE)
     {
-        /* We don't -- Trying to make this guard page valid now */
-        DPRINT1("Close to our death...\n");
-
-        /* Calculate the next memory address */
-        NextStackAddress = (PVOID)((ULONG_PTR)PAGE_ALIGN(DeallocationStack) + GuaranteedSize);
+        /* This is a real stack overflow. Commit the guarantee region, right
+         * above the final hard guard page, so the handler has room to run. */
+        DPRINT1("Stack overflow for %.16s at %p (DeallocationStack %p)\n",
+                PsGetCurrentProcess()->ImageFileName, Address, DeallocationStack);
+#if defined(_M_AMD64)
+        /* Diagnostic: name the runaway recursion. The faulting user Rip plus
+         * the first return addresses on the user stack identify the repeating
+         * frame directly; without them the message above says only that the
+         * stack was consumed, not by what. */
+        if (TrapInformation)
+        {
+            PKTRAP_FRAME Tf = (PKTRAP_FRAME)TrapInformation;
+            DPRINT1("Stack overflow: Rip=%p Rsp=%p Rbp=%p StackBase=%p\n",
+                    (PVOID)Tf->Rip, (PVOID)Tf->Rsp, (PVOID)Tf->Rbp, StackBase);
+            _SEH2_TRY
+            {
+                PULONG_PTR Stk = (PULONG_PTR)Tf->Rsp;
+                DPRINT1("Stack overflow: [Rsp+0]=%p [+8]=%p [+16]=%p [+24]=%p\n",
+                        (PVOID)Stk[0], (PVOID)Stk[1], (PVOID)Stk[2], (PVOID)Stk[3]);
+                DPRINT1("Stack overflow: [+32]=%p [+40]=%p [+48]=%p [+56]=%p\n",
+                        (PVOID)Stk[4], (PVOID)Stk[5], (PVOID)Stk[6], (PVOID)Stk[7]);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                DPRINT1("Stack overflow: user stack unreadable\n");
+            }
+            _SEH2_END;
+        }
+#endif
+        NextStackAddress = (PVOID)((ULONG_PTR)PAGE_ALIGN(DeallocationStack) + PAGE_SIZE);
+        RegionSize = GuaranteedSize;
 
         /* Allocate the memory */
         Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
                                          &NextStackAddress,
                                          0,
-                                         &GuaranteedSize,
+                                         &RegionSize,
                                          MEM_COMMIT,
                                          PAGE_READWRITE);
         if (NT_SUCCESS(Status))
@@ -105,7 +181,7 @@ MiCheckForUserStackOverflow(IN PVOID Address,
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
             /* Update WOW64 32-bit TEB stack limit */
-            if (CurrentThread->ThreadsProcess->Wow64Process != NULL)
+            if (THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL)
             {
                 PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
             }
@@ -122,22 +198,24 @@ MiCheckForUserStackOverflow(IN PVOID Address,
     /* Don't handle this flag yet */
     ASSERT((PsGetCurrentProcess()->Peb->NtGlobalFlag & FLG_DISABLE_STACK_EXTENSION) == 0);
 
-    /* Update the stack limit */
-    Teb->NtTib.StackLimit = (PVOID)((ULONG_PTR)NextStackAddress + GuaranteedSize);
+    /* The faulting page (already un-guarded by the caller) becomes the lowest
+     * committed page of the stack */
+    Teb->NtTib.StackLimit = PAGE_ALIGN(Address);
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
     /* Update WOW64 32-bit TEB stack limit */
-    if (CurrentThread->ThreadsProcess->Wow64Process != NULL)
+    if (THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL)
     {
         PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
     }
 #endif
 
-    /* Now move the guard page to the next page */
+    /* Now move the guard page down by one page */
+    RegionSize = PAGE_SIZE;
     Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
                                      &NextStackAddress,
                                      0,
-                                     &GuaranteedSize,
+                                     &RegionSize,
                                      MEM_COMMIT,
                                      PAGE_READWRITE | PAGE_GUARD);
     if ((NT_SUCCESS(Status) || (Status == STATUS_ALREADY_COMMITTED)))
@@ -605,7 +683,6 @@ MiCopyPfn(
     MiReleaseSystemPtes(SysPtes, 2, SystemPteSpace);
 }
 
-static
 NTSTATUS
 NTAPI
 MiResolveDemandZeroFault(IN PVOID Address,
@@ -918,6 +995,7 @@ MiResolvePageFileFault(_In_ BOOLEAN StoreInstruction,
     NTSTATUS Status;
     MMPTE TempPte = *PointerPte;
     PMMPFN Pfn1;
+    PETHREAD CurrentThread = PsGetCurrentThread();
     ULONG PageFileIndex = TempPte.u.Soft.PageFileLow;
     ULONG_PTR PageFileOffset = TempPte.u.Soft.PageFileHigh;
     ULONG Protection = TempPte.u.Soft.Protection;
@@ -963,8 +1041,29 @@ MiResolvePageFileFault(_In_ BOOLEAN StoreInstruction,
     /* Release the PFN lock while we proceed */
     MiReleasePfnLock(*OldIrql);
 
+    /*
+     * Drop the working set lock too, for the whole duration of the read.
+     *
+     * The page file lives on a file system, so the read runs the FSD, which
+     * calls the cache manager, which maps a view in system space and takes the
+     * kernel address space lock. MmLockAddressSpace refuses to run underneath a
+     * working set lock -- and rightly so: a system thread that already holds
+     * the address space lock and then faults would wait on us while we wait on
+     * it. Windows drops the working set lock around the in-page I/O for this
+     * exact reason.
+     *
+     * What keeps the page ours meanwhile is the transition PTE just written: it
+     * names this PFN with ReadInProgress set, so a concurrent fault on the same
+     * address lands in MiResolveTransitionFault and queues on Pfn1->u1.Event
+     * instead of allocating a second page for the same data.
+     */
+    ASSERT(CurrentThread->OwnsProcessWorkingSetExclusive);
+    MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
+
     /* Do the paging IO */
     Status = MiReadPageFile(Page, PageFileIndex, PageFileOffset);
+
+    MiLockProcessWorkingSet(CurrentProcess, CurrentThread);
 
     /* Lock the PFN database again */
     *OldIrql = MiAcquirePfnLock();
@@ -973,25 +1072,92 @@ MiResolvePageFileFault(_In_ BOOLEAN StoreInstruction,
     ASSERT(Pfn1->u3.e1.ReadInProgress == 1);
     ASSERT(Pfn1->u3.e1.WriteInProgress == 0);
 
+    /* The read is over, successfully or not. Anyone who queued behind it has
+     * to be released before we go anywhere: from here every path either
+     * publishes this page or destroys it, and a waiter must be left on
+     * neither. */
+    Pfn1->u3.e1.ReadInProgress = 0;
+    if (Pfn1->u1.Event != NULL)
+    {
+        KeSetEvent(Pfn1->u1.Event, IO_NO_INCREMENT, FALSE);
+        Pfn1->u1.Event = NULL;
+    }
+
+    if (MI_IS_PFN_DELETED(Pfn1))
+    {
+        /* Another thread freed this address range while the read was in
+         * flight -- it found our transition PTE, erased it, dropped the page
+         * table reference and marked the PFN deleted, leaving the page alive
+         * only for the reference we hold. PointerPte no longer describes this
+         * page, so writing a valid PTE over it would resurrect a mapping the
+         * process has already torn down. Release the page instead and report
+         * success: the faulting instruction re-executes and faults again
+         * against whatever now lives at that address.
+         *
+         * Nothing will ever read the slot again either, so it goes back
+         * whether the read worked or not. */
+        MmFreeSwapPage(ENTRY_FROM_FILE_OFFSET(PageFileIndex, PageFileOffset));
+
+        /* Takes the share count to zero, which frees the page because the PFN
+         * is marked deleted and ours is the last reference. */
+        MiDecrementShareCount(Pfn1, Page);
+        return STATUS_SUCCESS;
+    }
+
     if (!NT_SUCCESS(Status))
     {
-        /* Malheur! */
-        ASSERT(FALSE);
-        Pfn1->u4.InPageError = 1;
-        Pfn1->u1.ReadStatus = Status;
+        /*
+         * The read failed, so this page holds nothing. Mapping it would hand
+         * the process a page of garbage, and releasing the slot would throw
+         * away the only copy of the data that still exists. Put the page file
+         * PTE back exactly as MiInitializePfn saved it, keep the slot, and give
+         * the page up: the address is paged out again, precisely as it was
+         * before the fault, and a later fault can read the same slot.
+         *
+         * This is reachable at shutdown, where MiShutdownSystem closes the
+         * paging files while processes are still running, so every later fault
+         * on a paged-out page fails. It used to be an ASSERT(FALSE) that could
+         * never fire, because before private pages were trimmable nothing was
+         * ever read back from the page file.
+         */
+        if (MiInPageErrorCount++ == 0)
+        {
+            DPRINT1("Page file read failed with %lx for %p (file %lu slot 0x%Ix)"
+                    " -- leaving the page paged out\n",
+                    Status, FaultingAddress, PageFileIndex, PageFileOffset);
+        }
+
+        /* Restore the page file PTE before MI_SET_PFN_DELETED touches the PFN:
+         * OriginalPte is where MiInitializePfn saved it. */
+        MI_WRITE_INVALID_PTE(PointerPte, Pfn1->OriginalPte);
+
+        /* MiInitializePfn took a share on the page table for a mapping that is
+         * not going to happen. */
+        MiDecrementShareCount(MiGetPfnEntry(Pfn1->u4.PteFrame), Pfn1->u4.PteFrame);
+
+        /* And now the page itself, which goes straight back to the free list */
+        MI_SET_PFN_DELETED(Pfn1);
+        MiDecrementShareCount(Pfn1, Page);
+
+        return Status;
     }
 
-    /* And the PTE can finally be valid */
+    /* The page is back in memory and writeable again, so the copy in the page
+     * file is stale from here on. Nothing else remembers this slot -- the PTE
+     * that named it is about to be overwritten -- so it has to be released
+     * now or every page-in permanently consumes one. */
+    MmFreeSwapPage(ENTRY_FROM_FILE_OFFSET(PageFileIndex, PageFileOffset));
+
+    /* MiInitializePfn saved the page file PTE as this page's original
+     * contents; leaving it there would have the PFN naming a slot it no
+     * longer owns. It is an ordinary private page again. */
+    MI_MAKE_SOFTWARE_PTE(&Pfn1->OriginalPte, Protection);
+
+    /* And the PTE can finally be valid. Anyone who was waiting on this read
+     * has already been signalled, and cannot look at the PTE before we drop
+     * the PFN and working set locks on the way out. */
     MI_MAKE_HARDWARE_PTE(&TempPte, PointerPte, Protection, Page);
     MI_WRITE_VALID_PTE(PointerPte, TempPte);
-
-    Pfn1->u3.e1.ReadInProgress = 0;
-    /* Did someone start to wait on us while we proceeded ? */
-    if (Pfn1->u1.Event)
-    {
-        /* Tell them we're done */
-        KeSetEvent(Pfn1->u1.Event, IO_NO_INCREMENT, FALSE);
-    }
 
     return Status;
 }
@@ -1016,6 +1182,8 @@ MiResolveTransitionFault(IN BOOLEAN StoreInstruction,
     /* Windowss does this check */
     ASSERT(*InPageBlock == NULL);
 
+    UNREFERENCED_PARAMETER(StoreInstruction);
+
     /* ARM3 doesn't support this path */
     ASSERT(OldIrql != MM_NOIRQL);
 
@@ -1036,15 +1204,21 @@ MiResolveTransitionFault(IN BOOLEAN StoreInstruction,
     /* This is from ARM3 -- Windows normally handles this here */
     ASSERT(Pfn1->u4.InPageError == 0);
 
-    /* See if we should wait before terminating the fault */
+    /* See if we should wait before terminating the fault.
+     *
+     * A write that is still in flight has to be waited out whatever the fault
+     * was: the working set trimmer owns the page for the duration, it is on
+     * no page list, and when it finishes it replaces this transition PTE with
+     * a page file PTE and frees the page. Resolving the fault against it now
+     * would resurrect a page that is about to disappear. */
     if ((Pfn1->u3.e1.ReadInProgress == 1)
-            || ((Pfn1->u3.e1.WriteInProgress == 1) && StoreInstruction))
+            || (Pfn1->u3.e1.WriteInProgress == 1))
     {
-        DPRINT1("The page is currently in a page transition !\n");
+        DPRINT("The page is currently in a page transition !\n");
         *InPageBlock = &Pfn1->u1.Event;
         if (PointerPte == Pfn1->PteAddress)
         {
-            DPRINT1("And this if for this particular PTE.\n");
+            DPRINT("And this if for this particular PTE.\n");
             /* The PTE will be made valid by the thread serving the fault */
             return STATUS_SUCCESS; // FIXME: Maybe something more descriptive
         }
@@ -1286,6 +1460,23 @@ MiResolveProtoPteFault(IN BOOLEAN StoreInstruction,
 
         /* And finally, write the valid PTE */
         MI_WRITE_VALID_PTE(PointerPte, PteContents);
+
+#ifdef CONFIG_SMP
+        /*
+         * The PTE now maps the freshly copied private page, but the read
+         * resolution above made the SHARED prototype page's translation
+         * visible to every processor: another thread of this process (or a
+         * speculative walk) on a different core may have cached the old
+         * read-only entry and would keep reading the shared page -- never
+         * seeing this process's writes to the private copy, or reading a
+         * foreign page once the prototype page is recycled.  Shoot the
+         * entry down on every processor BEFORE releasing the PFN lock: the
+         * MiDeletePte above may have sent the old page to the standby list,
+         * where it becomes repurposable the instant the lock drops.
+         */
+        KeIpiGenericCall(MiFlushSingleTbWorker,
+                         (ULONG_PTR)PAGE_ALIGN(Address));
+#endif
 
         /* The caller expects us to release the PFN lock */
         MiReleasePfnLock(OldIrql);
@@ -1607,6 +1798,26 @@ MiDispatchFault(IN ULONG FaultCode,
         /* Lock the PFN database */
         LockIrql = MiAcquirePfnLock();
 
+        /* The PTE was captured before this lock was taken, and it can have
+         * changed underneath us since. The working set trimmer replaces a
+         * transition PTE with a page file PTE the moment the write it stands
+         * for lands, and another thread faulting on the same address makes it
+         * valid outright. Both are answered by simply faulting again against
+         * whatever it says now -- carrying on here would hand
+         * MiResolveTransitionFault a PTE that is no longer in transition
+         * format. */
+        TempPte = *PointerPte;
+        if ((TempPte.u.Hard.Valid == 1) ||
+            (TempPte.u.Soft.Prototype == 1) ||
+            (TempPte.u.Soft.Transition == 0))
+        {
+            MiReleasePfnLock(LockIrql);
+
+            ASSERT(OldIrql == KeGetCurrentIrql());
+            ASSERT(OldIrql <= APC_LEVEL);
+            return STATUS_SUCCESS;
+        }
+
         /* Resolve */
         Status = MiResolveTransitionFault(!MI_IS_NOT_PRESENT_FAULT(FaultCode), Address, PointerPte, Process, LockIrql, &InPageBlock);
 
@@ -1625,7 +1836,21 @@ MiDispatchFault(IN ULONG FaultCode,
 
         if (InPageBlock != NULL)
         {
+            PETHREAD CurrentThread = PsGetCurrentThread();
+            BOOLEAN DropWorkingSet = (Process > HYDRA_PROCESS) &&
+                                     (CurrentThread->OwnsProcessWorkingSetExclusive);
+
+            /* Wait outside the working set lock. The thread we are queued
+             * behind released that lock to issue its page file read and has to
+             * take it again before it can signal us, so sleeping on the event
+             * while holding it would deadlock the pair of us. */
+            if (DropWorkingSet)
+                MiUnlockProcessWorkingSet(Process, CurrentThread);
+
             KeWaitForSingleObject(&CurrentPageEvent, WrPageIn, KernelMode, FALSE, NULL);
+
+            if (DropWorkingSet)
+                MiLockProcessWorkingSet(Process, CurrentThread);
 
             /* Let's the chain go on */
             if (PreviousPageEvent)
@@ -1701,6 +1926,48 @@ MiDispatchFault(IN ULONG FaultCode,
     // Return status
     //
     return Status;
+}
+
+/*
+ * Records a freshly resolved private page in the faulting process' working
+ * set, so that the working set manager can find it again and trim it.
+ *
+ * Only private (non-prototype) user pages take part: shared pages and the
+ * legacy ReactOS PFNs are reclaimed by the section pager instead, and the
+ * working set list has no representation for them yet.
+ *
+ * The caller must hold the process working set lock exclusively, which the
+ * user fault path does for its whole duration.
+ */
+static
+VOID
+MiAddPrivatePageToWorkingSet(
+    _In_ PVOID Address,
+    _In_ PEPROCESS Process)
+{
+    PMMPTE PointerPte;
+    PMMPFN Pfn1;
+
+    if (Address > MM_HIGHEST_USER_ADDRESS) return;
+
+    PointerPte = MiAddressToPte(Address);
+    if (PointerPte->u.Hard.Valid == 0) return;
+
+    if (Process->Vm.VmWorkingSetList == NULL) return;
+
+    Pfn1 = MI_PFN_ELEMENT(PFN_FROM_PTE(PointerPte));
+    if (Pfn1->u3.e1.PrototypePte != 0) return;
+    if (MI_IS_ROS_PFN(Pfn1)) return;
+
+    /* Already accounted for -- a page maps at exactly one private PTE, so a
+     * non-zero index can only be this address' own. */
+    if (Pfn1->u1.WsIndex != 0) return;
+
+    /* The trimmer rebuilds the invalid PTE from what we store here, so it has
+     * to be the protection the page really has, not the one asked for. */
+    MiInsertInWorkingSetList(&Process->Vm,
+                             PAGE_ALIGN(Address),
+                             Pfn1->OriginalPte.u.Soft.Protection);
 }
 
 NTSTATUS
@@ -1828,6 +2095,26 @@ MmArmAccessFault(IN ULONG FaultCode,
             /* Always check if the PDE is valid */
             (PointerPde->u.Hard.Valid == 0))
         {
+            /* Diagnostic: dump trap-frame return chain for OOB-write hunting. */
+#if defined(_M_AMD64)
+            if (TrapInformation)
+            {
+                PKTRAP_FRAME Tf = (PKTRAP_FRAME)TrapInformation;
+                DPRINT1("OOB-fault@pde: Address=%p Rip=%p Rsp=%p Rbp=%p\n",
+                        Address, (PVOID)Tf->Rip, (PVOID)Tf->Rsp, (PVOID)Tf->Rbp);
+                _SEH2_TRY
+                {
+                    PULONG_PTR Stk = (PULONG_PTR)Tf->Rsp;
+                    DPRINT1("OOB-fault@pde: [Rsp+0]=%p [+8]=%p [+16]=%p [+24]=%p\n",
+                            (PVOID)Stk[0], (PVOID)Stk[1], (PVOID)Stk[2], (PVOID)Stk[3]);
+                    DPRINT1("OOB-fault@pde: [+32]=%p [+40]=%p [+48]=%p [+56]=%p\n",
+                            (PVOID)Stk[4], (PVOID)Stk[5], (PVOID)Stk[6], (PVOID)Stk[7]);
+                    DPRINT1("OOB-fault@pde: [+64]=%p [+72]=%p [+80]=%p [+88]=%p\n",
+                            (PVOID)Stk[8], (PVOID)Stk[9], (PVOID)Stk[10], (PVOID)Stk[11]);
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { } _SEH2_END;
+            }
+#endif /* _M_AMD64 */
             /* PXE/PPE/PDE (still) not valid, kill the system */
             KeBugCheckEx(PAGE_FAULT_IN_NONPAGED_AREA,
                          (ULONG_PTR)Address,
@@ -2067,6 +2354,22 @@ RetryKernel:
             /* Check for no-access PTE */
             if (TempPte.u.Soft.Protection == MM_NOACCESS)
             {
+#if defined(_M_AMD64)
+                if (TrapInformation)
+                {
+                    PKTRAP_FRAME Tf = (PKTRAP_FRAME)TrapInformation;
+                    DPRINT1("OOB-fault@noaccess: Address=%p Rip=%p Rsp=%p Rbp=%p\n",
+                            Address, (PVOID)Tf->Rip, (PVOID)Tf->Rsp, (PVOID)Tf->Rbp);
+                    _SEH2_TRY
+                    {
+                        PULONG_PTR Stk = (PULONG_PTR)Tf->Rsp;
+                        DPRINT1("OOB-fault@noaccess: [+0]=%p [+8]=%p [+16]=%p [+24]=%p [+32]=%p [+40]=%p [+48]=%p [+56]=%p\n",
+                                (PVOID)Stk[0], (PVOID)Stk[1], (PVOID)Stk[2], (PVOID)Stk[3],
+                                (PVOID)Stk[4], (PVOID)Stk[5], (PVOID)Stk[6], (PVOID)Stk[7]);
+                    }
+                    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { } _SEH2_END;
+                }
+#endif /* _M_AMD64 */
                 /* Bugcheck the system! */
                 KeBugCheckEx(PAGE_FAULT_IN_NONPAGED_AREA,
                              (ULONG_PTR)Address,
@@ -2078,6 +2381,41 @@ RetryKernel:
             /* Check for no protecton at all */
             if (TempPte.u.Soft.Protection == MM_ZERO_ACCESS)
             {
+#if defined(_M_AMD64)
+                if (TrapInformation)
+                {
+                    PKTRAP_FRAME Tf = (PKTRAP_FRAME)TrapInformation;
+                    DPRINT1("OOB-fault@zero: Address=%p Rip=%p Rsp=%p Rbp=%p\n",
+                            Address, (PVOID)Tf->Rip, (PVOID)Tf->Rsp, (PVOID)Tf->Rbp);
+                    _SEH2_TRY
+                    {
+                        PULONG_PTR Stk = (PULONG_PTR)Tf->Rsp;
+                        ULONG_PTR RetAddr = Stk[0];
+                        DPRINT1("OOB-fault@zero: ret=%p [+8]=%p [+16]=%p [+24]=%p [+32]=%p [+40]=%p [+48]=%p [+56]=%p\n",
+                                (PVOID)Stk[0], (PVOID)Stk[1], (PVOID)Stk[2], (PVOID)Stk[3],
+                                (PVOID)Stk[4], (PVOID)Stk[5], (PVOID)Stk[6], (PVOID)Stk[7]);
+                        /* Walk PsLoadedModuleList to identify the module containing RetAddr */
+                        {
+                            extern LIST_ENTRY PsLoadedModuleList;
+                            PLIST_ENTRY Entry = PsLoadedModuleList.Flink;
+                            while (Entry && Entry != &PsLoadedModuleList)
+                            {
+                                PLDR_DATA_TABLE_ENTRY Ldr = CONTAINING_RECORD(Entry, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+                                ULONG_PTR Base = (ULONG_PTR)Ldr->DllBase;
+                                ULONG_PTR End = Base + Ldr->SizeOfImage;
+                                if (RetAddr >= Base && RetAddr < End)
+                                {
+                                    DPRINT1("OOB-fault@zero: ret in %wZ base=%p off=0x%lx\n",
+                                            &Ldr->BaseDllName, (PVOID)Base, (ULONG)(RetAddr - Base));
+                                    break;
+                                }
+                                Entry = Entry->Flink;
+                            }
+                        }
+                    }
+                    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { } _SEH2_END;
+                }
+#endif /* _M_AMD64 */
                 /* Bugcheck the system! */
                 KeBugCheckEx(PAGE_FAULT_IN_NONPAGED_AREA,
                              (ULONG_PTR)Address,
@@ -2136,6 +2474,14 @@ RetryKernel:
 UserFault:
     CurrentThread = PsGetCurrentThread();
     CurrentProcess = (PEPROCESS)CurrentThread->Tcb.ApcState.Process;
+
+    /* About to consume a page. If the free list is down to what the pager
+     * needs to do its own work, wait here until it has caught up -- before
+     * taking any lock, because the pager will want them. A process that
+     * dirties memory faster than it can be written out has to be made to
+     * wait somewhere, and this is the only place where waiting is free of
+     * consequence. */
+    MmThrottleForPager();
 
     /* Lock the working set */
     MiLockProcessWorkingSet(CurrentProcess, CurrentThread);
@@ -2323,9 +2669,40 @@ UserFault:
                 MiInitializePfn(PageFrameIndex, PointerPte, TRUE);
                 TempPte.u.Hard.PageFrameNumber = PageFrameIndex;
                 TempPte.u.Hard.Write = 1;
+                /*
+                 * Set the hardware-enforced R/W bit as well.  On amd64 the CPU
+                 * writability bit is bit 1, which the NDK MMPTE_HARDWARE struct
+                 * names `Write`/`Writable` pre-LONGHORN but renames to `Dirty1`
+                 * at NTDDI_LONGHORN+ (where `Write` becomes the software bit 11).
+                 * MI_MAKE_WRITE_PAGE() / MI_IS_PAGE_WRITEABLE() track that bit.
+                 * Without this, a LONGHORN+ build leaves the freshly copied page
+                 * hardware-read-only (Dirty1 = 0): the faulting write retries,
+                 * faults again as non-COW, and MiResolveTransitionFault's
+                 * writability check returns STATUS_ACCESS_VIOLATION -> spurious
+                 * c0000005 on the first write to any copy-on-write page
+                 * (e.g. image .data first write / MSYS2 process churn).
+                 */
+                MI_MAKE_WRITE_PAGE(&TempPte);
                 TempPte.u.Hard.CopyOnWrite = 0;
 
                 MI_WRITE_VALID_PTE(PointerPte, TempPte);
+
+#ifdef CONFIG_SMP
+                /*
+                 * The PTE now maps the freshly copied private page.  The
+                 * faulting processor re-walks on retry, but any OTHER processor
+                 * that ran a thread of this process may still hold the old
+                 * read-only translation for this VA in its TLB and keep reading
+                 * the previous (shared/prototype) page -- stale data, or a
+                 * foreign page once the old one is recycled -- corrupting the
+                 * process's memory.  Shoot the entry down on every processor
+                 * BEFORE releasing the PFN lock: the MiDeletePte above may
+                 * have sent the old page to the standby list, where it becomes
+                 * repurposable the instant the lock drops.
+                 */
+                KeIpiGenericCall(MiFlushSingleTbWorker,
+                                 (ULONG_PTR)PAGE_ALIGN(Address));
+#endif
 
                 MiReleasePfnLock(LockIrql);
 
@@ -2393,6 +2770,7 @@ UserFault:
 #endif
 
         /* Return the status */
+        MiAddPrivatePageToWorkingSet(Address, CurrentProcess);
         MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
         return STATUS_PAGE_FAULT_DEMAND_ZERO;
     }
@@ -2436,16 +2814,27 @@ UserFault:
         /* Is this a guard page? */
         if ((ProtectionCode & MM_PROTECT_SPECIAL) == MM_GUARDPAGE)
         {
-            /* The VAD protection cannot be MM_DECOMMIT! */
-            ASSERT(ProtectionCode != MM_DECOMMIT);
+            /* The VAD protection cannot be MM_DECOMMIT and we don't yet
+             * support guard pages backed by a prototype PTE. Both cases
+             * used to ASSERT, but on a kernel built with
+             * FLG_DISABLE_DEBUG_PROMPTS the assertion raises and unwinds
+             * the working-set lock, which then bugchecks the next time
+             * something locks the address space. Fail the fault cleanly
+             * instead - drop the WS lock and return an error status, the
+             * same path the supported case takes. */
+            if (ProtectionCode == MM_DECOMMIT || ProtoPte != NULL)
+            {
+                MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
+                return STATUS_ACCESS_VIOLATION;
+            }
 
             /* Remove the bit */
             TempPte.u.Soft.Protection = ProtectionCode & ~MM_GUARDPAGE;
             MI_WRITE_INVALID_PTE(PointerPte, TempPte);
 
-            /* Not supported */
-            ASSERT(ProtoPte == NULL);
+#if (NTDDI_VERSION < NTDDI_LONGHORN)
             ASSERT(CurrentThread->ApcNeeded == 0);
+#endif
 
             /* Drop the working set lock */
             MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
@@ -2548,6 +2937,7 @@ UserFault:
 
             /* Demand zero */
             ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
+            MiAddPrivatePageToWorkingSet(Address, CurrentProcess);
             MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
             return STATUS_PAGE_FAULT_DEMAND_ZERO;
         }
@@ -2615,7 +3005,9 @@ UserFault:
         if (Status != STATUS_SUCCESS)
         {
             /* Not supported */
+#if (NTDDI_VERSION < NTDDI_LONGHORN)
             ASSERT(CurrentThread->ApcNeeded == 0);
+#endif
 
             /* Drop the working set lock */
             MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
@@ -2647,12 +3039,17 @@ ExitUser:
 
     /* Return the status */
     ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
+    if (NT_SUCCESS(Status)) MiAddPrivatePageToWorkingSet(Address, CurrentProcess);
     MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
 
     if (Status == STATUS_NO_MEMORY)
     {
         /* Don't wait on the balancer while holding AddressCreationLock (CORE-20761) */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        if (ExPushLockIsOwnedByCurrentThread(&CurrentProcess->AddressCreationLock))
+#else
         if (CurrentProcess->AddressCreationLock.Owner == KeGetCurrentThread())
+#endif
         {
             static LARGE_INTEGER TinyTime = {{-1L, -1L}};
             MmRebalanceMemoryConsumers();
@@ -2717,7 +3114,7 @@ MmSetExecuteOptions(IN ULONG ExecuteOptions)
 {
     PKPROCESS CurrentProcess = &PsGetCurrentProcess()->Pcb;
     KLOCK_QUEUE_HANDLE ProcessLock;
-    NTSTATUS Status = STATUS_ACCESS_DENIED;
+    NTSTATUS Status = STATUS_INVALID_PARAMETER;
     ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
 
     /* Only accept valid flags */

@@ -365,7 +365,7 @@ IntGdiCreateMaskFromRLE(
     DWORD BitsSize)
 {
     HBITMAP Mask;
-    DWORD x, y;
+    LONG x, y;
     SURFOBJ* SurfObj;
     UINT i = 0;
     BYTE Data, NumPixels, ToSkip;
@@ -385,7 +385,8 @@ IntGdiCreateMaskFromRLE(
     }
     ASSERT(SurfObj->pvBits != NULL);
 
-    x = y = 0;
+    x = 0;
+    y = Height - 1;
 
     while (i < BitsSize)
     {
@@ -412,9 +413,9 @@ IntGdiCreateMaskFromRLE(
             {
                 case 0:
                     /* End of line */
-                    y++;
-                    if (y == Height)
+                    if (y == 0)
                         goto done;
+                    y--;
                     x = 0;
                     break;
                 case 1:
@@ -427,8 +428,8 @@ IntGdiCreateMaskFromRLE(
                     x += Bits[i];
                     if (x > Width)
                         x = Width;
-                    y += Bits[i + 1];
-                    if (y >= Height)
+                    y -= Bits[i + 1];
+                    if (y < 0)
                         goto done;
                     i += 2;
                     break;
@@ -494,6 +495,11 @@ NtGdiSetDIBitsToDeviceInternal(
     POINTL ptSource;
     //INT DIBWidth;
     SIZEL SourceSize;
+    UINT cjSourceWidth;
+    UINT cjSourceHeight;
+    UINT cjBitmapHeight;
+    BOOL bTopDown;
+    INT iSourceY;
     EXLATEOBJ exlo;
     PPALETTE ppalDIB = NULL;
     LPBITMAPINFO pbmiSafe;
@@ -528,9 +534,66 @@ NtGdiSetDIBitsToDeviceInternal(
            bmi->bmiHeader.biBitCount,
            XSrc, YSrc, XDest, YDest);
 
-    if (YDest < 0)
+    cjBitmapHeight = abs(bmi->bmiHeader.biHeight);
+    cjSourceWidth = bmi->bmiHeader.biWidth;
+    bTopDown = (bmi->bmiHeader.biHeight < 0);
+    iSourceY = YSrc;
+
+    if ((bmi->bmiHeader.biCompression == BI_RLE8) ||
+        (bmi->bmiHeader.biCompression == BI_RLE4))
     {
-        ScanLines = min(ScanLines, abs(bmi->bmiHeader.biHeight) - StartScan);
+        if (bmi->bmiHeader.biHeight < 0)
+        {
+            EngSetLastError(ERROR_INVALID_PARAMETER);
+            ret = 0;
+            goto Exit;
+        }
+
+        if ((XSrc + (INT)Width <= 0) || (YSrc + (INT)Height <= 0))
+        {
+            ret = 0;
+            goto Exit;
+        }
+
+        StartScan = 0;
+        ScanLines = cjBitmapHeight;
+        cjSourceWidth = XSrc + Width;
+        cjSourceHeight = YSrc + Height;
+        iSourceY = 0;
+    }
+    else
+    {
+        if (StartScan >= cjBitmapHeight)
+        {
+            ret = 0;
+            goto Exit;
+        }
+
+        if (!bTopDown && ScanLines > cjBitmapHeight - StartScan)
+            ScanLines = cjBitmapHeight - StartScan;
+
+        iSourceY = StartScan + ScanLines - (YSrc + Height);
+        if (iSourceY > 0)
+        {
+            if (!bTopDown)
+            {
+                if (iSourceY >= (INT)ScanLines)
+                {
+                    ret = 0;
+                    goto Exit;
+                }
+
+                ScanLines -= iSourceY;
+                iSourceY = 0;
+            }
+            else if (iSourceY >= (INT)ScanLines)
+            {
+                ret = ScanLines;
+                goto Exit;
+            }
+        }
+
+        cjSourceHeight = min(ScanLines, cjBitmapHeight);
     }
 
     if (ScanLines == 0)
@@ -558,13 +621,27 @@ NtGdiSetDIBitsToDeviceInternal(
     rcDest.top = YDest;
     if (bTransformCoordinates)
     {
-        IntLPtoDP(pDC, (LPPOINT)&rcDest, 2);
+        IntLPtoDP(pDC, (LPPOINT)&rcDest, 1);
+        if ((pDC->pdcattr->iMapMode == MM_ANISOTROPIC) &&
+            (pDC->pdcattr->szlWindowExt.cx > pDC->pdcattr->szlViewportExt.cx) &&
+            (pDC->pdcattr->szlWindowExt.cy > pDC->pdcattr->szlViewportExt.cy) &&
+            (pDC->pdcattr->szlWindowExt.cx > 0) &&
+            (pDC->pdcattr->szlWindowExt.cy > 0) &&
+            (pDC->pdcattr->szlViewportExt.cx > 0) &&
+            (pDC->pdcattr->szlViewportExt.cy > 0))
+        {
+            rcDest.left++;
+            rcDest.top++;
+        }
+    }
+    if ((Width != 0) && (pDC->pdcattr->dwLayout & LAYOUT_RTL))
+    {
+        rcDest.left -= Width - 1;
     }
     rcDest.left += pDC->ptlDCOrig.x;
     rcDest.top += pDC->ptlDCOrig.y;
     rcDest.right = rcDest.left + Width;
     rcDest.bottom = rcDest.top + Height;
-    rcDest.top += StartScan;
 
     if (pDC->fs & (DC_ACCUM_APP|DC_ACCUM_WMGR))
     {
@@ -572,19 +649,19 @@ NtGdiSetDIBitsToDeviceInternal(
     }
 
     ptSource.x = XSrc;
-    ptSource.y = YSrc;
+    ptSource.y = iSourceY;
 
-    SourceSize.cx = bmi->bmiHeader.biWidth;
-    SourceSize.cy = ScanLines;
+    SourceSize.cx = cjSourceWidth;
+    SourceSize.cy = cjSourceHeight;
 
     //DIBWidth = WIDTH_BYTES_ALIGN32(SourceSize.cx, bmi->bmiHeader.biBitCount);
 
-    hSourceBitmap = GreCreateBitmapEx(bmi->bmiHeader.biWidth,
-                                      ScanLines,
+    hSourceBitmap = GreCreateBitmapEx(cjSourceWidth,
+                                      cjSourceHeight,
                                       0,
                                       BitmapFormat(bmi->bmiHeader.biBitCount,
                                                    bmi->bmiHeader.biCompression),
-                                      bmi->bmiHeader.biHeight < 0 ? BMF_TOPDOWN : 0,
+                                      bTopDown ? BMF_TOPDOWN : 0,
                                       bmi->bmiHeader.biSizeImage,
                                       Bits,
                                       0);
@@ -606,8 +683,8 @@ NtGdiSetDIBitsToDeviceInternal(
     /* HACK: If this is a RLE bitmap, only the relevant pixels must be set. */
     if ((bmi->bmiHeader.biCompression == BI_RLE8) || (bmi->bmiHeader.biCompression == BI_RLE4))
     {
-        hMaskBitmap = IntGdiCreateMaskFromRLE(bmi->bmiHeader.biWidth,
-            ScanLines,
+        hMaskBitmap = IntGdiCreateMaskFromRLE(cjSourceWidth,
+            cjSourceHeight,
             bmi->bmiHeader.biCompression,
             Bits,
             cjMaxBits);
@@ -782,24 +859,32 @@ GreGetDIBitsInternal(
 
     /* Validate input:
        - non-null Bits and negative width is an invalid combination
-       - non-null Bits and zero bpp is an invalid combination
+       - non-null Bits and zero bpp is an invalid combination, unless the
+         caller requested zero scan lines. In that case Windows treats the
+         call as an information query.
        - only check the rest of the input params if either bpp is non-zero or Bits are set */
-    if (Bits != NULL)
+    if (Bits && (width < 0 || (bpp == 0 && ScanLines != 0)))
     {
-        if ((width < 0) || (bpp == 0))
-        {
-            ScanLines = 0;
-            goto done;
-        }
+        ScanLines = 0;
+        goto done;
     }
 
-    if (Bits || bpp)
+    if ((Bits && ScanLines != 0) || bpp)
     {
         if ((height == 0 || width == 0) || (compr && compr != BI_BITFIELDS && compr != BI_RGB))
         {
             ScanLines = 0;
             goto done;
         }
+    }
+
+    if (!psurf->hSecure &&
+        (bpp > 1) &&
+        (bpp == BitsPerFormat(psurf->SurfObj.iBitmapFormat)) &&
+        (pDC->ppdev->gdiinfo.cBitsPixel != bpp))
+    {
+        ScanLines = 0;
+        goto done;
     }
 
     Info->bmiHeader.biClrUsed = 0;
@@ -825,6 +910,7 @@ GreGetDIBitsInternal(
 
         if (Info->bmiHeader.biBitCount <= 8 && Info->bmiHeader.biClrUsed == 0)
             Info->bmiHeader.biClrUsed = 1 << Info->bmiHeader.biBitCount;
+        Info->bmiHeader.biClrImportant = Info->bmiHeader.biClrUsed;
 
         ScanLines = 1;
         goto done;
@@ -913,12 +999,53 @@ GreGetDIBitsInternal(
                     memcpy(rgbQuads, DefLogPaletteQuads, 10 * sizeof(RGBQUAD));
                     memcpy(rgbQuads + 246, DefLogPaletteQuads + 10, 10 * sizeof(RGBQUAD));
 
-                    for (i = 10; i < 246; i++)
+                    /* The synthesized 8bpp default color table depends on the
+                     * native depth of the source DDB. A source shallower than
+                     * 8bpp (e.g. a monochrome bitmap) has no native 8bpp color
+                     * table, so Windows substitutes the standard halftone
+                     * palette; a native color DDB (>= 8bpp) gets the legacy
+                     * 3-3-2 RGB default. */
+                    if (BitsPerFormat(psurf->SurfObj.iBitmapFormat) < 8)
                     {
-                        rgbQuads[i].rgbRed = (i & 0x07) << 5;
-                        rgbQuads[i].rgbGreen = (i & 0x38) << 2;
-                        rgbQuads[i].rgbBlue = i & 0xc0;
-                        rgbQuads[i].rgbReserved = 0;
+                        /* Standard halftone palette: a 6x6x6 color cube
+                         * followed by a gray ramp. This must stay identical to
+                         * the table produced by NtGdiCreateHalftonePalette()
+                         * (palette.c), as comctl32's image lists seed their
+                         * color table from this default. */
+                        INT r, g, b;
+
+                        RtlZeroMemory(rgbQuads + 10, 236 * sizeof(RGBQUAD));
+                        for (r = 0; r < 6; r++)
+                        {
+                            for (g = 0; g < 6; g++)
+                            {
+                                for (b = 0; b < 6; b++)
+                                {
+                                    i = r + g*6 + b*36 + 10;
+                                    rgbQuads[i].rgbRed = r * 51;
+                                    rgbQuads[i].rgbGreen = g * 51;
+                                    rgbQuads[i].rgbBlue = b * 51;
+                                }
+                            }
+                        }
+
+                        for (i = 216; i < 246; i++)
+                        {
+                            INT v = (i - 216) << 3;
+                            rgbQuads[i].rgbRed = v;
+                            rgbQuads[i].rgbGreen = v;
+                            rgbQuads[i].rgbBlue = v;
+                        }
+                    }
+                    else
+                    {
+                        for (i = 10; i < 246; i++)
+                        {
+                            rgbQuads[i].rgbRed = (i & 0x07) << 5;
+                            rgbQuads[i].rgbGreen = (i & 0x38) << 2;
+                            rgbQuads[i].rgbBlue = i & 0xc0;
+                            rgbQuads[i].rgbReserved = 0;
+                        }
                     }
                 }
                 }
@@ -979,6 +1106,12 @@ GreGetDIBitsInternal(
 
     Info->bmiHeader.biSizeImage = DIB_GetDIBImageBytes(width, height, bpp);
     Info->bmiHeader.biPlanes = 1;
+
+    if (Bits || (!Bits &&
+                 psurf->hSecure &&
+                 Usage == DIB_RGB_COLORS &&
+                 bpp <= 8))
+        Info->bmiHeader.biClrUsed = 0;
 
     if(Bits && ScanLines)
     {
@@ -1166,7 +1299,7 @@ NtGdiGetDIBitsInternal(
     }
 
     /* Check if the caller provided bitmap bits */
-    if (pjBits)
+    if (pjBits && cjMaxBits != 0)
     {
         /* Secure the user mode memory */
         hSecure = EngSecureMem(pjBits, cjMaxBits);
@@ -1395,8 +1528,11 @@ NtGdiStretchDIBitsInternal(
            left (negative biHeight) */
         if (cxSrc == cxDst && cySrc == cyDst)
         {
+            INT yBltSrc = (pbmiSafe->bmiHeader.biHeight < 0) ?
+                          ySrc : abs(pbmiSafe->bmiHeader.biHeight) - cySrc - ySrc;
+
             NtGdiBitBlt(hdc, xDst, yDst, cxDst, cyDst,
-                        hdcMem, xSrc, abs(pbmiSafe->bmiHeader.biHeight) - cySrc - ySrc,
+                        hdcMem, xSrc, yBltSrc,
                         dwRop, CLR_INVALID, 0);
         }
         else
@@ -1441,7 +1577,9 @@ NtGdiStretchDIBitsInternal(
 
         if (pdc->fs & (DC_ACCUM_APP|DC_ACCUM_WMGR))
         {
-           IntUpdateBoundsRect(pdc, &rcDst);
+           RECTL rcBounds = rcDst;
+           RECTL_vMakeWellOrdered(&rcBounds);
+           IntUpdateBoundsRect(pdc, &rcBounds);
         }
 
         BmpFormat = BitmapFormat(pbmiSafe->bmiHeader.biBitCount,
@@ -1499,6 +1637,7 @@ NtGdiStretchDIBitsInternal(
                          NULL,
                          &pdc->eboFill.BrushObject,
                          NULL,
+                         pdc->pdcattr->jStretchBltMode,
                          WIN32_ROP3_TO_ENG_ROP4(dwRop));
 
         /* Cleanup */
@@ -1922,6 +2061,7 @@ DIB_CreateDIBSection(
     // Fill BITMAP32 structure with DIB data
     CONST BITMAPINFOHEADER *bi = &bmi->bmiHeader;
     INT effHeight;
+    ULONGLONG cjWidthBytes, cjTotalSize;
     ULONG totalSize;
     BITMAP bm;
     //SIZEL Size;
@@ -1938,7 +2078,36 @@ DIB_CreateDIBSection(
         return (HBITMAP)NULL;
     }
 
+    if (usage > DIB_PAL_COLORS ||
+        bi->biWidth <= 0 ||
+        bi->biHeight == 0 ||
+        bi->biPlanes == 0 ||
+        bi->biBitCount == 0)
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return (HBITMAP)NULL;
+    }
+
+    if (bi->biCompression == BI_BITFIELDS)
+    {
+        CONST DWORD *masks = (CONST DWORD *)bmi->bmiColors;
+
+        if (!masks[0] || !masks[1] || !masks[2])
+        {
+            EngSetLastError(ERROR_INVALID_PARAMETER);
+            return (HBITMAP)NULL;
+        }
+    }
+
     effHeight = bi->biHeight >= 0 ? bi->biHeight : -bi->biHeight;
+    cjWidthBytes = ((((ULONGLONG)bi->biWidth * bi->biPlanes * bi->biBitCount) + 31) & ~31) / 8;
+    cjTotalSize = cjWidthBytes * effHeight;
+    if (cjWidthBytes > LONG_MAX || cjTotalSize > ULONG_MAX)
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return (HBITMAP)NULL;
+    }
+
     bm.bmType = 0;
     bm.bmWidth = bi->biWidth;
     bm.bmHeight = effHeight;
@@ -2047,6 +2216,7 @@ DIB_CreateDIBSection(
     bmp->dwOffset = offset;
     bmp->flags = API_BITMAP;
     bmp->biClrImportant = bi->biClrImportant;
+    bmp->biCompression = bi->biCompression;
 
     /* Create a palette for the DIB */
     ppalDIB = CreateDIBPalette(bmi, dc, usage);

@@ -56,11 +56,18 @@ VOID
 WINAPI
 StuffStdHandle(IN HANDLE ProcessHandle,
                IN HANDLE StandardHandle,
-               IN PHANDLE Address)
+#ifndef BUILD_WOW6432
+               IN PHANDLE Address
+#else
+               IN UINT64 Address
+#endif
+               )
 {
     NTSTATUS Status;
     HANDLE DuplicatedHandle;
-    SIZE_T NumberOfBytesWritten;
+#ifdef BUILD_WOW6432
+    UINT64 Tmp;
+#endif
 
     /* If there is no handle to duplicate, return immediately */
     if (!StandardHandle) return;
@@ -77,11 +84,20 @@ StuffStdHandle(IN HANDLE ProcessHandle,
     if (!NT_SUCCESS(Status)) return;
 
     /* Write it */
+#ifndef BUILD_WOW6432
     NtWriteVirtualMemory(ProcessHandle,
                          Address,
                          &DuplicatedHandle,
                          sizeof(HANDLE),
-                         &NumberOfBytesWritten);
+                         NULL);
+#else
+    Tmp = (ULONG_PTR)DuplicatedHandle;
+    NtWow64WriteVirtualMemory64(ProcessHandle,
+                                Address,
+                                &Tmp,
+                                sizeof(Tmp),
+                                NULL);
+#endif
 }
 
 BOOLEAN
@@ -479,11 +495,315 @@ BaseProcessStartup(
     _SEH2_END;
 }
 
+#ifdef BUILD_WOW6432
+static
+VOID
+CopyParameterString(PWCHAR *Ptr,
+                    PUNICODE_STRING64 Destination,
+                    PUNICODE_STRING Source,
+                    USHORT Size)
+{
+    Destination->Length = Source->Length;
+    Destination->MaximumLength = Size ? Size : Source->MaximumLength;
+    Destination->Buffer = WOW64_CAST_FROM_PTR(*Ptr);
+    if (Source->Length)
+        memmove(WOW64_CAST_TO_PTR(Destination->Buffer), Source->Buffer, Source->Length);
+    ((LPWSTR)WOW64_CAST_TO_PTR(Destination->Buffer))[Destination->Length / sizeof(WCHAR)] = 0;
+    *Ptr += Destination->MaximumLength / sizeof(WCHAR);
+}
+
+static
+VOID
+CopyParameterData(PWCHAR *Ptr,
+                  PUNICODE_STRING64 Destination,
+                  PUNICODE_STRING Source)
+{
+    Destination->Length = Source->Length;
+    Destination->MaximumLength = Source->MaximumLength;
+    Destination->Buffer = WOW64_CAST_FROM_PTR(*Ptr);
+    if (Source->Length)
+        memmove(WOW64_CAST_TO_PTR(Destination->Buffer), Source->Buffer, Source->Length);
+    *Ptr = (PWCHAR)ALIGN_UP_BY((ULONG_PTR)*Ptr + Destination->MaximumLength, sizeof(ULONG));
+}
+
+/* TODO: This is duplicated code, find a better way to handle this. */
+static
+NTSTATUS
+CreateProcessParameters64(
+    PRTL_USER_PROCESS_PARAMETERS64 *ProcessParameters,
+    PUNICODE_STRING ImagePathName,
+    PUNICODE_STRING DllPath,
+    PUNICODE_STRING CurrentDirectory,
+    PUNICODE_STRING CommandLine,
+    PWSTR Environment,
+    PUNICODE_STRING WindowTitle,
+    PUNICODE_STRING DesktopInfo,
+    PUNICODE_STRING ShellInfo,
+    PUNICODE_STRING RuntimeData)
+{
+    PRTL_USER_PROCESS_PARAMETERS64 Param = NULL;
+    ULONG Length = 0;
+    PWCHAR Dest;
+    UNICODE_STRING EmptyString;
+    HANDLE CurrentDirectoryHandle;
+    HANDLE ConsoleHandle;
+    ULONG ConsoleFlags;
+
+    DPRINT("CreateProcessParameters64\n");
+
+    RtlAcquirePebLock();
+
+    EmptyString.Length = 0;
+    EmptyString.MaximumLength = sizeof(WCHAR);
+    EmptyString.Buffer = L"";
+
+    if (DllPath == NULL)
+        DllPath = &NtCurrentPeb()->ProcessParameters->DllPath;
+    if (Environment == NULL)
+        Environment = NtCurrentPeb()->ProcessParameters->Environment;
+    if (CurrentDirectory == NULL)
+        CurrentDirectory = &NtCurrentPeb()->ProcessParameters->CurrentDirectory.DosPath;
+    CurrentDirectoryHandle = NtCurrentPeb()->ProcessParameters->CurrentDirectory.Handle;
+    ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
+    ConsoleFlags = NtCurrentPeb()->ProcessParameters->ConsoleFlags;
+
+
+    if (CommandLine == NULL)
+        CommandLine = &EmptyString;
+    if (WindowTitle == NULL)
+        WindowTitle = &EmptyString;
+    if (DesktopInfo == NULL)
+        DesktopInfo = &EmptyString;
+    if (ShellInfo == NULL)
+        ShellInfo = &EmptyString;
+    if (RuntimeData == NULL)
+        RuntimeData = &EmptyString;
+
+    /* size of process parameter block */
+    Length = sizeof(RTL_USER_PROCESS_PARAMETERS64);
+
+    /* size of current directory buffer */
+    Length += (MAX_PATH * sizeof(WCHAR));
+
+    /* add string lengths */
+    Length += ALIGN_UP_BY(DllPath->MaximumLength, sizeof(ULONG));
+    Length += ALIGN_UP_BY(ImagePathName->Length + sizeof(WCHAR), sizeof(ULONG));
+    Length += ALIGN_UP_BY(CommandLine->Length + sizeof(WCHAR), sizeof(ULONG));
+    Length += ALIGN_UP_BY(WindowTitle->MaximumLength, sizeof(ULONG));
+    Length += ALIGN_UP_BY(DesktopInfo->MaximumLength, sizeof(ULONG));
+    Length += ALIGN_UP_BY(ShellInfo->MaximumLength, sizeof(ULONG));
+    Length += ALIGN_UP_BY(RuntimeData->MaximumLength, sizeof(ULONG));
+
+    /* Calculate the required block size */
+    Param = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, Length);
+    if (!Param)
+    {
+        RtlReleasePebLock();
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    DPRINT("Process parameters allocated\n");
+
+    Param->MaximumLength = Length;
+    Param->Length = Length;
+    Param->Flags = RTL_USER_PROCESS_PARAMETERS_NORMALIZED;
+    Param->Environment = WOW64_CAST_FROM_PTR(Environment);
+    Param->CurrentDirectory.Handle = WOW64_CAST_FROM_HANDLE(CurrentDirectoryHandle);
+    Param->ConsoleHandle = WOW64_CAST_FROM_HANDLE(ConsoleHandle);
+    Param->ConsoleFlags = ConsoleFlags;
+
+    Dest = (PWCHAR)(((PBYTE)Param) + sizeof(RTL_USER_PROCESS_PARAMETERS64));
+
+    /* copy current directory */
+    CopyParameterString(&Dest, &Param->CurrentDirectory.DosPath, CurrentDirectory, MAX_PATH * sizeof(WCHAR));
+
+    /* make sure the current directory has a trailing backslash */
+    if (Param->CurrentDirectory.DosPath.Length > 0)
+    {
+        Length = Param->CurrentDirectory.DosPath.Length / sizeof(WCHAR);
+        if (((LPWSTR)WOW64_CAST_TO_PTR(Param->CurrentDirectory.DosPath.Buffer))[Length - 1] != L'\\')
+        {
+            ((LPWSTR)WOW64_CAST_TO_PTR(Param->CurrentDirectory.DosPath.Buffer))[Length] = L'\\';
+            ((LPWSTR)WOW64_CAST_TO_PTR(Param->CurrentDirectory.DosPath.Buffer))[Length + 1] = 0;
+            Param->CurrentDirectory.DosPath.Length += sizeof(WCHAR);
+        }
+    }
+
+    /* copy dll path */
+    CopyParameterString(&Dest, &Param->DllPath, DllPath, 0);
+
+    /* copy image path name */
+    CopyParameterString(&Dest, &Param->ImagePathName, ImagePathName, ImagePathName->Length + sizeof(WCHAR));
+
+    /* copy command line */
+    CopyParameterString(&Dest, &Param->CommandLine, CommandLine, CommandLine->Length + sizeof(WCHAR));
+
+    /* copy title */
+    CopyParameterString(&Dest, &Param->WindowTitle, WindowTitle, 0);
+
+    /* copy desktop */
+    CopyParameterString(&Dest, &Param->DesktopInfo, DesktopInfo, 0);
+
+    /* copy shell info */
+    CopyParameterString(&Dest, &Param->ShellInfo, ShellInfo, 0);
+
+    /* copy runtime info */
+    CopyParameterData(&Dest, &Param->RuntimeData, RuntimeData);
+
+#define DENORMALIZE(x,addr) {if(x) x=(UINT64)((ULONG_PTR)(x)-(ULONG_PTR)(addr));}
+    if (Param && (Param->Flags & RTL_USER_PROCESS_PARAMETERS_NORMALIZED))
+    {
+        DENORMALIZE(Param->CurrentDirectory.DosPath.Buffer, Param);
+        DENORMALIZE(Param->DllPath.Buffer, Param);
+        DENORMALIZE(Param->ImagePathName.Buffer, Param);
+        DENORMALIZE(Param->CommandLine.Buffer, Param);
+        DENORMALIZE(Param->WindowTitle.Buffer, Param);
+        DENORMALIZE(Param->DesktopInfo.Buffer, Param);
+        DENORMALIZE(Param->ShellInfo.Buffer, Param);
+        DENORMALIZE(Param->RuntimeData.Buffer, Param);
+
+        Param->Flags &= ~RTL_USER_PROCESS_PARAMETERS_NORMALIZED;
+    }
+#undef DENORMALIZE
+
+    *ProcessParameters = Param;
+    RtlReleasePebLock();
+
+    return STATUS_SUCCESS;
+}
+
+/* TODO: This is duplicated code, find a better way to handle this. */
+static
+NTSTATUS
+DestroyProcessParameters64(IN PRTL_USER_PROCESS_PARAMETERS64 ProcessParameters)
+{
+    RtlFreeHeap(RtlGetProcessHeap(), 0, ProcessParameters);
+    return STATUS_SUCCESS;
+}
+#endif
+
+
+#ifdef BUILD_WOW6432
+/* Is "NAME=..." the entry Entry? */
+static
+BOOLEAN
+BasepIsEnvironmentEntry(IN PCWSTR Entry,
+                        IN PCWSTR Name)
+{
+    SIZE_T Length = wcslen(Name);
+    return !_wcsnicmp(Entry, Name, Length) && Entry[Length] == L'=';
+}
+
+/* The value of Name in an environment block, or NULL */
+static
+PCWSTR
+BasepGetEnvironmentEntry(IN PCWSTR Environment,
+                         IN PCWSTR Name)
+{
+    for (; *Environment; Environment += wcslen(Environment) + 1)
+    {
+        if (BasepIsEnvironmentEntry(Environment, Name))
+            return Environment + wcslen(Name) + 1;
+    }
+    return NULL;
+}
+
+/*
+ * wow64.dll gave this 32-bit process the 32-bit forms of a few variables and
+ * kept the native values in companions (PROCESSOR_ARCHITEW6432, ProgramW6432,
+ * CommonProgramW6432). Undo that for a child, as Windows does: a 64-bit child
+ * sees PROCESSOR_ARCHITECTURE=AMD64 and the 64-bit Program Files.
+ */
+static
+PWCHAR
+BasepWow64NativeEnvironment(IN PCWSTR Environment)
+{
+    static const struct
+    {
+        PCWSTR Name;
+        PCWSTR NativeName;
+    } Pairs[] =
+    {
+        { L"PROCESSOR_ARCHITECTURE", L"PROCESSOR_ARCHITEW6432" },
+        { L"ProgramFiles",           L"ProgramW6432" },
+        { L"CommonProgramFiles",     L"CommonProgramW6432" },
+    };
+    PCWSTR Values[ARRAYSIZE(Pairs)];
+    PCWSTR Scan;
+    PWCHAR Native, Out;
+    SIZE_T Chars = 1;
+    ULONG i;
+    BOOLEAN Any = FALSE;
+
+    for (i = 0; i < ARRAYSIZE(Pairs); i++)
+    {
+        Values[i] = BasepGetEnvironmentEntry(Environment, Pairs[i].NativeName);
+        if (Values[i])
+        {
+            Any = TRUE;
+            Chars += wcslen(Pairs[i].Name) + 1 + wcslen(Values[i]) + 1;
+        }
+    }
+    if (!Any)
+        return NULL;
+
+    for (Scan = Environment; *Scan; Scan += wcslen(Scan) + 1)
+        Chars += wcslen(Scan) + 1;
+
+    Native = RtlAllocateHeap(RtlGetProcessHeap(), 0, Chars * sizeof(WCHAR));
+    if (!Native)
+        return NULL;
+
+    Out = Native;
+    for (Scan = Environment; *Scan; Scan += wcslen(Scan) + 1)
+    {
+        SIZE_T Length = wcslen(Scan) + 1;
+
+        /* PROCESSOR_ARCHITEW6432 only exists in a 32-bit process */
+        if (BasepIsEnvironmentEntry(Scan, Pairs[0].NativeName))
+            continue;
+
+        for (i = 0; i < ARRAYSIZE(Pairs); i++)
+        {
+            if (Values[i] && BasepIsEnvironmentEntry(Scan, Pairs[i].Name))
+                break;
+        }
+        if (i < ARRAYSIZE(Pairs))
+            continue;
+
+        RtlCopyMemory(Out, Scan, Length * sizeof(WCHAR));
+        Out += Length;
+    }
+
+    for (i = 0; i < ARRAYSIZE(Pairs); i++)
+    {
+        SIZE_T Length;
+
+        if (!Values[i])
+            continue;
+        Length = wcslen(Pairs[i].Name);
+        RtlCopyMemory(Out, Pairs[i].Name, Length * sizeof(WCHAR));
+        Out += Length;
+        *Out++ = L'=';
+        Length = wcslen(Values[i]) + 1;
+        RtlCopyMemory(Out, Values[i], Length * sizeof(WCHAR));
+        Out += Length;
+    }
+    *Out = UNICODE_NULL;
+
+    return Native;
+}
+#endif /* BUILD_WOW6432 */
+
 BOOLEAN
 WINAPI
 BasePushProcessParameters(IN ULONG ParameterFlags,
                           IN HANDLE ProcessHandle,
+#ifndef BUILD_WOW6432
                           IN PPEB RemotePeb,
+#else
+                          IN UINT64 RemotePeb,
+#endif
                           IN LPCWSTR ApplicationPathName,
                           IN LPWSTR lpCurrentDirectory,
                           IN LPWSTR lpCommandLine,
@@ -497,7 +817,13 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
 {
     WCHAR FullPath[MAX_PATH + 5];
     PWCHAR Remaining, DllPathString, ScanChar;
+#ifndef BUILD_WOW6432
     PRTL_USER_PROCESS_PARAMETERS ProcessParameters, RemoteParameters;
+#else
+    PRTL_USER_PROCESS_PARAMETERS64 ProcessParameters, RemoteParameters;
+    UINT64 Tmp;
+#endif
+
     PVOID RemoteAppCompatData;
     UNICODE_STRING DllPath, ImageName, CommandLine, CurrentDirectory;
     UNICODE_STRING Desktop, Shell, Runtime, Title;
@@ -591,7 +917,11 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
     DPRINT("Desktop  : '%wZ'\n", &Desktop);
     DPRINT("Shell    : '%wZ'\n", &Shell);
     DPRINT("Runtime  : '%wZ'\n", &Runtime);
+#ifndef BUILD_WOW6432
     Status = RtlCreateProcessParameters(&ProcessParameters,
+#else
+    Status = CreateProcessParameters64(&ProcessParameters,
+#endif
                                         &ImageName,
                                         &DllPath,
                                         lpCurrentDirectory ?
@@ -605,13 +935,13 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
     if (!NT_SUCCESS(Status)) goto FailPath;
 
     /* Clear the current directory handle if not inheriting */
-    if (!InheritHandles) ProcessParameters->CurrentDirectory.Handle = NULL;
+    if (!InheritHandles) ProcessParameters->CurrentDirectory.Handle = WOW64_CAST_FROM_HANDLE(NULL);
 
     /* Check if the user passed in an environment */
     if (lpEnvironment)
     {
-        /* We should've made it part of the parameters block, enforce this */
-        lpEnvironment = ProcessParameters->Environment;
+        /* We made it part of the parameters block, use the copy from there */
+        lpEnvironment = WOW64_CAST_TO_PTR(ProcessParameters->Environment);
     }
     else
     {
@@ -625,27 +955,40 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
     ScanChar = lpEnvironment;
     if (lpEnvironment)
     {
+#ifdef BUILD_WOW6432
+        /* The child gets the native environment; wow64.dll derives the
+         * 32-bit one again if the child is a 32-bit process too. */
+        PWCHAR NativeEnvironment = BasepWow64NativeEnvironment(lpEnvironment);
+        if (NativeEnvironment) ScanChar = lpEnvironment = NativeEnvironment;
+#endif
+
         /* Find the environment size */
         while (*ScanChar++) while (*ScanChar++);
         EnviroSize = (ULONG)((ULONG_PTR)ScanChar - (ULONG_PTR)lpEnvironment);
 
         /* Allocate and Initialize new Environment Block */
         Size = EnviroSize;
-        ProcessParameters->Environment = NULL;
+        ProcessParameters->Environment = WOW64_CAST_FROM_PTR(NULL);
         Status = NtAllocateVirtualMemory(ProcessHandle,
                                          (PVOID*)&ProcessParameters->Environment,
                                          0,
                                          &Size,
                                          MEM_COMMIT,
                                          PAGE_READWRITE);
-        if (!NT_SUCCESS(Status)) goto FailPath;
 
         /* Write the Environment Block */
-        Status = NtWriteVirtualMemory(ProcessHandle,
-                                      ProcessParameters->Environment,
-                                      lpEnvironment,
-                                      EnviroSize,
-                                      NULL);
+        if (NT_SUCCESS(Status))
+        {
+            Status = NtWriteVirtualMemory(ProcessHandle,
+                                          WOW64_CAST_TO_PTR(ProcessParameters->Environment),
+                                          lpEnvironment,
+                                          EnviroSize,
+                                          NULL);
+        }
+
+#ifdef BUILD_WOW6432
+        if (NativeEnvironment) RtlFreeHeap(RtlGetProcessHeap(), 0, NativeEnvironment);
+#endif
 
         /* No longer need the PEB lock anymore */
         if (HavePebLock)
@@ -674,28 +1017,28 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
     if (StartupInfo->dwFlags &
         (STARTF_USESTDHANDLES | STARTF_USEHOTKEY | STARTF_SHELLPRIVATE))
     {
-        ProcessParameters->StandardInput = StartupInfo->hStdInput;
-        ProcessParameters->StandardOutput = StartupInfo->hStdOutput;
-        ProcessParameters->StandardError = StartupInfo->hStdError;
+        ProcessParameters->StandardInput = WOW64_CAST_FROM_HANDLE(StartupInfo->hStdInput);
+        ProcessParameters->StandardOutput = WOW64_CAST_FROM_HANDLE(StartupInfo->hStdOutput);
+        ProcessParameters->StandardError = WOW64_CAST_FROM_HANDLE(StartupInfo->hStdError);
     }
 
     /* Use Special Flags for ConDllInitialize in Kernel32 */
     if (CreationFlags & DETACHED_PROCESS)
     {
-        ProcessParameters->ConsoleHandle = HANDLE_DETACHED_PROCESS;
+        ProcessParameters->ConsoleHandle = WOW64_CAST_FROM_HANDLE(HANDLE_DETACHED_PROCESS);
     }
     else if (CreationFlags & CREATE_NEW_CONSOLE)
     {
-        ProcessParameters->ConsoleHandle = HANDLE_CREATE_NEW_CONSOLE;
+        ProcessParameters->ConsoleHandle = WOW64_CAST_FROM_HANDLE(HANDLE_CREATE_NEW_CONSOLE);
     }
     else if (CreationFlags & CREATE_NO_WINDOW)
     {
-        ProcessParameters->ConsoleHandle = HANDLE_CREATE_NO_WINDOW;
+        ProcessParameters->ConsoleHandle = WOW64_CAST_FROM_HANDLE(HANDLE_CREATE_NO_WINDOW);
     }
     else
     {
         /* Inherit our Console Handle */
-        ProcessParameters->ConsoleHandle = Peb->ProcessParameters->ConsoleHandle;
+        ProcessParameters->ConsoleHandle = WOW64_CAST_FROM_HANDLE(Peb->ProcessParameters->ConsoleHandle);
 
         /* Make sure that the shell isn't trampling on our handles first */
         if (!(StartupInfo->dwFlags &
@@ -705,17 +1048,17 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
             if ((InheritHandles) ||
                 (IsConsoleHandle(Peb->ProcessParameters->StandardInput)))
             {
-                ProcessParameters->StandardInput = Peb->ProcessParameters->StandardInput;
+                ProcessParameters->StandardInput = WOW64_CAST_FROM_HANDLE(Peb->ProcessParameters->StandardInput);
             }
             if ((InheritHandles) ||
                 (IsConsoleHandle(Peb->ProcessParameters->StandardOutput)))
             {
-                ProcessParameters->StandardOutput = Peb->ProcessParameters->StandardOutput;
+                ProcessParameters->StandardOutput = WOW64_CAST_FROM_HANDLE(Peb->ProcessParameters->StandardOutput);
             }
             if ((InheritHandles) ||
                 (IsConsoleHandle(Peb->ProcessParameters->StandardError)))
             {
-                ProcessParameters->StandardError = Peb->ProcessParameters->StandardError;
+                ProcessParameters->StandardError = WOW64_CAST_FROM_HANDLE(Peb->ProcessParameters->StandardError);
             }
         }
     }
@@ -772,11 +1115,20 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
     if (!NT_SUCCESS(Status)) goto FailPath;
 
     /* Write the PEB Pointer */
+#ifndef BUILD_WOW6432
     Status = NtWriteVirtualMemory(ProcessHandle,
                                   &RemotePeb->ProcessParameters,
                                   &RemoteParameters,
                                   sizeof(PVOID),
                                   NULL);
+#else
+    Tmp = (ULONG_PTR)RemoteParameters;
+    Status = NtWow64WriteVirtualMemory64(ProcessHandle,
+                                         RemotePeb + offsetof(PEB64, ProcessParameters),
+                                         &Tmp,
+                                         sizeof(Tmp),
+                                         NULL);
+#endif
     if (!NT_SUCCESS(Status)) goto FailPath;
 
     /* Check if there's any app compat data to write */
@@ -803,21 +1155,39 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
     }
 
     /* Write the PEB Pointer to the app compat data (might be NULL) */
+#ifndef BUILD_WOW6432
     Status = NtWriteVirtualMemory(ProcessHandle,
                                   &RemotePeb->pShimData,
                                   &RemoteAppCompatData,
                                   sizeof(PVOID),
                                   NULL);
+#else
+    Tmp = (ULONG_PTR)RemoteAppCompatData;
+    Status = NtWow64WriteVirtualMemory64(ProcessHandle,
+                                         RemotePeb + offsetof(PEB64, pShimData),
+                                         &Tmp,
+                                         sizeof(Tmp),
+                                         NULL);
+#endif
     if (!NT_SUCCESS(Status)) goto FailPath;
 
     /* Now write Peb->ImageSubSystem */
     if (ImageSubsystem)
     {
+#ifndef BUILD_WOW6432
         NtWriteVirtualMemory(ProcessHandle,
                              &RemotePeb->ImageSubsystem,
                              &ImageSubsystem,
                              sizeof(ImageSubsystem),
                              NULL);
+#else
+        Tmp = ImageSubsystem;
+        NtWow64WriteVirtualMemory64(ProcessHandle,
+                                    RemotePeb + offsetof(PEB64, ImageSubsystem),
+                                    &Tmp,
+                                    sizeof(Tmp),
+                                    NULL);
+#endif
     }
 
     /* Success path */
@@ -827,7 +1197,11 @@ Quickie:
     /* Cleanup */
     if (HavePebLock) RtlReleasePebLock();
     RtlFreeHeap(RtlGetProcessHeap(), 0, DllPath.Buffer);
+#ifndef BUILD_WOW6432
     if (ProcessParameters) RtlDestroyProcessParameters(ProcessParameters);
+#else
+    if (ProcessParameters) DestroyProcessParameters64(ProcessParameters);
+#endif
     return Result;
 FailPath:
     DPRINT1("Failure to create process parameters: %lx\n", Status);
@@ -881,7 +1255,9 @@ GetProcessAffinityMask(IN HANDLE hProcess,
 
     /* Copy the affinity mask, and get the system one from our shared data */
     *lpProcessAffinityMask = (DWORD)ProcessInfo.AffinityMask;
-    *lpSystemAffinityMask = (DWORD)BaseStaticServerData->SysInfo.ActiveProcessorsAffinityMask;
+    *lpSystemAffinityMask = WOW64_READ_ULONG_FIELD(BaseStaticServerData,
+                                                   BASE_STATIC_SERVER_DATA,
+                                                   SysInfo.ActiveProcessorsAffinityMask);
     return TRUE;
 }
 
@@ -909,56 +1285,6 @@ SetProcessAffinityMask(IN HANDLE hProcess,
 
     /* Everything was ok */
     return TRUE;
-}
-
-#define THEONLYGROUP 0 // Fake support for a single group
-
-/*
- * @implemented
- */
-WORD
-WINAPI
-GetActiveProcessorGroupCount(VOID)
-{
-    STUB; // FIXME: Real group support
-    return 1; // TODO: SharedUserData->ActiveGroupCount?
-}
-
-static DWORD
-GetProcessorCountInfo(IN WORD GroupNumber, IN BOOL Maximum)
-{
-    SYSTEM_INFO info;
-
-    // TODO: SharedUserData->ActiveProcessorCount for ALL_PROCESSOR_GROUPS?
-    if (GroupNumber != ALL_PROCESSOR_GROUPS && GroupNumber != THEONLYGROUP)
-    {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return 0;
-    }
-    GetNativeSystemInfo(&info);
-    return info.dwNumberOfProcessors;
-}
-
-/*
- * @implemented
- */
-DWORD
-WINAPI
-GetActiveProcessorCount(IN WORD GroupNumber)
-{
-    STUB; // FIXME: Real group support
-    return GetProcessorCountInfo(GroupNumber, FALSE);
-}
-
-/*
- * @implemented
- */
-DWORD
-WINAPI
-GetMaximumProcessorCount(IN WORD GroupNumber)
-{
-    STUB; // FIXME: Real group support
-    return GetProcessorCountInfo(GroupNumber, TRUE);
 }
 
 /*
@@ -1735,8 +2061,9 @@ GetProcessVersion(IN DWORD ProcessId)
                                        NULL);
             if (!Result) goto Error;
 
-            /* Get the version straight out of the NT header */
-            Version = MAKELONG(VersionData[0], VersionData[1]);
+            /* Get the version straight out of the NT header. The major
+               version comes first there. */
+            Version = MAKELONG(VersionData[1], VersionData[0]);
 
 Error:
             /* If there was an error anywhere, set the last error */
@@ -1895,6 +2222,38 @@ IsWow64Process(IN HANDLE hProcess,
     *Wow64Process = (pbi != 0);
     return TRUE;
 }
+
+#if (DLL_EXPORT_VERSION >= 0xA00)
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+IsWow64Process2(IN HANDLE hProcess,
+                OUT USHORT *pProcessMachine,
+                OUT USHORT *pNativeMachine OPTIONAL)
+{
+    ULONG_PTR pbi;
+    NTSTATUS Status;
+
+    Status = NtQueryInformationProcess(hProcess,
+                                       ProcessWow64Information,
+                                       &pbi,
+                                       sizeof(pbi),
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    /* A WoW64 process emulates x86; any other one has no process machine */
+    *pProcessMachine = pbi ? IMAGE_FILE_MACHINE_I386 : IMAGE_FILE_MACHINE_UNKNOWN;
+    if (pNativeMachine)
+        *pNativeMachine = SharedUserData->ImageNumberLow;
+    return TRUE;
+}
+#endif
 
 /*
  * @implemented
@@ -2125,6 +2484,13 @@ ProcessIdToSessionId(IN DWORD dwProcessId,
 
 #define AddToHandle(x,y)       ((x) = (HANDLE)((ULONG_PTR)(x) | (y)))
 #define RemoveFromHandle(x,y)  ((x) = (HANDLE)((ULONG_PTR)(x) & ~(y)))
+#ifdef USE_LPC6432
+#define AddToLpcHandle(x,y)       ((x) = (LPC_HANDLE)((x) | (y)))
+#define RemoveFromLpcHandle(x,y)  ((x) = (LPC_HANDLE)((x) & ~(y)))
+#else
+#define AddToLpcHandle    AddToHandle
+#define RemoveFromLpcHandle RemoveFromHandle
+#endif
 C_ASSERT(PROCESS_PRIORITY_CLASS_REALTIME == (PROCESS_PRIORITY_CLASS_HIGH + 1));
 
 /*
@@ -2171,13 +2537,21 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     ULONG ResumeCount;
     PROCESS_PRIORITY_CLASS PriorityClass;
     NTSTATUS Status, AppCompatStatus, SaferStatus, IFEOStatus, ImageDbgStatus;
-    PPEB Peb, RemotePeb;
-    PTEB Teb;
-    INITIAL_TEB InitialTeb;
+#ifndef BUILD_WOW6432
+    PPEB RemotePeb;
+    PRTL_USER_PROCESS_PARAMETERS ProcessParameters;
     PVOID TibValue;
+#else
+    UINT64 ProcessParameters;
+    UINT64 RemotePeb;
+    UINT64 TibValue;
+    PVOID TibValue32;
+#endif
+    PTEB Teb;
+    PPEB Peb;
+    INITIAL_TEB InitialTeb;
     PIMAGE_NT_HEADERS NtHeaders;
     STARTUPINFOW StartupInfo;
-    PRTL_USER_PROCESS_PARAMETERS ProcessParameters;
     UNICODE_STRING DebuggerString;
     BOOL Result;
     //
@@ -2396,7 +2770,7 @@ CreateProcessInternalW(IN HANDLE hUserToken,
         return FALSE;
     }
     else if (!(dwCreationFlags & CREATE_SHARED_WOW_VDM) &&
-             (BaseStaticServerData->DefaultSeparateVDM))
+             (WOW64_READ_BYTE_FIELD(BaseStaticServerData, BASE_STATIC_SERVER_DATA, DefaultSeparateVDM)))
     {
         /* A shared WoW VDM was not requested but system enforces separation */
         dwCreationFlags |= CREATE_SEPARATE_WOW_VDM;
@@ -2881,7 +3255,7 @@ StartScan:
 
         /* Is a DOS VDM being forced, but we already have a WOW32 instance ready? */
         if ((dwCreationFlags & CREATE_FORCEDOS) &&
-            (BaseStaticServerData->IsWowTaskReady))
+            (WOW64_READ_BYTE_FIELD(BaseStaticServerData, BASE_STATIC_SERVER_DATA, IsWowTaskReady)))
         {
             /* This request can't be satisfied, instead, a separate VDM is needed */
             dwCreationFlags &= ~(CREATE_FORCEDOS | CREATE_SHARED_WOW_VDM);
@@ -3392,6 +3766,15 @@ StartScan:
             break;
         }
 
+        case STATUS_VIRUS_INFECTED:
+        case STATUS_VIRUS_DELETED:
+        {
+            /* The file guard stopped it. Say so, instead of "not a valid program". */
+            BaseSetLastNTError(Status);
+            Result = FALSE;
+            goto Quickie;
+        }
+
         default:
         {
             /* Any other error, convert it to a generic Win32 error */
@@ -3522,6 +3905,11 @@ StartScan:
         }
     }
 
+#if defined(_M_AMD64) || defined(BUILD_WOW6432)
+    /* Allow x86_32 */
+    if (ImageInformation.Machine == IMAGE_FILE_MACHINE_I386) {}
+    else
+#endif
     /* Make sure the image was compiled for this processor */
     if ((ImageInformation.Machine < SharedUserData->ImageNumberLow) ||
         (ImageInformation.Machine > SharedUserData->ImageNumberHigh))
@@ -3759,7 +4147,12 @@ StartScan:
     }
 
     /* Save the current TIB value since kernel overwrites it to store PEB */
+#ifndef BUILD_WOW6432
     TibValue = Teb->NtTib.ArbitraryUserPointer;
+#else
+    TibValue = NtCurrentTeb64()->NtTib.ArbitraryUserPointer;
+    TibValue32 = Teb->NtTib.ArbitraryUserPointer;
+#endif
 
     /* Tell the kernel to create the process */
     Status = NtCreateProcessEx(&ProcessHandle,
@@ -3773,10 +4166,16 @@ StartScan:
                                InJob);
 
     /* Load the PEB address from the hacky location where the kernel stores it */
+#ifndef BUILD_WOW6432
     RemotePeb = Teb->NtTib.ArbitraryUserPointer;
-
+    
     /* And restore the old TIB value */
     Teb->NtTib.ArbitraryUserPointer = TibValue;
+#else
+    RemotePeb = NtCurrentTeb64()->NtTib.ArbitraryUserPointer;
+    NtCurrentTeb64()->NtTib.ArbitraryUserPointer = TibValue;
+    Teb->NtTib.ArbitraryUserPointer = TibValue32;
+#endif
 
     /* Release the large page privilege if we had acquired it */
     if (HavePrivilege) RtlReleasePrivilege(PrivilegeState);
@@ -4033,11 +4432,19 @@ StartScan:
         (ImageInformation.SubSystemType == IMAGE_SUBSYSTEM_WINDOWS_CUI))
     {
         /* Get the remote parameters */
+#ifndef BUILD_WOW6432
         Status = NtReadVirtualMemory(ProcessHandle,
                                      &RemotePeb->ProcessParameters,
                                      &ProcessParameters,
                                      sizeof(PRTL_USER_PROCESS_PARAMETERS),
                                      NULL);
+#else
+        Status = NtWow64ReadVirtualMemory64(ProcessHandle,
+                                            RemotePeb + offsetof(PEB64, ProcessParameters),
+                                            &ProcessParameters,
+                                            sizeof(ProcessParameters),
+                                            NULL);
+#endif
         if (NT_SUCCESS(Status))
         {
             /* Duplicate standard input unless it's a console handle */
@@ -4045,7 +4452,7 @@ StartScan:
             {
                 StuffStdHandle(ProcessHandle,
                                Peb->ProcessParameters->StandardInput,
-                               &ProcessParameters->StandardInput);
+                               WOW64_FIELD_PTR(ProcessParameters, RTL_USER_PROCESS_PARAMETERS64, StandardInput));
             }
 
             /* Duplicate standard output unless it's a console handle */
@@ -4053,7 +4460,7 @@ StartScan:
             {
                 StuffStdHandle(ProcessHandle,
                                Peb->ProcessParameters->StandardOutput,
-                               &ProcessParameters->StandardOutput);
+                               WOW64_FIELD_PTR(ProcessParameters, RTL_USER_PROCESS_PARAMETERS64, StandardOutput));
             }
 
             /* Duplicate standard error unless it's a console handle */
@@ -4061,7 +4468,7 @@ StartScan:
             {
                 StuffStdHandle(ProcessHandle,
                                Peb->ProcessParameters->StandardError,
-                               &ProcessParameters->StandardError);
+                               WOW64_FIELD_PTR(ProcessParameters, RTL_USER_PROCESS_PARAMETERS64, StandardError));
             }
         }
     }
@@ -4081,11 +4488,19 @@ StartScan:
     }
 
     /* Create the Thread's Context */
+#ifndef BUILD_WOW6432
     BaseInitializeContext(&Context,
                           RemotePeb,
                           ImageInformation.TransferAddress,
                           InitialTeb.StackBase,
                           0);
+#else
+    BaseInitializeContext(&Context,
+                          NULL,
+                          ImageInformation.TransferAddress,
+                          InitialTeb.StackBase,
+                          0);
+#endif
 
     /* Convert the thread attributes */
     ObjectAttributes = BaseFormatObjectAttributes(&LocalObjectAttributes,
@@ -4120,19 +4535,25 @@ StartScan:
     }
 
     /* Begin filling out the CSRSS message, first with our IDs and handles */
-    CreateProcessMsg->ProcessHandle = ProcessHandle;
-    CreateProcessMsg->ThreadHandle = ThreadHandle;
-    CreateProcessMsg->ClientId = ClientId;
+    CreateProcessMsg->ProcessHandle = TO_LPC_HANDLE(ProcessHandle);
+    CreateProcessMsg->ThreadHandle = TO_LPC_HANDLE(ThreadHandle);
+    CreateProcessMsg->ClientId.UniqueProcess = TO_LPC_HANDLE(ClientId.UniqueProcess);
+    CreateProcessMsg->ClientId.UniqueThread = TO_LPC_HANDLE(ClientId.UniqueThread);
 
     /* Write the remote PEB address and clear it locally, we no longer use it */
-    CreateProcessMsg->PebAddressNative = RemotePeb;
+    CreateProcessMsg->PebAddressNative = (LPC_PVOID)RemotePeb;
 #ifdef _WIN64
     DPRINT("TODO: WOW64 is not supported yet\n");
     CreateProcessMsg->PebAddressWow64 = 0;
 #else
     CreateProcessMsg->PebAddressWow64 = (ULONG)RemotePeb;
 #endif
+
+#ifndef BUILD_WOW6432
     RemotePeb = NULL;
+#else
+    RemotePeb = 0;
+#endif
 
     /* Now check what kind of architecture this image was made for */
     switch (ImageInformation.Machine)
@@ -4146,6 +4567,9 @@ StartScan:
             break;
         case IMAGE_FILE_MACHINE_AMD64:
             CreateProcessMsg->ProcessorArchitecture = PROCESSOR_ARCHITECTURE_AMD64;
+            break;
+        case IMAGE_FILE_MACHINE_ARM64:
+            CreateProcessMsg->ProcessorArchitecture = PROCESSOR_ARCHITECTURE_ARM64;
             break;
 
         /* Anything else results in image unknown -- but no failure */
@@ -4169,7 +4593,7 @@ StartScan:
          * (basesrv in particular) to know whether or not this is a GUI or a
          * TUI application.
          */
-        AddToHandle(CreateProcessMsg->ProcessHandle, 2);
+        AddToLpcHandle(CreateProcessMsg->ProcessHandle, 2);
 
         /* Also check if the parent is also a GUI process */
         NtHeaders = RtlImageNtHeader(GetModuleHandle(NULL));
@@ -4177,7 +4601,7 @@ StartScan:
             (NtHeaders->OptionalHeader.Subsystem == IMAGE_SUBSYSTEM_WINDOWS_GUI))
         {
             /* Let it know that it should display the hourglass mouse cursor */
-            AddToHandle(CreateProcessMsg->ProcessHandle, 1);
+            AddToLpcHandle(CreateProcessMsg->ProcessHandle, 1);
         }
     }
 
@@ -4185,11 +4609,11 @@ StartScan:
      * Likewise, the opposite holds as well, and no-feedback has precedence. */
     if (StartupInfo.dwFlags & STARTF_FORCEONFEEDBACK)
     {
-        AddToHandle(CreateProcessMsg->ProcessHandle, 1);
+        AddToLpcHandle(CreateProcessMsg->ProcessHandle, 1);
     }
     if (StartupInfo.dwFlags & STARTF_FORCEOFFFEEDBACK)
     {
-        RemoveFromHandle(CreateProcessMsg->ProcessHandle, 1);
+        RemoveFromLpcHandle(CreateProcessMsg->ProcessHandle, 1);
     }
 
     /* Also store which kind of VDM app (if any) this is */
@@ -4199,7 +4623,7 @@ StartScan:
     if (VdmBinaryType)
     {
         /* Store the VDM console handle (none if inherited or WOW app) and the task ID */
-        CreateProcessMsg->hVDM = VdmTask ? NULL : Peb->ProcessParameters->ConsoleHandle;
+        CreateProcessMsg->hVDM = TO_LPC_HANDLE(VdmTask ? NULL : Peb->ProcessParameters->ConsoleHandle);
         CreateProcessMsg->VdmTask = VdmTask;
     }
     else if (VdmReserve)
@@ -4514,6 +4938,244 @@ CreateProcessW(LPCWSTR lpApplicationName,
                                   lpStartupInfo,
                                   lpProcessInformation,
                                   NULL);
+}
+
+BOOL
+WINAPI
+CreateProcessAsUserW(HANDLE hToken,
+                     LPCWSTR lpApplicationName,
+                     LPWSTR lpCommandLine,
+                     LPSECURITY_ATTRIBUTES lpProcessAttributes,
+                     LPSECURITY_ATTRIBUTES lpThreadAttributes,
+                     BOOL bInheritHandles,
+                     DWORD dwCreationFlags,
+                     LPVOID lpEnvironment,
+                     LPCWSTR lpCurrentDirectory,
+                     LPSTARTUPINFOW lpStartupInfo,
+                     LPPROCESS_INFORMATION lpProcessInformation)
+{
+    return CreateProcessInternalW(hToken,
+                                  lpApplicationName,
+                                  lpCommandLine,
+                                  lpProcessAttributes,
+                                  lpThreadAttributes,
+                                  bInheritHandles,
+                                  dwCreationFlags,
+                                  lpEnvironment,
+                                  lpCurrentDirectory,
+                                  lpStartupInfo,
+                                  lpProcessInformation,
+                                  NULL);
+}
+
+/* Process/thread attribute lists ********************************************/
+
+struct _proc_thread_attr
+{
+    DWORD_PTR Attribute;
+    SIZE_T Size;
+    PVOID Value;
+};
+
+/*
+ * Internal layout of an LPPROC_THREAD_ATTRIBUTE_LIST. The public type is
+ * opaque; this matches the layout used by the conformance tests (and Wine).
+ */
+struct _PROC_THREAD_ATTRIBUTE_LIST
+{
+    DWORD Mask;   /* bitmask of attributes already present in the list */
+    DWORD Size;   /* maximum number of attributes the list can hold */
+    DWORD Count;  /* number of attributes currently in the list */
+    DWORD Padding;
+    DWORD_PTR Unknown;
+    struct _proc_thread_attr Attributes[1];
+};
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+InitializeProcThreadAttributeList(IN OUT LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeList,
+                                  IN DWORD dwAttributeCount,
+                                  IN DWORD dwFlags,
+                                  IN OUT PSIZE_T lpSize)
+{
+    struct _PROC_THREAD_ATTRIBUTE_LIST *List = (struct _PROC_THREAD_ATTRIBUTE_LIST *)lpAttributeList;
+    SIZE_T Needed;
+    BOOL Result = FALSE;
+
+    Needed = FIELD_OFFSET(struct _PROC_THREAD_ATTRIBUTE_LIST, Attributes[dwAttributeCount]);
+    if ((List != NULL) && (*lpSize >= Needed))
+    {
+        List->Mask = 0;
+        List->Size = dwAttributeCount;
+        List->Count = 0;
+        List->Unknown = 0;
+        Result = TRUE;
+    }
+    else
+    {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+    }
+
+    *lpSize = Needed;
+    return Result;
+}
+
+static
+DWORD
+BaseValidateProcThreadAttribute(IN DWORD_PTR Attribute,
+                                IN SIZE_T Size)
+{
+    switch (Attribute & PROC_THREAD_ATTRIBUTE_NUMBER)
+    {
+        case ProcThreadAttributeParentProcess:
+            if (Size != sizeof(HANDLE)) return ERROR_BAD_LENGTH;
+            break;
+        case ProcThreadAttributeHandleList:
+        case ProcThreadAttributeJobList:
+            if ((Size / sizeof(HANDLE)) * sizeof(HANDLE) != Size) return ERROR_BAD_LENGTH;
+            break;
+        case ProcThreadAttributeIdealProcessor:
+            if (Size != sizeof(PROCESSOR_NUMBER)) return ERROR_BAD_LENGTH;
+            break;
+        case ProcThreadAttributeChildProcessPolicy:
+            if ((Size != sizeof(DWORD)) && (Size != sizeof(DWORD64))) return ERROR_BAD_LENGTH;
+            break;
+        case ProcThreadAttributeMitigationPolicy:
+            if ((Size != sizeof(DWORD)) && (Size != sizeof(DWORD64)) &&
+                (Size != sizeof(DWORD64) * 2))
+                return ERROR_BAD_LENGTH;
+            break;
+        case ProcThreadAttributePseudoConsole:
+            /* sizeof(HPCON), which is a void pointer */
+            if (Size != sizeof(PVOID)) return ERROR_BAD_LENGTH;
+            break;
+        case ProcThreadAttributeMachineType:
+            if (Size != sizeof(USHORT)) return ERROR_BAD_LENGTH;
+            break;
+        default:
+            DPRINT1("Unhandled attribute %Iu\n", Attribute & PROC_THREAD_ATTRIBUTE_NUMBER);
+            return ERROR_NOT_SUPPORTED;
+    }
+
+    return ERROR_SUCCESS;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+UpdateProcThreadAttribute(IN OUT LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeList,
+                          IN DWORD dwFlags,
+                          IN DWORD_PTR Attribute,
+                          IN PVOID lpValue,
+                          IN SIZE_T cbSize,
+                          OUT PVOID lpPreviousValue,
+                          IN PSIZE_T lpReturnSize)
+{
+    struct _PROC_THREAD_ATTRIBUTE_LIST *List = (struct _PROC_THREAD_ATTRIBUTE_LIST *)lpAttributeList;
+    struct _proc_thread_attr *Entry;
+    DWORD Mask, Error;
+
+    UNREFERENCED_PARAMETER(dwFlags);
+    UNREFERENCED_PARAMETER(lpPreviousValue);
+    UNREFERENCED_PARAMETER(lpReturnSize);
+
+    if (List->Count >= List->Size)
+    {
+        SetLastError(ERROR_GEN_FAILURE);
+        return FALSE;
+    }
+
+    Error = BaseValidateProcThreadAttribute(Attribute, cbSize);
+    if (Error != ERROR_SUCCESS)
+    {
+        SetLastError(Error);
+        return FALSE;
+    }
+
+    Mask = 1 << (Attribute & PROC_THREAD_ATTRIBUTE_NUMBER);
+    if (List->Mask & Mask)
+    {
+        SetLastError(ERROR_OBJECT_NAME_EXISTS);
+        return FALSE;
+    }
+    List->Mask |= Mask;
+
+    Entry = &List->Attributes[List->Count];
+    Entry->Attribute = Attribute;
+    Entry->Size = cbSize;
+    Entry->Value = lpValue;
+    List->Count++;
+
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
+VOID
+WINAPI
+DeleteProcThreadAttributeList(IN OUT LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeList)
+{
+    /* The attribute list is caller-allocated and references caller-owned
+     * values; there is nothing for us to free. */
+    UNREFERENCED_PARAMETER(lpAttributeList);
+}
+
+/*
+ * @unimplemented
+ */
+DWORD
+WINAPI
+PssCaptureSnapshot(IN HANDLE ProcessHandle,
+                   IN DWORD CaptureFlags,
+                   IN DWORD ThreadContextFlags,
+                   OUT PHANDLE SnapshotHandle)
+{
+    UNREFERENCED_PARAMETER(ProcessHandle);
+    UNREFERENCED_PARAMETER(CaptureFlags);
+    UNREFERENCED_PARAMETER(ThreadContextFlags);
+
+    if (SnapshotHandle)
+        *SnapshotHandle = NULL;
+
+    return ERROR_NOT_SUPPORTED;
+}
+
+/*
+ * @unimplemented
+ */
+DWORD
+WINAPI
+PssFreeSnapshot(IN HANDLE ProcessHandle,
+                IN HANDLE SnapshotHandle)
+{
+    UNREFERENCED_PARAMETER(ProcessHandle);
+    UNREFERENCED_PARAMETER(SnapshotHandle);
+
+    return ERROR_NOT_SUPPORTED;
+}
+
+/*
+ * @unimplemented
+ */
+DWORD
+WINAPI
+PssQuerySnapshot(IN HANDLE SnapshotHandle,
+                 IN DWORD InformationClass,
+                 OUT PVOID Buffer,
+                 IN DWORD BufferLength)
+{
+    UNREFERENCED_PARAMETER(SnapshotHandle);
+    UNREFERENCED_PARAMETER(InformationClass);
+    UNREFERENCED_PARAMETER(Buffer);
+    UNREFERENCED_PARAMETER(BufferLength);
+
+    return ERROR_NOT_SUPPORTED;
 }
 
 /* EOF */

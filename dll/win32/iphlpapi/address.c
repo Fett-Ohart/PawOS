@@ -597,6 +597,13 @@ GetAdaptersAddresses(
                 QueryFlags(&Entry->if_descr[0], Entry->if_descrlen, &CurrentAA->Flags);
                 CurrentAA->Mtu = Entry->if_mtu;
                 CurrentAA->IfType = Entry->if_type;
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+                /* The LUID the other IP Helper functions take for this interface */
+                luidFromInterface(Entry->if_index, Entry->if_type, Entry->if_descr, Entry->if_descrlen,
+                                  &CurrentAA->Luid);
+                /* An adapter has the interface type its LUID tells */
+                CurrentAA->IfType = CurrentAA->Luid.Info.IfType;
+#endif
                 if(Entry->if_operstatus >= IF_OPER_STATUS_CONNECTING)
                     CurrentAA->OperStatus = IfOperStatusUp;
                 else
@@ -850,7 +857,7 @@ GetAdaptersAddresses(
 
     /* See if we have anything to add */
     // FIXME: Anycast and multicast
-    if ((Flags & (GAA_FLAG_SKIP_UNICAST | GAA_FLAG_INCLUDE_PREFIX)) == GAA_FLAG_SKIP_UNICAST)
+    if ((Flags & (GAA_FLAG_SKIP_UNICAST | GAA_FLAG_INCLUDE_PREFIX | GAA_FLAG_INCLUDE_GATEWAYS)) == GAA_FLAG_SKIP_UNICAST)
         goto Success;
 
     /* Now fill in the addresses */
@@ -933,6 +940,9 @@ GetAdaptersAddresses(
                         UnicastAddress->DadState = IpDadStatePreferred;
                         UnicastAddress->ValidLifetime = 0xFFFFFFFF;
                         UnicastAddress->PreferredLifetime = 0xFFFFFFFF;
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+                        UnicastAddress->OnLinkPrefixLength = CountPrefixBits(AddrEntries[j].iae_mask);
+#endif
 
                         /* Set the address */
                         //FIXME: ipv4 only (again...)
@@ -985,6 +995,71 @@ GetAdaptersAddresses(
             HeapFree(GetProcessHeap(), 0, AddrEntries);
         }
     }
+
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+    /* The routers.  Programs, and our own network list manager, take a card
+     * without one for a card without internet. */
+    if (Flags & GAA_FLAG_INCLUDE_GATEWAYS)
+    {
+        PMIB_IPFORWARDTABLE Routes = NULL;
+        ULONG RoutesSize = 0;
+
+        while (GetIpForwardTable(Routes, &RoutesSize, FALSE) == ERROR_INSUFFICIENT_BUFFER)
+        {
+            if (Routes)
+                HeapFree(GetProcessHeap(), 0, Routes);
+            Routes = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, RoutesSize);
+            if (!Routes)
+                break;
+        }
+
+        for (i = 0; Routes && i < Routes->dwNumEntries; i++)
+        {
+            ULONG Size = sizeof(IP_ADAPTER_GATEWAY_ADDRESS) + sizeof(SOCKADDR);
+            PIP_ADAPTER_GATEWAY_ADDRESS Gateway;
+            PIP_ADAPTER_ADDRESSES CurrentAA;
+
+            /* Default routes only */
+            if (Routes->table[i].dwForwardDest != 0 || Routes->table[i].dwForwardMask != 0 ||
+                Routes->table[i].dwForwardNextHop == 0)
+            {
+                continue;
+            }
+
+            for (CurrentAA = pAdapterAddresses; CurrentAA; CurrentAA = CurrentAA->Next)
+            {
+                if (CurrentAA->IfIndex == Routes->table[i].dwForwardIfIndex)
+                    break;
+            }
+
+            if (!CurrentAA)
+                continue;
+
+            /* Everything in a gateway entry wants pointer alignment */
+            Size += (ULONG)(-(LONG_PTR)Ptr & (sizeof(ULONGLONG) - 1));
+            if (RemainingSize >= Size)
+            {
+                Gateway = (PIP_ADAPTER_GATEWAY_ADDRESS)
+                    (Ptr + (-(LONG_PTR)Ptr & (sizeof(ULONGLONG) - 1)));
+                Gateway->Length = sizeof(IP_ADAPTER_GATEWAY_ADDRESS);
+                Gateway->Next = CurrentAA->FirstGatewayAddress;
+                Gateway->Address.lpSockaddr = (LPSOCKADDR)(Gateway + 1);
+                Gateway->Address.iSockaddrLength = sizeof(SOCKADDR);
+                Gateway->Address.lpSockaddr->sa_family = AF_INET;
+                ((LPSOCKADDR_IN)Gateway->Address.lpSockaddr)->sin_addr.S_un.S_addr =
+                    Routes->table[i].dwForwardNextHop;
+                CurrentAA->FirstGatewayAddress = Gateway;
+                Ptr += Size;
+                RemainingSize -= Size;
+            }
+
+            TotalSize += Size;
+        }
+
+        if (Routes)
+            HeapFree(GetProcessHeap(), 0, Routes);
+    }
+#endif
 
 Success:
     /* We're done */

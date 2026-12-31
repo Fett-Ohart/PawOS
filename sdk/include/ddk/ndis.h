@@ -110,7 +110,34 @@ typedef struct _NET_PNP_EVENT {
 
 #if defined(NDIS_MINIPORT_DRIVER)
 
-#if defined(NDIS620_MINIPORT)
+#if defined(NDIS683_MINIPORT)
+#define NDIS_MINIPORT_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINOR_VERSION 83
+#elif defined(NDIS682_MINIPORT)
+#define NDIS_MINIPORT_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINOR_VERSION 82
+#elif defined(NDIS681_MINIPORT)
+#define NDIS_MINIPORT_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINOR_VERSION 81
+#elif defined(NDIS680_MINIPORT)
+#define NDIS_MINIPORT_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINOR_VERSION 80
+#elif defined(NDIS670_MINIPORT)
+#define NDIS_MINIPORT_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINOR_VERSION 70
+#elif defined(NDIS660_MINIPORT)
+#define NDIS_MINIPORT_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINOR_VERSION 60
+#elif defined(NDIS650_MINIPORT)
+#define NDIS_MINIPORT_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINOR_VERSION 50
+#elif defined(NDIS640_MINIPORT)
+#define NDIS_MINIPORT_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINOR_VERSION 40
+#elif defined(NDIS630_MINIPORT)
+#define NDIS_MINIPORT_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINOR_VERSION 30
+#elif defined(NDIS620_MINIPORT)
 #define NDIS_MINIPORT_MAJOR_VERSION 6
 #define NDIS_MINIPORT_MINOR_VERSION 20
 #elif defined(NDIS61_MINIPORT)
@@ -129,7 +156,62 @@ typedef struct _NET_PNP_EVENT {
 #error "Only NDIS miniport drivers with version >= 5 are supported"
 #endif
 
+/* A miniport may declare several versions to run on older NDIS too: the
+ * lowest one is the minimum it supports. */
+#if defined(NDIS50_MINIPORT)
+#define NDIS_MINIPORT_MINIMUM_MAJOR_VERSION 5
+#define NDIS_MINIPORT_MINIMUM_MINOR_VERSION 0
+#elif defined(NDIS51_MINIPORT)
+#define NDIS_MINIPORT_MINIMUM_MAJOR_VERSION 5
+#define NDIS_MINIPORT_MINIMUM_MINOR_VERSION 1
+#elif defined(NDIS60_MINIPORT)
+#define NDIS_MINIPORT_MINIMUM_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINIMUM_MINOR_VERSION 0
+#elif defined(NDIS61_MINIPORT)
+#define NDIS_MINIPORT_MINIMUM_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINIMUM_MINOR_VERSION 1
+#elif defined(NDIS620_MINIPORT)
+#define NDIS_MINIPORT_MINIMUM_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINIMUM_MINOR_VERSION 20
+#elif defined(NDIS630_MINIPORT)
+#define NDIS_MINIPORT_MINIMUM_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINIMUM_MINOR_VERSION 30
+#elif defined(NDIS640_MINIPORT)
+#define NDIS_MINIPORT_MINIMUM_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINIMUM_MINOR_VERSION 40
+#elif defined(NDIS650_MINIPORT)
+#define NDIS_MINIPORT_MINIMUM_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINIMUM_MINOR_VERSION 50
+#elif defined(NDIS660_MINIPORT)
+#define NDIS_MINIPORT_MINIMUM_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINIMUM_MINOR_VERSION 60
+#elif defined(NDIS670_MINIPORT)
+#define NDIS_MINIPORT_MINIMUM_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINIMUM_MINOR_VERSION 70
+#elif defined(NDIS680_MINIPORT)
+#define NDIS_MINIPORT_MINIMUM_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINIMUM_MINOR_VERSION 80
+#elif defined(NDIS681_MINIPORT)
+#define NDIS_MINIPORT_MINIMUM_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINIMUM_MINOR_VERSION 81
+#elif defined(NDIS682_MINIPORT)
+#define NDIS_MINIPORT_MINIMUM_MAJOR_VERSION 6
+#define NDIS_MINIPORT_MINIMUM_MINOR_VERSION 82
+#else
+#define NDIS_MINIPORT_MINIMUM_MAJOR_VERSION NDIS_MINIPORT_MAJOR_VERSION
+#define NDIS_MINIPORT_MINIMUM_MINOR_VERSION NDIS_MINIPORT_MINOR_VERSION
+#endif
+
 #if ((NDIS_MINIPORT_MAJOR_VERSION == 6) &&    \
+       (NDIS_MINIPORT_MINOR_VERSION != 83) && \
+       (NDIS_MINIPORT_MINOR_VERSION != 82) && \
+       (NDIS_MINIPORT_MINOR_VERSION != 81) && \
+       (NDIS_MINIPORT_MINOR_VERSION != 80) && \
+       (NDIS_MINIPORT_MINOR_VERSION != 70) && \
+       (NDIS_MINIPORT_MINOR_VERSION != 60) && \
+       (NDIS_MINIPORT_MINOR_VERSION != 50) && \
+       (NDIS_MINIPORT_MINOR_VERSION != 40) && \
+       (NDIS_MINIPORT_MINOR_VERSION != 30) && \
        (NDIS_MINIPORT_MINOR_VERSION != 20) && \
        (NDIS_MINIPORT_MINOR_VERSION != 1) &&  \
        (NDIS_MINIPORT_MINOR_VERSION != 0))
@@ -140,10 +222,19 @@ typedef struct _NET_PNP_EVENT {
 #error "Invalid miniport major/minor version combination"
 #endif
 
-#if  (NDIS_MINIPORT_MAJOR_VERSION == 6) && \
-     ((NDIS_MINIPORT_MINOR_VERSION == 20 && NTDDI_VERSION < NTDDI_WIN7)  || \
-      (NDIS_MINIPORT_MINOR_VERSION == 1 && NTDDI_VERSION < NTDDI_VISTA) || \
-      (NDIS_MINIPORT_MINOR_VERSION == 0 && NTDDI_VERSION < NTDDI_VISTA))
+#if  (NDIS_MINIPORT_MINIMUM_MAJOR_VERSION == 6) && \
+     ((NDIS_MINIPORT_MINIMUM_MINOR_VERSION == 83 && NTDDI_VERSION < NTDDI_WIN10_19H1) || \
+      (NDIS_MINIPORT_MINIMUM_MINOR_VERSION == 82 && NTDDI_VERSION < NTDDI_WIN10_RS5) || \
+      (NDIS_MINIPORT_MINIMUM_MINOR_VERSION == 81 && NTDDI_VERSION < NTDDI_WIN10_RS4) || \
+      (NDIS_MINIPORT_MINIMUM_MINOR_VERSION == 80 && NTDDI_VERSION < NTDDI_WIN10_RS3) || \
+      (NDIS_MINIPORT_MINIMUM_MINOR_VERSION == 70 && NTDDI_VERSION < NTDDI_WIN10_RS1) || \
+      (NDIS_MINIPORT_MINIMUM_MINOR_VERSION == 60 && NTDDI_VERSION < NTDDI_WIN10_TH2) || \
+      (NDIS_MINIPORT_MINIMUM_MINOR_VERSION == 50 && NTDDI_VERSION < NTDDI_WIN10)  || \
+      (NDIS_MINIPORT_MINIMUM_MINOR_VERSION == 40 && NTDDI_VERSION < NTDDI_WINBLUE) || \
+      (NDIS_MINIPORT_MINIMUM_MINOR_VERSION == 30 && NTDDI_VERSION < NTDDI_WIN8)  || \
+      (NDIS_MINIPORT_MINIMUM_MINOR_VERSION == 20 && NTDDI_VERSION < NTDDI_WIN7)  || \
+      (NDIS_MINIPORT_MINIMUM_MINOR_VERSION == 1 && NTDDI_VERSION < NTDDI_VISTA) || \
+      (NDIS_MINIPORT_MINIMUM_MINOR_VERSION == 0 && NTDDI_VERSION < NTDDI_VISTA))
 #error "Wrong NDIS/DDI version"
 #elif ((NDIS_MINIPORT_MAJOR_VERSION == 5) && \
        (((NDIS_MINIPORT_MINOR_VERSION == 1) && (NTDDI_VERSION < NTDDI_WINXP)) || \
@@ -287,6 +378,159 @@ typedef struct _NET_PNP_EVENT {
 
 #endif /* !defined(NDIS_SUPPORT_NDIS620) */
 
+#if !defined(NDIS_SUPPORT_NDIS630)
+
+#if  (((defined (NDIS_MINIPORT_MAJOR_VERSION) && (NDIS_MINIPORT_MAJOR_VERSION >= 6)) && \
+       (defined (NDIS_MINIPORT_MINOR_VERSION) && (NDIS_MINIPORT_MINOR_VERSION >= 30))) || \
+      (defined (NDIS630)) || NDIS_WRAPPER)
+#define NDIS_SUPPORT_NDIS630      1
+#else
+#define NDIS_SUPPORT_NDIS630      0
+#endif
+
+#endif /* !defined(NDIS_SUPPORT_NDIS630) */
+
+#if !defined(NDIS_SUPPORT_NDIS640)
+
+#if  (((defined (NDIS_MINIPORT_MAJOR_VERSION) && (NDIS_MINIPORT_MAJOR_VERSION >= 6)) && \
+       (defined (NDIS_MINIPORT_MINOR_VERSION) && (NDIS_MINIPORT_MINOR_VERSION >= 40))) || \
+      (defined (NDIS640)) || NDIS_WRAPPER)
+#define NDIS_SUPPORT_NDIS640      1
+#else
+#define NDIS_SUPPORT_NDIS640      0
+#endif
+
+#endif /* !defined(NDIS_SUPPORT_NDIS640) */
+
+#if !defined(NDIS_SUPPORT_NDIS650)
+
+#if  (((defined (NDIS_MINIPORT_MAJOR_VERSION) && (NDIS_MINIPORT_MAJOR_VERSION >= 6)) && \
+       (defined (NDIS_MINIPORT_MINOR_VERSION) && (NDIS_MINIPORT_MINOR_VERSION >= 50))) || \
+      (defined (NDIS650)) || NDIS_WRAPPER)
+#define NDIS_SUPPORT_NDIS650      1
+#else
+#define NDIS_SUPPORT_NDIS650      0
+#endif
+
+#endif /* !defined(NDIS_SUPPORT_NDIS650) */
+
+#if !defined(NDIS_SUPPORT_NDIS660)
+
+#if  (((defined (NDIS_MINIPORT_MAJOR_VERSION) && (NDIS_MINIPORT_MAJOR_VERSION >= 6)) && \
+       (defined (NDIS_MINIPORT_MINOR_VERSION) && (NDIS_MINIPORT_MINOR_VERSION >= 60))) || \
+      (defined (NDIS660)) || NDIS_WRAPPER)
+#define NDIS_SUPPORT_NDIS660      1
+#else
+#define NDIS_SUPPORT_NDIS660      0
+#endif
+
+#endif /* !defined(NDIS_SUPPORT_NDIS660) */
+
+#if !defined(NDIS_SUPPORT_NDIS670)
+
+#if  (((defined (NDIS_MINIPORT_MAJOR_VERSION) && (NDIS_MINIPORT_MAJOR_VERSION >= 6)) && \
+       (defined (NDIS_MINIPORT_MINOR_VERSION) && (NDIS_MINIPORT_MINOR_VERSION >= 70))) || \
+      (defined (NDIS670)) || NDIS_WRAPPER)
+#define NDIS_SUPPORT_NDIS670      1
+#else
+#define NDIS_SUPPORT_NDIS670      0
+#endif
+
+#endif /* !defined(NDIS_SUPPORT_NDIS670) */
+
+#if !defined(NDIS_SUPPORT_NDIS680)
+
+#if  (((defined (NDIS_MINIPORT_MAJOR_VERSION) && (NDIS_MINIPORT_MAJOR_VERSION >= 6)) && \
+       (defined (NDIS_MINIPORT_MINOR_VERSION) && (NDIS_MINIPORT_MINOR_VERSION >= 80))) || \
+      (defined (NDIS680)) || NDIS_WRAPPER)
+#define NDIS_SUPPORT_NDIS680      1
+#else
+#define NDIS_SUPPORT_NDIS680      0
+#endif
+
+#endif /* !defined(NDIS_SUPPORT_NDIS680) */
+
+#if !defined(NDIS_SUPPORT_NDIS681)
+
+#if  (((defined (NDIS_MINIPORT_MAJOR_VERSION) && (NDIS_MINIPORT_MAJOR_VERSION >= 6)) && \
+       (defined (NDIS_MINIPORT_MINOR_VERSION) && (NDIS_MINIPORT_MINOR_VERSION >= 81))) || \
+      (defined (NDIS681)) || NDIS_WRAPPER)
+#define NDIS_SUPPORT_NDIS681      1
+#else
+#define NDIS_SUPPORT_NDIS681      0
+#endif
+
+#endif /* !defined(NDIS_SUPPORT_NDIS681) */
+
+#if !defined(NDIS_SUPPORT_NDIS682)
+
+#if  (((defined (NDIS_MINIPORT_MAJOR_VERSION) && (NDIS_MINIPORT_MAJOR_VERSION >= 6)) && \
+       (defined (NDIS_MINIPORT_MINOR_VERSION) && (NDIS_MINIPORT_MINOR_VERSION >= 82))) || \
+      (defined (NDIS682)) || NDIS_WRAPPER)
+#define NDIS_SUPPORT_NDIS682      1
+#else
+#define NDIS_SUPPORT_NDIS682      0
+#endif
+
+#endif /* !defined(NDIS_SUPPORT_NDIS682) */
+
+#if !defined(NDIS_SUPPORT_NDIS683)
+
+#if  (((defined (NDIS_MINIPORT_MAJOR_VERSION) && (NDIS_MINIPORT_MAJOR_VERSION >= 6)) && \
+       (defined (NDIS_MINIPORT_MINOR_VERSION) && (NDIS_MINIPORT_MINOR_VERSION >= 83))) || \
+      (defined (NDIS683)) || NDIS_WRAPPER)
+#define NDIS_SUPPORT_NDIS683      1
+#else
+#define NDIS_SUPPORT_NDIS683      0
+#endif
+
+#endif /* !defined(NDIS_SUPPORT_NDIS683) */
+
+#if (NDIS_SUPPORT_NDIS683)
+#undef NDIS_SUPPORT_NDIS682
+#define NDIS_SUPPORT_NDIS682 1
+#endif
+
+#if (NDIS_SUPPORT_NDIS682)
+#undef NDIS_SUPPORT_NDIS681
+#define NDIS_SUPPORT_NDIS681 1
+#endif
+
+#if (NDIS_SUPPORT_NDIS681)
+#undef NDIS_SUPPORT_NDIS680
+#define NDIS_SUPPORT_NDIS680 1
+#endif
+
+#if (NDIS_SUPPORT_NDIS680)
+#undef NDIS_SUPPORT_NDIS670
+#define NDIS_SUPPORT_NDIS670 1
+#endif
+
+#if (NDIS_SUPPORT_NDIS670)
+#undef NDIS_SUPPORT_NDIS660
+#define NDIS_SUPPORT_NDIS660 1
+#endif
+
+#if (NDIS_SUPPORT_NDIS660)
+#undef NDIS_SUPPORT_NDIS650
+#define NDIS_SUPPORT_NDIS650 1
+#endif
+
+#if (NDIS_SUPPORT_NDIS650)
+#undef NDIS_SUPPORT_NDIS640
+#define NDIS_SUPPORT_NDIS640 1
+#endif
+
+#if (NDIS_SUPPORT_NDIS640)
+#undef NDIS_SUPPORT_NDIS630
+#define NDIS_SUPPORT_NDIS630 1
+#endif
+
+#if (NDIS_SUPPORT_NDIS630)
+#undef NDIS_SUPPORT_NDIS620
+#define NDIS_SUPPORT_NDIS620 1
+#endif
+
 #if (NDIS_SUPPORT_NDIS620)
 #undef NDIS_SUPPORT_NDIS61
 #define NDIS_SUPPORT_NDIS61 1
@@ -306,8 +550,10 @@ typedef struct _NET_PNP_EVENT {
 
 #if defined(NDIS_WRAPPER)
 #define NDISAPI
+#define NDISAPIV
 #else
 #define NDISAPI DECLSPEC_IMPORT
+#define NDISAPIV DECLSPEC_IMPORT
 #endif
 
 typedef PVOID QUEUED_CLOSE; //FIXME : Doesn't exist in public headers
@@ -2852,6 +3098,20 @@ NTAPI
 NdisGetRoutineAddress(
   _In_ PNDIS_STRING NdisRoutineName);
 
+/* NdisGetVersion() results */
+#define NDIS_RUNTIME_VERSION_60   ((6 << 16) | 0)
+#define NDIS_RUNTIME_VERSION_61   ((6 << 16) | 1)
+#define NDIS_RUNTIME_VERSION_620  ((6 << 16) | 20)
+#define NDIS_RUNTIME_VERSION_630  ((6 << 16) | 30)
+#define NDIS_RUNTIME_VERSION_640  ((6 << 16) | 40)
+#define NDIS_RUNTIME_VERSION_650  ((6 << 16) | 50)
+#define NDIS_RUNTIME_VERSION_660  ((6 << 16) | 60)
+#define NDIS_RUNTIME_VERSION_670  ((6 << 16) | 70)
+#define NDIS_RUNTIME_VERSION_680  ((6 << 16) | 80)
+#define NDIS_RUNTIME_VERSION_681  ((6 << 16) | 81)
+#define NDIS_RUNTIME_VERSION_682  ((6 << 16) | 82)
+#define NDIS_RUNTIME_VERSION_683  ((6 << 16) | 83)
+
 _IRQL_requires_max_(DISPATCH_LEVEL)
 NDISAPI
 UINT
@@ -4430,7 +4690,7 @@ NdisWriteConfiguration(
   _In_ PNDIS_CONFIGURATION_PARAMETER ParameterValue);
 
 _IRQL_requires_max_(DISPATCH_LEVEL)
-NDISAPI
+NDISAPIV
 VOID
 __cdecl
 NdisWriteErrorLogEntry(
@@ -4556,6 +4816,18 @@ NdisAllocateMemoryWithTag(
     PVOID *VirtualAddress,
   _In_ UINT Length,
   _In_ ULONG Tag);
+
+#if NDIS_SUPPORT_NDIS6
+_IRQL_requires_max_(DISPATCH_LEVEL)
+NDISAPI
+PVOID
+NTAPI
+NdisAllocateMemoryWithTagPriority(
+  _In_ NDIS_HANDLE NdisHandle,
+  _In_ UINT Length,
+  _In_ ULONG Tag,
+  _In_ EX_POOL_PRIORITY Priority);
+#endif
 
 _IRQL_requires_max_(DISPATCH_LEVEL)
 NDISAPI
@@ -6200,6 +6472,11 @@ typedef NDIS_STATUS (NTAPI *ADD_ADAPTER_HANDLER)(
 typedef VOID (*REMOVE_ADAPTER_HANDLER)(
   IN NDIS_HANDLE  MacAdapterContext);
 
+#if NDIS_LEGACY_DRIVER
+/* NDIS_MAC_CHARACTERISTICS uses legacy handler types (SEND_HANDLER,
+ * TRANSFER_DATA_HANDLER, ...) which only exist when NDIS_LEGACY_DRIVER
+ * is defined. Gate it here so pure NDIS 6 drivers can include ndis.h
+ * without tripping on missing typedefs. */
 typedef struct _NDIS_MAC_CHARACTERISTICS {
   UCHAR  MajorNdisVersion;
   UCHAR  MinorNdisVersion;
@@ -6220,6 +6497,1887 @@ typedef struct _NDIS_MAC_CHARACTERISTICS {
 
 typedef	NDIS_MAC_CHARACTERISTICS        NDIS_WAN_MAC_CHARACTERISTICS;
 typedef	NDIS_WAN_MAC_CHARACTERISTICS    *PNDIS_WAN_MAC_CHARACTERISTICS;
+#endif /* NDIS_LEGACY_DRIVER */
+
+
+/* ============================================================================
+ *  NDIS 6 datapath types: NET_BUFFER / NET_BUFFER_LIST and their helpers.
+ *  Added on the dev-nt6-1 branch as part of the NT 5.2 -> NT 6.1 API upgrade.
+ *  Gated on NDIS_SUPPORT_NDIS6 so NDIS 5.x drivers see the same ndis.h as before.
+ * ============================================================================ */
+#if NDIS_SUPPORT_NDIS6
+
+/* NDIS 6 object header types (values match the Windows SDK ntddndis.h —
+ * binary drivers built against the WDK pass these in NDIS_OBJECT_HEADER). */
+#define NDIS_OBJECT_TYPE_DEFAULT                        0x80
+#define NDIS_OBJECT_TYPE_MINIPORT_INIT_PARAMETERS       0x81
+#define NDIS_OBJECT_TYPE_SG_DMA_DESCRIPTION             0x83
+#define NDIS_OBJECT_TYPE_MINIPORT_INTERRUPT             0x84
+#define NDIS_OBJECT_TYPE_DEVICE_OBJECT_ATTRIBUTES       0x85
+#define NDIS_OBJECT_TYPE_BIND_PARAMETERS                0x86
+#define NDIS_OBJECT_TYPE_OPEN_PARAMETERS                0x87
+#define NDIS_OBJECT_TYPE_RSS_CAPABILITIES               0x88
+#define NDIS_OBJECT_TYPE_RSS_PARAMETERS                 0x89
+#define NDIS_OBJECT_TYPE_MINIPORT_DRIVER_CHARACTERISTICS 0x8A
+#define NDIS_OBJECT_TYPE_FILTER_DRIVER_CHARACTERISTICS   0x8B
+#define NDIS_OBJECT_TYPE_FILTER_PARTIAL_CHARACTERISTICS  0x8C
+#define NDIS_OBJECT_TYPE_FILTER_ATTRIBUTES               0x8D
+#define NDIS_OBJECT_TYPE_PROTOCOL_DRIVER_CHARACTERISTICS 0x95
+#define NDIS_OBJECT_TYPE_REQUEST_EX                      0x96
+#define NDIS_OBJECT_TYPE_OID_REQUEST                     0x96
+#define NDIS_OBJECT_TYPE_TIMER_CHARACTERISTICS           0x97
+#define NDIS_OBJECT_TYPE_STATUS_INDICATION               0x98
+#define NDIS_OBJECT_TYPE_FILTER_ATTACH_PARAMETERS        0x99
+#define NDIS_OBJECT_TYPE_FILTER_PAUSE_PARAMETERS         0x9A
+#define NDIS_OBJECT_TYPE_FILTER_RESTART_PARAMETERS       0x9B
+#define NDIS_OBJECT_TYPE_PORT_CHARACTERISTICS            0x9C
+#define NDIS_OBJECT_TYPE_PORT_STATE                      0x9D
+#define NDIS_OBJECT_TYPE_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES 0x9E
+#define NDIS_OBJECT_TYPE_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES      0x9F
+#define NDIS_OBJECT_TYPE_MINIPORT_ADAPTER_OFFLOAD_ATTRIBUTES      0xA0
+#define NDIS_OBJECT_TYPE_MINIPORT_ADAPTER_NATIVE_802_11_ATTRIBUTES 0xA1
+#define NDIS_OBJECT_TYPE_RESTART_GENERAL_ATTRIBUTES      0xA2
+#define NDIS_OBJECT_TYPE_PROTOCOL_RESTART_PARAMETERS     0xA3
+#define NDIS_OBJECT_TYPE_MINIPORT_ADD_DEVICE_REGISTRATION_ATTRIBUTES 0xA4
+#define NDIS_OBJECT_TYPE_OFFLOAD                         0xA7
+#define NDIS_OBJECT_TYPE_OFFLOAD_ENCAPSULATION           0xA8
+#define NDIS_OBJECT_TYPE_CONFIGURATION_OBJECT            0xA9
+#define NDIS_OBJECT_TYPE_DRIVER_WRAPPER_OBJECT           0xAA
+#define NDIS_OBJECT_TYPE_HD_SPLIT_ATTRIBUTES             0xAB
+
+/* The WDK has no dedicated object types for the NET_BUFFER pool parameter
+ * structs; Windows drivers set Header.Type = NDIS_OBJECT_TYPE_DEFAULT. */
+#define NDIS_OBJECT_TYPE_NET_BUFFER_LIST_POOL_PARAMETERS NDIS_OBJECT_TYPE_DEFAULT
+#define NDIS_OBJECT_TYPE_NET_BUFFER_POOL_PARAMETERS      NDIS_OBJECT_TYPE_DEFAULT
+
+/* Forward declarations so macros and struct members can reference each other */
+struct _NET_BUFFER;
+struct _NET_BUFFER_LIST;
+struct _NET_BUFFER_LIST_CONTEXT;
+typedef struct _NET_BUFFER        NET_BUFFER,        *PNET_BUFFER;
+typedef struct _NET_BUFFER_LIST   NET_BUFFER_LIST,   *PNET_BUFFER_LIST;
+typedef struct _NET_BUFFER_LIST_CONTEXT NET_BUFFER_LIST_CONTEXT, *PNET_BUFFER_LIST_CONTEXT;
+
+/* Indexes into NET_BUFFER_LIST::NetBufferListInfo[] */
+typedef enum _NDIS_NET_BUFFER_LIST_INFO {
+  TcpIpChecksumNetBufferListInfo,
+  TcpOffloadBytesTransferred = TcpIpChecksumNetBufferListInfo,
+  IPsecOffloadV1NetBufferListInfo,
+  TcpLargeSendNetBufferListInfo,
+  TcpReceiveNoPush = TcpLargeSendNetBufferListInfo,
+  ClassificationHandleNetBufferListInfo,
+  Ieee8021QNetBufferListInfo,
+  NetBufferListCancelId,
+  MediaSpecificInformation,
+  NetBufferListFrameType,
+  NetBufferListProtocolId = NetBufferListFrameType,
+  NetBufferListHashValue,
+  NetBufferListHashInfo,
+  WfpNetBufferListInfo,
+  IPsecOffloadV2NetBufferListInfo,
+  IPsecOffloadV2TunnelNetBufferListInfo,
+  IPsecOffloadV2HeaderNetBufferListInfo,
+  NetBufferListCorrelationId,
+  NetBufferListScratchFirst,
+  NetBufferListScratchMiddle,
+  NetBufferListScratchLast,
+  MaxNetBufferListInfo
+} NDIS_NET_BUFFER_LIST_INFO, *PNDIS_NET_BUFFER_LIST_INFO;
+
+/* NET_BUFFER "data" view and union with the SLIST_HEADER used by lookaside lists */
+typedef struct _NET_BUFFER_DATA {
+  PNET_BUFFER Next;
+  PMDL        CurrentMdl;
+  ULONG       CurrentMdlOffset;
+  union {
+    ULONG  DataLength;
+    SIZE_T stDataLength;
+  };
+  PMDL        MdlChain;
+  ULONG       DataOffset;
+} NET_BUFFER_DATA, *PNET_BUFFER_DATA;
+
+typedef union _NET_BUFFER_HEADER {
+  NET_BUFFER_DATA NetBufferData;
+  SLIST_HEADER    Link;
+} NET_BUFFER_HEADER, *PNET_BUFFER_HEADER;
+
+struct _NET_BUFFER {
+  union {
+    struct {
+      PNET_BUFFER Next;
+      PMDL        CurrentMdl;
+      ULONG       CurrentMdlOffset;
+      union {
+        ULONG  DataLength;
+        SIZE_T stDataLength;
+      };
+      PMDL        MdlChain;
+      ULONG       DataOffset;
+    };
+    NET_BUFFER_HEADER NetBufferHeader;
+  };
+  USHORT               ChecksumBias;
+  USHORT               Reserved;
+  NDIS_HANDLE          NdisPoolHandle;
+  PVOID                NdisReserved[2];
+  PVOID                ProtocolReserved[6];
+  PVOID                MiniportReserved[4];
+  NDIS_PHYSICAL_ADDRESS DataPhysicalAddress;
+  union {
+    PVOID              SharedMemoryInfo;
+    PVOID              ScatterGatherList;
+  };
+};
+
+/* Context storage chain appended to a NET_BUFFER_LIST */
+struct _NET_BUFFER_LIST_CONTEXT {
+  PNET_BUFFER_LIST_CONTEXT Next;
+  USHORT                   Size;
+  USHORT                   Offset;
+  UCHAR                    ContextData[1];
+};
+
+typedef struct _NET_BUFFER_LIST_DATA {
+  PNET_BUFFER_LIST Next;
+  PNET_BUFFER      FirstNetBuffer;
+} NET_BUFFER_LIST_DATA, *PNET_BUFFER_LIST_DATA;
+
+typedef union _NET_BUFFER_LIST_HEADER {
+  NET_BUFFER_LIST_DATA NetBufferListData;
+  SLIST_HEADER         Link;
+} NET_BUFFER_LIST_HEADER, *PNET_BUFFER_LIST_HEADER;
+
+struct _NET_BUFFER_LIST {
+  union {
+    struct {
+      PNET_BUFFER_LIST Next;
+      PNET_BUFFER      FirstNetBuffer;
+    };
+    NET_BUFFER_LIST_HEADER NetBufferListHeader;
+  };
+  PNET_BUFFER_LIST_CONTEXT Context;
+  PNET_BUFFER_LIST         ParentNetBufferList;
+  NDIS_HANDLE              NdisPoolHandle;
+  DECLSPEC_ALIGN(MEMORY_ALLOCATION_ALIGNMENT) PVOID NdisReserved[2];
+  DECLSPEC_ALIGN(MEMORY_ALLOCATION_ALIGNMENT) PVOID ProtocolReserved[4];
+  DECLSPEC_ALIGN(MEMORY_ALLOCATION_ALIGNMENT) PVOID MiniportReserved[2];
+  PVOID                    Scratch;
+  NDIS_HANDLE              SourceHandle;
+  ULONG                    NblFlags;
+  LONG                     ChildRefCount;
+  ULONG                    Flags;
+  union {
+    NDIS_STATUS Status;
+    ULONG       NdisReserved2;
+  };
+  PVOID                    NetBufferListInfo[MaxNetBufferListInfo];
+};
+
+/* Pool parameter structures (passed to NdisAllocate{NetBuffer,NetBufferList}Pool) */
+#define NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1  1
+#define NET_BUFFER_POOL_PARAMETERS_REVISION_1       1
+
+typedef struct _NET_BUFFER_LIST_POOL_PARAMETERS {
+  NDIS_OBJECT_HEADER Header;
+  UCHAR              ProtocolId;
+  BOOLEAN            fAllocateNetBuffer;
+  USHORT             ContextSize;
+  ULONG              PoolTag;
+  ULONG              DataSize;
+} NET_BUFFER_LIST_POOL_PARAMETERS, *PNET_BUFFER_LIST_POOL_PARAMETERS;
+#define NET_BUFFER_LIST_POOL_PARAMETERS_DEFINED 1
+#define NDIS_SIZEOF_NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NET_BUFFER_LIST_POOL_PARAMETERS, DataSize)
+
+typedef struct _NET_BUFFER_POOL_PARAMETERS {
+  NDIS_OBJECT_HEADER Header;
+  ULONG              PoolTag;
+  ULONG              DataSize;
+} NET_BUFFER_POOL_PARAMETERS, *PNET_BUFFER_POOL_PARAMETERS;
+
+/* Dispatch-level send flags (Vista+). Used by NDIS 6 SendNetBufferLists. */
+#define NDIS_SEND_FLAGS_DISPATCH_LEVEL                   0x00000001
+#define NDIS_SEND_FLAGS_CHECK_FOR_LOOPBACK               0x00000002
+#define NDIS_SEND_FLAGS_SWITCH_SINGLE_SOURCE             0x00000008
+#define NDIS_SEND_COMPLETE_FLAGS_DISPATCH_LEVEL          0x00000001
+#define NDIS_SEND_COMPLETE_FLAGS_SWITCH_SINGLE_SOURCE    0x00000008
+#define NDIS_RECEIVE_FLAGS_DISPATCH_LEVEL                0x00000001
+#define NDIS_RECEIVE_FLAGS_RESOURCES                     0x00000002
+#define NDIS_RECEIVE_FLAGS_SINGLE_ETHER_TYPE             0x00000004
+#define NDIS_RECEIVE_FLAGS_SINGLE_VLAN                   0x00000008
+#define NDIS_RECEIVE_FLAGS_PERFECT_FILTERED              0x00000010
+#define NDIS_RETURN_FLAGS_DISPATCH_LEVEL                 0x00000001
+#define NDIS_RETURN_FLAGS_SWITCH_SINGLE_SOURCE           0x00000008
+#define NDIS_TEST_SEND_AT_DISPATCH_LEVEL(_F)             \
+    (((_F) & NDIS_SEND_FLAGS_DISPATCH_LEVEL) != 0)
+#define NDIS_TEST_RECEIVE_AT_DISPATCH_LEVEL(_F)          \
+    (((_F) & NDIS_RECEIVE_FLAGS_DISPATCH_LEVEL) != 0)
+#define NDIS_TEST_RECEIVE_CAN_PEND(_F)                   \
+    (((_F) & NDIS_RECEIVE_FLAGS_RESOURCES) == 0)
+#define NDIS_TEST_SEND_COMPLETE_AT_DISPATCH_LEVEL(_F)    \
+    (((_F) & NDIS_SEND_COMPLETE_FLAGS_DISPATCH_LEVEL) != 0)
+
+/* NBL/NB accessor macros (functional equivalents of the MS SDK helpers) */
+#define NET_BUFFER_NEXT_NB(_NB)                  ((_NB)->Next)
+#define NET_BUFFER_FIRST_MDL(_NB)                ((_NB)->MdlChain)
+#define NET_BUFFER_DATA_LENGTH(_NB)              ((_NB)->DataLength)
+#define NET_BUFFER_DATA_OFFSET(_NB)              ((_NB)->DataOffset)
+#define NET_BUFFER_CURRENT_MDL(_NB)              ((_NB)->CurrentMdl)
+#define NET_BUFFER_CURRENT_MDL_OFFSET(_NB)       ((_NB)->CurrentMdlOffset)
+#define NET_BUFFER_PROTOCOL_RESERVED(_NB)        ((_NB)->ProtocolReserved)
+#define NET_BUFFER_MINIPORT_RESERVED(_NB)        ((_NB)->MiniportReserved)
+#define NET_BUFFER_CHECKSUM_BIAS(_NB)            ((_NB)->ChecksumBias)
+
+#define NET_BUFFER_LIST_FIRST_NB(_NBL)           ((_NBL)->FirstNetBuffer)
+#define NET_BUFFER_LIST_NEXT_NBL(_NBL)           ((_NBL)->Next)
+#define NET_BUFFER_LIST_FLAGS(_NBL)              ((_NBL)->Flags)
+#define NET_BUFFER_LIST_NBL_FLAGS(_NBL)          ((_NBL)->NblFlags)
+#define NET_BUFFER_LIST_PROTOCOL_RESERVED(_NBL)  ((_NBL)->ProtocolReserved)
+#define NET_BUFFER_LIST_MINIPORT_RESERVED(_NBL)  ((_NBL)->MiniportReserved)
+#define NET_BUFFER_LIST_CONTEXT_DATA_START(_NBL) \
+    ((PUCHAR)((_NBL)->Context->ContextData) + ((_NBL)->Context->Offset))
+#define NET_BUFFER_LIST_CONTEXT_DATA_SIZE(_NBL)  ((_NBL)->Context->Size)
+#define NET_BUFFER_LIST_INFO(_NBL, _Id)          ((_NBL)->NetBufferListInfo[(_Id)])
+#define NET_BUFFER_LIST_STATUS(_NBL)             ((_NBL)->Status)
+#define NDIS_GET_NET_BUFFER_LIST_CANCEL_ID(_NBL) \
+    NET_BUFFER_LIST_INFO((_NBL), NetBufferListCancelId)
+#define NDIS_SET_NET_BUFFER_LIST_CANCEL_ID(_NBL, _CancelId) \
+    (NET_BUFFER_LIST_INFO((_NBL), NetBufferListCancelId) = (_CancelId))
+
+/* NBL flags (common set) */
+#define NDIS_NBL_FLAGS_IS_IPV4                       0x00000001
+#define NDIS_NBL_FLAGS_IS_IPV6                       0x00000002
+#define NDIS_NBL_FLAGS_IS_TCP                        0x00000004
+#define NDIS_NBL_FLAGS_IS_UDP                        0x00000008
+#define NDIS_NBL_FLAGS_IS_IPSEC                      0x00000010
+#define NDIS_NBL_FLAGS_IS_LOOPBACK_PACKET            0x00000100
+#define NDIS_NBL_FLAGS_REQUEST_LOOPBACK              0x00000200
+#define NDIS_NBL_FLAGS_IS_DIRECTED                   0x00010000
+
+#define NdisTestNblFlag(_NBL, _F)    (((_NBL)->NblFlags & (_F)) != 0)
+#define NdisTestNblFlags(_NBL, _F)   (((_NBL)->NblFlags & (_F)) == (_F))
+#define NdisSetNblFlag(_NBL, _F)     ((_NBL)->NblFlags |= (_F))
+#define NdisClearNblFlag(_NBL, _F)   ((_NBL)->NblFlags &= ~(_F))
+
+/* EtherType values, in host byte order (NetBufferListFrameType wants them swapped) */
+#define NDIS_ETH_TYPE_IPV4           0x0800
+#define NDIS_ETH_TYPE_ARP            0x0806
+#define NDIS_ETH_TYPE_IPV6           0x86dd
+#define NDIS_ETH_TYPE_802_1X         0x888e
+#define NDIS_ETH_TYPE_802_1Q         0x8100
+#define NDIS_ETH_TYPE_SLOW_PROTOCOL  0x8809
+
+/* Pool allocation / free entrypoints (resolved at link time against ndis.sys) */
+NDISAPI
+NDIS_HANDLE
+NTAPI
+NdisAllocateNetBufferListPool(
+  _In_opt_ NDIS_HANDLE NdisHandle,
+  _In_     PNET_BUFFER_LIST_POOL_PARAMETERS Parameters);
+
+NDISAPI
+VOID
+NTAPI
+NdisFreeNetBufferListPool(
+  _In_ NDIS_HANDLE PoolHandle);
+
+NDISAPI
+NDIS_HANDLE
+NTAPI
+NdisAllocateNetBufferPool(
+  _In_opt_ NDIS_HANDLE NdisHandle,
+  _In_     PNET_BUFFER_POOL_PARAMETERS Parameters);
+
+NDISAPI
+VOID
+NTAPI
+NdisFreeNetBufferPool(
+  _In_ NDIS_HANDLE PoolHandle);
+
+NDISAPI
+PNET_BUFFER_LIST
+NTAPI
+NdisAllocateNetBufferList(
+  _In_ NDIS_HANDLE PoolHandle,
+  _In_ USHORT      ContextSize,
+  _In_ USHORT      ContextBackFill);
+
+NDISAPI
+VOID
+NTAPI
+NdisFreeNetBufferList(
+  _In_ PNET_BUFFER_LIST NetBufferList);
+
+NDISAPI
+PNET_BUFFER_LIST
+NTAPI
+NdisAllocateNetBufferAndNetBufferList(
+  _In_     NDIS_HANDLE PoolHandle,
+  _In_     USHORT      ContextSize,
+  _In_     USHORT      ContextBackFill,
+  _In_opt_ PMDL        MdlChain,
+  _In_     ULONG       DataOffset,
+  _In_     SIZE_T      DataLength);
+
+NDISAPI
+PNET_BUFFER
+NTAPI
+NdisAllocateNetBuffer(
+  _In_     NDIS_HANDLE PoolHandle,
+  _In_opt_ PMDL        MdlChain,
+  _In_     ULONG       DataOffset,
+  _In_     SIZE_T      DataLength);
+
+NDISAPI
+VOID
+NTAPI
+NdisFreeNetBuffer(
+  _In_ PNET_BUFFER NetBuffer);
+
+NDISAPI
+NDIS_STATUS
+NTAPI
+NdisRetreatNetBufferDataStart(
+  _In_     PNET_BUFFER NetBuffer,
+  _In_     ULONG       DataOffsetDelta,
+  _In_     ULONG       DataBackFill,
+  _In_opt_ PVOID       AllocateMdlHandler);
+
+NDISAPI
+VOID
+NTAPI
+NdisAdvanceNetBufferDataStart(
+  _In_     PNET_BUFFER NetBuffer,
+  _In_     ULONG       DataOffsetDelta,
+  _In_     BOOLEAN     FreeMdl,
+  _In_opt_ PVOID       FreeMdlHandler);
+
+NDISAPI
+PVOID
+NTAPI
+NdisGetDataBuffer(
+  _In_      PNET_BUFFER NetBuffer,
+  _In_      ULONG       BytesNeeded,
+  _Out_writes_bytes_all_opt_(BytesNeeded) PVOID Storage,
+  _In_      UINT        AlignMultiple,
+  _In_      UINT        AlignOffset);
+
+NDISAPI
+PMDL
+NTAPI
+NdisAllocateMdl(
+  _In_ NDIS_HANDLE NdisHandle,
+  _In_reads_bytes_(Length) PVOID VirtualAddress,
+  _In_ UINT Length);
+
+NDISAPI
+VOID
+NTAPI
+NdisFreeMdl(
+  _In_ PMDL Mdl);
+
+#endif /* NDIS_SUPPORT_NDIS6 */
+/* ============================================================================
+ *  End NDIS 6 datapath types.
+ * ============================================================================ */
+
+
+/* ============================================================================
+ *  NDIS 6 OID, status indication and request types.
+ * ============================================================================ */
+#if NDIS_SUPPORT_NDIS6
+
+/* Port number is a ULONG identifier used by OID requests / status indications
+ * to target a specific port on a multi-port miniport. Must be declared before
+ * any type that embeds it. */
+typedef ULONG NDIS_PORT_NUMBER, *PNDIS_PORT_NUMBER;
+#define NDIS_DEFAULT_PORT_NUMBER              0
+#define NDIS_OID_REQUEST_NDIS_RESERVED_SIZE   16
+
+/* NDIS_REQUEST_TYPE is already defined above near line 785 (the NDIS 5.x
+ * legacy _NDIS_REQUEST block). NDIS_SUPPORT_NDIS6 adds NdisRequestMethod to
+ * that same enum via a conditional, so no new typedef is needed here. */
+
+#define NDIS_OID_REQUEST_REVISION_1           1
+#define NDIS_OID_REQUEST_TIMEOUT_INFINITE     0
+
+typedef struct _NDIS_OID_REQUEST {
+  NDIS_OBJECT_HEADER Header;
+  NDIS_REQUEST_TYPE  RequestType;
+  NDIS_PORT_NUMBER   PortNumber;
+  UINT               Timeout;
+  PVOID              RequestId;
+  NDIS_HANDLE        RequestHandle;
+  union _REQUEST_DATA {
+    struct _QUERY {
+      NDIS_OID Oid;
+      PVOID    InformationBuffer;
+      UINT     InformationBufferLength;
+      UINT     BytesWritten;
+      UINT     BytesNeeded;
+    } QUERY_INFORMATION;
+    struct _SET {
+      NDIS_OID Oid;
+      PVOID    InformationBuffer;
+      UINT     InformationBufferLength;
+      UINT     BytesRead;
+      UINT     BytesNeeded;
+    } SET_INFORMATION;
+    struct _METHOD {
+      NDIS_OID Oid;
+      PVOID    InformationBuffer;
+      ULONG    InputBufferLength;
+      ULONG    OutputBufferLength;
+      ULONG    MethodId;
+      UINT     BytesWritten;
+      UINT     BytesRead;
+      UINT     BytesNeeded;
+    } METHOD_INFORMATION;
+  } DATA;
+  UCHAR              NdisReserved[NDIS_OID_REQUEST_NDIS_RESERVED_SIZE * sizeof(PVOID)];
+  UCHAR              MiniportReserved[2 * sizeof(PVOID)];
+  UCHAR              SourceReserved[2 * sizeof(PVOID)];
+  UCHAR              SupportedRevision;
+  UCHAR              Reserved1;
+  USHORT             Reserved2;
+} NDIS_OID_REQUEST, *PNDIS_OID_REQUEST;
+#define NDIS_SIZEOF_OID_REQUEST_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_OID_REQUEST, Reserved2)
+
+/* Status indication object */
+#define NDIS_STATUS_INDICATION_REVISION_1 1
+#define NDIS_SIZEOF_STATUS_INDICATION_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_STATUS_INDICATION, NdisReserved)
+
+typedef struct _NDIS_STATUS_INDICATION {
+  NDIS_OBJECT_HEADER Header;
+  NDIS_HANDLE        SourceHandle;
+  NDIS_PORT_NUMBER   PortNumber;
+  NDIS_STATUS        StatusCode;
+  ULONG              Flags;
+  NDIS_HANDLE        DestinationHandle;
+  PVOID              RequestId;
+  PVOID              StatusBuffer;
+  ULONG              StatusBufferSize;
+  GUID               Guid;
+  PVOID              NdisReserved[4];
+} NDIS_STATUS_INDICATION, *PNDIS_STATUS_INDICATION;
+#define NDIS_STATUS_INDICATION_DEFINED 1
+
+/* Generic timer-object support */
+#define NDIS_TIMER_CHARACTERISTICS_REVISION_1 1
+typedef struct _NDIS_TIMER_CHARACTERISTICS {
+  NDIS_OBJECT_HEADER   Header;
+  ULONG                AllocationTag;
+  PNDIS_TIMER_FUNCTION TimerFunction;
+  PVOID                FunctionContext;
+} NDIS_TIMER_CHARACTERISTICS, *PNDIS_TIMER_CHARACTERISTICS;
+#define NDIS_SIZEOF_TIMER_CHARACTERISTICS_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_TIMER_CHARACTERISTICS, FunctionContext)
+#define NDIS_TIMER_CHARACTERISTICS_DEFINED 1
+
+NDISAPI
+NDIS_STATUS
+NTAPI
+NdisAllocateTimerObject(
+  _In_  NDIS_HANDLE NdisHandle,
+  _In_  PNDIS_TIMER_CHARACTERISTICS TimerCharacteristics,
+  _Out_ PNDIS_HANDLE pTimerObject);
+
+NDISAPI
+BOOLEAN
+NTAPI
+NdisSetTimerObject(
+  _In_     NDIS_HANDLE TimerObject,
+  _In_     LARGE_INTEGER DueTime,
+  _In_opt_ LONG MillisecondsPeriod,
+  _In_opt_ PVOID FunctionContext);
+
+NDISAPI
+BOOLEAN
+NTAPI
+NdisCancelTimerObject(
+  _In_ NDIS_HANDLE TimerObject);
+
+NDISAPI
+VOID
+NTAPI
+NdisFreeTimerObject(
+  _In_ NDIS_HANDLE TimerObject);
+
+/* Link state query OID data */
+/* NDIS 6 media-state enums share their enumerators with the ifdef.h
+ * enums in the psdk. We alias ifdef.h's types here so the names resolve
+ * without duplicate-enumerator errors. */
+#include <ifdef.h>
+#ifndef NET_IF_LINK_SPEED_UNKNOWN
+#define NET_IF_LINK_SPEED_UNKNOWN ((ULONG64)(-1))
+#endif
+#define NDIS_LINK_SPEED_UNKNOWN NET_IF_LINK_SPEED_UNKNOWN
+
+typedef NET_IF_MEDIA_CONNECT_STATE NDIS_MEDIA_CONNECT_STATE, *PNDIS_MEDIA_CONNECT_STATE;
+typedef NET_IF_MEDIA_DUPLEX_STATE  NDIS_MEDIA_DUPLEX_STATE,  *PNDIS_MEDIA_DUPLEX_STATE;
+
+typedef enum _NDIS_SUPPORTED_PAUSE_FUNCTIONS {
+  NdisPauseFunctionsUnsupported,
+  NdisPauseFunctionsSendOnly,
+  NdisPauseFunctionsReceiveOnly,
+  NdisPauseFunctionsSendAndReceive,
+  NdisPauseFunctionsUnknown
+} NDIS_SUPPORTED_PAUSE_FUNCTIONS, *PNDIS_SUPPORTED_PAUSE_FUNCTIONS;
+
+#define NDIS_LINK_STATE_REVISION_1  1
+typedef struct _NDIS_LINK_STATE {
+  NDIS_OBJECT_HEADER             Header;
+  NDIS_MEDIA_CONNECT_STATE       MediaConnectState;
+  NDIS_MEDIA_DUPLEX_STATE        MediaDuplexState;
+  ULONG64                        XmitLinkSpeed;
+  ULONG64                        RcvLinkSpeed;
+  NDIS_SUPPORTED_PAUSE_FUNCTIONS PauseFunctions;
+  ULONG                          AutoNegotiationFlags;
+} NDIS_LINK_STATE, *PNDIS_LINK_STATE;
+#define NDIS_LINK_STATE_DEFINED 1
+#define NDIS_SIZEOF_LINK_STATE_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_LINK_STATE, AutoNegotiationFlags)
+
+#define NDIS_LINK_STATE_XMIT_LINK_SPEED_AUTO_NEGOTIATED 0x00000001
+#define NDIS_LINK_STATE_RCV_LINK_SPEED_AUTO_NEGOTIATED  0x00000002
+#define NDIS_LINK_STATE_DUPLEX_AUTO_NEGOTIATED          0x00000004
+#define NDIS_LINK_STATE_PAUSE_FUNCTIONS_AUTO_NEGOTIATED 0x00000008
+
+/* Core NDIS 6 OID codes (additions over the existing NDIS 5.x OID set) */
+#define OID_GEN_LINK_STATE                       0x00010213
+#define OID_GEN_LINK_PARAMETERS                  0x00010214
+#define OID_GEN_MINIPORT_RESTART_ATTRIBUTES      0x00010215
+#define OID_GEN_ENUMERATE_PORTS                  0x00010216
+#define OID_GEN_PORT_STATE                       0x00010217
+#define OID_GEN_PORT_AUTHENTICATION_PARAMETERS   0x00010218
+#define OID_GEN_INTERRUPT_MODERATION             0x0001020C
+#define OID_GEN_PHYSICAL_MEDIUM_EX               0x00010202
+#define OID_GEN_STATISTICS                       0x00020106
+/* NDIS_STATISTICS_* bitmask flags used by the SupportedStatistics field
+ * of NDIS_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES (NDIS 6.x). */
+#define NDIS_STATISTICS_XMIT_OK_SUPPORTED                0x00000001
+#define NDIS_STATISTICS_RCV_OK_SUPPORTED                 0x00000002
+#define NDIS_STATISTICS_XMIT_ERROR_SUPPORTED             0x00000004
+#define NDIS_STATISTICS_RCV_ERROR_SUPPORTED              0x00000008
+#define NDIS_STATISTICS_RCV_NO_BUFFER_SUPPORTED          0x00000010
+#define NDIS_STATISTICS_DIRECTED_BYTES_XMIT_SUPPORTED    0x00000020
+#define NDIS_STATISTICS_DIRECTED_FRAMES_XMIT_SUPPORTED   0x00000040
+#define NDIS_STATISTICS_MULTICAST_BYTES_XMIT_SUPPORTED   0x00000080
+#define NDIS_STATISTICS_MULTICAST_FRAMES_XMIT_SUPPORTED  0x00000100
+#define NDIS_STATISTICS_BROADCAST_BYTES_XMIT_SUPPORTED   0x00000200
+#define NDIS_STATISTICS_BROADCAST_FRAMES_XMIT_SUPPORTED  0x00000400
+#define NDIS_STATISTICS_DIRECTED_BYTES_RCV_SUPPORTED     0x00000800
+#define NDIS_STATISTICS_DIRECTED_FRAMES_RCV_SUPPORTED    0x00001000
+#define NDIS_STATISTICS_MULTICAST_BYTES_RCV_SUPPORTED    0x00002000
+#define NDIS_STATISTICS_MULTICAST_FRAMES_RCV_SUPPORTED   0x00004000
+#define NDIS_STATISTICS_BROADCAST_BYTES_RCV_SUPPORTED    0x00008000
+#define NDIS_STATISTICS_BROADCAST_FRAMES_RCV_SUPPORTED   0x00010000
+#define NDIS_STATISTICS_RCV_CRC_ERROR_SUPPORTED          0x00020000
+#define NDIS_STATISTICS_TRANSMIT_QUEUE_LENGTH_SUPPORTED  0x00040000
+#define NDIS_STATISTICS_BYTES_RCV_SUPPORTED              0x00080000
+#define NDIS_STATISTICS_BYTES_XMIT_SUPPORTED             0x00100000
+#define NDIS_STATISTICS_RCV_DISCARDS_SUPPORTED           0x00200000
+#define NDIS_STATISTICS_GEN_STATISTICS_SUPPORTED         0x00400000
+#define NDIS_STATISTICS_XMIT_DISCARDS_SUPPORTED          0x00800000
+
+/* Flags for NDIS_STATISTICS_INFO.SupportedStatistics. */
+#define NDIS_STATISTICS_FLAGS_VALID_DIRECTED_FRAMES_RCV       0x00000001
+#define NDIS_STATISTICS_FLAGS_VALID_MULTICAST_FRAMES_RCV      0x00000002
+#define NDIS_STATISTICS_FLAGS_VALID_BROADCAST_FRAMES_RCV      0x00000004
+#define NDIS_STATISTICS_FLAGS_VALID_BYTES_RCV                 0x00000008
+#define NDIS_STATISTICS_FLAGS_VALID_RCV_DISCARDS              0x00000010
+#define NDIS_STATISTICS_FLAGS_VALID_RCV_ERROR                 0x00000020
+#define NDIS_STATISTICS_FLAGS_VALID_DIRECTED_FRAMES_XMIT      0x00000040
+#define NDIS_STATISTICS_FLAGS_VALID_MULTICAST_FRAMES_XMIT     0x00000080
+#define NDIS_STATISTICS_FLAGS_VALID_BROADCAST_FRAMES_XMIT     0x00000100
+#define NDIS_STATISTICS_FLAGS_VALID_BYTES_XMIT                0x00000200
+#define NDIS_STATISTICS_FLAGS_VALID_XMIT_ERROR                0x00000400
+#define NDIS_STATISTICS_FLAGS_VALID_XMIT_DISCARDS             0x00008000
+#define NDIS_STATISTICS_FLAGS_VALID_DIRECTED_BYTES_RCV        0x00010000
+#define NDIS_STATISTICS_FLAGS_VALID_MULTICAST_BYTES_RCV       0x00020000
+#define NDIS_STATISTICS_FLAGS_VALID_BROADCAST_BYTES_RCV       0x00040000
+#define NDIS_STATISTICS_FLAGS_VALID_DIRECTED_BYTES_XMIT       0x00080000
+#define NDIS_STATISTICS_FLAGS_VALID_MULTICAST_BYTES_XMIT      0x00100000
+#define NDIS_STATISTICS_FLAGS_VALID_BROADCAST_BYTES_XMIT      0x00200000
+
+#define NDIS_STATISTICS_INFO_REVISION_1 1
+typedef struct _NDIS_STATISTICS_INFO {
+  NDIS_OBJECT_HEADER Header;
+  ULONG              SupportedStatistics;
+  ULONG64            ifInDiscards;
+  ULONG64            ifInErrors;
+  ULONG64            ifHCInOctets;
+  ULONG64            ifHCInUcastPkts;
+  ULONG64            ifHCInMulticastPkts;
+  ULONG64            ifHCInBroadcastPkts;
+  ULONG64            ifHCOutOctets;
+  ULONG64            ifHCOutUcastPkts;
+  ULONG64            ifHCOutMulticastPkts;
+  ULONG64            ifHCOutBroadcastPkts;
+  ULONG64            ifOutErrors;
+  ULONG64            ifOutDiscards;
+  ULONG64            ifHCInUcastOctets;
+  ULONG64            ifHCInMulticastOctets;
+  ULONG64            ifHCInBroadcastOctets;
+  ULONG64            ifHCOutUcastOctets;
+  ULONG64            ifHCOutMulticastOctets;
+  ULONG64            ifHCOutBroadcastOctets;
+} NDIS_STATISTICS_INFO, *PNDIS_STATISTICS_INFO;
+#define NDIS_SIZEOF_STATISTICS_INFO_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_STATISTICS_INFO, ifHCOutBroadcastOctets)
+#define NDIS_STATISTICS_INFO_DEFINED 1
+
+#endif /* NDIS_SUPPORT_NDIS6 */
+/* ============================================================================
+ *  End NDIS 6 OID / status indication types.
+ * ============================================================================ */
+
+
+/* ============================================================================
+ *  NDIS 6 miniport driver characteristics and callbacks.
+ * ============================================================================ */
+#if NDIS_SUPPORT_NDIS6
+
+/* NDIS 6 general attributes need NET_IF_* enums from ifdef.h and
+ * IF_TYPE_* constants from ipifcons.h. Pull them in here so consumers
+ * don't have to include them manually. */
+#include <ifdef.h>
+#include <ipifcons.h>
+
+/* Flags for NdisOpenConfigurationEx */
+#define NDIS_CONFIG_FLAG_FILTER_INSTANCE_CONFIGURATION 0x00000001
+
+typedef struct _NDIS_CONFIGURATION_OBJECT {
+  NDIS_OBJECT_HEADER Header;
+  NDIS_HANDLE        NdisHandle;
+  ULONG              Flags;
+} NDIS_CONFIGURATION_OBJECT, *PNDIS_CONFIGURATION_OBJECT;
+#define NDIS_CONFIGURATION_OBJECT_REVISION_1 1
+#define NDIS_SIZEOF_CONFIGURATION_OBJECT_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_CONFIGURATION_OBJECT, Flags)
+
+/* Control-device attributes for NdisRegisterDeviceEx (WDK layout). */
+typedef struct _NDIS_DEVICE_OBJECT_ATTRIBUTES {
+  NDIS_OBJECT_HEADER Header;
+  PNDIS_STRING       DeviceName;
+  PNDIS_STRING       SymbolicName;
+  PDRIVER_DISPATCH*  MajorFunctions;
+  ULONG              ExtensionSize;
+  PCUNICODE_STRING   DefaultSDDLString;
+  LPCGUID            DeviceClassGuid;
+} NDIS_DEVICE_OBJECT_ATTRIBUTES, *PNDIS_DEVICE_OBJECT_ATTRIBUTES;
+#define NDIS_DEVICE_OBJECT_ATTRIBUTES_REVISION_1 1
+#define NDIS_SIZEOF_DEVICE_OBJECT_ATTRIBUTES_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_DEVICE_OBJECT_ATTRIBUTES, DeviceClassGuid)
+
+NDIS_STATUS
+NTAPI
+NdisRegisterDeviceEx(
+  _In_  NDIS_HANDLE     NdisHandle,
+  _In_  PVOID           DeviceObjectAttributes,
+  _Out_ PDEVICE_OBJECT  *pDeviceObject,
+  _Out_ PNDIS_HANDLE    NdisDeviceHandle);
+
+NDIS_STATUS
+NTAPI
+NdisDeregisterDeviceEx(
+  _In_ NDIS_HANDLE NdisDeviceHandle);
+
+typedef struct _NDIS_MINIPORT_INIT_PARAMETERS {
+  NDIS_OBJECT_HEADER          Header;
+  ULONG                       Flags;
+  PNDIS_RESOURCE_LIST         AllocatedResources;
+  NDIS_HANDLE                 IMDeviceInstanceContext;
+  NDIS_HANDLE                 MiniportAddDeviceContext;
+  NET_IFINDEX                 IfIndex;
+  NET_LUID                    NetLuid;
+  PVOID                       DefaultPortAuthStates;       /* PNDIS_PORT_AUTHENTICATION_PARAMETERS */
+  PVOID                       PciDeviceCustomProperties;   /* PNDIS_PCI_DEVICE_CUSTOM_PROPERTIES */
+} NDIS_MINIPORT_INIT_PARAMETERS, *PNDIS_MINIPORT_INIT_PARAMETERS;
+#define NDIS_MINIPORT_INIT_PARAMETERS_REVISION_1 1
+#define NDIS_SIZEOF_MINIPORT_INIT_PARAMETER_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_MINIPORT_INIT_PARAMETERS, PciDeviceCustomProperties)
+
+/* Pause / restart / shutdown / pnp parameter objects */
+typedef enum _NDIS_HALT_ACTION {
+  NdisHaltDeviceDisabled,
+  NdisHaltDeviceInstanceDeInitialized,
+  NdisHaltDeviceStopped,
+  NdisHaltDeviceRemoved,
+  NdisHaltDeviceSurpriseRemoved,
+  NdisHaltDeviceFailed,
+  NdisHaltDeviceInitializationFailed,
+  NdisHaltDevicePoweredDown
+} NDIS_HALT_ACTION, *PNDIS_HALT_ACTION;
+
+typedef enum _NDIS_SHUTDOWN_ACTION {
+  NdisShutdownPowerOff,
+  NdisShutdownBugCheck
+} NDIS_SHUTDOWN_ACTION, *PNDIS_SHUTDOWN_ACTION;
+
+typedef enum _NDIS_PAUSE_FUNCTIONS {
+  NdisPauseFunctionsUnspecified = 0
+} NDIS_PAUSE_FUNCTIONS_EX;
+
+typedef struct _NDIS_MINIPORT_PAUSE_PARAMETERS {
+  NDIS_OBJECT_HEADER Header;
+  ULONG              Flags;
+  ULONG              PauseReason;
+} NDIS_MINIPORT_PAUSE_PARAMETERS, *PNDIS_MINIPORT_PAUSE_PARAMETERS;
+#define NDIS_MINIPORT_PAUSE_PARAMETERS_REVISION_1 1
+#define NDIS_SIZEOF_MINIPORT_PAUSE_PARAMETERS_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_MINIPORT_PAUSE_PARAMETERS, PauseReason)
+
+typedef struct _NDIS_RESTART_ATTRIBUTES NDIS_RESTART_ATTRIBUTES, *PNDIS_RESTART_ATTRIBUTES;
+typedef struct _NDIS_RESTART_ATTRIBUTES {
+  PNDIS_RESTART_ATTRIBUTES Next;
+  NDIS_OID                 Oid;
+  ULONG                    DataLength;
+  DECLSPEC_ALIGN(MEMORY_ALLOCATION_ALIGNMENT) UCHAR Data[1];
+} NDIS_RESTART_ATTRIBUTES, *PNDIS_RESTART_ATTRIBUTES;
+
+typedef struct _NDIS_RESTART_GENERAL_ATTRIBUTES {
+  NDIS_OBJECT_HEADER     Header;
+  ULONG                  MtuSize;
+  ULONG64                MaxXmitLinkSpeed;
+  ULONG64                MaxRcvLinkSpeed;
+  ULONG                  LookaheadSize;
+  ULONG                  MacOptions;
+  ULONG                  SupportedPacketFilters;
+  ULONG                  MaxMulticastListSize;
+  PVOID                  RecvScaleCapabilities;       /* PNDIS_RECEIVE_SCALE_CAPABILITIES (declared later) */
+  NET_IF_ACCESS_TYPE     AccessType;
+  ULONG                  Flags;
+  NET_IF_CONNECTION_TYPE ConnectionType;
+  ULONG                  SupportedStatistics;
+  ULONG                  DataBackFillSize;
+  ULONG                  ContextBackFillSize;
+  PNDIS_OID              SupportedOidList;
+  ULONG                  SupportedOidListLength;
+#if (NDIS_SUPPORT_NDIS620)
+  ULONG                  MaxLookaheadSizeAccessed;
+#endif
+} NDIS_RESTART_GENERAL_ATTRIBUTES, *PNDIS_RESTART_GENERAL_ATTRIBUTES;
+#define NDIS_RESTART_GENERAL_ATTRIBUTES_REVISION_1 1
+#define NDIS_SIZEOF_RESTART_GENERAL_ATTRIBUTES_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_RESTART_GENERAL_ATTRIBUTES, SupportedOidListLength)
+#if (NDIS_SUPPORT_NDIS620)
+#define NDIS_RESTART_GENERAL_ATTRIBUTES_REVISION_2 2
+#define NDIS_SIZEOF_RESTART_GENERAL_ATTRIBUTES_REVISION_2 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_RESTART_GENERAL_ATTRIBUTES, MaxLookaheadSizeAccessed)
+#endif
+
+typedef struct _NDIS_MINIPORT_RESTART_PARAMETERS {
+  NDIS_OBJECT_HEADER       Header;
+  PNDIS_RESTART_ATTRIBUTES RestartAttributes;
+  ULONG                    Flags;
+} NDIS_MINIPORT_RESTART_PARAMETERS, *PNDIS_MINIPORT_RESTART_PARAMETERS;
+#define NDIS_MINIPORT_RESTART_PARAMETERS_REVISION_1 1
+#define NDIS_SIZEOF_MINIPORT_RESTART_PARAMETERS_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_MINIPORT_RESTART_PARAMETERS, Flags)
+
+#define NET_DEVICE_PNP_EVENT_REVISION_1 1
+#define NDIS_SIZEOF_NET_DEVICE_PNP_EVENT_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NET_DEVICE_PNP_EVENT, NdisReserved)
+
+typedef struct _NET_DEVICE_PNP_EVENT {
+  NDIS_OBJECT_HEADER    Header;
+  NDIS_PORT_NUMBER      PortNumber;
+  NDIS_DEVICE_PNP_EVENT DevicePnPEvent;
+  PVOID                 InformationBuffer;
+  ULONG                 InformationBufferLength;
+  UCHAR                 NdisReserved[2 * sizeof(PVOID)];
+} NET_DEVICE_PNP_EVENT, *PNET_DEVICE_PNP_EVENT;
+#define NET_DEVICE_PNP_EVENT_DEFINED 1
+
+typedef struct _NDIS_MINIPORT_ADD_DEVICE_REGISTRATION_ATTRIBUTES {
+  NDIS_OBJECT_HEADER Header;
+  NDIS_HANDLE        MiniportAddDeviceContext;
+  ULONG              Flags;
+} NDIS_MINIPORT_ADD_DEVICE_REGISTRATION_ATTRIBUTES, *PNDIS_MINIPORT_ADD_DEVICE_REGISTRATION_ATTRIBUTES;
+
+/* Miniport callback prototypes */
+typedef NDIS_STATUS
+(NTAPI MINIPORT_INITIALIZE)(
+  _In_ NDIS_HANDLE MiniportAdapterHandle,
+  _In_ NDIS_HANDLE MiniportDriverContext,
+  _In_ PNDIS_MINIPORT_INIT_PARAMETERS MiniportInitParameters);
+typedef MINIPORT_INITIALIZE (*MINIPORT_INITIALIZE_HANDLER), W_INITIALIZE_HANDLER_EX;
+
+typedef VOID
+(NTAPI MINIPORT_HALT)(
+  _In_ NDIS_HANDLE MiniportAdapterContext,
+  _In_ NDIS_HALT_ACTION HaltAction);
+typedef MINIPORT_HALT (*MINIPORT_HALT_HANDLER), W_HALT_HANDLER_EX;
+
+typedef NDIS_STATUS
+(NTAPI MINIPORT_PAUSE)(
+  _In_ NDIS_HANDLE MiniportAdapterContext,
+  _In_ PNDIS_MINIPORT_PAUSE_PARAMETERS MiniportPauseParameters);
+typedef MINIPORT_PAUSE (*MINIPORT_PAUSE_HANDLER);
+
+typedef NDIS_STATUS
+(NTAPI MINIPORT_RESTART)(
+  _In_ NDIS_HANDLE MiniportAdapterContext,
+  _In_ PNDIS_MINIPORT_RESTART_PARAMETERS MiniportRestartParameters);
+typedef MINIPORT_RESTART (*MINIPORT_RESTART_HANDLER);
+
+typedef VOID
+(NTAPI MINIPORT_SEND_NET_BUFFER_LISTS)(
+  _In_ NDIS_HANDLE MiniportAdapterContext,
+  _In_ PNET_BUFFER_LIST NetBufferList,
+  _In_ NDIS_PORT_NUMBER PortNumber,
+  _In_ ULONG SendFlags);
+typedef MINIPORT_SEND_NET_BUFFER_LISTS (*MINIPORT_SEND_NET_BUFFER_LISTS_HANDLER);
+
+typedef VOID
+(NTAPI MINIPORT_RETURN_NET_BUFFER_LISTS)(
+  _In_ NDIS_HANDLE MiniportAdapterContext,
+  _In_ PNET_BUFFER_LIST NetBufferLists,
+  _In_ ULONG ReturnFlags);
+typedef MINIPORT_RETURN_NET_BUFFER_LISTS (*MINIPORT_RETURN_NET_BUFFER_LISTS_HANDLER);
+
+typedef VOID
+(NTAPI MINIPORT_CANCEL_SEND)(
+  _In_ NDIS_HANDLE MiniportAdapterContext,
+  _In_ PVOID       CancelId);
+typedef MINIPORT_CANCEL_SEND (*MINIPORT_CANCEL_SEND_HANDLER);
+
+typedef BOOLEAN
+(NTAPI MINIPORT_CHECK_FOR_HANG)(
+  _In_ NDIS_HANDLE MiniportAdapterContext);
+typedef MINIPORT_CHECK_FOR_HANG (*MINIPORT_CHECK_FOR_HANG_HANDLER);
+
+typedef NDIS_STATUS
+(NTAPI MINIPORT_RESET)(
+  _In_ NDIS_HANDLE MiniportAdapterContext,
+  _Out_ PBOOLEAN AddressingReset);
+typedef MINIPORT_RESET (*MINIPORT_RESET_HANDLER);
+
+typedef NDIS_STATUS
+(NTAPI MINIPORT_OID_REQUEST)(
+  _In_ NDIS_HANDLE MiniportAdapterContext,
+  _In_ PNDIS_OID_REQUEST OidRequest);
+typedef MINIPORT_OID_REQUEST (*MINIPORT_OID_REQUEST_HANDLER);
+
+typedef VOID
+(NTAPI MINIPORT_CANCEL_OID_REQUEST)(
+  _In_ NDIS_HANDLE MiniportAdapterContext,
+  _In_ PVOID       RequestId);
+typedef MINIPORT_CANCEL_OID_REQUEST (*MINIPORT_CANCEL_OID_REQUEST_HANDLER);
+
+#if (NDIS_SUPPORT_NDIS61)
+typedef NDIS_STATUS
+(NTAPI MINIPORT_DIRECT_OID_REQUEST)(
+  _In_ NDIS_HANDLE MiniportAdapterContext,
+  _In_ PNDIS_OID_REQUEST OidRequest);
+typedef MINIPORT_DIRECT_OID_REQUEST (*MINIPORT_DIRECT_OID_REQUEST_HANDLER);
+
+typedef VOID
+(NTAPI MINIPORT_CANCEL_DIRECT_OID_REQUEST)(
+  _In_ NDIS_HANDLE MiniportAdapterContext,
+  _In_ PVOID       RequestId);
+typedef MINIPORT_CANCEL_DIRECT_OID_REQUEST (*MINIPORT_CANCEL_DIRECT_OID_REQUEST_HANDLER);
+#endif /* NDIS_SUPPORT_NDIS61 */
+
+#if (NDIS_SUPPORT_NDIS680)
+typedef NDIS_STATUS
+(NTAPI MINIPORT_SYNCHRONOUS_OID_REQUEST)(
+  _In_ NDIS_HANDLE MiniportAdapterContext,
+  _Inout_ PNDIS_OID_REQUEST OidRequest);
+typedef MINIPORT_SYNCHRONOUS_OID_REQUEST (*MINIPORT_SYNCHRONOUS_OID_REQUEST_HANDLER);
+#endif /* NDIS_SUPPORT_NDIS680 */
+
+typedef VOID
+(NTAPI MINIPORT_DEVICE_PNP_EVENT_NOTIFY)(
+  _In_ NDIS_HANDLE MiniportAdapterContext,
+  _In_ PNET_DEVICE_PNP_EVENT NetDevicePnPEvent);
+typedef MINIPORT_DEVICE_PNP_EVENT_NOTIFY (*MINIPORT_DEVICE_PNP_EVENT_NOTIFY_HANDLER);
+
+typedef VOID
+(NTAPI MINIPORT_SHUTDOWN)(
+  _In_ NDIS_HANDLE MiniportAdapterContext,
+  _In_ NDIS_SHUTDOWN_ACTION ShutdownAction);
+typedef MINIPORT_SHUTDOWN (*MINIPORT_SHUTDOWN_HANDLER);
+
+typedef NDIS_STATUS
+(NTAPI MINIPORT_SET_OPTIONS)(
+  _In_ NDIS_HANDLE NdisDriverHandle,
+  _In_ NDIS_HANDLE DriverContext);
+typedef MINIPORT_SET_OPTIONS (*MINIPORT_SET_OPTIONS_HANDLER);
+
+typedef VOID
+(NTAPI MINIPORT_UNLOAD)(
+  _In_ PDRIVER_OBJECT DriverObject);
+typedef MINIPORT_UNLOAD (*MINIPORT_UNLOAD_HANDLER);
+
+NDISAPI
+NDIS_HANDLE
+NTAPI
+NdisAllocateIoWorkItem(
+  _In_ NDIS_HANDLE NdisObjectHandle);
+
+typedef VOID
+(NTAPI NDIS_IO_WORKITEM_FUNCTION)(
+  _In_opt_ PVOID WorkItemContext,
+  _In_     NDIS_HANDLE NdisIoWorkItemHandle);
+typedef NDIS_IO_WORKITEM_FUNCTION *NDIS_IO_WORKITEM_ROUTINE;
+
+NDISAPI
+VOID
+NTAPI
+NdisQueueIoWorkItem(
+  _In_ NDIS_HANDLE NdisIoWorkItemHandle,
+  _In_ NDIS_IO_WORKITEM_ROUTINE Routine,
+  _In_ PVOID WorkItemContext);
+
+NDISAPI
+VOID
+NTAPI
+NdisFreeIoWorkItem(
+  _In_ NDIS_HANDLE NdisIoWorkItemHandle);
+
+/* MS DDK uses both MINIPORT_INITIALIZE and MINIPORT_INITIALIZE_EX as the
+ * NDIS 6 callback typedef names. The non-EX form is what's in MS docs;
+ * some drivers (e1000 NDIS 6 port from dev) use the EX suffix. Provide
+ * both as aliases. */
+typedef MINIPORT_INITIALIZE          MINIPORT_INITIALIZE_EX;
+typedef MINIPORT_HALT                MINIPORT_HALT_EX;
+typedef MINIPORT_SHUTDOWN            MINIPORT_SHUTDOWN_EX;
+typedef MINIPORT_RESET               MINIPORT_RESET_EX;
+typedef MINIPORT_CHECK_FOR_HANG      MINIPORT_CHECK_FOR_HANG_EX;
+
+/* NDIS 6 hardware interrupt callbacks (MSI / MSI-X capable miniports) */
+typedef BOOLEAN
+(NTAPI MINIPORT_ISR)(
+  _In_  NDIS_HANDLE MiniportInterruptContext,
+  _Out_ PBOOLEAN    QueueDefaultInterruptDpc,
+  _Out_ PULONG      TargetProcessors);
+typedef MINIPORT_ISR (*MINIPORT_ISR_HANDLER);
+
+typedef VOID
+(NTAPI MINIPORT_INTERRUPT_DPC)(
+  _In_ NDIS_HANDLE MiniportInterruptContext,
+  _In_ PVOID       MiniportDpcContext,
+  _In_ PVOID       ReceiveThrottleParameters,
+  _In_ PVOID       NdisReserved2);
+typedef MINIPORT_INTERRUPT_DPC (*MINIPORT_INTERRUPT_DPC_HANDLER);
+
+typedef VOID
+(NTAPI MINIPORT_DISABLE_INTERRUPT)(
+  _In_ NDIS_HANDLE MiniportInterruptContext);
+typedef MINIPORT_DISABLE_INTERRUPT (*MINIPORT_DISABLE_INTERRUPT_HANDLER);
+
+typedef VOID
+(NTAPI MINIPORT_ENABLE_INTERRUPT)(
+  _In_ NDIS_HANDLE MiniportInterruptContext);
+typedef MINIPORT_ENABLE_INTERRUPT (*MINIPORT_ENABLE_INTERRUPT_HANDLER);
+
+typedef BOOLEAN
+(NTAPI MINIPORT_MESSAGE_INTERRUPT)(
+  _In_  NDIS_HANDLE MiniportInterruptContext,
+  _In_  ULONG       MessageId,
+  _Out_ PBOOLEAN    QueueDefaultInterruptDpc,
+  _Out_ PULONG      TargetProcessors);
+typedef MINIPORT_MESSAGE_INTERRUPT (*MINIPORT_MESSAGE_INTERRUPT_HANDLER);
+
+typedef VOID
+(NTAPI MINIPORT_MESSAGE_INTERRUPT_DPC)(
+  _In_ NDIS_HANDLE MiniportInterruptContext,
+  _In_ ULONG       MessageId,
+  _In_ PVOID       MiniportDpcContext,
+  _In_ PVOID       ReceiveThrottleParameters,
+  _In_ PVOID       NdisReserved2);
+typedef MINIPORT_MESSAGE_INTERRUPT_DPC (*MINIPORT_MESSAGE_INTERRUPT_DPC_HANDLER);
+
+/* Mark NDIS 6 miniport callback typedefs as defined so older local
+ * compatibility headers skip their redundant fallback declarations. */
+#define NDIS_MINIPORT_HANDLERS_DEFINED 1
+
+/* SG DMA descriptor passed to NdisMRegisterScatterGatherDma. The handler
+ * field types use the function-pointer typedefs above. */
+typedef VOID
+(NTAPI MINIPORT_PROCESS_SG_LIST)(
+  _In_ PVOID       pDevice,
+  _In_ PVOID       Reserved,
+  _In_ PVOID       pSGL,
+  _In_ PVOID       Context);
+typedef MINIPORT_PROCESS_SG_LIST (*MINIPORT_PROCESS_SG_LIST_HANDLER);
+
+typedef VOID
+(NTAPI MINIPORT_ALLOCATE_SHARED_MEM_COMPLETE)(
+  _In_ NDIS_HANDLE          MiniportAdapterContext,
+  _In_ PVOID                VirtualAddress,
+  _In_ NDIS_PHYSICAL_ADDRESS PhysicalAddress,
+  _In_ ULONG                Length,
+  _In_opt_ PVOID            Context);
+typedef MINIPORT_ALLOCATE_SHARED_MEM_COMPLETE (*MINIPORT_ALLOCATE_SHARED_MEM_COMPLETE_HANDLER);
+
+typedef struct _NDIS_SG_DMA_DESCRIPTION {
+  NDIS_OBJECT_HEADER                            Header;
+  ULONG                                         Flags;
+  ULONG                                         MaximumPhysicalMapping;
+  MINIPORT_PROCESS_SG_LIST_HANDLER              ProcessSGListHandler;
+  MINIPORT_ALLOCATE_SHARED_MEM_COMPLETE_HANDLER SharedMemAllocateCompleteHandler;
+  ULONG                                         ScatterGatherListSize;
+} NDIS_SG_DMA_DESCRIPTION, *PNDIS_SG_DMA_DESCRIPTION;
+#define NDIS_SG_DMA_DESCRIPTION_REVISION_1 1
+#define NDIS_SG_DMA_DESCRIPTION_DEFINED    1
+
+/* NDIS 6 connect type — line/level interrupts vs MSI/MSI-X. WDK enum:
+ * LINE_BASED is 1, not 0 — stock Win7 binaries test these values. */
+typedef enum _NDIS_INTERRUPT_TYPE {
+  NDIS_CONNECT_LINE_BASED = 1,
+  NDIS_CONNECT_MESSAGE_BASED
+} NDIS_INTERRUPT_TYPE, *PNDIS_INTERRUPT_TYPE;
+
+/* Per-message enable/disable callbacks (WDK: MINIPORT_DISABLE_MESSAGE_INTERRUPT
+ * / MINIPORT_ENABLE_MESSAGE_INTERRUPT). */
+typedef VOID
+(NTAPI MINIPORT_DISABLE_MESSAGE_INTERRUPT)(
+  _In_ NDIS_HANDLE MiniportInterruptContext,
+  _In_ ULONG       MessageId);
+typedef MINIPORT_DISABLE_MESSAGE_INTERRUPT (*MINIPORT_DISABLE_MSI_INTERRUPT_HANDLER);
+
+typedef VOID
+(NTAPI MINIPORT_ENABLE_MESSAGE_INTERRUPT)(
+  _In_ NDIS_HANDLE MiniportInterruptContext,
+  _In_ ULONG       MessageId);
+typedef MINIPORT_ENABLE_MESSAGE_INTERRUPT (*MINIPORT_ENABLE_MSI_INTERRUPT_HANDLER);
+
+/* WDK layout (96 bytes on x64) — stock binaries read the write-back
+ * fields (InterruptType, MessageInfoTable) at these exact offsets. */
+typedef struct _NDIS_MINIPORT_INTERRUPT_CHARACTERISTICS {
+  NDIS_OBJECT_HEADER                  Header;
+  MINIPORT_ISR_HANDLER                InterruptHandler;
+  MINIPORT_INTERRUPT_DPC_HANDLER      InterruptDpcHandler;
+  MINIPORT_DISABLE_INTERRUPT_HANDLER  DisableInterruptHandler;
+  MINIPORT_ENABLE_INTERRUPT_HANDLER   EnableInterruptHandler;
+  BOOLEAN                             MsiSupported;
+  BOOLEAN                             MsiSyncWithAllMessages;
+  MINIPORT_MESSAGE_INTERRUPT_HANDLER     MessageInterruptHandler;
+  MINIPORT_MESSAGE_INTERRUPT_DPC_HANDLER MessageInterruptDpcHandler;
+  MINIPORT_DISABLE_MSI_INTERRUPT_HANDLER DisableMessageInterruptHandler;
+  MINIPORT_ENABLE_MSI_INTERRUPT_HANDLER  EnableMessageInterruptHandler;
+  NDIS_INTERRUPT_TYPE                 InterruptType;
+  PIO_INTERRUPT_MESSAGE_INFO          MessageInfoTable;
+} NDIS_MINIPORT_INTERRUPT_CHARACTERISTICS, *PNDIS_MINIPORT_INTERRUPT_CHARACTERISTICS;
+#define NDIS_MINIPORT_INTERRUPT_CHARACTERISTICS_REVISION_1 1
+#define NDIS_MINIPORT_INTERRUPT_CHARACTERISTICS_DEFINED    1
+#define NDIS_MINIPORT_INTERRUPT_REVISION_1                 1
+#define NDIS_SIZEOF_MINIPORT_INTERRUPT_CHARACTERISTICS_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_MINIPORT_INTERRUPT_CHARACTERISTICS, MessageInfoTable)
+
+/* NDIS 6 interrupt registration entry points */
+NDISAPI
+NDIS_STATUS
+NTAPI
+NdisMRegisterInterruptEx(
+  _In_     NDIS_HANDLE NdisMiniportHandle,
+  _In_     NDIS_HANDLE MiniportInterruptContext,
+  _In_     PNDIS_MINIPORT_INTERRUPT_CHARACTERISTICS MiniportInterruptCharacteristics,
+  _Out_    PNDIS_HANDLE NdisInterruptHandle);
+
+NDISAPI
+VOID
+NTAPI
+NdisMDeregisterInterruptEx(
+  _In_ NDIS_HANDLE NdisInterruptHandle);
+
+/* NDIS 6 scatter-gather DMA registration */
+NDISAPI
+NDIS_STATUS
+NTAPI
+NdisMRegisterScatterGatherDma(
+  _In_  NDIS_HANDLE NdisMiniportHandle,
+  _In_  PNDIS_SG_DMA_DESCRIPTION DmaDescription,
+  _Out_ PNDIS_HANDLE NdisMiniportDmaHandle);
+
+NDISAPI
+VOID
+NTAPI
+NdisMDeregisterScatterGatherDma(
+  _In_ NDIS_HANDLE NdisMiniportDmaHandle);
+
+typedef struct _NDIS_MINIPORT_DRIVER_CHARACTERISTICS {
+  NDIS_OBJECT_HEADER                       Header;
+  UCHAR                                    MajorNdisVersion;
+  UCHAR                                    MinorNdisVersion;
+  UCHAR                                    MajorDriverVersion;
+  UCHAR                                    MinorDriverVersion;
+  ULONG                                    Flags;
+  MINIPORT_SET_OPTIONS_HANDLER             SetOptionsHandler;
+  MINIPORT_INITIALIZE_HANDLER              InitializeHandlerEx;
+  MINIPORT_HALT_HANDLER                    HaltHandlerEx;
+  MINIPORT_UNLOAD_HANDLER                  UnloadHandler;
+  MINIPORT_PAUSE_HANDLER                   PauseHandler;
+  MINIPORT_RESTART_HANDLER                 RestartHandler;
+  MINIPORT_OID_REQUEST_HANDLER             OidRequestHandler;
+  MINIPORT_SEND_NET_BUFFER_LISTS_HANDLER   SendNetBufferListsHandler;
+  MINIPORT_RETURN_NET_BUFFER_LISTS_HANDLER ReturnNetBufferListsHandler;
+  MINIPORT_CANCEL_SEND_HANDLER             CancelSendHandler;
+  MINIPORT_CHECK_FOR_HANG_HANDLER          CheckForHangHandlerEx;
+  MINIPORT_RESET_HANDLER                   ResetHandlerEx;
+  MINIPORT_DEVICE_PNP_EVENT_NOTIFY_HANDLER DevicePnPEventNotifyHandler;
+  MINIPORT_SHUTDOWN_HANDLER                ShutdownHandlerEx;
+  MINIPORT_CANCEL_OID_REQUEST_HANDLER      CancelOidRequestHandler;
+#if (NDIS_SUPPORT_NDIS61)
+  MINIPORT_DIRECT_OID_REQUEST_HANDLER      DirectOidRequestHandler;
+  MINIPORT_CANCEL_DIRECT_OID_REQUEST_HANDLER CancelDirectOidRequestHandler;
+#endif
+#if (NDIS_SUPPORT_NDIS680)
+  MINIPORT_SYNCHRONOUS_OID_REQUEST_HANDLER SynchronousOidRequestHandler;
+#endif /* NDIS_SUPPORT_NDIS61 */
+} NDIS_MINIPORT_DRIVER_CHARACTERISTICS, *PNDIS_MINIPORT_DRIVER_CHARACTERISTICS;
+
+#define NDIS_MINIPORT_DRIVER_CHARACTERISTICS_REVISION_1  1
+#define NDIS_MINIPORT_DRIVER_CHARACTERISTICS_REVISION_2  2
+#define NDIS_SIZEOF_MINIPORT_DRIVER_CHARACTERISTICS_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_MINIPORT_DRIVER_CHARACTERISTICS, CancelOidRequestHandler)
+#if (NDIS_SUPPORT_NDIS61)
+#define NDIS_SIZEOF_MINIPORT_DRIVER_CHARACTERISTICS_REVISION_2 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_MINIPORT_DRIVER_CHARACTERISTICS, CancelDirectOidRequestHandler)
+#endif /* NDIS_SUPPORT_NDIS61 */
+#if (NDIS_SUPPORT_NDIS680)
+#define NDIS_MINIPORT_DRIVER_CHARACTERISTICS_REVISION_3  3
+#define NDIS_SIZEOF_MINIPORT_DRIVER_CHARACTERISTICS_REVISION_3 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_MINIPORT_DRIVER_CHARACTERISTICS, SynchronousOidRequestHandler)
+#endif /* NDIS_SUPPORT_NDIS680 */
+
+#define NDIS_MINIPORT_ATTRIBUTES_HARDWARE_DEVICE       0x00000001
+#define NDIS_MINIPORT_ATTRIBUTES_NDIS_WDM              0x00000002
+#define NDIS_MINIPORT_ATTRIBUTES_SURPRISE_REMOVE_OK    0x00000004
+#define NDIS_MINIPORT_ATTRIBUTES_NOT_CO_NDIS           0x00000008
+#define NDIS_MINIPORT_ATTRIBUTES_DO_NOT_BIND_TO_ALL_CO 0x00000010
+#define NDIS_MINIPORT_ATTRIBUTES_NO_HALT_ON_SUSPEND    0x00000020
+#define NDIS_MINIPORT_ATTRIBUTES_BUS_MASTER            0x00000040
+#define NDIS_MINIPORT_ATTRIBUTES_CONTROLS_DEFAULT_PORT 0x00000080
+
+/* Miniport adapter attributes — the "set me up" call the miniport uses during init */
+#define NDIS_MINIPORT_ATTRIBUTES_HARDWARE_DEVICE        0x00000001
+#define NDIS_MINIPORT_ATTRIBUTES_NDIS_WDM               0x00000002
+#define NDIS_MINIPORT_ATTRIBUTES_SURPRISE_REMOVE_OK     0x00000004
+#define NDIS_MINIPORT_ATTRIBUTES_NOT_CO_NDIS            0x00000008
+#define NDIS_MINIPORT_ATTRIBUTES_DO_NOT_BIND_TO_ALL_CO  0x00000010
+#define NDIS_MINIPORT_ATTRIBUTES_NO_HALT_ON_SUSPEND     0x00000020
+#define NDIS_MINIPORT_ATTRIBUTES_BUS_MASTER             0x00000040
+#define NDIS_MINIPORT_ATTRIBUTES_CONTROLS_DEFAULT_PORT  0x00000080
+
+typedef struct _NDIS_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES {
+  NDIS_OBJECT_HEADER Header;
+  NDIS_HANDLE        MiniportAdapterContext;
+  ULONG              AttributeFlags;
+  UINT               CheckForHangTimeInSeconds;
+  NDIS_INTERFACE_TYPE InterfaceType;
+} NDIS_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES, *PNDIS_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES;
+
+#define NDIS_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES_REVISION_1 1
+#define NDIS_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES_DEFINED    1
+#define NDIS_SIZEOF_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES, InterfaceType)
+#if (NDIS_SUPPORT_NDIS630)
+/* NDIS 6.30: same layout, the revision allows the 6.30 attribute flags */
+#define NDIS_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES_REVISION_2 2
+#define NDIS_SIZEOF_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES_REVISION_2 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES, InterfaceType)
+#endif /* NDIS_SUPPORT_NDIS630 */
+
+typedef struct _NDIS_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES {
+  NDIS_OBJECT_HEADER              Header;
+  ULONG                           Flags;
+  NDIS_MEDIUM                     MediaType;
+  NDIS_PHYSICAL_MEDIUM            PhysicalMediumType;
+  ULONG                           MtuSize;
+  ULONG64                         MaxXmitLinkSpeed;
+  ULONG64                         XmitLinkSpeed;
+  ULONG64                         MaxRcvLinkSpeed;
+  ULONG64                         RcvLinkSpeed;
+  NDIS_MEDIA_CONNECT_STATE        MediaConnectState;
+  NDIS_MEDIA_DUPLEX_STATE         MediaDuplexState;
+  ULONG                           LookaheadSize;
+  PVOID                           PowerManagementCapabilities;
+  ULONG                           MacOptions;
+  ULONG                           SupportedPacketFilters;
+  ULONG                           MaxMulticastListSize;
+  USHORT                          MacAddressLength;
+  UCHAR                           PermanentMacAddress[32];
+  UCHAR                           CurrentMacAddress[32];
+  PVOID                           RecvScaleCapabilities;
+  NET_IF_ACCESS_TYPE              AccessType;
+  NET_IF_DIRECTION_TYPE           DirectionType;
+  NET_IF_CONNECTION_TYPE          ConnectionType;
+  NET_IFTYPE                      IfType;
+  BOOLEAN                         IfConnectorPresent;
+  ULONG                           SupportedStatistics; /* bitmask of NDIS_STATISTICS_*_SUPPORTED flags */
+  NDIS_SUPPORTED_PAUSE_FUNCTIONS  SupportedPauseFunctions; /* enum is 4 bytes, matches WDK ULONG */
+  ULONG                           DataBackFillSize;
+  ULONG                           ContextBackFillSize;
+  PNDIS_OID                       SupportedOidList;
+  ULONG                           SupportedOidListLength;
+  ULONG                           AutoNegotiationFlags;
+#if (NDIS_SUPPORT_NDIS620)
+  PNDIS_PM_CAPABILITIES           PowerManagementCapabilitiesEx;
+#endif
+} NDIS_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES, *PNDIS_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES;
+
+#define NDIS_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES_REVISION_1 1
+#define NDIS_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES_DEFINED    1
+#define NDIS_SIZEOF_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES, AutoNegotiationFlags)
+#if (NDIS_SUPPORT_NDIS620)
+#define NDIS_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES_REVISION_2 2
+#define NDIS_SIZEOF_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES_REVISION_2 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES, PowerManagementCapabilitiesEx)
+#endif
+
+typedef union _NDIS_MINIPORT_ADAPTER_ATTRIBUTES {
+  NDIS_OBJECT_HEADER                                Header;
+  NDIS_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES     RegistrationAttributes;
+  NDIS_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES          GeneralAttributes;
+  NDIS_MINIPORT_ADD_DEVICE_REGISTRATION_ATTRIBUTES  AddDeviceRegistrationAttributes;
+} NDIS_MINIPORT_ADAPTER_ATTRIBUTES, *PNDIS_MINIPORT_ADAPTER_ATTRIBUTES;
+
+/* Registration / deregistration entry points */
+NDISAPI
+NDIS_STATUS
+NTAPI
+NdisMRegisterMiniportDriver(
+  _In_     PDRIVER_OBJECT DriverObject,
+  _In_     PUNICODE_STRING RegistryPath,
+  _In_opt_ NDIS_HANDLE MiniportDriverContext,
+  _In_     PNDIS_MINIPORT_DRIVER_CHARACTERISTICS MiniportDriverCharacteristics,
+  _Out_    PNDIS_HANDLE NdisMiniportDriverHandle);
+
+NDISAPI
+VOID
+NTAPI
+NdisMDeregisterMiniportDriver(
+  _In_ NDIS_HANDLE NdisMiniportDriverHandle);
+
+NDISAPI
+NDIS_STATUS
+NTAPI
+NdisMSetMiniportAttributes(
+  _In_ NDIS_HANDLE NdisMiniportAdapterHandle,
+  _In_ PNDIS_MINIPORT_ADAPTER_ATTRIBUTES MiniportAttributes);
+
+NDISAPI
+VOID
+NTAPI
+NdisMSendNetBufferListsComplete(
+  _In_ NDIS_HANDLE NdisMiniportHandle,
+  _In_ PNET_BUFFER_LIST NetBufferList,
+  _In_ ULONG SendCompleteFlags);
+
+NDISAPI
+VOID
+NTAPI
+NdisMIndicateReceiveNetBufferLists(
+  _In_ NDIS_HANDLE NdisMiniportHandle,
+  _In_ PNET_BUFFER_LIST NetBufferLists,
+  _In_ NDIS_PORT_NUMBER PortNumber,
+  _In_ ULONG NumberOfNetBufferLists,
+  _In_ ULONG ReceiveFlags);
+
+NDISAPI
+VOID
+NTAPI
+NdisMIndicateStatusEx(
+  _In_ NDIS_HANDLE NdisMiniportHandle,
+  _In_ PNDIS_STATUS_INDICATION StatusIndication);
+
+NDISAPI
+VOID
+NTAPI
+NdisMOidRequestComplete(
+  _In_ NDIS_HANDLE NdisMiniportHandle,
+  _In_ PNDIS_OID_REQUEST OidRequest,
+  _In_ NDIS_STATUS Status);
+
+#endif /* NDIS_SUPPORT_NDIS6 */
+/* ============================================================================
+ *  End NDIS 6 miniport driver characteristics.
+ * ============================================================================ */
+
+
+/* ============================================================================
+ *  NDIS 6 filter driver characteristics and callbacks.
+ * ============================================================================ */
+#if NDIS_SUPPORT_NDIS6
+
+typedef struct _NDIS_FILTER_ATTACH_PARAMETERS {
+  NDIS_OBJECT_HEADER Header;
+  UINT               MtuSize;
+  NDIS_MEDIUM        MiniportMediaType;
+  NDIS_PHYSICAL_MEDIUM PhysicalMediumType;
+  PNDIS_STRING       BaseMiniportName;
+  PNDIS_STRING       BaseMiniportInstanceName;
+  PNDIS_STRING       FilterModuleGuidName;
+  PNDIS_STRING       FilterInstanceName;
+  NDIS_HANDLE        BindingContext;
+  ULONG              Flags;
+  ULONG              SupportedOidListLength;
+  PNDIS_OID          SupportedOidList;
+} NDIS_FILTER_ATTACH_PARAMETERS, *PNDIS_FILTER_ATTACH_PARAMETERS;
+
+typedef struct _NDIS_FILTER_PAUSE_PARAMETERS {
+  NDIS_OBJECT_HEADER Header;
+  ULONG              PauseReason;
+} NDIS_FILTER_PAUSE_PARAMETERS, *PNDIS_FILTER_PAUSE_PARAMETERS;
+
+typedef struct _NDIS_FILTER_RESTART_PARAMETERS {
+  NDIS_OBJECT_HEADER Header;
+  NDIS_HANDLE        FilterRestartContext;
+} NDIS_FILTER_RESTART_PARAMETERS, *PNDIS_FILTER_RESTART_PARAMETERS;
+
+typedef NDIS_STATUS
+(FILTER_ATTACH)(
+  _In_ NDIS_HANDLE NdisFilterHandle,
+  _In_ NDIS_HANDLE FilterDriverContext,
+  _In_ PNDIS_FILTER_ATTACH_PARAMETERS AttachParameters);
+typedef FILTER_ATTACH (*FILTER_ATTACH_HANDLER);
+
+typedef VOID
+(FILTER_DETACH)(
+  _In_ NDIS_HANDLE FilterModuleContext);
+typedef FILTER_DETACH (*FILTER_DETACH_HANDLER);
+
+typedef NDIS_STATUS
+(FILTER_PAUSE)(
+  _In_ NDIS_HANDLE FilterModuleContext,
+  _In_ PNDIS_FILTER_PAUSE_PARAMETERS PauseParameters);
+typedef FILTER_PAUSE (*FILTER_PAUSE_HANDLER);
+
+typedef NDIS_STATUS
+(FILTER_RESTART)(
+  _In_ NDIS_HANDLE FilterModuleContext,
+  _In_ PNDIS_FILTER_RESTART_PARAMETERS RestartParameters);
+typedef FILTER_RESTART (*FILTER_RESTART_HANDLER);
+
+typedef NDIS_STATUS
+(FILTER_OID_REQUEST)(
+  _In_ NDIS_HANDLE FilterModuleContext,
+  _In_ PNDIS_OID_REQUEST OidRequest);
+typedef FILTER_OID_REQUEST (*FILTER_OID_REQUEST_HANDLER);
+
+typedef VOID
+(FILTER_OID_REQUEST_COMPLETE)(
+  _In_ NDIS_HANDLE FilterModuleContext,
+  _In_ PNDIS_OID_REQUEST OidRequest,
+  _In_ NDIS_STATUS Status);
+typedef FILTER_OID_REQUEST_COMPLETE (*FILTER_OID_REQUEST_COMPLETE_HANDLER);
+
+typedef VOID
+(FILTER_CANCEL_OID_REQUEST)(
+  _In_ NDIS_HANDLE FilterModuleContext,
+  _In_ PVOID RequestId);
+typedef FILTER_CANCEL_OID_REQUEST (*FILTER_CANCEL_OID_REQUEST_HANDLER);
+
+typedef VOID
+(FILTER_SEND_NET_BUFFER_LISTS)(
+  _In_ NDIS_HANDLE FilterModuleContext,
+  _In_ PNET_BUFFER_LIST NetBufferLists,
+  _In_ NDIS_PORT_NUMBER PortNumber,
+  _In_ ULONG SendFlags);
+typedef FILTER_SEND_NET_BUFFER_LISTS (*FILTER_SEND_NET_BUFFER_LISTS_HANDLER);
+
+typedef VOID
+(FILTER_SEND_NET_BUFFER_LISTS_COMPLETE)(
+  _In_ NDIS_HANDLE FilterModuleContext,
+  _In_ PNET_BUFFER_LIST NetBufferLists,
+  _In_ ULONG SendCompleteFlags);
+typedef FILTER_SEND_NET_BUFFER_LISTS_COMPLETE (*FILTER_SEND_NET_BUFFER_LISTS_COMPLETE_HANDLER);
+
+typedef VOID
+(FILTER_CANCEL_SEND_NET_BUFFER_LISTS)(
+  _In_ NDIS_HANDLE FilterModuleContext,
+  _In_ PVOID CancelId);
+typedef FILTER_CANCEL_SEND_NET_BUFFER_LISTS (*FILTER_CANCEL_SEND_NET_BUFFER_LISTS_HANDLER);
+
+typedef VOID
+(FILTER_RECEIVE_NET_BUFFER_LISTS)(
+  _In_ NDIS_HANDLE FilterModuleContext,
+  _In_ PNET_BUFFER_LIST NetBufferLists,
+  _In_ NDIS_PORT_NUMBER PortNumber,
+  _In_ ULONG NumberOfNetBufferLists,
+  _In_ ULONG ReceiveFlags);
+typedef FILTER_RECEIVE_NET_BUFFER_LISTS (*FILTER_RECEIVE_NET_BUFFER_LISTS_HANDLER);
+
+typedef VOID
+(FILTER_RETURN_NET_BUFFER_LISTS)(
+  _In_ NDIS_HANDLE FilterModuleContext,
+  _In_ PNET_BUFFER_LIST NetBufferLists,
+  _In_ ULONG ReturnFlags);
+typedef FILTER_RETURN_NET_BUFFER_LISTS (*FILTER_RETURN_NET_BUFFER_LISTS_HANDLER);
+
+typedef VOID
+(FILTER_STATUS)(
+  _In_ NDIS_HANDLE FilterModuleContext,
+  _In_ PNDIS_STATUS_INDICATION StatusIndication);
+typedef FILTER_STATUS (*FILTER_STATUS_HANDLER);
+
+typedef VOID
+(FILTER_DEVICE_PNP_EVENT_NOTIFY)(
+  _In_ NDIS_HANDLE FilterModuleContext,
+  _In_ PVOID NetDevicePnPEvent);
+typedef FILTER_DEVICE_PNP_EVENT_NOTIFY (*FILTER_DEVICE_PNP_EVENT_NOTIFY_HANDLER);
+
+typedef NDIS_STATUS
+(FILTER_NET_PNP_EVENT)(
+  _In_ NDIS_HANDLE FilterModuleContext,
+  _In_ PVOID NetPnPEventNotification);
+typedef FILTER_NET_PNP_EVENT (*FILTER_NET_PNP_EVENT_HANDLER);
+
+typedef NDIS_STATUS
+(FILTER_SET_OPTIONS)(
+  _In_ NDIS_HANDLE NdisFilterDriverHandle,
+  _In_ NDIS_HANDLE FilterDriverContext);
+typedef FILTER_SET_OPTIONS (*FILTER_SET_OPTIONS_HANDLER);
+
+typedef NDIS_STATUS
+(FILTER_SET_MODULE_OPTIONS)(
+  _In_ NDIS_HANDLE FilterModuleContext);
+typedef FILTER_SET_MODULE_OPTIONS (*FILTER_SET_MODULE_OPTIONS_HANDLER);
+
+typedef struct _NDIS_FILTER_DRIVER_CHARACTERISTICS {
+  NDIS_OBJECT_HEADER                           Header;
+  UCHAR                                        MajorNdisVersion;
+  UCHAR                                        MinorNdisVersion;
+  UCHAR                                        MajorDriverVersion;
+  UCHAR                                        MinorDriverVersion;
+  ULONG                                        Flags;
+  NDIS_STRING                                  FriendlyName;
+  NDIS_STRING                                  UniqueName;
+  NDIS_STRING                                  ServiceName;
+  FILTER_SET_OPTIONS_HANDLER                   SetOptionsHandler;
+  FILTER_SET_MODULE_OPTIONS_HANDLER            SetFilterModuleOptionsHandler;
+  FILTER_ATTACH_HANDLER                        AttachHandler;
+  FILTER_DETACH_HANDLER                        DetachHandler;
+  FILTER_RESTART_HANDLER                       RestartHandler;
+  FILTER_PAUSE_HANDLER                         PauseHandler;
+  FILTER_SEND_NET_BUFFER_LISTS_HANDLER         SendNetBufferListsHandler;
+  FILTER_SEND_NET_BUFFER_LISTS_COMPLETE_HANDLER SendNetBufferListsCompleteHandler;
+  FILTER_CANCEL_SEND_NET_BUFFER_LISTS_HANDLER  CancelSendNetBufferListsHandler;
+  FILTER_RECEIVE_NET_BUFFER_LISTS_HANDLER      ReceiveNetBufferListsHandler;
+  FILTER_RETURN_NET_BUFFER_LISTS_HANDLER       ReturnNetBufferListsHandler;
+  FILTER_OID_REQUEST_HANDLER                   OidRequestHandler;
+  FILTER_OID_REQUEST_COMPLETE_HANDLER          OidRequestCompleteHandler;
+  FILTER_CANCEL_OID_REQUEST_HANDLER            CancelOidRequestHandler;
+  FILTER_DEVICE_PNP_EVENT_NOTIFY_HANDLER       DevicePnPEventNotifyHandler;
+  FILTER_NET_PNP_EVENT_HANDLER                 NetPnPEventHandler;
+  FILTER_STATUS_HANDLER                        StatusHandler;
+  /* NDIS 6.1 REV_2 tail — direct OID path through the filter chain.
+   * Same signatures as the serialized OID handlers. */
+  FILTER_OID_REQUEST_HANDLER                   DirectOidRequestHandler;
+  FILTER_OID_REQUEST_COMPLETE_HANDLER          DirectOidRequestCompleteHandler;
+  FILTER_CANCEL_OID_REQUEST_HANDLER            CancelDirectOidRequestHandler;
+} NDIS_FILTER_DRIVER_CHARACTERISTICS, *PNDIS_FILTER_DRIVER_CHARACTERISTICS;
+
+#define NDIS_FILTER_DRIVER_CHARACTERISTICS_REVISION_1  1
+#define NDIS_FILTER_DRIVER_CHARACTERISTICS_REVISION_2  2
+#define NDIS_SIZEOF_FILTER_DRIVER_CHARACTERISTICS_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_FILTER_DRIVER_CHARACTERISTICS, StatusHandler)
+#define NDIS_SIZEOF_FILTER_DRIVER_CHARACTERISTICS_REVISION_2 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_FILTER_DRIVER_CHARACTERISTICS, CancelDirectOidRequestHandler)
+
+NDISAPI
+NDIS_STATUS
+NTAPI
+NdisFRegisterFilterDriver(
+  _In_     PDRIVER_OBJECT DriverObject,
+  _In_     NDIS_HANDLE FilterDriverContext,
+  _In_     PNDIS_FILTER_DRIVER_CHARACTERISTICS FilterDriverCharacteristics,
+  _Out_    PNDIS_HANDLE NdisFilterDriverHandle);
+
+NDISAPI
+VOID
+NTAPI
+NdisFDeregisterFilterDriver(
+  _In_ NDIS_HANDLE NdisFilterDriverHandle);
+
+#endif /* NDIS_SUPPORT_NDIS6 */
+/* ============================================================================
+ *  End NDIS 6 filter driver characteristics.
+ * ============================================================================ */
+
+
+/* ============================================================================
+ *  NDIS 6 protocol driver characteristics and callbacks.
+ * ============================================================================ */
+#if NDIS_SUPPORT_NDIS6
+
+typedef struct _NDIS_BIND_PARAMETERS {
+  NDIS_OBJECT_HEADER Header;
+  ULONG              Flags;
+  PNDIS_STRING       AdapterName;
+  NDIS_HANDLE        MiniportHandle;
+  NDIS_HANDLE        PhysicalDeviceObject;
+  UINT               BoundIfIndex;
+  ULONG64            BoundIfNetluid; /* NET_LUID — declared as ULONG64 to avoid pulling in ifdef.h */
+  NDIS_MEDIUM        MediaType;
+  NDIS_PHYSICAL_MEDIUM PhysicalMediumType;
+  ULONG              MtuSize;
+  ULONG              MaxXmitLinkSpeed;
+  ULONG              MaxRcvLinkSpeed;
+  ULONG              LookaheadSize;
+  ULONG              MacOptions;
+  ULONG              SupportedPacketFilters;
+  ULONG              MaxMulticastListSize;
+  USHORT             MacAddressLength;
+  UCHAR              CurrentMacAddress[32];
+  PVOID              AccessType;
+  PVOID              PhysicalMediumInfo;
+  ULONG              SupportedOidListLength;
+  PNDIS_OID          SupportedOidList;
+  ULONG              ReceiveFlags;
+} NDIS_BIND_PARAMETERS, *PNDIS_BIND_PARAMETERS;
+
+typedef struct _NDIS_OPEN_PARAMETERS {
+  NDIS_OBJECT_HEADER Header;
+  PNDIS_STRING       AdapterName;
+  PNDIS_MEDIUM       MediumArray;
+  UINT               MediumArraySize;
+  PUINT              SelectedMediumIndex;
+  PNET_FRAME_TYPE    FrameTypeArray;
+  UINT               FrameTypeArraySize;
+} NDIS_OPEN_PARAMETERS, *PNDIS_OPEN_PARAMETERS;
+
+typedef NDIS_STATUS
+(NTAPI PROTOCOL_BIND_ADAPTER_EX)(
+  _In_ NDIS_HANDLE ProtocolDriverContext,
+  _In_ NDIS_HANDLE BindContext,
+  _In_ PNDIS_BIND_PARAMETERS BindParameters);
+typedef PROTOCOL_BIND_ADAPTER_EX (*PROTOCOL_BIND_ADAPTER_EX_HANDLER);
+
+typedef NDIS_STATUS
+(NTAPI PROTOCOL_UNBIND_ADAPTER_EX)(
+  _In_ NDIS_HANDLE UnbindContext,
+  _In_ NDIS_HANDLE ProtocolBindingContext);
+typedef PROTOCOL_UNBIND_ADAPTER_EX (*PROTOCOL_UNBIND_ADAPTER_EX_HANDLER);
+
+typedef VOID
+(NTAPI PROTOCOL_OPEN_ADAPTER_COMPLETE_EX)(
+  _In_ NDIS_HANDLE ProtocolBindingContext,
+  _In_ NDIS_STATUS Status);
+typedef PROTOCOL_OPEN_ADAPTER_COMPLETE_EX (*PROTOCOL_OPEN_ADAPTER_COMPLETE_EX_HANDLER);
+
+typedef VOID
+(NTAPI PROTOCOL_CLOSE_ADAPTER_COMPLETE_EX)(
+  _In_ NDIS_HANDLE ProtocolBindingContext);
+typedef PROTOCOL_CLOSE_ADAPTER_COMPLETE_EX (*PROTOCOL_CLOSE_ADAPTER_COMPLETE_EX_HANDLER);
+
+typedef VOID
+(NTAPI PROTOCOL_RECEIVE_NET_BUFFER_LISTS)(
+  _In_ NDIS_HANDLE ProtocolBindingContext,
+  _In_ PNET_BUFFER_LIST NetBufferLists,
+  _In_ NDIS_PORT_NUMBER PortNumber,
+  _In_ ULONG NumberOfNetBufferLists,
+  _In_ ULONG ReceiveFlags);
+typedef PROTOCOL_RECEIVE_NET_BUFFER_LISTS (*PROTOCOL_RECEIVE_NET_BUFFER_LISTS_HANDLER);
+
+typedef VOID
+(NTAPI PROTOCOL_SEND_NET_BUFFER_LISTS_COMPLETE)(
+  _In_ NDIS_HANDLE ProtocolBindingContext,
+  _In_ PNET_BUFFER_LIST NetBufferLists,
+  _In_ ULONG SendCompleteFlags);
+typedef PROTOCOL_SEND_NET_BUFFER_LISTS_COMPLETE (*PROTOCOL_SEND_NET_BUFFER_LISTS_COMPLETE_HANDLER);
+
+typedef VOID
+(NTAPI PROTOCOL_OID_REQUEST_COMPLETE)(
+  _In_ NDIS_HANDLE ProtocolBindingContext,
+  _In_ PNDIS_OID_REQUEST OidRequest,
+  _In_ NDIS_STATUS Status);
+typedef PROTOCOL_OID_REQUEST_COMPLETE (*PROTOCOL_OID_REQUEST_COMPLETE_HANDLER);
+
+typedef VOID
+(NTAPI PROTOCOL_STATUS_EX)(
+  _In_ NDIS_HANDLE ProtocolBindingContext,
+  _In_ PNDIS_STATUS_INDICATION StatusIndication);
+typedef PROTOCOL_STATUS_EX (*PROTOCOL_STATUS_EX_HANDLER);
+
+typedef NDIS_STATUS
+(NTAPI PROTOCOL_NET_PNP_EVENT)(
+  _In_ NDIS_HANDLE ProtocolBindingContext,
+  _In_ PVOID NetPnPEventNotification);
+typedef PROTOCOL_NET_PNP_EVENT (*PROTOCOL_NET_PNP_EVENT_HANDLER);
+
+typedef VOID
+(NTAPI PROTOCOL_UNINSTALL)(VOID);
+typedef PROTOCOL_UNINSTALL (*PROTOCOL_UNINSTALL_HANDLER);
+
+typedef NDIS_STATUS
+(NTAPI PROTOCOL_SET_OPTIONS)(
+  _In_ NDIS_HANDLE NdisDriverHandle,
+  _In_ NDIS_HANDLE DriverContext);
+typedef PROTOCOL_SET_OPTIONS (*PROTOCOL_SET_OPTIONS_HANDLER);
+
+/* NDIS 6.1+: direct (unserialized) OID completion to the protocol. */
+typedef VOID
+(NTAPI PROTOCOL_DIRECT_OID_REQUEST_COMPLETE)(
+  _In_ NDIS_HANDLE ProtocolBindingContext,
+  _In_ PNDIS_OID_REQUEST OidRequest,
+  _In_ NDIS_STATUS Status);
+typedef PROTOCOL_DIRECT_OID_REQUEST_COMPLETE (*PROTOCOL_DIRECT_OID_REQUEST_COMPLETE_HANDLER);
+
+/* WDK layout — stock Win7 protocol binaries fill this exact field order;
+ * the NDIS 6.1 REV_2 tail adds DirectOidRequestCompleteHandler. */
+typedef struct _NDIS_PROTOCOL_DRIVER_CHARACTERISTICS {
+  NDIS_OBJECT_HEADER                              Header;
+  UCHAR                                           MajorNdisVersion;
+  UCHAR                                           MinorNdisVersion;
+  UCHAR                                           MajorDriverVersion;
+  UCHAR                                           MinorDriverVersion;
+  ULONG                                           Flags;
+  NDIS_STRING                                     Name;
+  PROTOCOL_SET_OPTIONS_HANDLER                    SetOptionsHandler;
+  PROTOCOL_BIND_ADAPTER_EX_HANDLER                BindAdapterHandlerEx;
+  PROTOCOL_UNBIND_ADAPTER_EX_HANDLER              UnbindAdapterHandlerEx;
+  PROTOCOL_OPEN_ADAPTER_COMPLETE_EX_HANDLER       OpenAdapterCompleteHandlerEx;
+  PROTOCOL_CLOSE_ADAPTER_COMPLETE_EX_HANDLER      CloseAdapterCompleteHandlerEx;
+  PROTOCOL_NET_PNP_EVENT_HANDLER                  NetPnPEventHandler;
+  PROTOCOL_UNINSTALL_HANDLER                      UninstallHandler;
+  PROTOCOL_OID_REQUEST_COMPLETE_HANDLER           OidRequestCompleteHandler;
+  PROTOCOL_STATUS_EX_HANDLER                      StatusHandlerEx;
+  PROTOCOL_RECEIVE_NET_BUFFER_LISTS_HANDLER       ReceiveNetBufferListsHandler;
+  PROTOCOL_SEND_NET_BUFFER_LISTS_COMPLETE_HANDLER SendNetBufferListsCompleteHandler;
+  PROTOCOL_DIRECT_OID_REQUEST_COMPLETE_HANDLER    DirectOidRequestCompleteHandler;
+} NDIS_PROTOCOL_DRIVER_CHARACTERISTICS, *PNDIS_PROTOCOL_DRIVER_CHARACTERISTICS;
+
+#define NDIS_PROTOCOL_DRIVER_CHARACTERISTICS_REVISION_1  1
+#define NDIS_PROTOCOL_DRIVER_CHARACTERISTICS_REVISION_2  2
+#define NDIS_SIZEOF_PROTOCOL_DRIVER_CHARACTERISTICS_REVISION_1 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_PROTOCOL_DRIVER_CHARACTERISTICS, SendNetBufferListsCompleteHandler)
+#define NDIS_SIZEOF_PROTOCOL_DRIVER_CHARACTERISTICS_REVISION_2 \
+  RTL_SIZEOF_THROUGH_FIELD(NDIS_PROTOCOL_DRIVER_CHARACTERISTICS, DirectOidRequestCompleteHandler)
+
+NDISAPI
+NDIS_STATUS
+NTAPI
+NdisRegisterProtocolDriver(
+  _In_     NDIS_HANDLE ProtocolDriverContext,
+  _In_     PNDIS_PROTOCOL_DRIVER_CHARACTERISTICS ProtocolDriverCharacteristics,
+  _Out_    PNDIS_HANDLE NdisProtocolHandle);
+
+NDISAPI
+VOID
+NTAPI
+NdisDeregisterProtocolDriver(
+  _In_ NDIS_HANDLE NdisProtocolHandle);
+
+NDISAPI
+VOID
+NTAPI
+NdisSendNetBufferLists(
+  _In_ NDIS_HANDLE NdisBindingHandle,
+  _In_ PNET_BUFFER_LIST NetBufferList,
+  _In_ NDIS_PORT_NUMBER PortNumber,
+  _In_ ULONG SendFlags);
+
+NDISAPI
+VOID
+NTAPI
+NdisReturnNetBufferLists(
+  _In_ NDIS_HANDLE NdisBindingHandle,
+  _In_ PNET_BUFFER_LIST NetBufferLists,
+  _In_ ULONG ReturnFlags);
+
+NDISAPI
+NDIS_STATUS
+NTAPI
+NdisOidRequest(
+  _In_ NDIS_HANDLE NdisBindingHandle,
+  _In_ PNDIS_OID_REQUEST OidRequest);
+
+/* NDIS 6.1+ direct (unserialized) OID request path. */
+NDISAPI
+NDIS_STATUS
+NTAPI
+NdisDirectOidRequest(
+  _In_ NDIS_HANDLE NdisBindingHandle,
+  _In_ PNDIS_OID_REQUEST OidRequest);
+
+NDISAPI
+VOID
+NTAPI
+NdisCancelDirectOidRequest(
+  _In_ NDIS_HANDLE NdisBindingHandle,
+  _In_ PVOID RequestId);
+
+NDISAPI
+VOID
+NTAPI
+NdisMDirectOidRequestComplete(
+  _In_ NDIS_HANDLE NdisMiniportHandle,
+  _In_ PNDIS_OID_REQUEST OidRequest,
+  _In_ NDIS_STATUS Status);
+
+#endif /* NDIS_SUPPORT_NDIS6 */
+/* ============================================================================
+ *  End NDIS 6 protocol driver characteristics.
+ * ============================================================================ */
+
+
+/* ============================================================================
+ *  NDIS 6.20 (Win7) additions: SR-IOV / VMQ / NIC switch / RSS v2 / PM / offload.
+ * ============================================================================ */
+#if NDIS_SUPPORT_NDIS620
+
+/* SR-IOV virtual function driver characteristics (NDIS_MINIPORT_VF_DRIVER_CHARACTERISTICS) */
+typedef struct _NDIS_MINIPORT_VF_DRIVER_CHARACTERISTICS {
+  NDIS_OBJECT_HEADER                       Header;
+  UCHAR                                    MajorNdisVersion;
+  UCHAR                                    MinorNdisVersion;
+  UCHAR                                    MajorDriverVersion;
+  UCHAR                                    MinorDriverVersion;
+  ULONG                                    Flags;
+  MINIPORT_SET_OPTIONS_HANDLER             SetOptionsHandler;
+  MINIPORT_INITIALIZE_HANDLER              InitializeHandlerEx;
+  MINIPORT_HALT_HANDLER                    HaltHandlerEx;
+  MINIPORT_UNLOAD_HANDLER                  UnloadHandler;
+  MINIPORT_PAUSE_HANDLER                   PauseHandler;
+  MINIPORT_RESTART_HANDLER                 RestartHandler;
+  MINIPORT_OID_REQUEST_HANDLER             OidRequestHandler;
+  MINIPORT_SEND_NET_BUFFER_LISTS_HANDLER   SendNetBufferListsHandler;
+  MINIPORT_RETURN_NET_BUFFER_LISTS_HANDLER ReturnNetBufferListsHandler;
+  MINIPORT_CANCEL_SEND_HANDLER             CancelSendHandler;
+  MINIPORT_CHECK_FOR_HANG_HANDLER          CheckForHangHandlerEx;
+  MINIPORT_RESET_HANDLER                   ResetHandlerEx;
+  MINIPORT_DEVICE_PNP_EVENT_NOTIFY_HANDLER DevicePnPEventNotifyHandler;
+  MINIPORT_SHUTDOWN_HANDLER                ShutdownHandlerEx;
+  MINIPORT_CANCEL_OID_REQUEST_HANDLER      CancelOidRequestHandler;
+  PVOID                                    Reserved1;
+  PVOID                                    Reserved2;
+  PVOID                                    Reserved3;
+  PVOID                                    Reserved4;
+} NDIS_MINIPORT_VF_DRIVER_CHARACTERISTICS, *PNDIS_MINIPORT_VF_DRIVER_CHARACTERISTICS;
+
+#define NDIS_MINIPORT_VF_DRIVER_CHARACTERISTICS_REVISION_1  1
+
+/* VMQ (Virtual Machine Queue) receive filter capabilities */
+typedef struct _NDIS_RECEIVE_FILTER_CAPABILITIES {
+  NDIS_OBJECT_HEADER Header;
+  ULONG              EnabledFilterTypes;
+  ULONG              EnabledQueueTypes;
+  ULONG              NumQueues;
+  ULONG              SupportedQueueProperties;
+  ULONG              SupportedFilterTests;
+  ULONG              SupportedHeaders;
+  ULONG              SupportedMacHeaderFields;
+  ULONG              MaxMacHeaderFilters;
+  ULONG              MaxQueueGroups;
+  ULONG              MaxQueuesPerQueueGroup;
+} NDIS_RECEIVE_FILTER_CAPABILITIES, *PNDIS_RECEIVE_FILTER_CAPABILITIES;
+
+#define NDIS_RECEIVE_FILTER_CAPABILITIES_REVISION_1  1
+
+typedef struct _NDIS_RECEIVE_FILTER_INFO {
+  NDIS_OBJECT_HEADER Header;
+  ULONG              Flags;
+  NDIS_HANDLE        QueueId;
+  NDIS_HANDLE        FilterId;
+  ULONG              FieldParameterCount;
+  PVOID              FieldParameters;
+} NDIS_RECEIVE_FILTER_INFO, *PNDIS_RECEIVE_FILTER_INFO;
+
+#define NDIS_RECEIVE_FILTER_INFO_REVISION_1  1
+
+/* NIC switch capabilities and parameters (SR-IOV / teaming) */
+typedef struct _NDIS_NIC_SWITCH_CAPABILITIES {
+  NDIS_OBJECT_HEADER Header;
+  ULONG              Flags;
+  ULONG              NdisReserved1;
+  ULONG              NumTotalMacAddresses;
+  ULONG              NumMacAddressesPerPort;
+  ULONG              NumVlansPerPort;
+  ULONG              NumDefaultQueuePairs;
+  ULONG              NdisReserved2;
+  ULONG              NumTotalQueuePairs;
+  ULONG              NumTotalVPorts;
+  ULONG              NumNonDefaultVPorts;
+} NDIS_NIC_SWITCH_CAPABILITIES, *PNDIS_NIC_SWITCH_CAPABILITIES;
+
+#define NDIS_NIC_SWITCH_CAPABILITIES_REVISION_1  1
+
+typedef struct _NDIS_NIC_SWITCH_INFO {
+  NDIS_OBJECT_HEADER Header;
+  ULONG              Flags;
+  ULONG              SwitchId;
+  ULONG              NumNicSwitches;
+  ULONG              NumActiveVPorts;
+} NDIS_NIC_SWITCH_INFO, *PNDIS_NIC_SWITCH_INFO;
+
+#define NDIS_NIC_SWITCH_INFO_REVISION_1  1
+
+/* NDIS_MINIPORT_ADAPTER_RSS_ATTRIBUTES  — RSS v2 (6.20 extends 6.0/6.1) */
+typedef struct _NDIS_RECEIVE_SCALE_CAPABILITIES {
+  NDIS_OBJECT_HEADER Header;
+  ULONG              CapabilitiesFlags;
+  ULONG              NumberOfInterruptMessages;
+  ULONG              NumberOfReceiveQueues;
+  ULONG              NumberOfIndirectionTableEntries;
+} NDIS_RECEIVE_SCALE_CAPABILITIES, *PNDIS_RECEIVE_SCALE_CAPABILITIES;
+
+#define NDIS_RECEIVE_SCALE_CAPABILITIES_REVISION_2  2
+
+/* Power-management WOL pattern (NDIS 6.20 extends Vista's NDIS_POWER_MANAGEMENT_CAPABILITIES) */
+typedef struct _NDIS_PM_WOL_PATTERN {
+  NDIS_OBJECT_HEADER Header;
+  ULONG              Flags;
+  ULONG              Priority;
+  ULONG              WoLPacketType;
+  ULONG              PatternId;
+  ULONG              NextWoLPatternOffset;
+  union {
+    struct {
+      USHORT MaskSize;
+      USHORT PatternOffset;
+      USHORT PatternSize;
+      USHORT Reserved;
+    } WoLBitMapPattern;
+    struct {
+      UCHAR  Flags;
+      UCHAR  DestIPv4AddressOffsetStart;
+      UCHAR  DestIPv4AddressOffsetEnd;
+      UCHAR  SourceIPv4AddressOffsetStart;
+      UCHAR  SourceIPv4AddressOffsetEnd;
+      UCHAR  Reserved[3];
+    } IPv4TcpSynParameters;
+    struct {
+      UCHAR  Flags;
+      UCHAR  DestIPv6AddressOffsetStart;
+      UCHAR  DestIPv6AddressOffsetEnd;
+      UCHAR  SourceIPv6AddressOffsetStart;
+      UCHAR  SourceIPv6AddressOffsetEnd;
+      UCHAR  Reserved[3];
+    } IPv6TcpSynParameters;
+    UCHAR EapolRequestIdMessageParameters[1];
+  };
+} NDIS_PM_WOL_PATTERN, *PNDIS_PM_WOL_PATTERN;
+
+#define NDIS_PM_WOL_PATTERN_REVISION_1  1
+
+/* Offload v2 (header split + IPsec v2) */
+typedef struct _NDIS_OFFLOAD_V2 {
+  NDIS_OBJECT_HEADER Header;
+  ULONG              Flags;
+  ULONG              ChecksumFlags;
+  ULONG              LsoV1Flags;
+  ULONG              LsoV2Flags;
+  ULONG              IPsecV1Flags;
+  ULONG              IPsecV2Flags;
+  ULONG              HeaderSplitFlags;
+  ULONG              EncapsulationTypes;
+} NDIS_OFFLOAD_V2, *PNDIS_OFFLOAD_V2;
+
+#define NDIS_OFFLOAD_REVISION_2  2
+
+#endif /* NDIS_SUPPORT_NDIS620 */
+/* ============================================================================
+ *  End NDIS 6.20 additions.
+ * ============================================================================ */
 
 #ifdef __cplusplus
 }

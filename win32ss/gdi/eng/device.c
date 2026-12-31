@@ -20,6 +20,40 @@ static PGRAPHICS_DEVICE gpGraphicsDeviceLast = NULL;
 static HSEMAPHORE ghsemGraphicsDeviceList;
 static ULONG giDevNum = 1;
 
+static
+VOID
+EngpFreeGraphicsDevice(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice)
+{
+    PDEVMODEINFO pdminfo;
+    ULONG i;
+
+    if (pGraphicsDevice->FileObject)
+        ObDereferenceObject(pGraphicsDevice->FileObject);
+
+    if (pGraphicsDevice->pvMonDev)
+    {
+        for (i = 0; i < pGraphicsDevice->dwMonCnt; i++)
+            ObDereferenceObject(pGraphicsDevice->pvMonDev[i].pdo);
+        ExFreePoolWithTag(pGraphicsDevice->pvMonDev, GDITAG_GDEVICE);
+    }
+
+    while (pGraphicsDevice->pdevmodeInfo)
+    {
+        pdminfo = pGraphicsDevice->pdevmodeInfo;
+        pGraphicsDevice->pdevmodeInfo = pdminfo->pdmiNext;
+        ExFreePoolWithTag(pdminfo, GDITAG_DEVMODE);
+    }
+
+    if (pGraphicsDevice->pDevModeList)
+        ExFreePoolWithTag(pGraphicsDevice->pDevModeList, GDITAG_GDEVICE);
+
+    if (pGraphicsDevice->pDiplayDrivers)
+        ExFreePoolWithTag(pGraphicsDevice->pDiplayDrivers, GDITAG_DRVSUP);
+
+    ExFreePoolWithTag(pGraphicsDevice, GDITAG_GDEVICE);
+}
+
 CODE_SEG("INIT")
 NTSTATUS
 NTAPI
@@ -166,8 +200,42 @@ EngpUnlinkGraphicsDevice(
                 pPrevGraphicsDevice->pNextGraphicsDevice = pToDelete->pNextGraphicsDevice;
             if (gpGraphicsDeviceLast == pToDelete)
                 gpGraphicsDeviceLast = pPrevGraphicsDevice;
+            if (gpPrimaryGraphicsDevice == pToDelete)
+                gpPrimaryGraphicsDevice = NULL;
+            if (gpVgaGraphicsDevice == pToDelete)
+                gpVgaGraphicsDevice = NULL;
         }
     }
+}
+
+/* Returns TRUE if the video device pwszNtDeviceName (\Device\VideoN) is
+ * already registered, either in the global list or as the VGA device that
+ * was detached from it and attached to another device. */
+static
+BOOLEAN
+EngpIsVideoDeviceRegistered(
+    _In_ PCWSTR pwszNtDeviceName)
+{
+    PGRAPHICS_DEVICE pGraphicsDevice;
+    BOOLEAN bFound = FALSE;
+
+    EngAcquireSemaphoreShared(ghsemGraphicsDeviceList);
+
+    for (pGraphicsDevice = gpGraphicsDeviceFirst;
+         pGraphicsDevice && !bFound;
+         pGraphicsDevice = pGraphicsDevice->pNextGraphicsDevice)
+    {
+        if (_wcsicmp(pGraphicsDevice->szNtDeviceName, pwszNtDeviceName) == 0 ||
+            (pGraphicsDevice->pVgaDevice &&
+             _wcsicmp(pGraphicsDevice->pVgaDevice->szNtDeviceName, pwszNtDeviceName) == 0))
+        {
+            bFound = TRUE;
+        }
+    }
+
+    EngReleaseSemaphore(ghsemGraphicsDeviceList);
+
+    return bFound;
 }
 
 /* Goal of this function is to:
@@ -182,8 +250,7 @@ NTSTATUS
 EngpUpdateGraphicsDeviceList(VOID)
 {
     ULONG iDevNum, ulMaxObjectNumber = 0;
-    WCHAR awcDeviceName[20], awcWinDeviceName[20];
-    UNICODE_STRING ustrDeviceName;
+    WCHAR awcDeviceName[20];
     WCHAR awcBuffer[256];
     NTSTATUS Status;
     PGRAPHICS_DEVICE pGraphicsDevice, pNewPrimaryGraphicsDevice = NULL;
@@ -212,13 +279,10 @@ EngpUpdateGraphicsDeviceList(VOID)
         /* Create the adapter's key name */
         _swprintf(awcDeviceName, L"\\Device\\Video%lu", iDevNum);
 
-        /* Create the display device name */
-        _swprintf(awcWinDeviceName, L"\\\\.\\DISPLAY%lu", iDevNum + 1);
-        RtlInitUnicodeString(&ustrDeviceName, awcWinDeviceName);
-
-        /* Check if the device exists already */
-        pGraphicsDevice = EngpFindGraphicsDevice(&ustrDeviceName, iDevNum);
-        if (pGraphicsDevice != NULL)
+        /* Check if the device exists already. Match on the NT device name:
+         * the \\.\DISPLAYn names are handed out in registration order and
+         * need not follow the \Device\VideoN numbering. */
+        if (EngpIsVideoDeviceRegistered(awcDeviceName))
         {
             continue;
         }
@@ -278,8 +342,7 @@ EngpUpdateGraphicsDeviceList(VOID)
                 pGraphicsDevice = pGraphicsDevice->pNextGraphicsDevice;
 
                 /* Free memory */
-                ExFreePoolWithTag(pToDelete->pDiplayDrivers, GDITAG_DRVSUP);
-                ExFreePoolWithTag(pToDelete, GDITAG_GDEVICE);
+                EngpFreeGraphicsDevice(pToDelete);
             }
             else
             {
@@ -319,11 +382,17 @@ EngpUpdateGraphicsDeviceList(VOID)
         gpPrimaryGraphicsDevice != gpVgaGraphicsDevice &&
         !gpPrimaryGraphicsDevice->pVgaDevice)
     {
-        /* Yes. Remove VGA device from global list, and attach it to primary device */
-        TRACE("Linking VGA device %S to primary device %S\n", gpVgaGraphicsDevice->szNtDeviceName, gpPrimaryGraphicsDevice->szNtDeviceName);
+        /* Yes. Remove VGA device from global list, and attach it to primary device.
+         * EngpUnlinkGraphicsDevice() clears gpVgaGraphicsDevice, so keep our own
+         * pointer and restore it: dropping it would leak the device with its
+         * exclusive video port handle still open. */
+        PGRAPHICS_DEVICE pVgaDevice = gpVgaGraphicsDevice;
+
+        TRACE("Linking VGA device %S to primary device %S\n", pVgaDevice->szNtDeviceName, gpPrimaryGraphicsDevice->szNtDeviceName);
         EngAcquireSemaphore(ghsemGraphicsDeviceList);
-        EngpUnlinkGraphicsDevice(gpVgaGraphicsDevice);
-        gpPrimaryGraphicsDevice->pVgaDevice = gpVgaGraphicsDevice;
+        EngpUnlinkGraphicsDevice(pVgaDevice);
+        gpPrimaryGraphicsDevice->pVgaDevice = pVgaDevice;
+        gpVgaGraphicsDevice = pVgaDevice;
         EngReleaseSemaphore(ghsemGraphicsDeviceList);
     }
 
@@ -744,7 +813,7 @@ EngpRegisterGraphicsDevice(
     {
         ERR("Could not allocate string buffer\n");
         ASSERT(FALSE); // FIXME
-        ExFreePoolWithTag(pGraphicsDevice, GDITAG_GDEVICE);
+        EngpFreeGraphicsDevice(pGraphicsDevice);
         return NULL;
     }
 

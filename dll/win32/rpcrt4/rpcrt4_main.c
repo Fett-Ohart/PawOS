@@ -57,6 +57,10 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(rpc);
 
+/* As on Windows, which makes bcryptprimitives.dll part of nearly every program from
+ * its first moment. Chromium loads it inside a run-once block and counts on that. */
+BOOL WINAPI ProcessPrng(BYTE *data, SIZE_T size);
+
 static UUID uuid_nil;
 
 static CRITICAL_SECTION uuid_cs;
@@ -329,7 +333,7 @@ RPC_STATUS WINAPI UuidCreateNil(UUID *Uuid)
  */
 RPC_STATUS WINAPI UuidCreate(UUID *Uuid)
 {
-    RtlGenRandom(Uuid, sizeof(*Uuid));
+    ProcessPrng((BYTE *)Uuid, sizeof(*Uuid));
     /* Clear the version bits and set the version (4) */
     Uuid->Data3 &= 0x0fff;
     Uuid->Data3 |= (4 << 12);
@@ -387,7 +391,7 @@ static RPC_STATUS RPC_UuidGetNodeAddress(BYTE *address)
     /* We can't get a hardware address, just use random numbers.
        Set the multicast bit to prevent conflicts with real cards. */
     else {
-        RtlGenRandom(address, ADDRESS_BYTES_NEEDED);
+        ProcessPrng(address, ADDRESS_BYTES_NEEDED);
         address[0] |= 0x01;
         status = RPC_S_UUID_LOCAL_ONLY;
     }

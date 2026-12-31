@@ -75,7 +75,7 @@ static PUACPINT_HAL_INPUT_VALID UacpiNtHalInputValid;
 static PUACPINT_HAL_PIC_STATE_INTACT UacpiNtHalPicIntact;
 static PUACPINT_HAL_RESTORE_PIC_STATE UacpiNtHalPicRestore;
 
-#if (NTDDI_VERSION < NTDDI_WIN8)
+#if (UACPINT_NTDDI < NTDDI_WIN8)
 typedef
 VOID
 (NTAPI *PUACPINT_HAL_PM_TIMER_INIT)(
@@ -475,7 +475,7 @@ UacpiNtHalGpeEnableWakeEvents(VOID)
     return STATUS_SUCCESS;
 }
 
-#if (NTDDI_VERSION >= NTDDI_WIN8) || defined(__REACTOS__)
+#if (UACPINT_NTDDI >= NTDDI_WIN8) || defined(__REACTOS__)
 /* The driver globals are already part of the hibernate image */
 static
 NTSTATUS
@@ -557,7 +557,7 @@ UacpiNtHalPmHandshake(VOID)
         (PVOID)(ULONG_PTR)UacpiNtHalEnableDisableGpeEvents;
     UacpiNtDriverHalTable.InitEnableAcpi = (PVOID)(ULONG_PTR)UacpiNtHalInitEnableAcpi;
     UacpiNtDriverHalTable.GpeEnableWakeEvents = (PVOID)(ULONG_PTR)UacpiNtHalGpeEnableWakeEvents;
-#if (NTDDI_VERSION >= NTDDI_WIN8) || defined(__REACTOS__)
+#if (UACPINT_NTDDI >= NTDDI_WIN8) || defined(__REACTOS__)
     UacpiNtDriverHalTable.MarkHiberPhase = (PVOID)(ULONG_PTR)UacpiNtHalMarkHiberPhase;
 #endif
 
@@ -599,7 +599,7 @@ UacpiNtHalPmHandshake(VOID)
     UacpiNtHalPicIntact = (PUACPINT_HAL_PIC_STATE_INTACT)HalTable->PicStateValid;
     UacpiNtHalPicRestore = (PUACPINT_HAL_RESTORE_PIC_STATE)HalTable->RestorePicState;
     UacpiNtHalInputValid = (PUACPINT_HAL_INPUT_VALID)HalTable->ValidateVector;
-#if (NTDDI_VERSION < NTDDI_WIN8)
+#if (UACPINT_NTDDI < NTDDI_WIN8)
     UacpiNtHalPmTimerInit = (PUACPINT_HAL_PM_TIMER_INIT)HalTable->PmTimerInitialize;
     UacpiNtHalPmTimerCarry = (PUACPINT_HAL_PM_TIMER_CARRY)HalTable->PmTimerOverflow;
 #endif
@@ -650,7 +650,7 @@ UacpiNtHalPmHandshake(VOID)
     return STATUS_SUCCESS;
 }
 
-#if (NTDDI_VERSION < NTDDI_WIN8)
+#if (UACPINT_NTDDI < NTDDI_WIN8)
 /* Runs from the SCI, the HAL folds the wrapped counter into its 64 bit time */
 static
 uacpi_interrupt_ret
@@ -669,7 +669,7 @@ VOID
 NTAPI
 UacpiNtHalStartPmTimer(VOID)
 {
-#if (NTDDI_VERSION < NTDDI_WIN8)
+#if (UACPINT_NTDDI < NTDDI_WIN8)
     uacpi_status UacpiStatus;
 
     if (!UacpiNtHalPmTimerInit || !UacpiNtHalPmTimerCarry)

@@ -18,6 +18,38 @@ project(REACTOS)
 
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 set(CMAKE_INCLUDE_DIRECTORIES_PROJECT_BEFORE ON)
+if(ARCH STREQUAL "arm64" AND DEFINED LLVM_MINGW_LIBCXX_INCLUDE)
+    add_compile_definitions(
+        "$<$<COMPILE_LANGUAGE:CXX>:_LIBCPP_MSVCRT>"
+        "$<$<COMPILE_LANGUAGE:CXX>:__STDC_CONSTANT_MACROS>")
+    if(DEFINED LLVM_MINGW_CLANG_INCLUDE)
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-isystem${LLVM_MINGW_CLANG_INCLUDE}>")
+    endif()
+    # libc++'s standard headers must be searched before ReactOS' own C headers,
+    # or <cstddef> & co. pick up sdk/include/crt/stddef.h instead of libc++'s
+    # wrapper and abort. Clang refuses to keep a -I pointing at the toolchain's
+    # real libc++ directory ahead of the user includes (it recognises the path
+    # and demotes it to the system-include position, behind ReactOS' headers).
+    # Copy the headers into the build tree, which Clang does not treat as a
+    # standard library path, and use that copy. The CXX compile rule in
+    # gcc.cmake injects it ahead of the project <INCLUDES>.
+    set(_REACTOS_LIBCXX_COPY "${CMAKE_BINARY_DIR}/host-libcxx")
+    execute_process(COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${LLVM_MINGW_LIBCXX_INCLUDE}" "${_REACTOS_LIBCXX_COPY}")
+    # The copied libc++ C wrappers use the same include guards as the real
+    # toolchain wrappers. Keep libc++ first, but let C headers fall through to
+    # ReactOS' CRT headers instead of stopping at the copied wrapper.
+    file(WRITE "${_REACTOS_LIBCXX_COPY}/ctype.h" "#include_next <ctype.h>\n")
+    file(WRITE "${_REACTOS_LIBCXX_COPY}/errno.h" "#include_next <errno.h>\n")
+    file(WRITE "${_REACTOS_LIBCXX_COPY}/fenv.h" "#include_next <fenv.h>\n")
+    file(WRITE "${_REACTOS_LIBCXX_COPY}/float.h" "#include_next <float.h>\n")
+    file(WRITE "${_REACTOS_LIBCXX_COPY}/inttypes.h" "#include_next <inttypes.h>\n")
+    file(WRITE "${_REACTOS_LIBCXX_COPY}/math.h" "#include_next <math.h>\n")
+    file(WRITE "${_REACTOS_LIBCXX_COPY}/string.h" "#include_next <string.h>\n")
+    file(WRITE "${_REACTOS_LIBCXX_COPY}/wctype.h" "#include_next <wctype.h>\n")
+    set(LLVM_MINGW_LIBCXX_INCLUDE "${_REACTOS_LIBCXX_COPY}"
+        CACHE PATH "LLVM-MinGW libc++ include directory" FORCE)
+endif()
 set(CMAKE_SHARED_LIBRARY_PREFIX "")
 set(CMAKE_SHARED_MODULE_PREFIX "")
 set(CMAKE_SKIP_PREPROCESSED_SOURCE_RULES TRUE)
@@ -65,6 +97,22 @@ include(sdk/include/reactos/version.cmake)
 # Compile options
 include(sdk/cmake/config.cmake)
 
+# Derive the target NTDDI level from REACTOS_TARGET_NT for *both* the
+# cross-compile (target) build and the host-tools build below — host tools like
+# mkhive need the same NTDDI level the kernel will use so cmlib's hive-format
+# feature gates stay in sync. (NTDDI = _WIN32_WINNT << 16, e.g. 0x601 → 0x06010000.)
+# For NT 5.2 we default to SP4 (0x05020400) since the historical ntoskrnl
+# baseline assumed it (PEB/TEB layouts, ApiSet, etc.); other NT versions get
+# the plain RTM derivation. Override REACTOS_TARGET_NTDDI directly to pick a
+# different service-pack level.
+if (NOT DEFINED REACTOS_TARGET_NTDDI)
+    if (REACTOS_TARGET_NT STREQUAL "0x502")
+        set(REACTOS_TARGET_NTDDI 0x05020400)
+    else()
+        math(EXPR REACTOS_TARGET_NTDDI "${REACTOS_TARGET_NT} * 65536" OUTPUT_FORMAT HEXADECIMAL)
+    endif()
+endif()
+
 # Compiler flags handling
 include(sdk/cmake/compilerflags.cmake)
 
@@ -74,6 +122,10 @@ include(sdk/cmake/set_wine_module.cmake)
 add_definitions(
     -D__REACTOS__
 )
+
+if (ARCH STREQUAL "amd64")
+    add_definitions(-DBUILD_WOW64_ENABLED)
+endif()
 
 # There doesn't seem to be a standard for __FILE__ being relative or absolute, so detect it at runtime.
 file(RELATIVE_PATH _PATH_PREFIX ${REACTOS_BINARY_DIR} ${REACTOS_SOURCE_DIR})
@@ -156,7 +208,7 @@ if(NOT CMAKE_CROSSCOMPILING)
     add_subdirectory(sdk/tools)
     add_subdirectory(sdk/lib)
 
-    set(NATIVE_TARGETS asmpp bin2c widl gendib cabman fatten hpp isohybrid mkhive mkisofs obj2bin spec2def geninc mkshelllink utf16le xml2sdb)
+    set(NATIVE_TARGETS asmpp bin2c widl gendib cabman fatten hpp isohybrid mkdiskimg mkhive mkisofs obj2bin spec2def geninc mkshelllink utf16le xml2sdb)
     if(NOT MSVC)
         list(APPEND NATIVE_TARGETS pefixup)
         if (ARCH STREQUAL "i386")
@@ -224,9 +276,15 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
     endif()
 
     if(ENABLE_CCACHE)
+        find_program(CCACHE_PROGRAM ccache)
+        if(NOT CCACHE_PROGRAM)
+            message(FATAL_ERROR "ENABLE_CCACHE is set but 'ccache' was not found in PATH. "
+                                "Install ccache or reconfigure without -DENABLE_CCACHE.")
+        endif()
+        message(STATUS "Using ccache: ${CCACHE_PROGRAM}")
         message(WARNING "-- Disabling precompiled headers support (ccache).")
         option(PCH "Whether to use precompiled headers" OFF)
-        set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE ccache)
+        set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE "${CCACHE_PROGRAM}")
     elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
         message(WARNING "-- Disabling precompiled headers on GCC by default CORE-17108.")
         option(PCH "Whether to use precompiled headers" OFF)
@@ -234,16 +292,22 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
         option(PCH "Whether to use precompiled headers" ON)
     endif()
 
-    # Version Options
-    add_definitions(-DWINVER=0x502
+    # Version Options (REACTOS_TARGET_NTDDI is computed unconditionally above
+    # so host-tools see the same value).
+    math(EXPR _NT_MAJOR "${REACTOS_TARGET_NT} / 256")
+    math(EXPR _NT_MINOR "${REACTOS_TARGET_NT} % 256")
+
+    add_definitions(-DWINVER=${REACTOS_TARGET_NT}
                     -D_WIN32_IE=0x603
-                    -D_WIN32_WINNT=0x502
-                    -D_WIN32_WINDOWS=0x502
-                    -D_SETUPAPI_VER=0x502
+                    -D_WIN32_WINNT=${REACTOS_TARGET_NT}
+                    -D_WIN32_WINDOWS=${REACTOS_TARGET_NT}
+                    -D_SETUPAPI_VER=${REACTOS_TARGET_NT}
                     -DMINGW_HAS_SECURE_API=1
                     -DD3D_UMD_INTERFACE_VERSION=0x000C # Vista
                     -DDXGKDDI_INTERFACE_VERSION=0x1052 # Vista
-                    -DDLL_EXPORT_VERSION=${DLL_EXPORT_VERSION})
+                    -DDLL_EXPORT_VERSION=${DLL_EXPORT_VERSION}
+                    -DVER_PRODUCTMAJORVERSION=${_NT_MAJOR}
+                    -DVER_PRODUCTMINORVERSION=${_NT_MINOR})
 
     # Arch Options
     if(ARCH STREQUAL "i386")
@@ -256,6 +320,12 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
             add_definitions(-DSARCH_XBOX)
         elseif(SARCH STREQUAL "pc98")
             add_definitions(-DSARCH_PC98)
+        elseif(SARCH STREQUAL "wow64")
+            add_definitions(-DBUILD_WOW6432)
+            # WoW64 build intentionally stores 32-bit pointers in 64-bit LPC
+            # fields. -Wpointer-to-int-cast only exists for C; passing its
+            # -Wno- form to cc1plus makes every C++ compile warn about it.
+            add_compile_options(-Wno-int-to-pointer-cast "$<$<COMPILE_LANGUAGE:C>:-Wno-pointer-to-int-cast>")
         endif()
     elseif(ARCH STREQUAL "amd64")
         # clang-cl defines this one for itself
@@ -271,7 +341,7 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
         endif()
     elseif(ARCH STREQUAL "arm64")
         # GNU tools refer to arm64 as aarch64
-        add_definitions(-D_ARM64_ -D__arm64__ -D__aarch64__ -D_WIN64)
+        add_definitions(-D_ARM64_ -D_M_ARM64 -D__arm64__ -D__aarch64__ -D_WIN64)
     endif()
 
     # Other
@@ -361,6 +431,169 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
         set(CMAKE_PDB_OUTPUT_DIRECTORY "${REACTOS_BINARY_DIR}/symbols")
     endif()
 
+    # WoW64 in one command: -DREACTOS_WOW64_GUEST=ON on an amd64 configure
+    # provisions the 32-bit guest world itself. The guest inherently needs a
+    # second ARCH=i386 SARCH=wow64 build tree; instead of requiring the user to
+    # configure and build it by hand and pass REACTOS_WOW64_GUEST_DIR, this
+    # configures it under <build>/wow64-guest right here, at configure time,
+    # because the wow64 file lists below (boot/CMakeLists.txt) are derived at
+    # configure time from the guest's generated LiveCD list. The guest
+    # *binaries* are only needed at build time and are built then, by the
+    # wow64_guest target the ISO/cab targets depend on.
+    option(REACTOS_WOW64_GUEST "Configure and build the 32-bit WoW64 guest tree automatically" OFF)
+    if(REACTOS_WOW64_GUEST)
+        if(NOT ARCH STREQUAL "amd64")
+            message(FATAL_ERROR "REACTOS_WOW64_GUEST requires ARCH=amd64")
+        endif()
+        if(MSVC)
+            message(FATAL_ERROR "REACTOS_WOW64_GUEST is only wired for the GCC toolchain (toolchain-gcc.cmake)")
+        endif()
+        if(NOT REACTOS_WOW64_GUEST_DIR)
+            set(REACTOS_WOW64_GUEST_DIR "${REACTOS_BINARY_DIR}/wow64-guest")
+        endif()
+        # CMake exports CC/CXX/ASM into its own environment once the languages
+        # are enabled, so a bare execute_process here would poison the guest's
+        # native host-tools compiler detection with the cross compiler. Scrub
+        # them for everything that runs the guest build.
+        set(_wow64_env ${CMAKE_COMMAND} -E env --unset=CC --unset=CXX --unset=ASM)
+        get_filename_component(_wow64_toolchain "${CMAKE_TOOLCHAIN_FILE}"
+                               ABSOLUTE BASE_DIR "${REACTOS_SOURCE_DIR}")
+        if(CMAKE_HOST_WIN32 AND _wow64_toolchain MATCHES "msys64")
+            # On MSYS2 the i686 compilers and binutils live in the mingw32
+            # environment (<msys root>/mingw32/bin, unprefixed), which is not
+            # in the ucrt64/mingw64 shell's PATH. Derive it from the host
+            # compiler location and put it in front of the guest's PATH so
+            # the unprefixed lookups in toolchain-msys64.cmake resolve to the
+            # 32-bit tools.
+            get_filename_component(_wow64_host_bin "${CMAKE_C_COMPILER}" DIRECTORY)
+            get_filename_component(_wow64_msys_root "${_wow64_host_bin}/.." ABSOLUTE)
+            set(_wow64_mingw32_bin "${_wow64_msys_root}/../mingw32/bin")
+            get_filename_component(_wow64_mingw32_bin "${_wow64_mingw32_bin}" ABSOLUTE)
+            if(NOT EXISTS "${_wow64_mingw32_bin}/gcc.exe")
+                message(FATAL_ERROR "The 32-bit WoW64 guest needs the i686 "
+                    "toolchain, but ${_wow64_mingw32_bin}/gcc.exe does not "
+                    "exist. Install it with: pacman -S mingw-w64-i686-toolchain")
+            endif()
+            list(APPEND _wow64_env --modify "PATH=path_list_prepend:${_wow64_mingw32_bin}")
+        endif()
+        # The guest MUST be configured with this build's REACTOS_TARGET_NT: its
+        # ntdll's syscall numbers come from ntoskrnl/include/sysfuncs.h, whose
+        # NTDDI-gated entries (NtOpenKeyEx, ...) shift every later number, and
+        # wow64.dll dispatches by the host's numbering (see ntoskrnl/ntdll.S).
+        # A 0x502 guest on a 0x0A00 host sends NtQueryVirtualMemory to
+        # NtQueryValueKey and no 32-bit process gets past LdrpInit.
+        set(_wow64_guest_nt "")
+        if(EXISTS "${REACTOS_WOW64_GUEST_DIR}/CMakeCache.txt")
+            file(STRINGS "${REACTOS_WOW64_GUEST_DIR}/CMakeCache.txt" _wow64_guest_nt
+                 REGEX "^REACTOS_TARGET_NT:")
+            string(REGEX REPLACE "^[^=]*=" "" _wow64_guest_nt "${_wow64_guest_nt}")
+        endif()
+        if(NOT _wow64_guest_nt STREQUAL REACTOS_TARGET_NT)
+            message(STATUS "WoW64: configuring guest tree in ${REACTOS_WOW64_GUEST_DIR} "
+                           "(REACTOS_TARGET_NT ${REACTOS_TARGET_NT})")
+            # Configure the guest with the same toolchain file as this build.
+            execute_process(
+                COMMAND ${_wow64_env} ${CMAKE_COMMAND}
+                        -S ${REACTOS_SOURCE_DIR} -B ${REACTOS_WOW64_GUEST_DIR}
+                        -G ${CMAKE_GENERATOR}
+                        -DCMAKE_TOOLCHAIN_FILE=${_wow64_toolchain}
+                        -DARCH=i386 -DSARCH=wow64
+                        -DREACTOS_TARGET_NT=${REACTOS_TARGET_NT}
+                        -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+                RESULT_VARIABLE _wow64_guest_status)
+            if(NOT _wow64_guest_status EQUAL 0)
+                # Don't leave a half-written cache behind: it would make the
+                # next run skip this configure step and fail more confusingly.
+                file(REMOVE "${REACTOS_WOW64_GUEST_DIR}/CMakeCache.txt")
+                message(FATAL_ERROR "WoW64 guest configure failed")
+            endif()
+        endif()
+        # Build only the user-mode payload that the packing in
+        # boot/CMakeLists.txt consumes (SysWOW64 + x86 winsxs). The guest's
+        # kernel-side modules are filtered out of the payload anyway and do
+        # not have to build under the WoW64-widened user-mode layouts.
+        file(GLOB _wow64_guest_lsts "${REACTOS_WOW64_GUEST_DIR}/boot/livecd.*.lst")
+        list(FILTER _wow64_guest_lsts EXCLUDE REGEX "\\.cmake\\.lst$")
+        if(NOT _wow64_guest_lsts)
+            message(FATAL_ERROR "WoW64 guest configure produced no resolved LiveCD file list")
+        endif()
+        list(GET _wow64_guest_lsts 0 _wow64_guest_lst)
+        file(STRINGS "${_wow64_guest_lst}" _wow64_guest_lines)
+        set(_wow64_payload "")
+        foreach(_wow64_line ${_wow64_guest_lines})
+            string(FIND "${_wow64_line}" "=" _wow64_eq)
+            if(_wow64_eq LESS 1)
+                continue()
+            endif()
+            string(SUBSTRING "${_wow64_line}" 0 ${_wow64_eq} _wow64_dest)
+            math(EXPR _wow64_srcpos "${_wow64_eq} + 1")
+            string(SUBSTRING "${_wow64_line}" ${_wow64_srcpos} -1 _wow64_src)
+            # Same payload selection as the packing: direct system32 children
+            # minus kernel/boot modules, plus the x86 winsxs assemblies.
+            if(_wow64_dest MATCHES "^reactos/system32/([^/]+)$")
+                string(TOLOWER "${CMAKE_MATCH_1}" _wow64_name)
+                if(_wow64_name MATCHES "\\.sys$" OR
+                   _wow64_name MATCHES "^ntoskrnl\\.exe$" OR
+                   _wow64_name MATCHES "^ntkrnl.*\\.exe$" OR
+                   _wow64_name MATCHES "^hal.*\\.dll$" OR
+                   _wow64_name MATCHES "^kd.*\\.dll$" OR
+                   _wow64_name STREQUAL "bootvid.dll" OR
+                   _wow64_name STREQUAL "drvmain.sdb")
+                    continue()
+                endif()
+            elseif(NOT _wow64_dest MATCHES "^reactos/winsxs/")
+                continue()
+            endif()
+            # Only outputs of the guest build need (and can) be built; files
+            # taken straight from the source tree are used as-is.
+            string(FIND "${_wow64_src}" "${REACTOS_WOW64_GUEST_DIR}/" _wow64_inbuild)
+            if(NOT _wow64_inbuild EQUAL 0)
+                continue()
+            endif()
+            file(RELATIVE_PATH _wow64_rel "${REACTOS_WOW64_GUEST_DIR}" "${_wow64_src}")
+            list(APPEND _wow64_payload "${_wow64_rel}")
+        endforeach()
+        list(REMOVE_DUPLICATES _wow64_payload)
+        list(LENGTH _wow64_payload _wow64_count)
+        if(_wow64_count EQUAL 0)
+            message(FATAL_ERROR "WoW64 guest LiveCD list contains no payload outputs")
+        endif()
+        message(STATUS "WoW64: guest tree ready, ${_wow64_count} payload files build with the wow64_guest target")
+        # Batched to keep each command line comfortably under the Windows 32k
+        # limit; Ninja accepts output paths as build goals. Declaring the
+        # payload as BYPRODUCTS gives the host Ninja a producing rule for
+        # them, so wow64.cab can list them as file-level dependencies before
+        # the first guest build has run.
+        set(_wow64_refresh_cmds "")
+        set(_wow64_byproducts "")
+        set(_wow64_ofs 0)
+        while(_wow64_ofs LESS _wow64_count)
+            list(SUBLIST _wow64_payload ${_wow64_ofs} 100 _wow64_batch)
+            list(APPEND _wow64_refresh_cmds
+                 COMMAND ${_wow64_env} ${CMAKE_COMMAND} --build ${REACTOS_WOW64_GUEST_DIR} --target ${_wow64_batch})
+            math(EXPR _wow64_ofs "${_wow64_ofs} + 100")
+        endwhile()
+        foreach(_wow64_rel ${_wow64_payload})
+            list(APPEND _wow64_byproducts "${REACTOS_WOW64_GUEST_DIR}/${_wow64_rel}")
+        endforeach()
+        add_custom_target(wow64_guest
+            ${_wow64_refresh_cmds}
+            BYPRODUCTS ${_wow64_byproducts}
+            COMMENT "Building WoW64 guest payload (the first build takes a while)"
+            USES_TERMINAL)
+    endif()
+
+    # dll/directx/wine/* is configured long before sdk/lib/vkd3d, so it cannot
+    # wait for that directory to publish VKD3D_INCLUDE_DIRS.  The value is a
+    # pair of fixed source-tree paths, so define it here, once, where every
+    # consumer can see it.  (It used to be set only in sdk/lib/vkd3d as a cache
+    # variable, which made a *re*configure of an existing build tree work while
+    # a fresh one silently dropped the include path -- so the failure only ever
+    # showed up on CI.)
+    set(VKD3D_INCLUDE_DIRS
+        ${REACTOS_SOURCE_DIR}/sdk/lib/vkd3d/include
+        ${REACTOS_SOURCE_DIR}/sdk/lib/vkd3d/include/private)
+
     #begin with boot so reactos_cab target is defined before all other modules
     add_subdirectory(boot)
     add_subdirectory(base)
@@ -374,6 +607,14 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
     add_subdirectory(subsystems)
     add_subdirectory(sdk/tools/wpp)
     add_subdirectory(win32ss)
+
+    # Optional: CTest entries that run kmtest/rostests in a VM (rostest.py).
+    # Off by default; the emulator is a runtime, not a build, dependency.
+    option(ENABLE_ROSTEST_CTEST "Register CTest entries that run kmtest/rostests in a VM" OFF)
+    if(ENABLE_ROSTEST_CTEST)
+        enable_testing()
+        add_subdirectory(sdk/tools/rostest)
+    endif()
 
     # Create the registry hives
     create_registry_hives()

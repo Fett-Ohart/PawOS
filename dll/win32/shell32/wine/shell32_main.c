@@ -1270,6 +1270,11 @@ static INT_PTR CALLBACK AboutDlgProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM
                     static BOOL bShowingAuthors = FALSE;
                     WCHAR szAuthorsText[20];
 
+                    /* PawOS: the Credits window names every project, with its licence.
+                     * The short list below only shows up where that program is missing. */
+                    if ((INT_PTR)ShellExecuteW(hWnd, L"open", L"credits.exe", NULL, NULL, SW_SHOWNORMAL) > 32)
+                        return TRUE;
+
                     if (bShowingAuthors)
                     {
                         LoadStringW(shell32_hInstance, IDS_SHELL_ABOUT_AUTHORS, szAuthorsText, ARRAY_SIZE(szAuthorsText));

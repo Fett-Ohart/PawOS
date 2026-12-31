@@ -15,6 +15,12 @@
 #define NDEBUG
 #include <debug.h>
 
+NTSTATUS
+NTAPI
+IopInvalidDeviceRequest(
+    PDEVICE_OBJECT DeviceObject,
+    PIRP Irp);
+
 PIRP IopDeadIrp;
 RESERVE_IRP_ALLOCATOR IopReserveIrpAllocator;
 
@@ -249,9 +255,12 @@ IopWriteAsyncUserIosb(PIRP Irp)
             /*
              * If this is a 32-bit process, and UserIosb falls within the
              * 32-bit address space, assume UserIosb->Pointer is a 32-bit IOSB
-             * that has to be filled.
+             * that has to be filled. A status block of the kernel itself (a
+             * create or a synchronous request has one on the stack) never has
+             * a 32-bit one behind it, and its Pointer isn't initialized.
              */
             if (Irp->RequestorMode == UserMode &&
+                (PVOID)Irp->UserIosb <= MmHighestUserAddress &&
                 /*
                  * This is an APC - we're running in the correct thread context,
                  * and Irp->Tail is trashed. Don't bother with getting the thread
@@ -379,7 +388,11 @@ IopCompleteRequest(IN PKAPC Apc,
          !IsIrpSynchronous(Irp, FileObject)))
     {
         /* Get any information we need from the FO before we kill it */
-        if ((FileObject) && (FileObject->CompletionContext))
+        if ((FileObject) &&
+            (FileObject->CompletionContext) &&
+            !((FileObject->Flags & FO_SKIP_COMPLETION_PORT) &&
+              NT_SUCCESS(Irp->IoStatus.Status) &&
+              !Irp->PendingReturned))
         {
             /* Save Completion Data */
             Port = FileObject->CompletionContext->Port;
@@ -413,7 +426,8 @@ IopCompleteRequest(IN PKAPC Apc,
                     !(Irp->Flags & IRP_OB_QUERY_NAME))
                 {
                     /* Signal the file object and set the status */
-                    KeSetEvent(&FileObject->Event, 0, FALSE);
+                    if (!(FileObject->Flags & FO_SKIP_SET_EVENT))
+                        KeSetEvent(&FileObject->Event, 0, FALSE);
                     FileObject->FinalStatus = Irp->IoStatus.Status;
                 }
 
@@ -432,7 +446,8 @@ IopCompleteRequest(IN PKAPC Apc,
         else if (FileObject)
         {
             /* Signal the file object and set the status */
-            KeSetEvent(&FileObject->Event, 0, FALSE);
+            if (!(FileObject->Flags & FO_SKIP_SET_EVENT))
+                KeSetEvent(&FileObject->Event, 0, FALSE);
             FileObject->FinalStatus = Irp->IoStatus.Status;
 
             /*
@@ -1314,6 +1329,20 @@ IofCallDriver(IN PDEVICE_OBJECT DeviceObject,
     /* Get the Device Object */
     StackPtr->DeviceObject = DeviceObject;
 
+#if defined(_M_ARM64)
+    if ((StackPtr->MajorFunction == IRP_MJ_DEVICE_CONTROL) &&
+        ((ULONG_PTR)DriverObject->MajorFunction[StackPtr->MajorFunction] >= 0xFFFFF80044020000ULL) &&
+        ((ULONG_PTR)DriverObject->MajorFunction[StackPtr->MajorFunction] < 0xFFFFF80044040000ULL))
+    {
+        DPRINT1("IOCALL: rejecting ARM64 HAL data dispatch dev %p drv %p major 0x%x fn %p\n",
+                DeviceObject,
+                DriverObject,
+                StackPtr->MajorFunction,
+                DriverObject->MajorFunction[StackPtr->MajorFunction]);
+        return IopInvalidDeviceRequest(DeviceObject, Irp);
+    }
+#endif
+
     /* Call it */
     return DriverObject->MajorFunction[StackPtr->MajorFunction](DeviceObject,
                                                                 Irp);
@@ -1818,7 +1847,7 @@ IoGetRequestorProcess(IN PIRP Irp)
     {
         if (Irp->ApcEnvironment == OriginalApcEnvironment)
         {
-            return Irp->Tail.Overlay.Thread->ThreadsProcess;
+            return (PEPROCESS)Irp->Tail.Overlay.Thread->ThreadsProcess;
         }
         else if (Irp->ApcEnvironment == AttachedApcEnvironment)
         {
@@ -1858,7 +1887,7 @@ IoGetRequestorSessionId(IN PIRP Irp,
     /* Return the session */
     if (Irp->Tail.Overlay.Thread)
     {
-        Process = Irp->Tail.Overlay.Thread->ThreadsProcess;
+        Process = (PEPROCESS)Irp->Tail.Overlay.Thread->ThreadsProcess;
         *pSessionId = MmGetSessionId(Process);
         return STATUS_SUCCESS;
     }

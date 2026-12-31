@@ -63,6 +63,13 @@ void GraphCtrl_AddPoint(PTM_GRAPH_CONTROL inst, BYTE val0, BYTE val1);
 void GraphCtrl_RedrawOnHeightChange(PTM_GRAPH_CONTROL inst, INT nh);
 void GraphCtrl_RedrawBitmap(PTM_GRAPH_CONTROL inst, INT h);
 
+/* One small graph for every processor, in the place of one big graph */
+BOOL ProcessorGraphs_Create(ULONG Count, PTM_FORMAT fmt);
+void ProcessorGraphs_Dispose(void);
+void ProcessorGraphs_AddPoints(void);
+void ProcessorGraphs_Draw(HDC hdc, INT cx, INT cy);
+BOOL ProcessorGraphs_IsVisible(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,91 @@
+;
+; PawOS driver graft: Intel PRO/100 network cards, run by Linux's own e100 driver.
+; The list of cards comes from e100_id_table in the Linux file.
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 12/31/2026,1.00
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%IntelMfg% = IntelMfg
+
+[IntelMfg]
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1029
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1030
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1031
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1032
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1033
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1034
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1038
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1039
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_103A
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_103B
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_103C
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_103D
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_103E
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1050
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1051
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1052
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1053
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1054
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1055
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1056
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1057
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1059
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1064
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1065
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1066
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1067
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1068
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1069
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_106A
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_106B
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1091
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1092
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1093
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1094
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1095
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_10FE
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1209
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_1229
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_2449
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_2459
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_245D
+%E100.DeviceDesc% = LxE100_Inst.ndi,PCI\VEN_8086&DEV_27DC
+
+[LxE100_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 5 ; PCIBus
+AddReg = LxE100_AddReg.NT
+CopyFiles = LxE100_CopyFiles.NT
+
+[LxE100_CopyFiles.NT]
+lxe100.sys
+
+[LxE100_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxe100"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LxE100_Inst.ndi.NT.Services]
+AddService = lxe100, 0x00000002, LxE100_Service_Inst
+
+[LxE100_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxe100.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+IntelMfg = "Intel"
+E100.DeviceDesc = "Intel PRO/100 Network Card (Linux driver graft)"

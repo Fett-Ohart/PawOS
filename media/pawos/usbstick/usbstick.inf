@@ -1,0 +1,22 @@
+; What is different on the PawOS USB sticks (make-usb-stick.sh), applied after livecd.inf.
+;
+; The screen always uses the picture the PC's firmware has set up (uefifb).
+
+[Version]
+Signature = "$Windows NT$"
+
+[DelReg]
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_0000"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_0001"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_0300"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_0301"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1234&DEV_1111"
+
+[AddReg]
+; 4 = switched off. The old VGA drivers blank a UEFI screen
+HKLM,"SYSTEM\CurrentControlSet\Services\vbemp","Start",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp","Start",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Services\virtgpu","Start",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Services\vga","Start",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Services\vgapnp","Start",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Services\VgaSave","Start",0x00010001,0x00000004

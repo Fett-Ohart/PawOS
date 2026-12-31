@@ -654,21 +654,21 @@ NTSTATUS
 NTAPI
 UacpiNtResTestAllocation(
     _In_ PARBITER_INSTANCE Arbiter,
-#if (NTDDI_VERSION >= NTDDI_VISTA)
+#if (UACPINT_NTDDI >= NTDDI_VISTA)
     _Inout_ PARBITER_TEST_ALLOCATION_PARAMETERS Parameters)
 #else
     _Inout_ PLIST_ENTRY ArbitrationList)
 #endif
 {
     NTSTATUS Status;
-#if (NTDDI_VERSION >= NTDDI_VISTA)
+#if (UACPINT_NTDDI >= NTDDI_VISTA)
     PLIST_ENTRY ArbitrationList = Parameters->ArbitrationList;
 #endif
 
     /* A failure dump covers only this arbitration */
     UacpiNtResTryIndex = 0;
 
-#if (NTDDI_VERSION >= NTDDI_VISTA)
+#if (UACPINT_NTDDI >= NTDDI_VISTA)
     Status = ArbiterLibTestAllocation(Arbiter, Parameters);
 #else
     Status = ArbiterLibTestAllocation(Arbiter, ArbitrationList);

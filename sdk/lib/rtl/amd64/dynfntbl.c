@@ -293,6 +293,79 @@ RtlDeleteFunctionTable(
     return removed;
 }
 
+/*
+ * Growable function tables: the caller names the whole address range up front
+ * and may append entries later. JavaScript engines describe the code they
+ * generate with one of these.
+ * https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtladdgrowablefunctiontable
+ */
+NTSTATUS
+NTAPI
+RtlAddGrowableFunctionTable(
+    _Out_ PVOID *DynamicTable,
+    _In_ PRUNTIME_FUNCTION FunctionTable,
+    _In_ DWORD EntryCount,
+    _In_ DWORD MaximumEntryCount,
+    _In_ ULONG_PTR RangeBase,
+    _In_ ULONG_PTR RangeEnd)
+{
+    PDYNAMIC_FUNCTION_TABLE dynamicTable;
+
+    if ((EntryCount > MaximumEntryCount) || (RangeEnd <= RangeBase))
+        return STATUS_INVALID_PARAMETER;
+
+    dynamicTable = RtlpAllocateMemory(sizeof(*dynamicTable), TAG_RTLDYNFNTBL);
+    if (dynamicTable == NULL)
+    {
+        DPRINT1("Failed to allocate dynamic function table\n");
+        return STATUS_NO_MEMORY;
+    }
+
+    RtlZeroMemory(dynamicTable, sizeof(*dynamicTable));
+    dynamicTable->FunctionTable = FunctionTable;
+    dynamicTable->EntryCount = EntryCount;
+    dynamicTable->BaseAddress = RangeBase;
+    dynamicTable->MinimumAddress = RangeBase;
+    dynamicTable->MaximumAddress = RangeEnd;
+    dynamicTable->Type = RF_SORTED;
+
+    *DynamicTable = dynamicTable;
+    RtlpInsertDynamicFunctionTable(dynamicTable);
+
+    return STATUS_SUCCESS;
+}
+
+VOID
+NTAPI
+RtlGrowFunctionTable(
+    _Inout_ PVOID DynamicTable,
+    _In_ DWORD NewEntryCount)
+{
+    PDYNAMIC_FUNCTION_TABLE dynamicTable = DynamicTable;
+
+    AcquireDynamicFunctionTableLockExclusive();
+
+    /* The table can only grow */
+    if (NewEntryCount > dynamicTable->EntryCount)
+        dynamicTable->EntryCount = NewEntryCount;
+
+    ReleaseDynamicFunctionTableLockExclusive();
+}
+
+VOID
+NTAPI
+RtlDeleteGrowableFunctionTable(
+    _In_ PVOID DynamicTable)
+{
+    PDYNAMIC_FUNCTION_TABLE dynamicTable = DynamicTable;
+
+    AcquireDynamicFunctionTableLockExclusive();
+    RemoveEntryList(&dynamicTable->ListEntry);
+    ReleaseDynamicFunctionTableLockExclusive();
+
+    RtlpFreeMemory(dynamicTable, TAG_RTLDYNFNTBL);
+}
+
 PRUNTIME_FUNCTION
 NTAPI
 RtlpLookupDynamicFunctionEntry(

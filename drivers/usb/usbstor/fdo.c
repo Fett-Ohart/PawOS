@@ -61,7 +61,10 @@ USBSTOR_FdoHandleDeviceRelations(
             }
         }
 
-        DeviceRelations = ExAllocatePoolWithTag(PagedPool, sizeof(DEVICE_RELATIONS) + (DeviceCount - 1) * sizeof(PDEVICE_OBJECT), USB_STOR_TAG);
+        DeviceRelations = ExAllocatePoolWithTag(PagedPool,
+                                                sizeof(DEVICE_RELATIONS) +
+                                                (DeviceCount > 1 ? (DeviceCount - 1) * sizeof(PDEVICE_OBJECT) : 0),
+                                                USB_STOR_TAG);
         if (!DeviceRelations)
         {
             Irp->IoStatus.Information = 0;
@@ -89,9 +92,12 @@ USBSTOR_FdoHandleDeviceRelations(
 
         Irp->IoStatus.Information = (ULONG_PTR)DeviceRelations;
         Irp->IoStatus.Status = STATUS_SUCCESS;
+
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
     }
 
-    IoCopyCurrentIrpStackLocationToNext(Irp);
+    IoSkipCurrentIrpStackLocation(Irp);
 
     return IoCallDriver(DeviceExtension->LowerDeviceObject, Irp);
 }
@@ -251,6 +257,15 @@ USBSTOR_FdoHandleStartDevice(
 
     } while(Index < DeviceExtension->MaxLUN);
 
+    /*
+     * Child PDOs are created only after the USB mass-storage interface is
+     * started and its LUNs have answered INQUIRY.  Notify PnP that the FDO's
+     * BusRelations changed so disk.sys can attach to the LUN PDOs and the
+     * mount manager can assign DOS drive letters.
+     */
+    IoInvalidateDeviceRelations(DeviceExtension->PhysicalDeviceObject,
+                                BusRelations);
+
 #if 0
     //
     // finally get usb device interface
@@ -266,7 +281,16 @@ USBSTOR_FdoHandleStartDevice(
     }
 #endif
 
-    //IoStartTimer(DeviceObject);
+    /*
+     * Arm the hung-SRB watchdog.  USBSTOR_TimerRoutine has existed since 2012
+     * but was never activated, and TimerWorkQueueEnabled was never set anywhere,
+     * so both guarded recovery paths in error.c were dead code.  Without this a
+     * bulk transfer that the host controller never completes hangs the SRB
+     * forever: the 10 second SRB TimeOutValue is never examined, no pipe reset
+     * is attempted, and a boot-time volume mount waits on it indefinitely.
+     */
+    DeviceExtension->TimerWorkQueueEnabled = TRUE;
+    IoStartTimer(DeviceObject);
 
     DPRINT("USBSTOR_FdoHandleStartDevice FDO is initialized\n");
     return STATUS_SUCCESS;

@@ -2021,6 +2021,46 @@ NtQueryDirectoryFile(IN HANDLE FileHandle,
     /* Check if we came from user mode */
     if (PreviousMode != KernelMode)
     {
+        ULONG MinimumLength;
+
+        /* As on Windows, refuse a class the directory query does not have,
+         * or a buffer too small for one entry's fixed part, before anything
+         * is sent to the file system. The I/O status block is untouched. */
+        switch (FileInformationClass)
+        {
+            case FileDirectoryInformation:
+                MinimumLength = sizeof(FILE_DIRECTORY_INFORMATION);
+                break;
+            case FileFullDirectoryInformation:
+                MinimumLength = sizeof(FILE_FULL_DIR_INFORMATION);
+                break;
+            case FileBothDirectoryInformation:
+                MinimumLength = sizeof(FILE_BOTH_DIR_INFORMATION);
+                break;
+            case FileNamesInformation:
+                MinimumLength = sizeof(FILE_NAMES_INFORMATION);
+                break;
+            case FileIdBothDirectoryInformation:
+                MinimumLength = sizeof(FILE_ID_BOTH_DIR_INFORMATION);
+                break;
+            case FileIdFullDirectoryInformation:
+                MinimumLength = sizeof(FILE_ID_FULL_DIR_INFORMATION);
+                break;
+            case FileObjectIdInformation:
+                MinimumLength = sizeof(FILE_OBJECTID_INFORMATION);
+                break;
+            case FileQuotaInformation:
+                MinimumLength = sizeof(FILE_QUOTA_INFORMATION);
+                break;
+            case FileReparsePointInformation:
+                MinimumLength = sizeof(FILE_REPARSE_POINT_INFORMATION);
+                break;
+            default:
+                return STATUS_INVALID_INFO_CLASS;
+        }
+        if (Length < MinimumLength)
+            return STATUS_INFO_LENGTH_MISMATCH;
+
         /* Enter SEH for probing */
         _SEH2_TRY
         {
@@ -2069,6 +2109,27 @@ NtQueryDirectoryFile(IN HANDLE FileHandle,
         }
         _SEH2_END;
     }
+    else if (FileName)
+    {
+        /* A kernel-mode caller's name needs no probing, but the file system
+         * still has to get it: the IRP carries its own copy either way */
+        AuxBuffer = ExAllocatePoolWithTag(NonPagedPool,
+                                          FileName->Length +
+                                          sizeof(UNICODE_STRING),
+                                          TAG_IOBUF);
+        if (!AuxBuffer) return STATUS_INSUFFICIENT_RESOURCES;
+        RtlCopyMemory((PVOID)((ULONG_PTR)AuxBuffer +
+                              sizeof(UNICODE_STRING)),
+                      FileName->Buffer,
+                      FileName->Length);
+
+        /* Setup the search pattern */
+        SearchPattern = (PUNICODE_STRING)AuxBuffer;
+        SearchPattern->Buffer = (PWCHAR)((ULONG_PTR)AuxBuffer +
+                                         sizeof(UNICODE_STRING));
+        SearchPattern->Length = FileName->Length;
+        SearchPattern->MaximumLength = FileName->Length;
+    }
 
     /* Check input parameters */
 
@@ -2077,7 +2138,10 @@ NtQueryDirectoryFile(IN HANDLE FileHandle,
 #define CHECK_LENGTH(class, struct)                      \
         case class:                                 \
             if (Length < sizeof(struct))                         \
+            {                                       \
+                if (AuxBuffer) ExFreePoolWithTag(AuxBuffer, TAG_IOBUF); \
                 return STATUS_INFO_LENGTH_MISMATCH; \
+            }                                       \
             break
         CHECK_LENGTH(FileDirectoryInformation, FILE_DIRECTORY_INFORMATION);
         CHECK_LENGTH(FileFullDirectoryInformation, FILE_FULL_DIR_INFORMATION);
@@ -2253,7 +2317,7 @@ NtQueryDirectoryFile(IN HANDLE FileHandle,
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 NTSTATUS
 NTAPI
@@ -2267,8 +2331,163 @@ NtQueryEaFile(IN HANDLE FileHandle,
               IN PULONG EaIndex OPTIONAL,
               IN BOOLEAN RestartScan)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    PFILE_OBJECT FileObject;
+    PDEVICE_OBJECT DeviceObject;
+    PIO_STACK_LOCATION StackPtr;
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    volatile PVOID AuxBuffer = NULL;
+    BOOLEAN LockedForSynch = FALSE;
+    PIRP Irp;
+    PMDL Mdl;
+    NTSTATUS Status;
+    ULONG CapturedEaIndex = 0;
+    PAGED_CODE();
+
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWriteIoStatusBlock(IoStatusBlock);
+            ProbeForWrite(Buffer, Length, sizeof(ULONG));
+
+            if (EaListLength)
+            {
+                ProbeForRead(EaList, EaListLength, sizeof(ULONG));
+                AuxBuffer = ExAllocatePoolWithTag(NonPagedPool,
+                                                  EaListLength,
+                                                  TAG_IOBUF);
+                if (!AuxBuffer) ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+                RtlCopyMemory((PVOID)AuxBuffer, EaList, EaListLength);
+            }
+
+            if (EaIndex)
+            {
+                ProbeForReadUlong(EaIndex);
+                CapturedEaIndex = *EaIndex;
+            }
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            if (AuxBuffer) ExFreePoolWithTag((PVOID)AuxBuffer, TAG_IOBUF);
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+    else
+    {
+        AuxBuffer = EaList;
+        if (EaIndex) CapturedEaIndex = *EaIndex;
+    }
+
+    Status = ObReferenceObjectByHandle(FileHandle,
+                                       FILE_READ_EA,
+                                       IoFileObjectType,
+                                       PreviousMode,
+                                       (PVOID *)&FileObject,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        if (AuxBuffer && PreviousMode != KernelMode)
+            ExFreePoolWithTag((PVOID)AuxBuffer, TAG_IOBUF);
+        return Status;
+    }
+
+    if (FileObject->Flags & FO_SYNCHRONOUS_IO)
+    {
+        Status = IopLockFileObject(FileObject, PreviousMode);
+        if (!NT_SUCCESS(Status))
+        {
+            ObDereferenceObject(FileObject);
+            if (AuxBuffer && PreviousMode != KernelMode)
+                ExFreePoolWithTag((PVOID)AuxBuffer, TAG_IOBUF);
+            return Status;
+        }
+        LockedForSynch = TRUE;
+    }
+
+    DeviceObject = IoGetRelatedDeviceObject(FileObject);
+    KeClearEvent(&FileObject->Event);
+
+    Irp = IoAllocateIrp(DeviceObject->StackSize, TRUE);
+    if (!Irp)
+    {
+        if (LockedForSynch) IopUnlockFileObject(FileObject);
+        ObDereferenceObject(FileObject);
+        if (AuxBuffer && PreviousMode != KernelMode)
+            ExFreePoolWithTag((PVOID)AuxBuffer, TAG_IOBUF);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Irp->RequestorMode = PreviousMode;
+    Irp->UserIosb = IoStatusBlock;
+    Irp->UserEvent = NULL;
+    Irp->Tail.Overlay.Thread = PsGetCurrentThread();
+    Irp->Tail.Overlay.OriginalFileObject = FileObject;
+    Irp->Overlay.AsynchronousParameters.UserApcRoutine = NULL;
+    Irp->Overlay.AsynchronousParameters.UserApcContext = NULL;
+    Irp->MdlAddress = NULL;
+    Irp->Tail.Overlay.AuxiliaryBuffer =
+        (PreviousMode != KernelMode) ? (PVOID)AuxBuffer : NULL;
+    Irp->AssociatedIrp.SystemBuffer = NULL;
+    Irp->UserBuffer = Buffer;
+
+    if ((DeviceObject->Flags & DO_BUFFERED_IO) && Length)
+    {
+        _SEH2_TRY
+        {
+            Irp->AssociatedIrp.SystemBuffer =
+                ExAllocatePoolWithQuotaTag(NonPagedPool, Length, TAG_IOBUF);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            IopCleanupAfterException(FileObject, Irp, NULL, NULL);
+            if (AuxBuffer && PreviousMode != KernelMode)
+                ExFreePoolWithTag((PVOID)AuxBuffer, TAG_IOBUF);
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+
+        Irp->Flags = IRP_BUFFERED_IO | IRP_DEALLOCATE_BUFFER | IRP_INPUT_OPERATION;
+    }
+    else if ((DeviceObject->Flags & DO_DIRECT_IO) && Length)
+    {
+        _SEH2_TRY
+        {
+            Mdl = IoAllocateMdl(Buffer, Length, FALSE, TRUE, Irp);
+            if (!Mdl) ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+            MmProbeAndLockPages(Mdl, PreviousMode, IoWriteAccess);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            IopCleanupAfterException(FileObject, Irp, NULL, NULL);
+            if (AuxBuffer && PreviousMode != KernelMode)
+                ExFreePoolWithTag((PVOID)AuxBuffer, TAG_IOBUF);
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+
+    StackPtr = IoGetNextIrpStackLocation(Irp);
+    StackPtr->FileObject = FileObject;
+    StackPtr->MajorFunction = IRP_MJ_QUERY_EA;
+    StackPtr->Parameters.QueryEa.Length = Length;
+    StackPtr->Parameters.QueryEa.EaList = (PVOID)AuxBuffer;
+    StackPtr->Parameters.QueryEa.EaListLength = EaListLength;
+    StackPtr->Parameters.QueryEa.EaIndex = CapturedEaIndex;
+    StackPtr->Flags = 0;
+    if (RestartScan) StackPtr->Flags |= SL_RESTART_SCAN;
+    if (ReturnSingleEntry) StackPtr->Flags |= SL_RETURN_SINGLE_ENTRY;
+    if (EaIndex) StackPtr->Flags |= SL_INDEX_SPECIFIED;
+
+    Irp->Flags |= IRP_DEFER_IO_COMPLETION;
+
+    return IopPerformSynchronousRequest(DeviceObject,
+                                        Irp,
+                                        FileObject,
+                                        TRUE,
+                                        PreviousMode,
+                                        LockedForSynch,
+                                        IopOtherTransfer);
 }
 
 /*
@@ -2317,7 +2536,9 @@ NtQueryInformationFile(IN HANDLE FileHandle,
         }
 
         /* Validate the length */
-        if (Length < IopQueryOperationLength[FileInformationClass])
+        if ((Length < IopQueryOperationLength[FileInformationClass]) &&
+            !((FileInformationClass == FileAllInformation) &&
+              (Length >= FIELD_OFFSET(FILE_ALL_INFORMATION, NameInformation.FileName))))
         {
             /* Invalid length */
             return STATUS_INFO_LENGTH_MISMATCH;
@@ -2352,7 +2573,9 @@ NtQueryInformationFile(IN HANDLE FileHandle,
         }
 
         /* Validate the length */
-        if (Length < IopQueryOperationLength[FileInformationClass])
+        if ((Length < IopQueryOperationLength[FileInformationClass]) &&
+            !((FileInformationClass == FileAllInformation) &&
+              (Length >= FIELD_OFFSET(FILE_ALL_INFORMATION, NameInformation.FileName))))
         {
             /* Invalid length */
             return STATUS_INFO_LENGTH_MISMATCH;
@@ -2370,6 +2593,38 @@ NtQueryInformationFile(IN HANDLE FileHandle,
                                        &HandleInformation);
     if (!NT_SUCCESS(Status)) return Status;
 
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+    if (FileInformationClass == FileIoCompletionNotificationInformation)
+    {
+        PFILE_IO_COMPLETION_NOTIFICATION_INFORMATION NotificationInfo;
+        ULONG Flags = 0;
+
+        if (FileObject->Flags & FO_SKIP_COMPLETION_PORT)
+            Flags |= FILE_SKIP_COMPLETION_PORT_ON_SUCCESS;
+        if (FileObject->Flags & FO_SKIP_SET_EVENT)
+            Flags |= FILE_SKIP_SET_EVENT_ON_HANDLE;
+        if (FileObject->Flags & FO_SKIP_SET_FAST_IO)
+            Flags |= FILE_SKIP_SET_USER_EVENT_ON_FAST_IO;
+
+        _SEH2_TRY
+        {
+            NotificationInfo = FileInformation;
+            NotificationInfo->Flags = Flags;
+            IoStatusBlock->Status = STATUS_SUCCESS;
+            IoStatusBlock->Information = sizeof(*NotificationInfo);
+            Status = STATUS_SUCCESS;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+
+        ObDereferenceObject(FileObject);
+        return Status;
+    }
+#endif
+
     /* Check if this is a direct open or not */
     if (FileObject->Flags & FO_DIRECT_DEVICE_OPEN)
     {
@@ -2381,6 +2636,16 @@ NtQueryInformationFile(IN HANDLE FileHandle,
         /* Get the device object */
         DeviceObject = IoGetRelatedDeviceObject(FileObject);
     }
+
+#if DBG
+    if ((FileInformationClass == FileAllInformation) &&
+        (Length < IopQueryOperationLength[FileInformationClass]) &&
+        (DeviceObject->DeviceType != FILE_DEVICE_NAMED_PIPE))
+    {
+        ObDereferenceObject(FileObject);
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+#endif
 
     /* Check if this is a file that was opened for Synch I/O */
     if (FileObject->Flags & FO_SYNCHRONOUS_IO)
@@ -2679,7 +2944,7 @@ NtQueryInformationFile(IN HANDLE FileHandle,
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 NTSTATUS
 NTAPI
@@ -2693,8 +2958,156 @@ NtQueryQuotaInformationFile(IN HANDLE FileHandle,
                             IN PSID StartSid OPTIONAL,
                             IN BOOLEAN RestartScan)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PFILE_OBJECT FileObject;
+    PDEVICE_OBJECT DeviceObject;
+    PIO_STACK_LOCATION StackPtr;
+    PFILE_GET_QUOTA_INFORMATION Entry;
+    PVOID volatile AuxBuffer = NULL;
+    PSID CapturedStartSid = NULL;
+    SID SidHeader;
+    ULONG StartLength = 0, Remaining, Size, Next;
+    BOOLEAN LockedForSynch = FALSE;
+    PIRP Irp;
+    PMDL Mdl;
+    NTSTATUS Status;
+    PAGED_CODE();
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+        {
+            ProbeForWriteIoStatusBlock(IoStatusBlock);
+            ProbeForWrite(Buffer, Length, sizeof(ULONG));
+        }
+        /* A SID list takes precedence over StartSid. Keep captured inputs
+         * alive until completion, including for asynchronous file objects. */
+        if (SidList != NULL)
+        {
+            if (SidListLength == 0) ExRaiseStatus(STATUS_QUOTA_LIST_INCONSISTENT);
+            if (PreviousMode != KernelMode)
+                ProbeForRead(SidList, SidListLength, sizeof(ULONG));
+            AuxBuffer = ExAllocatePoolWithTag(NonPagedPool, SidListLength, TAG_IOBUF);
+            if (AuxBuffer == NULL) ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+            RtlCopyMemory((PVOID)AuxBuffer, SidList, SidListLength);
+            Entry = (PVOID)AuxBuffer;
+            Remaining = SidListLength;
+            for (;;)
+            {
+                if (Remaining < FIELD_OFFSET(FILE_GET_QUOTA_INFORMATION, Sid) +
+                                FIELD_OFFSET(SID, SubAuthority) ||
+                    Entry->SidLength > Remaining - FIELD_OFFSET(FILE_GET_QUOTA_INFORMATION, Sid) ||
+                    Entry->SidLength < FIELD_OFFSET(SID, SubAuthority) ||
+                    !RtlValidSid(&Entry->Sid) || RtlLengthSid(&Entry->Sid) != Entry->SidLength)
+                    ExRaiseStatus(STATUS_QUOTA_LIST_INCONSISTENT);
+                Size = FIELD_OFFSET(FILE_GET_QUOTA_INFORMATION, Sid) + Entry->SidLength;
+                Next = Entry->NextEntryOffset;
+                if (Next == 0) break;
+                if (Next < Size || Next >= Remaining || (Next & (sizeof(ULONG) - 1)))
+                    ExRaiseStatus(STATUS_QUOTA_LIST_INCONSISTENT);
+                Remaining -= Next;
+                Entry = (PVOID)((PUCHAR)Entry + Next);
+            }
+        }
+        else if (StartSid != NULL)
+        {
+            if (PreviousMode != KernelMode)
+                ProbeForRead(StartSid, FIELD_OFFSET(SID, SubAuthority), sizeof(ULONG));
+            RtlCopyMemory(&SidHeader, StartSid, FIELD_OFFSET(SID, SubAuthority));
+            if (SidHeader.Revision != SID_REVISION ||
+                SidHeader.SubAuthorityCount > SID_MAX_SUB_AUTHORITIES)
+                ExRaiseStatus(STATUS_INVALID_SID);
+            StartLength = RtlLengthRequiredSid(SidHeader.SubAuthorityCount);
+            if (PreviousMode != KernelMode)
+                ProbeForRead(StartSid, StartLength, sizeof(ULONG));
+            AuxBuffer = ExAllocatePoolWithTag(NonPagedPool, StartLength, TAG_IOBUF);
+            if (AuxBuffer == NULL) ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+            RtlCopyMemory((PVOID)AuxBuffer, StartSid, StartLength);
+            CapturedStartSid = (PSID)AuxBuffer;
+            if (!RtlValidSid(CapturedStartSid) || RtlLengthSid(CapturedStartSid) != StartLength)
+                ExRaiseStatus(STATUS_INVALID_SID);
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        if (AuxBuffer) ExFreePoolWithTag((PVOID)AuxBuffer, TAG_IOBUF);
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    Status = ObReferenceObjectByHandle(FileHandle, 0, IoFileObjectType,
+                                       PreviousMode, (PVOID *)&FileObject, NULL);
+    if (!NT_SUCCESS(Status)) goto FreeInputs;
+    if (FileObject->Flags & FO_SYNCHRONOUS_IO)
+    {
+        Status = IopLockFileObject(FileObject, PreviousMode);
+        if (!NT_SUCCESS(Status))
+        {
+            ObDereferenceObject(FileObject);
+            goto FreeInputs;
+        }
+        LockedForSynch = TRUE;
+    }
+    DeviceObject = IoGetRelatedDeviceObject(FileObject);
+    KeClearEvent(&FileObject->Event);
+    Irp = IoAllocateIrp(DeviceObject->StackSize, TRUE);
+    if (Irp == NULL)
+    {
+        if (LockedForSynch) IopUnlockFileObject(FileObject);
+        ObDereferenceObject(FileObject);
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto FreeInputs;
+    }
+    Irp->RequestorMode = PreviousMode;
+    Irp->UserIosb = IoStatusBlock;
+    Irp->UserEvent = NULL;
+    Irp->Tail.Overlay.Thread = PsGetCurrentThread();
+    Irp->Tail.Overlay.OriginalFileObject = FileObject;
+    Irp->Tail.Overlay.AuxiliaryBuffer = (PVOID)AuxBuffer;
+    Irp->Overlay.AsynchronousParameters.UserApcRoutine = NULL;
+    Irp->Overlay.AsynchronousParameters.UserApcContext = NULL;
+    Irp->UserBuffer = Buffer;
+    Irp->AssociatedIrp.SystemBuffer = NULL;
+    Irp->MdlAddress = NULL;
+    Irp->Flags = IRP_DEFER_IO_COMPLETION;
+    _SEH2_TRY
+    {
+        if ((DeviceObject->Flags & DO_BUFFERED_IO) && Length)
+        {
+            Irp->AssociatedIrp.SystemBuffer =
+                ExAllocatePoolWithQuotaTag(NonPagedPool, Length, TAG_IOBUF);
+            Irp->Flags |= IRP_BUFFERED_IO | IRP_DEALLOCATE_BUFFER | IRP_INPUT_OPERATION;
+        }
+        else if ((DeviceObject->Flags & DO_DIRECT_IO) && Length)
+        {
+            Mdl = IoAllocateMdl(Buffer, Length, FALSE, TRUE, Irp);
+            if (Mdl == NULL) ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+            MmProbeAndLockPages(Mdl, PreviousMode, IoWriteAccess);
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        IopCleanupAfterException(FileObject, Irp, NULL, NULL);
+        if (AuxBuffer) ExFreePoolWithTag((PVOID)AuxBuffer, TAG_IOBUF);
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    StackPtr = IoGetNextIrpStackLocation(Irp);
+    StackPtr->FileObject = FileObject;
+    StackPtr->MajorFunction = IRP_MJ_QUERY_QUOTA;
+    StackPtr->Parameters.QueryQuota.Length = Length;
+    StackPtr->Parameters.QueryQuota.SidList = SidList ? (PVOID)AuxBuffer : NULL;
+    StackPtr->Parameters.QueryQuota.SidListLength = SidList ? SidListLength : 0;
+    StackPtr->Parameters.QueryQuota.StartSid = CapturedStartSid;
+    StackPtr->Flags = (RestartScan ? SL_RESTART_SCAN : 0) |
+                      (ReturnSingleEntry ? SL_RETURN_SINGLE_ENTRY : 0) |
+                      (CapturedStartSid ? SL_INDEX_SPECIFIED : 0);
+    return IopPerformSynchronousRequest(DeviceObject, Irp, FileObject, TRUE,
+                                        PreviousMode, LockedForSynch, IopOtherTransfer);
+FreeInputs:
+    if (AuxBuffer) ExFreePoolWithTag((PVOID)AuxBuffer, TAG_IOBUF);
+    return Status;
 }
 
 /*
@@ -2827,7 +3240,9 @@ NtReadFile(IN HANDLE FileHandle,
     }
 
     /* Check for invalid offset */
-    if ((CapturedByteOffset.QuadPart < 0) && (CapturedByteOffset.QuadPart != -2))
+    if ((CapturedByteOffset.QuadPart < 0) &&
+        ((CapturedByteOffset.QuadPart != -2) ||
+         !(FileObject->Flags & FO_SYNCHRONOUS_IO)))
     {
         /* -2 is FILE_USE_FILE_POINTER_POSITION */
         ObDereferenceObject(FileObject);
@@ -3055,8 +3470,137 @@ NtReadFile(IN HANDLE FileHandle,
                                         IopReadTransfer);
 }
 
+static NTSTATUS
+IopReadWriteScatter(IN HANDLE FileHandle,
+                    IN HANDLE Event OPTIONAL,
+                    IN PIO_APC_ROUTINE ApcRoutine OPTIONAL,
+                    IN PVOID ApcContext OPTIONAL,
+                    OUT PIO_STATUS_BLOCK IoStatusBlock,
+                    IN FILE_SEGMENT_ELEMENT Segments[],
+                    IN ULONG Length,
+                    IN PLARGE_INTEGER ByteOffset,
+                    IN PULONG Key OPTIONAL,
+                    IN BOOLEAN Write)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PFILE_OBJECT FileObject;
+    PDEVICE_OBJECT DeviceObject;
+    PIO_STACK_LOCATION Stack;
+    PKEVENT EventObject = NULL;
+    OBJECT_HANDLE_INFORMATION HandleInfo;
+    LARGE_INTEGER Offset;
+    ULONG CapturedKey = 0;
+    PIRP Irp;
+    NTSTATUS Status;
+    PAGED_CODE();
+
+    if (Write)
+        Status = ObReferenceFileObjectForWrite(FileHandle, PreviousMode, &FileObject, &HandleInfo);
+    else
+        Status = ObReferenceObjectByHandle(FileHandle, FILE_READ_DATA, IoFileObjectType,
+                                           PreviousMode, (PVOID *)&FileObject, NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    DeviceObject = IoGetRelatedDeviceObject(FileObject);
+    if ((FileObject->Flags & FO_SYNCHRONOUS_IO) ||
+        !(FileObject->Flags & FO_NO_INTERMEDIATE_BUFFERING) || !ByteOffset ||
+        (FileObject->CompletionContext && ApcRoutine))
+    {
+        ObDereferenceObject(FileObject);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+        {
+            ProbeForWriteIoStatusBlock(IoStatusBlock);
+            Offset = ProbeForReadLargeInteger(ByteOffset);
+            if (Key) CapturedKey = ProbeForReadUlong(Key);
+        }
+        else
+        {
+            Offset = *ByteOffset;
+            if (Key) CapturedKey = *Key;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        ObDereferenceObject(FileObject);
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (Write && !(HandleInfo.GrantedAccess & FILE_WRITE_DATA) &&
+        (HandleInfo.GrantedAccess & FILE_APPEND_DATA))
+        Offset.QuadPart = FILE_WRITE_TO_END_OF_FILE;
+
+    if ((Offset.QuadPart < 0 && !(Write && Offset.QuadPart == FILE_WRITE_TO_END_OF_FILE)) ||
+        (DeviceObject->SectorSize != 0 &&
+         ((Length % DeviceObject->SectorSize) != 0 ||
+          (Offset.QuadPart >= 0 && (Offset.QuadPart % DeviceObject->SectorSize) != 0))))
+    {
+        ObDereferenceObject(FileObject);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Event)
+    {
+        Status = ObReferenceObjectByHandle(Event, EVENT_MODIFY_STATE, ExEventObjectType,
+                                           PreviousMode, (PVOID *)&EventObject, NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            ObDereferenceObject(FileObject);
+            return Status;
+        }
+        KeClearEvent(EventObject);
+    }
+    KeClearEvent(&FileObject->Event);
+    Irp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
+    if (!Irp)
+        return IopCleanupFailedIrp(FileObject, EventObject, NULL);
+
+    Irp->Tail.Overlay.OriginalFileObject = FileObject;
+    Irp->Tail.Overlay.Thread = PsGetCurrentThread();
+    Irp->RequestorMode = PreviousMode;
+    Irp->Overlay.AsynchronousParameters.UserApcRoutine = ApcRoutine;
+    Irp->Overlay.AsynchronousParameters.UserApcContext = ApcContext;
+    Irp->UserIosb = IoStatusBlock;
+    Irp->UserEvent = EventObject;
+    Irp->Flags = IRP_NOCACHE | IRP_DEFER_IO_COMPLETION |
+                 (Write ? IRP_WRITE_OPERATION : IRP_READ_OPERATION);
+
+    _SEH2_TRY
+    {
+        if (Length != 0)
+        {
+            PMDL Mdl = IoAllocateMdl(NULL, Length, FALSE, TRUE, Irp);
+            if (!Mdl) ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+            MmProbeAndLockSelectedPages(Mdl, (PLARGE_INTEGER)Segments, PreviousMode,
+                                        Write ? IoReadAccess : IoWriteAccess);
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        IopCleanupAfterException(FileObject, Irp, EventObject, NULL);
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    Stack = IoGetNextIrpStackLocation(Irp);
+    Stack->MajorFunction = Write ? IRP_MJ_WRITE : IRP_MJ_READ;
+    Stack->FileObject = FileObject;
+    Stack->Parameters.Read.Length = Length;
+    Stack->Parameters.Read.ByteOffset = Offset;
+    Stack->Parameters.Read.Key = CapturedKey;
+    return IopPerformSynchronousRequest(DeviceObject, Irp, FileObject, TRUE,
+                                        PreviousMode, FALSE,
+                                        Write ? IopWriteTransfer : IopReadTransfer);
+}
+
 /*
- * @unimplemented
+ * @implemented
  */
 NTSTATUS
 NTAPI
@@ -3070,12 +3614,13 @@ NtReadFileScatter(IN HANDLE FileHandle,
                   IN PLARGE_INTEGER  ByteOffset,
                   IN PULONG Key OPTIONAL)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    return IopReadWriteScatter(FileHandle, Event, UserApcRoutine, UserApcContext,
+                               UserIoStatusBlock, BufferDescription, BufferLength,
+                               ByteOffset, Key, FALSE);
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 NTSTATUS
 NTAPI
@@ -3084,8 +3629,120 @@ NtSetEaFile(IN HANDLE FileHandle,
             IN PVOID EaBuffer,
             IN ULONG EaBufferSize)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    PFILE_OBJECT FileObject;
+    PDEVICE_OBJECT DeviceObject;
+    PIO_STACK_LOCATION StackPtr;
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PVOID SystemBuffer = NULL;
+    BOOLEAN LockedForSynch = FALSE;
+    ULONG ErrorOffset;
+    PIRP Irp;
+    NTSTATUS Status;
+    PAGED_CODE();
+
+    /* The file system gets its own copy of the list, checked here first */
+    if (EaBufferSize == 0)
+        return STATUS_INVALID_PARAMETER;
+
+    SystemBuffer = ExAllocatePoolWithTag(NonPagedPool, EaBufferSize, TAG_IOBUF);
+    if (!SystemBuffer)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+        {
+            ProbeForWriteIoStatusBlock(IoStatusBlock);
+            ProbeForRead(EaBuffer, EaBufferSize, sizeof(ULONG));
+        }
+        RtlCopyMemory(SystemBuffer, EaBuffer, EaBufferSize);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        ExFreePoolWithTag(SystemBuffer, TAG_IOBUF);
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    Status = IoCheckEaBufferValidity(SystemBuffer, EaBufferSize, &ErrorOffset);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(SystemBuffer, TAG_IOBUF);
+        _SEH2_TRY
+        {
+            IoStatusBlock->Status = Status;
+            IoStatusBlock->Information = ErrorOffset;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+        return Status;
+    }
+
+    Status = ObReferenceObjectByHandle(FileHandle,
+                                       FILE_WRITE_EA,
+                                       IoFileObjectType,
+                                       PreviousMode,
+                                       (PVOID *)&FileObject,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(SystemBuffer, TAG_IOBUF);
+        return Status;
+    }
+
+    if (FileObject->Flags & FO_SYNCHRONOUS_IO)
+    {
+        Status = IopLockFileObject(FileObject, PreviousMode);
+        if (!NT_SUCCESS(Status))
+        {
+            ObDereferenceObject(FileObject);
+            ExFreePoolWithTag(SystemBuffer, TAG_IOBUF);
+            return Status;
+        }
+        LockedForSynch = TRUE;
+    }
+
+    DeviceObject = IoGetRelatedDeviceObject(FileObject);
+    KeClearEvent(&FileObject->Event);
+
+    Irp = IoAllocateIrp(DeviceObject->StackSize, TRUE);
+    if (!Irp)
+    {
+        if (LockedForSynch) IopUnlockFileObject(FileObject);
+        ObDereferenceObject(FileObject);
+        ExFreePoolWithTag(SystemBuffer, TAG_IOBUF);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Irp->RequestorMode = PreviousMode;
+    Irp->UserIosb = IoStatusBlock;
+    Irp->UserEvent = NULL;
+    Irp->Tail.Overlay.Thread = PsGetCurrentThread();
+    Irp->Tail.Overlay.OriginalFileObject = FileObject;
+    Irp->Overlay.AsynchronousParameters.UserApcRoutine = NULL;
+    Irp->Overlay.AsynchronousParameters.UserApcContext = NULL;
+    Irp->MdlAddress = NULL;
+    Irp->UserBuffer = EaBuffer;
+
+    /* The I/O manager frees the copy when the IRP completes */
+    Irp->AssociatedIrp.SystemBuffer = SystemBuffer;
+    Irp->Flags = IRP_BUFFERED_IO | IRP_DEALLOCATE_BUFFER | IRP_DEFER_IO_COMPLETION;
+
+    StackPtr = IoGetNextIrpStackLocation(Irp);
+    StackPtr->FileObject = FileObject;
+    StackPtr->MajorFunction = IRP_MJ_SET_EA;
+    StackPtr->Parameters.SetEa.Length = EaBufferSize;
+
+    return IopPerformSynchronousRequest(DeviceObject,
+                                        Irp,
+                                        FileObject,
+                                        TRUE,
+                                        PreviousMode,
+                                        LockedForSynch,
+                                        IopOtherTransfer);
 }
 
 /*
@@ -3176,14 +3833,25 @@ NtSetInformationFile(IN HANDLE FileHandle,
         }
     }
 
-    /* Reference the Handle */
-    Status = ObReferenceObjectByHandle(FileHandle,
-                                       IopSetOperationAccess
-                                       [FileInformationClass],
-                                       IoFileObjectType,
-                                       PreviousMode,
-                                       (PVOID *)&FileObject,
-                                       NULL);
+    /* Reference the Handle. Vista+ pure-hint info classes (notification mode,
+     * priority hint, IOSB range) require no specific access mask. */
+    {
+        ACCESS_MASK DesiredAccess = IopSetOperationAccess[FileInformationClass];
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+        if (FileInformationClass == FileIoCompletionNotificationInformation ||
+            FileInformationClass == FileIoStatusBlockRangeInformation ||
+            FileInformationClass == FileIoPriorityHintInformation)
+        {
+            DesiredAccess = 0;
+        }
+#endif
+        Status = ObReferenceObjectByHandle(FileHandle,
+                                           DesiredAccess,
+                                           IoFileObjectType,
+                                           PreviousMode,
+                                           (PVOID *)&FileObject,
+                                           NULL);
+    }
     if (!NT_SUCCESS(Status)) return Status;
 
     /* Check if this is a direct open or not */
@@ -3375,7 +4043,43 @@ NtSetInformationFile(IN HANDLE FileHandle,
         Irp->IoStatus.Status = Status;
         Irp->IoStatus.Information = 0;
     }
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+    else if (FileInformationClass == FileIoCompletionNotificationInformation)
+    {
+        /* Vista+ optimisation hint set via kernel32!SetFileCompletionNotificationModes.
+         * Validate the flags, store them on the FileObject, complete locally - the
+         * driver doesn't need to see this IRP. */
+        PFILE_IO_COMPLETION_NOTIFICATION_INFORMATION ioNotif =
+            (PFILE_IO_COMPLETION_NOTIFICATION_INFORMATION)Irp->AssociatedIrp.SystemBuffer;
+        ULONG flags = ioNotif->Flags;
+
+        if (flags & ~(FILE_SKIP_COMPLETION_PORT_ON_SUCCESS |
+                      FILE_SKIP_SET_EVENT_ON_HANDLE |
+                      FILE_SKIP_SET_USER_EVENT_ON_FAST_IO))
+        {
+            Status = STATUS_SUCCESS;
+        }
+        else if (FileObject->Flags & FO_SYNCHRONOUS_IO)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+        }
+        else
+        {
+            if (flags & FILE_SKIP_COMPLETION_PORT_ON_SUCCESS)
+                FileObject->Flags |= FO_SKIP_COMPLETION_PORT;
+            if (flags & FILE_SKIP_SET_EVENT_ON_HANDLE)
+                FileObject->Flags |= FO_SKIP_SET_EVENT;
+            if (flags & FILE_SKIP_SET_USER_EVENT_ON_FAST_IO)
+                FileObject->Flags |= FO_SKIP_SET_FAST_IO;
+            Status = STATUS_SUCCESS;
+        }
+
+        Irp->IoStatus.Status = Status;
+        Irp->IoStatus.Information = 0;
+    }
+#endif
     else if (FileInformationClass == FileRenameInformation ||
+             FileInformationClass == FileRenameInformationEx ||
              FileInformationClass == FileLinkInformation ||
              FileInformationClass == FileMoveClusterInformation)
     {
@@ -3398,7 +4102,10 @@ NtSetInformationFile(IN HANDLE FileHandle,
             }
             else
             {
-                StackPtr->Parameters.SetFile.ReplaceIfExists = RenameInfo->ReplaceIfExists;
+                StackPtr->Parameters.SetFile.ReplaceIfExists =
+                    FileInformationClass == FileRenameInformationEx ?
+                    BooleanFlagOn(RenameInfo->Flags, FILE_RENAME_REPLACE_IF_EXISTS) :
+                    RenameInfo->ReplaceIfExists;
             }
 
             /* If we got fully path OR relative target, attempt a parent directory open */
@@ -3530,7 +4237,7 @@ NtSetInformationFile(IN HANDLE FileHandle,
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 NTSTATUS
 NTAPI
@@ -3539,8 +4246,120 @@ NtSetQuotaInformationFile(IN HANDLE FileHandle,
                           IN PVOID Buffer,
                           IN ULONG BufferLength)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    PFILE_OBJECT FileObject;
+    PDEVICE_OBJECT DeviceObject;
+    PIO_STACK_LOCATION StackPtr;
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PVOID SystemBuffer = NULL;
+    BOOLEAN LockedForSynch = FALSE;
+    ULONG ErrorOffset;
+    PIRP Irp;
+    NTSTATUS Status;
+    PAGED_CODE();
+
+    /* The file system gets its own copy of the list, checked here first */
+    if (BufferLength == 0)
+        return STATUS_INVALID_PARAMETER;
+
+    SystemBuffer = ExAllocatePoolWithTag(NonPagedPool, BufferLength, TAG_IOBUF);
+    if (!SystemBuffer)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+        {
+            ProbeForWriteIoStatusBlock(IoStatusBlock);
+            ProbeForRead(Buffer, BufferLength, sizeof(ULONG));
+        }
+        RtlCopyMemory(SystemBuffer, Buffer, BufferLength);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        ExFreePoolWithTag(SystemBuffer, TAG_IOBUF);
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    Status = IoCheckQuotaBufferValidity(SystemBuffer, BufferLength, &ErrorOffset);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(SystemBuffer, TAG_IOBUF);
+        _SEH2_TRY
+        {
+            IoStatusBlock->Status = Status;
+            IoStatusBlock->Information = ErrorOffset;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+        return Status;
+    }
+
+    Status = ObReferenceObjectByHandle(FileHandle,
+                                       FILE_WRITE_DATA,
+                                       IoFileObjectType,
+                                       PreviousMode,
+                                       (PVOID *)&FileObject,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(SystemBuffer, TAG_IOBUF);
+        return Status;
+    }
+
+    if (FileObject->Flags & FO_SYNCHRONOUS_IO)
+    {
+        Status = IopLockFileObject(FileObject, PreviousMode);
+        if (!NT_SUCCESS(Status))
+        {
+            ObDereferenceObject(FileObject);
+            ExFreePoolWithTag(SystemBuffer, TAG_IOBUF);
+            return Status;
+        }
+        LockedForSynch = TRUE;
+    }
+
+    DeviceObject = IoGetRelatedDeviceObject(FileObject);
+    KeClearEvent(&FileObject->Event);
+
+    Irp = IoAllocateIrp(DeviceObject->StackSize, TRUE);
+    if (!Irp)
+    {
+        if (LockedForSynch) IopUnlockFileObject(FileObject);
+        ObDereferenceObject(FileObject);
+        ExFreePoolWithTag(SystemBuffer, TAG_IOBUF);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Irp->RequestorMode = PreviousMode;
+    Irp->UserIosb = IoStatusBlock;
+    Irp->UserEvent = NULL;
+    Irp->Tail.Overlay.Thread = PsGetCurrentThread();
+    Irp->Tail.Overlay.OriginalFileObject = FileObject;
+    Irp->Overlay.AsynchronousParameters.UserApcRoutine = NULL;
+    Irp->Overlay.AsynchronousParameters.UserApcContext = NULL;
+    Irp->MdlAddress = NULL;
+    Irp->UserBuffer = Buffer;
+
+    /* The I/O manager frees the copy when the IRP completes */
+    Irp->AssociatedIrp.SystemBuffer = SystemBuffer;
+    Irp->Flags = IRP_BUFFERED_IO | IRP_DEALLOCATE_BUFFER | IRP_DEFER_IO_COMPLETION;
+
+    StackPtr = IoGetNextIrpStackLocation(Irp);
+    StackPtr->FileObject = FileObject;
+    StackPtr->MajorFunction = IRP_MJ_SET_QUOTA;
+    StackPtr->Parameters.SetQuota.Length = BufferLength;
+
+    return IopPerformSynchronousRequest(DeviceObject,
+                                        Irp,
+                                        FileObject,
+                                        TRUE,
+                                        PreviousMode,
+                                        LockedForSynch,
+                                        IopOtherTransfer);
 }
 
 /*
@@ -3890,7 +4709,9 @@ NtWriteFile(IN HANDLE FileHandle,
     }
 
     /* Check for invalid offset */
-    if (CapturedByteOffset.QuadPart < -2)
+    if ((CapturedByteOffset.QuadPart < -2) ||
+        ((CapturedByteOffset.QuadPart == -2) &&
+         !(FileObject->Flags & FO_SYNCHRONOUS_IO)))
     {
         /* -1 is FILE_WRITE_TO_END_OF_FILE */
         /* -2 is FILE_USE_FILE_POINTER_POSITION */
@@ -3940,8 +4761,10 @@ NtWriteFile(IN HANDLE FileHandle,
             return Status;
         }
 
-        /* Check if we don't have a byte offset available */
-        if (!(ByteOffset) ||
+        /* Check if we don't have a byte offset available. An append operation
+         * has its own: without this it would write over the file's beginning */
+        if ((!(ByteOffset) &&
+             (CapturedByteOffset.QuadPart != -1)) ||
             ((CapturedByteOffset.u.LowPart == FILE_USE_FILE_POINTER_POSITION) &&
              (CapturedByteOffset.u.HighPart == -1)))
         {
@@ -4047,6 +4870,12 @@ NtWriteFile(IN HANDLE FileHandle,
     StackPtr->Parameters.Write.Length = Length;
     StackPtr->Parameters.Write.ByteOffset = CapturedByteOffset;
 
+    if ((PreviousMode != KernelMode) && !Buffer && Length)
+    {
+        IopCleanupAfterException(FileObject, Irp, EventObject, NULL);
+        return STATUS_ACCESS_VIOLATION;
+    }
+
     /* Check if this is buffered I/O */
     if (DeviceObject->Flags & DO_BUFFERED_IO)
     {
@@ -4139,8 +4968,9 @@ NtWriteFileGather(IN HANDLE FileHandle,
                   IN PLARGE_INTEGER ByteOffset,
                   IN PULONG Key OPTIONAL)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    return IopReadWriteScatter(FileHandle, Event, UserApcRoutine, UserApcContext,
+                               UserIoStatusBlock, BufferDescription, BufferLength,
+                               ByteOffset, Key, TRUE);
 }
 
 /*

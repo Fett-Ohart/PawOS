@@ -556,6 +556,7 @@ extern "C" {
 #if (_WIN32_WINNT >= 0x0500)
 #define REPLACEFILE_WRITE_THROUGH 0x00000001
 #define REPLACEFILE_IGNORE_MERGE_ERRORS 0x00000002
+#define REPLACEFILE_IGNORE_ACL_ERRORS   0x00000004
 #endif /* (_WIN32_WINNT >= 0x0500) */
 #if (_WIN32_WINNT >= 0x0400)
 #define FIBER_FLAG_FLOAT_SWITCH 0x1
@@ -1487,6 +1488,17 @@ HANDLE WINAPI CreateMemoryResourceNotification(MEMORY_RESOURCE_NOTIFICATION_TYPE
 HANDLE WINAPI CreateMutexA(LPSECURITY_ATTRIBUTES,BOOL,LPCSTR);
 HANDLE WINAPI CreateMutexW(LPSECURITY_ATTRIBUTES,BOOL,LPCWSTR);
 #if (_WIN32_WINNT >= 0x0600)
+#define PRIVATE_NAMESPACE_FLAG_DESTROY 0x00000001
+HANDLE WINAPI CreatePrivateNamespaceA(LPSECURITY_ATTRIBUTES,LPVOID,LPCSTR);
+HANDLE WINAPI CreatePrivateNamespaceW(LPSECURITY_ATTRIBUTES,LPVOID,LPCWSTR);
+BOOLEAN WINAPI ClosePrivateNamespace(HANDLE,ULONG);
+HANDLE WINAPI CreateBoundaryDescriptorA(LPCSTR,ULONG);
+HANDLE WINAPI CreateBoundaryDescriptorW(LPCWSTR,ULONG);
+BOOL WINAPI AddSIDToBoundaryDescriptor(HANDLE*,PSID);
+BOOL WINAPI AddIntegrityLabelToBoundaryDescriptor(HANDLE*,PSID);
+VOID WINAPI DeleteBoundaryDescriptor(HANDLE);
+#endif
+#if (_WIN32_WINNT >= 0x0600)
 HANDLE WINAPI CreateMutexExA(LPSECURITY_ATTRIBUTES,LPCSTR,DWORD,DWORD);
 HANDLE WINAPI CreateMutexExW(LPSECURITY_ATTRIBUTES,LPCWSTR,DWORD,DWORD);
 #endif
@@ -1690,6 +1702,10 @@ HANDLE WINAPI FindFirstFileExA(LPCSTR,FINDEX_INFO_LEVELS,PVOID,FINDEX_SEARCH_OPS
 HANDLE WINAPI FindFirstFileExW(LPCWSTR,FINDEX_INFO_LEVELS,PVOID,FINDEX_SEARCH_OPS,PVOID,DWORD);
 #if (_WIN32_WINNT >= 0x0501)
 HANDLE WINAPI FindFirstStreamW(_In_ LPCWSTR, _In_ STREAM_INFO_LEVELS, _Out_ LPVOID, _Reserved_ DWORD);
+#endif
+#if (_WIN32_WINNT >= 0x0600)
+HANDLE WINAPI FindFirstFileNameW(_In_ LPCWSTR, _In_ DWORD, _Inout_ LPDWORD, _Out_ PWSTR);
+BOOL WINAPI FindNextFileNameW(_In_ HANDLE, _Inout_ LPDWORD, _Out_ PWSTR);
 #endif
 BOOL WINAPI FindFirstFreeAce(PACL,PVOID*);
 
@@ -2642,6 +2658,10 @@ HANDLE WINAPI OpenFileMappingA(_In_ DWORD, _In_ BOOL, _In_ LPCSTR);
 HANDLE WINAPI OpenFileMappingW(DWORD,BOOL,LPCWSTR);
 _Ret_maybenull_ HANDLE WINAPI OpenMutexA(_In_ DWORD, _In_ BOOL, _In_ LPCSTR);
 HANDLE WINAPI OpenMutexW(DWORD,BOOL,LPCWSTR);
+#if (_WIN32_WINNT >= 0x0600)
+HANDLE WINAPI OpenPrivateNamespaceA(LPVOID,LPCSTR);
+HANDLE WINAPI OpenPrivateNamespaceW(LPVOID,LPCWSTR);
+#endif
 HANDLE WINAPI OpenProcess(DWORD,BOOL,DWORD);
 BOOL WINAPI OpenProcessToken(HANDLE,DWORD,PHANDLE);
 _Ret_maybenull_ HANDLE WINAPI OpenSemaphoreA(_In_ DWORD, _In_ BOOL, _In_ LPCSTR);
@@ -3045,12 +3065,14 @@ SetFirmwareEnvironmentVariableExA(
 #define SetFirmwareEnvironmentVariableEx SetFirmwareEnvironmentVariableExA
 #endif
 
+#if (NTDDI_VERSION >= NTDDI_VISTA)
 _Success_(return)
 WINBASEAPI
 BOOL
 WINAPI
 GetFirmwareType(
     _Out_ PFIRMWARE_TYPE FirmwareType);
+#endif /* (NTDDI_VERSION >= NTDDI_VISTA) — PFIRMWARE_TYPE is only declared at this NTDDI level */
 
 #endif /* _WIN32_WINNT >= 0x0602 */
 
@@ -3197,6 +3219,11 @@ VOID WINAPI WakeAllConditionVariable(PCONDITION_VARIABLE);
 BOOL WINAPI WinLoadTrustProvider(GUID*);
 BOOL WINAPI Wow64DisableWow64FsRedirection(PVOID*);
 BOOLEAN WINAPI Wow64EnableWow64FsRedirection(_In_ BOOLEAN);
+#if (_WIN32_WINNT >= 0x0600)
+BOOL WINAPI Wow64GetThreadContext(_In_ HANDLE, _Inout_ PWOW64_CONTEXT);
+BOOL WINAPI Wow64SetThreadContext(_In_ HANDLE, _In_ CONST WOW64_CONTEXT*);
+DWORD WINAPI Wow64SuspendThread(_In_ HANDLE);
+#endif
 BOOL WINAPI Wow64RevertWow64FsRedirection(PVOID);
 DWORD WINAPI WriteEncryptedFileRaw(_In_ PFE_IMPORT_FUNC, _In_opt_ PVOID, _In_ PVOID);
 BOOL WINAPI WriteFile(HANDLE,LPCVOID,DWORD,LPDWORD,LPOVERLAPPED);
@@ -3440,6 +3467,11 @@ typedef PCACTCTXW PCACTCTX;
 #define OpenEventLog OpenEventLogW
 #define OpenFileMapping OpenFileMappingW
 #define OpenMutex OpenMutexW
+#if (_WIN32_WINNT >= 0x0600)
+#define CreateBoundaryDescriptor CreateBoundaryDescriptorW
+#define CreatePrivateNamespace CreatePrivateNamespaceW
+#define OpenPrivateNamespace OpenPrivateNamespaceW
+#endif
 #define OpenSemaphore OpenSemaphoreW
 #define OutputDebugString OutputDebugStringW
 #define PrivilegedServiceAuditAlarm PrivilegedServiceAuditAlarmW
@@ -3647,6 +3679,11 @@ typedef ENUMRESTYPEPROCA ENUMRESTYPEPROC;
 #define OpenEventLog OpenEventLogA
 #define OpenFileMapping OpenFileMappingA
 #define OpenMutex OpenMutexA
+#if (_WIN32_WINNT >= 0x0600)
+#define CreateBoundaryDescriptor CreateBoundaryDescriptorA
+#define CreatePrivateNamespace CreatePrivateNamespaceA
+#define OpenPrivateNamespace OpenPrivateNamespaceA
+#endif
 #define OpenSemaphore OpenSemaphoreA
 #define OutputDebugString OutputDebugStringA
 #define PrivilegedServiceAuditAlarm PrivilegedServiceAuditAlarmA

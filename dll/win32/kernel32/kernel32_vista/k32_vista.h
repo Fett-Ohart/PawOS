@@ -6,9 +6,10 @@
 #include <windef.h>
 #include <winbase.h>
 
-/* Redefine NTDDI_VERSION to 2K3 SP1 to get correct NDK definitions */
-#undef NTDDI_VERSION
-#define NTDDI_VERSION NTDDI_WS03SP1
+/* NTDDI_VERSION is set globally from REACTOS_TARGET_NT (and overridden to
+ * 0x600 here by CMakeLists.txt). Do not force WS03SP1 - that would silently
+ * downgrade NDK struct layouts and create the same ABI mismatches that hid
+ * RAM in System Properties (see kernel32/k32.h fix). */
 
 #define NTOS_MODE_USER
 #include <ndk/iofuncs.h>
@@ -22,3 +23,23 @@
 
 /* Internal Kernel32 Header */
 #include "../include/kernel32.h"
+
+typedef NTSTATUS (NTAPI *K32_RTL_LCID_TO_LOCALE_NAME)(
+    LCID,
+    PUNICODE_STRING,
+    ULONG,
+    BOOLEAN);
+
+typedef NTSTATUS (NTAPI *K32_RTL_LOCALE_NAME_TO_LCID)(
+    PCWSTR,
+    PLCID,
+    ULONG);
+
+FORCEINLINE PVOID
+K32VistaGetNtdllProc(
+    _In_ PCSTR Name)
+{
+    HMODULE Ntdll = GetModuleHandleW(L"ntdll.dll");
+
+    return Ntdll ? GetProcAddress(Ntdll, Name) : NULL;
+}

@@ -382,7 +382,13 @@ ThemePreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR 
         }
         case WM_NCCREATE:
         {
-            PWND_DATA pwndData = ThemeGetWndData(hWnd);
+            PWND_DATA pwndData;
+
+            /* The first text program after logging on: csrss still has the look of the logon screen */
+            if (UXTHEME_InConsoleServer() && !GetParent(hWnd))
+                UXTHEME_LoadTheme(TRUE);
+
+            pwndData = ThemeGetWndData(hWnd);
             if (pwndData == NULL)
                 return 0;
             pwndData->DirtyThemeRegion = TRUE;
@@ -736,7 +742,7 @@ ThemeHooksInstall()
         PREGISTER_UAH_WINXP lpfuncxp = (PREGISTER_UAH_WINXP)lpFunc;
         ret = lpfuncxp(hDllInst, ThemeInitApiHook);
     }
-    else if ( osvi.dwMajorVersion == 5 && osvi.dwMinorVersion == 2)
+    else if ( osvi.dwMajorVersion > 5 || osvi.dwMinorVersion == 2) /* PawOS: our user32 takes this form whatever version it reports */
     {
         PREGISTER_UUAH_WIN2003 lpfunc2003 = (PREGISTER_UUAH_WIN2003)lpFunc;
         USERAPIHOOKINFO uah;

@@ -123,6 +123,7 @@ struct ClassInstallParams
 {
     PSP_PROPCHANGE_PARAMS PropChangeParams;
     PSP_ADDPROPERTYPAGE_DATA AddPropertyPageData;
+    PSP_REMOVEDEVICE_PARAMS RemoveDeviceParams;
 };
 
 struct DeviceInfo /* Element of DeviceInfoSet.ListHead */
@@ -313,7 +314,25 @@ SETUP_CreateDevicesList(
     IN OUT struct DeviceInfoSet *list,
     IN PCWSTR MachineName OPTIONAL,
     IN CONST GUID *Class OPTIONAL,
-    IN PCWSTR Enumerator OPTIONAL);
+    IN PCWSTR Enumerator OPTIONAL,
+    IN BOOL OnlyPresentDevices);
+
+/* driverstore.c */
+
+BOOL
+SETUP_GetDriverPackageDirectory(
+    _In_ PCWSTR OemInf,
+    _Out_writes_(Chars) PWSTR Directory,
+    _In_ DWORD Chars);
+
+BOOL
+SETUP_StageDriverPackage(
+    _In_ PCWSTR SourceInf,
+    _In_ PCWSTR OemInf);
+
+VOID
+SETUP_DeleteDriverPackage(
+    _In_ PCWSTR OemInf);
 
 HKEY SETUPDI_CreateDevKey(HKEY RootKey, struct DeviceInfo *devInfo, REGSAM samDesired);
 HKEY SETUPDI_CreateDrvKey(HKEY RootKey, struct DeviceInfo *devInfo, UUID *ClassGuid, REGSAM samDesired);

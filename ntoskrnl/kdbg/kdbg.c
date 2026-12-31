@@ -17,6 +17,7 @@
 static ULONG KdbgNextApiNumber = DbgKdContinueApi;
 static CONTEXT KdbgContext;
 static EXCEPTION_RECORD64 KdbgExceptionRecord;
+static USHORT KdbgProcessorNumber = 0;
 static BOOLEAN KdbgFirstChanceException;
 static NTSTATUS KdbgContinueStatus = STATUS_SUCCESS;
 
@@ -98,6 +99,14 @@ KdSendPacket(
         else if (WaitStateChange->NewState == DbgKdExceptionStateChange)
         {
             KdbgNextApiNumber = DbgKdGetContextApi;
+            /* Remember which processor reported the exception. KdpGetContext()
+             * and KdpSetContext() address KiProcessorBlock[State->Processor],
+             * so leaving it at zero makes them read and write processor 0's
+             * frozen ProcessorState instead of the faulting processor's
+             * context: KDBG would display an innocent frozen CPU's registers,
+             * and any context change (clearing the trap flag, stepping) would
+             * be injected into that CPU instead of the one that trapped. */
+            KdbgProcessorNumber = WaitStateChange->Processor;
             KdbgExceptionRecord = WaitStateChange->u.Exception.ExceptionRecord;
             KdbgFirstChanceException = WaitStateChange->u.Exception.FirstChance;
             return;
@@ -113,12 +122,20 @@ KdSendPacket(
             /* Check if this is an assertion failure */
             if (KdbgExceptionRecord.ExceptionCode == STATUS_ASSERTION_FAILURE)
             {
+#ifdef _M_ARM64
+                KeSetContextPc(&KdbgContext, KeGetContextPc(&KdbgContext) + KD_BREAKPOINT_SIZE);
+#else
                 /* Bump EIP to the instruction following the int 2C */
                 KeSetContextPc(&KdbgContext, KeGetContextPc(&KdbgContext) + 2);
+#endif
             }
 
             Result = KdbEnterDebuggerException(&KdbgExceptionRecord,
+#ifdef _M_ARM64
+                                               ((KdbgContext.Cpsr >> 2) & 3) == 0 ? UserMode : KernelMode,
+#else
                                                KdbgContext.SegCs & 1,
+#endif
                                                &KdbgContext,
                                                KdbgFirstChanceException);
 #if 0
@@ -180,6 +197,7 @@ KdReceivePacket(
         if (KdbgNextApiNumber == DbgKdGetContextApi)
         {
             ManipulateState->ApiNumber = DbgKdGetContextApi;
+            ManipulateState->Processor = KdbgProcessorNumber;
             MessageData->Length = 0;
             MessageData->Buffer = (PCHAR)&KdbgContext;
             return KdPacketReceived;
@@ -187,6 +205,7 @@ KdReceivePacket(
         else if (KdbgNextApiNumber == DbgKdSetContextApi)
         {
             ManipulateState->ApiNumber = DbgKdSetContextApi;
+            ManipulateState->Processor = KdbgProcessorNumber;
             MessageData->Length = sizeof(KdbgContext);
             MessageData->Buffer = (PCHAR)&KdbgContext;
             return KdPacketReceived;

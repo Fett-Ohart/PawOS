@@ -704,9 +704,402 @@ Test_ProcQueryAlignmentProbe(void)
     }
 }
 
+static
+void
+Test_ProcessLimitedQuery(void)
+{
+    /*
+     * Since Vista these classes only need PROCESS_QUERY_LIMITED_INFORMATION,
+     * see "Process Security and Access Rights" and GetProcessTimes,
+     * GetProcessIoCounters, GetProcessHandleCount, GetPriorityClass,
+     * GetProcessPriorityBoost, QueryFullProcessImageName and IsWow64Process.
+     * .NET opens a process this way for Process.StartTime.
+     */
+    NTSTATUS Status;
+    HANDLE ProcessHandle;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    CLIENT_ID ClientId;
+    KERNEL_USER_TIMES Times;
+    IO_COUNTERS IoCounters;
+    ULONG HandleCount;
+    DECLSPEC_ALIGN(4) PROCESS_PRIORITY_CLASS PriorityClass;
+    ULONG PriorityBoost;
+    ULONG_PTR Wow64;
+    ULONG Length;
+    union
+    {
+        UNICODE_STRING String;
+        UCHAR Buffer[sizeof(UNICODE_STRING) + MAX_PATH * sizeof(WCHAR)];
+    } ImageName;
+
+    InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
+    ClientId.UniqueProcess = NtCurrentTeb()->ClientId.UniqueProcess;
+    ClientId.UniqueThread = NULL;
+    Status = NtOpenProcess(&ProcessHandle,
+                           PROCESS_QUERY_LIMITED_INFORMATION,
+                           &ObjectAttributes,
+                           &ClientId);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    /* The handle really is limited */
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessDebugPort,
+                                       &Wow64,
+                                       sizeof(HANDLE),
+                                       NULL);
+    ok_hex(Status, STATUS_ACCESS_DENIED);
+
+    RtlZeroMemory(&Times, sizeof(Times));
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessTimes,
+                                       &Times,
+                                       sizeof(Times),
+                                       NULL);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok(Times.CreateTime.QuadPart != 0 && Times.CreateTime.QuadPart < TestStartTime.QuadPart,
+       "CreateTime is %I64u, expected < %I64u\n", Times.CreateTime.QuadPart, TestStartTime.QuadPart);
+
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessIoCounters,
+                                       &IoCounters,
+                                       sizeof(IoCounters),
+                                       NULL);
+    ok_hex(Status, STATUS_SUCCESS);
+
+    HandleCount = 0;
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessHandleCount,
+                                       &HandleCount,
+                                       sizeof(HandleCount),
+                                       NULL);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok(HandleCount != 0, "HandleCount is 0\n");
+
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessPriorityClass,
+                                       &PriorityClass,
+                                       sizeof(PriorityClass),
+                                       NULL);
+    ok_hex(Status, STATUS_SUCCESS);
+
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessPriorityBoost,
+                                       &PriorityBoost,
+                                       sizeof(PriorityBoost),
+                                       NULL);
+    ok_hex(Status, STATUS_SUCCESS);
+
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessWow64Information,
+                                       &Wow64,
+                                       sizeof(Wow64),
+                                       NULL);
+    ok_hex(Status, STATUS_SUCCESS);
+
+    Length = 0;
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessImageFileName,
+                                       &ImageName,
+                                       sizeof(ImageName),
+                                       &Length);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok(Length > sizeof(UNICODE_STRING), "Length is %lu\n", Length);
+
+    Length = 0;
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessImageFileNameWin32,
+                                       &ImageName,
+                                       sizeof(ImageName),
+                                       &Length);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok(Length > sizeof(UNICODE_STRING), "Length is %lu\n", Length);
+
+    NtClose(ProcessHandle);
+}
+
+static volatile LONG CycleSpinnerRunning, CycleSpinnerStop;
+
+static
+DWORD
+WINAPI
+CycleSpinner(PVOID Parameter)
+{
+    InterlockedExchange(&CycleSpinnerRunning, 1);
+    while (!CycleSpinnerStop)
+        YieldProcessor();
+    return 0;
+}
+
+/* The cycles of a thread of the process that is running on another processor
+ * are included, though it has not been switched out since */
+static
+void
+Test_ProcessCycleTimeOtherProcessor(void)
+{
+    PS_PROCESS_CYCLE_TIME_INFORMATION CycleInfo1, CycleInfo2;
+    ULONG64 Elapsed, Used;
+    SYSTEM_INFO SystemInfo;
+    DWORD_PTR OldAffinity;
+    NTSTATUS Status;
+    HANDLE Thread;
+
+    GetSystemInfo(&SystemInfo);
+    if (SystemInfo.dwNumberOfProcessors < 2)
+    {
+        skip("Only one processor\n");
+        return;
+    }
+
+    OldAffinity = SetThreadAffinityMask(GetCurrentThread(), 1);
+    ok(OldAffinity != 0, "SetThreadAffinityMask failed with %lu\n", GetLastError());
+    CycleSpinnerRunning = CycleSpinnerStop = 0;
+    Thread = CreateThread(NULL, 0, CycleSpinner, NULL, CREATE_SUSPENDED, NULL);
+    ok(Thread != NULL, "CreateThread failed with %lu\n", GetLastError());
+    if (!Thread)
+        goto Restore;
+    ok(SetThreadAffinityMask(Thread, 2) != 0, "SetThreadAffinityMask failed with %lu\n", GetLastError());
+    ResumeThread(Thread);
+    while (!CycleSpinnerRunning)
+        Sleep(1);
+
+    /* This thread sleeps meanwhile: about all the cycles are the spinner's */
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                       &CycleInfo1, sizeof(CycleInfo1), NULL);
+    ok_hex(Status, STATUS_SUCCESS);
+    Sleep(500);
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                       &CycleInfo2, sizeof(CycleInfo2), NULL);
+    ok_hex(Status, STATUS_SUCCESS);
+
+    Elapsed = CycleInfo2.CurrentCycleCount - CycleInfo1.CurrentCycleCount;
+    Used = CycleInfo2.AccumulatedCycles - CycleInfo1.AccumulatedCycles;
+    ok(Used >= Elapsed / 2, "%I64u cycles used in %I64u\n", Used, Elapsed);
+
+    InterlockedExchange(&CycleSpinnerStop, 1);
+    WaitForSingleObject(Thread, INFINITE);
+    CloseHandle(Thread);
+Restore:
+    SetThreadAffinityMask(GetCurrentThread(), OldAffinity);
+}
+
+static
+DWORD
+WINAPI
+CycleSwitcher(PVOID Parameter)
+{
+    while (!CycleSpinnerStop)
+        Sleep(0);
+    return 0;
+}
+
+/* The cycles of threads that are switched in and out on another processor
+ * meanwhile are counted once: the cycle time never goes back */
+static
+void
+Test_ProcessCycleTimeSwitching(void)
+{
+    PS_PROCESS_CYCLE_TIME_INFORMATION CycleInfo;
+    ULONG64 Last = 0, Decreases = 0;
+    SYSTEM_INFO SystemInfo;
+    DWORD_PTR OldAffinity;
+    NTSTATUS Status;
+    HANDLE Threads[2];
+    ULONG i, Created = 0;
+
+    GetSystemInfo(&SystemInfo);
+    if (SystemInfo.dwNumberOfProcessors < 2)
+    {
+        skip("Only one processor\n");
+        return;
+    }
+
+    OldAffinity = SetThreadAffinityMask(GetCurrentThread(), 1);
+    ok(OldAffinity != 0, "SetThreadAffinityMask failed with %lu\n", GetLastError());
+    CycleSpinnerStop = 0;
+    /* Two threads that yield to each other on the second processor */
+    for (Created = 0; Created < RTL_NUMBER_OF(Threads); Created++)
+    {
+        Threads[Created] = CreateThread(NULL, 0, CycleSwitcher, NULL, CREATE_SUSPENDED, NULL);
+        ok(Threads[Created] != NULL, "CreateThread failed with %lu\n", GetLastError());
+        if (!Threads[Created])
+            goto Stop;
+        ok(SetThreadAffinityMask(Threads[Created], 2) != 0, "SetThreadAffinityMask failed with %lu\n", GetLastError());
+        ResumeThread(Threads[Created]);
+    }
+
+    for (i = 0; i < 200000; i++)
+    {
+        Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                           &CycleInfo, sizeof(CycleInfo), NULL);
+        if (Status != STATUS_SUCCESS)
+        {
+            ok_hex(Status, STATUS_SUCCESS);
+            break;
+        }
+        if (CycleInfo.AccumulatedCycles < Last)
+            Decreases++;
+        Last = CycleInfo.AccumulatedCycles;
+    }
+    ok(Decreases == 0, "The cycle time went back %I64u times\n", Decreases);
+
+Stop:
+    InterlockedExchange(&CycleSpinnerStop, 1);
+    for (i = 0; i < Created; i++)
+    {
+        WaitForSingleObject(Threads[i], INFINITE);
+        CloseHandle(Threads[i]);
+    }
+    SetThreadAffinityMask(GetCurrentThread(), OldAffinity);
+}
+
+static
+void
+Test_ProcessCycleTime(void)
+{
+    PS_PROCESS_CYCLE_TIME_INFORMATION CycleInfo1, CycleInfo2;
+    NTSTATUS Status;
+    ULONG Length;
+    volatile ULONG Spin;
+
+    if (GetNTVersion() < _WIN32_WINNT_VISTA)
+    {
+        Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                           &CycleInfo1, sizeof(CycleInfo1), NULL);
+        ok_hex(Status, STATUS_INVALID_INFO_CLASS);
+        return;
+    }
+
+    /* The structure is the only accepted length */
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                       &CycleInfo1, sizeof(CycleInfo1) - 1, NULL);
+    ok_hex(Status, STATUS_INFO_LENGTH_MISMATCH);
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                       &CycleInfo1, sizeof(CycleInfo1) + 1, NULL);
+    ok_hex(Status, STATUS_INFO_LENGTH_MISMATCH);
+
+    Length = 0xdeadbeef;
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                       &CycleInfo1, sizeof(CycleInfo1), &Length);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok_long(Length, sizeof(CycleInfo1));
+
+    /* The cycles of the running thread are included */
+    for (Spin = 0; Spin < 10000000; Spin++);
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                       &CycleInfo2, sizeof(CycleInfo2), NULL);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok(CycleInfo2.AccumulatedCycles > CycleInfo1.AccumulatedCycles,
+       "Cycles did not advance: %I64u -> %I64u\n",
+       CycleInfo1.AccumulatedCycles, CycleInfo2.AccumulatedCycles);
+    ok(CycleInfo2.CurrentCycleCount > CycleInfo1.CurrentCycleCount,
+       "Cycle count did not advance: %I64u -> %I64u\n",
+       CycleInfo1.CurrentCycleCount, CycleInfo2.CurrentCycleCount);
+
+    Status = NtQueryInformationProcess(NULL, ProcessCycleTime,
+                                       &CycleInfo1, sizeof(CycleInfo1), NULL);
+    ok_hex(Status, STATUS_INVALID_HANDLE);
+    Test_ProcessCycleTimeOtherProcessor();
+    Test_ProcessCycleTimeSwitching();
+}
+
+static
+void
+Test_ProcessDeviceMap(void)
+{
+    struct
+    {
+        PROCESS_DEVICEMAP_INFORMATION Info;
+        ULONG Guard[4];
+    } Buffer;
+    const ULONG QuerySize = RTL_FIELD_SIZE(PROCESS_DEVICEMAP_INFORMATION, Query);
+    PUCHAR Bytes = (PUCHAR)&Buffer;
+    NTSTATUS Status;
+    ULONG Length, i;
+
+    /* Only the bytes that the caller has room for are written */
+    RtlFillMemory(&Buffer, sizeof(Buffer), 0xA5);
+    Length = 0xdeadbeef;
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessDeviceMap,
+                                       &Buffer, QuerySize, &Length);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok_long(Length, QuerySize);
+    ok(Buffer.Info.Query.DriveMap != 0xA5A5A5A5, "No drive map\n");
+    for (i = QuerySize; i < sizeof(Buffer); i++)
+    {
+        ok(Bytes[i] == 0xA5, "Byte %lu behind a buffer of %lu was set to 0x%x\n", i, QuerySize, Bytes[i]);
+    }
+}
+
+/* All handles of the process, in the layout of the caller */
+static
+void
+Test_ProcessHandleInformation(void)
+{
+    PROCESS_HANDLE_SNAPSHOT_INFORMATION *Snapshot;
+    ULONG Size = 0x10000, Length = 0, Found = 0;
+    HANDLE Event, Copy = NULL;
+    NTSTATUS Status;
+    ULONG_PTR i;
+
+    if (GetNTVersion() < _WIN32_WINNT_WIN8)
+    {
+        skip("ProcessHandleInformation is new in Windows 8\n");
+        return;
+    }
+
+    Event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    DuplicateHandle(GetCurrentProcess(), Event, GetCurrentProcess(), &Copy, SYNCHRONIZE, FALSE, 0);
+    Snapshot = malloc(Size);
+    if (!Event || !Copy || !Snapshot)
+    {
+        skip("No event or no memory\n");
+        goto Exit;
+    }
+
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessHandleInformation, Snapshot, Size, &Length);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        goto Exit;
+
+    ok(Snapshot->NumberOfHandles != 0 &&
+       FIELD_OFFSET(PROCESS_HANDLE_SNAPSHOT_INFORMATION, Handles[Snapshot->NumberOfHandles]) <= Length,
+       "%Iu handles in %lu bytes\n", Snapshot->NumberOfHandles, Length);
+    for (i = 0; i < Snapshot->NumberOfHandles && i < Size / sizeof(Snapshot->Handles[0]) - 1; i++)
+    {
+        if (Snapshot->Handles[i].HandleValue == Event)
+            ok_hex(Snapshot->Handles[i].GrantedAccess, EVENT_ALL_ACCESS);
+        else if (Snapshot->Handles[i].HandleValue == Copy)
+            ok_hex(Snapshot->Handles[i].GrantedAccess, SYNCHRONIZE);
+        else
+            continue;
+        ok(Snapshot->Handles[i].HandleCount == 2, "HandleCount %Iu\n", Snapshot->Handles[i].HandleCount);
+        Found++;
+    }
+    ok_long(Found, 2);
+
+    /* Too small: the length for all of them */
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessHandleInformation,
+                                       Snapshot, sizeof(*Snapshot), &Length);
+    ok_hex(Status, STATUS_INFO_LENGTH_MISMATCH);
+    ok(Length > sizeof(*Snapshot), "Length %lu\n", Length);
+
+Exit:
+    free(Snapshot);
+    CloseHandle(Copy);
+    CloseHandle(Event);
+}
+
 START_TEST(NtQueryInformationProcess)
 {
     NTSTATUS Status;
+
+    if (!is_reactos() && GetNTVersion() <= _WIN32_WINNT_WINBLUE)
+    {
+        skip("Skipping on Windows NT 6.3 and earlier\n");
+        return;
+    }
 
     /* Make sure that some time has passed since process creation, even if the resolution of our NtQuerySystemTime is low. */
     Sleep(1);
@@ -715,10 +1108,14 @@ START_TEST(NtQueryInformationProcess)
     ok_hex(Status, STATUS_SUCCESS);
 
     Test_ProcessTimes();
+    Test_ProcessLimitedQuery();
     Test_ProcessBasicInformation();
     Test_ProcessQuotaLimits();
     Test_ProcessQuotaLimitsEx();
     Test_ProcessPriorityClassAlignment();
     Test_ProcessWx86Information();
     Test_ProcQueryAlignmentProbe();
+    Test_ProcessCycleTime();
+    Test_ProcessDeviceMap();
+    Test_ProcessHandleInformation();
 }

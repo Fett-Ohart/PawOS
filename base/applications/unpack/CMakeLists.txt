@@ -1,6 +1,4 @@
 
-remove_definitions(-D_WIN32_WINNT=0x502)
-add_definitions(-D_WIN32_WINNT=0x600)
 
 add_executable(unpack unpack.cpp unpack.rc)
 set_module_type(unpack win32gui UNICODE)

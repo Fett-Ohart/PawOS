@@ -224,17 +224,30 @@ ExpReleaseOrWaitForKeyedEvent(
             /* Remove the thread from the list */
             RemoveEntryList(&CurrentThread->KeyedWaitChain);
             InitializeListHead(&CurrentThread->KeyedWaitChain);
+
+            /* Unlock the list */
+            ExReleasePushLockExclusive(&KeyedEvent->HashTable[HashIndex].Lock);
+            KeLeaveCriticalRegion();
         }
         else
         {
-            /* Another thread matched us just as the wait ended. It counts on
-               that and won't come again, so this is a success. */
+            /* A counterpart thread already removed us from the list and
+               released the semaphore, both under the list lock, i.e. the
+               rendezvous has committed and the counterpart reported success
+               to its caller. We must report success as well, or the release
+               would be lost: the counterpart will not signal again and a
+               subsequent wait would reinitialize the semaphore. Consume the
+               signaled semaphore state before returning. */
+            ExReleasePushLockExclusive(&KeyedEvent->HashTable[HashIndex].Lock);
+            KeLeaveCriticalRegion();
+
+            KeWaitForSingleObject(&CurrentThread->KeyedWaitSemaphore,
+                                  WrKeyedEvent,
+                                  KernelMode,
+                                  FALSE,
+                                  NULL);
             Status = STATUS_SUCCESS;
         }
-
-        /* Unlock the list */
-        ExReleasePushLockExclusive(&KeyedEvent->HashTable[HashIndex].Lock);
-        KeLeaveCriticalRegion();
     }
 
     /* Restore the previous KeyedWaitValue, since this is a union member */
@@ -366,6 +379,20 @@ NtOpenKeyedEvent(
     HANDLE KeyedEventHandle;
     NTSTATUS Status;
 
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWrite(OutHandle, sizeof(HANDLE), sizeof(HANDLE));
+            *OutHandle = NULL;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+
     /* Open the object */
     Status = ObOpenObjectByName(ObjectAttributes,
                                 ExKeyedEventObjectType,
@@ -384,7 +411,6 @@ NtOpenKeyedEvent(
         _SEH2_TRY
         {
             /* Return the handle to the caller */
-            ProbeForWrite(OutHandle, sizeof(HANDLE), sizeof(HANDLE));
             *OutHandle = KeyedEventHandle;
         }
         _SEH2_EXCEPT(ExSystemExceptionFilter())

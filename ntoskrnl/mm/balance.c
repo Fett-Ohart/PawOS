@@ -25,8 +25,20 @@ typedef struct _MM_ALLOCATION_REQUEST
 MM_ALLOCATION_REQUEST, *PMM_ALLOCATION_REQUEST;
 /* GLOBALS ******************************************************************/
 
+/* How many consecutive trim passes may free nothing at all before the balancer
+ * concludes that the system really has no reclaimable page left. Each barren
+ * pass is followed by a 10ms pause, so this is roughly a third of a second of
+ * grace for in-flight page write-outs to complete. */
+#define MI_BALANCER_BARREN_PASSES 32
+
 MM_MEMORY_CONSUMER MiMemoryConsumers[MC_MAXIMUM];
 static ULONG MiMinimumAvailablePages;
+
+/* The reserve of available pages the pager keeps. See MmInitializeBalancer. */
+PFN_NUMBER MmPagerReserve;
+
+/* The floor below which only the pager may allocate. See MmThrottleForPager. */
+PFN_NUMBER MmPagerHardReserve;
 static ULONG MiMinimumPagesPerRun;
 static CLIENT_ID MiBalancerThreadId;
 static HANDLE MiBalancerThreadHandle = NULL;
@@ -35,6 +47,10 @@ static KEVENT MiBalancerDoneEvent;
 static KTIMER MiBalancerTimer;
 
 static LONG PageOutThreadActive;
+
+/* Set once the balancer is running, so that a page request failing inside the
+ * balancer's own page-out path can tell that it must not wait for itself. */
+static PKTHREAD MiBalancerThreadObject;
 
 /* FUNCTIONS ****************************************************************/
 
@@ -49,6 +65,49 @@ MmInitializeBalancer(ULONG NrAvailablePages, ULONG NrSystemPages)
     MiMinimumAvailablePages = 256;
     MiMinimumPagesPerRun = 256;
     MiMemoryConsumers[MC_USER].PagesTarget = NrAvailablePages / 2;
+
+    /*
+     * How many available pages the pager works towards, and the level at which
+     * a page allocation wakes it.
+     *
+     * This used to be MmMinimumFreePages -- 81 pages, a third of a megabyte.
+     * Between the pager only being woken there and the balancer's own two
+     * second timer, nothing reclaimed anything until the machine was already
+     * out of memory: a process can dirty hundreds of megabytes inside one
+     * timer period. The reserve has to be big enough to cover that, so scale
+     * it with RAM and clamp it at both ends.
+     */
+    MmPagerReserve = MmNumberOfPhysicalPages / MI_PAGER_RESERVE_RATIO;
+    if (MmPagerReserve < MI_PAGER_RESERVE_MIN_PAGES)
+        MmPagerReserve = MI_PAGER_RESERVE_MIN_PAGES;
+    if (MmPagerReserve > MI_PAGER_RESERVE_MAX_PAGES)
+        MmPagerReserve = MI_PAGER_RESERVE_MAX_PAGES;
+    if (MmPagerReserve < MmPlentyFreePages)
+        MmPagerReserve = MmPlentyFreePages;
+
+    /*
+     * And the floor the pager keeps to itself: enough for the file system,
+     * the cache manager and the storage stack to resolve the faults that
+     * writing a page out takes, and no more, because every page here is one
+     * the rest of the system may not have.
+     */
+    MmPagerHardReserve = MmNumberOfPhysicalPages / MI_PAGER_HARD_RESERVE_RATIO;
+    if (MmPagerHardReserve < MI_PAGER_HARD_RESERVE_MIN_PAGES)
+        MmPagerHardReserve = MI_PAGER_HARD_RESERVE_MIN_PAGES;
+    if (MmPagerHardReserve > MI_PAGER_HARD_RESERVE_MAX_PAGES)
+        MmPagerHardReserve = MI_PAGER_HARD_RESERVE_MAX_PAGES;
+
+    /* It only makes sense below the level the pager works towards */
+    if (MmPagerHardReserve > MmPagerReserve / 2)
+        MmPagerHardReserve = MmPagerReserve / 2;
+
+    /* Initialize the dispatcher objects now: MmRebalanceMemoryConsumers can
+     * signal MiBalancerEvent as soon as a page request fails, which may be
+     * long before MiInitBalancerThread runs. KeSetEvent on a zero-initialized
+     * event walks a garbage wait list head and crashes. */
+    KeInitializeEvent(&MiBalancerEvent, SynchronizationEvent, FALSE);
+    KeInitializeEvent(&MiBalancerDoneEvent, SynchronizationEvent, FALSE);
+    KeInitializeTimerEx(&MiBalancerTimer, SynchronizationTimer);
 }
 
 CODE_SEG("INIT")
@@ -80,7 +139,6 @@ MmReleasePageMemoryConsumer(ULONG Consumer, PFN_NUMBER Page)
     }
 
     (void)InterlockedDecrementUL(&MiMemoryConsumers[Consumer].PagesUsed);
-    UpdateTotalCommittedPages(-1);
 
     OldIrql = MiAcquirePfnLock();
 
@@ -130,8 +188,23 @@ MiTrimMemoryConsumer(ULONG Consumer, ULONG InitialTarget)
         }
     }
 
-    /* Return the page count needed to be freed to meet the initial target */
-    return (InitialTarget > NrFreedPages) ? (InitialTarget - NrFreedPages) : 0;
+    /* Report what is still outstanding against the target we actually trimmed
+     * for, not just against the caller's initial one. A shortage found through
+     * the global limit raises Target above InitialTarget, and reporting only
+     * InitialTarget - NrFreedPages hides that shortage from the balancer: with
+     * the balancer entering its loop at InitialTarget == 0, the loop then sees
+     * 0 outstanding, runs a single pass however deep the shortage is, and can
+     * never satisfy its own no-progress test - so an unrecoverable shortage
+     * neither recovers nor bugchecks, it spins. */
+    return (Target > NrFreedPages) ? (Target - NrFreedPages) : 0;
+}
+
+static VOID
+MiDropPageReference(PFN_NUMBER Page)
+{
+    KIRQL OldIrql = MiAcquirePfnLock();
+    MmDereferencePage(Page);
+    MiReleasePfnLock(OldIrql);
 }
 
 NTSTATUS
@@ -160,6 +233,14 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
                 {
                     FirstPage = 0;
                 }
+                /* Give our own reference back, or the page never becomes free */
+                MiDropPageReference(CurrentPage);
+                CurrentPage = MmGetLRUFirstUserPage();
+                if (FirstPage == 0)
+                {
+                    FirstPage = CurrentPage;
+                }
+                continue;
             }
         }
         else
@@ -230,11 +311,34 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
                 if (MmIsAddressValid(Address))
                 {
                     PMMPTE Pte = MiAddressToPte(Address);
-                    Accessed = Accessed || Pte->u.Hard.Accessed;
-                    Pte->u.Hard.Accessed = 0;
+                    MMPTE OldPte, NewPte;
 
-                    /* There is no need to invalidate, the balancer thread is never on a user process */
-                    //KeInvalidateTlbEntry(Address);
+                    /* Clear the accessed bit with a compare-exchange: a plain
+                     * read-modify-write of the whole PTE races the hardware's
+                     * atomic Dirty-bit set from another processor and can
+                     * erase it -- MmPageOutPhysicalAddress then discards a
+                     * dirty page as clean and the next touch faults in zeros. */
+                    do
+                    {
+                        OldPte.u.Long = Pte->u.Long;
+                        NewPte = OldPte;
+                        NewPte.u.Hard.Accessed = 0;
+                    } while (OldPte.u.Hard.Valid &&
+                             InterlockedCompareExchangePte(Pte, NewPte.u.Long, OldPte.u.Long) != (LONG_PTR)OldPte.u.Long);
+
+                    if (OldPte.u.Hard.Valid)
+                    {
+                        Accessed = Accessed || OldPte.u.Hard.Accessed;
+
+                        if (OldPte.u.Hard.Accessed)
+                        {
+                            /* Other processors may keep a TLB entry for this VA;
+                             * they never re-walk through it, so they would never
+                             * re-set the accessed bit and an actively used page
+                             * ages as cold.  Drop the entry everywhere. */
+                            MiInvalidateTlbEntryAllProcessors(Address);
+                        }
+                    }
                 }
 
                 MiUnlockProcessWorkingSet(Process, PsGetCurrentThread());
@@ -251,10 +355,20 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
                 Status = MmPageOutPhysicalAddress(CurrentPage);
                 if (NT_SUCCESS(Status))
                 {
+                    Target--;
+                    (*NrFreedPages)++;
                     if (CurrentPage == FirstPage)
                     {
                         FirstPage = 0;
                     }
+                    /* Give our own reference back, or the page never becomes free */
+                    MiDropPageReference(CurrentPage);
+                    CurrentPage = MmGetLRUFirstUserPage();
+                    if (FirstPage == 0)
+                    {
+                        FirstPage = CurrentPage;
+                    }
+                    continue;
                 }
                 // DPRINT1("Paged-out one page: %s\n", NT_SUCCESS(Status) ? "Yes" : "No");
             }
@@ -270,16 +384,14 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
         }
         else if (CurrentPage == FirstPage)
         {
-            DPRINT1("We are back at the start, abort!\n");
-            return STATUS_SUCCESS;
+            /* Once around; the reference is dropped below */
+            break;
         }
     }
 
     if (CurrentPage)
     {
-        KIRQL OldIrql = MiAcquirePfnLock();
-        MmDereferencePage(CurrentPage);
-        MiReleasePfnLock(OldIrql);
+        MiDropPageReference(CurrentPage);
     }
 
     return STATUS_SUCCESS;
@@ -299,13 +411,94 @@ VOID
 NTAPI
 MmRebalanceMemoryConsumersAndWait(VOID)
 {
+#if (NTDDI_VERSION < NTDDI_LONGHORN)
     ASSERT(PsGetCurrentProcess()->AddressCreationLock.Owner != KeGetCurrentThread());
+#endif
     ASSERT(!MM_ANY_WS_LOCK_HELD(PsGetCurrentThread()));
     ASSERT(KeGetCurrentIrql() < DISPATCH_LEVEL);
+
+    /* The balancer must never wait for itself. Writing a trimmed page out runs
+     * the file system on this very thread, and any allocation it makes can come
+     * back here -- at which point resetting the done event and waiting would
+     * block the only thread that will ever set it.
+     *
+     * Returning immediately is not right either: every caller of this function
+     * is looping "retry until memory appears", so an instant return turns that
+     * loop into a spin which never yields and never lets the writes already in
+     * flight complete. That was observed as a hard livelock -- one CPU pegged
+     * in MmNotPresentFault, the other idle, and not a single page written.
+     * Pause instead, so the I/O this thread is here to issue can land. */
+    if (KeGetCurrentThread() == MiBalancerThreadObject)
+    {
+        LARGE_INTEGER Delay;
+
+        Delay.QuadPart = -10 * 1000 * 10; /* 10ms */
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+        return;
+    }
 
     KeResetEvent(&MiBalancerDoneEvent);
     MmRebalanceMemoryConsumers();
     KeWaitForSingleObject(&MiBalancerDoneEvent, Executive, KernelMode, FALSE, NULL);
+}
+
+VOID
+NTAPI
+MmThrottleForPager(VOID)
+{
+    ULONG Rounds;
+
+    /*
+     * Keeps a floor of free pages that only the pager may go below.
+     *
+     * Paging a private page out is not a pure operation: the write goes
+     * through the file system and the cache manager, and those fault. If the
+     * free list is already empty by the time the pager runs, its own fault
+     * cannot be resolved, and since it is the only thread that could have
+     * freed a page, nothing ever will be -- the machine stops with both
+     * processors idle and a page file that is barely touched.
+     *
+     * The way out is not to let it get that far. A thread that is about to
+     * consume yet another page waits here while the free list is below the
+     * floor, so what is left stays available to the pager. This is the
+     * throttle that Windows applies in MiEnsureAvailablePageOrWait, and it is
+     * why an out-of-memory Windows box crawls rather than stops.
+     */
+    if (MmAvailablePages >= MmPagerHardReserve)
+        return;
+
+    /* The pager itself is exempt -- it is the thread the reserve is for.
+     * So is anyone who cannot block. */
+    if (KeGetCurrentThread() == MiBalancerThreadObject)
+        return;
+    if (KeGetCurrentIrql() >= DISPATCH_LEVEL)
+        return;
+
+    /* Nor may we wait while holding something the pager will ask for. The
+     * fault on a page table address arrives here with the working set lock
+     * already held. */
+    if (MM_ANY_WS_LOCK_HELD(PsGetCurrentThread()))
+        return;
+
+    for (Rounds = 0; Rounds < MI_THROTTLE_MAX_ROUNDS; Rounds++)
+    {
+        LARGE_INTEGER Delay;
+
+        if (MmAvailablePages >= MmPagerHardReserve)
+            return;
+
+        MmRebalanceMemoryConsumers();
+
+        Delay.QuadPart = -10 * 1000 * 10; /* 10ms */
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    }
+
+    /* Waited long enough. Either the pager cannot free anything at all -- in
+     * which case blocking here forever only hides the real failure -- or this
+     * thread is itself in the way of it. Let the allocation try and fail on
+     * its own terms. */
+    DPRINT1("Throttle gave up: available=%Iu reserve=%Iu\n",
+            (ULONG_PTR)MmAvailablePages, (ULONG_PTR)MmPagerHardReserve);
 }
 
 NTSTATUS
@@ -318,6 +511,7 @@ MmRequestPageMemoryConsumer(ULONG Consumer, BOOLEAN CanWait,
     /* Delay some requests for the Memory Manager to recover pages (CORE-17624).
      * FIXME: This is suboptimal.
      */
+#ifndef _M_ARM64
     static INT i = 0;
     static LARGE_INTEGER TinyTime = {{-1L, -1L}};
     if (i++ >= 100)
@@ -325,6 +519,7 @@ MmRequestPageMemoryConsumer(ULONG Consumer, BOOLEAN CanWait,
         KeDelayExecutionThread(KernelMode, FALSE, &TinyTime);
         i = 0;
     }
+#endif
 
     /*
      * Actually allocate the page.
@@ -339,7 +534,6 @@ MmRequestPageMemoryConsumer(ULONG Consumer, BOOLEAN CanWait,
 
     /* Update the target */
     InterlockedIncrementUL(&MiMemoryConsumers[Consumer].PagesUsed);
-    UpdateTotalCommittedPages(1);
 
     return(STATUS_SUCCESS);
 }
@@ -355,6 +549,8 @@ MiBalancerThread(PVOID Unused)
 {
     PVOID WaitObjects[2];
     NTSTATUS Status;
+
+    MiBalancerThreadObject = KeGetCurrentThread();
 
     WaitObjects[0] = &MiBalancerEvent;
     WaitObjects[1] = &MiBalancerTimer;
@@ -376,6 +572,7 @@ MiBalancerThread(PVOID Unused)
             ULONG InitialTarget = 0;
             ULONG Target;
             ULONG NrFreedPages;
+            ULONG BarrenPasses = 0;
 
             do
             {
@@ -386,6 +583,12 @@ MiBalancerThread(PVOID Unused)
                 {
                     InitialTarget = MiTrimMemoryConsumer(i, InitialTarget);
                 }
+
+                /* Trim ARM3 working sets. The consumers above only ever see
+                 * legacy section-view pages; every private page -- which is
+                 * to say every process heap -- is reachable only from here. */
+                NrFreedPages = MmWorkingSetManager();
+                InitialTarget -= min(NrFreedPages, InitialTarget);
 
                 /* Trim cache */
                 Target = max(InitialTarget, abs(MiMinimumAvailablePages - MmAvailablePages));
@@ -399,9 +602,44 @@ MiBalancerThread(PVOID Unused)
                 if (InitialTarget != 0 &&
                     InitialTarget == OldTarget)
                 {
-                    /* Game over */
+                    /* A single barren pass does not mean the system is out of
+                     * pages: every candidate may just have been locked, or had
+                     * its write-out still in flight, at the instant we looked.
+                     * Let that drain and look again before giving the verdict. */
+                    if (++BarrenPasses < MI_BALANCER_BARREN_PASSES)
+                    {
+                        LARGE_INTEGER Delay;
+
+                        Delay.QuadPart = -10 * 1000 * 10; /* 10ms */
+                        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+                        continue;
+                    }
+
+                    /* Game over. Say why: the three ways to get here are very
+                     * different bugs, and the bugcheck alone cannot tell them
+                     * apart. No free swap slot means the system committed more
+                     * than RAM plus pagefile could ever hold, i.e. something
+                     * allocated pages without charging them. Free slots with a
+                     * still-outstanding target means the page-out path itself
+                     * refused every candidate. */
+                    DPRINT1("NO_PAGES_AVAILABLE: outstanding=%lu available=%Iu "
+                            "swap free=%lu used=%lu commit=%Iu/%Iu shared=%Iu "
+                            "MC_USER used=%lu target=%lu MC_SYSTEM used=%lu\n",
+                            InitialTarget,
+                            (ULONG_PTR)MmAvailablePages,
+                            MiFreeSwapPages,
+                            MiUsedSwapPages,
+                            MmTotalCommittedPages,
+                            MmTotalCommitLimit,
+                            MmSharedCommit,
+                            MiMemoryConsumers[MC_USER].PagesUsed,
+                            MiMemoryConsumers[MC_USER].PagesTarget,
+                            MiMemoryConsumers[MC_SYSTEM].PagesUsed);
+
                     KeBugCheck(NO_PAGES_AVAILABLE);
                 }
+
+                BarrenPasses = 0;
             }
             while (InitialTarget != 0);
 
@@ -429,10 +667,8 @@ MiInitBalancerThread(VOID)
     NTSTATUS Status;
     LARGE_INTEGER Timeout;
 
-    KeInitializeEvent(&MiBalancerEvent, SynchronizationEvent, FALSE);
-    KeInitializeEvent(&MiBalancerDoneEvent, SynchronizationEvent, FALSE);
-    KeInitializeTimerEx(&MiBalancerTimer, SynchronizationTimer);
-
+    /* MiBalancerEvent, MiBalancerDoneEvent and MiBalancerTimer are
+     * initialized in MmInitializeBalancer */
     Timeout.QuadPart = -20000000; /* 2 sec */
     KeSetTimerEx(&MiBalancerTimer,
                  Timeout,

@@ -2070,15 +2070,14 @@ SeAccessCheck(
 
     if (DesiredAccess == 0)
     {
-        *GrantedAccess = PreviouslyGrantedAccess;
         if (PreviouslyGrantedAccess == 0)
         {
-            DPRINT1("Request for zero access to an object. Denying.\n");
             *AccessStatus = STATUS_ACCESS_DENIED;
             ret = FALSE;
         }
         else
         {
+            *GrantedAccess = PreviouslyGrantedAccess;
             *AccessStatus = STATUS_SUCCESS;
             ret = TRUE;
         }

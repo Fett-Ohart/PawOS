@@ -308,7 +308,7 @@ GetRawInputBuffer(
     _Inout_ PUINT pcbSize,
     _In_ UINT cbSizeHeader)
 {
-    PCLIENTTHREADINFO pcti = GetWin32ClientInfo()->pClientThreadInfo;
+    PCLIENTTHREADINFO pcti = WOW64_CAST_TO_PTR(GetWin32ClientInfo()->pClientThreadInfo);
 
     if (!pcbSize || cbSizeHeader != sizeof(RAWINPUTHEADER))
     {
@@ -556,3 +556,204 @@ Win32PoolAllocationStats(DWORD dw1, DWORD dw2, DWORD dw3, DWORD dw4, DWORD dw5)
     return FALSE;
 }
 
+
+/* DPI-aware variants of pre-existing window APIs and the timer extension.
+ * Real per-thread/window DPI is in win32k; these forward to the
+ * non-DPI primitives so callers operate as if at the default 96-DPI. */
+
+BOOL WINAPI AdjustWindowRectExForDpi(LPRECT lpRect, DWORD dwStyle, BOOL bMenu, DWORD dwExStyle, UINT dpi)
+{
+    UNREFERENCED_PARAMETER(dpi);
+    return AdjustWindowRectEx(lpRect, dwStyle, bMenu, dwExStyle);
+}
+
+BOOL WINAPI AreDpiAwarenessContextsEqual(HANDLE dpiContextA, HANDLE dpiContextB)
+{
+    return dpiContextA == dpiContextB;
+}
+
+BOOL WINAPI IsValidDpiAwarenessContext(DPI_AWARENESS_CONTEXT dpiContext)
+{
+    switch ((LONG_PTR)dpiContext)
+    {
+        case (LONG_PTR)DPI_AWARENESS_CONTEXT_UNAWARE:
+        case (LONG_PTR)DPI_AWARENESS_CONTEXT_SYSTEM_AWARE:
+        case (LONG_PTR)DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE:
+        case (LONG_PTR)DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2:
+        case (LONG_PTR)DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED:
+            return TRUE;
+
+        default:
+            return FALSE;
+    }
+}
+
+BOOL WINAPI EnableNonClientDpiScaling(HWND hwnd)
+{
+    UNREFERENCED_PARAMETER(hwnd);
+    return TRUE;
+}
+
+int WINAPI GetSystemMetricsForDpi(int nIndex, UINT dpi)
+{
+    UNREFERENCED_PARAMETER(dpi);
+    return GetSystemMetrics(nIndex);
+}
+
+/* Nothing is scaled yet, but every thread remembers what it asked for.
+ * Chromium switches back and forth around each picture it draws. */
+static DWORD DpiContextTlsIndex = TLS_OUT_OF_INDEXES;
+
+static DWORD GetDpiContextTlsIndex(VOID)
+{
+    DWORD Index = InterlockedCompareExchange((PLONG)&DpiContextTlsIndex, 0, 0);
+    DWORD NewIndex;
+
+    if (Index != TLS_OUT_OF_INDEXES)
+        return Index;
+
+    NewIndex = TlsAlloc();
+    if (NewIndex == TLS_OUT_OF_INDEXES)
+        return NewIndex;
+
+    Index = InterlockedCompareExchange((PLONG)&DpiContextTlsIndex, NewIndex, TLS_OUT_OF_INDEXES);
+    if (Index == TLS_OUT_OF_INDEXES)
+        return NewIndex;
+
+    TlsFree(NewIndex);
+    return Index;
+}
+
+HANDLE WINAPI GetThreadDpiAwarenessContext(VOID)
+{
+    DWORD LastError = GetLastError();
+    DWORD Index = GetDpiContextTlsIndex();
+    HANDLE Context = NULL;
+
+    if (Index != TLS_OUT_OF_INDEXES)
+        Context = TlsGetValue(Index);
+
+    SetLastError(LastError);
+    return Context ? Context : (HANDLE)DPI_AWARENESS_CONTEXT_UNAWARE;
+}
+
+DPI_AWARENESS_CONTEXT WINAPI SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT dpiContext)
+{
+    HANDLE Previous;
+    DWORD Index;
+
+    if (!IsValidDpiAwarenessContext(dpiContext))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    Previous = GetThreadDpiAwarenessContext();
+    Index = GetDpiContextTlsIndex();
+    if (Index == TLS_OUT_OF_INDEXES || !TlsSetValue(Index, (PVOID)dpiContext))
+        return NULL;
+
+    return (DPI_AWARENESS_CONTEXT)Previous;
+}
+
+HANDLE WINAPI GetWindowDpiAwarenessContext(HWND hwnd)
+{
+    UNREFERENCED_PARAMETER(hwnd);
+    return (HANDLE)(LONG_PTR)-1;
+}
+
+BOOL WINAPI SystemParametersInfoForDpi(UINT uiAction, UINT uiParam, PVOID pvParam, UINT fWinIni, UINT dpi)
+{
+    UNREFERENCED_PARAMETER(dpi);
+    return SystemParametersInfoW(uiAction, uiParam, pvParam, fWinIni);
+}
+
+/* Win8/10 pointer-input API stubs. The installer probes for these to
+ * detect touch/pen capability; reporting failure makes it fall back to
+ * mouse-only input. */
+
+static LONG mouse_in_pointer = -1;
+
+BOOL WINAPI EnableMouseInPointer(BOOL enable)
+{
+    LONG value = !!enable;
+    LONG previous = InterlockedCompareExchange(&mouse_in_pointer, value, -1);
+
+    if (previous == -1 || previous == value)
+        return TRUE;
+
+    SetLastError(ERROR_ACCESS_DENIED);
+    return FALSE;
+}
+
+BOOL WINAPI IsMouseInPointerEnabled(VOID)
+{
+    return InterlockedCompareExchange(&mouse_in_pointer, -1, -1) == TRUE;
+}
+
+BOOL WINAPI GetPointerDeviceRects(HANDLE device, RECT *pointerDeviceRect, RECT *displayRect)
+{
+    UNREFERENCED_PARAMETER(device);
+    if (pointerDeviceRect) SetRectEmpty(pointerDeviceRect);
+    if (displayRect) SetRectEmpty(displayRect);
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}
+
+BOOL WINAPI GetPointerFrameTouchInfo(UINT32 pointerId, UINT32 *pointerCount, PVOID touchInfo)
+{
+    UNREFERENCED_PARAMETER(pointerId);
+    UNREFERENCED_PARAMETER(touchInfo);
+    if (pointerCount) *pointerCount = 0;
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}
+
+BOOL WINAPI GetPointerFrameTouchInfoHistory(UINT32 pointerId, UINT32 *entriesCount, UINT32 *pointerCount, PVOID touchInfo)
+{
+    UNREFERENCED_PARAMETER(pointerId);
+    UNREFERENCED_PARAMETER(touchInfo);
+    if (entriesCount) *entriesCount = 0;
+    if (pointerCount) *pointerCount = 0;
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}
+
+BOOL WINAPI GetPointerPenInfo(UINT32 pointerId, PVOID penInfo)
+{
+    UNREFERENCED_PARAMETER(pointerId);
+    UNREFERENCED_PARAMETER(penInfo);
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}
+
+BOOL WINAPI GetPointerPenInfoHistory(UINT32 pointerId, UINT32 *entriesCount, PVOID penInfo)
+{
+    UNREFERENCED_PARAMETER(pointerId);
+    UNREFERENCED_PARAMETER(penInfo);
+    if (entriesCount) *entriesCount = 0;
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}
+
+BOOL WINAPI SkipPointerFrameMessages(UINT32 pointerId)
+{
+    UNREFERENCED_PARAMETER(pointerId);
+    return TRUE;
+}
+
+/* PawOS snaps windows by moving them, and doesn't keep a note about it */
+BOOL WINAPI IsWindowArranged(HWND hWnd)
+{
+    UNREFERENCED_PARAMETER(hWnd);
+    return FALSE;
+}
+
+BOOL WINAPI InjectSyntheticPointerInput(HANDLE device, CONST VOID *pointerInfo, UINT32 count)
+{
+    UNREFERENCED_PARAMETER(device);
+    UNREFERENCED_PARAMETER(pointerInfo);
+    UNREFERENCED_PARAMETER(count);
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}
