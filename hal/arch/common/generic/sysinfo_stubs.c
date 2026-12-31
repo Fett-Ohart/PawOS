@@ -203,6 +203,7 @@ HalGetDmaAlignment(
     return 0;
 }
 
+#ifndef _M_AMD64 /* The x86 HAL has the real ones */
 NTSTATUS
 NTAPI
 HalEnableInterrupt(
@@ -222,6 +223,7 @@ HalDisableInterrupt(
     UNREFERENCED_PARAMETER(ConnectionData);
     return STATUS_NOT_SUPPORTED;
 }
+#endif
 
 NTSTATUS
 NTAPI
