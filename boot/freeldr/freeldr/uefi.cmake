@@ -37,6 +37,7 @@ list(APPEND UEFILDR_ARC_SOURCE
     arch/uefi/uefimem.c
     arch/uefi/uefireboot.c
     arch/uefi/uefisetup.c
+    arch/uefi/uefistart.c
     arch/uefi/uefiutil.c
     arch/uefi/uefivid.c
     arch/uefi/uefisym.c

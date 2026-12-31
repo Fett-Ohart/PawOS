@@ -1,0 +1,8 @@
+Name: Ext2Fsd
+By: Matt Wu
+For: Opens drives from Linux (ext2, ext3, ext4).
+Web: https://sourceforge.net/projects/ext2fsd
+License: GNU General Public License, version 2 or later
+Text: GPL-2.0.txt
+
+Copyright (c) 2001-2016 Matt Wu

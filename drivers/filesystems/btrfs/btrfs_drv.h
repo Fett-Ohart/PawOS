@@ -899,6 +899,15 @@ typedef struct {
 static __inline team_history* get_team_history(struct btrfs_super_block* sb) {
     return (team_history*)((uint8_t*)sb + sizeof(struct btrfs_super_block) - sizeof(team_history));
 }
+
+/* Right before it: a mark on every volume that PawOS made. All others may belong to another
+ * system on this PC, so they are read-only, see registry_load_volume_options(). The same
+ * mark is written by sdk/lib/fslib/btrfslib. */
+#define PAWOS_MADE_MAGIC    0x4544414d57415021ULL
+
+static __inline uint64_t* get_made_mark(struct btrfs_super_block* sb) {
+    return (uint64_t*)get_team_history(sb) - 1;
+}
 #endif
 
 typedef struct {
@@ -1607,7 +1616,7 @@ bool add_thread_job(device_extension* Vcb, PIRP Irp);
 void read_registry(PUNICODE_STRING regpath, bool refresh);
 NTSTATUS registry_mark_volume_mounted(uint8_t* uuid);
 NTSTATUS registry_mark_volume_unmounted(uint8_t* uuid);
-NTSTATUS registry_load_volume_options(device_extension* Vcb);
+NTSTATUS registry_load_volume_options(device_extension* Vcb, PDEVICE_OBJECT devobj);
 void watch_registry(HANDLE regh);
 
 // in compress.c
@@ -1674,6 +1683,7 @@ void free_vol(volume_device_extension* vde);
 NTSTATUS start_scrub(device_extension* Vcb, KPROCESSOR_MODE processor_mode);
 #ifdef __REACTOS__
 void start_team_sync(device_extension* Vcb);
+bool is_starting_from(PDEVICE_OBJECT devobj, uint8_t* uuid);
 bool team_went_apart(const team_history* ours, const team_history* theirs);
 void update_team_history(device_extension* Vcb);
 bool team_can_do_without(device_extension* Vcb, PDEVICE_OBJECT devobj);

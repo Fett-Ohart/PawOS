@@ -27,6 +27,7 @@
 #include "wine/debug.h"
 
 extern DWORD WINAPI IEWinMain(const WCHAR*, int);
+extern int open_real_browser(HINSTANCE, const WCHAR*);
 
 static BOOL check_native_ie(void)
 {
@@ -87,7 +88,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE prev, WCHAR *cmdline, int sho
             return register_iexplore(TRUE);
         if(!strcmpiW(cmdline+1, unregserverW))
             return register_iexplore(FALSE);
+
+        /* Programs that want the old web window inside COM (-embedding) */
+        return IEWinMain(cmdline, show);
     }
 
-    return IEWinMain(cmdline, show);
+    return open_real_browser(hInstance, cmdline);
 }

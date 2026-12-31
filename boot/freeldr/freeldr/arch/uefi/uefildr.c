@@ -85,6 +85,9 @@ EfiEntry(
     /* EUART-DIAG (uncommitted): prove the detection outcome on the wire */
     EarlyUartPuts("[EFI] uefildr entry, early UART detected\n");
 #endif
+    /* If there is more than one system on this PC, ask which one to start */
+    UefiChooseSystem();
+
     CmdLine = UefiGetCommandLine(ImageHandle, SystemTable);
 
     /* Load the default settings from the command-line */

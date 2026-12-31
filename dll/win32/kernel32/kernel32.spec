@@ -130,7 +130,6 @@
 @ stdcall CreateEventW(ptr long long wstr)
 @ stdcall CreateFiber(long ptr ptr)
 @ stdcall CreateFiberEx(long long long ptr ptr)
-@ stdcall -version=0x602+ CreateFile2(wstr long long long ptr)
 @ stdcall CreateFileA(str long long ptr long long long)
 @ stdcall CreateFileMappingA(long ptr long long long str)
 @ stdcall -stub -version=0x600+ CreateFileMappingNumaA(ptr ptr long long long str long)
@@ -1404,3 +1403,16 @@
 ;@ stdcall -arch=x86_64 uaw_wcsicmp(wstr wstr)
 ;@ stdcall -arch=x86_64 uaw_wcslen(wstr)
 ;@ stdcall -arch=x86_64 uaw_wcsrchr(wstr long)
+@ stdcall -version=0x602+ GetCurrentApplicationUserModelId(ptr ptr)
+@ stdcall -version=0x602+ GetPackagePathByFullName(wstr ptr ptr)
+@ stdcall -version=0x602+ GetPackagesByPackageFamily(wstr ptr ptr ptr ptr)
+@ stdcall -version=0x602+ GetProcessInformation(ptr long ptr long)
+@ stdcall -version=0xA00+ GetSystemCpuSetInformation(ptr long ptr ptr long)
+@ stdcall -version=0xA00+ IsEnclaveTypeSupported(long)
+@ stdcall -version=0x601+ -private OpenProcessToken(ptr long ptr) K32pOpenProcessToken
+@ stdcall -version=0x601+ -private OpenThreadToken(ptr long long ptr) K32pOpenThreadToken
+@ stdcall -version=0x601+ WerUnregisterRuntimeExceptionModule(wstr ptr)
+@ stdcall -version=0x602+ -private timeBeginPeriod(long) winmm.timeBeginPeriod
+@ stdcall -version=0x602+ -private timeEndPeriod(long) winmm.timeEndPeriod
+@ stdcall -version=0x602+ -private timeGetTime() winmm.timeGetTime
+@ stdcall -version=0x602+ CreateFile2(wstr long long long ptr)

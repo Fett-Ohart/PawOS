@@ -741,3 +741,19 @@ BOOL WINAPI SkipPointerFrameMessages(UINT32 pointerId)
     UNREFERENCED_PARAMETER(pointerId);
     return TRUE;
 }
+
+/* PawOS snaps windows by moving them, and doesn't keep a note about it */
+BOOL WINAPI IsWindowArranged(HWND hWnd)
+{
+    UNREFERENCED_PARAMETER(hWnd);
+    return FALSE;
+}
+
+BOOL WINAPI InjectSyntheticPointerInput(HANDLE device, CONST VOID *pointerInfo, UINT32 count)
+{
+    UNREFERENCED_PARAMETER(device);
+    UNREFERENCED_PARAMETER(pointerInfo);
+    UNREFERENCED_PARAMETER(count);
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}

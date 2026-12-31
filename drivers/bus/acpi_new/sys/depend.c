@@ -37,6 +37,79 @@ UacpiNtPdoAddDependency(
     Pdo->Depends[Pdo->DependCount++] = Target;
 }
 
+/*
+ * PawOS: nothing waits for ever. Laptops name providers PawOS has no driver for (GPIO
+ * controllers, power engines), and a battery or a touchpad must not go missing over that.
+ */
+#define UACPINT_DEPEND_PATIENCE_MS  6000
+
+static KTIMER UacpiNtDependTimer;
+static KDPC UacpiNtDependDpc;
+static WORK_QUEUE_ITEM UacpiNtDependWork;
+static volatile LONG UacpiNtDependArmed;
+static volatile LONG UacpiNtDependReady;
+
+static
+VOID
+NTAPI
+UacpiNtDependWorker(
+    _In_ PVOID Context)
+{
+    PUACPINT_FDO Fdo = GlobalAcpiFdo;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    InterlockedExchange(&UacpiNtDependArmed, 0);
+    if (Fdo)
+        UacpiNtReleaseDependents(Fdo);
+}
+
+static
+VOID
+NTAPI
+UacpiNtDependTimeout(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID Context,
+    _In_opt_ PVOID Argument1,
+    _In_opt_ PVOID Argument2)
+{
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(Argument1);
+    UNREFERENCED_PARAMETER(Argument2);
+
+    ExQueueWorkItem(&UacpiNtDependWork, DelayedWorkQueue);
+}
+
+/* TRUE once the device has waited long enough. Caller holds ChildLock */
+static
+BOOLEAN
+NTAPI
+UacpiNtPdoPatienceOver(
+    _Inout_ PUACPINT_PDO Pdo)
+{
+    ULONGLONG Now = KeQueryInterruptTime() / 10000;
+    LARGE_INTEGER Delay;
+
+    if (!Pdo->WaitingSince)
+        Pdo->WaitingSince = max(Now, 1);
+    if (Now - Pdo->WaitingSince >= UACPINT_DEPEND_PATIENCE_MS)
+        return TRUE;
+
+    if (!InterlockedExchange(&UacpiNtDependReady, 1))
+    {
+        KeInitializeTimer(&UacpiNtDependTimer);
+        KeInitializeDpc(&UacpiNtDependDpc, UacpiNtDependTimeout, NULL);
+        ExInitializeWorkItem(&UacpiNtDependWork, UacpiNtDependWorker, NULL);
+    }
+    if (!InterlockedExchange(&UacpiNtDependArmed, 1))
+    {
+        Delay.QuadPart = -10000LL * (UACPINT_DEPEND_PATIENCE_MS + 100);
+        KeSetTimer(&UacpiNtDependTimer, Delay, &UacpiNtDependDpc);
+    }
+    return FALSE;
+}
+
 /* Package entries are names that stay unresolved until looked up from the scope */
 static
 uacpi_namespace_node *
@@ -59,7 +132,7 @@ UacpiNtResolvePackageName(
 /**
  * @brief Adds every entry of the _DEP under Scope.
  *
- * @remarks An entry that does not name a Device object is a firmware error and stops the machine.
+ * @remarks An entry that does not name a Device object is a firmware error. PawOS notes it and goes on.
  */
 static
 VOID
@@ -90,13 +163,13 @@ UacpiNtPdoAddDepList(
         if (!Target)
         {
             DPRINT1("uACPI-NT: _DEP entry %lu of %s does not resolve\n", Index, Pdo->Name);
-            KeBugCheckEx(ACPI_BIOS_ERROR, 0x18, (ULONG_PTR)Scope, Index, 0);
+            continue;
         }
 
         if (uacpi_unlikely_error(uacpi_namespace_node_type(Target, &Type)) || Type != UACPI_OBJECT_DEVICE)
         {
             DPRINT1("uACPI-NT: _DEP entry %lu of %s is not a device\n", Index, Pdo->Name);
-            KeBugCheckEx(ACPI_BIOS_ERROR, 0x19, (ULONG_PTR)Scope, Index, (ULONG_PTR)Target);
+            continue;
         }
 
         UacpiNtPdoAddDependency(Pdo, Target);
@@ -203,6 +276,10 @@ UacpiNtPdoReadDependencies(
     if (!Pdo->Node)
         return;
 
+    /* PawOS: the PCI root carries the drive we start from, it waits for nobody */
+    if (!_stricmp(Pdo->Hid, "PNP0A03") || !_stricmp(Pdo->Hid, "PNP0A08"))
+        return;
+
     UacpiNtPdoAddDepList(Pdo, Pdo->Node);
 
     UacpiNtPdoAddPowerResourceDeps(Pdo, "_PRW", 2);
@@ -264,6 +341,13 @@ UacpiNtPdoDependenciesMet(
 
         if (!Started)
         {
+            if (UacpiNtPdoPatienceOver(Pdo))
+            {
+                Name = uacpi_namespace_node_name(Pdo->Depends[Index]);
+                DPRINT1("uACPI-NT: %s goes on without %.4s\n", Pdo->Name, Name.text);
+                continue;
+            }
+
             if (!Pdo->HeldBack)
             {
                 Name = uacpi_namespace_node_name(Pdo->Depends[Index]);

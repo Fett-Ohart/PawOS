@@ -989,6 +989,139 @@ DrawBackgroundPreview(LPDRAWITEMSTRUCT draw, PBACKGROUND_DATA pData)
 }
 
 
+/* The PawOS themes each come with a wallpaper in Web\\Wallpaper */
+static const struct
+{
+    PCWSTR Theme;     /* folder and file name of the theme */
+    PCWSTR Wallpaper; /* file name of the wallpaper */
+} s_ThemeWallpapers[] =
+{
+    { L"moonglass",      L"Midnight Rune.bmp" },
+    { L"midnightrune",   L"Midnight Rune.bmp" },
+    { L"sunnyhills",     L"Sunny Hills.jpg" },
+    { L"deepblue",       L"Deep Blue.jpg" },
+    { L"clockworkcabin", L"Clockwork Cabin.jpg" },
+    { L"cassettesunset", L"Cassette Sunset.jpg" },
+    { L"rainywindow",    L"Rainy Window.jpg" },
+    { L"coppercoat",     L"Copper Coat.jpg" },
+    { L"freshtracks",    L"Fresh Tracks.jpg" },
+};
+
+/* TRUE once a wallpaper was chosen by hand in this dialog */
+static BOOL s_WallpaperChosen = FALSE;
+
+static BOOL
+ReadDesktopValue(HKEY hKey, PCWSTR Name, PWSTR Buffer, DWORD cch)
+{
+    DWORD type, cb = (cch - 1) * sizeof(WCHAR);
+
+    ZeroMemory(Buffer, cch * sizeof(WCHAR));
+    return RegQueryValueExW(hKey, Name, NULL, &type, (PBYTE)Buffer, &cb) == ERROR_SUCCESS &&
+           (type == REG_SZ || type == REG_EXPAND_SZ) && *Buffer;
+}
+
+static BOOL
+ConvertWallpaper(PCWSTR Source, PCWSTR Target)
+{
+    struct GdiplusStartupInput Input = { 1, NULL, FALSE, FALSE };
+    ULONG_PTR Token;
+    GpImage *Image = NULL;
+    CLSID Encoder;
+    BOOL Ret = FALSE;
+
+    if (GdiplusStartup(&Token, &Input, NULL) != Ok)
+        return FALSE;
+
+    if (GdipLoadImageFromFile(Source, &Image) == Ok && Image)
+    {
+        if (SUCCEEDED(GdipGetEncoderClsid(L"image/bmp", &Encoder)))
+            Ret = GdipSaveImageToFile(Image, Target, &Encoder, NULL) == Ok;
+        GdipDisposeImage(Image);
+    }
+
+    GdiplusShutdown(Token);
+    if (!Ret)
+        DeleteFileW(Target);
+    return Ret;
+}
+
+/*
+ * Brings the wallpaper that belongs to a theme. A wallpaper that isn't from one
+ * of the PawOS themes was picked by the user, so that one stays.
+ */
+VOID
+SetThemeWallpaper(PCWSTR ThemeFile)
+{
+    WCHAR szCurrent[MAX_PATH], szOriginal[MAX_PATH], szWallpaper[MAX_PATH], szBitmap[MAX_PATH];
+    PCWSTR pszTheme;
+    HKEY hKey;
+    UINT i, iTheme;
+    BOOL bOurs = FALSE;
+
+    if (!ThemeFile || s_WallpaperChosen)
+        return;
+
+    pszTheme = PathFindFileNameW(ThemeFile);
+    for (iTheme = 0; iTheme < _countof(s_ThemeWallpapers); iTheme++)
+    {
+        size_t cch = wcslen(s_ThemeWallpapers[iTheme].Theme);
+        if (_wcsnicmp(pszTheme, s_ThemeWallpapers[iTheme].Theme, cch) == 0 && pszTheme[cch] == L'.')
+            break;
+    }
+    if (iTheme == _countof(s_ThemeWallpapers))
+        return;
+
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &hKey) != ERROR_SUCCESS)
+        return;
+
+    /* Which picture is on the desktop now? For a converted one, the picture it was made from */
+    if (!ReadDesktopValue(hKey, L"Wallpaper", szCurrent, _countof(szCurrent)))
+        goto Quit; /* a plain color was picked */
+    if (ReadDesktopValue(hKey, L"OriginalWallpaper", szOriginal, _countof(szOriginal)) && !_wcsicmp(szCurrent, szOriginal))
+        ReadDesktopValue(hKey, L"ConvertedWallpaper", szCurrent, _countof(szCurrent));
+    for (i = 0; i < _countof(s_ThemeWallpapers); i++)
+        bOurs = bOurs || !_wcsicmp(PathFindFileNameW(szCurrent), s_ThemeWallpapers[i].Wallpaper);
+    if (!bOurs)
+        goto Quit;
+
+    GetWindowsDirectoryW(szWallpaper, _countof(szWallpaper));
+    PathAppendW(szWallpaper, L"Web\\Wallpaper");
+    PathAppendW(szWallpaper, s_ThemeWallpapers[iTheme].Wallpaper);
+    if (!PathFileExistsW(szWallpaper))
+        goto Quit;
+
+    if (!_wcsicmp(PathFindExtensionW(szWallpaper), L".bmp"))
+    {
+        StringCchCopyW(szBitmap, _countof(szBitmap), szWallpaper);
+    }
+    else
+    {
+        /* The desktop only takes a bitmap. It is kept beside the theme, or with the user's files where that isn't allowed */
+        StringCchCopyW(szBitmap, _countof(szBitmap), ThemeFile);
+        PathRemoveFileSpecW(szBitmap);
+        PathAppendW(szBitmap, L"wallpaper.bmp");
+        if (!PathFileExistsW(szBitmap) && !ConvertWallpaper(szWallpaper, szBitmap))
+        {
+            if (FAILED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL, 0, szBitmap)))
+                goto Quit;
+            PathAppendW(szBitmap, L"Wallpaper1.bmp");
+            if (!ConvertWallpaper(szWallpaper, szBitmap))
+                goto Quit;
+        }
+        RegSetValueExW(hKey, L"ConvertedWallpaper", 0, REG_SZ, (PBYTE)szWallpaper, (DWORD)(wcslen(szWallpaper) + 1) * sizeof(WCHAR));
+        RegSetValueExW(hKey, L"OriginalWallpaper", 0, REG_SZ, (PBYTE)szBitmap, (DWORD)(wcslen(szBitmap) + 1) * sizeof(WCHAR));
+    }
+
+    /* Fill the screen, whatever its shape */
+    RegSetValueExW(hKey, L"TileWallpaper", 0, REG_SZ, (PBYTE)L"0", 2 * sizeof(WCHAR));
+    RegSetValueExW(hKey, L"WallpaperStyle", 0, REG_SZ, (PBYTE)L"10", 3 * sizeof(WCHAR));
+    SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, szBitmap, SPIF_UPDATEINIFILE);
+
+Quit:
+    RegCloseKey(hKey);
+}
+
+
 static VOID
 SetWallpaper(PBACKGROUND_DATA pData)
 {
@@ -1256,7 +1389,10 @@ BackgroundPageProc(HWND hwndDlg,
                 {
                     case PSN_APPLY:
                         if (pData->bWallpaperChanged)
+                        {
                             SetWallpaper(pData);
+                            s_WallpaperChosen = TRUE;
+                        }
                         if (pData->bClrBackgroundChanged)
                             SetDesktopBackColor(hwndDlg, pData);
                         if (pData->desktopData.bSettingsChanged)

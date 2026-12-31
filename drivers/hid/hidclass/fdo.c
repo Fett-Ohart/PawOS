@@ -340,7 +340,7 @@ HidClassFDO_GetDescriptors(
     //
     // sanity checks
     //
-    ASSERT(FDODeviceExtension->HidDescriptor.bLength == sizeof(HID_DESCRIPTOR));
+    ASSERT(FDODeviceExtension->HidDescriptor.bLength >= sizeof(HID_DESCRIPTOR));
     ASSERT(FDODeviceExtension->HidDescriptor.bNumDescriptors > 0);
     ASSERT(FDODeviceExtension->HidDescriptor.DescriptorList[0].wReportLength > 0);
     ASSERT(FDODeviceExtension->HidDescriptor.DescriptorList[0].bReportType == HID_REPORT_DESCRIPTOR_TYPE);
@@ -463,10 +463,26 @@ HidClassFDO_StartDevice(
         if (ReportLength > FDODeviceExtension->MaxReportLength)
             FDODeviceExtension->MaxReportLength = ReportLength;
     }
-    if (FDODeviceExtension->Common.DeviceDescription.ReportIDs[0].ReportID == 0)
+    FDODeviceExtension->HasReportIds = FDODeviceExtension->Common.DeviceDescription.ReportIDsLength > 0 &&
+                                       FDODeviceExtension->Common.DeviceDescription.ReportIDs[0].ReportID != 0;
+    if (!FDODeviceExtension->HasReportIds && FDODeviceExtension->MaxReportLength)
     {
         // device with only one report id. Ignore report id at the start of report
         FDODeviceExtension->MaxReportLength--;
+    }
+
+    Status = HidClassReader_Prepare(FDODeviceExtension);
+    if (NT_SUCCESS(Status) && FDODeviceExtension->DeviceRelations)
+    {
+        //
+        // started again after a stop: go on for handles that stayed open
+        //
+        for (Index = 0; Index < FDODeviceExtension->DeviceRelations->Count; Index++)
+        {
+            PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension = FDODeviceExtension->DeviceRelations->Objects[Index]->DeviceExtension;
+            if (PDODeviceExtension->OpenCount)
+                HidClassReader_Start(FDODeviceExtension);
+        }
     }
 
     //
@@ -477,6 +493,21 @@ HidClassFDO_StartDevice(
     return Status;
 }
 
+/* The device is gone or about to go: no more reads, no more requests */
+static VOID
+HidClassFDO_Shutdown(
+    IN PHIDCLASS_FDO_EXTENSION FDODeviceExtension)
+{
+    ULONG Index;
+
+    if (FDODeviceExtension->DeviceRelations)
+    {
+        for (Index = 0; Index < FDODeviceExtension->DeviceRelations->Count; Index++)
+            HidClass_MarkRemoved(FDODeviceExtension->DeviceRelations->Objects[Index]->DeviceExtension);
+    }
+    HidClassReader_Stop(FDODeviceExtension);
+}
+
 NTSTATUS
 HidClassFDO_RemoveDevice(
     IN PDEVICE_OBJECT DeviceObject,
@@ -484,6 +515,9 @@ HidClassFDO_RemoveDevice(
 {
     NTSTATUS Status;
     PHIDCLASS_FDO_EXTENSION FDODeviceExtension;
+    PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension;
+    PDEVICE_RELATIONS DeviceRelations;
+    ULONG Index;
 
     //
     // get device extension
@@ -491,12 +525,18 @@ HidClassFDO_RemoveDevice(
     FDODeviceExtension = DeviceObject->DeviceExtension;
     ASSERT(FDODeviceExtension->Common.IsFDO);
 
-    /* FIXME cleanup */
+    //
+    // stop everything and wait for requests inside the minidriver
+    //
+    HidClassFDO_Shutdown(FDODeviceExtension);
+    HidClass_ReleaseDevice(FDODeviceExtension);
+    KeWaitForSingleObject(&FDODeviceExtension->UnusedEvent, Executive, KernelMode, FALSE, NULL);
+    HidClassReader_Free(FDODeviceExtension);
 
     //
     // dispatch to minidriver
     //
-    IoSkipCurrentIrpStackLocation(Irp);
+    IoCopyCurrentIrpStackLocationToNext(Irp);
     Status = HidClassFDO_DispatchRequestSynchronous(DeviceObject, Irp);
 
     //
@@ -504,6 +544,25 @@ HidClassFDO_RemoveDevice(
     //
     Irp->IoStatus.Status = Status;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
+
+    //
+    // delete the collections; one that is still open stays until it is closed
+    //
+    DeviceRelations = FDODeviceExtension->DeviceRelations;
+    FDODeviceExtension->DeviceRelations = NULL;
+    if (DeviceRelations)
+    {
+        for (Index = 0; Index < DeviceRelations->Count; Index++)
+        {
+            PDODeviceExtension = DeviceRelations->Objects[Index]->DeviceExtension;
+            PDODeviceExtension->FDODeviceExtension = NULL;
+            PDODeviceExtension->FDODeviceObject = NULL;
+            IoDeleteDevice(DeviceRelations->Objects[Index]);
+        }
+        ExFreePoolWithTag(DeviceRelations, HIDCLASS_TAG);
+    }
+    if (FDODeviceExtension->ReportDescriptor)
+        ExFreePoolWithTag(FDODeviceExtension->ReportDescriptor, HIDCLASS_TAG);
 
     //
     // detach and delete device
@@ -683,6 +742,19 @@ HidClassFDO_PnP(
         case IRP_MN_REMOVE_DEVICE:
         {
              return HidClassFDO_RemoveDevice(DeviceObject, Irp);
+        }
+        case IRP_MN_SURPRISE_REMOVAL:
+        {
+             HidClassFDO_Shutdown(FDODeviceExtension);
+             Irp->IoStatus.Status = STATUS_SUCCESS;
+             IoCopyCurrentIrpStackLocationToNext(Irp);
+             return HidClassFDO_DispatchRequest(DeviceObject, Irp);
+        }
+        case IRP_MN_STOP_DEVICE:
+        {
+             HidClassReader_Stop(FDODeviceExtension);
+             IoCopyCurrentIrpStackLocationToNext(Irp);
+             return HidClassFDO_DispatchRequest(DeviceObject, Irp);
         }
         case IRP_MN_QUERY_DEVICE_RELATIONS:
         {

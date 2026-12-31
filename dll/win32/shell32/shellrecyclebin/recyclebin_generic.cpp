@@ -121,7 +121,7 @@ STDMETHODIMP RecycleBinGeneric::DeleteFile(LPCWSTR szFileName)
     }
 
     IRecycleBin *prb;
-    HRESULT hr = GetDefaultRecycleBin(szVolume, &prb);
+    HRESULT hr = GetRecycleBinForDeletion(szVolume, &prb);
     if (!SUCCEEDED(hr))
     {
         CoTaskMemFree(szFullName);
@@ -155,7 +155,7 @@ STDMETHODIMP RecycleBinGeneric::EmptyRecycleBin()
         IRecycleBin *prb;
         HRESULT hr = GetDefaultRecycleBin(szVolumeName, &prb);
         if (!SUCCEEDED(hr))
-            return hr;
+            continue; /* No recycle bin there */
 
         hr = prb->EmptyRecycleBin();
         prb->Release();

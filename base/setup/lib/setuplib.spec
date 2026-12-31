@@ -63,6 +63,7 @@
 ;; setuplib
 @ stdcall CheckUnattendedSetup(ptr)
 @ stdcall FinishSetup(ptr)
+@ stdcall IsUnattendedTargetBlank(ptr ptr)
 @ stdcall IsValidInstallDirectory(wstr)
 @ stdcall InitDestinationPaths(ptr wstr ptr)
 @ stdcall InitializeSetup(ptr ptr ptr ptr)

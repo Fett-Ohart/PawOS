@@ -238,6 +238,7 @@ typedef struct _UACPINT_PDO
     uacpi_namespace_node   *Depends[UACPINT_MAX_DEPENDS]; ///< _DEP and GPIO controllers, started first
     ULONG                   DependCount;
     BOOLEAN                 HeldBack;          ///< left out of relations until those start
+    ULONGLONG               WaitingSince;      ///< ms, PawOS: since when
 
     /* PCI roots only */
     struct
@@ -1214,3 +1215,12 @@ UacpiNtHostRsdpOverride(
 
 #include <uacpintreg.h>
 #include <uacpihal.h>
+
+/* i2cinfo.c (PawOS) */
+
+NTSTATUS
+NTAPI
+UacpiNtQueryI2cConnection(
+    _In_opt_ uacpi_namespace_node *Node,
+    _In_ PIRP Irp,
+    _Out_ PULONG_PTR Information);

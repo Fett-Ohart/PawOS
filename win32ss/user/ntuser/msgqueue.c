@@ -466,7 +466,10 @@ ClearMsgBitsMask(PTHREADINFO pti, UINT MessageBits)
    }
    if (MessageBits & QS_POSTMESSAGE)
    {
-      if (--pti->nCntsQBits[QSRosPostMessage] == 0) ClrMask |= QS_POSTMESSAGE;
+      /* Both bits stand for "a posted message is waiting". Leaving QS_ALLPOSTMESSAGE
+         set on an empty queue made GetQueueStatus and MWMO_INPUTAVAILABLE waits
+         report a message forever, so programs such as Firefox spun in place. */
+      if (--pti->nCntsQBits[QSRosPostMessage] == 0) ClrMask |= QS_POSTMESSAGE | QS_ALLPOSTMESSAGE;
    }
    if (MessageBits & QS_TIMER) // ReactOS hard coded.
    {  // Handle timer bits here.
@@ -1171,6 +1174,8 @@ co_MsqSendMessage(PTHREADINFO ptirec,
       return STATUS_INSUFFICIENT_RESOURCES;
    }
 
+   if (uTimeout == MAXULONG)
+      uTimeout = 0; // The product below would be a time long ago: over at once, message lost.
    Timeout.QuadPart = Int32x32To64(-10000,uTimeout); // Pass SMTO test with a TO of 0x80000000.
    TRACE("Timeout val %lld\n",Timeout.QuadPart);
 

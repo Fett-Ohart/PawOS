@@ -55,6 +55,34 @@ static WINE_LLTYPE	llTypes[MMDRV_MAX] = {
 };
 #undef A
 
+#ifdef __REACTOS__
+/*
+ * The drivers are loaded once, together with winmm. If there was no sound card
+ * then, a program that's still running would never notice one that came later.
+ * So look again as long as there's none, but not more than every two seconds.
+ * MMDRV_Install skips the drivers that are loaded already.
+ */
+static void MMDRV_LookAgain(void)
+{
+    static BOOL Busy = FALSE;
+    static DWORD LastTime = 0;
+
+    /* Don't wait: another thread may be in here, loading a driver */
+    if (!TryEnterCriticalSection(&WINMM_cs))
+        return;
+
+    /* The drivers themselves ask for the number of devices, too */
+    if (!Busy && GetTickCount() - LastTime >= 2000)
+    {
+        Busy = TRUE;
+        MMDRV_Init();
+        LastTime = GetTickCount();
+        Busy = FALSE;
+    }
+    LeaveCriticalSection(&WINMM_cs);
+}
+#endif
+
 /**************************************************************************
  * 			MMDRV_GetNum				[internal]
  */
@@ -62,6 +90,13 @@ UINT	MMDRV_GetNum(UINT type)
 {
     TRACE("(%04x)\n", type);
     assert(type < MMDRV_MAX);
+#ifdef __REACTOS__
+    if (llTypes[type].wMaxId == 0 &&
+        (type == MMDRV_WAVEOUT || type == MMDRV_WAVEIN || type == MMDRV_MIXER))
+    {
+        MMDRV_LookAgain();
+    }
+#endif
     return llTypes[type].wMaxId;
 }
 
