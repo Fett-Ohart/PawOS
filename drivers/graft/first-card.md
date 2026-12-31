@@ -12,7 +12,7 @@ facts from other people's reports have a link. Written on December 31, 2026.
 | Firmware files | `raven_*` and `picasso_*`: `gpu_info asd ta ce pfp me mec mec2 rlc sdma vcn`, `raven_dmcu` for the screen, `picasso_rlc_am4` for desktop chips only. The power processor's own program comes from the PC's BIOS | `sienna_cichlid_*`: `sos ta smc ce pfp me mec mec2 rlc sdma vcn dmcub`. The driver has to start the security and power processors itself, which is more to go wrong |
 | Screen part | DCN 1.0, the simplest of the new ones. The built-in panel (eDP) must be switched on in the right order, with its light | DCN 3.0, with a processor of its own (DMCUB). Cable to a monitor |
 | Power | An older power part (SMU 10), separate code | SMU 11 |
-| Stuck chip | The driver doesn't reset this family by itself (`soc15_asic_reset` does nothing for Raven). Restart the PC; that is always enough for a chip in the processor, short of holding the power button | Reported to come back fine in a virtual machine ([vendor-reset, issue 35](https://github.com/gnif/vendor-reset/issues/35)), though not by everybody |
+| Stuck chip | The driver doesn't reset this family by itself (`soc15_asic_reset` does nothing for Raven). Then only a restart of the PC helps, or holding the power button | Reported to come back fine in a virtual machine ([vendor-reset, issue 35](https://github.com/gnif/vendor-reset/issues/35)), though not by everybody |
 | Protection | None. A wrong address can write over any of PawOS's memory | The host's IOMMU keeps mistakes inside the virtual machine |
 | Our log | No serial port. Needs the network or a file on the stick | Easy, out of the virtual machine |
 
