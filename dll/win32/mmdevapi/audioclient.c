@@ -44,9 +44,11 @@ WINE_DEFAULT_DEBUG_CHANNEL(mmdevapi);
 #define MAXIMUM_TIME    (8 * 10000000)
 #define MAX_CHANNELS    8
 
-/* Our one device for each direction is whatever the engine uses */
-static const GUID render_guid  = {0x9d7b3a41,0x5c1e,0x4f6a,{0x8f,0x21,0x50,0x61,0x77,0x4f,0x53,0x01}};
-static const GUID capture_guid = {0x9d7b3a41,0x5c1e,0x4f6a,{0x8f,0x21,0x50,0x61,0x77,0x4f,0x53,0x02}};
+#define MAX_ENDPOINTS   80
+
+/* The real device for each direction is whatever the engine uses. The others are made up. */
+static const GUID render_guid  = AE_SPEAKERS_ID;
+static const GUID capture_guid = AE_MICROPHONE_ID;
 
 enum sample_type { SAMPLE_U8, SAMPLE_S16, SAMPLE_S24, SAMPLE_S32, SAMPLE_F32, SAMPLE_F64 };
 
@@ -1920,10 +1922,10 @@ static HRESULT get_peaks(IAudioMeterInformation *iface, float *peaks)
         AE_REPLY reply;
 
         memset(&request, 0, sizeof(request));
-        request.Op = AeGetPeak;
-        request.Session.Flow = This->key.Flow;
+        request.Op = AeGetDevice;
+        request.Device.Id = This->key.Guid;
         hr = control_request(&request, &reply);
-        info = reply.Session;
+        memcpy(info.Peak, reply.Device.Peak, sizeof(info.Peak));
     }
     else
     {
@@ -1983,13 +1985,14 @@ static const IAudioMeterInformationVtbl AudioMeter_Vtbl =
     Meter_QueryHardwareSupport
 };
 
-HRESULT AudioMeter_Create(EDataFlow flow, IAudioMeterInformation **out)
+HRESULT AudioMeter_Create(const GUID *device, EDataFlow flow, IAudioMeterInformation **out)
 {
     AE_SESSION_INFO key;
     SessionWrapper *This;
 
     memset(&key, 0, sizeof(key));
     key.Flow = flow == eCapture ? AE_FLOW_CAPTURE : AE_FLOW_RENDER;
+    key.Guid = *device;
     This = session_wrapper_create(&key);
     if (!This)
         return E_OUTOFMEMORY;
@@ -2362,49 +2365,100 @@ static int WINAPI AUDDRV_GetPriority(void)
     return Priority_Preferred;
 }
 
+static void free_endpoints(WCHAR ***ids, GUID **guids, UINT *num)
+{
+    while (*num)
+        HeapFree(GetProcessHeap(), 0, (*ids)[--*num]);
+    HeapFree(GetProcessHeap(), 0, *ids);
+    HeapFree(GetProcessHeap(), 0, *guids);
+    *ids = NULL;
+    *guids = NULL;
+}
+
+static HRESULT add_endpoint(WCHAR ***ids, GUID **guids, UINT *num, const WCHAR *name, const GUID *guid)
+{
+    SIZE_T size = (lstrlenW(name) + 1) * sizeof(WCHAR);
+    WCHAR *copy = HeapAlloc(GetProcessHeap(), 0, size);
+
+    if (!copy || *num == MAX_ENDPOINTS)
+    {
+        HeapFree(GetProcessHeap(), 0, copy);
+        return E_OUTOFMEMORY;
+    }
+    memcpy(copy, name, size);
+    (*ids)[*num] = copy;
+    (*guids)[(*num)++] = *guid;
+    return S_OK;
+}
+
+/* The real device first, then the made-up ones */
 static HRESULT WINAPI AUDDRV_GetEndpointIDs(EDataFlow flow, WCHAR ***ids, GUID **guids, UINT *num, UINT *def_index)
 {
+    const ULONG kind = flow == eCapture ? AE_DEVICE_RECORDS : AE_DEVICE_PLAYS;
+    const ULONG def = flow == eCapture ? AE_DEVICE_DEFAULT_RECORD : AE_DEVICE_DEFAULT_PLAY;
+    AE_REQUEST request;
     AE_REPLY reply;
     HANDLE pipe;
     HRESULT hr;
-    SIZE_T size;
+    ULONG index;
 
     TRACE("%d %p %p %p %p\n", flow, ids, guids, num, def_index);
 
-    *ids = NULL;
-    *guids = NULL;
     *num = 0;
     *def_index = 0;
-
-    hr = engine_connect(flow, &pipe, &reply);
-    if (pipe != INVALID_HANDLE_VALUE)
-        CloseHandle(pipe);
-    if (FAILED(hr))
+    *ids = HeapAlloc(GetProcessHeap(), 0, MAX_ENDPOINTS * sizeof(WCHAR *));
+    *guids = HeapAlloc(GetProcessHeap(), 0, MAX_ENDPOINTS * sizeof(GUID));
+    if (!*ids || !*guids)
     {
-        WARN("No device for flow %d: %08x\n", flow, hr);
-        return S_OK;
-    }
-
-    reply.Session.Name[AE_NAME_LENGTH - 1] = 0;
-    size = (lstrlenW(reply.Session.Name) + 1) * sizeof(WCHAR);
-    *ids = HeapAlloc(GetProcessHeap(), 0, sizeof(WCHAR *));
-    *guids = HeapAlloc(GetProcessHeap(), 0, sizeof(GUID));
-    if (*ids)
-        **ids = HeapAlloc(GetProcessHeap(), 0, size);
-    if (!*ids || !*guids || !**ids)
-    {
-        if (*ids)
-            HeapFree(GetProcessHeap(), 0, **ids);
-        HeapFree(GetProcessHeap(), 0, *ids);
-        HeapFree(GetProcessHeap(), 0, *guids);
-        *ids = NULL;
-        *guids = NULL;
+        free_endpoints(ids, guids, num);
         return E_OUTOFMEMORY;
     }
-    memcpy(**ids, reply.Session.Name, size);
-    **guids = flow == eCapture ? capture_guid : render_guid;
-    *num = 1;
-    return S_OK;
+
+    hr = engine_connect(flow, &pipe, &reply);
+    if (pipe == INVALID_HANDLE_VALUE)
+    {
+        WARN("No audio engine for flow %d: %08x\n", flow, hr);
+        return S_OK;
+    }
+    if (SUCCEEDED(hr))
+    {
+        reply.Session.Name[AE_NAME_LENGTH - 1] = 0;
+        hr = add_endpoint(ids, guids, num, reply.Session.Name, flow == eCapture ? &capture_guid : &render_guid);
+    }
+    else
+    {
+        WARN("No device for flow %d: %08x\n", flow, hr);
+        hr = S_OK;
+    }
+
+    for (index = 0; SUCCEEDED(hr); ++index)
+    {
+        memset(&request, 0, sizeof(request));
+        request.Op = AeEnumDevice;
+        request.Index = index;
+        if (FAILED(engine_request(pipe, &request, &reply)))
+            break;
+        if (reply.Device.Kind & AE_DEVICE_REAL || !(reply.Device.Kind & kind))
+            continue;
+        if (reply.Device.Kind & def)
+            *def_index = *num;
+        reply.Device.Name[AE_NAME_LENGTH - 1] = 0;
+        hr = add_endpoint(ids, guids, num, reply.Device.Name, &reply.Device.Id);
+    }
+    CloseHandle(pipe);
+    if (FAILED(hr))
+        free_endpoints(ids, guids, num);
+    return hr;
+}
+
+static ULONG64 WINAPI AUDDRV_GetGeneration(void)
+{
+    AE_REQUEST request;
+    AE_REPLY reply;
+
+    memset(&request, 0, sizeof(request));
+    request.Op = AeEnumDevice;
+    return SUCCEEDED(control_request(&request, &reply)) ? reply.Section : 0;
 }
 
 static HRESULT WINAPI AUDDRV_GetAudioEndpoint(void *key, IMMDevice *dev, IAudioClient **out)
@@ -2414,19 +2468,27 @@ static HRESULT WINAPI AUDDRV_GetAudioEndpoint(void *key, IMMDevice *dev, IAudioC
     ACImpl *This;
     EDataFlow flow;
     HANDLE pipe;
+    BOOL real;
     HRESULT hr;
 
     TRACE("%s %p %p\n", debugstr_guid(guid), dev, out);
 
     *out = NULL;
-    if (IsEqualGUID(guid, &render_guid))
-        flow = eRender;
-    else if (IsEqualGUID(guid, &capture_guid))
-        flow = eCapture;
-    else
-        return AUDCLNT_E_DEVICE_INVALIDATED;
+    flow = CONTAINING_RECORD(dev, MMDevice, IMMDevice_iface)->flow;
+    real = IsEqualGUID(guid, flow == eCapture ? &capture_guid : &render_guid);
 
     hr = engine_connect(flow, &pipe, &reply);
+    if (pipe != INVALID_HANDLE_VALUE && (SUCCEEDED(hr) || !real))
+    {
+        AE_REQUEST request;
+        AE_REPLY answer;
+
+        /* A made-up device is there without a sound card, too */
+        memset(&request, 0, sizeof(request));
+        request.Op = AeUseDevice;
+        request.Device.Id = *guid;
+        hr = engine_request(pipe, &request, &answer);
+    }
     if (FAILED(hr))
     {
         if (pipe != INVALID_HANDLE_VALUE)
@@ -2463,7 +2525,7 @@ static HRESULT WINAPI AUDDRV_GetAudioEndpoint(void *key, IMMDevice *dev, IAudioC
     This->flow = flow;
     This->engine_rate = reply.Rate;
     This->engine_period = reply.PeriodFrames;
-    This->surround = reply.Surround;
+    This->surround = reply.Surround && real;
     InitializeCriticalSection(&This->lock);
     This->parent = dev;
     IMMDevice_AddRef(dev);
@@ -2498,6 +2560,7 @@ void init_engine_driver(HINSTANCE instance)
     drvs.priority = AUDDRV_GetPriority();
     drvs.pGetPriority = AUDDRV_GetPriority;
     drvs.pGetEndpointIDs = AUDDRV_GetEndpointIDs;
+    drvs.pGetGeneration = AUDDRV_GetGeneration;
     drvs.pGetAudioEndpoint = AUDDRV_GetAudioEndpoint;
     drvs.pGetAudioSessionManager = AUDDRV_GetAudioSessionManager;
 }

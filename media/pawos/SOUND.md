@@ -8,6 +8,7 @@ From the bottom up:
 | Chip driver | `drivers/wdm/audio/drivers/hdaudio` | Works with any sound chip that describes itself the standard way |
 | USB sound | `drivers/wdm/audio/drivers/usbaudio` | USB headsets, sound boxes and webcam microphones (USB Audio Class 1) |
 | Engine | `base/services/audiosrv/engine.c` | Mixes all programs, records, keeps a volume for each program |
+| Channels | `base/services/audiosrv/devices.c` | Made-up devices, and what is sent from one to another |
 | Surround | `base/services/audiosrv/surround.c` | Turns 5.1 and 7.1 into surround sound for headphones |
 | For programs | `dll/win32/mmdevapi`, `dll/win32/wdmaud.drv` | WASAPI and the old waveOut/waveIn, both through the engine |
 
@@ -43,6 +44,26 @@ Plug in a USB headset and everything that plays moves there after about half a s
 - Try it in QEMU: `-device qemu-xhci,id=x -audiodev wav,id=a,path=out.wav`, then in the monitor
   `device_add usb-audio,audiodev=a,bus=x.0,id=hs` and `device_del hs`. Wait until the desktop takes typing first.
 - **Not tried:** a USB microphone, and any real headset.
+
+## Channels: devices that aren't there
+
+A mixer program (Lantern Audio, for example) can make sound devices of its own. No driver is needed and nothing has to be
+signed: they live in the engine, and `mmdevapi` lists them beside the real ones, so any program can pick them.
+
+- Each has a name, a volume, a mute and a level. It can be an output, a microphone, both, or hidden from other programs.
+- A route sends what one device plays to another as well, with its own volume and mute. An output can go to the
+  speakers and to a mix at once, and a mix can be a microphone in a voice chat. A route that would go in a circle is refused.
+- The speakers and the microphone are always in the list, under the same two ids. They stand for whatever the engine uses
+  now, so a route to the speakers follows a headset that is plugged in.
+- `AeSetDefault` says where programs play that don't choose. `AeSetPlayer` sends one program somewhere, and the engine remembers it.
+- It all stays after the program that made it has ended, and after a restart (`HKLM\SOFTWARE\PawOS\Sound\Devices`).
+- Any program may do this, as it may change another's volume. The words are in `sdk/include/reactos/libs/audiosrv/audioengine.h`,
+  from `AeUseDevice` on.
+- `base/services/audiosrv/test/channels.cpp` tries all of it and says what is wrong. Build it with
+  `x86_64-w64-mingw32-g++ -static -I<folder of audioengine.h> channels.cpp -lole32 -luuid -lksuser`.
+- **Not there:** a program that has a device open isn't told when the list changes, it has to look again. The old waveOut
+  programs only see the default. Eight channels into a made-up output are mixed down to two without the surround effect. Such a
+  device's volume can't be changed through `IAudioEndpointVolume`.
 
 ## Surround sound in headphones
 
