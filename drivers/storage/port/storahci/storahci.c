@@ -969,9 +969,6 @@ AhciHwStartIo (
                     case SCSIOP_WRITE:
                         Srb->SrbStatus = DeviceRequestReadWrite(AdapterExtension, Srb, cdb);
                         break;
-                    case SCSIOP_SYNCHRONIZE_CACHE:
-                        Srb->SrbStatus = DeviceRequestFlush(AdapterExtension, Srb);
-                        break;
                     default:
                     {
                         PAHCI_PORT_EXTENSION PortExt = &AdapterExtension->PortExtension[Srb->PathId];
@@ -992,11 +989,6 @@ AhciHwStartIo (
                     }
                 }
             }
-            break;
-        case SRB_FUNCTION_FLUSH:
-            // The disk driver sends this one always, and SCSIOP_SYNCHRONIZE_CACHE only
-            // if the mode pages say there is a write cache, which ours don't
-            Srb->SrbStatus = DeviceRequestFlush(AdapterExtension, Srb);
             break;
         default:
             AhciDebugPrint("\tUnknown function code recieved: %x\n", Srb->Function);
@@ -2305,71 +2297,6 @@ DeviceRequestReadWrite (
 
     return SRB_STATUS_PENDING;
 }// -- DeviceRequestReadWrite();
-
-/**
- * @name DeviceRequestFlush
- * @implemented
- *
- * Have the drive write its cache to the medium. File systems count on it: without it a power cut
- * can leave a file system pointing to data that the drive never wrote.
- *
- * @param AdapterExtension
- * @param Srb
- *
- * @return
- * return STOR status for DeviceRequestFlush
- */
-UCHAR
-DeviceRequestFlush (
-    __in PAHCI_ADAPTER_EXTENSION AdapterExtension,
-    __in PSCSI_REQUEST_BLOCK Srb
-    )
-{
-    PAHCI_SRB_EXTENSION SrbExtension;
-    PAHCI_PORT_EXTENSION PortExtension;
-
-    AhciDebugPrint("DeviceRequestFlush()\n");
-
-    NT_ASSERT(IsPortValid(AdapterExtension, Srb->PathId));
-
-    SrbExtension = GetSrbExtension(Srb);
-    PortExtension = &AdapterExtension->PortExtension[Srb->PathId];
-
-    if (PortExtension->DeviceParams.DeviceType != AHCI_DEVICE_TYPE_ATA)
-    {
-        return SRB_STATUS_SUCCESS;
-    }
-
-    // a command without data
-    SrbExtension->AtaFunction = ATA_FUNCTION_ATA_COMMAND;
-    SrbExtension->Flags = 0;
-    SrbExtension->CompletionRoutine = NULL;
-    SrbExtension->pSgl = NULL;
-
-    SrbExtension->FeaturesLow = 0;
-    SrbExtension->FeaturesHigh = 0;
-    SrbExtension->LBA0 = 0;
-    SrbExtension->LBA1 = 0;
-    SrbExtension->LBA2 = 0;
-    SrbExtension->LBA3 = 0;
-    SrbExtension->LBA4 = 0;
-    SrbExtension->LBA5 = 0;
-    SrbExtension->SectorCountLow = 0;
-    SrbExtension->SectorCountHigh = 0;
-    SrbExtension->Device = (0xA0 | IDE_LBA_MODE);
-
-    if (PortExtension->DeviceParams.Lba48BitMode)
-    {
-        SrbExtension->Flags |= ATA_FLAGS_48BIT_COMMAND;
-        SrbExtension->CommandReg = IDE_COMMAND_FLUSH_CACHE_EXT;
-    }
-    else
-    {
-        SrbExtension->CommandReg = IDE_COMMAND_FLUSH_CACHE;
-    }
-
-    return SRB_STATUS_PENDING;
-}// -- DeviceRequestFlush();
 
 /**
  * @name DeviceRequestCapacity
