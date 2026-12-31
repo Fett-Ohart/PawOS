@@ -10,6 +10,7 @@ endif()
 
 list(APPEND SOURCE
     buffer.c
+    darkmode.c
     draw.c
     errinfo.c
     main.c

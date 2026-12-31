@@ -641,11 +641,12 @@ SystemFunction036(PVOID pbBuffer, ULONG dwLen)
 
 HANDLE KsecDeviceHandle;
 
-static
 NTSTATUS
-KsecOpenDevice()
+KsecOpenDevice(VOID)
 {
-    UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(L"\\Device\\KsecDD");
+    /* Both belong to ksecdd.sys. Sandboxes close every handle to KsecDD. */
+    UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(L"\\Device\\CNG");
+    UNICODE_STRING OldDeviceName = RTL_CONSTANT_STRING(L"\\Device\\KsecDD");
     OBJECT_ATTRIBUTES ObjectAttributes;
     IO_STATUS_BLOCK IoStatusBlock;
     HANDLE DeviceHandle;
@@ -662,6 +663,17 @@ KsecOpenDevice()
                         &IoStatusBlock,
                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                         FILE_SYNCHRONOUS_IO_NONALERT);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+    {
+        /* Until the restart after an update there may be an older ksecdd.sys */
+        ObjectAttributes.ObjectName = &OldDeviceName;
+        Status = NtOpenFile(&DeviceHandle,
+                            FILE_READ_DATA | SYNCHRONIZE,
+                            &ObjectAttributes,
+                            &IoStatusBlock,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            FILE_SYNCHRONOUS_IO_NONALERT);
+    }
     if (!NT_SUCCESS(Status))
     {
         return Status;
