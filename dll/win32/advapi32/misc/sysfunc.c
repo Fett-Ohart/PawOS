@@ -641,9 +641,8 @@ SystemFunction036(PVOID pbBuffer, ULONG dwLen)
 
 HANDLE KsecDeviceHandle;
 
-static
 NTSTATUS
-KsecOpenDevice()
+KsecOpenDevice(VOID)
 {
     UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(L"\\Device\\KsecDD");
     OBJECT_ATTRIBUTES ObjectAttributes;
