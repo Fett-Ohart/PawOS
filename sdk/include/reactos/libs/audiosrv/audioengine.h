@@ -27,6 +27,7 @@ enum
     AeGetSession,       /* The session (Pid, Session, Flow), made when it doesn't exist */
     AeSetSession,       /* Changes what Fields names */
     AeEnumSession,      /* The session with number Index */
+    AeGetPeak,          /* Only Peak: everything together that plays or is recorded (Flow) */
 };
 
 #define AE_FIELD_VOLUME     0x1
@@ -46,7 +47,7 @@ typedef struct _AE_SESSION_INFO
     ULONG Mute;
     float Volume;
     float Channels[AE_CHANNELS];
-    float Peak;
+    float Peak[AE_CHANNELS];    /* How loud it is now */
     WCHAR Name[AE_NAME_LENGTH];
 } AE_SESSION_INFO, *PAE_SESSION_INFO;
 
