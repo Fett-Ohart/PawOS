@@ -83,6 +83,9 @@ MultiShowRect(
                            &exlo.xlo,
                            &rclDst,
                            (POINTL*)&pdisp->rclDirty);
+
+            /* The driver may show a copy of this surface: tell it what changed */
+            IntEngFlushChange(&psurfDst->SurfObj, &rclDst, NULL);
         }
         else
         {
