@@ -498,6 +498,14 @@ typedef struct _VCB {
 
     LARGE_INTEGER LastFatMarkVolumeDirtyCall;
 
+#ifdef __REACTOS__
+    //
+    //  We marked the volume dirty on the disk, and not clean since then.
+    //
+
+    BOOLEAN MarkedDirtyByUs;
+#endif
+
     //
     //  The following fields holds a pointer to a struct which is used to
     //  hold performance counters.

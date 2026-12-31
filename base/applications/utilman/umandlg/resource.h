@@ -15,6 +15,7 @@
 /* Utility tools name strings */
 #define IDS_OSK                        100
 #define IDS_MAGNIFIER                  101
+#define IDS_READALOUD                  99
 
 /* Utility state strings */
 #define IDS_NOTRUNNING                 150

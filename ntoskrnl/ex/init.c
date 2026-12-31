@@ -95,7 +95,7 @@ PVOID ExpNlsSectionPointer;
 
 /* CMOS Timer Sanity */
 BOOLEAN ExCmosClockIsSane = TRUE;
-BOOLEAN ExpRealTimeIsUniversal;
+ULONG ExpRealTimeIsUniversal; /* Read as a REG_DWORD, see cmdata.c */
 
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
 /* Boot environment, for SystemBootEnvironmentInformation */

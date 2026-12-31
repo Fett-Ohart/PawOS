@@ -261,6 +261,13 @@ BEGIN
     IDS_MIZU "Mizu"
     IDS_MIDNIGHTRUNE "Midnight Rune"
     IDS_MOONGLASS "Moon Glass"
+    IDS_CASSETTESUNSET "Cassette Sunset"
+    IDS_CLOCKWORKCABIN "Clockwork Cabin"
+    IDS_COPPERCOAT "Copper Coat"
+    IDS_DEEPBLUE "Deep Blue"
+    IDS_FRESHTRACKS "Fresh Tracks"
+    IDS_RAINYWINDOW "Rainy Window"
+    IDS_SUNNYHILLS "Sunny Hills"
 END
 
 STRINGTABLE

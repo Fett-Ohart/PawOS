@@ -1,0 +1,10 @@
+Name: GNU adns
+By: Ian Jackson and contributors
+For: Finds the address of a website by its name.
+Web: https://www.gnu.org/software/adns
+License: GNU General Public License, version 2 or later
+Text: GPL-2.0.txt
+
+Copyright (C) 1997-2000 Ian Jackson
+Copyright (C) 1999-2000 Tony Finch
+Copyright (C) 1991 Massachusetts Institute of Technology

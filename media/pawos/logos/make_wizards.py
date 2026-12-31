@@ -6,7 +6,7 @@
 A strip of the Midnight Rune wallpaper with the icon that fits the wizard. Needs Python 3 with Pillow and numpy.
 """
 from PIL import Image, ImageFilter
-from make_logos import HERE, ROOT, night
+from make_logos import HERE, ROOT, save_clear
 
 ICONS = HERE.parent / 'icons/art'
 WALL = Image.open(HERE.parent / 'wallpaper/Midnight Rune.bmp').convert('RGB')
@@ -42,7 +42,12 @@ def main():
         im.paste(strip, (0, 0))
         put(im, icon, 84, 82, 82).save(folder / f'{tall}.bmp')
         if small:
-            put(night(49, 49), icon, 40, 24, 24).save(folder / f'{small}.bmp')
+            art = Image.open(ICONS / f'{icon}.png').convert('RGBA')
+            art = art.crop(art.getchannel('A').point(lambda a: 255 * (a > 8)).getbbox())
+            art.thumbnail((44, 44), Image.LANCZOS)
+            im = Image.new('RGBA', (49, 49))
+            im.paste(art, ((49 - art.width) // 2, (49 - art.height) // 2))
+            save_clear(im, folder / f'{small}.bmp')
     # Remote Desktop
     im = WALL.crop((300, 420, 1500, 420 + 215)).resize((390, 70), Image.LANCZOS)
     put(im, 'net', 54, 40, 35).save(ROOT / 'base/applications/mstsc/res/header.bmp')

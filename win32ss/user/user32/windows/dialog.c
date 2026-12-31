@@ -754,6 +754,48 @@ static void DEFDLG_RestoreFocus( HWND hwnd, BOOL justActivate )
     infoPtr->hwndFocus = NULL;
 }
 
+#ifdef __REACTOS__
+/***********************************************************************
+ *           DIALOG_GrowWithLetters
+ *
+ * Dialogs state the size of their letters themselves (mostly 8 points), so they stayed
+ * small when somebody chose large letters. Everything in a dialog is measured in units
+ * of its letters: with bigger ones the whole dialog grows, nothing gets cut off.
+ * Never more than what fits on the screen.
+ */
+#define NORMAL_LETTERS  12  /* pixels of the message font, 9 points */
+
+static int DIALOG_GrowWithLetters( const DLG_TEMPLATE *template, HDC dc, int pixels )
+{
+    NONCLIENTMETRICSW metrics;
+    RECT work;
+    LONG height, grown, fits;
+
+    metrics.cbSize = sizeof(metrics);
+    if (pixels <= 0 || !SystemParametersInfoW( SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0 ))
+        return pixels;
+
+    /* The user's size at 96 dpi, the letters follow the dpi on their own already */
+    height = MulDiv( abs(metrics.lfMessageFont.lfHeight), 96, GetDeviceCaps( dc, LOGPIXELSY ) );
+    if (height <= NORMAL_LETTERS + 1)
+        return pixels;
+
+    grown = MulDiv( pixels, height, NORMAL_LETTERS );
+
+    /* The usual letters are about half as wide as high: 4 units across, 8 units down.
+       Leave some room for the frame and the title. */
+    if (SystemParametersInfoW( SPI_GETWORKAREA, 0, &work, 0 ) && template->cx > 0 && template->cy > 0)
+    {
+        fits = MulDiv( work.bottom - work.top - 60, 8, template->cy ) * 4 / 5;
+        grown = min( grown, fits );
+        fits = MulDiv( work.right - work.left - 20, 4, template->cx ) * 9 / 5;
+        grown = min( grown, fits );
+    }
+
+    return max( pixels, grown );
+}
+#endif
+
 /***********************************************************************
  *           DIALOG_CreateIndirect
  *       Creates a dialog box window
@@ -812,6 +854,9 @@ static HWND DIALOG_CreateIndirect( HINSTANCE hInst, LPCVOID dlgTemplate,
             /* We convert the size to pixels and then make it -ve.  This works
              * for both +ve and -ve template.pointSize */
             int pixels = MulDiv(template.pointSize, GetDeviceCaps(dc , LOGPIXELSY), 72);
+#ifdef __REACTOS__
+            pixels = DIALOG_GrowWithLetters( &template, dc, pixels );
+#endif
             hUserFont = CreateFontW( -pixels, 0, 0, 0, template.weight,
                                               template.italic, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
                                               PROOF_QUALITY, FF_DONTCARE,

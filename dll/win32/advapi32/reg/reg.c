@@ -2203,8 +2203,7 @@ RegSetKeyValueW(IN HKEY hKey,
                 IN LPCVOID lpData  OPTIONAL,
                 IN DWORD cbData)
 {
-    HANDLE KeyHandle, CurKey, SubKeyHandle = NULL;
-    NTSTATUS Status;
+    HKEY CurKey, SubKey = NULL;
     LONG Ret;
 
     if (hKey == HKEY_PERFORMANCE_TEXT || hKey == HKEY_PERFORMANCE_NLSTEXT)
@@ -2212,43 +2211,16 @@ RegSetKeyValueW(IN HKEY hKey,
         return ERROR_BADKEY;
     }
 
-    Status = MapDefaultKey(&KeyHandle,
-                           hKey);
-    if (!NT_SUCCESS(Status))
-    {
-        return RtlNtStatusToDosError(Status);
-    }
-
+    CurKey = hKey;
     if (lpSubKey != NULL)
     {
-        OBJECT_ATTRIBUTES ObjectAttributes;
-        UNICODE_STRING SubKeyName;
-
-        RtlInitUnicodeString(&SubKeyName, lpSubKey);
-
-        InitializeObjectAttributes(&ObjectAttributes,
-                                   &SubKeyName,
-                                   OBJ_CASE_INSENSITIVE,
-                                   KeyHandle,
-                                   NULL);
-
-        Status = NtCreateKey(&SubKeyHandle,
-                             KEY_SET_VALUE,
-                             &ObjectAttributes,
-                             0,
-                             NULL,
-                             REG_OPTION_NON_VOLATILE,
-                             NULL);
-        if (!NT_SUCCESS(Status))
-        {
-            Ret = RtlNtStatusToDosError(Status);
-            goto Cleanup;
-        }
-
-        CurKey = SubKeyHandle;
+        /* makes the keys above it too, if they are missing */
+        Ret = RegCreateKeyExW(hKey, lpSubKey, 0, NULL, REG_OPTION_NON_VOLATILE,
+                              KEY_SET_VALUE, NULL, &SubKey, NULL);
+        if (Ret != ERROR_SUCCESS)
+            return Ret;
+        CurKey = SubKey;
     }
-    else
-        CurKey = KeyHandle;
 
     Ret = RegSetValueExW(CurKey,
                          lpValueName,
@@ -2257,13 +2229,8 @@ RegSetKeyValueW(IN HKEY hKey,
                          lpData,
                          cbData);
 
-    if (SubKeyHandle != NULL)
-    {
-        NtClose(SubKeyHandle);
-    }
-
-Cleanup:
-    ClosePredefKey(KeyHandle);
+    if (SubKey != NULL)
+        RegCloseKey(SubKey);
 
     return Ret;
 }
@@ -2283,54 +2250,17 @@ RegSetKeyValueA(IN HKEY hKey,
                 IN LPCVOID lpData  OPTIONAL,
                 IN DWORD cbData)
 {
-    HANDLE KeyHandle, CurKey, SubKeyHandle = NULL;
-    NTSTATUS Status;
+    HKEY CurKey = hKey, SubKey = NULL;
     LONG Ret;
-
-    Status = MapDefaultKey(&KeyHandle,
-                           hKey);
-    if (!NT_SUCCESS(Status))
-    {
-        return RtlNtStatusToDosError(Status);
-    }
 
     if (lpSubKey != NULL && *lpSubKey != ANSI_NULL)
     {
-        OBJECT_ATTRIBUTES ObjectAttributes;
-        UNICODE_STRING SubKeyName;
-
-        if (!RtlCreateUnicodeStringFromAsciiz(&SubKeyName, lpSubKey))
-        {
-            Ret = ERROR_NOT_ENOUGH_MEMORY;
-            goto Cleanup;
-        }
-
-        InitializeObjectAttributes(&ObjectAttributes,
-                                   &SubKeyName,
-                                   OBJ_CASE_INSENSITIVE,
-                                   KeyHandle,
-                                   NULL);
-
-        Status = NtCreateKey(&SubKeyHandle,
-                             KEY_SET_VALUE,
-                             &ObjectAttributes,
-                             0,
-                             NULL,
-                             REG_OPTION_NON_VOLATILE,
-                             NULL);
-
-        RtlFreeUnicodeString(&SubKeyName);
-
-        if (!NT_SUCCESS(Status))
-        {
-            Ret = RtlNtStatusToDosError(Status);
-            goto Cleanup;
-        }
-
-        CurKey = SubKeyHandle;
+        Ret = RegCreateKeyExA(hKey, lpSubKey, 0, NULL, REG_OPTION_NON_VOLATILE,
+                              KEY_SET_VALUE, NULL, &SubKey, NULL);
+        if (Ret != ERROR_SUCCESS)
+            return Ret;
+        CurKey = SubKey;
     }
-    else
-        CurKey = KeyHandle;
 
     Ret = RegSetValueExA(CurKey,
                          lpValueName,
@@ -2339,13 +2269,8 @@ RegSetKeyValueA(IN HKEY hKey,
                          lpData,
                          cbData);
 
-    if (SubKeyHandle != NULL)
-    {
-        NtClose(SubKeyHandle);
-    }
-
-Cleanup:
-    ClosePredefKey(KeyHandle);
+    if (SubKey != NULL)
+        RegCloseKey(SubKey);
 
     return Ret;
 }
@@ -5724,6 +5649,66 @@ cleanup:
     RtlFreeUnicodeString(&valueW);
 
     return result;
+}
+
+/* EOF */
+
+
+/* PawOS has no registry transactions: a change is made right away and can't
+ * be rolled back. dll/win32/ktmw32/ktmw32.c says the same about files. */
+LONG
+WINAPI
+RegCreateKeyTransactedW(
+    _In_ HKEY hKey,
+    _In_ LPCWSTR lpSubKey,
+    _Reserved_ DWORD Reserved,
+    _In_opt_ LPWSTR lpClass,
+    _In_ DWORD dwOptions,
+    _In_ REGSAM samDesired,
+    _In_opt_ const LPSECURITY_ATTRIBUTES lpSecurityAttributes,
+    _Out_ PHKEY phkResult,
+    _Out_opt_ LPDWORD lpdwDisposition,
+    _In_ HANDLE hTransaction,
+    _Reserved_ PVOID pExtendedParemeter)
+{
+    if (!hTransaction || hTransaction == INVALID_HANDLE_VALUE || pExtendedParemeter)
+        return ERROR_INVALID_PARAMETER;
+
+    return RegCreateKeyExW(hKey, lpSubKey, Reserved, lpClass, dwOptions, samDesired,
+                           lpSecurityAttributes, phkResult, lpdwDisposition);
+}
+
+LONG
+WINAPI
+RegOpenKeyTransactedW(
+    _In_ HKEY hKey,
+    _In_opt_ LPCWSTR lpSubKey,
+    _In_ DWORD ulOptions,
+    _In_ REGSAM samDesired,
+    _Out_ PHKEY phkResult,
+    _In_ HANDLE hTransaction,
+    _Reserved_ PVOID pExtendedParemeter)
+{
+    if (!hTransaction || hTransaction == INVALID_HANDLE_VALUE || pExtendedParemeter)
+        return ERROR_INVALID_PARAMETER;
+
+    return RegOpenKeyExW(hKey, lpSubKey, ulOptions, samDesired, phkResult);
+}
+
+LONG
+WINAPI
+RegDeleteKeyTransactedW(
+    _In_ HKEY hKey,
+    _In_ LPCWSTR lpSubKey,
+    _In_ REGSAM samDesired,
+    _Reserved_ DWORD Reserved,
+    _In_ HANDLE hTransaction,
+    _Reserved_ PVOID pExtendedParameter)
+{
+    if (!hTransaction || hTransaction == INVALID_HANDLE_VALUE || pExtendedParameter)
+        return ERROR_INVALID_PARAMETER;
+
+    return RegDeleteKeyExW(hKey, lpSubKey, samDesired, Reserved);
 }
 
 /* EOF */

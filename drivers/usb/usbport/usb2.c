@@ -1847,6 +1847,15 @@ USBPORT_AllocateBandwidthUSB2(IN PDEVICE_OBJECT FdoDevice,
         return TRUE;
     }
 
+    /*
+     * PawOS: an xHCI controller plans its own schedule. It also has no TT for a slow device in
+     * one of its own ports (a mouse, a phone), so there is nothing to book here.
+     */
+    if (FdoExtension->MiniPortInterface->Packet.MiniPortFlags & USB_MINIPORT_FLAGS_USB3)
+    {
+        return TRUE;
+    }
+
     if (Endpoint->TtExtension)
         TtExtension = Endpoint->TtExtension;
     else
@@ -2069,6 +2078,15 @@ USBPORT_FreeBandwidthUSB2(IN PDEVICE_OBJECT FdoDevice,
     if (TransferType == USBPORT_TRANSFER_TYPE_CONTROL ||
         TransferType == USBPORT_TRANSFER_TYPE_BULK ||
         (Endpoint->Flags & ENDPOINT_FLAG_ROOTHUB_EP0))
+    {
+        return;
+    }
+
+    /*
+     * PawOS: an xHCI controller plans its own schedule. It also has no TT for a slow device in
+     * one of its own ports (a mouse, a phone), so there is nothing to book here.
+     */
+    if (FdoExtension->MiniPortInterface->Packet.MiniPortFlags & USB_MINIPORT_FLAGS_USB3)
     {
         return;
     }

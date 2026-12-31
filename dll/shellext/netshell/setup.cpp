@@ -344,12 +344,14 @@ NetworkSettingsPageDlgProc(
                 case PSN_WIZNEXT:
                     pNetworkSetupData->bTypicalNetworkSetup = FALSE;
 
-                    /* If the Typical Settings button is chosen, then skip to the Domain Page */
+                    /* If the Typical Settings button is chosen, then this was all.
+                     * PawOS: a home PC isn't asked about domains. The Domain Page never did
+                     * anything with the answer, every PC stays in the group WORKGROUP. */
                     if (IsDlgButtonChecked(hwndDlg, IDC_NETWORK_TYPICAL) == BST_CHECKED)
                     {
                         pNetworkSetupData->bTypicalNetworkSetup = TRUE;
 
-                        SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, IDD_NETWORKDOMAINPAGE);
+                        SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, pSetupData->uPostNetworkWizardPage);
                         return TRUE;
                     }
                     break;
@@ -421,6 +423,11 @@ NetworkComponentPageDlgProc(
                         return TRUE;
                     }
                     break;
+
+                case PSN_WIZNEXT:
+                    /* PawOS: past the Domain Page here too */
+                    SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, pSetupData->uPostNetworkWizardPage);
+                    return TRUE;
 
                 case PSN_WIZBACK:
                     pSetupData->UnattendSetup = FALSE;

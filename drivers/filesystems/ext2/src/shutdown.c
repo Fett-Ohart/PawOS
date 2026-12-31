@@ -62,7 +62,7 @@ Ext2ShutDown (IN PEXT2_IRP_CONTEXT IrpContext)
                         &Vcb->MainResource,
                         TRUE )) {
 
-                if (IsMounted(Vcb)) {
+                if (IsMounted(Vcb) && !IsVcbReadOnly(Vcb)) {
 
                     /* update mount count */
                     Vcb->SuperBlock->s_mnt_count++;

@@ -4,7 +4,7 @@ Signature = "$ReactOS$"
 ; Set UnattendSetupEnabled to yes in order to get unattended setup working.
 ; yes - unattend setup enabled
 ; no - unattend setup disabled
-UnattendSetupEnabled = yes
+UnattendSetupEnabled = no
 
 ; Install to \Device\Harddisk0\Partition1\ReactOS
 DestinationDiskNumber = 0
@@ -31,19 +31,17 @@ TimeZoneIndex=85
 ; Enable this setting to format the selected partition.
 ; 1 - format enabled
 ; 0 - format disabled
-FormatPartition=0
-
-; Update an existing ReactOS installation instead of a fresh install.
-; When yes, setup finds the installation on the destination disk/partition
-; and updates it in place WITHOUT reformatting (data is preserved).
-; yes - upgrade existing installation
-; no  - fresh installation (honors FormatPartition)
-Upgrade = yes
+FormatPartition=1
 
 ; Enable this setting to automatically create a partition during installation.
 ; 1 - enabled
 ; 0 - disabled
-AutoPartition = 0
+AutoPartition = 1
+
+; An unattended setup only goes on by itself on a blank drive (no partitions, and
+; nothing else on it either). Otherwise it asks, like any other setup.
+; yes - use the drive whatever is on it. NEVER on a disc that you give to others!
+;UseDriveWithData = no
 
 ; Choose default file system type.
 ; 0 - FAT
@@ -59,12 +57,12 @@ RappsDownload = no
 ; See hivesys.inf for available languages.
 LocaleID = 409
 
-; Set installation type.
+; PawOS is a home system, so leave this at 1.
 ; 0 - ReactOS Server
-; 1 - ReactOS Workstation
+; 1 - PawOS
 ; 2 - ReactOS Server Core
 ; 3 - ReactOS Nano Server (Reserved)
-InstallationType = 0
+InstallationType = 1
 
 ;[GuiUnattended]
 ; Run a program early in 2nd-stage setup.

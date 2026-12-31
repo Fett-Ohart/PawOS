@@ -16,3 +16,4 @@ stornvme.inf
 viostor.sys
 viostor.inf
 usetup.exe
+Install PawOS.lnk

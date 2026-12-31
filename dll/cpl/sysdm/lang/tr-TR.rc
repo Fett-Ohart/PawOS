@@ -78,7 +78,6 @@ CAPTION "Sistem Ayarları"
 FONT 8, "MS Shell Dlg", 0, 0, 0x1
 BEGIN
     GROUPBOX "Sürüm Bilgisi",IDC_STATIC, 6, 3, 210, 73
-    LTEXT "ReactOS, bir sunucu işletim sistemi olarak yapılmıştır ve öyle bildirilir. Yalnızca uygulamalar için, bunu değiştirmek için bu kutucuğu işaretleyiniz.", IDC_STATIC, 15, 15, 183, 41
     CONTROL "İş istasyonu olarak bildir", IDC_REPORTASWORKSTATION, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 57, 190, 10
     PUSHBUTTON "Tamam", IDOK, 166, 83, 50, 14
 END
