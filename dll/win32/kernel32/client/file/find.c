@@ -469,10 +469,11 @@ FindNextFileW(IN HANDLE hFindFile,
                                         ? NextDirInfo.BothDirInfo->FileName
                                         : NextDirInfo.FullDirInfo->FileName);
 
-                /* Be paranoid and make sure that the next entry is completely there */
+                /* Be paranoid and make sure that the next entry is completely there
+                 * (its name may end right at the end of the buffer) */
                 if (BufferEnd < (ULONG_PTR)NextDirInfo.DirInfo ||
                     BufferEnd < (ULONG_PTR)&NextDirInfo.FullDirInfo->FileNameLength + sizeof(NextDirInfo.FullDirInfo->FileNameLength) ||
-                    BufferEnd <= (ULONG_PTR)((ULONG_PTR)pFileName + NextDirInfo.FullDirInfo->FileNameLength))
+                    BufferEnd < (ULONG_PTR)((ULONG_PTR)pFileName + NextDirInfo.FullDirInfo->FileNameLength))
                 {
                     FindFileData->NextDirInfo.DirInfo = NULL;
                 }

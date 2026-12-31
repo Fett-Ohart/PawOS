@@ -19,8 +19,14 @@ int main(int argc, char **argv)
     say(MoveFileExW(p, q, MOVEFILE_REPLACE_EXISTING), "move, long form: %lu", GetLastError()); say(GetFileAttributesW(q) != ~0u, "moved file is there");
     swprintf(p, 600, L"%hs/sub/a rather long name 2.dll_", dir); swprintf(q, 600, L"%hs/a rather long name 2.dll", dir);
     say(MoveFileExW(p, q, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH), "move, forward slashes: %lu", GetLastError()); say(GetFileAttributesW(q) != ~0u, "moved file is there"); DeleteFileW(q);
+    { typedef HANDLE (WINAPI *CT)(void *, void *, DWORD, DWORD, DWORD, DWORD, WCHAR *); typedef BOOL (WINAPI *CM)(HANDLE); typedef BOOL (WINAPI *MT)(const WCHAR *, const WCHAR *, void *, void *, DWORD, HANDLE);
+      HMODULE t = LoadLibraryA("ktmw32.dll"); CT ct = (CT)GetProcAddress(t, "CreateTransaction"); CM cm = (CM)GetProcAddress(t, "CommitTransaction"); MT mt = (MT)GetProcAddress(GetModuleHandleA("kernel32"), "MoveFileTransactedW");
+      say(t && ct && cm && mt, "transactions are there"); if (ct && mt && cm) { HANDLE x = ct(0, 0, 0, 0, 0, 0, L"test"); say(x != INVALID_HANDLE_VALUE, "make a transaction");
+        swprintf(p, 600, L"\\\\?\\%hs\\sub\\a rather long name 4.dll_", dir); swprintf(q, 600, L"\\\\?\\%hs\\a rather long name 4.dll", dir);
+        SetLastError(0); say(mt(p, q, 0, 0, 1, x), "move in a transaction: %lu", GetLastError()); say(cm(x), "commit"); say(GetFileAttributesW(q) != ~0u, "moved file is there"); say(GetFileAttributesW(p) == ~0u, "and gone from the old place"); DeleteFileW(q); } }
+    for (k = 0; k < 2; k++) { WIN32_FIND_DATAW d; memset(&d, 0xcc, sizeof d); swprintf(p, 600, L"\\\\?\\%hs\\sub\\*", dir); h = FindFirstFileExW(p, k, &d, 0, NULL, k * 2); for (i = 0; i < 3 && h != INVALID_HANDLE_VALUE; i++) { say(i < 2 ? d.dwFileAttributes == 0x10 : d.dwFileAttributes == 0x20, "entry '%ls' '%ls' %lx size %lu", d.cFileName, d.cAlternateFileName, d.dwFileAttributes, d.nFileSizeLow); FindNextFileW(h, &d); } FindClose(h); }
     swprintf(q, 600, L"%hs\\a rather long name 1.dll", dir); swprintf(p, 600, L"\\\\?\\%hs\\sub\\a rather long name 3.dll_", dir); say(MoveFileExW(p, q, MOVEFILE_REPLACE_EXISTING), "move over an old one: %lu", GetLastError()); DeleteFileW(q);
-    for (i = 0; i < 40; i++) { swprintf(p, 600, L"\\\\?\\%hs\\sub\\a rather long name %d.dll_", dir, i); if (i == 1 || i == 2 || i == 3) continue; if (!DeleteFileW(p)) say(0, "delete %d: %lu", i, GetLastError()); }
+    for (i = 0; i < 40; i++) { swprintf(p, 600, L"\\\\?\\%hs\\sub\\a rather long name %d.dll_", dir, i); if (i == 1 || i == 2 || i == 3 || i == 4) continue; if (!DeleteFileW(p)) say(0, "delete %d: %lu", i, GetLastError()); }
     swprintf(p, 600, L"\\\\?\\%hs\\sub", dir); say(RemoveDirectoryW(p), "remove the folder, long form: %lu", GetLastError());
     swprintf(p, 600, L"%hs", dir); say(RemoveDirectoryW(p), "remove the folder: %lu", GetLastError());
     { char s[300]; sprintf(s, "filecheck: %d wrong", bad); say(1, s); } return bad;
