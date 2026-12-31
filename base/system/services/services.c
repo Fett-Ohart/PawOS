@@ -356,10 +356,11 @@ wWinMain(HINSTANCE hInstance,
     SetConsoleCtrlHandler(ShutdownHandlerRoutine, TRUE);
 
     /*
-     * Set our shutdown parameters: we want to shutdown after the maintained
-     * services (that inherit the default shutdown level of 640).
+     * Set our shutdown parameters: we want to hear of a shutdown before the
+     * services do (they have the default level of 640), because we are the one
+     * who tells them. Csrss would end them without a word.
      */
-    SetProcessShutdownParameters(480, SHUTDOWN_NORETRY);
+    SetProcessShutdownParameters(0x2F0, SHUTDOWN_NORETRY);
 
     /* Start auto-start services */
     ScmAutoStartServices();

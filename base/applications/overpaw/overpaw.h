@@ -85,6 +85,7 @@ double seconds(void);
 
 int tune_try(CARD *c, const SETTINGS *s, int length);
 int tune_keep(CARD *c, int at_start);
+int tune_at_start(CARD *c, int on); /* "Set on boot" */
 int tune_undo(CARD *c);
 int tune_stock(CARD *c);
 int tune_game(CARD *c, const SETTINGS *s);
@@ -169,6 +170,7 @@ void mode_keep(void);
 void mode_back(void);
 double cpu_busy(void);
 void pc_describe(char *cpu, char *ram, char *adapter, char *driver, int size);
+int memory_speed(char *board, int size); /* MT/s the PC's memory runs at, 0 = not known; and who made the mainboard */
 BOOL screenshot(char *said, int size);
 BOOL own_folder(WCHAR *path, const WCHAR *file, int csidl);
 void log_line(void);

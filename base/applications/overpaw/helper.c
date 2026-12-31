@@ -8,7 +8,7 @@
  * if it crashes, hangs or is killed, the service starts a new one, and the first thing that one does is to put the card
  * back, because the engine's mark is still in the registry. If the service is killed, the worker puts the card back and
  * ends. The service runs only while Overpaw is open or own settings are on, and at the start of the PC only if
- * somebody chose "at every start".
+ * somebody turned "Set on boot" on.
  */
 #include "overpaw.h"
 #include "helper.h"
@@ -34,7 +34,7 @@ double seconds(void)
 
 typedef struct WARD
 {
-    WCHAR section[32];
+    WCHAR section[32], service[64]; /* service: of the open driver that runs this card */
     HANDLE device;
     HANDS *hands;
     FILES files;
@@ -101,7 +101,7 @@ static int load(void *ctx, SAVED *s)
     return 1;
 }
 
-/* Is there any card, here now or not, whose settings are wanted at every start? */
+/* Is there any card, here now or not, whose settings are set on boot? */
 static BOOL wanted_at_start(void)
 {
     WCHAR name[64];
@@ -133,6 +133,37 @@ static BOOL start_with_pc(BOOL yes)
     return ok;
 }
 
+/*
+ * Settings that only make the card steadier are wanted before anything uses it, and this service comes too late for
+ * that. So the open driver finds them in its own key and writes them to itself as the last step of its start. Only
+ * gentle ones are ever in there: all others wait for the safety net in here.
+ */
+static BOOL tell_driver(const WARD *w, const SAVED *s)
+{
+    WCHAR path[128], text[32];
+    HKEY k;
+    BOOL ok = TRUE;
+#define PASS(name, ...) (wsprintfW(text, __VA_ARGS__), ok = RegSetValueExW(k, name, 0, REG_SZ, (BYTE *)text, (lstrlenW(text) + 1) * sizeof(WCHAR)) == ERROR_SUCCESS && ok)
+
+    if (!w->service[0])
+        return TRUE;
+    wsprintfW(path, L"SYSTEM\\CurrentControlSet\\Services\\%s\\StartValues", w->service);
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, path);
+    if (!s->there || !s->at_start || !settings_gentle(&s->s, &w->engine.limits))
+        return TRUE;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS)
+        return FALSE;
+    if (s->s.power)
+        PASS(L"hwmon/power1_cap", L"%d000000", s->s.power);
+    if (s->s.awake)
+        PASS(L"paw_idle_sleep", L"0");
+    if (s->s.link)
+        PASS(L"paw_pcie_gen", L"%d", s->s.link);
+    ok = RegFlushKey(k) == ERROR_SUCCESS && ok;
+    RegCloseKey(k);
+    return ok;
+}
+
 static int save(void *ctx, const SAVED *s)
 {
     HKEY k = book(((WARD *)ctx)->section);
@@ -145,6 +176,7 @@ static int save(void *ctx, const SAVED *s)
     ok = number_out(k, L"HeldBack", s->held_back) && ok;
     ok = RegFlushKey(k) == ERROR_SUCCESS && ok;
     RegCloseKey(k);
+    ok = tell_driver(ctx, s) && ok;
     return start_with_pc(wanted_at_start()) && ok;
 }
 
@@ -195,7 +227,7 @@ static BOOL app_wanted(int vendor)
 static void look(void)
 {
     WCHAR path[32];
-    int i;
+    int i, k;
 
     drivers_look();
     for (i = 0; i < MAX_CARDS && WardCount < MAX_CARDS; i++)
@@ -215,6 +247,9 @@ static void look(void)
             continue;
         }
         card_section(w->section, &w->files, i);
+        for (k = 0; k < FoundCount && !w->service[0]; k++)
+            if (Found[k].driver == DRIVER_OURS && Found[k].vendor == card_vendor(&w->files))
+                lstrcpynW(w->service, Found[k].service, ARRAYSIZE(w->service));
         take(w);
     }
     for (i = 0; i < FoundCount && WardCount < MAX_CARDS; i++)
@@ -268,6 +303,7 @@ static void answer(const ASK *q, ANSWER *a)
     {
         case ASK_TRY: ok = engine_try(e, &q->s, q->number); break;
         case ASK_KEEP: ok = engine_keep(e, q->number != 0); break;
+        case ASK_AT_START: ok = engine_at_start(e, q->number != 0); break;
         case ASK_UNDO: ok = engine_undo(e); break;
         case ASK_STOCK: ok = engine_stock(e); break;
         case ASK_GAME: ok = engine_game(e, &q->s); break;

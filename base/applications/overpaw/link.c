@@ -145,6 +145,7 @@ const char *link_why(void) { return Why; }
 
 int tune_try(CARD *c, const SETTINGS *s, int length) { return c->pretend ? engine_try(&c->engine, s, length) : ask(c, ASK_TRY, s, length); }
 int tune_keep(CARD *c, int at_start) { return c->pretend ? engine_keep(&c->engine, at_start) : ask(c, ASK_KEEP, NULL, at_start); }
+int tune_at_start(CARD *c, int on) { return c->pretend ? engine_at_start(&c->engine, on) : ask(c, ASK_AT_START, NULL, on); }
 int tune_undo(CARD *c) { return c->pretend ? engine_undo(&c->engine) : ask(c, ASK_UNDO, NULL, 0); }
 int tune_stock(CARD *c) { return c->pretend ? engine_stock(&c->engine) : ask(c, ASK_STOCK, NULL, 0); }
 int tune_game(CARD *c, const SETTINGS *s) { return c->pretend ? engine_game(&c->engine, s) : ask(c, ASK_GAME, s, 0); }

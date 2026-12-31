@@ -194,6 +194,27 @@ int main(void)
     OK(engine_game_over(&E) && P.used[0] == 2500 && !P.used[2] && P.cap == 227);
     OK(engine_stock(&E) && stock());
 
+    /* what makes a card steadier: tried and kept like all else, but a crash doesn't take it away */
+    {
+        SETTINGS calm = {0, 0, 0, 208}, four = calm, wild;
+        calm.awake = 1; calm.link = 3;
+        fresh(1);
+        OK(E.limits.idle && E.limits.link == 4 && !E.saved.at_start);
+        OK(engine_try(&E, &calm, 60) && P.awake && P.link == 3 && P.cap == 208);
+        OK(engine_undo(&E) && !P.awake && !P.link && P.cap == 227);
+        OK(engine_try(&E, &calm, 60) && engine_keep(&E, 0) && engine_finish(&E) && !P.awake && !P.link);
+        engine_start(&E, &F, &Store, now); OK(stock() && !P.awake && !P.link); /* set on boot is off */
+        OK(engine_at_start(&E, 1)); engine_start(&E, &F, &Store, now);
+        OK(P.awake && P.link == 3 && P.cap == 208 && Mark);
+        engine_start(&E, &F, &Store, now); /* a crash */
+        OK(P.awake && P.link == 3 && P.cap == 208 && Mark && E.saved.at_start && !E.saved.held_back && settings_same(&E.now, &calm));
+        wild = calm; wild.volt = -50; P.locked = 0; engine_start(&E, &F, &Store, now);
+        OK(engine_try(&E, &wild, 60) && engine_keep(&E, 1)); engine_start(&E, &F, &Store, now);
+        OK(E.saved.held_back && !E.saved.at_start && stock() && !P.awake && !P.link);
+        four.link = 5; OK(!engine_try(&E, &four, 60)); four.link = 2; OK(!engine_try(&E, &four, 60));
+        P.refuse = "paw_pcie_gen"; OK(!engine_try(&E, &calm, 60) && P.cap == 227 && !P.awake);
+    }
+
     /* a GeForce shows what nouveau tells and offers nothing to change */
     for (i = PRETEND_GEFORCE; i <= PRETEND_GEFORCE_GSP; i++)
     {

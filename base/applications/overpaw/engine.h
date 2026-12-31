@@ -22,6 +22,8 @@ typedef struct SETTINGS
     int level;
     int fan_n;             /* 0: the card runs its fan itself */
     int fan[FAN_POINTS][2]; /* hotspot temperature, fan percent; rising */
+    int awake;             /* 1: no deep sleep between two pictures (AMD calls that GFXOFF) */
+    int link;              /* the highest PCI Express generation the card may use */
 } SETTINGS;
 
 /* rel: counted from what the card does by itself, as in "+100 MHz" or "-6 %"; stock is 0 then. */
@@ -33,6 +35,7 @@ typedef struct LIMITS
 {
     RANGE core, mem, power;
     int volt, fan, level, unlocked;
+    int idle, link; /* idle: the deep sleep can be switched; link: the highest generation card and slot can do */
 } LIMITS;
 
 typedef struct SAVED
@@ -80,6 +83,8 @@ void engine_tick(ENGINE *e); /* once a second */
 int engine_finish(ENGINE *e); /* before the program ends */
 
 int settings_stock(const SETTINGS *s);
+/* Only makes the card do less: less power, no deep sleep, a slower slot. A crash is no reason to take these away. */
+int settings_gentle(const SETTINGS *s, const LIMITS *l);
 int settings_same(const SETTINGS *a, const SETTINGS *b);
 int settings_check(const SETTINGS *s, const LIMITS *l, char *why, int size);
 double fan_at(const SETTINGS *s, double t);

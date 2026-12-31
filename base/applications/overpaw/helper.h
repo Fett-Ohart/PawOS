@@ -13,15 +13,15 @@
 #define HELPER_SERVICE L"OverpawHelper"
 #define HELPER_PIPE    L"\\\\.\\pipe\\PawOS.OverpawHelper"
 #define HELPER_BOOK    L"SOFTWARE\\PawOS\\Graphics\\Cards"
-#define HELPER_TALK    1 /* goes up when a structure below changes */
+#define HELPER_TALK    2 /* goes up when a structure below changes */
 
-enum { ASK_STATE, ASK_TRY, ASK_KEEP, ASK_UNDO, ASK_STOCK, ASK_GAME, ASK_GAME_OVER };
+enum { ASK_STATE, ASK_TRY, ASK_KEEP, ASK_UNDO, ASK_STOCK, ASK_GAME, ASK_GAME_OVER, ASK_AT_START };
 
 typedef struct ASK
 {
     int size, talk, what;
     WCHAR card[32]; /* CARD.section */
-    int number;     /* ASK_TRY: seconds; ASK_KEEP: also at every start? */
+    int number;     /* ASK_TRY: seconds; ASK_KEEP, ASK_AT_START: set on boot? */
     SETTINGS s;
 } ASK;
 

@@ -30,13 +30,19 @@ static int say(char *to, int size, const char *format, ...)
 int settings_same(const SETTINGS *a, const SETTINGS *b)
 {
     return a->core_max == b->core_max && a->mem_max == b->mem_max && a->volt == b->volt && a->power == b->power &&
-           a->level == b->level && a->fan_n == b->fan_n && !memcmp(a->fan, b->fan, a->fan_n * sizeof(a->fan[0]));
+           a->level == b->level && a->fan_n == b->fan_n && a->awake == b->awake && a->link == b->link && !memcmp(a->fan, b->fan, a->fan_n * sizeof(a->fan[0]));
 }
 
 int settings_stock(const SETTINGS *s)
 {
     static const SETTINGS stock;
     return settings_same(s, &stock);
+}
+
+int settings_gentle(const SETTINGS *s, const LIMITS *l)
+{
+    return !settings_stock(s) && !s->core_max && !s->mem_max && !s->volt && !s->level && !s->fan_n &&
+           (!s->power || (l->power.ok && s->power <= l->power.stock));
 }
 
 double fan_at(const SETTINGS *s, double t)
@@ -80,6 +86,10 @@ int settings_check(const SETTINGS *s, const LIMITS *l, char *why, int size)
         return say(why, size, "The voltage can go down by up to %d mV, never up.", -VOLT_LOWEST);
     if (s->level < LEVEL_AUTO || s->level > LEVEL_LOW || (s->level && !l->level))
         return say(why, size, "That speed mode isn't available.");
+    if (s->awake && (s->awake != 1 || !l->idle))
+        return say(why, size, "This card or driver doesn't let us switch the idle power saving.");
+    if (s->link && (s->link < 3 || s->link > l->link))
+        return say(why, size, "This card or driver doesn't let us set the PCI Express speed like that.");
     if (s->fan_n)
     {
         if (!l->fan)
@@ -130,12 +140,20 @@ static int table_differs(ENGINE *e)
            (e->now.volt && t.offset != e->now.volt);
 }
 
+/* "paw_pcie_gen" says "NOW MOST HELD", each a PCI Express generation; HELD is 0 when nobody holds it. */
+static int slot(ENGINE *e, int *now, int *most, int *held)
+{
+    char buf[64];
+    return card_text(e->f, "paw_pcie_gen", buf, sizeof(buf)) && sscanf(buf, "%d %d %d", now, most, held) == 3;
+}
+
 static void read_limits(ENGINE *e)
 {
     LIMITS *l = &e->limits;
     double lo = card_number(e->f, "hwmon/power1_cap_min"), hi = card_number(e->f, "hwmon/power1_cap_max");
     double usual = card_number(e->f, "hwmon/power1_cap_default");
     char buf[1024], units[64];
+    int i, most;
     TABLE t;
 
     memset(l, 0, sizeof(*l));
@@ -180,6 +198,8 @@ static void read_limits(ENGINE *e)
     else if (card_number(e->f, "hwmon/pwm1_max") == 255 && !card_text(e->f, "gpu_od/fan_ctrl/fan_curve", buf, sizeof(buf)) &&
              HAVE(card_number(e->f, "hwmon/pwm1_enable")) && HAVE(card_number(e->f, "hwmon/temp2_input")))
         l->fan = FAN_US;
+    l->idle = HAVE(card_number(e->f, "paw_idle_sleep"));
+    l->link = slot(e, &i, &most, &i) ? most : 0;
     l->level = card_text(e->f, "power_dpm_force_performance_level", buf, sizeof(buf));
 }
 
@@ -237,7 +257,7 @@ static int to_stock(ENGINE *e)
     char buf[1024];
     TABLE t;
     double v;
-    int ok = 1;
+    int ok = 1, now, most, held;
 
     if (!card_vendor(e->f))
         ok = FAIL("The card doesn't answer.");
@@ -270,6 +290,12 @@ static int to_stock(ENGINE *e)
         ok &= put(e, "hwmon/power1_cap", "%d000000", e->limits.power.stock);
     if (card_text(e->f, "power_dpm_force_performance_level", buf, sizeof(buf)) ? strncmp(buf, "auto", 4) != 0 : e->limits.level)
         ok &= put(e, "power_dpm_force_performance_level", "auto");
+
+    v = card_number(e->f, "paw_idle_sleep");
+    if (HAVE(v) ? v == 0 : e->limits.idle)
+        ok &= put(e, "paw_idle_sleep", "1");
+    if (slot(e, &now, &most, &held) ? held : e->limits.link)
+        ok &= put(e, "paw_pcie_gen", "0");
 
     e->trouble = !ok;
     if (!ok)
@@ -320,6 +346,16 @@ static int apply(ENGINE *e, const SETTINGS *s)
     }
     if (e->limits.level && !put(e, "power_dpm_force_performance_level", Levels[s->level]))
         return 0;
+    if (e->limits.idle && (!put(e, "paw_idle_sleep", s->awake ? "0" : "1") || card_number(e->f, "paw_idle_sleep") != !s->awake))
+        return FAIL("The driver didn't take the idle power saving over.");
+    if (e->limits.link)
+    {
+        int now, most, held;
+        if (!put(e, "paw_pcie_gen", "%d", s->link))
+            return 0;
+        if (!slot(e, &now, &most, &held) || held != s->link)
+            return FAIL("The driver didn't take the PCI Express speed over.");
+    }
     if (e->limits.fan == FAN_CARD)
         return give_curve(e, s);
     if (s->fan_n)
@@ -367,8 +403,12 @@ void engine_start(ENGINE *e, const FILES *f, const STORE *store, double (*clock)
     died = store->marked(store->ctx);
     if (died)
     {
-        e->saved.held_back = 1;
-        e->saved.at_start = 0;
+        read_limits(e);
+        if (!e->saved.at_start || !settings_gentle(&e->saved.s, &e->limits))
+        {
+            e->saved.held_back = 1;
+            e->saved.at_start = 0;
+        }
         /* Saved before the mark goes, or the next start wouldn't know. */
         e->hold_mark = !save(e);
         e->fan_taken = 1;
@@ -376,7 +416,7 @@ void engine_start(ENGINE *e, const FILES *f, const STORE *store, double (*clock)
     }
     if (!e->trouble)
         read_limits(e);
-    if (!died && e->saved.at_start && e->saved.there && !apply(e, &e->saved.s))
+    if (!e->trouble && e->saved.at_start && e->saved.there && !apply(e, &e->saved.s))
     {
         NOTE("Your saved settings didn't work at this start: %.180s", e->error);
         to_stock(e);
