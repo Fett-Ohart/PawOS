@@ -138,7 +138,7 @@ class Set:
         im = Image.open(f).convert('RGBA')
         if name.endswith('mark'):  # lies on top of another icon, in the corner at the bottom left
             top, im = im.crop(im.getbbox()), Image.new('RGBA', (256, 256))
-            im.paste(shrink(top, 130, 130), (3, 124))
+            im.paste(shrink(top, 106, 106), (3, 148))
             return im
         x0, y0, x1, y1 = im.getchannel('A').point(lambda a: 255 * (a > 24)).getbbox()
         r = max(x1 - x0, y1 - y0, im.width * .6) / 2 + 1

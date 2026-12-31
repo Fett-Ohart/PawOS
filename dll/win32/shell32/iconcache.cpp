@@ -548,6 +548,7 @@ BOOL SIC_Initialize(void)
     {
         return FALSE;
     }
+    SIC_Reload(); /* only remembers the look the icons are from */
 
     ShellSmallIconSize = SIC_GetSmallIconSize();
     ShellLargeIconSize = SIC_GetLargeIconSize();
@@ -672,9 +673,11 @@ void SIC_Destroy(void)
  * Reads every icon in the cache again, in its old place. For when another look with other icons was chosen.
  * All windows of a program get the news, but only the first one has something to do.
  */
+static WCHAR s_szLook[MAX_PATH];
+static BOOL s_bLookKnown = FALSE;
+
 void SIC_Reload(void)
 {
-    static WCHAR s_szLook[MAX_PATH];
     WCHAR szLook[MAX_PATH] = L"";
     DWORD cbLook = sizeof(szLook);
 
@@ -685,7 +688,12 @@ void SIC_Reload(void)
     }
 
     EnterCriticalSection(&SHELL32_SicCS);
-    if (sic_hdpa && lstrcmpiW(szLook, s_szLook) != 0)
+    if (!s_bLookKnown)
+    {
+        s_bLookKnown = TRUE;
+        StringCchCopyW(s_szLook, _countof(s_szLook), szLook);
+    }
+    else if (sic_hdpa && lstrcmpiW(szLook, s_szLook) != 0)
     {
         StringCchCopyW(s_szLook, _countof(s_szLook), szLook);
 
@@ -755,6 +763,8 @@ BOOL WINAPI Shell_GetImageLists(HIMAGELIST * lpBigList, HIMAGELIST * lpSmallList
 
     if (!sic_hdpa)
         SIC_Initialize();
+    else
+        SIC_Reload();
 
     if (lpBigList)
         *lpBigList = ShellBigIconList;

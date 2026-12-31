@@ -241,7 +241,7 @@ def i_radar(): return c(128, 128, 114, V2) + c(128, 128, 96, NIGHT) + big(c(128,
 def i_forest(): return tree(70, 220, 160, TEAL) + tree(188, 220, 176, TEAL) + tree(126, 236, 208, MINT) + rr(116, 232, 20, 16, 3, BARK2)
 def i_pointer(): return p('M52 14L206 146L136 152L176 226L142 242L104 166L52 212Z', V2) + big(p('M70 54L160 132L114 136L146 212L144 214L110 142L70 176Z', LILAC, 0))
 # marks that lie on the lower left corner of another icon
-def i_linkmark(): return rr(6, 134, 116, 116, 24, CREAM) + ln('M36 220Q38 176 88 176M66 152L92 176L66 200', V2, 17)
+def i_linkmark(): return g(rr(6, 134, 116, 116, 24, CREAM) + ln('M36 220Q38 176 88 176M66 152L92 176L66 200', V2, 19), 1, 49, .8)
 def i_sharemark(): return g(paw(128, 128, 1.7, PINK), 0, 122, .5)
 def i_waitmark(): return g(i_clock(), 2, 126, .5)
 

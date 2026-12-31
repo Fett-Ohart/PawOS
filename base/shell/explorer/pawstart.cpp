@@ -114,6 +114,7 @@ class CPawStart :
 {
     CComPtr<ITrayWindow> m_Tray;
     CNode *m_Root;
+    CStringW m_Look;        /* the look its pictures are from */
     CAtlArray<CNode *> m_Pins;      /* what is kept on the list, then what is used most */
     INT m_cPinned;
     CAtlArray<CHit> m_Hits;
@@ -326,6 +327,23 @@ class CPawStart :
             DeleteObject(ii.hbmColor);
         if (ii.hbmMask)
             DeleteObject(ii.hbmMask);
+    }
+
+    /* Lets go of all pictures when another look was chosen, because a look may bring its own icons */
+    void CheckLook()
+    {
+        WCHAR look[MAX_PATH] = L"";
+        DWORD cb = sizeof(look);
+        if (SHGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager",
+                        L"DllName", NULL, look, &cb) != ERROR_SUCCESS)
+            look[0] = 0;
+        if (m_Look == look)
+            return;
+        m_Look = look;
+        for (CNode *p = m_Root; p; p = p == m_Root ? p->Child : NextNode(p))
+            p->Icon[0].cx = p->Icon[1].cx = 0;
+        for (UINT i = 0; i < _countof(s_Places); i++)
+            s_Places[i].Icon.cx = 0;
     }
 
     void NodeIcon(CNode *node, INT x, INT y, BOOL big)
@@ -1819,6 +1837,7 @@ public:
         FreeFonts();
         MakeFonts();
         ReadPrograms();
+        CheckLook();
         ReadPins();
         ReadNames();
 
