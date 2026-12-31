@@ -3005,14 +3005,16 @@ PipDeviceActionWorker(
         ASSERT(Request->DeviceObject);
 
         deviceNode = IopGetDeviceNode(Request->DeviceObject);
-        ASSERT(deviceNode);
 
         status = STATUS_SUCCESS;
 
         DPRINT("Processing PnP request %p: DeviceObject - %p, Action - %s\n",
                Request, Request->DeviceObject, ActionToStr(Request->Action));
 
-        switch (Request->Action)
+        /* The device can be gone by now, a USB hub pulled out with everything on it, for one */
+        if (!deviceNode)
+            status = STATUS_NO_SUCH_DEVICE;
+        else switch (Request->Action)
         {
             case PiActionAddBootDevices:
             {

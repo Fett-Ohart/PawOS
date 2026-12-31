@@ -29,6 +29,7 @@ STRINGTABLE
 BEGIN
     IDS_OSK "Экранная клавиатура"
     IDS_MAGNIFIER "Экранная лупа"
+    IDS_READALOUD "Read Aloud"
 END
 
 STRINGTABLE

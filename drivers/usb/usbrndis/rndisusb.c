@@ -11,6 +11,7 @@
 #include "usbrndis.h"
 
 /* Enable debug output for troubleshooting */
+#define NDEBUG
 #include <debug.h>
 
 /* External helper functions from usbrndis.c */
@@ -507,12 +508,13 @@ RndisUsbParseConfiguration(
                 Adapter->ControlInterfaceNumber = InterfaceDesc->bInterfaceNumber;
                 FoundControlInterface = TRUE;
                 RndisUsbFindEndpoints(Adapter, InterfaceDesc, DescEnd, TRUE);
+                RndisUsbFindEndpoints(Adapter, InterfaceDesc, DescEnd, FALSE); /* Android: only the interrupt endpoint is here */
                 /* Wireless RNDIS often combines control and data */
                 Adapter->DataInterfaceNumber = InterfaceDesc->bInterfaceNumber;
             }
             /* Pattern 3: Miscellaneous class (ActiveSync RNDIS) */
             else if (InterfaceDesc->bInterfaceClass == USB_CLASS_MISC &&
-                     InterfaceDesc->bInterfaceSubClass == 0x01 &&
+                     (InterfaceDesc->bInterfaceSubClass == 0x01 || InterfaceDesc->bInterfaceSubClass == 0x04) &&
                      InterfaceDesc->bInterfaceProtocol == 0x01)
             {
                 DPRINT("USBRNDIS: Found RNDIS interface (Miscellaneous/ActiveSync)\n");
@@ -1755,11 +1757,11 @@ RndisInterruptComplete(
                            MediaConnectStateConnected :
                            MediaConnectStateDisconnected;
 
-                DPRINT1("USBRNDIS: CDC NETWORK_CONNECTION notification: %s\n",
-                        (NewState == MediaConnectStateConnected) ? "Connected" : "Disconnected");
-
+                /* Some devices repeat this many times a second */
                 if (Adapter->MediaState != NewState)
                 {
+                    DPRINT1("USBRNDIS: CDC NETWORK_CONNECTION notification: %s\n",
+                            (NewState == MediaConnectStateConnected) ? "Connected" : "Disconnected");
                     Adapter->MediaState = NewState;
                     RndisIndicateLinkState(Adapter);
                 }

@@ -111,6 +111,8 @@ Signature = "$Windows NT$"
 ; PawOS themes
 100 = Resources\Themes\MidnightRune
 101 = Resources\Themes\MoonGlass
+120 = system32\speech\espeak-ng-data
+121 = system32\speech\espeak-ng-data\lang
 
 .InfEnd
 
