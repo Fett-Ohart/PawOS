@@ -10,3 +10,5 @@ $CC fntable.c -o fntable64.exe
 $CC -mavx avxcheck.c -o avxcheck64.exe
 $CC cbwalk.c -o cbwalk64.exe -luser32
 $CC netadapt.c -o netadapt64.exe -lws2_32 -liphlpapi -lole32 -loleaut32 -luuid
+# C library math against known values, and many threads locking one file; once per half
+for a in x86_64:64 i686:32; do for t in mathcheck lockstress; do /usr/bin/${a%:*}-w64-mingw32-gcc -O2 -s -static -I. $t.c -o $t${a#*:}.exe; done; done

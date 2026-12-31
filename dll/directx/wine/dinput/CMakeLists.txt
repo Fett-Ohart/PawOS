@@ -3,14 +3,12 @@ add_definitions(-DDIRECTINPUT_VERSION=0x0700)
 spec2def(dinput.dll dinput.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
+    ansi.c
     config.c
     device.c
+    dinput.c
     dinput_main.c
-    effect_linuxinput.c
-    joystick.c
-    joystick_linux.c
-    joystick_linuxinput.c
-    joystick_osx.c
+    joystick_hid.c
     keyboard.c
     mouse.c
     precomp.h)
@@ -28,7 +26,7 @@ add_dependencies(dinput_data_formats psdk)
 set_wine_module_FIXME(dinput_data_formats) # CORE-5743: No ARRAY_SIZE macro
 
 set_module_type(dinput win32dll)
-target_link_libraries(dinput dxguid uuid wine)
-add_importlibs(dinput comctl32 ole32 user32 advapi32 msvcrt kernel32 ntdll)
+target_link_libraries(dinput dxguid uuid wine wine_dll_register wine_dll_canunload)
+add_importlibs(dinput hid setupapi comctl32 ole32 user32 advapi32 msvcrt kernel32 ntdll)
 add_pch(dinput precomp.h SOURCE)
 add_cd_file(TARGET dinput DESTINATION reactos/system32 FOR all)

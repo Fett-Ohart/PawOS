@@ -702,3 +702,5 @@
 @ stdcall -version=0xA00+ DevCloseObjectQuery(ptr)
 @ stdcall -version=0xA00+ DevGetObjects(long long long ptr long ptr ptr ptr)
 @ stdcall -version=0xA00+ DevFreeObjects(long ptr)
+@ stdcall -version=0x602+ CM_Register_Notification(ptr ptr ptr ptr)
+@ stdcall -version=0x602+ CM_Unregister_Notification(ptr)

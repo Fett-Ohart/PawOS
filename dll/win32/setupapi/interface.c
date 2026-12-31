@@ -132,7 +132,7 @@ SETUP_CreateInterfaceList(
         /* Read DeviceInstance */
         rc = RegQueryValueExW(hDeviceInstanceKey, DeviceInstance, NULL, &dwRegType, NULL, &dwInstancePathLength);
         if (rc != ERROR_SUCCESS || dwRegType != REG_SZ)
-            continue;
+            continue; /* one broken entry must not hide all the others */
         HeapFree(GetProcessHeap(), 0, InstancePath);
         InstancePath = HeapAlloc(GetProcessHeap(), 0, dwInstancePathLength + sizeof(WCHAR));
         if (!InstancePath)

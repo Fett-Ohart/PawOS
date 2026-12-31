@@ -728,6 +728,7 @@ LRESULT co_UserFreeWindow(PWND Window,
       /* Free layered window */
       IntLayeredFreeWindow(Window);
    }
+   IntGlassFree(Window);
 
    DceFreeWindowDCE(Window);    /* Always do this to catch orphaned DCs */
 
