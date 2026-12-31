@@ -349,7 +349,15 @@ HRESULT WINAPI CNetworkConnections::GetDetailsOf(
         case COLUMN_NAME:
             return SHSetStrRet(&psd->str, ILGetConnName(pidl));
         case COLUMN_TYPE:
-            if (pdata->SubMediaType == NCSM_WIRELESS)
+            if (pdata->guidId == GUID_NewConnection)
+            {
+                return SHSetStrRet(&psd->str, netshell_hInstance, IDS_TYPE_WIZARD);
+            }
+            else if (pdata->MediaType == NCM_TUNNEL)
+            {
+                return SHSetStrRet(&psd->str, netshell_hInstance, IDS_TYPE_VPN);
+            }
+            else if (pdata->SubMediaType == NCSM_WIRELESS)
             {
                 return SHSetStrRet(&psd->str, netshell_hInstance, IDS_TYPE_WIRELESS);
             }
@@ -363,6 +371,10 @@ HRESULT WINAPI CNetworkConnections::GetDetailsOf(
             }
             break;
         case COLUMN_STATUS:
+            if (pdata->guidId == GUID_NewConnection)
+                return SHSetStrRet(&psd->str, "");
+            if (pdata->MediaType == NCM_TUNNEL && pdata->Status == NCS_DISCONNECTED)
+                return SHSetStrRet(&psd->str, netshell_hInstance, IDS_VPN_STATE_OFF);
             switch(pdata->Status)
             {
                 case NCS_HARDWARE_DISABLED:
@@ -477,6 +489,31 @@ HRESULT WINAPI CNetConUiObject::QueryContextMenu(
     {
         ERR("Got invalid pidl\n");
         return E_FAIL;
+    }
+
+    if (pdata->guidId == GUID_NewConnection)
+    {
+        _InsertMenuItemW(hMenu, indexMenu++, TRUE, idCmdFirst, MFT_STRING, MAKEINTRESOURCEW(IDS_VPN_OPEN), MFS_DEFAULT);
+        return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 1);
+    }
+    if (pdata->MediaType == NCM_TUNNEL)
+    {
+        BOOL bUp = pdata->Status != NCS_DISCONNECTED;
+        UINT uRemove = (pdata->dwCharacter & NCCF_ALLOW_REMOVAL) ? MFS_ENABLED : MFS_GRAYED;
+        UINT uRename = (pdata->dwCharacter & NCCF_ALLOW_RENAME) ? MFS_ENABLED : MFS_GRAYED;
+
+        if (bUp)
+            _InsertMenuItemW(hMenu, indexMenu++, TRUE, idCmdFirst + 1, MFT_STRING, MAKEINTRESOURCEW(IDS_VPN_DISCONNECT), MFS_ENABLED);
+        else
+            _InsertMenuItemW(hMenu, indexMenu++, TRUE, idCmdFirst, MFT_STRING, MAKEINTRESOURCEW(IDS_VPN_CONNECT), MFS_DEFAULT);
+        _InsertMenuItemW(hMenu, indexMenu++, TRUE, idCmdFirst + 2, MFT_STRING, MAKEINTRESOURCEW(IDS_NET_STATUS), bUp ? MFS_DEFAULT : MFS_GRAYED);
+        _InsertMenuItemW(hMenu, indexMenu++, TRUE, -1, MFT_SEPARATOR, NULL, MFS_ENABLED);
+        _InsertMenuItemW(hMenu, indexMenu++, TRUE, idCmdFirst + 4, MFT_STRING, MAKEINTRESOURCEW(IDS_NET_CREATELINK), MFS_ENABLED);
+        _InsertMenuItemW(hMenu, indexMenu++, TRUE, idCmdFirst + 5, MFT_STRING, MAKEINTRESOURCEW(IDS_NET_DELETE), uRemove);
+        _InsertMenuItemW(hMenu, indexMenu++, TRUE, idCmdFirst + 6, MFT_STRING, MAKEINTRESOURCEW(IDS_NET_RENAME), uRename);
+        _InsertMenuItemW(hMenu, indexMenu++, TRUE, -1, MFT_SEPARATOR, NULL, MFS_ENABLED);
+        _InsertMenuItemW(hMenu, indexMenu++, TRUE, idCmdFirst + 7, MFT_STRING, MAKEINTRESOURCEW(IDS_NET_PROPERTIES), MFS_ENABLED);
+        return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 10);
     }
 
     /* On a wireless connection the network list is the first entry and the
@@ -686,10 +723,33 @@ HRESULT WINAPI CNetConUiObject::InvokeCommand(LPCMINVOKECOMMANDINFO lpcmi)
     {
         CmdId = IDS_NET_PROPERTIES;
     }
+    else if (!IS_INTRESOURCE(lpcmi->lpVerb) && !strcmp(lpcmi->lpVerb, "delete"))
+    {
+        CmdId = IDS_NET_DELETE;
+    }
     else if (!IS_INTRESOURCE(lpcmi->lpVerb) || LOWORD(lpcmi->lpVerb) > 9)
     {
         FIXME("Got invalid command\n");
         return E_NOTIMPL;
+    }
+
+    PNETCONIDSTRUCT pdata = ILGetConnData(m_pidl);
+    if (!pdata)
+        return E_FAIL;
+    if (pdata->guidId == GUID_NewConnection)
+        return CmdId == IDS_NET_ACTIVATE ? RunRasPhone(lpcmi->hwnd, L"-a", NULL, NULL) : E_NOTIMPL;
+    if (pdata->MediaType == NCM_TUNNEL && CmdId != IDS_NET_RENAME)
+    {
+        CComPtr<INetConnection> pVpn;
+        PCWSTR pszVerb = CmdId == IDS_NET_ACTIVATE ? L"-d" : CmdId == IDS_NET_DEACTIVATE ? L"-h" :
+                         CmdId == IDS_NET_STATUS ? L"-s" : CmdId == IDS_NET_CREATELINK ? L"-l" :
+                         CmdId == IDS_NET_DELETE ? L"-r" : CmdId == IDS_NET_PROPERTIES ? L"-e" : NULL;
+
+        if (!pszVerb)
+            return E_NOTIMPL;
+        if (FAILED(ILGetConnection(m_pidl, &pVpn)))
+            return E_FAIL;
+        return VpnCommand(pVpn, pszVerb, lpcmi->hwnd);
     }
 
     switch(CmdId)
@@ -816,7 +876,11 @@ HRESULT WINAPI CNetConUiObject::GetIconLocation(
         return E_FAIL;
     }
 
-    if (pdata->Status == NCS_CONNECTED || pdata->Status == NCS_CONNECTING)
+    if (pdata->guidId == GUID_NewConnection)
+        *piIndex = -IDI_NET_NEW;
+    else if (pdata->MediaType == NCM_TUNNEL)
+        *piIndex = pdata->Status == NCS_CONNECTED ? -IDI_NET_VPN : -IDI_NET_VPN_OFF;
+    else if (pdata->Status == NCS_CONNECTED || pdata->Status == NCS_CONNECTING)
         *piIndex = -IDI_NET_IDLE;
     else
         *piIndex = -IDI_NET_OFF;

@@ -588,7 +588,10 @@ CNetConnectionManager::Next(
     if (!m_pCurrent)
         return S_FALSE;
 
-    hr = CNetConnection_CreateInstance(m_pCurrent, IID_PPV_ARG(INetConnection, rgelt));
+    if (m_pCurrent->pszPhonebook)
+        hr = CVpnConnection_CreateInstance(m_pCurrent, IID_PPV_ARG(INetConnection, rgelt));
+    else
+        hr = CNetConnection_CreateInstance(m_pCurrent, IID_PPV_ARG(INetConnection, rgelt));
     m_pCurrent = m_pCurrent->Next;
 
     return hr;
@@ -767,6 +770,9 @@ CNetConnectionManager::EnumerateINetConnections()
         }
         RegCloseKey(hSubKey);
 
+        if (IsVpnCard(szNetCfg))
+            continue;
+
         /* get the current adapter index from NetCfgInstanceId */
         if (!GetAdapterIndexFromNetCfgInstanceId(pAdapterInfo, szNetCfg, &dwAdapterIndex))
             continue;
@@ -863,8 +869,9 @@ HRESULT CNetConnectionManager::Initialize()
     {
         /* If something went wrong during the enumeration print an error don't enumerate anything */
         m_pCurrent = m_pHead = NULL;
-        return S_FALSE;
     }
+    EnumerateVpns(&m_pHead);
+    m_pCurrent = m_pHead;
     return S_OK;
 }
 
