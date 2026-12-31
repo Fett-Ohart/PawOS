@@ -740,7 +740,9 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
     }
     else
     {
-        KeyValueInfoLength = FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + 16 * sizeof(WCHAR);
+        /* Room for several addresses: each is up to 16 characters with its zero, and the
+         * list ends with one more. Too little room and a PC loses its fixed address */
+        KeyValueInfoLength = FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + 256 * sizeof(WCHAR);
         KeyValueInfo = ExAllocatePoolWithTag(PagedPool,
                                              KeyValueInfoLength,
                                              KEY_VALUE_TAG);
