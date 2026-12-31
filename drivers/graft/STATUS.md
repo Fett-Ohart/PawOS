@@ -2,7 +2,7 @@
 
 Claudio's rule: every word the translator knows is either **real**, **enough** (does less than Linux, on purpose, and
 here is why that's fine) or **nods** (says "fine" and does nothing). Update this list with every new driver.
-Last checked: December 31, 2026, with `e100`.
+Last checked: December 31, 2026, with Linux 7.4.
 
 "Seen" means it ran in the virtual machine during a test that would have failed without it. "Read" means the code is there
 but no test has forced it to run.
@@ -36,7 +36,58 @@ but no test has forced it to run.
 | `system_state`, suspend, resume, PCI error recovery | **nods** | | Never called |
 | `skb_tx_timestamp`, `ethtool_op_get_ts_info` | nods | | Nobody asks for time stamps |
 
+## The new translator (`kernel/`), word by word
+
+"Seen" means it ran while the graphics driver or the practice card (`edu/`) was tested.
+
+| Words | How real | Tested | Notes |
+|---|---|---|---|
+| `current`, `schedule`, `wake_up_process` | real | seen | Every NT thread that comes by gets a Linux task. Entries are kept for good |
+| Mutexes, `ww_mutex`, semaphores, wait queues, completions | real | seen | Linux's own code on top of the line above |
+| Spinlocks, `irqsave`, read/write locks | real | seen (one core) | Several cores: read only |
+| `preempt_disable` alone | real | seen (one core) | Raises to DISPATCH_LEVEL |
+| `irq_work` | real | seen | A DPC |
+| Calculating with fractions (`kernel_fpu_begin`) | real | seen | Saves and restores the registers, no switching in between. AMD's formulas haven't run yet |
+| Work queues, delayed work, switching work off | enough | seen | 1 to 4 NT threads per queue. Priorities are ignored |
+| Timers, exact timers (`hrtimer`) | enough | seen | Sorted lists and one NT timer. A driver's first exact timer turns the PC's clock to 1 ms: 0.8 to 0.9 ms late on average, 2.0 at worst |
+| Kernel threads, `kthread_stop`, `kthread_worker` | enough | read | |
+| RCU, SRCU | real | seen | Simple and slow. All SRCU users share one waiting room |
+| `kmalloc`, caches | real | seen | Cut from real pages, so a card can be told where they are. Freeing twice stops the system on purpose |
+| `vmalloc` | real | seen | Single pages seen through a window, like on Linux. `vmalloc_to_page` works |
+| Buses that Linux code brings itself (`bus_register`, `driver_register`) | real | seen | For virtio, whose card holds a device that a second driver takes, and for USB |
+| `alloc_pages`, `struct page` | real | seen | 2 MB blocks from NT, given out in pieces, handed back when the driver leaves. No piece above 2 MB |
+| `ioremap`, write-combining | real | seen | |
+| `vmap` | real | read | |
+| `set_pages_wc` and family | real | | Changes the page tables, on every processor, and empties the caches. QEMU doesn't care about the kind of memory, so only the page tables were checked, not a real cache |
+| Per-CPU data | real | seen | 64 KB of spare room per processor, never reused |
+| DMA mapping | enough | seen | Address in memory = address for the card, no IOMMU |
+| Devices, classes, `devm_*` | enough | seen | No sysfs, nobody is told about new devices |
+| PCI settings, finding cards and bridges, saving and restoring | real | seen | The far settings (beyond 256 bytes) and everything PCI Express: read |
+| PCI reset, speed, card BIOS | real | read | Reset only the modern way (FLR) |
+| Bigger windows onto a card (resizable BAR) | says no | | NT has already given out the addresses |
+| Interrupts, threaded ones, `disable_irq` | real | seen | The card is muted in the interrupt, Linux's handlers run in a DPC. Messages (MSI) when PawOS can, the wire otherwise. One interrupt per card, no MSI-X |
+| Interrupts inside a card (`irq_domain`) | real | seen | |
+| ACPI | one table | seen | Off for Linux, PawOS runs it. `kernel/acpi.c` looks up the video BIOS in table VFCT and hands it over in `pci_dev.rom` |
+| Platform devices and drivers | real | seen | Meet by name (`kernel/bus.c`, `extras.c`) |
+| Firmware files | real | seen | From `system32\drivers\firmware`. None come with PawOS |
+| I2C (the screen's data cable) | real | read | |
+| Brightness, temperature, `device_create_file` | enough | read | They exist for the driver, but PawOS doesn't look at them yet |
+| `power_supply_is_system_supplied` | **nods** | | Always says "plugged in" |
+| Performance counters | says no | | |
+| Leaving (`kpi_end`) | real | seen | Exit functions, threads, timers, memory, in that order. Says in the log what a driver forgot |
+| Files, inodes, `shmem`, small file systems (`init_pseudo`) | enough | seen | Just enough to exist. Pages of swappable buffers stay in memory |
+| Random numbers | real | seen | Linux's own ChaCha20, fed by the processor's random numbers and by timing. `lxedu` compares it with the known answers |
+| `copy_from_user`, `copy_to_user` | real | seen | For a program's own addresses only, checked by NT. Bad ones give `-EFAULT` |
+| Opening the card, `ioctl` | real | seen | [The door](README.md#how-a-program-talks-to-the-card). Linux's own `drm_open`, `drm_ioctl`, `drm_release` run |
+| `mmap` | enough | seen, card memory (TTM) too | All pages at once. Memory that could move is held in place while a program sees it |
+| `capable()` | says yes | | On the render node only a context's priority hangs on it. The card node is cut down before Linux sees the question |
+| File descriptors for sharing memory and fences (PRIME, `syncobj`, `sync_file`) | real | seen | They are ordinary NT handles, so `DuplicateHandle` and `CloseHandle` work. No `eventfd` yet |
+| 32-bit programs | real | seen | Linux's calls look the same in 32 bits, except two that `door.c` translates |
+| More words | say so in the log | | `kernel/missing.c` |
+
 ## Tests so far
+
+### Network (`lxe100`)
 
 All in QEMU without hardware acceleration, one processor core. Most ran on ReactOS's ready-made 64-bit system
 0.4.17-dev-1613 with our `lxe100.sys` added. Never on a real computer.
@@ -49,8 +100,182 @@ All in QEMU without hardware acceleration, one processor core. Most ran on React
 - 82551 (revision 15) refuses to start because of its firmware file, cleans up, and the system carries on.
 - `GRAFT_SELFTEST`: probe, open, stop, open, stop, remove, ten times over, on 82559ER and 82801.
   Then 20 MB each way, all correct.
+- Built the two-compiler way (64-bit `long`), 82559ER on ReactOS's system: 20 starts and stops, ping 3 of 3, 10 MB each way correct.
+  The other card versions and our own whole build were tested before that change, not after.
 - Linux's own card test: link, EEPROM and chip self-test pass. Both loopback tests fail. QEMU's version of the card doesn't
   imitate loopback, so that needs a real card.
+
+### Graphics (`lxbochs`)
+
+- ReactOS's system with our driver in place of its own: starts, and the whole desktop runs on Linux's driver.
+  At 800x600 the icons, start button and background are the same, pixel for pixel, as with ReactOS's own driver.
+- `tests/setmode.c`: all 13 sizes from 640x480 to 1920x1080, three rounds, 40 squares drawn and read back in each. 39 changes, 0 bad.
+- Then four more rounds while `nettest` ran on the grafted network driver: 10 MB each way, all correct.
+- PawOS built whole by us with `GRAFT_BOCHS=ON`: starts on both grafted drivers, 26 size changes with 0 bad, then 10 MB each way correct.
+- Found on the way: the card's 16 MB hold only one full-HD picture. So all sizes now share one piece of picture memory.
+- After many quick size changes ReactOS's taskbar can end up in the wrong place or vanish. The same test with ReactOS's own driver
+  does that too, so it isn't the graft. That run also had 2 of 38 changes with one wrong square, probably a window repainting over
+  the square between drawing and reading. So one stray square from this test means "run it again", not "broken driver".
+- Never on a real PC, never on several cores.
+
+### On Linux 7.4 (December 31, 2026)
+
+All in QEMU on ReactOS's ready-made system, one core. Our own whole PawOS build and `GRAFT_SELFTEST` have not been repeated on 7.4.
+
+- `lxe100`: link, address, 5 MB each way all correct. Other card versions: not repeated.
+- `lxbochs`: the desktop, and 95 size changes over 19 sizes with 0 bad. `setmode` now draws in a window of its own on top. Before that change
+  1 or 2 of 38 had one wrong square, which was the desktop painting over it, as suspected.
+- `lxedu`, the practice card: 46 checks right, 0 wrong, two rounds of start and stop, one processor. 200 interrupts with their threaded half,
+  muting, the card reading and writing memory by itself, saved settings, inner interrupts, a firmware file, kinds of memory,
+  and a crowd test: four helpers, a timer and RCU at the same locks and memory at once.
+- `lxamdgpu`, AMD's whole driver: starts, finds no card, leaves, five times in a row. Shown QEMU's imitation of a Radeon from 2000, it says
+  "not mine" (-19), which is right: Linux has another driver for those.
+
+Three mistakes of ours came to light on the way:
+
+- Helper threads used a task that no longer belonged to them. They looked for work now and then instead of being woken, and could fall asleep for good.
+  6.12 had that too, it just hadn't bitten yet.
+- `kmalloc` memory had no `struct page`, so mapping it for a card crashed.
+- A stopped driver wasn't let go by NT, because it had no device object.
+
+## USB (December 31, 2026)
+
+Family `usb`: Linux's whole USB core, unchanged, on a pretend controller (`kernel/families/usb/bridge.c`) with two hubs, USB 2 and USB 3, eight ports each.
+PawOS's own USB driver finds the gadget, gives it its address and moves the bytes (`usb/usb_glue.c`). Linux reads the descriptors and picks its driver.
+
+| Part | How real | Tested | Notes |
+|---|---|---|---|
+| Finding a gadget, reading descriptors, choosing a configuration | real | seen | The address and the wake-up times (SET_SEL) are PawOS's business, Linux gets a nod |
+| Control and interrupt transfers, in and out | real | seen | Buttons, sticks, rumble |
+| Bulk transfers | real | seen | In from a pretend webcam; out and the closing packet of length zero only read |
+| Isochronous transfers (webcams, sound) | real | seen, in only | Up to 1024 packets each; full 720p pictures, none lost |
+| `usb_set_interface` | real | seen | |
+| `usb_clear_halt`, `usb_reset_device` | real | **read** | |
+| One function of a gadget with several (`&MI_00`) | real | seen | Linux sees only that function; the rest stays with PawOS's own drivers |
+| USB 3 streams | says no | | |
+| Unplugging, driver leaves, comes back | real | seen | Nothing left behind |
+| Sleep | nods | | Autosuspend is off |
+
+Seen in QEMU with PawOS's new USB driver (`usbxhci` + `usbhub3`), a pretend Xbox 360 and a pretend Xbox One pad, and Linux's `xpad` as `lxxpad.sys`:
+2 cores, plugged and pulled out four times; 1 and 4 cores, both pads at once. Not tested: the old USB driver, fast (USB 2 high speed) and USB 3 gadgets, real ones.
+
+Two things were missing in the common part: `device_is_registered()` always said no, so USB drivers never heard that their gadget was gone; and a
+driver on a bus may now bring devices of its own on the same bus.
+
+## Cameras (December 31, 2026)
+
+Families `camera usb`, driver `lxuvc`: Linux's `uvcvideo`, unchanged, for the 84 webcams that Linux's own list says need special handling. All other
+standard webcams use `drivers/usb/pawcam`, which also has the door, the question card and the camera sign for both (`door.c`, `stream.c`).
+
+| Part | How real | Tested | Notes |
+|---|---|---|---|
+| Linux's camera nodes, picture queue and list of settings | real | seen | |
+| Opening `/dev/videoN` and its ioctls | enough | seen | `camera.c` plays the one program that opens it; `video_ioctl2` is our own small one with only what `uvcvideo` answers |
+| Steady (isochronous) and bulk pictures, YUY2 and MJPEG | real | seen | 320x240 to 1280x720 at 15 and 30 pictures a second |
+| Unplugging idle and mid-picture, driver leaves and comes back | real | seen | One 24-byte piece is left each time and cleaned up |
+| Reading brightness and the like | real | seen | Setting them: **read** |
+| Buttons on the camera, its metadata, pictures shared with a graphics card | refused | | |
+
+Seen in QEMU with a pretend webcam that carries the numbers of two cameras from the list (isochronous and bulk), 4 cores and 1 core, 64-bit and 32-bit
+programs, DirectShow and Media Foundation, and next to a second webcam on `pawcam`. On 1 core, emulated and overloaded, the steady stream lost
+about one picture in ten at worst, and once gave several run together as one. **Not tested:** any real camera, so none of the special handling itself; the
+camera's microphone; the old USB driver. Webcams from before the standard need Linux's `gspca`, which isn't here.
+
+## Several processors (December 31, 2026)
+
+PawOS's own multi-core build (branch `claude/project-thread-vk0zva`, commit bd0230cf9) in QEMU without KVM, 2 and 4 processors:
+
+- `lxedu`: 46 right, 0 wrong, two rounds on each. In the crowd test every processor took part.
+- `lxbochs`: the desktop, and 95 size changes on each, 0 bad. `setmode` now tells apart "drawn wrong" and "covered by the taskbar": PawOS sometimes
+  puts the taskbar above a window that is on top.
+- `lxamdgpu`: five starts and stops on 4 processors. No card.
+- `lxe100`: the system froze within a few 5 MB rounds. Not the graft: `tcpip.sys` took two locks in opposite order (fixed in this branch, "One lock for
+  datagrams being put together"). After that 20 rounds of 5 MB each way on 4 processors, all correct, and pings of 9000 bytes.
+- Not tried: more than 4 processors, KVM, a real PC, stopping the network driver while others use it.
+
+## The door for programs (December 31, 2026)
+
+`tests/door.c`, on the multi-core build in QEMU, 1 and 4 processors, with `lxvgem` (Linux's driver without a card) and with `lxbochs` while it drew
+the desktop, also both at once as `PawCard0` and `PawCard1`. 0 wrong in every run, 5,000 to 30,000 checks each:
+
+- The driver says its name, and refuses what it should: calls for the screen's master, unknown calls, no address, addresses with nothing there, in the
+  kernel, read-only or wrapping around, also when hidden inside a structure.
+- Picture memory: starts empty, two views show the same, a view keeps memory alive after it was given back, no view of somebody else's memory or past
+  the end, 128 MB in one piece.
+- 12 programs that leave and 6 that are killed with 8 MB in view each: all of it comes back.
+- 8 threads on one handle for 5 to 20 seconds. Afterwards the driver leaves and starts again, and all 19 screen sizes still work.
+
+Not tried: the card's own memory (`lxbochs` keeps programs' pictures in the PC's memory), so `ttm_bo_pin` and write combining for programs have only
+been read. AMD's driver without a card has no door, so its own questions haven't been asked either.
+
+Found on the way: buses had no `sysdata`, so `pci_domain_nr` crashed. AMD's driver asks that too. And `_SEH2_TRY` only catches anything when
+`${PSEH_LIB}` is linked to the very target that compiles it. Without it there is no warning, the catch is just missing.
+
+## 3D (December 31, 2026)
+
+`lxvirtio`, Linux's own virtio-gpu driver (18 files, unchanged), with QEMU 8.2's `virtio-gpu-gl-pci`. It hands 3D work to the computer QEMU runs on. There,
+in our container, Mesa draws it with the processor, so the speed says nothing about a real card.
+
+- [`tests/draw.c`](tests/draw.c) turns a cube through the door: memory for points, picture and depth, two shaders, 3 calls and a wait for each picture. The background is
+  the colour we asked for, the cube has the right size, and the same scene gives the same picture bit for bit.
+- 1 processor: 301 pictures, about 100 a second. 4 processors: three programs at once, 1,501 pictures each, 139 a second in the one we watched; 262 when alone.
+- `tests/door.c` on it: 37,560 right, 0 wrong on 4 processors. Four starts and stops, drawing again afterwards.
+- Everything older again: `lxedu` 46 right, `lxamdgpu` 3 starts, `lxvgem`, `lxbochs` with 19 sizes, on 1 and 4 processors.
+
+What it brought to light, both would have hit AMD's driver:
+
+- **Counting bits** (`hweight32`): Linux calls it from inside assembler and trusts it to leave every other register alone. The C version we used
+  didn't, so now and then a neighbouring value was lost.
+- Cards had no `dma_parms`, so drivers couldn't say how big a piece they take.
+
+Not tried: Mesa, blobs (memory of the host seen by a program), sharing between programs. QEMU 8.2 has no Vulkan (venus) for this card.
+How to start QEMU for it: `-vga none -device virtio-gpu-gl-pci -device VGA -display sdl,gl=on`, in that order, or QEMU stops with "Couldn't find current GLX
+or EGL context". Changing the CD a second time crashed `cdfs.sys` (80000016).
+
+## Before a first real chip (December 31, 2026)
+
+QEMU only, one core unless it says otherwise. "New disc" is PawOS-2026-12-31c (branch `claude/pawos-clean`).
+
+| | What was seen |
+|---|---|
+| Log on a disk | FAT32 on an IDE drive, new disc. `lxfreeze` prints four lines, two of them where writing isn't possible, then switches interrupts off for good. All four were in the file afterwards |
+| Restart timer | The frozen machine restarted by itself. After a Y it still ran 85 seconds later, timer off. Only Linux's `i6300esb` was seen; `sp5100_tco`, the one for AMD mainboards, starts and says that there is no such chip |
+| Video BIOS from ACPI | A table VFCT with two images, one of another chip: the right one is found, every byte right, old and new disc. AMD's driver finds it through `pci_dev.rom` (read in its code, not seen) |
+| Windows onto memory | One onto NT's own memory is refused, as in Linux. 256 MB, 512 MB, 1 GB: both ends right. **2 GB was refused: NT had room for 1.85 GB of windows in all.** `MiBuildSystemPteSpace` now adds as much room as there is memory, up to 16 GB more (0.2% of the memory). With that, 2 GB passes three times over. Without it AMD's driver should go on with small windows (read, not seen) |
+
+Again after all this: `lxedu` 47 right on one and four cores (51 where the big window is there, plus one wrong on discs without our test firmware file),
+`lxamdgpu` two starts and stops without a card on one and four cores, desktop on `lxbochs` with the door test 48,070 right, the cube 301 pictures, on four cores.
+
+Not tested: a file system other than FAT32, a real countdown chip, reserved memory on a real PC. On our own older disc a stick plugged
+in while running got no drive letter, and the machine once stopped in its USB driver; the new disc has newer USB code.
+`KeBugCheck` and other stops of PawOS leave the countdown running, so they end in a restart too.
+
+`new-linux.py words` lists the `watchdog_` words as missing: `watch/watch.c` has them, and it is only in `lxwatch`.
+
+**The whole rehearsal from the USB stick** (PawOS-USB-2026-12-31, UEFI, USB 3, log on the stick itself): `careful lxedu`, Y, timer off; then `careful lxfreeze`,
+solid freeze, restart by itself, back on the desktop about three minutes later. The video BIOS is found there too; the UEFI loader writes down the ACPI list
+behind 256 PCI buses and in another place, so the search had to learn that. All on four cores, the log also on one.
+
+**Messages instead of a wire (MSI).** On a real PC only ACPI knows which wire a card has, so cards now send their interrupt as a message when they can.
+PawOS hands out the numbers (`HalAllocateMessageTarget` in its private table, the one its PCI bus driver should use too). `lxedu`: 200 of 200 came as messages, on the stick,
+one and four cores, and again after each stop and start. Older discs without that table entry fall back to the wire and say so. All messages go to the first processor.
+Not tested: several messages for one card (we take one), MSI-X, a real card.
+
+**Settings for a driver.** The registry value `Options` next to `LogFile` holds Linux's own module settings (`runpm=0 aspm=0`), set before the driver starts.
+The log says for each one whether it was taken. `careful` takes them as its last word.
+
+**Sharing between programs, 32-bit programs, the card's own memory.** `tests/share.c` passes pictures and fences from one program to another as handles;
+`tests/door.c` has a check that asks for more than the card holds. Both as 64-bit and 32-bit programs, QEMU only:
+
+| Driver | Cores | `share` | `door` |
+|---|---|---|---|
+| `lxvgem` | 1 and 4 | 82 right, 0 wrong | 0 wrong |
+| `lxvirtio` (with `syncobj`) | 2 | 82 right, 0 wrong | not run |
+| `lxqxl` (Linux's qxl, whole TTM) | 2 | 74 right, 0 wrong | 0 wrong (64-bit; 32-bit not finished) |
+| `lxvram` (ours: pictures live in the card) | 4 | 74 right, 0 wrong | 0 wrong, 10,057 pictures made in the card, 18 in the PC because the card was full |
+
+`qxl` keeps programs' pictures in the PC's memory, so it never proved that card memory works. That is why `vram/` exists: it moves each picture into the card
+and falls back to the PC's memory when the card is full.
 
 ## Open questions
 
@@ -59,9 +284,11 @@ All in QEMU without hardware acceleration, one processor core. Most ran on React
 
 ## Next, on the way to AMD graphics
 
-1. **Size of `long`.** AMD's driver writes `unsigned long` about a thousand times, in almost 200 files, and means 64
-   bits. The plan to try: compile the Linux side with a Linux compiler, so `long` keeps its size, convert the object files, and let only
-   the functions in `host.h` speak the Windows calling convention.
-2. **One shared layer** instead of a copy inside every `.sys`.
-3. **Next patient: `bochs`**, Linux's 737-line driver for QEMU's own graphics card. It uses the same graphics core (DRM)
-   and the same memory manager (TTM) as AMD's driver, and it can be tested without a real card.
+AMD's driver has been built against the new translator, all of it. What is missing, what is too weak and what the firmware's licence
+says: [amd-count.md](amd-count.md).
+
+1. What else the first real chip needs: [first-card.md](first-card.md).
+2. **Move the network driver** onto the newer translator, so that one is enough.
+3. **Mesa on the door**, with `lxvirtio`: the first real 3D library that uses it.
+4. **AMD's screen glue**: today `lxamdgpu` only has the plain frame, NT couldn't draw on it.
+5. A real chip, when Fett decides it's time.

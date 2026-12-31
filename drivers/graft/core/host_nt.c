@@ -4,12 +4,184 @@
  * PURPOSE:     Memory, time and deferred work, taken from the NT kernel
  */
 
+#ifdef GRAFT_KERNEL
+#include <ntifs.h>
+#include <ndk/exfuncs.h>
+#else
 #include <ntddk.h>
+#endif
+#include <stdio.h>
 #include <graft/host.h>
 
+#ifdef GRAFT_KERNEL
+NTHALAPI VOID NTAPI HalReturnToFirmware(FIRMWARE_REENTRY Action);
+#endif
 #define GRAFT_TAG 'tfrG'
 
 NTKERNELAPI VOID NTAPI KeFlushQueuedDpcs(VOID);
+
+#ifdef GRAFT_KERNEL
+/*
+ * ---- A log that survives a freeze ----
+ * A line printed by an ordinary thread is on the disk before that thread goes on, so when the PC stands still,
+ * the last line in the file is the last thing that worked. Where writing isn't possible (interrupts, spinlocks)
+ * the line waits in memory for the next ordinary one, or for our writer, who looks ten times a second.
+ */
+static char LogWaiting[65536];
+static ULONG LogCount, LogLost;
+static KSPIN_LOCK LogLock;
+static KMUTEX LogTurn;      /* one writer at a time, so that the lines stay in order */
+static HANDLE LogFile;
+static PETHREAD LogWriter;
+static KEVENT LogStop;
+
+static void LogKeep(const char *line, ULONG n)
+{
+    KIRQL old;
+    KeRaiseIrql(HIGH_LEVEL, &old);
+    KeAcquireSpinLockAtDpcLevel(&LogLock);
+    if (n <= sizeof(LogWaiting) - LogCount) { RtlCopyMemory(LogWaiting + LogCount, line, n); LogCount += n; }
+    else LogLost++;
+    KeReleaseSpinLockFromDpcLevel(&LogLock);
+    KeLowerIrql(old);
+}
+
+/* "Everything really onto the disk now." NT has no Zw function for it that a driver may call. */
+static void LogPush(void)
+{
+    PFILE_OBJECT file;
+    PDEVICE_OBJECT device;
+    IO_STATUS_BLOCK io;
+    KEVENT done;
+    PIRP irp;
+
+    if (!NT_SUCCESS(ObReferenceObjectByHandle(LogFile, 0, *IoFileObjectType, KernelMode, (PVOID *)&file, NULL))) return;
+    device = IoGetRelatedDeviceObject(file);
+    KeInitializeEvent(&done, NotificationEvent, FALSE);
+    if ((irp = IoBuildSynchronousFsdRequest(IRP_MJ_FLUSH_BUFFERS, device, NULL, 0, NULL, &done, &io)))
+    {
+        IoGetNextIrpStackLocation(irp)->FileObject = file;
+        if (IoCallDriver(device, irp) == STATUS_PENDING) KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);
+    }
+    ObDereferenceObject(file);
+}
+
+static void LogWrite(void)
+{
+    static char now[4096]; /* guarded by LogTurn */
+    LARGE_INTEGER end;
+    IO_STATUS_BLOCK io;
+    BOOLEAN any = FALSE;
+    ULONG n, lost;
+    KIRQL old;
+
+    end.HighPart = -1;
+    end.LowPart = FILE_WRITE_TO_END_OF_FILE;
+    KeWaitForSingleObject(&LogTurn, Executive, KernelMode, FALSE, NULL);
+    for (;;)
+    {
+        KeRaiseIrql(HIGH_LEVEL, &old);
+        KeAcquireSpinLockAtDpcLevel(&LogLock);
+        n = min(LogCount, sizeof(now) - 80);
+        RtlCopyMemory(now, LogWaiting, n);
+        LogCount -= n;
+        RtlMoveMemory(LogWaiting, LogWaiting + n, LogCount);
+        lost = LogCount ? 0 : LogLost;
+        if (lost) LogLost = 0;
+        KeReleaseSpinLockFromDpcLevel(&LogLock);
+        KeLowerIrql(old);
+        if (lost) n += _snprintf(now + n, 80, "graft: %lu lines came too fast and are missing here\r\n", lost);
+        if (!n || !LogFile) break;
+        ZwWriteFile(LogFile, NULL, NULL, NULL, &io, now, n, &end, NULL);
+        any = TRUE;
+    }
+    if (any) LogPush();
+    KeReleaseMutex(&LogTurn, FALSE);
+}
+
+static VOID NTAPI LogThread(PVOID nothing)
+{
+    LARGE_INTEGER often;
+    often.QuadPart = -1000000; /* a tenth of a second */
+    while (KeWaitForSingleObject(&LogStop, Executive, KernelMode, FALSE, &often) == STATUS_TIMEOUT) if (LogCount) LogWrite();
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+int host_registry_text(void *registry_path, const unsigned short *name, char *text, size_t size)
+{
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    HANDLE key;
+    ULONG_PTR room[70];
+    PKEY_VALUE_PARTIAL_INFORMATION v = (PVOID)room;
+    ULONG n, i;
+
+    InitializeObjectAttributes(&oa, registry_path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_READ, &oa))) return 0;
+    RtlInitUnicodeString(&us, name);
+    if (!NT_SUCCESS(ZwQueryValueKey(key, &us, KeyValuePartialInformation, v, sizeof(room), &n)) || v->Type != REG_SZ) v = NULL;
+    ZwClose(key);
+    if (!v) return 0;
+    for (i = 0; i < v->DataLength / 2 && i + 1 < size; i++) text[i] = (char)((PWSTR)v->Data)[i];
+    text[i] = 0;
+    return 1;
+}
+
+/* The value LogFile in the driver's own registry key says where. Without it there is no file. */
+void host_log_open(void *registry_path)
+{
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"LogFile"), path;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK io;
+    HANDLE key, thread;
+    ULONG_PTR room[70];
+    PKEY_VALUE_PARTIAL_INFORMATION v = (PVOID)room;
+    ULONG n;
+
+    InitializeObjectAttributes(&oa, registry_path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (LogFile || !NT_SUCCESS(ZwOpenKey(&key, KEY_READ, &oa))) return;
+    if (!NT_SUCCESS(ZwQueryValueKey(key, &name, KeyValuePartialInformation, v, sizeof(room), &n)) || v->Type != REG_SZ || v->DataLength < 4) v = NULL;
+    ZwClose(key);
+    if (!v) return;
+    path.Buffer = (PWSTR)v->Data;
+    path.Length = path.MaximumLength = (USHORT)(v->DataLength - sizeof(WCHAR));
+
+    KeInitializeSpinLock(&LogLock);
+    KeInitializeMutex(&LogTurn, 0);
+    KeInitializeEvent(&LogStop, NotificationEvent, FALSE);
+    LogCount = LogLost = 0;
+    InitializeObjectAttributes(&oa, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwCreateFile(&key, FILE_APPEND_DATA | SYNCHRONIZE, &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN_IF,
+                                 FILE_WRITE_THROUGH | FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0)))
+    {
+        host_log("graft: the log file can't be opened, so no log\n");
+        return;
+    }
+    LogFile = key;
+    if (NT_SUCCESS(PsCreateSystemThread(&thread, THREAD_ALL_ACCESS, NULL, NULL, NULL, LogThread, NULL)))
+    {
+        ObReferenceObjectByHandle(thread, SYNCHRONIZE, *PsThreadType, KernelMode, (PVOID *)&LogWriter, NULL);
+        ZwClose(thread);
+    }
+    host_log("\ngraft: ---- log opened ----\n");
+}
+
+void host_log_close(void)
+{
+    HANDLE file = LogFile;
+    if (!file) return;
+    if (LogWriter)
+    {
+        KeSetEvent(&LogStop, 0, FALSE);
+        KeWaitForSingleObject(LogWriter, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(LogWriter);
+        LogWriter = NULL;
+    }
+    LogWrite();
+    LogFile = NULL;
+    ZwClose(file);
+}
+#endif
 
 void host_log(const char *line)
 {
@@ -17,6 +189,11 @@ void host_log(const char *line)
 #ifdef GRAFT_DEBUGCON
     /* Virtual machines only: QEMU writes port 0xE9 to a file (-debugcon file:NAME) */
     WRITE_PORT_BUFFER_UCHAR((PUCHAR)0xE9, (PUCHAR)line, (ULONG)strlen(line));
+#endif
+#ifdef GRAFT_KERNEL
+    if (!LogFile) return;
+    LogKeep(line, (ULONG)strlen(line));
+    if (KeGetCurrentIrql() == PASSIVE_LEVEL && (__readeflags() & 0x200) && !KeAreAllApcsDisabled()) LogWrite();
 #endif
 }
 
@@ -185,3 +362,400 @@ void host_mutex_unlock(host_opaque *m)
 {
     KeReleaseMutex((PKMUTEX)m, FALSE);
 }
+
+/* ---- For drivers built on Linux's real headers ---- */
+
+#ifdef GRAFT_KERNEL
+
+void *host_thread_id(void) { return KeGetCurrentThread(); }
+int host_cpu(void) { return KeGetCurrentProcessorNumber(); }
+int host_cpu_count(void) { return KeNumberProcessors; }
+int host_irql(void) { return KeGetCurrentIrql(); }
+
+typedef struct { host_fn Fn; void *Arg; } THREAD_START;
+
+static VOID NTAPI ThreadStart(PVOID Context)
+{
+    THREAD_START t = *(THREAD_START *)Context;
+    host_free(Context);
+    t.Fn(t.Arg);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/* Every thread's NT object, so that the driver only goes once none of them runs in it any more */
+typedef struct THREAD_NOTE { struct THREAD_NOTE *Next; PVOID Thread; } THREAD_NOTE;
+static THREAD_NOTE *Threads;
+
+void host_threads_wait(void)
+{
+    THREAD_NOTE *n = InterlockedExchangePointer((PVOID *)&Threads, NULL), *next;
+    for (; n; n = next)
+    {
+        next = n->Next;
+        KeWaitForSingleObject(n->Thread, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(n->Thread);
+        host_free(n);
+    }
+}
+
+int host_thread_start(host_fn fn, void *arg)
+{
+    HANDLE h;
+    THREAD_NOTE *note;
+    THREAD_START *t = host_alloc(sizeof(*t));
+    if (!t) return 0;
+    t->Fn = fn;
+    t->Arg = arg;
+    if (!NT_SUCCESS(PsCreateSystemThread(&h, THREAD_ALL_ACCESS, NULL, NULL, NULL, ThreadStart, t)))
+    {
+        host_free(t);
+        return 0;
+    }
+    note = host_alloc(sizeof(*note));
+    if (note && NT_SUCCESS(ObReferenceObjectByHandle(h, THREAD_ALL_ACCESS, NULL, KernelMode, &note->Thread, NULL)))
+    {
+        do note->Next = Threads;
+        while (InterlockedCompareExchangePointer((PVOID *)&Threads, note, note->Next) != note->Next);
+    }
+    ZwClose(h);
+    return 1;
+}
+
+void host_event_init(host_opaque *e) { KeInitializeEvent((PKEVENT)e, SynchronizationEvent, FALSE); }
+void host_event_set(host_opaque *e) { KeSetEvent((PKEVENT)e, IO_NO_INCREMENT, FALSE); }
+
+void host_event_wait(host_opaque *e, h_u64 ms)
+{
+    LARGE_INTEGER t;
+    t.QuadPart = -10000LL * (LONGLONG)ms;
+    KeWaitForSingleObject(e, Executive, KernelMode, FALSE, ms ? &t : NULL);
+}
+
+h_u64 host_time_ns(void)
+{
+    LARGE_INTEGER f, c = KeQueryPerformanceCounter(&f);
+    return (h_u64)(c.QuadPart / f.QuadPart) * 1000000000ULL +
+           (h_u64)(c.QuadPart % f.QuadPart) * 1000000000ULL / f.QuadPart;
+}
+
+void host_clock_fine(int on) { ExSetTimerResolution(10000, !!on); }
+
+h_u64 host_wall_ns(void)
+{
+    LARGE_INTEGER t;
+    KeQuerySystemTime(&t);
+    return (t.QuadPart - 116444736000000000LL) * 100;
+}
+
+h_u64 host_ram_pages(void)
+{
+    SYSTEM_BASIC_INFORMATION i;
+    if (!NT_SUCCESS(ZwQuerySystemInformation(SystemBasicInformation, &i, sizeof(i), NULL))) return 65536;
+    return i.NumberOfPhysicalPages;
+}
+
+static const MEMORY_CACHING_TYPE CacheTypes[] = { MmCached, MmNonCached, MmWriteCombined };
+
+void *host_iomap_as(h_u64 phys, size_t size, int cache)
+{
+    PHYSICAL_ADDRESS a;
+    a.QuadPart = phys;
+    return MmMapIoSpace(a, size, CacheTypes[cache]);
+}
+
+void *host_block_alloc(size_t size, h_u64 max_phys)
+{
+    PHYSICAL_ADDRESS low, high, boundary;
+    void *p;
+
+    /* A block that may not cross a multiple of its own size has to start on one */
+    low.QuadPart = 0;
+    high.QuadPart = max_phys;
+    boundary.QuadPart = size;
+    p = MmAllocateContiguousMemorySpecifyCache(size, low, high, boundary, MmCached);
+    if (p && (MmGetPhysicalAddress(p).QuadPart & (size - 1)))
+    {
+        MmFreeContiguousMemory(p);
+        p = NULL;
+    }
+    return p;
+}
+
+void host_block_free(void *p) { MmFreeContiguousMemory(p); }
+h_u64 host_phys(void *p) { return MmGetPhysicalAddress(p).QuadPart; }
+
+/* IoAllocateMdl's own size field ends at 32 MB */
+static PMDL list_new(const h_u64 *pfns, unsigned int count)
+{
+    PMDL mdl = ExAllocatePoolWithTag(NonPagedPool, sizeof(MDL) + count * sizeof(PFN_NUMBER), GRAFT_TAG);
+    PPFN_NUMBER list;
+    unsigned int i;
+
+    if (!mdl) return NULL;
+    MmInitializeMdl(mdl, NULL, (SIZE_T)count * PAGE_SIZE);
+    list = MmGetMdlPfnArray(mdl);
+    for (i = 0; i < count; i++) list[i] = (PFN_NUMBER)pfns[i];
+    mdl->MdlFlags |= MDL_PAGES_LOCKED;
+    return mdl;
+}
+
+void *host_map_pages(const h_u64 *pfns, unsigned int count, int cache, void **cookie)
+{
+    PMDL mdl = list_new(pfns, count);
+    void *p;
+
+    if (!mdl) return NULL;
+    p = MmMapLockedPagesSpecifyCache(mdl, KernelMode, CacheTypes[cache], NULL, FALSE, NormalPagePriority);
+    if (!p) { ExFreePoolWithTag(mdl, GRAFT_TAG); return NULL; }
+    *cookie = mdl;
+    return p;
+}
+
+void host_unmap_pages(void *p, void *cookie)
+{
+    MmUnmapLockedPages(p, cookie);
+    ExFreePoolWithTag(cookie, GRAFT_TAG);
+}
+
+void host_on_each_cpu(host_fn fn, void *arg)
+{
+    KAFFINITY all = KeQueryActiveProcessors(), one;
+    for (one = 1; one; one <<= 1)
+    {
+        if (!(all & one)) continue;
+        KeSetSystemAffinityThread(one);
+        fn(arg);
+    }
+    KeRevertToUserAffinityThread();
+}
+
+/*
+ * The page tables show themselves in memory at a fixed place, one entry of 8 bytes for each page.
+ * Bits 3 and 4 pick the kind of memory: PawOS and Linux number the four kinds alike (KiInitializeCpu sets them up).
+ */
+#define ENTRY_OF(va, base) ((volatile LONG64 *)((base) + (((ULONG64)(va) >> ((base) == PDE_BASE ? 18 : 9)) & \
+                            ((base) == PDE_BASE ? 0x3FFFFFF8ULL : 0x7FFFFFFFF8ULL))))
+#define ENTRY_KIND 0x18
+#define ENTRY_BIG  0x80
+static const LONG64 EntryKinds[] = { 0, 0x18, 0x08 }; /* cached, uncached, write combining */
+
+static volatile LONG64 *entry_of(void *page)
+{
+    if (*ENTRY_OF(page, PDE_BASE) & ENTRY_BIG) return NULL; /* 2 MB at once: can't change a part of it */
+    return ENTRY_OF(page, PTE_BASE);
+}
+
+int host_get_cache(void *page)
+{
+    volatile LONG64 *e = entry_of(page);
+    int i;
+    for (i = 0; e && i < 3; i++) if ((*e & ENTRY_KIND) == EntryKinds[i]) return i;
+    return -1;
+}
+
+struct pages { void *const *list; unsigned int count; };
+static BORDER void forget_entries(void *arg)
+{
+    struct pages *p = arg;
+    unsigned int i;
+    for (i = 0; i < p->count; i++) __invlpg(p->list[i]);
+}
+
+unsigned int host_set_cache(void *const *list, unsigned int count, int cache)
+{
+    struct pages all = { list, count };
+    unsigned int i, at, left = 0;
+
+    for (i = 0; i < count; i++)
+    {
+        volatile LONG64 *e = entry_of(list[i]);
+        LONG64 was;
+        if (!e) { left++; continue; }
+        /* The processor may mark the entry as used at any moment. Don't lose that. */
+        do was = *e; while (InterlockedCompareExchange64(e, (was & ~(LONG64)ENTRY_KIND) | EntryKinds[cache], was) != was);
+    }
+    host_on_each_cpu(forget_entries, &all);
+    /* Every processor's cache lets go of these lines, whoever does the asking */
+    _mm_mfence();
+    for (i = 0; i < count; i++)
+        for (at = 0; at < PAGE_SIZE; at += 64) __asm__ __volatile__("clflush %0" : "+m"(*((char *)list[i] + at)));
+    _mm_mfence();
+    return left;
+}
+
+int host_pci_space(h_u32 bus, h_u32 devfn, h_u32 at, void *data, h_u32 size, int write)
+{
+    PCI_SLOT_NUMBER slot;
+    slot.u.AsULONG = 0;
+    slot.u.bits.DeviceNumber = devfn >> 3;
+    slot.u.bits.FunctionNumber = devfn & 7;
+    return write ? HalSetBusDataByOffset(PCIConfiguration, bus, slot.u.AsULONG, data, at, size)
+                 : HalGetBusDataByOffset(PCIConfiguration, bus, slot.u.AsULONG, data, at, size);
+}
+
+int host_file_read(const char *name, void **data, size_t *size)
+{
+    char path[256];
+    WCHAR wide[256];
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK io;
+    FILE_STANDARD_INFORMATION info;
+    HANDLE h;
+    LARGE_INTEGER zero;
+    void *p = NULL;
+    int i;
+
+    if (_snprintf(path, sizeof(path), "\\SystemRoot\\%s", name) < 0) return -1;
+    path[sizeof(path) - 1] = 0;
+    for (i = 0; (wide[i] = path[i] == '/' ? '\\' : (UCHAR)path[i]); i++) ;
+    RtlInitUnicodeString(&us, wide);
+    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwCreateFile(&h, GENERIC_READ | SYNCHRONIZE, &oa, &io, NULL, 0, FILE_SHARE_READ, FILE_OPEN,
+                                 FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))) return -1;
+    zero.QuadPart = 0;
+    if (NT_SUCCESS(ZwQueryInformationFile(h, &io, &info, sizeof(info), FileStandardInformation)) &&
+        info.EndOfFile.QuadPart > 0 && info.EndOfFile.QuadPart < 256 << 20 && (p = host_alloc((size_t)info.EndOfFile.QuadPart)))
+    {
+        if (!NT_SUCCESS(ZwReadFile(h, NULL, NULL, NULL, &io, p, info.EndOfFile.LowPart, &zero, NULL)) ||
+            io.Information != info.EndOfFile.LowPart)
+        {
+            host_free(p);
+            p = NULL;
+        }
+    }
+    ZwClose(h);
+    if (!p) return -1;
+    *data = p;
+    *size = info.EndOfFile.LowPart;
+    return 0;
+}
+
+int host_is_ram(h_u64 pfn)
+{
+    PPHYSICAL_MEMORY_RANGE r = MmGetPhysicalMemoryRanges(), i;
+    int yes = 0;
+    if (!r) return 0;
+    for (i = r; i->NumberOfBytes.QuadPart; i++)
+        if (pfn - (i->BaseAddress.QuadPart >> PAGE_SHIFT) < (h_u64)(i->NumberOfBytes.QuadPart >> PAGE_SHIFT)) yes = 1;
+    ExFreePool(r);
+    return yes;
+}
+
+/* Is any of it ordinary memory, which NT gives to everybody? PASSIVE_LEVEL. */
+int host_ram_in(h_u64 phys, h_u64 size)
+{
+    PPHYSICAL_MEMORY_RANGE r = MmGetPhysicalMemoryRanges(), i;
+    int yes = 0;
+    if (!r) return 0;
+    for (i = r; i->NumberOfBytes.QuadPart; i++)
+        if (phys < (h_u64)(i->BaseAddress.QuadPart + i->NumberOfBytes.QuadPart) && (h_u64)i->BaseAddress.QuadPart < phys + size) yes = 1;
+    ExFreePool(r);
+    return yes;
+}
+
+/*
+ * ---- Tables the PC's own BIOS left in memory (ACPI) ----
+ * PawOS's loader writes down where the list of them is. Drivers may read it, nobody has to run any ACPI code for that.
+ */
+static void AcpiRoots(h_u64 root[2])
+{
+    static const WCHAR Top[] = L"\\Registry\\Machine\\Hardware\\Description\\System\\MultifunctionAdapter\\%lu";
+    UNICODE_STRING us, id = RTL_CONSTANT_STRING(L"Identifier"), data = RTL_CONSTANT_STRING(L"Configuration Data");
+    WCHAR path[100];
+    OBJECT_ATTRIBUTES oa;
+    HANDLE key;
+    ULONG i, n;
+    PKEY_VALUE_PARTIAL_INFORMATION v = ExAllocatePoolWithTag(PagedPool, 65536, GRAFT_TAG);
+
+    for (i = 0; v && !root[0] && !root[1] && i < 600; i++) /* the UEFI loader lists 256 PCI buses first */
+    {
+        _snwprintf(path, 100, Top, i);
+        RtlInitUnicodeString(&us, path);
+        InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+        if (!NT_SUCCESS(ZwOpenKey(&key, KEY_READ, &oa))) continue;
+        if (NT_SUCCESS(ZwQueryValueKey(key, &id, KeyValuePartialInformation, v, 65536, &n)) &&
+            v->DataLength >= 18 && !_wcsnicmp((PWSTR)v->Data, L"ACPI BIOS", 9) &&
+            NT_SUCCESS(ZwQueryValueKey(key, &data, KeyValuePartialInformation, v, 65536, &n)) &&
+            v->DataLength >= sizeof(CM_FULL_RESOURCE_DESCRIPTOR) + 2 * sizeof(h_u64))
+        {
+            PCM_FULL_RESOURCE_DESCRIPTOR d = (PVOID)v->Data;
+            if (d->PartialResourceList.Count == 1 && d->PartialResourceList.PartialDescriptors[0].Type == CmResourceTypeDeviceSpecific)
+                RtlCopyMemory(root, d + 1, 2 * sizeof(h_u64));
+        }
+        ZwClose(key);
+    }
+    if (v) ExFreePoolWithTag(v, GRAFT_TAG);
+}
+
+typedef struct { char Name[4]; ULONG Length; UCHAR Rest[28]; } ACPI_HEAD;
+
+/* A copy of the whole table, or NULL. host_free gives it back. */
+static ACPI_HEAD *AcpiCopy(h_u64 at)
+{
+    PHYSICAL_ADDRESS a;
+    ACPI_HEAD *p, *copy = NULL;
+    ULONG n, i;
+    UCHAR sum = 0;
+
+    a.QuadPart = at;
+    if (!at || !(p = MmMapIoSpace(a, sizeof(*p), MmNonCached))) return NULL;
+    n = p->Length;
+    MmUnmapIoSpace(p, sizeof(*p));
+    if (n < sizeof(*p) || n > 16 << 20 || !(p = MmMapIoSpace(a, n, MmNonCached))) return NULL;
+    if ((copy = host_alloc(n))) RtlCopyMemory(copy, p, n);
+    MmUnmapIoSpace(p, n);
+    for (i = 0; copy && i < n; i++) sum += ((UCHAR *)copy)[i];
+    if (copy && sum) { host_free(copy); copy = NULL; }
+    return copy;
+}
+
+/* Finds a table by its four letters. Gives a copy, and where the real one lies. */
+void *host_acpi_table(const char *name, h_u64 *phys, h_u32 *size)
+{
+    ACPI_HEAD *root = NULL, *t = NULL;
+    h_u64 roots[2] = { 0 }; /* the newer loader notes the pointer to the list first and the list itself second, the older one only the list */
+    ULONG wide, at, i;
+
+    AcpiRoots(roots);
+    for (i = 0; !root && i < 2; i++)
+    {
+        if (roots[i] < PAGE_SIZE) continue; /* the UEFI loader leaves the first one empty */
+        root = AcpiCopy(roots[i]);
+        if (root && memcmp(root->Name, "RSDT", 4) && memcmp(root->Name, "XSDT", 4)) { host_free(root); root = NULL; }
+    }
+    if (!root)
+    {
+        char line[120];
+        _snprintf(line, sizeof(line), "graft: the PC's list of ACPI tables wasn't found (%I64x, %I64x)\n", roots[0], roots[1]);
+        host_log(line);
+        return NULL;
+    }
+    wide = root->Name[0] == 'X' ? 8 : 4;
+    for (at = sizeof(*root); !t && at + wide <= root->Length; at += wide)
+    {
+        h_u64 where = 0;
+        RtlCopyMemory(&where, (UCHAR *)root + at, wide);
+        t = AcpiCopy(where);
+        if (t && memcmp(t->Name, name, 4)) { host_free(t); t = NULL; }
+        if (t) { *phys = where; *size = t->Length; }
+    }
+    host_free(root);
+    return t;
+}
+
+void host_power(int restart)
+{
+    if (restart) HalReturnToFirmware(HalRebootRoutine);
+    NtShutdownSystem(ShutdownPowerOff);
+}
+
+void host_stay_loaded(void *driver_object) { ObReferenceObject(driver_object); }
+
+void host_panic(const char *why)
+{
+    host_log(why);
+    KeBugCheckEx(0xDEADDEAD, 'tfrG', (ULONG_PTR)why, 0, 0);
+}
+
+#endif

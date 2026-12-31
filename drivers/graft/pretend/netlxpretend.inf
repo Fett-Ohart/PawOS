@@ -1,0 +1,53 @@
+;
+; PawOS driver graft: pretend Wi-Fi card on QEMU's practice card, for tests
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 12/31/2026,1.00
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXPRETEND_Inst.ndi,PCI\VEN_1234&DEV_11E8
+
+[LXPRETEND_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 5 ; PCIBus
+AddReg = LXPRETEND_AddReg.NT
+CopyFiles = LXPRETEND_CopyFiles.NT
+
+[LXPRETEND_CopyFiles.NT]
+lxpretend.sys
+
+[LXPRETEND_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxpretend"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXPRETEND_Inst.ndi.NT.Services]
+AddService = lxpretend, 0x00000002, LXPRETEND_Service_Inst
+
+[LXPRETEND_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxpretend.sys
+LoadOrderGroup = NDIS
+AddReg = LXPRETEND_Options
+
+; Which network it joins by itself. The other one is "PawNet Open", without a password.
+[LXPRETEND_Options]
+HKR,,Options,0,"wifi_network=PawNet wifi_password=good-dog-1234"
+
+[Strings]
+PawOS = "PawOS"
+Card = "Pretend Wi-Fi card (Linux driver graft, test)"
