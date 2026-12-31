@@ -1,4 +1,4 @@
-/* start-wifi.exe: first start of a grafted Wi-Fi driver, by hand. Finds the card, asks, puts the driver in, keeps a log.
+/* start-wifi.exe: first start of a grafted Wi-Fi or network cable driver, by hand (the .inf beside it says which). Finds the card, asks, puts the driver in, keeps a log.
  *   x86_64-w64-mingw32-gcc -O2 -s -static start-wifi.c -o start-wifi.exe -lsetupapi
  * Everything it needs lies in its own folder: a .sys, its .inf (taken from the driver's source folder) and firmware\.
  * LGPL-2.1-or-later. PawOS driver graft. */
@@ -70,23 +70,24 @@ static int find_card(char *id, int n)
     SetupDiDestroyDeviceInfoList(all);
     return found;
 }
-/* Takes away the copy of our .inf that PawOS keeps. On a stick that copy would put the driver in at the next start, there
+/* Takes away the two copies of our .inf that PawOS keeps. On a stick those would put the driver in at the next start, there
  * it stays off (no ticket), and PawOS can't wake a card whose driver stayed off (NtPlugPlayControl's "clear problem" is a stub). */
 static void forget_copy(void)
 {
-    char dir[MAX_PATH], a[MAX_PATH + 8], line[100];
+    char dir[MAX_PATH], store[MAX_PATH], a[MAX_PATH + 100], line[100], mine[100];
     static char t[65536];
     WIN32_FIND_DATAA f;
     HANDLE h;
     FILE *o;
     size_t n;
     snprintf(line, sizeof line, "AddService = %s,", name);
+    snprintf(mine, sizeof mine, "net%s.inf", name);     /* came with PawOS itself */
     GetWindowsDirectoryA(dir, sizeof dir);
-    snprintf(a, sizeof a, "%.200s\\inf\\*.inf", dir);
+    snprintf(a, sizeof a, "%.200s\\inf\\*", dir);
     h = FindFirstFileA(a, &f);
     if (h == INVALID_HANDLE_VALUE) return;
     do {
-        if (strnicmp(f.cFileName, "oem", 3)) continue;
+        if (strnicmp(f.cFileName, "oem", 3) && stricmp(f.cFileName, mine)) continue;
         snprintf(a, sizeof a, "%.120s\\inf\\%.100s", dir, f.cFileName);
         if (!(o = fopen(a, "rb"))) continue;
         n = fread(t, 1, sizeof t - 1, o);
@@ -99,6 +100,23 @@ static void forget_copy(void)
         DeleteFileA(a);
     } while (FindNextFileA(h, &f));
     FindClose(h);
+    /* The second copy: DriverStore\FileRepository\net<name>.inf_...\ */
+    snprintf(store, sizeof store, "%.120s\\DriverStore\\FileRepository", win);
+    snprintf(a, sizeof a, "%s\\*", store);
+    h = FindFirstFileA(a, &f);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strnicmp(f.cFileName, mine, strlen(mine))) continue;
+            snprintf(a, sizeof a, "%s\\%.80s\\%s", store, f.cFileName, mine);
+            if (!DeleteFileA(a)) printf(" Could not delete %s (%lu)\n", a, GetLastError());
+            *strrchr(a, '\\') = 0;
+            RemoveDirectoryA(a);
+        } while (FindNextFileA(h, &f));
+        FindClose(h);
+    }
+    snprintf(a, sizeof a, "\\\\.\\%c:", dir[0]);       /* onto the stick now, not in a while */
+    h = CreateFileA(a, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) { FlushFileBuffers(h); CloseHandle(h); }
 }
 /* A stick or disc keeps the registry in memory only */
 static int forgets(void)
@@ -143,7 +161,8 @@ int main(void)
     HANDLE h;
     FILE *f;
     size_t n;
-    int i;
+    int i, wifi;
+    const char *log;
 
     setvbuf(stdout, NULL, _IONBF, 0);
     GetModuleFileNameA(NULL, here, sizeof here);
@@ -161,13 +180,16 @@ int main(void)
     if (!p) { printf("%s isn't what I expected\n", fd.cFileName); return leave(1); }
     sscanf(p + 13, "%60[^, ]", name);
 
-    printf("\n Paw Wi-Fi: first start of a Linux Wi-Fi driver in PawOS\n\n");
+    wifi = strstr(inf, "Wi-Fi") != NULL;
+    log = wifi ? "wifi-log.txt" : "cable-log.txt";
+    printf("\n Paw Net: first start of a Linux %s driver in PawOS\n\n", wifi ? "Wi-Fi" : "network cable");
     if (!find_card(id, sizeof id)) {
         printf("\n None of the cards here is one this driver knows. Nothing was changed.\n Please send us the lines above.\n");
         return leave(1);
     }
     printf("\n Found a card it knows: %s\n", id);
-    if (careful() == 2 && yes(" It was started before. Does Wi-Fi work right now, and shall it start by itself from now on?")) {
+    if (careful() == 2 && yes(wifi ? " It was started before. Does Wi-Fi work right now, and shall it start by itself from now on?"
+                                   : " It was started before. Does the cable work right now, and shall it start by itself from now on?")) {
         set("Careful", NULL, 0);
         printf(" Done. It starts by itself from now on.\n");
         return leave(0);
@@ -175,9 +197,11 @@ int main(void)
     printf(" This driver has never met a real chip. If the PC freezes, hold the power button for ten seconds.\n");
     printf(" Files you want to keep must be saved on another PC or drive first.\n\n");
     if (!yes(" Start it now?")) return leave(0);
-    printf("\n Join a network right away? Type its name, or just press Enter if you want to choose later.\n");
-    ask(" Name:     ", net, sizeof net);
-    *pass = 0;
+    *net = *pass = 0;
+    if (wifi) {
+        printf("\n Join a network right away? Type its name, or just press Enter to choose one later at the Wi-Fi sign beside the clock.\n");
+        ask(" Name:     ", net, sizeof net);
+    }
     if (*net) ask(" Password: ", pass, sizeof pass);
     if (strchr(net, '"') || strchr(pass, '"') || strchr(net, '%') || strchr(pass, '%')) { printf(" Names and passwords with \" or %% don't work here yet.\n"); return leave(1); }
 
@@ -203,7 +227,7 @@ int main(void)
     fclose(f);
 
     /* Its settings and its ticket for one start lie ready before it goes in: the driver starts the moment it's in. */
-    snprintf(path, sizeof path, "\\??\\%s\\wifi-log.txt", here);
+    snprintf(path, sizeof path, "\\??\\%s\\%s", here, log);
     set("LogFile", path, 0);
     snprintf(path, sizeof path, *pass ? "wifi_network=\"%s\" wifi_password=\"%s\"" : *net ? "wifi_network=\"%s\"" : "", net, pass);
     set("Options", path, 0);
@@ -220,11 +244,11 @@ int main(void)
         if (forgets()) printf("\n It has to rest first: please restart the PC, then open this program again.\n");
         else {
             printf("\n It starts once, by itself, the next time PawOS starts. Please restart the PC now.\n");
-            printf(" If Wi-Fi works then, open this program again and say so.\n");
+            printf(" If it works then, open this program again and say so.\n");
         }
         return leave(0);
     }
-    if (n && *net) {
+    if (n && (*net || !wifi)) {
         printf(" Give it half a minute, then try the internet.\n");
         Sleep(30000);
         system("ipconfig");
@@ -235,6 +259,6 @@ int main(void)
         else if (yes(" Does it work, and shall it start by itself from now on?")) set("Careful", NULL, 0);
         else printf(" Then it stays off after a restart, until you start this again.\n");
     }
-    printf("\n What happened is in %s\\wifi-log.txt\n", here);
+    printf("\n What happened is in %s\\%s\n", here, log);
     return leave(!n);
 }

@@ -101,7 +101,7 @@ set(GRAFT_KERNEL_FLAGS ${GRAFT_LINUX_FLAGS})
 list(FILTER GRAFT_KERNEL_FLAGS EXCLUDE REGEX "^(-include|.*/hidden[.]h)$")
 list(APPEND GRAFT_KERNEL_FLAGS
     -nostdinc -fshort-wchar -fms-extensions
-    -Wno-address-of-packed-member -Wno-format-overflow -Wno-format-truncation -Wno-unused -Wno-missing-braces -Wno-override-init
+    -Wno-address-of-packed-member -Wno-format-overflow -Wno-format-truncation -Wno-unused -Wno-missing-braces -Wno-override-init -Werror=int-conversion
     -I${GRAFT_DIR}/kernel/include
     -I${GRAFT_LINUX}/arch/x86/include
     -I${GRAFT_DIR}/kernel/generated/arch/generated
@@ -163,7 +163,7 @@ function(graft_kernel_object _name)
         set(_o ${_dir}/${_rel}.o)
         add_custom_command(OUTPUT ${_o}
             COMMAND ${GRAFT_LINUX_CC} ${_family_flags} ${GRAFT_KERNEL_FLAGS} -I${_srcdir}
-                -DKBUILD_MODNAME=\"${_mod}\" -DKBUILD_BASENAME=\"${_mod}\" -DKBUILD_MODFILE=\"${_mod}\"
+                -DGRAFT_FILE_${_mod} -DKBUILD_MODNAME=\"${_mod}\" -DKBUILD_BASENAME=\"${_mod}\" -DKBUILD_MODFILE=\"${_mod}\"
                 -D__KBUILD_MODNAME=kmod_${_mod}
                 -MD -MF ${_o}.d -MT ${_o} -c ${_src} -o ${_o}
             DEPENDS ${_src} DEPFILE ${_o}.d
@@ -213,9 +213,10 @@ function(add_grafted_video_driver _name)
     add_grafted_driver(${_name} video/video_glue.c ${${_name}_OBJ} ${_G_RC} "${_G_DESCRIPTION}" videoprt)
 endfunction()
 
-# add_grafted_network_driver(<name> DESCRIPTION <text> RC <file> INF <file> FAMILY <families> LINUX <files under linux>)
+# add_grafted_network_driver(<name> DESCRIPTION <text> RC <file> INF <file> FAMILY <families> LINUX <files under linux> [CAREFUL])
+# CAREFUL: for a chip that no test has ever met. Not on the disc, and it stays off until tests/start-wifi.c starts it by hand.
 function(add_grafted_network_driver _name)
-    cmake_parse_arguments(_G "" "DESCRIPTION;RC;INF" "FAMILY;LINUX;SOURCES" ${ARGN})
+    cmake_parse_arguments(_G "CAREFUL" "DESCRIPTION;RC;INF" "FAMILY;LINUX;SOURCES" ${ARGN})
     list(TRANSFORM _G_LINUX PREPEND ${GRAFT_LINUX}/)
     graft_kernel_object(${_name} FAMILY ${_G_FAMILY} SOURCES ${_G_LINUX} ${_G_SOURCES})
     set(GRAFT_NO_DOOR ON)
@@ -226,9 +227,14 @@ function(add_grafted_network_driver _name)
     endif()
     if(wifi IN_LIST _G_FAMILY)
         target_sources(${_name} PRIVATE ${GRAFT_DIR}/ndis/wifi_door.c)
-        target_compile_definitions(${_name} PRIVATE GRAFT_WIFI GRAFT_CAREFUL)
+        target_sources(${_name}_host PRIVATE ${GRAFT_DIR}/ndis/wifi_known.c)
+        target_compile_definitions(${_name} PRIVATE GRAFT_WIFI)
+        set(_G_CAREFUL ON)
     endif()
-    if(_G_INF) # without one it's a test driver
+    if(_G_CAREFUL)
+        target_compile_definitions(${_name} PRIVATE GRAFT_CAREFUL)
+    endif()
+    if(_G_INF AND NOT _G_CAREFUL) # not on the disc: test drivers, and those that stay off (they'd only keep other drivers from the card)
         add_cd_file(TARGET ${_name} DESTINATION reactos/system32/drivers FOR all)
         add_driver_inf(${_name} ${_G_INF})
     else()

@@ -44,6 +44,7 @@ static struct net_card *starting;       /* the card whose driver starts right no
 static DEFINE_MUTEX(start_lock);
 static int last_index;
 static const struct ethtool_ops no_ethtool;
+struct Qdisc noop_qdisc; /* an always empty queue: mac80211 looks into it before it scans while connected */
 
 struct net init_net;
 DEFINE_PER_CPU_ALIGNED(struct softnet_data, softnet_data);
@@ -364,6 +365,7 @@ struct net_device *alloc_netdev_mqs(int priv, const char *name, unsigned char as
 		spin_lock_init(&d->_tx[i]._xmit_lock);
 		d->_tx[i].xmit_lock_owner = -1;
 		d->_tx[i].dev = d;
+		RCU_INIT_POINTER(d->_tx[i].qdisc, &noop_qdisc);
 #ifdef CONFIG_BQL
 		dql_init(&d->_tx[i].dql, HZ);
 #endif

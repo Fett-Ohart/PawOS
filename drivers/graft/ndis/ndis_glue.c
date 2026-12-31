@@ -58,7 +58,7 @@ typedef struct _SEND_NOTE
 } SEND_NOTE;
 #define NOTE(Packet) ((SEND_NOTE *)(Packet)->MiniportReservedEx)
 
-static NDIS_HANDLE WrapperHandle;
+NDIS_HANDLE WrapperHandle; /* wifi_door.c needs it too */
 
 /* ---- What the Linux side asks for ---- */
 
