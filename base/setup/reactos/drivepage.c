@@ -17,6 +17,7 @@
 #include <ntddscsi.h>
 
 #include "resource.h"
+#include <driveteam/teamdlg.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -1112,6 +1113,8 @@ PrintPartitionData(
                          L"%S",
                          PartType);
     }
+    if (IsTeamPartition(PartEntry))
+        StringCchCopyW(LineBuffer, ARRAYSIZE(LineBuffer), L"Drive team");
     TreeList_SetItemText(hWndList, htiPart, 1, LineBuffer);
 
     /* Format the partition size */
@@ -1747,6 +1750,11 @@ SelectInstallPartition(
     ASSERT(PartEntry->Volume);
 
     /* Force formatting only if the partition doesn't have a volume (may or may not be formatted) */
+    if (IsTeamPartition(PartEntry) && PartEntry->Volume->FormatState == Formatted)
+    {
+        /* Formatting one drive of a team would break it. It is ready as it is. */;
+    }
+    else
     if (PartEntry->Volume &&
         ((PartEntry->Volume->FormatState == Formatted) ||
          (PartItem->VolCreate && *PartItem->VolCreate->FileSystemName)) &&
@@ -1785,6 +1793,64 @@ SelectInstallPartition(
            (PartItem->VolCreate && *PartItem->VolCreate->FileSystemName));
     InstallPartition = PartEntry;
     return TRUE;
+}
+
+/**
+ * @brief
+ * Lets the user make one big, fast or safe drive out of several,
+ * and shows the drives as they are afterwards.
+ **/
+static VOID
+TeamUpDrives(
+    _In_ PSETUPDATA pSetupData,
+    _In_ HWND hwndDlg)
+{
+    HWND hList = GetDlgItem(hwndDlg, IDC_PARTITION);
+    DRIVETEAM_DIALOG Team = {0};
+    PLIST_ENTRY Entry;
+    PVOLENTRY Volume;
+    PPARTLIST List;
+    HTLITEM hItem;
+    HCURSOR hOldCursor;
+
+    /* The boot loader can't start from a team, so each drive gets a small partition for it */
+    Team.Gpt = (pSetupData->USetupData.ArchType == ARCH_Efi);
+    Team.BootSize = 300 * MB;
+    Team.Label = L"PawOS";
+    Team.Finish = FormatTeamBootPartitions;
+    if (DriveTeamDialog(GetParent(hwndDlg), pSetupData->hInstance, &Team) != IDOK)
+        return;
+
+    /* All that we knew about the drives is out of date */
+    hOldCursor = SetCursor(LoadCursorW(NULL, (PCWSTR)IDC_WAIT));
+    List = RecreatePartitionList(pSetupData->PartitionList);
+    if (!List)
+    {
+        SetCursor(hOldCursor);
+        DisplayMessage(hwndDlg, MB_ICONERROR | MB_OK, NULL,
+                       L"The drives are teamed up, but could not be listed again.\n"
+                       L"Please close Setup and start it once more.");
+        return;
+    }
+    TreeList_DeleteAllItems(hList);
+    InstallPartition = NULL;
+    DestroyPartitionList(pSetupData->PartitionList);
+    pSetupData->PartitionList = List;
+    DrawPartitionList(hList, List);
+    SetCursor(hOldCursor);
+
+    /* Suggest the team for installing */
+    for (Entry = List->VolumesList.Flink; Entry != &List->VolumesList; Entry = Entry->Flink)
+    {
+        Volume = CONTAINING_RECORD(Entry, VOLENTRY, ListEntry);
+        if (Volume->PartEntry && _wcsicmp(Volume->Info.DeviceName, Team.Name) == 0)
+        {
+            if (FindPartitionItem(hList, Volume->PartEntry, &hItem) && hItem)
+                TreeList_SelectItem(hList, hItem);
+            break;
+        }
+    }
+    SetFocus(hList);
 }
 
 INT_PTR
@@ -1849,6 +1915,10 @@ DriveDlgProc(
                                 (LPARAM)pSetupData);
                 return TRUE;
             }
+
+            case IDC_TEAMUP:
+                TeamUpDrives(pSetupData, hwndDlg);
+                return TRUE;
 
             case IDC_INITDISK:
             {
@@ -2011,7 +2081,10 @@ DriveDlgProc(
                 if (DisplayMessage(GetParent(hwndDlg),
                                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
                                    MAKEINTRESOURCEW(IDS_WARN_DELETE_PARTITION_TITLE),
-                                   MAKEINTRESOURCEW(uIDWarnMsg)) == IDYES)
+                                   IsTeamPartition(PartEntry)
+                                       ? L"This partition belongs to a drive team. Deleting it can cost\n"
+                                         L"you everything on the whole team.\n\nDo you really want to delete it?"
+                                       : MAKEINTRESOURCEW(uIDWarnMsg)) == IDYES)
                 {
                     /* ... make it so! */
                     if (!DoDeletePartition(hList, pSetupData->PartitionList,
@@ -2147,7 +2220,7 @@ DriveDlgProc(
                             /* Show the "Format" button, but enable it only
                              * if a formattable volume is present */
                             ShowDlgItem(hwndDlg, IDC_PARTFORMAT, SW_SHOW);
-                            EnableDlgItem(hwndDlg, IDC_PARTFORMAT, !!PartEntry->Volume);
+                            EnableDlgItem(hwndDlg, IDC_PARTFORMAT, PartEntry->Volume && !IsTeamPartition(PartEntry));
                         }
 
                         /* Show the "Delete" partition button, but enable it

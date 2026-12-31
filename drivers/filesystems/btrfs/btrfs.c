@@ -83,11 +83,23 @@ uint32_t mount_skip_balance = 0;
 uint32_t mount_no_barrier = 0;
 uint32_t mount_no_trim = 0;
 uint32_t mount_clear_cache = 0;
+#ifdef __REACTOS__
+// A safe team is no use if it stops when a drive does. load_chunk_root makes sure
+// that everything can still be read.
+uint32_t mount_allow_degraded = 1;
+#else
 uint32_t mount_allow_degraded = 0;
+#endif
 uint32_t mount_readonly = 0;
 uint32_t mount_no_root_dir = 0;
 uint32_t mount_nodatacow = 0;
+#ifdef __REACTOS__
+/* The volume devices of file systems on several drives are made by the driver
+   itself, so that they also work before any INF was installed (live CD, setup) */
+uint32_t no_pnp = 1;
+#else
 uint32_t no_pnp = 0;
+#endif
 bool log_started = false;
 UNICODE_STRING log_device, log_file, registry_path;
 tPsUpdateDiskCounters fPsUpdateDiskCounters;
@@ -656,6 +668,10 @@ static void calculate_total_space(_In_ device_extension* Vcb, _Out_ uint64_t* to
     sectors_used = Vcb->superblock.bytes_used >> Vcb->sector_shift;
 
     *totalsize = (Vcb->superblock.total_bytes >> Vcb->sector_shift) * nfactor / dfactor;
+#ifdef __REACTOS__
+    if (Vcb->team_capacity != 0)
+        *totalsize = min(*totalsize, Vcb->team_capacity >> Vcb->sector_shift);
+#endif
     *freespace = sectors_used > *totalsize ? 0 : (*totalsize - sectors_used);
 }
 
@@ -3382,6 +3398,12 @@ device* find_device_from_uuid(_In_ device_extension* Vcb, _In_ uint8_t* uuid) {
             if (RtlCompareMemory(uuid, &vc->uuid, BTRFS_UUID_SIZE) == BTRFS_UUID_SIZE) {
                 device* dev;
 
+#ifdef __REACTOS__
+                // This is asked for before load_chunk_root looks at the devices
+                if (team_went_apart(get_team_history(&Vcb->superblock), &vc->team))
+                    break;
+#endif
+
                 dev = ExAllocatePoolWithTag(NonPagedPool, sizeof(device), ALLOC_TAG);
                 if (!dev) {
                     ExReleaseResourceLite(&pdode->child_lock);
@@ -3524,6 +3546,171 @@ void init_device(_In_ device_extension* Vcb, _Inout_ device* dev, _In_ bool get_
     RtlZeroMemory(dev->stats, sizeof(uint64_t) * 5);
 }
 
+#ifdef __REACTOS__
+bool team_went_apart(const team_history* ours, const team_history* theirs) {
+    uint32_t i;
+
+    if (theirs->magic != TEAM_HISTORY_MAGIC || theirs->count == 0)
+        return false;
+
+    // A tidy newer drive: the other one only missed the last step
+    if (ours->magic != TEAM_HISTORY_MAGIC || ours->count == 0)
+        return false;
+
+    for (i = 0; i < min(ours->count, TEAM_HISTORY_NUMBERS); i++) {
+        if (ours->numbers[i] == theirs->numbers[0])
+            return false;
+    }
+
+    return true;
+}
+
+// Drives of different sizes can't always be filled up completely
+void update_team_capacity(device_extension* Vcb) {
+    uint64_t total = 0, largest = 0, done = 0, room = 0;
+    LIST_ENTRY* le;
+
+    if (Vcb->superblock.num_devices > 1) {
+        for (le = Vcb->devices.Flink; le != &Vcb->devices; le = le->Flink) {
+            uint64_t size = CONTAINING_RECORD(le, device, list_entry)->devitem.total_bytes;
+
+            total += size;
+            largest = max(largest, size);
+        }
+
+        if (Vcb->data_flags & BTRFS_BLOCK_GROUP_RAID1) // two copies, on different drives
+            room = min(total / 2, total - largest);
+        else if (Vcb->data_flags & BTRFS_BLOCK_GROUP_RAID0) { // pieces over all drives that have room, at least two
+            while (true) {
+                uint64_t smallest = ~0ULL;
+                unsigned int taking = 0;
+
+                for (le = Vcb->devices.Flink; le != &Vcb->devices; le = le->Flink) {
+                    uint64_t size = CONTAINING_RECORD(le, device, list_entry)->devitem.total_bytes;
+
+                    if (size > done) {
+                        taking++;
+                        smallest = min(smallest, size);
+                    }
+                }
+
+                if (taking < 2)
+                    break;
+
+                room += (smallest - done) * taking;
+                done = smallest;
+            }
+        }
+    }
+
+    Vcb->team_capacity = room;
+}
+
+// Called right before the superblocks are written
+void update_team_history(device_extension* Vcb) {
+    team_history* th = get_team_history(&Vcb->superblock);
+    uint64_t missing = 0, number = 0;
+    LIST_ENTRY* le;
+
+    if (Vcb->superblock.num_devices < 2)
+        return;
+
+    le = Vcb->devices.Flink;
+    while (le != &Vcb->devices) {
+        device* dev = CONTAINING_RECORD(le, device, list_entry);
+
+        if (!dev->devobj)
+            missing |= 1ULL << (dev->devitem.devid & 63);
+        else if (number == 0)
+            RtlCopyMemory(&number, dev->devitem.uuid, sizeof(number));
+
+        le = le->Flink;
+    }
+
+    if (th->magic != TEAM_HISTORY_MAGIC) {
+        if (missing == 0)
+            return;
+
+        RtlZeroMemory(th, sizeof(team_history));
+        th->magic = TEAM_HISTORY_MAGIC;
+    }
+
+    if (missing & ~th->missing) {
+        LARGE_INTEGER time;
+
+        KeQuerySystemTime(&time);
+
+        RtlMoveMemory(&th->numbers[1], &th->numbers[0], sizeof(th->numbers) - sizeof(th->numbers[0]));
+        th->numbers[0] = number ^ time.QuadPart ^ (Vcb->superblock.generation << 40);
+        th->count = min(th->count + 1, TEAM_HISTORY_NUMBERS);
+        th->needs_sync = 1;
+    }
+
+    th->missing = missing;
+}
+
+// Is there a copy of everything on the drives that are here?
+static bool chunk_can_be_read(chunk* c, PDEVICE_OBJECT without) {
+    uint16_t i, j, missing = 0, allowed, sub_stripes;
+
+    for (i = 0; i < c->chunk_item->num_stripes; i++) {
+        if (!c->devices[i]->devobj || c->devices[i]->devobj == without)
+            missing++;
+    }
+
+    if (missing == 0)
+        return true;
+
+    if (c->chunk_item->type & BTRFS_BLOCK_GROUP_RAID10) {
+        sub_stripes = max(c->chunk_item->sub_stripes, 1);
+
+        for (i = 0; i + sub_stripes <= c->chunk_item->num_stripes; i += sub_stripes) {
+            for (j = 0; j < sub_stripes; j++) {
+                if (c->devices[i + j]->devobj && c->devices[i + j]->devobj != without)
+                    break;
+            }
+
+            if (j == sub_stripes)
+                return false;
+        }
+
+        return true;
+    }
+
+    if (c->chunk_item->type & BTRFS_BLOCK_GROUP_RAID0)
+        allowed = 0;
+    else if (c->chunk_item->type & BTRFS_BLOCK_GROUP_RAID5)
+        allowed = 1;
+    else if (c->chunk_item->type & BTRFS_BLOCK_GROUP_RAID6)
+        allowed = 2;
+    else // one or more whole copies
+        allowed = c->chunk_item->num_stripes - 1;
+
+    return missing <= allowed;
+}
+
+// Can the volume go on if this drive is taken away?
+bool team_can_do_without(device_extension* Vcb, PDEVICE_OBJECT devobj) {
+    LIST_ENTRY* le;
+    bool ret = true;
+
+    if (!Vcb->options.allow_degraded || Vcb->superblock.num_devices < 2)
+        return false;
+
+    ExAcquireResourceSharedLite(&Vcb->tree_lock, true);
+    ExAcquireResourceSharedLite(&Vcb->chunk_lock, true);
+
+    for (le = Vcb->chunks.Flink; le != &Vcb->chunks && ret; le = le->Flink) {
+        ret = chunk_can_be_read(CONTAINING_RECORD(le, chunk, list_entry), devobj);
+    }
+
+    ExReleaseResourceLite(&Vcb->chunk_lock);
+    ExReleaseResourceLite(&Vcb->tree_lock);
+
+    return ret;
+}
+#endif
+
 static NTSTATUS load_chunk_root(_In_ _Requires_lock_held_(_Curr_->tree_lock) device_extension* Vcb, _In_opt_ PIRP Irp) {
     traverse_ptr tp, next_tp;
     struct btrfs_key searchkey;
@@ -3587,6 +3774,13 @@ static NTSTATUS load_chunk_root(_In_ _Requires_lock_held_(_Curr_->tree_lock) dev
 
                             if (RtlCompareMemory(&di->uuid, &vc->uuid, BTRFS_UUID_SIZE) == BTRFS_UUID_SIZE) {
                                 device* dev;
+
+#ifdef __REACTOS__
+                                if (team_went_apart(get_team_history(&Vcb->superblock), &vc->team)) {
+                                    ERR("device %I64x was used without the others, leaving it out\n", tp.item->key.offset);
+                                    break;
+                                }
+#endif
 
                                 dev = ExAllocatePoolWithTag(NonPagedPool, sizeof(device), ALLOC_TAG);
                                 if (!dev) {
@@ -3771,6 +3965,23 @@ static NTSTATUS load_chunk_root(_In_ _Requires_lock_held_(_Curr_->tree_lock) dev
     } while (b);
 
     Vcb->log_to_phys_loaded = true;
+
+#ifdef __REACTOS__
+    {
+        LIST_ENTRY* le = Vcb->chunks.Flink;
+
+        while (le != &Vcb->chunks) {
+            c = CONTAINING_RECORD(le, chunk, list_entry);
+
+            if (!chunk_can_be_read(c, NULL)) {
+                ERR("too many devices missing to read chunk %I64x\n", c->offset);
+                return STATUS_DEVICE_NOT_READY;
+            }
+
+            le = le->Flink;
+        }
+    }
+#endif
 
     if (Vcb->data_flags == 0)
         Vcb->data_flags = BTRFS_BLOCK_GROUP_DATA | (Vcb->superblock.num_devices > 1 ? BTRFS_BLOCK_GROUP_RAID0 : 0);
@@ -4646,6 +4857,19 @@ static NTSTATUS mount_vol(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIRP Irp) {
         if (RtlCompareMemory(&boot_uuid, &pdode->uuid, BTRFS_UUID_SIZE) == BTRFS_UUID_SIZE && boot_subvol != 0)
             Vcb->options.subvol_id = boot_subvol;
 
+#ifdef __REACTOS__
+        // Nothing can start without the system's own volume, so give a slow drive its time here
+        while (pdode->children_loaded < pdode->num_children && Vcb->options.allow_degraded && degraded_wait &&
+               RtlCompareMemory(&boot_uuid, &pdode->uuid, BTRFS_UUID_SIZE) == BTRFS_UUID_SIZE) {
+            LARGE_INTEGER delay;
+
+            ExReleaseResourceLite(&pdode->child_lock);
+            delay.QuadPart = -1000000; // 100 ms
+            KeDelayExecutionThread(KernelMode, false, &delay);
+            ExAcquireResourceExclusiveLite(&pdode->child_lock, true);
+        }
+#endif
+
         if (pdode->children_loaded < pdode->num_children && (!Vcb->options.allow_degraded || !finished_probing || degraded_wait)) {
             ERR("could not mount as %I64u device(s) missing\n", pdode->num_children - pdode->children_loaded);
             Status = STATUS_DEVICE_NOT_READY;
@@ -5095,6 +5319,11 @@ static NTSTATUS mount_vol(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIRP Irp) {
     Vcb->devobj = NewDeviceObject;
 
     ExInitializeResourceLite(&Vcb->send_load_lock);
+
+#ifdef __REACTOS__
+    update_team_capacity(Vcb);
+    start_team_sync(Vcb);
+#endif
 
 exit:
     if (Vcb) {
@@ -6306,6 +6535,9 @@ NTSTATUS __stdcall AddDevice(PDRIVER_OBJECT DriverObject, PDEVICE_OBJECT Physica
     vde->pdode = pdode;
     vde->removing = false;
     vde->dead = false;
+#ifdef __REACTOS__
+    vde->interface_off = false;
+#endif
     vde->open_count = 0;
 
     Status = IoRegisterDeviceInterface(PhysicalDeviceObject, &GUID_DEVINTERFACE_VOLUME, NULL, &vde->bus_name);
@@ -6325,6 +6557,19 @@ NTSTATUS __stdcall AddDevice(PDRIVER_OBJECT DriverObject, PDEVICE_OBJECT Physica
     }
 
     voldev->Flags &= ~DO_DEVICE_INITIALIZING;
+
+#ifdef __REACTOS__
+    // The mount manager is told about the new volume right here, in this thread.
+    // It opens and closes the volume, and vol_close needs the list lock for itself.
+    ExReleaseResourceLite(&pdode->child_lock);
+    ExReleaseResourceLite(&pdo_list_lock);
+
+    Status = IoSetDeviceInterfaceState(&vde->bus_name, true);
+    if (!NT_SUCCESS(Status))
+        WARN("IoSetDeviceInterfaceState returned %08lx\n", Status);
+
+    return STATUS_SUCCESS;
+#endif
 
     Status = IoSetDeviceInterfaceState(&vde->bus_name, true);
     if (!NT_SUCCESS(Status))

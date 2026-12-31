@@ -16,6 +16,8 @@
 #include "volutil.h"
 #include "fsrec.h" // For FileSystemToMBRPartitionType()
 #include "devutils.h"
+#include "setuplib.h"
+#include <driveteam/driveteam.h>
 
 #include "registry.h"
 
@@ -303,6 +305,39 @@ GetDriverName(
     }
 }
 
+static BOOLEAN
+IsTeamBootPartition(
+    _In_ PPARTENTRY PartEntry)
+{
+    PLIST_ENTRY Next = PartEntry->ListEntry.Flink;
+
+    return PartEntry->BootIndicator && PartEntry->PartitionType == PARTITION_FAT32_XINT13 &&
+           Next != &PartEntry->DiskEntry->PrimaryPartListHead &&
+           IsTeamPartition(CONTAINING_RECORD(Next, PARTENTRY, ListEntry));
+}
+
+/* Whether an earlier partition in the list belongs to the same team of drives */
+static BOOLEAN
+IsLaterTeamPartition(
+    _In_ PPARTLIST List,
+    _In_ PPARTENTRY PartEntry)
+{
+    PLIST_ENTRY Entry;
+    PVOLENTRY Volume;
+
+    if (!IsTeamPartition(PartEntry))
+        return FALSE;
+
+    for (Entry = List->VolumesList.Flink; Entry != &PartEntry->Volume->ListEntry; Entry = Entry->Flink)
+    {
+        Volume = CONTAINING_RECORD(Entry, VOLENTRY, ListEntry);
+        if (_wcsicmp(Volume->Info.DeviceName, PartEntry->Volume->Info.DeviceName) == 0)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
 static
 VOID
 AssignDriveLetters(
@@ -337,6 +372,14 @@ AssignDriveLetters(
             if (IsEfiSystemPartition(PartEntry))
                 continue;
 
+            /* Nor should the small partitions that start a team of drives have one */
+            if (IsTeamBootPartition(PartEntry))
+                continue;
+
+            /* A team of drives is one drive, with one letter */
+            if (IsLaterTeamPartition(List, PartEntry))
+                continue;
+
             if (PartEntry->IsPartitioned &&
                 !IsContainerPartition(PartEntry->PartitionType) &&
                 (IsRecognizedPartition(PartEntry->PartitionType) ||
@@ -364,6 +407,10 @@ AssignDriveLetters(
             if (!PartEntry->Volume)
                 continue;
             PartEntry->Volume->Info.DriveLetter = UNICODE_NULL;
+
+            /* A team of drives is one drive, with one letter */
+            if (IsLaterTeamPartition(List, PartEntry))
+                continue;
 
             if (PartEntry->IsPartitioned &&
                 (IsRecognizedPartition(PartEntry->PartitionType) ||
@@ -1227,6 +1274,23 @@ InitVolumeDeviceName(
                                    IOCTL_MOUNTDEV_QUERY_DEVICE_NAME,
                                    NULL, 0,
                                    &DeviceName, sizeof(DeviceName));
+
+    /* A partition that belongs to a team of drives has its files on the team */
+    if (NT_SUCCESS(Status))
+    {
+        WCHAR TeamName[DRIVETEAM_NAME_LENGTH];
+        HANDLE TeamHandle;
+
+        if (DriveTeamOfPartition(VolumeHandle, TeamName) &&
+            NT_SUCCESS(pOpenDevice(TeamName, &TeamHandle)))
+        {
+            NtClose(TeamHandle);
+            NtClose(VolumeHandle);
+            return RtlStringCchCopyW(Volume->Info.DeviceName,
+                                     _countof(Volume->Info.DeviceName),
+                                     TeamName);
+        }
+    }
     NtClose(VolumeHandle);
 
     // NOTE: If a memory allocation were needed, Status would be
@@ -1705,6 +1769,60 @@ UpdateDiskSignatures(
             SetDiskSignature(List, DiskEntry);
             DiskEntry->LayoutBuffer->PartitionEntry[0].RewritePartition = TRUE;
         }
+    }
+}
+
+/*
+ * The BIOS disks are recognized by what their first sector held when the computer started.
+ * A disk that got a new partition table since then (a new team of drives, for example)
+ * doesn't match any more. If just as many are left over on both sides, they belong together
+ * in the order they come.
+ */
+static
+VOID
+MatchChangedDisks(
+    _Inout_ PPARTLIST List)
+{
+    PLIST_ENTRY DiskLink, BiosLink;
+    PBIOSDISKENTRY BiosDiskEntry;
+    PDISKENTRY DiskEntry;
+    LONG Difference = 0;
+
+    for (DiskLink = List->DiskListHead.Flink; DiskLink != &List->DiskListHead; DiskLink = DiskLink->Flink)
+    {
+        if (!CONTAINING_RECORD(DiskLink, DISKENTRY, ListEntry)->BiosFound)
+            ++Difference;
+    }
+    if (Difference == 0)
+        return;
+
+    for (BiosLink = List->BiosDiskListHead.Flink; BiosLink != &List->BiosDiskListHead; BiosLink = BiosLink->Flink)
+    {
+        if (!CONTAINING_RECORD(BiosLink, BIOSDISKENTRY, ListEntry)->DiskEntry)
+            --Difference;
+    }
+    if (Difference != 0)
+        return;
+
+    BiosLink = List->BiosDiskListHead.Flink;
+    for (DiskLink = List->DiskListHead.Flink; DiskLink != &List->DiskListHead; DiskLink = DiskLink->Flink)
+    {
+        DiskEntry = CONTAINING_RECORD(DiskLink, DISKENTRY, ListEntry);
+        if (DiskEntry->BiosFound)
+            continue;
+
+        while (CONTAINING_RECORD(BiosLink, BIOSDISKENTRY, ListEntry)->DiskEntry)
+            BiosLink = BiosLink->Flink;
+        BiosDiskEntry = CONTAINING_RECORD(BiosLink, BIOSDISKENTRY, ListEntry);
+
+        DPRINT1("Disk %lu has changed since the start, taking it for BIOS disk %lu\n",
+                DiskEntry->DiskNumber, BiosDiskEntry->DiskNumber);
+        DiskEntry->HwAdapterNumber = BiosDiskEntry->AdapterNumber;
+        DiskEntry->HwControllerNumber = BiosDiskEntry->ControllerNumber;
+        DiskEntry->HwDiskNumber = BiosDiskEntry->DiskNumber;
+        DiskEntry->HwFixedDiskNumber = (DiskEntry->MediaType == RemovableMedia ? 0 : BiosDiskEntry->DiskNumber);
+        DiskEntry->BiosFound = TRUE;
+        BiosDiskEntry->DiskEntry = DiskEntry;
     }
 }
 
@@ -2328,7 +2446,6 @@ IsPartitionActive(
     return FALSE;
 }
 
-static
 PPARTENTRY
 GetActiveDiskPartition(
     IN PDISKENTRY DiskEntry)
@@ -2453,6 +2570,7 @@ CreatePartitionList(VOID)
         }
     }
 
+    MatchChangedDisks(List);
     UpdateDiskSignatures(List);
     UpdateHwDiskNumbers(List);
     AssignDriveLetters(List);
@@ -2464,6 +2582,47 @@ CreatePartitionList(VOID)
     SystemDisk = GetSystemDisk(List);
     List->SystemPartition = (SystemDisk ? GetActiveDiskPartition(SystemDisk) : NULL);
 
+    return List;
+}
+
+/*
+ * Lists the partitions again after disks got a new partition table behind the back of OldList.
+ * The firmware's idea of the disks is only found by the old contents of their first sectors, so it comes from OldList.
+ */
+PPARTLIST
+NTAPI
+RecreatePartitionList(
+    _In_ PPARTLIST OldList)
+{
+    PPARTLIST List;
+    PLIST_ENTRY Entry, OldEntry;
+    PDISKENTRY DiskEntry, OldDisk;
+    PDISKENTRY SystemDisk;
+
+    List = CreatePartitionList();
+    if (!List)
+        return NULL;
+
+    for (Entry = List->DiskListHead.Flink; Entry != &List->DiskListHead; Entry = Entry->Flink)
+    {
+        DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
+        for (OldEntry = OldList->DiskListHead.Flink; OldEntry != &OldList->DiskListHead; OldEntry = OldEntry->Flink)
+        {
+            OldDisk = CONTAINING_RECORD(OldEntry, DISKENTRY, ListEntry);
+            if (OldDisk->DiskNumber != DiskEntry->DiskNumber || !OldDisk->BiosFound || DiskEntry->BiosFound)
+                continue;
+
+            DiskEntry->BiosFound = TRUE;
+            DiskEntry->HwAdapterNumber = OldDisk->HwAdapterNumber;
+            DiskEntry->HwControllerNumber = OldDisk->HwControllerNumber;
+            DiskEntry->HwDiskNumber = OldDisk->HwDiskNumber;
+            DiskEntry->HwFixedDiskNumber = OldDisk->HwFixedDiskNumber;
+        }
+    }
+
+    List->SystemPartition = NULL;
+    SystemDisk = GetSystemDisk(List);
+    List->SystemPartition = (SystemDisk ? GetActiveDiskPartition(SystemDisk) : NULL);
     return List;
 }
 
@@ -3607,6 +3766,9 @@ DeletePartition(
     return TRUE;
 }
 
+/* The crumbs of space at the end of a disk are no place for the boot loader */
+#define MINIMAL_SYSTEM_PARTITION_SIZE (64ULL * 1024 * 1024)
+
 static
 BOOLEAN
 IsSupportedActivePartition(
@@ -3751,6 +3913,20 @@ FindSupportedSystemPartition(
     if (AlternativeDisk)
         ASSERT(AlternativeDisk->PartList == List);
 
+    /*
+     * A team of drives has a boot partition of its own on every drive, so that it still
+     * starts when one of them dies. Don't tie it to a drive outside of the team.
+     */
+    if (AlternativePart && IsTeamPartition(AlternativePart))
+    {
+        ActivePartition = GetActiveDiskPartition(AlternativeDisk);
+        if (ActivePartition && ActivePartition != AlternativePart && !IsTeamPartition(ActivePartition) &&
+            ActivePartition->Volume && IsSupportedActivePartition(ActivePartition))
+        {
+            return ActivePartition;
+        }
+    }
+
     /* Start fresh */
     CandidatePartition = NULL;
 
@@ -3861,11 +4037,11 @@ FindSupportedSystemPartition(
                     continue;
 
                 /* Check for unpartitioned space */
-                if (!PartEntry->IsPartitioned)
+                if (!PartEntry->IsPartitioned &&
+                    GetPartEntrySizeInBytes(PartEntry) >= MINIMAL_SYSTEM_PARTITION_SIZE)
                 {
                     ASSERT(PartEntry->PartitionType == PARTITION_ENTRY_UNUSED);
 
-                    // TODO: Check for minimal size!!
                     CandidatePartition = PartEntry;
                     goto UseAlternativePartition;
                 }
@@ -4569,7 +4745,8 @@ WritePartitionsToDisk(
  **/
 static BOOLEAN
 SetMountedDeviceValue(
-    _In_ PVOLENTRY Volume)
+    _In_ PVOLENTRY Volume,
+    _In_ BOOLEAN NoLetter)
 {
     PPARTENTRY PartEntry = Volume->PartEntry;
     WCHAR Letter = Volume->Info.DriveLetter;
@@ -4577,21 +4754,33 @@ SetMountedDeviceValue(
     OBJECT_ATTRIBUTES ObjectAttributes;
     UNICODE_STRING KeyName = RTL_CONSTANT_STRING(L"SYSTEM\\MountedDevices");
     UNICODE_STRING ValueName;
-    WCHAR Buffer[16];
+    WCHAR Buffer[42];
     HANDLE KeyHandle;
     union
     {
         REG_DISK_MOUNT_INFO Mbr;
         REG_GPT_MOUNT_INFO Gpt;
+        UCHAR TeamId[16];
     } MountInfo;
     ULONG MountInfoSize;
 
-    /* Ignore no letter */
-    if (!Letter)
-        return TRUE;
+    if (NoLetter)
+    {
+        /* The mount manager looks for a name made of # and any GUID */
+        RtlStringCchPrintfW(Buffer, _countof(Buffer),
+                            L"#{50617754-6561-4d00-8000-%04x%08x}",
+                            (USHORT)PartEntry->DiskEntry->DiskNumber,
+                            (ULONG)(GetPartEntryOffsetInBytes(PartEntry) >> 9));
+    }
+    else
+    {
+        /* Ignore no letter */
+        if (!Letter)
+            return TRUE;
 
-    RtlStringCchPrintfW(Buffer, _countof(Buffer),
-                        L"\\DosDevices\\%c:", Letter);
+        RtlStringCchPrintfW(Buffer, _countof(Buffer),
+                            L"\\DosDevices\\%c:", Letter);
+    }
     RtlInitUnicodeString(&ValueName, Buffer);
 
     InitializeObjectAttributes(&ObjectAttributes,
@@ -4619,7 +4808,12 @@ SetMountedDeviceValue(
         return FALSE;
     }
 
-    if (PartEntry->DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
+    if (!NoLetter && GetTeamId(Volume->Info.DeviceName, MountInfo.TeamId))
+    {
+        /* The Btrfs driver goes by the id of the team */
+        MountInfoSize = sizeof(MountInfo.TeamId);
+    }
+    else if (PartEntry->DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
     {
         RtlCopyMemory(MountInfo.Gpt.Signature, "DMIO:ID:", sizeof(MountInfo.Gpt.Signature));
         MountInfo.Gpt.PartitionId = PartEntry->Gpt.PartitionId;
@@ -4664,8 +4858,17 @@ SetMountedDeviceValues(
         Volume = CONTAINING_RECORD(Entry, VOLENTRY, ListEntry);
 
         /* Assign a "\DosDevices\#:" mount point to this volume */
-        if (!SetMountedDeviceValue(Volume))
+        if (!SetMountedDeviceValue(Volume, FALSE))
             return FALSE;
+
+        /* Only a team as a whole has a letter, not the partitions it consists of or starts from */
+        if (Volume->PartEntry &&
+            (IsTeamPartition(Volume->PartEntry) || IsTeamBootPartition(Volume->PartEntry) ||
+             IsEfiSystemPartition(Volume->PartEntry)) &&
+            !SetMountedDeviceValue(Volume, TRUE))
+        {
+            return FALSE;
+        }
     }
 
     return TRUE;

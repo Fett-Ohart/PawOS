@@ -1127,6 +1127,9 @@ void add_volume_device(struct btrfs_super_block* sb, PUNICODE_STRING devpath, ui
     pdo_device_extension* pdode = NULL;
     PDEVICE_OBJECT pdo = NULL;
     bool process_drive_letters = false;
+#ifdef __REACTOS__
+    volume_device_extension* back_again = NULL;
+#endif
 
     if (devpath->Length == 0)
         return;
@@ -1260,6 +1263,9 @@ void add_volume_device(struct btrfs_super_block* sb, PUNICODE_STRING devpath, ui
     memcpy(vc->uuid, sb->dev_item.uuid, BTRFS_UUID_SIZE);
     vc->devid = sb->dev_item.devid;
     vc->generation = sb->generation;
+#ifdef __REACTOS__
+    vc->team = *get_team_history(sb);
+#endif
     vc->notification_entry = NULL;
     vc->boot_volume = false;
 
@@ -1308,6 +1314,16 @@ void add_volume_device(struct btrfs_super_block* sb, PUNICODE_STRING devpath, ui
             device* dev = CONTAINING_RECORD(le, device, list_entry);
 
             if (!dev->devobj && RtlCompareMemory(&dev->devitem.uuid, &sb->dev_item.uuid, BTRFS_UUID_SIZE) == BTRFS_UUID_SIZE) {
+#ifdef __REACTOS__
+                if (team_went_apart(get_team_history(&Vcb->superblock), &vc->team)) {
+                    ERR("device %I64x was used without the others, leaving it out\n", dev->devitem.devid);
+                    break;
+                }
+
+                // Data may have been written without this drive already
+                update_team_history(Vcb);
+                dev->fileobj = FileObject;
+#endif
                 dev->devobj = DeviceObject;
                 dev->disk_num = disk_num;
                 dev->part_num = part_num;
@@ -1317,6 +1333,10 @@ void add_volume_device(struct btrfs_super_block* sb, PUNICODE_STRING devpath, ui
 
             le = le->Flink;
         }
+
+#ifdef __REACTOS__
+        start_team_sync(Vcb);
+#endif
 
         ExReleaseResourceLite(&Vcb->tree_lock);
     }
@@ -1329,7 +1349,18 @@ void add_volume_device(struct btrfs_super_block* sb, PUNICODE_STRING devpath, ui
     }
 
     if (pdode->num_children == pdode->children_loaded || (pdode->children_loaded == 1 && allow_degraded_mount(sb->fsid))) {
+#ifdef __REACTOS__
+        // AddDevice has switched the interface on already, except when a drive was
+        // gone for a while. Doing it with the locks held would lock up in vol_close.
+        if (!new_pdo && pdode->vde && pdode->vde->interface_off) {
+            pdode->vde->interface_off = false;
+            back_again = pdode->vde;
+        }
+
+        if (false) {
+#else
         if ((!new_pdo || !no_pnp) && pdode->vde) {
+#endif
             Status = IoSetDeviceInterfaceState(&pdode->vde->bus_name, true);
             if (!NT_SUCCESS(Status))
                 WARN("IoSetDeviceInterfaceState returned %08lx\n", Status);
@@ -1344,6 +1375,14 @@ void add_volume_device(struct btrfs_super_block* sb, PUNICODE_STRING devpath, ui
         InsertTailList(&pdo_list, &pdode->list_entry);
 
     ExReleaseResourceLite(&pdo_list_lock);
+
+#ifdef __REACTOS__
+    if (back_again) {
+        Status = IoSetDeviceInterfaceState(&back_again->bus_name, true);
+        if (!NT_SUCCESS(Status))
+            WARN("IoSetDeviceInterfaceState returned %08lx\n", Status);
+    }
+#endif
 
     if (process_drive_letters)
         drive_letter_callback(pdode);

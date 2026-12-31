@@ -334,6 +334,11 @@ PPARTLIST
 NTAPI
 CreatePartitionList(VOID);
 
+PPARTLIST
+NTAPI
+RecreatePartitionList(
+    _In_ PPARTLIST OldList);
+
 VOID
 NTAPI
 DestroyPartitionList(
@@ -365,6 +370,11 @@ PPARTENTRY
 GetPartition(
     _In_ PDISKENTRY DiskEntry,
     _In_ ULONG PartitionNumber);
+
+/* The partition that starts this disk: the active one, or the EFI system partition */
+PPARTENTRY
+GetActiveDiskPartition(
+    _In_ PDISKENTRY DiskEntry);
 
 PPARTENTRY
 SelectPartition(

@@ -2433,6 +2433,11 @@ static NTSTATUS write_superblocks(device_extension* Vcb, PIRP Irp) {
 
     update_backup_superblock(Vcb, &Vcb->superblock.super_roots[BTRFS_NUM_BACKUP_ROOTS - 1], Irp);
 
+#ifdef __REACTOS__
+    update_team_history(Vcb);
+    update_team_capacity(Vcb);
+#endif
+
     KeInitializeEvent(&context.Event, NotificationEvent, false);
     InitializeListHead(&context.stripes);
     context.left = 0;

@@ -2298,7 +2298,23 @@ PrepareAndDoCopyThread(
                            ? 1 /* Install MBR and VBR */
                            : 0 /* Install VBR only */);
             if (Status == STATUS_SUCCESS)
+            {
+                /* On a team of drives, any of them should be able to start PawOS */
+                Status = InstallTeamBootManagers(
+                            pSetupData->USetupData.ArchType,
+                            pSetupData->PartitionList,
+                            SystemPartition,
+                            InstallVolume,
+                            &pSetupData->USetupData.SourceRootPath,
+                            &pSetupData->USetupData.DestinationArcPath);
+                if (Status != STATUS_SUCCESS)
+                {
+                    DisplayMessage(hWndParent, MB_ICONWARNING | MB_OK, NULL,
+                                   L"PawOS is installed on your drive team, but one of the other drives\n"
+                                   L"could not be made ready to start the computer.");
+                }
                 break; /* Successful installation */
+            }
 
             if (Status == ERROR_WRITE_BOOT)
             {

@@ -26,12 +26,23 @@ DBG_DEFAULT_CHANNEL(FILESYSTEM);
 #define BTRFS_MAX_COMPRESSED (128 * 1024)
 
 #define INVALID_INODE _UI64_MAX
-#define INVALID_ADDRESS _UI64_MAX
 #define READ_ERROR _UI64_MAX
+
+/* Most drives in a team that we can start from */
+#define BTRFS_MAX_MEMBERS 16
+
+typedef struct _BTRFS_MEMBER
+{
+    ULONG DeviceId;
+    u64 devid;
+    u64 generation;
+} BTRFS_MEMBER;
 
 typedef struct _BTRFS_INFO
 {
     ULONG DeviceId;
+    ULONG MemberCount;
+    BTRFS_MEMBER Members[BTRFS_MAX_MEMBERS]; /* The most recently written ones first */
     struct btrfs_super_block SuperBlock;
     struct btrfs_chunk_map ChunkMap;
     struct btrfs_root_item FsRoot;
@@ -121,11 +132,21 @@ static void insert_chunk_item(struct btrfs_chunk_map *chunk_map, struct btrfs_ch
     if (ret == 0)/* already in map */
         return;
 
-    if (chunk_map->cur_length == BTRFS_MAX_CHUNK_ENTRIES)
+    if (chunk_map->cur_length == chunk_map->map_length)
     {
-        /* should be impossible */
-        TRACE("too many chunk items\n");
-        return;
+        /* A full drive has about one chunk for each GB */
+        struct btrfs_chunk_map_item *map;
+
+        map = FrLdrTempAlloc(2 * chunk_map->map_length * sizeof(*map), TAG_BTRFS_CHUNK_MAP);
+        if (!map)
+        {
+            ERR("Out of memory for the chunk map\n");
+            return;
+        }
+        RtlCopyMemory(map, chunk_map->map, chunk_map->cur_length * sizeof(*map));
+        FrLdrTempFree(chunk_map->map, TAG_BTRFS_CHUNK_MAP);
+        chunk_map->map = map;
+        chunk_map->map_length *= 2;
     }
 
     for (i = chunk_map->cur_length; i > slot; i--)
@@ -140,38 +161,30 @@ static inline void insert_map(struct btrfs_chunk_map *chunk_map,
                               struct btrfs_chunk *chunk)
 {
     struct btrfs_stripe *stripe = &chunk->stripe;
-    struct btrfs_stripe *stripe_end = stripe + chunk->num_stripes;
     struct btrfs_chunk_map_item item;
+    int i;
+
+    if (chunk->num_stripes == 0)
+        return;
 
     item.logical = key->offset;
     item.length = chunk->length;
-    for (; stripe < stripe_end; stripe++)
+    item.type = chunk->type;
+    item.stripe_len = chunk->stripe_len;
+    item.num_stripes = chunk->num_stripes;
+    item.sub_stripes = chunk->sub_stripes;
+    item.stripes = FrLdrTempAlloc(item.num_stripes * sizeof(*item.stripes), TAG_BTRFS_CHUNK_MAP);
+    if (!item.stripes)
+        return;
+
+    for (i = 0; i < item.num_stripes; i++)
     {
-        TRACE("stripe: %p\n", stripe);
-        item.devid = stripe->devid;
-        item.physical = stripe->offset;
-        TRACE("inserting chunk log: %llx len: %llx devid: %llx phys: %llx\n",
-              item.logical, item.length, item.devid, item.physical);
-        insert_chunk_item(chunk_map, &item);
+        item.stripes[i].devid = stripe[i].devid;
+        item.stripes[i].physical = stripe[i].offset;
+        TRACE("chunk log: %llx len: %llx devid: %llx phys: %llx\n",
+              item.logical, item.length, stripe[i].devid, stripe[i].offset);
     }
-
-#if 0
-    struct btrfs_chunk_map_item *itm;
-    int i;
-
-    TRACE("insert finished. Printing chunk map:\n------------------------------\n");
-
-    for (i = 0; i < chunk_map->cur_length; i++)
-    {
-        itm = &chunk_map->map[i];
-        TRACE("%llx..%llx -> %llx..%llx, devid: %llu\n",
-              itm->logical,
-              itm->logical + itm->length,
-              itm->physical,
-              itm->physical + itm->length,
-              itm->devid);
-    }
-#endif
+    insert_chunk_item(chunk_map, &item);
 }
 
 static inline unsigned long btrfs_chunk_item_size(int num_stripes)
@@ -240,14 +253,14 @@ static int btrfs_comp_keys_type(const struct btrfs_disk_key *k1,
     return 0;
 }
 
-/*
- * from sys_chunk_array or chunk_tree, we can convert a logical address to
- * a physical address we can not support multi device case yet
- */
-static u64 logical_physical(struct btrfs_chunk_map *chunk_map, u64 logical)
+/* Finds the chunk that holds a logical address */
+static struct btrfs_chunk_map_item *find_chunk(struct btrfs_chunk_map *chunk_map, u64 logical)
 {
     struct btrfs_chunk_map_item item;
     int slot, ret;
+
+    if (!chunk_map->map)
+        return NULL;
 
     item.logical = logical;
     ret = bin_search(chunk_map->map, sizeof(chunk_map->map[0]), &item,
@@ -256,14 +269,11 @@ static u64 logical_physical(struct btrfs_chunk_map *chunk_map, u64 logical)
     if (ret == 0)
         slot++;
     else if (slot == 0)
-        return INVALID_ADDRESS;
+        return NULL;
     if (logical >= chunk_map->map[slot - 1].logical + chunk_map->map[slot - 1].length)
-        return INVALID_ADDRESS;
+        return NULL;
 
-    TRACE("Address translation: 0x%llx -> 0x%llx\n", logical,
-          chunk_map->map[slot - 1].physical + logical - chunk_map->map[slot - 1].logical);
-
-    return chunk_map->map[slot - 1].physical + logical - chunk_map->map[slot - 1].logical;
+    return &chunk_map->map[slot - 1];
 }
 
 static BOOLEAN disk_read(ULONG DeviceId, u64 physical, void *dest, u32 count)
@@ -293,13 +303,112 @@ static BOOLEAN disk_read(ULONG DeviceId, u64 physical, void *dest, u32 count)
     return TRUE;
 }
 
+/*
+ * Reads from a logical address, which can be spread over several drives.
+ * If there is more than one copy, the one on the most recently written drive
+ * counts first, and "skip" passes over that many of them.
+ */
+static BOOLEAN logical_read(PBTRFS_INFO BtrFsInfo, u64 logical, void *dest, u32 count, u32 skip)
+{
+    struct btrfs_chunk_map_item *chunk;
+    struct btrfs_chunk_map_stripe *stripe;
+    u64 offset, physical;
+    u32 piece, first, copies, groups, skipped, m, i;
+    char *out = dest;
+    BOOLEAN done;
+
+    while (count > 0)
+    {
+        chunk = find_chunk(&BtrFsInfo->ChunkMap, logical);
+        if (!chunk)
+        {
+            ERR("No chunk holds the address %llx\n", logical);
+            return FALSE;
+        }
+
+        offset = logical - chunk->logical;
+        first = 0;
+        copies = chunk->num_stripes;
+
+        if (chunk->type & BTRFS_BLOCK_GROUP_RAID56)
+        {
+            ERR("Starting from RAID 5 or 6 is not supported\n");
+            return FALSE;
+        }
+
+        if (chunk->type & (BTRFS_BLOCK_GROUP_RAID0 | BTRFS_BLOCK_GROUP_RAID10))
+        {
+            u64 number;
+
+            copies = (chunk->type & BTRFS_BLOCK_GROUP_RAID10) ? max(chunk->sub_stripes, 1) : 1;
+            groups = chunk->num_stripes / copies;
+            if (groups == 0 || chunk->stripe_len == 0)
+                return FALSE;
+
+            number = offset / chunk->stripe_len;
+            piece = (u32)(chunk->stripe_len - offset % chunk->stripe_len);
+            first = (u32)(number % groups) * copies;
+            physical = (number / groups) * chunk->stripe_len + offset % chunk->stripe_len;
+        }
+        else
+        {
+            piece = (u32)min(chunk->length - offset, (u64)count);
+            physical = offset;
+        }
+        piece = min(piece, count);
+
+        done = FALSE;
+        skipped = 0;
+        for (m = 0; m < BtrFsInfo->MemberCount && !done; m++)
+        {
+            for (i = first; i < first + copies && !done; i++)
+            {
+                stripe = &chunk->stripes[i];
+                if (BtrFsInfo->MemberCount > 1 && stripe->devid != BtrFsInfo->Members[m].devid)
+                    continue;
+                if (skipped++ < skip)
+                    continue;
+                done = disk_read(BtrFsInfo->Members[m].DeviceId, stripe->physical + physical, out, piece);
+            }
+        }
+        if (!done)
+            return FALSE;
+
+        logical += piece;
+        out += piece;
+        count -= piece;
+    }
+
+    return TRUE;
+}
+
+/* Reads a tree node, and takes another copy if one is damaged */
+static BOOLEAN read_tree_node(PBTRFS_INFO BtrFsInfo, u64 logical, int level, union tree_buf *buf)
+{
+    u32 nodesize = BtrFsInfo->SuperBlock.nodesize, skip;
+
+    for (skip = 0; logical_read(BtrFsInfo, logical, &buf->header, nodesize, skip); skip++)
+    {
+        u32 crc = ~crc32c_le(~0U, (const char*)buf + BTRFS_CSUM_SIZE, nodesize - BTRFS_CSUM_SIZE);
+
+        if (buf->header.bytenr == logical && buf->header.level == level &&
+            (BtrFsInfo->SuperBlock.csum_type != 0 || !memcmp(buf->header.csum, &crc, sizeof(crc))))
+        {
+            return TRUE;
+        }
+        ERR("Copy %u of the tree node at %llx is damaged\n", skip, logical);
+    }
+
+    return FALSE;
+}
+
 static BOOLEAN
 _BtrFsSearchTree(PBTRFS_INFO BtrFsInfo, u64 loffset, u8 level,
                  struct btrfs_disk_key *key, struct btrfs_path *path)
 {
     union tree_buf *tree_buf = path->tree_buf;
     int slot, ret, lvl;
-    u64 physical, logical = loffset;
+    u64 logical = loffset;
 
     TRACE("BtrFsSearchTree called: offset: 0x%llx, level: %u (%llu %u %llu)\n",
           loffset, level, key->objectid, key->type, key->offset);
@@ -312,20 +421,9 @@ _BtrFsSearchTree(PBTRFS_INFO BtrFsInfo, u64 loffset, u8 level,
 
     for (lvl = level; lvl >= 0; lvl--)
     {
-        physical = logical_physical(&BtrFsInfo->ChunkMap, logical);
-
-        if (!disk_read(BtrFsInfo->DeviceId, physical, &tree_buf->header,
-                       BtrFsInfo->SuperBlock.nodesize))
+        if (!read_tree_node(BtrFsInfo, logical, lvl, tree_buf))
         {
-            ERR("Error when reading tree node, loffset: 0x%llx, poffset: 0x%llx, level: %u\n",
-                logical, physical, lvl);
-            return FALSE;
-        }
-
-        if (tree_buf->header.level != lvl)
-        {
-            ERR("Error when searching in tree: expected lvl=%u but got %u\n",
-                lvl, tree_buf->header.level);
+            ERR("Error when reading tree node, loffset: 0x%llx, level: %u\n", logical, lvl);
             return FALSE;
         }
 
@@ -499,9 +597,6 @@ static void btrfs_read_chunk_tree(PBTRFS_INFO BtrFsInfo)
 
     if (!(sb->flags & BTRFS_SUPER_FLAG_METADUMP))
     {
-        if (sb->num_devices > 1)
-            TRACE("warning: only support single device btrfs\n");
-
         ignore_key.objectid = BTRFS_DEV_ITEMS_OBJECTID;
         ignore_key.type = BTRFS_DEV_ITEM_KEY;
 
@@ -724,11 +819,10 @@ static u64 btrfs_read_extent_inline(struct btrfs_path *path,
 
 /* Reads a whole zstd extent into BtrFsUnpacked */
 static BOOLEAN btrfs_unpack_extent(PBTRFS_INFO BtrFsInfo,
-                                   struct btrfs_file_extent_item *extent,
-                                   u64 physical)
+                                   struct btrfs_file_extent_item *extent)
 {
     PUCHAR packed;
-    ULONG length;
+    ULONG length, skip;
 
     if (BtrFsUnpacked.Volume == BtrFsInfo && BtrFsUnpacked.Address == extent->disk_bytenr)
         return TRUE;
@@ -750,8 +844,10 @@ static BOOLEAN btrfs_unpack_extent(PBTRFS_INFO BtrFsInfo,
         return FALSE;
 
     length = 0;
-    if (disk_read(BtrFsInfo->DeviceId, physical, packed, (u32)extent->disk_num_bytes))
+    for (skip = 0; length < extent->ram_bytes; skip++)
     {
+        if (!logical_read(BtrFsInfo, extent->disk_bytenr, packed, (u32)extent->disk_num_bytes, skip))
+            break;
         length = FrLdrZstdDecompress(BtrFsUnpacked.Data, BTRFS_MAX_COMPRESSED,
                                      packed, (ULONG)extent->disk_num_bytes);
     }
@@ -772,7 +868,7 @@ static u64 btrfs_read_extent_reg(PBTRFS_INFO BtrFsInfo,
                                  struct btrfs_file_extent_item *extent,
                                  u64 offset, u64 size, char *out)
 {
-    u64 physical, dlen;
+    u64 logical, dlen;
     char *temp_out;
     dlen = extent->num_bytes;
 
@@ -792,33 +888,26 @@ static u64 btrfs_read_extent_reg(PBTRFS_INFO BtrFsInfo,
         return size;
     }
 
-    physical = logical_physical(&BtrFsInfo->ChunkMap, extent->disk_bytenr);
-    if (physical == INVALID_ADDRESS)
-    {
-        ERR("Unable to convert logical address to physical: %llu\n", extent->disk_bytenr);
-        return READ_ERROR;
-    }
-
     if (extent->compression == BTRFS_COMPRESS_NONE)
     {
-        physical += extent->offset + offset;
+        logical = extent->disk_bytenr + extent->offset + offset;
 
         /* If somebody tried to do unaligned access */
-        if (physical & (SECTOR_SIZE - 1))
+        if (logical & (SECTOR_SIZE - 1))
         {
             u32 shift;
 
             temp_out = FrLdrTempAlloc(SECTOR_SIZE, TAG_BTRFS_FILE);
 
-            if (!disk_read(BtrFsInfo->DeviceId,
-                           ALIGN_DOWN_BY(physical, SECTOR_SIZE),
-                           temp_out, SECTOR_SIZE))
+            if (!logical_read(BtrFsInfo,
+                           ALIGN_DOWN_BY(logical, SECTOR_SIZE),
+                           temp_out, SECTOR_SIZE, 0))
             {
                 FrLdrTempFree(temp_out, TAG_BTRFS_FILE);
                 return READ_ERROR;
             }
 
-            shift = (u32)(physical & (SECTOR_SIZE - 1));
+            shift = (u32)(logical & (SECTOR_SIZE - 1));
 
             if (size <= SECTOR_SIZE - shift)
             {
@@ -830,16 +919,16 @@ static u64 btrfs_read_extent_reg(PBTRFS_INFO BtrFsInfo,
             memcpy(out, temp_out + shift, SECTOR_SIZE - shift);
             FrLdrTempFree(temp_out, TAG_BTRFS_FILE);
 
-            if (!disk_read(BtrFsInfo->DeviceId,
-                           physical + SECTOR_SIZE - shift,
+            if (!logical_read(BtrFsInfo,
+                           logical + SECTOR_SIZE - shift,
                            out + SECTOR_SIZE - shift,
-                           size - SECTOR_SIZE + shift))
+                           size - SECTOR_SIZE + shift, 0))
             {
                 return READ_ERROR;
             }
         } else
         {
-            if (!disk_read(BtrFsInfo->DeviceId, physical, out, size))
+            if (!logical_read(BtrFsInfo, logical, out, size, 0))
                 return READ_ERROR;
         }
 
@@ -848,7 +937,7 @@ static u64 btrfs_read_extent_reg(PBTRFS_INFO BtrFsInfo,
 
     if (extent->compression == BTRFS_COMPRESS_ZSTD)
     {
-        if (!btrfs_unpack_extent(BtrFsInfo, extent, physical))
+        if (!btrfs_unpack_extent(BtrFsInfo, extent))
         {
             ERR("Unable to unpack the extent at %llu\n", extent->disk_bytenr);
             return READ_ERROR;
@@ -1459,6 +1548,182 @@ const DEVVTBL BtrFsFuncTable =
     L"btrfs",
 };
 
+/*
+ * Reads the newest good superblock of a drive. A power cut can leave the first
+ * one half written, the others are written after it.
+ */
+static BOOLEAN read_super_block(ULONG DeviceId, struct btrfs_super_block *SuperBlock)
+{
+    static const u64 Places[] = { BTRFS_SUPER_INFO_OFFSET, 0x4000000ULL, 0x4000000000ULL };
+    struct btrfs_super_block *Block;
+    FILEINFORMATION Info;
+    BOOLEAN Found = FALSE;
+    ULONG i;
+
+    Block = FrLdrTempAlloc(BTRFS_SUPER_INFO_SIZE, TAG_BTRFS_INFO);
+    if (!Block)
+        return FALSE;
+
+    btrfs_init_crc32c();
+
+    for (i = 0; i < _countof(Places); i++)
+    {
+        /* Only look for the copies where there is something to rescue */
+        if (i > 0 && (Found || ArcGetFileInformation(DeviceId, &Info) != ESUCCESS ||
+                      (u64)Info.EndingAddress.QuadPart - Info.StartingAddress.QuadPart < Places[i] + BTRFS_SUPER_INFO_SIZE))
+        {
+            break;
+        }
+
+        if (!disk_read(DeviceId, Places[i], Block, BTRFS_SUPER_INFO_SIZE))
+            break;
+
+        if (Block->magic != BTRFS_MAGIC_N)
+            break;
+
+        if (Block->csum_type == 0)
+        {
+            u32 crc = ~crc32c_le(~0U, (const char*)Block + BTRFS_CSUM_SIZE, BTRFS_SUPER_INFO_SIZE - BTRFS_CSUM_SIZE);
+
+            if (memcmp(Block->csum, &crc, sizeof(crc)))
+            {
+                ERR("Superblock %lu is damaged\n", i);
+                continue;
+            }
+        }
+
+        RtlCopyMemory(SuperBlock, Block, sizeof(*SuperBlock));
+        Found = TRUE;
+    }
+
+    FrLdrTempFree(Block, TAG_BTRFS_INFO);
+    return Found;
+}
+
+/* Finds the drives that belong to a file system, and sorts the newest ones first */
+static ULONG
+find_members(
+    _In_ const u8 *Id,
+    _Out_ BTRFS_MEMBER *Members,
+    _Out_opt_ struct btrfs_super_block *Newest)
+{
+    struct btrfs_super_block *Block;
+    ULONG Count = 0, DeviceId, i, j;
+    PCSTR Name;
+
+    Block = FrLdrTempAlloc(sizeof(*Block), TAG_BTRFS_INFO);
+    if (!Block)
+        return 0;
+
+    for (i = 0; Count < BTRFS_MAX_MEMBERS && (Name = FsEnumDevices(i)); i++)
+    {
+        if (!strstr(Name, "rdisk(") || !strstr(Name, "partition(") || strstr(Name, "partition(0)"))
+            continue;
+
+        if (ArcOpen((PSTR)Name, OpenReadOnly, &DeviceId) != ESUCCESS)
+            continue;
+
+        if (!read_super_block(DeviceId, Block) || memcmp(Block->fsid, Id, BTRFS_FSID_SIZE))
+        {
+            ArcClose(DeviceId);
+            continue;
+        }
+
+        if (Newest && (Count == 0 || Block->generation > Members[0].generation))
+            *Newest = *Block;
+
+        for (j = Count; j > 0 && Members[j - 1].generation < Block->generation; j--)
+            Members[j] = Members[j - 1];
+        Members[j].DeviceId = DeviceId;
+        Members[j].devid = Block->dev_item.devid;
+        Members[j].generation = Block->generation;
+        Count++;
+        TRACE("%s is drive %llu, generation %llx\n", Name, Block->dev_item.devid, Block->generation);
+    }
+
+    FrLdrTempFree(Block, TAG_BTRFS_INFO);
+    return Count;
+}
+
+/*
+ * A team of drives has a name of its own, btrfs(xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx),
+ * so that it starts no matter which of the drives are there.
+ */
+static ARC_STATUS TeamClose(ULONG FileId)
+{
+    return ArcClose((ULONG)(ULONG_PTR)FsGetDeviceSpecific(FileId));
+}
+
+static ARC_STATUS TeamGetFileInformation(ULONG FileId, FILEINFORMATION *Information)
+{
+    return ArcGetFileInformation((ULONG)(ULONG_PTR)FsGetDeviceSpecific(FileId), Information);
+}
+
+static ARC_STATUS TeamOpen(CHAR *Path, OPENMODE OpenMode, ULONG *FileId)
+{
+    BTRFS_MEMBER Members[BTRFS_MAX_MEMBERS];
+    u8 Id[BTRFS_FSID_SIZE] = { 0 };
+    ULONG Digits = 0, Count, i;
+    PCSTR p;
+
+    if (OpenMode != OpenReadOnly)
+        return EACCES;
+
+    p = strchr(Path, '(');
+    if (!p)
+        return EINVAL;
+
+    for (++p; *p && *p != ')'; ++p)
+    {
+        u8 Digit;
+
+        if (*p == '-')
+            continue;
+        if (*p >= '0' && *p <= '9')
+            Digit = *p - '0';
+        else if ((*p | 0x20) >= 'a' && (*p | 0x20) <= 'f')
+            Digit = (*p | 0x20) - 'a' + 10;
+        else
+            return EINVAL;
+
+        if (Digits >= 2 * BTRFS_FSID_SIZE)
+            return EINVAL;
+        Id[Digits / 2] |= (Digits % 2) ? Digit : (Digit << 4);
+        Digits++;
+    }
+    if (Digits != 2 * BTRFS_FSID_SIZE)
+        return EINVAL;
+
+    Count = find_members(Id, Members, NULL);
+    if (Count == 0)
+        return ENODEV;
+
+    for (i = 1; i < Count; i++)
+        ArcClose(Members[i].DeviceId);
+
+    FsSetDeviceSpecific(*FileId, (PVOID)(ULONG_PTR)Members[0].DeviceId);
+    return ESUCCESS;
+}
+
+static ARC_STATUS TeamRead(ULONG FileId, VOID *Buffer, ULONG Size, ULONG *BytesRead)
+{
+    return ArcRead((ULONG)(ULONG_PTR)FsGetDeviceSpecific(FileId), Buffer, Size, BytesRead);
+}
+
+static ARC_STATUS TeamSeek(ULONG FileId, LARGE_INTEGER *Position, SEEKMODE SeekMode)
+{
+    return ArcSeek((ULONG)(ULONG_PTR)FsGetDeviceSpecific(FileId), Position, SeekMode);
+}
+
+const DEVVTBL BtrFsTeamVtbl =
+{
+    TeamClose,
+    TeamGetFileInformation,
+    TeamOpen,
+    TeamRead,
+    TeamSeek,
+};
+
 const DEVVTBL *BtrFsMount(ULONG DeviceId)
 {
     PBTRFS_INFO BtrFsInfo;
@@ -1472,16 +1737,8 @@ const DEVVTBL *BtrFsMount(ULONG DeviceId)
         return NULL;
     RtlZeroMemory(BtrFsInfo, sizeof(BTRFS_INFO));
 
-    /* Read the SuperBlock */
-    if (!disk_read(DeviceId, BTRFS_SUPER_INFO_OFFSET,
-                   &BtrFsInfo->SuperBlock, sizeof(BtrFsInfo->SuperBlock)))
-    {
-        FrLdrTempFree(BtrFsInfo, TAG_BTRFS_INFO);
-        return NULL;
-    }
-
     /* Check if SuperBlock is valid. If yes, return BTRFS function table */
-    if (BtrFsInfo->SuperBlock.magic != BTRFS_MAGIC_N)
+    if (!read_super_block(DeviceId, &BtrFsInfo->SuperBlock))
     {
         FrLdrTempFree(BtrFsInfo, TAG_BTRFS_INFO);
         return NULL;
@@ -1490,7 +1747,22 @@ const DEVVTBL *BtrFsMount(ULONG DeviceId)
     BtrFsInfo->DeviceId = DeviceId;
     TRACE("BtrFsMount(%lu) superblock magic ok\n", DeviceId);
 
-    btrfs_init_crc32c();
+    /* The other drives of the team, and the superblock of the most recent one */
+    if (BtrFsInfo->SuperBlock.num_devices > 1)
+    {
+        u8 Id[BTRFS_FSID_SIZE];
+
+        RtlCopyMemory(Id, BtrFsInfo->SuperBlock.fsid, sizeof(Id));
+        BtrFsInfo->MemberCount = find_members(Id, BtrFsInfo->Members, &BtrFsInfo->SuperBlock);
+    }
+
+    if (BtrFsInfo->MemberCount == 0)
+    {
+        BtrFsInfo->MemberCount = 1;
+        BtrFsInfo->Members[0].DeviceId = DeviceId;
+        BtrFsInfo->Members[0].devid = BtrFsInfo->SuperBlock.dev_item.devid;
+        BtrFsInfo->Members[0].generation = BtrFsInfo->SuperBlock.generation;
+    }
 
     btrfs_read_sys_chunk_array(BtrFsInfo);
     btrfs_read_chunk_tree(BtrFsInfo);

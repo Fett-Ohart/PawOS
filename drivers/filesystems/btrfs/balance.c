@@ -2915,7 +2915,18 @@ static NTSTATUS finish_removing_device(_Requires_exclusive_lock_held_(_Curr_->tr
 
         if (dev->trim && !dev->readonly && !Vcb->options.no_trim)
             trim_whole_device(dev);
+#ifdef __REACTOS__
+    } else {
+        // a member that wasn't there: nobody has to wait for it any more
+        pdo_device_extension* pdode = vde->pdode;
+
+        ExAcquireResourceExclusiveLite(&pdode->child_lock, true);
+        pdode->num_children = Vcb->superblock.num_devices;
+        ExReleaseResourceLite(&pdode->child_lock);
     }
+#else
+    }
+#endif
 
     while (!IsListEmpty(&dev->space_dropped)) {
         ExFreePool(CONTAINING_RECORD(RemoveHeadList(&dev->space_dropped), space, list_entry));
