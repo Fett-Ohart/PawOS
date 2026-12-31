@@ -1,0 +1,93 @@
+/*
+ * PROJECT:     PawOS audio engine
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     What programs (mmdevapi) and the audio engine (audiosrv) say to each other
+ * COPYRIGHT:   Copyright 2026 PawOS contributors
+ *
+ * Every stream has a pipe connection of its own. The engine ends the stream
+ * when that connection closes, so a program that crashes leaves nothing
+ * behind. The sound itself goes through a ring buffer in shared memory.
+ * It always holds stereo float samples at the rate of the engine.
+ */
+
+#pragma once
+
+#define AE_PIPE_NAME        L"\\\\.\\pipe\\PawAudioEngine"
+#define AE_VERSION          1
+#define AE_CHANNELS         2
+#define AE_NAME_LENGTH      64
+
+/* What a program can ask for */
+enum
+{
+    AeHello = 1,        /* Is there a device for Flow, and what's its name and format? */
+    AeOpenStream,       /* Turns this connection into a stream */
+    AeStart,
+    AeStop,
+    AeGetSession,       /* The session (Pid, Session, Flow), made when it doesn't exist */
+    AeSetSession,       /* Changes what Fields names */
+    AeEnumSession,      /* The session with number Index */
+};
+
+#define AE_FIELD_VOLUME     0x1
+#define AE_FIELD_MUTE       0x2
+#define AE_FIELD_CHANNELS   0x4
+#define AE_FIELD_NAME       0x8
+
+#define AE_FLOW_RENDER      0
+#define AE_FLOW_CAPTURE     1
+
+typedef struct _AE_SESSION_INFO
+{
+    GUID Guid;
+    ULONG Pid;          /* 0 in a request: the program that asks */
+    ULONG Flow;
+    ULONG Active;
+    ULONG Mute;
+    float Volume;
+    float Channels[AE_CHANNELS];
+    float Peak;
+    WCHAR Name[AE_NAME_LENGTH];
+} AE_SESSION_INFO, *PAE_SESSION_INFO;
+
+typedef struct _AE_REQUEST
+{
+    ULONG Version;
+    ULONG Op;
+    ULONG Fields;
+    ULONG Index;
+    ULONG Loopback;     /* AeOpenStream: record what the PC plays */
+    ULONG Frames;       /* AeOpenStream: size of the ring buffer */
+    ULONG64 Event;      /* AeStart: event of the program to set each period, or 0 */
+    AE_SESSION_INFO Session;
+} AE_REQUEST, *PAE_REQUEST;
+
+typedef struct _AE_REPLY
+{
+    LONG Status;        /* HRESULT */
+    ULONG Rate;
+    ULONG PeriodFrames;
+    ULONG Padding;
+    ULONG64 Section;    /* AeOpenStream: handle in the program that asked */
+    AE_SESSION_INFO Session;
+} AE_REPLY, *PAE_REPLY;
+
+/*
+ * The shared memory of a stream. Counters only grow. The engine keeps its own
+ * copies and checks everything it reads from here.
+ */
+typedef struct _AE_RING
+{
+    volatile LONG64 Write;      /* Frames put in, by whoever produces */
+    volatile LONG64 Read;       /* Frames taken out, by whoever consumes */
+    volatile LONG64 Flush;      /* Playing: frames before this are dropped (Reset) */
+    volatile LONG Sequence;     /* Odd while the two below change */
+    volatile LONG Lost;         /* Recording: grows when the program was too slow */
+    volatile LONG64 Played;     /* Frames that left the speakers... */
+    volatile LONG64 PlayedTime; /* ...at this performance counter value */
+    LONG64 Reserved[2];
+    float Data[1];              /* Frames * AE_CHANNELS */
+} AE_RING, *PAE_RING;
+
+#define AE_RING_SIZE(Frames) \
+    (FIELD_OFFSET(AE_RING, Data) + (SIZE_T)(Frames) * AE_CHANNELS * sizeof(float))

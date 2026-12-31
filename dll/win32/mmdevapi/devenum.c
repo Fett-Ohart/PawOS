@@ -30,7 +30,13 @@
 #include "initguid.h"
 #include "ole2.h"
 #include "mmdeviceapi.h"
+#ifdef __REACTOS__
+/* dshow.h and mmdeviceapi.h define IID_IKsControl twice */
+#include "strmif.h"
+DEFINE_GUID(CLSID_DSoundRender, 0x79376820, 0x07d0, 0x11cf, 0xa2, 0x4d, 0x00, 0x20, 0xaf, 0xd7, 0x97, 0x67);
+#else
 #include "dshow.h"
+#endif
 #include "dsound.h"
 #include "audioclient.h"
 #include "endpointvolume.h"

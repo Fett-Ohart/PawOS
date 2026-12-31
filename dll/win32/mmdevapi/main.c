@@ -50,114 +50,11 @@ DriverFuncs drvs;
 const WCHAR drv_keyW[] = {'S','o','f','t','w','a','r','e','\\',
     'W','i','n','e','\\','D','r','i','v','e','r','s',0};
 
-static const char *get_priority_string(int prio)
-{
-    switch(prio){
-    case Priority_Unavailable:
-        return "Unavailable";
-    case Priority_Low:
-        return "Low";
-    case Priority_Neutral:
-        return "Neutral";
-    case Priority_Preferred:
-        return "Preferred";
-    }
-    return "Invalid";
-}
-
-static BOOL load_driver(const WCHAR *name, DriverFuncs *driver)
-{
-    WCHAR driver_module[264];
-    static const WCHAR wineW[] = {'w','i','n','e',0};
-    static const WCHAR dotdrvW[] = {'.','d','r','v',0};
-
-    lstrcpyW(driver_module, wineW);
-    lstrcatW(driver_module, name);
-    lstrcatW(driver_module, dotdrvW);
-
-    TRACE("Attempting to load %s\n", wine_dbgstr_w(driver_module));
-
-    driver->module = LoadLibraryW(driver_module);
-    if(!driver->module){
-        TRACE("Unable to load %s: %u\n", wine_dbgstr_w(driver_module),
-                GetLastError());
-        return FALSE;
-    }
-
-#define LDFC(n) do { driver->p##n = (void*)GetProcAddress(driver->module, #n);\
-        if(!driver->p##n) { FreeLibrary(driver->module); return FALSE; } } while(0)
-    LDFC(GetPriority);
-    LDFC(GetEndpointIDs);
-    LDFC(GetAudioEndpoint);
-    LDFC(GetAudioSessionManager);
-#undef LDFC
-
-    /* optional - do not fail if not found */
-    driver->pGetPropValue = (void*)GetProcAddress(driver->module, "GetPropValue");
-
-    driver->priority = driver->pGetPriority();
-    lstrcpyW(driver->module_name, driver_module);
-
-    TRACE("Successfully loaded %s with priority %s\n",
-            wine_dbgstr_w(driver_module), get_priority_string(driver->priority));
-
-    return TRUE;
-}
-
 static BOOL WINAPI init_driver(INIT_ONCE *once, void *param, void **context)
 {
-    static const WCHAR drv_value[] = {'A','u','d','i','o',0};
-
-    static WCHAR default_list[] = {'p','u','l','s','e',',','a','l','s','a',',','o','s','s',',',
-        'c','o','r','e','a','u','d','i','o',',','a','n','d','r','o','i','d',0};
-
-    DriverFuncs driver;
-    HKEY key;
-    WCHAR reg_list[256], *p, *next, *driver_list = default_list;
-
-    if(RegOpenKeyW(HKEY_CURRENT_USER, drv_keyW, &key) == ERROR_SUCCESS){
-        DWORD size = sizeof(reg_list);
-
-        if(RegQueryValueExW(key, drv_value, 0, NULL, (BYTE*)reg_list,
-                    &size) == ERROR_SUCCESS){
-            if(reg_list[0] == '\0'){
-                TRACE("User explicitly chose no driver\n");
-                RegCloseKey(key);
-                return TRUE;
-            }
-
-            driver_list = reg_list;
-        }
-
-        RegCloseKey(key);
-    }
-
-    TRACE("Loading driver list %s\n", wine_dbgstr_w(driver_list));
-    for(next = p = driver_list; next; p = next + 1){
-        next = wcschr(p, ',');
-        if(next)
-            *next = '\0';
-
-        driver.priority = Priority_Unavailable;
-        if(load_driver(p, &driver)){
-            if(driver.priority == Priority_Unavailable)
-                FreeLibrary(driver.module);
-            else if(!drvs.module || driver.priority > drvs.priority){
-                TRACE("Selecting driver %s with priority %s\n",
-                        wine_dbgstr_w(p), get_priority_string(driver.priority));
-                if(drvs.module)
-                    FreeLibrary(drvs.module);
-                drvs = driver;
-            }else
-                FreeLibrary(driver.module);
-        }else
-            TRACE("Failed to load driver %s\n", wine_dbgstr_w(p));
-
-        if(next)
-            *next = ',';
-    }
-
-    return drvs.module != 0;
+    /* Wine picks one of several drivers here. Ours is built in (audioclient.c). */
+    init_engine_driver(instance);
+    return TRUE;
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
