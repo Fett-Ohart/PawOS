@@ -1,0 +1,10 @@
+Name: OpenSSL
+By: The OpenSSL Project
+For: Encryption, for fetching the virus lists.
+Web: https://www.openssl.org
+License: Apache License 2.0
+Text: Apache-2.0.txt
+
+Copyright (c) 1998-2026 The OpenSSL Project Authors
+Copyright (c) 1995-1998 Eric A. Young, Tim J. Hudson
+All rights reserved.

@@ -1,0 +1,8 @@
+Name: Small parts for the scanners
+By: Many people of the Rust community
+For: Building blocks inside ClamAV and YARA-X.
+Web: https://crates.io
+License: MIT, Apache License 2.0 and others
+Text: Rust-parts.txt
+
+The long list with every name and license follows.

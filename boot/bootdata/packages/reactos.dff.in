@@ -125,6 +125,11 @@ Signature = "$Windows NT$"
 109 = credits
 110 = credits\licenses
 
+; Paw Guard's two engines, if PAWGUARD_ENGINES is set
+111 = PawGuard\Engines\ClamAV
+112 = PawGuard\Engines\ClamAV\certs
+113 = PawGuard\Engines\YARA-X
+
 .InfEnd
 
 ; Contents of disk
