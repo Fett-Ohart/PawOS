@@ -1784,8 +1784,6 @@ void reap_fcb(fcb* fcb) {
     ExDeleteResourceLite(&fcb->nonpaged->paging_resource);
     ExDeleteResourceLite(&fcb->nonpaged->dir_children_lock);
 
-    ExFreeToNPagedLookasideList(&fcb->Vcb->fcb_np_lookaside, fcb->nonpaged);
-
     if (fcb->sd)
         ExFreePool(fcb->sd);
 
@@ -1849,6 +1847,9 @@ void reap_fcb(fcb* fcb) {
     FsRtlTeardownPerStreamContexts(&fcb->Header);
     FsRtlUninitializeFileLock(&fcb->lock);
     FsRtlUninitializeOplock(fcb_oplock(fcb));
+
+    // not earlier: FsRtlTeardownPerStreamContexts takes nonpaged->HeaderMutex
+    ExFreeToNPagedLookasideList(&fcb->Vcb->fcb_np_lookaside, fcb->nonpaged);
 
     if (fcb->pool_type == NonPagedPool)
         ExFreePool(fcb);

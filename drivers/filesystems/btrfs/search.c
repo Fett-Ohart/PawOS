@@ -385,6 +385,14 @@ static bool test_vol(PDEVICE_OBJECT DeviceObject, PFILE_OBJECT FileObject,
                 ExFreePool(sb2);
             }
 
+#ifdef __REACTOS__
+            /* We mount partitions directly, so a filesystem on one partition
+             * needs no volume device of its own. Making one would only take
+             * the drive letter away from the partition. */
+            if (sb->num_devices == 1)
+                goto deref;
+#endif
+
             if (!fs_ignored(sb->fsid)) {
                 DeviceObject->Flags &= ~DO_VERIFY_VOLUME;
                 add_volume_device(sb, devpath, length, disk_num, part_num);
