@@ -17,6 +17,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 | `sounds` | The system sounds in `media/sounds`, made from scratch in code, no recordings: `python3 make_sounds.py`. `PICKS` says which flavor each one uses. `boot/bootdata/hivedef.inf` and `dll/win32/syssetup/wizard.c` say when they play |
 
 [MULTICORE.md](MULTICORE.md) is about something else: running on several processor cores.
+[LAPTOPS.md](LAPTOPS.md) is about touchpads, batteries and what else laptops need.
 [DRIVES.md](DRIVES.md) is about something else: several drives that work as one.
 [BESIDE.md](BESIDE.md) is about installing next to another system on the same drive.
 

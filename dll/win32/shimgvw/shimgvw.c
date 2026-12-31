@@ -1539,7 +1539,7 @@ Preview_OnCommand(HWND hwnd, WPARAM wParam, LPARAM lParam)
         case IDC_ROT_CLOCKW:
             if (g_pImage)
             {
-                GdipImageRotateFlip(g_pImage, Rotate270FlipNone);
+                GdipImageRotateFlip(g_pImage, Rotate90FlipNone);
                 Preview_UpdateImage(pData);
             }
             break;
@@ -1547,7 +1547,7 @@ Preview_OnCommand(HWND hwnd, WPARAM wParam, LPARAM lParam)
         case IDC_ROT_COUNCW:
             if (g_pImage)
             {
-                GdipImageRotateFlip(g_pImage, Rotate90FlipNone);
+                GdipImageRotateFlip(g_pImage, Rotate270FlipNone);
                 Preview_UpdateImage(pData);
             }
             break;
@@ -1555,7 +1555,7 @@ Preview_OnCommand(HWND hwnd, WPARAM wParam, LPARAM lParam)
         case IDC_ROT_CWSAVE:
             if (g_pImage)
             {
-                GdipImageRotateFlip(g_pImage, Rotate270FlipNone);
+                GdipImageRotateFlip(g_pImage, Rotate90FlipNone);
                 Preview_pSaveImage(pData, g_szFile);
                 Preview_UpdateImage(pData);
             }
@@ -1564,7 +1564,7 @@ Preview_OnCommand(HWND hwnd, WPARAM wParam, LPARAM lParam)
         case IDC_ROT_CCWSAVE:
             if (g_pImage)
             {
-                GdipImageRotateFlip(g_pImage, Rotate90FlipNone);
+                GdipImageRotateFlip(g_pImage, Rotate270FlipNone);
                 Preview_pSaveImage(pData, g_szFile);
                 Preview_UpdateImage(pData);
             }

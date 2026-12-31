@@ -339,6 +339,10 @@ ExRefreshTimeZoneInformation(IN PLARGE_INTEGER CurrentBootTime)
     KiWriteSystemTime(&SharedUserData->TimeZoneBias, ExpTimeZoneBias);
     SharedUserData->TimeZoneId = ExpTimeZoneId;
 
+    /* Nothing to convert if the clock in the PC holds UTC already */
+    if (ExpRealTimeIsUniversal)
+        return TRUE;
+
     /* Convert boot time from local time to UTC */
     KeBootTime.QuadPart += ExpTimeZoneBias.QuadPart;
 
@@ -427,7 +431,10 @@ ExpSetTimeZoneInformation(PRTL_TIME_ZONE_INFORMATION TimeZoneInformation)
             ExpTimeZoneBias.QuadPart / TICKSPERMINUTE);
 
     /* Calculate the new system time */
-    ExLocalTimeToSystemTime(&LocalTime, &SystemTime);
+    if (ExpRealTimeIsUniversal)
+        SystemTime = LocalTime;
+    else
+        ExLocalTimeToSystemTime(&LocalTime, &SystemTime);
 
     /* Set the new system time and notify the system */
     KeSetSystemTime(&SystemTime, &OldTime, FALSE, NULL);
@@ -447,6 +454,32 @@ ExpSetTimeZoneInformation(PRTL_TIME_ZONE_INFORMATION TimeZoneInformation)
  *        old time of day in the standard time format.
  * RETURNS: Status
  */
+static
+VOID
+ExpQueryRealTimeIsUniversal(VOID)
+{
+    ULONG Value = ExpRealTimeIsUniversal, Default = FALSE;
+    RTL_QUERY_REGISTRY_TABLE QueryTable[2];
+
+    PAGED_CODE();
+
+    RtlZeroMemory(QueryTable, sizeof(QueryTable));
+    QueryTable[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    QueryTable[0].Name = L"RealTimeIsUniversal";
+    QueryTable[0].EntryContext = &Value;
+    QueryTable[0].DefaultType = REG_DWORD;
+    QueryTable[0].DefaultData = &Default;
+    QueryTable[0].DefaultLength = sizeof(Default);
+    if (NT_SUCCESS(RtlQueryRegistryValues(RTL_REGISTRY_CONTROL,
+                                          L"TimeZoneInformation",
+                                          QueryTable,
+                                          NULL,
+                                          NULL)))
+    {
+        ExpRealTimeIsUniversal = (Value != 0);
+    }
+}
+
 NTSTATUS
 NTAPI
 NtSetSystemTime(IN PLARGE_INTEGER SystemTime,
@@ -501,8 +534,16 @@ NtSetSystemTime(IN PLARGE_INTEGER SystemTime,
         return STATUS_PRIVILEGE_NOT_HELD;
     }
 
-    /* Convert the time and set it in HAL */
-    ExSystemTimeToLocalTime(&NewSystemTime, &LocalTime);
+    /*
+     * Convert the time and set it in HAL. The clock in the PC holds the local time,
+     * unless the registry says UTC, as Linux keeps it. Look there each time:
+     * the time service finds that out while we are running.
+     */
+    ExpQueryRealTimeIsUniversal();
+    if (ExpRealTimeIsUniversal)
+        LocalTime = NewSystemTime;
+    else
+        ExSystemTimeToLocalTime(&NewSystemTime, &LocalTime);
     RtlTimeToTimeFields(&LocalTime, &TimeFields);
     HalSetRealTimeClock(&TimeFields);
 

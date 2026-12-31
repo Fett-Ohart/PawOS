@@ -725,7 +725,7 @@ StorPortExtendedFunction(
     PVOID* AllocatedPoolPointer;
     PVOID PoolPointer;
 
-    DPRINT1("StorPortExtendedFunction(%d %p ...)\n",
+    DPRINT("StorPortExtendedFunction(%d %p ...)\n",
             FunctionCode, HwDeviceExtension);
 
     va_start(va, HwDeviceExtension);
@@ -997,6 +997,45 @@ StorPortExtendedFunction(
             if (LowerDeviceObject != NULL)
                 *LowerDeviceObject = DeviceExtension->LowerDevice;
 
+            Status = STOR_STATUS_SUCCESS;
+            break;
+        }
+
+        case ExtFunctionAcquireMSISpinLock:
+        {
+            /* Hold off the interrupt routine of one message, on every processor */
+            ULONG MessageId = va_arg(va, ULONG);
+            PULONG OldIrql = va_arg(va, PULONG);
+
+            DeviceExtension = StorpGetMiniportFdo(HwDeviceExtension);
+            if (!DeviceExtension->MessageInterrupts ||
+                OldIrql == NULL ||
+                MessageId >= DeviceExtension->MessageInfo->MessageCount)
+            {
+                Status = STOR_STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            *OldIrql = KeAcquireInterruptSpinLock(DeviceExtension->MessageInfo->MessageInfo[MessageId].InterruptObject);
+            Status = STOR_STATUS_SUCCESS;
+            break;
+        }
+
+        case ExtFunctionReleaseMSISpinLock:
+        {
+            ULONG MessageId = va_arg(va, ULONG);
+            ULONG OldIrql = va_arg(va, ULONG);
+
+            DeviceExtension = StorpGetMiniportFdo(HwDeviceExtension);
+            if (!DeviceExtension->MessageInterrupts ||
+                MessageId >= DeviceExtension->MessageInfo->MessageCount)
+            {
+                Status = STOR_STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            KeReleaseInterruptSpinLock(DeviceExtension->MessageInfo->MessageInfo[MessageId].InterruptObject,
+                                       (KIRQL)OldIrql);
             Status = STOR_STATUS_SUCCESS;
             break;
         }

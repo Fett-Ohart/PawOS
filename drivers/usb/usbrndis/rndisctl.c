@@ -13,6 +13,7 @@
 #include "usbrndis.h"
 
 /* Enable debug output for troubleshooting */
+#define NDEBUG
 #include <debug.h>
 
 /* External helper functions */
@@ -323,7 +324,7 @@ RndisQueryOid(
     QueryMsg.RequestId = RNDIS_GET_REQUEST_ID(Adapter);
     QueryMsg.Oid = Oid;
     QueryMsg.InformationBufferLength = 0;
-    QueryMsg.InformationBufferOffset = 20; /* Offset from RequestId */
+    QueryMsg.InformationBufferOffset = 0; /* There is no buffer, and some devices refuse an offset past the end */
     QueryMsg.DeviceVcHandle = 0;
 
     /* Send query and get response */

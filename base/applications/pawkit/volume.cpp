@@ -16,6 +16,7 @@
 #include <audiopolicy.h>
 #include <endpointvolume.h>
 #include <winver.h>
+#include <audiosrv/audioengine.h>
 #include "canvas.h"
 #include "volume.h"
 
@@ -29,6 +30,7 @@ extern "C" WINBASEAPI BOOL WINAPI QueryFullProcessImageNameW(HANDLE, DWORD, LPWS
 #define CX_PANEL    344
 #define CY_HEADER   42
 #define CY_ROW      54
+#define CY_SWITCH   40
 #define CY_FOOT     40
 #define ROWS        4           /* of programs */
 #define MAX_ROWS    32
@@ -38,7 +40,7 @@ extern "C" WINBASEAPI BOOL WINAPI QueryFullProcessImageNameW(HANDLE, DWORD, LPWS
 #define TIMER_READ  1
 #define TIMER_LEVEL 2
 
-enum { HIT_NONE = -1, HIT_SETTINGS = 1000, HIT_MIXER = 1001 };
+enum { HIT_NONE = -1, HIT_SETTINGS = 1000, HIT_MIXER = 1001, HIT_SURROUND = 1002 };
 enum { PART_NONE, PART_PICTURE, PART_SLIDER };
 
 /* Row 0 is the whole PC */
@@ -72,6 +74,7 @@ static CSound *s_Sounds[MAX_ROWS];
 static INT s_cSounds, s_Hot = HIT_NONE, s_Top, s_Drag = HIT_NONE;
 static BOOL s_NoCard;           /* there is no sound card, or it has no slider */
 static DWORD s_HiddenAt;
+static INT s_Surround = -1;     /* 1 on, 0 off, -1 the audio engine doesn't answer */
 
 /***** the whole PC *****/
 
@@ -171,6 +174,36 @@ struct CMixer
             Details(Mute, 1, &mute, TRUE);
     }
 };
+
+/***** surround sound in headphones *****/
+
+/* on: 1 or 0 to change it, -1 only to ask. Gives back how it is now, or -1. */
+static INT Surround(INT on)
+{
+    HANDLE pipe = CreateFileW(AE_PIPE_NAME, GENERIC_READ | FILE_WRITE_DATA, 0, NULL, OPEN_EXISTING, 0, NULL);
+    INT result = -1;
+    if (pipe == INVALID_HANDLE_VALUE)
+        return -1;
+    for (INT step = 0; step < (on < 0 ? 1 : 2); step++)
+    {
+        AE_REQUEST request = { AE_VERSION };
+        AE_REPLY reply;
+        DWORD done;
+        result = -1;
+        request.Op = step ? AeSetSurround : AeHello;
+        request.Index = step ? on : GetCurrentProcessId();      /* the first request says who it is */
+        if (!WriteFile(pipe, &request, sizeof(request), &done, NULL) || done != sizeof(request))
+            break;
+        DWORD have = 0;
+        while (have < sizeof(reply) && ReadFile(pipe, (BYTE *)&reply + have, sizeof(reply) - have, &done, NULL) && done)
+            have += done;
+        if (have != sizeof(reply))
+            break;
+        result = reply.Surround != 0;
+    }
+    CloseHandle(pipe);
+    return result;
+}
 
 /***** the programs *****/
 
@@ -349,6 +382,7 @@ static void ReadAll()
         s_cSounds = 1;
     }
     s_NoCard = !CMixer().Get(s_Sounds[0]);
+    s_Surround = s_NoCard ? -1 : Surround(-1);
     for (INT i = 1; i < s_cSounds; i++)
         s_Sounds[i]->Seen = FALSE;
     Sessions(NULL);
@@ -434,6 +468,35 @@ static RECT ButtonRect(INT button)
         rc.right = c.cx - c.S(MARGIN + PAD);
     }
     return rc;
+}
+
+static RECT SwitchRect()
+{
+    CCanvas &c = s_Canvas;
+    INT y = c.cy - c.S(MARGIN + CY_FOOT + CY_SWITCH);
+    RECT rc = { c.S(MARGIN + PAD), y, c.cx - c.S(MARGIN + PAD), y + c.S(CY_SWITCH - 8) };
+    return rc;
+}
+
+static void DrawSwitch()
+{
+    CCanvas &c = s_Canvas;
+    WCHAR label[80];
+    RECT rc = SwitchRect();
+    BOOL hot = s_Hot == HIT_SURROUND, on = s_Surround > 0;
+    if (s_Surround < 0)
+        return;
+    c.Plate(rc, c.S(9), hot ? c.Accent : c.Words, hot ? c.Accent : c.Words, hot ? 40 : 12, c.Accent, hot ? 150 : 0);
+    LoadStringW(g_hInstance, IDS_VOLUME_SURROUND, label, _countof(label));
+    RECT text = { rc.left + c.S(11), rc.top, rc.right - c.S(56), rc.bottom };
+    c.Text(c.Font, c.Words, label, text, DT_END_ELLIPSIS);
+
+    INT middle = (rc.top + rc.bottom) / 2;
+    RECT track = { rc.right - c.S(46), middle - c.S(9), rc.right - c.S(10), middle + c.S(9) };
+    c.Plate(track, c.S(9), on ? c.Accent : c.Words, on ? c.Accent : c.Words, on ? 256 : 50, 0, 0);
+    INT left = on ? track.right - c.S(16) : track.left + c.S(2);
+    RECT knob = { left, middle - c.S(7), left + c.S(14), middle + c.S(7) };
+    c.Plate(knob, c.S(7), RGB(255, 255, 255), RGB(235, 235, 235), 256, c.Page, 120);
 }
 
 /* A speaker, with waves or crossed out */
@@ -568,6 +631,7 @@ static void Draw()
         RECT bar = { c.cx - c.S(MARGIN + 8), at, c.cx - c.S(MARGIN + 4), at + size };
         c.Plate(bar, c.S(2), c.Sub, c.Sub, 150, 0, 0);
     }
+    DrawSwitch();
     Button(HIT_SETTINGS, IDS_VOLUME_SETTINGS);
     Button(HIT_MIXER, IDS_VOLUME_MIXER);
 }
@@ -600,6 +664,9 @@ static INT HitTest(LPARAM lParam, INT *part)
         if (PtInRect(&rc, pt))
             return button;
     }
+    RECT rcSwitch = SwitchRect();
+    if (s_Surround >= 0 && PtInRect(&rcSwitch, pt))
+        return HIT_SURROUND;
     for (INT i = s_NoCard ? 1 : 0; i < s_cSounds && i < 1 + s_Top + ROWS; i++)
     {
         RECT rc = RowRect(i);
@@ -638,6 +705,12 @@ static void Key(WPARAM key)
     if (key == VK_ESCAPE)
     {
         Hide();
+        return;
+    }
+    if (key == 'S' && s_Surround >= 0)
+    {
+        s_Surround = Surround(!s_Surround);
+        InvalidateRect(s_hwnd, NULL, FALSE);
         return;
     }
     if (row >= s_cSounds)
@@ -744,7 +817,12 @@ static LRESULT CALLBACK VolumeProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
             else
             {
                 INT hit = HitTest(lParam, &part);
-                if (hit >= HIT_SETTINGS)
+                if (hit == HIT_SURROUND)
+                {
+                    s_Surround = Surround(!s_Surround);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+                else if (hit >= HIT_SETTINGS)
                     Press(hit);
             }
             return 0;
@@ -805,7 +883,7 @@ void Volume_Toggle()
     s_Top = 0;
     s_Hot = HIT_NONE;
     ReadAll();
-    INT cx = c.S(CX_PANEL + 2 * MARGIN), cy = c.S(2 * MARGIN + CY_HEADER + 8 + (1 + ROWS) * CY_ROW + CY_FOOT);
+    INT cx = c.S(CX_PANEL + 2 * MARGIN), cy = c.S(2 * MARGIN + CY_HEADER + 8 + (1 + ROWS) * CY_ROW + CY_SWITCH + CY_FOOT);
     INT x = max(mi.rcWork.left, min(pt.x - cx / 2, mi.rcWork.right - cx));
     INT y = max(mi.rcWork.top, min(pt.y - cy / 2, mi.rcWork.bottom - cy));
     if (!c.Glass(x, y, cx, cy, c.S(MARGIN)))

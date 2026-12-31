@@ -17,8 +17,10 @@
 
 /* wave filter bridge pin (see wave.cpp) */
 #define WAVE_PIN_RENDER_BRIDGE  1
-/* topology filter source pin (see topology.cpp) */
+#define WAVE_PIN_CAPTURE_BRIDGE 3
+/* topology filter pins (see topology.cpp) */
 #define TOPO_PIN_WAVEOUT_SOURCE 0
+#define TOPO_PIN_WAVEIN_DEST    3
 
 extern "C" DRIVER_INITIALIZE DriverEntry;
 static DRIVER_ADD_DEVICE AddDevice;
@@ -168,6 +170,20 @@ StartDevice(
     {
         DPRINT1("HDAUDIO: failed to register physical connection: 0x%lx\n", Status);
         goto cleanup;
+    }
+
+    if (Codec->HasCapture())
+    {
+        Status = PcRegisterPhysicalConnection(DeviceObject,
+                                              UnknownTopology,
+                                              TOPO_PIN_WAVEIN_DEST,
+                                              UnknownWave,
+                                              WAVE_PIN_CAPTURE_BRIDGE);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("HDAUDIO: failed to connect the microphone: 0x%lx\n", Status);
+            goto cleanup;
+        }
     }
 
     DPRINT1("HDAUDIO: adapter started successfully\n");
