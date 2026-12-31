@@ -17,8 +17,19 @@ BOOLEAN
     _In_ PCUNICODE_STRING Name,
     _Out_ PUNICODE_STRING NewName);
 
-/* Can be set once per start. The driver that sets it must never unload. */
+/* Told after a file or folder was made, or after a renamed one asked for the way to its new name.
+   It runs in the program that did it. IsFolder says what was made. */
+typedef
+VOID
+(NTAPI *PPAW_FILE_NOTE)(
+    _In_ PDEVICE_OBJECT Volume,
+    _In_opt_ PCUNICODE_STRING Folder,
+    _In_ PCUNICODE_STRING Name,
+    _In_ BOOLEAN IsFolder);
+
+/* Can be set once per start. The driver that sets them must never unload. */
 NTSTATUS
 NTAPI
 PawSetPathGate(
-    _In_ PPAW_PATH_GATE Gate);
+    _In_ PPAW_PATH_GATE Gate,
+    _In_ PPAW_FILE_NOTE Note);

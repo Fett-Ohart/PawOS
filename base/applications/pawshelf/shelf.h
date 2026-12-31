@@ -283,4 +283,97 @@ inline Texts Lines(const Text &file)
     return lines;
 }
 
+/***** what an installer placed. A folder has a backslash at its end, and all that is in it counts *****/
+
+struct Program
+{
+    Text Key, Title;        /* in "Add or Remove Programs" */
+    Text Folder;            /* where it is installed, without a backslash at the end. Empty if nobody knows */
+    Texts Files;            /* its icon, its uninstaller */
+};
+
+inline Text NoSlash(Text path)
+{
+    while (!path.empty() && path[path.size() - 1] == L'\\')
+        path.erase(path.size() - 1);
+    return path;
+}
+
+inline bool IsIn(const Text &path, const Text &folder)
+{
+    return !folder.empty() && path.size() >= folder.size() && Same(path.substr(0, folder.size()), folder) &&
+           (path.size() == folder.size() || path[folder.size()] == L'\\');
+}
+
+/* Does this note clearly belong to that program? */
+inline bool IsOf(const Text &note, const Program &program)
+{
+    Text path = NoSlash(note);
+    bool folder = path.size() != note.size();
+    if (IsIn(path, program.Folder) || (folder && IsIn(program.Folder, path)))
+        return true;
+    for (size_t i = 0; i < program.Files.size(); i++)
+        if (folder ? IsIn(program.Files[i], path) : Same(program.Files[i], path))
+            return true;
+    Text name = path.substr(path.rfind(L'\\') + 1);
+    size_t dot = name.rfind(L'.');
+    if (!folder && dot != Text::npos)
+        name.erase(dot);
+    Text title = Plain(WithoutVersion(program.Title));
+    return title.size() >= 3 && Plain(name) == title;
+}
+
+/* "C:\Games\" made for C:\Games\Foo: only Foo is the program's, others may move in beside it */
+inline Text Narrow(const Text &note, const Program &program)
+{
+    Text path = NoSlash(note);
+    if (path.size() != note.size() && !program.Folder.empty() && IsIn(program.Folder, path))
+        return program.Folder + L"\\";
+    return note;
+}
+
+inline void AddNote(Texts &notes, const Text &note)
+{
+    for (size_t i = 0; i < notes.size(); i++)
+        if (Same(notes[i], note) || (notes[i][notes[i].size() - 1] == L'\\' && IsIn(note, NoSlash(notes[i]))))
+            return;
+    notes.push_back(note);
+}
+
+/* Shares out what one installer made. One program in it: everything is that program's. More than
+ * one, such as a game that brings a runtime along: only what clearly belongs to one of them */
+inline std::vector<Texts> ShareOut(const Texts &notes, const std::vector<Program> &programs)
+{
+    std::vector<Texts> shares(programs.size());
+    std::vector<size_t> involved;
+    for (size_t p = 0; p < programs.size(); p++)
+        for (size_t i = 0; i < notes.size(); i++)
+            if (IsOf(notes[i], programs[p]))
+            {
+                involved.push_back(p);
+                break;
+            }
+    for (size_t i = 0; i < notes.size(); i++)
+    {
+        size_t owners = 0, owner = 0;
+        for (size_t j = 0; j < involved.size(); j++)
+        {
+            const Program &program = programs[involved[j]];
+            if (involved.size() > 1 && !IsOf(notes[i], program))
+                continue;
+            Text narrow = Narrow(notes[i], program);
+            if (narrow != notes[i])
+            {
+                AddNote(shares[involved[j]], narrow);
+                continue;
+            }
+            owners++;
+            owner = involved[j];
+        }
+        if (owners == 1)
+            AddNote(shares[owner], notes[i]);
+    }
+    return shares;
+}
+
 }

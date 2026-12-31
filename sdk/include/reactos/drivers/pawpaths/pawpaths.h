@@ -24,3 +24,23 @@ typedef struct _PAWPATHS_RULE
 /* in: PAWPATHS_RULEs, or nothing. They replace all earlier ones of this user. */
 #define IOCTL_PAWPATHS_SET_RULES \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x900, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+/* in: a ULONGLONG with the handle of an event. It is set whenever one of the caller's installers
+   is done, for as long as this handle to the driver is open. */
+#define IOCTL_PAWPATHS_WAKE \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x901, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+/* What one installer made: "C:\Path\file", with a backslash at the end if it is a folder. What
+   is in such a folder isn't listed. An empty name is the end. */
+typedef struct _PAWPATHS_PLACED
+{
+    ULONG NotAll;       /* there was too much */
+    WCHAR Names[ANYSIZE_ARRAY];
+} PAWPATHS_PLACED, *PPAWPATHS_PLACED;
+
+#define PAWPATHS_PLACED_SIZE    (300 * 1024)    /* bytes, holds the longest list */
+
+/* out: the PAWPATHS_PLACED of an installer that is done. The driver forgets it. Ask until there
+   are no more. */
+#define IOCTL_PAWPATHS_TAKE_PLACED \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x902, METHOD_BUFFERED, FILE_ANY_ACCESS)

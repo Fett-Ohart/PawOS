@@ -51,6 +51,33 @@ int main(int argc, char **argv)
           line.Game == L"The Witcher 3: Wild Hunt");
     CHECK(!ReadTidyLine(L"# x = y", line) && !ReadTidyLine(L"..\\x = y", line) && !ReadTidyLine(L"= y", line) && !ReadTidyLine(L".. = y", line));
 
+    {
+        Program foo = { L"Foo_is1", L"Foo Quest version 1.2", L"C:\\Games\\Foo", Texts(1, L"C:\\Games\\Foo\\unins000.exe") };
+        Program runtime = { L"{123}", L"Some Runtime", L"", Texts(1, L"C:\\ProgramData\\Cache\\rt.exe") };
+        Program other = { L"Other", L"Other", L"C:\\Program Files\\Other", Texts() };
+        std::vector<Program> all;
+        all.push_back(other);
+        all.push_back(foo);
+        Texts notes;
+        notes.push_back(L"C:\\Games\\");
+        notes.push_back(L"C:\\Users\\A\\Desktop\\Foo Quest.lnk");
+        notes.push_back(L"C:\\ProgramData\\Zed\\");
+        std::vector<Texts> shares = ShareOut(notes, all);
+        CHECK(shares[0].empty() && shares[1].size() == 3 && shares[1][0] == L"C:\\Games\\Foo\\");
+        all.push_back(runtime);
+        notes.push_back(L"C:\\ProgramData\\Cache\\");
+        notes.push_back(L"C:\\Windows\\system32\\rt.dll");
+        shares = ShareOut(notes, all);
+        CHECK(shares[0].empty() && shares[1].size() == 2 && shares[2].size() == 1 && shares[2][0] == L"C:\\ProgramData\\Cache\\");
+        CHECK(!IsOf(L"C:\\Games\\Foobar\\", foo) && IsOf(L"C:\\Games\\Foo\\new.dll", foo) && !IsOf(L"C:\\Games", foo));
+        Texts list;
+        AddNote(list, L"C:\\A\\");
+        AddNote(list, L"c:\\a\\b.txt");
+        AddNote(list, L"C:\\Ab.txt");
+        CHECK(list.size() == 2);
+        CHECK(ShareOut(Texts(), all)[1].empty() && ShareOut(notes, std::vector<Program>()).empty());
+    }
+
     if (argc > 1)
     {
         std::ifstream in(argv[1]);

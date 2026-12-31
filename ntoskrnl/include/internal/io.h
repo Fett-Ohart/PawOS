@@ -1410,6 +1410,15 @@ IopAskPathGate(
     _Out_ PUNICODE_STRING NewName
 );
 
+VOID
+NTAPI
+IopNoteNewFile(
+    _In_ PDEVICE_OBJECT Volume,
+    _In_opt_ PFILE_OBJECT Folder,
+    _In_ PCUNICODE_STRING Name,
+    _In_ BOOLEAN IsFolder
+);
+
 NTSTATUS
 NTAPI
 IopParseDevice(

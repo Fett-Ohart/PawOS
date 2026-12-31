@@ -1,7 +1,7 @@
 /*
  * PROJECT:     PawOS Games folder
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Keeps the Games folder up to date and game saves out of My Documents
+ * PURPOSE:     Keeps the Games folder up to date, game saves out of My Documents and a list of what installers placed
  * COPYRIGHT:   Copyright 2026 Rune Paw
  *
  * pawshelf.exe         starts with the user's session and sleeps until something is installed or removed
@@ -15,7 +15,7 @@
 
 struct Watch
 {
-    HKEY hKey;          /* one of the two */
+    HKEY hKey;          /* one of the two, or neither: then somebody else sets the event */
     HANDLE hChange;
     HANDLE hEvent;
 };
@@ -26,7 +26,7 @@ static void Arm(const Watch &watch)
 {
     if (watch.hKey)
         RegNotifyChangeKeyValue(watch.hKey, TRUE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, watch.hEvent, TRUE);
-    else
+    else if (watch.hChange)
         FindNextChangeNotification(watch.hChange);
 }
 
@@ -59,7 +59,7 @@ static void StopWatching()
             RegCloseKey(s_Watches[i].hKey);
             CloseHandle(s_Watches[i].hEvent);
         }
-        else
+        else if (s_Watches[i].hChange)
         {
             FindCloseChangeNotification(s_Watches[i].hChange);
         }
@@ -110,6 +110,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR cmdLine, int)
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 
+    HANDLE hInstallers = once ? NULL : WatchInstallers();
+
     /* so that there is something to watch */
     HKEY hKey;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, TIDY_KEY, 0, NULL, 0, KEY_QUERY_VALUE, NULL, &hKey, NULL) == ERROR_SUCCESS)
@@ -120,6 +122,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR cmdLine, int)
         bool complete = SyncShelves();
         if (once)
             return rules ? 0 : 1;
+        SyncPlaced();
+        if (hInstallers)
+        {
+            Watch watch = { NULL, NULL, hInstallers };
+            s_Watches.push_back(watch);
+        }
 
         static const WCHAR installed[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
         WatchKey(HKEY_LOCAL_MACHINE, installed, KEY_WOW64_64KEY);

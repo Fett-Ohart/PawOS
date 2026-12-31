@@ -127,19 +127,6 @@ static Look LookAt(const Text &folder)
     return look;
 }
 
-static Text WithoutSlash(Text path)
-{
-    while (!path.empty() && path[path.size() - 1] == L'\\')
-        path.erase(path.size() - 1);
-    return path;
-}
-
-static bool IsIn(const Text &path, const Text &folder)
-{
-    return !folder.empty() && path.size() >= folder.size() && Same(path.substr(0, folder.size()), folder) &&
-           (path.size() == folder.size() || path[folder.size()] == L'\\');
-}
-
 static void Add(Games &games, const Game &game)
 {
     if (game.Title.empty() || FolderName(game.Title).empty() || IsTool(game.Title))
@@ -161,7 +148,7 @@ static void FindSteam(Games &games)
     libraries.push_back(steam);
     for (size_t i = 0; i < libraries.size(); i++)
     {
-        Text apps = WithoutSlash(libraries[i]) + L"\\steamapps";
+        Text apps = NoSlash(libraries[i]) + L"\\steamapps";
         Texts files = List(apps, L"appmanifest_*.acf", false);
         for (size_t j = 0; j < files.size(); j++)
         {
@@ -207,7 +194,7 @@ static void FindGog(Games &games)
             Game game;
             game.Id = Text(L"gog-") + name;
             game.Title = RegText(HKEY_LOCAL_MACHINE, key, L"gameName", views[v]);
-            game.Dir = WithoutSlash(RegText(HKEY_LOCAL_MACHINE, key, L"path", views[v]));
+            game.Dir = NoSlash(RegText(HKEY_LOCAL_MACHINE, key, L"path", views[v]));
             game.Program = RegText(HKEY_LOCAL_MACHINE, key, L"exe", views[v]);
             game.Arguments = RegText(HKEY_LOCAL_MACHINE, key, L"launchParam", views[v]);
             if (!IsFolder(game.Dir))
@@ -235,7 +222,7 @@ static void FindEpic(Games &games)
         for (size_t j = 0; j < game.Dir.size(); j++)
             if (game.Dir[j] == L'/')
                 game.Dir[j] = L'\\';
-        game.Dir = WithoutSlash(game.Dir);
+        game.Dir = NoSlash(game.Dir);
         if (!IsFolder(game.Dir) || game.Id.find(L'\\') != Text::npos)
             continue;
         Text exe = JsonText(file, L"LaunchExecutable");
@@ -260,7 +247,7 @@ static Text ProgramIn(Text line)
     return end == Text::npos ? Text() : line.substr(0, end + 4);
 }
 
-static bool MayBeGameFolder(const Text &dir)
+static bool MayBeProgramFolder(const Text &dir)
 {
     if (dir.size() < 4 || dir[1] != L':' || !IsFolder(dir))
         return false;
@@ -283,14 +270,15 @@ static bool MayBeGameFolder(const Text &dir)
     return true;
 }
 
-static void FindInstalled(Games &games)
+/* All of "Add or Remove Programs" */
+std::vector<Program> InstalledPrograms()
 {
     static const WCHAR list[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
     static const struct { HKEY Root; REGSAM View; } places[] =
     {
         { HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY }, { HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY }, { HKEY_CURRENT_USER, 0 }
     };
-    Text steam = SteamFolder();
+    std::vector<Program> programs;
     for (size_t p = 0; p < _countof(places); p++)
     {
         HKEY hKey;
@@ -300,34 +288,59 @@ static void FindInstalled(Games &games)
         for (DWORD i = 0; RegEnumKeyW(hKey, i, name, _countof(name)) == ERROR_SUCCESS; i++)
         {
             Text key = Text(list) + L"\\" + name;
-            Text title = WithoutVersion(RegText(places[p].Root, key, L"DisplayName", places[p].View));
-            if (title.empty() || !RegText(places[p].Root, key, L"ParentKeyName", places[p].View).empty())
+            Program program;
+            program.Key = name;
+            program.Title = RegText(places[p].Root, key, L"DisplayName", places[p].View);
+            if (program.Title.empty() || !RegText(places[p].Root, key, L"ParentKeyName", places[p].View).empty())
                 continue;
-            Text icon = ProgramIn(RegText(places[p].Root, key, L"DisplayIcon", places[p].View));
-            Text dir = WithoutSlash(RegText(places[p].Root, key, L"InstallLocation", places[p].View));
-            if (!dir.empty() && dir[0] == L'"')
-                dir = WithoutSlash(dir.substr(1, dir.find(L'"', 1) - 1));
-            for (INT step = 0; dir.empty() && step < 2; step++)
+            program.Folder = NoSlash(RegText(places[p].Root, key, L"InstallLocation", places[p].View));
+            if (!program.Folder.empty() && program.Folder[0] == L'"')
+                program.Folder = NoSlash(program.Folder.substr(1, program.Folder.find(L'"', 1) - 1));
+            static const LPCWSTR values[] = { L"DisplayIcon", L"UninstallString" };
+            for (size_t v = 0; v < _countof(values); v++)
             {
-                Text file = step ? ProgramIn(RegText(places[p].Root, key, L"UninstallString", places[p].View)) : icon;
+                Text file = ProgramIn(RegText(places[p].Root, key, values[v], places[p].View));
                 size_t slash = file.rfind(L'\\');
-                if (slash != Text::npos && file.find(L'\\') != slash)
-                    dir = file.substr(0, slash);
+                if (slash == Text::npos)
+                    continue;
+                program.Files.push_back(file);
+                if (program.Folder.empty() && file.find(L'\\') != slash && MayBeProgramFolder(file.substr(0, slash)))
+                    program.Folder = file.substr(0, slash);
             }
-            if (!MayBeGameFolder(dir) || Same(dir, steam))
-                continue;
-            Look look = LookAt(dir);
-            if (!look.IsGame)
-                continue;
-            Game game;
-            game.Id = L"app-" + Plain(title);
-            game.Title = title;
-            game.Dir = dir;
-            game.Program = IsIn(icon, dir) && !IsHelper(PathFindFileNameW(icon.c_str())) && PathFileExistsW(icon.c_str()) ? icon : look.Program;
-            game.Icon = game.Program;
-            Add(games, game);
+            if (!MayBeProgramFolder(program.Folder))
+                program.Folder.clear();
+            programs.push_back(program);
         }
         RegCloseKey(hKey);
+    }
+    return programs;
+}
+
+static void FindInstalled(Games &games)
+{
+    Text steam = SteamFolder();
+    std::vector<Program> programs = InstalledPrograms();
+    for (size_t i = 0; i < programs.size(); i++)
+    {
+        const Program &program = programs[i];
+        if (program.Folder.empty() || Same(program.Folder, steam))
+            continue;
+        Look look = LookAt(program.Folder);
+        if (!look.IsGame)
+            continue;
+        Game game;
+        game.Title = WithoutVersion(program.Title);
+        game.Id = L"app-" + Plain(game.Title);
+        game.Dir = program.Folder;
+        game.Program = look.Program;
+        /* the first of its files is its icon, and mostly the game itself */
+        if (!program.Files.empty() && IsIn(program.Files[0], game.Dir) && !IsHelper(PathFindFileNameW(program.Files[0].c_str())) &&
+            PathFileExistsW(program.Files[0].c_str()))
+        {
+            game.Program = program.Files[0];
+        }
+        game.Icon = game.Program;
+        Add(games, game);
     }
 }
 

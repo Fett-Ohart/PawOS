@@ -11,14 +11,11 @@
  * profile to another one in it, and the file system checks the rights at the new place as always.
  */
 
-#include <ntifs.h>
-#include <drivers/pawpaths/pathgate.h>
-#include <drivers/pawpaths/pawpaths.h>
+#include "private.h"
 
 #define NDEBUG
 #include <debug.h>
 
-#define PP_TAG          'tpPP'
 #define PP_MAX_USERS    64
 
 typedef struct _PP_USER
@@ -37,7 +34,6 @@ static LIST_ENTRY PpUsers;
 /* THE GATE *******************************************************************/
 
 /* Is Path the folder Folder, or something in it? */
-static
 BOOLEAN
 PpIsIn(
     _In_ PCUNICODE_STRING Folder,
@@ -230,13 +226,12 @@ PpCheckRules(
     return TRUE;
 }
 
-/* The caller's own SID, never the one a server only borrows. Free with RtlFreeUnicodeString. */
-static
 NTSTATUS
-PpGetCaller(
+PpGetSid(
+    _In_ PEPROCESS Process,
     _Out_ PUNICODE_STRING Sid)
 {
-    PACCESS_TOKEN Token = PsReferencePrimaryToken(PsGetCurrentProcess());
+    PACCESS_TOKEN Token = PsReferencePrimaryToken(Process);
     PTOKEN_USER User = NULL;
     NTSTATUS Status;
 
@@ -370,7 +365,7 @@ PpSetRules(
     User->Count = Count;
     RtlCopyMemory(User->Rules, Rules, Count * sizeof(PAWPATHS_RULE));
 
-    Status = PpGetCaller(&User->Sid);
+    Status = PpGetSid(PsGetCurrentProcess(), &User->Sid);
     if (!NT_SUCCESS(Status))
     {
         User->Sid.Buffer = NULL;
@@ -454,22 +449,45 @@ PpDispatch(
 {
     PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
     ULONG Length = IrpSp->Parameters.DeviceIoControl.InputBufferLength;
+    PVOID Buffer = Irp->AssociatedIrp.SystemBuffer;
     NTSTATUS Status = STATUS_SUCCESS;
+    ULONG_PTR Written = 0;
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
-    if (IrpSp->MajorFunction == IRP_MJ_DEVICE_CONTROL)
+    if (IrpSp->MajorFunction == IRP_MJ_CLEANUP)
     {
-        if (IrpSp->Parameters.DeviceIoControl.IoControlCode != IOCTL_PAWPATHS_SET_RULES)
-            Status = STATUS_INVALID_DEVICE_REQUEST;
-        else if (Length % sizeof(PAWPATHS_RULE) || Length / sizeof(PAWPATHS_RULE) > PAWPATHS_MAX_RULES)
-            Status = STATUS_INVALID_PARAMETER;
-        else
-            Status = PpSetRules(Irp->AssociatedIrp.SystemBuffer, Length / sizeof(PAWPATHS_RULE));
+        PlForget(IrpSp->FileObject);
+    }
+    else if (IrpSp->MajorFunction == IRP_MJ_DEVICE_CONTROL)
+    {
+        switch (IrpSp->Parameters.DeviceIoControl.IoControlCode)
+        {
+            case IOCTL_PAWPATHS_SET_RULES:
+                if (Length % sizeof(PAWPATHS_RULE) || Length / sizeof(PAWPATHS_RULE) > PAWPATHS_MAX_RULES)
+                    Status = STATUS_INVALID_PARAMETER;
+                else
+                    Status = PpSetRules(Buffer, Length / sizeof(PAWPATHS_RULE));
+                break;
+
+            case IOCTL_PAWPATHS_WAKE:
+                if (Length != sizeof(ULONGLONG))
+                    Status = STATUS_INVALID_PARAMETER;
+                else
+                    Status = PlWake(IrpSp->FileObject, (HANDLE)(ULONG_PTR)*(PULONGLONG)Buffer, Irp->RequestorMode);
+                break;
+
+            case IOCTL_PAWPATHS_TAKE_PLACED:
+                Status = PlTake(Buffer, IrpSp->Parameters.DeviceIoControl.OutputBufferLength, &Written);
+                break;
+
+            default:
+                Status = STATUS_INVALID_DEVICE_REQUEST;
+        }
     }
 
     Irp->IoStatus.Status = Status;
-    Irp->IoStatus.Information = 0;
+    Irp->IoStatus.Information = Written;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
     return Status;
 }
@@ -490,9 +508,11 @@ DriverEntry(
 
     ExInitializeResourceLite(&PpLock);
     InitializeListHead(&PpUsers);
+    PlPrepare();
 
     DriverObject->MajorFunction[IRP_MJ_CREATE] = PpDispatch;
     DriverObject->MajorFunction[IRP_MJ_CLOSE] = PpDispatch;
+    DriverObject->MajorFunction[IRP_MJ_CLEANUP] = PpDispatch;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = PpDispatch;
     /* No DriverUnload: a thread could be asking for the way */
 
@@ -504,7 +524,7 @@ DriverEntry(
     Status = IoCreateSymbolicLink(&LinkName, &DeviceName);
     if (NT_SUCCESS(Status))
     {
-        Status = PawSetPathGate(PpPathGate);
+        Status = PawSetPathGate(PpPathGate, PlFileNote);
         if (!NT_SUCCESS(Status))
             IoDeleteSymbolicLink(&LinkName);
     }
@@ -514,6 +534,7 @@ DriverEntry(
         return Status;
     }
 
+    PlStart();
     DeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
     return STATUS_SUCCESS;
 }

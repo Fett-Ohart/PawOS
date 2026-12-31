@@ -1,5 +1,5 @@
 
-add_executable(pawshelf games.cpp pawshelf.cpp tidy.cpp pawshelf.rc)
+add_executable(pawshelf games.cpp pawshelf.cpp placed.cpp tidy.cpp pawshelf.rc)
 target_link_libraries(pawshelf uuid cppstl)
 set_target_cpp_properties(pawshelf WITH_EXCEPTIONS)
 set_module_type(pawshelf win32gui UNICODE)

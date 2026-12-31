@@ -23,6 +23,7 @@
 #define PAW_KEY     L"Software\\Rune Paw\\PawOS"
 #define TIDY_KEY    PAW_KEY L"\\Tidy"
 #define SHELF_KEY   PAW_KEY L"\\Games"
+#define PLACED_KEY  PAW_KEY L"\\Placed"      /* the Applications Manager reads it too */
 
 using Shelf::Text;
 using Shelf::Texts;
@@ -39,3 +40,8 @@ bool LoadRules();
 /* games.cpp. False if some game has no folder of saves yet, so it is worth looking again */
 bool SyncShelves();
 Texts ShopFolders();
+std::vector<Shelf::Program> InstalledPrograms();
+
+/* placed.cpp */
+HANDLE WatchInstallers();
+void SyncPlaced();
