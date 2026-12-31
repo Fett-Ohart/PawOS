@@ -148,7 +148,8 @@ int device_match_fwnode(struct device *d, const void *f) { return f && dev_fwnod
 int device_match_any(struct device *d, const void *x) { return 1; }
 void device_set_node(struct device *d, struct fwnode_handle *f) { d->fwnode = f; }
 int device_bind_driver(struct device *d) { return 0; } /* the caller has set d->driver already */
-void device_release_driver(struct device *d) { if (d->bus) part(d->bus, d); }
+void graft_pci_let_go(struct pci_dev *p); /* device.c */
+void device_release_driver(struct device *d) { if (d->bus == &pci_bus_type) graft_pci_let_go(to_pci_dev(d)); else if (d->bus) part(d->bus, d); }
 
 /* Classes only sort devices in Linux's /sys, which we don't have */
 int class_register(const struct class *c) { return 0; }

@@ -101,7 +101,7 @@ static void dev_say(const struct device *d, const char *kind, struct va_format *
 }
 #define SAY(fn, kind) void fn(const struct device *d, const char *fmt, ...) \
 	{ struct va_format v; va_list a; va_start(a, fmt); v.fmt = fmt; v.va = &a; dev_say(d, kind, &v); va_end(a); }
-SAY(_dev_emerg, KERN_EMERG) SAY(_dev_err, KERN_ERR) SAY(_dev_warn, KERN_WARNING) SAY(_dev_info, KERN_INFO) SAY(_dev_notice, KERN_NOTICE)
+SAY(_dev_emerg, KERN_EMERG) SAY(_dev_crit, KERN_CRIT) SAY(_dev_err, KERN_ERR) SAY(_dev_warn, KERN_WARNING) SAY(_dev_info, KERN_INFO) SAY(_dev_notice, KERN_NOTICE)
 void _dev_printk(const char *level, const struct device *d, const char *fmt, ...)
 	{ struct va_format v; va_list a; va_start(a, fmt); v.fmt = fmt; v.va = &a; dev_say(d, level, &v); va_end(a); }
 int dev_err_probe(const struct device *d, int err, const char *fmt, ...)
@@ -189,12 +189,18 @@ struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early)
 	pci_dev_put(p);
 	return ERR_PTR(err);
 }
+/* A driver may also give a card back by itself, when it finds out later that it can't run it */
+void graft_pci_let_go(struct pci_dev *p)
+{
+	struct pci_driver *drv = xchg(&p->driver, NULL);
+	if (!drv) return;
+	if (drv->remove) drv->remove(p);
+	devres_release_all(&p->dev);
+	p->dev.driver = NULL;
+}
 void graft_pci_remove(struct pci_dev *p)
 {
-	if (p->driver->remove) p->driver->remove(p);
-	devres_release_all(&p->dev);
-	p->driver = NULL;
-	p->dev.driver = NULL;
+	graft_pci_let_go(p);
 	p->msi_enabled = 0;
 	device_del(&p->dev);
 	pci_dev_put(p);
