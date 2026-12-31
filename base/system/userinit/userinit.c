@@ -508,6 +508,41 @@ NotifyLogon(VOID)
     FreeLibrary(hModule);
 }
 
+/* A live CD skips WinLogon's logon, which plays this sound otherwise */
+static VOID
+PlayStartSound(VOID)
+{
+    typedef UINT (WINAPI *WAVEOUTGETNUMDEVS)(VOID);
+    typedef BOOL (WINAPI *PLAYSOUNDW)(LPCWSTR, HMODULE, DWORD);
+    WAVEOUTGETNUMDEVS pwaveOutGetNumDevs;
+    PLAYSOUNDW pPlaySoundW;
+    HMODULE hModule;
+    UINT i;
+
+    /* The sound card may still be getting installed. winmm looks for
+     * devices when it is loaded, so load it anew each time. */
+    for (i = 0; i < 20; ++i)
+    {
+        hModule = LoadLibraryW(L"winmm.dll");
+        if (!hModule)
+            return;
+
+        pwaveOutGetNumDevs = (WAVEOUTGETNUMDEVS)GetProcAddress(hModule, "waveOutGetNumDevs");
+        pPlaySoundW = (PLAYSOUNDW)GetProcAddress(hModule, "PlaySoundW");
+        if (!pwaveOutGetNumDevs || !pPlaySoundW)
+            i = 20;
+        else if (pwaveOutGetNumDevs() != 0)
+        {
+            pPlaySoundW(L"SystemStart", NULL, SND_ALIAS | SND_NODEFAULT);
+            i = 20;
+        }
+
+        FreeLibrary(hModule);
+        if (i < 20)
+            Sleep(1000);
+    }
+}
+
 static BOOL
 StartInstaller(VOID)
 {
@@ -608,7 +643,11 @@ Restart:
             if (pEnvironment)
                 DestroyEnvironmentBlock(pEnvironment);
             if (Success)
+            {
                 NotifyLogon();
+                if (bIsLiveCD)
+                    PlayStartSound();
+            }
             break;
         }
 
