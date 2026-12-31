@@ -1411,7 +1411,41 @@ class CPawStart :
         if (m_hdc)
             BitBlt(hdc, 0, 0, m_cx, m_cy, m_hdc, 0, 0, SRCCOPY);
         EndPaint(&ps);
+        NameForReaders();
         return 0;
+    }
+
+    /* We draw everything by ourselves, so a program that reads the screen aloud finds
+       no text here. The window's title is always the name of the chosen entry. */
+    VOID NameForReaders()
+    {
+        CStringW str;
+        WCHAR szOld[MAX_PATH] = L"";
+        if (m_Hot >= 0 && m_Hot < (INT)m_Hits.GetCount())
+        {
+            const CHit &hit = m_Hits[m_Hot];
+            switch (hit.Type)
+            {
+                case HIT_PROGRAM:
+                case HIT_FOLDER:  str = hit.Node->Name; break;
+                case HIT_PLACE:   str = s_Places[hit.Index].Name; break;
+                case HIT_FILE:    str = m_Files[hit.Index].Name; break;
+                case HIT_FIND:    str.LoadStringW(IDS_PAWSTART_FIND); break;
+                case HIT_ALL:     str.LoadStringW(IDS_PAWSTART_ALL); break;
+                case HIT_BACK:    str.LoadStringW(IDS_PAWSTART_BACK); break;
+                case HIT_LOGOFF:  str.LoadStringW(IDS_PAWSTART_LOGOFF); break;
+                case HIT_POWER:   str.LoadStringW(IDS_PAWSTART_POWER); break;
+                default: break;
+            }
+        }
+        if (str.IsEmpty())
+            str.LoadStringW(IDS_START);
+        ::GetWindowTextW(m_hWnd, szOld, _countof(szOld));
+        if (str != szOld)
+        {
+            SetWindowTextW(str);
+            NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, m_hWnd, OBJID_WINDOW, CHILDID_SELF);
+        }
     }
 
     LRESULT OnEraseBkgnd(UINT, WPARAM, LPARAM, BOOL &) { return TRUE; }

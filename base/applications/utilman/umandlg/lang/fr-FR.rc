@@ -29,6 +29,7 @@ STRINGTABLE
 BEGIN
     IDS_OSK "Clavier visuel"
     IDS_MAGNIFIER "Loupe"
+    IDS_READALOUD "Read Aloud"
 END
 
 STRINGTABLE

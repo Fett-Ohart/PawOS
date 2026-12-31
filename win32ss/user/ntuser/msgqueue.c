@@ -1171,6 +1171,8 @@ co_MsqSendMessage(PTHREADINFO ptirec,
       return STATUS_INSUFFICIENT_RESOURCES;
    }
 
+   if (uTimeout == MAXULONG)
+      uTimeout = 0; // The product below would be a time long ago: over at once, message lost.
    Timeout.QuadPart = Int32x32To64(-10000,uTimeout); // Pass SMTO test with a TO of 0x80000000.
    TRACE("Timeout val %lld\n",Timeout.QuadPart);
 

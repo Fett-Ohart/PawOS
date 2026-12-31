@@ -123,13 +123,8 @@ SETUP_CreateInterfaceList(
 
         /* Read DeviceInstance */
         rc = RegQueryValueExW(hDeviceInstanceKey, DeviceInstance, NULL, &dwRegType, NULL, &dwInstancePathLength);
-        if (rc != ERROR_SUCCESS)
-            goto cleanup;
-        if (dwRegType != REG_SZ)
-        {
-            rc = ERROR_GEN_FAILURE;
-            goto cleanup;
-        }
+        if (rc != ERROR_SUCCESS || dwRegType != REG_SZ)
+            continue; /* one broken entry must not hide all the others */
         HeapFree(GetProcessHeap(), 0, InstancePath);
         InstancePath = HeapAlloc(GetProcessHeap(), 0, dwInstancePathLength + sizeof(WCHAR));
         if (!InstancePath)
@@ -167,19 +162,18 @@ SETUP_CreateInterfaceList(
             &hKey);
         RegCloseKey(hEnumKey);
         if (rc != ERROR_SUCCESS)
-            goto cleanup;
+            continue;
         dwLength = sizeof(KeyBuffer) - sizeof(WCHAR);
         rc = RegQueryValueExW(hKey, ClassGUID, NULL, NULL, (LPBYTE)KeyBuffer, &dwLength);
         RegCloseKey(hKey);
-        if (rc != ERROR_SUCCESS)
-            goto cleanup;
-        KeyBuffer[dwLength / sizeof(WCHAR)] = '\0';
-        KeyBuffer[37] = '\0'; /* Replace the } by a NULL character */
-        if (UuidFromStringW(&KeyBuffer[1], &ClassGuid) != RPC_S_OK)
+        if (rc == ERROR_SUCCESS)
         {
-            rc = ERROR_GEN_FAILURE;
-            goto cleanup;
+            KeyBuffer[dwLength / sizeof(WCHAR)] = '\0';
+            KeyBuffer[37] = '\0'; /* Replace the } by a NULL character */
         }
+        /* A device that was just plugged in has no class until its driver is installed */
+        if (rc != ERROR_SUCCESS || UuidFromStringW(&KeyBuffer[1], &ClassGuid) != RPC_S_OK)
+            ClassGuid = GUID_NULL;
         TRACE("ClassGUID %s\n", debugstr_guid(&ClassGuid));
 
         /* If current device doesn't match the list GUID (if any), skip this entry */

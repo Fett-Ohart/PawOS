@@ -31,6 +31,7 @@ extern ULONG ExpInitializationPhase;
 extern SYSTEM_BOOT_ENVIRONMENT_INFORMATION ExpBootEnvironmentInformation;
 #endif
 extern ULONG ExpAltTimeZoneBias;
+extern ULONG ExpRealTimeIsUniversal;
 extern LIST_ENTRY ExSystemLookasideListHead;
 extern PCALLBACK_OBJECT PowerStateCallback;
 extern LIST_ENTRY ExPoolLookasideListHead;

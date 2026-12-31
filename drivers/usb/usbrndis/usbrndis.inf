@@ -21,11 +21,17 @@ DefaultDestDir = 12
 %RNDIS.DeviceDesc% = RNDIS.Install, USB\Class_02&SubClass_02&Prot_FF
 %RNDIS.DeviceDesc% = RNDIS.Install, USB\Class_E0&SubClass_01&Prot_03
 %RNDIS.DeviceDesc% = RNDIS.Install, USB\Class_EF&SubClass_01&Prot_01
+%RNDIS.DeviceDesc% = RNDIS.Install, USB\Class_EF&SubClass_04&Prot_01
+%NCM.DeviceDesc% = RNDIS.Install, USB\Class_02&SubClass_0D
+%NCM.DeviceDesc% = RNDIS.Install, USB\Class_02&SubClass_06
 
 [GenericDevices.NTamd64]
 %RNDIS.DeviceDesc% = RNDIS.Install, USB\Class_02&SubClass_02&Prot_FF
 %RNDIS.DeviceDesc% = RNDIS.Install, USB\Class_E0&SubClass_01&Prot_03
 %RNDIS.DeviceDesc% = RNDIS.Install, USB\Class_EF&SubClass_01&Prot_01
+%RNDIS.DeviceDesc% = RNDIS.Install, USB\Class_EF&SubClass_04&Prot_01
+%NCM.DeviceDesc% = RNDIS.Install, USB\Class_02&SubClass_0D
+%NCM.DeviceDesc% = RNDIS.Install, USB\Class_02&SubClass_06
 
 ; VirtualBox USB Ethernet
 [VBoxDevices.NTx86]
@@ -77,6 +83,7 @@ ReactOS            = "ReactOS Team"
 Generic            = "Generic"
 VBox               = "Oracle VirtualBox"
 RNDIS.DeviceDesc   = "USB RNDIS Network Adapter"
+NCM.DeviceDesc     = "USB Network Cable or Phone (NCM/ECM)"
 VBox.DeviceDesc    = "VirtualBox USB Ethernet Adapter"
 RNDIS.ServiceDesc  = "USB RNDIS Network Driver"
 DiskName           = "USB RNDIS Driver Installation Disk"

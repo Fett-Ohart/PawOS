@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS HD Audio codec function driver
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
- * PURPOSE:     Minimal topology miniport (volume + mute on the render path)
+ * PURPOSE:     Minimal topology miniport (volume + mute, for playing and for recording)
  * COPYRIGHT:   Copyright 2026 ReactOS Team
  */
 
@@ -13,10 +13,16 @@
 /* topology filter pins */
 #define TOPO_PIN_WAVEOUT_SOURCE 0
 #define TOPO_PIN_LINEOUT_DEST   1
+#define TOPO_PIN_MIC_SOURCE     2
+#define TOPO_PIN_WAVEIN_DEST    3
+#define TOPO_RENDER_PINS        2       /* the first ones, without a microphone */
 
 /* topology filter nodes */
 #define TOPO_NODE_VOLUME        0
 #define TOPO_NODE_MUTE          1
+#define TOPO_NODE_MIC_VOLUME    2
+#define TOPO_NODE_MIC_MUTE      3
+#define TOPO_RENDER_NODES       2
 
 /* fallback volume range when the codec path has no amplifier: -96..0 dB */
 #define TOPO_FALLBACK_MIN_DB    (-96 << 16)
@@ -48,16 +54,16 @@ public:
     static NTSTATUS NTAPI PropertyHandler_Volume(IN PPCPROPERTY_REQUEST PropertyRequest);
     static NTSTATUS NTAPI PropertyHandler_Mute(IN PPCPROPERTY_REQUEST PropertyRequest);
     static NTSTATUS NTAPI PropertyHandler_CpuResources(IN PPCPROPERTY_REQUEST PropertyRequest);
+    static NTSTATUS NTAPI PropertyHandler_Jack(IN PPCPROPERTY_REQUEST PropertyRequest);
 
 private:
     NTSTATUS BasicSupportVolume(IN PPCPROPERTY_REQUEST PropertyRequest);
-    void GetRange(OUT PLONG Minimum, OUT PLONG Maximum, OUT PLONG Step);
+    void GetRange(IN BOOLEAN Capture, OUT PLONG Minimum, OUT PLONG Maximum, OUT PLONG Step);
 
     PHDACODEC m_Codec;
 
-    /* cached state (also used when the path has no amplifier) */
-    LONG m_VolumeLevel[2];
-    BOOL m_Muted;
+    /* for paths without an amplifier: playing, recording */
+    LONG m_VolumeLevel[2][2];
 };
 
 /*****************************************************************************
@@ -80,6 +86,18 @@ static PCPROPERTY_ITEM PropertiesVolume[] =
 };
 
 DEFINE_PCAUTOMATION_TABLE_PROP(AutomationVolume, PropertiesVolume);
+
+static PCPROPERTY_ITEM PropertiesFilter[] =
+{
+    {
+        &KSPROPSETID_Jack,
+        KSPROPERTY_JACK_DESCRIPTION,
+        KSPROPERTY_TYPE_GET,
+        CMiniportTopologyHDA::PropertyHandler_Jack
+    }
+};
+
+DEFINE_PCAUTOMATION_TABLE_PROP(AutomationFilter, PropertiesFilter);
 
 static PCPROPERTY_ITEM PropertiesMute[] =
 {
@@ -155,6 +173,42 @@ static PCPIN_DESCRIPTOR TopoPins[] =
             NULL,
             {0}
         }
+    },
+    /* TOPO_PIN_MIC_SOURCE */
+    {
+        0, 0, 0,
+        NULL,
+        {
+            0,
+            NULL,
+            0,
+            NULL,
+            SIZEOF_ARRAY(TopoPinDataRangePointersBridge),
+            TopoPinDataRangePointersBridge,
+            KSPIN_DATAFLOW_IN,
+            KSPIN_COMMUNICATION_NONE,
+            (GUID *)&KSNODETYPE_MICROPHONE,
+            NULL,
+            {0}
+        }
+    },
+    /* TOPO_PIN_WAVEIN_DEST */
+    {
+        0, 0, 0,
+        NULL,
+        {
+            0,
+            NULL,
+            0,
+            NULL,
+            SIZEOF_ARRAY(TopoPinDataRangePointersBridge),
+            TopoPinDataRangePointersBridge,
+            KSPIN_DATAFLOW_OUT,
+            KSPIN_COMMUNICATION_NONE,
+            (GUID *)&KSCATEGORY_AUDIO,
+            NULL,
+            {0}
+        }
     }
 };
 
@@ -163,14 +217,22 @@ static PCNODE_DESCRIPTOR TopoNodes[] =
     /* TOPO_NODE_VOLUME */
     { 0, &AutomationVolume, &KSNODETYPE_VOLUME, &KSAUDFNAME_MASTER_VOLUME },
     /* TOPO_NODE_MUTE */
-    { 0, &AutomationMute, &KSNODETYPE_MUTE, &KSAUDFNAME_MASTER_MUTE }
+    { 0, &AutomationMute, &KSNODETYPE_MUTE, &KSAUDFNAME_MASTER_MUTE },
+    /* TOPO_NODE_MIC_VOLUME */
+    { 0, &AutomationVolume, &KSNODETYPE_VOLUME, &KSAUDFNAME_MIC_VOLUME },
+    /* TOPO_NODE_MIC_MUTE */
+    { 0, &AutomationMute, &KSNODETYPE_MUTE, &KSAUDFNAME_MIC_MUTE }
 };
 
 static PCCONNECTION_DESCRIPTOR TopoConnections[] =
 {
     { PCFILTER_NODE, TOPO_PIN_WAVEOUT_SOURCE, TOPO_NODE_VOLUME, 1 },
     { TOPO_NODE_VOLUME, 0, TOPO_NODE_MUTE, 1 },
-    { TOPO_NODE_MUTE, 0, PCFILTER_NODE, TOPO_PIN_LINEOUT_DEST }
+    { TOPO_NODE_MUTE, 0, PCFILTER_NODE, TOPO_PIN_LINEOUT_DEST },
+#define TOPO_RENDER_CONNECTIONS 3
+    { PCFILTER_NODE, TOPO_PIN_MIC_SOURCE, TOPO_NODE_MIC_VOLUME, 1 },
+    { TOPO_NODE_MIC_VOLUME, 0, TOPO_NODE_MIC_MUTE, 1 },
+    { TOPO_NODE_MIC_MUTE, 0, PCFILTER_NODE, TOPO_PIN_WAVEIN_DEST }
 };
 
 static GUID TopoCategories[] =
@@ -182,7 +244,7 @@ static GUID TopoCategories[] =
 static PCFILTER_DESCRIPTOR TopoFilterDescriptor =
 {
     0,                                  /* Version */
-    NULL,                               /* AutomationTable */
+    &AutomationFilter,                  /* AutomationTable */
     sizeof(PCPIN_DESCRIPTOR),
     SIZEOF_ARRAY(TopoPins),
     TopoPins,
@@ -190,6 +252,23 @@ static PCFILTER_DESCRIPTOR TopoFilterDescriptor =
     SIZEOF_ARRAY(TopoNodes),
     TopoNodes,
     SIZEOF_ARRAY(TopoConnections),
+    TopoConnections,
+    SIZEOF_ARRAY(TopoCategories),
+    TopoCategories
+};
+
+/* for a codec without a microphone */
+static PCFILTER_DESCRIPTOR TopoRenderOnlyDescriptor =
+{
+    0,                                  /* Version */
+    &AutomationFilter,                  /* AutomationTable */
+    sizeof(PCPIN_DESCRIPTOR),
+    TOPO_RENDER_PINS,
+    TopoPins,
+    sizeof(PCNODE_DESCRIPTOR),
+    TOPO_RENDER_NODES,
+    TopoNodes,
+    TOPO_RENDER_CONNECTIONS,
     TopoConnections,
     SIZEOF_ARRAY(TopoCategories),
     TopoCategories
@@ -276,9 +355,7 @@ CMiniportTopologyHDA::Init(
         return Status;
     }
 
-    m_VolumeLevel[0] = 0;
-    m_VolumeLevel[1] = 0;
-    m_Muted = FALSE;
+    RtlZeroMemory(m_VolumeLevel, sizeof(m_VolumeLevel));
 
     return STATUS_SUCCESS;
 }
@@ -289,7 +366,7 @@ CMiniportTopologyHDA::GetDescription(
 {
     PAGED_CODE();
 
-    *Description = &TopoFilterDescriptor;
+    *Description = m_Codec->HasCapture() ? &TopoFilterDescriptor : &TopoRenderOnlyDescriptor;
     return STATUS_SUCCESS;
 }
 
@@ -315,13 +392,14 @@ CMiniportTopologyHDA::DataRangeIntersection(
 
 void
 CMiniportTopologyHDA::GetRange(
+    IN BOOLEAN Capture,
     OUT PLONG Minimum,
     OUT PLONG Maximum,
     OUT PLONG Step)
 {
-    if (m_Codec->HasVolumeControl())
+    if (m_Codec->HasVolumeControl(Capture))
     {
-        m_Codec->GetVolumeRange(Minimum, Maximum, Step);
+        m_Codec->GetVolumeRange(Capture, Minimum, Maximum, Step);
     }
     else
     {
@@ -373,7 +451,7 @@ CMiniportTopologyHDA::BasicSupportVolume(
 
             Range = (PKSPROPERTY_STEPPING_LONG)(Members + 1);
 
-            GetRange(&Minimum, &Maximum, &Step);
+            GetRange(PropertyRequest->Node == TOPO_NODE_MIC_VOLUME, &Minimum, &Maximum, &Step);
 
             Range->Bounds.SignedMinimum = Minimum;
             Range->Bounds.SignedMaximum = Maximum;
@@ -417,12 +495,13 @@ CMiniportTopologyHDA::PropertyHandler_Volume(
 {
     CMiniportTopologyHDA *That;
     ULONG Channel = MAXULONG;
+    BOOLEAN Capture = PropertyRequest->Node == TOPO_NODE_MIC_VOLUME;
 
     PAGED_CODE();
 
     That = (CMiniportTopologyHDA *)(PMINIPORTTOPOLOGY)PropertyRequest->MajorTarget;
 
-    if (PropertyRequest->Node != TOPO_NODE_VOLUME)
+    if (PropertyRequest->Node != TOPO_NODE_VOLUME && !Capture)
         return STATUS_INVALID_PARAMETER;
 
     if (PropertyRequest->Verb & KSPROPERTY_TYPE_BASICSUPPORT)
@@ -440,8 +519,9 @@ CMiniportTopologyHDA::PropertyHandler_Volume(
 
     if (PropertyRequest->Verb & KSPROPERTY_TYPE_GET)
     {
-        *(PLONG)PropertyRequest->Value =
-            That->m_VolumeLevel[(Channel == 1) ? 1 : 0];
+        *(PLONG)PropertyRequest->Value = That->m_Codec->HasVolumeControl(Capture)
+            ? That->m_Codec->GetVolume(Capture, Channel)
+            : That->m_VolumeLevel[Capture][Channel == 1];
         PropertyRequest->ValueSize = sizeof(LONG);
         return STATUS_SUCCESS;
     }
@@ -451,7 +531,7 @@ CMiniportTopologyHDA::PropertyHandler_Volume(
         LONG Level = *(PLONG)PropertyRequest->Value;
         LONG Minimum, Maximum, Step;
 
-        That->GetRange(&Minimum, &Maximum, &Step);
+        That->GetRange(Capture, &Minimum, &Maximum, &Step);
 
         if (Level == HDA_PROP_MOST_NEGATIVE || Level < Minimum)
             Level = Minimum;
@@ -459,13 +539,13 @@ CMiniportTopologyHDA::PropertyHandler_Volume(
             Level = Maximum;
 
         if (Channel == 0 || Channel == MAXULONG)
-            That->m_VolumeLevel[0] = Level;
+            That->m_VolumeLevel[Capture][0] = Level;
         if (Channel == 1 || Channel == MAXULONG)
-            That->m_VolumeLevel[1] = Level;
+            That->m_VolumeLevel[Capture][1] = Level;
 
         /* push to the codec amplifier when the path has one */
-        if (That->m_Codec->HasVolumeControl())
-            That->m_Codec->SetVolume(Channel, Level);
+        if (That->m_Codec->HasVolumeControl(Capture))
+            That->m_Codec->SetVolume(Capture, Channel, Level);
 
         return STATUS_SUCCESS;
     }
@@ -479,12 +559,13 @@ CMiniportTopologyHDA::PropertyHandler_Mute(
     IN PPCPROPERTY_REQUEST PropertyRequest)
 {
     CMiniportTopologyHDA *That;
+    BOOLEAN Capture = PropertyRequest->Node == TOPO_NODE_MIC_MUTE;
 
     PAGED_CODE();
 
     That = (CMiniportTopologyHDA *)(PMINIPORTTOPOLOGY)PropertyRequest->MajorTarget;
 
-    if (PropertyRequest->Node != TOPO_NODE_MUTE)
+    if (PropertyRequest->Node != TOPO_NODE_MUTE && !Capture)
         return STATUS_INVALID_PARAMETER;
 
     if (PropertyRequest->Verb & KSPROPERTY_TYPE_BASICSUPPORT)
@@ -504,18 +585,14 @@ CMiniportTopologyHDA::PropertyHandler_Mute(
 
     if (PropertyRequest->Verb & KSPROPERTY_TYPE_GET)
     {
-        *(PBOOL)PropertyRequest->Value = That->m_Muted;
+        *(PBOOL)PropertyRequest->Value = That->m_Codec->GetMute(Capture);
         PropertyRequest->ValueSize = sizeof(BOOL);
         return STATUS_SUCCESS;
     }
 
     if (PropertyRequest->Verb & KSPROPERTY_TYPE_SET)
     {
-        That->m_Muted = *(PBOOL)PropertyRequest->Value;
-
-        if (That->m_Codec->HasVolumeControl())
-            That->m_Codec->SetMute(That->m_Muted);
-
+        That->m_Codec->SetMute(Capture, *(PBOOL)PropertyRequest->Value);
         return STATUS_SUCCESS;
     }
 
@@ -540,4 +617,42 @@ CMiniportTopologyHDA::PropertyHandler_CpuResources(
     }
 
     return STATUS_INVALID_PARAMETER;
+}
+
+/* Tells which outputs the speaker pin stands for and what's plugged in */
+NTSTATUS
+NTAPI
+CMiniportTopologyHDA::PropertyHandler_Jack(
+    IN PPCPROPERTY_REQUEST PropertyRequest)
+{
+    CMiniportTopologyHDA *That = (CMiniportTopologyHDA *)(PMINIPORTTOPOLOGY)PropertyRequest->MajorTarget;
+    PKSMULTIPLE_ITEM List = (PKSMULTIPLE_ITEM)PropertyRequest->Value;
+    PKSJACK_DESCRIPTION Jacks = (PKSJACK_DESCRIPTION)(List + 1);
+    KSJACK_DESCRIPTION Jack;
+    ULONG Count = 0, Size, Room = PropertyRequest->ValueSize, i;
+
+    PAGED_CODE();
+
+    /* the rest of KSP_PIN comes as the instance */
+    if (PropertyRequest->InstanceSize < sizeof(ULONG) ||
+        *(PULONG)PropertyRequest->Instance != TOPO_PIN_LINEOUT_DEST)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    while (That->m_Codec->GetOutputJack(Count, &Jack))
+        Count++;
+
+    Size = sizeof(KSMULTIPLE_ITEM) + Count * sizeof(KSJACK_DESCRIPTION);
+    PropertyRequest->ValueSize = Size;
+    if (!Room)
+        return STATUS_BUFFER_OVERFLOW;
+    if (Room < Size)
+        return STATUS_BUFFER_TOO_SMALL;
+
+    List->Size = Size;
+    List->Count = Count;
+    for (i = 0; i < Count; i++)
+        That->m_Codec->GetOutputJack(i, &Jacks[i]);
+    return STATUS_SUCCESS;
 }

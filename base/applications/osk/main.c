@@ -760,6 +760,10 @@ LRESULT OSK_Paint(HWND hwnd)
     if (Globals.hFont)
         hOldFont = SelectObject(hdc, Globals.hFont);
 
+    /* The window has the color of the theme */
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
+
     rcText.left   = Globals.Keyboard->LedTextStart.x;
     rcText.top    = Globals.Keyboard->LedTextStart.y;
     rcText.right  = rcText.left + Globals.Keyboard->LedTextSize.cx;

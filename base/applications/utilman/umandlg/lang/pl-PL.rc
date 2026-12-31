@@ -29,6 +29,7 @@ STRINGTABLE
 BEGIN
     IDS_OSK "Klawiatura ekranowa"
     IDS_MAGNIFIER "Lupa"
+    IDS_READALOUD "Read Aloud"
 END
 
 STRINGTABLE

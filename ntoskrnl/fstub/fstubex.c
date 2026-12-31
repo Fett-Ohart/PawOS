@@ -1624,6 +1624,97 @@ FstubWriteHeaderEFI(IN PDISK_INFORMATION Disk,
                             Disk->Buffer);
 }
 
+/*
+ * Decide in which slot of the table each partition goes. A partition that is on
+ * the disk already keeps its slot, even when there are unused ones before it:
+ * other systems number their partitions by it (sda3 must not become sda2).
+ * The order of the slots stays the order of PartitionEntries, since everything
+ * else here counts only the used ones. If that can't be done, there's no gap.
+ *
+ * Slots[i] receives the index in PartitionEntries plus one, or 0 if unused.
+ */
+static
+VOID
+FstubChooseSlotsEFI(IN PDISK_INFORMATION Disk,
+                    IN ULONG MaxPartitionCount,
+                    IN ULONG PartitionCount,
+                    IN PPARTITION_INFORMATION_EX PartitionEntries,
+                    OUT PULONG Slots)
+{
+    PEFI_PARTITION_HEADER EfiHeader;
+    PEFI_PARTITION_ENTRY Entry;
+    ULONGLONG EntriesLBA;
+    ULONG i, j, Next, NumberOfEntries, PerSector;
+    PULONG OldSlots = Slots + MaxPartitionCount; /* By partition: its slot plus one */
+
+    PAGED_CODE();
+
+    RtlZeroMemory(Slots, 2 * MaxPartitionCount * sizeof(ULONG));
+
+    /* Look the partitions up in the table that is on the disk */
+    if (NT_SUCCESS(FstubReadHeaderEFI(Disk, FALSE, &EfiHeader)))
+    {
+        /* The header is in the buffer that we read into below */
+        EntriesLBA = EfiHeader->PartitionEntryLBA;
+        NumberOfEntries = min(EfiHeader->NumberOfEntries, MaxPartitionCount);
+        PerSector = Disk->SectorSize / PARTITION_ENTRY_SIZE;
+
+        for (i = 0; i < NumberOfEntries; i++)
+        {
+            if (i % PerSector == 0 &&
+                !NT_SUCCESS(FstubReadSector(Disk->DeviceObject,
+                                            Disk->SectorSize,
+                                            EntriesLBA + i / PerSector,
+                                            Disk->Buffer)))
+            {
+                break;
+            }
+
+            Entry = &((PEFI_PARTITION_ENTRY)Disk->Buffer)[i % PerSector];
+            if (IsEqualGUID(&Entry->PartitionType, &PARTITION_ENTRY_UNUSED_GUID))
+                continue;
+
+            for (j = 0; j < PartitionCount; j++)
+            {
+                if (OldSlots[j] == 0 &&
+                    !IsEqualGUID(&PartitionEntries[j].Gpt.PartitionType, &PARTITION_ENTRY_UNUSED_GUID) &&
+                    IsEqualGUID(&PartitionEntries[j].Gpt.PartitionId, &Entry->UniquePartition))
+                {
+                    OldSlots[j] = i + 1;
+                    break;
+                }
+            }
+        }
+    }
+
+    for (i = 0, Next = 0; i < PartitionCount; i++)
+    {
+        if (IsEqualGUID(&PartitionEntries[i].Gpt.PartitionType, &PARTITION_ENTRY_UNUSED_GUID))
+            continue;
+
+        if (OldSlots[i] != 0)
+        {
+            /* The order changed, or a new partition took its slot */
+            if (OldSlots[i] <= Next)
+                break;
+            Next = OldSlots[i] - 1;
+        }
+        if (Next >= MaxPartitionCount)
+            break;
+        Slots[Next++] = i + 1;
+    }
+    if (i == PartitionCount)
+        return;
+
+    /* That didn't work out: one after the other */
+    RtlZeroMemory(Slots, MaxPartitionCount * sizeof(ULONG));
+    for (i = 0, Next = 0; i < PartitionCount; i++)
+    {
+        if (!IsEqualGUID(&PartitionEntries[i].Gpt.PartitionType, &PARTITION_ENTRY_UNUSED_GUID))
+            Slots[Next++] = i + 1;
+    }
+}
+
 NTSTATUS
 NTAPI
 FstubWritePartitionTableEFI(IN PDISK_INFORMATION Disk,
@@ -1637,7 +1728,8 @@ FstubWritePartitionTableEFI(IN PDISK_INFORMATION Disk,
 {
     NTSTATUS Status;
     EFI_PARTITION_ENTRY Entry;
-    ULONG i, WrittenPartitions, SectoredPartitionEntriesSize, PartitionEntryCRC32;
+    ULONG i, SectoredPartitionEntriesSize, PartitionEntryCRC32;
+    PULONG Slots;
 
     PAGED_CODE();
 
@@ -1649,34 +1741,23 @@ FstubWritePartitionTableEFI(IN PDISK_INFORMATION Disk,
     /* Count how much sectors we'll have to read to read the whole partition table */
     SectoredPartitionEntriesSize = (MaxPartitionCount * PARTITION_ENTRY_SIZE) / Disk->SectorSize;
 
-    for (i = 0, WrittenPartitions = 0; i < PartitionCount; i++)
+    Slots = ExAllocatePoolWithTag(NonPagedPool, 2 * MaxPartitionCount * sizeof(ULONG), TAG_FSTUB);
+    if (!Slots)
     {
-        /* Skip unused partition */
-        if (IsEqualGUID(&PartitionEntries[i].Gpt.PartitionType, &PARTITION_ENTRY_UNUSED_GUID))
-            continue;
-
-        /* Copy the entry in the partition entry format */
-        FstubCopyEntryEFI(&Entry, &PartitionEntries[i], Disk->SectorSize);
-        /* Then write the entry to the disk */
-        Status = FstubWriteEntryEFI(Disk,
-                                    SectoredPartitionEntriesSize,
-                                    WrittenPartitions,
-                                    &Entry,
-                                    WriteBackupTable,
-                                    FALSE,
-                                    &PartitionEntryCRC32);
-        if (!NT_SUCCESS(Status))
-        {
-            return Status;
-        }
-        WrittenPartitions++;
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
+    FstubChooseSlotsEFI(Disk, MaxPartitionCount, PartitionCount, PartitionEntries, Slots);
+    RtlZeroMemory(Disk->Buffer, Disk->SectorSize);
 
-    /* Zero the buffer to write zeros to the disk */
-    RtlZeroMemory(&Entry, sizeof(EFI_PARTITION_ENTRY));
-    /* Write the disks with zeros for every unused remaining partition entry */
-    for (i = WrittenPartitions; i < MaxPartitionCount; i++)
+    for (i = 0; i < MaxPartitionCount; i++)
     {
+        /* Copy the entry in the partition entry format, or write zeros if it's unused */
+        if (Slots[i] != 0)
+            FstubCopyEntryEFI(&Entry, &PartitionEntries[Slots[i] - 1], Disk->SectorSize);
+        else
+            RtlZeroMemory(&Entry, sizeof(EFI_PARTITION_ENTRY));
+
+        /* Then write the entry to the disk */
         Status = FstubWriteEntryEFI(Disk,
                                     SectoredPartitionEntriesSize,
                                     i,
@@ -1686,9 +1767,11 @@ FstubWritePartitionTableEFI(IN PDISK_INFORMATION Disk,
                                     &PartitionEntryCRC32);
         if (!NT_SUCCESS(Status))
         {
+            ExFreePoolWithTag(Slots, TAG_FSTUB);
             return Status;
         }
     }
+    ExFreePoolWithTag(Slots, TAG_FSTUB);
 
     /* Once we're done, write the GPT header */
     return FstubWriteHeaderEFI(Disk,

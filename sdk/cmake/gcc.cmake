@@ -62,6 +62,12 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     if(CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 14)
         add_compile_options(-Wno-error=incompatible-pointer-types -Wno-error=int-conversion)
     endif()
+
+# PSEH on x64 marks a _SEH2_TRY by the addresses of two labels. GCC moves rare
+# branches and loops out of that range, and such a block then protects nothing.
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND ARCH STREQUAL "amd64")
+    add_compile_options(-fno-reorder-blocks)
+endif()
     if (DBG)
         add_compile_options("$<$<COMPILE_LANGUAGE:C>:-Wold-style-declaration>")
     endif()

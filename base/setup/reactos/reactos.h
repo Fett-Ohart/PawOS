@@ -167,9 +167,13 @@ typedef struct _SETUPDATA
     {
         BesideNotChosen,
         BesideChosen,   /* The drive page makes the partition in BesideSpace */
-        BesideDone      /* It has been made */
+        BesideDone,     /* It has been made */
+        EraseChosen,    /* The drive page deletes everything on drive EraseDisk first */
+        EraseDone
     } BesideState;
     PPARTENTRY BesideSpace;
+    BOOL BesideSeen;    /* The page was shown before, so the partition list may have planned changes */
+    ULONG EraseDisk;    /* Number of the only drive with partitions, or ~0 */
 
     /* Settings */
     LONG DestPartSize; // if partition doesn't exist, size of partition
@@ -239,6 +243,10 @@ BesideDlgProc(
 
 
 /* drivepage.c */
+
+BOOL
+ReloadDrives(
+    _In_ PSETUPDATA pSetupData);
 
 INT_PTR
 CALLBACK

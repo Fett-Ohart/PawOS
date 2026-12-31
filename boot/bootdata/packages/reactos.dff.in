@@ -122,6 +122,8 @@ Signature = "$Windows NT$"
 ; The credits: one text file for each open source project
 109 = credits
 110 = credits\licenses
+120 = system32\speech\espeak-ng-data
+121 = system32\speech\espeak-ng-data\lang
 
 .InfEnd
 

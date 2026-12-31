@@ -1883,7 +1883,9 @@ OpenRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
     /* Disable hard errors */
     PreviousMode = IoSetThreadHardErrorMode(FALSE);
 
-    CreateDisposition = (!MigrateDatabase || DeviceInformation->Migrated == 0) ? FILE_OPEN_IF : FILE_OPEN;
+    /* Only create it when there is something to note down (a volume mounted in a folder).
+     * Merely looking must not leave files on the volumes of other systems. */
+    CreateDisposition = (MigrateDatabase && DeviceInformation->Migrated == 0) ? FILE_OPEN_IF : FILE_OPEN;
     if (CreateDisposition == FILE_OPEN_IF)
     {
         Status = RtlCreateSystemVolumeInformationFolder(&DeviceInformation->DeviceName);
