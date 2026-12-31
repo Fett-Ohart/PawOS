@@ -1,0 +1,3 @@
+#ifndef _GRAFT_ASM_STATIC_CALL_H
+#define _GRAFT_ASM_STATIC_CALL_H
+#endif

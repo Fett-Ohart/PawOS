@@ -1,0 +1,5 @@
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "QEMU's pretend 3D card"
+#define REACTOS_STR_INTERNAL_NAME     "lxvirtio"
+#define REACTOS_STR_ORIGINAL_FILENAME "lxvirtio.sys"
+#include <reactos/version.rc>

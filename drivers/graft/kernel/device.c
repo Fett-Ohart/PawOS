@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Devices, the PCI bus and the few pieces of Linux's file world that drivers expect to exist.
+ * NT finds the cards and hands them in; there is no sysfs and there are no device files.
+ */
+#include <linux/device.h>
+#include <linux/pci.h>
+#include <linux/fs.h>
+#include <linux/fs_context.h>
+#include <linux/pseudo_fs.h>
+#include <linux/mount.h>
+#include <linux/file.h>
+#include <linux/cdev.h>
+#include <linux/shmem_fs.h>
+#include <linux/pagemap.h>
+#include <linux/component.h>
+#include <linux/device/faux.h>
+#include <linux/platform_device.h>
+#include <linux/slab.h>
+#include <graft/host.h>
+
+int devres_release_all(struct device *dev);
+
+/* ---- Devices ---- */
+
+static void device_release(struct kobject *k)
+{
+	struct device *d = kobj_to_dev(k);
+	devres_release_all(d);
+	if (d->release) d->release(d);
+	else if (d->type && d->type->release) d->type->release(d);
+	else if (d->class && d->class->dev_release) d->class->dev_release(d);
+}
+static const struct kobj_type device_ktype = { .release = device_release };
+
+void device_initialize(struct device *d)
+{
+	kobject_init(&d->kobj, &device_ktype);
+	mutex_init(&d->mutex);
+	spin_lock_init(&d->devres_lock);
+	INIT_LIST_HEAD(&d->devres_head);
+	INIT_LIST_HEAD(&d->dma_pools);
+}
+int dev_set_name(struct device *d, const char *fmt, ...)
+{
+	va_list a;
+	int r;
+	va_start(a, fmt); r = kobject_set_name_vargs(&d->kobj, fmt, a); va_end(a);
+	return r;
+}
+struct device *get_device(struct device *d) { if (d) kobject_get(&d->kobj); return d; }
+void put_device(struct device *d) { if (d) kobject_put(&d->kobj); }
+int graft_bus_add(struct device *d); /* bus.c */
+void graft_bus_del(struct device *d);
+int device_add(struct device *d)
+{
+	int err;
+	get_device(d);
+	if (d->parent) get_device(d->parent);
+	err = graft_bus_add(d);
+	if (err) { put_device(d->parent); put_device(d); }
+	return err;
+}
+void device_del(struct device *d) { struct device *p = d->parent; graft_bus_del(d); put_device(d); put_device(p); }
+int device_register(struct device *d) { device_initialize(d); return device_add(d); }
+void device_unregister(struct device *d) { device_del(d); put_device(d); }
+const char *dev_driver_string(const struct device *d) { return d->driver ? d->driver->name : d->bus ? d->bus->name : d->class ? d->class->name : ""; }
+
+/* Drivers without any hardware */
+static void faux_release(struct device *d) { kfree(container_of(d, struct faux_device, dev)); }
+struct faux_device *faux_device_create(const char *name, struct device *parent, const struct faux_device_ops *ops)
+{
+	struct faux_device *f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!f) return NULL;
+	device_initialize(&f->dev);
+	f->dev.release = faux_release;
+	f->dev.parent = parent;
+	dev_set_name(&f->dev, "%s", name);
+	if (device_add(&f->dev)) { put_device(&f->dev); return NULL; }
+	if (!ops || !ops->probe || !ops->probe(f)) return f;
+	device_unregister(&f->dev);
+	return NULL;
+}
+void faux_device_destroy(struct faux_device *f) { if (f) device_unregister(&f->dev); }
+
+struct class *class_create(const char *name) { struct class *c = kzalloc(sizeof(*c), GFP_KERNEL); if (!c) return ERR_PTR(-ENOMEM); c->name = name; return c; }
+void class_destroy(const struct class *c) { kfree(c); }
+int class_create_file_ns(const struct class *c, const struct class_attribute *a, const struct ns_common *ns) { return 0; }
+void class_remove_file_ns(const struct class *c, const struct class_attribute *a, const struct ns_common *ns) { }
+ssize_t show_class_attr_string(const struct class *c, const struct class_attribute *a, char *b) { return 0; }
+int component_add(struct device *d, const struct component_ops *o) { return 0; }
+void component_del(struct device *d, const struct component_ops *o) { }
+void platform_device_unregister(struct platform_device *d) { if (!IS_ERR_OR_NULL(d)) device_unregister(&d->dev); }
+int kobject_uevent(struct kobject *k, enum kobject_action a) { return 0; } /* nobody listens */
+int kobject_uevent_env(struct kobject *k, enum kobject_action a, char *env[]) { return 0; }
+
+
+static void dev_say(const struct device *d, const char *kind, struct va_format *v)
+{
+	if (d) printk("%s%s %s: %pV", kind, dev_driver_string(d), dev_name(d), v); else printk("%s(no device): %pV", kind, v);
+}
+#define SAY(fn, kind) void fn(const struct device *d, const char *fmt, ...) \
+	{ struct va_format v; va_list a; va_start(a, fmt); v.fmt = fmt; v.va = &a; dev_say(d, kind, &v); va_end(a); }
+SAY(_dev_emerg, KERN_EMERG) SAY(_dev_err, KERN_ERR) SAY(_dev_warn, KERN_WARNING) SAY(_dev_info, KERN_INFO) SAY(_dev_notice, KERN_NOTICE)
+void _dev_printk(const char *level, const struct device *d, const char *fmt, ...)
+	{ struct va_format v; va_list a; va_start(a, fmt); v.fmt = fmt; v.va = &a; dev_say(d, level, &v); va_end(a); }
+int dev_err_probe(const struct device *d, int err, const char *fmt, ...)
+	{ struct va_format v; va_list a; va_start(a, fmt); v.fmt = fmt; v.va = &a; dev_say(d, KERN_ERR, &v); va_end(a); return err; }
+
+/* ---- PCI: one bus, and only the cards NT gave us ---- */
+
+const struct bus_type pci_bus_type = { .name = "pci" };
+struct resource ioport_resource = { .name = "ports", .end = 0xffff, .flags = IORESOURCE_IO };
+struct resource iomem_resource = { .name = "memory", .end = -1, .flags = IORESOURCE_MEM };
+static LIST_HEAD(pci_drivers); /* chained through driver.owner's neighbour, see below */
+struct pci_drv { struct list_head link; struct pci_driver *drv; };
+
+int __pci_register_driver(struct pci_driver *drv, struct module *m, const char *name)
+{
+	struct pci_drv *e = kzalloc(sizeof(*e), GFP_KERNEL);
+	if (!e) return -ENOMEM;
+	drv->driver.name = drv->name;
+	drv->driver.bus = &pci_bus_type;
+	e->drv = drv;
+	list_add_tail(&e->link, &pci_drivers);
+	return 0;
+}
+void pci_unregister_driver(struct pci_driver *drv)
+{
+	struct pci_drv *e, *n;
+	list_for_each_entry_safe(e, n, &pci_drivers, link) if (e->drv == drv) { list_del(&e->link); kfree(e); }
+}
+
+const struct pci_device_id *pci_match_id(const struct pci_device_id *id, struct pci_dev *p)
+{
+	for (; id && (id->vendor || id->subvendor || id->class_mask); id++)
+		if ((id->vendor == PCI_ANY_ID || id->vendor == p->vendor) && (id->device == PCI_ANY_ID || id->device == p->device) &&
+		    (id->subvendor == PCI_ANY_ID || id->subvendor == p->subsystem_vendor) &&
+		    (id->subdevice == PCI_ANY_ID || id->subdevice == p->subsystem_device) && !((id->class ^ p->class) & id->class_mask))
+			return id;
+	return NULL;
+}
+
+struct pci_bus *graft_pci_bus(int nr);
+struct pci_dev *graft_pci_find(int bus, unsigned int devfn);
+struct pci_dev *graft_pci_new(struct pci_bus *b, unsigned int devfn);
+void graft_pci_setup(struct pci_dev *d);
+void graft_rom_from_firmware(struct pci_dev *d);
+
+/* Finds the Linux driver for a card and starts it. Returns the device or an error pointer. */
+struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early)
+{
+	struct pci_dev *p = graft_pci_find(in->bus, in->devfn);
+	struct pci_drv *e;
+	int i, err = -ENODEV;
+
+	if (!p) { /* NT knows a card that the bus itself doesn't show us */
+		p = graft_pci_new(graft_pci_bus(in->bus), in->devfn);
+		if (!p) return ERR_PTR(-ENOMEM);
+		graft_pci_setup(p);
+	}
+	p->vendor = in->vendor; p->device = in->device;
+	p->subsystem_vendor = in->subvendor; p->subsystem_device = in->subdevice;
+	p->class = in->class_rev >> 8; p->revision = in->class_rev;
+	p->irq = in->irq;
+	if (early) *early = p; /* the first interrupt may come before the driver is done starting */
+	for (i = 0; i < KPI_BARS; i++) {
+		if (!in->bar[i].length) continue;
+		p->resource[i] = (struct resource){ .name = "bar", .start = in->bar[i].start, .end = in->bar[i].start + in->bar[i].length - 1,
+			.flags = in->bar[i].is_io ? IORESOURCE_IO : IORESOURCE_MEM };
+	}
+	err = device_add(&p->dev);
+	if (pci_is_display(p)) graft_rom_from_firmware(p);
+	err = -ENODEV;
+	list_for_each_entry(e, &pci_drivers, link) {
+		const struct pci_device_id *id = pci_match_id(e->drv->id_table, p);
+		if (!id) continue;
+		p->driver = e->drv;
+		p->dev.driver = &e->drv->driver;
+		err = e->drv->probe(p, id);
+		if (!err) return p;
+		devres_release_all(&p->dev);
+		p->driver = NULL;
+		p->dev.driver = NULL;
+	}
+	if (early) *early = NULL;
+	device_del(&p->dev);
+	pci_dev_put(p);
+	return ERR_PTR(err);
+}
+void graft_pci_remove(struct pci_dev *p)
+{
+	if (p->driver->remove) p->driver->remove(p);
+	devres_release_all(&p->dev);
+	p->driver = NULL;
+	p->dev.driver = NULL;
+	device_del(&p->dev);
+	pci_dev_put(p);
+}
+BORDER int kpi_pci_probe(const struct kpi_pci_info *in, void **dev) { return PTR_ERR_OR_ZERO(graft_pci_probe(in, dev)); }
+BORDER int kpi_pci_knows(const struct kpi_pci_info *in)
+{
+	struct pci_dev like = { .vendor = in->vendor, .device = in->device, .subsystem_vendor = in->subvendor, .subsystem_device = in->subdevice, .class = in->class_rev >> 8 };
+	struct pci_drv *e;
+	list_for_each_entry(e, &pci_drivers, link) if (pci_match_id(e->drv->id_table, &like)) return 1;
+	return 0;
+}
+BORDER void kpi_pci_remove(void *dev) { graft_pci_remove(dev); }
+
+/* NT has switched the card on and reserved its addresses before we come in */
+int pcim_enable_device(struct pci_dev *p) { return 0; }
+int pci_enable_device(struct pci_dev *p) { return 0; }
+void pci_disable_device(struct pci_dev *p) { }
+int pci_request_region(struct pci_dev *p, int bar, const char *name) { return 0; }
+int pci_request_selected_regions(struct pci_dev *p, int bars, const char *name) { return 0; }
+void pci_release_region(struct pci_dev *p, int bar) { }
+void pci_release_selected_regions(struct pci_dev *p, int bars) { }
+void pci_release_regions(struct pci_dev *p) { }
+struct resource *__request_region(struct resource *r, resource_size_t s, resource_size_t n, const char *name, int f) { return r; }
+void __release_region(struct resource *r, resource_size_t s, resource_size_t n) { }
+struct resource *__devm_request_region(struct device *d, struct resource *r, resource_size_t s, resource_size_t n, const char *name) { return r; }
+void __devm_release_region(struct device *d, struct resource *r, resource_size_t s, resource_size_t n) { }
+
+/* ---- Files: enough of an inode and a file for the graphics core to hang its memory on ---- */
+
+static struct super_block no_sb;
+static struct vfsmount no_mount = { .mnt_sb = &no_sb };
+struct vfsmount *kern_mount(struct file_system_type *t) { return &no_mount; }
+void kern_unmount(struct vfsmount *m) { }
+void kill_anon_super(struct super_block *s) { }
+int simple_pin_fs(struct file_system_type *t, struct vfsmount **m, int *count) { *m = &no_mount; ++*count; return 0; }
+void simple_release_fs(struct vfsmount **m, int *count) { if (!--*count) *m = NULL; }
+
+struct inode *alloc_anon_inode(struct super_block *s)
+{
+	struct inode *i = kzalloc(sizeof(*i), GFP_KERNEL);
+	if (!i) return ERR_PTR(-ENOMEM);
+	atomic_set(&i->i_count, 1);
+	i->i_sb = s;
+	i->i_mapping = &i->i_data;
+	i->i_data.host = i;
+	xa_init_flags(&i->i_data.i_pages, XA_FLAGS_LOCK_IRQ | XA_FLAGS_ACCOUNT);
+	init_rwsem(&i->i_data.i_mmap_rwsem);
+	i->i_data.i_mmap = RB_ROOT_CACHED;
+	return i;
+}
+void iput(struct inode *i) { if (i && atomic_dec_and_test(&i->i_count)) { shmem_truncate_range(i, 0, -1); xa_destroy(&i->i_data.i_pages); kfree(i); } }
+void unmap_mapping_range(struct address_space *m, loff_t start, loff_t len, int even) { } /* nobody has it mapped */
+
+/* Memory that Linux could swap out. Ours stays in RAM: pages appear at first use, and go with the file. */
+struct folio *shmem_read_folio_gfp(struct address_space *m, pgoff_t at, gfp_t gfp)
+{
+	struct page *p = xa_load(&m->i_pages, at), *was;
+	if (!p) {
+		p = alloc_page(gfp | __GFP_ZERO);
+		if (!p) return ERR_PTR(-ENOMEM);
+		p->mapping = m;
+		page_folio(p)->index = at;
+		was = xa_cmpxchg_irq(&m->i_pages, at, NULL, p, GFP_KERNEL);
+		if (was) {
+			__free_page(p);
+			if (xa_is_err(was)) return ERR_PTR(xa_err(was));
+			p = was;
+		}
+	}
+	folio_get(page_folio(p));
+	return page_folio(p);
+}
+struct page *shmem_read_mapping_page_gfp(struct address_space *m, pgoff_t at, gfp_t gfp)
+{
+	struct folio *f = shmem_read_folio_gfp(m, at, gfp);
+	return IS_ERR(f) ? ERR_CAST(f) : &f->page;
+}
+void shmem_truncate_range(struct inode *i, loff_t from, uoff_t to)
+{
+	struct page *p;
+	unsigned long at;
+	xa_for_each_range(&i->i_data.i_pages, at, p, DIV_ROUND_UP(from, PAGE_SIZE), to >> PAGE_SHIFT) {
+		xa_erase_irq(&i->i_data.i_pages, at);
+		put_page(p);
+	}
+}
+struct file *shmem_file_setup(const char *name, loff_t size, vma_flags_t flags)
+{
+	struct file *f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!f) return ERR_PTR(-ENOMEM);
+	f->f_inode = alloc_anon_inode(&no_sb);
+	if (IS_ERR(f->f_inode)) { kfree(f); return ERR_PTR(-ENOMEM); }
+	f->f_inode->i_size = size;
+	f->f_mapping = f->f_inode->i_mapping;
+	file_ref_init(&f->f_ref, 1);
+	return f;
+}
+bool __file_ref_put(file_ref_t *r, unsigned long left)
+{
+	return left == FILE_REF_NOREF && atomic_long_try_cmpxchg_release(&r->refcnt, &left, FILE_REF_DEAD);
+}
+void fput(struct file *f)
+{
+	if (!file_ref_put(&f->f_ref)) return;
+	iput(f->f_inode);
+	kfree(f);
+}
+int __register_chrdev(unsigned int major, unsigned int minor, unsigned int n, const char *name, const struct file_operations *o) { return 0; }
+void __unregister_chrdev(unsigned int major, unsigned int minor, unsigned int n, const char *name) { }
+loff_t noop_llseek(struct file *f, loff_t o, int w) { return f->f_pos; }
