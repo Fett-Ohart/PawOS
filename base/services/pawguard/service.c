@@ -190,6 +190,17 @@ PgWriteValue(PCWSTR Name, DWORD dwValue)
     return lError;
 }
 
+/* The whole list takes 1.1 GB. With less than 6 GB, "Use less memory" is on until somebody
+   says otherwise. A bit is taken off, because the firmware and graphics keep some for themselves. */
+static
+DWORD
+IsSmallPc(VOID)
+{
+    MEMORYSTATUSEX Memory = { sizeof(Memory) };
+
+    return GlobalMemoryStatusEx(&Memory) && Memory.ullTotalPhys < (ULONGLONG)5500 * 1024 * 1024;
+}
+
 /* THE WINDOW *****************************************************************/
 
 static
@@ -245,9 +256,10 @@ AnswerCall(PPAWGUARD_CALL Call, PPAWGUARD_REPLY Reply)
         case PawGuardStatus:
             Reply->Status.Enabled = Enabled;
             Reply->Status.Known = PgKnownCount() + PgEngineRules();
-            Reply->Status.LessMemory = PgReadValue(L"LessMemory", 0);
+            Reply->Status.LessMemory = PgReadValue(L"LessMemory", IsSmallPc());
             Reply->Status.Memory = PgEngineMemory(&bLoading);
             Reply->Status.Loading = bLoading;
+            Reply->Status.ListMissing = PgListMissing();
             GetCounts(&Reply->Status.Counts);
             PgDogStatus(Reply);
             break;
@@ -438,7 +450,7 @@ ServiceMain(DWORD argc, LPWSTR *argv)
     PgInitLocker();
     PgInitScan();
     PgInitDog();
-    PgInitEngines(hStopEvent, PgReadValue(L"LessMemory", 0));
+    PgInitEngines(hStopEvent, PgReadValue(L"LessMemory", IsSmallPc()));
     PgInitFresh(hStopEvent);
 
     hThread = CreateThread(NULL, 0, PipeThread, NULL, 0, NULL);

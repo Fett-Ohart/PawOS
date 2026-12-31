@@ -127,6 +127,33 @@ FetchOurs(HANDLE hStop)
         PgReloadEngine(L"YARA-X");
 }
 
+/* A new PC has ClamAV, but not its list yet */
+BOOL
+PgListMissing(VOID)
+{
+    WCHAR szFolder[MAX_PATH], szPath[MAX_PATH];
+    WIN32_FIND_DATAW Find;
+    HANDLE hFind;
+
+    GetWindowsDirectoryW(szFolder, _countof(szFolder));
+    /* Started from the disc: there is no place for a list */
+    szFolder[3] = 0;
+    if (GetDriveTypeW(szFolder) == DRIVE_CDROM)
+        return FALSE;
+
+    GetWindowsDirectoryW(szFolder, _countof(szFolder));
+    StringCchCatW(szFolder, _countof(szFolder), L"\\PawGuard\\Engines\\ClamAV");
+    StringCchPrintfW(szPath, _countof(szPath), L"%s\\pawclam.exe", szFolder);
+    if (GetFileAttributesW(szPath) == INVALID_FILE_ATTRIBUTES)
+        return FALSE;
+    StringCchPrintfW(szPath, _countof(szPath), L"%s\\Rules\\main.c?d", szFolder);
+    hFind = FindFirstFileW(szPath, &Find);
+    if (hFind == INVALID_HANDLE_VALUE)
+        return TRUE;
+    FindClose(hFind);
+    return FALSE;
+}
+
 /* ClamAV's lists. Returns what pawfresh.exe said, see there. */
 static
 DWORD
@@ -137,6 +164,8 @@ FetchClam(HANDLE hStop)
 
     GetWindowsDirectoryW(szFolder, _countof(szFolder));
     StringCchCatW(szFolder, _countof(szFolder), L"\\PawGuard\\Engines\\ClamAV");
+    StringCchPrintfW(szProgram, _countof(szProgram), L"%s\\Rules", szFolder);
+    CreateDirectoryW(szProgram, NULL);
     StringCchPrintfW(szProgram, _countof(szProgram), L"%s\\pawfresh.exe", szFolder);
     StringCchPrintfW(szArguments, _countof(szArguments), L"\"%s\\Rules\" \"%s\\certs\"", szFolder, szFolder);
     dwResult = PgRunHelper(szProgram, szArguments, TRUE, hStop, MAX_RUN);
@@ -156,7 +185,7 @@ FreshThread(PVOID Parameter)
 
     /* Never while PawOS is still starting. A new PC gets its lists soon, others when a day is over. */
     Time = Now();
-    Last = ReadTime(PG_KEY, L"ListsAsked");
+    Last = PgListMissing() ? 0 : ReadTime(PG_KEY, L"ListsAsked");
     Next = Time + (Last ? RandomMinutes(5, 30) : RandomMinutes(2, 5));
     if (Last <= Time && Last + DAY > Next)
         Next = Last + DAY;
@@ -189,8 +218,14 @@ FreshThread(PVOID Parameter)
         Time = Now();
         if (dwResult == 2)
         {
-            /* No internet, most likely */
-            Next = Time + RandomMinutes(45, 75);
+            /* No internet, most likely. A PC without any list looks again soon. */
+            Next = Time + (PgListMissing() ? RandomMinutes(8, 15) : RandomMinutes(45, 75));
+            continue;
+        }
+        if (dwResult == 3 && PgListMissing())
+        {
+            /* pawfresh.exe itself knows how long ClamAV's servers want to be left alone */
+            Next = Time + RandomMinutes(240, 300);
             continue;
         }
         WriteTime(PG_KEY, L"ListsAsked", Time);

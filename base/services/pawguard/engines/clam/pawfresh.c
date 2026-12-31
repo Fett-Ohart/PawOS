@@ -11,6 +11,9 @@
  *   pawfresh.exe <folder of the signature files> <folder of the certificate>
  *
  * Ends with 0 = something new arrived, 1 = nothing new, 2 = didn't work, 3 = come back tomorrow.
+ *
+ * Like ClamAV itself, and as a special exception to the license, this file may be linked with the
+ * OpenSSL library and handed out that way.
  */
 
 #include <winsock2.h>
