@@ -18,11 +18,11 @@ HKCR
 			}
 			'shell'
 			{
-				'connectNetworkDrive' = e '@%%SystemRoot%%\system32\SHELL32.dll,-16784'
+				'networkDriveMap' = e '@%%SystemRoot%%\system32\SHELL32.dll,-16784'
 				{
 					'command' = e '%%SystemRoot%%\system32\rundll32.exe shell32.dll,SHHelpShortcuts_RunDLL Connect'
 				}
-				'disconnectNetworkDrive' = e '@%%SystemRoot%%\system32\SHELL32.dll,-16786'
+				'networkDriveUnmap' = e '@%%SystemRoot%%\system32\SHELL32.dll,-16786'
 				{
 					'command' = e '%%SystemRoot%%\system32\rundll32.exe shell32.dll,SHHelpShortcuts_RunDLL Disconnect'
 				}

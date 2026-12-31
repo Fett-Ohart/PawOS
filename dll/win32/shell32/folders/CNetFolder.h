@@ -24,6 +24,8 @@
 #ifndef _SHFLDR_NETPLACES_H_
 #define _SHFLDR_NETPLACES_H_
 
+HRESULT NetPlaceFailed(HWND hwnd, LPCWSTR pszPath, HRESULT hrError);
+
 class CNetFolder :
     public CComCoClass<CNetFolder, &CLSID_NetworkPlaces>,
     public CComObjectRootEx<CComMultiThreadModelNoCS>,

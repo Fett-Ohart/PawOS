@@ -1355,6 +1355,12 @@ HRESULT WINAPI CFSFolder::EnumObjects(
     pEnum->AddRef();
 
     hr = pEnum->Initialize(m_sPathTarget, dwFlags);
+    if (FAILED(hr) && hwndOwner && PathIsNetworkPathW(m_sPathTarget))
+    {
+        hr = NetPlaceFailed(hwndOwner, m_sPathTarget, hr);
+        if (hr == S_OK)
+            hr = pEnum->Initialize(m_sPathTarget, dwFlags);
+    }
     if (SUCCEEDED(hr) && m_sPathTarget && m_sPathTarget[0])
     {
         LPITEMIDLIST *apidl = NULL;

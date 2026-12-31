@@ -307,6 +307,11 @@ BrowseProc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam)
                 PCWSTR Name = Job->Names[i] + (Job->Item ? lstrlenW(Job->Remote) + 1 : 2);
                 AddItem(hTree, Parent, Name, Job->Item ? 3 : 1);
             }
+            if (!Job->Item && Job->Count)
+            {
+                TreeView_SelectItem(hTree, TreeView_GetRoot(hTree));
+                SetFocus(hTree);
+            }
             if (!Job->Count)
                 AddNote(hTree, Parent, Job->Item ? IDS_MAP_NOSHARES : IDS_MAP_NOSERVERS);
             if (Job->Item)

@@ -2155,6 +2155,26 @@ static DWORD wnet_use_provider( struct use_connection_context *ctxt, NETRESOURCE
 static const WCHAR providerType[] = { 'P','r','o','v','i','d','e','r','T','y','p','e',0 };
 static const WCHAR userName[] = { 'U','s','e','r','N','a','m','e',0 };
 
+#ifdef __REACTOS__
+/* How much an answer says when several networks were asked */
+static int error_weight( DWORD error )
+{
+    switch (error)
+    {
+    case WN_NO_NETWORK:
+    case ERROR_BAD_PROVIDER:
+    case WN_NOT_SUPPORTED:
+        return 0;
+    case ERROR_BAD_DEVICE:          /* nfs41_np about a name that isn't its own */
+        return 1;
+    case WN_BAD_NETNAME:
+        return 2;
+    default:
+        return 3;
+    }
+}
+#endif
+
 static DWORD wnet_use_connection( struct use_connection_context *ctxt )
 {
     WNetProvider *provider = NULL;
@@ -2219,8 +2239,7 @@ static DWORD wnet_use_connection( struct use_connection_context *ctxt )
                 break;
             /* "Wrong password" from the one who knows the server tells more
              * than "never heard of it" from the others */
-            if (index > 0 && before != WN_NO_NETWORK &&
-                before != WN_BAD_NETNAME && before != ERROR_BAD_PROVIDER)
+            if (index > 0 && error_weight(before) >= error_weight(ret))
                 ret = before;
 #endif
         }

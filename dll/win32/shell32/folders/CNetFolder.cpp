@@ -81,6 +81,58 @@ static DWORD ConnectNetPlace(HWND hwnd, LPCWSTR pszName)
     return WNetAddConnection3W(hwnd, &Resource, NULL, NULL, hwnd ? CONNECT_INTERACTIVE : 0);
 }
 
+static void ShowNetError(HWND hwnd, LPCWSTR pszPath, DWORD dwError)
+{
+    WCHAR szReason[512];
+
+    if (dwError == ERROR_CANCELLED || dwError == WN_CANCEL)
+        return;
+    if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, dwError, 0,
+                        szReason, _countof(szReason), NULL))
+    {
+        StringCchPrintfW(szReason, _countof(szReason), L"%lu", dwError);
+    }
+    ShellMessageBoxW(shell32_hInstance, hwnd, MAKEINTRESOURCEW(IDS_PAWNET_FAILED), NULL,
+                     MB_OK | MB_ICONWARNING, pszPath, szReason);
+}
+
+/*
+ * A folder on another computer didn't open: asks for a name and password if
+ * that is what's missing, and otherwise says what went wrong.
+ * S_OK: worth another try.
+ */
+HRESULT NetPlaceFailed(HWND hwnd, LPCWSTR pszPath, HRESULT hrError)
+{
+    WCHAR szRoot[MAX_PATH], szRemote[MAX_PATH];
+    DWORD cchRemote = _countof(szRemote), dwError = HRESULT_CODE(hrError);
+
+    if (HRESULT_FACILITY(hrError) != FACILITY_WIN32 ||
+        FAILED(StringCchCopyW(szRoot, _countof(szRoot), pszPath)) || !PathStripToRootW(szRoot))
+    {
+        return hrError;
+    }
+    if (!PathIsUNCW(szRoot))
+    {
+        szRoot[2] = UNICODE_NULL;
+        if (WNetGetConnectionW(szRoot, szRemote, &cchRemote) != WN_SUCCESS)
+            return hrError;
+        StringCchCopyW(szRoot, _countof(szRoot), szRemote);
+    }
+
+    if (NeedsLogin(dwError))
+    {
+        /* Already in, only this folder is off limits? Then asking won't help */
+        if (ConnectNetPlace(NULL, szRoot) != WN_SUCCESS)
+        {
+            dwError = ConnectNetPlace(hwnd, szRoot);
+            if (dwError == WN_SUCCESS)
+                return S_OK;
+        }
+    }
+    ShowNetError(hwnd, pszPath, dwError);
+    return HRESULT_FROM_WIN32(dwError);
+}
+
 /***********************************************************************
 *   IShellFolder implementation
 */
@@ -191,6 +243,8 @@ HRESULT WINAPI CNetFolderEnum::Initialize(HWND hwndOwner, DWORD dwFlags, LPCWSTR
         if (dwError == WN_SUCCESS)
             dwError = EnumerateRec(&Server);
     }
+    if (dwError != WN_SUCCESS && hwndOwner)
+        ShowNetError(hwndOwner, szServer, dwError);
     return HRESULT_FROM_WIN32(dwError);
 }
 
@@ -346,6 +400,8 @@ HRESULT WINAPI CNetFolder::ParseDisplayName(HWND hwndOwner, LPBC pbcReserved, LP
                 dwError = GetLastError();
                 if (NeedsLogin(dwError) && hwndOwner)
                     dwError = ConnectNetPlace(hwndOwner, szName);
+                if (NeedsLogin(dwError) && !pszRest) // It's there, and asks when it opens
+                    dwError = ERROR_SUCCESS;
             }
         }
         else
