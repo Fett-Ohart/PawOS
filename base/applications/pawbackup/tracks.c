@@ -518,6 +518,12 @@ static PB_STATUS EmptyFolder(HANDLE folder)
                 status = OpenAt(folder, entry->FileName, chars,
                                 DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | (isfolder ? FILE_LIST_DIRECTORY | FILE_TRAVERSE : 0),
                                 0, &file);
+                /* The earlier tracks are empty stand-ins in the later ones. Btrfs lets those be deleted, but not changed */
+                if (status && isfolder)
+                    status = OpenAt(folder, entry->FileName, chars, DELETE | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | FILE_TRAVERSE,
+                                    0, &file);
+                if (status)
+                    Say(L"%.*s can't be opened to delete it", (int)chars, entry->FileName);
                 if (!status)
                 {
                     if (entry->FileAttributes & FILE_ATTRIBUTE_READONLY)
