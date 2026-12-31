@@ -114,6 +114,7 @@ public:
     double PixelShape;
     std::wstring Title, Artist, Album, Missing;     /* Missing: the format there is no decoder for */
     AVFrame *Cover;
+    BOOL NeedsExtras;                               /* Missing is AV1, which can be added */
 
     CMedia(HWND hwnd, INT id);
     ~CMedia();

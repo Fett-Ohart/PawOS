@@ -8,6 +8,7 @@
 #include "precomp.h"
 #include "engine.h"
 #include "cisco.h"
+#include "extras.h"
 #include "ui.h"
 
 #define PLAYER_CLASS    L"PawOS Player"
@@ -23,7 +24,7 @@ enum { CMD_OPEN = 1, CMD_REPEAT, CMD_FULL, CMD_CISCO, CMD_LICENCE };
 /* the buttons in the bar, in the order of their tips */
 enum Button { B_OPEN, B_PREVIOUS, B_BACK, B_PLAY, B_FORWARD, B_NEXT, B_SOUND, B_FULL, B_MORE, B_COUNT, B_SEEK, B_VOLUME, B_ACTION, B_NONE };
 
-enum Notice { NOTICE_NONE, NOTICE_EMPTY, NOTICE_TEXT, NOTICE_CISCO, NOTICE_CISCO_OFF, NOTICE_CISCO_BUSY };
+enum Notice { NOTICE_NONE, NOTICE_EMPTY, NOTICE_TEXT, NOTICE_CISCO, NOTICE_CISCO_OFF, NOTICE_CISCO_BUSY, NOTICE_EXTRAS };
 
 HINSTANCE g_hInstance;
 
@@ -300,6 +301,8 @@ static void DrawStage()
         action = Str(IDS_CISCO_GET);
     else if (s_Notice == NOTICE_CISCO_OFF)
         action = Str(IDS_CISCO_TURNON);
+    else if (s_Notice == NOTICE_EXTRAS)
+        action = Str(IDS_EXTRAS_GET);
     INT width = min(w - c.S(40), c.S(460));
     HGDIOBJ old = SelectObject(c.hdc, c.Font);
     RECT size = { 0, 0, width, 0 };
@@ -427,6 +430,21 @@ static void ShowBar()
         SetTimer(s_hwnd, TIMER_HIDE, HIDE_MS, NULL);
 }
 
+/* The program that adds optional pieces, the same ones as the box in Setup. Not every PawOS has it */
+static BOOL ExtrasProgram(LPWSTR path)
+{
+    UINT length = GetSystemDirectoryW(path, MAX_PATH);
+    return length && length < MAX_PATH && PathAppendW(path, L"pawextra.exe") && PathFileExistsW(path);
+}
+
+/* The sound plays on under this notice */
+static void NoAv1(Notice other)
+{
+    WCHAR path[MAX_PATH];
+    s_Text = Str(IDS_NO_AV1);
+    s_Notice = ExtrasProgram(path) ? NOTICE_EXTRAS : other;
+}
+
 static BOOL OpenFile(LPCWSTR path)
 {
     HCURSOR old = SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_WAIT));
@@ -444,7 +462,12 @@ static BOOL OpenFile(LPCWSTR path)
     {
         case MEDIA_OK:
             if (s_Media->HasAudio && !s_Media->HasVideo && !s_Media->Missing.empty())
-                s_Text = Format(IDS_NO_PICTURE, s_Media->Missing.c_str());
+            {
+                if (s_Media->NeedsExtras)
+                    NoAv1(NOTICE_NONE);
+                else
+                    s_Text = Format(IDS_NO_PICTURE, s_Media->Missing.c_str());
+            }
             else if (s_Media->HasAudio && !waveOutGetNumDevs())
                 s_Text = Str(IDS_NO_SOUND);
             break;
@@ -461,7 +484,10 @@ static BOOL OpenFile(LPCWSTR path)
             break;
         case MEDIA_NO_DECODER:
             s_Notice = NOTICE_TEXT;
-            s_Text = Format(IDS_NO_DECODER, s_Media->Missing.c_str());
+            if (s_Media->NeedsExtras)
+                NoAv1(NOTICE_TEXT);
+            else
+                s_Text = Format(IDS_NO_DECODER, s_Media->Missing.c_str());
             break;
         default:
             s_Notice = NOTICE_TEXT;
@@ -735,6 +761,12 @@ static void Press(Button button)
                 Cisco_SetOn(TRUE);
                 OpenFile(std::wstring(s_Path).c_str());
             }
+            else if (s_Notice == NOTICE_EXTRAS)
+            {
+                WCHAR program[MAX_PATH];
+                if (ExtrasProgram(program))
+                    ShellExecuteW(s_hwnd, NULL, program, L"/add video", NULL, SW_SHOWNORMAL);
+            }
             break;
         default: break;
     }
@@ -827,6 +859,12 @@ static LRESULT CALLBACK PlayerProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
             ShowBar();
             RedrawBar();
             return 0;
+
+        case WM_ACTIVATE:
+            /* back from adding the extras: now with the picture */
+            if (LOWORD(wParam) != WA_INACTIVE && s_Notice == NOTICE_EXTRAS && Av1_Load())
+                OpenFile(std::wstring(s_Path).c_str());
+            break;
 
         case WM_CISCO_PROGRESS:
             s_Progress = (INT)wParam;
