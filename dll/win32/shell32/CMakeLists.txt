@@ -11,6 +11,7 @@ remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT} -DWINVER=${REACTOS_TARGET
 add_definitions(-D_WIN32_WINNT=0x600)
 add_definitions(
     -D_SHELL32_
+    -D_PROPSYS_ # call the delay-loaded functions directly: with only __imp_ in use the linker drops the 32-bit loading stubs
     -D_WINE)
 
 if(DBG)
