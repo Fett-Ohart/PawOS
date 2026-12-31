@@ -41,6 +41,8 @@ int main(int argc, char **argv)
     CHECK(Matches(skyrim, L"Skyrim Special Edition") && !Matches(skyrim, L"Skyrim") && !Matches(skyrim, L"Special Edition"));
     CHECK(!Matches(SaveNames(L"Baldur's Gate: Enhanced Edition", L"bin"), L"Enhanced Edition"));
     CHECK(!Matches(SaveNames(L"Go", L""), L"go"));
+    CHECK(Matches(SaveNames(L"Battle for Wesnoth 1.18.8", L"Battle for Wesnoth 1.18.8"), L"Wesnoth1.18"));
+    CHECK(!Matches(SaveNames(L"Fallout", L"Fallout"), L"Fallout4"));
 
     CHECK(IsTool(L"Steamworks Common Redistributables") && IsTool(L"Proton 9.0") && !IsTool(L"Portal 2"));
     CHECK(IsGameFile(L"Steam_API64.dll") && IsGameFile(L"goggame-1207664643.info") && !IsGameFile(L"notepad++.exe"));
