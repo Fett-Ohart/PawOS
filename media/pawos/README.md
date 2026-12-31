@@ -7,7 +7,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 | `theme` | The themes in `media/themes`: `python3 make_theme.py moon-glass` (dark, thin bars, round buttons, drawn by `glass.py`) and `python3 make_theme.py midnight-rune` (light) |
 | `boot` | The loading, shutdown and setup text screens in `ntoskrnl/inbv/resources`: `python3 make_boot.py` |
 | `shell` | `python3 make_shell.py`: the banner beside the classic Start menu and the user's paw picture. `python3 make_toolbars.py`: the pictures on toolbar buttons |
-| `logos` | The PawOS name and badge in dialogs: "Please wait", log on, shut down, About, the live CD window, Setup: `python3 make_logos.py`. The pictures of the installer and the other wizards: `python3 make_wizards.py` |
+| `logos` | The PawOS name and badge in dialogs: "Please wait", log on, shut down, log off, About, the live CD window, Setup: `python3 make_logos.py`. The pictures of the installer and the other wizards: `python3 make_wizards.py` |
 | `wallpaper` | The wallpapers, always on the CD. `src` has the scripts that drew them (Blender's `bpy`, numpy, Pillow, scipy) |
 | `names` | Puts "PawOS" where people read ReactOS: `python3 rename.py`, after every merge from ReactOS |
 | `icons` | The system's icons. `render.py` draws the pictures in 3D (Blender's `bpy`), `icons.txt` says which picture goes on which icon, `python3 make_icons.py` puts them there |
