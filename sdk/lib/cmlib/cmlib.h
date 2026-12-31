@@ -539,12 +539,10 @@ BOOLEAN CMAPI
 HvWriteHive(
    PHHIVE RegistryHive);
 
-#if (NTDDI_VERSION < NTDDI_VISTA)
 BOOLEAN
 CMAPI
 HvWriteAlternateHive(
     _In_ PHHIVE RegistryHive);
-#endif
 
 BOOLEAN
 CMAPI
