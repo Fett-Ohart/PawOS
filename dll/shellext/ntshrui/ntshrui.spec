@@ -1,0 +1,6 @@
+@ stdcall IsPathSharedA(str long)
+@ stdcall IsPathSharedW(wstr long)
+@ stdcall -private DllCanUnloadNow()
+@ stdcall -private DllGetClassObject(ptr ptr ptr)
+@ stdcall -private DllRegisterServer()
+@ stdcall -private DllUnregisterServer()

@@ -1,0 +1,41 @@
+HKCR
+{
+    NoRemove CLSID
+    {
+        ForceRemove {f81e9010-6ea4-11ce-a7ff-00aa003ca9f6} = s 'Shell extensions for sharing'
+        {
+            InprocServer32 = s '%MODULE%'
+            {
+                val ThreadingModel = s 'Apartment'
+            }
+        }
+    }
+    NoRemove Directory
+    {
+        NoRemove shellex
+        {
+            NoRemove PropertySheetHandlers
+            {
+                ForceRemove Sharing = s '{f81e9010-6ea4-11ce-a7ff-00aa003ca9f6}'
+            }
+            NoRemove ContextMenuHandlers
+            {
+                ForceRemove Sharing = s '{f81e9010-6ea4-11ce-a7ff-00aa003ca9f6}'
+            }
+        }
+    }
+    NoRemove Drive
+    {
+        NoRemove shellex
+        {
+            NoRemove PropertySheetHandlers
+            {
+                ForceRemove Sharing = s '{f81e9010-6ea4-11ce-a7ff-00aa003ca9f6}'
+            }
+            NoRemove ContextMenuHandlers
+            {
+                ForceRemove Sharing = s '{f81e9010-6ea4-11ce-a7ff-00aa003ca9f6}'
+            }
+        }
+    }
+}
