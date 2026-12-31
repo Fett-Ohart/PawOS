@@ -91,6 +91,9 @@ HalpAPEntry16:
 
     /* CR0.PE only -- enter 16-bit protected mode. No PG, no LME yet. */
     mov eax, cr0
+    /* INIT leaves CR0.CD and CR0.NW set: turn the caches on, or this
+     * processor reads every byte from the memory for good. */
+    and eax, HEX(9FFFFFFF)
     or eax, HEX(1)
     mov cr0, eax
 
