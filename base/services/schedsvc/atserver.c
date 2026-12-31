@@ -109,6 +109,7 @@ NetrJobAdd(ATSVC_HANDLE ServerName, LPAT_INFO pAtInfo, LPDWORD pJobId)
     if (!pAtInfo->Command || !*pAtInfo->Command || wcslen(pAtInfo->Command) > 1024 ||
         pAtInfo->JobTime >= 86400000 || (pAtInfo->Flags & ~JOB_INPUT_FLAGS))
     {
+        WARN("Time %Iu, flags %x\n", pAtInfo->JobTime, pAtInfo->Flags);
         return ERROR_INVALID_PARAMETER;
     }
     Error = EnterAsAdmin(&Caller);
@@ -190,6 +191,7 @@ NetrJobAdd(ATSVC_HANDLE ServerName, LPAT_INFO pAtInfo, LPDWORD pJobId)
     LeaveCriticalSection(&g_Lock);
     if (SUCCEEDED(hr))
         return ERROR_SUCCESS;
+    WARN("Error 0x%08lx\n", hr);
     return HRESULT_FACILITY(hr) == FACILITY_WIN32 ? HRESULT_CODE(hr) : ERROR_INVALID_PARAMETER;
 }
 

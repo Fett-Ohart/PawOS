@@ -52,6 +52,8 @@ JoinPath(PCWSTR Folder, PCWSTR Name, WCHAR (&Path)[MAX_TASK_PATH])
 {
     if (!wcscmp(Folder, L"\\"))
         Folder = L"";
+    if (Name && wcschr(Name, L'/'))
+        return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
     if (!Name || !*Name || (!*Folder && !wcscmp(Name, L"\\")))
         return StringCchCopyW(Path, _countof(Path), *Folder ? Folder : L"\\");
     if (FAILED(StringCchPrintfW(Path, _countof(Path), *Name == L'\\' ? L"%s%s" : L"%s\\%s", Folder, Name)))
@@ -493,12 +495,16 @@ private:
 class CFolder : public CObject<ITaskFolder>
 {
 public:
-    CFolder(PCWSTR Path) { StringCchCopyW(m_Path, _countof(m_Path), Path); }
+    CFolder(PCWSTR Path, BOOL Bare = FALSE) : m_Bare(Bare)
+    {
+        StringCchCopyW(m_Path, _countof(m_Path), Path);
+    }
 
     STDMETHOD(get_Name)(BSTR *Out) { return TextOut(NameOf(m_Path), Out); }
-    STDMETHOD(get_Path)(BSTR *Out) { return TextOut(m_Path, Out); }
+    /* Windows leaves out the first backslash when whoever opened the folder did */
+    STDMETHOD(get_Path)(BSTR *Out) { return TextOut(m_Bare && m_Path[1] ? m_Path + 1 : m_Path, Out); }
 
-    static HRESULT Open(PCWSTR Parent, PCWSTR Name, ITaskFolder **Out)
+    static HRESULT Open(PCWSTR Parent, PCWSTR Name, BOOL Bare, ITaskFolder **Out)
     {
         WCHAR Path[MAX_TASK_PATH];
         TS_NAME *Names;
@@ -514,9 +520,18 @@ public:
         if (FAILED(hr))
             return hr;
         TaskCall_FreeNames(Count, Names);
-        return GiveOut<ITaskFolder>(new CFolder(Path), Out);
+        return GiveOut<ITaskFolder>(new CFolder(Path, Bare), Out);
     }
-    STDMETHOD(GetFolder)(BSTR Name, ITaskFolder **Out) { return Open(m_Path, Name, Out); }
+    STDMETHOD(GetFolder)(BSTR Name, ITaskFolder **Out) 
+    {
+        if (!Name)
+        {
+            if (Out)
+                *Out = NULL;
+            return E_INVALIDARG;
+        }
+        return Open(m_Path, Name, m_Path[1] ? m_Bare : *Name && *Name != L'\\', Out);
+    }
 
     STDMETHOD(GetFolders)(LONG Flags, ITaskFolderCollection **Out)
     {
@@ -693,6 +708,7 @@ private:
     }
 
     WCHAR m_Path[MAX_TASK_PATH];
+    BOOL m_Bare;
 };
 
 /* Where programs start *******************************************************/
@@ -707,7 +723,7 @@ public:
         if (!Out)
             return E_POINTER;
         *Out = NULL;
-        return m_Connected ? CFolder::Open(L"\\", Path, Out) : E_NOT_CONNECTED;
+        return m_Connected ? CFolder::Open(L"\\", Path, Path && *Path && *Path != L'\\', Out) : E_NOT_CONNECTED;
     }
     STDMETHOD(GetRunningTasks)(LONG Flags, IRunningTaskCollection **Out)
     {

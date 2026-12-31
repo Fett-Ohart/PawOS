@@ -292,9 +292,9 @@ TaskNode_GetBool(PTASKNODE Node, PCWSTR Path, BOOL Default)
 
     if (!Text)
         return Default;
-    if (!_wcsicmp(Text, L"true") || !wcscmp(Text, L"1"))
+    if (!wcscmp(Text, L"true") || !wcscmp(Text, L"1"))
         return TRUE;
-    if (!_wcsicmp(Text, L"false") || !wcscmp(Text, L"0"))
+    if (!wcscmp(Text, L"false") || !wcscmp(Text, L"0"))
         return FALSE;
     return Default;
 }

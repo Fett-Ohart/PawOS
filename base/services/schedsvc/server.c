@@ -172,7 +172,7 @@ RegisterTask(const CALLER *Caller, PCWSTR Path, PTASKNODE Root, DWORD Flags, DWO
     Task = FindTask(Path);
     if (Task && !MayChange(Caller, Task))
         return E_ACCESSDENIED;
-    if (!Task && FolderExists(Path))
+    if (!Task && !(Flags & TS_VALIDATE_ONLY) && FolderExists(Path))
         return HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
     if (Task && !(Flags & TS_UPDATE) && !(Flags & TS_VALIDATE_ONLY))
         return HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);

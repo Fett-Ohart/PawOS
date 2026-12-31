@@ -272,16 +272,16 @@ interface ITaskFolder : IDispatch
     [propget] HRESULT Path([out, retval] BSTR *path);
     HRESULT GetFolder([in] BSTR path, [out, retval] ITaskFolder **folder);
     HRESULT GetFolders([in] LONG flags, [out, retval] ITaskFolderCollection **folders);
-    HRESULT CreateFolder([in] BSTR name, [in] VARIANT sddl, [out, retval] ITaskFolder **folder);
+    HRESULT CreateFolder([in] BSTR name, [in, optional] VARIANT sddl, [out, retval] ITaskFolder **folder);
     HRESULT DeleteFolder([in] BSTR name, [in] LONG flags);
     HRESULT GetTask([in] BSTR path, [out, retval] IRegisteredTask **task);
     HRESULT GetTasks([in] LONG flags, [out, retval] IRegisteredTaskCollection **tasks);
     HRESULT DeleteTask([in] BSTR name, [in] LONG flags);
     HRESULT RegisterTask([in] BSTR path, [in] BSTR xml, [in] LONG flags, [in] VARIANT user, [in] VARIANT password,
-                         [in] TASK_LOGON_TYPE logonType, [in] VARIANT sddl, [out, retval] IRegisteredTask **task);
+                         [in] TASK_LOGON_TYPE logonType, [in, optional] VARIANT sddl, [out, retval] IRegisteredTask **task);
     HRESULT RegisterTaskDefinition([in] BSTR path, [in] ITaskDefinition *definition, [in] LONG flags,
                                    [in] VARIANT user,  [in] VARIANT password,  [in] TASK_LOGON_TYPE logon,
-                                   [in] VARIANT sddl, [out, retval] IRegisteredTask **task);
+                                   [in, optional] VARIANT sddl, [out, retval] IRegisteredTask **task);
     HRESULT GetSecurityDescriptor(LONG info, [out, retval] BSTR *sddl);
     HRESULT SetSecurityDescriptor([in] BSTR sddl, [in] LONG flags);
 }

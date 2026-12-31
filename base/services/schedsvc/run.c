@@ -197,6 +197,36 @@ CheckLogons(BOOL First)
     ForEachToken(TRUE, SeeLogon, &First);
 }
 
+/* Programs look for APPDATA. Winlogon sets it for people who sign in, nobody does it for a task. */
+static void
+SetAppData(HKEY User)
+{
+    static const struct { PCWSTR Name, Folder; } Folders[] =
+        { { L"APPDATA", L"AppData" }, { L"LOCALAPPDATA", L"Local AppData" } };
+    HKEY From, To;
+    WCHAR Path[MAX_PATH + 1];
+    DWORD Size, i;
+
+    if (RegOpenKeyExW(User, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders",
+                      0, KEY_READ, &From) != ERROR_SUCCESS)
+    {
+        return;
+    }
+    if (RegCreateKeyExW(User, L"Volatile Environment", 0, NULL, REG_OPTION_VOLATILE, KEY_WRITE,
+                        NULL, &To, NULL) == ERROR_SUCCESS)
+    {
+        for (i = 0; i < _countof(Folders); ++i)
+        {
+            Size = MAX_PATH * sizeof(WCHAR);
+            ZeroMemory(Path, sizeof(Path));
+            if (RegQueryValueExW(From, Folders[i].Folder, NULL, NULL, (BYTE *)Path, &Size) == ERROR_SUCCESS && *Path)
+                RegSetValueExW(To, Folders[i].Name, 0, REG_SZ, (BYTE *)Path, (wcslen(Path) + 1) * sizeof(WCHAR));
+        }
+        RegCloseKey(To);
+    }
+    RegCloseKey(From);
+}
+
 static HRESULT
 LogonAs(PCWSTR SidText, HANDLE *Token, HANDLE *Profile)
 {
@@ -241,7 +271,10 @@ LogonAs(PCWSTR SidText, HANDLE *Token, HANDLE *Profile)
         Info.lpUserName = Name;
         Info.dwFlags = PI_NOUI;
         if (LoadUserProfileW(*Token, &Info))
+        {
             *Profile = Info.hProfile;
+            SetAppData(Info.hProfile);
+        }
     }
     return hr;
 }

@@ -1048,7 +1048,7 @@ public:
         if (!In || In->cbTriggerSize != sizeof(*In))
             return E_INVALIDARG;
         if (m_Index >= m_Task->m_Count)
-            return SCHED_E_TRIGGER_NOT_FOUND;
+            return E_FAIL;
         if (In->TriggerType > TASK_EVENT_TRIGGER_AT_LOGON ||
             !IsTime(In->wBeginYear, In->wBeginMonth, In->wBeginDay, In->wStartHour, In->wStartMinute) ||
             ((In->rgFlags & TASK_TRIGGER_FLAG_HAS_END_DATE) &&
