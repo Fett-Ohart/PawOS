@@ -11,6 +11,7 @@
 
 #include "reactos.h"
 #include <winioctl.h>
+#include <ntddstor.h>
 #include <shlwapi.h>
 
 #define NTOS_MODE_USER
