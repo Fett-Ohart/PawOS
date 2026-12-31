@@ -377,7 +377,7 @@ PortPdoIssueRequest(
         NT_ASSERT((RequestReference->Srb->SrbFlags & SRB_FLAGS_UNSPECIFIED_DIRECTION) !=
                   SRB_FLAGS_UNSPECIFIED_DIRECTION);
 
-        FdoExtension->DmaAdapter->DmaOperations->
+        Status = FdoExtension->DmaAdapter->DmaOperations->
             GetScatterGatherList(FdoExtension->DmaAdapter,
                                  FdoExtension->Device,
                                  RequestReference->Irp->MdlAddress,
@@ -386,6 +386,17 @@ PortPdoIssueRequest(
                                  PortPdoAfterBuildingScatterGatherList,
                                  (PVOID)RequestReference,
                                  RequestReference->WriteToDevice);
+        if (!NT_SUCCESS(Status))
+        {
+            /* The miniport never saw it. Flow control may be locked, so complete it from the DPC. */
+            DPRINT1("No scatter gather list for a transfer of %lu bytes (Status 0x%08lx)\n",
+                    RequestReference->Srb->DataTransferLength, Status);
+            RequestReference->Srb->DataTransferLength = 0;
+            RequestReference->Srb->SrbStatus = SRB_STATUS_BUSY;
+            InterlockedPushEntrySList(&FdoExtension->CompletionList,
+                                      &RequestReference->CompletionEntry);
+            KeInsertQueueDpc(&FdoExtension->Device->Dpc, NULL, NULL);
+        }
 
         /* Restore IRQL */
         KeLowerIrql(OldIrql);
@@ -506,8 +517,8 @@ PortPdoScheduleRequestFlowControlled(
         /* Check FDO flow control status. */
 
         /* If the FDO can't handle more requests, then the request should be queued. */
-        if (FlowControl->IsBusy || FlowControl->IsPaused ||
-            FlowControl->OutstandingRequestCount == FdoExtension->OutstandingRequestMax)
+        if (FdoExtension->FlowControl.IsBusy || FdoExtension->FlowControl.IsPaused ||
+            FdoExtension->FlowControl.OutstandingRequestCount >= FdoExtension->OutstandingRequestMax)
         {
             /* Put into FDO queue */
             InsertHeadList(&FdoExtension->FlowControl.FdoBlockedRequestsListHead,
@@ -517,6 +528,7 @@ PortPdoScheduleRequestFlowControlled(
             * Now the request is in PDO active list, in FDO awaiting queue, not issued.
             * Let it wait until another completion event schedules it.
             */
+            IssueRequest = FALSE;
             break;
         }
 
@@ -724,11 +736,12 @@ PortScheduleComingRequestsOnCompletion(
         NT_ASSERT(FdoExtension->FlowControl.OutstandingRequestCount <=
                   FdoExtension->OutstandingRequestMax);
 
-        /* Call the start routine */
-        PortPdoIssueRequest(PdoExtension, RequestReference);
+        /* Call the start routine. It may be for another unit than the one that just finished. */
+        PortPdoIssueRequest(RequestReference->PdoExtension, RequestReference);
 
-        /* Our task is done */
-        return;
+        /* Our task is done, unless this unit now has nothing left that would start its next request */
+        if (PdoExtension->FlowControl.OutstandingRequestCount != 0)
+            return;
     }
 
     /* FDO's got no request, check the PDO of the just-finished request for awaiting requests */
@@ -749,6 +762,15 @@ PortScheduleComingRequestsOnCompletion(
         ++PdoExtension->FlowControl.OutstandingRequestCount;
         NT_ASSERT(PdoExtension->FlowControl.OutstandingRequestCount <=
                   PdoExtension->OutstandingRequestMax);
+
+        /* The adapter may be full again, then it starts with the next completion on any unit */
+        if (FdoExtension->FlowControl.OutstandingRequestCount >= FdoExtension->OutstandingRequestMax)
+        {
+            InsertHeadList(&FdoExtension->FlowControl.FdoBlockedRequestsListHead,
+                           &RequestReference->FdoEntry);
+            return;
+        }
+        ++FdoExtension->FlowControl.OutstandingRequestCount;
 
         /* FIXME: should be false. Allocate resource if it is determined required */
         if (RequestReference->Srb->SrbExtension == NULL)
