@@ -1238,6 +1238,16 @@ static INT TAB_SetItemBounds (TAB_INFO *infoPtr)
       /* Calculate how wide the tab is depending on the text it contains */
       GetTextExtentPoint32W(hdc, curr->pszText,
                             lstrlenW(curr->pszText), &size);
+#if __WINE_COMCTL32_VERSION == 6
+      /* A look can bring its own letters for tabs, and they are drawn with those */
+      {
+        HTHEME theme = GetWindowTheme(infoPtr->hwnd);
+        RECT rcText;
+        if (theme && SUCCEEDED(GetThemeTextExtent(theme, hdc, TABP_TABITEM, TIS_SELECTED, curr->pszText,
+                                                  lstrlenW(curr->pszText), DT_LEFT | DT_SINGLELINE, NULL, &rcText)))
+          size.cx = max(size.cx, rcText.right - rcText.left);
+      }
+#endif
 
       tabwidth = size.cx + icon_width + 2 * infoPtr->uHItemPadding;
 
