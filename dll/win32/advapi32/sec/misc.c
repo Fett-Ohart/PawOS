@@ -1721,3 +1721,24 @@ TreeResetNamedSecurityInfoA(LPSTR pObjectName,
 }
 
 /* EOF */
+
+
+/* PawOS's access checks don't know conditions, so an entry that depends on one
+ * must not end up in a list: it would allow or deny something else */
+BOOL
+WINAPI
+AddConditionalAce(
+    _Inout_ PACL pAcl,
+    _In_ DWORD dwAceRevision,
+    _In_ DWORD AceFlags,
+    _In_ UCHAR AceType,
+    _In_ DWORD AccessMask,
+    _In_ PSID pSid,
+    _In_ PWCHAR ConditionStr,
+    _Out_ DWORD *ReturnLength)
+{
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}
+
+/* EOF */

@@ -294,13 +294,13 @@ D3DKMTCloseAdapter(_In_ const D3DKMT_CLOSEADAPTER* unnamedParam1)
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
 
-    Status = NtGdiDdDDICloseAdapter(unnamedParam1);
-    if (Status != STATUS_PROCEDURE_NOT_FOUND)
-        return Status;
-
+    /* Our own handles never reach the kernel: dxgkrnl doesn't know them */
     Adapter = D3DKMTEmuGetAdapter(unnamedParam1->hAdapter);
     if (!Adapter)
-        return STATUS_INVALID_PARAMETER;
+    {
+        Status = NtGdiDdDDICloseAdapter(unnamedParam1);
+        return (Status == STATUS_PROCEDURE_NOT_FOUND) ? STATUS_INVALID_PARAMETER : Status;
+    }
 
     InterlockedExchange(&Adapter->InUse, 0);
 
@@ -318,12 +318,11 @@ D3DKMTCreateDevice(_Inout_ D3DKMT_CREATEDEVICE* unnamedParam1)
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
 
-    Status = NtGdiDdDDICreateDevice(unnamedParam1);
-    if (Status != STATUS_PROCEDURE_NOT_FOUND)
-        return Status;
-
     if (!D3DKMTEmuGetAdapter(unnamedParam1->hAdapter))
-        return STATUS_INVALID_PARAMETER;
+    {
+        Status = NtGdiDdDDICreateDevice(unnamedParam1);
+        return (Status == STATUS_PROCEDURE_NOT_FOUND) ? STATUS_INVALID_PARAMETER : Status;
+    }
 
     hDevice = D3DKMTEmuAllocateSlot(D3DKMTEmuDeviceChunks,
                                     sizeof(D3DKMT_EMU_DEVICE),
@@ -355,13 +354,12 @@ D3DKMTDestroyDevice(_In_ const D3DKMT_DESTROYDEVICE* unnamedParam1)
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
 
-    Status = NtGdiDdDDIDestroyDevice(unnamedParam1);
-    if (Status != STATUS_PROCEDURE_NOT_FOUND)
-        return Status;
-
     Device = D3DKMTEmuGetDevice(unnamedParam1->hDevice);
     if (!Device)
-        return STATUS_INVALID_PARAMETER;
+    {
+        Status = NtGdiDdDDIDestroyDevice(unnamedParam1);
+        return (Status == STATUS_PROCEDURE_NOT_FOUND) ? STATUS_INVALID_PARAMETER : Status;
+    }
 
     InterlockedExchange(&Device->InUse, 0);
 
@@ -377,16 +375,15 @@ D3DKMTSetVidPnSourceOwner(_In_ const D3DKMT_SETVIDPNSOURCEOWNER* unnamedParam1)
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
 
-    Status = NtGdiDdDDISetVidPnSourceOwner(unnamedParam1);
-    if (Status != STATUS_PROCEDURE_NOT_FOUND)
-        return Status;
+    if (!D3DKMTEmuGetDevice(unnamedParam1->hDevice))
+    {
+        Status = NtGdiDdDDISetVidPnSourceOwner(unnamedParam1);
+        return (Status == STATUS_PROCEDURE_NOT_FOUND) ? STATUS_INVALID_PARAMETER : Status;
+    }
 
     /* A zero VidPnSourceCount releases ownership, which always succeeds. */
     if (unnamedParam1->VidPnSourceCount == 0)
         return STATUS_SUCCESS;
-
-    if (!D3DKMTEmuGetDevice(unnamedParam1->hDevice))
-        return STATUS_INVALID_PARAMETER;
 
     return STATUS_PROCEDURE_NOT_FOUND;
 }

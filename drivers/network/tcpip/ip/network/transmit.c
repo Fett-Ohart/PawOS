@@ -10,6 +10,8 @@
 
 #include "precomp.h"
 
+#include <firewall.h>
+
 BOOLEAN PrepareNextFragment(PIPFRAGMENT_CONTEXT IFC);
 NTSTATUS IPSendFragment(PNDIS_PACKET NdisPacket,
 			PNEIGHBOR_CACHE_ENTRY NCE,
@@ -237,6 +239,9 @@ NTSTATUS IPSendDatagram(PIP_PACKET IPPacket, PNEIGHBOR_CACHE_ENTRY NCE)
     TI_DbgPrint(MAX_TRACE, ("Called. IPPacket (0x%X)  NCE (0x%X)\n", IPPacket, NCE));
 
     DISPLAY_IP_PACKET(IPPacket);
+
+    /* The answer to this may come in */
+    FwNoteOutgoing(NCE->Interface, IPPacket);
 
     /* Fetch path MTU now, because it may change */
     TI_DbgPrint(MID_TRACE,("PathMTU: %d\n", NCE->Interface->MTU));

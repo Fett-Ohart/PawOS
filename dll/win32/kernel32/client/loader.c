@@ -335,10 +335,21 @@ LoadLibraryExW(LPCWSTR lpLibFileName,
         FreeString = TRUE;
     }
 
-    /* Compute the load path */
-    SearchPath = BaseComputeProcessDllPath((dwFlags & LOAD_WITH_ALTERED_SEARCH_PATH) ?
-                                           DllName.Buffer : NULL,
-                                           NULL);
+    /* Compute the load path, from the LOAD_LIBRARY_SEARCH_* flags if there are any */
+    Status = BasepComputeDllPathFromFlags(DllName.Buffer, dwFlags, &SearchPath);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        if (FreeString) RtlFreeUnicodeString(&DllName);
+        return NULL;
+    }
+
+    if (!SearchPath)
+    {
+        SearchPath = BaseComputeProcessDllPath((dwFlags & LOAD_WITH_ALTERED_SEARCH_PATH) ?
+                                               DllName.Buffer : NULL,
+                                               NULL);
+    }
     if (!SearchPath)
     {
         /* Getting DLL path failed, so set last error, free mem and return */

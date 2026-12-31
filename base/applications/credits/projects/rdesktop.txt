@@ -1,0 +1,8 @@
+Name: rdesktop
+By: Matthew Chapman and contributors
+For: Remote Desktop: use another PC from this one.
+Web: https://github.com/rdesktop/rdesktop
+License: GNU General Public License, version 3 or later
+Text: GPL-3.0.txt
+
+Copyright (C) Matthew Chapman and the rdesktop contributors

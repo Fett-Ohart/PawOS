@@ -1,0 +1,10 @@
+Name: SADIE II Database
+By: AudioLab, University of York
+For: Lets plain headphones play surround sound from games.
+Web: https://zenodo.org/records/12092466
+License: Apache 2.0
+Text: Apache-2.0.txt
+
+Copyright 2018, University of York
+
+PawOS uses 7 of the 8802 measured directions, all turned down by the same amount.

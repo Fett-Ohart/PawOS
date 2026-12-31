@@ -1,0 +1,1100 @@
+/*
+ * PROJECT:     Paw Guard window
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     The one home of the guard: firewall, scanner, and what happened lately
+ *
+ * The firewall lives in tcpip.sys and the scanner in pawguard.exe. Both work without any of this.
+ */
+
+#include "guard.h"
+
+#define WINDOW_CX       760
+#define WINDOW_CY       486
+#define EDGE            28
+#define MAX_SPOTS       48
+#define ROW_CY          46
+#define COLUMN_GAP      36          /* between the three parts of the guard */
+#define COLUMN_CX       ((WINDOW_CX - 2 * EDGE - 2 * COLUMN_GAP) / 3)
+#define COLUMN_Y        130
+
+#define TIMER_LOOK      1
+
+#define WM_CHECKED      (WM_APP + 1)    /* the check of the whole PC is over */
+
+typedef enum _PAGE
+{
+    PageHome,
+    PageVisitors,
+    PageLocker,
+    PageDog,
+    PageAskFirewall,        /* really turn it off? */
+    PageAskScanner,
+    PageAskBack,            /* really give it back? */
+    PageAskErase,
+} PAGE;
+
+typedef enum _ACTION
+{
+    ActNone,
+    ActMain,                /* the big button at the top */
+    ActFirewall,
+    ActScanner,
+    ActVisitors,
+    ActLocker,
+    ActHome,
+    ActFirewallOff,
+    ActScannerOff,
+    ActEventAllow,
+    ActEventBlock,
+    ActRuleSwitch,
+    ActRuleForget,
+    ActAskBack,
+    ActGiveBack,
+    ActDelete,
+    ActDog,
+    ActDogPage,
+    ActLearn,
+    ActHow,                 /* the long explanation, or the notes */
+    ActForgetNote,
+    ActAskErase,
+    ActErase,
+    ActMore,                /* the next part of a long list */
+} ACTION;
+
+typedef struct _WINDOW_DATA
+{
+    PAGE Page;
+    int Scroll;
+    int Rows, Shown;        /* in the list on this page, and how many of them fit */
+
+    /* 0 off, 1 on, -1 can't be reached */
+    int Firewall, Scanner, Dog;
+    BOOL bLearn, bHow;
+    ULONG LearnDays;
+    PAWGUARD_ITEM Chosen;
+    BOOL bFailed;           /* the last thing didn't work */
+
+    SPOT Spots[MAX_SPOTS];
+    int SpotCount;
+    int Hot, Focus;         /* -1 = none */
+    BOOL bKeyboard;         /* only show where the keyboard is once it was used */
+
+    /* The check of the whole PC, on a thread of its own */
+    HANDLE hThread;
+    volatile LONG bStop;
+    volatile LONG Checked, Bad, Skipped;
+    BOOL bDone;             /* a check has finished, show how it went */
+} WINDOW_DATA, *PWINDOW_DATA;
+
+HINSTANCE hApplet;
+
+/* CHECKING THE WHOLE PC ******************************************************/
+
+typedef struct _CHECK
+{
+    PWINDOW_DATA pData;
+    WCHAR szWindows[MAX_PATH];
+} CHECK, *PCHECK;
+
+static
+VOID
+CheckFolder(PCHECK Check, PCWSTR Folder, int Depth)
+{
+    PWINDOW_DATA pData = Check->pData;
+    struct { WIN32_FIND_DATAW Find; WCHAR szPath[PAWGUARD_MAX_PATH]; PAWGUARD_REPLY Reply; } *Work;
+    HANDLE hFind;
+
+    if (Depth > 60 || pData->bStop)
+        return;
+    Work = HeapAlloc(GetProcessHeap(), 0, sizeof(*Work));
+    if (!Work)
+        return;
+
+    if (SUCCEEDED(StringCchPrintfW(Work->szPath, _countof(Work->szPath), L"%s\\*", Folder)) &&
+        (hFind = FindFirstFileW(Work->szPath, &Work->Find)) != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (!wcscmp(Work->Find.cFileName, L".") || !wcscmp(Work->Find.cFileName, L"..") ||
+                (Work->Find.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+                FAILED(StringCchPrintfW(Work->szPath, _countof(Work->szPath), L"%s\\%s", Folder, Work->Find.cFileName)))
+            {
+                continue;
+            }
+            if (Work->Find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            {
+                /* The locker is full of bad files, that's what it's for */
+                if (_wcsicmp(Work->szPath, Check->szWindows))
+                    CheckFolder(Check, Work->szPath, Depth + 1);
+                continue;
+            }
+            if (GuardCall(PawGuardCheckFile, 0, 0, Work->szPath, &Work->Reply) == ERROR_SUCCESS)
+            {
+                InterlockedIncrement(&pData->Checked);
+                if (Work->Reply.Value)
+                    InterlockedIncrement(&pData->Bad);
+            }
+            else
+            {
+                InterlockedIncrement(&pData->Skipped);
+            }
+        } while (!pData->bStop && FindNextFileW(hFind, &Work->Find));
+        FindClose(hFind);
+    }
+    HeapFree(GetProcessHeap(), 0, Work);
+}
+
+typedef struct _CHECK_START
+{
+    HWND hwnd;
+    PWINDOW_DATA pData;
+} CHECK_START, *PCHECK_START;
+
+static
+DWORD
+WINAPI
+CheckThread(PVOID Parameter)
+{
+    CHECK_START Start = *(PCHECK_START)Parameter;
+    WCHAR szDrive[] = L"A:";
+    WCHAR szRoot[] = L"A:\\";
+    CHECK Check;
+
+    HeapFree(GetProcessHeap(), 0, Parameter);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    Check.pData = Start.pData;
+    GetWindowsDirectoryW(Check.szWindows, _countof(Check.szWindows));
+    StringCchCatW(Check.szWindows, _countof(Check.szWindows), L"\\PawGuard");
+
+    for (; szDrive[0] <= L'Z' && !Start.pData->bStop; szDrive[0]++)
+    {
+        szRoot[0] = szDrive[0];
+        if (GetDriveTypeW(szRoot) == DRIVE_FIXED)
+            CheckFolder(&Check, szDrive, 0);
+    }
+    PostMessageW(Start.hwnd, WM_CHECKED, 0, 0);
+    return 0;
+}
+
+static
+VOID
+StartCheck(HWND hwnd, PWINDOW_DATA pData)
+{
+    PCHECK_START Start;
+
+    if (pData->hThread || !(Start = HeapAlloc(GetProcessHeap(), 0, sizeof(*Start))))
+        return;
+    Start->hwnd = hwnd;
+    Start->pData = pData;
+    pData->bStop = pData->Checked = pData->Bad = pData->Skipped = 0;
+    pData->bDone = FALSE;
+    pData->hThread = CreateThread(NULL, 0, CheckThread, Start, 0, NULL);
+    if (!pData->hThread)
+        HeapFree(GetProcessHeap(), 0, Start);
+}
+
+static
+VOID
+EndCheck(PWINDOW_DATA pData)
+{
+    if (pData->hThread)
+    {
+        pData->bStop = TRUE;
+        WaitForSingleObject(pData->hThread, INFINITE);
+        CloseHandle(pData->hThread);
+        pData->hThread = NULL;
+    }
+}
+
+/* DRAWING ********************************************************************/
+
+static
+VOID
+Button(PWINDOW_DATA pData, PCANVAS Canvas, int x, int y, int cx, int cy, PCWSTR Text, LOOK Look, ACTION Action, int Index)
+{
+    RECT rc = { x, y, x + cx, y + cy };
+    int i = pData->SpotCount;
+
+    if (Look == LookLink)
+        rc.right = min(rc.right, x + WordsWidth(Canvas->hdc, Text, FontBold) + 4);
+    if (i < MAX_SPOTS)
+    {
+        pData->Spots[i].rc = rc;
+        pData->Spots[i].Action = Action;
+        pData->Spots[i].Index = Index;
+        pData->SpotCount++;
+    }
+    DrawButton(Canvas, &rc, Text, Look, pData->Hot == i, pData->bKeyboard && pData->Focus == i);
+}
+
+static
+VOID
+Say(PCANVAS Canvas, int x, int y, int cx, int cy, PCWSTR Text, FONT Font, DWORD Color, UINT uFormat)
+{
+    RECT rc = { x, y, x + cx, y + cy };
+    DrawWords(Canvas, &rc, Text, Font, Color, uFormat);
+}
+
+#define ONE_LINE (DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS)
+
+/* The name of a part of the page, with a line after it */
+static
+VOID
+Heading(PCANVAS Canvas, int y, int cx, PCWSTR Text)
+{
+    int cxText = WordsWidth(Canvas->hdc, Text, FontHead);
+
+    Say(Canvas, EDGE, y, cxText + 8, 24, Text, FontHead, COLOR_PINK, ONE_LINE);
+    DrawFadeLine(Canvas, EDGE + cxText + 14, y + 13, cx - cxText - 14, COLOR_PINK);
+}
+
+static
+VOID
+Tile(PWINDOW_DATA pData, PCANVAS Canvas, int Column, UINT idPicture, UINT idName, UINT idText, int State,
+     ACTION ActSwitch, UINT idLink, ACTION ActLink)
+{
+    int cx = COLUMN_CX, x = EDGE + Column * (COLUMN_CX + COLUMN_GAP), y = COLUMN_Y;
+
+    DrawPicture(Canvas, x, y, idPicture, 52);
+    Say(Canvas, x + 64, y + 3, cx - 112, 24, Words(idName, NULL, NULL), FontHead, COLOR_WHITE, ONE_LINE);
+    Say(Canvas, x + 64, y + 27, cx - 64, 18,
+        Words(State == 1 ? IDS_ON : IDS_OFF, NULL, NULL),
+        FontBold, State == 1 ? 0x6FF5E6 : COLOR_AMBER, ONE_LINE);
+    if (State >= 0)
+        Button(pData, Canvas, x + cx - 44, y + 5, 44, 24, L"", State ? LookSwitchOn : LookSwitchOff, ActSwitch, 0);
+    Say(Canvas, x, y + 62, cx, 56, Words(idText, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+    Button(pData, Canvas, x, y + 124, cx, 20, Words(idLink, NULL, NULL), LookLink, ActLink, 0);
+}
+
+static
+VOID
+WhenText(const FILETIME *Time, PWSTR Out, int cchOut)
+{
+    FILETIME Local;
+    SYSTEMTIME st, Now;
+
+    FileTimeToLocalFileTime(Time, &Local);
+    FileTimeToSystemTime(&Local, &st);
+    GetLocalTime(&Now);
+    if (st.wYear == Now.wYear && st.wMonth == Now.wMonth && st.wDay == Now.wDay)
+        GetTimeFormatW(LOCALE_USER_DEFAULT, TIME_NOSECONDS, &st, NULL, Out, cchOut);
+    else
+        GetDateFormatW(LOCALE_USER_DEFAULT, 0, &st, L"MMM d", Out, cchOut);
+}
+
+/* Shown when a list is longer than its place: goes on to the next part, and from the end to the start */
+static
+VOID
+MoreLink(PWINDOW_DATA pData, PCANVAS Canvas, int y, int Shown)
+{
+    PCWSTR Text;
+    int cx;
+
+    pData->Shown = Shown;
+    if (pData->Scroll == 0 && Shown >= pData->Rows)
+        return;
+    Text = Words(pData->Scroll + Shown < pData->Rows ? IDS_MORE : IDS_NEWEST, NULL, NULL);
+    cx = WordsWidth(Canvas->hdc, Text, FontBold);
+    Button(pData, Canvas, WINDOW_CX - EDGE - cx, y, cx + 4, 24, Text, LookLink, ActMore, 0);
+}
+
+static
+VOID
+DrawLately(PWINDOW_DATA pData, PCANVAS Canvas)
+{
+    GUARD_EVENT Events[MAX_EVENTS];
+    int i, y = 324, Count = ReadEvents(Events, MAX_EVENTS);
+
+    Heading(Canvas, 294, 470, Words(IDS_LATELY, NULL, NULL));
+    if (!Count)
+        Say(Canvas, EDGE, y, 600, 30, Words(IDS_LATELY_NONE, NULL, NULL), FontText, COLOR_SOFT, ONE_LINE);
+
+    pData->Rows = Count;
+    for (i = pData->Scroll; i < Count && y + ROW_CY <= WINDOW_CY - 8; i++, y += ROW_CY)
+    {
+        PGUARD_EVENT Event = &Events[i];
+        PCWSTR Name = FileName(Event->Path), Title, Sub;
+        BOOL bVisitor = Event->Kind == EventVisitor, bBark = Event->Kind == EventBark;
+        ULONG Decision = bVisitor ? FirewallDecision(Event->Path) : 0;
+        WCHAR szWhen[32] = L"";
+
+        if (bVisitor)
+        {
+            Title = Words(IDS_EV_VISITOR, Name, NULL);
+            Sub = Words(Decision == PAWFW_ALLOW ? IDS_EV_LET_IN : IDS_EV_KEPT_OUT, NULL, NULL);
+        }
+        else if (bBark)
+        {
+            Title = Words(IDS_EV_BARK, Name, NULL);
+            Sub = Words(IDS_EV_BARK_SUB + Event->Bark, NULL, NULL);
+        }
+        else
+        {
+            Title = Words(Event->Kind == EventLocked ? IDS_EV_LOCKED : IDS_EV_STOPPED, Name, NULL);
+            Sub = Words(Event->Kind == EventLocked ? IDS_EV_LOCKED_SUB : IDS_EV_STOPPED_SUB, Event->Name, NULL);
+        }
+        DrawPicture(Canvas, EDGE, y + 4, bVisitor ? IDP_APP : bBark ? IDP_DOG_SMALL : IDP_SHIELD, 40);
+        Say(Canvas, EDGE + 52, y + 5, 390, 19, Title, FontBold, COLOR_WHITE, ONE_LINE);
+        Say(Canvas, EDGE + 52, y + 23, 390, 18, Sub, FontText, COLOR_SOFT, ONE_LINE);
+        if (bVisitor)
+        {
+            Button(pData, Canvas, WINDOW_CX - EDGE - 210, y + 9, 124, 28,
+                   Words(Decision == PAWFW_ALLOW ? IDS_KEEP_OUT : IDS_LET_IN, NULL, NULL), LookPlain,
+                   Decision == PAWFW_ALLOW ? ActEventBlock : ActEventAllow, i);
+        }
+        WhenText(&Event->Time, szWhen, _countof(szWhen));
+        Say(Canvas, WINDOW_CX - EDGE - 76, y + 9, 76, 28, szWhen, FontText, COLOR_SOFT, ONE_LINE | DT_RIGHT);
+    }
+    MoreLink(pData, Canvas, 294, i - pData->Scroll);
+}
+
+static
+VOID
+DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
+{
+    WCHAR szChecked[32], szBad[16], szResult[300];
+    BOOL bAll = pData->Firewall == 1 && pData->Scanner == 1;
+    BOOL bUnknown = pData->Firewall < 0 || pData->Scanner < 0;
+    PCWSTR Title, Sub, Main;
+
+    StringCchPrintfW(szChecked, _countof(szChecked), L"%ld", pData->Checked);
+    StringCchPrintfW(szBad, _countof(szBad), L"%ld", pData->Bad);
+    if (pData->hThread)
+    {
+        Title = Words(IDS_CHECKING, NULL, NULL);
+        Sub = Words(IDS_CHECKING_SUB, szChecked, NULL);
+        Main = Words(IDS_STOP, NULL, NULL);
+    }
+    else if (bUnknown)
+    {
+        Title = Words(IDS_UNKNOWN, NULL, NULL);
+        Sub = Words(IDS_UNKNOWN_SUB, NULL, NULL);
+        Main = NULL;
+    }
+    else if (!bAll)
+    {
+        Title = Words(IDS_PARTLY, NULL, NULL);
+        Sub = Words(IDS_PARTLY_SUB, NULL, NULL);
+        Main = Words(IDS_TURN_ALL_ON, NULL, NULL);
+    }
+    else
+    {
+        Title = Words(IDS_SAFE, NULL, NULL);
+        Sub = Words(IDS_SAFE_SUB, NULL, NULL);
+        if (pData->bDone)
+        {
+            StringCchCopyW(szResult, _countof(szResult),
+                           Words(pData->Bad ? IDS_CHECKED_FOUND : IDS_CHECKED_CLEAN, szChecked, szBad));
+            if (pData->Skipped)
+            {
+                StringCchPrintfW(szBad, _countof(szBad), L"%ld", pData->Skipped);
+                StringCchCatW(szResult, _countof(szResult), L" ");
+                StringCchCatW(szResult, _countof(szResult), Words(IDS_CHECKED_SKIPPED, szBad, NULL));
+            }
+            Sub = szResult;
+        }
+        Main = Words(IDS_CHECK_PC, NULL, NULL);
+    }
+    if (pData->bFailed)
+        Sub = Words(IDS_FAILED, NULL, NULL);
+
+    DrawPicture(Canvas, EDGE, 16, IDP_SHIELD_BIG, 96);
+    Say(Canvas, EDGE + 112, 26, 410, 40, Title, FontTitle, bAll || pData->hThread ? COLOR_WHITE : COLOR_AMBER, ONE_LINE);
+    Say(Canvas, EDGE + 112, 68, 400, 36, Sub, FontText, COLOR_SOFT, DT_WORDBREAK);
+    if (Main)
+        Button(pData, Canvas, WINDOW_CX - EDGE - 168, 44, 168, 40, Main, pData->hThread ? LookPlain : LookMain, ActMain, 0);
+
+    Tile(pData, Canvas, 0, IDP_NET, IDS_FIREWALL, IDS_FIREWALL_TEXT, pData->Firewall,
+         ActFirewall, IDS_FIREWALL_LINK, ActVisitors);
+    Tile(pData, Canvas, 1, IDP_SCAN, IDS_SCANNER, IDS_SCANNER_TEXT, pData->Scanner,
+         ActScanner, IDS_SCANNER_LINK, ActLocker);
+    Tile(pData, Canvas, 2, IDP_DOG, IDS_DOG, IDS_DOG_TEXT, pData->Dog,
+         ActDog, IDS_DOG_LINK, ActDogPage);
+    DrawLately(pData, Canvas);
+}
+
+/* The top of every page but the first */
+static
+VOID
+DrawPageTop(PWINDOW_DATA pData, PCANVAS Canvas, UINT idPicture, PCWSTR Title, PCWSTR Sub)
+{
+    DrawPicture(Canvas, EDGE, 22, idPicture, 46);
+    Say(Canvas, EDGE + 62, 18, 520, 34, Title, FontTitle, COLOR_WHITE, ONE_LINE);
+    Say(Canvas, EDGE + 62, 54, 620, 40, pData->bFailed ? Words(IDS_FAILED, NULL, NULL) : Sub,
+        FontText, pData->bFailed ? COLOR_AMBER : COLOR_SOFT, DT_WORDBREAK);
+}
+
+static
+VOID
+DrawVisitors(PWINDOW_DATA pData, PCANVAS Canvas)
+{
+    WCHAR szPath[PAWFW_MAX_PATH];
+    PAWFW_RULE Rule;
+    ULONG Index;
+    int y = 104, Shown = 0;
+
+    DrawPageTop(pData, Canvas, IDP_NET, Words(IDS_VISITORS, NULL, NULL), Words(IDS_VISITORS_SUB, NULL, NULL));
+    for (Index = 0; Index < PAWFW_MAX_RULES; Index++)
+    {
+        if (!FirewallCall(IOCTL_PAWFW_GET_RULE, &Index, sizeof(Index), &Rule, sizeof(Rule)))
+            break;
+        if ((int)Index < pData->Scroll || y + ROW_CY > WINDOW_CY - 60)
+            continue;
+
+        FriendlyPath(Rule.Program, szPath, _countof(szPath));
+        DrawPicture(Canvas, EDGE, y + 4, IDP_APP, 40);
+        Say(Canvas, EDGE + 52, y + 5, 400, 19, FileName(szPath), FontBold, COLOR_WHITE, ONE_LINE);
+        Say(Canvas, EDGE + 52, y + 23, 400, 18, szPath, FontText, COLOR_SOFT, ONE_LINE | DT_PATH_ELLIPSIS);
+        Button(pData, Canvas, WINDOW_CX - EDGE - 230, y + 9, 124, 28,
+               Words(Rule.Action == PAWFW_ALLOW ? IDS_KEEP_OUT : IDS_LET_IN, NULL, NULL), LookPlain, ActRuleSwitch, Index);
+        Button(pData, Canvas, WINDOW_CX - EDGE - 96, y + 9, 96, 28, Words(IDS_FORGET, NULL, NULL), LookPlain, ActRuleForget, Index);
+        y += ROW_CY;
+        Shown++;
+    }
+    pData->Rows = Index;
+    MoreLink(pData, Canvas, WINDOW_CY - 46, Shown);
+    if (!Index)
+        Say(Canvas, EDGE + 62, y, 600, 30, Words(IDS_VISITORS_NONE, NULL, NULL), FontBold, COLOR_WHITE, ONE_LINE);
+    Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
+}
+
+static
+VOID
+DrawLocker(PWINDOW_DATA pData, PCANVAS Canvas)
+{
+    PAWGUARD_REPLY Reply;
+    ULONG Index;
+    int y = 104, Shown = 0;
+
+    DrawPageTop(pData, Canvas, IDP_SCAN, Words(IDS_LOCKER, NULL, NULL), Words(IDS_LOCKER_SUB, NULL, NULL));
+    for (Index = 0; Index < 1000; Index++)
+    {
+        if (GuardCall(PawGuardGetLocked, Index, 0, NULL, &Reply) != ERROR_SUCCESS)
+            break;
+        if ((int)Index < pData->Scroll || y + ROW_CY > WINDOW_CY - 60)
+            continue;
+
+        DrawPicture(Canvas, EDGE, y + 4, IDP_SHIELD, 40);
+        Say(Canvas, EDGE + 52, y + 5, 400, 19, FileName(Reply.Item.Path), FontBold, COLOR_WHITE, ONE_LINE);
+        Say(Canvas, EDGE + 52, y + 23, 400, 18, Words(IDS_EV_LOCKED_SUB, Reply.Item.Name, NULL), FontText, COLOR_SOFT, ONE_LINE);
+        Button(pData, Canvas, WINDOW_CX - EDGE - 230, y + 9, 124, 28, Words(IDS_GIVE_BACK, NULL, NULL), LookPlain, ActAskBack, Index);
+        Button(pData, Canvas, WINDOW_CX - EDGE - 96, y + 9, 96, 28, Words(IDS_DELETE, NULL, NULL), LookPlain, ActDelete, Index);
+        y += ROW_CY;
+        Shown++;
+    }
+    pData->Rows = Index;
+    MoreLink(pData, Canvas, WINDOW_CY - 46, Shown);
+    if (!Index)
+        Say(Canvas, EDGE + 62, y, 600, 30, Words(IDS_LOCKER_NONE, NULL, NULL), FontBold, COLOR_WHITE, ONE_LINE);
+    Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
+}
+
+static
+VOID
+DrawDog(PWINDOW_DATA pData, PCANVAS Canvas)
+{
+    static PAWGUARD_REPLY Reply;
+    WCHAR szNumber[16], szDay[32];
+    SYSTEMTIME st;
+    PCWSTR Text;
+    DWORD Color = COLOR_WHITE;
+    ULONG Index;
+    int y = 252, Shown = 0, cx;
+
+    DrawPageTop(pData, Canvas, IDP_DOG, Words(IDS_DOG_PAGE, NULL, NULL), Words(IDS_DOG_PAGE_SUB, NULL, NULL));
+
+    Say(Canvas, EDGE + 62, 100, 400, 24, Words(IDS_LEARN, NULL, NULL), FontHead, COLOR_WHITE, ONE_LINE);
+    Say(Canvas, EDGE + 62, 127, 540, 40, Words(IDS_LEARN_SUB, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+    if (pData->Dog >= 0)
+        Button(pData, Canvas, WINDOW_CX - EDGE - 44, 102, 44, 24, L"", pData->bLearn ? LookSwitchOn : LookSwitchOff, ActLearn, 0);
+    StringCchPrintfW(szNumber, _countof(szNumber), L"%lu", pData->LearnDays);
+    if (!pData->bLearn)
+        Text = Words(IDS_LEARN_OFF, NULL, NULL);
+    else if (pData->Dog != 1)
+        Text = Words(IDS_LEARN_DOG_OFF, NULL, NULL), Color = COLOR_AMBER;
+    else
+        Text = Words(pData->LearnDays ? IDS_LEARN_WAIT : IDS_LEARN_READY, szNumber, NULL);
+    Say(Canvas, EDGE + 62, 172, 440, 20, Text, FontBold, Color, ONE_LINE);
+    Text = Words(pData->bHow ? IDS_HOW_CLOSE : IDS_HOW, NULL, NULL);
+    cx = WordsWidth(Canvas->hdc, Text, FontBold);
+    Button(pData, Canvas, WINDOW_CX - EDGE - cx, 172, cx + 4, 20, Text, LookLink, ActHow, 0);
+
+    pData->Rows = pData->Shown = 0;
+    if (pData->bHow)
+    {
+        Heading(Canvas, 212, 640, Words(IDS_HOW_TITLE, NULL, NULL));
+        Say(Canvas, EDGE, 244, 680, 40, Words(IDS_HOW_TEXT1, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        Say(Canvas, EDGE, 302, 680, 40, Words(IDS_HOW_TEXT2, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        Say(Canvas, EDGE, 360, 680, 40, Words(IDS_HOW_TEXT3, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+    }
+    else
+    {
+        Heading(Canvas, 212, 640, Words(IDS_NOTES, NULL, NULL));
+        for (Index = 0; Index < 5000; Index++)
+        {
+            /* Behind the visible ones, only ask if there is one more */
+            if ((int)Index >= pData->Scroll && y + ROW_CY > WINDOW_CY - 56)
+            {
+                if (GuardCall(PawGuardGetNote, Index, 0, NULL, &Reply) == ERROR_SUCCESS)
+                    Index++;
+                break;
+            }
+            if ((int)Index < pData->Scroll)
+                continue;
+            if (GuardCall(PawGuardGetNote, Index, 0, NULL, &Reply) != ERROR_SUCCESS)
+                break;
+
+            FileTimeToSystemTime((PFILETIME)&Reply.Item.Time, &st);
+            szDay[0] = 0;
+            GetDateFormatW(LOCALE_USER_DEFAULT, 0, &st, L"MMM d", szDay, _countof(szDay));
+            StringCchPrintfW(szNumber, _countof(szNumber), L"%lu", Reply.Item.Level);
+            DrawPicture(Canvas, EDGE, y + 4, IDP_APP, 40);
+            Say(Canvas, EDGE + 52, y + 5, 520, 19, FileName(Reply.Item.Path), FontBold, COLOR_WHITE, ONE_LINE);
+            Say(Canvas, EDGE + 52, y + 23, 520, 18, Words(Reply.Item.Level == 1 ? IDS_NOTE_SUB1 : IDS_NOTE_SUB, szNumber, szDay),
+                FontText, COLOR_SOFT, ONE_LINE);
+            Button(pData, Canvas, WINDOW_CX - EDGE - 96, y + 9, 96, 28, Words(IDS_FORGET, NULL, NULL), LookPlain, ActForgetNote, Index);
+            y += ROW_CY;
+            Shown++;
+        }
+        pData->Rows = Index;
+        MoreLink(pData, Canvas, WINDOW_CY - 46, Shown);
+        if (!Shown && !pData->Scroll)
+            Say(Canvas, EDGE, y, 600, 24, Words(IDS_NOTES_NONE, NULL, NULL), FontText, COLOR_SOFT, ONE_LINE);
+        else
+            Button(pData, Canvas, EDGE + 122, WINDOW_CY - 50, 150, 34, Words(IDS_ERASE, NULL, NULL), LookPlain, ActAskErase, 0);
+    }
+    Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
+}
+
+/* A question in the middle of the window. The safe answer is the teal one, and Enter gives it. */
+static
+VOID
+DrawQuestion(PWINDOW_DATA pData, PCANVAS Canvas)
+{
+    PCWSTR Title, Sub, Yes;
+    ACTION ActYes, ActNo = ActHome;
+    UINT idPicture = IDP_NET, idNo = IDS_KEEP_ON;
+
+    if (pData->Page == PageAskFirewall)
+    {
+        Title = Words(IDS_OFF_FIREWALL, NULL, NULL);
+        Sub = Words(IDS_OFF_FIREWALL_SUB, NULL, NULL);
+        Yes = Words(IDS_TURN_OFF, NULL, NULL);
+        ActYes = ActFirewallOff;
+    }
+    else if (pData->Page == PageAskScanner)
+    {
+        idPicture = IDP_SCAN;
+        Title = Words(IDS_OFF_SCANNER, NULL, NULL);
+        Sub = Words(IDS_OFF_SCANNER_SUB, NULL, NULL);
+        Yes = Words(IDS_TURN_OFF, NULL, NULL);
+        ActYes = ActScannerOff;
+    }
+    else if (pData->Page == PageAskErase)
+    {
+        idPicture = IDP_DOG;
+        idNo = IDS_ERASE_KEEP;
+        Title = Words(IDS_ERASE_TITLE, NULL, NULL);
+        Sub = Words(IDS_ERASE_SUB, NULL, NULL);
+        Yes = Words(IDS_ERASE, NULL, NULL);
+        ActYes = ActErase;
+        ActNo = ActDogPage;
+    }
+    else
+    {
+        idPicture = IDP_SHIELD;
+        idNo = IDS_LEAVE_LOCKED;
+        Title = Words(IDS_BACK_TITLE, FileName(pData->Chosen.Path), NULL);
+        Sub = Words(IDS_BACK_SUB, pData->Chosen.Name, NULL);
+        Yes = Words(IDS_GIVE_BACK, NULL, NULL);
+        ActYes = ActGiveBack;
+        ActNo = ActLocker;
+    }
+
+    DrawPicture(Canvas, 110, 140, idPicture, 46);
+    Say(Canvas, 176, 134, 480, 40, Title, FontTitle, COLOR_WHITE, ONE_LINE);
+    Say(Canvas, 176, 182, 460, 80, Sub, FontText, COLOR_SOFT, DT_WORDBREAK);
+    Button(pData, Canvas, 176, 262, 170, 38, Words(idNo, NULL, NULL), LookMain, ActNo, 0);
+    Button(pData, Canvas, 360, 262, 140, 38, Yes, LookPlain, ActYes, 0);
+}
+
+static
+VOID
+PaintWindow(HWND hwnd, PWINDOW_DATA pData)
+{
+    PAINTSTRUCT ps;
+    CANVAS Canvas;
+    HDC hdc = BeginPaint(hwnd, &ps);
+    POINT pt = { 0, 0 };
+
+    pData->SpotCount = 0;
+    if (CanvasCreate(&Canvas, hdc, WINDOW_CX, WINDOW_CY))
+    {
+        ClientToScreen(hwnd, &pt);
+        DrawBackground(&Canvas, hdc, pt.x, pt.y);
+        switch (pData->Page)
+        {
+            case PageHome:      DrawHome(pData, &Canvas); break;
+            case PageVisitors:  DrawVisitors(pData, &Canvas); break;
+            case PageLocker:    DrawLocker(pData, &Canvas); break;
+            case PageDog:       DrawDog(pData, &Canvas); break;
+            default:            DrawQuestion(pData, &Canvas); break;
+        }
+        BitBlt(hdc, 0, 0, WINDOW_CX, WINDOW_CY, Canvas.hdc, 0, 0, SRCCOPY);
+        CanvasDelete(&Canvas);
+    }
+    EndPaint(hwnd, &ps);
+}
+
+/* WHAT THE BUTTONS DO ********************************************************/
+
+static
+VOID
+LookAgain(HWND hwnd, PWINDOW_DATA pData)
+{
+    PAWGUARD_REPLY Reply;
+    PAWFW_STATUS Status;
+
+    pData->Firewall = -1;
+    if (FirewallCall(IOCTL_PAWFW_GET_STATUS, NULL, 0, &Status, sizeof(Status)))
+        pData->Firewall = Status.Enabled ? 1 : 0;
+    pData->Scanner = pData->Dog = -1;
+    if (GuardCall(PawGuardStatus, 0, 0, NULL, &Reply) == ERROR_SUCCESS)
+    {
+        pData->Scanner = Reply.Status.Enabled ? 1 : 0;
+        pData->Dog = Reply.Status.Dog ? 1 : 0;
+        pData->bLearn = Reply.Status.Learn != 0;
+        pData->LearnDays = Reply.Status.LearnDays;
+    }
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static
+BOOL
+SwitchFirewall(ULONG Enable)
+{
+    return FirewallCall(IOCTL_PAWFW_SET_ENABLED, &Enable, sizeof(Enable), NULL, 0);
+}
+
+static
+BOOL
+SwitchScanner(ULONG Enable)
+{
+    PAWGUARD_REPLY Reply;
+    return GuardCall(PawGuardSetEnabled, Enable, 0, NULL, &Reply) == ERROR_SUCCESS;
+}
+
+static
+VOID
+GoTo(PWINDOW_DATA pData, PAGE Page)
+{
+    pData->Page = Page;
+    pData->Scroll = 0;
+    pData->Hot = -1;
+    /* On a question Enter gives the safe answer */
+    pData->Focus = Page >= PageAskFirewall ? 0 : -1;
+}
+
+static
+VOID
+Press(HWND hwnd, PWINDOW_DATA pData, ACTION Action, int Index)
+{
+    GUARD_EVENT Events[MAX_EVENTS];
+    PAWGUARD_REPLY Reply;
+    PAWFW_RULE Rule;
+    BOOL bOk = TRUE;
+
+    switch (Action)
+    {
+        case ActMain:
+            if (pData->hThread)
+            {
+                pData->bStop = TRUE;
+            }
+            else if (pData->Firewall == 1 && pData->Scanner == 1)
+            {
+                StartCheck(hwnd, pData);
+            }
+            else
+            {
+                if (pData->Firewall == 0)
+                    bOk = SwitchFirewall(TRUE);
+                if (pData->Scanner == 0)
+                    bOk = SwitchScanner(TRUE) && bOk;
+            }
+            break;
+
+        case ActFirewall:
+            if (pData->Firewall == 1)
+                GoTo(pData, PageAskFirewall);
+            else
+                bOk = SwitchFirewall(TRUE);
+            break;
+
+        case ActScanner:
+            if (pData->Scanner == 1)
+                GoTo(pData, PageAskScanner);
+            else
+                bOk = SwitchScanner(TRUE);
+            break;
+
+        case ActFirewallOff:
+            bOk = SwitchFirewall(FALSE);
+            GoTo(pData, PageHome);
+            break;
+
+        case ActScannerOff:
+            bOk = SwitchScanner(FALSE);
+            GoTo(pData, PageHome);
+            break;
+
+        case ActVisitors:
+            GoTo(pData, PageVisitors);
+            break;
+
+        case ActLocker:
+            GoTo(pData, PageLocker);
+            break;
+
+        case ActDog:
+            bOk = GuardCall(PawGuardSetDog, pData->Dog != 1, 0, NULL, &Reply) == ERROR_SUCCESS;
+            break;
+
+        case ActDogPage:
+            pData->bHow = FALSE;
+            GoTo(pData, PageDog);
+            break;
+
+        case ActLearn:
+            bOk = GuardCall(PawGuardSetLearn, !pData->bLearn, 0, NULL, &Reply) == ERROR_SUCCESS;
+            break;
+
+        case ActHow:
+            pData->bHow = !pData->bHow;
+            pData->Scroll = 0;
+            break;
+
+        case ActForgetNote:
+            bOk = GuardCall(PawGuardGetNote, Index, 0, NULL, &Reply) == ERROR_SUCCESS;
+            if (bOk)
+            {
+                pData->Chosen = Reply.Item;
+                bOk = GuardCall(PawGuardForgetNotes, 0, 0, pData->Chosen.Path, &Reply) == ERROR_SUCCESS;
+            }
+            pData->Scroll = 0;
+            break;
+
+        case ActAskErase:
+            GoTo(pData, PageAskErase);
+            break;
+
+        case ActErase:
+            bOk = GuardCall(PawGuardForgetNotes, 0, 0, NULL, &Reply) == ERROR_SUCCESS;
+            GoTo(pData, PageDog);
+            break;
+
+        case ActHome:
+            GoTo(pData, PageHome);
+            break;
+
+        case ActEventAllow:
+        case ActEventBlock:
+            if (Index < (int)ReadEvents(Events, MAX_EVENTS))
+                bOk = FirewallDecide(Events[Index].Path, Action == ActEventAllow ? PAWFW_ALLOW : PAWFW_BLOCK);
+            break;
+
+        case ActRuleSwitch:
+        case ActRuleForget:
+            if (Action == ActRuleForget)
+                pData->Scroll = 0;
+            bOk = FirewallCall(IOCTL_PAWFW_GET_RULE, &Index, sizeof(ULONG), &Rule, sizeof(Rule)) &&
+                  FirewallDecide(Rule.Program, Action == ActRuleForget ? PAWFW_FORGET :
+                                               Rule.Action == PAWFW_ALLOW ? PAWFW_BLOCK : PAWFW_ALLOW);
+            break;
+
+        case ActAskBack:
+            bOk = GuardCall(PawGuardGetLocked, Index, 0, NULL, &Reply) == ERROR_SUCCESS;
+            if (bOk)
+            {
+                pData->Chosen = Reply.Item;
+                GoTo(pData, PageAskBack);
+            }
+            break;
+
+        case ActGiveBack:
+            bOk = GuardCall(PawGuardGiveBack, 0, pData->Chosen.Id, NULL, &Reply) == ERROR_SUCCESS;
+            GoTo(pData, PageLocker);
+            break;
+
+        case ActDelete:
+            pData->Scroll = 0;
+            bOk = GuardCall(PawGuardGetLocked, Index, 0, NULL, &Reply) == ERROR_SUCCESS &&
+                  GuardCall(PawGuardDelete, 0, Reply.Item.Id, NULL, &Reply) == ERROR_SUCCESS;
+            break;
+
+        case ActMore:
+            pData->Scroll += pData->Shown;
+            if (!pData->Shown || pData->Scroll >= pData->Rows)
+                pData->Scroll = 0;
+            break;
+
+        default:
+            return;
+    }
+    pData->bFailed = !bOk;
+    LookAgain(hwnd, pData);
+}
+
+static
+int
+SpotAt(PWINDOW_DATA pData, LPARAM lParam)
+{
+    POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
+    int i;
+
+    for (i = 0; i < pData->SpotCount; i++)
+    {
+        if (PtInRect(&pData->Spots[i].rc, pt))
+            return i;
+    }
+    return -1;
+}
+
+static
+VOID
+KeyPressed(HWND hwnd, PWINDOW_DATA pData, WPARAM wKey)
+{
+    switch (wKey)
+    {
+        case VK_TAB:
+        case VK_RIGHT:
+        case VK_LEFT:
+            if (pData->SpotCount)
+            {
+                BOOL bBack = wKey == VK_LEFT || (wKey == VK_TAB && GetKeyState(VK_SHIFT) < 0);
+
+                if (pData->Focus < 0)
+                    pData->Focus = bBack ? pData->SpotCount - 1 : 0;
+                else
+                    pData->Focus = (pData->Focus + (bBack ? pData->SpotCount - 1 : 1)) % pData->SpotCount;
+            }
+            pData->bKeyboard = TRUE;
+            break;
+
+        case VK_RETURN:
+        case VK_SPACE:
+            if (pData->Focus >= 0 && pData->Focus < pData->SpotCount)
+                Press(hwnd, pData, pData->Spots[pData->Focus].Action, pData->Spots[pData->Focus].Index);
+            break;
+
+        case VK_UP:
+            pData->Scroll = max(pData->Scroll - 1, 0);
+            break;
+
+        case VK_DOWN:
+            pData->Scroll = min(pData->Scroll + 1, max(pData->Rows - 1, 0));
+            break;
+
+        case VK_ESCAPE:
+            if (pData->Page == PageHome)
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            else
+                GoTo(pData, pData->Page == PageAskBack ? PageLocker :
+                            pData->Page == PageAskErase ? PageDog : PageHome);
+            break;
+
+        default:
+            return;
+    }
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static
+LRESULT
+CALLBACK
+GuardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    PWINDOW_DATA pData = (PWINDOW_DATA)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    int i;
+
+    switch (uMsg)
+    {
+        case WM_CREATE:
+            pData = ((LPCREATESTRUCTW)lParam)->lpCreateParams;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)pData);
+            LookAgain(hwnd, pData);
+            SetTimer(hwnd, TIMER_LOOK, 1000, NULL);
+            return 0;
+
+        case WM_TIMER:
+            LookAgain(hwnd, pData);
+            return 0;
+
+        case WM_CHECKED:
+            pData->bDone = !pData->bStop;
+            EndCheck(pData);
+            LookAgain(hwnd, pData);
+            return 0;
+
+        case WM_EXITSIZEMOVE:
+        case WM_SETTINGCHANGE:
+        case WM_DISPLAYCHANGE:
+            ForgetBackground();
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
+
+        case WM_ERASEBKGND:
+            return 1;
+
+        case WM_PAINT:
+            PaintWindow(hwnd, pData);
+            return 0;
+
+        case WM_MOUSEMOVE:
+            i = SpotAt(pData, lParam);
+            if (i != pData->Hot)
+            {
+                TRACKMOUSEEVENT Track = { sizeof(Track), TME_LEAVE, hwnd, 0 };
+
+                TrackMouseEvent(&Track);
+                pData->Hot = i;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+
+        case WM_MOUSELEAVE:
+            pData->Hot = -1;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+
+        case WM_SETCURSOR:
+            if (LOWORD(lParam) == HTCLIENT && pData && pData->Hot >= 0)
+            {
+                SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_HAND));
+                return TRUE;
+            }
+            break;
+
+        case WM_LBUTTONUP:
+            i = SpotAt(pData, lParam);
+            pData->bKeyboard = FALSE;
+            if (i >= 0)
+                Press(hwnd, pData, pData->Spots[i].Action, pData->Spots[i].Index);
+            return 0;
+
+        case WM_MOUSEWHEEL:
+            KeyPressed(hwnd, pData, (short)HIWORD(wParam) > 0 ? VK_UP : VK_DOWN);
+            return 0;
+
+        case WM_KEYDOWN:
+            KeyPressed(hwnd, pData, wParam);
+            return 0;
+
+        case WM_DESTROY:
+            KillTimer(hwnd, TIMER_LOOK);
+            EndCheck(pData);
+            ForgetBackground();
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
+VOID
+ShowGuardWindow(HWND hwndParent, BOOL bCheck)
+{
+    static const WCHAR szClass[] = L"PawGuardWindow";
+    const DWORD dwStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT rc = { 0, 0, WINDOW_CX, WINDOW_CY }, rcWork;
+    PWINDOW_DATA pData;
+    WNDCLASSW wc;
+    HWND hwnd;
+    MSG msg;
+
+    /* One is enough */
+    hwnd = FindWindowW(szClass, NULL);
+    if (hwnd)
+    {
+        ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+        return;
+    }
+
+    ZeroMemory(&wc, sizeof(wc));
+    wc.lpfnWndProc = GuardWndProc;
+    wc.hInstance = hApplet;
+    wc.hIcon = LoadIconW(hApplet, MAKEINTRESOURCEW(IDI_GUARD));
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    wc.lpszClassName = szClass;
+    RegisterClassW(&wc);
+
+    pData = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*pData));
+    if (!pData)
+        return;
+    pData->Hot = pData->Focus = -1;
+
+    AdjustWindowRect(&rc, dwStyle, FALSE);
+    OffsetRect(&rc, -rc.left, -rc.top);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &rcWork, 0);
+    hwnd = CreateWindowExW(0, szClass, Words(IDS_CPLNAME, NULL, NULL), dwStyle,
+                           max((rcWork.left + rcWork.right - rc.right) / 2, rcWork.left),
+                           max((rcWork.top + rcWork.bottom - rc.bottom) / 2, rcWork.top),
+                           rc.right, rc.bottom, hwndParent, NULL, hApplet, pData);
+    if (hwnd)
+    {
+        if (bCheck && pData->Scanner == 1)
+            StartCheck(hwnd, pData);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        while (GetMessageW(&msg, NULL, 0, 0) > 0)
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, pData);
+}
+
+/* CONTROL PANEL **************************************************************/
+
+LONG
+CALLBACK
+CPlApplet(HWND hwndCPl, UINT uMsg, LPARAM lParam1, LPARAM lParam2)
+{
+    CPLINFO *pInfo;
+
+    switch (uMsg)
+    {
+        case CPL_INIT:
+            return TRUE;
+
+        case CPL_GETCOUNT:
+            return 1;
+
+        case CPL_INQUIRE:
+            pInfo = (CPLINFO*)lParam2;
+            pInfo->lData = 0;
+            pInfo->idIcon = IDI_GUARD;
+            pInfo->idName = IDS_CPLNAME;
+            pInfo->idInfo = IDS_CPLDESCRIPTION;
+            break;
+
+        case CPL_DBLCLK:
+            /* In a process of its own, so that control.exe doesn't add a second taskbar button */
+            OpenGuardWindow(FALSE);
+            break;
+    }
+    return FALSE;
+}
+
+BOOL
+WINAPI
+DllMain(HINSTANCE hinstDLL, DWORD dwReason, LPVOID lpvReserved)
+{
+    if (dwReason == DLL_PROCESS_ATTACH)
+    {
+        hApplet = hinstDLL;
+        DisableThreadLibraryCalls(hinstDLL);
+    }
+    return TRUE;
+}

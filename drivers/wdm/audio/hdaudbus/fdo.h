@@ -163,6 +163,7 @@ typedef struct _FDO_CONTEXT
     HDAC_RB corb;
     HDAC_RB rirb;
     BOOL processRirb;
+    KSPIN_LOCK rirbLock; //Guards the list of commands that wait for their response
 
     UINT8 *rb; //CORB and RIRB buffers
     PVOID posbuf;

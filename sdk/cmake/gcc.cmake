@@ -62,6 +62,12 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     if(CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 14)
         add_compile_options(-Wno-error=incompatible-pointer-types -Wno-error=int-conversion)
     endif()
+
+# PSEH on x64 marks a _SEH2_TRY by the addresses of two labels. GCC moves rare
+# branches and loops out of that range, and such a block then protects nothing.
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND ARCH STREQUAL "amd64")
+    add_compile_options(-fno-reorder-blocks)
+endif()
     if (DBG)
         add_compile_options("$<$<COMPILE_LANGUAGE:C>:-Wold-style-declaration>")
     endif()
@@ -280,6 +286,11 @@ if(ARCH STREQUAL "i386")
 elseif(ARCH STREQUAL "amd64")
     if (CMAKE_C_COMPILER_ID STREQUAL "GNU")
         add_compile_options(-mpreferred-stack-boundary=4)
+        # A _SEH2_TRY block is the code between two labels (pseh2_64.h). If GCC moves a loop
+        # or a rare branch elsewhere, that code is outside, and an exception that should be
+        # caught there becomes a blue screen, such as in cdfs when the CD is changed.
+        # sdk/tools/seh_audit.py finds blocks where it still happens.
+        add_compile_options(-fno-reorder-blocks)
     endif()
 elseif(ARCH STREQUAL "arm64")
     add_compile_options(-mstrict-align)

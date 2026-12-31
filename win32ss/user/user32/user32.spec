@@ -365,6 +365,8 @@
 @ stdcall -version=0x602+ GetPointerTouchInfo(long ptr)
 @ stdcall -version=0x602+ GetPointerTouchInfoHistory(long ptr ptr)
 @ stdcall -version=0x602+ GetPointerDevice(ptr ptr)
+@ stdcall -version=0xA00+ InjectSyntheticPointerInput(ptr ptr long)
+@ stdcall -version=0xA00+ IsWindowArranged(ptr)
 @ stdcall -version=0x601+ GetPointerDevices(ptr ptr)
 @ stdcall -version=0x602+ GetPointerType(long ptr)
 @ stdcall GetPriorityClipboardFormat(ptr long) NtUserGetPriorityClipboardFormat

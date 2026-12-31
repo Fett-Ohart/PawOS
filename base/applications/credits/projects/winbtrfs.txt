@@ -1,0 +1,11 @@
+Name: WinBtrfs
+By: Mark Harmstone
+For: The Btrfs file system that PawOS installs itself on.
+Web: https://github.com/maharmstone/btrfs
+License: GNU Lesser General Public License, version 3 or later
+Text: LGPL-3.0.txt
+
+Copyright (c) Mark Harmstone 2016-2024.
+
+The GNU Lesser General Public License adds to the GNU General Public License,
+which is shown in full below it.

@@ -27,13 +27,18 @@ typedef struct _COMBINED_LOCK_ELEMENT
 typedef struct _LOCK_INFORMATION
 {
     RTL_GENERIC_TABLE RangeTable;
+    /* Guards RangeTable (looking something up moves it around as well),
+     * NextSequence and Generation. File systems call in here holding their
+     * file shared, so two processors can want the same table at once.
+     * Taken before CsqLock, never after it. */
+    KSPIN_LOCK TableLock;
     IO_CSQ Csq;
     KSPIN_LOCK CsqLock;
     LIST_ENTRY CsqList;
     PCOMPLETE_LOCK_IRP_ROUTINE CompleteRoutine;
     LONG References;
     ULONGLONG NextSequence;
-    ULONG Generation;
+    ULONGLONG Generation;
 } LOCK_INFORMATION, *PLOCK_INFORMATION;
 
 /* One reference belongs to FILE_LOCK, another to every queued or dequeued
@@ -45,7 +50,7 @@ typedef struct _PENDING_FILE_LOCK
     FILE_LOCK_INFO Request;
     PVOID Context;
     PVOID SavedDriverContext;
-    ULONG Generation;
+    ULONGLONG Generation;
     WORK_QUEUE_ITEM WorkItem;
     PIRP Irp;
     NTSTATUS Status;
@@ -74,6 +79,7 @@ LockTakePending(PIRP Irp)
 typedef struct _LOCK_QUEUE_FILTER
 {
     PCOMBINED_LOCK_ELEMENT Range;
+    ULONGLONG Generation; /* with Range: only those that queued up before this pass */
     PFILE_OBJECT FileObject;
     PVOID Process;
     BOOLEAN MatchKey;
@@ -92,7 +98,8 @@ FsRtlCompleteLockIrpReal(IN PCOMPLETE_LOCK_IRP_ROUTINE CompleteRoutine,
                          IN PFILE_OBJECT FileObject OPTIONAL);
 
 static VOID
-LockWakeWaiters(PFILE_LOCK FileLock, PLOCK_INFORMATION Info, PCOMBINED_LOCK_ELEMENT Range);
+LockWakeWaiters(PFILE_LOCK FileLock, PLOCK_INFORMATION Info, PCOMBINED_LOCK_ELEMENT Range,
+                ULONGLONG Generation);
 
 /* Generic table methods */
 
@@ -134,6 +141,7 @@ LockRangesOverlap(PFILE_LOCK_INFO A, PFILE_LOCK_INFO B)
     return StartA <= StartB + LengthB - 1 && StartA + LengthA - 1 >= StartB;
 }
 
+/* The caller holds TableLock */
 static BOOLEAN
 LockConflicts(PLOCK_INFORMATION Info, PFILE_LOCK_INFO Request, BOOLEAN LockIntent)
 {
@@ -158,6 +166,18 @@ LockConflicts(PLOCK_INFORMATION Info, PFILE_LOCK_INFO Request, BOOLEAN LockInten
             return TRUE;
     }
     return FALSE;
+}
+
+/* Removes one range. Returns the number of the wake-up pass that has to follow,
+ * or 0 when the range is not there any more. The caller holds TableLock, so that
+ * a request either sees the range gone or is in the queue before the pass. */
+static ULONGLONG
+LockRemoveRange(PFILE_LOCK FileLock, PLOCK_INFORMATION Info, PCOMBINED_LOCK_ELEMENT Range)
+{
+    if (!RtlDeleteElementGenericTable(&Info->RangeTable, Range))
+        return 0;
+    FileLock->FastIoIsQuestionable = (RtlNumberGenericTableElements(&Info->RangeTable) != 0);
+    return ++Info->Generation;
 }
 
 /* CSQ methods */
@@ -205,7 +225,8 @@ static PIRP NTAPI LockPeekNextIrp(PIO_CSQ Csq, PIRP Irp, PVOID PeekContext)
         }
         else
         {
-            if (LockRangesOverlap(&Pending->Request, &Filter->Range->Exclusive.FileLock))
+            if (Pending->Generation < Filter->Generation &&
+                LockRangesOverlap(&Pending->Request, &Filter->Range->Exclusive.FileLock))
                 return Irp;
         }
     }
@@ -306,11 +327,19 @@ NTAPI
 FsRtlGetNextFileLock(IN PFILE_LOCK FileLock,
                      IN BOOLEAN Restart)
 {
+    PLOCK_INFORMATION Info = FileLock->LockInformation;
     PCOMBINED_LOCK_ELEMENT Entry;
-    if (!FileLock->LockInformation) return NULL;
-    Entry = RtlEnumerateGenericTable(FileLock->LockInformation, Restart);
-    if (!Entry) return NULL;
-    else return &Entry->Exclusive.FileLock;
+    KIRQL Irql;
+
+    if (!Info) return NULL;
+
+    /* The caller gets a copy: the range itself may be unlocked at any time */
+    KeAcquireSpinLock(&Info->TableLock, &Irql);
+    Entry = RtlEnumerateGenericTable(&Info->RangeTable, Restart);
+    if (Entry) FileLock->LastReturnedLockInfo = Entry->Exclusive.FileLock;
+    KeReleaseSpinLock(&Info->TableLock, Irql);
+
+    return Entry ? &FileLock->LastReturnedLockInfo : NULL;
 }
 
 /*
@@ -337,7 +366,8 @@ FsRtlPrivateLock(IN PFILE_LOCK FileLock,
     PFILE_LOCK_INFO Request = &ToInsert.Exclusive.FileLock;
     BOOLEAN InsertedNew, Granted = FALSE;
     NTSTATUS Status;
-    ULONGLONG Start = FileOffset->QuadPart, Size = Length->QuadPart;
+    KIRQL Irql;
+    ULONGLONG Start = FileOffset->QuadPart, Size = Length->QuadPart, Generation;
 
     UNREFERENCED_PARAMETER(AlreadySynchronized);
     IoStatus->Information = 0;
@@ -358,11 +388,14 @@ FsRtlPrivateLock(IN PFILE_LOCK FileLock,
         LockInfo->CompleteRoutine = FileLock->CompleteLockIrpRoutine;
         LockInfo->References = 1;
         RtlInitializeGenericTable(&LockInfo->RangeTable, LockCompare, LockAllocate, LockFree, NULL);
+        KeInitializeSpinLock(&LockInfo->TableLock);
         KeInitializeSpinLock(&LockInfo->CsqLock);
         InitializeListHead(&LockInfo->CsqList);
         IoCsqInitializeEx(&LockInfo->Csq, LockInsertIrpEx, LockRemoveIrp, LockPeekNextIrp,
                          LockAcquireQueueLock, LockReleaseQueueLock, LockCompleteCanceledIrp);
-        FileLock->LockInformation = LockInfo;
+        /* Somebody else may have been first */
+        if (InterlockedCompareExchangePointer(&FileLock->LockInformation, LockInfo, NULL) != NULL)
+            ExFreePoolWithTag(LockInfo, TAG_FLOCK);
     }
     LockInfo = FileLock->LockInformation;
     Request->FileObject = FileObject;
@@ -372,10 +405,12 @@ FsRtlPrivateLock(IN PFILE_LOCK FileLock,
     Request->ProcessId = Process;
     Request->Key = Key;
     Request->ExclusiveLock = ExclusiveLock;
+    KeAcquireSpinLock(&LockInfo->TableLock, &Irql);
     if (LockConflicts(LockInfo, Request, TRUE))
     {
         if (FailImmediately)
         {
+            KeReleaseSpinLock(&LockInfo->TableLock, Irql);
             IoStatus->Status = STATUS_LOCK_NOT_GRANTED;
             goto Complete;
         }
@@ -387,6 +422,7 @@ FsRtlPrivateLock(IN PFILE_LOCK FileLock,
             Pending = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Pending), TAG_FLOCK);
             if (Pending == NULL)
             {
+                KeReleaseSpinLock(&LockInfo->TableLock, Irql);
                 IoStatus->Status = STATUS_NO_MEMORY;
                 goto Complete;
             }
@@ -395,14 +431,19 @@ FsRtlPrivateLock(IN PFILE_LOCK FileLock,
             Pending->Context = Context;
             Pending->SavedDriverContext = Irp->Tail.Overlay.DriverContext[0];
             Pending->Generation = LockInfo->Generation;
+            /* Still under TableLock, or an unlock in between would wake nobody */
             IoCsqInsertIrpEx(&LockInfo->Csq, Irp, NULL, Pending);
         }
+        KeReleaseSpinLock(&LockInfo->TableLock, Irql);
         return FALSE;
     }
     ToInsert.Sequence = ++LockInfo->NextSequence;
     ASSERT(ToInsert.Sequence != 0);
     Entry = RtlInsertElementGenericTable(&LockInfo->RangeTable, &ToInsert,
                                         sizeof(ToInsert), &InsertedNew);
+    if (Entry != NULL)
+        FileLock->FastIoIsQuestionable = TRUE;
+    KeReleaseSpinLock(&LockInfo->TableLock, Irql);
     if (Entry == NULL)
     {
         IoStatus->Status = STATUS_NO_MEMORY;
@@ -410,7 +451,6 @@ FsRtlPrivateLock(IN PFILE_LOCK FileLock,
     }
     ASSERT(InsertedNew);
     Granted = TRUE;
-    FileLock->FastIoIsQuestionable = TRUE;
     IoStatus->Status = STATUS_SUCCESS;
 Complete:
     if (Irp != NULL)
@@ -418,12 +458,15 @@ Complete:
         FsRtlCompleteLockIrpReal(FileLock->CompleteLockIrpRoutine, Context, Irp,
                                  IoStatus->Status, &Status, FileObject);
         IoStatus->Status = Status;
-        if (Granted && !NT_SUCCESS(Status) && FileLock->LockInformation == LockInfo &&
-            RtlDeleteElementGenericTable(&LockInfo->RangeTable, &ToInsert))
+        if (Granted && !NT_SUCCESS(Status) && FileLock->LockInformation == LockInfo)
         {
             /* Reject only this acquisition, preserving older identical shared
              * ranges and their ownership. The callback has completed the IRP. */
-            LockWakeWaiters(FileLock, LockInfo, &ToInsert);
+            KeAcquireSpinLock(&LockInfo->TableLock, &Irql);
+            Generation = LockRemoveRange(FileLock, LockInfo, &ToInsert);
+            KeReleaseSpinLock(&LockInfo->TableLock, Irql);
+            if (Generation != 0)
+                LockWakeWaiters(FileLock, LockInfo, &ToInsert, Generation);
         }
     }
     return NT_SUCCESS(IoStatus->Status) && IoStatus->Status != STATUS_PENDING;
@@ -435,8 +478,10 @@ FsRtlpCheckLockAccess(PFILE_LOCK FileLock, PLARGE_INTEGER Offset, PLARGE_INTEGER
 {
     PLOCK_INFORMATION Info = FileLock->LockInformation;
     FILE_LOCK_INFO Request = {0};
+    BOOLEAN Conflict;
+    KIRQL Irql;
 
-    if (Info == NULL)
+    if (Info == NULL || RtlNumberGenericTableElements(&Info->RangeTable) == 0)
         return TRUE;
     Request.StartingByte = *Offset;
     Request.Length = *Length;
@@ -444,7 +489,10 @@ FsRtlpCheckLockAccess(PFILE_LOCK FileLock, PLARGE_INTEGER Offset, PLARGE_INTEGER
     Request.ProcessId = Process;
     Request.Key = Key;
     Request.ExclusiveLock = Write;
-    return !LockConflicts(Info, &Request, FALSE);
+    KeAcquireSpinLock(&Info->TableLock, &Irql);
+    Conflict = LockConflicts(Info, &Request, FALSE);
+    KeReleaseSpinLock(&Info->TableLock, Irql);
+    return !Conflict;
 }
 
 /*
@@ -503,28 +551,24 @@ FsRtlFastCheckLockForWrite(IN PFILE_LOCK FileLock, IN PLARGE_INTEGER FileOffset,
     return FsRtlpCheckLockAccess(FileLock, FileOffset, Length, Key, FileObject, Process, TRUE);
 }
 
+/* Tries every request again that waited for something in Range. One that has to
+ * keep waiting gets back in the queue with the newest generation, so each is
+ * tried once per pass. */
 static VOID
-LockWakeWaiters(PFILE_LOCK FileLock, PLOCK_INFORMATION Info, PCOMBINED_LOCK_ELEMENT Range)
+LockWakeWaiters(PFILE_LOCK FileLock, PLOCK_INFORMATION Info, PCOMBINED_LOCK_ELEMENT Range,
+                ULONGLONG Generation)
 {
     LOCK_QUEUE_FILTER Filter = {0};
     PIRP NextMatchingLockIrp;
 
-    FileLock->FastIoIsQuestionable = (RtlNumberGenericTableElements(&Info->RangeTable) != 0);
-    Info->Generation++;
     Filter.Range = Range;
+    Filter.Generation = Generation;
     while ((NextMatchingLockIrp = IoCsqRemoveNextIrp(&Info->Csq, &Filter)))
     {
         PPENDING_FILE_LOCK Pending = LockTakePending(NextMatchingLockIrp);
         IO_STATUS_BLOCK IoStatus;
         BOOLEAN Granted;
 
-        if (Pending->Generation == Info->Generation)
-        {
-            /* All matching requests have been attempted in this pass. */
-            IoCsqInsertIrpEx(&Info->Csq, NextMatchingLockIrp, NULL, Pending);
-            LockDereferenceInfo(Info);
-            break;
-        }
         Granted = FsRtlPrivateLock(FileLock, Pending->Request.FileObject,
                                    &Pending->Request.StartingByte, &Pending->Request.Length,
                                    Pending->Request.ProcessId, Pending->Request.Key, FALSE,
@@ -557,6 +601,8 @@ FsRtlFastUnlockSingle(IN PFILE_LOCK FileLock,
     COMBINED_LOCK_ELEMENT Find;
     PFILE_LOCK_INFO Lock;
     ULONG i;
+    ULONGLONG Generation;
+    KIRQL Irql;
     BOOLEAN Found = FALSE;
 
     UNREFERENCED_PARAMETER(AlreadySynchronized);
@@ -565,6 +611,7 @@ FsRtlFastUnlockSingle(IN PFILE_LOCK FileLock,
         return STATUS_INVALID_LOCK_RANGE;
     if (InternalInfo == NULL)
         return STATUS_RANGE_NOT_LOCKED;
+    KeAcquireSpinLock(&InternalInfo->TableLock, &Irql);
     for (i = 0; i < RtlNumberGenericTableElements(&InternalInfo->RangeTable); ++i)
     {
         Entry = RtlGetElementGenericTable(&InternalInfo->RangeTable, i);
@@ -578,14 +625,15 @@ FsRtlFastUnlockSingle(IN PFILE_LOCK FileLock,
                 break;
         }
     }
+    Generation = Found ? LockRemoveRange(FileLock, InternalInfo, &Find) : 0;
+    KeReleaseSpinLock(&InternalInfo->TableLock, Irql);
     if (!Found)
         return STATUS_RANGE_NOT_LOCKED;
-    Found = RtlDeleteElementGenericTable(&InternalInfo->RangeTable, &Find);
-    ASSERT(Found);
+    ASSERT(Generation != 0);
     FileObject->LastLock = NULL;
     if (FileLock->UnlockRoutine != NULL)
         FileLock->UnlockRoutine(Context, &Find.Exclusive.FileLock);
-    LockWakeWaiters(FileLock, InternalInfo, &Find);
+    LockWakeWaiters(FileLock, InternalInfo, &Find, Generation);
 
     DPRINT("Success %wZ\n", &FileObject->FileName);
     return STATUS_SUCCESS;
@@ -603,8 +651,8 @@ FsRtlpUnlockAll(PFILE_LOCK FileLock, PFILE_OBJECT FileObject, PEPROCESS Process,
     PCOMBINED_LOCK_ELEMENT Entry;
     FILE_LOCK_INFO LockInfo;
     PIRP Irp;
-    NTSTATUS Status;
     ULONG i;
+    KIRQL Irql;
     BOOLEAN Found;
 
     if (Info == NULL)
@@ -618,6 +666,7 @@ FsRtlpUnlockAll(PFILE_LOCK FileLock, PFILE_OBJECT FileObject, PEPROCESS Process,
     for (;;)
     {
         Found = FALSE;
+        KeAcquireSpinLock(&Info->TableLock, &Irql);
         for (i = 0; i < RtlNumberGenericTableElements(&Info->RangeTable); ++i)
         {
             Entry = RtlGetElementGenericTable(&Info->RangeTable, i);
@@ -630,11 +679,12 @@ FsRtlpUnlockAll(PFILE_LOCK FileLock, PFILE_OBJECT FileObject, PEPROCESS Process,
                 break;
             }
         }
+        KeReleaseSpinLock(&Info->TableLock, Irql);
         if (!Found)
             break;
-        Status = FsRtlFastUnlockSingle(FileLock, FileObject, &LockInfo.StartingByte,
-                                       &LockInfo.Length, Process, LockInfo.Key, Context, TRUE);
-        ASSERT(NT_SUCCESS(Status));
+        /* Not there any more means that somebody else was faster: fine too */
+        FsRtlFastUnlockSingle(FileLock, FileObject, &LockInfo.StartingByte,
+                              &LockInfo.Length, Process, LockInfo.Key, Context, TRUE);
     }
     return STATUS_SUCCESS;
 }
