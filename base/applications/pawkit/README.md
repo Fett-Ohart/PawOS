@@ -1,0 +1,24 @@
+# PawOS Kit
+
+Small comforts, in two programs. All of it is our own code, and nothing here goes online.
+
+| Keys | What it does |
+|---|---|
+| Win+F | Search box: files on every built-in drive, programs, settings and sums. Enter opens, Ctrl+Enter shows the folder. |
+| Space in a folder or on the desktop | Peek: photos, text, folders, facts about anything else. Arrows go to the next file, Space or Esc closes. |
+| Win+V | Clipboard history. Off until the user turns it on. |
+| Win+Shift+S | Screenshot: drag a box, click a window, or Enter for everything. Copies it and saves a PNG in My Pictures\Screenshots. |
+
+- `pawkit.exe` starts with the user's session (Run key in `boot/bootdata/hivedef.inf`) and owns the keys.
+- `pawpeek.exe` shows the peek window. It is a program of its own, so a broken file can't take the desktop down. The Space key itself is in `dll/win32/shell32/PawPeek.cpp`; the switch is in Folder Options, View.
+- Other programs ask for files or open the box through `sdk/include/reactos/pawkit.h`.
+
+## How the search works
+
+`drives.cpp` reads every file name once at start and then listens for changes. Names stay in memory and are never written to disk. USB sticks, network drives and recycle bins are left out. `names.h` holds the list and the ranking, `sums.h` the sums; both build on any computer:
+
+    g++ -O2 -Wall -Wextra tests/names_test.cpp -o /tmp/names_test && /tmp/names_test
+
+## Clipboard and privacy
+
+At most 25 things, in memory only, gone at log off. Copies that carry the "don't record this" marks of password managers are skipped. A password copied from a program that doesn't set such a mark is kept like any other text.
