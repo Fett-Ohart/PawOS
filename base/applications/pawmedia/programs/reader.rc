@@ -1,0 +1,18 @@
+#include <windows.h>
+#include "resource.h"
+
+IDI_READER ICON "reader.ico"
+1 24 "media.manifest"
+
+PASSWORD DIALOGEX 0, 0, 220, 74
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "", 10, 10, 10, 200, 10
+    EDITTEXT 11, 10, 24, 200, 14, ES_PASSWORD | ES_AUTOHSCROLL
+    DEFPUSHBUTTON "", IDOK, 104, 50, 50, 14
+    PUSHBUTTON "", IDCANCEL, 160, 50, 50, 14
+END
+
+#pragma code_page(65001)
+#include "lang/en-US.rc"

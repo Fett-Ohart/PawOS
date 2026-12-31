@@ -281,6 +281,13 @@ CreateShortcut(
     WCHAR szPath[MAX_PATH];
     WCHAR szWorkingDirBuf[MAX_PATH];
 
+    /* Not every build has every program. No shortcut to nowhere */
+    if (ExpandEnvironmentStringsW(pszCommand, szPath, ARRAYSIZE(szPath)) != 0 &&
+        !PathFileExistsW(szPath) && GetLastError() == ERROR_FILE_NOT_FOUND)
+    {
+        return TRUE;
+    }
+
     /* If no working directory is provided, try to compute a default one */
     if (pszWorkingDir == NULL || pszWorkingDir[0] == L'\0')
     {

@@ -24,6 +24,8 @@ QuickLaunchShortcuts=26, Microsoft\Internet Explorer\Quick Launch
 %SystemRoot%\system32\rapps.exe, %RAPPS_TITLE%, %RAPPS_DESC%, 0
 %SystemRoot%\system32\pawtest.exe, "Test this PC", "Finds out what PawOS knows about this PC, for reports", 0
 %SystemRoot%\system32\overpaw.exe, Overpaw, "Watch, tune and test the graphics card", 0
+%SystemRoot%\system32\pawplay.exe, Player, "Play songs and videos", 0
+%SystemRoot%\system32\pawread.exe, Reader, "Read PDF files", 0
 %16422%\Internet Explorer\iexplore.exe, %IEXPLORE_TITLE%, %IEXPLORE_DESC%, 0
 
 [AdminToolsShortcuts]
