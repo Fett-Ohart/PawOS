@@ -830,8 +830,6 @@ GetThreadIdealProcessorEx(
     return TRUE;
 }
 
-BOOL WINAPI GetNumaProcessorNode(UCHAR Processor, PUCHAR NodeNumber);
-
 BOOL
 WINAPI
 GetNumaProcessorNodeEx(
