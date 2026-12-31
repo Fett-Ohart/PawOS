@@ -6,6 +6,7 @@ list(APPEND SOURCE
     loader.cpp
     shimgvw.c
     comsup.c
+    print.c
     shimgvw.rc
     util.c
     wallpaper.c

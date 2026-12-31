@@ -1884,19 +1884,22 @@ ImageView_FullscreenA(HWND hwnd, HINSTANCE hInst, LPCSTR path, int nShow)
 VOID WINAPI
 ImageView_PrintTo(HWND hwnd, HINSTANCE hInst, LPCWSTR path, int nShow)
 {
-    DPRINT("ImageView_PrintTo() not implemented\n");
+    PrintFromCommandLine(hwnd, path);
 }
 
 VOID WINAPI
 ImageView_PrintToA(HWND hwnd, HINSTANCE hInst, LPCSTR path, int nShow)
 {
-    DPRINT("ImageView_PrintToA() not implemented\n");
+    WCHAR szPath[MAX_PATH * 2];
+
+    if (MultiByteToWideChar(CP_ACP, 0, path, -1, szPath, _countof(szPath)))
+        PrintFromCommandLine(hwnd, szPath);
 }
 
 VOID WINAPI
 ImageView_PrintToW(HWND hwnd, HINSTANCE hInst, LPCWSTR path, int nShow)
 {
-    DPRINT("ImageView_PrintToW() not implemented\n");
+    PrintFromCommandLine(hwnd, path);
 }
 
 BOOL WINAPI

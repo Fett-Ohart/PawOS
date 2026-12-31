@@ -841,6 +841,8 @@ HKCR,"MIME\Database\Rfc1766","0435",0x00000000,"zu;Zulu"
 
 ; SystemFileAssociations
 HKCR,"SystemFileAssociations\.txt","PerceivedType",0x00000000,"text"
+HKCR,"SystemFileAssociations\image\shell\print\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_PrintTo ""%1"""
+HKCR,"SystemFileAssociations\image\shell\printto\command","",0x00020000,"rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_PrintTo /pt ""%1"" ""%2"""
 HKCR,"SystemFileAssociations\text\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shell32.dll,-152"
 HKCR,"SystemFileAssociations\text\OpenWithList\notepad.exe","",0x00000000,""
 HKCR,"SystemFileAssociations\text\OpenWithList\wordpad.exe","",0x00000000,""
