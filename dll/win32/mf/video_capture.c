@@ -66,6 +66,10 @@ struct camera_source
     HANDLE thread;
     volatile LONG quit;
     const struct camera_type *current;
+    const struct camera_type *next;     /* the program changed its mind while the camera runs */
+    ULONG next_interval;
+    IMFMediaTypeHandler *handler;       /* of the running stream, */
+    IMFMediaType *media_type;           /* and what it said last */
     LONGLONG clock_offset;
     IUnknown *tokens[MAX_TOKENS];
     UINT token_count;           /* pictures asked for and not delivered yet */
@@ -229,6 +233,37 @@ static const struct camera_type *find_type(struct camera_source *source, IMFMedi
     return NULL;
 }
 
+/* Programs may choose another type while the camera runs. Nobody tells the source about
+ * it, so it looks when they ask for the next picture. Called with the lock. */
+static void look_for_new_type(struct camera_source *source)
+{
+    const struct camera_type *type;
+    IMFMediaType *media_type;
+    ULONG interval;
+
+    if (!source->handler || FAILED(IMFMediaTypeHandler_GetCurrentMediaType(source->handler, &media_type))) return;
+    if (media_type != source->media_type)
+    {
+        if ((type = find_type(source, media_type, &interval)))
+        {
+            source->next = type;
+            source->next_interval = interval;
+        }
+        if (source->media_type) IMFMediaType_Release(source->media_type);
+        IMFMediaType_AddRef(source->media_type = media_type);
+    }
+    IMFMediaType_Release(media_type);
+}
+
+static void forget_type(struct camera_source *source)
+{
+    if (source->handler) IMFMediaTypeHandler_Release(source->handler);
+    if (source->media_type) IMFMediaType_Release(source->media_type);
+    source->handler = NULL;
+    source->media_type = NULL;
+    source->next = NULL;
+}
+
 /* Pictures */
 
 static HRESULT create_sample(struct camera_source *source, const BYTE *data, const PAWCAM_FRAME *frame,
@@ -283,7 +318,9 @@ static HRESULT create_sample(struct camera_source *source, const BYTE *data, con
 static DWORD WINAPI camera_thread(void *arg)
 {
     struct camera_source *source = arg;
+    const struct camera_type *next;
     PAWCAM_FRAME frame;
+    ULONG interval;
     IMFSample *sample;
     const BYTE *data;
     IUnknown *token;
@@ -293,7 +330,19 @@ static DWORD WINAPI camera_thread(void *arg)
 
     while (!source->quit)
     {
-        error = CamRead(source->client, &data, &frame);
+        EnterCriticalSection(&source->cs);
+        next = source->next;
+        interval = source->next_interval;
+        source->next = NULL;
+        LeaveCriticalSection(&source->cs);
+
+        error = ERROR_SUCCESS;
+        if (next)
+        {
+            CamStop(source->client);
+            if (!(error = CamStart(source->client, next->format, interval))) source->current = next;
+        }
+        if (!error) error = CamRead(source->client, &data, &frame);
         if (source->quit) break;
         if (error == ERROR_SEM_TIMEOUT) continue;
         if (error)
@@ -350,12 +399,14 @@ static void stop_camera(struct camera_source *source)
         CamStop(source->client);
         WaitForSingleObject(thread, INFINITE);
         CloseHandle(thread);
+        CamStop(source->client);    /* it may have started another type meanwhile */
     }
 
     EnterCriticalSection(&source->cs);
     for (i = 0; i < source->token_count; i++)
         if (source->tokens[i]) IUnknown_Release(source->tokens[i]);
     source->token_count = 0;
+    forget_type(source);
     LeaveCriticalSection(&source->cs);
 }
 
@@ -481,18 +532,24 @@ static HRESULT WINAPI source_Start(IMFMediaSourceEx *iface, IMFPresentationDescr
     if (source->state == SHUT_DOWN) return MF_E_SHUTDOWN;
 
     if (FAILED(hr = IMFPresentationDescriptor_GetStreamDescriptorByIndex(pd, 0, &selected, &descriptor))) return hr;
-    if (SUCCEEDED(hr = IMFStreamDescriptor_GetMediaTypeHandler(descriptor, &handler)))
-    {
-        hr = IMFMediaTypeHandler_GetCurrentMediaType(handler, &media_type);
-        IMFMediaTypeHandler_Release(handler);
-    }
+    hr = IMFStreamDescriptor_GetMediaTypeHandler(descriptor, &handler);
     IMFStreamDescriptor_Release(descriptor);
     if (FAILED(hr)) return hr;
-    type = find_type(source, media_type, &interval);
-    IMFMediaType_Release(media_type);
-    if (!type) return MF_E_INVALIDMEDIATYPE;
+    if (FAILED(hr = IMFMediaTypeHandler_GetCurrentMediaType(handler, &media_type)))
+    {
+        IMFMediaTypeHandler_Release(handler);
+        return hr;
+    }
 
     stop_camera(source);
+
+    EnterCriticalSection(&source->cs);
+    source->handler = handler;
+    source->media_type = media_type;
+    type = find_type(source, media_type, &interval);
+    if (!type) forget_type(source);
+    LeaveCriticalSection(&source->cs);
+    if (!type) return MF_E_INVALIDMEDIATYPE;
 
     if (selected)
     {
@@ -697,6 +754,7 @@ static HRESULT WINAPI stream_RequestSample(IMFMediaStream *iface, IUnknown *toke
     {
         if (token) IUnknown_AddRef(token);
         source->tokens[source->token_count++] = token;
+        look_for_new_type(source);
     }
     LeaveCriticalSection(&source->cs);
     return hr;

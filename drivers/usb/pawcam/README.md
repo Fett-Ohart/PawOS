@@ -12,6 +12,7 @@ sold since about 2007, also the ones in laptops. No maker's driver is needed.
 | library | `sdk/lib/pawcam` | finding a camera, reading from it, turning YUY2, NV12 and JPEG pictures into RGB or NV12 |
 | DirectShow | `dll/directx/wine/qcap` (`pawcam.c`), `devenum` | the older way programs open a camera |
 | Media Foundation | `dll/win32/mf` (`video_capture.c`), `mfplat`, `mfreadwrite` | the newer way |
+| decoder | `dll/win32/msyuv` | gives plain colors to every program that uses Video for Windows or DirectShow decoders |
 | Video for Windows | `dll/win32/avicap32` | the oldest way: only the list of cameras so far |
 | question and sign | `dll/shellext/stobject/camera.cpp` | asks once per program, shows by the clock that the camera is on |
 

@@ -153,6 +153,11 @@ HRESULT CSysTray::ShutdownNetShell()
 HRESULT CSysTray::InitIcons()
 {
     TRACE("Initializing Notification icons...\n");
+    // These come first: a PC without sound, for example, ends the loop below early
+    for (UINT i = 0; i < _countof(g_StandaloneHandlers); ++i)
+    {
+        g_StandaloneHandlers[i].pfnInit(this);
+    }
     for (UINT i = 0; i < g_NumIcons; i++)
     {
         if (this->dwServicesEnabled & g_IconHandlers[i].dwServiceFlag)
@@ -162,11 +167,6 @@ HRESULT CSysTray::InitIcons()
                 return hr;
         }
     }
-    for (UINT i = 0; i < _countof(g_StandaloneHandlers); ++i)
-    {
-        g_StandaloneHandlers[i].pfnInit(this);
-    }
-
     return InitNetShell();
 }
 
@@ -432,6 +432,8 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
                     reinterpret_cast<PDEV_BROADCAST_DEVICEINTERFACE_W>(Header);
                 if (IsEqualGUID(Interface->dbcc_classguid, GUID_DEVINTERFACE_NET))
                     InitNetShell();
+                else if (IsEqualGUID(Interface->dbcc_classguid, GUID_DEVINTERFACE_PAWCAM))
+                    Camera_Message(this, uMsg, wParam, lParam, lResult);
             }
         }
         break;

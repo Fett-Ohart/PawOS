@@ -134,6 +134,8 @@ UsbGetDescriptor(
     struct _URB_CONTROL_DESCRIPTOR_REQUEST Urb;
     NTSTATUS Status;
 
+    /* Not everybody who answers fills in the status */
+    RtlZeroMemory(&Urb, sizeof(Urb));
     UsbBuildGetDescriptorRequest((PURB)&Urb,
                                  sizeof(Urb),
                                  Type,

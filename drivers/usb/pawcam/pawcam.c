@@ -172,6 +172,8 @@ PawcamPnp(
 
             if (NT_SUCCESS(Status))
                 Status = PawcamStartDevice(Camera);
+            if (!NT_SUCCESS(Status))
+                DPRINT1("pawcam: the camera doesn't start, %lx\n", Status);
 
             CompleteIrp(Irp, Status, Irp->IoStatus.Information);
             IoReleaseRemoveLock(&Camera->RemoveLock, Irp);

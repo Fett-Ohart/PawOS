@@ -12,7 +12,9 @@
 
 #include "precomp.h"
 
+#include <wingdi.h>
 #include <windowsx.h>
+#include <shlwapi.h>
 #include <winver.h>
 #include <pawui.h>
 #include <camclient.h>
