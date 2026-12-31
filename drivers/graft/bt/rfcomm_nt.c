@@ -261,6 +261,7 @@ static void Do(LANE *l, PIRP Irp, WORK *w, UCHAR *Room)
         e = Ask(c->Linux, PAWBT_RECEIVE, 0, 0, -1, NULL, 0, Room, min(w->Size, CHUNK), NULL);
         Status = Error(min(e, 0));
         if (e == -PAWBT_EINTR && c->End) Status = STATUS_CONNECTION_RESET;
+        if (e == -PAWBT_ECONNRESET) Status = STATUS_SUCCESS; /* Linux says this when the other side hangs up politely. For programs that is the end of the stream */
         Information = max(e, 0);
         break;
 

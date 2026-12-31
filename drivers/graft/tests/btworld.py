@@ -5,7 +5,8 @@
   btworld.py PORT CONTROL [KIND...]
 
 PORT: QEMU's serial port connects here: -serial tcp:127.0.0.1:PORT
-That is a Bluetooth adapter then, and lxbtwire.sys is the driver for it. Around it are pretend gadgets:
+That is a Bluetooth adapter then, and lxbtwire.sys is the driver for it. PORT can also be usb:PORT: a USB
+adapter for lxbtusb.sys, see btstick.py. Around it are pretend gadgets:
   lekb lemouse    a keyboard and a mouse of the modern kind (Low Energy)
   kb mouse        the same of the older kind (Classic)
   phones          headphones (A2DP). What they are sent goes to CONTROL.sbc
@@ -395,7 +396,10 @@ async def main():
     if os.path.exists(control): os.remove(control)
     await asyncio.start_unix_server(ask, control)
 
-    t = await open_transport(f'tcp-server:127.0.0.1:{port}')
+    if port.startswith('usb:'):
+        from btstick import Stick
+        t = await Stick.open(int(port[4:]))
+    else: t = await open_transport(f'tcp-server:127.0.0.1:{port}')
     pc = Adapter('PC', host_source=t.source, host_sink=t.sink, link=link, public_address='00:1B:DC:11:22:33')
     say('ready:', ' '.join(world))
     await asyncio.get_running_loop().create_future()

@@ -15,7 +15,7 @@
 DEFINE_GUID(Serial, 0x00001101, 0, 0x1000, 0x80, 0, 0, 0x80, 0x5F, 0x9B, 0x34, 0xFB);
 DEFINE_GUID(Ours, 0x11223344, 0x5566, 0x7788, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0);
 
-static int Bad;
+static int Bad, Bits; /* Bits: say when each piece arrives */
 #define CHECK(x, ...) do { int ok_ = !!(x); if (!ok_) Bad++; printf("%s ", ok_ ? "ok  " : "BAD "); printf(__VA_ARGS__); if (!ok_) printf("   [error %lu]", GetLastError()); printf("\n"); fflush(stdout); } while (0)
 
 static BOOL CALLBACK Asked(LPVOID Param, PBLUETOOTH_AUTHENTICATION_CALLBACK_PARAMS p)
@@ -136,7 +136,7 @@ static void Talk(void)
     CHECK(select(0, &r, NULL, NULL, &No) == 0, "nothing more to read");
     Start = GetTickCount();
     send(s, "big 60000\n", 10, 0);
-    for (i = 0; i < 60000 && (k = recv(s, b + i, 60000 - i, 0)) > 0; i += k);
+    for (i = 0; i < 60000 && (k = recv(s, b + i, 60000 - i, 0)) > 0; i += k) if (Bits) printf("%lu:%d ", GetTickCount() - Start, k);
     for (k = 0; k < i && (BYTE)b[k] == (BYTE)k; k++);
     CHECK(i == 60000 && k == i, "60000 bytes in %lu ms, %d arrived, right up to %d", GetTickCount() - Start, i, k);
     for (i = 0; i < 60000; i++) { b[i] = (char)(i * 7); Sum += (BYTE)b[i]; }
@@ -221,6 +221,7 @@ int main(int n, char **v)
 {
     WSADATA d;
     WSAStartup(MAKEWORD(2, 2), &d);
+    Bits = n > 1;
     Gadgets();
     if (Phone.ullLong) { Talk(); Wait(); }
     printf("%s: %d bad\n", Bad ? "FAILED" : "PASSED", Bad);

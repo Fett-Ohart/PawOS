@@ -13,6 +13,9 @@
 #include <initguid.h>
 #include <usbbusif.h>
 #include <graft/host_usb.h>
+#ifdef GRAFT_BLUETOOTH
+#include <graft/host_bt.h> /* the driver has a door for PawOS's Bluetooth service, a device of its own */
+#endif
 
 #define TAG 'bUxL'
 #define ENDPOINTS 32 /* 0-15 out, 16-31 in */
@@ -522,6 +525,10 @@ static NTSTATUS NTAPI Power(PDEVICE_OBJECT Device, PIRP Irp)
 static NTSTATUS NTAPI PassOn(PDEVICE_OBJECT Device, PIRP Irp)
 {
     GADGET *g = Device->DeviceExtension;
+#ifdef GRAFT_BLUETOOTH
+    int Status;
+    if (bt_door_irp(Device, Irp, &Status)) return Status;
+#endif
     IoSkipCurrentIrpStackLocation(Irp);
     return IoCallDriver(g->Below, Irp);
 }
@@ -545,12 +552,87 @@ static NTSTATUS NTAPI AddDevice(PDRIVER_OBJECT Driver, PDEVICE_OBJECT Bus)
     return STATUS_SUCCESS;
 }
 
+/* ---- Two strikes ----
+ * A driver that freezes the PC with a chip nobody tried before must not do that at every start. The registry value
+ * Unfinished counts starts that didn't get through their first 30 seconds; after two of them in a row the driver
+ * stays off until somebody deletes the value. */
+static UNICODE_STRING OurKey;
+static KEVENT Leaving;
+static PETHREAD Watcher;
+
+static ULONG Unfinished(ULONG Change, ULONG New)
+{
+    UCHAR Room[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 16];
+    PKEY_VALUE_PARTIAL_INFORMATION Info = (PVOID)Room;
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"Unfinished");
+    OBJECT_ATTRIBUTES Attributes;
+    ULONG Value = 0, Length;
+    HANDLE Key;
+
+    InitializeObjectAttributes(&Attributes, &OurKey, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!OurKey.Buffer || !NT_SUCCESS(ZwOpenKey(&Key, KEY_READ | KEY_WRITE, &Attributes))) return 0;
+    if (NT_SUCCESS(ZwQueryValueKey(Key, &Name, KeyValuePartialInformation, Info, sizeof(Room), &Length)) && Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
+        Value = *(ULONG *)Info->Data;
+    if (Change)
+    {
+        ZwSetValueKey(Key, &Name, 0, REG_DWORD, &New, sizeof(New));
+        ZwFlushKey(Key); /* on the disk before anything can go wrong */
+    }
+    ZwClose(Key);
+    return Value;
+}
+
+static VOID NTAPI Watch(PVOID Context)
+{
+    LARGE_INTEGER Wait;
+    Wait.QuadPart = -30 * 10000000LL;
+    KeWaitForSingleObject(&Leaving, Executive, KernelMode, FALSE, &Wait);
+    Unfinished(TRUE, 0);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static BOOLEAN MayStart(PUNICODE_STRING Path)
+{
+    HANDLE Thread;
+    ULONG Strikes;
+
+    OurKey.Buffer = ExAllocatePoolWithTag(NonPagedPool, Path->Length, TAG);
+    if (!OurKey.Buffer) return TRUE;
+    RtlCopyMemory(OurKey.Buffer, Path->Buffer, Path->Length);
+    OurKey.Length = OurKey.MaximumLength = Path->Length;
+    Strikes = Unfinished(FALSE, 0);
+    if (Strikes >= 2) return FALSE;
+    Unfinished(TRUE, Strikes + 1);
+    KeInitializeEvent(&Leaving, NotificationEvent, FALSE);
+    if (!NT_SUCCESS(PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL, Watch, NULL))) { Unfinished(TRUE, 0); return TRUE; }
+    ObReferenceObjectByHandle(Thread, SYNCHRONIZE, *PsThreadType, KernelMode, (PVOID *)&Watcher, NULL);
+    ZwClose(Thread);
+    return TRUE;
+}
+
+static VOID EndWatch(VOID)
+{
+    if (Watcher)
+    {
+        KeSetEvent(&Leaving, IO_NO_INCREMENT, FALSE);
+        KeWaitForSingleObject(Watcher, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(Watcher);
+        Watcher = NULL;
+    }
+    if (OurKey.Buffer) ExFreePoolWithTag(OurKey.Buffer, TAG);
+    OurKey.Buffer = NULL;
+}
+
 static VOID NTAPI Unload(PDRIVER_OBJECT Driver)
 {
+#ifdef GRAFT_BLUETOOTH
+    bt_door_end();
+#endif
     kpi_usb_end();
     kpi_end();
     Say("graft usb: " GRAFT_DESCRIPTION " has left\n");
     host_log_close();
+    EndWatch();
 }
 
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
@@ -561,6 +643,13 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
 
     C_ASSERT(sizeof(SHOT *) <= sizeof(host_opaque));
     host_log_open(Path);
+    if (!MayStart(Path))
+    {
+        Say("graft usb: " GRAFT_DESCRIPTION " stays off, the last two starts froze (registry value Unfinished)\n");
+        host_log_close();
+        EndWatch();
+        return STATUS_DRIVER_UNABLE_TO_LOAD;
+    }
     if (host_registry_text(Path, L"Options", Options, sizeof(Options))) kpi_options(Options);
     for (i = 0; i <= IRP_MJ_MAXIMUM_FUNCTION; i++) Driver->MajorFunction[i] = PassOn;
     Driver->MajorFunction[IRP_MJ_PNP] = Pnp;
@@ -568,6 +657,10 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
     Driver->DriverExtension->AddDevice = AddDevice;
     Driver->DriverUnload = Unload;
     e = kpi_start();
+#ifdef GRAFT_BLUETOOTH
+    if (!e && bt_door_start(Driver)) Say("graft usb: no door for Bluetooth\n");
+#endif
     Say("graft usb: " GRAFT_DESCRIPTION " started (%d)\n", e);
+    if (e) EndWatch();
     return e ? STATUS_DRIVER_UNABLE_TO_LOAD : STATUS_SUCCESS;
 }
