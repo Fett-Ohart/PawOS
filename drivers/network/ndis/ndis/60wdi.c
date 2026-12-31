@@ -11,6 +11,12 @@
  */
 
 #include "ndis6_wdi.h"
+#include <ntimage.h>
+
+NTSYSAPI PVOID NTAPI RtlImageDirectoryEntryToData(PVOID BaseAddress, BOOLEAN MappedAsImage, USHORT Directory, PULONG Size);
+#ifdef _WIN64
+NTSYSAPI PVOID NTAPI RtlPcToFileHeader(PVOID PcValue, PVOID *BaseOfImage);
+#endif
 
 extern NDIS_STATUS
 Ndis6RegisterMiniportDriverBlock(
@@ -2158,6 +2164,37 @@ WdiMiniportShutdown(
 }
 
 /* ==== Registration ======================================================= */
+
+/* Does this code belong to a driver that imports NdisMRegisterWdiMiniportDriver? */
+BOOLEAN
+WdiIsDriver(
+    _In_ PVOID Code)
+{
+#ifdef _WIN64
+    PIMAGE_IMPORT_DESCRIPTOR Import;
+    PUCHAR Base;
+    ULONG Size;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !RtlPcToFileHeader(Code, (PVOID *)&Base))
+        return FALSE;
+    Import = RtlImageDirectoryEntryToData(Base, TRUE, IMAGE_DIRECTORY_ENTRY_IMPORT, &Size);
+
+    /* The table may be thrown away once the driver has started */
+    if (Import == NULL || !MmIsAddressValid(Import))
+        return FALSE;
+    for (; Import->Name != 0; Import++)
+    {
+        PIMAGE_THUNK_DATA Address = (PIMAGE_THUNK_DATA)(Base + Import->FirstThunk);
+
+        for (; MmIsAddressValid(Address) && Address->u1.Function != 0; Address++)
+        {
+            if (Address->u1.Function == (ULONG_PTR)NdisMRegisterWdiMiniportDriver)
+                return TRUE;
+        }
+    }
+#endif
+    return FALSE;
+}
 
 NDIS_STATUS
 NTAPI
