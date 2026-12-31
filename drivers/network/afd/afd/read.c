@@ -380,6 +380,37 @@ NTSTATUS NTAPI ReceiveComplete
     return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
+/*
+ * Asks the transport for the next datagram, unless a request is already
+ * waiting there or the datagrams we hold fill the receive buffer. Must be
+ * called with the socket state lock held, both when a datagram arrives and
+ * when the application takes one: a full buffer stops the requests, and only
+ * the application reading makes room again.
+ */
+static VOID
+RefillDatagramRequest(
+    _In_ PAFD_FCB FCB)
+{
+    if (FCB->ReceiveIrp.InFlightRequest ||
+        FCB->TdiReceiveClosed ||
+        FCB->SharedData.State == SOCKET_STATE_CLOSED ||
+        !FCB->AddressFile.Object ||
+        !FCB->Recv.Window ||
+        FCB->Recv.Content >= FCB->Recv.Size)
+    {
+        return;
+    }
+
+    TdiReceiveDatagram(&FCB->ReceiveIrp.InFlightRequest,
+                       FCB->AddressFile.Object,
+                       0,
+                       FCB->Recv.Window,
+                       FCB->Recv.Size,
+                       FCB->AddressFrom,
+                       PacketSocketRecvComplete,
+                       FCB);
+}
+
 static NTSTATUS NTAPI
 SatisfyPacketRecvRequest( PAFD_FCB FCB, PIRP Irp,
                          PAFD_STORED_DATAGRAM DatagramRecv,
@@ -594,6 +625,8 @@ AfdConnectedSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
             else
                 FCB->PollState &= ~AFD_EVENT_RECEIVE;
 
+            RefillDatagramRequest(FCB);
+
             UnlockBuffers(RecvReq->BufferArray, RecvReq->BufferCount, FALSE);
 
             return UnlockAndMaybeComplete(FCB, Status, Irp, Irp->IoStatus.Information);
@@ -792,18 +825,8 @@ PacketSocketRecvComplete(
     } else
         FCB->PollState &= ~AFD_EVENT_RECEIVE;
 
-    if( NT_SUCCESS(Irp->IoStatus.Status) && FCB->Recv.Content < FCB->Recv.Size ) {
-        /* Now relaunch the datagram request */
-        Status = TdiReceiveDatagram
-            ( &FCB->ReceiveIrp.InFlightRequest,
-              FCB->AddressFile.Object,
-              0,
-              FCB->Recv.Window,
-              FCB->Recv.Size,
-              FCB->AddressFrom,
-              PacketSocketRecvComplete,
-              FCB );
-    }
+    /* Now relaunch the datagram request */
+    RefillDatagramRequest(FCB);
 
     SocketStateUnlock( FCB );
 
@@ -879,6 +902,8 @@ AfdPacketSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         }
         else
             FCB->PollState &= ~AFD_EVENT_RECEIVE;
+
+        RefillDatagramRequest(FCB);
 
         UnlockBuffers(RecvReq->BufferArray, RecvReq->BufferCount, TRUE);
 

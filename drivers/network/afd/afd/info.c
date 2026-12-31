@@ -127,8 +127,18 @@ AfdSetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                 if (FCB->SharedData.State == SOCKET_STATE_CONNECTED ||
                     FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS)
                 {
+                    /*
+                     * A bound datagram socket always has a request waiting that
+                     * writes to the current buffer, so it can't be freed here.
+                     * Unless a size was set before the bind, it already has room
+                     * for the largest datagram.
+                     */
+                    if ((FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS) && FCB->Recv.Window)
+                    {
+                        Status = STATUS_SUCCESS;
+                    }
                     /* FIXME: likely not right, check tcpip.sys for TDI_QUERY_MAX_DATAGRAM_INFO */
-                    if (InfoReq->Information.Ulong > 0 && InfoReq->Information.Ulong < 0xFFFF &&
+                    else if (InfoReq->Information.Ulong > 0 && InfoReq->Information.Ulong < 0xFFFF &&
                         InfoReq->Information.Ulong != FCB->Recv.Size)
                     {
                         NewBuffer = ExAllocatePoolWithTag(PagedPool,
