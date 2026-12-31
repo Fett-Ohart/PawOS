@@ -417,6 +417,23 @@ static struct field *add_field( struct inf_file *file, const WCHAR *text )
 }
 
 
+/* where a package is in the store when the INF is the maker's own copy of a published one */
+static BOOL get_published_dir( const WCHAR *filename, WCHAR *dir, DWORD size )
+{
+    WCHAR oem_inf[MAX_PATH];
+    DWORD error = GetLastError();
+    BOOL ret;
+
+    /* With these two flags nothing is copied, it only looks for the same INF */
+    ret = !SetupCopyOEMInfW( filename, NULL, SPOST_NONE, SP_COPY_REPLACEONLY | SP_COPY_NOOVERWRITE,
+                             oem_inf, MAX_PATH, NULL, NULL ) &&
+          GetLastError() == ERROR_FILE_EXISTS &&
+          SETUP_GetDriverPackageDirectory( oem_inf, dir, size );
+    SetLastError( error );
+    return ret;
+}
+
+
 /*
  * Drivers written for Windows 10 leave their files in the driver store and
  * run from there. An INF that isn't published has no place in the store, its
@@ -429,7 +446,8 @@ static const WCHAR *get_store_dir( const struct inf_file *file )
 
     if (file->store_dir) return file->store_dir;
 
-    if (!SETUP_GetDriverPackageDirectory( file->filename, dir, MAX_PATH ))
+    if (!SETUP_GetDriverPackageDirectory( file->filename, dir, MAX_PATH ) &&
+        !get_published_dir( file->filename, dir, MAX_PATH ))
     {
         static const WCHAR repository[] = L"\\DriverStore\\FileRepository\\";
         const WCHAR *p = file->filename;
