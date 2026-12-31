@@ -1651,12 +1651,9 @@ CcRosInitializeFileCache (
         InitializeListHead(&SharedCacheMap->BcbList);
         KeInitializeGuardedMutex(&SharedCacheMap->FlushCacheLock);
 
-        /* PinAccess streams (e.g. FAT VirtualVolumeFile) are modified-no-write:
-         * the file system flushes them explicitly via CcUnpinRepinnedBcb /
-         * FatFlushFat.  Suppress lazy-writer flushing to avoid writing partial
-         * cluster chains to disk between consecutive file-extend IRPs. */
-        SharedCacheMap->Flags = SHARED_CACHE_MAP_IN_CREATION |
-                                (PinAccess ? WRITEBEHIND_DISABLED : 0);
+        /* The lazy writer takes care of PinAccess streams (the FAT, folders) too. It may
+         * come while somebody changes pinned data, CcUnpinData marks that again. */
+        SharedCacheMap->Flags = SHARED_CACHE_MAP_IN_CREATION;
 
         ObReferenceObjectByPointer(FileObject,
                                    FILE_ALL_ACCESS,
