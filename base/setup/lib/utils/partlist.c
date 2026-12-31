@@ -4745,7 +4745,8 @@ WritePartitionsToDisk(
  **/
 static BOOLEAN
 SetMountedDeviceValue(
-    _In_ PVOLENTRY Volume)
+    _In_ PVOLENTRY Volume,
+    _In_ BOOLEAN NoLetter)
 {
     PPARTENTRY PartEntry = Volume->PartEntry;
     WCHAR Letter = Volume->Info.DriveLetter;
@@ -4753,7 +4754,7 @@ SetMountedDeviceValue(
     OBJECT_ATTRIBUTES ObjectAttributes;
     UNICODE_STRING KeyName = RTL_CONSTANT_STRING(L"SYSTEM\\MountedDevices");
     UNICODE_STRING ValueName;
-    WCHAR Buffer[16];
+    WCHAR Buffer[42];
     HANDLE KeyHandle;
     union
     {
@@ -4763,12 +4764,23 @@ SetMountedDeviceValue(
     } MountInfo;
     ULONG MountInfoSize;
 
-    /* Ignore no letter */
-    if (!Letter)
-        return TRUE;
+    if (NoLetter)
+    {
+        /* The mount manager looks for a name made of # and any GUID */
+        RtlStringCchPrintfW(Buffer, _countof(Buffer),
+                            L"#{50617754-6561-4d00-8000-%04x%08x}",
+                            (USHORT)PartEntry->DiskEntry->DiskNumber,
+                            (ULONG)(GetPartEntryOffsetInBytes(PartEntry) >> 9));
+    }
+    else
+    {
+        /* Ignore no letter */
+        if (!Letter)
+            return TRUE;
 
-    RtlStringCchPrintfW(Buffer, _countof(Buffer),
-                        L"\\DosDevices\\%c:", Letter);
+        RtlStringCchPrintfW(Buffer, _countof(Buffer),
+                            L"\\DosDevices\\%c:", Letter);
+    }
     RtlInitUnicodeString(&ValueName, Buffer);
 
     InitializeObjectAttributes(&ObjectAttributes,
@@ -4796,7 +4808,7 @@ SetMountedDeviceValue(
         return FALSE;
     }
 
-    if (GetTeamId(Volume->Info.DeviceName, MountInfo.TeamId))
+    if (!NoLetter && GetTeamId(Volume->Info.DeviceName, MountInfo.TeamId))
     {
         /* The Btrfs driver goes by the id of the team */
         MountInfoSize = sizeof(MountInfo.TeamId);
@@ -4846,8 +4858,17 @@ SetMountedDeviceValues(
         Volume = CONTAINING_RECORD(Entry, VOLENTRY, ListEntry);
 
         /* Assign a "\DosDevices\#:" mount point to this volume */
-        if (!SetMountedDeviceValue(Volume))
+        if (!SetMountedDeviceValue(Volume, FALSE))
             return FALSE;
+
+        /* Only a team as a whole has a letter, not the partitions it consists of or starts from */
+        if (Volume->PartEntry &&
+            (IsTeamPartition(Volume->PartEntry) || IsTeamBootPartition(Volume->PartEntry) ||
+             IsEfiSystemPartition(Volume->PartEntry)) &&
+            !SetMountedDeviceValue(Volume, TRUE))
+        {
+            return FALSE;
+        }
     }
 
     return TRUE;

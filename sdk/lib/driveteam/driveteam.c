@@ -16,6 +16,7 @@
 #include <windef.h>
 #include <winbase.h>
 #include <winioctl.h>
+#include <winreg.h>
 #include <ntddstor.h>
 #define NTOS_MODE_USER
 #include <ndk/iofuncs.h>
@@ -694,6 +695,40 @@ MakeRandomGuid(_Out_ GUID* Guid)
     Guid->Data4[0] = (Guid->Data4[0] & 0x3F) | 0x80;
 }
 
+/* Tells the mount manager that a partition gets no drive letter. The team as a whole has one,
+ * and its pieces would only look like broken drives. */
+static VOID
+KeepWithoutLetter(
+    _In_reads_bytes_(Length) const VOID* UniqueId,
+    _In_ ULONG Length)
+{
+    UNICODE_STRING KeyName = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\System\\MountedDevices");
+    OBJECT_ATTRIBUTES Attributes;
+    UNICODE_STRING GuidString, ValueName;
+    WCHAR Name[42];
+    GUID Guid;
+    NTSTATUS Status;
+    HANDLE Key;
+
+    /* Such entries are called # and any GUID */
+    MakeRandomGuid(&Guid);
+    if (!NT_SUCCESS(RtlStringFromGUID(&Guid, &GuidString)))
+        return;
+    RtlStringCchPrintfW(Name, RTL_NUMBER_OF(Name), L"#%wZ", &GuidString);
+    RtlFreeUnicodeString(&GuidString);
+    RtlInitUnicodeString(&ValueName, Name);
+
+    InitializeObjectAttributes(&Attributes, &KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenKey(&Key, KEY_SET_VALUE, &Attributes);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtSetValueKey(Key, &ValueName, 0, REG_BINARY, (PVOID)UniqueId, Length);
+        NtClose(Key);
+    }
+    if (!NT_SUCCESS(Status))
+        DPRINT1("A part of the team may get a drive letter (0x%08lx)\n", Status);
+}
+
 /* Gives a disk a new partition table with the team partition, and a boot partition before it if wanted */
 static NTSTATUS
 PartitionDisk(
@@ -706,6 +741,11 @@ PartitionDisk(
     PPARTITION_INFORMATION_EX Partition;
     DRIVETEAM_DISK Info;
     CREATE_DISK Create;
+    /* What the mount manager knows partitions by */
+#include <pshpack1.h>
+    struct { ULONG Signature; ULONGLONG StartingOffset; } MbrId;
+    struct { CHAR Magic[8]; GUID PartitionId; } GptId;
+#include <poppack.h>
     ULONGLONG Start, End;
     ULONG Team = BootSize ? 1 : 0, i;
     NTSTATUS Status;
@@ -807,6 +847,10 @@ PartitionDisk(
             Partition->Gpt.PartitionType = (i == Team) ? BasicDataPartition : EfiSystemPartition;
             MakeRandomGuid(&Partition->Gpt.PartitionId);
             wcscpy(Partition->Gpt.Name, (i == Team) ? L"PawOS drive team" : L"EFI system partition");
+
+            RtlCopyMemory(GptId.Magic, "DMIO:ID:", sizeof(GptId.Magic));
+            GptId.PartitionId = Partition->Gpt.PartitionId;
+            KeepWithoutLetter(&GptId, sizeof(GptId));
         }
         else
         {
@@ -814,6 +858,10 @@ PartitionDisk(
             Partition->Mbr.BootIndicator = (i != Team);
             Partition->Mbr.RecognizedPartition = TRUE;
             Partition->Mbr.HiddenSectors = (ULONG)(Partition->StartingOffset.QuadPart / Info.SectorSize);
+
+            MbrId.Signature = Create.Mbr.Signature;
+            MbrId.StartingOffset = Partition->StartingOffset.QuadPart;
+            KeepWithoutLetter(&MbrId, sizeof(MbrId));
         }
     }
 
