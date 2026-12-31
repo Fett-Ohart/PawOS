@@ -38,6 +38,7 @@ typedef struct _PAWKITANSWER
     WCHAR Paths[1];         /* each with a zero at its end */
 } PAWKITANSWER;
 
+/* Not SMTO_ABORTIFHUNG: the kernel counts any program that has waited quietly for 20 seconds as hung */
 static __inline BOOL PawKit_AskFiles(HWND hwndAnswer, DWORD Id, LPCWSTR Text, DWORD Max)
 {
     PAWKITASK Ask;
@@ -52,7 +53,7 @@ static __inline BOOL PawKit_AskFiles(HWND hwndAnswer, DWORD Id, LPCWSTR Text, DW
     Data.dwData = PAWKIT_ASK;
     Data.cbData = sizeof(Ask);
     Data.lpData = &Ask;
-    return SendMessageTimeoutW(hwnd, WM_COPYDATA, (WPARAM)hwndAnswer, (LPARAM)&Data, SMTO_ABORTIFHUNG, 200, &Result) && Result;
+    return SendMessageTimeoutW(hwnd, WM_COPYDATA, (WPARAM)hwndAnswer, (LPARAM)&Data, SMTO_NORMAL, 200, &Result) && Result;
 }
 
 /***** the peek window: pawpeek.exe *****/

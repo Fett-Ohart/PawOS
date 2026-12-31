@@ -22,7 +22,7 @@ static HWND FindPeek(HWND hwndOwner)
     DWORD_PTR owner = 0;
     HWND hwnd = FindWindowW(PAWPEEK_CLASS, NULL);
     if (!hwnd || !IsWindowVisible(hwnd) ||
-        !SendMessageTimeoutW(hwnd, PAWPEEK_OWNER, 0, 0, SMTO_ABORTIFHUNG, 200, &owner) || (HWND)owner != hwndOwner)
+        !SendMessageTimeoutW(hwnd, PAWPEEK_OWNER, 0, 0, SMTO_NORMAL, 200, &owner) || (HWND)owner != hwndOwner)
     {
         return NULL;
     }
@@ -42,7 +42,7 @@ static BOOL Show(HWND hwndOwner, LPCWSTR path)
     {
         COPYDATASTRUCT data = { PAWPEEK_SHOW, (DWORD)((wcslen(path) + 1) * sizeof(WCHAR)), const_cast<LPWSTR>(path) };
         DWORD_PTR result = 0;
-        return SendMessageTimeoutW(hwnd, WM_COPYDATA, (WPARAM)hwndOwner, (LPARAM)&data, SMTO_ABORTIFHUNG, 1000, &result) && result;
+        return SendMessageTimeoutW(hwnd, WM_COPYDATA, (WPARAM)hwndOwner, (LPARAM)&data, SMTO_NORMAL, 1000, &result) && result;
     }
 
     WCHAR exe[MAX_PATH], cmdLine[MAX_PATH * 2 + 64];

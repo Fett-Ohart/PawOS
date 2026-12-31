@@ -52,7 +52,7 @@ static void Answer(CAsk *ask)
         answer->Id = ask->Ask.Id;
         COPYDATASTRUCT data = { PAWKIT_ANSWER, (DWORD)((BYTE *)p - (BYTE *)answer), answer };
         DWORD_PTR result;
-        SendMessageTimeoutW(ask->hwnd, WM_COPYDATA, 0, (LPARAM)&data, SMTO_ABORTIFHUNG, 1000, &result);
+        SendMessageTimeoutW(ask->hwnd, WM_COPYDATA, 0, (LPARAM)&data, SMTO_NORMAL, 1000, &result);
     }
     free(answer);
     delete[] found;
