@@ -31,6 +31,7 @@ PSID SeCreatorOwnerSid = NULL;
 PSID SeCreatorGroupSid = NULL;
 PSID SeCreatorOwnerServerSid = NULL;
 PSID SeCreatorGroupServerSid = NULL;
+PSID SeOwnerRightsSid = NULL;
 PSID SeNtAuthoritySid = NULL;
 PSID SeDialupSid = NULL;
 PSID SeNetworkSid = NULL;
@@ -84,6 +85,7 @@ FreeInitializedSids(VOID)
     if (SeCreatorGroupSid) ExFreePoolWithTag(SeCreatorGroupSid, TAG_SID);
     if (SeCreatorOwnerServerSid) ExFreePoolWithTag(SeCreatorOwnerServerSid, TAG_SID);
     if (SeCreatorGroupServerSid) ExFreePoolWithTag(SeCreatorGroupServerSid, TAG_SID);
+    if (SeOwnerRightsSid) ExFreePoolWithTag(SeOwnerRightsSid, TAG_SID);
     if (SeNtAuthoritySid) ExFreePoolWithTag(SeNtAuthoritySid, TAG_SID);
     if (SeDialupSid) ExFreePoolWithTag(SeDialupSid, TAG_SID);
     if (SeNetworkSid) ExFreePoolWithTag(SeNetworkSid, TAG_SID);
@@ -142,6 +144,7 @@ SepInitSecurityIDs(VOID)
     SeCreatorGroupSid = ExAllocatePoolWithTag(PagedPool, SidLength1, TAG_SID);
     SeCreatorOwnerServerSid = ExAllocatePoolWithTag(PagedPool, SidLength1, TAG_SID);
     SeCreatorGroupServerSid = ExAllocatePoolWithTag(PagedPool, SidLength1, TAG_SID);
+    SeOwnerRightsSid = ExAllocatePoolWithTag(PagedPool, SidLength1, TAG_SID);
     SeNtAuthoritySid = ExAllocatePoolWithTag(PagedPool, SidLength0, TAG_SID);
     SeDialupSid = ExAllocatePoolWithTag(PagedPool, SidLength1, TAG_SID);
     SeNetworkSid = ExAllocatePoolWithTag(PagedPool, SidLength1, TAG_SID);
@@ -173,6 +176,7 @@ SepInitSecurityIDs(VOID)
         SeLocalSid == NULL || SeCreatorOwnerSid == NULL ||
         SeCreatorGroupSid == NULL || SeCreatorOwnerServerSid == NULL ||
         SeCreatorGroupServerSid == NULL || SeNtAuthoritySid == NULL ||
+        SeOwnerRightsSid == NULL ||
         SeDialupSid == NULL || SeNetworkSid == NULL || SeBatchSid == NULL ||
         SeInteractiveSid == NULL || SeServiceSid == NULL ||
         SePrincipalSelfSid == NULL || SeLocalSystemSid == NULL ||
@@ -199,6 +203,7 @@ SepInitSecurityIDs(VOID)
     RtlInitializeSid(SeCreatorGroupSid, &SeCreatorSidAuthority, 1);
     RtlInitializeSid(SeCreatorOwnerServerSid, &SeCreatorSidAuthority, 1);
     RtlInitializeSid(SeCreatorGroupServerSid, &SeCreatorSidAuthority, 1);
+    RtlInitializeSid(SeOwnerRightsSid, &SeCreatorSidAuthority, 1);
     RtlInitializeSid(SeNtAuthoritySid, &SeNtSidAuthority, 0);
     RtlInitializeSid(SeDialupSid, &SeNtSidAuthority, 1);
     RtlInitializeSid(SeNetworkSid, &SeNtSidAuthority, 1);
@@ -240,6 +245,8 @@ SepInitSecurityIDs(VOID)
     *SubAuthority = SECURITY_CREATOR_OWNER_SERVER_RID;
     SubAuthority = RtlSubAuthoritySid(SeCreatorGroupServerSid, 0);
     *SubAuthority = SECURITY_CREATOR_GROUP_SERVER_RID;
+    SubAuthority = RtlSubAuthoritySid(SeOwnerRightsSid, 0);
+    *SubAuthority = SECURITY_CREATOR_OWNER_RIGHTS_RID;
     SubAuthority = RtlSubAuthoritySid(SeDialupSid, 0);
     *SubAuthority = SECURITY_DIALUP_RID;
     SubAuthority = RtlSubAuthoritySid(SeNetworkSid, 0);
