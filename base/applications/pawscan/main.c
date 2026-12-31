@@ -209,6 +209,28 @@ StartSearch(VOID)
 }
 
 /** Only offers what the chosen scanner has. */
+/* Offers only the colors that the chosen part of the scanner has */
+static VOID
+SourceChosen(VOID)
+{
+    int i = (int)SendDlgItemMessageW(hMain, IDC_SCANNER, CB_GETCURSEL, 0, 0), iItem;
+    BOOL bColor = TRUE, bGray = TRUE;
+
+    iItem = (int)SendDlgItemMessageW(hMain, IDC_SOURCE, CB_GETCURSEL, 0, 0);
+    if (i >= 0 && iItem >= 0 && pScanners && i < (int)pScanners->cScanners)
+    {
+        PSCANNER pScanner = &pScanners->aScanners[i];
+        BOOL bFeeder = (SendDlgItemMessageW(hMain, IDC_SOURCE, CB_GETITEMDATA, iItem, 0) == 1);
+
+        bColor = (bFeeder ? pScanner->Feeder : pScanner->Glass).bColor;
+        bGray = (bFeeder ? pScanner->Feeder : pScanner->Glass).bGray;
+    }
+    EnableWindow(GetDlgItem(hMain, IDC_COLOR), bColor);
+    EnableWindow(GetDlgItem(hMain, IDC_GRAY), bGray);
+    if (!bColor || !bGray)
+        CheckRadioButton(hMain, IDC_COLOR, IDC_GRAY, bColor ? IDC_COLOR : IDC_GRAY);
+}
+
 static VOID
 ScannerChosen(VOID)
 {
@@ -231,6 +253,7 @@ ScannerChosen(VOID)
         SendMessageW(hSource, CB_SETITEMDATA, iItem, i);
     }
     SendMessageW(hSource, CB_SETCURSEL, 0, 0);
+    SourceChosen();
 }
 
 static VOID
@@ -568,6 +591,11 @@ MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
             CheckRadioButton(hDlg, IDC_COLOR, IDC_GRAY, IDC_COLOR);
             StartSearch();
             return TRUE;
+
+                case IDC_SOURCE:
+                    if (HIWORD(wParam) == CBN_SELCHANGE)
+                        SourceChosen();
+                    return TRUE;
 
         case WM_SCANNERS:
             SearchDone((PSEARCH)lParam);
