@@ -837,7 +837,7 @@ UserDisplaysChanged(
     /* Remove all cursor clipping */
     UserClipCursor(NULL);
 
-    if (bSuccess && bLayout)
+    if (bSuccess)
     {
         PDESKTOP pdesk = IntGetActiveDesktop();
 
@@ -846,7 +846,10 @@ UserDisplaysChanged(
             co_IntShowDesktop(pdesk, FALSE);
 
         SpiReloadWallpaper();
+    }
 
+    if (bSuccess && bLayout)
+    {
         /* The new global PDEV doesn't know the shape of the pointer. It gets it with
          * the next move. The pointer may also be on a display that is gone. */
         IntGetSysCursorInfo()->CurrentCursorObject = NULL;

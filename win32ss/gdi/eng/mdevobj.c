@@ -275,6 +275,13 @@ MDEVOBJ_Create(VOID)
     if (!pmdev)
         return NULL;
 
+    /* The monitors can't be found yet while the graphics cards start, so look again */
+    for (iDevNum = 0; (pGraphicsDevice = EngpFindGraphicsDevice(NULL, iDevNum)) != NULL; iDevNum++)
+    {
+        if (pGraphicsDevice->dwMonCnt == 0)
+            EngpUpdateMonitorDevices(pGraphicsDevice);
+    }
+
     /* 1st pass: displays that belong to the desktop. 2nd pass: if there was none, any display */
     for (iPass = 0; iPass < 2 && pmdev->cDev == 0; iPass++)
     {
