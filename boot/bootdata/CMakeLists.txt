@@ -263,6 +263,10 @@ add_livecd_shortcut("Paint"
     "shell:system\\mspaint.exe" ICON_INDEX 0
     WORKDIR "${envvar_homedrive}${envvar_homepath}"
     DESTINATION "${dir_startmenu_accessories}")
+add_livecd_shortcut("Scan"
+    "shell:system\\pawscan.exe" ICON_INDEX 0
+    WORKDIR "${envvar_homedrive}${envvar_homepath}"
+    DESTINATION "${dir_startmenu_accessories}")
 add_livecd_shortcut("Notepad"
     "shell:system\\notepad.exe" ICON_INDEX 0
     WORKDIR "${envvar_homedrive}${envvar_homepath}"

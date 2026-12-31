@@ -45,6 +45,11 @@ static shvheader PrinterSFHeader[] = {
 
 #define PrinterSHELLVIEWCOLUMNS (6)
 
+/* The first item of the folder opens the "Add a Printer" window instead of a print queue. */
+#define PRINTER_ITEM_ADD    0xFFFFFFFF
+
+static PIDLPrinterStruct * _ILGetPrinterStruct(LPCITEMIDLIST pidl);
+
 /**************************************************************************
  *  CPrintersExtractIconW_CreateInstane
  *
@@ -58,7 +63,8 @@ HRESULT WINAPI CPrintersExtractIconW_CreateInstane(LPCITEMIDLIST pidl, REFIID ri
         return hr;
 
     /* FIXME: other icons for default, network, print to file */
-    initIcon->SetNormalIcon(swShell32Name, -IDI_SHELL_PRINTER);
+    PIDLPrinterStruct *p = _ILGetPrinterStruct(pidl);
+    initIcon->SetNormalIcon(swShell32Name, (p && p->Attributes == PRINTER_ITEM_ADD) ? -IDI_SHELL_PRINTER_ADD : -IDI_SHELL_PRINTER);
 
     return initIcon->QueryInterface(riid,ppv);
 }
@@ -66,6 +72,141 @@ HRESULT WINAPI CPrintersExtractIconW_CreateInstane(LPCITEMIDLIST pidl, REFIID ri
 /***********************************************************************
  *     Printers folder implementation
  */
+
+static HRESULT PrintersRunPrintUI(HWND hwnd, LPCWSTR pszOptions, LPCWSTR pszPrinter)
+{
+    CStringW strArgs;
+
+    strArgs = L"printui.dll,PrintUIEntry ";
+    strArgs += pszOptions;
+    if (pszPrinter)
+    {
+        strArgs += L" /n \"";
+        strArgs += pszPrinter;
+        strArgs += L"\"";
+    }
+    return (INT_PTR)ShellExecuteW(hwnd, NULL, L"rundll32.exe", strArgs, NULL, SW_SHOWNORMAL) > 32 ? S_OK : E_FAIL;
+}
+
+/* Printers come and go by themselves, so open folder windows follow the spooler's list. */
+static DWORD WINAPI PrintersWatchThread(LPVOID pParameter)
+{
+    HKEY hKey;
+    LPITEMIDLIST pidl;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Print\\Printers", 0, KEY_NOTIFY, &hKey) != ERROR_SUCCESS)
+        return 0;
+
+    while (RegNotifyChangeKeyValue(hKey, FALSE, REG_NOTIFY_CHANGE_NAME, NULL, FALSE) == ERROR_SUCCESS)
+    {
+        /* A new printer is ready a moment after its key appears */
+        Sleep(1500);
+        if (SUCCEEDED(SHGetSpecialFolderLocation(NULL, CSIDL_PRINTERS, &pidl)))
+        {
+            SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_IDLIST, pidl, NULL);
+            ILFree(pidl);
+        }
+    }
+
+    RegCloseKey(hKey);
+    return 0;
+}
+
+static void PrintersStartWatching()
+{
+    static LONG bStarted = FALSE;
+
+    if (InterlockedExchange(&bStarted, TRUE) == FALSE)
+        SHCreateThread(PrintersWatchThread, NULL, CTF_PROCESS_REF, NULL);
+}
+
+enum
+{
+    IDC_PRINTER_OPEN,
+    IDC_PRINTER_DEFAULT,
+    IDC_PRINTER_SETTINGS,
+    IDC_PRINTER_TESTPAGE,
+    IDC_PRINTER_ADD
+};
+
+static HRESULT PrintersMenu(IShellFolder *psf, HWND hwnd, IDataObject *pdtobj, const CIDA *pCIDA,
+                            UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    PIDLPrinterStruct *p = NULL;
+
+    if (pCIDA && pCIDA->cidl)
+        p = _ILGetPrinterStruct(HIDA_GetPIDLItem(pCIDA, 0));
+
+    if (uMsg == DFM_MERGECONTEXTMENU)
+    {
+        QCMINFO *pqcminfo = (QCMINFO*)lParam;
+        HMENU hpopup = CreatePopupMenu();
+        BOOL bAdd = (!p || p->Attributes == PRINTER_ITEM_ADD);
+
+        if (bAdd)
+        {
+            _InsertMenuItemW(hpopup, 0, TRUE, IDC_PRINTER_ADD, MFT_STRING, L"&Add a printer...", MFS_ENABLED | (p ? MFS_DEFAULT : 0));
+        }
+        else
+        {
+            WCHAR wszDefault[MAX_PATH];
+            DWORD cch = _countof(wszDefault);
+            BOOL bDefault = GetDefaultPrinterW(wszDefault, &cch) && !_wcsicmp(wszDefault, p->szName);
+
+            _InsertMenuItemW(hpopup, 0, TRUE, IDC_PRINTER_OPEN, MFT_STRING, L"&Open", MFS_ENABLED | MFS_DEFAULT);
+            _InsertMenuItemW(hpopup, 1, TRUE, IDC_PRINTER_DEFAULT, MFT_STRING, L"&Use this printer by default",
+                             MFS_ENABLED | (bDefault ? MFS_CHECKED : 0));
+            _InsertMenuItemW(hpopup, 2, TRUE, IDC_PRINTER_SETTINGS, MFT_STRING, L"Printing &settings...", MFS_ENABLED);
+            _InsertMenuItemW(hpopup, 3, TRUE, IDC_PRINTER_TESTPAGE, MFT_STRING, L"Print a &test page", MFS_ENABLED);
+        }
+        pqcminfo->idCmdFirst = Shell_MergeMenus(pqcminfo->hmenu, hpopup, pqcminfo->indexMenu, pqcminfo->idCmdFirst, pqcminfo->idCmdLast, MM_ADDSEPARATOR);
+        DestroyMenu(hpopup);
+        return S_OK;
+    }
+
+    if (uMsg == DFM_INVOKECOMMAND)
+    {
+        if (wParam == IDC_PRINTER_ADD)
+            return PrintersRunPrintUI(hwnd, L"/il", NULL);
+        if (!p || p->Attributes == PRINTER_ITEM_ADD)
+            return S_FALSE;
+
+        switch (wParam)
+        {
+            case IDC_PRINTER_OPEN:
+                return PrintersRunPrintUI(hwnd, L"/o", p->szName);
+            case IDC_PRINTER_DEFAULT:
+                return PrintersRunPrintUI(hwnd, L"/y", p->szName);
+            case IDC_PRINTER_SETTINGS:
+            case DFM_CMD_PROPERTIES:
+                return PrintersRunPrintUI(hwnd, L"/e", p->szName);
+            case IDC_PRINTER_TESTPAGE:
+                return PrintersRunPrintUI(hwnd, L"/k", p->szName);
+            case DFM_CMD_DELETE:
+                for (UINT i = 0; i < pCIDA->cidl; ++i)
+                {
+                    p = _ILGetPrinterStruct(HIDA_GetPIDLItem(pCIDA, i));
+                    if (p && p->Attributes != PRINTER_ITEM_ADD)
+                        PrintersRunPrintUI(hwnd, L"/dl", p->szName);
+                }
+                return S_OK;
+        }
+        return S_FALSE;
+    }
+
+    return SHELL32_DefaultContextMenuCallBack(psf, pdtobj, uMsg);
+}
+
+static HRESULT CALLBACK PrintersMenuCallback(IShellFolder *psf, HWND hwnd, IDataObject *pdtobj,
+                                             UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    /* The menu of the folder itself comes without an object */
+    if (!pdtobj)
+        return PrintersMenu(psf, hwnd, NULL, NULL, uMsg, wParam, lParam);
+
+    CDataObjectHIDA Items(pdtobj);
+    return PrintersMenu(psf, hwnd, pdtobj, SUCCEEDED(Items.hr()) ? (const CIDA*)Items : NULL, uMsg, wParam, lParam);
+}
 
 class CPrintersEnum: public CEnumIDListBase
 {
@@ -163,6 +304,12 @@ BOOL CPrintersEnum::CreatePrintersEnumList(DWORD dwFlags)
     /* enumerate the folders */
     if (dwFlags & SHCONTF_NONFOLDERS)
     {
+        PRINTER_INFO_4W add = { const_cast<LPWSTR>(L"Add a Printer"), NULL, PRINTER_ITEM_ADD };
+        LPITEMIDLIST pidlAdd = _ILCreatePrinterItem(&add);
+        if (pidlAdd && !AddToEnumList(pidlAdd))
+            SHFree(pidlAdd);
+
+        PrintersStartWatching();
         DWORD needed = 0, num = 0, i;
         PRINTER_INFO_4W *pi;
 
@@ -291,8 +438,8 @@ HRESULT WINAPI CPrinterFolder::CreateViewObject(HWND hwndOwner, REFIID riid, LPV
     }
     else if(IsEqualIID(riid, IID_IContextMenu))
     {
-        WARN("IContextMenu not implemented\n");
-        hr = E_NOTIMPL;
+        hr = CDefFolderMenu_Create2(pidlRoot, hwndOwner, 0, NULL, this, PrintersMenuCallback,
+                                    0, NULL, (IContextMenu**)ppvOut);
     }
     else if(IsEqualIID(riid, IID_IShellView))
     {
@@ -308,16 +455,20 @@ HRESULT WINAPI CPrinterFolder::CreateViewObject(HWND hwndOwner, REFIID riid, LPV
  */
 HRESULT WINAPI CPrinterFolder::GetAttributesOf(UINT cidl, PCUITEMID_CHILD_ARRAY apidl, DWORD *rgfInOut)
 {
-    static const DWORD dwPrintersAttributes =
-        SFGAO_HASPROPSHEET | SFGAO_STORAGEANCESTOR | SFGAO_FILESYSANCESTOR | SFGAO_FOLDER | SFGAO_CANRENAME | SFGAO_CANDELETE;
+    DWORD dwAttributes = cidl ? (SFGAO_CANRENAME | SFGAO_CANDELETE | SFGAO_HASPROPSHEET) :
+                                (SFGAO_HASPROPSHEET | SFGAO_STORAGEANCESTOR | SFGAO_FILESYSANCESTOR | SFGAO_FOLDER);
     HRESULT hr = S_OK;
 
-    FIXME ("(%p)->(cidl=%d apidl=%p mask=0x%08lx): stub\n",
-           this, cidl, apidl, *rgfInOut);
+    TRACE("(%p)->(cidl=%d apidl=%p mask=0x%08lx)\n", this, cidl, apidl, *rgfInOut);
 
-    *rgfInOut &= dwPrintersAttributes;
+    for (UINT i = 0; i < cidl; ++i)
+    {
+        PIDLPrinterStruct *p = _ILGetPrinterStruct(apidl[i]);
+        if (!p || p->Attributes == PRINTER_ITEM_ADD)
+            dwAttributes = 0;
+    }
 
-    *rgfInOut &= ~SFGAO_VALIDATE;
+    *rgfInOut &= dwAttributes;
 
     TRACE ("-- result=0x%08x\n", *rgfInOut);
     return hr;
@@ -366,6 +517,10 @@ HRESULT WINAPI CPrinterFolder::GetUIObjectOf(HWND hwndOwner, UINT cidl, PCUITEMI
 
     if ((IsEqualIID (riid, IID_IExtractIconA) || IsEqualIID(riid, IID_IExtractIconW)) && cidl == 1)
         hr = CPrintersExtractIconW_CreateInstane(apidl[0], riid, &pObj);
+    else if (IsEqualIID(riid, IID_IContextMenu) && cidl >= 1)
+        hr = CDefFolderMenu_Create2(pidlRoot, hwndOwner, cidl, apidl, this, PrintersMenuCallback, 0, NULL, (IContextMenu**)&pObj);
+    else if (IsEqualIID(riid, IID_IDataObject) && cidl >= 1)
+        hr = IDataObject_Constructor(hwndOwner, pidlRoot, apidl, cidl, TRUE, (IDataObject**)&pObj);
     else if (IsEqualIID(riid, IID_IQueryAssociations))
         hr = _AssocCreate(riid, &pObj);
     else
@@ -421,10 +576,40 @@ HRESULT WINAPI CPrinterFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD dwFl
 HRESULT WINAPI CPrinterFolder::SetNameOf(HWND hwndOwner, PCUITEMID_CHILD pidl,    /* simple pidl */
         LPCOLESTR lpName, DWORD dwFlags, PITEMID_CHILD *pPidlOut)
 {
-    FIXME("(%p)->(%p,pidl=%p,%s,%lu,%p)\n", this, hwndOwner, pidl,
-          debugstr_w (lpName), dwFlags, pPidlOut);
+    PIDLPrinterStruct *p = _ILGetPrinterStruct(pidl);
+    PRINTER_DEFAULTSW Defaults = { NULL, NULL, PRINTER_ACCESS_ADMINISTER };
+    HANDLE hPrinter;
+    DWORD cb = 0;
+    HRESULT hr = E_FAIL;
 
-    return E_FAIL;
+    if (pPidlOut)
+        *pPidlOut = NULL;
+    if (!p || p->Attributes == PRINTER_ITEM_ADD || !lpName || !*lpName)
+        return E_INVALIDARG;
+    if (!OpenPrinterW(p->szName, &hPrinter, &Defaults))
+        return HRESULT_FROM_WIN32(GetLastError());
+
+    GetPrinterW(hPrinter, 2, NULL, 0, &cb);
+    CComHeapPtr<BYTE> pInfo;
+    if (cb && pInfo.AllocateBytes(cb) && GetPrinterW(hPrinter, 2, pInfo, cb, &cb))
+    {
+        PRINTER_INFO_2W *pi2 = (PRINTER_INFO_2W*)(BYTE*)pInfo;
+        pi2->pPrinterName = const_cast<LPWSTR>(lpName);
+        pi2->pSecurityDescriptor = NULL;
+        if (SetPrinterW(hPrinter, 2, pInfo, 0))
+        {
+            PRINTER_INFO_4W pi4 = { const_cast<LPWSTR>(lpName), NULL, pi2->Attributes };
+            hr = S_OK;
+            if (pPidlOut)
+                *pPidlOut = _ILCreatePrinterItem(&pi4);
+        }
+        else
+        {
+            hr = HRESULT_FROM_WIN32(GetLastError());
+        }
+    }
+    ClosePrinter(hPrinter);
+    return hr;
 }
 
 HRESULT WINAPI CPrinterFolder::GetDefaultSearchGUID(GUID *pguid)
@@ -475,10 +660,52 @@ HRESULT WINAPI CPrinterFolder::GetDetailsOf(PCUITEMID_CHILD pidl, UINT iColumn, 
     if (iColumn == COLUMN_NAME)
         return GetDisplayNameOf(pidl, SHGDN_NORMAL, &psd->str);
 
-    psd->str.uType = STRRET_CSTR;
-    psd->str.cStr[0] = '\0';
+    PIDLPrinterStruct *p = _ILGetPrinterStruct(pidl);
+    WCHAR wszText[MAX_PATH] = L"";
+    HANDLE hPrinter;
+    DWORD cb = 0;
 
-    return E_NOTIMPL;
+    if (p && p->Attributes != PRINTER_ITEM_ADD && OpenPrinterW(p->szName, &hPrinter, NULL))
+    {
+        GetPrinterW(hPrinter, 2, NULL, 0, &cb);
+        CComHeapPtr<BYTE> pInfo;
+        if (cb && pInfo.AllocateBytes(cb) && GetPrinterW(hPrinter, 2, pInfo, cb, &cb))
+        {
+            PRINTER_INFO_2W *pi2 = (PRINTER_INFO_2W*)(BYTE*)pInfo;
+            LPCWSTR pszText = NULL;
+
+            switch (iColumn)
+            {
+                case COLUMN_DOCUMENTS:
+                    StringCchPrintfW(wszText, _countof(wszText), L"%lu", pi2->cJobs);
+                    break;
+                case COLUMN_STATUS:
+                    if (pi2->Status & PRINTER_STATUS_PAUSED)
+                        pszText = L"Paused";
+                    else if (pi2->Status & PRINTER_STATUS_OFFLINE)
+                        pszText = L"Not answering";
+                    else if (pi2->Status & (PRINTER_STATUS_ERROR | PRINTER_STATUS_PAPER_OUT | PRINTER_STATUS_PAPER_JAM |
+                                            PRINTER_STATUS_DOOR_OPEN | PRINTER_STATUS_NO_TONER | PRINTER_STATUS_USER_INTERVENTION))
+                        pszText = L"Needs help";
+                    else
+                        pszText = L"Ready";
+                    break;
+                case COLUMN_COMMENTS:
+                    pszText = pi2->pComment;
+                    break;
+                case COLUMN_LOCATION:
+                    pszText = pi2->pLocation;
+                    break;
+                case COLUMN_MODEL:
+                    pszText = pi2->pDriverName;
+                    break;
+            }
+            if (pszText)
+                StringCchCopyW(wszText, _countof(wszText), pszText);
+        }
+        ClosePrinter(hPrinter);
+    }
+    return SHSetStrRet(&psd->str, wszText);
 }
 
 HRESULT WINAPI CPrinterFolder::MapColumnToSCID(UINT column, SHCOLUMNID *pscid)

@@ -278,7 +278,7 @@ NTSTATUS UDPSendDatagram(
     }
     else
     {
-        if(!(NCE = NBLocateNeighbor( &LocalAddress, NULL ))) {
+        if(!(NCE = RouteGetRouteFromAddress( &RemoteAddress, &LocalAddress ))) {
             UnlockObject(AddrFile);
             return STATUS_INVALID_PARAMETER;
         }

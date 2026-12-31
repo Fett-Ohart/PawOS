@@ -6,6 +6,7 @@ add_subdirectory(usbhub)
 add_subdirectory(usbhub3)
 add_subdirectory(usbohci)
 add_subdirectory(usbport)
+add_subdirectory(usbprint)
 # usbrndis requires NDIS 6 (NET_BUFFER_LIST datapath, miniport driver model
 # from drivers/network/ndis/ndis/60stubs.c). It is only built when the
 # target NT level is Vista (0x600) or higher.
