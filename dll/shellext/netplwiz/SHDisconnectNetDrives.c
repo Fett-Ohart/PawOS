@@ -26,12 +26,12 @@ VOID InitializeListView(HWND hDlg)
 
     column.mask = LVCF_WIDTH | LVCF_TEXT;
     column.pszText = szLetter;
-    column.cx = 75;
+    column.cx = MulDiv(75, GetSystemMetrics(SM_CXSMICON), 16);
     ListView_InsertColumn(hListView, 0, &column);
 
     column.mask = LVCF_WIDTH | LVCF_TEXT;
     column.pszText = szPath;
-    column.cx = 150;
+    column.cx = MulDiv(150, GetSystemMetrics(SM_CXSMICON), 16);
     ListView_InsertColumn(hListView, 1, &column);
 }
 
@@ -61,7 +61,7 @@ VOID EnumerateConnectedDrives(HWND hDlg)
     if (hIconDrive == NULL)
         return;
 
-    hImgList = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK, 1, 1);
+    hImgList = ImageList_Create(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), ILC_COLOR32 | ILC_MASK, 1, 1);
     if (hImgList == NULL)
     {
         DestroyIcon(hIconDrive);

@@ -269,3 +269,51 @@ FldrCreateComponentKey(
     /* Return the child */
     *ComponentKey = ComponentData;
 }
+
+/* PawOS: how big the screen really is, in millimeters. Win32k picks the size of everything by it. */
+VOID
+FldrCreateMonitorKey(
+    _In_ PCONFIGURATION_COMPONENT_DATA ControllerKey,
+    _In_reads_bytes_(128) const UCHAR *Edid,
+    _In_ PCSTR Identifier)
+{
+    PCONFIGURATION_COMPONENT_DATA MonitorKey;
+    PCM_PARTIAL_RESOURCE_LIST PartialResourceList;
+    PCM_MONITOR_DEVICE_DATA MonitorData;
+    ULONG Size;
+
+    if (!Edid[21] || !Edid[22])
+        return;
+
+    Size = sizeof(CM_PARTIAL_RESOURCE_LIST) + sizeof(*MonitorData);
+    PartialResourceList = FrLdrHeapAlloc(Size, TAG_HW_RESOURCE_LIST);
+    if (PartialResourceList == NULL)
+        return;
+
+    RtlZeroMemory(PartialResourceList, Size);
+    PartialResourceList->Version  = 1;
+    PartialResourceList->Revision = 1;
+    PartialResourceList->Count = 1;
+    PartialResourceList->PartialDescriptors[0].Type = CmResourceTypeDeviceSpecific;
+    PartialResourceList->PartialDescriptors[0].ShareDisposition = CmResourceShareUndetermined;
+    PartialResourceList->PartialDescriptors[0].u.DeviceSpecificData.DataSize = sizeof(*MonitorData);
+
+    MonitorData = (PCM_MONITOR_DEVICE_DATA)(PartialResourceList + 1);
+    MonitorData->Version = 1;
+    MonitorData->Revision = 1;
+    MonitorData->HorizontalScreenSize = Edid[21] * 10;
+    MonitorData->VerticalScreenSize = Edid[22] * 10;
+    MonitorData->HorizontalResolution = Edid[56] | ((Edid[58] & 0xF0) << 4);
+    MonitorData->VerticalResolution = Edid[59] | ((Edid[61] & 0xF0) << 4);
+
+    FldrCreateComponentKey(ControllerKey,
+                           PeripheralClass,
+                           MonitorPeripheral,
+                           Output | ConsoleOut,
+                           0,
+                           0xFFFFFFFF,
+                           Identifier,
+                           PartialResourceList,
+                           Size,
+                           &MonitorKey);
+}

@@ -13,6 +13,7 @@
 #include <windowsx.h>
 #include <commctrl.h>
 #include <ndk/pofuncs.h>
+#include <reactos/pawstrip.h>
 
 /* Macros for fancy shutdown dialog */
 #define FONT_POINT_SIZE                 13
@@ -22,8 +23,8 @@
 #define FANCY_MIDDLE_COLOR              RGB(36, 22, 76)
 
 /* Bitmap's size for buttons */
-#define CX_BITMAP                       33
-#define CY_BITMAP                       33
+#define CX_BITMAP                       PawStrip_Scale(33)
+#define CY_BITMAP                       PawStrip_Scale(33)
 
 #define NUMBER_OF_BUTTONS               4
 
@@ -450,6 +451,9 @@ DrawIconOnOwnerDrawnButtons(
             break;
         }
     }
+
+    /* The picture leaves a rim, which would show the button color of the look */
+    FillRect(pdis->hDC, &rect, pContext->hBrush);
 
     /* Draw it on the required button */
     bRet = BitBlt(pdis->hDC,
@@ -945,7 +949,7 @@ ShutdownOnFriendlyInit(
     pContext->hBrush = CreateSolidBrush(FANCY_MIDDLE_COLOR);
 
     /* Gather image strip */
-    pContext->hImageStrip = LoadBitmapW(pgContext->hDllInstance, MAKEINTRESOURCEW(IDB_IMAGE_STRIP));
+    pContext->hImageStrip = PawPicture_LoadSize(pgContext->hDllInstance, MAKEINTRESOURCEW(IDB_IMAGE_STRIP), CX_BITMAP, 10 * CY_BITMAP);
 
     /* Set the boolean flags to false */
     pContext->bIsSleepButtonReplaced = FALSE;
@@ -1107,6 +1111,8 @@ ShutdownDialogProc(
             pContext = (PSHUTDOWN_DLG_CONTEXT)lParam;
             SetWindowLongPtrW(hDlg, GWLP_USERDATA, (LONG_PTR)pContext);
             ShutdownOnInit(hDlg, pContext);
+            PawPicture_Set(hDlg, IDC_DLG_BG, pContext->pgContext->hDllInstance, IDI_DLG_BG, TRUE);
+            PawPicture_Set(hDlg, IDC_ROSLOGO_WHITE, pContext->pgContext->hDllInstance, IDI_ROSLOGO_FLAG, FALSE);
             return TRUE;
         }
 
@@ -1199,6 +1205,34 @@ ShutdownDialogProc(
                     break;
             }
             break;
+
+        case WM_ERASEBKGND:
+        {
+            /* The see-through corners of the Cancel button ask for what is behind them: our picture */
+            HWND hwndBack = pContext && pContext->bFriendlyUI ? GetDlgItem(hDlg, IDC_DLG_BG) : NULL;
+            HBITMAP hbmBack = hwndBack ? (HBITMAP)SendMessageW(hwndBack, STM_GETIMAGE, IMAGE_BITMAP, 0) : NULL;
+            BITMAP bm;
+            RECT rcBack;
+            HDC hdcMem;
+
+            if (!hbmBack || !GetObjectW(hbmBack, sizeof(bm), &bm))
+                return FALSE;
+
+            GetClientRect(hwndBack, &rcBack);
+            hdcMem = CreateCompatibleDC((HDC)wParam);
+            hbmBack = SelectObject(hdcMem, hbmBack);
+            StretchBlt((HDC)wParam, 0, 0, rcBack.right, rcBack.bottom, hdcMem, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
+            SelectObject(hdcMem, hbmBack);
+            DeleteDC(hdcMem);
+            SetWindowLongPtrW(hDlg, DWLP_MSGRESULT, TRUE);
+            return TRUE;
+        }
+
+        case WM_CTLCOLORBTN:
+            /* Leaves the picture from WM_ERASEBKGND alone */
+            if (pContext && pContext->bFriendlyUI)
+                return (INT_PTR)GetStockObject(HOLLOW_BRUSH);
+            return FALSE;
 
         case WM_CTLCOLORSTATIC:
         {

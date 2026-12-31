@@ -70,6 +70,8 @@
 #define IDC_SETTINGS_MONSEL          206
 #define IDC_SETTINGS_SPECTRUM        207
 #define IDC_SETTINGS_MONTEXT         208
+#define IDC_SETTINGS_SCALE           209
+#define IDC_SETTINGS_SCALE_LABEL     210
 
 #define IDB_SPECTRUM_4  209
 #define IDB_SPECTRUM_8  210
@@ -163,6 +165,8 @@
 
 #define IDS_APPLY_FAILED        3500
 #define IDS_APPLY_NEEDS_RESTART 3501
+#define IDS_SCALE_PERCENT       3502
+#define IDS_SCALE_RECOMMENDED   3503
 
 /* Effects Appearance Dialog */
 #define IDC_EFFAPPEARANCE_KEYBOARDCUES    3601

@@ -6,6 +6,7 @@
  */
 
 #include "userinit.h"
+#include <reactos/pawstrip.h>
 
 HWND hList;
 HWND hLocaleList;
@@ -46,8 +47,8 @@ InitLogo(PIMGINFO pImgInfo, HWND hwndDlg)
     ZeroMemory(pImgInfo, sizeof(*pImgInfo));
     ZeroMemory(&bmpi, sizeof(bmpi));
 
-    hLogo = (HBITMAP)LoadImageW(hInstance, MAKEINTRESOURCEW(IDB_ROSLOGO), IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
-    hMask = (HBITMAP)LoadImageW(hInstance, MAKEINTRESOURCEW(IDB_ROSMASK), IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
+    hLogo = PawPicture_Load(hInstance, IDB_ROSLOGO);
+    hMask = PawPicture_Load(hInstance, IDB_ROSMASK);
 
     if (hLogo == NULL || hMask == NULL)
         goto Cleanup;

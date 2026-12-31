@@ -19,11 +19,11 @@ BOOL gbSpiInitialized = FALSE;
 BOOL g_PaintDesktopVersion = FALSE;
 BOOL g_bWindowSnapEnabled = TRUE;
 
-// HACK! We initialize SPI before we have a proper surface to get this from.
-#define dpi 96
-//(pPrimarySurface->GDIInfo.ulLogPixelsY)
-#define REG2METRIC(reg) (reg > 0 ? reg : ((-(reg) * dpi + 720) / 1440))
-#define METRIC2REG(met) (-((((met) * 1440)- 0) / dpi))
+/* The registry has every size for 96 dpi: negative in 1/1440 inch, positive in pixels.
+ * In memory they are pixels on this screen. See scale.c. */
+#define REG2METRIC(reg) ((reg) > 0 ? UserScale(reg) : (INT)((-(reg) * (LONG)gulSystemDpi + 720) / 1440))
+#define METRIC2REG(met) (-(((met) * 1440) / (LONG)gulSystemDpi))
+#define DEFAULT2REG(met) (-((met) * 1440 / USER_DEFAULT_SCREEN_DPI))
 
 #define REQ_INTERACTIVE_WINSTA(err) \
 do { \
@@ -180,9 +180,9 @@ SpiLoadMetric(PCWSTR pwszValue, INT iValue)
 {
     INT iRegVal;
 
-    iRegVal = SpiLoadInt(KEY_METRIC, pwszValue, METRIC2REG(iValue));
+    iRegVal = SpiLoadInt(KEY_METRIC, pwszValue, DEFAULT2REG(iValue));
     TRACE("Loaded metric setting '%S', iValue=%d(reg:%d), ret=%d(reg:%d)\n",
-           pwszValue, iValue, METRIC2REG(iValue), REG2METRIC(iRegVal), iRegVal);
+           pwszValue, iValue, DEFAULT2REG(iValue), REG2METRIC(iRegVal), iRegVal);
     return REG2METRIC(iRegVal);
 }
 
@@ -199,6 +199,9 @@ SpiLoadFont(PLOGFONTW plfOut, LPWSTR pwszValueName, PLOGFONTW plfDefault)
                                  sizeof(LOGFONTW));
     if (!bResult)
         *plfOut = *plfDefault;
+
+    plfOut->lfHeight = UserScale(plfOut->lfHeight);
+    plfOut->lfWidth = UserScale(plfOut->lfWidth);
 }
 
 static
@@ -217,15 +220,14 @@ SpiFixupValues(VOID)
     if (gspv.iDblClickTime == 0) gspv.iDblClickTime = 500;
 
     // FIXME: Hack!!!
-    gspv.tmMenuFont.tmHeight = 11;
-    gspv.tmMenuFont.tmExternalLeading = 2;
+    gspv.tmMenuFont.tmHeight = UserScale(11);
+    gspv.tmMenuFont.tmExternalLeading = UserScale(2);
 
-    gspv.tmCaptionFont.tmHeight = 11;
-    gspv.tmCaptionFont.tmExternalLeading = 2;
+    gspv.tmCaptionFont.tmHeight = UserScale(11);
+    gspv.tmCaptionFont.tmExternalLeading = UserScale(2);
 
 }
 
-static
 VOID
 SpiUpdatePerUserSystemParameters(VOID)
 {
@@ -237,6 +239,9 @@ SpiUpdatePerUserSystemParameters(VOID)
                            VARIABLE_PITCH | FF_SWISS, L"MS Sans Serif"};
 
     TRACE("Enter SpiUpdatePerUserSystemParameters\n");
+
+    /* Every size below depends on it */
+    UserUpdateSystemDpi();
 
     /* Clear the structure */
     RtlZeroMemory(&gspv, sizeof(gspv));
@@ -291,7 +296,7 @@ SpiUpdatePerUserSystemParameters(VOID)
     gspv.im.cbSize = sizeof(ICONMETRICSW);
     gspv.im.iHorzSpacing = SpiLoadMetric(VAL_ICONSPC, 64);
     gspv.im.iVertSpacing = SpiLoadMetric(VAL_ICONVSPC, 64);
-    gspv.im.iTitleWrap = SpiLoadMetric(VAL_ITWRAP, 1);
+    gspv.im.iTitleWrap = SpiLoadInt(KEY_METRIC, VAL_ITWRAP, 1);
     SpiLoadFont(&gspv.im.lfFont, L"IconFont", &lf1);
 
     /* Load desktop settings */
@@ -314,7 +319,7 @@ SpiUpdatePerUserSystemParameters(VOID)
 
     /* Some hardcoded values for now */
 
-    gspv.tmCaptionFont.tmAveCharWidth = 6;
+    gspv.tmCaptionFont.tmAveCharWidth = UserScale(6);
     gspv.bBeep = TRUE;
     gspv.uiFocusBorderWidth = 1;
     gspv.uiFocusBorderHeight = 1;
@@ -455,10 +460,14 @@ static
 VOID
 SpiStoreFont(PCWSTR pwszValue, LOGFONTW* plogfont)
 {
+    LOGFONTW lf = *plogfont;
+
+    lf.lfHeight = EngMulDiv(lf.lfHeight, USER_DEFAULT_SCREEN_DPI, gulSystemDpi);
+    lf.lfWidth = EngMulDiv(lf.lfWidth, USER_DEFAULT_SCREEN_DPI, gulSystemDpi);
     RegWriteUserSetting(KEY_METRIC,
                         pwszValue,
                         REG_BINARY,
-                        plogfont,
+                        &lf,
                         sizeof(LOGFONTW));
 }
 
@@ -837,12 +846,74 @@ SpiNotifyNCMetricsChanged(VOID)
     return TRUE;
 }
 
+/* After a change of the setting or of the screen: everybody gets new sizes. TRUE if there was a change. */
+BOOL
+FASTCALL
+UserApplyScale(VOID)
+{
+    static const WCHAR awcSection[] = L"WindowMetrics";
+    ULONG OldDpi = gulSystemDpi;
+    WCHAR awcWallpaper[MAX_PATH];
+    UNICODE_STRING ustrWallpaper;
+    HBITMAP hbmWallpaper;
+    ULONG cxWallpaper, cyWallpaper;
+    WALLPAPER_MODE WallpaperMode;
+    ULONG_PTR ulResult;
+    TEXTMETRICW tmw;
+
+    if (!UserUpdateSystemDpi())
+        return FALSE;
+
+    /* The wallpaper isn't read again with the rest */
+    RtlCopyMemory(awcWallpaper, gspv.awcWallpaper, sizeof(awcWallpaper));
+    ustrWallpaper = gspv.ustrWallpaper;
+    hbmWallpaper = gspv.hbmWallpaper;
+    cxWallpaper = gspv.cxWallpaper;
+    cyWallpaper = gspv.cyWallpaper;
+    WallpaperMode = gspv.WallpaperMode;
+
+    SpiUpdatePerUserSystemParameters();
+
+    RtlCopyMemory(gspv.awcWallpaper, awcWallpaper, sizeof(awcWallpaper));
+    gspv.ustrWallpaper = ustrWallpaper;
+    gspv.hbmWallpaper = hbmWallpaper;
+    gspv.cxWallpaper = cxWallpaper;
+    gspv.cyWallpaper = cyWallpaper;
+    gspv.WallpaperMode = WallpaperMode;
+
+    gpsi->cxSysFontChar = IntGetCharDimensions(hSystemBM, &tmw, (DWORD*)&gpsi->cySysFontChar);
+    gpsi->tmSysFont = tmw;
+    MenuUpdateFonts();
+    SpiNotifyNCMetricsChanged();
+    TRACE("Scale changed from %lu to %lu dpi\n", OldDpi, gulSystemDpi);
+
+    co_IntSendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETNONCLIENTMETRICS,
+                             (LPARAM)awcSection, SMTO_NORMAL, 100, &ulResult);
+    return TRUE;
+}
+
 static
 UINT_PTR
 SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
 {
     switch (uiAction)
     {
+        case SPI_GETLOGICALDPIOVERRIDE:
+        {
+            INT iSteps = UserGetScaleOverride();
+            return SpiGetInt(pvParam, &iSteps, fl);
+        }
+
+        case SPI_SETLOGICALDPIOVERRIDE:
+            REQ_INTERACTIVE_WINSTA(ERROR_REQUIRES_INTERACTIVE_WINDOWSTATION);
+            if (!UserSetScaleOverride((INT)uiParam))
+            {
+                EngSetLastError(ERROR_INVALID_PARAMETER);
+                return 0;
+            }
+            UserApplyScale();
+            return 1;
+
         case SPI_GETBEEP:
             return SpiGetInt(pvParam, &gspv.bBeep, fl);
 
@@ -868,7 +939,7 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
 
         case SPI_SETBORDER:
             uiParam = max(uiParam, 1);
-            return SpiSetInt(&gspv.ncm.iBorderWidth, uiParam, KEY_METRIC, VAL_BORDER, fl);
+            return SpiSetMetric(&gspv.ncm.iBorderWidth, uiParam, VAL_BORDER, fl);
 
         case SPI_GETKEYBOARDSPEED:
             return SpiGetInt(pvParam, &gspv.dwKbdSpeed, fl);
@@ -1889,6 +1960,7 @@ SpiGetSetProbeBuffer(UINT uiAction, UINT uiParam, PVOID pvParam)
 
     switch (uiAction)
     {
+        case SPI_GETLOGICALDPIOVERRIDE:
         case SPI_GETBEEP:
         case SPI_GETBORDER:
         case SPI_GETKEYBOARDSPEED:

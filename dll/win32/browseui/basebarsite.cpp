@@ -428,14 +428,21 @@ HRESULT STDMETHODCALLTYPE CBaseBarSite::SetDeskBarSite(IUnknown *punkSite)
             CCS_NOMOVEY | CCS_NORESIZE | CCS_NOPARENTALIGN | CCS_NODIVIDER
             , 0, 0, 0, 0, m_hWnd, NULL, _AtlBaseModule.GetModuleInstance(), NULL);
 
-        toolImageList = ImageList_Create(13, 11, ILC_COLOR24 | ILC_MASK, 3, 0);
+        if (PawStrip_Scale(13) > 13)
+        {
+            toolImageList = PawStrip_Load(_AtlBaseModule.GetModuleInstance(), IDB_BANDBUTTONS, 13);
+        }
+        else
+        {
+            toolImageList = ImageList_Create(13, 11, ILC_COLOR24 | ILC_MASK, 3, 0);
 
-        hBmp = (HBITMAP)LoadImage(_AtlBaseModule.GetModuleInstance(),
-            MAKEINTRESOURCE(IDB_BANDBUTTONS), IMAGE_BITMAP, 0, 0,
-            LR_LOADTRANSPARENT);
+            hBmp = (HBITMAP)LoadImage(_AtlBaseModule.GetModuleInstance(),
+                MAKEINTRESOURCE(IDB_BANDBUTTONS), IMAGE_BITMAP, 0, 0,
+                LR_LOADTRANSPARENT);
 
-        ImageList_AddMasked(toolImageList, hBmp, RGB(192, 192, 192));
-        DeleteObject(hBmp);
+            ImageList_AddMasked(toolImageList, hBmp, RGB(192, 192, 192));
+            DeleteObject(hBmp);
+        }
 
         SendMessage(toolbarWnd, TB_SETIMAGELIST, 0, (LPARAM)toolImageList);
 
@@ -706,7 +713,7 @@ LRESULT CBaseBarSite::OnCustomDraw(LPNMCUSTOMDRAW pnmcd)
                 WCHAR wszTitle[MAX_PATH];
                 DWORD index;
                 UINT pad = GetSystemMetrics(SM_CXEDGE), leftpad = max(pad * 2, 4);
-                UINT btnw = 20, btnh = 18, btnarea = 1 + btnw + 1;
+                UINT btnw = PawStrip_Scale(20), btnh = PawStrip_Scale(18), btnarea = 1 + btnw + 1;
                 HFONT newFont, oldFont;
 
                 index = SendMessage(RB_IDTOINDEX, fCurrentActiveBar->fBandID , 0);
@@ -738,7 +745,7 @@ LRESULT CBaseBarSite::OnCustomDraw(LPNMCUSTOMDRAW pnmcd)
             {
                 DrawEdge(pnmcd->hdc, &pnmcd->rc, EDGE_ETCHED, BF_BOTTOM);
                 // We also resize our close button
-                ::SetWindowPos(toolbarWnd, HWND_TOP, 0, 2, 20, 18, SWP_SHOWWINDOW);
+                ::SetWindowPos(toolbarWnd, HWND_TOP, 0, 2, PawStrip_Scale(20), PawStrip_Scale(18), SWP_SHOWWINDOW);
             }
             return CDRF_SKIPDEFAULT;
         default:

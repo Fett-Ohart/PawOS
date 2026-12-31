@@ -12,7 +12,9 @@
 
 /* Bitmaps */
 IDB_ROSLOGO BITMAP "res/rosbitmap.bmp"
+3100 BITMAP "res/rosbitmapx3.bmp" /* IDB_ROSLOGO at 300% */
 IDB_ROSMASK BITMAP "res/rosbitmap_mask.bmp"
+3101 BITMAP "res/rosbitmap_maskx3.bmp" /* IDB_ROSMASK at 300% */
 
 /* UTF-8 */
 #pragma code_page(65001)

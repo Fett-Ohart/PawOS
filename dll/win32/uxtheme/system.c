@@ -363,6 +363,32 @@ static const WCHAR keyNonClientMetrics[] = { 'N','o','n','C','l','i','e','n','t'
 static const WCHAR keyIconTitleFont[] = { 'I','c','o','n','T','i','t','l','e',
 					  'F','o','n','t',0 };
 
+/* the size of everything the saved sizes belong to, 96 = 100 % */
+static const WCHAR keyMetricsDpi[] = L"MetricsDpi";
+
+static void rescale_font(LOGFONTW *font, int from, int to)
+{
+    font->lfHeight = MulDiv(font->lfHeight, to, from);
+}
+
+static void rescale_metrics(NONCLIENTMETRICSW *ncm, int from, int to)
+{
+    ncm->iScrollWidth = MulDiv(ncm->iScrollWidth, to, from);
+    ncm->iScrollHeight = MulDiv(ncm->iScrollHeight, to, from);
+    ncm->iCaptionWidth = MulDiv(ncm->iCaptionWidth, to, from);
+    ncm->iCaptionHeight = MulDiv(ncm->iCaptionHeight, to, from);
+    ncm->iSmCaptionWidth = MulDiv(ncm->iSmCaptionWidth, to, from);
+    ncm->iSmCaptionHeight = MulDiv(ncm->iSmCaptionHeight, to, from);
+    ncm->iMenuWidth = MulDiv(ncm->iMenuWidth, to, from);
+    ncm->iMenuHeight = MulDiv(ncm->iMenuHeight, to, from);
+    ncm->iBorderWidth = MulDiv(ncm->iBorderWidth, to, from);
+    rescale_font(&ncm->lfCaptionFont, from, to);
+    rescale_font(&ncm->lfSmCaptionFont, from, to);
+    rescale_font(&ncm->lfMenuFont, from, to);
+    rescale_font(&ncm->lfStatusFont, from, to);
+    rescale_font(&ncm->lfMessageFont, from, to);
+}
+
 static const struct BackupSysParam
 {
     int spiGet, spiSet;
@@ -441,6 +467,10 @@ static void UXTHEME_BackupSystemMetrics(void)
 	    &iconTitleFont, 0);
 	RegSetValueExW (hKey, keyIconTitleFont, 0, REG_BINARY, 
 	    (LPBYTE)&iconTitleFont, sizeof (iconTitleFont));
+        {
+            DWORD dpi = UXTHEME_GetDpi();
+            RegSetValueExW (hKey, keyMetricsDpi, 0, REG_DWORD, (LPBYTE)&dpi, sizeof (dpi));
+        }
     
         RegCloseKey (hKey);
     }
@@ -509,12 +539,17 @@ static void UXTHEME_RestoreSystemMetrics(void)
         {
             NONCLIENTMETRICSW ncm;
             LOGFONTW iconTitleFont;
-            DWORD count = sizeof(ncm);
-            DWORD type;
-            
+            DWORD count, type, dpi, now = UXTHEME_GetDpi();
+
+            count = sizeof(dpi);
+            if (RegQueryValueExW (hKey, keyMetricsDpi, 0, &type, (LPBYTE)&dpi, &count) != ERROR_SUCCESS || !dpi)
+                dpi = 96;
+
+            count = sizeof(ncm);
 	    if (RegQueryValueExW (hKey, keyNonClientMetrics, 0,
 		&type, (LPBYTE)&ncm, &count) == ERROR_SUCCESS)
 	    {
+		rescale_metrics(&ncm, dpi, now);
 		SystemParametersInfoW (SPI_SETNONCLIENTMETRICS, 
                     count, &ncm, SPIF_UPDATEINIFILE);
 	    }
@@ -524,6 +559,7 @@ static void UXTHEME_RestoreSystemMetrics(void)
 	    if (RegQueryValueExW (hKey, keyIconTitleFont, 0,
 		&type, (LPBYTE)&iconTitleFont, &count) == ERROR_SUCCESS)
 	    {
+		rescale_font(&iconTitleFont, dpi, now);
 		SystemParametersInfoW (SPI_SETICONTITLELOGFONT, 
                     count, &iconTitleFont, SPIF_UPDATEINIFILE);
 	    }

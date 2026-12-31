@@ -50,12 +50,14 @@ WINE_DEFAULT_DEBUG_CHANNEL(user32);
 
 /* MessageBox metrics */
 
-#define BTN_CX (75)
-#define BTN_CY (23)
+/* PawOS: sizes for 100%, in the real pixels of this screen */
+#define MSGBOX_SCALE(n) MulDiv((n), GetSystemMetrics(SM_CXSMICON), 16)
+#define BTN_CX MSGBOX_SCALE(75)
+#define BTN_CY MSGBOX_SCALE(23)
 
-#define MSGBOXEX_SPACING        (16)
-#define MSGBOXEX_BUTTONSPACING  (6)
-#define MSGBOXEX_MARGIN         (12)
+#define MSGBOXEX_SPACING        MSGBOX_SCALE(16)
+#define MSGBOXEX_BUTTONSPACING  MSGBOX_SCALE(6)
+#define MSGBOXEX_MARGIN         MSGBOX_SCALE(12)
 #define MSGBOXEX_MAXBTNSTR      (32)
 #define MSGBOXEX_MAXBTNS        (4)
 

@@ -217,17 +217,17 @@ typedef struct
 #define REBAR_POST_TEXT  4
 
 /* Height of vertical gripper in a CCS_VERT rebar.                 */
-#define GRIPPER_HEIGHT  16
+#define GRIPPER_HEIGHT  SCALED(16)
 
 /* Blank (background color) space before Gripper (if present).     */
 #define REBAR_PRE_GRIPPER   2
 
 /* Width (of normal vertical gripper) or height (of horz. gripper) */
 /* if present.                                                     */
-#define GRIPPER_WIDTH  3
+#define GRIPPER_WIDTH  SCALED(3)
 
 /* Width of the chevron button if present */
-#define CHEVRON_WIDTH  10
+#define CHEVRON_WIDTH  SCALED(10)
 
 /* the gap between the child and the next band */
 #define REBAR_POST_CHILD 4

@@ -205,7 +205,7 @@ ClickLockProc(IN HWND hwndDlg,
             SendMessage(hDlgCtrl, TBM_SETPOS, (WPARAM)TRUE, (LPARAM)pos);
 
             hIcon = LoadImage(hApplet, MAKEINTRESOURCE(IDI_LOCK_KEY),
-                              IMAGE_ICON, 16, 16, 0);
+                              IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
             SendMessage(hwndDlg, WM_SETICON, ICON_SMALL, (LPARAM)hIcon);
             return TRUE;
 
@@ -259,12 +259,12 @@ ButtonProc(IN HWND hwndDlg,
             SystemParametersInfo(SPI_GETMOUSECLICKLOCKTIME, 0, &pButtonData->g_ClickLockTime, 0);
 
             /* Load mouse button icons */
-            pButtonData->hButtonLeft = LoadImage(hApplet, MAKEINTRESOURCE(IDI_MOUSE_LEFT), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR);
-            pButtonData->hButtonRight = LoadImage(hApplet, MAKEINTRESOURCE(IDI_MOUSE_RIGHT), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR);
+            pButtonData->hButtonLeft = LoadImage(hApplet, MAKEINTRESOURCE(IDI_MOUSE_LEFT), IMAGE_ICON, MulDiv(48, GetSystemMetrics(SM_CXICON), 32), MulDiv(48, GetSystemMetrics(SM_CYICON), 32), LR_DEFAULTCOLOR);
+            pButtonData->hButtonRight = LoadImage(hApplet, MAKEINTRESOURCE(IDI_MOUSE_RIGHT), IMAGE_ICON, MulDiv(48, GetSystemMetrics(SM_CXICON), 32), MulDiv(48, GetSystemMetrics(SM_CYICON), 32), LR_DEFAULTCOLOR);
 
             /* Load folder icons */
-            pButtonData->hIcon1 = LoadImage(hApplet, MAKEINTRESOURCE(IDI_FOLDER_CLOSED), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR);
-            pButtonData->hIcon2 = LoadImage(hApplet, MAKEINTRESOURCE(IDI_FOLDER_OPEN), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR);
+            pButtonData->hIcon1 = LoadImage(hApplet, MAKEINTRESOURCE(IDI_FOLDER_CLOSED), IMAGE_ICON, MulDiv(48, GetSystemMetrics(SM_CXICON), 32), MulDiv(48, GetSystemMetrics(SM_CYICON), 32), LR_DEFAULTCOLOR);
+            pButtonData->hIcon2 = LoadImage(hApplet, MAKEINTRESOURCE(IDI_FOLDER_OPEN), IMAGE_ICON, MulDiv(48, GetSystemMetrics(SM_CXICON), 32), MulDiv(48, GetSystemMetrics(SM_CYICON), 32), LR_DEFAULTCOLOR);
 
             if (pButtonData->g_SwapMouseButtons)
             {

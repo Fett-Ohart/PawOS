@@ -107,8 +107,8 @@ void RegistrySettings::LoadPresets(INT nCmdShow)
     ZeroMemory(&WindowPlacement, sizeof(WindowPlacement));
     RECT& rc = WindowPlacement.rcNormalPosition;
     rc.left = rc.top = CW_USEDEFAULT;
-    rc.right = rc.left + 544;
-    rc.bottom = rc.top + 375;
+    rc.right = rc.left + PawStrip_Scale(544);
+    rc.bottom = rc.top + PawStrip_Scale(375);
     WindowPlacement.showCmd = nCmdShow;
 }
 

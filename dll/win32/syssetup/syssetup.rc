@@ -17,7 +17,9 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 
 /* Bitmaps */
 IDB_WATERMARK BITMAP "resources/watermark.bmp"
+3100 BITMAP "resources/watermarkx3.bmp" /* IDB_WATERMARK at 300% */
 IDB_HEADER BITMAP "resources/header.bmp"
+3101 BITMAP "resources/headerx3.bmp" /* IDB_HEADER at 300% */
 IDB_CLASSIC BITMAP "resources/thmclassic.bmp"
 IDB_LAUTUS BITMAP "resources/thmlautus.bmp"
 IDB_LUNAR BITMAP "resources/thmlunar.bmp"

@@ -287,4 +287,7 @@ int MONTHCAL_MonthLength(int month, int year);
 int MONTHCAL_CalculateDayOfWeek(SYSTEMTIME *date, BOOL inplace);
 LONG MONTHCAL_CompareSystemTime(const SYSTEMTIME *first, const SYSTEMTIME *second);
 
+/* PawOS: a size meant for 100%, in the real pixels of this screen */
+#define SCALED(n) MulDiv((n), GetSystemMetrics(SM_CXSMICON), 16)
+
 #endif  /* __WINE_COMCTL32_H */

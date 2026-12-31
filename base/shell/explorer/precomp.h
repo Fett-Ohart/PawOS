@@ -226,9 +226,11 @@ struct TaskbarSettings
     TrayIconsMode eCompactTrayIcons;
     BOOL bShowDesktopButton;
     TW_STRUCKRECTS2 sr;
+    DWORD dwDpi; /* the scale sr.Size belongs to */
 
     BOOL Load();
     BOOL Save();
+    BOOL UpdateDpi();
     inline BOOL UseCompactTrayIcons()
     {
         switch (eCompactTrayIcons)
