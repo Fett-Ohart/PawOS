@@ -37,6 +37,7 @@ a card. See [amd-count.md](amd-count.md).
 | `kernel/settings.txt` | How we set Linux's own setup program | ours |
 | `tools/new-linux.py` | Moves the graft to another Linux version, and builds AMD's driver | ours |
 | `plain/plain_glue.c` | The plainest frame for a Linux driver, for trying one out: start and stop it like a service | ours |
+| `iwlwifi/`, `rtw88/`, `rtw89/`, `mt76/`, `ath9k/`, `ath10k/`, `ath11k/`, `ath12k/` | Name, card list and build recipe of the Wi-Fi drivers: [WIFI-CHIPS.md](WIFI-CHIPS.md) | ours |
 | `door/door_nt.c`, `kernel/door.c` | The door for programs: `\\.\PawCard0`. NT's half and Linux's half | ours |
 | `include/graft/pawdoor.h` | How a program uses the door. MIT licence, copy it freely | ours |
 | `vgem/` | Name and build recipe of a Linux graphics driver without a card, for trying the door | ours |
