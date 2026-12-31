@@ -8,6 +8,7 @@
 
 #include "precomp.h"
 #include <atlpath.h>
+#include <safename.h>
 
 class CZipExtract :
     public IZip
@@ -67,6 +68,10 @@ public:
     STDMETHODIMP_(unzFile) getZip()
     {
         return uf;
+    }
+    STDMETHODIMP_(CArchiveListing*) getListing()
+    {
+        return NULL;
     }
 
     class CExtractSettingsPage : public CPropertyPageImpl<CExtractSettingsPage>
@@ -583,6 +588,7 @@ public:
         unz_file_info64 Info;
         int CurrentFile = 0;
         bool bOverwriteAll = false;
+        int nUnsafe = 0;
         while (zipEnum.Next(Name, Info))
         {
             if (*bCancel)
@@ -593,14 +599,22 @@ public:
 
             bool is_dir = Name.GetLength() > 0 && Name[Name.GetLength()-1] == '/';
 
-            // Build a combined path
-            CPathW FullPath(BaseDirectory);
-            FullPath += Name;
+            // Names like "..\\..\\evil.exe" or "C:\\evil.exe" must not get out of the folder
+            CStringW SafeName;
+            if (!ArchiveSafeName(Name, SafeName))
+            {
+                nUnsafe++;
+                continue;
+            }
+            if (SafeName.IsEmpty())
+                continue;
 
+            // Build a combined path
             // We use SHPathPrepareForWrite for this path.
             // SHPathPrepareForWrite will prepare the necessary directories.
             // Windows and ReactOS SHPathPrepareForWrite do not support '/'.
-            FullPath.m_strPath.Replace(L'/', L'\\');
+            CPathW FullPath(BaseDirectory);
+            FullPath += SafeName;
 
         Retry:
             eZipExtractError Result = ExtractSingle(hDlg, FullPath, is_dir, &Info, Name, Password, &bOverwriteAll, bCancel, &err);
@@ -669,6 +683,12 @@ public:
         }
 
         Close();
+        if (nUnsafe)
+        {
+            CStringW strText, strTitle(MAKEINTRESOURCEW(IDS_ERRORTITLE));
+            strText.Format(IDS_UNSAFENAMES, nUnsafe);
+            MessageBoxW(hDlg, strText, strTitle, MB_ICONWARNING);
+        }
         return true;
     }
 

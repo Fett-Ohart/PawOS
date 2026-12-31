@@ -60,6 +60,9 @@ void CZipFolder::Close()
     if (m_UnzipFile)
         unzClose(m_UnzipFile);
     m_UnzipFile = NULL;
+    if (m_Listing)
+        m_Listing->Release();
+    m_Listing = NULL;
 }
 
 STDMETHODIMP_(unzFile) CZipFolder::getZip()
@@ -67,6 +70,13 @@ STDMETHODIMP_(unzFile) CZipFolder::getZip()
     if (!m_UnzipFile)
         m_UnzipFile = unzOpen2_64(m_ZipFile, &g_FFunc);
     return m_UnzipFile;
+}
+
+STDMETHODIMP_(CArchiveListing*) CZipFolder::getListing()
+{
+    if (!m_Listing && IsOtherArchive(m_ZipFile))
+        m_Listing = CArchiveListing::Get(m_ZipFile);
+    return m_Listing;
 }
 
 HRESULT CZipFolder::Initialize(PCWSTR zipFile, PCWSTR zipDir, PCUIDLIST_ABSOLUTE curDir, PCUIDLIST_RELATIVE pidl)
@@ -120,6 +130,9 @@ BOOL CZipFolder::_GetFileTimeString(LPFILETIME lpFileTime, PWSTR pwszResult, UIN
 
 HRESULT CZipFolder::DoDeleteItems(CComPtr<IDataObject> pDataObj)
 {
+    if (IsOtherArchive(m_ZipFile))
+        return E_ACCESSDENIED;
+
     CStringW message(MAKEINTRESOURCEW(IDS_CONFIRMDELETE_TEXT));
     CStringW title(MAKEINTRESOURCEW(IDS_FRIENDLYNAME));
     if (MessageBoxW(m_hwnd, message, title, MB_ICONWARNING | MB_YESNOCANCEL) != IDYES)
@@ -416,6 +429,8 @@ STDMETHODIMP CZipFolder::GetDetailsOf(PCUITEMID_CHILD pidl, UINT iColumn, SHELLD
                 return SHSetStrRet(&psd->str, L"");
 
             ULONG64 Size = iColumn == COL_COMPRSIZE ? zipEntry->CompressedSize : zipEntry->UncompressedSize;
+            if (!Size && zipEntry->UncompressedSize)
+                return SHSetStrRet(&psd->str, L""); // Not known
             if (!StrFormatByteSizeW(Size, Buffer, _countof(Buffer)))
                 return E_FAIL;
             return SHSetStrRet(&psd->str, Buffer);
@@ -428,6 +443,9 @@ STDMETHODIMP CZipFolder::GetDetailsOf(PCUITEMID_CHILD pidl, UINT iColumn, SHELLD
         {
             if (isDir)
                 return SHSetStrRet(&psd->str, L"");
+
+            if (!zipEntry->CompressedSize && zipEntry->UncompressedSize)
+                return SHSetStrRet(&psd->str, L""); // Not known, 7z packs many files into one lump
 
             int ratio = 0;
             if (zipEntry->UncompressedSize)
@@ -611,6 +629,10 @@ STDMETHODIMP CZipFolder::GetAttributesOf(UINT cidl, PCUITEMID_CHILD_ARRAY apidl,
         cidl--;
     }
 
+    // Only zip files can be changed
+    if (IsOtherArchive(m_ZipFile))
+        *rgfInOut &= ~(SFGAO_CANDELETE | SFGAO_DROPTARGET);
+
     *rgfInOut &= ~SFGAO_FILESYSTEM;
     *rgfInOut &= ~SFGAO_VALIDATE;
     return S_OK;
@@ -771,23 +793,24 @@ STDMETHODIMP CZipFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD dwFlags, L
 
 STDMETHODIMP CZipFolder::GetCommandString(UINT_PTR idCmd, UINT uFlags, UINT *pwReserved, LPSTR pszName, UINT cchMax)
 {
-    if (idCmd != 0)
+    if (idCmd > 1)
         return E_INVALIDARG;
+    bool here = idCmd == 1;
 
     switch (uFlags)
     {
         case GCS_VERBA:
-            return StringCchCopyA(pszName, cchMax, EXTRACT_VERBA);
+            return StringCchCopyA(pszName, cchMax, here ? EXTRACT_HERE_VERBA : EXTRACT_VERBA);
         case GCS_VERBW:
-            return StringCchCopyW((PWSTR)pszName, cchMax, EXTRACT_VERBW);
+            return StringCchCopyW((PWSTR)pszName, cchMax, here ? EXTRACT_HERE_VERBW : EXTRACT_VERBW);
         case GCS_HELPTEXTA:
         {
-            CStringA helpText(MAKEINTRESOURCEA(IDS_HELPTEXT));
+            CStringA helpText(MAKEINTRESOURCEA(here ? IDS_HELPTEXT_HERE : IDS_HELPTEXT));
             return StringCchCopyA(pszName, cchMax, helpText);
         }
         case GCS_HELPTEXTW:
         {
-            CStringW helpText(MAKEINTRESOURCEA(IDS_HELPTEXT));
+            CStringW helpText(MAKEINTRESOURCEA(here ? IDS_HELPTEXT_HERE : IDS_HELPTEXT));
             return StringCchCopyW((PWSTR)pszName, cchMax, helpText);
         }
         case GCS_VALIDATEA:
@@ -802,6 +825,20 @@ STDMETHODIMP CZipFolder::InvokeCommand(LPCMINVOKECOMMANDINFO pici)
 {
     if (!pici || (pici->cbSize != sizeof(CMINVOKECOMMANDINFO) && pici->cbSize != sizeof(CMINVOKECOMMANDINFOEX)))
         return E_INVALIDARG;
+
+    if (pici->lpVerb == MAKEINTRESOURCEA(1) ||
+        (!IS_INTRESOURCE(pici->lpVerb) && !strcmp(pici->lpVerb, EXTRACT_HERE_VERBA)))
+    {
+        return RunUnpack(L"/here", m_ZipFile);
+    }
+
+    // The wizard only knows zip files
+    if (IsOtherArchive(m_ZipFile) &&
+        (pici->lpVerb == MAKEINTRESOURCEA(0) ||
+         (!IS_INTRESOURCE(pici->lpVerb) && !strcmp(pici->lpVerb, EXTRACT_VERBA))))
+    {
+        return RunUnpack(L"/to", m_ZipFile);
+    }
 
     if (pici->lpVerb == MAKEINTRESOURCEA(0) ||
         (!IS_INTRESOURCE(pici->lpVerb) && !strcmp(pici->lpVerb, EXTRACT_VERBA)))
@@ -835,9 +872,20 @@ STDMETHODIMP CZipFolder::QueryContextMenu(HMENU hmenu, UINT indexMenu, UINT idCm
     {
         CStringW menuText(MAKEINTRESOURCEW(IDS_MENUITEM));
 
-        if (indexMenu)
+        // "Here" is where the archive is, so it only makes sense on the archive itself
+        bool here = m_ZipDir.IsEmpty() && !m_pDataObj;
+
+        // No line above our two items: the shell counts commands, not menu items, when it looks for
+        // the place of the next extension, and would put that one between ours
+        if (indexMenu && !here)
             InsertMenuW(hmenu, indexMenu++, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
-        InsertMenuW(hmenu, indexMenu++, MF_BYPOSITION | MF_STRING, idCmd++, menuText); // Command 0
+        if (here)
+        {
+            CStringW hereText(MAKEINTRESOURCEW(IDS_MENUITEM_HERE));
+            InsertMenuW(hmenu, indexMenu++, MF_BYPOSITION | MF_STRING, idCmdFirst + 1, hereText); // Command 1
+        }
+        InsertMenuW(hmenu, indexMenu++, MF_BYPOSITION | MF_STRING, idCmdFirst, menuText); // Command 0
+        idCmd = idCmdFirst + 2;
     }
 
     return MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_NULL, idCmd - idCmdFirst);
@@ -951,13 +999,13 @@ STDMETHODIMP CZipFolder::GetCurFile(LPOLESTR *ppszFileName)
 
 STDMETHODIMP CZipFolder::DragEnter(IDataObject* pDataObj, DWORD grfKeyState, POINTL pt, DWORD* pdwEffect)
 {
-    *pdwEffect &= DROPEFFECT_COPY;
+    *pdwEffect &= IsOtherArchive(m_ZipFile) ? DROPEFFECT_NONE : DROPEFFECT_COPY;
     return S_OK;
 }
 
 STDMETHODIMP CZipFolder::DragOver(DWORD grfKeyState, POINTL pt, DWORD* pdwEffect)
 {
-    *pdwEffect &= DROPEFFECT_COPY;
+    *pdwEffect &= IsOtherArchive(m_ZipFile) ? DROPEFFECT_NONE : DROPEFFECT_COPY;
     return S_OK;
 }
 
@@ -968,6 +1016,12 @@ STDMETHODIMP CZipFolder::DragLeave()
 
 STDMETHODIMP CZipFolder::Drop(IDataObject* pDataObj, DWORD grfKeyState, POINTL pt, DWORD* pdwEffect)
 {
+    if (IsOtherArchive(m_ZipFile))
+    {
+        *pdwEffect = DROPEFFECT_NONE;
+        return E_ACCESSDENIED;
+    }
+
     STGMEDIUM sm;
     FORMATETC fe = { CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
     HRESULT hr = pDataObj->GetData(&fe, &sm);

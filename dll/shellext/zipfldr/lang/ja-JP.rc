@@ -94,6 +94,10 @@ BEGIN
     IDS_CONFIRMDELETE_TEXT "ファイルを削除しますか?"
 
     IDS_MENUITEM "すべて展開(&A)..."
+    IDS_MENUITEM_HERE "Extract &here"
+    IDS_HELPTEXT_HERE "Extracts everything next to the archive"
+    IDS_ARCHIVENAME "Compressed Archive"
+    IDS_UNSAFENAMES "%d item(s) had names that try to get outside the folder. They were left out for safety."
     IDS_HELPTEXT "フォルダ内容の展開"
     IDS_FRIENDLYNAME "圧縮 (zip) フォルダ"
 END

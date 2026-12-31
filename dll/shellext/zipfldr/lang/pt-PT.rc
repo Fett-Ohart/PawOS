@@ -94,6 +94,10 @@ BEGIN
     IDS_CONFIRMDELETE_TEXT "Deseja eliminar o ficheiro?(s)?"
 
     IDS_MENUITEM "Extrair &todos..."
+    IDS_MENUITEM_HERE "Extrair &aqui"
+    IDS_HELPTEXT_HERE "Extracts everything next to the archive"
+    IDS_ARCHIVENAME "Compressed Archive"
+    IDS_UNSAFENAMES "%d item(s) had names that try to get outside the folder. They were left out for safety."
     IDS_HELPTEXT "Extrair o conteúdo da pasta"
     IDS_FRIENDLYNAME "Pasta compactada (zipada)"
 END

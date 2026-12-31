@@ -8,5 +8,7 @@
 struct IZip : public IUnknown
 {
     virtual STDMETHODIMP_(unzFile) getZip() PURE;
+    /* For everything that isn't a zip file. NULL for zip files. */
+    virtual STDMETHODIMP_(class CArchiveListing*) getListing() PURE;
 };
 

@@ -12,7 +12,10 @@ struct CZipEnumerator
 {
     CComPtr<IZip> m_Zip;
     BOOL m_First = TRUE;
-    CAtlList<CStringW> m_Returned; // for unique checking
+    size_t m_Index = 0; // for archives that aren't zip files
+    enum { BUCKETS = 1024 };
+    CAtlList<CStringW> m_Returned[BUCKETS]; // for unique checking, spread out so that big archives stay quick
+    void ForgetReturned();
     UINT m_nCodePage = GetZipCodePage(TRUE);
 
     static DWORD CalculateCRC32(PCSTR filename);

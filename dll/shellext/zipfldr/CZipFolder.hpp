@@ -55,6 +55,7 @@ class CZipFolder :
     CStringW m_ZipDir;
     CComHeapPtr<ITEMIDLIST> m_CurDir;
     unzFile m_UnzipFile = nullptr;
+    CArchiveListing* m_Listing = nullptr;
     CComPtr<IDataObject> m_pDataObj;
     HWND m_hwnd = nullptr;
 
@@ -75,6 +76,7 @@ public:
 
     // *** IZip methods ***
     STDMETHODIMP_(unzFile) getZip();
+    STDMETHODIMP_(CArchiveListing*) getListing();
 
     // *** IShellFolder2 methods ***
     STDMETHODIMP GetDefaultSearchGUID(GUID *pguid) override
