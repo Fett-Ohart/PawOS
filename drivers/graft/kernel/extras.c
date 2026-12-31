@@ -46,6 +46,29 @@ int request_firmware(const struct firmware **out, const char *name, struct devic
 	return err;
 }
 int request_firmware_direct(const struct firmware **out, const char *name, struct device *d) { return firmware_request_nowarn(out, name, d); }
+/* "Tell me when you have it": looked for by a worker, as in Linux, because it is often asked where nobody may wait */
+struct fw_later { struct work_struct work; char name[120]; struct device *dev; void *ctx; void (*then)(const struct firmware *, void *); };
+static void fw_later(struct work_struct *w)
+{
+	struct fw_later *l = container_of(w, struct fw_later, work);
+	const struct firmware *f;
+	if (request_firmware(&f, l->name, l->dev)) f = NULL;
+	l->then(f, l->ctx);
+	put_device(l->dev);
+	kfree(l);
+}
+int request_firmware_nowait(struct module *m, bool uevent, const char *name, struct device *d, gfp_t gfp, void *ctx, void (*then)(const struct firmware *, void *))
+{
+	struct fw_later *l = kzalloc(sizeof(*l), gfp);
+	if (!l) return -ENOMEM;
+	if (strscpy(l->name, name) < 0) { kfree(l); return -EINVAL; }
+	l->dev = get_device(d);
+	l->ctx = ctx;
+	l->then = then;
+	INIT_WORK(&l->work, fw_later);
+	schedule_work(&l->work);
+	return 0;
+}
 void release_firmware(const struct firmware *f) { if (f) { host_free(f->priv); kfree(f); } }
 
 /* ---- DMA promises ---- */
@@ -210,10 +233,16 @@ const struct x86_cpu_id *x86_match_cpu(const struct x86_cpu_id *m)
 		    (m->feature == X86_FEATURE_ANY || cpu_has(c, m->feature))) return m;
 	return NULL;
 }
+struct cpumask __cpu_online_mask, __cpu_possible_mask, __cpu_present_mask;
+atomic_t __num_online_cpus;
+unsigned int nr_cpu_ids = NR_CPUS;
 void graft_cpu_init(void)
 {
+	int i, n = min(host_cpu_count(), NR_CPUS);
 	struct cpuinfo_x86 *c = &boot_cpu_data;
 	u32 a, b, x, d;
+	for (i = 0; i < n; i++) { cpumask_set_cpu(i, &__cpu_online_mask); cpumask_set_cpu(i, &__cpu_possible_mask); cpumask_set_cpu(i, &__cpu_present_mask); }
+	atomic_set(&__num_online_cpus, n);
 	cpuid(0, &a, &b, &x, &d);
 	c->x86_vendor = b == 0x68747541 ? X86_VENDOR_AMD : b == 0x756e6547 ? X86_VENDOR_INTEL : b == 0x6f677948 ? X86_VENDOR_HYGON : X86_VENDOR_UNKNOWN;
 	cpuid(1, &a, &b, &x, &d);

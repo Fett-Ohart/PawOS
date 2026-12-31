@@ -42,6 +42,12 @@ int _printk(const char *fmt, ...)
 	host_log(p);
 	return n;
 }
+int vprintk(const char *fmt, va_list a)
+{
+	struct va_format v; va_list b;
+	va_copy(b, a); v.fmt = fmt; v.va = &b; _printk("%pV", &v); va_end(b);
+	return 0;
+}
 int _printk_deferred(const char *fmt, ...)
 {
 	struct va_format v; va_list a;
@@ -148,12 +154,21 @@ void get_random_bytes(void *b, size_t n)
 }
 u64 get_random_u64(void) { u64 r; get_random_bytes(&r, sizeof(r)); return r; }
 u32 get_random_u32(void) { return get_random_u64(); }
+u16 get_random_u16(void) { return get_random_u64(); }
+u8 get_random_u8(void) { return get_random_u64(); }
 u32 __get_random_u32_below(u32 n) { return mul_u64_u32_shr(get_random_u32(), n, 32); }
 u32 crc32_le(u32 crc, const void *p, size_t n)
 {
 	const u8 *b = p;
 	int i;
 	while (n--) for (crc ^= *b++, i = 0; i < 8; i++) crc = crc >> 1 ^ (crc & 1 ? CRC32_POLY_LE : 0);
+	return crc;
+}
+u32 crc32_be(u32 crc, const void *p, size_t n)
+{
+	const u8 *b = p;
+	int i;
+	while (n--) for (crc ^= (u32)*b++ << 24, i = 0; i < 8; i++) crc = crc << 1 ^ (crc >> 31 ? CRC32_POLY_BE : 0);
 	return crc;
 }
 int execute_with_initialized_rng(struct notifier_block *nb) { return nb->notifier_call(nb, 0, NULL); }
@@ -164,18 +179,9 @@ int __request_module(bool wait, const char *fmt, ...) { return -ENOENT; }
 #ifdef CONFIG_DRM
 struct backlight_device *devm_of_find_backlight(struct device *d) { return NULL; }
 #endif
-bool device_property_present(const struct device *d, const char *name) { return false; }
 bool video_is_primary_device(struct device *d) { return true; } /* NT asked us to run this one */
 bool video_firmware_drivers_only(void) { return false; }
 const char *video_get_options(const char *n) { return NULL; }
-#undef dev_fwnode
-struct fwnode_handle *__dev_fwnode(struct device *d) { return NULL; }
-unsigned int fwnode_count_parents(const struct fwnode_handle *f) { return 0; }
-const char *fwnode_get_name(const struct fwnode_handle *f) { return ""; }
-const char *fwnode_get_name_prefix(const struct fwnode_handle *f) { return ""; }
-bool fwnode_device_is_available(const struct fwnode_handle *f) { return false; }
-struct fwnode_handle *fwnode_find_reference(const struct fwnode_handle *f, const char *n, unsigned int i) { return ERR_PTR(-ENOENT); }
-struct fwnode_handle *fwnode_get_nth_parent(struct fwnode_handle *f, unsigned int d) { return NULL; }
 struct i2c_client *i2c_new_client_device(struct i2c_adapter *a, struct i2c_board_info const *i) { return ERR_PTR(-ENODEV); }
 void i2c_unregister_device(struct i2c_client *c) { }
 int overflowuid = 65534, overflowgid = 65534;
@@ -208,6 +214,24 @@ SETTER(ulong, unsigned long, kstrtoul) SETTER(ullong, unsigned long long, kstrto
 static int set_bool(const char *v, const struct kernel_param *p) { return kstrtobool(v, (bool *)p->arg); }
 static int set_bint(const char *v, const struct kernel_param *p) { bool b; int e = kstrtobool(v, &b); if (!e) *(int *)p->arg = b; return e; }
 static int set_charp(const char *v, const struct kernel_param *p) { *(const char **)p->arg = v; return 0; } /* our copy stays as long as the driver */
+/* "name=1,2,3": a list */
+static int set_array(const char *v, const struct kernel_param *p)
+{
+	const struct kparam_array *a = p->arr;
+	struct kernel_param one = *p;
+	char text[100], *rest = text, *part;
+	unsigned int n = 0;
+	int e;
+	strscpy(text, v);
+	while ((part = strsep(&rest, ","))) {
+		if (n >= a->max) return -EINVAL;
+		one.arg = a->elem + a->elemsize * n++;
+		if ((e = a->ops->set(part, &one))) return e;
+	}
+	if (a->num) *a->num = n;
+	return 0;
+}
+const struct kernel_param_ops param_array_ops = { .set = set_array };
 const struct kernel_param_ops param_ops_bool = { .set = set_bool }, param_ops_bint = { .set = set_bint }, param_ops_charp = { .set = set_charp }, param_ops_string;
 
 extern const struct kernel_param __param_start[], __param_end[];
@@ -216,18 +240,22 @@ BORDER void kpi_options(const char *text) { strscpy(options, text, sizeof(option
 static void set_options(void)
 {
 	char *rest = options, *one, *value;
-	while ((one = strsep(&rest, " "))) {
+	while (rest) {
 		const struct kernel_param *p;
 		int e = -ENOENT;
-		if (!*one || !(value = strchr(one, '='))) continue;
+		/* name=value, or name="a value with spaces" */
+		one = skip_spaces(rest);
+		value = one + strcspn(one, "= ");
+		if (*value != '=') { rest = *value ? value + 1 : NULL; continue; }
 		*value++ = 0;
+		if (*value == '"') { rest = ++value; strsep(&rest, "\""); } else { rest = value; strsep(&rest, " "); }
 		for (p = __param_start; p < __param_end; p++) {
 			const char *name = strrchr(p->name, '.');
 			if (strcmp(name ? name + 1 : p->name, one)) continue;
 			e = p->ops->set ? p->ops->set(value, p) : -EINVAL;
 			break;
 		}
-		if (e) printk("graft: option %s=%s doesn't work: %d\n", one, value, e); else printk("graft: option %s=%s\n", one, value);
+		if (e) printk("graft: option %s doesn't work: %d\n", one, e); else printk("graft: option %s=%s\n", one, strstr(one, "password") ? "(not shown)" : value);
 	}
 }
 

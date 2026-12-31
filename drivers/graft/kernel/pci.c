@@ -436,3 +436,54 @@ int pci_set_power_state(struct pci_dev *d, pci_power_t want)
 	d->current_state = v & PCI_PM_CTRL_STATE_MASK;
 	return d->current_state == want ? 0 : -EIO;
 }
+
+/* ---- Smaller questions, mostly from network cards ---- */
+
+int pci_enable_device_mem(struct pci_dev *d) { return pci_enable_device(d); }
+int pci_request_selected_regions_exclusive(struct pci_dev *d, int bars, const char *name) { return pci_request_selected_regions(d, bars, name); }
+int pci_request_regions(struct pci_dev *d, const char *name) { return 0; }
+int pci_select_bars(struct pci_dev *d, unsigned long flags)
+{
+	int i, bars = 0;
+	for (i = 0; i < PCI_NUM_RESOURCES; i++) if (pci_resource_flags(d, i) & flags) bars |= 1 << i;
+	return bars;
+}
+void __iomem *pci_iomap(struct pci_dev *d, int bar, unsigned long most) { return pci_iomap_range(d, bar, 0, most); }
+static void unmap(void *p) { iounmap((void __iomem *)p); }
+void __iomem *pcim_iomap_region(struct pci_dev *d, int bar, const char *name)
+{
+	void __iomem *p = pci_ioremap_bar(d, bar);
+	int err;
+	if (!p) return IOMEM_ERR_PTR(-ENOMEM);
+	err = devm_add_action_or_reset(&d->dev, unmap, (void __force *)p);
+	return err ? IOMEM_ERR_PTR(err) : p;
+}
+int pcim_set_mwi(struct pci_dev *d)
+{
+	u16 v;
+	pci_read_config_word(d, PCI_COMMAND, &v);
+	if (!(v & PCI_COMMAND_INVALIDATE)) pci_write_config_word(d, PCI_COMMAND, v | PCI_COMMAND_INVALIDATE);
+	return 0;
+}
+int pci_bus_read_config_word(struct pci_bus *b, unsigned int devfn, int at, u16 *v) { struct pci_dev d = { .bus = b, .devfn = devfn }; return pci_read_config_word(&d, at, v); }
+int pci_bus_write_config_word(struct pci_bus *b, unsigned int devfn, int at, u16 v) { struct pci_dev d = { .bus = b, .devfn = devfn }; return pci_write_config_word(&d, at, v); }
+u8 pci_bus_find_capability(struct pci_bus *b, unsigned int devfn, int cap) { struct pci_dev d = { .bus = b, .devfn = devfn }; return pci_find_capability(&d, cap); }
+int pcie_set_readrq(struct pci_dev *d, int rq)
+{
+	if (rq < 128 || rq > 4096 || !is_power_of_2(rq)) return -EINVAL;
+	return pcibios_err_to_errno(pcie_capability_clear_and_set_word(d, PCI_EXP_DEVCTL, PCI_EXP_DEVCTL_READRQ, FIELD_PREP(PCI_EXP_DEVCTL_READRQ, ffs(rq) - 8)));
+}
+int pci_status_get_and_clear_errors(struct pci_dev *d)
+{
+	u16 v;
+	if (pci_read_config_word(d, PCI_STATUS, &v)) return -EIO;
+	v &= PCI_STATUS_ERROR_BITS;
+	if (v) pci_write_config_word(d, PCI_STATUS, v);
+	return v;
+}
+int pci_reset_bus(struct pci_dev *d) { return -ENOTTY; } /* others may sit on the same bus, and NT runs those */
+void pcie_print_link_status(struct pci_dev *d) { }
+/* Sleeping and waking the computer is NT's business */
+bool pci_dev_run_wake(struct pci_dev *d) { return false; }
+int pci_enable_wake(struct pci_dev *d, pci_power_t s, bool on) { return on ? -EINVAL : 0; }
+int pci_prepare_to_sleep(struct pci_dev *d) { return pci_set_power_state(d, PCI_D3hot); }

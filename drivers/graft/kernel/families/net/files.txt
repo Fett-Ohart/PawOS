@@ -15,5 +15,10 @@ net/ethtool/common.c
 kernel/time/timecounter.c
 lib/dynamic_queue_limits.c
 lib/bitrev.c
-lib/hweight.c
-drivers/base/property.c
+net/core/hotdata.c
+lib/nlattr.c
+lib/once.c
+lib/rcuref.c
+mm/page_frag_cache.c
+arch/x86/lib/csum-partial_64.c
+kernel/notifier.c

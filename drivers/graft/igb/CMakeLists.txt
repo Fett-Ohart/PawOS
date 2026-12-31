@@ -1,6 +1,7 @@
 add_grafted_network_driver(lxigb
     DESCRIPTION "Intel server and desktop network, I210/I211 (Linux igb), grafted"
     RC lxigb.rc
+    INF netlxigb.inf
     FAMILY net
     LINUX
     drivers/net/ethernet/intel/igb/e1000_82575.c
