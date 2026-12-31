@@ -268,6 +268,23 @@ PgAnswer(
     return Status;
 }
 
+static IO_COMPLETION_ROUTINE PgReadDone;
+
+/* Keeps the request, PgRead takes it apart itself */
+static
+NTSTATUS
+NTAPI
+PgReadDone(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ PVOID Context)
+{
+    UNREFERENCED_PARAMETER(DeviceObject);
+    UNREFERENCED_PARAMETER(Irp);
+    KeSetEvent(Context, IO_NO_INCREMENT, FALSE);
+    return STATUS_MORE_PROCESSING_REQUIRED;
+}
+
 /* Reads from the very same open file that wants to load. Opening it again by its name could give
    a different file, if someone swaps them at the right moment. A handle for the checker won't do
    either: the file was opened for running, not for reading, and Btrfs minds the difference. */
@@ -283,10 +300,11 @@ PgRead(
     PFILE_OBJECT FileObject = NULL;
     LARGE_INTEGER Offset, Position;
     PDEVICE_OBJECT DeviceObject;
-    IO_STATUS_BLOCK Iosb;
+    PIO_STACK_LOCATION Stack;
     PLIST_ENTRY Entry;
     KEVENT Event;
     PIRP Irp;
+    PMDL Mdl;
 
     ExAcquireFastMutex(&PgLock);
     if (PgChecker != PsGetCurrentProcess())
@@ -310,27 +328,46 @@ PgRead(
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
     Offset.QuadPart = Read->Offset;
     DeviceObject = IoGetRelatedDeviceObject(FileObject);
-    Irp = IoBuildSynchronousFsdRequest(IRP_MJ_READ, DeviceObject, Buffer, Length, &Offset, &Event, &Iosb);
+    Irp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
     if (Irp == NULL)
     {
         ObDereferenceObject(FileObject);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    IoGetNextIrpStackLocation(Irp)->FileObject = FileObject;
+
+    /* IRP_SYNCHRONOUS_API says that we wait. Without it a file system must not wait either, and cdfs then gives up
+       as soon as somebody else is busy with the file. */
+    Irp->Flags = IRP_READ_OPERATION | IRP_SYNCHRONOUS_API;
+    Irp->RequestorMode = KernelMode;
+    Irp->UserBuffer = Buffer;
+    Irp->Tail.Overlay.Thread = PsGetCurrentThread();
+    Stack = IoGetNextIrpStackLocation(Irp);
+    Stack->MajorFunction = IRP_MJ_READ;
+    Stack->FileObject = FileObject;
+    Stack->Parameters.Read.Length = Length;
+    Stack->Parameters.Read.ByteOffset = Offset;
+    IoSetCompletionRoutine(Irp, PgReadDone, &Event, TRUE, TRUE, TRUE);
 
     /* The program that waits goes on reading where it was */
     Position = FileObject->CurrentByteOffset;
-    Status = IoCallDriver(DeviceObject, Irp);
-    if (Status == STATUS_PENDING)
-    {
-        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
-        Status = Iosb.Status;
-    }
+    IoCallDriver(DeviceObject, Irp);
+    KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
     FileObject->CurrentByteOffset = Position;
     ObDereferenceObject(FileObject);
 
+    Status = Irp->IoStatus.Status;
     if (NT_SUCCESS(Status))
-        *Information = Iosb.Information;
+        *Information = Irp->IoStatus.Information;
+
+    /* The file system may have locked our buffer */
+    while ((Mdl = Irp->MdlAddress) != NULL)
+    {
+        Irp->MdlAddress = Mdl->Next;
+        if (Mdl->MdlFlags & MDL_PAGES_LOCKED)
+            MmUnlockPages(Mdl);
+        IoFreeMdl(Mdl);
+    }
+    IoFreeIrp(Irp);
     return Status;
 }
 
