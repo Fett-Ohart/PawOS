@@ -176,6 +176,10 @@ GetShell(
     }
 }
 
+/* The shell that was started, and how */
+static HANDLE hShellProcess = NULL;
+static WCHAR ShellCommand[MAX_PATH];
+
 static BOOL
 StartProcess(
     _In_ PCWSTR CommandLine,
@@ -233,9 +237,78 @@ StartProcess(
         return FALSE;
     }
 
-    CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
+
+    /* Only shells are started here. Keep this one's handle for WatchShell. */
+    if (hShellProcess)
+        CloseHandle(hShellProcess);
+    hShellProcess = pi.hProcess;
+    if (CommandLine != ShellCommand)
+        StringCchCopyW(ShellCommand, ARRAYSIZE(ShellCommand), CommandLine);
     return TRUE;
+}
+
+/*
+ * Waits for the shell, and starts it again if it crashed. Without that a crash
+ * (a full memory is enough) leaves an empty screen: no taskbar, no Start menu,
+ * and no way back for somebody who doesn't know about Task Manager. A shell
+ * that ends in an orderly way, or is ended by the user, stays ended.
+ */
+static VOID
+WatchShell(
+    _In_opt_ PVOID pEnvironment)
+{
+    DWORD ExitCode, Started, Failures = 0;
+    DWORD Type, Value = 1, Size = sizeof(Value);
+    HKEY hKey;
+
+    /* The switch for this has always been there: 0 is off */
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+                      0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        if (RegQueryValueExW(hKey, L"AutoRestartShell", NULL, &Type,
+                             (LPBYTE)&Value, &Size) != ERROR_SUCCESS || Type != REG_DWORD)
+        {
+            Value = 1;
+        }
+        RegCloseKey(hKey);
+    }
+    if (!Value)
+        return;
+
+    while (hShellProcess)
+    {
+        Started = GetTickCount();
+        if (WaitForSingleObject(hShellProcess, INFINITE) != WAIT_OBJECT_0 ||
+            !GetExitCodeProcess(hShellProcess, &ExitCode))
+        {
+            break;
+        }
+
+        /* A crash ends with the exception's code, or with 128 if the
+         * system had to end it */
+        if ((!(ExitCode & 0x80000000) && ExitCode != 128) ||
+            ExitCode == 0xC000013A /* Ctrl+C */ ||
+            GetSystemMetrics(SM_SHUTTINGDOWN))
+        {
+            break;
+        }
+
+        /* Don't go on forever with one that never lasts */
+        if (GetTickCount() - Started > 60 * 1000)
+            Failures = 0;
+
+        ERR("The shell crashed (%lx)\n", ExitCode);
+        do
+        {
+            if (++Failures > 20)
+                return;
+            Sleep(Failures < 5 ? 2000 : 15 * 1000);
+            if (GetSystemMetrics(SM_SHUTTINGDOWN))
+                return;
+        } while (!StartProcess(ShellCommand, pEnvironment));
+    }
 }
 
 static BOOL
@@ -640,14 +713,15 @@ Restart:
                      GetLastError());
             }
             Success = StartShell(pEnvironment);
-            if (pEnvironment)
-                DestroyEnvironmentBlock(pEnvironment);
             if (Success)
             {
                 NotifyLogon();
                 if (bIsLiveCD)
                     PlayStartSound();
+                WatchShell(pEnvironment);
             }
+            if (pEnvironment)
+                DestroyEnvironmentBlock(pEnvironment);
             break;
         }
 
