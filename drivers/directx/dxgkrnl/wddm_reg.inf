@@ -9,8 +9,7 @@
 ; Machines without a WDDM adapter keep the legacy XPDM path (videoprt +
 ; vga/vbe/uefifb miniports); dxgkrnl stays idle there.
 ;
-; dxgmms1 and the softgpu Basic-Display fallback are built but not registered:
-; dxgkrnl does not use dxgmms1 yet, and softgpu would take the firmware
+; The softgpu Basic-Display fallback is built but not registered: it would take the firmware
 ; framebuffer away from uefifb. See softgpu/softgpu_reg.inf.
 
 [AddReg]
