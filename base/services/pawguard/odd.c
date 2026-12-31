@@ -39,7 +39,7 @@ PgWhyOdd(PCWSTR Win32Path)
     static const PCWSTR Programs[] = { L".exe", L".scr", L".com", L".pif", L".bat", L".cmd", NULL };
     static const PCWSTR Documents[] =
     {
-        L".jpg", L".jpeg", L".png", L".gif", L".bmp", L".pdf", L".txt", L".rtf", L".doc", L".docx",
+        L".jpg", L".jpeg", L".png", L".gif", L".bmp", L".webp", L".heic", L".pdf", L".txt", L".rtf", L".doc", L".docx",
         L".xls", L".xlsx", L".ppt", L".pptx", L".mp3", L".mp4", L".avi", L".mkv", L".zip", L".htm", L".html", NULL
     };
     static const PCWSTR SystemNames[] =

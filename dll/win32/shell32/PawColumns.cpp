@@ -92,7 +92,7 @@ static HBITMAP Shrink(const DWORD *from, INT cx, INT cy, INT times)
 /* gdiplus is only loaded once there is a picture to show */
 void CPawDetails::LoadPicture(LPCWSTR path, ULONGLONG size)
 {
-    static const WCHAR *const types[] = { L".png", L".jpg", L".jpeg", L".bmp", L".gif", L".tif", L".tiff" };
+    static const WCHAR *const types[] = { L".png", L".jpg", L".jpeg", L".bmp", L".gif", L".tif", L".tiff", L".webp" };
     LPCWSTR type = PathFindExtensionW(path);
     BOOL known = FALSE;
     for (UINT i = 0; i < _countof(types); i++)
