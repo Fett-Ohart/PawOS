@@ -445,6 +445,7 @@
 #define IDS_PAWTAG_NAMES 0x418B
 #define IDS_PAWNET_MAP 0x4190       /* My Network Places */
 #define IDS_PAWNET_ON 0x4191
+#define IDS_PAWNET_UNMAP 0x4192     /* 16784 and 16786 also in res/rgs/mycomputer.rgs and networkplaces.rgs */
 
 /* Properties dialog */
 #define IDD_FILE_PROPERTIES        8

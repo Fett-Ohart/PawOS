@@ -1115,4 +1115,5 @@ BEGIN
     IDS_PAWTAG_NAMES "Name the &colors...   "
     IDS_PAWNET_MAP "&Map Network Drive..."
     IDS_PAWNET_ON "%s on %s"
+    IDS_PAWNET_UNMAP "Dis&connect Network Drive..."
 END

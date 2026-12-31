@@ -18,6 +18,14 @@ HKCR
 			}
 			'shell'
 			{
+				'connectNetworkDrive' = e '@%%SystemRoot%%\system32\SHELL32.dll,-16784'
+				{
+					'command' = e '%%SystemRoot%%\system32\rundll32.exe shell32.dll,SHHelpShortcuts_RunDLL Connect'
+				}
+				'disconnectNetworkDrive' = e '@%%SystemRoot%%\system32\SHELL32.dll,-16786'
+				{
+					'command' = e '%%SystemRoot%%\system32\rundll32.exe shell32.dll,SHHelpShortcuts_RunDLL Disconnect'
+				}
 				'find' = e '@%%SystemRoot%%\system32\SHELL32.dll,-8503'
 				{
 					val 'SuppressionPolicy' = d '&H00000080'
