@@ -327,14 +327,22 @@ PB_STATUS Tracks_Make(LPCWSTR title, BOOL automatic, char id[40])
     WCHAR root[8], path[MAX_PATH], ini[MAX_PATH], name[40];
     uint64_t now;
     PB_STATUS status;
+    UINT tries;
 
     if (!s_Good)
         return PB_NOT_FOUND;
     status = MakeHub();
     if (status)
         return status;
-    NewId(id, &now);
-    Tracks_Path(id, path);
+    /* The name is the time, so two in the same second have to wait for each other */
+    for (tries = 0; tries < 3; tries++)
+    {
+        NewId(id, &now);
+        Tracks_Path(id, path);
+        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+            break;
+        Sleep(1000);
+    }
     StringCchPrintfW(name, _countof(name), L"%S", id);
     StringCchPrintfW(root, _countof(root), L"%c:\\", s_Drive);
 
