@@ -68,7 +68,7 @@ VOID SignalSocket(PAFD_ACTIVE_POLL Poll OPTIONAL,
 #ifdef _WIN64
     PAFD_POLL_INFO32 PollReq32 = (PVOID)PollReq;
 #endif
-    UINT i;
+    UINT i, Count = 0;
     ULONG HandleCount;
     PIRP Irp = _Irp ? _Irp : Poll->Irp;
     AFD_DbgPrint(MID_TRACE,("Called (Status %x)\n", Status));
@@ -77,7 +77,9 @@ VOID SignalSocket(PAFD_ACTIVE_POLL Poll OPTIONAL,
     {
         ASSERT(Poll->AfdHandles == AfdHandles);
         
-        KeCancelTimer( &Poll->Timer );
+        /* If it has just run out, its DPC may be waiting already, or even running: see SelectTimeout */
+        if (!KeCancelTimer( &Poll->Timer ))
+            KeRemoveQueueDpc( &Poll->TimeoutDpc );
         RemoveEntryList( &Poll->ListEntry );
         ExFreePoolWithTag(Poll, TAG_AFD_ACTIVE_POLL);
     }
@@ -100,7 +102,12 @@ VOID SignalSocket(PAFD_ACTIVE_POLL Poll OPTIONAL,
                          PollReq32->Handles[i].Handle,
                          PollReq32->Handles[i].Events,
                          PollReq32->Handles[i].Status));
+
+            /* Only those with something to tell are reported, at the front */
+            if (PollReq32->Handles[i].Events)
+                PollReq32->Handles[Count++] = PollReq32->Handles[i];
         }
+        PollReq32->HandleCount = Count;
     }
     else
 #endif
@@ -119,7 +126,11 @@ VOID SignalSocket(PAFD_ACTIVE_POLL Poll OPTIONAL,
                                      PollReq->Handles[i].Handle,
                                      PollReq->Handles[i].Events,
                                      PollReq->Handles[i].Status));
+
+            if (PollReq->Handles[i].Events)
+                PollReq->Handles[Count++] = PollReq->Handles[i];
         }
+        PollReq->HandleCount = Count;
     }                    
 
     UnlockHandles(AfdHandles, HandleCount);
@@ -135,26 +146,29 @@ static VOID NTAPI SelectTimeout( PKDPC Dpc,
                            PVOID DeferredContext,
                            PVOID SystemArgument1,
                            PVOID SystemArgument2 ) {
-    PAFD_ACTIVE_POLL Poll = DeferredContext;
+    /* Somebody else may be done with the poll, and it may be gone: don't touch it before it's found in the list */
+    PAFD_ACTIVE_POLL Poll = CONTAINING_RECORD(Dpc, AFD_ACTIVE_POLL, TimeoutDpc);
+    PAFD_DEVICE_EXTENSION DeviceExt = DeferredContext;
     PAFD_POLL_INFO PollReq;
-    PIRP Irp;
+    PLIST_ENTRY Entry;
     KIRQL OldIrql;
-    PAFD_DEVICE_EXTENSION DeviceExt;
 
-    UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
 
     AFD_DbgPrint(MID_TRACE,("Called\n"));
 
-    Irp = Poll->Irp;
-    DeviceExt = Poll->DeviceExt;
-    PollReq = Irp->AssociatedIrp.SystemBuffer;
-
-    ZeroEvents(PollReq, IoIs32bitProcess(Irp));
-
     KeAcquireSpinLock( &DeviceExt->Lock, &OldIrql );
-    SignalSocket(Poll, NULL, Poll->AfdHandles, PollReq, STATUS_TIMEOUT);
+    for (Entry = DeviceExt->Polls.Flink; Entry != &DeviceExt->Polls; Entry = Entry->Flink)
+    {
+        if (Entry != &Poll->ListEntry)
+            continue;
+
+        PollReq = Poll->Irp->AssociatedIrp.SystemBuffer;
+        ZeroEvents(PollReq, IoIs32bitProcess(Poll->Irp));
+        SignalSocket(Poll, NULL, Poll->AfdHandles, PollReq, STATUS_TIMEOUT);
+        break;
+    }
     KeReleaseSpinLock( &DeviceExt->Lock, OldIrql );
 
     AFD_DbgPrint(MID_TRACE,("Timeout\n"));
@@ -189,7 +203,11 @@ VOID KillSelectsForFCB( PAFD_DEVICE_EXTENSION DeviceExt,
             if( (PVOID)HandleArray[i].Handle == FileObject &&
                 (!OnlyExclusive || (OnlyExclusive && Poll->Exclusive)) ) {
                 ZeroEvents(PollReq, IoIs32bitProcess(Irp));
-                SignalSocket( Poll, NULL, Poll->AfdHandles, PollReq, STATUS_CANCELLED );
+                /* A newer exclusive poll replaces this one, which is no error: it just has nothing to tell */
+                SignalSocket( Poll, NULL, Poll->AfdHandles, PollReq,
+                              OnlyExclusive ? STATUS_SUCCESS : STATUS_CANCELLED );
+                /* The poll and its handles are gone now */
+                break;
             }
         }
     }
@@ -216,7 +234,25 @@ AfdSelect( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     ULONG Exclusive;
     ULONG HandleCount;
     
-    UNREFERENCED_PARAMETER(IrpSp);
+    ULONG Length = min(IrpSp->Parameters.DeviceIoControl.InputBufferLength,
+                       IrpSp->Parameters.DeviceIoControl.OutputBufferLength);
+    ULONG Offset = FIELD_OFFSET(AFD_POLL_INFO, Handles), Size = sizeof(AFD_HANDLE);
+
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        Offset = FIELD_OFFSET(AFD_POLL_INFO32, Handles);
+        Size = sizeof(AFD_HANDLE32);
+    }
+#endif
+    /* The count comes from the program, don't believe it. It's at the same place for 32 bits */
+    if (!PollReq || Length < Offset || PollReq->HandleCount == 0 || PollReq->HandleCount > (Length - Offset) / Size)
+    {
+        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest( Irp, IO_NO_INCREMENT );
+        return STATUS_INVALID_PARAMETER;
+    }
 
 #ifdef _WIN64
     if (IoIs32bitProcess(Irp))
@@ -249,6 +285,20 @@ AfdSelect( PDEVICE_OBJECT DeviceObject, PIRP Irp,
         Irp->IoStatus.Information = 0;
         IoCompleteRequest( Irp, IO_NETWORK_INCREMENT );
         return STATUS_NO_MEMORY;
+    }
+
+    /* Any handle may have been given, but only our own files have an FCB */
+    for(i = 0; i < HandleCount; i++)
+    {
+        FileObject = (PFILE_OBJECT)AfdHandles[i].Handle;
+        if(FileObject && (FileObject->DeviceObject != DeviceObject || !FileObject->FsContext))
+        {
+            UnlockHandles(AfdHandles, HandleCount);
+            Irp->IoStatus.Status = STATUS_INVALID_HANDLE;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest( Irp, IO_NO_INCREMENT );
+            return STATUS_INVALID_HANDLE;
+        }
     }
 
     if(Exclusive) 
@@ -328,7 +378,7 @@ AfdSelect( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
           KeInitializeTimerEx( &Poll->Timer, NotificationTimer );
 
-          KeInitializeDpc( (PRKDPC)&Poll->TimeoutDpc, SelectTimeout, Poll );
+          KeInitializeDpc( (PRKDPC)&Poll->TimeoutDpc, SelectTimeout, DeviceExt );
 
           InsertTailList( &DeviceExt->Polls, &Poll->ListEntry );
 

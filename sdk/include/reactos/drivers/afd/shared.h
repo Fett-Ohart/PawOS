@@ -96,7 +96,7 @@ typedef struct STRUCT(_AFD_POLL_INFO)
 {
     LARGE_INTEGER      Timeout;
     ULONG              HandleCount;
-    PTR(ULONG_PTR)     Exclusive;
+    ULONG              Exclusive;  /* Programs (libuv, wepoll) use this as is: 4 bytes on 64 bits, too */
     STRUCT(AFD_HANDLE) Handles[1];
 } STRUCT(AFD_POLL_INFO), *STRUCT(PAFD_POLL_INFO);
 
