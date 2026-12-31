@@ -4598,6 +4598,7 @@ NtWriteFile(IN HANDLE FileHandle,
     PKEVENT EventObject = NULL;
     LARGE_INTEGER CapturedByteOffset;
     ULONG CapturedKey = 0;
+    BOOLEAN Append;
     BOOLEAN Synchronous = FALSE;
     PMDL Mdl;
     OBJECT_HANDLE_INFORMATION ObjectHandleInfo;
@@ -4720,8 +4721,9 @@ NtWriteFile(IN HANDLE FileHandle,
     }
 
     /* Check if this is an append operation */
-    if ((ObjectHandleInfo.GrantedAccess &
-        (FILE_APPEND_DATA | FILE_WRITE_DATA)) == FILE_APPEND_DATA)
+    Append = ((ObjectHandleInfo.GrantedAccess &
+        (FILE_APPEND_DATA | FILE_WRITE_DATA)) == FILE_APPEND_DATA);
+    if (Append)
     {
         /* Give the drivers something to understand */
         CapturedByteOffset.u.LowPart = FILE_WRITE_TO_END_OF_FILE;
@@ -4761,10 +4763,12 @@ NtWriteFile(IN HANDLE FileHandle,
             return Status;
         }
 
-        /* Check if we don't have a byte offset available */
-        if (!(ByteOffset) ||
-            ((CapturedByteOffset.u.LowPart == FILE_USE_FILE_POINTER_POSITION) &&
-             (CapturedByteOffset.u.HighPart == -1)))
+        /* Check if we don't have a byte offset available. A handle that may
+         * only append always writes at the end, wherever its position is. */
+        if (!Append &&
+            (!(ByteOffset) ||
+             ((CapturedByteOffset.u.LowPart == FILE_USE_FILE_POINTER_POSITION) &&
+              (CapturedByteOffset.u.HighPart == -1))))
         {
             /* Use the Current Byte Offset instead */
             CapturedByteOffset = FileObject->CurrentByteOffset;
