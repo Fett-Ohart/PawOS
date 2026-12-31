@@ -1,11 +1,11 @@
 @echo off
-title PawKit 3: save the logs
-call C:\PawKit\0-settings.cmd
+title GameKit 3: save the logs
+call C:\GameKit\0-settings.cmd
 set OUT=%~dp0logs-for-claude
 if not exist "%OUT%" md "%OUT%"
 ver > %LOGS%\pc.txt
 set PROCESSOR >> %LOGS%\pc.txt
-C:\PawKit\runtime\avxcheck.exe >> %LOGS%\pc.txt 2>&1
+C:\GameKit\runtime\avxcheck.exe >> %LOGS%\pc.txt 2>&1
 tasklist > %LOGS%\programs.txt 2>&1
 ipconfig /all > %LOGS%\network.txt 2>&1
 xcopy %LOGS% "%OUT%\kit\" /E /I /Y /Q

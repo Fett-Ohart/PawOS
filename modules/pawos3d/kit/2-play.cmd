@@ -1,6 +1,6 @@
 @echo off
-title PawKit 2: play
-call C:\PawKit\0-settings.cmd
+title GameKit 2: play
+call C:\GameKit\0-settings.cmd
 set GAME=
 if not "%~1"=="" set GAME=%~1
 if defined GAME goto found
@@ -14,9 +14,9 @@ echo Game: %GAME%
 for %%f in ("%GAME%") do set DIR=%%~dpf
 for %%f in ("%GAME%") do set EXE=%%~nxf
 echo Putting the 3D parts next to it ...
-for %%f in (C:\PawKit\3d\*.dll) do if not exist "%DIR%%%~nxf" copy /y "%%f" "%DIR%" > nul
+for %%f in (C:\GameKit\3d\*.dll) do if not exist "%DIR%%%~nxf" copy /y "%%f" "%DIR%" > nul
 rem the runtimes only where neither PawOS nor the game has them
-for %%f in (C:\PawKit\runtime\*.dll) do if not exist "%SystemRoot%\System32\%%~nxf" if not exist "%DIR%%%~nxf" copy /y "%%f" "%DIR%" > nul
+for %%f in (C:\GameKit\runtime\*.dll) do if not exist "%SystemRoot%\System32\%%~nxf" if not exist "%DIR%%%~nxf" copy /y "%%f" "%DIR%" > nul
 if not exist "%DIR%steam_appid.txt" if exist "%DIR%witcher3.exe" echo 292030> "%DIR%steam_appid.txt"
 dir "%DIR%" > %LOGS%\game-folder.txt
 echo.

@@ -878,6 +878,29 @@ AfdPacketSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     if( !(RecvReq = LockRequest( Irp, IrpSp, FALSE, &LockMode )) )
         return UnlockAndMaybeComplete(FCB, STATUS_NO_MEMORY, Irp, 0);
 
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        PAFD_RECV_INFO_UDP32 RecvReq32 = (PAFD_RECV_INFO_UDP32)RecvReq;
+
+        RecvReq = ExAllocatePoolWithTag(NonPagedPool,
+                                        sizeof(*RecvReq),
+                                        TAG_AFD_DATA_BUFFER);
+        if (!RecvReq)
+            return UnlockAndMaybeComplete(FCB, STATUS_NO_MEMORY, Irp, 0);
+
+        RecvReq->BufferArray   = UlongToPtr(RecvReq32->BufferArray);
+        RecvReq->BufferCount   = RecvReq32->BufferCount;
+        RecvReq->AfdFlags      = RecvReq32->AfdFlags;
+        RecvReq->TdiFlags      = RecvReq32->TdiFlags;
+        RecvReq->Address       = UlongToPtr(RecvReq32->Address);
+        RecvReq->AddressLength = UlongToPtr(RecvReq32->AddressLength);
+
+        Irp->Tail.Overlay.DriverContext[0] = RecvReq;
+        ExFreePoolWithTag(RecvReq32, TAG_AFD_DATA_BUFFER);
+    }
+#endif
+
     AFD_DbgPrint(MID_TRACE,("Recv flags %x\n", RecvReq->AfdFlags));
 
     RecvReq->BufferArray = LockBuffers( RecvReq->BufferArray,

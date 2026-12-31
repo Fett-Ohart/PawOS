@@ -1,19 +1,19 @@
 @echo off
-title PawKit 1: get ready
-echo Copying the 3D parts to C:\PawKit (about 250 MB) ...
-if not exist C:\PawKit md C:\PawKit
-xcopy "%~dp0*.*" C:\PawKit\ /E /I /Y /Q
-if not exist C:\PawKit\3d\d3d11.dll goto bad
-call C:\PawKit\0-settings.cmd
-reg add HKLM\SOFTWARE\Khronos\Vulkan\Drivers /v C:\PawKit\3d\lvp_icd.json /t REG_DWORD /d 0 /f > nul
+title GameKit 1: get ready
+echo Copying the 3D parts to C:\GameKit (about 250 MB) ...
+if not exist C:\GameKit md C:\GameKit
+xcopy "%~dp0*.*" C:\GameKit\ /E /I /Y /Q
+if not exist C:\GameKit\3d\d3d11.dll goto bad
+call C:\GameKit\0-settings.cmd
+reg add HKLM\SOFTWARE\Khronos\Vulkan\Drivers /v C:\GameKit\3d\lvp_icd.json /t REG_DWORD /d 0 /f > nul
 echo.
 echo Checking the parts games need ...
-cd /d C:\PawKit\runtime
+cd /d C:\GameKit\runtime
 rtcheck.exe > %LOGS%\rtcheck.txt 2>&1
 type %LOGS%\rtcheck.txt | find "wrong"
 echo.
 echo Now a spinning cube with DirectX 11 for 20 seconds. The first picture takes a moment.
-cd /d C:\PawKit\3d
+cd /d C:\GameKit\3d
 d3d11cube.exe 20 > %LOGS%\cube.txt 2>&1
 type %LOGS%\cube.txt
 echo.
