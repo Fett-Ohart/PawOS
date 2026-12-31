@@ -5,6 +5,7 @@
 
 Needs Python 3 with Pillow and numpy.
 """
+import struct
 import sys
 from pathlib import Path
 import numpy as np
@@ -17,6 +18,16 @@ import make_boot as boot
 
 PLUM, DEEP, LILAC = (74, 50, 130), (30, 17, 54), (190, 176, 228)
 K = 4
+
+
+def save_clear(im, path):
+    """A 32-bit picture with see-through parts, for the corner of a wizard: nothing behind the icon."""
+    a = np.asarray(im.convert('RGBA')).astype(float)
+    a[..., :3] *= a[..., 3:] / 255
+    px = a.round().astype('uint8')[::-1, :, [2, 1, 0, 3]].tobytes()
+    h, w = a.shape[:2]
+    Path(path).write_bytes(struct.pack('<2sIHHI', b'BM', 54 + len(px), 0, 0, 54)
+                           + struct.pack('<IiiHHIIiiII', 40, w, h, 1, 32, 0, len(px), 3780, 3780, 0, 0) + px)
 
 
 def night(w, h, a=DEEP, b=PLUM):
@@ -168,9 +179,9 @@ def main():
     mask = np.asarray(big).max(-1)
     im.paste(big.resize((164, 60), Image.LANCZOS), (0, 140), Image.fromarray(mask).resize((164, 60), Image.LANCZOS))
     save(im.convert('RGB').quantize(256, dither=Image.Dither.NONE).convert('RGB'), 'dll', 'win32', 'syssetup', 'resources', 'watermark.bmp')
-    im = night(49, 49).convert('RGBA')
+    im = Image.new('RGBA', (49, 49))
     im.alpha_composite(badge(43), (3, 3))
-    save(im, 'dll', 'win32', 'syssetup', 'resources', 'header.bmp')
+    save_clear(im, ROOT / 'dll/win32/syssetup/resources/header.bmp')
 
 
 if __name__ == '__main__':

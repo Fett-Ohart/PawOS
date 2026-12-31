@@ -111,6 +111,17 @@ Signature = "$Windows NT$"
 ; PawOS themes
 100 = Resources\Themes\MidnightRune
 101 = Resources\Themes\MoonGlass
+102 = Resources\Themes\CassetteSunset
+103 = Resources\Themes\ClockworkCabin
+104 = Resources\Themes\CopperCoat
+105 = Resources\Themes\DeepBlue
+106 = Resources\Themes\FreshTracks
+107 = Resources\Themes\RainyWindow
+108 = Resources\Themes\SunnyHills
+
+; The credits: one text file for each open source project
+109 = credits
+110 = credits\licenses
 
 .InfEnd
 

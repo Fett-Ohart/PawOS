@@ -1919,11 +1919,12 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Print\Monitors\Local Port","Driver",,"loc
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Providers",,0x00000010
 
 
-HKLM,"SYSTEM\CurrentControlSet\Control\ProductOptions","ProductType",2,"ServerNT"
-HKLM,"SYSTEM\CurrentControlSet\Control\ProductOptions","ProductSuite",0x00010002,"Terminal Server"
-; ReactOS specific - by default we report ourselves as Server for the user,
-; but we can also report as Workstation if some application needs it.
-HKLM,"SYSTEM\CurrentControlSet\Control\ReactOS\Settings\Version","ReportAsWorkstation",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\ProductOptions","ProductType",2,"WinNT"
+HKLM,"SYSTEM\CurrentControlSet\Control\ProductOptions","ProductSuite",0x00010002,""
+; PawOS is a home system and tells programs so. System Properties > Advanced can
+; make it say "server" if some application needs that.
+HKLM,"SYSTEM\CurrentControlSet\Control\ReactOS\Settings\Version","ReportAsWorkstation",0x00010001,0x00000001
+; Some installers check for SP2 or SP3
 HKLM,"SYSTEM\CurrentControlSet\Control\Windows","CSDReleaseType",0x00010001,0x00000000
 ; CSDVersion (the reported Service Pack level) is generated per target from
 ; REACTOS_TARGET_CSDVERSION at CMake configure time; see csdversion.inf.in.

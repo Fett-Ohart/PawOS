@@ -1073,6 +1073,10 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
             if (!SpiSet(&gspv.im, metrics, sizeof(ICONMETRICSW), fl))
                 return 0;
 
+            /* The room for the icons follows right away, not only after the next start */
+            gpsi->aiSysMet[SM_CXICONSPACING] = gspv.im.iHorzSpacing;
+            gpsi->aiSysMet[SM_CYICONSPACING] = gspv.im.iVertSpacing;
+
             if (fl & SPIF_UPDATEINIFILE)
             {
                 SpiStoreMetric(VAL_ICONSPC, gspv.im.iHorzSpacing);

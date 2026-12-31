@@ -1,0 +1,108 @@
+Name: ReactOS
+By: the ReactOS Team and contributors
+For: The system PawOS is built on. Without it there would be no PawOS.
+Web: https://reactos.org
+License: GNU General Public License, version 2 or later
+Text: GPL-2.0.txt
+
+ReactOS is available thanks to the work of the people below. Its programs and
+libraries are under the GNU General Public License, some parts under the GNU Lesser
+General Public License or the licenses named elsewhere in this window.
+
+Aleksandar Andrejevic
+Aleksey Bragin
+Alex Ionescu
+Alexander Shaposhnikov
+Amine Khaldi
+Andrew Greenwood
+Andrew Munger
+Arindam Das
+Art Yerkes
+Benedikt Freisen
+Boudewijn Dekker (Ariadne)
+Brandon Turner
+Brian Palmer
+Cameron M. Gutman
+Casper S. Hornstrup
+Christoph von Wittich
+Colin Finck
+Daniel Reimer
+David Quintana
+David Welch
+Dmitry Chapyshev
+Emanuele Aliberti
+Eric Kohl
+Eugene Ingerman
+Filip Navara
+Frederik Leemans
+Ge van Geldorp
+Ged Murphy
+George Bisoc
+Giannis Adamopoulos
+Gregor Brunmar
+Gregor Schneider
+Guido de Jong
+Gunnar Andre' Dalsnes
+Hans Kremer
+Hartmut Birr
+Hermes Belusca-Maito
+Hernan Ochoa
+Herve Poussineau
+Iwan Fatahi
+James Tabor
+Jason Eager
+Jason Filby
+Jason Weiler
+Jean Michault
+Jeffrey Morlan
+Jerome Gardou
+Jim Noeth
+Joachim Henze
+Johannes Anderwald
+Jonathan Wilson
+Jurgen van Gael
+Katayama Hirofumi MZ
+KJK::Hyperion
+Klemens R. Friedl
+Lauri Ojansivu
+Maarten Bosma
+Magnus Olsen
+Mark Jansen
+Mark Tempel
+Mark Weaver
+Martin Fuchs
+Marty Dill
+Matthias Kupfer
+Matt Pyne
+Mike Nordell
+Nathan Woods
+Pablo Borobia
+Paolo Pantaleo
+Peter Hater
+Peter Ward
+Pierre Schweitzer
+Phillip Susi
+Rafal Harabien
+Rex Jolliff
+Richard Campbell
+Robert Bergkvist
+Robert Dickenson
+Royce Mitchell III
+Samuel Serapión
+Saveliy Tretiakov
+Stanislav Motylkov
+Stefan Ginsberg
+Steven Edwards
+Thomas Faber
+Thomas Weidenmueller
+Timo Kreuzer
+Vadim Galyant
+Victor Kirhenshtein
+Vizzini
+
+
+Graphic Design from
+
+Mindflyer
+Tango Desktop Project
+Everaldo

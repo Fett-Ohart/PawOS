@@ -137,7 +137,7 @@ class CPawStart :
     INT m_cx, m_cy;
     HFONT m_Font, m_FontBold, m_FontBig;
     CPic m_Face;
-    COLORREF m_crText, m_crSub, m_crAccent, m_crFace, m_crPage, m_crLine;
+    COLORREF m_crText, m_crSub, m_crAccent, m_crFace, m_crPage, m_crLine, m_crPower;
 
     INT S(INT x) const { return MulDiv(x, m_Dpi, 96); }
 
@@ -468,7 +468,7 @@ class CPawStart :
 
         /* dark themes glow a little at the top, light ones get lighter */
         BOOL dark = GetRValue(m_crFace) + GetGValue(m_crFace) + GetBValue(m_crFace) < 384;
-        COLORREF top = Mix(m_crFace, dark ? RGB(124, 100, 214) : RGB(255, 255, 255), dark ? 70 : 150);
+        COLORREF top = Mix(m_crFace, dark ? Mix(m_crLine, RGB(255, 255, 255), 40) : RGB(255, 255, 255), dark ? 80 : 150);
         COLORREF bottom = dark ? m_crPage : m_crFace;
         RECT rc = { S(MARGIN), S(MARGIN), cx - S(MARGIN), cy - S(MARGIN) };
         Plate(rc, 0, top, bottom, dark ? 208 : 226, 0, 0);
@@ -489,7 +489,7 @@ class CPawStart :
                 INT rr = Mix8((c >> 16) & 255, 0, shade), gg = Mix8((c >> 8) & 255, 0, shade), bb = Mix8(c & 255, 0, shade);
                 m_Bits[j * cx + i] = 0xFF000000 | (Mix8(rr, (panel >> 16) & 255, in) << 16) |
                                      (Mix8(gg, (panel >> 8) & 255, in) << 8) | Mix8(bb, panel & 255, in);
-                Blend(i, j, dark ? RGB(200, 180, 255) : m_crLine, Cover(fabsf(d + 0.5f) - 0.5f, dark ? 110 : 256));
+                Blend(i, j, dark ? Mix(m_crLine, RGB(255, 255, 255), 130) : m_crLine, Cover(fabsf(d + 0.5f) - 0.5f, dark ? 110 : 256));
             }
         }
         delete[] sharp;
@@ -956,9 +956,7 @@ class CPawStart :
             INT icon = S(big ? 32 : 24), y = rc.top + (rc.bottom - rc.top - icon) / 2, x = rc.left + S(8) + hit.Level * S(18);
             rcText.left = x + icon + S(10);
             rcText.right = rc.right - S(8);
-            COLORREF crText = hot ? RGB(255, 255, 255) : m_crText;
-            if (GetRValue(m_crFace) > 128 && hot)
-                crText = m_crText;
+            COLORREF crText = hot && GetRValue(m_crFace) <= 128 ? RGB(255, 255, 255) : m_crText;
             switch (hit.Type)
             {
                 case HIT_PROGRAM:
@@ -1084,8 +1082,8 @@ class CPawStart :
             if (m_Hits[i].Type == HIT_POWER)
             {
                 INT f = i == m_Hot ? 60 : 0;
-                Plate(rc, S(8), Mix(RGB(207, 47, 116), RGB(255, 255, 255), f), Mix(RGB(156, 14, 76), RGB(255, 255, 255), f), 256,
-                      RGB(255, 200, 225), i == m_Hot ? 256 : 110);
+                Plate(rc, S(8), Mix(Mix(m_crPower, RGB(255, 255, 255), 24), RGB(255, 255, 255), f), Mix(Mix(m_crPower, 0, 40), RGB(255, 255, 255), f), 256,
+                      Mix(m_crPower, RGB(255, 255, 255), 180), i == m_Hot ? 256 : 110);
                 Ring(cx, cy + u, 6 * u, 1.9f * u, 0.45f, RGB(255, 255, 255));
                 Line(cx, cy - 6.5f * u, cx, cy - u, 1.9f * u, RGB(255, 255, 255));
             }
@@ -1758,11 +1756,31 @@ public:
         HDC hdc = ::GetDC(NULL);
         m_Dpi = GetDeviceCaps(hdc, LOGPIXELSY);
         ::ReleaseDC(NULL, hdc);
+
+        /* "Large fonts" in the display settings make the whole menu bigger, as far as the screen has room for it */
+        MONITORINFO mi = { sizeof(mi) };
+        GetMonitorInfoW(MonitorFromRect(&rcButton, MONITOR_DEFAULTTONEAREST), &mi);
+        const INT rows = max(MAX_PINS * CY_BIGROW + CY_ROW + 6, (INT)_countof(s_Places) * CY_ROW + 10);
+        const INT cyAll = CY_HEADER + rows + 10 + CY_SEARCH + PAD + 12;
+        NONCLIENTMETRICSW ncm = { sizeof(ncm) };
+        if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
+        {
+            INT big = MulDiv(labs(ncm.lfMenuFont.lfHeight), 96, 12), most = MulDiv(mi.rcWork.bottom - mi.rcWork.top, 96, cyAll);
+            m_Dpi = max(m_Dpi, min(big, most));
+        }
+
         m_crText = GetSysColor(COLOR_WINDOWTEXT);
         m_crFace = GetSysColor(COLOR_BTNFACE);
         m_crPage = GetSysColor(COLOR_WINDOW);
         m_crAccent = GetSysColor(COLOR_HOTLIGHT);
         m_crLine = GetSysColor(COLOR_BTNSHADOW);
+        /* the power button looks like the one that closes windows */
+        m_crPower = RGB(207, 47, 116);
+        if (HTHEME hTheme = OpenThemeData(m_hWnd, L"WINDOW"))
+        {
+            GetThemeColor(hTheme, WP_CLOSEBUTTON, CBS_NORMAL, TMT_FILLCOLORHINT, &m_crPower);
+            CloseThemeData(hTheme);
+        }
         m_crSub = Mix(m_crText, m_crFace, 60);
         FreeFonts();
         MakeFonts();
@@ -1770,11 +1788,8 @@ public:
         ReadPins();
         ReadNames();
 
-        MONITORINFO mi = { sizeof(mi) };
         RECT rcTray;
         ::GetWindowRect(m_Tray->GetHWND(), &rcTray);
-        GetMonitorInfoW(MonitorFromRect(&rcButton, MONITOR_DEFAULTTONEAREST), &mi);
-        INT rows = max(MAX_PINS * CY_BIGROW + CY_ROW + 6, (INT)_countof(s_Places) * CY_ROW + 10);
         INT cx = S(CX_PANEL + 2 * MARGIN), cy = S(CY_HEADER + rows + 10 + CY_SEARCH + PAD + 2 * MARGIN), gap = S(6 - MARGIN);
         INT x = rcButton.left + gap, y = rcTray.top - cy - gap;
         if (edge == ABE_TOP)
