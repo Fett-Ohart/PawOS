@@ -33,7 +33,7 @@ Abstract:
 //
 
 #define CollectWriteStats(VCB,OPEN_TYPE,BYTE_COUNT) {                                        \
-    PFILESYSTEM_STATISTICS Stats = &(VCB)->Statistics[KeGetCurrentProcessorNumber() % FatData.NumberProcessors].Common; \
+    PFILESYSTEM_STATISTICS Stats = &(VCB)->Statistics[FatGetCurrentProcessorIndex() % FatData.NumberProcessors].Common; \
     if (((OPEN_TYPE) == UserFileOpen)) {                                                     \
         Stats->UserFileWrites += 1;                                                          \
         Stats->UserFileWriteBytes += (ULONG)(BYTE_COUNT);                                    \
@@ -386,6 +386,16 @@ Return Value:
     TypeOfOpen = FatDecodeFileObject(FileObject, &Vcb, &FcbOrDcb, &Ccb);
 
     NT_ASSERT( Vcb != NULL );
+
+    if ((TypeOfOpen == UserFileOpen) &&
+        !PagingIo &&
+        !SynchronousIo &&
+        (StartingByte.QuadPart == (LONGLONG)-2)) {
+
+        Irp->IoStatus.Information = 0;
+        FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );
+        return STATUS_INVALID_PARAMETER;
+    }
 
     //
     //  Save callers who try to do cached IO to the raw volume from themselves.
@@ -790,7 +800,27 @@ Return Value:
             //  Keep track of meta-data disk ios.
             //
 
-            Vcb->Statistics[KeGetCurrentProcessorNumber() % FatData.NumberProcessors].Common.MetaDataDiskWrites += Vcb->Bpb.Fats;
+            Vcb->Statistics[FatGetCurrentProcessorIndex() % FatData.NumberProcessors].Common.MetaDataDiskWrites += Vcb->Bpb.Fats;
+
+            //
+            //  FatMultipleAsync only updates the master IRP status from a
+            //  child IRP on failure.  Seed the master IRP with the expected
+            //  success result before issuing the FAT copy writes.
+            //
+
+            Irp->IoStatus = RaiseIosb;
+
+#ifdef __REACTOS__
+            //
+            //  Set the sectors clean before the write, not after it.  Nothing
+            //  keeps others from changing FAT entries while we write, and what
+            //  they add to the Mcb meanwhile has to stay in there.
+            //
+
+            FatRemoveMcbEntry( Vcb, &Vcb->DirtyFatMcb,
+                               StartingDirtyVbo,
+                               WriteLength );
+#endif
 
             _SEH2_TRY {
 
@@ -801,6 +831,16 @@ Return Value:
                                   IoRuns );
 
             } _SEH2_FINALLY {
+
+#ifdef __REACTOS__
+                if (_SEH2_AbnormalTermination()) {
+
+                    FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb,
+                                    StartingDirtyVbo,
+                                    StartingDirtyVbo,
+                                    WriteLength );
+                }
+#endif
 
                 if (IoRuns != StackIoRuns) {
 
@@ -862,12 +902,20 @@ Return Value:
 
         if ( NT_SUCCESS( Status = Irp->IoStatus.Status )) {
 
+#ifndef __REACTOS__
             FatRemoveMcbEntry( Vcb, &Vcb->DirtyFatMcb,
                                StartingDirtyVbo,
                                WriteLength );
+#endif
 
         } else {
 
+#ifdef __REACTOS__
+            FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb,
+                            StartingDirtyVbo,
+                            StartingDirtyVbo,
+                            WriteLength );
+#endif
             FatNormalizeAndRaiseStatus( IrpContext, Status );
         }
 
@@ -2691,9 +2739,9 @@ Return Value:
 
         if ( TypeOfOpen == UserDirectoryOpen ) {
 
-            DebugTrace( 0, Dbg, "FatCommonWrite -> STATUS_INVALID_PARAMETER\n", 0);
+            DebugTrace( 0, Dbg, "FatCommonWrite -> STATUS_INVALID_DEVICE_REQUEST\n", 0);
 
-            try_return( Status = STATUS_INVALID_PARAMETER );
+            try_return( Status = STATUS_INVALID_DEVICE_REQUEST );
         }
 
         //
@@ -2895,6 +2943,24 @@ Return Value:
                 FcbOrDcb->Header.FileSize.LowPart = InitialFileSize;
                 FcbOrDcb->Header.ValidDataLength.LowPart = InitialValidDataLength;
 
+                //
+                //  ValidDataLength must never exceed FileSize.  When this write
+                //  began as an extend that also pushed out ValidDataLength, the
+                //  captured InitialValidDataLength can be larger than the
+                //  InitialFileSize we are restoring here (for example a zero
+                //  length / write-to-EOF request whose copy faulted after the
+                //  size was provisionally grown).  Restoring the two fields
+                //  verbatim would leave the Fcb with ValidDataLength > FileSize,
+                //  which violates the invariant FatCommonWrite (and the rest of
+                //  the driver) relies on.  Clamp it so the rolled-back state is
+                //  always self consistent.
+                //
+
+                if (FcbOrDcb->Header.ValidDataLength.LowPart > FcbOrDcb->Header.FileSize.LowPart) {
+
+                    FcbOrDcb->Header.ValidDataLength.LowPart = FcbOrDcb->Header.FileSize.LowPart;
+                }
+
                 NT_ASSERT( FcbOrDcb->Header.FileSize.LowPart <= FcbOrDcb->Header.AllocationSize.LowPart );
 
                 //
@@ -3069,5 +3135,3 @@ Return Value:
     ExFreePool( Parameter );
 
 }
-
-

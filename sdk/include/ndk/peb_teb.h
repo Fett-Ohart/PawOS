@@ -352,7 +352,7 @@ typedef struct STRUCT(_TEB)
         struct
         {
             UCHAR          ReservedPad0;
-            UCHAR          ReservedPad1;
+            UCHAR          ReservedPad1; /* see TEB_FREE_STACK_ON_TERMINATION */
             UCHAR          ReservedPad2;
             UCHAR          IdealProcessor;
         };

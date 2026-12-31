@@ -2,7 +2,7 @@
 include(ExternalProject)
 
 function(setup_host_tools)
-    list(APPEND HOST_TOOLS asmpp bin2c widl gendib cabman fatten hpp isohybrid mkhive mkisofs obj2bin spec2def geninc mkshelllink txt2nls utf16le xml2sdb)
+    list(APPEND HOST_TOOLS asmpp bin2c widl gendib cabman fatten hpp infcache isohybrid mkdiskimg mkhive mkisofs obj2bin spec2def geninc mkshelllink txt2nls utf16le xml2sdb)
     if(NOT MSVC)
         list(APPEND HOST_TOOLS pefixup)
         if (ARCH STREQUAL "i386")
@@ -13,7 +13,32 @@ function(setup_host_tools)
         execute_process(
             COMMAND ${CMAKE_C_COMPILER} --print-file-name=plugin
             OUTPUT_VARIABLE GCC_PLUGIN_DIR)
-        string(STRIP ${GCC_PLUGIN_DIR} GCC_PLUGIN_DIR)
+        string(STRIP "${GCC_PLUGIN_DIR}" GCC_PLUGIN_DIR)
+        # --print-file-name echoes its argument back unchanged when it finds
+        # nothing, so a GCC built without plugin support answers the bare word
+        # "plugin". Left alone that becomes a bogus relative include dir and
+        # the build dies much later with "gcc-plugin.h: No such file or
+        # directory". Check it here instead: GCC amd64 has no PSEH fallback,
+        # the plugin is what implements SEH, so this cannot be skipped.
+        set(_gcc_plugin_missing "")
+        if(NOT IS_ABSOLUTE "${GCC_PLUGIN_DIR}")
+            set(_gcc_plugin_missing "it reports no plugin directory at all")
+        elseif(NOT EXISTS "${GCC_PLUGIN_DIR}/include/gcc-plugin.h")
+            set(_gcc_plugin_missing "${GCC_PLUGIN_DIR}/include/gcc-plugin.h is missing")
+        elseif(CMAKE_HOST_WIN32 AND NOT EXISTS "${GCC_PLUGIN_DIR}/cc1.exe.a")
+            # Windows plugins link against the compiler executable itself
+            set(_gcc_plugin_missing "${GCC_PLUGIN_DIR}/cc1.exe.a is missing")
+        endif()
+        if(_gcc_plugin_missing)
+            message(FATAL_ERROR
+                "${CMAKE_C_COMPILER} has no GCC plugin support: ${_gcc_plugin_missing}.\n"
+                "Building ReactOS for amd64 with GCC needs it: SEH is implemented by our "
+                "gcc_plugin_seh plugin, and there is no fallback.\n"
+                "Install a GCC package that ships the plugin headers, or build with Clang "
+                "instead. On MSYS2 they are a separate package that -Syu does not pull in: "
+                "pacman -S $MINGW_PACKAGE_PREFIX-gcc-plugin (in the UCRT64 shell that is "
+                "mingw-w64-ucrt-x86_64-gcc-plugin).")
+        endif()
         list(APPEND CMAKE_HOST_TOOLS_EXTRA_ARGS -DGCC_PLUGIN_DIR=${GCC_PLUGIN_DIR})
         list(APPEND HOST_MODULES gcc_plugin_seh)
         if (CMAKE_HOST_WIN32)
@@ -112,6 +137,13 @@ function(setup_host_tools)
             -DTARGET_COMPILER_ID=${CMAKE_C_COMPILER_ID}
             -DTARGET_BUILD_TYPE=${CMAKE_BUILD_TYPE}
             -DCMAKE_BUILD_TYPE=${HOST_BUILD_TYPE}
+            # Pin host-tools cmlib (mkhive) to the WS03SP4 hive layout
+            # regardless of REACTOS_TARGET_NT — the kernel-side cmlib has
+            # working backwards compat to read these hives, but the Win7+
+            # cmlibhost paths still segfault inside mkhive (HHIVE dual-log
+            # accesses on uninitialized fields). Keep this stable until the
+            # full Win7 hive write path is ported.
+            -DREACTOS_TARGET_NT:STRING=0x502
             ${CMAKE_HOST_TOOLS_EXTRA_ARGS}
         BUILD_ALWAYS TRUE
         INSTALL_COMMAND ${CMAKE_COMMAND} -E true

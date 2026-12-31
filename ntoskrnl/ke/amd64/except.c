@@ -14,6 +14,10 @@
 #include <debug.h>
 
 extern KI_INTERRUPT_DISPATCH_ENTRY KiUnexpectedRange[256];
+extern ULONG KeBugCheckCount;
+#ifdef KDBG
+#include "../../kd/kd.h"
+#endif
 
 /* GLOBALS *******************************************************************/
 
@@ -131,6 +135,11 @@ KiDispatchExceptionToUser(
 
         /* Copy Context and ExceptionFrame */
         UserStack->Context = *Context;
+        UserStack->ContextEx.All.Offset = -(LONG)sizeof(CONTEXT);
+        UserStack->ContextEx.All.Length =
+            FIELD_OFFSET(KUSER_EXCEPTION_STACK, ExceptionRecord);
+        UserStack->ContextEx.Legacy.Offset = -(LONG)sizeof(CONTEXT);
+        UserStack->ContextEx.Legacy.Length = sizeof(CONTEXT);
         UserStack->ExceptionRecord = *ExceptionRecord;
 
         /* Setup the machine frame */
@@ -168,6 +177,16 @@ KiDispatchExceptionToUser(
 
     /* Set RIP to the User-mode Dispatcher */
     TrapFrame->Rip = (ULONG64)KeUserExceptionDispatcher;
+
+    /*
+     * The dispatcher must not inherit a live trap flag: TF can be armed on
+     * this thread at any time via SetThreadContext (debuggers, cygwin signal
+     * delivery), including while this dispatch is being prepared. Single-
+     * stepping KiUserExceptionDispatcher itself would raise nested traps on
+     * its first instruction. The interrupted EFlags are preserved in the
+     * user-stack context and restored by NtContinue.
+     */
+    TrapFrame->EFlags &= ~EFLAGS_TF_MASK;
 
     _disable();
 
@@ -243,6 +262,96 @@ KiPrepareUserDebugData(void)
     _disable();
 }
 
+/*
+ * A failed ASSERT asks the person at the debugger what to do and waits for the
+ * answer for ever. On a PC with nobody at the other end of a serial cable that is
+ * a frozen screen without any message, so answer "ignore" and write it down:
+ * most programs and drivers live on well after one.
+ */
+static
+BOOLEAN
+KiSomebodyWatches(VOID)
+{
+#ifdef KDBG
+    /* Its log file and the screen can't answer */
+    return KdDebuggerEnabled && !KdPitchDebugger && KdpDebugMode.Serial;
+#else
+    return KdDebuggerEnabled && !KdPitchDebugger;
+#endif
+}
+
+static
+BOOLEAN
+KiGoOnWithoutDebugger(
+    _In_ PEXCEPTION_RECORD ExceptionRecord,
+    _Inout_ PCONTEXT Context,
+    _In_ KPROCESSOR_MODE PreviousMode)
+{
+    PCHAR Answer;
+    ULONG AnswerLength;
+
+    if (KiSomebodyWatches())
+        return FALSE;
+
+    /* NT_ASSERT */
+    if ((ExceptionRecord->ExceptionCode == STATUS_ASSERTION_FAILURE) &&
+        (PreviousMode == KernelMode))
+    {
+        DbgPrint("*** NT_ASSERT failed at %p, going on\n", (PVOID)Context->Rip);
+        Context->Rip += 2;
+        return TRUE;
+    }
+
+    if (ExceptionRecord->ExceptionCode != STATUS_BREAKPOINT)
+        return FALSE;
+
+    /* DbgPrompt, which ASSERT uses. 32-bit code passes the buffer in EBX and EDI */
+    if ((ExceptionRecord->NumberParameters > 0) &&
+        (ExceptionRecord->ExceptionInformation[0] == BREAKPOINT_PROMPT))
+    {
+        Answer = (PCHAR)Context->R8;
+        AnswerLength = (USHORT)Context->R9;
+        if ((PreviousMode == UserMode) && (Context->SegCs == (KGDT64_R3_CMCODE | RPL_MASK)))
+        {
+            Answer = (PCHAR)(ULONG_PTR)(ULONG)Context->Rbx;
+            AnswerLength = (USHORT)Context->Rdi;
+        }
+
+        if (AnswerLength < 2)
+            return FALSE;
+
+        _SEH2_TRY
+        {
+            if (PreviousMode == UserMode)
+                ProbeForWrite(Answer, 2, sizeof(CHAR));
+            Answer[0] = 'i';
+            Answer[1] = ANSI_NULL;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return FALSE);
+        }
+        _SEH2_END;
+
+        Context->Rax = 2;
+        Context->Rip += KD_BREAKPOINT_SIZE;
+        return TRUE;
+    }
+
+    /* A breakpoint in a driver. Once the blue screen is up, let it stop there */
+    if ((PreviousMode == KernelMode) &&
+        ((ExceptionRecord->NumberParameters == 0) ||
+         (ExceptionRecord->ExceptionInformation[0] == BREAKPOINT_BREAK)) &&
+        (KeBugCheckCount == 1))
+    {
+        DbgPrint("*** Breakpoint at %p, going on\n", (PVOID)Context->Rip);
+        Context->Rip += KD_BREAKPOINT_SIZE;
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
 VOID
 NTAPI
 KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
@@ -255,6 +364,16 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
 
     /* Increase number of Exception Dispatches */
     KeGetCurrentPrcb()->KeExceptionDispatchCount++;
+
+    /*
+     * A user trap frame may legitimately carry TF for user-mode single-step
+     * delivery. Do not let that live processor flag single-step kernel helper
+     * code while preparing and dispatching the user exception.
+     */
+    if ((PreviousMode == UserMode) && (TrapFrame->EFlags & EFLAGS_TF_MASK))
+    {
+        __writeeflags(__readeflags() & ~EFLAGS_TF_MASK);
+    }
 
     /* Zero out the context to avoid leaking kernel stack memor to user mode */
     RtlZeroMemory(&Context, sizeof(Context));
@@ -287,12 +406,38 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
             break;
     }
 
+    /* Nobody to ask? Then don't stop for a question */
+    if (FirstChance && KiGoOnWithoutDebugger(ExceptionRecord, &Context, PreviousMode))
+        goto Handled;
+
     /* Handle kernel-mode first, it's simpler */
     if (PreviousMode == KernelMode)
     {
         /* Check if this is a first-chance exception */
         if (FirstChance)
         {
+#if DBG
+            /* Report first-chance kernel-mode access violations with the APC
+               state at fault time: an AV whose SEH handler sits above a
+               KeEnterCriticalRegion unwinds past the matching leave and leaks
+               the critical region (caught later by KiReportApcStateLeak). */
+            if (ExceptionRecord->ExceptionCode == STATUS_ACCESS_VIOLATION)
+            {
+                static LONG KiKmAvReports = 0;
+                PKTHREAD Thread = KeGetCurrentThread();
+                if (InterlockedIncrement(&KiKmAvReports) <= 32)
+                {
+                    DbgPrint("KM AV: Rip=%p Va=%p Write=%Ix "
+                             "CombinedApcDisable=0x%x ApcStateIndex=%u Process=%s\n",
+                             (PVOID)TrapFrame->Rip,
+                             (PVOID)ExceptionRecord->ExceptionInformation[1],
+                             ExceptionRecord->ExceptionInformation[0],
+                             Thread->CombinedApcDisable,
+                             Thread->ApcStateIndex,
+                             PsGetCurrentProcess()->ImageFileName);
+                }
+            }
+#endif
             /* Break into the debugger for the first time */
             if (KiDebugRoutine(TrapFrame,
                                ExceptionFrame,
@@ -309,8 +454,10 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
             if (RtlDispatchException(ExceptionRecord, &Context)) goto Handled;
         }
 
-        /* This is a second-chance exception, only for the debugger */
-        if (KiDebugRoutine(TrapFrame,
+        /* This is a second-chance exception, only for the debugger.
+           With nobody there, a blue screen says more than a frozen PC */
+        if (KiSomebodyWatches() &&
+            KiDebugRoutine(TrapFrame,
                            ExceptionFrame,
                            ExceptionRecord,
                            &Context,
@@ -384,7 +531,7 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
         }
 
         /* 3rd strike, kill the process */
-        DPRINT1("Kill %.16s, ExceptionCode: %lx, ExceptionAddress: %lx, BaseAddress: %lx\n",
+        DPRINT1("Kill %.16s, ExceptionCode: %lx, ExceptionAddress: %p, BaseAddress: %p\n",
                 PsGetCurrentProcess()->ImageFileName,
                 ExceptionRecord->ExceptionCode,
                 ExceptionRecord->ExceptionAddress,
@@ -406,6 +553,44 @@ Handled:
                          Context.ContextFlags,
                          PreviousMode);
     return;
+}
+
+/*
+ * 64-bit code finds the TEB by the GS base, which only the kernel can set. When
+ * 32-bit code loads the GS register, even with the selector it had, the
+ * processor replaces the base by the one of the descriptor, which is 0. The next
+ * 64-bit code of the thread (a system call, the exception dispatcher) then
+ * faults on its first access to the TEB: set the base again and go on.
+ *
+ * Called with interrupts disabled. Returns TRUE if the access is to be repeated.
+ */
+BOOLEAN
+NTAPI
+KiCheckForUserGsFault(
+    _In_ PKTRAP_FRAME TrapFrame)
+{
+#ifdef BUILD_WOW64_ENABLED
+    PKTHREAD Thread;
+
+    if ((TrapFrame->SegCs != (KGDT64_R3_CODE | RPL_MASK)) ||
+        (TrapFrame->FaultAddress >= sizeof(TEB)))
+    {
+        return FALSE;
+    }
+
+    Thread = KeGetCurrentThread();
+    if ((Thread->Teb == NULL) ||
+        (PsGetCurrentProcess()->Wow64Process == NULL) ||
+        (__readmsr(MSR_GS_SWAP) == (ULONG64)Thread->Teb))
+    {
+        return FALSE;
+    }
+
+    __writemsr(MSR_GS_SWAP, (ULONG64)Thread->Teb);
+    return TRUE;
+#else
+    return FALSE;
+#endif
 }
 
 NTSTATUS
@@ -489,6 +674,18 @@ KiIsPrivilegedInstruction(PUCHAR Ip, BOOLEAN Wow64)
 
     switch (Ip[0])
     {
+        case 0x6C: // INSB
+        case 0x6D: // INSW / INSD
+        case 0x6E: // OUTSB
+        case 0x6F: // OUTSW / OUTSD
+        case 0xE4: // IN AL, imm8
+        case 0xE5: // IN AX / EAX, imm8
+        case 0xE6: // OUT imm8, AL
+        case 0xE7: // OUT imm8, AX / EAX
+        case 0xEC: // IN AL, DX
+        case 0xED: // IN AX / EAX, DX
+        case 0xEE: // OUT DX, AL
+        case 0xEF: // OUT DX, AX / EAX
         case 0xF4: // HLT
         case 0xFA: // CLI
         case 0xFB: // STI
@@ -589,7 +786,7 @@ NTSTATUS
 KiGeneralProtectionFaultUserMode(
     _In_ PKTRAP_FRAME TrapFrame)
 {
-    BOOLEAN Wow64 = TrapFrame->SegCs == KGDT64_R3_CMCODE;
+    BOOLEAN Wow64 = TrapFrame->SegCs == (KGDT64_R3_CMCODE | RPL_MASK);
     PUCHAR InstructionPointer;
     NTSTATUS Status;
 
@@ -667,8 +864,115 @@ KiGeneralProtectionFaultHandler(
         return STATUS_ACCESS_VIOLATION;
     }
 
-    ASSERT(FALSE);
-    return STATUS_UNSUCCESSFUL;
+    /* Any other kernel-mode #GP is, in practice, a bad memory reference - most
+     * often a non-canonical address from dereferencing a corrupt or
+     * out-of-range pointer.  Kernel routines that touch user-supplied or
+     * pageable data wrap those accesses in __try/__except expecting to recover
+     * exactly as they would from a page fault (KiPrepareUserDebugData walking
+     * the user loader module list, the various probe/capture helpers, ...).
+     * Report it to the faulting code as an access violation - the trap stub
+     * dispatches that through the SEH frames - instead of bugchecking here.  A
+     * genuinely unguarded fault still ends in KMODE_EXCEPTION_NOT_HANDLED via
+     * the normal second-chance dispatch path. */
+    return STATUS_ACCESS_VIOLATION;
+}
+
+NTSTATUS
+NTAPI
+KiStackFaultHandler(
+    _In_ PKTRAP_FRAME TrapFrame)
+{
+    /* A #SS raised in user mode is nothing more than a bad stack reference:
+     * the effective address of an SS-relative operand was non-canonical or
+     * outside the segment limit, which is what a corrupt RSP/RBP produces.
+     * That is an ordinary programming error in the faulting thread, not a
+     * kernel problem, so report it to the thread as an access violation the
+     * way Windows does instead of taking the whole system down with it. */
+    if (TrapFrame->SegCs & 3)
+    {
+        return STATUS_ACCESS_VIOLATION;
+    }
+
+    /* A kernel-mode stack fault means our own stack pointer is unusable, so
+     * there is nothing left to unwind onto. This one really is fatal. */
+    KiSystemFatalException(EXCEPTION_STACK_FAULT, TrapFrame);
+}
+
+extern PVOID KeUserPopEntrySListFault;
+extern PVOID KeUserPopEntrySListResume;
+VOID NTAPI ExpInterlockedPopEntrySListFault(VOID);
+VOID NTAPI ExpInterlockedPopEntrySListResume(VOID);
+VOID NTAPI ExpInterlockedPopEntrySListFault8(VOID);
+VOID NTAPI ExpInterlockedPopEntrySListResume8(VOID);
+
+/*
+ * RtlInterlockedPopEntrySList reads the Next pointer of the first entry without
+ * owning it. Another processor may pop the entry and free its memory before
+ * that, and then the read faults. Restart the operation in this case. This can
+ * happen at DISPATCH_LEVEL, where a page fault is fatal otherwise.
+ *
+ * The header has changed if that is what happened. An unchanged header means
+ * that the entry is still on the list. Then it is either paged out or a bad
+ * pointer, and the memory manager deals with it.
+ */
+BOOLEAN
+NTAPI
+KiCheckForSListFault(
+    _Inout_ PKTRAP_FRAME TrapFrame)
+{
+    volatile SLIST_HEADER *ListHead;
+    ULONG64 Alignment, Region, Resume;
+
+    /* In the 16 byte variant r8 is the list head, rdx:rax the header as read */
+    ListHead = (volatile SLIST_HEADER *)TrapFrame->R8;
+
+    if (TrapFrame->SegCs & MODE_MASK)
+    {
+        if ((KeUserPopEntrySListFault == NULL) ||
+            (TrapFrame->Rip != (ULONG64)KeUserPopEntrySListFault))
+        {
+            return FALSE;
+        }
+
+        _SEH2_TRY
+        {
+            ProbeForRead((PVOID)ListHead, sizeof(*ListHead), sizeof(ULONG64));
+            Region = ListHead->Region;
+            Alignment = ListHead->Alignment;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return FALSE);
+        }
+        _SEH2_END;
+        Resume = (ULONG64)KeUserPopEntrySListResume;
+    }
+    else if (TrapFrame->Rip == (ULONG64)ExpInterlockedPopEntrySListFault8)
+    {
+        /* Processors without cmpxchg16b: rcx is the list head, rax the header */
+        Alignment = ((volatile SLIST_HEADER *)TrapFrame->Rcx)->Alignment;
+        Region = TrapFrame->Rdx;
+        Resume = (ULONG64)ExpInterlockedPopEntrySListResume8;
+    }
+    else
+    {
+        if (TrapFrame->Rip != (ULONG64)ExpInterlockedPopEntrySListFault)
+            return FALSE;
+
+        Region = ListHead->Region;
+        Alignment = ListHead->Alignment;
+        Resume = (ULONG64)ExpInterlockedPopEntrySListResume;
+    }
+
+    if ((Alignment == TrapFrame->Rax) && (Region == TrapFrame->Rdx))
+        return FALSE;
+
+    /* The code at the resume label expects the header in rdx:rax */
+    TrapFrame->Rax = Alignment;
+    TrapFrame->Rdx = Region;
+    TrapFrame->Rip = Resume;
+    KeGetCurrentThread()->SListFaultCount++;
+    return TRUE;
 }
 
 NTSTATUS

@@ -49,7 +49,6 @@ extern _CRTALLOC(".CRT$XCA") _PVFV __xc_a[];
 extern _CRTALLOC(".CRT$XCZ") _PVFV __xc_z[];
 
 /* TLS initialization hook.  */
-extern const PIMAGE_TLS_CALLBACK __dyn_tls_init_callback;
 
 extern _PVFV *__onexitbegin;
 extern _PVFV *__onexitend;
@@ -143,6 +142,20 @@ int __cdecl WinMainCRTStartup (void);
 int __cdecl WinMainCRTStartup (void)
 {
   int ret = 255;
+#if defined(__SEH__) && defined(__aarch64__)
+  /* The inline-asm scope-table trick below is an x86-64 GAS idiom; on ARM64
+     Clang it splits the function's unwind data and leaves most of the body
+     without a .pdata entry, so use the real thing. */
+  __try
+    {
+      mingw_app_type = 1;
+      __security_init_cookie ();
+      ret = __tmainCRTStartup ();
+    }
+  __except (_gnu_exception_handler (GetExceptionInformation ()))
+    {
+    }
+#else
 #ifdef __SEH__
   asm ("\t.l_startw:\n"
     "\t.seh_handler __C_specific_handler, @except\n"
@@ -158,6 +171,7 @@ int __cdecl WinMainCRTStartup (void)
 #ifdef __SEH__
   asm ("\tnop\n"
     "\t.l_endw: nop\n");
+#endif
 #endif
   return ret;
 }
@@ -178,6 +192,19 @@ int __cdecl mainCRTStartup (void)
       return -1;
   }
 #endif
+#if defined(__SEH__) && defined(__aarch64__)
+  /* See WinMainCRTStartup: the GAS scope-table trick breaks ARM64 unwind
+     data, use real SEH instead. */
+  __try
+    {
+      mingw_app_type = 0;
+      __security_init_cookie ();
+      ret = __tmainCRTStartup ();
+    }
+  __except (_gnu_exception_handler (GetExceptionInformation ()))
+    {
+    }
+#else
 #ifdef __SEH__
   asm ("\t.l_start:\n"
     "\t.seh_handler __C_specific_handler, @except\n"
@@ -193,6 +220,7 @@ int __cdecl mainCRTStartup (void)
 #ifdef __SEH__
   asm ("\tnop\n"
     "\t.l_end: nop\n");
+#endif
 #endif
   return ret;
 }
@@ -254,9 +282,6 @@ __tmainCRTStartup (void)
     _ASSERTE(__native_startup_state == __initialized);
     if (! nested)
       (VOID)InterlockedExchangePointer ((volatile PVOID *) &__native_startup_lock, 0);
-
-    if (__dyn_tls_init_callback != NULL)
-      __dyn_tls_init_callback (NULL, DLL_THREAD_ATTACH, NULL);
 
     _pei386_runtime_relocator ();
     __mingw_oldexcpt_handler = SetUnhandledExceptionFilter (_gnu_exception_handler);

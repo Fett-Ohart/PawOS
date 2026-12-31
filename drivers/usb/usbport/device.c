@@ -115,7 +115,11 @@ USBPORT_SendSetupPacket(IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
             Status = USBPORT_USBDStatusToNtStatus(Urb, USBDStatus);
 
             if (TransferedLen)
+            {
                 *TransferedLen = Urb->UrbControlTransfer.TransferBufferLength;
+                DPRINT1("USBPORT_SendSetupPacket: TransferedLen set to %d (0x%x) from URB\n",
+                        *TransferedLen, *TransferedLen);
+            }
 
             if (pUSBDStatus)
                 *pUSBDStatus = USBDStatus;
@@ -413,6 +417,31 @@ USBPORT_OpenInterface(IN PURB Urb,
                 break;
 
             PipeInfo->PipeHandle = PipeHandle;
+
+            /*
+             * Report the maximum length of a single transfer this pipe can
+             * accept to the client driver. The miniport bounds this to the
+             * amount its host-controller resources (e.g. the TD pool) can
+             * queue for one endpoint; larger requests are split by usbport.
+             * Class drivers (e.g. usbstor) rely on this value to size their
+             * requests so they never overrun the controller. This matches
+             * the Windows usbport behaviour of filling in
+             * USBD_PIPE_INFORMATION::MaximumTransferSize.
+             *
+             * A pipe whose descriptor carries wMaxPacketSize == 0 has no
+             * endpoint at all. USBPORT_OpenPipe marks it
+             * PIPE_HANDLE_FLAG_NULL_PACKET_SIZE and parks the sentinel
+             * (PUSBPORT_ENDPOINT)-1 in Endpoint before returning success, so
+             * the flag - not a NULL test - is what tells the two apart. There
+             * is no transfer size to report for such a pipe; leave the
+             * caller's value alone.
+             */
+            if (!(PipeHandle->Flags & PIPE_HANDLE_FLAG_NULL_PACKET_SIZE) &&
+                PipeHandle->Endpoint)
+            {
+                PipeInfo->MaximumTransferSize =
+                    PipeHandle->Endpoint->EndpointProperties.MaxTransferSize;
+            }
         }
 
         if (NumEndpoints)
@@ -1064,6 +1093,49 @@ USBPORT_CreateDevice(IN OUT PUSB_DEVICE_HANDLE *pUsbdDeviceHandle,
     DeviceHandle->PortNumber = Port;
     DeviceHandle->HubDeviceHandle = HubDeviceHandle;
 
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    if (Packet->MiniPortFlags & USB_MINIPORT_FLAGS_USB3)
+    {
+        USB_PORT_STATUS PortStatusView;
+        UCHAR NegotiatedSpeed;
+
+        /*
+         * USB 3.0 root-hub miniports report NegotiatedDeviceSpeed in bits
+         * 10-12 of the port status word (Windows 10 port-status layout).
+         * The 3-bit code uses the xHCI PORTSC.PortSpeed encoding:
+         *   1 = Full, 2 = Low, 3 = High, 4 = SuperSpeed.
+         */
+        PortStatusView.AsUshort16 = PortStatus;
+        NegotiatedSpeed = (UCHAR)PortStatusView.Usb30PortStatus.NegotiatedDeviceSpeed;
+
+        switch (NegotiatedSpeed)
+        {
+            case 1:
+                DeviceHandle->DeviceSpeed = UsbFullSpeed;
+                break;
+            case 2:
+                DeviceHandle->DeviceSpeed = UsbLowSpeed;
+                break;
+            case 3:
+                DeviceHandle->DeviceSpeed = UsbHighSpeed;
+                break;
+            case 4:
+            default:
+                DeviceHandle->DeviceSpeed = UsbSuperSpeed;
+                break;
+            case 0:
+                /* Field unpopulated: fall back to legacy port-status bits. */
+                if (PortStatus & USB_PORT_STATUS_LOW_SPEED)
+                    DeviceHandle->DeviceSpeed = UsbLowSpeed;
+                else if (PortStatus & USB_PORT_STATUS_HIGH_SPEED)
+                    DeviceHandle->DeviceSpeed = UsbHighSpeed;
+                else
+                    DeviceHandle->DeviceSpeed = UsbFullSpeed;
+                break;
+        }
+    }
+    else
+#endif
     if (PortStatus & USB_PORT_STATUS_LOW_SPEED)
     {
         DeviceHandle->DeviceSpeed = UsbLowSpeed;
@@ -1155,6 +1227,13 @@ USBPORT_CreateDevice(IN OUT PUSB_DEVICE_HANDLE *pUsbdDeviceHandle,
                   DeviceDescriptor,
                   sizeof(USB_DEVICE_DESCRIPTOR));
 
+    DPRINT1("USBPORT_CreateDevice: Received descriptor data (first 16 bytes):\n");
+    DPRINT1("  %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
+            ((PUCHAR)DeviceDescriptor)[0], ((PUCHAR)DeviceDescriptor)[1], ((PUCHAR)DeviceDescriptor)[2], ((PUCHAR)DeviceDescriptor)[3],
+            ((PUCHAR)DeviceDescriptor)[4], ((PUCHAR)DeviceDescriptor)[5], ((PUCHAR)DeviceDescriptor)[6], ((PUCHAR)DeviceDescriptor)[7],
+            ((PUCHAR)DeviceDescriptor)[8], ((PUCHAR)DeviceDescriptor)[9], ((PUCHAR)DeviceDescriptor)[10], ((PUCHAR)DeviceDescriptor)[11],
+            ((PUCHAR)DeviceDescriptor)[12], ((PUCHAR)DeviceDescriptor)[13], ((PUCHAR)DeviceDescriptor)[14], ((PUCHAR)DeviceDescriptor)[15]);
+
     ExFreePoolWithTag(DeviceDescriptor, USB_PORT_TAG);
 
     DescriptorMinSize = RTL_SIZEOF_THROUGH_FIELD(USB_DEVICE_DESCRIPTOR,
@@ -1167,16 +1246,32 @@ USBPORT_CreateDevice(IN OUT PUSB_DEVICE_HANDLE *pUsbdDeviceHandle,
 
     if (NT_SUCCESS(Status) && (TransferedLen >= DescriptorMinSize))
     {
+        DPRINT1("USBPORT_CreateDevice: Status=0x%lx, TransferedLen=%d, DescriptorMinSize=%d\n", 
+                Status, TransferedLen, DescriptorMinSize);
+        DPRINT1("USBPORT_CreateDevice: DeviceDescriptor.bLength=%d, sizeof(USB_DEVICE_DESCRIPTOR)=%d\n", 
+                DeviceHandle->DeviceDescriptor.bLength, sizeof(USB_DEVICE_DESCRIPTOR));
+        DPRINT1("USBPORT_CreateDevice: DeviceDescriptor.bDescriptorType=%d, USB_DEVICE_DESCRIPTOR_TYPE=%d\n", 
+                DeviceHandle->DeviceDescriptor.bDescriptorType, USB_DEVICE_DESCRIPTOR_TYPE);
+        
         if ((DeviceHandle->DeviceDescriptor.bLength >= sizeof(USB_DEVICE_DESCRIPTOR)) &&
             (DeviceHandle->DeviceDescriptor.bDescriptorType == USB_DEVICE_DESCRIPTOR_TYPE))
         {
             MaxPacketSize = DeviceHandle->DeviceDescriptor.bMaxPacketSize0;
+            
+            DPRINT1("USBPORT_CreateDevice: MaxPacketSize=%d\n", MaxPacketSize);
 
+            /* USB 2.x devices encode bMaxPacketSize0 as the actual EP0 packet
+             * size in bytes (must be 8, 16, 32, or 64).
+             * USB 3.x devices encode bMaxPacketSize0 as a log2 exponent; the
+             * only legal value is 9, meaning 2^9 = 512 bytes. */
             if (MaxPacketSize == 8 ||
                 MaxPacketSize == 16 ||
                 MaxPacketSize == 32 ||
-                MaxPacketSize == 64)
+                MaxPacketSize == 64 ||
+                (MaxPacketSize == 9 &&
+                 DeviceHandle->DeviceDescriptor.bcdUSB >= 0x0300))
             {
+                DPRINT1("USBPORT_CreateDevice: Success! Valid MaxPacketSize\n");
                 USBPORT_AddDeviceHandle(FdoDevice, DeviceHandle);
 
                 *pUsbdDeviceHandle = DeviceHandle;
@@ -1188,10 +1283,24 @@ USBPORT_CreateDevice(IN OUT PUSB_DEVICE_HANDLE *pUsbdDeviceHandle,
 
                 return Status;
             }
+            else
+            {
+                DPRINT1("USBPORT_CreateDevice: Invalid MaxPacketSize=%d\n", MaxPacketSize);
+            }
+        }
+        else
+        {
+            DPRINT1("USBPORT_CreateDevice: Invalid descriptor: bLength=%d, bDescriptorType=%d\n", 
+                    DeviceHandle->DeviceDescriptor.bLength, DeviceHandle->DeviceDescriptor.bDescriptorType);
         }
     }
+    else
+    {
+        DPRINT1("USBPORT_CreateDevice: Condition failed: Status=0x%lx, TransferedLen=%d, DescriptorMinSize=%d\n", 
+                Status, TransferedLen, DescriptorMinSize);
+    }
 
-    DPRINT1("USBPORT_CreateDevice: ERROR!!! TransferedLen - %x, Status - %lx\n",
+    DPRINT1("USBPORT_CreateDevice: ERROR!!! TransferedLen - %d, Status - %lx\n",
             TransferedLen,
             Status);
 
@@ -1339,30 +1448,54 @@ USBPORT_InitializeDevice(IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
     DeviceAddress = USBPORT_AllocateUsbAddress(FdoDevice);
     ASSERT(DeviceHandle->DeviceAddress == USB_DEFAULT_DEVICE_ADDRESS);
 
-    RtlZeroMemory(&CtrlSetup, sizeof(USB_DEFAULT_PIPE_SETUP_PACKET));
+    /* For xHCI controllers, the Address Device command already assigns the device address,
+     * so we don't need to send a Set Address control transfer. For other controllers (OHCI/UHCI/EHCI),
+     * we still need to send the Set Address control transfer.
+     */
+    if (FdoExtension->MiniPortInterface->Packet.MiniPortVersion != USB_MINIPORT_VERSION_XHCI)
+    {
+        RtlZeroMemory(&CtrlSetup, sizeof(USB_DEFAULT_PIPE_SETUP_PACKET));
 
-    CtrlSetup.bRequest = USB_REQUEST_SET_ADDRESS;
-    CtrlSetup.wValue.W = DeviceAddress;
+        CtrlSetup.bRequest = USB_REQUEST_SET_ADDRESS;
+        CtrlSetup.wValue.W = DeviceAddress;
 
-    Status = USBPORT_SendSetupPacket(DeviceHandle,
-                                     FdoDevice,
-                                     &CtrlSetup,
-                                     NULL,
-                                     0,
-                                     NULL,
-                                     NULL);
+        Status = USBPORT_SendSetupPacket(DeviceHandle,
+                                         FdoDevice,
+                                         &CtrlSetup,
+                                         NULL,
+                                         0,
+                                         NULL,
+                                         NULL);
 
-    DPRINT("USBPORT_InitializeDevice: DeviceAddress - %x. SendSetupPacket Status - %x\n",
-           DeviceAddress,
-           Status);
+        DPRINT("USBPORT_InitializeDevice: DeviceAddress - %x. SendSetupPacket Status - %x\n",
+               DeviceAddress,
+               Status);
 
-    if (!NT_SUCCESS(Status))
-        goto ExitError;
+        if (!NT_SUCCESS(Status))
+            goto ExitError;
+    }
+    else
+    {
+        DPRINT("USBPORT_InitializeDevice: xHCI controller detected, skipping Set Address control transfer. DeviceAddress - %x\n",
+               DeviceAddress);
+        Status = STATUS_SUCCESS;
+    }
 
     DeviceHandle->DeviceAddress = DeviceAddress;
     Endpoint = DeviceHandle->PipeHandle.Endpoint;
 
-    Endpoint->EndpointProperties.TotalMaxPacketSize = DeviceHandle->DeviceDescriptor.bMaxPacketSize0;
+    /* Translate bMaxPacketSize0: USB 2.x stores literal bytes, USB 3.x stores
+     * a log2 exponent (only 9 is legal -> 512). */
+    if (DeviceHandle->DeviceDescriptor.bcdUSB >= 0x0300)
+    {
+        Endpoint->EndpointProperties.TotalMaxPacketSize =
+            1u << DeviceHandle->DeviceDescriptor.bMaxPacketSize0;
+    }
+    else
+    {
+        Endpoint->EndpointProperties.TotalMaxPacketSize =
+            DeviceHandle->DeviceDescriptor.bMaxPacketSize0;
+    }
     Endpoint->EndpointProperties.DeviceAddress = DeviceAddress;
 
     Status = USBPORT_ReopenPipe(FdoDevice, Endpoint);
@@ -1398,11 +1531,15 @@ USBPORT_InitializeDevice(IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
                     TransferedLen);
         }
 
-        /* Use the known bMaxPacketSize0 (was obtained prior to SetAddress) */
+        /* Use the known bMaxPacketSize0 (was obtained prior to SetAddress).
+         * USB 2.x: literal byte count (8/16/32/64).
+         * USB 3.x: log2 exponent; only 9 is legal (2^9 = 512). */
         MaxPacketSize = DeviceHandle->DeviceDescriptor.bMaxPacketSize0;
 
         if (!(MaxPacketSize == 8 || MaxPacketSize == 16 ||
-              MaxPacketSize == 32 || MaxPacketSize == 64))
+              MaxPacketSize == 32 || MaxPacketSize == 64 ||
+              (MaxPacketSize == 9 &&
+               DeviceHandle->DeviceDescriptor.bcdUSB >= 0x0300)))
         {
             DPRINT1("USBPORT_InitializeDevice: Invalid MPS0 %u\n", MaxPacketSize);
             Status = STATUS_DEVICE_DATA_ERROR;

@@ -9,6 +9,10 @@
  */
 
 #include "ndissys.h"
+#include <ntimage.h>
+
+NTSYSAPI PVOID NTAPI RtlImageDirectoryEntryToData(PVOID BaseAddress, BOOLEAN MappedAsImage, USHORT Directory, PULONG Size);
+#include "ndis6_internal.h"   /* PNDIS6_DRIVER_BLOCK + Ndis6InitializeImDeviceInstance */
 
 #include <atm.h>
 
@@ -122,16 +126,53 @@ NdisAllocateFromBlockPool(
 }
 
 /*
- * @unimplemented
+ * @implemented
+ *
+ * How drivers find out whether this NDIS is new enough for an extra
  */
 PVOID
 EXPORT
 NdisGetRoutineAddress(
     IN PUNICODE_STRING  NdisRoutineName)
 {
-    UNIMPLEMENTED;
+    extern IMAGE_DOS_HEADER __ImageBase;
+    PUCHAR Base = (PUCHAR)&__ImageBase;
+    PIMAGE_EXPORT_DIRECTORY Exports;
+    ANSI_STRING Wanted, Name;
+    PULONG Names, Functions;
+    PUSHORT Ordinals;
+    PVOID Address = NULL;
+    ULONG Size, i;
 
-    return NULL;
+    Exports = RtlImageDirectoryEntryToData(Base, TRUE, IMAGE_DIRECTORY_ENTRY_EXPORT, &Size);
+    if (!Exports || !NT_SUCCESS(RtlUnicodeStringToAnsiString(&Wanted, NdisRoutineName, TRUE)))
+        return NULL;
+
+    Names = (PULONG)(Base + Exports->AddressOfNames);
+    Functions = (PULONG)(Base + Exports->AddressOfFunctions);
+    Ordinals = (PUSHORT)(Base + Exports->AddressOfNameOrdinals);
+
+    for (i = 0; i < Exports->NumberOfNames; i++)
+    {
+        RtlInitAnsiString(&Name, (PCSTR)(Base + Names[i]));
+        if (RtlEqualString(&Name, &Wanted, FALSE))
+        {
+            ULONG Function = Functions[Ordinals[i]];
+
+            /* Forwarded to another module: not something we have ourselves */
+            if (Function < (ULONG)((PUCHAR)Exports - Base) ||
+                Function >= (ULONG)((PUCHAR)Exports - Base) + Size)
+            {
+                Address = Base + Function;
+            }
+            break;
+        }
+    }
+
+    if (!Address)
+        DbgPrint("NDIS: a driver asked for %Z, which we don't have\n", &Wanted);
+    RtlFreeAnsiString(&Wanted);
+    return Address;
 }
 
 /*
@@ -410,7 +451,10 @@ NdisMSetMiniportSecondary(
 
 
 /*
- * @unimplemented
+ * @implemented
+ *
+ * No-op: NdisIMInitializeDeviceInstanceEx receives the miniport DriverHandle
+ * and device context directly, so no miniport<->protocol pairing is stored.
  */
 VOID
 EXPORT
@@ -418,13 +462,14 @@ NdisIMAssociateMiniport(
     IN  NDIS_HANDLE DriverHandle,
     IN  NDIS_HANDLE ProtocolHandle)
 /*
- * FUNCTION:
- * ARGUMENTS:
  * NOTES:
  *    NDIS 5.0
  */
 {
-    UNIMPLEMENTED;
+    NDIS_DbgPrint(MAX_TRACE, ("Called (miniport %p, protocol %p).\n",
+                              DriverHandle, ProtocolHandle));
+    UNREFERENCED_PARAMETER(DriverHandle);
+    UNREFERENCED_PARAMETER(ProtocolHandle);
 }
 
 
@@ -468,7 +513,11 @@ NdisIMDeregisterLayeredMiniport(
 
 
 /*
- * @unimplemented
+ * @implemented
+ *
+ * Instantiates an intermediate driver's upper (virtual) miniport: a
+ * LOGICAL_ADAPTER with no PnP PDO. DeviceContext is what the driver later
+ * recovers via NdisIMGetDeviceContext inside MiniportInitializeEx.
  */
 NDIS_STATUS
 EXPORT
@@ -477,15 +526,17 @@ NdisIMInitializeDeviceInstanceEx(
     IN  PNDIS_STRING    DriverInstance,
     IN  NDIS_HANDLE     DeviceContext   OPTIONAL)
 /*
- * FUNCTION:
- * ARGUMENTS:
  * NOTES:
  *    NDIS 5.0
  */
 {
-    UNIMPLEMENTED;
+    if (DriverHandle == NULL || DriverInstance == NULL)
+        return NDIS_STATUS_FAILURE;
 
-    return NDIS_STATUS_FAILURE;
+    return Ndis6InitializeImDeviceInstance(
+        (PNDIS6_DRIVER_BLOCK)DriverHandle,
+        DriverInstance,
+        DeviceContext);
 }
 
 

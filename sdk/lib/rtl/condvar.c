@@ -31,15 +31,13 @@ typedef struct _COND_VAR_WAIT_ENTRY
        want COND_VAR_ADDRESS_MASK to cover all of the address. */
     LIST_ENTRY ListEntry;
     PVOID WaitKey;
+    /* The next entry the same wake releases, once off the list */
+    struct _COND_VAR_WAIT_ENTRY *NextToWake;
     BOOLEAN ListRemovalHandled;
 } COND_VAR_WAIT_ENTRY, * PCOND_VAR_WAIT_ENTRY;
 
 #define CONTAINING_COND_VAR_WAIT_ENTRY(address, field) \
     CONTAINING_RECORD(address, COND_VAR_WAIT_ENTRY, field)
-
-/* GLOBALS *******************************************************************/
-
-static HANDLE CondVarKeyedEventHandle = NULL;
 
 /* INTERNAL FUNCTIONS ********************************************************/
 
@@ -108,6 +106,7 @@ InternalLockCondVar(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
             /* The locked flag is set, indicating someone else currently
                holds the lock. We'll spin until this flag becomes
                clear or we're asked to abort. */
+            RtlpEndProcessIfNobodyIsLeft();
             YieldProcessor();
 
             if ((AbortIfLocked != NULL) && *AbortIfLocked)
@@ -261,15 +260,29 @@ InternalWake(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
 {
     /* If ReleaseAll is zero on entry, one thread at most will be woken.
        Otherwise all waiting threads are woken. Wakeups happen in FIFO
-       order. */
-    PCOND_VAR_WAIT_ENTRY CONST HeadEntry = InternalLockCondVar(ConditionVariable, NULL, NULL);
+       order.
+
+       A woken entry is taken off the list and marked as handled under
+       the lock, then released with a keyed event rendezvous once the
+       lock is dropped. The rendezvous waits for the sleeper to reach
+       NtWaitForKeyedEvent: a sleeper that has left the caller's lock but
+       not yet started waiting, or whose wait just timed out, still gets
+       the wakeup, as InternalSleep consumes it when it finds its entry
+       handled. Releasing with a zero timeout instead lost the wakeup in
+       that window, and the sleeper slept until its own timeout. */
+    PCOND_VAR_WAIT_ENTRY HeadEntry;
     PCOND_VAR_WAIT_ENTRY Entry;
     PCOND_VAR_WAIT_ENTRY NextEntry;
-    LARGE_INTEGER Timeout;
     PCOND_VAR_WAIT_ENTRY RemoveOnUnlockEntry;
+    PCOND_VAR_WAIT_ENTRY WakeList = NULL;
+    PCOND_VAR_WAIT_ENTRY *WakeTail = &WakeList;
 
-    ASSERT(CondVarKeyedEventHandle != NULL);
+    /* The sleepers are gone when the process exits, and the rendezvous with
+       one of them would never happen. */
+    if (RtlDllShutdownInProgress())
+        return;
 
+    HeadEntry = InternalLockCondVar(ConditionVariable, NULL, NULL);
     if (HeadEntry == NULL)
     {
         /* There is noone there to wake up. In this case do nothing
@@ -277,76 +290,55 @@ InternalWake(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
         return;
     }
 
-    Timeout.QuadPart = 0;
     RemoveOnUnlockEntry = NULL;
 
-    /* Release sleeping threads. We will iterate from the last entry on
-       the list to the first. Note that the loop condition is always
-       true for the initial test. */
+    /* Take the sleeping threads off the list. We will iterate from the
+       last entry on the list to the first. Note that the loop condition
+       is always true for the initial test. */
     for (Entry = CONTAINING_COND_VAR_WAIT_ENTRY(HeadEntry->ListEntry.Blink, ListEntry);
          Entry != NULL;
          Entry = NextEntry)
     {
-        NTSTATUS Status;
-
         if (HeadEntry == Entry)
         {
             /* After the current entry we've iterated through the
-               entire list in backward direction. Then exit.*/
+               entire list in backward direction. Then exit. */
             NextEntry = NULL;
-        }
-        else
-        {
-            /* Store away the next reference right now, since we may
-               not touch Entry anymore at the end of the block. */
-            NextEntry = CONTAINING_COND_VAR_WAIT_ENTRY(Entry->ListEntry.Blink, ListEntry);
-        }
 
-        /* Wake the thread associated with this event. We will
-           immediately return if we failed (zero timeout). */
-        Status = NtReleaseKeyedEvent(CondVarKeyedEventHandle,
-                                     &Entry->WaitKey,
-                                     FALSE,
-                                     &Timeout);
-
-        if (!NT_SUCCESS(Status))
-        {
-            /* We failed to wake a thread. We'll keep trying. */
-            ASSERT(STATUS_INVALID_HANDLE != Status);
-            continue;
-        }
-
-        /* We've woken a thread and will make sure this thread
-           is removed from the list. */
-        if (HeadEntry == Entry)
-        {
             /* This is the list head. We can't remove it as easily as
-               other entries and will pass it to the unlock routine
-               later (we will exit the loop after this round anyway). */
+               other entries and will pass it to the unlock routine,
+               which marks it as handled. */
             RemoveOnUnlockEntry = HeadEntry;
         }
         else
         {
-            /* We can remove the entry right away. */
+            NextEntry = CONTAINING_COND_VAR_WAIT_ENTRY(Entry->ListEntry.Blink, ListEntry);
             RemoveEntryList(&Entry->ListEntry);
-
-            /* Now tell the woken thread that removal from the list was
-               already taken care of here so that this thread can resume
-               its normal operation more quickly. We may not touch
-               Entry after signaling this, since it may lie in invalid
-               memory from there on. */
-            *InternalGetListRemovalHandledFlag(Entry) = TRUE;
+            Entry->ListRemovalHandled = TRUE;
         }
+
+        Entry->NextToWake = NULL;
+        *WakeTail = Entry;
+        WakeTail = &Entry->NextToWake;
 
         if (!ReleaseAll)
         {
-            /* We've successfully woken one thread as the caller
-               demanded. */
+            /* One thread is all the caller asked for. */
             break;
         }
     }
 
     InternalUnlockCondVar(ConditionVariable, RemoveOnUnlockEntry);
+
+    /* The entries stay valid until their owner is released */
+    for (Entry = WakeList; Entry != NULL; Entry = NextEntry)
+    {
+        NTSTATUS Status;
+
+        NextEntry = Entry->NextToWake;
+        Status = NtReleaseKeyedEvent(NULL, &Entry->WaitKey, FALSE, NULL);
+        ASSERT(NT_SUCCESS(Status));
+    }
 }
 
 VOID
@@ -363,6 +355,9 @@ NTAPI
 RtlReleaseSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock);
 
 static
+#if defined(__GNUC__) && defined(_M_AMD64)
+__attribute__((force_align_arg_pointer))
+#endif
 NTSTATUS
 InternalSleep(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
               IN OUT PRTL_CRITICAL_SECTION CriticalSection OPTIONAL,
@@ -374,16 +369,21 @@ InternalSleep(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
        These caller provided lock must be held on entry and will be
        held again on return. */
 
-    COND_VAR_WAIT_ENTRY OwnEntry;
+    PCOND_VAR_WAIT_ENTRY OwnEntry;
     NTSTATUS Status;
 
-    ASSERT(CondVarKeyedEventHandle != NULL);
     ASSERT((CriticalSection == NULL) != (SRWLock == NULL));
 
-    RtlZeroMemory(&OwnEntry, sizeof(OwnEntry));
+    if (TimeOut == NULL)
+        RtlpEndProcessIfNobodyIsLeft();
+
+    OwnEntry = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY,
+                               sizeof(*OwnEntry));
+    if (!OwnEntry)
+        return STATUS_NO_MEMORY;
 
     /* Put OwnEntry on the list. */
-    InternalLockCondVar(ConditionVariable, &OwnEntry, NULL);
+    InternalLockCondVar(ConditionVariable, OwnEntry, NULL);
     InternalUnlockCondVar(ConditionVariable, NULL);
 
     /* We can now drop the caller provided lock as a preparation for
@@ -405,33 +405,41 @@ InternalSleep(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
     }
 
     /* Now sleep using the caller provided timeout. */
-    Status = NtWaitForKeyedEvent(CondVarKeyedEventHandle,
-                                 &OwnEntry.WaitKey,
+    Status = NtWaitForKeyedEvent(NULL,
+                                 &OwnEntry->WaitKey,
                                  FALSE,
                                  (PLARGE_INTEGER)TimeOut);
 
     ASSERT(STATUS_INVALID_HANDLE != Status);
 
-    if (!*InternalGetListRemovalHandledFlag(&OwnEntry))
+    if (Status != STATUS_SUCCESS)
     {
-        /* Remove OwnEntry from the list again, since it still seems to
-           be on the list. We will know for sure once we've acquired
-           the lock. */
-        if (InternalLockCondVar(ConditionVariable,
+        /* The wait ended without a wakeup (a timeout, an alert or a user
+           APC). Take OwnEntry off the list, unless a waker already did:
+           that waker is then committed to releasing us, and we have to
+           take its release so that it is not left waiting for us. */
+        BOOLEAN Woken = TRUE;
+
+        if (!*InternalGetListRemovalHandledFlag(OwnEntry) &&
+            InternalLockCondVar(ConditionVariable,
                                 NULL,
-                                InternalGetListRemovalHandledFlag(&OwnEntry)))
+                                InternalGetListRemovalHandledFlag(OwnEntry)))
         {
-            /* Unlock and potentially remove OwnEntry. Self-removal is
-               usually only necessary when a timeout occurred. */
-            InternalUnlockCondVar(ConditionVariable,
-                                  !OwnEntry.ListRemovalHandled ?
-                                  &OwnEntry : NULL);
+            Woken = OwnEntry->ListRemovalHandled;
+            InternalUnlockCondVar(ConditionVariable, Woken ? NULL : OwnEntry);
+        }
+
+        if (Woken)
+        {
+            Status = NtWaitForKeyedEvent(NULL, &OwnEntry->WaitKey, FALSE, NULL);
+            ASSERT(NT_SUCCESS(Status));
+            Status = STATUS_SUCCESS;
         }
     }
 
 #ifdef _DEBUG
     /* Clear OwnEntry to aid in detecting bugs. */
-    RtlZeroMemory(&OwnEntry, sizeof(OwnEntry));
+    RtlZeroMemory(OwnEntry, sizeof(*OwnEntry));
 #endif
 
     /* Reacquire the caller provided lock, as we are about to return. */
@@ -451,25 +459,10 @@ InternalSleep(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
         RtlEnterCriticalSection(CriticalSection);
     }
 
+    RtlFreeHeap(RtlGetProcessHeap(), 0, OwnEntry);
+
     /* Return whatever NtWaitForKeyedEvent returned. */
     return Status;
-}
-
-VOID
-NTAPI
-RtlpInitializeKeyedEvent(VOID)
-{
-    ASSERT(CondVarKeyedEventHandle == NULL);
-    NtCreateKeyedEvent(&CondVarKeyedEventHandle, EVENT_ALL_ACCESS, NULL, 0);
-}
-
-VOID
-NTAPI
-RtlpCloseKeyedEvent(VOID)
-{
-    ASSERT(CondVarKeyedEventHandle != NULL);
-    NtClose(CondVarKeyedEventHandle);
-    CondVarKeyedEventHandle = NULL;
 }
 
 /* EXPORTED FUNCTIONS ********************************************************/

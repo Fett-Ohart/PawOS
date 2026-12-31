@@ -106,13 +106,13 @@ MiDecrementAvailablePages(
 
     /* One less page */
     MmAvailablePages--;
-    if (MmAvailablePages < MmMinimumFreePages)
+    if (MmAvailablePages < MmPagerGoal())
     {
-        /* FIXME: Should wake up the MPW and working set manager, if we had one */
-
-        DPRINT1("Running low on pages: %lu remaining\n", MmAvailablePages);
-
-        /* Call RosMm and see if it can release any pages for us */
+        /* Wake the pager while there is still a reserve for it to work with.
+         * Waiting for MmMinimumFreePages -- 81 pages, a third of a megabyte --
+         * started it only once the machine was already out, and the balancer's
+         * own timer is two seconds, which is far longer than a running process
+         * needs to consume whatever is left. */
         MmRebalanceMemoryConsumers();
     }
 }
@@ -347,8 +347,8 @@ MiUnlinkPageFromList(IN PMMPFN Pfn)
         ListHead->Flink = OldFlink;
     }
 
-    /* ReactOS Hack */
-    Pfn->OriginalPte.u.Long = 0;
+    /* OriginalPte stays: a standby or modified page taken back by a fault
+     * still needs it, for its protection and what its PTE reverts to */
 
     /* We are not on a list anymore */
     Pfn->u1.Flink = Pfn->u2.Blink = 0;

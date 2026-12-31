@@ -65,6 +65,10 @@
 @ stdcall CM_Get_Depth_Ex(ptr long long long) setupapi.CM_Get_Depth_Ex
 @ stdcall CM_Get_DevNode_Registry_PropertyA(long long ptr ptr ptr long) setupapi.CM_Get_DevNode_Registry_PropertyA
 @ stdcall CM_Get_DevNode_Registry_PropertyW(long long ptr ptr ptr long) setupapi.CM_Get_DevNode_Registry_PropertyW
+@ stdcall -version=0x600+ CM_Get_DevNode_PropertyW(long ptr ptr ptr ptr long) setupapi.CM_Get_DevNode_PropertyW
+@ stdcall -version=0x600+ CM_Get_DevNode_Property_ExW(long ptr ptr ptr ptr long ptr) setupapi.CM_Get_DevNode_Property_ExW
+@ stdcall -version=0x600+ CM_Set_DevNode_PropertyW(long ptr long ptr long long) setupapi.CM_Set_DevNode_PropertyW
+@ stdcall -version=0x600+ CM_Set_DevNode_Property_ExW(long ptr long ptr long long ptr) setupapi.CM_Set_DevNode_Property_ExW
 @ stdcall CM_Get_DevNode_Registry_Property_ExA(long long ptr ptr ptr long long) setupapi.CM_Get_DevNode_Registry_Property_ExA
 @ stdcall CM_Get_DevNode_Registry_Property_ExW(long long ptr ptr ptr long long) setupapi.CM_Get_DevNode_Registry_Property_ExW
 @ stdcall CM_Get_DevNode_Status(ptr ptr long long) setupapi.CM_Get_DevNode_Status
@@ -95,6 +99,8 @@
 @ stdcall CM_Get_Device_Interface_List_SizeW(ptr ptr wstr long) setupapi.CM_Get_Device_Interface_List_SizeW
 @ stdcall CM_Get_Device_Interface_List_Size_ExA(ptr ptr str long ptr) setupapi.CM_Get_Device_Interface_List_Size_ExA
 @ stdcall CM_Get_Device_Interface_List_Size_ExW(ptr ptr wstr long ptr) setupapi.CM_Get_Device_Interface_List_Size_ExW
+@ stdcall -version=0x600+ CM_Get_Device_Interface_PropertyW(wstr ptr ptr ptr ptr long) setupapi.CM_Get_Device_Interface_PropertyW
+@ stdcall -version=0x600+ CM_Get_Device_Interface_Property_ExW(wstr ptr ptr ptr ptr long ptr) setupapi.CM_Get_Device_Interface_Property_ExW
 @ stdcall CM_Get_First_Log_Conf(ptr long long) setupapi.CM_Get_First_Log_Conf
 @ stdcall CM_Get_First_Log_Conf_Ex(ptr long long long) setupapi.CM_Get_First_Log_Conf_Ex
 @ stdcall CM_Get_Global_State(ptr long) setupapi.CM_Get_Global_State
@@ -134,6 +140,7 @@
 @ stdcall CM_Locate_DevNodeW(ptr wstr long) setupapi.CM_Locate_DevNodeW
 @ stdcall CM_Locate_DevNode_ExA(ptr str long long) setupapi.CM_Locate_DevNode_ExA
 @ stdcall CM_Locate_DevNode_ExW(ptr wstr long long) setupapi.CM_Locate_DevNode_ExW
+@ stdcall -version=0x602+ CM_MapCrToWin32Err(long long) setupapi.CM_MapCrToWin32Err
 @ stub CM_Merge_Range_List # setupapi.CM_Merge_Range_List
 @ stdcall CM_Modify_Res_Des(ptr ptr long ptr long long) setupapi.CM_Modify_Res_Des
 @ stdcall CM_Modify_Res_Des_Ex(ptr ptr long ptr long long long) setupapi.CM_Modify_Res_Des_Ex
@@ -200,3 +207,13 @@
 @ stub CM_Remove_Unmarked_Children_Ex # setupapi.CM_Remove_Unmarked_Children_Ex
 @ stub CM_Reset_Children_Marks # setupapi.CM_Reset_Children_Marks
 @ stub CM_Reset_Children_Marks_Ex # setupapi.CM_Reset_Children_Marks_Ex
+@ stdcall -version=0x602+ SwDeviceCreate(wstr wstr ptr long ptr ptr ptr ptr) setupapi.SwDeviceCreate
+@ stdcall -version=0x602+ SwDeviceClose(ptr) setupapi.SwDeviceClose
+@ stdcall -version=0x602+ SwDeviceSetLifetime(ptr long) setupapi.SwDeviceSetLifetime
+@ stdcall -version=0x602+ SwDeviceGetLifetime(ptr ptr) setupapi.SwDeviceGetLifetime
+@ stdcall -version=0xA00+ DevCreateObjectQuery(long long long ptr long ptr ptr ptr ptr) setupapi.DevCreateObjectQuery
+@ stdcall -version=0xA00+ DevCloseObjectQuery(ptr) setupapi.DevCloseObjectQuery
+@ stdcall -version=0xA00+ DevGetObjects(long long long ptr long ptr ptr ptr) setupapi.DevGetObjects
+@ stdcall -version=0xA00+ DevFreeObjects(long ptr) setupapi.DevFreeObjects
+@ stdcall -version=0x602+ CM_Register_Notification(ptr ptr ptr ptr) setupapi.CM_Register_Notification
+@ stdcall -version=0x602+ CM_Unregister_Notification(ptr) setupapi.CM_Unregister_Notification

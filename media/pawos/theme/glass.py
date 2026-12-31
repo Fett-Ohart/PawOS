@@ -1,5 +1,6 @@
-"""The dark, rounded "glass" way of drawing a theme (Moon Glass). make_theme.py calls paint() and style_sheet().
+"""The rounded way of drawing a theme (Moon Glass and the looks after it). make_theme.py calls paint() and style_sheet().
 
+DEFAULTS are Moon Glass's own values; a look in make_theme.py only names what it does differently.
 The panels are solid for now: the colors are what the see-through ones look like over the lake wallpaper.
 """
 import re
@@ -9,6 +10,36 @@ from PIL import Image, ImageDraw
 
 K = 8  # drawn this many times bigger, then shrunk for smooth edges
 ICONS = Path(__file__).resolve().parents[1] / 'icons' / 'art'
+DEFAULTS = dict(
+    white='#ffffff',         # what a button turns towards when it gets lighter
+    hot_text='#ffffff',      # letters on a button or menu line under the pointer
+    pick_text='#ffffff',     # letters on what is selected
+    do_text='#07222e',       # letters and check marks on the main button
+    title_text='#ffffff', title_text_off=None,
+    start_text='#ffffff', bar_text='#ffffff',
+    tint='#d6c4ff', soft=.20, line=.55,           # buttons and their outline: this much tint over the face
+    thumb='#b9a5ee', thumb_mix=.42,               # scroll bar
+    plate='#ffffff', plate_alpha=.13, plate_edge=.30, sign='#ffffff',  # the small title bar buttons
+    plate_off=.08, sign_off=None,
+    close=None,              # the button that closes a window; None = the same as go
+    bar_plate='#ffffff', bar_on='#9678f0', bar_on_edge='#c8b4ff', bar_on_alpha=.32, mark=None,  # taskbar buttons
+    flash_edge='#ffb0d6',
+    seam=True,               # the title bar melts into the window; False = it ends with a clean line
+    r=10, rb=6, rs=14,       # corners: windows, buttons, Start
+    dark3d='#0a0422', desk3d='#120a2e', shadow='#0a0422',
+    hot=.22,                 # how much color the pointer adds
+)
+
+
+def full(L):
+    L = {**DEFAULTS, **L}
+    L['close'] = L['close'] or L['go']
+    L['mark'] = L['mark'] or L['teal']
+    L['title_text_off'] = L['title_text_off'] or L['sub']
+    L['sign_off'] = L['sign_off'] or L['sign']
+    return L
+
+
 hexa = lambda h: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
 
 
@@ -125,12 +156,13 @@ def sideways(im):
 
 def paint(L, out, save, load):
     """Everything the grey theme's recolored pictures don't already do. The pictures in out/ are recolored already."""
+    L = full(L)
     MAGENTA = (255, 0, 255)
     put = lambda name, im: save(out / f'NORMAL_{name}.bmp', im)
     text, face, page, edge, teal = L['text'], L['face'], L['page'], L['edge'], L['teal']
-    white = (255, 255, 255)
-    soft = mix(face, '#d6c4ff', .20)
-    line = mix(face, '#d6c4ff', .55)
+    white = hexa(L['white'])
+    soft = mix(face, L['tint'], L['soft'])
+    line = mix(face, L['tint'], L['line'])
 
     def key(im, back):
         """Hard see-through corners, for window outlines: a pixel is in or out."""
@@ -140,7 +172,7 @@ def paint(L, out, save, load):
         return Image.fromarray(rgb, 'RGB')
 
     # push buttons: normal, pointer on it, pressed, off, the one Enter presses
-    b = dict(w=22, h=23, r=6)
+    b = dict(w=22, h=23, r=L['rb'])
     do = L['do']
     put('BUTTON', stack([
         plate(**b, colors=[mix(soft, white, .06), soft], edge=line),
@@ -159,14 +191,14 @@ def paint(L, out, save, load):
                 on_ = mark and not off
                 p = plate(s, s, s * .27, [do[0], do[2]] if on_ else [L['field']], do[2] if on_ else e)
                 if mark:
-                    p = over(p, glyph(mark, s, s, '#07222e' if not off else L['dim'], s / 13))
+                    p = over(p, glyph(mark, s, s, L['do_text'] if not off else L['dim'], s / 13))
                 cells.append(p)
         put(f'CHECKBOX{s}', on(face, stack(cells)))
     cells = []
     for dot in (False, True):
         for i, (f, e) in enumerate(states):
             p = plate(15, 15, 6.5, [do[0], do[2]] if dot and i < 3 else [L['field']], do[2] if dot and i < 3 else e, inset=1)
-            cells.append(over(p, glyph('dot', 15, 15, '#07222e' if i < 3 else L['dim'])) if dot else p)
+            cells.append(over(p, glyph('dot', 15, 15, L['do_text'] if i < 3 else L['dim'])) if dot else p)
     put('RADIOBUTTON13', stack(cells))
 
     # arrows in lists, number boxes and scroll bars
@@ -178,7 +210,7 @@ def paint(L, out, save, load):
         put(f'SPIN{part}GLYPH', keyed(stack([glyph(g, w, h, text if i < 3 else L['dim'], .62) for i in range(4)])))
         put(f'SPINBUTTONBACKGROUND{part}', on(L['field'], stack([plate(15, 16, 4, [f], e) for f, e in states])))
     order = ('up', 'down', 'left', 'right')
-    tones = (L['sub'], teal, white, L['dim'])
+    tones = (L['sub'], teal, L['hot_text'], L['dim'])
     for name, s, u in (('SCROLLARROWGLYPHS', 9, .8), ('SCROLLARROWGLYPHSSMALL', 7, .65), ('TASKBANDSCROLLARROWGLYPHS', 10, .8)):
         put(name, keyed(stack([glyph(g, s, s, t, u) for g in order for t in tones])))
     track = L['track']
@@ -188,7 +220,7 @@ def paint(L, out, save, load):
     for name, size in (('SCROLLSHAFTVERTICAL', (15, 68)), ('SCROLLSHAFTHORIZONTAL', (17, 60)),
                        ('TASKBANDSCROLLSHAFTVERTICAL', (17, 68)), ('TASKBANDSCROLLSHAFTHORIZONTAL', (17, 68))):
         put(name, Image.new('RGB', size, hexa(track)))
-    thumbs = (mix(track, '#b9a5ee', .42), mix(track, teal, .62), teal, mix(track, '#b9a5ee', .15))
+    thumbs = (mix(track, L['thumb'], L['thumb_mix']), mix(track, teal, .62), teal, mix(track, L['thumb'], .15))
     v = stack([plate(15, 22, 4.5, [c], inset=3) for c in thumbs])
     h = stack([plate(22, 15, 4.5, [c], inset=3) for c in thumbs])
     for pre in ('', 'TASKBAND'):
@@ -212,10 +244,12 @@ def paint(L, out, save, load):
     for n in ('', 'BOTH', 'LEFT', 'RIGHT', 'TOP', 'TOPBOTH', 'TOPLEFT', 'TOPRIGHT'):
         put('TABITEM' + n, tab())
     pane = Image.new('RGB', (48, 48), hexa(face))
-    ImageDraw.Draw(pane).rectangle((0, 0, 47, 47), None, hexa(edge))
+    ImageDraw.Draw(pane).line((0, 0, 47, 0), hexa(edge))  # one line below the tabs, no box around the page
     put('TABPANEEDGE', pane)
     put('TABBACKGROUND', Image.new('RGB', (10, 600), hexa(face)))
-    a = np.asarray(plate(22, 20, 5, None, edge))
+    # no box around a group: its name and one thin line beside it are enough
+    a = np.zeros((20, 22, 4), 'uint8')
+    a[0, 10:] = hexa(edge) + (255,)  # the name stands where it begins
     put('GROUPBOX', key(Image.fromarray(a, 'RGBA'), face))
 
     # tool bars, list headings, status bar: flat, with one thin line
@@ -270,7 +304,7 @@ def paint(L, out, save, load):
         im = im.crop((0, 0, 32, h))
         y = np.linspace(0, 1, h)
         stops = np.linspace(0, 1, len(top) + 1)
-        cs = [hexa(c) if isinstance(c, str) else c for c in top + [end]]
+        cs = [hexa(c) if isinstance(c, str) else c for c in (top + [end] if L['seam'] else top + top[-1:])]
         a = np.asarray(im).copy()
         inside = (a != MAGENTA).any(-1)
         inside[0] = False
@@ -279,9 +313,9 @@ def paint(L, out, save, load):
         fill = inside & ~edge_px
         a[fill] = np.repeat(col[:, None], 32, 1)[fill]
         return Image.fromarray(a, 'RGB').convert('RGBA')
-    put('FRAMECAPTION', stack([caption(30, 10, *c) for c in both]).convert('RGB'))
-    put('FRAMECAPTIONMIN', stack([caption(30, 10, *c) for c in both]).convert('RGB'))
-    put('SMALLFRAMECAPTION', stack([caption(22, 7, *c) for c in both]).convert('RGB'))
+    put('FRAMECAPTION', stack([caption(30, L['r'], *c) for c in both]).convert('RGB'))
+    put('FRAMECAPTIONMIN', stack([caption(30, L['r'], *c) for c in both]).convert('RGB'))
+    put('SMALLFRAMECAPTION', stack([caption(22, round(L['r'] * .7), *c) for c in both]).convert('RGB'))
     flat = []
     for top, rim, end in both:
         im = caption(30, 0, top, rim, end)
@@ -304,17 +338,19 @@ def paint(L, out, save, load):
 
     def tops(g, hot, w=30, h=22, r=7, u=1.0):
         """Title bar buttons: working window (normal, pointer, pressed, off), then resting window."""
-        def one(colors, edge, alpha=1.0, ink=1.0):
-            return over(plate(w, h, r, colors, edge, alpha, inset=1), glyph(g, w, h, white, u, ink))
-        glass_ = lambda a: one([white], (white, .30), a)
-        if hot:  # the one that closes things is pink
-            p = L['go']
-            live = [one(p, (white, .35)), one([mix(c, white, .25) for c in p], (white, .6)), one([mix(c, '#000000', .3) for c in p], (white, .3))]
-            rest = [glass_(.10), live[1], live[2]]
+        def one(colors, edge, alpha=1.0, ink=1.0, sign=L['sign']):
+            return over(plate(w, h, r, colors, edge, alpha, inset=1), glyph(g, w, h, sign, u, ink))
+        pc, pe = L['plate'], L['plate_edge']
+        glass_ = lambda a, sign: one([pc] if isinstance(pc, str) else pc, (pc if isinstance(pc, str) else pc[-1], pe), a, sign=sign)
+        if hot:  # the one that closes things
+            p, w_ = L['close'], '#ffffff'
+            live = [one(p, (w_, .35), sign=w_), one([mix(c, w_, .25) for c in p], (w_, .6), sign=w_),
+                    one([mix(c, '#000000', .3) for c in p], (w_, .3), sign=w_)]
+            rest = [glass_(.10 if L['plate_off'] == .08 else L['plate_off'], L['sign_off']), live[1], live[2]]
         else:
-            live = [glass_(.13), one([hexa(teal)], teal, .45), one([hexa(teal)], teal, .25)]
-            rest = [glass_(.08)] + live[1:]
-        gone = one([white], None, .05, .3)
+            live = [glass_(L['plate_alpha'], L['sign']), one([hexa(L['mark'])], L['mark'], .45), one([hexa(L['mark'])], L['mark'], .25)]
+            rest = [glass_(L['plate_off'], L['sign_off'])] + live[1:]
+        gone = one([pc] if isinstance(pc, str) else pc, None, .05, .3)
         return stack(live + [gone] + rest + [gone])
     put('CLOSEBUTTON', tops('close', True))
     for n, g in (('MINBUTTON', 'min'), ('MAXBUTTON', 'max'), ('RESTOREBUTTON', 'restore'), ('HELPBUTTON', 'help')):
@@ -338,23 +374,24 @@ def paint(L, out, save, load):
     for n, size in (('TOP', (15, 2)), ('BOTTOM', (15, 2)), ('LEFT', (2, 15)), ('RIGHT', (2, 15))):
         put(f'TASKBARSIZINGBAR{n}', Image.new('RGB', size, hexa(L['bar_line'])))
     t = dict(w=26, h=26, r=7)
-    lilac = '#9678f0'
-    states = [plate(**t, colors=[white], edge=(white, .14), alpha=.08), plate(**t, colors=[white], edge=(white, .3), alpha=.17),
-              plate(**t, colors=[lilac], edge=(teal, .8), alpha=.3), plate(**t, colors=[white], alpha=.04),
-              plate(**t, colors=[lilac], edge=('#c8b4ff', .5), alpha=.32, under=teal),
-              plate(**t, colors=[lilac], edge=('#c8b4ff', .8), alpha=.48, under=teal)]
+    bp, on_c, mark = L['bar_plate'], L['bar_on'], L['mark']
+    states = [plate(**t, colors=[bp], edge=(bp, .14), alpha=.08), plate(**t, colors=[bp], edge=(bp, .3), alpha=.17),
+              plate(**t, colors=[on_c], edge=(mark, .8), alpha=.3), plate(**t, colors=[bp], alpha=.04),
+              plate(**t, colors=[on_c], edge=(L['bar_on_edge'], .5), alpha=L['bar_on_alpha'], under=mark),
+              plate(**t, colors=[on_c], edge=(L['bar_on_edge'], .8), alpha=L['bar_on_alpha'] * 1.5, under=mark)]
     empty = Image.new('RGBA', (26, 26))
     empty.putpixel((0, 0), (0, 0, 0, 1))
     for n in ('', 'VERTICAL'):
         put('TASKBANDBUTTON' + n, stack(states))
         put('TASKBANDBUTTONNOEDGE' + n, stack([empty] + states[1:3] + [empty] + states[4:]))
     for n in ('', 'GROUPMENU'):
-        put('TASKBANDFLASHBUTTON' + n, plate(**t, colors=L['go'], edge=('#ffb0d6', .9)))
+        put('TASKBANDFLASHBUTTON' + n, plate(**t, colors=L['go'], edge=(L['flash_edge'], .9)))
     go = []
     orb = Image.open(ICONS / 'help.png').convert('RGBA')
     orb = orb.crop(orb.getchannel('A').point(lambda a: 255 * (a > 8)).getbbox())
-    for f, c in ((0, white), (.18, white), (.25, (0, 0, 0))):
-        im = plate(100, 36, 14, [mix(k, c, f) for k in L['go']], (white, .28), inset=3, shine=.45)
+    w_ = (255, 255, 255)
+    for f, c in ((0, w_), (.18, w_), (.25, (0, 0, 0))):
+        im = plate(100, 36, L['rs'], [mix(k, c, f) for k in L['go']], (w_, .28), inset=3, shine=.45)
         im.alpha_composite(orb.convert('RGBa').resize((24, 24), Image.LANCZOS).convert('RGBA'), (7, 6))
         go.append(im)
     put('STARTBUTTON', stack(go))
@@ -362,7 +399,7 @@ def paint(L, out, save, load):
 
     for n, wide in (('SHOWDESKTOP', False), ('SHOWDESKTOPVERTICAL', True)):  # normal, pointer on it, pressed
         w, h = load(out / f'NORMAL_{n}.bmp').size
-        put(n, stack([Image.new('RGBA', (w, h // 3), mix(L['bar'][0], white, f) + (255,)) for f in (.06, .25, .15)]).convert('RGB'))
+        put(n, stack([Image.new('RGBA', (w, h // 3), mix(L['bar'][0], bp, f) + (255,)) for f in (.06, .25, .15)]).convert('RGB'))
 
     # menus
     hot = plate(46, 22, 5, [mix(page, teal, .30), mix(page, teal, .24)], mix(page, teal, .8), inset=1)
@@ -377,8 +414,9 @@ def paint(L, out, save, load):
         put(n, Image.new('RGB', load(out / f'NORMAL_{n}.bmp').size, hexa(face)))
 
 
-def style_sheet(L, text, small):
-    """Dark letters become light, light areas become dark. small is the font size step of this size of theme."""
+def style_sheet(L, text):
+    """Dark letters become light, light areas become dark."""
+    L = full(L)
     grey = [(0, L['text']), (.3, L['text']), (.55, L['sub']), (.7, L['edge']), (.9, L['edge']), (.93, L['face']), (.985, L['face']), (1, L['page'])]
 
     def recolor(m):
@@ -388,9 +426,9 @@ def style_sheet(L, text, small):
             return m.group(0)
         g = sum(v * f for v, f in zip(vals, (.3, .59, .11))) / 255
         if 'shadow' in low and low != 'edgeshadowcolor':
-            return f'{name}= 10 4 34'
+            return f'{name}= %d %d %d' % hexa(L['shadow'])
         if 'textcolor' in low and g > .8:
-            return f'{name}= 255 255 255'
+            return f'{name}= %d %d %d' % hexa(L['bar_text'])
         new = [round(float(np.interp(g, [s for s, _ in grey], [hexa(c)[i] for _, c in grey]))) for i in range(3)]
         return f'{name}= {new[0]} {new[1]} {new[2]}'
     text = re.sub(r'(?m)^(\w*(?:color|color1|color2)\w* *)= *(\d+ \d+ \d+)', recolor, text, flags=re.I)
@@ -401,46 +439,58 @@ def style_sheet(L, text, small):
     return text
 
 
-SHEET = lambda L: [
-    ('SysMetrics', dict(
-        ActiveCaption=L['caption'][0], GradientActiveCaption=L['caption'][-1], CaptionText='#ffffff',
-        InactiveCaption=L['caption_off'][0], GradientInactiveCaption=L['caption_off'][-1], InactiveCaptionText=L['sub'],
-        Background=L['background'], Btnface=L['face'], BtnHighlight=L['edge'], BtnShadow=L['edge'], DkShadow3d='#0a0422',
-        Light3d=L['face'], BtnText=L['text'], MenuBar=L['face'], Menu=L['page'], MenuText=L['text'], MenuHilight=L['pick'],
-        Highlight=L['pick'], HighlightText='#ffffff', HotTracking=L['teal'], GrayText=L['dim'], Window=L['page'],
-        WindowText=L['text'], WindowFrame=L['edge'], InfoBk=L['face'], InfoText=L['text'], Scrollbar=L['track'],
-        ActiveBorder=L['face'], InactiveBorder=L['face'], AppWorkSpace='#120a2e', AlternateBtnFace=L['page'],
-        CaptionBarHeight='26', CaptionBarWidth='26', SMCaptionBarHeight='20')),
-    ('Window.Caption', dict(SizingMargins='12, 12, 12, 3', TransparentColor='255 0 255', TextColor='#ffffff')),
-    ('Window.Caption(Inactive)', dict(TextColor=L['sub'])),
-    ('Window.MaxCaption', dict(SizingMargins='4, 4, 4, 3')),
-    ('Window.MinCaption', dict(SizingMargins='12, 12, 12, 3')),
-    ('Window.SmallCaption', dict(SizingMargins='8, 8, 8, 3', Transparent='true', TransparentColor='255 0 255')),
-    ('Window.FrameLeft', dict(SizingMargins='2, 0, 0, 0')), ('Window.FrameRight', dict(SizingMargins='0, 2, 0, 0')),
-    ('Window.SmallFrameLeft', dict(SizingMargins='2, 0, 0, 0')), ('Window.SmallFrameRight', dict(SizingMargins='0, 2, 0, 0')),
-    ('Button.Pushbutton', dict(TextColor=L['text'])), ('Button.Pushbutton(Normal)', dict(TextColor=L['text'])),
-    ('Button.Pushbutton(Hot)', dict(TextColor='#ffffff')), ('Button.Pushbutton(Pressed)', dict(TextColor='#ffffff')),
-    ('Button.Pushbutton(Defaulted)', dict(TextColor='#07222e')), ('Button.Pushbutton(Disabled)', dict(TextColor=L['dim'])),
-    ('Button.Checkbox(Checkeddisabled)', dict(TextColor=L['dim'])), ('Button.Checkbox(Mixeddisabled)', dict(TextColor=L['dim'])),
-    ('Button.Checkbox(Uncheckeddisabled)', dict(TextColor=L['dim'])), ('Button.Radiobutton(Checkeddisabled)', dict(TextColor=L['dim'])),
-    ('Button.Radiobutton(Uncheckeddisabled)', dict(TextColor=L['dim'])), ('Button.Groupbox', dict(TextColor=L['head'], SizingMargins='6, 6, 6, 6')),
-    ('Edit', dict(BorderColor=L['edge'], FillColor=L['field'])), ('Combobox', dict(BorderColor=L['edge'], FillColor=L['field'])),
-    ('Edit.Edittext(Disabled)', dict(FillColor=L['face'], TextColor=L['dim'])),
-    ('Edit.Edittext(ReadOnly)', dict(FillColor=L['face'], TextColor=L['text'])),
-    ('Combobox(Disabled)', dict(FillColor=L['face'], BorderColor=L['track'])), ('Combobox(Hot)', dict(BorderColor=L['teal'])),
-    ('Progress', dict(FillColor=L['field'])), ('TrackBar', dict(FillColor=L['face'], BorderColor=L['face'])),
-    ('ExplorerBar.NormalGroupHead', dict(SizingMargins='3, 3, 3, 3', TextColor=L['teal'])),
-    ('ExplorerBar.SpecialGroupHead', dict(SizingMargins='3, 3, 3, 3', TextColor=L['teal'])),
-    ('Start::Button', dict(SizingType='Stretch', SizingMargins='36, 18, 0, 0', ContentMargins='6, 16, 8, 8', TextColor='#ffffff',
-                           Font=f"{L['font']}, 11, Bold")),
-    ('TaskBar.BackgroundBottom', dict(SizingMargins='1, 0, 3, 2')), ('TaskBar.BackgroundTop', dict(SizingMargins='1, 0, 3, 2')),
-    ('TaskBar.BackgroundLeft', dict(SizingMargins='3, 2, 0, 0')), ('TaskBar.BackgroundRight', dict(SizingMargins='3, 2, 0, 0')),
-    ('TrayNotifyHoriz::TrayNotify.Background', dict(SizingMargins='1, 1, 3, 2', ContentMargins='8, 10, 0, 0')),
-    ('TrayNotifyVert::TrayNotify.Background', dict(SizingMargins='3, 2, 1, 1', ContentMargins='0, 0, 8, 10')),
-    *((s, dict(SizingMargins='8, 8, 8, 8')) for s in (
-        'TaskBand::Toolbar.Button', 'TaskBand::Toolbar.DropdownButton', 'TaskBandVert::Toolbar.Button', 'TaskBandVert::Toolbar.DropdownButton',
-        'TaskBar::Toolbar.Button', 'TaskBar::Toolbar.DropdownButton', 'TaskBarVert::Toolbar.Button', 'TaskBarVert::Toolbar.DropdownButton',
-        'TaskBar::Rebar.Chevron', 'TaskBar::Rebar.ChevronVert', 'TaskBand.FlashButton', 'TaskBand.FlashButtonGroupMenu')),
-    ('StartMenu::Toolbar(Hot)', dict(TextColor='#ffffff')), ('StartMenu::MenuBand(Hot)', dict(TextColor='#ffffff')),
-    ('StartMenu::Toolbar.Button', dict(SizingMargins='7, 7, 7, 7')),
-]
+def bigger(text, f):
+    """Large (1.25) and extra large (1.5) letters, and everything that has to grow with them."""
+    if f == 1:
+        return text
+    text = re.sub(r'(?mi)^(\w*font *= *[\w ]+, *)(\d+)', lambda m: m[1] + str(int(int(m[2]) * f + .5)), text)
+    return re.sub(r'(?mi)^((?:SM)?CaptionBar(?:Height|Width)|Scrollbar(?:Height|Width)|Menu(?:Bar)?(?:Height|Width)) *= *(\d+)',
+                  lambda m: f'{m[1]} = {round(int(m[2]) * (1 + (f - 1) * .8))}', text)
+
+
+def SHEET(L):
+    L = full(L)
+    return [
+        ('SysMetrics', dict(
+            ActiveCaption=L['caption'][0], GradientActiveCaption=L['caption'][-1], CaptionText=L['title_text'],
+            InactiveCaption=L['caption_off'][0], GradientInactiveCaption=L['caption_off'][-1], InactiveCaptionText=L['title_text_off'],
+            Background=L['background'], Btnface=L['face'], BtnHighlight=L['edge'], BtnShadow=L['edge'], DkShadow3d=L['dark3d'],
+            Light3d=L['face'], BtnText=L['text'], MenuBar=L['face'], Menu=L['page'], MenuText=L['text'], MenuHilight=L['pick'],
+            Highlight=L['pick'], HighlightText=L['pick_text'], HotTracking=L['teal'], GrayText=L['dim'], Window=L['page'],
+            WindowText=L['text'], WindowFrame=L['edge'], InfoBk=L['face'], InfoText=L['text'], Scrollbar=L['track'],
+            ActiveBorder=L['face'], InactiveBorder=L['face'], AppWorkSpace=L['desk3d'], AlternateBtnFace=L['page'],
+            CaptionBarHeight='26', CaptionBarWidth='26', SMCaptionBarHeight='20')),
+        ('Window.Caption', dict(SizingMargins='12, 12, 12, 3', TransparentColor='255 0 255', TextColor=L['title_text'])),
+        ('Window.Caption(Inactive)', dict(TextColor=L['title_text_off'])),
+        ('Window.CloseButton', dict(FillColorHint=L['close'][1])),  # the Start menu's power button follows it
+        ('Window.MaxCaption', dict(SizingMargins='4, 4, 4, 3')),
+        ('Window.MinCaption', dict(SizingMargins='12, 12, 12, 3')),
+        ('Window.SmallCaption', dict(SizingMargins='8, 8, 8, 3', Transparent='true', TransparentColor='255 0 255')),
+        ('Window.FrameLeft', dict(SizingMargins='2, 0, 0, 0')), ('Window.FrameRight', dict(SizingMargins='0, 2, 0, 0')),
+        ('Window.SmallFrameLeft', dict(SizingMargins='2, 0, 0, 0')), ('Window.SmallFrameRight', dict(SizingMargins='0, 2, 0, 0')),
+        ('Button.Pushbutton', dict(TextColor=L['text'])), ('Button.Pushbutton(Normal)', dict(TextColor=L['text'])),
+        ('Button.Pushbutton(Hot)', dict(TextColor=L['hot_text'])), ('Button.Pushbutton(Pressed)', dict(TextColor=L['hot_text'])),
+        ('Button.Pushbutton(Defaulted)', dict(TextColor=L['do_text'])), ('Button.Pushbutton(Disabled)', dict(TextColor=L['dim'])),
+        ('Button.Checkbox(Checkeddisabled)', dict(TextColor=L['dim'])), ('Button.Checkbox(Mixeddisabled)', dict(TextColor=L['dim'])),
+        ('Button.Checkbox(Uncheckeddisabled)', dict(TextColor=L['dim'])), ('Button.Radiobutton(Checkeddisabled)', dict(TextColor=L['dim'])),
+        ('Button.Radiobutton(Uncheckeddisabled)', dict(TextColor=L['dim'])), ('Button.Groupbox', dict(TextColor=L['head'], SizingMargins='10, 6, 6, 6')),
+        ('Edit', dict(BorderColor=L['edge'], FillColor=L['field'])), ('Combobox', dict(BorderColor=L['edge'], FillColor=L['field'])),
+        ('Edit.Edittext(Disabled)', dict(FillColor=L['face'], TextColor=L['dim'])),
+        ('Edit.Edittext(ReadOnly)', dict(FillColor=L['face'], TextColor=L['text'])),
+        ('Combobox(Disabled)', dict(FillColor=L['face'], BorderColor=L['track'])), ('Combobox(Hot)', dict(BorderColor=L['teal'])),
+        ('Progress', dict(FillColor=L['field'])), ('TrackBar', dict(FillColor=L['face'], BorderColor=L['face'])),
+        ('ExplorerBar.NormalGroupHead', dict(SizingMargins='3, 3, 3, 3', TextColor=L['teal'])),
+        ('ExplorerBar.SpecialGroupHead', dict(SizingMargins='3, 3, 3, 3', TextColor=L['teal'])),
+        ('Start::Button', dict(SizingType='Stretch', SizingMargins='36, 18, 0, 0', ContentMargins='6, 16, 8, 8', TextColor=L['start_text'],
+                               Font=f"{L['font']}, 11, Bold")),
+        ('TaskBar.BackgroundBottom', dict(SizingMargins='1, 0, 3, 2')), ('TaskBar.BackgroundTop', dict(SizingMargins='1, 0, 3, 2')),
+        ('TaskBar.BackgroundLeft', dict(SizingMargins='3, 2, 0, 0')), ('TaskBar.BackgroundRight', dict(SizingMargins='3, 2, 0, 0')),
+        ('TrayNotifyHoriz::TrayNotify.Background', dict(SizingMargins='1, 1, 3, 2', ContentMargins='8, 10, 0, 0')),
+        ('TrayNotifyVert::TrayNotify.Background', dict(SizingMargins='3, 2, 1, 1', ContentMargins='0, 0, 8, 10')),
+        *((s, dict(SizingMargins='8, 8, 8, 8')) for s in (
+            'TaskBand::Toolbar.Button', 'TaskBand::Toolbar.DropdownButton', 'TaskBandVert::Toolbar.Button', 'TaskBandVert::Toolbar.DropdownButton',
+            'TaskBar::Toolbar.Button', 'TaskBar::Toolbar.DropdownButton', 'TaskBarVert::Toolbar.Button', 'TaskBarVert::Toolbar.DropdownButton',
+            'TaskBar::Rebar.Chevron', 'TaskBar::Rebar.ChevronVert', 'TaskBand.FlashButton', 'TaskBand.FlashButtonGroupMenu')),
+        ('StartMenu::Toolbar(Hot)', dict(TextColor=L['hot_text'])), ('StartMenu::MenuBand(Hot)', dict(TextColor=L['hot_text'])),
+        ('StartMenu::Toolbar.Button', dict(SizingMargins='7, 7, 7, 7')),
+    ]

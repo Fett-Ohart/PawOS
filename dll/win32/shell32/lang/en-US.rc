@@ -931,7 +931,7 @@ BEGIN
     IDS_OPEN_WITH_RECOMMENDED "Recommended Programs:"
     IDS_OPEN_WITH_OTHER "Other Programs:"
 
-    IDS_SHELL_ABOUT_AUTHORS "&Authors"
+    IDS_SHELL_ABOUT_AUTHORS "C&redits..."
     IDS_SHELL_ABOUT_BACK "< &Back"
     FCIDM_SHVIEW_NEW "Ne&w" /* A menu item with an ampersand */
     FCIDM_SHVIEW_NEWFOLDER "New &Folder"

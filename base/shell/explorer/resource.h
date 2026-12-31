@@ -141,6 +141,7 @@
 #define IDS_PAWSTART_REMOVE                         30619
 #define IDS_PAWSTART_FILES                          30620
 #define IDS_PAWSTART_SHOW                           30621
+#define IDS_PAWSTART_GAMES                          30650
 
 /*******************************************************************************\
 |*                              Control Resources                              *|

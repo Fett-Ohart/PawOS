@@ -18,7 +18,42 @@ static PGRAPHICS_DEVICE gpVgaGraphicsDevice;
 static PGRAPHICS_DEVICE gpGraphicsDeviceFirst = NULL;
 static PGRAPHICS_DEVICE gpGraphicsDeviceLast = NULL;
 static HSEMAPHORE ghsemGraphicsDeviceList;
+HSEMAPHORE ghsemMonitorDevices; /* Protects dwMonCnt and pvMonDev of all graphics devices */
 static ULONG giDevNum = 1;
+
+static
+VOID
+EngpFreeGraphicsDevice(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice)
+{
+    PDEVMODEINFO pdminfo;
+    ULONG i;
+
+    if (pGraphicsDevice->FileObject)
+        ObDereferenceObject(pGraphicsDevice->FileObject);
+
+    if (pGraphicsDevice->pvMonDev)
+    {
+        for (i = 0; i < pGraphicsDevice->dwMonCnt; i++)
+            ObDereferenceObject(pGraphicsDevice->pvMonDev[i].pdo);
+        ExFreePoolWithTag(pGraphicsDevice->pvMonDev, GDITAG_GDEVICE);
+    }
+
+    while (pGraphicsDevice->pdevmodeInfo)
+    {
+        pdminfo = pGraphicsDevice->pdevmodeInfo;
+        pGraphicsDevice->pdevmodeInfo = pdminfo->pdmiNext;
+        ExFreePoolWithTag(pdminfo, GDITAG_DEVMODE);
+    }
+
+    if (pGraphicsDevice->pDevModeList)
+        ExFreePoolWithTag(pGraphicsDevice->pDevModeList, GDITAG_GDEVICE);
+
+    if (pGraphicsDevice->pDiplayDrivers)
+        ExFreePoolWithTag(pGraphicsDevice->pDiplayDrivers, GDITAG_DRVSUP);
+
+    ExFreePoolWithTag(pGraphicsDevice, GDITAG_GDEVICE);
+}
 
 CODE_SEG("INIT")
 NTSTATUS
@@ -27,6 +62,10 @@ InitDeviceImpl(VOID)
 {
     ghsemGraphicsDeviceList = EngCreateSemaphore();
     if (!ghsemGraphicsDeviceList)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    ghsemMonitorDevices = EngCreateSemaphore();
+    if (!ghsemMonitorDevices)
         return STATUS_INSUFFICIENT_RESOURCES;
 
     return STATUS_SUCCESS;
@@ -166,8 +205,42 @@ EngpUnlinkGraphicsDevice(
                 pPrevGraphicsDevice->pNextGraphicsDevice = pToDelete->pNextGraphicsDevice;
             if (gpGraphicsDeviceLast == pToDelete)
                 gpGraphicsDeviceLast = pPrevGraphicsDevice;
+            if (gpPrimaryGraphicsDevice == pToDelete)
+                gpPrimaryGraphicsDevice = NULL;
+            if (gpVgaGraphicsDevice == pToDelete)
+                gpVgaGraphicsDevice = NULL;
         }
     }
+}
+
+/* Returns TRUE if the video device pwszNtDeviceName (\Device\VideoN) is
+ * already registered, either in the global list or as the VGA device that
+ * was detached from it and attached to another device. */
+static
+BOOLEAN
+EngpIsVideoDeviceRegistered(
+    _In_ PCWSTR pwszNtDeviceName)
+{
+    PGRAPHICS_DEVICE pGraphicsDevice;
+    BOOLEAN bFound = FALSE;
+
+    EngAcquireSemaphoreShared(ghsemGraphicsDeviceList);
+
+    for (pGraphicsDevice = gpGraphicsDeviceFirst;
+         pGraphicsDevice && !bFound;
+         pGraphicsDevice = pGraphicsDevice->pNextGraphicsDevice)
+    {
+        if (_wcsicmp(pGraphicsDevice->szNtDeviceName, pwszNtDeviceName) == 0 ||
+            (pGraphicsDevice->pVgaDevice &&
+             _wcsicmp(pGraphicsDevice->pVgaDevice->szNtDeviceName, pwszNtDeviceName) == 0))
+        {
+            bFound = TRUE;
+        }
+    }
+
+    EngReleaseSemaphore(ghsemGraphicsDeviceList);
+
+    return bFound;
 }
 
 /* Goal of this function is to:
@@ -182,8 +255,7 @@ NTSTATUS
 EngpUpdateGraphicsDeviceList(VOID)
 {
     ULONG iDevNum, ulMaxObjectNumber = 0;
-    WCHAR awcDeviceName[20], awcWinDeviceName[20];
-    UNICODE_STRING ustrDeviceName;
+    WCHAR awcDeviceName[20];
     WCHAR awcBuffer[256];
     NTSTATUS Status;
     PGRAPHICS_DEVICE pGraphicsDevice, pNewPrimaryGraphicsDevice = NULL;
@@ -212,13 +284,10 @@ EngpUpdateGraphicsDeviceList(VOID)
         /* Create the adapter's key name */
         _swprintf(awcDeviceName, L"\\Device\\Video%lu", iDevNum);
 
-        /* Create the display device name */
-        _swprintf(awcWinDeviceName, L"\\\\.\\DISPLAY%lu", iDevNum + 1);
-        RtlInitUnicodeString(&ustrDeviceName, awcWinDeviceName);
-
-        /* Check if the device exists already */
-        pGraphicsDevice = EngpFindGraphicsDevice(&ustrDeviceName, iDevNum);
-        if (pGraphicsDevice != NULL)
+        /* Check if the device exists already. Match on the NT device name:
+         * the \\.\DISPLAYn names are handed out in registration order and
+         * need not follow the \Device\VideoN numbering. */
+        if (EngpIsVideoDeviceRegistered(awcDeviceName))
         {
             continue;
         }
@@ -278,8 +347,7 @@ EngpUpdateGraphicsDeviceList(VOID)
                 pGraphicsDevice = pGraphicsDevice->pNextGraphicsDevice;
 
                 /* Free memory */
-                ExFreePoolWithTag(pToDelete->pDiplayDrivers, GDITAG_DRVSUP);
-                ExFreePoolWithTag(pToDelete, GDITAG_GDEVICE);
+                EngpFreeGraphicsDevice(pToDelete);
             }
             else
             {
@@ -319,11 +387,17 @@ EngpUpdateGraphicsDeviceList(VOID)
         gpPrimaryGraphicsDevice != gpVgaGraphicsDevice &&
         !gpPrimaryGraphicsDevice->pVgaDevice)
     {
-        /* Yes. Remove VGA device from global list, and attach it to primary device */
-        TRACE("Linking VGA device %S to primary device %S\n", gpVgaGraphicsDevice->szNtDeviceName, gpPrimaryGraphicsDevice->szNtDeviceName);
+        /* Yes. Remove VGA device from global list, and attach it to primary device.
+         * EngpUnlinkGraphicsDevice() clears gpVgaGraphicsDevice, so keep our own
+         * pointer and restore it: dropping it would leak the device with its
+         * exclusive video port handle still open. */
+        PGRAPHICS_DEVICE pVgaDevice = gpVgaGraphicsDevice;
+
+        TRACE("Linking VGA device %S to primary device %S\n", pVgaDevice->szNtDeviceName, gpPrimaryGraphicsDevice->szNtDeviceName);
         EngAcquireSemaphore(ghsemGraphicsDeviceList);
-        EngpUnlinkGraphicsDevice(gpVgaGraphicsDevice);
-        gpPrimaryGraphicsDevice->pVgaDevice = gpVgaGraphicsDevice;
+        EngpUnlinkGraphicsDevice(pVgaDevice);
+        gpPrimaryGraphicsDevice->pVgaDevice = pVgaDevice;
+        gpVgaGraphicsDevice = pVgaDevice;
         EngReleaseSemaphore(ghsemGraphicsDeviceList);
     }
 
@@ -416,6 +490,93 @@ EngpGetDisplayDriverParameters(
     return Status;
 }
 
+/* Is this display part of the desktop, and where? */
+VOID
+EngpGetDisplayAttachment(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _Out_ PBOOL pbAttach,
+    _Out_ PBOOL pbPosition,
+    _Out_ PPOINTL pptl)
+{
+    HKEY hKey;
+    DWORD dwAttach, x, y;
+
+    /* A display that we don't know yet becomes a part of the desktop */
+    *pbAttach = TRUE;
+    *pbPosition = FALSE;
+    pptl->x = pptl->y = 0;
+
+    hKey = EngpGetRegistryHandleFromDeviceMap(pGraphicsDevice);
+    if (!hKey)
+        return;
+
+    /* "Attach.RelativeX" alone means nothing: every mode change used to write
+     * a zero there. "Attach.ToDesktop" is only written with a real layout. */
+    if (RegReadDWORD(hKey, L"Attach.ToDesktop", &dwAttach))
+    {
+        *pbAttach = (dwAttach != 0);
+        if (dwAttach &&
+            RegReadDWORD(hKey, L"Attach.RelativeX", &x) &&
+            RegReadDWORD(hKey, L"Attach.RelativeY", &y))
+        {
+            *pbPosition = TRUE;
+            pptl->x = (LONG)x;
+            pptl->y = (LONG)y;
+        }
+    }
+
+    ZwClose(hKey);
+}
+
+VOID
+EngpSetDisplayAttachment(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _In_ BOOL bAttach,
+    _In_ POINTL ptl)
+{
+    HKEY hKey;
+
+    hKey = EngpGetRegistryHandleFromDeviceMap(pGraphicsDevice);
+    if (!hKey)
+        return;
+
+    RegWriteDWORD(hKey, L"Attach.ToDesktop", bAttach);
+    if (bAttach)
+    {
+        RegWriteDWORD(hKey, L"Attach.RelativeX", ptl.x);
+        RegWriteDWORD(hKey, L"Attach.RelativeY", ptl.y);
+    }
+    ZwClose(hKey);
+}
+
+/* Sets the DISPLAY_DEVICE_* flags that depend on the layout */
+VOID
+EngpUpdateDisplayFlags(
+    _In_ PMDEVOBJ pmdev)
+{
+    PGRAPHICS_DEVICE pGraphicsDevice;
+    ULONG i;
+
+    EngAcquireSemaphore(ghsemGraphicsDeviceList);
+
+    for (pGraphicsDevice = gpGraphicsDeviceFirst;
+         pGraphicsDevice;
+         pGraphicsDevice = pGraphicsDevice->pNextGraphicsDevice)
+    {
+        pGraphicsDevice->StateFlags &= ~(DISPLAY_DEVICE_PRIMARY_DEVICE | DISPLAY_DEVICE_ATTACHED_TO_DESKTOP);
+        for (i = 0; i < pmdev->cDev; i++)
+        {
+            if (pmdev->dev[i].pGraphicsDevice != pGraphicsDevice)
+                continue;
+            pGraphicsDevice->StateFlags |= DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
+            if (i == pmdev->iPrimary)
+                pGraphicsDevice->StateFlags |= DISPLAY_DEVICE_PRIMARY_DEVICE;
+        }
+    }
+
+    EngReleaseSemaphore(ghsemGraphicsDeviceList);
+}
+
 DWORD
 EngpGetDisplayDriverAccelerationLevel(
     _In_ PGRAPHICS_DEVICE pGraphicsDevice)
@@ -449,7 +610,7 @@ EngpGetDisplayDriverAccelerationLevel(
 }
 
 extern VOID
-UserRefreshDisplay(IN PPDEVOBJ ppdev);
+UserRefreshDisplay(VOID);
 
 // PVIDEO_WIN32K_CALLOUT
 VOID
@@ -480,7 +641,7 @@ VideoPortCallout(
             if (CallbackParams->Param == TRUE)
             {
                 /* Re-enable the display */
-                UserRefreshDisplay(gpmdev->ppdevGlobal);
+                UserRefreshDisplay();
             }
             else
             {
@@ -744,7 +905,7 @@ EngpRegisterGraphicsDevice(
     {
         ERR("Could not allocate string buffer\n");
         ASSERT(FALSE); // FIXME
-        ExFreePoolWithTag(pGraphicsDevice, GDITAG_GDEVICE);
+        EngpFreeGraphicsDevice(pGraphicsDevice);
         return NULL;
     }
 
@@ -775,17 +936,6 @@ EngpRegisterGraphicsDevice(
 
     /* Unlock loader */
     EngReleaseSemaphore(ghsemGraphicsDeviceList);
-
-    /* HACK: already in graphic mode; display wallpaper on this new display */
-    if (ScreenDeviceContext)
-    {
-        UNICODE_STRING DriverName = RTL_CONSTANT_STRING(L"DISPLAY");
-        UNICODE_STRING DisplayName;
-        HDC hdc;
-        RtlInitUnicodeString(&DisplayName, pGraphicsDevice->szWinDeviceName);
-        hdc = IntGdiCreateDC(&DriverName, &DisplayName, NULL, NULL, FALSE);
-        IntPaintDesktop(hdc);
-    }
 
     return pGraphicsDevice;
 }

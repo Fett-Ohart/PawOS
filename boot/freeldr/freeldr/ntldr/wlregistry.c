@@ -218,7 +218,14 @@ LoadAlternateHive:
 
     // FIXME: Load SYSTEM.SAV if GUI setup installation is still in progress
 
-    /* Initialize the 'CurrentControlSet' link */
+    /* Initialize the 'CurrentControlSet' link. When the user asked for the
+     * last known good configuration, use that one if there is one. */
+    if (!Setup && (BootOptionChoice == LKG_CONFIG))
+    {
+        if (RegInitCurrentControlSet(TRUE))
+            return TRUE;
+        UiMessageBox("There is no last known good configuration yet.\nStarting normally.");
+    }
     if (!RegInitCurrentControlSet(FALSE))
     {
         UiMessageBox("Initializing CurrentControlSet link failed!");
@@ -558,7 +565,11 @@ WinLdrLoadNLSData(
     //
     // THIS IS a HACK and should be replaced by actually loading the OEMHAL file!
     //
+#if (NTDDI_VERSION < NTDDI_WIN8)
+    /* _LOADER_PARAMETER_BLOCK.OemFontFile was removed at NTDDI_WIN8
+     * (see sdk/include/reactos/arc/arc.h:852). */
     LoaderBlock->OemFontFile = VaToPa(LoaderBlock->NlsData->UnicodeCodePageData);
+#endif
 
     /* Convert NlsTables address to VA */
     LoaderBlock->NlsData = PaToVa(LoaderBlock->NlsData);

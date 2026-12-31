@@ -557,9 +557,9 @@ FstubDbgPrintDriveLayoutEx(
         {
             if (DriveLayout->PartitionCount % NUM_PARTITION_TABLE_ENTRIES != 0)
             {
-                DbgPrint("  Warning: Partition count isn't a 4-factor: %lu!\n", DriveLayout->PartitionCount);
+                DPRINT("  Warning: Partition count isn't a 4-factor: %lu!\n", DriveLayout->PartitionCount);
             }
-            DbgPrint("  Signature: %8.8x\n", DriveLayout->Mbr.Signature);
+            DPRINT("  Signature: %8.8x\n", DriveLayout->Mbr.Signature);
             for (i = 0; i < DriveLayout->PartitionCount; i++)
             {
                 FstubDbgPrintPartitionEx(DriveLayout->PartitionEntry, i);
@@ -571,10 +571,10 @@ FstubDbgPrintDriveLayoutEx(
         {
             CHAR Guid[EFI_GUID_STRING_SIZE];
             FstubDbgGuidToString(&(DriveLayout->Gpt.DiskId), Guid);
-            DbgPrint("  DiskId: %s\n", Guid);
-            DbgPrint("  StartingUsableOffset: %I64x\n", DriveLayout->Gpt.StartingUsableOffset.QuadPart);
-            DbgPrint("  UsableLength: %I64x\n", DriveLayout->Gpt.UsableLength.QuadPart);
-            DbgPrint("  MaxPartitionCount: %lu\n", DriveLayout->Gpt.MaxPartitionCount);
+            DPRINT("  DiskId: %s\n", Guid);
+            DPRINT("  StartingUsableOffset: %I64x\n", DriveLayout->Gpt.StartingUsableOffset.QuadPart);
+            DPRINT("  UsableLength: %I64x\n", DriveLayout->Gpt.UsableLength.QuadPart);
+            DPRINT("  MaxPartitionCount: %lu\n", DriveLayout->Gpt.MaxPartitionCount);
             for (i = 0; i < DriveLayout->PartitionCount; i++)
             {
                 FstubDbgPrintPartitionEx(DriveLayout->PartitionEntry, i);
@@ -583,7 +583,7 @@ FstubDbgPrintDriveLayoutEx(
         }
 
         default:
-            DbgPrint("  Unsupported partition style: %lu\n", DriveLayout->PartitionStyle);
+            DPRINT("  Unsupported partition style: %lu\n", DriveLayout->PartitionStyle);
     }
 }
 
@@ -599,33 +599,33 @@ FstubDbgPrintPartitionEx(
     {
         case PARTITION_STYLE_MBR:
         {
-            DbgPrint("  StartingOffset: %I64x\n", PartitionEntry[PartitionNumber].StartingOffset.QuadPart);
-            DbgPrint("  PartitionLength: %I64x\n", PartitionEntry[PartitionNumber].PartitionLength.QuadPart);
-            DbgPrint("  RewritePartition: %u\n", PartitionEntry[PartitionNumber].RewritePartition);
-            DbgPrint("  PartitionType: %02x\n", PartitionEntry[PartitionNumber].Mbr.PartitionType);
-            DbgPrint("  BootIndicator: %u\n", PartitionEntry[PartitionNumber].Mbr.BootIndicator);
-            DbgPrint("  RecognizedPartition: %u\n", PartitionEntry[PartitionNumber].Mbr.RecognizedPartition);
-            DbgPrint("  HiddenSectors: %lu\n", PartitionEntry[PartitionNumber].Mbr.HiddenSectors);
+            DPRINT("  StartingOffset: %I64x\n", PartitionEntry[PartitionNumber].StartingOffset.QuadPart);
+            DPRINT("  PartitionLength: %I64x\n", PartitionEntry[PartitionNumber].PartitionLength.QuadPart);
+            DPRINT("  RewritePartition: %u\n", PartitionEntry[PartitionNumber].RewritePartition);
+            DPRINT("  PartitionType: %02x\n", PartitionEntry[PartitionNumber].Mbr.PartitionType);
+            DPRINT("  BootIndicator: %u\n", PartitionEntry[PartitionNumber].Mbr.BootIndicator);
+            DPRINT("  RecognizedPartition: %u\n", PartitionEntry[PartitionNumber].Mbr.RecognizedPartition);
+            DPRINT("  HiddenSectors: %lu\n", PartitionEntry[PartitionNumber].Mbr.HiddenSectors);
             break;
         }
 
         case PARTITION_STYLE_GPT:
         {
             CHAR Guid[EFI_GUID_STRING_SIZE];
-            DbgPrint("  StartingOffset: %I64x\n", PartitionEntry[PartitionNumber].StartingOffset.QuadPart);
-            DbgPrint("  PartitionLength: %I64x\n", PartitionEntry[PartitionNumber].PartitionLength.QuadPart);
-            DbgPrint("  RewritePartition: %u\n", PartitionEntry[PartitionNumber].RewritePartition);
+            DPRINT("  StartingOffset: %I64x\n", PartitionEntry[PartitionNumber].StartingOffset.QuadPart);
+            DPRINT("  PartitionLength: %I64x\n", PartitionEntry[PartitionNumber].PartitionLength.QuadPart);
+            DPRINT("  RewritePartition: %u\n", PartitionEntry[PartitionNumber].RewritePartition);
             FstubDbgGuidToString(&(PartitionEntry[PartitionNumber].Gpt.PartitionType), Guid);
-            DbgPrint("  PartitionType: %s\n", Guid);
+            DPRINT("  PartitionType: %s\n", Guid);
             FstubDbgGuidToString(&(PartitionEntry[PartitionNumber].Gpt.PartitionId), Guid);
-            DbgPrint("  PartitionId: %s\n", Guid);
-            DbgPrint("  Attributes: %I64x\n", PartitionEntry[PartitionNumber].Gpt.Attributes);
-            DbgPrint("  Name: %ws\n", PartitionEntry[PartitionNumber].Gpt.Name);
+            DPRINT("  PartitionId: %s\n", Guid);
+            DPRINT("  Attributes: %I64x\n", PartitionEntry[PartitionNumber].Gpt.Attributes);
+            DPRINT("  Name: %ws\n", PartitionEntry[PartitionNumber].Gpt.Name);
             break;
         }
 
         default:
-            DbgPrint("  Unsupported partition style: %ld\n", PartitionEntry[PartitionNumber].PartitionStyle);
+            DPRINT("  Unsupported partition style: %ld\n", PartitionEntry[PartitionNumber].PartitionStyle);
     }
 }
 
@@ -637,27 +637,27 @@ FstubDbgPrintSetPartitionEx(
     PAGED_CODE();
 
     DPRINT("FSTUB: SET_PARTITION_INFORMATION_EX: %p\n", PartitionEntry);
-    DbgPrint("Modifying partition %lu\n", PartitionNumber);
+    DPRINT("Modifying partition %lu\n", PartitionNumber);
     switch (PartitionEntry->PartitionStyle)
     {
         case PARTITION_STYLE_MBR:
-            DbgPrint("  PartitionType: %02x\n", PartitionEntry->Mbr.PartitionType);
+            DPRINT("  PartitionType: %02x\n", PartitionEntry->Mbr.PartitionType);
             break;
 
         case PARTITION_STYLE_GPT:
         {
             CHAR Guid[EFI_GUID_STRING_SIZE];
             FstubDbgGuidToString(&(PartitionEntry->Gpt.PartitionType), Guid);
-            DbgPrint("  PartitionType: %s\n", Guid);
+            DPRINT("  PartitionType: %s\n", Guid);
             FstubDbgGuidToString(&(PartitionEntry->Gpt.PartitionId), Guid);
-            DbgPrint("  PartitionId: %s\n", Guid);
-            DbgPrint("  Attributes: %I64x\n", PartitionEntry->Gpt.Attributes);
-            DbgPrint("  Name: %ws\n", PartitionEntry->Gpt.Name);
+            DPRINT("  PartitionId: %s\n", Guid);
+            DPRINT("  Attributes: %I64x\n", PartitionEntry->Gpt.Attributes);
+            DPRINT("  Name: %ws\n", PartitionEntry->Gpt.Name);
             break;
         }
 
         default:
-            DbgPrint("  Unsupported partition style: %ld\n", PartitionEntry->PartitionStyle);
+            DPRINT("  Unsupported partition style: %ld\n", PartitionEntry->PartitionStyle);
     }
 }
 
@@ -1624,6 +1624,120 @@ FstubWriteHeaderEFI(IN PDISK_INFORMATION Disk,
                             Disk->Buffer);
 }
 
+/*
+ * Decide in which slot of the table each partition goes. A partition that is on
+ * the disk already keeps its slot, even when there are unused ones before it:
+ * other systems number their partitions by it (sda3 must not become sda2).
+ * The order of the slots stays the order of PartitionEntries, since everything
+ * else here counts only the used ones. If that can't be done, there's no gap.
+ *
+ * Slots[i] receives the index in PartitionEntries plus one, or 0 if unused.
+ */
+static
+VOID
+FstubChooseSlotsEFI(IN PDISK_INFORMATION Disk,
+                    IN ULONG MaxPartitionCount,
+                    IN ULONG PartitionCount,
+                    IN PPARTITION_INFORMATION_EX PartitionEntries,
+                    OUT PULONG Slots)
+{
+    PEFI_PARTITION_HEADER EfiHeader;
+    PEFI_PARTITION_ENTRY Entry;
+    ULONGLONG EntriesLBA;
+    ULONG i, j, Next, NumberOfEntries, PerSector;
+    PULONG OldSlots = Slots + MaxPartitionCount; /* By partition: its slot plus one */
+
+    PAGED_CODE();
+
+    RtlZeroMemory(Slots, 2 * MaxPartitionCount * sizeof(ULONG));
+
+    /* Look the partitions up in the table that is on the disk */
+    if (NT_SUCCESS(FstubReadHeaderEFI(Disk, FALSE, &EfiHeader)))
+    {
+        /* The header is in the buffer that we read into below */
+        EntriesLBA = EfiHeader->PartitionEntryLBA;
+        NumberOfEntries = min(EfiHeader->NumberOfEntries, MaxPartitionCount);
+        PerSector = Disk->SectorSize / PARTITION_ENTRY_SIZE;
+
+        for (i = 0; i < NumberOfEntries; i++)
+        {
+            if (i % PerSector == 0 &&
+                !NT_SUCCESS(FstubReadSector(Disk->DeviceObject,
+                                            Disk->SectorSize,
+                                            EntriesLBA + i / PerSector,
+                                            Disk->Buffer)))
+            {
+                break;
+            }
+
+            Entry = &((PEFI_PARTITION_ENTRY)Disk->Buffer)[i % PerSector];
+            if (IsEqualGUID(&Entry->PartitionType, &PARTITION_ENTRY_UNUSED_GUID))
+                continue;
+
+            for (j = 0; j < PartitionCount; j++)
+            {
+                if (OldSlots[j] == 0 &&
+                    !IsEqualGUID(&PartitionEntries[j].Gpt.PartitionType, &PARTITION_ENTRY_UNUSED_GUID) &&
+                    IsEqualGUID(&PartitionEntries[j].Gpt.PartitionId, &Entry->UniquePartition))
+                {
+                    OldSlots[j] = i + 1;
+                    break;
+                }
+            }
+        }
+    }
+
+    for (i = 0, Next = 0; i < PartitionCount; i++)
+    {
+        if (IsEqualGUID(&PartitionEntries[i].Gpt.PartitionType, &PARTITION_ENTRY_UNUSED_GUID))
+            continue;
+
+        if (OldSlots[i] != 0)
+        {
+            /* The order changed, or a new partition took its slot */
+            if (OldSlots[i] <= Next)
+                break;
+            Next = OldSlots[i] - 1;
+        }
+        if (Next >= MaxPartitionCount)
+            break;
+        Slots[Next++] = i + 1;
+    }
+    if (i == PartitionCount)
+        return;
+
+    /* That didn't work out: one after the other */
+    RtlZeroMemory(Slots, MaxPartitionCount * sizeof(ULONG));
+    for (i = 0, Next = 0; i < PartitionCount; i++)
+    {
+        if (!IsEqualGUID(&PartitionEntries[i].Gpt.PartitionType, &PARTITION_ENTRY_UNUSED_GUID))
+            Slots[Next++] = i + 1;
+    }
+}
+
+/* Not every drive has a cache to flush, so nobody has to care about the result */
+static
+VOID
+FstubFlushDisk(IN PDEVICE_OBJECT DeviceObject)
+{
+    PIRP Irp;
+    KEVENT Event;
+    IO_STATUS_BLOCK IoStatusBlock;
+
+    PAGED_CODE();
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Irp = IoBuildSynchronousFsdRequest(IRP_MJ_FLUSH_BUFFERS,
+                                       DeviceObject,
+                                       NULL,
+                                       0,
+                                       NULL,
+                                       &Event,
+                                       &IoStatusBlock);
+    if (Irp && IoCallDriver(DeviceObject, Irp) == STATUS_PENDING)
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+}
+
 NTSTATUS
 NTAPI
 FstubWritePartitionTableEFI(IN PDISK_INFORMATION Disk,
@@ -1637,7 +1751,8 @@ FstubWritePartitionTableEFI(IN PDISK_INFORMATION Disk,
 {
     NTSTATUS Status;
     EFI_PARTITION_ENTRY Entry;
-    ULONG i, WrittenPartitions, SectoredPartitionEntriesSize, PartitionEntryCRC32;
+    ULONG i, SectoredPartitionEntriesSize, PartitionEntryCRC32;
+    PULONG Slots;
 
     PAGED_CODE();
 
@@ -1649,34 +1764,23 @@ FstubWritePartitionTableEFI(IN PDISK_INFORMATION Disk,
     /* Count how much sectors we'll have to read to read the whole partition table */
     SectoredPartitionEntriesSize = (MaxPartitionCount * PARTITION_ENTRY_SIZE) / Disk->SectorSize;
 
-    for (i = 0, WrittenPartitions = 0; i < PartitionCount; i++)
+    Slots = ExAllocatePoolWithTag(NonPagedPool, 2 * MaxPartitionCount * sizeof(ULONG), TAG_FSTUB);
+    if (!Slots)
     {
-        /* Skip unused partition */
-        if (IsEqualGUID(&PartitionEntries[i].Gpt.PartitionType, &PARTITION_ENTRY_UNUSED_GUID))
-            continue;
-
-        /* Copy the entry in the partition entry format */
-        FstubCopyEntryEFI(&Entry, &PartitionEntries[i], Disk->SectorSize);
-        /* Then write the entry to the disk */
-        Status = FstubWriteEntryEFI(Disk,
-                                    SectoredPartitionEntriesSize,
-                                    WrittenPartitions,
-                                    &Entry,
-                                    WriteBackupTable,
-                                    FALSE,
-                                    &PartitionEntryCRC32);
-        if (!NT_SUCCESS(Status))
-        {
-            return Status;
-        }
-        WrittenPartitions++;
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
+    FstubChooseSlotsEFI(Disk, MaxPartitionCount, PartitionCount, PartitionEntries, Slots);
+    RtlZeroMemory(Disk->Buffer, Disk->SectorSize);
 
-    /* Zero the buffer to write zeros to the disk */
-    RtlZeroMemory(&Entry, sizeof(EFI_PARTITION_ENTRY));
-    /* Write the disks with zeros for every unused remaining partition entry */
-    for (i = WrittenPartitions; i < MaxPartitionCount; i++)
+    for (i = 0; i < MaxPartitionCount; i++)
     {
+        /* Copy the entry in the partition entry format, or write zeros if it's unused */
+        if (Slots[i] != 0)
+            FstubCopyEntryEFI(&Entry, &PartitionEntries[Slots[i] - 1], Disk->SectorSize);
+        else
+            RtlZeroMemory(&Entry, sizeof(EFI_PARTITION_ENTRY));
+
+        /* Then write the entry to the disk */
         Status = FstubWriteEntryEFI(Disk,
                                     SectoredPartitionEntriesSize,
                                     i,
@@ -1686,19 +1790,29 @@ FstubWritePartitionTableEFI(IN PDISK_INFORMATION Disk,
                                     &PartitionEntryCRC32);
         if (!NT_SUCCESS(Status))
         {
+            ExFreePoolWithTag(Slots, TAG_FSTUB);
             return Status;
         }
     }
+    ExFreePoolWithTag(Slots, TAG_FSTUB);
 
     /* Once we're done, write the GPT header */
-    return FstubWriteHeaderEFI(Disk,
-                               SectoredPartitionEntriesSize,
-                               DiskGUID,
-                               MaxPartitionCount,
-                               FirstUsableLBA,
-                               LastUsableLBA,
-                               PartitionEntryCRC32,
-                               WriteBackupTable);
+    Status = FstubWriteHeaderEFI(Disk,
+                                 SectoredPartitionEntriesSize,
+                                 DiskGUID,
+                                 MaxPartitionCount,
+                                 FirstUsableLBA,
+                                 LastUsableLBA,
+                                 PartitionEntryCRC32,
+                                 WriteBackupTable);
+
+    /*
+     * Have the drive write this copy for good before the other one gets changed,
+     * so that a power cut leaves at least one of them whole.
+     */
+    if (NT_SUCCESS(Status))
+        FstubFlushDisk(Disk->DeviceObject);
+    return Status;
 }
 
 NTSTATUS

@@ -22,6 +22,7 @@
 #define MI_DEBUG_MAPPING                (PVOID)0xFFFFF89FFFFFF000ULL // FIXME should be allocated from System PTEs
 #define MI_PAGED_POOL_START             (PVOID)0xFFFFF8A000000000ULL // 128 GB paged pool [MiVaPagedPool]
 //#define MI_PAGED_POOL_END                    0xFFFFF8BFFFFFFFFFULL
+#define MI_PAGED_POOL_SIZE                     (128ULL * 1024 * 1024 * 1024) // 128 GB paged pool VA window
 //#define MI_SESSION_SPACE_START               0xFFFFF90000000000ULL // 512 GB session space [MiVaSessionSpace]
 //#define MI_SESSION_VIEW_END                    0xFFFFF97FFF000000ULL
 #define MI_SESSION_SPACE_END                   0xFFFFF98000000000ULL
@@ -101,7 +102,17 @@
 #define MI_MAKE_CLEAN_PAGE(x)      ((x)->u.Hard.Dirty = 0)
 #define MI_MAKE_ACCESSED_PAGE(x)   ((x)->u.Hard.Accessed = 1)
 #define MI_IS_PAGE_LARGE(x)        ((x)->u.Hard.LargePage == 1)
-#if !defined(CONFIG_SMP)
+/* Hardware R/W lives at bit 1 on amd64 regardless of NTDDI.  ReactOS's
+ * MmProtectToPteMask[] sets PTE_READWRITE=0x2 (hardware bit 1) for
+ * MM_READWRITE, so MI_IS_PAGE_WRITEABLE / MI_MAKE_WRITE_PAGE must read and
+ * write the bit-1 field too or probes will think every R/W user page is
+ * read-only.  The NDK MMPTE_HARDWARE struct renames bit 1 to `Dirty1` at
+ * NTDDI_LONGHORN+ for software dirty-tracking purposes - we ignore that
+ * layering here because the MM on our side is the one that owns the bit
+ * and treats it strictly as the hardware R/W permission. */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#define MI_IS_PAGE_WRITEABLE(x)    ((x)->u.Hard.Dirty1 == 1)
+#elif !defined(CONFIG_SMP)
 #define MI_IS_PAGE_WRITEABLE(x)    ((x)->u.Hard.Write == 1)
 #else
 #define MI_IS_PAGE_WRITEABLE(x)    ((x)->u.Hard.Writable == 1)
@@ -110,7 +121,9 @@
 #define MI_IS_PAGE_EXECUTABLE(x)   ((x)->u.Hard.NoExecute == 0)
 #define MI_IS_PAGE_DIRTY(x)        ((x)->u.Hard.Dirty == 1)
 #define MI_MAKE_OWNER_PAGE(x)      ((x)->u.Hard.Owner = 1)
-#if !defined(CONFIG_SMP)
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#define MI_MAKE_WRITE_PAGE(x)      ((x)->u.Hard.Dirty1 = 1)
+#elif !defined(CONFIG_SMP)
 #define MI_MAKE_WRITE_PAGE(x)      ((x)->u.Hard.Write = 1)
 #else
 #define MI_MAKE_WRITE_PAGE(x)      ((x)->u.Hard.Writable = 1)

@@ -30,9 +30,12 @@
 
 #include <tlhelp32.h>
 
-/* Redefine NTDDI_VERSION to 2K3 SP1 to get correct NDK definitions */
-#undef NTDDI_VERSION
-#define NTDDI_VERSION NTDDI_WS03SP1
+/* NTDDI_VERSION is set globally from REACTOS_TARGET_NT - do not override here.
+ * Forcing WS03SP1 caused SYSTEM_PERFORMANCE_INFORMATION (and other NDK structs)
+ * to be the pre-Vista size, while ntoskrnl/HAL/win32k all use the configured
+ * NTDDI level. The size mismatch made NtQuerySystemInformation reject calls
+ * from kernel32 (e.g. GlobalMemoryStatusEx → "RAM not shown" in System
+ * Properties on NT6.1). Same root-cause fix as win32ss/pch.h. */
 
 #define NTOS_MODE_USER
 #include <ndk/cmfuncs.h>
@@ -80,5 +83,9 @@
 /* Undo hacks in wine/unicode.h */
 #define wcsicmp strcmpiW
 #define wcsnicmp strncmpiW
+
+/* WOW64 */
+#include "../../ntdll/wow64/ntdll32.h"
+#include "../../wow64/wine/struct32.h"
 
 #endif /* __K32_H */

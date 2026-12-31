@@ -154,7 +154,7 @@ BOOL WINAPI User32InitializeImmEntryTable(DWORD magic)
 static BOOL User32CanSetImeWindowToImc(HIMC hIMC, HWND hImeWnd)
 {
     PIMC pIMC = ValidateHandle(hIMC, TYPE_INPUTCONTEXT);
-    return pIMC && (!pIMC->hImeWnd || pIMC->hImeWnd == hImeWnd || !ValidateHwnd(pIMC->hImeWnd));
+    return pIMC && (!pIMC->hImeWnd || WOW64_CAST_TO_HANDLE(pIMC->hImeWnd) == hImeWnd || !ValidateHwnd(WOW64_CAST_TO_HANDLE(pIMC->hImeWnd)));
 }
 
 static BOOL User32GetImeShowStatus(VOID)
@@ -209,7 +209,7 @@ static VOID User32NotifyOpenStatus(PIMEUI pimeui, HWND hwndIMC, BOOL bOpen)
 static VOID User32SetImeWindowOfImc(HIMC hIMC, HWND hImeWnd)
 {
     PIMC pIMC = ValidateHandle(hIMC, TYPE_INPUTCONTEXT);
-    if (!pIMC || pIMC->hImeWnd == hImeWnd)
+    if (!pIMC || WOW64_CAST_TO_HANDLE(pIMC->hImeWnd) == hImeWnd)
         return;
 
     NtUserUpdateInputContext(hIMC, UIC_IMEWINDOW, (ULONG_PTR)hImeWnd);
@@ -342,7 +342,7 @@ static INT ImeWnd_OnCreate(PIMEUI pimeui, LPCREATESTRUCT lpCS)
     pParentWnd = ValidateHwnd(lpCS->hwndParent);
     if (pParentWnd)
     {
-        hIMC = pParentWnd->hImc;
+        hIMC = WOW64_CAST_TO_HANDLE(pParentWnd->hImc);
         if (hIMC && !User32CanSetImeWindowToImc(hIMC, UserHMGetHandle(pWnd)))
             hIMC = NULL;
     }
@@ -354,7 +354,7 @@ static INT ImeWnd_OnCreate(PIMEUI pimeui, LPCREATESTRUCT lpCS)
     pimeui->fActivate = FALSE;
     pimeui->fDestroy = FALSE;
     pimeui->hwndIMC = NULL;
-    pimeui->hKL = GetWin32ClientInfo()->hKL;
+    pimeui->hKL = WOW64_CAST_TO_HANDLE(GetWin32ClientInfo()->hKL);
     pimeui->fCtrlShowStatus = TRUE;
     pimeui->dwLastStatus = 0;
 
@@ -564,7 +564,7 @@ static VOID FASTCALL User32SetImeActivenessOfWindow(HWND hWnd, BOOL bActive)
 VOID FASTCALL CtfLoadThreadLayout(PIMEUI pimeui)
 {
     IMM_FN(CtfImmTIMActivate)(pimeui->hKL);
-    pimeui->hKL = GetWin32ClientInfo()->hKL;
+    pimeui->hKL = WOW64_CAST_TO_HANDLE(GetWin32ClientInfo()->hKL);
     IMM_FN(ImmLoadIME)(pimeui->hKL);
     pimeui->hwndUI = NULL;
 }
@@ -864,7 +864,7 @@ LRESULT ImeWnd_OnImeSetContext(PIMEUI pimeui, WPARAM wParam, LPARAM lParam)
             pwndOwner = ValidateHwnd(hwndOwner);
             if (pwndOwner)
             {
-                User32UpdateImcOfImeUI(pimeui, pwndOwner->hImc);
+                User32UpdateImcOfImeUI(pimeui, WOW64_CAST_TO_HANDLE(pwndOwner->hImc));
 
                 if (pimeui->hwndUI)
                     SetWindowLongPtrW(pimeui->hwndUI, IMMGWLP_IMC, (LONG_PTR)pwndOwner->hImc);
@@ -1163,7 +1163,11 @@ BOOL WINAPI UpdatePerUserImmEnabling(VOID)
     BOOL ret;
 
     ret = NtUserCallNoParam(NOPARAM_ROUTINE_UPDATEPERUSERIMMENABLING);
+#if !defined(BUILD_WOW6432)
     if (!ret || !(gpsi->dwSRVIFlags & SRVINFO_IMM32))
+#else
+    if (!ret || !(WOW64_READ_ULONG_FIELD(gpsi, SERVERINFO, dwSRVIFlags) & SRVINFO_IMM32))
+#endif
         return FALSE;
 
     imm32 = GetModuleHandleW(L"imm32.dll");

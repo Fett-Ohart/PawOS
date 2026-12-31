@@ -451,8 +451,9 @@ static HRESULT WINAPI OleObject_GetClientSite(IOleObject *iface, IOleClientSite 
 static HRESULT WINAPI OleObject_SetHostNames(IOleObject *iface, LPCOLESTR szContainerApp, LPCOLESTR szContainerObj)
 {
     HTMLDocument *This = impl_from_IOleObject(iface);
-    FIXME("(%p)->(%s %s)\n", This, debugstr_w(szContainerApp), debugstr_w(szContainerObj));
-    return E_NOTIMPL;
+    /* Only an embedded object with a window of its own shows these names */
+    TRACE("(%p)->(%s %s)\n", This, debugstr_w(szContainerApp), debugstr_w(szContainerObj));
+    return S_OK;
 }
 
 static HRESULT WINAPI OleObject_Close(IOleObject *iface, DWORD dwSaveOption)
@@ -587,15 +588,27 @@ static HRESULT WINAPI OleObject_GetUserType(IOleObject *iface, DWORD dwFormOfTyp
 static HRESULT WINAPI OleObject_SetExtent(IOleObject *iface, DWORD dwDrawAspect, SIZEL *psizel)
 {
     HTMLDocument *This = impl_from_IOleObject(iface);
-    FIXME("(%p)->(%d %p)\n", This, dwDrawAspect, psizel);
-    return E_NOTIMPL;
+
+    TRACE("(%p)->(%d %p)\n", This, dwDrawAspect, psizel);
+
+    if(dwDrawAspect != DVASPECT_CONTENT || !psizel)
+        return E_INVALIDARG;
+
+    This->doc_obj->extent = *psizel;
+    return S_OK;
 }
 
 static HRESULT WINAPI OleObject_GetExtent(IOleObject *iface, DWORD dwDrawAspect, SIZEL *psizel)
 {
     HTMLDocument *This = impl_from_IOleObject(iface);
-    FIXME("(%p)->(%d %p)\n", This, dwDrawAspect, psizel);
-    return E_NOTIMPL;
+
+    TRACE("(%p)->(%d %p)\n", This, dwDrawAspect, psizel);
+
+    if(dwDrawAspect != DVASPECT_CONTENT || !psizel)
+        return E_INVALIDARG;
+
+    *psizel = This->doc_obj->extent;
+    return S_OK;
 }
 
 static HRESULT WINAPI OleObject_Advise(IOleObject *iface, IAdviseSink *pAdvSink, DWORD *pdwConnection)
@@ -646,8 +659,14 @@ static HRESULT WINAPI OleObject_EnumAdvise(IOleObject *iface, IEnumSTATDATA **pp
 static HRESULT WINAPI OleObject_GetMiscStatus(IOleObject *iface, DWORD dwAspect, DWORD *pdwStatus)
 {
     HTMLDocument *This = impl_from_IOleObject(iface);
-    FIXME("(%p)->(%d %p)\n", This, dwAspect, pdwStatus);
-    return E_NOTIMPL;
+    TRACE("(%p)->(%d %p)\n", This, dwAspect, pdwStatus);
+
+    if(!pdwStatus)
+        return E_INVALIDARG;
+
+    *pdwStatus = OLEMISC_RECOMPOSEONRESIZE | OLEMISC_CANTLINKINSIDE | OLEMISC_INSIDEOUT |
+                 OLEMISC_ACTIVATEWHENVISIBLE | OLEMISC_SETCLIENTSITEFIRST;
+    return S_OK;
 }
 
 static HRESULT WINAPI OleObject_SetColorScheme(IOleObject *iface, LOGPALETTE *pLogpal)
@@ -980,15 +999,27 @@ static ULONG WINAPI ObjectWithSite_Release(IObjectWithSite *iface)
 static HRESULT WINAPI ObjectWithSite_SetSite(IObjectWithSite *iface, IUnknown *pUnkSite)
 {
     HTMLDocument *This = impl_from_IObjectWithSite(iface);
-    FIXME("(%p)->(%p)\n", This, pUnkSite);
-    return E_NOTIMPL;
+    TRACE("(%p)->(%p)\n", This, pUnkSite);
+
+    if(pUnkSite)
+        IUnknown_AddRef(pUnkSite);
+    if(This->doc_obj->site)
+        IUnknown_Release(This->doc_obj->site);
+    This->doc_obj->site = pUnkSite;
+    return S_OK;
 }
 
 static HRESULT WINAPI ObjectWithSite_GetSite(IObjectWithSite* iface, REFIID riid, PVOID *ppvSite)
 {
     HTMLDocument *This = impl_from_IObjectWithSite(iface);
-    FIXME("(%p)->(%p)\n", This, ppvSite);
-    return E_NOTIMPL;
+    TRACE("(%p)->(%s %p)\n", This, debugstr_guid(riid), ppvSite);
+
+    if(!ppvSite)
+        return E_POINTER;
+    *ppvSite = NULL;
+    if(!This->doc_obj->site)
+        return E_FAIL;
+    return IUnknown_QueryInterface(This->doc_obj->site, riid, ppvSite);
 }
 
 static const IObjectWithSiteVtbl ObjectWithSiteVtbl = {

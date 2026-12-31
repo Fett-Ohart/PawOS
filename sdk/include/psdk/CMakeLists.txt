@@ -113,8 +113,14 @@ list(APPEND SOURCE
     inspectable.idl
     mediaobj.idl
     metahost.idl
+    evr.idl
+    evr9.idl
+    mfd3d12.idl
     mfidl.idl
+    mfmediaengine.idl
     mfobjects.idl
+    mfplay.idl
+    mfreadwrite.idl
     mftransform.idl
     mimeinfo.idl
     mimeole.idl
@@ -135,6 +141,7 @@ list(APPEND SOURCE
     natupnp.idl
     netcon.idl
     netfw.idl
+    netlistmgr.idl
     oaidl.idl
     objectarray.idl
     objidl.idl

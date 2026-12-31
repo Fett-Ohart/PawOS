@@ -672,6 +672,8 @@ IntEngBitBlt(
     RECTL rclClipped;
     RECTL rclSrc;
     RECTL rclSrcClipped;
+    POINTL ptlMask;
+    POINTL *pptlAdjustedMask;
     POINTL ptlBrush;
     PFN_DrvBitBlt pfnBitBlt;
     LONG lTmp;
@@ -713,16 +715,44 @@ IntEngBitBlt(
     else
         pco = (CLIPOBJ *)&gxcoTrivial;
 
+    if (pptlMask)
+    {
+        ptlMask.x = pptlMask->x + rclClipped.left - prclTrg->left;
+        ptlMask.y = pptlMask->y + rclClipped.top - prclTrg->top;
+        pptlAdjustedMask = &ptlMask;
+    }
+    else
+    {
+        pptlAdjustedMask = NULL;
+    }
+
     if (ROP4_USES_SOURCE(Rop4))
     {
         ASSERT(psoSrc);
         psurfSrc = CONTAINING_RECORD(psoSrc, SURFACE, SurfObj);
 
         /* Calculate source rect */
-        rclSrc.left = pptlSrc->x + rclClipped.left - prclTrg->left;
-        rclSrc.top = pptlSrc->y + rclClipped.top - prclTrg->top;
-        rclSrc.right = rclSrc.left + rclClipped.right - rclClipped.left;
-        rclSrc.bottom = rclSrc.top + rclClipped.bottom - rclClipped.top;
+        if (bLeftToRight)
+        {
+            rclSrc.right = pptlSrc->x - (rclClipped.left - prclTrg->right);
+            rclSrc.left = rclSrc.right - (rclClipped.right - rclClipped.left);
+        }
+        else
+        {
+            rclSrc.left = pptlSrc->x + rclClipped.left - prclTrg->left;
+            rclSrc.right = rclSrc.left + rclClipped.right - rclClipped.left;
+        }
+
+        if (bTopToBottom)
+        {
+            rclSrc.bottom = pptlSrc->y - (rclClipped.top - prclTrg->bottom);
+            rclSrc.top = rclSrc.bottom - (rclClipped.bottom - rclClipped.top);
+        }
+        else
+        {
+            rclSrc.top = pptlSrc->y + rclClipped.top - prclTrg->top;
+            rclSrc.bottom = rclSrc.top + rclClipped.bottom - rclClipped.top;
+        }
 
         /* Clip the source rect against the size of the source surface */
         if (!RECTL_bClipRectBySize(&rclSrcClipped, &rclSrc, &psoSrc->sizlBitmap))
@@ -736,6 +766,20 @@ IntEngBitBlt(
         rclClipped.top += (rclSrcClipped.top - rclSrc.top);
         rclClipped.right -= (rclSrc.right - rclSrcClipped.right);
         rclClipped.bottom -= (rclSrc.bottom - rclSrcClipped.bottom);
+        if (pptlAdjustedMask)
+        {
+            ptlMask.x += rclSrcClipped.left - rclSrc.left;
+            ptlMask.y += rclSrcClipped.top - rclSrc.top;
+        }
+
+        if ((psoSrc->fjBitmap & BMF_TOPDOWN) &&
+            bLeftToRight && (pptlSrc->x > psoSrc->sizlBitmap.cx))
+            rclClipped.right -= pptlSrc->x - psoSrc->sizlBitmap.cx;
+        if ((psoSrc->fjBitmap & BMF_TOPDOWN) &&
+            bTopToBottom && (pptlSrc->y > psoSrc->sizlBitmap.cy))
+            rclClipped.bottom -= pptlSrc->y - psoSrc->sizlBitmap.cy;
+        if (RECTL_bIsEmptyRect(&rclClipped))
+            return TRUE;
 
         pptlSrc = (PPOINTL)&rclSrcClipped;
     }
@@ -803,7 +847,7 @@ IntEngBitBlt(
                         pxlo,
                         &rclClipped,
                         pptlSrc,
-                        pptlMask,
+                        pptlAdjustedMask,
                         pbo,
                         pptlBrush ? &ptlBrush : NULL,
                         Rop4);

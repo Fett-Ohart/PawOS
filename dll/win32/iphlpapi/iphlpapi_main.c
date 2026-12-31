@@ -84,6 +84,728 @@ DWORD getInterfaceGatewayByIndex(DWORD index)
     return retVal;
 }
 
+static BOOL
+guidFromInterfaceName(const BYTE *Name, ULONG NameLength, GUID *InterfaceGuid);
+
+/*
+ * The LUID of an interface. A network adapter has the one the network
+ * class installer gave it, as on Windows: its *IfType and NetLuidIndex,
+ * kept in its software key. Other interfaces, and adapters installed
+ * without one, are known by their type and interface index.
+ */
+VOID
+luidFromInterface(DWORD Index, DWORD Type, const BYTE *Name, ULONG NameLength, PNET_LUID InterfaceLuid)
+{
+    WCHAR GuidString[MAX_ADAPTER_NAME_LENGTH], KeyName[32], Value[64];
+    DWORD KeyIndex, Length, ValueType, Size, LuidIndex, IfType;
+    HKEY ClassKey, Key;
+    GUID Guid;
+
+    InterfaceLuid->Value = 0;
+    InterfaceLuid->Info.NetLuidIndex = Index;
+    InterfaceLuid->Info.IfType = Type;
+
+    if (!guidFromInterfaceName(Name, NameLength, &Guid))
+        return;
+    StringCchPrintfW(GuidString, ARRAYSIZE(GuidString),
+                     L"{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
+                     Guid.Data1, Guid.Data2, Guid.Data3, Guid.Data4[0], Guid.Data4[1],
+                     Guid.Data4[2], Guid.Data4[3], Guid.Data4[4], Guid.Data4[5],
+                     Guid.Data4[6], Guid.Data4[7]);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}",
+                      0, KEY_ENUMERATE_SUB_KEYS, &ClassKey) != ERROR_SUCCESS)
+        return;
+
+    for (KeyIndex = 0; ; KeyIndex++)
+    {
+        Length = ARRAYSIZE(KeyName);
+        if (RegEnumKeyExW(ClassKey, KeyIndex, KeyName, &Length, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+            break;
+        if (RegOpenKeyExW(ClassKey, KeyName, 0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS)
+            continue;
+
+        ZeroMemory(Value, sizeof(Value));
+        Size = sizeof(Value) - sizeof(WCHAR);
+        if (RegQueryValueExW(Key, L"NetCfgInstanceId", NULL, &ValueType, (PBYTE)Value, &Size) != ERROR_SUCCESS ||
+            ValueType != REG_SZ || _wcsicmp(Value, GuidString))
+        {
+            RegCloseKey(Key);
+            continue;
+        }
+
+        Size = sizeof(LuidIndex);
+        if (RegQueryValueExW(Key, L"NetLuidIndex", NULL, &ValueType, (PBYTE)&LuidIndex, &Size) == ERROR_SUCCESS &&
+            ValueType == REG_DWORD && LuidIndex != 0)
+        {
+            Size = sizeof(IfType);
+            if (RegQueryValueExW(Key, L"*IfType", NULL, &ValueType, (PBYTE)&IfType, &Size) != ERROR_SUCCESS ||
+                ValueType != REG_DWORD)
+            {
+                IfType = IF_TYPE_ETHERNET_CSMACD;
+            }
+            InterfaceLuid->Info.NetLuidIndex = LuidIndex;
+            InterfaceLuid->Info.IfType = IfType;
+        }
+        RegCloseKey(Key);
+        break;
+    }
+    RegCloseKey(ClassKey);
+}
+
+static VOID
+luidFromMibIfRow(const MIB_IFROW *Row, PNET_LUID InterfaceLuid)
+{
+    luidFromInterface(Row->dwIndex, Row->dwType, Row->bDescr, Row->dwDescrLen, InterfaceLuid);
+}
+
+static DWORD
+getInterfaceInfoForLuid(const NET_LUID *InterfaceLuid, IFInfo *IfInfo)
+{
+    PMIB_IFTABLE table;
+    HANDLE tcpFile;
+    NTSTATUS status;
+    NET_LUID luid;
+    ULONG size = 0;
+    DWORD i, index = 0;
+    BOOL found = FALSE;
+
+    if (!InterfaceLuid || !IfInfo || InterfaceLuid->Value == 0)
+        return ERROR_INVALID_PARAMETER;
+
+    /* Find the interface with that LUID */
+    if (GetIfTable(NULL, &size, FALSE) != ERROR_INSUFFICIENT_BUFFER)
+        return ERROR_NOT_FOUND;
+    table = HeapAlloc(GetProcessHeap(), 0, size);
+    if (!table)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    if (GetIfTable(table, &size, FALSE) == NO_ERROR)
+    {
+        for (i = 0; i < table->dwNumEntries && !found; i++)
+        {
+            luidFromMibIfRow(&table->table[i], &luid);
+            if (luid.Value == InterfaceLuid->Value)
+            {
+                index = table->table[i].dwIndex;
+                found = TRUE;
+            }
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, table);
+    if (!found)
+        return ERROR_NOT_FOUND;
+
+    status = openTcpFile(&tcpFile, FILE_READ_DATA);
+    if (!NT_SUCCESS(status))
+        return RtlNtStatusToDosError(status);
+
+    status = getInterfaceInfoByIndex(tcpFile, index, IfInfo);
+    closeTcpFile(tcpFile);
+    if (!NT_SUCCESS(status))
+        return ERROR_NOT_FOUND;
+
+    return NO_ERROR;
+}
+
+static DWORD
+interfaceNameFromRow(const MIB_IFROW *Row, PWSTR InterfaceName, SIZE_T Length)
+{
+    WCHAR fallback[16];
+    PWSTR name = fallback;
+    WCHAR converted[IF_MAX_STRING_SIZE + 1];
+    SIZE_T required;
+    int convertedLength;
+
+    if (!InterfaceName || !Length || Length > IF_MAX_STRING_SIZE + 1)
+        return ERROR_INVALID_PARAMETER;
+
+    if (Row->dwDescrLen)
+    {
+        DWORD descrLen = min(Row->dwDescrLen, IF_MAX_STRING_SIZE);
+
+        convertedLength = MultiByteToWideChar(CP_ACP,
+                                              0,
+                                              (PCSTR)Row->bDescr,
+                                              descrLen,
+                                              converted,
+                                              IF_MAX_STRING_SIZE);
+        if (convertedLength > 0)
+        {
+            converted[convertedLength] = UNICODE_NULL;
+            name = converted;
+        }
+    }
+
+    if (name == fallback)
+        StringCchPrintfW(fallback, _countof(fallback), L"if%lu", Row->dwIndex);
+
+    required = wcslen(name) + 1;
+    if (Length < required)
+    {
+        InterfaceName[0] = UNICODE_NULL;
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    StringCchCopyW(InterfaceName, Length, name);
+    return NO_ERROR;
+}
+
+DWORD WINAPI ConvertInterfaceIndexToLuid(NET_IFINDEX InterfaceIndex,
+                                         PNET_LUID InterfaceLuid)
+{
+    HANDLE tcpFile;
+    IFInfo ifInfo;
+    NTSTATUS status;
+
+    TRACE("InterfaceIndex %lu, InterfaceLuid %p\n", InterfaceIndex, InterfaceLuid);
+
+    if (!InterfaceLuid)
+        return ERROR_INVALID_PARAMETER;
+
+    InterfaceLuid->Value = 0;
+
+    status = openTcpFile(&tcpFile, FILE_READ_DATA);
+    if (!NT_SUCCESS(status))
+        return RtlNtStatusToDosError(status);
+
+    status = getInterfaceInfoByIndex(tcpFile, InterfaceIndex, &ifInfo);
+    closeTcpFile(tcpFile);
+    if (!NT_SUCCESS(status))
+        return ERROR_NOT_FOUND;
+
+    luidFromInterface(ifInfo.if_info.ent.if_index, ifInfo.if_info.ent.if_type,
+                      ifInfo.if_info.ent.if_descr, ifInfo.if_info.ent.if_descrlen,
+                      InterfaceLuid);
+    return NO_ERROR;
+}
+
+DWORD WINAPI ConvertInterfaceLuidToIndex(const NET_LUID *InterfaceLuid,
+                                         PNET_IFINDEX InterfaceIndex)
+{
+    IFInfo ifInfo;
+    DWORD ret;
+
+    TRACE("InterfaceLuid %p, InterfaceIndex %p\n", InterfaceLuid, InterfaceIndex);
+
+    if (!InterfaceLuid || !InterfaceIndex)
+        return ERROR_INVALID_PARAMETER;
+
+    *InterfaceIndex = 0;
+    ret = getInterfaceInfoForLuid(InterfaceLuid, &ifInfo);
+    if (ret != NO_ERROR)
+        return ret;
+
+    *InterfaceIndex = ifInfo.if_info.ent.if_index;
+    return NO_ERROR;
+}
+
+DWORD WINAPI ConvertInterfaceLuidToNameW(const NET_LUID *InterfaceLuid,
+                                         PWSTR InterfaceName,
+                                         SIZE_T Length)
+{
+    IFInfo ifInfo;
+    MIB_IFROW row;
+    DWORD ret;
+
+    TRACE("InterfaceLuid %p, InterfaceName %p, Length %lu\n",
+          InterfaceLuid, InterfaceName, (ULONG)Length);
+
+    if (!InterfaceLuid || !InterfaceName)
+        return ERROR_INVALID_PARAMETER;
+
+    ret = getInterfaceInfoForLuid(InterfaceLuid, &ifInfo);
+    if (ret != NO_ERROR)
+        return ret;
+
+    ZeroMemory(&row, sizeof(row));
+    row.dwIndex = ifInfo.if_info.ent.if_index;
+    row.dwType = ifInfo.if_info.ent.if_type;
+    row.dwDescrLen = min(ifInfo.if_info.ent.if_descrlen, MAX_INTERFACE_DESCRIPTION);
+    CopyMemory(row.bDescr, ifInfo.if_info.ent.if_descr, row.dwDescrLen);
+
+    return interfaceNameFromRow(&row, InterfaceName, Length);
+}
+
+DWORD WINAPI ConvertInterfaceLuidToNameA(const NET_LUID *InterfaceLuid,
+                                         PSTR InterfaceName,
+                                         SIZE_T Length)
+{
+    WCHAR nameW[IF_MAX_STRING_SIZE + 1];
+    int required;
+    DWORD ret;
+
+    TRACE("InterfaceLuid %p, InterfaceName %p, Length %lu\n",
+          InterfaceLuid, InterfaceName, (ULONG)Length);
+
+    if (!InterfaceName || !Length || Length > IF_MAX_STRING_SIZE + 1)
+        return ERROR_INVALID_PARAMETER;
+
+    ret = ConvertInterfaceLuidToNameW(InterfaceLuid, nameW, _countof(nameW));
+    if (ret != NO_ERROR)
+        return ret;
+
+    required = WideCharToMultiByte(CP_ACP, 0, nameW, -1, NULL, 0, NULL, NULL);
+    if (required <= 0)
+        return GetLastError();
+
+    if (Length < (SIZE_T)required)
+    {
+        InterfaceName[0] = ANSI_NULL;
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    WideCharToMultiByte(CP_ACP, 0, nameW, -1, InterfaceName, Length, NULL, NULL);
+    return NO_ERROR;
+}
+
+static DWORD
+convertInterfaceNameToLuidW(const WCHAR *InterfaceName,
+                            PNET_LUID InterfaceLuid)
+{
+    PMIB_IFTABLE table;
+    ULONG size = 0;
+    DWORD ret;
+    DWORD i;
+    ULONG parsedIndex;
+    WCHAR *end;
+
+    if (!InterfaceName || !InterfaceLuid)
+        return ERROR_INVALID_PARAMETER;
+
+    if (wcslen(InterfaceName) > IF_MAX_STRING_SIZE)
+        return ERROR_BUFFER_OVERFLOW;
+
+    InterfaceLuid->Value = 0;
+
+    if ((InterfaceName[0] == L'i' || InterfaceName[0] == L'I') &&
+        (InterfaceName[1] == L'f' || InterfaceName[1] == L'F'))
+    {
+        parsedIndex = wcstoul(InterfaceName + 2, &end, 10);
+        if (parsedIndex != 0 && *end == UNICODE_NULL)
+            return ConvertInterfaceIndexToLuid(parsedIndex, InterfaceLuid);
+    }
+
+    ret = GetIfTable(NULL, &size, FALSE);
+    if (ret != ERROR_INSUFFICIENT_BUFFER)
+        return ret;
+
+    table = HeapAlloc(GetProcessHeap(), 0, size);
+    if (!table)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    ret = GetIfTable(table, &size, FALSE);
+    if (ret != NO_ERROR)
+    {
+        HeapFree(GetProcessHeap(), 0, table);
+        return ret;
+    }
+
+    for (i = 0; i < table->dwNumEntries; i++)
+    {
+        WCHAR name[IF_MAX_STRING_SIZE + 1];
+
+        if (interfaceNameFromRow(&table->table[i], name, _countof(name)) == NO_ERROR &&
+            !wcscmp(name, InterfaceName))
+        {
+            luidFromMibIfRow(&table->table[i], InterfaceLuid);
+            HeapFree(GetProcessHeap(), 0, table);
+            return NO_ERROR;
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, table);
+    return ERROR_INVALID_NAME;
+}
+
+DWORD WINAPI ConvertInterfaceNameToLuidW(const WCHAR *InterfaceName,
+                                         PNET_LUID InterfaceLuid)
+{
+    TRACE("InterfaceName %s, InterfaceLuid %p\n",
+          debugstr_w(InterfaceName), InterfaceLuid);
+
+    return convertInterfaceNameToLuidW(InterfaceName, InterfaceLuid);
+}
+
+DWORD WINAPI ConvertInterfaceNameToLuidA(const char *InterfaceName,
+                                         PNET_LUID InterfaceLuid)
+{
+    WCHAR nameW[IF_MAX_STRING_SIZE + 1];
+    int required;
+
+    TRACE("InterfaceName %s, InterfaceLuid %p\n",
+          debugstr_a(InterfaceName), InterfaceLuid);
+
+    if (!InterfaceName || !InterfaceLuid)
+        return ERROR_INVALID_PARAMETER;
+
+    required = MultiByteToWideChar(CP_ACP, 0, InterfaceName, -1, NULL, 0);
+    if (required <= 0)
+        return GetLastError();
+
+    if (required > _countof(nameW))
+        return ERROR_BUFFER_OVERFLOW;
+
+    MultiByteToWideChar(CP_ACP, 0, InterfaceName, -1, nameW, _countof(nameW));
+    return convertInterfaceNameToLuidW(nameW, InterfaceLuid);
+}
+
+static BOOL
+guidFromInterfaceName(const BYTE *Name, ULONG NameLength, GUID *InterfaceGuid)
+{
+    char buffer[64];
+    unsigned int d1, d2, d3, d4[8];
+    int count;
+
+    if (!Name || !NameLength || !InterfaceGuid)
+        return FALSE;
+
+    if (NameLength >= sizeof(buffer))
+        return FALSE;
+
+    memcpy(buffer, Name, NameLength);
+    buffer[NameLength] = 0;
+
+    count = sscanf(buffer,
+                   "{%8x-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x}",
+                   &d1, &d2, &d3,
+                   &d4[0], &d4[1], &d4[2], &d4[3],
+                   &d4[4], &d4[5], &d4[6], &d4[7]);
+    if (count != 11)
+    {
+        count = sscanf(buffer,
+                       "%8x-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x",
+                       &d1, &d2, &d3,
+                       &d4[0], &d4[1], &d4[2], &d4[3],
+                       &d4[4], &d4[5], &d4[6], &d4[7]);
+        if (count != 11)
+            return FALSE;
+    }
+
+    InterfaceGuid->Data1 = d1;
+    InterfaceGuid->Data2 = (USHORT)d2;
+    InterfaceGuid->Data3 = (USHORT)d3;
+    for (count = 0; count < 8; count++)
+        InterfaceGuid->Data4[count] = (BYTE)d4[count];
+
+    return TRUE;
+}
+
+DWORD WINAPI ConvertInterfaceLuidToGuid(const NET_LUID *InterfaceLuid,
+                                        GUID *InterfaceGuid)
+{
+    IFInfo ifInfo;
+    DWORD ret;
+
+    TRACE("InterfaceLuid %p, InterfaceGuid %p\n", InterfaceLuid, InterfaceGuid);
+
+    if (!InterfaceLuid || !InterfaceGuid)
+        return ERROR_INVALID_PARAMETER;
+
+    ZeroMemory(InterfaceGuid, sizeof(*InterfaceGuid));
+    ret = getInterfaceInfoForLuid(InterfaceLuid, &ifInfo);
+    if (ret != NO_ERROR)
+        return ret;
+
+    if (!guidFromInterfaceName(ifInfo.if_info.ent.if_descr,
+                               ifInfo.if_info.ent.if_descrlen,
+                               InterfaceGuid))
+    {
+        return ERROR_NOT_FOUND;
+    }
+
+    return NO_ERROR;
+}
+
+/******************************************************************
+ *    ConvertInterfaceAliasToLuid (IPHLPAPI.@)
+ *
+ * The alias of an interface is the name of its network connection, the
+ * Name value of Control\Network\{4D36E972-...}\{guid}\Connection.
+ */
+DWORD WINAPI ConvertInterfaceAliasToLuid(const WCHAR *InterfaceAlias,
+                                         NET_LUID *InterfaceLuid)
+{
+    WCHAR SubKeyName[64], Name[MAX_INTERFACE_NAME_LEN];
+    HKEY NetworkKey, ConnectionKey;
+    DWORD Index, Size, Type, ret = ERROR_INVALID_PARAMETER;
+    UNICODE_STRING GuidString;
+    GUID Guid;
+
+    if (!InterfaceLuid)
+        return ERROR_INVALID_PARAMETER;
+    InterfaceLuid->Value = 0;
+    if (!InterfaceAlias || !*InterfaceAlias)
+        return ERROR_INVALID_PARAMETER;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}",
+                      0, KEY_ENUMERATE_SUB_KEYS, &NetworkKey) != ERROR_SUCCESS)
+        return ERROR_INVALID_PARAMETER;
+
+    for (Index = 0; ret != ERROR_SUCCESS; Index++)
+    {
+        Size = ARRAYSIZE(SubKeyName);
+        if (RegEnumKeyExW(NetworkKey, Index, SubKeyName, &Size, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+            break;
+        RtlInitUnicodeString(&GuidString, SubKeyName);
+        if (!NT_SUCCESS(RtlGUIDFromString(&GuidString, &Guid)))
+            continue;
+
+        StringCchCatW(SubKeyName, ARRAYSIZE(SubKeyName), L"\\Connection");
+        if (RegOpenKeyExW(NetworkKey, SubKeyName, 0, KEY_QUERY_VALUE, &ConnectionKey) != ERROR_SUCCESS)
+            continue;
+        Size = sizeof(Name) - sizeof(WCHAR);
+        if (RegQueryValueExW(ConnectionKey, L"Name", NULL, &Type, (LPBYTE)Name, &Size) == ERROR_SUCCESS &&
+            Type == REG_SZ)
+        {
+            Name[Size / sizeof(WCHAR)] = UNICODE_NULL;
+            if (!_wcsicmp(Name, InterfaceAlias) &&
+                ConvertInterfaceGuidToLuid(&Guid, InterfaceLuid) == NO_ERROR)
+            {
+                ret = ERROR_SUCCESS;
+            }
+        }
+        RegCloseKey(ConnectionKey);
+    }
+
+    RegCloseKey(NetworkKey);
+    if (ret != ERROR_SUCCESS)
+        InterfaceLuid->Value = 0;
+    return ret;
+}
+
+DWORD WINAPI ConvertInterfaceGuidToLuid(const GUID *InterfaceGuid,
+                                        PNET_LUID InterfaceLuid)
+{
+    PMIB_IFTABLE table;
+    ULONG size = 0;
+    DWORD ret;
+    DWORD i;
+
+    TRACE("InterfaceGuid %p, InterfaceLuid %p\n", InterfaceGuid, InterfaceLuid);
+
+    if (!InterfaceGuid || !InterfaceLuid)
+        return ERROR_INVALID_PARAMETER;
+
+    InterfaceLuid->Value = 0;
+
+    ret = GetIfTable(NULL, &size, FALSE);
+    if (ret != ERROR_INSUFFICIENT_BUFFER)
+        return ret;
+
+    table = HeapAlloc(GetProcessHeap(), 0, size);
+    if (!table)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    ret = GetIfTable(table, &size, FALSE);
+    if (ret != NO_ERROR)
+    {
+        HeapFree(GetProcessHeap(), 0, table);
+        return ret;
+    }
+
+    for (i = 0; i < table->dwNumEntries; i++)
+    {
+        GUID guid;
+
+        if (guidFromInterfaceName(table->table[i].bDescr,
+                                  table->table[i].dwDescrLen,
+                                  &guid) &&
+            IsEqualGUID(&guid, InterfaceGuid))
+        {
+            luidFromMibIfRow(&table->table[i], InterfaceLuid);
+            HeapFree(GetProcessHeap(), 0, table);
+            return NO_ERROR;
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, table);
+    return ERROR_NOT_FOUND;
+}
+
+/* The name the user sees for a network connection, "Local Area Connection" */
+static VOID
+aliasFromGuid(const GUID *InterfaceGuid, PWSTR Alias, SIZE_T Length)
+{
+    WCHAR KeyName[160], Name[IF_MAX_STRING_SIZE + 1];
+    DWORD Size = sizeof(Name) - sizeof(WCHAR), Type;
+    HKEY Key;
+
+    StringCchPrintfW(KeyName, ARRAYSIZE(KeyName),
+                     L"SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\"
+                     L"{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}\\Connection",
+                     InterfaceGuid->Data1, InterfaceGuid->Data2, InterfaceGuid->Data3,
+                     InterfaceGuid->Data4[0], InterfaceGuid->Data4[1], InterfaceGuid->Data4[2],
+                     InterfaceGuid->Data4[3], InterfaceGuid->Data4[4], InterfaceGuid->Data4[5],
+                     InterfaceGuid->Data4[6], InterfaceGuid->Data4[7]);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, KeyName, 0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS)
+        return;
+    ZeroMemory(Name, sizeof(Name));
+    if (RegQueryValueExW(Key, L"Name", NULL, &Type, (LPBYTE)Name, &Size) == ERROR_SUCCESS && Type == REG_SZ)
+        StringCchCopyW(Alias, Length, Name);
+    RegCloseKey(Key);
+}
+
+DWORD WINAPI AllocateAndGetIfTableFromStack(PMIB_IFTABLE *ppIfTable, BOOL bOrder, HANDLE heap, DWORD flags);
+
+/* What the old row and the adapter list know, in the shape of the new row */
+static VOID
+ifRow2FromMibIfRow(const MIB_IFROW *Row, const IP_ADAPTER_INFO *Adapters, PMIB_IF_ROW2 Row2)
+{
+    const IP_ADAPTER_INFO *Adapter;
+    BOOL Loopback = (Row->dwType == IF_TYPE_SOFTWARE_LOOPBACK);
+
+    ZeroMemory(Row2, sizeof(*Row2));
+    luidFromMibIfRow(Row, &Row2->InterfaceLuid);
+    Row2->InterfaceIndex = Row->dwIndex;
+
+    interfaceNameFromRow(Row, Row2->Description, ARRAYSIZE(Row2->Description));
+    StringCchCopyW(Row2->Alias, ARRAYSIZE(Row2->Alias), Row2->Description);
+    if (guidFromInterfaceName(Row->bDescr, Row->dwDescrLen, &Row2->InterfaceGuid))
+        aliasFromGuid(&Row2->InterfaceGuid, Row2->Alias, ARRAYSIZE(Row2->Alias));
+    for (Adapter = Adapters; Adapter; Adapter = Adapter->Next)
+    {
+        if (Adapter->Index == Row->dwIndex && Adapter->Description[0])
+        {
+            MultiByteToWideChar(CP_ACP, 0, Adapter->Description, -1,
+                                Row2->Description, ARRAYSIZE(Row2->Description));
+            break;
+        }
+    }
+
+    Row2->PhysicalAddressLength = min(Row->dwPhysAddrLen, IF_MAX_PHYS_ADDRESS_LENGTH);
+    Row2->PhysicalAddressLength = min(Row2->PhysicalAddressLength, sizeof(Row->bPhysAddr));
+    CopyMemory(Row2->PhysicalAddress, Row->bPhysAddr, Row2->PhysicalAddressLength);
+    CopyMemory(Row2->PermanentPhysicalAddress, Row->bPhysAddr, Row2->PhysicalAddressLength);
+    Row2->Mtu = Row->dwMtu;
+    Row2->Type = Row->dwType;
+    Row2->TunnelType = TUNNEL_TYPE_NONE;
+    Row2->MediaType = Loopback ? NdisMediumLoopback : NdisMedium802_3;
+    Row2->PhysicalMediumType = NdisPhysicalMediumUnspecified;
+    Row2->AccessType = Loopback ? NET_IF_ACCESS_LOOPBACK : NET_IF_ACCESS_BROADCAST;
+    Row2->DirectionType = NET_IF_DIRECTION_SENDRECEIVE;
+    Row2->InterfaceAndOperStatusFlags.HardwareInterface = !Loopback;
+    Row2->InterfaceAndOperStatusFlags.ConnectorPresent = !Loopback;
+    Row2->ConnectionType = NET_IF_CONNECTION_DEDICATED;
+    Row2->AdminStatus = NET_IF_ADMIN_STATUS_UP;
+
+    if (Row->dwOperStatus >= MIB_IF_OPER_STATUS_CONNECTED || Loopback)
+    {
+        Row2->OperStatus = IfOperStatusUp;
+        Row2->MediaConnectState = MediaConnectStateConnected;
+    }
+    else
+    {
+        Row2->OperStatus = IfOperStatusDown;
+        Row2->MediaConnectState = MediaConnectStateDisconnected;
+        Row2->InterfaceAndOperStatusFlags.NotMediaConnected = TRUE;
+    }
+
+    Row2->TransmitLinkSpeed = Row2->ReceiveLinkSpeed = Row->dwSpeed;
+    Row2->InOctets = Row2->InUcastOctets = Row->dwInOctets;
+    Row2->InUcastPkts = Row->dwInUcastPkts;
+    Row2->InNUcastPkts = Row->dwInNUcastPkts;
+    Row2->InDiscards = Row->dwInDiscards;
+    Row2->InErrors = Row->dwInErrors;
+    Row2->InUnknownProtos = Row->dwInUnknownProtos;
+    Row2->OutOctets = Row2->OutUcastOctets = Row->dwOutOctets;
+    Row2->OutUcastPkts = Row->dwOutUcastPkts;
+    Row2->OutNUcastPkts = Row->dwOutNUcastPkts;
+    Row2->OutDiscards = Row->dwOutDiscards;
+    Row2->OutErrors = Row->dwOutErrors;
+    Row2->OutQLen = Row->dwOutQLen;
+}
+
+VOID WINAPI FreeMibTable(PVOID Memory)
+{
+    TRACE("(%p)\n", Memory);
+    HeapFree(GetProcessHeap(), 0, Memory);
+}
+
+DWORD WINAPI GetIfTable2Ex(MIB_IF_TABLE_LEVEL Level, PMIB_IF_TABLE2 *Table)
+{
+    PIP_ADAPTER_INFO Adapters = NULL;
+    PMIB_IF_TABLE2 Table2;
+    PMIB_IFTABLE Rows;
+    ULONG Size = 0;
+    DWORD i, ret;
+
+    TRACE("(%d, %p)\n", Level, Table);
+
+    if (!Table || Level < MibIfTableNormal || Level > MibIfTableNormalWithoutStatistics)
+        return ERROR_INVALID_PARAMETER;
+    *Table = NULL;
+
+    ret = AllocateAndGetIfTableFromStack(&Rows, TRUE, GetProcessHeap(), 0);
+    if (ret != NO_ERROR)
+        return ret;
+
+    /* Only for the names of the cards, the rows do without them */
+    if (GetAdaptersInfo(NULL, &Size) == ERROR_BUFFER_OVERFLOW)
+    {
+        Adapters = HeapAlloc(GetProcessHeap(), 0, Size);
+        if (Adapters && GetAdaptersInfo(Adapters, &Size) != NO_ERROR)
+        {
+            HeapFree(GetProcessHeap(), 0, Adapters);
+            Adapters = NULL;
+        }
+    }
+
+    Table2 = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                       FIELD_OFFSET(MIB_IF_TABLE2, Table) + (SIZE_T)max(Rows->dwNumEntries, 1) * sizeof(MIB_IF_ROW2));
+    if (Table2)
+    {
+        for (i = 0; i < Rows->dwNumEntries; i++)
+            ifRow2FromMibIfRow(&Rows->table[i], Adapters, &Table2->Table[i]);
+        Table2->NumEntries = Rows->dwNumEntries;
+        *Table = Table2;
+    }
+
+    if (Adapters)
+        HeapFree(GetProcessHeap(), 0, Adapters);
+    HeapFree(GetProcessHeap(), 0, Rows);
+    return Table2 ? NO_ERROR : ERROR_NOT_ENOUGH_MEMORY;
+}
+
+DWORD WINAPI GetIfTable2(PMIB_IF_TABLE2 *Table)
+{
+    return GetIfTable2Ex(MibIfTableNormal, Table);
+}
+
+DWORD WINAPI GetIfEntry2Ex(MIB_IF_TABLE_LEVEL Level, PMIB_IF_ROW2 Row)
+{
+    PMIB_IF_TABLE2 Table;
+    DWORD i, ret;
+
+    TRACE("(%d, %p)\n", Level, Row);
+
+    if (!Row || (!Row->InterfaceLuid.Value && !Row->InterfaceIndex))
+        return ERROR_INVALID_PARAMETER;
+
+    ret = GetIfTable2Ex(Level, &Table);
+    if (ret != NO_ERROR)
+        return ret;
+
+    /* The LUID counts when both are given */
+    ret = ERROR_FILE_NOT_FOUND;
+    for (i = 0; i < Table->NumEntries && ret != NO_ERROR; i++)
+    {
+        if (Row->InterfaceLuid.Value ? Table->Table[i].InterfaceLuid.Value == Row->InterfaceLuid.Value
+                                     : Table->Table[i].InterfaceIndex == Row->InterfaceIndex)
+        {
+            *Row = Table->Table[i];
+            ret = NO_ERROR;
+        }
+    }
+    FreeMibTable(Table);
+    return ret;
+}
+
+DWORD WINAPI GetIfEntry2(PMIB_IF_ROW2 Row)
+{
+    return GetIfEntry2Ex(MibIfTableNormal, Row);
+}
+
 /******************************************************************
  *    AllocateAndGetIfTableFromStack (IPHLPAPI.@)
  *
@@ -666,10 +1388,30 @@ DWORD WINAPI FlushIpNetTable(DWORD dwIfIndex)
  */
 DWORD WINAPI GetAdapterIndex(LPWSTR AdapterName, PULONG IfIndex)
 {
-  TRACE("AdapterName %p, IfIndex %p\n", AdapterName, IfIndex);
-  FIXME(":stub\n");
-  /* marking Win2K+ functions not supported */
-  return ERROR_NOT_SUPPORTED;
+  UNICODE_STRING GuidString;
+  NET_LUID Luid;
+  GUID Guid;
+  PWSTR Brace;
+  DWORD ret;
+
+  TRACE("AdapterName %s, IfIndex %p\n", debugstr_w(AdapterName), IfIndex);
+
+  if (!AdapterName || !IfIndex)
+    return ERROR_INVALID_PARAMETER;
+
+  /* "\DEVICE\TCPIP_{GUID}", as in IP_ADAPTER_INDEX_MAP */
+  Brace = wcschr(AdapterName, L'{');
+  if (!Brace)
+    return ERROR_INVALID_PARAMETER;
+  RtlInitUnicodeString(&GuidString, Brace);
+  if (!NT_SUCCESS(RtlGUIDFromString(&GuidString, &Guid)))
+    return ERROR_INVALID_PARAMETER;
+
+  ret = ConvertInterfaceGuidToLuid(&Guid, &Luid);
+  if (ret != NO_ERROR)
+    return ERROR_DEV_NOT_EXIST;
+
+  return ConvertInterfaceLuidToIndex(&Luid, IfIndex);
 }
 
 
@@ -2862,7 +3604,9 @@ DWORD WINAPI SetIpNetEntry(PMIB_IPNETROW pArpEntry)
   if (!NT_SUCCESS(openTcpFile( &tcpFile, FILE_READ_DATA | FILE_WRITE_DATA )))
       return ERROR_NOT_SUPPORTED;
 
-  if (!NT_SUCCESS(getNthIpEntity( tcpFile, pArpEntry->dwIndex, &id )))
+  if (!NT_SUCCESS(getIpEntityByInterfaceIndex( tcpFile,
+                                               pArpEntry->dwIndex,
+                                               &id )))
   {
       closeTcpFile(tcpFile);
       return ERROR_INVALID_PARAMETER;
@@ -3212,15 +3956,6 @@ BOOL WINAPI CancelIPChangeNotify(LPOVERLAPPED notifyOverlapped)
     return 0L;
 }
 
-/*
- * @unimplemented
- */
-DWORD WINAPI GetBestInterfaceEx(struct sockaddr *pDestAddr,PDWORD pdwBestIfIndex)
-{
-    FIXME(":stub\n");
-    return 0L;
-}
-
 #ifdef GetAdaptersAddressesV1
 /*
  * @unimplemented
@@ -3418,4 +4153,587 @@ NhGetGuidFromInterfaceName(_In_ PWCHAR pInterfaceName,
     RegCloseKey(hAdaptersKey);
 
     return bFound ? ERROR_SUCCESS : ERROR_NOT_FOUND;
+}
+
+/*
+ * IP Helper v2 functions for IPv4. The TCP/IP driver has no IPv6, so
+ * IPv6 rows are not found and IPv6 requests are not supported.
+ */
+
+static DWORD
+resolveInterfaceIndex(const NET_LUID *InterfaceLuid, NET_IFINDEX InterfaceIndex, PNET_IFINDEX Index)
+{
+    MIB_IFROW IfRow;
+
+    if (InterfaceLuid && InterfaceLuid->Value)
+        return ConvertInterfaceLuidToIndex(InterfaceLuid, Index);
+
+    /* The loopback interface of the TCP/IP driver has index 0 */
+    IfRow.dwIndex = InterfaceIndex;
+    if (GetIfEntry(&IfRow) != NO_ERROR)
+        return ERROR_NOT_FOUND;
+
+    *Index = InterfaceIndex;
+    return NO_ERROR;
+}
+
+/******************************************************************
+ *    InitializeIpInterfaceEntry (IPHLPAPI.@)
+ */
+VOID WINAPI InitializeIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row)
+{
+    TRACE("Row %p\n", Row);
+
+    if (!Row)
+        return;
+
+    ZeroMemory(Row, sizeof(*Row));
+    Row->Family = AF_UNSPEC;
+    Row->SitePrefixLength = (ULONG)-1;
+    Row->Metric = (ULONG)-1;
+    Row->NlMtu = (ULONG)-1;
+}
+
+/******************************************************************
+ *    GetIpInterfaceEntry (IPHLPAPI.@)
+ */
+DWORD WINAPI GetIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row)
+{
+    MIB_IFROW IfRow;
+    NET_IFINDEX Index;
+    DWORD ret;
+
+    TRACE("Row %p\n", Row);
+
+    if (!Row)
+        return ERROR_INVALID_PARAMETER;
+    if (Row->Family != AF_INET && Row->Family != AF_INET6)
+        return ERROR_INVALID_PARAMETER;
+    if (Row->Family == AF_INET6)
+        return ERROR_NOT_FOUND;
+
+    ret = resolveInterfaceIndex(&Row->InterfaceLuid, Row->InterfaceIndex, &Index);
+    if (ret != NO_ERROR)
+        return ERROR_NOT_FOUND;
+
+    IfRow.dwIndex = Index;
+    ret = GetIfEntry(&IfRow);
+    if (ret != NO_ERROR)
+        return ERROR_NOT_FOUND;
+
+    ZeroMemory(Row, sizeof(*Row));
+    Row->Family = AF_INET;
+    luidFromMibIfRow(&IfRow, &Row->InterfaceLuid);
+    Row->InterfaceIndex = Index;
+    Row->MaxReassemblySize = 0xFFFF;
+    Row->UseAutomaticMetric = TRUE;
+    Row->UseNeighborUnreachabilityDetection = (IfRow.dwPhysAddrLen != 0);
+    Row->RouterDiscoveryBehavior = RouterDiscoveryDhcp;
+    Row->BaseReachableTime = 30000;
+    Row->ReachableTime = 30000;
+    Row->RetransmitTime = 1000;
+    Row->PathMtuDiscoveryTimeout = 600000;
+    Row->LinkLocalAddressBehavior = LinkLocalDelayed;
+    Row->ZoneIndices[ScopeLevelInterface] = Index;
+    Row->ZoneIndices[ScopeLevelLink] = Index;
+    Row->Metric = 0;
+    Row->NlMtu = IfRow.dwMtu;
+    Row->Connected = (IfRow.dwOperStatus >= MIB_IF_OPER_STATUS_CONNECTED);
+    Row->SupportsNeighborDiscovery = (IfRow.dwPhysAddrLen != 0);
+    return NO_ERROR;
+}
+
+/******************************************************************
+ *    SetIpInterfaceEntry (IPHLPAPI.@)
+ *
+ * NOTES
+ *  The TCP/IP driver takes the MTU from the adapter and has nothing
+ *  to change, so only a row matching the current one is accepted.
+ */
+DWORD WINAPI SetIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row)
+{
+    MIB_IPINTERFACE_ROW Current;
+    DWORD ret;
+
+    TRACE("Row %p\n", Row);
+
+    if (!Row)
+        return ERROR_INVALID_PARAMETER;
+
+    Current.Family = Row->Family;
+    Current.InterfaceLuid = Row->InterfaceLuid;
+    Current.InterfaceIndex = Row->InterfaceIndex;
+    ret = GetIpInterfaceEntry(&Current);
+    if (ret != NO_ERROR)
+        return ret;
+
+    if (Row->NlMtu != Current.NlMtu)
+    {
+        FIXME("Changing the MTU of interface %lu from %lu to %lu is not supported\n",
+              Current.InterfaceIndex, Current.NlMtu, Row->NlMtu);
+        return ERROR_NOT_SUPPORTED;
+    }
+
+    return NO_ERROR;
+}
+
+/******************************************************************
+ *    GetBestInterfaceEx (IPHLPAPI.@)
+ */
+DWORD WINAPI GetBestInterfaceEx(struct sockaddr *pDestAddr, PDWORD pdwBestIfIndex)
+{
+    TRACE("pDestAddr %p, pdwBestIfIndex %p\n", pDestAddr, pdwBestIfIndex);
+
+    if (!pDestAddr || !pdwBestIfIndex)
+        return ERROR_INVALID_PARAMETER;
+
+    if (pDestAddr->sa_family != AF_INET)
+        return ERROR_NOT_SUPPORTED;
+
+    return GetBestInterface(((struct sockaddr_in *)pDestAddr)->sin_addr.S_un.S_addr, pdwBestIfIndex);
+}
+
+static UINT8
+prefixLengthFromMask(DWORD Mask)
+{
+    UINT8 Length = 0;
+
+    Mask = ntohl(Mask);
+    while (Mask & 0x80000000)
+    {
+        Length++;
+        Mask <<= 1;
+    }
+    return Length;
+}
+
+static VOID
+forwardRow2FromRow(const MIB_IPFORWARDROW *Route, PMIB_IPFORWARD_ROW2 Row)
+{
+    MIB_IFROW IfRow;
+
+    ZeroMemory(Row, sizeof(*Row));
+    IfRow.dwIndex = Route->dwForwardIfIndex;
+    if (GetIfEntry(&IfRow) == NO_ERROR)
+        luidFromMibIfRow(&IfRow, &Row->InterfaceLuid);
+    Row->InterfaceIndex = Route->dwForwardIfIndex;
+    Row->DestinationPrefix.Prefix.si_family = AF_INET;
+    Row->DestinationPrefix.Prefix.Ipv4.sin_addr.S_un.S_addr = Route->dwForwardDest;
+    Row->DestinationPrefix.PrefixLength = prefixLengthFromMask(Route->dwForwardMask);
+    Row->NextHop.si_family = AF_INET;
+    Row->NextHop.Ipv4.sin_addr.S_un.S_addr = Route->dwForwardNextHop;
+    Row->ValidLifetime = 0xFFFFFFFF;
+    Row->PreferredLifetime = 0xFFFFFFFF;
+    Row->Metric = Route->dwForwardMetric1;
+    Row->Protocol = Route->dwForwardProto;
+    Row->Loopback = ((Route->dwForwardDest & 0xFF) == 127);
+    Row->Immortal = TRUE;
+    Row->Age = Route->dwForwardAge;
+    Row->Origin = NlroManual;
+}
+
+static DWORD
+forwardRowFromRow2(const MIB_IPFORWARD_ROW2 *Row, PMIB_IPFORWARDROW Route)
+{
+    NET_IFINDEX Index;
+    UINT8 Length;
+    DWORD ret;
+
+    if (Row->DestinationPrefix.Prefix.si_family == AF_INET6 || Row->NextHop.si_family == AF_INET6)
+        return ERROR_NOT_SUPPORTED;
+    if (Row->DestinationPrefix.Prefix.si_family != AF_INET)
+        return ERROR_INVALID_PARAMETER;
+
+    Length = Row->DestinationPrefix.PrefixLength;
+    if (Length > 32)
+        return ERROR_INVALID_PARAMETER;
+
+    ret = resolveInterfaceIndex(&Row->InterfaceLuid, Row->InterfaceIndex, &Index);
+    if (ret != NO_ERROR)
+        return ERROR_NOT_FOUND;
+
+    ZeroMemory(Route, sizeof(*Route));
+    Route->dwForwardMask = Length ? htonl(0xFFFFFFFF << (32 - Length)) : 0;
+    Route->dwForwardDest = Row->DestinationPrefix.Prefix.Ipv4.sin_addr.S_un.S_addr & Route->dwForwardMask;
+    Route->dwForwardNextHop = (Row->NextHop.si_family == AF_INET) ? Row->NextHop.Ipv4.sin_addr.S_un.S_addr : 0;
+    Route->dwForwardIfIndex = Index;
+    /* A route without a gateway is on the link */
+    Route->dwForwardType = Route->dwForwardNextHop ? MIB_IPROUTE_TYPE_INDIRECT : MIB_IPROUTE_TYPE_DIRECT;
+    Route->dwForwardProto = Row->Protocol ? Row->Protocol : MIB_IPPROTO_NETMGMT;
+    /* (ULONG)-1 asks for the default metric */
+    Route->dwForwardMetric1 = (Row->Metric == (ULONG)-1) ? 1 : Row->Metric;
+    Route->dwForwardMetric2 = (DWORD)-1;
+    Route->dwForwardMetric3 = (DWORD)-1;
+    Route->dwForwardMetric4 = (DWORD)-1;
+    Route->dwForwardMetric5 = (DWORD)-1;
+    return NO_ERROR;
+}
+
+static DWORD
+findForwardRow(const MIB_IPFORWARDROW *Key, PMIB_IPFORWARDROW Found)
+{
+    PMIB_IPFORWARDTABLE Table;
+    DWORD ret = ERROR_NOT_FOUND, i;
+
+    AllocateAndGetIpForwardTableFromStack(&Table, FALSE, GetProcessHeap(), 0);
+    if (!Table)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    for (i = 0; i < Table->dwNumEntries; i++)
+    {
+        if (Table->table[i].dwForwardDest == Key->dwForwardDest &&
+            Table->table[i].dwForwardMask == Key->dwForwardMask &&
+            Table->table[i].dwForwardIfIndex == Key->dwForwardIfIndex &&
+            Table->table[i].dwForwardNextHop == Key->dwForwardNextHop)
+        {
+            *Found = Table->table[i];
+            ret = NO_ERROR;
+            break;
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, Table);
+    return ret;
+}
+
+/******************************************************************
+ *    GetIpForwardEntry2 (IPHLPAPI.@)
+ */
+DWORD WINAPI GetIpForwardEntry2(PMIB_IPFORWARD_ROW2 Row)
+{
+    MIB_IPFORWARDROW Key, Route;
+    DWORD ret;
+
+    TRACE("Row %p\n", Row);
+
+    if (!Row)
+        return ERROR_INVALID_PARAMETER;
+
+    ret = forwardRowFromRow2(Row, &Key);
+    if (ret != NO_ERROR)
+        return ret;
+
+    ret = findForwardRow(&Key, &Route);
+    if (ret == NO_ERROR)
+        forwardRow2FromRow(&Route, Row);
+    return ret;
+}
+
+/******************************************************************
+ *    CreateIpForwardEntry2 (IPHLPAPI.@)
+ */
+DWORD WINAPI CreateIpForwardEntry2(const MIB_IPFORWARD_ROW2 *Row)
+{
+    MIB_IPFORWARDROW Route, Existing;
+    DWORD ret;
+
+    TRACE("Row %p\n", Row);
+
+    if (!Row)
+        return ERROR_INVALID_PARAMETER;
+
+    ret = forwardRowFromRow2(Row, &Route);
+    if (ret != NO_ERROR)
+        return ret;
+
+    if (findForwardRow(&Route, &Existing) == NO_ERROR)
+        return ERROR_OBJECT_ALREADY_EXISTS;
+
+    return CreateIpForwardEntry(&Route);
+}
+
+/******************************************************************
+ *    DeleteIpForwardEntry2 (IPHLPAPI.@)
+ */
+DWORD WINAPI DeleteIpForwardEntry2(const MIB_IPFORWARD_ROW2 *Row)
+{
+    MIB_IPFORWARDROW Key, Route;
+    DWORD ret;
+
+    TRACE("Row %p\n", Row);
+
+    if (!Row)
+        return ERROR_INVALID_PARAMETER;
+
+    ret = forwardRowFromRow2(Row, &Key);
+    if (ret != NO_ERROR)
+        return ret;
+
+    ret = findForwardRow(&Key, &Route);
+    if (ret != NO_ERROR)
+        return ret;
+
+    return DeleteIpForwardEntry(&Route);
+}
+
+/******************************************************************
+ *    GetBestRoute2 (IPHLPAPI.@)
+ */
+DWORD WINAPI GetBestRoute2(NET_LUID *InterfaceLuid, NET_IFINDEX InterfaceIndex,
+                           const SOCKADDR_INET *SourceAddress, const SOCKADDR_INET *DestinationAddress,
+                           ULONG AddressSortOptions, PMIB_IPFORWARD_ROW2 BestRoute,
+                           SOCKADDR_INET *BestSourceAddress)
+{
+    PMIB_IPFORWARDTABLE Table;
+    NET_IFINDEX Index = 0;
+    DWORD Dest, Source = 0, i, Best = (DWORD)-1, ret;
+    int BestLength = -1;
+
+    TRACE("InterfaceLuid %p, InterfaceIndex %lu, SourceAddress %p, DestinationAddress %p, "
+          "AddressSortOptions 0x%lx, BestRoute %p, BestSourceAddress %p\n",
+          InterfaceLuid, InterfaceIndex, SourceAddress, DestinationAddress,
+          AddressSortOptions, BestRoute, BestSourceAddress);
+
+    if (!DestinationAddress || !BestRoute || !BestSourceAddress)
+        return ERROR_INVALID_PARAMETER;
+
+    ZeroMemory(BestRoute, sizeof(*BestRoute));
+    ZeroMemory(BestSourceAddress, sizeof(*BestSourceAddress));
+
+    if (DestinationAddress->si_family == AF_INET6)
+        return ERROR_NOT_SUPPORTED;
+    if (DestinationAddress->si_family != AF_INET)
+        return ERROR_INVALID_PARAMETER;
+    Dest = DestinationAddress->Ipv4.sin_addr.S_un.S_addr;
+
+    if ((InterfaceLuid && InterfaceLuid->Value) || InterfaceIndex)
+    {
+        ret = resolveInterfaceIndex(InterfaceLuid, InterfaceIndex, &Index);
+        if (ret != NO_ERROR)
+            return ERROR_FILE_NOT_FOUND;
+    }
+
+    if (SourceAddress && SourceAddress->si_family == AF_INET)
+        Source = SourceAddress->Ipv4.sin_addr.S_un.S_addr;
+
+    AllocateAndGetIpForwardTableFromStack(&Table, FALSE, GetProcessHeap(), 0);
+    if (!Table)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    /* Longest prefix, then lowest metric, on the given interface if any */
+    for (i = 0; i < Table->dwNumEntries; i++)
+    {
+        const MIB_IPFORWARDROW *Route = &Table->table[i];
+        int Length;
+
+        if (Index && Route->dwForwardIfIndex != Index)
+            continue;
+        if ((Dest & Route->dwForwardMask) != (Route->dwForwardDest & Route->dwForwardMask))
+            continue;
+        if (Source && getInterfaceIPAddrByIndex(Route->dwForwardIfIndex) != Source)
+            continue;
+
+        Length = prefixLengthFromMask(Route->dwForwardMask);
+        if (Length > BestLength ||
+            (Length == BestLength && Route->dwForwardMetric1 < Table->table[Best].dwForwardMetric1))
+        {
+            BestLength = Length;
+            Best = i;
+        }
+    }
+
+    if (Best == (DWORD)-1)
+    {
+        HeapFree(GetProcessHeap(), 0, Table);
+        return ERROR_NETWORK_UNREACHABLE;
+    }
+
+    forwardRow2FromRow(&Table->table[Best], BestRoute);
+    BestSourceAddress->si_family = AF_INET;
+    BestSourceAddress->Ipv4.sin_addr.S_un.S_addr = getInterfaceIPAddrByIndex(Table->table[Best].dwForwardIfIndex);
+
+    HeapFree(GetProcessHeap(), 0, Table);
+    return NO_ERROR;
+}
+
+/******************************************************************
+ *    GetIpInterfaceTable (IPHLPAPI.@)
+ *
+ * One IPv4 row per network card. PawOS has no IPv6.
+ */
+DWORD WINAPI GetIpInterfaceTable(ADDRESS_FAMILY Family, PMIB_IPINTERFACE_TABLE *Table)
+{
+    PMIB_IPINTERFACE_TABLE Result;
+    PMIB_IF_TABLE2 Cards;
+    DWORD i, ret;
+
+    TRACE("(%u, %p)\n", Family, Table);
+
+    if (!Table || (Family != AF_UNSPEC && Family != AF_INET && Family != AF_INET6))
+        return ERROR_INVALID_PARAMETER;
+    *Table = NULL;
+    if (Family == AF_INET6)
+        return ERROR_NOT_FOUND;
+
+    ret = GetIfTable2(&Cards);
+    if (ret != NO_ERROR)
+        return ret;
+
+    Result = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                       FIELD_OFFSET(MIB_IPINTERFACE_TABLE, Table) + (SIZE_T)max(Cards->NumEntries, 1) * sizeof(MIB_IPINTERFACE_ROW));
+    if (Result)
+    {
+        for (i = 0; i < Cards->NumEntries; i++)
+        {
+            PMIB_IPINTERFACE_ROW Row = &Result->Table[Result->NumEntries];
+
+            ZeroMemory(Row, sizeof(*Row));
+            Row->Family = AF_INET;
+            Row->InterfaceLuid = Cards->Table[i].InterfaceLuid;
+            Row->InterfaceIndex = Cards->Table[i].InterfaceIndex;
+            if (GetIpInterfaceEntry(Row) == NO_ERROR)
+                Result->NumEntries++;
+        }
+        *Table = Result;
+    }
+
+    FreeMibTable(Cards);
+    return Result ? NO_ERROR : ERROR_NOT_ENOUGH_MEMORY;
+}
+
+/* A program that wants to hear when a network comes or goes */
+typedef struct _MIB_CHANGE_WATCH
+{
+    HANDLE Stop;
+    HANDLE Thread;
+    PIPINTERFACE_CHANGE_CALLBACK Callback;
+    PVOID Context;
+} MIB_CHANGE_WATCH, *PMIB_CHANGE_WATCH;
+
+#define MIB_CHANGE_INTERVAL 3000 /* ms */
+
+/* Which cards have which addresses, and which of them are connected */
+static DWORD mibChangeState(VOID)
+{
+    PMIB_IPADDRTABLE Addresses = NULL;
+    PMIB_IF_TABLE2 Cards;
+    ULONG Size = 0;
+    DWORD i, Hash = 2166136261u;
+
+    if (GetIpAddrTable(NULL, &Size, TRUE) == ERROR_INSUFFICIENT_BUFFER)
+        Addresses = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (Addresses && GetIpAddrTable(Addresses, &Size, TRUE) == NO_ERROR)
+    {
+        for (i = 0; i < Addresses->dwNumEntries; i++)
+        {
+            Hash = (Hash ^ Addresses->table[i].dwIndex) * 16777619;
+            Hash = (Hash ^ Addresses->table[i].dwAddr) * 16777619;
+        }
+    }
+    if (Addresses)
+        HeapFree(GetProcessHeap(), 0, Addresses);
+
+    if (GetIfTable2(&Cards) == NO_ERROR)
+    {
+        for (i = 0; i < Cards->NumEntries; i++)
+        {
+            Hash = (Hash ^ Cards->Table[i].InterfaceIndex) * 16777619;
+            Hash = (Hash ^ Cards->Table[i].OperStatus) * 16777619;
+        }
+        FreeMibTable(Cards);
+    }
+    return Hash;
+}
+
+/* The network driver doesn't call programs back, so this looks every few seconds */
+static DWORD WINAPI mibChangeThread(PVOID Parameter)
+{
+    PMIB_CHANGE_WATCH Watch = Parameter;
+    DWORD Now, Last = mibChangeState();
+
+    while (WaitForSingleObject(Watch->Stop, MIB_CHANGE_INTERVAL) == WAIT_TIMEOUT)
+    {
+        Now = mibChangeState();
+        if (Now != Last)
+            Watch->Callback(Watch->Context, NULL, MibInitialNotification);
+        Last = Now;
+    }
+    return 0;
+}
+
+/******************************************************************
+ *    NotifyIpInterfaceChange (IPHLPAPI.@)
+ *
+ * A change is reported without saying which card it was: a NULL row, as
+ * Windows does for the first notification. Programs then look for themselves.
+ */
+DWORD WINAPI NotifyIpInterfaceChange(ADDRESS_FAMILY Family, PIPINTERFACE_CHANGE_CALLBACK Callback,
+                                     PVOID CallerContext, BOOLEAN InitialNotification, HANDLE *NotificationHandle)
+{
+    PMIB_CHANGE_WATCH Watch;
+
+    TRACE("(%u, %p, %p, %d, %p)\n", Family, Callback, CallerContext, InitialNotification, NotificationHandle);
+
+    if (!NotificationHandle || !Callback ||
+        (Family != AF_UNSPEC && Family != AF_INET && Family != AF_INET6))
+        return ERROR_INVALID_PARAMETER;
+    *NotificationHandle = NULL;
+
+    Watch = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Watch));
+    if (!Watch)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    Watch->Callback = Callback;
+    Watch->Context = CallerContext;
+    Watch->Stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (Watch->Stop)
+        Watch->Thread = CreateThread(NULL, 0, mibChangeThread, Watch, 0, NULL);
+    if (!Watch->Thread)
+    {
+        if (Watch->Stop)
+            CloseHandle(Watch->Stop);
+        HeapFree(GetProcessHeap(), 0, Watch);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    *NotificationHandle = Watch;
+    if (InitialNotification)
+        Callback(CallerContext, NULL, MibInitialNotification);
+    return NO_ERROR;
+}
+
+/******************************************************************
+ *    NotifyRouteChange2 (IPHLPAPI.@)
+ *
+ * Programs built on GLib don't start without it. The callback gets the same
+ * three arguments as above, and the row is always NULL.
+ */
+DWORD WINAPI NotifyRouteChange2(ADDRESS_FAMILY Family, PIPFORWARD_CHANGE_CALLBACK Callback,
+                                PVOID CallerContext, BOOLEAN InitialNotification, HANDLE *NotificationHandle)
+{
+    return NotifyIpInterfaceChange(Family, (PIPINTERFACE_CHANGE_CALLBACK)Callback, CallerContext,
+                                   InitialNotification, NotificationHandle);
+}
+
+
+/******************************************************************
+ *    NotifyUnicastIpAddressChange (IPHLPAPI.@)
+ */
+DWORD WINAPI NotifyUnicastIpAddressChange(ADDRESS_FAMILY Family, PUNICAST_IPADDRESS_CHANGE_CALLBACK Callback,
+                                          PVOID CallerContext, BOOLEAN InitialNotification, HANDLE *NotificationHandle)
+{
+    return NotifyIpInterfaceChange(Family, (PIPINTERFACE_CHANGE_CALLBACK)Callback, CallerContext,
+                                   InitialNotification, NotificationHandle);
+}
+
+
+/******************************************************************
+ *    CancelMibChangeNotify2 (IPHLPAPI.@)
+ *
+ * Once this returns, the callback won't run any more.
+ */
+DWORD WINAPI CancelMibChangeNotify2(HANDLE NotificationHandle)
+{
+    PMIB_CHANGE_WATCH Watch = NotificationHandle;
+
+    TRACE("(%p)\n", NotificationHandle);
+
+    if (!Watch)
+        return ERROR_INVALID_PARAMETER;
+
+    SetEvent(Watch->Stop);
+    WaitForSingleObject(Watch->Thread, INFINITE);
+    CloseHandle(Watch->Thread);
+    CloseHandle(Watch->Stop);
+    HeapFree(GetProcessHeap(), 0, Watch);
+    return NO_ERROR;
 }

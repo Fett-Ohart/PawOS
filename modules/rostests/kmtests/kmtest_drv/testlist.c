@@ -6,8 +6,11 @@
 
 #include <kmt_test.h>
 
+KMT_TESTFUNC Test_CddDisplay;
 KMT_TESTFUNC Test_CmSecurity;
+KMT_TESTFUNC Test_EtwProvider;
 KMT_TESTFUNC Test_Example;
+KMT_TESTFUNC Test_ExAllocatePool2;
 KMT_TESTFUNC Test_ExCallback;
 KMT_TESTFUNC Test_ExDoubleList;
 KMT_TESTFUNC Test_ExFastMutex;
@@ -16,17 +19,24 @@ KMT_TESTFUNC Test_ExHardErrorInteractive;
 KMT_TESTFUNC Test_ExInterlocked;
 KMT_TESTFUNC Test_ExPools;
 KMT_TESTFUNC Test_ExPushLock;
+KMT_TESTFUNC Test_ExPushLockStress;
 KMT_TESTFUNC Test_ExResource;
+#if !defined(_M_ARM64)
 KMT_TESTFUNC Test_ExSequencedList;
+#endif
 KMT_TESTFUNC Test_ExSingleList;
+KMT_TESTFUNC Test_ExSpinLockRw;
 KMT_TESTFUNC Test_ExTimer;
 KMT_TESTFUNC Test_ExUuid;
 KMT_TESTFUNC Test_FsRtlDissect;
 KMT_TESTFUNC Test_FsRtlExpression;
+KMT_TESTFUNC Test_FsRtlFileLock;
 KMT_TESTFUNC Test_FsRtlLegal;
 KMT_TESTFUNC Test_FsRtlMcb;
 KMT_TESTFUNC Test_FsRtlRemoveDotsFromPath;
 KMT_TESTFUNC Test_FsRtlTunnel;
+KMT_TESTFUNC Test_FatPerf;
+KMT_TESTFUNC Test_HalPerformanceCounter;
 #if defined(_M_IX86) || defined(_M_AMD64)
 KMT_TESTFUNC Test_HalPortIo;
 #endif
@@ -36,6 +46,7 @@ KMT_TESTFUNC Test_IoDeviceInterface;
 KMT_TESTFUNC Test_IoDeviceProperty;
 KMT_TESTFUNC Test_IoEvent;
 KMT_TESTFUNC Test_IoFilesystem;
+KMT_TESTFUNC Test_IoFilesystemStress;
 KMT_TESTFUNC Test_IoInterrupt;
 KMT_TESTFUNC Test_IoIrp;
 KMT_TESTFUNC Test_IoMdl;
@@ -50,17 +61,56 @@ KMT_TESTFUNC Test_KeGuardedMutex;
 KMT_TESTFUNC Test_KeIrql;
 KMT_TESTFUNC Test_KeMutex;
 KMT_TESTFUNC Test_KeProcessor;
+KMT_TESTFUNC Test_KeProcessorGroup;
 KMT_TESTFUNC Test_KeSpinLock;
 KMT_TESTFUNC Test_KeTimer;
+KMT_TESTFUNC Test_KeTimerTableStress;
 KMT_TESTFUNC Test_KernelType;
+KMT_TESTFUNC Test_MmForceSectionClosed;
+KMT_TESTFUNC Test_MmCygwinSectionStress;
 KMT_TESTFUNC Test_MmMdl;
 KMT_TESTFUNC Test_MmSection;
 KMT_TESTFUNC Test_MmReservedMapping;
+KMT_TESTFUNC Test_MmVadLock;
 KMT_TESTFUNC Test_NpfsConnect;
 KMT_TESTFUNC Test_NpfsCreate;
 KMT_TESTFUNC Test_NpfsFileInfo;
 KMT_TESTFUNC Test_NpfsReadWrite;
 KMT_TESTFUNC Test_NpfsVolumeInfo;
+KMT_TESTFUNC Test_NtfsDirIndex;
+KMT_TESTFUNC Test_NtfsCompression;
+KMT_TESTFUNC Test_NtfsCreateSemantics;
+KMT_TESTFUNC Test_NtfsDataPath;
+KMT_TESTFUNC Test_NtfsEa;
+KMT_TESTFUNC Test_NtfsFsctl;
+KMT_TESTFUNC Test_NtfsInfoClasses;
+KMT_TESTFUNC Test_NtfsLockRemove;
+KMT_TESTFUNC Test_NtfsLocks;
+KMT_TESTFUNC Test_NtfsAllocation;
+KMT_TESTFUNC Test_NtfsTimes;
+KMT_TESTFUNC Test_NtfsRename;
+KMT_TESTFUNC Test_NtfsNotify;
+KMT_TESTFUNC Test_NtfsChangeData;
+KMT_TESTFUNC Test_NtfsWatchRemove;
+KMT_TESTFUNC Test_NtfsLogFile;
+KMT_TESTFUNC Test_NtfsLogReplay;
+KMT_TESTFUNC Test_NtfsFormat;
+KMT_TESTFUNC Test_NtfsChkdsk;
+KMT_TESTFUNC Test_NtfsLinks;
+KMT_TESTFUNC Test_NtfsObjectId;
+KMT_TESTFUNC Test_NtfsQuota;
+KMT_TESTFUNC Test_NtfsReparse;
+KMT_TESTFUNC Test_NtfsSecurity;
+KMT_TESTFUNC Test_NtfsEject;
+KMT_TESTFUNC Test_NtfsRemove;
+KMT_TESTFUNC Test_NtfsPnp;
+KMT_TESTFUNC Test_NtfsSurpriseRemove;
+KMT_TESTFUNC Test_NtfsShutdown;
+KMT_TESTFUNC Test_NtfsSparse;
+KMT_TESTFUNC Test_NtfsStreams;
+KMT_TESTFUNC Test_NtfsUsn;
+KMT_TESTFUNC Test_NtfsVolumeControl;
+KMT_TESTFUNC Test_NtfsVolumeDirty;
 KMT_TESTFUNC Test_ObHandle;
 KMT_TESTFUNC Test_ObQuery;
 KMT_TESTFUNC Test_ObReference;
@@ -93,10 +143,14 @@ KMT_TESTFUNC Test_ZwAllocateVirtualMemory;
 KMT_TESTFUNC Test_ZwCreateSection;
 KMT_TESTFUNC Test_ZwMapViewOfSection;
 KMT_TESTFUNC Test_ZwWaitForMultipleObjects;
+KMT_TESTFUNC Test_XhciBulkTrb;
+KMT_TESTFUNC Test_UsbStorageRead;
 
 const KMT_TEST TestList[] =
 {
+    { "CddDisplay",                         Test_CddDisplay },
     { "CmSecurity",                         Test_CmSecurity },
+    { "ExAllocatePool2",                    Test_ExAllocatePool2 },
     { "ExCallback",                         Test_ExCallback },
     { "ExDoubleList",                       Test_ExDoubleList },
     { "ExFastMutex",                        Test_ExFastMutex },
@@ -105,18 +159,26 @@ const KMT_TEST TestList[] =
     { "ExInterlocked",                      Test_ExInterlocked },
     { "ExPools",                            Test_ExPools },
     { "ExPushLock",                         Test_ExPushLock },
+    { "ExPushLockStress",                   Test_ExPushLockStress },
     { "ExResource",                         Test_ExResource },
+#if !defined(_M_ARM64)
     { "ExSequencedList",                    Test_ExSequencedList },
+#endif
     { "ExSingleList",                       Test_ExSingleList },
+    { "ExSpinLockRw",                       Test_ExSpinLockRw },
     { "-ExTimer",                           Test_ExTimer },
     { "ExUuid",                             Test_ExUuid },
+    { "EtwProvider",                        Test_EtwProvider },
     { "Example",                            Test_Example },
     { "FsRtlDissect",                       Test_FsRtlDissect },
     { "FsRtlExpression",                    Test_FsRtlExpression },
+    { "FsRtlFileLock",                       Test_FsRtlFileLock },
     { "FsRtlLegal",                         Test_FsRtlLegal },
     { "FsRtlMcb",                           Test_FsRtlMcb },
     { "FsRtlRemoveDotsFromPath",            Test_FsRtlRemoveDotsFromPath },
     { "FsRtlTunnel",                        Test_FsRtlTunnel },
+    { "FatPerf",                            Test_FatPerf },
+    { "HalPerformanceCounter",              Test_HalPerformanceCounter },
 #if defined(_M_IX86) || defined(_M_AMD64)
     { "HalPortIo",                          Test_HalPortIo },
 #endif
@@ -126,6 +188,7 @@ const KMT_TEST TestList[] =
     { "IoDeviceProperty",                   Test_IoDeviceProperty },
     { "IoEvent",                            Test_IoEvent },
     { "IoFilesystem",                       Test_IoFilesystem },
+    { "IoFilesystemStress",                 Test_IoFilesystemStress },
     { "IoInterrupt",                        Test_IoInterrupt },
     { "IoIrp",                              Test_IoIrp },
     { "IoMdl",                              Test_IoMdl },
@@ -140,17 +203,56 @@ const KMT_TEST TestList[] =
     { "KeIrql",                             Test_KeIrql },
     { "KeMutex",                            Test_KeMutex },
     { "-KeProcessor",                       Test_KeProcessor },
+    { "KeProcessorGroup",                   Test_KeProcessorGroup },
     { "KeSpinLock",                         Test_KeSpinLock },
     { "KeTimer",                            Test_KeTimer },
+    { "KeTimerTableStress",                 Test_KeTimerTableStress },
     { "-KernelType",                        Test_KernelType },
+    { "MmForceSectionClosed",               Test_MmForceSectionClosed },
+    { "MmCygwinSectionStress",              Test_MmCygwinSectionStress },
     { "MmMdl",                              Test_MmMdl },
     { "MmSection",                          Test_MmSection },
     { "MmReservedMapping",                  Test_MmReservedMapping },
+    { "MmVadLock",                          Test_MmVadLock },
     { "NpfsConnect",                        Test_NpfsConnect },
     { "NpfsCreate",                         Test_NpfsCreate },
     { "NpfsFileInfo",                       Test_NpfsFileInfo },
     { "NpfsReadWrite",                      Test_NpfsReadWrite },
     { "NpfsVolumeInfo",                     Test_NpfsVolumeInfo },
+    { "NtfsDirIndex",                       Test_NtfsDirIndex },
+    { "NtfsCompression",                     Test_NtfsCompression },
+    { "NtfsCreateSemantics",                 Test_NtfsCreateSemantics },
+    { "NtfsDataPath",                        Test_NtfsDataPath },
+    { "NtfsEa",                              Test_NtfsEa },
+    { "NtfsFsctl",                           Test_NtfsFsctl },
+    { "NtfsInfoClasses",                     Test_NtfsInfoClasses },
+    { "NtfsLockRemove",                      Test_NtfsLockRemove },
+    { "NtfsLocks",                           Test_NtfsLocks },
+    { "NtfsAllocation",                      Test_NtfsAllocation },
+    { "NtfsTimes",                           Test_NtfsTimes },
+    { "NtfsRename",                          Test_NtfsRename },
+    { "NtfsNotify",                          Test_NtfsNotify },
+    { "NtfsChangeData",                      Test_NtfsChangeData },
+    { "NtfsWatchRemove",                    Test_NtfsWatchRemove },
+    { "NtfsLogFile",                         Test_NtfsLogFile },
+    { "NtfsLogReplay",                       Test_NtfsLogReplay },
+    { "NtfsFormat",                   Test_NtfsFormat },
+    { "NtfsChkdsk",                   Test_NtfsChkdsk },
+    { "NtfsLinks",                           Test_NtfsLinks },
+    { "NtfsObjectId",                        Test_NtfsObjectId },
+    { "NtfsQuota",                           Test_NtfsQuota },
+    { "NtfsReparse",                         Test_NtfsReparse },
+    { "NtfsSecurity",                        Test_NtfsSecurity },
+    { "NtfsEject",                           Test_NtfsEject },
+    { "NtfsRemove",                          Test_NtfsRemove },
+    { "NtfsPnp",                             Test_NtfsPnp },
+    { "NtfsSurpriseRemove",                  Test_NtfsSurpriseRemove },
+    { "NtfsShutdown",                        Test_NtfsShutdown },
+    { "NtfsSparse",                          Test_NtfsSparse },
+    { "NtfsStreams",                         Test_NtfsStreams },
+    { "NtfsUsn",                             Test_NtfsUsn },
+    { "NtfsVolumeControl",                   Test_NtfsVolumeControl },
+    { "NtfsVolumeDirty",                     Test_NtfsVolumeDirty },
     { "ObHandle",                           Test_ObHandle },
     { "ObQuery",                            Test_ObQuery },
     { "ObReference",                        Test_ObReference },
@@ -182,6 +284,8 @@ const KMT_TEST TestList[] =
     { "ZwCreateSection",                    Test_ZwCreateSection },
     { "ZwMapViewOfSection",                 Test_ZwMapViewOfSection },
     { "ZwWaitForMultipleObjects",           Test_ZwWaitForMultipleObjects},
+    { "XhciBulkTrb",                        Test_XhciBulkTrb },
+    { "UsbStorageRead",                     Test_UsbStorageRead },
 #ifdef _M_AMD64
     { "RtlCaptureContextKM",                Test_RtlCaptureContext },
 #endif

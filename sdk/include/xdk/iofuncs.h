@@ -514,6 +514,26 @@ WRITE_REGISTER_USHORT(
 
 #else
 
+/*
+ * On amd64 the I/O port accessors are normally inlined via intrinsics.
+ * The HAL itself, however, exports these routines (see hal.spec) and
+ * implements them in hal/halx86/generic/portio.c, so when the HAL is being
+ * built it must see plain prototypes instead of inline bodies (a FORCEINLINE
+ * body and an out-of-line definition of the same name collide under MSVC,
+ * error C2084). freeldr defines _NTHAL_ too but has no HAL to link against,
+ * so it keeps the inline versions (_BLDR_).
+ */
+#if (defined(_NTHAL_) || defined(_NTOSP_)) && !defined(_BLDR_)
+
+NTHALAPI VOID NTAPI READ_PORT_BUFFER_UCHAR(IN PUCHAR Port, IN PUCHAR Buffer, IN ULONG Count);
+NTHALAPI VOID NTAPI READ_PORT_BUFFER_ULONG(IN PULONG Port, IN PULONG Buffer, IN ULONG Count);
+NTHALAPI VOID NTAPI READ_PORT_BUFFER_USHORT(IN PUSHORT Port, IN PUSHORT Buffer, IN ULONG Count);
+NTHALAPI UCHAR NTAPI READ_PORT_UCHAR(IN PUCHAR Port);
+NTHALAPI ULONG NTAPI READ_PORT_ULONG(IN PULONG Port);
+NTHALAPI USHORT NTAPI READ_PORT_USHORT(IN PUSHORT Port);
+
+#else
+
 FORCEINLINE
 VOID
 READ_PORT_BUFFER_UCHAR(
@@ -567,6 +587,8 @@ READ_PORT_USHORT(
 {
   return __inword((USHORT)(ULONG_PTR)Port);
 }
+
+#endif /* (_NTHAL_ || _NTOSP_) && !_BLDR_ */
 
 FORCEINLINE
 VOID
@@ -630,6 +652,17 @@ READ_REGISTER_USHORT(
   return *Register;
 }
 
+#if (defined(_NTHAL_) || defined(_NTOSP_)) && !defined(_BLDR_)
+
+NTHALAPI VOID NTAPI WRITE_PORT_BUFFER_UCHAR(IN PUCHAR Port, IN PUCHAR Buffer, IN ULONG Count);
+NTHALAPI VOID NTAPI WRITE_PORT_BUFFER_ULONG(IN PULONG Port, IN PULONG Buffer, IN ULONG Count);
+NTHALAPI VOID NTAPI WRITE_PORT_BUFFER_USHORT(IN PUSHORT Port, IN PUSHORT Buffer, IN ULONG Count);
+NTHALAPI VOID NTAPI WRITE_PORT_UCHAR(IN PUCHAR Port, IN UCHAR Value);
+NTHALAPI VOID NTAPI WRITE_PORT_ULONG(IN PULONG Port, IN ULONG Value);
+NTHALAPI VOID NTAPI WRITE_PORT_USHORT(IN PUSHORT Port, IN USHORT Value);
+
+#else
+
 FORCEINLINE
 VOID
 WRITE_PORT_BUFFER_UCHAR(
@@ -686,6 +719,8 @@ WRITE_PORT_USHORT(
 {
   __outword((USHORT)(ULONG_PTR)Port, Value);
 }
+
+#endif /* (_NTHAL_ || _NTOSP_) && !_BLDR_ */
 
 FORCEINLINE
 VOID
@@ -773,9 +808,23 @@ WRITE_REGISTER_USHORT(
 
 #define DMA_MACROS_DEFINED
 
+/* IoAllocateAdapterChannel has a real, out-of-line kernel implementation
+   (ntoskrnl/io/iomgr/adapter.c) in addition to this driver-side inline
+   wrapper. The GCC/Clang gnu_inline extern-inline form provides the inline
+   body for callers while leaving the actual symbol to that definition, which
+   is exactly the contract here. A plain static inline (what FORCEINLINE
+   expands to on some targets, e.g. ARM64/Clang) would instead emit a second
+   definition and collide with the kernel one, so spell out the gnu_inline
+   form explicitly for this single export-backed wrapper. */
+#if defined(__GNUC__) || defined(__clang__)
+#define FORCEINLINE_DDK_EXPORT extern __inline__ __attribute__((__always_inline__,__gnu_inline__))
+#else
+#define FORCEINLINE_DDK_EXPORT FORCEINLINE
+#endif
+
 _IRQL_requires_max_(DISPATCH_LEVEL)
 _IRQL_requires_min_(DISPATCH_LEVEL)
-FORCEINLINE
+FORCEINLINE_DDK_EXPORT
 NTSTATUS
 IoAllocateAdapterChannel(
   _In_ PDMA_ADAPTER DmaAdapter,
@@ -2444,6 +2493,24 @@ IoVolumeDeviceToDosName(
     _At_(DosName->Buffer, __drv_allocatesMem(Mem)))
     PUNICODE_STRING DosName);
 
+#if (NTDDI_VERSION >= NTDDI_WINTHRESHOLD)
+
+NTKERNELAPI
+NTSTATUS
+NTAPI
+IoVolumeDeviceToGuid(
+  _In_ PVOID VolumeDeviceObject,
+  _Out_ GUID *Guid);
+
+NTKERNELAPI
+NTSTATUS
+NTAPI
+IoVolumeDeviceToGuidPath(
+  _In_ PVOID VolumeDeviceObject,
+  _Out_ PUNICODE_STRING GuidPath);
+
+#endif /* NTDDI_VERSION >= NTDDI_WINTHRESHOLD */
+
 _IRQL_requires_max_(PASSIVE_LEVEL)
 NTKERNELAPI
 NTSTATUS
@@ -2794,6 +2861,17 @@ IoInitializePriorityInfo(
     PriorityInfo->IoPriority = IoPriorityNormal;
     PriorityInfo->PagePriority = 0;
 }
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+NTKERNELAPI
+NTSTATUS
+NTAPI
+IoRetrievePriorityInfo(
+  _In_opt_ PIRP Irp,
+  _In_opt_ PFILE_OBJECT FileObject,
+  _In_opt_ PETHREAD Thread,
+  _Inout_ PIO_PRIORITY_INFO PriorityInfo);
+#endif /* (NTDDI_VERSION >= NTDDI_WIN8) */
 $endif (_NTIFS_)
 #endif /* (NTDDI_VERSION >= NTDDI_VISTA) */
 
@@ -2888,6 +2966,15 @@ IoReplaceFileObjectName(
   _In_reads_bytes_(FileNameLength) PWSTR NewFileName,
   _In_ USHORT FileNameLength);
 $endif (_NTIFS_)
+$if (_NTDDK_)
+
+NTKERNELAPI
+NTSTATUS
+NTAPI
+IoReportRootDevice(
+  _In_ PDRIVER_OBJECT DriverObject);
+
+$endif (_NTDDK_)
 #endif /* (NTDDI_VERSION >= NTDDI_WIN7) */
 
 $if (_NTDDK_)
@@ -2965,6 +3052,28 @@ IoGetDeviceInterfacePropertyData(
   _Out_ PULONG RequiredSize,
   _Out_ PDEVPROPTYPE Type);
 #endif /* (NTDDI_VERSION >= NTDDI_WIN8) */
+
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+NTKRNLVISTAAPI
+PEPROCESS
+NTAPI
+IoGetInitiatorProcess(
+  _In_ PFILE_OBJECT FileObject);
+#endif /* (NTDDI_VERSION >= NTDDI_WIN10) */
+
+#if (NTDDI_VERSION >= NTDDI_WIN10_RS4)
+_IRQL_requires_max_(PASSIVE_LEVEL)
+_Must_inspect_result_
+NTKRNLVISTAAPI
+NTSTATUS
+NTAPI
+IoOpenDriverRegistryKey(
+  _In_ PDRIVER_OBJECT DriverObject,
+  _In_ DRIVER_REGKEY_TYPE RegKeyType,
+  _In_ ACCESS_MASK DesiredAccess,
+  _In_ ULONG Flags,
+  _Out_ PHANDLE DriverRegKey);
+#endif /* (NTDDI_VERSION >= NTDDI_WIN10_RS4) */
 $endif (_WDMDDK_)
 
 $if (_WDMDDK_)

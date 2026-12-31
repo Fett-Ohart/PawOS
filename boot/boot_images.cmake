@@ -1,4 +1,7 @@
 
+# Include ARM64 hardware boot media configuration.
+include(${CMAKE_SOURCE_DIR}/media/boot/arm64_boot_media.cmake)
+
 # EFI platform ID - Used for naming the EFI boot image on supported platforms.
 if(ARCH STREQUAL "i386")
     if(NOT (SARCH STREQUAL "pc98" OR SARCH STREQUAL "xbox"))
@@ -18,17 +21,21 @@ endif()
 
 ## efisys.bin
 if(DEFINED EFI_PLATFORM_ID)
-    # The FAT boot sector is only built for x86/x64
-    if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
-        set(EFISYS_BOOT_SECTOR -boot ${CMAKE_CURRENT_BINARY_DIR}/freeldr/bootsect/fat.bin)
-        set(EFISYS_BOOT_SECTOR_DEPENDS fat)
+    set(EFI_SYSTEM_IMAGE_SECTORS 8192)
+
+    if(FREELDR_HAS_BIOS_BOOT)
+        set(_efisys_boot_options -boot ${CMAKE_CURRENT_BINARY_DIR}/freeldr/bootsect/fat.bin)
+        set(_efisys_boot_depends fat)
+    else()
+        unset(_efisys_boot_options)
+        unset(_efisys_boot_depends)
     endif()
 
     add_custom_target(efisys
-        COMMAND native-fatten ${CMAKE_CURRENT_BINARY_DIR}/efisys.bin -format 2880 EFIBOOT
-            ${EFISYS_BOOT_SECTOR}
+        COMMAND native-fatten ${CMAKE_CURRENT_BINARY_DIR}/efisys.bin -format ${EFI_SYSTEM_IMAGE_SECTORS} EFIBOOT
+            ${_efisys_boot_options}
             -mkdir EFI -mkdir EFI/BOOT -add $<TARGET_FILE:uefildr> EFI/BOOT/boot${EFI_PLATFORM_ID}.efi
-        DEPENDS native-fatten ${EFISYS_BOOT_SECTOR_DEPENDS} uefildr
+        DEPENDS native-fatten ${_efisys_boot_depends} uefildr
         VERBATIM)
 endif()
 
@@ -37,10 +44,12 @@ endif()
 # arbitrary empty directories to the ISO image using mkisofs.
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/empty)
 
-# Retrieve the full paths to the generated files of the 'isombr', 'isoboot', 'isobtrt' and 'efisys' targets
-set(_isombr_file  ${CMAKE_CURRENT_BINARY_DIR}/freeldr/bootsect/isombr.bin)  # get_target_property(_isombr_file  isombr  LOCATION)
-set(_isoboot_file ${CMAKE_CURRENT_BINARY_DIR}/freeldr/bootsect/isoboot.bin) # get_target_property(_isoboot_file isoboot LOCATION)
-set(_isobtrt_file ${CMAKE_CURRENT_BINARY_DIR}/freeldr/bootsect/isobtrt.bin) # get_target_property(_isobtrt_file isobtrt LOCATION)
+# Retrieve the full paths to the generated boot files.
+if(FREELDR_HAS_BIOS_BOOT)
+    set(_isombr_file  ${CMAKE_CURRENT_BINARY_DIR}/freeldr/bootsect/isombr.bin)  # get_target_property(_isombr_file  isombr  LOCATION)
+    set(_isoboot_file ${CMAKE_CURRENT_BINARY_DIR}/freeldr/bootsect/isoboot.bin) # get_target_property(_isoboot_file isoboot LOCATION)
+    set(_isobtrt_file ${CMAKE_CURRENT_BINARY_DIR}/freeldr/bootsect/isobtrt.bin) # get_target_property(_isobtrt_file isobtrt LOCATION)
+endif()
 if(DEFINED EFI_PLATFORM_ID)
     set(_efisys_file  ${CMAKE_CURRENT_BINARY_DIR}/efisys.bin) # get_target_property(_efisys_file  efisys  LOCATION)
 endif()
@@ -62,11 +71,10 @@ endif()
 # - since its contents are included by mkisofs at the root of the ISO image,
 #   using the empty directory ensures that no extra unwanted files are added.
 #
-set(ISO_SORT_FILE_DATA "\
-${CMAKE_CURRENT_BINARY_DIR}/empty/boot.catalog 4
-${_isoboot_file} 3
-${_isobtrt_file} 2
-")
+set(ISO_SORT_FILE_DATA "${CMAKE_CURRENT_BINARY_DIR}/empty/boot.catalog 4\n")
+if(FREELDR_HAS_BIOS_BOOT)
+    string(APPEND ISO_SORT_FILE_DATA "${_isoboot_file} 3\n${_isobtrt_file} 2\n")
+endif()
 if(DEFINED EFI_PLATFORM_ID)
     string(APPEND ISO_SORT_FILE_DATA "${_efisys_file} 1\n")
 endif()
@@ -94,12 +102,15 @@ if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
         -eltorito-platform x86 -eltorito-boot loader/isoboot.bin -no-emul-boot -boot-load-size 4)
     set(ISO_BOOT_OPTIONS_REGTEST
         -eltorito-platform x86 -eltorito-boot loader/isobtrt.bin -no-emul-boot -boot-load-size 4)
-
-    set(ISO_HYBRID_DEPENDS isombr native-isohybrid)
-    set(ISO_HYBRID_BOOTCD
+    set(ISOHYBRID_BOOTCD_COMMAND
         COMMAND native-isohybrid -b ${_isombr_file} -t 0x96 ${REACTOS_BINARY_DIR}/bootcd.iso)
-    set(ISO_HYBRID_BOOTCDREGTEST
+    set(ISOHYBRID_BOOTCDNTFS_COMMAND
+        COMMAND native-isohybrid -b ${_isombr_file} -t 0x96 ${REACTOS_BINARY_DIR}/bootcdntfs.iso)
+    set(ISOHYBRID_BOOTCDREGTEST_COMMAND
         COMMAND native-isohybrid -b ${_isombr_file} -t 0x96 ${REACTOS_BINARY_DIR}/bootcdregtest.iso)
+    set(ISOHYBRID_KMTESTCD_COMMAND
+        COMMAND native-isohybrid -b ${_isombr_file} -t 0x96 ${REACTOS_BINARY_DIR}/kmtestcd.iso)
+    set(ISOHYBRID_DEPENDS isombr native-isohybrid)
 endif()
 
 # EFI boot entry
@@ -155,8 +166,20 @@ add_custom_target(bootcd
     COMMAND native-mkisofs -quiet -o ${REACTOS_BINARY_DIR}/bootcd.iso
         ${ISO_COMMON_OPTIONS} ${ISO_BOOT_OPTIONS} ${ISO_BOOT_FILES_OPTIONS} ${ISO_LAYOUT_OPTIONS}
         -path-list ${CMAKE_CURRENT_BINARY_DIR}/bootcd.$<CONFIG>.lst
-    ${ISO_HYBRID_BOOTCD}
-    DEPENDS ${ISO_HYBRID_DEPENDS} native-mkisofs livecd
+    ${ISOHYBRID_BOOTCD_COMMAND}
+    DEPENDS ${ISOHYBRID_DEPENDS} native-mkisofs
+    VERBATIM)
+
+## BootCDNtfs
+# Bootable unattended NTFS update image based on the regular setup payload.
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/bootcdntfs.cmake.lst "${CMAKE_CURRENT_BINARY_DIR}/empty\n")
+
+add_custom_target(bootcdntfs
+    COMMAND native-mkisofs -quiet -o ${REACTOS_BINARY_DIR}/bootcdntfs.iso
+        ${ISO_COMMON_OPTIONS} ${ISO_BOOT_OPTIONS} ${ISO_BOOT_FILES_OPTIONS} ${ISO_LAYOUT_OPTIONS}
+        -path-list ${CMAKE_CURRENT_BINARY_DIR}/bootcdntfs.$<CONFIG>.lst
+    ${ISOHYBRID_BOOTCDNTFS_COMMAND}
+    DEPENDS ${ISOHYBRID_DEPENDS} native-mkisofs bootcd
     VERBATIM)
 
 ## BootCDRegTest
@@ -167,11 +190,16 @@ add_custom_target(bootcdregtest
     COMMAND native-mkisofs -quiet -o ${REACTOS_BINARY_DIR}/bootcdregtest.iso
         ${ISO_COMMON_OPTIONS} ${ISO_BOOT_OPTIONS_REGTEST} ${ISO_BOOT_FILES_OPTIONS} ${ISO_LAYOUT_OPTIONS}
         -path-list ${CMAKE_CURRENT_BINARY_DIR}/bootcdregtest.$<CONFIG>.lst
-    ${ISO_HYBRID_BOOTCDREGTEST}
-    DEPENDS ${ISO_HYBRID_DEPENDS} native-mkisofs
+    ${ISOHYBRID_BOOTCDREGTEST_COMMAND}
+    DEPENDS ${ISOHYBRID_DEPENDS} native-mkisofs
     VERBATIM)
 
-## LiveImage -- Constitutes a small RAMDISK ISO, and is also merged with the BootCD
+## LiveImage -- the LiveCD file set.  No ISO is produced from it: liveimg.iso
+## was built with no El Torito entry at all, so it was never bootable, and its
+## only consumer (the RAMDISK graft into the BootCD) is disabled.  The file set
+## itself is still very much live -- create_iso_lists() appends it to both the
+## BootCD and kmtestcd lists -- and the 'livecd' target remains as the
+## dependency aggregator those images and add_cd_file() hang their deps on.
 # Create the file list
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/livecd.cmake.lst "${CMAKE_CURRENT_BINARY_DIR}/empty\n")
 # Create TEMP directory
@@ -181,12 +209,58 @@ file(APPEND ${CMAKE_CURRENT_BINARY_DIR}/livecd.cmake.lst "reactos/TEMP=${CMAKE_C
 file(APPEND ${CMAKE_CURRENT_BINARY_DIR}/livecd.cmake.lst "ProgramData/Microsoft/Windows/Start Menu/Programs/Startup=${CMAKE_CURRENT_BINARY_DIR}/empty\n")
 add_allusers_profile_dirs(${CMAKE_CURRENT_BINARY_DIR}/livecd.cmake.lst "Users")
 add_user_profile_dirs(${CMAKE_CURRENT_BINARY_DIR}/livecd.cmake.lst "Users" "Default")
+# The LiveCD logs on as LocalSystem; retain its profile directories.
+# Match the lowercase config graft for FreeLdr's case-sensitive ISO lookup.
+add_user_profile_dirs(${CMAKE_CURRENT_BINARY_DIR}/livecd.cmake.lst "reactos/system32/config" "SystemProfile")
 
-add_custom_target(livecd
-    COMMAND native-mkisofs -quiet -o ${REACTOS_BINARY_DIR}/liveimg.iso
-        ${ISO_COMMON_OPTIONS} ${ISO_LAYOUT_OPTIONS}
-        -path-list ${CMAKE_CURRENT_BINARY_DIR}/livecd.$<CONFIG>.lst
-    DEPENDS native-mkisofs
+add_custom_target(livecd)
+
+## KmtestCD -- Headless kernel-test bootable. Boots into kmtestrunner.exe via
+## BootExecute, runs kmtest drivers, writes results to COM1, and terminates
+## QEMU via the isa-debug-exit port. ISO content is the livecd file set with
+## hive + freeldr.ini overrides (see add_cd_file's kmtestcd arm and
+## create_registry_hives's kmtestcd_hives target).
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/kmtestcd.cmake.lst "${CMAKE_CURRENT_BINARY_DIR}/empty\n")
+add_custom_target(kmtestcd
+    COMMAND native-mkisofs -quiet -o ${REACTOS_BINARY_DIR}/kmtestcd.iso
+        ${ISO_COMMON_OPTIONS} ${ISO_BOOT_OPTIONS} ${ISO_BOOT_FILES_OPTIONS} ${ISO_LAYOUT_OPTIONS}
+        -path-list ${CMAKE_CURRENT_BINARY_DIR}/kmtestcd.$<CONFIG>.lst
+    ${ISOHYBRID_KMTESTCD_COMMAND}
+    DEPENDS ${ISOHYBRID_DEPENDS} native-mkisofs bootcd
+    VERBATIM)
+
+## KmtestIMG -- writable FAT disk image variant of KmtestCD.
+set(KMTEST_IMAGE_SIZE_MB 1536 CACHE STRING "Kmtest disk image size in MB")
+math(EXPR _kmtestimg_partition_sectors "${KMTEST_IMAGE_SIZE_MB} * 2048")
+set(_kmtestimg_partition_file ${CMAKE_CURRENT_BINARY_DIR}/kmtest.partition.fat32)
+set(_kmtestimg_image_file ${REACTOS_BINARY_DIR}/kmtest.img)
+set(_dosmbr_file ${CMAKE_CURRENT_BINARY_DIR}/freeldr/bootsect/dosmbr.bin)
+set(_fat32_file ${CMAKE_CURRENT_BINARY_DIR}/freeldr/bootsect/fat32.bin)
+set(_freeldr_file ${CMAKE_CURRENT_BINARY_DIR}/freeldr/freeldr/freeldr.sys)
+set(_kmtestimg_ini ${CMAKE_SOURCE_DIR}/boot/bootdata/kmtestcd/kmtestimg.ini)
+
+add_custom_target(kmtestimg_partition
+    COMMAND ${CMAKE_COMMAND}
+        -D FATTEN=$<TARGET_FILE:native-fatten>
+        -D IMAGE=${_kmtestimg_partition_file}
+        -D SECTORS=${_kmtestimg_partition_sectors}
+        -D BOOTSECTOR=${_fat32_file}
+        -D FILELIST=${CMAKE_CURRENT_BINARY_DIR}/kmtestcd.$<CONFIG>.lst
+        -D FREELDR_SYS=${_freeldr_file}
+        -D FREELDR_INI=${_kmtestimg_ini}
+        -D "EXTRADIRS=Documents and Settings"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/create_fat_image.cmake
+    DEPENDS native-fatten fat32 freeldr kmtestcd
+    VERBATIM)
+
+add_custom_target(kmtestimg
+    COMMAND native-mkdiskimg
+        -o ${_kmtestimg_image_file}
+        -mbr ${_dosmbr_file}
+        -partition ${_kmtestimg_partition_file}
+        -start 2048
+        -type 0c
+    DEPENDS native-mkdiskimg dosmbr kmtestimg_partition
     VERBATIM)
 
 

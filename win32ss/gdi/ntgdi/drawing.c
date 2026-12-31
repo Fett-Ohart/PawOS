@@ -1486,6 +1486,8 @@ IntDrawRoundRect( PDC dc,
                      90, 270, pbrushPen, FALSE);
         app_draw_arc(dc, rect(Right - Wellipse, r.y, Wellipse - 1, r.height - 1),
                      270, 90, pbrushPen, FALSE);
+        app_fill_rect(dc, rect(r.x, r.y + r.height / 2, w, w), pbrushPen, TRUE);
+        app_fill_rect(dc, rect(r.x + r.width - w, r.y + r.height / 2, w, w), pbrushPen, TRUE);
     }
     else // < W < H
     {
@@ -1503,11 +1505,20 @@ IntDrawRoundRect( PDC dc,
     }
     if ( Hellipse < r.height)
     {
-        app_fill_rect(dc, rect(r.x, r.y+ry+1, w, r.height-ry-ry), pbrushPen, TRUE);
+        if (ry == 0)
+        {
+            app_fill_rect(dc, rect(r.x, r.y + w, w, r.height - 2 * w), pbrushPen, TRUE);
+            app_fill_rect(dc, rect(r.x + r.width - w, r.y + w, w, r.height - 2 * w),
+                          pbrushPen, TRUE);
+        }
+        else
+        {
+            app_fill_rect(dc, rect(r.x, r.y+ry+1, w, r.height-ry-ry), pbrushPen, TRUE);
 
 
-        app_fill_rect(dc, rect(r.x+r.width-w, r.y+ry+1, w, r.height-ry-ry),
-                      pbrushPen, TRUE);
+            app_fill_rect(dc, rect(r.x+r.width-w, r.y+ry+1, w, r.height-ry-ry),
+                          pbrushPen, TRUE);
+        }
     }
     if ( Wellipse < r.width)
     {

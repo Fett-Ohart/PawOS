@@ -29,6 +29,7 @@ typedef struct _IOP_FIND_DEVICE_INSTANCE_TRAVERSE_CONTEXT
 
 static LIST_ENTRY IopPnpEventQueueHead;
 static KEVENT IopPnpNotifyEvent;
+static KGUARDED_MUTEX IopPnpEventQueueLock;
 
 /* FUNCTIONS *****************************************************************/
 
@@ -40,6 +41,7 @@ NTSTATUS
 IopInitPlugPlayEvents(VOID)
 {
     InitializeListHead(&IopPnpEventQueueHead);
+    KeInitializeGuardedMutex(&IopPnpEventQueueLock);
 
     KeInitializeEvent(&IopPnpNotifyEvent,
                       SynchronizationEvent,
@@ -84,8 +86,11 @@ IopQueueDeviceChangeEvent(
                   SymbolicLinkName->Buffer, SymbolicLinkName->Length);
     EventEntry->Event.DeviceClass.SymbolicLinkName[SymbolicLinkName->Length / sizeof(WCHAR)] = UNICODE_NULL;
 
+    KeAcquireGuardedMutex(&IopPnpEventQueueLock);
     InsertHeadList(&IopPnpEventQueueHead,
                    &EventEntry->ListEntry);
+    KeReleaseGuardedMutex(&IopPnpEventQueueLock);
+
     KeSetEvent(&IopPnpNotifyEvent,
                0,
                FALSE);
@@ -125,7 +130,9 @@ IopQueueDeviceInstallEvent(
                   DeviceId->Buffer, DeviceId->Length);
     EventEntry->Event.InstallDevice.DeviceId[DeviceId->Length / sizeof(WCHAR)] = UNICODE_NULL;
 
+    KeAcquireGuardedMutex(&IopPnpEventQueueLock);
     InsertHeadList(&IopPnpEventQueueHead, &EventEntry->ListEntry);
+    KeReleaseGuardedMutex(&IopPnpEventQueueLock);
 
     KeSetEvent(&IopPnpNotifyEvent, 0, FALSE);
 
@@ -154,7 +161,9 @@ IopQueueDevicePropertyChangeEvent(
     RtlCopyMemory(EventEntry->Event.TargetDevice.DeviceIds,
                   DeviceId->Buffer, DeviceId->Length);
 
+    KeAcquireGuardedMutex(&IopPnpEventQueueLock);
     InsertHeadList(&IopPnpEventQueueHead, &EventEntry->ListEntry);
+    KeReleaseGuardedMutex(&IopPnpEventQueueLock);
     KeSetEvent(&IopPnpNotifyEvent, 0, FALSE);
 
     return STATUS_SUCCESS;
@@ -201,8 +210,11 @@ IopQueueTargetDeviceEvent(const GUID *Guid,
         return Status;
     }
 
+    KeAcquireGuardedMutex(&IopPnpEventQueueLock);
     InsertHeadList(&IopPnpEventQueueHead,
                    &EventEntry->ListEntry);
+    KeReleaseGuardedMutex(&IopPnpEventQueueLock);
+
     KeSetEvent(&IopPnpNotifyEvent,
                0,
                FALSE);
@@ -396,6 +408,12 @@ PiControlInitializeDevice(
     // Finish the root device registration
     PnpRootRegisterDevice(DeviceObject);
 
+    /*
+     * The device node keeps a reference on its PDO, as on the PDOs that bus
+     * drivers report; IopSendRemoveDevice releases it.
+     */
+    ObReferenceObject(DeviceObject);
+
     /* Insert as a root enumerated device node */
     PiInsertDevNode(DeviceNode, IopRootDeviceNode);
 
@@ -419,10 +437,16 @@ NTSTATUS
 IopRemovePlugPlayEvent(
     _In_ PPLUGPLAY_CONTROL_USER_RESPONSE_DATA ResponseData)
 {
+    PPNP_EVENT_ENTRY Entry;
+
     /* Remove a pnp event entry from the tail of the queue */
+    KeAcquireGuardedMutex(&IopPnpEventQueueLock);
     if (!IsListEmpty(&IopPnpEventQueueHead))
     {
-        ExFreePool(CONTAINING_RECORD(RemoveTailList(&IopPnpEventQueueHead), PNP_EVENT_ENTRY, ListEntry));
+        Entry = CONTAINING_RECORD(RemoveTailList(&IopPnpEventQueueHead), PNP_EVENT_ENTRY, ListEntry);
+        KeReleaseGuardedMutex(&IopPnpEventQueueLock);
+        ExFreePool(Entry);
+        KeAcquireGuardedMutex(&IopPnpEventQueueLock);
     }
 
     /* Signal the next pnp event in the queue */
@@ -432,6 +456,7 @@ IopRemovePlugPlayEvent(
                    0,
                    FALSE);
     }
+    KeReleaseGuardedMutex(&IopPnpEventQueueLock);
 
     return STATUS_SUCCESS;
 }
@@ -467,18 +492,33 @@ IopGetInterfaceDeviceList(PPLUGPLAY_CONTROL_INTERFACE_DEVICE_LIST_DATA DeviceLis
     _SEH2_END;
 
     Status = IopCaptureUnicodeString(&DeviceInstance, &StackList.DeviceInstance);
-    if (NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    /* Without a device instance, list the interfaces of all devices */
+    if (DeviceInstance.Length != 0)
     {
         /* Get the device object */
         DeviceObject = IopGetDeviceObjectFromDeviceInstance(&DeviceInstance);
-        if (DeviceInstance.Buffer != NULL)
-        {
-            ExFreePool(DeviceInstance.Buffer);
-        }
+    }
+    if (DeviceInstance.Buffer != NULL)
+    {
+        ExFreePool(DeviceInstance.Buffer);
+    }
+
+    /* A device that is not there has no interfaces to list */
+    if (DeviceInstance.Length != 0 && DeviceObject == NULL)
+    {
+        return STATUS_NO_SUCH_DEVICE;
     }
 
     Status = IoGetDeviceInterfaces(&FilterGuid, DeviceObject, StackList.Flags, &SymbolicLinkList);
-    ObDereferenceObject(DeviceObject);
+    if (DeviceObject != NULL)
+    {
+        ObDereferenceObject(DeviceObject);
+    }
 
     if (!NT_SUCCESS(Status))
     {
@@ -1302,6 +1342,7 @@ PiControlQueryRemoveDevice(
     PDEVICE_OBJECT DeviceObject;
     NTSTATUS Status;
     UNICODE_STRING DeviceInstance;
+    PNP_VETO_TYPE VetoType;
 
     Status = IopCaptureUnicodeString(&DeviceInstance, &ControlData->DeviceInstance);
     if (!NT_SUCCESS(Status))
@@ -1319,10 +1360,42 @@ PiControlQueryRemoveDevice(
         return STATUS_NO_SUCH_DEVICE;
     }
 
-    UNIMPLEMENTED;
-    Status = STATUS_NOT_IMPLEMENTED;
-
+    /* Query-remove and remove the device on the PnP worker */
+    Status = PiPerformSyncDeviceAction(DeviceObject, PiActionQueryRemoveDevice);
     ObDereferenceObject(DeviceObject);
+
+    switch (Status)
+    {
+        case STATUS_SUCCESS:
+            VetoType = PNP_VetoTypeUnknown;
+            break;
+        case STATUS_FILES_OPEN:
+            VetoType = PNP_VetoOutstandingOpen;
+            break;
+        case STATUS_CANNOT_DELETE:
+            VetoType = PNP_VetoNonDisableable;
+            break;
+        default:
+            VetoType = PNP_VetoDevice;
+            break;
+    }
+
+    if (Status != STATUS_SUCCESS)
+    {
+        DPRINT1("Removal of %wZ vetoed (status 0x%lx, veto type %d)\n",
+                &ControlData->DeviceInstance, Status, VetoType);
+        Status = STATUS_PLUGPLAY_QUERY_VETOED;
+    }
+
+    _SEH2_TRY
+    {
+        ControlData->VetoType = VetoType;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
 
     return Status;
 }
@@ -1475,6 +1548,8 @@ NtGetPlugPlayEvent(IN ULONG Reserved1,
                    IN ULONG BufferSize)
 {
     PPNP_EVENT_ENTRY Entry;
+    PPLUGPLAY_EVENT_BLOCK EventCopy;
+    ULONG TotalSize;
     NTSTATUS Status;
 
     DPRINT("NtGetPlugPlayEvent() called\n");
@@ -1508,33 +1583,56 @@ NtGetPlugPlayEvent(IN ULONG Reserved1,
         return Status;
     }
 
+    KeAcquireGuardedMutex(&IopPnpEventQueueLock);
+
+    if (IsListEmpty(&IopPnpEventQueueHead))
+    {
+        KeReleaseGuardedMutex(&IopPnpEventQueueLock);
+        return STATUS_NO_MORE_ENTRIES;
+    }
+
     /* Get entry from the tail of the queue */
     Entry = CONTAINING_RECORD(IopPnpEventQueueHead.Blink,
                               PNP_EVENT_ENTRY,
                               ListEntry);
+    TotalSize = Entry->Event.TotalSize;
 
     /* Check the buffer size */
-    if (BufferSize < Entry->Event.TotalSize)
+    if (BufferSize < TotalSize)
     {
+        KeReleaseGuardedMutex(&IopPnpEventQueueLock);
         DPRINT1("Buffer is too small for the pnp-event\n");
         return STATUS_BUFFER_TOO_SMALL;
     }
+
+    EventCopy = ExAllocatePool(NonPagedPool, TotalSize);
+    if (EventCopy == NULL)
+    {
+        KeReleaseGuardedMutex(&IopPnpEventQueueLock);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    RtlCopyMemory(EventCopy, &Entry->Event, TotalSize);
+    KeReleaseGuardedMutex(&IopPnpEventQueueLock);
 
     /* Copy event data to the user buffer */
     _SEH2_TRY
     {
         ProbeForWrite(Buffer,
-                      Entry->Event.TotalSize,
+                      TotalSize,
                       sizeof(UCHAR));
         RtlCopyMemory(Buffer,
-                      &Entry->Event,
-                      Entry->Event.TotalSize);
+                      EventCopy,
+                      TotalSize);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
+        ExFreePool(EventCopy);
         _SEH2_YIELD(return _SEH2_GetExceptionCode());
     }
     _SEH2_END;
+
+    ExFreePool(EventCopy);
 
     DPRINT("NtGetPlugPlayEvent() done\n");
 

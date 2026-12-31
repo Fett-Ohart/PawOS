@@ -46,10 +46,20 @@ VIDEO_ACCESS_RANGE VBEAccessRange[] =
 
 /* PUBLIC AND PRIVATE FUNCTIONS ***********************************************/
 
+/* From the kernel: TRUE when the firmware (UEFI) set up a picture we can draw into */
+BOOLEAN NTAPI InbvHasValidGopFrameBuffer(VOID);
+
 ULONG NTAPI
 DriverEntry(IN PVOID Context1, IN PVOID Context2)
 {
    VIDEO_HW_INITIALIZATION_DATA InitData;
+
+   /*
+    * A PC that started through UEFI usually has no VGA BIOS. Setting a VGA mode there
+    * only turns the picture off; uefifb draws into the one the firmware made.
+    */
+   if (InbvHasValidGopFrameBuffer())
+      return 0xC000000E; /* STATUS_NO_SUCH_DEVICE */
 
    VideoPortZeroMemory(&InitData, sizeof(InitData));
    InitData.HwInitDataSize = sizeof(VIDEO_HW_INITIALIZATION_DATA);

@@ -37,6 +37,13 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1033&DEV_0
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1033&DEV_003B","ClassGUID",0x00000000,"{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 ; TODO: #endif
 
+; ASUS X550DP Atheros AR9485.  A service entry alone does not bind a PCI
+; devnode: LiveCD boot PnP needs this hardware-ID mapping in order to assign
+; the network class and call ar9485's NDIS MiniportInitializeEx with the BAR
+; and interrupt resources owned by the physical device.
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_168C&DEV_0032","Service",0x00000000,"ar9485"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_168C&DEV_0032","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\*PNP0C08","Service",0x00000000,"acpi"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\*PNP0C08","ClassGUID",0x00000000,"{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 
@@ -74,6 +81,9 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#ROOT_HUB","Cla
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#ROOT_HUB20","Service",0x00000000,"usbhub"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#ROOT_HUB20","ClassGUID",0x00000000,"{36FC9E60-C465-11CF-8056-444553540000}"
 
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#ROOT_HUB30","Service",0x00000000,"usbhub3"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#ROOT_HUB30","ClassGUID",0x00000000,"{36FC9E60-C465-11CF-8056-444553540000}"
+
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_0101","Service",0x00000000,"pciide"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_0101","ClassGUID",0x00000000,"{4D36E96A-E325-11CE-BFC1-08002BE10318}"
 
@@ -88,6 +98,15 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1103&DEV_0
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1103&DEV_0004","ClassGUID",0x00000000,"{4D36E96A-E325-11CE-BFC1-08002BE10318}"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1103&DEV_0005","Service",0x00000000,"pciide"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1103&DEV_0005","ClassGUID",0x00000000,"{4D36E96A-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_010601","Service",0x00000000,"storahci"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_010601","ClassGUID",0x00000000,"{4D36E96A-E325-11CE-BFC1-08002BE10318}"
+
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1001","Service",0x00000000,"viostor"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1001","ClassGUID",0x00000000,"{4D36E97B-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1042","Service",0x00000000,"viostor"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1042","ClassGUID",0x00000000,"{4D36E97B-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\VIRTIO#DEV_0002","Service",0x00000000,"viostor"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\VIRTIO#DEV_0002","ClassGUID",0x00000000,"{4D36E97B-E325-11CE-BFC1-08002BE10318}"
 
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_010802","Service",0x00000000,"stornvme"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_010802","ClassGUID",0x00000000,"{4D36E97B-E325-11CE-BFC1-08002BE10318}"
@@ -97,9 +116,6 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_010802\Devi
 
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\*PNP0600","Service",0x00000000,"atapi"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\*PNP0600","ClassGUID",0x00000000,"{4D36E96A-E325-11CE-BFC1-08002BE10318}"
-
-HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#ROOT_HUB30","Service",0x00000000,"usbhub3"
-HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#ROOT_HUB30","ClassGUID",0x00000000,"{36FC9E60-C465-11CF-8056-444553540000}"
 
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#USB20_HUB","Service",0x00000000,"usbhub3"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#USB20_HUB","ClassGUID",0x00000000,"{36FC9E60-C465-11CF-8056-444553540000}"
@@ -118,6 +134,12 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#Class_03","Cla
 
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\GENERIC_HID_DEVICE","Service",0x00000000,"hidusb"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\GENERIC_HID_DEVICE","ClassGUID",0x00000000,"{745a17a0-74d3-11d0-b6fe-00a0c90f57da}"
+
+; Xbox controllers: 360, then One and later
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#Class_FF&SubClass_5D&Prot_01","Service",0x00000000,"pawpad"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#Class_FF&SubClass_5D&Prot_01","ClassGUID",0x00000000,"{745a17a0-74d3-11d0-b6fe-00a0c90f57da}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#Class_FF&SubClass_47&Prot_D0","Service",0x00000000,"pawpad"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#Class_FF&SubClass_47&Prot_D0","ClassGUID",0x00000000,"{745a17a0-74d3-11d0-b6fe-00a0c90f57da}"
 
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HID_DEVICE_SYSTEM_KEYBOARD","Service",0x00000000,"kbdhid"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HID_DEVICE_SYSTEM_KEYBOARD","ClassGUID",0x00000000,"{4D36E96B-E325-11CE-BFC1-08002BE10318}"
@@ -420,6 +442,13 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E967-E325-11CE-BFC1-08002BE103
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E967-E325-11CE-BFC1-08002BE10318}","SilentInstall",0x00000000,"1"
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E967-E325-11CE-BFC1-08002BE10318}","UpperFilters",0x00010000,"partmgr"
 
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E96A-E325-11CE-BFC1-08002BE10318}",,0x00000000,"Hard disk controllers"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E96A-E325-11CE-BFC1-08002BE10318}","Class",0x00000000,"hdc"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E96A-E325-11CE-BFC1-08002BE10318}","Icon",0x00000000,"-18"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E96A-E325-11CE-BFC1-08002BE10318}","Installer32",0x00000000,"syssetup.dll,HdcClassInstaller"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E96A-E325-11CE-BFC1-08002BE10318}","NoInstallClass",0x00000000,"1"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E96A-E325-11CE-BFC1-08002BE10318}","SilentInstall",0x00000000,"1"
+
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E968-E325-11CE-BFC1-08002BE10318}",,0x00000000,"Display adapters"
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E968-E325-11CE-BFC1-08002BE10318}","Class",0x00000000,"Display"
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E968-E325-11CE-BFC1-08002BE10318}","Icon",0x00000000,"-1"
@@ -438,6 +467,12 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E96F-E325-11CE-BFC1-08002BE103
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E96F-E325-11CE-BFC1-08002BE10318}","Installer32",0x00000000,"SysSetup.Dll,MouseClassInstaller"
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E96F-E325-11CE-BFC1-08002BE10318}","NoInstallClass",0x00000000,"1"
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E96F-E325-11CE-BFC1-08002BE10318}","UpperFilters",0x00010000,"mouclass"
+
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}",,0x00000000,"Network Adapters"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}","Class",0x00000000,"Net"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}","EnumPropPages32",0x00000000,"NetCfgx.dll,NetPropPageProvider"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}","Icon",0x00000000,"-5"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}","Installer32",0x00000000,"NetCfgx.dll,NetClassInstaller"
 
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E973-E325-11CE-BFC1-08002BE10318}",,0x00000000,"Network Client"
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E973-E325-11CE-BFC1-08002BE10318}","Class",0x00000000,"NetClient"
@@ -459,6 +494,13 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E975-E325-11CE-BFC1-08002BE103
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E975-E325-11CE-BFC1-08002BE10318}","Installer32",0x00000000,"NetCfgx.dll,NetClassInstaller"
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E975-E325-11CE-BFC1-08002BE10318}","NoDisplayClass",0x00000000,"1"
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E975-E325-11CE-BFC1-08002BE10318}","NoInstallClass",0x00000000,"1"
+
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97B-E325-11CE-BFC1-08002BE10318}",,0x00000000,"SCSI and RAID controllers"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97B-E325-11CE-BFC1-08002BE10318}","Class",0x00000000,"SCSIAdapter"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97B-E325-11CE-BFC1-08002BE10318}","Icon",0x00000000,"-19"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97B-E325-11CE-BFC1-08002BE10318}","Installer32",0x00000000,"syssetup.dll,ScsiClassInstaller"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97B-E325-11CE-BFC1-08002BE10318}","NoInstallClass",0x00000000,"1"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97B-E325-11CE-BFC1-08002BE10318}","SilentInstall",0x00000000,"1"
 
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}",,0x00000000,"System Devices"
 HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97D-E325-11CE-BFC1-08002BE10318}","Class",0x00000000,"System"
@@ -1155,9 +1197,145 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Network\{4D36E974-E325-11CE-BFC1-08002BE1
 HKLM,"SYSTEM\CurrentControlSet\Control\Network\{4D36E974-E325-11CE-BFC1-08002BE10318}","Class",0x00000000,"NetService"
 HKLM,"SYSTEM\CurrentControlSet\Control\Network\{4D36E975-E325-11CE-BFC1-08002BE10318}",,0x00000000,"Network Protocol"
 HKLM,"SYSTEM\CurrentControlSet\Control\Network\{4D36E975-E325-11CE-BFC1-08002BE10318}","Class",0x00000000,"NetTrans"
-HKLM,"SYSTEM\CurrentControlSet\Control\NetworkProvider\Order","ProviderOrder",0x00000000,"nfs41_driver"
+HKLM,"SYSTEM\CurrentControlSet\Control\NetworkProvider\Order","ProviderOrder",0x00000000,"Smb2Np,nfs41_driver"
+
+; libsmb2-backed SMB2/3 network provider
+HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np","Type",0x00010001,0x00000020
+HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np","Start",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np","DisplayName",0x00000000,"SMB2 Network Provider"
+HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np\NetworkProvider","DeviceName",0x00000000,"\Device\Smb2Np"
+HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np\NetworkProvider","Name",0x00000000,"SMB2"
+HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np\NetworkProvider","ProviderPath",0x00020000,"%SystemRoot%\system32\smb2np.dll"
+
+; SMB2 usermode daemon (upcall endpoint for smb2rdr.sys)
+HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","Type",0x00010001,0x00000010
+HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","Start",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","DisplayName",0x00000000,"SMB2 Client Daemon"
+HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","ImagePath",0x00020000,"%SystemRoot%\system32\smb2d.exe"
 
 ; NLS Files
+; The sort order of each language in sortdefault.nls (from kernelbase.rgs of Wine 11.20)
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","",0x00000000,"{00000001-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","arn",0x00000000,"{00000012-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","as",0x00000000,"{00000031-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","az",0x00000000,"{00000023-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ba",0x00000000,"{0000003d-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","bg",0x00000000,"{0000004a-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","bn",0x00000000,"{00000032-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","bo",0x00000000,"{00000034-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","br",0x00000000,"{0000000f-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","bs",0x00000000,"{00000019-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","co",0x00000000,"{0000000e-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","cs",0x00000000,"{0000001c-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","cy",0x00000000,"{0000002c-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","da",0x00000000,"{0000001f-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","de-DE_phoneb",0x00000000,"{0000003f-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","dv",0x00000000,"{00000045-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","es",0x00000000,"{0000002b-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","es-ES_tradnl",0x00000000,"{0000002a-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","et",0x00000000,"{00000027-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","fa",0x00000000,"{00000041-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","fa-AF",0x00000000,"{00000016-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","fi",0x00000000,"{0000001a-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","fr",0x00000000,"{00000003-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","fy",0x00000000,"{0000003e-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","gu",0x00000000,"{00000032-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","haw",0x00000000,"{00000002-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","hi",0x00000000,"{00000032-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","hr",0x00000000,"{00000019-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","hsb",0x00000000,"{00000013-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","hu",0x00000000,"{00000004-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","hu-HU_technl",0x00000000,"{00000026-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","is",0x00000000,"{00000025-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ja",0x00000000,"{00000046-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ja-JP_radstr",0x00000000,"{00000036-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ka-GE_modern",0x00000000,"{00000048-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","kk",0x00000000,"{0000000b-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","kl",0x00000000,"{0000001f-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","km",0x00000000,"{0000000c-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","kn",0x00000000,"{00000032-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ko",0x00000000,"{00000047-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","kok",0x00000000,"{00000032-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ky",0x00000000,"{0000004a-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","lo",0x00000000,"{0000002e-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","lt",0x00000000,"{00000028-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","lv",0x00000000,"{00000005-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","lv-LV_tradnl",0x00000000,"{00000006-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","mi",0x00000000,"{00000014-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","mk",0x00000000,"{0000000a-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ml",0x00000000,"{00000032-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","mn",0x00000000,"{0000004a-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","moh",0x00000000,"{00000010-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","mr",0x00000000,"{00000032-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","mt",0x00000000,"{0000002d-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","nb",0x00000000,"{00000020-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ne",0x00000000,"{00000033-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","nn",0x00000000,"{00000020-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","no",0x00000000,"{00000020-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","oc",0x00000000,"{00000003-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","or",0x00000000,"{00000032-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","pa",0x00000000,"{00000032-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","pa-Arab",0x00000000,"{00000007-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","pl",0x00000000,"{0000001d-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","prs",0x00000000,"{00000016-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ps",0x00000000,"{00000016-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","quc",0x00000000,"{0000002b-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","qut",0x00000000,"{0000002b-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","rm",0x00000000,"{00000011-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ro",0x00000000,"{00000024-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ru",0x00000000,"{0000004a-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","sa",0x00000000,"{00000032-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","sah",0x00000000,"{00000009-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","sd",0x00000000,"{00000007-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","se",0x00000000,"{00000021-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","se-FI",0x00000000,"{0000001b-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","se-SE",0x00000000,"{0000001b-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","si",0x00000000,"{00000032-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","sk",0x00000000,"{00000029-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","sl",0x00000000,"{0000001e-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","sma",0x00000000,"{0000001b-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","sma-NO",0x00000000,"{00000021-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","smj",0x00000000,"{0000001b-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","smj-NO",0x00000000,"{00000021-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","smn",0x00000000,"{0000001b-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","sms",0x00000000,"{0000001b-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","sq",0x00000000,"{00000018-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","sr",0x00000000,"{00000019-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","sv",0x00000000,"{0000001a-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","syr",0x00000000,"{00000044-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ta",0x00000000,"{00000032-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","te",0x00000000,"{00000032-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","tg",0x00000000,"{0000004a-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","th",0x00000000,"{0000002f-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ti",0x00000000,"{0000003c-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","tk",0x00000000,"{00000008-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","tr",0x00000000,"{00000022-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","tt",0x00000000,"{00000043-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","tzm",0x00000000,"{0000000d-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ug",0x00000000,"{00000017-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","uk",0x00000000,"{00000040-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","ur",0x00000000,"{00000015-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","uz-Cyrl",0x00000000,"{0000004a-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","vi",0x00000000,"{00000030-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","wo",0x00000000,"{00000003-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","x-IV_mathan",0x00000000,"{00000035-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","zh",0x00000000,"{0000003a-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","zh-CN_phoneb",0x00000000,"{0000004b-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","zh-CN_stroke",0x00000000,"{00000039-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","zh-HK",0x00000000,"{00000037-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","zh-HK_radstr",0x00000000,"{0000003b-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","zh-Hant",0x00000000,"{00000037-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","zh-MO",0x00000000,"{00000037-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","zh-MO_radstr",0x00000000,"{0000003b-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","zh-SG_phoneb",0x00000000,"{0000004b-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","zh-SG_stroke",0x00000000,"{00000039-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","zh-TW",0x00000000,"{00000037-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","zh-TW_pronun",0x00000000,"{00000038-57ee-1e5c-00b4-d0000bb1e11e}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Nls\Sorting\Ids","zh-TW_radstr",0x00000000,"{0000003b-57ee-1e5c-00b4-d0000bb1e11e}"
+
 HKLM,"SYSTEM\CurrentControlSet\Control\Nls\CodePage","37",0x00000000,"c_037.nls"
 HKLM,"SYSTEM\CurrentControlSet\Control\Nls\CodePage","424",0x00000000,"c_424.nls"
 HKLM,"SYSTEM\CurrentControlSet\Control\Nls\CodePage","437",0x00000000,"c_437.nls"
@@ -1735,27 +1913,26 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows NT x86","Direc
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows NT x86\Print Processors",,0x00000010
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows NT x86\Print Processors\winprint","Driver",,"winprint.dll"
 
-[AddReg.NTamd64]
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64","Directory",,"x64"
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Print Processors",,0x00000010
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Print Processors\winprint","Driver",,"winprint.dll"
 
-[AddReg]
-
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Monitors",,0x00000010
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Monitors\Local Port","Driver",,"localmon.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Print\Monitors\PawOS Network Printers","Driver",,"ippmon.dll"
 
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Providers",,0x00000010
 
 
-HKLM,"SYSTEM\CurrentControlSet\Control\ProductOptions","ProductType",2,"ServerNT"
-HKLM,"SYSTEM\CurrentControlSet\Control\ProductOptions","ProductSuite",0x00010002,"Terminal Server"
-; ReactOS specific - by default we report ourselves as Server for the user,
-; but we can also report as Workstation if some application needs it.
-HKLM,"SYSTEM\CurrentControlSet\Control\ReactOS\Settings\Version","ReportAsWorkstation",0x00010001,0x00000000
-; Some installers check for SP2
+HKLM,"SYSTEM\CurrentControlSet\Control\ProductOptions","ProductType",2,"WinNT"
+HKLM,"SYSTEM\CurrentControlSet\Control\ProductOptions","ProductSuite",0x00010002,""
+; PawOS is a home system and tells programs so. System Properties > Advanced can
+; make it say "server" if some application needs that.
+HKLM,"SYSTEM\CurrentControlSet\Control\ReactOS\Settings\Version","ReportAsWorkstation",0x00010001,0x00000001
+; Some installers check for SP2 or SP3
 HKLM,"SYSTEM\CurrentControlSet\Control\Windows","CSDReleaseType",0x00010001,0x00000000
-HKLM,"SYSTEM\CurrentControlSet\Control\Windows","CSDVersion",0x00010001,0x00000200
+; CSDVersion (the reported Service Pack level) is generated per target from
+; REACTOS_TARGET_CSDVERSION at CMake configure time; see csdversion.inf.in.
 
 HKLM,"SYSTEM\CurrentControlSet\Control\Windows","Directory",0x00020002,"%SystemRoot%"
 HKLM,"SYSTEM\CurrentControlSet\Control\Windows","ErrorMode",0x00010003,0x00000000
@@ -1853,8 +2030,14 @@ HKLM,"SYSTEM\CurrentControlSet\Control\GroupOrderList","SCSI Miniport", 0x000000
   0x20, 0x00, 0x00, 0x00
 
 ; Session Manager stuff
+; The "*" (check every volume) is not optional: smss strips the "autocheck"
+; keyword and passes the rest to autochk as its command line, so without it
+; autochk starts with argc == 1, takes its "no volume given" exit at the top of
+; _main and returns immediately - silently, on every boot.  Volumes flagged
+; dirty were therefore never checked.  Matches smss's own built-in default
+; (SmpRegistryConfigurationTable: "autocheck AutoChk.exe *") and Windows.
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager","BootExecute", 0x00010000, \
- "autocheck autochk"
+ "autocheck autochk *"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager","GlobalFlag", 0x00010003, 0x00000000
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager","ObjectDirectories",0x00010000, \
  "\Windows", \
@@ -1946,6 +2129,42 @@ HKLM,"SYSTEM\CurrentControlSet\Services\swenum","ErrorControl",0x00010001,0x0000
 HKLM,"SYSTEM\CurrentControlSet\Services\swenum","ImagePath",0x00020000,"system32\drivers\swenum.sys"
 HKLM,"SYSTEM\CurrentControlSet\Services\swenum","Start",0x00010001,0x00000000
 HKLM,"SYSTEM\CurrentControlSet\Services\swenum","Type",0x00010001,0x00000001
+
+; vwifi is a test miniport and must be installed explicitly. Do not seed a
+; synthetic wireless device on systems that have no Wi-Fi hardware.
+
+; nwifi - Native WiFi (802.11) intermediate driver.  NDIS protocol/IM driver
+; that binds every Native-802.11 dot11 miniport (vwifi, ar9485) at its lower
+; edge and presents a virtual 802.3 miniport to TCP/IP at its upper edge.
+; Boot-started (Group NDIS) so its protocol edge is registered before the
+; dot11 miniports enumerate and NDIS drives ProtocolBindAdapterEx for each.
+HKLM,"SYSTEM\CurrentControlSet\Services\Nwifi","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\Nwifi","Start",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\Nwifi","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\Nwifi","ImagePath",0x00020000,"system32\drivers\nwifi.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\Nwifi","Group",0x00000000,"NDIS"
+HKLM,"SYSTEM\CurrentControlSet\Services\Nwifi","DisplayName",0x00000000,"ReactOS Native WiFi Service"
+
+; Make the physical AR9485 miniport available before LiveCD's asynchronous
+; desktop-time PnP installer runs.  PnP still owns creation of the hardware
+; devnode and supplies its resources; this only guarantees that the NDIS 6
+; miniport driver is registered in time for that enumeration.
+HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","Start",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","ImagePath",0x00020000,"system32\drivers\ar9485.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","Group",0x00000000,"NDIS"
+HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","DisplayName",0x00000000,"Atheros AR9485 Wireless Network Adapter"
+
+; Base Filtering Engine (BFE) - stub, dev-nt6-1 branch
+HKLM,"SYSTEM\CurrentControlSet\Services\BFE","DisplayName",0x00000000,"Base Filtering Engine"
+HKLM,"SYSTEM\CurrentControlSet\Services\BFE","Description",0x00000000,"Manages WFP filters and callouts. Stub — accepts filter add/delete but never evaluates them."
+HKLM,"SYSTEM\CurrentControlSet\Services\BFE","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\BFE","Group",0x00000000,"NetworkProvider"
+HKLM,"SYSTEM\CurrentControlSet\Services\BFE","ImagePath",0x00020000,"%SystemRoot%\system32\bfe.exe"
+HKLM,"SYSTEM\CurrentControlSet\Services\BFE","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\BFE","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\BFE","Type",0x00010001,0x00000010
 
 ; Audio Service
 HKLM,"SYSTEM\CurrentControlSet\Services\AudioSrv","DisplayName",0x00000000,%AUDIO_SERVICE%
@@ -2124,6 +2343,13 @@ HKLM,"SYSTEM\CurrentControlSet\Services\hidusb","ImagePath",0x00020000,"system32
 HKLM,"SYSTEM\CurrentControlSet\Services\hidusb","Start",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\hidusb","Type",0x00010001,0x00000001
 
+; Xbox controllers
+HKLM,"SYSTEM\CurrentControlSet\Services\pawpad","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\pawpad","Group",0x00000000,"Extended Base"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawpad","ImagePath",0x00020000,"system32\drivers\pawpad.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawpad","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\pawpad","Type",0x00010001,0x00000001
+
 ; HID keyboard driver
 HKLM,"SYSTEM\CurrentControlSet\Services\kbdhid","ErrorControl",0x00010001,0x00000001
 HKLM,"SYSTEM\CurrentControlSet\Services\kbdhid","Group",0x00000000,"Keyboard Port"
@@ -2166,6 +2392,7 @@ HKLM,"SYSTEM\CurrentControlSet\Services\usbuhci","ImagePath",0x00020000,"system3
 HKLM,"SYSTEM\CurrentControlSet\Services\usbuhci","Start",0x00010001,0x00000000
 HKLM,"SYSTEM\CurrentControlSet\Services\usbuhci","Type",0x00010001,0x00000001
 
+
 ; USB storage driver
 HKLM,"SYSTEM\CurrentControlSet\Services\usbstor","ErrorControl",0x00010001,0x00000001
 HKLM,"SYSTEM\CurrentControlSet\Services\usbstor","Group",0x00000000,"Primary Disk"
@@ -2179,6 +2406,13 @@ HKLM,"SYSTEM\CurrentControlSet\Services\usbccgp","Group",0x00000000,"Boot Bus Ex
 HKLM,"SYSTEM\CurrentControlSet\Services\usbccgp","ImagePath",0x00020000,"system32\drivers\usbccgp.sys"
 HKLM,"SYSTEM\CurrentControlSet\Services\usbccgp","Start",0x00010001,0x00000000
 HKLM,"SYSTEM\CurrentControlSet\Services\usbccgp","Type",0x00010001,0x00000001
+
+; viostor driver
+HKLM,"SYSTEM\CurrentControlSet\Services\viostor","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\viostor","Group",0x00000000,"SCSI miniport"
+HKLM,"SYSTEM\CurrentControlSet\Services\viostor","ImagePath",0x00020000,"system32\drivers\viostor.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\viostor","Start",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\viostor","Type",0x00010001,0x00000001
 
 ; MountMgr driver
 HKLM,"SYSTEM\CurrentControlSet\Services\MountMgr","ErrorControl",0x00010001,0x00000001
@@ -2597,8 +2831,8 @@ HKLM,"SYSTEM\CurrentControlSet\Control\PriorityControl","Win32PrioritySeparation
 HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated Charset","ANSI(00)",0x00000000,"NO"
 HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated Charset","OEM(FF)",0x00000000,"NO"
 HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated Charset","SYMBOL(02)",0x00000000,"NO"
-HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated DefaultFonts","AssocSystemFont",0x00000000,"DroidSansFallback.ttf"
-HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated DefaultFonts","FontPackage",0x00000000,"Droid Sans Fallback"
+HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated DefaultFonts","AssocSystemFont",0x00000000,"NotoSansCJK-Regular.ttc"
+HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated DefaultFonts","FontPackage",0x00000000,"Noto Sans CJK SC"
 
 [AddReg.NTarm]
 ; RAM Disk class driver

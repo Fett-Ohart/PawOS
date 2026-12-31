@@ -16,6 +16,7 @@ EXTERN NtContinue:PROC
 EXTERN LdrpInit:PROC
 EXTERN ZwCallbackReturn:PROC
 EXTERN RtlRaiseStatus:PROC
+EXTERN LdrpTryWow64Exception:PROC
 
 .data
 
@@ -182,6 +183,7 @@ EXTERN RtlRaiseException:PROC
 
     This function is called with the following stack layout:
         CONTEXT ContextRecord  <- RSP, RCX
+        CONTEXT_EX ContextEx
         EXCEPTION_RECORD ExceptionRecord <- RDX
         ULONG64 Alignment
         MACHINE_FRAME MachineFrame
@@ -193,8 +195,8 @@ PUBLIC KiUserExceptionDispatcher
     /* The frame ends with a MACHINE_FRAME. */
     .PUSHFRAME
 
-    /* This is for the alignment, EXCEPTION_RECORD and CONTEXT */
-    .ALLOCSTACK 8 + EXCEPTION_RECORD_LENGTH + CONTEXT_FRAME_LENGTH
+    /* This is for the alignment, EXCEPTION_RECORD, CONTEXT_EX and CONTEXT */
+    .ALLOCSTACK 8 + EXCEPTION_RECORD_LENGTH + CONTEXT_EX_LENGTH + CONTEXT_FRAME_LENGTH
     .ENDPROLOG
 
     /* Clear direction flag */
@@ -206,21 +208,42 @@ PUBLIC KiUserExceptionDispatcher
     jz .NoWow64
 
     /* Prepare for WOW64 exception dispatching */
-    lea rcx, [rsp + CONTEXT_FRAME_LENGTH] /* ExceptionRecord */
+    lea rcx, [rsp + CONTEXT_FRAME_LENGTH + CONTEXT_EX_LENGTH] /* ExceptionRecord */
     lea rdx, [rsp] /* ContextRecord */
     call rax
 
 .NoWow64:
 
-    /* Dispatch the exception */
-    lea rcx, [rsp + CONTEXT_FRAME_LENGTH] /* ExceptionRecord */
-    lea rdx, [rsp] /* ContextRecord */
+    /* An exception taken in 32-bit (compatibility mode) code belongs to the
+       WoW64 guest. Its frames are 32-bit ones on the 32-bit stack and have no
+       native unwind data, so walking them with RtlDispatchException reads
+       garbage (and faults inside the unwinder). Hand it to the guest's
+       KiUserExceptionDispatcher instead; that does not return. */
+    cmp word ptr [rsp + CxSegCs], KGDT64_R3_CMCODE or RPL_MASK
+    jne .Native
+    lea rcx, [rsp]                        /* ContextRecord */
+    lea rdx, [rsp + CONTEXT_FRAME_LENGTH + CONTEXT_EX_LENGTH] /* ExceptionRecord */
+    call LdrpTryWow64Exception
+    or al, al
+    jnz Fine
+
+.Native:
+    /* Dispatch the exception. RtlDispatchException(ExceptionRecord, ContextRecord)
+       takes its arguments in rcx/rdx; both records live at fixed offsets in our
+       frame. Load them from there rather than pushing the incoming pointers
+       across the call: a push/pop after .ENDPROLOG would move RSP without any
+       matching unwind information, so unwinding back through this dispatcher
+       frame would read the trailing MACHINE_FRAME from the wrong offset and
+       recover a bogus faulting context (breaking RtlUnwindEx through here). */
+    lea rcx, [rsp + CONTEXT_FRAME_LENGTH + CONTEXT_EX_LENGTH] /* ExceptionRecord */
+    lea rdx, [rsp]                        /* ContextRecord */
     call RtlDispatchException
 
     /* Check for success */
     or al, al
     jz RaiseException
 
+Fine:
     /* We're fine, continue execution */
     lea rcx, [rsp] /* ContextRecord */
     mov dl, 0 /* TestAlert */
@@ -232,13 +255,13 @@ PUBLIC KiUserExceptionDispatcher
 RaiseException:
 
     /* Raise the exception */
-    lea rcx, [rsp + CONTEXT_FRAME_LENGTH] /* ExceptionRecord */
+    lea rcx, [rsp + CONTEXT_FRAME_LENGTH + CONTEXT_EX_LENGTH] /* ExceptionRecord */
     lea rdx, [rsp] /* ContextRecord */
     xor r8, r8
     call ZwRaiseException
 
 Exit:
-    lea rcx, [rsp + CONTEXT_FRAME_LENGTH] /* ExceptionRecord */
+    lea rcx, [rsp + CONTEXT_FRAME_LENGTH + CONTEXT_EX_LENGTH] /* ExceptionRecord */
     mov rdx, rax
     call KiUserExceptionDispatcherNested
     ret
@@ -274,4 +297,3 @@ Exit:
 .ENDP
 
 END
-

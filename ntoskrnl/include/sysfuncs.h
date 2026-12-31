@@ -1,3 +1,5 @@
+#include <sdkddkver.h>
+
 #ifndef SYSFUNCS_NT6_ONLY
     SVC_(AcceptConnectPort, 6)
     SVC_(AccessCheck, 8)
@@ -15,9 +17,10 @@
     SVC_(AlertResumeThread, 2)
     SVC_(AlertThread, 1)
     SVC_(AllocateLocallyUniqueId, 1)
+    SVC_(AllocateReserveObject, 3)
     SVC_(AllocateUserPhysicalPages, 3)
     SVC_(AllocateUuids, 4)
-    SVC_(AllocateVirtualMemory, 6)
+    SVC_WRAP_(AllocateVirtualMemory, 6)
     SVC_(ApphelpCacheControl, 2)
     SVC_(AreMappedFilesTheSame, 2)
     SVC_(AssignProcessToJobObject, 2)
@@ -81,12 +84,12 @@
     SVC_(FilterToken, 6)
     SVC_(FindAtom, 3)
     SVC_(FlushBuffersFile, 2)
-    SVC_(FlushInstructionCache, 3)
+    SVC_WRAP_(FlushInstructionCache, 3)
     SVC_(FlushKey, 1)
     SVC_(FlushVirtualMemory, 4)
     SVC_(FlushWriteBuffer, 0)
     SVC_(FreeUserPhysicalPages, 3)
-    SVC_(FreeVirtualMemory, 4)
+    SVC_WRAP_(FreeVirtualMemory, 4)
     SVC_(FsControlFile, 10)
     SVC_(GetContextThread, 2)
     SVC_(GetDevicePowerState, 2)
@@ -103,7 +106,7 @@
     SVC_(LoadDriver, 1)
     SVC_(LoadKey, 2)
     SVC_(LoadKey2, 3)
-    SVC_(LoadKeyEx, 4)
+    SVC_(LoadKeyEx, 8)
     SVC_(LockFile, 10)
     SVC_(LockProductActivationKeys, 2)
     SVC_(LockRegistryKey, 1)
@@ -112,7 +115,7 @@
     SVC_(MakeTemporaryObject, 1)
     SVC_(MapUserPhysicalPages, 3)
     SVC_(MapUserPhysicalPagesScatter, 3)
-    SVC_(MapViewOfSection, 10)
+    SVC_WRAP_(MapViewOfSection, 10)
     SVC_(ModifyBootEntry, 1)
     SVC_(ModifyDriverEntry, 1)
     SVC_(NotifyChangeDirectoryFile, 9)
@@ -125,6 +128,9 @@
     SVC_(OpenIoCompletion, 3)
     SVC_(OpenJobObject, 3)
     SVC_(OpenKey, 3)
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    SVC_(OpenKeyEx, 4)
+#endif
     SVC_(OpenMutant, 3)
     SVC_(OpenObjectAuditAlarm, 12)
     SVC_(OpenProcess, 4)
@@ -142,7 +148,7 @@
     SVC_(PrivilegeCheck, 3)
     SVC_(PrivilegeObjectAuditAlarm, 6)
     SVC_(PrivilegedServiceAuditAlarm, 5)
-    SVC_(ProtectVirtualMemory, 5)
+    SVC_WRAP_(ProtectVirtualMemory, 5)
     SVC_(PulseEvent, 2)
     SVC_(QueryAttributesFile, 2)
     SVC_(QueryBootEntryOrder, 2)
@@ -198,6 +204,7 @@
     SVC_(ReleaseMutant, 2)
     SVC_(ReleaseSemaphore, 3)
     SVC_(RemoveIoCompletion, 5)
+    SVC_(RemoveIoCompletionEx, 6)
     SVC_(RemoveProcessDebug, 2)
     SVC_(RenameKey, 2)
     SVC_(ReplaceKey, 3)
@@ -241,6 +248,7 @@
     SVC_(SetInformationToken, 4)
     SVC_(SetIntervalProfile, 2)
     SVC_(SetIoCompletion, 5)
+    SVC_(SetIoCompletionEx, 6)
     SVC_(SetLdtEntries, 6)
     SVC_(SetLowEventPair, 1)
     SVC_(SetLowWaitHighEventPair, 1)
@@ -276,7 +284,7 @@
     SVC_(UnloadKeyEx, 2)
     SVC_(UnlockFile, 5)
     SVC_(UnlockVirtualMemory, 4)
-    SVC_(UnmapViewOfSection, 2)
+    SVC_WRAP_(UnmapViewOfSection, 2)
     SVC_(VdmControl, 2)
     SVC_(WaitForDebugEvent, 4)
     SVC_(WaitForMultipleObjects, 5)
@@ -298,11 +306,33 @@
 #endif // SYSFUNCS_NT6_ONLY
 
 #ifndef SYSFUNCS_NT5_ONLY
+    SVC_(CancelIoFileEx, 3)
     SVC_(GetCurrentProcessorNumberEx, 1)
     SVC_(GetNextProcess, 5)
     SVC_(GetNextThread, 6)
     SVC_(InitializeNlsFiles, 4)
     SVC_(GetNlsSectionPtr, 5)
-    SVC_(CancelIoFileEx, 3)
     SVC_(QueryLicenseValue, 5)
+/* NTDDI_VISTA = 0x06000000. Use the literal so the assembler preprocessor
+ * (which doesn't include sdkddkver.h) gates this correctly too. */
+#if (NTDDI_VERSION >= 0x06000000)
+    SVC_(CreateUserProcess, 11)
+#endif
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    SVC_(QuerySystemInformationEx, 6)
+#endif
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    SVC_(AlertThreadByThreadId, 1)
+    SVC_(WaitForAlertByThreadId, 2)
+#endif
+#if (NTDDI_VERSION >= 0x06000000)
+    SVC_(CreatePrivateNamespace, 4)
+    SVC_(OpenPrivateNamespace, 4)
+    SVC_(DeletePrivateNamespace, 1)
+#endif
+/* NTDDI_WIN10, as a literal for the assembler preprocessor */
+#if (NTDDI_VERSION >= 0x0A000000)
+    SVC_(CompareObjects, 2)
+    SVC_(SetInformationVirtualMemory, 6)
+#endif
 #endif

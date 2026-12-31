@@ -1,0 +1,9 @@
+Name: Linux
+By: Linus Torvalds and thousands of others
+For: Some of the drivers, starting with network cards. They come from Linux 6.12.
+Web: https://kernel.org
+License: GNU General Public License, version 2
+Text: GPL-2.0.txt
+
+Copyright (C) Linus Torvalds and the contributors to the Linux kernel.
+Each file names its own authors.

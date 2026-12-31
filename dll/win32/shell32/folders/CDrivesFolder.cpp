@@ -176,7 +176,6 @@ static UINT SHELL_GetAutoRunInfPath(PCWSTR DrvPath, PWSTR AriPath, BOOL ForInvok
     return wsprintfW(AriPath, L"%c:\\autorun.inf", DrvPath[0]);
 }
 
-#if 0 // TODO: Call this when the shell is notified about insert disc events
 bool SHELL_CanInvokeAutoRunOnDrive(PCWSTR DrvPath)
 {
     INT8 DrvNum = GetDriveNumber(DrvPath);
@@ -184,7 +183,83 @@ bool SHELL_CanInvokeAutoRunOnDrive(PCWSTR DrvPath)
         return false;
     return !(SHRestricted(REST_NODRIVETYPEAUTORUN) & (1 << GetCachedDriveType(DrvNum)));
 }
-#endif
+
+static HRESULT SHELL_InvokeAutoRunInf(HWND hwnd, PCWSTR DrvPath, INT nShow)
+{
+    if (!SHELL_CanInvokeAutoRunOnDrive(DrvPath))
+        return S_FALSE;
+
+    UINT DriveType = GetCachedDriveType(DrvPath);
+    if (DriveType != DRIVE_REMOVABLE && DriveType != DRIVE_CDROM)
+        return S_FALSE;
+
+    WCHAR wszAutoRunInf[MAX_PATH];
+    if (!SHELL_GetAutoRunInfPath(DrvPath, wszAutoRunInf, TRUE) ||
+        GetFileAttributesW(wszAutoRunInf) == INVALID_FILE_ATTRIBUTES)
+    {
+        return S_FALSE;
+    }
+
+    WCHAR wszCommand[MAX_PATH];
+    GetPrivateProfileStringW(L"autorun", L"shellexecute", NULL,
+                             wszCommand, _countof(wszCommand), wszAutoRunInf);
+    if (!wszCommand[0])
+    {
+        GetPrivateProfileStringW(L"autorun", L"open", NULL,
+                                 wszCommand, _countof(wszCommand), wszAutoRunInf);
+    }
+    if (!wszCommand[0])
+        return S_FALSE;
+
+    WCHAR wszFile[MAX_PATH], wszParams[MAX_PATH];
+    PWSTR pszSrc = wszCommand;
+    PWSTR pszDst = wszFile;
+    SIZE_T cchRemaining = _countof(wszFile);
+
+    while (iswspace(*pszSrc))
+        ++pszSrc;
+
+    if (*pszSrc == L'"')
+    {
+        ++pszSrc;
+        while (*pszSrc && *pszSrc != L'"' && cchRemaining > 1)
+        {
+            *pszDst++ = *pszSrc++;
+            --cchRemaining;
+        }
+        if (*pszSrc == L'"')
+            ++pszSrc;
+    }
+    else
+    {
+        while (*pszSrc && !iswspace(*pszSrc) && cchRemaining > 1)
+        {
+            *pszDst++ = *pszSrc++;
+            --cchRemaining;
+        }
+    }
+    *pszDst = UNICODE_NULL;
+
+    while (iswspace(*pszSrc))
+        ++pszSrc;
+    StringCchCopyW(wszParams, _countof(wszParams), pszSrc);
+
+    if (PathIsRelativeW(wszFile))
+    {
+        WCHAR wszFullPath[MAX_PATH];
+        PathCombineW(wszFullPath, DrvPath, wszFile);
+        StringCchCopyW(wszFile, _countof(wszFile), wszFullPath);
+    }
+
+    SHELLEXECUTEINFOW ExecInfo = { sizeof(ExecInfo) };
+    ExecInfo.hwnd = hwnd;
+    ExecInfo.lpFile = wszFile;
+    ExecInfo.lpParameters = wszParams[0] ? wszParams : NULL;
+    ExecInfo.lpDirectory = DrvPath;
+    ExecInfo.nShow = nShow;
+
+    return ShellExecuteExW(&ExecInfo) ? S_OK : HResultFromWin32(GetLastError());
+}
 
 /**
  * @brief
@@ -294,7 +369,7 @@ static DWORD CALLBACK DoFormatDriveThread(LPVOID args)
     HRESULT hr = stub.CreateStub(CStubWindow32::TYPE_FORMATDRIVE, szPath, NULL);
     if (FAILED(hr))
         return hr;
-    SHFormatDrive(stub, nDrive, SHFMT_ID_DEFAULT, 0);
+    SHFormatDrive(stub, nDrive, SHFMT_ID_DEFAULT, SHFMT_OPT_FULL);
     return stub.DestroyWindow();
 }
 
@@ -531,6 +606,31 @@ getLabelForDriveFromAutoRun(PCWSTR wszPath, LPWSTR szLabel, UINT cchMax)
     return E_FAIL;
 }
 
+struct DRIVE_DETAILS_CACHE
+{
+    volatile LONG IconState; /* 0 = empty, 1 = worker active, 2 = complete */
+    volatile LONG LabelState;
+    volatile LONG SpaceState;
+    HRESULT IconResult;
+    WCHAR IconFile[MAX_PATH];
+    INT IconIndex;
+    UINT IconFlags;
+    HRESULT LabelResult;
+    WCHAR Label[MAX_PATH];
+    BOOL SpaceValid;
+    ULARGE_INTEGER TotalBytes;
+    ULARGE_INTEGER FreeBytes;
+};
+
+static DRIVE_DETAILS_CACHE g_DriveDetails[26];
+
+enum DRIVE_DETAIL_KIND
+{
+    DRIVE_DETAIL_ICON,
+    DRIVE_DETAIL_LABEL,
+    DRIVE_DETAIL_SPACE
+};
+
 static inline HRESULT GetRawDriveLabel(PCWSTR DrivePath, LPWSTR szLabel, UINT cchMax)
 {
     if (GetVolumeInformationW(DrivePath, szLabel, cchMax, NULL, NULL, NULL, NULL, 0))
@@ -538,10 +638,89 @@ static inline HRESULT GetRawDriveLabel(PCWSTR DrivePath, LPWSTR szLabel, UINT cc
     return HResultFromWin32(GetLastError());
 }
 
-static HRESULT GetDriveLabel(PCWSTR DrivePath, LPWSTR szLabel, UINT cchMax)
+static HRESULT GetDriveLabelSync(PCWSTR DrivePath, LPWSTR szLabel, UINT cchMax)
 {
     HRESULT hr = getLabelForDriveFromAutoRun(DrivePath, szLabel, cchMax);
     return hr == S_OK ? S_OK : GetRawDriveLabel(DrivePath, szLabel, cchMax);
+}
+
+static DWORD WINAPI DriveDetailsWorker(PVOID Parameter)
+{
+    ULONG_PTR Value = PtrToUlong(Parameter);
+    INT Drive = Value & 0xff;
+    DRIVE_DETAIL_KIND Kind = (DRIVE_DETAIL_KIND)(Value >> 8);
+    DRIVE_DETAILS_CACHE &Cache = g_DriveDetails[Drive];
+    WCHAR DrivePath[] = { WCHAR(L'A' + Drive), L':', L'\\', UNICODE_NULL };
+
+    switch (Kind)
+    {
+        case DRIVE_DETAIL_ICON:
+            Cache.IconFile[0] = UNICODE_NULL;
+            Cache.IconResult = getIconLocationForDrive(DrivePath, Cache.IconFile,
+                                                       _countof(Cache.IconFile),
+                                                       &Cache.IconIndex,
+                                                       &Cache.IconFlags);
+            InterlockedExchange(&Cache.IconState, 2);
+            break;
+        case DRIVE_DETAIL_LABEL:
+            Cache.Label[0] = UNICODE_NULL;
+            Cache.LabelResult = GetDriveLabelSync(DrivePath, Cache.Label,
+                                                  _countof(Cache.Label));
+            InterlockedExchange(&Cache.LabelState, 2);
+            break;
+        case DRIVE_DETAIL_SPACE:
+            Cache.SpaceValid = GetVolumeInformationW(DrivePath, NULL, 0, NULL, NULL,
+                                                     NULL, NULL, 0) &&
+                               GetDiskFreeSpaceExW(DrivePath, &Cache.FreeBytes,
+                                                  &Cache.TotalBytes, NULL);
+            InterlockedExchange(&Cache.SpaceState, 2);
+            break;
+    }
+
+    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
+                   DrivePath, NULL);
+    return 0;
+}
+
+static DRIVE_DETAILS_CACHE *GetDriveDetailsAsync(PCWSTR DrivePath, DRIVE_DETAIL_KIND Kind)
+{
+    INT8 Drive = GetDriveNumber(DrivePath);
+    if (Drive < 0)
+        return NULL;
+
+    DRIVE_DETAILS_CACHE &Cache = g_DriveDetails[Drive];
+    volatile LONG *State = Kind == DRIVE_DETAIL_ICON ? &Cache.IconState :
+                           Kind == DRIVE_DETAIL_LABEL ? &Cache.LabelState :
+                                                       &Cache.SpaceState;
+    if (InterlockedCompareExchange(State, 1, 0) == 0 &&
+        !SHCreateThread(DriveDetailsWorker,
+                        UlongToPtr(Drive | ((ULONG)Kind << 8)),
+                        CTF_PROCESS_REF, NULL))
+    {
+        InterlockedExchange(State, 0);
+    }
+    return InterlockedCompareExchange(State, 0, 0) == 2 ? &Cache : NULL;
+}
+
+static HRESULT GetDriveLabel(PCWSTR DrivePath, LPWSTR szLabel, UINT cchMax)
+{
+    DRIVE_DETAILS_CACHE *Cache = GetDriveDetailsAsync(DrivePath, DRIVE_DETAIL_LABEL);
+    if (!Cache)
+        return E_PENDING;
+    if (Cache->LabelResult == S_OK)
+        return StringCchCopyW(szLabel, cchMax, Cache->Label);
+    return Cache->LabelResult;
+}
+
+static void InvalidateDriveDetails(PCIDLIST_ABSOLUTE Pidl)
+{
+    INT8 Drive = GetDriveNumber(Pidl);
+    if (Drive >= 0)
+    {
+        InterlockedExchange(&g_DriveDetails[Drive].IconState, 0);
+        InterlockedExchange(&g_DriveDetails[Drive].LabelState, 0);
+        InterlockedExchange(&g_DriveDetails[Drive].SpaceState, 0);
+    }
 }
 
 static bool GetRegCustomizedDriveIcon(
@@ -603,11 +782,11 @@ HRESULT CDrivesExtractIcon_CreateInstance(IShellFolder * psf, LPCITEMIDLIST pidl
             break;
     }
 
-    hr = getIconLocationForDrive(szDrive, wTemp, _countof(wTemp),
-                                 &icon_idx, &GilOut);
+    DRIVE_DETAILS_CACHE *Cache = GetDriveDetailsAsync(szDrive, DRIVE_DETAIL_ICON);
+    hr = Cache ? Cache->IconResult : E_PENDING;
     if (SUCCEEDED(hr))
     {
-        initIcon->SetNormalIcon(wTemp, icon_idx);
+        initIcon->SetNormalIcon(Cache->IconFile, Cache->IconIndex);
     }
     else if (DriveType > DRIVE_NO_ROOT_DIR &&
              GetRegCustomizedDriveIcon(DriveNum, wTemp, _countof(wTemp), &icon_idx, &GilOut))
@@ -752,8 +931,13 @@ HRESULT WINAPI CDrivesFolder::ParseDisplayName(HWND hwndOwner, LPBC pbc, LPOLEST
 
         if (SHIsFileSysBindCtx(pbc, NULL) != S_OK && !(BindCtx_GetMode(pbc, 0) & STGM_CREATE))
         {
-            if (::GetDriveType(szRoot) == DRIVE_NO_ROOT_DIR)
+            UINT driveType = ::GetDriveType(szRoot);
+            if (driveType == DRIVE_NO_ROOT_DIR || driveType == DRIVE_UNKNOWN)
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+                return HRESULT_FROM_WIN32(ERROR_INVALID_DRIVE);
+#else
                 return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+#endif
         }
 
         CComHeapPtr<ITEMIDLIST> pidlTemp(_ILCreateDrive(szRoot));
@@ -762,6 +946,11 @@ HRESULT WINAPI CDrivesFolder::ParseDisplayName(HWND hwndOwner, LPBC pbc, LPOLEST
 
         if (lpszDisplayName[2] && lpszDisplayName[3])
         {
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN8)
+            if (lpszDisplayName[3] == L' ' && !lpszDisplayName[4])
+                return E_INVALIDARG;
+#endif
+
             CComPtr<IShellFolder> pChildFolder;
             hr = BindToObject(pidlTemp, pbc, IID_PPV_ARG(IShellFolder, &pChildFolder));
             if (FAILED_UNEXPECTEDLY(hr))
@@ -896,18 +1085,25 @@ HRESULT WINAPI CDrivesFolder::CompareIDs(LPARAM lParam, PCUIDLIST_RELATIVE pidl1
                 break;
             }
 
-            ULARGE_INTEGER Drive1Available, Drive1Total, Drive2Available, Drive2Total;
-            BOOL bValid1 = FALSE, bValid2 = FALSE;
+            WCHAR DrivePath1[] = { (WCHAR)pszDrive1[0], L':', L'\\', UNICODE_NULL };
+            WCHAR DrivePath2[] = { (WCHAR)pszDrive2[0], L':', L'\\', UNICODE_NULL };
+            DRIVE_DETAILS_CACHE *Cache1 = GetDriveDetailsAsync(DrivePath1, DRIVE_DETAIL_SPACE);
+            DRIVE_DETAILS_CACHE *Cache2 = GetDriveDetailsAsync(DrivePath2, DRIVE_DETAIL_SPACE);
+            BOOL bValid1 = Cache1 && Cache1->SpaceValid;
+            BOOL bValid2 = Cache2 && Cache2->SpaceValid;
+            ULARGE_INTEGER Drive1Available = {}, Drive1Total = {};
+            ULARGE_INTEGER Drive2Available = {}, Drive2Total = {};
 
-            if (GetVolumeInformationA(pszDrive1, NULL, 0, NULL, NULL, NULL, NULL, 0))
-                bValid1 = GetDiskFreeSpaceExA(pszDrive1, &Drive1Available, &Drive1Total, NULL);
-            else
-                Drive1Available.QuadPart = Drive1Total.QuadPart = 0;
-
-            if (GetVolumeInformationA(pszDrive2, NULL, 0, NULL, NULL, NULL, NULL, 0))
-                bValid2 = GetDiskFreeSpaceExA(pszDrive2, &Drive2Available, &Drive2Total, NULL);
-            else
-                Drive2Available.QuadPart = Drive2Total.QuadPart = 0;
+            if (bValid1)
+            {
+                Drive1Available = Cache1->FreeBytes;
+                Drive1Total = Cache1->TotalBytes;
+            }
+            if (bValid2)
+            {
+                Drive2Available = Cache2->FreeBytes;
+                Drive2Total = Cache2->TotalBytes;
+            }
 
             LARGE_INTEGER Diff;
             if (MyComputerSFHeader[iColumn].colnameid == IDS_SHV_COLUMN_DISK_CAPACITY) /* Size */
@@ -1143,7 +1339,10 @@ HRESULT WINAPI CDrivesFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD dwFla
                 pszLabel += wsprintfW(pszPath, L"(%c:) ", szDrive[0]);
         }
 
-        if (GetDriveLabel(szDrive, pszLabel, MAX_PATH - 7) != S_OK && !bEditLabel)
+        HRESULT LabelHr = bEditLabel
+            ? GetDriveLabelSync(szDrive, pszLabel, MAX_PATH - 7)
+            : GetDriveLabel(szDrive, pszLabel, MAX_PATH - 7);
+        if (LabelHr != S_OK && !bEditLabel)
         {
             UINT ResId = 0, DrvType = GetCachedDriveType(szDrive);
             if (DrvType == DRIVE_REMOVABLE)
@@ -1306,7 +1505,6 @@ HRESULT WINAPI CDrivesFolder::GetDetailsOf(PCUITEMID_CHILD pidl, UINT iColumn, S
     }
     else
     {
-        ULARGE_INTEGER ulTotalBytes, ulFreeBytes;
         WCHAR szDrive[8];
         INT8 DriveNum = GetDrivePath(pidl, szDrive);
         UINT DriveType = GetCachedDriveType(DriveNum);
@@ -1330,13 +1528,15 @@ HRESULT WINAPI CDrivesFolder::GetDetailsOf(PCUITEMID_CHILD pidl, UINT iColumn, S
             case IDS_SHV_COLUMN_DISK_AVAILABLE:
                 psd->str.cStr[0] = 0x00;
                 psd->str.uType = STRRET_CSTR;
-                if (GetVolumeInformationW(szDrive, NULL, 0, NULL, NULL, NULL, NULL, 0))
+                if (DRIVE_DETAILS_CACHE *Cache = GetDriveDetailsAsync(szDrive, DRIVE_DETAIL_SPACE))
                 {
-                    GetDiskFreeSpaceExW(szDrive, &ulFreeBytes, &ulTotalBytes, NULL);
-                    if (iColumn == 2)
-                        StrFormatByteSize64A(ulTotalBytes.QuadPart, psd->str.cStr, MAX_PATH);
-                    else
-                        StrFormatByteSize64A(ulFreeBytes.QuadPart, psd->str.cStr, MAX_PATH);
+                    if (Cache->SpaceValid)
+                    {
+                        if (iColumn == 2)
+                            StrFormatByteSize64A(Cache->TotalBytes.QuadPart, psd->str.cStr, MAX_PATH);
+                        else
+                            StrFormatByteSize64A(Cache->FreeBytes.QuadPart, psd->str.cStr, MAX_PATH);
+                    }
                 }
                 hr = S_OK;
                 break;
@@ -1417,12 +1617,22 @@ STDMETHODIMP CDrivesFolder::MessageSFVCB(UINT uMsg, WPARAM wParam, LPARAM lParam
     switch (uMsg)
     {
         case SFVM_FSNOTIFY:
+            if ((lParam == SHCNE_DRIVEADD || lParam == SHCNE_DRIVEREMOVED ||
+                 lParam == SHCNE_MEDIAINSERTED || lParam == SHCNE_MEDIAREMOVED) && wParam)
+            {
+                InvalidateDriveDetails(((PIDLIST_ABSOLUTE*)wParam)[0]);
+            }
             if (lParam == SHCNE_DRIVEADD && wParam)
             {
                 g_IsFloppyCache = 0;
-                INT8 drive = GetDriveNumber(((PIDLIST_ABSOLUTE*)wParam)[0]);
+                PIDLIST_ABSOLUTE pidlDrive = ((PIDLIST_ABSOLUTE*)wParam)[0];
+                INT8 drive = GetDriveNumber(pidlDrive);
                 if (drive >= 0 && ((1UL << drive) & SHRestricted(REST_NODRIVES)))
                     return S_FALSE;
+
+                WCHAR szDrive[8];
+                if (_ILGetDrive(pidlDrive, szDrive, _countof(szDrive)))
+                    SHELL_InvokeAutoRunInf(NULL, szDrive, SW_SHOWNORMAL);
             }
             else if (lParam == SHCNE_DRIVEREMOVED)
             {

@@ -796,6 +796,21 @@ Return Value:
         return;
     }
 
+#ifdef __REACTOS__
+    //
+    //  Nothing to clean up if we never dirtied it. This leaves the EFI
+    //  partition of another system untouched when we only looked at it;
+    //  shutdown would otherwise rewrite FSINFO and the FAT every time.
+    //
+
+    if (VolumeState == VolumeClean && !Vcb->MarkedDirtyByUs) {
+
+        return;
+    }
+
+    Vcb->MarkedDirtyByUs = (VolumeState != VolumeClean);
+#endif
+
     //
     //  We have two possible additional tasks to do to mark a volume
     //

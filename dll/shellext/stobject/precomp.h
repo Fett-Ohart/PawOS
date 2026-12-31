@@ -34,10 +34,14 @@ extern HINSTANCE g_hInstance;
 #define ID_ICON_HOTPLUG (WM_APP + 0x4CC)
 #define ID_ICON_POWER   (WM_APP + 0x4CD)
 #define ID_ICON_MOUSE   (WM_APP + 0x4CE)
+#define ID_ICON_WIRELESS (WM_APP + 0x4CF)
+#define ID_ICON_CAMERA  (WM_APP + 0x4D0)
 
 #define POWER_SERVICE_FLAG    0x00000001
 #define HOTPLUG_SERVICE_FLAG  0x00000002
 #define VOLUME_SERVICE_FLAG   0x00000004
+#define WIRELESS_SERVICE_FLAG 0x00000008
+#define CAMERA_SERVICE_FLAG   0x10000000 // Always there, it only shows up when it has something to say
 #define SKEYS_SERVICE_FLAG    0x20000000
 #define FKEYS_SERVICE_FLAG    0x40000000
 #define MOUSE_SERVICE_FLAG    0x80000000
@@ -79,6 +83,16 @@ extern HRESULT STDMETHODCALLTYPE Power_Shutdown(_In_ CSysTray * pSysTray);
 extern HRESULT STDMETHODCALLTYPE Power_Update(_In_ CSysTray * pSysTray);
 extern HRESULT STDMETHODCALLTYPE Power_Message(_In_ CSysTray * pSysTray, UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT &lResult);
 
+extern HRESULT STDMETHODCALLTYPE Wireless_Init(_In_ CSysTray * pSysTray);
+extern HRESULT STDMETHODCALLTYPE Wireless_Shutdown(_In_ CSysTray * pSysTray);
+extern HRESULT STDMETHODCALLTYPE Wireless_Update(_In_ CSysTray * pSysTray);
+extern HRESULT STDMETHODCALLTYPE Wireless_Message(_In_ CSysTray * pSysTray, UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT &lResult);
+
+extern HRESULT STDMETHODCALLTYPE Camera_Init(_In_ CSysTray * pSysTray);
+extern HRESULT STDMETHODCALLTYPE Camera_Shutdown(_In_ CSysTray * pSysTray);
+extern HRESULT STDMETHODCALLTYPE Camera_Update(_In_ CSysTray * pSysTray);
+extern HRESULT STDMETHODCALLTYPE Camera_Message(_In_ CSysTray * pSysTray, UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT &lResult);
+
 extern HRESULT STDMETHODCALLTYPE MouseKeys_Init(_In_ CSysTray * pSysTray);
 extern HRESULT STDMETHODCALLTYPE MouseKeys_Shutdown(_In_ CSysTray * pSysTray);
 extern HRESULT STDMETHODCALLTYPE MouseKeys_Update(_In_ CSysTray * pSysTray);
@@ -93,5 +107,8 @@ extern HRESULT STDMETHODCALLTYPE MouseKeys_Message(_In_ CSysTray * pSysTray, UIN
 #define VOLUME_TIMER_ID  3
 #define HOTPLUG_TIMER_ID 4
 #define HOTPLUG_DEVICE_TIMER_ID 5
+#define WIRELESS_TIMER_ID 6
+#define CAMERA_TIMER_ID  7
+#define CAMERA_FIND_TIMER_ID 8
 
 #endif /* _STOBJECT_PRECOMP_H_ */

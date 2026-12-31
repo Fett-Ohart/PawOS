@@ -275,6 +275,12 @@ AfdGetTdiHandles(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PAFD_FCB FCB = FileObject->FsContext;
     PULONG HandleFlags = LockRequest(Irp, IrpSp, TRUE, NULL);
     PAFD_TDI_HANDLE_DATA HandleData = Irp->UserBuffer;
+    ULONG HandleDataSize = sizeof(*HandleData);
+
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+        HandleDataSize = sizeof(AFD_TDI_HANDLE_DATA32);
+#endif
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
@@ -284,11 +290,26 @@ AfdGetTdiHandles(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         return UnlockAndMaybeComplete(FCB, STATUS_NO_MEMORY, Irp, 0);
 
     if (IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof(ULONG) ||
-        IrpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(*HandleData))
+        IrpSp->Parameters.DeviceIoControl.OutputBufferLength < HandleDataSize)
     {
         AFD_DbgPrint(MIN_TRACE,("Buffer too small\n"));
         return UnlockAndMaybeComplete(FCB, STATUS_BUFFER_TOO_SMALL, Irp, 0);
     }
+
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        PAFD_TDI_HANDLE_DATA32 HandleData32 = Irp->UserBuffer;
+
+        if ((*HandleFlags) & AFD_ADDRESS_HANDLE)
+            HandleData32->TdiAddressHandle = HandleToULong(FCB->AddressFile.Handle);
+
+        if ((*HandleFlags) & AFD_CONNECTION_HANDLE)
+            HandleData32->TdiConnectionHandle = HandleToULong(FCB->Connection.Handle);
+
+        return UnlockAndMaybeComplete(FCB, STATUS_SUCCESS, Irp, 0);
+    }
+#endif
 
     if ((*HandleFlags) & AFD_ADDRESS_HANDLE)
         HandleData->TdiAddressHandle = FCB->AddressFile.Handle;
@@ -463,7 +484,9 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 {
     PFILE_OBJECT FileObject = IrpSp->FileObject;
     PAFD_FCB FCB = FileObject->FsContext;
-    UINT i;
+    UINT i, Tries;
+    BOOLEAN StillInFlight;
+    LARGE_INTEGER Delay;
     PAFD_IN_FLIGHT_REQUEST InFlightRequest[IN_FLIGHT_REQUESTS];
     PAFD_TDI_OBJECT_QELT Qelt;
     PLIST_ENTRY QeltEntry;
@@ -489,6 +512,27 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
                                     i, InFlightRequest[i]->InFlightRequest));
             IoCancelIrp(InFlightRequest[i]->InFlightRequest);
         }
+    }
+
+    /* A request that the transport was just completing can't be cancelled any
+     * more. Its completion routine still needs the FCB, and may be waiting for
+     * our lock at this very moment, so let it finish before freeing anything. */
+    Delay.QuadPart = -10 * 10000; /* 10 ms */
+    for (Tries = 0; ; Tries++)
+    {
+        StillInFlight = FALSE;
+        for (i = 0; i < IN_FLIGHT_REQUESTS; i++)
+        {
+            if (InFlightRequest[i]->InFlightRequest)
+                StillInFlight = TRUE;
+        }
+
+        if (!StillInFlight || Tries >= 500)
+            break;
+
+        SocketStateUnlock(FCB);
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+        (VOID)SocketAcquireStateLock(FCB);
     }
 
     KillSelectsForFCB( FCB->DeviceExt, FileObject, FALSE );
@@ -517,6 +561,14 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     if( FCB->EventSelect )
         ObDereferenceObject( FCB->EventSelect );
+
+    if (StillInFlight)
+    {
+        /* Losing a little memory is better than a request writing into memory
+         * that belongs to somebody else by then */
+        DbgPrint("AFD: a request is stuck in the transport, keeping FCB %p\n", FCB);
+        goto CloseTransport;
+    }
 
     if (FCB->Context)
         ExFreePoolWithTag(FCB->Context, TAG_AFD_SOCKET_CONTEXT);
@@ -557,6 +609,7 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     if (FCB->OnConnectSendBuffer)
         ExFreePoolWithTag(FCB->OnConnectSendBuffer, TAG_AFD_SUPER_CONNECT_BUFFER);
 
+CloseTransport:
     if( FCB->Connection.Object )
     {
         TdiDisassociateAddressFile(FCB->Connection.Object);
@@ -587,7 +640,8 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         ExFreePoolWithTag(FCB->TdiDeviceName.Buffer, TAG_AFD_TRANSPORT_ADDRESS);
     }
 
-    ExFreePoolWithTag(FCB, TAG_AFD_FCB);
+    if (!StillInFlight)
+        ExFreePoolWithTag(FCB, TAG_AFD_FCB);
 
     Irp->IoStatus.Status = STATUS_SUCCESS;
     Irp->IoStatus.Information = 0;
@@ -921,6 +975,8 @@ AfdDispatch(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     }
 
     Irp->IoStatus.Information = 0;
+    RtlZeroMemory(Irp->Tail.Overlay.DriverContext,
+                  sizeof(Irp->Tail.Overlay.DriverContext));
 
     switch(IrpSp->MajorFunction)
     {
@@ -1181,8 +1237,8 @@ CleanupPendingIrp(PAFD_FCB FCB, PIRP Irp, PIO_STACK_LOCATION IrpSp, PAFD_ACTIVE_
             ASSERT(Poll);
 
             PollReq = Irp->AssociatedIrp.SystemBuffer;
-            ZeroEvents(PollReq->Handles, PollReq->HandleCount);
-            SignalSocket(Poll, NULL, PollReq, STATUS_CANCELLED);
+            ZeroEvents(PollReq, IoIs32bitProcess(Irp));
+            SignalSocket(Poll, NULL, Poll->AfdHandles, PollReq, STATUS_CANCELLED);
         }
     }
 }
@@ -1202,11 +1258,13 @@ AfdCancelHandler(PDEVICE_OBJECT DeviceObject,
     KIRQL OldIrql;
     PAFD_ACTIVE_POLL Poll;
 
-    IoReleaseCancelSpinLock(Irp->CancelIrql);
-
-    if (!SocketAcquireStateLock(FCB))
-        return;
-
+    /* Work out what we are cancelling while the cancel spin lock still
+     * protects the IRP. Once it is dropped we have no claim on the IRP at
+     * all: whoever owns the socket lock may complete it -- and the I/O
+     * manager may then free it -- before SocketAcquireStateLock() below
+     * returns. Reading IrpSp after that point is a use-after-free, and the
+     * recycled memory reads back as an unrecognised IoControlCode, which
+     * lands in the default case of the switch below. */
     switch (IrpSp->MajorFunction)
     {
         case IRP_MJ_DEVICE_CONTROL:
@@ -1223,9 +1281,14 @@ AfdCancelHandler(PDEVICE_OBJECT DeviceObject,
 
         default:
             ASSERT(FALSE);
-            SocketStateUnlock(FCB);
+            IoReleaseCancelSpinLock(Irp->CancelIrql);
             return;
     }
+
+    IoReleaseCancelSpinLock(Irp->CancelIrql);
+
+    if (!SocketAcquireStateLock(FCB))
+        return;
 
     switch (IoctlCode)
     {
@@ -1288,8 +1351,17 @@ AfdCancelHandler(PDEVICE_OBJECT DeviceObject,
             break;
 
         default:
+            /* We do not know which list this IRP is queued on, so we cannot
+             * establish that it is still ours. Completing it unconditionally
+             * is what every other case here is careful not to do: if the
+             * owner of the socket lock already completed it while we waited
+             * for that lock, this is a second completion and bugchecks with
+             * MULTIPLE_IRP_COMPLETE_REQUESTS. Leave it alone and warn, as the
+             * not-found paths below and in the IOCTL_AFD_SELECT case do. */
             ASSERT(FALSE);
-            UnlockAndMaybeComplete(FCB, STATUS_CANCELLED, Irp, 0);
+            SocketStateUnlock(FCB);
+            DbgPrint("WARNING!!! IRP cancellation race could lead to a process hang! (IoctlCode: 0x%x)\n",
+                     IoctlCode);
             return;
     }
 
@@ -1300,6 +1372,18 @@ AfdCancelHandler(PDEVICE_OBJECT DeviceObject,
 
         if (CurrentIrp == Irp)
         {
+            /* A buffered stream send owns bytes in FCB->Send.Window that the
+             * transport is still going to transmit and still going to report.
+             * Hand that ownership on before the IRP leaves the list, or
+             * SendComplete() will drain the queue empty with those bytes
+             * unaccounted for.  Sends that own no window bytes -- datagrams,
+             * and stream sends still waiting for space -- fall straight back
+             * out of it. */
+            if (Function == FUNCTION_SEND)
+            {
+                AfdReleaseSendWindowOwnership(FCB, Irp);
+            }
+
             RemoveEntryList(CurrentEntry);
             CleanupPendingIrp(FCB, Irp, IrpSp, NULL);
             if (Function == FUNCTION_PREACCEPT)

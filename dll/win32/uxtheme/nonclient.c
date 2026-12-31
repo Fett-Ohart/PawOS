@@ -176,6 +176,24 @@ ThemeInitDrawContext(PDRAW_CONTEXT pcontext,
     pcontext->hRgn = hRgn;
 
     pcontext->hDC = GetDCEx(hWnd, hRgn, DCX_WINDOW | DCX_INTERSECTRGN | DCX_USESTYLE | DCX_KEEPCLIPRGN);
+
+    /* Programs with their own title bar let the client area reach up under the
+     * caption. Never paint over it. */
+    if (pcontext->hDC && !(pcontext->wi.dwStyle & WS_MINIMIZE) && !IsRectEmpty(&pcontext->wi.rcClient))
+    {
+        RECT rcClient = pcontext->wi.rcClient;
+
+        OffsetRect(&rcClient, -pcontext->wi.rcWindow.left, -pcontext->wi.rcWindow.top);
+        if (pcontext->wi.dwExStyle & WS_EX_LAYOUTRTL)
+        {
+            int cx = pcontext->wi.rcWindow.right - pcontext->wi.rcWindow.left;
+            int left = rcClient.left;
+
+            rcClient.left = cx - rcClient.right;
+            rcClient.right = cx - left;
+        }
+        ExcludeClipRect(pcontext->hDC, rcClient.left, rcClient.top, rcClient.right, rcClient.bottom);
+    }
 }
 
 void
@@ -427,8 +445,8 @@ ThemeDrawCaption(PDRAW_CONTEXT pcontext, RECT* prcCurrent)
 
     rcPart.right -= 4;
 
-    /* Draw the caption */
-    ThemeDrawCaptionText(pcontext, &rcPart, iPart, iState);
+    /* Draw the caption. iState is the state of the buttons by now, the text has the state of the window */
+    ThemeDrawCaptionText(pcontext, &rcPart, iPart, pcontext->Active ? FS_ACTIVE : FS_INACTIVE);
 }
 
 static void

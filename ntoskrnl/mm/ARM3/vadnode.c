@@ -58,19 +58,33 @@ MiDbgAssertIsLockedForRead(_In_ PMM_AVL_TABLE Table)
     }
     else if (Table == &MiRosKernelVadRoot)
     {
-        /* Need to hold either the system working-set lock or
-           the idle process' AddressCreationLock */
+        /* Need to hold either the system working-set lock or the idle
+           process' AddressCreationLock. On Vista+ the latter is an
+           EX_PUSH_LOCK; DBG-only owner tracking
+           (ExPushLockIsOwnedByCurrentThread) stands in for the
+           KGUARDED_MUTEX.Owner check used on NT5. */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        ASSERT(PsGetCurrentThread()->OwnsSystemWorkingSetExclusive ||
+               PsGetCurrentThread()->OwnsSystemWorkingSetShared ||
+               ExPushLockIsOwnedByCurrentThread(&PsIdleProcess->AddressCreationLock));
+#else
         ASSERT(PsGetCurrentThread()->OwnsSystemWorkingSetExclusive ||
                PsGetCurrentThread()->OwnsSystemWorkingSetShared ||
                (PsIdleProcess->AddressCreationLock.Owner == KeGetCurrentThread()));
+#endif
     }
     else
     {
         /* Need to hold either the process working-set lock or
            the current process' AddressCreationLock */
         PEPROCESS Process = CONTAINING_RECORD(Table, EPROCESS, VadRoot);
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        ASSERT(MI_WS_OWNER(Process) ||
+               ExPushLockIsOwnedByCurrentThread(&Process->AddressCreationLock));
+#else
         ASSERT(MI_WS_OWNER(Process) ||
                (Process->AddressCreationLock.Owner == KeGetCurrentThread()));
+#endif
     }
 }
 
@@ -88,7 +102,11 @@ MiDbgAssertIsLockedForWrite(_In_ PMM_AVL_TABLE Table)
         /* Need to hold both the system working-set lock exclusive and
            the idle process' AddressCreationLock */
         ASSERT(PsGetCurrentThread()->OwnsSystemWorkingSetExclusive);
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        ASSERT(ExPushLockIsOwnedByCurrentThread(&PsIdleProcess->AddressCreationLock));
+#else
         ASSERT(PsIdleProcess->AddressCreationLock.Owner == KeGetCurrentThread());
+#endif
     }
     else
     {
@@ -97,7 +115,11 @@ MiDbgAssertIsLockedForWrite(_In_ PMM_AVL_TABLE Table)
         PEPROCESS Process = CONTAINING_RECORD(Table, EPROCESS, VadRoot);
         ASSERT(Process == PsGetCurrentProcess());
         ASSERT(PsGetCurrentThread()->OwnsProcessWorkingSetExclusive);
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        ASSERT(ExPushLockIsOwnedByCurrentThread(&Process->AddressCreationLock));
+#else
         ASSERT(Process->AddressCreationLock.Owner == KeGetCurrentThread());
+#endif
     }
 }
 
@@ -248,7 +270,8 @@ MiInsertVadEx(
     _In_ SIZE_T ViewSize,
     _In_ ULONG_PTR HighestAddress,
     _In_ ULONG_PTR Alignment,
-    _In_ ULONG AllocationType)
+    _In_ ULONG AllocationType,
+    _In_ SIZE_T CommitCharge)
 {
     ULONG_PTR StartingAddress, EndingAddress;
     PEPROCESS CurrentProcess;
@@ -263,10 +286,22 @@ MiInsertVadEx(
     CurrentProcess = PsGetCurrentProcess();
 
     /* Acquire the address creation lock and make sure the process is alive */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    /* The push lock doesn't disable APCs like the guarded mutex did, and a thread
+       that gets suspended while it holds this lock blocks its whole process */
+    KeEnterGuardedRegion();
+    ExAcquirePushLockExclusive(&CurrentProcess->AddressCreationLock);
+#else
     KeAcquireGuardedMutex(&CurrentProcess->AddressCreationLock);
+#endif
     if (CurrentProcess->VmDeleted)
     {
-        KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
+    KeLeaveGuardedRegion();
+#else
+    KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+#endif
         DPRINT1("The process is dying\n");
         return STATUS_PROCESS_IS_TERMINATING;
     }
@@ -305,7 +340,12 @@ MiInsertVadEx(
         if ((Result == TableFoundNode) || (EndingAddress > HighestAddress))
         {
             DPRINT1("Not enough free space to insert this VAD node!\n");
-            KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
+    KeLeaveGuardedRegion();
+#else
+    KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+#endif
             return STATUS_NO_MEMORY;
         }
 
@@ -319,6 +359,32 @@ MiInsertVadEx(
         StartingAddress = ALIGN_DOWN_BY(*BaseAddress, Alignment);
         EndingAddress = StartingAddress + ViewSize - 1;
 
+        /* Reject fixed allocations below the lowest user address */
+        if (StartingAddress < (ULONG_PTR)MM_LOWEST_USER_ADDRESS)
+        {
+#ifdef _M_ARM64
+            if ((*BaseAddress == 4) &&
+                ((AllocationType & MEM_RESERVE) != 0) &&
+                (EndingAddress < _1MB))
+            {
+                goto AllowLowReserve;
+            }
+#endif
+
+            DPRINT("Given address is below the lowest user address\n");
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
+    KeLeaveGuardedRegion();
+#else
+    KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+#endif
+            return STATUS_CONFLICTING_ADDRESSES;
+        }
+
+#ifdef _M_ARM64
+AllowLowReserve:
+#endif
+
         /* Make sure it doesn't conflict with an existing allocation */
         Result = MiCheckForConflictingNode(StartingAddress >> PAGE_SHIFT,
                                            EndingAddress >> PAGE_SHIFT,
@@ -327,7 +393,12 @@ MiInsertVadEx(
         if (Result == TableFoundNode)
         {
             DPRINT("Given address conflicts with existing node\n");
-            KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
+    KeLeaveGuardedRegion();
+#else
+    KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+#endif
             return STATUS_CONFLICTING_ADDRESSES;
         }
     }
@@ -358,6 +429,7 @@ MiInsertVadEx(
 
     /* Lock the working set */
     CurrentThread = PsGetCurrentThread();
+    KeEnterGuardedRegion();
     MiLockProcessWorkingSetUnsafe(CurrentProcess, CurrentThread);
 
     /* Insert the VAD */
@@ -366,6 +438,7 @@ MiInsertVadEx(
 
     /* Release the working set */
     MiUnlockProcessWorkingSetUnsafe(CurrentProcess, CurrentThread);
+    KeLeaveGuardedRegion();
 
     /* Update the process' virtual size, and peak virtual size */
     CurrentProcess->VirtualSize += ViewSize;
@@ -374,8 +447,25 @@ MiInsertVadEx(
         CurrentProcess->PeakVirtualSize = CurrentProcess->VirtualSize;
     }
 
+    /* The process owns the commitment of the caller now. Account for it before
+     * the lock is released: then another thread can free the VAD again, or the
+     * process can end, and both take the commitment from this counter. */
+    if (CommitCharge != 0)
+    {
+        CurrentProcess->CommitCharge += CommitCharge;
+        if (CurrentProcess->CommitCharge > CurrentProcess->CommitChargePeak)
+        {
+            CurrentProcess->CommitChargePeak = CurrentProcess->CommitCharge;
+        }
+    }
+
     /* Unlock the address space */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
+    KeLeaveGuardedRegion();
+#else
     KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+#endif
 
     *BaseAddress = StartingAddress;
     return STATUS_SUCCESS;
@@ -876,4 +966,3 @@ MiCheckSecuredVad(IN PMMVAD Vad,
 }
 
 /* EOF */
-

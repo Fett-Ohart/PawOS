@@ -1,0 +1,14 @@
+Name: Mesa 3D
+By: Brian Paul
+For: Draws 3D (OpenGL) without a graphics card driver.
+Web: https://www.mesa3d.org
+License: GNU Library General Public License, version 2 or later
+Text: LGPL-2.1.txt
+
+Copyright (C) 1995-1997 Brian Paul
+
+This library is free software; you can redistribute it and/or modify it under the
+terms of the GNU Library General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later version.
+
+Version 2.1, which followed that version under a new name, is shown below.

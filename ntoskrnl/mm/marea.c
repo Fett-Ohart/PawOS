@@ -191,22 +191,31 @@ MmFindGap(
     PMMSUPPORT AddressSpace,
     ULONG_PTR Length,
     ULONG_PTR Granularity,
-    BOOLEAN TopDown)
+    BOOLEAN TopDown,
+    ULONG_PTR HighestAddress)
 {
     PEPROCESS Process;
     PMM_AVL_TABLE VadRoot;
     TABLE_SEARCH_RESULT Result;
     PMMADDRESS_NODE Parent;
-    ULONG_PTR StartingAddress, HighestAddress;
+    ULONG_PTR StartingAddress, Ceiling;
 
     Process = MmGetAddressSpaceOwner(AddressSpace);
     VadRoot = Process ? &Process->VadRoot : &MiRosKernelVadRoot;
-    if (TopDown)
+
+    /* A caller-supplied ceiling (e.g. derived from ZeroBits) constrains the
+     * search; 0 means "no constraint" and falls back to the address-space top. */
+    Ceiling = Process ? (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS : (ULONG_PTR)-1;
+    if (HighestAddress != 0 && HighestAddress < Ceiling)
+        Ceiling = HighestAddress;
+
+    if (TopDown || HighestAddress != 0)
     {
-        /* Find an address top-down */
-        HighestAddress = Process ? (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS : (LONG_PTR)-1;
+        /* Find an address top-down, bounded by the ceiling. A bottom-up search
+         * cannot honor an upper bound, so a constrained request is satisfied
+         * from the top of the permitted range instead. */
         Result = MiFindEmptyAddressRangeDownTree(Length,
-                                                 HighestAddress,
+                                                 Ceiling,
                                                  Granularity,
                                                  VadRoot,
                                                  &StartingAddress,
@@ -226,7 +235,76 @@ MmFindGap(
         return NULL;
     }
 
+    /* Reject a result that would breach the requested ceiling. */
+    if (HighestAddress != 0 &&
+        (StartingAddress + Length - 1) > HighestAddress)
+    {
+        return NULL;
+    }
+
     return (PVOID)StartingAddress;
+}
+
+/*
+ * Translate a ZeroBits count/mask into the highest address a blind allocation
+ * may occupy, returning FALSE for an invalid ZeroBits value.
+ *
+ * On x64 Windows a small ZeroBits value N (1..21) is a count: the upper
+ * (32 + N) address bits must be zero, giving a ceiling of MAXULONG_PTR >>
+ * (32 + N). Values 22..31 are neither a usable count nor a mask and are
+ * rejected. Values >= 32 act as a bit-mask of high zero bits (32 is the WoW64
+ * "low 4 GB" case). On x86 the classic MAXULONG_PTR >> N ceiling applies.
+ */
+BOOLEAN NTAPI
+MiZeroBitsToHighestAddress(
+    _In_ ULONG_PTR ZeroBits,
+    _Out_ PULONG_PTR HighestAddress)
+{
+    if (ZeroBits == 0)
+    {
+        *HighestAddress = (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS;
+        return TRUE;
+    }
+
+#ifdef _M_AMD64
+    if (ZeroBits <= 21)
+    {
+        *HighestAddress = MAXULONG_PTR >> (32 + ZeroBits);
+        return TRUE;
+    }
+
+    if (ZeroBits == 32)
+    {
+        *HighestAddress = MAXULONG_PTR >> 32;
+        return TRUE;
+    }
+
+    if (ZeroBits > 32)
+    {
+        ULONG_PTR Highest = ZeroBits;
+
+        Highest |= Highest >> 1;
+        Highest |= Highest >> 2;
+        Highest |= Highest >> 4;
+        Highest |= Highest >> 8;
+        Highest |= Highest >> 16;
+#ifdef _WIN64
+        Highest |= Highest >> 32;
+#endif
+        *HighestAddress = Highest;
+        return TRUE;
+    }
+
+    return FALSE;
+#else
+    {
+        ULONG_PTR Highest = MAXULONG_PTR >> ZeroBits;
+        if (Highest > (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS)
+            return FALSE;
+        *HighestAddress = Highest;
+        return TRUE;
+    }
+#endif
 }
 
 VOID
@@ -234,6 +312,50 @@ NTAPI
 MiRemoveNode(IN PMMADDRESS_NODE Node,
              IN PMM_AVL_TABLE Table);
 
+
+/* A page taken out of the page tables, waiting for the other processors to forget it */
+typedef struct _MI_UNMAPPED_PAGE
+{
+    ULONG_PTR Address;      /* Bit 0: the page was dirty. Bit 1: Entry is a swap entry */
+    ULONG_PTR Entry;        /* Page number or swap entry, never both */
+} MI_UNMAPPED_PAGE;
+
+#define MI_UNMAPPED_DIRTY   1
+#define MI_UNMAPPED_SWAP    2
+
+/* Kernel stacks are small: this is half a kilobyte */
+#define MI_UNMAP_BATCH      32
+
+static
+VOID
+MiReleaseUnmappedPages(
+    _In_reads_(Count) const MI_UNMAPPED_PAGE *Pages,
+    _In_ ULONG Count,
+    _In_ PMEMORY_AREA MemoryArea,
+    _In_ PMM_FREE_PAGE_FUNC FreePage,
+    _In_opt_ PVOID FreePageContext)
+{
+    ULONG i;
+
+    if (Count == 0)
+        return;
+
+    /* Nobody may still reach a page through an old translation once it is
+     * free. One stop of all processors does for the whole batch. */
+    KeFlushEntireTb(TRUE, TRUE);
+
+    for (i = 0; i < Count; i++)
+    {
+        BOOLEAN Swapped = (Pages[i].Address & MI_UNMAPPED_SWAP) != 0;
+
+        FreePage(FreePageContext,
+                 MemoryArea,
+                 (PVOID)(Pages[i].Address & ~(ULONG_PTR)(PAGE_SIZE - 1)),
+                 Swapped ? 0 : (PFN_NUMBER)Pages[i].Entry,
+                 Swapped ? (SWAPENTRY)Pages[i].Entry : 0,
+                 (Pages[i].Address & MI_UNMAPPED_DIRTY) != 0);
+    }
+}
 
 /**
  * @name MmFreeMemoryArea
@@ -263,9 +385,13 @@ MmFreeMemoryArea(
 {
     ULONG_PTR Address;
     PVOID EndAddress;
+    MI_UNMAPPED_PAGE Unmapped[MI_UNMAP_BATCH];
+    ULONG UnmappedCount = 0;
 
     /* Make sure we own the address space lock! */
+#if (NTDDI_VERSION < NTDDI_LONGHORN)
     ASSERT(CONTAINING_RECORD(AddressSpace, EPROCESS, Vm)->AddressCreationLock.Owner == KeGetCurrentThread());
+#endif
 
     /* Check magic */
     ASSERT(MemoryArea->Magic == 'erAM');
@@ -281,6 +407,7 @@ MmFreeMemoryArea(
         }
 
         EndAddress = MM_ROUND_UP(MA_GetEndingAddress(MemoryArea), PAGE_SIZE);
+
         for (Address = MA_GetStartingAddress(MemoryArea);
                 Address < (ULONG_PTR)EndAddress;
                 Address += PAGE_SIZE)
@@ -288,28 +415,39 @@ MmFreeMemoryArea(
             BOOLEAN Dirty = FALSE;
             SWAPENTRY SwapEntry = 0;
             PFN_NUMBER Page = 0;
-            BOOLEAN DoFree;
 
             if (MmIsPageSwapEntry(Process, (PVOID)Address))
             {
                 MmDeletePageFileMapping(Process, (PVOID)Address, &SwapEntry);
+                if (FreePage == NULL)
+                    continue;
+
                 /* We'll have to do some cleanup when we're on the page file */
-                DoFree = TRUE;
+                Unmapped[UnmappedCount].Address = Address | MI_UNMAPPED_SWAP;
+                Unmapped[UnmappedCount].Entry = SwapEntry;
             }
             else if (FreePage == NULL)
             {
-                DoFree = MmDeletePhysicalMapping(Process, (PVOID)Address, &Dirty, &Page);
+                MmDeletePhysicalMapping(Process, (PVOID)Address, &Dirty, &Page);
+                continue;
             }
             else
             {
-                DoFree = MmDeleteVirtualMapping(Process, (PVOID)Address, &Dirty, &Page);
+                if (!MmDeleteVirtualMappingNoBroadcast(Process, (PVOID)Address, &Dirty, &Page))
+                    continue;
+
+                Unmapped[UnmappedCount].Address = Address | (Dirty ? MI_UNMAPPED_DIRTY : 0);
+                Unmapped[UnmappedCount].Entry = Page;
             }
-            if (DoFree && (FreePage != NULL))
+
+            if (++UnmappedCount == MI_UNMAP_BATCH)
             {
-                FreePage(FreePageContext, MemoryArea, (PVOID)Address,
-                         Page, SwapEntry, (BOOLEAN)Dirty);
+                MiReleaseUnmappedPages(Unmapped, UnmappedCount, MemoryArea, FreePage, FreePageContext);
+                UnmappedCount = 0;
             }
         }
+
+        MiReleaseUnmappedPages(Unmapped, UnmappedCount, MemoryArea, FreePage, FreePageContext);
 
         if (MemoryArea->VadNode.StartingVpn < (ULONG_PTR)MmSystemRangeStart >> PAGE_SHIFT)
         {
@@ -433,7 +571,8 @@ MmCreateMemoryArea(PMMSUPPORT AddressSpace,
         *BaseAddress = MmFindGap(AddressSpace,
                                  tmpLength,
                                  Granularity,
-                                 (AllocationFlags & MEM_TOP_DOWN) == MEM_TOP_DOWN);
+                                 (AllocationFlags & MEM_TOP_DOWN) == MEM_TOP_DOWN,
+                                 0);
         if ((*BaseAddress) == 0)
         {
             DPRINT("No suitable gap\n");
@@ -502,7 +641,7 @@ MiRosCleanupMemoryArea(
        Make sure things are as expected... */
     ASSERT(Process == PsGetCurrentProcess());
     ASSERT(Process->VmDeleted == TRUE);
-    ASSERT(((PsGetCurrentThread()->ThreadsProcess == Process) &&
+    ASSERT((((ULONG_PTR)PsGetCurrentThread()->ThreadsProcess == (ULONG_PTR)Process) &&
             (Process->ActiveThreads == 1)) ||
            (Process->ActiveThreads == 0));
 

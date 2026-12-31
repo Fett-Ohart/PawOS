@@ -139,10 +139,15 @@ HalpInitializeClock(VOID)
     /* Enable the timer interrupt */
     HalEnableSystemInterrupt(APIC_CLOCK_VECTOR, CLOCK_LEVEL, Latched);
 
-    /* The pin is edge triggered */
+    /* The RTC may have asserted IRQ8 before its edge-triggered IOAPIC route
+     * was unmasked. Acknowledge that pending status after enabling the route
+     * so the next periodic interrupt produces a new edge. */
+    EFlags = __readeflags();
+    _disable();
     HalpAcquireCmosSpinLock();
     HalpReadCmos(RTC_REGISTER_C);
     HalpReleaseCmosSpinLock();
+    __writeeflags(EFlags);
 
     DPRINT1("Clock initialized\n");
 }
@@ -171,8 +176,12 @@ HalpClockInterruptHandler(IN PKTRAP_FRAME TrapFrame)
         return;
     }
 
-    /* Read register C, so that the next interrupt can happen */
+    /* Read register C, so that the next interrupt can happen. Reading a CMOS
+     * register takes two port accesses, so another processor must not get in
+     * between: hold the lock, as everywhere else in this file. */
+    HalpAcquireCmosSpinLock();
     HalpReadCmos(RTC_REGISTER_C);
+    HalpReleaseCmosSpinLock();
 
     /* Save increment */
     LastIncrement = HalpCurrentTimeIncrement;

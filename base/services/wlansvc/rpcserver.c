@@ -10,7 +10,6 @@
 
 #define NDEBUG
 #include <debug.h>
-//#define GET_IF_ENTRY2_IMPLEMENTED 1
 
 LIST_ENTRY WlanSvcHandleListHead;
 
@@ -18,7 +17,7 @@ DWORD WINAPI RpcThreadRoutine(LPVOID lpParameter)
 {
     RPC_STATUS Status;
 
-    InitializeListHead(&WlanSvcHandleListHead);
+    WlanSvcInitialize();
 
     Status = RpcServerUseProtseqEpW(L"ncalrpc", 20, L"wlansvc", NULL);
     if (Status != RPC_S_OK)
@@ -44,7 +43,8 @@ DWORD WINAPI RpcThreadRoutine(LPVOID lpParameter)
     return 0;
 }
 
-PWLANSVCHANDLE WlanSvcGetHandleEntry(LPWLANSVC_RPC_HANDLE ClientHandle)
+/* Lock must be held by the caller. */
+PWLANSVCHANDLE WlanSvcGetHandleEntry(WLANSVC_RPC_HANDLE ClientHandle)
 {
     PLIST_ENTRY CurrentEntry;
     PWLANSVCHANDLE lpWlanSvcHandle;
@@ -64,6 +64,38 @@ PWLANSVCHANDLE WlanSvcGetHandleEntry(LPWLANSVC_RPC_HANDLE ClientHandle)
     return NULL;
 }
 
+/* Validate an incoming client handle under the lock. */
+static PWLANSVCHANDLE WlanSvcValidateHandle(WLANSVC_RPC_HANDLE ClientHandle)
+{
+    PWLANSVCHANDLE h;
+
+    EnterCriticalSection(&WlanSvcLock);
+    h = WlanSvcGetHandleEntry(ClientHandle);
+    LeaveCriticalSection(&WlanSvcLock);
+    return h;
+}
+
+/* TRUE if the RPC caller is an Administrator or LocalSystem (allowed to read plaintext keys). */
+static BOOL WlanSvcClientIsPrivileged(VOID)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    PSID AdminSid = NULL;
+    BOOL bIsMember = FALSE;
+
+    if (RpcImpersonateClient(NULL) != RPC_S_OK)
+        return FALSE;
+
+    if (AllocateAndInitializeSid(&NtAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &AdminSid))
+    {
+        if (!CheckTokenMembership(NULL, AdminSid, &bIsMember))
+            bIsMember = FALSE;
+        FreeSid(AdminSid);
+    }
+
+    RpcRevertToSelf();
+    return bIsMember;
+}
+
 DWORD _RpcOpenHandle(
     wchar_t *arg_1,
     DWORD dwClientVersion,
@@ -71,6 +103,9 @@ DWORD _RpcOpenHandle(
     LPWLANSVC_RPC_HANDLE phClientHandle)
 {
     PWLANSVCHANDLE lpWlanSvcHandle;
+
+    /* Service start is driven by the RPC thread, but a client may race it. */
+    WlanSvcInitialize();
 
     lpWlanSvcHandle = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(WLANSVCHANDLE));
     if (lpWlanSvcHandle == NULL)
@@ -85,11 +120,72 @@ DWORD _RpcOpenHandle(
     if (dwClientVersion < 1)
         dwClientVersion = 1;
 
+    lpWlanSvcHandle->RefCount = 1;      /* the open handle's own reference */
     lpWlanSvcHandle->dwClientVersion = dwClientVersion;
+    lpWlanSvcHandle->dwNotifSource = WLAN_NOTIFICATION_SOURCE_NONE;
+    InitializeListHead(&lpWlanSvcHandle->NotificationQueue);
+    lpWlanSvcHandle->hNotifyEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
     *pdwNegotiatedVersion = dwClientVersion;
 
+    EnterCriticalSection(&WlanSvcLock);
     InsertTailList(&WlanSvcHandleListHead, &lpWlanSvcHandle->WlanSvcHandleListEntry);
+    LeaveCriticalSection(&WlanSvcLock);
+
     *phClientHandle = lpWlanSvcHandle;
+
+    return ERROR_SUCCESS;
+}
+
+/*
+ * Drop one reference and free the handle when the last one goes.  The event is
+ * closed here rather than at close time because a getter parked in
+ * WaitForSingleObject() is still using it.  Lock must be held by the caller,
+ * which must not touch the handle again once this returns TRUE.
+ */
+static BOOL WlanSvcReleaseHandleLocked(PWLANSVCHANDLE lpWlanSvcHandle)
+{
+    if (--lpWlanSvcHandle->RefCount > 0)
+        return FALSE;
+
+    if (lpWlanSvcHandle->hNotifyEvent != NULL)
+    {
+        CloseHandle(lpWlanSvcHandle->hNotifyEvent);
+        lpWlanSvcHandle->hNotifyEvent = NULL;
+    }
+
+    WlanSvcDrainHandleQueue(lpWlanSvcHandle);
+    HeapFree(GetProcessHeap(), 0, lpWlanSvcHandle);
+    return TRUE;
+}
+
+/*
+ * Retire one client handle: unlink it, wake everything parked on it, and drop
+ * the reference the open handle held.  Shared by _RpcCloseHandle and by the
+ * rundown that fires when a client dies without closing.
+ */
+static DWORD WlanSvcTeardownHandle(WLANSVC_RPC_HANDLE ClientHandle)
+{
+    PWLANSVCHANDLE lpWlanSvcHandle;
+
+    EnterCriticalSection(&WlanSvcLock);
+    lpWlanSvcHandle = WlanSvcGetHandleEntry(ClientHandle);
+    if (!lpWlanSvcHandle)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_INVALID_HANDLE;
+    }
+
+    RemoveEntryList(&lpWlanSvcHandle->WlanSvcHandleListEntry);
+    WlanSvcDrainHandleQueue(lpWlanSvcHandle);
+    lpWlanSvcHandle->Closing = TRUE;
+
+    /* Wake every parked getter so each observes Closing and drops its
+     * reference; the last one out frees the handle. */
+    if (lpWlanSvcHandle->hNotifyEvent != NULL)
+        SetEvent(lpWlanSvcHandle->hNotifyEvent);
+
+    WlanSvcReleaseHandleLocked(lpWlanSvcHandle);
+    LeaveCriticalSection(&WlanSvcLock);
 
     return ERROR_SUCCESS;
 }
@@ -97,83 +193,71 @@ DWORD _RpcOpenHandle(
 DWORD _RpcCloseHandle(
     LPWLANSVC_RPC_HANDLE phClientHandle)
 {
-    PWLANSVCHANDLE lpWlanSvcHandle;
+    DWORD dwResult = WlanSvcTeardownHandle(*phClientHandle);
 
-    lpWlanSvcHandle = WlanSvcGetHandleEntry(*phClientHandle);
-    if (!lpWlanSvcHandle)
-    {
-        return ERROR_INVALID_HANDLE;
-    }
+    if (dwResult == ERROR_SUCCESS)
+        *phClientHandle = NULL;
 
-    RemoveEntryList(&lpWlanSvcHandle->WlanSvcHandleListEntry);
-    HeapFree(GetProcessHeap(), 0, lpWlanSvcHandle);
-
-    return ERROR_SUCCESS;
+    return dwResult;
 }
 
 DWORD _RpcEnumInterfaces(
     WLANSVC_RPC_HANDLE hClientHandle,
     PWLAN_INTERFACE_INFO_LIST *ppInterfaceList)
 {
-#if GET_IF_ENTRY2_IMPLEMENTED
-    DWORD dwNumInterfaces;
-    DWORD dwResult, dwSize;
-    DWORD dwIndex;
-    MIB_IF_ROW2 IfRow;
-    PWLAN_INTERFACE_INFO_LIST InterfaceList;
+    PWLAN_INTERFACE_INFO_LIST list;
+    PLIST_ENTRY entry;
+    DWORD count, idx;
+    SIZE_T size;
 
-    dwResult = GetNumberOfInterfaces(&dwNumInterfaces);
-    dwSize = sizeof(WLAN_INTERFACE_INFO_LIST);
-    if (dwResult != NO_ERROR)
+    *ppInterfaceList = NULL;
+
+    if (!WlanSvcValidateHandle(hClientHandle))
+        return ERROR_INVALID_HANDLE;
+
+    EnterCriticalSection(&WlanSvcLock);
+
+    count = 0;
+    for (entry = WlanSvcInterfaceListHead.Flink;
+         entry != &WlanSvcInterfaceListHead;
+         entry = entry->Flink)
     {
-        /* set num interfaces to zero when an error occurs */
-        dwNumInterfaces = 0;
-    }
-    else
-    {
-        if (dwNumInterfaces > 1)
-        {
-            /* add extra size for interface */
-            dwSize += (dwNumInterfaces-1) * sizeof(WLAN_INTERFACE_INFO);
-        }
+        count++;
     }
 
-    /* allocate interface list */
-    InterfaceList = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, dwSize);
-    if (!InterfaceList)
+    size = FIELD_OFFSET(WLAN_INTERFACE_INFO_LIST, InterfaceInfo) +
+           (SIZE_T)(count == 0 ? 1 : count) * sizeof(WLAN_INTERFACE_INFO);
+
+    list = midl_user_allocate(size);
+    if (!list)
     {
+        LeaveCriticalSection(&WlanSvcLock);
         return ERROR_NOT_ENOUGH_MEMORY;
     }
+    ZeroMemory(list, size);
 
-    *ppInterfaceList = InterfaceList;
-    if (!dwNumInterfaces)
+    idx = 0;
+    for (entry = WlanSvcInterfaceListHead.Flink;
+         entry != &WlanSvcInterfaceListHead;
+         entry = entry->Flink)
     {
-        return ERROR_SUCCESS;
+        PWLANSVC_INTERFACE iface =
+            CONTAINING_RECORD(entry, WLANSVC_INTERFACE, ListEntry);
+
+        list->InterfaceInfo[idx].InterfaceGuid = iface->InterfaceGuid;
+        wcsncpy(list->InterfaceInfo[idx].strInterfaceDescription,
+                iface->Description, 255);
+        list->InterfaceInfo[idx].isState = iface->State;
+        idx++;
     }
 
-    for(dwIndex = 0; dwIndex < dwNumInterfaces; dwIndex++)
-    {
-        ZeroMemory(&IfRow, sizeof(MIB_IF_ROW2));
-        IfRow.InterfaceIndex = dwIndex;
+    list->dwNumberOfItems = count;
+    list->dwIndex = 0;
 
-        dwResult = GetIfEntry2(&IfRow);
-        if (dwResult == NO_ERROR)
-        {
-            if (IfRow.Type == IF_TYPE_IEEE80211 && IfRow.InterfaceAndOperStatusFlags.HardwareInterface)
-            {
-                RtlMoveMemory(&InterfaceList->InterfaceInfo[InterfaceList->dwNumberOfItems].InterfaceGuid, &IfRow.InterfaceGuid, sizeof(GUID));
-                wcscpy(InterfaceList->InterfaceInfo[InterfaceList->dwNumberOfItems].strInterfaceDescription, IfRow.Description);
-                //FIXME set state
-                InterfaceList->dwNumberOfItems++;
-            }
-        }
-    }
+    LeaveCriticalSection(&WlanSvcLock);
 
+    *ppInterfaceList = list;
     return ERROR_SUCCESS;
-#else
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
-#endif
 }
 
 DWORD _RpcSetAutoConfigParameter(
@@ -233,8 +317,27 @@ DWORD _RpcQueryInterface(
     LPBYTE *ppData,
     LPDWORD pWlanOpcodeValueType)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    PWLANSVC_INTERFACE iface;
+    DWORD dwResult;
+
+    *ppData = NULL;
+    *pdwDataSize = 0;
+
+    if (!WlanSvcValidateHandle(hClientHandle))
+        return ERROR_INVALID_HANDLE;
+
+    EnterCriticalSection(&WlanSvcLock);
+    iface = WlanSvcFindInterface(pInterfaceGuid);
+    if (iface == NULL)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_NOT_FOUND;
+    }
+
+    dwResult = WlanSvcQueryInterface(iface, (WLAN_INTF_OPCODE)OpCode,
+                                     pdwDataSize, ppData, pWlanOpcodeValueType);
+    LeaveCriticalSection(&WlanSvcLock);
+    return dwResult;
 }
 
 DWORD _RpcIhvControl(
@@ -257,31 +360,39 @@ DWORD _RpcScan(
     PDOT11_SSID pDot11Ssid,
     PWLAN_RAW_DATA pIeData)
 {
-    PWLANSVCHANDLE lpWlanSvcHandle;
+    PWLANSVC_INTERFACE iface;
+    DWORD dwResult;
 
-    lpWlanSvcHandle = WlanSvcGetHandleEntry(hClientHandle);
-    if (!lpWlanSvcHandle)
-    {
+    UNREFERENCED_PARAMETER(pIeData);
+
+    if (!WlanSvcValidateHandle(hClientHandle))
         return ERROR_INVALID_HANDLE;
+
+    EnterCriticalSection(&WlanSvcLock);
+    iface = WlanSvcFindInterface(pInterfaceGuid);
+    if (iface == NULL)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_NOT_FOUND;
     }
 
-    /*
-    DWORD dwBytesReturned;
-    HANDLE hDevice;
-    ULONG OidCode = OID_802_11_BSSID_LIST_SCAN;
-    PNDIS_802_11_BSSID_LIST pBssIDList;
+    dwResult = WlanSvcDoScan(iface, pDot11Ssid);
+    if (dwResult == ERROR_DEVICE_NOT_CONNECTED)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_NOT_FOUND;
+    }
 
-    DeviceIoControl(hDevice,
-                    IOCTL_NDIS_QUERY_GLOBAL_STATS,
-                    &OidCode,
-                    sizeof(ULONG),
-                    NULL,
-                    0,
-                    &dwBytesReturned,
-                    NULL);
-*/
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    /* WlanSvcDoScan() waited for the miniport's scan-complete and refreshed
+     * the cache, so the client that wakes on this indication enumerates THIS
+     * scan (boot 66/83: it used to see the previous, often empty, cache). */
+    if (dwResult == ERROR_SUCCESS)
+        WlanSvcIndicateAcm(iface, wlan_notification_acm_scan_complete);
+    else
+        WlanSvcIndicateAcm(iface, wlan_notification_acm_scan_fail);
+
+    LeaveCriticalSection(&WlanSvcLock);
+    return dwResult;
 }
 
 DWORD _RpcGetAvailableNetworkList(
@@ -290,8 +401,35 @@ DWORD _RpcGetAvailableNetworkList(
     DWORD dwFlags,
     WLAN_AVAILABLE_NETWORK_LIST **ppAvailableNetworkList)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    PWLANSVC_INTERFACE iface;
+    DWORD dwResult;
+
+    *ppAvailableNetworkList = NULL;
+
+    if (!WlanSvcValidateHandle(hClientHandle))
+        return ERROR_INVALID_HANDLE;
+
+    EnterCriticalSection(&WlanSvcLock);
+    iface = WlanSvcFindInterface(pInterfaceGuid);
+    if (iface == NULL)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_NOT_FOUND;
+    }
+
+    /* If nothing has been scanned yet, do an implicit scan so the caller gets
+     * a populated list (matches WlanGetAvailableNetworkList behaviour). */
+    if (iface->BssCount == 0 &&
+        WlanSvcDoScan(iface, NULL) == ERROR_DEVICE_NOT_CONNECTED)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_NOT_FOUND;
+    }
+
+    dwResult = WlanSvcBuildAvailableNetworkList(iface, dwFlags,
+                                                ppAvailableNetworkList);
+    LeaveCriticalSection(&WlanSvcLock);
+    return dwResult;
 }
 
 DWORD _RpcGetNetworkBssList(
@@ -303,8 +441,55 @@ DWORD _RpcGetNetworkBssList(
     LPDWORD dwBssListSize,
     LPBYTE *ppWlanBssList)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    PWLANSVC_INTERFACE iface;
+    PWLAN_BSS_LIST list = NULL;
+    DWORD dwResult, size = 0;
+
+    *ppWlanBssList = NULL;
+    *dwBssListSize = 0;
+
+    if (!WlanSvcValidateHandle(hClientHandle))
+        return ERROR_INVALID_HANDLE;
+
+    EnterCriticalSection(&WlanSvcLock);
+    iface = WlanSvcFindInterface(pInterfaceGuid);
+    if (iface == NULL)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_NOT_FOUND;
+    }
+
+    if (iface->BssCount == 0 &&
+        WlanSvcDoScan(iface, pDot11Ssid) == ERROR_DEVICE_NOT_CONNECTED)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_NOT_FOUND;
+    }
+
+    dwResult = WlanSvcBuildBssList(iface, pDot11Ssid,
+                                   (DOT11_BSS_TYPE)dot11BssType,
+                                   bSecurityEnabled ? TRUE : FALSE,
+                                   &list, &size);
+    LeaveCriticalSection(&WlanSvcLock);
+
+    if (dwResult != ERROR_SUCCESS)
+        return dwResult;
+
+    /*
+     * The RPC contract returns the BSS list as size_is(*dwBssListSize) LPBYTE,
+     * so hand back an RPC-owned copy of the flat buffer.
+     */
+    *ppWlanBssList = midl_user_allocate(size);
+    if (*ppWlanBssList == NULL)
+    {
+        HeapFree(GetProcessHeap(), 0, list);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    memcpy(*ppWlanBssList, list, size);
+    *dwBssListSize = size;
+
+    HeapFree(GetProcessHeap(), 0, list);
+    return ERROR_SUCCESS;
 }
 
 DWORD _RpcConnect(
@@ -312,16 +497,49 @@ DWORD _RpcConnect(
     const GUID *pInterfaceGuid,
     const PWLAN_CONNECTION_PARAMETERS *pConnectionParameters)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    PWLANSVC_INTERFACE iface;
+    DWORD dwResult;
+
+    if (pConnectionParameters == NULL || *pConnectionParameters == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    if (!WlanSvcValidateHandle(hClientHandle))
+        return ERROR_INVALID_HANDLE;
+
+    EnterCriticalSection(&WlanSvcLock);
+    iface = WlanSvcFindInterface(pInterfaceGuid);
+    if (iface == NULL)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_NOT_FOUND;
+    }
+
+    dwResult = WlanSvcConnect(iface, *pConnectionParameters);
+    LeaveCriticalSection(&WlanSvcLock);
+    return dwResult;
 }
 
 DWORD _RpcDisconnect(
     WLANSVC_RPC_HANDLE hClientHandle,
     const GUID *pInterfaceGUID)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    PWLANSVC_INTERFACE iface;
+    DWORD dwResult;
+
+    if (!WlanSvcValidateHandle(hClientHandle))
+        return ERROR_INVALID_HANDLE;
+
+    EnterCriticalSection(&WlanSvcLock);
+    iface = WlanSvcFindInterface(pInterfaceGUID);
+    if (iface == NULL)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_NOT_FOUND;
+    }
+
+    dwResult = WlanSvcDisconnect(iface);
+    LeaveCriticalSection(&WlanSvcLock);
+    return dwResult;
 }
 
 DWORD _RpcRegisterNotification(
@@ -329,16 +547,74 @@ DWORD _RpcRegisterNotification(
     DWORD arg_2,
     LPDWORD pdwPrevNotifSource)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    PWLANSVCHANDLE h;
+
+    EnterCriticalSection(&WlanSvcLock);
+    h = WlanSvcGetHandleEntry(hClientHandle);
+    if (h == NULL)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_INVALID_HANDLE;
+    }
+
+    if (pdwPrevNotifSource != NULL)
+        *pdwPrevNotifSource = h->dwNotifSource;
+
+    /* arg_2 is the requested WLAN_NOTIFICATION_SOURCE_* mask. */
+    h->dwNotifSource = arg_2;
+
+    /* On unsubscribe, wake any worker parked in _RpcAsyncGetNotification so
+     * it can observe the NONE state and return. */
+    if (arg_2 == WLAN_NOTIFICATION_SOURCE_NONE && h->hNotifyEvent != NULL)
+        SetEvent(h->hNotifyEvent);
+
+    LeaveCriticalSection(&WlanSvcLock);
+
+    return ERROR_SUCCESS;
 }
 
 DWORD _RpcAsyncGetNotification(
     WLANSVC_RPC_HANDLE hClientHandle,
     PWLAN_NOTIFICATION_DATA *NotificationData)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    PWLANSVCHANDLE h;
+
+    DWORD dwResult;
+
+    *NotificationData = NULL;
+
+    /*
+     * The client's notification worker parks in WlanSvcDequeueNotification for
+     * as long as it takes an event to arrive, so it must hold a reference to
+     * the handle across that wait.  Without one, a client that closes its
+     * handle -- or simply dies, see WLANSVC_RPC_HANDLE_rundown -- freed the
+     * WLANSVCHANDLE under this thread while it was still parked inside it.
+     *
+     * That use-after-free is not theoretical: it was measured on the ASUS
+     * X550DP on 2026-08-27.  wlanscan.exe waited its full 15 s for a
+     * scan_complete that never came and exited with a getter still parked;
+     * the freed block was reused, the service heap was corrupted, and wlansvc
+     * later deadlocked inside RtlAllocateHeap -- RtlpWaitForCriticalSection
+     * gave up on the process heap lock and broke into the kernel debugger,
+     * taking the machine down with it.  See docs/asus.txt, boot 66.
+     */
+    EnterCriticalSection(&WlanSvcLock);
+    h = WlanSvcGetHandleEntry(hClientHandle);
+    if (h == NULL)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_INVALID_HANDLE;
+    }
+    h->RefCount++;
+    LeaveCriticalSection(&WlanSvcLock);
+
+    dwResult = WlanSvcDequeueNotification(h, NotificationData);
+
+    EnterCriticalSection(&WlanSvcLock);
+    WlanSvcReleaseHandleLocked(h);
+    LeaveCriticalSection(&WlanSvcLock);
+
+    return dwResult;
 }
 
 DWORD _RpcSetProfileEapUserData(
@@ -363,8 +639,32 @@ DWORD _RpcSetProfile(
     BOOL bOverwrite,
     LPDWORD pdwReasonCode)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    PWLANSVC_INTERFACE iface;
+    DWORD dwResult;
+
+    UNREFERENCED_PARAMETER(strAllUserProfileSecurity);
+
+    if (pdwReasonCode != NULL)
+        *pdwReasonCode = WLAN_REASON_CODE_SUCCESS;
+
+    if (strProfileXml == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    if (!WlanSvcValidateHandle(hClientHandle))
+        return ERROR_INVALID_HANDLE;
+
+    EnterCriticalSection(&WlanSvcLock);
+    iface = WlanSvcFindInterface(pInterfaceGuid);
+    if (iface == NULL)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_NOT_FOUND;
+    }
+
+    dwResult = WlanSvcSetProfile(iface, dwFlags, strProfileXml, bOverwrite,
+                                 pdwReasonCode);
+    LeaveCriticalSection(&WlanSvcLock);
+    return dwResult;
 }
 
 DWORD _RpcGetProfile(
@@ -375,8 +675,40 @@ DWORD _RpcGetProfile(
     LPDWORD pdwFlags,
     LPDWORD pdwGrantedAccess)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    PWLANSVC_INTERFACE iface;
+    DWORD dwResult;
+    BOOL bPrivileged;
+
+    *pstrProfileXml = NULL;
+
+    if (strProfileName == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    if (!WlanSvcValidateHandle(hClientHandle))
+        return ERROR_INVALID_HANDLE;
+
+    /* The cleartext <keyMaterial> PSK is only returned to privileged callers. */
+    bPrivileged = WlanSvcClientIsPrivileged();
+
+    EnterCriticalSection(&WlanSvcLock);
+    iface = WlanSvcFindInterface(pInterfaceGuid);
+    if (iface == NULL)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_NOT_FOUND;
+    }
+
+    dwResult = WlanSvcGetProfile(iface, strProfileName, bPrivileged, pstrProfileXml, pdwFlags);
+    LeaveCriticalSection(&WlanSvcLock);
+
+    if (dwResult == ERROR_SUCCESS && pdwGrantedAccess != NULL)
+    {
+        *pdwGrantedAccess = WLAN_READ_ACCESS | WLAN_EXECUTE_ACCESS;
+        if (bPrivileged)
+            *pdwGrantedAccess |= WLAN_WRITE_ACCESS;
+    }
+
+    return dwResult;
 }
 
 DWORD _RpcDeleteProfile(
@@ -384,8 +716,26 @@ DWORD _RpcDeleteProfile(
     const GUID *pInterfaceGuid,
     const wchar_t *strProfileName)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    PWLANSVC_INTERFACE iface;
+    DWORD dwResult;
+
+    if (strProfileName == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    if (!WlanSvcValidateHandle(hClientHandle))
+        return ERROR_INVALID_HANDLE;
+
+    EnterCriticalSection(&WlanSvcLock);
+    iface = WlanSvcFindInterface(pInterfaceGuid);
+    if (iface == NULL)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_NOT_FOUND;
+    }
+
+    dwResult = WlanSvcDeleteProfile(iface, strProfileName);
+    LeaveCriticalSection(&WlanSvcLock);
+    return dwResult;
 }
 
 DWORD _RpcRenameProfile(
@@ -413,8 +763,55 @@ DWORD _RpcGetProfileList(
     const GUID *pInterfaceGuid,
     PWLAN_PROFILE_INFO_LIST *ppProfileList)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    PWLANSVC_INTERFACE iface;
+    PWLAN_PROFILE_INFO_LIST list;
+    PLIST_ENTRY entry;
+    DWORD count, idx;
+    SIZE_T size;
+
+    *ppProfileList = NULL;
+
+    if (!WlanSvcValidateHandle(hClientHandle))
+        return ERROR_INVALID_HANDLE;
+
+    EnterCriticalSection(&WlanSvcLock);
+    iface = WlanSvcFindInterface(pInterfaceGuid);
+    if (iface == NULL)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_NOT_FOUND;
+    }
+
+    count = iface->ProfileCount;
+    size = FIELD_OFFSET(WLAN_PROFILE_INFO_LIST, ProfileInfo) +
+           (SIZE_T)(count == 0 ? 1 : count) * sizeof(WLAN_PROFILE_INFO);
+
+    list = midl_user_allocate(size);
+    if (list == NULL)
+    {
+        LeaveCriticalSection(&WlanSvcLock);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    ZeroMemory(list, size);
+
+    idx = 0;
+    for (entry = iface->ProfileListHead.Flink;
+         entry != &iface->ProfileListHead;
+         entry = entry->Flink)
+    {
+        PWLANSVC_PROFILE prof =
+            CONTAINING_RECORD(entry, WLANSVC_PROFILE, ListEntry);
+        wcsncpy(list->ProfileInfo[idx].strProfileName, prof->Name, 255);
+        list->ProfileInfo[idx].dwFlags = prof->Flags;
+        idx++;
+    }
+
+    list->dwNumberOfItems = count;
+    list->dwIndex = 0;
+    LeaveCriticalSection(&WlanSvcLock);
+
+    *ppProfileList = list;
+    return ERROR_SUCCESS;
 }
 
 DWORD _RpcSetProfilePosition(
@@ -628,7 +1025,14 @@ void __RPC_USER midl_user_free(void __RPC_FAR * ptr)
 }
 
 
+/*
+ * Fires when a client's binding dies without _RpcCloseHandle: a crashed client,
+ * or one that gave up on a call and exited.  Leaving this empty leaked the
+ * WLANSVCHANDLE and, worse, left any getter parked on it parked forever,
+ * holding an RPC worker thread for the life of the service.
+ */
 void __RPC_USER WLANSVC_RPC_HANDLE_rundown(WLANSVC_RPC_HANDLE hClientHandle)
 {
+    WlanSvcTeardownHandle(hClientHandle);
 }
 

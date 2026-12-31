@@ -9,7 +9,7 @@ include_directories(
 add_definitions(
     -D_NTOSKRNL_
     -D_NTSYSTEM_
-    -DNTDDI_VERSION=0x05020400)
+    -DNTDDI_VERSION=${REACTOS_TARGET_NTDDI})
 
 if(NOT DEFINED NEWCC)
     set(NEWCC FALSE)
@@ -70,6 +70,7 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/atom.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/callback.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/dbgctrl.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/drvapi.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/efi.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/event.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/evtpair.c
@@ -88,7 +89,9 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/profile.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/pushlock.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/resource.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/reserve.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/rundown.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/rwspinlock.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/sem.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/shutdown.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/sysinfo.c
@@ -124,6 +127,7 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/inbv/bootfx.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/inbv/bootsnd.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/inbv/inbv.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/inbv/inbvgop.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/inbv/inbvport.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/adapter.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/arcname.c
@@ -144,6 +148,7 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/iowork.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/irp.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/irq.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/pawpath.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/ramdisk.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/rawfs.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/io/iomgr/remlock.c
@@ -176,6 +181,7 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/kd64/kddata.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/kd64/kdinit.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/kd64/kdlock.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/kd64/kdkeep.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/kd64/kdprint.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/kd64/kdtrap.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/apc.c
@@ -249,12 +255,14 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/mmfault.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/mminit.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/pagefile.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/pawgate.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/region.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/rmap.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/section.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/shutdown.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ob/devicemap.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ob/obdir.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/ob/obprivns.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ob/obhandle.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ob/obinit.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ob/oblife.c
@@ -265,6 +273,7 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ob/obsecure.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ob/obwait.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/po/events.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/po/idle.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/po/poshtdwn.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/po/povolume.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/po/power.c
@@ -399,12 +408,58 @@ elseif(ARCH STREQUAL "arm")
         ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/ARM3/arm/init.c
         ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/arm/psctx.c
         ${REACTOS_SOURCE_DIR}/ntoskrnl/rtl/arm/rtlexcpt.c)
+elseif(ARCH STREQUAL "arm64")
+    include_directories(${REACTOS_SOURCE_DIR}/ntoskrnl/arch/arm64/include)
+    list(REMOVE_ITEM SOURCE ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/ipi.c)
+    list(APPEND ASM_SOURCE
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/chkstk.S
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/earlyvec.S
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/trapvec.S
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/trapret.S
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/ctxswitch.S
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/usercall_asm.S
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/bootstack.S)
+    list(APPEND SOURCE
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/config/arm64/cmhardwr.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/arm64/init.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/arm64/probe.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ex/arm64/ioport.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/kd64/arm64/kdarm64.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/atomics.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/boot.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/context.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/cpu.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/early_uart.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/exceptinit.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/exp.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/floatstubs.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/freeze.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/interrupt.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/ipi.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/irql.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/kiinit.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/rtlshim.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/spinlock.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/stubs.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/thrdini.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/trapc.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/trapdump.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/arm64/usercall.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/arm64/page.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/arm64/section.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/arm64/procsup.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/ARM3/arm64/init.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/ARM3/arm64/maputils.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/arm64/psctx.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/rtl/arm64/ehandler.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/rtl/arm64/rtlexcpt.c
+        ${REACTOS_SOURCE_DIR}/ntoskrnl/rtl/arm64/rtlstubs.c)
 endif()
 
 if(NOT _WINKD_)
-    if(KDBG)
-        add_definitions(-DKDBG)
-    endif()
+if(KDBG)
+    add_definitions(-DKDBG)
+endif()
 
     if(ARCH STREQUAL "i386")
         list(APPEND SOURCE ${REACTOS_SOURCE_DIR}/ntoskrnl/kd/i386/kdserial.c)
@@ -420,6 +475,14 @@ if(NOT _WINKD_)
         endif()
     elseif(ARCH STREQUAL "arm")
         list(APPEND SOURCE ${REACTOS_SOURCE_DIR}/ntoskrnl/kd/arm/kdserial.c)
+    elseif(ARCH STREQUAL "arm64")
+        list(APPEND SOURCE ${REACTOS_SOURCE_DIR}/ntoskrnl/kd/arm64/kdserial.c)
+        if(KDBG)
+            list(APPEND ASM_SOURCE ${REACTOS_SOURCE_DIR}/ntoskrnl/kdbg/arm64/kdb_help.S)
+            list(APPEND SOURCE
+                ${REACTOS_SOURCE_DIR}/ntoskrnl/kdbg/arm64/arm64-dis.c
+                ${REACTOS_SOURCE_DIR}/ntoskrnl/kdbg/arm64/kdb_shim.c)
+        endif()
     endif()
 
     if(KDBG)

@@ -1,10 +1,13 @@
 # Which picture goes on which icon file. "drive+net" puts a small net on the corner of drive.
+# "battery~2" is the same picture in another state.
+# "speaker@72" is one picture of 72 pixels instead of the usual sizes.
 # Lines with a folder set where the names below it live.
 
 [dll/win32/shell32/res/icons]
 blank: 1 50
 page: 2 152
-app: 3 40 160 177 182 183 184 185 278 180
+app: 3 40 160 177 182 183 184 185 180
+cmd: 278
 folder: 4
 open: 5 46 
 floppy: 6 7 305 308 312 313 233
@@ -16,10 +19,18 @@ drive+chip: 13
 web: 14 512 178 246 314
 net: 15 18 19 179 273
 computer: 16 35 181
+forest: 42
+linkmark: 30
+sharemark: 29
+waitmark: 31
+folder+web: 280
+folder+help: 1700
 printer: 17 245 252 272
-folder+app: 20 37 326
+programs: 20
+folder+app: 37 326
 folder+clock: 21 327
-folder+gear: 22 36 137 321 330 148
+control: 22 137
+folder+gear: 36 321 330 148
 find: 23 323 281 135
 help: 24 324 263 289 1004
 app+gear: 25 328
@@ -38,23 +49,27 @@ user+power: 45 325
 update: 47 244
 lock: 48
 computer+stop: 49
-notes: 133 223 243
+copy: 133
+notes: 223 243
 page+find: 134 337
 printer+plus: 139
 printer+net: 140 311
 printer+floppy: 141 1006
 bin+folder: 143 144
-folder+update: 145 146 256 241 1005
-brush: 147 242
+folder+next: 145 146 256
+folder+update: 241 1005
+rename: 147
+brush: 242
 page+gear: 151 153 154
 font: 155 156 157
-bin+ask: 161
+bin+stop: 161
 backup: 165
 drive+find: 166
 tasks: 167
 printer+ok: 168 170 1002
 printer+net: 169
-chart: 171 275
+tasks: 171
+chart: 275
 folder+heart: 174
 folder+web: 193 251
 shield: 194
@@ -92,7 +107,6 @@ update: 290
 phones: 299
 net+chip: 300 301
 phone: 310
-phone+notes: 
 printer+find: 315
 info: 1001
 net+ok: 1003
@@ -143,26 +157,76 @@ ask: 502
 battery+plug: 1
 plug: 2
 speaker: 3
-speaker+stop: 4
+speaker~1+stop: 4
+[dll/shellext/stobject/resources/battery]
+battery~1: 0
+battery~2: 1
+battery~3: 2
+battery~4: 3
+battery~5: 4
+battery~0: 5
+battery~1+plug: charging0
+battery~2+plug: charging1
+battery~3+plug: charging2
+battery~4+plug: charging3
+battery~5+plug: charging4
+plug: ac
+battery~0+ask: error
+[dll/shellext/stobject/resources/wireless]
+wifi~1: 1
+wifi~2: 2
+wifi~3: 3
+wifi~4: 4
+wifi~0+stop: disconnected
+[dll/shellext/stobject/resources/hotplug]
+plug+ok: 1
+plug+warn: 0
+[dll/shellext/stobject/resources/camera]
+webcam: camera
+webcam+stop: camera_no
 
 [dll/cpl/main/resources]
 mouse: mouse
 keyboard: keyboard
 folder+gear: admintools_folder
+folder: folder_closed
+open: folder_open
+mouse: mouse_wheel
+mouse~1: mouse_left
+mouse~2: mouse_right
+pointer: mouse_pointer
+pointer+clock: mouse_speed
+pointer+plus: mouse_trails
+pointer+page: mouse_hide
+pointer+app: mouse_button
+keyboard+clock: repeat_delay
+keyboard+update: repeat_rate
 key: lock_key
 
 [dll/cpl/mmsys/resources]
 speaker: 3004 4354 4363 4367 4368 4372 4379
 mic: 4369 4378 4380
 music: 4353
-speaker+stop: 4390 4393
+speaker~1+stop: 4390 4393
+speaker@72: speaker
 camera: 4364
 games: 4361
 
 [dll/cpl/powercfg/resources]
 plug: ac
 battery+plug: acdc
-battery: dc batteryfull batteryunknown
+battery: dc batteryfull
+battery~0+ask: batteryunknown
+battery~4: batteryhigh
+battery~3: batteryhalf
+battery~2: batterylow
+battery~1: batterycritical
+battery~0: nobattery
+battery~5+plug: batterycharging
+battery~4+plug: batterycharginghigh
+battery~3+plug: batterycharginghalf
+battery~2+plug: batterycharginglow
+battery~1+plug: batterychargingcritical
 moon: hibernate
 computer: screen
 
@@ -172,8 +236,11 @@ power: 22 shutdown
 ask: ico_logoff
 lock: 115
 keyboard: 109
+computer+stop: 13
+card: 110
 
 [dll/win32/syssetup/resources]
+house: 1
 clock: 3
 user: 2
 users: 5
@@ -188,7 +255,7 @@ net+stop: netoff neterror
 users: 4400
 
 [dll/shellext/zipfldr/res]
-folder+backup: zipfldr
+archive: zipfldr
 
 [dll/shellext/cryptext/res]
 page+key: cerfile
@@ -200,13 +267,13 @@ card: adapter
 computer: monitor
 
 [dll/shellext/cabview/res]
-folder+backup: folder
+archive: folder
 
 [dll/cpl/appwiz/resources]
 programs: applet 1502
 folder+app: 1501
 bin+app: 1503
-backup: 1504
+programs+update: 1504
 web: 1505
 
 [dll/cpl/intl/resources]
@@ -221,6 +288,7 @@ page+key: license
 chip+plus: addhw
 computer+chip: devmgr dev
 computer+ok: hwprofile
+update: updates
 [dll/cpl/wined3dcfg/resources]
 games+gear: wined3dcfg
 [dll/cpl/usrmgr/resources]
@@ -231,7 +299,7 @@ user+lock: locked
 web+gear: inetcpl
 shield: trusted
 page+key: certificates
-web+heart: home
+house: home
 web+stop: restricted
 clock: history
 [dll/cpl/access/resources]
@@ -260,9 +328,19 @@ web: internet
 [dll/win32/themeui]
 brush: themeui
 [dll/win32/bthci/resources]
-wifi: bluetooth
+bluetooth: bluetooth
+[dll/cpl/bthprops/resources]
+bluetooth: bthprops
+[dll/cpl/odbccp32/resources]
+data: odbccp32
 [dll/win32/devmgr/resources]
 computer: computer
+page+gear: tool_properties
+computer+find: tool_scan
+chip+ok: tool_enable
+chip+stop: tool_disable
+chip+update: tool_update
+bin+stop: tool_uninstall
 [dll/win32/url/res]
 web: 102
 [dll/win32/iernonce/res]
@@ -292,7 +370,7 @@ folder+user: group_personal
 folder+users: group_common
 [base/setup/reactos/res]
 drive: drive_disk
-programs: setup
+computer+moon: setup
 orb: roslogo roslogo_2 winlogo
 chart: partition
 [base/setup/welcome/res]
@@ -329,10 +407,12 @@ font: ttf
 notes: clipbrd clpfile
 [base/applications/taskmgr/res]
 tasks: taskmgr
+app: window windowsm
 [base/applications/magnify/res]
 find: magnify
 [base/applications/osk/res]
 orb: reactos
+keyboard: osk
 [base/applications/winhlp32/res]
 help: winhelp
 [base/applications/hh]
@@ -353,7 +433,7 @@ computer+gear: msconfig
 [base/applications/msconfig_new/res]
 computer+gear: msconfig
 [base/applications/control/resources]
-folder+gear: config
+control: config
 [base/applications/iexplore]
 web: iexplore
 [base/applications/mshta]
@@ -401,13 +481,20 @@ mine: winemine
 [base/applications/wusa/res]
 update: setup
 [base/applications/rapps_com]
-backup: main
+programs: main
 [base/applications/rapps/res]
-backup: main apps
-backup+plus: install
-backup+stop: uninstall
-backup+gear: modify
+programs: main apps
+programs+plus: install
+programs+stop: uninstall
+programs+gear: modify
 gear: settings
+page+ok: select
+programs+update: appupd
+data+update: updatedb
+power: exit
+pics+stop: brokenimg
+next: cat
+update: refresh
 [base/applications/rapps/res/cats]
 music: audio
 page: office
@@ -418,7 +505,9 @@ pics: graphics
 calc: finance
 gear: tools
 film: video
-backup: libs
+archive: libs
+programs: other
+card: engineer
 find: science
 web: internet
 chip: drivers
@@ -441,3 +530,82 @@ paws: 257
 
 [base/applications/pawkit]
 paws: pack
+
+# our own programs
+[base/applications/overpaw/res]
+overpaw: overpaw
+[base/applications/readaloud/res]
+readaloud: readaloud
+[dll/cpl/pawguard/resources]
+guard: guard
+[base/applications/pawbackup]
+backup: backup
+
+[base/applications/pawupdate]
+update: update
+chip: chip
+shield: shield
+brush: brush
+app: app
+
+[base/applications/pawtest]
+computer+find: pawtest
+[base/applications/pawscan/res]
+scanner: scan
+[base/applications/phonepics]
+mobile+pics: phonepics
+[base/applications/pawmedia/programs]
+play: player
+book: reader
+
+[dll/shellext/ntobjshex/resources]
+folder+gear: 1 2 3
+blank: 4
+gear: 5
+plug: 6
+folder+chip: 7
+page+chip: 8
+[dll/shellext/shellbtrfs]
+drive+folder: subvol
+[dll/win32/comdlg32/res/icons]
+folder: folder
+open: folder2
+net: network
+disc: cdrom
+drive: hdisk
+floppy: floppy
+[dll/win32/modemui/res]
+card: 702
+phone: 700 701 5100
+[dll/win32/msxml3/res]
+page+gear: 129
+page+web: 128
+[dll/win32/tapiui/res]
+phone: 201
+phone+computer: 202
+[dll/win32/rasdlg/res/icons]
+phone: 52 55 15102
+computer: 57
+plug: 54
+card: 53
+net: 58
+computer+user: 59
+computer+lock: 56
+folder+net: 562
+net+web: 563
+[base/applications/kbswitch/res]
+keyboard: kbswitch
+[base/applications/mmc_new/resources]
+folder: folder2
+[base/applications/screensavers/3dtext/res]
+computer+font: icon_3dtext
+[base/applications/screensavers/logon/res]
+computer+moon: icon_logon
+[base/ctf/ctfmon/res]
+keyboard+font: ctfmon
+[base/ctf/msutb/res]
+web: earth
+[base/system/conime/res]
+keyboard+font: conime
+[subsystems/mvdm/ntvdm/res]
+cmd: vdm_dos ros_dos

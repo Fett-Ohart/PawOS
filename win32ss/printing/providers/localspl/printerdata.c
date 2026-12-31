@@ -60,7 +60,7 @@ _LocalGetPrinterHandleData(PLOCAL_PRINTER_HANDLE pPrinterHandle, PCWSTR pKeyName
     dwErrorCode = (DWORD)RegOpenKeyExW(hPrintersKey, pwszSubKey, 0, KEY_READ, &hKey);
     if (dwErrorCode != ERROR_SUCCESS)
     {
-        ERR("RegOpenKeyExW failed for \"%S\" with error %lu!\n", pwszSubKey, dwErrorCode);
+        WARN("RegOpenKeyExW failed for \"%S\" with error %lu!\n", pwszSubKey, dwErrorCode);
         goto Cleanup;
     }
 
@@ -379,11 +379,11 @@ _LocalSetPrinterHandleData(PLOCAL_PRINTER_HANDLE pPrinterHandle, PCWSTR pKeyName
     if (dwErrorCode != ERROR_SUCCESS)
         goto Cleanup;
 
-    // Open the subkey.
-    dwErrorCode = (DWORD)RegOpenKeyExW(hPrintersKey, pwszSubKey, 0, KEY_SET_VALUE, &hKey);
+    // Open the subkey. A new printer or a program that has data of its own begins with none.
+    dwErrorCode = (DWORD)RegCreateKeyExW(hPrintersKey, pwszSubKey, 0, NULL, 0, KEY_SET_VALUE, NULL, &hKey, NULL);
     if (dwErrorCode != ERROR_SUCCESS)
     {
-        ERR("RegOpenKeyExW failed for \"%S\" with error %lu!\n", pwszSubKey, dwErrorCode);
+        ERR("RegCreateKeyExW failed for \"%S\" with error %lu!\n", pwszSubKey, dwErrorCode);
         goto Cleanup;
     }
 

@@ -33,12 +33,68 @@ SIZE_T MmDriverCommit;
 SIZE_T MmProcessCommit;
 SIZE_T MmPagedPoolCommit;
 SIZE_T MmPeakCommitment;
-SIZE_T MmtotalCommitLimitMaximum;
 
 PMMPFN FirstUserLRUPfn;
 PMMPFN LastUserLRUPfn;
 
 /* FUNCTIONS *************************************************************/
+
+BOOLEAN
+NTAPI
+MiChargeCommitment(_In_ SIZE_T QuotaCharge,
+                   _In_ MI_COMMIT_CHARGE_TYPE Type)
+{
+    SIZE_T OldCommit, NewCommit, Limit;
+
+    /* Programs are refused first: when one of them takes all that is left, the
+     * kernel and the processes the system can't run without still have to be
+     * able to allocate, or the system goes down instead of the program. */
+    Limit = MmTotalCommitLimit;
+    if ((Type == MiCommitUser) && !PsGetCurrentProcess()->BreakOnTermination)
+    {
+        Limit -= min(MI_SYSTEM_COMMIT_RESERVE, Limit / 32);
+    }
+
+    do
+    {
+        OldCommit = MmTotalCommittedPages;
+        NewCommit = OldCommit + QuotaCharge;
+
+        /* Refuse a charge that the system could not honour: committed memory
+         * must stay backable by RAM plus the paging files, otherwise the fault
+         * path is left trying to satisfy pages that do not exist anywhere.
+         * Before the limit has been computed there is nothing to check against,
+         * and refusing everything would simply prevent the system from booting. */
+        if ((Type != MiCommitForce) && (Limit != 0) && (NewCommit > Limit))
+        {
+            return FALSE;
+        }
+    }
+    while (InterlockedCompareExchangeSizeT(&MmTotalCommittedPages,
+                                           NewCommit,
+                                           OldCommit) != OldCommit);
+
+    /* Racy by design, as it is on Windows: this is a high-water mark reported
+     * through NtQuerySystemInformation, not an accounting invariant. */
+    if (NewCommit > MmPeakCommitment)
+    {
+        MmPeakCommitment = NewCommit;
+    }
+
+    return TRUE;
+}
+
+VOID
+NTAPI
+MiReleaseCommitment(_In_ SIZE_T QuotaCharge)
+{
+    /* Releasing more than was ever charged means a charge/release pair is
+     * mismatched somewhere. Catch it here rather than let the counter wrap and
+     * silently disable the commit limit for the rest of the boot. */
+    ASSERT(MmTotalCommittedPages >= QuotaCharge);
+
+    InterlockedExchangeAddSizeT(&MmTotalCommittedPages, -(SSIZE_T)QuotaCharge);
+}
 
 PFN_NUMBER
 NTAPI
@@ -177,6 +233,30 @@ MiIsPfnInUse(IN PMMPFN Pfn1)
     return !MiIsPfnFree(Pfn1);
 }
 
+/*
+ * The available pages an MDL allocation leaves to everybody else.
+ *
+ * MDL pages are locked: nothing can trim or page them out until the caller
+ * frees them. So, like Windows, MmAllocatePagesForMdl(Ex) never takes the
+ * last of memory; it stops short and hands back a partial MDL (or none)
+ * instead.
+ *
+ * The floor is the pager's reserve, the level of available pages it works
+ * towards (see MmInitializeBalancer). Below it every allocation wakes the
+ * pager, and since pages taken here are the one kind it can never get back,
+ * all it could do is evict everybody else's: with no paging file there is
+ * nowhere to put them, and the balancer ends in NO_PAGES_AVAILABLE.
+ */
+static
+PFN_NUMBER
+MiMdlAvailablePagesFloor(VOID)
+{
+    /* The balancer sets the reserve; until it has, use its smallest value */
+    if (MmPagerReserve < MI_PAGER_RESERVE_MIN_PAGES)
+        return MI_PAGER_RESERVE_MIN_PAGES;
+    return MmPagerReserve;
+}
+
 PMDL
 NTAPI
 MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
@@ -187,7 +267,9 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
                       IN ULONG MdlFlags)
 {
     PMDL Mdl;
-    PFN_NUMBER PageCount, LowPage, HighPage, SkipPages, PagesFound = 0, Page;
+    PFN_NUMBER PageCount, MdlPageCount, LowPage, HighPage, SkipPages, PagesFound = 0, Page;
+    PFN_NUMBER Floor;
+    SPFN_NUMBER Allowed;
     PPFN_NUMBER MdlPage, LastMdlPage;
     KIRQL OldIrql;
     PMMPFN Pfn1;
@@ -220,6 +302,19 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
     // Now compute the number of pages the MDL will cover
     //
     PageCount = (PFN_NUMBER)ADDRESS_AND_SIZE_TO_SPAN_PAGES(0, TotalBytes);
+
+    /* An MDL's byte count is a ULONG, so that is the most one can describe */
+    if (PageCount > (MAXULONG >> PAGE_SHIFT)) PageCount = MAXULONG >> PAGE_SHIFT;
+
+    //
+    // Don't size the MDL for pages we will not hand out anyway. This is only
+    // an estimate, the real limit is applied under the PFN lock below.
+    //
+    Floor = MiMdlAvailablePagesFloor();
+    Allowed = (SPFN_NUMBER)MmAvailablePages - (SPFN_NUMBER)Floor;
+    if (Allowed <= 0) return NULL;
+    if (PageCount > (PFN_NUMBER)Allowed) PageCount = (PFN_NUMBER)Allowed;
+
     do
     {
         //
@@ -246,11 +341,32 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
     // This is where the page array starts....
     //
     MdlPage = (PPFN_NUMBER)(Mdl + 1);
+    MdlPageCount = PageCount;
 
     //
     // Lock the PFN database
     //
     OldIrql = MiAcquirePfnLock();
+
+    //
+    // The pages are nonpageable for as long as the caller holds them, so
+    // charge them to resident available memory, keeping the same reserve
+    // MmAdjustWorkingSetSize does. Charge the whole request now and give
+    // back what we did not find at the end.
+    //
+    Allowed = (SPFN_NUMBER)MmResidentAvailablePages -
+              (SPFN_NUMBER)MmSystemLockPagesCount -
+              MI_MDL_RESIDENT_AVAILABLE_RESERVE;
+    if (Allowed <= 0)
+    {
+        MiReleasePfnLock(OldIrql);
+        DPRINT1("MDL allocation refused: resident available %Iu, locked %Iu\n",
+                MmResidentAvailablePages, MmSystemLockPagesCount);
+        ExFreePoolWithTag(Mdl, TAG_MDL);
+        return NULL;
+    }
+    if (PageCount > (PFN_NUMBER)Allowed) PageCount = (PFN_NUMBER)Allowed;
+    InterlockedExchangeAddSizeT(&MmResidentAvailablePages, -(SSIZE_T)PageCount);
 
     //
     // Are we looking for any pages, without discriminating?
@@ -266,17 +382,12 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
             MI_SET_USAGE(MI_USAGE_MDL);
             MI_SET_PROCESS2("Kernel");
 
-            /* FIXME: This check should be smarter */
-            Page = 0;
-            if (MmAvailablePages != 0)
-                Page = MiRemoveAnyPage(0);
+            /* Stop at the reserve: the caller gets a partial MDL (or none),
+             * which MmAllocatePagesForMdl's contract requires it to handle */
+            if (MmAvailablePages <= Floor) break;
 
-            if (Page == 0)
-            {
-                /* This is not good... hopefully we have at least SOME pages */
-                ASSERT(PagesFound);
-                break;
-            }
+            Page = MiRemoveAnyPage(0);
+            ASSERT(Page != 0);
 
             /* Grab the page entry for it */
             Pfn1 = MiGetPfnEntry(Page);
@@ -318,13 +429,22 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
                 // Get the PFN entry for this page
                 //
                 Pfn1 = MiGetPfnEntry(Page);
-                if (!Pfn1) continue;
+                if (!Pfn1 ||
+                    !MmIsAddressValid(Pfn1) ||
+                    !MmIsAddressValid((PUCHAR)Pfn1 + sizeof(*Pfn1) - 1))
+                {
+                    /* The sparse PFN database leaves physical holes unmapped. */
+                    continue;
+                }
 
                 //
                 // Make sure it's free and if this is our first pass, zeroed
                 //
                 if (MiIsPfnInUse(Pfn1)) continue;
                 if ((Pfn1->u3.e1.PageLocation == ZeroedPageList) != LookForZeroedPages) continue;
+
+                /* Leave the reserve alone, as above */
+                if (MmAvailablePages <= Floor) break;
 
                 /* Remove the page from the free or zero list */
                 ASSERT(Pfn1->u3.e1.ReadInProgress == 0);
@@ -359,7 +479,18 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
             // If the first pass was enough, don't keep going, otherwise, go again
             //
             if (PagesFound == PageCount) break;
+            if (MmAvailablePages <= Floor) break;
         }
+    }
+
+    //
+    // Give back the resident available charge for the pages we didn't find
+    //
+    ASSERT(PagesFound <= PageCount);
+    if (PagesFound != PageCount)
+    {
+        InterlockedExchangeAddSizeT(&MmResidentAvailablePages,
+                                    (SSIZE_T)(PageCount - PagesFound));
     }
 
     //
@@ -370,7 +501,6 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
     //
     // We might've found less pages, but not more ;-)
     //
-    if (PagesFound != PageCount) ASSERT(PagesFound < PageCount);
     if (!PagesFound)
     {
         //
@@ -381,6 +511,10 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
         return NULL;
     }
 
+    /* No commitment can be backed by these pages while the caller has them.
+     * The floors above decide what a driver gets, not the commit limit. */
+    MiChargeCommitment(PagesFound, MiCommitForce);
+
     //
     // Write out how many pages we found
     //
@@ -389,7 +523,7 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
     //
     // Terminate the MDL array if there's certain missing pages
     //
-    if (PagesFound != PageCount) *MdlPage = LIST_HEAD;
+    if (PagesFound != MdlPageCount) *MdlPage = LIST_HEAD;
 
     //
     // Now go back and loop over all the MDL pages
@@ -578,6 +712,21 @@ MmDereferencePage(PFN_NUMBER Pfn)
     Pfn1->u3.e2.ReferenceCount--;
     if (Pfn1->u3.e2.ReferenceCount == 0)
     {
+        /*
+         * Producer-side invariant for the family of "stale page reuse"
+         * crashes (NAME_LINK type confusion, fastfat 0x23, heap freelist
+         * drift, dup-rmap on shared image fault): a page must not be
+         * returned to the free list while any rmap still references it.
+         * If this fires, the leaker is on the call stack at the moment of
+         * leak - fix it there rather than papering over the consumer.
+         */
+        if (MmGetRmapListHeadPage(Pfn) != NULL)
+        {
+            DbgPrint("MmDereferencePage: PFN %p released with rmaps still attached\n",
+                     (PVOID)Pfn);
+            ASSERT(MmGetRmapListHeadPage(Pfn) == NULL);
+        }
+
         /* Apply LRU hack */
         if (Pfn1->u4.MustBeCached)
         {

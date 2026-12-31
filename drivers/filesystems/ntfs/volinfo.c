@@ -120,6 +120,126 @@ Fail:
     return Status;
 }
 
+/* $BadClus:$Bad covers every VCN in the volume. Its holes are valid without
+ * NTFS_ATTR_SPARSE, so the ordinary nonresident resize would allocate them.
+ * Retain actual bad-cluster mappings and only extend the trailing hole. */
+static NTSTATUS
+NtfsExtendBadClusters(PDEVICE_EXTENSION Vcb, ULONG NewClusterCount)
+{
+    PFILE_RECORD_HEADER Record, Holder = NULL;
+    PNTFS_ATTR_CONTEXT Context = NULL;
+    PNTFS_ATTR_RECORD Attribute;
+    ULONG Offset;
+    NTSTATUS Status;
+
+    Record = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
+    if (Record == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    Status = ReadFileRecord(Vcb, NTFS_FILE_BADCLUS, Record);
+    if (NT_SUCCESS(Status))
+        Status = FindAttribute(Vcb, Record, AttributeData, L"$Bad", 4, &Context, NULL);
+    if (NT_SUCCESS(Status))
+        Status = NtfsResolveAttributeHolder(Vcb, Context, Record, &Holder, &Offset);
+    if (NT_SUCCESS(Status))
+    {
+        ASSERT(Context->pRecord->IsNonResident);
+        Status = NtfsStoreMappingPairs(Vcb, Context, Offset, Holder, NewClusterCount);
+        if (NT_SUCCESS(Status))
+        {
+            Attribute = (PNTFS_ATTR_RECORD)((PUCHAR)Holder + Offset);
+            Attribute->NonResident.DataSize = (ULONGLONG)NewClusterCount * Vcb->NtfsInfo.BytesPerCluster;
+            Context->pRecord->NonResident.DataSize = Attribute->NonResident.DataSize;
+            Status = NtfsCommitAttributeContext(Vcb, Context, Holder);
+        }
+    }
+    NtfsReleaseAttributeHolder(Vcb, Record, Holder);
+    if (Context != NULL)
+        ReleaseAttributeContext(Context);
+    ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Record);
+    return Status;
+}
+
+/* The caller owns MftAllocationResource and BitmapResource exclusively.
+ * Recursive metadata allocations may use the new range while writeback of
+ * allocation bits is deferred until $Bitmap can hold those bits itself.
+ * Restore the old allocation bound on return; the request publishes the
+ * larger bound only after committing the primary boot sector. */
+NTSTATUS
+NtfsExtendVolumeBitmap(PDEVICE_EXTENSION Vcb, ULONG NewClusterCount, PBOOLEAN MetadataTouched)
+{
+    PFILE_RECORD_HEADER Record = NULL, Holder = NULL;
+    PULONG Buffer = NULL, OldBuffer;
+    LARGE_INTEGER Size;
+    ULONG Offset, Written, OldSize = Vcb->BitmapSize;
+    ULONG OldClusterCount = (ULONG)Vcb->NtfsInfo.ClusterCount;
+    ULONGLONG OldFreeClusters = Vcb->FreeClusterCount;
+    NTSTATUS Status;
+
+    *MetadataTouched = FALSE;
+    ASSERT(NewClusterCount > OldClusterCount);
+    ASSERT(!Vcb->DeferVolumeBitmapWrites);
+    Size.QuadPart = ALIGN_UP_BY(max(OldSize, ((ULONGLONG)NewClusterCount + 7) / 8),
+                                Vcb->NtfsInfo.BytesPerSector);
+    if (Size.QuadPart > MAXULONG)
+        return STATUS_FILE_CORRUPT_ERROR;
+    Buffer = ExAllocatePoolWithTag(PagedPool, (ULONG)Size.QuadPart, TAG_NTFS);
+    Record = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
+    if (Buffer == NULL || Record == NULL)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Cleanup;
+    }
+    Status = ReadFileRecord(Vcb, NTFS_FILE_BITMAP, Record);
+    if (NT_SUCCESS(Status))
+        Status = NtfsResolveAttributeHolder(Vcb, Vcb->BitmapContext, Record, &Holder, &Offset);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+    ASSERT(Vcb->BitmapContext->pRecord->IsNonResident);
+
+    RtlFillMemory(Buffer, (ULONG)Size.QuadPart, 0xff);
+    RtlCopyMemory(Buffer, Vcb->BitmapBuffer, OldSize);
+    OldBuffer = Vcb->BitmapBuffer;
+    Vcb->BitmapBuffer = Buffer;
+    Buffer = NULL;
+    RtlInitializeBitMap(&Vcb->ClusterBitmap, Vcb->BitmapBuffer, NewClusterCount);
+    RtlClearBits(&Vcb->ClusterBitmap, OldClusterCount, NewClusterCount - OldClusterCount);
+    Vcb->FreeClusterCount = OldFreeClusters + NewClusterCount - OldClusterCount;
+    Vcb->DeferVolumeBitmapWrites = TRUE;
+    *MetadataTouched = TRUE;
+    Status = SetNonResidentAttributeDataLength(Vcb, Vcb->BitmapContext, Offset, Holder, &Size);
+    if (NT_SUCCESS(Status))
+        Status = NtfsCommitAttributeContext(Vcb, Vcb->BitmapContext, Holder);
+    if (NT_SUCCESS(Status))
+        Status = NtfsExtendBadClusters(Vcb, NewClusterCount);
+    if (NT_SUCCESS(Status))
+    {
+        Status = WriteAttribute(Vcb, Vcb->BitmapContext, 0, (PUCHAR)Vcb->BitmapBuffer,
+                                 (ULONG)Size.QuadPart, &Written, Holder);
+        if (NT_SUCCESS(Status) && Written != Size.QuadPart)
+            Status = STATUS_UNEXPECTED_IO_ERROR;
+    }
+    Vcb->DeferVolumeBitmapWrites = FALSE;
+    Vcb->BitmapSize = (ULONG)AttributeDataLength(Vcb->BitmapContext->pRecord);
+    RtlInitializeBitMap(&Vcb->ClusterBitmap, Vcb->BitmapBuffer, OldClusterCount);
+    Vcb->FreeClusterCount = RtlNumberOfClearBits(&Vcb->ClusterBitmap);
+    if (!NT_SUCCESS(Status))
+    {
+        /* A failed resize may have reserved old-range clusters for metadata.
+         * Keep those claims in memory and attempt to persist them as well;
+         * returning the old snapshot would make their owners cross-linked. */
+        (VOID)WriteAttribute(Vcb, Vcb->BitmapContext, 0, (PUCHAR)Vcb->BitmapBuffer,
+                             min(OldSize, Vcb->BitmapSize), &Written, Holder);
+    }
+    ExFreePoolWithTag(OldBuffer, TAG_NTFS);
+Cleanup:
+    NtfsReleaseAttributeHolder(Vcb, Record, Holder);
+    if (Record != NULL)
+        ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Record);
+    if (Buffer != NULL)
+        ExFreePoolWithTag(Buffer, TAG_NTFS);
+    return Status;
+}
+
 /**
 * @name NtfsFreeVolumeBitmap
 *
@@ -175,6 +295,8 @@ NtfsWriteVolumeBitmap(
     ULONG LengthWritten;
 
     ASSERT(ClusterCount != 0);
+    if (DeviceExt->DeferVolumeBitmapWrites)
+        return STATUS_SUCCESS;
 
     Start = ROUND_DOWN(FirstCluster / 8, SectorSize);
     End = ROUND_UP((FirstCluster + ClusterCount - 1) / 8 + 1, SectorSize);
@@ -220,6 +342,7 @@ NtfsAllocateClusters(PDEVICE_EXTENSION DeviceExt,
     PRTL_BITMAP Bitmap = &DeviceExt->ClusterBitmap;
     ULONG AssignedRun;
 
+    ASSERT(DesiredClusters != 0);
     DPRINT("NtfsAllocateClusters(%p, %lu, %lu, %p, %p)\n", DeviceExt, FirstDesiredCluster, DesiredClusters, FirstAssignedCluster, AssignedClusters);
 
     *AssignedClusters = 0;
@@ -250,20 +373,29 @@ NtfsAllocateClusters(PDEVICE_EXTENSION DeviceExt,
     }
     else
     {
-        // we can't get one contiguous run
-        *AssignedClusters = RtlFindNextForwardRunClear(Bitmap, FirstDesiredCluster, FirstAssignedCluster);
+        ULONG Cursor = FirstDesiredCluster;
+        ULONG Start, Count;
+
+        /* Minimize mapping pairs when the request needs several extents.
+         * Prefer the largest extent after the hint, so successive extensions
+         * can coalesce, rather than consuming every small hole in between. */
+        while (Cursor < Bitmap->SizeOfBitMap)
+        {
+            Count = RtlFindNextForwardRunClear(Bitmap, Cursor, &Start);
+            if (Count == 0)
+                break;
+            if (Count > *AssignedClusters)
+            {
+                *FirstAssignedCluster = Start;
+                *AssignedClusters = Count;
+            }
+            ASSERT(Start + Count > Cursor);
+            Cursor = Start + Count;
+        }
 
         if (*AssignedClusters == 0)
-        {
-            // we couldn't find any runs starting at DesiredFirstCluster
             *AssignedClusters = RtlFindLongestRunClear(Bitmap, FirstAssignedCluster);
-        }
-
-        if (*AssignedClusters == 0)
-        {
-            Status = STATUS_DISK_FULL;
-            goto Quit;
-        }
+        ASSERT(*AssignedClusters != 0);
 
         /* Hand out no more than was asked for, and mark it in use */
         *AssignedClusters = min(*AssignedClusters, DesiredClusters);
@@ -289,49 +421,100 @@ Quit:
     return Status;
 }
 
+/**
+* @name NtfsAllocateClusterRange
+* @implemented
+*
+* Marks exactly [FirstCluster, FirstCluster + ClusterCount) in use: STATUS_ALREADY_COMMITTED
+* if any of them is, STATUS_INVALID_PARAMETER if they aren't on the volume.
+*/
+NTSTATUS
+NtfsAllocateClusterRange(PDEVICE_EXTENSION DeviceExt,
+                         ULONG FirstCluster,
+                         ULONG ClusterCount)
+{
+    PRTL_BITMAP Bitmap = &DeviceExt->ClusterBitmap;
+    NTSTATUS Status;
+
+    KeEnterCriticalRegion();
+    ExAcquireResourceExclusiveLite(&DeviceExt->BitmapResource, TRUE);
+
+    if (ClusterCount == 0 || FirstCluster >= Bitmap->SizeOfBitMap ||
+        ClusterCount > Bitmap->SizeOfBitMap - FirstCluster)
+    {
+        Status = STATUS_INVALID_PARAMETER;
+    }
+    else if (!RtlAreBitsClear(Bitmap, FirstCluster, ClusterCount))
+    {
+        Status = STATUS_ALREADY_COMMITTED;
+    }
+    else
+    {
+        RtlSetBits(Bitmap, FirstCluster, ClusterCount);
+        Status = NtfsWriteVolumeBitmap(DeviceExt, FirstCluster, ClusterCount);
+        if (NT_SUCCESS(Status))
+            DeviceExt->FreeClusterCount -= ClusterCount;
+        else
+            RtlClearBits(Bitmap, FirstCluster, ClusterCount);
+    }
+
+    ExReleaseResourceLite(&DeviceExt->BitmapResource);
+    KeLeaveCriticalRegion();
+
+    return Status;
+}
+
+/**
+* @name NtfsCopyVariablePart
+*
+* Copies as much of a query's variable-length tail as the buffer holds after its fixed
+* part, the way every NTFS query does: the fixed part is always complete, a tail that
+* doesn't fit is cut short and the query answers STATUS_BUFFER_OVERFLOW.
+*
+* @return
+* The number of bytes copied.
+*/
+static
+ULONG
+NtfsCopyVariablePart(
+    _Out_writes_bytes_(Room) PVOID Destination,
+    _In_ ULONG Room,
+    _In_reads_bytes_(Length) const VOID *Source,
+    _In_ ULONG Length)
+{
+    ULONG BytesToCopy = min(Room, Length);
+
+    RtlCopyMemory(Destination, Source, BytesToCopy);
+    return BytesToCopy;
+}
+
 static
 NTSTATUS
 NtfsGetFsVolumeInformation(PDEVICE_OBJECT DeviceObject,
                            PFILE_FS_VOLUME_INFORMATION FsVolumeInfo,
                            PULONG BufferLength)
 {
+    ULONG Fixed = FIELD_OFFSET(FILE_FS_VOLUME_INFORMATION, VolumeLabel);
+    ULONG Copied;
+
     DPRINT("NtfsGetFsVolumeInformation() called\n");
-    DPRINT("FsVolumeInfo = %p\n", FsVolumeInfo);
-    DPRINT("BufferLength %lu\n", *BufferLength);
 
-    DPRINT("Vpb %p\n", DeviceObject->Vpb);
-
-    DPRINT("Required length %lu\n",
-           sizeof(FILE_FS_VOLUME_INFORMATION) + DeviceObject->Vpb->VolumeLabelLength);
-    DPRINT("LabelLength %hu\n",
-           DeviceObject->Vpb->VolumeLabelLength);
-    DPRINT("Label %.*S\n",
-           DeviceObject->Vpb->VolumeLabelLength / sizeof(WCHAR),
-           DeviceObject->Vpb->VolumeLabel);
-
-    if (*BufferLength < sizeof(FILE_FS_VOLUME_INFORMATION))
+    if (*BufferLength < Fixed)
         return STATUS_INFO_LENGTH_MISMATCH;
 
-    if (*BufferLength < (sizeof(FILE_FS_VOLUME_INFORMATION) + DeviceObject->Vpb->VolumeLabelLength))
-        return STATUS_BUFFER_OVERFLOW;
-
-    /* valid entries */
     FsVolumeInfo->VolumeSerialNumber = DeviceObject->Vpb->SerialNumber;
-    FsVolumeInfo->VolumeLabelLength = DeviceObject->Vpb->VolumeLabelLength;
-    memcpy(FsVolumeInfo->VolumeLabel,
-           DeviceObject->Vpb->VolumeLabel,
-           DeviceObject->Vpb->VolumeLabelLength);
-
-    /* dummy entries */
     FsVolumeInfo->VolumeCreationTime.QuadPart = 0;
     FsVolumeInfo->SupportsObjects = FALSE;
 
-    *BufferLength -= (sizeof(FILE_FS_VOLUME_INFORMATION) + DeviceObject->Vpb->VolumeLabelLength);
+    Copied = NtfsCopyVariablePart(FsVolumeInfo->VolumeLabel,
+                                  *BufferLength - Fixed,
+                                  DeviceObject->Vpb->VolumeLabel,
+                                  DeviceObject->Vpb->VolumeLabelLength);
+    FsVolumeInfo->VolumeLabelLength = Copied;
 
-    DPRINT("BufferLength %lu\n", *BufferLength);
-    DPRINT("NtfsGetFsVolumeInformation() done\n");
+    *BufferLength -= Fixed + Copied;
 
-    return STATUS_SUCCESS;
+    return (Copied < DeviceObject->Vpb->VolumeLabelLength) ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
 }
 
 
@@ -341,32 +524,40 @@ NtfsGetFsAttributeInformation(PDEVICE_EXTENSION DeviceExt,
                               PFILE_FS_ATTRIBUTE_INFORMATION FsAttributeInfo,
                               PULONG BufferLength)
 {
-    UNREFERENCED_PARAMETER(DeviceExt);
+    ULONG Fixed = FIELD_OFFSET(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName);
+    ULONG Copied;
 
     DPRINT("NtfsGetFsAttributeInformation()\n");
-    DPRINT("FsAttributeInfo = %p\n", FsAttributeInfo);
-    DPRINT("BufferLength %lu\n", *BufferLength);
-    DPRINT("Required length %lu\n", (sizeof(FILE_FS_ATTRIBUTE_INFORMATION) + 8));
 
-    if (*BufferLength < sizeof (FILE_FS_ATTRIBUTE_INFORMATION))
+    if (*BufferLength < Fixed)
         return STATUS_INFO_LENGTH_MISMATCH;
 
-    if (*BufferLength < (sizeof(FILE_FS_ATTRIBUTE_INFORMATION) + 8))
-        return STATUS_BUFFER_OVERFLOW;
-
+    /* What this driver implements of what Windows' NTFS reports */
     FsAttributeInfo->FileSystemAttributes =
-        FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK | FILE_READ_ONLY_VOLUME;
-    FsAttributeInfo->MaximumComponentNameLength = 255;
-    FsAttributeInfo->FileSystemNameLength = 8;
+        FILE_CASE_SENSITIVE_SEARCH | FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK |
+        FILE_SUPPORTS_OPEN_BY_FILE_ID | FILE_NAMED_STREAMS | FILE_SUPPORTS_HARD_LINKS |
+        FILE_SUPPORTS_REPARSE_POINTS;
+    if (DeviceExt->ObjectIdIndexMftIndex != 0)
+        FsAttributeInfo->FileSystemAttributes |= FILE_SUPPORTS_OBJECT_IDS;
+    if (DeviceExt->SecureMftIndex != 0)
+        FsAttributeInfo->FileSystemAttributes |= FILE_PERSISTENT_ACLS;
+    if (DeviceExt->NtfsInfo.MajorVersion >= 3)
+        FsAttributeInfo->FileSystemAttributes |= FILE_SUPPORTS_USN_JOURNAL;
+    if (DeviceExt->QuotaMftIndex != 0)
+        FsAttributeInfo->FileSystemAttributes |= FILE_VOLUME_QUOTAS;
+    FsAttributeInfo->FileSystemAttributes |= FILE_SUPPORTS_EXTENDED_ATTRIBUTES | FILE_SUPPORTS_SPARSE_FILES |
+                                                 FILE_FILE_COMPRESSION;
+    /* Writes are refused everywhere unless write support was enabled */
+    if (!NtfsGlobalData->EnableWriteSupport || (DeviceExt->Flags & VCB_VOLUME_READ_ONLY))
+        FsAttributeInfo->FileSystemAttributes |= FILE_READ_ONLY_VOLUME;
+    FsAttributeInfo->MaximumComponentNameLength = NTFS_MAX_NAME_LENGTH;
 
-    memcpy(FsAttributeInfo->FileSystemName, L"NTFS", 8);
+    Copied = NtfsCopyVariablePart(FsAttributeInfo->FileSystemName, *BufferLength - Fixed, L"NTFS", 8);
+    FsAttributeInfo->FileSystemNameLength = Copied;
 
-    DPRINT("Finished NtfsGetFsAttributeInformation()\n");
+    *BufferLength -= Fixed + Copied;
 
-    *BufferLength -= (sizeof(FILE_FS_ATTRIBUTE_INFORMATION) + 8);
-    DPRINT("BufferLength %lu\n", *BufferLength);
-
-    return STATUS_SUCCESS;
+    return (Copied < 8) ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
 }
 
 
@@ -376,27 +567,53 @@ NtfsGetFsSizeInformation(PDEVICE_OBJECT DeviceObject,
                          PFILE_FS_SIZE_INFORMATION FsSizeInfo,
                          PULONG BufferLength)
 {
-    PDEVICE_EXTENSION DeviceExt;
-    NTSTATUS Status = STATUS_SUCCESS;
+    PDEVICE_EXTENSION DeviceExt = DeviceObject->DeviceExtension;
 
     DPRINT("NtfsGetFsSizeInformation()\n");
-    DPRINT("FsSizeInfo = %p\n", FsSizeInfo);
 
     if (*BufferLength < sizeof(FILE_FS_SIZE_INFORMATION))
-        return STATUS_BUFFER_OVERFLOW;
+        return STATUS_INFO_LENGTH_MISMATCH;
 
-    DeviceExt = DeviceObject->DeviceExtension;
-
+    ExAcquireResourceSharedLite(&DeviceExt->BitmapResource, TRUE);
     FsSizeInfo->AvailableAllocationUnits.QuadPart = NtfsGetFreeClusters(DeviceExt);
     FsSizeInfo->TotalAllocationUnits.QuadPart = DeviceExt->NtfsInfo.ClusterCount;
     FsSizeInfo->SectorsPerAllocationUnit = DeviceExt->NtfsInfo.SectorsPerCluster;
     FsSizeInfo->BytesPerSector = DeviceExt->NtfsInfo.BytesPerSector;
+    ExReleaseResourceLite(&DeviceExt->BitmapResource);
 
-    DPRINT("Finished NtfsGetFsSizeInformation()\n");
-    if (NT_SUCCESS(Status))
-        *BufferLength -= sizeof(FILE_FS_SIZE_INFORMATION);
+    *BufferLength -= sizeof(FILE_FS_SIZE_INFORMATION);
 
-    return Status;
+    return STATUS_SUCCESS;
+}
+
+
+static
+NTSTATUS
+NtfsGetFsFullSizeInformation(PDEVICE_OBJECT DeviceObject,
+                             PFILE_FS_FULL_SIZE_INFORMATION FsFullSizeInfo,
+                             PULONG BufferLength)
+{
+    PDEVICE_EXTENSION DeviceExt = DeviceObject->DeviceExtension;
+    ULONGLONG FreeClusters;
+
+    DPRINT("NtfsGetFsFullSizeInformation()\n");
+
+    if (*BufferLength < sizeof(FILE_FS_FULL_SIZE_INFORMATION))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    /* No quotas are enforced, so the caller can have every free cluster */
+    ExAcquireResourceSharedLite(&DeviceExt->BitmapResource, TRUE);
+    FreeClusters = NtfsGetFreeClusters(DeviceExt);
+    FsFullSizeInfo->TotalAllocationUnits.QuadPart = DeviceExt->NtfsInfo.ClusterCount;
+    FsFullSizeInfo->CallerAvailableAllocationUnits.QuadPart = FreeClusters;
+    FsFullSizeInfo->ActualAvailableAllocationUnits.QuadPart = FreeClusters;
+    FsFullSizeInfo->SectorsPerAllocationUnit = DeviceExt->NtfsInfo.SectorsPerCluster;
+    FsFullSizeInfo->BytesPerSector = DeviceExt->NtfsInfo.BytesPerSector;
+    ExReleaseResourceLite(&DeviceExt->BitmapResource);
+
+    *BufferLength -= sizeof(FILE_FS_FULL_SIZE_INFORMATION);
+
+    return STATUS_SUCCESS;
 }
 
 
@@ -412,7 +629,7 @@ NtfsGetFsDeviceInformation(PDEVICE_OBJECT DeviceObject,
     DPRINT("Required length %lu\n", sizeof(FILE_FS_DEVICE_INFORMATION));
 
     if (*BufferLength < sizeof(FILE_FS_DEVICE_INFORMATION))
-        return STATUS_BUFFER_OVERFLOW;
+        return STATUS_INFO_LENGTH_MISMATCH;
 
     FsDeviceInfo->DeviceType = FILE_DEVICE_DISK;
     FsDeviceInfo->Characteristics = DeviceObject->Characteristics;
@@ -487,13 +704,24 @@ NtfsQueryVolumeInformation(PNTFS_IRP_CONTEXT IrpContext)
                                                 &BufferLength);
             break;
 
+        case FileFsFullSizeInformation:
+            Status = NtfsGetFsFullSizeInformation(DeviceObject,
+                                                  SystemBuffer,
+                                                  &BufferLength);
+            break;
+
+        case FileFsControlInformation:
+            Status = NtfsQueryFsControl(DeviceExt, SystemBuffer, &BufferLength);
+            break;
+
         default:
             Status = STATUS_NOT_SUPPORTED;
     }
 
     ExReleaseResourceLite(&DeviceExt->DirResource);
 
-    if (NT_SUCCESS(Status))
+    /* An overflow still filled the fixed part, which the caller gets back */
+    if (NT_SUCCESS(Status) || Status == STATUS_BUFFER_OVERFLOW)
         Irp->IoStatus.Information =
             Stack->Parameters.QueryVolume.Length - BufferLength;
     else
@@ -507,16 +735,34 @@ NTSTATUS
 NtfsSetVolumeInformation(PNTFS_IRP_CONTEXT IrpContext)
 {
     PIRP Irp;
+    PIO_STACK_LOCATION Stack;
+    PDEVICE_EXTENSION DeviceExt;
+    NTSTATUS Status;
 
     DPRINT("NtfsSetVolumeInformation() called\n");
 
     ASSERT(IrpContext);
 
     Irp = IrpContext->Irp;
-    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    Stack = IrpContext->Stack;
+    DeviceExt = IrpContext->DeviceObject->DeviceExtension;
     Irp->IoStatus.Information = 0;
 
-    return STATUS_NOT_SUPPORTED;
+    if (IrpContext->DeviceObject == NtfsGlobalData->DeviceObject)
+        return STATUS_INVALID_DEVICE_REQUEST;
+
+    switch (Stack->Parameters.SetVolume.FsInformationClass)
+    {
+        case FileFsControlInformation:
+            Status = NtfsSetFsControl(DeviceExt, Irp->AssociatedIrp.SystemBuffer, Stack->Parameters.SetVolume.Length);
+            break;
+
+        default:
+            Status = STATUS_NOT_SUPPORTED;
+            break;
+    }
+
+    return Status;
 }
 
 /* EOF */

@@ -14,7 +14,7 @@ DBG_DEFAULT_CHANNEL(UserMsgQ);
 /* GLOBALS *******************************************************************/
 
 static PPAGED_LOOKASIDE_LIST pgMessageLookasideList;
-static PPAGED_LOOKASIDE_LIST pgSendMsgLookasideList;
+static PNPAGED_LOOKASIDE_LIST pgSendMsgLookasideList;
 INT PostMsgCount = 0;
 INT SendMsgCount = 0;
 PUSER_MESSAGE_QUEUE gpqCursor;
@@ -41,10 +41,12 @@ MsqInitializeImpl(VOID)
                                   TAG_USRMSG,
                                   256);
    // Setup Send Messages
-   pgSendMsgLookasideList = ExAllocatePoolWithTag(NonPagedPool, sizeof(PAGED_LOOKASIDE_LIST), TAG_USRMSG);
+   pgSendMsgLookasideList = ExAllocatePoolWithTag(NonPagedPool, sizeof(NPAGED_LOOKASIDE_LIST), TAG_USRMSG);
    if (!pgSendMsgLookasideList)
       return STATUS_NO_MEMORY;
-   ExInitializePagedLookasideList(pgSendMsgLookasideList,
+   /* The sender waits for the event in the message, which the dispatcher
+    * touches at DISPATCH_LEVEL */
+   ExInitializeNPagedLookasideList(pgSendMsgLookasideList,
                                   NULL,
                                   NULL,
                                   0,
@@ -464,7 +466,10 @@ ClearMsgBitsMask(PTHREADINFO pti, UINT MessageBits)
    }
    if (MessageBits & QS_POSTMESSAGE)
    {
-      if (--pti->nCntsQBits[QSRosPostMessage] == 0) ClrMask |= QS_POSTMESSAGE;
+      /* Both bits stand for "a posted message is waiting". Leaving QS_ALLPOSTMESSAGE
+         set on an empty queue made GetQueueStatus and MWMO_INPUTAVAILABLE waits
+         report a message forever, so programs such as Firefox spun in place. */
+      if (--pti->nCntsQBits[QSRosPostMessage] == 0) ClrMask |= QS_POSTMESSAGE | QS_ALLPOSTMESSAGE;
    }
    if (MessageBits & QS_TIMER) // ReactOS hard coded.
    {  // Handle timer bits here.
@@ -524,7 +529,7 @@ MsqPostMouseMove(PTHREADINFO pti, MSG* Msg, LONG_PTR ExtraInfo)
     ListHead = &MessageQueue->HardwareMessagesListHead;
 
     // Do nothing if empty.
-    if (!IsListEmpty(ListHead->Flink))
+    if (!IsListEmpty(ListHead))
     {
        // Look at the end of the list,
        Message = CONTAINING_RECORD(ListHead->Blink, USER_MESSAGE, ListEntry);
@@ -764,7 +769,7 @@ AllocateUserMessage(BOOL KEvent)
 {
    PUSER_SENT_MESSAGE Message;
 
-   if(!(Message = ExAllocateFromPagedLookasideList(pgSendMsgLookasideList)))
+   if(!(Message = ExAllocateFromNPagedLookasideList(pgSendMsgLookasideList)))
    {
        ERR("AllocateUserMessage(): Not enough memory to allocate a message\n");
        return NULL;
@@ -790,8 +795,39 @@ FreeUserMessage(PUSER_SENT_MESSAGE Message)
    /* Remove it from the list */
    RemoveEntryList(&Message->ListEntry);
 
-   ExFreeToPagedLookasideList(pgSendMsgLookasideList, Message);
+   ExFreeToNPagedLookasideList(pgSendMsgLookasideList, Message);
    SendMsgCount--;
+}
+
+/*
+ * The receiver will not process this sent message (any more), because its window or
+ * its thread goes away. The message has to be on the global list.
+ *
+ * A sender that waits uses the message until it gets out of its wait, so it is woken
+ * and frees the message itself. Otherwise the message is freed here.
+ */
+static
+VOID
+MsqAbandonSentMessage(
+    _In_ PUSER_SENT_MESSAGE Message)
+{
+   if (Message->ptiSender == NULL || (Message->flags & (SMF_SENDERDIED | SMF_RECEIVERFREE)))
+   {
+      if (Message->HasPackedLParam && Message->Msg.lParam)
+         ExFreePool((PVOID)Message->Msg.lParam);
+      FreeUserMessage(Message);
+      return;
+   }
+
+   /* Leave the result of a message that the receiver already answered */
+   if ((Message->flags & (SMF_RECEIVERBUSY | SMF_RECEIVEDMESSAGE)) != SMF_RECEIVEDMESSAGE)
+   {
+      Message->lResult = 0;
+      Message->flags &= ~SMF_RECEIVERBUSY;
+      Message->flags |= SMF_RECEIVEDMESSAGE | SMF_RECEIVERDIED;
+   }
+   if (Message->pkCompletionEvent != NULL)
+      KeSetEvent(Message->pkCompletionEvent, IO_NO_INCREMENT, FALSE);
 }
 
 VOID APIENTRY
@@ -839,28 +875,21 @@ MsqRemoveWindowMessagesFromQueue(PWND Window)
 
       if(SentMessage->Msg.hwnd == UserHMGetHandle(Window))
       {
-         ERR("Remove Window Messages %p From Sent Queue\n",SentMessage);
-#if 0 // Should mark these as invalid and allow the rest clean up, so far no harm by just commenting out. See CORE-9210.
-         ClearMsgBitsMask(pti, SentMessage->QS_Flags);
+         TRACE("Remove Window Message %p From Sent Queue\n",SentMessage);
 
-         /* wake the sender's thread */
-         if (SentMessage->pkCompletionEvent != NULL)
-         {
-            KeSetEvent(SentMessage->pkCompletionEvent, IO_NO_INCREMENT, FALSE);
-         }
-
-         if (SentMessage->HasPackedLParam)
-         {
-            if (SentMessage->Msg.lParam)
-               ExFreePool((PVOID)SentMessage->Msg.lParam);
-         }
-
-         /* free the message */
-         FreeUserMessage(SentMessage);
-
-         CurrentEntry = pti->SentMessagesListHead.Flink;
-#endif
          CurrentEntry = CurrentEntry->Flink;
+
+         /* Nobody waits for the others. Their dispatcher sees that the window is gone,
+          * and still calls the callback of the sender. */
+         if (SentMessage->ptiSender == NULL)
+            continue;
+
+         /* Wake the sender now, because this thread may wait for it before it looks
+          * at its messages again */
+         ClearMsgBitsMask(pti, SentMessage->QS_Flags);
+         RemoveEntryList(&SentMessage->ListEntry);
+         InsertTailList(&usmList, &SentMessage->ListEntry);
+         MsqAbandonSentMessage(SentMessage);
       }
       else
       {
@@ -1145,6 +1174,8 @@ co_MsqSendMessage(PTHREADINFO ptirec,
       return STATUS_INSUFFICIENT_RESOURCES;
    }
 
+   if (uTimeout == MAXULONG)
+      uTimeout = 0; // The product below would be a time long ago: over at once, message lost.
    Timeout.QuadPart = Int32x32To64(-10000,uTimeout); // Pass SMTO test with a TO of 0x80000000.
    TRACE("Timeout val %lld\n",Timeout.QuadPart);
 
@@ -1191,6 +1222,10 @@ co_MsqSendMessage(PTHREADINFO ptirec,
                                              NULL );
 
       UserEnterCo();
+
+      /* The receiver went away just after the timeout, and ptirec may be gone */
+      if (WaitStatus == STATUS_TIMEOUT && (Message->flags & SMF_RECEIVERDIED))
+         WaitStatus = STATUS_WAIT_0;
 
       if (WaitStatus == STATUS_TIMEOUT)
       {
@@ -1244,6 +1279,10 @@ co_MsqSendMessage(PTHREADINFO ptirec,
                                                 NULL);
 
          UserEnterCo();
+
+         /* The receiver went away just after the timeout, and ptirec may be gone */
+         if (WaitStatus == STATUS_TIMEOUT && (Message->flags & SMF_RECEIVERDIED))
+            WaitStatus = STATUS_WAIT_0;
 
          if (WaitStatus == STATUS_TIMEOUT)
          {
@@ -1304,6 +1343,10 @@ co_MsqSendMessage(PTHREADINFO ptirec,
    KeSetEvent(pti->pEventQueueServer, IO_NO_INCREMENT, FALSE);
 
    Result = Message->lResult;
+
+   /* The window or its thread went away before it processed the message */
+   if (WaitStatus == STATUS_WAIT_0 && (Message->flags & SMF_RECEIVERDIED))
+      WaitStatus = STATUS_ACCESS_DENIED;
 
    // Determine whether this message is being processed or not.
    if ((Message->flags & (SMF_RECEIVERBUSY|SMF_RECEIVEDMESSAGE)) != SMF_RECEIVEDMESSAGE)
@@ -1958,9 +2001,17 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
 
    if (!filter_contains_hw_range( MsgFilterLow, MsgFilterHigh )) return FALSE;
 
-   ListHead = MessageQueue->HardwareMessagesListHead.Flink;
+   if (MessageQueue->HardwareMessagesListHead.Flink == NULL ||
+       MessageQueue->HardwareMessagesListHead.Blink == NULL)
+   {
+      InitializeListHead(&MessageQueue->HardwareMessagesListHead);
+      ClearMsgBitsMask(pti, QS_MOUSE | QS_KEY);
+      return FALSE;
+   }
 
-   if (IsListEmpty(ListHead)) return FALSE;
+   if (IsListEmpty(&MessageQueue->HardwareMessagesListHead)) return FALSE;
+
+   ListHead = MessageQueue->HardwareMessagesListHead.Flink;
 
    if (!MessageQueue->ptiSysLock)
    {
@@ -1977,11 +2028,13 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
    while (ListHead != &MessageQueue->HardwareMessagesListHead)
    {
       CurrentMessage = CONTAINING_RECORD(ListHead, USER_MESSAGE, ListEntry);
-      ListHead = ListHead->Flink;
 
       if (MessageQueue->idSysPeek == (ULONG_PTR)CurrentMessage)
       {
          TRACE("Skip this message due to it is in play!\n");
+         /* CurrentMessage is owned by an outer (re-entered) peek and is
+          * protected from destruction by idSysPeek, so its Flink is stable. */
+         ListHead = ListHead->Flink;
          continue;
       }
 /*
@@ -1996,6 +2049,7 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
             ( is_mouse_message(CurrentMessage->Msg.message) ) ) && // Null window for anything mouse.
             ( CurrentMessage->QS_Flags & QSflags ) )
       {
+         PLIST_ENTRY NextEntry;
          idSave = MessageQueue->idSysPeek;
          MessageQueue->idSysPeek = (ULONG_PTR)CurrentMessage;
 
@@ -2009,6 +2063,14 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
          UpdateKeyStateFromMsg(MessageQueue, &msg);
          AcceptMessage = co_IntProcessHardwareMessage(&msg, &Remove, &NotForUs, ExtraInfo, MsgFilterLow, MsgFilterHigh);
 
+         /* co_IntProcessHardwareMessage may re-enter and drop the win32k lock
+          * (e.g. the IME key callback in co_IntImmProcessKey), during which the
+          * hardware message list can be modified. CurrentMessage itself is
+          * protected from destruction while idSysPeek points at it, so re-read
+          * its Flink here to safely advance the walk; a pre-cached next pointer
+          * could have been freed by the re-entrant code. */
+         NextEntry = CurrentMessage->ListEntry.Flink;
+
          if (!NotForUs && (MsgFilterLow != 0 || MsgFilterHigh != 0))
          {
              /* Don't return message if not in range */
@@ -2016,6 +2078,7 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
              {
                  MessageQueue->msgDblClk = clk_msg;
                  MessageQueue->idSysPeek = idSave;
+                 ListHead = NextEntry;
                  continue;
              }
          }
@@ -2024,12 +2087,17 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
          {
              if (CurrentMessage->pti != NULL && (MessageQueue->idSysPeek == (ULONG_PTR)CurrentMessage))
              {
+                /* Destruction unlinks CurrentMessage; NextEntry was captured above. */
                 MsqDestroyMessage(CurrentMessage);
              }
              ClearMsgBitsMask(pti, QS_Flags);
          }
 
          MessageQueue->idSysPeek = idSave;
+
+         /* Advance from the re-validated next entry rather than a stale,
+          * possibly-freed pointer cached before the re-entrant processing. */
+         ListHead = NextEntry;
 
          if (NotForUs)
          {
@@ -2051,6 +2119,12 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
             Ret = TRUE;
             break;
          }
+      }
+      else
+      {
+         /* This message is not for us: no re-entrant processing happened, so
+          * the entry is still valid and we can advance to its Flink. */
+         ListHead = CurrentMessage->ListEntry.Flink;
       }
    }
 
@@ -2128,6 +2202,25 @@ co_MsqWaitForNewMessages(PTHREADINFO pti, PWND WndFilter,
       IntCoalesceMouseMove(pti);
    }
 
+   /* Re-check for pending sent messages at block time, while we still hold the
+      win32k lock. pEventQueueServer is an auto-reset (Synchronization) event, so
+      the wake of a cross-thread send (MsqWakeQueue -> KeSetEvent) is an edge, not
+      a level. A sender can queue a message and signal the event in the window
+      between the caller draining its sent-message list and this thread actually
+      arming the wait below; if that single edge has already been consumed (e.g. by
+      an earlier wake in the same idle cycle), the receiver would block forever with
+      a sent message still pending -> cross-thread SendMessage lost wakeup.
+
+      Wine keeps this wake level-triggered: req_get_message services pending sent
+      messages first and re-derives the wait signal from the current queue state
+      before blocking (server/queue.c). Mirror that invariant here by returning to
+      the caller (which re-peeks and dispatches) whenever the sent-message list is
+      already non-empty, instead of sleeping on the stale event. */
+   if (!IsListEmpty(&pti->SentMessagesListHead))
+   {
+      return STATUS_SUCCESS;
+   }
+
    UserLeaveCo();
 
    ZwYieldExecution(); // Let someone else run!
@@ -2163,9 +2256,8 @@ MsqIsHung(PTHREADINFO pti, DWORD TimeOut)
             "PsGetThreadFreezeCount(pti->pEThread) = %lu\n",
             pti, TimeOut,
             pti->pEThread,
-            pti->pEThread ? pti->pEThread->ThreadsProcess : NULL,
-            (pti->pEThread && pti->pEThread->ThreadsProcess)
-                ? pti->pEThread->ThreadsProcess->ImageFileName : "(None)",
+            pti->pEThread ? PsGetThreadProcess(pti->pEThread) : NULL,
+            "(N/A)",
             dwTimeStamp,
             pti->pcti->timeLastRead,
             pti->timeLast,
@@ -2268,20 +2360,9 @@ MsqCleanupThreadMsgs(PTHREADINFO pti)
 
       ERR("Thread Cleanup Sent Messages %p\n",CurrentSentMessage);
 
-      /* wake the sender's thread */
-      if (CurrentSentMessage->pkCompletionEvent != NULL)
-      {
-         KeSetEvent(CurrentSentMessage->pkCompletionEvent, IO_NO_INCREMENT, FALSE);
-      }
-
-      if (CurrentSentMessage->HasPackedLParam)
-      {
-         if (CurrentSentMessage->Msg.lParam)
-            ExFreePool((PVOID)CurrentSentMessage->Msg.lParam);
-      }
-
-      /* free the message */
-      FreeUserMessage(CurrentSentMessage);
+      RemoveEntryList(&CurrentSentMessage->ListEntry);
+      InsertTailList(&usmList, &CurrentSentMessage->ListEntry);
+      MsqAbandonSentMessage(CurrentSentMessage);
    }
 
    // Process Trouble Message List
@@ -2297,14 +2378,7 @@ MsqCleanupThreadMsgs(PTHREADINFO pti)
 
          if ( pti == CurrentSentMessage->ptiReceiver )
          {
-            if (CurrentSentMessage->HasPackedLParam)
-            {
-               if (CurrentSentMessage->Msg.lParam)
-                  ExFreePool((PVOID)CurrentSentMessage->Msg.lParam);
-            }
-
-            /* free the message */
-            FreeUserMessage(CurrentSentMessage);
+            MsqAbandonSentMessage(CurrentSentMessage);
          }
          else if ( pti == CurrentSentMessage->ptiSender ||
                    pti == CurrentSentMessage->ptiCallBackSender )
@@ -2360,6 +2434,12 @@ MsqCleanupMessageQueue(PTHREADINFO pti)
       {
          CurrentEntry = MessageQueue->HardwareMessagesListHead.Flink;
          CurrentMessage = CONTAINING_RECORD(CurrentEntry, USER_MESSAGE, ListEntry);
+
+         if (MessageQueue->idSysPeek == (ULONG_PTR)CurrentMessage)
+         {
+            break;
+         }
+
          ERR("MQ Cleanup Post Messages %p\n",CurrentMessage);
          MsqDestroyMessage(CurrentMessage);
       }

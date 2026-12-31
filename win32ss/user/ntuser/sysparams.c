@@ -80,6 +80,7 @@ static const WCHAR* VAL_SCRLLCHARS = L"WheelScrollChars";
 #endif
 static const WCHAR* VAL_USERPREFMASK = L"UserPreferencesMask";
 static const WCHAR* VAL_SNAP_ENABLED = L"WindowArrangementActive";
+static const WCHAR* VAL_CLIENTANIM = L"ClientAreaAnimation";
 static const WCHAR* VAL_SNAP_DOCKMOVING = L"DockMoving";
 
 static const WCHAR* KEY_MDALIGN = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows";
@@ -346,6 +347,10 @@ SpiUpdatePerUserSystemParameters(VOID)
 
     g_bWindowSnapEnabled = SpiLoadInt(KEY_DESKTOP, VAL_SNAP_ENABLED, TRUE);
     gspv.bDockMoving = SpiLoadInt(KEY_DESKTOP, VAL_SNAP_DOCKMOVING, TRUE);
+#if (_WIN32_WINNT >= 0x0600)
+    /* Programs show no animations at all without this */
+    gspv.bClientAreaAnimation = SpiLoadInt(KEY_DESKTOP, VAL_CLIENTANIM, TRUE);
+#endif
 
     /* Make sure we don't use broken values */
     SpiFixupValues();
@@ -645,19 +650,26 @@ SpiGetUserPref(DWORD dwMask, PVOID pvParam, FLONG fl)
 
 HBITMAP
 IntStretchWallpaper(
-    _In_ PWND pwndDesktop,
     _In_ HBITMAP hBitmap);
+
+static
+UINT_PTR
+SpiLoadWallpaper(VOID);
+
+/* The displays have new sizes or places: fit the wallpaper to them */
+VOID
+SpiReloadWallpaper(VOID)
+{
+    if (gspv.hbmWallpaper != NULL)
+        SpiLoadWallpaper();
+}
 
 static
 UINT_PTR
 SpiSetWallpaper(PVOID pvParam, FLONG fl)
 {
     UNICODE_STRING ustr;
-    WCHAR awc[MAX_PATH];
     BOOL bResult;
-    HBITMAP hbmp, hOldBitmap;
-    SURFACE *psurfBmp;
-    ULONG ulTile, ulStyle;
 
     REQ_INTERACTIVE_WINSTA(ERROR_REQUIRES_INTERACTIVE_WINDOWSTATION);
 
@@ -698,6 +710,20 @@ SpiSetWallpaper(PVOID pvParam, FLONG fl)
     {
         SpiStoreSz(KEY_DESKTOP, L"Wallpaper", gspv.awcWallpaper);
     }
+
+    return SpiLoadWallpaper();
+}
+
+/* Loads the picture whose name is in gspv.awcWallpaper */
+static
+UINT_PTR
+SpiLoadWallpaper(VOID)
+{
+    UNICODE_STRING ustr;
+    WCHAR awc[MAX_PATH];
+    HBITMAP hbmp, hOldBitmap;
+    SURFACE *psurfBmp;
+    ULONG ulTile, ulStyle;
 
     /* Got a filename? */
     if (gspv.awcWallpaper[0] != 0)
@@ -784,7 +810,7 @@ SpiSetWallpaper(PVOID pvParam, FLONG fl)
         gspv.WallpaperMode == wmFit ||
         gspv.WallpaperMode == wmFill)
     {
-        gspv.hbmWallpaper = IntStretchWallpaper(UserGetDesktopWindow(), hbmp);
+        gspv.hbmWallpaper = IntStretchWallpaper(hbmp);
     }
     else
     {
@@ -1072,6 +1098,10 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
 
             if (!SpiSet(&gspv.im, metrics, sizeof(ICONMETRICSW), fl))
                 return 0;
+
+            /* The room for the icons follows right away, not only after the next start */
+            gpsi->aiSysMet[SM_CXICONSPACING] = gspv.im.iHorzSpacing;
+            gpsi->aiSysMet[SM_CYICONSPACING] = gspv.im.iVertSpacing;
 
             if (fl & SPIF_UPDATEINIFILE)
             {
@@ -1750,7 +1780,7 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
             return SpiGetInt(pvParam, &gspv.bClientAreaAnimation, fl);
 
         case SPI_SETCLIENTAREAANIMATION:
-            return SpiSetBool(&gspv.bClientAreaAnimation, uiParam, KEY_MOUSE, L"", fl);
+            return SpiSetBool(&gspv.bClientAreaAnimation, PtrToUlong(pvParam), KEY_DESKTOP, VAL_CLIENTANIM, fl);
 
         case SPI_GETCLEARTYPE:
             return SpiGetInt(pvParam, &gspv.bClearType, fl);

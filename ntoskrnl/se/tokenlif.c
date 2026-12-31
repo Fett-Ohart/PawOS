@@ -548,6 +548,7 @@ SepDuplicateToken(
     SepAcquireTokenLockShared(Token);
 
     AccessToken->SessionId = Token->SessionId;
+    AccessToken->IntegrityRid = Token->IntegrityRid;
     AccessToken->ModifiedId = Token->ModifiedId;
 
     AccessToken->TokenFlags = Token->TokenFlags & ~TOKEN_SESSION_NOT_REFERENCED;
@@ -991,6 +992,7 @@ SepPerformTokenFiltering(
 
     /* Copy the mutable fields */
     AccessToken->SessionId = Token->SessionId;
+    AccessToken->IntegrityRid = Token->IntegrityRid;
     AccessToken->TokenFlags = Token->TokenFlags & ~TOKEN_SESSION_NOT_REFERENCED;
 
     /* Reference the logon session */
@@ -1132,12 +1134,22 @@ SepPerformTokenFiltering(
          */
         AccessToken->RestrictedSidCount = RestrictedSidsCount;
         AccessToken->RestrictedSids = EndMem;
-        EndMem = (PVOID)((ULONG_PTR)EndMem + RestrictedSidsLength);
-        VariableLength -= RestrictedSidsLength;
+        EndMem = &AccessToken->RestrictedSids[AccessToken->RestrictedSidCount];
+        VariableLength -= ((ULONG_PTR)EndMem - (ULONG_PTR)AccessToken->RestrictedSids);
 
-        RtlCopyMemory(AccessToken->RestrictedSids,
-                      RestrictedSidsIntoToken,
-                      AccessToken->RestrictedSidCount * sizeof(SID_AND_ATTRIBUTES));
+        /* The SIDs themselves have to come along, the caller frees its list */
+        Status = RtlCopySidAndAttributesArray(AccessToken->RestrictedSidCount,
+                                              RestrictedSidsIntoToken,
+                                              VariableLength,
+                                              AccessToken->RestrictedSids,
+                                              EndMem,
+                                              &EndMem,
+                                              &VariableLength);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("SepPerformTokenFiltering(): Failed to copy the new restricted SIDs into token (Status 0x%lx)\n", Status);
+            goto Quit;
+        }
 
         /*
          * As we've copied the restricted SIDs into

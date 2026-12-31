@@ -1586,7 +1586,7 @@ VOID ExitWindowsDialog_backup(HWND hWndOwner)
     if (ConfirmDialog(hWndOwner, IDS_SHUTDOWN_PROMPT, IDS_SHUTDOWN_TITLE))
     {
         EnablePrivilege(L"SeShutdownPrivilege", TRUE);
-        ExitWindowsEx(EWX_SHUTDOWN, 0);
+        ExitWindowsEx(EWX_POWEROFF, 0);
         EnablePrivilege(L"SeShutdownPrivilege", FALSE);
     }
 }
@@ -1639,7 +1639,7 @@ void WINAPI ExitWindowsDialog(HWND hWndOwner)
         case 0x02: /* Shut down */
         {
             EnablePrivilege(L"SeShutdownPrivilege", TRUE);
-            ExitWindowsEx(EWX_SHUTDOWN, 0);
+            ExitWindowsEx(EWX_POWEROFF, 0);
             EnablePrivilege(L"SeShutdownPrivilege", FALSE);
             break;
         }

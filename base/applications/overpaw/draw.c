@@ -264,32 +264,6 @@ void draw_pic(CANVAS *c, int pic, float x, float y, float size, float strength)
     }
 }
 
-/* Evening sky behind everything: Moon Glass, solid until PawOS has real glass. */
-void draw_backdrop(CANVAS *c)
-{
-    int i, j;
-    for (j = 0; j < c->h; j++)
-    {
-        float v = (float)j / c->h;
-        for (i = 0; i < c->w; i++)
-        {
-            float u = (float)i / c->w, r, g, b, k, n;
-            /* blue-violet at the top left, down to a deep purple night */
-            k = unit(1.15f - (u * 0.75f + v * 1.05f));
-            r = 27 + 34 * k, g = 14 + 44 * k, b = 66 + 70 * k;
-            /* a band of pink light */
-            k = 1 - (float)fabs(v - 0.72f - 0.10f * (u - 0.5f)) / 0.30f;
-            k = unit(k) * unit(k) * (0.35f + 0.65f * (float)fabs(u - 0.45f));
-            r += 46 * k, g += 2 * k, b += 22 * k;
-            k = v > 0.8f ? (v - 0.8f) * 2.2f : 0;
-            r *= 1 - k * 0.5f, g *= 1 - k * 0.6f, b *= 1 - k * 0.45f;
-            /* a pinch of noise, or the steps between the shades show */
-            n = ((i * 7 + j * 13 + ((i * j) & 7)) & 15) / 16.0f;
-            c->px[(size_t)j * c->w + i] = ((DWORD)(r + n) << 16) | ((DWORD)(g + n) << 8) | (DWORD)(b + n);
-        }
-    }
-}
-
 static HFONT font(CANVAS *c, int size)
 {
     int i, px = (int)((size & 255) * c->s + 0.5f);

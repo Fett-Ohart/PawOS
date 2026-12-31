@@ -93,11 +93,69 @@ else()
     set(_WINKD_ FALSE CACHE BOOL "Whether to compile with the KD protocol.")
 endif()
 
+if(KDBG AND _WINKD_)
+    if(NOT ARCH STREQUAL "amd64")
+        message(FATAL_ERROR "Combined KDBG and WinKD builds currently require ARCH=amd64")
+    endif()
+
+    set(KDNET_BOOT_HOST_IP "192.168.250.1" CACHE STRING
+        "Debugger host IPv4 address used by the hardware KDNET boot entry.")
+    set(KDNET_BOOT_HOST_MAC "" CACHE STRING
+        "Optional debugger host MAC address used by the hardware KDNET boot entry.")
+    set(KDNET_BOOT_TARGET_IP "192.168.250.2" CACHE STRING
+        "ReactOS target IPv4 address used by the hardware KDNET boot entry.")
+    set(KDNET_BOOT_PORT "50000" CACHE STRING
+        "UDP port used by the hardware and QEMU KDNET boot entries.")
+    set(KDNET_BOOT_KEY "1.2.3.4" CACHE STRING
+        "KDNET pre-shared key used by the hardware and QEMU boot entries.")
+endif()
+
 cmake_dependent_option(ISAPNP_ENABLE "Whether to enable the ISA PnP support." ON
                        "ARCH STREQUAL i386 AND NOT SARCH STREQUAL xbox" OFF)
 
 set(GENERATE_DEPENDENCY_GRAPH FALSE CACHE BOOL
 "Whether to create a GraphML dependency graph of DLLs.")
+
+option(DOWNLOAD_WINE_GECKO
+       "Download and package the pinned Wine Gecko MSI for BootCD/LiveCD images"
+       OFF)
+
+option(ENABLE_VWIFI_TEST_ADAPTER
+       "Build and package the software-only virtual Wi-Fi test adapter"
+       OFF)
+
+# The AX211 path has a functional Native Wi-Fi data path, but the wider PCI-ID
+# table has not been validated on equivalent hardware.  Keep the driver an
+# explicit opt-in until that coverage is broad enough for release images.
+option(ENABLE_IWLWIFI
+       "Build and package the Intel Wireless (iwlwifi) miniport"
+       OFF)
+
+# The firmware blobs are ~15 MiB and are fetched from linux-firmware at
+# configure time, pinned by SHA-256, the same way DOWNLOAD_WINE_GECKO
+# fetches the Gecko MSI.  Nothing is committed to this tree.
+option(DOWNLOAD_IWLWIFI_UCODE
+       "Download and package the pinned Intel Wireless firmware blobs"
+       OFF)
+
+# rospoke is a bring-up instrument, not a component of the OS.  It maps any
+# physical address, allocates DMA buffers and reads/writes PCI config space on
+# behalf of whoever can open its device -- that is unrestricted kernel access
+# handed to user mode, by design, because that is what makes it possible to
+# iterate on a hardware bring-up sequence without rebooting.  A PnP driver
+# image can never be unloaded at run time, so the alternative is one reboot per
+# attempt; this is the trade, and it is only ever worth making on a machine you
+# are already debugging.  Never enable it in a build anyone else will run.
+option(ENABLE_ROSPOKE
+       "Build the rospoke hardware bring-up driver (GIVES USER MODE FULL KERNEL ACCESS)"
+       OFF)
+
+# amstream, d3drm, d3dx9_36 and quartz winetests are left out by default since
+# the upstream testbots have no OpenGL 2.0. Where the tests can run, turn this
+# on so that they are part of the rostest inventory.
+option(ENABLE_OPENGL2_WINETESTS
+       "Build the winetests that need OpenGL 2.0 or later"
+       OFF)
 
 if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
     option(_PREFAST_ "Whether to enable PREFAST while compiling." OFF)
@@ -114,5 +172,33 @@ endif()
 set(USE_DUMMY_PSEH FALSE CACHE BOOL
 "Whether to disable PSEH support.")
 
-set(DLL_EXPORT_VERSION "0x502" CACHE STRING
-"The NT version the user mode DLLs target.")
+# DLL_EXPORT_VERSION is derived from REACTOS_TARGET_NT below, but the CI
+# matrix (like upstream) still selects the target with -DDLL_EXPORT_VERSION.
+# Let that seed the default instead of being silently overridden.
+if(DEFINED CACHE{DLL_EXPORT_VERSION} AND NOT DEFINED CACHE{REACTOS_TARGET_NT})
+    set(_default_target_nt "${DLL_EXPORT_VERSION}")
+else()
+    set(_default_target_nt "0x502")
+endif()
+set(REACTOS_TARGET_NT "${_default_target_nt}" CACHE STRING
+"Target NT version (e.g. 0x502, 0x600, 0x601)")
+
+# Service Pack level reported through the registry CSDVersion value, which
+# RtlGetVersion() surfaces as wServicePackMajor/Minor. The historical NT 5.2
+# (Server 2003) persona reports Service Pack 2; every newer target defaults to
+# RTM with no service pack, matching real Windows (Vista+ and Windows 10 carry
+# no service pack at RTM). Packed DWORD: high byte = SP major, low byte = SP
+# minor (e.g. 0x00000200 = SP2). Override on the command line to report a
+# specific service pack for a given target.
+if(REACTOS_TARGET_NT STREQUAL "0x502")
+    set(_default_csdversion "0x00000200")
+else()
+    set(_default_csdversion "0x00000000")
+endif()
+set(REACTOS_TARGET_CSDVERSION "${_default_csdversion}" CACHE STRING
+"Service Pack level reported via the registry CSDVersion (packed DWORD: high byte = SP major, low byte = SP minor).")
+
+# Keep the derived export version synchronized with the selected target NT.
+# This is consumed by spec2def invocations and CMake-side NT6 feature gates.
+set(DLL_EXPORT_VERSION "${REACTOS_TARGET_NT}" CACHE INTERNAL
+"The NT version the user mode DLLs target." FORCE)

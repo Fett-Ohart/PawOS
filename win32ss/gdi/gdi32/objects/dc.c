@@ -3,6 +3,66 @@
 #define NDEBUG
 #include <debug.h>
 
+static
+HDC
+IntCreatePrinterDC(
+    LPCWSTR lpwszDevice,
+    LPCWSTR lpwszOutput,
+    const DEVMODEW *lpInitData,
+    ULONG iType)
+{
+    UNICODE_STRING Device;
+    PLDC pLDC;
+    HDC hdc;
+
+    if (!ghSpooler || !lpwszDevice || !*lpwszDevice)
+    {
+        SetLastError(ERROR_INVALID_PRINTER_NAME);
+        return NULL;
+    }
+
+    pLDC = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*pLDC));
+    if (!pLDC)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    pLDC->iType = LDC_LDC;
+    if (iType) pLDC->Flags |= LDC_INFODC;
+
+    if (!fpOpenPrinterW((LPWSTR)lpwszDevice, &pLDC->hPrinter, NULL))
+    {
+        DPRINT1("There is no printer called %S\n", lpwszDevice);
+        pLDC->hPrinter = NULL;
+        goto Failed;
+    }
+
+    pLDC->pdm = IntGetPrinterDevmode(pLDC->hPrinter, lpwszDevice, lpInitData);
+    if (!pLDC->pdm)
+        goto Failed;
+
+    /* Programs usually give us the port of the printer, which it knows itself.
+     * Only FILE: changes anything. */
+    if (lpwszOutput && !_wcsicmp(lpwszOutput, L"FILE:"))
+    {
+        pLDC->pwszPort = HeapAlloc(GetProcessHeap(), 0, sizeof(L"FILE:"));
+        if (pLDC->pwszPort) wcscpy(pLDC->pwszPort, L"FILE:");
+    }
+
+    RtlInitUnicodeString(&Device, lpwszDevice);
+    hdc = NtGdiOpenDCW(&Device, pLDC->pdm, NULL, iType, FALSE, NULL, NULL);
+    if (!hdc)
+        goto Failed;
+
+    pLDC->hDC = hdc;
+    GdiSetLDC(hdc, pLDC);
+    return hdc;
+
+Failed:
+    IntDeletePrinterLDC(pLDC);
+    return NULL;
+}
+
 HDC
 FASTCALL
 IntCreateDICW(
@@ -56,9 +116,10 @@ IntCreateDICW(
     // Handle Print device or something else.
     if (!Display)
     {
-        // WIP - GDI Print Commit coming in soon.
-        DPRINT1("Not a DISPLAY device! %wZ\n", &Device);
-        return NULL; // Return NULL until then.....
+        return IntCreatePrinterDC((lpwszDevice && *lpwszDevice) ? lpwszDevice : lpwszDriver,
+                                  lpwszOutput,
+                                  lpInitData,
+                                  iType);
     }
 
     hdc = NtGdiOpenDCW((Default ? NULL : &Device),
@@ -281,6 +342,7 @@ BOOL
 WINAPI
 DeleteDC(HDC hdc)
 {
+    PLDC pLDC;
     ULONG hType = GDI_HANDLE_GET_TYPE(hdc);
 
     if (hType != GDILoObjType_LO_DC_TYPE)
@@ -290,6 +352,14 @@ DeleteDC(HDC hdc)
 
     //if ( ghICM || pdcattr->pvLIcm )
     //    IcmDeleteLocalDC( hdc, pdcattr, NULL );
+
+    pLDC = GdiGetLDC(hdc);
+    if (pLDC && pLDC->iType == LDC_LDC)
+    {
+        /* A printer DC also holds on to the spooler */
+        GdiSetLDC(hdc, NULL);
+        IntDeletePrinterLDC(pLDC);
+    }
 
     return NtGdiDeleteObjectApp(hdc);
 }
@@ -450,13 +520,15 @@ GetCurrentObject(
     {
         case OBJ_EXTPEN:
         case OBJ_PEN:
-            return pdcattr->hpen;
+            return WOW64_CAST_TO_HANDLE(pdcattr->hpen);
 
         case OBJ_BRUSH:
-            return pdcattr->hbrush;
+            return WOW64_CAST_TO_HANDLE(pdcattr->hbrush);
 
         case OBJ_COLORSPACE:
-            return pdcattr->hColorSpace;
+            if (pdcattr->hColorSpace)
+                return WOW64_CAST_TO_HANDLE(pdcattr->hColorSpace);
+            return GetStockObject(20);
 
         case OBJ_PAL:
             uObjectType = GDI_OBJECT_TYPE_PALETTE;
@@ -1285,7 +1357,33 @@ ResetDCW(
     _In_ HDC hdc,
     _In_ CONST DEVMODEW *lpInitData)
 {
-    NtGdiResetDC ( hdc, (PDEVMODEW)lpInitData, NULL, NULL, NULL);
+    PLDC pLDC;
+    PDEVMODEW pdm;
+    BOOL Banding;
+
+    if (GDI_HANDLE_GET_TYPE(hdc) != GDILoObjType_LO_DC_TYPE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return NULL;
+    }
+
+    /* Only printers have settings, and they can't change halfway a page */
+    pLDC = GdiGetLDC(hdc);
+    if (!pLDC || pLDC->iType != LDC_LDC || (pLDC->Flags & LDC_INIT_PAGE))
+        return NULL;
+
+    pdm = IntGetPrinterDevmode(pLDC->hPrinter, NULL, lpInitData);
+    if (!pdm)
+        return NULL;
+
+    if (!NtGdiResetDC(hdc, pdm, &Banding, NULL, NULL))
+    {
+        HeapFree(GetProcessHeap(), 0, pdm);
+        return NULL;
+    }
+
+    HeapFree(GetProcessHeap(), 0, pLDC->pdm);
+    pLDC->pdm = pdm;
     return hdc;
 }
 
@@ -1301,9 +1399,9 @@ ResetDCA(
 {
     LPDEVMODEW InitDataW;
 
-    InitDataW = GdiConvertToDevmodeW((LPDEVMODEA)lpInitData);
+    InitDataW = lpInitData ? GdiConvertToDevmodeW((LPDEVMODEA)lpInitData) : NULL;
 
-    NtGdiResetDC ( hdc, InitDataW, NULL, NULL, NULL);
+    hdc = ResetDCW(hdc, InitDataW);
     HEAP_free(InitDataW);
     return hdc;
 }
@@ -1416,7 +1514,7 @@ GetHFONT(HDC hdc)
     }
 
     /* Return the current font */
-    return pdcattr->hlfntNew;
+    return WOW64_CAST_TO_HANDLE(pdcattr->hlfntNew);
 }
 
 
@@ -1450,12 +1548,12 @@ GdiSelectBrush(
     }
 
     /* Get the current brush. If it matches the new brush, we're done */
-    hbrOld = pdcattr->hbrush;
+    hbrOld = WOW64_CAST_TO_HANDLE(pdcattr->hbrush);
     if (hbrOld == hbr)
         return hbrOld;
 
     /* Set the new brush and update dirty flags */
-    pdcattr->hbrush = hbr;
+    pdcattr->hbrush = WOW64_CAST_FROM_HANDLE(hbr);
     pdcattr->ulDirty_ |= DC_BRUSH_DIRTY;
     return hbrOld;
 }
@@ -1480,13 +1578,13 @@ GdiSelectPen(
     }
 
     /* Get the current pen. If it matches the new pen, we're done */
-    hpenOld = pdcattr->hpen;
+    hpenOld = WOW64_CAST_TO_HANDLE(pdcattr->hpen);
     if (hpenOld == hpen)
         return hpenOld;
 
     /* Set the new pen and update dirty flags */
     pdcattr->ulDirty_ |= DC_PEN_DIRTY;
-    pdcattr->hpen = hpen;
+    pdcattr->hpen = WOW64_CAST_FROM_HANDLE(hpen);
     return hpenOld;
 }
 
@@ -1510,12 +1608,12 @@ GdiSelectFont(
     }
 
     /* Get the current font. If it matches the new font, we're done */
-    hfontOld = pdcattr->hlfntNew;
+    hfontOld = WOW64_CAST_TO_HANDLE(pdcattr->hlfntNew);
     if (hfontOld == hfont)
         return hfontOld;
 
     /* Set the new font and update dirty flags */
-    pdcattr->hlfntNew = hfont;
+    pdcattr->hlfntNew = WOW64_CAST_FROM_HANDLE(hfont);
     pdcattr->ulDirty_ &= ~SLOW_WIDTHS;
     pdcattr->ulDirty_ |= DIRTY_CHARSET;
 
@@ -1547,8 +1645,17 @@ SelectObject(
     _In_ HDC hdc,
     _In_ HGDIOBJ hobj)
 {
+    if (hdc == NULL)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return NULL;
+    }
+
     /* Fix up 16 bit handles */
     hobj = GdiFixUpHandle(hobj);
+    if (GDI_HANDLE_GET_TYPE(hobj) == GDILoObjType_LO_METADC16_TYPE)
+        return NULL;
+
     if (!GdiValidateHandle(hobj))
     {
         return NULL;

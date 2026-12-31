@@ -673,11 +673,24 @@ typedef struct _FILE_INTERNAL_INFORMATION
 
 typedef struct _FILE_RENAME_INFORMATION
 {
+#if (NTDDI_VERSION >= NTDDI_WIN10) || defined(__REACTOS__)
+    union
+    {
+        BOOLEAN ReplaceIfExists;
+        ULONG Flags;
+    };
+#else
     BOOLEAN ReplaceIfExists;
+#endif
     HANDLE  RootDirectory;
     ULONG FileNameLength;
     WCHAR FileName[1];
 } FILE_RENAME_INFORMATION, *PFILE_RENAME_INFORMATION;
+
+#ifndef FILE_RENAME_REPLACE_IF_EXISTS
+#define FILE_RENAME_REPLACE_IF_EXISTS 0x00000001
+#define FILE_RENAME_POSIX_SEMANTICS   0x00000002
+#endif
 
 typedef struct _FILE_PIPE_INFORMATION
 {
@@ -771,6 +784,21 @@ typedef struct _FILE_LINK_INFORMATION
     ULONG FileNameLength;
     WCHAR FileName[1];
 } FILE_LINK_INFORMATION, *PFILE_LINK_INFORMATION;
+
+typedef struct _FILE_LINK_ENTRY_INFORMATION
+{
+    ULONG NextEntryOffset;
+    LONGLONG ParentFileId;
+    ULONG FileNameLength;
+    WCHAR FileName[1];
+} FILE_LINK_ENTRY_INFORMATION, *PFILE_LINK_ENTRY_INFORMATION;
+
+typedef struct _FILE_LINKS_INFORMATION
+{
+    ULONG BytesNeeded;
+    ULONG EntriesReturned;
+    FILE_LINK_ENTRY_INFORMATION Entry;
+} FILE_LINKS_INFORMATION, *PFILE_LINKS_INFORMATION;
 
 typedef struct _FILE_NAME_INFORMATION
 {

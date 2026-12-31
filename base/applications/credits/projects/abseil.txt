@@ -1,0 +1,8 @@
+Name: Abseil
+By: The Abseil Authors (Google)
+For: Building blocks inside PDFium.
+Web: https://abseil.io
+License: Apache License 2.0
+Text: Apache-2.0.txt
+
+Copyright 2017-2026 The Abseil Authors.

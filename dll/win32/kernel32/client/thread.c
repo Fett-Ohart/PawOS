@@ -11,6 +11,12 @@
 
 #include <k32.h>
 
+#ifdef _M_IX86
+#include "i386/ketypes.h"
+#elif defined _M_AMD64
+#include "amd64/ketypes.h"
+#endif
+
 #define NDEBUG
 #include <debug.h>
 
@@ -34,8 +40,9 @@ BasepNotifyCsrOfThread(IN HANDLE ThreadHandle,
             ClientId->UniqueThread, ThreadHandle);
 
     /* Fill out the request */
-    CreateThreadRequest->ClientId = *ClientId;
-    CreateThreadRequest->ThreadHandle = ThreadHandle;
+    CreateThreadRequest->ClientId.UniqueProcess = TO_LPC_HANDLE(ClientId->UniqueProcess);
+    CreateThreadRequest->ClientId.UniqueThread = TO_LPC_HANDLE(ClientId->UniqueThread);
+    CreateThreadRequest->ThreadHandle = TO_LPC_HANDLE(ThreadHandle);
 
     /* Call CSR */
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
@@ -387,10 +394,8 @@ ExitThread(IN DWORD uExitCode)
 
     /* Notify DLLs and TLS Callbacks of termination */
     LdrShutdownThread();
-#if (NTDDI_VERSION < NTDDI_LONGHORN)
     /* Tell the Kernel to free the Stack */
-    NtCurrentTeb()->FreeStackOnTermination = TRUE;
-#endif
+    TEB_FREE_STACK_ON_TERMINATION(NtCurrentTeb()) = TRUE;
     NtTerminateThread(NULL, uExitCode);
 
     /* We should never reach this place */
@@ -467,6 +472,23 @@ GetCurrentThreadId(VOID)
 /*
  * @implemented
  */
+VOID
+WINAPI
+GetCurrentThreadStackLimits(OUT PULONG_PTR LowLimit,
+                            OUT PULONG_PTR HighLimit)
+{
+    PTEB Teb = NtCurrentTeb();
+
+    if (LowLimit)
+        *LowLimit = (ULONG_PTR)Teb->DeallocationStack;
+
+    if (HighLimit)
+        *HighLimit = (ULONG_PTR)Teb->NtTib.StackBase;
+}
+
+/*
+ * @implemented
+ */
 BOOL
 NTAPI
 GetThreadTimes(IN HANDLE hThread,
@@ -535,6 +557,73 @@ SetThreadContext(IN HANDLE hThread,
 
     return TRUE;
 }
+
+#ifdef _WIN64
+/*
+ * The 32-bit context of a thread of a WoW64 process
+ *
+ * @implemented
+ */
+BOOL
+WINAPI
+Wow64GetThreadContext(
+    _In_ HANDLE hThread,
+    _Inout_ PWOW64_CONTEXT lpContext)
+{
+    NTSTATUS Status;
+
+    Status = RtlWow64GetThreadContext(hThread, lpContext);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+Wow64SetThreadContext(
+    _In_ HANDLE hThread,
+    _In_ CONST WOW64_CONTEXT *lpContext)
+{
+    NTSTATUS Status;
+
+    Status = RtlWow64SetThreadContext(hThread, (PWOW64_CONTEXT)lpContext);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
+DWORD
+WINAPI
+Wow64SuspendThread(
+    _In_ HANDLE hThread)
+{
+    ULONG PreviousSuspendCount;
+    NTSTATUS Status;
+
+    Status = RtlWow64SuspendThread(hThread, &PreviousSuspendCount);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return -1;
+    }
+
+    return PreviousSuspendCount;
+}
+#endif /* _WIN64 */
 
 /*
  * @implemented
@@ -1038,15 +1127,15 @@ QueueUserAPC(IN PAPCFUNC pfnAPC,
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 BOOL
 WINAPI
 SetThreadStackGuarantee(IN OUT PULONG StackSizeInBytes)
 {
     PTEB Teb = NtCurrentTeb();
-    ULONG GuaranteedStackBytes;
-    ULONG AllocationSize;
+    ULONG PrevStackBytes, NewStackBytes;
+    ULONG_PTR StackSize;
 
     if (!StackSizeInBytes)
     {
@@ -1054,28 +1143,32 @@ SetThreadStackGuarantee(IN OUT PULONG StackSizeInBytes)
         return FALSE;
     }
 
-    AllocationSize = *StackSizeInBytes;
+    /* The current guarantee is always reported back to the caller */
+    PrevStackBytes = Teb->GuaranteedStackBytes;
 
-    /* Retrieve the current stack size */
-    GuaranteedStackBytes = Teb->GuaranteedStackBytes;
+    /* Round the requested guarantee up to a page boundary */
+    NewStackBytes = (*StackSizeInBytes + (PAGE_SIZE - 1)) & ~(PAGE_SIZE - 1);
 
-    /* Return the size of the previous stack */
-    *StackSizeInBytes = GuaranteedStackBytes;
+    /* On 64-bit platforms the minimum non-zero guarantee is two pages */
+    if ((sizeof(PVOID) > sizeof(ULONG)) && (NewStackBytes != 0))
+        NewStackBytes = max(NewStackBytes, 2 * PAGE_SIZE);
 
-    /*
-     * If the new stack size is either zero or is less than the current size,
-     * the previous stack size is returned and we return success.
-     */
-    if ((AllocationSize == 0) || (AllocationSize < GuaranteedStackBytes))
+    /* Return the previous guarantee */
+    *StackSizeInBytes = PrevStackBytes;
+
+    /* The guarantee can never be as large as the stack itself */
+    StackSize = (ULONG_PTR)Teb->NtTib.StackBase - (ULONG_PTR)Teb->DeallocationStack;
+    if (NewStackBytes >= StackSize)
     {
-        return TRUE;
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
     }
 
-    // FIXME: Unimplemented!
-    UNIMPLEMENTED_ONCE;
+    /* The guarantee only ever grows, it is never shrunk */
+    if (NewStackBytes > PrevStackBytes)
+        Teb->GuaranteedStackBytes = NewStackBytes;
 
-    // Temporary HACK for supporting applications!
-    return TRUE; // FALSE;
+    return TRUE;
 }
 
 /*

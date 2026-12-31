@@ -10,6 +10,12 @@
 
 #include "precomp.h"
 
+/* Silence the TCPIP-* trace prints below by default; comment out the
+ * "#define NDEBUG" to re-enable. */
+#define NDEBUG
+#undef UNIMPLEMENTED
+#include <reactos/debug.h>
+
 BOOLEAN DGRemoveIRP(
     PADDRESS_FILE AddrFile,
     PIRP Irp)
@@ -82,6 +88,17 @@ DGDeliverData(
 
     LockObject(AddrFile);
 
+    {
+        static volatile LONG DgCount = 0;
+        LONG dc = InterlockedIncrement(&DgCount);
+        if (dc <= 10)
+            DPRINT("TCPIP-DG: DGDeliverData #%ld AddrFile=%p RecvQueueEmpty=%d Handler=%p Registered=%d\n",
+                     dc, AddrFile,
+                     IsListEmpty(&AddrFile->ReceiveQueue),
+                     AddrFile->ReceiveDatagramHandler,
+                     AddrFile->RegisteredReceiveDatagramHandler);
+    }
+
     if (AddrFile->Protocol == IPPROTO_UDP)
     {
         DataBuffer = IPPacket->Data;
@@ -101,8 +118,14 @@ DGDeliverData(
         PLIST_ENTRY CurrentEntry;
         PDATAGRAM_RECEIVE_REQUEST Current = NULL;
         PTA_IP_ADDRESS RTAIPAddress;
+        static volatile LONG MatchCount = 0;
+        LONG mc = InterlockedIncrement(&MatchCount);
 
-        TI_DbgPrint(MAX_TRACE, ("There is a receive request.\n"));
+        if (mc <= 10)
+            DPRINT("TCPIP-DG: queue scan AfPort=%u DstPort=%u AfAddr=0x%08x DstAddr=0x%08x\n",
+                     WN2H(AddrFile->Port), WN2H(DstPort),
+                     AddrFile->Address.Address.IPv4Address,
+                     DstAddress->Address.IPv4Address);
 
         /* Search receive request list to find a match */
         CurrentEntry = AddrFile->ReceiveQueue.Flink;
@@ -115,6 +138,9 @@ DGDeliverData(
                 AddrIsUnspecified(&AddrFile->Address) ||
                 AddrIsUnspecified(DstAddress)))
             {
+                if (mc <= 10)
+                    DPRINT("TCPIP-DG: delivering to matched recv request %p buf=%p sz=%lu\n",
+                             Current, Current->Buffer, Current->BufferSize);
 
                 /* Remove the request from the queue */
                 RemoveEntryList(&Current->ListEntry);
@@ -164,13 +190,25 @@ DGDeliverData(
         PVOID HandlerContext = AddrFile->ReceiveDatagramHandlerContext;
         PVOID OptionsData = NULL;
         INT32 OptionsSize = 0;
+        union
+        {
+            TA_IP_ADDRESS Ip4;
+            TA_IP6_ADDRESS Ip6;
+        } Source;
 
         TI_DbgPrint(MAX_TRACE, ("Calling receive event handler.\n"));
 
+        /* TDI passes the source as a TRANSPORT_ADDRESS, port included */
+        RtlZeroMemory(&Source, sizeof(Source));
+        SourceAddress = &Source;
         if (SrcAddress->Type == IP_ADDRESS_V4)
         {
-            AddressLength = sizeof(IPv4_RAW_ADDRESS);
-            SourceAddress = &SrcAddress->Address.IPv4Address;
+            Source.Ip4.TAAddressCount = 1;
+            Source.Ip4.Address[0].AddressLength = TDI_ADDRESS_LENGTH_IP;
+            Source.Ip4.Address[0].AddressType = TDI_ADDRESS_TYPE_IP;
+            Source.Ip4.Address[0].Address[0].sin_port = SrcPort;
+            Source.Ip4.Address[0].Address[0].in_addr = SrcAddress->Address.IPv4Address;
+            AddressLength = sizeof(Source.Ip4);
             OptionsSize = IPPacket->HeaderSize - sizeof(IPv4_HEADER);
             if (OptionsSize > 0)
             {
@@ -179,8 +217,14 @@ DGDeliverData(
         }
         else /* (Address->Type == IP_ADDRESS_V6) */
         {
-            AddressLength = sizeof(IPv6_RAW_ADDRESS);
-            SourceAddress = SrcAddress->Address.IPv6Address;
+            Source.Ip6.TAAddressCount = 1;
+            Source.Ip6.Address[0].AddressLength = TDI_ADDRESS_LENGTH_IP6;
+            Source.Ip6.Address[0].AddressType = TDI_ADDRESS_TYPE_IP6;
+            Source.Ip6.Address[0].Address[0].sin6_port = SrcPort;
+            RtlCopyMemory(Source.Ip6.Address[0].Address[0].sin6_addr,
+                          SrcAddress->Address.IPv6Address,
+                          sizeof(Source.Ip6.Address[0].Address[0].sin6_addr));
+            AddressLength = sizeof(Source.Ip6);
         }
 
         ReferenceObject(AddrFile);

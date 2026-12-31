@@ -298,3 +298,35 @@ WSASendTo(IN SOCKET s,
     SetLastError(ErrorCode);
     return SOCKET_ERROR;
 }
+
+/*
+ * The control data (which address to send from, packet information) is left
+ * out: afd has no way to pass it on.
+ */
+INT
+WSAAPI
+WSASendMsg(IN SOCKET s,
+           IN LPWSAMSG lpMsg,
+           IN DWORD dwFlags,
+           OUT LPDWORD lpNumberOfBytesSent,
+           IN LPWSAOVERLAPPED lpOverlapped,
+           IN LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
+{
+    DWORD BytesSent;
+
+    if (!lpMsg)
+    {
+        SetLastError(WSAEFAULT);
+        return SOCKET_ERROR;
+    }
+
+    return WSASendTo(s,
+                     lpMsg->lpBuffers,
+                     lpMsg->dwBufferCount,
+                     lpNumberOfBytesSent ? lpNumberOfBytesSent : &BytesSent,
+                     dwFlags,
+                     lpMsg->name,
+                     lpMsg->namelen,
+                     lpOverlapped,
+                     lpCompletionRoutine);
+}

@@ -1,0 +1,567 @@
+/*
+ * PROJECT:     Paw Guard window
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     The small card in the corner
+ *
+ * It only comes up for a good reason. It never takes the keyboard, waits until a full screen
+ * game is over, and doing nothing is always the safe answer.
+ */
+
+#include "guard.h"
+
+#define CARD_CX         352
+#define CARD_PAD        16
+#define CARD_GAP        12          /* to the edge of the screen */
+#define MAX_CARDS       8
+
+#define TIMER_LISTEN    1
+#define TIMER_SLIDE     2
+#define TIMER_AWAY      3
+#define TIMER_MOVIE     4
+
+typedef enum _CARD_ACTION
+{
+    CardClose,
+    CardLetIn,
+    CardKeepOut,
+    CardCheck,
+    CardDetails,
+    CardFine,
+    CardStopIt,
+} CARD_ACTION;
+
+typedef struct _CARD
+{
+    UINT idWhy;                     /* a program that looks odd, else a caught file */
+    ULONG Bark;                     /* the guard dog asks, PAWGUARD_BARK_ */
+    ULONGLONG BarkId;
+    BOOL bFailed;
+    ULONG Level;
+    ULONG Done;
+    WCHAR Name[PAWGUARD_MAX_NAME];
+    WCHAR Path[PAWFW_MAX_PATH];     /* NT path if it looks odd */
+} CARD, *PCARD;
+
+static CARD Cards[MAX_CARDS];       /* the first one is on the screen */
+static ULONG CardCount;
+static BOOL bShown;
+static CANVAS Behind;               /* the blurred screen behind the card */
+static SPOT Spots[4];
+static int SpotCount, Hot = -1;
+static int CardHeight, SlideStep;
+static DWORD dwArrived;             /* since when the card is in its place */
+static RECT rcFinal;
+
+static
+VOID
+AddCard(const CARD *Card)
+{
+    /* When too many come at once, the window has them all */
+    if (CardCount < MAX_CARDS)
+        Cards[CardCount++] = *Card;
+}
+
+/* DRAWING ********************************************************************/
+
+static
+VOID
+CardButton(PCANVAS Canvas, int x, int y, int cx, int cy, UINT idText, LOOK Look, CARD_ACTION Action)
+{
+    RECT rc = { x, y, x + cx, y + cy };
+
+    if (SpotCount < _countof(Spots))
+    {
+        Spots[SpotCount].rc = rc;
+        Spots[SpotCount].Action = Action;
+        SpotCount++;
+    }
+    DrawButton(Canvas, &rc, idText ? Words(idText, NULL, NULL) : L"", Look, Hot == SpotCount - 1, FALSE);
+}
+
+/* Draws the card, or only finds out its height if bDraw is FALSE */
+static
+int
+LayoutCard(PCANVAS Canvas, BOOL bDraw)
+{
+    PCARD Card = &Cards[0];
+    const int xText = CARD_PAD + 56, cxText = CARD_CX - CARD_PAD - 22 - xText;
+    WCHAR szPath[PAWFW_MAX_PATH];
+    PCWSTR Title, Sub;
+    int y = CARD_PAD, cy;
+
+    if (Card->Bark)
+    {
+        BOOL bTool = Card->Bark == PAWGUARD_BARK_DOCUMENT || Card->Bark == PAWGUARD_BARK_HABIT;
+
+        Title = Words(bTool ? IDS_BARK_TOOL : IDS_CARD_ODD, bTool ? Card->Name : FileName(Card->Path), NULL);
+        Sub = Words(Card->bFailed ? IDS_FAILED : IDS_BARK + Card->Bark, NULL, NULL);
+    }
+    else if (Card->idWhy)
+    {
+        FriendlyPath(Card->Path, szPath, _countof(szPath));
+        Title = Words(IDS_CARD_ODD, FileName(szPath), NULL);
+        Sub = Words(Card->idWhy, NULL, NULL);
+    }
+    else
+    {
+        Title = Words(Card->Level == PAWGUARD_LEVEL_SEVERE ? IDS_CARD_SEVERE : IDS_CARD_CAUGHT, NULL, NULL);
+        Sub = Words(Card->Done == PAWGUARD_DONE_LOCKED ? IDS_CARD_CAUGHT_SUB : IDS_CARD_STOPPED_SUB,
+                    FileName(Card->Path), Card->Name);
+    }
+
+    SpotCount = 0;
+    if (bDraw)
+    {
+        if (Card->Bark || Card->idWhy)
+            DrawPicture(Canvas, CARD_PAD, CARD_PAD, Card->Bark ? IDP_DOG : IDP_APP, 44);
+        else
+            DrawMovie(Canvas, CARD_PAD, CARD_PAD, IDP_GLINT_SMALL, 44, SlideStep > 0 ? 0 : MovieFrame(dwArrived));
+        CardButton(Canvas, CARD_CX - 34, 10, 24, 22, 0, LookClose, CardClose);
+    }
+    cy = WordsHeight(Canvas->hdc, cxText, Title, FontHead);
+    if (bDraw)
+    {
+        RECT rc = { xText, y, xText + cxText, y + cy };
+        DrawWords(Canvas, &rc, Title, FontHead, COLOR_WHITE, DT_WORDBREAK);
+    }
+    y += cy + 3;
+    cy = WordsHeight(Canvas->hdc, cxText + 18, Sub, FontText);
+    if (bDraw)
+    {
+        RECT rc = { xText, y, xText + cxText + 18, y + cy };
+        DrawWords(Canvas, &rc, Sub, FontText, COLOR_SOFT, DT_WORDBREAK);
+    }
+    y += cy + 12;
+
+    if (!Card->idWhy && !Card->Bark)
+    {
+        /* Three small bars: how bad it was */
+        static const UINT Levels[] = { IDS_LEVEL_TEST, IDS_LEVEL_LOW, IDS_LEVEL_MEDIUM, IDS_LEVEL_SEVERE };
+        ULONG Level = min(Card->Level, PAWGUARD_LEVEL_SEVERE), i;
+        DWORD Color = Level == PAWGUARD_LEVEL_SEVERE ? COLOR_PINK : COLOR_AMBER;
+
+        if (bDraw)
+        {
+            RECT rc = { CARD_PAD + 114, y, CARD_PAD + 214, y + 18 };
+
+            for (i = 0; i < 3; i++)
+            {
+                RECT rcBar = { CARD_PAD + i * 35, y + 6, CARD_PAD + i * 35 + 30, y + 12 };
+                DrawBox(Canvas, &rcBar, 3, i < Level ? Color : 0xBEA5FF, i < Level ? Color : 0xBEA5FF,
+                        i < Level ? 255 : 60);
+            }
+            DrawWords(Canvas, &rc, Words(Levels[Level], NULL, NULL), FontBold,
+                      Level == PAWGUARD_LEVEL_SEVERE ? COLOR_PINK : COLOR_WHITE, DT_SINGLELINE | DT_VCENTER);
+            if (Level < PAWGUARD_LEVEL_SEVERE)
+                CardButton(Canvas, CARD_CX - CARD_PAD - 76, y, 76, 18, IDS_CARD_DETAILS, LookLink, CardDetails);
+        }
+        y += 18;
+        if (Level == PAWGUARD_LEVEL_SEVERE)
+        {
+            Sub = Words(IDS_CARD_SEVERE_TIP, NULL, NULL);
+            y += 8;
+            cy = WordsHeight(Canvas->hdc, CARD_CX - 2 * CARD_PAD, Sub, FontText);
+            if (bDraw)
+            {
+                RECT rc = { CARD_PAD, y, CARD_CX - CARD_PAD, y + cy };
+                DrawWords(Canvas, &rc, Sub, FontText, COLOR_SOFT, DT_WORDBREAK);
+            }
+            y += cy + 12;
+        }
+    }
+
+    if (Card->Bark)
+    {
+        int cx = (CARD_CX - 2 * CARD_PAD - 9) / 2;
+        UINT idStop = Card->Bark <= PAWGUARD_BARK_SYSTEM ? IDS_BARK_LOCK :
+                      Card->Bark == PAWGUARD_BARK_AUTOSTART ? IDS_BARK_TAKE_OUT : IDS_BARK_CLOSE;
+
+        if (bDraw)
+        {
+            CardButton(Canvas, CARD_PAD, y, cx, 34, IDS_BARK_FINE, LookPlain, CardFine);
+            CardButton(Canvas, CARD_PAD + cx + 9, y, cx, 34, idStop, LookMain, CardStopIt);
+        }
+        y += 34;
+    }
+    else if (Card->idWhy || Card->Level == PAWGUARD_LEVEL_SEVERE)
+    {
+        int cx = (CARD_CX - 2 * CARD_PAD - 9) / 2;
+
+        if (bDraw)
+        {
+            CardButton(Canvas, CARD_PAD, y, cx, 34, Card->idWhy ? IDS_CARD_MINE : IDS_CARD_OK, LookPlain,
+                       Card->idWhy ? CardLetIn : CardClose);
+            CardButton(Canvas, CARD_PAD + cx + 9, y, cx, 34, Card->idWhy ? IDS_KEEP_OUT : IDS_CARD_CHECK, LookMain,
+                       Card->idWhy ? CardKeepOut : CardCheck);
+        }
+        y += 34;
+    }
+    return y + CARD_PAD;
+}
+
+static
+VOID
+PaintCard(HWND hwnd)
+{
+    PAINTSTRUCT ps;
+    CANVAS Canvas;
+    HDC hdc = BeginPaint(hwnd, &ps);
+    RECT rc = { 0, 0, CARD_CX, CardHeight };
+
+    if (bShown && CanvasCreate(&Canvas, hdc, CARD_CX, CardHeight))
+    {
+        if (Behind.hdc)
+            BitBlt(Canvas.hdc, 0, 0, CARD_CX, CardHeight, Behind.hdc, 0, 0, SRCCOPY);
+        DrawGlass(&Canvas, Behind.hdc ? 214 : 255);
+        DrawFrame(&Canvas, &rc, 18, 0xD6C4FF, 130);
+        LayoutCard(&Canvas, TRUE);
+        BitBlt(hdc, 0, 0, CARD_CX, CardHeight, Canvas.hdc, 0, 0, SRCCOPY);
+        CanvasDelete(&Canvas);
+    }
+    EndPaint(hwnd, &ps);
+}
+
+/* COMING AND GOING ***********************************************************/
+
+/* A game or film that fills the whole screen. The desktop does too, but it doesn't count. */
+static
+BOOL
+IsFullScreen(VOID)
+{
+    HWND hwnd = GetForegroundWindow();
+    MONITORINFO Monitor = { sizeof(Monitor) };
+    WCHAR szClass[32];
+    RECT rc;
+
+    if (!hwnd || hwnd == GetDesktopWindow() || hwnd == GetShellWindow() || !GetWindowRect(hwnd, &rc))
+        return FALSE;
+    if (GetClassNameW(hwnd, szClass, _countof(szClass)) &&
+        (!_wcsicmp(szClass, L"Progman") || !_wcsicmp(szClass, L"WorkerW") || !_wcsicmp(szClass, L"Shell_TrayWnd")))
+    {
+        return FALSE;
+    }
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &Monitor))
+        return FALSE;
+    return rc.left <= Monitor.rcMonitor.left && rc.top <= Monitor.rcMonitor.top &&
+           rc.right >= Monitor.rcMonitor.right && rc.bottom >= Monitor.rcMonitor.bottom;
+}
+
+static
+VOID
+ShowNextCard(HWND hwnd)
+{
+    HDC hdcScreen;
+    CANVAS Measure;
+    RECT rcWork;
+
+    if (bShown || !CardCount || IsFullScreen())
+        return;
+
+    hdcScreen = GetDC(NULL);
+    if (CanvasCreate(&Measure, hdcScreen, 1, 1))
+    {
+        CardHeight = LayoutCard(&Measure, FALSE);
+        CanvasDelete(&Measure);
+
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &rcWork, 0);
+        SetRect(&rcFinal, rcWork.right - CARD_GAP - CARD_CX, rcWork.bottom - CARD_GAP - CardHeight,
+                rcWork.right - CARD_GAP, rcWork.bottom - CARD_GAP);
+
+        CanvasDelete(&Behind);
+        if (CanvasCreate(&Behind, hdcScreen, CARD_CX, CardHeight))
+        {
+            BitBlt(Behind.hdc, 0, 0, CARD_CX, CardHeight, hdcScreen, rcFinal.left, rcFinal.top, SRCCOPY);
+            BlurCanvas(&Behind, 12);
+        }
+        SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, CARD_CX + 1, CardHeight + 1, 36, 36), FALSE);
+
+        bShown = TRUE;
+        Hot = -1;
+        SlideStep = 12;
+        SetWindowPos(hwnd, HWND_TOPMOST, rcFinal.left + CARD_CX + CARD_GAP, rcFinal.top, CARD_CX, CardHeight,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetTimer(hwnd, TIMER_SLIDE, 15, NULL);
+
+        /* Good news goes away by itself. A question and a severe one stay. */
+        if (!Cards[0].idWhy && !Cards[0].Bark && Cards[0].Level < PAWGUARD_LEVEL_SEVERE)
+            SetTimer(hwnd, TIMER_AWAY, 9000, NULL);
+    }
+    ReleaseDC(NULL, hdcScreen);
+}
+
+static
+VOID
+CloseCard(HWND hwnd)
+{
+    KillTimer(hwnd, TIMER_SLIDE);
+    KillTimer(hwnd, TIMER_AWAY);
+    KillTimer(hwnd, TIMER_MOVIE);
+    ShowWindow(hwnd, SW_HIDE);
+    bShown = FALSE;
+    if (CardCount)
+        MoveMemory(Cards, Cards + 1, --CardCount * sizeof(Cards[0]));
+}
+
+VOID
+OpenGuardWindow(BOOL bCheck)
+{
+    ShellExecuteW(NULL, NULL, L"rundll32.exe", bCheck ? L"guard.cpl,GuardWindow check" : L"guard.cpl,GuardWindow",
+                  NULL, SW_SHOWNORMAL);
+}
+
+static
+VOID
+CardPressed(HWND hwnd, CARD_ACTION Action)
+{
+    switch (Action)
+    {
+        case CardLetIn:
+        case CardKeepOut:
+            FirewallDecide(Cards[0].Path, Action == CardLetIn ? PAWFW_ALLOW : PAWFW_BLOCK);
+            break;
+
+        case CardCheck:
+        case CardDetails:
+            OpenGuardWindow(Action == CardCheck);
+            break;
+
+        case CardFine:
+        case CardStopIt:
+        {
+            static PAWGUARD_REPLY Reply;
+
+            if (GuardCall(PawGuardAnswerBark, Action == CardStopIt, Cards[0].BarkId, NULL, &Reply) != ERROR_SUCCESS)
+            {
+                /* It may work on the second try, and the small x still closes the card */
+                Cards[0].bFailed = TRUE;
+                InvalidateRect(hwnd, NULL, FALSE);
+                return;
+            }
+            if (Reply.Item.Id)
+                NoteEvent(EventLocked, 0, Reply.Item.Name, Reply.Item.Path);
+            break;
+        }
+
+        case CardClose:
+            break;
+    }
+    CloseCard(hwnd);
+}
+
+/* Asks the firewall and the scanner what is new */
+static
+BOOL
+Listen(VOID)
+{
+    static PAWGUARD_REPLY Reply;
+    PAWFW_QUESTION Question;
+    WCHAR szPath[PAWFW_MAX_PATH];
+    CARD Card;
+
+    while (FirewallCall(IOCTL_PAWFW_NEXT_QUESTION, NULL, 0, &Question, sizeof(Question)))
+    {
+        /* Ordinary programs get a quiet line in the window. The visitor stays outside anyway. */
+        NoteEvent(EventVisitor, 0, NULL, Question.Program);
+        ZeroMemory(&Card, sizeof(Card));
+        FriendlyPath(Question.Program, szPath, _countof(szPath));
+        Card.idWhy = WhyOdd(szPath);
+        if (Card.idWhy)
+        {
+            StringCchCopyW(Card.Path, _countof(Card.Path), Question.Program);
+            AddCard(&Card);
+        }
+    }
+    if (GetLastError() == ERROR_ACCESS_DENIED)
+        return FALSE;       /* not an administrator, nothing to do here */
+
+    while (GuardCall(PawGuardNextAlert, 0, 0, NULL, &Reply) == ERROR_SUCCESS)
+    {
+        BOOL bLocked = Reply.Item.Done == PAWGUARD_DONE_LOCKED;
+
+        NoteEvent(bLocked ? EventLocked : EventStopped, 0, Reply.Item.Name, Reply.Item.Path);
+        ZeroMemory(&Card, sizeof(Card));
+        Card.Level = Reply.Item.Level;
+        Card.Done = Reply.Item.Done;
+        StringCchCopyW(Card.Name, _countof(Card.Name), Reply.Item.Name);
+        StringCchCopyW(Card.Path, _countof(Card.Path), Reply.Item.Path);
+        AddCard(&Card);
+    }
+
+    while (GuardCall(PawGuardNextBark, 0, 0, NULL, &Reply) == ERROR_SUCCESS)
+    {
+        BOOL bTool = Reply.Item.Level == PAWGUARD_BARK_DOCUMENT || Reply.Item.Level == PAWGUARD_BARK_HABIT;
+
+        if (Reply.Item.Level < PAWGUARD_BARK_DISGUISE || Reply.Item.Level > PAWGUARD_BARK_AUTOSTART)
+            continue;
+        NoteEvent(EventBark, Reply.Item.Level, Reply.Item.Name, bTool ? Reply.Item.Name : Reply.Item.Path);
+        ZeroMemory(&Card, sizeof(Card));
+        Card.Bark = Reply.Item.Level;
+        Card.BarkId = Reply.Item.Id;
+        StringCchCopyW(Card.Name, _countof(Card.Name), Reply.Item.Name);
+        StringCchCopyW(Card.Path, _countof(Card.Path), Reply.Item.Path);
+        AddCard(&Card);
+    }
+    return TRUE;
+}
+
+static
+LRESULT
+CALLBACK
+CardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    POINT pt;
+    int i, New = -1;
+
+    switch (uMsg)
+    {
+        case WM_CREATE:
+            SetTimer(hwnd, TIMER_LISTEN, 1000, NULL);
+            return 0;
+
+        case WM_TIMER:
+            if (wParam == TIMER_LISTEN)
+            {
+                if (!Listen())
+                    DestroyWindow(hwnd);
+                else
+                    ShowNextCard(hwnd);
+            }
+            else if (wParam == TIMER_SLIDE)
+            {
+                /* Fast at first, then slower */
+                SlideStep--;
+                SetWindowPos(hwnd, NULL, rcFinal.left + (CARD_CX + CARD_GAP) * SlideStep * SlideStep / 144, rcFinal.top,
+                             0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                if (SlideStep <= 0)
+                {
+                    KillTimer(hwnd, TIMER_SLIDE);
+                    dwArrived = GetTickCount();
+                    if (!Cards[0].idWhy && !Cards[0].Bark)
+                        SetTimer(hwnd, TIMER_MOVIE, MOVIE_FRAME_MS, NULL);
+                }
+            }
+            else if (wParam == TIMER_MOVIE)
+            {
+                /* Light runs over the shield, once */
+                RECT rc = { CARD_PAD - 2, CARD_PAD - 2, CARD_PAD + 46, CARD_PAD + 46 };
+
+                if (MovieFrame(dwArrived) >= MOVIE_FRAMES - 1)
+                    KillTimer(hwnd, TIMER_MOVIE);
+                InvalidateRect(hwnd, &rc, FALSE);
+            }
+            else if (wParam == TIMER_AWAY && Hot < 0)
+            {
+                CloseCard(hwnd);
+            }
+            return 0;
+
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+
+        case WM_ERASEBKGND:
+            return 1;
+
+        case WM_PAINT:
+            PaintCard(hwnd);
+            return 0;
+
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONUP:
+            pt.x = (short)LOWORD(lParam);
+            pt.y = (short)HIWORD(lParam);
+            for (i = 0; i < SpotCount; i++)
+            {
+                if (PtInRect(&Spots[i].rc, pt))
+                    New = i;
+            }
+            if (uMsg == WM_LBUTTONUP)
+            {
+                if (New >= 0)
+                    CardPressed(hwnd, Spots[New].Action);
+            }
+            else if (New != Hot)
+            {
+                TRACKMOUSEEVENT Track = { sizeof(Track), TME_LEAVE, hwnd, 0 };
+
+                TrackMouseEvent(&Track);
+                Hot = New;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+
+        case WM_MOUSELEAVE:
+            Hot = -1;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+
+        case WM_DESTROY:
+            CanvasDelete(&Behind);
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
+/* Started at logon: rundll32 guard.cpl,GuardWatch */
+VOID
+CALLBACK
+GuardWatchW(HWND hwndParent, HINSTANCE hInst, LPWSTR pszCmdLine, int nCmdShow)
+{
+    WNDCLASSW wc;
+    HANDLE hMutex;
+    HWND hwnd;
+    MSG msg;
+
+    /* One per desktop is enough */
+    hMutex = CreateMutexW(NULL, FALSE, L"Local\\PawGuardWatch");
+    if (hMutex && GetLastError() != ERROR_ALREADY_EXISTS)
+    {
+        ZeroMemory(&wc, sizeof(wc));
+        wc.lpfnWndProc = CardWndProc;
+        wc.hInstance = hApplet;
+        wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+        wc.lpszClassName = L"PawGuardCard";
+        RegisterClassW(&wc);
+
+        hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName,
+                               Words(IDS_CPLNAME, NULL, NULL), WS_POPUP, 0, 0, CARD_CX, 100, NULL, NULL, hApplet, NULL);
+        while (hwnd && GetMessageW(&msg, NULL, 0, 0) > 0)
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    if (hMutex)
+        CloseHandle(hMutex);
+}
+
+/* rundll32 guard.cpl,GuardWindow [check] */
+VOID
+CALLBACK
+GuardWindowW(HWND hwndParent, HINSTANCE hInst, LPWSTR pszCmdLine, int nCmdShow)
+{
+    ShowGuardWindow(NULL, pszCmdLine && !_wcsicmp(pszCmdLine, L"check"), NULL);
+}
+
+/* rundll32 guard.cpl,GuardCloud "C:\a file.exe" */
+VOID
+WINAPI
+GuardCloudW(HWND hwndParent, HINSTANCE hInst, LPWSTR pszCmdLine, int nCmdShow)
+{
+    WCHAR szPath[PAWGUARD_MAX_PATH];
+    PWSTR End;
+
+    if (!pszCmdLine)
+        return;
+    while (*pszCmdLine == L' ')
+        pszCmdLine++;
+    if (*pszCmdLine == L'"')
+        pszCmdLine++;
+    if (FAILED(StringCchCopyW(szPath, _countof(szPath), pszCmdLine)))
+        return;
+    End = szPath + wcslen(szPath);
+    while (End > szPath && (End[-1] == L'"' || End[-1] == L' '))
+        *--End = 0;
+    if (szPath[0])
+        ShowGuardWindow(NULL, FALSE, szPath);
+}

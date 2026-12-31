@@ -435,7 +435,7 @@ SharedFace_Create(FT_Face Face, PSHARED_MEM Memory)
 }
 
 static PSHARED_MEM
-SharedMem_Create(PBYTE Buffer, ULONG BufferSize, BOOL IsMapping)
+SharedMem_Create(PBYTE Buffer, ULONG BufferSize, SHARED_MEM_TYPE Type)
 {
     PSHARED_MEM Ptr;
     Ptr = ExAllocatePoolWithTag(PagedPool, sizeof(SHARED_MEM), TAG_FONT);
@@ -444,8 +444,8 @@ SharedMem_Create(PBYTE Buffer, ULONG BufferSize, BOOL IsMapping)
         Ptr->Buffer = Buffer;
         Ptr->BufferSize = BufferSize;
         Ptr->RefCount = 1;
-        Ptr->IsMapping = IsMapping;
-        DPRINT("Creating SharedMem for %p (%i, %p)\n", Buffer, IsMapping, Ptr);
+        Ptr->Type = Type;
+        DPRINT("Creating SharedMem for %p (%i, %p)\n", Buffer, Type, Ptr);
     }
     return Ptr;
 }
@@ -503,11 +503,15 @@ static void SharedMem_Release(PSHARED_MEM Ptr)
     --Ptr->RefCount;
     if (Ptr->RefCount == 0)
     {
-        DPRINT("Releasing SharedMem for %p (%i, %p)\n", Ptr->Buffer, Ptr->IsMapping, Ptr);
-        if (Ptr->IsMapping)
+        DPRINT("Releasing SharedMem for %p (%i, %p)\n", Ptr->Buffer, Ptr->Type, Ptr);
+        if (Ptr->Type == SharedMemMapping)
+        {
             MmUnmapViewInSystemSpace(Ptr->Buffer);
+        }
         else
+        {
             ExFreePoolWithTag(Ptr->Buffer, TAG_FONT);
+        }
         ExFreePoolWithTag(Ptr, TAG_FONT);
     }
 }
@@ -530,7 +534,20 @@ SharedFace_Release(PSHARED_FACE Ptr, BOOL bDoLock)
     ASSERT(Ptr->RefCount > 0);
 
     if (Ptr->RefCount <= 0)
+    {
+        /*
+         * Leaving from here has to undo the lock taken above, and the assert
+         * on the line before is no substitute for doing so: it is compiled out
+         * of a release build, so there the count simply arrives at zero and
+         * this returns still holding the FreeType lock. That lock is a single
+         * global one, so every glyph the system draws afterwards waits on it,
+         * for ever.
+         */
+        if (bDoLock)
+            IntUnLockFreeType();
+
         return;
+    }
 
     --Ptr->RefCount;
     if (Ptr->RefCount == 0)
@@ -1374,27 +1391,56 @@ FontLink_Chain_Populate(
  *
  * Search the system font directory and adds each font found.
  */
+static BOOLEAN
+IntIsFontFileName(_In_ PCUNICODE_STRING FileName)
+{
+    ULONG i;
+    UNICODE_STRING Extension;
+    static const UNICODE_STRING FontExtensions[] =
+    {
+        RTL_CONSTANT_STRING(L".ttf"),
+        RTL_CONSTANT_STRING(L".ttc"),
+        RTL_CONSTANT_STRING(L".otf"),
+        RTL_CONSTANT_STRING(L".otc"),
+        RTL_CONSTANT_STRING(L".fon"),
+        RTL_CONSTANT_STRING(L".fnt")
+    };
+
+    for (i = 0; i < _countof(FontExtensions); ++i)
+    {
+        if (FileName->Length < FontExtensions[i].Length)
+            continue;
+
+        Extension.Buffer = (PWSTR)((ULONG_PTR)FileName->Buffer +
+                                   FileName->Length -
+                                   FontExtensions[i].Length);
+        Extension.Length = Extension.MaximumLength = FontExtensions[i].Length;
+        if (RtlEqualUnicodeString(&Extension, &FontExtensions[i], TRUE))
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
 VOID FASTCALL
 IntLoadSystemFonts(VOID)
 {
+    typedef struct _FONT_LOAD_ENTRY
+    {
+        LIST_ENTRY ListEntry;
+        UNICODE_STRING FileName;
+    } FONT_LOAD_ENTRY, *PFONT_LOAD_ENTRY;
+
     OBJECT_ATTRIBUTES ObjectAttributes;
-    UNICODE_STRING Directory, FileName, TempString;
+    UNICODE_STRING Directory, TempString;
     IO_STATUS_BLOCK Iosb;
     HANDLE hDirectory;
     BYTE *DirInfoBuffer;
     PFILE_DIRECTORY_INFORMATION DirInfo;
+    LIST_ENTRY FontFileList;
+    PFONT_LOAD_ENTRY FontEntry;
     BOOLEAN bRestartScan = TRUE;
     NTSTATUS Status;
-    INT i;
-    static UNICODE_STRING SearchPatterns[] =
-    {
-        RTL_CONSTANT_STRING(L"*.ttf"),
-        RTL_CONSTANT_STRING(L"*.ttc"),
-        RTL_CONSTANT_STRING(L"*.otf"),
-        RTL_CONSTANT_STRING(L"*.otc"),
-        RTL_CONSTANT_STRING(L"*.fon"),
-        RTL_CONSTANT_STRING(L"*.fnt")
-    };
     static UNICODE_STRING IgnoreFiles[] =
     {
         RTL_CONSTANT_STRING(L"."),
@@ -1402,6 +1448,7 @@ IntLoadSystemFonts(VOID)
     };
 
     RtlInitUnicodeString(&Directory, L"\\SystemRoot\\Fonts\\");
+    InitializeListHead(&FontFileList);
 
     InitializeObjectAttributes(
         &ObjectAttributes,
@@ -1420,83 +1467,86 @@ IntLoadSystemFonts(VOID)
 
     if (NT_SUCCESS(Status))
     {
-        for (i = 0; i < _countof(SearchPatterns); ++i)
+        DirInfoBuffer = ExAllocatePoolWithTag(PagedPool, 0x4000, TAG_FONT);
+        if (DirInfoBuffer == NULL)
         {
-            DirInfoBuffer = ExAllocatePoolWithTag(PagedPool, 0x4000, TAG_FONT);
-            if (DirInfoBuffer == NULL)
-            {
-                ZwClose(hDirectory);
-                return;
-            }
+            ZwClose(hDirectory);
+            return;
+        }
 
-            FileName.Buffer = ExAllocatePoolWithTag(PagedPool, MAX_PATH * sizeof(WCHAR), TAG_FONT);
-            if (FileName.Buffer == NULL)
-            {
-                ExFreePoolWithTag(DirInfoBuffer, TAG_FONT);
-                ZwClose(hDirectory);
-                return;
-            }
-            FileName.Length = 0;
-            FileName.MaximumLength = MAX_PATH * sizeof(WCHAR);
+        while (1)
+        {
+            Status = ZwQueryDirectoryFile(
+                         hDirectory,
+                         NULL,
+                         NULL,
+                         NULL,
+                         &Iosb,
+                         DirInfoBuffer,
+                         0x4000,
+                         FileDirectoryInformation,
+                         FALSE,
+                         NULL,
+                         bRestartScan);
 
+            if (!NT_SUCCESS(Status) || Status == STATUS_NO_MORE_FILES)
+                break;
+
+            DirInfo = (PFILE_DIRECTORY_INFORMATION)DirInfoBuffer;
             while (1)
             {
-                Status = ZwQueryDirectoryFile(
-                             hDirectory,
-                             NULL,
-                             NULL,
-                             NULL,
-                             &Iosb,
-                             DirInfoBuffer,
-                             0x4000,
-                             FileDirectoryInformation,
-                             FALSE,
-                             &SearchPatterns[i],
-                             bRestartScan);
+                SIZE_T ign;
 
-                if (!NT_SUCCESS(Status) || Status == STATUS_NO_MORE_FILES)
+                TempString.Buffer = DirInfo->FileName;
+                TempString.Length = TempString.MaximumLength = DirInfo->FileNameLength;
+
+                /* Should we ignore this file? */
+                for (ign = 0; ign < _countof(IgnoreFiles); ++ign)
                 {
-                    break;
-                }
-
-                DirInfo = (PFILE_DIRECTORY_INFORMATION)DirInfoBuffer;
-                while (1)
-                {
-                    SIZE_T ign;
-
-                    TempString.Buffer = DirInfo->FileName;
-                    TempString.Length = TempString.MaximumLength = DirInfo->FileNameLength;
-
-                    /* Should we ignore this file? */
-                    for (ign = 0; ign < _countof(IgnoreFiles); ++ign)
-                    {
-                        /* Yes.. */
-                        if (RtlEqualUnicodeString(IgnoreFiles + ign, &TempString, FALSE))
-                            break;
-                    }
-
-                    /* If we tried all Ignore patterns and there was no match, try to create a font */
-                    if (ign == _countof(IgnoreFiles))
-                    {
-                        RtlCopyUnicodeString(&FileName, &Directory);
-                        RtlAppendUnicodeStringToString(&FileName, &TempString);
-                        if (!IntGdiAddFontResourceEx(&FileName, 1, 0, AFRX_WRITE_REGISTRY))
-                            DPRINT1("ERR: Failed to load %wZ\n", &FileName);
-                    }
-
-                    if (DirInfo->NextEntryOffset == 0)
+                    /* Yes.. */
+                    if (RtlEqualUnicodeString(IgnoreFiles + ign, &TempString, FALSE))
                         break;
-
-                    DirInfo = (PFILE_DIRECTORY_INFORMATION)((ULONG_PTR)DirInfo + DirInfo->NextEntryOffset);
                 }
 
-                bRestartScan = FALSE;
+                /* If we tried all Ignore patterns and there was no match, queue the font path */
+                if (ign == _countof(IgnoreFiles) && IntIsFontFileName(&TempString))
+                {
+                    SIZE_T Length = Directory.Length + TempString.Length + sizeof(UNICODE_NULL);
+
+                    FontEntry = ExAllocatePoolWithTag(PagedPool, sizeof(*FontEntry) + Length, TAG_FONT);
+                    if (FontEntry)
+                    {
+                        RtlInitEmptyUnicodeString(&FontEntry->FileName,
+                                                  (PWSTR)(FontEntry + 1),
+                                                  Length);
+                        RtlAppendUnicodeStringToString(&FontEntry->FileName, &Directory);
+                        RtlAppendUnicodeStringToString(&FontEntry->FileName, &TempString);
+                        InsertTailList(&FontFileList, &FontEntry->ListEntry);
+                    }
+                }
+
+                if (DirInfo->NextEntryOffset == 0)
+                    break;
+
+                DirInfo = (PFILE_DIRECTORY_INFORMATION)((ULONG_PTR)DirInfo + DirInfo->NextEntryOffset);
             }
 
-            ExFreePoolWithTag(FileName.Buffer, TAG_FONT);
-            ExFreePoolWithTag(DirInfoBuffer, TAG_FONT);
+            bRestartScan = FALSE;
         }
+
+        ExFreePoolWithTag(DirInfoBuffer, TAG_FONT);
         ZwClose(hDirectory);
+    }
+
+    while (!IsListEmpty(&FontFileList))
+    {
+        INT FontCount;
+
+        FontEntry = CONTAINING_RECORD(RemoveHeadList(&FontFileList), FONT_LOAD_ENTRY, ListEntry);
+        FontCount = IntGdiAddFontResourceEx(&FontEntry->FileName, 1, 0, AFRX_WRITE_REGISTRY);
+        if (!FontCount)
+            DPRINT1("ERR: Failed to load %wZ\n", &FontEntry->FileName);
+        ExFreePoolWithTag(FontEntry, TAG_FONT);
     }
 }
 
@@ -2005,16 +2055,16 @@ IntGdiAddFontResourceSingle(
     HANDLE FileHandle;
     PVOID Buffer = NULL;
     IO_STATUS_BLOCK Iosb;
-    PVOID SectionObject;
-    SIZE_T ViewSize = 0, Length;
-    LARGE_INTEGER SectionSize;
+    SIZE_T Length;
+    ULONG FileSize;
+    ULONG BytesRead = 0;
     OBJECT_ATTRIBUTES ObjectAttributes;
+    FILE_STANDARD_INFORMATION FileInfo;
     GDI_LOAD_FONT LoadFont;
     INT FontCount;
     HANDLE KeyHandle;
     UNICODE_STRING PathName;
     LPWSTR pszBuffer;
-    PFILE_OBJECT FileObject;
     static const UNICODE_STRING TrueTypePostfix = RTL_CONSTANT_STRING(L" (TrueType)");
 
     /* Build PathName */
@@ -2045,7 +2095,7 @@ IntGdiAddFontResourceSingle(
                  &ObjectAttributes,
                  &Iosb,
                  FILE_SHARE_READ,
-                 FILE_SYNCHRONOUS_IO_NONALERT);
+                 FILE_SYNCHRONOUS_IO_NONALERT | FILE_NO_INTERMEDIATE_BUFFERING);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Could not load font file: %wZ\n", &PathName);
@@ -2053,57 +2103,90 @@ IntGdiAddFontResourceSingle(
         return 0;
     }
 
-    Status = ObReferenceObjectByHandle(FileHandle, FILE_READ_DATA, NULL,
-                                       KernelMode, (PVOID*)&FileObject, NULL);
+    RtlZeroMemory(&FileInfo, sizeof(FileInfo));
+    Status = ZwQueryInformationFile(FileHandle,
+                                    &Iosb,
+                                    &FileInfo,
+                                    sizeof(FileInfo),
+                                    FileStandardInformation);
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("ObReferenceObjectByHandle failed.\n");
+        DPRINT1("Could not query font file: %wZ\n", &PathName);
         ZwClose(FileHandle);
         RtlFreeUnicodeString(&PathName);
         return 0;
     }
 
-    SectionSize.QuadPart = 0LL;
-    Status = MmCreateSection(&SectionObject,
-                             STANDARD_RIGHTS_REQUIRED | SECTION_QUERY | SECTION_MAP_READ,
-                             NULL, &SectionSize, PAGE_READONLY,
-                             SEC_COMMIT, FileHandle, FileObject);
-    if (!NT_SUCCESS(Status))
+    if (FileInfo.EndOfFile.QuadPart <= 0 || FileInfo.EndOfFile.HighPart != 0)
     {
-        DPRINT1("Could not map file: %wZ\n", &PathName);
+        DPRINT1("Invalid font file size: %wZ\n", &PathName);
         ZwClose(FileHandle);
-        ObDereferenceObject(FileObject);
         RtlFreeUnicodeString(&PathName);
         return 0;
     }
+
+    FileSize = FileInfo.EndOfFile.LowPart;
+    Buffer = ExAllocatePoolWithTag(PagedPool, FileSize, TAG_FONT);
+    if (!Buffer)
+    {
+        ZwClose(FileHandle);
+        RtlFreeUnicodeString(&PathName);
+        return 0;
+    }
+
+    while (BytesRead < FileSize)
+    {
+        ULONG ChunkSize = min(FileSize - BytesRead, 0x10000);
+        LARGE_INTEGER ByteOffset;
+
+        ByteOffset.QuadPart = BytesRead;
+        Status = ZwReadFile(FileHandle,
+                            NULL,
+                            NULL,
+                            NULL,
+                            &Iosb,
+                            (PBYTE)Buffer + BytesRead,
+                            ChunkSize,
+                            &ByteOffset,
+                            NULL);
+        if (!NT_SUCCESS(Status) || !NT_SUCCESS(Iosb.Status) || Iosb.Information != ChunkSize)
+        {
+            DPRINT1("Could not read font file: %wZ (status 0x%lx, iosb 0x%lx, read %Iu/%lu)\n",
+                    &PathName,
+                    Status,
+                    Iosb.Status,
+                    Iosb.Information,
+                    ChunkSize);
+            ExFreePoolWithTag(Buffer, TAG_FONT);
+            ZwClose(FileHandle);
+            RtlFreeUnicodeString(&PathName);
+            return 0;
+        }
+
+        BytesRead += ChunkSize;
+    }
+
     ZwClose(FileHandle);
-
-    Status = MmMapViewInSystemSpace(SectionObject, &Buffer, &ViewSize);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("Could not map file: %wZ\n", &PathName);
-        ObDereferenceObject(SectionObject);
-        ObDereferenceObject(FileObject);
-        RtlFreeUnicodeString(&PathName);
-        return 0;
-    }
 
     RtlZeroMemory(&LoadFont, sizeof(LoadFont));
     LoadFont.pFileName          = &PathName;
-    LoadFont.Memory             = SharedMem_Create(Buffer, ViewSize, TRUE);
+    LoadFont.Memory             = SharedMem_Create(Buffer, FileSize, SharedMemBuffer);
     LoadFont.Characteristics    = Characteristics;
     RtlInitUnicodeString(&LoadFont.RegValueName, NULL);
     LoadFont.CharSet            = DEFAULT_CHARSET;
+    if (!LoadFont.Memory)
+    {
+        ExFreePoolWithTag(Buffer, TAG_FONT);
+        RtlFreeUnicodeString(&PathName);
+        return 0;
+    }
+
     FontCount = IntGdiLoadFontByIndexFromMemory(&LoadFont, -1);
 
     /* Release our copy */
     IntLockFreeType();
     SharedMem_Release(LoadFont.Memory);
     IntUnLockFreeType();
-
-    ObDereferenceObject(SectionObject);
-
-    ObDereferenceObject(FileObject);
 
     /* Save the loaded font name into the registry */
     if (FontCount > 0 && (dwFlags & AFRX_WRITE_REGISTRY))
@@ -2275,10 +2358,13 @@ IntGdiRemoveFontResourceSingle(
 {
     BOOL ret = FALSE;
     UNICODE_STRING PathName;
+    LIST_ENTRY RemovedList;
     PLIST_ENTRY CurrentEntry, NextEntry;
+    PLIST_ENTRY FontListHead;
     PFONT_ENTRY FontEntry;
     PFONTGDI FontGDI;
-    PWSTR pszBuffer, pszFileTitle;
+    PPROCESSINFO Win32Process = NULL;
+    PWSTR pszBuffer, pszFileTitle, pszFontFileTitle;
     SIZE_T Length;
     NTSTATUS Status;
 
@@ -2311,10 +2397,23 @@ IntGdiRemoveFontResourceSingle(
         return FALSE; /* Failure */
     }
 
+    InitializeListHead(&RemovedList);
+
     /* Delete font entries that matches PathName */
     IntLockFreeType();
-    for (CurrentEntry = g_FontListHead.Flink;
-         CurrentEntry != &g_FontListHead;
+    if (dwFlags & FR_PRIVATE)
+    {
+        Win32Process = PsGetCurrentProcessWin32Process();
+        IntLockProcessPrivateFonts(Win32Process);
+        FontListHead = &Win32Process->PrivateFontListHead;
+    }
+    else
+    {
+        FontListHead = &g_FontListHead;
+    }
+
+    for (CurrentEntry = FontListHead->Flink;
+         CurrentEntry != FontListHead;
          CurrentEntry = NextEntry)
     {
         FontEntry = CONTAINING_RECORD(CurrentEntry, FONT_ENTRY, ListEntry);
@@ -2322,16 +2421,29 @@ IntGdiRemoveFontResourceSingle(
 
         FontGDI = FontEntry->Font;
         ASSERT(FontGDI);
-        if (FontGDI->Filename && _wcsicmp(FontGDI->Filename, pszFileTitle) == 0)
+        pszFontFileTitle = FontGDI->Filename ? PathFindFileNameW(FontGDI->Filename) : NULL;
+        if (FontGDI->Filename &&
+            (_wcsicmp(FontGDI->Filename, PathName.Buffer) == 0 ||
+             (pszFontFileTitle && _wcsicmp(pszFontFileTitle, pszFileTitle) == 0) ||
+             _wcsicmp(FontGDI->Filename, pszFileTitle) == 0))
         {
             RemoveEntryList(&FontEntry->ListEntry);
-            CleanupFontEntry(FontEntry);
+            InsertTailList(&RemovedList, &FontEntry->ListEntry);
             if (dwFlags & AFRX_WRITE_REGISTRY)
                 IntDeleteRegFontEntries(pszFileTitle, dwFlags);
             ret = TRUE;
         }
     }
+    if (Win32Process)
+        IntUnLockProcessPrivateFonts(Win32Process);
     IntUnLockFreeType();
+
+    while (!IsListEmpty(&RemovedList))
+    {
+        CurrentEntry = RemoveHeadList(&RemovedList);
+        FontEntry = CONTAINING_RECORD(CurrentEntry, FONT_ENTRY, ListEntry);
+        CleanupFontEntry(FontEntry);
+    }
 
     RtlFreeUnicodeString(&PathName);
     return ret;
@@ -2542,7 +2654,7 @@ IntGdiAddFontMemResource(PVOID Buffer, DWORD dwSize, PDWORD pNumAdded)
     RtlCopyMemory(BufferCopy, Buffer, dwSize);
 
     RtlZeroMemory(&LoadFont, sizeof(LoadFont));
-    LoadFont.Memory             = SharedMem_Create(BufferCopy, dwSize, FALSE);
+    LoadFont.Memory             = SharedMem_Create(BufferCopy, dwSize, SharedMemBuffer);
     LoadFont.Characteristics    = FR_PRIVATE | FR_NOT_ENUM;
     RtlInitUnicodeString(&LoadFont.RegValueName, NULL);
     FaceCount = IntGdiLoadFontByIndexFromMemory(&LoadFont, -1);
@@ -2721,11 +2833,13 @@ IntGetFontRenderMode(LOGFONTW *logfont)
     case DRAFT_QUALITY:
         return FT_RENDER_MODE_LIGHT;
     case CLEARTYPE_QUALITY:
-        if (!gspv.bFontSmoothing)
-            break;
-        if (!gspv.uiFontSmoothingType)
-            break;
-        return FT_RENDER_MODE_LCD;
+        /*
+         * FIXME: FT_RENDER_MODE_LCD gives a mask of three bytes per pixel, one for
+         * each color, but the glyphs are drawn with one byte per pixel. That made
+         * the letters three times too wide. Use plain smoothing until the drawing
+         * code can blend the colors separately.
+         */
+        break;
     }
     return FT_RENDER_MODE_NORMAL;
 }
@@ -3305,10 +3419,12 @@ IntGetFontLocalizedName(PUNICODE_STRING pNameW, PSHARED_FACE SharedFace,
     FT_Error Error;
     NTSTATUS Status = STATUS_NOT_FOUND;
     ANSI_STRING AnsiName;
+    UNICODE_STRING LocalName;
     PSHARED_FACE_CACHE Cache;
     FT_Face Face = SharedFace->Face;
 
-    RtlFreeUnicodeString(pNameW);
+    ASSERT(pNameW->Buffer == NULL);
+    RtlInitUnicodeString(&LocalName, NULL);
 
     /* select cache */
     if (PRIMARYLANGID(LangID) == LANG_ENGLISH)
@@ -3385,17 +3501,21 @@ IntGetFontLocalizedName(PUNICODE_STRING pNameW, PSHARED_FACE SharedFace,
             Tmp.Buffer = (PWCH)Name.string;
             Tmp.Length = Tmp.MaximumLength = Name.string_len;
 
-            pNameW->Length = 0;
-            pNameW->MaximumLength = Name.string_len + sizeof(WCHAR);
-            pNameW->Buffer = ExAllocatePoolWithTag(PagedPool, pNameW->MaximumLength, TAG_USTR);
+            LocalName.Length = 0;
+            LocalName.MaximumLength = Name.string_len + sizeof(WCHAR);
+            LocalName.Buffer = ExAllocatePoolWithTag(PagedPool, LocalName.MaximumLength, TAG_USTR);
 
-            if (pNameW->Buffer)
+            if (LocalName.Buffer)
             {
-                Status = RtlAppendUnicodeStringToString(pNameW, &Tmp);
+                Status = RtlAppendUnicodeStringToString(&LocalName, &Tmp);
                 if (Status == STATUS_SUCCESS)
                 {
                     /* Convert UTF-16 big endian to little endian */
-                    IntSwapEndian(pNameW->Buffer, pNameW->Length);
+                    IntSwapEndian(LocalName.Buffer, LocalName.Length);
+                }
+                else
+                {
+                    RtlFreeUnicodeString(&LocalName);
                 }
             }
             else
@@ -3407,16 +3527,18 @@ IntGetFontLocalizedName(PUNICODE_STRING pNameW, PSHARED_FACE SharedFace,
 
     if (!NT_SUCCESS(Status))
     {
+        RtlFreeUnicodeString(&LocalName);
+
         /* defaulted */
         if (NameID == TT_NAME_ID_FONT_SUBFAMILY)
         {
             RtlInitAnsiString(&AnsiName, Face->style_name);
-            Status = RtlAnsiStringToUnicodeString(pNameW, &AnsiName, TRUE);
+            Status = RtlAnsiStringToUnicodeString(&LocalName, &AnsiName, TRUE);
         }
         else
         {
             RtlInitAnsiString(&AnsiName, Face->family_name);
-            Status = RtlAnsiStringToUnicodeString(pNameW, &AnsiName, TRUE);
+            Status = RtlAnsiStringToUnicodeString(&LocalName, &AnsiName, TRUE);
         }
     }
 
@@ -3427,14 +3549,16 @@ IntGetFontLocalizedName(PUNICODE_STRING pNameW, PSHARED_FACE SharedFace,
         {
             ASSERT_FREETYPE_LOCK_HELD();
             if (!Cache->FontFamily.Buffer)
-                IntDuplicateUnicodeString(pNameW, &Cache->FontFamily);
+                IntDuplicateUnicodeString(&LocalName, &Cache->FontFamily);
         }
         else if (NameID == TT_NAME_ID_FULL_NAME)
         {
             ASSERT_FREETYPE_LOCK_HELD();
             if (!Cache->FullName.Buffer)
-                IntDuplicateUnicodeString(pNameW, &Cache->FullName);
+                IntDuplicateUnicodeString(&LocalName, &Cache->FullName);
         }
+
+        *pNameW = LocalName;
     }
 
     return Status;
@@ -4452,8 +4576,9 @@ ftGdiGetGlyphOutline(
     DWORD width, height, pitch, needed = 0;
     FT_Bitmap ft_bitmap;
     FT_Error error;
+    FT_Glyph_Metrics metrics;
     INT left, right, top = 0, bottom = 0;
-    FT_Int load_flags = FT_LOAD_DEFAULT | FT_LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH;
+    FT_Int load_flags = FT_LOAD_DEFAULT;
     FLOATOBJ eM11, widthRatio, eTemp;
     FT_Matrix mat, transMat = identityMat;
     BOOL needsTransform = FALSE;
@@ -4488,6 +4613,13 @@ ftGdiGetGlyphOutline(
     plf = &TextObj->logfont.elfEnumLogfontEx.elfLogFont;
     aveWidth = FT_IS_SCALABLE(ft_face) ? abs(plf->lfWidth) : 0;
     orientation = FT_IS_SCALABLE(ft_face) ? plf->lfOrientation : 0;
+
+    if (pmat2)
+    {
+        static const MAT2 identityMat2 = { {0, 1}, {0, 0}, {0, 0}, {0, 1} };
+        if (RtlEqualMemory(pmat2, &identityMat2, sizeof(identityMat2)))
+            pmat2 = NULL;
+    }
 
     ASSERT_FREETYPE_LOCK_NOT_HELD();
     Size = IntGetOutlineTextMetrics(FontGDI, 0, NULL, FALSE);
@@ -4540,15 +4672,40 @@ ftGdiGetGlyphOutline(
         iFormat &= ~GGO_UNHINTED;
     }
 
-    error = FT_Load_Glyph(ft_face, glyph_index, load_flags);
-    IntUnLockFreeType();
-
+    error = FT_Load_Glyph(ft_face, glyph_index,
+                          (load_flags & FT_LOAD_NO_HINTING) ? load_flags : (load_flags | FT_LOAD_PEDANTIC));
+    if (error && !(load_flags & FT_LOAD_NO_HINTING))
+    {
+        load_flags |= FT_LOAD_NO_HINTING;
+        error = FT_Load_Glyph(ft_face, glyph_index, load_flags);
+    }
     if (error)
     {
         DPRINT1("WARNING: Failed to load and render glyph! [index: %u]\n", glyph_index);
+        IntUnLockFreeType();
         ExFreePoolWithTag(potm, GDITAG_TEXT);
         return GDI_ERROR;
     }
+
+    metrics = ft_face->glyph->metrics;
+    if (potm)
+    {
+        LONG topLimit = potm->otmTextMetrics.tmAscent << 6;
+        LONG bottomLimit = -(potm->otmTextMetrics.tmDescent << 6);
+        LONG glyphTop = min(metrics.horiBearingY, topLimit);
+        LONG glyphBottom = max(metrics.horiBearingY - metrics.height, bottomLimit);
+
+        if (glyphTop < glyphBottom)
+        {
+            LONG tmp = glyphTop;
+            glyphTop = glyphBottom;
+            glyphBottom = tmp;
+        }
+
+        metrics.horiBearingY = glyphTop;
+        metrics.height = glyphTop - glyphBottom;
+    }
+    IntUnLockFreeType();
 
     FLOATOBJ_Set1(&widthRatio);
     if (aveWidth && potm)
@@ -4560,19 +4717,19 @@ ftGdiGetGlyphOutline(
     }
 
     //left = (INT)(ft_face->glyph->metrics.horiBearingX * widthRatio) & -64;
-    FLOATOBJ_SetLong(&eTemp, ft_face->glyph->metrics.horiBearingX);
+    FLOATOBJ_SetLong(&eTemp, metrics.horiBearingX);
     FLOATOBJ_Mul(&eTemp, &widthRatio);
     left = FLOATOBJ_GetLong(&eTemp) & -64;
 
     //right = (INT)((ft_face->glyph->metrics.horiBearingX +
     //               ft_face->glyph->metrics.width) * widthRatio + 63) & -64;
-    FLOATOBJ_SetLong(&eTemp, ft_face->glyph->metrics.horiBearingX * ft_face->glyph->metrics.width);
+    FLOATOBJ_SetLong(&eTemp, metrics.horiBearingX + metrics.width);
     FLOATOBJ_Mul(&eTemp, &widthRatio);
     FLOATOBJ_AddLong(&eTemp, 63);
     right = FLOATOBJ_GetLong(&eTemp) & -64;
 
     //adv = (INT)((ft_face->glyph->metrics.horiAdvance * widthRatio) + 63) >> 6;
-    FLOATOBJ_SetLong(&eTemp, ft_face->glyph->metrics.horiAdvance);
+    FLOATOBJ_SetLong(&eTemp, metrics.horiAdvance);
     FLOATOBJ_Mul(&eTemp, &widthRatio);
     FLOATOBJ_AddLong(&eTemp, 63);
     adv = FLOATOBJ_GetLong(&eTemp) >> 6;
@@ -4643,9 +4800,8 @@ ftGdiGetGlyphOutline(
     if (!needsTransform)
     {
         DPRINT("No Need to be Transformed!\n");
-        top = (ft_face->glyph->metrics.horiBearingY + 63) & -64;
-        bottom = (ft_face->glyph->metrics.horiBearingY -
-                  ft_face->glyph->metrics.height) & -64;
+        top = (metrics.horiBearingY + 63) & -64;
+        bottom = (metrics.horiBearingY - metrics.height) & -64;
         gm.gmCellIncX = adv;
         gm.gmCellIncY = 0;
     }
@@ -4657,10 +4813,8 @@ ftGdiGetGlyphOutline(
         {
             for (yc = 0; yc < 2; yc++)
             {
-                vec.x = (ft_face->glyph->metrics.horiBearingX +
-                         xc * ft_face->glyph->metrics.width);
-                vec.y = ft_face->glyph->metrics.horiBearingY -
-                        yc * ft_face->glyph->metrics.height;
+                vec.x = metrics.horiBearingX + xc * metrics.width;
+                vec.y = metrics.horiBearingY - yc * metrics.height;
                 DPRINT("Vec %ld,%ld\n", vec.x, vec.y);
                 FT_Vector_Transform(&vec, &transMat);
                 if (xc == 0 && yc == 0)
@@ -4683,7 +4837,7 @@ ftGdiGetGlyphOutline(
         top = (top + 63) & -64;
 
         DPRINT("Transformed box: (%d,%d - %d,%d)\n", left, top, right, bottom);
-        vec.x = ft_face->glyph->metrics.horiAdvance;
+        vec.x = metrics.horiAdvance;
         vec.y = 0;
         FT_Vector_Transform(&vec, &transMat);
         gm.gmCellIncX = (vec.x+63) >> 6;
@@ -4704,8 +4858,11 @@ ftGdiGetGlyphOutline(
     if (iFormat == GGO_METRICS)
     {
         DPRINT("GGO_METRICS Exit!\n");
+        width = gm.gmBlackBoxX;
+        height = gm.gmBlackBoxY;
+        pitch = ((width + 31) >> 5) << 2;
         *pgm = gm;
-        return 1; /* FIXME */
+        return pitch * height;
     }
 
     if (ft_face->glyph->format != ft_glyph_format_outline && iFormat != GGO_BITMAP)
@@ -5775,9 +5932,18 @@ FindBestFontFromList(FONTOBJ **FontObj, ULONG *MatchPenalty,
     ASSERT(LogFont);
     ASSERT(Head);
 
-    /* Start with a pretty big buffer */
-    OldOtmSize = 0x200;
+    /*
+     * Use a single fixed buffer for the entire iteration; never reallocate
+     * mid-loop.  Reallocating inside the loop has been observed to land the
+     * Otm allocation on a paged-pool slot whose POOL_HEADER is clobbered by
+     * an unrelated FreeType OOB writer, causing BAD_POOL_CALLER (0xC2) on
+     * the deferred free.  4 KiB covers all common fonts (typical OTM with
+     * names is ~600 B).  Fonts whose OTM exceeds this are skipped.
+     */
+    OldOtmSize = 0x1000;
     Otm = ExAllocatePoolWithTag(PagedPool, OldOtmSize, GDITAG_TEXT);
+    if (!Otm)
+        return;
 
     /* get the FontObj of lowest penalty */
     for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
@@ -5791,37 +5957,29 @@ FindBestFontFromList(FONTOBJ **FontObj, ULONG *MatchPenalty,
         /* get text metrics */
         ASSERT_FREETYPE_LOCK_HELD();
         OtmSize = IntGetOutlineTextMetrics(FontGDI, 0, NULL, TRUE);
-        if (OtmSize > OldOtmSize)
+        if (OtmSize == 0 || OtmSize > OldOtmSize)
         {
-            if (Otm)
-                ExFreePoolWithTag(Otm, GDITAG_TEXT);
-            Otm = ExAllocatePoolWithTag(PagedPool, OtmSize, GDITAG_TEXT);
+            DPRINT1("Skip font: required OTM %u > buffer %u\n", OtmSize, OldOtmSize);
+            continue;
         }
 
-        /* update FontObj if lowest penalty */
-        if (Otm)
+        ASSERT_FREETYPE_LOCK_HELD();
+        IntRequestFontSize(FontGDI, LogFont->lfWidth, LogFont->lfHeight);
+
+        ASSERT_FREETYPE_LOCK_HELD();
+        OtmSize = IntGetOutlineTextMetrics(FontGDI, OldOtmSize, Otm, TRUE);
+        if (!OtmSize)
+            continue;
+
+        Penalty = GetFontPenalty(LogFont, Otm, Face->style_name);
+        if (*MatchPenalty == MAXULONG || Penalty < *MatchPenalty)
         {
-            ASSERT_FREETYPE_LOCK_HELD();
-            IntRequestFontSize(FontGDI, LogFont->lfWidth, LogFont->lfHeight);
-
-            ASSERT_FREETYPE_LOCK_HELD();
-            OtmSize = IntGetOutlineTextMetrics(FontGDI, OtmSize, Otm, TRUE);
-            if (!OtmSize)
-                continue;
-
-            OldOtmSize = OtmSize;
-
-            Penalty = GetFontPenalty(LogFont, Otm, Face->style_name);
-            if (*MatchPenalty == MAXULONG || Penalty < *MatchPenalty)
-            {
-                *FontObj = GDIToObj(FontGDI, FONT);
-                *MatchPenalty = Penalty;
-            }
+            *FontObj = GDIToObj(FontGDI, FONT);
+            *MatchPenalty = Penalty;
         }
     }
 
-    if (Otm)
-        ExFreePoolWithTag(Otm, GDITAG_TEXT);
+    ExFreePoolWithTag(Otm, GDITAG_TEXT);
 }
 
 static
@@ -7547,7 +7705,7 @@ GreGetCharWidthW(
         FT_Load_Glyph(face, glyph_index, FT_LOAD_DEFAULT);
 
         if (!fl)
-            SafeBuffF[i - FirstChar] = (FLOAT) ((face->glyph->advance.x + 32) >> 6);
+            SafeBuffF[i - FirstChar] = (FLOAT)face->glyph->advance.x / (64.0f * 16.0f);
         else
             SafeBuffI[i - FirstChar] = (face->glyph->advance.x + 32) >> 6;
     }

@@ -613,7 +613,9 @@ IntRectangle(PDC dc,
 
     if (dc->fs & (DC_ACCUM_APP|DC_ACCUM_WMGR))
     {
-       IntUpdateBoundsRect(dc, &DestRect);
+       RECTL BoundsRect = DestRect;
+       RECTL_vMakeWellOrdered(&BoundsRect);
+       IntUpdateBoundsRect(dc, &BoundsRect);
     }
 
     /* In GM_COMPATIBLE, don't include bottom and right edges */
@@ -871,6 +873,13 @@ IntRoundRect(
     RectBounds.right  += dc->ptlDCOrig.x;
     RectBounds.bottom += dc->ptlDCOrig.y;
 
+    if (pdcattr->iGraphicsMode == GM_ADVANCED)
+    {
+        RECTL_vMakeWellOrdered(&RectBounds);
+        RectBounds.right++;
+        RectBounds.bottom++;
+    }
+
     pbrFill = BRUSH_ShareLockBrush(pdcattr->hbrush);
     if (!pbrFill)
     {
@@ -975,7 +984,14 @@ GreGradientFill(
                 pTriangle->Vertex2 >= nVertex ||
                 pTriangle->Vertex3 >= nVertex)
             {
-                EngSetLastError(ERROR_INVALID_PARAMETER);
+                return FALSE;
+            }
+            if ((pTriangle->Vertex1 == pTriangle->Vertex2 ||
+                 pTriangle->Vertex1 == pTriangle->Vertex3 ||
+                 pTriangle->Vertex2 == pTriangle->Vertex3) &&
+                !(pTriangle->Vertex1 == pTriangle->Vertex2 &&
+                  pTriangle->Vertex2 == pTriangle->Vertex3))
+            {
                 return FALSE;
             }
         }
@@ -987,7 +1003,6 @@ GreGradientFill(
         {
             if (pRect->UpperLeft >= nVertex || pRect->LowerRight >= nVertex)
             {
-                EngSetLastError(ERROR_INVALID_PARAMETER);
                 return FALSE;
             }
         }

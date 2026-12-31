@@ -55,6 +55,34 @@ static WINE_LLTYPE	llTypes[MMDRV_MAX] = {
 };
 #undef A
 
+#ifdef __REACTOS__
+/*
+ * The drivers are loaded once, together with winmm. If there was no sound card
+ * then, a program that's still running would never notice one that came later.
+ * So look again as long as there's none, but not more than every two seconds.
+ * MMDRV_Install skips the drivers that are loaded already.
+ */
+static void MMDRV_LookAgain(void)
+{
+    static BOOL Busy = FALSE;
+    static DWORD LastTime = 0;
+
+    /* Don't wait: another thread may be in here, loading a driver */
+    if (!TryEnterCriticalSection(&WINMM_cs))
+        return;
+
+    /* The drivers themselves ask for the number of devices, too */
+    if (!Busy && GetTickCount() - LastTime >= 2000)
+    {
+        Busy = TRUE;
+        MMDRV_Init();
+        LastTime = GetTickCount();
+        Busy = FALSE;
+    }
+    LeaveCriticalSection(&WINMM_cs);
+}
+#endif
+
 /**************************************************************************
  * 			MMDRV_GetNum				[internal]
  */
@@ -62,6 +90,13 @@ UINT	MMDRV_GetNum(UINT type)
 {
     TRACE("(%04x)\n", type);
     assert(type < MMDRV_MAX);
+#ifdef __REACTOS__
+    if (llTypes[type].wMaxId == 0 &&
+        (type == MMDRV_WAVEOUT || type == MMDRV_WAVEIN || type == MMDRV_MIXER))
+    {
+        MMDRV_LookAgain();
+    }
+#endif
     return llTypes[type].wMaxId;
 }
 
@@ -608,6 +643,40 @@ static  BOOL	MMDRV_ExitPerType(LPWINE_MM_DRIVER lpDrv, UINT type)
  *
  *
  */
+#ifdef __REACTOS__
+/*
+ * A sound device came or went, and the drivers made their lists when they were loaded.
+ * The audio service calls this through waveOutMessage. Freeing winmm doesn't help it,
+ * because winmm and its drivers keep each other loaded.
+ */
+UINT    MMDRV_Reload(void)
+{
+    UINT Result = MMSYSERR_NOERROR;
+    unsigned int i;
+
+    EnterCriticalSection(&WINMM_cs);
+    for (i = 0; i < MAX_MM_MLDRVS; i++)
+    {
+        if (MM_MLDrvs[i])
+            Result = MMSYSERR_ALLOCATED;
+    }
+    if (Result == MMSYSERR_NOERROR)
+    {
+        MMDRV_Exit();
+        MMDrvsHi = 0;
+        for (i = 0; i < MMDRV_MAX; i++)
+        {
+            llTypes[i].wMaxId = 0;
+            llTypes[i].lpMlds = NULL;
+            llTypes[i].nMapper = -1;
+        }
+        MMDRV_Init();
+    }
+    LeaveCriticalSection(&WINMM_cs);
+    return Result;
+}
+#endif
+
 void    MMDRV_Exit(void)
 {
     unsigned int i;

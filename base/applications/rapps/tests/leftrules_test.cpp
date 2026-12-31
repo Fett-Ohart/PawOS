@@ -33,6 +33,10 @@ int main()
     CHECK(!MayGo(L"C:\\", kept, 5) && !MayGo(L"C:", kept, 5) && !MayGo(L"\\\\server\\x", kept, 5) && !MayGo(L"", kept, 5));
     CHECK(!MayGo(L"C:\\Foo\\..", kept, 5) && !MayGo(L"C:\\PROGRA~1", kept, 5) && !MayGo(L"C:\\Foo\\", kept, 5));
     CHECK(IsInside(L"C:\\a\\b", L"C:\\A") && !IsInside(L"C:\\ab", L"C:\\a") && IsInside(L"C:\\a", L"C:\\a\\"));
+    const wchar_t *never[] = { L"C:\\Windows", L"", L"C:\\Users\\Me\\Documents" };
+    CHECK(MayOffer(L"C:\\ProgramData\\Zed", L"C:\\Users\\Me\\Desktop", never, 3) && MayOffer(L"C:\\Users\\Me\\Desktop\\Foo.LNK", L"C:\\Users\\Me\\Desktop", never, 3));
+    CHECK(!MayOffer(L"C:\\Users\\Me\\Desktop\\letter.txt", L"C:\\Users\\Me\\Desktop", never, 3) && !MayOffer(L"c:\\windows\\system32\\x.dll", L"", never, 3));
+    CHECK(!MayOffer(L"C:\\Users\\Me\\Documents\\Foo", L"", never, 3));
     puts(bad ? "FAILED" : "all good");
     return bad != 0;
 }

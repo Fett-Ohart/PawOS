@@ -200,6 +200,10 @@ GetTdiTypeId(
                  *TdiId = AO_OPTION_IP_HDRINCL;
                  return;
 
+             case IP_UNICAST_IF:
+                 *TdiId = AO_OPTION_IP_UCASTIF;
+                 return;
+
              default:
                 break;
           }
@@ -237,13 +241,101 @@ WSHGetSocketInformation(
     OUT PCHAR OptionValue,
     OUT LPINT OptionLength)
 {
-    UNIMPLEMENTED;
+    PSOCKET_CONTEXT Context = HelperDllSocketContext;
+    ULONG TdiType, TdiId;
 
-    DPRINT1("Get: Unknown level/option name: %d %d\n", Level, OptionName);
+    if (!OptionLength || !OptionValue)
+        return WSAEFAULT;
 
-    *OptionLength = 0;
+    switch (Level)
+    {
+        case SOL_SOCKET:
+            switch (OptionName)
+            {
+                case SO_DONTROUTE:
+                    if (*OptionLength < sizeof(BOOL))
+                    {
+                        *OptionLength = sizeof(BOOL);
+                        return WSAEFAULT;
+                    }
 
-    return NO_ERROR;
+                    *(BOOL*)OptionValue = Context->DontRoute;
+                    *OptionLength = sizeof(BOOL);
+                    return NO_ERROR;
+
+                case SO_KEEPALIVE:
+                    if (*OptionLength < sizeof(BOOL))
+                    {
+                        *OptionLength = sizeof(BOOL);
+                        return WSAEFAULT;
+                    }
+
+                    *(BOOL*)OptionValue = Context->KeepAlive;
+                    *OptionLength = sizeof(BOOL);
+                    return NO_ERROR;
+            }
+            break;
+
+        case IPPROTO_IP:
+            switch (OptionName)
+            {
+                case IP_UNICAST_IF:
+                    if (*OptionLength < sizeof(DWORD))
+                    {
+                        *OptionLength = sizeof(DWORD);
+                        return WSAEFAULT;
+                    }
+
+                    /* Returned exactly as it was set: network byte order */
+                    *(DWORD*)OptionValue = Context->UnicastIf;
+                    *OptionLength = sizeof(DWORD);
+                    return NO_ERROR;
+
+                case IP_TTL:
+                case IP_TOS:
+                    if (*OptionLength < sizeof(DWORD))
+                    {
+                        *OptionLength = sizeof(DWORD);
+                        return WSAEFAULT;
+                    }
+
+                    /* 128 is what Windows says until it is set */
+                    if (OptionName == IP_TTL)
+                        *(DWORD*)OptionValue = Context->Ttl ? Context->Ttl : 128;
+                    else
+                        *(DWORD*)OptionValue = Context->Tos;
+                    *OptionLength = sizeof(DWORD);
+                    return NO_ERROR;
+            }
+            break;
+
+        case IPPROTO_TCP:
+            switch (OptionName)
+            {
+                case TCP_NODELAY:
+                    if (*OptionLength < sizeof(BOOL))
+                    {
+                        /* Windows takes a single byte here too */
+                        if (*OptionLength < (INT)sizeof(BOOLEAN))
+                            return WSAEFAULT;
+                        *(BOOLEAN*)OptionValue = (BOOLEAN)Context->NoDelay;
+                        *OptionLength = sizeof(BOOLEAN);
+                        return NO_ERROR;
+                    }
+
+                    *(BOOL*)OptionValue = Context->NoDelay;
+                    *OptionLength = sizeof(BOOL);
+                    return NO_ERROR;
+            }
+            break;
+    }
+
+    GetTdiTypeId(Level, OptionName, &TdiType, &TdiId);
+    if (TdiType == 0 || TdiId == 0)
+        return WSAENOPROTOOPT;
+
+    /* The TCP/IP stack does not expose a generic TDI query path here yet. */
+    return WSAENOPROTOOPT;
 }
 
 
@@ -333,6 +425,72 @@ WSHGetWSAProtocolInfo(
 }
 
 
+/*
+ * Sets an option of a connection. The connection's own handle says for sure
+ * which one is meant. The entity is only a guess (the newest address file when
+ * the socket was bound), and accepted sockets were never bound, so have none.
+ */
+static
+INT
+SendSocketRequest(
+    _In_ PSOCKET_CONTEXT Context,
+    _In_opt_ HANDLE TdiConnectionObjectHandle,
+    _In_ PTCP_REQUEST_SET_INFORMATION_EX Info)
+{
+    DWORD RequestSize = sizeof(*Info) + Info->BufferSize;
+    DWORD BytesReturned;
+
+    if (Info->ID.toi_type == INFO_TYPE_CONNECTION && TdiConnectionObjectHandle &&
+        DeviceIoControl(TdiConnectionObjectHandle,
+                        IOCTL_TCP_SET_INFORMATION_EX,
+                        Info,
+                        RequestSize,
+                        NULL,
+                        0,
+                        &BytesReturned,
+                        NULL))
+    {
+        return NO_ERROR;
+    }
+
+    if (Context->AddrFileEntityType == 0)
+    {
+        /* The option is remembered, and Windows accepts it here too */
+        DPRINT1("Option %lu didn't reach TCPIP\n", Info->ID.toi_id);
+        return NO_ERROR;
+    }
+
+    Info->ID.toi_entity.tei_entity = Context->AddrFileEntityType;
+    Info->ID.toi_entity.tei_instance = Context->AddrFileInstance;
+
+    return SendRequest(Info, RequestSize, IOCTL_TCP_SET_INFORMATION_EX);
+}
+
+/* Sends everything that was set before the socket was ready for it */
+static
+VOID
+SendQueuedRequests(
+    _In_ PSOCKET_CONTEXT Context,
+    _In_opt_ HANDLE TdiConnectionObjectHandle)
+{
+    PQUEUED_REQUEST QueuedRequest, NextQueuedRequest;
+
+    QueuedRequest = Context->RequestQueue;
+    Context->RequestQueue = NULL;
+
+    while (QueuedRequest)
+    {
+        SendSocketRequest(Context, TdiConnectionObjectHandle, QueuedRequest->Info);
+
+        NextQueuedRequest = QueuedRequest->Next;
+
+        HeapFree(GetProcessHeap(), 0, QueuedRequest->Info);
+        HeapFree(GetProcessHeap(), 0, QueuedRequest);
+
+        QueuedRequest = NextQueuedRequest;
+    }
+}
+
 INT
 EXPORT
 WSHIoctl(
@@ -355,6 +513,9 @@ WSHIoctl(
     PTCP_REQUEST_SET_INFORMATION_EX Info;
     PQUEUED_REQUEST Queued, NextQueued;
 
+    if (NeedsCompletion)
+        *NeedsCompletion = FALSE;
+
     if (IoControlCode == SIO_GET_INTERFACE_LIST)
     {
         res = WSHIoctl_GetInterfaceList(
@@ -370,6 +531,12 @@ WSHIoctl(
         {
             return WSAEINVAL;
         }
+
+        if (Context->SocketType != SOCK_STREAM && Context->Protocol != IPPROTO_TCP)
+            return WSAENOPROTOOPT;
+
+        /* Track the on/off state so WSHGetSocketInformation can report it */
+        Context->KeepAlive = (((struct tcp_keepalive*)InputBuffer)->onoff != 0);
 
         Info = HeapAlloc(GetProcessHeap(), 0, sizeof(*Info) + InputBufferLength);
         if (!Info)
@@ -420,15 +587,11 @@ WSHIoctl(
             return 0;
         }
 
-        res = SendRequest(Info, sizeof(*Info) + Info->BufferSize, IOCTL_TCP_SET_INFORMATION_EX);
+        res = SendSocketRequest(Context, TdiConnectionObjectHandle, Info);
 
         HeapFree(GetProcessHeap(), 0, Info);
         return res;
     }
-
-    UNIMPLEMENTED;
-
-    DPRINT1("Ioctl: Unknown IOCTL code: %x\n", IoControlCode);
 
     return WSAEINVAL;
 }
@@ -554,24 +717,32 @@ WSHNotify(
 
             Context->SocketState = SocketStateBound;
 
-            QueuedRequest = Context->RequestQueue;
-            while (QueuedRequest)
-            {
-                QueuedRequest->Info->ID.toi_entity.tei_entity = Context->AddrFileEntityType;
-                QueuedRequest->Info->ID.toi_entity.tei_instance = Context->AddrFileInstance;
+            SendQueuedRequests(Context, TdiConnectionObjectHandle);
+            break;
 
-                SendRequest(QueuedRequest->Info,
-                            sizeof(*QueuedRequest->Info) + QueuedRequest->Info->BufferSize,
-                            IOCTL_TCP_SET_INFORMATION_EX);
+        case WSH_NOTIFY_LISTEN:
+            DPRINT("WSHNotify: WSH_NOTIFY_LISTEN\n");
+            Context->SocketState = SocketStateListening;
+            break;
 
-                NextQueuedRequest = QueuedRequest->Next;
+        case WSH_NOTIFY_CONNECT:
+        case WSH_NOTIFY_ACCEPT:
+            DPRINT("WSHNotify: %s\n",
+                   NotifyEvent == WSH_NOTIFY_CONNECT ? "WSH_NOTIFY_CONNECT" : "WSH_NOTIFY_ACCEPT");
+            Context->SocketState = SocketStateConnected;
+            SendQueuedRequests(Context, TdiConnectionObjectHandle);
+            break;
 
-                HeapFree(GetProcessHeap(), 0, QueuedRequest->Info);
-                HeapFree(GetProcessHeap(), 0, QueuedRequest);
+        case WSH_NOTIFY_CONNECT_ERROR:
+            DPRINT("WSHNotify: WSH_NOTIFY_CONNECT_ERROR\n");
+            if (Context->SocketState == SocketStateConnected)
+                Context->SocketState = SocketStateBound;
+            break;
 
-                QueuedRequest = NextQueuedRequest;
-            }
-            Context->RequestQueue = NULL;
+        case WSH_NOTIFY_SHUTDOWN_RECEIVE:
+        case WSH_NOTIFY_SHUTDOWN_SEND:
+        case WSH_NOTIFY_SHUTDOWN_ALL:
+            DPRINT("WSHNotify: shutdown event %lu\n", NotifyEvent);
             break;
 
         default:
@@ -711,7 +882,15 @@ WSHOpenSocket2(
     Context->SocketState   = SocketStateCreated;
 
     *HelperDllSocketContext = Context;
-    *NotificationEvents = WSH_NOTIFY_CLOSE | WSH_NOTIFY_BIND;
+    *NotificationEvents = WSH_NOTIFY_CLOSE |
+                          WSH_NOTIFY_BIND |
+                          WSH_NOTIFY_LISTEN |
+                          WSH_NOTIFY_CONNECT |
+                          WSH_NOTIFY_ACCEPT |
+                          WSH_NOTIFY_CONNECT_ERROR |
+                          WSH_NOTIFY_SHUTDOWN_RECEIVE |
+                          WSH_NOTIFY_SHUTDOWN_SEND |
+                          WSH_NOTIFY_SHUTDOWN_ALL;
 
     return NO_ERROR;
 }
@@ -757,6 +936,9 @@ WSHSetSocketInformation(
                     {
                         return WSAEFAULT;
                     }
+                    /* Remember it for WSHGetSocketInformation, then let the
+                     * option travel down to TCPIP as TCP_SOCKET_KEEPALIVE */
+                    Context->KeepAlive = (*(DWORD*)OptionValue != 0);
                     break;
 
                 default:
@@ -770,9 +952,29 @@ WSHSetSocketInformation(
             switch (OptionName)
             {
                 case IP_TTL:
+                    /* Remember it for WSHGetSocketInformation */
+                    if (OptionLength >= sizeof(DWORD))
+                        Context->Ttl = *(DWORD*)OptionValue;
+                    /* fall through */
                 case IP_DONTFRAGMENT:
                 case IP_HDRINCL:
                     /* Send these to TCPIP */
+                    break;
+
+                case IP_TOS:
+                    if (OptionLength < sizeof(DWORD))
+                        return WSAEFAULT;
+                    /* Only remembered, TCPIP doesn't mark packets */
+                    Context->Tos = *(DWORD*)OptionValue;
+                    return 0;
+
+                case IP_UNICAST_IF:
+                    if (OptionLength < sizeof(DWORD))
+                    {
+                        return WSAEFAULT;
+                    }
+                    /* Remember it for WSHGetSocketInformation and send it to TCPIP */
+                    Context->UnicastIf = *(DWORD*)OptionValue;
                     break;
 
                 default:
@@ -790,6 +992,8 @@ WSHSetSocketInformation(
                     {
                         return WSAEFAULT;
                     }
+                    /* Remember it for WSHGetSocketInformation */
+                    Context->NoDelay = (*OptionValue != 0);
                     break;
 
                 default:
@@ -819,6 +1023,14 @@ WSHSetSocketInformation(
     Info->ID.toi_id = TdiId;
     Info->BufferSize = OptionLength;
     memcpy(Info->Buffer, OptionValue, OptionLength);
+
+    if (Level == IPPROTO_IP && OptionName == IP_UNICAST_IF)
+    {
+        /* Windows takes the interface index in network byte order here.
+         * TCPIP stores and compares it in host byte order */
+        Info->BufferSize = sizeof(ULONG);
+        *(PULONG)Info->Buffer = RtlUlongByteSwap(*(PULONG)OptionValue);
+    }
 
     if (Context->SocketState == SocketStateCreated || Context->SocketState == SocketStateBound)
     {
@@ -857,7 +1069,7 @@ WSHSetSocketInformation(
         return 0;
     }
 
-    Status = SendRequest(Info, sizeof(*Info) + Info->BufferSize, IOCTL_TCP_SET_INFORMATION_EX);
+    Status = SendSocketRequest(Context, TdiConnectionObjectHandle, Info);
 
     HeapFree(GetProcessHeap(), 0, Info);
 

@@ -18,19 +18,20 @@ const GUID KSCATEGORY_WDMAUD   = {0x3E227E76L, 0x690D, 0x11D2, {0x81, 0x61, 0x00
 IO_WORKITEM_ROUTINE WdmAudInitWorkerRoutine;
 IO_TIMER_ROUTINE WdmAudTimerRoutine;
 
+/* Opens sysaudio if that's still to do, and looks for devices again if their number changed */
 VOID
-NTAPI
-WdmAudInitWorkerRoutine(
-    IN PDEVICE_OBJECT DeviceObject,
-    IN PVOID Context)
+WdmAudLookForDevices(
+    IN PDEVICE_OBJECT DeviceObject)
 {
     NTSTATUS Status;
     PWDMAUD_DEVICE_EXTENSION DeviceExtension;
-    ULONG DeviceCount;
+    ULONG DeviceCount, Changes;
 
     /* get device extension */
     DeviceExtension = (PWDMAUD_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
 
+    /* the first client and the timer can come at the same time */
+    KeWaitForSingleObject(&DeviceExtension->InitializationLock, Executive, KernelMode, FALSE, NULL);
 
     if (DeviceExtension->FileObject == NULL)
     {
@@ -39,18 +40,19 @@ WdmAudInitWorkerRoutine(
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("WdmAudOpenSysAudioDevices failed with %x\n", Status);
+            KeSetEvent(&DeviceExtension->InitializationLock, IO_NO_INCREMENT, FALSE);
             return;
         }
     }
 
 
     /* get device count */
-    DeviceCount = GetSysAudioDeviceCount(DeviceObject);
+    DeviceCount = GetSysAudioDevices(DeviceObject, &Changes);
 
     DPRINT("WdmAudInitWorkerRoutine SysAudioDeviceCount %ld\n", DeviceCount);
 
     /* was a device added / removed */
-    if (DeviceCount != DeviceExtension->SysAudioDeviceCount)
+    if (DeviceCount != DeviceExtension->SysAudioDeviceCount || Changes != DeviceExtension->SysAudioChanges)
     {
         /* init mmixer library */
         Status = WdmAudMixerInitialize(DeviceObject);
@@ -58,13 +60,29 @@ WdmAudInitWorkerRoutine(
 
         /* store sysaudio device count */
         DeviceExtension->SysAudioDeviceCount = DeviceCount;
+        DeviceExtension->SysAudioChanges = Changes;
     }
 
     /* signal completion */
     KeSetEvent(&DeviceExtension->InitializationCompletionEvent, IO_NO_INCREMENT, FALSE);
+    KeSetEvent(&DeviceExtension->InitializationLock, IO_NO_INCREMENT, FALSE);
+}
 
-    /* reset work item status indicator */
-    InterlockedDecrement((volatile long *)&DeviceExtension->WorkItemActive);
+VOID
+NTAPI
+WdmAudInitWorkerRoutine(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PVOID Context)
+{
+    PWDMAUD_DEVICE_EXTENSION DeviceExtension = (PWDMAUD_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+
+    WdmAudLookForDevices(DeviceObject);
+
+    /*
+     * Only here, where the timer has set it. A client that came before the timer
+     * used to count it below zero, and then no device was ever found again.
+     */
+    InterlockedExchange((volatile long *)&DeviceExtension->WorkItemActive, 0);
 }
 
 VOID
@@ -144,6 +162,8 @@ WdmaudAddDevice(
 
     /* initialization completion event */
     KeInitializeEvent(&DeviceExtension->InitializationCompletionEvent, NotificationEvent, FALSE);
+
+    KeInitializeEvent(&DeviceExtension->InitializationLock, SynchronizationEvent, TRUE);
 
     /* initialize timer */
     IoInitializeTimer(DeviceObject, WdmAudTimerRoutine, (PVOID)WdmAudTimerRoutine);
@@ -226,7 +246,7 @@ WdmAudCreate(
     if (DeviceExtension->FileObject == NULL)
     {
         /* initialize */
-        WdmAudInitWorkerRoutine(DeviceObject, NULL);
+        WdmAudLookForDevices(DeviceObject);
     }
 
 

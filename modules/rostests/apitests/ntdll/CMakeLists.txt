@@ -1,6 +1,7 @@
 
 add_subdirectory(load_notifications)
 add_subdirectory(empty_dll)
+add_subdirectory(shared_reloc)
 
 include_directories($<TARGET_FILE_DIR:load_notifications>)
 include_directories($<TARGET_FILE_DIR:empty_dll>)
@@ -37,8 +38,10 @@ add_dependencies(ntdll_crt_test_lib psdk)
 
 list(APPEND SOURCE
     DllLoadNotification.c
+    BadUserBuffers.c
     LdrEnumResources.c
     LdrFindResource_U.c
+    LdrInitFailure.c
     LdrLoadDll.c
     load_notifications.c
     locale.c
@@ -48,7 +51,9 @@ list(APPEND SOURCE
     NtAccessCheckByTypeResultList.c
     NtAdjustGroupsToken.c
     NtAdjustPrivilegesToken.c
+    NtAllocateUuids.c
     NtAllocateVirtualMemory.c
+    NtAlpcPort.c
     NtApphelpCacheControl.c
     NtCompareTokens.c
     NtContinue.c
@@ -64,10 +69,12 @@ list(APPEND SOURCE
     NtGetCurrentProcessorNumberEx.c
     NtImpersonateAnonymousToken.c
     NtLoadUnloadKey.c
+    NtCreateSectionHuge.c
     NtMapViewOfSection.c
     NtMutant.c
     NtNotifyChangeMultipleKeys.c
     NtOpenKey.c
+    NtOpenProcess.c
     NtOpenProcessToken.c
     NtOpenThreadToken.c
     NtProtectVirtualMemory.c
@@ -85,6 +92,7 @@ list(APPEND SOURCE
     NtQueryVolumeInformationFile.c
     NtReadFile.c
     NtSaveKey.c
+    NtSetContextThread.c
     NtSetDefaultLocale.c
     NtSetInformationFile.c
     NtSetInformationProcess.c
@@ -94,12 +102,17 @@ list(APPEND SOURCE
     NtSetVolumeInformationFile.c
     NtStartProfile.c
     NtUnloadDriver.c
+    NtWow64VirtualMemory64.c
     NtWriteFile.c
+    RegistryLazyFlush.c
+    SectionFaultWait.c
     probelib.c
     RtlAllocateHeap.c
     RtlBitmap.c
     RtlComputePrivatizedDllName_U.c
     RtlCopyMappedMemory.c
+    RtlCreateUserProcess.c
+    RtlCreateUserThread.c
     RtlCriticalSection.c
     RtlDebugInformation.c
     RtlDeleteAce.c
@@ -109,6 +122,7 @@ list(APPEND SOURCE
     RtlDosPathNameToNtPathName_U.c
     RtlDosSearchPath_U.c
     RtlDosSearchPath_Ustr.c
+    RtlEncodePointer.c
     RtlFirstFreeAce.c
     RtlFls.c
     RtlGenerate8dot3Name.c
@@ -130,15 +144,18 @@ list(APPEND SOURCE
     RtlIsNameInExpression.c
     RtlIsNameLegalDOS8Dot3.c
     RtlLocale.c
+    RtlLowFragHeap.c
     RtlMemIoResource.c
     RtlMemoryStream.c
     RtlMultipleAllocateHeap.c
     RtlNtPathNameToDosPathName.c
+    RtlPlaceholderCompatibilityMode.c
     RtlpApplyLengthFunction.c
     RtlpEnsureBufferSize.c
     RtlQueryEnvironmentVariable.c
     RtlQueryEnvironmentVariable_U.c
     RtlQueryTimeZoneInfo.c
+    RtlQueueWorkItem.c
     RtlReAllocateHeap.c
     RtlRemovePrivileges.c
     RtlRetrieveNtUserPfn.c
@@ -153,7 +170,11 @@ list(APPEND SOURCE
     StackOverflow.c
     SystemInfo.c
     UserModeException.c
+    UserStackGuardPage.c
     Timer.c
+    IdleProcessor.c
+    TlbShootdown.c
+    SharedRelocation.c
     precomp.h)
 
 if(ARCH STREQUAL "i386")
@@ -168,6 +189,10 @@ elseif(ARCH STREQUAL "amd64")
         amd64/NtContinue.S
         amd64/NtCreateThread.S
     )
+endif()
+
+if(ENABLE_FEX_ARM64EC)
+    list(APPEND SOURCE RtlWow64GetCpuAreaInfo.c)
 endif()
 
 list(APPEND PCH_SKIP_SOURCE
@@ -202,7 +227,7 @@ target_link_libraries(ntdll_apitest ntdll_crt_test_lib rtl_test_lib wine uuid ${
 set_module_type(ntdll_apitest win32cui)
 add_delay_importlibs(ntdll_apitest advapi32)
 add_importlibs(ntdll_apitest msvcrt kernel32 ntdll)
-add_dependencies(ntdll_apitest load_notifications empty_dll)
+add_dependencies(ntdll_apitest load_notifications empty_dll reloc_a reloc_b)
 
 add_rostests_file(TARGET ntdll_apitest)
 add_rostests_file(TARGET ntdll_apitest SUBDIR testdata)

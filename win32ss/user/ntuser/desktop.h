@@ -130,7 +130,7 @@ PDESKTOP FASTCALL
 IntGetActiveDesktop(VOID);
 
 NTSTATUS FASTCALL
-co_IntShowDesktop(PDESKTOP Desktop, ULONG Width, ULONG Height, BOOL Redraw);
+co_IntShowDesktop(PDESKTOP Desktop, BOOL Redraw);
 
 NTSTATUS FASTCALL
 IntHideDesktop(PDESKTOP Desktop);
@@ -200,6 +200,15 @@ UserIsMessageWindow(IN PWND pWnd)
     ((pWnd) && ((pWnd)->fnid == FNID_MESSAGEWND))
 
 #endif
+
+/*
+ * The area where a window shows its children. A display to the left of or above
+ * the primary one has negative coordinates. They belong to rcWindow of the
+ * desktop, but rcClient always starts at (0,0), because coordinates relative to
+ * the desktop are screen coordinates. So use this to clip, and rcClient to convert.
+ */
+#define UserGetChildArea(pWnd)  \
+    (UserIsDesktopWindow(pWnd) ? &(pWnd)->rcWindow : &(pWnd)->rcClient)
 
 
 static __inline PVOID

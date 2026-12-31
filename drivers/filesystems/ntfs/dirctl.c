@@ -60,286 +60,154 @@ NtfsGetFileSize(PDEVICE_EXTENSION DeviceExt,
 }
 
 
-#define ULONG_ROUND_UP(x)   ROUND_UP((x), (sizeof(ULONG)))
-
-
-static NTSTATUS
-NtfsGetNamesInformation(PDEVICE_EXTENSION DeviceExt,
-                        PFILE_RECORD_HEADER FileRecord,
-                        ULONGLONG MFTIndex,
-                        PFILE_NAMES_INFORMATION Info,
-                        ULONG BufferLength,
-                        PULONG Written,
-                        BOOLEAN First,
-                        PCUNICODE_STRING OverrideName)
+/**
+* @name NtfsDirEntryNameOffset
+*
+* Offset of FileName in an entry of a directory information class, or 0 for a class
+* this driver doesn't enumerate.
+*/
+static
+ULONG
+NtfsDirEntryNameOffset(
+    _In_ FILE_INFORMATION_CLASS FileInformationClass)
 {
-    ULONG Length;
-    NTSTATUS Status;
-    ULONG BytesToCopy = 0;
-    PFILENAME_ATTRIBUTE FileName;
-    PCWSTR NameBuffer;
-
-    DPRINT("NtfsGetNamesInformation() called\n");
-
-    *Written = 0;
-    Status = STATUS_BUFFER_OVERFLOW;
-    if (FIELD_OFFSET(FILE_NAMES_INFORMATION, FileName) > BufferLength)
+    switch (FileInformationClass)
     {
-        return Status;
+        case FileNamesInformation:
+            return FIELD_OFFSET(FILE_NAMES_INFORMATION, FileName);
+        case FileDirectoryInformation:
+            return FIELD_OFFSET(FILE_DIRECTORY_INFORMATION, FileName);
+        case FileFullDirectoryInformation:
+            return FIELD_OFFSET(FILE_FULL_DIR_INFORMATION, FileName);
+        case FileBothDirectoryInformation:
+            return FIELD_OFFSET(FILE_BOTH_DIR_INFORMATION, FileName);
+        case FileIdFullDirectoryInformation:
+            return FIELD_OFFSET(FILE_ID_FULL_DIR_INFORMATION, FileName);
+        case FileIdBothDirectoryInformation:
+            return FIELD_OFFSET(FILE_ID_BOTH_DIR_INFORMATION, FileName);
+        default:
+            return 0;
     }
-
-    FileName = GetBestFileNameFromRecord(DeviceExt, FileRecord);
-    if (FileName == NULL)
-    {
-        DPRINT1("No name information for file ID: %#I64x\n", MFTIndex);
-        NtfsDumpFileAttributes(DeviceExt, FileRecord);
-        return STATUS_OBJECT_NAME_NOT_FOUND;
-    }
-
-    if (OverrideName != NULL)
-    {
-        NameBuffer = OverrideName->Buffer;
-        Length = OverrideName->Length;
-    }
-    else
-    {
-        NameBuffer = FileName->Name;
-        Length = FileName->NameLength * sizeof (WCHAR);
-    }
-
-    if (First || (BufferLength >= FIELD_OFFSET(FILE_NAMES_INFORMATION, FileName) + Length))
-    {
-        Info->FileNameLength = Length;
-
-        *Written = FIELD_OFFSET(FILE_NAMES_INFORMATION, FileName);
-        Info->NextEntryOffset = 0;
-        if (BufferLength > FIELD_OFFSET(FILE_NAMES_INFORMATION, FileName))
-        {
-            BytesToCopy = min(Length, BufferLength - FIELD_OFFSET(FILE_NAMES_INFORMATION, FileName));
-            RtlCopyMemory(Info->FileName, NameBuffer, BytesToCopy);
-            *Written += BytesToCopy;
-
-            if (BytesToCopy == Length)
-            {
-                Info->NextEntryOffset = ULONG_ROUND_UP(sizeof(FILE_NAMES_INFORMATION) +
-                                                       BytesToCopy);
-                Status = STATUS_SUCCESS;
-            }
-        }
-    }
-
-    return Status;
 }
 
-
-static NTSTATUS
-NtfsGetDirectoryInformation(PDEVICE_EXTENSION DeviceExt,
-                            PFILE_RECORD_HEADER FileRecord,
-                            ULONGLONG MFTIndex,
-                            PFILE_DIRECTORY_INFORMATION Info,
-                            ULONG BufferLength,
-                            PULONG Written,
-                            BOOLEAN First,
-                        PCUNICODE_STRING OverrideName)
+/**
+* @name NtfsFillDirEntryFixedPart
+*
+* Fills what every class but FileNamesInformation reports about a file, all of it laid
+* out the same way FILE_DIRECTORY_INFORMATION lays it out, plus the class's own fields.
+*/
+static
+VOID
+NtfsFillDirEntryFixedPart(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ FILE_INFORMATION_CLASS FileInformationClass,
+    _In_ PFILE_RECORD_HEADER FileRecord,
+    _In_ ULONGLONG MFTIndex,
+    _In_ PFILENAME_ATTRIBUTE FileName,
+    _In_ BOOLEAN ReportShortName,
+    _Out_ PVOID Buffer)
 {
-    ULONG Length;
-    NTSTATUS Status;
-    ULONG BytesToCopy = 0;
-    PFILENAME_ATTRIBUTE FileName;
-    PCWSTR NameBuffer;
+    PFILE_DIRECTORY_INFORMATION Info = Buffer;
     PSTANDARD_INFORMATION StdInfo;
-
-    DPRINT("NtfsGetDirectoryInformation() called\n");
-
-    *Written = 0;
-    Status = STATUS_BUFFER_OVERFLOW;
-    if (FIELD_OFFSET(FILE_DIRECTORY_INFORMATION, FileName) > BufferLength)
-    {
-        return Status;
-    }
-
-    FileName = GetBestFileNameFromRecord(DeviceExt, FileRecord);
-    if (FileName == NULL)
-    {
-        DPRINT1("No name information for file ID: %#I64x\n", MFTIndex);
-        NtfsDumpFileAttributes(DeviceExt, FileRecord);
-        return STATUS_OBJECT_NAME_NOT_FOUND;
-    }
+    PFILENAME_ATTRIBUTE ShortName;
+    LARGE_INTEGER FileId;
 
     StdInfo = GetStandardInformationFromRecord(DeviceExt, FileRecord);
     ASSERT(StdInfo != NULL);
 
-    if (OverrideName != NULL)
+    Info->CreationTime.QuadPart = StdInfo->CreationTime;
+    Info->LastAccessTime.QuadPart = StdInfo->LastAccessTime;
+    Info->LastWriteTime.QuadPart = StdInfo->LastWriteTime;
+    Info->ChangeTime.QuadPart = StdInfo->ChangeTime;
+    NtfsFileFlagsToAttributes(FileName->FileAttributes | StdInfo->FileAttribute, &Info->FileAttributes);
+    Info->EndOfFile.QuadPart = NtfsGetFileSize(DeviceExt, FileRecord, L"", 0, (PULONGLONG)&Info->AllocationSize.QuadPart);
+
+    /* The file reference, as FileInternalInformation reports it */
+    FileId.QuadPart = MFTIndex | ((ULONGLONG)FileRecord->SequenceNumber << 48);
+
+    /* A reparse point reports its tag where other files report their EA size */
+    if (FileInformationClass != FileDirectoryInformation)
     {
-        NameBuffer = OverrideName->Buffer;
-        Length = OverrideName->Length;
-    }
-    else
-    {
-        NameBuffer = FileName->Name;
-        Length = FileName->NameLength * sizeof (WCHAR);
+        ((PFILE_FULL_DIR_INFORMATION)Buffer)->EaSize = (StdInfo->FileAttribute & NTFS_FILE_TYPE_REPARSE) ?
+            NtfsGetReparseTag(DeviceExt, FileRecord) : NtfsGetEaSize(DeviceExt, FileRecord);
     }
 
-    if (First || (BufferLength >= FIELD_OFFSET(FILE_DIRECTORY_INFORMATION, FileName) + Length))
+    /* A short name is only reported for a real entry, not for "." or "..". */
+    ShortName = ReportShortName ? NtfsGetDosNameFromRecord(DeviceExt, FileRecord, FileName) : NULL;
+    if (ShortName != NULL && ShortName->NameType == NTFS_FILE_NAME_DOS)
     {
-        Info->FileNameLength = Length;
+        PFILE_BOTH_DIR_INFORMATION Both = Buffer;
 
-        *Written = FIELD_OFFSET(FILE_DIRECTORY_INFORMATION, FileName);
-        Info->NextEntryOffset = 0;
-        if (BufferLength > FIELD_OFFSET(FILE_DIRECTORY_INFORMATION, FileName))
+        ASSERT(ShortName->NameLength <= RTL_NUMBER_OF(Both->ShortName));
+        if (FileInformationClass == FileBothDirectoryInformation ||
+            FileInformationClass == FileIdBothDirectoryInformation)
         {
-            BytesToCopy = min(Length, BufferLength - FIELD_OFFSET(FILE_DIRECTORY_INFORMATION, FileName));
-            RtlCopyMemory(Info->FileName, NameBuffer, BytesToCopy);
-            *Written += BytesToCopy;
-
-            if (BytesToCopy == Length)
-            {
-                Info->NextEntryOffset = ULONG_ROUND_UP(sizeof(FILE_DIRECTORY_INFORMATION) +
-                                                       BytesToCopy);
-                Status = STATUS_SUCCESS;
-            }
+            Both->ShortNameLength = ShortName->NameLength * sizeof(WCHAR);
+            RtlCopyMemory(Both->ShortName, ShortName->Name, Both->ShortNameLength);
         }
-
-        Info->CreationTime.QuadPart = FileName->CreationTime;
-        Info->LastAccessTime.QuadPart = FileName->LastAccessTime;
-        Info->LastWriteTime.QuadPart = FileName->LastWriteTime;
-        Info->ChangeTime.QuadPart = FileName->ChangeTime;
-
-        /* Convert file flags */
-        NtfsFileFlagsToAttributes(FileName->FileAttributes | StdInfo->FileAttribute, &Info->FileAttributes);
-
-        Info->EndOfFile.QuadPart = NtfsGetFileSize(DeviceExt, FileRecord, L"", 0, (PULONGLONG)&Info->AllocationSize.QuadPart);
-
-        Info->FileIndex = MFTIndex;
     }
 
-    return Status;
+    if (FileInformationClass == FileIdFullDirectoryInformation)
+        ((PFILE_ID_FULL_DIR_INFORMATION)Buffer)->FileId = FileId;
+    else if (FileInformationClass == FileIdBothDirectoryInformation)
+        ((PFILE_ID_BOTH_DIR_INFORMATION)Buffer)->FileId = FileId;
 }
 
-
+/**
+* @name NtfsGetDirEntryInformation
+*
+* Describes one file as an entry of a directory information class.
+*
+* @param OverrideName
+* The name to report: the one the index entry holds, or "." or "..". NULL reports the
+* file's best name.
+*
+* @param Written
+* Receives the bytes of Buffer the entry takes, name included.
+*
+* @param First
+* TRUE for the first entry of a query, which is returned cut short if the buffer can't
+* hold its name; later entries that don't fit are left for the next query.
+*
+* @param IsDotEntry
+* TRUE for "." and "..", which have no short name.
+*
+* @return
+* STATUS_SUCCESS, STATUS_BUFFER_OVERFLOW if the entry doesn't fit, or
+* STATUS_INVALID_INFO_CLASS.
+*/
 static NTSTATUS
-NtfsGetFullDirectoryInformation(PDEVICE_EXTENSION DeviceExt,
-                                PFILE_RECORD_HEADER FileRecord,
-                                ULONGLONG MFTIndex,
-                                PFILE_FULL_DIRECTORY_INFORMATION Info,
-                                ULONG BufferLength,
-                                PULONG Written,
-                                BOOLEAN First,
-                        PCUNICODE_STRING OverrideName)
+NtfsGetDirEntryInformation(PDEVICE_EXTENSION DeviceExt,
+                           FILE_INFORMATION_CLASS FileInformationClass,
+                           PFILE_RECORD_HEADER FileRecord,
+                           ULONGLONG MFTIndex,
+                           PCUNICODE_STRING OverrideName,
+                           PVOID Buffer,
+                           ULONG BufferLength,
+                           PULONG Written,
+                           BOOLEAN First,
+                           BOOLEAN IsDotEntry)
 {
-    ULONG Length;
-    NTSTATUS Status;
-    ULONG BytesToCopy = 0;
+    ULONG NameOffset = NtfsDirEntryNameOffset(FileInformationClass);
     PFILENAME_ATTRIBUTE FileName;
     PCWSTR NameBuffer;
-    PSTANDARD_INFORMATION StdInfo;
-
-    DPRINT("NtfsGetFullDirectoryInformation() called\n");
-
-    *Written = 0;
-    Status = STATUS_BUFFER_OVERFLOW;
-    if (FIELD_OFFSET(FILE_FULL_DIR_INFORMATION, FileName) > BufferLength)
-    {
-        return Status;
-    }
-
-    FileName = GetBestFileNameFromRecord(DeviceExt, FileRecord);
-    if (FileName == NULL)
-    {
-        DPRINT1("No name information for file ID: %#I64x\n", MFTIndex);
-        NtfsDumpFileAttributes(DeviceExt, FileRecord);
-        return STATUS_OBJECT_NAME_NOT_FOUND;
-    }
-
-    StdInfo = GetStandardInformationFromRecord(DeviceExt, FileRecord);
-    ASSERT(StdInfo != NULL);
-
-    if (OverrideName != NULL)
-    {
-        NameBuffer = OverrideName->Buffer;
-        Length = OverrideName->Length;
-    }
-    else
-    {
-        NameBuffer = FileName->Name;
-        Length = FileName->NameLength * sizeof (WCHAR);
-    }
-
-    if (First || (BufferLength >= FIELD_OFFSET(FILE_FULL_DIR_INFORMATION, FileName) + Length))
-    {
-        Info->FileNameLength = Length;
-
-        *Written = FIELD_OFFSET(FILE_FULL_DIR_INFORMATION, FileName);
-        Info->NextEntryOffset = 0;
-        if (BufferLength > FIELD_OFFSET(FILE_FULL_DIR_INFORMATION, FileName))
-        {
-            BytesToCopy = min(Length, BufferLength - FIELD_OFFSET(FILE_FULL_DIR_INFORMATION, FileName));
-            RtlCopyMemory(Info->FileName, NameBuffer, BytesToCopy);
-            *Written += BytesToCopy;
-
-            if (BytesToCopy == Length)
-            {
-                Info->NextEntryOffset = ULONG_ROUND_UP(sizeof(FILE_FULL_DIR_INFORMATION) +
-                                                       BytesToCopy);
-                Status = STATUS_SUCCESS;
-            }
-        }
-
-        Info->CreationTime.QuadPart = FileName->CreationTime;
-        Info->LastAccessTime.QuadPart = FileName->LastAccessTime;
-        Info->LastWriteTime.QuadPart = FileName->LastWriteTime;
-        Info->ChangeTime.QuadPart = FileName->ChangeTime;
-
-        /* Convert file flags */
-        NtfsFileFlagsToAttributes(FileName->FileAttributes | StdInfo->FileAttribute, &Info->FileAttributes);
-
-        Info->EndOfFile.QuadPart = NtfsGetFileSize(DeviceExt, FileRecord, L"", 0, (PULONGLONG)&Info->AllocationSize.QuadPart);
-
-        Info->FileIndex = MFTIndex;
-        Info->EaSize = 0;
-    }
-
-    return Status;
-}
-
-
-static NTSTATUS
-NtfsGetBothDirectoryInformation(PDEVICE_EXTENSION DeviceExt,
-                                PFILE_RECORD_HEADER FileRecord,
-                                ULONGLONG MFTIndex,
-                                PFILE_BOTH_DIR_INFORMATION Info,
-                                ULONG BufferLength,
-                                PULONG Written,
-                                BOOLEAN First,
-                        PCUNICODE_STRING OverrideName)
-{
     ULONG Length;
-    NTSTATUS Status;
-    ULONG BytesToCopy = 0;
-    PFILENAME_ATTRIBUTE FileName, ShortFileName;
-    PCWSTR NameBuffer;
-    PSTANDARD_INFORMATION StdInfo;
-
-    DPRINT("NtfsGetBothDirectoryInformation() called\n");
+    ULONG BytesToCopy;
 
     *Written = 0;
-    Status = STATUS_BUFFER_OVERFLOW;
-    if (FIELD_OFFSET(FILE_BOTH_DIR_INFORMATION, FileName) > BufferLength)
-    {
-        return Status;
-    }
+
+    if (NameOffset == 0)
+        return STATUS_INVALID_INFO_CLASS;
+
+    if (BufferLength < NameOffset)
+        return STATUS_BUFFER_OVERFLOW;
 
     FileName = GetBestFileNameFromRecord(DeviceExt, FileRecord);
     if (FileName == NULL)
     {
         DPRINT1("No name information for file ID: %#I64x\n", MFTIndex);
-        NtfsDumpFileAttributes(DeviceExt, FileRecord);
         return STATUS_OBJECT_NAME_NOT_FOUND;
     }
-    ShortFileName = GetFileNameFromRecord(DeviceExt, FileRecord, NTFS_FILE_NAME_DOS);
-
-    StdInfo = GetStandardInformationFromRecord(DeviceExt, FileRecord);
-    ASSERT(StdInfo != NULL);
 
     if (OverrideName != NULL)
     {
@@ -349,60 +217,37 @@ NtfsGetBothDirectoryInformation(PDEVICE_EXTENSION DeviceExt,
     else
     {
         NameBuffer = FileName->Name;
-        Length = FileName->NameLength * sizeof (WCHAR);
+        Length = FileName->NameLength * sizeof(WCHAR);
     }
 
-    if (First || (BufferLength >= FIELD_OFFSET(FILE_BOTH_DIR_INFORMATION, FileName) + Length))
+    if (!First && BufferLength < NameOffset + Length)
+        return STATUS_BUFFER_OVERFLOW;
+
+    RtlZeroMemory(Buffer, NameOffset);
+
+    if (FileInformationClass == FileNamesInformation)
     {
-        Info->FileNameLength = Length;
-
-        *Written = FIELD_OFFSET(FILE_BOTH_DIR_INFORMATION, FileName);
-        Info->NextEntryOffset = 0;
-        if (BufferLength > FIELD_OFFSET(FILE_BOTH_DIR_INFORMATION, FileName))
-        {
-            BytesToCopy = min(Length, BufferLength - FIELD_OFFSET(FILE_BOTH_DIR_INFORMATION, FileName));
-            RtlCopyMemory(Info->FileName, NameBuffer, BytesToCopy);
-            *Written += BytesToCopy;
-
-            if (BytesToCopy == Length)
-            {
-                Info->NextEntryOffset = ULONG_ROUND_UP(sizeof(FILE_BOTH_DIR_INFORMATION) +
-                                                       BytesToCopy);
-                Status = STATUS_SUCCESS;
-            }
-        }
-
-        if (ShortFileName && OverrideName == NULL)
-        {
-            /* Should we upcase the filename? */
-            ASSERT(ShortFileName->NameLength <= ARRAYSIZE(Info->ShortName));
-            Info->ShortNameLength = ShortFileName->NameLength * sizeof(WCHAR);
-            RtlCopyMemory(Info->ShortName, ShortFileName->Name, Info->ShortNameLength);
-        }
-        else
-        {
-            Info->ShortName[0] = 0;
-            Info->ShortNameLength = 0;
-        }
-
-        Info->CreationTime.QuadPart = FileName->CreationTime;
-        Info->LastAccessTime.QuadPart = FileName->LastAccessTime;
-        Info->LastWriteTime.QuadPart = FileName->LastWriteTime;
-        Info->ChangeTime.QuadPart = FileName->ChangeTime;
-
-        /* Convert file flags */
-        NtfsFileFlagsToAttributes(FileName->FileAttributes | StdInfo->FileAttribute, &Info->FileAttributes);
-
-        Info->EndOfFile.QuadPart = NtfsGetFileSize(DeviceExt, FileRecord, L"", 0, (PULONGLONG)&Info->AllocationSize.QuadPart);
-
-        Info->FileIndex = MFTIndex;
-        Info->EaSize = 0;
+        ((PFILE_NAMES_INFORMATION)Buffer)->FileNameLength = Length;
+    }
+    else
+    {
+        NtfsFillDirEntryFixedPart(DeviceExt, FileInformationClass, FileRecord, MFTIndex,
+                                  FileName, !IsDotEntry, Buffer);
+        ((PFILE_DIRECTORY_INFORMATION)Buffer)->FileNameLength = Length;
     }
 
-    return Status;
+    BytesToCopy = min(Length, BufferLength - NameOffset);
+    RtlCopyMemory((PUCHAR)Buffer + NameOffset, NameBuffer, BytesToCopy);
+    *Written = NameOffset + BytesToCopy;
+
+    if (BytesToCopy < Length)
+        return STATUS_BUFFER_OVERFLOW;
+
+    /* Entries start on 8-byte boundaries, as the classes hold LARGE_INTEGERs */
+    ((PFILE_NAMES_INFORMATION)Buffer)->NextEntryOffset = ALIGN_UP_BY(NameOffset + Length, sizeof(LONGLONG));
+
+    return STATUS_SUCCESS;
 }
-
-
 
 /*
  * NTFS keeps no "." or ".." entries in its indices, so enumeration has to make
@@ -414,7 +259,8 @@ NtfsDotNameMatches(PUNICODE_STRING Pattern,
                    PUNICODE_STRING Name,
                    BOOLEAN CaseSensitive)
 {
-    UNICODE_STRING Upcased;
+    UNICODE_STRING Expression;
+    UNICODE_STRING DosName = RTL_CONSTANT_STRING(L".");
     BOOLEAN Ret;
 
     if (!FsRtlDoesNameContainWildCards(Pattern))
@@ -422,60 +268,27 @@ NtfsDotNameMatches(PUNICODE_STRING Pattern,
         return (RtlCompareUnicodeString(Pattern, Name, !CaseSensitive) == 0);
     }
 
-    /* FsRtlIsNameInExpression() wants the expression upcased when matching
-     * case-insensitively. "." and ".." need no upcasing themselves. */
-    if (CaseSensitive)
-    {
-        return FsRtlIsNameInExpression(Pattern, Name, FALSE, NULL);
-    }
-
-    if (!NT_SUCCESS(RtlUpcaseUnicodeString(&Upcased, Pattern, TRUE)))
-    {
+    if (Pattern->Length > MAXUSHORT - sizeof(WCHAR))
         return FALSE;
-    }
+    Expression.Length = Pattern->Length;
+    Expression.MaximumLength = Pattern->Length + sizeof(WCHAR);
+    Expression.Buffer = ExAllocatePoolWithTag(PagedPool, Expression.MaximumLength, TAG_NTFS);
+    if (Expression.Buffer == NULL)
+        return FALSE;
 
-    Ret = FsRtlIsNameInExpression(&Upcased, Name, TRUE, NULL);
-    RtlFreeUnicodeString(&Upcased);
+    if (CaseSensitive)
+        RtlCopyMemory(Expression.Buffer, Pattern->Buffer, Pattern->Length);
+    else
+        RtlUpcaseUnicodeString(&Expression, Pattern, FALSE);
+
+    /* Both pseudoentries have an empty DOS base and extension. Match a
+     * single separator with an optional final dot, including DOS_QM masks. */
+    Expression.Buffer[Expression.Length / sizeof(WCHAR)] = L'"';
+    Expression.Length += sizeof(WCHAR);
+    Ret = FsRtlIsNameInExpression(&Expression, &DosName, !CaseSensitive, NULL);
+    ExFreePoolWithTag(Expression.Buffer, TAG_NTFS);
 
     return Ret;
-}
-
-static NTSTATUS
-NtfsGetDirEntryInformation(PDEVICE_EXTENSION DeviceExt,
-                           FILE_INFORMATION_CLASS FileInformationClass,
-                           PFILE_RECORD_HEADER FileRecord,
-                           ULONGLONG MFTIndex,
-                           PCUNICODE_STRING OverrideName,
-                           PVOID Buffer,
-                           ULONG BufferLength,
-                           PULONG Written,
-                           BOOLEAN First)
-{
-    switch (FileInformationClass)
-    {
-        case FileNamesInformation:
-            return NtfsGetNamesInformation(DeviceExt, FileRecord, MFTIndex,
-                                           (PFILE_NAMES_INFORMATION)Buffer,
-                                           BufferLength, Written, First, OverrideName);
-
-        case FileDirectoryInformation:
-            return NtfsGetDirectoryInformation(DeviceExt, FileRecord, MFTIndex,
-                                               (PFILE_DIRECTORY_INFORMATION)Buffer,
-                                               BufferLength, Written, First, OverrideName);
-
-        case FileFullDirectoryInformation:
-            return NtfsGetFullDirectoryInformation(DeviceExt, FileRecord, MFTIndex,
-                                                   (PFILE_FULL_DIRECTORY_INFORMATION)Buffer,
-                                                   BufferLength, Written, First, OverrideName);
-
-        case FileBothDirectoryInformation:
-            return NtfsGetBothDirectoryInformation(DeviceExt, FileRecord, MFTIndex,
-                                                   (PFILE_BOTH_DIR_INFORMATION)Buffer,
-                                                   BufferLength, Written, First, OverrideName);
-
-        default:
-            return STATUS_INVALID_INFO_CLASS;
-    }
 }
 
 /* Describes MFTIndex under the given name. "." reports the directory itself,
@@ -504,7 +317,7 @@ NtfsGetDotEntry(PDEVICE_EXTENSION DeviceExt,
     {
         Status = NtfsGetDirEntryInformation(DeviceExt, FileInformationClass, FileRecord,
                                             MFTIndex, Name, Buffer, BufferLength,
-                                            Written, First);
+                                            Written, First, TRUE);
     }
 
     ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
@@ -546,7 +359,8 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
     PIRP Irp;
     PDEVICE_OBJECT DeviceObject;
     PDEVICE_EXTENSION DeviceExtension;
-    LONG BufferLength = 0;
+    ULONG BufferLength = 0;
+    ULONG Offset = 0, LastOffset = 0, LastWritten = 0;
     PUNICODE_STRING SearchPattern = NULL;
     FILE_INFORMATION_CLASS FileInformationClass;
     ULONG FileIndex = 0;
@@ -559,7 +373,8 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
     PFILE_OBJECT FileObject;
     NTSTATUS Status = STATUS_SUCCESS;
     PFILE_RECORD_HEADER FileRecord;
-    ULONGLONG MFTRecord, OldMFTRecord = 0;
+    ULONGLONG MFTRecord;
+    PFILENAME_ATTRIBUTE FoundName;
     UNICODE_STRING Pattern;
     ULONG Written;
 
@@ -582,16 +397,15 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
     FileInformationClass = Stack->Parameters.QueryDirectory.FileInformationClass;
     FileIndex = Stack->Parameters.QueryDirectory.FileIndex;
 
-    if (NtfsFCBIsCompressed(Fcb))
-    {
-        DPRINT1("Compressed directory!\n");
-        UNIMPLEMENTED;
-        return STATUS_NOT_IMPLEMENTED;
-    }
-
+    /* Match create, cleanup, rename and notification completion: volume
+     * directory resource first, then the FCB resource. */
+    if (!ExAcquireResourceExclusiveLite(&DeviceExtension->DirResource,
+                                        BooleanFlagOn(IrpContext->Flags, IRPCONTEXT_CANWAIT)))
+        return STATUS_PENDING;
     if (!ExAcquireResourceSharedLite(&Fcb->MainResource,
                                      BooleanFlagOn(IrpContext->Flags, IRPCONTEXT_CANWAIT)))
     {
+        ExReleaseResourceLite(&DeviceExtension->DirResource);
         return STATUS_PENDING;
     }
 
@@ -607,6 +421,7 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
             if (!Ccb->DirectorySearchPattern)
             {
                 ExReleaseResourceLite(&Fcb->MainResource);
+                ExReleaseResourceLite(&DeviceExtension->DirResource);
                 return STATUS_INSUFFICIENT_RESOURCES;
             }
 
@@ -621,6 +436,7 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
         if (!Ccb->DirectorySearchPattern)
         {
             ExReleaseResourceLite(&Fcb->MainResource);
+            ExReleaseResourceLite(&DeviceExtension->DirResource);
             return STATUS_INSUFFICIENT_RESOURCES;
         }
 
@@ -644,21 +460,28 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
         ClearFlag(Ccb->Flags, CCB_RETURNED_DOT | CCB_RETURNED_DOTDOT);
     }
 
+    /* The volume root has no parent and does not enumerate pseudoentries. */
+    if (NtfsFCBIsRoot(Fcb))
+        SetFlag(Ccb->Flags, CCB_RETURNED_DOT | CCB_RETURNED_DOTDOT);
+
     /* Get Buffer for result */
     Buffer = NtfsGetUserBuffer(Irp, FALSE);
 
-    DPRINT("Buffer=%p tofind=%S\n", Buffer, Ccb->DirectorySearchPattern);
-
-    if (!ExAcquireResourceExclusiveLite(&DeviceExtension->DirResource,
-                                        BooleanFlagOn(IrpContext->Flags, IRPCONTEXT_CANWAIT)))
+    FoundName = ExAllocatePoolWithTag(NonPagedPool, NTFS_FOUND_NAME_SIZE, TAG_NTFS);
+    if (FoundName == NULL)
     {
         ExReleaseResourceLite(&Fcb->MainResource);
-        return STATUS_PENDING;
+        ExReleaseResourceLite(&DeviceExtension->DirResource);
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    DPRINT("Buffer=%p tofind=%S\n", Buffer, Ccb->DirectorySearchPattern);
+
     Written = 0;
-    while (Status == STATUS_SUCCESS && BufferLength > 0)
+    while (Status == STATUS_SUCCESS && Offset < BufferLength)
     {
+        PUCHAR Entry = Buffer + Offset;
+
         if (!BooleanFlagOn(Ccb->Flags, CCB_RETURNED_DOT) ||
             !BooleanFlagOn(Ccb->Flags, CCB_RETURNED_DOTDOT))
         {
@@ -679,7 +502,7 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
                               : Fcb->MFTIndex;
 
             Status = NtfsGetDotEntry(DeviceExtension, DotIndex, &DotName,
-                                     FileInformationClass, Buffer, BufferLength,
+                                     FileInformationClass, Entry, BufferLength - Offset,
                                      &Written, Buffer0 == NULL);
 
             /* The entry did not fit. Leave the flag alone so the next call,
@@ -697,93 +520,83 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
                 Status = STATUS_SUCCESS;
                 continue;
             }
+        }
+        else
+        {
+            UNICODE_STRING EntryName;
 
-            Buffer0 = (PFILE_NAMES_INFORMATION)Buffer;
-            Buffer0->FileIndex = FileIndex++;
-            BufferLength -= Buffer0->NextEntryOffset;
-
-            if (Stack->Flags & SL_RETURN_SINGLE_ENTRY)
+            /* The index has one entry per name; a DOS-only name is skipped by the
+             * search, and every other entry is reported under the name it holds,
+             * which for a file with several links is that link's */
+            Status = NtfsFindFileAt(DeviceExtension,
+                                    &Pattern,
+                                    &Ccb->Entry,
+                                    &FileRecord,
+                                    &MFTRecord,
+                                    Fcb->MFTIndex,
+                                    BooleanFlagOn(Stack->Flags, SL_CASE_SENSITIVE),
+                                    FoundName);
+            if (!NT_SUCCESS(Status))
             {
+                Status = (First ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES);
                 break;
             }
 
-            Buffer += Buffer0->NextEntryOffset;
-            continue;
-        }
-
-        Status = NtfsFindFileAt(DeviceExtension,
-                                &Pattern,
-                                &Ccb->Entry,
-                                &FileRecord,
-                                &MFTRecord,
-                                Fcb->MFTIndex,
-                                BooleanFlagOn(Stack->Flags, SL_CASE_SENSITIVE));
-
-        if (NT_SUCCESS(Status))
-        {
-            /* HACK: files with both a short name and a long name are present twice in the index.
-             * Ignore the second entry, if it is immediately following the first one.
-             */
-            if (MFTRecord == OldMFTRecord)
-            {
-                DPRINT1("Ignoring duplicate MFT entry 0x%x\n", MFTRecord);
-                Ccb->Entry++;
-                ExFreeToNPagedLookasideList(&DeviceExtension->FileRecLookasideList, FileRecord);
-                continue;
-            }
-            OldMFTRecord = MFTRecord;
+            EntryName.Buffer = FoundName->Name;
+            EntryName.Length = EntryName.MaximumLength = FoundName->NameLength * sizeof(WCHAR);
 
             Status = NtfsGetDirEntryInformation(DeviceExtension,
                                                 FileInformationClass,
                                                 FileRecord,
                                                 MFTRecord,
-                                                NULL,
-                                                Buffer,
-                                                BufferLength,
+                                                &EntryName,
+                                                Entry,
+                                                BufferLength - Offset,
                                                 &Written,
-                                                Buffer0 == NULL);
+                                                Buffer0 == NULL,
+                                                FALSE);
+
+            ExFreeToNPagedLookasideList(&DeviceExtension->FileRecLookasideList, FileRecord);
 
             if (Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_INVALID_INFO_CLASS)
             {
                 break;
             }
-        }
-        else
-        {
-            Status = (First ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES);
-            break;
+
+            Ccb->Entry++;
         }
 
-        Buffer0 = (PFILE_NAMES_INFORMATION)Buffer;
+        Buffer0 = (PFILE_NAMES_INFORMATION)Entry;
         Buffer0->FileIndex = FileIndex++;
-        Ccb->Entry++;
-        BufferLength -= Buffer0->NextEntryOffset;
-
-        ExFreeToNPagedLookasideList(&DeviceExtension->FileRecLookasideList, FileRecord);
+        LastOffset = Offset;
+        LastWritten = Written;
 
         if (Stack->Flags & SL_RETURN_SINGLE_ENTRY)
         {
             break;
         }
 
-        Buffer += Buffer0->NextEntryOffset;
+        Offset += Buffer0->NextEntryOffset;
     }
 
     if (Buffer0)
     {
+        /* Whatever stopped the scan, what was already returned stands */
         Buffer0->NextEntryOffset = 0;
         Status = STATUS_SUCCESS;
-        IrpContext->Irp->IoStatus.Information = Stack->Parameters.QueryDirectory.Length - BufferLength;
+        IrpContext->Irp->IoStatus.Information = LastOffset + LastWritten;
     }
     else
     {
-        ASSERT(Status != STATUS_SUCCESS || BufferLength == 0);
-        ASSERT(Written <= Stack->Parameters.QueryDirectory.Length);
-        IrpContext->Irp->IoStatus.Information = Written;
+        /* Nothing returned: a first entry too big for the buffer comes back cut short */
+        ASSERT(Status != STATUS_SUCCESS);
+        ASSERT(Written <= BufferLength);
+        IrpContext->Irp->IoStatus.Information = (Status == STATUS_BUFFER_OVERFLOW) ? Written : 0;
     }
 
-    ExReleaseResourceLite(&DeviceExtension->DirResource);
+    ExFreePoolWithTag(FoundName, TAG_NTFS);
     ExReleaseResourceLite(&Fcb->MainResource);
+    ExReleaseResourceLite(&DeviceExtension->DirResource);
 
     return Status;
 }
@@ -806,8 +619,7 @@ NtfsDirectoryControl(PNTFS_IRP_CONTEXT IrpContext)
             break;
 
         case IRP_MN_NOTIFY_CHANGE_DIRECTORY:
-            DPRINT1("IRP_MN_NOTIFY_CHANGE_DIRECTORY\n");
-            Status = STATUS_NOT_IMPLEMENTED;
+            Status = NtfsNotifyChangeDirectory(IrpContext);
             break;
 
         default:

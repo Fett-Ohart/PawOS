@@ -289,6 +289,7 @@ static RPC_BINDING_HANDLE get_irot_handle(void)
 
 #define RPCSS_CALL_START \
     HRESULT hr; \
+    unsigned int tries = 0; \
     for (;;) { \
         __TRY {
 
@@ -298,8 +299,11 @@ static RPC_BINDING_HANDLE get_irot_handle(void)
         } \
         __ENDTRY \
         if (hr == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE)) { \
-            if (start_rpcss()) \
+            /* A service that runs but does not answer must not hang the caller */ \
+            if (tries++ < 20 && start_rpcss()) { \
+                if (tries > 1) Sleep(50); \
                 continue; \
+            } \
         } \
         break; \
     } \

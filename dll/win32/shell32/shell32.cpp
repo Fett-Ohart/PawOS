@@ -508,11 +508,17 @@ STDAPI DllCanUnloadNow()
  *              DllGetClassObject     [SHELL32.@]
  *              SHDllGetClassObject   [SHELL32.128]
  */
+EXTERN_C HRESULT ExplorerBrowser_GetClassObject(REFIID riid, void **ppv);
+
 STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID *ppv)
 {
     HRESULT                                hResult;
 
     TRACE("CLSID:%s,IID:%s\n", shdebugstr_guid(&rclsid), shdebugstr_guid(&riid));
+
+    /* The file lists in newer "Open" and "Save as" windows (wine/ebrowser.c) */
+    if (IsEqualCLSID(rclsid, CLSID_ExplorerBrowser))
+        return ExplorerBrowser_GetClassObject(riid, ppv);
 
     hResult = gModule.DllGetClassObject(rclsid, riid, ppv);
     TRACE("-- pointer to class factory: %p\n", *ppv);

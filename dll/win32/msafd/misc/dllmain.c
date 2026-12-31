@@ -14,6 +14,7 @@
 #include <msafd.h>
 
 #include <winuser.h>
+#include <iprtrmib.h>
 #include <wchar.h>
 
 HANDLE GlobalHeap;
@@ -28,7 +29,15 @@ HANDLE SockAsyncHelperAfdHandle;
 HANDLE SockAsyncCompletionPort = NULL;
 BOOLEAN SockAsyncSelectCalled;
 
+#ifndef SIO_BSP_HANDLE
+#define SIO_BSP_HANDLE          _WSAIOR(IOC_WS2, 27)
+#define SIO_BSP_HANDLE_SELECT   _WSAIOR(IOC_WS2, 28)
+#define SIO_BSP_HANDLE_POLL     _WSAIOR(IOC_WS2, 29)
+#endif
 
+#ifndef SIO_BASE_HANDLE
+#define SIO_BASE_HANDLE         _WSAIOR(IOC_WS2, 34)
+#endif
 
 /*
  * FUNCTION: Creates a new socket
@@ -233,6 +242,19 @@ WSPSocket(int AddressFamily,
     Socket->RemoteAddress = &Socket->SharedData->WSRemoteAddress;
     Socket->SanData = NULL;
     RtlCopyMemory(&Socket->ProtocolInfo, lpProtocolInfo, sizeof(Socket->ProtocolInfo));
+    /* dwServiceFlags3/dwServiceFlags4 are msafd's private channel for the
+     * WSPDuplicateSocket -> WSPSocket handoff (the duplicated SharedData mapping
+     * and AFD handle). They are meaningful only for the single WSPSocket() call
+     * that consumes them; they must not persist in the socket's stored
+     * ProtocolInfo. Otherwise reusing that ProtocolInfo to create another socket
+     * (e.g. WSPAccept passing &Socket->ProtocolInfo to WSPSocket) re-enters the
+     * duplicate path above and hands back this socket's own handle instead of a
+     * fresh one -- which made accept() on a post-fork (Cygwin/MSYS2) listening
+     * socket return the listener itself (NewFileObject == FileObject in
+     * AfdAccept). WSPDuplicateSocket always repopulates these fields, so clearing
+     * the stored copy is safe. */
+    Socket->ProtocolInfo.dwServiceFlags3 = 0;
+    Socket->ProtocolInfo.dwServiceFlags4 = 0;
     if (SharedData)
         goto ok;
 
@@ -333,10 +355,17 @@ WSPSocket(int AddressFamily,
         }
     }
 
-    /* Set up Object Attributes */
+    /* Set up Object Attributes. Match Windows winsock: sockets default to
+     * non-inheritable; callers that want CreateProcess(bInheritHandles=TRUE)
+     * inheritance must SetHandleInformation explicitly, and POSIX layers
+     * (Cygwin/MSYS2) rely on the absence of HANDLE_FLAG_INHERIT to take the
+     * WSADuplicateSocket+WSASocket(FROM_PROTOCOL_INFO) fixup path on
+     * fork/exec. Inheriting raw socket handles via OBJ_INHERIT bypasses
+     * msafd's per-process SOCKET_INFORMATION bookkeeping and surfaces as
+     * WSAENOTSOCK in the child. */
     InitializeObjectAttributes (&Object,
                                 &DevName,
-                                OBJ_CASE_INSENSITIVE | OBJ_INHERIT,
+                                OBJ_CASE_INSENSITIVE,
                                 0,
                                 0);
 
@@ -798,6 +827,10 @@ WSPCloseSocket(IN SOCKET Handle,
             }
         }
     }
+
+    /* The other side may be gone already. That doesn't keep us from closing,
+     * and Windows doesn't report it here either */
+    Status = STATUS_SUCCESS;
 
     /* Cleanup Time! */
     Socket->HelperContext = NULL;
@@ -1265,9 +1298,17 @@ WSPSelect(IN int nfds,
                 return SOCKET_ERROR;
             }
             PollInfo->Handles[j].Handle = writefds->fd_array[i];
-            PollInfo->Handles[j].Events |= AFD_EVENT_SEND;
             if (Socket->SharedData->NonBlocking != 0)
-                PollInfo->Handles[j].Events |= AFD_EVENT_CONNECT;
+            {
+                if (Socket->SharedData->State == SocketConnected)
+                    PollInfo->Handles[j].Events |= AFD_EVENT_SEND;
+                else
+                    PollInfo->Handles[j].Events |= AFD_EVENT_CONNECT;
+            }
+            else
+            {
+                PollInfo->Handles[j].Events |= AFD_EVENT_SEND;
+            }
         }
     }
     if (exceptfds != NULL)
@@ -1376,15 +1417,38 @@ WSPSelect(IN int nfds,
                     TRACE("Event %x on handle %x\n",
                         Events,
                         Handle);
-                    if (writefds)
+                    if (Socket->SharedData->NonBlocking != 0 &&
+                        Socket->SharedData->State != SocketConnected)
+                    {
+                        INT updErr = 0;
+                        MsafdUpdateConnectionContext(Handle, &updErr);
+                    }
+                    if (writefds &&
+                        (Socket->SharedData->NonBlocking == 0 ||
+                         Socket->SharedData->State == SocketConnected))
+                    {
                         FD_SET(Handle, writefds);
+                    }
                     break;
                 case AFD_EVENT_CONNECT:
                     TRACE("Event %x on handle %x\n",
                         Events,
                         Handle);
-                    if( writefds && Socket->SharedData->NonBlocking != 0 )
+                    /* Non-alertable waits (cygwin/msys2 select via WSAEventSelect)
+                     * never run the connect-completion APC, so SharedData->State
+                     * stays SocketBound. Pull the kernel state now so the next
+                     * WSPGetPeerName / WSPSendTo / SO_UPDATE_CONNECT_CONTEXT
+                     * sees SocketConnected. */
+                    {
+                        INT updErr = 0;
+                        MsafdUpdateConnectionContext(Handle, &updErr);
+                    }
+                    if( writefds &&
+                        Socket->SharedData->NonBlocking != 0 &&
+                        Socket->SharedData->State == SocketConnected )
+                    {
                         FD_SET(Handle, writefds);
+                    }
                     break;
                 case AFD_EVENT_OOB_RECEIVE:
                     TRACE("Event %x on handle %x\n",
@@ -1479,18 +1543,19 @@ WSPAccept(
     PSOCKET_INFORMATION         AcceptSocketInfo;
     UCHAR                       ReceiveBuffer[0x1A];
     HANDLE                      SockEvent;
+    INT                         UpdateError;
 
     /* Get the Socket Structure associate to this Socket*/
     Socket = GetSocketStructure(Handle);
     if (!Socket)
     {
        if (lpErrno) *lpErrno = WSAENOTSOCK;
-       return SOCKET_ERROR;
+       return INVALID_SOCKET;
     }
     if (!Socket->SharedData->Listening)
     {
        if (lpErrno) *lpErrno = WSAEINVAL;
-       return SOCKET_ERROR;
+       return INVALID_SOCKET;
     }
     if ((SocketAddress && !SocketAddressLength) ||
         (SocketAddressLength && !SocketAddress) ||
@@ -1508,7 +1573,7 @@ WSPAccept(
 
     if( !NT_SUCCESS(Status) )
     {
-        return SOCKET_ERROR;
+        return INVALID_SOCKET;
     }
 
     /* Dynamic Structure...ugh */
@@ -1525,14 +1590,14 @@ WSPAccept(
         if (WSPSelect(0, &ReadSet, NULL, NULL, &Timeout, lpErrno) == SOCKET_ERROR)
         {
             NtClose(SockEvent);
-            return SOCKET_ERROR;
+            return INVALID_SOCKET;
         }
 
-        if (ReadSet.fd_array[0] != Socket->Handle)
+        if (ReadSet.fd_count == 0)
         {
             NtClose(SockEvent);
             if (lpErrno) *lpErrno = WSAEWOULDBLOCK;
-            return SOCKET_ERROR;
+            return INVALID_SOCKET;
         }
     }
 
@@ -1558,7 +1623,8 @@ WSPAccept(
     if (!NT_SUCCESS(Status))
     {
         NtClose( SockEvent );
-        return MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+        MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+        return INVALID_SOCKET;
     }
 
     if (lpfnCondition != NULL)
@@ -1591,7 +1657,8 @@ WSPAccept(
             if (!NT_SUCCESS(Status))
             {
                 NtClose( SockEvent );
-                return MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+                MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+                return INVALID_SOCKET;
             }
 
             /* How much data to allocate */
@@ -1603,7 +1670,8 @@ WSPAccept(
                 PendingData = HeapAlloc(GlobalHeap, 0, PendingDataLength);
                 if (!PendingData)
                 {
-                    return MsafdReturnWithErrno( STATUS_INSUFFICIENT_RESOURCES, lpErrno, 0, NULL );
+                    MsafdReturnWithErrno( STATUS_INSUFFICIENT_RESOURCES, lpErrno, 0, NULL );
+                    return INVALID_SOCKET;
                 }
 
                 /* We want the data now */
@@ -1631,7 +1699,8 @@ WSPAccept(
                 if (!NT_SUCCESS(Status))
                 {
                     NtClose( SockEvent );
-                    return MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+                    MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+                    return INVALID_SOCKET;
                 }
             }
         }
@@ -1648,7 +1717,8 @@ WSPAccept(
         RemoteAddress = HeapAlloc(GlobalHeap, 0, sizeof(*RemoteAddress));
         if (!RemoteAddress)
         {
-            return MsafdReturnWithErrno(STATUS_INSUFFICIENT_RESOURCES, lpErrno, 0, NULL);
+            MsafdReturnWithErrno(STATUS_INSUFFICIENT_RESOURCES, lpErrno, 0, NULL);
+            return INVALID_SOCKET;
         }
 
         /* Set up Address in SOCKADDR Format */
@@ -1670,7 +1740,8 @@ WSPAccept(
             /* Allocate Buffer for Callee Data */
             CalleeDataBuffer = HeapAlloc(GlobalHeap, 0, 4096);
             if (!CalleeDataBuffer) {
-                return MsafdReturnWithErrno( STATUS_INSUFFICIENT_RESOURCES, lpErrno, 0, NULL );
+                MsafdReturnWithErrno( STATUS_INSUFFICIENT_RESOURCES, lpErrno, 0, NULL );
+                return INVALID_SOCKET;
             }
             CalleeData.buf = CalleeDataBuffer;
             CalleeData.len = 4096;
@@ -1737,18 +1808,19 @@ WSPAccept(
 
             if (!NT_SUCCESS(Status))
             {
-                return MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+                MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+                return INVALID_SOCKET;
             }
 
             if (CallBack == CF_REJECT )
             {
                 if (lpErrno) *lpErrno = WSAECONNREFUSED;
-                return SOCKET_ERROR;
+                return INVALID_SOCKET;
             }
             else
             {
                 if (lpErrno) *lpErrno = WSAECONNREFUSED;
-                return SOCKET_ERROR;
+                return INVALID_SOCKET;
             }
         }
     }
@@ -1762,7 +1834,7 @@ WSPAccept(
                               Socket->SharedData->CreateFlags,
                               lpErrno);
     if (AcceptSocket == INVALID_SOCKET)
-        return SOCKET_ERROR;
+        return INVALID_SOCKET;
 
     /* Set up the Accept Structure */
     AcceptData.ListenHandle = (HANDLE)AcceptSocket;
@@ -1792,7 +1864,8 @@ WSPAccept(
     {
         NtClose(SockEvent);
         WSPCloseSocket( AcceptSocket, lpErrno );
-        return MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+        MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+        return INVALID_SOCKET;
     }
 
     AcceptSocketInfo = GetSocketStructure(AcceptSocket);
@@ -1800,12 +1873,17 @@ WSPAccept(
     {
         NtClose(SockEvent);
         WSPCloseSocket( AcceptSocket, lpErrno );
-        return MsafdReturnWithErrno( STATUS_PROTOCOL_NOT_SUPPORTED, lpErrno, 0, NULL );
+        MsafdReturnWithErrno( STATUS_PROTOCOL_NOT_SUPPORTED, lpErrno, 0, NULL );
+        return INVALID_SOCKET;
     }
 
     AcceptSocketInfo->SharedData->State = SocketConnected;
     AcceptSocketInfo->SharedData->ConnectTime = GetCurrentTimeInSeconds();
     AcceptSocketInfo->SharedData->NonBlocking = Socket->SharedData->NonBlocking;
+
+    /* Get the new socket's TDI handles and tell the helper that it is
+     * connected, or options set on it later have nowhere to go */
+    MsafdUpdateConnectionContext(AcceptSocket, &UpdateError);
 
     /* Return Address in SOCKADDR FORMAT */
     if( SocketAddress )
@@ -1835,7 +1913,7 @@ WSPAccept(
         if (Status)
         {
             if (lpErrno) *lpErrno = Status;
-            return SOCKET_ERROR;
+            return INVALID_SOCKET;
         }
     }
 
@@ -1908,9 +1986,10 @@ WSPAcceptEx(
     IoStatusBlock->Status = STATUS_PENDING;
     
     Status = NtDeviceIoControlFile((HANDLE)ListenSocket->Handle,
-                                   lpOverlapped->hEvent,
+                                   (HANDLE)((ULONG_PTR)lpOverlapped->hEvent & ~1),
                                    NULL,
-                                   lpOverlapped->hEvent ? NULL : lpOverlapped,
+                                   /* A set lowest bit keeps this one off the completion port */
+                                   ((ULONG_PTR)lpOverlapped->hEvent & 1) ? NULL : lpOverlapped,
                                    IoStatusBlock,
                                    IOCTL_AFD_SUPER_ACCEPT,
                                    &AcceptInfo,
@@ -1945,19 +2024,19 @@ WSPGetAcceptExSockaddrs(
     OUT LPINT RemoteSockaddrLength)
 {
     /* AFD_SUPER_ACCEPT outputs receive data + local address + local address length + remote address + remote address length */
-    /* Length is located 2 bytes before address length */
+    /* The length takes the last 2 bytes of the room for each address */
     BYTE* LocalAddress = (BYTE *)lpOutputBuffer + dwReceiveDataLength;
     if (dwLocalAddressLength)
     {
         *LocalSockaddr = (struct sockaddr *)LocalAddress;
-        *LocalSockaddrLength = *(UINT*)(LocalAddress + dwLocalAddressLength - sizeof(WORD));
+        *LocalSockaddrLength = *(UNALIGNED WORD*)(LocalAddress + dwLocalAddressLength - sizeof(WORD));
     }
 
     if (dwRemoteAddressLength)
     {
         BYTE* RemoteAddress = LocalAddress + dwLocalAddressLength;
         *RemoteSockaddr = (struct sockaddr *)RemoteAddress;
-        *RemoteSockaddrLength = *(UINT*)(RemoteAddress + dwRemoteAddressLength - sizeof(WORD));
+        *RemoteSockaddrLength = *(UNALIGNED WORD*)(RemoteAddress + dwRemoteAddressLength - sizeof(WORD));
     }
 }
 
@@ -2380,9 +2459,10 @@ WSPConnectEx(
 
     /* Send IOCTL */
     Status = NtDeviceIoControlFile((HANDLE)Handle,
-                                   lpOverlapped->hEvent,
+                                   (HANDLE)((ULONG_PTR)lpOverlapped->hEvent & ~1),
                                    NULL,
-                                   lpOverlapped->hEvent ? NULL : lpOverlapped,
+                                   /* A set lowest bit keeps this one off the completion port */
+                                   ((ULONG_PTR)lpOverlapped->hEvent & 1) ? NULL : lpOverlapped,
                                    IOSB,
                                    IOCTL_AFD_SUPER_CONNECT,
                                    ConnectInfo,
@@ -2475,6 +2555,73 @@ WSPShutdown(SOCKET Handle,
 }
 
 
+/* The PC's own IPv4 addresses, without loopback.  Loaded on demand: IPHLPAPI
+ * itself depends on WS2_32. */
+static
+PMIB_IPADDRTABLE
+MsafdGetAddressTable(VOID)
+{
+    DWORD (WINAPI *pGetIpAddrTable)(PMIB_IPADDRTABLE, PULONG, BOOL);
+    HMODULE IpHlpApi = LoadLibraryW(L"iphlpapi.dll");
+    PMIB_IPADDRTABLE Table = NULL;
+    ULONG Size = 0;
+
+    if (!IpHlpApi)
+        return NULL;
+
+    pGetIpAddrTable = (PVOID)GetProcAddress(IpHlpApi, "GetIpAddrTable");
+    while (pGetIpAddrTable && pGetIpAddrTable(Table, &Size, FALSE) == ERROR_INSUFFICIENT_BUFFER)
+    {
+        if (Table)
+            HeapFree(GlobalHeap, 0, Table);
+        Table = HeapAlloc(GlobalHeap, HEAP_ZERO_MEMORY, Size);
+        if (!Table)
+            break;
+    }
+
+    FreeLibrary(IpHlpApi);
+    return Table;
+}
+
+/* Which of our IPv4 addresses a packet to Destination leaves from, or 0 */
+static
+ULONG
+MsafdGetSourceAddress(ULONG Destination)
+{
+    DWORD (WINAPI *pGetBestInterface)(ULONG, PDWORD);
+    HMODULE IpHlpApi;
+    PMIB_IPADDRTABLE Table;
+    DWORD Index = 0, i;
+    ULONG Address = 0;
+
+    if ((Destination & 0xff) == 127)
+        return htonl(INADDR_LOOPBACK);
+
+    IpHlpApi = LoadLibraryW(L"iphlpapi.dll");
+    if (!IpHlpApi)
+        return 0;
+
+    pGetBestInterface = (PVOID)GetProcAddress(IpHlpApi, "GetBestInterface");
+    if (pGetBestInterface && pGetBestInterface(Destination, &Index) == NO_ERROR)
+    {
+        Table = MsafdGetAddressTable();
+        for (i = 0; Table && i < Table->dwNumEntries; i++)
+        {
+            if (Table->table[i].dwIndex == Index && Table->table[i].dwAddr != 0)
+            {
+                Address = Table->table[i].dwAddr;
+                break;
+            }
+        }
+        if (Table)
+            HeapFree(GlobalHeap, 0, Table);
+    }
+
+    FreeLibrary(IpHlpApi);
+    return Address;
+}
+
+
 INT
 WSPAPI
 WSPGetSockName(IN SOCKET Handle,
@@ -2557,6 +2704,25 @@ WSPGetSockName(IN SOCKET Handle,
                            SocketAddress->Address[0].Address,
                            SocketAddress->Address[0].AddressLength);
             *NameLength = Socket->SharedData->SizeOfLocalAddress;
+
+            /* A connected datagram socket that was never bound to one address
+             * tells which one its packets leave from.  Many programs find out
+             * their own address like this, without sending anything. */
+            if (Name->sa_family == AF_INET &&
+                ((struct sockaddr_in *)Name)->sin_addr.s_addr == INADDR_ANY &&
+                Socket->SharedData->SocketType == SOCK_DGRAM &&
+                Socket->SharedData->State == SocketConnected)
+            {
+                struct sockaddr_in Peer;
+                INT PeerLength = sizeof(Peer), PeerError;
+
+                if (WSPGetPeerName(Handle, (LPSOCKADDR)&Peer, &PeerLength, &PeerError) == 0 &&
+                    Peer.sin_family == AF_INET && Peer.sin_addr.s_addr != INADDR_ANY)
+                {
+                    ((struct sockaddr_in *)Name)->sin_addr.s_addr =
+                        MsafdGetSourceAddress(Peer.sin_addr.s_addr);
+                }
+            }
             TRACE("NameLength %d Address: %x Port %x\n",
                           *NameLength, ((struct sockaddr_in *)Name)->sin_addr.s_addr,
                           ((struct sockaddr_in *)Name)->sin_port);
@@ -2794,6 +2960,27 @@ WSPIoctl(IN  SOCKET Handle,
             Errno = NO_ERROR;
             Ret = NO_ERROR;
             break;
+        case SIO_BASE_HANDLE:
+        case SIO_BSP_HANDLE:
+        case SIO_BSP_HANDLE_SELECT:
+        case SIO_BSP_HANDLE_POLL:
+            if (IS_INTRESOURCE(lpvOutBuffer) || cbOutBuffer == 0)
+            {
+                cbRet = sizeof(SOCKET);
+                Errno = WSAEFAULT;
+                break;
+            }
+            if (cbOutBuffer < sizeof(SOCKET))
+            {
+                Errno = WSAEINVAL;
+                break;
+            }
+
+            *(SOCKET *)lpvOutBuffer = Handle;
+            cbRet = sizeof(SOCKET);
+            Errno = NO_ERROR;
+            Ret = NO_ERROR;
+            break;
         case SIO_GET_EXTENSION_FUNCTION_POINTER:
             if (cbOutBuffer == 0)
             {
@@ -2814,6 +3001,7 @@ WSPIoctl(IN  SOCKET Handle,
                 GUID ConnectExGUID = WSAID_CONNECTEX;
                 GUID DisconnectExGUID = WSAID_DISCONNECTEX;
                 GUID GetAcceptExSockaddrsGUID = WSAID_GETACCEPTEXSOCKADDRS;
+                GUID TransmitFileGUID = WSAID_TRANSMITFILE;
 
                 if (IsEqualGUID(&AcceptExGUID, lpvInBuffer))
                 {
@@ -2843,6 +3031,13 @@ WSPIoctl(IN  SOCKET Handle,
                     Errno = NO_ERROR;
                     Ret = NO_ERROR;
                 }
+                else if (IsEqualGUID(&TransmitFileGUID, lpvInBuffer))
+                {
+                    *((PVOID *)lpvOutBuffer) = WSPTransmitFile;
+                    cbRet = sizeof(PVOID);
+                    Errno = NO_ERROR;
+                    Ret = NO_ERROR;
+                }
                 else
                 {
                     ERR("Querying unknown extension function: %x\n", ((GUID*)lpvInBuffer)->Data1);
@@ -2852,34 +3047,92 @@ WSPIoctl(IN  SOCKET Handle,
 
             break;
         case SIO_ADDRESS_LIST_QUERY:
-            if (IS_INTRESOURCE(lpvOutBuffer) || cbOutBuffer == 0)
-            {
-                cbRet = sizeof(SOCKET_ADDRESS_LIST) + sizeof(Socket->SharedData->WSLocalAddress);
-                Errno = WSAEFAULT;
-                break;
-            }
-            if (cbOutBuffer < sizeof(INT))
+        {
+            PMIB_IPADDRTABLE Table;
+            LPSOCKET_ADDRESS_LIST List = lpvOutBuffer;
+            struct sockaddr_in *Address;
+            DWORD i, Count = 0;
+
+            if (cbOutBuffer != 0 && !IS_INTRESOURCE(lpvOutBuffer) && cbOutBuffer < sizeof(INT))
             {
                 Errno = WSAEINVAL;
                 break;
             }
 
-            cbRet = sizeof(SOCKET_ADDRESS_LIST) + sizeof(Socket->SharedData->WSLocalAddress);
-
-            ((SOCKET_ADDRESS_LIST*)lpvOutBuffer)->iAddressCount = 1;
-
-            if (cbOutBuffer < (sizeof(SOCKET_ADDRESS_LIST) + sizeof(Socket->SharedData->WSLocalAddress)))
+            Table = MsafdGetAddressTable();
+            for (i = 0; Table && i < Table->dwNumEntries; i++)
             {
+                if (Table->table[i].dwAddr != 0 && (Table->table[i].dwAddr & 0xff) != 127)
+                    Count++;
+            }
+
+            cbRet = FIELD_OFFSET(SOCKET_ADDRESS_LIST, Address[Count]) + Count * sizeof(struct sockaddr_in);
+
+            if (IS_INTRESOURCE(lpvOutBuffer) || cbOutBuffer < cbRet)
+            {
+                if (!IS_INTRESOURCE(lpvOutBuffer) && cbOutBuffer != 0)
+                    List->iAddressCount = Count;
+                if (Table)
+                    HeapFree(GlobalHeap, 0, Table);
                 Errno = WSAEFAULT;
                 break;
             }
 
-            ((SOCKET_ADDRESS_LIST*)lpvOutBuffer)->Address[0].iSockaddrLength = sizeof(Socket->SharedData->WSLocalAddress);
-            ((SOCKET_ADDRESS_LIST*)lpvOutBuffer)->Address[0].lpSockaddr = &Socket->SharedData->WSLocalAddress;
+            List->iAddressCount = Count;
+            Address = (struct sockaddr_in *)&List->Address[Count];
+            for (i = 0, Count = 0; Table && i < Table->dwNumEntries; i++)
+            {
+                if (Table->table[i].dwAddr == 0 || (Table->table[i].dwAddr & 0xff) == 127)
+                    continue;
 
+                RtlZeroMemory(&Address[Count], sizeof(Address[Count]));
+                Address[Count].sin_family = AF_INET;
+                Address[Count].sin_addr.s_addr = Table->table[i].dwAddr;
+                List->Address[Count].iSockaddrLength = sizeof(Address[Count]);
+                List->Address[Count].lpSockaddr = (LPSOCKADDR)&Address[Count];
+                Count++;
+            }
+
+            if (Table)
+                HeapFree(GlobalHeap, 0, Table);
             Errno = NO_ERROR;
             Ret = NO_ERROR;
             break;
+        }
+        case SIO_ROUTING_INTERFACE_QUERY:
+        {
+            struct sockaddr_in *Remote = lpvInBuffer, *Local = lpvOutBuffer;
+            ULONG Source;
+
+            if (IS_INTRESOURCE(lpvInBuffer) || cbInBuffer < sizeof(*Remote) ||
+                IS_INTRESOURCE(lpvOutBuffer) || cbOutBuffer < sizeof(*Local))
+            {
+                cbRet = sizeof(*Local);
+                Errno = WSAEFAULT;
+                break;
+            }
+
+            if (Remote->sin_family != AF_INET)
+            {
+                Errno = WSAEAFNOSUPPORT;
+                break;
+            }
+
+            Source = MsafdGetSourceAddress(Remote->sin_addr.s_addr);
+            if (Source == 0)
+            {
+                Errno = WSAENETUNREACH;
+                break;
+            }
+
+            RtlZeroMemory(Local, sizeof(*Local));
+            Local->sin_family = AF_INET;
+            Local->sin_addr.s_addr = Source;
+            cbRet = sizeof(*Local);
+            Errno = NO_ERROR;
+            Ret = NO_ERROR;
+            break;
+        }
         default:
             Errno = Socket->HelperData->WSHIoctl(Socket->HelperContext,
                                                  Handle,
@@ -2933,6 +3186,11 @@ WSPGetSockOpt(IN SOCKET Handle,
               OUT LPINT lpErrno)
 {
     PSOCKET_INFORMATION Socket = NULL;
+    SOCK_SHARED_INFO SharedData;
+    WSAPROTOCOL_INFOW ProtocolInfo;
+    IO_STATUS_BLOCK IoStatusBlock;
+    NTSTATUS Status;
+    HANDLE Event;
     PVOID Buffer;
     INT BufferSize;
     BOOL BoolBuffer;
@@ -2945,6 +3203,60 @@ WSPGetSockOpt(IN SOCKET Handle,
     Socket = GetSocketStructure(Handle);
     if (Socket == NULL)
     {
+        if ((Level == SOL_SOCKET) && (OptionName == SO_PROTOCOL_INFOW) &&
+            OptionLength && OptionValue)
+        {
+            if (*OptionLength < sizeof(ProtocolInfo))
+            {
+                *OptionLength = sizeof(ProtocolInfo);
+                if (lpErrno) *lpErrno = WSAEFAULT;
+                return SOCKET_ERROR;
+            }
+
+            Status = NtCreateEvent(&Event,
+                                   EVENT_ALL_ACCESS,
+                                   NULL,
+                                   SynchronizationEvent,
+                                   FALSE);
+            if (!NT_SUCCESS(Status))
+            {
+                if (lpErrno) *lpErrno = TranslateNtStatusError(Status);
+                return SOCKET_ERROR;
+            }
+
+            Status = NtDeviceIoControlFile((HANDLE)Handle,
+                                           Event,
+                                           NULL,
+                                           NULL,
+                                           &IoStatusBlock,
+                                           IOCTL_AFD_GET_CONTEXT,
+                                           NULL,
+                                           0,
+                                           &SharedData,
+                                           sizeof(SharedData));
+            if (Status == STATUS_PENDING)
+            {
+                MsafdWaitForAlert(Event);
+                Status = IoStatusBlock.Status;
+            }
+            NtClose(Event);
+
+            if (NT_SUCCESS(Status))
+            {
+                RtlZeroMemory(&ProtocolInfo, sizeof(ProtocolInfo));
+                ProtocolInfo.dwServiceFlags1 = SharedData.ServiceFlags1;
+                ProtocolInfo.dwProviderFlags = SharedData.ProviderFlags;
+                ProtocolInfo.dwCatalogEntryId = 1;
+                ProtocolInfo.iAddressFamily = SharedData.AddressFamily;
+                ProtocolInfo.iSocketType = SharedData.SocketType;
+                ProtocolInfo.iProtocol = SharedData.Protocol;
+                RtlCopyMemory(OptionValue, &ProtocolInfo, sizeof(ProtocolInfo));
+                *OptionLength = sizeof(ProtocolInfo);
+                if (lpErrno) *lpErrno = NO_ERROR;
+                return NO_ERROR;
+            }
+        }
+
         if (lpErrno) *lpErrno = WSAENOTSOCK;
         return SOCKET_ERROR;
     }
@@ -3084,6 +3396,11 @@ WSPGetSockOpt(IN SOCKET Handle,
 
             return 0;
 
+        case IPPROTO_IP:
+        case IPPROTO_TCP:
+            /* The helper remembers these */
+            goto SendToHelper;
+
         default:
             if (lpErrno) *lpErrno = WSAEINVAL;
             return SOCKET_ERROR;
@@ -3102,7 +3419,6 @@ SendToHelper:
     return (Errno == NO_ERROR) ? NO_ERROR : SOCKET_ERROR;
 }
 
-static
 INT
 NTAPI
 MsafdUpdateConnectionContext(
@@ -3123,7 +3439,9 @@ MsafdUpdateConnectionContext(
         return SOCKET_ERROR;
     }
 
-    if (Socket->SharedData->State == SocketConnected)
+    if (Socket->SharedData->State == SocketConnected &&
+        Socket->TdiConnectionHandle &&
+        Socket->TdiAddressHandle)
     {
         return NO_ERROR;
     }
@@ -3157,6 +3475,15 @@ MsafdUpdateConnectionContext(
     if (!NT_SUCCESS(Status))
         goto Quit;
 
+    Socket->SharedData->State = SharedData.State;
+
+    if (SharedData.State != SocketConnected)
+    {
+        NtClose(SockEvent);
+        if (lpErrno) *lpErrno = WSAENOTCONN;
+        return SOCKET_ERROR;
+    }
+
     ULONG flags = AFD_CONNECTION_HANDLE | AFD_ADDRESS_HANDLE;
 
     /* Get TDI handles from AFD */
@@ -3181,27 +3508,26 @@ MsafdUpdateConnectionContext(
     if (!NT_SUCCESS(Status))
         goto Quit;
 
-    Socket->SharedData->State = SharedData.State;
-
-    if (SharedData.State == SocketConnected)
-    {
-        /* Socket is now connected, update usermode msafd socket structure, same as the end of WSPConnect */
-        Socket->TdiConnectionHandle = HandleData.TdiConnectionHandle;
+    /* Socket is now connected, update usermode msafd socket structure, same as the end of WSPConnect */
+    Socket->TdiConnectionHandle = HandleData.TdiConnectionHandle;
+    /* Keep the handle that bind() gave us: AFD returns its own one here, and the
+     * old one would never be closed. That left a dead address file in tcpip for
+     * every non-blocking connect, as long as the program was running. */
+    if (!Socket->TdiAddressHandle)
         Socket->TdiAddressHandle = HandleData.TdiAddressHandle;
-        Socket->SharedData->ConnectTime = SharedData.ConnectTime;
+    Socket->SharedData->ConnectTime = SharedData.ConnectTime;
 
-        /* Re-enable Async Event */
-        SockReenableAsyncSelectEvent(Socket, FD_WRITE);
+    /* Re-enable Async Event */
+    SockReenableAsyncSelectEvent(Socket, FD_WRITE);
 
-        /* FIXME: THIS IS NOT RIGHT!!! HACK HACK HACK! */
-        SockReenableAsyncSelectEvent(Socket, FD_CONNECT);
+    /* FIXME: THIS IS NOT RIGHT!!! HACK HACK HACK! */
+    SockReenableAsyncSelectEvent(Socket, FD_CONNECT);
 
-        Socket->HelperData->WSHNotify(Socket->HelperContext,
-                                      Socket->Handle,
-                                      Socket->TdiAddressHandle,
-                                      Socket->TdiConnectionHandle,
-                                      WSH_NOTIFY_CONNECT);
-    }
+    Socket->HelperData->WSHNotify(Socket->HelperContext,
+                                  Socket->Handle,
+                                  Socket->TdiAddressHandle,
+                                  Socket->TdiConnectionHandle,
+                                  WSH_NOTIFY_CONNECT);
 
     NtClose(SockEvent);
 
@@ -4215,6 +4541,10 @@ VOID SockAsyncSelectCompletionRoutine(PVOID Context, PIO_STATUS_BLOCK IoStatusBl
         /* FIXME: Perform Upcall */
         return;
     }
+
+    /* Nothing to tell: a newer poll replaced this one, and goes on */
+    if (AsyncData->AsyncSelectInfo.HandleCount == 0)
+        return;
 
     for (x = 1; x; x<<=1)
     {

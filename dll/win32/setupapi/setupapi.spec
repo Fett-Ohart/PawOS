@@ -76,6 +76,8 @@
 @ stdcall CM_Get_DevNode_Custom_PropertyW(long wstr ptr ptr ptr long)
 @ stdcall CM_Get_DevNode_Custom_Property_ExA(long str ptr ptr ptr long ptr)
 @ stdcall CM_Get_DevNode_Custom_Property_ExW(long wstr ptr ptr ptr long ptr)
+@ stdcall -version=0x600+ CM_Get_DevNode_PropertyW(long ptr ptr ptr ptr long)
+@ stdcall -version=0x600+ CM_Get_DevNode_Property_ExW(long ptr ptr ptr ptr long ptr)
 @ stdcall CM_Get_DevNode_Registry_PropertyA(long long ptr ptr ptr long)
 @ stdcall CM_Get_DevNode_Registry_PropertyW(long long ptr ptr ptr long)
 @ stdcall CM_Get_DevNode_Registry_Property_ExA(long long ptr ptr ptr long ptr)
@@ -108,6 +110,8 @@
 @ stdcall CM_Get_Device_Interface_List_SizeW(ptr ptr wstr long)
 @ stdcall CM_Get_Device_Interface_List_Size_ExA(ptr ptr str long ptr)
 @ stdcall CM_Get_Device_Interface_List_Size_ExW(ptr ptr wstr long ptr)
+@ stdcall -version=0x600+ CM_Get_Device_Interface_PropertyW(wstr ptr ptr ptr ptr long)
+@ stdcall -version=0x600+ CM_Get_Device_Interface_Property_ExW(wstr ptr ptr ptr ptr long ptr)
 @ stdcall CM_Get_First_Log_Conf(ptr long long)
 @ stdcall CM_Get_First_Log_Conf_Ex(ptr long long long)
 @ stdcall CM_Get_Global_State(ptr long)
@@ -152,6 +156,7 @@
 @ stdcall CM_Locate_DevNodeW(ptr wstr long)
 @ stdcall CM_Locate_DevNode_ExA(ptr str long ptr)
 @ stdcall CM_Locate_DevNode_ExW(ptr wstr long ptr)
+@ stdcall -version=0x602+ CM_MapCrToWin32Err(long long)
 @ stdcall CM_Merge_Range_List(ptr ptr ptr long)
 @ stdcall CM_Modify_Res_Des(ptr ptr long ptr long long)
 @ stdcall CM_Modify_Res_Des_Ex(ptr ptr long ptr long long ptr)
@@ -204,6 +209,8 @@
 @ stdcall CM_Set_Class_Registry_PropertyW(ptr long ptr long long ptr)
 @ stdcall CM_Set_DevNode_Problem(long long long)
 @ stdcall CM_Set_DevNode_Problem_Ex(long long long ptr)
+@ stdcall -version=0x600+ CM_Set_DevNode_PropertyW(long ptr long ptr long long)
+@ stdcall -version=0x600+ CM_Set_DevNode_Property_ExW(long ptr long ptr long long ptr)
 @ stdcall CM_Set_DevNode_Registry_PropertyA(long long ptr long long)
 @ stdcall CM_Set_DevNode_Registry_PropertyW(long long ptr long long)
 @ stdcall CM_Set_DevNode_Registry_Property_ExA(long long ptr long long ptr)
@@ -366,7 +373,7 @@
 @ stub -version=0x600+ SetupDiGetDeviceInterfacePropertyKeys
 @ stub -version=0x600+ SetupDiGetDeviceInterfacePropertyW
 @ stub -version=0x600+ SetupDiGetDevicePropertyKeys
-@ stdcall -stub -version=0x600+ SetupDiGetDevicePropertyW(ptr ptr ptr ptr ptr long ptr long)
+@ stdcall -version=0x600+ SetupDiGetDevicePropertyW(ptr ptr ptr ptr ptr long ptr long)
 @ stdcall SetupDiGetDeviceRegistryPropertyA(long ptr long ptr ptr long ptr)
 @ stdcall SetupDiGetDeviceRegistryPropertyW(long ptr long ptr ptr long ptr)
 @ stdcall SetupDiGetDriverInfoDetailA(ptr ptr ptr ptr long ptr)
@@ -428,7 +435,7 @@
 @ stdcall SetupDiSetDeviceInstallParamsW(ptr ptr ptr)
 @ stub SetupDiSetDeviceInterfaceDefault
 @ stub -version=0x600+ SetupDiSetDeviceInterfacePropertyW
-@ stub -version=0x600+ SetupDiSetDevicePropertyW
+@ stdcall -version=0x600+ SetupDiSetDevicePropertyW(ptr ptr ptr long ptr long long)
 @ stdcall SetupDiSetDeviceRegistryPropertyA(ptr ptr long ptr long)
 @ stdcall SetupDiSetDeviceRegistryPropertyW(ptr ptr long ptr long)
 @ stdcall SetupDiSetDriverInstallParamsA(ptr ptr ptr ptr)
@@ -461,7 +468,7 @@
 @ stdcall SetupGetFileQueueCount(long long ptr)
 @ stdcall SetupGetFileQueueFlags(long ptr)
 @ stub -version=0x600+ SetupGetInfDriverStoreLocationA
-@ stub -version=0x600+ SetupGetInfDriverStoreLocationW
+@ stdcall -version=0x600+ SetupGetInfDriverStoreLocationW(wstr ptr wstr ptr long ptr)
 @ stdcall SetupGetInfFileListA(str long str long ptr)
 @ stdcall SetupGetInfFileListW(wstr long wstr long ptr)
 @ stdcall SetupGetInfInformationA(ptr long ptr long ptr)
@@ -689,3 +696,13 @@
 @ stub pSetupWriteLogError
 @ stub -version=0x600 pSpAddInboxDriverPackage # Vista only
 @ stub -version=0x600 pSpDeleteInboxDriverPackage # Vista only
+@ stdcall -version=0x602+ SwDeviceCreate(wstr wstr ptr long ptr ptr ptr ptr)
+@ stdcall -version=0x602+ SwDeviceClose(ptr)
+@ stdcall -version=0x602+ SwDeviceSetLifetime(ptr long)
+@ stdcall -version=0x602+ SwDeviceGetLifetime(ptr ptr)
+@ stdcall -version=0xA00+ DevCreateObjectQuery(long long long ptr long ptr ptr ptr ptr)
+@ stdcall -version=0xA00+ DevCloseObjectQuery(ptr)
+@ stdcall -version=0xA00+ DevGetObjects(long long long ptr long ptr ptr ptr)
+@ stdcall -version=0xA00+ DevFreeObjects(long ptr)
+@ stdcall -version=0x602+ CM_Register_Notification(ptr ptr ptr ptr)
+@ stdcall -version=0x602+ CM_Unregister_Notification(ptr)

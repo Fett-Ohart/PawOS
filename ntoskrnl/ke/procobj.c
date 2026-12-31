@@ -61,9 +61,11 @@ KiAttachProcess(IN PKTHREAD Thread,
     /* Update Environment Pointers if needed*/
     if (SavedApcState == &Thread->SavedApcState)
     {
+#if (NTDDI_VERSION < NTDDI_WIN10)
         Thread->ApcStatePointer[OriginalApcEnvironment] = &Thread->
                                                           SavedApcState;
         Thread->ApcStatePointer[AttachedApcEnvironment] = &Thread->ApcState;
+#endif
         Thread->ApcStateIndex = AttachedApcEnvironment;
     }
 
@@ -134,11 +136,24 @@ KeInitializeProcess(IN OUT PKPROCESS Process,
     Process->Affinity = Affinity;
     Process->BasePriority = (CHAR)Priority;
     Process->QuantumReset = KE_DEFAULT_THREAD_QUANTUM;
+#if defined(_AMD64_)
+    /* DEP is permanently enabled for native AMD64 processes. */
+    Process->Flags.ExecuteDisable = TRUE;
+    Process->Flags.DisableThunkEmulation = TRUE;
+    Process->Flags.Permanent = TRUE;
+#endif
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    Process->DirectoryTableBase = DirectoryTableBase[0];
+    Process->Unused0 = DirectoryTableBase[1];
+#else
     Process->DirectoryTableBase[0] = DirectoryTableBase[0];
     Process->DirectoryTableBase[1] = DirectoryTableBase[1];
+#endif
     Process->AutoAlignment = Enable;
 #if defined(_M_IX86)
     Process->IopmOffset = KiComputeIopmOffset(IO_ACCESS_MAP_NONE);
+#elif defined(_M_AMD64)
+    Process->IopmOffset = sizeof(KTSS);
 #endif
 
     /* Initialize the lists */
@@ -679,8 +694,10 @@ KeDetachProcess(VOID)
     /* Restore the APC State */
     KiMoveApcState(&Thread->SavedApcState, &Thread->ApcState);
     Thread->SavedApcState.Process = NULL;
+#if (NTDDI_VERSION < NTDDI_WIN10)
     Thread->ApcStatePointer[OriginalApcEnvironment] = &Thread->ApcState;
     Thread->ApcStatePointer[AttachedApcEnvironment] = &Thread->SavedApcState;
+#endif
     Thread->ApcStateIndex = OriginalApcEnvironment;
 
     /* Release lock */
@@ -846,8 +863,10 @@ KeUnstackDetachProcess(IN PRKAPC_STATE ApcState)
         KiMoveApcState(&Thread->SavedApcState, &Thread->ApcState);
         Thread->SavedApcState.Process = NULL;
         Thread->ApcStateIndex = OriginalApcEnvironment;
+#if (NTDDI_VERSION < NTDDI_WIN10)
         Thread->ApcStatePointer[OriginalApcEnvironment] = &Thread->ApcState;
         Thread->ApcStatePointer[AttachedApcEnvironment] = &Thread->SavedApcState;
+#endif
     }
 
     /* Release lock */

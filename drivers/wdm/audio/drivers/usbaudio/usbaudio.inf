@@ -1,0 +1,122 @@
+; usbaudio.inf
+;
+; USB headsets, sound boxes and webcam microphones, by the class they say they are.
+
+[Version]
+Signature="$CHICAGO$"
+Class=MEDIA
+ClassGUID={4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider=%ReactOS%
+DriverVer=07/08/2026,1.00.0000.1
+CatalogFile=usbaudio.cat
+
+[SourceDisksNames]
+222=%DiskDescription%,,,
+
+[SourceDisksFiles]
+usbaudio.sys=222
+
+[Manufacturer]
+%MfgName%=Generic,NTAMD64,NTARM64
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[Generic]
+%usbaudio.DeviceDesc%=usbaudio, USB\Class_01
+
+[Generic.NTAMD64]
+%usbaudio.DeviceDesc%=usbaudio, USB\Class_01
+
+[Generic.NTARM64]
+%usbaudio.DeviceDesc%=usbaudio, USB\Class_01
+
+[DestinationDirs]
+usbaudio.CopyList=10,system32\drivers
+
+[usbaudio]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration
+CopyFiles=usbaudio.CopyList
+AddReg=usbaudio.AddReg
+
+[usbaudio.NTX86]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration
+CopyFiles=usbaudio.CopyList
+AddReg=usbaudio.AddReg
+
+[usbaudio.CopyList]
+usbaudio.sys
+
+[usbaudio.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Wave%,usbaudio.Interface.Wave
+AddInterface=%KSCATEGORY_RENDER%,%KSNAME_Wave%,usbaudio.Interface.Wave
+AddInterface=%KSCATEGORY_CAPTURE%,%KSNAME_Wave%,usbaudio.Interface.Wave
+AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Topology%,usbaudio.Interface.Topology
+
+[usbaudio.NTX86.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Wave%,usbaudio.Interface.Wave
+AddInterface=%KSCATEGORY_RENDER%,%KSNAME_Wave%,usbaudio.Interface.Wave
+AddInterface=%KSCATEGORY_CAPTURE%,%KSNAME_Wave%,usbaudio.Interface.Wave
+AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Topology%,usbaudio.Interface.Topology
+
+[usbaudio.Interface.Wave]
+AddReg=usbaudio.I.Wave.AddReg
+
+[usbaudio.I.Wave.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%usbaudio.Wave.szPname%
+
+[usbaudio.Interface.Topology]
+AddReg=usbaudio.I.Topo.AddReg
+
+[usbaudio.I.Topo.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%usbaudio.Topology.szPname%
+
+[usbaudio.AddReg]
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,usbaudio.sys
+HKR,,NTMPDriver,,"usbaudio.sys"
+
+HKR,Drivers,SubClasses,,"wave,mixer"
+
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+
+HKR,Drivers\wave\wdmaud.drv,Description,,%usbaudio.DeviceDesc%
+HKR,Drivers\mixer\wdmaud.drv,Description,,%usbaudio.DeviceDesc%
+
+[usbaudio.Services]
+AddService = usbaudio, 0x00000002, usbaudio_Service_Inst
+
+[usbaudio.NTX86.Services]
+AddService = usbaudio, 0x00000002, usbaudio_Service_Inst
+
+[usbaudio_Service_Inst]
+DisplayName   = %usbaudio.SvcDesc%
+ServiceType   = 1                  ; SERVICE_KERNEL_DRIVER
+StartType     = 3                  ; SERVICE_DEMAND_START
+ErrorControl  = 1                  ; SERVICE_ERROR_NORMAL
+ServiceBinary = %10%\system32\drivers\usbaudio.sys
+
+[Strings]
+; Non-localizable
+ReactOS="ReactOS Project"
+MfgName="Generic"
+
+; Localizable
+DiskDescription="USB Audio Driver Disk"
+usbaudio.DeviceDesc="USB Audio Device"
+usbaudio.Wave.szPname="USB Audio"
+usbaudio.Topology.szPname="USB Audio Mixer"
+usbaudio.SvcDesc="USB Audio Driver (WDM)"
+
+;; Registry (non-localizeable)
+Proxy.CLSID="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_CAPTURE="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+KSNAME_Wave="Wave"
+KSNAME_Topology="Topology"

@@ -571,6 +571,18 @@ BOOL WINAPI GetPointerDevices(UINT32 *device_count, POINTER_DEVICE_INFO *devices
 }
 
 /**********************************************************************
+ * GetPointerDevice [USER32.@]
+ */
+BOOL WINAPI GetPointerDevice(HANDLE device, POINTER_DEVICE_INFO *info)
+{
+    TRACE("(%p %p)\n", device, info);
+
+    /* GetPointerDevices lists none, so no handle can be right */
+    SetLastError(ERROR_INVALID_PARAMETER);
+    return FALSE;
+}
+
+/**********************************************************************
  * RegisterTouchHitTestingWindow [USER32.@]
  */
 BOOL WINAPI RegisterTouchHitTestingWindow(HWND hwnd, ULONG value)

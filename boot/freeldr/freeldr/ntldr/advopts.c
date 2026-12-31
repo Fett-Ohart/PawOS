@@ -336,7 +336,7 @@ AppendBootTimeOptions(
         }
 
         case LKG_CONFIG:
-            DbgPrint("Last known good configuration is not yet supported!\n");
+            /* Nothing to add: WinLdrInitSystemHive() picks the control set */
             break;
 
         default:

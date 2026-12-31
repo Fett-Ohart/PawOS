@@ -4,6 +4,7 @@
 #include <reactos/debug.h>
 
 extern HANDLE hAdapterStateChangedEvent;
+extern HANDLE hAdapterDiscoveryEvent;
 
 SOCKET DhcpSocket = INVALID_SOCKET;
 static LIST_ENTRY AdapterList;
@@ -418,8 +419,13 @@ DWORD WINAPI AdapterDiscoveryThread(LPVOID Context) {
 
        if( Error != NO_ERROR )
        {
-           /* HACK: We are waiting until TCP/IP starts */
-           Sleep(2000);
+           HANDLE Events[2] = { hStopEvent, hAdapterDiscoveryEvent };
+           DWORD WaitResult = WaitForMultipleObjects(ARRAYSIZE(Events), Events, FALSE, INFINITE);
+           if (WaitResult == WAIT_OBJECT_0)
+           {
+               DPRINT("Stopping the discovery thread!\n");
+               break;
+           }
            continue;
        }
 
@@ -431,7 +437,11 @@ DWORD WINAPI AdapterDiscoveryThread(LPVOID Context) {
 
             ApiLock();
 
-            if ((Adapter = AdapterFindByHardwareAddress(Table->table[i].bPhysAddr, Table->table[i].dwPhysAddrLen)))
+            /* A layered miniport and its lower physical miniport can expose
+             * the same hardware address.  They are distinct IP interfaces,
+             * so track discovery state by the stable interface index rather
+             * than deleting one when the other changes media state. */
+            if ((Adapter = AdapterFindIndex(Table->table[i].dwIndex)))
             {
                 proto = find_protocol_by_adapter(&Adapter->DhclientInfo);
 
@@ -466,6 +476,7 @@ DWORD WINAPI AdapterDiscoveryThread(LPVOID Context) {
                         remove_protocol(proto);
 
                     /* We've lost our link so out we go */
+                    cancel_timeouts_for(&Adapter->DhclientInfo);
                     RemoveEntryList(&Adapter->ListEntry);
                     free(Adapter);
                 }
@@ -546,6 +557,18 @@ DWORD WINAPI AdapterDiscoveryThread(LPVOID Context) {
 
                     read_client_conf(&Adapter->DhclientInfo);
 
+                    /* The adapter must be in AdapterList before the state
+                     * machine runs: state_init() sends the first DHCPDISCOVER
+                     * synchronously and the send/bind paths look the adapter
+                     * up with AdapterFindInfo().  Hold the API lock across
+                     * state_init() so the api/dispatch threads cannot act on
+                     * a half-started adapter (they run the state machine
+                     * under the same lock). */
+                    ApiLock();
+                    InsertTailList( &AdapterList, &Adapter->ListEntry );
+                    AdapterCount++;
+                    SetEvent(hAdapterStateChangedEvent);
+
                     if (Adapter->DhclientInfo.client->state == S_INIT)
                     {
                         add_protocol(Adapter->DhclientInfo.name,
@@ -554,11 +577,6 @@ DWORD WINAPI AdapterDiscoveryThread(LPVOID Context) {
 
                         state_init(&Adapter->DhclientInfo);
                     }
-
-                    ApiLock();
-                    InsertTailList( &AdapterList, &Adapter->ListEntry );
-                    AdapterCount++;
-                    SetEvent(hAdapterStateChangedEvent);
                     ApiUnlock();
                 } else { FreeAdapter( Adapter ); Adapter = 0; }
             } else { FreeAdapter( Adapter ); Adapter = 0; }
@@ -572,7 +590,10 @@ DWORD WINAPI AdapterDiscoveryThread(LPVOID Context) {
         if (Error != NO_ERROR)
             break;
 #else
-        if (WaitForSingleObject(hStopEvent, 3000) == WAIT_OBJECT_0)
+        HANDLE Events[2] = { hStopEvent, hAdapterDiscoveryEvent };
+        DWORD WaitResult = WaitForMultipleObjects(ARRAYSIZE(Events), Events, FALSE, 3000);
+
+        if (WaitResult == WAIT_OBJECT_0)
         {
             DPRINT("Stopping the discovery thread!\n");
             break;
@@ -592,6 +613,14 @@ HANDLE StartAdapterDiscovery(HANDLE hStopEvent) {
     return CreateThread(NULL, 0, AdapterDiscoveryThread, (LPVOID)hStopEvent, 0, NULL);
 }
 
+BOOL AdapterRequestDiscovery(VOID)
+{
+    if (hAdapterDiscoveryEvent == NULL)
+        return FALSE;
+
+    return SetEvent(hAdapterDiscoveryEvent);
+}
+
 void AdapterStop() {
     PLIST_ENTRY ListEntry;
     PDHCP_ADAPTER Adapter;
@@ -599,6 +628,7 @@ void AdapterStop() {
     while( !IsListEmpty( &AdapterList ) ) {
         ListEntry = (PLIST_ENTRY)RemoveHeadList( &AdapterList );
         Adapter = CONTAINING_RECORD( ListEntry, DHCP_ADAPTER, ListEntry );
+        cancel_timeouts_for( &Adapter->DhclientInfo );
         FreeAdapter( Adapter );
     }
     ApiUnlock();

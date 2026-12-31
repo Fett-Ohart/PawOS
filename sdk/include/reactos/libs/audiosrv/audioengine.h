@@ -7,14 +7,20 @@
  * Every stream has a pipe connection of its own. The engine ends the stream
  * when that connection closes, so a program that crashes leaves nothing
  * behind. The sound itself goes through a ring buffer in shared memory.
- * It always holds stereo float samples at the rate of the engine.
+ * It always holds float samples at the rate of the engine: stereo, or eight
+ * channels (7.1: front left and right, centre, bass, back left and right,
+ * side left and right) when a program that plays has more than two.
  */
 
 #pragma once
 
 #define AE_PIPE_NAME        L"\\\\.\\pipe\\PawAudioEngine"
-#define AE_VERSION          1
+#define AE_VERSION          2
+
+/* For waveOutMessage(WAVE_MAPPER): let winmm load its drivers again. Only while nothing is open. */
+#define AE_WINMM_LOOK_AGAIN 0x50E0
 #define AE_CHANNELS         2
+#define AE_SURROUND         8
 #define AE_NAME_LENGTH      64
 
 /* What a program can ask for */
@@ -28,6 +34,7 @@ enum
     AeSetSession,       /* Changes what Fields names */
     AeEnumSession,      /* The session with number Index */
     AeGetPeak,          /* Only Peak: everything together that plays or is recorded (Flow) */
+    AeSetSurround,      /* Virtual surround sound for headphones: on (Index 1) or off (0) */
 };
 
 #define AE_FIELD_VOLUME     0x1
@@ -59,6 +66,8 @@ typedef struct _AE_REQUEST
     ULONG Index;
     ULONG Loopback;     /* AeOpenStream: record what the PC plays */
     ULONG Frames;       /* AeOpenStream: size of the ring buffer */
+    ULONG Channels;     /* AeOpenStream: AE_CHANNELS or AE_SURROUND */
+    ULONG Reserved;
     ULONG64 Event;      /* AeStart: event of the program to set each period, or 0 */
     AE_SESSION_INFO Session;
 } AE_REQUEST, *PAE_REQUEST;
@@ -68,7 +77,7 @@ typedef struct _AE_REPLY
     LONG Status;        /* HRESULT */
     ULONG Rate;
     ULONG PeriodFrames;
-    ULONG Padding;
+    ULONG Surround;     /* The switch: 1 when programs should be offered AE_SURROUND channels */
     ULONG64 Section;    /* AeOpenStream: handle in the program that asked */
     AE_SESSION_INFO Session;
 } AE_REPLY, *PAE_REPLY;
@@ -87,8 +96,8 @@ typedef struct _AE_RING
     volatile LONG64 Played;     /* Frames that left the speakers... */
     volatile LONG64 PlayedTime; /* ...at this performance counter value */
     LONG64 Reserved[2];
-    float Data[1];              /* Frames * AE_CHANNELS */
+    float Data[1];              /* Frames * channels */
 } AE_RING, *PAE_RING;
 
-#define AE_RING_SIZE(Frames) \
-    (FIELD_OFFSET(AE_RING, Data) + (SIZE_T)(Frames) * AE_CHANNELS * sizeof(float))
+#define AE_RING_SIZE(Frames, Channels) \
+    (FIELD_OFFSET(AE_RING, Data) + (SIZE_T)(Frames) * (Channels) * sizeof(float))

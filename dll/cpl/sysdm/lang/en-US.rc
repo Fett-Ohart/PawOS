@@ -62,14 +62,31 @@ BEGIN
     PUSHBUTTON "E&rror Reporting", IDC_ERRORREPORT, 170, 192, 80, 15
 END
 
+IDD_PROPPAGEUPDATES DIALOGEX 0, 0, 256, 218
+STYLE DS_SHELLFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Automatic Updates"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    ICON IDI_UPDATES, IDC_STATIC, 8, 8, 23, 21, SS_ICON
+    LTEXT "PawOS can look for updates and tell you when there is one. It never installs one by itself, and it never restarts your PC.", IDC_STATIC, 42, 8, 204, 26
+    GROUPBOX "Looking for updates", IDC_STATIC, 6, 42, 244, 60
+    AUTORADIOBUTTON "Look once a &week, and tell me", IDC_UPDATES_WEEKLY, 16, 56, 226, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Only when I &ask", IDC_UPDATES_NEVER, 16, 71, 226, 10
+    LTEXT "Looking sends nothing about you or your PC.", IDC_STATIC, 28, 85, 214, 9
+    GROUPBOX "PawOS Update", IDC_STATIC, 6, 112, 244, 64
+    LTEXT "", IDC_UPDATES_LAST, 16, 126, 226, 9
+    LTEXT "See what's new, or take the last update off again.", IDC_STATIC, 16, 138, 226, 9
+    PUSHBUTTON "&Open PawOS Update...", IDC_UPDATES_OPEN, 146, 154, 98, 15
+END
+
 IDD_SYSSETTINGS DIALOGEX 0, 0, 221, 106
 STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "System Settings"
 FONT 8, "MS Shell Dlg", 0, 0, 0x1
 BEGIN
     GROUPBOX "Version Info", IDC_STATIC, 6, 3, 210, 73
-    LTEXT "PawOS is built as a server OS and reports as such. Check this box to change this for applications only.", IDC_STATIC, 15, 15, 183, 41
-    CONTROL "&Report as Workstation", IDC_REPORTASWORKSTATION, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 57, 190, 10
+    LTEXT "PawOS is a home system and tells programs so. Clear this box only if a program asks for a server system.", IDC_STATIC, 15, 15, 183, 41
+    CONTROL "Tell programs this is a &home PC", IDC_REPORTASWORKSTATION, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 57, 190, 10
     PUSHBUTTON "OK", IDOK, 166, 83, 50, 14
 END
 
@@ -394,6 +411,14 @@ BEGIN
     IDS_ENVIRONMENT_WARNING "Any changes that have been done will be discarded and the variable's value will be edited as text."
     IDS_ENVIRONMENT_WARNING_TITLE "System Properties"
     IDS_FILE_BROWSE_FILTER "All Files (*.*)\0*.*\0"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_UPDATESNAME "Automatic Updates"
+    IDS_UPDATESDESCRIPTION "Look for updates of PawOS, or take the last one off again."
+    IDS_UPDATES_NONE "No update went in on this PC yet."
+    IDS_UPDATES_LAST "PawOS %s went in on %s."
 END
 
 /*

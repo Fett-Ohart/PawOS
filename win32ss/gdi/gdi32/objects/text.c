@@ -464,6 +464,12 @@ ExtTextOutA(
     UNICODE_STRING StringU;
     BOOL ret;
 
+    if (cch > 0xFFFF)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
     if (fuOptions & ETO_GLYPH_INDEX)
         return ExtTextOutW(hdc, x, y, fuOptions, lprc, (LPCWSTR)lpString, cch, lpDx);
 
@@ -621,7 +627,7 @@ ExtTextOutW(
                     pgO->ulForegroundClr = pdcattr->ulForegroundClr;
                     pgO->ulBackgroundClr = pdcattr->ulBackgroundClr;
                     pgO->lBkMode         = pdcattr->lBkMode == OPAQUE ? OPAQUE : TRANSPARENT;
-                    pgO->hlfntNew        = pdcattr->hlfntNew;
+                    pgO->hlfntNew        = WOW64_CAST_TO_HANDLE(pdcattr->hlfntNew);
                     pgO->flTextAlign     = pdcattr->flTextAlign;
                     pgO->ptlViewportOrg  = pdcattr->ptlViewportOrg;
 

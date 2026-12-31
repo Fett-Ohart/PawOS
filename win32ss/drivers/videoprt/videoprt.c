@@ -249,6 +249,7 @@ IntVideoPortCreateAdapterDeviceObject(
     DeviceExtension->IsVgaDriver = IntIsVgaSaveDriver(DriverObject);
 
     InitializeListHead(&DeviceExtension->ChildDeviceList);
+    KeInitializeMutex(&DeviceExtension->ChildListLock, 0);
 
     /* 
      * Miniport owns this blob; many miniports assume it's initially zeroed.
@@ -1064,6 +1065,8 @@ VideoPortInitialize(
          */
         if (RegistryPath->Length != 0)
         {
+            PWCHAR Part;
+
             DriverExtension->RegistryPath.Length = 0;
             DriverExtension->RegistryPath.MaximumLength =
                 RegistryPath->Length + sizeof(UNICODE_NULL);
@@ -1084,8 +1087,14 @@ VideoPortInitialize(
              * Replace 'SYSTEM' by 'System' to fix that.
              * Probably for similar reason, Windows also replaces 'MACHINE' by 'Machine'.
              */
-            wcsncpy(wcsstr(DriverExtension->RegistryPath.Buffer, L"\\SYSTEM\\"), L"\\System\\", ARRAYSIZE(L"\\SYSTEM\\") - 1);
-            wcsncpy(wcsstr(DriverExtension->RegistryPath.Buffer, L"\\MACHINE\\"), L"\\Machine\\", ARRAYSIZE(L"\\MACHINE\\") - 1);
+            /* The path can already be written that way: the registry remembers the
+             * spelling of whoever opened the key first. */
+            Part = wcsstr(DriverExtension->RegistryPath.Buffer, L"\\SYSTEM\\");
+            if (Part)
+                wcsncpy(Part, L"\\System\\", ARRAYSIZE(L"\\SYSTEM\\") - 1);
+            Part = wcsstr(DriverExtension->RegistryPath.Buffer, L"\\MACHINE\\");
+            if (Part)
+                wcsncpy(Part, L"\\Machine\\", ARRAYSIZE(L"\\MACHINE\\") - 1);
 
             INFO_(VIDEOPRT, "RegistryPath: %wZ\n", &DriverExtension->RegistryPath);
         }

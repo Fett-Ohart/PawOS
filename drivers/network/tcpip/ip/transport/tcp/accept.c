@@ -29,14 +29,18 @@ NTSTATUS TCPCheckPeerForAccept(PVOID Context,
     WhoIsConnecting = (PTDI_CONNECTION_INFORMATION)Request->ReturnConnectionInformation;
     RemoteAddress = (PTA_IP_ADDRESS)WhoIsConnecting->RemoteAddress;
 
+    u16_t peerport = 0;
+
     RemoteAddress->TAAddressCount = 1;
     RemoteAddress->Address[0].AddressLength = TDI_ADDRESS_LENGTH_IP;
     RemoteAddress->Address[0].AddressType = TDI_ADDRESS_TYPE_IP;
 
     Status = TCPTranslateError(LibTCPGetPeerName(newpcb,
                                                  &ipaddr,
-                                                 &RemoteAddress->Address[0].Address[0].sin_port));
+                                                 &peerport));
 
+    /* lwIP keeps the port in host byte order; TDI addresses are network order */
+    RemoteAddress->Address[0].Address[0].sin_port = lwip_htons(peerport);
     RemoteAddress->Address[0].Address[0].in_addr = ipaddr.addr;
 
     return Status;
@@ -44,7 +48,7 @@ NTSTATUS TCPCheckPeerForAccept(PVOID Context,
 
 /* This listen is on a socket we keep as internal.  That socket has the same
  * lifetime as the address file */
-NTSTATUS TCPListen(PCONNECTION_ENDPOINT Connection, UINT Backlog)
+NTSTATUS TCPListen(PCONNECTION_ENDPOINT Connection, ULONG Backlog)
 {
     NTSTATUS Status = STATUS_SUCCESS;
     ip_addr_t AddressToBind;
@@ -92,6 +96,10 @@ NTSTATUS TCPListen(PCONNECTION_ENDPOINT Connection, UINT Backlog)
 
     if (NT_SUCCESS(Status))
     {
+        /* Full TDI-side backlog, bounding the pending-accept queue.
+         * The lwIP-side listen backlog is clamped to 255 in LibTCPListen. */
+        Connection->ListenBacklog = Backlog;
+
         Connection->SocketContext = LibTCPListen(Connection, Backlog);
         if (!Connection->SocketContext)
             Status = STATUS_UNSUCCESSFUL;
@@ -144,6 +152,7 @@ NTSTATUS TCPAccept ( PTDI_REQUEST Request,
 {
     NTSTATUS Status;
     PTDI_BUCKET Bucket;
+    BOOLEAN DispatchPendingAccept = FALSE;
 
     LockObject(Listener);
 
@@ -158,11 +167,22 @@ NTSTATUS TCPAccept ( PTDI_REQUEST Request,
         Bucket->Request.RequestContext = Context;
         InsertTailList( &Listener->ListenRequest, &Bucket->Entry );
         Status = STATUS_PENDING;
+
+        DispatchPendingAccept = !IsListEmpty(&Listener->PendingAcceptPcbs);
     }
     else
         Status = STATUS_NO_MEMORY;
 
     UnlockObject(Listener);
+
+    if (DispatchPendingAccept)
+    {
+        /* A connection that completed its handshake while no listen bucket
+         * was queued is waiting: hand it to the new bucket. The PCB may only
+         * be touched from the tcpip-thread context, so post a callback
+         * instead of dispatching it here. */
+        LibTCPDispatchPendingAccept(Listener);
+    }
 
     return Status;
 }

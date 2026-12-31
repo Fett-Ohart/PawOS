@@ -65,6 +65,8 @@ typedef struct tagMACHVTBL
 
     UCHAR (*GetFloppyCount)(VOID);
     BOOLEAN (*DiskReadLogicalSectors)(UCHAR DriveNumber, ULONGLONG SectorNumber, ULONG SectorCount, PVOID Buffer);
+    BOOLEAN (*DiskWriteLogicalSectors)(UCHAR DriveNumber, ULONGLONG SectorNumber, ULONG SectorCount, PVOID Buffer); // Can be NULL
+    BOOLEAN (*DiskWriteReserved)(ULONG FileId, ULONG Offset, PVOID Buffer, ULONG Length); // Can be NULL. Of a partition that is open
     BOOLEAN (*DiskGetDriveGeometry)(UCHAR DriveNumber, PGEOMETRY DriveGeometry);
     ULONG (*DiskGetCacheableBlockCount)(UCHAR DriveNumber);
 
@@ -82,6 +84,9 @@ extern MACHVTBL MachVtbl;
 
 /* NOTE: Implemented by each architecture */
 VOID MachInit(const char *CmdLine);
+VOID StallExecutionProcessor(ULONG Microseconds);
+UCHAR DriveMapGetBiosDriveNumber(PCSTR DeviceName);
+VOID __cdecl Reboot(VOID);
 
 #define MachConsPutChar(Ch) \
     MachVtbl.ConsPutChar(Ch)

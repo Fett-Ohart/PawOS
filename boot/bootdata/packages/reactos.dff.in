@@ -101,13 +101,29 @@ Signature = "$Windows NT$"
 78 = winsxs\arm64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef
 79 = winsxs\arm64_microsoft.windows.gdiplus_6595b64144ccf1df_1.1.7601.23038_none_deadbeef
 81 = winsxs\arm64_microsoft.windows.gdiplus_6595b64144ccf1df_1.0.14393.0_none_deadbeef
+82 = SysWOW64
+83 = system32\lua
+84 = system32\lua\ops
 
-82 = Globalization
-83 = Globalization\Sorting
+90 = Globalization
+91 = Globalization\Sorting
 
 ; PawOS themes
 100 = Resources\Themes\MidnightRune
 101 = Resources\Themes\MoonGlass
+120 = system32\speech\espeak-ng-data
+121 = system32\speech\espeak-ng-data\lang
+102 = Resources\Themes\CassetteSunset
+103 = Resources\Themes\ClockworkCabin
+104 = Resources\Themes\CopperCoat
+105 = Resources\Themes\DeepBlue
+106 = Resources\Themes\FreshTracks
+107 = Resources\Themes\RainyWindow
+108 = Resources\Themes\SunnyHills
+
+; The credits: one text file for each open source project
+109 = credits
+110 = credits\licenses
 
 .InfEnd
 
@@ -117,7 +133,6 @@ Signature = "$Windows NT$"
 .InfEnd
 
 ; Optional/proprietary files
-"modules/optional/DroidSansFallback.ttf"              4  optional
 "modules/optional/mingliu.ttc"                        4  optional
 "modules/optional/simsun.ttc"                         4  optional
 "modules/optional/mssong.ttf"                         4  optional
@@ -125,7 +140,6 @@ Signature = "$Windows NT$"
 "modules/optional/msmincho.ttc"                       4  optional
 "modules/optional/gulim.ttc"                          4  optional
 "modules/optional/batang.ttc"                         4  optional
-"modules/optional/NOTICE_for_Droid_Font.txt"          1  optional
 "modules/optional/viostor.inf"                        6  optional
 "modules/optional/viostor.cat"                        6  optional
 "modules/optional/viostor.sys"                        3  optional
@@ -159,7 +173,7 @@ Signature = "$Windows NT$"
 "modules/optional/vmwogl64.dll"                       2  optional
 "modules/optional/vmxnet3ndis5.inf"                   6  optional
 "modules/optional/vmxnet3n51x86.sys"                  3  optional
-"modules/optional/wine_gecko-2.40-x86.msi"            1  optional
+"@WINE_GECKO_CAB_SOURCE@"                            1  optional
 "modules/optional/winevdm_setup.exe"                  1  optional
 "boot/bootdata/bootcdregtest/AHKAppTests.cmd"         7  optional
 ; DON'T REMOVE THE FOLLOWING NEW LINE ! THIS MEANS YOU !

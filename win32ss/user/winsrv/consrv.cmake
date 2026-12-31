@@ -1,6 +1,8 @@
 
-remove_definitions(-D_WIN32_WINNT=0x502)
-add_definitions(-D_WIN32_WINNT=0x600)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT} -DWINVER=${REACTOS_TARGET_NT})
+if(REACTOS_TARGET_NT LESS 0x600)
+    add_definitions(-D_WIN32_WINNT=0x600 -DWINVER=0x600)
+endif()
 
 include_directories(
     concfg
@@ -28,6 +30,7 @@ list(APPEND CONSRV_SOURCE
     consrv/condrv/text.c
     consrv/frontends/input.c
     consrv/frontends/terminal.c
+    consrv/frontends/vt.c
     consrv/frontends/wcwidth.c
     consrv/frontends/gui/conwnd.c
     consrv/frontends/gui/fullscreen.c

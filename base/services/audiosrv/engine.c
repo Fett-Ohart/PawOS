@@ -13,12 +13,14 @@
 #define WIN32_NO_STATUS
 #include "audiosrv.h"
 #include "remember.h"
+#include "surround.h"
 
 #define NTOS_MODE_USER
 #include <ndk/rtlfuncs.h>
 #include <mmsystem.h>
 #include <sddl.h>
 #include <winerror.h>
+#include <winreg.h>
 #include <audiosrv/audioengine.h>
 
 #define NDEBUG
@@ -34,6 +36,11 @@
 #define MAX_RING_FRAMES     (ENGINE_RATE * 10)
 #define IDLE_CLOSE_MS       1500
 #define RETRY_MS            500
+#define JACK_CHECK_MS       700
+#define CHANGE_WAIT_MS      400     /* A headset arrives in several parts */
+
+C_ASSERT(AE_SURROUND == SURROUND_CHANNELS);
+C_ASSERT(PERIOD_FRAMES <= SURROUND_MAX_FRAMES);
 
 typedef struct _SESSION
 {
@@ -51,6 +58,7 @@ typedef struct _STREAM
     PAE_RING Ring;
     HANDLE Event;
     ULONG Frames;
+    ULONG Channels;
     BOOL Recording;             /* The engine produces, the program consumes */
     BOOL Loopback;
     BOOL Running;
@@ -79,7 +87,17 @@ static PLAY_BUFFER RecordBuffers[RECORD_BUFFERS];
 static ULONG PlayBufferCount = PLAY_BUFFERS_MIN;
 static ULONG NextPlayBuffer, NextRecordBuffer;
 static float Mix[PERIOD_FRAMES * AE_CHANNELS];
+static float MixAround[PERIOD_FRAMES * AE_SURROUND];
 static float DevicePeak[2][AE_CHANNELS];    /* By flow */
+
+/* The switch for virtual surround, and whether something else than headphones plays now */
+static const WCHAR SoundKey[] = L"SOFTWARE\\PawOS\\Sound";
+static const WCHAR SurroundValue[] = L"HeadphoneSurround";
+static volatile BOOL SurroundOn, SpeakersPlay;
+static volatile BOOL PlaysAround;                    /* A stream with eight channels is running */
+static HANDLE JackEvent;
+static volatile BOOL DevicesChanged, UsbPlays;
+static volatile ULONG ChangeTime;
 
 /* WINMM **********************************************************************/
 
@@ -105,6 +123,7 @@ static float DevicePeak[2][AE_CHANNELS];    /* By flow */
     X(waveInGetNumDevs) \
     X(waveInGetDevCapsW) \
     X(waveOutGetNumDevs) \
+    X(waveOutMessage) \
     X(waveOutGetDevCapsW)
 
 static struct
@@ -123,7 +142,13 @@ LoadWinmm(VOID)
     {
         if (hWaveOut || hWaveIn || Mm.waveOutGetNumDevs() || Mm.waveInGetNumDevs())
             return TRUE;
-        FreeLibrary(hWinmm);
+
+        /*
+         * Too early, or no sound card. Freeing winmm wouldn't help: it and its drivers
+         * hold on to each other, so it would keep its empty list forever.
+         */
+        Mm.waveOutMessage((HWAVEOUT)(UINT_PTR)WAVE_MAPPER, AE_WINMM_LOOK_AGAIN, 0, 0);
+        return TRUE;
     }
 
     hWinmm = LoadLibraryW(L"winmm.dll");
@@ -141,6 +166,40 @@ LoadWinmm(VOID)
     WINMM_FUNCTIONS(X)
 #undef X
     return TRUE;
+}
+
+
+/*
+ * Who plugs in a headset wants to hear it there, so the last USB device wins over
+ * the PC's own chip. The driver's name for its devices starts with "USB".
+ */
+static UINT
+PickDevice(BOOL Capture, UINT Otherwise)
+{
+    UINT i, Count = Capture ? Mm.waveInGetNumDevs() : Mm.waveOutGetNumDevs();
+
+    for (i = Count; i-- > 0;)
+    {
+        WAVEOUTCAPSW Out;
+        WAVEINCAPSW In;
+        PCWSTR Name;
+
+        if (Capture)
+        {
+            if (Mm.waveInGetDevCapsW(i, &In, sizeof(In)) != MMSYSERR_NOERROR)
+                continue;
+            Name = In.szPname;
+        }
+        else
+        {
+            if (Mm.waveOutGetDevCapsW(i, &Out, sizeof(Out)) != MMSYSERR_NOERROR)
+                continue;
+            Name = Out.szPname;
+        }
+        if (Name[0] == 'U' && Name[1] == 'S' && Name[2] == 'B')
+            return i;
+    }
+    return Otherwise;
 }
 
 /* SESSIONS *******************************************************************/
@@ -341,8 +400,8 @@ AddStream(PSTREAM Stream, ULONG BufferIndex)
     PAE_RING Ring = Stream->Ring;
     PSESSION Session = Stream->Session;
     LONG64 Write = Ring->Write, Flush = Ring->Flush;
-    float Left, Right, Frame[AE_CHANNELS];
-    ULONG Count = 0, Index, i;
+    float Left, Right, Gain[AE_SURROUND], Frame[AE_CHANNELS];
+    ULONG Count = 0, Index, i, c;
 
     MemoryBarrier();
 
@@ -359,7 +418,31 @@ AddStream(PSTREAM Stream, ULONG BufferIndex)
     Right *= Session->Info.Channels[1];
 
     Index = (ULONG)((ULONG64)Stream->Position % Stream->Frames);
-    for (i = 0; i < Count; i++)
+    if (Stream->Channels == AE_SURROUND)
+    {
+        Gain[0] = Gain[4] = Gain[6] = Left;
+        Gain[1] = Gain[5] = Gain[7] = Right;
+        Gain[2] = Gain[3] = (Left + Right) * 0.5f;
+
+        for (i = 0; i < Count; i++)
+        {
+            Frame[0] = Frame[1] = 0.0f;
+            for (c = 0; c < AE_SURROUND; c++)
+            {
+                float Sample = Ring->Data[Index * AE_SURROUND + c] * Gain[c];
+
+                if (!(Sample > -8.0f && Sample < 8.0f))
+                    Sample = 0.0f;
+                MixAround[i * AE_SURROUND + c] += Sample;
+                Frame[0] += Sample * SurroundPlain[c][0];
+                Frame[1] += Sample * SurroundPlain[c][1];
+            }
+            RaisePeak(Session->Info.Peak, Frame, 1);
+            if (++Index == Stream->Frames)
+                Index = 0;
+        }
+    }
+    else for (i = 0; i < Count; i++)
     {
         Frame[0] = Ring->Data[Index * 2] * Left;
         Frame[1] = Ring->Data[Index * 2 + 1] * Right;
@@ -420,9 +503,11 @@ static VOID
 MixPeriod(ULONG BufferIndex, BOOL OnDevice)
 {
     PLIST_ENTRY Entry;
+    BOOL Around = FALSE;
     ULONG i;
 
     memset(Mix, 0, sizeof(Mix));
+    memset(MixAround, 0, sizeof(MixAround));
 
     for (Entry = SessionList.Flink; Entry != &SessionList; Entry = Entry->Flink)
     {
@@ -444,6 +529,8 @@ MixPeriod(ULONG BufferIndex, BOOL OnDevice)
         if (Stream->Running)
         {
             AddStream(Stream, BufferIndex);
+            if (Stream->Channels == AE_SURROUND)
+                Around = TRUE;
             if (!OnDevice)
                 Stream->InBuffer[BufferIndex] = 0;
         }
@@ -451,6 +538,14 @@ MixPeriod(ULONG BufferIndex, BOOL OnDevice)
         if (Stream->Running && Stream->Event)
             SetEvent(Stream->Event);
     }
+
+    if (Around != PlaysAround)
+    {
+        PlaysAround = Around;
+        SetEvent(JackEvent);
+    }
+    if (Around || SurroundBusy())
+        SurroundMix(MixAround, Mix, PERIOD_FRAMES, SurroundOn && !SpeakersPlay);
 
     for (i = 0; i < RTL_NUMBER_OF(Mix); i++)
     {
@@ -537,13 +632,22 @@ OpenPlayback(VOID)
 {
     WAVEFORMATEX Format;
     MMRESULT Result;
+    UINT Device;
     ULONG i;
 
     if (!LoadWinmm())
         return FALSE;
 
     FillFormat(&Format);
-    Result = Mm.waveOutOpen(&hWaveOut, WAVE_MAPPER, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    Device = PickDevice(FALSE, WAVE_MAPPER);
+    Result = Mm.waveOutOpen(&hWaveOut, Device, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    if (Result != MMSYSERR_NOERROR && Device != WAVE_MAPPER)
+    {
+        Device = WAVE_MAPPER;
+        Result = Mm.waveOutOpen(&hWaveOut, Device, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    }
+    UsbPlays = Device != WAVE_MAPPER;
+    SetEvent(JackEvent);
     if (Result != MMSYSERR_NOERROR)
     {
         DPRINT("The device can't play now (%u)\n", Result);
@@ -629,7 +733,9 @@ OpenRecording(VOID)
         return FALSE;
 
     FillFormat(&Format);
-    Result = Mm.waveInOpen(&hWaveIn, WAVE_MAPPER, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    Result = Mm.waveInOpen(&hWaveIn, PickDevice(TRUE, WAVE_MAPPER), &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
+    if (Result != MMSYSERR_NOERROR)
+        Result = Mm.waveInOpen(&hWaveIn, WAVE_MAPPER, &Format, (DWORD_PTR)EngineEvent, 0, CALLBACK_EVENT);
     if (Result != MMSYSERR_NOERROR)
     {
         DPRINT("The device can't record now (%u)\n", Result);
@@ -716,6 +822,20 @@ EngineThread(PVOID Parameter)
         EnterCriticalSection(&EngineLock);
 
         Now = GetTickCount();
+
+        if (DevicesChanged && (LONG)(Now - ChangeTime) >= CHANGE_WAIT_MS)
+        {
+            /* Let go of the device and look at all of them again */
+            DevicesChanged = FALSE;
+            if (hWaveOut)
+                ClosePlayback();
+            if (hWaveIn)
+                CloseRecording();
+            if (hWinmm)
+                Mm.waveOutMessage((HWAVEOUT)(UINT_PTR)WAVE_MAPPER, AE_WINMM_LOOK_AGAIN, 0, 0);
+            LastPlayTry = LastRecordTry = Now - RETRY_MS;
+        }
+
         Playing = AnyRunning(FALSE, FALSE);
         Recording = AnyRunning(TRUE, FALSE);
         Listening = AnyRunning(TRUE, TRUE);
@@ -776,7 +896,7 @@ EngineThread(PVOID Parameter)
 
         if (ClockRuns)
             Wait = 5;
-        else if (hWaveOut || hWaveIn)
+        else if (hWaveOut || hWaveIn || DevicesChanged)
             Wait = 100;
         else if (Playing || Recording)
             Wait = RETRY_MS;
@@ -847,7 +967,7 @@ DoHello(const AE_REQUEST *Request, PAE_REPLY Reply)
     {
         WAVEINCAPSW Caps;
 
-        Result = Mm.waveInGetNumDevs() ? Mm.waveInGetDevCapsW(0, &Caps, sizeof(Caps)) : MMSYSERR_NODRIVER;
+        Result = Mm.waveInGetNumDevs() ? Mm.waveInGetDevCapsW(PickDevice(TRUE, 0), &Caps, sizeof(Caps)) : MMSYSERR_NODRIVER;
         if (Result == MMSYSERR_NOERROR)
             lstrcpynW(Reply->Session.Name, Caps.szPname, AE_NAME_LENGTH);
     }
@@ -855,7 +975,7 @@ DoHello(const AE_REQUEST *Request, PAE_REPLY Reply)
     {
         WAVEOUTCAPSW Caps;
 
-        Result = Mm.waveOutGetNumDevs() ? Mm.waveOutGetDevCapsW(0, &Caps, sizeof(Caps)) : MMSYSERR_NODRIVER;
+        Result = Mm.waveOutGetNumDevs() ? Mm.waveOutGetDevCapsW(PickDevice(FALSE, 0), &Caps, sizeof(Caps)) : MMSYSERR_NODRIVER;
         if (Result == MMSYSERR_NOERROR)
             lstrcpynW(Reply->Session.Name, Caps.szPname, AE_NAME_LENGTH);
     }
@@ -871,7 +991,10 @@ OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid
     PSTREAM Stream;
     HANDLE Section, Theirs;
 
-    if (!Request->Frames || Request->Frames > MAX_RING_FRAMES)
+    if (!Request->Frames || Request->Frames > MAX_RING_FRAMES ||
+        (Request->Channels != AE_CHANNELS &&
+         (Request->Channels != AE_SURROUND || Request->Loopback ||
+          Request->Session.Flow == AE_FLOW_CAPTURE)))
     {
         Reply->Status = E_INVALIDARG;
         return NULL;
@@ -884,7 +1007,7 @@ OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid
         return NULL;
 
     Section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
-                                 (ULONG)AE_RING_SIZE(Request->Frames), NULL);
+                                 (ULONG)AE_RING_SIZE(Request->Frames, Request->Channels), NULL);
     if (Section)
         Stream->Ring = MapViewOfFile(Section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
     if (!Stream->Ring ||
@@ -901,6 +1024,7 @@ OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid
     CloseHandle(Section);
 
     Stream->Frames = Request->Frames;
+    Stream->Channels = Request->Channels;
     Stream->Loopback = Request->Loopback != 0;
     Stream->Recording = Stream->Loopback || Request->Session.Flow == AE_FLOW_CAPTURE;
 
@@ -1044,6 +1168,60 @@ DoPeak(const AE_REQUEST *Request, PAE_REPLY Reply)
     Reply->Status = S_OK;
 }
 
+/* Kept for the whole PC. This service may write there, whoever asked. */
+static VOID
+DoSetSurround(const AE_REQUEST *Request, PAE_REPLY Reply)
+{
+    ULONG Value = Request->Index != 0;
+    HKEY Key;
+
+    SurroundOn = Value;
+    SetEvent(JackEvent);
+
+    Reply->Status = HRESULT_FROM_WIN32(RegCreateKeyExW(HKEY_LOCAL_MACHINE, SoundKey, 0, NULL, 0,
+                                                       KEY_SET_VALUE, NULL, &Key, NULL));
+    if (Reply->Status != S_OK)
+        return;
+    Reply->Status = HRESULT_FROM_WIN32(RegSetValueExW(Key, SurroundValue, 0, REG_DWORD,
+                                                      (PBYTE)&Value, sizeof(Value)));
+    RegCloseKey(Key);
+}
+
+static VOID
+LoadSurround(VOID)
+{
+    ULONG Value, Type, Size = sizeof(Value);
+    HKEY Key;
+
+    if (!SurroundInit())
+        DPRINT1("The table for surround sound is missing\n");
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, SoundKey, 0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS)
+        return;
+    if (RegQueryValueExW(Key, SurroundValue, NULL, &Type, (PBYTE)&Value, &Size) == ERROR_SUCCESS &&
+        Type == REG_DWORD && Size == sizeof(Value))
+    {
+        SurroundOn = Value != 0;
+    }
+    RegCloseKey(Key);
+}
+
+/* What's made for two ears sounds hollow from speakers. So while surround is
+   in use, look what's plugged in. */
+static DWORD WINAPI
+JackThread(PVOID Parameter)
+{
+    UNREFERENCED_PARAMETER(Parameter);
+
+    for (;;)
+    {
+        WaitForSingleObject(JackEvent, SurroundOn && PlaysAround ? JACK_CHECK_MS : INFINITE);
+        if (SurroundOn)
+            SpeakersPlay = BuiltInSpeakersPlay(UsbPlays);
+    }
+    return 0;
+}
+
 static DWORD WINAPI
 ConnectionThread(PVOID Parameter)
 {
@@ -1069,6 +1247,7 @@ ConnectionThread(PVOID Parameter)
         memset(&Reply, 0, sizeof(Reply));
         Reply.Rate = ENGINE_RATE;
         Reply.PeriodFrames = PERIOD_FRAMES;
+        Reply.Surround = SurroundOn;
         Reply.Status = E_INVALIDARG;
         if (!Request.Session.Pid)
             Request.Session.Pid = Pid;
@@ -1112,6 +1291,11 @@ ConnectionThread(PVOID Parameter)
 
                 case AeGetPeak:
                     DoPeak(&Request, &Reply);
+                    break;
+
+                case AeSetSurround:
+                    DoSetSurround(&Request, &Reply);
+                    Reply.Surround = SurroundOn;
                     break;
             }
         }
@@ -1183,6 +1367,16 @@ ListenThread(PVOID Parameter)
     }
 }
 
+/* A sound device came or went (pnp.c) */
+VOID
+AudioDevicesChanged(VOID)
+{
+    ChangeTime = GetTickCount();
+    DevicesChanged = TRUE;
+    if (EngineEvent)
+        SetEvent(EngineEvent);
+}
+
 BOOL
 StartAudioEngine(VOID)
 {
@@ -1194,8 +1388,16 @@ StartAudioEngine(VOID)
     QueryPerformanceFrequency(&Frequency);
 
     EngineEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!EngineEvent)
+    JackEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!EngineEvent || !JackEvent)
         return FALSE;
+
+    LoadSurround();
+
+    Thread = CreateThread(NULL, 0, JackThread, NULL, 0, NULL);
+    if (!Thread)
+        return FALSE;
+    CloseHandle(Thread);
 
     Thread = CreateThread(NULL, 0, EngineThread, NULL, 0, NULL);
     if (!Thread)

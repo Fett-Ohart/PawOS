@@ -21,9 +21,14 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
+#include <strsafe.h>
 #include <rpcproxy.h>
 #include <ndk/cmfuncs.h>
 #include <reactos/rosbrand.h>
+#include <ndk/iofuncs.h>
+#include <ndk/obfuncs.h>
+#include <reactos/drivers/ntddrdsk.h>
+#include <reactos/libs/fmifs/fmifs.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -33,6 +38,179 @@
 
 DWORD WINAPI
 SetupStartService(LPCWSTR lpServiceName, BOOL bWait);
+
+static BOOLEAN NTAPI
+LiveTempFormatCallback(CALLBACKCOMMAND Command, ULONG Modifier, PVOID Argument)
+{
+    UNREFERENCED_PARAMETER(Command);
+    UNREFERENCED_PARAMETER(Modifier);
+    UNREFERENCED_PARAMETER(Argument);
+    return TRUE;
+}
+
+static VOID
+SetLiveTempPath(PCWSTR TempPath)
+{
+    const DWORD Size = (wcslen(TempPath) + 1) * sizeof(WCHAR);
+    HKEY hKey;
+
+    SetEnvironmentVariableW(L"TEMP", TempPath);
+    SetEnvironmentVariableW(L"TMP", TempPath);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+                      0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(hKey, L"TEMP", 0, REG_SZ, (const BYTE*)TempPath, Size);
+        RegSetValueExW(hKey, L"TMP", 0, REG_SZ, (const BYTE*)TempPath, Size);
+        RegCloseKey(hKey);
+    }
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(hKey, L"TEMP", 0, REG_SZ, (const BYTE*)TempPath, Size);
+        RegSetValueExW(hKey, L"TMP", 0, REG_SZ, (const BYTE*)TempPath, Size);
+        RegCloseKey(hKey);
+    }
+}
+
+/* A PawOS stick with lots of room can hold the temporary files itself.
+ * Setups like Firefox's don't fit into the RAM disk. */
+static BOOL
+UseStickForLiveTemp(VOID)
+{
+    WCHAR TempPath[MAX_PATH];
+    ULARGE_INTEGER Free;
+
+    if (!GetEnvironmentVariableW(L"SystemDrive", TempPath, _countof(TempPath) - 8))
+        return FALSE;
+    wcscat(TempPath, L"\\");
+    if (!GetDiskFreeSpaceExW(TempPath, &Free, NULL, NULL) || Free.QuadPart < 2048ULL * 1024 * 1024)
+        return FALSE;
+    wcscat(TempPath, L"Temp");
+    if (!CreateDirectoryW(TempPath, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+        return FALSE;
+
+    SetLiveTempPath(TempPath);
+    return TRUE;
+}
+
+static BOOL
+CreateLiveTempRamDisk(VOID)
+{
+    static const GUID TempDiskGuid =
+        {0x6e9f3f33, 0x8b24, 0x4f2a, {0xa8, 0x58, 0x93, 0x64, 0x63, 0x71, 0xe4, 0x12}};
+    RAMDISK_CREATE_INPUT Input;
+    UNICODE_STRING DeviceName;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatus;
+    HANDLE hRamdisk;
+    NTSTATUS Status;
+    DWORD Attempts;
+    const WCHAR TempPath[] = L"R:\\Temp";
+
+    RtlInitUnicodeString(&DeviceName, L"\\Device\\Ramdisk");
+    InitializeObjectAttributes(&ObjectAttributes, &DeviceName,
+                               OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&hRamdisk, FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE,
+                        &ObjectAttributes, &IoStatus,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        FILE_SYNCHRONOUS_IO_NONALERT);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Unable to open the LiveCD RAM-disk bus: 0x%lx\n", Status);
+        return FALSE;
+    }
+
+    ZeroMemory(&Input, sizeof(Input));
+    Input.Version = sizeof(Input);
+    Input.DiskGuid = TempDiskGuid;
+    Input.DiskType = RAMDISK_VOLATILE_DISK;
+    /* Writable workspace for LiveCD applications and profiles. */
+    Input.DiskLength.QuadPart = 32 * 1024 * 1024;
+    Input.DriveLetter = L'R';
+    Status = NtDeviceIoControlFile(hRamdisk, NULL, NULL, NULL, &IoStatus,
+                                   FSCTL_CREATE_RAM_DISK,
+                                   &Input, sizeof(Input), NULL, 0);
+    NtClose(hRamdisk);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Unable to create the LiveCD temp RAM disk: 0x%lx\n", Status);
+        return FALSE;
+    }
+
+    for (Attempts = 0; Attempts != 100; ++Attempts)
+    {
+        if (GetDriveTypeW(L"R:\\") != DRIVE_NO_ROOT_DIR)
+            break;
+        Sleep(50);
+    }
+    if (Attempts == 100)
+        return FALSE;
+
+    FormatEx(L"R:\\", FMIFS_HARDDISK, L"FAT", L"RAMTEMP", TRUE, 0,
+             LiveTempFormatCallback);
+    if (!CreateDirectoryW(TempPath, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+        return FALSE;
+
+    SetLiveTempPath(TempPath);
+    DPRINT1("LiveCD temp RAM disk ready at R:\\Temp\n");
+    return TRUE;
+}
+
+static BOOL
+ConfigureLiveGecko(VOID)
+{
+    WCHAR GeckoPath[MAX_PATH];
+    WCHAR Drive;
+    HKEY hKey;
+    static const PCWSTR SourceDirectories[] =
+    {
+        L"reactos", L"amd64", L"i386", L"arm", L"arm64"
+    };
+
+    GeckoPath[0] = UNICODE_NULL;
+    for (Drive = L'A'; Drive <= L'Z'; ++Drive)
+    {
+        WCHAR Root[] = L"A:\\";
+        Root[0] = Drive;
+        /* The same LiveCD tree may be booted from optical or USB media. */
+        if (GetDriveTypeW(Root) == DRIVE_UNKNOWN ||
+            GetDriveTypeW(Root) == DRIVE_NO_ROOT_DIR)
+            continue;
+        for (DWORD Index = 0; Index < ARRAYSIZE(SourceDirectories); ++Index)
+        {
+            if (FAILED(StringCchPrintfW(GeckoPath, ARRAYSIZE(GeckoPath),
+                                        L"%c:\\%s\\gecko\\2.40\\wine_gecko",
+                                        Drive, SourceDirectories[Index])))
+                return FALSE;
+            WCHAR VersionPath[MAX_PATH];
+            if (SUCCEEDED(StringCchPrintfW(VersionPath, ARRAYSIZE(VersionPath),
+                                           L"%s\\VERSION", GeckoPath)) &&
+                GetFileAttributesW(VersionPath) != INVALID_FILE_ATTRIBUTES)
+                break;
+            GeckoPath[0] = UNICODE_NULL;
+        }
+        if (GeckoPath[0])
+            break;
+    }
+
+    /* The package is optional when DOWNLOAD_WINE_GECKO is disabled. */
+    if (!GeckoPath[0])
+    {
+        DPRINT1("LiveCD Wine Gecko package is not present on the boot medium\n");
+        return FALSE;
+    }
+
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Wine\\MSHTML\\2.40",
+                        0, NULL, 0, KEY_SET_VALUE, NULL,
+                        &hKey, NULL) != ERROR_SUCCESS)
+        return FALSE;
+    RegSetValueExW(hKey, L"GeckoPath", 0, REG_SZ, (const BYTE*)GeckoPath,
+                   ((DWORD)wcslen(GeckoPath) + 1) * sizeof(WCHAR));
+    RegCloseKey(hKey);
+
+    DPRINT1("LiveCD Wine Gecko ready at %S\n", GeckoPath);
+    return TRUE;
+}
 
 /* GLOBALS ******************************************************************/
 
@@ -131,6 +309,13 @@ CreateShortcut(
     LPWSTR lpFilePart;
     WCHAR szPath[MAX_PATH];
     WCHAR szWorkingDirBuf[MAX_PATH];
+
+    /* Not every build has every program. No shortcut to nowhere */
+    if (ExpandEnvironmentStringsW(pszCommand, szPath, ARRAYSIZE(szPath)) != 0 &&
+        !PathFileExistsW(szPath) && GetLastError() == ERROR_FILE_NOT_FOUND)
+    {
+        return TRUE;
+    }
 
     /* If no working directory is provided, try to compute a default one */
     if (pszWorkingDir == NULL || pszWorkingDir[0] == L'\0')
@@ -1093,7 +1278,7 @@ PreprocessUnattend(
 }
 
 static BOOL
-CommonInstall(VOID)
+CommonInstall(IN BOOL WaitForPnp)
 {
     HANDLE hThread = NULL;
     DWORD dwThreadId = 0;
@@ -1137,7 +1322,7 @@ CommonInstall(VOID)
         goto Exit;
     }
 
-    if (CMP_WaitNoPendingInstallEvents(INFINITE) != WAIT_OBJECT_0)
+    if (WaitForPnp && CMP_WaitNoPendingInstallEvents(INFINITE) != WAIT_OBJECT_0)
     {
         FatalError("CMP_WaitNoPendingInstallEvents() failed!\n");
         goto Exit;
@@ -1161,17 +1346,51 @@ Exit:
     return bResult;
 }
 
-static
-DWORD
-InstallLiveCD(VOID)
+static BOOL
+StartUserinit(VOID)
 {
     STARTUPINFOW StartupInfo;
     PROCESS_INFORMATION ProcessInformation;
     BOOL bRes;
 
+    ZeroMemory(&StartupInfo, sizeof(StartupInfo));
+    StartupInfo.cb = sizeof(StartupInfo);
+    bRes = CreateProcessW(L"userinit.exe",
+                          NULL,
+                          NULL,
+                          NULL,
+                          FALSE,
+                          0,
+                          NULL,
+                          NULL,
+                          &StartupInfo,
+                          &ProcessInformation);
+    if (!bRes)
+        return FALSE;
+
+    CloseHandle(ProcessInformation.hThread);
+    CloseHandle(ProcessInformation.hProcess);
+    return TRUE;
+}
+
+static BOOL InitializeProgramFilesDir(VOID);
+#ifdef _WIN64
+static VOID InitializeWow64Registry(VOID);
+#endif
+
+static
+DWORD
+InstallLiveCD(VOID)
+{
+    HRESULT hrCoInit;
+    BOOL bRes;
+
     PreprocessUnattend(FALSE);
-    if (!CommonInstall())
+    if (!CommonInstall(FALSE))
         goto error;
+
+    if (!UseStickForLiveTemp() && !CreateLiveTempRamDisk())
+        DPRINT1("LiveCD is continuing without a writable temporary directory\n");
 
     /* Install the TCP/IP protocol driver */
     bRes = InstallNetworkComponent(L"MS_TCPIP");
@@ -1186,6 +1405,12 @@ InstallLiveCD(VOID)
         SetupStartService(L"Dhcp", FALSE);
         SetupStartService(L"Dnscache", FALSE);
     }
+
+    /* Some of the components register themselves through COM (quartz, qcap and
+     * qedit their DirectShow filters), see RegisterDlls() in wizard.c */
+    hrCoInit = CoInitialize(NULL);
+    if (FAILED(hrCoInit))
+        DPRINT1("CoInitialize failed with 0x%08lx\n", hrCoInit);
 
     /* Register components */
     _SEH2_TRY
@@ -1206,26 +1431,30 @@ InstallLiveCD(VOID)
     }
     _SEH2_END;
 
+    if (SUCCEEDED(hrCoInit))
+        CoUninitialize();
+
+    /* It was registered just now, too late to start by itself: without it the clock is never set */
+    SetupStartService(L"W32Time", FALSE);
+
     SetupCloseInfFile(hSysSetupInf);
 
-    /* Run the shell */
-    ZeroMemory(&StartupInfo, sizeof(StartupInfo));
-    StartupInfo.cb = sizeof(StartupInfo);
-    bRes = CreateProcessW(L"userinit.exe",
-                          NULL,
-                          NULL,
-                          NULL,
-                          FALSE,
-                          0,
-                          NULL,
-                          NULL,
-                          &StartupInfo,
-                          &ProcessInformation);
-    if (!bRes)
-        goto error;
+    /* Registration above runs in native syssetup.  Publish the x86 Gecko path
+     * only afterwards, before the WOW64 browser is launched. */
+    ConfigureLiveGecko();
 
-    CloseHandle(ProcessInformation.hThread);
-    CloseHandle(ProcessInformation.hProcess);
+    /* The Program Files of the medium, as an installed system names its own */
+    if (!InitializeProgramFilesDir())
+        DPRINT1("LiveCD has no Program Files location\n");
+
+#ifdef _WIN64
+    /* The 32-bit registry view, as an installed system has it */
+    InitializeWow64Registry();
+#endif
+
+    /* Run the shell only once the shell classes are registered */
+    if (!StartUserinit())
+        goto error;
 
     return 0;
 
@@ -1321,6 +1550,205 @@ HotkeyThread(LPVOID Parameter)
 }
 
 
+#ifdef _WIN64
+/*
+ * The 32-bit counterparts of the Program Files locations: "<dir> (x86)" and
+ * its "Common Files", as on 64-bit Windows.
+ */
+static
+VOID
+GetProgramFilesX86Paths(
+    _In_ PCWSTR ProgramFilesDir,
+    _In_ PCWSTR CommonFilesDir,
+    _Out_writes_(MAX_PATH) PWSTR ProgramFilesX86Dir,
+    _Out_writes_(MAX_PATH) PWSTR CommonFilesX86Dir)
+{
+    SIZE_T Length = wcslen(ProgramFilesDir);
+
+    StringCchPrintfW(ProgramFilesX86Dir, MAX_PATH, L"%s (x86)", ProgramFilesDir);
+
+    /* CommonFilesDir is ProgramFilesDir\<Common Files> */
+    if (!_wcsnicmp(CommonFilesDir, ProgramFilesDir, Length) && CommonFilesDir[Length] == L'\\')
+        StringCchPrintfW(CommonFilesX86Dir, MAX_PATH, L"%s%s", ProgramFilesX86Dir, &CommonFilesDir[Length]);
+    else
+        StringCchPrintfW(CommonFilesX86Dir, MAX_PATH, L"%s (x86)", CommonFilesDir);
+}
+
+static
+VOID
+SetStringValue(
+    _In_ HKEY hKey,
+    _In_ PCWSTR Name,
+    _In_ PCWSTR Value)
+{
+    LONG Error = RegSetValueExW(hKey, Name, 0, REG_SZ, (const BYTE *)Value,
+                                (wcslen(Value) + 1) * sizeof(WCHAR));
+    if (Error != ERROR_SUCCESS)
+        DPRINT1("Setting %S failed: %ld\n", Name, Error);
+}
+
+/*
+ * Both registry views of ...\CurrentVersion carry the locations of both Program
+ * Files trees; userenv turns them into %ProgramFiles(x86)%, %ProgramW6432% etc.
+ */
+static
+VOID
+InitializeWow64ProgramFilesValues(
+    _In_ HKEY hKey,
+    _In_ PCWSTR ProgramFilesDir,
+    _In_ PCWSTR CommonFilesDir)
+{
+    WCHAR ProgramFilesX86Dir[MAX_PATH], CommonFilesX86Dir[MAX_PATH];
+
+    GetProgramFilesX86Paths(ProgramFilesDir, CommonFilesDir, ProgramFilesX86Dir, CommonFilesX86Dir);
+    SetStringValue(hKey, L"ProgramFilesDir (x86)", ProgramFilesX86Dir);
+    SetStringValue(hKey, L"CommonFilesDir (x86)", CommonFilesX86Dir);
+    SetStringValue(hKey, L"ProgramW6432Dir", ProgramFilesDir);
+    SetStringValue(hKey, L"CommonW6432Dir", CommonFilesDir);
+}
+
+static
+BOOL
+IsSameKey(
+    _In_ HKEY hKey1,
+    _In_ HKEY hKey2)
+{
+    BYTE Buffer1[sizeof(KEY_NAME_INFORMATION) + 512 * sizeof(WCHAR)];
+    BYTE Buffer2[sizeof(KEY_NAME_INFORMATION) + 512 * sizeof(WCHAR)];
+    PKEY_NAME_INFORMATION Name1 = (PKEY_NAME_INFORMATION)Buffer1;
+    PKEY_NAME_INFORMATION Name2 = (PKEY_NAME_INFORMATION)Buffer2;
+    ULONG Length;
+
+    if (!NT_SUCCESS(NtQueryKey(hKey1, KeyNameInformation, Name1, sizeof(Buffer1), &Length)) ||
+        !NT_SUCCESS(NtQueryKey(hKey2, KeyNameInformation, Name2, sizeof(Buffer2), &Length)))
+    {
+        return FALSE;
+    }
+
+    return Name1->NameLength == Name2->NameLength &&
+           !_wcsnicmp(Name1->Name, Name2->Name, Name1->NameLength / sizeof(WCHAR));
+}
+
+/*
+ * Copy HKLM\<Path> from the 64-bit registry view to the 32-bit view. The
+ * redirector picks the target: a shared key opens as itself and is skipped,
+ * except Software and Software\Classes, whose children may be redirected.
+ */
+static
+VOID
+CopyKeyToWow64View(
+    _In_ PWSTR Path,
+    _In_ SIZE_T PathSize,
+    _In_ BOOL Recurse)
+{
+    HKEY hSource, hTarget;
+    DWORD Index, NameLength, DataLength, Type;
+    SIZE_T Length = wcslen(Path);
+    PBYTE Data;
+    PWSTR Name;
+    BOOL Same;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, KEY_READ | KEY_WOW64_64KEY, &hSource) != ERROR_SUCCESS)
+        return;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, Path, 0, NULL, 0, KEY_ALL_ACCESS | KEY_WOW64_32KEY,
+                        NULL, &hTarget, NULL) != ERROR_SUCCESS)
+    {
+        RegCloseKey(hSource);
+        return;
+    }
+
+    Same = IsSameKey(hSource, hTarget);
+    if (Same && !Recurse)
+        goto Quit;
+
+    Name = HeapAlloc(GetProcessHeap(), 0, 32768 * sizeof(WCHAR));
+    Data = HeapAlloc(GetProcessHeap(), 0, 65536);
+    if (!Name || !Data)
+        goto Free;
+
+    for (Index = 0; !Same; Index++)
+    {
+        NameLength = 32768;
+        DataLength = 65536;
+        if (RegEnumValueW(hSource, Index, Name, &NameLength, NULL, &Type, Data, &DataLength) != ERROR_SUCCESS)
+            break;
+        RegSetValueExW(hTarget, Name, 0, Type, Data, DataLength);
+    }
+
+    for (Index = 0; ; Index++)
+    {
+        NameLength = 256;
+        if (RegEnumKeyExW(hSource, Index, Name, &NameLength, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+            break;
+        /* Wow6432Node is the 32-bit view itself */
+        if (!_wcsicmp(Name, L"Wow6432Node"))
+            continue;
+        if (FAILED(StringCchPrintfW(Path + Length, PathSize - Length, L"\\%s", Name)))
+            continue;
+        /* Below Software only Software\Classes holds more redirection points */
+        CopyKeyToWow64View(Path, PathSize, !_wcsicmp(Path, L"SOFTWARE\\Classes"));
+        Path[Length] = UNICODE_NULL;
+    }
+
+Free:
+    if (Name)
+        HeapFree(GetProcessHeap(), 0, Name);
+    if (Data)
+        HeapFree(GetProcessHeap(), 0, Data);
+Quit:
+    RegCloseKey(hTarget);
+    RegCloseKey(hSource);
+}
+
+/*
+ * Give 32-bit programs their registry view: Windows setup registers every
+ * component in both views. Run after the components are registered.
+ */
+static
+VOID
+InitializeWow64Registry(VOID)
+{
+    WCHAR Path[1024] = L"SOFTWARE";
+    WCHAR ProgramFilesDir[MAX_PATH], CommonFilesDir[MAX_PATH];
+    WCHAR ProgramFilesX86Dir[MAX_PATH], CommonFilesX86Dir[MAX_PATH];
+    DWORD Length;
+    HKEY hKey;
+
+    CopyKeyToWow64View(Path, ARRAYSIZE(Path), TRUE);
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", 0,
+                      KEY_READ | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS)
+    {
+        return;
+    }
+    Length = sizeof(ProgramFilesDir);
+    if (RegQueryValueExW(hKey, L"ProgramFilesDir", NULL, NULL, (PBYTE)ProgramFilesDir, &Length) != ERROR_SUCCESS)
+        ProgramFilesDir[0] = UNICODE_NULL;
+    Length = sizeof(CommonFilesDir);
+    if (RegQueryValueExW(hKey, L"CommonFilesDir", NULL, NULL, (PBYTE)CommonFilesDir, &Length) != ERROR_SUCCESS)
+        CommonFilesDir[0] = UNICODE_NULL;
+    RegCloseKey(hKey);
+    if (!ProgramFilesDir[0] || !CommonFilesDir[0])
+        return;
+
+    /* In the 32-bit view, ProgramFilesDir is the (x86) one */
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", 0, NULL, 0,
+                        KEY_SET_VALUE | KEY_WOW64_32KEY, NULL, &hKey, NULL) != ERROR_SUCCESS)
+    {
+        return;
+    }
+    GetProgramFilesX86Paths(ProgramFilesDir, CommonFilesDir, ProgramFilesX86Dir, CommonFilesX86Dir);
+    SetStringValue(hKey, L"ProgramFilesDir", ProgramFilesX86Dir);
+    SetStringValue(hKey, L"CommonFilesDir", CommonFilesX86Dir);
+    InitializeWow64ProgramFilesValues(hKey, ProgramFilesDir, CommonFilesDir);
+    RegCloseKey(hKey);
+
+    // FIXME: Security!
+    CreateDirectoryW(ProgramFilesX86Dir, NULL);
+    CreateDirectoryW(CommonFilesX86Dir, NULL);
+}
+#endif /* _WIN64 */
+
 static
 BOOL
 InitializeProgramFilesDir(VOID)
@@ -1407,6 +1835,11 @@ InitializeProgramFilesDir(VOID)
     {
         DPRINT1("Warning: %lu\n", Error);
     }
+
+#ifdef _WIN64
+    /* The 64-bit view also names the 32-bit and the 64-bit locations */
+    InitializeWow64ProgramFilesValues(hKey, szProgramFilesDirPath, szCommonFilesDirPath);
+#endif
 
     RegCloseKey(hKey);
 
@@ -1544,6 +1977,30 @@ done:
 }
 
 
+/* Setup was interrupted before: is the file it left there a whole hive, or was that cut off too? */
+static
+BOOL
+IsWholeHive(
+    _In_ PCWSTR FileName)
+{
+    HANDLE hFile;
+    DWORD Header[11], dwRead = 0, dwSize;
+
+    hFile = CreateFileW(FileName, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    dwSize = GetFileSize(hFile, NULL);
+    if (!ReadFile(hFile, Header, sizeof(Header), &dwRead, NULL))
+        dwRead = 0;
+    CloseHandle(hFile);
+
+    /* "regf", both counters the same, and all of its data there */
+    return (dwRead == sizeof(Header) && dwSize != INVALID_FILE_SIZE && dwSize > 4096 &&
+            Header[0] == 0x66676572 && Header[1] == Header[2] &&
+            Header[10] != 0 && Header[10] <= dwSize - 4096);
+}
+
 static
 DWORD
 SaveDefaultUserHive(VOID)
@@ -1587,6 +2044,9 @@ SaveDefaultUserHive(VOID)
         wcscpy(szBackupHive, szDefaultUserHive);
         wcscpy(&szBackupHive[wcslen(szBackupHive) - 4], L".bak");
 
+        /* With only the backup privilege on, opening the file to rename it is refused */
+        pSetupEnablePrivilege(SE_BACKUP_NAME, FALSE);
+
         /* Back up the existing default user hive by renaming it, replacing any possible existing old backup */
         if (!MoveFileExW(szDefaultUserHive,
                          szBackupHive,
@@ -1595,9 +2055,16 @@ SaveDefaultUserHive(VOID)
             dwError = GetLastError();
             DPRINT1("Failed to create a default-user hive backup '%S', MoveFileExW failed (Error %lu)\n",
                     szBackupHive, dwError);
+            LogItem(NULL, L"SaveDefaultUserHive: MoveFileExW failed (Error %lu)", dwError);
+
+            /* Without this Setup would stop here at every start from now on */
+            if (IsWholeHive(szDefaultUserHive))
+                dwError = ERROR_SUCCESS;
         }
         else
         {
+            pSetupEnablePrivilege(SE_BACKUP_NAME, TRUE);
+
             /* The backup has been done, retry saving the Default hive */
             dwError = RegSaveKeyExW(hUserKey,
                                     szDefaultUserHive,
@@ -1693,7 +2160,7 @@ InstallReactOS(VOID)
     CloseHandle(CreateThread(NULL, 0, HotkeyThread, NULL, 0, &dwHotkeyThreadId));
 
     PreprocessUnattend(TRUE);
-    if (!CommonInstall())
+    if (!CommonInstall(TRUE))
         goto Quit;
 
     /* Install the TCP/IP protocol driver */
@@ -1711,6 +2178,10 @@ InstallReactOS(VOID)
     }
 
     InstallWizard();
+
+#ifdef _WIN64
+    InitializeWow64Registry();
+#endif
 
     SetAutoAdminLogon();
 

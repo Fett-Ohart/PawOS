@@ -29,6 +29,7 @@ STRINGTABLE
 BEGIN
     IDS_OSK "Ekran Klavyesi"
     IDS_MAGNIFIER "Büyütücü"
+    IDS_READALOUD "Read Aloud"
 END
 
 STRINGTABLE

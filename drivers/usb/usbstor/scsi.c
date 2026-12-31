@@ -69,6 +69,7 @@ USBSTOR_IssueBulkOrInterruptRequest(
 {
     PIO_STACK_LOCATION NextStack;
     PIRP_CONTEXT Context = &FDODeviceExtension->CurrentIrpContext;
+    NTSTATUS Status;
 
     RtlZeroMemory(&Context->Urb, sizeof(struct _URB_BULK_OR_INTERRUPT_TRANSFER));
 
@@ -93,7 +94,14 @@ USBSTOR_IssueBulkOrInterruptRequest(
                            TRUE,
                            TRUE);
 
-    return IoCallDriver(FDODeviceExtension->LowerDeviceObject, Irp);
+    Status = IoCallDriver(FDODeviceExtension->LowerDeviceObject, Irp);
+
+    USBSTOR_Trace(Status == STATUS_PENDING || NT_SUCCESS(Status)
+                      ? UsbStorTraceIssue : UsbStorTraceIssueFail,
+                  (ULONG_PTR)Status,
+                  (ULONG_PTR)PipeHandle);
+
+    return Status;
 }
 
 static
@@ -117,6 +125,26 @@ USBSTOR_IsCSWValid(
 }
 
 static
+BOOLEAN
+USBSTOR_IsSenseDataValid(
+    IN PSCSI_REQUEST_BLOCK Srb)
+{
+    if (Srb->DataBuffer == NULL ||
+        Srb->DataTransferLength == 0 ||
+        Srb->DataTransferLength > 0xFF)
+    {
+        return FALSE;
+    }
+
+    return ScsiGetSenseKeyAndCodes(Srb->DataBuffer,
+                                   (UCHAR)Srb->DataTransferLength,
+                                   SCSI_SENSE_OPTIONS_NONE,
+                                   NULL,
+                                   NULL,
+                                   NULL);
+}
+
+static
 NTSTATUS
 USBSTOR_IssueRequestSense(
     IN PFDO_DEVICE_EXTENSION FDODeviceExtension,
@@ -132,19 +160,21 @@ USBSTOR_CSWCompletionRoutine(
     PVOID Ctx)
 {
     PIRP_CONTEXT Context;
-    PIO_STACK_LOCATION IoStack;
     PPDO_DEVICE_EXTENSION PDODeviceExtension;
     PFDO_DEVICE_EXTENSION FDODeviceExtension;
     PSCSI_REQUEST_BLOCK Request;
 
     DPRINT("USBSTOR_CSWCompletionRoutine Irp %p Ctx %p Status %x\n", Irp, Ctx, Irp->IoStatus.Status);
 
-    IoStack = IoGetCurrentIrpStackLocation(Irp);
-    PDODeviceExtension = (PPDO_DEVICE_EXTENSION)IoStack->DeviceObject->DeviceExtension;
     FDODeviceExtension = (PFDO_DEVICE_EXTENSION)Ctx;
     Context = &FDODeviceExtension->CurrentIrpContext;
-    Request = IoStack->Parameters.Scsi.Srb;
+    Request = Context->Srb;
+    PDODeviceExtension = (PPDO_DEVICE_EXTENSION)Context->PDODeviceObject->DeviceExtension;
     ASSERT(Request);
+
+    USBSTOR_Trace(UsbStorTraceCswDone,
+                  (ULONG_PTR)Irp->IoStatus.Status,
+                  (ULONG_PTR)Context->Urb.UrbHeader.Status);
 
     // first check for Irp errors
     if (!NT_SUCCESS(Irp->IoStatus.Status))
@@ -178,14 +208,68 @@ USBSTOR_CSWCompletionRoutine(
     // finally check for CSW errors
     if (Context->csw.Status == CSW_STATUS_COMMAND_PASSED)
     {
-        // should happen only when a sense request was sent
-        if (Request != FDODeviceExtension->ActiveSrb)
+        /*
+         * dCSWDataResidue is the device's own statement of how much of the data
+         * phase it did not transfer (BOT 1.0 section 5.2), and it is the only
+         * end-to-end check this driver has on the host controller's byte
+         * accounting.  Ignoring it -- which is what happened here -- lets a
+         * host controller that over-reports a short IN transfer complete a read
+         * as fully successful while the tail of the buffer still holds whatever
+         * it held before.  For a demand-paged image that is a page of stale
+         * bytes and an access violation in the process that faulted it in.
+         *
+         * A residue larger than the data phase is meaningless; leave the length
+         * alone in that case rather than underflowing it.
+         */
+        if (Context->csw.DataResidue != 0 &&
+            Context->csw.DataResidue <= Context->cbw.DataTransferLength)
         {
-            ASSERT(IoStack->Parameters.Scsi.Srb == &Context->SenseSrb);
-            FDODeviceExtension->ActiveSrb->SenseInfoBufferLength = Request->DataTransferLength;
-            Request = FDODeviceExtension->ActiveSrb;
-            IoStack->Parameters.Scsi.Srb = Request;
-            Request->SrbStatus |= SRB_STATUS_AUTOSENSE_VALID;
+            ULONG Transferred = Context->cbw.DataTransferLength -
+                                Context->csw.DataResidue;
+
+            if (Transferred < Request->DataTransferLength)
+            {
+                DPRINT1("[USBSTOR] CSW residue %lu: device sent %lu of %lu bytes\n",
+                        Context->csw.DataResidue,
+                        Transferred,
+                        Request->DataTransferLength);
+
+                Request->DataTransferLength = Transferred;
+                Request->SrbStatus = SRB_STATUS_DATA_OVERRUN;
+            }
+        }
+
+        /*
+         * Read ActiveSrb once.  It is written under IrpListLock by
+         * USBSTOR_QueueTerminateRequest and by USBSTOR_StartIo's reset-parking
+         * path, either of which can run while this completion is in flight, so
+         * re-reading it per statement can observe a different value each time.
+         *
+         * A NULL here means the original request was terminated or parked
+         * underneath us.  That is NOT the "a sense request was sent" case the
+         * test below is looking for -- it merely also satisfies
+         * "Request != ActiveSrb", and the branch then dereferenced the NULL.
+         * Observed on the ASUS X550DP as a 0xc0000005 write to
+         * ActiveSrb->SenseInfoBufferLength during repeated pipe-reset recovery.
+         */
+        PSCSI_REQUEST_BLOCK ActiveSrb = FDODeviceExtension->ActiveSrb;
+
+        // should happen only when a sense request was sent
+        if (ActiveSrb != NULL && Request != ActiveSrb)
+        {
+            if (USBSTOR_IsSenseDataValid(Request))
+            {
+                ActiveSrb->SenseInfoBufferLength = (UCHAR)Request->DataTransferLength;
+                ActiveSrb->SrbStatus |= SRB_STATUS_AUTOSENSE_VALID;
+            }
+            else
+            {
+                ActiveSrb->SenseInfoBufferLength = 0;
+                ActiveSrb->SrbStatus &= ~SRB_STATUS_AUTOSENSE_VALID;
+            }
+
+            Request = ActiveSrb;
+            Context->Srb = Request;
         }
 
         Irp->IoStatus.Status = USBSTOR_SrbStatusToNtStatus(Request);
@@ -226,14 +310,35 @@ USBSTOR_CSWCompletionRoutine(
 
 ResetRecovery:
 
-    Request = FDODeviceExtension->ActiveSrb;
-    IoStack->Parameters.Scsi.Srb = Request;
+    /*
+     * Same race as above: ActiveSrb can have been cleared underneath us.  Fall
+     * back to the SRB this IRP is actually completing rather than storing a
+     * NULL into Context->Srb and dereferencing it two lines later.
+     */
+    if (FDODeviceExtension->ActiveSrb != NULL)
+        Request = FDODeviceExtension->ActiveSrb;
+
+    Context->Srb = Request;
     Irp->IoStatus.Information = 0;
-    Irp->IoStatus.Status = STATUS_IO_DEVICE_ERROR;
-    Request->SrbStatus = SRB_STATUS_BUS_RESET;
+    Irp->IoStatus.Status = Context->WatchdogTimedOut ?
+                           STATUS_IO_TIMEOUT : STATUS_IO_DEVICE_ERROR;
+    Request->SrbStatus = Context->WatchdogTimedOut ?
+                         SRB_STATUS_TIMEOUT : SRB_STATUS_BUS_RESET;
 
     USBSTOR_QueueTerminateRequest(PDODeviceExtension->LowerDeviceObject, Irp);
-    USBSTOR_QueueResetDevice(FDODeviceExtension);
+    if (!Context->WatchdogTimedOut)
+        USBSTOR_QueueResetDevice(FDODeviceExtension);
+
+    /*
+     * Release the started packet before the IRP is completed up the stack.
+     * Leaving that to USBSTOR_ResetDeviceWorkItemRoutine loses the race with
+     * the class driver's retry: the retry arrives while the reset is still
+     * running, takes ActiveSrb in USBSTOR_QueueAddIrp and is then swallowed by
+     * IoStartPacket, because the packet this routine just finished never
+     * released the device queue.  The work item's own USBSTOR_QueueNextRequest
+     * then sees ActiveSrb set and returns, and the retry never starts at all.
+     */
+    USBSTOR_QueueNextRequest(PDODeviceExtension->LowerDeviceObject);
 
     return STATUS_CONTINUE_COMPLETION;
 }
@@ -243,6 +348,10 @@ USBSTOR_SendCSWRequest(
     PFDO_DEVICE_EXTENSION FDODeviceExtension,
     PIRP Irp)
 {
+    USBSTOR_Trace(UsbStorTraceCswSend,
+                  (ULONG_PTR)Irp,
+                  (ULONG_PTR)FDODeviceExtension->CurrentIrpContext.StallRetryCount);
+
     return USBSTOR_IssueBulkOrInterruptRequest(FDODeviceExtension,
                                                Irp,
                                                FDODeviceExtension->InterfaceInformation->Pipes[FDODeviceExtension->BulkInPipeIndex].PipeHandle,
@@ -263,7 +372,6 @@ USBSTOR_DataCompletionRoutine(
     PVOID Ctx)
 {
     PIRP_CONTEXT Context;
-    PIO_STACK_LOCATION IoStack;
     PSCSI_REQUEST_BLOCK Request;
     PFDO_DEVICE_EXTENSION FDODeviceExtension;
     PPDO_DEVICE_EXTENSION PDODeviceExtension;
@@ -272,9 +380,12 @@ USBSTOR_DataCompletionRoutine(
 
     FDODeviceExtension = (PFDO_DEVICE_EXTENSION)Ctx;
     Context = &FDODeviceExtension->CurrentIrpContext;
-    IoStack = IoGetCurrentIrpStackLocation(Irp);
-    Request = IoStack->Parameters.Scsi.Srb;
-    PDODeviceExtension = (PPDO_DEVICE_EXTENSION)IoStack->DeviceObject->DeviceExtension;
+    Request = Context->Srb;
+    PDODeviceExtension = (PPDO_DEVICE_EXTENSION)Context->PDODeviceObject->DeviceExtension;
+
+    USBSTOR_Trace(UsbStorTraceDataDone,
+                  (ULONG_PTR)Irp->IoStatus.Status,
+                  (ULONG_PTR)Context->Urb.UrbHeader.Status);
 
     // for Sense Request a partial MDL was already freed (if existed)
     if (Request == FDODeviceExtension->ActiveSrb &&
@@ -310,11 +421,17 @@ USBSTOR_DataCompletionRoutine(
     else
     {
         Irp->IoStatus.Information = 0;
-        Irp->IoStatus.Status = STATUS_IO_DEVICE_ERROR;
-        Request->SrbStatus = SRB_STATUS_BUS_RESET;
+        Irp->IoStatus.Status = Context->WatchdogTimedOut ?
+                               STATUS_IO_TIMEOUT : STATUS_IO_DEVICE_ERROR;
+        Request->SrbStatus = Context->WatchdogTimedOut ?
+                             SRB_STATUS_TIMEOUT : SRB_STATUS_BUS_RESET;
 
         USBSTOR_QueueTerminateRequest(PDODeviceExtension->LowerDeviceObject, Irp);
-        USBSTOR_QueueResetDevice(FDODeviceExtension);
+        if (!Context->WatchdogTimedOut)
+            USBSTOR_QueueResetDevice(FDODeviceExtension);
+
+        /* Release the started packet, as in USBSTOR_CSWCompletionRoutine. */
+        USBSTOR_QueueNextRequest(PDODeviceExtension->LowerDeviceObject);
 
         return STATUS_CONTINUE_COMPLETION;
     }
@@ -331,7 +448,7 @@ USBSTOR_CBWCompletionRoutine(
     PIRP Irp,
     PVOID Ctx)
 {
-    PIO_STACK_LOCATION IoStack;
+    PIRP_CONTEXT Context;
     PSCSI_REQUEST_BLOCK Request;
     PPDO_DEVICE_EXTENSION PDODeviceExtension;
     PFDO_DEVICE_EXTENSION FDODeviceExtension;
@@ -343,9 +460,13 @@ USBSTOR_CBWCompletionRoutine(
     DPRINT("USBSTOR_CBWCompletionRoutine Irp %p Ctx %p Status %x\n", Irp, Ctx, Irp->IoStatus.Status);
 
     FDODeviceExtension = (PFDO_DEVICE_EXTENSION)Ctx;
-    IoStack = IoGetCurrentIrpStackLocation(Irp);
-    Request = IoStack->Parameters.Scsi.Srb;
-    PDODeviceExtension = (PPDO_DEVICE_EXTENSION)IoStack->DeviceObject->DeviceExtension;
+    Context = &FDODeviceExtension->CurrentIrpContext;
+    Request = Context->Srb;
+    PDODeviceExtension = (PPDO_DEVICE_EXTENSION)Context->PDODeviceObject->DeviceExtension;
+
+    USBSTOR_Trace(UsbStorTraceCbwDone,
+                  (ULONG_PTR)Irp->IoStatus.Status,
+                  (ULONG_PTR)Context->Urb.UrbHeader.Status);
 
     if (!NT_SUCCESS(Irp->IoStatus.Status))
     {
@@ -409,12 +530,17 @@ USBSTOR_CBWCompletionRoutine(
             DPRINT1("USBSTOR_CBWCompletionRoutine: Mdl - %p\n", Mdl);
             goto ResetRecovery;
         }
+
     }
     else
     {
         ASSERT(Request->DataBuffer);
         TransferBuffer = Request->DataBuffer;
     }
+
+    USBSTOR_Trace(UsbStorTraceDataSend,
+                  (ULONG_PTR)Irp,
+                  (ULONG_PTR)Request->DataTransferLength);
 
     USBSTOR_IssueBulkOrInterruptRequest(FDODeviceExtension,
                                         Irp,
@@ -428,14 +554,23 @@ USBSTOR_CBWCompletionRoutine(
     return STATUS_MORE_PROCESSING_REQUIRED;
 
 ResetRecovery:
-    Request = FDODeviceExtension->ActiveSrb;
-    IoStack->Parameters.Scsi.Srb = Request;
+    /* ActiveSrb can be cleared underneath us; see USBSTOR_CSWCompletionRoutine. */
+    if (FDODeviceExtension->ActiveSrb != NULL)
+        Request = FDODeviceExtension->ActiveSrb;
+
+    Context->Srb = Request;
     Irp->IoStatus.Information = 0;
-    Irp->IoStatus.Status = STATUS_IO_DEVICE_ERROR;
-    Request->SrbStatus = SRB_STATUS_BUS_RESET;
+    Irp->IoStatus.Status = Context->WatchdogTimedOut ?
+                           STATUS_IO_TIMEOUT : STATUS_IO_DEVICE_ERROR;
+    Request->SrbStatus = Context->WatchdogTimedOut ?
+                         SRB_STATUS_TIMEOUT : SRB_STATUS_BUS_RESET;
 
     USBSTOR_QueueTerminateRequest(PDODeviceExtension->LowerDeviceObject, Irp);
-    USBSTOR_QueueResetDevice(FDODeviceExtension);
+    if (!Context->WatchdogTimedOut)
+        USBSTOR_QueueResetDevice(FDODeviceExtension);
+
+    /* Release the started packet, as in USBSTOR_CSWCompletionRoutine. */
+    USBSTOR_QueueNextRequest(PDODeviceExtension->LowerDeviceObject);
 
     return STATUS_CONTINUE_COMPLETION;
 }
@@ -486,7 +621,14 @@ USBSTOR_SendCBWRequest(
 
     // initialize rest of context
     Context->Irp = Irp;
+    Context->PDODeviceObject = IoStack->DeviceObject;
+    Context->Srb = Request;
     Context->StallRetryCount = 0;
+    Context->WatchdogTimedOut = FALSE;
+
+    USBSTOR_Trace(UsbStorTraceCbwSend,
+                  (ULONG_PTR)Irp,
+                  (ULONG_PTR)Context->cbw.CommandBlock[0]);
 
     return USBSTOR_IssueBulkOrInterruptRequest(
         FDODeviceExtension,
@@ -511,7 +653,13 @@ USBSTOR_IssueRequestSense(
 
     DPRINT("USBSTOR_IssueRequestSense: \n");
 
-    CurrentSrb = FDODeviceExtension->ActiveSrb;
+    /*
+     * Use the SRB the caller just validated (SenseInfoBufferLength and
+     * SenseInfoBuffer are both checked non-zero there) rather than re-reading
+     * ActiveSrb, which is written under IrpListLock by other paths and can go
+     * NULL between the caller's check and this dereference.
+     */
+    CurrentSrb = FDODeviceExtension->CurrentIrpContext.Srb;
     SenseSrb = &FDODeviceExtension->CurrentIrpContext.SenseSrb;
     IoStack = IoGetCurrentIrpStackLocation(Irp);
     IoStack->Parameters.Scsi.Srb = SenseSrb;
@@ -534,6 +682,8 @@ USBSTOR_IssueRequestSense(
 
     SrbGetCdb(SenseSrb)->CDB6GENERIC.OperationCode = SCSIOP_REQUEST_SENSE;
     SrbGetCdb(SenseSrb)->AsByte[4] = CurrentSrb->SenseInfoBufferLength;
+
+    USBSTOR_Trace(UsbStorTraceSense, (ULONG_PTR)Irp, (ULONG_PTR)CurrentSrb);
 
     return USBSTOR_SendCBWRequest(FDODeviceExtension, Irp);
 }

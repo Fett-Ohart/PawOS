@@ -349,7 +349,6 @@ BOOL
 FASTCALL
 IntSetDefaultRegion(PDC pdc)
 {
-    PSURFACE pSurface;
     PREGION prgn;
     RECTL rclWnd, rclClip;
 
@@ -359,21 +358,7 @@ IntSetDefaultRegion(PDC pdc)
     rclWnd.top    = 0;
     rclWnd.right  = pdc->dclevel.sizl.cx;
     rclWnd.bottom = pdc->dclevel.sizl.cy;
-    rclClip = rclWnd;
-
-    //EngAcquireSemaphoreShared(pdc->ppdev->hsemDevLock);
-    if (pdc->ppdev->flFlags & PDEV_META_DEVICE)
-    {
-        pSurface = pdc->dclevel.pSurface;
-        if (pSurface && pSurface->flags & PDEV_SURFACE)
-        {
-            rclClip.left   += pdc->ppdev->ptlOrigion.x;
-            rclClip.top    += pdc->ppdev->ptlOrigion.y;
-            rclClip.right  += pdc->ppdev->ptlOrigion.x;
-            rclClip.bottom += pdc->ppdev->ptlOrigion.y;
-        }
-    }
-    //EngReleaseSemaphore(pdc->ppdev->hsemDevLock);
+    DC_vGetDefaultRect(pdc, &rclClip);
 
     prgn = pdc->prgnVis;
 
@@ -396,12 +381,13 @@ IntSetDefaultRegion(PDC pdc)
 
     if (prgn)
     {
-        pdc->ptlDCOrig.x = 0;
-        pdc->ptlDCOrig.y = 0;
+        pdc->ptlDCOrig = pdc->ptlDevOff;
         pdc->erclWindow = rclWnd;
         pdc->erclClip = rclClip;
+        RECTL_vOffsetRect(&pdc->erclClip, pdc->ptlDCOrig.x, pdc->ptlDCOrig.y);
         /* Might be an InitDC or DCE... */
-        pdc->ptlFillOrigin = pdc->dcattr.ptlBrushOrigin;
+        pdc->ptlFillOrigin.x = pdc->dcattr.ptlBrushOrigin.x + pdc->ptlDCOrig.x;
+        pdc->ptlFillOrigin.y = pdc->dcattr.ptlBrushOrigin.y + pdc->ptlDCOrig.y;
         return TRUE;
     }
     // No Vis use the Default System Region.
@@ -734,10 +720,10 @@ NtGdiGetBoundsRect(
           {
              REGION_GetRgnBox(pdc->prgnVis, &rcRgn);
           }
-          rc.left   = max( rc.left, 0 );
-          rc.top    = max( rc.top, 0 );
-          rc.right  = min( rc.right,  rcRgn.right - rcRgn.left );
-          rc.bottom = min( rc.bottom, rcRgn.bottom - rcRgn.top );
+          rc.left   = max( rc.left,   rcRgn.left );
+          rc.top    = max( rc.top,    rcRgn.top );
+          rc.right  = min( rc.right,  rcRgn.right );
+          rc.bottom = min( rc.bottom, rcRgn.bottom );
           DPRINT("Rao dc %p r %d b %d\n",pdc,rcRgn.right - rcRgn.left, rcRgn.bottom - rcRgn.top);
           DPRINT("rc  l %d t %d\n",rc.left,rc.top);
           DPRINT("    r %d b %d\n",rc.right,rc.bottom);
@@ -947,5 +933,4 @@ TranslateCOLORREF(PDC pdc, COLORREF crColor)
 
     return ulColor;
 }
-
 
