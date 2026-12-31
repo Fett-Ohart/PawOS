@@ -234,6 +234,8 @@ void *kmem_cache_alloc_noprof(struct kmem_cache *s, gfp_t f)
 }
 void *kmem_cache_alloc_lru_noprof(struct kmem_cache *s, struct list_lru *l, gfp_t f) { return kmem_cache_alloc_noprof(s, f); }
 void kmem_cache_free(struct kmem_cache *s, void *p) { kfree(p); }
+void kfree_sensitive(const void *p) { if (p) { memzero_explicit((void *)p, ksize(p)); kfree(p); } }
+void kvfree_atomic(const void *p) { kvfree(p); }
 void *kmem_cache_alloc_node_noprof(struct kmem_cache *s, gfp_t f, int node) { return kmem_cache_alloc_noprof(s, f); }
 void kmem_cache_free_bulk(struct kmem_cache *s, size_t n, void **p) { while (n--) kfree(p[n]); }
 bool kmem_cache_alloc_bulk_noprof(struct kmem_cache *s, gfp_t f, size_t n, void **p)

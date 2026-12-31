@@ -129,7 +129,6 @@ bool folio_ref_count_over_limit_slowpath(const struct folio *f, unsigned int n) 
 struct user_namespace init_user_ns;
 bool gfp_pfmemalloc_allowed(gfp_t f) { return false; }
 struct net *rtnl_get_net_ns_capable(struct sock *sk, int id) { return ERR_PTR(-EPERM); }
-struct net_device *dev_get_by_index_rcu(struct net *n, int i) { return NULL; }
 struct net_device *dev_get_by_name(struct net *n, const char *name) { return NULL; }
 u32 dev_get_min_mp_channel_count(const struct net_device *d) { return 0; }
 int __ipv6_addr_type(const struct in6_addr *a) { return IPV6_ADDR_UNICAST; }
@@ -144,3 +143,6 @@ struct nlmsghdr *__nlmsg_put(struct sk_buff *s, u32 port, u32 seq, int type, int
 int i2c_bit_add_bus(struct i2c_adapter *a) { return -EOPNOTSUPP; }
 s32 i2c_smbus_read_byte_data(const struct i2c_client *c, u8 r) { return -EOPNOTSUPP; }
 s32 i2c_smbus_write_byte_data(const struct i2c_client *c, u8 r, u8 v) { return -EOPNOTSUPP; }
+
+int init_srcu_struct_generic(struct srcu_struct *s); /* ours (sched.c) needs nothing set up */
+int init_srcu_struct_generic(struct srcu_struct *s) { return 0; }

@@ -6,10 +6,13 @@
 
 #include <ndis.h>
 #include <graft/host.h>
+#ifdef GRAFT_WIFI
+#include <graft/host_wifi.h>
+#endif
 
 #define GLUE_TAG        'dGrG'
 #define ETH_HEADER_LEN  14
-#define RX_PACKETS      1       /* the frame is copied before the indication returns */
+#define RX_PACKETS      64      /* the frame is copied before the indication returns */
 
 #ifndef GRAFT_DESCRIPTION
 #define GRAFT_DESCRIPTION "Grafted Linux network driver"
@@ -135,6 +138,16 @@ void host_net_link(void *host, int up)
     a->Link = up;
     host_dpc_queue(&a->LinkDpc);
 }
+
+#ifdef GRAFT_WIFI
+/* NDIS 5 has nobody to tell. kernel/families/wifi/join.c does the joining, this only leaves a trace in the log. */
+BORDER void host_wifi_event(void *host, const struct host_wifi_event *e)
+{
+    static const char *const Names[] = { "?", "scanned", "connected", "refused", "left", "bad MIC", "radio" };
+    UNREFERENCED_PARAMETER(host);
+    DbgPrint("graft: Wi-Fi: %s, status %d, %u MHz\n", Names[e->kind < RTL_NUMBER_OF(Names) ? e->kind : 0], e->status, e->mhz);
+}
+#endif
 
 /* ---- Interrupts. The Linux handler runs right here, its poll function in a DPC. ---- */
 

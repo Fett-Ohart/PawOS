@@ -21,3 +21,4 @@ lib/once.c
 lib/rcuref.c
 mm/page_frag_cache.c
 arch/x86/lib/csum-partial_64.c
+kernel/notifier.c
