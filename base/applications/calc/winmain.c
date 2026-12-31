@@ -1251,6 +1251,21 @@ static void run_lpar(calc_number_t *c)
     exec_infix2postfix(c, RPN_OPERATOR_PARENT);
 }
 
+/* The same red, blue and purple, light enough or dark enough to be read on the buttons of every theme */
+static COLORREF ButtonTextColor(COLORREF col)
+{
+    COLORREF face = GetSysColor(COLOR_BTNFACE);
+    BOOL dark = GetRValue(face) * 30 + GetGValue(face) * 59 + GetBValue(face) * 11 < 128 * 100;
+
+    switch (col)
+    {
+        case CALC_CLR_RED:  return dark ? RGB(255, 170, 185) : RGB(176, 0, 0);
+        case CALC_CLR_BLUE: return dark ? RGB(190, 215, 255) : RGB(0, 0, 200);
+        case CALC_CLR_PURP: return dark ? RGB(235, 185, 255) : RGB(140, 0, 140);
+    }
+    return col;
+}
+
 static LRESULT CALLBACK SubclassButtonProc(HWND hWnd, WPARAM wp, LPARAM lp)
 {
     LPDRAWITEMSTRUCT dis = (LPDRAWITEMSTRUCT)lp;
@@ -1313,11 +1328,11 @@ static LRESULT CALLBACK SubclassButtonProc(HWND hWnd, WPARAM wp, LPARAM lp)
         if ((calc.layout == CALC_LAYOUT_STANDARD ||
              calc.layout == CALC_LAYOUT_CONVERSION) &&
             IDC_BUTTON_RX == dis->CtlID) {
-            SetTextColor(dis->hDC, CALC_CLR_BLUE);
+            SetTextColor(dis->hDC, ButtonTextColor(CALC_CLR_BLUE));
         } else
         for (dx=0; dx<SIZEOF(key2code); dx++) {
             if (key2code[dx].idc == dis->CtlID) {
-                SetTextColor(dis->hDC, key2code[dx].col);
+                SetTextColor(dis->hDC, ButtonTextColor(key2code[dx].col));
                 break;
             }
         }
@@ -1487,7 +1502,11 @@ static INT_PTR CALLBACK DlgMainProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_CTLCOLORSTATIC:
         if ((HWND)lp == GetDlgItem(hWnd, IDC_TEXT_OUTPUT))
-            return (LRESULT)GetStockObject(WHITE_BRUSH);
+        {
+            SetTextColor((HDC)wp, GetSysColor(COLOR_WINDOWTEXT));
+            SetBkColor((HDC)wp, GetSysColor(COLOR_WINDOW));
+            return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+        }
         break;
     case WM_HANDLE_CLIPBOARD:
         handle_sequence_input(hWnd, &calc.Clipboard);
