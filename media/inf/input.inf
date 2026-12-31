@@ -21,6 +21,7 @@ AddReg=HIDClass.NT.AddReg
 [Manufacturer]
 %StdMfg% = StdMfg
 %MSMice% = MSMice
+%RunePaw% = RunePaw
 
 [MSMice]
 %USB\VID_045E&PID_0009.DeviceDesc%=HID_Inst,USB\VID_045E&PID_0009
@@ -38,6 +39,11 @@ AddReg=HIDClass.NT.AddReg
 %HID.DeviceDesc% = HID_Inst,USB\Class_03&SubClass_01
 %HID.DeviceDesc% = HID_Inst,USB\Class_03
 %HID_DEVICE%=HID_Raw_Inst,, HID_DEVICE
+
+; every wired Xbox controller, whoever made it
+[RunePaw]
+%Xbox360.DeviceDesc% = PawPad_Inst,USB\Class_FF&SubClass_5D&Prot_01
+%XboxOne.DeviceDesc% = PawPad_Inst,USB\Class_FF&SubClass_47&Prot_D0
 
 ;---------------------------- HID RAW DEVICE ----------------------------
 
@@ -71,11 +77,34 @@ ErrorControl = 1
 ServiceBinary = %12%\hidusb.sys
 LoadOrderGroup = Extended Base
 
+;--------------------------- XBOX CONTROLLERS ---------------------------
+
+[PawPad_Inst.NT]
+CopyFiles = PawPad_Inst.CopyFiles.NT, HID_Inst.CopyFilesDLL.NT
+
+[PawPad_Inst.CopyFiles.NT]
+pawpad.sys
+hidclass.sys
+hidparse.sys
+
+[PawPad_Inst.NT.Services]
+AddService = pawpad, 0x00000002, PawPad_Service_Inst
+
+[PawPad_Service_Inst]
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %12%\pawpad.sys
+LoadOrderGroup = Extended Base
+
 [Strings]
 ; Non-localizable
 ReactOS="ReactOS Project"
 
 MSMice="Microsoft"
+RunePaw="Rune Paw"
+Xbox360.DeviceDesc="Xbox 360 Controller"
+XboxOne.DeviceDesc="Xbox Controller"
 
 ; Localizable
 HID.ClassName="Human Interface Devices"
