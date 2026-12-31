@@ -239,6 +239,8 @@ W32TmServiceMain(DWORD argc, LPWSTR *argv)
 {
     LONG error;
     DWORD dwInterval;
+    DWORD dwWait;
+    DWORD dwRetry = W32TIME_FIRST_RETRY;
     HKEY hKey;
     WCHAR szData[8];
     DWORD cbData;
@@ -286,6 +288,7 @@ W32TmServiceMain(DWORD argc, LPWSTR *argv)
     {
         /* The default is NoSync */
         bNoSync = TRUE;
+        dwWait = dwInterval;
 
         /* TODO: Use RegNotifyChangeKeyValue() when implemented */
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
@@ -304,8 +307,20 @@ W32TmServiceMain(DWORD argc, LPWSTR *argv)
         if (!bNoSync)
         {
             error = SetTime();
-            if (error != ERROR_SUCCESS)
+            if (error == ERROR_SUCCESS)
             {
+                dwRetry = W32TIME_FIRST_RETRY;
+            }
+            else
+            {
+                /*
+                 * Most often the network isn't up yet: this service starts before
+                 * it, and Wi-Fi waits for its password. Don't leave the clock wrong
+                 * for hours (secure web pages don't open then), try again soon.
+                 */
+                dwWait = min(dwRetry, dwInterval);
+                dwRetry = min(dwRetry * 2, W32TIME_LAST_RETRY);
+
                 DPRINT("W32Time Service failed to set clock: 0x%08lX\n", error);
 #if 0
                 /*
@@ -321,7 +336,7 @@ W32TmServiceMain(DWORD argc, LPWSTR *argv)
             }
         }
 
-        if (WaitForSingleObject(hStopEvent, dwInterval * 1000) == WAIT_OBJECT_0)
+        if (WaitForSingleObject(hStopEvent, dwWait * 1000) == WAIT_OBJECT_0)
         {
             CloseHandle(hStopEvent);
             hStopEvent = NULL;
