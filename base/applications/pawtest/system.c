@@ -280,6 +280,11 @@ CheckDrives(void)
         static const PCWSTR Kinds[] = { L"?", L"?", L"can be pulled out", L"built in", L"network", L"disc", L"in memory" };
         UINT Kind = GetDriveTypeW(Root);
 
+        if (Kind == DRIVE_CDROM)
+        {
+            Out(L"%s disc drive, not opened", Root);    /* an empty one would hold us up for 20 seconds */
+            continue;
+        }
         System[0] = 0;
         Free.QuadPart = Total.QuadPart = 0;
         GetVolumeInformationW(Root, NULL, 0, NULL, NULL, NULL, System, _countof(System));

@@ -197,7 +197,7 @@ CheckParts(void)
     if (Bad)
         Result(RESULT_LOOK, L"%d parts, %d without a working driver", Count, Bad);
     else
-        Result(RESULT_FINE, L"%d parts, all of them have what they need", Count);
+        Result(RESULT_FINE, L"%d parts, none of them asks for a driver", Count);
 }
 
 void
@@ -532,8 +532,12 @@ CheckInput(void)
         }
         RegCloseKey(hKey);
     }
-    Result(GetSystemMetrics(SM_MOUSEPRESENT) ? RESULT_FINE : RESULT_LOOK, L"%s, %lu more things to press and move",
-           GetSystemMetrics(SM_MOUSEPRESENT) ? L"Mouse is there" : L"No mouse found", Count);
+    if (!GetSystemMetrics(SM_MOUSEPRESENT))
+        Result(RESULT_LOOK, L"No mouse found");
+    else if (Count)
+        Result(RESULT_FINE, L"Mouse is there, and %lu more to press and move", Count);
+    else
+        Result(RESULT_FINE, L"Mouse is there");
 }
 
 /* Ten seconds to press something */
