@@ -69,10 +69,9 @@ static const DXGK_DRIVERCAPS SOFTGPU_DRIVER_CAPS =
     /* PointerCaps.Value = 0: no hardware cursor */
     .MaxAllocationListSlotId    = 255,
     .ApertureSegmentCommitLimit = SOFTGPU_FB_SIZE,
-    .MaxInterruptPriority       = 0,
     /* PresentationCaps.Value = 0 */
     .MaxOverlays                = 0,
-    .GammaRampCaps              = 0,
+    /* GammaRampCaps.Value = 0 */
     .SchedulingCaps.Value       = 0,
     .MemoryManagementCaps.Value = 0,
     .GpuEngineTopology.NbAsymetricProcessingNodes = 1,
@@ -780,7 +779,7 @@ SoftGpuDdiDestroyAllocation(
         ((PSOFTGPU_DEVICE)MiniportDeviceContext)->Magic != SOFTGPU_DEVICE_MAGIC ||
         DestroyAllocation == NULL ||
         (DestroyAllocation->NumAllocations != 0 &&
-         DestroyAllocation->phAllocation == NULL))
+         DestroyAllocation->pAllocationList == NULL))
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -790,7 +789,7 @@ SoftGpuDdiDestroyAllocation(
 
     for (i = 0; i < DestroyAllocation->NumAllocations; i++)
     {
-        Alloc = (PSOFTGPU_ALLOC)DestroyAllocation->phAllocation[i];
+        Alloc = (PSOFTGPU_ALLOC)DestroyAllocation->pAllocationList[i];
         if (Alloc == NULL)
             continue;
 
@@ -804,7 +803,7 @@ SoftGpuDdiDestroyAllocation(
 
     for (i = 0; i < DestroyAllocation->NumAllocations; i++)
     {
-        Alloc = (PSOFTGPU_ALLOC)DestroyAllocation->phAllocation[i];
+        Alloc = (PSOFTGPU_ALLOC)DestroyAllocation->pAllocationList[i];
         if (Alloc == NULL)
             continue;
 
@@ -953,8 +952,8 @@ SoftGpuDdiControlInterrupt(
     UNREFERENCED_PARAMETER(MiniportDeviceContext);
     UNREFERENCED_PARAMETER(EnableInterrupt);
 
-    if (InterruptType != DXGK_INTERRUPT_TYPE_DMA_COMPLETED &&
-        InterruptType != DXGK_INTERRUPT_TYPE_DMA_PREEMPTED)
+    if (InterruptType != DXGK_INTERRUPT_DMA_COMPLETED &&
+        InterruptType != DXGK_INTERRUPT_DMA_PREEMPTED)
     {
         return STATUS_NOT_SUPPORTED;
     }

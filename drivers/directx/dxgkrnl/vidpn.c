@@ -2441,7 +2441,7 @@ DxgkpEnsureSharedShadowSurface(
     SurfaceData.Pitch = Adapter->CommittedWidth * 4;
 
     RtlZeroMemory(&QueryArgs, sizeof(QueryArgs));
-    QueryArgs.StandardAllocationType = DXGK_STDALLOCATION_SHADOWSURFACE;
+    QueryArgs.StandardAllocationType = D3DKMDT_STANDARDALLOCATION_SHADOWSURFACE;
     QueryArgs.pCreateShadowSurfaceData = &SurfaceData;
 
     Status = DXGK_CB_FULL(Adapter, DxgkDdiGetStandardAllocationDriverData)(
@@ -2670,7 +2670,7 @@ DxgkpEnsureSharedPrimary(
     SurfaceData.VidPnSourceId = VidPnSourceId;
 
     RtlZeroMemory(&QueryArgs, sizeof(QueryArgs));
-    QueryArgs.StandardAllocationType = DXGK_STDALLOCATION_SHAREDPRIMARYSURFACE;
+    QueryArgs.StandardAllocationType = D3DKMDT_STANDARDALLOCATION_SHAREDPRIMARYSURFACE;
     QueryArgs.pCreateSharedPrimarySurfaceData = &SurfaceData;
 
     Status = DXGK_CB_FULL(Adapter, DxgkDdiGetStandardAllocationDriverData)(
@@ -2900,7 +2900,7 @@ DxgkSetDisplayMode(
     SetSourceAddress.VidPnSourceId = 0;
     SetSourceAddress.hAllocation = Allocation->MiniportHandle;
     SetSourceAddress.PrimaryAddress = PrimaryAddress;
-    SetSourceAddress.SegmentId = Allocation->SegmentId;
+    SetSourceAddress.PrimarySegment = Allocation->SegmentId;
     SetSourceAddress.Flags.ModeChange = 1;
 
     DXGKRNL_TRACE("DxgkSetDisplayMode: device=0x%X alloc=0x%X seg=%u addr=0x%I64x\n",

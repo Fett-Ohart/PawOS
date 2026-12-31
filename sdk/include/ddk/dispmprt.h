@@ -111,21 +111,7 @@ typedef struct _LINKED_DEVICE         *PLINKED_DEVICE;
 #define DXGKDDI_INTERFACE_VERSION_WDDM2_0      0x5023
 #endif /* !DXGKDDI_INTERFACE_VERSION_VISTA */
 
-/* =========================================================================
- * GPU interrupt type constants
- *
- * These #define macros are integer values that match the corresponding
- * DXGK_INTERRUPT_TYPE enum members in d3dkmddi.h.  Legacy code and
- * dxgkrnl's interrupt dispatch path use the integer form.
- * =========================================================================
- */
-#define DXGK_INTERRUPT_DMA_COMPLETED                        1
-#define DXGK_INTERRUPT_DMA_PREEMPTED                        2
-#define DXGK_INTERRUPT_CRTC_VSYNC                           3
-#define DXGK_INTERRUPT_DMA_FAULTED                          4
-#define DXGK_INTERRUPT_DISPLAYONLY_VSYNC                    5
-#define DXGK_INTERRUPT_DISPLAYONLY_PRESENT_PROGRESS         6
-#define DXGK_INTERRUPT_PERIODICED_MONITORED_FENCE_SIGNALED  7
+/* The interrupt types (DXGK_INTERRUPT_...) are an enum in d3dkmddi.h. */
 
 
 /* =========================================================================
