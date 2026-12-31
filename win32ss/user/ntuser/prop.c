@@ -264,6 +264,12 @@ NtUserSetProp(
 
     Ret = UserSetProp(Window, Atom, Data, FALSE);
 
+    /* dwmapi's way to tell us about see-through popups */
+    if (Data == (HANDLE)(ULONG_PTR)PAWGLASS_ON || Data == (HANDLE)(ULONG_PTR)PAWGLASS_OFF)
+    {
+        IntGlassSet(Window, Data == (HANDLE)(ULONG_PTR)PAWGLASS_ON);
+    }
+
 Exit:
     TRACE("Leave NtUserSetProp, ret=%i\n", Ret);
     UserLeave();

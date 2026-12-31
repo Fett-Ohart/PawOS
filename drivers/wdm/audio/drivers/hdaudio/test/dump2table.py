@@ -11,6 +11,7 @@ def amp(l):
 nodes=[]; pend=None; rates=0; conn=False
 for l in open(sys.argv[1],encoding='utf-8',errors='replace'):
     s=l.strip()
+    if s.startswith('Codec:') and nodes: break  # a file with several chips: only the first
     if m:=re.match(r'Vendor Id: (\w+)',s): P(0,0,int(m[1],16)); P(0,4,1<<16|1)
     elif m:=re.match(r'Subsystem Id: (\w+)',s): out.append(f"S {int(m[1],16):#x}")
     elif m:=re.match(r'Revision Id: (\w+)',s): P(0,2,int(m[1],16))

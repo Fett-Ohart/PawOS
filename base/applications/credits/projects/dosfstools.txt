@@ -1,0 +1,10 @@
+Name: dosfstools
+By: Werner Almesberger, Roman Hodek and contributors
+For: Checks USB sticks and FAT drives.
+Web: https://github.com/dosfstools/dosfstools
+License: GNU General Public License, version 3 or later
+Text: GPL-3.0.txt
+
+Copyright (C) 1993 Werner Almesberger
+Copyright (C) 1998 Roman Hodek
+Copyright (C) 2008-2014 Daniel Baumann

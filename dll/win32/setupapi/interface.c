@@ -114,12 +114,20 @@ SETUP_CreateInterfaceList(
             goto cleanup;
         i++;
 
+        /* A device with incomplete entries must not hide all the others, so skip only that one */
+
         /* Open sub key */
         if (hDeviceInstanceKey != NULL)
+        {
             RegCloseKey(hDeviceInstanceKey);
+            hDeviceInstanceKey = NULL;
+        }
         rc = RegOpenKeyExW(hInterfaceKey, KeyBuffer, 0, KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS, &hDeviceInstanceKey);
         if (rc != ERROR_SUCCESS)
-            goto cleanup;
+        {
+            hDeviceInstanceKey = NULL;
+            continue;
+        }
 
         /* Read DeviceInstance */
         rc = RegQueryValueExW(hDeviceInstanceKey, DeviceInstance, NULL, &dwRegType, NULL, &dwInstancePathLength);
@@ -202,7 +210,10 @@ SETUP_CreateInterfaceList(
                 RegCloseKey(hReferenceKey);
             rc = RegOpenKeyExW(hDeviceInstanceKey, KeyBuffer, 0, KEY_QUERY_VALUE, &hReferenceKey);
             if (rc != ERROR_SUCCESS)
-                goto cleanup;
+            {
+                hReferenceKey = NULL;
+                continue;
+            }
 
             /* Read SymbolicLink value */
             rc = RegQueryValueExW(hReferenceKey, SymbolicLink, NULL, &dwRegType, NULL, &dwLength);
@@ -210,6 +221,8 @@ SETUP_CreateInterfaceList(
             {
                 /* Skip device interface with invalid reference value (i.e. interface not actually available for this device) */
                 RegCloseKey(hReferenceKey);
+                /* Or the next turn closes it again, and that may be the next device's key by then */
+                hReferenceKey = NULL;
                 continue;
             }
             if (dwRegType != REG_SZ)
@@ -222,8 +235,8 @@ SETUP_CreateInterfaceList(
             /* Step 1. Create a device info element */
             if (!CreateDeviceInfo(list, InstancePath, &ClassGuid, &deviceInfo))
             {
-                rc = GetLastError();
-                goto cleanup;
+                /* The device itself is gone */
+                continue;
             }
             TRACE("Adding device %s to list\n", debugstr_w(InstancePath));
             InsertTailList(&list->ListHead, &deviceInfo->ListEntry);

@@ -427,8 +427,8 @@ ThemeDrawCaption(PDRAW_CONTEXT pcontext, RECT* prcCurrent)
 
     rcPart.right -= 4;
 
-    /* Draw the caption */
-    ThemeDrawCaptionText(pcontext, &rcPart, iPart, iState);
+    /* Draw the caption. iState is the state of the buttons by now, the text has the state of the window */
+    ThemeDrawCaptionText(pcontext, &rcPart, iPart, pcontext->Active ? FS_ACTIVE : FS_INACTIVE);
 }
 
 static void

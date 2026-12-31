@@ -736,3 +736,7 @@
 @ stdcall WriteEncryptedFileRaw(ptr ptr ptr)
 @ stdcall -version=0x600+ RegLoadMUIStringW(ptr wstr wstr long ptr long wstr) advapi32_vista.RegLoadMUIStringW
 @ stdcall -version=0x600+ RegLoadMUIStringA(ptr str str long ptr long str) advapi32_vista.RegLoadMUIStringA
+@ stdcall -version=0x600+ RegCreateKeyTransactedW(ptr wstr long wstr long long ptr ptr ptr ptr ptr)
+@ stdcall -version=0x600+ RegDeleteKeyTransactedW(ptr wstr long long ptr ptr)
+@ stdcall -version=0x600+ RegOpenKeyTransactedW(ptr wstr long long ptr ptr ptr)
+@ stdcall -version=0x601+ AddConditionalAce(ptr long long long long ptr wstr ptr)

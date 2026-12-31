@@ -1,0 +1,8 @@
+Name: Mbed TLS
+By: the Mbed TLS contributors
+For: Safe connections to web servers.
+Web: https://www.trustedfirmware.org/projects/mbed-tls
+License: Apache License 2.0 or GNU General Public License, version 2 or later
+Text: Apache-2.0.txt
+
+Copyright The Mbed TLS Contributors

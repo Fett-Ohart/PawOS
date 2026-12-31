@@ -2317,3 +2317,12 @@ HRESULT WINAPI UiaDisconnectProvider(IRawElementProviderSimple *elprov)
 
     return S_OK;
 }
+
+/***********************************************************************
+ *          UiaDisconnectAllProviders (uiautomationcore.@)
+ */
+HRESULT WINAPI UiaDisconnectAllProviders(void)
+{
+    FIXME("Connected clients keep their nodes.\n");
+    return S_OK;
+}
