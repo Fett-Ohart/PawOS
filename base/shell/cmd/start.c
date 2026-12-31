@@ -248,7 +248,8 @@ INT cmd_start (LPTSTR Rest)
         else
         {
             TRACE ("[EXEC: %s %s]\n", debugstr_aw(szFullName), debugstr_aw(Rest));
-            _tcscpy(szFullCmdLine, szFullName);
+            /* The quotes keep a path with spaces in one piece for the program */
+            _stprintf(szFullCmdLine, _T("\"%s\""), szFullName);
         }
 
         /* build command line for CreateProcess() */
