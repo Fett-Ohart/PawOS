@@ -43,8 +43,6 @@ typedef struct _MONITORSELWND
     POINT ScrollPos;
     SIZE Margin;
     SIZE SelectionFrame;
-    HBITMAP hbmDisabledPattern;
-    HBRUSH hbrDisabled;
 } MONITORSELWND, *PMONITORSELWND;
 
 static LRESULT
@@ -644,18 +642,6 @@ MonSelDestroy(IN OUT PMONITORSELWND infoPtr)
     MonSelSetMonitorsInfo(infoPtr,
                           0,
                           NULL);
-
-    if (infoPtr->hbrDisabled != NULL)
-    {
-        DeleteObject(infoPtr->hbrDisabled);
-        infoPtr->hbrDisabled = NULL;
-    }
-
-    if (infoPtr->hbmDisabledPattern != NULL)
-    {
-        DeleteObject(infoPtr->hbmDisabledPattern);
-        infoPtr->hbmDisabledPattern = NULL;
-    }
 }
 
 static BOOL
@@ -733,38 +719,6 @@ MonSelGetMonitorFont(IN OUT PMONITORSELWND infoPtr,
     return hFont;
 }
 
-static BOOL
-MonSelDrawDisabledRect(IN OUT PMONITORSELWND infoPtr,
-                       IN HDC hDC,
-                       IN const RECT *prc)
-{
-    BOOL Ret = FALSE;
-
-    if (infoPtr->hbrDisabled == NULL)
-    {
-        static const DWORD Pattern[4] = {0x5555AAAA, 0x5555AAAA, 0x5555AAAA, 0x5555AAAA};
-
-        if (infoPtr->hbmDisabledPattern == NULL)
-        {
-            infoPtr->hbmDisabledPattern = CreateBitmap(8,
-                                                       8,
-                                                       1,
-                                                       1,
-                                                       Pattern);
-        }
-
-        if (infoPtr->hbmDisabledPattern != NULL)
-            infoPtr->hbrDisabled = CreatePatternBrush(infoPtr->hbmDisabledPattern);
-    }
-
-    if (infoPtr->hbrDisabled != NULL)
-    {
-        /* FIXME: Implement */
-    }
-
-    return Ret;
-}
-
 static VOID
 MonSelPaintMonitor(IN OUT PMONITORSELWND infoPtr,
                    IN HDC hDC,
@@ -774,7 +728,17 @@ MonSelPaintMonitor(IN OUT PMONITORSELWND infoPtr,
                    IN BOOL bHideNumber)
 {
     HFONT hFont, hPrevFont;
-    COLORREF crPrevText;
+    COLORREF crPrevText, crOldText = 0;
+    HPEN hpOff = NULL, hpOn = NULL;
+
+    /* A monitor that isn't used is faint */
+    if (infoPtr->MonitorInfo[Index].Flags & MSL_MIF_DISABLED)
+        hpOff = CreatePen(PS_SOLID, 0, GetSysColor(COLOR_GRAYTEXT));
+    if (hpOff)
+    {
+        hpOn = SelectObject(hDC, hpOff);
+        crOldText = SetTextColor(hDC, GetSysColor(COLOR_GRAYTEXT));
+    }
 
     if ((INT)Index == infoPtr->SelectedMonitor)
     {
@@ -833,15 +797,10 @@ MonSelPaintMonitor(IN OUT PMONITORSELWND infoPtr,
         }
     }
 
-    if (infoPtr->MonitorInfo[Index].Flags & MSL_MIF_DISABLED)
+    if (hpOff)
     {
-        InflateRect(prc,
-                    1,
-                    1);
-
-        MonSelDrawDisabledRect(infoPtr,
-                               hDC,
-                               prc);
+        SetTextColor(hDC, crOldText);
+        DeleteObject(SelectObject(hDC, hpOn));
     }
 }
 

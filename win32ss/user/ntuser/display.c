@@ -799,6 +799,9 @@ UserDisplaysChanged(
     {
         UserUpdateFullscreen(flags);
 
+        /* Window DCs draw to the new surface from now on */
+        DceUpdateDisplay();
+
         /* Update the system metrics */
         InitMetrics();
 

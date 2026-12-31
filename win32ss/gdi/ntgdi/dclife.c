@@ -577,6 +577,29 @@ DC_vUpdateDC(PDC pdc)
     pdc->pdcattr->ulDirty_ |= DIRTY_DEFAULT ;
 }
 
+/* Moves a DC to the new surface right after the displays changed. Otherwise that happens
+ * with the first drawing, whose place was already calculated for the old arrangement. */
+VOID
+FASTCALL
+GreUpdateDisplayDC(
+    _In_ HDC hdc)
+{
+    PDC pdc = DC_LockDc(hdc);
+
+    if (!pdc)
+        return;
+
+    if (pdc->dctype == DCTYPE_DIRECT)
+    {
+        EngAcquireSemaphore(pdc->ppdev->hsemDevLock);
+        if (pdc->ppdev->pSurface && pdc->ppdev->pSurface != pdc->dclevel.pSurface)
+            DC_vUpdateDC(pdc);
+        EngReleaseSemaphore(pdc->ppdev->hsemDevLock);
+    }
+
+    DC_UnlockDc(pdc);
+}
+
 /* Tells the driver for several displays what is about to be drawn.
  * The caller holds the lock of the PDEV. */
 static

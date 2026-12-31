@@ -823,6 +823,23 @@ DceEmptyCache(VOID)
    }
 }
 
+/* All DCs of windows, after the displays changed */
+VOID FASTCALL
+DceUpdateDisplay(VOID)
+{
+   PLIST_ENTRY ListEntry;
+   PDCE pDCE;
+
+   KeEnterCriticalRegion();
+   for (ListEntry = LEDce.Flink; ListEntry != &LEDce; ListEntry = ListEntry->Flink)
+   {
+      pDCE = CONTAINING_RECORD(ListEntry, DCE, List);
+      if (GreIsHandleValid(pDCE->hDC))
+         GreUpdateDisplayDC(pDCE->hDC);
+   }
+   KeLeaveCriticalRegion();
+}
+
 VOID FASTCALL
 DceResetActiveDCEs(PWND Window)
 {
