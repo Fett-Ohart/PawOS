@@ -644,15 +644,25 @@ static INT HitTest(LPARAM lParam)
 
 static void Key(WPARAM key)
 {
-    INT at = -1;
+    INT at = -1, main = -1;
     for (INT i = 0; i < s_cHits; i++)
+    {
         if (s_Hits[i].Id == s_Focus)
             at = i;
+        if (s_Hits[i].Id == HIT_MAIN)
+            main = i;
+    }
     if (key == VK_TAB && s_cHits)
         s_Focus = s_Hits[at < 0 ? (GetKeyState(VK_SHIFT) < 0 ? s_cHits - 1 : 0) : (at + (GetKeyState(VK_SHIFT) < 0 ? s_cHits - 1 : 1)) % s_cHits].Id;
     else if ((key == VK_RETURN || key == VK_SPACE) && at >= 0)
     {
         Press(s_Focus);
+        return;
+    }
+    /* Enter is the filled button, as everywhere. But no restart just because somebody was typing. */
+    else if (key == VK_RETURN && main >= 0 && (s_View == VIEW_IDLE || s_View == VIEW_NEWEST || s_View == VIEW_FOUND))
+    {
+        Press(HIT_MAIN);
         return;
     }
     else if (key == VK_ESCAPE)
