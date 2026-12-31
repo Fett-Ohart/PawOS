@@ -139,14 +139,14 @@ void StagePath(LPCWSTR root, const char *version, UINT index, LPWSTR full)
 {
     WCHAR windows[MAX_PATH];
     GetWindowsDirectoryW(windows, _countof(windows));
-    StringCchPrintfW(full, MAX_PATH, L"%s\\%s\\PawUpdate\\%S\\%05u", root, windows + 3, version, index);
+    StringCchPrintfW(full, MAX_PATH, L"%s\\%s\\UpdateFiles\\%S\\%05u", root, windows + 3, version, index);
 }
 
 static void StageFile(LPCWSTR root, const char *version, LPCWSTR name, LPWSTR full)
 {
     WCHAR windows[MAX_PATH];
     GetWindowsDirectoryW(windows, _countof(windows));
-    StringCchPrintfW(full, MAX_PATH, L"%s\\%s\\PawUpdate\\%S\\%s", root, windows + 3, version, name);
+    StringCchPrintfW(full, MAX_PATH, L"%s\\%s\\UpdateFiles\\%S\\%s", root, windows + 3, version, name);
 }
 
 char *LoadFile(LPCWSTR path, size_t most, size_t *size)
@@ -569,7 +569,7 @@ static BOOL MakeStage(void)
 {
     WCHAR path[MAX_PATH], windows[MAX_PATH];
     GetWindowsDirectoryW(windows, _countof(windows));
-    StringCchPrintfW(path, _countof(path), L"%s\\PawUpdate", windows);
+    StringCchPrintfW(path, _countof(path), L"%s\\UpdateFiles", windows);
     CreateDirectoryW(path, NULL);
     StringCchCatW(path, _countof(path), L"\\");
     StringCchPrintfW(path + wcslen(path), 40, L"%S", s_Local.Note.Version);

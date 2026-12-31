@@ -1867,6 +1867,13 @@ BtrFsUseTry(
     set_subvolume(BtrFsInfo, find_default_subvolume(BtrFsInfo, &RootTree));
 }
 
+/* TRUE from the moment this start of the PC is the one that an update gets */
+BOOLEAN
+BtrFsIsTrying(VOID)
+{
+    return BtrFsTryState == TryTaken;
+}
+
 ULONGLONG
 BtrFsGetSubvolume(
     _In_ ULONG DeviceId)

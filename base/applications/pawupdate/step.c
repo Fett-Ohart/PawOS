@@ -231,13 +231,13 @@ static LONG SetValue(HKEY key, LPCWSTR name, DWORD type, const char *hex)
     return error;
 }
 
-/***** how to take it off again: PawUpdate\undo\undo *****/
+/***** how to take it off again: UpdateFiles\undo\undo *****/
 
 static FILE *s_Undo;
 
 static void UndoFolder(LPCWSTR live, LPCWSTR name, LPWSTR path)
 {
-    FullPath("W\\PawUpdate\\undo", live, path);
+    FullPath("W\\UpdateFiles\\undo", live, path);
     if (name)
     {
         StringCchCatW(path, MAX_PATH, L"\\");
@@ -398,7 +398,7 @@ static BOOL PutIn(LPCWSTR live, LPCWSTR ready)
 
     /* All of it from the beginning, as if it came from the net just now */
     StringCchPrintfA(version, sizeof(version), "%S", ready);
-    StringCchPrintfA(part, sizeof(part), "W\\PawUpdate\\%s", version);
+    StringCchPrintfA(part, sizeof(part), "W\\UpdateFiles\\%s", version);
     FullPath(part, live, folder);
     StringCchPrintfW(path, _countof(path), L"%s\\note", folder);
     data = LoadFile(path, PU_MAX_NOTE, &size);

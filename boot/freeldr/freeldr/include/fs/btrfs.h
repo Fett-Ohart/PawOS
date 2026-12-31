@@ -442,6 +442,10 @@ ULONGLONG
 BtrFsGetVolumeSize(
     _In_ ULONG DeviceId);
 
+/* TRUE while an update gets its one try, see pawtry.h */
+BOOLEAN
+BtrFsIsTrying(VOID);
+
 /* The tree of files that BtrFsOpen looks into, or 0 if this isn't Btrfs */
 ULONGLONG
 BtrFsGetSubvolume(

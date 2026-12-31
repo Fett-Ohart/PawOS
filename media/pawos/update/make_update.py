@@ -260,7 +260,7 @@ def place(names, cab, infs, out):
 # ---- the update ----
 
 # Files that belong to one PC, or that can't be changed by an update (the loader: FORMAT.md)
-NEVER = [r'W\system32\config\*', r'W\PawUpdate\*', r'S\freeldr*', r'S\loader\*', r'S\boot*', r'S\efi\*', r'S\Documents and Settings\*',
+NEVER = [r'W\system32\config\*', r'W\UpdateFiles\*', r'S\freeldr*', r'S\loader\*', r'S\boot*', r'S\efi\*', r'S\Documents and Settings\*',
          r'W\win.ini', r'W\system.ini']
 
 

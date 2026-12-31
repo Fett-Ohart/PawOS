@@ -55,10 +55,10 @@ each user, `win.ini` and `system.ini`. A new FreeLoader needs Setup.
 
 ## How it goes in
 
-1. The service downloads into `<Windows>\PawUpdate\<version>`.
+1. The service downloads into `<Windows>\UpdateFiles\<version>`.
 2. When the user shuts down, winlogon runs `pawupdate /step` after everybody is logged off. It makes a paw print of the
    system, then a second tree beside it, and changes only that one: files, and the registry's files, which it loads for it.
-   What it replaces moves to `PawUpdate\undo` in the new tree.
+   What it replaces moves to `UpdateFiles\undo` in the new tree.
 3. It leaves FreeLoader a note: try that tree once (`sdk/include/reactos/pawtry.h`). The tree from before stays the default.
 4. FreeLoader takes the try off the note first and then starts the new tree. After 20 seconds of desktop (or 3 minutes
    with nobody logged on) the service makes it the default.

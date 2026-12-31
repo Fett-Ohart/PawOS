@@ -146,7 +146,7 @@ int main(int argc, char **argv)
     {
         static const char *const Bad[] = { "", "W", "W\\", "C\\x", "W\\..\\x", "W\\a\\..\\x", "W\\a\\...\\x", "W\\a\\.", "W\\a\\\\b", "W\\a/b",
             "W\\a:b", "W\\a ", "W\\a. \\b", "W\\system32\\config\\SAM", "W\\System32\\CONFIG\\x", "S\\$Tracks\\x", "S\\freeldr.sys",
-            "S\\FreeLdr.ini", "S\\Documents and Settings\\x\\y", "W\\PawUpdate\\x", "\\\\server\\x", "W\\a*", "W\\\x01", "S\\EFI\\x" };
+            "S\\FreeLdr.ini", "S\\Documents and Settings\\x\\y", "W\\UpdateFiles\\x", "\\\\server\\x", "W\\a*", "W\\\x01", "S\\EFI\\x" };
         for (i = 0; i < sizeof(Bad) / sizeof(Bad[0]); i++)
         {
             if (pu_good_path(Bad[i]))
