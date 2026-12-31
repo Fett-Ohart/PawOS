@@ -2031,6 +2031,22 @@ XHCI_SubmitControlTransfer(IN PXHCI_EXTENSION XhciExtension,
         return MP_STATUS_FAILURE;
     }
     
+    /*
+     * PawOS: a device refuses a control request it doesn't know with a STALL, that is ordinary.
+     * Nobody resets the control pipe after it: USB 2 controllers go on with the next SETUP,
+     * but xHCI leaves the endpoint halted and every later request to the device would hang.
+     */
+    if (XhciEndpoint->EndpointStatus == USBPORT_ENDPOINT_HALT &&
+        SlotTransferRing == &XhciEndpoint->TransferRing)
+    {
+        Status = XHCI_RecoverHaltedEndpoint(XhciExtension, XhciEndpoint, SlotId, 1);
+        if (Status != MP_STATUS_SUCCESS)
+        {
+            DPRINT1("XHCI_SubmitControlTransfer: the control endpoint of slot %lu stays halted\n", SlotId);
+            return MP_STATUS_FAILURE;
+        }
+    }
+
     XHCI_BuildControlTransferTrbs(SetupPacket,
                                   BufferPA,
                                   TransferLength,
@@ -2527,6 +2543,14 @@ XHCI_ProcessTransferEvent(IN PXHCI_EXTENSION XhciExtension,
                 break;
             case DATA_BUFFER_ERROR:
                 PendingTransfer->XhciTransfer->USBDStatus = USBD_STATUS_DATA_BUFFER_ERROR;
+                break;
+            case COMPLETION_BABBLE_DETECTED:
+            case COMPLETION_USB_TRANSACTION_ERROR:
+            case COMPLETION_SPLIT_TRANSACTION_ERROR:
+                /* These leave the endpoint Halted as well */
+                PendingTransfer->XhciTransfer->USBDStatus = USBD_STATUS_XACT_ERROR;
+                PendingTransfer->XhciEndpoint->EndpointStatus =
+                    USBPORT_ENDPOINT_HALT;
                 break;
             default:
                 PendingTransfer->XhciTransfer->USBDStatus = USBD_STATUS_XACT_ERROR;

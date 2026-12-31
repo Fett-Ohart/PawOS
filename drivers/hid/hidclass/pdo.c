@@ -100,7 +100,7 @@ HidClassPDO_AppendInterfaceNumber(
     _In_ ULONG InterfaceNumber,
     _In_ BOOLEAN MultiString)
 {
-    ULONG Size = 0;
+    ULONG Size = 1;
     PWSTR p, p2, Buffer;
 
     for (p = HardwareIds; *p; p += wcslen(p) + 1)
@@ -116,9 +116,17 @@ HidClassPDO_AppendInterfaceNumber(
 
     for (p = HardwareIds; *p; )
     {
+        //
+        // ACPI also names a device without a bus ("*ELAN1200"), that says nothing new
+        //
+        if (MultiString && !wcschr(p, L'\\'))
+        {
+            p += wcslen(p) + 1;
+            continue;
+        }
         RtlCopyMemory(p2, L"HID", 6);
         p2 += 3;
-        while (*p != L'\\')
+        while (*p != L'\\' && *p != UNICODE_NULL)
             ++p;
         for (; *p != UNICODE_NULL; ++p, ++p2)
             *p2 = *p;

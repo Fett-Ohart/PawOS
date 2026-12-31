@@ -355,7 +355,6 @@ RndisMiniportInitializeEx(
     PRNDIS_ADAPTER Adapter = NULL;
     PDEVICE_OBJECT PhysicalDeviceObject;
     PDEVICE_OBJECT LowerDeviceObject;
-    PDEVICE_OBJECT DeviceObject;
 
     UNREFERENCED_PARAMETER(MiniportDriverContext);
     UNREFERENCED_PARAMETER(MiniportInitParameters);
@@ -448,21 +447,11 @@ RndisMiniportInitializeEx(
         goto Cleanup;
     }
 
-    /*
-     * Get device objects from MiniportHandle.
-     * In NDIS 6.x, NdisMiniportHandle is actually a DeviceObject.
-     * The PDO is stored in DeviceExtension[1].
-     */
-    DeviceObject = (PDEVICE_OBJECT)NdisMiniportHandle;
-    if (DeviceObject != NULL && DeviceObject->DeviceExtension != NULL)
+    /* PawOS: the handle is NDIS's own business, so ask it for the device objects */
+    NdisMGetDeviceProperty(NdisMiniportHandle, &PhysicalDeviceObject, NULL, &LowerDeviceObject, NULL, NULL);
+    if (PhysicalDeviceObject == NULL || LowerDeviceObject == NULL)
     {
-        PhysicalDeviceObject = ((PVOID*)DeviceObject->DeviceExtension)[1];
-        LowerDeviceObject = IoGetAttachedDeviceReference(PhysicalDeviceObject);
-        ObDereferenceObject(LowerDeviceObject);  /* Balance reference from IoGetAttachedDeviceReference */
-    }
-    else
-    {
-        DPRINT1("USBRNDIS: Failed to get device objects from MiniportHandle\n");
+        DPRINT1("USBRNDIS: Failed to get device objects from NDIS\n");
         NdisStatus = NDIS_STATUS_FAILURE;
         goto Cleanup;
     }

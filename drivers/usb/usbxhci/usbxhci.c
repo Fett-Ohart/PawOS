@@ -1857,6 +1857,37 @@ XHCI_PollController(IN PVOID xhciExtension)
 
 }
 
+/* Takes an endpoint out of the Halted state (xHCI 1.1, 4.8.3) */
+MPSTATUS
+NTAPI
+XHCI_RecoverHaltedEndpoint(IN PXHCI_EXTENSION XhciExtension,
+                           IN PXHCI_ENDPOINT XhciEndpoint,
+                           IN ULONG SlotId,
+                           IN ULONG DCI)
+{
+    PHYSICAL_ADDRESS DequeuePA;
+    MPSTATUS Status;
+
+    Status = XHCI_ResetEndpoint(XhciExtension, SlotId, DCI);
+    if (Status != MP_STATUS_SUCCESS)
+        return Status;
+
+    /* XHCI_CompleteTransfer has already advanced the software dequeue past
+     * the stalled TD.  Synchronize the hardware dequeue before the retry is
+     * queued; submitting it will ring the doorbell afterwards. */
+    DequeuePA = MmGetPhysicalAddress(XhciEndpoint->TransferRing.dequeue_pointer);
+    Status = XHCI_SetTransferRingDequeuePointer(
+        XhciExtension,
+        SlotId,
+        DCI,
+        DequeuePA,
+        XhciEndpoint->TransferRing.ConsumerCycleState);
+    if (Status == MP_STATUS_SUCCESS)
+        XhciEndpoint->EndpointStatus = USBPORT_ENDPOINT_RUN;
+
+    return Status;
+}
+
 VOID
 NTAPI
 XHCI_SetEndpointDataToggle(IN PVOID xhciExtension,
@@ -1865,7 +1896,6 @@ XHCI_SetEndpointDataToggle(IN PVOID xhciExtension,
 {
     PXHCI_EXTENSION XhciExtension = (PXHCI_EXTENSION)xhciExtension;
     PXHCI_ENDPOINT XhciEndpoint = (PXHCI_ENDPOINT)xhciEndpoint;
-    PHYSICAL_ADDRESS DequeuePA;
     ULONG SlotId;
     ULONG DCI;
     MPSTATUS Status;
@@ -1894,25 +1924,10 @@ XHCI_SetEndpointDataToggle(IN PVOID xhciExtension,
             SlotId, DCI);
     XHCI_DumpEndpointState(XhciExtension, XhciEndpoint, "halt");
 
-    Status = XHCI_ResetEndpoint(XhciExtension, SlotId, DCI);
-    if (Status != MP_STATUS_SUCCESS)
-        return;
-
-    /* XHCI_CompleteTransfer has already advanced the software dequeue past
-     * the stalled TD.  Synchronize the hardware dequeue before the retry is
-     * queued; XHCI_SubmitBulkTransfer will ring the doorbell afterwards. */
-    DequeuePA = MmGetPhysicalAddress(XhciEndpoint->TransferRing.dequeue_pointer);
-    Status = XHCI_SetTransferRingDequeuePointer(
-        XhciExtension,
-        SlotId,
-        DCI,
-        DequeuePA,
-        XhciEndpoint->TransferRing.ConsumerCycleState);
+    Status = XHCI_RecoverHaltedEndpoint(XhciExtension, XhciEndpoint, SlotId, DCI);
     if (Status == MP_STATUS_SUCCESS)
     {
-        XhciEndpoint->EndpointStatus = USBPORT_ENDPOINT_RUN;
-        DPRINT1("XHCI_SetEndpointDataToggle: recovered slot=%lu DCI=%lu dequeue=0x%I64x\n",
-                SlotId, DCI, DequeuePA.QuadPart);
+        DPRINT1("XHCI_SetEndpointDataToggle: recovered slot=%lu DCI=%lu\n", SlotId, DCI);
         XHCI_DumpEndpointState(XhciExtension, XhciEndpoint, "recovered");
     }
 }

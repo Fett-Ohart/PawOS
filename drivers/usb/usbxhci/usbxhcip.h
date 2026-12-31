@@ -358,6 +358,13 @@ XHCI_ResetEndpoint(IN PXHCI_EXTENSION XhciExtension,
 
 MPSTATUS
 NTAPI
+XHCI_RecoverHaltedEndpoint(IN PXHCI_EXTENSION XhciExtension,
+                           IN PXHCI_ENDPOINT XhciEndpoint,
+                           IN ULONG SlotId,
+                           IN ULONG DCI);
+
+MPSTATUS
+NTAPI
 XHCI_ConfigureEndpoint(IN PXHCI_EXTENSION XhciExtension,
                        IN ULONG SlotId,
                        IN ULONG EndpointIndex,
