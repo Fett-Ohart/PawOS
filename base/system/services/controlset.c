@@ -11,10 +11,11 @@
 
 #include "services.h"
 
+#include <ndk/cmfuncs.h>
+
 #define NDEBUG
 #include <debug.h>
 
-LSTATUS WINAPI RegCopyTreeW(_In_ HKEY, _In_opt_ LPCWSTR, _In_ HKEY);
 LSTATUS WINAPI RegDeleteTreeW(_In_ HKEY, _In_opt_ LPCWSTR);
 
 /* GLOBALS *******************************************************************/
@@ -109,7 +110,8 @@ ScmGetControlSetValues(
 
 static
 DWORD
-ScmSetLastKnownGoodControlSet(
+ScmSetSelectValue(
+    PCWSTR pszValueName,
     DWORD dwControlSet)
 {
     HKEY hSelectKey;
@@ -124,7 +126,7 @@ ScmSetLastKnownGoodControlSet(
         return dwError;
 
     dwError = RegSetValueExW(hSelectKey,
-                             L"LastKnownGood",
+                             pszValueName,
                              0,
                              REG_DWORD,
                              (LPBYTE)&dwControlSet,
@@ -173,6 +175,121 @@ ScmGetSetupInProgress(VOID)
 }
 
 
+/*
+ * Keys that only describe the running system (started devices, for example)
+ * are volatile and must not get into a saved control set: a copy of them that
+ * survives a restart makes the kernel find every root device a second time.
+ */
+static
+VOID
+ScmGetKeyFlags(
+    HKEY hKey,
+    PBOOL pbVolatile,
+    PBOOL pbLink)
+{
+    ULONG Flags[3] = {0};
+    ULONG Length;
+    NTSTATUS Status;
+
+    Status = NtQueryKey(hKey, KeyFlagsInformation, Flags, sizeof(Flags), &Length);
+    *pbVolatile = NT_SUCCESS(Status) && (Flags[1] & 0x0001);
+    *pbLink = NT_SUCCESS(Status) && (Flags[1] & 0x0002);
+}
+
+
+static
+DWORD
+ScmCopyKey(
+    HKEY hSourceKey,
+    HKEY hDestinationKey)
+{
+    DWORD dwSubKeys, dwMaxSubKey, dwValues, dwMaxName, dwMaxData;
+    DWORD dwIndex, dwNameSize, dwDataSize, dwType, dwSize;
+    PWSTR pszName;
+    PBYTE pData = NULL;
+    HKEY hSourceSubKey, hDestinationSubKey;
+    BOOL bVolatile, bLink;
+    DWORD dwError;
+
+    dwError = RegQueryInfoKeyW(hSourceKey, NULL, NULL, NULL,
+                               &dwSubKeys, &dwMaxSubKey, NULL,
+                               &dwValues, &dwMaxName, &dwMaxData, NULL, NULL);
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
+
+    dwSize = max(dwMaxSubKey, dwMaxName) + 1;
+    pszName = HeapAlloc(GetProcessHeap(), 0, dwSize * sizeof(WCHAR));
+    pData = HeapAlloc(GetProcessHeap(), 0, dwMaxData + sizeof(WCHAR));
+    if (pszName == NULL || pData == NULL)
+    {
+        dwError = ERROR_NOT_ENOUGH_MEMORY;
+        goto done;
+    }
+
+    for (dwIndex = 0; dwIndex < dwValues; dwIndex++)
+    {
+        dwNameSize = dwSize;
+        dwDataSize = dwMaxData;
+        dwError = RegEnumValueW(hSourceKey, dwIndex, pszName, &dwNameSize,
+                                NULL, &dwType, pData, &dwDataSize);
+        if (dwError == ERROR_NO_MORE_ITEMS)
+            break;
+        if (dwError != ERROR_SUCCESS)
+            goto done;
+
+        dwError = RegSetValueExW(hDestinationKey, pszName, 0, dwType, pData, dwDataSize);
+        if (dwError != ERROR_SUCCESS)
+            goto done;
+    }
+
+    for (dwIndex = 0; dwIndex < dwSubKeys; dwIndex++)
+    {
+        dwNameSize = dwSize;
+        dwError = RegEnumKeyExW(hSourceKey, dwIndex, pszName, &dwNameSize,
+                                NULL, NULL, NULL, NULL);
+        if (dwError == ERROR_NO_MORE_ITEMS)
+            break;
+        if (dwError != ERROR_SUCCESS)
+            goto done;
+
+        dwError = RegOpenKeyExW(hSourceKey, pszName, REG_OPTION_OPEN_LINK,
+                                KEY_READ, &hSourceSubKey);
+        if (dwError == ERROR_FILE_NOT_FOUND)
+            continue; /* It went away in the meantime */
+        if (dwError != ERROR_SUCCESS)
+            goto done;
+
+        ScmGetKeyFlags(hSourceSubKey, &bVolatile, &bLink);
+        if (!bVolatile)
+        {
+            dwError = RegCreateKeyExW(hDestinationKey, pszName, 0, NULL,
+                                      bLink ? REG_OPTION_CREATE_LINK : REG_OPTION_NON_VOLATILE,
+                                      KEY_READ | KEY_WRITE | (bLink ? KEY_CREATE_LINK : 0),
+                                      NULL, &hDestinationSubKey, NULL);
+            if (dwError == ERROR_SUCCESS)
+            {
+                dwError = ScmCopyKey(hSourceSubKey, hDestinationSubKey);
+                RegCloseKey(hDestinationSubKey);
+            }
+        }
+
+        RegCloseKey(hSourceSubKey);
+        if (dwError != ERROR_SUCCESS)
+            goto done;
+    }
+
+    dwError = ERROR_SUCCESS;
+
+done:
+    if (pszName != NULL)
+        HeapFree(GetProcessHeap(), 0, pszName);
+    if (pData != NULL)
+        HeapFree(GetProcessHeap(), 0, pData);
+
+    return dwError;
+}
+
+
 static
 DWORD
 ScmCopyControlSet(
@@ -217,9 +334,8 @@ ScmCopyControlSet(
         goto done;
 
     /* Copy the source control set to the destination control set */
-    dwError = RegCopyTreeW(hSourceControlSetKey,
-                           NULL,
-                           hDestinationControlSetKey);
+    dwError = ScmCopyKey(hSourceControlSetKey,
+                         hDestinationControlSetKey);
     if (dwError != ERROR_SUCCESS)
         goto done;
 
@@ -271,6 +387,15 @@ ScmDeleteControlSet(
 }
 
 
+static
+DWORD
+ScmSetLastKnownGoodControlSet(
+    DWORD dwControlSet)
+{
+    return ScmSetSelectValue(L"LastKnownGood", dwControlSet);
+}
+
+
 DWORD
 ScmCreateLastKnownGoodControlSet(VOID)
 {
@@ -286,6 +411,36 @@ ScmCreateLastKnownGoodControlSet(VOID)
                                      &dwLastKnownGoodControlSet);
     if (dwError != ERROR_SUCCESS)
         return dwError;
+
+    /*
+     * Did the user start the 'Last Known Good' configuration? Then stay with
+     * it from now on, and keep the one that didn't work as 'Failed'.
+     */
+    if ((ScmGetSetupInProgress() == 0) &&
+        (dwCurrentControlSet != dwDefaultControlSet) &&
+        (dwCurrentControlSet == dwLastKnownGoodControlSet))
+    {
+        DPRINT1("Going back to control set %lu, control set %lu failed\n",
+                dwCurrentControlSet, dwDefaultControlSet);
+
+        /* Only one failed control set is kept */
+        if ((dwFailedControlSet != 0) &&
+            (dwFailedControlSet != dwCurrentControlSet) &&
+            (dwFailedControlSet != dwDefaultControlSet))
+        {
+            ScmDeleteControlSet(dwFailedControlSet);
+        }
+
+        dwError = ScmSetSelectValue(L"Failed", dwDefaultControlSet);
+        if (dwError != ERROR_SUCCESS)
+            return dwError;
+        dwFailedControlSet = dwDefaultControlSet;
+
+        dwError = ScmSetSelectValue(L"Default", dwCurrentControlSet);
+        if (dwError != ERROR_SUCCESS)
+            return dwError;
+        dwDefaultControlSet = dwCurrentControlSet;
+    }
 
     /* First boot after setup? */
     if ((ScmGetSetupInProgress() == 0) &&

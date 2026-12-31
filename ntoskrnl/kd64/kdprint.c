@@ -199,6 +199,79 @@ KdLogDbgPrint(
     KdpReleaseLock(&KdpPrintSpinLock, OldIrql);
 }
 
+/* The log keeper (kdkeep.c) counts in bytes since the start. Call with the lock held. */
+static
+ULONG64
+KdpDbgPrintLogEnd(VOID)
+{
+    return (ULONG64)KdPrintRolloverCount * KdPrintBufferSize + (KdPrintWritePointer - KdPrintCircularBuffer);
+}
+
+ULONG64
+NTAPI
+KdpGetDbgPrintLogEnd(VOID)
+{
+    KIRQL OldIrql = KdpAcquireLock(&KdpPrintSpinLock);
+    ULONG64 End = KdpDbgPrintLogEnd();
+    KdpReleaseLock(&KdpPrintSpinLock, OldIrql);
+    return End;
+}
+
+/* Move the log to a larger place. What is in it comes along, the counting starts again. */
+VOID
+NTAPI
+KdpGrowDbgPrintLog(
+    _In_ PCHAR Buffer,
+    _In_ ULONG BufferSize)
+{
+    KIRQL OldIrql = KdpAcquireLock(&KdpPrintSpinLock);
+    ULONG Used = (ULONG)(KdPrintWritePointer - KdPrintCircularBuffer), Old = 0;
+
+    if (KdPrintRolloverCount != 0)
+    {
+        Old = KdPrintBufferSize - Used;
+        KdpMoveMemory(Buffer, KdPrintWritePointer, Old);
+    }
+    KdpMoveMemory(Buffer + Old, KdPrintCircularBuffer, Used);
+
+    KdPrintCircularBuffer = Buffer;
+    KdPrintBufferSize = BufferSize;
+    KdPrintWritePointer = Buffer + Old + Used;
+    KdPrintRolloverCount = 0;
+    KdpReleaseLock(&KdpPrintSpinLock, OldIrql);
+}
+
+/* Read on from *Position. Lost says how much was overwritten before anybody read it. */
+ULONG
+NTAPI
+KdpReadDbgPrintLog(
+    _Inout_ PULONG64 Position,
+    _Out_writes_bytes_(Length) PCHAR Buffer,
+    _In_ ULONG Length,
+    _Out_ PULONG64 Lost)
+{
+    KIRQL OldIrql = KdpAcquireLock(&KdpPrintSpinLock);
+    ULONG64 End = KdpDbgPrintLogEnd();
+    ULONG Start, Part;
+
+    *Lost = 0;
+    if (End > KdPrintBufferSize && *Position < End - KdPrintBufferSize)
+    {
+        *Lost = End - KdPrintBufferSize - *Position;
+        *Position = End - KdPrintBufferSize;
+    }
+
+    Length = (ULONG)min(End - *Position, Length);
+    Start = (ULONG)(*Position % KdPrintBufferSize);
+    Part = min(Length, KdPrintBufferSize - Start);
+    KdpMoveMemory(Buffer, KdPrintCircularBuffer + Start, Part);
+    KdpMoveMemory(Buffer + Part, KdPrintCircularBuffer, Length - Part);
+    *Position += Length;
+
+    KdpReleaseLock(&KdpPrintSpinLock, OldIrql);
+    return Length;
+}
+
 BOOLEAN
 NTAPI
 KdpPrintString(
@@ -625,8 +698,9 @@ KdpPrint(
      * the stop-and-wait KD_DEBUG_IO packet for every call.  Do not apply
      * this to prompts or state changes: they use their own paths and must
      * remain interactive so assertions and exceptions still stop normally.
+     * Without a debugger we only get here to keep the log (kdkeep.c).
      */
-    if (KdBufferPrintsOnly)
+    if (KdBufferPrintsOnly || !KdDebuggerEnabled)
     {
         *Handled = TRUE;
         return STATUS_SUCCESS;

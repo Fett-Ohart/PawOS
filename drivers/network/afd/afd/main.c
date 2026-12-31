@@ -484,7 +484,9 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 {
     PFILE_OBJECT FileObject = IrpSp->FileObject;
     PAFD_FCB FCB = FileObject->FsContext;
-    UINT i;
+    UINT i, Tries;
+    BOOLEAN StillInFlight;
+    LARGE_INTEGER Delay;
     PAFD_IN_FLIGHT_REQUEST InFlightRequest[IN_FLIGHT_REQUESTS];
     PAFD_TDI_OBJECT_QELT Qelt;
     PLIST_ENTRY QeltEntry;
@@ -510,6 +512,27 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
                                     i, InFlightRequest[i]->InFlightRequest));
             IoCancelIrp(InFlightRequest[i]->InFlightRequest);
         }
+    }
+
+    /* A request that the transport was just completing can't be cancelled any
+     * more. Its completion routine still needs the FCB, and may be waiting for
+     * our lock at this very moment, so let it finish before freeing anything. */
+    Delay.QuadPart = -10 * 10000; /* 10 ms */
+    for (Tries = 0; ; Tries++)
+    {
+        StillInFlight = FALSE;
+        for (i = 0; i < IN_FLIGHT_REQUESTS; i++)
+        {
+            if (InFlightRequest[i]->InFlightRequest)
+                StillInFlight = TRUE;
+        }
+
+        if (!StillInFlight || Tries >= 500)
+            break;
+
+        SocketStateUnlock(FCB);
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+        (VOID)SocketAcquireStateLock(FCB);
     }
 
     KillSelectsForFCB( FCB->DeviceExt, FileObject, FALSE );
@@ -538,6 +561,14 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     if( FCB->EventSelect )
         ObDereferenceObject( FCB->EventSelect );
+
+    if (StillInFlight)
+    {
+        /* Losing a little memory is better than a request writing into memory
+         * that belongs to somebody else by then */
+        DbgPrint("AFD: a request is stuck in the transport, keeping FCB %p\n", FCB);
+        goto CloseTransport;
+    }
 
     if (FCB->Context)
         ExFreePoolWithTag(FCB->Context, TAG_AFD_SOCKET_CONTEXT);
@@ -578,6 +609,7 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     if (FCB->OnConnectSendBuffer)
         ExFreePoolWithTag(FCB->OnConnectSendBuffer, TAG_AFD_SUPER_CONNECT_BUFFER);
 
+CloseTransport:
     if( FCB->Connection.Object )
     {
         TdiDisassociateAddressFile(FCB->Connection.Object);
@@ -608,7 +640,8 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         ExFreePoolWithTag(FCB->TdiDeviceName.Buffer, TAG_AFD_TRANSPORT_ADDRESS);
     }
 
-    ExFreePoolWithTag(FCB, TAG_AFD_FCB);
+    if (!StillInFlight)
+        ExFreePoolWithTag(FCB, TAG_AFD_FCB);
 
     Irp->IoStatus.Status = STATUS_SUCCESS;
     Irp->IoStatus.Information = 0;

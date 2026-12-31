@@ -1,0 +1,828 @@
+diff --git a/clambc/CMakeLists.txt b/clambc/CMakeLists.txt
+index 445c684..226fc96 100644
+--- a/clambc/CMakeLists.txt
++++ b/clambc/CMakeLists.txt
+@@ -38,7 +38,6 @@ target_link_libraries( clambc
+         ClamAV::common )
+ if(WIN32)
+     install(TARGETS clambc DESTINATION . COMPONENT programs)
+-    install(FILES $<TARGET_PDB_FILE:clambc> DESTINATION . OPTIONAL COMPONENT programs)
+ else()
+     install(TARGETS clambc DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT programs)
+ endif()
+diff --git a/clamconf/CMakeLists.txt b/clamconf/CMakeLists.txt
+index 19873ab..82b8572 100644
+--- a/clamconf/CMakeLists.txt
++++ b/clamconf/CMakeLists.txt
+@@ -38,7 +38,6 @@ target_link_libraries( clamconf
+         ClamAV::common )
+ if(WIN32)
+     install(TARGETS clamconf DESTINATION . COMPONENT programs)
+-    install(FILES $<TARGET_PDB_FILE:clamconf> DESTINATION . OPTIONAL COMPONENT programs)
+ else()
+     install(TARGETS clamconf DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT programs)
+ endif()
+diff --git a/clamd/CMakeLists.txt b/clamd/CMakeLists.txt
+index 0ad1050..3bd8aef 100644
+--- a/clamd/CMakeLists.txt
++++ b/clamd/CMakeLists.txt
+@@ -54,7 +54,6 @@ target_link_libraries( clamd
+         ClamAV::common )
+ if(WIN32)
+     install(TARGETS clamd DESTINATION . COMPONENT programs)
+-    install(FILES $<TARGET_PDB_FILE:clamd> DESTINATION . OPTIONAL COMPONENT programs)
+ else()
+     install(TARGETS clamd DESTINATION ${CMAKE_INSTALL_SBINDIR} COMPONENT programs)
+ endif()
+diff --git a/clamdscan/CMakeLists.txt b/clamdscan/CMakeLists.txt
+index 048bb16..84fb5a8 100644
+--- a/clamdscan/CMakeLists.txt
++++ b/clamdscan/CMakeLists.txt
+@@ -43,7 +43,6 @@ target_link_libraries( clamdscan
+         ClamAV::common )
+ if(WIN32)
+     install(TARGETS clamdscan DESTINATION . COMPONENT programs)
+-    install(FILES $<TARGET_PDB_FILE:clamdscan> DESTINATION . OPTIONAL COMPONENT programs)
+ else()
+     install(TARGETS clamdscan DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT programs)
+ endif()
+diff --git a/clamdtop/CMakeLists.txt b/clamdtop/CMakeLists.txt
+index fafc2bf..defa8c7 100644
+--- a/clamdtop/CMakeLists.txt
++++ b/clamdtop/CMakeLists.txt
+@@ -39,7 +39,6 @@ target_link_libraries( clamdtop
+         Curses::curses )
+ if(WIN32)
+     install(TARGETS clamdtop DESTINATION . COMPONENT programs)
+-    install(FILES $<TARGET_PDB_FILE:clamdtop> DESTINATION . OPTIONAL COMPONENT programs)
+     # Also install shared library (DLL) dependencies
+     install(CODE [[
+         file(GET_RUNTIME_DEPENDENCIES
+diff --git a/clamscan/CMakeLists.txt b/clamscan/CMakeLists.txt
+index 64608c0..ae7d7b9 100644
+--- a/clamscan/CMakeLists.txt
++++ b/clamscan/CMakeLists.txt
+@@ -42,7 +42,6 @@ target_link_libraries( clamscan
+         ClamAV::common )
+ if(WIN32)
+     install(TARGETS clamscan DESTINATION . COMPONENT programs)
+-    install(FILES $<TARGET_PDB_FILE:clamscan> DESTINATION . OPTIONAL COMPONENT programs)
+ else()
+     install(TARGETS clamscan DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT programs)
+ endif()
+diff --git a/clamsubmit/CMakeLists.txt b/clamsubmit/CMakeLists.txt
+index 62b2630..d9f5de6 100644
+--- a/clamsubmit/CMakeLists.txt
++++ b/clamsubmit/CMakeLists.txt
+@@ -48,7 +48,6 @@ if(APPLE)
+ endif()
+ if(WIN32)
+     install(TARGETS clamsubmit DESTINATION . COMPONENT programs)
+-    install(FILES $<TARGET_PDB_FILE:clamsubmit> DESTINATION . OPTIONAL COMPONENT programs)
+     # Also install shared library (DLL) dependencies
+     install(CODE [[
+         file(GET_RUNTIME_DEPENDENCIES
+diff --git a/cmake/FindPThreadW32.cmake b/cmake/FindPThreadW32.cmake
+new file mode 100644
+index 0000000..2766746
+--- /dev/null
++++ b/cmake/FindPThreadW32.cmake
+@@ -0,0 +1,121 @@
++# Distributed under the OSI-approved BSD 3-Clause License.  See accompanying
++# file Copyright.txt or https://cmake.org/licensing for details.
++
++#[=======================================================================[.rst:
++FindPThreadW32
++-------
++
++Finds the PThreadW32 library.
++
++Imported Targets
++^^^^^^^^^^^^^^^^
++
++This module provides the following imported targets, if found:
++
++``PThreadW32::pthreadw32``
++  The PThreadW32 library
++
++Result Variables
++^^^^^^^^^^^^^^^^
++
++This will define the following variables:
++
++``PThreadW32_FOUND``
++  True if the system has the PThreadW32 library.
++``PThreadW32_VERSION``
++  The version of the PThreadW32 library which was found.
++``PThreadW32_INCLUDE_DIRS``
++  Include directories needed to use PThreadW32.
++``PThreadW32_LIBRARIES``
++  Libraries needed to link to PThreadW32.
++
++Cache Variables
++^^^^^^^^^^^^^^^
++
++The following cache variables may also be set:
++
++``PThreadW32_INCLUDE_DIR``
++  The directory containing ``foo.h``.
++``PThreadW32_LIBRARY``
++  The path to the PThreadW32 library.
++
++#]=======================================================================]
++
++if(NOT WIN32)
++  message(FATAL_ERROR "This find module intended for use on Windows")
++endif()
++
++find_package(PkgConfig QUIET)
++pkg_check_modules(PC_PThreadW32 QUIET pthreadw32)
++
++find_path(PThreadW32_INCLUDE_DIR
++  NAMES pthread.h
++  PATHS ${PC_PThreadW32_INCLUDE_DIRS}
++  PATH_SUFFIXES pthreadw32
++)
++
++if(PThreadW32_LIBRARY)
++  set(PThreadW32_LIBRARIES "${PThreadW32_LIBRARY}")
++endif()
++
++if(NOT PThreadW32_LIBRARIES)
++  find_library(PThreadW32_LIBRARY_RELEASE
++    NAMES pthreadVC2 pthreadVC3 pthread PATHS ${PC_PThreadW32_LIBRARY_DIRS})
++  find_library(PThreadW32_LIBRARY_DEBUG
++    NAMES pthreadVC2d pthreadVC3d PATHS ${PC_PThreadW32_LIBRARY_DIRS})
++
++  include(SelectLibraryConfigurations)
++  SELECT_LIBRARY_CONFIGURATIONS(PThreadW32)
++else()
++  file(TO_CMAKE_PATH "${PThreadW32_LIBRARIES}" PThreadW32_LIBRARIES)
++endif()
++
++set(PThreadW32_VERSION ${PC_PThreadW32_VERSION})
++
++include(FindPackageHandleStandardArgs)
++find_package_handle_standard_args(PThreadW32
++  FOUND_VAR PThreadW32_FOUND
++  REQUIRED_VARS
++    PThreadW32_LIBRARIES
++    PThreadW32_INCLUDE_DIR
++  VERSION_VAR PThreadW32_VERSION
++)
++
++if(PThreadW32_FOUND)
++  set(PThreadW32_INCLUDE_DIRS ${PThreadW32_INCLUDE_DIR})
++  set(PThreadW32_DEFINITIONS ${PC_PThreadW32_CFLAGS_OTHER})
++
++  if(NOT TARGET PThreadW32::pthreadw32)
++    add_library(PThreadW32::pthreadw32 UNKNOWN IMPORTED)
++    set_target_properties(PThreadW32::pthreadw32 PROPERTIES
++      INTERFACE_COMPILE_OPTIONS "${PC_PThreadW32_CFLAGS_OTHER}"
++      INTERFACE_INCLUDE_DIRECTORIES "${PThreadW32_INCLUDE_DIR}"
++    )
++
++    if(PThreadW32_LIBRARY_RELEASE)
++      set_property(TARGET PThreadW32::pthreadw32 APPEND PROPERTY
++        IMPORTED_CONFIGURATIONS RELEASE)
++      set_target_properties(PThreadW32::pthreadw32 PROPERTIES
++        IMPORTED_LOCATION_RELEASE "${PThreadW32_LIBRARY_RELEASE}"
++      )
++    endif()
++
++    if(PThreadW32_LIBRARY_DEBUG)
++      set_property(TARGET PThreadW32::pthreadw32 APPEND PROPERTY
++        IMPORTED_CONFIGURATIONS DEBUG)
++      set_target_properties(PThreadW32::pthreadw32 PROPERTIES
++        IMPORTED_LOCATION_DEBUG "${PThreadW32_LIBRARY_DEBUG}"
++      )
++    endif()
++
++    if(NOT PThreadW32_LIBRARY_RELEASE AND NOT PThreadW32_LIBRARY_DEBUG)
++      set_property(TARGET PThreadW32::pthreadw32 APPEND PROPERTY
++        IMPORTED_LOCATION "${PThreadW32_LIBRARY}")
++    endif()
++  endif()
++endif()
++
++mark_as_advanced(
++  PThreadW32_INCLUDE_DIR
++  PThreadW32_LIBRARY
++)
+diff --git a/freshclam/CMakeLists.txt b/freshclam/CMakeLists.txt
+index 1aad530..3e15b99 100644
+--- a/freshclam/CMakeLists.txt
++++ b/freshclam/CMakeLists.txt
+@@ -41,7 +41,6 @@ target_link_libraries(freshclam-bin
+         ClamAV::common )
+ if(WIN32)
+     install(TARGETS freshclam-bin DESTINATION . COMPONENT programs)
+-    install(FILES $<TARGET_PDB_FILE:freshclam-bin> DESTINATION . OPTIONAL COMPONENT programs)
+ else()
+     install(TARGETS freshclam-bin DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT programs)
+ endif()
+diff --git a/libclamav/CMakeLists.txt b/libclamav/CMakeLists.txt
+index 16b78a4..a21229c 100644
+--- a/libclamav/CMakeLists.txt
++++ b/libclamav/CMakeLists.txt
+@@ -484,7 +484,6 @@ if(ENABLE_SHARED_LIB)
+     endif()
+     if(WIN32)
+         install( TARGETS clamav DESTINATION . COMPONENT libraries )
+-        install( FILES $<TARGET_PDB_FILE:clamav> DESTINATION . OPTIONAL COMPONENT libraries )
+         # Also install shared library (DLL) dependencies
+         install( CODE [[
+             file(GET_RUNTIME_DEPENDENCIES
+diff --git a/libclamav/crypto.c b/libclamav/crypto.c
+index dfbdeb9..1987506 100644
+--- a/libclamav/crypto.c
++++ b/libclamav/crypto.c
+@@ -53,6 +53,13 @@
+ 
+ #include <openssl/evp.h>
+ 
++#if OPENSSL_VERSION_MAJOR >= 4
++/* A digest doesn't keep its library context alive any longer, so the ones below would be used after
++ * they are freed. There is no FIPS provider here to get around: use the default context. */
++#define OSSL_LIB_CTX_new() OSSL_LIB_CTX_get0_global_default()
++#define OSSL_LIB_CTX_free(ctx) ((void)(ctx))
++#endif
++
+ #if OPENSSL_VERSION_NUMBER < 0x10100000L
+ #define X509_CRL_get0_nextUpdate X509_CRL_get_nextUpdate
+ #endif
+@@ -72,7 +79,7 @@
+ char *strptime(const char *buf, const char *fmt, struct tm *tm);
+ #endif
+ 
+-#if defined(_WIN32)
++#if defined(_MSC_VER)
+ #define EXCEPTION_PREAMBLE __try {
+ #define EXCEPTION_POSTAMBLE                                                 \
+     }                                                                       \
+@@ -1766,10 +1773,10 @@ struct tm *cl_ASN1_GetTimeT(ASN1_TIME *timeobj)
+     struct tm localtm;
+ #endif
+ 
+-    if (!(timeobj) || !(timeobj->data))
++    if (!(timeobj) || !ASN1_STRING_get0_data(timeobj))
+         return NULL;
+ 
+-    str = (char *)(timeobj->data);
++    str = (char *)ASN1_STRING_get0_data(timeobj);
+     if (strlen(str) < 12)
+         return NULL;
+ 
+@@ -1777,7 +1784,7 @@ struct tm *cl_ASN1_GetTimeT(ASN1_TIME *timeobj)
+     if (!(t))
+         return NULL;
+ 
+-    if (timeobj->type == V_ASN1_UTCTIME) {
++    if (ASN1_STRING_type(timeobj) == V_ASN1_UTCTIME) {
+         /* two digit year */
+         fmt = "%y%m%d%H%M%S";
+         if (str[3] == '0') {
+@@ -1786,7 +1793,7 @@ struct tm *cl_ASN1_GetTimeT(ASN1_TIME *timeobj)
+         } else {
+             str[3]--;
+         }
+-    } else if (timeobj->type == V_ASN1_GENERALIZEDTIME) {
++    } else if (ASN1_STRING_type(timeobj) == V_ASN1_GENERALIZEDTIME) {
+         /* four digit year */
+         fmt = "%Y%m%d%H%M%S";
+         if (str[5] == '0') {
+diff --git a/libclamav/iowrap.c b/libclamav/iowrap.c
+index 8a19ef7..3cdb751 100644
+--- a/libclamav/iowrap.c
++++ b/libclamav/iowrap.c
+@@ -47,11 +47,11 @@ cl_error_t cli_memcpy(void *target, const void *source, unsigned long size)
+ {
+     cl_error_t ret = CL_SUCCESS;
+ 
+-#ifdef _WIN32
++#ifdef _MSC_VER
+     __try {
+ #endif
+         memcpy(target, source, size);
+-#ifdef _WIN32
++#ifdef _MSC_VER
+     } __except (filter_memcpy(GetExceptionCode(), GetExceptionInformation())) {
+         ret = CL_EACCES;
+     }
+diff --git a/libclamav/matcher-ac.c b/libclamav/matcher-ac.c
+index 7f05eab..5b7243d 100644
+--- a/libclamav/matcher-ac.c
++++ b/libclamav/matcher-ac.c
+@@ -248,6 +248,39 @@ static int sort_heads_by_partno_fn(const void *a, const void *b)
+     return 0;
+ }
+ 
++/* Follows AC_MATCH_CHAR. Stops at the first special, whatever comes after it can be anywhere. */
++static void set_next_bytes(struct cli_ac_list *entry)
++{
++    const struct cli_ac_patt *patt = entry->me;
++    unsigned int i;
++
++    entry->is_head    = true;
++    entry->partno     = patt->partno;
++    entry->next_value = entry->next_mask = 0;
++    for (i = 0; i < 4 && patt->depth + i < patt->length[0]; i++) {
++        uint16_t p    = patt->pattern[patt->depth + i];
++        uint32_t c    = p & 0xff, mask;
++        uint16_t type = p & CLI_MATCH_METADATA;
++
++        if (type == CLI_MATCH_CHAR) {
++            mask = 0xff;
++        } else if (type == CLI_MATCH_NOCASE) {
++            /* The pattern is lower case. For a letter the bit that makes it upper case is left open. */
++            mask = (c >= 'a' && c <= 'z') ? 0xdf : 0;
++        } else if (type == CLI_MATCH_NIBBLE_HIGH) {
++            mask = 0xf0;
++        } else if (type == CLI_MATCH_NIBBLE_LOW) {
++            mask = 0x0f;
++        } else if (type == CLI_MATCH_IGNORE) {
++            mask = 0;
++        } else {
++            break;
++        }
++        entry->next_mask |= mask << (8 * i);
++        entry->next_value |= (c & mask) << (8 * i);
++    }
++}
++
+ static inline void link_node_lists(struct cli_ac_list **listtable, unsigned int nentries)
+ {
+     struct cli_ac_list *prev = listtable[0];
+@@ -280,6 +313,8 @@ static inline void link_node_lists(struct cli_ac_list **listtable, unsigned int
+     for (i = 1; i < nheads; i++)
+         listtable[i - 1]->next = listtable[i];
+     listtable[nheads - 1]->next = NULL;
++    for (i = 0; i < nheads; i++)
++        set_next_bytes(listtable[i]);
+ }
+ 
+ static void link_lists(struct cli_matcher *root)
+@@ -305,6 +340,46 @@ static void link_lists(struct cli_matcher *root)
+     }
+ }
+ 
++/* Puts the entries of each list side by side, in the order they are walked. Fetching them from all over
++ * the memory takes most of the time of a scan otherwise. Without enough memory everything stays as it is. */
++static void pack_lists(struct cli_matcher *root)
++{
++    struct cli_ac_list *block, *entry;
++    unsigned int i;
++
++    if (!root->ac_lists || root->ac_listblock)
++        return;
++    block = (struct cli_ac_list *)calloc(root->ac_lists, sizeof(struct cli_ac_list));
++    if (!block)
++        return;
++
++/* The old entry remembers where it went in its own place for the pattern */
++#define MOVED_TO(entry) ((struct cli_ac_list *)(entry)->me)
++    for (i = 0; i < root->ac_lists; i++) {
++        block[i]                  = *root->ac_listtable[i];
++        root->ac_listtable[i]->me = (struct cli_ac_patt *)&block[i];
++    }
++    for (i = 0; i < root->ac_nodes; i++) {
++        if (root->ac_nodetable[i]->list)
++            root->ac_nodetable[i]->list = MOVED_TO(root->ac_nodetable[i]->list);
++    }
++    for (i = 0; i < root->ac_lists; i++) {
++        entry = &block[i];
++        if (!entry->is_head)
++            entry->next = NULL; /* it shares its place with node, which is no longer needed */
++        else if (entry->next)
++            entry->next = MOVED_TO(entry->next);
++        if (entry->next_same)
++            entry->next_same = MOVED_TO(entry->next_same);
++    }
++#undef MOVED_TO
++    for (i = 0; i < root->ac_lists; i++) {
++        MPOOL_FREE(root->mempool, root->ac_listtable[i]);
++        root->ac_listtable[i] = &block[i];
++    }
++    root->ac_listblock = block;
++}
++
+ /**
+  * @brief Inserts newly malloced trans node in the array of nodes to be freed on
+  * cleanup.  There is no verification that the added node is not already in the
+@@ -626,6 +701,8 @@ static int ac_maketrans(struct cli_matcher *root)
+ 
+ cl_error_t cli_ac_buildtrie(struct cli_matcher *root)
+ {
++    uint32_t i;
++
+     if (!root)
+         return CL_EMALFDB;
+ 
+@@ -638,6 +715,13 @@ cl_error_t cli_ac_buildtrie(struct cli_matcher *root)
+         cli_dbgmsg("Using filter for trie %d\n", root->type);
+ 
+     link_lists(root);
++    pack_lists(root);
++
++    /* Better now than during the first scan */
++    for (i = 0; i < root->ac_lsigs; i++) {
++        if (root->ac_lsigtable[i]->type == CLI_LSIG_NORMAL)
++            (void)cli_ac_true_without_match(root->ac_lsigtable[i]->u.logic, &root->ac_lsigtable[i]->without_match);
++    }
+ 
+     return ac_maketrans(root);
+ }
+@@ -744,8 +828,10 @@ void cli_ac_free(struct cli_matcher *root)
+     }
+ 
+     for (i = 0; i < root->ac_lists; i++) {
+-        MPOOL_FREE(root->mempool, root->ac_listtable[i]);
++        if (!root->ac_listblock)
++            MPOOL_FREE(root->mempool, root->ac_listtable[i]);
+     }
++    free(root->ac_listblock);
+ 
+     if (root->ac_listtable) {
+         MPOOL_FREE(root->mempool, root->ac_listtable);
+@@ -774,6 +860,30 @@ void cli_ac_free(struct cli_matcher *root)
+ /*
+  * In parse_only mode this function returns -1 on error or the max subsig id
+  */
++void cli_ac_touch(struct cli_ac_data *data, uint32_t lsig_id)
++{
++    unsigned int i;
++
++    if (data->lsig_touched[lsig_id])
++        return;
++    data->lsig_touched[lsig_id] = 1;
++    for (i = 0; i < 64; i++) {
++        data->lsigsuboff_last[lsig_id][i]  = CLI_OFF_NONE;
++        data->lsigsuboff_first[lsig_id][i] = CLI_OFF_NONE;
++    }
++}
++
++bool cli_ac_true_without_match(const char *expr, uint8_t *memo)
++{
++    static uint32_t nothing[64]; /* never written to */
++    unsigned int cnt = 0;
++    uint64_t ids     = 0;
++
++    if (0 == *memo)
++        *memo = (0 == cli_ac_chklsig(expr, expr + strlen(expr), nothing, &cnt, &ids, 0)) ? 1 : 2;
++    return 2 == *memo;
++}
++
+ int cli_ac_chklsig(const char *expr, const char *end, uint32_t *lsigcnt, unsigned int *cnt, uint64_t *ids, unsigned int parse_only)
+ {
+     unsigned int i, len = end - expr, pth = 0, opoff = 0, op1off = 0, val;
+@@ -1401,7 +1511,7 @@ inline static int ac_findmatch(const unsigned char *buffer, uint32_t offset, uin
+ 
+ cl_error_t cli_ac_initdata(struct cli_ac_data *data, uint32_t partsigs, uint32_t lsigs, uint32_t reloffsigs, uint8_t tracklen)
+ {
+-    unsigned int i, j;
++    unsigned int i;
+ 
+     UNUSEDPARAM(tracklen);
+ 
+@@ -1462,7 +1572,7 @@ cl_error_t cli_ac_initdata(struct cli_ac_data *data, uint32_t partsigs, uint32_t
+         }
+         for (i = 1; i < lsigs; i++)
+             data->lsigcnt[i] = data->lsigcnt[0] + 64 * i;
+-        data->yr_matches = (uint8_t *)calloc(lsigs, sizeof(uint8_t));
++        data->yr_matches = (uint8_t *)calloc(lsigs, 2 * sizeof(uint8_t));
+         if (data->yr_matches == NULL) {
+             free(data->lsigcnt[0]);
+             free(data->lsigcnt);
+@@ -1474,6 +1584,8 @@ cl_error_t cli_ac_initdata(struct cli_ac_data *data, uint32_t partsigs, uint32_t
+             return CL_EMEM;
+         }
+ 
++        data->lsig_touched = data->yr_matches + lsigs; /* one block for both */
++
+         /* subsig offsets */
+         data->lsig_matches = (struct cli_lsig_matches **)calloc(lsigs, sizeof(struct cli_lsig_matches *));
+         if (!data->lsig_matches) {
+@@ -1527,17 +1639,9 @@ cl_error_t cli_ac_initdata(struct cli_ac_data *data, uint32_t partsigs, uint32_t
+             cli_errmsg("cli_ac_init: Can't allocate memory for data->lsigsuboff_(last|first)[0]\n");
+             return CL_EMEM;
+         }
+-        for (j = 0; j < 64; j++) {
+-            data->lsigsuboff_last[0][j]  = CLI_OFF_NONE;
+-            data->lsigsuboff_first[0][j] = CLI_OFF_NONE;
+-        }
+         for (i = 1; i < lsigs; i++) {
+             data->lsigsuboff_last[i]  = data->lsigsuboff_last[0] + 64 * i;
+             data->lsigsuboff_first[i] = data->lsigsuboff_first[0] + 64 * i;
+-            for (j = 0; j < 64; j++) {
+-                data->lsigsuboff_last[i][j]  = CLI_OFF_NONE;
+-                data->lsigsuboff_first[i][j] = CLI_OFF_NONE;
+-            }
+         }
+     }
+     for (i = 0; i < 32; i++)
+@@ -1674,6 +1778,7 @@ inline static cl_error_t ac_addtype(struct cli_matched_type **list, cli_file_t t
+ 
+ void lsig_increment_subsig_match(struct cli_ac_data *mdata, uint32_t lsig_id, uint32_t subsig_id)
+ {
++    cli_ac_touch(mdata, lsig_id);
+     mdata->lsigcnt[lsig_id][subsig_id]++;
+ }
+ 
+@@ -1682,6 +1787,10 @@ cl_error_t lsig_sub_matched(const struct cli_matcher *root, struct cli_ac_data *
+     const struct cli_ac_lsig *ac_lsig = root->ac_lsigtable[lsig_id];
+     const struct cli_lsig_tdb *tdb    = &ac_lsig->tdb;
+ 
++    if (realoff == CLI_OFF_NONE && !mdata->lsig_touched[lsig_id])
++        return CL_SUCCESS; /* No match to check a macro for */
++    cli_ac_touch(mdata, lsig_id);
++
+     if (realoff != CLI_OFF_NONE) {
+         if (mdata->lsigsuboff_first[lsig_id][subsig_id] == CLI_OFF_NONE) {
+             /* If this is the first subsig in the lsig, store the offset in the first-list. */
+@@ -1857,14 +1966,20 @@ cl_error_t cli_ac_scanbuff(
+ 
+         if (UNLIKELY(IS_FINAL(current))) {
+             struct cli_ac_list *faillist = current->fail->list;
++            const bool have_next         = length - i > 4;
++            const uint32_t next_bytes    = !have_next ? 0 : buffer[i + 1] | (uint32_t)buffer[i + 2] << 8 | (uint32_t)buffer[i + 3] << 16 | (uint32_t)buffer[i + 4] << 24;
+             pattN                        = current->list;
+             while (pattN) {
+-                patt = pattN->me;
+-                if (patt->partno > mdata->min_partno) {
++                if (pattN->partno > mdata->min_partno) {
+                     pattN    = faillist;
+                     faillist = NULL;
+                     continue;
+                 }
++                if ((next_bytes & pattN->next_mask) != pattN->next_value && have_next) {
++                    pattN = pattN->next;
++                    continue;
++                }
++                patt = pattN->me;
+                 bp = i + 1 - patt->depth;
+                 if (patt->offdata[0] != CLI_OFF_VERSION && patt->offdata[0] != CLI_OFF_MACRO && !pattN->next_same && (patt->offset_min != CLI_OFF_ANY) && (!patt->sigid || patt->partno == 1)) {
+                     if (patt->offset_min == CLI_OFF_NONE) {
+diff --git a/libclamav/matcher-ac.h b/libclamav/matcher-ac.h
+index 9b9d898..ee72490 100644
+--- a/libclamav/matcher-ac.h
++++ b/libclamav/matcher-ac.h
+@@ -63,6 +63,7 @@ typedef struct cli_ac_data {
+     uint32_t **lsigsuboff_last, **lsigsuboff_first;
+     struct cli_lsig_matches **lsig_matches;
+     uint8_t *yr_matches;
++    uint8_t *lsig_touched; /* 0: nothing of this lsig matched yet, and its row of lsigsuboff_* isn't filled in */
+     uint32_t *offset;
+     uint32_t macro_lastmatch[32];
+     /** Hashset for versioninfo matching */
+@@ -113,6 +114,11 @@ struct cli_ac_list {
+         struct cli_ac_list *next;
+     };
+     struct cli_ac_list *next_same;
++    /* The part number, and what the next four bytes have to be. Kept here, because most patterns of a
++     * long list are ruled out by these, and fetching each pattern from memory is what takes the time. */
++    uint32_t next_value, next_mask;
++    uint16_t partno;
++    bool is_head; /* in a list by next, not only by next_same */
+ };
+ 
+ struct cli_ac_node {
+@@ -165,6 +171,12 @@ cl_error_t cli_ac_initdata(struct cli_ac_data *data, uint32_t partsigs, uint32_t
+ cl_error_t lsig_sub_matched(const struct cli_matcher *root, struct cli_ac_data *mdata, uint32_t lsig_id, uint32_t subsig_id, uint32_t realoff, int partial);
+ 
+ cl_error_t cli_ac_chkmacro(struct cli_matcher *root, struct cli_ac_data *data, unsigned lsigid1);
++/* Most logical signatures never see a match. Their rows are only filled in when somebody needs them. */
++void cli_ac_touch(struct cli_ac_data *data, uint32_t lsig_id);
++
++/* Can this expression be true when nothing matched? Worked out once, and kept in memo. */
++bool cli_ac_true_without_match(const char *expr, uint8_t *memo);
++
+ int cli_ac_chklsig(const char *expr, const char *end, uint32_t *lsigcnt, unsigned int *cnt, uint64_t *ids, unsigned int parse_only);
+ void cli_ac_freedata(struct cli_ac_data *data);
+ cl_error_t cli_ac_scanbuff(const unsigned char *buffer, uint32_t length, const char **virname, void **customdata, struct cli_ac_result **res, const struct cli_matcher *root, struct cli_ac_data *mdata, uint32_t offset, cli_file_t ftype, struct cli_matched_type **ftoffset, unsigned int mode, cli_ctx *ctx);
+diff --git a/libclamav/matcher-byte-comp.c b/libclamav/matcher-byte-comp.c
+index bde6546..0130a1f 100644
+--- a/libclamav/matcher-byte-comp.c
++++ b/libclamav/matcher-byte-comp.c
+@@ -479,6 +479,9 @@ cl_error_t cli_bcomp_scanbuf(const unsigned char *buffer, size_t buffer_length,
+ 
+             snprintf(subsigid, 3, "%hu", bcomp->ref_subsigid);
+ 
++            if (!mdata->lsig_touched[lsigid])
++                continue;
++
+             /* verify the ref_subsigid */
+             val = cli_ac_chklsig(subsigid, subsigid + strlen(subsigid), mdata->lsigcnt[bcomp->lsigid[1]], &evalcnt, &evalids, 0);
+             if (val != 1) {
+diff --git a/libclamav/matcher-pcre.c b/libclamav/matcher-pcre.c
+index 8715dd2..f18fe54 100644
+--- a/libclamav/matcher-pcre.c
++++ b/libclamav/matcher-pcre.c
+@@ -585,7 +585,9 @@ cl_error_t cli_pcre_scanbuf(const unsigned char *buffer, uint32_t length, const
+ #ifdef PCRE_BYPASS
+             if (strcmp(pm->trigger, PCRE_BYPASS))
+ #endif
+-                if (cli_ac_chklsig(pm->trigger, pm->trigger + strlen(pm->trigger), mdata->lsigcnt[pm->lsigid[1]], &evalcnt, &evalids, 0) != 1)
++                if (!mdata->lsig_touched[pm->lsigid[1]] && !cli_ac_true_without_match(pm->trigger, &pm->without_match))
++                    continue;
++                else if (cli_ac_chklsig(pm->trigger, pm->trigger + strlen(pm->trigger), mdata->lsigcnt[pm->lsigid[1]], &evalcnt, &evalids, 0) != 1)
+                     continue;
+         } else {
+             cli_dbgmsg("cli_pcre_scanbuf: skipping %s check due to uninitialized lsigid\n", pm->trigger);
+diff --git a/libclamav/matcher-pcre.h b/libclamav/matcher-pcre.h
+index d72f4e8..5e2aeb7 100644
+--- a/libclamav/matcher-pcre.h
++++ b/libclamav/matcher-pcre.h
+@@ -63,6 +63,7 @@ struct cli_pcre_meta {
+     /* performance tracking */
+     char *statname; /* freed by us, not cli_events_free */
+     uint32_t sigtime_id, sigmatch_id;
++    uint8_t without_match; /* memo of cli_ac_true_without_match() */
+ };
+ 
+ cl_error_t cli_pcre_addpatt(struct cli_matcher *root, const char *virname, const char *trigger, const char *pattern, const char *cflags, const char *offset, const uint32_t *lsigid, unsigned int options);
+diff --git a/libclamav/matcher.c b/libclamav/matcher.c
+index 0367e33..bf56d76 100644
+--- a/libclamav/matcher.c
++++ b/libclamav/matcher.c
+@@ -1035,10 +1035,16 @@ cl_error_t cli_exp_eval(cli_ctx *ctx, struct cli_matcher *root, struct cli_ac_da
+ 
+     for (i = 0; i < root->ac_lsigs; i++) {
+         if (root->ac_lsigtable[i]->type == CLI_LSIG_NORMAL) {
++            if (!acdata->lsig_touched[i] &&
++                !cli_ac_true_without_match(root->ac_lsigtable[i]->u.logic, &root->ac_lsigtable[i]->without_match)) {
++                continue;
++            }
++            cli_ac_touch(acdata, i);
+             status = lsig_eval(ctx, root, acdata, target_info, i);
+         }
+ #ifdef HAVE_YARA
+         else if (root->ac_lsigtable[i]->type == CLI_YARA_NORMAL || root->ac_lsigtable[i]->type == CLI_YARA_OFFSET) {
++            cli_ac_touch(acdata, i);
+             status = yara_eval(ctx, root, acdata, target_info, i);
+         }
+ #endif
+diff --git a/libclamav/matcher.h b/libclamav/matcher.h
+index 310451b..2e6bded 100644
+--- a/libclamav/matcher.h
++++ b/libclamav/matcher.h
+@@ -126,6 +126,7 @@ struct cli_ac_lsig {
+     } u;
+     char *virname;
+     struct cli_lsig_tdb tdb;
++    uint8_t without_match; /* memo of cli_ac_true_without_match() */
+ };
+ 
+ typedef void *fuzzyhashmap_t;
+@@ -148,6 +149,7 @@ struct cli_matcher {
+     struct cli_ac_lsig **ac_lsigtable;
+     struct cli_ac_node *ac_root, **ac_nodetable;
+     struct cli_ac_list **ac_listtable;
++    struct cli_ac_list *ac_listblock; /* all entries of ac_listtable, once the lists are linked */
+     struct cli_ac_patt **ac_pattable;
+     struct cli_ac_patt **ac_reloff;
+     uint32_t ac_reloff_num, ac_absoff_num;
+diff --git a/libclammspack/CMakeLists.txt b/libclammspack/CMakeLists.txt
+index e09b0cf..4039a52 100644
+--- a/libclammspack/CMakeLists.txt
++++ b/libclammspack/CMakeLists.txt
+@@ -81,7 +81,6 @@ if(ENABLE_SHARED_LIB)
+ 
+     if(WIN32)
+         install(TARGETS clammspack DESTINATION . COMPONENT libraries)
+-        install(FILES $<TARGET_PDB_FILE:clammspack> DESTINATION . OPTIONAL COMPONENT libraries)
+     else()
+         install(TARGETS clammspack DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT libraries)
+     endif()
+diff --git a/libclamunrar/CMakeLists.txt b/libclamunrar/CMakeLists.txt
+index 1e097a7..87ecc6b 100644
+--- a/libclamunrar/CMakeLists.txt
++++ b/libclamunrar/CMakeLists.txt
+@@ -107,7 +107,6 @@ if(ENABLE_SHARED_LIB)
+ 
+     if(WIN32)
+         install(TARGETS clamunrar DESTINATION . COMPONENT libraries)
+-        install(FILES $<TARGET_PDB_FILE:clamunrar> DESTINATION . OPTIONAL COMPONENT libraries)
+     else()
+         install(TARGETS clamunrar DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT libraries)
+     endif()
+diff --git a/libclamunrar_iface/CMakeLists.txt b/libclamunrar_iface/CMakeLists.txt
+index fd6d5ee..dc697b6 100644
+--- a/libclamunrar_iface/CMakeLists.txt
++++ b/libclamunrar_iface/CMakeLists.txt
+@@ -81,7 +81,6 @@ if(ENABLE_UNRAR)
+ 
+         if(WIN32)
+             install(TARGETS clamunrar_iface DESTINATION . COMPONENT libraries)
+-            install( FILES $<TARGET_PDB_FILE:clamunrar_iface> DESTINATION . OPTIONAL COMPONENT libraries )
+         else()
+             install(TARGETS clamunrar_iface DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT libraries)
+         endif()
+diff --git a/libfreshclam/CMakeLists.txt b/libfreshclam/CMakeLists.txt
+index 8f52e09..2fa178c 100644
+--- a/libfreshclam/CMakeLists.txt
++++ b/libfreshclam/CMakeLists.txt
+@@ -75,7 +75,6 @@ if(ENABLE_SHARED_LIB)
+         LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/libfreshclam.map)
+     if(WIN32)
+         install(TARGETS freshclam DESTINATION . COMPONENT libraries)
+-        install(FILES $<TARGET_PDB_FILE:freshclam> DESTINATION . OPTIONAL COMPONENT libraries)
+         # Also install shared library (DLL) dependencies
+         install(CODE [[
+             file(GET_RUNTIME_DEPENDENCIES
+diff --git a/platform.h.in b/platform.h.in
+index fcf836c..0f1985c 100644
+--- a/platform.h.in
++++ b/platform.h.in
+@@ -69,6 +69,22 @@ char *strptime(const char *s, const char *format, struct tm *tm);
+ #define ftruncate _chsize
+ #define getpid GetCurrentProcessId
+ 
++#ifdef __MINGW32__
++/* Lists of signatures grow by one entry at a time. Leave room, instead of moving them each time. */
++#include <malloc.h>
++static inline void *growing_realloc(void *ptr, size_t size)
++{
++    size_t have = ptr ? _msize(ptr) : 0;
++
++    if (size && size <= have && size > have / 2)
++        return ptr;
++    if (size >= 4096 && size < ((size_t)1 << 40))
++        size += size / 4;
++    return realloc(ptr, size);
++}
++#define realloc growing_realloc
++#endif
++
+ #define PATH_MAX 32767
+ #define WORDS_BIGENDIAN 0
+ #define EAI_SYSTEM 0
+@@ -79,6 +95,10 @@ char *strptime(const char *s, const char *format, struct tm *tm);
+ #define cli_strdup_to_utf8(x) strdup(x)
+ #endif
+ 
++#if defined(_WIN32) && !defined(O_LARGEFILE)
++#define O_LARGEFILE 0
++#endif
++
+ #ifndef O_BINARY
+ #define O_BINARY 0
+ #endif
+diff --git a/sigtool/CMakeLists.txt b/sigtool/CMakeLists.txt
+index 496fa2c..2fc4dfc 100644
+--- a/sigtool/CMakeLists.txt
++++ b/sigtool/CMakeLists.txt
+@@ -42,7 +42,6 @@ target_link_libraries( sigtool
+         ClamAV::common )
+ if(WIN32)
+     install(TARGETS sigtool DESTINATION . COMPONENT programs)
+-    install(FILES $<TARGET_PDB_FILE:sigtool> DESTINATION . OPTIONAL COMPONENT programs)
+ else()
+     install(TARGETS sigtool DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT programs)
+ endif()
+diff --git a/win32/compat/gettimeofday.c b/win32/compat/gettimeofday.c
+index 4811993..ef48d98 100644
+--- a/win32/compat/gettimeofday.c
++++ b/win32/compat/gettimeofday.c
+@@ -30,6 +30,7 @@
+ 
+ #include "gettimeofday.h"
+ 
++#ifndef __MINGW32__
+ int gettimeofday(struct timeval *tv, struct timezone *tz)
+ {
+     struct _timeb t;
+@@ -39,3 +40,4 @@ int gettimeofday(struct timeval *tv, struct timezone *tz)
+     tv->tv_usec = t.millitm * 1000;
+     return 0;
+ }
++#endif
+diff --git a/win32/compat/gettimeofday.h b/win32/compat/gettimeofday.h
+index d58c433..32613de 100644
+--- a/win32/compat/gettimeofday.h
++++ b/win32/compat/gettimeofday.h
+@@ -22,6 +22,10 @@
+ #ifndef __GETLOCALTIME_H
+ #define __GETLOCALTIME_H
+ 
++#ifdef __MINGW32__
++#include <sys/time.h>
++#else
+ int gettimeofday(struct timeval *tv, struct timezone *tz);
++#endif
+ 
+ #endif /* __GETLOCALTIME_H */
+diff --git a/win32/compat/net.h b/win32/compat/net.h
+index 787dfb2..0d48108 100644
+--- a/win32/compat/net.h
++++ b/win32/compat/net.h
+@@ -29,8 +29,10 @@
+ #include <BaseTsd.h>
+ typedef SSIZE_T ssize_t;
+ #else
++#ifndef __MINGW32__
+ typedef int ssize_t;
+ #endif
++#endif
+ #define SSIZE_T_DEFINED
+ #endif
+ 

@@ -1,0 +1,16 @@
+LIBRARY pawdb.dll
+EXPORTS
+ NtQueryInformationFile=ntdll.NtQueryInformationFile
+ NtQuerySystemTime=ntdll.NtQuerySystemTime
+ RtlAreBitsClear=ntdll.RtlAreBitsClear
+ RtlAreBitsSet=ntdll.RtlAreBitsSet
+ RtlInitializeBitMap=ntdll.RtlInitializeBitMap
+ RtlSetBits=ntdll.RtlSetBits
+ RtlTimeToSecondsSince1970=ntdll.RtlTimeToSecondsSince1970
+ RtlUnwind=ntdll.RtlUnwind
+ RtlWaitOnAddress=ntdll.RtlWaitOnAddress
+ RtlWakeAddressSingle=ntdll.RtlWakeAddressSingle
+ __wine_dbg_get_channel_flags
+ __wine_dbg_header
+ __wine_dbg_output
+ __wine_dbg_strdup

@@ -1715,6 +1715,29 @@ FstubChooseSlotsEFI(IN PDISK_INFORMATION Disk,
     }
 }
 
+/* Not every drive has a cache to flush, so nobody has to care about the result */
+static
+VOID
+FstubFlushDisk(IN PDEVICE_OBJECT DeviceObject)
+{
+    PIRP Irp;
+    KEVENT Event;
+    IO_STATUS_BLOCK IoStatusBlock;
+
+    PAGED_CODE();
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Irp = IoBuildSynchronousFsdRequest(IRP_MJ_FLUSH_BUFFERS,
+                                       DeviceObject,
+                                       NULL,
+                                       0,
+                                       NULL,
+                                       &Event,
+                                       &IoStatusBlock);
+    if (Irp && IoCallDriver(DeviceObject, Irp) == STATUS_PENDING)
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+}
+
 NTSTATUS
 NTAPI
 FstubWritePartitionTableEFI(IN PDISK_INFORMATION Disk,
@@ -1774,14 +1797,22 @@ FstubWritePartitionTableEFI(IN PDISK_INFORMATION Disk,
     ExFreePoolWithTag(Slots, TAG_FSTUB);
 
     /* Once we're done, write the GPT header */
-    return FstubWriteHeaderEFI(Disk,
-                               SectoredPartitionEntriesSize,
-                               DiskGUID,
-                               MaxPartitionCount,
-                               FirstUsableLBA,
-                               LastUsableLBA,
-                               PartitionEntryCRC32,
-                               WriteBackupTable);
+    Status = FstubWriteHeaderEFI(Disk,
+                                 SectoredPartitionEntriesSize,
+                                 DiskGUID,
+                                 MaxPartitionCount,
+                                 FirstUsableLBA,
+                                 LastUsableLBA,
+                                 PartitionEntryCRC32,
+                                 WriteBackupTable);
+
+    /*
+     * Have the drive write this copy for good before the other one gets changed,
+     * so that a power cut leaves at least one of them whole.
+     */
+    if (NT_SUCCESS(Status))
+        FstubFlushDisk(Disk->DeviceObject);
+    return Status;
 }
 
 NTSTATUS

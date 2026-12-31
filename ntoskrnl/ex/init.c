@@ -1899,6 +1899,9 @@ Phase1InitializationDiscard(IN PVOID Context)
         KeBugCheckEx(PHASE1_INITIALIZATION_FAILED, 0, 0, 3, 0);
     }
 
+    /* If it's switched on, the log goes to the drive as soon as there is one */
+    KdKeepLogInit();
+
     /* Initialize the SRM in Phase 1 */
     if (!SeInitSystem()) KeBugCheck(SECURITY1_INITIALIZATION_FAILED);
 

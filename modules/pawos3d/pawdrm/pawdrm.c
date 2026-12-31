@@ -51,6 +51,13 @@ static HANDLE open_door(const char *name)
 }
 #endif
 
+/* the log must be on the disk before the chip gets a chance to freeze the PC */
+static void keep(void)
+{
+    fflush(stderr);
+    _commit(_fileno(stderr));
+}
+
 static int trace(void)
 {
     static int on = -1;
@@ -199,10 +206,18 @@ int ioctl(int fd, unsigned long request, ...)
     call.argument = (uintptr_t)va_arg(args, void *);
     va_end(args);
 
+    if ((request & 0xff) == 0x44 && trace())
+    {
+        fprintf(stderr, "pawdrm: sending work\n");
+        keep();
+    }
     error = ask(handle, IOCTL_PAWDOOR_IOCTL, &call, sizeof(call));
     if (trace() + (error || call.result < 0) > 1 && trace())
+    {
         fprintf(stderr, "pawdrm: ioctl %02lx, %lu bytes: %d (asked: %d)\n", request & 0xff, (request >> 16) & 0x3fff,
                 call.result, error);
+        keep();
+    }
     if (error || call.result < 0)
     {
         errno = error ? error : errno_of(-call.result);

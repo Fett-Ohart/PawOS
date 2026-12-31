@@ -12,6 +12,7 @@ list(APPEND SOURCE
     smbios.c
     startrec.c
     sysdm.c
+    updates.c
     userprofile.c
     virtmem.c
     precomp.h)

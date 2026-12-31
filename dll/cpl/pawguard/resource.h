@@ -1,14 +1,18 @@
 #pragma once
 
 #define IDI_GUARD           100
+#define IDI_GUARD_DOG       101
 
-#define IDP_SHIELD_BIG      110
+#define IDP_GLINT           110     /* moving pictures, MOVIE_FRAMES side by side */
 #define IDP_SHIELD          111
 #define IDP_NET             112
 #define IDP_SCAN            113
 #define IDP_DOG             114
 #define IDP_APP             115
 #define IDP_DOG_SMALL       116
+#define IDP_DOGSITS         117
+#define IDP_GLINT_SMALL     118
+#define IDP_GLINT_DOG       119
 
 #define IDS_CPLNAME         1001
 #define IDS_CPLDESCRIPTION  1002
@@ -78,6 +82,14 @@
 #define IDS_LEAVE_LOCKED    1098
 #define IDS_FAILED          1099
 
+#define IDS_MEMORY_LINK     1100
+#define IDS_MEMORY          1101
+#define IDS_MEMORY_SUB      1102
+#define IDS_MEMORY_LESS     1103
+#define IDS_MEMORY_LESS_SUB 1104
+#define IDS_MEMORY_NOW      1105
+#define IDS_MEMORY_LOADING  1106
+
 #define IDS_CARD_ODD        1110
 #define IDS_ODD_DISGUISE    1111
 #define IDS_ODD_SYSTEM      1112
@@ -134,3 +146,40 @@
 #define IDS_BARK_TAKE_OUT   1180
 #define IDS_EV_BARK         1181
 #define IDS_EV_BARK_SUB     1182    /* same order, 1183 to 1187 */
+
+#define IDS_CLOUD_ASK       1190
+#define IDS_CLOUD_WHO       1191
+#define IDS_CLOUD_CIRCL     1192
+#define IDS_CLOUD_CIRCL_SUB 1193
+#define IDS_CLOUD_CYMRU     1194
+#define IDS_CLOUD_CYMRU_SUB 1195
+#define IDS_CLOUD_SEE       1196
+#define IDS_CLOUD_SEE_SUB   1197
+#define IDS_CLOUD_YES       1198
+#define IDS_CLOUD_NO        1199
+#define IDS_CLOUD_WAIT      1200
+#define IDS_CLOUD_WAIT_SUB  1201
+#define IDS_CLOUD_UNREAD    1202
+#define IDS_CLOUD_UNREAD_SUB 1203
+#define IDS_CLOUD_BAD       1204
+#define IDS_CLOUD_BAD_SUB   1205
+#define IDS_CLOUD_CAUGHT_SUB 1206
+#define IDS_CLOUD_SPLIT     1207
+#define IDS_CLOUD_SPLIT_SUB 1208
+#define IDS_CLOUD_KNOWN     1209
+#define IDS_CLOUD_KNOWN_SUB 1210
+#define IDS_CLOUD_UNKNOWN   1211
+#define IDS_CLOUD_UNKNOWN_SUB 1212
+#define IDS_CLOUD_SILENT    1213
+#define IDS_CLOUD_SILENT_SUB 1214
+#define IDS_CLOUD_HERE      1215
+/* + CLOUD_ANSWER */
+#define IDS_CLOUD_HERE_IS   1220
+#define IDS_CLOUD_CIRCL_IS  1230
+#define IDS_CLOUD_CIRCL_NAME 1235
+#define IDS_CLOUD_CYMRU_IS  1240
+#define IDS_CLOUD_LINK      1250
+#define IDS_CLOUD_LINK_SUB  1251
+#define IDS_CLOUD_PRINT     1252
+#define IDS_CLOUD_AGAIN     1253
+#define IDS_CLOUD_DONE      1254

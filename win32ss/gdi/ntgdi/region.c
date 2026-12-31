@@ -1207,7 +1207,10 @@ REGION_RegionOp(
             newReg->Buffer = ExAllocatePoolWithTag(PagedPool,
                                                    sizeof(RECT),
                                                    TAG_REGION);
-            ASSERT(newReg->Buffer);
+
+            /* The region is empty: without memory its own rectangle will do */
+            if (newReg->Buffer == NULL)
+                newReg->Buffer = &newReg->rdh.rcBound;
         }
     }
 

@@ -1787,6 +1787,20 @@ HRESULT STDMETHODCALLTYPE CShellLink::GetIconLocation(UINT uFlags, PWSTR pszIcon
     if (uFlags & GIL_DEFAULTICON)
         return S_FALSE;
 
+    /* An icon that was chosen for the link itself comes before the icon of its target */
+    INT iIcon;
+    if (SUCCEEDED(GetIconLocation(szPath, _countof(szPath), &iIcon)) && szPath[0])
+    {
+        SHExpandEnvironmentStringsW(szPath, pszIconFile, cchMax);
+        if (PathFileExistsW(pszIconFile))
+        {
+            *piIndex = iIcon;
+            *pwFlags = GIL_PERINSTANCE;
+            return S_OK;
+        }
+        pszIconFile[0] = UNICODE_NULL;
+    }
+
     hr = GetPath(szPath, _countof(szPath), NULL, 0);
     if (FAILED(hr) || !szPath[0])
     {

@@ -77,6 +77,13 @@ BEGIN
     IDS_BACK_TITLE "Give %1 back?"
     IDS_BACK_SUB "It is on the list of dangerous programs (%1). Only do this if you are sure that's a mistake. I will trust it from then on."
     IDS_LEAVE_LOCKED "Leave it locked up"
+    IDS_MEMORY_LINK "Memory it uses"
+    IDS_MEMORY "Memory the scanner uses"
+    IDS_MEMORY_SUB "It keeps its list of dangerous programs ready in memory, so checks are quick."
+    IDS_MEMORY_LESS "Use less memory"
+    IDS_MEMORY_LESS_SUB "Frees more than half of it, by leaving out part of the list. Newer nasties are then more likely to get past me. Best left off, unless this PC is short on memory."
+    IDS_MEMORY_NOW "Right now: about %1 MB."
+    IDS_MEMORY_LOADING "Getting the list ready. Until that's done, fewer dangerous programs are recognized."
     IDS_FAILED "That didn't work. Nothing was changed."
 END
 
@@ -146,4 +153,60 @@ BEGIN
     1185 "It opened a command tool"
     1186 "It opened a command tool for the first time"
     1187 "It set itself to start with PawOS"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_CLOUD_ASK "Ask the cloud about this file?"
+    IDS_CLOUD_WHO "Who I would ask"
+    IDS_CLOUD_CIRCL "CIRCL, in Luxembourg"
+    IDS_CLOUD_CIRCL_SUB "Luxembourg's public emergency team for computers. It keeps a huge list of known files, like those of Windows, Linux and other big programs."
+    IDS_CLOUD_CYMRU "Team Cymru, in the USA"
+    IDS_CLOUD_CYMRU_SUB "A security company. It keeps a list of dangerous files, put together from more than 30 virus scanners."
+    IDS_CLOUD_SEE "What they get to see"
+    IDS_CLOUD_SEE_SUB "The file's fingerprint, a long number worked out from what is inside it, and your internet address, like every website you visit. They never get the file, its name or its folder. The question to Team Cymru isn't encrypted, so your internet provider could see the fingerprint too."
+    IDS_CLOUD_YES "Ask them"
+    IDS_CLOUD_NO "Never mind"
+    IDS_CLOUD_WAIT "Asking around"
+    IDS_CLOUD_WAIT_SUB "This usually takes a few seconds. Big files take longer."
+    IDS_CLOUD_UNREAD "I can't read this file"
+    IDS_CLOUD_UNREAD_SUB "Another program may be using it, or you may not be allowed to open it. I didn't ask anybody."
+END
+
+STRINGTABLE
+BEGIN
+    IDS_CLOUD_BAD "Don't open this file"
+    IDS_CLOUD_BAD_SUB "It is known to be dangerous. Best delete it, unless you are sure what it is."
+    IDS_CLOUD_CAUGHT_SUB "Paw Guard found something bad in it and won't let it start."
+    IDS_CLOUD_SPLIT "They don't agree about this file"
+    IDS_CLOUD_SPLIT_SUB "One knows it as an ordinary file, another as a dangerous one. Better leave it closed until you know more."
+    IDS_CLOUD_KNOWN "It's a known file"
+    IDS_CLOUD_KNOWN_SUB "That's a good sign, but not a promise that it's harmless."
+    IDS_CLOUD_UNKNOWN "I can't tell you much about it"
+    IDS_CLOUD_UNKNOWN_SUB "Nobody I reached knows it well. That's normal for new or rare files, but it doesn't mean it's safe. Only open it if you trust where it came from."
+    IDS_CLOUD_SILENT "I couldn't reach them"
+    IDS_CLOUD_SILENT_SUB "Is this PC online? You can try again in a moment."
+    IDS_CLOUD_HERE "Paw Guard, on this PC"
+END
+
+/* In the order of CLOUD_ANSWER: silent, unknown, doubt, known, bad */
+STRINGTABLE
+BEGIN
+    1220 "Couldn't check it. Is the scanner on?"
+    1221 "Found nothing bad in it."
+    1224 "Found something bad in it."
+    1230 "Didn't answer."
+    1231 "Doesn't know it. Its list only has files of well-known programs."
+    1232 "Has seen it, but not only in places it trusts."
+    1233 "Knows it."
+    1234 "Knows it as dangerous."
+    IDS_CLOUD_CIRCL_NAME "Knows it, for example from: %1"
+    1240 "Didn't answer."
+    1241 "It isn't on its list of dangerous files. Brand new ones can be missing there."
+    1244 "Knows it as dangerous. Of 100 virus scanners, about %1 would raise the alarm."
+    IDS_CLOUD_LINK "Look it up on VirusTotal"
+    IDS_CLOUD_LINK_SUB "Opens your browser. VirusTotal belongs to Google and shows what dozens of virus scanners say about this fingerprint."
+    IDS_CLOUD_PRINT "Fingerprint (SHA-256): %1"
+    IDS_CLOUD_AGAIN "Try again"
+    IDS_CLOUD_DONE "Done"
 END

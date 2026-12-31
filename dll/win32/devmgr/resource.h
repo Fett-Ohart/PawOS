@@ -6,8 +6,14 @@
 #define IDS_APP_AUTHORS     11
 
 #define IDI_MAIN_ICON       20
-#define IDB_ROOT_IMAGE      21
-#define IDB_TOOLBAR         22
+
+/* the toolbar's pictures, in the order of the BTN_ numbers */
+#define IDI_TOOL_PROPERTIES 30
+#define IDI_TOOL_SCAN       31
+#define IDI_TOOL_ENABLE     32
+#define IDI_TOOL_DISABLE    33
+#define IDI_TOOL_UPDATE     34
+#define IDI_TOOL_UNINSTALL  35
 
 /* windows */
 #define IDC_TREEVIEW        30

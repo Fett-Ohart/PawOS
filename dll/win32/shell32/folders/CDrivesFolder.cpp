@@ -369,7 +369,7 @@ static DWORD CALLBACK DoFormatDriveThread(LPVOID args)
     HRESULT hr = stub.CreateStub(CStubWindow32::TYPE_FORMATDRIVE, szPath, NULL);
     if (FAILED(hr))
         return hr;
-    SHFormatDrive(stub, nDrive, SHFMT_ID_DEFAULT, 0);
+    SHFormatDrive(stub, nDrive, SHFMT_ID_DEFAULT, SHFMT_OPT_FULL);
     return stub.DestroyWindow();
 }
 

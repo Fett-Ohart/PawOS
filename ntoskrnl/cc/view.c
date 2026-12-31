@@ -1351,6 +1351,7 @@ CcFlushCache (
     PROS_SHARED_CACHE_MAP SharedCacheMap;
     PFILE_OBJECT CacheFileObject;
     LONGLONG FlushStart, FlushEnd;
+    BOOLEAN HaveFileLock = FALSE;
     NTSTATUS Status;
     KIRQL OldIrql;
 
@@ -1414,6 +1415,11 @@ CcFlushCache (
         IoStatus->Information = 0;
     }
 
+    /*
+     * Never wait for a lock of the file system while holding this mutex: callers come
+     * here with such locks held and wait for the mutex (btrfs makes a snapshot with its
+     * tree lock held and flushes every open file). So let go of the mutex first.
+     */
     KeAcquireGuardedMutex(&SharedCacheMap->FlushCacheLock);
 
     /*
@@ -1474,6 +1480,21 @@ CcFlushCache (
             if (vacb->Dirty)
             {
                 IO_STATUS_BLOCK VacbIosb = { 0 };
+
+                /* CcRosFlushVacb would do this with the mutex held */
+                if (!HaveFileLock && IoGetTopLevelIrp() != (PIRP)FSRTL_CACHE_TOP_LEVEL_IRP)
+                {
+                    KeReleaseGuardedMutex(&SharedCacheMap->FlushCacheLock);
+                    Status = FsRtlAcquireFileForCcFlushEx(CacheFileObject);
+                    KeAcquireGuardedMutex(&SharedCacheMap->FlushCacheLock);
+                    if (!NT_SUCCESS(Status))
+                    {
+                        CcRosReleaseVacb(SharedCacheMap, vacb, FALSE, FALSE);
+                        break;
+                    }
+                    HaveFileLock = TRUE;
+                }
+
                 Status = CcRosFlushVacb(vacb, &VacbIosb);
                 if (!NT_SUCCESS(Status))
                 {
@@ -1496,6 +1517,9 @@ CcFlushCache (
 
             MmOffset.QuadPart = FlushStart;
 
+            /* The file system takes its locks for these writes, too */
+            KeReleaseGuardedMutex(&SharedCacheMap->FlushCacheLock);
+
             if (FlushEnd - (FlushEnd % VACB_MAPPING_GRANULARITY) <= FlushStart)
             {
                 /* The whole range fits within a VACB chunk. */
@@ -1506,6 +1530,8 @@ CcFlushCache (
                 ULONG MmLength = VACB_MAPPING_GRANULARITY - (FlushStart % VACB_MAPPING_GRANULARITY);
                 Status = MmFlushSegment(SectionObjectPointers, &MmOffset, MmLength, &MmIosb);
             }
+
+            KeAcquireGuardedMutex(&SharedCacheMap->FlushCacheLock);
 
             if (!NT_SUCCESS(Status))
                 break;
@@ -1529,6 +1555,9 @@ CcFlushCache (
     }
 
     KeReleaseGuardedMutex(&SharedCacheMap->FlushCacheLock);
+
+    if (HaveFileLock)
+        FsRtlReleaseFileForCcFlush(CacheFileObject);
 
 release:
     OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
@@ -1651,12 +1680,9 @@ CcRosInitializeFileCache (
         InitializeListHead(&SharedCacheMap->BcbList);
         KeInitializeGuardedMutex(&SharedCacheMap->FlushCacheLock);
 
-        /* PinAccess streams (e.g. FAT VirtualVolumeFile) are modified-no-write:
-         * the file system flushes them explicitly via CcUnpinRepinnedBcb /
-         * FatFlushFat.  Suppress lazy-writer flushing to avoid writing partial
-         * cluster chains to disk between consecutive file-extend IRPs. */
-        SharedCacheMap->Flags = SHARED_CACHE_MAP_IN_CREATION |
-                                (PinAccess ? WRITEBEHIND_DISABLED : 0);
+        /* The lazy writer takes care of PinAccess streams (the FAT, folders) too. It may
+         * come while somebody changes pinned data, CcUnpinData marks that again. */
+        SharedCacheMap->Flags = SHARED_CACHE_MAP_IN_CREATION;
 
         ObReferenceObjectByPointer(FileObject,
                                    FILE_ALL_ACCESS,

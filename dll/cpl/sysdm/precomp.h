@@ -26,7 +26,7 @@
 
 #include "resource.h"
 
-#define NUM_APPLETS (1)
+#define NUM_APPLETS (2)
 
 typedef struct _APPLET
 {
@@ -44,6 +44,8 @@ void ShowLastWin32Error(HWND hWndOwner);
 INT_PTR CALLBACK GeneralPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 INT_PTR CALLBACK HardwarePageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 INT_PTR CALLBACK AdvancedPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
+INT_PTR CALLBACK UpdatesPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
+LONG APIENTRY UpdatesApplet(HWND hwnd, UINT uMsg, LPARAM wParam, LPARAM lParam);
 VOID ShowPerformanceOptions(HWND hDlg);
 
 /* Dialogs */

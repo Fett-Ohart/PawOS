@@ -635,6 +635,8 @@ public:
     LRESULT RelayMsgToShellView(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSysColorChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnThemeChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    void UpdateWindowIcon();
     LRESULT OnDisplayChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnDisplayChangeDelayed(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnClose(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL &bHandled);
@@ -706,6 +708,7 @@ public:
         MESSAGE_HANDLER(WM_MENUSELECT, RelayMsgToShellView)
         MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
         MESSAGE_HANDLER(WM_SYSCOLORCHANGE, OnSysColorChange)
+        MESSAGE_HANDLER(WM_THEMECHANGED, OnThemeChanged)
         MESSAGE_HANDLER(WM_DISPLAYCHANGE, OnDisplayChange)
         MESSAGE_HANDLER(BWM_ONDISPLAYCHANGEDELAYED, OnDisplayChangeDelayed)
         COMMAND_ID_HANDLER(IDM_FILE_CLOSE, OnClose)
@@ -1207,11 +1210,25 @@ HRESULT CShellBrowser::BrowseToPath(IShellFolder *newShellFolder,
 
     UpdateWindowTitle();
 
+    UpdateWindowIcon();
+
+    FireCommandStateChangeAll();
+    hResult = UpdateForwardBackState();
+    hResult = UpdateUpState();
+    return S_OK;
+}
+
+/* The title bar and the taskbar show the icon of the open folder */
+void CShellBrowser::UpdateWindowIcon()
+{
+    if (!fCurrentDirectoryPIDL)
+        return;
+
     LPCITEMIDLIST pidlChild;
     HIMAGELIST himlSmall, himlLarge;
 
     CComPtr<IShellFolder> sf;
-    hResult = SHBindToParent(absolutePIDL, IID_PPV_ARG(IShellFolder, &sf), &pidlChild);
+    HRESULT hResult = SHBindToParent(fCurrentDirectoryPIDL, IID_PPV_ARG(IShellFolder, &sf), &pidlChild);
     if (SUCCEEDED(hResult))
     {
         INT indexOpen;
@@ -1233,11 +1250,6 @@ HRESULT CShellBrowser::BrowseToPath(IShellFolder *newShellFolder,
         DestroyIcon(oldSmall);
         DestroyIcon(oldLarge);
     }
-
-    FireCommandStateChangeAll();
-    hResult = UpdateForwardBackState();
-    hResult = UpdateUpState();
-    return S_OK;
 }
 
 HRESULT CShellBrowser::GetMenuBand(REFIID riid, void **shellMenu)
@@ -3969,6 +3981,14 @@ LRESULT CShellBrowser::OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, 
 {
     RefreshCabinetState();
     SHPropagateMessage(m_hWnd, uMsg, wParam, lParam, TRUE);
+    return 0;
+}
+
+LRESULT CShellBrowser::OnThemeChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+{
+    /* A look may bring its own icons */
+    UpdateWindowIcon();
+    bHandled = FALSE;
     return 0;
 }
 

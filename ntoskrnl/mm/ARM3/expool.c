@@ -2108,8 +2108,12 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
     //
     ASSERT(Tag != 0);
     ASSERT(Tag != ' GIB');
-    ASSERT(NumberOfBytes != 0);
     ExpCheckPoolIrqlLevel(PoolType, NumberOfBytes, NULL);
+
+    //
+    // Drivers do ask for nothing at times, and get a small block on Windows
+    //
+    if (NumberOfBytes == 0) NumberOfBytes = 1;
 
     //
     // ReactOS pool is executable: the no-execute types (NonPagedPoolNx and

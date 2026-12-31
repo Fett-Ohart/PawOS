@@ -117,6 +117,7 @@ typedef enum _PAWGUARD_COMMAND
     PawGuardForgetNotes,    /* Request.Path (as in the note), or empty for all of them */
     PawGuardNextBark,       /* Reply.Item: Level = PAWGUARD_BARK_, Path, Name = who started it. ERROR_NO_MORE_ITEMS */
     PawGuardAnswerBark,     /* Request.Id. Value: 0 = it's fine, 1 = stop it. Reply.Item if it was locked up. */
+    PawGuardSetLessMemory,  /* Request.Value: 1 = leave part of the rules out. Kept for the next start. */
 } PAWGUARD_COMMAND;
 
 typedef struct _PAWGUARD_CALL
@@ -148,6 +149,9 @@ typedef struct _PAWGUARD_REPLY
         ULONG Dog;
         ULONG Learn;
         ULONG LearnDays;                /* until the dog uses what it learned */
+        ULONG LessMemory;
+        ULONG Memory;                   /* what the scanner engines use now, in MB */
+        ULONG Loading;                  /* an engine is still reading its rules */
         PAWGUARD_COUNTS Counts;
     } Status;
     PAWGUARD_ITEM Item;

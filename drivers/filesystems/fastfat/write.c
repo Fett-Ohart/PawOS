@@ -583,6 +583,16 @@ Return Value:
         //
         //  We need to skip over any clean sectors at the start of the write.
         //
+#ifdef __REACTOS__
+        //  Two flushes can come here at once.  Each one takes the sectors off the
+        //  Mcb that it is going to write, so only one may look at a time.  Others
+        //  can still add sectors meanwhile.
+        //
+
+        ExAcquireFastMutex( &Vcb->DirtyFatWriteMutex );
+
+        //
+#endif
         //  Also check the two cases where there are no dirty fats in the
         //  desired write range, and complete them with success.
         //
@@ -603,6 +613,10 @@ Return Value:
 
             DebugTrace(0, DEBUG_TRACE_DEBUG_HOOKS,
                        "No dirty fat sectors in the write range.\n", 0);
+
+#ifdef __REACTOS__
+            ExReleaseFastMutex( &Vcb->DirtyFatWriteMutex );
+#endif
 
             FatCompleteRequest( IrpContext, Irp, STATUS_SUCCESS );
             return STATUS_SUCCESS;
@@ -719,7 +733,18 @@ Return Value:
                         //  and compute the start of the next dirty run.
                         //
 
+#ifdef __REACTOS__
+                        //  Somebody may have made it dirty since we looked at the
+                        //  run before it: then the next dirty run starts here.
+                        //
+
+                        if (CleanLbo != 0) {
+
+                            CleanByteCount = 0;
+                        }
+#else
                         NT_ASSERT (CleanLbo == 0);
+#endif
 
                         //
                         //  If the next dirty run starts beyond the desired
@@ -754,6 +779,20 @@ Return Value:
 
         WriteLength = (DirtyVbo + DirtyByteCount) - StartingDirtyVbo;
 
+#ifdef __REACTOS__
+        //
+        //  Set the sectors clean before the write, not after it.  Nothing
+        //  keeps others from changing FAT entries while we write, and what
+        //  they add to the Mcb meanwhile has to stay in there.
+        //
+
+        FatRemoveMcbEntry( Vcb, &Vcb->DirtyFatMcb,
+                           StartingDirtyVbo,
+                           WriteLength );
+
+        ExReleaseFastMutex( &Vcb->DirtyFatWriteMutex );
+#endif
+
         //
         // We must now assume that the write will complete with success,
         // and initialize our expected status in RaiseIosb.  It will be
@@ -779,9 +818,25 @@ Return Value:
 
             if ((ULONG)Vcb->Bpb.Fats > 2) {
 
+#ifdef __REACTOS__
+                IoRuns = ExAllocatePoolWithTag( PagedPool,
+                                                (ULONG)(Vcb->Bpb.Fats*sizeof(IO_RUN)),
+                                                TAG_IO_RUNS );
+
+                if (IoRuns == NULL) {
+
+                    FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb,
+                                    StartingDirtyVbo,
+                                    StartingDirtyVbo,
+                                    WriteLength );
+
+                    FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES );
+                }
+#else
                 IoRuns = FsRtlAllocatePoolWithTag( PagedPool,
                                                    (ULONG)(Vcb->Bpb.Fats*sizeof(IO_RUN)),
                                                    TAG_IO_RUNS );
+#endif
 
             } else {
 
@@ -819,6 +874,16 @@ Return Value:
                                   IoRuns );
 
             } _SEH2_FINALLY {
+
+#ifdef __REACTOS__
+                if (_SEH2_AbnormalTermination()) {
+
+                    FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb,
+                                    StartingDirtyVbo,
+                                    StartingDirtyVbo,
+                                    WriteLength );
+                }
+#endif
 
                 if (IoRuns != StackIoRuns) {
 
@@ -880,12 +945,20 @@ Return Value:
 
         if ( NT_SUCCESS( Status = Irp->IoStatus.Status )) {
 
+#ifndef __REACTOS__
             FatRemoveMcbEntry( Vcb, &Vcb->DirtyFatMcb,
                                StartingDirtyVbo,
                                WriteLength );
+#endif
 
         } else {
 
+#ifdef __REACTOS__
+            FatAddMcbEntry( Vcb, &Vcb->DirtyFatMcb,
+                            StartingDirtyVbo,
+                            StartingDirtyVbo,
+                            WriteLength );
+#endif
             FatNormalizeAndRaiseStatus( IrpContext, Status );
         }
 

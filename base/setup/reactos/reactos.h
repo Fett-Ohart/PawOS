@@ -233,6 +233,12 @@ ConvertNtPathToWin32Path(
 
 /* besidepage.c */
 
+BOOL
+GetDriveModel(
+    _In_ ULONG DiskNumber,
+    _Out_writes_z_(cchModel) PSTR Model,
+    _In_ ULONG cchModel);
+
 INT_PTR
 CALLBACK
 BesideDlgProc(

@@ -54,6 +54,7 @@ MachInit(const char *CmdLine)
     MachVtbl.GetExtendedBIOSData = UefiGetExtendedBIOSData;
     MachVtbl.GetFloppyCount = UefiGetFloppyCount;
     MachVtbl.DiskReadLogicalSectors = UefiDiskReadLogicalSectors;
+    MachVtbl.DiskWriteReserved = UefiDiskWriteReserved;
     MachVtbl.DiskGetDriveGeometry = UefiDiskGetDriveGeometry;
     MachVtbl.DiskGetCacheableBlockCount = UefiDiskGetCacheableBlockCount;
     MachVtbl.GetTime = UefiGetTime;

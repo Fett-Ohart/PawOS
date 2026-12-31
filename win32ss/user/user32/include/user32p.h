@@ -139,4 +139,8 @@ BOOL WINAPI UpdatePerUserImmEnabling(VOID);
 VOID APIENTRY CliImmInitializeHotKeys(DWORD dwAction, HKL hKL);
 VOID IntLoadPreloadKeyboardLayouts(VOID);
 
+/* pawicons.c */
+PBYTE PawIcons_Find(_In_reads_bytes_(*BitsSize) const BYTE *Bits, _Inout_ PDWORD BitsSize);
+DWORD PawIcons_TagName(_Inout_updates_(Room) PWSTR Name, _In_ DWORD Length, _In_ DWORD Room);
+
 /* EOF */

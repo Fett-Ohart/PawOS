@@ -1148,8 +1148,10 @@ PDO_Dispatch(
             return PDO_HandleInternalDeviceControl(DeviceObject, Irp);
         case IRP_MJ_POWER:
             return PDO_HandlePower(DeviceObject, Irp);
+        case IRP_MJ_READ:
+        case IRP_MJ_WRITE:
         case IRP_MJ_DEVICE_CONTROL:
-            /* Nobody above wanted it, or they are gone and a program still has the device open */
+            /* Comes here once the function driver is gone, but a program still has the device open */
             Status = STATUS_INVALID_DEVICE_REQUEST;
             Irp->IoStatus.Status = Status;
             Irp->IoStatus.Information = 0;
