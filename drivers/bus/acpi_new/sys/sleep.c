@@ -134,6 +134,25 @@ UacpiNtPrepareForSleep(
 
     /* Nothing may be frozen mid AML holding an interpreter or EC lock */
     uacpi_kernel_wait_for_work_completion();
+
+    /*
+     * The kernel does not take the HAL's power state handlers yet, so nobody
+     * else writes SLP_TYP for soft off. This IRP is the last one of a shutdown:
+     * the file systems are flushed and every other device is already told.
+     */
+    if ((Target == UACPI_SLEEP_STATE_S5) &&
+        (ShutdownType != PowerActionShutdownReset))
+    {
+        ULONG_PTR Flags = __readeflags();
+
+        _disable();
+        UacpiStatus = uacpi_enter_sleep_state(UACPI_SLEEP_STATE_S5);
+
+        /* Only reached when the power did not go off */
+        __writeeflags(Flags);
+        DPRINT1("uACPI-NT: entering S5 failed: %s\n",
+                uacpi_status_to_string(UacpiStatus));
+    }
 }
 
 NTSTATUS
