@@ -37,6 +37,7 @@
 @ cdecl -ret64 RoundingDivide(int64 int64)
 ;;;;
 @ cdecl IsPartitionActive(ptr)          ## -private
+@ cdecl IsEfiSystemPartition(ptr)       ## -private
 @ cdecl SelectPartition(ptr long long)
 
 ;; partinfo

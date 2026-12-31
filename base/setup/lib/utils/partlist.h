@@ -78,6 +78,16 @@ typedef struct _PARTENTRY
 
     BOOLEAN LogicalPartition;
 
+    /* Valid only for partitions on GPT disks. PartitionType then holds the MBR
+     * type closest in meaning, see GptTypeToMBRPartitionType(). */
+    struct
+    {
+        GUID PartitionType;
+        GUID PartitionId;
+        ULONGLONG Attributes;
+        WCHAR Name[36];
+    } Gpt;
+
     /* Partition is partitioned disk space */
     BOOLEAN IsPartitioned;
 
@@ -138,13 +148,19 @@ typedef struct _DISKENTRY
     BOOLEAN NewDisk; /* If TRUE, the disk is uninitialized */
     PARTITION_STYLE DiskStyle;  /* MBR/GPT-partitioned disk, or uninitialized disk (RAW) */
 
+    /* The style the disk really has now. If it is not the same as DiskStyle,
+     * the disk gets initialized anew when the partitions are written. */
+    PARTITION_STYLE OnDiskStyle;
+
     UNICODE_STRING DriverName;
 
+    /* The partition table of an MBR disk. A GPT disk doesn't use this:
+     * everything needed is in its partition entries. */
     PDRIVE_LAYOUT_INFORMATION LayoutBuffer;
-    // TODO: When adding support for GPT disks:
-    // Use PDRIVE_LAYOUT_INFORMATION_EX which indicates whether
-    // the disk is MBR, GPT, or unknown (uninitialized).
-    // Depending on the style, either use the MBR or GPT partition info.
+
+    /* Valid only for GPT disks */
+    GUID GptDiskId;
+    ULONGLONG GptEndSector; /* First sector past the space usable for partitions */
 
     LIST_ENTRY PrimaryPartListHead; /* List of primary partitions */
     LIST_ENTRY LogicalPartListHead; /* List of logical partitions (Valid only for MBR-partitioned disks) */
@@ -195,6 +211,16 @@ typedef struct _PARTLIST
 
 /* Defines system type for MBR showing that a GPT is following */
 #define EFI_PMBR_OSTYPE_EFI 0xEE
+
+/* MBR type of the EFI system partition */
+#define PARTITION_EFI_SYSTEM 0xEF
+
+/* Size of the EFI system partition we make. FAT32 on a disk with
+ * 4096-byte sectors is not possible below 260 MB. */
+#define EFI_SYSTEM_PARTITION_SIZE   (260ULL * 1024 * 1024)
+
+/* The largest number of partitions that every GPT has room for */
+#define GPT_MAX_PARTITIONS  128
 
 #include <pshpack1.h>
 
@@ -282,6 +308,27 @@ IsSuperFloppy(
 BOOLEAN
 IsPartitionActive(
     IN PPARTENTRY PartEntry);
+
+/* TRUE when this computer was started by EFI firmware instead of a BIOS */
+BOOLEAN
+NTAPI
+IsEfiFirmware(VOID);
+
+/* TRUE for the partition that EFI firmware starts from */
+BOOLEAN
+IsEfiSystemPartition(
+    _In_ PPARTENTRY PartEntry);
+
+/* What to give to LookupPartitionTypeString() */
+#define GetPartEntryType(PartEntry) \
+    (((PartEntry)->DiskEntry->DiskStyle == PARTITION_STYLE_GPT) \
+        ? (PVOID)&(PartEntry)->Gpt.PartitionType : (PVOID)&(PartEntry)->PartitionType)
+
+PPARTENTRY
+NTAPI
+CreateEfiSystemPartition(
+    _In_ PPARTLIST List,
+    _In_ PPARTENTRY InstallPartition);
 
 PPARTLIST
 NTAPI

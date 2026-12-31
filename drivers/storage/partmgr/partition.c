@@ -158,6 +158,15 @@ PartitionHandleStartDevice(
         return status;
     }
 
+    // GPT disks have housekeeping partitions (the firmware's system partition,
+    // reserved and recovery ones). MountMgr would give them drive letters,
+    // so only tell it about the ones that are for the user's data.
+    if (fdoExtension->DiskData.PartitionStyle == PARTITION_STYLE_GPT &&
+        !IsEqualGUID(&PartExt->Gpt.PartitionType, &PARTITION_BASIC_DATA_GUID))
+    {
+        return STATUS_SUCCESS;
+    }
+
     status = IoRegisterDeviceInterface(PartExt->DeviceObject,
                                        &GUID_DEVINTERFACE_VOLUME,
                                        NULL,

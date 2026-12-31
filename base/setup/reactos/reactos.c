@@ -1640,6 +1640,20 @@ FsVolCallback(
          * If none, don't format it. */
         VolCreate = FindVolCreateInTreeByVolume(UiContext.hPartList,
                                                 FmtInfo->Volume);
+        if (!VolCreate && FmtInfo->Volume->PartEntry &&
+            IsEfiSystemPartition(FmtInfo->Volume->PartEntry))
+        {
+            /* The user doesn't get to see the EFI system partition we made.
+             * The firmware wants FAT there. */
+            static VOL_CREATE_INFO EfiVolCreate;
+
+            RtlZeroMemory(&EfiVolCreate, sizeof(EfiVolCreate));
+            EfiVolCreate.Volume = FmtInfo->Volume;
+            StringCchCopyW(EfiVolCreate.FileSystemName, _countof(EfiVolCreate.FileSystemName), L"FAT32");
+            EfiVolCreate.MediaFlag = FMIFS_HARDDISK;
+            EfiVolCreate.QuickFormat = TRUE;
+            VolCreate = &EfiVolCreate;
+        }
         if (!VolCreate)
             return FSVOL_SKIP;
         ASSERT(VolCreate->Volume == FmtInfo->Volume);

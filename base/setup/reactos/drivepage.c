@@ -419,21 +419,21 @@ FormatDlgProcWorker(
                 /* In unattended mode, preselect the file system */
                 switch (SetupData.USetupData.FsType)
                 {
-                    /* 1 is for BtrFS */
-                    case 1:
-                        DefaultFs = L"BTRFS";
+                    /* 0 is for FAT */
+                    case 0:
+                        DefaultFs = L"FAT";
                         break;
 
-                    /* If we don't understand input, default to FAT */
+                    /* 1 is for BtrFS, which is also the default */
                     default:
-                        DefaultFs = L"FAT";
+                        DefaultFs = L"BTRFS";
                         break;
                 }
             }
             else
             {
-                /* By default select the "FAT" file system */
-                DefaultFs = L"FAT";
+                /* By default select the "BTRFS" file system */
+                DefaultFs = L"BTRFS";
             }
 
             /* Retrieve the selected volume and create information */
@@ -917,7 +917,7 @@ GetPartitionTypeString(
     {
         /* Do the table lookup */
         PCSTR Description = LookupPartitionTypeString(PartEntry->DiskEntry->DiskStyle,
-                                                      &PartEntry->PartitionType);
+                                                      GetPartEntryType(PartEntry));
         if (Description)
         {
             StringCchCopyA(strBuffer, cchBuffer, Description);
@@ -1621,6 +1621,45 @@ DoDeletePartition(
 }
 
 
+/**
+ * @brief
+ * Tells whether PawOS may go on the given disk region. This is what keeps a
+ * quick click on "Next" from putting it on the partition that starts the
+ * computer, or on somebody's Windows drive.
+ **/
+static BOOL
+CanInstallOnPartition(
+    _In_ PSETUPDATA pSetupData,
+    _In_ PPARTITEM PartItem)
+{
+    PPARTENTRY PartEntry = PartItem->PartEntry;
+    ULONGLONG SizeInMB = GetPartEntrySizeInBytes(PartEntry) / (1024 * 1024);
+
+    /* Too small? (~0: the needed size is not known) */
+    if (pSetupData->USetupData.RequiredPartitionDiskSpace != ~0 &&
+        SizeInMB < pSetupData->USetupData.RequiredPartitionDiskSpace)
+    {
+        return FALSE;
+    }
+
+    if (!PartEntry->IsPartitioned)
+        return (PartitionCreateChecks(PartEntry, 0ULL, 0) == NOT_AN_ERROR);
+
+    if (!PartEntry->Volume || IsEfiSystemPartition(PartEntry))
+        return FALSE;
+
+    /* We cannot live on NTFS. The user has to ask for formatting it first */
+    if (PartEntry->Volume->FormatState == Formatted &&
+        _wcsicmp(PartEntry->Volume->Info.FileSystem, L"NTFS") == 0 &&
+        !(PartItem->VolCreate && *PartItem->VolCreate->FileSystemName) &&
+        !(pSetupData->bUnattend && pSetupData->USetupData.FormatPartition))
+    {
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
 static BOOLEAN
 SelectInstallPartition(
     _In_ PSETUPDATA pSetupData,
@@ -1647,6 +1686,9 @@ SelectInstallPartition(
         return FALSE; // Fail
     PartEntry = PartItem->PartEntry;
     ASSERT(PartEntry);
+
+    if (!CanInstallOnPartition(pSetupData, PartItem))
+        return FALSE; // Fail
 
     /*
      * Check whether the user wants to install ReactOS on a disk that
@@ -1703,15 +1745,6 @@ SelectInstallPartition(
     // ASSERT(PartEntry != PartEntry->DiskEntry->ExtendedPartition);
     ASSERT(!IsContainerPartition(PartEntry->PartitionType));
     ASSERT(PartEntry->Volume);
-
-#if 0 // TODO: Implement!
-    if (!IsPartitionLargeEnough(PartEntry))
-    {
-        MUIDisplayError(ERROR_INSUFFICIENT_PARTITION_SIZE, Ir, POPUP_WAIT_ANY_KEY,
-                        USetupData.RequiredPartitionDiskSpace);
-        return FALSE; // Fail
-    }
-#endif
 
     /* Force formatting only if the partition doesn't have a volume (may or may not be formatted) */
     if (PartEntry->Volume &&
@@ -1901,6 +1934,7 @@ DriveDlgProc(
 
             case IDC_PARTFORMAT:
             {
+                HTLITEM hItem;
                 PPARTITEM PartItem;
                 PPARTENTRY PartEntry;
                 INT_PTR ret;
@@ -1930,6 +1964,14 @@ DriveDlgProc(
                                       hwndDlg,
                                       FormatDlgProc,
                                       (LPARAM)&PartCreateCtx);
+
+                /* A partition that was no good for installing may be now:
+                 * reselect it so that the "Next" button is up-to-date */
+                if (GetSelectedPartition(hList, &hItem))
+                {
+                    TreeList_SetItemState(hList, hItem, 0, TVIS_SELECTED);
+                    TreeList_SetItemState(hList, hItem, TVIS_SELECTED, TVIS_SELECTED);
+                }
                 DBG_UNREFERENCED_PARAMETER(ret);
                 break;
             }
@@ -2132,7 +2174,7 @@ DriveDlgProc(
 
                         // TODO: In the future: first test needs to be augmented with:
                         // (... && PartEntry->Volume->IsSimpleVolume)
-                        if ((PartEntry->IsPartitioned && PartEntry->Volume) || CanBePartitioned)
+                        if (CanInstallOnPartition(pSetupData, PartItem))
                         {
                             // ASSERT(PartEntry != PartEntry->DiskEntry->ExtendedPartition);
                             ASSERT(!IsContainerPartition(PartEntry->PartitionType));
