@@ -14,5 +14,5 @@ The Witcher 3: needs about 50 GB, and a real graphics card. BEFORE you download,
 
 Undo: 5-take-the-parts-out removes what 2-play put next to a game. Then delete C:\GameKit.
 
-What's inside, all open source: Mesa (MIT, changed by us), libdrm (MIT, changed by us), LLVM (Apache-2.0 with exception), Vulkan loader (Apache-2.0, changed by us), DXVK (zlib), VKD3D-Proton (LGPL-2.1), Wine's Visual C++, XAudio2 and XInput libraries (LGPL-2.1 or later, three of them with one name changed), GCC's libraries (GPL with runtime exception), libxml2, zlib, zstd, libffi, libiconv, libintl, tre, SPIRV-Tools. Nothing from Microsoft.
+What's inside, all open source: Mesa (MIT, changed by us), libdrm (MIT, changed by us), LLVM (Apache-2.0 with exception), Vulkan loader (Apache-2.0, changed by us), DXVK (zlib, changed by us), VKD3D-Proton (LGPL-2.1), Wine's Visual C++, XAudio2 and XInput libraries (LGPL-2.1 or later, changed by us), GCC's libraries (GPL with runtime exception), libxml2, zlib, zstd, libffi, libiconv, libintl, tre, SPIRV-Tools. Nothing from Microsoft.
 Sources: https://github.com/Fett-Ohart/PawOS (folder modules/pawos3d), mesa3d.org, dri.freedesktop.org/libdrm, llvm.org, github.com/KhronosGroup/Vulkan-Loader, github.com/doitsujin/dxvk, github.com/HansKristian-Work/vkd3d-proton, winehq.org, packages.msys2.org
