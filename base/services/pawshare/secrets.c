@@ -99,7 +99,8 @@ void ps_cmac(const uint8_t key[16], const uint8_t *data, size_t size,
              uint8_t mac[16])
 {
     aes128_key k;
-    uint8_t sub[16] = { 0 }, last[16] = { 0 };
+    /* Not straight into mac: that often lies inside data */
+    uint8_t sub[16] = { 0 }, last[16] = { 0 }, sum[16] = { 0 };
     static const uint8_t zero[16];
     size_t blocks = size ? (size - 1) / 16 : 0, rest = size - blocks * 16;
     int i, turn, carry;
@@ -118,9 +119,9 @@ void ps_cmac(const uint8_t key[16], const uint8_t *data, size_t size,
         last[rest] = 0x80;
     for (i = 0; i < 16; i++)
         last[i] ^= sub[i];
-    memset(mac, 0, 16);
-    aes128_cbc_mac(&k, mac, data, blocks);
-    aes128_cbc_mac(&k, mac, last, 1);
+    aes128_cbc_mac(&k, sum, data, blocks);
+    aes128_cbc_mac(&k, sum, last, 1);
+    memcpy(mac, sum, 16);
     ps_wipe(&k, sizeof(k));
 }
 

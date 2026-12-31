@@ -19,6 +19,7 @@
 #include "secrets.h"
 #include "compat.h"
 #include "aes128ccm.h"
+#undef close    /* compat.h makes it closesocket */
 
 #define FRAME_FIRST     0x10000u        /* before signing in */
 #define IO_MAX          0x100000u       /* one read or write */
@@ -222,7 +223,7 @@ static unsigned length16(const uint16_t *s)
         n++;
     return n;
 }
-static uint16_t small(uint16_t c)
+static uint16_t lower(uint16_t c)
 {
     return (c >= 'A' && c <= 'Z') ||
            (c >= 0xc0 && c <= 0xde && c != 0xd7) ? (uint16_t)(c + 32) : c;
@@ -233,14 +234,14 @@ static int same_name(const uint16_t *a, unsigned an, const uint16_t *b,
     if (an != bn)
         return 0;
     while (an--)
-        if (small(*a++) != small(*b++))
+        if (lower(*a++) != lower(*b++))
             return 0;
     return 1;
 }
 static int is_text(const uint16_t *a, unsigned n, const char *text)
 {
     for (; n && *text; n--, a++, text++)
-        if (small(*a) != (uint8_t)*text)
+        if (lower(*a) != (uint8_t)*text)
             return 0;
     return !n && !*text;
 }
@@ -287,7 +288,7 @@ static int fits(const uint16_t *p, unsigned pn, const uint16_t *n, unsigned nn)
             star = i++;
             mark = j;
         } else if (i < pn && (p[i] == '?' || p[i] == '>' ||
-                   (p[i] == '"' && n[j] == '.') || small(p[i]) == small(n[j]))) {
+                   (p[i] == '"' && n[j] == '.') || lower(p[i]) == lower(n[j]))) {
             i++;
             j++;
         } else if (star != ~0u) {

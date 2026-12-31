@@ -9,6 +9,7 @@
  */
 
 #include "precomp.h"
+#include <firewall.h>
 
 #include <ntifs.h>
 #include <receive.h>
@@ -901,6 +902,7 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
     else if (!Context->Adapter->CompletingReset)
     {
         /* Clear IP configuration */
+        FwAddressGone(Interface);
         Interface->Unicast = DefaultMask;
         Interface->Netmask = DefaultMask;
         Interface->Broadcast = DefaultMask;

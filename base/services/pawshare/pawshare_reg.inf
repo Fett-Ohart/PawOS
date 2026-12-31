@@ -1,0 +1,10 @@
+; Shares folders with the home network. Start=3: nothing runs or listens until
+; somebody shares a folder, see settings.c
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\pawshare","DisplayName",0x00000000,"Folder Sharing"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawshare","Description",0x00000000,"Lets other computers in your home open the folders you share. Runs only while a folder is shared."
+HKLM,"SYSTEM\CurrentControlSet\Services\pawshare","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\pawshare","ImagePath",0x00020000,"%SystemRoot%\system32\pawshare.exe"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawshare","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawshare","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\pawshare","Type",0x00010001,0x00000010
