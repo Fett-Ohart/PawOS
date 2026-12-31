@@ -3513,7 +3513,7 @@ static LRESULT PROPSHEET_Paint(HWND hwnd, HDC hdcParam)
             SelectObject(hdcSrc, hbmp);
         }
 
-	clrOld = SetTextColor (hdc, 0x00000000);
+	clrOld = SetTextColor (hdc, GetSysColor(COLOR_WINDOWTEXT));
 	oldBkMode = SetBkMode (hdc, TRANSPARENT); 
 
 	if (flags & PSP_USEHEADERTITLE) {

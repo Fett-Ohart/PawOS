@@ -747,6 +747,7 @@ public:
 
     VOID HideStartMenu()
     {
+        PawStart_Hide();
         m_StartMenuPopup->OnSelect(MPOS_CANCELLEVEL);
     }
 
@@ -1930,6 +1931,14 @@ ChangePos:
 
             if (m_StartButton.GetWindowRect((RECT*) &rcExclude))
             {
+                /* PawOS: the two column menu, unless the classic one is chosen */
+                if (PawStart_IsWanted())
+                {
+                    m_StartButton.SendMessageW(BM_SETSTATE, TRUE, 0);
+                    if (PawStart_Show(this, (RECT*) &rcExclude, m_Position))
+                        return;
+                }
+
                 switch (m_Position)
                 {
                 case ABE_BOTTOM:
@@ -3111,6 +3120,12 @@ HandleTrayContextMenu:
 
     LRESULT OnOpenStartMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
+        if (PawStart_IsOpen())
+        {
+            PawStart_Hide();
+            return TRUE;
+        }
+
         HWND hwndStartMenu;
         HRESULT hr = IUnknown_GetWindow(m_StartMenuPopup, &hwndStartMenu);
         if (FAILED_UNEXPECTEDLY(hr))

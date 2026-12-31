@@ -423,3 +423,18 @@ find: science
 web: internet
 chip: drivers
 games: games
+
+[base/shell/explorer/res/ico]
+open: 100 101
+printer: 102
+computer: 103 205
+printer+warn: 104
+orb: 107
+bin: 108
+info: 109
+warn: 110
+stop: 111
+folder: 252
+web: 253
+mail: 254 256
+paws: 257

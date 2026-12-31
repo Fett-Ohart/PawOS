@@ -28,6 +28,10 @@ static UINT ErrorBox(HWND hWnd, UINT Error)
 
 static void resize_frame_rect(HWND hWnd, PRECT prect)
 {
+    /* The frame can still get a size after its child is gone, when a theme takes back its window shape */
+    if (!g_pChildWnd)
+        return;
+
     if (IsWindowVisible(hStatusBar))
     {
         RECT rt;
