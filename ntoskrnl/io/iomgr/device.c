@@ -538,6 +538,7 @@ IopDereferenceDeviceObject(IN PDEVICE_OBJECT DeviceObject,
 {
     ULONG ExtensionFlags;
     LONG ReferenceCount;
+    BOOLEAN KeepObject;
     KIRQL OldIrql;
 
     /* Sanity check */
@@ -547,13 +548,20 @@ IopDereferenceDeviceObject(IN PDEVICE_OBJECT DeviceObject,
     /*
      * Dereference the device. This and IoDeleteDevice decide under the
      * database lock, so that only one of them unloads the device.
+     *
+     * With the last reference gone, the PnP manager may remove an unplugged
+     * device on another thread at once, so keep the object until we are done.
      */
     OldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
     ReferenceCount = InterlockedDecrement(&DeviceObject->ReferenceCount);
     ExtensionFlags = IoGetDevObjExtension(DeviceObject)->ExtensionFlags;
+    KeepObject = (ReferenceCount == 0) &&
+                 (ExtensionFlags & (DOE_REMOVE_PENDING | DOE_DELETE_PENDING));
+    if (KeepObject)
+        ObReferenceObject(DeviceObject);
     KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, OldIrql);
 
-    if (ReferenceCount != 0)
+    if (!KeepObject)
         return;
 
     /* A surprise-removed device may be waiting for its last handle to be closed */
@@ -566,6 +574,8 @@ IopDereferenceDeviceObject(IN PDEVICE_OBJECT DeviceObject,
         /* Unload it */
         IopUnloadDevice(DeviceObject);
     }
+
+    ObDereferenceObject(DeviceObject);
 }
 
 VOID
