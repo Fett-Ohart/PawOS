@@ -69,6 +69,11 @@ NT asks `video_glue.c` for the screen sizes. Those come from Linux's driver, whi
 NT picks one, `kernel/drm.c` asks Linux's graphics core to show a piece of picture memory in that size, just as Linux's own text
 console would. NT maps that memory, and its `framebuf.dll` draws into it with the processor. No 3D and no speed-up yet.
 
+Every monitor that the card can feed at once (four at most) is a "screen": a `\Device\VideoN` of its own for NT, with its own settings, sizes and picture
+memory. Which socket belongs to which screen can change: a monitor gets the screen it had before, but if NT's picture is on a screen whose cable is out,
+a monitor that is there takes over. So there is always something to look at. When NT stops using a screen, it goes off, or black if its picture is in
+the card's own memory, because that could move while it is off.
+
 To use it: `cmake -DGRAFT_BOCHS=ON`. Then `lxbochs.sys` takes the card and ReactOS's own `bochsmp` stays out of the build.
 
 ## How a program talks to the card
@@ -152,7 +157,7 @@ It also holds two pretend Intel chips with screens: see [intel-count.md](intel-c
 
 - 64-bit builds with GCC only, on a Linux PC that has its own gcc, ld and Python 3. The folder is skipped for 32-bit and for Microsoft's compiler.
 - Programs can open the card, and `tests/draw.c` draws in 3D by hand, but no 3D library (Mesa) uses it yet. Two programs can share pictures and fences as handles, 32-bit programs work.
-- Graphics: no 3D, no hardware cursor, no sleep, one screen, 32-bit colour only.
+- Graphics: no 3D, no hardware cursor, no sleep, 32-bit colour only.
 - Firmware files: the newer translator reads them from `system32\drivers\firmware`, the network driver's older one always says "not found". Two card versions (82551 revisions 15 and 16) need one and won't
   start. The others only lose a speed-up.
 - Sleep and wake, waking the PC over the network, jumbo frames, checksum offload, more than one interrupt per card.

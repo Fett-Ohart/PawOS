@@ -52,6 +52,13 @@ struct card {
 };
 #define for_each_screen(s, c) for (s = (c)->screen; s < (c)->screen + (c)->screens; s++)
 
+/* A laptop's own panel can do one size only, but the card stretches smaller pictures to it. Linux leaves it to programs to know that */
+static bool is_panel(struct drm_connector *con)
+{
+	return con->connector_type == DRM_MODE_CONNECTOR_eDP || con->connector_type == DRM_MODE_CONNECTOR_LVDS || con->connector_type == DRM_MODE_CONNECTOR_DSI;
+}
+static const struct { u16 width, height; } smaller[] = { { 1920, 1080 }, { 1680, 1050 }, { 1600, 900 }, { 1360, 768 }, { 1280, 720 }, { 1024, 768 }, { 800, 600 } };
+
 /* The size of NT's picture, or else the largest that fits into it: then the monitor shows the upper left part */
 static struct drm_display_mode *fitting(struct screen *s)
 {
@@ -65,7 +72,8 @@ static struct drm_display_mode *fitting(struct screen *s)
 		if (m->hdisplay > s->width || m->vdisplay > s->height) continue;
 		if (!best || m->hdisplay * m->vdisplay > best->hdisplay * best->vdisplay) best = m;
 	}
-	if (best) best = drm_mode_duplicate(drm, best);
+	if (is_panel(s->con) && !(best && best->hdisplay == s->width && best->vdisplay == s->height)) best = drm_cvt_mode(drm, s->width, s->height, 60, false, false, false);
+	else if (best) best = drm_mode_duplicate(drm, best);
 	mutex_unlock(&drm->mode_config.mutex);
 	return best;
 }
@@ -343,7 +351,8 @@ BORDER int kpi_drm_modes(void *kpi, struct kpi_mode *list, int max)
 	struct screen *s = kpi;
 	struct card *c = s->card;
 	struct drm_display_mode *m;
-	int n = 0;
+	u32 w = 0, h = 0;
+	int i, n = 0;
 
 	mutex_lock(&c->lock);
 	if (!s->here) goto out;
@@ -352,7 +361,12 @@ BORDER int kpi_drm_modes(void *kpi, struct kpi_mode *list, int max)
 		u32 pitch = graft_picture_pitch(m->hdisplay);
 		if (s->mem && (u64)pitch * m->vdisplay > s->size) continue; /* a bigger monitor came later */
 		if (n < max) list[n++] = (struct kpi_mode){ m->hdisplay, m->vdisplay, drm_mode_vrefresh(m), pitch };
+		w = max(w, (u32)m->hdisplay);
+		h = max(h, (u32)m->vdisplay);
 	}
+	for (i = 0; is_panel(s->con) && i < ARRAY_SIZE(smaller); i++)
+		if (n < max && smaller[i].width < w && smaller[i].height < h)
+			list[n++] = (struct kpi_mode){ smaller[i].width, smaller[i].height, 60, graft_picture_pitch(smaller[i].width) };
 	mutex_unlock(&c->drm->mode_config.mutex);
 out:
 	mutex_unlock(&c->lock);
