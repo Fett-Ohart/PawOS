@@ -29,6 +29,7 @@ Fifth and sixth: `lxxe.sys` and `lxi915.sys`, Linux's two drivers for Intel grap
 | `include/graft/linuxkpi.h` | The Linux words the drivers know: types, locks, registers, packets | ours |
 | `include/graft/host.h` | The border. The only file both the Linux side and the NT side may read | ours |
 | `core/linuxkpi.c` | The Linux functions behind those words | ours |
+| `core/interrupt_nt.c` | A card's interrupts, as messages or over the wire, for both frames | ours |
 | `core/host_nt.c` | Memory, timers and deferred work from the NT kernel | ours |
 | `ndis/ndis_glue.c` | Makes a Linux network driver look like a normal NT one (NDIS 5) | ours |
 | `tools/elf2coff.py` | Turns what the Linux compiler makes into an object file our linker takes | ours |

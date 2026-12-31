@@ -16,7 +16,8 @@ Linux has two drivers for Intel graphics and both are here, because together the
 
 ## The pretend chip
 
-QEMU has no Intel graphics, so we made one: `tests/pretend/pawintel.c`, a Comet Lake (10th generation laptops) with one HDMI screen. It has registers that remember,
+QEMU has no Intel graphics, so we made one: `tests/pretend/pawintel.c`, a Comet Lake (10th generation laptops) with one HDMI screen, or a laptop's
+built-in one (`laptop=on,screen=off`, with the table a laptop's BIOS leaves behind). It has registers that remember,
 the page table, the frame clock with its interrupts, and a screen that asks "who are you?" gets a real answer. What the driver tells it to show, QEMU shows.
 With `work=on` its engines follow the driver's orders and report back; they draw nothing. To build it: put the file into QEMU's `hw/misc`, add
 `system_ss.add(when: 'CONFIG_PCI', if_true: files('pawintel.c'))` to the `meson.build` there (made with QEMU 8.2.2), then
@@ -26,9 +27,14 @@ What it showed on December 31, 2026, four processors:
 
 - **`lxi915` shows a picture.** With the option `graft.picture=1` a paw appears on the pretend screen, 1680x1050. Started and stopped five times like that.
   The picture is in the PC's own memory, in pieces, written past the processor's cache (`kernel/families/intel/i915/picture.c`).
+- **PawOS's whole desktop runs on it**, with `lxi915v.sys`, the same driver in the frame for NT's screens: 1920x1080 on the built-in screen with four
+  processors, 1680x1050 over HDMI with one. Plain picture only, no 3D.
+- **A laptop's built-in screen lights up:** the driver finds the BIOS's table (VBT), powers the panel up in the right order and agrees on a speed with it.
+  Four starts and stops, four processors.
 - The driver's own start-up checks pass: it fills all four engines' contexts, sends orders through its own page tables and gets the interrupts.
 - The memory a BIOS sets aside for the chip is found.
-- **Not tried, because the pretend chip can't or doesn't yet:** a laptop's built-in screen, DisplayPort, drawing, sleep, firmware. `xe` hasn't met it, it wants newer chips.
+- **Intel's real firmware for the screen's sleep states (DMC) loads**, from linux-firmware 20261224, read from a folder of our choice (`firmware_class.path=D:/fw`).
+- **Not tried, because the pretend chip can't or doesn't yet:** DisplayPort on the outside, drawing, sleep, the chip's own scheduler (GuC). `xe` hasn't met it, it wants newer chips.
 
 It is an imitation by the same hands that made the translator, so a real chip will find things it doesn't.
 
@@ -36,7 +42,10 @@ It is an imitation by the same hands that made the translator, so a real chip wi
 
     python3 tools/new-linux.py try LINUX --with-xe        (or --with-i915)
     python3 tools/new-linux.py join LINUX /some/where/xe.obj
-    cmake ... -DGRAFT_XE=/some/where/xe.obj -DGRAFT_I915=/some/where/i915.obj    then    ninja lxxe lxi915
+    cmake ... -DGRAFT_XE=/some/where/xe.obj -DGRAFT_I915=/some/where/i915.obj    then    ninja lxxe lxi915 lxxev lxi915v
+
+The two with a `v` are for NT's screens: a service in the group Video, with `framebuf` as its display driver. The other two are for trying out by hand.
+`tools/disc-swap.py` puts a driver and a changed registry on a copy of a PawOS disc.
 
 `GRAFT_WORK` must be another folder for each of the two. `xe` borrows the screen code of `i915` and builds it with other settings, so the same file
 is compiled twice, once for each. Run `new-linux.py settings LINUX` first: it also has Linux make two headers that `xe` needs.
@@ -50,12 +59,12 @@ What only Intel needs is in `kernel/families/intel/`. `missing.c` there lists wh
 
 ## What a first picture needs
 
-Read in the drivers' code, nothing tried.
+Read in the drivers' code; what works has only met the pretend chip.
 
 | What | State here |
 |---|---|
-| The table of the laptop's screen (VBT). On UEFI PCs the BIOS leaves it in memory and points to it in the chip's PCI settings (0xFC) | Linux finds it with ACPI's help (`intel_opregion.c`), and ACPI is off here. To do |
-| The memory the BIOS set aside for graphics | looked up the way Linux does at its start, not seen running |
+| The table of the laptop's screen (VBT). On UEFI PCs the BIOS leaves it in memory and points to it in the chip's PCI settings (0xFC) | Works on the pretend laptop |
+| The memory the BIOS set aside for graphics | Found on the pretend chip |
 | Firmware from linux-firmware: `i915/` and `xe/`, for the screen's sleep states (DMC), the chip's scheduler (GuC) and video (HuC) | Goes to `system32\drivers\firmware`, licence beside it. Without DMC there is still a picture. `xe` can't do without GuC |
-| A frame that shows the picture to NT | `video/video_glue.c`, now used by `lxbochs`. To do |
+| A frame that shows the picture to NT | `video/video_glue.c`, works |
 | Switching the chip off to save power | says no, it stays on |

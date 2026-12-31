@@ -294,7 +294,10 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no Intel graphics (QEMU h
   test firmware file). `lxvgem` three starts and stops, and the door test on four processors: 9,512 right, 0 wrong. AMD's and NVIDIA's drivers weren't built again.
 - Once more after joining with the NVIDIA and network threads: door test 12,100 right, 0 wrong, `lxedu` as before, `lxxe` 3 of 3.
 - Two new options for every driver: `graft.talkative=1` writes Linux's debug messages to the log too, `graft.picture=1` shows a paw while a graphics driver runs as a plain service.
-- `video_glue.c` can now give NT a picture that isn't in one piece of real memory. Only built so far, not run.
+- `video_glue.c` can now give NT a picture that isn't in one piece of real memory, takes interrupts (messages first, the wire otherwise) and reads the
+  driver's options. The interrupt code moved to `core/interrupt_nt.c`, for both frames. Afterwards PawOS's desktop ran on `lxi915v` (pretend laptop screen
+  1920x1080 with four processors, pretend HDMI 1680x1050 with one) and on `lxbochs`; `lxi915` 4 of 4 with the laptop screen, `lxxe` 3 of 3, `lxvgem` 3 of 3,
+  `lxedu` as before. `lxxev` is only built. AMD's and NVIDIA's drivers must be joined again, `kernel/drm.c` changed.
 - New words for everybody, for now only read: groups of interrupt numbers a driver hands out itself (`irq_alloc_descs`), `platform_device_alloc`, `vmap_pfn`,
   `apply_to_page_range`. A program's call into a driver now has a stand-in for `current->mm`, so a driver that looks there doesn't crash.
 

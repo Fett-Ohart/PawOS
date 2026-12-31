@@ -14,9 +14,13 @@
 
 #define MAX_MODES 64
 
+static void *Driver; /* NT's driver object */
+static char Options[256];
+
 typedef struct
 {
     void *Kpi;
+    void *Dev, *Interrupt;      /* Linux's device, and how its interrupts get to it */
     struct kpi_mode Modes[MAX_MODES];
     ULONG ModeCount;
     ULONG Current;              /* index into Modes, valid when Screen.size isn't 0 */
@@ -89,9 +93,16 @@ static VP_STATUS NTAPI FindAdapter(PVOID Ext, PVOID Context, PWSTR Args, PVIDEO_
         i += Wide;
     }
 
+    kpi_options(Options);
     if (kpi_start()) return ERROR_NOT_ENOUGH_MEMORY;
-    Card->Kpi = kpi_drm_probe(&Info, Ext);
-    if (!Card->Kpi) return ERROR_DEV_NOT_EXIST;
+    Card->Interrupt = host_irq_start(host_first_device(Driver), &Info, 0, &Card->Dev);
+    Card->Kpi = kpi_drm_probe(&Info, &Card->Dev);
+    if (!Card->Kpi)
+    {
+        host_irq_stop(Card->Interrupt);
+        Card->Interrupt = NULL;
+        return ERROR_DEV_NOT_EXIST;
+    }
     door_start(NULL);
 
     /* Linux lists a size once for every refresh rate. The first one is the one it sets. */
@@ -231,6 +242,9 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2)
 {
     VIDEO_HW_INITIALIZATION_DATA Init;
 
+    Driver = Context1;
+    host_log_open(Context2);
+    if (!host_registry_text(Context2, L"Options", Options, sizeof(Options))) Options[0] = 0;
     host_log("graft: " GRAFT_DESCRIPTION "\n");
     host_stay_loaded(Context1); /* Linux's worker threads never end, so this code may not go away */
     VideoPortZeroMemory(&Init, sizeof(Init));
