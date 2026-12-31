@@ -60,8 +60,7 @@ public:
 
 protected:
 
-    VOID UpdateCommonBuffer(ULONG Position, ULONG MaxTransferCount);
-    VOID UpdateCommonBufferOverlap(ULONG Position, ULONG MaxTransferCount);
+    VOID UpdateCommonBuffer(ULONG Position);
     VOID GeneratePositionEvents(IN ULONGLONG OldOffset, IN ULONGLONG NewOffset);
 
     friend NTSTATUS NTAPI PinWaveCyclicState(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
@@ -688,137 +687,61 @@ CPortPinWaveCyclic::GeneratePositionEvents(
     KeReleaseSpinLockFromDpcLevel(&m_EventListLock);
 }
 
+// Moves the sound between the common buffer and the waiting mappings, up to
+// where the device is now. Interrupts can be served late, so one call may
+// have to move more than a single frame.
 VOID
 CPortPinWaveCyclic::UpdateCommonBuffer(
-    ULONG Position,
-    ULONG MaxTransferCount)
+    ULONG Position)
 {
-    ULONG BufferLength;
+    ULONG BytesLeft;
     ULONG BytesToCopy;
     ULONG BufferSize;
-    ULONG Gap;
+    PUCHAR CommonBuffer;
     PUCHAR Buffer;
     NTSTATUS Status;
 
-    BufferLength = Position - m_CommonBufferOffset;
-    BufferLength = min(BufferLength, MaxTransferCount);
+    BytesLeft = (Position + m_CommonBufferSize - m_CommonBufferOffset) % m_CommonBufferSize;
 
-    while(BufferLength)
+    while (BytesLeft)
     {
+        CommonBuffer = (PUCHAR)m_CommonBuffer + m_CommonBufferOffset;
+        BytesToCopy = min(BytesLeft, m_CommonBufferSize - m_CommonBufferOffset);
+
         Status = m_IrpQueue->GetMapping(&Buffer, &BufferSize);
-        if (!NT_SUCCESS(Status))
+        if (NT_SUCCESS(Status))
         {
-            Gap = Position - m_CommonBufferOffset;
-            if (Gap > BufferLength)
-            {
-                // insert silence samples
-                DPRINT("Inserting Silence Buffer Offset %lu GapLength %lu\n", m_CommonBufferOffset, BufferLength);
-                m_Stream->Silence((PUCHAR)m_CommonBuffer + m_CommonBufferOffset, BufferLength);
+            BytesToCopy = min(BytesToCopy, BufferSize);
 
-                m_CommonBufferOffset += BufferLength;
-            }
-            break;
-        }
+            if (m_Capture)
+                m_DmaChannel->CopyFrom(Buffer, CommonBuffer, BytesToCopy);
+            else
+                m_DmaChannel->CopyTo(CommonBuffer, Buffer, BytesToCopy);
 
-        BytesToCopy = min(BufferLength, BufferSize);
+            m_IrpQueue->UpdateMapping(BytesToCopy);
+            m_Position.PlayOffset += BytesToCopy;
 
-        if (m_Capture)
-        {
-            m_DmaChannel->CopyFrom(Buffer, (PUCHAR)m_CommonBuffer + m_CommonBufferOffset, BytesToCopy);
-        }
-        else
-        {
-            m_DmaChannel->CopyTo((PUCHAR)m_CommonBuffer + m_CommonBufferOffset, Buffer, BytesToCopy);
-        }
-
-        m_IrpQueue->UpdateMapping(BytesToCopy);
-        m_CommonBufferOffset += BytesToCopy;
-
-        BufferLength -= BytesToCopy;
-        m_Position.PlayOffset += BytesToCopy;
-
-        if (m_ConnectDetails->Interface.Id == KSINTERFACE_STANDARD_LOOPED_STREAMING)
-        {
-            if (m_Position.WriteOffset)
+            if (m_ConnectDetails->Interface.Id == KSINTERFACE_STANDARD_LOOPED_STREAMING &&
+                m_Position.WriteOffset)
             {
                 // normalize position
                 m_Position.PlayOffset = m_Position.PlayOffset % m_Position.WriteOffset;
             }
         }
-    }
-}
-
-VOID
-CPortPinWaveCyclic::UpdateCommonBufferOverlap(
-    ULONG Position,
-    ULONG MaxTransferCount)
-{
-    ULONG BufferLength, Length, Gap;
-    ULONG BytesToCopy;
-    ULONG BufferSize;
-    PUCHAR Buffer;
-    NTSTATUS Status;
-
-    BufferLength = Gap = m_CommonBufferSize - m_CommonBufferOffset;
-    BufferLength = Length = min(BufferLength, MaxTransferCount);
-    while(BufferLength)
-    {
-        Status = m_IrpQueue->GetMapping(&Buffer, &BufferSize);
-        if (!NT_SUCCESS(Status))
-        {
-            Gap = m_CommonBufferSize - m_CommonBufferOffset + Position;
-            if (Gap > BufferLength)
-            {
-                // insert silence samples
-                DPRINT("Overlap Inserting Silence Buffer Size %lu Offset %lu Gap %lu Position %lu\n", m_CommonBufferSize, m_CommonBufferOffset, Gap, Position);
-                m_Stream->Silence((PUCHAR)m_CommonBuffer + m_CommonBufferOffset, BufferLength);
-
-                m_CommonBufferOffset += BufferLength;
-            }
-            break;
-        }
-
-        BytesToCopy = min(BufferLength, BufferSize);
-
-        if (m_Capture)
-        {
-            m_DmaChannel->CopyFrom(Buffer,
-                                             (PUCHAR)m_CommonBuffer + m_CommonBufferOffset,
-                                             BytesToCopy);
-        }
         else
         {
-            m_DmaChannel->CopyTo((PUCHAR)m_CommonBuffer + m_CommonBufferOffset,
-                                             Buffer,
-                                             BytesToCopy);
+            // What was recorded stays in the common buffer until the next
+            // call. For playing, the last frame may wait for sound that
+            // comes a little late, anything older gets silence.
+            if (m_Capture || BytesLeft <= m_FrameSize)
+                break;
+
+            BytesToCopy = min(BytesToCopy, BytesLeft - m_FrameSize);
+            m_Stream->Silence(CommonBuffer, BytesToCopy);
         }
 
-        m_IrpQueue->UpdateMapping(BytesToCopy);
-        m_CommonBufferOffset += BytesToCopy;
-        m_Position.PlayOffset += BytesToCopy;
-
-        BufferLength -=BytesToCopy;
-
-        if (m_ConnectDetails->Interface.Id == KSINTERFACE_STANDARD_LOOPED_STREAMING)
-        {
-            if (m_Position.WriteOffset)
-            {
-                // normalize position
-                m_Position.PlayOffset = m_Position.PlayOffset % m_Position.WriteOffset;
-            }
-        }
-    }
-
-    if (Gap == Length)
-    {
-        m_CommonBufferOffset = 0;
-
-        MaxTransferCount -= Length;
-
-        if (MaxTransferCount)
-        {
-            UpdateCommonBuffer(Position, MaxTransferCount);
-        }
+        m_CommonBufferOffset = (m_CommonBufferOffset + BytesToCopy) % m_CommonBufferSize;
+        BytesLeft -= BytesToCopy;
     }
 }
 
@@ -837,14 +760,7 @@ CPortPinWaveCyclic::RequestService()
 
         OldOffset = m_Position.PlayOffset;
 
-        if (Position < m_CommonBufferOffset)
-        {
-            UpdateCommonBufferOverlap(Position, m_FrameSize);
-        }
-        else if (Position >= m_CommonBufferOffset)
-        {
-            UpdateCommonBuffer(Position, m_FrameSize);
-        }
+        UpdateCommonBuffer(Position % m_CommonBufferSize);
 
         NewOffset = m_Position.PlayOffset;
 

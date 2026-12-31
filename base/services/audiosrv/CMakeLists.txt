@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    engine.c
     main.c
     pnp_list_manager.c
     pnp_list_lock.c
