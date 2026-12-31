@@ -1,4 +1,6 @@
 // Tests PawOS's made-up sound devices. GPL-2.0-or-later. Prints to stdout and COM1 (OutputDebugString).
+// x86_64-w64-mingw32-g++-posix -O2 -static -Isdk/include/reactos/libs/audiosrv base/services/audiosrv/test/channels.cpp -o channels.exe -lole32 -luuid
+// channels.exe [file for the results]. Run it twice, with "net stop audiosrv & net start audiosrv" between, to see that all is remembered.
 #include <initguid.h>
 #include <windows.h>
 #include <mmdeviceapi.h>

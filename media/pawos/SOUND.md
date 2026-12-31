@@ -43,7 +43,17 @@ Plug in a USB headset and everything that plays moves there after about half a s
   an empty list stays empty.
 - Try it in QEMU: `-device qemu-xhci,id=x -audiodev wav,id=a,path=out.wav`, then in the monitor
   `device_add usb-audio,audiodev=a,bus=x.0,id=hs` and `device_del hs`. Wait until the desktop takes typing first.
-- **Not tried:** a USB microphone, and any real headset.
+- A headset remembers what the last PC told it, such as muted at full volume. So the driver sets -20 dB first and only
+  then unmutes. Volumes aren't remembered: plugged in again, it starts at -20 dB again.
+- Many headsets call themselves "speaker". One with a microphone counts as headphones, so surround works in it.
+- A pretend copy of a real headset: put `drivers/wdm/audio/drivers/usbaudio/test/dev-headset.c` into QEMU 8.2's `hw/usb`,
+  add it in `meson.build`, build. `python3 headsets.py` there writes the descriptions of three Razer Barracuda X dongles. Then
+  `-device usb-headset,desc=barracudax.bin,dump=/tmp/hs,loud=on,report=barracudax-hid.bin`. What it would play ends up in
+  `/tmp/hs-ep<number>.raw`, what the driver told it in `/tmp/hs-log.txt`. Its microphone hears 1000 Hz plus 100 times its
+  endpoint number.
+- On the live disc the headset is ready some seconds after the desktop, because drivers are installed one after the other.
+- **Tried in QEMU:** those three, playing and recording, surround, volume keys, out and in again while playing.
+  **Not tried:** any real headset.
 
 ## Channels: devices that aren't there
 
