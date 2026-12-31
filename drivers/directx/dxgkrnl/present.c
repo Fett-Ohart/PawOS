@@ -209,10 +209,8 @@ DxgkpOpenPresentAllocation(
     OpenArgs.NumAllocations = 1;
     OpenArgs.pOpenAllocation = &OpenInfo;
     OpenArgs.pPrivateDriverData = NULL;
-    OpenArgs.PrivateDriverDataSize = 0;
-    OpenArgs.hResource = (Allocation->Resource != NULL) ?
-                         Allocation->Resource->MiniportHandle : NULL;
-    OpenArgs.ReadOnly = ReadOnly;
+    OpenArgs.PrivateDriverSize = 0;
+    OpenArgs.Flags.ReadOnly = ReadOnly ? 1 : 0;
 
     Status = DXGK_CB_FULL(Adapter, DxgkDdiOpenAllocation)(
                  Device->hMiniportDevice,
@@ -293,7 +291,7 @@ DxgkpProgramSharedPrimaryScanout(
     SetSourceAddress.VidPnSourceId = VidPnSourceId;
     SetSourceAddress.hAllocation = Allocation->MiniportHandle;
     SetSourceAddress.PrimaryAddress = PrimaryAddress;
-    SetSourceAddress.SegmentId = Allocation->SegmentId;
+    SetSourceAddress.PrimarySegment = Allocation->SegmentId;
     SetSourceAddress.Flags.FlipImmediate = 1;
 
     TraceSeq = InterlockedIncrement(&g_SharedPrimaryScanoutTraceCount);
@@ -1032,20 +1030,18 @@ DxgkpExecuteFullPresent(
         if (Entry->Type == DxgkPresentTypeFlip)
             SubmitFlags.Flip = 1;
 
-        SubmitArgs.pDmaBuffer = DmaBuffer;
+        SubmitArgs.DmaBufferPhysicalAddress = MmGetPhysicalAddress(DmaBuffer);
         SubmitArgs.DmaBufferSize = DXGK_PRESENT_IMMEDIATE_DMA_BYTES;
         SubmitArgs.pDmaBufferPrivateData = &DmaBufferPrivateData;
         SubmitArgs.DmaBufferPrivateDataSize = sizeof(DmaBufferPrivateData);
         SubmitArgs.DmaBufferSubmissionStartOffset = 0;
         SubmitArgs.DmaBufferSubmissionEndOffset = DmaBytesUsed;
-        SubmitArgs.pAllocationList = SubmitAllocationList;
-        SubmitArgs.AllocationListSize = RTL_NUMBER_OF(SubmitAllocationList);
         SubmitArgs.SubmissionFenceId = SubmissionFenceId;
         SubmitArgs.VidPnSourceId = Entry->VidPnSourceId;
         SubmitArgs.NodeOrdinal = 0;
         SubmitArgs.EngineOrdinal = 0;
         SubmitArgs.hContext = MiniportPresentContext;
-        SubmitArgs.Flags = SubmitFlags.Value;
+        SubmitArgs.Flags = SubmitFlags;
 
         Status = DXGK_CB_FULL(Adapter, DxgkDdiSubmitCommand)(
                      Adapter->MiniportDeviceContext,

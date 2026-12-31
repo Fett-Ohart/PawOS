@@ -657,7 +657,7 @@ DxgkpRefreshTrackedSharedPrimaryScanout(
     SetSourceAddress.VidPnSourceId = Entry->RefreshVidPnSourceId;
     SetSourceAddress.hAllocation = Allocation->MiniportHandle;
     SetSourceAddress.PrimaryAddress = PrimaryAddress;
-    SetSourceAddress.SegmentId = Allocation->SegmentId;
+    SetSourceAddress.PrimarySegment = Allocation->SegmentId;
     SetSourceAddress.Flags.FlipImmediate = 1;
 
     Status = DXGK_CB_FULL(Adapter, DxgkDdiSetVidPnSourceAddress)(
