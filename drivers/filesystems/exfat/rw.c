@@ -271,11 +271,13 @@ ExSetSize(PFCB Fcb, PFILE_OBJECT FileObject, ULONGLONG Size)
     if (Size < Old)
     {
         if (!MmCanFileBeTruncated(&Fcb->Sop, &New)) return STATUS_USER_MAPPED_FILE;
-        /* The rest of the last page has to read as zeros if the file grows again */
-        if ((Size & (PAGE_SIZE - 1)) && Fcb->Sop.DataSectionObject && Size < (ULONGLONG)Fcb->Header.ValidDataLength.QuadPart &&
-            NT_SUCCESS(ExStartCaching(Fcb, FileObject)))
+        /* The cache keeps the whole 256 KB view with the new end in it, old contents behind the end
+         * included. If the file grows again those have to read as zeros. */
+        if (Fcb->Sop.DataSectionObject && Size < (ULONGLONG)Fcb->Header.ValidDataLength.QuadPart &&
+            !(Size == 0 && CcPurgeCacheSection(&Fcb->Sop, NULL, 0, FALSE)) && NT_SUCCESS(ExStartCaching(Fcb, FileObject)))
         {
-            Status = ExZeroInCache(Fcb, FileObject, Size, min(Old, ROUND_TO_PAGES(Size)));
+            ULONGLONG ViewEnd = (((ULONGLONG)Clusters << Vcb->Vol.csize_bits) + VACB_MAPPING_GRANULARITY - 1) & ~(ULONGLONG)(VACB_MAPPING_GRANULARITY - 1);
+            Status = ExZeroInCache(Fcb, FileObject, Size, min((ULONGLONG)Fcb->Header.ValidDataLength.QuadPart, ViewEnd));
             if (!NT_SUCCESS(Status)) return Status;
         }
         LOCK_EX(Fcb->Paging);

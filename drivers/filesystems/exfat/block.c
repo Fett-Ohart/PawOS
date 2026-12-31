@@ -45,7 +45,7 @@ ExOneTransfer(PVCB Vcb, UCHAR Major, ULONGLONG Offset, PMDL Mdl, ULONG Length, B
     Irp = IoAllocateIrp(Vcb->Target->StackSize, FALSE);
     if (!Irp) return STATUS_INSUFFICIENT_RESOURCES;
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
-    Irp->Flags = IRP_NOCACHE | IRP_SYNCHRONOUS_PAGING_IO | IRP_PAGING_IO;
+    Irp->Flags = Major == IRP_MJ_FLUSH_BUFFERS ? 0 : IRP_NOCACHE | IRP_SYNCHRONOUS_PAGING_IO | IRP_PAGING_IO;
     Irp->RequestorMode = KernelMode;
     Irp->Tail.Overlay.Thread = PsGetCurrentThread();
     Irp->MdlAddress = Mdl;

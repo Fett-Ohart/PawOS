@@ -66,6 +66,9 @@ ExOverwrite(PFCB Fcb, PFILE_OBJECT FileObject, ULONG Attributes, BOOLEAN Superse
     NTSTATUS Status;
 
     if (!MmFlushImageSection(&Fcb->Sop, MmFlushForWrite)) return STATUS_SHARING_VIOLATION;
+    /* The cache manager looks at the file object, so it has to belong to the file already */
+    FileObject->FsContext = Fcb;
+    FileObject->SectionObjectPointer = &Fcb->Sop;
     LOCK_EX(Fcb->Main);
     Status = ExSetSize(Fcb, FileObject, 0);
     if (NT_SUCCESS(Status)) Status = ExSetAllocation(Fcb, 0);
@@ -82,6 +85,12 @@ ExOverwrite(PFCB Fcb, PFILE_OBJECT FileObject, ULONG Attributes, BOOLEAN Superse
         ExArmTimer(Vcb);
     }
     UNLOCK(Fcb->Main);
+    if (!NT_SUCCESS(Status))
+    {
+        CcUninitializeCacheMap(FileObject, NULL, NULL);
+        FileObject->FsContext = NULL;
+        FileObject->SectionObjectPointer = NULL;
+    }
     return Status;
 }
 
