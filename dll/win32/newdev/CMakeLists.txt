@@ -3,6 +3,7 @@ spec2def(newdev.dll newdev.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
     newdev.c
+    notice.c
     package.c
     stubs.c
     wizard.c

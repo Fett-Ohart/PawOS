@@ -194,6 +194,13 @@ NtGdiBitBlt(
     }
     dwRop = dwRop & ~(NOMIRRORBITMAP|CAPTUREBLT);
 
+    /* PawOS: a see-through popup blends what is copied into it */
+    if (gcGlassWindows && dwRop == SRCCOPY && !fl &&
+        IntGlassBitBlt(hDCDest, XDest, YDest, Width, Height, hDCSrc, XSrc, YSrc))
+    {
+        return TRUE;
+    }
+
     /* Forward to NtGdiMaskBlt */
     // TODO: What's fl for? LOL not to send this to MaskBit!
     return NtGdiMaskBlt(hDCDest,

@@ -8,6 +8,7 @@
  */
 
 #include "reactos.h"
+#include <shlwapi.h>
 #include <winnls.h> // For GetUserDefaultLCID()
 
 #define NTOS_MODE_USER
@@ -871,7 +872,6 @@ UpgradeRepairDlgProc(
             /* Assign the ImageList to the List View */
             ListView_SetImageList(hList, hSmall, LVSIL_SMALL);
 
-            InitGenericListView(hList, pSetupData->NtOsInstallsList, AddNTOSInstallationItem);
             break;
         }
 
@@ -934,6 +934,12 @@ UpgradeRepairDlgProc(
             {
                 case PSN_SETACTIVE:
                 {
+                    /* The list is made anew when the drives are looked at again */
+                    hList = GetDlgItem(hwndDlg, IDC_NTOSLIST);
+                    ListView_DeleteAllItems(hList);
+                    if (pSetupData->NtOsInstallsList)
+                        InitGenericListView(hList, pSetupData->NtOsInstallsList, AddNTOSInstallationItem);
+
                     /* Keep the "Next" button disabled. It will be enabled only
                      * when the user selects an installation to upgrade. */
                     PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK);
@@ -1272,7 +1278,11 @@ SummaryDlgProc(
                         WCHAR SizeText[32];
                         StrFormatByteSizeW(GetPartEntrySizeInBytes(InstallPartition), SizeText, ARRAYSIZE(SizeText));
                         StringCchPrintfW(CurrentItemText, ARRAYSIZE(CurrentItemText),
-                                         L"%s that was empty on drive %lu. All other partitions stay as they are.",
+                                         (pSetupData->BesideState == BesideDone)
+                                             ? L"The empty %s on drive %lu. Everything else stays as it is." :
+                                         (pSetupData->BesideState == EraseDone)
+                                             ? L"%s, all of drive %lu. EVERYTHING on it gets erased."
+                                             : L"%s, a new partition on drive %lu",
                                          SizeText, InstallPartition->DiskEntry->DiskNumber);
                     }
                     else
@@ -3879,6 +3889,13 @@ _tWinMain(HINSTANCE hInst,
     /* Load extra setup data (HW lists etc...) */
     if (!LoadSetupData(&SetupData))
         goto Quit;
+
+    /* There is something on that drive: ask like any other setup */
+    if (SetupData.bUnattend && !IsUnattendedTargetBlank(&SetupData.USetupData, SetupData.PartitionList))
+    {
+        DPRINT1("The drive isn't blank: not going on unattended\n");
+        SetupData.bUnattend = FALSE;
+    }
 
     /* Start the hotkey thread */
     CloseHandle(CreateThread(NULL, 0, HotkeyThread, NULL, 0, &dwHotkeyThreadId));

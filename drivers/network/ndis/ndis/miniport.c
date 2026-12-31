@@ -15,8 +15,7 @@
 
 #include <ndisguid.h>
 
-/* 60adapter.c, works for NDIS 5 adapters as well */
-VOID Ndis6UnbindProtocolsFromAdapter(_In_ PLOGICAL_ADAPTER Adapter);
+VOID Ndis6UnbindProtocolsFromAdapter(_In_ PLOGICAL_ADAPTER Adapter); /* 60adapter.c, for both kinds */
 
 /*
  * Define to 1 to get a debugger breakpoint at the end of NdisInitializeWrapper
@@ -2437,8 +2436,7 @@ NdisIPnPStopDevice(
    * pass-through; this legacy path must never run for NDIS 6 adapters. */
   ASSERT(!Adapter->IsNdis6);
 
-  /* No protocol may talk to the miniport once it is halted. They are bound
-   * again when the device starts again. */
+  /* Protocols must let go first, or they keep asking a card that is gone */
   Ndis6UnbindProtocolsFromAdapter(Adapter);
 
   /* Remove adapter from adapter list for this miniport */
@@ -2577,10 +2575,8 @@ NdisIPnPRemoveDevice(
      * This legacy path must never run for NDIS 6 adapters. */
     ASSERT(!Adapter->IsNdis6);
 
-    /* The driver may be gone from memory right after this (that is how a
-     * driver gets replaced), so nobody may stay bound to it */
-    if (Adapter->NdisMiniportBlock.PnPDeviceState == NdisPnPDeviceStarted)
-        Ndis6UnbindProtocolsFromAdapter(Adapter);
+    /* Protocols must let go first, or they keep asking a card that is gone */
+    Ndis6UnbindProtocolsFromAdapter(Adapter);
 
     if (Adapter->NdisMiniportBlock.SymbolicLinkName.Buffer)
     {
@@ -3570,9 +3566,10 @@ NdisMDeregisterDevice(
 {
     PNDIS_M_DEVICE_BLOCK DeviceBlock = NdisDeviceHandle;
 
-    IoDeleteDevice(DeviceBlock->DeviceObject);
-
+    /* The block is the device's own memory, so the name goes first */
     IoDeleteSymbolicLink(DeviceBlock->SymbolicName);
+
+    IoDeleteDevice(DeviceBlock->DeviceObject);
 
     return NDIS_STATUS_SUCCESS;
 }

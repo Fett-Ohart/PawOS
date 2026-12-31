@@ -9,26 +9,37 @@ NTSTATUS HDA_WaitForTransfer(
 ) {
 	NTSTATUS status = STATUS_SUCCESS;
 
-	SklHdAudBusPrint(DEBUG_LEVEL_VERBOSE, DBG_IOCTL, "%s called (Count: %d)!\n", __func__, Count);
 
+	//The interrupt wakes us. If it's late, look for the responses ourselves.
+	const LONGLONG pollMs = 5;
+	const LONGLONG limitMs = 300 + 10LL * Count;
 	LARGE_INTEGER Timeout;
-	Timeout.QuadPart = -10LL * 1000LL * 1000LL * (LONGLONG)Count;
-	status = KeWaitForSingleObject(&fdoCtx->rirb.xferEvent[codecAddr], Executive, KernelMode, FALSE, &Timeout);
-	KeClearEvent(&fdoCtx->rirb.xferEvent[codecAddr]);
-
-	SklHdAudBusPrint(DEBUG_LEVEL_VERBOSE, DBG_IOCTL, "%s wait status: 0x%x!\n", __func__, status);
+	Timeout.QuadPart = -10LL * 1000LL * pollMs;
 
 	ULONG TransferredCount = 0;
-	for (ULONG i = 0; i < Count; i++) {
-		if (CodecTransfer[i].Input.IsValid) {
-			TransferredCount++;
+	for (LONGLONG waitedMs = 0; ; waitedMs += pollMs) {
+		TransferredCount = 0;
+		for (ULONG i = 0; i < Count; i++) {
+			if (*(volatile ULONGLONG*)&CodecTransfer[i].Input.CompleteResponse >> 63)
+				TransferredCount++;
 		}
+		if (TransferredCount == Count || waitedMs >= limitMs)
+			break;
+
+		status = KeWaitForSingleObject(&fdoCtx->rirb.xferEvent[codecAddr], Executive, KernelMode, FALSE, &Timeout);
+		KeClearEvent(&fdoCtx->rirb.xferEvent[codecAddr]);
+		if (status == STATUS_TIMEOUT)
+			HDAPollRIRB(fdoCtx);
+		else
+			waitedMs -= pollMs - 1;
 	}
 
-	if (TransferredCount < Count) {
-		InterlockedAdd(&fdoCtx->rirb.cmds[codecAddr], TransferredCount - Count);
+	//Also takes the lock, so that no response is being written any more when we return
+	HDAForgetTransfers(fdoCtx, codecAddr, Count, CodecTransfer);
+	status = STATUS_SUCCESS;
 
-		SklHdAudBusPrint(DEBUG_LEVEL_VERBOSE, DBG_IOCTL, "%s timeout (Count: %d, transferred %d)!\n", __func__, Count, TransferredCount);
+	if (TransferredCount < Count) {
+		SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL, "%s timeout (Count: %d, transferred %d)!\n", __func__, Count, TransferredCount);
 		status = STATUS_IO_TIMEOUT;
 		goto out;
 	}

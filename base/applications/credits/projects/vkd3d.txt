@@ -1,0 +1,8 @@
+Name: vkd3d
+By: the Wine project authors
+For: Direct3D 12 and shader translation, part of Wine.
+Web: https://gitlab.winehq.org/wine/vkd3d
+License: GNU Lesser General Public License, version 2.1 or later
+Text: LGPL-2.1.txt
+
+Copyright 2016-2026 the vkd3d project authors.

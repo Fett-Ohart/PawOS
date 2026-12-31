@@ -10,8 +10,10 @@ PCs that start with UEFI and have a GPT drive, which is nearly every PC made sin
    games, 30 GB is enough to try it. Setup never makes another system's partition smaller itself.
 2. Start from the PawOS stick or disc and open *Install PawOS*. The page *Where should PawOS go?* names the systems it
    found, the drive, the size of the empty space and what stays as it is. *Install PawOS next to ...* needs nothing else.
-   *Let me choose the drive and the partitions myself* opens the list of partitions. Don't press *Delete* or *Team Up...*
-   there: teaming erases whole drives.
+   *Erase ... and give PawOS the whole drive* does what it says, after asking once more; it is offered when only one drive is
+   in use. *Let me choose the drive and the partitions myself* opens the list of partitions. Don't press *Delete* or *Team Up...*
+   there: teaming erases whole drives. Nothing is written before *Install* on the last page; *Cancel* leaves every drive as it
+   was, also after *Delete*.
 3. When the PC restarts, leave the stick in. It finds the new PawOS and starts it by itself after ten seconds. The other
    choice is the stick.
 
@@ -41,6 +43,11 @@ changed. If the entry stays, the PC skips it when its partition is gone.
 
 ## What PawOS does with things that aren't its own
 
+- **Drives without partitions that aren't blank** (a backup, an encrypted drive, one of a RAID): Setup never offers them, and
+  asks before it uses one (`HoldsUnknownData` in `base/setup/lib/utils/partlist.c`).
+- **A setup that runs by itself** (`UnattendSetupEnabled = yes`) stops and asks like any other as soon as the drive isn't
+  blank. `UseDriveWithData = yes` switches that off, for test discs only.
+- **Partition numbers** stay the same for Linux, also when there are gaps between them.
 - **The start of the other system.** Setup makes an EFI system partition for PawOS alone. It uses an existing one only if it
   is empty or was made by PawOS before (`IsEfiSystemPartitionForUs` in `base/setup/lib/utils/partlist.c`). It holds a
   `PawOS.txt` that says what it is; the loader on the stick looks for that file (`boot/freeldr/freeldr/arch/uefi/uefistart.c`).
@@ -50,7 +57,8 @@ changed. If the entry stays, the PC skips it when its partition is gone.
   our driver throws away the log that Linux would replay.
 - **ext2, ext3 and ext4 volumes** are read-only (`WritingSupport` and `Ext3ForceWriting` under `Services\Ext2fs\Parameters`).
 - **NTFS volumes** are read-only.
-- **FAT volumes** can be written to, but the check at startup only repairs the drive that PawOS runs from. For another one:
+- **FAT volumes** can be written to. One that we only looked at isn't changed at all, not even its dirty mark.
+  The check at startup only repairs the drive that PawOS runs from. For another one:
   `chkdsk X: /F`.
 
 ## What doesn't work

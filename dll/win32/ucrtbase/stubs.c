@@ -124,12 +124,10 @@ float log2f(float x)
 
 long int lrint(double x)
 {
-    __debugbreak();
-    return 0;
+    return (long int)rint(x);
 }
 
 long int lrintf(float x)
 {
-    __debugbreak();
-    return 0;
+    return (long int)rintf(x);
 }

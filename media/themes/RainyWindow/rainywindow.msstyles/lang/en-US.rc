@@ -1,0 +1,37 @@
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+
+STRINGTABLE
+{
+1000, "Rainy Window"
+}
+
+STRINGTABLE
+{
+2000, "PawOS Rainy Window"
+}
+
+STRINGTABLE
+{
+3000, "Normal"
+3001, "Large Fonts"
+3002, "Extra Large Fonts"
+}
+
+STRINGTABLE
+{
+4000, "Normal"
+4001, "Large Fonts"
+4002, "Extra Large Fonts"
+}
+
+STRINGTABLE
+{
+5000, "Rainy Window"
+5001, "Visual Style"
+5002, "Rune Paw"
+5003, "Rune Paw, based on Lautus by Pisarz"
+5004, "Released under GNU/GPL 2.0"
+5005, "https://github.com/Fett-Ohart/PawOS"
+5006, "1.0"
+5007, "Visual Style for PawOS"
+}

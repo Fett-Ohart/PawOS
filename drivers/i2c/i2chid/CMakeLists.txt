@@ -1,0 +1,5 @@
+add_library(i2chid MODULE i2chid.c touchpad.c i2chid.rc)
+set_module_type(i2chid kernelmodedriver)
+add_importlibs(i2chid hidclass ntoskrnl hal)
+add_cd_file(TARGET i2chid DESTINATION reactos/system32/drivers FOR all)
+add_driver_inf(i2chid i2chid.inf)

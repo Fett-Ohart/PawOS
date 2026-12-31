@@ -897,6 +897,7 @@ DevInstallW(
             SetFailedInstall(DevInstData->hDevInfo,
                              &DevInstData->devInfoData,
                              TRUE);
+            ShowDeviceNotice(DevInstData);
         }
 
         /* We can't show the wizard. Fail the install */
@@ -904,9 +905,13 @@ DevInstallW(
         goto cleanup;
     }
 
-    /* Prepare the wizard, and display it */
-    TRACE("Need to show install wizard\n");
-    retval = DisplayWizard(DevInstData, hWndParent, IDD_WELCOMEPAGE);
+    /*
+     * No driver. Don't ask for a driver disk nobody has, one wizard for each device:
+     * say in one short message what doesn't work, and don't try again at every start.
+     * Who does have a driver gets the wizard through the Device Manager.
+     */
+    SetFailedInstall(DevInstData->hDevInfo, &DevInstData->devInfoData, TRUE);
+    ShowDeviceNotice(DevInstData);
 
 cleanup:
     if (DevInstData)

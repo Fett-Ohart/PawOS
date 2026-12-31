@@ -1,0 +1,7 @@
+Name: win-iconv
+By: Yukihiro Nakadaira
+For: Translates between the alphabets of different languages.
+Web: https://github.com/win-iconv/win-iconv
+License: Public domain
+
+win_iconv is placed in the public domain.

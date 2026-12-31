@@ -1388,6 +1388,9 @@ InstallLiveCD(VOID)
     }
     _SEH2_END;
 
+    /* It was registered just now, too late to start by itself: without it the clock is never set */
+    SetupStartService(L"W32Time", FALSE);
+
     SetupCloseInfFile(hSysSetupInf);
 
     /* Registration above runs in native syssetup.  Publish the x86 Gecko path

@@ -19,7 +19,8 @@ UTILMAN_GLOBALS Globals;
 UTILMAN_STATE EntriesList[] =
 {
     {L"magnify.exe", IDS_MAGNIFIER, L"", FALSE},
-    {L"osk.exe", IDS_OSK, L"", FALSE}
+    {L"osk.exe", IDS_OSK, L"", FALSE},
+    {L"readaloud.exe", IDS_READALOUD, L"", FALSE}
 };
 
 /* FUNCTIONS ******************************************************************/

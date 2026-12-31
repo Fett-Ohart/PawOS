@@ -55,6 +55,9 @@ P
 mkdir -p "$W/files/EFI/BOOT"
 ln -sf "$B/boot/freeldr/freeldr/uefildr.efi" "$W/files/EFI/BOOT/BOOTX64.EFI"
 cp --remove-destination "$HERE/freeldr.ini" "$W/files/freeldr.ini"
+# The start log is reactos/debug.log. It must never be \Device\Harddisk0\...: that can be the PC's own drive.
+# "Test this PC" knows the stick by a pawos.log in its root, and saves its report next to it.
+printf 'The start log of this stick is in the folder reactos, in the file debug.log.\r\n' > "$W/files/pawos.log"
 
 MB=$(( $(du -smL "$W/files" | cut -f1) * 5 / 4 + 400 ))
 rm -f "$OUT"; truncate -s $((MB + 1))M "$OUT"

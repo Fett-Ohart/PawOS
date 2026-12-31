@@ -7,3 +7,5 @@
 7 stdcall XInputGetBatteryInformation(long long ptr)
 8 stdcall XInputGetKeystroke(long long ptr)
 100 stdcall XInputGetStateEx(long ptr)
+101 stdcall XInputGetAudioDeviceIds(long ptr ptr ptr ptr)
+108 stdcall XInputGetCapabilitiesEx(long long long ptr)
