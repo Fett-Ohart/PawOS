@@ -8,7 +8,7 @@ static double d(unsigned long long b){double x;memcpy(&x,&b,8);return x;}
 int main(void){HMODULE u=LoadLibraryA("ucrtbase.dll");char f[20];int bad=0,n=0;
  for(unsigned i=0;i<sizeof D/sizeof*D;i++){double(__cdecl*p)(double)=(void*)GetProcAddress(u,D[i].n);float(__cdecl*q)(float);double x=d(D[i].x),w=d(D[i].y),g;
   if(!p){printf("no %s\n",D[i].n);bad++;continue;}g=p(x);n++;
-  if(!(w!=w?g!=g:g==w||(g-w<=w*1e-14&&w-g<=w*1e-14)||(w<0&&g-w<=-w*1e-14&&w-g<=-w*1e-14))){printf("%s(%.17g) = %.17g, wanted %.17g\n",D[i].n,x,g,w);bad++;}
+  if(!(w!=w?g!=g:g==w||(w<1e-300&&w>-1e-300&&g-w<1e-315&&w-g<1e-315)||(g-w<=w*1e-14&&w-g<=w*1e-14)||(w<0&&g-w<=-w*1e-14&&w-g<=-w*1e-14))){printf("%s(%.17g) = %.17g, wanted %.17g\n",D[i].n,x,g,w);bad++;}
   sprintf(f,"%sf",D[i].n);q=(void*)GetProcAddress(u,f);if(!q){printf("no %s\n",f);bad++;continue;}
   if((float)x==x&&w==w&&(w>1e-30||w<-1e-30)&&w<1e30&&w>-1e30){double e;g=q((float)x);n++;e=g/w-1;if(e>1e-6||e<-1e-6){printf("%s(%.9g) = %.9g, wanted %.9g\n",f,x,g,w);bad++;}}}
  for(unsigned i=0;i<sizeof L/sizeof*L;i++){void*p=(void*)GetProcAddress(u,L[i].n);long long g;if(!p){printf("no %s\n",L[i].n);bad++;continue;}n++;

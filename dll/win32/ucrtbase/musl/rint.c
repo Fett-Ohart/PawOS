@@ -1,3 +1,17 @@
+#if defined(_M_IX86) || defined(__i386__)
+/* The trick below needs to know how wide the x87 registers calculate, and on
+   i386 every program sets that itself. The processor has an instruction. */
+double __cdecl rint(double x)
+{
+#if defined(__GNUC__)
+	__asm__ __volatile__("frndint" : "+t"(x));
+	return x;
+#else
+	__asm fld x
+	__asm frndint
+#endif
+}
+#else
 #include "libm.h"
 
 #if FLT_EVAL_METHOD==0 || FLT_EVAL_METHOD==1
@@ -24,3 +38,4 @@ double rint(double x)
 		return s ? -0.0 : 0;
 	return y;
 }
+#endif
