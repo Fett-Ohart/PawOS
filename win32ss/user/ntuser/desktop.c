@@ -174,6 +174,19 @@ IntDesktopObjectParse(IN PVOID ParseObject,
     return STATUS_SUCCESS;
 }
 
+/* Takes a message queue off the desktop it is the active one of */
+static VOID
+IntDetachMessageQueue(PUSER_MESSAGE_QUEUE Queue)
+{
+    PDESKTOP pdo = InterlockedExchangePointer((PVOID*)&Queue->Desktop, NULL);
+
+    if (pdo &&
+        InterlockedCompareExchangePointer((PVOID*)&pdo->ActiveMessageQueue, NULL, Queue) == Queue)
+    {
+        IntDereferenceMessageQueue(Queue);
+    }
+}
+
 NTSTATUS
 NTAPI
 IntDesktopObjectDelete(
@@ -193,6 +206,10 @@ IntDesktopObjectDelete(
 
     if (pdesk->spwndMessage)
         co_UserDestroyWindow(pdesk->spwndMessage);
+
+    /* A queue that was active here must not remember a desktop that is gone */
+    if (pdesk->ActiveMessageQueue)
+        IntDetachMessageQueue(pdesk->ActiveMessageQueue);
 
     /* Remove the desktop from the window station's list of associated desktops */
     RemoveEntryList(&pdesk->ListEntry);
@@ -1336,10 +1353,22 @@ IntSetFocusMessageQueue(PUSER_MESSAGE_QUEUE NewQueue)
     }
     if (NewQueue != NULL)
     {
+        if (NewQueue->Desktop == pdo)
+        {
+            /* It is there already. Another desktop may have been in the foreground since. */
+            if (gpqForeground != NewQueue)
+            {
+                gpqForegroundPrev = gpqForeground;
+                gpqForeground = NewQueue;
+            }
+            return;
+        }
         if (NewQueue->Desktop != NULL)
         {
-            TRACE("Message Queue already attached to another desktop!\n");
-            return;
+            /* Its thread has moved on to this desktop. Take it off the one it was active on:
+               refusing here means it can never be in the foreground again. */
+            TRACE("Message Queue %p comes from another desktop\n", NewQueue);
+            IntDetachMessageQueue(NewQueue);
         }
         IntReferenceMessageQueue(NewQueue);
         (void)InterlockedExchangePointer((PVOID*)&NewQueue->Desktop, pdo);
