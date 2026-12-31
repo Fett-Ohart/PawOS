@@ -1,0 +1,60 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_MAIN DIALOGEX 0, 0, 320, 232
+STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+CAPTION "Firewall"
+FONT 8, "MS Shell Dlg", 0, 0, 0x1
+BEGIN
+    ICON IDI_FIREWALL, -1, 10, 10, 20, 20
+    LTEXT "", IDC_STATE, 40, 10, 190, 12
+    PUSHBUTTON "", IDC_SWITCH, 240, 8, 70, 16
+    LTEXT "", IDC_EXPLAIN, 40, 25, 270, 36
+    LTEXT "", IDC_COUNT, 40, 64, 270, 10
+    LTEXT "Programs you decided about:", -1, 10, 82, 300, 10
+    CONTROL "", IDC_PROGRAMS, "SysListView32", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 10, 94, 300, 90
+    PUSHBUTTON "&Let in", IDC_ALLOW, 10, 189, 60, 14
+    PUSHBUTTON "&Keep out", IDC_BLOCK, 75, 189, 60, 14
+    PUSHBUTTON "Ask me &again", IDC_FORGET, 140, 189, 60, 14
+    DEFPUSHBUTTON "Close", IDOK, 250, 210, 60, 14
+END
+
+IDD_QUESTION DIALOGEX 0, 0, 280, 120
+STYLE DS_SHELLFONT | DS_CENTER | DS_SETFOREGROUND | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_TOPMOST
+CAPTION "Someone is knocking"
+FONT 8, "MS Shell Dlg", 0, 0, 0x1
+BEGIN
+    ICON IDI_FIREWALL, -1, 10, 10, 20, 20
+    LTEXT "", IDC_QUESTION, 40, 10, 230, 52
+    EDITTEXT IDC_DETAILS, 40, 66, 230, 24, ES_MULTILINE | ES_READONLY | NOT WS_BORDER | NOT WS_TABSTOP
+    PUSHBUTTON "&Let it in", IDC_LETIN, 130, 98, 65, 14
+    DEFPUSHBUTTON "&Keep it out", IDC_KEEPOUT, 205, 98, 65, 14
+END
+
+STRINGTABLE
+BEGIN
+    IDS_CPLNAME "Firewall"
+    IDS_CPLDESCRIPTION "Keeps uninvited visitors from the network out of this PC."
+    IDS_ON "Your firewall is on."
+    IDS_OFF "Your firewall is off."
+    IDS_UNKNOWN "The firewall can't be reached."
+    IDS_ON_EXPLAIN "Other computers can't reach this PC unless you let them. Everything you start yourself, such as web pages, downloads and most games, keeps working."
+    IDS_OFF_EXPLAIN "Other computers can knock on every open door of this PC. Turn the firewall on unless you have a good reason not to."
+    IDS_UNKNOWN_EXPLAIN "Only an administrator can see and change the firewall. If you are one, restart the PC and look again."
+    IDS_TURN_ON "&Turn on"
+    IDS_TURN_OFF "&Turn off"
+    IDS_COUNT "Uninvited messages stopped since the PC started: %I64u"
+    IDS_COL_PROGRAM "Program"
+    IDS_COL_DECISION "Decision"
+    IDS_COL_WHERE "Where it is"
+    IDS_ALLOWED "Let in"
+    IDS_BLOCKED "Kept out"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_CONFIRM_OFF "Without the firewall, any computer on your network can try to get into this PC.\n\nDo you really want to turn it off?"
+    IDS_FAILED "That didn't work. The firewall is unchanged, or the change will be gone after a restart."
+    IDS_QUESTION "Another computer wants to connect to %1.\n\nThat's normal if you are hosting a game or sharing something with it. If you don't know why, keep it out: the program itself can still go online."
+    IDS_DETAILS "From: %1\r\nProgram: %2"
+END

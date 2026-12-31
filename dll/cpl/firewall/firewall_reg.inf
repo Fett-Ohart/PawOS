@@ -1,0 +1,3 @@
+; PawOS firewall: asks when someone knocks on a program's door
+[AddReg]
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Run","PawFirewall",0x00020000,"rundll32.exe firewall.cpl,FirewallWatch"

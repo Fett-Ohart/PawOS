@@ -137,6 +137,8 @@ typedef struct _ADDRESS_FILE {
     HANDLE ProcessId;                     /* Creator process ID */
     PVOID SubProcessTag;                  /* Creator process tag */
     LARGE_INTEGER CreationTime;           /* Time of creation */
+    struct _FW_PROGRAM *Program;          /* Creator program, for the firewall (may be NULL) */
+    BOOLEAN ChosenPort;                   /* The creator asked for this very port */
 
     /* The following members are used to control event notification */
 
