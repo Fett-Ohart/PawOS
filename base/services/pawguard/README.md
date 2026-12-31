@@ -133,6 +133,8 @@ It always watches for these (the "Guard dog" switch in the window turns it off):
 | something odd set itself to start with PawOS: disguised, hidden, or in a folder for temporary files | takes it out, a copy stays under `...\Parameters\TakenOut` |
 
 "It's fine" is remembered under `...\Parameters\Fine`. Without an answer it doesn't ask again until the next start.
+It is remembered by the file's path alone, so another program that takes its place isn't asked about either. The scanner
+still looks at it: that one goes by what is in the file.
 
 **Learning habits** is off until the user turns it on. Then the dog notes which programs outside PawOS run, on how many
 days, and which of them open command tools. After 14 days it asks when a program that ran on at least 3 days opens such a
@@ -148,3 +150,23 @@ Promises to the user, which every change has to keep:
 What it doesn't do yet: it asks after the program has started, not before. It doesn't notice programs that change many
 files at once, shortcuts in the Startup folder, services, planned tasks, or batch files with a double name. Someone with
 administrator rights can turn it off, and that is everyone today.
+
+## "Check this file with the cloud"
+
+In the right-click menu of every file. It opens the window (`dll/cpl/pawguard/cloud.c`), which first says who would be
+asked and what they get to see. Only the button "Ask them" sends anything. The answers are shown in the window.
+
+| Who | What it knows | How it is asked |
+| --- | --- | --- |
+| Our own scanner | what is on this PC | `PawGuardCheckFile`, before anyone else |
+| [CIRCL hashlookup](https://www.circl.lu/services/hashlookup/), Luxembourg | known files, mostly ordinary ones. Free for all uses if it is named (CC-BY) | HTTPS, SHA-1 |
+| [Team Cymru's Malware Hash Registry](https://hash.cymru.com), USA | dangerous files. **Free for non-commercial use only: ask them before PawOS earns money** | port 43, SHA-256, not encrypted |
+| VirusTotal | what dozens of scanners say | not at all. There is a link, and only a click on it opens the browser |
+
+Promises to the user, which every change has to keep:
+
+- Only the file's fingerprint is sent, and only after the user has read who gets it. Never the file, its name or its folder.
+- A file is never called safe because nobody knows it, or because it is on a list of known files.
+
+CIRCL marks a file as `KnownMalicious` when it was ever in a collection of malware. That is also true for the text of the
+GPL, so it only counts together with a trust below 50. WannaCry has 30, the GPL has 100.

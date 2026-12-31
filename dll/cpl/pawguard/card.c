@@ -520,5 +520,28 @@ VOID
 CALLBACK
 GuardWindowW(HWND hwndParent, HINSTANCE hInst, LPWSTR pszCmdLine, int nCmdShow)
 {
-    ShowGuardWindow(NULL, pszCmdLine && !_wcsicmp(pszCmdLine, L"check"));
+    ShowGuardWindow(NULL, pszCmdLine && !_wcsicmp(pszCmdLine, L"check"), NULL);
+}
+
+/* rundll32 guard.cpl,GuardCloud "C:\a file.exe" */
+VOID
+WINAPI
+GuardCloudW(HWND hwndParent, HINSTANCE hInst, LPWSTR pszCmdLine, int nCmdShow)
+{
+    WCHAR szPath[PAWGUARD_MAX_PATH];
+    PWSTR End;
+
+    if (!pszCmdLine)
+        return;
+    while (*pszCmdLine == L' ')
+        pszCmdLine++;
+    if (*pszCmdLine == L'"')
+        pszCmdLine++;
+    if (FAILED(StringCchCopyW(szPath, _countof(szPath), pszCmdLine)))
+        return;
+    End = szPath + wcslen(szPath);
+    while (End > szPath && (End[-1] == L'"' || End[-1] == L' '))
+        *--End = 0;
+    if (szPath[0])
+        ShowGuardWindow(NULL, FALSE, szPath);
 }
