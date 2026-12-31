@@ -1350,6 +1350,7 @@ CcFlushCache (
     PROS_SHARED_CACHE_MAP SharedCacheMap;
     LONGLONG FlushStart, FlushEnd;
     NTSTATUS Status;
+    KIRQL OldIrql;
 
     CCTRACE(CC_API_DEBUG, "SectionObjectPointers=%p FileOffset=0x%I64X Length=%lu\n",
         SectionObjectPointers, FileOffset ? FileOffset->QuadPart : 0LL, Length);
@@ -1360,7 +1361,18 @@ CcFlushCache (
         goto quit;
     }
 
-    if (!SectionObjectPointers->SharedCacheMap)
+    /*
+     * Keep the shared map while we flush it. Another thread can close the last
+     * handle in the meantime, and a map that is freed while we wait for
+     * FlushCacheLock comes back as the map of some other file.
+     */
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+    SharedCacheMap = SectionObjectPointers->SharedCacheMap;
+    if (SharedCacheMap)
+        SharedCacheMap->OpenCount++;
+    KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+
+    if (!SharedCacheMap)
     {
         if (IoStatus)
         {
@@ -1379,14 +1391,12 @@ CcFlushCache (
         return;
     }
 
-    SharedCacheMap = SectionObjectPointers->SharedCacheMap;
-    ASSERT(SharedCacheMap);
     if (FileOffset)
     {
         FlushStart = FileOffset->QuadPart;
         Status = RtlLongLongAdd(FlushStart, Length, &FlushEnd);
         if (!NT_SUCCESS(Status))
-            goto quit;
+            goto release;
     }
     else
     {
@@ -1515,6 +1525,13 @@ CcFlushCache (
     }
 
     KeReleaseGuardedMutex(&SharedCacheMap->FlushCacheLock);
+
+release:
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+    ASSERT(SharedCacheMap->OpenCount != 0);
+    if (--SharedCacheMap->OpenCount == 0)
+        CcRosDeleteFileCache(SharedCacheMap->FileObject, SharedCacheMap, &OldIrql);
+    KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
 
 quit:
     if (IoStatus)
