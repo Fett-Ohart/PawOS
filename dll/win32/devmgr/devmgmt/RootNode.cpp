@@ -27,18 +27,18 @@ bool
 CRootNode::SetupNode()
 {
 
-    // Load the bitmap we'll be using as the root image
-    HBITMAP hRootImage;
-    hRootImage = LoadBitmapW(g_hThisInstance,
-                             MAKEINTRESOURCEW(IDB_ROOT_IMAGE));
+    // Load the icon we'll be using as the root image
+    int cx = 16, cy = 16;
+    ImageList_GetIconSize(m_ImageListData->ImageList, &cx, &cy);
+    HICON hRootImage = (HICON)LoadImageW(g_hThisInstance,
+                                         MAKEINTRESOURCEW(IDI_MAIN_ICON),
+                                         IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
     if (hRootImage == NULL)
         return false;
 
-    // Add this bitmap to the device image list. This is a bit hacky, but it's safe
-    m_ClassImage = ImageList_Add(m_ImageListData->ImageList,
-                                 hRootImage,
-                                 NULL);
-    DeleteObject(hRootImage);
+    // Add this icon to the device image list. This is a bit hacky, but it's safe
+    m_ClassImage = ImageList_AddIcon(m_ImageListData->ImageList, hRootImage);
+    DestroyIcon(hRootImage);
 
 
     // Get the root instance
