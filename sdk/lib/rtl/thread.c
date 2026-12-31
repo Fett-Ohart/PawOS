@@ -361,10 +361,8 @@ RtlExitUserThread(NTSTATUS Status)
     /* Call the Loader and tell him to notify the DLLs */
     LdrShutdownThread();
 
-#if (NTDDI_VERSION < NTDDI_LONGHORN)
     /* Shut us down */
-    NtCurrentTeb()->FreeStackOnTermination = TRUE;
-#endif
+    TEB_FREE_STACK_ON_TERMINATION(NtCurrentTeb()) = TRUE;
     NtTerminateThread(NtCurrentThread(), Status);
 
     /* NtTerminateThread does not return for the current thread.  Say so

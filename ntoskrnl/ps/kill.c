@@ -831,19 +831,12 @@ PspExitThread(IN NTSTATUS ExitStatus)
         /* Check if the thread is still alive */
         if (!Thread->DeadThread)
         {
-#if (NTDDI_VERSION < NTDDI_LONGHORN)
             /*
              * See Geoff's comment on FreeStackOnTermination here.
              * https://www.geoffchappell.com/studies/windows/km/ntoskrnl/inc/api/pebteb/teb/index.htm
              */
             /* Check if we need to free its stack */
-#if (NTDDI_VERSION >= NTDDI_WIN7)
-            if (Teb->ReservedPad1)
-#elif (NTDDI_VERSION >= NTDDI_LONGHORN)
-            if (Teb->SpareBool1)
-#else
-            if (Teb->FreeStackOnTermination)
-#endif
+            if (TEB_FREE_STACK_ON_TERMINATION(Teb))
             {
                 /* Set the TEB's Deallocation Stack as the Base Address */
                 Dummy = 0;
@@ -855,7 +848,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
                                     &Dummy,
                                     MEM_RELEASE);
             }
-#endif
+
             /* Free the debug handle */
             if (Teb->DbgSsReserved[1]) ObCloseHandle(Teb->DbgSsReserved[1],
                                                      UserMode);

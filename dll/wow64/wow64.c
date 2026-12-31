@@ -1150,6 +1150,11 @@ Wow64DispatchSystemService(ULONG syscallNum,
                 if (EntryContext)
                     RtlFreeHeap(RtlGetProcessHeap(), 0, EntryContext);
                 LdrShutdownThread();
+
+                /* Both halves run on one stack. The kernel looks only at the
+                 * native TEB to know whether it has to free it. */
+                if (TEB_FREE_STACK_ON_TERMINATION(PS_GET_TEB32_FROM_TEB(NtCurrentTeb())))
+                    TEB_FREE_STACK_ON_TERMINATION(NtCurrentTeb()) = TRUE;
             }
 #endif
             status = NtTerminateThread(hThread, uCode);

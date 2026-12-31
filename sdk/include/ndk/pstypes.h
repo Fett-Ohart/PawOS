@@ -1196,6 +1196,19 @@ typedef enum _APPCOMPAT_USERFLAGS_HIGHPART
 #undef EXPLICIT_64BIT
 
 //
+// A thread sets this in its TEB just before it ends itself, and the kernel
+// then frees its stack. NT 5 has a named field for it. Later versions renamed
+// it, we keep on using the same byte.
+//
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+#define TEB_FREE_STACK_ON_TERMINATION(Teb) ((Teb)->ReservedPad1)
+#elif (NTDDI_VERSION >= NTDDI_LONGHORN)
+#define TEB_FREE_STACK_ON_TERMINATION(Teb) ((Teb)->SpareBool1)
+#else
+#define TEB_FREE_STACK_ON_TERMINATION(Teb) ((Teb)->FreeStackOnTermination)
+#endif
+
+//
 // WOW64 Macros
 //
 #if defined(BUILD_WOW64_ENABLED)
