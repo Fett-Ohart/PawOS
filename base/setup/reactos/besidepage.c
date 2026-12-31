@@ -10,7 +10,6 @@
  */
 
 #include "reactos.h"
-#include <winioctl.h>
 #include <ntddstor.h>
 #include <shlwapi.h>
 
@@ -33,9 +32,12 @@ typedef struct _BESIDE_INFO
     PDISKENTRY SystemDisk[MAX_SYSTEMS];
     ULONG SystemCount;
     BOOL AnyPartition;      /* Something is on one of the drives */
+    BOOL UnknownData;       /* A drive has no partitions, but isn't blank */
     BOOL SmallSpace;        /* There is empty space, but not enough */
     BOOL WrongStyle;        /* There is enough, but we couldn't start from that drive */
     PPARTENTRY Space;       /* The empty space for PawOS */
+    PDISKENTRY UsedDisk;    /* The drive with partitions, if it is only one */
+    ULONG UsedDisks;
 } BESIDE_INFO, *PBESIDE_INFO;
 
 /* Read the start of a file on a partition, for which there may be no drive letter */
@@ -144,7 +146,8 @@ LookForSystem(
     WCHAR Name[48];
     CHAR Text[8];
 
-    if (PartEntry->New || !PartEntry->Volume || IsEfiSystemPartition(PartEntry) || !*PartEntry->DeviceName)
+    /* A Linux partition may have no Volume here, but can be read all the same */
+    if (PartEntry->New || IsEfiSystemPartition(PartEntry) || !*PartEntry->DeviceName)
         return;
 
     if (ReadPartitionFile(PartEntry, L"\\ReactOS\\system32\\ntoskrnl.exe", Text, sizeof(Text)))
@@ -153,6 +156,58 @@ LookForSystem(
         AddSystem(Info, PartEntry->DiskEntry, L"Windows");
     else if (GetLinuxName(PartEntry, Name, ARRAYSIZE(Name)))
         AddSystem(Info, PartEntry->DiskEntry, Name);
+}
+
+/*
+ * We can't read every Linux partition (newer ext4, LUKS, XFS and so on). But what
+ * is in the EFI partition tells the name, too. This is the same list as in
+ * the start menu of FreeLoader, see uefistart.c there.
+ */
+static VOID
+LookForLoaders(
+    _Inout_ PBESIDE_INFO Info,
+    _In_ PPARTENTRY PartEntry)
+{
+    static const struct { PCWSTR Folder; PCWSTR Name; } Known[] =
+    {
+        { L"steamos",   L"SteamOS" },
+        { L"ubuntu",    L"Linux Mint or Ubuntu" },
+        { L"linuxmint", L"Linux Mint" },
+        { L"debian",    L"Debian" },
+        { L"fedora",    L"Fedora" },
+        { L"arch",      L"Arch Linux" },
+        { L"systemd",   L"Linux" },
+    };
+    static const PCWSTR Loaders[] =
+    {
+        L"steamcl.efi", L"shimx64.efi", L"grubx64.efi", L"systemd-bootx64.efi"
+    };
+    WCHAR Path[MAX_PATH];
+    CHAR Text[8];
+    ULONG i, j;
+
+    if (PartEntry->New || !IsEfiSystemPartition(PartEntry) || !*PartEntry->DeviceName)
+        return;
+
+    for (i = 0; i < Info->SystemCount; ++i)
+    {
+        /* Windows is found by itself, and may have a Linux beside it */
+        if (Info->SystemDisk[i] == PartEntry->DiskEntry && wcscmp(Info->Systems[i], L"Windows") != 0)
+            return;
+    }
+
+    for (i = 0; i < ARRAYSIZE(Known); ++i)
+    {
+        for (j = 0; j < ARRAYSIZE(Loaders); ++j)
+        {
+            StringCchPrintfW(Path, ARRAYSIZE(Path), L"\\EFI\\%s\\%s", Known[i].Folder, Loaders[j]);
+            if (ReadPartitionFile(PartEntry, Path, Text, sizeof(Text)))
+            {
+                AddSystem(Info, PartEntry->DiskEntry, Known[i].Name);
+                break;
+            }
+        }
+    }
 }
 
 /* The drive that Setup itself runs from, or ~0 */
@@ -186,6 +241,7 @@ LookAtDrives(
     ULONG SetupDisk = GetSetupDisk();
     PLIST_ENTRY DiskLink, PartLink;
     BOOL IsEfi = (pSetupData->USetupData.ArchType == ARCH_Efi);
+    BOOL Used;
 
     ZeroMemory(Info, sizeof(*Info));
 
@@ -196,6 +252,7 @@ LookAtDrives(
         /* Leave sticks alone, above all our own */
         if (DiskEntry->MediaType != FixedMedia || DiskEntry->DiskNumber == SetupDisk)
             continue;
+        Used = FALSE;
 
         for (PartLink = DiskEntry->PrimaryPartListHead.Flink;
              PartLink != &DiskEntry->PrimaryPartListHead;
@@ -206,7 +263,7 @@ LookAtDrives(
 
             if (PartEntry->IsPartitioned)
             {
-                Info->AnyPartition = TRUE;
+                Info->AnyPartition = Used = TRUE;
                 LookForSystem(Info, PartEntry);
                 continue;
             }
@@ -214,6 +271,12 @@ LookAtDrives(
             /* A gap for alignment is nothing to talk about */
             if (Size < 64 * MB)
                 continue;
+            /* Somebody's backup, or part of a RAID: never offer that */
+            if (DiskEntry->UnknownData)
+            {
+                Info->AnyPartition = Info->UnknownData = Used = TRUE;
+                continue;
+            }
             if (Size < MINIMUM_SPACE)
             {
                 Info->SmallSpace = TRUE;
@@ -237,6 +300,21 @@ LookAtDrives(
             PPARTENTRY PartEntry = CONTAINING_RECORD(PartLink, PARTENTRY, ListEntry);
             if (PartEntry->IsPartitioned)
                 LookForSystem(Info, PartEntry);
+        }
+
+        for (PartLink = DiskEntry->PrimaryPartListHead.Flink;
+             PartLink != &DiskEntry->PrimaryPartListHead;
+             PartLink = PartLink->Flink)
+        {
+            PPARTENTRY PartEntry = CONTAINING_RECORD(PartLink, PARTENTRY, ListEntry);
+            if (PartEntry->IsPartitioned)
+                LookForLoaders(Info, PartEntry);
+        }
+
+        if (Used)
+        {
+            ++Info->UsedDisks;
+            Info->UsedDisk = DiskEntry;
         }
     }
 }
@@ -327,6 +405,9 @@ ShowPlan(
         if (Info.WrongStyle)
             Problem = L"There is empty space, but this PC could not start PawOS from that drive, "
                       L"because its partition table is of the old kind (MBR).\n\n";
+        else if (Info.UnknownData)
+            Problem = L"There is a drive without partitions, but it isn't blank: it may be a backup, or part "
+                      L"of a RAID. PawOS leaves it alone.\n\n";
         else if (Info.SmallSpace)
             Problem = L"There is empty space, but too little.\n\n";
         else
@@ -407,6 +488,24 @@ ShowPlan(
         StringCchCatW(Text, ARRAYSIZE(Text), L"Nothing is written before you press Install on the next page.");
     }
 
+    /* With more than one used drive, it would be too easy to erase the wrong one */
+    pSetupData->EraseDisk = ~0;
+    if (Info.UsedDisks == 1 &&
+        !(pSetupData->USetupData.ArchType == ARCH_Efi && Info.UsedDisk->DiskStyle == PARTITION_STYLE_MBR))
+    {
+        WCHAR EraseText[256];
+
+        pSetupData->EraseDisk = Info.UsedDisk->DiskNumber;
+        DescribeDisk(Info.UsedDisk, DiskText, ARRAYSIZE(DiskText));
+        StringCchPrintfW(EraseText, ARRAYSIZE(EraseText), L"&Erase %s and give PawOS the whole drive",
+                         Count ? Names : L"everything");
+        SetDlgItemTextW(hwndDlg, IDC_ERASEDRIVE, EraseText);
+        StringCchPrintfW(EraseText, ARRAYSIZE(EraseText), L"Everything on %s will be gone.", DiskText);
+        SetDlgItemTextW(hwndDlg, IDC_ERASETEXT, EraseText);
+    }
+    ShowWindow(GetDlgItem(hwndDlg, IDC_ERASEDRIVE), pSetupData->EraseDisk != ~0 ? SW_SHOW : SW_HIDE);
+    ShowWindow(GetDlgItem(hwndDlg, IDC_ERASETEXT), pSetupData->EraseDisk != ~0 ? SW_SHOW : SW_HIDE);
+
     SetDlgItemTextW(hwndDlg, IDC_BESIDE, Title);
     SetDlgItemTextW(hwndDlg, Problem ? IDC_BESIDEPROBLEM : IDC_BESIDETEXT, Text);
     ShowWindow(GetDlgItem(hwndDlg, IDC_BESIDEPROBLEM), Problem ? SW_SHOW : SW_HIDE);
@@ -436,6 +535,7 @@ BesideDlgProc(
             if (pSetupData->hBoldFont)
             {
                 SendDlgItemMessageW(hwndDlg, IDC_BESIDE, WM_SETFONT, (WPARAM)pSetupData->hBoldFont, TRUE);
+                SendDlgItemMessageW(hwndDlg, IDC_ERASEDRIVE, WM_SETFONT, (WPARAM)pSetupData->hBoldFont, TRUE);
                 SendDlgItemMessageW(hwndDlg, IDC_CHOOSEMYSELF, WM_SETFONT, (WPARAM)pSetupData->hBoldFont, TRUE);
             }
             return TRUE;
@@ -446,6 +546,17 @@ BesideDlgProc(
             switch (((LPNMHDR)lParam)->code)
             {
                 case PSN_SETACTIVE:
+                    /* Coming back here means starting over. Above all, a partition that was only
+                     * planned to be deleted must not be offered as empty space. */
+                    if (pSetupData->BesideSeen && !ReloadDrives(pSetupData))
+                    {
+                        DisplayMessage(GetParent(hwndDlg), MB_ICONERROR | MB_OK, NULL,
+                                       L"The drives could not be listed again. Nothing has been written.\n"
+                                       L"Please close Setup and start it once more.");
+                        PropSheet_SetWizButtons(GetParent(hwndDlg), 0);
+                        return TRUE;
+                    }
+                    pSetupData->BesideSeen = TRUE;
                     pSetupData->BesideState = BesideNotChosen;
                     ShowPlan(hwndDlg, pSetupData);
                     PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK | PSWIZB_NEXT);
@@ -458,7 +569,25 @@ BesideDlgProc(
 
                 case PSN_WIZNEXT:
                     if (pSetupData->BesideSpace && IsDlgButtonChecked(hwndDlg, IDC_BESIDE) == BST_CHECKED)
+                    {
                         pSetupData->BesideState = BesideChosen;
+                    }
+                    else if (pSetupData->EraseDisk != ~0 && IsDlgButtonChecked(hwndDlg, IDC_ERASEDRIVE) == BST_CHECKED)
+                    {
+                        WCHAR What[256];
+
+                        GetDlgItemTextW(hwndDlg, IDC_ERASETEXT, What, ARRAYSIZE(What));
+                        if (DisplayMessage(GetParent(hwndDlg), MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
+                                           L"Erase the whole drive?",
+                                           L"%s\nThat means every system on it, and all files. Nobody can bring them back.\n\n"
+                                           L"Are your files saved somewhere else, and do you want to go on?",
+                                           What) != IDYES)
+                        {
+                            SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, -1);
+                            return TRUE;
+                        }
+                        pSetupData->BesideState = EraseChosen;
+                    }
                     return TRUE;
 
                 case PSN_QUERYCANCEL:
