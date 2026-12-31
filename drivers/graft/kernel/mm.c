@@ -158,7 +158,32 @@ static void shelf_put(struct shelf *s, struct page *p, void *v)
 	if (empty) { p->mapping = NULL; __free_pages(p, 0); }
 }
 
-static void *km(size_t n, size_t align, gfp_t gfp)
+/* Built with GRAFT_LEAKS: remembers who asked for each piece and names, at the end, who never gave it back */
+#ifdef GRAFT_LEAKS
+static struct { const void *v; unsigned long who; } owners[1 << 17];
+static raw_spinlock_t owners_lock = __RAW_SPIN_LOCK_UNLOCKED(owners_lock);
+static void owner(const void *v, unsigned long who) /* 0: given back */
+{
+	unsigned int i = hash_long((unsigned long)v, 17), n = ARRAY_SIZE(owners);
+	unsigned long f;
+	int spare = -1;
+	raw_spin_lock_irqsave(&owners_lock, f);
+	for (; n-- && owners[i].v && owners[i].v != v; i = (i + 1) % ARRAY_SIZE(owners)) if (!owners[i].who && spare < 0) spare = i;
+	if (owners[i].v != v && spare >= 0) i = spare;
+	owners[i].v = v; owners[i].who = who;
+	raw_spin_unlock_irqrestore(&owners_lock, f);
+}
+static void owners_left(void)
+{
+	unsigned int i;
+	for (i = 0; i < ARRAY_SIZE(owners); i++) if (owners[i].who) printk("graft: never given back: %zu bytes, asked for at %lx\n", ksize(owners[i].v), owners[i].who);
+}
+#else
+#define owner(v, who) do { } while (0)
+#define owners_left() do { } while (0)
+#endif
+#define km(n, align, gfp) kmalloc_for(n, align, gfp, _RET_IP_)
+static void *kmalloc_for(size_t n, size_t align, gfp_t gfp, unsigned long who)
 {
 	size_t size = max(n, align);
 	void *v;
@@ -174,7 +199,7 @@ static void *km(size_t n, size_t align, gfp_t gfp)
 		size = PAGE_ALIGN(size); /* zeroing all of 2 MB for 1.1 would only cost time */
 	} else v = NULL;
 	if (!v) return gfp & (__GFP_DMA | __GFP_DMA32) ? NULL : get(n, max(align, 8UL));
-	atomic_long_inc(&out);
+	atomic_long_inc(&out); owner(v, who);
 	if (gfp & __GFP_ZERO) memset(v, 0, size);
 	return v;
 }
@@ -184,7 +209,7 @@ void kfree(const void *v)
 	if (ZERO_OR_NULL_PTR(v)) return;
 	p = graft_virt_to_page(v);
 	if (!p) { put(v); return; }
-	atomic_long_dec(&out);
+	atomic_long_dec(&out); owner(v, 0);
 	p = compound_head(p);
 	if (SHELF(p)) shelf_put(SHELF(p), p, (void *)v); else __free_pages(p, compound_order(p));
 }
@@ -246,6 +271,36 @@ bool kmem_cache_alloc_bulk_noprof(struct kmem_cache *s, gfp_t f, size_t n, void 
 }
 unsigned int kmem_cache_size(struct kmem_cache *s) { return s->size; }
 void kmem_cache_destroy(struct kmem_cache *s) { if (s) put(s); }
+
+/* A sheaf: pieces fetched beforehand, for code that can't bear a "no memory" halfway through */
+struct slab_sheaf { unsigned int size, room; void *objects[]; };
+int kmem_cache_refill_sheaf(struct kmem_cache *s, gfp_t f, struct slab_sheaf **sheaf, unsigned int size)
+{
+	struct slab_sheaf *h = *sheaf;
+	if (!h || h->room < size) {
+		h = kmalloc(struct_size(h, objects, size), f);
+		if (!h) return -ENOMEM;
+		h->room = size;
+		h->size = 0;
+		if (*sheaf) { memcpy(h->objects, (*sheaf)->objects, (*sheaf)->size * sizeof(void *)); h->size = (*sheaf)->size; kfree(*sheaf); }
+		*sheaf = h;
+	}
+	while (h->size < size) {
+		void *p = kmem_cache_alloc_noprof(s, f);
+		if (!p) return -ENOMEM;
+		h->objects[h->size++] = p;
+	}
+	return 0;
+}
+void kmem_cache_return_sheaf(struct kmem_cache *s, gfp_t f, struct slab_sheaf *h) { kmem_cache_free_bulk(s, h->size, h->objects); kfree(h); }
+struct slab_sheaf *kmem_cache_prefill_sheaf(struct kmem_cache *s, gfp_t f, unsigned int size)
+{
+	struct slab_sheaf *h = NULL;
+	if (kmem_cache_refill_sheaf(s, f, &h, size)) { if (h) kmem_cache_return_sheaf(s, f, h); return NULL; }
+	return h;
+}
+void *kmem_cache_alloc_from_sheaf_noprof(struct kmem_cache *s, gfp_t f, struct slab_sheaf *h) { return h->size ? h->objects[--h->size] : NULL; }
+unsigned int kmem_cache_sheaf_size(struct slab_sheaf *h) { return h->size; }
 
 kmem_buckets *kmem_buckets_create(const char *name, slab_flags_t f, unsigned int o, unsigned int u, void (*ctor)(void *)) { return NULL; } /* all share one pool */
 
@@ -379,6 +434,12 @@ static void give_back(struct page *p, unsigned int order)
 }
 void __free_pages(struct page *p, unsigned int order) { if (put_page_testzero(p)) give_back(p, order); }
 struct page *__alloc_pages_noprof(gfp_t gfp, unsigned int order, int nid, nodemask_t *m) { return pages_get(gfp, order); }
+unsigned long alloc_pages_bulk_noprof(gfp_t gfp, int nid, nodemask_t *m, int n, struct page **to) /* fills the empty places */
+{
+	int i;
+	for (i = 0; i < n; i++) if (!to[i] && !(to[i] = pages_get(gfp, 0))) break;
+	return i;
+}
 void free_frozen_pages(struct page *p, unsigned int order) { give_back(p, order); }
 void __folio_put(struct folio *f) { give_back(&f->page, folio_order(f)); }
 unsigned long get_free_pages_noprof(gfp_t gfp, unsigned int order)
@@ -461,6 +522,12 @@ void *vmap(struct page **pages, unsigned int n, unsigned long flags, pgprot_t pr
 	for (i = 0; i < n; i++) pfns[i] = page_to_pfn(pages[i]);
 	va = host_map_pages(pfns, n, !c ? HOST_CACHED : c == _PAGE_PWT ? HOST_WRITECOMBINE : HOST_UNCACHED, &cookie);
 	kfree(pfns);
+	return window_add(va, (size_t)n * PAGE_SIZE, cookie, false);
+}
+void *vmap_pfn(unsigned long *pfns, unsigned int n, pgprot_t prot) /* the same for memory in a card */
+{
+	unsigned long c = pgprot_val(prot) & _PAGE_CACHE_MASK;
+	void *cookie = NULL, *va = host_map_pages((const h_u64 *)pfns, n, !c ? HOST_CACHED : c == _PAGE_PWT ? HOST_WRITECOMBINE : HOST_UNCACHED, &cookie);
 	return window_add(va, (size_t)n * PAGE_SIZE, cookie, false);
 }
 void vunmap(const void *va) { if (va) window_drop((void *)va); }
@@ -641,6 +708,12 @@ void dma_free_attrs(struct device *d, size_t n, void *va, dma_addr_t a, unsigned
 {
 	if (va) __free_pages(pfn_to_page(a >> PAGE_SHIFT), get_order(n));
 }
+struct page *dma_alloc_pages(struct device *d, size_t n, dma_addr_t *a, enum dma_data_direction dir, gfp_t gfp)
+{
+	void *va = dma_alloc_attrs(d, n, a, gfp, 0);
+	return va ? pfn_to_page(*a >> PAGE_SHIFT) : NULL;
+}
+void dma_free_pages(struct device *d, size_t n, struct page *p, dma_addr_t a, enum dma_data_direction dir) { __free_pages(p, get_order(n)); }
 struct dma_kept { size_t n; void *va; dma_addr_t a; };
 static void dma_let_go(struct device *d, void *res) { struct dma_kept *k = res; dma_free_attrs(d, k->n, k->va, k->a, 0); }
 void *dmam_alloc_attrs(struct device *d, size_t n, dma_addr_t *a, gfp_t gfp, unsigned long attrs)
@@ -660,6 +733,11 @@ dma_addr_t dma_map_page_attrs(struct device *d, struct page *p, size_t off, size
 	if (d->dma_mask && a + n - 1 > *d->dma_mask) { dev_err_once(d, "can't reach memory at %llx\n", a); return DMA_MAPPING_ERROR; }
 	return a;
 }
+dma_addr_t dma_map_phys(struct device *d, phys_addr_t at, size_t n, enum dma_data_direction dir, unsigned long attrs)
+{
+	return dma_map_page_attrs(d, phys_to_page(at), offset_in_page(at), n, dir, attrs);
+}
+void dma_unmap_phys(struct device *d, dma_addr_t a, size_t n, enum dma_data_direction dir, unsigned long attrs) { }
 void dma_unmap_page_attrs(struct device *d, dma_addr_t a, size_t n, enum dma_data_direction dir, unsigned long attrs) { }
 int dma_map_sgtable(struct device *d, struct sg_table *t, enum dma_data_direction dir, unsigned long attrs)
 {
@@ -712,6 +790,7 @@ void graft_mm_end(void)
 	struct note *e, *m;
 	unsigned int c, pages = 0, left = 0;
 	size_t bytes = 0;
+	owners_left();
 	for (c = 0; c < ARRAY_SIZE(shelves); c++)
 		while (!list_empty(&shelves[c].open)) {
 			struct page *p = list_first_entry(&shelves[c].open, struct page, lru);

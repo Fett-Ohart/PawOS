@@ -28,6 +28,8 @@ UINT TdiAddressSizeFromType( UINT AddressType ) {
         return TDI_ADDRESS_LENGTH_APPLETALK;
     case TDI_ADDRESS_TYPE_NETBIOS:
         return TDI_ADDRESS_LENGTH_NETBIOS;
+    case 32: /* AF_BTH, Bluetooth: SOCKADDR_BTH without its family */
+        return 28;
     /* case TDI_ADDRESS_TYPE_NS: */
     case TDI_ADDRESS_TYPE_IPX:
         return TDI_ADDRESS_LENGTH_IPX;

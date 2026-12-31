@@ -2,11 +2,11 @@
 /*
  * Words the Linux files mention but that nobody has needed so far, mostly for ordinary programs that
  * open the graphics card themselves. Using one writes "MISSING WORD" to the log. The next driver
- * will move some of these into real code. No Linux headers here, so the types don't get in the way.
+ * will move some of these into real code (a real one elsewhere wins over the one here). No Linux headers here, so the types don't get in the way.
  */
 void graft_missing(const char *name);
-#define NOTHING(n) long n(void) { graft_missing(#n); return 0; }    /* NULL, or no answer wanted */
-#define REFUSE(n)  long n(void) { graft_missing(#n); return -38; }  /* -ENOSYS */
+#define NOTHING(n) __attribute__((weak)) long n(void) { graft_missing(#n); return 0; }    /* NULL, or no answer wanted */
+#define REFUSE(n)  __attribute__((weak)) long n(void) { graft_missing(#n); return -38; }  /* -ENOSYS */
 
 NOTHING(KSTK_ESP) NOTHING(__mm_reset_vma_seqcounts) NOTHING(__percpu_counter_sum) NOTHING(percpu_counter_add_batch)
 NOTHING(percpu_counter_sync) NOTHING(__seq_puts) NOTHING(seq_printf) NOTHING(seq_write) NOTHING(mangle_path) NOTHING(time64_to_tm)
@@ -23,3 +23,5 @@ REFUSE(map_discontig_kernel_pages_complete) REFUSE(map_discontig_kernel_pages_pr
 REFUSE(remap_pfn_range_complete) REFUSE(remap_pfn_range_prepare) REFUSE(simple_ioremap_prepare) REFUSE(mmap_prepare_validate) REFUSE(mm_get_unmapped_area)
 NOTHING(seq_mangle_path) NOTHING(zap_vma_range)
 NOTHING(seq_putc)
+/* Nouveau: sleep */
+NOTHING(pci_ignore_hotplug)

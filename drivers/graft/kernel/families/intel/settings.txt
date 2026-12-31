@@ -1,0 +1,15 @@
+# Settings for Intel's graphics drivers xe and i915, on top of ../../settings.txt. A line here beats the same one there.
+CONFIG_DRM_AMDGPU=n
+CONFIG_DRM_AMD_DC=n
+CONFIG_DRM_AMD_DC_FP=n
+CONFIG_BACKLIGHT_CLASS_DEVICE=y
+CONFIG_DRM_XE=m
+CONFIG_DRM_XE_DISPLAY=y
+CONFIG_DRM_I915=y
+CONFIG_DRM_I915_CAPTURE_ERROR=n
+CONFIG_DRM_I915_USERPTR=n
+
+# Pictures in memory that a program brings along itself: needs a warning from NT when the program gives that memory back
+without CONFIG_DRM_GPUSVM
+without CONFIG_HMM_MIRROR
+without CONFIG_MMU_NOTIFIER

@@ -5,6 +5,7 @@ add_rc_deps(bthprops.rc ${bthprops_rc_deps})
 
 list(APPEND SOURCE
     bthprops.c
+    window.c
     resource.h)
 
 add_library(bthprops MODULE
@@ -14,7 +15,7 @@ add_library(bthprops MODULE
     ${CMAKE_CURRENT_BINARY_DIR}/bthprops.def)
 
 set_module_type(bthprops cpl UNICODE)
-target_link_libraries(bthprops wine wine_dll_canunload)
-add_importlibs(bthprops bluetoothapis comctl32 user32 msvcrt kernel32 ntdll)
+target_link_libraries(bthprops pawui wine wine_dll_canunload)
+add_importlibs(bthprops bluetoothapis uxtheme comctl32 gdi32 user32 msvcrt kernel32 ntdll)
 add_cd_file(TARGET bthprops DESTINATION reactos/system32 FOR all)
 set_wine_module(bthprops)

@@ -260,6 +260,20 @@ int remap_pfn_range(struct vm_area_struct *vma, unsigned long addr, unsigned lon
 		if (vmf_insert_pfn_prot(vma, addr + at, pfn + (at >> PAGE_SHIFT), prot) != VM_FAULT_NOPAGE) return -EINVAL;
 	return 0;
 }
+/* Some do it entry by entry, as if they wrote the processor's own page table. They get a pretend entry, and what they write there is noted. */
+int apply_to_page_range(struct mm_struct *mm, unsigned long addr, unsigned long size, pte_fn_t fn, void *data)
+{
+	struct view *v = current->journal_info; /* a field for file systems, set in touch() */
+	unsigned long at;
+	if (!v || mm != v->vma.vm_mm) return -EINVAL;
+	for (at = 0; at < size; at += PAGE_SIZE) {
+		pte_t e = { 0 };
+		int r = fn(&e, addr + at, data);
+		if (r) return r;
+		if (vmf_insert_pfn_prot(&v->vma, addr + at, pte_pfn(e), pte_pgprot(e)) != VM_FAULT_NOPAGE) return -EFAULT;
+	}
+	return 0;
+}
 int __vma_start_write(struct vm_area_struct *vma, int state) { return 0; }
 
 /* Asks the driver for the pages from the first missing one on, as if the program had touched them */
@@ -274,7 +288,9 @@ static int touch(struct view *v, unsigned int from, unsigned int to)
 			.gfp_mask = GFP_KERNEL, .flags = FAULT_FLAG_WRITE | FAULT_FLAG_USER };
 		if (v->map.pfns[i] != NO_PAGE) { i++; tries = 0; continue; }
 		if (signal_pending(current)) return -EINTR;
+		current->journal_info = v;
 		r = vma->vm_ops->fault(&f);
+		current->journal_info = NULL;
 		if (r & VM_FAULT_OOM) return -ENOMEM;
 		if (r & (VM_FAULT_ERROR | VM_FAULT_FALLBACK)) return -EFAULT;
 		if (++tries > 100) return -EBUSY;
@@ -290,6 +306,7 @@ static void view_free(struct view *v)
 		dma_resv_unlock(v->pinned->base.resv);
 	}
 	if (v->vma.vm_ops && v->vma.vm_ops->close) v->vma.vm_ops->close(&v->vma);
+	fput(v->vma.vm_file);
 	kvfree(v->map.pfns);
 	kfree(v);
 }
@@ -346,7 +363,7 @@ static int map_file(struct file *file, h_u64 offset, h_u64 size, h_u32 pid, cons
 	v->vma.vm_end = v->vma.vm_start + size;
 	v->vma.vm_pgoff = offset >> PAGE_SHIFT;
 	v->vma.vm_page_prot = PAGE_KERNEL;
-	v->vma.vm_file = file;
+	v->vma.vm_file = get_file(file); /* a driver may put another file there */
 	vm_flags_init(&v->vma, VM_READ | VM_WRITE | VM_SHARED | VM_MAYREAD | VM_MAYWRITE | VM_MAYSHARE);
 
 	graft_program_enter(pid, name);

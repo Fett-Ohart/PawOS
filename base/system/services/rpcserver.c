@@ -703,8 +703,9 @@ ScmCanonDriverImagePath(DWORD dwStartType,
         return NO_ERROR;
     }
 
-    /* Check if it's a relative path name */
-    if (lpServiceName[0] != L'\\' && lpServiceName[1] != L':')
+    /* Check if it's a relative path name, or an NT one already (many driver installers write \??\C:\...) */
+    if ((lpServiceName[0] != L'\\' && lpServiceName[1] != L':') ||
+        !wcsncmp(lpServiceName, L"\\??\\", 4))
     {
         *lpCanonName = HeapAlloc(GetProcessHeap(),
                                  HEAP_ZERO_MEMORY,

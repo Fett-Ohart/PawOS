@@ -1,0 +1,87 @@
+# NVIDIA cards: how far the graft is
+
+Counted on 2026-12-31 with Linux 7.4's `nouveau`, unchanged. None of its files are in this repository, and no firmware.
+Fett's choice: Linux's open driver (Nouveau) with Mesa's open Vulkan driver (NVK), included by default. Not NVIDIA's closed driver.
+
+| | |
+|---|---|
+| Files that build | 760 of 760 |
+| Words the translator lacked at first | 24, plus 6 for Linux's maple tree |
+| Words it lacks now | 0 |
+| Finished driver | `lxnouveau.sys`, 3.5 MB |
+| Starts and leaves in a virtual machine without a card | 5 of 5 on one processor, 5 of 5 on four |
+| Starts, runs and leaves on our pretend GTX 1650 | 5 of 5 on one processor, 5 of 5 on four |
+| Has met a real card | **no** |
+
+"Lacks 0 words" means every question gets an answer, not that every answer is good enough.
+
+## The pretend card
+
+QEMU has no NVIDIA card, so we made one: `tests/pretend/pawgpu.c`. It has the right number on the door, a clock, memory, and registers that
+remember what was written. It computes and draws nothing. To build it: put the file into QEMU's `hw/misc`, add
+`system_ss.add(files('pawgpu.c'))` to the `meson.build` there (made with QEMU 8.2.2), and run
+`python3 tests/pretend/rom.py card.rom` for its BIOS, which is all ours. Then `-device pawgpu,rom=card.rom`.
+
+What it showed on December 31, 2026:
+
+- **A real bug of ours, for every NVIDIA card:** the translator didn't tell Linux which of a card's windows are 64 bits wide. Nouveau counts windows that way and
+  gave up with -12. Fixed in `kernel/device.c`.
+- Nouveau now starts completely, says "4096 MiB", opens `\\.\PawCard0` and leaves again. Leaving takes 15 seconds, because the pretend card never finishes the last order
+  and Linux waits that long. A real card that hangs would do the same.
+- `tests/nvidia.c` asks through the door what NVK asks first: 108 of 108 right on one processor and on four. Memory in the PC and on the card, up to 16 MB, filled and read; addresses on the card given and taken away.
+- Card gone in the middle (`dies=N`, after 20 to 78,650 accesses, eight tries): never a hang, never a crash, everything put away. Nouveau grumbles "mm not clean" when it dies early.
+  That is its own note about its own card memory.
+- The real firmware (570.144) loads, the 28.5 MB file included, and Nouveau reads its version. The next step needs signed code out of a real card's BIOS and stops with -22, cleanly.
+- **Not tried, because the pretend card can't:** sending work (`nvidia 0 copy` is ready for it), the graphics engine, interrupts, screens, anything after the firmware starts.
+
+Memory that seems left behind after programs were there (11 pieces of 1 KB per processor) is a reserve Linux keeps on purpose. Built with `GRAFT_LEAKS`,
+`kernel/mm.c` names who asked for every piece that wasn't given back.
+
+## Building it
+
+Nouveau has settings of its own in `kernel/families/nvidia`. After changing one, run `new-linux.py settings LINUX` first; the first build in a new work folder needs it too.
+
+    python3 tools/new-linux.py settings LINUX
+    python3 tools/new-linux.py try LINUX --with-nvidia
+    python3 tools/new-linux.py join LINUX /some/where/nouveau.obj
+    cmake ... -DGRAFT_NVIDIA=/some/where/nouveau.obj    then    ninja lxnouveau
+
+Settings of the driver itself go into the registry value `Options`, as on Linux's command line: `nouveau.debug=debug`. With the name in front, because the graphics core has a
+`debug` too. `firmware_class.path=D:/firmware` looks for firmware there first. `tests/load.c` takes them as its fourth word.
+
+## First candidate: GTX 1650 (TU117, "Turing")
+
+Read in the driver's code, nothing tried. In a laptop with an AMD chip that runs the screen, this is a kind first patient: the driver can fail without
+taking the picture away. The price is the same as for AMD's: no IOMMU between the card and PawOS's memory.
+
+| What it needs | State here |
+|---|---|
+| Its video BIOS. Nouveau looks in the card's own memory, then its ROM, then ACPI, then the PCI ROM window | The ACPI way is off (`CONFIG_ACPI`). A laptop that only offers that one would need it, handed over like AMD's in `kernel/acpi.c` |
+| Firmware: `nvidia/tu117/gsp/`, versions 570.144 first, then 535.113.01 (`gsp`, `bootloader`, `booter_load`, `booter_unload`) | Goes to `system32\drivers\firmware`. In linux-firmware many are links to `tu116` or `tu102`: here they must be real copies |
+| Loading the 28.5 MB `gsp` file. Linux's code puts it into single pages, so our limit of 2 MB in one piece doesn't matter | works in QEMU with 1.5 GB of memory. For a moment it wants one 28.5 MB piece of NT's own memory; if there is none, the log says -12, not "file missing" |
+| Interrupts as messages (MSI) | `pci_enable_msi` says yes when `plain_glue.c` got one, otherwise the wire is used |
+| Switching the card off to save power, waking it | says no. A laptop's second card stays on |
+| Short waits | under 0.2 ms they are exact (`usleep_range`), longer ones last until NT's next tick, 10 to 16 ms. Slow, not wrong: a card that doesn't answer is given up after half a minute instead of two seconds |
+| Sensors and fan | registered, nobody looks at them yet |
+
+With the GSP firmware the card runs itself (clocks, power, fans) and the driver only asks. Without it Nouveau falls back to its older way, which needs the
+`acr`, `gr`, `sec2` and `nvdec` files.
+
+## The firmware's licence
+
+`LICENSES/LICENCE.nvidia` in linux-firmware, read on December 31, 2026. Section 2.1.2 lets anyone copy and pass on the files "solely for use on operating
+systems distributed under the terms of an OSI-approved open source license", unmodified and with a copy of that licence. PawOS is GPL, so a PawOS disc may carry them,
+with the licence text beside them. Taking them apart is forbidden. They aren't open source, so they stay out of this repository.
+This is a reading by a programmer's assistant, not legal advice.
+
+## NVK, the part for games
+
+NVK does Vulkan 1.4 on GeForce 600 and newer, needs a driver like the one in Linux 6.6 or newer, and with Zink on top it also does OpenGL on this card
+([Mesa](https://docs.mesa3d.org/drivers/nvk.html)). It needs what AMD's RADV needs from the door: memory, sending work, waiting for it, sharing between programs.
+So Mesa on Windows-style libdrm (the Witcher 3 thread's work) comes first, NVK after it.
+
+## Next
+
+1. The careful first start (`tests/careful.c`) on a real card, when Fett says so. Firmware in place first, then `nvidia 0`, then `nvidia 0 copy`: the first work the card does by itself.
+2. Screen glue, only needed where the NVIDIA card runs the monitor.
+3. NVK.

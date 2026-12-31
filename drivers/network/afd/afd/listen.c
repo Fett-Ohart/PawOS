@@ -93,7 +93,8 @@ static NTSTATUS SatisfyPreAccept( PIRP Irp, PAFD_TDI_OBJECT_QELT Qelt ) {
 
     if( Irp->MdlAddress ) UnlockRequest( Irp, IoGetCurrentIrpStackLocation( Irp ) );
 
-    Irp->IoStatus.Information = ((PCHAR)&IPAddr[1]) - ((PCHAR)ListenReceive);
+    Irp->IoStatus.Information = max(((PCHAR)&IPAddr[1]) - ((PCHAR)ListenReceive), /* longer for Bluetooth */
+        (LONG_PTR)(FIELD_OFFSET(AFD_RECEIVED_ACCEPT_DATA, Address) + TaLengthOfTransportAddress(Qelt->ConnInfo->RemoteAddress)));
     Irp->IoStatus.Status = STATUS_SUCCESS;
     (void)IoSetCancelRoutine(Irp, NULL);
     IoCompleteRequest( Irp, IO_NETWORK_INCREMENT );

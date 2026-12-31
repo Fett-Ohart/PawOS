@@ -1,0 +1,2 @@
+# Only for a text console that Linux itself would draw
+without drivers/gpu/drm/drm_client_event.c

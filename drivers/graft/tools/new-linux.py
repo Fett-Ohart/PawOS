@@ -3,9 +3,12 @@
 
   new-linux.py settings LINUX         ask Linux's own setup program for our settings (kernel/settings.txt)
   new-linux.py try LINUX [WORD...]    compile everything against it, outside the source tree, and list what's wrong
-                                      WORD: only files with that in their name. --with-amd: AMD's driver too
+                                      WORD: only files with that in their name
+                                      --with-amd: AMD's driver too. --with-nvidia: Nouveau, for GeForce cards.
+                                      --with-xe: Intel's newest chips. --with-i915: Intel's older ones
   new-linux.py words LINUX            what is still missing, who asks for it, and which Linux file has it (right after "try" with the same --family)
-  new-linux.py join LINUX OUT.obj     after try --with-amd: AMD's whole driver as one file for -DGRAFT_AMD=
+  new-linux.py join LINUX OUT.obj     after try --with-amd and so on: that whole driver as one file, for
+                                      -DGRAFT_AMD=, -DGRAFT_NVIDIA=, -DGRAFT_XE= or -DGRAFT_I915=. One of them at a time
   new-linux.py take LINUX             copy exactly the files we need to linux/, unchanged, with their checksums
 
 A family (kernel/families/NAME) is a kind of driver with settings, Linux files and translator parts of its own, such as net.
@@ -19,7 +22,11 @@ from concurrent.futures import ThreadPoolExecutor
 GRAFT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KERNEL = GRAFT + '/kernel'
 WORK = os.environ.get('GRAFT_WORK', '/tmp/graft-work')
-AMD = 'drivers/gpu/drm/amd/'
+# drivers too big to keep here: where Linux has them, what they need besides kernel/files.txt, and their family if they have one
+BIG = {'amd': ('drivers/gpu/drm/amd/', '/files-amd.txt', ''), 'nvidia': ('drivers/gpu/drm/nouveau/', '/files-nvidia.txt', 'nvidia'),
+       'xe': ('drivers/gpu/drm/xe/', '/files-xe.txt', 'intel'), 'i915': ('drivers/gpu/drm/i915/', '/files-i915.txt', 'intel')}
+# files that Linux's build wants because of a setting that settings.txt switches off afterwards
+SKIP = {'drivers/gpu/drm/drm_gpusvm.c', 'drivers/gpu/drm/xe/xe_userptr.c'}
 CPUS = os.cpu_count() or 1
 
 
@@ -42,6 +49,8 @@ def settings(linux):
         key = lambda l: l.split()[-1].split('=')[0]
         mine = {key(l) for l in more}
         settings_for(linux, [l for l in base if key(l) not in mine] + more, f'{KERNEL}/families/{f}/include/graft')
+        if any(b[2] == f for b in BIG.values()): open(f'{WORK}/make-{f}.txt', 'w').write(what_linux_builds(linux))
+        if f == 'intel': subprocess.run(['make', '-C', linux, 'drivers/gpu/drm/xe/xe_wa.o'], stdout=subprocess.DEVNULL, check=True)  # makes two headers on the way
     settings_for(linux, base, KERNEL + '/include/graft')  # last, so Linux's folder stays set up for the common one
 
 
@@ -60,6 +69,7 @@ def settings_for(linux, want, where):
         if (l.endswith('=n') and any(g.startswith(k + '=') for g in got)) or (not l.endswith('=n') and l not in got):
             print('Linux did not take the setting', l)
     out = read(linux + '/include/generated/autoconf.h').split('\n')
+    out = [re.sub(r'^(#define CONFIG_\w+)_MODULE 1$', r'\1 1', l) for l in out]  # we have no modules: everything is built in
     drop = {l.split()[1] for l in want if l.startswith('without ')}
     out = [l for l in out if len(l.split()) < 2 or l.split()[1] not in drop]
     have = {l.split()[1] for l in out if l.startswith('#define')}
@@ -73,8 +83,14 @@ def settings_for(linux, want, where):
 
 def family_of(folder):
     """"net", or "bt+usb+net" for a driver of several families: the first one's settings count"""
-    m = re.search(r'\bFAMILY[ \t]+"?([\w; \t]+)', read(f'{GRAFT}/{folder}/CMakeLists.txt'))
+    m = re.search(r'\bFAMILY[ \t]+"?([\w; \t-]+)', read(f'{GRAFT}/{folder}/CMakeLists.txt'))
     return '+'.join(w for w in re.split(r'[; \t]+', m[1]) if w and w not in ('SOURCES', 'LINUX')) if m else ''
+
+
+def folders_of(folder, linux):
+    """The driver's own folders for headers, after the word FOLDERS"""
+    m = re.search(r'\bFOLDERS\s+((?:drivers/[\w/.-]+\s+)+)', read(f'{GRAFT}/{folder}/CMakeLists.txt'))
+    return [f'-I{linux}/{d}' for d in m[1].split()] if m else []
 
 
 def common_without(names):
@@ -83,7 +99,8 @@ def common_without(names):
     out = tuple(l.split()[1] for l in more if l.startswith('without '))
     keep = [f for f in lines(KERNEL + '/files.txt') + [f'OWN/{n}.c' for n in own()] if not f.startswith(out or '?')]
     keep += [l for l in more if not l.startswith('without ')]
-    return keep + [f'OWN/families/{n}/{f}' for n in names for f in sorted(os.listdir(f'{KERNEL}/families/{n}')) if f.endswith('.c')]
+    mine = [f'OWN/families/{n}/{f}' for n in names for f in sorted(os.listdir(f'{KERNEL}/families/{n}')) if f.endswith('.c')]
+    return keep + [f for f in mine if not f.startswith(out or '?')]
 
 
 def driver_files():
@@ -96,20 +113,30 @@ def driver_files():
     return r
 
 
-def amd_plan(linux):
-    """AMD's files and the shared ones they bring, each with the extra flags that Linux's own build gives it"""
-    out = subprocess.run(['make', '-C', linux, '-n', 'V=1', 'drivers/gpu/drm/'], capture_output=True, text=True).stdout
+def what_linux_builds(linux): return subprocess.run(['make', '-C', linux, '-n', 'V=1', 'drivers/gpu/drm/'], capture_output=True, text=True).stdout
+
+
+def big_plan(linux, maker):
+    """One card maker's files and the shared ones they bring, each with the extra flags that Linux's own build gives it"""
+    fam = BIG[maker][2]
+    if fam and not os.path.exists(f'{WORK}/make-{fam}.txt'): sys.exit('new-linux.py settings LINUX comes first')
+    out = read(f'{WORK}/make-{fam}.txt') if fam else what_linux_builds(linux)
     core = set(lines(KERNEL + '/files.txt'))
+    others = tuple(d for k, (d, _, _) in BIG.items() if k != maker)
     plan = {}
     for m in re.finditer(r'^.*\bgcc (-Wp.*?) -c -o (\S+\.o) (\S+\.c)\b', out, re.M):
         src = os.path.normpath(m[3])
         if src in core or not src.startswith('drivers/gpu/drm/') or '/tiny/' in src or '/drm/virtio/' in src or '/drm/qxl/' in src: continue
+        if m[2].startswith(others): continue  # xe borrows i915's screen files, so where the result goes decides
+        if src in SKIP: continue
         flags = []
-        for x in m[1].split():
+        for x in m[1].replace('-I ', '-I').split():
             if x.startswith('-I') and 'drivers/' in x: flags.append('-I' + os.path.normpath(os.path.join(linux, x[2:])))
-            elif x.startswith('-D') and 'KBUILD' not in x and x != '-D__KERNEL__' and 'CONFIG' not in x: flags.append(x)
+            elif x.startswith('-D') and 'KBUILD' not in x and x != '-D__KERNEL__' and x != '-DMODULE' and 'CONFIG' not in x: flags.append(x)
             elif x in ('-mhard-float', '-msse', '-msse2', '-mfpmath=sse', '-mpreferred-stack-boundary=4', '-mstack-alignment=16'): flags.append(x)
         plan[src] = flags
+    first = f'{KERNEL}/families/{fam}/first.h'
+    if fam and os.path.exists(first): plan = {f: ['-include', first] + x for f, x in plan.items()}
     return plan
 
 
@@ -129,10 +156,17 @@ def base_flags(linux):
 def objname(src): return WORK + '/o/' + src[:-2].replace('/', '_').replace(':', '__').replace('+', '_') + '.o'  # "net:lib/x.c" is lib/x.c for the family net
 
 
-def everything(linux, amd):
+def everything(linux, maker):
     plan = {f: [] for f in lines(KERNEL + '/files.txt')}
-    for d, fs in driver_files().items(): plan.update({(family_of(d) + ':' if family_of(d) else '') + f: [] for f in fs})
-    if amd: plan.update(amd_plan(linux)); plan.update({f: [] for f in lines(KERNEL + '/files-amd.txt')})
+    if maker and BIG[maker][2]:  # this one has settings of its own, so all of it is compiled with those
+        fam = BIG[maker][2]
+        plan = {f'{fam}:{f}': [] for f in common_without([fam])}
+        plan.update({f'{fam}:{f}': flags for f, flags in big_plan(linux, maker).items()})
+        its = next((x for f, x in plan.items() if '/' + maker + '/' in f and x), [])  # what we wrote for this driver alone may use its headers
+        plan.update({f'{fam}:{f}': its if f.startswith('OWN/') or '/i915/' in f else [] for f in lines(KERNEL + BIG[maker][1])})
+        return plan
+    for d, fs in driver_files().items(): plan.update({(family_of(d) + ':' if family_of(d) else '') + f: folders_of(d, linux) for f in fs})
+    if maker: plan.update(big_plan(linux, maker)); plan.update({f: [] for f in lines(KERNEL + BIG[maker][1])})
     plan.update({f'OWN/{n}.c': [] for n in own()})
     alone = {f for f in families() if os.path.exists(f'{KERNEL}/families/{f}/settings.txt')}
     for fam in alone | {family_of(d) for d in driver_files()} - {''}:
@@ -143,9 +177,9 @@ def everything(linux, amd):
     return plan
 
 
-def compile_all(linux, words, amd):
+def compile_all(linux, words, maker):
     os.makedirs(WORK + '/o', exist_ok=True)
-    plan = everything(linux, amd)
+    plan = everything(linux, maker)
     json.dump(plan, open(WORK + '/plan.json', 'w'))
     base = base_flags(linux)
 
@@ -156,9 +190,9 @@ def compile_all(linux, words, amd):
         if not os.path.exists(path): return whole, ['this file is gone in this Linux version']
         m = os.path.basename(src)[:-2].replace('-', '_')
         o = objname(whole)
-        # AMD's code warns by the thousand under our flags, none of it new to Linux
-        r = subprocess.run(['/usr/bin/gcc'] + extra + base + (['-Wno-all'] if AMD in src else []) + plan[whole] +
-                           ['-I' + os.path.dirname(path), '-I' + linux, f'-DKBUILD_MODNAME="{m}"', f'-DKBUILD_BASENAME="{m}"',
+        # these drivers warn by the thousand under our flags, none of it new to Linux
+        r = subprocess.run(['/usr/bin/gcc'] + extra + base + (['-Wno-all'] if any(d in src for d, _, _ in BIG.values()) else []) + plan[whole] +
+                           ['-I' + os.path.dirname(path), '-I' + linux, f'-DGRAFT_FILE_{m}', f'-DKBUILD_MODNAME="{m}"', f'-DKBUILD_BASENAME="{m}"',
                             f'-DKBUILD_MODFILE="{m}"', f'-D__KBUILD_MODNAME=kmod_{m}', '-MD', '-c', path, '-o', o],
                            capture_output=True, text=True)
         if r.returncode and os.path.exists(o): os.remove(o)
@@ -200,11 +234,12 @@ def missing(linux):
 
 
 def join(linux, out):
-    """AMD's driver as one Windows object file, from what "try --with-amd" compiled"""
+    """A big driver as one Windows object file, from what "try --with-..." compiled"""
     plan = json.load(open(WORK + '/plan.json'))
     tiny = {f for fs in driver_files().values() for f in fs}
-    objs = [objname(s) for s in plan if s not in tiny]
-    whole = WORK + '/amd.o'
+    whole_family = all(':' in s for s in plan)  # Intel's drivers are compiled with their family's settings throughout
+    objs = [objname(s) for s in plan if s not in tiny and (whole_family or ':' not in s)]  # otherwise not the families' own copies
+    whole = WORK + '/big.o'
     if subprocess.run(['/usr/bin/ld', '-r', '-T', KERNEL + '/linux.lds', '-o', whole] + objs).returncode: sys.exit('could not join them')
     subprocess.run([sys.executable, GRAFT + '/tools/elf2coff.py', '--border', 'host_', '--entry', 'kpi_', whole, out], check=True)
     print(f'{len(objs)} files joined: {os.path.getsize(out) >> 20} MB')
@@ -215,13 +250,13 @@ def take(linux):
     dest = GRAFT + '/linux'
     need = {'COPYING', 'include/linux/compiler-version.h'}
     plan = json.load(open(WORK + '/plan.json'))
-    ours = set(everything(linux, False))
+    ours = set(everything(linux, None))
     if ours - set(plan): sys.exit('compile everything first: new-linux.py try LINUX, without --family and without words')
-    amd_only = lambda s: s not in ours
-    keep_amd = '--with-amd' in sys.argv
+    big_only = lambda s: s not in ours
+    keep_big = maker_asked()
     gen = set()
     for src in plan:
-        if amd_only(src) and not keep_amd: continue
+        if big_only(src) and not keep_big: continue
         for f in re.split(r'[\s\\]+', read(objname(src)[:-2] + '.d')):
             f = os.path.normpath(f)
             if not f.startswith(linux + '/'): continue
@@ -259,6 +294,10 @@ def take(linux):
     print(f'took {len(sums)} files of Linux {version(linux)}, and {len(gen)} that its build makes')
 
 
+def maker_asked():
+    return next((k for k in BIG if '--with-' + k in sys.argv), None)
+
+
 def read_any(p): return open(p, encoding='utf-8', errors='replace').read()
 
 
@@ -268,6 +307,6 @@ if __name__ == '__main__':
     linux = os.path.abspath(a[1])
     if a[0] == 'settings': settings(linux)
     elif a[0] == 'join': join(linux, os.path.abspath(a[2]))
-    elif a[0] == 'try': sys.exit(compile_all(linux, a[2:], '--with-amd' in sys.argv) and 1)
+    elif a[0] == 'try': sys.exit(compile_all(linux, a[2:], maker_asked()) and 1)
     elif a[0] == 'words': missing(linux)
     else: take(linux)

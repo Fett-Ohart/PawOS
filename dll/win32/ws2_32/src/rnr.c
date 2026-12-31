@@ -254,7 +254,9 @@ WSALookupServiceBeginA(IN LPWSAQUERYSETA lpqsRestrictions,
 
     /* Verify pointer */
     if (IsBadReadPtr(lpqsRestrictions, sizeof(*lpqsRestrictions)) ||
-        IsBadReadPtr(lpqsRestrictions->lpServiceClassId, sizeof(*lpqsRestrictions->lpServiceClassId)))
+        /* Who looks for devices (Bluetooth) has no class to give */
+        (!((dwControlFlags & LUP_CONTAINERS) && !lpqsRestrictions->lpServiceClassId) &&
+         IsBadReadPtr(lpqsRestrictions->lpServiceClassId, sizeof(*lpqsRestrictions->lpServiceClassId))))
     {
         /* Invalid */
         SetLastError(WSAEFAULT);
@@ -300,8 +302,8 @@ WSALookupServiceBeginA(IN LPWSAQUERYSETA lpqsRestrictions,
         }
     }
 
-    /* Set the error in case of failure */
-    if (ErrorCode != ERROR_SUCCESS)
+    /* Set the error in case of failure. SOCKET_ERROR: the Unicode function did already */
+    if (ErrorCode != ERROR_SUCCESS && ErrorCode != SOCKET_ERROR)
         SetLastError(ErrorCode);
 
     /* Return to caller */
@@ -335,7 +337,9 @@ WSALookupServiceBeginW(IN LPWSAQUERYSETW lpqsRestrictions,
     /* Verify pointers */
     if (IsBadWritePtr(lphLookup, sizeof(*lphLookup)) ||
         IsBadReadPtr(lpqsRestrictions, sizeof(*lpqsRestrictions)) ||
-        IsBadReadPtr(lpqsRestrictions->lpServiceClassId, sizeof(*lpqsRestrictions->lpServiceClassId)))
+        /* Who looks for devices (Bluetooth) has no class to give */
+        (!((dwControlFlags & LUP_CONTAINERS) && !lpqsRestrictions->lpServiceClassId) &&
+         IsBadReadPtr(lpqsRestrictions->lpServiceClassId, sizeof(*lpqsRestrictions->lpServiceClassId))))
     {
         /* They are invalid; fail */
         SetLastError(WSAEFAULT);
@@ -593,7 +597,7 @@ WSARemoveServiceClass(IN LPGUID lpServiceClassId)
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 INT
 WSAAPI
@@ -601,13 +605,77 @@ WSASetServiceA(IN LPWSAQUERYSETA lpqsRegInfo,
                IN WSAESETSERVICEOP essOperation,
                IN DWORD dwControlFlags)
 {
-    DPRINT("WSASetServiceA: %lx\n", lpqsRegInfo);
-    SetLastError(WSAEINVAL);
+    LPWSAQUERYSETW UnicodeSet;
+    SIZE_T Size = 0;
+    INT ErrorCode;
+
+    DPRINT("WSASetServiceA: %p\n", lpqsRegInfo);
+
+    if (IsBadReadPtr(lpqsRegInfo, sizeof(*lpqsRegInfo)))
+    {
+        SetLastError(WSAEFAULT);
+        return SOCKET_ERROR;
+    }
+
+    /* The first call says how much room it takes */
+    ErrorCode = MapAnsiQuerySetToUnicode(lpqsRegInfo, &Size, NULL);
+    if (ErrorCode == WSAEFAULT)
+    {
+        UnicodeSet = HeapAlloc(WsSockHeap, 0, Size);
+        if (!UnicodeSet)
+        {
+            SetLastError(WSA_NOT_ENOUGH_MEMORY);
+            return SOCKET_ERROR;
+        }
+        ErrorCode = MapAnsiQuerySetToUnicode(lpqsRegInfo, &Size, UnicodeSet);
+        if (ErrorCode == ERROR_SUCCESS)
+        {
+            ErrorCode = WSASetServiceW(UnicodeSet, essOperation, dwControlFlags);
+            HeapFree(WsSockHeap, 0, UnicodeSet);
+            return ErrorCode;
+        }
+        HeapFree(WsSockHeap, 0, UnicodeSet);
+    }
+
+    SetLastError(ErrorCode);
     return SOCKET_ERROR;
 }
 
+typedef struct _SET_SERVICE_CONTEXT
+{
+    PNSCATALOG Catalog;
+    LPWSAQUERYSETW Set;
+    PNS_PROVIDER Providers[16];
+    INT Count;
+} SET_SERVICE_CONTEXT, *PSET_SERVICE_CONTEXT;
+
+static BOOL
+WSAAPI
+WsSetServiceProc(PVOID Context,
+                 PNSCATALOG_ENTRY Entry)
+{
+    PSET_SERVICE_CONTEXT Set = Context;
+
+    if (!Entry->Enabled) return TRUE;
+    if (Set->Set->lpNSProviderId)
+    {
+        if (!IsEqualGUID(Set->Set->lpNSProviderId, &Entry->ProviderId)) return TRUE;
+    }
+    else if (Set->Set->dwNameSpace != NS_ALL && Set->Set->dwNameSpace != Entry->NamespaceId)
+    {
+        return TRUE;
+    }
+
+    if (!Entry->Provider && WsNcLoadProvider(Set->Catalog, Entry) != ERROR_SUCCESS) return TRUE;
+
+    /* They are called later, when the catalog isn't locked any more */
+    InterlockedIncrement(&Entry->Provider->RefCount);
+    Set->Providers[Set->Count++] = Entry->Provider;
+    return Set->Count < (INT)RTL_NUMBER_OF(Set->Providers);
+}
+
 /*
- * @unimplemented
+ * @implemented
  */
 INT
 WSAAPI
@@ -615,8 +683,56 @@ WSASetServiceW(IN LPWSAQUERYSETW lpqsRegInfo,
                IN WSAESETSERVICEOP essOperation,
                IN DWORD dwControlFlags)
 {
-    DPRINT("WSASetServiceW: %lx\n", lpqsRegInfo);
-    SetLastError(WSAEINVAL);
+    PWSPROCESS Process;
+    PWSTHREAD Thread;
+    SET_SERVICE_CONTEXT Context;
+    INT ErrorCode, i;
+    BOOLEAN Done = FALSE;
+
+    DPRINT("WSASetServiceW: %p\n", lpqsRegInfo);
+
+    /* Enter prolog */
+    if ((ErrorCode = WsApiProlog(&Process, &Thread)) != ERROR_SUCCESS)
+    {
+        SetLastError(ErrorCode);
+        return SOCKET_ERROR;
+    }
+
+    if (IsBadReadPtr(lpqsRegInfo, sizeof(*lpqsRegInfo)))
+    {
+        SetLastError(WSAEFAULT);
+        return SOCKET_ERROR;
+    }
+
+    Context.Catalog = WsProcGetNsCatalog(Process);
+    Context.Set = lpqsRegInfo;
+    Context.Count = 0;
+    WsNcEnumerateCatalogItems(Context.Catalog, WsSetServiceProc, &Context);
+
+    /* Good if one of them could do it */
+    ErrorCode = WSASERVICE_NOT_FOUND;
+    for (i = 0; i < Context.Count; i++)
+    {
+        PNS_PROVIDER Provider = Context.Providers[i];
+
+        if (Provider->Service.NSPSetService &&
+            Provider->Service.NSPSetService(&Provider->ProviderId,
+                                            NULL,
+                                            lpqsRegInfo,
+                                            essOperation,
+                                            dwControlFlags) == ERROR_SUCCESS)
+        {
+            Done = TRUE;
+        }
+        else
+        {
+            ErrorCode = GetLastError();
+        }
+        WsNpDereference(Provider);
+    }
+
+    if (Done) return ERROR_SUCCESS;
+    SetLastError(ErrorCode);
     return SOCKET_ERROR;
 }
 

@@ -38,6 +38,7 @@ struct job { /* one urb under way */
 	struct work_struct work;
 	refcount_t ref;      /* one for the urb, one for each call into PawOS that may still look at t */
 	bool sent, stop, done, tail;
+	struct delayed_work later;
 	int result;
 	u32 moved;
 };
@@ -112,6 +113,15 @@ static void over(struct job *j)
 	queue_work(system_percpu_wq, &j->work);
 }
 
+/* A driver sends its urb again the moment it hears of an error. Real hardware needs time for the next error; PawOS answers at once
+ * when the gadget has just been pulled out, and without a pause the two would call each other until the stack is full */
+static void refused(struct work_struct *w) { finish(container_of(to_delayed_work(w), struct job, later)); }
+static void refuse(struct job *j, int result)
+{
+	j->result = result;
+	queue_delayed_work(system_percpu_wq, &j->later, 1);
+}
+
 /* Hands the job to PawOS. The answer can come before host_usb_submit() is back, so whoever is second finishes. */
 static void send(struct job *j)
 {
@@ -126,10 +136,10 @@ static void send(struct job *j)
 	refcount_inc(&j->ref);
 	spin_unlock_irqrestore(&lock, flags);
 	if (stop) put_job(j);
-	if (stop) { j->result = -ENOENT; finish(j); return; }
+	if (stop) { refuse(j, -ENOENT); return; }
 
 	err = host_usb_submit(host, &j->t);
-	if (err != HOST_USB_OK) { put_job(j); j->result = linux_error(err); finish(j); return; }
+	if (err != HOST_USB_OK) { put_job(j); refuse(j, linux_error(err)); return; }
 
 	spin_lock_irqsave(&lock, flags);
 	done = j->done;
@@ -137,7 +147,8 @@ static void send(struct job *j)
 	stop = j->stop && !done;
 	spin_unlock_irqrestore(&lock, flags);
 	if (stop) host_usb_cancel(host, &j->t); /* not under the lock, the answer may come from in there */
-	if (done) over(j);
+	if (done && j->result) refuse(j, j->result);
+	else if (done) over(j);
 	put_job(j);
 }
 
@@ -218,6 +229,7 @@ static int paw_enqueue(struct usb_hcd *hcd, struct urb *urb, gfp_t gfp)
 	j->urb = urb;
 	j->s = s;
 	INIT_WORK(&j->work, job_work);
+	INIT_DELAYED_WORK(&j->later, refused);
 	j->t.linux_urb = urb;
 	j->t.buffer = urb->transfer_buffer;
 	j->t.length = urb->transfer_buffer_length;

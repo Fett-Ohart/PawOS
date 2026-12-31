@@ -30,6 +30,8 @@
 #define PERIOD_FRAMES       (ENGINE_RATE / 100)
 #define PLAY_BUFFERS_MIN    4
 #define PLAY_BUFFERS_MAX    12
+#define DELAY_PERIODS_MAX   50      /* How much later a device that took over may play, in periods */
+#define IN_BUFFERS          max(PLAY_BUFFERS_MAX, DELAY_PERIODS_MAX)
 #define RECORD_BUFFERS      8
 #define MAX_CONNECTIONS     256
 #define MAX_SESSIONS        256
@@ -64,7 +66,7 @@ typedef struct _STREAM
     BOOL Running;
     LONG64 Position;            /* Our own counter: Read, or Write when recording */
     LONG64 Played;
-    ULONG InBuffer[PLAY_BUFFERS_MAX];
+    ULONG InBuffer[IN_BUFFERS];
 } STREAM, *PSTREAM;
 
 typedef struct _PLAY_BUFFER
@@ -98,6 +100,11 @@ static volatile BOOL PlaysAround;                    /* A stream with eight chan
 static HANDLE JackEvent;
 static volatile BOOL DevicesChanged, UsbPlays;
 static volatile ULONG ChangeTime;
+
+/* A device without a card that plays instead (Bluetooth headphones): it listens in, and the card stays closed */
+static PSTREAM TakenOver;
+static ULONG DelayPeriods;
+static WCHAR OtherDevice[AE_NAME_LENGTH];
 
 /* WINMM **********************************************************************/
 
@@ -369,7 +376,7 @@ AnyRunning(BOOL Recording, BOOL Loopback)
     {
         PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
 
-        if (Stream->Running && Stream->Recording == Recording && Stream->Loopback == Loopback)
+        if (Stream != TakenOver && Stream->Running && Stream->Recording == Recording && Stream->Loopback == Loopback)
             return TRUE;
     }
     return FALSE;
@@ -382,7 +389,7 @@ PublishPlayed(PSTREAM Stream)
     LONG64 Played = Stream->Position;
     ULONG i;
 
-    for (i = 0; i < PLAY_BUFFERS_MAX; i++)
+    for (i = 0; i < IN_BUFFERS; i++)
         Played -= Stream->InBuffer[i];
     if (Played > Stream->Played)
         Stream->Played = Played;
@@ -545,7 +552,7 @@ MixPeriod(ULONG BufferIndex, BOOL OnDevice)
         SetEvent(JackEvent);
     }
     if (Around || SurroundBusy())
-        SurroundMix(MixAround, Mix, PERIOD_FRAMES, SurroundOn && !SpeakersPlay);
+        SurroundMix(MixAround, Mix, PERIOD_FRAMES, SurroundOn && (TakenOver || !SpeakersPlay));
 
     for (i = 0; i < RTL_NUMBER_OF(Mix); i++)
     {
@@ -812,6 +819,7 @@ EngineThread(PVOID Parameter)
     LONG64 ClockStart = 0, ClockPeriods = 0;
     LARGE_INTEGER Counter;
     BOOL Playing, Recording, Listening, ClockRuns = FALSE;
+    ULONG Slot = 0;
 
     UNREFERENCED_PARAMETER(Parameter);
 
@@ -845,7 +853,12 @@ EngineThread(PVOID Parameter)
         if (Recording)
             LastRecord = Now;
 
-        if (Playing && !hWaveOut && Now - LastPlayTry >= RETRY_MS)
+        if (TakenOver)
+        {
+            if (hWaveOut)
+                ClosePlayback();
+        }
+        else if (Playing && !hWaveOut && Now - LastPlayTry >= RETRY_MS)
         {
             LastPlayTry = Now;
             OpenPlayback();
@@ -887,7 +900,18 @@ EngineThread(PVOID Parameter)
             if (Counter.QuadPart - ClockPeriods > 50)
                 ClockPeriods = Counter.QuadPart - 1;
             for (; ClockPeriods < Counter.QuadPart; ClockPeriods++)
-                MixPeriod(0, FALSE);
+            {
+                /* What is on its way to the other device counts as not played yet, so pictures and sound stay together */
+                if (TakenOver && DelayPeriods)
+                {
+                    Slot = (Slot + 1) % DelayPeriods;
+                    MixPeriod(Slot, TRUE);
+                }
+                else
+                {
+                    MixPeriod(0, FALSE);
+                }
+            }
         }
         else
         {
@@ -980,6 +1004,12 @@ DoHello(const AE_REQUEST *Request, PAE_REPLY Reply)
             lstrcpynW(Reply->Session.Name, Caps.szPname, AE_NAME_LENGTH);
     }
 
+    if (Request->Session.Flow == AE_FLOW_RENDER && TakenOver)
+    {
+        Result = MMSYSERR_NOERROR;
+        lstrcpynW(Reply->Session.Name, OtherDevice, AE_NAME_LENGTH);
+    }
+
     LeaveCriticalSection(&EngineLock);
 
     Reply->Status = Result == MMSYSERR_NOERROR ? S_OK : HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
@@ -1051,10 +1081,68 @@ OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid
     return Stream;
 }
 
+/* Called with the engine lock held */
+static VOID
+ChangeDevice(PSTREAM Stream, ULONG Delay)
+{
+    PLIST_ENTRY Entry;
+
+    TakenOver = Stream;
+    DelayPeriods = Delay;
+    for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
+    {
+        PSTREAM Other = CONTAINING_RECORD(Entry, STREAM, Entry);
+
+        memset(Other->InBuffer, 0, sizeof(Other->InBuffer));
+    }
+    SetEvent(EngineEvent);
+}
+
+static HRESULT
+TakeOver(PSTREAM Stream, const AE_REQUEST *Request, HANDLE Pipe)
+{
+    SID_IDENTIFIER_AUTHORITY Authority = { SECURITY_NT_AUTHORITY };
+    BOOL System = FALSE;
+    HRESULT Result = S_OK;
+    PSID Sid;
+
+    if (!Stream->Loopback)
+        return E_INVALIDARG;
+
+    /* Who gets this hears everything and can silence the PC */
+    if (AllocateAndInitializeSid(&Authority, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &Sid))
+    {
+        if (ImpersonateNamedPipeClient(Pipe))
+        {
+            if (!CheckTokenMembership(NULL, Sid, &System))
+                System = FALSE;
+            RevertToSelf();
+        }
+        FreeSid(Sid);
+    }
+    if (!System)
+        return E_ACCESSDENIED;
+
+    EnterCriticalSection(&EngineLock);
+    if (TakenOver && TakenOver != Stream)
+    {
+        Result = HRESULT_FROM_WIN32(ERROR_BUSY);
+    }
+    else
+    {
+        lstrcpynW(OtherDevice, Request->Session.Name, AE_NAME_LENGTH);
+        ChangeDevice(Stream, min(Request->Index * ENGINE_RATE / 1000 / PERIOD_FRAMES, DELAY_PERIODS_MAX));
+    }
+    LeaveCriticalSection(&EngineLock);
+    return Result;
+}
+
 static VOID
 CloseStream(PSTREAM Stream)
 {
     EnterCriticalSection(&EngineLock);
+    if (TakenOver == Stream)
+        ChangeDevice(NULL, 0);
     RemoveEntryList(&Stream->Entry);
     Stream->Session->Streams--;
     LeaveCriticalSection(&EngineLock);
@@ -1291,6 +1379,14 @@ ConnectionThread(PVOID Parameter)
 
                 case AeGetPeak:
                     DoPeak(&Request, &Reply);
+                    break;
+
+                case AeTakeOver:
+                    if (Stream)
+                    {
+                        Request.Session.Name[AE_NAME_LENGTH - 1] = 0;
+                        Reply.Status = TakeOver(Stream, &Request, Pipe);
+                    }
                     break;
 
                 case AeSetSurround:

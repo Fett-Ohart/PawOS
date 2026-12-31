@@ -35,6 +35,8 @@ enum
     AeEnumSession,      /* The session with number Index */
     AeGetPeak,          /* Only Peak: everything together that plays or is recorded (Flow) */
     AeSetSurround,      /* Virtual surround sound for headphones: on (Index 1) or off (0) */
+    AeTakeOver,         /* Only for the system, on a loopback stream: what it hears is played somewhere else, by a device
+                           called Session.Name, Index milliseconds later. The card stays quiet until this connection ends. */
 };
 
 #define AE_FIELD_VOLUME     0x1

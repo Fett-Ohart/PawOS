@@ -23,6 +23,9 @@ option(GRAFT_DEBUGCON "Copy the grafted drivers' messages to QEMU's debug port" 
 option(GRAFT_SELFTEST "Start and stop each grafted card 20 times and run Linux's own card test at boot" OFF)
 option(GRAFT_BOCHS "Let Linux's driver run the Bochs/QEMU graphics card instead of ReactOS's bochsmp" OFF)
 set(GRAFT_AMD "" CACHE FILEPATH "AMD's driver, built by tools/new-linux.py join. Empty: leave it out")
+set(GRAFT_NVIDIA "" CACHE FILEPATH "Nouveau, for NVIDIA cards, built by tools/new-linux.py join. Empty: leave it out")
+set(GRAFT_XE "" CACHE FILEPATH "xe, for Intel's newest graphics chips, built by tools/new-linux.py join. Empty: leave it out")
+set(GRAFT_I915 "" CACHE FILEPATH "i915, for Intel graphics chips up to about 2024, built by tools/new-linux.py join. Empty: leave it out")
 set(GRAFT_LINUX ${CMAKE_CURRENT_SOURCE_DIR}/linux) # which version: see linux/VERSION, and tools/new-linux.py
 set(GRAFT_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -101,7 +104,7 @@ set(GRAFT_KERNEL_FLAGS ${GRAFT_LINUX_FLAGS})
 list(FILTER GRAFT_KERNEL_FLAGS EXCLUDE REGEX "^(-include|.*/hidden[.]h)$")
 list(APPEND GRAFT_KERNEL_FLAGS
     -nostdinc -fshort-wchar -fms-extensions
-    -Wno-address-of-packed-member -Wno-format-overflow -Wno-format-truncation -Wno-unused -Wno-missing-braces -Wno-override-init
+    -Wno-address-of-packed-member -Wno-format-overflow -Wno-format-truncation -Wno-unused -Wno-missing-braces -Wno-override-init -Werror=int-conversion
     -I${GRAFT_DIR}/kernel/include
     -I${GRAFT_LINUX}/arch/x86/include
     -I${GRAFT_DIR}/kernel/generated/arch/generated
@@ -120,11 +123,11 @@ list(APPEND GRAFT_KERNEL_FLAGS
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GRAFT_DIR}/kernel/files.txt)
 set(GRAFT_KERNEL_OWN acpi sched mm device bus pci irq extras misc waiting drm door missing)
 
-# graft_kernel_object(<name> [FAMILY <family>...] SOURCES <sources>...) builds <name>_linux.obj from these, Linux's core and kernel/, sets <name>_OBJ.
+# graft_kernel_object(<name> [FAMILY <family>...] [FOLDERS <Linux folders with headers>...] SOURCES <sources>...) builds <name>_linux.obj from these, Linux's core and kernel/, sets <name>_OBJ.
 # A family (kernel/families/) brings its own Linux settings, more of Linux's files and more translator, and can leave common files out.
 # With several families the first one's settings count. Without a family SOURCES may be left away.
 function(graft_kernel_object _name)
-    cmake_parse_arguments(_K "" "" "FAMILY;SOURCES" ${ARGN})
+    cmake_parse_arguments(_K "" "" "FAMILY;FOLDERS;SOURCES" ${ARGN})
     file(STRINGS ${GRAFT_DIR}/kernel/files.txt _files REGEX "^[^#]")
     list(TRANSFORM _files PREPEND ${GRAFT_LINUX}/)
     foreach(_own ${GRAFT_KERNEL_OWN})
@@ -148,6 +151,9 @@ function(graft_kernel_object _name)
         list(APPEND _files ${_more})
         list(APPEND _family_flags -I${_family}/include)
     endforeach()
+    foreach(_f ${_K_FOLDERS})
+        list(APPEND _family_flags -I${GRAFT_LINUX}/${_f})
+    endforeach()
     list(APPEND _files ${_K_SOURCES} ${_K_UNPARSED_ARGUMENTS})
     list(REMOVE_DUPLICATES _files)
 
@@ -163,7 +169,7 @@ function(graft_kernel_object _name)
         set(_o ${_dir}/${_rel}.o)
         add_custom_command(OUTPUT ${_o}
             COMMAND ${GRAFT_LINUX_CC} ${_family_flags} ${GRAFT_KERNEL_FLAGS} -I${_srcdir}
-                -DKBUILD_MODNAME=\"${_mod}\" -DKBUILD_BASENAME=\"${_mod}\" -DKBUILD_MODFILE=\"${_mod}\"
+                -DGRAFT_FILE_${_mod} -DKBUILD_MODNAME=\"${_mod}\" -DKBUILD_BASENAME=\"${_mod}\" -DKBUILD_MODFILE=\"${_mod}\"
                 -D__KBUILD_MODNAME=kmod_${_mod}
                 -MD -MF ${_o}.d -MT ${_o} -c ${_src} -o ${_o}
             DEPENDS ${_src} DEPFILE ${_o}.d
@@ -188,7 +194,7 @@ function(add_grafted_driver _name _glue _obj _rc _description)
     else()
         set(_door ${GRAFT_DIR}/door/door_nt.c)
     endif()
-    add_library(${_name}_host OBJECT ${GRAFT_DIR}/core/host_nt.c ${GRAFT_DIR}/core/message_irq.c ${_door})
+    add_library(${_name}_host OBJECT ${GRAFT_DIR}/core/host_nt.c ${GRAFT_DIR}/core/message_irq.c ${GRAFT_DIR}/core/interrupt_nt.c ${_door})
     target_include_directories(${_name}_host PRIVATE ${GRAFT_DIR}/include)
     target_compile_definitions(${_name}_host PRIVATE GRAFT_KERNEL)
     target_link_libraries(${_name}_host PRIVATE ${PSEH_LIB}) # brings the compiler's helper for _SEH2_TRY; without it the "catch" is silently left out
@@ -219,11 +225,12 @@ function(add_grafted_usb_driver _name _obj _rc _description)
     add_grafted_driver(${_name} usb/usb_glue.c ${_obj} ${_rc} "${_description}" usbd)
 endfunction()
 
-# add_grafted_network_driver(<name> DESCRIPTION <text> RC <file> INF <file> FAMILY <families> LINUX <files under linux>)
+# add_grafted_network_driver(<name> DESCRIPTION <text> RC <file> INF <file> FAMILY <families> LINUX <files under linux> [CAREFUL])
+# CAREFUL: for a chip that no test has ever met. Not on the disc, and it stays off until tests/start-wifi.c starts it by hand.
 function(add_grafted_network_driver _name)
-    cmake_parse_arguments(_G "" "DESCRIPTION;RC;INF" "FAMILY;LINUX;SOURCES" ${ARGN})
+    cmake_parse_arguments(_G "CAREFUL" "DESCRIPTION;RC;INF" "FAMILY;FOLDERS;LINUX;SOURCES" ${ARGN})
     list(TRANSFORM _G_LINUX PREPEND ${GRAFT_LINUX}/)
-    graft_kernel_object(${_name} FAMILY ${_G_FAMILY} SOURCES ${_G_LINUX} ${_G_SOURCES})
+    graft_kernel_object(${_name} FAMILY ${_G_FAMILY} FOLDERS ${_G_FOLDERS} SOURCES ${_G_LINUX} ${_G_SOURCES})
     set(GRAFT_NO_DOOR ON)
     add_grafted_driver(${_name} ndis/ndis_glue.c ${${_name}_OBJ} ${_G_RC} "${_G_DESCRIPTION}" ndis)
     target_compile_definitions(${_name} PRIVATE GRAFT_KERNEL NDIS50_MINIPORT NDIS_MINIPORT_DRIVER NDIS_LEGACY_MINIPORT=1)
@@ -232,9 +239,14 @@ function(add_grafted_network_driver _name)
     endif()
     if(wifi IN_LIST _G_FAMILY)
         target_sources(${_name} PRIVATE ${GRAFT_DIR}/ndis/wifi_door.c)
+        target_sources(${_name}_host PRIVATE ${GRAFT_DIR}/ndis/wifi_known.c)
         target_compile_definitions(${_name} PRIVATE GRAFT_WIFI)
+        set(_G_CAREFUL ON)
     endif()
-    if(_G_INF) # without one it's a test driver
+    if(_G_CAREFUL)
+        target_compile_definitions(${_name} PRIVATE GRAFT_CAREFUL)
+    endif()
+    if(_G_INF AND NOT _G_CAREFUL) # not on the disc: test drivers, and those that stay off (they'd only keep other drivers from the card)
         add_cd_file(TARGET ${_name} DESTINATION reactos/system32/drivers FOR all)
         add_driver_inf(${_name} ${_G_INF})
     else()
@@ -251,6 +263,13 @@ add_subdirectory(igb)
 add_subdirectory(igc)
 add_subdirectory(r8169)
 add_subdirectory(rtw88)
+add_subdirectory(rtw89)
+add_subdirectory(iwlwifi)
+add_subdirectory(mt76)
+add_subdirectory(ath9k)
+add_subdirectory(ath10k)
+add_subdirectory(ath11k)
+add_subdirectory(ath12k)
 add_subdirectory(pretend)
 add_subdirectory(bochs)
 add_subdirectory(edu)
@@ -260,5 +279,10 @@ add_subdirectory(virtio)
 add_subdirectory(qxl)
 add_subdirectory(watch)
 add_subdirectory(amdgpu)
+add_subdirectory(bt)
+add_subdirectory(btusb)
 add_subdirectory(xpad)
 add_subdirectory(lxuvc)
+add_subdirectory(nouveau)
+add_subdirectory(xe)
+add_subdirectory(i915)

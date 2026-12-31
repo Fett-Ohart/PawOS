@@ -2,6 +2,7 @@ add_grafted_network_driver(lxigc
     DESCRIPTION "Intel 2.5 gigabit network, I225/I226 (Linux igc), grafted"
     RC lxigc.rc
     INF netlxigc.inf
+    CAREFUL
     FAMILY net
     LINUX
     drivers/net/ethernet/intel/igc/igc_main.c

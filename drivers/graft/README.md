@@ -16,6 +16,10 @@ with Linux's whole graphics core (DRM) and its memory manager (TTM). AMD's drive
 Third, still in the waiting room: `lxamdgpu.sys`, AMD's driver. It builds whole, starts, finds no card and leaves again. It has never met
 a card. See [amd-count.md](amd-count.md).
 
+Fourth, in the same waiting room: `lxnouveau.sys`, Linux's open driver for NVIDIA cards. See [nvidia-count.md](nvidia-count.md).
+
+Fifth and sixth: `lxxe.sys` and `lxi915.sys`, Linux's two drivers for Intel graphics, new and older. See [intel-count.md](intel-count.md).
+
 ## What is where
 
 | Folder | What it is | Whose |
@@ -25,6 +29,7 @@ a card. See [amd-count.md](amd-count.md).
 | `include/graft/linuxkpi.h` | The Linux words the drivers know: types, locks, registers, packets | ours |
 | `include/graft/host.h` | The border. The only file both the Linux side and the NT side may read | ours |
 | `core/linuxkpi.c` | The Linux functions behind those words | ours |
+| `core/interrupt_nt.c` | A card's interrupts, as messages or over the wire, for both frames | ours |
 | `core/host_nt.c` | Memory, timers and deferred work from the NT kernel | ours |
 | `ndis/ndis_glue.c` | Makes a Linux network driver look like a normal NT one (NDIS 5) | ours |
 | `tools/elf2coff.py` | Turns what the Linux compiler makes into an object file our linker takes | ours |
@@ -33,19 +38,22 @@ a card. See [amd-count.md](amd-count.md).
 | `kernel/include/` | Our stand-ins for the few headers that must be different here, and Linux's build settings (`graft/config.h`) | ours |
 | `kernel/families/` | Settings, files and translator parts that only one kind of driver needs, such as `net` | ours |
 | `kernel/generated/` | Headers Linux's own build makes with those settings | made by Linux's build |
-| `kernel/files.txt`, `files-amd.txt` | Which Linux files every graphics driver brings along, and what AMD's needs on top | ours |
+| `kernel/files.txt`, `files-amd.txt`, `files-nvidia.txt`, `files-xe.txt`, `files-i915.txt` | Which Linux files every graphics driver brings along, and what each big one needs on top | ours |
 | `kernel/settings.txt` | How we set Linux's own setup program | ours |
 | `tools/new-linux.py` | Moves the graft to another Linux version, and builds AMD's driver | ours |
 | `plain/plain_glue.c` | The plainest frame for a Linux driver, for trying one out: start and stop it like a service | ours |
+| `iwlwifi/`, `rtw88/`, `rtw89/`, `mt76/`, `ath9k/`, `ath10k/`, `ath11k/`, `ath12k/` | Name, card list and build recipe of the Wi-Fi drivers: [WIFI-CHIPS.md](WIFI-CHIPS.md) | ours |
 | `door/door_nt.c`, `kernel/door.c` | The door for programs: `\\.\PawCard0`. NT's half and Linux's half | ours |
 | `include/graft/pawdoor.h` | How a program uses the door. MIT licence, copy it freely | ours |
 | `vgem/` | Name and build recipe of a Linux graphics driver without a card, for trying the door | ours |
 | `qxl/`, `vram/` | Linux's driver for QEMU's qxl card, and our own test driver that keeps pictures in the card's own memory | ours |
 | `virtio/` | Name and build recipe of Linux's driver for QEMU's pretend 3D card, our rehearsal for a real one | ours |
 | `edu/` | Our test driver for QEMU's practice card (`-device edu`), and `freeze.c`, which freezes the PC on purpose | ours |
+| `bt/` | NT's side of Bluetooth: the door `\\.\PawBluetooth` (manual: `include/graft/pawbt.h`), `\Device\RfComm` for programs, and `lxbtwire.sys`, a driver for an adapter on a serial port, only for tests | ours |
+| `btusb/` | Name, model list (made by `tools/make-bt-inf.py`) and build recipe of `lxbtusb.sys`, Linux's driver for USB Bluetooth adapters | ours |
 | `watch/` | The restart timer: Linux's drivers for the countdown chip on a mainboard, started and stopped by hand | recipe and `watch.c` ours |
 | `lxuvc/` | Webcams with odd habits: recipe for Linux's `uvcvideo`, and `camera_nt.c`, which puts it behind `drivers/usb/pawcam`'s door. `lxuvc.inf` is made by `tools/make-uvc-inf.py` | ours |
-| `amdgpu/` | Build recipe for AMD's driver. Its files aren't here | ours |
+| `amdgpu/`, `nouveau/`, `xe/`, `i915/` | Build recipes for AMD's driver, the open NVIDIA driver and Intel's two. Their files aren't here | ours |
 | `video/video_glue.c` | Makes a Linux graphics driver look like a normal NT one (video miniport) | ours |
 | `bochs/` | Name, card list and build recipe of the second driver | ours |
 
@@ -138,6 +146,11 @@ The first such move, from 6.12 to 7.4, took one night. The last state on 6.12.12
 
 `python3 tools/new-linux.py try LINUX --with-amd`, then `... join LINUX amd.obj`, then build with `-DGRAFT_AMD=/path/to/amd.obj`.
 Try it with `tests/load.c`: `load lxamdgpu d:\lxamdgpu.sys 5` starts and stops it five times.
+
+The NVIDIA driver is built the same way, with `--with-nvidia` and `-DGRAFT_NVIDIA=`. Intel's two with `--with-xe` or `--with-i915`, and `-DGRAFT_XE=`,
+`-DGRAFT_I915=`. One driver per `try` and `join`.
+`tests/pretend` holds a pretend GTX 1650 for QEMU, and `tests/nvidia.c` tries the driver from a program: see [nvidia-count.md](nvidia-count.md).
+It also holds two pretend Intel chips with screens: see [intel-count.md](intel-count.md).
 
 ## Not there yet
 

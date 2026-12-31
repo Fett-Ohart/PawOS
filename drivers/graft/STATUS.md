@@ -181,6 +181,32 @@ programs, DirectShow and Media Foundation, and next to a second webcam on `pawca
 about one picture in ten at worst, and once gave several run together as one. **Not tested:** any real camera, so none of the special handling itself; the
 camera's microphone; the old USB driver. Webcams from before the standard need Linux's `gspca`, which isn't here.
 
+## Bluetooth (December 31, 2026)
+
+Family `bt`: Linux's `net/bluetooth` and `btusb` with its Intel, Realtek, MediaTek and Broadcom parts, unchanged. Above it PawOS's own service (`base/services/bthserv`)
+does what Linux's `bluetoothd` does: keys, coming back, headphones, buttons. Keyboards, mice and pads go to `drivers/hid/pawhid`. The window is `dll/cpl/bthprops`.
+
+Seen in QEMU with a pretend USB adapter (`tests/btstick.py`) and pretend gadgets (`tests/btworld.py`, which needs Google's Bumble). "1, 4" are cores:
+
+| What | Cores | Notes |
+|---|---|---|
+| Keyboards and mice, classic and Low Energy | 1, 4 | adapter on a serial port |
+| Headphones, and the sound going back to the speakers | 1, 4 | SBC only |
+| Eight buttons on headphones | 1, 4 | |
+| Find, pair, services, sockets for programs (`tests/btprog.c`) | 1, 4 | 64-bit; USB 1 and USB 3 |
+| Pulling the adapter out while music plays, four times | 1, 4 | USB 1 and USB 3 |
+| A Realtek RTL8821C that wants its firmware | 4 | every byte arrived as in the file |
+
+Not tested: any real adapter or gadget, an installed PawOS, 32-bit programs. The numbers question while pairing and "Forget" were never clicked in the window.
+
+Missing: microphones of headsets, better sound formats than SBC, Low Energy functions for programs (GATT), files from a phone, sleep. On a PC without any sound card,
+older programs (waveOut) don't see the headphones.
+
+- Firmware isn't in the repository. Without its file a chip that needs one stays off.
+- If the driver didn't get through its start twice in a row, it stays off: `Unfinished` in its service key. Set that to 0 to try again.
+- A transfer refused while it is being sent must report back a tick later (`refuse()` in `families/usb/bridge.c`). Reporting at once let btusb send again without end
+  after the adapter was pulled out.
+
 ## Several processors (December 31, 2026)
 
 PawOS's own multi-core build (branch `claude/project-thread-vk0zva`, commit bd0230cf9) in QEMU without KVM, 2 and 4 processors:
@@ -277,10 +303,70 @@ The log says for each one whether it was taken. `careful` takes them as its last
 `qxl` keeps programs' pictures in the PC's memory, so it never proved that card memory works. That is why `vram/` exists: it moves each picture into the card
 and falls back to the PC's memory when the card is full.
 
-## Open questions
+## Wi-Fi chips (December 31, 2026)
 
-- Switching a network card off while the system runs (`DIF_PROPERTYCHANGE`) is refused. ReactOS's own `e1000` card
-  is refused the same way, so that isn't the graft. It means NT itself has never called our `MiniportHalt`.
+Intel, Realtek, MediaTek, Atheros and Qualcomm: which drivers, which cards, what was seen and what wasn't is in [WIFI-CHIPS.md](WIFI-CHIPS.md). Built and loaded, no real chip yet.
+
+## NVIDIA's open driver, Nouveau (December 31, 2026)
+
+QEMU, disc PawOS-2026-12-31d, one and four processors, no real NVIDIA card. Details: [nvidia-count.md](nvidia-count.md).
+
+- `lxnouveau`: starts, finds no card, leaves, five times in a row on each. No missing word used, nothing left behind that `lxedu` doesn't leave too.
+- Again afterwards, because shared files grew: `lxamdgpu` three starts and stops without a card, `lxedu` 46 right and 1 wrong (that disc lacks our test firmware file),
+  each on one and four processors. The door test on `lxvgem`, four processors: 7,082 right, 1 wrong. The wrong one is the 128 MB picture, NT had no whole 2 MB block
+  left in this machine with 1.5 GB. The older `lxvgem` fails the same way on the same disc, so it isn't new, but it hasn't been looked into. Built but not run again: `lxe100`, `lxvirtio`, `lxwatch`. `lxbochs` wasn't built.
+- New words, for now only read: reading and writing locks with interrupts off, `schedule_hrtimeout`, `disable_work_sync`, `dma_alloc_pages`, `pci_enable_rom`,
+  `pci_enable_msi`, `crc32_le`, sheaves (memory fetched beforehand), Linux's maple tree. `pci_set_power_state` says no.
+- **On a pretend GTX 1650** made for QEMU (`tests/pretend`): starts completely, runs, leaves, 5 of 5 on one and on four processors. `tests/nvidia.c` 108 of 108. The card taken away
+  at eight different moments: never a hang. NVIDIA's real firmware files load. Nothing was computed or drawn, the pretend card can't.
+- Found that way, in parts every driver shares: a card's 64-bit windows weren't marked as such, text options (`param_ops_string`) did nothing, `usleep_range` of a few
+  microseconds lasted a whole tick, and an option can now name its module (`nouveau.debug`). Afterwards, one and four processors: `lxamdgpu` 3 of 3, `lxedu` 46 right and the same 1 wrong,
+  door test on `lxvgem` 11,000 right on one, 6,958 right and the same 1 wrong on four.
+- After joining with the exact timers, the sharing between programs, the network family and the Intel thread's fix that lets every driver say goodbye (`module_exit`), one and four processors:
+  Nouveau on the pretend card 3 of 3 each, `nvidia` 108 of 108 twice on each, card gone 2 of 2, `lxamdgpu` 3 of 3, `lxedu` 50 right and the same 1 wrong, `share` on `lxvgem` 82 right.
+  `door` on `lxvgem`: all right on one processor; on four, 3 wrong, all because **NT had no whole 2 MB block left** (1.5 GB machine). That is a real limit: `kernel/mm.c` needs a way to live
+  with smaller blocks. The network drivers were built, not run.
+- Nouveau's settings are a family of their own now (`kernel/families/nvidia`), so the others no longer see them. Tested again afterwards, one and four processors: same results.
+- Trap: Nouveau's settings switch on `IOMMU_API`, which nobody here has. The common `settings.txt` switches it off for every family.
+
+## Intel's drivers, xe and i915 (December 31, 2026)
+
+QEMU, disc PawOS-2026-12-31d, one and four processors, no Intel graphics (QEMU has none). Details: [intel-count.md](intel-count.md).
+
+- `lxxe` and `lxi915`: start, find no card, leave, five times in a row each, on one and on four processors.
+- `lxi915` on our pretend Intel chip: finds the screen, shows a picture, its engines do their start-up work; five starts and stops, four processors.
+- **Found on the way, for every driver:** Linux 7.4 lets the compiler throw away what a built-in driver does when it leaves (`module_exit`). So no grafted
+  driver ever ran its own goodbye; `xe` then waited for ever for a thread of its own. `kernel/include/linux/init.h` keeps those functions now.
+- Again afterwards, because shared files grew: `lxedu` three rounds on four processors and two on one, 50 right and 1 wrong each time (that disc lacks our
+  test firmware file). `lxvgem` three starts and stops, and the door test on four processors: 9,512 right, 0 wrong. AMD's and NVIDIA's drivers weren't built again.
+- Once more after joining with the NVIDIA and network threads: door test 12,100 right, 0 wrong, `lxedu` as before, `lxxe` 3 of 3.
+- Two new options for every driver: `graft.talkative=1` writes Linux's debug messages to the log too, `graft.picture=1` shows a paw while a graphics driver runs as a plain service.
+- `video_glue.c` can now give NT a picture that isn't in one piece of real memory, takes interrupts (messages first, the wire otherwise) and reads the
+  driver's options. The interrupt code moved to `core/interrupt_nt.c`, for both frames. Afterwards PawOS's desktop ran on `lxi915v` (pretend laptop screen
+  1920x1080 with four processors, pretend HDMI 1680x1050 with one) and on `lxbochs`; `lxi915` 4 of 4 with the laptop screen, `lxxe` 3 of 3, `lxvgem` 3 of 3,
+  `lxedu` as before. AMD's and NVIDIA's drivers must be joined again, `kernel/drm.c` changed.
+- A second pretend chip, a Lunar Lake for `xe`: `lxxe` shows its picture, 5 of 5 with one screen and 3 of 3 with two, and PawOS's desktop runs on `lxxev`
+  (four, two and one processors). For that `kernel/drm.c` now feeds every screen that is plugged in, `perf_pmu_register` nods instead of saying no, and
+  `firmware_class.path` without a drive's letter counts from PawOS's folder. Afterwards again: `lxi915` 3 of 3, `lxi915v` desktop with two processors,
+  `lxvgem` 3 of 3, `lxbochs` starts PawOS's screen.
+- New words for everybody, for now only read: groups of interrupt numbers a driver hands out itself (`irq_alloc_descs`), `platform_device_alloc`, `vmap_pfn`,
+  `apply_to_page_range`. A program's call into a driver now has a stand-in for `current->mm`, so a driver that looks there doesn't crash.
+
+## Everything joined (December 31, 2026)
+
+USB core, seven Wi-Fi families, Nouveau, i915, xe and amdgpu in one tree, Linux 7.4. QEMU without KVM, 2 cores, no real cards.
+
+- `lxamdgpu`, `lxnouveau`, `lxvgem`, `lxi915`, `lxxe`: three starts and stops each. Door test on `lxvgem` 16,778 right, 0 wrong; `share` 82 right, 0 wrong.
+- `lxigb` alone, and `lxe1000e` with the pretend Wi-Fi card in one PC: 10 of 10 pings each.
+- `start-wifi` from a USB stick, 2 and 4 cores: joins the pretend network. The machine cut off in the middle of a start: it comes back with the driver off,
+  asks for one restart, and works again after that.
+- **A network card switched off** (`DIF_PROPERTYCHANGE`, `tests/onoff.c`): PawOS crashed, because tcpip kept asking the card things after `MiniportHalt`. PawOS's NDIS
+  has a cure of its own since fb064232d. The glue doesn't rely on it any more: NDIS's calls knock first (`Enter`), Halt waits for them, and the adapter's memory stays
+  until the driver leaves. Tested on an older NDIS without the cure: five times off, no crash. **Switching on again fails there with error 31** and needs a restart.
+- **The 2 GB window**: with 3 GB of memory or more the first version stopped PawOS at its very start, because a size was calculated in 32 bits. An earlier "it starts" in
+  this file's history was worth nothing: the disc loads `ntkrnlmp.exe` and only `ntoskrnl.exe` had been replaced. Fixed; the desktop comes up with 3 and 8 GB, 4 cores, BIOS.
+
+Not tested here: `lxedu`, `lxvirtio`, `lxbochs` and Nouveau on the pretend GTX with everything joined, `lxr8169` and `lxigc` with any card at all.
 
 ## Next, on the way to AMD graphics
 
