@@ -1969,7 +1969,11 @@ IopSendRemoveChildDevices(PDEVICE_NODE ParentDeviceNode)
         NextDeviceNode = ChildDeviceNode->Sibling;
         KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
 
-        IopSendRemoveDevice(ChildDeviceNode->PhysicalDeviceObject);
+        /* IopRemoveDevice did the children first. One that is still in use (a
+         * file system holds the partition of a stick that was pulled out) stays
+         * in the tree until then, but must not get a second remove IRP. */
+        if (ChildDeviceNode->State != DeviceNodeRemoved)
+            IopSendRemoveDevice(ChildDeviceNode->PhysicalDeviceObject);
 
         ChildDeviceNode = NextDeviceNode;
 
@@ -2118,6 +2122,13 @@ IopQueryRemoveChildDevices(PDEVICE_NODE ParentDeviceNode, BOOLEAN Force)
     {
         NextDeviceNode = ChildDeviceNode->Sibling;
         KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+        if (ChildDeviceNode->State == DeviceNodeRemoved)
+        {
+            /* Already gone, see IopSendRemoveChildDevices */
+            KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+            ChildDeviceNode = NextDeviceNode;
+            continue;
+        }
         PiSetDevNodeState(ChildDeviceNode, DeviceNodeAwaitingQueuedRemoval);
 
         Status = IopPrepareDeviceForRemoval(ChildDeviceNode->PhysicalDeviceObject, Force);

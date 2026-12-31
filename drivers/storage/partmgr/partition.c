@@ -363,6 +363,27 @@ PartitionHandleRemove(
 
     if (FinalRemove)
     {
+        PFDO_EXTENSION fdoExtension = PartExt->LowerDevice->DeviceExtension;
+
+        /* A file system may keep the device object for a while, but the disk
+         * below is about to go: from here on all requests are refused. */
+        PartExt->IsEnumerated = FALSE;
+
+        if (PartExt->Attached)
+        {
+            PartMgrAcquireLayoutLock(fdoExtension);
+            for (PSINGLE_LIST_ENTRY entry = &fdoExtension->PartitionList; entry->Next; entry = entry->Next)
+            {
+                if (entry->Next == &PartExt->ListEntry)
+                {
+                    entry->Next = PartExt->ListEntry.Next;
+                    break;
+                }
+            }
+            PartMgrReleaseLayoutLock(fdoExtension);
+            PartExt->Attached = FALSE;
+        }
+
         if (PartExt->DeviceName.Buffer)
         {
             INFO("Removed device %wZ\n", &PartExt->DeviceName);
