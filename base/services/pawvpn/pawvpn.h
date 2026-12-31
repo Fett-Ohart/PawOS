@@ -47,6 +47,7 @@ void Say(PCWSTR Format, ...);   /* to the debugger, never with secrets */
 
 /* Each of them runs until Link->Stop, and returns why it ended */
 DWORD WireGuardRun(PLINK Link);
+DWORD SstpRun(PLINK Link);
 void WireGuardShow(PSTR Text, PCSTR Secret);
 
 /* THE NETWORK CARD (tun.c) ***************************************************/

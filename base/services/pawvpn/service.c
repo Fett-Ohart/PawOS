@@ -73,6 +73,9 @@ static DWORD WINAPI LinkThread(PVOID Parameter)
         case PAWVPN_WIREGUARD:
             Error = WireGuardRun(Link);
             break;
+        case PAWVPN_SSTP:
+            Error = SstpRun(Link);
+            break;
         default:
             Error = ERROR_NOT_SUPPORTED;
             break;

@@ -34,6 +34,11 @@
 #define PAWVPN_EVERYONE     1   /* the entry is in the phonebook for all users */
 #define PAWVPN_ONLY_THERE   2   /* only what belongs to the other network goes through */
 
+/* What can go wrong and has no number in raserror.h. 868 is the one that Windows uses */
+#define PAWVPN_ERROR_NAME       868     /* no address for the server's name */
+#define PAWVPN_ERROR_NO_VPN     895     /* somebody answers, but not a VPN server */
+#define PAWVPN_ERROR_LOGIN_KIND 896     /* wants something other than a name and a password */
+
 typedef struct _PAWVPN_LOGIN
 {
     WCHAR User[PAWVPN_MAX_NAME + 1];
