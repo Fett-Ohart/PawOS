@@ -50,7 +50,7 @@ unsigned __int64 __cdecl _byteswap_uint64(unsigned __int64 n)
 }
 #endif
 
-#if defined(_MSC_VER) && defined(__clang__) && defined(_M_IX86)
+#if defined(__clang__) && (defined(_M_IX86) || defined(__i386__))
 /* What 32-bit clang calls for __builtin_mul_overflow() on 64-bit numbers */
 long long __cdecl __mulodi4(long long a, long long b, int *overflow)
 {
