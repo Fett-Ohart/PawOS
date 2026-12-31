@@ -3381,3 +3381,43 @@ cleanup:
 
     return hNewIcon;
 }
+
+/*
+ * IPropertyStore: installers put the AppUserModelID of a program or "don't show as new" here.
+ * PawOS remembers it as long as the object lives, nothing in PawOS reads it from the file.
+ */
+HRESULT CShellLink::GetPropertyStore()
+{
+    if (m_pProperties)
+        return S_OK;
+    return PSCreateMemoryPropertyStore(IID_PPV_ARG(IPropertyStore, &m_pProperties));
+}
+
+HRESULT STDMETHODCALLTYPE CShellLink::GetCount(DWORD *cProps)
+{
+    HRESULT hr = GetPropertyStore();
+    return SUCCEEDED(hr) ? m_pProperties->GetCount(cProps) : hr;
+}
+
+HRESULT STDMETHODCALLTYPE CShellLink::GetAt(DWORD iProp, PROPERTYKEY *pkey)
+{
+    HRESULT hr = GetPropertyStore();
+    return SUCCEEDED(hr) ? m_pProperties->GetAt(iProp, pkey) : hr;
+}
+
+HRESULT STDMETHODCALLTYPE CShellLink::GetValue(REFPROPERTYKEY key, PROPVARIANT *pv)
+{
+    HRESULT hr = GetPropertyStore();
+    return SUCCEEDED(hr) ? m_pProperties->GetValue(key, pv) : hr;
+}
+
+HRESULT STDMETHODCALLTYPE CShellLink::SetValue(REFPROPERTYKEY key, REFPROPVARIANT propvar)
+{
+    HRESULT hr = GetPropertyStore();
+    return SUCCEEDED(hr) ? m_pProperties->SetValue(key, propvar) : hr;
+}
+
+HRESULT STDMETHODCALLTYPE CShellLink::Commit()
+{
+    return S_OK;
+}

@@ -83,8 +83,8 @@ if(ARCH STREQUAL "amd64" AND REACTOS_WOW64_GUEST_DIR)
             set(_wow64_cd_dest "")
             set(_wow64_relpath "")
             if(_wow64_cddest MATCHES "^reactos/system32/([^/]+)$")
-                # Direct children of system32 become SysWOW64 entries; nested
-                # paths (config, drivers, wbem, ...) are not part of the
+                # Direct children of system32 become SysWOW64 entries; other
+                # nested paths (config, drivers, ...) are not part of the
                 # 32-bit user image and are skipped.
                 string(TOLOWER "${CMAKE_MATCH_1}" _wow64_name)
                 if(_wow64_name MATCHES "\\.sys$" OR
@@ -98,6 +98,12 @@ if(ARCH STREQUAL "amd64" AND REACTOS_WOW64_GUEST_DIR)
                 endif()
                 set(_wow64_cd_dest "reactos/SysWOW64")
                 set(_wow64_relpath "SysWOW64")
+            elseif(_wow64_cddest MATCHES "^reactos/system32/wbem/[^/]+$")
+                # WMI is registered in System32/wbem, which is SysWOW64/wbem
+                # for a 32-bit program. Many installers ask it
+                # about the PC.
+                set(_wow64_cd_dest "reactos/SysWOW64/wbem")
+                set(_wow64_relpath "SysWOW64\\wbem")
             elseif(_wow64_cddest MATCHES "^reactos/winsxs/(.+)/[^/]+$")
                 set(_wow64_cd_dest "reactos/winsxs/${CMAKE_MATCH_1}")
                 string(REPLACE "/" "\\" _wow64_relpath "winsxs/${CMAKE_MATCH_1}")

@@ -716,6 +716,8 @@ AccRewriteGetHandleRights(HANDLE handle,
         switch (ObjectType)
         {
             case SE_REGISTRY_KEY:
+            case SE_REGISTRY_WOW64_32KEY:
+            case SE_REGISTRY_WOW64_64KEY:
             {
                 Ret = (DWORD)RegGetKeySecurity((HKEY)handle,
                                                SecurityInfo,
@@ -870,6 +872,8 @@ AccRewriteSetHandleRights(HANDLE handle,
     switch (ObjectType)
     {
         case SE_REGISTRY_KEY:
+        case SE_REGISTRY_WOW64_32KEY:
+        case SE_REGISTRY_WOW64_64KEY:
         {
             Ret = (DWORD)RegSetKeySecurity((HKEY)handle,
                                            SecurityInfo,
@@ -940,7 +944,15 @@ AccpOpenNamedObject(LPWSTR pObjectName,
     LPWSTR lpPath;
     NTSTATUS Status;
     ACCESS_MASK DesiredAccess = (ACCESS_MASK)0;
+    REGSAM RegistryView = 0;
     DWORD Ret = ERROR_SUCCESS;
+
+    /* the 32-bit or 64-bit side of the registry, asked for by name */
+    if (ObjectType == SE_REGISTRY_WOW64_32KEY || ObjectType == SE_REGISTRY_WOW64_64KEY)
+    {
+        RegistryView = (ObjectType == SE_REGISTRY_WOW64_32KEY) ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
+        ObjectType = SE_REGISTRY_KEY;
+    }
 
     /* determine the required access rights */
     switch (ObjectType)
@@ -1109,7 +1121,7 @@ ParseRegErr:
             Ret = RegOpenKeyEx(hRootKey,
                                lpKeyName,
                                0,
-                               (REGSAM)DesiredAccess,
+                               (REGSAM)DesiredAccess | RegistryView,
                                (PHKEY)Handle);
             if (Ret != ERROR_SUCCESS)
             {
@@ -1207,6 +1219,8 @@ AccpCloseObjectHandle(SE_OBJECT_TYPE ObjectType,
     switch (ObjectType)
     {
         case SE_REGISTRY_KEY:
+        case SE_REGISTRY_WOW64_32KEY:
+        case SE_REGISTRY_WOW64_64KEY:
             RegCloseKey((HKEY)Handle);
             if (Handle2 != NULL)
                 RegCloseKey((HKEY)Handle2);

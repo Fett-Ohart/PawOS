@@ -1704,3 +1704,9 @@ BOOL WINAPI UpdatePanningFeedback(HWND hwnd, LONG lTotalOverpanOffsetX, LONG lTo
     UNREFERENCED_PARAMETER(fInInertia);
     return FALSE;
 }
+
+/* The parts of a window's frame. Programs find it by its number. */
+HTHEME WINAPI OpenNcThemeData(HWND hwnd, LPCWSTR pszClassList)
+{
+    return OpenThemeDataEx(hwnd, pszClassList, OTD_NONCLIENT);
+}

@@ -524,6 +524,33 @@ void WINAPI GetOleaccVersionInfo(DWORD* pVersion, DWORD* pBuild)
     *pBuild = MAKELONG(0,0);
 }
 
+/* The class name says which control's object to make. Ours looks at the window
+ * itself, which is the same for a window that really is of that class. */
+HRESULT WINAPI CreateStdAccessibleProxyW(HWND hwnd, LPCWSTR class_name, LONG id, REFIID riid, void **ppv)
+{
+    TRACE("%p %s %ld %s %p\n", hwnd, debugstr_w(class_name), id, debugstr_guid(riid), ppv);
+    return CreateStdAccessibleObject(hwnd, id, riid, ppv);
+}
+
+HRESULT WINAPI CreateStdAccessibleProxyA(HWND hwnd, LPCSTR class_name, LONG id, REFIID riid, void **ppv)
+{
+    TRACE("%p %s %ld %s %p\n", hwnd, debugstr_a(class_name), id, debugstr_guid(riid), ppv);
+    return CreateStdAccessibleObject(hwnd, id, riid, ppv);
+}
+
+/* A screen reader says that it runs. Nothing in PawOS looks different then. */
+HRESULT WINAPI AccSetRunningUtilityState(HWND hwnd, DWORD mask, DWORD state)
+{
+    TRACE("%p %lx %lx\n", hwnd, mask, state);
+    return S_OK;
+}
+
+HRESULT WINAPI AccNotifyTouchInteraction(HWND app, HWND destination, POINT target)
+{
+    TRACE("%p %p\n", app, destination);
+    return S_OK;
+}
+
 HANDLE WINAPI GetProcessHandleFromHwnd(HWND hwnd)
 {
     DWORD proc_id;

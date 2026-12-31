@@ -432,7 +432,7 @@ static DWORD start_local_service(const WCHAR *name, DWORD num, LPCWSTR *params)
 static HRESULT create_local_service(REFCLSID rclsid)
 {
     HRESULT hr;
-    WCHAR buf[CHARS_IN_GUID];
+    WCHAR buf[257]; /* service names have up to 256 characters */
     HKEY hkey;
     LONG r;
     DWORD type, sz;

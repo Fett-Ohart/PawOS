@@ -21,6 +21,8 @@ list(APPEND SOURCE
     GetTickCount64.c
     InitOnce.c
     modern.c
+    gaps.c
+    package.c
     transact.c
     PrefetchVirtualMemory.c
     QueryUnbiasedInterruptTime.c
