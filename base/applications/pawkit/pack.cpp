@@ -716,6 +716,22 @@ static void Enable(HWND hwnd)
         EnableWindow(GetDlgItem(hwnd, ids[i]), Selected(hwnd, name));
 }
 
+/* This thread began while Win, Shift and Z were down. If they were let go before the window was there, somebody else got to
+ * hear of it, and here they would stay down */
+static void ReleaseKeys()
+{
+    static const BYTE keys[] = { VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN, 'Z' };
+    BYTE state[256];
+    if (!GetKeyboardState(state))
+        return;
+    for (UINT i = 0; i < _countof(keys); i++)
+    {
+        if (!(GetAsyncKeyState(keys[i]) & 0x8000))
+            state[keys[i]] &= ~0x80;
+    }
+    SetKeyboardState(state);
+}
+
 static INT_PTR CALLBACK PacksProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     WCHAR name[MAX_PACKNAME];
@@ -733,6 +749,9 @@ static INT_PTR CALLBACK PacksProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM
             Fill(hwnd);
             Enable(hwnd);
             SetForegroundWindow(hwnd);
+            ReleaseKeys();
+            if (!ListView_GetItemCount(hwndList))
+                SendMessageW(hwnd, DM_SETDEFID, IDC_PACK_NEW, 0);       /* "Open" is off, and Enter would do nothing */
             SetFocus(GetDlgItem(hwnd, ListView_GetItemCount(hwndList) ? IDC_PACK_LIST : IDC_PACK_NEW));
             return FALSE;
         }
