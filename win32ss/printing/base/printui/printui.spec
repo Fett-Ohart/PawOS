@@ -4,6 +4,9 @@
 @ stub -private DllCanUnloadNow
 @ stub -private DllGetClassObject
 @ stub DocumentPropertiesWrap
+@ stdcall DrvDeviceCapabilities(ptr wstr long ptr ptr)
+@ stdcall DrvDocumentPropertySheets(ptr long)
+@ stdcall DrvPawSettingsDialog(ptr ptr)
 @ stub PnPInterface
 @ stub PrintNotifyTray_Exit
 @ stub PrintNotifyTray_Init

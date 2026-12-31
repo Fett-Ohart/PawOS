@@ -120,6 +120,47 @@ Escape(
             }
             break;
 
+        case QUERYESCSUPPORT:
+            retValue = 0;
+            if (cbInput >= sizeof(SHORT) && lpvInData && GdiGetLDC(hdc))
+            {
+                switch (*(const SHORT *)lpvInData)
+                {
+                    case QUERYESCSUPPORT:
+                    case NEWFRAME:
+                    case STARTDOC:
+                    case ENDDOC:
+                    case ABORTDOC:
+                    case SETABORTPROC:
+                    case GETPHYSPAGESIZE:
+                    case GETPRINTINGOFFSET:
+                        retValue = 1;
+                        break;
+                }
+            }
+            break;
+
+        case NEWFRAME:
+            /* 16-bit style printing: ends this page and begins the next one */
+            retValue = EndPage(hdc);
+            if (retValue > 0)
+                retValue = StartPage(hdc);
+            break;
+
+        case GETPHYSPAGESIZE:
+        case GETPRINTINGOFFSET:
+            if (!lpvOutData || !GdiGetDcAttr(hdc))
+            {
+                retValue = SP_ERROR;
+                break;
+            }
+            ((PPOINT)lpvOutData)->x = GetDeviceCaps(hdc, nEscape == GETPHYSPAGESIZE ?
+                                                         PHYSICALWIDTH : PHYSICALOFFSETX);
+            ((PPOINT)lpvOutData)->y = GetDeviceCaps(hdc, nEscape == GETPHYSPAGESIZE ?
+                                                         PHYSICALHEIGHT : PHYSICALOFFSETY);
+            retValue = 1;
+            break;
+
         case ENDDOC:
             /* Note: Windows checks if the handle has any user data for the ENDDOC command
              * ReactOS copies this behavior to be compatible with windows 2003

@@ -440,7 +440,7 @@ static void print(LPPRINTDLGW pd, LPWSTR wszFileName)
     FORMATRANGE fr;
     DOCINFOW di;
     HWND hEditorWnd = GetDlgItem(pd->hwndOwner, IDC_EDITOR);
-    int printedPages = 0;
+    int printedPages = 0, bottom;
 
     fr.hdc = pd->hDC;
     fr.hdcTarget = pd->hDC;
@@ -480,7 +480,10 @@ static void print(LPPRINTDLGW pd, LPWSTR wszFileName)
         if(StartPage(fr.hdc) <= 0)
             break;
 
+        /* rc.bottom comes back as the end of the text on this page */
+        bottom = fr.rc.bottom;
         fr.chrg.cpMin = SendMessageW(hEditorWnd, EM_FORMATRANGE, TRUE, (LPARAM)&fr);
+        fr.rc.bottom = bottom;
 
         if(EndPage(fr.hdc) <= 0)
             break;
@@ -867,6 +870,7 @@ static LRESULT print_preview(HWND hwndPreview)
     DeleteObject(excl_rgn);
     DeleteObject(back_rgn);
 
+    SetStretchBltMode(hdc, HALFTONE);
     StretchBlt(hdc, x, y, preview.bmScaledSize.cx, preview.bmScaledSize.cy,
                preview.hdc, 0, 0, preview.bmSize.cx, preview.bmSize.cy, SRCCOPY);
 
