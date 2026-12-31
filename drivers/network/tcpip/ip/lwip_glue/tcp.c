@@ -305,7 +305,38 @@ InternalPollEventHandler(void *arg, PTCP_PCB pcb)
 
     LibTCPFlushRecvCredit(Connection, pcb);
 
+    /* The same for a send that couldn't be retried right away */
+    if (!IsListEmpty(&Connection->SendRequest))
+        TCPSendEventHandler(Connection, 0);
+
     return ERR_OK;
+}
+
+static
+void
+LibTCPRetrySendCallback(void *arg)
+{
+    PCONNECTION_ENDPOINT Connection = arg;
+
+    if (Connection->SocketContext != NULL)
+        TCPSendEventHandler(Connection, 0);
+
+    /* Matches the reference taken in LibTCPRetrySend */
+    DereferenceObject(Connection);
+}
+
+/* The send buffer was full, so the caller queued its request. The last answer
+ * of the other side may have come in between, and then nothing would ever look
+ * at the queue again: look once more, in the tcpip thread. */
+VOID
+LibTCPRetrySend(PCONNECTION_ENDPOINT Connection)
+{
+    ReferenceObject(Connection);
+    if (tcpip_callback_with_block(LibTCPRetrySendCallback, Connection, 0) != ERR_OK)
+    {
+        /* The mailbox is full, InternalPollEventHandler does it */
+        DereferenceObject(Connection);
+    }
 }
 
 static
