@@ -12,6 +12,7 @@ Small comforts, in two programs. All of it is our own code, and nothing here goe
 | Win+Shift+Z | Packs: saves which programs and folders are open and where, and opens them all again. A pack can sit on the desktop, and the search box finds it by name. |
 | Shift while dragging a window | Drops it into the layout used last. |
 | F2 with several files selected | Renames them all: a pattern with numbers, replacing words, big and small letters. Shows every new name first and can undo. |
+| Right-click, "Color tag" | Colored dots on files and folders, seven colors, each with a name of your own if you like. Type a color's name into the search box to see everything that has it. |
 | Right-click pictures, "Make smaller copies" | Copies with fewer dots in a folder beside them, without the notes a camera hides in photos. |
 
 Dragging a window to an edge or corner, and Win+arrows, work without the kit: that part is in win32k (`IntGetNextSnapEdge`, `GetSnapActivationPoint`). The kit only draws the pink outline that shows where the window will land, so `EdgePlace` in `zones.cpp` has to know the same places.
@@ -24,6 +25,10 @@ Dragging a window to an edge or corner, and Win+arrows, work without the kit: th
 ## Packs
 
 `pack.cpp` keeps them in `HKCU\Software\Rune Paw\PawOS\Kit\Packs`. It remembers each program with what it was started with, and all tabs of a folder window (it asks the window, see `pawtabcmd.h`). What is open already is only put back into its place. A program that shows two windows is started once. A command line can hold private things, so the list shows it before it is saved, and it never leaves the PC. `pawkit.exe /pack NAME` opens one.
+
+## Color tags
+
+They belong to shell32 (`PawTags.cpp`), the kit only finds them. `HKCU\Software\Rune Paw\PawOS\Tags` has one value for each file, named after its path (`sdk/include/reactos/pawtags.h`), because FAT has no room for a tag in the file itself. They go along when a file is renamed, moved or copied in a folder window, come back with it from the Recycle Bin, and go when it is deleted for good. A program that moves a file without telling the shell leaves the tag behind.
 
 ## How the search works
 

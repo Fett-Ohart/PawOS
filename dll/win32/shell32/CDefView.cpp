@@ -38,6 +38,7 @@ TODO:
 #include <atlwin.h>
 #include <ui/rosctrls.h>
 #include "PawPeek.h"
+#include "PawTags.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -2670,8 +2671,29 @@ LRESULT CDefView::OnNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandl
             OnStateChange(CDBOSC_KILLFOCUS);
             break;
         case NM_CUSTOMDRAW:
+        {
             TRACE("-- NM_CUSTOMDRAW %p\n", this);
+            /* PawOS: the color tags go on top of the finished item */
+            NMCUSTOMDRAW *draw = (NMCUSTOMDRAW *)lpnmh;
+            if (lpnmh->hwndFrom != m_ListView)
+                return CDRF_DODEFAULT;
+            if (draw->dwDrawStage == CDDS_PREPAINT)
+                return PawTag_Any() ? CDRF_NOTIFYITEMDRAW : CDRF_DODEFAULT;
+            if (draw->dwDrawStage == CDDS_ITEMPREPAINT)
+                return CDRF_NOTIFYPOSTPAINT | CDRF_NOTIFYSUBITEMDRAW;
+            if (draw->dwDrawStage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM) &&
+                !(m_ListView.SendMessage(LVM_GETEXTENDEDLISTVIEWSTYLE) & LVS_EX_FULLROWSELECT))
+            {
+                /* whoever asks about items gets the whole line marked, but only the name should be */
+                if (((NMLVCUSTOMDRAW *)draw)->iSubItem == 0 && m_ListView.GetItemState((INT)draw->dwItemSpec, LVIS_SELECTED))
+                    draw->uItemState |= CDIS_SELECTED;
+                else
+                    draw->uItemState &= ~CDIS_SELECTED;
+            }
+            if (draw->dwDrawStage == CDDS_ITEMPOSTPAINT)
+                PawTag_Draw(m_ListView, draw->hdc, (INT)draw->dwItemSpec, m_pidlParent, _PidlByItem((INT)draw->dwItemSpec));
             return CDRF_DODEFAULT;
+        }
         case NM_RELEASEDCAPTURE:
             TRACE("-- NM_RELEASEDCAPTURE %p\n", this);
             break;
