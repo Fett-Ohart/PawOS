@@ -1,6 +1,7 @@
 @echo off
 title GameKit 1: get ready
 echo Copying the 3D parts to C:\GameKit (about 250 MB) ...
+if exist C:\GameKit\3d rd /s /q C:\GameKit\3d
 if not exist C:\GameKit md C:\GameKit
 xcopy "%~dp0*.*" C:\GameKit\ /E /I /Y /Q
 if not exist C:\GameKit\3d\d3d11.dll goto bad
