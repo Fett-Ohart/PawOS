@@ -59,6 +59,9 @@ Steam's window is Chromium 126. It runs its helpers locked down, and asks far mo
   The program's own modules answer without the lock now (`LdrpFindPinnedModule`), and `rpcrt4` brings `bcryptprimitives.dll` along from the start, both as on Windows. `tests/ldrlock.c`: 4 wrong before.
 - **A clock that jumped.** `timeGetTime` read a different clock after `timeBeginPeriod(1)`, 15 seconds away from the first one in our VM, and went back with `timeEndPeriod`. Chromium checks that time
   only moves forward and stopped itself. Many games time their frames with it. There is one clock now, the same as `GetTickCount`, with fine steps in between (`TIME_Now` in `dll/win32/winmm/time.c`). `tests/mmclock.c`.
+- **"Here's a caller" when nobody called.** A failed `accept` came back from `msafd` as a 32-bit -1. In a 64-bit program that is 4294967295 and not `INVALID_SOCKET`, so every 64-bit server that asks until nobody
+  is left got a connection that doesn't exist. Steam's page and Steam's program talk over 127.0.0.1 like that. Also fixed: the own port was byte-swapped after `connect`, and `TCP_NODELAY`, `IP_TTL` and `IP_TOS`
+  couldn't be read. `tests/loopcheck.c`: 24 wrong before, 0 after, in both halves, and 0 in Wine.
 
 When a 64-bit program crashes, the debug log now also lists the likely callers (`dll/win32/kernel32/client/except.c`).
 

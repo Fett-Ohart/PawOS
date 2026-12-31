@@ -716,6 +716,8 @@ NTSTATUS TCPGetSockAddress
     UnlockObject(Connection);
 
     AddressIP->Address[0].Address[0].in_addr = ipaddr.addr;
+    /* lwIP keeps the port in host byte order; TDI addresses are network order */
+    AddressIP->Address[0].Address[0].sin_port = lwip_htons(AddressIP->Address[0].Address[0].sin_port);
 
     RtlZeroMemory(&AddressIP->Address[0].Address[0].sin_zero,
                   sizeof(AddressIP->Address[0].Address[0].sin_zero));
