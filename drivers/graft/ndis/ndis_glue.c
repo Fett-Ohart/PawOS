@@ -591,11 +591,41 @@ static VOID NTAPI Unload(PDRIVER_OBJECT DriverObject)
 #endif
 }
 
+#ifdef GRAFT_KERNEL
+/* A driver that has never met this card must not freeze the PC again at every start. With the registry value Careful
+ * it starts once: 1 = go, then it's 2 = not again until somebody asks (tests/start-wifi.c), 0 or none = always. */
+static BOOLEAN MayStart(PUNICODE_STRING RegistryPath)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"Careful");
+    OBJECT_ATTRIBUTES oa;
+    ULONG_PTR Room[8];
+    PKEY_VALUE_PARTIAL_INFORMATION v = (PVOID)Room;
+    ULONG n, State = 0;
+    HANDLE Key;
+
+    InitializeObjectAttributes(&oa, RegistryPath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_READ | KEY_WRITE, &oa))) return TRUE;
+    if (NT_SUCCESS(ZwQueryValueKey(Key, &Name, KeyValuePartialInformation, v, sizeof(Room), &n)) && v->Type == REG_DWORD)
+        State = *(PULONG)v->Data;
+    if (State == 1)
+    {
+        n = 2;
+        ZwSetValueKey(Key, &Name, 0, REG_DWORD, &n, sizeof(n));
+        ZwFlushKey(Key);
+    }
+    ZwClose(Key);
+    return State != 2;
+}
+#endif
+
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
 {
     NDIS_MINIPORT_CHARACTERISTICS c;
     NDIS_STATUS s;
 
+#ifdef GRAFT_KERNEL
+    if (!MayStart(RegistryPath)) return STATUS_UNSUCCESSFUL;
+#endif
     NdisMInitializeWrapper(&WrapperHandle, DriverObject, RegistryPath, NULL);
     if (!WrapperHandle) return STATUS_UNSUCCESSFUL;
 

@@ -5,6 +5,8 @@
  *              and has two access points in it, "PawNet Open" on channel 6 and "PawNet" (WPA2, password
  *              "good-dog-1234") on channel 36. Behind them is a tiny PC, 10.9.0.1, that hands out addresses (DHCP)
  *              and answers ARP and ping. Everything above the radio is Linux's real Wi-Fi.
+ *              Frames come in the way Realtek's chips bring them: a real interrupt of the practice card, a threaded
+ *              handler, then NAPI on a dummy network device.
  */
 #include <linux/module.h>
 #include <linux/pci.h>
@@ -49,6 +51,11 @@ struct radio {
 	struct work_struct listen;
 	struct delayed_work beacon;
 	struct crypto_aead *ccm;
+	void __iomem *regs;             /* the practice card: 0x60 rings, 0x24 says why, 0x64 answers */
+	struct net_device *dummy;
+	struct napi_struct napi;
+	struct sk_buff_head heard;
+	atomic_t rings;
 	bool on;
 	u64 frames, lost;
 };
@@ -65,7 +72,34 @@ static void shout(struct radio *r, struct ap *a, struct sk_buff *s)
 	st->band = a->five ? NL80211_BAND_5GHZ : NL80211_BAND_2GHZ;
 	st->signal = a->five ? -48 : -61;
 	st->rate_idx = 0;
-	ieee80211_rx_irqsafe(r->hw, s);
+	skb_queue_tail(&r->heard, s);
+	iowrite32(1, r->regs + 0x60);
+}
+static irqreturn_t ring(int irq, void *data)
+{
+	struct radio *r = data;
+	u32 why = ioread32(r->regs + 0x24);
+	if (!why) return IRQ_NONE;
+	iowrite32(why, r->regs + 0x64);
+	atomic_inc(&r->rings);
+	return IRQ_WAKE_THREAD;
+}
+static irqreturn_t ring_late(int irq, void *data)
+{
+	struct radio *r = data;
+	local_bh_disable();
+	napi_schedule(&r->napi);
+	local_bh_enable();
+	return IRQ_HANDLED;
+}
+static int poll(struct napi_struct *n, int budget)
+{
+	struct radio *r = container_of(n, struct radio, napi);
+	struct sk_buff *s;
+	int done = 0;
+	while (done < budget && (s = skb_dequeue(&r->heard))) { ieee80211_rx_napi(r->hw, NULL, s, n); done++; }
+	if (done < budget && napi_complete_done(n, done) && !skb_queue_empty(&r->heard)) napi_schedule(n);
+	return done;
 }
 static struct ieee80211_mgmt *letter(struct ap *a, const u8 *to, u16 kind, struct sk_buff **s)
 {
@@ -387,7 +421,7 @@ static void r_tx(struct ieee80211_hw *hw, struct ieee80211_tx_control *c, struct
 	if (heard && k < 2 && !(i->flags & IEEE80211_TX_CTL_NO_ACK)) i->flags |= IEEE80211_TX_STAT_ACK;
 	ieee80211_tx_status_irqsafe(hw, s);
 }
-static int r_start(struct ieee80211_hw *hw) { struct radio *r = hw->priv; r->on = true; queue_delayed_work(system_wq, &r->beacon, 1); return 0; }
+static int r_start(struct ieee80211_hw *hw) { struct radio *r = hw->priv; r->on = true; napi_enable(&r->napi); queue_delayed_work(system_wq, &r->beacon, 1); return 0; }
 static void r_stop(struct ieee80211_hw *hw, bool suspend)
 {
 	struct radio *r = hw->priv;
@@ -395,6 +429,8 @@ static void r_stop(struct ieee80211_hw *hw, bool suspend)
 	cancel_delayed_work_sync(&r->beacon);
 	cancel_work_sync(&r->listen);
 	skb_queue_purge(&r->air);
+	napi_disable(&r->napi);
+	skb_queue_purge(&r->heard);
 }
 static int r_config(struct ieee80211_hw *hw, int radio, u32 changed) { return 0; }
 static int r_add(struct ieee80211_hw *hw, struct ieee80211_vif *v) { return 0; }
@@ -428,6 +464,7 @@ static int r_probe(struct pci_dev *p, const struct pci_device_id *id)
 	r->hw = hw;
 	r->pci = p;
 	skb_queue_head_init(&r->air);
+	skb_queue_head_init(&r->heard);
 	INIT_WORK(&r->listen, listen);
 	INIT_DELAYED_WORK(&r->beacon, beacon);
 	r->ap[0] = (struct ap){ .name = "PawNet Open", .mhz = 2437, .mac = { 2, 0, 0, 0, 1, 1 } };
@@ -437,6 +474,13 @@ static int r_probe(struct pci_dev *p, const struct pci_device_id *id)
 	r->ccm = crypto_alloc_aead("ccm(aes)", 0, 0);
 	if (IS_ERR(r->ccm)) { ieee80211_free_hw(hw); return PTR_ERR(r->ccm); }
 	crypto_aead_setauthsize(r->ccm, 8);
+	r->dummy = alloc_netdev_dummy(0);
+	err = pci_enable_device(p);
+	r->regs = err ? NULL : pci_iomap(p, 0, 0);
+	if (!r->dummy || !r->regs) { ieee80211_free_hw(hw); return -ENOMEM; }
+	netif_napi_add(r->dummy, &r->napi, poll);
+	pci_set_master(p);
+	if (pci_alloc_irq_vectors(p, 1, 1, PCI_IRQ_INTX | PCI_IRQ_MSI) < 0) return -EIO;
 
 	SET_IEEE80211_DEV(hw, &p->dev);
 	SET_IEEE80211_PERM_ADDR(hw, us);
@@ -447,6 +491,7 @@ static int r_probe(struct pci_dev *p, const struct pci_device_id *id)
 	hw->wiphy->bands[NL80211_BAND_5GHZ] = &band5;
 	hw->queues = 4;
 	err = ieee80211_register_hw(hw);
+	if (!err) err = devm_request_threaded_irq(&p->dev, p->irq, ring, ring_late, IRQF_SHARED, "pretend", r);
 	if (err) { crypto_free_aead(r->ccm); ieee80211_free_hw(hw); return err; }
 	pci_set_drvdata(p, hw);
 	return 0;
@@ -456,7 +501,11 @@ static void r_gone(struct pci_dev *p)
 	struct ieee80211_hw *hw = pci_get_drvdata(p);
 	struct radio *r = hw->priv;
 	ieee80211_unregister_hw(hw);
-	printk("pretend: the radio is gone. %lld frames, %lld of them lost\n", r->frames, r->lost);
+	devm_free_irq(&p->dev, p->irq, r);
+	netif_napi_del(&r->napi);
+	free_netdev(r->dummy);
+	pci_iounmap(p, r->regs);
+	printk("pretend: the radio is gone. %lld frames, %lld of them lost, %d rings\n", r->frames, r->lost, atomic_read(&r->rings));
 	crypto_free_aead(r->ccm);
 	ieee80211_free_hw(hw);
 }
