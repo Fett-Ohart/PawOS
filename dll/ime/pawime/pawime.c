@@ -1260,8 +1260,8 @@ BOOL WINAPI ImeProcessKey(HIMC hIMC, UINT vk, LPARAM lParam, CONST LPBYTE Keys)
         Mine = TRUE;
         goto Done;
     }
-    if (Language == LANG_JAPANESE && !Again && (vk == VK_KANJI || vk == 0xF3 || vk == 0xF4 ||
-                                                (vk == VK_OEM_3 && Alt && !Ctrl)))
+    /* Not VK_KANJI (Alt and that key): it's a hotkey, so imm32 switches by itself after this */
+    if (Language == LANG_JAPANESE && !Again && (vk == 0xF3 || vk == 0xF4 || (vk == VK_OEM_3 && Alt && !Ctrl)))
     {
         Toggle(&Context);
         Mine = TRUE;
