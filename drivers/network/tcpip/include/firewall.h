@@ -25,7 +25,7 @@ BOOLEAN FwCheckIncoming(PIP_INTERFACE Interface, PIP_PACKET IPPacket);
 VOID FwNoteOutgoing(PIP_INTERFACE Interface, PIP_PACKET IPPacket);
 
 /* Closes the doors for the home network that were opened for this address */
-VOID FwAddressGone(PIP_INTERFACE Interface);
+VOID FwAddressGone(ULONG Address);
 
 /* The program behind the current process, NULL if it has none. PASSIVE_LEVEL */
 PFW_PROGRAM FwGetCurrentProgram(VOID);

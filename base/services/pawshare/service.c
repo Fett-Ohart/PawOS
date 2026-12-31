@@ -39,6 +39,7 @@ typedef struct _SITE {
     WCHAR key[40];
     SOCKET listener;
     HANDLE door;
+    DWORD doorerror;
 } SITE;
 
 typedef struct _GUEST {
@@ -260,6 +261,17 @@ Talk(LPVOID me)
     return 0;
 }
 
+/* The router says how big the network is, and one that says "half the internet"
+ * would make strangers our neighbours */
+static BOOL
+IsPrivate(ULONG address)
+{
+    ULONG host = ntohl(address);
+
+    return host >> 24 == 10 || host >> 20 == 0xAC1 || host >> 16 == 0xC0A8 ||
+           host >> 16 == 0xA9FE;
+}
+
 static void
 Welcome(SITE *site)
 {
@@ -274,7 +286,7 @@ Welcome(SITE *site)
         return;
     /* The firewall says the same, but it can be off */
     if ((address ^ site->address) & site->netmask || address == site->router ||
-        address == site->address || ioctlsocket(s, FIONBIO, &on)) {
+        address == site->address || !IsPrivate(address) || ioctlsocket(s, FIONBIO, &on)) {
         closesocket(s);
         return;
     }
@@ -341,21 +353,33 @@ CloseSite(SITE *site)
     ZeroMemory(site, sizeof(*site));
 }
 
+/* Asked again at every look. The firewall closes the door when the address goes
+ * away, and a renewal takes it away and brings it back in one moment. */
 static void
-OpenSite(SITE *site, const NETWORK *net)
+OpenDoor(SITE *site)
 {
-    PAWFW_HOME_DOOR door = { net->address, net->router, PORT, IPPROTO_TCP };
-    struct sockaddr_in here;
-    ULONG on = 1;
-    DWORD got;
+    PAWFW_HOME_DOOR door = { site->address, site->router, PORT, IPPROTO_TCP };
+    DWORD got, error = 0;
 
-    site->door = CreateFileW(PAWFW_WIN32_NAME, GENERIC_READ | GENERIC_WRITE,
-                             FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                             OPEN_EXISTING, 0, NULL);
+    if (site->door == INVALID_HANDLE_VALUE)
+        site->door = CreateFileW(PAWFW_WIN32_NAME, GENERIC_READ | GENERIC_WRITE,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                 OPEN_EXISTING, 0, NULL);
     if (site->door == INVALID_HANDLE_VALUE ||
         !DeviceIoControl(site->door, IOCTL_PAWFW_OPEN_HOME, &door,
                          sizeof(door), NULL, 0, &got, NULL))
-        DbgPrint("pawshare: the firewall stays shut, %lu\n", GetLastError());
+        error = GetLastError();
+    if (error && error != site->doorerror)
+        DbgPrint("pawshare: the firewall stays shut, %lu\n", error);
+    site->doorerror = error;
+}
+
+static void
+OpenSite(SITE *site, const NETWORK *net)
+{
+    struct sockaddr_in here;
+    ULONG on = 1;
+
     site->listener = socket(AF_INET, SOCK_STREAM, 0);
     ZeroMemory(&here, sizeof(here));
     here.sin_family = AF_INET;
@@ -368,8 +392,6 @@ OpenSite(SITE *site, const NETWORK *net)
         DbgPrint("pawshare: can't listen, %d\n", WSAGetLastError());
         if (site->listener != INVALID_SOCKET)
             closesocket(site->listener);
-        if (site->door != INVALID_HANDLE_VALUE)
-            CloseHandle(site->door);
         ZeroMemory(site, sizeof(*site));
         return;
     }
@@ -377,6 +399,8 @@ OpenSite(SITE *site, const NETWORK *net)
     site->netmask = net->netmask;
     site->router = net->router;
     wcscpy(site->key, net->key);
+    site->door = INVALID_HANDLE_VALUE;
+    OpenDoor(site);
 }
 
 static void
@@ -401,6 +425,9 @@ LookAtNetworks(void)
         }
         if (j == count)
             CloseSite(site);
+        else if (nets[j].key[0])
+            /* Only where we know for sure that this is home */
+            OpenDoor(site);
     }
     for (j = 0; j < count; j++) {
         SITE *space = NULL;
@@ -457,6 +484,9 @@ Run(void)
 
         if (InterlockedExchange(&Reload, 0)) {
             if (!ReadSettings())
+                return;
+            /* Any user may start a service. Nothing shared: nothing to do */
+            if (!Now->count)
                 return;
             looked = GetTickCount() - LOOK_TIME;
         }

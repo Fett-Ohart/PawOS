@@ -885,6 +885,7 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
     PIP_INTERFACE Interface = Adapter->Context;
     NDIS_STATUS NdisStatus;
     IP_ADDRESS DefaultMask;
+    ULONG OldAddress = Interface->Unicast.Address.IPv4Address;
 
     /* Initialize the default unspecified address (0.0.0.0) */
     AddrInitIPv4(&DefaultMask, 0);
@@ -902,7 +903,6 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
     else if (!Context->Adapter->CompletingReset)
     {
         /* Clear IP configuration */
-        FwAddressGone(Interface);
         Interface->Unicast = DefaultMask;
         Interface->Netmask = DefaultMask;
         Interface->Broadcast = DefaultMask;
@@ -913,6 +913,9 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
         /* Destroy all cached neighbors */
         NBDestroyNeighborsForInterface(Interface);
     }
+
+    if (Interface->Unicast.Address.IPv4Address != OldAddress)
+        FwAddressGone(OldAddress);
 
     Context->Adapter->CompletingReset = FALSE;
 
