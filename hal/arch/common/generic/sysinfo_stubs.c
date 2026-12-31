@@ -246,6 +246,7 @@ HalpGetVectorInput(
     return STATUS_NOT_SUPPORTED;
 }
 
+#ifndef _M_AMD64 /* The x86 HAL has the real one */
 KIRQL
 NTAPI
 HalConvertDeviceIdtToIrql(
@@ -254,6 +255,7 @@ HalConvertDeviceIdtToIrql(
     UNREFERENCED_PARAMETER(Vector);
     return 0;
 }
+#endif
 
 NTSTATUS
 NTAPI
@@ -370,6 +372,7 @@ HalGetMemoryCachingRequirements(
     return STATUS_SUCCESS;
 }
 
+#ifndef _M_AMD64 /* The x86 HAL has the real one */
 NTSTATUS
 NTAPI
 HalGetProcessorIdByNtNumber(
@@ -385,6 +388,7 @@ HalGetProcessorIdByNtNumber(
     *ProcessorId = ProcessorNumber;
     return STATUS_SUCCESS;
 }
+#endif
 
 /* NOTE: HalGetScatterGatherList, HalPutDmaAdapter, HalPutScatterGatherList
  * are already implemented in hal/arch/common/generic/dma.c */

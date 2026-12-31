@@ -2070,7 +2070,7 @@ NTSTATUS
 NTAPI
 UacpiNtIrqTestAllocation(
     _In_ PARBITER_INSTANCE Arbiter,
-#if (UACPINT_NTDDI >= NTDDI_VISTA)
+#if (NTDDI_VERSION >= NTDDI_VISTA)
     _Inout_ PARBITER_TEST_ALLOCATION_PARAMETERS Parameters)
 #else
     _Inout_ PLIST_ENTRY ArbitrationList)
@@ -2081,7 +2081,7 @@ UacpiNtIrqTestAllocation(
     /* Every pass starts from the lines the links are really on */
     UacpiNtIrqLinksRestart();
 
-#if (UACPINT_NTDDI >= NTDDI_VISTA)
+#if (NTDDI_VERSION >= NTDDI_VISTA)
     Status = ArbiterLibTestAllocation(Arbiter, Parameters);
 #else
     Status = ArbiterLibTestAllocation(Arbiter, ArbitrationList);
@@ -2359,7 +2359,7 @@ UacpiNtIrqArbiterInitialize(
         UacpiNtIrqSciGsiv = SciGsiv;
     }
 
-#if (UACPINT_NTDDI >= NTDDI_WIN8)
+#if (NTDDI_VERSION >= NTDDI_WIN8)
     /* Secondary controllers add lines past the I/O APICs later on */
     if (GlobalAcpiInterruptModel == ACPI_NT_PIC)
 #endif

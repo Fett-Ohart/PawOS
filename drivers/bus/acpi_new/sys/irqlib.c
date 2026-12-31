@@ -113,7 +113,7 @@ typedef struct _UACPINT_ISA_OVERRIDE
 } UACPINT_ISA_OVERRIDE, *PUACPINT_ISA_OVERRIDE;
 
 /* The kernel reads the connection data property with these layouts */
-#if (UACPINT_NTDDI < NTDDI_WIN7)
+#if (NTDDI_VERSION < NTDDI_WIN7)
 C_ASSERT(FIELD_OFFSET(INTERRUPT_CONNECTION_DATA, Vectors) == 0x8);
 #if defined(_WIN64)
 C_ASSERT(sizeof(INTERRUPT_VECTOR_DATA) == 0x30);
@@ -121,13 +121,13 @@ C_ASSERT(sizeof(INTERRUPT_VECTOR_DATA) == 0x30);
 C_ASSERT(sizeof(INTERRUPT_VECTOR_DATA) == 0x28);
 #endif
 #elif defined(_WIN64)
-#if (UACPINT_NTDDI >= NTDDI_WIN10_TH2)
+#if (NTDDI_VERSION >= NTDDI_WIN10_TH2)
 C_ASSERT(FIELD_OFFSET(INTERRUPT_CONNECTION_DATA, Vectors) == 0x8);
 C_ASSERT(sizeof(INTERRUPT_VECTOR_DATA) == 0x58);
-#elif (UACPINT_NTDDI >= NTDDI_WIN10)
+#elif (NTDDI_VERSION >= NTDDI_WIN10)
 C_ASSERT(FIELD_OFFSET(INTERRUPT_CONNECTION_DATA, Vectors) == 0x8);
 C_ASSERT(sizeof(INTERRUPT_VECTOR_DATA) == 0x50);
-#elif (UACPINT_NTDDI >= NTDDI_WINBLUE)
+#elif (NTDDI_VERSION >= NTDDI_WINBLUE)
 C_ASSERT(FIELD_OFFSET(INTERRUPT_CONNECTION_DATA, Vectors) == 0x60);
 C_ASSERT(sizeof(INTERRUPT_VECTOR_DATA) == 0x48);
 #else
@@ -139,7 +139,7 @@ C_ASSERT(sizeof(INTERRUPT_VECTOR_DATA) == 0x48);
 ULONG UacpiNtIrqLibHalOverrides = 1;
 
 /* The property ID moved to 2 with the GROUP_AFFINITY vector layout, ReactOS keys on 2 */
-#if (UACPINT_NTDDI >= NTDDI_WIN7) || defined(__REACTOS__)
+#if (NTDDI_VERSION >= NTDDI_WIN7) || defined(__REACTOS__)
 #define UACPINT_CONNECTION_DATA_PID     2
 #else
 #define UACPINT_CONNECTION_DATA_PID     1
@@ -263,7 +263,7 @@ UacpiNtSetVectorTarget(
     _Inout_ PINTERRUPT_VECTOR_DATA VectorData,
     _In_ KAFFINITY Affinity)
 {
-#if (UACPINT_NTDDI >= NTDDI_WIN7)
+#if (NTDDI_VERSION >= NTDDI_WIN7)
     VectorData->TargetProcessors.Mask = Affinity;
 #else
     VectorData->TargetProcessors = Affinity;
@@ -434,7 +434,7 @@ UacpiNtIrqLibNoteGsivTrigger(
         UacpiNtSetBit(UacpiNtGsivForcedLow, Gsiv);
     else if (Polarity == InterruptActiveHigh)
         UacpiNtSetBit(UacpiNtGsivForcedHigh, Gsiv);
-#if (UACPINT_NTDDI >= NTDDI_WIN8)
+#if (NTDDI_VERSION >= NTDDI_WIN8)
     else if (Polarity == InterruptActiveBoth)
         UacpiNtSetBit(UacpiNtGsivBothEdges, Gsiv);
 #endif
@@ -487,7 +487,7 @@ UacpiNtGsivPolarity(
     if (UacpiNtFindSecondaryTrigger(Gsiv, NULL, &Polarity))
         return Polarity;
 
-#if (UACPINT_NTDDI >= NTDDI_WIN8)
+#if (NTDDI_VERSION >= NTDDI_WIN8)
     if (Gsiv < UACPINT_MAX_GSIV && UacpiNtTestBit(UacpiNtGsivBothEdges, Gsiv))
         return InterruptActiveBoth;
 #endif
@@ -924,7 +924,7 @@ NTAPI
 UacpiNtIsSecondaryGsiv(
     _In_ ULONG Gsiv)
 {
-#if (UACPINT_NTDDI >= NTDDI_WIN8)
+#if (NTDDI_VERSION >= NTDDI_WIN8)
     if (!HALPRIVATEDISPATCH->HalIsInterruptTypeSecondary)
         return FALSE;
 
@@ -983,7 +983,7 @@ UacpiNtResolveSecondaryVector(
     _Out_ PULONG Vector,
     _Out_ PKIRQL Irql)
 {
-#if (UACPINT_NTDDI >= NTDDI_WIN8)
+#if (NTDDI_VERSION >= NTDDI_WIN8)
     INTERRUPT_CONNECTION_DATA Query;
     ULONG PrimaryGsiv = 0;
     ULONG PrimaryVector = 0;
@@ -996,7 +996,7 @@ UacpiNtResolveSecondaryVector(
 
     *Irql = HIGH_LEVEL;
 
-#if (UACPINT_NTDDI >= NTDDI_WIN8)
+#if (NTDDI_VERSION >= NTDDI_WIN8)
     if (!HALPRIVATEDISPATCH->HalSecondaryInterruptQueryPrimaryInformation)
         return STATUS_SUCCESS;
 
@@ -1006,7 +1006,7 @@ UacpiNtResolveSecondaryVector(
     Query.Vectors[0].ControllerInput.Gsiv = Gsiv;
 
     /* Windows 10 takes the vector data, Windows 8 the whole connection data */
-#if (UACPINT_NTDDI >= NTDDI_WIN10)
+#if (NTDDI_VERSION >= NTDDI_WIN10)
     Status = HALPRIVATEDISPATCH->HalSecondaryInterruptQueryPrimaryInformation(&Query.Vectors[0],
                                                                               &PrimaryGsiv);
 #else
@@ -1640,7 +1640,7 @@ UacpiNtHalGetInterruptVectorOverride(
  * HalGetVectorInput override. STATUS_INVALID_PARAMETER sends the kernel
  * down the message path, STATUS_NOT_FOUND means the vector is not ours.
  */
-#if (UACPINT_NTDDI >= NTDDI_WIN7)
+#if (NTDDI_VERSION >= NTDDI_WIN7)
 static
 NTSTATUS
 NTAPI
@@ -1678,7 +1678,7 @@ UacpiNtHalGetVectorInputOverride(
             *Input = Index;
         if (Polarity)
             *Polarity = UacpiNtGsivPolarity(Index);
-#if (UACPINT_NTDDI >= NTDDI_WIN7)
+#if (NTDDI_VERSION >= NTDDI_WIN7)
         /* No interrupt remapping */
         if (IntRemapInfo)
             RtlZeroMemory(IntRemapInfo, sizeof(*IntRemapInfo));
@@ -1719,7 +1719,7 @@ NTSTATUS
 NTAPI
 UacpiNtHalAllocateMessageTargetOverride(
     _In_ PDEVICE_OBJECT Owner,
-#if (UACPINT_NTDDI >= NTDDI_WIN7)
+#if (NTDDI_VERSION >= NTDDI_WIN7)
     _In_ PGROUP_AFFINITY ProcessorSet,
 #else
     _In_ KAFFINITY ProcessorSet,
@@ -1830,7 +1830,7 @@ NTAPI
 UacpiNtHalFreeMessageTargetOverride(
     _In_ PDEVICE_OBJECT Owner,
     _In_ ULONG Vector,
-#if (UACPINT_NTDDI >= NTDDI_WIN7)
+#if (NTDDI_VERSION >= NTDDI_WIN7)
     _In_ PGROUP_AFFINITY ProcessorSet)
 #else
     _In_ KAFFINITY ProcessorSet)

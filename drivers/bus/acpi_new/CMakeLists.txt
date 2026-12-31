@@ -2,7 +2,7 @@
 # Built like the rest of the tree, so shared structures such as ARBITER_INSTANCE match
 add_definitions(
     # PawOS: the newer paths need headers we do not have. The system headers still see the real target.
-    -DUACPINT_NTDDI=0x05020400
+    -DUACPINT_NTDDI=0x06010000
     -DNT_TARGET_ID="reactos"
     -DNT_TARGET_NAME="ReactOS")
 
