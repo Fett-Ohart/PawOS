@@ -5310,6 +5310,17 @@ MmCreateSection (OUT PVOID  * Section,
                 return Status;
             }
 
+            /* Let the file guard look at programs first, while the file isn't locked yet */
+            if (AllocationAttributes & SEC_IMAGE)
+            {
+                Status = MiAskImageGate(FileObject);
+                if (!NT_SUCCESS(Status))
+                {
+                    ObDereferenceObject(FileObject);
+                    return Status;
+                }
+            }
+
             /* Lock the file */
             Status = FsRtlAcquireToCreateMappedSection(FileObject, SectionPageProtection);
             if (!NT_SUCCESS(Status))

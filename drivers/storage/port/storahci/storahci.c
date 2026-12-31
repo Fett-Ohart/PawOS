@@ -1493,7 +1493,7 @@ AhciBuild_PRDT (
     AdapterExtension = PortExtension->AdapterExtension;
 
     NT_ASSERT(sgl != NULL);
-    NT_ASSERT(sgl->NumberOfElements < MAXIMUM_AHCI_PRDT_ENTRIES);
+    NT_ASSERT(sgl->NumberOfElements <= MAXIMUM_AHCI_PRDT_ENTRIES);
 
     for (index = 0; index < sgl->NumberOfElements; index++)
     {
@@ -2290,7 +2290,8 @@ DeviceRequestReadWrite (
     SrbExtension->SectorCountLow = (SectorCount >> 0) & 0xFF;
     SrbExtension->SectorCountHigh = (SectorCount >> 8) & 0xFF;
 
-    NT_ASSERT(SectorCount < 0x100);
+    // a count of 0 means the most there is: 256 sectors, or 65536 with 48-bit commands
+    NT_ASSERT(SectorCount <= (PortExtension->DeviceParams.Lba48BitMode ? 0x10000 : 0x100));
 
     SrbExtension->pSgl = (PLOCAL_SCATTER_GATHER_LIST)StorPortGetScatterGatherList(AdapterExtension, Srb);
 

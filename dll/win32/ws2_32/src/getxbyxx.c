@@ -426,6 +426,35 @@ gethostname(OUT char FAR * name,
 /*
  * @implemented
  */
+INT
+WSAAPI
+GetHostNameW(OUT PWSTR name,
+             IN INT namelen)
+{
+    CHAR Ansi[256];
+
+    if (!name)
+    {
+        SetLastError(WSAEFAULT);
+        return SOCKET_ERROR;
+    }
+
+    ZeroMemory(Ansi, sizeof(Ansi));
+    if (gethostname(Ansi, sizeof(Ansi)) != ERROR_SUCCESS)
+        return SOCKET_ERROR;
+
+    if (namelen < 1 || !MultiByteToWideChar(CP_ACP, 0, Ansi, -1, name, namelen))
+    {
+        SetLastError(WSAEFAULT);
+        return SOCKET_ERROR;
+    }
+
+    return ERROR_SUCCESS;
+}
+
+/*
+ * @implemented
+ */
 PSERVENT
 WSAAPI
 getservbyport(IN int port,

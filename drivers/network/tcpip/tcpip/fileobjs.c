@@ -14,6 +14,8 @@
 #include <ntifs.h>
 #include <ndk/pstypes.h>
 
+#include <firewall.h>
+
 /* Uncomment for logging of connections and address files every 10 seconds */
 //#define LOG_OBJECTS
 
@@ -367,6 +369,8 @@ VOID AddrFileFree(
 
   RemoveEntityByContext(AddrFile);
 
+  FwReleaseProgram(AddrFile->Program);
+
   ExDeleteResourceLite(&AddrFile->Resource);
 
   ExFreePoolWithTag(Object, ADDR_FILE_TAG);
@@ -558,6 +562,10 @@ NTSTATUS FileOpenAddress(
 
   /* Set protocol */
   AddrFile->Protocol = Protocol;
+
+  /* Tell the firewall whose door this is */
+  AddrFile->Program = FwGetCurrentProgram();
+  AddrFile->ChosenPort = (Address->Address[0].Address[0].sin_port != 0);
 
   /* Initialize receive and transmit queues */
   InitializeListHead(&AddrFile->ReceiveQueue);

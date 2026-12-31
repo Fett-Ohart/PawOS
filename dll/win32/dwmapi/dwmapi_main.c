@@ -78,7 +78,20 @@ HRESULT WINAPI DwmEnableComposition(UINT uCompositionAction)
  */
 HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
 {
-    FIXME("(%p, %p) stub\n", hwnd, margins);
+    if (!margins)
+        return E_INVALIDARG;
+
+    TRACE("%p, %d %d %d %d\n", hwnd, margins->cxLeftWidth, margins->cxRightWidth, margins->cyTopHeight, margins->cyBottomHeight);
+
+#ifdef __REACTOS__
+    /* A popup that is glass all over: win32k blends what is copied into it
+       with the screen beneath (IntGlassBitBlt). Frames stay as they are. */
+    if (margins->cxLeftWidth == -1 && margins->cxRightWidth == -1 &&
+        margins->cyTopHeight == -1 && margins->cyBottomHeight == -1)
+        SetPropW(hwnd, L"PawGlass", (HANDLE)(ULONG_PTR)0x50470001); /* PAWGLASS_ON */
+    else if (GetPropW(hwnd, L"PawGlass"))
+        SetPropW(hwnd, L"PawGlass", (HANDLE)(ULONG_PTR)0x50470000); /* PAWGLASS_OFF */
+#endif
 
     return S_OK;
 }

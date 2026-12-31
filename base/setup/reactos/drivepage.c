@@ -453,7 +453,8 @@ FormatDlgProcWorker(
              * otherwise use the "DefaultFs" */
             if (VolCreate && *VolCreate->FileSystemName)
                 FileSystem = VolCreate->FileSystemName;
-            else if (!SetupData.bUnattend && Volume && *Volume->Info.FileSystem)
+            else if (!SetupData.bUnattend && Volume && *Volume->Info.FileSystem &&
+                     _wcsnicmp(Volume->Info.FileSystem, L"FAT", 3) != 0)
                 FileSystem = Volume->Info.FileSystem;
             else
                 FileSystem = DefaultFs;
@@ -1851,6 +1852,21 @@ SelectInstallPartition(
             return FALSE;
 
         /* The partition will be formatted */
+    }
+
+    /* FAT has no way back when the power goes away in the middle of a write */
+    if (!pSetupData->bUnattend &&
+        _wcsnicmp((PartItem->VolCreate && *PartItem->VolCreate->FileSystemName)
+                      ? PartItem->VolCreate->FileSystemName : PartEntry->Volume->Info.FileSystem,
+                  L"FAT", 3) == 0 &&
+        DisplayMessage(GetParent(hwndDlg), MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
+                       L"FAT32 is easy to break",
+                       L"PawOS would go on a FAT32 partition. If the power goes out or the PC freezes, PawOS may\n"
+                       L"not start any more. BTRFS survives that, and saves space too. To use it, press No, then\n"
+                       L"Format, and choose BTRFS.\n\n"
+                       L"Do you want FAT32 all the same?") != IDYES)
+    {
+        return FALSE;
     }
 
     /* The install partition has been found */
