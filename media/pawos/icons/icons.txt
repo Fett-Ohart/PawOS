@@ -334,6 +334,12 @@ bluetooth: bthprops
 data: odbccp32
 [dll/win32/devmgr/resources]
 computer: computer
+page+gear: tool_properties
+computer+find: tool_scan
+chip+ok: tool_enable
+chip+stop: tool_disable
+chip+update: tool_update
+bin+stop: tool_uninstall
 [dll/win32/url/res]
 web: 102
 [dll/win32/iernonce/res]
