@@ -1550,6 +1550,21 @@ BOOL WINAPI _CorDllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
 
     TRACE("(%p, %ld, %p)\n", hinstDLL, fdwReason, lpvReserved);
 
+#ifdef __REACTOS__
+    /* Without .NET the DLL's functions can't work. Say so now: its program can go on without the DLL.
+     * Otherwise the first call into it ends the program. */
+    if (fdwReason == DLL_PROCESS_ATTACH)
+    {
+        WCHAR path[MAX_PATH];
+
+        if (!get_mono_path(path, FALSE))
+        {
+            ERR("%p needs .NET, which isn't installed\n", hinstDLL);
+            return FALSE;
+        }
+    }
+#endif
+
     hr = assembly_from_hmodule(&assembly, hinstDLL);
     if (SUCCEEDED(hr))
     {
