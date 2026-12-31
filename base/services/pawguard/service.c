@@ -84,6 +84,7 @@ WorkerThread(PVOID Parameter)
 {
     PAWGUARD_REQUEST Request;
     PAWGUARD_ANSWER Answer;
+    PG_SOURCE Source;
     PG_FINDING Finding;
     HANDLE hDevice, hThread;
     PBAD_FILE Bad;
@@ -102,14 +103,12 @@ WorkerThread(PVOID Parameter)
         if (cb != sizeof(Request))
             continue;       /* a second without work */
 
+        Source.hFile = NULL;
+        Source.hDevice = hDevice;
+        Source.Id = Request.Id;
         Answer.Id = Request.Id;
-        Answer.Reserved = 0;
-        Answer.Verdict = PAWGUARD_VERDICT_UNREADABLE;
-        if (Request.File)
-        {
-            Answer.Verdict = PgScanHandle((HANDLE)(ULONG_PTR)Request.File, hDevice, &Finding);
-            CloseHandle((HANDLE)(ULONG_PTR)Request.File);
-        }
+        Answer.Verdict = PgScan(&Source, &Finding);
+        Answer.Status = Finding.Status;
         DeviceIoControl(hDevice, IOCTL_PAWGUARD_ANSWER, &Answer, sizeof(Answer), NULL, 0, &cb, NULL);
 
         /* Not here: the file is only free once the program got its answer, and others wait */
@@ -201,6 +200,7 @@ DWORD
 CheckFile(PCWSTR Path, PULONG pBad)
 {
     WCHAR szNtPath[PAWGUARD_MAX_PATH + 4];
+    PG_SOURCE Source = { NULL };
     PG_FINDING Finding;
     ULONG Verdict;
     HANDLE hFile;
@@ -210,7 +210,8 @@ CheckFile(PCWSTR Path, PULONG pBad)
     hFile = PgOpenNtPath(szNtPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN);
     if (hFile == INVALID_HANDLE_VALUE)
         return GetLastError();
-    Verdict = PgScanHandle(hFile, NULL, &Finding);
+    Source.hFile = hFile;
+    Verdict = PgScan(&Source, &Finding);
     CloseHandle(hFile);
 
     *pBad = Verdict == PAWGUARD_VERDICT_BAD;

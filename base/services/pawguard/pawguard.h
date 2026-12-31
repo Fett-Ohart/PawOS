@@ -31,7 +31,16 @@ typedef struct _PG_FINDING
     ULONG Level;
     WCHAR Name[PAWGUARD_MAX_NAME];
     BYTE Hash[PG_HASH_SIZE];
+    LONG Status;                    /* why it is unreadable */
 } PG_FINDING, *PPG_FINDING;
+
+/* A file to look at: one of our own handles, or a program that waits at the door */
+typedef struct _PG_SOURCE
+{
+    HANDLE hFile;
+    HANDLE hDevice;                 /* and if this isn't NULL, the request with this Id */
+    ULONGLONG Id;
+} PG_SOURCE, *PPG_SOURCE;
 
 /* scan.c: looks inside files */
 VOID PgInitScan(VOID);
@@ -39,7 +48,7 @@ VOID PgLoadWanted(VOID);
 ULONG PgKnownCount(VOID);
 VOID PgHashToText(const BYTE *Hash, WCHAR Text[PG_HASH_SIZE * 2 + 1]);
 /* Returns a PAWGUARD_VERDICT. Finding is only filled in for a bad file. */
-ULONG PgScanHandle(HANDLE hFile, HANDLE hDevice, PPG_FINDING Finding);
+ULONG PgScan(const PG_SOURCE *Source, PPG_FINDING Finding);
 /* Trusts a file from now on, although it is on the wanted list */
 BOOL PgTrust(const BYTE *Hash);
 

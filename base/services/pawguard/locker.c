@@ -164,6 +164,7 @@ PgLockUp(PCWSTR Path, const PG_FINDING *Finding, PPAWGUARD_ITEM Item)
     WCHAR szLockerFile[MAX_PATH];
     PLOCKER_HEADER Header;
     IO_STATUS_BLOCK Iosb;
+    PG_SOURCE Source = { NULL };
     PG_FINDING Again;
     FILETIME ft;
     DWORD cb;
@@ -194,10 +195,11 @@ PgLockUp(PCWSTR Path, const PG_FINDING *Finding, PPAWGUARD_ITEM Item)
         return FALSE;
 
     Header = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Header));
+    Source.hFile = hFile;
 
     /* It has to be the same file, not one that took its place meanwhile */
     if (Header &&
-        PgScanHandle(hFile, NULL, &Again) == PAWGUARD_VERDICT_BAD &&
+        PgScan(&Source, &Again) == PAWGUARD_VERDICT_BAD &&
         !memcmp(Again.Hash, Finding->Hash, PG_HASH_SIZE) &&
         RtlGenRandom((PVOID)&Item->Id, sizeof(Item->Id)) &&
         RtlGenRandom(Header->Pattern, sizeof(Header->Pattern)))

@@ -36,6 +36,7 @@ typedef struct _PG_WAITING
     POBJECT_NAME_INFORMATION Name;
     BOOLEAN HandedOut;
     ULONG Verdict;
+    NTSTATUS ReadStatus;
     KEVENT Answered;
 } PG_WAITING, *PPG_WAITING;
 
@@ -125,7 +126,7 @@ PgImageGate(
     else if (Waiting.Verdict == PAWGUARD_VERDICT_UNREADABLE)
     {
         PgCounts.Unchecked++;
-        DPRINT1("Couldn't look into %wZ\n", Waiting.Name ? &Waiting.Name->Name : NULL);
+        DPRINT1("Couldn't look into %wZ, status 0x%08lx\n", Waiting.Name ? &Waiting.Name->Name : NULL, Waiting.ReadStatus);
     }
     else
     {
@@ -197,11 +198,10 @@ PgWait(
     _Out_ PPAWGUARD_REQUEST Request,
     _Out_ PULONG_PTR Information)
 {
-    PFILE_OBJECT FileObject = NULL;
+    BOOLEAN Found = FALSE;
     PPG_WAITING Waiting;
     LARGE_INTEGER Timeout;
     PLIST_ENTRY Entry;
-    HANDLE File;
     NTSTATUS Status;
 
     Status = PgSignUp(Handle);
@@ -222,8 +222,7 @@ PgWait(
             continue;
 
         Waiting->HandedOut = TRUE;
-        FileObject = Waiting->FileObject;
-        ObReferenceObject(FileObject);
+        Found = TRUE;
         Request->Id = Waiting->Id;
         Request->ProcessId = HandleToUlong(Waiting->ProcessId);
         if (Waiting->Name != NULL && Waiting->Name->Name.Length < sizeof(Request->Path))
@@ -233,22 +232,9 @@ PgWait(
     ExReleaseFastMutex(&PgLock);
 
     /* It gave up waiting in the meantime */
-    if (FileObject == NULL)
+    if (!Found)
         return STATUS_SUCCESS;
 
-    /* A second handle to the very same open file. Opening it again by its name could give
-       a different file, if someone swaps them at the right moment. */
-    Status = ObOpenObjectByPointer(FileObject,
-                                   0,
-                                   NULL,
-                                   FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                                   *IoFileObjectType,
-                                   KernelMode,
-                                   &File);
-    ObDereferenceObject(FileObject);
-
-    /* The checker answers "unreadable" if there is no handle */
-    Request->File = NT_SUCCESS(Status) ? (ULONG_PTR)File : 0;
     *Information = sizeof(*Request);
     return STATUS_SUCCESS;
 }
@@ -272,6 +258,7 @@ PgAnswer(
         if (Waiting->Id == Answer->Id && Waiting->HandedOut)
         {
             Waiting->Verdict = Answer->Verdict;
+            Waiting->ReadStatus = Answer->Status;
             KeSetEvent(&Waiting->Answered, IO_NO_INCREMENT, FALSE);
             Status = STATUS_SUCCESS;
             break;
@@ -281,6 +268,9 @@ PgAnswer(
     return Status;
 }
 
+/* Reads from the very same open file that wants to load. Opening it again by its name could give
+   a different file, if someone swaps them at the right moment. A handle for the checker won't do
+   either: the file was opened for running, not for reading, and Btrfs minds the difference. */
 static
 NTSTATUS
 PgRead(
@@ -289,35 +279,56 @@ PgRead(
     _In_ ULONG Length,
     _Out_ PULONG_PTR Information)
 {
-    HANDLE File = (HANDLE)(ULONG_PTR)Read->File, Event;
-    OBJECT_ATTRIBUTES ObjectAttributes;
+    NTSTATUS Status = STATUS_NOT_FOUND;
+    PFILE_OBJECT FileObject = NULL;
+    LARGE_INTEGER Offset, Position;
+    PDEVICE_OBJECT DeviceObject;
     IO_STATUS_BLOCK Iosb;
-    LARGE_INTEGER Offset;
-    PVOID FileObject;
-    NTSTATUS Status;
+    PLIST_ENTRY Entry;
+    KEVENT Event;
+    PIRP Irp;
 
+    ExAcquireFastMutex(&PgLock);
     if (PgChecker != PsGetCurrentProcess())
-        return STATUS_ACCESS_DENIED;
-
-    /* The read below asks for no rights, so ask here. This also keeps out kernel handles. */
-    Status = ObReferenceObjectByHandle(File, FILE_READ_DATA, *IoFileObjectType, UserMode, &FileObject, NULL);
-    if (!NT_SUCCESS(Status))
+    {
+        Status = STATUS_ACCESS_DENIED;
+    }
+    else for (Entry = PgWaiting.Flink; Entry != &PgWaiting; Entry = Entry->Flink)
+    {
+        PPG_WAITING Waiting = CONTAINING_RECORD(Entry, PG_WAITING, Link);
+        if (Waiting->Id == Read->Id && Waiting->HandedOut)
+        {
+            FileObject = Waiting->FileObject;
+            ObReferenceObject(FileObject);
+            break;
+        }
+    }
+    ExReleaseFastMutex(&PgLock);
+    if (FileObject == NULL)
         return Status;
-    ObDereferenceObject(FileObject);
 
-    InitializeObjectAttributes(&ObjectAttributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
-    Status = ZwCreateEvent(&Event, EVENT_ALL_ACCESS, &ObjectAttributes, NotificationEvent, FALSE);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
     Offset.QuadPart = Read->Offset;
-    Status = ZwReadFile(File, Event, NULL, NULL, &Iosb, Buffer, Length, &Offset, NULL);
+    DeviceObject = IoGetRelatedDeviceObject(FileObject);
+    Irp = IoBuildSynchronousFsdRequest(IRP_MJ_READ, DeviceObject, Buffer, Length, &Offset, &Event, &Iosb);
+    if (Irp == NULL)
+    {
+        ObDereferenceObject(FileObject);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    IoGetNextIrpStackLocation(Irp)->FileObject = FileObject;
+
+    /* The program that waits goes on reading where it was */
+    Position = FileObject->CurrentByteOffset;
+    Status = IoCallDriver(DeviceObject, Irp);
     if (Status == STATUS_PENDING)
     {
-        ZwWaitForSingleObject(Event, FALSE, NULL);
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
         Status = Iosb.Status;
     }
-    ZwClose(Event);
+    FileObject->CurrentByteOffset = Position;
+    ObDereferenceObject(FileObject);
+
     if (NT_SUCCESS(Status))
         *Information = Iosb.Information;
     return Status;

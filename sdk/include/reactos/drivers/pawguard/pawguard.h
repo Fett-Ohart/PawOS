@@ -19,7 +19,6 @@
 typedef struct _PAWGUARD_REQUEST
 {
     ULONGLONG Id;
-    ULONGLONG File;                     /* handle in the checker, open for reading. Close it. */
     ULONG ProcessId;                    /* who wants to load it */
     ULONG Reserved;
     WCHAR Path[PAWGUARD_MAX_PATH];      /* NT path, empty if it couldn't be found out */
@@ -34,12 +33,12 @@ typedef struct _PAWGUARD_ANSWER
 {
     ULONGLONG Id;
     ULONG Verdict;
-    ULONG Reserved;
+    LONG Status;                        /* why it was unreadable */
 } PAWGUARD_ANSWER, *PPAWGUARD_ANSWER;
 
 typedef struct _PAWGUARD_READ
 {
-    ULONGLONG File;                     /* the handle from the request */
+    ULONGLONG Id;                       /* of the request */
     ULONGLONG Offset;
 } PAWGUARD_READ, *PPAWGUARD_READ;
 
@@ -61,8 +60,7 @@ typedef struct _PAWGUARD_COUNTS
 /* out: PAWGUARD_COUNTS */
 #define IOCTL_PAWGUARD_GET_COUNTS   PAWGUARD_CTL(2, FILE_READ_ACCESS)
 
-/* in: PAWGUARD_READ, out: the bytes. A program is opened for running, not for reading, and some
-   file systems (Btrfs) then refuse the checker's own reads. The driver may. */
+/* in: PAWGUARD_READ, out: the bytes of the program that waits */
 #define IOCTL_PAWGUARD_READ \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0xA43, METHOD_OUT_DIRECT, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 

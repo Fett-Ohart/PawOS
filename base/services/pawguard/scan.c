@@ -234,24 +234,23 @@ IsTestFile(const BYTE *Data, SIZE_T Size)
 /* Reads from an open program. *pcbRead is 0 at the end. */
 static
 NTSTATUS
-ReadAt(HANDLE hFile, HANDLE hDevice, HANDLE hEvent, ULONGLONG Offset, PVOID Buffer, ULONG cb, PULONG pcbRead)
+ReadAt(const PG_SOURCE *Source, HANDLE hEvent, ULONGLONG Offset, PVOID Buffer, ULONG cb, PULONG pcbRead)
 {
-    PAWGUARD_READ Read = { (ULONG_PTR)hFile, Offset };
+    PAWGUARD_READ Read = { Source->Id, Offset };
     LARGE_INTEGER Where;
     IO_STATUS_BLOCK Iosb;
     NTSTATUS Status;
 
     *pcbRead = 0;
-    if (hDevice)
+    if (Source->hDevice)
     {
-        /* From the door: opened for running, so the driver has to read it for us */
-        Status = NtDeviceIoControlFile(hDevice, hEvent, NULL, NULL, &Iosb, IOCTL_PAWGUARD_READ,
+        Status = NtDeviceIoControlFile(Source->hDevice, hEvent, NULL, NULL, &Iosb, IOCTL_PAWGUARD_READ,
                                        &Read, sizeof(Read), Buffer, cb);
     }
     else
     {
         Where.QuadPart = Offset;
-        Status = NtReadFile(hFile, hEvent, NULL, NULL, &Iosb, Buffer, cb, &Where, NULL);
+        Status = NtReadFile(Source->hFile, hEvent, NULL, NULL, &Iosb, Buffer, cb, &Where, NULL);
     }
     if (Status == STATUS_PENDING)
     {
@@ -266,13 +265,11 @@ ReadAt(HANDLE hFile, HANDLE hDevice, HANDLE hEvent, ULONGLONG Offset, PVOID Buff
 }
 
 ULONG
-PgScanHandle(HANDLE hFile, HANDLE hDevice, PPG_FINDING Finding)
+PgScan(const PG_SOURCE *Source, PPG_FINDING Finding)
 {
     ULONG Verdict = PAWGUARD_VERDICT_UNREADABLE;
-    FILE_POSITION_INFORMATION Position;
-    BOOL bPosition = FALSE, bTest = FALSE;
+    BOOL bTest = FALSE;
     mbedtls_sha256_context Sha;
-    IO_STATUS_BLOCK Iosb;
     ULONGLONG Offset;
     ULONG cbRead;
     PBYTE Buffer = NULL;
@@ -291,15 +288,12 @@ PgScanHandle(HANDLE hFile, HANDLE hDevice, PPG_FINDING Finding)
     if (!Buffer || !hEvent)
         goto Done;
 
-    /* The program that waits shares this open file with us. Leave its place alone. */
-    bPosition = NT_SUCCESS(NtQueryInformationFile(hFile, &Iosb, &Position, sizeof(Position),
-                                                  FilePositionInformation));
-
     for (Offset = 0; ; Offset += cbRead)
     {
-        Status = ReadAt(hFile, hDevice, hEvent, Offset, Buffer, CHUNK_SIZE, &cbRead);
+        Status = ReadAt(Source, hEvent, Offset, Buffer, CHUNK_SIZE, &cbRead);
         if (!NT_SUCCESS(Status))
         {
+            Finding->Status = Status;
             if (Status == STATUS_FILE_LOCK_CONFLICT)
                 Verdict = PAWGUARD_VERDICT_LOCKED;
             goto Done;
@@ -338,8 +332,9 @@ PgScanHandle(HANDLE hFile, HANDLE hDevice, PPG_FINDING Finding)
         Verdict = PAWGUARD_VERDICT_CLEAN;
 
 Done:
-    if (bPosition)
-        NtSetInformationFile(hFile, &Iosb, &Position, sizeof(Position), FilePositionInformation);
+    /* Back to the start, for whoever reads it next */
+    if (Source->hFile)
+        SetFilePointer(Source->hFile, 0, NULL, FILE_BEGIN);
     if (hEvent)
         CloseHandle(hEvent);
     if (Buffer)
