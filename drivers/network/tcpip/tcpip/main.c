@@ -10,6 +10,8 @@
 
 #include "precomp.h"
 
+#include <firewall.h>
+
 #include <ntifs.h>
 #include <ndk/rtlfuncs.h>
 #include <ndk/obfuncs.h>
@@ -351,6 +353,9 @@ TiDispatchOpenClose(
 
 //  DbgPrint("Called. DeviceObject is at (0x%X), IRP is at (0x%X).\n", DeviceObject, Irp);
 
+    if (FwDispatch(DeviceObject, Irp, &Status))
+        return IRPFinish(Irp, Status);
+
     IrpSp = IoGetCurrentIrpStackLocation(Irp);
 
     switch (IrpSp->MajorFunction) {
@@ -499,6 +504,9 @@ TiDispatch(
     IrpSp = IoGetCurrentIrpStackLocation(Irp);
 
     TI_DbgPrint(DEBUG_IRP, ("[TCPIP, TiDispatch] Called. IRP is at (0x%X).\n", Irp));
+
+    if (FwDispatch(DeviceObject, Irp, &Status))
+        return IRPFinish(Irp, Status);
 
     Irp->IoStatus.Information = 0;
 
@@ -802,6 +810,8 @@ VOID NTAPI TiUnload(
     /* Shutdown network level protocol subsystem */
     IPShutdown();
 
+    FwShutdown();
+
     /* Free NDIS buffer descriptors */
     if (GlobalBufferPool)
         NdisFreeBufferPool(GlobalBufferPool);
@@ -942,6 +952,14 @@ DriverEntry(
     /* Initialize interface list and protecting spin lock */
     InitializeListHead(&InterfaceListHead);
     KeInitializeSpinLock(&InterfaceListLock);
+
+    /* The firewall stands ready before the first packet can arrive */
+    Status = FwStartup(DriverObject, RegistryPath);
+    if (!NT_SUCCESS(Status)) {
+        TI_DbgPrint(MIN_TRACE, ("Failed to start the firewall. Status (0x%X).\n", Status));
+        TiUnload(DriverObject);
+        return Status;
+    }
 
     /* Initialize network level protocol subsystem */
     IPStartup(RegistryPath);

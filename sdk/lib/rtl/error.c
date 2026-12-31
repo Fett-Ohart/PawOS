@@ -71,6 +71,8 @@ RtlNtStatusToDosErrorNoTeb(IN NTSTATUS Status)
     }
 
     /* now some special cases */
+    if (Status == STATUS_VIRUS_INFECTED) return ERROR_VIRUS_INFECTED;
+    if (Status == STATUS_VIRUS_DELETED) return ERROR_VIRUS_DELETED;
     if (HIWORD(Status) == 0xc001) return LOWORD(Status);
     if (HIWORD(Status) == 0x8007) return LOWORD(Status);
 

@@ -348,6 +348,19 @@ VOID UDPReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
 
   UDPHeader = (PUDP_HEADER)IPPacket->Data;
 
+  if (IPPacket->TotalSize - IPPacket->HeaderSize < sizeof(UDP_HEADER)) {
+    TI_DbgPrint(MIN_TRACE, ("UDP packet is too short for its header.\n"));
+    return;
+  }
+
+  /* Sanity checks. They come first: the checksum reads as far as Length says. */
+  i = WH2N(UDPHeader->Length);
+  if ((i < sizeof(UDP_HEADER)) || (i > IPPacket->TotalSize - IPPacket->HeaderSize)) {
+    /* Incorrect or damaged packet received, discard it */
+    TI_DbgPrint(MIN_TRACE, ("Incorrect or damaged UDP packet received.\n"));
+    return;
+  }
+
   /* Calculate and validate UDP checksum */
   i = UDPv4ChecksumCalculate(IPv4Header,
                              (PUCHAR)UDPHeader,
@@ -358,15 +371,7 @@ VOID UDPReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
       return;
   }
 
-  /* Sanity checks */
-  i = WH2N(UDPHeader->Length);
-  if ((i < sizeof(UDP_HEADER)) || (i > IPPacket->TotalSize - IPPacket->Position)) {
-    /* Incorrect or damaged packet received, discard it */
-    TI_DbgPrint(MIN_TRACE, ("Incorrect or damaged UDP packet received.\n"));
-    return;
-  }
-
-  DataSize = i - sizeof(UDP_HEADER);
+  DataSize = WH2N(UDPHeader->Length) - sizeof(UDP_HEADER);
 
   /* Go to UDP data area */
   IPPacket->Data = (PVOID)((ULONG_PTR)IPPacket->Data + sizeof(UDP_HEADER));

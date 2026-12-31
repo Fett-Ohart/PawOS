@@ -1,0 +1,103 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_CPLNAME "Paw Guard"
+    IDS_CPLDESCRIPTION "Keeps strangers and dangerous programs out of this PC."
+
+    IDS_SAFE "You're safe"
+    IDS_SAFE_SUB "Nothing needs you right now."
+    IDS_PARTLY "Part of the guard is off"
+    IDS_PARTLY_SUB "Turn it back on unless you have a good reason not to."
+    IDS_UNKNOWN "I can't reach the guard"
+    IDS_UNKNOWN_SUB "Only an administrator can see it. If you are one, restart the PC and look again."
+    IDS_CHECK_PC "Check my PC now"
+    IDS_TURN_ALL_ON "Turn it back on"
+    IDS_CHECKING "Checking your PC"
+    IDS_CHECKING_SUB "%1 files so far. You can keep using it."
+    IDS_STOP "Stop"
+    IDS_CHECKED_CLEAN "I checked %1 files and found nothing bad."
+    IDS_CHECKED_FOUND "I checked %1 files. Bad ones: %2. See below."
+    IDS_CHECKED_SKIPPED "Couldn't look into %1, mostly because PawOS is using them."
+END
+
+STRINGTABLE
+BEGIN
+    IDS_FIREWALL "Firewall"
+    IDS_FIREWALL_TEXT "Keeps strangers on the network out. Your own programs go online as usual."
+    IDS_FIREWALL_LINK "Who may have visitors"
+    IDS_SCANNER "Scanner"
+    IDS_SCANNER_TEXT "Looks at every program before it starts."
+    IDS_SCANNER_LINK "What is locked up"
+    IDS_DOG "Guard dog"
+    IDS_DOG_TEXT "Will learn what is normal on this PC and speak up when something isn't."
+    IDS_ON "On"
+    IDS_OFF "Off"
+    IDS_LATER "Still a puppy"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_LATELY "Lately"
+    IDS_LATELY_NONE "All quiet. Nothing has happened yet."
+    IDS_EV_VISITOR "%1 had a visitor"
+    IDS_EV_KEPT_OUT "They were kept outside"
+    IDS_EV_LET_IN "You let them in"
+    IDS_EV_LOCKED "%1 is locked up"
+    IDS_EV_LOCKED_SUB "Found: %1"
+    IDS_EV_STOPPED "%1 may not start"
+    IDS_EV_STOPPED_SUB "Found: %1. The file is still in its folder."
+    IDS_LET_IN "Let them in"
+    IDS_KEEP_OUT "Keep them out"
+    IDS_MORE "Show more"
+    IDS_NEWEST "Back to the top"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_BACK "Back"
+    IDS_VISITORS "Who may have visitors"
+    IDS_VISITORS_SUB "Only matters for things like hosting a game. Everyone else is kept outside."
+    IDS_VISITORS_NONE "Nobody. Everyone is kept outside."
+    IDS_FORGET "Forget"
+    IDS_LOCKER "What is locked up"
+    IDS_LOCKER_SUB "These files can't do anything in here."
+    IDS_LOCKER_NONE "Nothing. That's how we like it."
+    IDS_GIVE_BACK "Give it back"
+    IDS_DELETE "Delete"
+    IDS_ALLOWED "May have visitors"
+    IDS_BLOCKED "Visitors are kept outside"
+
+    IDS_OFF_FIREWALL "Turn the firewall off?"
+    IDS_OFF_FIREWALL_SUB "Any computer on your network could then try to get into this PC. It stays off until you turn it back on."
+    IDS_OFF_SCANNER "Turn the scanner off?"
+    IDS_OFF_SCANNER_SUB "Dangerous programs could then start like any other. It stays off until you turn it back on."
+    IDS_KEEP_ON "Keep it on"
+    IDS_TURN_OFF "Turn it off"
+    IDS_BACK_TITLE "Give %1 back?"
+    IDS_BACK_SUB "It is on the list of dangerous programs (%1). Only do this if you are sure that's a mistake. I will trust it from then on."
+    IDS_LEAVE_LOCKED "Leave it locked up"
+    IDS_FAILED "That didn't work. Nothing was changed."
+END
+
+STRINGTABLE
+BEGIN
+    IDS_CARD_ODD "%1 looks odd"
+    IDS_ODD_DISGUISE "It's a program that pretends to be a picture or a document, and it's waiting for visitors. They stay outside."
+    IDS_ODD_SYSTEM "It has the name of a part of PawOS but isn't one, and it's waiting for visitors. They stay outside."
+    IDS_ODD_TEMP "It runs from a folder for temporary files, and it's waiting for visitors. They stay outside."
+    IDS_ODD_HIDDEN "It hides itself, and it's waiting for visitors. They stay outside."
+    IDS_CARD_MINE "It's mine, let them in"
+    IDS_CARD_CAUGHT "Caught one, it's handled"
+    IDS_CARD_CAUGHT_SUB "%1 is locked up and can't run. Found: %2"
+    IDS_CARD_STOPPED_SUB "%1 can't run anymore, but the file is still in its folder. Found: %2"
+    IDS_CARD_SEVERE "This one was nasty. It's stopped."
+    IDS_CARD_SEVERE_TIP "Best next step: let me check the whole PC."
+    IDS_CARD_OK "Got it"
+    IDS_CARD_CHECK "Check my PC"
+    IDS_CARD_DETAILS "See details"
+    IDS_LEVEL_TEST "Harmless test"
+    IDS_LEVEL_LOW "Low threat"
+    IDS_LEVEL_MEDIUM "Medium threat"
+    IDS_LEVEL_SEVERE "Severe threat"
+END
