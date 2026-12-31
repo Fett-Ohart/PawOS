@@ -1705,77 +1705,8 @@ BOOL WINAPI UpdatePanningFeedback(HWND hwnd, LONG lTotalOverpanOffsetX, LONG lTo
     return FALSE;
 }
 
-/*
- * Dark windows. Programs ask for these by number once the build number says
- * Windows 10 1809 or later, some without looking whether they are there.
- */
-static LONG g_AppMode;
-
-static BOOL IsDarkWanted(LPCWSTR Name)
-{
-    DWORD Light = 1, Size = sizeof(Light);
-
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                     Name, RRF_RT_REG_DWORD, NULL, &Light, &Size) != ERROR_SUCCESS)
-        return FALSE;
-    return !Light;
-}
-
+/* The parts of a window's frame. Programs find it by its number. */
 HTHEME WINAPI OpenNcThemeData(HWND hwnd, LPCWSTR pszClassList)
 {
     return OpenThemeDataEx(hwnd, pszClassList, OTD_NONCLIENT);
-}
-
-VOID WINAPI RefreshImmersiveColorPolicyState(VOID)
-{
-}
-
-BOOLEAN WINAPI GetIsImmersiveColorUsingHighContrast(INT Mode)
-{
-    HIGHCONTRASTW Contrast = { sizeof(Contrast) };
-
-    UNREFERENCED_PARAMETER(Mode);
-    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(Contrast), &Contrast, 0) &&
-           (Contrast.dwFlags & HCF_HIGHCONTRASTON);
-}
-
-BOOLEAN WINAPI ShouldAppsUseDarkMode(VOID)
-{
-    return (BOOLEAN)IsDarkWanted(L"AppsUseLightTheme");
-}
-
-BOOLEAN WINAPI ShouldSystemUseDarkMode(VOID)
-{
-    return (BOOLEAN)IsDarkWanted(L"SystemUsesLightTheme");
-}
-
-BOOLEAN WINAPI AllowDarkModeForWindow(HWND hwnd, BOOLEAN Allow)
-{
-    BOOLEAN Before = GetPropW(hwnd, L"PawOSDarkAllowed") != NULL;
-
-    if (Allow)
-        SetPropW(hwnd, L"PawOSDarkAllowed", (HANDLE)1);
-    else if (Before)
-        RemovePropW(hwnd, L"PawOSDarkAllowed");
-    return Before;
-}
-
-BOOLEAN WINAPI IsDarkModeAllowedForWindow(HWND hwnd)
-{
-    return GetPropW(hwnd, L"PawOSDarkAllowed") != NULL;
-}
-
-/* 0 default, 1 allow, 2 force dark, 3 force light */
-INT WINAPI SetPreferredAppMode(INT Mode)
-{
-    return InterlockedExchange(&g_AppMode, Mode);
-}
-
-BOOLEAN WINAPI IsDarkModeAllowedForApp(VOID)
-{
-    return g_AppMode == 1 || g_AppMode == 2;
-}
-
-VOID WINAPI FlushMenuThemes(VOID)
-{
 }

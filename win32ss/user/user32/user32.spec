@@ -532,6 +532,7 @@
 @ stdcall LockWindowUpdate(long) NtUserLockWindowUpdate
 @ stdcall LockWorkStation() NtUserLockWorkStation
 @ stdcall -version=0x600+ LogicalToPhysicalPoint(long ptr)
+@ stdcall -version=0x602+ LogicalToPhysicalPointForPerMonitorDPI(long ptr)
 @ stdcall -version=0x600+ PhysicalToLogicalPoint(long ptr) LogicalToPhysicalPoint
 @ stdcall -version=0x600+ GetPhysicalCursorPos(ptr) GetCursorPos
 @ stdcall -version=0x600+ SetPhysicalCursorPos(long long) SetCursorPos
