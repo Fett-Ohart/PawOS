@@ -819,6 +819,20 @@ HKCR,"CLSID\{4315d437-5b8c-11d0-bd3b-00a0c911ce86}","",0x00000000,"Device Monike
 HKCR,"CLSID\{4315d437-5b8c-11d0-bd3b-00a0c911ce86}\InprocServer32","",0x00020000,"%SystemRoot%\system32\devenum.dll"
 HKCR,"CLSID\{4315d437-5b8c-11d0-bd3b-00a0c911ce86}\InprocServer32","ThreadingModel",0x00000000,"Both"
 
+; Media Foundation
+HKCR,"CLSID\{48e2ed0f-98c2-4a37-bed5-166312ddd83f}","",0x00000000,"Media Foundation Source Reader"
+HKCR,"CLSID\{48e2ed0f-98c2-4a37-bed5-166312ddd83f}\InprocServer32","",0x00020000,"%SystemRoot%\system32\mfreadwrite.dll"
+HKCR,"CLSID\{48e2ed0f-98c2-4a37-bed5-166312ddd83f}\InprocServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{477ec299-1421-4bdd-971f-7ccb933f21ad}","",0x00000000,"File Scheme Handler"
+HKCR,"CLSID\{477ec299-1421-4bdd-971f-7ccb933f21ad}\InprocServer32","",0x00020000,"%SystemRoot%\system32\mf.dll"
+HKCR,"CLSID\{477ec299-1421-4bdd-971f-7ccb933f21ad}\InprocServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{44cb442b-9da9-49df-b3fd-023777b16e50}","",0x00000000,"Http Scheme Handler"
+HKCR,"CLSID\{44cb442b-9da9-49df-b3fd-023777b16e50}\InprocServer32","",0x00020000,"%SystemRoot%\system32\mf.dll"
+HKCR,"CLSID\{44cb442b-9da9-49df-b3fd-023777b16e50}\InprocServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{37a61c8b-7f8e-4d08-b12b-248d73e9ab4f}","",0x00000000,"Secure Http Scheme Handler"
+HKCR,"CLSID\{37a61c8b-7f8e-4d08-b12b-248d73e9ab4f}\InprocServer32","",0x00020000,"%SystemRoot%\system32\mf.dll"
+HKCR,"CLSID\{37a61c8b-7f8e-4d08-b12b-248d73e9ab4f}\InprocServer32","ThreadingModel",0x00000000,"Both"
+
 ; DirectShow: ActiveMovie filter categories
 HKCR,"CLSID\{da4e3da0-d07d-11d0-bd50-00a0c911ce86}","",0x00000000,"ActiveMovie Filter Categories"
 HKCR,"CLSID\{da4e3da0-d07d-11d0-bd50-00a0c911ce86}\InprocServer32","",0x00020000,"%SystemRoot%\system32\devenum.dll"

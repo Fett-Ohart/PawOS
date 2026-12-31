@@ -1,3 +1,4 @@
+add_subdirectory(pawcam)
 add_subdirectory(ucx01000)
 add_subdirectory(usbccgp)
 add_subdirectory(usbd)

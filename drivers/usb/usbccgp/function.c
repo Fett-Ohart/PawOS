@@ -270,10 +270,11 @@ USBCCGP_InitInterfaceListOfFunctionDescriptor(
         //
         Descriptor = (PUSB_INTERFACE_DESCRIPTOR)Offset;
 
-        if (Descriptor->bLength == sizeof(USB_INTERFACE_DESCRIPTOR) && Descriptor->bDescriptorType == USB_INTERFACE_DESCRIPTOR_TYPE)
+        if (Descriptor->bLength == sizeof(USB_INTERFACE_DESCRIPTOR) && Descriptor->bDescriptorType == USB_INTERFACE_DESCRIPTOR_TYPE &&
+            (Count == 0 || FunctionDescriptor->InterfaceDescriptorList[Count - 1]->bInterfaceNumber != Descriptor->bInterfaceNumber))
         {
             //
-            // store interface descriptor
+            // store interface descriptor, but not its alternate settings
             //
             FunctionDescriptor->InterfaceDescriptorList[Count] = Descriptor;
             Count++;

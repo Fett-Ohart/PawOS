@@ -18,6 +18,7 @@
 #include <wingdi.h>
 #include <winternl.h>
 #include <vfw.h>
+#include <camclient.h>
 #include <wine/debug.h>
 
 #define CAP_DESC_MAX 32
@@ -160,6 +161,19 @@ capGetDriverDescriptionW(WORD wDriverIndex,
 
     if (lpszVer && cbVer)
         lpszVer[0] = L'\0';
+
+    /* Cameras come first, video drivers of the old kind after them */
+    if (CamEnum(wDriverIndex, NULL, 0, lpszName, cbName))
+    {
+        if (lpszVer && cbVer)
+            lstrcpynW(lpszVer, L"Version: 1.0.0.0", cbVer);
+        return TRUE;
+    }
+
+    while (dwIndex < wDriverIndex && CamEnum(dwIndex, NULL, 0, NULL, 0))
+        dwIndex++;
+    wDriverIndex -= dwIndex;
+    dwIndex = 0;
 
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
                       L"SYSTEM\\CurrentControlSet\\Control\\MediaResources\\msvideo",
