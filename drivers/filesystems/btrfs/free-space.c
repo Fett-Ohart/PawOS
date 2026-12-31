@@ -2377,7 +2377,9 @@ static NTSTATUS update_chunk_cache_tree(device_extension* Vcb, chunk* c, PIRP Ir
     while (!IsListEmpty(&space_list) && tp.item->key.objectid < c->offset + c->chunk_item->length) {
         traverse_ptr next_tp;
 
-        if (tp.item->key.type == BTRFS_FREE_SPACE_EXTENT_KEY) {
+        if (tp.item->key.objectid < c->offset) {
+            // A new chunk has no entries yet, so the search ends on the last entry of the chunk before it: leave that alone
+        } else if (tp.item->key.type == BTRFS_FREE_SPACE_EXTENT_KEY) {
             space* s = CONTAINING_RECORD(space_list.Flink, space, list_entry);
 
             if (s->address < tp.item->key.objectid || (s->address == tp.item->key.objectid && s->size < tp.item->key.offset)) {
@@ -2445,7 +2447,7 @@ static NTSTATUS update_chunk_cache_tree(device_extension* Vcb, chunk* c, PIRP Ir
     while (tp.item->key.objectid < c->offset + c->chunk_item->length) {
         traverse_ptr next_tp;
 
-        if (tp.item->key.type == BTRFS_FREE_SPACE_EXTENT_KEY || tp.item->key.type == BTRFS_FREE_SPACE_BITMAP_KEY) {
+        if (tp.item->key.objectid >= c->offset && (tp.item->key.type == BTRFS_FREE_SPACE_EXTENT_KEY || tp.item->key.type == BTRFS_FREE_SPACE_BITMAP_KEY)) {
             Status = delete_tree_item(Vcb, &tp);
             if (!NT_SUCCESS(Status)) {
                 ERR("delete_tree_item returned %08lx\n", Status);
