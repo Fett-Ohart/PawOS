@@ -70,6 +70,17 @@ static int find_card(char *id, int n)
     SetupDiDestroyDeviceInfoList(all);
     return found;
 }
+/* The driver's one-time ticket (Careful, see ndis/ndis_glue.c): 2 = used up, 0 = may always start */
+static void ticket(DWORD v)
+{
+    char path[200];
+    HKEY k;
+    snprintf(path, sizeof path, "SYSTEM\\CurrentControlSet\\Services\\%s", name);
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_SET_VALUE, &k)) return;
+    RegSetValueExA(k, "Careful", 0, REG_DWORD, (BYTE *)&v, 4);
+    RegFlushKey(k);
+    RegCloseKey(k);
+}
 int main(void)
 {
     char path[MAX_PATH], to[MAX_PATH], id[64] = "", net[80], pass[80], *p, *q;
@@ -142,6 +153,7 @@ int main(void)
     printf("\n Starting...\n");
     install = (void *)GetProcAddress(LoadLibraryA("newdev.dll"), "UpdateDriverForPlugAndPlayDevicesA");
     n = install && install(NULL, id, to, 1 /* even if another driver has it */, &reboot);
+    ticket(2); /* the installation writes its 1 more than once */
     if (!n) printf(" PawOS didn't take the driver (%lu).\n", GetLastError());
     else printf(" It's in%s\n", reboot ? ", but PawOS wants a restart first." : ".");
     DeleteFileA(to); /* the password was in it */
@@ -152,12 +164,8 @@ int main(void)
     }
     if (n) {
         printf("\n");
-        if (yes(" Does it work, and shall it start by itself from now on?")) {
-            DWORD always = 0;
-            HKEY k;
-            snprintf(path, sizeof path, "SYSTEM\\CurrentControlSet\\Services\\%s", name);
-            if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_SET_VALUE, &k)) { RegSetValueExA(k, "Careful", 0, REG_DWORD, (BYTE *)&always, 4); RegCloseKey(k); }
-        } else printf(" Then it stays off after a restart, until you start this again.\n");
+        if (yes(" Does it work, and shall it start by itself from now on?")) ticket(0);
+        else printf(" Then it stays off after a restart, until you start this again.\n");
     }
     printf("\n What happened is in %s\\wifi-log.txt\n", here);
     return leave(!n);
