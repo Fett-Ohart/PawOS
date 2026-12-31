@@ -335,6 +335,19 @@ FwProgramAllows(
     return Allowed;
 }
 
+/* 10.x, 172.16-31.x, 192.168.x and 169.254.x. The netmask comes from the router,
+   and one that says 128.0.0.0 would make half the internet a neighbour. */
+static
+BOOLEAN
+FwIsPrivate(
+    ULONG Address)
+{
+    ULONG Host = DN2H(Address);
+
+    return (Host >> 24) == 10 || (Host >> 20) == 0xAC1 ||
+           (Host >> 16) == 0xC0A8 || (Host >> 16) == 0xA9FE;
+}
+
 /* Is this from a PC of our home network, and did the program ask for it? */
 static
 BOOLEAN
@@ -359,7 +372,8 @@ FwDoorAllows(
        and not from somebody who says to be us */
     if (Address == 0 || Netmask == 0 || Header->DstAddr != Address ||
         (Source & Netmask) != (Address & Netmask) || Source == Address ||
-        (Source & ~Netmask) == 0 || (Source | Netmask) == 0xFFFFFFFF)
+        (Source & ~Netmask) == 0 || (Source | Netmask) == 0xFFFFFFFF ||
+        !FwIsPrivate(Source))
     {
         return FALSE;
     }
@@ -598,7 +612,23 @@ FwOpenDoor(
     if (Program == NULL)
         return STATUS_ACCESS_DENIED;
 
+    /* Asking again for the same door is fine: an address that comes back after a
+       renewal needs that, and the service can't know that it was away */
     KeAcquireSpinLock(&FwRuleLock, &OldIrql);
+    for (i = 0; i < FW_MAX_DOORS; i++)
+    {
+        if (FwDoors[i].Owner == Owner &&
+            FwDoors[i].Address == Wish->Address &&
+            FwDoors[i].Router == Wish->Router &&
+            FwDoors[i].LocalPort == WH2N(Wish->LocalPort) &&
+            FwDoors[i].Protocol == (UCHAR)Wish->Protocol &&
+            FwSameProgram(FwDoors[i].Program, Program))
+        {
+            KeReleaseSpinLock(&FwRuleLock, OldIrql);
+            FwReleaseProgram(Program);
+            return STATUS_SUCCESS;
+        }
+    }
     for (i = 0; i < FW_MAX_DOORS; i++)
     {
         if (FwDoors[i].Owner == NULL)
@@ -633,12 +663,14 @@ FwOpenDoor(
     return STATUS_SUCCESS;
 }
 
+/* Call it after the interface has let go of the address: a door that somebody
+   opens before that would stay */
 VOID
 FwAddressGone(
-    PIP_INTERFACE Interface)
+    ULONG Address)
 {
-    if (Interface->Unicast.Address.IPv4Address != 0)
-        FwCloseDoors(NULL, Interface->Unicast.Address.IPv4Address);
+    if (Address != 0)
+        FwCloseDoors(NULL, Address);
 }
 
 /* THE TWO HOOKS **************************************************************/
