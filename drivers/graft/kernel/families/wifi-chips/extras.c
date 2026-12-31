@@ -4,6 +4,7 @@
  * PURPOSE:     Words that the drivers for Intel's, MediaTek's, Realtek's, Atheros' and Qualcomm's Wi-Fi chips ask for
  */
 #include <linux/pci.h>
+#include <linux/platform_device.h>
 #include <linux/irq.h>
 #include <linux/msi.h>
 #include <linux/hwmon.h>
@@ -152,15 +153,13 @@ struct device *devm_hwmon_device_register_with_groups(struct device *p, const ch
 
 DEFINE_STATIC_KEY_FALSE(init_on_alloc);
 
-struct page *dma_alloc_pages(struct device *d, size_t n, dma_addr_t *a, enum dma_data_direction dir, gfp_t gfp)
-{
-	struct page *p = alloc_pages(gfp | __GFP_ZERO, get_order(n)); /* below 4 GB, as everything of a network driver */
-	if (p) *a = page_to_phys(p);
-	return p;
-}
-void dma_free_pages(struct device *d, size_t n, struct page *p, dma_addr_t a, enum dma_data_direction dir) { __free_pages(p, get_order(n)); }
 void ip_send_check(struct iphdr *h) { h->check = 0; h->check = ip_fast_csum((unsigned char *)h, h->ihl); }
 
 /* Files for whoever repairs drivers (debugfs). Nobody can open them here */
 int simple_attr_open(struct inode *i, struct file *f, int (*get)(void *, u64 *), int (*set)(void *, u64), const char *fmt) { return -ENODEV; }
 int simple_attr_release(struct inode *i, struct file *f) { return 0; }
+
+/* ---- Broadcom ---- */
+
+/* Asks for a description of the board that only embedded computers have */
+int __platform_driver_probe(struct platform_driver *drv, int (*probe)(struct platform_device *), struct module *m, const char *name) { return -ENODEV; }

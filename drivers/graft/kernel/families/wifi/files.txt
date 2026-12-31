@@ -69,3 +69,4 @@ lib/crypto/gf128mul.c
 lib/crypto/gf128hash.c
 lib/crypto/sha1.c
 lib/crypto/memneq.c
+lib/crypto/sha256.c

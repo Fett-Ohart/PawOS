@@ -2,8 +2,8 @@
 /*
  * PROJECT:     PawOS driver graft
  * PURPOSE:     A Wi-Fi card that only pretends, for testing without a radio: it sits on QEMU's practice card (-device edu)
- *              and has two access points in it, "PawNet Open" on channel 6 and "PawNet" (WPA2, password
- *              "good-dog-1234") on channel 36. Behind them is a tiny PC, 10.9.0.1, that hands out addresses (DHCP)
+ *              and has three access points in it, "PawNet Open" on channel 6, "PawNet" (WPA2, password
+ *              "good-dog-1234") on channel 36 and "PawNet 3" (WPA3, the same password) on channel 40. Behind them is a tiny PC, 10.9.0.1, that hands out addresses (DHCP)
  *              and answers ARP and ping. Everything above the radio is Linux's real Wi-Fi.
  *              Frames come in the way Realtek's chips bring them: a real interrupt of the practice card, a threaded
  *              handler, then NAPI on a dummy network device.
@@ -18,18 +18,34 @@
 #include <crypto/aead.h>
 #include <crypto/utils.h>
 #include <graft/handshake.h>
+#include <graft/sae.h>
 
 static int lose; /* percent of the frames that get lost in the air */
 module_param(lose, int, 0);
 static int rekey; /* seconds between new group keys */
 module_param(rekey, int, 0);
+static int old_wpa3; /* "PawNet 3" only knows the older way from password to key */
+module_param(old_wpa3, int, 0);
+static int protect; /* "PawNet" protects management frames too, as WPA2 may */
+module_param(protect, int, 0);
+static int spoof; /* every so many seconds somebody else tells the guest to leave, in the access point's name */
+module_param(spoof, int, 0);
+static int fall; /* crashes on purpose while starting, to test that such a driver steps aside (core/guard_nt.c) */
+module_param(fall, int, 0);
 
 static const char password[] = "good-dog-1234";
-static const u8 rsn[] = { WLAN_EID_RSN, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 2, 0, 0 };
+static u8 rsn[] = { WLAN_EID_RSN, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 2, 0, 0 };
+
+static const u8 rsn3[] = { WLAN_EID_RSN, 26, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 8, 0xC0, 0, 0, 0, 0x00, 0x0F, 0xAC, 6 }, rsnx3[] = { WLAN_EID_RSNX, 1, WLAN_RSNX_CAPA_SAE_H2E };
+static const u8 rsn3_guest[] = { WLAN_EID_RSN, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 8, 0xC0, 0, WLAN_EID_RSNX, 1, WLAN_RSNX_CAPA_SAE_H2E };
 
 struct ap {
 	const char *name;
-	bool wpa, five;
+	bool wpa, five, sae, protect;   /* protect: management frames */
+	struct sae s;
+	int letter;                     /* 1: got the token, 2: letters exchanged, 3: password proven */
+	u8 token[32], igtk[16];
+	unsigned long spoof_at;
 	int mhz;
 	u8 mac[6], pmk[32];
 	/* the one guest */
@@ -46,7 +62,7 @@ struct ap {
 struct radio {
 	struct ieee80211_hw *hw;
 	struct pci_dev *pci;
-	struct ap ap[2];
+	struct ap ap[3];
 	struct sk_buff_head air;
 	struct work_struct listen;
 	struct delayed_work beacon;
@@ -134,7 +150,8 @@ static void introduce(struct radio *r, struct ap *a, const u8 *to, bool answer)
 	rates(a, s);
 	if (!a->five) { skb_put_u8(s, WLAN_EID_DS_PARAMS); skb_put_u8(s, 1); skb_put_u8(s, 6); }
 	if (!answer) { skb_put_u8(s, WLAN_EID_TIM); skb_put_u8(s, 4); skb_put_u8(s, 0); skb_put_u8(s, 1); skb_put_u8(s, 0); skb_put_u8(s, 0); }
-	if (a->wpa) skb_put_data(s, rsn, sizeof(rsn));
+	if (a->wpa) { if (a->sae) skb_put_data(s, rsn3, sizeof(rsn3)); else skb_put_data(s, rsn, sizeof(rsn)); }
+	if (a->sae && !old_wpa3) skb_put_data(s, rsnx3, sizeof(rsnx3));
 	shout(r, a, s);
 }
 
@@ -149,6 +166,7 @@ static int ccmp(struct radio *r, const u8 *tk, struct ieee80211_hdr *h, u64 pn, 
 		put_unaligned_le16((le16_to_cpu(h->frame_control) & ~(IEEE80211_FCTL_RETRY | IEEE80211_FCTL_PM | IEEE80211_FCTL_MOREDATA)) | IEEE80211_FCTL_PROTECTED, b);
 		memcpy(b + 2, h->addr1, 18);
 		put_unaligned_le16(le16_to_cpu(h->seq_ctrl) & 0xF, b + 20);
+		if (ieee80211_is_mgmt(h->frame_control)) iv[1] = BIT(4);
 		memcpy(iv + 2, h->addr2, 6);
 		for (i = 0; i < 6; i++) iv[8 + i] = pn >> (40 - 8 * i);
 		memcpy(b + 22, text, lock ? n : n + 8);
@@ -195,17 +213,28 @@ static void say(struct radio *r, struct ap *a, const u8 *to, const u8 *from, u16
 
 /* ---- The access point's side of the handshake ---- */
 
+static void mic(struct ap *a, const struct eapol_key *k, int n, u8 *out) { (a->sae ? wpa3_mic : wpa_mic)(a->ptk.kck, k, n, out); }
 static void shake(struct radio *r, struct ap *a, u16 info, bool keys)
 {
-	u8 b[256] = {}, plain[96] = {};
+	u8 b[320] = {}, plain[160] = {};
 	struct eapol_key *k = (void *)b;
 	int n = 0, all;
 	if (keys) {
-		if (info & EK_PAIRWISE) { memcpy(plain, rsn, sizeof(rsn)); n = sizeof(rsn); }
+		if (info & EK_PAIRWISE && !a->sae) { memcpy(plain, rsn, sizeof(rsn)); n = sizeof(rsn); }
+		if (info & EK_PAIRWISE && a->sae) {
+			memcpy(plain, rsn3, sizeof(rsn3));
+			n = sizeof(rsn3);
+			if (!old_wpa3) { memcpy(plain + n, rsnx3, sizeof(rsnx3)); n += sizeof(rsnx3); }
+		}
 		memcpy(plain + n, "\xdd\x16\x00\x0f\xac\x01", 6);
 		plain[n + 6] = a->gtk_index;
 		memcpy(plain + n + 8, a->gtk, 16);
 		n += 24;
+		if (a->protect) {
+			memcpy(plain + n, "\xdd\x1c\x00\x0f\xac\x09\x04", 7);
+			memcpy(plain + n + 14, a->igtk, 16);
+			n += 30;
+		}
 		if (n % 8) { plain[n] = 0xdd; n = round_up(n, 8); }
 		aes_wrap(a->ptk.kek, plain, n, k->data);
 		n += 8;
@@ -216,32 +245,35 @@ static void shake(struct radio *r, struct ap *a, u16 info, bool keys)
 	k->type = 3;
 	k->length = cpu_to_be16(all - 4);
 	k->kind = 2;
-	k->info = cpu_to_be16(info | 2);
+	k->info = cpu_to_be16(info | (a->sae ? 0 : 2));
 	k->key_length = cpu_to_be16(16);
 	k->counter = cpu_to_be64(++a->counter);
 	if (info & EK_PAIRWISE) memcpy(k->nonce, a->nonce, 32);
 	k->data_length = cpu_to_be16(n);
-	if (info & EK_MIC) wpa_mic(a->ptk.kck, k, all, k->mic);
+	if (info & EK_MIC) mic(a, k, all, k->mic);
 	say(r, a, a->guest, a->mac, ETH_P_PAE, b, all);
 }
 static void hear_eapol(struct radio *r, struct ap *a, struct eapol_key *k, int n)
 {
 	u16 info = be16_to_cpu(k->info);
-	u8 mic[16];
+	u8 sum[16];
+	const u8 *want = a->sae ? rsn3_guest : rsn;
+	int wants = a->sae ? sizeof(rsn3_guest) - 3 * !!old_wpa3 : sizeof(rsn);
 	if (n < sizeof(*k) || k->type != 3 || be64_to_cpu(k->counter) != a->counter || !(info & EK_MIC)) return;
 	n = min_t(int, n, be16_to_cpu(k->length) + 4);
-	if (info & EK_PAIRWISE && k->data_length && !a->ptk_on) wpa_ptk(a->pmk, a->mac, a->guest, a->nonce, k->nonce, &a->ptk); /* message 2 */
-	wpa_mic(a->ptk.kck, k, n, mic);
-	if (memcmp(mic, k->mic, 16)) { printk("pretend: %s: wrong password, says the signature\n", a->name); return; }
+	if (info & EK_PAIRWISE && k->data_length && !a->ptk_on) (a->sae ? wpa3_ptk : wpa_ptk)(a->pmk, a->mac, a->guest, a->nonce, k->nonce, &a->ptk); /* message 2 */
+	mic(a, k, n, sum);
+	if (memcmp(sum, k->mic, 16)) { printk("pretend: %s: wrong password, says the signature\n", a->name); return; }
 	if (!(info & EK_PAIRWISE)) { printk("pretend: %s: the guest has the new group key\n", a->name); return; }
 	if (k->data_length) {
-		if (be16_to_cpu(k->data_length) != sizeof(rsn) || memcmp(k->data, rsn, sizeof(rsn))) { printk("pretend: the guest's RSN element is odd\n"); return; }
+		if (be16_to_cpu(k->data_length) != wants || memcmp(k->data, want, wants)) { printk("pretend: the guest's RSN element is odd\n"); return; }
 		a->ptk_ok = true;
 		shake(r, a, EK_PAIRWISE | EK_INSTALL | EK_ACK | EK_MIC | EK_SECURE | EK_ENCRYPTED, true);
 	} else if (a->ptk_ok) {
 		a->ptk_on = a->port = true;
 		a->sent = a->heard = 0;
 		a->rekey_at = jiffies + rekey * HZ;
+		a->spoof_at = jiffies + spoof * HZ;
 		printk("pretend: %s: the guest is in, everything encrypted from here\n", a->name);
 	}
 }
@@ -334,6 +366,49 @@ static void hear_data(struct radio *r, struct ap *a, struct sk_buff *s)
 	else if (a->port) hear_net(r, a, from, get_unaligned_be16(p + 6), p + 8, n - 8);
 	else printk("pretend: data before the handshake is over\n");
 }
+/* WPA3's letters. The first one always gets "I'm busy, say it again with this token" */
+static void hear_sae(struct radio *r, struct ap *a, struct ieee80211_mgmt *m, int n)
+{
+	int number = le16_to_cpu(m->u.auth.auth_transaction), status = le16_to_cpu(m->u.auth.status_code), say = 0, i;
+	u8 text[SAE_COMMIT + 40], *t = m->u.auth.variable;
+	struct ieee80211_mgmt *o;
+	struct sk_buff *s;
+
+	if (n < 0) return;
+	if (number == 1) {
+		int length = SAE_COMMIT + (a->letter == 1) * (old_wpa3 ? 32 : 35), at = old_wpa3 ? 2 : SAE_COMMIT + 3;
+		if (a->letter != 1) a->letter = 0;
+		if (status != (old_wpa3 ? 0 : SAE_STATUS_H2E) || n != length) { printk("pretend: %s: an odd first letter, status %d, %d bytes\n", a->name, status, n); a->letter = 0; return; }
+		if (!a->letter) {
+			get_random_bytes(a->token, 32);
+			i = old_wpa3 ? 2 : 5;
+			memcpy(text, "\x13\x00\xff\x21\x5d", 5);
+			memcpy(text + i, a->token, 32);
+			i += 32;
+			say = SAE_STATUS_TOKEN;
+			a->letter = 1;
+		} else {
+			if (memcmp(t + at, a->token, 32)) { printk("pretend: a wrong token\n"); return; }
+			if (old_wpa3) memmove(t + 2, t + 34, SAE_COMMIT - 2);
+			a->letter = 0;
+			if (sae_begin(&a->s, password, a->name, strlen(a->name), a->mac, m->sa, !old_wpa3) || sae_heard_commit(&a->s, t, SAE_COMMIT)) { printk("pretend: a bad first letter\n"); return; }
+			i = sae_commit(&a->s, NULL, 0, text);
+			say = old_wpa3 ? 0 : SAE_STATUS_H2E;
+			a->letter = 2;
+		}
+	} else if (number == 2 && a->letter == 2) {
+		if (sae_heard_confirm(&a->s, t, n)) { printk("pretend: %s: wrong password, says WPA3\n", a->name); a->letter = 0; i = 0; say = WLAN_STATUS_CHALLENGE_FAIL; }
+		else { sae_confirm(&a->s, 1, text); i = SAE_CONFIRM; memcpy(a->pmk, a->s.pmk, 32); a->letter = 3; }
+	} else return;
+	o = letter(a, m->sa, IEEE80211_STYPE_AUTH, &s);
+	if (!o) return;
+	skb_put_zero(s, 6);
+	o->u.auth.auth_alg = cpu_to_le16(WLAN_AUTH_SAE);
+	o->u.auth.auth_transaction = cpu_to_le16(number);
+	o->u.auth.status_code = cpu_to_le16(say);
+	skb_put_data(s, text, i);
+	shout(r, a, s);
+}
 static void hear_letter(struct radio *r, struct ap *a, struct sk_buff *s)
 {
 	struct ieee80211_mgmt *m = (void *)s->data, *o;
@@ -346,6 +421,19 @@ static void hear_letter(struct radio *r, struct ap *a, struct sk_buff *s)
 		return;
 	}
 	if (memcmp(m->da, a->mac, 6)) return;
+	if (ieee80211_is_auth(fc) && a->sae) {
+		if (m->u.auth.auth_alg == cpu_to_le16(WLAN_AUTH_SAE)) hear_sae(r, a, m, s->len - 30);
+		else printk("pretend: %s: WPA3 only here\n", a->name);
+		return;
+	}
+	if (ieee80211_is_assoc_req(fc) && a->sae && a->letter != 3) { printk("pretend: %s: nobody gets in without the password\n", a->name); return; }
+	if ((ieee80211_is_deauth(fc) || ieee80211_is_disassoc(fc)) && a->in && a->protect && a->ptk_on) {
+		u8 *p = s->data + 24;
+		if (!ieee80211_has_protected(fc) || s->len < 24 + 8 + 2 + 8) { printk("pretend: %s: an unprotected goodbye, ignored\n", a->name); return; }
+		if (ccmp(r, a->ptk.tk, (void *)m, p[0] | p[1] << 8 | (u64)get_unaligned_le32(p + 4) << 16, p + 8, s->len - 24 - 16, false)) { printk("pretend: a goodbye that doesn't decrypt\n"); return; }
+		printk("pretend: %s: a protected goodbye\n", a->name);
+		memcpy(p, p + 8, 2);
+	}
 	if (ieee80211_is_auth(fc) && (o = letter(a, m->sa, IEEE80211_STYPE_AUTH, &t))) {
 		skb_put_zero(t, 6);
 		o->u.auth.auth_alg = m->u.auth.auth_alg;
@@ -376,7 +464,7 @@ static void listen(struct work_struct *w)
 	while ((s = skb_dequeue(&r->air))) {
 		struct ieee80211_hdr *h = (void *)s->data;
 		int mhz = *(int *)s->cb;
-		for (i = 0; i < 2; i++) {
+		for (i = 0; i < ARRAY_SIZE(r->ap); i++) {
 			if (r->ap[i].mhz != mhz) continue;
 			if (ieee80211_is_mgmt(h->frame_control)) hear_letter(r, &r->ap[i], s);
 			else if (ieee80211_is_data(h->frame_control) && !memcmp(h->addr1, r->ap[i].mac, 6)) hear_data(r, &r->ap[i], s);
@@ -388,9 +476,15 @@ static void beacon(struct work_struct *w)
 {
 	struct radio *r = container_of(w, struct radio, beacon.work);
 	int i;
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < ARRAY_SIZE(r->ap); i++) {
 		struct ap *a = &r->ap[i];
 		introduce(r, a, (const u8 *)"\xff\xff\xff\xff\xff\xff", false);
+		if (spoof && a->ptk_on && time_after(jiffies, a->spoof_at)) {
+			struct sk_buff *s;
+			struct ieee80211_mgmt *m = letter(a, a->guest, IEEE80211_STYPE_DEAUTH, &s);
+			a->spoof_at = jiffies + spoof * HZ;
+			if (m) { skb_put_zero(s, 2); m->u.deauth.reason_code = cpu_to_le16(3); shout(r, a, s); printk("pretend: somebody tells the guest to leave\n"); }
+		}
 		if (rekey && a->ptk_on && time_after(jiffies, a->rekey_at)) { /* the new key travels under the old one */
 			a->rekey_at = jiffies + rekey * HZ;
 			a->gtk_index = 3 - a->gtk_index;
@@ -411,14 +505,14 @@ static void r_tx(struct ieee80211_hw *hw, struct ieee80211_tx_control *c, struct
 	struct sk_buff *copy = skb_queue_len(&r->air) < 500 ? skb_copy(s, GFP_ATOMIC) : NULL;
 	int mhz = hw->conf.chandef.chan->center_freq, idx = i->control.rates[0].idx, k;
 	bool heard = copy && !(lose && get_random_u32() % 100 < lose);
-	for (k = 0; k < 2; k++) if (r->ap[k].mhz == mhz) break;
+	for (k = 0; k < ARRAY_SIZE(r->ap); k++) if (r->ap[k].mhz == mhz) break;
 	r->frames++;
-	if (heard && k < 2) { *(int *)copy->cb = mhz; skb_queue_tail(&r->air, copy); schedule_work(&r->listen); } else { kfree_skb(copy); r->lost++; }
+	if (heard && k < ARRAY_SIZE(r->ap)) { *(int *)copy->cb = mhz; skb_queue_tail(&r->air, copy); schedule_work(&r->listen); } else { kfree_skb(copy); r->lost++; }
 	ieee80211_tx_info_clear_status(i);
 	i->status.rates[0].idx = idx;
 	i->status.rates[0].count = 1;
 	i->status.rates[1].idx = -1;
-	if (heard && k < 2 && !(i->flags & IEEE80211_TX_CTL_NO_ACK)) i->flags |= IEEE80211_TX_STAT_ACK;
+	if (heard && k < ARRAY_SIZE(r->ap) && !(i->flags & IEEE80211_TX_CTL_NO_ACK)) i->flags |= IEEE80211_TX_STAT_ACK;
 	ieee80211_tx_status_irqsafe(hw, s);
 }
 static int r_start(struct ieee80211_hw *hw) { struct radio *r = hw->priv; r->on = true; napi_enable(&r->napi); queue_delayed_work(system_wq, &r->beacon, 1); return 0; }
@@ -459,6 +553,7 @@ static int r_probe(struct pci_dev *p, const struct pci_device_id *id)
 	struct radio *r;
 	int err;
 
+	if (fall) { printk("pretend: falling over, as asked\n"); *(volatile int *)8 = 1; }
 	if (!hw) return -ENOMEM;
 	r = hw->priv;
 	r->hw = hw;
@@ -469,6 +564,10 @@ static int r_probe(struct pci_dev *p, const struct pci_device_id *id)
 	INIT_DELAYED_WORK(&r->beacon, beacon);
 	r->ap[0] = (struct ap){ .name = "PawNet Open", .mhz = 2437, .mac = { 2, 0, 0, 0, 1, 1 } };
 	r->ap[1] = (struct ap){ .name = "PawNet", .wpa = true, .five = true, .mhz = 5180, .mac = { 2, 0, 0, 0, 1, 2 }, .gtk_index = 1 };
+	r->ap[2] = (struct ap){ .name = "PawNet 3", .wpa = true, .sae = true, .protect = true, .five = true, .mhz = 5200, .mac = { 2, 0, 0, 0, 1, 3 }, .gtk_index = 1 };
+	get_random_bytes(r->ap[2].gtk, 16);
+	get_random_bytes(r->ap[2].igtk, 16);
+	if (protect) { r->ap[1].protect = true; rsn[20] = BIT(7); get_random_bytes(r->ap[1].igtk, 16); }
 	wpa_password(password, r->ap[1].name, 6, r->ap[1].pmk);
 	get_random_bytes(r->ap[1].gtk, 16);
 	r->ccm = crypto_alloc_aead("ccm(aes)", 0, 0);
@@ -486,6 +585,7 @@ static int r_probe(struct pci_dev *p, const struct pci_device_id *id)
 	SET_IEEE80211_PERM_ADDR(hw, us);
 	ieee80211_hw_set(hw, SIGNAL_DBM);
 	ieee80211_hw_set(hw, REPORTS_TX_ACK_STATUS);
+	ieee80211_hw_set(hw, MFP_CAPABLE);
 	hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
 	hw->wiphy->bands[NL80211_BAND_2GHZ] = &band2;
 	hw->wiphy->bands[NL80211_BAND_5GHZ] = &band5;

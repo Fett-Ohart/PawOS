@@ -276,6 +276,12 @@ PawOS hands out the numbers (`HalAllocateMessageTarget` in its private table, th
 one and four cores, and again after each stop and start. Older discs without that table entry fall back to the wire and say so. All messages go to the first processor.
 Not tested: several messages for one card (we take one), MSI-X, a real card.
 
+**Emptying caches (2026-12-31).** The translator claimed a processor without `clflush`, so graphics drivers emptied every processor's whole cache instead of a
+few lines, hundreds of times. They do that in DPCs too, and there `host_on_each_cpu` let go of the thread it had interrupted: a blue screen (1E) in
+`KeRevertToUserAffinityThread`, 3 of 3 with a DirectX cube started in the background. Now `clflush` is claimed when the processor has it, and `host_empty_caches`
+interrupts all processors instead of moving there. The same test then ran 30 seconds and left. Tried with `lxi915` and `lxxe`, start and stop 3 of 3 each.
+Every other driver with this translator must be joined or built again to get it.
+
 **Settings for a driver.** The registry value `Options` next to `LogFile` holds Linux's own module settings (`runpm=0 aspm=0`), set before the driver starts.
 The log says for each one whether it was taken. `careful` takes them as its last word.
 
@@ -294,7 +300,7 @@ and falls back to the PC's memory when the card is full.
 
 ## Wi-Fi chips (December 31, 2026)
 
-Intel, Realtek, MediaTek, Atheros and Qualcomm: which drivers, which cards, what was seen and what wasn't is in [WIFI-CHIPS.md](WIFI-CHIPS.md). Built and loaded, no real chip yet.
+Intel, Realtek, MediaTek, Atheros, Qualcomm and Broadcom, cards and USB sticks: which drivers, which cards, what was seen and what wasn't is in [WIFI-CHIPS.md](WIFI-CHIPS.md). Built and loaded, no real chip yet.
 
 ## NVIDIA's open driver, Nouveau (December 31, 2026)
 
@@ -338,6 +344,10 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no Intel graphics (QEMU h
   (four, two and one processors). For that `kernel/drm.c` now feeds every screen that is plugged in, `perf_pmu_register` nods instead of saying no, and
   `firmware_class.path` without a drive's letter counts from PawOS's folder. Afterwards again: `lxi915` 3 of 3, `lxi915v` desktop with two processors,
   `lxvgem` 3 of 3, `lxbochs` starts PawOS's screen.
+- Monitors that come and go (`kernel/drm.c`, `cable()`): tried with `lxi915v` and `lxxev` on PawOS's desktop. While no screen is there, the card goes on
+  showing, so that NT can go on drawing into the same memory. For Intel's and NVIDIA's settings `CONFIG_DRM_CLIENT` is now on, or Linux wouldn't tell us;
+  NVIDIA's driver hasn't been built with it yet. Afterwards `lxi915` and `lxxe` 3 of 3.
+- Intel's Vulkan driver from Mesa runs on the door, with i915 and xe, on the pretend chips, which don't draw: `modules/pawos3d-intel/README.md`.
 - New words for everybody, for now only read: groups of interrupt numbers a driver hands out itself (`irq_alloc_descs`), `platform_device_alloc`, `vmap_pfn`,
   `apply_to_page_range`. A program's call into a driver now has a stand-in for `current->mm`, so a driver that looks there doesn't crash.
 
@@ -357,6 +367,27 @@ USB core, seven Wi-Fi families, Nouveau, i915, xe and amdgpu in one tree, Linux 
 
 Not tested here: `lxedu`, `lxvirtio`, `lxbochs` and Nouveau on the pretend GTX with everything joined, `lxr8169` and `lxigc` with any card at all.
 
+## AMD's driver on a pretend Vega 8 (December 31, 2026)
+
+`tests/pretend/pawvega.c` is a device for QEMU that answers like the Vega 8 in a Ryzen 5 3550H (1002:15D8): registers, firmware loading, rings, page tables,
+interrupts, a video BIOS from ACPI (`make-vfct.py`). It says yes to much that a real chip might refuse, so a pass here proves our translator, not the chip.
+**Nothing in this table has met a real card.**
+
+| | What was seen |
+|---|---|
+| Start, gentle settings | Whole driver starts, door opens. One and four cores, UEFI, behind a PCI Express bridge, from the USB stick |
+| Work (`tests/amdjob.c`) | 300 rounds on the 3D, compute and copy rings, 64 MB to the card's memory and back: all right |
+| `door` | 9,054 right, 0 wrong |
+| Start and stop twice, then start again | works; `kernel/sched.c` closes the work queue that the driver itself forgets |
+| One in seven interrupts lost | the driver notices by itself, all jobs right |
+| Told it is a real PC (`-cpu max,-hypervisor`) | works with the memory laid out as in a laptop. NT refuses the 2 GB window, the driver manages without |
+| Video part on | the pretend chip has none: the driver gives up cleanly, PawOS lives on |
+| Every touch written down (`graft.steps=1`) | about 1,800 lines, each on the disk before the touch happens. `tools/steps.py` names registers and functions |
+
+Not tested: a real chip, a picture on the screen, sleep, the restart timer of AMD mainboards (`sp5100_tco`).
+
+The Realtek cable driver (`lxr8169`) met a pretend card too (`tests/pretend/pawcable.c`): address, 2 MB out and back, all right on four cores.
+
 ## Next, on the way to AMD graphics
 
 AMD's driver has been built against the new translator, all of it. What is missing, what is too weak and what the firmware's licence
@@ -366,4 +397,5 @@ says: [amd-count.md](amd-count.md).
 2. **Move the network driver** onto the newer translator, so that one is enough.
 3. **Mesa on the door**, with `lxvirtio`: the first real 3D library that uses it.
 4. **AMD's screen glue**: today `lxamdgpu` only has the plain frame, NT couldn't draw on it.
-5. A real chip, when Fett decides it's time.
+5. Values for a card at its start (`StartValues`): power limit, deep sleep off, PCI Express speed.
+6. A real chip, with Fett there.

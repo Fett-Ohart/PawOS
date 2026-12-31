@@ -33,7 +33,7 @@ What the older one showed on December 31, 2026, four processors:
 - **`lxi915` shows a picture.** With the option `graft.picture=1` a paw appears on the pretend screen, 1680x1050. Started and stopped five times like that.
   The picture is in the PC's own memory, in pieces, written past the processor's cache (`kernel/families/intel/i915/picture.c`).
 - **PawOS's whole desktop runs on it**, with `lxi915v.sys`, the same driver in the frame for NT's screens: 1920x1080 on the built-in screen with four
-  processors, 1680x1050 over HDMI with one. Plain picture only, no 3D.
+  processors, 1680x1050 over HDMI with one. Plain picture. 3D: Mesa's Vulkan driver runs, but these pretend chips can't draw (`modules/pawos3d-intel`).
 - **A laptop's built-in screen lights up:** the driver finds the BIOS's table (VBT), powers the panel up in the right order and agrees on a speed with it.
   Four starts and stops, four processors.
 - The driver's own start-up checks pass: it fills all four engines' contexts, sends orders through its own page tables and gets the interrupts.
@@ -46,10 +46,12 @@ What the newer one showed the same day:
   five times in a row with the built-in screen and three times with HDMI as well, four processors.
 - **PawOS's whole desktop runs on `lxxev.sys`**, 1920x1080, with four, two and one processors. Plain picture only.
 - **Two screens show the same picture.** Before, a laptop with a monitor plugged in got no picture at all, with either driver. A screen that can't do the
-  first one's size stays dark. Two different pictures aren't possible yet.
+  first one's size shows the upper left part in the largest size that fits. Two different pictures aren't possible yet.
+- **A monitor may come and go while PawOS runs**, with both drivers: plugged into the laptop and out again, and as a PC's only screen. In QEMU's monitor
+  `qom-set /machine/peripheral/intel cable off` pulls the pretend HDMI cable.
 - The security processor (GSC) only matters for copy-protected video. It gets its firmware, but the helper it wants from Linux (MEI) isn't built.
 
-**Not tried, because the pretend chips can't or don't yet:** DisplayPort and USB-C on the outside, plugging a screen in while PawOS runs, drawing, sleep.
+**Not tried, because the pretend chips can't or don't yet:** DisplayPort and USB-C on the outside, starting without any screen, drawing, sleep.
 
 It is an imitation by the same hands that made the translator, so a real chip will find things it doesn't.
 

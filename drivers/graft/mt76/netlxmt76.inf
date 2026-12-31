@@ -9,7 +9,8 @@ LayoutFile = layout.inf
 Class      = Net
 ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
 Provider   = %PawOS%
-DriverVer  = 12/31/2026,1.00
+DriverVer  = 01/01/2001,1.00
+PawOS      = 1
 
 [DestinationDirs]
 DefaultDestDir = 12
@@ -18,29 +19,29 @@ DefaultDestDir = 12
 %PawOS% = Cards
 
 [Cards]
-%Card% = LXMT76_Inst.ndi,PCI\VEN_0B48&DEV_7922
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_0608
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_0616
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_0717
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_0738
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_6639
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7602
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7610
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7611
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7612
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7615
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7630
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7650
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7662
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7663
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7902
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7920
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7922
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7925
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7927
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7928
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7935
-%Card% = LXMT76_Inst.ndi,PCI\VEN_14C3&DEV_7961
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_0B48&DEV_7922
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_0608
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_0616
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_0717
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_0738
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_6639
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7602
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7610
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7611
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7612
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7615
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7630
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7650
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7662
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7663
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7902
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7920
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7922
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7925
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7927
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7928
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7935
+%Card% = LXMT76_Inst.ndi,,PCI\VEN_14C3&DEV_7961
 
 [LXMT76_Inst.ndi.NT]
 Characteristics = 0x4 ; NCF_PHYSICAL

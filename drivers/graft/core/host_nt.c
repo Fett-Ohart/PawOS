@@ -253,12 +253,24 @@ void host_udelay(unsigned int us)
     KeStallExecutionProcessor(us);
 }
 
+NTSYSAPI NTSTATUS NTAPI ZwYieldExecution(VOID);
+static volatile LONG ShortSleeps;
 void host_msleep(unsigned int ms)
 {
     LARGE_INTEGER t;
     if (KeGetCurrentIrql() > APC_LEVEL)
     {
         host_udelay(ms * 1000);
+        return;
+    }
+    /* NT's clock ticks every 10 to 16 ms, Linux's every 1 to 4. A driver that looks 2000 times with msleep(1) between would take half a
+     * minute instead of two seconds. So the short ones are counted out, letting others run; every eighth really sleeps, for those who get
+     * no turn otherwise. */
+    if (ms && ms <= 2 && KeGetCurrentIrql() == PASSIVE_LEVEL && (InterlockedIncrement(&ShortSleeps) & 7))
+    {
+        LARGE_INTEGER hz, end = KeQueryPerformanceCounter(&hz);
+        end.QuadPart += hz.QuadPart * ms / 1000;
+        do { KeStallExecutionProcessor(20); ZwYieldExecution(); } while (KeQueryPerformanceCounter(NULL).QuadPart < end.QuadPart);
         return;
     }
     t.QuadPart = -10000LL * ms;
@@ -528,6 +540,10 @@ void host_on_each_cpu(host_fn fn, void *arg)
     }
     KeRevertToUserAffinityThread();
 }
+
+/* Drivers also ask for this in a DPC. There host_on_each_cpu would move, and then let go of, whichever thread it interrupted. */
+static ULONG_PTR NTAPI EmptyCache(ULONG_PTR unused) { __wbinvd(); return 0; }
+void host_empty_caches(void) { KeIpiGenericCall(EmptyCache, 0); }
 
 /*
  * The page tables show themselves in memory at a fixed place, one entry of 8 bytes for each page.

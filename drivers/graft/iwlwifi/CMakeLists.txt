@@ -2,6 +2,7 @@ add_grafted_wifi_driver(lxiwlwifi
     DESCRIPTION "Intel Wi-Fi (Linux iwlwifi), grafted"
     RC lxiwlwifi.rc
     INF netlxiwlwifi.inf
+    OPTIONS "power_scheme=1 uapsd_disable=3"
     FAMILY net wifi wifi-chips
     # Order counts: iwl-drv.c starts before the three kinds of firmware (dvm, mvm, mld) come to it
     FOLDERS

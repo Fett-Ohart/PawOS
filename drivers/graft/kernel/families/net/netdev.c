@@ -19,12 +19,15 @@
 #include <net/core/dev.h>
 #include <linux/notifier.h>
 #include <graft/host.h>
+#include <graft/netcard.h>
 
 /* One real card. Its net_device appears while the driver starts. One driver per card as a rule, so the list is short. */
 struct net_card {
 	void *host;                     /* NT's adapter */
 	struct list_head link;
-	struct pci_dev *pci;
+	const struct graft_net_bus *bus;
+	void *bus_dev;
+	struct pci_dev *pci;            /* the same, if it is one */
 	struct net_device *dev;
 	struct sk_buff_head waiting;    /* to be sent, because the card was full */
 	host_opaque irq_dpc, tx_dpc;
@@ -637,13 +640,23 @@ static void card_free(struct net_card *c)
 BORDER int kpi_init(void) { return kpi_start(); }
 BORDER void kpi_exit(void) { kpi_end(); }
 
-BORDER void *kpi_probe(const struct kpi_pci_info *info, void *host)
+static int pci_begin(void *about, void *host, void **dev)
+{
+	return host_irq_connect(host) ? -EIO : kpi_pci_probe(about, (void **)&starting->pci) ?: (*dev = starting->pci, 0);
+}
+static bool pci_alive(void *dev) { return READ_ONCE(((struct pci_dev *)dev)->driver); }
+static void pci_end(void *dev) { kpi_pci_remove(dev); }
+static const struct graft_net_bus pci_cards = { pci_begin, pci_alive, pci_end };
+
+void *graft_net_dev(void *kpi) { return ((struct net_card *)kpi)->bus_dev; }
+void *graft_net_start(const struct graft_net_bus *bus, void *about, void *host)
 {
 	struct net_card *c = kzalloc(sizeof(*c), GFP_KERNEL);
 	int err;
 
 	if (!c) return NULL;
 	c->host = host;
+	c->bus = bus;
 	skb_queue_head_init(&c->waiting);
 	spin_lock_init(&c->lock);
 	INIT_WORK(&c->link_work, link_work);
@@ -654,21 +667,21 @@ BORDER void *kpi_probe(const struct kpi_pci_info *info, void *host)
 	list_add_rcu(&c->link, &net_cards);
 	starting = c;
 	host_net_early(host, c); /* the driver may wait for an interrupt while it starts */
-	err = host_irq_connect(host) ? -EIO : kpi_pci_probe(info, (void **)&c->pci);
+	err = bus->begin(about, host, &c->bus_dev);
 	/* Until the network card is there, the driver has given up, or it has taken too long */
 	if (!err && graft_net_patience) {
 		unsigned long end = jiffies + msecs_to_jiffies(graft_net_patience);
-		while (!smp_load_acquire(&c->dev) && READ_ONCE(c->pci->driver) && time_before(jiffies, end))
+		while (!smp_load_acquire(&c->dev) && bus->alive(c->bus_dev) && time_before(jiffies, end))
 			wait_event_timeout(start_wait, READ_ONCE(c->dev), HZ / 10);
 	}
 	starting = NULL;
 	mutex_unlock(&start_lock);
-	if (!err && !c->dev) { printk("graft: the driver took the card but made no network card of it\n"); kpi_pci_remove(c->pci); err = -ENODEV; }
+	if (!err && !c->dev) { printk("graft: the driver took the card but made no network card of it\n"); bus->end(c->bus_dev); err = -ENODEV; }
 	if (err) {
 		host_net_early(host, NULL);
 		host_irq_disconnect(host);
 		host_dpc_flush();
-		printk("graft: card %04x:%04x didn't start: %d\n", info->vendor, info->device, err);
+		printk("graft: the card didn't start: %d\n", err);
 		cancel_work_sync(&c->link_work);
 		card_free(c);
 		return NULL;
@@ -676,11 +689,12 @@ BORDER void *kpi_probe(const struct kpi_pci_info *info, void *host)
 	c->connected = true;
 	return c;
 }
+BORDER void *kpi_probe(const struct kpi_pci_info *info, void *host) { return graft_net_start(&pci_cards, (void *)info, host); }
 BORDER void kpi_remove(void *kpi)
 {
 	struct net_card *c = kpi;
 	c->connected = false;
-	kpi_pci_remove(c->pci);
+	c->bus->end(c->bus_dev);
 	graft_net_gone();
 	host_irq_disconnect(c->host);
 	cancel_work_sync(&c->link_work);

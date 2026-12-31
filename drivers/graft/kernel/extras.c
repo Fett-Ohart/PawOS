@@ -57,21 +57,22 @@ int request_firmware(const struct firmware **out, const char *name, struct devic
 }
 int request_firmware_direct(const struct firmware **out, const char *name, struct device *d) { return firmware_request_nowarn(out, name, d); }
 /* "Tell me when you have it": looked for by a worker, as in Linux, because it is often asked where nobody may wait */
-struct fw_later { struct work_struct work; char name[120]; struct device *dev; void *ctx; void (*then)(const struct firmware *, void *); };
+struct fw_later { struct work_struct work; char name[120]; bool quiet; struct device *dev; void *ctx; void (*then)(const struct firmware *, void *); };
 static void fw_later(struct work_struct *w)
 {
 	struct fw_later *l = container_of(w, struct fw_later, work);
 	const struct firmware *f;
-	if (request_firmware(&f, l->name, l->dev)) f = NULL;
+	if (l->quiet ? firmware_request_nowarn(&f, l->name, l->dev) : request_firmware(&f, l->name, l->dev)) f = NULL;
 	l->then(f, l->ctx);
 	put_device(l->dev);
 	kfree(l);
 }
-int request_firmware_nowait(struct module *m, bool uevent, const char *name, struct device *d, gfp_t gfp, void *ctx, void (*then)(const struct firmware *, void *))
+static int ask_later(bool quiet, const char *name, struct device *d, gfp_t gfp, void *ctx, void (*then)(const struct firmware *, void *))
 {
 	struct fw_later *l = kzalloc(sizeof(*l), gfp);
 	if (!l) return -ENOMEM;
 	if (strscpy(l->name, name) < 0) { kfree(l); return -EINVAL; }
+	l->quiet = quiet;
 	l->dev = get_device(d);
 	l->ctx = ctx;
 	l->then = then;
@@ -79,6 +80,8 @@ int request_firmware_nowait(struct module *m, bool uevent, const char *name, str
 	schedule_work(&l->work);
 	return 0;
 }
+int request_firmware_nowait(struct module *m, bool uevent, const char *name, struct device *d, gfp_t gfp, void *ctx, void (*then)(const struct firmware *, void *)) { return ask_later(false, name, d, gfp, ctx, then); }
+int firmware_request_nowait_nowarn(struct module *m, const char *name, struct device *d, gfp_t gfp, void *ctx, void (*then)(const struct firmware *, void *)) { return ask_later(true, name, d, gfp, ctx, then); }
 void release_firmware(const struct firmware *f) { if (f) { host_free(f->priv); kfree(f); } }
 
 /* ---- DMA promises ---- */
@@ -281,6 +284,8 @@ void graft_cpu_init(void)
 	c->x86 = x86_family(a);
 	c->x86_model = x86_model(a);
 	c->x86_stepping = x86_stepping(a);
+	/* Without this one a driver empties every processor's whole cache where a few lines would do */
+	if (d & BIT(19)) { c->x86_clflush_size = ((b >> 8) & 0xff) * 8; set_cpu_cap(c, X86_FEATURE_CLFLUSH); }
 	/* AMD's driver must know when its card is lent to a virtual machine. A Radeon inside the processor would
 	 * otherwise take the lender's memory addresses for ours, and write over our own memory. */
 	if (x & BIT(31)) set_cpu_cap(c, X86_FEATURE_HYPERVISOR);

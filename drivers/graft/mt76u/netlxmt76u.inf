@@ -1,0 +1,101 @@
+;
+; PawOS driver graft: MediaTek Wi-Fi stick, run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/net/wireless/mediatek/mt76/mt7925/usb.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 01/01/2001,1.00
+PawOS      = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXMT76U_Inst.ndi,,USB\VID_043E&PID_310C
+%Card% = LXMT76U_Inst.ndi,,USB\VID_045E&PID_02E6
+%Card% = LXMT76U_Inst.ndi,,USB\VID_045E&PID_02FE
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0471&PID_2126
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0471&PID_7600
+%Card% = LXMT76U_Inst.ndi,,USB\VID_04BB&PID_0951
+%Card% = LXMT76U_Inst.ndi,,USB\VID_056E&PID_400A
+%Card% = LXMT76U_Inst.ndi,,USB\VID_057C&PID_8502
+%Card% = LXMT76U_Inst.ndi,,USB\VID_057C&PID_8503
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0586&PID_3425
+%Card% = LXMT76U_Inst.ndi,,USB\VID_07B8&PID_7610
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0846&PID_9014
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0846&PID_9050
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0846&PID_9053
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0846&PID_9060
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0846&PID_9065
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0846&PID_9072
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0B05&PID_17D1
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0B05&PID_17DB
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0B05&PID_17EB
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0B05&PID_180B
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0B05&PID_1833
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0DF6&PID_0075
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0DF6&PID_0079
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0E8D&PID_6639
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0E8D&PID_7610
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0E8D&PID_7612
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0E8D&PID_7630
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0E8D&PID_7632
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0E8D&PID_7650
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0E8D&PID_7663
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0E8D&PID_7902
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0E8D&PID_7925
+%Card% = LXMT76U_Inst.ndi,,USB\VID_0E8D&PID_7961
+%Card% = LXMT76U_Inst.ndi,,USB\VID_13B1&PID_003E
+%Card% = LXMT76U_Inst.ndi,,USB\VID_148F&PID_760A
+%Card% = LXMT76U_Inst.ndi,,USB\VID_148F&PID_7610
+%Card% = LXMT76U_Inst.ndi,,USB\VID_148F&PID_761A
+%Card% = LXMT76U_Inst.ndi,,USB\VID_2001&PID_3D02
+%Card% = LXMT76U_Inst.ndi,,USB\VID_2019&PID_AB31
+%Card% = LXMT76U_Inst.ndi,,USB\VID_20F4&PID_806B
+%Card% = LXMT76U_Inst.ndi,,USB\VID_2357&PID_0105
+%Card% = LXMT76U_Inst.ndi,,USB\VID_2357&PID_010B
+%Card% = LXMT76U_Inst.ndi,,USB\VID_2357&PID_0123
+%Card% = LXMT76U_Inst.ndi,,USB\VID_2357&PID_0137
+%Card% = LXMT76U_Inst.ndi,,USB\VID_293C&PID_5702
+%Card% = LXMT76U_Inst.ndi,,USB\VID_2C4E&PID_0103
+%Card% = LXMT76U_Inst.ndi,,USB\VID_3574&PID_6211
+%Card% = LXMT76U_Inst.ndi,,USB\VID_35BC&PID_0107
+%Card% = LXMT76U_Inst.ndi,,USB\VID_7392&PID_A711
+%Card% = LXMT76U_Inst.ndi,,USB\VID_7392&PID_B711
+%Card% = LXMT76U_Inst.ndi,,USB\VID_7392&PID_C711
+
+[LXMT76U_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 15 ; PNPBus
+AddReg = LXMT76U_AddReg.NT
+CopyFiles = LXMT76U_CopyFiles.NT
+
+[LXMT76U_CopyFiles.NT]
+lxmt76u.sys
+
+[LXMT76U_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxmt76u"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXMT76U_Inst.ndi.NT.Services]
+AddService = lxmt76u, 0x00000002, LXMT76U_Service_Inst
+
+[LXMT76U_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxmt76u.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "MediaTek Wi-Fi stick"
