@@ -226,7 +226,7 @@ function(add_grafted_network_driver _name)
     endif()
     if(wifi IN_LIST _G_FAMILY)
         target_sources(${_name} PRIVATE ${GRAFT_DIR}/ndis/wifi_door.c)
-        target_compile_definitions(${_name} PRIVATE GRAFT_WIFI)
+        target_compile_definitions(${_name} PRIVATE GRAFT_WIFI GRAFT_CAREFUL)
     endif()
     if(_G_INF) # without one it's a test driver
         add_cd_file(TARGET ${_name} DESTINATION reactos/system32/drivers FOR all)

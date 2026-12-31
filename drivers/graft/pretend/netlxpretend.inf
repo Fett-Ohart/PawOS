@@ -46,6 +46,7 @@ AddReg = LXPRETEND_Options
 
 ; Which network it joins by itself. The other one is "PawNet Open", without a password.
 [LXPRETEND_Options]
+HKR,,Careful,0x00010001,0
 HKR,,Options,0,"wifi_network=PawNet wifi_password=good-dog-1234"
 
 [Strings]

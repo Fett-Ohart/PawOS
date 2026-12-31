@@ -70,16 +70,69 @@ static int find_card(char *id, int n)
     SetupDiDestroyDeviceInfoList(all);
     return found;
 }
-/* The driver's one-time ticket (Careful, see ndis/ndis_glue.c): 2 = used up, 0 = may always start */
-static void ticket(DWORD v)
+/* Takes away the copy of our .inf that PawOS keeps. On a stick that copy would put the driver in at the next start, there
+ * it stays off (no ticket), and PawOS can't wake a card whose driver stayed off (NtPlugPlayControl's "clear problem" is a stub). */
+static void forget_copy(void)
+{
+    char dir[MAX_PATH], a[MAX_PATH + 8], line[100];
+    static char t[65536];
+    WIN32_FIND_DATAA f;
+    HANDLE h;
+    FILE *o;
+    size_t n;
+    snprintf(line, sizeof line, "AddService = %s,", name);
+    GetWindowsDirectoryA(dir, sizeof dir);
+    snprintf(a, sizeof a, "%.200s\\inf\\*.inf", dir);
+    h = FindFirstFileA(a, &f);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (strnicmp(f.cFileName, "oem", 3)) continue;
+        snprintf(a, sizeof a, "%.120s\\inf\\%.100s", dir, f.cFileName);
+        if (!(o = fopen(a, "rb"))) continue;
+        n = fread(t, 1, sizeof t - 1, o);
+        fclose(o);
+        t[n] = 0;
+        if (!strstr(t, line)) continue;
+        if (!DeleteFileA(a)) printf(" Could not delete %s (%lu)\n", a, GetLastError());
+        a[strlen(a) - 3] = 0;
+        strcat(a, "PNF");
+        DeleteFileA(a);
+    } while (FindNextFileA(h, &f));
+    FindClose(h);
+}
+/* A stick or disc keeps the registry in memory only */
+static int forgets(void)
+{
+    char o[1024] = "";
+    DWORD n = sizeof o - 1;
+    HKEY k;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control", 0, KEY_QUERY_VALUE, &k)) return 0;
+    RegQueryValueExA(k, "SystemStartOptions", NULL, NULL, (BYTE *)o, &n);
+    RegCloseKey(k);
+    return strstr(o, "MININT") != NULL;
+}
+/* Settings for the driver, in its registry key. Careful (see ndis/ndis_glue.c): 1 = start once, 2 = used up, 0 = always */
+static void set(const char *what, const char *text, DWORD number)
 {
     char path[200];
     HKEY k;
     snprintf(path, sizeof path, "SYSTEM\\CurrentControlSet\\Services\\%s", name);
-    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_SET_VALUE, &k)) return;
-    RegSetValueExA(k, "Careful", 0, REG_DWORD, (BYTE *)&v, 4);
+    if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL)) { printf(" Could not open the driver's settings\n"); return; }
+    if (text) RegSetValueExA(k, what, 0, REG_SZ, (BYTE *)text, strlen(text) + 1);
+    else RegSetValueExA(k, what, 0, REG_DWORD, (BYTE *)&number, 4);
     RegFlushKey(k);
     RegCloseKey(k);
+}
+static DWORD careful(void)
+{
+    char path[200];
+    DWORD v = 99, n = 4;
+    HKEY k;
+    snprintf(path, sizeof path, "SYSTEM\\CurrentControlSet\\Services\\%s", name);
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_QUERY_VALUE, &k)) return 99;
+    if (RegQueryValueExA(k, "Careful", NULL, NULL, (BYTE *)&v, &n)) v = 99;
+    RegCloseKey(k);
+    return v;
 }
 int main(void)
 {
@@ -90,6 +143,7 @@ int main(void)
     HANDLE h;
     FILE *f;
     size_t n;
+    int i;
 
     setvbuf(stdout, NULL, _IONBF, 0);
     GetModuleFileNameA(NULL, here, sizeof here);
@@ -113,6 +167,11 @@ int main(void)
         return leave(1);
     }
     printf("\n Found a card it knows: %s\n", id);
+    if (careful() == 2 && yes(" It was started before. Does Wi-Fi work right now, and shall it start by itself from now on?")) {
+        set("Careful", NULL, 0);
+        printf(" Done. It starts by itself from now on.\n");
+        return leave(0);
+    }
     printf(" This driver has never met a real chip. If the PC freezes, hold the power button for ten seconds.\n");
     printf(" Files you want to keep must be saved on another PC or drive first.\n\n");
     if (!yes(" Start it now?")) return leave(0);
@@ -129,7 +188,7 @@ int main(void)
     snprintf(to, sizeof to, "%s\\drivers\\firmware", win);
     copy_all(path, to);
 
-    /* The same .inf, but the file is already in place, and with a log beside this program */
+    /* The same .inf, but the file is already in place. Nothing secret goes in there, PawOS keeps a copy of it. */
     GetTempPathA(sizeof path, path);
     snprintf(to, sizeof to, "%snet%s.inf", path, name);
     f = fopen(to, "wb");
@@ -140,23 +199,31 @@ int main(void)
         if (!strncmp(p, "CopyFiles", 9)) continue;
         if (!strncmp(p, "AddReg = ", 9) && strstr(p, "_Options") && strstr(p, "_Options") < q) continue;
         fwrite(p, 1, q - p, f);
-        if (!strncmp(p, "LoadOrderGroup", 14)) fprintf(f, "AddReg = PawStart\r\n");
-    }
-    fprintf(f, "\r\n[PawStart]\r\nHKR,,Careful,0x00010001,1\r\nHKR,,LogFile,0,\"\\??\\%s\\wifi-log.txt\"\r\n", here);
-    if (*net) {
-        fprintf(f, "HKR,,Options,0,\"wifi_network=\"\"%s\"\"", net);
-        if (*pass) fprintf(f, " wifi_password=\"\"%s\"\"", pass);
-        fprintf(f, "\"\r\n");
     }
     fclose(f);
 
-    printf("\n Starting...\n");
+    /* Its settings and its ticket for one start lie ready before it goes in: the driver starts the moment it's in. */
+    snprintf(path, sizeof path, "\\??\\%s\\wifi-log.txt", here);
+    set("LogFile", path, 0);
+    snprintf(path, sizeof path, *pass ? "wifi_network=\"%s\" wifi_password=\"%s\"" : *net ? "wifi_network=\"%s\"" : "", net, pass);
+    set("Options", path, 0);
+    set("Careful", NULL, 1);
+    printf("\n Putting it in and starting it...\n");
     install = (void *)GetProcAddress(LoadLibraryA("newdev.dll"), "UpdateDriverForPlugAndPlayDevicesA");
-    n = install && install(NULL, id, to, 1 /* even if another driver has it */, &reboot);
-    ticket(2); /* the installation writes its 1 more than once */
+    n = install && install(NULL, id, to, 1, &reboot);
     if (!n) printf(" PawOS didn't take the driver (%lu).\n", GetLastError());
     else printf(" It's in%s\n", reboot ? ", but PawOS wants a restart first." : ".");
-    DeleteFileA(to); /* the password was in it */
+    DeleteFileA(to);
+    for (i = 0; n && i < 5 && careful() == 1; i++) Sleep(1000);
+    if (forgets()) forget_copy();
+    if (n && careful() == 1) {      /* it was in already and stayed off at the start */
+        if (forgets()) printf("\n It has to rest first: please restart the PC, then open this program again.\n");
+        else {
+            printf("\n It starts once, by itself, the next time PawOS starts. Please restart the PC now.\n");
+            printf(" If Wi-Fi works then, open this program again and say so.\n");
+        }
+        return leave(0);
+    }
     if (n && *net) {
         printf(" Give it half a minute, then try the internet.\n");
         Sleep(30000);
@@ -164,7 +231,8 @@ int main(void)
     }
     if (n) {
         printf("\n");
-        if (yes(" Does it work, and shall it start by itself from now on?")) ticket(0);
+        if (forgets()) printf(" PawOS on a stick forgets this at every start: just open this program again then.\n");
+        else if (yes(" Does it work, and shall it start by itself from now on?")) set("Careful", NULL, 0);
         else printf(" Then it stays off after a restart, until you start this again.\n");
     }
     printf("\n What happened is in %s\\wifi-log.txt\n", here);
