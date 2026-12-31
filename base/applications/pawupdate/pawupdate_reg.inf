@@ -7,3 +7,6 @@ HKLM,"SYSTEM\CurrentControlSet\Services\PawUpdate","ImagePath",0x00020000,"%Syst
 HKLM,"SYSTEM\CurrentControlSet\Services\PawUpdate","ObjectName",0x00000000,"LocalSystem"
 HKLM,"SYSTEM\CurrentControlSet\Services\PawUpdate","Start",0x00010001,0x00000002
 HKLM,"SYSTEM\CurrentControlSet\Services\PawUpdate","Type",0x00010001,0x00000010
+
+; Paw Guard only asks for lists with "pawupdate.exe /lists" where that is known
+HKLM,"SOFTWARE\Rune Paw\PawOS\Lists","Ready",0x00010001,0x00000001
