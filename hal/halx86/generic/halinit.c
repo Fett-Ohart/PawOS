@@ -63,9 +63,6 @@ HalInitializeProcessor(
      * APIC HAL calibrates this processor in HalpInitProcessor. */
     KeGetPcr()->StallScaleFactor = INITIAL_STALL_COUNT;
 
-    /* Set default stall count, the call below can replace it by a measured one */
-    KeGetPcr()->StallScaleFactor = INITIAL_STALL_COUNT;
-
     /* Hal specific initialization for this cpu */
     HalpInitProcessor(ProcessorNumber, LoaderBlock);
 
