@@ -1827,6 +1827,51 @@ static void EDIT_EM_ScrollCaret(EDITSTATE *es)
 }
 
 
+#ifdef __REACTOS__
+/*********************************************************************
+ *
+ *	EDIT_IsInsideCharacter
+ *
+ *	What looks like one character can be several WCHARs: surrogate pairs, and emoji
+ *	that are made from parts. The caret must not stand between them, and one
+ *	press of Backspace takes them all.
+ *
+ */
+static BOOL EDIT_IsInsideCharacter(const WCHAR *text, INT pos)
+{
+	WCHAR prev, next;
+	INT flags;
+
+	if (pos <= 0 || !text[pos])
+		return FALSE;
+	prev = text[pos - 1];
+	next = text[pos];
+
+	if (IS_HIGH_SURROGATE(prev) && IS_LOW_SURROGATE(next))
+		return TRUE;
+	/* The marks for "in color" and "as text", the joiner, the box around a digit */
+	if (next == 0xFE0F || next == 0xFE0E || next == 0x20E3)
+		return prev >= ' ';
+	if (next == 0x200D)
+		return IS_LOW_SURROGATE(prev) || prev == 0xFE0F || (prev >= 0x2600 && prev <= 0x27BF);
+	if (prev == 0x200D)
+		return IS_HIGH_SURROGATE(next) || (next >= 0x2190 && next <= 0x2BFF);
+	/* Colors of skin, and the letters behind the flags of parts of a country */
+	if (next == 0xD83C && text[pos + 1] >= 0xDFFB && text[pos + 1] <= 0xDFFF)
+		return IS_LOW_SURROGATE(prev) || prev == 0xFE0F || (prev >= 0x261D && prev <= 0x270D);
+	if (next == 0xDB40)
+		return IS_LOW_SURROGATE(prev);
+	/* Two letters make a flag: count how many there are before */
+	if (next == 0xD83C && text[pos + 1] >= 0xDDE6 && text[pos + 1] <= 0xDDFF)
+	{
+		for (flags = 0; pos >= 2 && text[pos - 2] == 0xD83C && text[pos - 1] >= 0xDDE6 && text[pos - 1] <= 0xDDFF; pos -= 2)
+			flags++;
+		return flags & 1;
+	}
+	return FALSE;
+}
+#endif
+
 /*********************************************************************
  *
  *	EDIT_MoveBackward
@@ -1844,6 +1889,10 @@ static void EDIT_MoveBackward(EDITSTATE *es, BOOL extend)
 			if (e && (es->text[e - 1] == '\r'))
 				e--;
 		}
+#ifdef __REACTOS__
+		while (EDIT_IsInsideCharacter(es->text, e))
+			e--;
+#endif
 	}
 	EDIT_EM_SetSel(es, extend ? es->selection_start : e, e, FALSE);
 	EDIT_EM_ScrollCaret(es);
@@ -1914,6 +1963,10 @@ static void EDIT_MoveForward(EDITSTATE *es, BOOL extend)
 			else if ((es->text[e] == '\r') && (es->text[e + 1] == '\n'))
 				e += 2;
 		}
+#ifdef __REACTOS__
+		while (EDIT_IsInsideCharacter(es->text, e))
+			e++;
+#endif
 	}
 	EDIT_EM_SetSel(es, extend ? es->selection_start : e, e, FALSE);
 	EDIT_EM_ScrollCaret(es);
@@ -3519,6 +3572,20 @@ static LRESULT EDIT_WM_LButtonDown(EDITSTATE *es, DWORD keys, INT x, INT y)
 {
 	INT e;
 	BOOL after_wrap;
+#ifdef __REACTOS__
+	HIMC hIMC = ImmGetContext(es->hwndSelf);
+
+	/* A word that is still being typed is done now, and stays where it was */
+	if (hIMC)
+	{
+		/* At once: as WM_CHAR it would come after the click, to the wrong place */
+		UINT old_status = es->ime_status;
+		es->ime_status |= EIMES_GETCOMPSTRATONCE;
+		ImmNotifyIME(hIMC, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
+		es->ime_status = old_status;
+		ImmReleaseContext(es->hwndSelf, hIMC);
+	}
+#endif
 
 	es->bCaptureState = TRUE;
 	SetCapture(es->hwndSelf);
@@ -4348,9 +4415,7 @@ static void EDIT_GetResultStr(HIMC hIMC, EDITSTATE *es)
     }
 
     ImmGetCompositionStringW(hIMC, GCS_RESULTSTR, lpResultStr, buflen);
-#ifndef __REACTOS__
     EDIT_EM_ReplaceSel(es, TRUE, lpResultStr, buflen / sizeof(WCHAR), TRUE, TRUE);
-#endif
 
     Free(lpResultStr);
 }
@@ -4358,10 +4423,6 @@ static void EDIT_GetResultStr(HIMC hIMC, EDITSTATE *es)
 static void EDIT_ImeComposition(HWND hwnd, LPARAM CompFlag, EDITSTATE *es)
 {
     HIMC hIMC;
-#ifdef __REACTOS__
-    if (es->selection_start != es->selection_end)
-        EDIT_EM_ReplaceSel(es, TRUE, NULL, 0, TRUE, TRUE);
-#endif
 
     hIMC = ImmGetContext(hwnd);
     if (!hIMC)
@@ -5091,15 +5152,18 @@ static LRESULT CALLBACK EDIT_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         break;
 
     case WM_IME_COMPOSITION:
-#ifdef __REACTOS__
-        EDIT_ImeComposition(hwnd, lParam, es);
-        result = DefWindowProcW(hwnd, msg, wParam, lParam);
-#else
         EDIT_EM_ReplaceSel(es, TRUE, NULL, 0, TRUE, TRUE);
         if ((lParam & GCS_RESULTSTR) && (es->ime_status & EIMES_GETCOMPSTRATONCE))
+#ifdef __REACTOS__
+        {
             EDIT_ImeComposition(hwnd, lParam, es);
-        return DefWindowProcW(hwnd, msg, wParam, lParam);
+            /* It's in the text now, so it must not come again as WM_CHAR */
+            lParam &= ~GCS_RESULTSTR;
+        }
+#else
+            EDIT_ImeComposition(hwnd, lParam, es);
 #endif
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
 
     case WM_IME_SELECT:
 #ifdef __REACTOS__

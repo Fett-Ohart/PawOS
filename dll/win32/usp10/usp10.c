@@ -996,6 +996,47 @@ static enum usp10_script get_char_script(const WCHAR *str, unsigned int index,
     return range->script;
 }
 
+#ifdef __REACTOS__
+/* One emoji is often several characters: a heart and a "show it in color" mark, a digit, a mark and
+ * a keycap, a family of people with joiners in between. They have to stay in one run, because only
+ * win32k knows the font with the pictures and which characters make up one of them. */
+static const WCHAR emoji_joiner = 0x200d;
+
+static void merge_emoji(const WCHAR *str, int len, enum usp10_script *scripts, WORD *levels, WORD *strength)
+{
+    int i;
+
+    for (i = 0; i < len; i++)
+    {
+        /* A mark, or a keycap */
+        if (i > 0 && (str[i] == 0xfe0f || str[i] == 0x20e3))
+        {
+            if (scripts[i - 1] != Script_Surrogates && (str[i - 1] < 0x20 || (str[i] == 0x20e3 && str[i - 1] > 0x39)))
+                continue;
+            scripts[i - 1] = scripts[i] = Script_Surrogates;
+        }
+        /* A joiner takes what follows with it */
+        else if (i > 0 && str[i] == emoji_joiner && scripts[i - 1] == Script_Surrogates && i + 1 < len)
+        {
+            scripts[i] = Script_Surrogates;
+            scripts[i + 1] = Script_Surrogates;
+        }
+    }
+
+    /* A digit and a mark have different directions, but not in a keycap */
+    for (i = 1; levels && strength && i < len; i++)
+    {
+        if (scripts[i] == Script_Surrogates && scripts[i - 1] == Script_Surrogates &&
+            (str[i] == 0xfe0f || str[i] == 0x20e3 || str[i] == emoji_joiner || str[i - 1] == emoji_joiner ||
+             IS_SURROGATE_PAIR(str[i - 1], str[i])))
+        {
+            levels[i] = levels[i - 1];
+            strength[i] = strength[i - 1];
+        }
+    }
+}
+#endif
+
 static int __cdecl compare_FindGlyph(const void *a, const void* b)
 {
     const FindGlyph_struct *find = (FindGlyph_struct*)a;
@@ -1436,6 +1477,10 @@ static HRESULT _ItemizeInternal(const WCHAR *pwcInChars, int cInChars,
         }
     }
 
+#ifdef __REACTOS__
+    merge_emoji(pwcInChars, cInChars, scripts, NULL, NULL);
+#endif
+
     if (psState && psControl)
     {
         if (!(levels = calloc(cInChars, sizeof(*levels))))
@@ -1599,6 +1644,10 @@ static HRESULT _ItemizeInternal(const WCHAR *pwcInChars, int cInChars,
             }
         }
     }
+
+#ifdef __REACTOS__
+    merge_emoji(pwcInChars, cInChars, scripts, levels, strength);
+#endif
 
     while ((!levels || (levels && cnt+1 < cInChars && levels[cnt+1] == levels[0]))
             && (cnt < cInChars && pwcInChars[cnt] == Numeric_space))
@@ -2069,6 +2118,79 @@ HRESULT WINAPI ScriptStringAnalyse(HDC hdc, const void *pString, int cString,
                 goto error;
             }
 
+#ifdef __REACTOS__
+            if (analysis->pItem[i].a.eScript == Script_Surrogates)
+            {
+                /* win32k finds the pictures. A pair must not be turned around. */
+                analysis->pItem[i].a.fNoGlyphIndex = TRUE;
+                analysis->pItem[i].a.fRTL = FALSE;
+            }
+            else if ((dwFlags & SSA_LINK) && !analysis->pItem[i].a.fRTL &&
+                     (!scriptInformation[analysis->pItem[i].a.eScript].props.fComplex ||
+                      analysis->pItem[i].a.eScript == Script_Hangul))
+            {
+                /* Nothing to shape: win32k takes what is missing from the linked fonts,
+                   the ones for the user's language first */
+            }
+            else if ((dwFlags & SSA_FALLBACK) && requires_fallback(hdc, sc, &analysis->pItem[i].a, &pStr[analysis->pItem[i].iCharPos], cChar))
+            {
+                LOGFONTW lf;
+                TEXTMETRICW tmWanted, tm;
+                LONG lfHeight;
+                int candidate;
+
+                GetTextMetricsW(hdc, &tmWanted);
+                GetObjectW(GetCurrentObject(hdc, OBJ_FONT), sizeof(lf), &lf);
+                lfHeight = lf.lfHeight;
+                lf.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
+
+                /* The usual font for this script, then the one of PawOS that has nearly all of them */
+                for (candidate = 0; candidate < 2; candidate++)
+                {
+                    HFONT font, previousFont;
+
+                    lf.lfFaceName[0] = 0;
+                    if (candidate == 0)
+                    {
+                        lf.lfCharSet = scriptInformation[analysis->pItem[i].a.eScript].props.bCharSet;
+                        find_fallback_font(analysis->pItem[i].a.eScript, lf.lfFaceName);
+                    }
+                    else
+                    {
+                        lf.lfCharSet = DEFAULT_CHARSET;
+                        lstrcpyW(lf.lfFaceName, L"Paw World");
+                    }
+                    if (!lf.lfFaceName[0] || !(font = CreateFontIndirectW(&lf)))
+                        continue;
+
+                    ScriptFreeCache(sc);
+                    previousFont = SelectObject(hdc, font);
+
+                    /* Scripts with marks above and below are taller than a line of the wanted font, and
+                       would be cut off there. Make them a bit smaller, but not too small to read. */
+                    if (lfHeight && GetTextMetricsW(hdc, &tm) && tm.tmHeight > tmWanted.tmHeight)
+                    {
+                        lf.lfHeight = MulDiv(lfHeight, max(tmWanted.tmHeight, tm.tmHeight * 4 / 5), tm.tmHeight);
+                        SelectObject(hdc, previousFont);
+                        DeleteObject(font);
+                        font = CreateFontIndirectW(&lf);
+                        lf.lfHeight = lfHeight;
+                        if (!font)
+                            continue;
+                        previousFont = SelectObject(hdc, font);
+                    }
+
+                    if (!originalFont)
+                        originalFont = previousFont;
+                    if (analysis->glyphs[i].fallbackFont)
+                        DeleteObject(analysis->glyphs[i].fallbackFont);
+                    analysis->glyphs[i].fallbackFont = font;
+
+                    if (!requires_fallback(hdc, sc, &analysis->pItem[i].a, &pStr[analysis->pItem[i].iCharPos], cChar))
+                        break;
+                }
+            }
+#else
             if ((dwFlags & SSA_FALLBACK) && requires_fallback(hdc, sc, &analysis->pItem[i].a, &pStr[analysis->pItem[i].iCharPos], cChar))
             {
                 LOGFONTW lf;
@@ -2086,6 +2208,7 @@ HRESULT WINAPI ScriptStringAnalyse(HDC hdc, const void *pString, int cString,
                     }
                 }
             }
+#endif
 
             /* FIXME: When we properly shape Hangul remove this check */
             if ((dwFlags & SSA_LINK) && !analysis->glyphs[i].fallbackFont && analysis->pItem[i].a.eScript == Script_Hangul)
@@ -3283,6 +3406,10 @@ HRESULT WINAPI ScriptShapeOpenType( HDC hdc, SCRIPT_CACHE *psc,
             /* overwrite some basic control glyphs to blank */
             if (psa->fNoGlyphIndex)
             {
+#ifdef __REACTOS__
+                if (psa->eScript == Script_Surrogates)
+                    continue; /* A joiner in an emoji */
+#endif
                 if (pwcChars[idx] == ZWSP || pwcChars[idx] == ZWNJ || pwcChars[idx] == ZWJ)
                 {
                     pwOutGlyphs[i] = 0x20;
@@ -3425,6 +3552,46 @@ HRESULT WINAPI ScriptPlaceOpenType( HDC hdc, SCRIPT_CACHE *psc, SCRIPT_ANALYSIS 
     ((ScriptCache *)*psc)->userLang = tagLangSys;
 
     if (pABC) memset(pABC, 0, sizeof(ABC));
+#ifdef __REACTOS__
+    /* Characters that come from a linked font: only win32k knows how wide they are */
+    if (psa->fNoGlyphIndex && !psa->fRTL && hdc && cGlyphs > 0)
+    {
+        BOOL linked = (psa->eScript == Script_Surrogates);
+        WORD glyph;
+
+        for (i = 0; i < cGlyphs && !linked; i++)
+            linked = !pGlyphProps[i].sva.fZeroWidth &&
+                     ScriptGetCMap(hdc, psc, &pwGlyphs[i], 1, 0, &glyph) == S_FALSE;
+
+        if (linked)
+        {
+            SIZE size;
+            INT *extents = calloc(cGlyphs, sizeof(*extents));
+
+            if (!extents) return E_OUTOFMEMORY;
+            if (!GetTextExtentExPointWPri(hdc, pwGlyphs, cGlyphs, 0, NULL, extents, &size))
+            {
+                free(extents);
+                return S_FALSE;
+            }
+            for (i = cGlyphs - 1; i >= 0; i--)
+            {
+                pGoffset[i].du = pGoffset[i].dv = 0;
+                if (piAdvance) piAdvance[i] = extents[i] - (i ? extents[i - 1] : 0);
+            }
+            /* What stood for a joiner was a space */
+            for (i = 0; i < cGlyphs; i++)
+            {
+                if (!pGlyphProps[i].sva.fZeroWidth) continue;
+                size.cx -= extents[i] - (i ? extents[i - 1] : 0);
+                if (piAdvance) piAdvance[i] = 0;
+            }
+            if (pABC) pABC->abcB = size.cx;
+            free(extents);
+            return S_OK;
+        }
+    }
+#endif
     for (i = 0; i < cGlyphs; i++)
     {
         WORD glyph;

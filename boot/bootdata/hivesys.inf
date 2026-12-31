@@ -809,6 +809,27 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000412","Layout File",
 HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000412","Layout Text",0x00000000,%KOREAN%
 HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000412","Layout Display Name",0x00000000,"@%SystemRoot%\system32\input.dll,-5063"
 
+; Typing Japanese, Chinese and Korean: dll/ime/pawime. The layout file is the keyboard below it.
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010411","Layout File",0x00000000,"kbdjpn.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010411","Layout Text",0x00000000,"Japanese typing"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010411","IME File",0x00000000,"pawime.ime"
+
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0020411","Layout File",0x00000000,"kbdus.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0020411","Layout Text",0x00000000,"Japanese typing (US keyboard)"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0020411","IME File",0x00000000,"pawime.ime"
+
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010804","Layout File",0x00000000,"kbdus.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010804","Layout Text",0x00000000,"Chinese typing (Pinyin)"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010804","IME File",0x00000000,"pawime.ime"
+
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010404","Layout File",0x00000000,"kbdus.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010404","Layout Text",0x00000000,"Chinese typing (Bopomofo)"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010404","IME File",0x00000000,"pawime.ime"
+
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010412","Layout File",0x00000000,"kbdkor.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010412","Layout Text",0x00000000,"Korean typing"
+HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0010412","IME File",0x00000000,"pawime.ime"
+
 HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000413","Layout File",0x00000000,"kbdne.dll"
 HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000413","Layout Text",0x00000000,%DUTCH%
 HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000413","Layout Display Name",0x00000000,"@%SystemRoot%\system32\input.dll,-5008"
@@ -2840,8 +2861,8 @@ HKLM,"SYSTEM\CurrentControlSet\Control\PriorityControl","Win32PrioritySeparation
 HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated Charset","ANSI(00)",0x00000000,"NO"
 HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated Charset","OEM(FF)",0x00000000,"NO"
 HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated Charset","SYMBOL(02)",0x00000000,"NO"
-HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated DefaultFonts","AssocSystemFont",0x00000000,"NotoSansCJK-Regular.ttc"
-HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated DefaultFonts","FontPackage",0x00000000,"Noto Sans CJK SC"
+HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated DefaultFonts","AssocSystemFont",0x00000000,"DroidSansFallback.ttf"
+HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated DefaultFonts","FontPackage",0x00000000,"Noto Sans CJK JP"
 
 [AddReg.NTarm]
 ; RAM Disk class driver

@@ -44,6 +44,7 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IN HWND hWndOwner, ICont
 #define IDHK_SYS_PROPERTIES 0x1fd
 #define IDHK_DESKTOP 0x1fe
 #define IDHK_PAGER 0x1ff
+#define IDHK_EMOJI 0x200
 
 #define IDHK_ACTIVATE_TASK 0x209
 
@@ -858,6 +859,21 @@ public:
         case IDHK_DESKTOP:
             ToggleDesktop();
             break;
+        case IDHK_EMOJI:
+        {
+            /* Not by ShellExecute: the program in front must stay in front */
+            WCHAR szPath[MAX_PATH];
+            STARTUPINFOW si = { sizeof(si) };
+            PROCESS_INFORMATION pi;
+            if (GetSystemDirectoryW(szPath, _countof(szPath) - 16) &&
+                SUCCEEDED(StringCchCatW(szPath, _countof(szPath), L"\\pawemoji.exe")) &&
+                CreateProcessW(szPath, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+            {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+            break;
+        }
         case IDHK_PAGER:
             break;
         }
@@ -2507,6 +2523,8 @@ ChangePos:
             MAKELONG(IDHK_SYS_PROPERTIES, MAKEWORD(VK_PAUSE, MOD_WIN)),
             MAKELONG(IDHK_DESKTOP,        MAKEWORD('D', MOD_WIN)),
             MAKELONG(IDHK_PAGER,          MAKEWORD('B', MOD_WIN)),
+            MAKELONG(IDHK_EMOJI,          MAKEWORD(VK_OEM_PERIOD, MOD_WIN)),
+            MAKELONG(IDHK_EMOJI,          MAKEWORD(VK_OEM_1, MOD_WIN)),
 
             MAKELONG(IDHK_ACTIVATE_TASK,  MAKEWORD('1', MOD_WIN)),
             MAKELONG(IDHK_ACTIVATE_TASK,  MAKEWORD('2', MOD_WIN)),

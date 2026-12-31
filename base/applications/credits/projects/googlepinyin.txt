@@ -1,0 +1,9 @@
+Name: Google Pinyin (libgooglepinyin)
+By: The Android Open Source Project and Weng Xuetian
+For: The words for typing Chinese with Pinyin.
+Web: https://github.com/libpinyin/libgooglepinyin
+License: Apache License 2.0
+Text: Apache-2.0.txt
+
+Copyright 2008, 2009, 2010 The Android Open Source Project
+Copyright 2011 Weng Xuetian
