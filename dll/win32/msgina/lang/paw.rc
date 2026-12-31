@@ -21,5 +21,6 @@ BEGIN
     IDS_WELCOME_OFF     "Turn Off"
     IDS_WELCOME_SWITCH  "Switch User"
     IDS_WELCOME_SIGNEDIN "Signed in"
+    IDS_WELCOME_MORE    "More people: turn the mouse wheel"
     IDS_WELCOME_OPEN    "Programs still open"
 END

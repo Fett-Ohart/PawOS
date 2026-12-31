@@ -1571,6 +1571,29 @@ GUILoggedOutSAS(
     if (LegalNotice.pszText != NULL)
         HeapFree(GetProcessHeap(), 0, LegalNotice.pszText);
 
+    /* PawOS: they made a password since the automatic logon was set up. No error, just ask. */
+    if (WelcomeIsOn() && pgContext->bAutoAdminLogon)
+    {
+        NTSTATUS Status, SubStatus = STATUS_SUCCESS;
+        WCHAR Domain[MAX_COMPUTERNAME_LENGTH + 1] = L"";
+        DWORD Length = _countof(Domain);
+
+        GetComputerNameW(Domain, &Length);
+        Status = DoLoginTasks(pgContext, pgContext->UserName,
+                              pgContext->DomainName[0] ? pgContext->DomainName : Domain,
+                              pgContext->Password, &SubStatus);
+        if (NT_SUCCESS(Status))
+        {
+            CloseHandle(pgContext->UserToken);
+            pgContext->UserToken = NULL;
+        }
+        else if (Status == STATUS_LOGON_FAILURE)
+        {
+            pgContext->bAutoAdminLogon = FALSE;
+            SecureZeroMemory(pgContext->Password, sizeof(pgContext->Password));
+        }
+    }
+
     /* PawOS: the welcome screen, unless somebody is logged on without being asked */
     if (WelcomeIsOn() && !pgContext->bAutoAdminLogon)
     {

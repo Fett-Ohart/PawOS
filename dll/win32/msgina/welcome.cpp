@@ -80,7 +80,9 @@ private:
     void Blur(int cx);
     HFONT Font(int Height, int Weight);
 
-    int CardHeight(int User) { return User == m_Selected ? S(m_Password ? 214 : 144) : S(72); }
+    int CardHeight(int User) { return User == m_Selected ? S(m_Password ? 214 : 144) : S(Row()); }
+    int Gap() { return Row() < 72 ? 6 : 14; }
+    int Row();
     void CardRect(int User, RECT *rc);
     void FieldRect(RECT *rc);
     bool ButtonRect(int Which, RECT *rc);
@@ -407,13 +409,24 @@ CWelcome::Face(int User, int x, int y, int Size)
 
 /* WHERE THINGS ARE ***********************************************************/
 
+/* The height of everybody but the chosen one: smaller in a big family, so that nobody is out of sight */
+int
+CWelcome::Row()
+{
+    int Others = m_Count - 1, Room = MulDiv(m_cy - S(100) - S(330), 96, S(96)) - 214;
+
+    if (Others < 1 || Room >= Others * (72 + 14))
+        return 72;
+    return max(40, min(64, Room / Others - 6));
+}
+
 void
 CWelcome::CardRect(int User, RECT *rc)
 {
     int y = S(330);
 
     for (int i = m_First; i < User; i++)
-        y += CardHeight(i) + S(14);
+        y += CardHeight(i) + S(Gap());
     SetRect(rc, S(96), y, S(96) + S(540), y + CardHeight(User));
 }
 
@@ -475,6 +488,8 @@ CWelcome::HitTest(POINT pt)
     for (int i = m_First; i < m_Count; i++)
     {
         CardRect(i, &rc);
+        if (rc.bottom > m_cy - S(100))
+            break;
         if (PtInRect(&rc, pt))
             return HIT_USER + i;
     }
@@ -524,15 +539,20 @@ CWelcome::Draw()
     Write(m_Date, White, Text, rc, DT_VCENTER);
 
     // Everybody who can come in
+    bool Below = false;
     for (int i = m_First; i < m_Count; i++)
     {
         bool Chosen = i == m_Selected;
-        int Size = S(Chosen ? 88 : 48), Pad = S(Chosen ? 28 : 12);
+        int Edge1 = Row() < 72 ? 6 : 12;
+        int Size = S(Chosen ? 88 : Row() - 2 * Edge1), Pad = S(Chosen ? 28 : Edge1);
         RECT Card1;
 
         CardRect(i, &Card1);
         if (Card1.bottom > m_cy - S(100))
+        {
+            Below = true;
             break;
+        }
         Card(Card1, S(18), Chosen ? Glow : PawUi_Mix(Night, Glow, m_Hot == HIT_USER + i ? 200 : 90), Night, 176);
         Face(i, Card1.left + Pad, Card1.top + Pad, Size);
 
@@ -541,7 +561,13 @@ CWelcome::Draw()
         rc.right -= S(24);
         if (!Chosen)
         {
-            if (m_Users[i].SignedIn)
+            if (m_Users[i].SignedIn && Row() < 72)
+            {
+                LoadStringW(hDllInstance, IDS_WELCOME_SIGNEDIN, Text, _countof(Text));
+                Write(m_Text, Teal, Text, rc, DT_VCENTER | DT_RIGHT);
+                rc.right -= S(110);
+            }
+            else if (m_Users[i].SignedIn)
             {
                 LoadStringW(hDllInstance, IDS_WELCOME_SIGNEDIN, Text, _countof(Text));
                 RECT Low = rc;
@@ -576,6 +602,13 @@ CWelcome::Draw()
             PawUi_RoundRect(m_hdc, &rc, S(11), Field, Field, 256, Teal, m_Focus == HIT_NONE ? 256 : 120);
         }
         Button(HIT_ENTER, IDS_WELCOME_ENTER, Teal, 256);
+    }
+
+    if (Below || m_First > 0)
+    {
+        LoadStringW(hDllInstance, IDS_WELCOME_MORE, Text, _countof(Text));
+        SetRect(&rc, S(96) + S(560), S(330), S(96) + S(960), S(356));
+        Write(m_Text, Soft, Text, rc, DT_VCENTER);
     }
 
     // PawOS
@@ -649,7 +682,8 @@ CWelcome::Select(int User, bool Clicked)
 
     if (m_Locked)
     {
-        m_Password = m_Context->Password[0] != 0;
+        // They may have made or removed their password since they signed in
+        m_Password = !IsOwnPassword(m_Context, Empty);
     }
     else
     {
@@ -664,7 +698,8 @@ CWelcome::Select(int User, bool Clicked)
         }
     }
 
-    // Down here there's no room for a big card
+    // Everybody in sight if possible, but the chosen one for certain
+    m_First = 0;
     for (;;)
     {
         RECT rc;
