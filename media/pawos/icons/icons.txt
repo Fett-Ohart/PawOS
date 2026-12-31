@@ -288,6 +288,7 @@ page+key: license
 chip+plus: addhw
 computer+chip: devmgr dev
 computer+ok: hwprofile
+update: updates
 [dll/cpl/wined3dcfg/resources]
 games+gear: wined3dcfg
 [dll/cpl/usrmgr/resources]
@@ -539,6 +540,14 @@ readaloud: readaloud
 guard: guard
 [base/applications/pawbackup]
 backup: backup
+
+[base/applications/pawupdate]
+update: update
+chip: chip
+shield: shield
+brush: brush
+app: app
+
 [base/applications/pawtest]
 computer+find: pawtest
 [base/applications/pawscan/res]

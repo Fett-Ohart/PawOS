@@ -48,6 +48,17 @@ typedef struct {
     uint64_t subvol;
     uint64_t default_subvol;
 } btrfs_default_subvol;
+
+// On the root of a subvolume, with a uint32_t: FreeLoader tries this one so many times, see sdk/include/reactos/pawtry.h.
+// 0 takes the note away again.
+#define FSCTL_BTRFS_SET_TRY CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84d, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define FSCTL_BTRFS_GET_TRY CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84e, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+typedef struct {
+    uint64_t subvol;    // 0: no note
+    uint32_t tries;     // 0: it had its try
+    uint32_t reserved;
+} btrfs_try;
 #endif
 
 typedef struct {

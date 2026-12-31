@@ -1292,9 +1292,25 @@ AppendSubvolume(
 
     if (Subvolume != 0)
     {
-        RtlStringCbPrintfA(Option, sizeof(Option), " /SUBVOL=%I64x", Subvolume);
+        /* PAWTRY: this loader knows how to try a new tree, see pawtry.h */
+        RtlStringCbPrintfA(Option, sizeof(Option), " /PAWTRY /SUBVOL=%I64x", Subvolume);
         RtlStringCbCatA(BootOptions, BootOptionsSize, Option);
     }
+}
+
+static VOID
+UseTry(
+    _In_ PCSTR BootPath)
+{
+    CHAR FilePath[MAX_PATH];
+    ULONG FileId;
+
+    RtlStringCbCopyA(FilePath, sizeof(FilePath), BootPath);
+    RtlStringCbCatA(FilePath, sizeof(FilePath), "system32\\ntoskrnl.exe");
+    if (ArcOpen(FilePath, OpenReadOnly, &FileId) != ESUCCESS)
+        return;
+    BtrFsUseTry(FsGetDeviceId(FileId));
+    ArcClose(FileId);
 }
 
 ARC_STATUS
@@ -1389,6 +1405,9 @@ LoadAndBootWindows(
         RtlStringCbCatA(BootPath, sizeof(BootPath), "\\");
 
     TRACE("BootPath: '%s'\n", BootPath);
+
+    /* From here on PawOS gets started for real, so this counts as a try for an update */
+    UseTry(BootPath);
 
     /* Retrieve the boot options */
     *BootOptions = ANSI_NULL;

@@ -18,6 +18,9 @@
 #include "btrfs_drv.h"
 #include "btrfsioctl.h"
 #include "crc32c.h"
+#ifdef __REACTOS__
+#include <reactos/pawtry.h>
+#endif
 #include <ntddstor.h>
 #include <ntdddisk.h>
 #ifndef __REACTOS__
@@ -5584,6 +5587,140 @@ static NTSTATUS get_default_subvol(device_extension* Vcb, PFILE_OBJECT FileObjec
 
     return Status;
 }
+
+// The note goes past everything else in here: it is outside of the file system, in the part that belongs to loaders
+static NTSTATUS access_try(device* dev, PAWTRY* note, bool write) {
+    NTSTATUS Status;
+    uint8_t* buf;
+    ULONG len = max(4096, dev->devobj->SectorSize);
+
+    if (len > 0x1000)
+        return STATUS_NOT_SUPPORTED;
+
+    buf = ExAllocatePoolWithTag(NonPagedPool, len, ALLOC_TAG);
+    if (!buf)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = sync_read_phys(dev->devobj, dev->fileobj, PAWTRY_OFFSET, len, buf, false);
+
+    if (NT_SUCCESS(Status)) {
+        if (write) {
+            RtlCopyMemory(buf, note, sizeof(PAWTRY));
+            Status = write_data_phys(dev->devobj, dev->fileobj, PAWTRY_OFFSET, buf, len);
+            if (NT_SUCCESS(Status)) {
+                IO_STATUS_BLOCK iosb;
+                PIRP Irp;
+                KEVENT Event;
+
+                KeInitializeEvent(&Event, NotificationEvent, false);
+                Irp = IoBuildSynchronousFsdRequest(IRP_MJ_FLUSH_BUFFERS, dev->devobj, NULL, 0, NULL, &Event, &iosb);
+                if (Irp) {
+                    IoGetNextIrpStackLocation(Irp)->FileObject = dev->fileobj;
+                    if (IoCallDriver(dev->devobj, Irp) == STATUS_PENDING)
+                        KeWaitForSingleObject(&Event, Executive, KernelMode, false, NULL);
+                }
+            }
+        } else
+            RtlCopyMemory(note, buf, sizeof(PAWTRY));
+    }
+
+    ExFreePool(buf);
+
+    return Status;
+}
+
+static NTSTATUS set_try(device_extension* Vcb, PFILE_OBJECT FileObject, uint32_t* tries, ULONG len, PIRP Irp) {
+    NTSTATUS Status = STATUS_SUCCESS;
+    PAWTRY note;
+    LIST_ENTRY* le;
+    fcb* fcb;
+
+    if (!SeSinglePrivilegeCheck(RtlConvertLongToLuid(SE_MANAGE_VOLUME_PRIVILEGE), Irp->RequestorMode))
+        return STATUS_PRIVILEGE_NOT_HELD;
+
+    if (!FileObject || !FileObject->FsContext || FileObject->FsContext == Vcb->volume_fcb || !tries || len < sizeof(uint32_t) ||
+        *tries > PAWTRY_MOST)
+        return STATUS_INVALID_PARAMETER;
+
+    fcb = FileObject->FsContext;
+
+    if (fcb == Vcb->dummy_fcb || !fcb->subvol || fcb->ads || fcb->inode != fcb->subvol->root_item.root_dirid)
+        return STATUS_INVALID_PARAMETER;
+
+    if (Vcb->readonly || (*tries && fcb->subvol->root_item.flags & BTRFS_ROOT_SUBVOL_RDONLY))
+        return STATUS_MEDIA_WRITE_PROTECTED;
+
+    RtlZeroMemory(&note, sizeof(note));
+
+    ExAcquireResourceExclusiveLite(&Vcb->tree_lock, true);
+
+    if (*tries) {
+        note.Magic = PAWTRY_MAGIC;
+        note.Subvolume = fcb->subvol->id;
+        RtlCopyMemory(note.FsId, Vcb->superblock.fsid, sizeof(note.FsId));
+        note.Tries = *tries;
+        note.Check = PawTry_Check(&note);
+
+        // The new tree has to be on the disk before anything points to it
+        flush_fcb_caches(Vcb);
+
+        if (Vcb->need_write)
+            Status = do_write(Vcb, Irp);
+
+        free_trees(Vcb);
+    }
+
+    // On every drive of a team, or the loader would do different things depending on which it reads
+    le = Vcb->devices.Flink;
+    while (NT_SUCCESS(Status) && le != &Vcb->devices) {
+        device* dev = CONTAINING_RECORD(le, device, list_entry);
+
+        if (!dev->devobj || dev->readonly)
+            Status = STATUS_DEVICE_NOT_READY;
+        else
+            Status = access_try(dev, &note, true);
+
+        le = le->Flink;
+    }
+
+    ExReleaseResourceLite(&Vcb->tree_lock);
+
+    return Status;
+}
+
+static NTSTATUS get_try(device_extension* Vcb, btrfs_try* out, ULONG outlen, ULONG_PTR* retlen) {
+    NTSTATUS Status;
+    PAWTRY note;
+    LIST_ENTRY* le;
+
+    if (!out || outlen < sizeof(btrfs_try))
+        return STATUS_INVALID_PARAMETER;
+
+    RtlZeroMemory(out, sizeof(btrfs_try));
+    *retlen = sizeof(btrfs_try);
+
+    ExAcquireResourceSharedLite(&Vcb->tree_lock, true);
+
+    Status = STATUS_SUCCESS;
+    for (le = Vcb->devices.Flink; le != &Vcb->devices; le = le->Flink) {
+        device* dev = CONTAINING_RECORD(le, device, list_entry);
+
+        if (!dev->devobj)
+            continue;
+
+        Status = access_try(dev, &note, false);
+        if (NT_SUCCESS(Status) && note.Magic == PAWTRY_MAGIC && note.Check == PawTry_Check(&note) &&
+            RtlCompareMemory(note.FsId, Vcb->superblock.fsid, sizeof(note.FsId)) == sizeof(note.FsId)) {
+            out->subvol = note.Subvolume;
+            out->tries = note.Tries;
+        }
+        break;
+    }
+
+    ExReleaseResourceLite(&Vcb->tree_lock);
+
+    return Status;
+}
 #endif
 
 NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
@@ -6185,6 +6322,16 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
 #ifdef __REACTOS__
         case FSCTL_BTRFS_SET_DEFAULT_SUBVOL:
             Status = set_default_subvol(DeviceObject->DeviceExtension, IrpSp->FileObject, Irp);
+            break;
+
+        case FSCTL_BTRFS_SET_TRY:
+            Status = set_try(DeviceObject->DeviceExtension, IrpSp->FileObject, Irp->AssociatedIrp.SystemBuffer,
+                             IrpSp->Parameters.FileSystemControl.InputBufferLength, Irp);
+            break;
+
+        case FSCTL_BTRFS_GET_TRY:
+            Status = get_try(DeviceObject->DeviceExtension, Irp->AssociatedIrp.SystemBuffer,
+                             IrpSp->Parameters.FileSystemControl.OutputBufferLength, &Irp->IoStatus.Information);
             break;
 
         case FSCTL_BTRFS_GET_DEFAULT_SUBVOL:

@@ -425,6 +425,11 @@ void check_system_root() {
     ExAcquireResourceExclusiveLite(&boot_lock, TRUE);
     ExReleaseResourceLite(&boot_lock);
 
+#ifdef __REACTOS__
+    // also for a single drive, that one doesn't have its UUID in the ARC name
+    check_boot_options();
+#endif
+
     if (!get_system_root())
         return;
 
@@ -460,7 +465,9 @@ void check_system_root() {
 
     ExReleaseResourceLite(&pdo_list_lock);
 
+#ifndef __REACTOS__
     check_boot_options();
+#endif
 
     // If our FS depends on volumes that aren't there when we do our IoRegisterPlugPlayNotification calls
     // in DriverEntry, bus_query_device_relations won't get called until it's too late. We need to do our

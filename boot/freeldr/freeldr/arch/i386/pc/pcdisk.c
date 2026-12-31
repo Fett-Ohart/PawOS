@@ -801,6 +801,56 @@ VOID __cdecl DiskStopFloppyMotor(VOID)
 }
 #endif // defined __i386__ || defined(_M_AMD64)
 
+/*
+ * The loader changes one single thing on a drive, see DiskWriteReserved().
+ * Only drives with the Int 13h extensions, which is every one that can hold PawOS.
+ */
+BOOLEAN
+PcDiskWriteLogicalSectors(
+    IN UCHAR DriveNumber,
+    IN ULONGLONG SectorNumber,
+    IN ULONG SectorCount,
+    IN PVOID Buffer)
+{
+    PI386_DISK_ADDRESS_PACKET Packet = (PI386_DISK_ADDRESS_PACKET)BIOSCALLBUFFER;
+    PPC_DISK_DRIVE DiskDrive;
+    REGS RegsIn, RegsOut;
+    ULONG RetryCount;
+
+    /* 16-bit BIOS addressing limitation */
+    ASSERT(((ULONG_PTR)Buffer) <= 0xFFFFF);
+
+    DiskDrive = PcDiskDriveNumberToDrive(DriveNumber);
+    if (!DiskDrive || (DriveNumber < 0x80) || !DiskDrive->Int13ExtensionsSupported)
+        return FALSE;
+
+    RtlZeroMemory(Packet, sizeof(*Packet));
+    Packet->PacketSize = sizeof(*Packet);
+    Packet->TransferBufferOffset = ((ULONG_PTR)Buffer) & 0x0F;
+    Packet->TransferBufferSegment = (USHORT)(((ULONG_PTR)Buffer) >> 4);
+    Packet->LBAStartBlock = SectorNumber;
+
+    /* BIOS Int 13h, function 43h - IBM/MS INT 13 Extensions - EXTENDED WRITE. AL = 0: without verify */
+    RtlZeroMemory(&RegsIn, sizeof(RegsIn));
+    RegsIn.b.ah = 0x43;
+    RegsIn.b.al = 0x00;
+    RegsIn.b.dl = DriveNumber;
+    RegsIn.x.ds = BIOSCALLBUFSEGMENT;   // DS:SI -> disk address packet
+    RegsIn.w.si = BIOSCALLBUFOFFSET;
+
+    for (RetryCount = 0; RetryCount < 3; ++RetryCount)
+    {
+        Packet->LBABlockCount = (USHORT)SectorCount;
+        Int386(0x13, &RegsIn, &RegsOut);
+        if (INT386_SUCCESS(RegsOut))
+            return TRUE;
+        DiskResetController(DriveNumber);
+    }
+
+    ERR("Disk Write Failed: %x (DriveNumber: 0x%x SectorNumber: %I64u)\n", RegsOut.b.ah, DriveNumber, SectorNumber);
+    return FALSE;
+}
+
 BOOLEAN
 PcDiskGetDriveGeometry(UCHAR DriveNumber, PGEOMETRY Geometry)
 {
