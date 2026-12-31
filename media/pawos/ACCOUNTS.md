@@ -34,6 +34,11 @@ the first person gets a **window station** (WinSta1, WinSta2 and so on) in the s
 | The window | `dll/cpl/usrmgr/accounts.c` |
 | Pictures of the accounts | `sdk/lib/pawui/userpic.c`, drawn by `media/pawos/art/accounts/make_pictures.py` |
 
+Who is at the PC right now: the SID in `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Seat`,
+value `ActiveUser` (empty on the welcome screen). Everybody may read and watch it, only the system and
+administrators change it. A service that must treat people who are away differently compares that with the user
+of its caller's token.
+
 `privacy.c` works once per PC and once per profile, and remembers that under `ProfileList` (`PawProtected`,
 `PawPrivate`). FAT32 has no permissions: files are not private there.
 

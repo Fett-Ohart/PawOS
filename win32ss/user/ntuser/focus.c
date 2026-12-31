@@ -100,7 +100,7 @@ UpdateShellHook(PWND Window)
    if (IntCheckFullscreen(Window))
        return;
 
-   if ( Window->spwndParent == UserGetDesktopWindow() &&
+   if ( Window->spwndParent == UserGetOwnDesktopWindow() &&
        (!(Window->ExStyle & WS_EX_TOOLWINDOW) ||
          (Window->ExStyle & WS_EX_APPWINDOW)))
    {
@@ -272,7 +272,7 @@ IntDeactivateWindow(PTHREADINFO pti, HANDLE tid)
       PWND cWindow;
       HWND *List, *phWnd;
 
-      List = IntWinListChildren(UserGetDesktopWindow());
+      List = IntWinListChildren(UserGetOwnDesktopWindow());
       if ( List )
       {
          if ( OldTID )
@@ -495,7 +495,7 @@ co_IntSendActivateMessages(PWND WindowPrev, PWND Window, BOOL MouseActivate, BOO
          HWND *phwndTopLevel, *phwndCurrent;
          PWND pwndCurrent, pwndDesktop;
 
-         pwndDesktop = co_GetDesktopWindow(Window);//UserGetDesktopWindow();
+         pwndDesktop = co_GetDesktopWindow(Window);//UserGetOwnDesktopWindow();
          if (Window->spwndParent == pwndDesktop )
          {
             phwndTopLevel = IntWinListChildren(pwndDesktop);
@@ -529,7 +529,7 @@ co_IntSendActivateMessages(PWND WindowPrev, PWND Window, BOOL MouseActivate, BOO
       PWND cWindow;
       HWND *List, *phWnd;
 
-      List = IntWinListChildren(UserGetDesktopWindow());
+      List = IntWinListChildren(UserGetOwnDesktopWindow());
       if ( List )
       {
          if ( OldTID )
@@ -1050,7 +1050,7 @@ co_IntSetActiveWindow(
    pWndChg = ThreadQueue->spwndActive; // Keep to notify of a preemptive switch.
    hWndPrev = (pWndChg ? UserHMGetHandle(pWndChg) : NULL);
 
-   if ( !Wnd || Wnd == UserGetDesktopWindow() )
+   if ( !Wnd || Wnd == UserGetOwnDesktopWindow() )
    {
       //ERR("ISAW : NULL %p\n",Wnd);
       return FALSE;
@@ -1654,7 +1654,7 @@ NtUserGetForegroundWindow(VOID)
    TRACE("Enter NtUserGetForegroundWindow\n");
    UserEnterShared();
 
-   Ret = UserGetForegroundWindow();
+   Ret = IntIsScreenOfSomebodyElse(NULL) ? NULL : UserGetForegroundWindow();
 
    TRACE("Leave NtUserGetForegroundWindow, ret=%p\n", Ret);
    UserLeave();

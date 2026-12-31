@@ -378,6 +378,9 @@ UnparkSameUser(PWLSESSION Session);
 VOID
 ApplyUserSettings(PWLSESSION Session);
 
+VOID
+PublishUser(PWLSESSION Session);
+
 /* security.c */
 PSECURITY_DESCRIPTOR
 ConvertToSelfRelative(

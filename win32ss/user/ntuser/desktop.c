@@ -1392,6 +1392,25 @@ IntGetThreadDesktopWindow(PTHREADINFO pti)
     return NULL;
 }
 
+/*
+ * The desktop that the calling program is on. With several people logged on
+ * that needn't be the one on the screen, and a message to all windows must not
+ * reach somebody else's. Winlogon and services mean the person at the PC.
+ */
+PWND FASTCALL
+UserGetOwnDesktopWindow(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (pti && pti->rpdesk && pti->rpdesk->pDeskInfo && pti->rpdesk->pDeskInfo->spwnd &&
+        !(pti->rpdesk->rpwinstaParent->Flags & WSS_NOIO) &&
+        gpidLogon != PsGetCurrentProcessId())
+    {
+        return pti->rpdesk->pDeskInfo->spwnd;
+    }
+    return UserGetDesktopWindow();
+}
+
 PWND FASTCALL co_GetDesktopWindow(PWND pWnd)
 {
     if (pWnd->head.rpdesk &&
@@ -1646,8 +1665,9 @@ co_IntShowDesktop(PDESKTOP Desktop, ULONG Width, ULONG Height, BOOL bRedraw)
 
     co_WinPosSetWindowPos(pwnd, NULL, 0, 0, Width, Height, flags);
 
+    /* Every program paints when it gets to it: a hanging one must not hold up the switch */
     if (bRedraw)
-        co_UserRedrawWindow( pwnd, NULL, 0, RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_INVALIDATE );
+        co_UserRedrawWindow(pwnd, NULL, 0, RDW_FRAME | RDW_ERASE | RDW_ALLCHILDREN | RDW_INVALIDATE);
 
     return STATUS_SUCCESS;
 }

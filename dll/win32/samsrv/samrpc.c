@@ -855,6 +855,12 @@ SamrOpenDomain(IN SAMPR_HANDLE ServerHandle,
     if (!NT_SUCCESS(Status))
         goto done;
 
+    Status = SampCheckClientAccess(ServerObject,
+                                   SamDbDomainObject,
+                                   &DesiredAccess);
+    if (!NT_SUCCESS(Status))
+        goto done;
+
     /* Validate the Domain SID */
     if ((DomainId->Revision != SID_REVISION) ||
         (DomainId->SubAuthorityCount > SID_MAX_SUB_AUTHORITIES) ||
@@ -8069,22 +8075,24 @@ SamrChangePasswordUser(IN SAMPR_HANDLE UserHandle,
     {
         if (LmPresent)
         {
+            /*
+             * The NT password decides. Accounts whose password was set as text
+             * have no LM password, and then the new one can't be read either.
+             */
             if (!RtlEqualMemory(&StoredLmPassword,
                                 &OldLmPassword,
                                 sizeof(ENCRYPTED_LM_OWF_PASSWORD)))
             {
                 TRACE("Old LM Password does not match!\n");
-                Status = STATUS_WRONG_PASSWORD;
+                LmPresent = FALSE;
             }
-            else
+
+            if (!RtlEqualMemory(&StoredNtPassword,
+                                &OldNtPassword,
+                                sizeof(ENCRYPTED_NT_OWF_PASSWORD)))
             {
-                if (!RtlEqualMemory(&StoredNtPassword,
-                                    &OldNtPassword,
-                                    sizeof(ENCRYPTED_LM_OWF_PASSWORD)))
-                {
-                    TRACE("Old NT Password does not match!\n");
-                    Status = STATUS_WRONG_PASSWORD;
-                }
+                TRACE("Old NT Password does not match!\n");
+                Status = STATUS_WRONG_PASSWORD;
             }
         }
         else
@@ -8147,11 +8155,11 @@ SamrChangePasswordUser(IN SAMPR_HANDLE UserHandle,
 
         /* Set the fixed size user data */
         Length = sizeof(SAM_USER_FIXED_DATA);
-        Status = SampSetObjectAttribute(UserObject,
-                                        L"F",
-                                        REG_BINARY,
-                                        &UserFixedData,
-                                        Length);
+        SampSetObjectAttribute(UserObject,
+                               L"F",
+                               REG_BINARY,
+                               &UserFixedData,
+                               Length);
     }
 
 done:

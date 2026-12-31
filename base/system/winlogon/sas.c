@@ -733,6 +733,7 @@ cleanup:
     }
     else // if (ret)
     {
+        PublishUser(Session);
         SwitchDesktop(Session->ApplicationDesktop);
         Session->LogonState = STATE_LOGGED_ON;
     }
@@ -1195,6 +1196,8 @@ HandleLogoff(
     Session->UserToken = NULL;
     Session->LogonId = LuidNone;
 
+    PublishUser(Session);
+
     Session->LogonState = STATE_LOGGED_OFF;
 
     return STATUS_SUCCESS;
@@ -1357,6 +1360,7 @@ HandleSwitchUser(
         return;
     }
 
+    PublishUser(Session);
     UpdatePerUserSystemParameters(0, FALSE);
     RestoreDefaultColors();
 
@@ -1386,6 +1390,7 @@ HandleUserComesBack(
     ApplyUserSettings(Session);
     if (!InitializeScreenSaver(Session))
         WARN("WL: Failed to initialize screen saver\n");
+    PublishUser(Session);
     CallNotificationDlls(Session, ReconnectHandler);
 
     SwitchDesktop(Session->ApplicationDesktop);

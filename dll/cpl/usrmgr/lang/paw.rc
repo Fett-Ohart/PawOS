@@ -69,7 +69,7 @@ BEGIN
     IDS_ACC_SAVETYPE        "Change Account Type"
     IDS_ACC_CREATEBUTTON    "Create Account"
     IDS_ACC_DELETETITLE     "Delete the account of %s?"
-    IDS_ACC_DELETE1         "Keep Files copies the desktop and My Documents of %s into a folder on your desktop first. Settings, saved games and everything else in the account go away either way."
+    IDS_ACC_DELETE1         "Keep Files copies the desktop, documents, pictures and other files of %s into a folder on your desktop first. The settings of their programs go away either way."
     IDS_ACC_DELETE2         "Delete Files deletes all of it. That can't be undone."
     IDS_ACC_KEEPFILES       "Keep Files"
     IDS_ACC_DELETEFILES     "Delete Files"

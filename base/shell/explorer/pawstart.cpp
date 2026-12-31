@@ -1076,12 +1076,18 @@ class CPawStart :
             DWORD length = _countof(user);
             GetUserNameW(user, &length);
             HBITMAP hbm = PawUi_UserPicture(user);
+            bool chosen = hbm != NULL;
             if (!hbm)
                 hbm = (HBITMAP)LoadImageW(hExplorerInstance, MAKEINTRESOURCEW(IDB_PAWSTART_USER), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
             INT cx, cy;
             DWORD *bits = GetPixels(hbm, cx, cy);
             if (bits)
+            {
+                // Chosen pictures have no transparency, GDI hands that out as all see-through
+                for (INT i = 0; chosen && i < cx * cy; i++)
+                    bits[i] |= 0xFF000000;
                 Scale(m_Face, bits, cx, cy, face);
+            }
             delete[] bits;
             DeleteObject(hbm);
         }

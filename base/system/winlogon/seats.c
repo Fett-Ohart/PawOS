@@ -17,6 +17,7 @@
 #include "winlogon.h"
 #include <winreg.h>
 #include <userenv.h>
+#include <sddl.h>
 #include <ndk/obfuncs.h>
 #include <ndk/sefuncs.h>
 
@@ -299,6 +300,34 @@ UnparkSameUser(PWLSESSION Session)
     }
     HeapFree(GetProcessHeap(), 0, New);
     return Found;
+}
+
+/*
+ * Everybody shares one session number, so services that have to know who is at
+ * the PC (sound: who may record) read it here. Empty on the welcome screen.
+ */
+VOID
+PublishUser(PWLSESSION Session)
+{
+    PTOKEN_USER User = Session->UserToken ? GetUserOfToken(Session->UserToken) : NULL;
+    PWSTR Sid = NULL;
+    HKEY hKey;
+
+    if (User && !ConvertSidToStringSidW(User->User.Sid, &Sid))
+        Sid = NULL;
+
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE,
+                        L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\Seat",
+                        0, NULL, REG_OPTION_VOLATILE, KEY_SET_VALUE, NULL, &hKey, NULL) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(hKey, L"ActiveUser", 0, REG_SZ, (const BYTE*)(Sid ? Sid : L""),
+                       (Sid ? wcslen(Sid) + 1 : 1) * sizeof(WCHAR));
+        RegCloseKey(hKey);
+    }
+
+    LocalFree(Sid);
+    if (User)
+        HeapFree(GetProcessHeap(), 0, User);
 }
 
 /* Colors, mouse, wallpaper and so on exist once for the whole PC: take those of whoever came back */

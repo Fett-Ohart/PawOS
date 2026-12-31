@@ -70,7 +70,7 @@ static void dump_winpos_flags(UINT flags)
 BOOL FASTCALL
 IntGetClientOrigin(PWND Window OPTIONAL, LPPOINT Point)
 {
-   Window = Window ? Window : UserGetDesktopWindow();
+   Window = Window ? Window : UserGetOwnDesktopWindow();
    if (Window == NULL)
    {
       Point->x = Point->y = 0;
@@ -436,7 +436,7 @@ co_WinPosActivateOtherWindow(PWND Wnd)
    }
 
    // Find any window to bring to top. Works Okay for wine since it does not see X11 windows.
-   WndTo = UserGetDesktopWindow();
+   WndTo = UserGetOwnDesktopWindow();
    if ((WndTo == NULL) || (WndTo->spwndChild == NULL))
    {
       //ERR("WinPosActivateOtherWindow No window!\n");
@@ -1384,7 +1384,7 @@ WinPosDoOwnedPopups(PWND Window, HWND hWndInsertAfter)
 
       if (hWndInsertAfter != HWND_TOPMOST)
       {
-         DesktopWindow = UserGetDesktopWindow();
+         DesktopWindow = UserGetOwnDesktopWindow();
          List = IntWinListChildren(DesktopWindow);
 
          if (List != NULL)
@@ -1453,7 +1453,7 @@ WinPosDoOwnedPopups(PWND Window, HWND hWndInsertAfter)
 
    if (!List)
    {
-      DesktopWindow = UserGetDesktopWindow();
+      DesktopWindow = UserGetOwnDesktopWindow();
       List = IntWinListChildren(DesktopWindow);
    }
 
@@ -1753,7 +1753,7 @@ ForceNCPaintErase(PWND Wnd, HRGN hRgn, PREGION pRgn)
 static VOID FASTCALL IntImeWindowPosChanged(VOID)
 {
     HWND *phwnd;
-    PWND pwndNode, pwndDesktop = UserGetDesktopWindow();
+    PWND pwndNode, pwndDesktop = UserGetOwnDesktopWindow();
     PWINDOWLIST pWL;
     USER_REFERENCE_ENTRY Ref;
 

@@ -105,6 +105,34 @@ PWND FASTCALL VerifyWnd(PWND pWnd)
     return pWnd;
 }
 
+/*
+ * With several people logged on, the windows of one are none of the others'
+ * business: no reading their texts, no closing them, no pressing their buttons.
+ * Winlogon, csrss and services aren't on anybody's window station.
+ */
+BOOL FASTCALL
+IntIsDesktopOfSomebodyElse(PDESKTOP Desktop)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PWINSTATION_OBJECT Mine, Theirs;
+
+    if (!pti || !pti->rpdesk || !Desktop || pti->rpdesk == Desktop)
+        return FALSE;
+
+    Mine = pti->rpdesk->rpwinstaParent;
+    Theirs = Desktop->rpwinstaParent;
+    return Mine != Theirs && Mine && Theirs && Mine->SeatEntry.Flink && Theirs->SeatEntry.Flink &&
+           gpidLogon != PsGetCurrentProcessId() && PsGetCurrentProcess() != gpepCSRSS;
+}
+
+static BOOL
+IntIsWindowOfSomebodyElse(PWND Window)
+{
+    /* Win32k itself tells Winlogon about locking, switching and beeps in anybody's name.
+       Programs are kept away from that window in NtUserPostMessage and NtUserMessageCall. */
+    return UserHMGetHandle(Window) != hwndSAS && IntIsDesktopOfSomebodyElse(Window->head.rpdesk);
+}
+
 PWND FASTCALL ValidateHwndNoErr(HWND hWnd)
 {
     PWND Window;
@@ -113,7 +141,7 @@ PWND FASTCALL ValidateHwndNoErr(HWND hWnd)
         return NULL;
 
     Window = (PWND)UserGetObjectNoErr(gHandleTable, hWnd, TYPE_WINDOW);
-    if (!Window || (Window->state & WNDS_DESTROYED))
+    if (!Window || (Window->state & WNDS_DESTROYED) || IntIsWindowOfSomebodyElse(Window))
         return NULL;
 
     return Window;
@@ -131,7 +159,7 @@ PWND FASTCALL UserGetWindowObject(HWND hWnd)
    }
 
    Window = (PWND)UserGetObject(gHandleTable, hWnd, TYPE_WINDOW);
-   if (!Window || 0 != (Window->state & WNDS_DESTROYED))
+   if (!Window || 0 != (Window->state & WNDS_DESTROYED) || IntIsWindowOfSomebodyElse(Window))
    {
       EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
       return NULL;
@@ -1543,7 +1571,9 @@ NtUserBuildHwndList(
 
       if(!hwndParent)
       {
-         if(hDesktop == NULL && !(Desktop = IntGetActiveDesktop()))
+         PWND DesktopWindow = UserGetOwnDesktopWindow();
+
+         if(hDesktop == NULL && !(Desktop = DesktopWindow ? DesktopWindow->head.rpdesk : NULL))
          {
             Status = STATUS_INVALID_HANDLE;
             goto Quit;
@@ -1647,7 +1677,7 @@ NtUserBuildHwndList(
      // Do not use Thread link list due to co_UserFreeWindow!!!
      // Current = W32Thread->WindowListHead.Flink;
      // Fixes Api:CreateWindowEx tests!!!
-      List = IntWinListChildren(UserGetDesktopWindow());
+      List = IntWinListChildren(UserGetOwnDesktopWindow());
       if (List)
       {
          int i;

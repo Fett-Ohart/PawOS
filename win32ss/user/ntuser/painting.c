@@ -936,7 +936,7 @@ co_UserRedrawWindow(
 
    if (Window == NULL)
    {
-      Window = UserGetDesktopWindow();
+      Window = UserGetOwnDesktopWindow();
    }
 
    /*
@@ -958,7 +958,7 @@ co_UserRedrawWindow(
              IntGdiCombineRgn(TmpRgn, UpdateRgn, NULL, RGN_COPY);
           }
 
-          if (Window != UserGetDesktopWindow())
+          if (Window != UserGetOwnDesktopWindow())
           {
              REGION_bOffsetRgn(TmpRgn, Window->rcClient.left, Window->rcClient.top);
           }
@@ -967,7 +967,7 @@ co_UserRedrawWindow(
       {
          if (UpdateRect != NULL)
          {
-            if (Window == UserGetDesktopWindow())
+            if (Window == UserGetOwnDesktopWindow())
             {
                TmpRgn = IntSysCreateRectpRgnIndirect(UpdateRect);
             }
@@ -1230,7 +1230,9 @@ IntGetPaintMessage(
       WARN("WM_PAINT is in a System Thread!\n");
    }
 
-   StartWnd = UserGetDesktopWindow();
+   /* The thread's own desktop: on the visible one a thread of a hidden desktop finds nothing,
+      forgets its count below, and its windows stay empty when their desktop comes back */
+   StartWnd = Thread->rpdesk ? Thread->rpdesk->pDeskInfo->spwnd : UserGetDesktopWindow();
    PaintWnd = IntFindWindowToRepaint(StartWnd, Thread);
 
    Message->hwnd = PaintWnd ? UserHMGetHandle(PaintWnd) : NULL;

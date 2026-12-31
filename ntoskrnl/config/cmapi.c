@@ -2653,6 +2653,7 @@ CmpDeepCopyKeyInternal(IN PHHIVE SourceHive,
     NTSTATUS Status;
     PCM_KEY_NODE SrcNode;
     PCM_KEY_NODE DestNode = NULL;
+    PCM_KEY_SECURITY NewSecurity;
     HCELL_INDEX NewKeyCell = HCELL_NIL;
     HCELL_INDEX NewClassCell = HCELL_NIL, NewSecCell = HCELL_NIL;
     HCELL_INDEX SubKey, NewSubKey;
@@ -2735,6 +2736,15 @@ CmpDeepCopyKeyInternal(IN PHHIVE SourceHive,
             /* Not enough storage space */
             Status = STATUS_INSUFFICIENT_RESOURCES;
             goto Cleanup;
+        }
+
+        /* It's alone there, so it can't keep the links of the other hive */
+        NewSecurity = (PCM_KEY_SECURITY)HvGetCell(DestinationHive, NewSecCell);
+        if (NewSecurity != NULL)
+        {
+            NewSecurity->Flink = NewSecurity->Blink = NewSecCell;
+            NewSecurity->ReferenceCount = 1;
+            HvReleaseCell(DestinationHive, NewSecCell);
         }
     }
     DestNode->Security = NewSecCell;

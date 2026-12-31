@@ -499,7 +499,9 @@ static inline
 UINT_PTR
 SpiGet(PVOID pvParam, PVOID pvData, ULONG cbSize, FLONG fl)
 {
-    REQ_INTERACTIVE_WINSTA(ERROR_ACCESS_DENIED);
+    /* PawOS: programs of somebody who is logged on, but not at the PC now, may look too */
+    if (!GetW32ProcessInfo()->prpwinsta || (GetW32ProcessInfo()->prpwinsta->Flags & WSS_NOIO))
+        REQ_INTERACTIVE_WINSTA(ERROR_ACCESS_DENIED);
     return SpiMemCopy(pvParam, pvData, cbSize, fl & SPIF_PROTECT);
 }
 

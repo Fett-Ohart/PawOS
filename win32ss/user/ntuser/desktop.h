@@ -336,6 +336,8 @@ DesktopHeapAddressToUser(PVOID lpMem)
 
 PWND FASTCALL IntGetThreadDesktopWindow(PTHREADINFO);
 PWND FASTCALL co_GetDesktopWindow(PWND);
+PWND FASTCALL UserGetOwnDesktopWindow(VOID);
+BOOL FASTCALL IntIsDesktopOfSomebodyElse(PDESKTOP Desktop);
 BOOL FASTCALL IntPaintDesktop(HDC);
 BOOL FASTCALL DesktopWindowProc(PWND, UINT, WPARAM, LPARAM, LRESULT *);
 BOOL FASTCALL UserMessageWindowProc(PWND pwnd, UINT Msg, WPARAM wParam, LPARAM lParam, LRESULT *lResult);

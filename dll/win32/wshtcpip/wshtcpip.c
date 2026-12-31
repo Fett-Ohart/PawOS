@@ -442,7 +442,7 @@ SendSocketRequest(
 
     if (Info->ID.toi_type == INFO_TYPE_CONNECTION && TdiConnectionObjectHandle &&
         DeviceIoControl(TdiConnectionObjectHandle,
-                        IOCTL_TCP_SET_INFORMATION_EX,
+                        IOCTL_TCP_WSH_SET_INFORMATION_EX,
                         Info,
                         RequestSize,
                         NULL,
@@ -463,7 +463,7 @@ SendSocketRequest(
     Info->ID.toi_entity.tei_entity = Context->AddrFileEntityType;
     Info->ID.toi_entity.tei_instance = Context->AddrFileInstance;
 
-    return SendRequest(Info, RequestSize, IOCTL_TCP_SET_INFORMATION_EX);
+    return SendRequest(Info, RequestSize, IOCTL_TCP_WSH_SET_INFORMATION_EX);
 }
 
 /* Sends everything that was set before the socket was ready for it */
@@ -629,7 +629,7 @@ SendRequest(
     HANDLE TcpCC;
     DWORD BytesReturned;
 
-    if (openTcpFile(&TcpCC, FILE_READ_DATA | FILE_WRITE_DATA) != STATUS_SUCCESS)
+    if (openTcpFile(&TcpCC, FILE_READ_DATA) != STATUS_SUCCESS)
         return WSAEINVAL;
 
     Success = DeviceIoControl(TcpCC,

@@ -812,22 +812,55 @@ Quit:
 }
 
 static BOOL
-CopyFolder(PCWSTR From, PCWSTR To)
+CopyItem(PCWSTR From, PCWSTR To)
 {
     WCHAR Source[MAX_PATH + 1] = L"", Target[MAX_PATH + 1] = L"";
     SHFILEOPSTRUCTW Operation = { App.hWnd, FO_COPY, Source, Target, FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR };
 
-    if (GetFileAttributesW(From) == INVALID_FILE_ATTRIBUTES)
-        return GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND;
-    StringCchCopyW(Source, _countof(Source) - 1, From);
-    StringCchCopyW(Target, _countof(Target) - 1, To);
+    if (FAILED(StringCchCopyW(Source, _countof(Source) - 1, From)) ||
+        FAILED(StringCchCopyW(Target, _countof(Target) - 1, To)))
+        return FALSE;
     return SHFileOperationW(&Operation) == 0 && !Operation.fAnyOperationsAborted;
+}
+
+/* Copies what somebody can see in their folder: documents, desktop, pictures and what they put there, not the settings */
+static BOOL
+SaveFiles(PCWSTR Folder, PCWSTR Keep)
+{
+    WCHAR From[MAX_PATH], To[MAX_PATH];
+    WIN32_FIND_DATAW Data;
+    HANDLE hFind;
+    BOOL Good = TRUE;
+
+    if (FAILED(StringCchPrintfW(From, _countof(From), L"%s\\*", Folder)))
+        return FALSE;
+    hFind = FindFirstFileW(From, &Data);
+    if (hFind == INVALID_HANDLE_VALUE)
+        return FALSE;
+    do
+    {
+        if (!wcscmp(Data.cFileName, L".") || !wcscmp(Data.cFileName, L"..") ||
+            (Data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            !_wcsicmp(Data.cFileName, L"AppData") || !_wcsicmp(Data.cFileName, L"Application Data") ||
+            !_wcsicmp(Data.cFileName, L"Local Settings") || !_wcsnicmp(Data.cFileName, L"ntuser", 6))
+        {
+            continue;
+        }
+        Good = SUCCEEDED(StringCchPrintfW(From, _countof(From), L"%s\\%s", Folder, Data.cFileName)) &&
+               SUCCEEDED(StringCchPrintfW(To, _countof(To), L"%s\\%s", Keep, Data.cFileName)) &&
+               CopyItem(From, To) && GetFileAttributesW(To) != INVALID_FILE_ATTRIBUTES;
+    } while (Good && FindNextFileW(hFind, &Data));
+    if (Good && GetLastError() != ERROR_NO_MORE_FILES)
+        Good = FALSE;
+    FindClose(hFind);
+    return Good;
 }
 
 static VOID
 DeleteAccount(PACCOUNT Account, BOOL KeepFiles)
 {
-    WCHAR Folder[MAX_PATH] = L"", Keep[MAX_PATH], From[MAX_PATH], To[MAX_PATH], Picture[MAX_PATH];
+    WCHAR Folder[MAX_PATH] = L"", Desktop[MAX_PATH], Keep[MAX_PATH], Picture[MAX_PATH];
+    INT Number;
     NET_API_STATUS Status;
     PWSTR Sid = NULL;
     BOOL HasFolder;
@@ -843,26 +876,23 @@ DeleteAccount(PACCOUNT Account, BOOL KeepFiles)
     if (HasFolder && KeepFiles)
     {
         /* As in Windows XP: a folder with their name on the desktop of whoever does this */
-        if (FAILED(SHGetFolderPathW(App.hWnd, CSIDL_DESKTOPDIRECTORY, NULL, 0, Keep)) ||
-            FAILED(StringCchCatW(Keep, _countof(Keep), L"\\")) ||
-            FAILED(StringCchCatW(Keep, _countof(Keep), Account->Name)))
+        if (FAILED(SHGetFolderPathW(App.hWnd, CSIDL_DESKTOPDIRECTORY, NULL, 0, Desktop)))
         {
             Ask(IDS_ACC_FAILED, MB_OK | MB_ICONWARNING, NULL);
             return;
         }
-        CreateDirectoryW(Keep, NULL);
-        StringCchPrintfW(From, _countof(From), L"%s\\Desktop", Folder);
-        StringCchPrintfW(To, _countof(To), L"%s\\Desktop", Keep);
-        if (CopyFolder(From, To))
+        StringCchPrintfW(Keep, _countof(Keep), L"%s\\%s", Desktop, Account->Name);
+        for (Number = 2; !CreateDirectoryW(Keep, NULL); Number++)
         {
-            StringCchPrintfW(From, _countof(From), L"%s\\My Documents", Folder);
-            StringCchPrintfW(To, _countof(To), L"%s\\My Documents", Keep);
+            /* Don't mix it with an older one */
+            if (GetLastError() != ERROR_ALREADY_EXISTS || Number > 99)
+            {
+                Ask(IDS_ACC_NOTSAVED, MB_OK | MB_ICONWARNING, Account->Shown);
+                return;
+            }
+            StringCchPrintfW(Keep, _countof(Keep), L"%s\\%s (%d)", Desktop, Account->Name, Number);
         }
-        else
-        {
-            From[0] = 0;
-        }
-        if (!From[0] || !CopyFolder(From, To))
+        if (!SaveFiles(Folder, Keep))
         {
             /* Nothing gets deleted unless all of it was saved */
             Ask(IDS_ACC_NOTSAVED, MB_OK | MB_ICONWARNING, Account->Shown);
@@ -1553,7 +1583,7 @@ PaintItem(HDC hdc, PITEM Item, UINT State)
     {
         case ITEM_TEXT:
             if (Item->Do == -1)
-                PawUi_Text(Ui, hdc, Ui->Bold, Ui->Danger, App.Message, &rc, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                PawUi_Text(Ui, hdc, Ui->Bold, Ui->Heading, App.Message, &rc, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
             else
                 PawUi_Text(Ui, hdc, Ui->Font, Ui->Dim, Item->Text, &rc, DT_LEFT | DT_WORDBREAK);
             return;
@@ -1886,7 +1916,9 @@ ShowAccountsWindow(HWND hOwner)
     HWND hWnd;
     MSG Msg;
 
-    UNREFERENCED_PARAMETER(hOwner);
+    /* Rundll32 shows its own empty window on the taskbar, one button is enough */
+    if (GetClassNameW(hOwner, Title, _countof(Title)) && !_wcsicmp(Title, L"RunDLL"))
+        ShowWindow(hOwner, SW_HIDE);
 
     /* Once is enough */
     hWnd = FindWindowW(L"PawAccounts", NULL);

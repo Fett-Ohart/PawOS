@@ -461,7 +461,7 @@ NtUserGetGUIThreadInfo(
    else
    {  /* Get the foreground thread */
       /* FIXME: Handle NULL queue properly? */
-      MsgQueue = IntGetFocusMessageQueue();
+      MsgQueue = IntIsScreenOfSomebodyElse(NULL) ? NULL : IntGetFocusMessageQueue();
       if(!MsgQueue)
       {
         EngSetLastError(ERROR_ACCESS_DENIED);

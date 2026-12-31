@@ -29,6 +29,12 @@ PawUi_UserPicturePath(PCWSTR User, PWSTR Path, INT Count)
             Data[0] = 0;
         RegCloseKey(hKey);
     }
+    /* Winlogon started before anybody's variables were set and only knows this one's other name */
+    if (!_wcsnicmp(Data, L"%ProgramData%", 13) && !GetEnvironmentVariableW(L"ProgramData", NULL, 0))
+    {
+        StringCchCopyW(Full, ARRAYSIZE(Full), Data + 13);
+        StringCchPrintfW(Data, ARRAYSIZE(Data), L"%%SystemDrive%%\\ProgramData%s", Full);
+    }
     if (!ExpandEnvironmentStringsW(Data[0] ? Data : L"%ALLUSERSPROFILE%\\Application Data", Full, ARRAYSIZE(Full)))
         return FALSE;
     /* Without a name: the folder */
