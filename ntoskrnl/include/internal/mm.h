@@ -1297,6 +1297,9 @@ MmDeletePhysicalMapping(
     _Out_opt_ PPFN_NUMBER Page
 );
 
+VOID
+MiInvalidateTlbEntryAllProcessors(IN PVOID Address);
+
 _Success_(return)
 BOOLEAN
 MmDeleteVirtualMappingNoBroadcast(
