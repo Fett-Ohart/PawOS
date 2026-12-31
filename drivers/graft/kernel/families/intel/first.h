@@ -16,3 +16,8 @@ struct notifier_block;
 struct acpi_bus_event { struct list_head node; char device_class[20]; char bus_id[8]; u32 type; u32 data; };
 static inline int register_acpi_notifier(struct notifier_block *n) { return 0; }
 static inline int unregister_acpi_notifier(struct notifier_block *n) { return 0; }
+/* The chip is never put to sleep here (CONFIG_PM is off). Asked "is it awake, and may I count on that?" Linux then answers "no idea",
+ * and xe takes that for a mistake of its own at every step. The true answer is yes. */
+#include <linux/pm_runtime.h>
+#define pm_runtime_get_if_in_use(dev) ((void)(dev), 1)
+#define pm_runtime_get_if_active(dev) ((void)(dev), 1)

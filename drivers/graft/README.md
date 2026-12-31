@@ -147,7 +147,7 @@ Try it with `tests/load.c`: `load lxamdgpu d:\lxamdgpu.sys 5` starts and stops i
 The NVIDIA driver is built the same way, with `--with-nvidia` and `-DGRAFT_NVIDIA=`. Intel's two with `--with-xe` or `--with-i915`, and `-DGRAFT_XE=`,
 `-DGRAFT_I915=`. One driver per `try` and `join`.
 `tests/pretend` holds a pretend GTX 1650 for QEMU, and `tests/nvidia.c` tries the driver from a program: see [nvidia-count.md](nvidia-count.md).
-It also holds a pretend Intel chip with a screen: see [intel-count.md](intel-count.md).
+It also holds two pretend Intel chips with screens: see [intel-count.md](intel-count.md).
 
 ## Not there yet
 

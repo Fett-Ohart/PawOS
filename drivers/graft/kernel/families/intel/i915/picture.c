@@ -16,4 +16,4 @@ int graft_picture_map(struct drm_client_buffer *b, struct iosys_map *map)
 	iosys_map_set_vaddr(map, v);
 	return 0;
 }
-void graft_picture_unmap(struct drm_client_buffer *b) { i915_gem_object_unpin_map(to_intel_bo(b->fb->obj[0])); }
+void graft_picture_unmap(struct drm_client_buffer *b, struct iosys_map *map) { i915_gem_object_unpin_map(to_intel_bo(b->fb->obj[0])); }

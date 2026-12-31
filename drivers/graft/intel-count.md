@@ -14,16 +14,21 @@ Linux has two drivers for Intel graphics and both are here, because together the
 
 "Lacks 0 words" means every question gets an answer, not that every answer is good enough.
 
-## The pretend chip
+## The pretend chips
 
 QEMU has no Intel graphics, so we made one: `tests/pretend/pawintel.c`, a Comet Lake (10th generation laptops) with one HDMI screen, or a laptop's
 built-in one (`laptop=on,screen=off`, with the table a laptop's BIOS leaves behind). It has registers that remember,
 the page table, the frame clock with its interrupts, and a screen that asks "who are you?" gets a real answer. What the driver tells it to show, QEMU shows.
-With `work=on` its engines follow the driver's orders and report back; they draw nothing. To build it: put the file into QEMU's `hw/misc`, add
-`system_ss.add(when: 'CONFIG_PCI', if_true: files('pawintel.c'))` to the `meson.build` there (made with QEMU 8.2.2), then
-`-vga none -device VGA,addr=8,id=vid -device pawintel,addr=2,work=on,id=intel`. `trace=FILE` writes down every register that was touched.
+With `work=on` its engines follow the driver's orders and report back; they draw nothing.
 
-What it showed on December 31, 2026, four processors:
+The second one, `tests/pretend/pawlunar.c`, is a Lunar Lake (2024) for `xe`: other registers, memory of its own, and two small processors (GuC) that give
+out the work. They accept Intel's real firmware but don't run it; the file answers in their place. A built-in screen, and with `screen=on` one on HDMI too.
+
+To build them: put `pawintel.c`, `pawlunar.c` and `pawpanel.h` into QEMU's `hw/misc`, add
+`system_ss.add(when: 'CONFIG_PCI', if_true: files('pawintel.c', 'pawlunar.c'))` to the `meson.build` there (made with QEMU 8.2.2), then
+`-vga none -device VGA,addr=8,id=vid -device pawintel,addr=2,work=on,id=intel` (or `pawlunar,addr=2,id=intel`). `trace=FILE` writes down every register that was touched.
+
+What the older one showed on December 31, 2026, four processors:
 
 - **`lxi915` shows a picture.** With the option `graft.picture=1` a paw appears on the pretend screen, 1680x1050. Started and stopped five times like that.
   The picture is in the PC's own memory, in pieces, written past the processor's cache (`kernel/families/intel/i915/picture.c`).
@@ -34,7 +39,17 @@ What it showed on December 31, 2026, four processors:
 - The driver's own start-up checks pass: it fills all four engines' contexts, sends orders through its own page tables and gets the interrupts.
 - The memory a BIOS sets aside for the chip is found.
 - **Intel's real firmware for the screen's sleep states (DMC) loads**, from linux-firmware 20261224, read from a folder of our choice (`firmware_class.path=D:/fw`).
-- **Not tried, because the pretend chip can't or doesn't yet:** DisplayPort on the outside, drawing, sleep, the chip's own scheduler (GuC). `xe` hasn't met it, it wants newer chips.
+
+What the newer one showed the same day:
+
+- **`lxxe` starts completely and shows a picture.** All of Intel's firmware (GuC, HuC, GSC) loads, the engines do their start-up work, and it leaves again,
+  five times in a row with the built-in screen and three times with HDMI as well, four processors.
+- **PawOS's whole desktop runs on `lxxev.sys`**, 1920x1080, with four, two and one processors. Plain picture only.
+- **Two screens show the same picture.** Before, a laptop with a monitor plugged in got no picture at all, with either driver. A screen that can't do the
+  first one's size stays dark. Two different pictures aren't possible yet.
+- The security processor (GSC) only matters for copy-protected video. It gets its firmware, but the helper it wants from Linux (MEI) isn't built.
+
+**Not tried, because the pretend chips can't or don't yet:** DisplayPort and USB-C on the outside, plugging a screen in while PawOS runs, drawing, sleep.
 
 It is an imitation by the same hands that made the translator, so a real chip will find things it doesn't.
 
@@ -59,12 +74,12 @@ What only Intel needs is in `kernel/families/intel/`. `missing.c` there lists wh
 
 ## What a first picture needs
 
-Read in the drivers' code; what works has only met the pretend chip.
+Read in the drivers' code; what works has only met the pretend chips.
 
 | What | State here |
 |---|---|
 | The table of the laptop's screen (VBT). On UEFI PCs the BIOS leaves it in memory and points to it in the chip's PCI settings (0xFC) | Works on the pretend laptop |
 | The memory the BIOS set aside for graphics | Found on the pretend chip |
-| Firmware from linux-firmware: `i915/` and `xe/`, for the screen's sleep states (DMC), the chip's scheduler (GuC) and video (HuC) | Goes to `system32\drivers\firmware`, licence beside it. Without DMC there is still a picture. `xe` can't do without GuC |
+| Firmware from linux-firmware: `i915/` and `xe/`, for the screen's sleep states (DMC), the chip's scheduler (GuC) and video (HuC) | Goes to `system32\drivers\firmware`, licence beside it. Without DMC there is still a picture. `xe` can't do without GuC, and on Lunar Lake not without HuC and GSC |
 | A frame that shows the picture to NT | `video/video_glue.c`, works |
 | Switching the chip off to save power | says no, it stays on |

@@ -24,19 +24,52 @@
 
 struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early);
 
+/*
+ * NT draws one picture. When more screens are plugged in, such as a monitor on a laptop, the others show the same one if they can do its
+ * size, and stay dark if they can't. Linux keeps a "set" for each screen; the first is NT's, the others are only filled in for a moment.
+ */
 extern struct mutex graft_master_lock; /* kernel/door.c */
-static int show(struct drm_client_dev *c)
+static bool alone; /* the card couldn't feed them all */
+static int all_screens(struct drm_client_dev *c, bool on)
 {
-	int err;
+	struct drm_mode_set *first = &c->modesets[0], *set;
+	struct { struct drm_display_mode *mode; size_t n; } kept[8] = { };
+	int i, err;
+
 	mutex_lock(&graft_master_lock);
-	err = drm_client_modeset_commit(c);
+again:
+	mutex_lock(&c->modeset_mutex);
+	for (i = 1, set = first + 1; set->crtc && i < ARRAY_SIZE(kept); i++, set++) {
+		struct drm_display_mode *m, *same = NULL;
+		kept[i].mode = set->mode; kept[i].n = set->num_connectors;
+		if (set->num_connectors && first->fb && first->mode && !alone) {
+			mutex_lock(&c->dev->mode_config.mutex);
+			list_for_each_entry(m, &set->connectors[0]->modes, head)
+				if (m->hdisplay == first->mode->hdisplay && m->vdisplay == first->mode->vdisplay) { same = drm_mode_duplicate(c->dev, m); break; }
+			mutex_unlock(&c->dev->mode_config.mutex);
+		}
+		set->mode = same;
+		set->fb = same ? first->fb : NULL;
+		set->x = set->y = 0;
+		if (!same) set->num_connectors = 0;
+	}
+	mutex_unlock(&c->modeset_mutex);
+	err = on ? drm_client_modeset_commit(c) : drm_client_modeset_dpms(c, DRM_MODE_DPMS_OFF);
+	mutex_lock(&c->modeset_mutex);
+	for (i = 1, set = first + 1; set->crtc && i < ARRAY_SIZE(kept); i++, set++) {
+		if (set->mode) drm_mode_destroy(c->dev, set->mode);
+		set->mode = kept[i].mode; set->num_connectors = kept[i].n; set->fb = NULL;
+	}
+	mutex_unlock(&c->modeset_mutex);
+	if (err && on && !alone && first[1].crtc && first[1].num_connectors) { alone = true; goto again; }
 	mutex_unlock(&graft_master_lock);
 	return err;
 }
+static int show(struct drm_client_dev *c) { return all_screens(c, true); }
 
 /* For drivers whose picture isn't one piece of real memory: a place in our own addresses to draw to. A family may know better */
 __weak int graft_picture_map(struct drm_client_buffer *b, struct iosys_map *map) { return drm_client_buffer_vmap(b, map); }
-__weak void graft_picture_unmap(struct drm_client_buffer *b) { drm_client_buffer_vunmap(b); }
+__weak void graft_picture_unmap(struct drm_client_buffer *b, struct iosys_map *map) { drm_client_buffer_vunmap(b); }
 /* Bytes from one line to the next */
 __weak u32 graft_picture_pitch(u32 width) { return width * 4; }
 
@@ -193,7 +226,7 @@ BORDER int kpi_drm_set_mode(void *kpi, h_u32 width, h_u32 height, h_u32 bpp, str
 BORDER void kpi_drm_off(void *kpi)
 {
 	struct card *c = kpi;
-	drm_client_modeset_dpms(&c->client, DRM_MODE_DPMS_OFF);
+	if (c->fb) all_screens(&c->client, false);
 }
 
 /*
@@ -247,7 +280,7 @@ void graft_card_leaves(struct pci_dev *p)
 	if (!c || c->pci != p) return;
 	shown = NULL;
 	kpi_drm_off(c);
-	if (!iosys_map_is_null(&c->map)) graft_picture_unmap(c->mem);
+	if (!iosys_map_is_null(&c->map)) graft_picture_unmap(c->mem, &c->map);
 	if (c->fb) { drm_framebuffer_put(c->fb); drm_mode_rmfb(c->drm, c->fb_id, c->client.file); }
 	if (c->mem) drm_client_buffer_delete(c->mem);
 	mutex_lock(&c->drm->clientlist_mutex);
