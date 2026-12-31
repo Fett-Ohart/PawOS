@@ -44,6 +44,12 @@ typedef struct _DEVINSTDATA
 #define WM_SEARCH_FINISHED  (WM_USER + 10)
 #define WM_INSTALL_FINISHED (WM_USER + 11)
 
+/* notice.c */
+
+VOID
+ShowDeviceNotice(
+    _In_ PDEVINSTDATA DevInstData);
+
 /* newdev.c */
 
 BOOL
