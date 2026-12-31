@@ -301,7 +301,8 @@ AcceptExReceiveComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
     ASSERT(FCB->ReceiveIrp.InFlightRequest == Irp);
     ASSERT(FCB->AcceptIrp != NULL);
     FCB->ReceiveIrp.InFlightRequest = NULL;
-    FCB->SharedData.State = SOCKET_STATE_CONNECTED;
+    if (FCB->SharedData.State != SOCKET_STATE_CLOSED)
+        FCB->SharedData.State = SOCKET_STATE_CONNECTED;
 
     /* Complete the AcceptEx IRP as the data has been received */
     MmUnlockPages((PMDL)FCB->AcceptIrp->Tail.Overlay.DriverContext[3]);
@@ -314,8 +315,17 @@ AcceptExReceiveComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
     IoCompleteRequest(FCB->AcceptIrp, IO_NETWORK_INCREMENT);
     FCB->AcceptIrp = NULL;
 
-    /* Continue receive activity */
-    ReceiveActivity(FCB, NULL);
+    /* Continue receive activity. These bytes went straight to the program, so
+     * the socket's own buffer is still empty, but it has to ask for the next ones */
+    if (FCB->SharedData.State != SOCKET_STATE_CLOSED)
+    {
+        if (Irp->IoStatus.Status == STATUS_SUCCESS && Irp->IoStatus.Information != 0)
+            RefillSocketBuffer(FCB);
+        else
+            HandleReceiveComplete(FCB, Irp->IoStatus.Status, 0);
+
+        ReceiveActivity(FCB, NULL);
+    }
 
     SocketStateUnlock(FCB);
 
@@ -867,6 +877,29 @@ AfdPacketSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     if( !(RecvReq = LockRequest( Irp, IrpSp, FALSE, &LockMode )) )
         return UnlockAndMaybeComplete(FCB, STATUS_NO_MEMORY, Irp, 0);
+
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        PAFD_RECV_INFO_UDP32 RecvReq32 = (PAFD_RECV_INFO_UDP32)RecvReq;
+
+        RecvReq = ExAllocatePoolWithTag(NonPagedPool,
+                                        sizeof(*RecvReq),
+                                        TAG_AFD_DATA_BUFFER);
+        if (!RecvReq)
+            return UnlockAndMaybeComplete(FCB, STATUS_NO_MEMORY, Irp, 0);
+
+        RecvReq->BufferArray   = UlongToPtr(RecvReq32->BufferArray);
+        RecvReq->BufferCount   = RecvReq32->BufferCount;
+        RecvReq->AfdFlags      = RecvReq32->AfdFlags;
+        RecvReq->TdiFlags      = RecvReq32->TdiFlags;
+        RecvReq->Address       = UlongToPtr(RecvReq32->Address);
+        RecvReq->AddressLength = UlongToPtr(RecvReq32->AddressLength);
+
+        Irp->Tail.Overlay.DriverContext[0] = RecvReq;
+        ExFreePoolWithTag(RecvReq32, TAG_AFD_DATA_BUFFER);
+    }
+#endif
 
     AFD_DbgPrint(MID_TRACE,("Recv flags %x\n", RecvReq->AfdFlags));
 

@@ -8,8 +8,8 @@ State: December 31, 2026. "Seen" means tried in PawOS. "Read" means looked up in
 |---|---|---|
 | 1. `SteamSetup.exe` runs (32-bit) | seen: runs to its last page on an installed PawOS | done |
 | 2. `Steam.exe` starts and updates itself (about 66 64-bit and 29 32-bit files) | seen: both rounds of updates install, then the newest 64-bit version starts by itself | done, bugs of ours on the way, see "What stopped Steam" |
-| 3. The client itself | seen: starts, its window shows the loading picture | everything after that is drawn by the web browser of step 4 |
-| 4. The built-in web browser (Chromium, `steamwebhelper.exe`), which draws nearly everything | seen: its main process and the locked-down drawing, network and storage helpers start; no page shown yet | see "What stopped the web browser" |
+| 3. The client itself | seen: starts, shows its loading picture, talks to its own web page | everything after that is drawn by the web browser of step 4 |
+| 4. The built-in web browser (Chromium, `steamwebhelper.exe`), which draws nearly everything | seen: the window "Sign in to Steam" opens and moves, with "Waiting for network" in it. The name and password boxes are not seen yet | see "What stopped the web browser" |
 | 5. Signing in, buying, downloading 50 GB or more | **the owner's own step, on their own account** | needs a drive that holds up under long writing. FAT32 can't hold files over 4 GB, so NTFS or Btrfs |
 | 6. Steam's service (`SteamService.exe`, 32-bit) | seen: installs and starts | it crashed on `CloseTrace`, fixed |
 
@@ -68,6 +68,27 @@ When a 64-bit program crashes, the debug log now also lists the likely callers (
 `tests/tokencheck.c` makes the two kinds of token and starts a child with each: 0 wrong in 64-bit and in 32-bit.
 
 In the sandbox where this was tested all secure traffic is re-signed by a gateway, so its certificate was added to the test VM by hand. A normal PC doesn't need that.
+
+**The page and the client couldn't talk (all fixed, tests `acceptex`, `bigsend`, `cbwalk`):**
+
+- `AcceptEx` gave back addresses with a length of 131086 instead of 16, didn't notice a caller who was already waiting, and the new socket refused options after `SO_UPDATE_ACCEPT_CONTEXT`. Steam showed "Transport Error 0x3000".
+- The window callback path blanked a thread's working registers (rbx, rbp, rsi, rdi, r12 to r15) while the program's own code ran inside it. A debugger or a profiler that walks the stack from there ends at address 0. Chromium has such a profiler and crashed at random.
+- AFD cut every overlapped send off at its 8 KB window and reported it as finished. The first long answer of the client (names of all gamepad buttons) never arrived whole, and the page waited for it for ever. A send now stays in line until all of it went through the window. The pieces are sent in a loop: on one PC each is done before the call returns, and nesting them used up the kernel stack.
+
+**"Connected, but no internet" (fixed, test `netadapt`):**
+
+- `GetAdaptersAddresses` never listed the router. Windows' network list calls a PC without one "local network only", and so did ours, to every program that asked.
+- A connected UDP socket gave 0.0.0.0 as its own address, the list of own addresses held only 0.0.0.0, and asking "which address would I use to get there" wasn't there.
+
+**Several cores (all fixed):** what stopped or slowed Steam with four processors.
+
+- TCP/IP used two locks in opposite orders when it put packets together, for every packet that came in. Two processors could each hold what the other wanted, and all downloads stopped. An entry could also be freed while another processor still used it. There is one lock now, and a packet in one piece doesn't touch the list at all.
+- e1000 and NDIS assumed that sending and "that packet is out" never happen at the same moment. The ring of the card could count as full for ever, and a waiting packet could miss its last wake-up call.
+- Dropping a view of a file stopped all processors once per page, also for pages that were never used. It is one stop for 32 pages now (test `viewstress`: 125 rounds before, 393 after).
+- `SetThreadDpiAwarenessContext` was an empty stub that wrote to the debug log. Chromium calls it around each picture: 170 lines a second, and each line stops all processors.
+- The debugger could wait for a lock whose owner it had frozen itself, and the start of the system hung.
+
+Pausing a thread and reading its registers is fine (test `pausestress`: as fast as Wine). When every processor is busy it can take seconds, though: a paused thread waits in line like any other.
 
 ### What the client's files ask for
 

@@ -70,6 +70,7 @@ BEGIN
     PUSHBUTTON "&Criar", IDC_PARTCREATE, 7, 122, 50, 14
     PUSHBUTTON "&Formatar", IDC_PARTFORMAT, 7, 122, 50, 14 // NOTE: At same position as IDC_PARTCREATE
     PUSHBUTTON "&Apagar", IDC_PARTDELETE, 63, 122, 50, 14
+    PUSHBUTTON "&Team Up...", IDC_TEAMUP, 119, 122, 50, 14
     PUSHBUTTON "Con&troladores", IDC_DEVICEDRIVER, 174, 122, 50, 14, WS_DISABLED
     PUSHBUTTON "&Opções avançadas...", IDC_PARTMOREOPTS, 230, 122, 80, 14
     // LTEXT "Clique em Avançar para verificar o sumário.", IDC_STATIC, 7, 128, 277, 8

@@ -268,7 +268,10 @@ KiSwapContextResume(
        __writemsr(MSR_GS_SWAP, (ULONG64)NewThread->Teb);
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-       PEPROCESS ENewProcess = (PEPROCESS)NewProcess;
+       /* The process the thread belongs to, not the one it may be attached to
+          right now: it goes back to its own user mode without another switch,
+          and FS would still point at the TEB of whoever ran here before. */
+       PEPROCESS ENewProcess = (PEPROCESS)NewThread->Process;
 
        if (ENewProcess->Wow64Process != NULL)
        {

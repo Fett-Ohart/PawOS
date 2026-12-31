@@ -7,7 +7,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 | `theme` | The themes in `media/themes`: `python3 make_theme.py moon-glass` (dark, thin bars, round buttons, drawn by `glass.py`) and `python3 make_theme.py midnight-rune` (light) |
 | `boot` | The loading, shutdown and setup text screens in `ntoskrnl/inbv/resources`: `python3 make_boot.py` |
 | `shell` | `python3 make_shell.py`: the banner beside the classic Start menu and the user's paw picture. `python3 make_toolbars.py`: the pictures on toolbar buttons |
-| `logos` | The PawOS name and badge in dialogs: "Please wait", log on, shut down, About, the live CD window, Setup: `python3 make_logos.py` |
+| `logos` | The PawOS name and badge in dialogs: "Please wait", log on, shut down, log off, About, the live CD window, Setup: `python3 make_logos.py`. The pictures of the installer and the other wizards: `python3 make_wizards.py` |
 | `wallpaper` | The wallpapers, always on the CD. `src` has the scripts that drew them (Blender's `bpy`, numpy, Pillow, scipy) |
 | `names` | Puts "PawOS" where people read ReactOS: `python3 rename.py`, after every merge from ReactOS |
 | `icons` | The system's icons. `render.py` draws the pictures in 3D (Blender's `bpy`), `icons.txt` says which picture goes on which icon, `python3 make_icons.py` puts them there |
@@ -18,6 +18,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 
 [MULTICORE.md](MULTICORE.md) is about something else: running on several processor cores.
 [LAPTOPS.md](LAPTOPS.md) is about touchpads, batteries and what else laptops need.
+[DRIVES.md](DRIVES.md) is about something else: several drives that work as one.
 
 The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.
 After changing a picture, touch the `.rc` file that names it, or the build keeps the old one.
@@ -54,7 +55,7 @@ the loading screen is silent. The start-up never waits for it. The boot option `
 ## The Start menu
 
 `base/shell/explorer/pawstart.cpp` is the two column menu: programs on the left (the ones kept there, then the ones
-used most), places on the right, and typing searches the programs. Right click a program to keep it or take it off.
+used most), places on the right, and typing searches the programs and, through PawKit, the files. Right click a program to keep it or take it off.
 The frosted glass is a blurred copy of the screen behind the menu. The colors come from the theme. The classic menu is
 still there: right click the taskbar, Properties, Start Menu.
 

@@ -1,0 +1,26 @@
+/* The "Team up drives" window, see teamdlg.h */
+#include <driveteam/teamdlg.h>
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_DRIVETEAM DIALOGEX 0, 0, 300, 232
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Team Up Drives"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "&Tick the drives that should work together as one:", -1, 7, 7, 286, 9
+    CONTROL "", IDC_TEAM_DRIVES, "SysListView32", WS_BORDER | WS_TABSTOP | LVS_REPORT | LVS_NOSORTHEADER | LVS_SHOWSELALWAYS, 7, 18, 286, 64
+    GROUPBOX "What matters most?", -1, 7, 87, 286, 82
+    AUTORADIOBUTTON "&Safe", IDC_TEAM_SAFE, 14, 99, 70, 10, WS_GROUP | WS_TABSTOP
+    LTEXT "Everything is kept twice. If one drive dies, nothing is lost.", -1, 88, 100, 198, 9
+    AUTORADIOBUTTON "&Fast", IDC_TEAM_FAST, 14, 116, 70, 10
+    LTEXT "All drives work at the same time. If one drive dies, everything is lost.", -1, 88, 117, 198, 17
+    AUTORADIOBUTTON "&One big drive", IDC_TEAM_BIG, 14, 139, 70, 10
+    LTEXT "Adds up the room of all drives, whatever their sizes. If one drive dies, everything is lost.", -1, 88, 140, 198, 17
+    LTEXT "&Name:", -1, 7, 177, 28, 9
+    EDITTEXT IDC_TEAM_NAME, 36, 175, 90, 13, ES_AUTOHSCROLL | WS_GROUP
+    LTEXT "", IDC_TEAM_ROOM, 138, 177, 155, 9
+    LTEXT "", IDC_TEAM_HINT, 7, 193, 286, 9
+    DEFPUSHBUTTON "&Team Up...", IDOK, 176, 211, 56, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 237, 211, 56, 14
+END

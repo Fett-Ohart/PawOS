@@ -28,6 +28,8 @@ list(APPEND SOURCE
     globalfoldersettings.cpp
     internettoolbar.cpp
     parsecmdline.cpp
+    pawtabs.cpp
+    pawtabs.h
     regtreeoptions.cpp
     settings.cpp
     shellbrowser.cpp
@@ -38,7 +40,8 @@ list(APPEND SOURCE
     CUserAssist.h)
 
 list(APPEND PCH_SKIP_SOURCE
-    dllinstall.c)
+    dllinstall.c
+    ${REACTOS_SOURCE_DIR}/base/applications/pawkit/canvas.cpp)
 
 add_library(browseui MODULE
     ${SOURCE}

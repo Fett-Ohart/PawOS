@@ -331,17 +331,7 @@ ProRequest(
 
   MacBlock->Binding = &AdapterBinding->NdisOpenBlock;
 
-#if WORKER_TEST
-  MiniQueueWorkItem(Adapter, NdisWorkItemRequest, NdisRequest, FALSE);
-  return NDIS_STATUS_PENDING;
-#else
-  if (MiniIsBusy(Adapter, NdisWorkItemRequest)) {
-      MiniQueueWorkItem(Adapter, NdisWorkItemRequest, NdisRequest, FALSE);
-      return NDIS_STATUS_PENDING;
-  }
-
   return MiniDoRequest(Adapter, NdisRequest);
-#endif
 }
 
 
@@ -394,6 +384,7 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
 #else
    KIRQL RaiseOldIrql;
    NDIS_STATUS NdisStatus;
+   LONG SendsDone;
 
    NDIS_DbgPrint(MAX_TRACE, ("Called.\n"));
 
@@ -406,10 +397,12 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
        return Ndis6TxSendPacket(Adapter, Packet);
    }
 
+   SendsDone = InterlockedCompareExchange(&Adapter->SendsDone, 0, 0);
+
    if(MiniIsBusy(Adapter, NdisWorkItemSend)) {
       NDIS_DbgPrint(MID_TRACE, ("Busy: NdisWorkItemSend.\n"));
 
-      MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, FALSE);
+      MiniQueueSend(Adapter, Packet, FALSE, SendsDone);
       return NDIS_STATUS_PENDING;
    }
 
@@ -433,13 +426,13 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
                (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.SendPacketsHandler)(
                 Adapter->NdisMiniportBlock.MiniportAdapterContext, &Packet, 1);
             }
-            KeLowerIrql(RaiseOldIrql);
 
             NdisStatus = NDIS_GET_PACKET_STATUS(Packet);
             if (NdisStatus == NDIS_STATUS_RESOURCES) {
-                MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, TRUE);
+                MiniQueueSend(Adapter, Packet, TRUE, SendsDone);
                 NdisStatus = NDIS_STATUS_PENDING;
             }
+            KeLowerIrql(RaiseOldIrql);
         }
 
         if (NdisStatus != NDIS_STATUS_PENDING) {
@@ -461,12 +454,12 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
             NdisStatus = (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.SendHandler)(
                           Adapter->NdisMiniportBlock.MiniportAdapterContext, Packet, Packet->Private.Flags);
             NDIS_DbgPrint(MAX_TRACE, ("back from miniport's send handler\n"));
-            KeLowerIrql(RaiseOldIrql);
 
             if (NdisStatus == NDIS_STATUS_RESOURCES) {
-                MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, TRUE);
+                MiniQueueSend(Adapter, Packet, TRUE, SendsDone);
                 NdisStatus = NDIS_STATUS_PENDING;
             }
+            KeLowerIrql(RaiseOldIrql);
         }
 
         if (NdisStatus != NDIS_STATUS_PENDING) {

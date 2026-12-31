@@ -352,10 +352,21 @@ MmDeleteVirtualMappingEx(
          * processor shootdown itself, after it has unmapped the whole run, and
          * here only needs the cheap local invalidation.
          */
-        if (BroadcastTlb)
+        if (OldPte.u.Long == 0)
+        {
+            /* Nothing was mapped here, so no processor can have it cached.
+             * Most of a large view is never touched: don't stop all
+             * processors for each of those pages. */
+            NOTHING;
+        }
+        else if (BroadcastTlb)
+        {
             MiInvalidateTlbEntryAllProcessors(Address);
+        }
         else
+        {
             KeInvalidateTlbEntry(Address);
+        }
 
         if (OldPte.u.Long != 0)
         {

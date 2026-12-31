@@ -108,6 +108,7 @@ typedef struct _LOGICAL_ADAPTER
     PVOID                       WdfReserved[4];         /* NdisGetDeviceReservedExtension area
                                                            (NDIS-WDF miniports stash their
                                                            framework context here) */
+    volatile LONG               SendsDone;              /* Counts finished sends, see MiniQueueSend */
 } LOGICAL_ADAPTER, *PLOGICAL_ADAPTER;
 
 #define GET_LOGICAL_ADAPTER(Handle)((PLOGICAL_ADAPTER)Handle)
@@ -193,6 +194,13 @@ MiniSendComplete(
     IN  NDIS_HANDLE     MiniportAdapterHandle,
     IN  PNDIS_PACKET    Packet,
     IN  NDIS_STATUS     Status);
+
+VOID
+MiniQueueSend(
+    PLOGICAL_ADAPTER Adapter,
+    PNDIS_PACKET Packet,
+    BOOLEAN Top,
+    LONG SendsDone);
 
 BOOLEAN
 MiniIsBusy(

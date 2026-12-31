@@ -1759,6 +1759,18 @@ NTSTATUS DispTdiSetInformationEx(
     Request.RequestNotifyObject = NULL;
     Request.RequestContext      = NULL;
 
+    /* Asked through a connection's own file: that is the connection that is
+     * meant, no need to find it by its entity */
+    if ((ULONG_PTR)IrpSp->FileObject->FsContext2 == TDI_CONNECTION_FILE &&
+        Info->ID.toi_class == INFO_CLASS_PROTOCOL &&
+        Info->ID.toi_type == INFO_TYPE_CONNECTION)
+    {
+        return SetConnectionInfo(&Info->ID,
+                                 (PCONNECTION_ENDPOINT)TranContext->Handle.ConnectionContext,
+                                 &Info->Buffer,
+                                 Info->BufferSize);
+    }
+
     Status = InfoTdiSetInformationEx(&Request, &Info->ID,
             &Info->Buffer, Info->BufferSize);
 

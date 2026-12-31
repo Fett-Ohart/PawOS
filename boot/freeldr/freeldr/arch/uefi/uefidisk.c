@@ -576,6 +576,7 @@ UefiGetBootPartitionEntry(
         EntriesPerBlock = BlockSize / GptHeader.SizeOfPartitionEntry;
 
         /* Iterate through GPT partition entries */
+        ULONG UsedEntries = 0;
         for (ULONG i = 0; i < GptHeader.NumberOfPartitionEntries; i++)
         {
             ULONGLONG EntryLba = GptHeader.PartitionEntryLba + (i / EntriesPerBlock);
@@ -597,6 +598,7 @@ UefiGetBootPartitionEntry(
             /* Skip unused partitions */
             if (RtlEqualMemory(&GptEntry.PartitionTypeGuid, &UnusedGuid, sizeof(UnusedGuid)))
                 continue;
+            ++UsedEntries;
 
             /* Calculate partition size in blocks */
             ULONGLONG PartitionSizeBlocks = GptEntry.EndingLba - GptEntry.StartingLba + 1;
@@ -613,7 +615,7 @@ UefiGetBootPartitionEntry(
                 TRACE("Found matching GPT partition %lu: Size matches (%llu blocks)\n",
                       i + 1, BootPartitionSize);
 
-                *BootPartition = i + 1; /* GPT partitions are 1-indexed */
+                *BootPartition = UsedEntries; /* See DiskGetGptPartitionEntry() */
 
                 /* Convert GPT entry to standard-style entry */
                 if (PartitionEntry)
@@ -1056,10 +1058,56 @@ GetHarddiskInformation(
     TRACE("Identifier: %s\n", Identifier);
 }
 
+/**
+ * @brief
+ * Tells whether the partition behind one handle lies on the disk behind another
+ * one: the device path of a partition starts with the device path of its disk.
+ **/
+static
+BOOLEAN
+UefiIsParentDisk(
+    _In_ EFI_HANDLE Disk,
+    _In_ EFI_HANDLE Partition)
+{
+    EFI_GUID DevicePathGuid = EFI_DEVICE_PATH_PROTOCOL_GUID;
+    EFI_DEVICE_PATH_PROTOCOL *DiskPath = NULL, *PartPath = NULL;
+    EFI_STATUS Status;
+    ULONG Length;
+
+    if (Disk == Partition)
+        return TRUE;
+
+    Status = GlobalSystemTable->BootServices->HandleProtocol(Disk, &DevicePathGuid, (VOID**)&DiskPath);
+    if (EFI_ERROR(Status) || !DiskPath)
+        return FALSE;
+    Status = GlobalSystemTable->BootServices->HandleProtocol(Partition, &DevicePathGuid, (VOID**)&PartPath);
+    if (EFI_ERROR(Status) || !PartPath)
+        return FALSE;
+
+    while (!IsDevicePathEnd(DiskPath))
+    {
+        Length = (ULONG)DevicePathNodeLength(DiskPath);
+        if (Length < sizeof(EFI_DEVICE_PATH_PROTOCOL) ||
+            IsDevicePathEnd(PartPath) ||
+            Length != DevicePathNodeLength(PartPath) ||
+            !RtlEqualMemory(DiskPath, PartPath, Length))
+        {
+            return FALSE;
+        }
+        DiskPath = NextDevicePathNode(DiskPath);
+        PartPath = NextDevicePathNode(PartPath);
+    }
+
+    /* What follows has to be the partition */
+    return !IsDevicePathEnd(PartPath);
+}
+
 static
 VOID
 UefiSetupBlockDevices(VOID)
 {
+    BOOLEAN KnownParent = FALSE;
+    ULONG Pass;
     ULONG BlockDeviceIndex;
     ULONG SystemHandleCount;
     EFI_STATUS Status;
@@ -1154,10 +1202,20 @@ UefiSetupBlockDevices(VOID)
         }
     }
 
-    /* Step 6: Enumerate root block devices (skip logical partitions) */
+    /*
+     * Step 6: Enumerate root block devices (skip logical partitions).
+     *
+     * The order in which the firmware lists its disks changes as disks and
+     * discs come and go. Do as a BIOS does: the disk we boot from is always the
+     * first one. This is what makes "rdisk(0)" in freeldr.ini reliable.
+     */
     BlockDeviceIndex = 0;
+    for (Pass = 0; Pass < 2; Pass++)
     for (i = 0; i < SystemHandleCount; i++)
     {
+        if (UefiIsParentDisk(handles[i], PublicBootHandle) != (Pass == 0))
+            continue;
+
         Status = GlobalSystemTable->BootServices->HandleProtocol(
             handles[i],
             &BlockIoGuid,
@@ -1216,8 +1274,9 @@ UefiSetupBlockDevices(VOID)
         /* Check if this root device contains the boot partition */
         /* If boot handle is a logical partition, we need to find which root device it belongs to */
         /* For now, if boot handle index matches, mark it as boot device */
-        if (i == UefiBootRootIndex)
+        if (Pass == 0)
         {
+            KnownParent = TRUE;
             InternalUefiDisk[BlockDeviceIndex].IsThisTheBootDrive = TRUE;
             PublicBootArcDisk = BlockDeviceIndex;
             TRACE("Boot device is at ARC drive index %lu (root device)\n", BlockDeviceIndex);
@@ -1240,7 +1299,7 @@ UefiSetupBlockDevices(VOID)
     }
 
     /* Step 7: If boot handle was a logical partition, find its parent root device */
-    if (UefiBootRootIndex < HandleCount)
+    if (!KnownParent && UefiBootRootIndex < HandleCount)
     {
         Status = GlobalSystemTable->BootServices->HandleProtocol(
             handles[UefiBootRootIndex],
@@ -1344,6 +1403,55 @@ UefiSetupBlockDevices(VOID)
     }
 
     TRACE("Found %lu root block devices\n", PcBiosDiskCount);
+}
+
+/**
+ * @brief
+ * The firmware numbers partitions by their place in the GPT, holes included;
+ * translate that to our numbers, see DiskGetGptPartitionEntry().
+ **/
+static
+ULONG
+UefiGptEntryToPartition(
+    _In_ UCHAR DriveNumber,
+    _In_ ULONG EntryNumber)
+{
+    GPT_TABLE_HEADER GptHeader;
+    GPT_PARTITION_ENTRY GptEntry;
+    EFI_GUID UnusedGuid = EFI_PART_TYPE_UNUSED_GUID;
+    EFI_BLOCK_IO* BlockIo;
+    EFI_STATUS Status;
+    ULONG i, EntriesPerBlock, Partition = 0;
+
+    if (!DiskReadGptHeader(DriveNumber, &GptHeader))
+        return EntryNumber; /* MBR */
+
+    Status = GlobalSystemTable->BootServices->HandleProtocol(
+        InternalUefiDisk[DriveNumber - FIRST_BIOS_DISK].Handle, &BlockIoGuid, (VOID**)&BlockIo);
+    if (EFI_ERROR(Status) || !BlockIo ||
+        GptHeader.SizeOfPartitionEntry < sizeof(GptEntry) ||
+        GptHeader.SizeOfPartitionEntry > BlockIo->Media->BlockSize)
+    {
+        return EntryNumber;
+    }
+    EntriesPerBlock = BlockIo->Media->BlockSize / GptHeader.SizeOfPartitionEntry;
+
+    for (i = 0; i < EntryNumber && i < GptHeader.NumberOfPartitionEntries; i++)
+    {
+        if ((i % EntriesPerBlock == 0) &&
+            !UefiDiskReadLogicalSectors(DriveNumber, GptHeader.PartitionEntryLba + i / EntriesPerBlock,
+                                        1, DiskReadBuffer))
+        {
+            return EntryNumber;
+        }
+        RtlCopyMemory(&GptEntry,
+                      (PUCHAR)DiskReadBuffer + (i % EntriesPerBlock) * GptHeader.SizeOfPartitionEntry,
+                      sizeof(GptEntry));
+        if (!RtlEqualMemory(&GptEntry.PartitionTypeGuid, &UnusedGuid, sizeof(UnusedGuid)))
+            Partition++;
+    }
+
+    return (Partition ? Partition : EntryNumber);
 }
 
 static
@@ -1459,7 +1567,7 @@ UefiSetBootpath(VOID)
                         (DevicePathSubType(Node) == MEDIA_HARDDRIVE_DP))
                     {
                         HdNode = (HARDDRIVE_DEVICE_PATH*)Node;
-                        BootPartition = HdNode->PartitionNumber;
+                        BootPartition = UefiGptEntryToPartition(FrldrBootDrive, HdNode->PartitionNumber);
                         TRACE("Found partition number %lu from device path\n", BootPartition);
                         break;
                     }

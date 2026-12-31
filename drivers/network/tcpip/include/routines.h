@@ -7,7 +7,7 @@
 
 #pragma once
 
-UINT Random(VOID);
+USHORT NextDatagramId(VOID);
 
 UINT CopyBufferToBufferChain(
     PNDIS_BUFFER DstBuffer,

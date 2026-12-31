@@ -74,6 +74,7 @@ BEGIN
     PUSHBUTTON "&Utwórz", IDC_PARTCREATE, 7, 122, 50, 14
     PUSHBUTTON "&Format", IDC_PARTFORMAT, 7, 122, 50, 14 // NOTE: At same position as IDC_PARTCREATE
     PUSHBUTTON "U&suń", IDC_PARTDELETE, 63, 122, 50, 14
+    PUSHBUTTON "&Team Up...", IDC_TEAMUP, 119, 122, 50, 14
     PUSHBUTTON "S&terownik", IDC_DEVICEDRIVER, 169, 122, 50, 14, WS_DISABLED
     PUSHBUTTON "&Opcje zaawansowane...", IDC_PARTMOREOPTS, 225, 122, 86, 14
     // LTEXT "Kliknij Dalej, aby rozpocząć proces instalacji.", IDC_STATIC, 7, 128, 277, 8

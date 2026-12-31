@@ -23,7 +23,12 @@ static NTSTATUS SatisfyAccept(PAFD_DEVICE_EXTENSION DeviceExt,
     UNREFERENCED_PARAMETER(DeviceExt);
 
     if (!SocketAcquireStateLock(FCB))
+    {
+        /* SatisfySuperAccept completes the IRP itself */
+        if (SuperAccept)
+            return STATUS_FILE_CLOSED;
         return LostSocket( Irp );
+    }
 
     /* Transfer the connection to the new socket, launch the opening read */
     AFD_DbgPrint(MID_TRACE,("Completing a real accept (FCB %p)\n", FCB));
@@ -101,12 +106,17 @@ static NTSTATUS SatisfySuperAccept(PAFD_FCB FCB, PIRP Irp, PAFD_TDI_OBJECT_QELT 
     PAFD_SUPER_ACCEPT_INFO AcceptInfo = (PAFD_SUPER_ACCEPT_INFO)Irp->Tail.Overlay.DriverContext[0]; /* LockRequest stores the request in index 0 */
     PAFD_FCB FCB2 = NewFileObject->FsContext;
     NTSTATUS Status = SatisfyAccept(NULL, Irp, NewFileObject, Qelt, TRUE);
-    
-    ObDereferenceObject(NewFileObject);
+
     Irp->Tail.Overlay.DriverContext[2] = NULL;
 
     BYTE *BufferPtr = MmGetSystemAddressForMdlSafe((PMDL)Irp->Tail.Overlay.DriverContext[3], NormalPagePriority);
+    BYTE *DataPtr = BufferPtr;
     if (!BufferPtr)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto end;
+    }
+    if (!NT_SUCCESS(Status))
         goto end;
 
     /* Query TCPIP to find the local address of the socket */
@@ -145,19 +155,28 @@ static NTSTATUS SatisfySuperAccept(PAFD_FCB FCB, PIRP Irp, PAFD_TDI_OBJECT_QELT 
     if (!NT_SUCCESS(Status))
         goto end;
 
-    /* Write the local address */
-    LONG LocalAddressLength = min(AcceptInfo->LocalAddressLength, Buffer->Address.Address->AddressLength);
+    /* Write the local address. AddressLength doesn't count the address family in
+     * front of it, but the length of a sockaddr does. The last two bytes of the
+     * room for each address hold its length */
+    LONG LocalAddressLength = Buffer->Address.Address->AddressLength + sizeof(USHORT);
     BufferPtr += AcceptInfo->ReceiveDataLength;
-    RtlCopyMemory(BufferPtr, &Buffer->Address.Address->AddressType, LocalAddressLength);
-    *(USHORT *)(BufferPtr + AcceptInfo->LocalAddressLength - sizeof(USHORT)) = LocalAddressLength;
+    if (AcceptInfo->LocalAddressLength >= sizeof(USHORT))
+    {
+        LocalAddressLength = min(AcceptInfo->LocalAddressLength - sizeof(USHORT), LocalAddressLength);
+        RtlCopyMemory(BufferPtr, &Buffer->Address.Address->AddressType, LocalAddressLength);
+        *(UNALIGNED USHORT *)(BufferPtr + AcceptInfo->LocalAddressLength - sizeof(USHORT)) = LocalAddressLength;
+    }
     ExFreePool(Buffer);
 
     /* Write the remote address*/
-    LONG RemoteAddressLength = min(AcceptInfo->RemoteAddressLength, RemoteAddress->Address[0].AddressLength);
+    LONG RemoteAddressLength = RemoteAddress->Address[0].AddressLength + sizeof(USHORT);
     BufferPtr += AcceptInfo->LocalAddressLength;
-    RtlCopyMemory(BufferPtr, &RemoteAddress->Address[0].AddressType, RemoteAddressLength);
-
-    *(USHORT *)(BufferPtr + AcceptInfo->RemoteAddressLength - sizeof(USHORT)) = RemoteAddressLength;
+    if (AcceptInfo->RemoteAddressLength >= sizeof(USHORT))
+    {
+        RemoteAddressLength = min(AcceptInfo->RemoteAddressLength - sizeof(USHORT), RemoteAddressLength);
+        RtlCopyMemory(BufferPtr, &RemoteAddress->Address[0].AddressType, RemoteAddressLength);
+        *(UNALIGNED USHORT *)(BufferPtr + AcceptInfo->RemoteAddressLength - sizeof(USHORT)) = RemoteAddressLength;
+    }
 
     if (AcceptInfo->ReceiveDataLength)
     {
@@ -166,13 +185,14 @@ static NTSTATUS SatisfySuperAccept(PAFD_FCB FCB, PIRP Irp, PAFD_TDI_OBJECT_QELT 
 
         Status = TdiReceive(&FCB2->ReceiveIrp.InFlightRequest,
                             FCB2->Connection.Object, TDI_RECEIVE_NORMAL,
-                            (PCHAR)BufferPtr,
+                            (PCHAR)DataPtr, /* The data comes first in the buffer */
                             AcceptInfo->ReceiveDataLength,
                             AcceptExReceiveComplete,
                             FCB2);
 
         if (Status == STATUS_PENDING)
             Status = STATUS_SUCCESS;
+        ObDereferenceObject(NewFileObject);
         return Status;
     }
     else
@@ -209,8 +229,15 @@ end:
     if( Irp->MdlAddress ) UnlockRequest( Irp, IoGetCurrentIrpStackLocation( Irp ) );
     (void)IoSetCancelRoutine(Irp, NULL);
     IoCompleteRequest( Irp, IO_NETWORK_INCREMENT );
+    ObDereferenceObject(NewFileObject);
 
     return STATUS_SUCCESS;
+}
+
+static VOID FreePendingConnection(PAFD_TDI_OBJECT_QELT Qelt)
+{
+    ExFreePoolWithTag(Qelt->ConnInfo, TAG_AFD_TDI_CONNECTION_INFORMATION);
+    ExFreePoolWithTag(Qelt, TAG_AFD_ACCEPT_QUEUE);
 }
 
 static IO_COMPLETION_ROUTINE ListenComplete;
@@ -359,6 +386,7 @@ static NTSTATUS NTAPI ListenComplete( PDEVICE_OBJECT DeviceObject,
         {
             RemoveEntryList(PendingConn);
             SatisfySuperAccept(FCB, PendingIrpPtr, ConnectionData);
+            FreePendingConnection(ConnectionData);
         }
         else
         {
@@ -685,6 +713,24 @@ NTSTATUS AfdSuperAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     
     /* Proceed later in SatisfyAcceptEx */
     SocketStateUnlock(Fcb2);
+
+    /* Somebody may be waiting already. The next ListenComplete only comes with
+     * the next caller, so take this one now */
+    if (!IsListEmpty(&Fcb->PendingConnections))
+    {
+        PLIST_ENTRY PendingConn = RemoveHeadList(&Fcb->PendingConnections);
+        PAFD_TDI_OBJECT_QELT Qelt = CONTAINING_RECORD(PendingConn, AFD_TDI_OBJECT_QELT, ListEntry);
+
+        IoMarkIrpPending(Irp);
+        SatisfySuperAccept(Fcb, Irp, Qelt);
+        FreePendingConnection(Qelt);
+
+        if (IsListEmpty(&Fcb->PendingConnections))
+            Fcb->PollState &= ~AFD_EVENT_ACCEPT;
+
+        SocketStateUnlock(Fcb);
+        return STATUS_PENDING;
+    }
 
     return LeaveIrpUntilLater(Fcb, Irp, FUNCTION_PREACCEPT);
 }

@@ -518,6 +518,10 @@ ThemeDlgPostWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_
             if(!IsAppThemed() || !(GetThemeAppProperties() & STAP_ALLOW_NONCLIENT))
                 break;
 
+            /* The window chose a background of its own, like the first page of a wizard */
+            if (*phbrush && *phbrush != GetSysColorBrush(COLOR_BTNFACE))
+                break;
+
             /* A disabled edit box or drop-down list keeps its plain color.
              * The texture comes out white in them. */
             GetClassNameW(hwndTarget, controlClass, ARRAYSIZE(controlClass));

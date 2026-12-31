@@ -438,3 +438,6 @@ folder: 252
 web: 253
 mail: 254 256
 paws: 257
+
+[base/applications/pawkit]
+paws: pack

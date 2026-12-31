@@ -313,6 +313,50 @@ MiRemoveNode(IN PMMADDRESS_NODE Node,
              IN PMM_AVL_TABLE Table);
 
 
+/* A page taken out of the page tables, waiting for the other processors to forget it */
+typedef struct _MI_UNMAPPED_PAGE
+{
+    ULONG_PTR Address;      /* Bit 0: the page was dirty. Bit 1: Entry is a swap entry */
+    ULONG_PTR Entry;        /* Page number or swap entry, never both */
+} MI_UNMAPPED_PAGE;
+
+#define MI_UNMAPPED_DIRTY   1
+#define MI_UNMAPPED_SWAP    2
+
+/* Kernel stacks are small: this is half a kilobyte */
+#define MI_UNMAP_BATCH      32
+
+static
+VOID
+MiReleaseUnmappedPages(
+    _In_reads_(Count) const MI_UNMAPPED_PAGE *Pages,
+    _In_ ULONG Count,
+    _In_ PMEMORY_AREA MemoryArea,
+    _In_ PMM_FREE_PAGE_FUNC FreePage,
+    _In_opt_ PVOID FreePageContext)
+{
+    ULONG i;
+
+    if (Count == 0)
+        return;
+
+    /* Nobody may still reach a page through an old translation once it is
+     * free. One stop of all processors does for the whole batch. */
+    KeFlushEntireTb(TRUE, TRUE);
+
+    for (i = 0; i < Count; i++)
+    {
+        BOOLEAN Swapped = (Pages[i].Address & MI_UNMAPPED_SWAP) != 0;
+
+        FreePage(FreePageContext,
+                 MemoryArea,
+                 (PVOID)(Pages[i].Address & ~(ULONG_PTR)(PAGE_SIZE - 1)),
+                 Swapped ? 0 : (PFN_NUMBER)Pages[i].Entry,
+                 Swapped ? (SWAPENTRY)Pages[i].Entry : 0,
+                 (Pages[i].Address & MI_UNMAPPED_DIRTY) != 0);
+    }
+}
+
 /**
  * @name MmFreeMemoryArea
  *
@@ -341,6 +385,8 @@ MmFreeMemoryArea(
 {
     ULONG_PTR Address;
     PVOID EndAddress;
+    MI_UNMAPPED_PAGE Unmapped[MI_UNMAP_BATCH];
+    ULONG UnmappedCount = 0;
 
     /* Make sure we own the address space lock! */
 #if (NTDDI_VERSION < NTDDI_LONGHORN)
@@ -369,28 +415,39 @@ MmFreeMemoryArea(
             BOOLEAN Dirty = FALSE;
             SWAPENTRY SwapEntry = 0;
             PFN_NUMBER Page = 0;
-            BOOLEAN DoFree;
 
             if (MmIsPageSwapEntry(Process, (PVOID)Address))
             {
                 MmDeletePageFileMapping(Process, (PVOID)Address, &SwapEntry);
+                if (FreePage == NULL)
+                    continue;
+
                 /* We'll have to do some cleanup when we're on the page file */
-                DoFree = TRUE;
+                Unmapped[UnmappedCount].Address = Address | MI_UNMAPPED_SWAP;
+                Unmapped[UnmappedCount].Entry = SwapEntry;
             }
             else if (FreePage == NULL)
             {
-                DoFree = MmDeletePhysicalMapping(Process, (PVOID)Address, &Dirty, &Page);
+                MmDeletePhysicalMapping(Process, (PVOID)Address, &Dirty, &Page);
+                continue;
             }
             else
             {
-                DoFree = MmDeleteVirtualMapping(Process, (PVOID)Address, &Dirty, &Page);
+                if (!MmDeleteVirtualMappingNoBroadcast(Process, (PVOID)Address, &Dirty, &Page))
+                    continue;
+
+                Unmapped[UnmappedCount].Address = Address | (Dirty ? MI_UNMAPPED_DIRTY : 0);
+                Unmapped[UnmappedCount].Entry = Page;
             }
 
-            if (DoFree && (FreePage != NULL))
+            if (++UnmappedCount == MI_UNMAP_BATCH)
             {
-                FreePage(FreePageContext, MemoryArea, (PVOID)Address, Page, SwapEntry, Dirty);
+                MiReleaseUnmappedPages(Unmapped, UnmappedCount, MemoryArea, FreePage, FreePageContext);
+                UnmappedCount = 0;
             }
         }
+
+        MiReleaseUnmappedPages(Unmapped, UnmappedCount, MemoryArea, FreePage, FreePageContext);
 
         if (MemoryArea->VadNode.StartingVpn < (ULONG_PTR)MmSystemRangeStart >> PAGE_SHIFT)
         {

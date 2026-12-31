@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include <math.h>
 #include <gdiplus.h>
 #include "canvas.h"
 #include "find.h"
