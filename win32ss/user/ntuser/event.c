@@ -244,7 +244,10 @@ IntNotifyWinEvent(
            hHook = UserHMGetHandle(pEH);
            Number = pEH->Number;
            UserRefObjectCo(pEH, &Ref);
-           if (pEH->Flags & WINEVENT_INCONTEXT)
+           // The callback's address only means something in the creator's process:
+           // elsewhere its module isn't loaded, or can't be (32 and 64 bit).
+           // Other processes report out of context, which callers must expect.
+           if ((pEH->Flags & WINEVENT_INCONTEXT) && pEH->head.pti->ppi == ptiCurrent->ppi)
            {
               TRACE("In       Event 0x%x, idObject %d hwnd %p\n", Event, idObject, hWnd);
               co_IntCallEventProc( UserHMGetHandle(pEH),
