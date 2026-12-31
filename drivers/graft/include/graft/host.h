@@ -166,6 +166,10 @@ BORDER int host_file_read(const char *name, void **data, size_t *size); /* below
 BORDER int host_is_ram(h_u64 pfn);
 BORDER void host_power(int restart);                    /* 0: switch off in order, 1: restart at once */
 BORDER void host_block_free(void *p);
+/* Changes how the processors reach pages of ours at their usual address, and empties their caches. Returns how many it
+ * couldn't change. PASSIVE_LEVEL */
+BORDER unsigned int host_set_cache(void *const *pages, unsigned int count, int cache);
+BORDER int host_get_cache(void *page);                  /* HOST_CACHED and so on, -1: neither */
 BORDER h_u64 host_phys(void *p);
 BORDER void *host_map_pages(const h_u64 *pfns, unsigned int count, int cache, void **cookie);
 BORDER void host_unmap_pages(void *p, void *cookie);

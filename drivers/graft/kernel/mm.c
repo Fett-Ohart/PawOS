@@ -263,6 +263,7 @@ struct block {
 	unsigned long pfn;
 	struct block *next_hash, *next;
 	unsigned int free;
+	bool odd;                        /* some page was once made uncached */
 	DECLARE_BITMAP(used, BLOCK_PAGES);
 };
 #define BLOCK_ALIGN 65536UL
@@ -474,12 +475,42 @@ void iounmap(volatile void __iomem *p) { if (p) window_drop((void *)p); }
 void *memremap(resource_size_t a, size_t n, unsigned long flags) { return (void __force *)io(a, n, flags & MEMREMAP_WB ? HOST_CACHED : HOST_WRITECOMBINE); }
 void memunmap(void *p) { iounmap((void __iomem *)p); }
 
-/* NODS: on real hardware pages the card reads past the cache must change their type here.
- * QEMU doesn't care. An AMD card would. */
-int set_pages_array_uc(struct page **p, int n) { return 0; }
-int set_pages_array_wc(struct page **p, int n) { return 0; }
-int set_pages_array_wb(struct page **p, int n) { return 0; }
-int set_pages_wb(struct page *p, int n) { return 0; }
+/*
+ * A card may read memory past the processors' caches. Such pages must not stay in a cache, at none of their addresses:
+ * their usual one is changed here, and a window from vmap gets the kind it asks for.
+ */
+static int pages_kind(struct page **p, int n, int cache)
+{
+	void *few[16], **list = few;
+	unsigned int i, k, left = 0;
+	might_sleep();
+	for (; n > 0; n -= k, p += k) {
+		k = min_t(unsigned int, n, ARRAY_SIZE(few));
+		if (n > ARRAY_SIZE(few) && list == few) {
+			void **more = get(512 * sizeof(*more), 8);
+			if (more) list = more;
+		}
+		if (list != few) k = min(n, 512);
+		for (i = 0; i < k; i++) {
+			list[i] = graft_page_to_virt(p[i]);
+			if (cache != HOST_CACHED) WRITE_ONCE(BLOCK_OF(p[i])->odd, true);
+		}
+		left += host_set_cache(list, k, cache);
+	}
+	if (list != few) put(list);
+	if (left) pr_warn_once("graft: %u pages keep their kind of memory, the card may see old data\n", left);
+	return 0;
+}
+int set_pages_array_uc(struct page **p, int n) { return pages_kind(p, n, HOST_UNCACHED); }
+int set_pages_array_wc(struct page **p, int n) { return pages_kind(p, n, HOST_WRITECOMBINE); }
+int set_pages_array_wb(struct page **p, int n) { return pages_kind(p, n, HOST_CACHED); }
+int set_pages_wb(struct page *p, int n)
+{
+	int i;
+	for (i = 0; i < n; i++) { struct page *one = p + i; pages_kind(&one, 1, HOST_CACHED); }
+	return 0;
+}
+int graft_page_kind(struct page *p) { return host_get_cache(graft_page_to_virt(p)); }
 
 /* ---- Per-CPU data: one copy of Linux's section for each processor, with spare room behind it ---- */
 
@@ -580,7 +611,12 @@ void graft_mm_end(void)
 			if (!p->__folio_index) __free_pages(p, 0);
 		}
 	memset(by_pfn, 0, sizeof(by_pfn)); /* from here on everything left is NT's pool */
-	for (b = blocks; b; b = n) { n = b->next; pages += BLOCK_PAGES - b->free; host_block_free(b->va); put(b); }
+	for (b = blocks; b; b = n) { n = b->next; pages += BLOCK_PAGES - b->free;
+		for (c = 0; b->odd && c < BLOCK_PAGES; c++) { /* NT gets it back as it was */
+			void *va = b->va + c * PAGE_SIZE;
+			if (host_get_cache(va) > HOST_CACHED) host_set_cache(&va, 1, HOST_CACHED);
+		}
+		host_block_free(b->va); put(b); }
 	blocks = NULL;
 	if (windows) printk("graft: a window onto device memory is still open\n");
 	for (c = 0; c < min(host_cpu_count(), NR_CPUS); c++) put((void *)(__per_cpu_start + __per_cpu_offset[c]));

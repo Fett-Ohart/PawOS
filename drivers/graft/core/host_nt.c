@@ -349,6 +349,60 @@ void host_on_each_cpu(host_fn fn, void *arg)
     KeRevertToUserAffinityThread();
 }
 
+/*
+ * The page tables show themselves in memory at a fixed place, one entry of 8 bytes for each page.
+ * Bits 3 and 4 pick the kind of memory: PawOS and Linux number the four kinds alike (KiInitializeCpu sets them up).
+ */
+#define ENTRY_OF(va, base) ((volatile LONG64 *)((base) + (((ULONG64)(va) >> ((base) == PDE_BASE ? 18 : 9)) & \
+                            ((base) == PDE_BASE ? 0x3FFFFFF8ULL : 0x7FFFFFFFF8ULL))))
+#define ENTRY_KIND 0x18
+#define ENTRY_BIG  0x80
+static const LONG64 EntryKinds[] = { 0, 0x18, 0x08 }; /* cached, uncached, write combining */
+
+static volatile LONG64 *entry_of(void *page)
+{
+    if (*ENTRY_OF(page, PDE_BASE) & ENTRY_BIG) return NULL; /* 2 MB at once: can't change a part of it */
+    return ENTRY_OF(page, PTE_BASE);
+}
+
+int host_get_cache(void *page)
+{
+    volatile LONG64 *e = entry_of(page);
+    int i;
+    for (i = 0; e && i < 3; i++) if ((*e & ENTRY_KIND) == EntryKinds[i]) return i;
+    return -1;
+}
+
+struct pages { void *const *list; unsigned int count; };
+static BORDER void forget_entries(void *arg)
+{
+    struct pages *p = arg;
+    unsigned int i;
+    for (i = 0; i < p->count; i++) __invlpg(p->list[i]);
+}
+
+unsigned int host_set_cache(void *const *list, unsigned int count, int cache)
+{
+    struct pages all = { list, count };
+    unsigned int i, at, left = 0;
+
+    for (i = 0; i < count; i++)
+    {
+        volatile LONG64 *e = entry_of(list[i]);
+        LONG64 was;
+        if (!e) { left++; continue; }
+        /* The processor may mark the entry as used at any moment. Don't lose that. */
+        do was = *e; while (InterlockedCompareExchange64(e, (was & ~(LONG64)ENTRY_KIND) | EntryKinds[cache], was) != was);
+    }
+    host_on_each_cpu(forget_entries, &all);
+    /* Every processor's cache lets go of these lines, whoever does the asking */
+    _mm_mfence();
+    for (i = 0; i < count; i++)
+        for (at = 0; at < PAGE_SIZE; at += 64) __asm__ __volatile__("clflush %0" : "+m"(*((char *)list[i] + at)));
+    _mm_mfence();
+    return left;
+}
+
 int host_pci_space(h_u32 bus, h_u32 devfn, h_u32 at, void *data, h_u32 size, int write)
 {
     PCI_SLOT_NUMBER slot;

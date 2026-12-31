@@ -57,7 +57,7 @@ but no test has forced it to run.
 | `alloc_pages`, `struct page` | real | seen | 2 MB blocks from NT, given out in pieces, handed back when the driver leaves. No piece above 2 MB |
 | `ioremap`, write-combining | real | seen | |
 | `vmap` | real | read | |
-| `set_pages_wc` and family | **nods** | | QEMU doesn't care. **Must be real before an AMD card** |
+| `set_pages_wc` and family | real | | Changes the page tables, on every processor, and empties the caches. QEMU doesn't care about the kind of memory, so only the page tables were checked, not a real cache |
 | Per-CPU data | real | seen | 64 KB of spare room per processor, never reused |
 | DMA mapping | enough | seen | Address in memory = address for the card, no IOMMU |
 | Devices, classes, `devm_*` | enough | seen | No sysfs, nobody is told about new devices |
@@ -117,8 +117,9 @@ All in QEMU on ReactOS's ready-made system, one core. Our own whole PawOS build 
 - `lxe100`: link, address, 5 MB each way all correct. Other card versions: not repeated.
 - `lxbochs`: the desktop, and 95 size changes over 19 sizes with 0 bad. `setmode` now draws in a window of its own on top. Before that change
   1 or 2 of 38 had one wrong square, which was the desktop painting over it, as suspected.
-- `lxedu`, the practice card: 32 checks right, 0 wrong, three rounds of start and stop. 200 interrupts with their threaded half,
-  muting, the card reading and writing memory by itself, saved settings, inner interrupts, a firmware file.
+- `lxedu`, the practice card: 46 checks right, 0 wrong, two rounds of start and stop, one processor. 200 interrupts with their threaded half,
+  muting, the card reading and writing memory by itself, saved settings, inner interrupts, a firmware file, kinds of memory,
+  and a crowd test: four helpers, a timer and RCU at the same locks and memory at once.
 - `lxamdgpu`, AMD's whole driver: starts, finds no card, leaves, five times in a row. Shown QEMU's imitation of a Radeon from 2000, it says
   "not mine" (-19), which is right: Linux has another driver for those.
 
@@ -139,8 +140,9 @@ Three mistakes of ours came to light on the way:
 AMD's driver has been built against the new translator, all of it. What is missing, what is too weak and what the firmware's licence
 says: [amd-count.md](amd-count.md).
 
-1. **Several cores** and real picture memory types. Both must be there before a real card.
+1. **Several cores**: tests on 2 and 4. Four places that only worked with one were fixed by reading (December 31, 2026), none seen running there.
+   What else the first real chip needs: [first-card.md](first-card.md).
 2. **Move the network driver** onto the newer translator, so that one is enough.
 3. **Programs opening the card**, tried with `virtio-gpu` and Mesa.
 4. **AMD's screen glue**: today `lxamdgpu` only has the plain frame, NT couldn't draw on it.
-5. A spare PC with an AMD card, when Fett decides it's time.
+5. A real chip, when Fett decides it's time.

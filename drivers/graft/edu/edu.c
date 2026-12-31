@@ -18,6 +18,8 @@
 #include <linux/timer.h>
 #include <linux/rcupdate.h>
 #include <asm/fpu/api.h>
+#include <asm/set_memory.h>
+#include <linux/vmalloc.h>
 
 struct edu { struct pci_dev *pci; void __iomem *io; struct completion hard, late; u32 status; int hards; };
 static int bad, good;
@@ -156,6 +158,36 @@ static void crowd_test(struct edu *d)
 	if (i < 2000) complete_all(&crowd.ball[0]);
 	kthread_stop(player);
 	dev_info(&d->pci->dev, "ball: 2000 passes in %lld us\n", ktime_us_delta(ktime_get(), start));
+}
+
+/* Memory that the card reads past the caches: Linux's words for it, looked up in the page tables afterwards */
+extern int graft_page_kind(struct page *p);
+static void kinds_test(struct edu *d)
+{
+	enum { N = 40 };
+	struct page *p[N], *next = alloc_page(GFP_KERNEL);
+	int i, n, wc = 0, uc = 0, wb = 0;
+	u32 *w;
+	bool same = true;
+	for (n = 0; n < N && (p[n] = alloc_page(GFP_KERNEL)); n++) memset32(page_address(p[n]), n * 77 + 1, PAGE_SIZE / 4);
+	set_pages_array_wc(p, n);
+	for (i = 0; i < n; i++) wc += graft_page_kind(p[i]) == 2;
+	w = vmap(p, n, VM_MAP, pgprot_writecombine(PAGE_KERNEL));
+	if (w) for (i = 0; i < n; i++) { same &= w[i * 1024 + 5] == i * 77 + 1; w[i * 1024 + 6] = ~i; }
+	wmb();
+	for (i = 0; i < n; i++) same &= ((u32 *)page_address(p[i]))[6] == ~i;
+	vunmap(w);
+	set_pages_array_uc(p, n);
+	for (i = 0; i < n; i++) uc += graft_page_kind(p[i]) == 1;
+	set_pages_array_wb(p, n);
+	for (i = 0; i < n; i++) { wb += graft_page_kind(p[i]) == 0; same &= ((u32 *)page_address(p[i]))[1023] == i * 77 + 1; }
+	CHECK("pages for write combining", n == N && wc == N);
+	CHECK("pages past the cache", uc == N);
+	CHECK("ordinary pages again", wb == N);
+	CHECK("their contents stay, seen from both addresses", w && same);
+	CHECK("the page next door is left alone", next && !graft_page_kind(next));
+	for (i = 0; i < n; i++) __free_page(p[i]);
+	if (next) __free_page(next);
 }
 
 static int edu_probe(struct pci_dev *pci, const struct pci_device_id *id)
@@ -299,6 +331,7 @@ static int edu_probe(struct pci_dev *pci, const struct pci_device_id *id)
 	} else CHECK("a firmware file", false);
 
 	CHECK("the driver knows it is in a virtual machine", boot_cpu_has(X86_FEATURE_HYPERVISOR));
+	kinds_test(d);
 	crowd_test(d);
 
 	dev_info(&pci->dev, "%s: %d right, %d wrong\n", bad ? "FAIL" : "PASS", good, bad);
