@@ -1,0 +1,9 @@
+; PawOS Update: looks, downloads and checks when it is asked to, and after an update it watches the first start
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\PawUpdate","DisplayName",0x00000000,"PawOS Update"
+HKLM,"SYSTEM\CurrentControlSet\Services\PawUpdate","Description",0x00000000,"Gets updates when you ask for them, and goes back by itself if one doesn't start well. Never restarts the PC."
+HKLM,"SYSTEM\CurrentControlSet\Services\PawUpdate","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\PawUpdate","ImagePath",0x00020000,"%SystemRoot%\system32\pawupdate.exe /service"
+HKLM,"SYSTEM\CurrentControlSet\Services\PawUpdate","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\PawUpdate","Start",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\PawUpdate","Type",0x00010001,0x00000010

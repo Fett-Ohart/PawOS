@@ -447,5 +447,10 @@ ULONGLONG
 BtrFsGetSubvolume(
     _In_ ULONG DeviceId);
 
+/* Call this once it is sure that PawOS gets started from the device: takes one try off, see pawtry.h */
+VOID
+BtrFsUseTry(
+    _In_ ULONG DeviceId);
+
 const DEVVTBL* BtrFsMount(ULONG DeviceId);
 extern const DEVVTBL BtrFsTeamVtbl;

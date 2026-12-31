@@ -13,6 +13,7 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 #include <reactos/version.rc>
 
 IDI_CPLSYSTEM ICON "resources/applet.ico"
+IDI_UPDATES ICON "resources/updates.ico"
 IDI_USERPROF ICON "resources/devmgr.ico"
 IDI_HARDPROF ICON "resources/hwprofile.ico"
 IDI_DEVMGR ICON "resources/dev.ico"

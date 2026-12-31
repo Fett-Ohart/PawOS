@@ -23,6 +23,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 [DRIVES.md](DRIVES.md) is about something else: several drives that work as one.
 [BESIDE.md](BESIDE.md) is about installing next to another system on the same drive.
 [BACKUP.md](BACKUP.md) is about Backup and going back to an earlier day.
+[UPDATES.md](UPDATES.md) is about updates: how they go in, and how to make one.
 
 The drawing scripts need Python 3 with Pillow and numpy. Building PawOS doesn't: the finished pictures are in the repository.
 After changing a picture, touch the `.rc` file that names it, or the build keeps the old one.

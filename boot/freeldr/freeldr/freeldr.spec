@@ -97,6 +97,7 @@
 @ cdecl FrldrGetBootPartition()
 @ cdecl FrLdrGetBootPath()
 @ cdecl BtrFsGetSubvolume()
+@ cdecl BtrFsUseTry()
 @ cdecl FsGetDeviceId()
 @ cdecl FsGetServiceName()
 @ cdecl FsOpenFile() # Why not ArcOpen?

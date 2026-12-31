@@ -1,0 +1,15 @@
+# The rows in the Update window: Part: id|always, on or off|icon|Title|What it is
+# Below each: its files, W\ is the Windows folder and S\ the drive. The first part that wants a file gets it, the last gets the rest.
+Part: guard|always|shield|Paw Guard|The firewall, the file guard and the scanners
+W\system32\pawguard*
+W\system32\pawclam*
+W\system32\pawyara*
+W\system32\drivers\pawguard*
+Part: drivers|always|chip|Drivers|For the hardware in your PC
+W\system32\drivers\*
+W\inf\*
+Part: looks|on|brush|Looks and sounds|Themes, wallpapers and system sounds
+W\Resources\*
+W\Web\*
+W\Media\*
+Part: system|always|window|PawOS itself|Fixes, and what's new

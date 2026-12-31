@@ -1164,6 +1164,52 @@ IsLiveCD(VOID)
     return TRUE;
 }
 
+/*
+ * An update of PawOS goes in now if the user said so, or comes off. All programs are closed. It works on a copy
+ * of the system, so it does no harm if it takes too long and gets cut off. See base/applications/pawupdate/step.c.
+ */
+static
+VOID
+RunUpdateStep(
+    IN OUT PWLSESSION Session)
+{
+    HKEY hKey;
+    DWORD dwArmed = 0, cbArmed = sizeof(dwArmed), dwType;
+    STARTUPINFOW StartupInfo = { sizeof(StartupInfo) };
+    PROCESS_INFORMATION ProcessInfo;
+    WCHAR szPath[MAX_PATH], szCommand[] = L"pawupdate.exe /step";
+
+    if (IsLiveCD())
+        return;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SOFTWARE\\Rune Paw\\PawOS\\Updates",
+                      0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+    {
+        return;
+    }
+    if (RegQueryValueExW(hKey, L"Armed", NULL, &dwType, (PBYTE)&dwArmed, &cbArmed) != ERROR_SUCCESS || dwType != REG_DWORD)
+        dwArmed = 0;
+    RegCloseKey(hKey);
+    if (!dwArmed)
+        return;
+
+    DisplayStatusMessage(Session, Session->WinlogonDesktop, IDS_UPDATEGOESIN);
+    GetSystemDirectoryW(szPath, ARRAYSIZE(szPath) - 20);
+    StringCchCatW(szPath, ARRAYSIZE(szPath), L"\\pawupdate.exe");
+    if (!CreateProcessW(szPath, szCommand, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
+    {
+        ERR("The update can't start, error %lu\n", GetLastError());
+        return;
+    }
+    if (WaitForSingleObject(ProcessInfo.hProcess, 30 * 60 * 1000) != WAIT_OBJECT_0)
+    {
+        ERR("The update takes too long\n");
+        TerminateProcess(ProcessInfo.hProcess, 1);
+    }
+    CloseHandle(ProcessInfo.hThread);
+    CloseHandle(ProcessInfo.hProcess);
+}
+
 NTSTATUS
 HandleShutdown(
     IN OUT PWLSESSION Session,
@@ -1194,6 +1240,8 @@ HandleShutdown(
     Status = RunLogoffShutdownThread(Session, NULL, wlxAction);
     if (!NT_SUCCESS(Status))
         ERR("Failed to start the Shutdown thread, Status 0x%08lx\n", Status);
+
+    RunUpdateStep(Session);
 
     /* Show again the shutdown message */
     // SwitchDesktop(Session->WinlogonDesktop); // Re-enable if you notice the desktop may have switched to something else.

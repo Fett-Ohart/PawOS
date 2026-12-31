@@ -59,3 +59,8 @@ STRINGTABLE
 BEGIN
     IDS_FAILEDACTIVATEUSERSHELL "Winlogon failed to activate user shell!"
 END
+
+STRINGTABLE
+BEGIN
+    IDS_UPDATEGOESIN "Putting the update in place...\nIf the power goes out now, nothing is lost."
+END
