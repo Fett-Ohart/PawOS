@@ -1458,6 +1458,8 @@ _Function_class_(KSTART_ROUTINE)
 void __stdcall flush_thread(void* context);
 
 NTSTATUS do_write(device_extension* Vcb, PIRP Irp);
+NTSTATUS commit_now(device_extension* Vcb, bool all_files, PIRP Irp);
+void flush_fcb_caches(device_extension* Vcb);
 NTSTATUS get_tree_new_address(device_extension* Vcb, tree* t, PIRP Irp);
 NTSTATUS flush_fcb(fcb* fcb, bool cache, LIST_ENTRY* batchlist, PIRP Irp);
 NTSTATUS write_data_phys(_In_ PDEVICE_OBJECT device, _In_ PFILE_OBJECT fileobj, _In_ uint64_t address,
@@ -1715,6 +1717,25 @@ static __inline void print_open_trees(device_extension* Vcb) {
 
         le = le->Flink;
     }
+}
+
+// Where the extents of a file really end. Space can be allocated beyond the end of the file (such as for the pagefile),
+// and an extent that only gets removed up to the end of the file would stay allocated forever.
+static __inline uint64_t fcb_extents_end(fcb* fcb) {
+    uint64_t end = sector_align(fcb->inode_item.size, fcb->Vcb->superblock.sectorsize);
+
+    for (LIST_ENTRY* le = fcb->extents.Blink; le != &fcb->extents; le = le->Blink) {
+        extent* ext = CONTAINING_RECORD(le, extent, list_entry);
+
+        if (!ext->ignore) {
+            if (ext->extent_data.type != BTRFS_FILE_EXTENT_INLINE)
+                end = max(end, ext->offset + ext->extent_data.num_bytes);
+
+            break;
+        }
+    }
+
+    return end;
 }
 
 static __inline bool write_fcb_compressed(fcb* fcb) {

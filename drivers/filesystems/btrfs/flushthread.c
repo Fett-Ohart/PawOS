@@ -7588,8 +7588,8 @@ static NTSTATUS check_for_orphans_root(device_extension* Vcb, root* r, PIRP Irp)
                 ERR("open_fcb returned %08lx\n", Status);
             else {
                 if (fcb->inode_item.nlink == 0) {
-                    if (fcb->type != BTRFS_FT_DIR && fcb->inode_item.size > 0) {
-                        Status = excise_extents(Vcb, fcb, 0, sector_align(fcb->inode_item.size, Vcb->superblock.sectorsize),
+                    if (fcb->type != BTRFS_FT_DIR && fcb_extents_end(fcb) > 0) {
+                        Status = excise_extents(Vcb, fcb, 0, fcb_extents_end(fcb),
                                                 Irp, NULL);
                         if (!NT_SUCCESS(Status)) {
                             ERR("excise_extents returned %08lx\n", Status);
@@ -8088,6 +8088,29 @@ NTSTATUS do_write(device_extension* Vcb, PIRP Irp) {
         Vcb->readonly = true;
         FsRtlNotifyVolumeEvent(Vcb->root_file, FSRTL_VOLUME_FORCED_CLOSED);
     }
+
+    return Status;
+}
+
+// What FlushFileBuffers promises is that the data is there after a power cut. File data alone is not enough, it can't be
+// found again without the trees that point to it. Threads that wait here while another one commits usually find
+// that their changes went along, and have nothing left to do.
+NTSTATUS commit_now(device_extension* Vcb, bool all_files, PIRP Irp) {
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    ExAcquireResourceExclusiveLite(&Vcb->tree_lock, true);
+
+    if (!Vcb->readonly && !Vcb->removing) {
+        if (all_files)
+            flush_fcb_caches(Vcb);
+
+        if (Vcb->need_write)
+            Status = do_write(Vcb, Irp);
+
+        free_trees(Vcb);
+    }
+
+    ExReleaseResourceLite(&Vcb->tree_lock);
 
     return Status;
 }

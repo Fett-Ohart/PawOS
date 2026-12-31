@@ -81,6 +81,7 @@ typedef u64 __u64;
 #define BTRFS_COMPRESS_NONE  0
 #define BTRFS_COMPRESS_ZLIB  1
 #define BTRFS_COMPRESS_LZO   2
+#define BTRFS_COMPRESS_ZSTD  3
 
 #define ROOT_DIR_WORD 0x002f
 

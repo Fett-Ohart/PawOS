@@ -2378,6 +2378,15 @@ static NTSTATUS file_create2(_In_ PIRP Irp, _Requires_exclusive_lock_held_(_Curr
                 fcb->inode_item.flags |= BTRFS_INODE_NODATASUM;
         }
 
+#ifdef __REACTOS__
+        // The boot sector reads freeldr.sys straight from the root directory and can't decompress it.
+        // Leave everything there alone; otherwise the "no compression" flag comes from the directory, as on Linux.
+        if ((parfileref == Vcb->root_fileref && type != BTRFS_FT_DIR) ||
+            parfileref->fcb->inode_item.flags & BTRFS_INODE_NOCOMPRESS) {
+            fcb->inode_item.flags |= BTRFS_INODE_NOCOMPRESS;
+        }
+#endif
+
         if (parfileref->fcb->inode_item.flags & BTRFS_INODE_COMPRESS &&
             !(fcb->inode_item.flags & BTRFS_INODE_NODATACOW)) {
             fcb->inode_item.flags |= BTRFS_INODE_COMPRESS;

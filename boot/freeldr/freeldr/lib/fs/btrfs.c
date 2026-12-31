@@ -9,6 +9,7 @@
 
 #include <freeldr.h>
 #include "fs/stat.h"
+#include "fs/zstd.h"
 
 #include <debug.h>
 DBG_DEFAULT_CHANNEL(FILESYSTEM);
@@ -18,6 +19,11 @@ DBG_DEFAULT_CHANNEL(FILESYSTEM);
 #define TAG_BTRFS_NODE  'NftB'
 #define TAG_BTRFS_FILE  'FftB'
 #define TAG_BTRFS_LINK  'LftB'
+
+#define TAG_BTRFS_ZSTD  'ZftB'
+
+/* Compressed extents never hold more than this, before or after compression */
+#define BTRFS_MAX_COMPRESSED (128 * 1024)
 
 #define INVALID_INODE _UI64_MAX
 #define INVALID_ADDRESS _UI64_MAX
@@ -33,6 +39,15 @@ typedef struct _BTRFS_INFO
 } BTRFS_INFO;
 
 PBTRFS_INFO BtrFsVolumes[MAX_FDS];
+
+/* The compressed extent that was read last, since files are often read in small steps */
+static struct
+{
+    PBTRFS_INFO Volume;
+    u64 Address;
+    ULONG Length;
+    PUCHAR Data;
+} BtrFsUnpacked;
 
 /* compare function used for bin_search */
 typedef int (*cmp_func)(const void *ptr1, const void *ptr2);
@@ -680,8 +695,76 @@ static u64 btrfs_read_extent_inline(struct btrfs_path *path,
         return size;
     }
 
-    ERR("No compression supported right now\n");
+    if (extent->compression == BTRFS_COMPRESS_ZSTD && dlen <= BTRFS_MAX_COMPRESSED)
+    {
+        const struct btrfs_item *item = path_current_item(path);
+        PUCHAR unpacked = FrLdrTempAlloc(dlen, TAG_BTRFS_ZSTD);
+
+        if (!unpacked)
+            return READ_ERROR;
+
+        if (item->size <= data_off ||
+            FrLdrZstdDecompress(unpacked, dlen, cbuf, item->size - data_off) != dlen)
+        {
+            ERR("Broken compressed inline extent\n");
+            size = READ_ERROR;
+        }
+        else
+        {
+            memcpy(out, unpacked + offset, size);
+        }
+
+        FrLdrTempFree(unpacked, TAG_BTRFS_ZSTD);
+        return size;
+    }
+
+    ERR("Compression type %u is not supported\n", extent->compression);
     return READ_ERROR;
+}
+
+/* Reads a whole zstd extent into BtrFsUnpacked */
+static BOOLEAN btrfs_unpack_extent(PBTRFS_INFO BtrFsInfo,
+                                   struct btrfs_file_extent_item *extent,
+                                   u64 physical)
+{
+    PUCHAR packed;
+    ULONG length;
+
+    if (BtrFsUnpacked.Volume == BtrFsInfo && BtrFsUnpacked.Address == extent->disk_bytenr)
+        return TRUE;
+
+    BtrFsUnpacked.Volume = NULL;
+
+    if (extent->disk_num_bytes > BTRFS_MAX_COMPRESSED || extent->ram_bytes > BTRFS_MAX_COMPRESSED)
+        return FALSE;
+
+    if (!BtrFsUnpacked.Data)
+    {
+        BtrFsUnpacked.Data = FrLdrTempAlloc(BTRFS_MAX_COMPRESSED, TAG_BTRFS_ZSTD);
+        if (!BtrFsUnpacked.Data)
+            return FALSE;
+    }
+
+    packed = FrLdrTempAlloc((SIZE_T)extent->disk_num_bytes, TAG_BTRFS_ZSTD);
+    if (!packed)
+        return FALSE;
+
+    length = 0;
+    if (disk_read(BtrFsInfo->DeviceId, physical, packed, (u32)extent->disk_num_bytes))
+    {
+        length = FrLdrZstdDecompress(BtrFsUnpacked.Data, BTRFS_MAX_COMPRESSED,
+                                     packed, (ULONG)extent->disk_num_bytes);
+    }
+
+    FrLdrTempFree(packed, TAG_BTRFS_ZSTD);
+
+    if (length < extent->ram_bytes)
+        return FALSE;
+
+    BtrFsUnpacked.Volume = BtrFsInfo;
+    BtrFsUnpacked.Address = extent->disk_bytenr;
+    BtrFsUnpacked.Length = length;
+    return TRUE;
 }
 
 static u64 btrfs_read_extent_reg(PBTRFS_INFO BtrFsInfo,
@@ -763,7 +846,23 @@ static u64 btrfs_read_extent_reg(PBTRFS_INFO BtrFsInfo,
         return size;
     }
 
-    ERR("No compression supported right now\n");
+    if (extent->compression == BTRFS_COMPRESS_ZSTD)
+    {
+        if (!btrfs_unpack_extent(BtrFsInfo, extent, physical))
+        {
+            ERR("Unable to unpack the extent at %llu\n", extent->disk_bytenr);
+            return READ_ERROR;
+        }
+
+        /* extent->offset counts unpacked bytes */
+        if (extent->offset + offset + size > BtrFsUnpacked.Length)
+            return READ_ERROR;
+
+        memcpy(out, BtrFsUnpacked.Data + extent->offset + offset, size);
+        return size;
+    }
+
+    ERR("Compression type %u is not supported\n", extent->compression);
     return READ_ERROR;
 }
 

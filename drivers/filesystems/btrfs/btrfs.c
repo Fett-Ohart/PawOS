@@ -584,7 +584,9 @@ static NTSTATUS __stdcall drv_flush_buffers(_In_ PDEVICE_OBJECT DeviceObject, _I
     }
 
     if (fcb == Vcb->volume_fcb) {
-        Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = 0;
+        Status = commit_now(Vcb, true, Irp);
+        Irp->IoStatus.Status = Status;
         goto end;
     }
 
@@ -606,6 +608,13 @@ static NTSTATUS __stdcall drv_flush_buffers(_In_ PDEVICE_OBJECT DeviceObject, _I
         }
 
         Status = Irp->IoStatus.Status;
+    }
+
+    // The pagefile's contents don't outlive a restart, and memory may be short here
+    if (NT_SUCCESS(Status) && !(fcb->Header.Flags2 & FSRTL_FLAG2_IS_PAGING_FILE)) {
+        Status = commit_now(Vcb, false, Irp);
+        Irp->IoStatus.Status = Status;
+        Irp->IoStatus.Information = 0;
     }
 
 end:
@@ -2241,8 +2250,8 @@ static NTSTATUS delete_fileref_fcb(_In_ file_ref* fileref, _In_opt_ PFILE_OBJECT
 
     // excise extents
 
-    if (fileref->fcb->type != BTRFS_FT_DIR && fileref->fcb->inode_item.size > 0) {
-        Status = excise_extents(fileref->fcb->Vcb, fileref->fcb, 0, sector_align(fileref->fcb->inode_item.size, fileref->fcb->Vcb->superblock.sectorsize), Irp, rollback);
+    if (fileref->fcb->type != BTRFS_FT_DIR && fcb_extents_end(fileref->fcb) > 0) {
+        Status = excise_extents(fileref->fcb->Vcb, fileref->fcb, 0, fcb_extents_end(fileref->fcb), Irp, rollback);
         if (!NT_SUCCESS(Status)) {
             ERR("excise_extents returned %08lx\n", Status);
             return Status;

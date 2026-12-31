@@ -2425,7 +2425,7 @@ static NTSTATUS rename_file_to_stream(device_extension* Vcb, file_ref* fileref, 
     dummyfcb->hash = fileref->fcb->hash;
 
     if (fileref->fcb->inode_item.size > 0) {
-        Status = excise_extents(Vcb, dummyfcb, 0, sector_align(fileref->fcb->inode_item.size, Vcb->superblock.sectorsize),
+        Status = excise_extents(Vcb, dummyfcb, 0, max(fcb_extents_end(dummyfcb), sector_align(fileref->fcb->inode_item.size, Vcb->superblock.sectorsize)),
                                 Irp, rollback);
         if (!NT_SUCCESS(Status)) {
             ERR("excise_extents returned %08lx\n", Status);
