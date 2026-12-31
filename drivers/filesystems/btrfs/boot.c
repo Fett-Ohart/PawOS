@@ -46,6 +46,35 @@ typedef struct {
     ULONG ExtensionFlags;
 } DEVOBJ_EXTENSION2;
 
+#ifdef __REACTOS__
+// Until the boot volume is mounted, \\SystemRoot still points to its ARC name.
+bool is_starting_up(void) {
+    static const WCHAR system_root[] = L"\\SystemRoot";
+    static const WCHAR arc_prefix[] = L"\\ArcName\\";
+    UNICODE_STRING us, target, prefix;
+    OBJECT_ATTRIBUTES objatt;
+    WCHAR buf[128];
+    NTSTATUS Status;
+    HANDLE h;
+
+    RtlInitUnicodeString(&us, system_root);
+    RtlInitUnicodeString(&prefix, arc_prefix);
+    InitializeObjectAttributes(&objatt, &us, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+
+    Status = ZwOpenSymbolicLinkObject(&h, GENERIC_READ, &objatt);
+    if (!NT_SUCCESS(Status))
+        return false;
+
+    target.Buffer = buf;
+    target.Length = 0;
+    target.MaximumLength = sizeof(buf);
+    Status = ZwQuerySymbolicLinkObject(h, &target, NULL);
+    NtClose(h);
+
+    return NT_SUCCESS(Status) && RtlPrefixUnicodeString(&prefix, &target, true);
+}
+#endif
+
 static bool get_system_root() {
     NTSTATUS Status;
     HANDLE h;

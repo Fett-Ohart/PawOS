@@ -1472,7 +1472,10 @@ HRESULT WINAPI SHQueryRecycleBinW(LPCWSTR pszRootPath, LPSHQUERYRBINFO pSHQueryR
 
     CComPtr<IRecycleBin> spRecycleBin;
     HRESULT hr;
-    if (FAILED_UNEXPECTEDLY((hr = GetDefaultRecycleBin(pszRootPath, &spRecycleBin))))
+    hr = GetDefaultRecycleBin(pszRootPath, &spRecycleBin);
+    if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND))
+        return S_OK; /* No recycle bin there, so nothing is in it */
+    if (FAILED_UNEXPECTEDLY(hr))
         return hr;
 
     CComPtr<IRecycleBinEnumList> spEnumList;

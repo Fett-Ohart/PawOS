@@ -716,7 +716,7 @@
 @ stdcall SetSystemTimer(long long long ptr) NtUserSetSystemTimer
 @ stdcall SetTaskmanWindow (long)
 @ stdcall SetThreadDesktop(long) NtUserSetThreadDesktop
-@ stdcall -stub  -version=0xA00+ SetThreadDpiAwarenessContext(ptr)
+@ stdcall -version=0xA00+ SetThreadDpiAwarenessContext(ptr)
 @ stdcall -stub -version=0xA00+ SetThreadDpiHostingBehavior(ptr)
 @ stdcall SetTimer(long long long ptr) NtUserSetTimer
 @ stdcall SetUserObjectInformationA(long long ptr long) NtUserSetObjectInformation

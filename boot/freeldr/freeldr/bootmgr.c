@@ -383,6 +383,10 @@ MainBootMenuKeyPressFilter(
     }
 }
 
+#ifdef UEFIBOOT
+extern BOOLEAN UefiSystemChosen; /* arch/uefi/uefistart.c */
+#endif
+
 VOID RunLoader(VOID)
 {
     OperatingSystemItem* OperatingSystemList;
@@ -403,6 +407,11 @@ VOID RunLoader(VOID)
     if (!IniFileInitialize())
         UiMessageBoxCritical("Error initializing .ini file.");
     LoadSettings(NULL);
+#ifdef UEFIBOOT
+    /* Don't let the user wait twice, but leave time to press F8 */
+    if (UefiSystemChosen && GetBootMgrInfo()->TimeOut > 2)
+        GetBootMgrInfo()->TimeOut = 2;
+#endif
 #if 0
     if (FALSE)
         UiMessageBoxCritical("Could not load global FreeLoader settings.");
