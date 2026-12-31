@@ -319,6 +319,12 @@ MultiMonInit(IN HWND hwndDlg)
         }
     }
 
+    /* The name of the monitor makes room for the button beside it */
+    SetRect(&rcRoom, 0, 0, 160, 9);
+    MapDialogRect(hwndDlg, &rcRoom);
+    SetWindowPos(GetDlgItem(hwndDlg, IDC_SETTINGS_DEVICE), NULL, 0, 0, rcRoom.right, rcRoom.bottom,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+
     AddButton(hwndDlg, IDC_MULTIMON_PRIMARY, IDS_MULTIMON_PRIMARY, BS_CHECKBOX, 3, 173, 238, 10);
     AddButton(hwndDlg, IDC_MULTIMON_EXTEND, IDS_MULTIMON_EXTEND, BS_CHECKBOX, 3, 184, 238, 10);
     AddButton(hwndDlg, IDC_MULTIMON_SAME, IDS_MULTIMON_SAME, BS_CHECKBOX, 3, 195, 238, 10);

@@ -844,7 +844,9 @@ UserDisplaysChanged(
 
         SpiReloadWallpaper();
 
-        /* The pointer may be on a display that is gone */
+        /* The new global PDEV doesn't know the shape of the pointer. It gets it with
+         * the next move. The pointer may also be on a display that is gone. */
+        IntGetSysCursorInfo()->CurrentCursorObject = NULL;
         UserSetCursorPos(gpsi->ptCursor.x, gpsi->ptCursor.y, 0, 0, FALSE);
     }
 

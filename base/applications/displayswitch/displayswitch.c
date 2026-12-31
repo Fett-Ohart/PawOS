@@ -443,8 +443,20 @@ WndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
         case WM_LBUTTONUP:
         {
             POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            static POINT ptLast = { -1, -1 };
             INT i, Hot = -1;
             RECT rc;
+
+            /* The box opened under a pointer that rests: that's not a choice */
+            if (Msg == WM_MOUSEMOVE)
+            {
+                BOOL bFirst = ptLast.x == -1 && ptLast.y == -1;
+                BOOL bSame = ptLast.x == pt.x && ptLast.y == pt.y;
+
+                ptLast = pt;
+                if (bFirst || bSame)
+                    return 0;
+            }
 
             if (Msg != WM_MOUSELEAVE)
             {

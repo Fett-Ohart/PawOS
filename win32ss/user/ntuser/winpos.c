@@ -1275,8 +1275,6 @@ co_WinPosDoNCCALCSize(PWND Window, PWINDOWPOS WinPos, RECTL* WindowRect, RECTL* 
             RECTL_vOffsetRect(ClientRect, Parent->rcClient.left, Parent->rcClient.top);
          }
          FixClientRect(ClientRect, WindowRect);
-         if (UserIsDesktopWindow(Window))
-            ClientRect->left = ClientRect->top = 0; /* See UserGetChildArea */
       }
 
       if (ClientRect->left != Window->rcClient.left ||
@@ -2001,6 +1999,11 @@ co_WinPosSetWindowPos(
    }
 
    WvrFlags = co_WinPosDoNCCALCSize(Window, &WinPos, &NewWindowRect, &NewClientRect, valid_rects);
+
+   /* The client area of the desktop always starts at the corner of the primary display,
+    * so its children never move along. See UserGetChildArea. */
+   if (UserIsDesktopWindow(Window))
+      RECTL_vSetRect(&NewClientRect, 0, 0, NewWindowRect.right, NewWindowRect.bottom);
 
 //   ERR("co_WinPosDoNCCALCSize returned 0x%x\n valid dest: %d %d %d %d\n valid src : %d %d %d %d\n", WvrFlags,
 //      valid_rects[0].left,valid_rects[0].top,valid_rects[0].right,valid_rects[0].bottom,
