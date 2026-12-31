@@ -645,19 +645,26 @@ SpiGetUserPref(DWORD dwMask, PVOID pvParam, FLONG fl)
 
 HBITMAP
 IntStretchWallpaper(
-    _In_ PWND pwndDesktop,
     _In_ HBITMAP hBitmap);
+
+static
+UINT_PTR
+SpiLoadWallpaper(VOID);
+
+/* The displays have new sizes or places: fit the wallpaper to them */
+VOID
+SpiReloadWallpaper(VOID)
+{
+    if (gspv.hbmWallpaper != NULL)
+        SpiLoadWallpaper();
+}
 
 static
 UINT_PTR
 SpiSetWallpaper(PVOID pvParam, FLONG fl)
 {
     UNICODE_STRING ustr;
-    WCHAR awc[MAX_PATH];
     BOOL bResult;
-    HBITMAP hbmp, hOldBitmap;
-    SURFACE *psurfBmp;
-    ULONG ulTile, ulStyle;
 
     REQ_INTERACTIVE_WINSTA(ERROR_REQUIRES_INTERACTIVE_WINDOWSTATION);
 
@@ -698,6 +705,20 @@ SpiSetWallpaper(PVOID pvParam, FLONG fl)
     {
         SpiStoreSz(KEY_DESKTOP, L"Wallpaper", gspv.awcWallpaper);
     }
+
+    return SpiLoadWallpaper();
+}
+
+/* Loads the picture whose name is in gspv.awcWallpaper */
+static
+UINT_PTR
+SpiLoadWallpaper(VOID)
+{
+    UNICODE_STRING ustr;
+    WCHAR awc[MAX_PATH];
+    HBITMAP hbmp, hOldBitmap;
+    SURFACE *psurfBmp;
+    ULONG ulTile, ulStyle;
 
     /* Got a filename? */
     if (gspv.awcWallpaper[0] != 0)
@@ -784,7 +805,7 @@ SpiSetWallpaper(PVOID pvParam, FLONG fl)
         gspv.WallpaperMode == wmFit ||
         gspv.WallpaperMode == wmFill)
     {
-        gspv.hbmWallpaper = IntStretchWallpaper(UserGetDesktopWindow(), hbmp);
+        gspv.hbmWallpaper = IntStretchWallpaper(hbmp);
     }
     else
     {

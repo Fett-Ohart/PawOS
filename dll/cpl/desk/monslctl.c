@@ -1098,6 +1098,33 @@ MonSelCancelDragging(IN OUT PMONITORSELWND infoPtr)
     }
 }
 
+/* Ends dragging and tells the parent where the monitor should go */
+static VOID
+MonSelDrop(IN OUT PMONITORSELWND infoPtr)
+{
+    MONSL_MONNMHDR hdr;
+    INT Index = infoPtr->DraggingMonitor;
+    LONG cxShown = infoPtr->rcMonitors.right - infoPtr->rcMonitors.left;
+    LONG cyShown = infoPtr->rcMonitors.bottom - infoPtr->rcMonitors.top;
+    POINT ptMoved;
+
+    if (Index < 0 || !infoPtr->IsDraggingMonitor || cxShown <= 0 || cyShown <= 0)
+    {
+        MonSelCancelDragging(infoPtr);
+        return;
+    }
+
+    ptMoved.x = infoPtr->ptDrag.x - infoPtr->ptDragBegin.x;
+    ptMoved.y = infoPtr->ptDrag.y - infoPtr->ptDragBegin.y;
+    MonSelCancelDragging(infoPtr);
+
+    hdr.Index = Index;
+    hdr.MonitorInfo = infoPtr->MonitorInfo[Index];
+    hdr.MonitorInfo.Position.x += MulDiv(ptMoved.x, infoPtr->rcExtent.right - infoPtr->rcExtent.left, cxShown);
+    hdr.MonitorInfo.Position.y += MulDiv(ptMoved.y, infoPtr->rcExtent.bottom - infoPtr->rcExtent.top, cyShown);
+    MonSelNotify(infoPtr, MSLN_MONITORMOVED, &hdr.hdr);
+}
+
 static VOID
 MonSelInitDragging(IN OUT PMONITORSELWND infoPtr,
                    IN DWORD Index,
@@ -1303,7 +1330,7 @@ MonitorSelWndProc(IN HWND hwnd,
 
         case WM_LBUTTONUP:
         {
-            MonSelCancelDragging(infoPtr);
+            MonSelDrop(infoPtr);
             infoPtr->LeftBtnDown = FALSE;
             break;
         }

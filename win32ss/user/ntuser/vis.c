@@ -28,7 +28,7 @@ VIS_ComputeVisibleRegion(
 
    if (ClientArea)
    {
-      VisRgn = IntSysCreateRectpRgnIndirect(&Wnd->rcClient);
+      VisRgn = IntSysCreateRectpRgnIndirect(UserGetChildArea(Wnd));
    }
    else
    {
@@ -60,7 +60,7 @@ VIS_ComputeVisibleRegion(
          return NULL;
       }
 
-      ClipRgn = IntSysCreateRectpRgnIndirect(&CurrentWindow->rcClient);
+      ClipRgn = IntSysCreateRectpRgnIndirect(UserGetChildArea(CurrentWindow));
       IntGdiCombineRgn(VisRgn, VisRgn, ClipRgn, RGN_AND);
       REGION_Delete(ClipRgn);
 

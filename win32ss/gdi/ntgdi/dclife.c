@@ -124,13 +124,61 @@ DC_InitHack(PDC pdc)
     ASSERT(pdc->dclevel.ppal);
 }
 
+/* Gets the size of the display(s) that a DC stands for, and where the DC's
+ * coordinate (0,0) is on the surface of the PDEV */
+static
+VOID
+DC_vGetDisplay(
+    _In_ PDC pdc,
+    _Out_ PSIZEL psizl,
+    _Out_ PPOINTL pptlDevOff)
+{
+    PPDEVOBJ ppdev = pdc->ppdev;
+    ULONG i;
+
+    *pptlDevOff = PDEVOBJ_ptlSurfaceOffset(ppdev);
+    PDEVOBJ_sizl(ppdev, psizl);
+
+    if (pdc->pgdDisplay && (ppdev->flFlags & PDEV_META_DEVICE) && ppdev == gpmdev->ppdevGlobal)
+    {
+        for (i = 0; i < gpmdev->cDev; i++)
+        {
+            if (gpmdev->dev[i].pGraphicsDevice == pdc->pgdDisplay)
+            {
+                pptlDevOff->x += gpmdev->dev[i].rcl.left;
+                pptlDevOff->y += gpmdev->dev[i].rcl.top;
+                psizl->cx = gpmdev->dev[i].rcl.right - gpmdev->dev[i].rcl.left;
+                psizl->cy = gpmdev->dev[i].rcl.bottom - gpmdev->dev[i].rcl.top;
+                break;
+            }
+        }
+    }
+}
+
+/* The area that a DC without a window can draw on, relative to its origin */
+VOID
+FASTCALL
+DC_vGetDefaultRect(
+    _In_ PDC pdc,
+    _Out_ RECTL *prcl)
+{
+    RECTL_vSetRect(prcl, 0, 0, pdc->dclevel.sizl.cx, pdc->dclevel.sizl.cy);
+
+    /* Without a named display, the virtual screen can start left of or above (0,0) */
+    if (pdc->dctype == DCTYPE_DIRECT && !pdc->pgdDisplay)
+        RECTL_vOffsetRect(prcl, -pdc->ptlDevOff.x, -pdc->ptlDevOff.y);
+}
+
 VOID
 NTAPI
 DC_vInitDc(
     PDC pdc,
     DCTYPE dctype,
-    PPDEVOBJ ppdev)
+    PPDEVOBJ ppdev,
+    struct _GRAPHICS_DEVICE *pgdDisplay)
 {
+    RECTL rclVis;
+
     /* Setup some basic fields */
     pdc->dctype = dctype;
     pdc->ppdev = ppdev;
@@ -139,6 +187,9 @@ DC_vInitDc(
     pdc->flGraphicsCaps = ppdev->devinfo.flGraphicsCaps;
     pdc->flGraphicsCaps2 = ppdev->devinfo.flGraphicsCaps2;
     pdc->fs = DC_DIRTY_RAO;
+    pdc->pgdDisplay = pgdDisplay;
+    pdc->ptlDevOff.x = 0;
+    pdc->ptlDevOff.y = 0;
 
     /* Setup dc attribute */
     pdc->pdcattr = &pdc->dcattr;
@@ -153,6 +204,11 @@ DC_vInitDc(
         /* Memory DCs have a 1 x 1 bitmap by default */
         pdc->dclevel.sizl.cx = 1;
         pdc->dclevel.sizl.cy = 1;
+    }
+    else if (dctype == DCTYPE_DIRECT)
+    {
+        /* Direct DCs reach every display of the desktop */
+        DC_vGetDisplay(pdc, &pdc->dclevel.sizl, &pdc->ptlDevOff);
     }
     else
     {
@@ -225,8 +281,7 @@ DC_vInitDc(
 	                      WORLD_TO_PAGE_IDENTITY;
 
     /* Setup more coordinates */
-    pdc->ptlDCOrig.x = 0;
-    pdc->ptlDCOrig.y = 0;
+    pdc->ptlDCOrig = pdc->ptlDevOff;
 	pdc->dcattr.lWindowOrgx = 0;
 	pdc->dcattr.ptlWindowOrg.x = 0;
 	pdc->dcattr.ptlWindowOrg.y = 0;
@@ -249,7 +304,8 @@ DC_vInitDc(
 	pdc->dclevel.prgnClip = NULL;
 	pdc->dclevel.prgnMeta = NULL;
     /* Allocate a Vis region */
-    pdc->prgnVis = IntSysCreateRectpRgn(0, 0, pdc->dclevel.sizl.cx, pdc->dclevel.sizl.cy);
+    DC_vGetDefaultRect(pdc, &rclVis);
+    pdc->prgnVis = IntSysCreateRectpRgnIndirect(&rclVis);
 	ASSERT(pdc->prgnVis);
 
     /* Setup Vis Region Attribute information */
@@ -300,8 +356,7 @@ DC_vInitDc(
 	pdc->dcattr.lFillMode = 1;
 	pdc->dcattr.jStretchBltMode = 1;
 	pdc->dcattr.lStretchBltMode = 1;
-    pdc->ptlFillOrigin.x = 0;
-    pdc->ptlFillOrigin.y = 0;
+    pdc->ptlFillOrigin = pdc->ptlDCOrig;
 
     /* Setup drawing position */
 	pdc->dcattr.ptlCurrent.x = 0;
@@ -474,27 +529,78 @@ static
 void
 DC_vUpdateDC(PDC pdc)
 {
-    // PREGION VisRgn ;
     PPDEVOBJ ppdev = pdc->ppdev;
+    RECTL rclOld, rclNew, rclVis;
+    POINTL ptlOldOff;
+    PREGION prgnSurface;
 
     pdc->dhpdev = ppdev->dhpdev;
 
     SURFACE_ShareUnlockSurface(pdc->dclevel.pSurface);
     pdc->dclevel.pSurface = PDEVOBJ_pSurface(ppdev);
 
-    PDEVOBJ_sizl(pdc->ppdev, &pdc->dclevel.sizl);
-#if 0
-    VisRgn = IntSysCreateRectpRgn(0, 0, pdc->dclevel.sizl.cx, pdc->dclevel.sizl.cy);
-    ASSERT(VisRgn);
-    GdiSelectVisRgn(pdc->BaseObject.hHmgr, VisRgn);
-    REGION_Delete(VisRgn);
-#endif
+    /* The displays may have a new arrangement, too */
+    DC_vGetDefaultRect(pdc, &rclOld);
+    ptlOldOff = pdc->ptlDevOff;
+    DC_vGetDisplay(pdc, &pdc->dclevel.sizl, &pdc->ptlDevOff);
+    pdc->ptlDCOrig.x += pdc->ptlDevOff.x - ptlOldOff.x;
+    pdc->ptlDCOrig.y += pdc->ptlDevOff.y - ptlOldOff.y;
+    pdc->ptlFillOrigin.x += pdc->ptlDevOff.x - ptlOldOff.x;
+    pdc->ptlFillOrigin.y += pdc->ptlDevOff.y - ptlOldOff.y;
+    DC_vGetDefaultRect(pdc, &rclNew);
+
+    if (REGION_GetRgnBox(pdc->prgnVis, &rclVis) == SIMPLEREGION &&
+        RtlEqualMemory(&rclVis, &rclOld, sizeof(RECTL)))
+    {
+        /* A DC for the whole screen */
+        REGION_SetRectRgn(pdc->prgnVis, rclNew.left, rclNew.top, rclNew.right, rclNew.bottom);
+    }
+    else
+    {
+        /* USER gives us a new region soon. Until then never draw outside of the surface */
+        prgnSurface = IntSysCreateRectpRgn(-pdc->ptlDCOrig.x,
+                                           -pdc->ptlDCOrig.y,
+                                           pdc->dclevel.pSurface->SurfObj.sizlBitmap.cx - pdc->ptlDCOrig.x,
+                                           pdc->dclevel.pSurface->SurfObj.sizlBitmap.cy - pdc->ptlDCOrig.y);
+        if (prgnSurface)
+        {
+            IntGdiCombineRgn(pdc->prgnVis, pdc->prgnVis, prgnSurface, RGN_AND);
+            REGION_Delete(prgnSurface);
+        }
+    }
+    CLIPPING_UpdateGCRegion(pdc);
 
     pdc->flGraphicsCaps = ppdev->devinfo.flGraphicsCaps;
     pdc->flGraphicsCaps2 = ppdev->devinfo.flGraphicsCaps2;
 
     /* Mark EBRUSHOBJs as dirty */
     pdc->pdcattr->ulDirty_ |= DIRTY_DEFAULT ;
+}
+
+/* Tells the driver for several displays what is about to be drawn.
+ * The caller holds the lock of the PDEV. */
+static
+VOID
+DC_vMarkDirty(
+    _In_ PDC pdc,
+    _In_opt_ const RECT *prc)
+{
+    RECTL rcl;
+
+    if (!(pdc->ppdev->flFlags & PDEV_META_DEVICE))
+        return;
+
+    rcl = pdc->erclClip;
+    if (prc)
+    {
+        rcl.left = min(prc->left, prc->right) - 1;
+        rcl.top = min(prc->top, prc->bottom) - 1;
+        rcl.right = max(prc->left, prc->right) + 1;
+        rcl.bottom = max(prc->top, prc->bottom) + 1;
+        if (!RECTL_bIntersectRect(&rcl, &rcl, &pdc->erclClip))
+            return;
+    }
+    MULTI_vMarkDirty(pdc->ppdev, &rcl);
 }
 
 /* Prepare a blit for up to 2 DCs */
@@ -566,6 +672,9 @@ DC_vPrepareDCsForBlit(
         if (!prcFirst)
             prcFirst = &pdcFirst->erclClip;
 
+        if (pdcFirst == pdcDest)
+            DC_vMarkDirty(pdcDest, prcFirst);
+
         MouseSafetyOnDrawStart(pdcFirst->ppdev,
                                prcFirst->left,
                                prcFirst->top,
@@ -596,6 +705,10 @@ DC_vPrepareDCsForBlit(
     {
         if (!prcSecond)
             prcSecond = &pdcSecond->erclClip;
+
+        if (pdcSecond == pdcDest)
+            DC_vMarkDirty(pdcDest, prcSecond);
+
         MouseSafetyOnDrawStart(pdcSecond->ppdev,
                                prcSecond->left,
                                prcSecond->top,
@@ -648,6 +761,7 @@ GreOpenDCW(
     PVOID *pUMdhpdev)
 {
     PPDEVOBJ ppdev;
+    PGRAPHICS_DEVICE pgdDisplay = NULL;
     PDC pdc;
     HDC hdc;
 
@@ -664,6 +778,18 @@ GreOpenDCW(
 
     DPRINT("GreOpenDCW - ppdev = %p\n", ppdev);
 
+    /* One display of several: draw on its part of the desktop. The PDEV of the
+     * display itself is only used to show the finished picture. */
+    if (pustrDevice && iType == DCTYPE_DIRECT)
+    {
+        pgdDisplay = ppdev->pGraphicsDevice;
+        if (ppdev != gpmdev->ppdevGlobal)
+        {
+            PDEVOBJ_vRelease(ppdev);
+            ppdev = EngpGetPDEV(NULL);
+        }
+    }
+
     pdc = DC_AllocDcWithHandle(GDILoObjType_LO_DC_TYPE);
     if (!pdc)
     {
@@ -674,7 +800,7 @@ GreOpenDCW(
     hdc = pdc->BaseObject.hHmgr;
 
     /* Lock ppdev and initialize the new DC */
-    DC_vInitDc(pdc, iType, ppdev);
+    DC_vInitDc(pdc, iType, ppdev, pgdDisplay);
     if (pUMdhpdev) *pUMdhpdev = ppdev->dhpdev;
     /* FIXME: HACK! */
     DC_InitHack(pdc);
@@ -865,7 +991,7 @@ GreCreateCompatibleDC(HDC hdc, BOOL bAltDc)
     hdcNew = pdcNew->BaseObject.hHmgr;
 
     /* Lock ppdev and initialize the new DC */
-    DC_vInitDc(pdcNew, bAltDc ? DCTYPE_INFO : DCTYPE_MEMORY, ppdev);
+    DC_vInitDc(pdcNew, bAltDc ? DCTYPE_INFO : DCTYPE_MEMORY, ppdev, NULL);
     /* FIXME: HACK! */
     DC_InitHack(pdcNew);
 

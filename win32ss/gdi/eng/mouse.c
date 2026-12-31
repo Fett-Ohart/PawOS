@@ -84,6 +84,7 @@ MouseSafetyOnDrawStart(
         && pgp->Exclude.top <= HazardY2)
     {
         ppdev->SafetyRemoveLevel = ppdev->SafetyRemoveCount;
+        MULTI_vMarkDirty(ppdev, &pgp->Exclude);
         if (ppdev->flFlags & PDEV_HARDWARE_POINTER)
             ppdev->pfnMovePointer(&ppdev->pSurface->SurfObj, -1, -1, NULL);
         else if (ppdev->flFlags & PDEV_SOFTWARE_POINTER)
@@ -103,6 +104,7 @@ MouseSafetyOnDrawEnd(
     _Inout_ PPDEVOBJ ppdev)
 {
     GDIPOINTER *pgp;
+    POINTL ptl;
 
     ASSERT(ppdev != NULL);
     ASSERT(ppdev->pSurface != NULL);
@@ -119,16 +121,21 @@ MouseSafetyOnDrawEnd(
         return FALSE;
     }
 
+    ptl = PDEVOBJ_ptlSurfaceOffset(ppdev);
+    ptl.x += gpsi->ptCursor.x;
+    ptl.y += gpsi->ptCursor.y;
+
     if (ppdev->flFlags & PDEV_HARDWARE_POINTER)
         ppdev->pfnMovePointer(&ppdev->pSurface->SurfObj,
-                              gpsi->ptCursor.x,
-                              gpsi->ptCursor.y,
+                              ptl.x,
+                              ptl.y,
                               &pgp->Exclude);
     else if (ppdev->flFlags & PDEV_SOFTWARE_POINTER)
         EngMovePointer(&ppdev->pSurface->SurfObj,
-                       gpsi->ptCursor.x,
-                       gpsi->ptCursor.y,
+                       ptl.x,
+                       ptl.y,
                        &pgp->Exclude);
+    MULTI_vMarkDirty(ppdev, &pgp->Exclude);
 
     ppdev->SafetyRemoveLevel = 0;
 
@@ -834,6 +841,16 @@ GreSetPointerShape(
     /* We must have a valid surface in case of alpha bitmap */
     ASSERT(((fl & SPS_ALPHA) && psurfColor) || !(fl & SPS_ALPHA));
 
+    /* From screen to surface coordinates, unless it is "no pointer" */
+    if (x != -1 || y != -1)
+    {
+        POINTL ptlOffset = PDEVOBJ_ptlSurfaceOffset(pdc->ppdev);
+        x += ptlOffset.x;
+        y += ptlOffset.y;
+    }
+
+    MULTI_vMarkDirty(pdc->ppdev, &pdc->ppdev->Pointer.Exclude);
+
     /* Call the driver or eng function */
     ulResult = IntEngSetPointerShape(&psurf->SurfObj,
                                      psurfMask ? &psurfMask->SurfObj : NULL,
@@ -845,6 +862,8 @@ GreSetPointerShape(
                                      y,
                                      &pdc->ppdev->Pointer.Exclude,
                                      fl | SPS_CHANGE);
+
+    MULTI_vMarkDirty(pdc->ppdev, &pdc->ppdev->Pointer.Exclude);
 
     /* Cleanup */
     if (psurfColor)
@@ -894,6 +913,15 @@ GreMovePointer(
 
         /* Store the cursor exclude position in the PDEV */
         prcl = &pdc->ppdev->Pointer.Exclude;
+        MULTI_vMarkDirty(pdc->ppdev, prcl);
+
+        /* From screen to surface coordinates, unless it is "no pointer" */
+        if (x != -1 || y != -1)
+        {
+            POINTL ptlOffset = PDEVOBJ_ptlSurfaceOffset(pdc->ppdev);
+            x += ptlOffset.x;
+            y += ptlOffset.y;
+        }
 
         /* Send new position of the hot spot of the pointer (will likely redraw cursor) */
         if (pdc->ppdev->flFlags & PDEV_HARDWARE_POINTER)
@@ -905,6 +933,8 @@ GreMovePointer(
          * (driver may already have been called if it also supports hardware pointers) */
         if (pdc->ppdev->devinfo.flGraphicsCaps & GCAPS_PANNING && y >= 0)
             pdc->ppdev->pfnMovePointer(pso, x, y - pso->sizlBitmap.cy, NULL);
+
+        MULTI_vMarkDirty(pdc->ppdev, prcl);
     }
 
     /* Release PDEV lock */

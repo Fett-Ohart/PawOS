@@ -73,6 +73,24 @@ InitMetrics(VOID)
     piSysMet[SM_YVIRTUALSCREEN] = 0;
     piSysMet[SM_CXVIRTUALSCREEN] = Width;
     piSysMet[SM_CYVIRTUALSCREEN] = Height;
+    piSysMet[SM_CMONITORS] = 1;
+    if (gpmdev && gpmdev->cDev > 1)
+    {
+        ULONG i;
+
+        piSysMet[SM_XVIRTUALSCREEN] = gpmdev->rclVirtual.left;
+        piSysMet[SM_YVIRTUALSCREEN] = gpmdev->rclVirtual.top;
+        piSysMet[SM_CXVIRTUALSCREEN] = gpmdev->rclVirtual.right - gpmdev->rclVirtual.left;
+        piSysMet[SM_CYVIRTUALSCREEN] = gpmdev->rclVirtual.bottom - gpmdev->rclVirtual.top;
+
+        /* A display that repeats another one doesn't count */
+        piSysMet[SM_CMONITORS] = 0;
+        for (i = 0; i < gpmdev->cDev; i++)
+        {
+            if (gpmdev->dev[i].iMaster == i)
+                piSysMet[SM_CMONITORS]++;
+        }
+    }
 
     /* NC area sizes */
     piSysMet[SM_CYCAPTION] = gspv.ncm.iCaptionHeight + 1;       // 19
@@ -168,7 +186,6 @@ InitMetrics(VOID)
     piSysMet[SM_DBCSENABLED] = NLS_MB_CODE_PAGE_TAG;
     piSysMet[SM_SHOWSOUNDS] = gspv.bShowSounds;
     piSysMet[SM_MIDEASTENABLED] = 0;
-    piSysMet[SM_CMONITORS] = 1;
     piSysMet[SM_SAMEDISPLAYFORMAT] = 1;
     piSysMet[SM_IMMENABLED] = NLS_MB_CODE_PAGE_TAG;
 

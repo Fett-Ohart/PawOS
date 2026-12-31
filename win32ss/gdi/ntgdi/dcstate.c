@@ -283,7 +283,7 @@ NtGdiSaveDC(
     hdcSave = pdcSave->BaseObject.hHmgr;
 
     PDEVOBJ_vReference(pdc->ppdev);
-    DC_vInitDc(pdcSave, DCTYPE_MEMORY, pdc->ppdev);
+    DC_vInitDc(pdcSave, DCTYPE_MEMORY, pdc->ppdev, NULL);
 
     /* Handle references here correctly */
       //pdcSrc->dclevel.pSurface = NULL;
