@@ -225,6 +225,7 @@ typedef struct _USBPORT_ENDPOINT {
   UCHAR Padded[2];
   LONG LockCounter;
   LONG FlushPendingLock;
+  LONG FlushPendingAgain; // Somebody found FlushPendingLock taken
   /* State */
   ULONG StateLast;
   ULONG StateNext;
@@ -348,6 +349,7 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
   /* Transfers */
   LIST_ENTRY MapTransferList;
   KSPIN_LOCK MapTransferSpinLock;
+  ULONG_PTR MapTransferBusy; // The wait context block of the FDO is in use
   LIST_ENTRY DoneTransferList;
   KSPIN_LOCK DoneTransferSpinLock;
   LIST_ENTRY ReportedTransferList;
@@ -403,9 +405,9 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
 
   /* Miniport extension should be aligned on 0x100 */
 #ifndef _WIN64
-  ULONG Padded[62];
+  ULONG Padded[61];
 #else
-  ULONG Padded[26];
+  ULONG Padded[24];
 #endif
 
 } USBPORT_DEVICE_EXTENSION, *PUSBPORT_DEVICE_EXTENSION;

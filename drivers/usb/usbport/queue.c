@@ -456,7 +456,7 @@ USBPORT_FindIrpInTable(IN PUSBPORT_IRP_TABLE IrpTable,
 
         IrpTable = IrpTable->LinkNextTable;
     }
-    while (IrpTable->LinkNextTable);
+    while (IrpTable);
 
     DPRINT_CORE("USBPORT_FindIrpInTable: Not found!!!\n");
     return NULL;
@@ -821,11 +821,19 @@ USBPORT_FlushPendingTransfers(IN PUSBPORT_ENDPOINT Endpoint)
     FdoDevice = Endpoint->FdoDevice;
     FdoExtension = FdoDevice->DeviceExtension;
 
+    /* The owner looks at this after it has given up the lock, so a transfer
+     * that was queued while it was already leaving isn't left behind. */
+    InterlockedExchange(&Endpoint->FlushPendingAgain, TRUE);
+
+TryAgain:
     if (InterlockedCompareExchange(&Endpoint->FlushPendingLock, 1, 0))
     {
         DPRINT_CORE("USBPORT_FlushPendingTransfers: Endpoint Locked \n");
         return;
     }
+
+    InterlockedExchange(&Endpoint->FlushPendingAgain, FALSE);
+    IsEnd = FALSE;
 
     while (TRUE)
     {
@@ -1018,6 +1026,10 @@ Next:
         {
             InterlockedDecrement(&Endpoint->FlushPendingLock);
             DPRINT_CORE("USBPORT_FlushPendingTransfers: Endpoint Unlocked. Exit\n");
+
+            if (InterlockedCompareExchange(&Endpoint->FlushPendingAgain, FALSE, FALSE))
+                goto TryAgain;
+
             return;
         }
     }
@@ -1029,6 +1041,7 @@ USBPORT_QueuePendingUrbToEndpoint(IN PUSBPORT_ENDPOINT Endpoint,
                                   IN PURB Urb)
 {
     PUSBPORT_TRANSFER Transfer;
+    KIRQL OldIrql;
 
     DPRINT_CORE("USBPORT_QueuePendingUrbToEndpoint: Endpoint - %p, Urb - %p\n",
                 Endpoint,
@@ -1036,8 +1049,11 @@ USBPORT_QueuePendingUrbToEndpoint(IN PUSBPORT_ENDPOINT Endpoint,
 
     Transfer = Urb->UrbControlTransfer.hca.Reserved8[0];
     //FIXME USBPORT_ResetEndpointIdle();
-    InsertTailList(&Endpoint->PendingTransferList, &Transfer->TransferLink);
     Urb->UrbHeader.Status = USBD_STATUS_PENDING;
+
+    KeAcquireSpinLock(&Endpoint->EndpointSpinLock, &OldIrql);
+    InsertTailList(&Endpoint->PendingTransferList, &Transfer->TransferLink);
+    KeReleaseSpinLock(&Endpoint->EndpointSpinLock, OldIrql);
 }
 
 BOOLEAN
@@ -1123,6 +1139,7 @@ USBPORT_QueuePendingTransferIrp(IN PIRP Irp)
     PUSBPORT_ENDPOINT Endpoint;
     PDEVICE_OBJECT FdoDevice;
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
+    KIRQL OldIrql;
 
     DPRINT_CORE("USBPORT_QueuePendingTransferIrp: Irp - %p\n", Irp);
 
@@ -1137,16 +1154,23 @@ USBPORT_QueuePendingTransferIrp(IN PIRP Irp)
     Irp->IoStatus.Status = STATUS_PENDING;
     IoMarkIrpPending(Irp);
 
+    /* The lock covers both steps: a cancel must find the request in the table,
+     * and without it two processors could pick the same free entry of the table
+     * and one of the two requests was lost. */
+    KeAcquireSpinLock(&FdoExtension->FlushPendingTransferSpinLock, &OldIrql);
+
     IoSetCancelRoutine(Irp, USBPORT_CancelPendingTransferIrp);
 
     if (Irp->Cancel && IoSetCancelRoutine(Irp, NULL))
     {
+        KeReleaseSpinLock(&FdoExtension->FlushPendingTransferSpinLock, OldIrql);
         USBPORT_CompleteTransfer(Urb, USBD_STATUS_CANCELED);
     }
     else
     {
         USBPORT_InsertIrpInTable(FdoExtension->PendingIrpTable, Irp);
         USBPORT_QueuePendingUrbToEndpoint(Endpoint, Urb);
+        KeReleaseSpinLock(&FdoExtension->FlushPendingTransferSpinLock, OldIrql);
     }
 }
 
@@ -1199,6 +1223,9 @@ USBPORT_QueueTransferUrb(IN PURB Urb)
 
     Irp = Transfer->Irp;
 
+    /* Once it is queued, another processor may complete and free the URB */
+    DeviceHandle = Urb->UrbHeader.UsbdDeviceHandle;
+
     if (Irp)
     {
         USBPORT_QueuePendingTransferIrp(Irp);
@@ -1208,32 +1235,9 @@ USBPORT_QueueTransferUrb(IN PURB Urb)
         USBPORT_QueuePendingUrbToEndpoint(Endpoint, Urb);
     }
 
-    DeviceHandle = Urb->UrbHeader.UsbdDeviceHandle;
     InterlockedDecrement(&DeviceHandle->DeviceHandleLock);
 
     USBPORT_FlushPendingTransfers(Endpoint);
-
-    DPRINT_URB("... URB TransferBufferLength - %x\n",
-           Urb->UrbControlTransfer.TransferBufferLength);
-
-    if (Urb->UrbControlTransfer.TransferBufferLength)
-    {
-        PULONG Buffer;
-        ULONG BufferLength;
-        ULONG_PTR BufferEnd;
-        ULONG ix;
-
-        Buffer = Urb->UrbControlTransfer.TransferBuffer;
-        BufferLength = Urb->UrbControlTransfer.TransferBufferLength;
-        BufferEnd = (ULONG_PTR)Buffer + BufferLength;
-
-        DPRINT_URB("URB TransferBuffer - %p\n", Buffer);
-
-        for (ix = 0; (ULONG_PTR)(Buffer + ix) < BufferEnd; ix++)
-        {
-            DPRINT_URB("Buffer[%02X] - %p\n", ix, Buffer[ix]);
-        }
-    }
 }
 
 VOID

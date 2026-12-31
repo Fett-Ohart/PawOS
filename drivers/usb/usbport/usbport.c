@@ -2994,6 +2994,14 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
 
     USBPORT_MapWatchMapped(Transfer);
 
+    /* The wait context block has done its job. Start the next transfer: it is
+     * queued on the adapter until this function returns. */
+    KeAcquireSpinLockAtDpcLevel(&FdoExtension->MapTransferSpinLock);
+    FdoExtension->MapTransferBusy = FALSE;
+    KeReleaseSpinLockFromDpcLevel(&FdoExtension->MapTransferSpinLock);
+
+    USBPORT_FlushMapTransfers(FdoDevice);
+
     Urb = Transfer->Urb;
     Endpoint = Transfer->Endpoint;
     TransferLength = Transfer->TransferParameters.TransferBufferLength;
@@ -3207,7 +3215,6 @@ NTAPI
 USBPORT_FlushMapTransfers(IN PDEVICE_OBJECT FdoDevice)
 {
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
-    PLIST_ENTRY MapTransferList;
     PUSBPORT_TRANSFER Transfer;
     ULONG NumMapRegisters;
     PMDL Mdl;
@@ -3226,19 +3233,26 @@ USBPORT_FlushMapTransfers(IN PDEVICE_OBJECT FdoDevice)
 
     while (TRUE)
     {
-        MapTransferList = &FdoExtension->MapTransferList;
+        KeAcquireSpinLockAtDpcLevel(&FdoExtension->MapTransferSpinLock);
 
-        if (IsListEmpty(&FdoExtension->MapTransferList))
+        /* AllocateAdapterChannel keeps its arguments in the one wait context
+         * block of the FDO until it calls USBPORT_MapTransfer. A second
+         * processor must not start another request before that. The transfer it
+         * came for is taken by USBPORT_MapTransfer or by this loop. */
+        if (FdoExtension->MapTransferBusy ||
+            IsListEmpty(&FdoExtension->MapTransferList))
         {
+            KeReleaseSpinLockFromDpcLevel(&FdoExtension->MapTransferSpinLock);
             KeLowerIrql(OldIrql);
             return;
         }
 
-        Transfer = CONTAINING_RECORD(MapTransferList->Flink,
+        FdoExtension->MapTransferBusy = TRUE;
+        Transfer = CONTAINING_RECORD(RemoveHeadList(&FdoExtension->MapTransferList),
                                      USBPORT_TRANSFER,
                                      TransferLink);
 
-        RemoveHeadList(MapTransferList);
+        KeReleaseSpinLockFromDpcLevel(&FdoExtension->MapTransferSpinLock);
 
         Mdl = Transfer->Urb->UrbControlTransfer.TransferBufferMDL;
         TransferBufferLength = Transfer->TransferParameters.TransferBufferLength;
@@ -3284,6 +3298,10 @@ USBPORT_FlushMapTransfers(IN PDEVICE_OBJECT FdoDevice)
              * we just took it from.
              */
             InitializeListHead(&Transfer->TransferLink);
+
+            KeAcquireSpinLockAtDpcLevel(&FdoExtension->MapTransferSpinLock);
+            FdoExtension->MapTransferBusy = FALSE;
+            KeReleaseSpinLockFromDpcLevel(&FdoExtension->MapTransferSpinLock);
 
             USBPORT_QueueDoneTransfer(Transfer,
                                       USBD_STATUS_INSUFFICIENT_RESOURCES);
