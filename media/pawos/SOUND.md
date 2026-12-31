@@ -56,10 +56,12 @@ What each output would play ends up in `/tmp/pin-<pin>.raw` (16 bit stereo), wha
 
 ## When there's no sound device at all
 
-Three things have to happen after the chip driver has started, and each went wrong once on a PC that also has HDMI sound:
+Four things have to happen after the chip driver has started, and each went wrong once:
 
 1. The card's setup leaves commands in `RunOnce` that make the helpers `sysaudio` and `wdmaud`. The device installer
    (`base/services/umpnpmgr/install.c`) runs them right away. If they are still in there, the helpers are missing.
 2. `wdmaud.sys` looks for cards again whenever `sysaudio` has a new one.
 3. Programs list the devices with `SetupDiGetClassDevs`. A chip that was refused leaves an incomplete entry there, and that
    must not hide the others.
+4. A program that was already running looks again by itself (`MMDRV_LookAgain` in `dll/win32/winmm`), as long as it has no
+   device. The engine depends on that, too: the volume panel may wake it before the card is ready.
