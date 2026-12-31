@@ -1,0 +1,11 @@
+; PawOS file guard: the checker
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","DependOnService",0x00010000,"PawGuardDoor"
+HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","Description",0x00000000,"Looks at every program before it starts, and locks up the bad ones."
+HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","DisplayName",0x00000000,"Paw Guard"
+HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","ImagePath",0x00020000,"%SystemRoot%\system32\pawguard.exe"
+HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","Start",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard","Type",0x00010001,0x00000010
+HKLM,"SYSTEM\CurrentControlSet\Services\PawGuard\Parameters","Enabled",0x00010001,0x00000001

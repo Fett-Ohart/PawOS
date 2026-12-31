@@ -18,6 +18,7 @@ typedef struct _UACPINT_SSDT_MIRROR
 {
     HANDLE RootKey;
     ULONG  Count;
+    WCHAR  List[256];   /* "FACP:276 APIC:222", every table, whether it is mirrored or not */
 } UACPINT_SSDT_MIRROR, *PUACPINT_SSDT_MIRROR;
 
 static
@@ -149,6 +150,10 @@ UacpiNtMirrorSsdt(
     PUACPINT_SSDT_MIRROR Mirror = User;
     WCHAR KeyName[] = L"SSD?";
     uacpi_table Table;
+    WCHAR Entry[32];
+
+    RtlStringCbPrintfW(Entry, sizeof(Entry), L"%.4hs:%lu ", TableInfo->signature, (ULONG)TableInfo->size);
+    RtlStringCbCatW(Mirror->List, sizeof(Mirror->List), Entry);
 
     if (!RtlEqualMemory(TableInfo->signature, ACPI_SSDT_SIGNATURE, sizeof(TableInfo->signature)))
         return UACPI_ITERATION_DECISION_CONTINUE;
@@ -217,12 +222,14 @@ VOID
 NTAPI
 UacpiNtMirrorTablesToRegistry(VOID)
 {
+    UNICODE_STRING ListName = RTL_CONSTANT_STRING(L"Tables");
     UACPINT_SSDT_MIRROR Mirror;
     NTSTATUS Status;
 
     PAGED_CODE();
 
     Mirror.Count = 0;
+    Mirror.List[0] = UNICODE_NULL;
     Status = UacpiNtCreateVolatileKey(NULL,
                                       L"\\Registry\\Machine\\HARDWARE\\ACPI",
                                       &Mirror.RootKey);
@@ -237,6 +244,7 @@ UacpiNtMirrorTablesToRegistry(VOID)
     UacpiNtMirrorTableBySignature(Mirror.RootKey, L"FADT", ACPI_FADT_SIGNATURE);
     UacpiNtMirrorRootTable(Mirror.RootKey);
     uacpi_for_each_table(UacpiNtMirrorSsdt, &Mirror);
+    ZwSetValueKey(Mirror.RootKey, &ListName, 0, REG_SZ, Mirror.List, (ULONG)(wcslen(Mirror.List) + 1) * sizeof(WCHAR));
 
     ZwClose(Mirror.RootKey);
 }
