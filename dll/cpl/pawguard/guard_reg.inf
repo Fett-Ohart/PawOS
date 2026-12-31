@@ -1,0 +1,3 @@
+; Paw Guard: shows a card in the corner when there is a good reason
+[AddReg]
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Run","PawGuard",0x00020000,"rundll32.exe guard.cpl,GuardWatch"
