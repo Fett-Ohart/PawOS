@@ -354,6 +354,42 @@ IopCreateDeviceInstancePath(
 }
 
 /**
+ * @brief      References a loaded driver object by its name
+ *
+ * The object gets its name before its DriverEntry runs. If the driver is still being
+ * loaded by another thread, wait until that is over: AddDevice isn't set before.
+ */
+static
+NTSTATUS
+PiReferenceDriverByName(
+    _In_ PUNICODE_STRING DriverName,
+    _Out_ PDRIVER_OBJECT *DriverObject)
+{
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    Status = ObReferenceObjectByName(DriverName,
+                                     OBJ_OPENIF | OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE,
+                                     NULL, /* PassedAccessState */
+                                     0, /* DesiredAccess */
+                                     IoDriverObjectType,
+                                     KernelMode,
+                                     NULL, /* ParseContext */
+                                     (PVOID*)DriverObject);
+
+    if (NT_SUCCESS(Status) && !((*DriverObject)->Flags & DRVO_INITIALIZED))
+    {
+        KeEnterCriticalRegion();
+        ExAcquireResourceExclusiveLite(&IopDriverLoadResource, TRUE);
+        ExReleaseResourceLite(&IopDriverLoadResource);
+        KeLeaveCriticalRegion();
+    }
+
+    return Status;
+}
+
+/**
  * @brief      Loads and/or returns the driver associated with the registry entry if the driver
  *             is enabled. In case of an error, sets up a corresponding Problem to the DeviceNode
  */
@@ -455,15 +491,7 @@ PiAttachFilterDriversCallback(
     }
 
     // try to open it
-    Status = ObReferenceObjectByName(&driverName,
-                                     OBJ_OPENIF | OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE,
-                                     NULL, /* PassedAccessState */
-                                     0, /* DesiredAccess */
-                                     IoDriverObjectType,
-                                     KernelMode,
-                                     NULL, /* ParseContext */
-                                     (PVOID*)&DriverObject);
-    RtlFreeUnicodeString(&driverName);
+    Status = PiReferenceDriverByName(&driverName, &DriverObject);
 
     // the driver was not probably loaded, try to load
     if (!NT_SUCCESS(Status))
@@ -471,15 +499,26 @@ PiAttachFilterDriversCallback(
         if (loadDrivers || (PnPBootDriversLoaded && startType == BootLoad))
         {
             Status = IopLoadDriver(serviceHandle, &DriverObject);
+            if (Status == STATUS_IMAGE_ALREADY_LOADED)
+            {
+                // somebody else (e.g. the service manager) loaded it between our two calls
+                Status = PiReferenceDriverByName(&driverName, &DriverObject);
+                if (!NT_SUCCESS(Status))
+                {
+                    Status = STATUS_IMAGE_ALREADY_LOADED;
+                }
+            }
         }
         else
         {
             DPRINT("Service \"%wZ\" will not be loaded now\n", &serviceName);
+            RtlFreeUnicodeString(&driverName);
             // return failure, the driver will be loaded later (in a subsequent call)
             Status = STATUS_UNSUCCESSFUL;
             goto Cleanup;
         }
     }
+    RtlFreeUnicodeString(&driverName);
 
     if (NT_SUCCESS(Status))
     {
@@ -1969,7 +2008,13 @@ IopSendRemoveChildDevices(PDEVICE_NODE ParentDeviceNode)
         NextDeviceNode = ChildDeviceNode->Sibling;
         KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
 
-        IopSendRemoveDevice(ChildDeviceNode->PhysicalDeviceObject);
+        /*
+         * An unplugged child that a program still has open was removed before
+         * its parent, and stays in the tree until it is closed. A second
+         * removal would take away a reference that isn't ours.
+         */
+        if (ChildDeviceNode->State != DeviceNodeRemoved)
+            IopSendRemoveDevice(ChildDeviceNode->PhysicalDeviceObject);
 
         ChildDeviceNode = NextDeviceNode;
 
@@ -2118,6 +2163,14 @@ IopQueryRemoveChildDevices(PDEVICE_NODE ParentDeviceNode, BOOLEAN Force)
     {
         NextDeviceNode = ChildDeviceNode->Sibling;
         KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+
+        /* Already gone, see IopSendRemoveChildDevices */
+        if (ChildDeviceNode->State == DeviceNodeRemoved)
+        {
+            KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+            ChildDeviceNode = NextDeviceNode;
+            continue;
+        }
         PiSetDevNodeState(ChildDeviceNode, DeviceNodeAwaitingQueuedRemoval);
 
         Status = IopPrepareDeviceForRemoval(ChildDeviceNode->PhysicalDeviceObject, Force);
@@ -2299,6 +2352,11 @@ IopRemoveDevice(PDEVICE_NODE DeviceNode)
         while (child)
         {
             PDEVICE_NODE next = child->Sibling;
+            if (child->State == DeviceNodeRemoved)
+            {
+                child = next;
+                continue;
+            }
             /* Mark as surprise-removed if the parent was surprise-removed */
             if (surpriseRemoval)
                 child->Flags |= DNF_DEVICE_GONE;
@@ -2966,14 +3024,16 @@ PipDeviceActionWorker(
         ASSERT(Request->DeviceObject);
 
         deviceNode = IopGetDeviceNode(Request->DeviceObject);
-        ASSERT(deviceNode);
 
         status = STATUS_SUCCESS;
 
         DPRINT("Processing PnP request %p: DeviceObject - %p, Action - %s\n",
                Request, Request->DeviceObject, ActionToStr(Request->Action));
 
-        switch (Request->Action)
+        /* The device can be gone by now, a USB hub pulled out with everything on it, for one */
+        if (!deviceNode)
+            status = STATUS_NO_SUCH_DEVICE;
+        else switch (Request->Action)
         {
             case PiActionAddBootDevices:
             {

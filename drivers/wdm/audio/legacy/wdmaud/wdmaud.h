@@ -66,6 +66,7 @@ typedef struct
     ULONG SysAudioDeviceCount;
     PIO_WORKITEM WorkItem;
     KEVENT InitializationCompletionEvent;
+    KEVENT InitializationLock;
     ULONG WorkItemActive;
 
     PDEVICE_OBJECT NextDeviceObject;

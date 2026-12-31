@@ -879,6 +879,9 @@ INT_PTR CALLBACK OptionsProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lPar
             if (uiZoom >= 1 && uiZoom <= 9)
                 SendDlgItemMessage(hDlg, IDC_ZOOM, CB_SETCURSEL, uiZoom - 1, 0);
 
+            /* There is no help yet: no button that only says so */
+            ShowWindow(GetDlgItem(hDlg, IDC_BUTTON_HELP), SW_HIDE);
+
             if (bFollowMouse)
                 SendDlgItemMessage(hDlg,IDC_FOLLOWMOUSECHECK,BM_SETCHECK, wParam, 0);
 

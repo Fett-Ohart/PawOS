@@ -88,6 +88,45 @@ DebugFunction(
 #endif
 }
 
+/*
+ * Many programs open HID devices for overlapped reading and still expect the
+ * functions here to be finished when they return, so each call waits by itself.
+ */
+static BOOL
+SyncIoControl(
+    IN HANDLE HidDeviceObject,
+    IN DWORD IoControlCode,
+    IN PVOID InBuffer,
+    IN DWORD InLength,
+    OUT PVOID OutBuffer,
+    IN DWORD OutLength,
+    OUT PDWORD RetLen,
+    IN LPOVERLAPPED Unused)
+{
+  OVERLAPPED Overlapped = {0};
+  DWORD Error;
+  BOOL Ret;
+
+  Overlapped.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if(Overlapped.hEvent == NULL)
+  {
+    return FALSE;
+  }
+
+  Ret = DeviceIoControl(HidDeviceObject, IoControlCode,
+                        InBuffer, InLength, OutBuffer, OutLength,
+                        RetLen, &Overlapped);
+  if(!Ret && GetLastError() == ERROR_IO_PENDING)
+  {
+    Ret = GetOverlappedResult(HidDeviceObject, &Overlapped, RetLen, TRUE);
+  }
+
+  Error = GetLastError();
+  CloseHandle(Overlapped.hEvent);
+  SetLastError(Error);
+  return Ret;
+}
+
 BOOL WINAPI
 DllMain(HINSTANCE hinstDLL,
         DWORD dwReason,
@@ -122,7 +161,7 @@ BOOLEAN WINAPI
 HidD_FlushQueue(IN HANDLE HidDeviceObject)
 {
   DWORD RetLen;
-  return DeviceIoControl(HidDeviceObject, IOCTL_HID_FLUSH_QUEUE,
+  return SyncIoControl(HidDeviceObject, IOCTL_HID_FLUSH_QUEUE,
                          NULL, 0,
                          NULL, 0,
                          &RetLen, NULL) != 0;
@@ -155,7 +194,7 @@ HidD_GetAttributes(IN HANDLE HidDeviceObject,
   HID_COLLECTION_INFORMATION hci;
   DWORD RetLen;
 
-  if(!DeviceIoControl(HidDeviceObject, IOCTL_HID_GET_COLLECTION_INFORMATION,
+  if(!SyncIoControl(HidDeviceObject, IOCTL_HID_GET_COLLECTION_INFORMATION,
                                        NULL, 0,
                                        &hci, sizeof(HID_COLLECTION_INFORMATION),
                                        &RetLen, NULL))
@@ -185,8 +224,8 @@ HidD_GetFeature(IN HANDLE HidDeviceObject,
                 IN ULONG ReportBufferLength)
 {
   DWORD RetLen;
-  return DeviceIoControl(HidDeviceObject, IOCTL_HID_GET_FEATURE,
-                         NULL, 0,
+  return SyncIoControl(HidDeviceObject, IOCTL_HID_GET_FEATURE,
+                         ReportBuffer, ReportBufferLength,
                          ReportBuffer, ReportBufferLength,
                          &RetLen, NULL) != 0;
 }
@@ -217,8 +256,8 @@ HidD_GetInputReport(IN HANDLE HidDeviceObject,
                     IN ULONG ReportBufferLength)
 {
   DWORD RetLen;
-  return DeviceIoControl(HidDeviceObject, IOCTL_HID_GET_INPUT_REPORT,
-                         NULL, 0,
+  return SyncIoControl(HidDeviceObject, IOCTL_HID_GET_INPUT_REPORT,
+                         ReportBuffer, ReportBufferLength,
                          ReportBuffer, ReportBufferLength,
                          &RetLen, NULL) != 0;
 }
@@ -236,7 +275,7 @@ HidD_GetManufacturerString(IN HANDLE HidDeviceObject,
                            IN ULONG BufferLength)
 {
   DWORD RetLen;
-  return DeviceIoControl(HidDeviceObject, IOCTL_HID_GET_MANUFACTURER_STRING,
+  return SyncIoControl(HidDeviceObject, IOCTL_HID_GET_MANUFACTURER_STRING,
                          NULL, 0,
                          Buffer, BufferLength,
                          &RetLen, NULL) != 0;
@@ -254,7 +293,7 @@ HidD_GetNumInputBuffers(IN HANDLE HidDeviceObject,
                         OUT PULONG NumberBuffers)
 {
   DWORD RetLen;
-  return DeviceIoControl(HidDeviceObject, IOCTL_GET_NUM_DEVICE_INPUT_BUFFERS,
+  return SyncIoControl(HidDeviceObject, IOCTL_GET_NUM_DEVICE_INPUT_BUFFERS,
                          NULL, 0,
                          NumberBuffers, sizeof(ULONG),
                          &RetLen, NULL) != 0;
@@ -273,7 +312,7 @@ HidD_GetPhysicalDescriptor(IN HANDLE HidDeviceObject,
                            IN ULONG BufferLength)
 {
   DWORD RetLen;
-  return DeviceIoControl(HidDeviceObject, IOCTL_GET_PHYSICAL_DESCRIPTOR,
+  return SyncIoControl(HidDeviceObject, IOCTL_GET_PHYSICAL_DESCRIPTOR,
                          NULL, 0,
                          Buffer, BufferLength,
                          &RetLen, NULL) != 0;
@@ -299,7 +338,7 @@ HidD_GetPreparsedData(IN HANDLE HidDeviceObject,
     return FALSE;
   }
 
-  if(!DeviceIoControl(HidDeviceObject, IOCTL_HID_GET_COLLECTION_INFORMATION,
+  if(!SyncIoControl(HidDeviceObject, IOCTL_HID_GET_COLLECTION_INFORMATION,
                                        NULL, 0,
                                        &hci, sizeof(HID_COLLECTION_INFORMATION),
                                        &RetLen, NULL))
@@ -307,14 +346,14 @@ HidD_GetPreparsedData(IN HANDLE HidDeviceObject,
     return FALSE;
   }
 
-  *PreparsedData = LocalAlloc(LHND, hci.DescriptorSize);
+  *PreparsedData = LocalAlloc(LPTR, hci.DescriptorSize);
   if(*PreparsedData == NULL)
   {
     SetLastError(ERROR_NOT_ENOUGH_MEMORY);
     return FALSE;
   }
 
-  Ret = DeviceIoControl(HidDeviceObject, IOCTL_HID_GET_COLLECTION_DESCRIPTOR,
+  Ret = SyncIoControl(HidDeviceObject, IOCTL_HID_GET_COLLECTION_DESCRIPTOR,
                         NULL, 0,
                         *PreparsedData, hci.DescriptorSize,
                         &RetLen, NULL) != 0;
@@ -347,7 +386,7 @@ HidD_GetProductString(IN HANDLE HidDeviceObject,
                       IN ULONG BufferLength)
 {
   DWORD RetLen;
-  return DeviceIoControl(HidDeviceObject, IOCTL_HID_GET_PRODUCT_STRING,
+  return SyncIoControl(HidDeviceObject, IOCTL_HID_GET_PRODUCT_STRING,
                          NULL, 0,
                          Buffer, BufferLength,
                          &RetLen, NULL) != 0;
@@ -366,7 +405,7 @@ HidD_GetSerialNumberString(IN HANDLE HidDeviceObject,
                            IN ULONG BufferLength)
 {
   DWORD RetLen;
-  return DeviceIoControl(HidDeviceObject, IOCTL_HID_GET_SERIALNUMBER_STRING,
+  return SyncIoControl(HidDeviceObject, IOCTL_HID_GET_SERIALNUMBER_STRING,
                          NULL, 0,
                          Buffer, BufferLength,
                          &RetLen, NULL) != 0;
@@ -412,7 +451,7 @@ HidD_SetFeature(IN HANDLE HidDeviceObject,
                 IN ULONG ReportBufferLength)
 {
   DWORD RetLen;
-  return DeviceIoControl(HidDeviceObject, IOCTL_HID_SET_FEATURE,
+  return SyncIoControl(HidDeviceObject, IOCTL_HID_SET_FEATURE,
                          ReportBuffer, ReportBufferLength,
                          NULL, 0,
                          &RetLen, NULL) != 0;
@@ -430,7 +469,7 @@ HidD_SetNumInputBuffers(IN HANDLE HidDeviceObject,
                         IN ULONG NumberBuffers)
 {
   DWORD RetLen;
-  return DeviceIoControl(HidDeviceObject, IOCTL_SET_NUM_DEVICE_INPUT_BUFFERS,
+  return SyncIoControl(HidDeviceObject, IOCTL_SET_NUM_DEVICE_INPUT_BUFFERS,
                          &NumberBuffers, sizeof(ULONG),
                          NULL, 0,
                          &RetLen, NULL) != 0;
@@ -449,7 +488,7 @@ HidD_SetOutputReport(IN HANDLE HidDeviceObject,
                      IN ULONG ReportBufferLength)
 {
   DWORD RetLen;
-  return DeviceIoControl(HidDeviceObject, IOCTL_HID_SET_OUTPUT_REPORT,
+  return SyncIoControl(HidDeviceObject, IOCTL_HID_SET_OUTPUT_REPORT,
                          ReportBuffer, ReportBufferLength,
                          NULL, 0,
                          &RetLen, NULL) != 0;
@@ -468,7 +507,7 @@ HidD_GetIndexedString(IN HANDLE HidDeviceObject,
                       IN ULONG BufferLength)
 {
   DWORD RetLen;
-  return DeviceIoControl(HidDeviceObject, IOCTL_HID_GET_INDEXED_STRING,
+  return SyncIoControl(HidDeviceObject, IOCTL_HID_GET_INDEXED_STRING,
                          &StringIndex, sizeof(ULONG),
                          Buffer, BufferLength,
                          &RetLen, NULL) != 0;
@@ -486,7 +525,7 @@ HidD_GetMsGenreDescriptor(IN HANDLE HidDeviceObject,
                           IN ULONG BufferLength)
 {
   DWORD RetLen;
-  return DeviceIoControl(HidDeviceObject, IOCTL_HID_GET_MS_GENRE_DESCRIPTOR,
+  return SyncIoControl(HidDeviceObject, IOCTL_HID_GET_MS_GENRE_DESCRIPTOR,
                          0, 0,
                          Buffer, BufferLength,
                          &RetLen, NULL) != 0;
@@ -507,7 +546,7 @@ HidD_GetConfiguration(IN HANDLE HidDeviceObject,
   // magic cookie
   Configuration->cookie = (PVOID)HidD_GetConfiguration;
 
-  return DeviceIoControl(HidDeviceObject, IOCTL_HID_GET_DRIVER_CONFIG,
+  return SyncIoControl(HidDeviceObject, IOCTL_HID_GET_DRIVER_CONFIG,
                          0, 0,
                          &Configuration->size, ConfigurationLength - sizeof(ULONG),
                          (PULONG)&Configuration->cookie, NULL) != 0;
@@ -528,7 +567,7 @@ HidD_SetConfiguration(IN HANDLE HidDeviceObject,
 
     if (Configuration->cookie == (PVOID)HidD_GetConfiguration)
     {
-        Ret = DeviceIoControl(HidDeviceObject, IOCTL_HID_SET_DRIVER_CONFIG,
+        Ret = SyncIoControl(HidDeviceObject, IOCTL_HID_SET_DRIVER_CONFIG,
                               0, 0,
                               (PVOID)&Configuration->size, ConfigurationLength - sizeof(ULONG),
                               (PULONG)&Configuration->cookie, NULL) != 0;

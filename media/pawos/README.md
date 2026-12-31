@@ -19,6 +19,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 **Building a window?** [STYLE.md](STYLE.md) says how it should look, and where the shared drawing code is.
 
 [MULTICORE.md](MULTICORE.md) is about something else: running on several processor cores.
+[LAPTOPS.md](LAPTOPS.md) is about touchpads, batteries and what else laptops need.
 [DRIVES.md](DRIVES.md) is about something else: several drives that work as one.
 [BESIDE.md](BESIDE.md) is about installing next to another system on the same drive.
 

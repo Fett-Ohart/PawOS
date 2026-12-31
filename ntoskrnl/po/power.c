@@ -33,7 +33,8 @@ SYSTEM_POWER_CAPABILITIES PopCapabilities;
  * _BIF/_BIX.  Serialize the underlying CompositeBattery transaction and cache
  * both success and failure so those callers cannot execute the same firmware
  * method concurrently or turn a firmware bug into a tight polling storm. */
-static KGUARDED_MUTEX PopBatteryQueryLock;
+/* Not a guarded mutex: the answers of ZwDeviceIoControlFile arrive in a special kernel APC */
+static KMUTEX PopBatteryQueryLock;
 static SYSTEM_BATTERY_STATE PopCachedBatteryState;
 static NTSTATUS PopCachedBatteryStatus;
 static ULONGLONG PopBatteryQueryTime;
@@ -501,7 +502,7 @@ PoInitSystem(IN ULONG BootPhase)
     /* Initialize support for shutdown waits and work-items */
     PopInitShutdownList();
 
-    KeInitializeGuardedMutex(&PopBatteryQueryLock);
+    KeInitializeMutex(&PopBatteryQueryLock, 0);
     PopBatteryQueryValid = FALSE;
 
     return TRUE;
@@ -909,7 +910,7 @@ PopQueryBatteryState(
     if (BatteryState->Discharging && BatteryStatus.Rate < 0)
     {
         BatteryState->EstimatedTime =
-            3600 * BatteryInfo.FullChargedCapacity / -BatteryStatus.Rate;
+            (ULONG)(3600ULL * BatteryStatus.Capacity / (ULONG)-BatteryStatus.Rate);
     }
     else
     {
@@ -929,7 +930,7 @@ PopQueryBatteryStateCached(
     ULONGLONG Now, MaxAge;
     NTSTATUS Status;
 
-    KeAcquireGuardedMutex(&PopBatteryQueryLock);
+    KeWaitForSingleObject(&PopBatteryQueryLock, Executive, KernelMode, FALSE, NULL);
 
     Now = KeQueryInterruptTime();
     MaxAge = (PopBatteryQueryValid && NT_SUCCESS(PopCachedBatteryStatus))
@@ -950,7 +951,7 @@ PopQueryBatteryStateCached(
     if (NT_SUCCESS(Status))
         RtlCopyMemory(BatteryState, &PopCachedBatteryState, sizeof(*BatteryState));
 
-    KeReleaseGuardedMutex(&PopBatteryQueryLock);
+    KeReleaseMutex(&PopBatteryQueryLock, FALSE);
     return Status;
 }
 

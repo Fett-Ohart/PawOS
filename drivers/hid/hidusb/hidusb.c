@@ -12,8 +12,11 @@
 
 /* from usbprotocoldefs.h */
 #define REPORT_DESCRIPTOR 0x22
+#define GET_REPORT 0x01
 #define SET_REPORT 0x09
+#define HID_REPORT_TYPE_INPUT 1
 #define HID_REPORT_TYPE_OUTPUT 2
+#define HID_REPORT_TYPE_FEATURE 3
 
 PUSBD_PIPE_INFORMATION
 HidUsb_GetInputInterruptInterfaceHandle(
@@ -42,6 +45,142 @@ HidUsb_GetInputInterruptInterfaceHandle(
     // not found
     //
     return NULL;
+}
+
+static
+PUSBD_PIPE_INFORMATION
+HidUsb_GetOutputInterruptPipe(
+    PUSBD_INTERFACE_INFORMATION InterfaceInformation)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < InterfaceInformation->NumberOfPipes; Index++)
+    {
+        if (InterfaceInformation->Pipes[Index].PipeType == UsbdPipeTypeInterrupt &&
+            !(InterfaceInformation->Pipes[Index].EndpointAddress & USB_ENDPOINT_DIRECTION_MASK))
+        {
+            return &InterfaceInformation->Pipes[Index];
+        }
+    }
+    return NULL;
+}
+
+/* GET_REPORT or SET_REPORT over the control pipe; waits for the answer */
+static
+NTSTATUS
+HidUsb_ControlReport(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp,
+    IN UCHAR Request,
+    IN UCHAR ReportType)
+{
+    PHID_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+    PHID_USB_DEVICE_EXTENSION HidDeviceExtension = DeviceExtension->MiniDeviceExtension;
+    PHID_XFER_PACKET Packet = Irp->UserBuffer;
+    NTSTATUS Status;
+    PURB Urb;
+
+    Irp->IoStatus.Information = 0;
+    if (!Packet || !Packet->reportBuffer || !Packet->reportBufferLen || !HidDeviceExtension->InterfaceInfo)
+        return STATUS_INVALID_PARAMETER;
+
+    Urb = ExAllocatePoolWithTag(NonPagedPool, sizeof(struct _URB_CONTROL_VENDOR_OR_CLASS_REQUEST), HIDUSB_URB_TAG);
+    if (!Urb)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlZeroMemory(Urb, sizeof(struct _URB_CONTROL_VENDOR_OR_CLASS_REQUEST));
+    UsbBuildVendorRequest(Urb,
+                          URB_FUNCTION_CLASS_INTERFACE,
+                          sizeof(struct _URB_CONTROL_VENDOR_OR_CLASS_REQUEST),
+                          Request == GET_REPORT ? USBD_TRANSFER_DIRECTION_IN | USBD_SHORT_TRANSFER_OK : 0,
+                          0,
+                          Request,
+                          (ReportType << 8) | Packet->reportId,
+                          HidDeviceExtension->InterfaceInfo->InterfaceNumber,
+                          Packet->reportBuffer,
+                          NULL,
+                          Packet->reportBufferLen,
+                          NULL);
+
+    Status = Hid_DispatchUrb(DeviceObject, Urb);
+    if (NT_SUCCESS(Status) && !USBD_SUCCESS(Urb->UrbHeader.Status))
+        Status = STATUS_UNSUCCESSFUL;
+    if (NT_SUCCESS(Status))
+        Irp->IoStatus.Information = Urb->UrbControlVendorClassRequest.TransferBufferLength;
+
+    ExFreePoolWithTag(Urb, HIDUSB_URB_TAG);
+    return Status;
+}
+
+/* Reads one of the device's strings, with a 0 at the end */
+static
+NTSTATUS
+HidUsb_GetString(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp,
+    IN BOOLEAN Indexed)
+{
+    PHID_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+    PHID_USB_DEVICE_EXTENSION HidDeviceExtension = DeviceExtension->MiniDeviceExtension;
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+    ULONG Input = PtrToUlong(IoStack->Parameters.DeviceIoControl.Type3InputBuffer);
+    ULONG OutputLength = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
+    PUSB_STRING_DESCRIPTOR String = NULL;
+    ULONG Length = MAXIMUM_USB_STRING_LENGTH;
+    PWCHAR Target = Irp->UserBuffer;
+    UCHAR Index = (UCHAR)Input;
+    NTSTATUS Status;
+
+    Irp->IoStatus.Information = 0;
+    if (!Target || OutputLength < sizeof(WCHAR) || !HidDeviceExtension->DeviceDescriptor)
+        return STATUS_INVALID_PARAMETER;
+
+    if (!Indexed)
+    {
+        switch (Input & 0xFFFF)
+        {
+            case HID_STRING_ID_IMANUFACTURER:
+                Index = HidDeviceExtension->DeviceDescriptor->iManufacturer;
+                break;
+            case HID_STRING_ID_IPRODUCT:
+                Index = HidDeviceExtension->DeviceDescriptor->iProduct;
+                break;
+            case HID_STRING_ID_ISERIALNUMBER:
+                Index = HidDeviceExtension->DeviceDescriptor->iSerialNumber;
+                break;
+            default:
+                return STATUS_INVALID_PARAMETER;
+        }
+    }
+    if (!Index)
+        return STATUS_NOT_FOUND;
+
+    Status = Hid_GetDescriptor(DeviceObject,
+                               URB_FUNCTION_GET_DESCRIPTOR_FROM_DEVICE,
+                               sizeof(struct _URB_CONTROL_DESCRIPTOR_REQUEST),
+                               (PVOID *)&String,
+                               &Length,
+                               USB_STRING_DESCRIPTOR_TYPE,
+                               Index,
+                               (USHORT)(Input >> 16));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Length = min(Length, String->bLength);
+    if (Length < FIELD_OFFSET(USB_STRING_DESCRIPTOR, bString) || String->bDescriptorType != USB_STRING_DESCRIPTOR_TYPE)
+    {
+        ExFreePoolWithTag(String, HIDUSB_TAG);
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+
+    Length = min(Length - FIELD_OFFSET(USB_STRING_DESCRIPTOR, bString), OutputLength - sizeof(WCHAR));
+    Length &= ~1;
+    RtlCopyMemory(Target, String->bString, Length);
+    Target[Length / sizeof(WCHAR)] = UNICODE_NULL;
+    Irp->IoStatus.Information = Length + sizeof(WCHAR);
+
+    ExFreePoolWithTag(String, HIDUSB_TAG);
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -569,6 +708,8 @@ HidUsb_ReadReport(
         //
         // no memory
         //
+        Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
@@ -656,8 +797,10 @@ HidUsb_WriteReportCompletion(
     }
 
     //
-    // store result length
+    // store result length (at the same place in both kinds of urb)
     //
+    C_ASSERT(FIELD_OFFSET(URB, UrbBulkOrInterruptTransfer.TransferBufferLength) ==
+             FIELD_OFFSET(URB, UrbControlVendorClassRequest.TransferBufferLength));
     Irp->IoStatus.Information = Urb->UrbBulkOrInterruptTransfer.TransferBufferLength;
 
     //
@@ -696,49 +839,66 @@ HidUsb_WriteReport(
     //
     ASSERT(HidDeviceExtension->InterfaceInfo);
 
-    //
-    // get interrupt input pipe
-    //
-    PipeInformation = HidUsb_GetInputInterruptInterfaceHandle(HidDeviceExtension->InterfaceInfo);
-    ASSERT(PipeInformation);
+    XferPacket = Irp->UserBuffer;
+    if (!XferPacket || !XferPacket->reportBuffer || !XferPacket->reportBufferLen)
+    {
+        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_PARAMETER;
+    }
 
     //
     // lets allocate urb
     //
-    Urb = ExAllocatePoolWithTag(NonPagedPool, sizeof(struct _URB_CONTROL_VENDOR_OR_CLASS_REQUEST), HIDUSB_URB_TAG);
+    Urb = ExAllocatePoolWithTag(NonPagedPool, sizeof(URB), HIDUSB_URB_TAG);
     if (!Urb)
     {
         //
         // no memory
         //
+        Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
     //
     // init urb
     //
-    RtlZeroMemory(Urb, sizeof(struct _URB_CONTROL_VENDOR_OR_CLASS_REQUEST));
+    RtlZeroMemory(Urb, sizeof(URB));
 
     //
-    // sanity check
+    // a device with an interrupt pipe for output wants its reports there,
+    // the others take them over the control pipe
     //
-    XferPacket = Irp->UserBuffer;
-    ASSERT(XferPacket);
-    ASSERT(XferPacket->reportBuffer);
-    ASSERT(XferPacket->reportBufferLen);
-    ASSERT(PipeInformation->PipeHandle);
-
-    //
-    // build the urb
-    //
-    Urb->UrbHeader.Length = sizeof(struct _URB_CONTROL_VENDOR_OR_CLASS_REQUEST);
-    Urb->UrbHeader.Function = URB_FUNCTION_CLASS_INTERFACE;
-    Urb->UrbControlVendorClassRequest.TransferBufferLength = XferPacket->reportBufferLen;
-    Urb->UrbControlVendorClassRequest.TransferBuffer = XferPacket->reportBuffer;
-    Urb->UrbControlVendorClassRequest.RequestTypeReservedBits = REPORT_DESCRIPTOR;
-    Urb->UrbControlVendorClassRequest.Request = SET_REPORT;
-    Urb->UrbControlVendorClassRequest.Value = (HID_REPORT_TYPE_OUTPUT << 8) | XferPacket->reportId;
-    Urb->UrbControlVendorClassRequest.Index = HidDeviceExtension->InterfaceInfo->InterfaceNumber;
+    PipeInformation = HidUsb_GetOutputInterruptPipe(HidDeviceExtension->InterfaceInfo);
+    if (PipeInformation)
+    {
+        UsbBuildInterruptOrBulkTransferRequest(Urb,
+                                               sizeof(struct _URB_BULK_OR_INTERRUPT_TRANSFER),
+                                               PipeInformation->PipeHandle,
+                                               XferPacket->reportBuffer,
+                                               NULL,
+                                               XferPacket->reportBufferLen,
+                                               USBD_TRANSFER_DIRECTION_OUT,
+                                               NULL);
+    }
+    else
+    {
+        UsbBuildVendorRequest(Urb,
+                              URB_FUNCTION_CLASS_INTERFACE,
+                              sizeof(struct _URB_CONTROL_VENDOR_OR_CLASS_REQUEST),
+                              0,
+                              0,
+                              SET_REPORT,
+                              (HID_REPORT_TYPE_OUTPUT << 8) | XferPacket->reportId,
+                              HidDeviceExtension->InterfaceInfo->InterfaceNumber,
+                              XferPacket->reportBuffer,
+                              NULL,
+                              XferPacket->reportBufferLen,
+                              NULL);
+    }
 
     //
     // store configuration handle
@@ -973,75 +1133,37 @@ HidInternalDeviceControl(
             Status = HidUsb_WriteReport(DeviceObject, Irp);
             return Status;
         }
-        case IOCTL_GET_PHYSICAL_DESCRIPTOR:
-        {
-            DPRINT1("[HIDUSB] IOCTL_GET_PHYSICAL_DESCRIPTOR not implemented \n");
-            ASSERT(FALSE);
-            Irp->IoStatus.Status = STATUS_NOT_IMPLEMENTED;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_NOT_IMPLEMENTED;
-        }
-        case IOCTL_HID_SEND_IDLE_NOTIFICATION_REQUEST:
-        {
-            DPRINT1("[HIDUSB] IOCTL_HID_SEND_IDLE_NOTIFICATION_REQUEST not implemented \n");
-            ASSERT(FALSE);
-            Irp->IoStatus.Status = STATUS_NOT_IMPLEMENTED;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_NOT_IMPLEMENTED;
-        }
         case IOCTL_HID_GET_FEATURE:
-        {
-            DPRINT1("[HIDUSB] IOCTL_HID_GET_FEATURE not implemented \n");
-            ASSERT(FALSE);
-            Irp->IoStatus.Status = STATUS_NOT_IMPLEMENTED;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_NOT_IMPLEMENTED;
-        }
+        case IOCTL_HID_GET_INPUT_REPORT:
         case IOCTL_HID_SET_FEATURE:
-        {
-            DPRINT1("[HIDUSB] IOCTL_HID_SET_FEATURE not implemented \n");
-            ASSERT(FALSE);
-            Irp->IoStatus.Status = STATUS_NOT_IMPLEMENTED;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_NOT_IMPLEMENTED;
-        }
         case IOCTL_HID_SET_OUTPUT_REPORT:
         {
-            DPRINT1("[HIDUSB] IOCTL_HID_SET_OUTPUT_REPORT not implemented \n");
-            ASSERT(FALSE);
-            Irp->IoStatus.Status = STATUS_NOT_IMPLEMENTED;
+            ULONG Code = IoStack->Parameters.DeviceIoControl.IoControlCode;
+
+            Status = HidUsb_ControlReport(DeviceObject,
+                                          Irp,
+                                          Code == IOCTL_HID_GET_FEATURE || Code == IOCTL_HID_GET_INPUT_REPORT ? GET_REPORT : SET_REPORT,
+                                          Code == IOCTL_HID_GET_INPUT_REPORT ? HID_REPORT_TYPE_INPUT :
+                                          Code == IOCTL_HID_SET_OUTPUT_REPORT ? HID_REPORT_TYPE_OUTPUT : HID_REPORT_TYPE_FEATURE);
+            Irp->IoStatus.Status = Status;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_NOT_IMPLEMENTED;
+            return Status;
         }
-        case IOCTL_HID_GET_INPUT_REPORT:
-        {
-            DPRINT1("[HIDUSB] IOCTL_HID_GET_INPUT_REPORT not implemented \n");
-            ASSERT(FALSE);
-            Irp->IoStatus.Status = STATUS_NOT_IMPLEMENTED;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_NOT_IMPLEMENTED;
-        }
+        case IOCTL_HID_GET_STRING:
         case IOCTL_HID_GET_INDEXED_STRING:
         {
-            DPRINT1("[HIDUSB] IOCTL_HID_GET_INDEXED_STRING not implemented \n");
-            ASSERT(FALSE);
-            Irp->IoStatus.Status = STATUS_NOT_IMPLEMENTED;
+            Status = HidUsb_GetString(DeviceObject,
+                                      Irp,
+                                      IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_HID_GET_INDEXED_STRING);
+            Irp->IoStatus.Status = Status;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_NOT_IMPLEMENTED;
-        }
-        case IOCTL_HID_GET_MS_GENRE_DESCRIPTOR:
-        {
-            DPRINT1("[HIDUSB] IOCTL_HID_GET_MS_GENRE_DESCRIPTOR not implemented \n");
-            ASSERT(FALSE);
-            Irp->IoStatus.Status = STATUS_NOT_IMPLEMENTED;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_NOT_IMPLEMENTED;
+            return Status;
         }
         default:
         {
-            UNIMPLEMENTED;
-            ASSERT(FALSE);
-            Status = Irp->IoStatus.Status;
+            DPRINT1("[HIDUSB] Request 0x%x not supported\n", IoStack->Parameters.DeviceIoControl.IoControlCode);
+            Status = STATUS_NOT_SUPPORTED;
+            Irp->IoStatus.Status = Status;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
             return Status;
         }
@@ -1512,6 +1634,8 @@ NTSTATUS
 Hid_SetIdle(
     IN PDEVICE_OBJECT DeviceObject)
 {
+    PHID_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+    PHID_USB_DEVICE_EXTENSION HidDeviceExtension = DeviceExtension->MiniDeviceExtension;
     PURB Urb;
     NTSTATUS Status;
 
@@ -1542,7 +1666,7 @@ Hid_SetIdle(
                           0,
                           USB_SET_IDLE_REQUEST, // HID_SET_IDLE
                           0,
-                          0,
+                          HidDeviceExtension->InterfaceInfo->InterfaceNumber,
                           NULL,
                           NULL,
                           0,
@@ -1617,7 +1741,7 @@ Hid_GetProtocol(
                           0,
                           USB_GET_PROTOCOL_REQUEST,
                           0,
-                          0,
+                          HidDeviceExtension->InterfaceInfo->InterfaceNumber,
                           Protocol,
                           NULL,
                           1,
@@ -1660,6 +1784,7 @@ Hid_PnpStart(
     ULONG DescriptorLength;
     PUSB_INTERFACE_DESCRIPTOR InterfaceDescriptor;
     PHID_DESCRIPTOR HidDescriptor;
+    ULONG_PTR ConfigurationEnd;
 
     //
     // get device extension
@@ -1774,15 +1899,22 @@ Hid_PnpStart(
     ASSERT(InterfaceDescriptor->bLength == sizeof(USB_INTERFACE_DESCRIPTOR));
 
     //
-    // move to next descriptor
+    // find the hid descriptor; it normally comes right after the interface
+    // descriptor, but some devices put it after the endpoints
     //
     HidDescriptor = (PHID_DESCRIPTOR)((ULONG_PTR)InterfaceDescriptor + InterfaceDescriptor->bLength);
-    ASSERT(HidDescriptor->bLength >= 2);
+    ConfigurationEnd = (ULONG_PTR)HidDeviceExtension->ConfigurationDescriptor + DescriptorLength;
+    while ((ULONG_PTR)HidDescriptor + sizeof(HID_DESCRIPTOR) <= ConfigurationEnd &&
+           HidDescriptor->bLength >= 2 &&
+           HidDescriptor->bDescriptorType != HID_HID_DESCRIPTOR_TYPE &&
+           HidDescriptor->bDescriptorType != USB_INTERFACE_DESCRIPTOR_TYPE)
+    {
+        HidDescriptor = (PHID_DESCRIPTOR)((ULONG_PTR)HidDescriptor + HidDescriptor->bLength);
+    }
 
-    //
-    // check if this is the hid descriptor
-    //
-    if (HidDescriptor->bLength == sizeof(HID_DESCRIPTOR) && HidDescriptor->bDescriptorType == HID_HID_DESCRIPTOR_TYPE)
+    if ((ULONG_PTR)HidDescriptor + sizeof(HID_DESCRIPTOR) <= ConfigurationEnd &&
+        HidDescriptor->bLength >= sizeof(HID_DESCRIPTOR) &&
+        HidDescriptor->bDescriptorType == HID_HID_DESCRIPTOR_TYPE)
     {
         //
         // found
@@ -1815,14 +1947,8 @@ Hid_PnpStart(
     }
     else
     {
-        //
-        // FIXME parse hid descriptor
-        // select configuration
-        // set idle
-        // and get protocol
-        //
-        UNIMPLEMENTED;
-        ASSERT(FALSE);
+        DPRINT1("[HIDUSB] The HID interface has no HID descriptor\n");
+        Status = STATUS_DEVICE_CONFIGURATION_ERROR;
     }
     return Status;
 }

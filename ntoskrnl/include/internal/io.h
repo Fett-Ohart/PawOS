@@ -241,7 +241,7 @@ typedef struct _FILE_OBJECT_EXTENSION
 #define IopIsValidPhysicalDeviceObject(PhysicalDeviceObject)                                                            \
         (((PEXTENDED_DEVOBJ_EXTENSION)PhysicalDeviceObject) &&                                                          \
         (((PEXTENDED_DEVOBJ_EXTENSION)PhysicalDeviceObject->DeviceObjectExtension)->DeviceNode) &&                      \
-        (((PEXTENDED_DEVOBJ_EXTENSION)PhysicalDeviceObject->DeviceObjectExtension)->DeviceNode->Flags & DNF_ENUMERATED))
+        !(((PEXTENDED_DEVOBJ_EXTENSION)PhysicalDeviceObject->DeviceObjectExtension)->DeviceNode->Flags & DNF_LEGACY_RESOURCE_DEVICENODE))
 
 //
 // Device List Operations
