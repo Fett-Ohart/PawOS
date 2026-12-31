@@ -305,10 +305,21 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no Intel graphics (QEMU h
 - New words for everybody, for now only read: groups of interrupt numbers a driver hands out itself (`irq_alloc_descs`), `platform_device_alloc`, `vmap_pfn`,
   `apply_to_page_range`. A program's call into a driver now has a stand-in for `current->mm`, so a driver that looks there doesn't crash.
 
-## Open questions
+## Everything joined (December 31, 2026)
 
-- Switching a network card off while the system runs (`DIF_PROPERTYCHANGE`) is refused. ReactOS's own `e1000` card
-  is refused the same way, so that isn't the graft. It means NT itself has never called our `MiniportHalt`.
+USB core, seven Wi-Fi families, Nouveau, i915, xe and amdgpu in one tree, Linux 7.4. QEMU without KVM, 2 cores, no real cards.
+
+- `lxamdgpu`, `lxnouveau`, `lxvgem`, `lxi915`, `lxxe`: three starts and stops each. Door test on `lxvgem` 16,778 right, 0 wrong; `share` 82 right, 0 wrong.
+- `lxigb` alone, and `lxe1000e` with the pretend Wi-Fi card in one PC: 10 of 10 pings each.
+- `start-wifi` from a USB stick, 2 and 4 cores: joins the pretend network. The machine cut off in the middle of a start: it comes back with the driver off,
+  asks for one restart, and works again after that.
+- **A network card switched off** (`DIF_PROPERTYCHANGE`, `tests/onoff.c`): PawOS crashed, because tcpip kept asking the card things after `MiniportHalt`. PawOS's NDIS
+  has a cure of its own since fb064232d. The glue doesn't rely on it any more: NDIS's calls knock first (`Enter`), Halt waits for them, and the adapter's memory stays
+  until the driver leaves. Tested on an older NDIS without the cure: five times off, no crash. **Switching on again fails there with error 31** and needs a restart.
+- **The 2 GB window**: with 3 GB of memory or more the first version stopped PawOS at its very start, because a size was calculated in 32 bits. An earlier "it starts" in
+  this file's history was worth nothing: the disc loads `ntkrnlmp.exe` and only `ntoskrnl.exe` had been replaced. Fixed; the desktop comes up with 3 and 8 GB, 4 cores, BIOS.
+
+Not tested here: `lxedu`, `lxvirtio`, `lxbochs` and Nouveau on the pretend GTX with everything joined, `lxr8169` and `lxigc` with any card at all.
 
 ## Next, on the way to AMD graphics
 
