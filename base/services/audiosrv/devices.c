@@ -30,6 +30,7 @@
 #define MAX_OWN_ROUTES      340
 #define MAX_OWNERS          64
 #define USER_LENGTH         128     /* A SID as text */
+#define SEAT_MS             3000
 #define FULL_VOLUME         10000
 #define MUTED               0x80000000
 
@@ -42,8 +43,7 @@ struct _OWNER
 {
     WCHAR User[USER_LENGTH];
     PDEVICE Defaults[2];        /* By flow */
-    ULONG SessionId;
-    BOOL SignedIn;              /* In SessionId, which says nothing while this is FALSE */
+    BOOL SignedIn;
     BOOL Changed;               /* Something has to be saved */
 };
 
@@ -74,6 +74,12 @@ static ROUTE Routes[MAX_ROUTES];
 static ULONG RouteCount;
 static POWNER Owners[MAX_OWNERS];
 static volatile ULONG OwnerCount;   /* Only grows */
+
+/* winlogon writes here who is at the screen. Several people can be signed in, all in
+   the same logon session. Without that value there's only ever one. */
+static const WCHAR WinlogonKey[] = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
+static WCHAR SeatUser[USER_LENGTH];     /* Empty: the welcome screen */
+static BOOL SeatKnown;
 
 static float Heard[HEARD_FRAMES * AE_CHANNELS];
 static ULONG HeardFirst, HeardCount;
@@ -129,16 +135,58 @@ GetOwner(PCWSTR User)
 }
 
 VOID
-OwnerSeen(POWNER Owner, ULONG SessionId)
+OwnerSeen(POWNER Owner)
 {
-    Owner->SessionId = SessionId;
     Owner->SignedIn = TRUE;
+}
+
+BOOL
+OwnerAtScreen(POWNER Owner)
+{
+    return !SeatKnown || !wcscmp(SeatUser, Owner->User);
 }
 
 BOOL
 OwnerPresent(POWNER Owner)
 {
-    return Owner->SignedIn && Owner->SessionId == WTSGetActiveConsoleSessionId();
+    return Owner->SignedIn && OwnerAtScreen(Owner);
+}
+
+DWORD WINAPI
+SeatThread(PVOID Lock)
+{
+    HANDLE Event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    WCHAR User[USER_LENGTH];
+    ULONG Type, Size;
+    LONG Error;
+    HKEY Key;
+
+    while (RegOpenKeyExW(HKEY_LOCAL_MACHINE, WinlogonKey, 0, KEY_READ, &Key) != ERROR_SUCCESS)
+        Sleep(SEAT_MS);
+
+    for (;;)
+    {
+        /* Asked before looking, so no change is missed. The time limit is for when it fails. */
+        if (Event)
+            RegNotifyChangeKeyValue(Key, TRUE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, Event, TRUE);
+
+        memset(User, 0, sizeof(User));
+        Size = sizeof(User) - sizeof(WCHAR);
+        Error = RegGetValueW(Key, L"Seat", L"ActiveUser", RRF_RT_REG_SZ, &Type, User, &Size);
+        if (Error != ERROR_SUCCESS)
+            User[0] = UNICODE_NULL;
+
+        EnterCriticalSection(Lock);
+        /* There, but unreadable: nobody. Only administrators can take it away. */
+        SeatKnown = Error != ERROR_FILE_NOT_FOUND;
+        wcscpy(SeatUser, User);
+        LeaveCriticalSection(Lock);
+
+        if (Event)
+            WaitForSingleObject(Event, SEAT_MS);
+        else
+            Sleep(SEAT_MS);
+    }
 }
 
 BOOL

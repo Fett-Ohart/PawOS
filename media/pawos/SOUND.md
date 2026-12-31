@@ -83,7 +83,8 @@ There is no driver, so nothing here runs inside the kernel. The engine is a serv
 - **Everyone has channels, routes and defaults of their own.** Nobody sees, records, reroutes or deletes those of another
   user, or sees and mutes their programs. The engine goes by the token of the connection, not by what a program says.
 - **Only the user at the screen is heard and recorded.** Programs of somebody who is signed in but not there get silence from
-  the microphone and from recording the speakers, and their microphone routes are closed. Signing out closes them too.
+  the microphone and from recording the speakers, and their microphone routes are closed. Signing out closes them too. winlogon says who is at the screen
+  (`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Seat`, value `ActiveUser`). Without that value there is only one.
 - **Services** (other than the system) and visitors can't record.
 - **Programs in a sandbox** (a token with restrictions, or low integrity) can play and record when their sandbox lets them
   reach the engine, but not change channels, routes or other programs.

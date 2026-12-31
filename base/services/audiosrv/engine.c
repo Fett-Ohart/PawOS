@@ -53,7 +53,6 @@ typedef struct _CALLER
 {
     WCHAR User[128];            /* SID */
     POWNER Owner;
-    ULONG SessionId;
     BOOL System;
     BOOL Person;                /* Signed in at this PC, not a service or a visitor over the network */
     BOOL Sandboxed;             /* A program that was given fewer rights than its user has */
@@ -83,7 +82,7 @@ typedef struct _STREAM
     BOOL Loopback;
     BOOL Running;
     BOOL System;
-    ULONG SessionId;            /* The logon session it records for */
+    POWNER Owner;               /* It records for this user */
     GUID DeviceId;              /* The device the program chose, or zero */
     BOOL Follows;               /* That was the default. The stream goes along when it changes. */
     PDEVICE Device;             /* Where it is now. NULL: a device that's gone, so silence. */
@@ -595,7 +594,7 @@ AddStream(PSTREAM Stream, ULONG BufferIndex)
 static BOOL
 MayHear(PSTREAM Stream)
 {
-    return Stream->System || Stream->SessionId == WTSGetActiveConsoleSessionId();
+    return Stream->System || OwnerAtScreen(Stream->Owner);
 }
 
 /* Hands recorded sound to a program */
@@ -1123,9 +1122,6 @@ IdentifyCaller(HANDLE Token, PCALLER Caller)
     Caller->System = !wcscmp(Sid, L"S-1-5-18");
     LocalFree(Sid);
 
-    if (!GetTokenInformation(Token, TokenSessionId, &Caller->SessionId, sizeof(ULONG), &Length))
-        return FALSE;
-
     Caller->Person = Caller->System;
     if (!Caller->System &&
         AllocateAndInitializeSid(&NtAuthority, 1, SECURITY_INTERACTIVE_RID, 0, 0, 0, 0, 0, 0, 0, &Interactive))
@@ -1145,7 +1141,7 @@ IdentifyCaller(HANDLE Token, PCALLER Caller)
     EnterCriticalSection(&EngineLock);
     Caller->Owner = GetOwner(Caller->User);
     if (Caller->Owner && Caller->Person)
-        OwnerSeen(Caller->Owner, Caller->SessionId);
+        OwnerSeen(Caller->Owner);
     LeaveCriticalSection(&EngineLock);
     SetEvent(SaveEvent);        /* That thread also looks who signs out */
     return Caller->Owner != NULL;
@@ -1270,7 +1266,7 @@ OpenStream(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid
     Stream->Recording = Stream->Loopback || Request->Session.Flow == AE_FLOW_CAPTURE;
 
     Stream->System = Caller->System;
-    Stream->SessionId = Caller->SessionId;
+    Stream->Owner = Caller->Owner;
 
     EnterCriticalSection(&EngineLock);
     Stream->Session = GetSession(&Request->Session, Process, Pid, Caller);
@@ -1482,7 +1478,8 @@ NextSession(const CALLER *Caller, ULONG Index)
     {
         PSESSION Session = CONTAINING_RECORD(Entry, SESSION, Entry);
 
-        if (MayTouch(Caller, Session) && !Index--)
+        /* Not the system's own: a mixer can't move those */
+        if (Session->Owner == Caller->Owner && !Index--)
             return Session;
     }
     return NULL;
@@ -1880,6 +1877,11 @@ StartAudioEngine(VOID)
     CloseHandle(Thread);
 
     Thread = CreateThread(NULL, 0, SaveThread, NULL, 0, NULL);
+    if (!Thread)
+        return FALSE;
+    CloseHandle(Thread);
+
+    Thread = CreateThread(NULL, 0, SeatThread, &EngineLock, 0, NULL);
     if (!Thread)
         return FALSE;
     CloseHandle(Thread);

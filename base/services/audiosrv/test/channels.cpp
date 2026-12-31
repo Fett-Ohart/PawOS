@@ -3,6 +3,7 @@
 // channels.exe [file for the results]. Run it twice, with "net stop audiosrv & net start audiosrv" between, to see that all is remembered.
 #include <initguid.h>
 #include <windows.h>
+#include <sddl.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
@@ -52,6 +53,13 @@ int main(int argc,char**argv){
  float p,h;Out o;ok(o.open(m),"play a tone into music");Sleep(700);
  hear(i,p,h);ok(fabs(p-.25)<.02&&fabs(h-440)<8,"the mic hears the tone at half");
  hear(m,p,h,AUDCLNT_STREAMFLAGS_LOOPBACK);ok(fabs(p-.5)<.03&&fabs(h-440)<8,"listening in on music");
+ {// Somebody else at the screen (see SeatThread in devices.c). Needs an administrator.
+  HKEY k;wchar_t was[200]={},me[200]={};DWORD n=sizeof was;BYTE u[200];DWORD c;HANDLE t;static const wchar_t*K=L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\Seat";
+  if(RegCreateKeyExW(HKEY_LOCAL_MACHINE,K,0,0,0,KEY_ALL_ACCESS,0,&k,0))say("     no administrator, so not tried with somebody else at the screen");
+  else{bool had=!RegQueryValueExW(k,L"ActiveUser",0,0,(BYTE*)was,&n);auto set=[&](const wchar_t*w){RegSetValueExW(k,L"ActiveUser",0,REG_SZ,(const BYTE*)w,(DWORD)(wcslen(w)+1)*2);Sleep(500);};
+   OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&t);GetTokenInformation(t,TokenUser,u,sizeof u,&c);LPWSTR x;ConvertSidToStringSidW(((TOKEN_USER*)u)->User.Sid,&x);wcscpy(me,x);
+   set(L"S-1-5-21-1-2-3-1001");hear(i,p,h,0,900);ok(p>=0&&p<.001,"somebody else is at the screen: silence");set(L"");hear(m,p,h,AUDCLNT_STREAMFLAGS_LOOPBACK,900);ok(p>=0&&p<.001,"the welcome screen: silence");
+   set(me);hear(i,p,h);ok(fabs(p-.25)<.02,"back at the screen: heard again");if(had)set(was);else RegDeleteValueW(k,L"ActiveUser");RegCloseKey(k);}}
  ok(peak(MUSIC)>.3,"music's meter moves");
  route(MUSIC,MIX,.5f,1);Sleep(100);hear(i,p,h,0,900);ok(p>=0&&p<.001,"a muted route is silent");route(MUSIC,MIX,.5f,0);
  int players=0;for(int k=0;;k++){AE_REQUEST r{};r.Op=AeEnumPlayer;r.Index=k;AE_REPLY a=ask(r);if(FAILED(a.Status)||k>99)break;if(a.Player.Pid==GetCurrentProcessId()&&a.Player.Flow==0){players++;ok(IsEqualGUID(a.Player.Device,MUSIC),"the program is on music");

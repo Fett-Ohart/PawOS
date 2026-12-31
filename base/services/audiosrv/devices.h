@@ -22,12 +22,17 @@ typedef struct _OWNER *POWNER;
 /* Made when there's none yet. NULL: no memory, or too many. */
 POWNER GetOwner(PCWSTR User);
 
-/* A program of this user connected, in this logon session */
-VOID OwnerSeen(POWNER Owner, ULONG SessionId);
+/* A program of this user connected */
+VOID OwnerSeen(POWNER Owner);
 
-/* The user is signed in and it's their turn at the screen. Only then is their
-   mixer given the microphone. */
+/* It's this user's turn at the screen. Only then do their programs hear anything. */
+BOOL OwnerAtScreen(POWNER Owner);
+
+/* The same, and still signed in. Only then is their mixer given the microphone. */
 BOOL OwnerPresent(POWNER Owner);
+
+/* Follows who is at the screen. Doesn't return. */
+DWORD WINAPI SeatThread(PVOID Lock);
 
 /* Looks who signed out. Without the lock, it asks the registry. TRUE: look again later. */
 BOOL OwnersCheck(PCRITICAL_SECTION Lock);
