@@ -306,13 +306,176 @@ DxgkpGetTargetModeDimensions(
     }
 }
 
+/*
+ * Asks the miniport for the EDID of the first monitor that has one and reads
+ * the size of its preferred picture: the first detailed timing descriptor, at
+ * byte 54 (VESA E-EDID, section 3.10.2).
+ */
+static BOOLEAN
+DxgkpGetMonitorNativeSize(
+    _In_  PDXGKRNL_ADAPTER Adapter,
+    _Out_ UINT            *Width,
+    _Out_ UINT            *Height)
+{
+    static const UCHAR EdidHeader[8] =
+        { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
+    PUCHAR Edid;
+    BOOLEAN Found = FALSE;
+    ULONG Child, Byte;
+
+    PAGED_CODE();
+
+    *Width = *Height = 0;
+
+    if (DXGK_CB(Adapter, DxgkDdiQueryDeviceDescriptor) == NULL)
+        return FALSE;
+
+    /* The first picture comes before Plug and Play asks for the monitors, so
+     * the list may have to be fetched here. DxgkpQueryBusRelations replaces it. */
+    if (Adapter->ChildDescriptors == NULL)
+    {
+        ULONG Size = (Adapter->NumberOfChildren + 1) * sizeof(DXGK_CHILD_DESCRIPTOR);
+        PDXGK_CHILD_DESCRIPTOR List;
+
+        if (Adapter->NumberOfChildren == 0 ||
+            DXGK_CB(Adapter, DxgkDdiQueryChildRelations) == NULL)
+        {
+            return FALSE;
+        }
+
+        List = ExAllocatePoolWithTag(PagedPool, Size, TAG_DXGK_RESOURCES);
+        if (List == NULL)
+            return FALSE;
+
+        RtlZeroMemory(List, Size);
+        if (!NT_SUCCESS(DXGK_CB(Adapter, DxgkDdiQueryChildRelations)(
+                            Adapter->MiniportDeviceContext, List, Size)))
+        {
+            ExFreePoolWithTag(List, TAG_DXGK_RESOURCES);
+            return FALSE;
+        }
+        Adapter->ChildDescriptors = List;
+    }
+
+    Edid = ExAllocatePoolWithTag(NonPagedPool, 128, TAG_DXGK_DISPLAY);
+    if (Edid == NULL)
+        return FALSE;
+
+    for (Child = 0; Child < Adapter->NumberOfChildren && !Found; Child++)
+    {
+        PDXGK_CHILD_DESCRIPTOR Desc = &Adapter->ChildDescriptors[Child];
+        DXGK_DEVICE_DESCRIPTOR Query;
+        NTSTATUS Status;
+        UCHAR Sum = 0;
+
+        if (Desc->ChildDeviceType != TypeVideoOutput)
+            continue;
+
+        RtlZeroMemory(Edid, 128);
+        Query.DescriptorOffset = 0;
+        Query.DescriptorLength = 128;
+        Query.DescriptorBuffer = Edid;
+
+        Status = DXGK_CB(Adapter, DxgkDdiQueryDeviceDescriptor)(
+                     Adapter->MiniportDeviceContext,
+                     Desc->ChildUid,
+                     &Query);
+        if (!NT_SUCCESS(Status))
+            continue;
+
+        for (Byte = 0; Byte < 128; Byte++)
+            Sum += Edid[Byte];
+
+        if (Sum != 0 || RtlCompareMemory(Edid, EdidHeader, 8) != 8)
+            continue;
+
+        /* A pixel clock of zero marks text, not a timing. */
+        if (Edid[54] == 0 && Edid[55] == 0)
+            continue;
+
+        *Width  = Edid[56] | ((Edid[58] & 0xF0) << 4);
+        *Height = Edid[59] | ((Edid[61] & 0xF0) << 4);
+
+        /* An interlaced timing states the lines of one field. */
+        if (Edid[71] & 0x80)
+            *Height *= 2;
+
+        Found = (*Width >= 640 && *Height >= 480);
+    }
+
+    ExFreePoolWithTag(Edid, TAG_DXGK_DISPLAY);
+    return Found;
+}
+
+/*
+ * Picks the desktop size for a display-only driver from the sizes it offers:
+ * the monitor's own, else the biggest one that fits on it. A driver may offer
+ * far more than the monitor shows. With no word from the monitor, the size the
+ * firmware started with is the limit, but at least 1024x768.
+ */
+static VOID
+DxgkpChooseDesktopSize(
+    _In_  PDXGKRNL_ADAPTER            Adapter,
+    _In_  PDXGKP_VIDPN_SOURCE_MODESET Modes,
+    _Out_ UINT                       *Width,
+    _Out_ UINT                       *Height)
+{
+    UINT LimitW, LimitH, SmallW = 0, SmallH = 0;
+    BOOLEAN FromMonitor;
+    SIZE_T i;
+
+    PAGED_CODE();
+
+    *Width = *Height = 0;
+
+    FromMonitor = DxgkpGetMonitorNativeSize(Adapter, &LimitW, &LimitH);
+    if (!FromMonitor)
+    {
+        LimitW = max(Adapter->PostDisplayWidth, 1024);
+        LimitH = max(Adapter->PostDisplayHeight, 768);
+    }
+
+    for (i = 0; i < Modes->NumModes; i++)
+    {
+        UINT cx = (UINT)Modes->Modes[i].Format.Graphics.PrimSurfSize.cx;
+        UINT cy = (UINT)Modes->Modes[i].Format.Graphics.PrimSurfSize.cy;
+
+        if (cx == 0 || cy == 0)
+            continue;
+
+        if (SmallW == 0 || (ULONGLONG)cx * cy < (ULONGLONG)SmallW * SmallH)
+        {
+            SmallW = cx;
+            SmallH = cy;
+        }
+
+        if (cx <= LimitW && cy <= LimitH &&
+            (ULONGLONG)cx * cy > (ULONGLONG)*Width * *Height)
+        {
+            *Width = cx;
+            *Height = cy;
+        }
+    }
+
+    /* Nothing fits: the smallest one is the likeliest to show at all. */
+    if (*Width == 0)
+    {
+        *Width = SmallW;
+        *Height = SmallH;
+    }
+
+    DXGKRNL_WARN("DxgkpChooseDesktopSize: %s says %ux%u, using %ux%u\n",
+                 FromMonitor ? "monitor" : "firmware",
+                 LimitW, LimitH, *Width, *Height);
+}
+
 /* ========================================================================
  * DxgkDisplayCommitVidPn
  *
  * Calls the full WDDM mode-set sequence on the miniport:
  *   1. IsSupportedVidPn (optional, to validate)
  *   2. EnumVidPnCofuncModality (lets miniport prune/populate modes)
- *   3. Pin source and target modes for 1024x768
+ *   3. Pin source and target modes (DxgkpChooseDesktopSize)
  *   4. CommitVidPn (miniport creates GPU resource, sets scanout)
  *   5. SetVidPnSourceVisibility (make the display visible)
  *
@@ -537,27 +700,20 @@ DxgkDisplayCommitVidPn(
          * 1024x768).  Committing the POST size makes dxgkrnl's primary
          * (CommittedWidth -> MAP_VIDEO_MEMORY -> SharedPrimaryWidth -> every
          * SET_SCANOUT) mismatch GDI's live output, so the scanout alternates
-         * two resources and freezes on the boot frame.  Pin the LARGEST
-         * advertised source mode (== the EDID preferred == win32k's desktop
-         * mode) so the target/source pin, CommittedWidth, the primary surface
-         * and every SET_SCANOUT agree at the real resolution.
+         * two resources and freezes on the boot frame.  Pin one size, the
+         * monitor's own where the driver offers it, so the target/source pin,
+         * CommittedWidth (which win32k is told, too), the primary surface and
+         * every SET_SCANOUT agree.
          */
         if (Adapter->MiniportContext != NULL &&
             Adapter->MiniportContext->IsDisplayOnlyDriver &&
             VidPn->SourceModeSets[0] != NULL &&
             VidPn->SourceModeSets[0]->NumModes > 0)
         {
-            PDXGKP_VIDPN_SOURCE_MODESET DodSrc = VidPn->SourceModeSets[0];
-            for (i = 0; i < DodSrc->NumModes; i++)
-            {
-                UINT cx = (UINT)DodSrc->Modes[i].Format.Graphics.PrimSurfSize.cx;
-                UINT cy = (UINT)DodSrc->Modes[i].Format.Graphics.PrimSurfSize.cy;
-                if ((ULONGLONG)cx * cy > (ULONGLONG)DodDesktopW * DodDesktopH)
-                {
-                    DodDesktopW = cx;
-                    DodDesktopH = cy;
-                }
-            }
+            DxgkpChooseDesktopSize(Adapter,
+                                   VidPn->SourceModeSets[0],
+                                   &DodDesktopW,
+                                   &DodDesktopH);
         }
 
         if (DodDesktopW > 0 && DodDesktopH > 0)
@@ -978,9 +1134,8 @@ DxgkpPresentShadowFbInternal(
         return STATUS_UNSUCCESSFUL;
 
     /*
-     * DxgkDdiPresentDisplayOnly is a Win8+ (WDDM 1.2) field.
-     * For DOD drivers, it's in the KMDDOD_INITIALIZATION_DATA struct.
-     * For full WDDM drivers, it's after the Win7 extension fields.
+     * DxgkDdiPresentDisplayOnly only exists in KMDDOD_INITIALIZATION_DATA,
+     * the table of display-only drivers.
      */
     if (Adapter->MiniportContext->IsDisplayOnlyDriver)
     {
@@ -999,23 +1154,8 @@ DxgkpPresentShadowFbInternal(
     }
     else
     {
-#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
-        SIZE_T Offset = FIELD_OFFSET(DRIVER_INITIALIZATION_DATA,
-                                     DxgkDdiPresentDisplayOnly);
-
-        if (Adapter->MiniportContext->InitDataSize >= Offset + sizeof(PVOID))
-        {
-            PfnPresent = *(PFN_PRESENT_DISPLAY_ONLY *)
-                ((PUCHAR)&Adapter->MiniportContext->InitData + Offset);
-        }
-        else
-        {
-            PfnPresent = NULL;
-        }
-#else
-        /* Win7 full WDDM miniports do not expose PresentDisplayOnly. */
+        /* Full WDDM miniports have no DxgkDdiPresentDisplayOnly. */
         PfnPresent = NULL;
-#endif
     }
 
     /*

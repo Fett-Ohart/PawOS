@@ -33,7 +33,7 @@
  * --------------------
  * The existing d3dkmt.c dispatches through the REACTOS_WIN32K_DXGKRNL_INTERFACE
  * callback table.  That table is populated at runtime by DxStartupDxgkInt().
- * Until the private IOCTL interface to dxgkrnl is reverse-engineered, the
+ * Until we have designed our own IOCTL interface to dxgkrnl, the
  * table cannot be populated — so every NtGdiDdDDI* call returns
  * STATUS_PROCEDURE_NOT_FOUND.
  *

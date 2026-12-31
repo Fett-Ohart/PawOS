@@ -30,6 +30,7 @@
  */
 
 #include "ndis6_internal.h"
+#include "ndis6_wdi.h"
 
 /* MiniIndicateReceivePacket lives in the legacy library (miniport.c) but
  * has no public header. Forward-declare so we can call it from the RX
@@ -556,6 +557,10 @@ NdisMIndicateStatusEx(
 
     Ext = NDIS6_EXT(Adapter);
     if (Ext == NULL)
+        return;
+
+    /* What a WDI driver says is for the layer above it */
+    if (Ext->WdiAdapter != NULL && WdiStatusIndication(Ext->WdiAdapter, StatusIndication))
         return;
 
     /* Hand native NDIS 6 protocols the raw NDIS_STATUS_INDICATION via
