@@ -104,6 +104,15 @@ FindBrowser(WCHAR *Program, DWORD Length)
         L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\firefox.exe",
         L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe",
     };
+    static const WCHAR *Files[] =
+    {
+        L"%ProgramFiles%\\Mozilla Firefox\\firefox.exe",
+        L"%ProgramW6432%\\Mozilla Firefox\\firefox.exe",
+        L"%ProgramFiles(x86)%\\Mozilla Firefox\\firefox.exe",
+        L"%LOCALAPPDATA%\\Mozilla Firefox\\firefox.exe",
+    };
+    WCHAR File[MAX_PATH];
+    DWORD Size;
     UINT i;
 
     if (FindRegisteredBrowser(HKEY_CURRENT_USER, 0, Program, Length) ||
@@ -120,6 +129,14 @@ FindBrowser(WCHAR *Program, DWORD Length)
         {
             return TRUE;
         }
+    }
+
+    /* A live stick keeps the files over a restart, but not the registry: look where Firefox puts itself */
+    for (i = 0; i < ARRAYSIZE(Files); i++)
+    {
+        Size = ExpandEnvironmentStringsW(Files[i], File, ARRAYSIZE(File));
+        if (Size && Size <= ARRAYSIZE(File) && FileExists(File))
+            return SUCCEEDED(StringCchCopyW(Program, Length, File));
     }
     return FALSE;
 }

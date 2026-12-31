@@ -1,6 +1,7 @@
 # Internet Browser
 
 The icon on the desktop. If a real browser is on the PC, it opens that one (Firefox, or whichever browser is registered).
+A live stick keeps the files over a restart but not the registry, so it also looks in Firefox's usual folders.
 If not, it asks once, fetches Firefox from Mozilla, installs it and opens it.
 
 ## Why Firefox isn't on the disc
