@@ -440,6 +440,7 @@ SetUserWallpaper(VOID)
     HKEY hKey;
     DWORD Type, Size;
     WCHAR szWallpaper[MAX_PATH + 1];
+    WCHAR szExpanded[MAX_PATH + 1];
     LONG rc;
 
     rc = RegOpenKeyExW(HKEY_CURRENT_USER, REGSTR_PATH_DESKTOP,
@@ -461,11 +462,11 @@ SetUserWallpaper(VOID)
 
     if (rc == ERROR_SUCCESS && Type == REG_SZ)
     {
-        ExpandEnvironmentStringsW(szWallpaper, szWallpaper, ARRAYSIZE(szWallpaper));
-        TRACE("Using wallpaper %s\n", debugstr_w(szWallpaper));
+        ExpandEnvironmentStringsW(szWallpaper, szExpanded, ARRAYSIZE(szExpanded));
+        TRACE("Using wallpaper %s\n", debugstr_w(szExpanded));
 
         /* Load and change the wallpaper */
-        SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, szWallpaper, SPIF_SENDCHANGE);
+        SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, szExpanded, SPIF_SENDCHANGE);
     }
     else
     {

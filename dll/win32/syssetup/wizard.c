@@ -2135,6 +2135,7 @@ static struct ThemeInfo
     LPCWSTR ThemeFile;
 
 } Themes[] = {
+    { MAKEINTRESOURCE(IDB_MIDNIGHTRUNE), IDS_MIDNIGHTRUNE, L"themes\\midnightrune\\midnightrune.msstyles" },
     { MAKEINTRESOURCE(IDB_CLASSIC), IDS_CLASSIC, NULL },
     { MAKEINTRESOURCE(IDB_LAUTUS), IDS_LAUTUS, L"themes\\lautus\\lautus.msstyles" },
     { MAKEINTRESOURCE(IDB_LUNAR), IDS_LUNAR, L"themes\\lunar\\lunar.msstyles" },

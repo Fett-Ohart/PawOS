@@ -250,9 +250,11 @@ public:
 
         SetWindowTheme(m_hWnd, L"Start", NULL);
 
+        /* PawOS: the picture is wider than it is tall, to keep the text clear of the badge */
+        const INT START_IMAGE_WIDTH = 31;
         m_ImageList = ImageList_LoadImageW(hExplorerInstance,
                                            MAKEINTRESOURCEW(IDB_START),
-                                           0, 0, 0,
+                                           START_IMAGE_WIDTH, 0, 0,
                                            IMAGE_BITMAP,
                                            LR_LOADTRANSPARENT | LR_CREATEDIBSECTION);
 

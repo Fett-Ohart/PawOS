@@ -252,7 +252,7 @@ UacpiNtFilterBusRelations(
     /* Another pass, the settled inventory waits for these to stop */
     UacpiNtEnumDiagArm(Filter->Fdo);
 
-    Status = UacpiNtMergeChildRelations(Filter->Fdo, Filter->Node, NULL, Irp);
+    Status = UacpiNtMergeChildRelations(Filter->Fdo, Filter->Node, Irp);
     if (!NT_SUCCESS(Status))
         return UacpiNtCompleteIrp(Irp, Status, Irp->IoStatus.Information);
 
@@ -316,7 +316,13 @@ UacpiNtFilterQueryCapabilities(
         Capabilities->Size >= sizeof(*Capabilities) &&
         Filter->Node)
     {
+        uacpi_u64 Sun;
+
         UacpiNtPowerMergeWakeCaps(Filter->Node, Capabilities);
+
+        /* The firmware's slot number wins over the one from the bus */
+        if (uacpi_likely_success(uacpi_eval_simple_integer(Filter->Node, "_SUN", &Sun)))
+            Capabilities->UINumber = (ULONG)Sun;
     }
 
     return UacpiNtCompleteIrp(Irp, Status, Irp->IoStatus.Information);

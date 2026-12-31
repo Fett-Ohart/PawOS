@@ -445,7 +445,9 @@ remove_protocol(struct protocol *proto)
             else
                 protocols = p->next;
             free(p);
+            return;
         }
+        prev = p;
     }
 }
 

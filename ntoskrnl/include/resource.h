@@ -53,4 +53,5 @@
 #define IDB_COPYRIGHT       22
 #define IDB_REACTOS_GOP_LOGO 23
 
-#define IDB_MAX_RESOURCES   IDB_REACTOS_GOP_LOGO
+#define IDB_PAW             24
+#define IDB_MAX_RESOURCES   IDB_PAW
