@@ -136,7 +136,7 @@ static statement_t *link_statements(statement_t*,statement_t*);
 %token <dbl> tDouble
 %token <date> tDate
 
-%type <statement> Statement SimpleStatement StatementNl StatementsNl StatementsNl_opt BodyStatements IfStatement Else_opt
+%type <statement> Statement SimpleStatement StatementNl StatementsNl StatementsNl_opt BodyStatements IfStatement IfStatements IfStatements_opt Else_opt
 %type <statement> GlobalDimDeclaration
 %type <expression> Expression LiteralExpression PrimaryExpression EqualityExpression CallExpression ExpressionNl_opt
 %type <expression> ConcatExpression AdditiveExpression ModExpression IntdivExpression MultiplicativeExpression ExpExpression
@@ -198,6 +198,17 @@ StatementsNl_opt
 StatementsNl
     : SimpleStatement StSep                 { $$ = $1; }
     | SimpleStatement StSep StatementsNl    { $$ = link_statements($1, $3); }
+
+/* The last statement of an If block needs no new line before the End If,
+ * so "End If End If" on one line is fine too */
+IfStatements_opt
+    : /* empty */                           { $$ = NULL; }
+    | IfStatements                          { $$ = $1; }
+
+IfStatements
+    : SimpleStatement                       { $$ = $1; }
+    | SimpleStatement StSep                 { $$ = $1; }
+    | SimpleStatement StSep IfStatements    { $$ = link_statements($1, $3); }
 
 StatementNl
     : Statement tNL                         { $$ = $1; }
@@ -297,7 +308,7 @@ Step_opt
     | tSTEP Expression                      { $$ = $2; }
 
 IfStatement
-    : tIF Expression tTHEN tNL StatementsNl_opt ElseIfs_opt Else_opt tEND tIF
+    : tIF Expression tTHEN tNL IfStatements_opt ElseIfs_opt Else_opt tEND tIF
                                                { $$ = new_if_statement(ctx, @$, $2, $5, $6, $7); CHECK_ERROR; }
     | tIF Expression tTHEN Statement EndIf_opt { $$ = new_if_statement(ctx, @$, $2, $4, NULL, NULL); CHECK_ERROR; }
     | tIF Expression tTHEN Statement tELSE Statement EndIf_opt
@@ -316,12 +327,12 @@ ElseIfs
     | ElseIf ElseIfs                        { $1->next = $2; $$ = $1; }
 
 ElseIf
-    : tELSEIF Expression tTHEN StSep_opt StatementsNl_opt
+    : tELSEIF Expression tTHEN StSep_opt IfStatements_opt
                                             { $$ = new_elseif_decl(ctx, @$, $2, $5); }
 
 Else_opt
     : /* empty */                           { $$ = NULL; }
-    | tELSE StSep_opt StatementsNl_opt      { $$ = $3; }
+    | tELSE StSep_opt IfStatements_opt      { $$ = $3; }
 
 CaseClausules
     : /* empty */                                                      { $$ = NULL; }

@@ -764,7 +764,9 @@ NtGdiGetRandomRgn(
             if ((ret == 1) && (iCode == SYSRGN))
             {
                 /// \todo FIXME This is not really correct, since we already modified the region
-                ret = REGION_bOffsetRgn(prgnDest, pdc->ptlDCOrig.x, pdc->ptlDCOrig.y);
+                ret = REGION_bOffsetRgn(prgnDest,
+                                        pdc->ptlDCOrig.x - pdc->ptlDevOff.x,
+                                        pdc->ptlDCOrig.y - pdc->ptlDevOff.y);
             }
             REGION_UnlockRgn(prgnDest);
         }

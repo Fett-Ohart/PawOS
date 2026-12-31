@@ -159,7 +159,7 @@ HidParser_TranslateUsageAndPagesToI8042ScanCodes(
    IN PVOID  InsertCodesContext)
 {
     ULONG Index;
-    NTSTATUS Status = HIDP_STATUS_SUCCESS;
+    NTSTATUS Status = HIDP_STATUS_SUCCESS, Result = HIDP_STATUS_SUCCESS;
 
     for(Index = 0; Index < UsageListLength; Index++)
     {
@@ -180,30 +180,29 @@ HidParser_TranslateUsageAndPagesToI8042ScanCodes(
             //
             Status = HidParser_TranslateCustUsage(ChangedUsageList[Index].Usage, KeyAction, ModifierState, InsertCodesProcedure, InsertCodesContext);
         }
-        else
+        else if (ChangedUsageList[Index].UsagePage == 0 && ChangedUsageList[Index].Usage == 0)
         {
             //
-            // invalid page / end of usage list page
+            // end of usage list
             //
-            return HIDP_STATUS_I8042_TRANS_UNKNOWN;
+            break;
+        }
+        else
+        {
+            Status = HIDP_STATUS_I8042_TRANS_UNKNOWN;
         }
 
         //
-        // check status
+        // a button without a scan code must not swallow the ones behind it
         //
         if (Status != HIDP_STATUS_SUCCESS)
-        {
-            //
-            // failed
-            //
-            return Status;
-        }
+            Result = Status;
     }
 
     //
     // return status
     //
-    return Status;
+    return Result;
 }
 
 

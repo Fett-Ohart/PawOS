@@ -296,19 +296,19 @@ co_IntInitializeDesktopGraphics(VOID)
     PDESKTOP pdesk;
     LONG lRet;
 
-    lRet = PDEVOBJ_lChangeDisplaySettings(NULL, NULL, NULL, &gpmdev, TRUE);
+    lRet = PDEVOBJ_lInitializeDisplays(&gpmdev);
     if (lRet != DISP_CHANGE_SUCCESSFUL && !gbBaseVideo)
     {
         ERR("Failed to initialize graphics, switching to base video\n");
         gbBaseVideo = TRUE;
         EngpUpdateGraphicsDeviceList();
-        lRet = PDEVOBJ_lChangeDisplaySettings(NULL, NULL, NULL, &gpmdev, TRUE);
+        lRet = PDEVOBJ_lInitializeDisplays(&gpmdev);
         gbBaseVideo = FALSE;
         EngpUpdateGraphicsDeviceList();
     }
     if (lRet != DISP_CHANGE_SUCCESSFUL)
     {
-        ERR("PDEVOBJ_lChangeDisplaySettings() failed.\n");
+        ERR("PDEVOBJ_lInitializeDisplays() failed.\n");
         return FALSE;
     }
 
@@ -337,9 +337,6 @@ co_IntInitializeDesktopGraphics(VOID)
     /* Update the system metrics */
     InitMetrics();
 
-    /* Set new size of the monitor */
-    UserUpdateMonitorSize((HDEV)gpmdev->ppdevGlobal);
-
     /* Update the SERVERINFO */
     gpsi->aiSysMet[SM_CXSCREEN] = gpmdev->ppdevGlobal->gdiinfo.ulHorzRes;
     gpsi->aiSysMet[SM_CYSCREEN] = gpmdev->ppdevGlobal->gdiinfo.ulVertRes;
@@ -363,8 +360,8 @@ co_IntInitializeDesktopGraphics(VOID)
     gpsi->ptCursor.x = gpsi->aiSysMet[SM_CXSCREEN] / 2;
     gpsi->ptCursor.y = gpsi->aiSysMet[SM_CYSCREEN] / 2;
 
-    /* Attach monitor */
-    UserAttachMonitor((HDEV)gpmdev->ppdevGlobal);
+    /* Attach the monitors */
+    UserUpdateMonitors();
 
     /* Setup the cursor */
     co_IntLoadDefaultCursors();
@@ -378,23 +375,7 @@ co_IntInitializeDesktopGraphics(VOID)
     /* Show the desktop */
     pdesk = IntGetActiveDesktop();
     ASSERT(pdesk);
-    co_IntShowDesktop(pdesk, gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN], TRUE);
-
-    /* HACK: display wallpaper on all secondary displays */
-    {
-        PGRAPHICS_DEVICE pGraphicsDevice;
-        UNICODE_STRING DriverName = RTL_CONSTANT_STRING(L"DISPLAY");
-        UNICODE_STRING DisplayName;
-        HDC hdc;
-        ULONG iDevNum;
-
-        for (iDevNum = 1; (pGraphicsDevice = EngpFindGraphicsDevice(NULL, iDevNum)) != NULL; iDevNum++)
-        {
-            RtlInitUnicodeString(&DisplayName, pGraphicsDevice->szWinDeviceName);
-            hdc = IntGdiCreateDC(&DriverName, &DisplayName, NULL, NULL, FALSE);
-            IntPaintDesktop(hdc);
-        }
-    }
+    co_IntShowDesktop(pdesk, TRUE);
 
     return TRUE;
 }

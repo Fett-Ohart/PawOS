@@ -156,7 +156,13 @@ DceSetDrawable( PWND Window OPTIONAL,
 
   if (Window)
   {
-      if (Flags & DCX_WINDOW)
+      if (UserIsDesktopWindow(Window))
+      {
+         /* (0,0) is the corner of the primary display */
+         rect.right = Window->rcWindow.right;
+         rect.bottom = Window->rcWindow.bottom;
+      }
+      else if (Flags & DCX_WINDOW)
       {
          rect = Window->rcWindow;
       }
@@ -817,6 +823,23 @@ DceEmptyCache(VOID)
    }
 }
 
+/* All DCs of windows, after the displays changed */
+VOID FASTCALL
+DceUpdateDisplay(VOID)
+{
+   PLIST_ENTRY ListEntry;
+   PDCE pDCE;
+
+   KeEnterCriticalRegion();
+   for (ListEntry = LEDce.Flink; ListEntry != &LEDce; ListEntry = ListEntry->Flink)
+   {
+      pDCE = CONTAINING_RECORD(ListEntry, DCE, List);
+      if (GreIsHandleValid(pDCE->hDC))
+         GreUpdateDisplayDC(pDCE->hDC);
+   }
+   KeLeaveCriticalRegion();
+}
+
 VOID FASTCALL
 DceResetActiveDCEs(PWND Window)
 {
@@ -862,19 +885,19 @@ DceResetActiveDCEs(PWND Window)
          }
          if (Window == CurrentWindow || IntIsChildWindow(Window, CurrentWindow))
          {
-            if (pDCE->DCXFlags & DCX_WINDOW)
+            if ((pDCE->DCXFlags & DCX_WINDOW) && !UserIsDesktopWindow(CurrentWindow))
             {
-               DeltaX = CurrentWindow->rcWindow.left - dc->ptlDCOrig.x;
-               DeltaY = CurrentWindow->rcWindow.top - dc->ptlDCOrig.y;
-               dc->ptlDCOrig.x = CurrentWindow->rcWindow.left;
-               dc->ptlDCOrig.y = CurrentWindow->rcWindow.top;
+               DeltaX = CurrentWindow->rcWindow.left + dc->ptlDevOff.x - dc->ptlDCOrig.x;
+               DeltaY = CurrentWindow->rcWindow.top + dc->ptlDevOff.y - dc->ptlDCOrig.y;
+               dc->ptlDCOrig.x = CurrentWindow->rcWindow.left + dc->ptlDevOff.x;
+               dc->ptlDCOrig.y = CurrentWindow->rcWindow.top + dc->ptlDevOff.y;
             }
             else
             {
-               DeltaX = CurrentWindow->rcClient.left - dc->ptlDCOrig.x;
-               DeltaY = CurrentWindow->rcClient.top - dc->ptlDCOrig.y;
-               dc->ptlDCOrig.x = CurrentWindow->rcClient.left;
-               dc->ptlDCOrig.y = CurrentWindow->rcClient.top;
+               DeltaX = CurrentWindow->rcClient.left + dc->ptlDevOff.x - dc->ptlDCOrig.x;
+               DeltaY = CurrentWindow->rcClient.top + dc->ptlDevOff.y - dc->ptlDCOrig.y;
+               dc->ptlDCOrig.x = CurrentWindow->rcClient.left + dc->ptlDevOff.x;
+               dc->ptlDCOrig.y = CurrentWindow->rcClient.top + dc->ptlDevOff.y;
             }
 
             if (NULL != dc->dclevel.prgnClip)

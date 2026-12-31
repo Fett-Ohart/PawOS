@@ -45,10 +45,11 @@ What the newer one showed the same day:
 - **`lxxe` starts completely and shows a picture.** All of Intel's firmware (GuC, HuC, GSC) loads, the engines do their start-up work, and it leaves again,
   five times in a row with the built-in screen and three times with HDMI as well, four processors.
 - **PawOS's whole desktop runs on `lxxev.sys`**, 1920x1080, with four, two and one processors. Plain picture only.
-- **Two screens show the same picture.** Before, a laptop with a monitor plugged in got no picture at all, with either driver. A screen that can't do the
-  first one's size shows the upper left part in the largest size that fits. Two different pictures aren't possible yet.
+- **Two screens show two different pictures**, or the same one, or only one of them is on (Win+P). Each has its own sizes. A laptop's panel also offers
+  smaller sizes than its own; the card stretches them.
 - **A monitor may come and go while PawOS runs**, with both drivers: plugged into the laptop and out again, and as a PC's only screen. In QEMU's monitor
-  `qom-set /machine/peripheral/intel cable off` pulls the pretend HDMI cable.
+  `qom-set /machine/peripheral/intel cable off` pulls the pretend HDMI cable, `screendump FILE intel 1` takes a picture of that screen.
+  If the desktop is only on a monitor whose cable comes out, it moves to the laptop's own screen.
 - The security processor (GSC) only matters for copy-protected video. It gets its firmware, but the helper it wants from Linux (MEI) isn't built.
 
 **Not tried, because the pretend chips can't or don't yet:** DisplayPort and USB-C on the outside, starting without any screen, drawing, sleep.

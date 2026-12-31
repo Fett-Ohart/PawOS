@@ -602,6 +602,9 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
     int ptfx = 0;
     DWORD style = GetWindowLongW(infoPtr->hwndSelf, GWL_STYLE);
     INT nTool, current;
+#ifdef __REACTOS__
+    POINT ptAnchor;
+#endif
 
     if (track_activate)
     {
@@ -642,6 +645,37 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
     TRACE("Show tooltip %d, %s, size %ld x %ld\n", nTool, debugstr_w(infoPtr->szTipText),
         size.cx, size.cy);
 
+#ifdef __REACTOS__
+    /* The tip belongs on the monitor of what it points at. Its own rectangle
+     * can lie mostly on the neighbour before it is moved to its place. */
+    if (track_activate && (toolPtr->uFlags & TTF_TRACK))
+    {
+        ptAnchor.x = infoPtr->xTrackPos;
+        ptAnchor.y = infoPtr->yTrackPos;
+    }
+    else if (toolPtr->uFlags & TTF_CENTERTIP)
+    {
+        RECT rcAnchor;
+
+        if (toolPtr->uFlags & TTF_IDISHWND)
+            GetWindowRect((HWND)toolPtr->uId, &rcAnchor);
+        else
+        {
+            rcAnchor = toolPtr->rect;
+            MapWindowPoints(toolPtr->hwnd, NULL, (LPPOINT)&rcAnchor, 2);
+        }
+        ptAnchor.x = (rcAnchor.left + rcAnchor.right) / 2;
+        ptAnchor.y = (rcAnchor.top + rcAnchor.bottom) / 2;
+    }
+    else
+    {
+        GetCursorPos(&ptAnchor);
+    }
+    monitor = MonitorFromPoint(ptAnchor, MONITOR_DEFAULTTONEAREST);
+    mon_info.cbSize = sizeof(mon_info);
+    GetMonitorInfoW(monitor, &mon_info);
+#endif
+
     if (track_activate && (toolPtr->uFlags & TTF_TRACK))
     {
         rect.left = infoPtr->xTrackPos;
@@ -654,7 +688,7 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
             if (!(style & TTS_BALLOON))
                 rect.top  -= (size.cy / 2);
         }
-        if (!(infoPtr->bToolBelow = (infoPtr->yTrackPos + size.cy <= GetSystemMetrics(SM_CYSCREEN))))
+        if (!(infoPtr->bToolBelow = (infoPtr->yTrackPos + size.cy <= mon_info.rcMonitor.bottom)))
             rect.top -= size.cy;
 
         if (!(toolPtr->uFlags & TTF_ABSOLUTE))
@@ -699,7 +733,7 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
 
                 /* CENTERTIP ballon tooltips default to below the field
                  * if they fit on the screen */
-                if (rc.bottom + size.cy > GetSystemMetrics(SM_CYSCREEN))
+                if (rc.bottom + size.cy > mon_info.rcMonitor.bottom)
                 {
                     rect.top = rc.top - size.cy;
                     infoPtr->bToolBelow = FALSE;
@@ -709,7 +743,7 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
                     infoPtr->bToolBelow = TRUE;
                     rect.top = rc.bottom;
                 }
-                rect.left = max(0, rect.left - BALLOON_STEMINDENT);
+                rect.left = max(mon_info.rcMonitor.left, rect.left - BALLOON_STEMINDENT);
             }
             else
             {
@@ -723,7 +757,7 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
             if (style & TTS_BALLOON)
             {
                 ptfx = rect.left;
-                if(rect.top - size.cy >= 0)
+                if(rect.top - size.cy >= mon_info.rcMonitor.top)
                 {
                     rect.top -= size.cy;
                     infoPtr->bToolBelow = FALSE;
@@ -733,7 +767,7 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
                     infoPtr->bToolBelow = TRUE;
                     rect.top += 20;
                 }
-                rect.left = max(0, rect.left - BALLOON_STEMINDENT);
+                rect.left = max(mon_info.rcMonitor.left, rect.left - BALLOON_STEMINDENT);
             }
             else
             {
@@ -750,10 +784,6 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
 
     /* check position */
 
-    monitor = MonitorFromRect( &rect, MONITOR_DEFAULTTOPRIMARY );
-    mon_info.cbSize = sizeof(mon_info);
-    GetMonitorInfoW( monitor, &mon_info );
-
 #ifdef __REACTOS__
     if (rect.right > mon_info.rcMonitor.right)
     {
@@ -768,8 +798,8 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
 
     if (rect.left < mon_info.rcMonitor.left)
     {
-        rect.right += abs(rect.left);
-        rect.left = 0;
+        rect.right += mon_info.rcMonitor.left - rect.left;
+        rect.left = mon_info.rcMonitor.left;
     }
 
     if (rect.bottom > mon_info.rcMonitor.bottom)
@@ -788,6 +818,10 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
     	rect.top = rect.bottom - size.cy;
     }
 #else
+    monitor = MonitorFromRect( &rect, MONITOR_DEFAULTTOPRIMARY );
+    mon_info.cbSize = sizeof(mon_info);
+    GetMonitorInfoW( monitor, &mon_info );
+
     if( rect.right > mon_info.rcWork.right ) {
         rect.left -= rect.right - mon_info.rcWork.right + 2;
         rect.right = mon_info.rcWork.right - 2;
@@ -1825,8 +1859,8 @@ TOOLTIPS_TrackActivate (TOOLTIPS_INFO *infoPtr, BOOL track_activate, const TTTOO
 static LRESULT
 TOOLTIPS_TrackPosition (TOOLTIPS_INFO *infoPtr, LPARAM coord)
 {
-    infoPtr->xTrackPos = (INT)LOWORD(coord);
-    infoPtr->yTrackPos = (INT)HIWORD(coord);
+    infoPtr->xTrackPos = (short)LOWORD(coord);
+    infoPtr->yTrackPos = (short)HIWORD(coord);
 
     if (infoPtr->bTrackActive) {
 	TRACE("[%d %d]\n",

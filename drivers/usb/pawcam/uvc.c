@@ -905,7 +905,7 @@ ReadValue(
 }
 
 NTSTATUS
-UvcGetProperty(
+SourceGetProperty(
     _In_ PCAMERA_EXTENSION Camera,
     _Inout_ PPAWCAM_PROPERTY Property)
 {
@@ -963,7 +963,7 @@ UvcGetProperty(
 }
 
 NTSTATUS
-UvcSetProperty(
+SourceSetProperty(
     _In_ PCAMERA_EXTENSION Camera,
     _In_ PPAWCAM_PROPERTY Property)
 {

@@ -192,14 +192,18 @@ BORDER void host_unmap_pages(void *p, void *cookie);
 BORDER void host_stay_loaded(void *driver_object);
 BORDER void host_panic(const char *why);
 
-/* A graphics card, as the video glue sees it */
+/* A graphics card, as the video glue sees it. Every monitor it can feed at once is a "screen" with its own handle (kpi) */
+#define KPI_SCREENS 4
 struct kpi_mode { h_u32 width, height, hz, pitch; };
 struct kpi_screen { h_u32 width, height, pitch, bpp; h_u64 phys, size; void *virt; }; /* virt: the picture isn't in one piece of real memory, but it is here */
 BORDER int kpi_start(void);                                          /* once, before anything else here */
-BORDER void *kpi_drm_probe(const struct kpi_pci_info *info, void **dev); /* *dev: as for kpi_pci_probe */
-BORDER int kpi_drm_modes(void *kpi, struct kpi_mode *list, int max);  /* returns how many */
+BORDER void *kpi_drm_probe(const struct kpi_pci_info *info, void **dev); /* the first screen. *dev: as for kpi_pci_probe */
+BORDER void *kpi_drm_screen(void *kpi, int nr);                       /* the same card's others: 1, 2, ... NULL: no more */
+BORDER int kpi_drm_monitor(void *kpi, unsigned char *edid, int size); /* 1: one is plugged in. edid stays as it is if the monitor doesn't say what it is */
+BORDER int kpi_drm_modes(void *kpi, struct kpi_mode *list, int max);  /* returns how many, 0 without a monitor */
 BORDER int kpi_drm_set_mode(void *kpi, h_u32 width, h_u32 height, h_u32 bpp, struct kpi_screen *out);
-BORDER void kpi_drm_off(void *kpi);
+BORDER h_u32 kpi_drm_pitch(h_u32 width);                              /* bytes from one line to the next */
+BORDER void kpi_drm_off(void *kpi);                                  /* NT doesn't use this screen now. The last one stays on */
 
 /* The door for programs, kernel/door.c. All in the program's own thread, PASSIVE_LEVEL. Results below 0 are Linux's errors */
 struct pawdoor_info;
