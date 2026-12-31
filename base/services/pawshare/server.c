@@ -27,7 +27,7 @@
 #define ANSWER_MAX      (2 * IO_MAX + 0x20000u)
 #define FILES_MAX       2048
 #define TREES_MAX       64
-#define CREDITS_MAX     512
+#define CREDITS_MAX     128             /* so 8 MB at most wait for a slow drive */
 #define WINDOW          4096            /* message numbers, in bits */
 #define PIPE_MAX        0x8000
 
