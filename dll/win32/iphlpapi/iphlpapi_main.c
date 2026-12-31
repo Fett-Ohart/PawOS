@@ -4243,12 +4243,42 @@ DWORD WINAPI GetIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row)
     return NO_ERROR;
 }
 
+static DWORD
+setInterfaceMtu(NET_IFINDEX Index, ULONG Mtu)
+{
+    BYTE Buffer[sizeof(TCP_REQUEST_SET_INFORMATION_EX) + sizeof(IFEntry)] = { 0 };
+    TCP_REQUEST_SET_INFORMATION_EX *Request = (TCP_REQUEST_SET_INFORMATION_EX *)Buffer;
+    IFEntry *Entry = (IFEntry *)Request->Buffer;
+    HANDLE TcpFile;
+    IFInfo Info;
+    DWORD ret, Returned;
+
+    if (!NT_SUCCESS(openTcpFile(&TcpFile, FILE_READ_DATA | FILE_WRITE_DATA)))
+        return ERROR_NOT_SUPPORTED;
+    if (!NT_SUCCESS(getInterfaceInfoByIndex(TcpFile, Index, &Info)))
+    {
+        closeTcpFile(TcpFile);
+        return ERROR_NOT_FOUND;
+    }
+
+    Request->ID.toi_class = INFO_CLASS_PROTOCOL;
+    Request->ID.toi_type = INFO_TYPE_PROVIDER;
+    Request->ID.toi_id = IF_MIB_STATS_ID;
+    Request->ID.toi_entity = Info.entity_id;
+    Request->BufferSize = sizeof(IFEntry);
+    Entry->if_index = Index;
+    Entry->if_mtu = Mtu;
+    ret = DeviceIoControl(TcpFile, IOCTL_TCP_SET_INFORMATION_EX, Buffer, sizeof(Buffer),
+                          NULL, 0, &Returned, NULL) ? NO_ERROR : GetLastError();
+    closeTcpFile(TcpFile);
+    return ret;
+}
+
 /******************************************************************
  *    SetIpInterfaceEntry (IPHLPAPI.@)
  *
  * NOTES
- *  The TCP/IP driver takes the MTU from the adapter and has nothing
- *  to change, so only a row matching the current one is accepted.
+ *  Only the MTU can be changed, to at most what the adapter carries.
  */
 DWORD WINAPI SetIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row)
 {
@@ -4267,12 +4297,9 @@ DWORD WINAPI SetIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row)
     if (ret != NO_ERROR)
         return ret;
 
-    if (Row->NlMtu != Current.NlMtu)
-    {
-        FIXME("Changing the MTU of interface %lu from %lu to %lu is not supported\n",
-              Current.InterfaceIndex, Current.NlMtu, Row->NlMtu);
-        return ERROR_NOT_SUPPORTED;
-    }
+    /* -1 is what InitializeIpInterfaceEntry leaves in it */
+    if (Row->NlMtu != Current.NlMtu && Row->NlMtu != (ULONG)-1)
+        return setInterfaceMtu(Current.InterfaceIndex, Row->NlMtu);
 
     return NO_ERROR;
 }

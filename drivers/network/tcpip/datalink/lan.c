@@ -707,6 +707,7 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
     UNICODE_STRING Gateway = RTL_CONSTANT_STRING(L"DefaultGateway");
     UNICODE_STRING EnableDhcp = RTL_CONSTANT_STRING(L"EnableDHCP");
     UNICODE_STRING InterfaceMetric = RTL_CONSTANT_STRING(L"InterfaceMetric");
+    UNICODE_STRING Mtu = RTL_CONSTANT_STRING(L"MTU");
     UNICODE_STRING Prefix = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\");
     UNICODE_STRING TcpipRegistryPath;
     UNICODE_STRING RegistryDataU;
@@ -765,6 +766,21 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
             Interface->Metric = (UINT)*(PULONG)KeyValueInfo->Data;
             if (Interface->Metric > 9999)
                 Interface->Metric = 9999;
+        }
+
+        /* Read the MTU, for networks that carry less than the adapter could */
+        Interface->WantedMTU = 0;
+        Status = ZwQueryValueKey(ParameterHandle,
+                                 &Mtu,
+                                 KeyValuePartialInformation,
+                                 KeyValueInfo,
+                                 KeyValueInfoLength,
+                                 &Unused);
+        if (NT_SUCCESS(Status) && KeyValueInfo->DataLength == sizeof(ULONG))
+        {
+            Interface->WantedMTU = *(PULONG)KeyValueInfo->Data;
+            if (Interface->WantedMTU < IP_MINIMUM_MTU)
+                Interface->WantedMTU = 0;
         }
 
         /* Read the EnableDHCP entry */
@@ -922,6 +938,8 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
             Adapter->MTU = 1500;
 
         Interface->MTU = Adapter->MTU;
+        if (Interface->WantedMTU != 0 && Interface->WantedMTU < Interface->MTU)
+            Interface->MTU = Interface->WantedMTU;
 
         /* Get maximum packet size */
         NdisStatus = NDISCall(Adapter,

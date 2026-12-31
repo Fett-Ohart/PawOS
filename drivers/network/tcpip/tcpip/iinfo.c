@@ -275,3 +275,21 @@ VOID RemoveTDIInterfaceEntity( PIP_INTERFACE Interface ) {
     /* This removes all of them */
     RemoveEntityByContext(Interface);
 }
+
+/* Only the MTU can be changed, and only to less than the adapter carries */
+TDI_STATUS InfoTdiSetInterfaceMIB(PIP_INTERFACE Interface, PVOID Buffer, UINT BufferSize)
+{
+    IFEntry *Entry = Buffer;
+    PLAN_ADAPTER Adapter = Interface->Context;
+
+    if (!Buffer || BufferSize < FIELD_OFFSET(IFEntry, if_speed))
+        return TDI_INVALID_PARAMETER;
+    if (!Adapter || Interface == Loopback)
+        return TDI_INVALID_REQUEST;
+    if (Entry->if_mtu < IP_MINIMUM_MTU || Entry->if_mtu > Adapter->MTU)
+        return TDI_INVALID_PARAMETER;
+
+    Interface->MTU = Entry->if_mtu;
+    TCPUpdateInterfaceIPInformation(Interface);
+    return TDI_SUCCESS;
+}

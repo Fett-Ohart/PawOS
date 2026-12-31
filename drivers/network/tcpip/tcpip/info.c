@@ -446,6 +446,12 @@ TDI_STATUS InfoTdiSetInformationEx
                 {
                     switch (ID->toi_id)
                     {
+                        case IF_MIB_STATS_ID:
+                            if (ID->toi_entity.tei_entity != IF_ENTITY ||
+                                !(EntityListContext = GetContext(ID->toi_entity)))
+                                return TDI_INVALID_PARAMETER;
+                            return InfoTdiSetInterfaceMIB(EntityListContext, Buffer, BufferSize);
+
                         case IP_MIB_ARPTABLE_ENTRY_ID:
                             if (ID->toi_type != INFO_TYPE_PROVIDER)
                                 return TDI_INVALID_PARAMETER;
