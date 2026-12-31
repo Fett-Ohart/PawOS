@@ -28,11 +28,13 @@ Out: program, TCP/IP, NDIS, `MiniportSendPackets`, copy into an `sk_buff`, the d
 In: card, interrupt, the driver's own handler, `napi_schedule`, a DPC runs the driver's `poll`, `netif_receive_skb`,
 `NdisMIndicateReceivePacket`, TCP/IP, program.
 
+What each word of the translator really does, and how it was tested: [STATUS.md](STATUS.md).
+
 ## Adding another driver
 
 1. Copy its files, unchanged, into `linux-6.12.124/` at the same path as in Linux, and update `SHA256SUMS`.
 2. Make a folder like `e100/` with `add_grafted_net_driver(...)`, an `.inf` with its device ids, and an `.rc`.
-3. Build. Whatever is missing goes into `linuxkpi.h` or `linuxkpi.c`, never into the driver.
+3. Build (`ninja lxe100` builds just that one). Whatever is missing goes into `linuxkpi.h` or `linuxkpi.c`, never into the driver.
 4. Look for `unsigned long` in the driver first. It has 64 bits on Linux and **32 bits here**. A pointer or an
    address kept in one would be cut in half.
 
@@ -44,6 +46,11 @@ In: card, interrupt, the driver's own handler, `napi_schedule`, a DPC runs the d
 - Sleep and wake, waking the PC over the network, jumbo frames, checksum offload, MSI interrupts.
 - Every packet is copied once in each direction. Simple and safe, but not the fastest.
 - One driver per `.sys` file, and each carries its own copy of the layer.
+
+## Looking inside
+
+CMake options for tests in QEMU: `GRAFT_DEBUGCON` copies the driver's messages to `-debugcon file:NAME`, and
+`GRAFT_SELFTEST` starts and stops each card 20 times at boot and runs Linux's own card test. Both are off normally.
 
 ## Licence
 

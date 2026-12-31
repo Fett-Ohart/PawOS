@@ -927,3 +927,32 @@ void kpi_net_check(void *kpi)
         if (d->netdev_ops->ndo_tx_timeout) d->netdev_ops->ndo_tx_timeout(d, 0);
     }
 }
+
+void kpi_net_selftest(void *kpi)
+{
+    struct net_device *d = ((struct pci_dev *)kpi)->netdev;
+    const struct ethtool_ops *o = d->ethtool_ops;
+    struct ethtool_test t;
+    u8 *names;
+    u64 *data;
+    int i, n;
+
+    if (!o || !o->self_test || !o->get_sset_count || !o->get_strings) return;
+    n = o->get_sset_count(d, ETH_SS_TEST);
+    if (n <= 0) return;
+    names = kcalloc(n, ETH_GSTRING_LEN, GFP_KERNEL);
+    data = kcalloc(n, sizeof(u64), GFP_KERNEL);
+    if (names && data)
+    {
+        memset(&t, 0, sizeof(t));
+        t.flags = ETH_TEST_FL_OFFLINE;
+        o->get_strings(d, ETH_SS_TEST, names);
+        rtnl_lock();
+        o->self_test(d, &t, data);
+        rtnl_unlock();
+        for (i = 0; i < n; i++)
+            netdev_info(d, "%.32s %s (%d)\n", names + i * ETH_GSTRING_LEN, data[i] ? "FAILED" : "ok", (int)data[i]);
+    }
+    kfree(names);
+    kfree(data);
+}

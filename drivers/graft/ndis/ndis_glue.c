@@ -382,6 +382,7 @@ static VOID NTAPI MiniportHalt(NDIS_HANDLE Context)
     PADAPTER a = Context;
     void *kpi = a->Kpi;
 
+    host_log("graft: stopping " GRAFT_DESCRIPTION "\n");
     a->Ready = FALSE;
     kpi_net_stop(kpi);
     a->Kpi = NULL;
@@ -486,6 +487,24 @@ static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT 
     if (s != NDIS_STATUS_SUCCESS) goto Fail;
 
     s = NDIS_STATUS_FAILURE;
+#ifdef GRAFT_SELFTEST
+    /* Start and stop the Linux driver over and over, before NDIS gets to see the card */
+    for (i = 1; i <= 10; i++)
+    {
+        void *kpi = a->Kpi = kpi_probe(&info, a);
+        if (!kpi) goto Fail;
+        err = kpi_net_open(kpi);
+        host_msleep(300);
+        if (i == 1 && !err) kpi_net_selftest(kpi);
+        kpi_net_stop(kpi);
+        if (!err) err = kpi_net_open(kpi);
+        kpi_net_stop(kpi);
+        a->Kpi = NULL;
+        kpi_remove(kpi);
+        if (err) goto Fail;
+    }
+    host_log("graft: started and stopped 20 times\n");
+#endif
     a->Kpi = kpi_probe(&info, a);
     if (!a->Kpi) goto Fail;
     err = kpi_net_open(a->Kpi);
@@ -500,7 +519,7 @@ static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT 
 
     a->LinkShown = a->Link;
     a->Ready = TRUE;
-    DbgPrint("graft: %s is running\n", GRAFT_DESCRIPTION);
+    host_log("graft: " GRAFT_DESCRIPTION " is running\n");
     return NDIS_STATUS_SUCCESS;
 
 Fail:

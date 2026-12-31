@@ -127,3 +127,4 @@ int   kpi_net_send(void *kpi, h_u32 length, kpi_fill_fn fill, void *ctx);
 void  kpi_net_rx_mode(void *kpi, int flags, const h_u8 (*list)[6], int count);
 void  kpi_net_state(void *kpi, struct kpi_net_state *state);
 void  kpi_net_check(void *kpi); /* call every few seconds: Linux's transmit watchdog */
+void  kpi_net_selftest(void *kpi); /* runs the Linux driver's own card test, results go to the log */

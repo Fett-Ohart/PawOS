@@ -14,6 +14,10 @@ NTKERNELAPI VOID NTAPI KeFlushQueuedDpcs(VOID);
 void host_log(const char *line)
 {
     DbgPrint("%s", line);
+#ifdef GRAFT_DEBUGCON
+    /* Virtual machines only: QEMU writes port 0xE9 to a file (-debugcon file:NAME) */
+    WRITE_PORT_BUFFER_UCHAR((PUCHAR)0xE9, (PUCHAR)line, (ULONG)strlen(line));
+#endif
 }
 
 void *host_alloc(size_t size)
