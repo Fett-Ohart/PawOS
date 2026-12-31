@@ -1039,7 +1039,7 @@ KeFlushQueuedDpcs(VOID)
 {
     PKTHREAD Thread = KeGetCurrentThread();
     BOOLEAN WasSystemAffinity = Thread->SystemAffinityActive;
-    KAFFINITY PreviousAffinity = Thread->Affinity;
+    KAFFINITY PreviousAffinity = Thread->Affinity.Mask;
     BOOLEAN IsMoved = FALSE;
     ULONG ProcessorIndex;
     PKPRCB TargetPrcb;
