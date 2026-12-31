@@ -585,6 +585,15 @@ BOOL WINAPI SystemFunction035(LPCSTR lpszDllFilePath)
     return TRUE;
 }
 
+static
+NTSTATUS
+KsecDeviceIoControl(
+    ULONG IoControlCode,
+    PVOID InputBuffer,
+    SIZE_T InputBufferLength,
+    PVOID OutputBuffer,
+    SIZE_T OutputBufferLength);
+
 /******************************************************************************
  * SystemFunction036   (ADVAPI32.@)
  *
@@ -595,49 +604,37 @@ BOOL WINAPI SystemFunction035(LPCSTR lpszDllFilePath)
  *  dwLen    [I] Number of random bytes to fetch.
  *
  * RETURNS
- *  Always TRUE in my tests
+ *  TRUE, or FALSE if the system could not deliver good random bytes. The
+ *  buffer is then cleared: this function never falls back to weak numbers.
  */
 BOOLEAN
 WINAPI
 SystemFunction036(PVOID pbBuffer, ULONG dwLen)
 {
-    ////////////////////////////////////////////////////////////////
-    //////////////////// B I G   W A R N I N G  !!! ////////////////
-    // This function will output numbers based on the tick count. //
-    // It will NOT OUTPUT CRYPTOGRAPHIC-SAFE RANDOM NUMBERS !!!    //
-    ////////////////////////////////////////////////////////////////
+    PBYTE pBuffer = pbBuffer;
+    ULONG ulLeft = dwLen, ulChunk;
+    NTSTATUS Status;
 
-    DWORD dwSeed;
-    PBYTE pBuffer;
-    ULONG uPseudoRandom;
-    LARGE_INTEGER time;
-    static ULONG uCounter = 17;
-
-    if(!pbBuffer || !dwLen)
+    if (!pbBuffer || !dwLen)
     {
         /* This function always returns TRUE, even if invalid parameters were passed. (verified under WinXP SP2) */
         return TRUE;
     }
 
-    /* Get the first seed from the performance counter */
-    QueryPerformanceCounter(&time);
-    dwSeed = time.LowPart ^ time.HighPart ^ RtlUlongByteSwap(uCounter++);
-
-    /* We will access the buffer bytewise */
-    pBuffer = (PBYTE)pbBuffer;
-
-    do
+    /* The numbers come from the generator in ksecdd.sys (rng.c) */
+    while (ulLeft != 0)
     {
-        /* Use the pseudo random number generator RtlRandom, which outputs a 4-byte value and a new seed */
-        uPseudoRandom = RtlRandom(&dwSeed);
-
-        do
+        ulChunk = min(ulLeft, 4096);
+        Status = KsecDeviceIoControl(IOCTL_KSEC_RANDOM_FILL_BUFFER, NULL, 0, pBuffer, ulChunk);
+        if (!NT_SUCCESS(Status))
         {
-            /* Get each byte from the pseudo random number and store it in the buffer */
-            *pBuffer = (BYTE)(uPseudoRandom >> 8 * (dwLen % 3) & 0xFF);
-            ++pBuffer;
-        } while(--dwLen % 3);
-    } while(dwLen);
+            RtlSecureZeroMemory(pbBuffer, dwLen);
+            return FALSE;
+        }
+
+        pBuffer += ulChunk;
+        ulLeft -= ulChunk;
+    }
 
     return TRUE;
 }
