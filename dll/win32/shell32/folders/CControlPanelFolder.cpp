@@ -577,6 +577,14 @@ int CControlPanelEnum::RegisterRegistryCPanelApps(HKEY hkey_root, LPCWSTR szRepP
 /**************************************************************************
  *  CControlPanelEnum::CreateCPanelEnumList()
  */
+/* PawOS: the list of files that are left out, in the same places as in Windows */
+static BOOL IsHiddenApplet(LPCWSTR pszFile)
+{
+    static const LPCWSTR pszKey = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Control Panel\\don't load";
+    return SHGetValueW(HKEY_LOCAL_MACHINE, pszKey, pszFile, NULL, NULL, NULL) == ERROR_SUCCESS ||
+           SHGetValueW(HKEY_CURRENT_USER, L"Control Panel\\don't load", pszFile, NULL, NULL, NULL) == ERROR_SUCCESS;
+}
+
 BOOL CControlPanelEnum::CreateCPanelEnumList(DWORD dwFlags)
 {
     WCHAR szPath[MAX_PATH];
@@ -606,7 +614,7 @@ BOOL CControlPanelEnum::CreateCPanelEnumList(DWORD dwFlags)
 
                 if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
                     wcscpy(p, wfd.cFileName);
-                    if (wcscmp(wfd.cFileName, L"ncpa.cpl"))
+                    if (wcscmp(wfd.cFileName, L"ncpa.cpl") && !IsHiddenApplet(wfd.cFileName))
                         RegisterCPanelApp(szPath, &wfd, LoadedApplets);
                 }
             } while(FindNextFileW(hFile, &wfd));
@@ -947,7 +955,7 @@ HRESULT WINAPI CControlPanelFolder::GetDetailsOf(PCUITEMID_CHILD pidl, UINT iCol
     }
     else if (_ILIsSpecialFolder(pidl))
     {
-        return m_regFolder->GetDetailsOf(pidl, iColumn, psd);
+        return m_regFolder->GetDetailsOf(pidl, iColumn == CONTROLPANEL_COL_COMMENT ? SHFSF_COL_COMMENT : iColumn, psd);
     }
     else
     {
@@ -1035,11 +1043,7 @@ HRESULT WINAPI CControlPanelFolder::MessageSFVCB(UINT uMsg, WPARAM wParam, LPARA
     {
         case SFVM_DEFVIEWMODE:
         {
-        #if ROSPOLICY_CONTROLSFOLDER_DEFLARGEICONS
-            *((FOLDERVIEWMODE*)lParam) = FVM_ICON;
-        #else
-            *((FOLDERVIEWMODE*)lParam) = IsOS(OS_SERVERADMINUI) ? FVM_LIST : FVM_ICON;
-        #endif
+            *((FOLDERVIEWMODE*)lParam) = FVM_TILE; /* PawOS: every setting with a line that says what it does */
             return S_OK;
         }
     }

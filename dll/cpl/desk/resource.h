@@ -23,6 +23,7 @@
 #define IDC_THEMES_SAVE_AS 1001
 #define IDC_THEMES_DELETE 1002
 #define IDC_THEMES_PREVIEW 1003
+#define IDC_THEMES_LIST 1004
 
 /* Background Page */
 #define IDC_BACKGROUND_LIST          1000

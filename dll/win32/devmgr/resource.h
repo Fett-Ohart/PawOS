@@ -214,6 +214,31 @@
 #define IDS_PROP_POWERCAPABILITIES  0x316
 #define IDS_PROP_POWERSTATEMAPPINGS 0x317
 
+/* lang/paw.rc, away from the others: a block of 16 is English or not as a whole */
+#define IDS_PAW_LOOKING     0x1000
+#define IDS_PAW_ALLWORKING  0x1001
+#define IDS_PAW_COUNT       0x1002
+#define IDS_PAW_ONEPROBLEM  0x1003
+#define IDS_PAW_PROBLEMS    0x1004
+#define IDS_PAW_SHOWME      0x1005
+#define IDS_PAW_COUNTOFF    0x1006
+#define IDS_PAW_CHOOSE      0x1007
+#define IDS_PAW_STATUS      0x1008
+#define IDS_PAW_DRIVER      0x1009
+#define IDS_PAW_FROM        0x100A
+#define IDS_PAW_VERSION     0x100B
+#define IDS_PAW_MAKER       0x100C
+#define IDS_PAW_WORKING     0x100D
+#define IDS_PAW_OFF         0x100E
+#define IDS_PAW_NODRIVER    0x100F
+#define IDS_PAW_BROKEN      0x1010
+#define IDS_PAW_UPDATE      0x1011
+#define IDS_PAW_TURNOFF     0x1012
+#define IDS_PAW_TURNON      0x1013
+#define IDS_PAW_PROPERTIES  0x1014
+
+#define IDM_PAW_SHOWPROBLEM 0x1100
+
 #define IDD_HARDWARE        0x400
 #define IDD_DEVICEGENERAL   0x401
 #define IDD_DEVICEDRIVER    0x402

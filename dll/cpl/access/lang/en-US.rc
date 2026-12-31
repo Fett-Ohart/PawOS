@@ -280,8 +280,8 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_CPLSYSTEMNAME "Accessibility"
-    IDS_CPLSYSTEMDESCRIPTION "Customizes accessibility features for your computer."
+    IDS_CPLSYSTEMNAME "Accessibility Options"
+    IDS_CPLSYSTEMDESCRIPTION "Make things easier to see, hear and type."
     IDS_SENTRY_NONE "[None]"
     IDS_SENTRY_TITLE "Flash the titlebar"
     IDS_SENTRY_WINDOW "Flash the active window"

@@ -15,6 +15,8 @@
 LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 
 IDI_MAIN_ICON   ICON    "resources/computer.ico"
+
+#include "lang/paw.rc"
 IDB_ROOT_IMAGE  BITMAP  "resources/root.bmp"
 
 /* main toolbar icons */
