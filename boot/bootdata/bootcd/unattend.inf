@@ -57,12 +57,12 @@ RappsDownload = no
 ; See hivesys.inf for available languages.
 LocaleID = 409
 
-; Set installation type.
+; PawOS is a home system, so leave this at 1.
 ; 0 - ReactOS Server
-; 1 - ReactOS Workstation
+; 1 - PawOS
 ; 2 - ReactOS Server Core
 ; 3 - ReactOS Nano Server (Reserved)
-InstallationType = 0
+InstallationType = 1
 
 ;[GuiUnattended]
 ; Run a program early in 2nd-stage setup.

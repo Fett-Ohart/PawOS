@@ -1,0 +1,10 @@
+Name: NFSv4.1 Client for Windows
+By: the University of Michigan
+For: Reaches network drives (NFS).
+Web: http://www.citi.umich.edu/projects/nfsv4/windows
+License: GNU Lesser General Public License, version 2.1 or later
+Text: LGPL-2.1.txt
+
+Copyright (c) 2012 The Regents of the University of Michigan
+
+Olga Kornievskaia, Casey Bodley
