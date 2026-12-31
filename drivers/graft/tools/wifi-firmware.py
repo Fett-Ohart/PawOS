@@ -7,8 +7,14 @@ show = lambda p: subprocess.run(['git', '-C', git, 'show', 'HEAD:' + p], capture
 have = set(subprocess.run(['git', '-C', git, 'ls-tree', '-r', '--name-only', 'HEAD'], capture_output=True, text=True, check=True).stdout.split('\n'))
 licence = {os.path.basename(p): p for p in have if re.search(r'LICEN|NOTICE', p)}
 want = {'iwlwifi': r'iwlwifi-', 'rtw89': r'rtw89/', 'ath10k': r'ath10k/(?!WCN3990)', 'ath11k': r'ath11k/(WCN6855|QCA6390|QCN9074|QCA2066|QCA6698AQ)/',
-        'ath12k': r'ath12k/(WCN7850|QCN9274|QCC2072)/', 'mt76': r'mediatek/(mt7610e|mt7650e|mt7662|mt7615|mt7663|WIFI_\w*(MT7902|MT7961|MT7922)|mt792[578]/(?!BT))'}
-family = lambda d: 'mt76' if d.startswith('mt7') else d
+        'ath12k': r'ath12k/(WCN7850|QCN9274|QCC2072)/', 'mt76': r'mediatek/(mt7610e|mt7650e|mt7662|mt7615|mt7663|WIFI_\w*(MT7902|MT7961|MT7922)|mt792[578]/(?!BT))|mt76(1|6)\w*u\.bin',
+        'rtw88': r'rtw88/', 'rtl8xxxu': r'rtlwifi/(rtl8188[ef]u|rtl8192[cf]u|rtl8192eu_nic|rtl8710bu|rtl8723au|rtl8723bu_nic)', 'mt7601u': r'mt7601u\.bin',
+        'rt2800u': r'rt2870\.bin', 'ath9ku': r'ath9k_htc/|carl9170-1\.fw', 'brcmfmac': r'brcm/brcmfmac\w+(-pcie\S*|\.bin)$', 'brcmsmac': r'brcm/bcm43xx(_hdr)?-0\.fw',
+        'usbnet': r'rtl_nic/rtl815[2-9]\w*', 'r8169': r'rtl_nic/rtl(8168|8125|8126|8127|8105|8106|8107|8402|8411|9151)'}
+def family(d):  # the names linux-firmware uses, and our folders
+    for start, ours in (('mt7601u', 'mt7601u'), ('mt7', 'mt76'), ('rtl8', 'rtl8xxxu'), ('rt28', 'rt2800u'), ('ath9k_htc', 'ath9ku'), ('carl9170', 'ath9ku'), ('r8152', 'usbnet')):
+        if d.startswith(start): return ours
+    return d
 files, terms = {}, {}
 for part in re.split(r'\n-{20,}\n', show('WHENCE').decode()):
     m = re.search(r'^Driver: (\S+?):? ', part, re.M)

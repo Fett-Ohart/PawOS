@@ -26,6 +26,9 @@ struct kpi_wifi_join;
 int graft_wifi_letter(void *kpi, const struct kpi_wifi_join *j, u16 number, u16 status, const u8 *text, int n);
 int graft_wifi_let_me_in(void *kpi, const struct kpi_wifi_join *j);
 bool graft_wifi_can(void *kpi, u32 cipher);
+enum { GRAFT_WPA3_NO, GRAFT_WPA3_OURS, GRAFT_WPA3_THEIRS }; /* who does it: nobody, join.c, the card */
+int graft_wifi_wpa3(void *kpi);
+int graft_wifi_wpa3_theirs(void *kpi, const struct kpi_wifi_join *j, const char *password);
 void graft_wifi_heard_letter(void *kpi, const u8 *from, int number, int status, const u8 *text, int n); /* number 0: no answer */
 
 /* WPA3's version of what handshake.c does for WPA2 */

@@ -160,6 +160,31 @@ BORDER void kpi_wifi_forget(void *kpi)
 
 /* ---- Joining ---- */
 
+/* Three kinds of drivers: the common kind leaves WPA3's letters to join.c. A card with a whole Wi-Fi of its own (brcmfmac) either
+ * does WPA3 alone, letters and handshake, or can't do it at all. */
+int graft_wifi_wpa3(void *kpi)
+{
+	struct net_device *d;
+	struct cfg80211_registered_device *r = hold(kpi, &d);
+	int how;
+	if (!r) return GRAFT_WPA3_NO;
+	how = r->ops->auth ? GRAFT_WPA3_OURS : wiphy_ext_feature_isset(&r->wiphy, NL80211_EXT_FEATURE_SAE_OFFLOAD) ? GRAFT_WPA3_THEIRS : GRAFT_WPA3_NO;
+	let_go(r);
+	return how;
+}
+int graft_wifi_wpa3_theirs(void *kpi, const struct kpi_wifi_join *j, const char *password)
+{
+	struct sk_buff *s = nl_new(NL80211_CMD_CONNECT, DEV(kpi));
+	if (!s) return -ENODEV;
+	PUT(nla_put(s, NL80211_ATTR_SSID, j->name_length, j->name) || nla_put(s, NL80211_ATTR_MAC, ETH_ALEN, j->bssid) || nla_put_u32(s, NL80211_ATTR_WIPHY_FREQ, j->mhz) ||
+	    nla_put_u32(s, NL80211_ATTR_AUTH_TYPE, NL80211_AUTHTYPE_SAE) || nla_put(s, NL80211_ATTR_SAE_PASSWORD, strlen(password), password) ||
+	    nla_put(s, NL80211_ATTR_IE, j->elements_length, j->elements) || nla_put_flag(s, NL80211_ATTR_PRIVACY) ||
+	    nla_put_u32(s, NL80211_ATTR_CIPHER_SUITES_PAIRWISE, j->pairwise) || nla_put_u32(s, NL80211_ATTR_CIPHER_SUITE_GROUP, j->group) ||
+	    nla_put_u32(s, NL80211_ATTR_AKM_SUITES, KPI_AKM_SAE) || nla_put_u32(s, NL80211_ATTR_WPA_VERSIONS, NL80211_WPA_VERSION_3) ||
+	    nla_put_u32(s, NL80211_ATTR_USE_MFP, NL80211_MFP_REQUIRED));
+	return nl_do(s);
+}
+
 BORDER int kpi_wifi_connect(void *kpi, const struct kpi_wifi_join *j)
 {
 	struct sk_buff *s;

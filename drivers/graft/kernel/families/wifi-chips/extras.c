@@ -4,6 +4,7 @@
  * PURPOSE:     Words that the drivers for Intel's, MediaTek's, Realtek's, Atheros' and Qualcomm's Wi-Fi chips ask for
  */
 #include <linux/pci.h>
+#include <linux/platform_device.h>
 #include <linux/irq.h>
 #include <linux/msi.h>
 #include <linux/hwmon.h>
@@ -157,3 +158,8 @@ void ip_send_check(struct iphdr *h) { h->check = 0; h->check = ip_fast_csum((uns
 /* Files for whoever repairs drivers (debugfs). Nobody can open them here */
 int simple_attr_open(struct inode *i, struct file *f, int (*get)(void *, u64 *), int (*set)(void *, u64), const char *fmt) { return -ENODEV; }
 int simple_attr_release(struct inode *i, struct file *f) { return 0; }
+
+/* ---- Broadcom ---- */
+
+/* Asks for a description of the board that only embedded computers have */
+int __platform_driver_probe(struct platform_driver *drv, int (*probe)(struct platform_device *), struct module *m, const char *name) { return -ENODEV; }

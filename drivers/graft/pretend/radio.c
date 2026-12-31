@@ -30,6 +30,8 @@ static int protect; /* "PawNet" protects management frames too, as WPA2 may */
 module_param(protect, int, 0);
 static int spoof; /* every so many seconds somebody else tells the guest to leave, in the access point's name */
 module_param(spoof, int, 0);
+static int fall; /* crashes on purpose while starting, to test that such a driver steps aside (core/guard_nt.c) */
+module_param(fall, int, 0);
 
 static const char password[] = "good-dog-1234";
 static u8 rsn[] = { WLAN_EID_RSN, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 2, 0, 0 };
@@ -551,6 +553,7 @@ static int r_probe(struct pci_dev *p, const struct pci_device_id *id)
 	struct radio *r;
 	int err;
 
+	if (fall) { printk("pretend: falling over, as asked\n"); *(volatile int *)8 = 1; }
 	if (!hw) return -ENOMEM;
 	r = hw->priv;
 	r->hw = hw;

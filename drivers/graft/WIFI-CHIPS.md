@@ -1,6 +1,6 @@
 # Wi-Fi chips
 
-Linux's own Wi-Fi drivers for home PCs, unchanged (Linux 7.4). PCI Express and M.2 cards only: USB sticks need the USB bridge first.
+Linux's own Wi-Fi drivers for home PCs, unchanged (Linux 7.4), for cards, laptops and USB sticks. They are there for the first day: dependable before fast. The maker's own driver wins over them.
 
 **No real chip has met any of these drivers yet.** They are built, and they load. That is all we know.
 
@@ -14,13 +14,55 @@ Linux's own Wi-Fi drivers for home PCs, unchanged (Linux 7.4). PCI Express and M
 | `lxath10k` | Qualcomm Atheros, Wi-Fi 5: QCA6174, QCA9377, QCA988x, QCA9984 | 9 | yes |
 | `lxath11k` | Qualcomm, Wi-Fi 6: QCA6390, WCN6855, QCN9074 | 3 | yes |
 | `lxath12k` | Qualcomm, Wi-Fi 7: WCN7850, QCN9274, QCC2072 | 3 | yes |
+| `lxbrcmfmac` | Broadcom, Wi-Fi 5 and 6: BCM4350, 4356, 43570, 4358, 4359, 43602, 4366, 4371. Apple's own (4355, 4364, 4377, 4378, 4387): Apple doesn't let anybody pass on the firmware | 27 | yes |
+| `lxbrcmsmac` | Broadcom, Wi-Fi 4: BCM4313, 43224, 43225 | 6 | yes |
 
-Not here: Broadcom, Marvell, Ralink, Realtek's Wi-Fi 4 cards (`rtlwifi`), Intel 3945 and 4965 (`iwlegacy`), MediaTek's router chips (MT7915, MT7996).
+USB sticks, through the USB bridge (`kernel/families/usb`, `usb-net`):
+
+| Driver | Chips | Sticks it knows | Firmware |
+|---|---|---|---|
+| `lxrtw88u` | Realtek, Wi-Fi 5: 8811AU, 8812AU, 8814AU, 8821AU, 8811CU, 8821CU, 8822BU, 8822CU, 8723DU | 133 | yes |
+| `lxrtw89u` | Realtek, Wi-Fi 6 and 7: 8851BU, 8852AU, 8852BU, 8852CU, 8922AU | 65 | yes |
+| `lxrtl8xxxu` | Realtek, Wi-Fi 4: 8188CU, 8188EU, 8188FU, 8192CU, 8192EU, 8192FU, 8710BU, 8723AU, 8723BU | 121 | yes |
+| `lxmt76u` | MediaTek: MT7610U, MT7612U, MT7663U, MT7921AU, MT7925U | 52 | yes |
+| `lxmt7601u` | MediaTek MT7601U | 17 | yes |
+| `lxrt2800u` | Ralink: RT2870, RT3070, RT3572, RT5370, RT5572 and more | 276 | yes |
+| `lxath9ku` | Atheros: AR9271, AR7010, AR9170 | 55 | yes |
+| `lxbrcmfmacu` | Broadcom: BCM43143, 43236, 43242, 43569, 4373 | 9 | yes |
+| `lxusbnet` | Not Wi-Fi: adapters for a network cable. Realtek RTL8152 to 8157, ASIX, and everything that follows the common rules (CDC ECM and NCM) | 47 and two kinds | Realtek: optional |
+
+Not here: Broadcom chips without an open driver (BCM4352, 4360, 43142: Broadcom's own Windows driver is the way) or whose firmware nobody may pass on (`b43`: BCM4311, 4312, 4318, 4322, 4331), Marvell, Ralink cards inside a PC, Realtek's Wi-Fi 4 cards (`rtlwifi`), Intel 3945 and 4965 (`iwlegacy`), MediaTek's router chips (MT7915, MT7996).
 Bluetooth on the same chips is a separate driver.
 
 The firmware comes from linux-firmware and stays out of this repository. It belongs in `system32\drivers\firmware`, with Linux's names
 (`iwlwifi-cc-a0-77.ucode`, `rtw89\...`, `mediatek\...`, `ath10k\...`). The log names every file a driver missed.
 `tools/wifi-firmware.py` gathers it, with the licences.
+
+## Dependable before fast
+
+Every driver starts with settings against its best known troubles, compiled in with `OPTIONS` in its `CMakeLists.txt`. They only cost battery and a little speed:
+
+| Driver | |
+|---|---|
+| `lxrtw88`, `lxrtw88u` | no deep sleep, no PCIe power saving, a stick isn't switched over to USB 3 |
+| `lxrtw89`, `lxrtw89u` | no power saving of the radio or of PCIe |
+| `lxiwlwifi` | always awake |
+| `lxmt76` | no PCIe power saving |
+
+The registry value `Options` comes after them, so it can say otherwise.
+
+**The maker's driver wins.** `tools/make-inf.py` names our cards as "compatible" only and dates every driver 2001: setupapi takes a maker's exact match first, then the newer date.
+`PawOS = 1` in `[Version]` is how programs recognize our drivers.
+
+**A driver that takes PawOS down steps aside** (`core/guard_nt.c`, every network driver): a note goes onto the disk before the card is touched and comes off after a quiet minute,
+an orderly failure or a shutdown. A note found at the start is a strike: the driver stays off this time and tries again the next. After three in a row it stays off
+until somebody deletes `Strikes` in the driver's registry key. On a stick or a disc, which forget everything, drivers marked `CAREFUL` stay off.
+
+## USB: known gaps
+
+- Sticks that first show up as a CD drive with the maker's driver on it. Linux leaves the switching to a program (`usb_modeswitch`); PawOS has none.
+- Sticks with Bluetooth on board: our Wi-Fi driver takes the whole stick, so its Bluetooth stays dark.
+- Sleep.
 
 ## What was seen (December 31, 2026)
 
@@ -48,6 +90,13 @@ After the changes to shared files: `lxe1000e` and `lxigb` got an address and pin
 
 **Not tested:** loading firmware into a chip, a scan, joining a network, speed, sleep, two cards at once, more than two cores, 5 and 6 GHz rules, switching a card off while in use.
 
+**USB**, on tonight's PawOS (6e52b7ee95f), December 31:
+
+- `lxusbnet` with QEMU's `usb-net`: address and ping with 2 and 4 cores; pulled out while pinging and plugged in again with 4 cores: back online by itself. Before the fix in `bridge.c` (nothing
+  ends while it is being handed in) pulling it out froze PawOS.
+- Seven pretend sticks at once (`graft-vm/sticks.py`: the right number, and only zeros to say), one for each Wi-Fi driver except Broadcom's: PawOS picked the right driver for each, the driver
+  gave up, and nothing was left behind.
+
 ## WPA3 (December 31, 2026)
 
 All Wi-Fi drivers join WPA3 networks with a password. The handshake is ours, `kernel/families/wifi/sae.c`: group 19 only (every WPA3 network must have it),
@@ -66,6 +115,8 @@ WPA3, and for WPA2 if the access point can.
 | WPA3, wrong password | 1 | "WPA3 says the password is wrong", nobody gets in |
 | WPA2 with protected management frames (`protect=1`) | 1 | as the first line |
 | WPA2 | 4 | on the network, address |
+
+Broadcom's `brcmfmac` has a whole Wi-Fi of its own on the card. If its firmware can do WPA3, the card does all of it (`GRAFT_WPA3_THEIRS`, never run yet); if not, only WPA2 is tried.
 
 **Not there:** company sign-in, WPA3's group 20 and up, "Enhanced Open" (OWE), networks that take only the SHA-256 kind of WPA2, 6 GHz networks (they need the newer way, which is here, but nothing was tried), fast roaming, passwords in the 64-digit form (WPA2 only).
 

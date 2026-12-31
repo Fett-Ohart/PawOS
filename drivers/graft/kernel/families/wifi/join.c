@@ -45,6 +45,7 @@ static struct {
 	struct sae sae;
 	int letter, tokens;             /* WPA3: the letter that is out, 1 or 2. 0: none */
 	bool can_protect;
+	int wpa3;                       /* GRAFT_WPA3_... */
 } j;
 
 static void later(int ms) { mod_delayed_work(system_wq, &j.step, msecs_to_jiffies(ms)); }
@@ -69,7 +70,7 @@ static bool read_rsn(const u8 *e, int n, struct lock *l)
 	l->protect = able & BIT(7) && j.can_protect;
 	if (end - e >= 2) e += 2 + 16 * get_unaligned_le16(e); /* keys it remembers */
 	if (end - e >= 4 && get_unaligned_be32(e) != KPI_CIPHER_AES_CMAC) l->protect = false;
-	if (!l->protect || !j.password[0]) l->sae = false; /* no WPA3 without protected management frames */
+	if (!l->protect || !j.password[0] || j.wpa3 == GRAFT_WPA3_NO) l->sae = false; /* no WPA3 without protected management frames */
 	if (able & BIT(6) && !l->protect) return false; /* insists on them */
 	if (l->sae) l->psk = false;
 	return ccmp && (l->psk || l->sae) && (l->group == KPI_CIPHER_CCMP || l->group == KPI_CIPHER_TKIP);
@@ -139,7 +140,8 @@ static void join_best(void)
 	j.wish = w;
 	j.letter = j.tokens = 0;
 	printk("graft: joining %pM on channel %d%s\n", w.bssid, j.best.channel, j.lock.sae ? j.lock.h2e ? ", WPA3" : ", WPA3 the older way" : "");
-	if (j.lock.sae) {
+	if (j.lock.sae && j.wpa3 == GRAFT_WPA3_THEIRS) err = graft_wifi_wpa3_theirs(j.kpi, &w, j.password);
+	else if (j.lock.sae) {
 		err = sae_begin(&j.sae, j.password, j.name, j.name_length, j.us, w.bssid, j.lock.h2e);
 		if (!err) err = first_letter(NULL, 0);
 	} else err = kpi_wifi_connect(j.kpi, &w);
@@ -154,6 +156,7 @@ static void step(struct work_struct *work)
 		j.state = SEARCHING;
 		j.letter = 0;
 		j.can_protect = graft_wifi_can(j.kpi, KPI_CIPHER_AES_CMAC);
+		j.wpa3 = graft_wifi_wpa3(j.kpi);
 		if (kpi_wifi_scan(j.kpi, j.name, j.name_length, 0)) later(3000); else later(30000);
 	}
 	mutex_unlock(&j.mutex);
@@ -425,6 +428,7 @@ void graft_net_closing(void *kpi)
 }
 void graft_wifi_event(void *kpi, const struct host_wifi_event *e)
 {
+	bool done;
 	mutex_lock(&j.mutex);
 	if (j.kpi != kpi || !j.name_length) goto out;
 	switch (e->kind) {
@@ -439,11 +443,12 @@ void graft_wifi_event(void *kpi, const struct host_wifi_event *e)
 		break;
 	case HOST_WIFI_CONNECTED:
 		if (j.state != JOINING || j.letter) break;
-		j.state = j.wpa ? SHAKING : ON;
-		if (!j.wpa) j.why = j.code = 0;
-		if (j.wpa) { later(10000); break; }
+		done = !j.wpa || (j.lock.sae && j.wpa3 == GRAFT_WPA3_THEIRS); /* the card has shaken hands already */
+		j.state = done ? ON : SHAKING;
+		if (!done) { later(10000); break; }
+		j.why = j.code = 0;
 		cancel_delayed_work(&j.step);
-		printk("graft: on the network, open for everybody to listen\n");
+		printk("graft: on the network, %s\n", j.wpa ? "encrypted, WPA3 by the card itself" : "open for everybody to listen");
 		j.open = true;
 		graft_net_link_again(kpi);
 		break;

@@ -258,7 +258,7 @@ and falls back to the PC's memory when the card is full.
 
 ## Wi-Fi chips (December 31, 2026)
 
-Intel, Realtek, MediaTek, Atheros and Qualcomm: which drivers, which cards, what was seen and what wasn't is in [WIFI-CHIPS.md](WIFI-CHIPS.md). Built and loaded, no real chip yet.
+Intel, Realtek, MediaTek, Atheros, Qualcomm and Broadcom, cards and USB sticks: which drivers, which cards, what was seen and what wasn't is in [WIFI-CHIPS.md](WIFI-CHIPS.md). Built and loaded, no real chip yet.
 
 ## NVIDIA's open driver, Nouveau (December 31, 2026)
 

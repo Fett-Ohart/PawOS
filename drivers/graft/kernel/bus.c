@@ -164,6 +164,14 @@ struct device *bus_find_device(const struct bus_type *t, struct device *from, co
 	}
 	return NULL;
 }
+int bus_for_each_dev(const struct bus_type *t, struct device *from, void *data, device_iter_t fn);
+struct of_driver { struct device_driver *drv; void *data; device_iter_t fn; };
+static int if_its(struct device *d, void *arg) { struct of_driver *o = arg; return d->driver == o->drv ? o->fn(d, o->data) : 0; }
+int driver_for_each_device(struct device_driver *drv, struct device *from, void *data, device_iter_t fn)
+{
+	struct of_driver o = { drv, data, fn };
+	return bus_for_each_dev(drv->bus, from, &o, if_its);
+}
 int bus_for_each_dev(const struct bus_type *t, struct device *from, void *data, device_iter_t fn)
 {
 	struct bus *b;

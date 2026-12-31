@@ -26,6 +26,8 @@ For anybody who wants to put another Linux driver on the graft. You need a Linux
    ```
    `FAMILY a b` takes several families; the first one's settings count. Add the folder at the end of `CMakeLists.txt` here once it links.
    **USB gadgets:** `FAMILY usb` and `add_grafted_usb_driver(lxthing ${lxthing_OBJ} lxthing.rc "What it is")`, no glue of your own needed; `xpad/` is the example.
+   **USB network adapters and Wi-Fi sticks:** `FAMILY net usb usb-net` (Wi-Fi: `net wifi wifi-chips usb usb-net`) with the ordinary network macros; `usbnet/` is the example.
+   **Settings that make it dependable** go into `OPTIONS "name=value ..."` of the network macros. The `.inf` comes from `tools/make-inf.py`, so that the maker's driver wins over ours.
    NT starts it for a gadget like any USB driver, so it needs an `.inf` with the gadget's `USB\VID_...&PID_...`. For a gadget with several functions name the whole
    gadget there, not one `&MI_..` piece: Linux wants to see all of it.
 4. **Compile and count.** `python3 tools/new-linux.py try LINUX --family net`, then `... words LINUX --family net`. The second lists every missing word,
