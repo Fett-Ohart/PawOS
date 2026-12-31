@@ -1,0 +1,97 @@
+;
+; PawOS driver graft: USB network adapter, run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/net/usb/ax88179_178a.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 01/01/2001,1.00
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_045E&PID_07AB
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_045E&PID_07C6
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_045E&PID_0927
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_045E&PID_0C5E
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_04B4&PID_3610
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_04E8&PID_A100
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_04E8&PID_A101
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_050D&PID_0128
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0711&PID_0179
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_07C9&PID_000E
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_07C9&PID_000F
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_07C9&PID_0010
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0930&PID_0A13
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0955&PID_09FF
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0B05&PID_1976
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0B95&PID_178A
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0B95&PID_1790
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0BDA&PID_8050
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0BDA&PID_8053
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0BDA&PID_8152
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0BDA&PID_8153
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0BDA&PID_8155
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0BDA&PID_8156
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0BDA&PID_8157
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0BDA&PID_815A
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_0DF6&PID_0072
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_13B1&PID_0041
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_17EF&PID_304B
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_17EF&PID_304F
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_17EF&PID_3054
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_17EF&PID_3062
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_17EF&PID_3069
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_17EF&PID_3082
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_17EF&PID_3098
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_17EF&PID_7205
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_17EF&PID_720C
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_17EF&PID_7214
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_17EF&PID_721E
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_17EF&PID_A359
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_17EF&PID_A387
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_2001&PID_4A00
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_2001&PID_B301
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_20F4&PID_E02B
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_20F4&PID_E02C
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_2357&PID_0601
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_2357&PID_0602
+%Card% = LXUSBNET_Inst.ndi,,USB\VID_413C&PID_B097
+%Card% = LXUSBNET_Inst.ndi,,USB\Class_02&SubClass_06
+%Card% = LXUSBNET_Inst.ndi,,USB\Class_02&SubClass_0D
+
+[LXUSBNET_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 15 ; PNPBus
+AddReg = LXUSBNET_AddReg.NT
+CopyFiles = LXUSBNET_CopyFiles.NT
+
+[LXUSBNET_CopyFiles.NT]
+lxusbnet.sys
+
+[LXUSBNET_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxusbnet"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXUSBNET_Inst.ndi.NT.Services]
+AddService = lxusbnet, 0x00000002, LXUSBNET_Service_Inst
+
+[LXUSBNET_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxusbnet.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "USB network adapter"

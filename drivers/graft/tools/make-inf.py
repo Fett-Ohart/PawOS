@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Writes the .inf file of a network driver: which cards it is for comes from the driver's own table.
+"""Writes the .inf file of a network driver: which cards or USB gadgets it is for comes from the driver's own table.
+
+The maker's own driver must win over ours whenever somebody puts it in. So the cards are named only as "compatible"
+(the empty place between the commas) and the date is an old one: setupapi takes the better match first, then the newer date.
 
     tools/make-inf.py LINUX NAME "Name people see" FILE...  >  net/netNAME.inf
 FILE: the Linux files with the table and with the numbers it uses, below LINUX.
@@ -7,7 +10,7 @@ FILE: the Linux files with the table and with the numbers it uses, below LINUX.
 import re, sys
 
 linux, name, title, *files = sys.argv[1:]
-text = ''.join(open(f'{linux}/{f}').read() for f in ['include/linux/pci_ids.h'] + files)
+text = ''.join(open(f'{linux}/{f}').read() for f in ['include/linux/pci_ids.h', 'include/linux/usb/r8152.h'] + files)
 text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
 numbers = dict(re.findall(r'#define\s+(\w+)\s+\(?(0x[0-9A-Fa-f]+)\b', text))
 number = lambda w: int(w if w.startswith('0x') else numbers[w], 16)
@@ -17,9 +20,16 @@ for table in re.findall(r'struct pci_device_id \w+\[\](?: \w+)? = \{(.*?)\n\};',
         cards.append((number(('PCI_VENDOR_ID_' if vdevice else '') + vendor), number(device)))
     for device in re.findall(r'IWL_PCI_DEVICE\((\w+)', table): cards.append((0x8086, number(device)))
     for vendor, device in re.findall(r'PCI_DEVICE_SUB\(\s*(\w+)\s*,\s*(\w+)', table): cards.append((number(vendor), number(device)))
-cards = sorted(set(cards))
+cards = [f'PCI\\VEN_{v:04X}&DEV_{d:04X}' for v, d in sorted(set(cards))]
+usb = set()
+for table in re.findall(r'struct usb_device_id \w+\[\](?: \w+)? = \{(.*?)\n\};', text, re.S):
+    table = re.sub(r'^#ifdef CONFIG_\w+_UNKNOWN.*?^#endif', '', table, flags=re.S | re.M)
+    for vendor, device in re.findall(r'\bUSB_(?:DEVICE|DEVICE_INTERFACE_\w+|DEVICE_AND_INTERFACE_INFO)\(\s*(\w+)\s*,\s*(\w+)', table): usb.add((number(vendor), number(device)))
+cards += [f'USB\\VID_{v:04X}&PID_{d:04X}' for v, d in sorted(usb)]
+if name == 'lxusbnet': cards += ['USB\\Class_02&SubClass_06', 'USB\\Class_02&SubClass_0D']  # any adapter that follows the common rules: CDC ECM and NCM
 if not cards: sys.exit('no cards found')
 u = name.upper()
+bus = '\nBusType = 5 ; PCIBus' if cards[0].startswith('PCI') else '\nBusType = 15 ; PNPBus'
 print(f''';
 ; PawOS driver graft: {title}, run by Linux's own driver.
 ; Made by tools/make-inf.py from the driver's own table: {files[-1]}
@@ -31,7 +41,7 @@ LayoutFile = layout.inf
 Class      = Net
 ClassGUID  = {{4D36E972-E325-11CE-BFC1-08002BE10318}}
 Provider   = %PawOS%
-DriverVer  = 12/31/2026,1.00
+DriverVer  = 01/01/2001,1.00
 
 [DestinationDirs]
 DefaultDestDir = 12
@@ -40,11 +50,10 @@ DefaultDestDir = 12
 %PawOS% = Cards
 
 [Cards]''')
-for v, d in cards: print(f'%Card% = {u}_Inst.ndi,PCI\\VEN_{v:04X}&DEV_{d:04X}')
+for c in cards: print(f'%Card% = {u}_Inst.ndi,,{c}')
 print(f'''
 [{u}_Inst.ndi.NT]
-Characteristics = 0x4 ; NCF_PHYSICAL
-BusType = 5 ; PCIBus
+Characteristics = 0x4 ; NCF_PHYSICAL{bus}
 AddReg = {u}_AddReg.NT
 CopyFiles = {u}_CopyFiles.NT
 

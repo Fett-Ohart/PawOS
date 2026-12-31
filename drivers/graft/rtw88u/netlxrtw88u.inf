@@ -1,0 +1,181 @@
+;
+; PawOS driver graft: Realtek Wi-Fi 5 stick, run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/net/wireless/realtek/rtw88/rtw8822cu.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 01/01/2001,1.00
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0409&PID_0408
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0411&PID_0242
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0411&PID_025D
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0411&PID_029B
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0411&PID_03D0
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0411&PID_03D1
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_04BB&PID_0952
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_04BB&PID_0953
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_04CA&PID_8602
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_050D&PID_1106
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_050D&PID_1109
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_056E&PID_4007
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_056E&PID_400B
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_056E&PID_400D
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_056E&PID_400E
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_056E&PID_400F
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_056E&PID_4011
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0586&PID_3426
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0789&PID_016E
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_07B8&PID_8812
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0846&PID_9051
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0846&PID_9052
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0846&PID_9054
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0846&PID_9055
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0B05&PID_17D2
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0B05&PID_1817
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0B05&PID_1841
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0B05&PID_184C
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0B05&PID_1852
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0B05&PID_1853
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0B05&PID_1870
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0B05&PID_1874
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0B05&PID_19AA
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_0811
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_0820
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_0821
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_0823
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_2006
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_2102
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_8731
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_8811
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_8812
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_8813
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_881A
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_881B
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_881C
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_8822
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_A811
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_B812
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_B81A
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_B820
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_B82B
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_B82C
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_C80C
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_C811
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_C812
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_C820
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_C821
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_C82A
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_C82B
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_C82C
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_C82E
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_D723
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_D820
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0BDA&PID_D82B
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0DF6&PID_0074
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0E66&PID_0022
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0E66&PID_0023
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0E66&PID_0025
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_0E66&PID_0026
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_1058&PID_0632
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_13B1&PID_003F
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_13B1&PID_0043
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_13B1&PID_0045
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_148F&PID_9097
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_1740&PID_0100
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2001&PID_330E
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2001&PID_3313
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2001&PID_3314
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2001&PID_3315
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2001&PID_3316
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2001&PID_3318
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2001&PID_331A
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2001&PID_331C
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2001&PID_331D
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2001&PID_331E
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2001&PID_331F
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2001&PID_3322
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2001&PID_3329
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2019&PID_AB30
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2019&PID_AB32
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_20F4&PID_804B
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_20F4&PID_805A
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_20F4&PID_805B
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_20F4&PID_808A
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_20F4&PID_809A
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_20F4&PID_809B
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_0101
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_0103
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_0106
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_010D
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_010E
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_010F
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_0115
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_0116
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_0117
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_011E
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_011F
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_0120
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_0122
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_012D
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_012E
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2357&PID_0138
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2604&PID_0012
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2C4E&PID_0105
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2C4E&PID_0107
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_2C4E&PID_010A
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_3823&PID_6249
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_A811
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_A812
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_A813
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_A822
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_A833
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_A834
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_B611
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_B822
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_C811
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_C822
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_D611
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_D811
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_D822
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_E822
+%Card% = LXRTW88U_Inst.ndi,,USB\VID_7392&PID_F822
+
+[LXRTW88U_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 15 ; PNPBus
+AddReg = LXRTW88U_AddReg.NT
+CopyFiles = LXRTW88U_CopyFiles.NT
+
+[LXRTW88U_CopyFiles.NT]
+lxrtw88u.sys
+
+[LXRTW88U_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxrtw88u"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXRTW88U_Inst.ndi.NT.Services]
+AddService = lxrtw88u, 0x00000002, LXRTW88U_Service_Inst
+
+[LXRTW88U_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxrtw88u.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "Realtek Wi-Fi 5 stick"

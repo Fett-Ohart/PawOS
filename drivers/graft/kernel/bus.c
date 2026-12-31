@@ -215,7 +215,7 @@ int driver_attach(const struct device_driver *drv)
 	bus_unlock();
 	return 0;
 }
-int device_reprobe(struct device *d)
+int __weak device_reprobe(struct device *d) /* a Wi-Fi card can't do it behind NDIS's back: families/wifi-chips */
 {
 	bus_lock();
 	device_release_driver(d);

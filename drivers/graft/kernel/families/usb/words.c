@@ -16,26 +16,27 @@
 
 void graft_missing(const char *word);
 
-const struct vm_operations_struct vma_dummy_vm_ops;
-struct uts_namespace init_uts_ns = { .name = { .sysname = "Linux", .release = "7.4", .version = "PawOS graft", .machine = "x86_64" } };
+const struct vm_operations_struct __weak vma_dummy_vm_ops;
+struct uts_namespace __weak init_uts_ns = { .name = { .sysname = "Linux", .release = "7.4", .version = "PawOS graft", .machine = "x86_64" } };
 void add_device_randomness(const void *p, size_t n) { }
-int init_srcu_struct_generic(struct srcu_struct *s) { graft_missing("init_srcu_struct"); return -ENOMEM; }
+int __weak init_srcu_struct_generic(struct srcu_struct *s) { graft_missing("init_srcu_struct"); return -ENOMEM; }
 void device_set_of_node_from_dev(struct device *d, const struct device *from) { }
 
 /* Finished urbs of the pretend hub come back through these. An ordinary thread will do */
-struct workqueue_struct *system_bh_wq, *system_bh_highpri_wq;
+struct workqueue_struct *system_bh_wq __weak, *system_bh_highpri_wq; /* the family wifi-chips has the first one, too */
+static struct workqueue_struct *bh, *bh_high;
 static int __init bh_start(void)
 {
-	system_bh_wq = alloc_workqueue("bh", 0, 1);
-	system_bh_highpri_wq = alloc_workqueue("bh_high", 0, 1);
-	return system_bh_wq && system_bh_highpri_wq ? 0 : -ENOMEM;
+	system_bh_wq = bh = alloc_workqueue("bh", 0, 1);
+	system_bh_highpri_wq = bh_high = alloc_workqueue("bh_high", 0, 1);
+	return bh && bh_high ? 0 : -ENOMEM;
 }
 early_initcall(bh_start);
 /* The pretend hubs are gone by then (kpi_usb_end), nobody asks for these two any more. Their threads would keep the driver from leaving */
 static void __exit bh_end(void)
 {
-	destroy_workqueue(system_bh_wq);
-	destroy_workqueue(system_bh_highpri_wq);
+	destroy_workqueue(bh);
+	destroy_workqueue(bh_high);
 }
 __exitcall(bh_end);
 
@@ -100,10 +101,10 @@ void dma_vunmap_noncontiguous(struct device *d, void *va) { }
 
 /* Only for controllers that read memory themselves. Ours doesn't (no HCD_DMA), so nobody comes here */
 unsigned int dma_map_sg_attrs(struct device *d, struct scatterlist *s, int n, enum dma_data_direction dir, unsigned long attrs) { graft_missing("dma_map_sg_attrs"); return 0; }
-struct dma_pool *dma_pool_create_node(const char *name, struct device *d, size_t size, size_t align, size_t edge, int node) { graft_missing("dma_pool_create"); return NULL; }
-void dma_pool_destroy(struct dma_pool *p) { }
-void *dma_pool_alloc(struct dma_pool *p, gfp_t gfp, dma_addr_t *a) { return NULL; }
-void dma_pool_free(struct dma_pool *p, void *va, dma_addr_t a) { }
+struct dma_pool * __weak dma_pool_create_node(const char *name, struct device *d, size_t size, size_t align, size_t edge, int node) { graft_missing("dma_pool_create"); return NULL; }
+void __weak dma_pool_destroy(struct dma_pool *p) { }
+void * __weak dma_pool_alloc(struct dma_pool *p, gfp_t gfp, dma_addr_t *a) { return NULL; }
+void __weak dma_pool_free(struct dma_pool *p, void *va, dma_addr_t a) { }
 struct gen_pool *devm_gen_pool_create(struct device *d, int order, int node, const char *name) { graft_missing("devm_gen_pool_create"); return ERR_PTR(-ENOMEM); }
 int gen_pool_add_owner(struct gen_pool *p, unsigned long va, phys_addr_t pa, size_t n, int node, void *owner) { return -ENOMEM; }
 void *gen_pool_dma_alloc(struct gen_pool *p, size_t n, dma_addr_t *a) { return NULL; }

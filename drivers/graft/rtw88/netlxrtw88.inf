@@ -9,7 +9,7 @@ LayoutFile = layout.inf
 Class      = Net
 ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
 Provider   = %PawOS%
-DriverVer  = 12/31/2026,1.00
+DriverVer  = 01/01/2001,1.00
 
 [DestinationDirs]
 DefaultDestDir = 12
@@ -18,11 +18,11 @@ DefaultDestDir = 12
 %PawOS% = Cards
 
 [Cards]
-%Card% = LXRTW88_Inst.ndi,PCI\VEN_10EC&DEV_B821
-%Card% = LXRTW88_Inst.ndi,PCI\VEN_10EC&DEV_B822
-%Card% = LXRTW88_Inst.ndi,PCI\VEN_10EC&DEV_C821
-%Card% = LXRTW88_Inst.ndi,PCI\VEN_10EC&DEV_C822
-%Card% = LXRTW88_Inst.ndi,PCI\VEN_10EC&DEV_C82F
+%Card% = LXRTW88_Inst.ndi,,PCI\VEN_10EC&DEV_B821
+%Card% = LXRTW88_Inst.ndi,,PCI\VEN_10EC&DEV_B822
+%Card% = LXRTW88_Inst.ndi,,PCI\VEN_10EC&DEV_C821
+%Card% = LXRTW88_Inst.ndi,,PCI\VEN_10EC&DEV_C822
+%Card% = LXRTW88_Inst.ndi,,PCI\VEN_10EC&DEV_C82F
 
 [LXRTW88_Inst.ndi.NT]
 Characteristics = 0x4 ; NCF_PHYSICAL

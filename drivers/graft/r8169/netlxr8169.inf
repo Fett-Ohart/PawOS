@@ -9,7 +9,7 @@ LayoutFile = layout.inf
 Class      = Net
 ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
 Provider   = %PawOS%
-DriverVer  = 12/31/2026,1.00
+DriverVer  = 01/01/2001,1.00
 
 [DestinationDirs]
 DefaultDestDir = 12
@@ -18,27 +18,27 @@ DefaultDestDir = 12
 %PawOS% = Cards
 
 [Cards]
-%Card% = LXR8169_Inst.ndi,PCI\VEN_0001&DEV_8168
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_0E10
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_2502
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_2600
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_3000
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_5000
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_8125
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_8126
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_8127
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_8129
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_8136
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_8161
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_8162
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_8167
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_8168
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10EC&DEV_8169
-%Card% = LXR8169_Inst.ndi,PCI\VEN_10FF&DEV_8168
-%Card% = LXR8169_Inst.ndi,PCI\VEN_1186&DEV_4300
-%Card% = LXR8169_Inst.ndi,PCI\VEN_1186&DEV_4302
-%Card% = LXR8169_Inst.ndi,PCI\VEN_1259&DEV_C107
-%Card% = LXR8169_Inst.ndi,PCI\VEN_16EC&DEV_0116
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_0001&DEV_8168
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_0E10
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_2502
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_2600
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_3000
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_5000
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8125
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8126
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8127
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8129
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8136
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8161
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8162
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8167
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8168
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10EC&DEV_8169
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_10FF&DEV_8168
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_1186&DEV_4300
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_1186&DEV_4302
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_1259&DEV_C107
+%Card% = LXR8169_Inst.ndi,,PCI\VEN_16EC&DEV_0116
 
 [LXR8169_Inst.ndi.NT]
 Characteristics = 0x4 ; NCF_PHYSICAL

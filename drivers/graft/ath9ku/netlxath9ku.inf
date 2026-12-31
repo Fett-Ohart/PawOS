@@ -1,0 +1,103 @@
+;
+; PawOS driver graft: Atheros Wi-Fi 4 stick, run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/net/wireless/ath/carl9170/usb.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 01/01/2001,1.00
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0409&PID_0249
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0409&PID_02B4
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_040D&PID_3801
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0411&PID_017F
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0411&PID_0197
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0471&PID_209E
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_04BB&PID_093F
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_04CA&PID_4605
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_04DA&PID_3904
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_057C&PID_8401
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_057C&PID_8402
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_057C&PID_8403
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0586&PID_3417
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_07B8&PID_9271
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_07D1&PID_3A09
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_07D1&PID_3A0F
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_07D1&PID_3A10
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_07D1&PID_3C10
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_083A&PID_A704
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_083A&PID_F522
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0846&PID_9001
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0846&PID_9010
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0846&PID_9018
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0846&PID_9030
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0846&PID_9040
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0930&PID_0A08
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0ACE&PID_1221
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CDE&PID_0023
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CDE&PID_0026
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CDE&PID_0027
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CF3&PID_1001
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CF3&PID_1002
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CF3&PID_1006
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CF3&PID_1010
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CF3&PID_1011
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CF3&PID_20FF
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CF3&PID_7010
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CF3&PID_7015
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CF3&PID_9170
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CF3&PID_9271
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CF3&PID_B002
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_0CF3&PID_B003
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_13D3&PID_3327
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_13D3&PID_3328
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_13D3&PID_3346
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_13D3&PID_3348
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_13D3&PID_3349
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_13D3&PID_3350
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_1435&PID_0326
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_1435&PID_0804
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_1668&PID_1200
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_1B75&PID_9170
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_1EDA&PID_2315
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_2019&PID_5304
+%Card% = LXATH9KU_Inst.ndi,,USB\VID_CACE&PID_0300
+
+[LXATH9KU_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 15 ; PNPBus
+AddReg = LXATH9KU_AddReg.NT
+CopyFiles = LXATH9KU_CopyFiles.NT
+
+[LXATH9KU_CopyFiles.NT]
+lxath9ku.sys
+
+[LXATH9KU_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxath9ku"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXATH9KU_Inst.ndi.NT.Services]
+AddService = lxath9ku, 0x00000002, LXATH9KU_Service_Inst
+
+[LXATH9KU_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxath9ku.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "Atheros Wi-Fi 4 stick"
