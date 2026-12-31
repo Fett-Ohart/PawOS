@@ -1,0 +1,13 @@
+[Section]
+Name = VLC media player
+Version = 3.0.24
+License = GPL
+Description = Plays nearly every video and music file, also DVDs.
+Category = 2
+URLSite = https://www.videolan.org/vlc/
+Icon = vlc.ico
+
+[Section.amd64]
+URLDownload = https://download.videolan.org/pub/videolan/vlc/3.0.24/win64/vlc-3.0.24-win64.exe
+SHA1 = d32bc4d8189f9efb93836fd634d821ff091e0462
+SizeBytes = 46269360
