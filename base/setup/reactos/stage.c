@@ -166,7 +166,7 @@ PictureLoad(PPICTURE Target, UINT Id, const RECT *rc)
         GdipDeleteGraphics(Graphics);
     if (Image)
         GdipDisposeImage(Image);
-    IStream_Release(Stream);
+    Stream->lpVtbl->Release(Stream);
     GdiFlush();
     return bOk;
 }
@@ -184,7 +184,7 @@ Blend(DWORD *Pixel, COLORREF Color, INT Amount)
 }
 
 static INT
-Root(INT Value)
+SquareRoot(INT Value)
 {
     INT Bit, Result = 0;
 
@@ -208,7 +208,7 @@ Ring(PPICTURE Picture, INT x, INT y, INT Outer, INT Inner, COLORREF Color)
         {
             INT dx = i * 16 + 8 - x, dy = j * 16 + 8 - y;
 
-            d = Root(dx * dx + dy * dy);
+            d = SquareRoot(dx * dx + dy * dy);
             a = min(16, max(0, Outer - d + 8));
             if (Inner >= 0)
                 a = min(a, max(0, d - Inner + 8));
@@ -236,7 +236,7 @@ Stroke(PPICTURE Picture, INT x0, INT y0, INT x1, INT y1, INT Half, COLORREF Colo
             {
                 INT dx = i * 16 + 8 - (x0 + (x1 - x0) * k / Steps), dy = j * 16 + 8 - (y0 + (y1 - y0) * k / Steps);
                 if (abs(dx) < 1024 && abs(dy) < 1024)
-                    Best = min(Best, Root(dx * dx + dy * dy));
+                    Best = min(Best, SquareRoot(dx * dx + dy * dy));
             }
             a = min(16, max(0, Half - Best + 8));
             if (a > 0)
@@ -375,7 +375,7 @@ DrawSlide(PSTAGE pStage, PPICTURE p, INT Slide)
     {
         for (x = 0; x < r; x++)
         {
-            INT dx = (r - x) * 16 - 8, dy = (r - y) * 16 - 8, a = min(16, max(0, Root(dx * dx + dy * dy) - r * 16 + 8)) * 16, k;
+            INT dx = (r - x) * 16 - 8, dy = (r - y) * 16 - 8, a = min(16, max(0, SquareRoot(dx * dx + dy * dy) - r * 16 + 8)) * 16, k;
 
             if (!a)
                 continue;

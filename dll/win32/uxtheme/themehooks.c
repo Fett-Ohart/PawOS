@@ -215,7 +215,9 @@ void SetThemeRegion(HWND hWnd)
 
     DeleteObject(hrgn1);
 
+    /* win32k keeps a copy of its own */
     g_user32ApiHook.SetWindowRgn(hWnd, hrgn, TRUE);
+    DeleteObject(hrgn);
 }
 
 int OnPostWinPosChanged(HWND hWnd, WINDOWPOS* pWinPos)
