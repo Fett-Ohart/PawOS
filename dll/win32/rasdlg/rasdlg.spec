@@ -1,5 +1,9 @@
 @ stub DwTerminalDlg
 @ stub GetRasDialOutProtocols
+@ stdcall PawRasHangUp(wstr wstr)
+@ stdcall PawRasRemoveDlg(ptr wstr wstr)
+@ stdcall PawRasShortcut(wstr wstr)
+@ stdcall PawRasStatusDlg(ptr wstr wstr)
 @ stub RasAutodialDisableDlgA
 @ stub RasAutodialDisableDlgW
 @ stub RasAutodialQueryDlgA
