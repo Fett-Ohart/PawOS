@@ -10,10 +10,33 @@ Fett's choice: Linux's open driver (Nouveau) with Mesa's open Vulkan driver (NVK
 | Words it lacks now | 0 |
 | Finished driver | `lxnouveau.sys`, 3.5 MB |
 | Starts and leaves in a virtual machine without a card | 5 of 5 on one processor, 5 of 5 on four |
+| Starts, runs and leaves on our pretend GTX 1650 | 5 of 5 on one processor, 5 of 5 on four |
 | Has met a real card | **no** |
 
-"Lacks 0 words" means every question gets an answer, not that every answer is good enough. QEMU has no imitation of an NVIDIA card,
-so without a card only the first few steps of the driver run: it registers, finds nothing, tidies up.
+"Lacks 0 words" means every question gets an answer, not that every answer is good enough.
+
+## The pretend card
+
+QEMU has no NVIDIA card, so we made one: `tests/pretend/pawgpu.c`. It has the right number on the door, a clock, memory, and registers that
+remember what was written. It computes and draws nothing. To build it: put the file into QEMU's `hw/misc`, add
+`system_ss.add(when: 'CONFIG_PCI', if_true: files('pawgpu.c'))` to the `meson.build` there (made with QEMU 8.2.2), and run
+`python3 tests/pretend/rom.py card.rom` for its BIOS, which is all ours. Then `-device pawgpu,rom=card.rom`.
+
+What it showed on December 31, 2026:
+
+- **A real bug of ours, for every NVIDIA card:** the translator didn't tell Linux which of a card's windows are 64 bits wide. Nouveau counts windows that way and
+  gave up with -12. Fixed in `kernel/device.c`.
+- Nouveau now starts completely, says "4096 MiB", opens `\\.\PawCard0` and leaves again. Leaving takes 15 seconds, because the pretend card never finishes the last order
+  and Linux waits that long. A real card that hangs would do the same.
+- `tests/nvidia.c` asks through the door what NVK asks first: 108 of 108 right on one processor and, before its clock check could pass, 107 of 108 on four (the pretend card
+  lacked that clock; not repeated there). Memory in the PC and on the card, up to 16 MB, filled and read; addresses on the card given and taken away.
+- Card gone in the middle (`dies=N`, after 20 to 78,650 accesses, eight tries): never a hang, never a crash, everything put away. Nouveau grumbles "mm not clean" when it dies early.
+  That is its own note about its own card memory.
+- The real firmware (570.144) loads, the 28.5 MB file included, and Nouveau reads its version. The next step needs signed code out of a real card's BIOS and stops with -22, cleanly.
+- **Not tried, because the pretend card can't:** sending work (`nvidia 0 copy` is ready for it), the graphics engine, interrupts, screens, anything after the firmware starts.
+
+Memory that seems left behind after programs were there (11 pieces of 1 KB per processor) is a reserve Linux keeps on purpose. Built with `GRAFT_LEAKS`,
+`kernel/mm.c` names who asked for every piece that wasn't given back.
 
 ## Building it
 
@@ -21,7 +44,8 @@ so without a card only the first few steps of the driver run: it registers, find
     python3 tools/new-linux.py join LINUX /some/where/nouveau.obj
     cmake ... -DGRAFT_NVIDIA=/some/where/nouveau.obj    then    ninja lxnouveau
 
-Settings of the driver itself (`nouveau.debug`, `nouveau.config`) go into the registry value `Options`, without the `nouveau.` in front.
+Settings of the driver itself go into the registry value `Options`, as on Linux's command line: `nouveau.debug=debug`. With the name in front, because the graphics core has a
+`debug` too. `firmware_class.path=D:/firmware` looks for firmware there first. `tests/load.c` takes them as its fourth word.
 
 ## First candidate: GTX 1650 (TU117, "Turing")
 
@@ -32,10 +56,10 @@ taking the picture away. The price is the same as for AMD's: no IOMMU between th
 |---|---|
 | Its video BIOS. Nouveau looks in the card's own memory, then its ROM, then ACPI, then the PCI ROM window | The ACPI way is off (`CONFIG_ACPI`). A laptop that only offers that one would need it, handed over like AMD's in `kernel/acpi.c` |
 | Firmware: `nvidia/tu117/gsp/`, versions 570.144 first, then 535.113.01 (`gsp`, `bootloader`, `booter_load`, `booter_unload`) | Goes to `system32\drivers\firmware`. In linux-firmware many are links to `tu116` or `tu102`: here they must be real copies |
-| Loading the 28.5 MB `gsp` file. Linux's code puts it into single pages, so our limit of 2 MB in one piece doesn't matter | read, not seen. `host_file_read` wants one 28.5 MB piece of NT's memory for a moment |
+| Loading the 28.5 MB `gsp` file. Linux's code puts it into single pages, so our limit of 2 MB in one piece doesn't matter | works in QEMU with 1.5 GB of memory. For a moment it wants one 28.5 MB piece of NT's own memory; if there is none, the log says -12, not "file missing" |
 | Interrupts as messages (MSI) | `pci_enable_msi` says yes when `plain_glue.c` got one, otherwise the wire is used |
 | Switching the card off to save power, waking it | says no. A laptop's second card stays on |
-| Short waits (`schedule_hrtimeout`) | work, but last until NT's next tick, 10 to 16 ms. Slow, not wrong |
+| Short waits | under 0.2 ms they are exact (`usleep_range`), longer ones last until NT's next tick, 10 to 16 ms. Slow, not wrong: a card that doesn't answer is given up after half a minute instead of two seconds |
 | Sensors and fan | registered, nobody looks at them yet |
 
 With the GSP firmware the card runs itself (clocks, power, fans) and the driver only asks. Without it Nouveau falls back to its older way, which needs the
@@ -56,7 +80,6 @@ So Mesa on Windows-style libdrm (the Witcher 3 thread's work) comes first, NVK a
 
 ## Next
 
-1. A pretend NVIDIA card for QEMU that answers just enough to get Nouveau past "which chip are you?" and lets it fail half-way. That tests the clean-up on errors.
-2. The careful first start (`tests/careful.c`) on a real card, when Fett says so.
-3. Screen glue, only needed where the NVIDIA card runs the monitor.
-4. NVK.
+1. The careful first start (`tests/careful.c`) on a real card, when Fett says so. Firmware in place first, then `nvidia 0`, then `nvidia 0 copy`: the first work the card does by itself.
+2. Screen glue, only needed where the NVIDIA card runs the monitor.
+3. NVK.

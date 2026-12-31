@@ -135,6 +135,7 @@ The first such move, from 6.12 to 7.4, took one night. The last state on 6.12.12
 Try it with `tests/load.c`: `load lxamdgpu d:\lxamdgpu.sys 5` starts and stops it five times.
 
 The NVIDIA driver is built the same way, with `--with-nvidia` and `-DGRAFT_NVIDIA=`. One of the two per `try` and `join`.
+`tests/pretend` holds a pretend GTX 1650 for QEMU, and `tests/nvidia.c` tries the driver from a program: see [nvidia-count.md](nvidia-count.md).
 
 ## Not there yet
 

@@ -168,7 +168,7 @@ BORDER void *host_iomap_as(h_u64 phys, size_t size, int cache);
 BORDER void *host_block_alloc(size_t size, h_u64 max_phys); /* one piece of real memory, aligned to its size */
 BORDER void host_on_each_cpu(host_fn fn, void *arg);    /* one after the other, in this thread. PASSIVE_LEVEL */
 BORDER int host_pci_space(h_u32 bus, h_u32 devfn, h_u32 at, void *data, h_u32 size, int write); /* returns bytes done */
-BORDER int host_file_read(const char *name, void **data, size_t *size); /* below \\SystemRoot. PASSIVE_LEVEL. 0: done */
+BORDER int host_file_read(const char *name, void **data, size_t *size); /* below \\SystemRoot, or a whole NT path: /??/D:/x. PASSIVE_LEVEL. 0: done, -1: not there, -2: there, but no memory for it or can't be read */
 BORDER int host_is_ram(h_u64 pfn);
 BORDER int host_ram_in(h_u64 phys, h_u64 size);         /* is any of it NT's ordinary memory */
 BORDER void *host_acpi_table(const char *name, h_u64 *phys, h_u32 *size); /* a copy for host_free, and where the real one is */

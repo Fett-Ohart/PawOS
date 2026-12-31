@@ -365,7 +365,8 @@ struct timespec64 ns_to_timespec64(s64 ns)
 	return ts;
 }
 void msleep(unsigned int ms) { host_msleep(ms); }
-void usleep_range_state(unsigned long min, unsigned long max, unsigned int state) { host_msleep(DIV_ROUND_UP(min, 1000)); }
+/* NT can only sleep until its next tick, 10 to 16 ms. Drivers nap for a few microseconds in loops, hundreds of times. Those naps are spent awake. */
+void usleep_range_state(unsigned long min, unsigned long max, unsigned int state) { if (min < 200) host_udelay(min); else host_msleep(DIV_ROUND_UP(min, 1000)); }
 void __udelay(unsigned long us) { host_udelay(us); }
 void __const_udelay(unsigned long x) { host_udelay(DIV_ROUND_UP(x, 0x10c7)); }
 void __ndelay(unsigned long ns) { host_udelay(DIV_ROUND_UP(ns, 1000)); }

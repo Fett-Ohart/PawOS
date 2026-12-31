@@ -171,7 +171,8 @@ SETTER(ulong, unsigned long, kstrtoul) SETTER(ullong, unsigned long long, kstrto
 static int set_bool(const char *v, const struct kernel_param *p) { return kstrtobool(v, (bool *)p->arg); }
 static int set_bint(const char *v, const struct kernel_param *p) { bool b; int e = kstrtobool(v, &b); if (!e) *(int *)p->arg = b; return e; }
 static int set_charp(const char *v, const struct kernel_param *p) { *(const char **)p->arg = v; return 0; } /* our copy stays as long as the driver */
-const struct kernel_param_ops param_ops_bool = { .set = set_bool }, param_ops_bint = { .set = set_bint }, param_ops_charp = { .set = set_charp }, param_ops_string;
+static int set_string(const char *v, const struct kernel_param *p) { return strscpy(p->str->string, v, p->str->maxlen) < 0 ? -ENOSPC : 0; }
+const struct kernel_param_ops param_ops_bool = { .set = set_bool }, param_ops_bint = { .set = set_bint }, param_ops_charp = { .set = set_charp }, param_ops_string = { .set = set_string };
 
 extern const struct kernel_param __param_start[], __param_end[];
 static char options[256];
@@ -185,8 +186,9 @@ static void set_options(void)
 		if (!*one || !(value = strchr(one, '='))) continue;
 		*value++ = 0;
 		for (p = __param_start; p < __param_end; p++) {
-			const char *name = strrchr(p->name, '.');
-			if (strcmp(name ? name + 1 : p->name, one)) continue;
+			const char *name = strrchr(p->name, '.'), *dot = strchr(one, '.');
+			if (strcmp(name ? name + 1 : p->name, dot ? dot + 1 : one)) continue;
+			if (dot && strncmp(p->name, one, dot - one)) continue; /* "nouveau.debug" is the one in nouveau_drm, not the graphics core's */
 			e = p->ops->set ? p->ops->set(value, p) : -EINVAL;
 			break;
 		}

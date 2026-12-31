@@ -166,9 +166,14 @@ struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early)
 	p->msi_enabled = in->msi;
 	if (early) *early = p; /* the first interrupt may come before the driver is done starting */
 	for (i = 0; i < KPI_BARS; i++) {
+		u32 how = 0;
 		if (!in->bar[i].length) continue;
+		pci_read_config_dword(p, PCI_BASE_ADDRESS_0 + i * 4, &how);
 		p->resource[i] = (struct resource){ .name = "bar", .start = in->bar[i].start, .end = in->bar[i].start + in->bar[i].length - 1,
-			.flags = in->bar[i].is_io ? IORESOURCE_IO : IORESOURCE_MEM };
+			.flags = in->bar[i].is_io ? IORESOURCE_IO : IORESOURCE_MEM |
+			(how & PCI_BASE_ADDRESS_MEM_PREFETCH ? IORESOURCE_PREFETCH : 0) |
+			/* Nouveau counts windows by this: a wide one takes two places */
+			((how & PCI_BASE_ADDRESS_MEM_TYPE_MASK) == PCI_BASE_ADDRESS_MEM_TYPE_64 ? IORESOURCE_MEM_64 : 0) };
 	}
 	err = device_add(&p->dev);
 	if (pci_is_display(p)) graft_rom_from_firmware(p);

@@ -222,7 +222,7 @@ The log says for each one whether it was taken. `careful` takes them as its last
 
 ## NVIDIA's open driver, Nouveau (December 31, 2026)
 
-QEMU, disc PawOS-2026-12-31d, one and four processors, no NVIDIA card (QEMU has none). Details: [nvidia-count.md](nvidia-count.md).
+QEMU, disc PawOS-2026-12-31d, one and four processors, no real NVIDIA card. Details: [nvidia-count.md](nvidia-count.md).
 
 - `lxnouveau`: starts, finds no card, leaves, five times in a row on each. No missing word used, nothing left behind that `lxedu` doesn't leave too.
 - Again afterwards, because shared files grew: `lxamdgpu` three starts and stops without a card, `lxedu` 46 right and 1 wrong (that disc lacks our test firmware file),
@@ -230,6 +230,11 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no NVIDIA card (QEMU has 
   left in this machine with 1.5 GB. The older `lxvgem` fails the same way on the same disc, so it isn't new, but it hasn't been looked into. Built but not run again: `lxe100`, `lxvirtio`, `lxwatch`. `lxbochs` wasn't built.
 - New words, for now only read: reading and writing locks with interrupts off, `schedule_hrtimeout`, `disable_work_sync`, `dma_alloc_pages`, `pci_enable_rom`,
   `pci_enable_msi`, `crc32_le`, sheaves (memory fetched beforehand), Linux's maple tree. `pci_set_power_state` says no.
+- **On a pretend GTX 1650** made for QEMU (`tests/pretend`): starts completely, runs, leaves, 5 of 5 on one and on four processors. `tests/nvidia.c` 108 of 108. The card taken away
+  at eight different moments: never a hang. NVIDIA's real firmware files load. Nothing was computed or drawn, the pretend card can't.
+- Found that way, in parts every driver shares: a card's 64-bit windows weren't marked as such, text options (`param_ops_string`) did nothing, `usleep_range` of a few
+  microseconds lasted a whole tick, and an option can now name its module (`nouveau.debug`). Afterwards, one and four processors: `lxamdgpu` 3 of 3, `lxedu` 46 right and the same 1 wrong,
+  door test on `lxvgem` 11,000 right on one, 6,958 right and the same 1 wrong on four.
 - Trap: Nouveau's settings switch on `IOMMU_API`, and then AMD's driver wants an IOMMU. `settings.txt` switches it off again.
 
 ## Open questions
