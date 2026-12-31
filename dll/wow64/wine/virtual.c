@@ -86,7 +86,7 @@ static MEMORY_RANGE_ENTRY *memory_range_entry_array_32to64( const MEMORY_RANGE_E
 }
 #endif
 
-#if !defined(__REACTOS__) || (NTDDI_VERSION >= 0x0A000000)
+#if !defined(__REACTOS__)
 static NTSTATUS mem_extended_parameters_32to64( MEM_EXTENDED_PARAMETER **ret_params,
                                                 const MEM_EXTENDED_PARAMETER32 *params32, ULONG *count,
                                                 BOOL set_limit )
@@ -193,7 +193,7 @@ NTSTATUS WINAPI wow64_NtAllocateVirtualMemory( UINT *args )
     return status;
 }
 
-#if !defined(__REACTOS__) || (NTDDI_VERSION >= 0x0A000000)
+#if !defined(__REACTOS__)
 /**********************************************************************
  *           wow64_NtAllocateVirtualMemoryEx
  */
@@ -286,6 +286,7 @@ NTSTATUS WINAPI wow64_NtFlushInstructionCache( UINT *args )
 }
 
 
+#ifndef __REACTOS__
 /**********************************************************************
  *           wow64_NtFlushProcessWriteBuffers
  */
@@ -293,6 +294,7 @@ NTSTATUS WINAPI wow64_NtFlushProcessWriteBuffers( UINT *args )
 {
     return NtFlushProcessWriteBuffers();
 }
+#endif
 
 
 /**********************************************************************

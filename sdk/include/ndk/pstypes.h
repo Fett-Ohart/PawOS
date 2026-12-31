@@ -618,6 +618,9 @@ typedef enum _PROCESSINFOCLASS
     ProcessConsoleHostProcess,
     ProcessWindowInformation,
     ProcessHandleInformation = 51,
+    ProcessMitigationPolicy = 52,
+    ProcessHandleTable = 58,
+    ProcessPowerThrottlingState = 77,
     MaxProcessInfoClass
 } PROCESSINFOCLASS;
 

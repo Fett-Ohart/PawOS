@@ -1038,11 +1038,11 @@ Wow64DispatchSystemService(ULONG syscallNum,
         /* virtual.c */
         WINE_WOW_IMPL_CASE(AllocateVirtualMemory);
 #if (NTDDI_VERSION >= 0x0A000000) /* in sysfuncs.h only for Win10 */
-        WINE_WOW_IMPL_CASE(AllocateVirtualMemoryEx);
+        /* PawOS: our kernel has no NtAllocateVirtualMemoryEx yet */
 #endif
         WINE_WOW_IMPL_CASE(AreMappedFilesTheSame);
         WINE_WOW_IMPL_CASE(FlushInstructionCache);
-        WINE_WOW_IMPL_CASE(FlushProcessWriteBuffers);
+        /* PawOS: our kernel has no NtFlushProcessWriteBuffers yet */
         WINE_WOW_IMPL_CASE(FlushVirtualMemory);
         WINE_WOW_IMPL_CASE(FreeVirtualMemory);
         WINE_WOW_IMPL_CASE(GetNlsSectionPtr);
