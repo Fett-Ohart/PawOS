@@ -14,6 +14,10 @@
 #include <debug.h>
 
 extern KI_INTERRUPT_DISPATCH_ENTRY KiUnexpectedRange[256];
+extern ULONG KeBugCheckCount;
+#ifdef KDBG
+#include "../../kd/kd.h"
+#endif
 
 /* GLOBALS *******************************************************************/
 
@@ -258,6 +262,96 @@ KiPrepareUserDebugData(void)
     _disable();
 }
 
+/*
+ * A failed ASSERT asks the person at the debugger what to do and waits for the
+ * answer for ever. On a PC with nobody at the other end of a serial cable that is
+ * a frozen screen without any message, so answer "ignore" and write it down:
+ * most programs and drivers live on well after one.
+ */
+static
+BOOLEAN
+KiSomebodyWatches(VOID)
+{
+#ifdef KDBG
+    /* Its log file and the screen can't answer */
+    return KdDebuggerEnabled && !KdPitchDebugger && KdpDebugMode.Serial;
+#else
+    return KdDebuggerEnabled && !KdPitchDebugger;
+#endif
+}
+
+static
+BOOLEAN
+KiGoOnWithoutDebugger(
+    _In_ PEXCEPTION_RECORD ExceptionRecord,
+    _Inout_ PCONTEXT Context,
+    _In_ KPROCESSOR_MODE PreviousMode)
+{
+    PCHAR Answer;
+    ULONG AnswerLength;
+
+    if (KiSomebodyWatches())
+        return FALSE;
+
+    /* NT_ASSERT */
+    if ((ExceptionRecord->ExceptionCode == STATUS_ASSERTION_FAILURE) &&
+        (PreviousMode == KernelMode))
+    {
+        DbgPrint("*** NT_ASSERT failed at %p, going on\n", (PVOID)Context->Rip);
+        Context->Rip += 2;
+        return TRUE;
+    }
+
+    if (ExceptionRecord->ExceptionCode != STATUS_BREAKPOINT)
+        return FALSE;
+
+    /* DbgPrompt, which ASSERT uses. 32-bit code passes the buffer in EBX and EDI */
+    if ((ExceptionRecord->NumberParameters > 0) &&
+        (ExceptionRecord->ExceptionInformation[0] == BREAKPOINT_PROMPT))
+    {
+        Answer = (PCHAR)Context->R8;
+        AnswerLength = (USHORT)Context->R9;
+        if ((PreviousMode == UserMode) && (Context->SegCs == (KGDT64_R3_CMCODE | RPL_MASK)))
+        {
+            Answer = (PCHAR)(ULONG_PTR)(ULONG)Context->Rbx;
+            AnswerLength = (USHORT)Context->Rdi;
+        }
+
+        if (AnswerLength < 2)
+            return FALSE;
+
+        _SEH2_TRY
+        {
+            if (PreviousMode == UserMode)
+                ProbeForWrite(Answer, 2, sizeof(CHAR));
+            Answer[0] = 'i';
+            Answer[1] = ANSI_NULL;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return FALSE);
+        }
+        _SEH2_END;
+
+        Context->Rax = 2;
+        Context->Rip += KD_BREAKPOINT_SIZE;
+        return TRUE;
+    }
+
+    /* A breakpoint in a driver. Once the blue screen is up, let it stop there */
+    if ((PreviousMode == KernelMode) &&
+        ((ExceptionRecord->NumberParameters == 0) ||
+         (ExceptionRecord->ExceptionInformation[0] == BREAKPOINT_BREAK)) &&
+        (KeBugCheckCount == 1))
+    {
+        DbgPrint("*** Breakpoint at %p, going on\n", (PVOID)Context->Rip);
+        Context->Rip += KD_BREAKPOINT_SIZE;
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
 VOID
 NTAPI
 KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
@@ -312,6 +406,10 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
             break;
     }
 
+    /* Nobody to ask? Then don't stop for a question */
+    if (FirstChance && KiGoOnWithoutDebugger(ExceptionRecord, &Context, PreviousMode))
+        goto Handled;
+
     /* Handle kernel-mode first, it's simpler */
     if (PreviousMode == KernelMode)
     {
@@ -356,8 +454,10 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
             if (RtlDispatchException(ExceptionRecord, &Context)) goto Handled;
         }
 
-        /* This is a second-chance exception, only for the debugger */
-        if (KiDebugRoutine(TrapFrame,
+        /* This is a second-chance exception, only for the debugger.
+           With nobody there, a blue screen says more than a frozen PC */
+        if (KiSomebodyWatches() &&
+            KiDebugRoutine(TrapFrame,
                            ExceptionFrame,
                            ExceptionRecord,
                            &Context,

@@ -175,7 +175,7 @@ ReassembleDatagram(
  *     IPDR = Pointer to IP datagram reassembly structure
  * NOTES:
  *     This routine concatenates fragments into a complete IP datagram.
- *     The descriptor is off the list already, so nobody else has it
+ *     The lock is held when this routine is called
  * RETURNS:
  *     Pointer to IP packet, NULL if there was not enough free resources
  * NOTES:
@@ -344,14 +344,13 @@ VOID ProcessFragment(
     IPDR->Id         = IPv4Header->Id;
     IPDR->Protocol   = IPv4Header->Protocol;
     IPDR->TimeoutCount = 0;
-    /* Recycled memory: without this, a datagram whose first fragment never
-     * came would free the header of an earlier one a second time */
-    IPDR->IPv4Header = NULL;
-    IPDR->HeaderSize = 0;
-    IPDR->DataSize   = 0;
     InitializeListHead(&IPDR->FragmentListHead);
     InitializeListHead(&IPDR->HoleListHead);
     InsertTailList(&IPDR->HoleListHead, &Hole->ListEntry);
+
+    IPDR->IPv4Header = NULL;
+    IPDR->HeaderSize = 0;
+    IPDR->DataSize = 0;
 
     /* Update the reassembly list */
     if (OnList)
@@ -409,7 +408,7 @@ VOID ProcessFragment(
     ExFreeToNPagedLookasideList(&IPHoleList, Hole);
 
     /* If this is the first fragment, save the IP header */
-    if (FragFirst == 0 && !IPDR->IPv4Header) {
+    if (FragFirst == 0) {
         IPDR->IPv4Header = ExAllocatePoolWithTag(NonPagedPool,
                                                  IPPacket->HeaderSize,
                                                  PACKET_BUFFER_TAG);
