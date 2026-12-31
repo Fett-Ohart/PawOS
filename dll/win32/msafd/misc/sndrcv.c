@@ -1072,5 +1072,200 @@ WSPSendDisconnect(IN  SOCKET s,
     UNIMPLEMENTED;
     return 0;
 }
+/*
+ * These two aren't in the provider's table. Programs ask for them with
+ * SIO_GET_EXTENSION_FUNCTION_POINTER and call them directly, so the error goes
+ * to SetLastError.
+ */
+INT
+WSPAPI
+WSPRecvMsg(IN SOCKET s,
+           IN OUT LPWSAMSG lpMsg,
+           OUT LPDWORD lpdwNumberOfBytesRecvd,
+           IN OUT LPWSAOVERLAPPED lpOverlapped,
+           IN LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
+{
+    DWORD Received = 0;
+    INT Ret, Errno = NO_ERROR;
 
-/* EOF */
+    if (!lpMsg)
+    {
+        SetLastError(WSAEFAULT);
+        return SOCKET_ERROR;
+    }
+
+    /* afd doesn't tell which of our addresses the packet came to */
+    lpMsg->Control.len = 0;
+
+    Ret = WSPRecvFrom(s,
+                      lpMsg->lpBuffers,
+                      lpMsg->dwBufferCount,
+                      lpdwNumberOfBytesRecvd ? lpdwNumberOfBytesRecvd : &Received,
+                      &lpMsg->dwFlags,
+                      lpMsg->name,
+                      lpMsg->name ? &lpMsg->namelen : NULL,
+                      lpOverlapped,
+                      lpCompletionRoutine,
+                      NULL,
+                      &Errno);
+    if (Ret == SOCKET_ERROR)
+        SetLastError(Errno);
+    return Ret;
+}
+
+/* Sends everything and waits for it, also on sockets that don't wait by themselves */
+static
+INT
+MsafdSendAll(IN SOCKET Handle,
+             IN HANDLE Event,
+             IN PVOID Data,
+             IN DWORD Length)
+{
+    PCHAR Position = Data;
+
+    while (Length)
+    {
+        WSABUF Buffer = { Length, Position };
+        WSAOVERLAPPED Overlapped = { 0 };
+        INT Errno = NO_ERROR;
+        DWORD Sent = 0;
+
+        /* The lowest bit keeps it off a completion port */
+        Overlapped.hEvent = (HANDLE)((ULONG_PTR)Event | 1);
+        if (WSPSend(Handle, &Buffer, 1, &Sent, 0, &Overlapped, NULL, NULL, &Errno) == SOCKET_ERROR)
+        {
+            if (Errno != WSA_IO_PENDING)
+                return Errno;
+            if (!GetOverlappedResult((HANDLE)Handle, &Overlapped, &Sent, TRUE))
+                return GetLastError();
+        }
+        if (!Sent)
+            return WSAECONNRESET;
+        Position += Sent;
+        Length -= Sent;
+    }
+    return NO_ERROR;
+}
+
+/* It returns once everything is sent. The caller's overlapped structure is
+ * completed at the end, by sending nothing. */
+BOOL
+WSPAPI
+WSPTransmitFile(IN SOCKET hSocket,
+                IN HANDLE hFile,
+                IN DWORD nNumberOfBytesToWrite,
+                IN DWORD nNumberOfBytesPerSend,
+                IN OUT LPOVERLAPPED lpOverlapped,
+                IN LPTRANSMIT_FILE_BUFFERS lpTransmitBuffers,
+                IN DWORD dwReserved)
+{
+    const DWORD ChunkSize = 0x10000;
+    LARGE_INTEGER Position = { { 0 } };
+    HANDLE SendEvent = NULL, ReadEvent = NULL;
+    PVOID Chunk = NULL;
+    DWORD Total = 0, Left = nNumberOfBytesToWrite, Read;
+    INT Errno = NO_ERROR, Ignored;
+
+    UNREFERENCED_PARAMETER(nNumberOfBytesPerSend);
+
+    SendEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ReadEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Chunk = HeapAlloc(GlobalHeap, 0, ChunkSize);
+    if (!SendEvent || !ReadEvent || !Chunk)
+    {
+        Errno = WSAENOBUFS;
+        goto Done;
+    }
+
+    if (lpTransmitBuffers && lpTransmitBuffers->Head && lpTransmitBuffers->HeadLength)
+    {
+        Errno = MsafdSendAll(hSocket, SendEvent, lpTransmitBuffers->Head, lpTransmitBuffers->HeadLength);
+        if (Errno != NO_ERROR) goto Done;
+        Total += lpTransmitBuffers->HeadLength;
+    }
+
+    if (hFile)
+    {
+        if (lpOverlapped)
+        {
+            Position.LowPart = lpOverlapped->Offset;
+            Position.HighPart = lpOverlapped->OffsetHigh;
+        }
+        else
+        {
+            SetFilePointerEx(hFile, Position, &Position, FILE_CURRENT);
+        }
+
+        /* No length means up to the end */
+        while (!nNumberOfBytesToWrite || Left)
+        {
+            OVERLAPPED ReadAt = { 0 };
+
+            ReadAt.Offset = Position.LowPart;
+            ReadAt.OffsetHigh = Position.HighPart;
+            ReadAt.hEvent = (HANDLE)((ULONG_PTR)ReadEvent | 1);
+            Read = 0;
+            if (!ReadFile(hFile, Chunk, nNumberOfBytesToWrite ? min(Left, ChunkSize) : ChunkSize, NULL, &ReadAt) &&
+                GetLastError() != ERROR_IO_PENDING)
+            {
+                if (GetLastError() == ERROR_HANDLE_EOF) break;
+                Errno = GetLastError();
+                goto Done;
+            }
+            if (!GetOverlappedResult(hFile, &ReadAt, &Read, TRUE) && GetLastError() != ERROR_HANDLE_EOF)
+            {
+                Errno = GetLastError();
+                goto Done;
+            }
+            if (!Read) break;
+
+            Errno = MsafdSendAll(hSocket, SendEvent, Chunk, Read);
+            if (Errno != NO_ERROR) goto Done;
+            Position.QuadPart += Read;
+            Total += Read;
+            if (nNumberOfBytesToWrite) Left -= Read;
+        }
+        if (!lpOverlapped)
+            SetFilePointerEx(hFile, Position, NULL, FILE_BEGIN);
+    }
+
+    if (lpTransmitBuffers && lpTransmitBuffers->Tail && lpTransmitBuffers->TailLength)
+    {
+        Errno = MsafdSendAll(hSocket, SendEvent, lpTransmitBuffers->Tail, lpTransmitBuffers->TailLength);
+        if (Errno != NO_ERROR) goto Done;
+        Total += lpTransmitBuffers->TailLength;
+    }
+
+    if (dwReserved & (TF_DISCONNECT | TF_REUSE_SOCKET))
+        WSPShutdown(hSocket, SD_SEND, &Ignored);
+
+    if (lpOverlapped)
+    {
+        WSABUF Nothing = { 0, Chunk };
+        DWORD Sent;
+
+        if (dwReserved & (TF_DISCONNECT | TF_REUSE_SOCKET))
+        {
+            /* Nothing can be sent any more: only the event and the result are left */
+            lpOverlapped->Internal = 0;
+            lpOverlapped->InternalHigh = Total;
+            if (lpOverlapped->hEvent) SetEvent(lpOverlapped->hEvent);
+        }
+        else if (WSPSend(hSocket, &Nothing, 1, &Sent, 0, lpOverlapped, NULL, NULL, &Errno) != SOCKET_ERROR)
+        {
+            lpOverlapped->InternalHigh = Total;
+            Errno = NO_ERROR;
+        }
+    }
+
+Done:
+    if (Chunk) HeapFree(GlobalHeap, 0, Chunk);
+    if (SendEvent) CloseHandle(SendEvent);
+    if (ReadEvent) CloseHandle(ReadEvent);
+    if (Errno != NO_ERROR)
+    {
+        SetLastError(Errno);
+        return FALSE;
+    }
+    return TRUE;
+}
