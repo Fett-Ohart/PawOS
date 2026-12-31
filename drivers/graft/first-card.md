@@ -65,8 +65,13 @@ Vega 8 shares the PC's memory and is slow: fine to prove that it works, no showc
 
 - **The internal drive.** "Not used" isn't enough: with wrong addresses nothing is certain. Save the files elsewhere first, and leave the drive's driver out of the test
   stick, or take the drive out.
-- **Heat and power.** No clock, voltage or fan setting is ever written by us; AMD's defaults stay. No stress tests on a PC with a damaged board.
+- **Heat and power.** No clock, voltage or fan setting is ever written by us; AMD's defaults stay, except where an owner's card needs less (next point). No stress tests on a PC with a damaged board.
 - **The second graphics chip** (GTX 1650 in that laptop) is left alone.
 - For the RX 6800 in a virtual machine: the host has no screen while its only card is lent, a crash may need the power switch, and without an IOMMU the test doesn't happen.
 
 The owner decides, and is there while it runs.
+- **One known RX 6800 that crashed under load** until four things were set. Two are in the PC's BIOS (PCIe Gen 3, slower memory). Two belong to the driver, are lost at every
+  start, and must be there before any program uses the card: GFXOFF off, and at most 208 W instead of 227.
+  - GFXOFF: Linux's own option, in the registry value `Options`: `ppfeaturemask=0xfff73fff` (AMD's default without the bit 0x8000). Works today, not tried on a card.
+  - Watts: Linux only has the file `power1_cap` for it. To be made: the driver writes a list from the registry (name and value) right after its start and **before the door
+    for programs opens**; if a value is refused, the door stays shut and the log says why. Overpaw shows and changes the same list.

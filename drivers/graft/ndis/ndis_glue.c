@@ -404,11 +404,24 @@ static NDIS_STATUS NTAPI MiniportSetInformation(NDIS_HANDLE Context, NDIS_OID Oi
 
 /* ---- Start and stop ---- */
 
+#if defined(GRAFT_KERNEL) && !defined(GRAFT_WIFI)
+static BOOLEAN NTAPI LookAnyway(PVOID Context)
+{
+    PADAPTER a = Context;
+    return a->Kpi && kpi_irq(a->Kpi);
+}
+#endif
+
 static BOOLEAN NTAPI MiniportCheckForHang(NDIS_HANDLE Context)
 {
     PADAPTER a = Context;
     if (!Enter(a)) return FALSE;
     kpi_net_check(a->Kpi);
+#if defined(GRAFT_KERNEL) && !defined(GRAFT_WIFI)
+    /* Cheap cards sometimes lose an interrupt, and then wait for ever. So every few seconds the driver looks by itself. */
+    if (a->Message.At) KeSynchronizeExecution(a->Message.Interrupt, LookAnyway, a);
+    else if (a->IrqConnected) NdisMSynchronizeWithInterrupt(&a->Interrupt, LookAnyway, a);
+#endif
     Leave(a);
     return FALSE;
 }
