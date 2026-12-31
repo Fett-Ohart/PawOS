@@ -2520,6 +2520,29 @@ CmpSetVersionData(VOID)
                   ValueData.Buffer,
                   ValueData.Length + sizeof(WCHAR));
 
+    /* Older name of the same value, many programs read this one */
+    RtlInitUnicodeString(&ValueName, L"CurrentBuild");
+    NtSetValueKey(CurrentVersionKeyHandle,
+                  &ValueName,
+                  0,
+                  REG_SZ,
+                  ValueData.Buffer,
+                  ValueData.Length + sizeof(WCHAR));
+
+    /* Windows 10 has the version as numbers too. Installers (LibreOffice) look here
+     * because the other ways of asking are capped at 6.3 for old programs. */
+    if (NtMajorVersion >= 10)
+    {
+        ULONG Number = NtMajorVersion;
+
+        RtlInitUnicodeString(&ValueName, L"CurrentMajorVersionNumber");
+        NtSetValueKey(CurrentVersionKeyHandle, &ValueName, 0, REG_DWORD, &Number, sizeof(Number));
+
+        Number = NtMinorVersion;
+        RtlInitUnicodeString(&ValueName, L"CurrentMinorVersionNumber");
+        NtSetValueKey(CurrentVersionKeyHandle, &ValueName, 0, REG_DWORD, &Number, sizeof(Number));
+    }
+
     /* Set the 'BuildLab' value */
     RtlInitUnicodeString(&ValueName, L"BuildLab");
     RtlInitAnsiString(&TempString, NtBuildLab);
