@@ -132,6 +132,8 @@ class Stick:
                 elif kind == ISO: self.count('voice out', len(b) - 4)
         except (asyncio.IncompleteReadError, ConnectionError): pass
         if self.w is w: self.w = None
+        for c in [*self.chip.classic_connections.values(), *self.chip.le_connections.values()]:  # out of reach for everybody
+            self.chip.on_packet(b'\x01\x06\x04\x03' + struct.pack('<HB', c.handle, 8))
         self.log('stick: pulled out,', self.counts, flush=True)
 
     @classmethod
