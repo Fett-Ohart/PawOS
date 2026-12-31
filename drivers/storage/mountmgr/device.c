@@ -428,6 +428,65 @@ ProcessSuggestedDriveLetters(IN PDEVICE_EXTENSION DeviceExtension)
     }
 }
 
+typedef struct _LETTER_CHECK
+{
+    PMOUNTDEV_UNIQUE_ID UniqueId;
+    BOOLEAN Reserved;
+} LETTER_CHECK, *PLETTER_CHECK;
+
+static NTSTATUS
+NTAPI
+CheckForReservedLetter(IN PWSTR ValueName,
+                       IN ULONG ValueType,
+                       IN PVOID ValueData,
+                       IN ULONG ValueLength,
+                       IN PVOID Context,
+                       IN PVOID EntryContext)
+{
+    static const WCHAR RemovablePrefix[] = { L'\\', L'?', L'?', L'\\' };
+    PLETTER_CHECK Check = Context;
+
+    UNREFERENCED_PARAMETER(ValueName);
+    UNREFERENCED_PARAMETER(EntryContext);
+
+    if (ValueType != REG_BINARY || ValueLength == 0)
+        return STATUS_SUCCESS;
+
+    /* CDs, sticks and the like go by a device path. They come and go, so don't keep letters for them. */
+    if (ValueLength >= sizeof(RemovablePrefix) &&
+        RtlCompareMemory(ValueData, RemovablePrefix, sizeof(RemovablePrefix)) == sizeof(RemovablePrefix))
+    {
+        return STATUS_SUCCESS;
+    }
+
+    Check->Reserved = (ValueLength != Check->UniqueId->UniqueIdLength ||
+                       RtlCompareMemory(ValueData, Check->UniqueId->UniqueId, ValueLength) != ValueLength);
+    return STATUS_SUCCESS;
+}
+
+/*
+ * The database knows this letter as the one of another disk volume. That one may only
+ * be slow to arrive: a volume on several drives comes after all its partitions.
+ */
+static BOOLEAN
+IsLetterReserved(IN PUNICODE_STRING SymbolicName,
+                 IN PMOUNTDEV_UNIQUE_ID UniqueId)
+{
+    RTL_QUERY_REGISTRY_TABLE QueryTable[2];
+    WCHAR NameBuffer[DRIVE_LETTER_LENGTH / sizeof(WCHAR) + 1];
+    LETTER_CHECK Check = { UniqueId, FALSE };
+
+    RtlCopyMemory(NameBuffer, SymbolicName->Buffer, DRIVE_LETTER_LENGTH);
+    NameBuffer[DRIVE_LETTER_LENGTH / sizeof(WCHAR)] = UNICODE_NULL;
+
+    RtlZeroMemory(QueryTable, sizeof(QueryTable));
+    QueryTable[0].QueryRoutine = CheckForReservedLetter;
+    QueryTable[0].Name = NameBuffer;
+
+    RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, DatabasePath, QueryTable, &Check, NULL);
+    return Check.Reserved;
+}
+
 /*
  * @implemented
  */
@@ -438,6 +497,7 @@ MountMgrNextDriveLetterWorker(IN PDEVICE_EXTENSION DeviceExtension,
 {
     NTSTATUS Status;
     UCHAR DriveLetter;
+    ULONG Pass;
     PLIST_ENTRY NextEntry;
     PMOUNTDEV_UNIQUE_ID UniqueId;
     BOOLEAN Removable, GptDriveLetter;
@@ -579,18 +639,25 @@ MountMgrNextDriveLetterWorker(IN PDEVICE_EXTENSION DeviceExtension,
         }
     }
 
-    /* It failed with this letter... Try another one! */
-    for (DriveLetterInfo->CurrentDriveLetter = DriveLetter;
-         DriveLetterInfo->CurrentDriveLetter <= L'Z';
-         DriveLetterInfo->CurrentDriveLetter++)
+    /* It failed with this letter... Try another one! Letters that belong to
+     * a volume that isn't here are only taken when nothing else is left. */
+    for (Pass = 0; Pass < 2; Pass++)
     {
-        NameBuffer[LETTER_POSITION] = DriveLetterInfo->CurrentDriveLetter;
-
-        Status = MountMgrCreatePointWorker(DeviceExtension, &SymbolicName, &TargetDeviceName);
-        if (NT_SUCCESS(Status))
+        for (DriveLetterInfo->CurrentDriveLetter = DriveLetter;
+             DriveLetterInfo->CurrentDriveLetter <= L'Z';
+             DriveLetterInfo->CurrentDriveLetter++)
         {
-            DeviceInformation->LetterAssigned = TRUE;
-            break;
+            NameBuffer[LETTER_POSITION] = DriveLetterInfo->CurrentDriveLetter;
+
+            if (Pass == 0 && IsLetterReserved(&SymbolicName, DeviceInformation->UniqueId))
+                continue;
+
+            Status = MountMgrCreatePointWorker(DeviceExtension, &SymbolicName, &TargetDeviceName);
+            if (NT_SUCCESS(Status))
+            {
+                DeviceInformation->LetterAssigned = TRUE;
+                goto Release;
+            }
         }
     }
 
@@ -1892,21 +1959,8 @@ MountMgrDeletePoints(IN PDEVICE_EXTENSION DeviceExtension,
             }
         }
 
-        /* If there are no link any more, and no need to create a no drive entry */
-        if (Link == 0 && !CreateNoDrive)
-        {
-            /* Then, delete everything */
-            UniqueId = AllocatePool(MountPoints->MountPoints[Link].UniqueIdLength);
-            if (UniqueId)
-            {
-                RtlCopyMemory(UniqueId,
-                              (PMOUNTDEV_UNIQUE_ID)((ULONG_PTR)MountPoints + MountPoints->MountPoints[Link].UniqueIdOffset),
-                              MountPoints->MountPoints[Link].UniqueIdLength);
-
-                DeleteNoDriveLetterEntry(UniqueId);
-                FreePool(UniqueId);
-            }
-        }
+        /* A no letter entry stays: Btrfs clears the mount points of every drive it takes into a team,
+         * and those drives must not get a letter at the next start */
 
         /* Delete all the information about the mount point */
         GlobalDeleteSymbolicLink(&SymbolicName);

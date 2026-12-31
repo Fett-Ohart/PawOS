@@ -10,6 +10,7 @@
 
 #include "precomp.h"
 #include <math.h>
+#include <reactos/pawkit.h>
 
 #define MARGIN      14      /* room around the panel for its shadow */
 #define CX_PANEL    472
@@ -20,12 +21,13 @@
 #define X_DIVIDER   256
 #define PAD         12
 #define MAX_PINS    6
+#define MAX_FILES   5
 #define TIMER_CARET 1
 
 static const WCHAR s_szKey[] = L"Software\\Rune Paw\\PawOS\\Start";
 static const WCHAR s_szUsedKey[] = L"Software\\Rune Paw\\PawOS\\Start\\Used";
 
-enum HITTYPE { HIT_NONE, HIT_PROGRAM, HIT_FOLDER, HIT_PLACE, HIT_COMMAND, HIT_ALL, HIT_BACK, HIT_FIND, HIT_LOGOFF, HIT_POWER, HIT_SCROLL };
+enum HITTYPE { HIT_NONE, HIT_PROGRAM, HIT_FOLDER, HIT_PLACE, HIT_COMMAND, HIT_LABEL, HIT_FILE, HIT_ALL, HIT_BACK, HIT_FIND, HIT_LOGOFF, HIT_POWER, HIT_SCROLL };
 enum VIEW { VIEW_START, VIEW_ALL, VIEW_SEARCH };
 
 /* A picture with see-through parts, colors already multiplied by them */
@@ -80,11 +82,18 @@ static CPlace s_Places[] =
     { -1, TRAYCMD_HELP_AND_SUPPORT, NULL, IDS_PAWSTART_HELP, L"shell32.dll", 23 },
 };
 
+/* a file that PawKit found */
+struct CFile
+{
+    CStringW Path, Name, Folder;
+    CPic Icon;
+};
+
 struct CHit
 {
     RECT rc;
     HITTYPE Type;
-    INT Column;             /* 0 left, 1 right, 2 the header's buttons */
+    INT Column;             /* 0 left, 1 right, 2 the header's buttons, 3 can't be chosen */
     CNode *Node;
     INT Index;
     INT Level;
@@ -111,6 +120,9 @@ class CPawStart :
     INT m_Hot, m_Scroll, m_ScrollMax;
     VIEW m_View;
     CStringW m_Search, m_User, m_Date;
+    CFile m_Files[MAX_FILES];
+    INT m_cFiles;
+    DWORD m_AskId;
     DWORD m_ClosedAt;
     ULONGLONG m_ReadAt;
     BOOL m_bCaret, m_bMenu;
@@ -333,6 +345,21 @@ class CPawStart :
             }
         }
         Picture(pic, x, y);
+    }
+
+    void FileIcon(CFile &file, INT x, INT y)
+    {
+        INT size = S(24);
+        if (file.Icon.cx != size)
+        {
+            SHFILEINFOW sfi = { 0 };
+            if (SHGetFileInfoW(file.Path, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon)
+            {
+                FromIcon(file.Icon, sfi.hIcon, size);
+                DestroyIcon(sfi.hIcon);
+            }
+        }
+        Picture(file.Icon, x, y);
     }
 
     void PlaceIcon(CPlace &place, INT x, INT y)
@@ -837,6 +864,14 @@ class CPawStart :
             }
             if (m_View == VIEW_SEARCH)
             {
+                for (INT i = -1; i < m_cFiles && m_cFiles; i++)
+                {
+                    INT cy = i < 0 ? S(26) : row;
+                    if (y + cy > top && y < listBottom)
+                        AddHit(i < 0 ? HIT_LABEL : HIT_FILE, i < 0 ? 3 : 0, left, y, cxLeft, cy, NULL, i);
+                    y += cy;
+                    total += cy;
+                }
                 if (y + row > top && y < listBottom)
                     AddHit(HIT_FIND, 0, left, y, cxLeft, row);
                 total += row;
@@ -910,7 +945,7 @@ class CPawStart :
             RECT rc = hit.rc, rcText = hit.rc;
             BOOL hot = i == m_Hot;
             BOOL big = m_View == VIEW_START && hit.Type == HIT_PROGRAM;
-            BOOL list = m_View != VIEW_START && (hit.Type == HIT_PROGRAM || hit.Type == HIT_FOLDER || hit.Type == HIT_FIND);
+            BOOL list = m_View != VIEW_START && (hit.Type == HIT_PROGRAM || hit.Type == HIT_FOLDER || hit.Type == HIT_FILE || hit.Type == HIT_FIND);
             if (hit.Column == 2)
                 continue;
             if (list && m_ScrollMax)
@@ -951,6 +986,25 @@ class CPawStart :
                     PlaceIcon(s_Places[hit.Index], x, y);
                     Text(m_FontBold, crText, s_Places[hit.Index].Name, rcText);
                     break;
+                case HIT_LABEL:
+                    rcText.left = rc.left + S(12);
+                    str.LoadStringW(IDS_PAWSTART_FILES);
+                    Text(m_FontBold, m_crAccent, str, rcText);
+                    break;
+                case HIT_FILE:
+                {
+                    CFile &file = m_Files[hit.Index];
+                    FileIcon(file, x, y);
+                    Text(m_Font, crText, file.Name, rcText);
+                    HGDIOBJ old = SelectObject(m_hdc, m_Font);
+                    SIZE size = { 0 };
+                    GetTextExtentPoint32W(m_hdc, file.Name, file.Name.GetLength(), &size);
+                    SelectObject(m_hdc, old);
+                    rcText.left += size.cx + S(10);
+                    if (rcText.right - rcText.left > S(44))
+                        Text(m_Font, hot ? crText : m_crSub, file.Folder, rcText);
+                    break;
+                }
                 case HIT_FIND:
                     rcText.left = rc.left + S(12);
                     str.LoadStringW(IDS_PAWSTART_FIND);
@@ -1115,6 +1169,13 @@ class CPawStart :
             case HIT_PROGRAM:
                 Run(hit.Node);
                 break;
+            case HIT_FILE:
+            {
+                CStringW path(m_Files[hit.Index].Path);
+                Hide();
+                Launch(path);
+                break;
+            }
             case HIT_FOLDER:
                 hit.Node->Open = !hit.Node->Open;
                 Refresh();
@@ -1166,12 +1227,109 @@ class CPawStart :
     {
         CStringW copy(text);
         m_Search = copy;
+        /* the files found so far stay while they still fit, until the answer to this search is here */
+        INT kept = 0;
+        for (INT i = 0; i < m_cFiles; i++)
+        {
+            if (m_Search.IsEmpty() || !StrStrIW(m_Files[i].Name, m_Search))
+                continue;
+            if (kept != i)
+                SetFile(kept, m_Files[i].Path);
+            kept++;
+        }
+        m_cFiles = kept;
+        m_AskId++;
+        if (!m_Search.IsEmpty() && !PawKit_AskFiles(m_hWnd, m_AskId, m_Search, 2 * MAX_FILES))
+            m_cFiles = 0;
         m_View = m_Search.IsEmpty() ? VIEW_START : VIEW_SEARCH;
         m_Scroll = 0;
         m_Hot = -1;
         Refresh();
         if (m_View == VIEW_SEARCH)
             m_Hot = FirstOf(0);     /* Enter starts the first one */
+    }
+
+    void SetFile(INT index, LPCWSTR path)
+    {
+        CFile &file = m_Files[index];
+        CStringW copy(path);
+        INT slash = copy.ReverseFind(L'\\');
+        file.Path = copy;
+        file.Name = copy.Mid(slash + 1);
+        if (!lstrcmpiW(PathFindExtensionW(file.Name), L".lnk"))
+            file.Name = file.Name.Left(file.Name.GetLength() - 4);
+        copy = slash > 0 ? copy.Left(slash) : CStringW();
+        file.Folder = copy.Mid(copy.ReverseFind(L'\\') + 1);
+        file.Icon.cx = 0;
+    }
+
+    BOOL IsOnMenu(LPCWSTR path)
+    {
+        for (CNode *p = m_Root->Child; p; p = NextNode(p))
+        {
+            if (!p->IsFolder && !lstrcmpiW(p->Path, path))
+                return TRUE;
+        }
+        return FALSE;
+    }
+
+    /* the files for a search, from PawKit */
+    LRESULT OnCopyData(UINT, WPARAM, LPARAM lParam, BOOL &)
+    {
+        const COPYDATASTRUCT *data = (const COPYDATASTRUCT *)lParam;
+        const PAWKITANSWER *answer = data ? (const PAWKITANSWER *)data->lpData : NULL;
+        if (!answer || data->dwData != PAWKIT_ANSWER || data->cbData < FIELD_OFFSET(PAWKITANSWER, Paths))
+            return FALSE;
+        if (answer->Id != m_AskId || m_View != VIEW_SEARCH || !IsOpen())
+            return TRUE;
+
+        /* what is chosen stays chosen, unless that is only the first line */
+        BOOL first = m_Hot < 0 || m_Hot == FirstOf(0);
+        CHit hot = { { 0 } };
+        CStringW path;
+        if (!first)
+        {
+            hot = m_Hits[m_Hot];
+            if (hot.Type == HIT_FILE)
+                path = m_Files[hot.Index].Path;
+        }
+
+        const WCHAR *p = answer->Paths;
+        const WCHAR *end = p + (data->cbData - FIELD_OFFSET(PAWKITANSWER, Paths)) / sizeof(WCHAR);
+        m_cFiles = 0;
+        for (DWORD i = 0; i < answer->Count && m_cFiles < MAX_FILES; i++)
+        {
+            const WCHAR *stop = p;
+            while (stop < end && *stop)
+                stop++;
+            if (stop >= end)
+                break;
+            if (stop > p && !IsOnMenu(p))
+                SetFile(m_cFiles++, p);
+            p = stop + 1;
+        }
+
+        m_Hot = -1;
+        Refresh();
+        for (INT i = 0; !first && i < (INT)m_Hits.GetCount(); i++)
+        {
+            const CHit &hit = m_Hits[i];
+            if (hit.Type == hot.Type && hit.Node == hot.Node &&
+                (hit.Type == HIT_FILE ? m_Files[hit.Index].Path == path : hit.Index == hot.Index))
+            {
+                m_Hot = i;
+            }
+        }
+        if (m_Hot < 0)
+            m_Hot = FirstOf(0);
+        return TRUE;
+    }
+
+    /* could this be typed into Run? */
+    static BOOL IsCommand(LPCWSTR text)
+    {
+        WCHAR path[MAX_PATH];
+        return SearchPathW(NULL, text, L".exe", _countof(path), path, NULL) != 0;
     }
 
     INT FirstOf(INT column)
@@ -1238,7 +1396,7 @@ class CPawStart :
         for (INT i = 0; i < (INT)m_Hits.GetCount(); i++)
         {
             const CHit &hit = m_Hits[i];
-            if (!PtInRect(&hit.rc, pt))
+            if (hit.Type == HIT_LABEL || !PtInRect(&hit.rc, pt))
                 continue;
             if (m_View != VIEW_START && hit.Column == 0 && hit.Type != HIT_BACK && !PtInRect(&m_rcList, pt))
                 continue;
@@ -1352,6 +1510,34 @@ class CPawStart :
     }
 
     /* Right click on a program: keep it on the list, or take it off */
+    void FileMenu(LPCWSTR path, POINT pt)
+    {
+        enum { CMD_OPEN = 1, CMD_SHOW };
+        HMENU hMenu = CreatePopupMenu();
+        CStringW str;
+        Invalidate(FALSE);
+        str.LoadStringW(IDS_PAWSTART_OPEN);
+        AppendMenuW(hMenu, MF_STRING, CMD_OPEN, str);
+        SetMenuDefaultItem(hMenu, CMD_OPEN, FALSE);
+        str.LoadStringW(IDS_PAWSTART_SHOW);
+        AppendMenuW(hMenu, MF_STRING, CMD_SHOW, str);
+        m_bMenu = TRUE;
+        INT cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, m_hWnd, NULL);
+        m_bMenu = FALSE;
+        DestroyMenu(hMenu);
+        if (cmd)
+        {
+            CStringW folder(path);
+            folder = folder.Left(folder.ReverseFind(L'\\') + 1);
+            Hide();
+            Launch(cmd == CMD_OPEN ? path : (LPCWSTR)folder);
+        }
+        else if (GetForegroundWindow() != m_hWnd)
+        {
+            Hide();
+        }
+    }
+
     LRESULT OnContextMenu(UINT, WPARAM, LPARAM lParam, BOOL &)
     {
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
@@ -1368,6 +1554,11 @@ class CPawStart :
             POINT ptClient = pt;
             ScreenToClient(&ptClient);
             m_Hot = HitTest(ptClient);
+        }
+        if (m_Hot >= 0 && m_Hits[m_Hot].Type == HIT_FILE)
+        {
+            FileMenu(CStringW(m_Files[m_Hits[m_Hot].Index].Path), pt);
+            return 0;
         }
         if (m_Hot < 0 || m_Hits[m_Hot].Type != HIT_PROGRAM)
             return 0;
@@ -1452,12 +1643,16 @@ class CPawStart :
                 if (m_Hits.GetCount())
                 {
                     INT n = (INT)m_Hits.GetCount();
-                    m_Hot = m_Hot < 0 ? FirstOf(0) : (m_Hot + (GetKeyState(VK_SHIFT) < 0 ? n - 1 : 1)) % n;
+                    do
+                    {
+                        m_Hot = m_Hot < 0 ? FirstOf(0) : (m_Hot + (GetKeyState(VK_SHIFT) < 0 ? n - 1 : 1)) % n;
+                    } while (m_Hot >= 0 && m_Hits[m_Hot].Type == HIT_LABEL);
                     Invalidate(FALSE);
                 }
                 break;
             case VK_RETURN:
-                if (m_View == VIEW_SEARCH && m_Hot >= 0 && m_Hits[m_Hot].Type == HIT_FIND && FirstOf(0) == m_Hot)
+                if (m_View == VIEW_SEARCH && m_Hot >= 0 && FirstOf(0) == m_Hot &&
+                    (m_Hits[m_Hot].Type == HIT_FIND || (m_Hits[m_Hot].Type == HIT_FILE && IsCommand(m_Search))))
                 {
                     /* no such program on the menu: maybe it is a command, like in Run */
                     CStringW text(m_Search);
@@ -1508,7 +1703,7 @@ class CPawStart :
 
 public:
     CPawStart() :
-        m_Root(NULL), m_cPinned(0), m_Hot(-1), m_Scroll(0), m_ScrollMax(0), m_View(VIEW_START), m_ClosedAt(0), m_ReadAt(0),
+        m_Root(NULL), m_cPinned(0), m_Hot(-1), m_Scroll(0), m_ScrollMax(0), m_View(VIEW_START), m_cFiles(0), m_AskId(0), m_ClosedAt(0), m_ReadAt(0),
         m_bCaret(TRUE), m_bMenu(FALSE), m_Dpi(96), m_DragFrom(-1), m_DragScroll(0),
         m_hdc(NULL), m_hbm(NULL), m_hbmOld(NULL), m_Bits(NULL), m_Back(NULL), m_cx(0), m_cy(0),
         m_Font(NULL), m_FontBold(NULL), m_FontBig(NULL)
@@ -1534,6 +1729,7 @@ public:
         MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDown)
         MESSAGE_HANDLER(WM_CHAR, OnChar)
         MESSAGE_HANDLER(WM_TIMER, OnTimer)
+        MESSAGE_HANDLER(WM_COPYDATA, OnCopyData)
         MESSAGE_HANDLER(WM_GETDLGCODE, OnGetDlgCode)
     END_MSG_MAP()
 
@@ -1591,6 +1787,7 @@ public:
         y = max(mi.rcMonitor.top + gap, min(y, mi.rcMonitor.bottom - cy - gap));
 
         m_Search.Empty();
+        m_cFiles = 0;
         m_View = VIEW_START;
         m_Hot = -1;
         m_Scroll = 0;

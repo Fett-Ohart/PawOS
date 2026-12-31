@@ -431,6 +431,19 @@
 #define IDS_PICK_ICON_TITLE  0x4124
 #define IDS_PICK_ICON_FILTER 0x4125
 
+#define IDS_PAWSMALLER 0x4180
+#define IDS_PAWTAB 0x4181
+#define IDS_PAWTAG_RED 0x4182       /* seven of them, also used by sdk/include/reactos/pawtags.h */
+#define IDS_PAWTAG_ORANGE 0x4183
+#define IDS_PAWTAG_YELLOW 0x4184
+#define IDS_PAWTAG_GREEN 0x4185
+#define IDS_PAWTAG_BLUE 0x4186
+#define IDS_PAWTAG_PURPLE 0x4187
+#define IDS_PAWTAG_GRAY 0x4188
+#define IDS_PAWTAG_MENU 0x4189
+#define IDS_PAWTAG_NONE 0x418A
+#define IDS_PAWTAG_NAMES 0x418B
+
 /* Properties dialog */
 #define IDD_FILE_PROPERTIES        8
 #define IDD_FOLDER_PROPERTIES      9
@@ -587,6 +600,8 @@
 #define IDD_MIXED_CONTENT1       34
 #define IDD_MIXED_CONTENT2       35
 #define IDD_LOG_OFF_FANCY        600
+#define IDD_PAWTAG_NAMES         610
+#define IDC_PAWTAG_NAME          1100    /* seven of them */
 
 /* Icons */
 #define IDI_SHELL_FILE               1
@@ -866,7 +881,10 @@
 #define FCIDM_SHVIEW_DELETE          0x7011
 #define FCIDM_SHVIEW_RENAME          0x7012
 #define FCIDM_SHVIEW_PROPERTIES      0x7013
+#define FCIDM_SHVIEW_PAWSMALLER      0x7014  /* PawOS: smaller copies of pictures */
+#define FCIDM_SHVIEW_PAWTAB          0x7015  /* PawOS: folders in new tabs */
 #define FCIDM_SHVIEW_CUT             0x7018
+#define FCIDM_SHVIEW_PAWTAGS         0x7060  /* PawOS: color tags, up to 0x7068 */
 #define FCIDM_SHVIEW_COPY            0x7019
 #define FCIDM_SHVIEW_INSERT          0x701A
 #define FCIDM_SHVIEW_UNDO            0x701B
@@ -881,6 +899,7 @@
 #define FCIDM_SHVIEW_LISTVIEW    0x702B
 #define FCIDM_SHVIEW_REPORTVIEW  0x702C
 #define FCIDM_SHVIEW_TILEVIEW    0x702E
+#define FCIDM_SHVIEW_COLUMNS     0x702F /* PawOS */
 /* 0x7030-0x703f are used by the shellbrowser */
 #define FCIDM_SHVIEW_AUTOARRANGE 0x7031
 #define FCIDM_SHVIEW_SNAPTOGRID  0x7032
@@ -908,6 +927,9 @@
 #define IDM_CREATELINK (FCIDM_SHVIEW_CREATELINK - 0x7000)
 #define IDM_DELETE (FCIDM_SHVIEW_DELETE - 0x7000)
 #define IDM_RENAME (FCIDM_SHVIEW_RENAME - 0x7000)
+#define IDM_PAWSMALLER (FCIDM_SHVIEW_PAWSMALLER - 0x7000)
+#define IDM_PAWTAB (FCIDM_SHVIEW_PAWTAB - 0x7000)
+#define IDM_PAWTAGS (FCIDM_SHVIEW_PAWTAGS - 0x7000)
 #define IDM_COPYTO (FCIDM_SHVIEW_COPYTO - 0x7000)
 #define IDM_MOVETO (FCIDM_SHVIEW_MOVETO - 0x7000)
 #define MENU_SHV_FILEPROPERTIES 211

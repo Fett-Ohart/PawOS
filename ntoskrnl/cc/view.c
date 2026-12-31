@@ -227,7 +227,7 @@ quit:
          * back on the dirty list only for the RetryError() statuses, and when
          * the file could not be acquired for the flush.  Any other failure
          * means the write-behind data is LOST: the pages stay dirty in the
-         * section (MiFlushDirtySegmentRun re-marks them, and the segment
+         * section (MiFlushDirtyPages re-marks them, and the segment
          * teardown writes them back once more), but the cache manager stops
          * retrying.  Re-dirtying unconditionally turns a permanent failure --
          * STATUS_TOO_LATE from a volume fastfat has already shut down (a

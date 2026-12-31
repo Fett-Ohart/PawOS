@@ -64,6 +64,9 @@
 #define IDD_SETTINGS_DIALOG      300
 #define IDD_INSTALL_DIALOG       301
 #define IDD_DOWNLOAD_DIALOG      302
+#define IDD_LEFTOVERS            310
+#define IDC_LEFT_TEXT            1030
+#define IDC_LEFT_LIST            1031
 
 /* Menus */
 #define IDR_MAINMENU             500
@@ -242,6 +245,17 @@
 /* Generated installer */
 #define IDS_INSTGEN_CONFIRMUNINST               1000
 #define IDS_INSTGEN_CONFIRMINSTRUNAPP           1001
+
+/* PawOS: what a program left behind */
+#define IDS_LEFT_TEXT                           1010
+#define IDS_LEFT_WHAT                           1011    /* three columns */
+#define IDS_LEFT_WHERE                          1012
+#define IDS_LEFT_SIZE                           1013
+#define IDS_LEFT_PROGRAM                        1014    /* in the order of CLeftovers::CItem::KIND */
+#define IDS_LEFT_SHORTCUT                       1015
+#define IDS_LEFT_SETTINGS                       1016
+#define IDS_LEFT_REGISTRY                       1017
+#define IDS_LEFT_FAILED                         1018
 
 /* Accelerators */
 #define HOTKEYS                  715

@@ -38,6 +38,8 @@ TODO:
 #include <atlwin.h>
 #include <ui/rosctrls.h>
 #include "PawPeek.h"
+#include "PawTags.h"
+#include "PawColumns.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -277,6 +279,7 @@ private:
 
     BOOL                      m_isEditing;
     CPawPeek                  m_Peek;
+    CPawColumns               m_Columns;
     signed char               m_SpecialFolder;
     bool                      m_isFullStatusBar;
     bool                      m_ScheduledStatusbarUpdate;
@@ -378,8 +381,15 @@ public:
 
     static inline bool IsSupportedFolderViewMode(int Mode)
     {
-        return Mode >= FVM_FIRST && Mode <= FVM_DETAILS; // We don't support Tile nor Thumbstrip
+        return (Mode >= FVM_FIRST && Mode <= FVM_DETAILS) || Mode == FVM_PAWCOLUMNS; // We don't support Tile nor Thumbstrip
     }
+
+    /* PawOS: folders side by side. Not on the desktop, and not in the small windows for opening and saving */
+    BOOL MayHaveColumns() const { return !IsDesktop() && m_pCommDlgBrowser.p == NULL; }
+    void EnterColumns(IShellView *psvPrevious);
+    void ShowBesideSelection();
+    void OnSideContextMenu(CPawColumn *column, LPARAM lParam);
+    LRESULT OnPawColumns(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
 
     // *** IOleWindow methods ***
     STDMETHOD(GetWindow)(HWND *lphwnd) override;
@@ -572,6 +582,15 @@ public:
     MESSAGE_HANDLER(WM_INITMENUPOPUP, OnInitMenuPopup)
     MESSAGE_HANDLER(WM_CHANGECBCHAIN, OnChangeCBChain)
     MESSAGE_HANDLER(WM_DRAWCLIPBOARD, OnDrawClipboard)
+    MESSAGE_HANDLER(WM_HSCROLL, OnPawColumns)
+    MESSAGE_HANDLER(WM_SETCURSOR, OnPawColumns)
+    MESSAGE_HANDLER(WM_LBUTTONDOWN, OnPawColumns)
+    MESSAGE_HANDLER(WM_MOUSEMOVE, OnPawColumns)
+    MESSAGE_HANDLER(WM_LBUTTONUP, OnPawColumns)
+    MESSAGE_HANDLER(WM_CAPTURECHANGED, OnPawColumns)
+    MESSAGE_HANDLER(WM_TIMER, OnPawColumns)
+    MESSAGE_HANDLER(SHV_PAWBROWSE, OnPawColumns)
+    MESSAGE_HANDLER(SHV_PAWCHANGED, OnPawColumns)
     END_MSG_MAP()
 
     BEGIN_COM_MAP(CDefView)
@@ -886,6 +905,10 @@ BOOL CDefView::CreateList()
             break;
         case FVM_LIST:
             dwStyle |= LVS_LIST;
+            break;
+        case FVM_PAWCOLUMNS:
+            dwStyle |= LVS_REPORT | LVS_NOCOLUMNHEADER;
+            ListExStyle |= LVS_EX_FULLROWSELECT;
             break;
         default:
             dwStyle |= LVS_LIST;
@@ -1658,6 +1681,7 @@ LRESULT CDefView::OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHand
     if (!m_Destroyed)
     {
         m_Destroyed = TRUE;
+        m_Columns.Leave();
         RevokeDragDrop(m_hWnd);
         SHChangeNotifyDeregister(m_hNotify);
         m_hNotify = NULL;
@@ -1684,6 +1708,15 @@ LRESULT CDefView::OnEraseBackground(UINT uMsg, WPARAM wParam, LPARAM lParam, BOO
     /* redirect to parent */
     if (m_FolderSettings.fFlags & (FWF_DESKTOP | FWF_TRANSPARENT))
         return SendMessageW(GetParent(), WM_ERASEBKGND, wParam, lParam);
+
+    /* PawOS: the borders between the columns are the only part of this window that shows */
+    if (m_Columns.On())
+    {
+        RECT rc;
+        GetClientRect(&rc);
+        FillRect((HDC)wParam, &rc, GetSysColorBrush(COLOR_WINDOW));
+        return TRUE;
+    }
 
     bHandled = FALSE;
     return 0;
@@ -1987,6 +2020,9 @@ HRESULT CDefView::FillArrangeAsMenu(HMENU hmenuArrange)
 
 HRESULT CDefView::CheckViewMode(HMENU hmenuView)
 {
+    if (!MayHaveColumns())
+        DeleteMenu(hmenuView, FCIDM_SHVIEW_COLUMNS, MF_BYCOMMAND);
+
     if (m_FolderSettings.ViewMode >= FVM_FIRST && m_FolderSettings.ViewMode <= FVM_LAST)
     {
         UINT iItemFirst = FCIDM_SHVIEW_BIGICON;
@@ -2264,6 +2300,12 @@ LRESULT CDefView::OnContextMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &b
         return 0;
     }
 
+    if (CPawColumn *column = m_Columns.At((HWND)wParam))
+    {
+        OnSideContextMenu(column, lParam);
+        return 0;
+    }
+
     HWND hWndHdr = ListView_GetHeader(m_ListView.m_hWnd);
     RECT r;
     if (::GetWindowRect(hWndHdr, &r) && PtInRect(&r, pt) && ::IsWindowVisible(hWndHdr))
@@ -2278,7 +2320,7 @@ LRESULT CDefView::OnContextMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &b
     if (lParam != ~0) // unless app key (menu key) was pressed
     {
         LV_HITTESTINFO hittest = { pt };
-        ScreenToClient(&hittest.pt);
+        ::ScreenToClient(m_ListView, &hittest.pt);
         m_ListView.HitTest(&hittest);
 
         // Right-Clicked item is selected? If selected, no selection change.
@@ -2431,7 +2473,10 @@ LRESULT CDefView::OnSize(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled
         return 0;
 
     /* Resize the ListView to fit our window */
-    ::MoveWindow(m_ListView, 0, 0, wWidth, wHeight, TRUE);
+    if (m_Columns.On())
+        m_Columns.Layout();
+    else
+        ::MoveWindow(m_ListView, 0, 0, wWidth, wHeight, TRUE);
 
     _DoFolderViewCB(SFVM_SIZE, 0, 0);
 
@@ -2560,7 +2605,7 @@ LRESULT CDefView::OnCommand(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHand
         case FCIDM_SHVIEW_REPORTVIEW: C_ASSERT(FCIDM_SHVIEW_REPORTVIEW == 0x702C);
         case 0x702D:
         case FCIDM_SHVIEW_TILEVIEW:   C_ASSERT(FCIDM_SHVIEW_TILEVIEW == 0x702E);
-        case 0x702F:
+        case FCIDM_SHVIEW_COLUMNS:    C_ASSERT(FCIDM_SHVIEW_COLUMNS == 0x702F);
             SetCurrentViewMode(dwCmdID - FCIDM_SHVIEW_BIGICON + 1);
             break;
         case FCIDM_SHVIEW_SNAPTOGRID:
@@ -2657,6 +2702,10 @@ LRESULT CDefView::OnNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandl
 
     TRACE("%p CtlID=%u lpnmh->code=%x\n", this, CtlID, lpnmh->code);
 
+    LRESULT lColumns;
+    if (m_Columns.OnNotify(lpnmh, &lColumns))
+        return lColumns;
+
     switch (lpnmh->code)
     {
         case NM_SETFOCUS:
@@ -2670,8 +2719,29 @@ LRESULT CDefView::OnNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandl
             OnStateChange(CDBOSC_KILLFOCUS);
             break;
         case NM_CUSTOMDRAW:
+        {
             TRACE("-- NM_CUSTOMDRAW %p\n", this);
+            /* PawOS: the color tags go on top of the finished item */
+            NMCUSTOMDRAW *draw = (NMCUSTOMDRAW *)lpnmh;
+            if (lpnmh->hwndFrom != m_ListView)
+                return CDRF_DODEFAULT;
+            if (draw->dwDrawStage == CDDS_PREPAINT)
+                return PawTag_Any() ? CDRF_NOTIFYITEMDRAW : CDRF_DODEFAULT;
+            if (draw->dwDrawStage == CDDS_ITEMPREPAINT)
+                return CDRF_NOTIFYPOSTPAINT | CDRF_NOTIFYSUBITEMDRAW;
+            if (draw->dwDrawStage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM) &&
+                !(m_ListView.SendMessage(LVM_GETEXTENDEDLISTVIEWSTYLE) & LVS_EX_FULLROWSELECT))
+            {
+                /* whoever asks about items gets the whole line marked, but only the name should be */
+                if (((NMLVCUSTOMDRAW *)draw)->iSubItem == 0 && m_ListView.GetItemState((INT)draw->dwItemSpec, LVIS_SELECTED))
+                    draw->uItemState |= CDIS_SELECTED;
+                else
+                    draw->uItemState &= ~CDIS_SELECTED;
+            }
+            if (draw->dwDrawStage == CDDS_ITEMPOSTPAINT)
+                PawTag_Draw(m_ListView, draw->hdc, (INT)draw->dwItemSpec, m_pidlParent, _PidlByItem((INT)draw->dwItemSpec));
             return CDRF_DODEFAULT;
+        }
         case NM_RELEASEDCAPTURE:
             TRACE("-- NM_RELEASEDCAPTURE %p\n", this);
             break;
@@ -2768,6 +2838,7 @@ LRESULT CDefView::OnNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandl
                 _DoFolderViewCB(SFVM_SELECTIONCHANGED, NULL/* FIXME */, NULL/* FIXME */);
                 if ((lpnmlv->uNewState & LVIS_SELECTED) && !(lpnmlv->uOldState & LVIS_SELECTED))
                     PawPeek_Selected(&m_Peek, m_hWnd, m_pidlParent, _PidlByItem(lpnmlv->iItem));
+                m_Columns.SelectionChanged();
             }
             break;
         case LVN_BEGINDRAG:
@@ -2794,7 +2865,7 @@ LRESULT CDefView::OnNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandl
 
                     m_pSourceDataObject = pda;
                     m_ptFirstMousePos = params->ptAction;
-                    ClientToScreen(&m_ptFirstMousePos);
+                    m_ListView.ClientToScreen(&m_ptFirstMousePos);
                     ::ClientToListView(m_ListView, &m_ptFirstMousePos);
 
                     HIMAGELIST big_icons, small_icons;
@@ -2977,13 +3048,25 @@ LRESULT CDefView::OnChangeNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &
             break;
         case SHCNE_RENAMEFOLDER:
         case SHCNE_RENAMEITEM:
-            if (child0 && child1)
+        {
+            // PawOS: the new name can be in the list already, when the program that renamed the item
+            // also told the shell about it. Don't show it twice.
+            int iOld = child0 ? LV_FindItemByPidl(child0) : -1;
+            int iNew = child1 ? LV_FindItemByPidl(child1) : -1;
+            if (iNew >= 0 && iNew != iOld)
+            {
+                LV_UpdateItem(child1);
+                if (iOld >= 0)
+                    LV_DeleteItem(child0);
+            }
+            else if (child0 && child1)
                 LV_RenameItem(child0, child1);
             else if (child0)
                 LV_DeleteItem(child0);
             else if (child1)
                 LV_AddItem(child1);
             break;
+        }
         case SHCNE_UPDATEITEM:
             if (child0)
                 LV_UpdateItem(child0);
@@ -3153,12 +3236,35 @@ HRESULT WINAPI CDefView::TranslateAccelerator(LPMSG lpmsg)
     if (m_isEditing)
         return S_FALSE;
 
+    if (lpmsg->message == WM_LBUTTONDOWN && m_Columns.IsSecondClick(lpmsg))
+    {
+        OpenSelectedItems();
+        return S_OK;
+    }
+
+    /* The middle button opens a folder in a tab behind this one */
+    if (lpmsg->message == WM_MBUTTONUP && m_ListView && lpmsg->hwnd == m_ListView.m_hWnd && m_pShellBrowser)
+    {
+        LVHITTESTINFO hit = { { GET_X_LPARAM(lpmsg->lParam), GET_Y_LPARAM(lpmsg->lParam) } };
+        INT iItem = m_ListView.HitTest(&hit);
+        PCUITEMID_CHILD pidl = iItem >= 0 && (hit.flags & LVHT_ONITEM) ? _PidlByItem(iItem) : NULL;
+        SFGAOF folders = SFGAO_FOLDER | SFGAO_STREAM;
+        if (pidl && m_pSFParent && SUCCEEDED(m_pSFParent->GetAttributesOf(1, &pidl, &folders)) &&
+            (folders & (SFGAO_FOLDER | SFGAO_STREAM)) == SFGAO_FOLDER &&
+            PawTab_Open(m_pShellBrowser, m_pidlParent, 1, &pidl))
+        {
+            return S_OK;
+        }
+    }
+
     if (lpmsg->message == WM_KEYDOWN && m_ListView && lpmsg->hwnd == m_ListView.m_hWnd)
     {
         INT iItem = m_ListView.GetNextItem(-1, LVNI_SELECTED | LVNI_FOCUSED);
         if (iItem < 0)
             iItem = m_ListView.GetNextItem(-1, LVNI_SELECTED);
         if (PawPeek_Key(&m_Peek, m_hWnd, m_pidlParent, iItem < 0 ? NULL : _PidlByItem(iItem), lpmsg))
+            return S_OK;
+        if (m_Columns.OnKey(lpmsg, m_pSFParent, iItem < 0 ? NULL : _PidlByItem(iItem)))
             return S_OK;
     }
 
@@ -3226,6 +3332,9 @@ HRESULT WINAPI CDefView::DestroyViewWindow()
 
     /* Make absolutely sure all our UI is cleaned up */
     UIActivate(SVUIA_DEACTIVATE);
+
+    /* The lists beside go first: one of them may have the focus, and hands it to the main list */
+    m_Columns.Leave();
 
     if (m_hAccel)
     {
@@ -3406,7 +3515,7 @@ HRESULT CDefView::SaveViewState(IStream *pStream)
         HRESULT hr = MapListColumnToFolderColumn(j);
         if (SUCCEEDED(hr))
         {
-            cols.Columns[i] = MAKELONG(hr, lvc.cx);
+            cols.Columns[i] = MAKELONG(hr, m_Columns.SavedWidth(j, lvc.cx));
             cols.Count = ++i;
         }
     }
@@ -3612,8 +3721,12 @@ HRESULT STDMETHODCALLTYPE CDefView::GetCurrentViewMode(UINT *pViewMode)
 
 HRESULT STDMETHODCALLTYPE CDefView::SetCurrentViewMode(UINT ViewMode)
 {
-    DWORD dwStyle;
+    DWORD dwStyle, dwMask = LVS_TYPEMASK;
     TRACE("(%p)->(%u), stub\n", this, ViewMode);
+
+    if (ViewMode == FVM_PAWCOLUMNS && !MayHaveColumns())
+        ViewMode = FVM_LIST;
+    const BOOL bWasColumns = m_Columns.On(), bColumns = ViewMode == FVM_PAWCOLUMNS;
 
     /* It's not redundant to check FVM_AUTO because it's a (UINT)-1 */
     if (((INT)ViewMode < FVM_FIRST || (INT)ViewMode > FVM_LAST) && ((INT)ViewMode != FVM_AUTO))
@@ -3629,19 +3742,119 @@ HRESULT STDMETHODCALLTYPE CDefView::SetCurrentViewMode(UINT ViewMode)
         case FVM_SMALLICON: dwStyle = LVS_SMALLICON; break;
         case FVM_LIST:      dwStyle = LVS_LIST;      break;
         case FVM_DETAILS:   dwStyle = LVS_REPORT;    break;
+        case FVM_PAWCOLUMNS: dwStyle = LVS_REPORT;   break;
         default:
             FIXME("ViewMode %d not implemented\n", ViewMode);
             dwStyle = LVS_LIST;
             break;
     }
 
-    m_ListView.ModifyStyle(LVS_TYPEMASK, dwStyle);
+    if (bWasColumns != bColumns)
+    {
+        if (bWasColumns)
+            m_Columns.Leave();
+        dwMask |= LVS_NOCOLUMNHEADER;
+        if (bColumns || (m_FolderSettings.fFlags & FWF_NOCOLUMNHEADER))
+            dwStyle |= LVS_NOCOLUMNHEADER;
+        BOOL bFullRow = bColumns || (m_FolderSettings.fFlags & FWF_FULLROWSELECT);
+        m_ListView.SetExtendedListViewStyle(bFullRow ? LVS_EX_FULLROWSELECT : 0, LVS_EX_FULLROWSELECT);
+    }
+    m_ListView.ModifyStyle(dwMask, dwStyle);
 
     /* This will not necessarily be the actual mode set above.
        This mimics the behavior of Windows XP. */
     m_FolderSettings.ViewMode = ViewMode;
+    if (bColumns && !bWasColumns)
+    {
+        EnterColumns(NULL);
+    }
+    else if (bWasColumns && !bColumns)
+    {
+        RECT rc;
+        GetClientRect(&rc);
+        ::MoveWindow(m_ListView, 0, 0, rc.right, rc.bottom, TRUE);
+        Invalidate();
+    }
     CheckToolbar();
     return S_OK;
+}
+
+/***** PawOS: folders side by side, PawColumns.cpp *****/
+
+void CDefView::EnterColumns(IShellView *psvPrevious)
+{
+    BOOL bFirst;
+    m_Columns.Enter(m_hWnd, m_ListView, m_hWndParent, m_pidlParent);
+    CComHeapPtr<ITEMIDLIST> pidlSelect(m_Columns.TakeSelection(psvPrevious, &bFirst));
+    const UINT uFlags = SVSI_SELECT | SVSI_FOCUSED | SVSI_ENSUREVISIBLE | SVSI_DESELECTOTHERS;
+    if (pidlSelect)
+        SelectItem((PCUITEMID_CHILD)(LPITEMIDLIST)pidlSelect, uFlags);
+    else if (bFirst && m_ListView.GetItemCount())
+        SelectItem(_PidlByItem(0), uFlags);
+    ShowBesideSelection();
+}
+
+void CDefView::ShowBesideSelection()
+{
+    PCUITEMID_CHILD pidl = NULL;
+    if (m_ListView.GetSelectedCount() == 1)
+        pidl = _PidlByItem(m_ListView.GetNextItem(-1, LVNI_SELECTED));
+    m_Columns.ShowBeside(m_pSFParent, pidl);
+}
+
+LRESULT CDefView::OnPawColumns(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+{
+    LRESULT result = 0;
+    if (m_Columns.On() && uMsg == SHV_PAWBROWSE)
+    {
+        CComHeapPtr<ITEMIDLIST> pidl(m_Columns.TakeTarget());
+        CComPtr<IShellBrowser> browser(m_pShellBrowser);
+        CComPtr<IShellView> self(this);         /* this window goes away in there */
+        if (pidl && browser)
+            browser->BrowseObject(pidl, SBSP_ABSOLUTE | SBSP_SAMEBROWSER);
+        return 0;
+    }
+    if (m_Columns.On() && uMsg == WM_TIMER && wParam == PAWCOL_TIMER_BESIDE)
+    {
+        KillTimer(PAWCOL_TIMER_BESIDE);
+        ShowBesideSelection();
+        return 0;
+    }
+    bHandled = m_Columns.OnMessage(uMsg, wParam, lParam, &result);
+    return result;
+}
+
+/* The menu of a thing in one of the lists beside. Without renaming, because that needs the main list */
+void CDefView::OnSideContextMenu(CPawColumn *column, LPARAM lParam)
+{
+    POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+    LVHITTESTINFO hit = { pt };
+    ::ScreenToClient(column->List, &hit.pt);
+    PCUITEMID_CHILD pidlItem = CPawColumns::ItemOf(column, ListView_HitTest(column->List, &hit));
+    if (!pidlItem || lParam == ~0)
+        return;
+    /* the list may be filled again while the menu is open */
+    CComHeapPtr<ITEMIDLIST> pidl(ILClone(pidlItem));
+    PCUITEMID_CHILD child = (PCUITEMID_CHILD)(LPITEMIDLIST)pidl;
+    CComPtr<IShellFolder> folder(column->ShellFolder);
+    m_hContextMenu = CreatePopupMenu();
+    if (!m_hContextMenu || !pidl ||
+        FAILED(folder->GetUIObjectOf(m_hWnd, 1, &child, IID_NULL_PPV_ARG(IContextMenu, &m_pCM))))
+    {
+        if (m_hContextMenu)
+            DestroyMenu(m_hContextMenu);
+        m_hContextMenu = NULL;
+        return;
+    }
+    MenuCleanup _(m_pCM, m_hContextMenu);
+    IUnknown_SetSite(m_pCM, (IShellView *)this);
+    UINT cmf = GetContextMenuFlags(m_pShellBrowser, 0);
+    if (FAILED(m_pCM->QueryContextMenu(m_hContextMenu, 0, CONTEXT_MENU_BASE_ID, DVIDM_CONTEXTMENU_LAST, cmf)))
+        return;
+    UINT uCommand = TrackPopupMenu(m_hContextMenu, TPM_LEFTALIGN | TPM_RETURNCMD | TPM_LEFTBUTTON | TPM_RIGHTBUTTON,
+                                   pt.x, pt.y, 0, m_hWnd, NULL);
+    if (uCommand)
+        InvokeContextMenuCommand(m_pCM, MAKEINTRESOURCEA(uCommand - CONTEXT_MENU_BASE_ID), &pt);
 }
 
 HRESULT STDMETHODCALLTYPE CDefView::GetFolder(REFIID riid, void **ppv)
@@ -3847,6 +4060,7 @@ HRESULT STDMETHODCALLTYPE CDefView::CreateViewWindow3(IShellBrowser *psb, IShell
         FIXME("unsupported view flags 0x%08x\n", view_flags & ~SUPPORTED_SV3CVW3);
 
     /* Set up the member variables */
+    const BOOL bAskedColumns = mode == FVM_PAWCOLUMNS;      /* view_id can say something else below */
     m_pShellBrowser = psb;
     m_FolderSettings.ViewMode = mode;
     m_FolderSettings.fFlags = (mask & flags) & ~IGNORE_FWF;
@@ -3889,12 +4103,29 @@ HRESULT STDMETHODCALLTYPE CDefView::CreateViewWindow3(IShellBrowser *psb, IShell
     if (view_flags & SV3CVW3_FORCEFOLDERFLAGS)
         m_FolderSettings.fFlags = (mask & flags) & ~IGNORE_FWF;
 
+    /* PawOS: columns stay while going from folder to folder, whatever each of them had before */
+    FOLDERSETTINGS fsPrevious;
+    BOOL bColumns = m_FolderSettings.ViewMode == FVM_PAWCOLUMNS;
+    if (::GetPropW(m_hWndParent, PAWCOL_TABSWITCH))
+        bColumns = bAskedColumns;
+    else if (psvPrevious && SUCCEEDED(psvPrevious->GetCurrentInfo(&fsPrevious)))
+        bColumns = fsPrevious.ViewMode == FVM_PAWCOLUMNS;
+    if (!MayHaveColumns())
+        bColumns = FALSE;
+    if (bColumns)
+        m_FolderSettings.ViewMode = FVM_PAWCOLUMNS;
+    else if (m_FolderSettings.ViewMode == FVM_PAWCOLUMNS)
+        m_FolderSettings.ViewMode = requestedViewMode != FVM_PAWCOLUMNS && MayHaveColumns() ? requestedViewMode : FVM_LIST;
+
     RECT rcView = *prcView;
     Create(m_hWndParent, rcView, NULL, WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_TABSTOP, 0, 0U);
     if (m_hWnd == NULL)
         return E_FAIL;
 
     *hwnd = m_hWnd;
+
+    if (bColumns)
+        EnterColumns(psvPrevious);
 
     CheckToolbar();
 
@@ -4307,12 +4538,17 @@ HRESULT CDefView::drag_notify_subitem(DWORD grfKeyState, POINTL pt, DWORD *pdwEf
     // Map from global to client coordinates and query the index of the
     // listview-item, which is currently under the mouse cursor.
     LVHITTESTINFO htinfo = {{pt.x, pt.y}, LVHT_ONITEM};
-    ScreenToClient(&htinfo.pt);
+    ::ScreenToClient(m_ListView, &htinfo.pt);
     lResult = m_ListView.HitTest(&htinfo);
+
+    /* PawOS: over one of the lists beside this one? Then the number is below -1 */
+    const INT iBeside = m_Columns.DropPlace({ pt.x, pt.y });
+    if (iBeside)
+        lResult = iBeside;
 
     /* Send WM_*SCROLL messages every 250 ms during drag-scrolling */
     ::GetClientRect(m_ListView, &clientRect);
-    if (htinfo.pt.x == m_ptLastMousePos.x && htinfo.pt.y == m_ptLastMousePos.y &&
+    if (!iBeside && htinfo.pt.x == m_ptLastMousePos.x && htinfo.pt.y == m_ptLastMousePos.y &&
             (htinfo.pt.x < SCROLLAREAWIDTH || htinfo.pt.x > clientRect.right - SCROLLAREAWIDTH ||
              htinfo.pt.y < SCROLLAREAWIDTH || htinfo.pt.y > clientRect.bottom - SCROLLAREAWIDTH))
     {
@@ -4342,7 +4578,7 @@ HRESULT CDefView::drag_notify_subitem(DWORD grfKeyState, POINTL pt, DWORD *pdwEf
     ::ClientToListView(m_ListView, &m_ptLastMousePos);
 
     /* We need to check if we drag the selection over itself */
-    if (lResult != -1 && m_pSourceDataObject.p != NULL)
+    if (lResult >= 0 && m_pSourceDataObject.p != NULL)
     {
         PCUITEMID_CHILD pidl = _PidlByItem(lResult);
 
@@ -4364,7 +4600,7 @@ HRESULT CDefView::drag_notify_subitem(DWORD grfKeyState, POINTL pt, DWORD *pdwEf
     // We've left the previous sub-item, notify it via DragLeave and release it
     if (m_pCurDropTarget)
     {
-        PCUITEMID_CHILD pidl = _PidlByItem(m_iDragOverItem);
+        PCUITEMID_CHILD pidl = m_iDragOverItem < 0 ? NULL : _PidlByItem(m_iDragOverItem);
         if (pidl)
             SelectItem(pidl, 0);
 
@@ -4373,8 +4609,13 @@ HRESULT CDefView::drag_notify_subitem(DWORD grfKeyState, POINTL pt, DWORD *pdwEf
     }
 
     m_iDragOverItem = lResult;
+    m_Columns.DropMark(iBeside);
 
-    if (lResult == -1)
+    if (iBeside)
+    {
+        hr = m_Columns.DropTarget(iBeside, &m_pCurDropTarget);
+    }
+    else if (lResult == -1)
     {
         // We are not above one of the listview's subitems. Bind to the
         // parent folder's DropTarget interface.
@@ -4390,7 +4631,8 @@ HRESULT CDefView::drag_notify_subitem(DWORD grfKeyState, POINTL pt, DWORD *pdwEf
         hr = m_pSFParent->GetUIObjectOf(m_ListView, 1, &pidl, IID_NULL_PPV_ARG(IDropTarget, &m_pCurDropTarget));
     }
 
-    IUnknown_SetSite(m_pCurDropTarget, (IShellView *)this);
+    if (m_pCurDropTarget)
+        IUnknown_SetSite(m_pCurDropTarget, (IShellView *)this);
 
     // If anything failed, m_pCurDropTarget should be NULL now, which ought to be a save state
     if (FAILED(hr))
@@ -4399,7 +4641,7 @@ HRESULT CDefView::drag_notify_subitem(DWORD grfKeyState, POINTL pt, DWORD *pdwEf
         return hr;
     }
 
-    if (m_iDragOverItem != -1)
+    if (m_iDragOverItem >= 0)
     {
         SelectItem(m_iDragOverItem, SVSI_SELECT);
     }
@@ -4438,6 +4680,9 @@ HRESULT WINAPI CDefView::DragOver(DWORD grfKeyState, POINTL pt, DWORD *pdwEffect
 HRESULT WINAPI CDefView::DragLeave()
 {
     ImageList_DragLeave(m_hWnd);
+    m_Columns.DropMark(0);
+    if (m_Columns.On())
+        Invalidate();       /* the picture of the dragged item leaves crumbs between the lists */
 
     if (m_pCurDropTarget)
     {
@@ -4643,6 +4888,9 @@ HRESULT WINAPI CDefView::Drop(IDataObject* pDataObject, DWORD grfKeyState, POINT
 {
     ImageList_DragLeave(m_hWnd);
     ImageList_EndDrag();
+    m_Columns.DropMark(0);
+    if (m_Columns.On())
+        Invalidate();       /* the picture of the dragged item leaves crumbs between the lists */
 
     if ((IsDropOnSource(NULL) == S_OK) &&
         (*pdwEffect & DROPEFFECT_MOVE) &&

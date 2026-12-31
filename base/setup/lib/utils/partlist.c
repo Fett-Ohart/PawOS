@@ -9,11 +9,15 @@
 #include "precomp.h"
 #include <ntddscsi.h>
 #include <mountdev.h> // For IOCTL_MOUNTDEV_QUERY_DEVICE_NAME
+#include <initguid.h>
+#include <diskguid.h>
 
 #include "partlist.h"
 #include "volutil.h"
 #include "fsrec.h" // For FileSystemToMBRPartitionType()
 #include "devutils.h"
+#include "setuplib.h"
+#include <driveteam/driveteam.h>
 
 #include "registry.h"
 
@@ -28,6 +32,13 @@ typedef struct _REG_DISK_MOUNT_INFO
     ULONG Signature;
     ULONGLONG StartingOffset;
 } REG_DISK_MOUNT_INFO, *PREG_DISK_MOUNT_INFO;
+
+/* The same for GPT disks, see BASIC_VOLUME_UNIQUE_ID in partmgr */
+typedef struct _REG_GPT_MOUNT_INFO
+{
+    UCHAR Signature[8]; // "DMIO:ID:"
+    GUID PartitionId;
+} REG_GPT_MOUNT_INFO, *PREG_GPT_MOUNT_INFO;
 #include <poppack.h>
 
 
@@ -102,6 +113,165 @@ RoundingDivide(
 }
 
 
+/* GPT SUPPORT **************************************************************/
+
+/**
+ * @brief
+ * Tells how this computer was started. EFI firmware starts from GPT disks with
+ * an EFI system partition; a BIOS starts from the active partition of MBR disks.
+ **/
+BOOLEAN
+NTAPI
+IsEfiFirmware(VOID)
+{
+    static LONG IsEfi = -1;
+    WCHAR KeyName[100];
+    WCHAR Buffer[40];
+    UNICODE_STRING Identifier;
+    RTL_QUERY_REGISTRY_TABLE QueryTable[2];
+    NTSTATUS Status;
+    ULONG i;
+
+    if (IsEfi != -1)
+        return !!IsEfi;
+
+    /* The EFI version of the boot loader leaves its mark in the hardware tree */
+    IsEfi = 0;
+    for (i = 0; ; ++i)
+    {
+        RtlStringCchPrintfW(KeyName, _countof(KeyName),
+                            L"\\Registry\\Machine\\HARDWARE\\DESCRIPTION\\System\\MultifunctionAdapter\\%lu", i);
+
+        RtlInitEmptyUnicodeString(&Identifier, Buffer, sizeof(Buffer));
+        RtlZeroMemory(QueryTable, sizeof(QueryTable));
+        QueryTable[0].Name = L"Identifier";
+        QueryTable[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
+        QueryTable[0].EntryContext = &Identifier;
+
+        Status = RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, KeyName, QueryTable, NULL, NULL);
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND)
+        {
+            /* Neither the key nor its value: no more adapters, unless only the value misses */
+            if (!NT_SUCCESS(RtlCheckRegistryKey(RTL_REGISTRY_ABSOLUTE, KeyName)))
+                break;
+            continue;
+        }
+        if (NT_SUCCESS(Status) && Identifier.Length >= 4 * sizeof(WCHAR) &&
+            _wcsnicmp(Identifier.Buffer, L"UEFI", 4) == 0)
+        {
+            IsEfi = 1;
+            break;
+        }
+    }
+
+    DPRINT1("This computer was started by %s\n", IsEfi ? "EFI firmware" : "a BIOS");
+    return !!IsEfi;
+}
+
+BOOLEAN
+IsEfiSystemPartition(
+    _In_ PPARTENTRY PartEntry)
+{
+    return (PartEntry->IsPartitioned &&
+            PartEntry->DiskEntry->DiskStyle == PARTITION_STYLE_GPT &&
+            IsEqualGUID(&PartEntry->Gpt.PartitionType, &PARTITION_SYSTEM_GUID));
+}
+
+/**
+ * @brief
+ * The MBR partition type closest in meaning to a GPT one. The only ones that
+ * matter to us are those for data; the rest is somebody else's housekeeping
+ * and is shown but never mounted.
+ **/
+static
+UCHAR
+GptTypeToMBRPartitionType(
+    _In_ const GUID* Type)
+{
+    if (IsEqualGUID(Type, &PARTITION_ENTRY_UNUSED_GUID))
+        return PARTITION_ENTRY_UNUSED;
+    if (IsEqualGUID(Type, &PARTITION_BASIC_DATA_GUID))
+        return PARTITION_IFS;
+    if (IsEqualGUID(Type, &PARTITION_SYSTEM_GUID))
+        return PARTITION_EFI_SYSTEM;
+    return EFI_PMBR_OSTYPE_EFI;
+}
+
+/* Make a random GUID (version 4) */
+static
+VOID
+CreateRandomGuid(
+    _Out_ GUID* Guid)
+{
+    static ULONG Seed = 0;
+    LARGE_INTEGER Time, Counter;
+    PULONG Data = (PULONG)Guid;
+    ULONG i;
+
+    for (i = 0; i < sizeof(*Guid) / sizeof(ULONG); i++)
+    {
+        /* RtlRandomEx() only gives 31 bits, and its seed alone is guessable */
+        NtQuerySystemTime(&Time);
+        NtQueryPerformanceCounter(&Counter, NULL);
+        Seed ^= Time.LowPart ^ (Time.HighPart << 16) ^ (Counter.LowPart * 2654435761UL);
+        Data[i] = RtlRandomEx(&Seed) ^ (RtlRandomEx(&Seed) << 1) ^ (Counter.LowPart << 11);
+    }
+
+    Guid->Data3 = (Guid->Data3 & 0x0FFF) | 0x4000;
+    Guid->Data4[0] = (Guid->Data4[0] & 0x3F) | 0x80;
+}
+
+/**
+ * @brief
+ * The first sector past the space of a disk that partitions can use.
+ **/
+static
+ULONGLONG
+GetDiskEndSector(
+    _In_ PDISKENTRY DiskEntry)
+{
+    if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
+        return min(DiskEntry->SectorCount.QuadPart, DiskEntry->GptEndSector);
+
+    /* The MBR has 32 bits for sector numbers. With the usual 512-byte sectors
+     * that is 2 TB. Going past it would silently write to the wrong place. */
+    return min(DiskEntry->SectorCount.QuadPart, 0xFFFFFFFFULL);
+}
+
+/**
+ * @brief
+ * Choose how to partition a disk that has no partitions (anymore):
+ * the way the firmware of this computer can start from.
+ **/
+static
+VOID
+SetEmptyDiskStyle(
+    _Inout_ PDISKENTRY DiskEntry)
+{
+    if (IsEfiFirmware())
+    {
+        if (DiskEntry->DiskStyle != PARTITION_STYLE_GPT || DiskEntry->OnDiskStyle != PARTITION_STYLE_GPT)
+        {
+            CreateRandomGuid(&DiskEntry->GptDiskId);
+
+            /* The end of the disk holds a copy of the table: its header and 128
+             * entries of 128 bytes, on sectors that can be 512 bytes or larger */
+            DiskEntry->GptEndSector = DiskEntry->SectorCount.QuadPart - 1
+                - (GPT_MAX_PARTITIONS * 128 / DiskEntry->BytesPerSector);
+        }
+        DiskEntry->DiskStyle = PARTITION_STYLE_GPT;
+    }
+    else if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
+    {
+        DiskEntry->DiskStyle = PARTITION_STYLE_MBR;
+    }
+
+    /* Partitions on whole megabytes: right for SSDs and
+     * for disks with 4096-byte sectors, and what everybody does now */
+    DiskEntry->SectorAlignment = (1024 * 1024) / DiskEntry->BytesPerSector;
+}
+
+
 static
 VOID
 GetDriverName(
@@ -135,6 +305,39 @@ GetDriverName(
     }
 }
 
+static BOOLEAN
+IsTeamBootPartition(
+    _In_ PPARTENTRY PartEntry)
+{
+    PLIST_ENTRY Next = PartEntry->ListEntry.Flink;
+
+    return PartEntry->BootIndicator && PartEntry->PartitionType == PARTITION_FAT32_XINT13 &&
+           Next != &PartEntry->DiskEntry->PrimaryPartListHead &&
+           IsTeamPartition(CONTAINING_RECORD(Next, PARTENTRY, ListEntry));
+}
+
+/* Whether an earlier partition in the list belongs to the same team of drives */
+static BOOLEAN
+IsLaterTeamPartition(
+    _In_ PPARTLIST List,
+    _In_ PPARTENTRY PartEntry)
+{
+    PLIST_ENTRY Entry;
+    PVOLENTRY Volume;
+
+    if (!IsTeamPartition(PartEntry))
+        return FALSE;
+
+    for (Entry = List->VolumesList.Flink; Entry != &PartEntry->Volume->ListEntry; Entry = Entry->Flink)
+    {
+        Volume = CONTAINING_RECORD(Entry, VOLENTRY, ListEntry);
+        if (_wcsicmp(Volume->Info.DeviceName, PartEntry->Volume->Info.DeviceName) == 0)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
 static
 VOID
 AssignDriveLetters(
@@ -165,6 +368,18 @@ AssignDriveLetters(
                 continue;
             PartEntry->Volume->Info.DriveLetter = UNICODE_NULL;
 
+            /* The EFI system partition stays out of sight */
+            if (IsEfiSystemPartition(PartEntry))
+                continue;
+
+            /* Nor should the small partitions that start a team of drives have one */
+            if (IsTeamBootPartition(PartEntry))
+                continue;
+
+            /* A team of drives is one drive, with one letter */
+            if (IsLaterTeamPartition(List, PartEntry))
+                continue;
+
             if (PartEntry->IsPartitioned &&
                 !IsContainerPartition(PartEntry->PartitionType) &&
                 (IsRecognizedPartition(PartEntry->PartitionType) ||
@@ -192,6 +407,10 @@ AssignDriveLetters(
             if (!PartEntry->Volume)
                 continue;
             PartEntry->Volume->Info.DriveLetter = UNICODE_NULL;
+
+            /* A team of drives is one drive, with one letter */
+            if (IsLaterTeamPartition(List, PartEntry))
+                continue;
 
             if (PartEntry->IsPartitioned &&
                 (IsRecognizedPartition(PartEntry->PartitionType) ||
@@ -850,7 +1069,20 @@ InitializePartitionEntry(
     PartEntry->IsPartitioned = TRUE;
 
     PartEntry->BootIndicator = FALSE;
-    if (PartitionInfo)
+    if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
+    {
+        BOOLEAN isSystem = ((UCHAR)PartitionInfo == PARTITION_EFI_SYSTEM);
+
+        ASSERT(!isContainer);
+        PartEntry->Gpt.PartitionType = (isSystem ? PARTITION_SYSTEM_GUID : PARTITION_BASIC_DATA_GUID);
+        PartEntry->Gpt.Attributes = 0;
+        CreateRandomGuid(&PartEntry->Gpt.PartitionId);
+        RtlZeroMemory(PartEntry->Gpt.Name, sizeof(PartEntry->Gpt.Name));
+        RtlStringCchCopyW(PartEntry->Gpt.Name, _countof(PartEntry->Gpt.Name),
+                          isSystem ? L"EFI system partition" : L"Basic data partition");
+        PartEntry->PartitionType = GptTypeToMBRPartitionType(&PartEntry->Gpt.PartitionType);
+    }
+    else if (PartitionInfo)
     {
         if (!isContainer)
         {
@@ -876,7 +1108,6 @@ InitializePartitionEntry(
     }
     else
     {
-// FIXME: Use FileSystemToMBRPartitionType() only for MBR, otherwise use PARTITION_BASIC_DATA_GUID.
         ASSERT(!isContainer);
         PartEntry->PartitionType = FileSystemToMBRPartitionType(L"RAW",
                                                                 PartEntry->StartSector.QuadPart,
@@ -895,6 +1126,76 @@ InitializePartitionEntry(
     DPRINT1("Total Sectors: %I64u\n", PartEntry->SectorCount.QuadPart);
 
     return TRUE;
+}
+
+/**
+ * @brief
+ * Find the device of a partition by where the partition is on the disk.
+ *
+ * The numbers in a partition table count its entries. The numbers in device
+ * names don't always agree with them: a partition keeps its device as long as
+ * it exists, whereas its place in the table moves when others come and go.
+ * Trusting the table means formatting the wrong partition some day.
+ **/
+static
+BOOLEAN
+FindPartitionDevice(
+    _Inout_ PPARTENTRY PartEntry)
+{
+    WCHAR Buffer[MAX_PATH];
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK Iosb;
+    PARTITION_INFORMATION_EX PartitionInfo;
+    HANDLE FileHandle;
+    NTSTATUS Status;
+    ULONG Number;
+
+    /* Containers have no device */
+    if (IsContainerPartition(PartEntry->PartitionType))
+        return TRUE;
+
+    for (Number = 1; Number <= GPT_MAX_PARTITIONS + 4; Number++)
+    {
+        RtlStringCchPrintfW(Buffer, _countof(Buffer),
+                            L"\\Device\\Harddisk%lu\\Partition%lu",
+                            PartEntry->DiskEntry->DiskNumber, Number);
+        RtlInitUnicodeString(&Name, Buffer);
+        InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+        Status = NtOpenFile(&FileHandle,
+                            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                            &ObjectAttributes,
+                            &Iosb,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            FILE_SYNCHRONOUS_IO_NONALERT);
+        if (!NT_SUCCESS(Status))
+            continue;
+
+        Status = NtDeviceIoControlFile(FileHandle,
+                                       NULL, NULL, NULL,
+                                       &Iosb,
+                                       IOCTL_DISK_GET_PARTITION_INFO_EX,
+                                       NULL, 0,
+                                       &PartitionInfo, sizeof(PartitionInfo));
+        NtClose(FileHandle);
+
+        if (NT_SUCCESS(Status) &&
+            (ULONGLONG)PartitionInfo.StartingOffset.QuadPart == GetPartEntryOffsetInBytes(PartEntry) &&
+            (ULONGLONG)PartitionInfo.PartitionLength.QuadPart == GetPartEntrySizeInBytes(PartEntry))
+        {
+            if (PartEntry->PartitionNumber != Number)
+            {
+                DPRINT1("Disk %lu: entry %lu of the partition table is device %lu\n",
+                        PartEntry->DiskEntry->DiskNumber, PartEntry->PartitionNumber, Number);
+            }
+            PartEntry->PartitionNumber = Number;
+            return TRUE;
+        }
+    }
+
+    DPRINT1("Disk %lu: no device for the partition at sector %I64u\n",
+            PartEntry->DiskEntry->DiskNumber, PartEntry->StartSector.QuadPart);
+    return FALSE;
 }
 
 static
@@ -980,6 +1281,23 @@ InitVolumeDeviceName(
                                    IOCTL_MOUNTDEV_QUERY_DEVICE_NAME,
                                    NULL, 0,
                                    &DeviceName, sizeof(DeviceName));
+
+    /* A partition that belongs to a team of drives has its files on the team */
+    if (NT_SUCCESS(Status))
+    {
+        WCHAR TeamName[DRIVETEAM_NAME_LENGTH];
+        HANDLE TeamHandle;
+
+        if (DriveTeamOfPartition(VolumeHandle, TeamName) &&
+            NT_SUCCESS(pOpenDevice(TeamName, &TeamHandle)))
+        {
+            NtClose(TeamHandle);
+            NtClose(VolumeHandle);
+            return RtlStringCchCopyW(Volume->Info.DeviceName,
+                                     _countof(Volume->Info.DeviceName),
+                                     TeamName);
+        }
+    }
     NtClose(VolumeHandle);
 
     // NOTE: If a memory allocation were needed, Status would be
@@ -1042,18 +1360,33 @@ InitVolume(
     return Volume;
 }
 
+/* PartitionInfoEx is given for partitions on GPT disks only */
 static
 VOID
 AddPartitionToDisk(
     IN ULONG DiskNumber,
     IN PDISKENTRY DiskEntry,
     IN ULONG PartitionIndex,
-    IN BOOLEAN LogicalPartition)
+    IN BOOLEAN LogicalPartition,
+    IN PPARTITION_INFORMATION_EX PartitionInfoEx OPTIONAL)
 {
+    PARTITION_INFORMATION GptInfo;
     PPARTITION_INFORMATION PartitionInfo;
     PPARTENTRY PartEntry;
 
-    PartitionInfo = &DiskEntry->LayoutBuffer->PartitionEntry[PartitionIndex];
+    if (PartitionInfoEx)
+    {
+        RtlZeroMemory(&GptInfo, sizeof(GptInfo));
+        GptInfo.StartingOffset = PartitionInfoEx->StartingOffset;
+        GptInfo.PartitionLength = PartitionInfoEx->PartitionLength;
+        GptInfo.PartitionNumber = PartitionInfoEx->PartitionNumber;
+        GptInfo.PartitionType = GptTypeToMBRPartitionType(&PartitionInfoEx->Gpt.PartitionType);
+        PartitionInfo = &GptInfo;
+    }
+    else
+    {
+        PartitionInfo = &DiskEntry->LayoutBuffer->PartitionEntry[PartitionIndex];
+    }
 
     /* Ignore empty partitions */
     if (PartitionInfo->PartitionType == PARTITION_ENTRY_UNUSED)
@@ -1074,12 +1407,21 @@ AddPartitionToDisk(
 
     PartEntry->BootIndicator = PartitionInfo->BootIndicator;
     PartEntry->PartitionType = PartitionInfo->PartitionType;
+    if (PartitionInfoEx)
+    {
+        PartEntry->Gpt.PartitionType = PartitionInfoEx->Gpt.PartitionType;
+        PartEntry->Gpt.PartitionId = PartitionInfoEx->Gpt.PartitionId;
+        PartEntry->Gpt.Attributes = PartitionInfoEx->Gpt.Attributes;
+        C_ASSERT(sizeof(PartEntry->Gpt.Name) == sizeof(PartitionInfoEx->Gpt.Name));
+        RtlCopyMemory(PartEntry->Gpt.Name, PartitionInfoEx->Gpt.Name, sizeof(PartEntry->Gpt.Name));
+    }
 
     PartEntry->LogicalPartition = LogicalPartition;
     PartEntry->IsPartitioned = TRUE;
     PartEntry->OnDiskPartitionNumber = PartitionInfo->PartitionNumber;
     PartEntry->PartitionNumber = PartitionInfo->PartitionNumber;
     PartEntry->PartitionIndex = PartitionIndex;
+    FindPartitionDevice(PartEntry);
     InitPartitionDeviceName(PartEntry);
 
     /* No volume initially */
@@ -1091,7 +1433,8 @@ AddPartitionToDisk(
             DiskEntry->ExtendedPartition = PartEntry;
     }
     else if (IsRecognizedPartition(PartEntry->PartitionType) || // PartitionInfo->RecognizedPartition
-             IsOEMPartition(PartEntry->PartitionType))
+             IsOEMPartition(PartEntry->PartitionType) ||
+             IsEfiSystemPartition(PartEntry))
     {
         PVOLENTRY Volume;
         NTSTATUS Status;
@@ -1165,6 +1508,7 @@ ScanForUnpartitionedDiskSpace(
     PPARTENTRY PartEntry;
     PPARTENTRY NewPartEntry;
     PLIST_ENTRY Entry;
+    ULONGLONG EndSector = GetDiskEndSector(DiskEntry);
 
     DPRINT("ScanForUnpartitionedDiskSpace()\n");
 
@@ -1178,7 +1522,7 @@ ScanForUnpartitionedDiskSpace(
             StartSector = 2048ULL;
         else
             StartSector = (ULONGLONG)DiskEntry->SectorAlignment;
-        SectorCount = AlignDown(DiskEntry->SectorCount.QuadPart, DiskEntry->SectorAlignment) - StartSector;
+        SectorCount = AlignDown(EndSector, DiskEntry->SectorAlignment) - StartSector;
 
         NewPartEntry = CreateInsertBlankRegion(DiskEntry,
                                                &DiskEntry->PrimaryPartListHead,
@@ -1238,9 +1582,9 @@ ScanForUnpartitionedDiskSpace(
     }
 
     /* Check for trailing unpartitioned disk space */
-    if ((LastStartSector + LastSectorCount) < DiskEntry->SectorCount.QuadPart)
+    if ((LastStartSector + LastSectorCount) < EndSector)
     {
-        LastUnusedSectorCount = AlignDown(DiskEntry->SectorCount.QuadPart - (LastStartSector + LastSectorCount), DiskEntry->SectorAlignment);
+        LastUnusedSectorCount = AlignDown(EndSector - (LastStartSector + LastSectorCount), DiskEntry->SectorAlignment);
 
         if (LastUnusedSectorCount >= (ULONGLONG)DiskEntry->SectorAlignment)
         {
@@ -1361,11 +1705,9 @@ SetDiskSignature(
     PDISKENTRY DiskEntry2;
     PUCHAR Buffer;
 
+    /* GPT disks have a GUID instead */
     if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
-    {
-        DPRINT("GPT-partitioned disk detected, not currently supported by SETUP!\n");
         return;
-    }
 
     Buffer = (PUCHAR)&DiskEntry->LayoutBuffer->Signature;
 
@@ -1395,11 +1737,8 @@ SetDiskSignature(
         {
             DiskEntry2 = CONTAINING_RECORD(Entry2, DISKENTRY, ListEntry);
 
-            if (DiskEntry2->DiskStyle == PARTITION_STYLE_GPT)
-            {
-                DPRINT("GPT-partitioned disk detected, not currently supported by SETUP!\n");
+            if (DiskEntry2->DiskStyle == PARTITION_STYLE_GPT || !DiskEntry2->LayoutBuffer)
                 continue;
-            }
 
             if (DiskEntry != DiskEntry2 &&
                 DiskEntry->LayoutBuffer->Signature == DiskEntry2->LayoutBuffer->Signature)
@@ -1428,7 +1767,6 @@ UpdateDiskSignatures(
 
         if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
         {
-            DPRINT("GPT-partitioned disk detected, not currently supported by SETUP!\n");
             continue;
         }
 
@@ -1438,6 +1776,60 @@ UpdateDiskSignatures(
             SetDiskSignature(List, DiskEntry);
             DiskEntry->LayoutBuffer->PartitionEntry[0].RewritePartition = TRUE;
         }
+    }
+}
+
+/*
+ * The BIOS disks are recognized by what their first sector held when the computer started.
+ * A disk that got a new partition table since then (a new team of drives, for example)
+ * doesn't match any more. If just as many are left over on both sides, they belong together
+ * in the order they come.
+ */
+static
+VOID
+MatchChangedDisks(
+    _Inout_ PPARTLIST List)
+{
+    PLIST_ENTRY DiskLink, BiosLink;
+    PBIOSDISKENTRY BiosDiskEntry;
+    PDISKENTRY DiskEntry;
+    LONG Difference = 0;
+
+    for (DiskLink = List->DiskListHead.Flink; DiskLink != &List->DiskListHead; DiskLink = DiskLink->Flink)
+    {
+        if (!CONTAINING_RECORD(DiskLink, DISKENTRY, ListEntry)->BiosFound)
+            ++Difference;
+    }
+    if (Difference == 0)
+        return;
+
+    for (BiosLink = List->BiosDiskListHead.Flink; BiosLink != &List->BiosDiskListHead; BiosLink = BiosLink->Flink)
+    {
+        if (!CONTAINING_RECORD(BiosLink, BIOSDISKENTRY, ListEntry)->DiskEntry)
+            --Difference;
+    }
+    if (Difference != 0)
+        return;
+
+    BiosLink = List->BiosDiskListHead.Flink;
+    for (DiskLink = List->DiskListHead.Flink; DiskLink != &List->DiskListHead; DiskLink = DiskLink->Flink)
+    {
+        DiskEntry = CONTAINING_RECORD(DiskLink, DISKENTRY, ListEntry);
+        if (DiskEntry->BiosFound)
+            continue;
+
+        while (CONTAINING_RECORD(BiosLink, BIOSDISKENTRY, ListEntry)->DiskEntry)
+            BiosLink = BiosLink->Flink;
+        BiosDiskEntry = CONTAINING_RECORD(BiosLink, BIOSDISKENTRY, ListEntry);
+
+        DPRINT1("Disk %lu has changed since the start, taking it for BIOS disk %lu\n",
+                DiskEntry->DiskNumber, BiosDiskEntry->DiskNumber);
+        DiskEntry->HwAdapterNumber = BiosDiskEntry->AdapterNumber;
+        DiskEntry->HwControllerNumber = BiosDiskEntry->ControllerNumber;
+        DiskEntry->HwDiskNumber = BiosDiskEntry->DiskNumber;
+        DiskEntry->HwFixedDiskNumber = (DiskEntry->MediaType == RemovableMedia ? 0 : BiosDiskEntry->DiskNumber);
+        DiskEntry->BiosFound = TRUE;
+        BiosDiskEntry->DiskEntry = DiskEntry;
     }
 }
 
@@ -1500,6 +1892,71 @@ UpdateHwDiskNumbers(
             DPRINT1("BIOS disk %lu is not recognized by NTOS!\n", BiosDiskEntry->DiskNumber);
         }
     }
+}
+
+/**
+ * @brief
+ * Read the partitions of a GPT disk.
+ **/
+static
+VOID
+AddGptPartitionsToDisk(
+    _In_ HANDLE FileHandle,
+    _In_ ULONG DiskNumber,
+    _Inout_ PDISKENTRY DiskEntry)
+{
+    PDRIVE_LAYOUT_INFORMATION_EX Layout;
+    ULONG LayoutSize = PAGE_SIZE;
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status;
+    ULONG i;
+
+    for (;;)
+    {
+        Layout = RtlAllocateHeap(ProcessHeap, HEAP_ZERO_MEMORY, LayoutSize);
+        if (!Layout)
+            return;
+
+        Status = NtDeviceIoControlFile(FileHandle,
+                                       NULL, NULL, NULL,
+                                       &Iosb,
+                                       IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
+                                       NULL, 0,
+                                       Layout, LayoutSize);
+        if (NT_SUCCESS(Status))
+            break;
+
+        RtlFreeHeap(ProcessHeap, 0, Layout);
+        if (Status != STATUS_BUFFER_TOO_SMALL || LayoutSize > 1024 * 1024)
+        {
+            /* Show the disk but nothing on it, so that nobody can touch it */
+            DPRINT1("Disk %lu: unreadable GPT, Status 0x%08lx\n", DiskNumber, Status);
+            return;
+        }
+        LayoutSize *= 2;
+    }
+
+    if (Layout->PartitionStyle != PARTITION_STYLE_GPT)
+    {
+        DPRINT1("Disk %lu: damaged GPT, leaving this disk alone\n", DiskNumber);
+        RtlFreeHeap(ProcessHeap, 0, Layout);
+        return;
+    }
+
+    DiskEntry->GptDiskId = Layout->Gpt.DiskId;
+    DiskEntry->GptEndSector = (Layout->Gpt.StartingUsableOffset.QuadPart +
+                               Layout->Gpt.UsableLength.QuadPart) / DiskEntry->BytesPerSector;
+    DiskEntry->SectorAlignment = (1024 * 1024) / DiskEntry->BytesPerSector;
+
+    DPRINT1("Disk %lu: GPT with %lu partitions\n", DiskNumber, Layout->PartitionCount);
+    for (i = 0; i < Layout->PartitionCount; i++)
+        AddPartitionToDisk(DiskNumber, DiskEntry, i, FALSE, &Layout->PartitionEntry[i]);
+    RtlFreeHeap(ProcessHeap, 0, Layout);
+
+    if (IsListEmpty(&DiskEntry->PrimaryPartListHead))
+        SetEmptyDiskStyle(DiskEntry);
+
+    ScanForUnpartitionedDiskSpace(DiskEntry);
 }
 
 static
@@ -1684,6 +2141,8 @@ AddDiskToList(
         DiskEntry->DiskStyle = PARTITION_STYLE_MBR;
     }
 
+    DiskEntry->OnDiskStyle = DiskEntry->DiskStyle;
+
     /* Free the MBR sector buffer */
     RtlFreeHeap(ProcessHeap, 0, Mbr);
 
@@ -1730,6 +2189,15 @@ AddDiskToList(
                 DPRINT1("Disk %lu of identifier '%S' has already been found?!\n", DiskNumber, Identifier);
             }
         }
+    }
+
+    if (!DiskEntry->BiosFound && IsEfiFirmware())
+    {
+        /* EFI firmware doesn't tell us which disks it knows, but it knows them all.
+         * Our boot loader always calls the disk it was started from number 0. */
+        DiskEntry->BiosFound = TRUE;
+        DiskEntry->HwDiskNumber = DiskNumber;
+        DiskEntry->HwFixedDiskNumber = 0;
     }
 
     if (!DiskEntry->BiosFound)
@@ -1790,13 +2258,9 @@ AddDiskToList(
      * We now retrieve the disk partition layout
      */
 
-    /*
-     * Stop there now if the disk is GPT-partitioned,
-     * since we currently do not support such disks.
-     */
     if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
     {
-        DPRINT1("GPT-partitioned disk detected, not currently supported by SETUP!\n");
+        AddGptPartitionsToDisk(FileHandle, DiskNumber, DiskEntry);
         return;
     }
 
@@ -1889,20 +2353,26 @@ AddDiskToList(
         {
             DiskEntry->LayoutBuffer->PartitionEntry[i].RewritePartition = TRUE;
         }
+
+        SetEmptyDiskStyle(DiskEntry);
     }
     else
     {
         /* Enumerate and add the first four primary partitions */
         for (i = 0; i < 4; i++)
         {
-            AddPartitionToDisk(DiskNumber, DiskEntry, i, FALSE);
+            AddPartitionToDisk(DiskNumber, DiskEntry, i, FALSE, NULL);
         }
 
         /* Enumerate and add the remaining partitions as logical ones */
         for (i = 4; i < DiskEntry->LayoutBuffer->PartitionCount; i += 4)
         {
-            AddPartitionToDisk(DiskNumber, DiskEntry, i, TRUE);
+            AddPartitionToDisk(DiskNumber, DiskEntry, i, TRUE, NULL);
         }
+
+        /* A table with nothing in it */
+        if (IsListEmpty(&DiskEntry->PrimaryPartListHead))
+            SetEmptyDiskStyle(DiskEntry);
     }
 
     ScanForUnpartitionedDiskSpace(DiskEntry);
@@ -1952,11 +2422,6 @@ GetSystemDisk(
         return NULL;
     }
 
-    if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
-    {
-        DPRINT1("System disk -- GPT-partitioned disk detected, not currently supported by SETUP!\n");
-    }
-
     return DiskEntry;
 }
 
@@ -1969,7 +2434,8 @@ BOOLEAN
 IsPartitionActive(
     IN PPARTENTRY PartEntry)
 {
-    // TODO: Support for GPT disks!
+    if (PartEntry->DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
+        return IsEfiSystemPartition(PartEntry);
 
     if (IsContainerPartition(PartEntry->PartitionType))
         return FALSE;
@@ -1987,7 +2453,6 @@ IsPartitionActive(
     return FALSE;
 }
 
-static
 PPARTENTRY
 GetActiveDiskPartition(
     IN PDISKENTRY DiskEntry)
@@ -2004,12 +2469,6 @@ GetActiveDiskPartition(
     /* Check for empty partition list */
     if (IsListEmpty(&DiskEntry->PrimaryPartListHead))
         return NULL;
-
-    if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
-    {
-        DPRINT1("GPT-partitioned disk detected, not currently supported by SETUP!\n");
-        return NULL;
-    }
 
     /* Scan all (primary) partitions to find the active disk partition */
     for (ListEntry = DiskEntry->PrimaryPartListHead.Flink;
@@ -2118,6 +2577,7 @@ CreatePartitionList(VOID)
         }
     }
 
+    MatchChangedDisks(List);
     UpdateDiskSignatures(List);
     UpdateHwDiskNumbers(List);
     AssignDriveLetters(List);
@@ -2129,6 +2589,47 @@ CreatePartitionList(VOID)
     SystemDisk = GetSystemDisk(List);
     List->SystemPartition = (SystemDisk ? GetActiveDiskPartition(SystemDisk) : NULL);
 
+    return List;
+}
+
+/*
+ * Lists the partitions again after disks got a new partition table behind the back of OldList.
+ * The firmware's idea of the disks is only found by the old contents of their first sectors, so it comes from OldList.
+ */
+PPARTLIST
+NTAPI
+RecreatePartitionList(
+    _In_ PPARTLIST OldList)
+{
+    PPARTLIST List;
+    PLIST_ENTRY Entry, OldEntry;
+    PDISKENTRY DiskEntry, OldDisk;
+    PDISKENTRY SystemDisk;
+
+    List = CreatePartitionList();
+    if (!List)
+        return NULL;
+
+    for (Entry = List->DiskListHead.Flink; Entry != &List->DiskListHead; Entry = Entry->Flink)
+    {
+        DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
+        for (OldEntry = OldList->DiskListHead.Flink; OldEntry != &OldList->DiskListHead; OldEntry = OldEntry->Flink)
+        {
+            OldDisk = CONTAINING_RECORD(OldEntry, DISKENTRY, ListEntry);
+            if (OldDisk->DiskNumber != DiskEntry->DiskNumber || !OldDisk->BiosFound || DiskEntry->BiosFound)
+                continue;
+
+            DiskEntry->BiosFound = TRUE;
+            DiskEntry->HwAdapterNumber = OldDisk->HwAdapterNumber;
+            DiskEntry->HwControllerNumber = OldDisk->HwControllerNumber;
+            DiskEntry->HwDiskNumber = OldDisk->HwDiskNumber;
+            DiskEntry->HwFixedDiskNumber = OldDisk->HwFixedDiskNumber;
+        }
+    }
+
+    List->SystemPartition = NULL;
+    SystemDisk = GetSystemDisk(List);
+    List->SystemPartition = (SystemDisk ? GetActiveDiskPartition(SystemDisk) : NULL);
     return List;
 }
 
@@ -2287,7 +2788,8 @@ GetDiskBySignature(
     {
         DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
 
-        if (DiskEntry->LayoutBuffer->Signature == Signature)
+        if (DiskEntry->DiskStyle != PARTITION_STYLE_GPT && DiskEntry->LayoutBuffer &&
+            DiskEntry->LayoutBuffer->Signature == Signature)
             return DiskEntry; /* Disk found, return it */
     }
 
@@ -2437,12 +2939,6 @@ GetNextPartition(
     {
         CurrentDisk = CONTAINING_RECORD(DiskListEntry, DISKENTRY, ListEntry);
 
-        if (CurrentDisk->DiskStyle == PARTITION_STYLE_GPT)
-        {
-            DPRINT("GPT-partitioned disk detected, not currently supported by SETUP!\n");
-            continue;
-        }
-
         PartListEntry = CurrentDisk->PrimaryPartListHead.Flink;
         if (PartListEntry != &CurrentDisk->PrimaryPartListHead)
         {
@@ -2518,12 +3014,6 @@ GetPrevPartition(
          DiskListEntry = DiskListEntry->Blink)
     {
         CurrentDisk = CONTAINING_RECORD(DiskListEntry, DISKENTRY, ListEntry);
-
-        if (CurrentDisk->DiskStyle == PARTITION_STYLE_GPT)
-        {
-            DPRINT("GPT-partitioned disk detected, not currently supported by SETUP!\n");
-            continue;
-        }
 
         PartListEntry = CurrentDisk->PrimaryPartListHead.Blink;
         if (PartListEntry != &CurrentDisk->PrimaryPartListHead)
@@ -2656,6 +3146,59 @@ ReAllocateLayoutBuffer(
     return TRUE;
 }
 
+/**
+ * @brief
+ * Decide the place of each partition in the table of a GPT disk. Those that are
+ * already in it keep their order, since other systems on the disk may count on
+ * it. New ones come after them, wherever on the disk they are.
+ **/
+static
+VOID
+UpdateGptDiskLayout(
+    _Inout_ PDISKENTRY DiskEntry)
+{
+    PLIST_ENTRY ListEntry;
+    PPARTENTRY PartEntry, Next;
+    ULONG Index = 0, Pass, Last;
+
+    for (Pass = 0; Pass < 2; Pass++)
+    {
+        /* From now on, Last tells which old index was the last one we handled */
+        for (Last = 0; ; )
+        {
+            Next = NULL;
+            for (ListEntry = DiskEntry->PrimaryPartListHead.Flink;
+                 ListEntry != &DiskEntry->PrimaryPartListHead;
+                 ListEntry = ListEntry->Flink)
+            {
+                PartEntry = CONTAINING_RECORD(ListEntry, PARTENTRY, ListEntry);
+                if (!PartEntry->IsPartitioned || (!!PartEntry->New != (Pass == 1)))
+                    continue;
+
+                if (Pass == 1)
+                {
+                    PartEntry->PartitionNumber = 0;
+                    PartEntry->PartitionIndex = Index++;
+                    PartEntry->OnDiskPartitionNumber = PartEntry->PartitionIndex + 1;
+                }
+                else if (PartEntry->PartitionIndex >= Last &&
+                         (!Next || PartEntry->PartitionIndex < Next->PartitionIndex))
+                {
+                    Next = PartEntry;
+                }
+            }
+            if (!Next)
+                break;
+
+            Last = Next->PartitionIndex + 1;
+            Next->PartitionIndex = Index++; /* Never larger than what it was */
+            Next->OnDiskPartitionNumber = Next->PartitionIndex + 1;
+        }
+    }
+
+    DiskEntry->Dirty = TRUE;
+}
+
 static
 VOID
 UpdateDiskLayout(
@@ -2673,7 +3216,7 @@ UpdateDiskLayout(
 
     if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
     {
-        DPRINT1("GPT-partitioned disk detected, not currently supported by SETUP!\n");
+        UpdateGptDiskLayout(DiskEntry);
         return;
     }
 
@@ -2955,23 +3498,27 @@ PartitionCreateChecks(
     _In_opt_ ULONGLONG SizeBytes,
     _In_opt_ ULONG_PTR PartitionInfo)
 {
-    // PDISKENTRY DiskEntry = PartEntry->DiskEntry;
+    PDISKENTRY DiskEntry = PartEntry->DiskEntry;
 
     /* Fail if the partition is already in use */
     if (PartEntry->IsPartitioned)
         return ERROR_NEW_PARTITION;
 
-    // TODO: Re-enable once we initialize unpartitioned disks before
-    // using them; because such disks would be mistook as GPT otherwise.
-    // if (DiskEntry->DiskStyle == PARTITION_STYLE_MBR)
-    return MBRPartitionCreateChecks(PartEntry, SizeBytes, PartitionInfo);
-#if 0
-    else // if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
+    if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
     {
-        DPRINT1("GPT-partitioned disk detected, not currently supported by SETUP!\n");
-        return ERROR_WARN_PARTITION;
+        /* There are no extended partitions here */
+        if (IsContainerPartition((UCHAR)PartitionInfo))
+            return ERROR_ONLY_ONE_EXTENDED;
+
+        /* Leave room for the EFI system partition */
+        if (GetPrimaryPartitionCount(DiskEntry) >= GPT_MAX_PARTITIONS - 1)
+            return ERROR_PARTITION_TABLE_FULL;
+
+        return ERROR_SUCCESS;
     }
-#endif
+
+    // NOTE: Uninitialized disks become MBR ones.
+    return MBRPartitionCreateChecks(PartEntry, SizeBytes, PartitionInfo);
 }
 
 // TODO: Improve upon the PartitionInfo parameter later
@@ -3208,11 +3755,26 @@ DeletePartition(
             *FreeRegion = PartEntry;
     }
 
+    /* If that was the last partition, the disk can get the style that fits best */
+    if (GetPartitionCount(&DiskEntry->PrimaryPartListHead) == 0 &&
+        DiskEntry->PrimaryPartListHead.Flink->Flink == &DiskEntry->PrimaryPartListHead)
+    {
+        SetEmptyDiskStyle(DiskEntry);
+
+        PartEntry = CONTAINING_RECORD(DiskEntry->PrimaryPartListHead.Flink, PARTENTRY, ListEntry);
+        PartEntry->StartSector.QuadPart = max(2048, DiskEntry->SectorAlignment);
+        PartEntry->SectorCount.QuadPart = AlignDown(GetDiskEndSector(DiskEntry), DiskEntry->SectorAlignment)
+                                          - PartEntry->StartSector.QuadPart;
+    }
+
     UpdateDiskLayout(DiskEntry);
     AssignDriveLetters(List);
 
     return TRUE;
 }
+
+/* The crumbs of space at the end of a disk are no place for the boot loader */
+#define MINIMAL_SYSTEM_PARTITION_SIZE (64ULL * 1024 * 1024)
 
 static
 BOOLEAN
@@ -3316,6 +3878,28 @@ FindSupportedSystemPartition(
     PPARTENTRY ActivePartition;
     PPARTENTRY CandidatePartition = NULL;
 
+    /*
+     * EFI firmware starts from an EFI system partition. We always want it on
+     * the disk we install on: then the disk works on its own, in any computer.
+     * If there is none yet, see CreateEfiSystemPartition().
+     */
+    if (IsEfiFirmware())
+    {
+        DiskEntry = (AlternativePart ? AlternativePart->DiskEntry : AlternativeDisk);
+        if (!DiskEntry || DiskEntry->DiskStyle != PARTITION_STYLE_GPT)
+            return NULL;
+
+        ActivePartition = GetActiveDiskPartition(DiskEntry);
+        if (ActivePartition && ActivePartition != AlternativePart &&
+            ActivePartition->Volume &&
+            (ActivePartition->Volume->FormatState == Unformatted ||
+             _wcsnicmp(ActivePartition->Volume->Info.FileSystem, L"FAT", 3) == 0))
+        {
+            return ActivePartition;
+        }
+        return NULL;
+    }
+
     /* Check for empty disk list */
     if (IsListEmpty(&List->DiskListHead))
     {
@@ -3335,6 +3919,20 @@ FindSupportedSystemPartition(
     /* Ensure that the alternative disk is in the list */
     if (AlternativeDisk)
         ASSERT(AlternativeDisk->PartList == List);
+
+    /*
+     * A team of drives has a boot partition of its own on every drive, so that it still
+     * starts when one of them dies. Don't tie it to a drive outside of the team.
+     */
+    if (AlternativePart && IsTeamPartition(AlternativePart))
+    {
+        ActivePartition = GetActiveDiskPartition(AlternativeDisk);
+        if (ActivePartition && ActivePartition != AlternativePart && !IsTeamPartition(ActivePartition) &&
+            ActivePartition->Volume && IsSupportedActivePartition(ActivePartition))
+        {
+            return ActivePartition;
+        }
+    }
 
     /* Start fresh */
     CandidatePartition = NULL;
@@ -3357,7 +3955,7 @@ FindSupportedSystemPartition(
 
     if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
     {
-        DPRINT1("System disk -- GPT-partitioned disk detected, not currently supported by SETUP!\n");
+        DPRINT1("System disk is GPT, a BIOS cannot start from it\n");
         goto UseAlternativeDisk;
     }
 
@@ -3446,11 +4044,11 @@ FindSupportedSystemPartition(
                     continue;
 
                 /* Check for unpartitioned space */
-                if (!PartEntry->IsPartitioned)
+                if (!PartEntry->IsPartitioned &&
+                    GetPartEntrySizeInBytes(PartEntry) >= MINIMAL_SYSTEM_PARTITION_SIZE)
                 {
                     ASSERT(PartEntry->PartitionType == PARTITION_ENTRY_UNUSED);
 
-                    // TODO: Check for minimal size!!
                     CandidatePartition = PartEntry;
                     goto UseAlternativePartition;
                 }
@@ -3469,7 +4067,7 @@ UseAlternativeDisk:
 
     if (AlternativeDisk->DiskStyle == PARTITION_STYLE_GPT)
     {
-        DPRINT1("Alternative disk -- GPT-partitioned disk detected, not currently supported by SETUP!\n");
+        DPRINT1("Alternative disk is GPT, a BIOS cannot start from it\n");
         goto NoSystemPartition;
     }
 
@@ -3606,6 +4204,75 @@ UseAlternativePartition:
     return CandidatePartition;
 }
 
+/**
+ * @brief
+ * Make an EFI system partition on the disk where we install.
+ *
+ * It goes into free space if there is some. Otherwise it takes a piece off the
+ * start of the installation partition, if that one doesn't exist yet either.
+ * A partition that exists is never made smaller.
+ **/
+PPARTENTRY
+NTAPI
+CreateEfiSystemPartition(
+    _In_ PPARTLIST List,
+    _In_ PPARTENTRY InstallPartition)
+{
+    PDISKENTRY DiskEntry = InstallPartition->DiskEntry;
+    PLIST_ENTRY ListEntry;
+    PPARTENTRY PartEntry, Region = NULL;
+    ULONGLONG SectorCount;
+
+    if (DiskEntry->DiskStyle != PARTITION_STYLE_GPT)
+    {
+        DPRINT1("Disk %lu is not GPT, EFI firmware cannot start from it\n", DiskEntry->DiskNumber);
+        return NULL;
+    }
+
+    SectorCount = AlignUp(EFI_SYSTEM_PARTITION_SIZE / DiskEntry->BytesPerSector, DiskEntry->SectorAlignment);
+
+    for (ListEntry = DiskEntry->PrimaryPartListHead.Flink;
+         ListEntry != &DiskEntry->PrimaryPartListHead;
+         ListEntry = ListEntry->Flink)
+    {
+        PartEntry = CONTAINING_RECORD(ListEntry, PARTENTRY, ListEntry);
+        if (!PartEntry->IsPartitioned && PartEntry->SectorCount.QuadPart >= SectorCount)
+        {
+            Region = PartEntry;
+            break;
+        }
+    }
+
+    if (!Region)
+    {
+        /* Need at least as much for ourselves */
+        if (!InstallPartition->New || InstallPartition->SectorCount.QuadPart < 2 * SectorCount)
+        {
+            DPRINT1("No room for an EFI system partition on disk %lu\n", DiskEntry->DiskNumber);
+            return NULL;
+        }
+
+        /* Insert before the installation partition */
+        Region = CreateInsertBlankRegion(DiskEntry,
+                                         &InstallPartition->ListEntry,
+                                         InstallPartition->StartSector.QuadPart,
+                                         SectorCount,
+                                         FALSE);
+        if (!Region)
+            return NULL;
+        InstallPartition->StartSector.QuadPart += SectorCount;
+        InstallPartition->SectorCount.QuadPart -= SectorCount;
+    }
+
+    if (!CreatePartition(List, Region, SectorCount * DiskEntry->BytesPerSector, PARTITION_EFI_SYSTEM))
+        return NULL;
+
+    ASSERT(IsEfiSystemPartition(Region));
+    DPRINT1("New EFI system partition on disk %lu at sector %I64u\n",
+            DiskEntry->DiskNumber, Region->StartSector.QuadPart);
+    return Region;
+}
+
 BOOLEAN
 SetActivePartition(
     IN PPARTLIST List,
@@ -3635,6 +4302,14 @@ SetActivePartition(
 
     /* Ensure that the partition's disk is in the list */
     ASSERT(PartEntry->DiskEntry->PartList == List);
+
+    /* On GPT disks its type is what makes a partition the system partition */
+    if (PartEntry->DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
+    {
+        ASSERT(IsEfiSystemPartition(PartEntry));
+        List->SystemPartition = PartEntry;
+        return TRUE;
+    }
 
     /*
      * If the user provided an old active partition hint, verify that it is
@@ -3670,6 +4345,175 @@ SetActivePartition(
     return TRUE;
 }
 
+/**
+ * @brief
+ * Give a disk a new, empty partition table. All it held is gone after this.
+ **/
+static
+NTSTATUS
+InitializeDisk(
+    _In_ HANDLE FileHandle,
+    _Inout_ PDISKENTRY DiskEntry)
+{
+    CREATE_DISK CreateDisk;
+    PDRIVE_LAYOUT_INFORMATION_EX Layout;
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status;
+    ULONG LayoutSize = FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry[GPT_MAX_PARTITIONS]);
+
+    RtlZeroMemory(&CreateDisk, sizeof(CreateDisk));
+    CreateDisk.PartitionStyle = DiskEntry->DiskStyle;
+    if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
+    {
+        CreateDisk.Gpt.DiskId = DiskEntry->GptDiskId;
+        CreateDisk.Gpt.MaxPartitionCount = GPT_MAX_PARTITIONS;
+    }
+    else
+    {
+        CreateDisk.Mbr.Signature = DiskEntry->LayoutBuffer->Signature;
+    }
+
+    DPRINT1("Disk %lu becomes %s\n", DiskEntry->DiskNumber,
+            (DiskEntry->DiskStyle == PARTITION_STYLE_GPT) ? "GPT" : "MBR");
+    Status = NtDeviceIoControlFile(FileHandle,
+                                   NULL, NULL, NULL,
+                                   &Iosb,
+                                   IOCTL_DISK_CREATE_DISK,
+                                   &CreateDisk, sizeof(CreateDisk),
+                                   NULL, 0);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("IOCTL_DISK_CREATE_DISK failed (Status 0x%08lx)\n", Status);
+        return Status;
+    }
+    DiskEntry->OnDiskStyle = DiskEntry->DiskStyle;
+
+    /* Reading the table makes the PARTMGR aware of the new style */
+    Layout = RtlAllocateHeap(ProcessHeap, HEAP_ZERO_MEMORY, LayoutSize);
+    if (!Layout)
+        return STATUS_NO_MEMORY;
+    Status = NtDeviceIoControlFile(FileHandle,
+                                   NULL, NULL, NULL,
+                                   &Iosb,
+                                   IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
+                                   NULL, 0,
+                                   Layout, LayoutSize);
+    if (NT_SUCCESS(Status) && Layout->PartitionStyle != DiskEntry->DiskStyle)
+        Status = STATUS_PARTITION_FAILURE;
+    RtlFreeHeap(ProcessHeap, 0, Layout);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("The new partition table is not there (Status 0x%08lx)\n", Status);
+    return Status;
+}
+
+/**
+ * @brief
+ * WritePartitions() for GPT disks.
+ **/
+static
+NTSTATUS
+WriteGptPartitions(
+    _In_ HANDLE FileHandle,
+    _Inout_ PDISKENTRY DiskEntry)
+{
+    PDRIVE_LAYOUT_INFORMATION_EX Layout;
+    PPARTITION_INFORMATION_EX PartitionInfo;
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status;
+    PLIST_ENTRY ListEntry;
+    PPARTENTRY PartEntry;
+    ULONG LayoutSize, Count;
+
+    if (DiskEntry->OnDiskStyle != PARTITION_STYLE_GPT)
+    {
+        Status = InitializeDisk(FileHandle, DiskEntry);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
+    Count = GetPrimaryPartitionCount(DiskEntry);
+    LayoutSize = FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry[max(Count, 1)]);
+    Layout = RtlAllocateHeap(ProcessHeap, HEAP_ZERO_MEMORY, LayoutSize);
+    if (!Layout)
+        return STATUS_NO_MEMORY;
+
+    Layout->PartitionStyle = PARTITION_STYLE_GPT;
+    Layout->PartitionCount = Count;
+    Layout->Gpt.DiskId = DiskEntry->GptDiskId;
+    Layout->Gpt.StartingUsableOffset.QuadPart =
+        2 * DiskEntry->BytesPerSector + GPT_MAX_PARTITIONS * 128;
+    Layout->Gpt.UsableLength.QuadPart = DiskEntry->GptEndSector * DiskEntry->BytesPerSector -
+                                        Layout->Gpt.StartingUsableOffset.QuadPart;
+    Layout->Gpt.MaxPartitionCount = GPT_MAX_PARTITIONS;
+
+    for (ListEntry = DiskEntry->PrimaryPartListHead.Flink;
+         ListEntry != &DiskEntry->PrimaryPartListHead;
+         ListEntry = ListEntry->Flink)
+    {
+        PartEntry = CONTAINING_RECORD(ListEntry, PARTENTRY, ListEntry);
+        if (!PartEntry->IsPartitioned)
+            continue;
+
+        ASSERT(PartEntry->PartitionIndex < Count);
+        PartitionInfo = &Layout->PartitionEntry[PartEntry->PartitionIndex];
+        ASSERT(PartitionInfo->PartitionLength.QuadPart == 0);
+
+        PartitionInfo->PartitionStyle = PARTITION_STYLE_GPT;
+        PartitionInfo->StartingOffset.QuadPart = GetPartEntryOffsetInBytes(PartEntry);
+        PartitionInfo->PartitionLength.QuadPart = GetPartEntrySizeInBytes(PartEntry);
+        PartitionInfo->PartitionNumber = PartEntry->OnDiskPartitionNumber;
+        PartitionInfo->RewritePartition = TRUE;
+        PartitionInfo->Gpt.PartitionType = PartEntry->Gpt.PartitionType;
+        PartitionInfo->Gpt.PartitionId = PartEntry->Gpt.PartitionId;
+        PartitionInfo->Gpt.Attributes = PartEntry->Gpt.Attributes;
+        RtlCopyMemory(PartitionInfo->Gpt.Name, PartEntry->Gpt.Name, sizeof(PartitionInfo->Gpt.Name));
+    }
+
+    Status = NtDeviceIoControlFile(FileHandle,
+                                   NULL, NULL, NULL,
+                                   &Iosb,
+                                   IOCTL_DISK_SET_DRIVE_LAYOUT_EX,
+                                   Layout, LayoutSize,
+                                   Layout, LayoutSize);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("IOCTL_DISK_SET_DRIVE_LAYOUT_EX failed (Status 0x%08lx)\n", Status);
+
+    RtlFreeHeap(ProcessHeap, 0, Layout);
+    return Status;
+}
+
+/**
+ * @brief
+ * Once a new partition is on the disk, find the device that belongs to it.
+ **/
+static
+NTSTATUS
+AttachNewPartitionDevice(
+    _Inout_ PPARTENTRY PartEntry)
+{
+    LARGE_INTEGER Delay;
+    ULONG Retry;
+
+    if (!PartEntry->New)
+        return STATUS_SUCCESS;
+
+    /* The PARTMGR creates the device on its own time */
+    for (Retry = 0; !FindPartitionDevice(PartEntry); Retry++)
+    {
+        if (Retry >= 50)
+        {
+            /* Not guessing here: a wrong guess overwrites somebody's files */
+            return STATUS_PARTITION_FAILURE;
+        }
+        Delay.QuadPart = -100 * 10000; // 100 ms
+        NtDelayExecution(FALSE, &Delay);
+    }
+
+    InitPartitionDeviceName(PartEntry);
+    PartEntry->New = FALSE;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 WritePartitions(
     IN PDISKENTRY DiskEntry)
@@ -3680,7 +4524,6 @@ WritePartitions(
     HANDLE FileHandle;
     IO_STATUS_BLOCK Iosb;
     ULONG BufferSize;
-    PPARTITION_INFORMATION PartitionInfo;
     ULONG PartitionCount;
     PLIST_ENTRY ListEntry;
     PPARTENTRY PartEntry;
@@ -3719,11 +4562,26 @@ WritePartitions(
     DumpPartitionTable(DiskEntry);
 #endif
 
-    //
-    // FIXME: We first *MUST* use IOCTL_DISK_CREATE_DISK to initialize
-    // the disk in MBR or GPT format in case the disk was not initialized!!
-    // For this we must ask the user which format to use.
-    //
+    if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
+    {
+        Status = WriteGptPartitions(FileHandle, DiskEntry);
+        NtClose(FileHandle);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        goto UpdateDevices;
+    }
+
+    /* A disk that was GPT and lost all its partitions becomes MBR.
+     * Uninitialized disks do so on their own when the table is written. */
+    if (DiskEntry->OnDiskStyle == PARTITION_STYLE_GPT)
+    {
+        Status = InitializeDisk(FileHandle, DiskEntry);
+        if (!NT_SUCCESS(Status))
+        {
+            NtClose(FileHandle);
+            return Status;
+        }
+    }
 
     /* Save the original partition count to be restored later (see comment below) */
     PartitionCount = DiskEntry->LayoutBuffer->PartitionCount;
@@ -3765,6 +4623,11 @@ WritePartitions(
     DumpPartitionTable(DiskEntry);
 #endif
 
+    // HACK: Parts of FIXMEs described below: (Re)set the PartitionStyle to MBR.
+    DiskEntry->DiskStyle = PARTITION_STYLE_MBR;
+    DiskEntry->OnDiskStyle = PARTITION_STYLE_MBR;
+
+UpdateDevices:
     /* Update the partition numbers and device names */
 
     /* Update the primary partition table */
@@ -3783,15 +4646,9 @@ WritePartitions(
          * should not change if this partition has not been deleted
          * during repartitioning.
          */
-        // FIXME: Our PartMgr currently returns modified numbers
-        // in the layout, this needs to be investigated and fixed.
-        if (PartEntry->New)
-        {
-            PartitionInfo = &DiskEntry->LayoutBuffer->PartitionEntry[PartEntry->PartitionIndex];
-            PartEntry->PartitionNumber = PartitionInfo->PartitionNumber;
-            InitPartitionDeviceName(PartEntry);
-        }
-        PartEntry->New = FALSE;
+        Status = AttachNewPartitionDevice(PartEntry);
+        if (!NT_SUCCESS(Status))
+            return Status;
     }
 
     /* Update the logical partition table */
@@ -3805,13 +4662,9 @@ WritePartitions(
         ASSERT(PartEntry->PartitionType != PARTITION_ENTRY_UNUSED);
 
         /* See comment above */
-        if (PartEntry->New)
-        {
-            PartitionInfo = &DiskEntry->LayoutBuffer->PartitionEntry[PartEntry->PartitionIndex];
-            PartEntry->PartitionNumber = PartitionInfo->PartitionNumber;
-            InitPartitionDeviceName(PartEntry);
-        }
-        PartEntry->New = FALSE;
+        Status = AttachNewPartitionDevice(PartEntry);
+        if (!NT_SUCCESS(Status))
+            return Status;
     }
 
     //
@@ -3823,9 +4676,6 @@ WritePartitions(
     // was called too, the installation test was modified by checking whether
     // DiskEntry->NoMbr was TRUE (instead of NewDisk).
     //
-
-    // HACK: Parts of FIXMEs described above: (Re)set the PartitionStyle to MBR.
-    DiskEntry->DiskStyle = PARTITION_STYLE_MBR;
 
     /* The layout has been successfully updated, the disk is not dirty anymore */
     DiskEntry->Dirty = FALSE;
@@ -3867,12 +4717,6 @@ WritePartitionsToDisk(
     {
         DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
 
-        if (DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
-        {
-            DPRINT("GPT-partitioned disk detected, not currently supported by SETUP!\n");
-            continue;
-        }
-
         if (DiskEntry->Dirty != FALSE)
         {
             Status = WritePartitions(DiskEntry);
@@ -3880,6 +4724,7 @@ WritePartitionsToDisk(
             {
                 DPRINT1("WritePartitionsToDisk() failed to update disk %lu, Status 0x%08lx\n",
                         DiskEntry->DiskNumber, Status);
+                return FALSE;
             }
         }
     }
@@ -3921,7 +4766,8 @@ WritePartitionsToDisk(
  **/
 static BOOLEAN
 SetMountedDeviceValue(
-    _In_ PVOLENTRY Volume)
+    _In_ PVOLENTRY Volume,
+    _In_ BOOLEAN NoLetter)
 {
     PPARTENTRY PartEntry = Volume->PartEntry;
     WCHAR Letter = Volume->Info.DriveLetter;
@@ -3929,16 +4775,33 @@ SetMountedDeviceValue(
     OBJECT_ATTRIBUTES ObjectAttributes;
     UNICODE_STRING KeyName = RTL_CONSTANT_STRING(L"SYSTEM\\MountedDevices");
     UNICODE_STRING ValueName;
-    WCHAR Buffer[16];
+    WCHAR Buffer[42];
     HANDLE KeyHandle;
-    REG_DISK_MOUNT_INFO MountInfo;
+    union
+    {
+        REG_DISK_MOUNT_INFO Mbr;
+        REG_GPT_MOUNT_INFO Gpt;
+        UCHAR TeamId[16];
+    } MountInfo;
+    ULONG MountInfoSize;
 
-    /* Ignore no letter */
-    if (!Letter)
-        return TRUE;
+    if (NoLetter)
+    {
+        /* The mount manager looks for a name made of # and any GUID */
+        RtlStringCchPrintfW(Buffer, _countof(Buffer),
+                            L"#{50617754-6561-4d00-8000-%04x%08x}",
+                            (USHORT)PartEntry->DiskEntry->DiskNumber,
+                            (ULONG)(GetPartEntryOffsetInBytes(PartEntry) >> 9));
+    }
+    else
+    {
+        /* Ignore no letter */
+        if (!Letter)
+            return TRUE;
 
-    RtlStringCchPrintfW(Buffer, _countof(Buffer),
-                        L"\\DosDevices\\%c:", Letter);
+        RtlStringCchPrintfW(Buffer, _countof(Buffer),
+                            L"\\DosDevices\\%c:", Letter);
+    }
     RtlInitUnicodeString(&ValueName, Buffer);
 
     InitializeObjectAttributes(&ObjectAttributes,
@@ -3966,14 +4829,29 @@ SetMountedDeviceValue(
         return FALSE;
     }
 
-    MountInfo.Signature = PartEntry->DiskEntry->LayoutBuffer->Signature;
-    MountInfo.StartingOffset = GetPartEntryOffsetInBytes(PartEntry);
+    if (!NoLetter && GetTeamId(Volume->Info.DeviceName, MountInfo.TeamId))
+    {
+        /* The Btrfs driver goes by the id of the team */
+        MountInfoSize = sizeof(MountInfo.TeamId);
+    }
+    else if (PartEntry->DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
+    {
+        RtlCopyMemory(MountInfo.Gpt.Signature, "DMIO:ID:", sizeof(MountInfo.Gpt.Signature));
+        MountInfo.Gpt.PartitionId = PartEntry->Gpt.PartitionId;
+        MountInfoSize = sizeof(MountInfo.Gpt);
+    }
+    else
+    {
+        MountInfo.Mbr.Signature = PartEntry->DiskEntry->LayoutBuffer->Signature;
+        MountInfo.Mbr.StartingOffset = GetPartEntryOffsetInBytes(PartEntry);
+        MountInfoSize = sizeof(MountInfo.Mbr);
+    }
     Status = NtSetValueKey(KeyHandle,
                            &ValueName,
                            0,
                            REG_BINARY,
                            (PVOID)&MountInfo,
-                           sizeof(MountInfo));
+                           MountInfoSize);
     NtClose(KeyHandle);
     if (!NT_SUCCESS(Status))
     {
@@ -4001,8 +4879,17 @@ SetMountedDeviceValues(
         Volume = CONTAINING_RECORD(Entry, VOLENTRY, ListEntry);
 
         /* Assign a "\DosDevices\#:" mount point to this volume */
-        if (!SetMountedDeviceValue(Volume))
+        if (!SetMountedDeviceValue(Volume, FALSE))
             return FALSE;
+
+        /* Only a team as a whole has a letter, not the partitions it consists of or starts from */
+        if (Volume->PartEntry &&
+            (IsTeamPartition(Volume->PartEntry) || IsTeamBootPartition(Volume->PartEntry) ||
+             IsEfiSystemPartition(Volume->PartEntry)) &&
+            !SetMountedDeviceValue(Volume, TRUE))
+        {
+            return FALSE;
+        }
     }
 
     return TRUE;

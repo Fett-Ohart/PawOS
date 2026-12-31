@@ -798,16 +798,25 @@ FUNC KiUnexpectedInterrupt
 #endif
 
     /*
-     * End an interrupt that nobody is connected to, as a device can signal a
-     * message before its driver connects it. While its vector stays in service,
-     * the APIC holds back every interrupt of the same or a lower priority. The
-     * vectors below 32 are exceptions; the stub pushes the vector minus 128.
+     * A device can fire before its driver connected the interrupt, for example
+     * an NVMe drive with MSI-X while it is being set up. Without an EOI the
+     * vector stays in service and holds back every interrupt below it, among
+     * them the APC and DPC interrupts. Exceptions have no in-service bit, so
+     * look at that bit first and never end somebody else's interrupt.
      */
-    cmp dword ptr [rbp + KTRAP_FRAME_ErrorCode], 32 - 128
-    jl .UnexpectedDone
+    mov eax, [rbp + KTRAP_FRAME_ErrorCode]
+    add eax, 128 // see UnexpectedVectorStub
+    and eax, 255
+    mov ecx, eax
+    shr ecx, 5
+    shl ecx, 4
+    mov rdx, APIC_EOI + HEX(50) // the first in-service register
+    mov edx, dword ptr [rdx + rcx]
+    bt edx, eax
+    jnc UnexpectedNotInService
     mov dword ptr [APIC_EOI], 0
+UnexpectedNotInService:
 
-.UnexpectedDone:
     /* Return */
     ExitTrap TF_SAVE_ALL
 ENDFUNC
@@ -933,6 +942,16 @@ PUBLIC KiSystemCallEntry64
     mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rcx], r10
     mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_EFlags], r11
     mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rbp], rbp
+
+    /* Save the other non-volatile registers for KiUserCallbackExit. The trap frame
+       has no fields for r12 - r15, and its home space isn't used by a system call */
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rbx], rbx
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rdi], rdi
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rsi], rsi
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_P1Home], r12
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_P2Home], r13
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_P3Home], r14
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_P4Home], r15
 
     /* Set the trapframe cs register to a fixed 64-bit, usermode selector
        (when returning with a sysret cs is loaded with this selector anyway,

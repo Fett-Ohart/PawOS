@@ -250,6 +250,30 @@ ARC_STATUS ArcOpen(CHAR* Path, OPENMODE OpenMode, ULONG* FileId)
     else
         DeviceOpenMode = OpenReadWrite;
 
+    /* A team of drives is not found by the disk detection. Make it known when it's asked for. */
+    if (Length > 7 && strncmp(DeviceName, "btrfs(", 6) == 0)
+    {
+        for (pEntry = DeviceListHead.Flink;
+             pEntry != &DeviceListHead;
+             pEntry = pEntry->Flink)
+        {
+            pDevice = CONTAINING_RECORD(pEntry, DEVICE, ListEntry);
+            if ((strlen(pDevice->DeviceName) == Length) && (strncmp(pDevice->DeviceName, DeviceName, Length) == 0))
+                break;
+        }
+        if (pEntry == &DeviceListHead)
+        {
+            CHAR TeamName[64];
+
+            if (Length < sizeof(TeamName))
+            {
+                RtlCopyMemory(TeamName, DeviceName, Length);
+                TeamName[Length] = ANSI_NULL;
+                FsRegisterDevice(TeamName, &BtrFsTeamVtbl);
+            }
+        }
+    }
+
     /* Search for the registered device */
     pDevice = NULL;
     for (pEntry = DeviceListHead.Flink;
@@ -667,6 +691,23 @@ VOID FsGetFirstNameFromPath(PCHAR Buffer, PCSTR Path)
     Buffer[i] = 0;
 
     TRACE("FsGetFirstNameFromPath() Path = %s FirstName = %s\n", Path, Buffer);
+}
+
+/* Returns the names of the known devices, one after the other */
+PCSTR
+FsEnumDevices(
+    _In_ ULONG Index)
+{
+    PLIST_ENTRY pEntry;
+
+    for (pEntry = DeviceListHead.Flink;
+         pEntry != &DeviceListHead;
+         pEntry = pEntry->Flink)
+    {
+        if (Index-- == 0)
+            return CONTAINING_RECORD(pEntry, DEVICE, ListEntry)->DeviceName;
+    }
+    return NULL;
 }
 
 BOOLEAN

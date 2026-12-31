@@ -89,13 +89,14 @@ PopulateWdmDeviceList(
         }
         else if (DeviceType == WAVE_IN_DEVICE_TYPE || DeviceType == WAVE_OUT_DEVICE_TYPE)
         {
-            FuncTable.SetWaveFormat = FUNC_NAME(WdmAudSetWaveDeviceFormat);
-            FuncTable.SetState = FUNC_NAME(WdmAudSetWaveState);
-            FuncTable.ResetStream = FUNC_NAME(WdmAudResetStream);
-            FuncTable.GetPos = FUNC_NAME(WdmAudGetWavePosition);
+            FuncTable.Close = WdmAudCloseSoundDeviceByEngine;
+            FuncTable.SetWaveFormat = WdmAudSetWaveDeviceFormatByEngine;
+            FuncTable.SetState = WdmAudSetWaveStateByEngine;
+            FuncTable.ResetStream = WdmAudResetStreamByEngine;
+            FuncTable.GetPos = WdmAudGetWavePositionByEngine;
 
 #ifndef USERMODE_MIXER
-            FuncTable.CommitWaveBuffer = FUNC_NAME(WdmAudCommitWaveBuffer);
+            FuncTable.CommitWaveBuffer = WdmAudCommitWaveBufferByEngine;
 #else
             FuncTable.CommitWaveBuffer = WriteFileEx_Remixer;
 #endif
@@ -132,6 +133,7 @@ DriverProc(
             MMRESULT Result;
             SND_TRACE(L"DRV_LOAD\n");
 
+            InitEngineWaves();
             Result = InitEntrypointMutexes();
 
             if ( ! MMSUCCESS(Result) )

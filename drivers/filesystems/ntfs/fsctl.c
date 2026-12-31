@@ -82,6 +82,11 @@ NtfsHasFileSystem(PDEVICE_OBJECT DeviceToMount)
                                      &PartitionInfo,
                                      &Size,
                                      TRUE);
+        /*
+         * GPT partitions have no such type, and the request fails for them:
+         * go by what is in the boot sector then. Passing the failure on would
+         * also keep the other file systems from looking at the volume.
+         */
         if (NT_SUCCESS(Status) &&
             PartitionInfo.PartitionStyle == PARTITION_STYLE_MBR &&
             PartitionInfo.Mbr.PartitionType != PARTITION_IFS)

@@ -301,7 +301,8 @@ AcceptExReceiveComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
     ASSERT(FCB->ReceiveIrp.InFlightRequest == Irp);
     ASSERT(FCB->AcceptIrp != NULL);
     FCB->ReceiveIrp.InFlightRequest = NULL;
-    FCB->SharedData.State = SOCKET_STATE_CONNECTED;
+    if (FCB->SharedData.State != SOCKET_STATE_CLOSED)
+        FCB->SharedData.State = SOCKET_STATE_CONNECTED;
 
     /* Complete the AcceptEx IRP as the data has been received */
     MmUnlockPages((PMDL)FCB->AcceptIrp->Tail.Overlay.DriverContext[3]);
@@ -314,8 +315,17 @@ AcceptExReceiveComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
     IoCompleteRequest(FCB->AcceptIrp, IO_NETWORK_INCREMENT);
     FCB->AcceptIrp = NULL;
 
-    /* Continue receive activity */
-    ReceiveActivity(FCB, NULL);
+    /* Continue receive activity. These bytes went straight to the program, so
+     * the socket's own buffer is still empty, but it has to ask for the next ones */
+    if (FCB->SharedData.State != SOCKET_STATE_CLOSED)
+    {
+        if (Irp->IoStatus.Status == STATUS_SUCCESS && Irp->IoStatus.Information != 0)
+            RefillSocketBuffer(FCB);
+        else
+            HandleReceiveComplete(FCB, Irp->IoStatus.Status, 0);
+
+        ReceiveActivity(FCB, NULL);
+    }
 
     SocketStateUnlock(FCB);
 

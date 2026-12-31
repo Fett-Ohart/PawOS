@@ -5,3 +5,6 @@ HKLM,"SYSTEM\CurrentControlSet\Services\btrfs","Group",0x00000000,"Boot File Sys
 HKLM,"SYSTEM\CurrentControlSet\Services\btrfs","ImagePath",0x00020000,"system32\drivers\btrfs.sys"
 HKLM,"SYSTEM\CurrentControlSet\Services\btrfs","Start",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\btrfs","Type",0x00010001,0x00000002
+; Compress new files with zstd (type 3) unless they do not get smaller
+HKLM,"SYSTEM\CurrentControlSet\Services\btrfs","Compress",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\btrfs","CompressType",0x00010001,0x00000003

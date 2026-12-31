@@ -259,6 +259,7 @@ BEGIN
     IDS_LUNAR "Тема ""Lunar"""
     IDS_MIZU "Тема ""Mizu"""
     IDS_MIDNIGHTRUNE "Midnight Rune"
+    IDS_MOONGLASS "Moon Glass"
 END
 
 STRINGTABLE

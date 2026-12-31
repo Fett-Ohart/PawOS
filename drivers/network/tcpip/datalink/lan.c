@@ -46,6 +46,15 @@ BOOLEAN ProtocolRegistered     = FALSE;
 LIST_ENTRY AdapterListHead;
 KSPIN_LOCK AdapterListLock;
 
+/* A request and the one who waits for it. Several threads ask the same adapter
+ * at once, so they can't share the adapter's event and status */
+typedef struct _LAN_REQUEST
+{
+    NDIS_REQUEST Request;
+    KEVENT Event;
+    NDIS_STATUS Status;
+} LAN_REQUEST, *PLAN_REQUEST;
+
 NDIS_STATUS NDISCall(
     PLAN_ADAPTER Adapter,
     NDIS_REQUEST_TYPE Type,
@@ -64,34 +73,36 @@ NDIS_STATUS NDISCall(
  *     Status of operation
  */
 {
-    NDIS_REQUEST Request;
+    LAN_REQUEST LanRequest;
     NDIS_STATUS NdisStatus;
 
-    Request.RequestType = Type;
+    RtlZeroMemory(&LanRequest, sizeof(LanRequest));
+    KeInitializeEvent(&LanRequest.Event, NotificationEvent, FALSE);
+    LanRequest.Request.RequestType = Type;
     if (Type == NdisRequestSetInformation) {
-        Request.DATA.SET_INFORMATION.Oid                     = OID;
-        Request.DATA.SET_INFORMATION.InformationBuffer       = Buffer;
-        Request.DATA.SET_INFORMATION.InformationBufferLength = Length;
+        LanRequest.Request.DATA.SET_INFORMATION.Oid                     = OID;
+        LanRequest.Request.DATA.SET_INFORMATION.InformationBuffer       = Buffer;
+        LanRequest.Request.DATA.SET_INFORMATION.InformationBufferLength = Length;
     } else {
-        Request.DATA.QUERY_INFORMATION.Oid                     = OID;
-        Request.DATA.QUERY_INFORMATION.InformationBuffer       = Buffer;
-        Request.DATA.QUERY_INFORMATION.InformationBufferLength = Length;
+        LanRequest.Request.DATA.QUERY_INFORMATION.Oid                     = OID;
+        LanRequest.Request.DATA.QUERY_INFORMATION.InformationBuffer       = Buffer;
+        LanRequest.Request.DATA.QUERY_INFORMATION.InformationBufferLength = Length;
     }
 
     if (Adapter->State != LAN_STATE_RESETTING) {
-        NdisRequest(&NdisStatus, Adapter->NdisHandle, &Request);
+        NdisRequest(&NdisStatus, Adapter->NdisHandle, &LanRequest.Request);
     } else {
         NdisStatus = NDIS_STATUS_NOT_ACCEPTED;
     }
 
     /* Wait for NDIS to complete the request */
     if (NdisStatus == NDIS_STATUS_PENDING) {
-        KeWaitForSingleObject(&Adapter->Event,
+        KeWaitForSingleObject(&LanRequest.Event,
                               UserRequest,
                               KernelMode,
                               FALSE,
                               NULL);
-        NdisStatus = Adapter->NdisStatus;
+        NdisStatus = LanRequest.Status;
     }
 
     return NdisStatus;
@@ -320,14 +331,14 @@ VOID NTAPI ProtocolRequestComplete(
  *     Status         = Status of the operation
  */
 {
-    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)BindingContext;
+    PLAN_REQUEST LanRequest = CONTAINING_RECORD(NdisRequest, LAN_REQUEST, Request);
 
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 
     /* Save status of request and signal an event */
-    Adapter->NdisStatus = Status;
+    LanRequest->Status = Status;
 
-    KeSetEvent(&Adapter->Event, 0, FALSE);
+    KeSetEvent(&LanRequest->Event, 0, FALSE);
 }
 
 

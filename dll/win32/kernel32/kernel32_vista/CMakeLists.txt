@@ -29,6 +29,7 @@ list(APPEND SOURCE
     ThreadDescription.c
     threadpool.c
     vista.c
+    waitaddress.c
     ../winnls/string/locale.c
     ../winnls/string/japanese.c)
 

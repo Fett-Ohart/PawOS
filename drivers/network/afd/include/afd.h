@@ -210,6 +210,8 @@ typedef struct _AFD_FCB {
      * and still counts them, so SendComplete() has to be able to balance
      * them against what it is told was sent. */
     UINT SendOrphanedBytes;
+    /* See TransmitSendWindow() */
+    BOOLEAN SendTransmitting, SendTransmitAgain;
     KMUTEX Mutex;
     PKEVENT EventSelect;
     DWORD EventSelectTriggers;

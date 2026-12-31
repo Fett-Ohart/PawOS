@@ -33,6 +33,7 @@ add_subdirectory(dxguid)
 add_subdirectory(epsapi)
 add_subdirectory(evtlib)
 add_subdirectory(fast486)
+add_subdirectory(driveteam)
 add_subdirectory(fslib)
 
 if(STACK_PROTECTOR)

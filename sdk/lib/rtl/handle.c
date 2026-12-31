@@ -160,8 +160,7 @@ RtlFreeHandle(
     /* check if handle is valid */
     if (!RtlIsValidHandle(HandleTable, Handle))
     {
-        DPRINT1("Invalid Handle! HandleTable=0x%p, Handle=0x%p, Handle->Flags=0x%x\n",
-                HandleTable, Handle, Handle ? Handle->Flags : 0);
+        DPRINT1("Invalid Handle! HandleTable=0x%p, Handle=0x%p\n", HandleTable, Handle);
         return FALSE;
     }
 #endif
@@ -186,9 +185,10 @@ RtlIsValidHandle(
     PRTL_HANDLE_TABLE HandleTable,
     PRTL_HANDLE_TABLE_ENTRY Handle)
 {
+    /* Entries from UnCommittedHandles on have no memory yet, so looking at their flags would crash */
     if ((HandleTable != NULL)
             && (Handle >= HandleTable->CommittedHandles)
-            && (Handle < HandleTable->MaxReservedHandles)
+            && (Handle < HandleTable->UnCommittedHandles)
             && (Handle->Flags & RTL_HANDLE_VALID))
     {
         return TRUE;

@@ -59,6 +59,9 @@ FILESYSTEM_CHKDSK FileSystems[] =
 
 HANDLE KeyboardHandle = NULL;
 
+/* PawOS: any text covers the loading screen, so only show it when a disk needs a check */
+static BOOLEAN Quiet = FALSE;
+
 /* FUNCTIONS ****************************************************************/
 
 //
@@ -77,6 +80,12 @@ PrintString(char* fmt,...)
     va_start(ap, fmt);
     Len = vsprintf(buffer, fmt, ap);
     va_end(ap);
+
+    if (Quiet)
+    {
+        DPRINT("%s", buffer);
+        return Len;
+    }
 
     RtlInitAnsiString(&AnsiString, buffer);
     RtlAnsiStringToUnicodeString(&UnicodeString,
@@ -419,6 +428,7 @@ CheckVolume(
     }
 
     DPRINT1("AUTOCHK: Checking %wZ\n", &VolumePathU);
+    Quiet = CheckOnlyIfDirty;
     PrintString("Verifying the file system on %S\r\n", DisplayName);
 
     /* Get the file system */
@@ -476,6 +486,13 @@ CheckVolume(
      */
     if ((Status == STATUS_DISK_CORRUPT_ERROR) || (Success && !CheckOnlyIfDirty))
     {
+        if (Quiet)
+        {
+            Quiet = FALSE;
+            PrintString("Verifying the file system on %S\r\n", DisplayName);
+            PrintString("  The file system type is %S.\r\n\r\n", FileSystem);
+        }
+
         /* Let the user decide whether to repair */
         if (Status == STATUS_DISK_CORRUPT_ERROR)
         {
@@ -511,6 +528,7 @@ CheckVolume(
 
 Quit:
     PrintString("\r\n\r\n");
+    Quiet = FALSE;
     return Status;
 }
 
