@@ -106,6 +106,7 @@ InternalLockCondVar(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
             /* The locked flag is set, indicating someone else currently
                holds the lock. We'll spin until this flag becomes
                clear or we're asked to abort. */
+            RtlpEndProcessIfNobodyIsLeft();
             YieldProcessor();
 
             if ((AbortIfLocked != NULL) && *AbortIfLocked)
@@ -269,13 +270,19 @@ InternalWake(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
        the wakeup, as InternalSleep consumes it when it finds its entry
        handled. Releasing with a zero timeout instead lost the wakeup in
        that window, and the sleeper slept until its own timeout. */
-    PCOND_VAR_WAIT_ENTRY CONST HeadEntry = InternalLockCondVar(ConditionVariable, NULL, NULL);
+    PCOND_VAR_WAIT_ENTRY HeadEntry;
     PCOND_VAR_WAIT_ENTRY Entry;
     PCOND_VAR_WAIT_ENTRY NextEntry;
     PCOND_VAR_WAIT_ENTRY RemoveOnUnlockEntry;
     PCOND_VAR_WAIT_ENTRY WakeList = NULL;
     PCOND_VAR_WAIT_ENTRY *WakeTail = &WakeList;
 
+    /* The sleepers are gone when the process exits, and the rendezvous with
+       one of them would never happen. */
+    if (RtlDllShutdownInProgress())
+        return;
+
+    HeadEntry = InternalLockCondVar(ConditionVariable, NULL, NULL);
     if (HeadEntry == NULL)
     {
         /* There is noone there to wake up. In this case do nothing
@@ -366,6 +373,9 @@ InternalSleep(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
     NTSTATUS Status;
 
     ASSERT((CriticalSection == NULL) != (SRWLock == NULL));
+
+    if (TimeOut == NULL)
+        RtlpEndProcessIfNobodyIsLeft();
 
     OwnEntry = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY,
                                sizeof(*OwnEntry));

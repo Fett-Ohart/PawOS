@@ -18,12 +18,12 @@ echo.
 echo Now a spinning cube with DirectX 11 for 20 seconds. The first picture takes a moment.
 cd /d C:\GameKit\3d
 d3d11cube.exe 20 > %LOGS%\cube.txt 2>&1
-type %LOGS%\cube.txt
+type %LOGS%\cube.txt | find "cube:"
 echo.
 echo And one with DirectX 9, as older 32-bit games use it, for 15 seconds.
 cd /d C:\GameKit\3d32
 d3d9cube.exe 15 > %LOGS%\cube9.txt 2>&1
-type %LOGS%\cube9.txt
+type %LOGS%\cube9.txt | find "cube:"
 echo.
 echo Did you see both cubes? Then the 3D part works. Go on with Steam.
 pause

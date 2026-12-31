@@ -3,12 +3,19 @@ GameKit: Steam games on PawOS, first try
 
 What it is: the open parts that turn DirectX, Vulkan and OpenGL into pictures. The processor draws everything, so small games may work, and big ones show seconds per picture instead of pictures per second. Step 5 is the long shot: letting an AMD chip draw instead.
 
-1. Double-click 1-get-ready. It copies the parts to C:\GameKit and shows a spinning cube.
-2. Install Steam, sign in, and download a game (you do this, on your account). 64-bit games only for now, the kit's parts don't work with 32-bit ones.
+1. Double-click 1-get-ready. It copies the parts to C:\GameKit and shows two spinning cubes, one for new games (64-bit) and one for older ones (32-bit). The first picture can take a while.
+2. Install Steam, sign in, and download a game (you do this, on your account). The kit has parts for 64-bit games and for older 32-bit ones. DirectX 12 is for 64-bit games only.
 3. Keep Steam open and double-click 2-play. It lists your games: type the number, press Enter. You can also drag a game's .exe file onto 2-play.
    If the game closes right away, try the Play button in Steam. The parts are in place then.
 4. Whatever happens, double-click 3-save-logs. It makes the folder logs-for-claude. Zip it and drop it in the chat.
 5. The long shot, only on a PC with an AMD chip and with your files saved elsewhere: first start-amd in the folder paw-amd, then 4-try-the-amd-chip. If both cubes spin, do step 3 again. If the PC froze, restart it and run 1-get-ready, then 3-save-logs. This has never run on a real chip.
+
+The Sims 2 (Legacy Collection, 17 GB, a 32-bit game with DirectX 9): never tried here, because nobody here owns it. Other 32-bit DirectX 9 programs draw correctly.
+- Start it with 2-play the first time. The kit then asks for a small window (800x600) by itself.
+- In the game's options, put every graphics setting on the lowest first. The game may believe it has a much stronger card than it has.
+- Be patient: loading can take many minutes. If nothing at all changes for 15 minutes, close it and do step 4.
+- If it says "no DirectX 9.0c compatible graphics card", write that down and do step 4.
+- It's drawn by the processor, so expect a slide show.
 
 The Witcher 3: needs about 50 GB, and a real graphics card. BEFORE you download, right-click it, Properties, BETAS, and pick CLASSIC. The new Remastered version needs DirectX 12 and Windows 11.
 
