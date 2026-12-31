@@ -703,8 +703,10 @@ IntImmProcessKey(
             {
                 if (uMsg == WM_SYSKEYDOWN || uMsg == WM_SYSKEYUP)
                 {
-                    /* Alt+` switches Japanese typing on and off on a US keyboard */
-                    if (uVirtualKey != VK_MENU && uVirtualKey != VK_F10 && uVirtualKey != VK_OEM_3)
+                    /* Alt+` switches Japanese typing on and off, and on a Japanese keyboard
+                       the half-width/full-width key, which is in the same place */
+                    if (uVirtualKey != VK_MENU && uVirtualKey != VK_F10 && uVirtualKey != VK_OEM_3 &&
+                        uVirtualKey != VK_DBE_SBCSCHAR && uVirtualKey != VK_DBE_DBCSCHAR)
                         return 0;
                 }
 
