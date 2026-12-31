@@ -52,6 +52,8 @@ If PawOS ever ships them, their licence texts go along, and for LGPL parts the s
 ## Run it again
 
 `tests/build.sh` builds the test programs with Ubuntu's mingw-w64. `tools/` has the scripts that were used; the paths inside are for `/home/user/w3d`.
+`netcheck` (sockets, needs any web server to talk to) and `certcheck` (certificate chains) are built for 64-bit and 32-bit, because the two halves can fail differently.
+`hd.sh` starts a PawOS installed on a disk, `inject.sh` puts freshly built modules into it, `pcap.py` lists captured packets.
 
 1. Put the DLLs of the parts above and the built tests into `set/`. `imp.py SYSTEM32` lists what the set asks for and PawOS lacks; `stubs.py DIR` lists what is only an empty shell.
 2. `wrun.sh PICTURE SECONDS vkcube.exe 10` tries a test under Wine first.

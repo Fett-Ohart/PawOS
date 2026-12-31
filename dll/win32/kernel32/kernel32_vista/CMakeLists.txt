@@ -20,6 +20,7 @@ list(APPEND SOURCE
     GetThreadGroupAffinity.c
     GetTickCount64.c
     InitOnce.c
+    modern.c
     PrefetchVirtualMemory.c
     QueryUnbiasedInterruptTime.c
     SetThreadGroupAffinity.c
