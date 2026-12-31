@@ -174,6 +174,18 @@ PDEVOBJ_vReference(
     InterlockedIncrement(&ppdev->cPdevRefs);
 }
 
+BOOL
+NTAPI
+PDEVOBJ_bEnablePDEV(
+    _In_ PPDEVOBJ ppdev,
+    _In_ PDEVMODEW pdevmode,
+    _In_ PWSTR pwszLogAddress);
+
+VOID
+NTAPI
+PDEVOBJ_vCompletePDEV(
+    PPDEVOBJ ppdev);
+
 VOID
 NTAPI
 PDEVOBJ_vRelease(
