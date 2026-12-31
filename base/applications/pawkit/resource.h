@@ -40,4 +40,12 @@
 #define IDS_SHOT_NOTSAVED   176
 #define IDS_SHOT_FAILED     177
 
+#define IDS_ZONES_TITLE     180
+#define IDS_ZONES_SAVE      181
+#define IDS_ZONES_FULL      182
+#define IDS_ZONES_SHIFT     183
+#define IDS_ZONES_FORGET    184
+#define IDS_ZONES_NONE      185
+#define IDS_ZONES_NONELINE  186
+
 #define IDS_SETTING         200     /* name, a line, other words for it: one for each entry in s_Settings */

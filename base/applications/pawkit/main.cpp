@@ -5,7 +5,7 @@
  * COPYRIGHT:   Copyright 2026 Rune Paw
  *
  * pawkit.exe           starts it, quietly
- * Win+F the search box (the taskbar asks for it), Win+V clipboard history, Win+Shift+S a screenshot.
+ * Win+F the search box (the taskbar asks for it), Win+V clipboard history, Win+Shift+S a screenshot, Win+Z window layouts.
  *
  * pawkit.exe /find     opens the search box, and starts the kit first if it isn't running
  */
@@ -15,12 +15,14 @@
 #include "drives.h"
 #include "find.h"
 #include "clip.h"
+#include "zones.h"
 
 #define WM_DRIVE_READ   (WM_APP + 100)
 #define WM_ANSWER       (WM_APP + 101)
 
 #define HOTKEY_CLIP     1
 #define HOTKEY_SHOT     2
+#define HOTKEY_ZONES    3
 
 HINSTANCE g_hInstance;
 static HWND s_hwndNextViewer;
@@ -72,6 +74,8 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
                 Clip_Toggle();
             else if (wParam == HOTKEY_SHOT)
                 Shot_Start();
+            else if (wParam == HOTKEY_ZONES)
+                Zones_Toggle();
             return 0;
 
         /* the old way of watching the clipboard: PawOS doesn't have AddClipboardFormatListener yet */
@@ -162,9 +166,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int)
     Find_Init();
     Clip_Init(hwnd);
     Shot_Init();
+    Zones_Init();
     s_hwndNextViewer = SetClipboardViewer(hwnd);
     RegisterHotKey(hwnd, HOTKEY_CLIP, MOD_WIN, 'V');
     RegisterHotKey(hwnd, HOTKEY_SHOT, MOD_WIN | MOD_SHIFT, 'S');
+    RegisterHotKey(hwnd, HOTKEY_ZONES, MOD_WIN, 'Z');
     Drives_Init(hwnd, WM_DRIVE_READ);
     if (find)
         PostMessageW(hwnd, PAWKIT_OPEN_FIND, 0, 0);

@@ -77,3 +77,14 @@ BEGIN
     IDS_SHOT_NOTSAVED "It couldn't be saved as a file."
     IDS_SHOT_FAILED "The screenshot didn't work"
 END
+
+STRINGTABLE
+BEGIN
+    IDS_ZONES_TITLE "Where should this window go?"
+    IDS_ZONES_SAVE "Save how my windows are now as a layout"
+    IDS_ZONES_FULL "That's all four of your own. Delete one to save another"
+    IDS_ZONES_SHIFT "Hold Shift while you drag a window to drop it into the layout you used last"
+    IDS_ZONES_FORGET "Your own layout. Delete forgets it"
+    IDS_ZONES_NONE "No windows to save"
+    IDS_ZONES_NONELINE "Put some windows where you like them first."
+END

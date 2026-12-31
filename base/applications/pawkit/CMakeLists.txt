@@ -6,6 +6,7 @@ list(APPEND SOURCE
     find.cpp
     main.cpp
     shot.cpp
+    zones.cpp
     precomp.h)
 
 add_executable(pawkit ${SOURCE} pawkit.rc)
