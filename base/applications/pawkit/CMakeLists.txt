@@ -29,6 +29,13 @@ set_module_type(pawpeek win32gui UNICODE)
 add_importlibs(pawpeek gdiplus version user32 gdi32 shell32 shlwapi comctl32 ole32 msvcrt kernel32 ntdll)
 add_cd_file(TARGET pawpeek DESTINATION reactos/system32 FOR all)
 
+# the only one that goes online, and only when it is asked to
+add_executable(pawupdate update.cpp pawupdate.rc)
+target_link_libraries(pawupdate uuid)
+set_module_type(pawupdate win32gui UNICODE)
+add_importlibs(pawupdate wininet user32 gdi32 shell32 shlwapi comctl32 msvcrt kernel32)
+add_cd_file(TARGET pawupdate DESTINATION reactos/system32 FOR all)
+
 # the build doesn't notice changed texts by itself
-set_source_files_properties(pawkit.rc pawpeek.rc PROPERTIES OBJECT_DEPENDS
+set_source_files_properties(pawkit.rc pawpeek.rc pawupdate.rc PROPERTIES OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/lang/en-US.rc;${CMAKE_CURRENT_SOURCE_DIR}/resource.h")

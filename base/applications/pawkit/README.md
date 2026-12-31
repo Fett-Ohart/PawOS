@@ -1,6 +1,6 @@
 # PawOS Kit
 
-Small comforts, in two programs. All of it is our own code, and nothing here goes online.
+Small comforts, in three programs. All of it is our own code. Only the window for updates goes online, and only when the user asks it to.
 
 | Keys | What it does |
 |---|---|
@@ -15,12 +15,14 @@ Small comforts, in two programs. All of it is our own code, and nothing here goe
 | The speaker beside the clock | A slider for the whole PC and one for each program that plays something. A click on the picture mutes it, the wheel and the arrow keys work too. |
 | Right-click, "Color tag" | Colored dots on files and folders, seven colors, each with a name of your own if you like. Type a color's name into the search box to see everything that has it. |
 | A folder's View menu, "Columns" | Folders side by side: the way here on the left, what's inside the selected folder or a preview of the file on the right. Click any column to go there; Left and Right step out and in. |
+| "Updates" in the search box | Says if there is a newer PawOS and what is new in it. Can look once a week if the user ticks the box. It never downloads or installs anything by itself. |
 | Right-click pictures, "Make smaller copies" | Copies with fewer dots in a folder beside them, without the notes a camera hides in photos. |
 
 Dragging a window to an edge or corner, and Win+arrows, work without the kit: that part is in win32k (`IntGetNextSnapEdge`, `GetSnapActivationPoint`). The kit only draws the pink outline that shows where the window will land, so `EdgePlace` in `zones.cpp` has to know the same places.
 
 - `pawkit.exe` starts with the user's session (Run key in `boot/bootdata/hivedef.inf`) and owns the keys.
 - `pawpeek.exe` shows the peek window. It is a program of its own, so a broken file can't take the desktop down. The Space key itself is in `dll/win32/shell32/PawPeek.cpp`, which also starts the renaming and the smaller copies; the switch is in Folder Options, View.
+- `pawupdate.exe` is the only part that talks to the internet. It reads `media/pawos/update/latest.txt` from GitHub over HTTPS; the README there says how to announce a version. What it reads is checked in `update.h` (test: `tests/update_test.cpp`), and "Get it" only opens pages of our own project.
 - `canvas.cpp` also draws the folder tabs. Those belong to the folder windows: `pawtabs.cpp` is the strip and the end of `shellbrowser.cpp` the rest, in `dll/win32/browseui`. shell32 asks for a tab through `sdk/include/reactos/pawtabcmd.h`.
 - Other programs ask for files or open the box through `sdk/include/reactos/pawkit.h`.
 

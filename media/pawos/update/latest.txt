@@ -1,0 +1,5 @@
+Version: 0.1
+Date: 2026-12-31
+Page: https://github.com/Fett-Ohart/PawOS
+
+The first PawOS. Everything is new!

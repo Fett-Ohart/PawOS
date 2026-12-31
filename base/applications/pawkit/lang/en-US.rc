@@ -53,6 +53,7 @@ BEGIN
     IDS_SETTING+19 "Task Manager|task manager processes running close program performance"
     IDS_SETTING+20 "Services|services background"
     IDS_SETTING+21 "Printers|printer print"
+    IDS_SETTING+22 "Updates|update updates new version newer upgrade check"
 END
 
 STRINGTABLE
@@ -221,4 +222,34 @@ BEGIN
     LTEXT "Files you opened from inside a program aren't remembered, only what it was started with.", -1, 8, 157, 304, 9
     DEFPUSHBUTTON "Save", IDOK, 180, 174, 62, 15
     PUSHBUTTON "Cancel", IDCANCEL, 250, 174, 62, 15
+END
+
+STRINGTABLE
+BEGIN
+    IDS_UPDATE_HAVE "This PC has PawOS %s"
+    IDS_UPDATE_NOTYET "Press ""Look now"" to see if there's a newer one."
+    IDS_UPDATE_LOOKING "Looking..."
+    IDS_UPDATE_NEWEST "You have the newest one!"
+    IDS_UPDATE_NEWER "PawOS %s is out! Here's what's new:"
+    IDS_UPDATE_NEWERDATE "PawOS %s is out, since %s. Here's what's new:"
+    IDS_UPDATE_ERROR "That didn't work. Is this PC online? If it is, try again later."
+    IDS_UPDATE_NOBROWSER "PawOS couldn't open a web browser. If this PC doesn't have one yet, you can get one with the button ""My programs"".\n\nThe page is:\n%s"
+END
+
+IDD_UPDATE DIALOGEX 0, 0, 300, 206
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "PawOS updates"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "", IDC_UPDATE_HAVE, 8, 8, 190, 9
+    LTEXT "", IDC_UPDATE_STATUS, 8, 21, 194, 18
+    EDITTEXT IDC_UPDATE_NEWS, 8, 42, 194, 94, ES_MULTILINE | ES_READONLY | WS_VSCROLL
+    DEFPUSHBUTTON "&Look now", IDC_UPDATE_LOOK, 210, 8, 82, 15
+    PUSHBUTTON "&Get it...", IDC_UPDATE_GET, 210, 42, 82, 15, WS_DISABLED
+    PUSHBUTTON "&Skip this one", IDC_UPDATE_SKIP, 210, 62, 82, 15, WS_DISABLED
+    PUSHBUTTON "&My programs...", IDC_UPDATE_PROGRAMS, 210, 121, 82, 15
+    AUTOCHECKBOX "Look once a &week, and tell me only if there's something new", IDC_UPDATE_WEEKLY, 8, 143, 284, 11
+    LTEXT "PawOS never updates by itself. Looking reads one small file from our page on GitHub. GitHub sees your internet address, as every website does; nothing else about you or this PC is sent.", -1, 8, 158, 200, 40
+    PUSHBUTTON "Close", IDCANCEL, 210, 183, 82, 15
 END

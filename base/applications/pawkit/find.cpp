@@ -57,6 +57,7 @@ static const struct
     { L"taskmgr.exe", NULL },
     { L"servman.exe", NULL },
     { L"explorer.exe", L"::{2227A280-3AEA-1069-A2DE-08002B30309D}" },
+    { L"pawupdate.exe", NULL },
 };
 
 struct CRow
