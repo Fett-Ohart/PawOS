@@ -33,3 +33,4 @@
 #define IDS_REMARK          214
 #define IDS_NOT_HOME        215
 #define IDS_FULL            216
+#define IDS_INSIDE          217
