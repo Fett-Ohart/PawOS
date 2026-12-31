@@ -898,6 +898,7 @@ DriverEntry(
     }
 
     ChewInit( IPDeviceObject );
+    LanInitReceiveQueues();
 
     /* Create RawIP device object */
     Status = IoCreateDevice(DriverObject, 0, &strRawDeviceName,
