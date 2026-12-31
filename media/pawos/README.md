@@ -10,7 +10,7 @@ Everything that makes PawOS look like PawOS, and the scripts that draw it.
 | `logos` | The PawOS name and badge in dialogs: "Please wait", log on, shut down, log off, About, the live CD window, Setup: `python3 make_logos.py`. The pictures of the installer and the other wizards: `python3 make_wizards.py` |
 | `wallpaper` | The wallpapers, always on the CD. `src` has the scripts that drew them (Blender's `bpy`, numpy, Pillow, scipy) |
 | `names` | Puts "PawOS" where people read ReactOS: `python3 rename.py`, after every merge from ReactOS |
-| `icons` | The system's icons. `render.py` draws the pictures in 3D (Blender's `bpy`), `icons.txt` says which picture goes on which icon, `python3 make_icons.py` puts them there |
+| `icons` | The system's icons, in the Paper Moon style: cut paper from a night forest. `paper.py` draws the pictures (every size on its own, simpler ones for 24 pixels and less), `icons.txt` says which picture goes on which icon, `python3 make_icons.py` puts them there. It needs Node with Playwright |
 | `art` | The 3D paw badge that the others use |
 | `readme` | The pictures on the GitHub page (`.github/README.md`, which GitHub shows instead of ReactOS's own `README.md`) |
 | `fonts` | Nunito (SIL Open Font License, see `Nunito-OFL.txt`): the letters in windows and in the word PawOS. `make_fonts.py` cut the normal and bold files that go on the CD |
