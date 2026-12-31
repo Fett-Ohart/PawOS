@@ -27,6 +27,7 @@
 #include <math.h>
 #include <winsvc.h>
 #include <audioclient.h>
+#include <endpointvolume.h>
 #include <audiosrv/audioengine.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(mmdevapi);
@@ -309,7 +310,9 @@ typedef struct SessionWrapper
     IAudioSessionControl2 IAudioSessionControl2_iface;
     IChannelAudioVolume IChannelAudioVolume_iface;
     ISimpleAudioVolume ISimpleAudioVolume_iface;
+    IAudioMeterInformation IAudioMeterInformation_iface;
     LONG ref;
+    BOOL device;                        /* Only the meter, of the whole device */
     AE_SESSION_INFO key;                /* Only Guid, Pid and Flow */
 } SessionWrapper;
 
@@ -379,6 +382,7 @@ typedef struct SessionEnumerator
 static const IAudioSessionControl2Vtbl SessionControl2_Vtbl;
 static const ISimpleAudioVolumeVtbl SimpleAudioVolume_Vtbl;
 static const IChannelAudioVolumeVtbl ChannelAudioVolume_Vtbl;
+static const IAudioMeterInformationVtbl AudioMeter_Vtbl;
 
 #define IMPL(type, field) \
     static inline type *type##_from_##field(field *iface) \
@@ -393,6 +397,7 @@ IMPL(ACImpl, IAudioStreamVolume)
 IMPL(SessionWrapper, IAudioSessionControl2)
 IMPL(SessionWrapper, IChannelAudioVolume)
 IMPL(SessionWrapper, ISimpleAudioVolume)
+IMPL(SessionWrapper, IAudioMeterInformation)
 IMPL(SessionManager, IAudioSessionManager2)
 IMPL(SessionEnumerator, IAudioSessionEnumerator)
 
@@ -403,6 +408,7 @@ static SessionWrapper *session_wrapper_create(const AE_SESSION_INFO *key)
     if (!ret) return NULL;
     ret->IAudioSessionControl2_iface.lpVtbl = &SessionControl2_Vtbl;
     ret->ISimpleAudioVolume_iface.lpVtbl = &SimpleAudioVolume_Vtbl;
+    ret->IAudioMeterInformation_iface.lpVtbl = &AudioMeter_Vtbl;
     ret->IChannelAudioVolume_iface.lpVtbl = &ChannelAudioVolume_Vtbl;
     ret->ref = 1;
     ret->key.Guid = key->Guid;
@@ -1605,7 +1611,11 @@ static HRESULT WINAPI SessionControl_QueryInterface(IAudioSessionControl2 *iface
     if (!ppv)
         return E_POINTER;
     *ppv = NULL;
-    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IAudioSessionControl) ||
+    if (IsEqualIID(riid, &IID_IAudioMeterInformation))
+        *ppv = &This->IAudioMeterInformation_iface;
+    else if (This->device)
+        *ppv = IsEqualIID(riid, &IID_IUnknown) ? iface : NULL;
+    else if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IAudioSessionControl) ||
         IsEqualIID(riid, &IID_IAudioSessionControl2))
         *ppv = iface;
     else if (IsEqualIID(riid, &IID_ISimpleAudioVolume))
@@ -1812,6 +1822,98 @@ static ULONG WINAPI prefix##_Release(type *iface)                               
 
 SESSION_UNKNOWN(SimpleVolume, ISimpleAudioVolume)
 SESSION_UNKNOWN(ChannelVolume, IChannelAudioVolume)
+SESSION_UNKNOWN(Meter, IAudioMeterInformation)
+
+/* How loud a program is now, after its volume, or the whole device */
+static HRESULT get_peaks(IAudioMeterInformation *iface, float *peaks)
+{
+    SessionWrapper *This = SessionWrapper_from_IAudioMeterInformation(iface);
+    AE_SESSION_INFO info;
+    HRESULT hr;
+
+    if (This->device)
+    {
+        AE_REQUEST request;
+        AE_REPLY reply;
+
+        memset(&request, 0, sizeof(request));
+        request.Op = AeGetPeak;
+        request.Session.Flow = This->key.Flow;
+        hr = control_request(&request, &reply);
+        info = reply.Session;
+    }
+    else
+    {
+        hr = session_request(This, 0, &info);
+    }
+    if (SUCCEEDED(hr))
+        memcpy(peaks, info.Peak, sizeof(info.Peak));
+    return hr;
+}
+
+static HRESULT WINAPI Meter_GetPeakValue(IAudioMeterInformation *iface, float *peak)
+{
+    float peaks[AE_CHANNELS];
+    HRESULT hr;
+
+    if (!peak)
+        return E_POINTER;
+    hr = get_peaks(iface, peaks);
+    if (SUCCEEDED(hr))
+        *peak = max(peaks[0], peaks[1]);
+    return hr;
+}
+
+static HRESULT WINAPI Meter_GetMeteringChannelCount(IAudioMeterInformation *iface, UINT *count)
+{
+    if (!count)
+        return E_POINTER;
+    *count = AE_CHANNELS;
+    return S_OK;
+}
+
+static HRESULT WINAPI Meter_GetChannelsPeakValues(IAudioMeterInformation *iface, UINT32 count, float *peaks)
+{
+    if (!peaks)
+        return E_POINTER;
+    if (count != AE_CHANNELS)
+        return E_INVALIDARG;
+    return get_peaks(iface, peaks);
+}
+
+static HRESULT WINAPI Meter_QueryHardwareSupport(IAudioMeterInformation *iface, DWORD *mask)
+{
+    if (!mask)
+        return E_POINTER;
+    *mask = 0;
+    return S_OK;
+}
+
+static const IAudioMeterInformationVtbl AudioMeter_Vtbl =
+{
+    Meter_QueryInterface,
+    Meter_AddRef,
+    Meter_Release,
+    Meter_GetPeakValue,
+    Meter_GetMeteringChannelCount,
+    Meter_GetChannelsPeakValues,
+    Meter_QueryHardwareSupport
+};
+
+HRESULT AudioMeter_Create(EDataFlow flow, IAudioMeterInformation **out)
+{
+    AE_SESSION_INFO key;
+    SessionWrapper *This;
+
+    memset(&key, 0, sizeof(key));
+    key.Flow = flow == eCapture ? AE_FLOW_CAPTURE : AE_FLOW_RENDER;
+    This = session_wrapper_create(&key);
+    if (!This)
+        return E_OUTOFMEMORY;
+    This->device = TRUE;
+    *out = &This->IAudioMeterInformation_iface;
+    return S_OK;
+}
 
 static HRESULT WINAPI SimpleVolume_SetMasterVolume(ISimpleAudioVolume *iface, float level, const GUID *context)
 {

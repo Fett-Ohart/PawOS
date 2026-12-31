@@ -12,6 +12,7 @@
 
 #define WIN32_NO_STATUS
 #include "audiosrv.h"
+#include "remember.h"
 
 #define NTOS_MODE_USER
 #include <ndk/rtlfuncs.h>
@@ -40,6 +41,7 @@ typedef struct _SESSION
     HANDLE Process;
     ULONG Streams;
     AE_SESSION_INFO Info;
+    PROGRAM Program;
 } SESSION, *PSESSION;
 
 typedef struct _STREAM
@@ -77,6 +79,7 @@ static PLAY_BUFFER RecordBuffers[RECORD_BUFFERS];
 static ULONG PlayBufferCount = PLAY_BUFFERS_MIN;
 static ULONG NextPlayBuffer, NextRecordBuffer;
 static float Mix[PERIOD_FRAMES * AE_CHANNELS];
+static float DevicePeak[2][AE_CHANNELS];    /* By flow */
 
 /* WINMM **********************************************************************/
 
@@ -228,6 +231,9 @@ GetSession(const AE_SESSION_INFO *Info, HANDLE Process, ULONG Pid)
     Session->Info.Flow = Info->Flow;
     Session->Info.Volume = 1.0f;
     Session->Info.Channels[0] = Session->Info.Channels[1] = 1.0f;
+    IdentifyProgram(Process, &Session->Program);
+    RecallVolume(&Session->Program, Info->Flow == AE_FLOW_CAPTURE,
+                 &Session->Info.Volume, &Session->Info.Mute);
     InsertTailList(&SessionList, &Session->Entry);
     SessionCount++;
     return Session;
@@ -264,6 +270,35 @@ ChangeSession(PSESSION Session, const AE_REQUEST *Request)
 }
 
 /* MIXING *********************************************************************/
+
+/* Falls slowly, so that a bar that shows it doesn't flicker */
+static VOID
+LowerPeak(float *Peak)
+{
+    ULONG i;
+
+    for (i = 0; i < AE_CHANNELS; i++)
+        Peak[i] = Peak[i] > 0.001f ? Peak[i] * 0.9f : 0.0f;
+}
+
+static VOID
+RaisePeak(float *Peak, const float *Data, ULONG Count)
+{
+    ULONG i, c;
+
+    for (i = 0; i < Count; i++)
+    {
+        for (c = 0; c < AE_CHANNELS; c++)
+        {
+            float Sample = *Data++;
+
+            if (Sample < 0.0f)
+                Sample = -Sample;
+            if (Sample > Peak[c])
+                Peak[c] = Sample > 1.0f ? 1.0f : Sample;
+        }
+    }
+}
 
 /* Whether a stream like that is running */
 static BOOL
@@ -306,7 +341,7 @@ AddStream(PSTREAM Stream, ULONG BufferIndex)
     PAE_RING Ring = Stream->Ring;
     PSESSION Session = Stream->Session;
     LONG64 Write = Ring->Write, Flush = Ring->Flush;
-    float Left, Right, Sample, Peak = 0.0f;
+    float Left, Right, Frame[AE_CHANNELS];
     ULONG Count = 0, Index, i;
 
     MemoryBarrier();
@@ -326,18 +361,16 @@ AddStream(PSTREAM Stream, ULONG BufferIndex)
     Index = (ULONG)((ULONG64)Stream->Position % Stream->Frames);
     for (i = 0; i < Count; i++)
     {
-        Sample = Ring->Data[Index * 2] * Left;
-        if (Sample > -8.0f && Sample < 8.0f)
-        {
-            Mix[i * 2] += Sample;
-            if (Sample > Peak) Peak = Sample;
-        }
-        Sample = Ring->Data[Index * 2 + 1] * Right;
-        if (Sample > -8.0f && Sample < 8.0f)
-        {
-            Mix[i * 2 + 1] += Sample;
-            if (Sample > Peak) Peak = Sample;
-        }
+        Frame[0] = Ring->Data[Index * 2] * Left;
+        Frame[1] = Ring->Data[Index * 2 + 1] * Right;
+        /* Written so that a NaN is left out */
+        if (!(Frame[0] > -8.0f && Frame[0] < 8.0f))
+            Frame[0] = 0.0f;
+        if (!(Frame[1] > -8.0f && Frame[1] < 8.0f))
+            Frame[1] = 0.0f;
+        Mix[i * 2] += Frame[0];
+        Mix[i * 2 + 1] += Frame[1];
+        RaisePeak(Session->Info.Peak, Frame, 1);
         if (++Index == Stream->Frames)
             Index = 0;
     }
@@ -346,8 +379,6 @@ AddStream(PSTREAM Stream, ULONG BufferIndex)
     Stream->Position += Count;
     Ring->Read = Stream->Position;
     Stream->InBuffer[BufferIndex] = Count;
-    if (Peak > Session->Info.Peak)
-        Session->Info.Peak = Peak;
 }
 
 /* Hands recorded sound to a program */
@@ -394,7 +425,13 @@ MixPeriod(ULONG BufferIndex, BOOL OnDevice)
     memset(Mix, 0, sizeof(Mix));
 
     for (Entry = SessionList.Flink; Entry != &SessionList; Entry = Entry->Flink)
-        CONTAINING_RECORD(Entry, SESSION, Entry)->Info.Peak *= 0.9f;
+    {
+        PSESSION Session = CONTAINING_RECORD(Entry, SESSION, Entry);
+
+        if (Session->Info.Flow == AE_FLOW_RENDER)
+            LowerPeak(Session->Info.Peak);
+    }
+    LowerPeak(DevicePeak[AE_FLOW_RENDER]);
 
     for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
     {
@@ -422,6 +459,7 @@ MixPeriod(ULONG BufferIndex, BOOL OnDevice)
         else if (Mix[i] < -1.0f)
             Mix[i] = -1.0f;
     }
+    RaisePeak(DevicePeak[AE_FLOW_RENDER], Mix, PERIOD_FRAMES);
 
     for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
     {
@@ -635,13 +673,18 @@ ContinueRecording(VOID)
         Count = min(Header->dwBytesRecorded, sizeof(RecordBuffers[0].Data)) / (AE_CHANNELS * sizeof(SHORT));
         for (i = 0; i < Count * AE_CHANNELS; i++)
             Data[i] = RecordBuffers[NextRecordBuffer].Data[i] / 32768.0f;
+        LowerPeak(DevicePeak[AE_FLOW_CAPTURE]);
+        RaisePeak(DevicePeak[AE_FLOW_CAPTURE], Data, Count);
 
         for (Entry = StreamList.Flink; Entry != &StreamList; Entry = Entry->Flink)
         {
             PSTREAM Stream = CONTAINING_RECORD(Entry, STREAM, Entry);
 
             if (Count && Stream->Recording && !Stream->Loopback && Stream->Running)
+            {
+                memcpy(Stream->Session->Info.Peak, DevicePeak[AE_FLOW_CAPTURE], sizeof(DevicePeak[0]));
                 FeedStream(Stream, Data, Count);
+            }
         }
 
         Header->dwFlags &= ~WHDR_DONE;
@@ -780,7 +823,7 @@ OpenClient(HANDLE Pipe, ULONG Pid)
         DPRINT1("Can't act as the program (%lu)\n", GetLastError());
         return NULL;
     }
-    Process = OpenProcess(PROCESS_DUP_HANDLE | SYNCHRONIZE, FALSE, Pid);
+    Process = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_INFORMATION | SYNCHRONIZE, FALSE, Pid);
     if (!RevertToSelf())
     {
         /* Never go on with the wrong rights */
@@ -922,9 +965,10 @@ StartStream(PSTREAM Stream, const AE_REQUEST *Request, HANDLE Process)
 }
 
 static VOID
-DoSession(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid)
+DoSession(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Pipe, HANDLE Process, ULONG Pid)
 {
     PSESSION Session = NULL;
+    PPROGRAM Program = NULL;
     PLIST_ENTRY Entry;
     ULONG Index = 0;
 
@@ -950,9 +994,22 @@ DoSession(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid)
     if (Session)
     {
         if (Request->Op == AeSetSession)
+        {
             ChangeSession(Session, Request);
+
+            /* What a program does to itself is its own business. This is for what
+               the user chooses, in the volume window for example. */
+            if (Session->Info.Pid != Pid && (Request->Fields & (AE_FIELD_VOLUME | AE_FIELD_MUTE)))
+            {
+                Program = malloc(sizeof(*Program));
+                if (Program)
+                    *Program = Session->Program;
+            }
+        }
         Reply->Session = Session->Info;
         Reply->Session.Active = IsSessionActive(Session);
+        if (!Reply->Session.Active)
+            memset(Reply->Session.Peak, 0, sizeof(Reply->Session.Peak));
         Reply->Status = S_OK;
     }
     else
@@ -961,6 +1018,30 @@ DoSession(const AE_REQUEST *Request, PAE_REPLY Reply, HANDLE Process, ULONG Pid)
     }
 
     LeaveCriticalSection(&EngineLock);
+
+    if (Program)
+    {
+        /* Written with the rights of the program that asks, so a user can't use
+           this service to write where they aren't allowed to */
+        if (ImpersonateNamedPipeClient(Pipe))
+        {
+            RememberVolume(Program, Reply->Session.Flow == AE_FLOW_CAPTURE,
+                           Reply->Session.Volume, Reply->Session.Mute);
+            if (!RevertToSelf())
+                ExitProcess(1);
+        }
+        free(Program);
+    }
+}
+
+static VOID
+DoPeak(const AE_REQUEST *Request, PAE_REPLY Reply)
+{
+    EnterCriticalSection(&EngineLock);
+    if (Request->Session.Flow == AE_FLOW_CAPTURE ? hWaveIn != NULL : AnyRunning(FALSE, FALSE))
+        memcpy(Reply->Session.Peak, DevicePeak[Request->Session.Flow], sizeof(Reply->Session.Peak));
+    LeaveCriticalSection(&EngineLock);
+    Reply->Status = S_OK;
 }
 
 static DWORD WINAPI
@@ -1026,7 +1107,11 @@ ConnectionThread(PVOID Parameter)
                 case AeGetSession:
                 case AeSetSession:
                 case AeEnumSession:
-                    DoSession(&Request, &Reply, Process, Pid);
+                    DoSession(&Request, &Reply, Pipe, Process, Pid);
+                    break;
+
+                case AeGetPeak:
+                    DoPeak(&Request, &Reply);
                     break;
             }
         }
