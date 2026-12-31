@@ -149,11 +149,11 @@ static const Engine engines[] = {
     { 0x2000, 0, 0, 0, 0 }, { 0x22000, 0, 0, 15, 3 }, { 0x1a000, 0, 0, 4, 4 }, { 0x1c0000, 1, 1, 0, 1 }, { 0x1c8000, 1, 1, 31, 2 },
     { 0x11a000, 1, 0, 31, 5 },  /* letters to the security processor */
 }; /* the class is the small processor's way of counting */
-typedef struct { PawLunar *g; const Engine *e; uint64_t top; uint64_t page, entry; } Work;
+typedef struct { PawLunar *g; const Engine *e; uint64_t top; uint64_t page, entry; uint64_t ring; } Work;
 
 static bool where(Work *j, uint64_t a, bool own, uint64_t *entry, uint32_t *off)
 {
-    uint64_t e = j->top;
+    uint64_t e = j->top & ~2ull;
     int s;
     *off = a & 0xfff;
     if (!own) {
@@ -162,14 +162,23 @@ static bool where(Work *j, uint64_t a, bool own, uint64_t *entry, uint32_t *off)
         return *entry & 1;
     }
     if (j->page == a >> 12 && j->entry) { *entry = j->entry; return true; }
-    for (s = 39; s >= 12; s -= 9) {
+    for (s = 48; s >= 12; s -= 9) {
         uint64_t up = e;
         dma(j->g, up, (a >> s & 511) * 8, &e, 8, false);
         e = le64_to_cpu(e);
         if (!(e & 1)) return false;
+        e = (e & ~2ull) | (e >> 10 & 2); /* here bit 1 means that writing is allowed, and bit 11 says "own memory" */
         if ((s == 21 || s == 30) && (e & 0x80)) { /* a big page */
             uint64_t in = a & ((1ull << s) - 1) & ~0xfffull;
             e = (e & ~(((1ull << s) - 1) & ~0xfffull)) + in;
+            break;
+        }
+        if (s == 21 && (e & 0x40)) { /* the last table has pages of 64 KB */
+            uint64_t table = e;
+            dma(j->g, table, (a >> 16 & 31) * 8, &e, 8, false);
+            e = le64_to_cpu(e);
+            if (!(e & 1)) return false;
+            e = (((e & ~2ull) | (e >> 10 & 2)) & ~0xf000ull) + (a & 0xf000);
             break;
         }
     }
@@ -230,13 +239,14 @@ static void security(Work *j, uint64_t in, uint32_t in_size, uint64_t out, uint3
 static bool orders(Work *j, uint64_t at, uint64_t *stop, uint64_t end, uint32_t size, bool own, int deep)
 {
     PawLunar *g = j->g;
-    uint64_t base = size ? at & ~(uint64_t)(size - 1) : 0;
+    uint64_t base = size ? j->ring : 0; /* a ring needn't start at a multiple of its size */
     uint32_t n = 0;
-    int fuel = 1 << 20;
-#define W(i) word(j, size ? base + ((at + (i) * 4) & (size - 1)) : at + (i) * 4, own)
+    int fuel = 1 << 20, dull = 0;
+#define W(i) word(j, size ? base + ((at + (i) * 4 - base) & (size - 1)) : at + (i) * 4, own)
 #define A(i) (W(i) | (uint64_t)W((i) + 1) << 32)
     while (fuel-- && (!size || at != end)) {
         uint32_t c = W(0), k;
+        if (c) dull = 0; else if (dull++ > 1000) return true; /* nothing but zeros: no list at all */
         if (g->log) fprintf(g->log, "%*sX %05x %08" PRIx64 " %08x %08x %08x %08x\n", deep * 2, "", j->e->base, at, c, W(1), W(2), W(3));
         if (c >> 29 == 0) {     /* orders to the engine itself */
             uint32_t op = c >> 23 & 63;
@@ -326,7 +336,7 @@ static bool orders(Work *j, uint64_t at, uint64_t *stop, uint64_t end, uint32_t 
             n = (c & 0xff) + 2;
         }
         at += (uint64_t)n * 4;
-        if (size) at = base + (at & (size - 1));
+        if (size) at = base + ((at - base) & (size - 1));
         if (stop) *stop = at;
     }
 #undef W
@@ -353,7 +363,7 @@ static void run(PawLunar *g, int gt, int id)
     size = (ctl & 0x1ff000) + 4096;
     if (g->log) fprintf(g->log, "RUN %05x context %d at %x head %x tail %x start %x tables %" PRIx64 "\n", j.e->base, id, c->lrca, head, tail, start, j.top);
     put(g, j.e->base + 0x80, c->lrca);
-    stop = start + head;
+    j.ring = start; stop = start + head;
     c->waits = !orders(&j, start + head, &stop, start + (tail & (size - 1)), size, false, 0);
     v = stop - start;
     store(&j, state + 5 * 4, false, v, 4);
