@@ -719,6 +719,30 @@ MonSelGetMonitorFont(IN OUT PMONITORSELWND infoPtr,
     return hFont;
 }
 
+static INT
+MonSelBrightness(IN COLORREF cr)
+{
+    return (GetRValue(cr) * 30 + GetGValue(cr) * 59 + GetBValue(cr) * 11) / 100;
+}
+
+/* The number stands on the desktop color: take the theme's text color that is easiest to read there */
+static COLORREF
+MonSelNumberColor(VOID)
+{
+    static const INT Colors[] = { COLOR_HIGHLIGHTTEXT, COLOR_CAPTIONTEXT, COLOR_WINDOWTEXT };
+    INT Back = MonSelBrightness(GetSysColor(COLOR_BACKGROUND));
+    COLORREF cr, crBest = GetSysColor(COLOR_HIGHLIGHTTEXT);
+    UINT i;
+
+    for (i = 0; i < _countof(Colors); i++)
+    {
+        cr = GetSysColor(Colors[i]);
+        if (abs(MonSelBrightness(cr) - Back) > abs(MonSelBrightness(crBest) - Back))
+            crBest = cr;
+    }
+    return crBest;
+}
+
 static VOID
 MonSelPaintMonitor(IN OUT PMONITORSELWND infoPtr,
                    IN HDC hDC,
@@ -816,14 +840,14 @@ MonSelPaint(IN OUT PMONITORSELWND infoPtr,
     RECT rc, rctmp;
     INT iPrevBkMode;
     BOOL bHideNumber;
+    COLORREF crNumber;
 
     bHideNumber = (infoPtr->ControlExStyle & MSLM_EX_HIDENUMBERS) ||
         ((infoPtr->MonitorsCount == 1) && (infoPtr->ControlExStyle & MSLM_EX_HIDENUMBERONSINGLE));
 
     hbBk = GetSysColorBrush(COLOR_BACKGROUND);
-    hpFg = CreatePen(PS_SOLID,
-                     0,
-                     GetSysColor(COLOR_HIGHLIGHTTEXT));
+    crNumber = MonSelNumberColor();
+    hpFg = CreatePen(PS_SOLID, 0, crNumber);
 
     hbOldBk = SelectObject(hDC,
                            hbBk);
@@ -831,8 +855,7 @@ MonSelPaint(IN OUT PMONITORSELWND infoPtr,
                            hpFg);
     iPrevBkMode = SetBkMode(hDC,
                             TRANSPARENT);
-    crPrevText = SetTextColor(hDC,
-                              GetSysColor(COLOR_HIGHLIGHTTEXT));
+    crPrevText = SetTextColor(hDC, crNumber);
 
     for (Index = 0; Index < infoPtr->MonitorsCount; Index++)
     {

@@ -39,3 +39,4 @@ and picture memory. Two outputs that a driver mirrors by itself look like one sc
 - Vulkan, OpenGL and DirectX programs over two screens weren't tried.
 - Every screen uses the same size of letters.
 - Nothing happens by itself when a screen is plugged in while PawOS runs. Win+P does it.
+- All of this ran in QEMU with two of its cards, not on a real PC yet.
