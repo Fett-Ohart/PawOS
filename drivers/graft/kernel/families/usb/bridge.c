@@ -473,6 +473,9 @@ BORDER int kpi_usb_probe(void *host, int speed, void **dev)
 	return 0; /* there, but Linux didn't get along with it: kpi_usb_driven() says 0 */
 }
 
+/* For families whose drivers bring something PawOS has to find, such as a camera */
+struct usb_device *graft_usb_gadget(void *dev) { return gadget(dev); }
+
 BORDER int kpi_usb_driven(void *dev)
 {
 	struct seat *s = dev;
