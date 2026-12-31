@@ -89,6 +89,8 @@
 #define IDS_MEMORY_LESS_SUB 1104
 #define IDS_MEMORY_NOW      1105
 #define IDS_MEMORY_LOADING  1106
+#define IDS_NO_LIST         1107
+#define IDS_NO_LIST_SUB     1108
 
 #define IDS_CARD_ODD        1110
 #define IDS_ODD_DISGUISE    1111

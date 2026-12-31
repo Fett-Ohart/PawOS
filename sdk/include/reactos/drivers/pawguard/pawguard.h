@@ -152,6 +152,7 @@ typedef struct _PAWGUARD_REPLY
         ULONG LessMemory;
         ULONG Memory;                   /* what the scanner engines use now, in MB */
         ULONG Loading;                  /* an engine is still reading its rules */
+        ULONG ListMissing;              /* a new PC: the first virus list hasn't arrived yet */
         PAWGUARD_COUNTS Counts;
     } Status;
     PAWGUARD_ITEM Item;
