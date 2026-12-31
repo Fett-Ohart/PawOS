@@ -628,6 +628,7 @@ static HRESULT UXTHEME_ApplyTheme(PTHEME_FILE tf)
         TRACE("Failed to open theme registry key\n");
     
     UXTHEME_SaveSystemMetrics ();
+    UXTHEME_SaveDarkMode();
     
     return hr;
 }
@@ -768,6 +769,7 @@ HRESULT WINAPI EnableTheming(BOOL fEnable)
         else
             UXTHEME_RestoreSystemMetrics();
         UXTHEME_SaveSystemMetrics ();
+        UXTHEME_SaveDarkMode();
 
         if (fEnable) szEnabled[0] = '1';
         if(!RegOpenKeyW(HKEY_CURRENT_USER, szThemeManager, &hKey)) {
