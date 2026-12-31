@@ -416,7 +416,8 @@ static void class_init(ObjectClass *k, void *data)
     device_class_set_props(d, props);
 }
 
-static const TypeInfo type = {
+static void born(Object *o) { PCI_DEVICE(o)->cap_present |= QEMU_PCI_CAP_EXPRESS; }
+static const TypeInfo type = { .instance_init = born,
     .name = TYPE_PAWCABLE, .parent = TYPE_PCI_DEVICE, .instance_size = sizeof(PawCable), .class_init = class_init,
     .interfaces = (InterfaceInfo[]) { { INTERFACE_PCIE_DEVICE }, { INTERFACE_CONVENTIONAL_PCI_DEVICE }, {} },
 };

@@ -185,7 +185,7 @@ static bool pm4(PawVega *c, Queue *q, int vmid, uint64_t ib, uint64_t i, uint64_
             for (k = 0; k < m; k++) {
                 uint32_t v = qread(c, q, vmid, ib, i + 4 + k), step = w[0] & (1 << 16) ? 0 : k;
                 if (sel == 0) { say(c, "%s: ", q->name); reg_write(c, a + step, v); }
-                else if (sel == 5 || sel == 1 || sel == 2) wr(c, vmid, a + step * 4, v);
+                else if (sel == 5 || sel == 8 || sel == 1 || sel == 2) wr(c, vmid, a + step * 4, v);
                 else odd(c, "WRITE_DATA to %u\n", sel);
             }
             break; }
