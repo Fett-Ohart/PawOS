@@ -126,7 +126,9 @@ static ULONG BytesPerScanLine = (80 * 2);               /* Number of bytes per s
 static VIDEODISPLAYMODE DisplayMode = VideoTextMode;    /* Current display mode */
 static BOOLEAN VesaVideoMode = FALSE;                   /* Are we using a VESA mode? */
 static SVGA_MODE_INFORMATION VesaVideoModeInformation;  /* Only valid when in VESA mode */
+#ifdef _M_AMD64
 static USHORT BootVesaMode = 0;                         /* PawOS: VESA mode to start the system with, or 0 */
+#endif
 static ULONG CurrentMemoryBank = 0;                     /* Currently selected VESA bank */
 
 enum
