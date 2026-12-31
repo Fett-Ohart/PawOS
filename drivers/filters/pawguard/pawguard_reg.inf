@@ -1,0 +1,6 @@
+; PawOS file guard: the driver that holds programs at the door
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\PawGuardDoor","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\PawGuardDoor","ImagePath",0x00020000,"system32\drivers\pawguard.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\PawGuardDoor","Start",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\PawGuardDoor","Type",0x00010001,0x00000001

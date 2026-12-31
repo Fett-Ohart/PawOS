@@ -4761,8 +4761,10 @@ NtWriteFile(IN HANDLE FileHandle,
             return Status;
         }
 
-        /* Check if we don't have a byte offset available */
-        if (!(ByteOffset) ||
+        /* Check if we don't have a byte offset available. An append operation
+         * has its own: without this it would write over the file's beginning */
+        if ((!(ByteOffset) &&
+             (CapturedByteOffset.QuadPart != -1)) ||
             ((CapturedByteOffset.u.LowPart == FILE_USE_FILE_POINTER_POSITION) &&
              (CapturedByteOffset.u.HighPart == -1)))
         {
