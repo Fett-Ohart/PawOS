@@ -1,5 +1,5 @@
 /*
- * careful NAME FILE LOG [WATCH.SYS ["OPTIONS"]]: a careful first start of a driver on a real PC.
+ * careful NAME FILE LOG [WATCH.SYS ["OPTIONS" ["TIMER OPTIONS"]]]: a careful first start of a driver on a real PC.
  *   1. The driver's messages go to the file LOG (on a disk that is really written, such as E:\graft.txt).
  *   2. The restart timer (lxwatch.sys) starts. From here on the PC restarts by itself, whatever freezes.
  *   3. The driver starts.
@@ -45,14 +45,14 @@ int main(int c, char **v)
     SC_HANDLE watch, s; SERVICE_STATUS st; int timer, key;
     if (c < 4) { printf("careful NAME FILE LOG [WATCH.SYS [\"OPTIONS\"]]\n"); return 2; }
     m = OpenSCManagerA(NULL, NULL, SC_MANAGER_ALL_ACCESS);
-    watch = service("lxwatch", c > 4 ? v[4] : "lxwatch.sys", v[3], "");
+    watch = service("lxwatch", c > 4 ? v[4] : "lxwatch.sys", v[3], c > 6 ? v[6] : "");
     s = service(v[1], v[2], v[3], c > 5 ? v[5] : "");
     if (!m || !watch || !s) return 1;
 
     if (!StartServiceA(watch, 0, NULL)) printf("The restart timer doesn't start: %lu\n", GetLastError());
     timer = log_has(v[3], "RESTARTS BY ITSELF");
     if (timer < 0) { printf("The log %s can't be written, so nothing was started.\n", v[3]); ControlService(watch, SERVICE_CONTROL_STOP, &st); return 1; }
-    if (timer) printf("The restart timer runs. If anything freezes now, just wait: this PC restarts by itself within 90 seconds.\n");
+    if (timer) printf("The restart timer runs. If anything freezes now, just wait: this PC restarts by itself after a few minutes.\n");
     else
     {
         printf("This PC has no restart timer we know. If it freezes, hold the power button.\nPress G to go on, anything else to stop here. ");

@@ -5,6 +5,11 @@ sits a thin layer of our own code that answers every question the driver asks: "
 seconds", "here is a packet". No Linux runs underneath, and there is no virtual machine. The driver is an ordinary
 `.sys` file in the PawOS kernel and talks straight to the hardware.
 
+**The goal (Fett, December 31, 2026): the graft fills every gap.** The maker's Windows driver goes first and the graft steps back.
+Where something is still missing, the graft supplies that piece, and only if that can't be done, the whole driver. If a maker's
+driver is installed but can't start, PawOS moves that part to the graft by itself, says so in one sentence and keeps the maker's driver.
+None of this automatic part is built yet.
+
 Linux version: **7.4** (the newest stable one on December 31, 2026; `linux/VERSION` says it).
 
 First patient: `lxe100.sys`, Linux's `e100` driver for Intel PRO/100 network cards (1997 to about 2006).
