@@ -171,8 +171,9 @@ ExfatFormat(
                      (ULONG)(Time.QuadPart >> 16) ^ Time.LowPart, (const uint16_t *)(Label ? Label->Buffer : NULL), Chars, !QuickFormat);
     if (err) DPRINT1("exfat: formatting %wZ: %d, 0x%08lx\n", DriveRoot, err, Context.Status);
 
-    /* Old partition tables say what's inside; other systems and cameras look at it */
-    if (!err && HavePart && Part.PartitionStyle == PARTITION_STYLE_MBR && Part.PartitionNumber &&
+    /* Old partition tables say what's inside; other systems and cameras look at it.
+     * (A stick without partitions has none: the first sector belongs to the file system.) */
+    if (!err && HavePart && Part.PartitionStyle == PARTITION_STYLE_MBR && Part.StartingOffset.QuadPart &&
         Part.Mbr.PartitionType != PARTITION_IFS && Part.Mbr.PartitionType != PARTITION_ENTRY_UNUSED)
     {
         SET_PARTITION_INFORMATION Set;

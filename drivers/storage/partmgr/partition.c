@@ -724,6 +724,13 @@ PartitionHandleDeviceControl(
                 break;
             }
 
+            // no partition table: the first sector belongs to the file system
+            if (fdoExtension->IsSuperFloppy)
+            {
+                status = STATUS_INVALID_DEVICE_REQUEST;
+                break;
+            }
+
             PartMgrAcquireLayoutLock(fdoExtension);
 
             // these functions use on disk numbers, not detected ones
