@@ -39,8 +39,9 @@
 
 /* GLOBALS *******************************************************************/
 
-LIST_ENTRY DirtyVacbListHead;
-static LIST_ENTRY VacbLruListHead;
+/* Valid from the start: the balancer thread may look at them before CcInitView runs */
+LIST_ENTRY DirtyVacbListHead = { &DirtyVacbListHead, &DirtyVacbListHead };
+static LIST_ENTRY VacbLruListHead = { &VacbLruListHead, &VacbLruListHead };
 
 NPAGED_LOOKASIDE_LIST iBcbLookasideList;
 static NPAGED_LOOKASIDE_LIST SharedCacheMapLookasideList;
