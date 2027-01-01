@@ -5513,6 +5513,13 @@ ResetDevice(
     CONFIGRET cr;
 
     cr = CM_Enable_DevNode_Ex(deviceInfo->dnDevInst, 0, set->hMachine);
+    if (cr == CR_NEED_RESTART)
+    {
+        /* The previous driver does not let go of the device. The new one is
+         * in place and starts at the next restart: that is no failure */
+        deviceInfo->InstallParams.Flags |= DI_NEEDREBOOT;
+        return TRUE;
+    }
     if (cr != CR_SUCCESS)
     {
         SetLastError(GetErrorCodeFromCrCode(cr));

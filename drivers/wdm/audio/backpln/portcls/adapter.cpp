@@ -202,6 +202,26 @@ cleanup:
     return status;
 }
 
+// Undoes PcAddAdapterDevice for a device that was not started
+VOID
+PcRemoveAdapterDevice(
+    IN PDEVICE_OBJECT DeviceObject)
+{
+    PPCLASS_DEVICE_EXTENSION DeviceExt = (PPCLASS_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+
+    IoStopTimer(DeviceObject);
+    IoUnregisterShutdownNotification(DeviceExt->PhysicalDeviceObject);
+    IoDetachDevice(DeviceExt->PrevDeviceObject);
+
+    if (DeviceExt->KsDeviceHeader)
+        KsFreeDeviceHeader(DeviceExt->KsDeviceHeader);
+
+    if (DeviceExt->CreateItems)
+        FreeItem(DeviceExt->CreateItems, TAG_PORTCLASS);
+
+    IoDeleteDevice(DeviceObject);
+}
+
 VOID
 PcRememberInterface(
     IN PPCLASS_DEVICE_EXTENSION DeviceExt,

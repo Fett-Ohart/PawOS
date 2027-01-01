@@ -423,6 +423,10 @@ typedef struct
 C_ASSERT(sizeof(PCLASS_DEVICE_EXTENSION) <= PORT_CLASS_DEVICE_EXTENSION_SIZE);
 
 VOID
+PcRemoveAdapterDevice(
+    IN PDEVICE_OBJECT DeviceObject);
+
+VOID
 PcRememberInterface(
     IN PPCLASS_DEVICE_EXTENSION DeviceExt,
     IN PUNICODE_STRING SymbolicLink);
