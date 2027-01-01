@@ -61,6 +61,9 @@ the compressed copy of the picture (FBC). That copy, and the one inside a laptop
 In the pretend laptop the log does say "Enabling FBC". `families/intel/intel.c` now switches these off by itself (`graft_family_options`), and `tests/careful.c`
 writes every five seconds that the PC is alive, which tells a still picture from a frozen PC.
 
+**Later that evening (10:12 PM):** with these power savers off the same chip runs beside Nouveau and the picture stays alive. That fits the cause above. The 3D cubes closed
+early in the first try, reason unknown because that log is lost. `modules/pawos3d/cubes` is the next try.
+
 **Not tried, because the pretend chips can't or don't yet:** DisplayPort and USB-C on the outside, starting without any screen, drawing, sleep.
 
 It is an imitation by the same hands that made the translator, so a real chip will find things it doesn't.
