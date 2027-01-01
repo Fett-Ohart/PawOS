@@ -997,6 +997,7 @@ EarlyQuit:
 
     PagingFile->FileHandle = FileHandle;
     PagingFile->FileObject = FileObject;
+    PiMarkSystemRunsFromDevice(FileObject->DeviceObject);
     PagingFile->Size = (SafeMinimumSize.QuadPart >> PAGE_SHIFT);
     PagingFile->MinimumSize = PagingFile->Size;
     PagingFile->MaximumSize = (SafeMaximumSize.QuadPart >> PAGE_SHIFT);

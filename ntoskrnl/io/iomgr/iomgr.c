@@ -474,6 +474,7 @@ IopOpenBootPartition(
 
     /* Mark it as the boot partition */
     FileObject->DeviceObject->Flags |= DO_SYSTEM_BOOT_PARTITION;
+    PiMarkSystemRunsFromDevice(FileObject->DeviceObject);
 
     /* Save a copy of the DO for the I/O Error Logger */
     ObReferenceObject(FileObject->DeviceObject);
@@ -675,6 +676,9 @@ IoInitSystem(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     /* The disk subsystem is initialized here and the SystemRoot is set too.
      * We can finally load other drivers from the boot volume. */
     PnPBootDriversInitialized = TRUE;
+
+    /* It is known now which devices the system needs, so the others can be off */
+    PiTurnOffDisabledDevices();
 
     /* Load system start drivers */
     IopInitializeSystemDrivers();

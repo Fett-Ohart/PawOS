@@ -106,6 +106,7 @@ GetErrorCodeFromCrCode(const IN CONFIGRET cr)
     case CR_INVALID_FLAG:         return ERROR_INVALID_FLAGS;
     case CR_INVALID_POINTER:      return ERROR_INVALID_PARAMETER;
     case CR_INVALID_PROPERTY:     return ERROR_INVALID_PARAMETER;
+    case CR_NOT_DISABLEABLE:      return ERROR_NOT_DISABLEABLE;
     case CR_NO_SUCH_DEVNODE:      return ERROR_FILE_NOT_FOUND;
     case CR_NO_SUCH_REGISTRY_KEY: return ERROR_FILE_NOT_FOUND;
     case CR_NO_SUCH_VALUE:        return ERROR_FILE_NOT_FOUND;
@@ -4382,9 +4383,32 @@ BOOL WINAPI SetupDiSetClassInstallParamsA(
         PSP_CLASSINSTALL_HEADER ClassInstallParams,
         DWORD ClassInstallParamsSize)
 {
-    FIXME("%p %p %x %u\n",DeviceInfoSet, DeviceInfoData,
-          ClassInstallParams->InstallFunction, ClassInstallParamsSize);
-    return FALSE;
+    /* Only DIF_SELECTDEVICE has texts in its parameters */
+    if (ClassInstallParams &&
+        ClassInstallParamsSize == sizeof(SP_SELECTDEVICE_PARAMS_A) &&
+        ClassInstallParams->cbSize == sizeof(SP_CLASSINSTALL_HEADER) &&
+        ClassInstallParams->InstallFunction == DIF_SELECTDEVICE)
+    {
+        const SP_SELECTDEVICE_PARAMS_A *ParamsA = (const SP_SELECTDEVICE_PARAMS_A *)ClassInstallParams;
+        SP_SELECTDEVICE_PARAMS_W ParamsW;
+
+        memset(&ParamsW, 0, sizeof(ParamsW));
+        ParamsW.ClassInstallHeader = ParamsA->ClassInstallHeader;
+        MultiByteToWideChar(CP_ACP, 0, ParamsA->Title, -1, ParamsW.Title, MAX_TITLE_LEN);
+        MultiByteToWideChar(CP_ACP, 0, ParamsA->Instructions, -1, ParamsW.Instructions, MAX_INSTRUCTION_LEN);
+        MultiByteToWideChar(CP_ACP, 0, ParamsA->ListLabel, -1, ParamsW.ListLabel, MAX_LABEL_LEN);
+        MultiByteToWideChar(CP_ACP, 0, ParamsA->SubTitle, -1, ParamsW.SubTitle, MAX_SUBTITLE_LEN);
+
+        return SetupDiSetClassInstallParamsW(DeviceInfoSet,
+                                             DeviceInfoData,
+                                             &ParamsW.ClassInstallHeader,
+                                             sizeof(ParamsW));
+    }
+
+    return SetupDiSetClassInstallParamsW(DeviceInfoSet,
+                                         DeviceInfoData,
+                                         ClassInstallParams,
+                                         ClassInstallParamsSize);
 }
 
 static BOOL WINAPI
@@ -5544,6 +5568,12 @@ StopDevice(
     CONFIGRET cr;
 
     cr = CM_Disable_DevNode_Ex(deviceInfo->dnDevInst, 0, set->hMachine);
+    if (cr == CR_REMOVE_VETOED)
+    {
+        /* Something is using the device: it is off after the next restart */
+        deviceInfo->InstallParams.Flags |= DI_NEEDREBOOT;
+        return TRUE;
+    }
     if (cr != CR_SUCCESS)
     {
         SetLastError(GetErrorCodeFromCrCode(cr));
@@ -5606,7 +5636,7 @@ SetupDiChangeState(
             }
 
             /* Enable/disable device in registry */
-            hKey = SETUPDI_OpenDrvKey(hRootKey, deviceInfo, KEY_QUERY_VALUE | KEY_SET_VALUE);
+            hKey = SETUPDI_OpenDevKey(hRootKey, deviceInfo, KEY_QUERY_VALUE | KEY_SET_VALUE);
             if (hKey == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND)
                 hKey = SETUPDI_CreateDevKey(hRootKey, deviceInfo, KEY_QUERY_VALUE | KEY_SET_VALUE);
             if (hKey == INVALID_HANDLE_VALUE)
@@ -5654,7 +5684,20 @@ SetupDiChangeState(
                 if (PropChange->StateChange == DICS_ENABLE)
                     ret = ResetDevice(DeviceInfoSet, DeviceInfoData);
                 else
+                {
                     ret = StopDevice(DeviceInfoSet, DeviceInfoData);
+                    if (!ret && GetLastError() == ERROR_NOT_DISABLEABLE)
+                    {
+                        /* PawOS can't be without it: don't try again at every start */
+                        dwConfigFlags &= ~(PropChange->Scope == DICS_FLAG_GLOBAL ? CONFIGFLAG_DISABLED : CSCONFIGFLAG_DISABLED);
+                        RegSetValueExW(hKey,
+                                       RegistryValueName,
+                                       0,
+                                       REG_DWORD,
+                                       (LPBYTE)&dwConfigFlags, sizeof(DWORD));
+                        SetLastError(ERROR_NOT_DISABLEABLE);
+                    }
+                }
             }
             else
                 ret = TRUE;
@@ -6218,7 +6261,11 @@ HKEY SETUPDI_CreateDevKey(HKEY RootKey, struct DeviceInfo *devInfo, REGSAM samDe
         RegCloseKey(enumKey);
     }
     if (l)
+    {
+        /* advapi32 puts NULL into the handle when it fails */
+        key = INVALID_HANDLE_VALUE;
         SetLastError(l);
+    }
     return key;
 }
 
@@ -6392,7 +6439,11 @@ HKEY SETUPDI_OpenDevKey(HKEY RootKey, struct DeviceInfo *devInfo, REGSAM samDesi
         RegCloseKey(enumKey);
     }
     if (l)
+    {
+        /* advapi32 puts NULL into the handle when it fails */
+        key = INVALID_HANDLE_VALUE;
         SetLastError(l);
+    }
     return key;
 }
 

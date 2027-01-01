@@ -981,7 +981,8 @@ IopGetDeviceNodeStatus(
     if (DeviceNode->UserFlags & DNUF_DONT_SHOW_IN_UI)
         Output |= DN_NO_SHOW_IN_DM;
 
-    if (!(DeviceNode->UserFlags & DNUF_NOT_DISABLEABLE))
+    if (!(DeviceNode->UserFlags & (DNUF_NOT_DISABLEABLE | DNUF_SYSTEM_RUNS_FROM_IT)) &&
+        !(DeviceNode->Flags & DNF_HAL_NODE))
         Output |= DN_DISABLEABLE;
 
     return Output;
@@ -1343,6 +1344,17 @@ PiControlQueryRemoveDevice(
     NTSTATUS Status;
     UNICODE_STRING DeviceInstance;
     PNP_VETO_TYPE VetoType;
+    ULONG Flags;
+
+    _SEH2_TRY
+    {
+        Flags = ControlData->Flags;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
 
     Status = IopCaptureUnicodeString(&DeviceInstance, &ControlData->DeviceInstance);
     if (!NT_SUCCESS(Status))
@@ -1361,7 +1373,10 @@ PiControlQueryRemoveDevice(
     }
 
     /* Query-remove and remove the device on the PnP worker */
-    Status = PiPerformSyncDeviceAction(DeviceObject, PiActionQueryRemoveDevice);
+    Status = PiPerformSyncDeviceAction(DeviceObject,
+                                       (Flags & PLUGPLAY_QUERY_REMOVE_DISABLE)
+                                       ? PiActionDisableDevice
+                                       : PiActionQueryRemoveDevice);
     ObDereferenceObject(DeviceObject);
 
     switch (Status)

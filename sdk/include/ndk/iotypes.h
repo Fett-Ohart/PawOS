@@ -216,6 +216,8 @@ extern POBJECT_TYPE NTSYSAPI IoDriverObjectType;
 #define DNUF_NOT_DISABLEABLE                    0x0008
 #define DNUF_SHUTDOWN_QUERIED                   0x0010
 #define DNUF_SHUTDOWN_SUBTREE_DONE              0x0020
+/* PawOS: the system runs from this device (boot partition, page file) */
+#define DNUF_SYSTEM_RUNS_FROM_IT                0x0100
 
 //
 // Internal Option Flags
