@@ -95,7 +95,7 @@ RtlpCheckIntegerAtom(
     DPRINT("RtlpCheckIntegerAtom(AtomName '%S' AtomValue %p)\n",
            AtomName, AtomValue);
 
-    if (!((ULONG_PTR)AtomName & 0xFFFF0000))
+    if (((ULONG_PTR)AtomName >> 16) == 0)
     {
         LoValue = (USHORT)((ULONG_PTR)AtomName & 0xFFFF);
 
