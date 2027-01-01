@@ -56,7 +56,7 @@ struct PawVega {
     QEMUTimer *beam;
     uint32_t screens;
     int64_t frame_start;
-    uint64_t flips;
+    uint64_t flips, tiles;
     uint8_t aux[2][32], aux_at[2];
     bool flip[4], unplugged;
     uint32_t last_a, last_v, last_n; int last_w;
@@ -80,6 +80,7 @@ static bool where(PawVega *c, int vmid, uint64_t a, bool write, uint8_t **ram, u
     uint32_t ctl = c->r[R_VM_CONTEXT0_CNTL + vmid];
     uint64_t start, end, base;
 
+    a &= 0xffffffffffffull; /* the page tables know 48 bits, the upper half of the addresses is written with ones in front */
     *left = 4096 - (a & 4095);
     if (vmid == 0 && a >= FB_BASE && a < FB_BASE + size) { *ram = v + (a - FB_BASE); return true; }
     start = ((uint64_t)c->r[R_VM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32 + 2 * vmid] << 32 | c->r[R_VM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32 + 2 * vmid]) << 12;
@@ -183,13 +184,15 @@ static bool pm4(PawVega *c, Queue *q, int vmid, uint64_t ib, uint64_t i, uint64_
         for (k = 0; k < 8; k++) w[k] = k < n ? qread(c, q, vmid, ib, i + 1 + k) : 0;
         switch (op) {
         case 0x10: case 0x11: case 0x12: case 0x13: case 0x28: case 0x42: case 0x43: case 0x46: case 0x4a: case 0x58: case 0x59: case 0x8b: case 0x90: case 0x98: case 0xa0: break;
-        case 0x22: break;
+        case 0x22: case 0x2f: break;
         case 0x15: case 0x16: case 0x2d: case 0x27: c->draws++; break;
         case 0x33: case 0x3f:
             a = (uint64_t)w[1] << 32 | (w[0] & ~3u);
             c->jobs++;
             say(c, "%s: job at %" PRIx64 ", %u words, vmid %u\n", q->name, a, w[2] & 0xfffff, (w[2] >> 24) & 15);
-            if (a && !pm4(c, q, (w[2] >> 24) & 15, a, 0, w[2] & 0xfffff)) return false;
+            /* a job that leads on to the next one: same program, and there is no way back */
+            if (a && !pm4(c, q, ib ? vmid : (w[2] >> 24) & 15, a, 0, w[2] & 0xfffff)) return false;
+            if (ib && w[2] & (1 << 20)) return true;
             break;
         case 0x37: {
             uint32_t sel = (w[0] >> 8) & 15, m = n - 3;
@@ -224,9 +227,10 @@ static bool pm4(PawVega *c, Queue *q, int vmid, uint64_t ib, uint64_t i, uint64_
             break; }
         case 0x50: {
             uint64_t s = (uint64_t)w[2] << 32 | w[1], d = (uint64_t)w[4] << 32 | w[3]; uint32_t len = w[5] & 0x3ffffff, ss = (w[0] >> 29) & 3;
+            if (((w[0] >> 20) & 3) == 2) { for (k = 0; k < len; k += 64) rd(c, vmid, s + k); break; } /* only reads ahead */
             for (k = 0; k < len; k += 4) wr(c, vmid, d + k, ss == 2 ? w[1] : rd(c, vmid, s + k));
             break; }
-        case 0x69: case 0x76: case 0x79: {
+        case 0x69: case 0x76: case 0x79: case 0x7a: {
             uint32_t base = op == 0x69 ? 0xa000 : op == 0x76 ? 0x2c00 : 0xc000;
             for (k = 1; k < n; k++) if (base + (w[0] & 0xffff) + k - 1 < REGS) c->r[base + (w[0] & 0xffff) + k - 1] = qread(c, q, vmid, ib, i + 1 + k);
             break; }
@@ -265,6 +269,7 @@ static bool sdma(PawVega *c, Queue *q, int vmid, uint64_t ib, uint64_t i, uint64
         case 1: {
             uint64_t s = (uint64_t)w[4] << 32 | w[3], d = (uint64_t)w[6] << 32 | w[5]; uint32_t len = (w[1] & 0x3fffff) + 1, j; static uint8_t b[4096];
             n = 7;
+            if (sub == 5) { n = 14; c->tiles++; break; } /* a piece of a picture stored in tiles: nothing is painted here anyway */
             if (sub) { odd(c, "copy of kind %u\n", sub); break; }
             say(c, "sdma: copy %" PRIx64 " to %" PRIx64 ", %u bytes, vmid %d\n", s, d, len, vmid);
             for (j = 0; j < len; j += 4096) { uint32_t m = MIN(4096, len - j); if (!mem(c, vmid, s + j, b, m, false) || !mem(c, vmid, d + j, b, m, true)) break; }
@@ -515,7 +520,7 @@ static void counters(Object *o)
     object_property_add_bool(o, "unplugged", cable_get, cable_set);
     PCI_DEVICE(o)->cap_present |= QEMU_PCI_CAP_EXPRESS;
 #define SHOW(x) object_property_add_uint64_ptr(o, #x, &c->x, OBJ_PROP_FLAG_READ)
-    SHOW(rings); SHOW(lost_rings); SHOW(faults); SHOW(odds); SHOW(jobs); SHOW(copied); SHOW(filled); SHOW(fw_loads); SHOW(draws); SHOW(flips);
+    SHOW(rings); SHOW(lost_rings); SHOW(faults); SHOW(odds); SHOW(jobs); SHOW(copied); SHOW(filled); SHOW(fw_loads); SHOW(draws); SHOW(flips); SHOW(tiles);
 }
 
 /* Only the PCI part: a saved VM is one where no driver has touched the card yet. */
