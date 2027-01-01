@@ -156,3 +156,9 @@ In QEMU with PawOS 6e52b7ee95f: WPA3 (4 cores), WPA2 (2 cores) and `lxe1000e` (2
 `lxbrcmfmac` as 14e4:43ec and `lxbrcmsmac` as 14e4:4727 on the practice card, `lxbrcmfmacu` as a pretend stick 0a5c:bd27: right driver, no sense from the "chip", left cleanly.
 
 PawOS also has its own old driver for the Intel 82574L (`nete1000e.inf`, an exact match), so it wins over `lxe1000e` there, and in the same QEMU it got no address.
+
+## The files for Setup's box "proprietary drivers"
+
+`tools/wifi-firmware.py LINUX-FIRMWARE.git OUT REGULATORY.DB ITS-LICENCE` gathers the files (295 and their licences) and writes two lists: `wifi-files.txt` (target below
+`system32\drivers\firmware`, size, SHA-256, drivers, place in linux-firmware, licences) and `wifi-cards.txt` (driver, hardware id, from our .inf files). They lie outside the repository, in a folder "PawOS Extras".
+A driver asks for its file once, when it starts: copy the files before the cards are installed, or restart afterwards. MediaTek's stay separate files, never part of `reactos.cab`.
