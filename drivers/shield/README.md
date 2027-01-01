@@ -31,7 +31,7 @@ What it is NOT yet, so nobody takes it for more than it is:
 - It starts after FreeLoader and the kernel, so whatever changes those two comes before it.
 - Only code is sealed: the kernel's, and Paw Guard's driver with what it's made of and the kernel's two pointers to it. Not their changing data, nor other drivers.
 - Nothing stops devices that write to memory by themselves (needs the IOMMU).
-- After a real sleep (S3) it is down until the next start.
+- PawOS only has a light sleep, and the Shield stays up through it. Before the firmware's real sleep (S3) gets used, it needs a way back up.
 - Programs like VirtualBox can't use VT-x or AMD-V while it's up.
 
 | File | What |
