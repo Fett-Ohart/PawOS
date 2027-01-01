@@ -27,7 +27,10 @@ Everything here was tried in a virtual machine (QEMU) with pretend cards. **No r
   that hangs, and passes on the laptop firmware's answers (ACPI). In virtual machines an open source 3D driver
   (viogpu3d) draws the whole desktop through it and does jobs for programs. NVIDIA's 621.47 gets as far as
   recognising a pretend GTX 1650 and reading its BIOS, then it stops, because that BIOS isn't a real one.
-  It is also made for cards with page tables of their own (WDDM 2), a part that is still missing.
+  Cards with page tables of their own (WDDM 2, all of today's) have what they need in `gpummu.c` and `sync.c`:
+  every program its own addresses, and fences that programs and the card wait for. Tried with pretend cards only.
+  Still missing there: drawing the desktop, pages bigger than 4 KB, sharing fences between programs,
+  cards that use the processor's page tables (IoMmu), and hardware queues.
 - **Wi-Fi on a real chip: not tried.** Drivers made for Windows 10 (WDI) are taken in, and our
   pretend card joins open and WPA2 networks. No roaming, no sleep, no WPA3 yet.
 - **Network drivers made with NetAdapterCx**, such as Realtek's newest ones for 2.5 gigabit.
@@ -46,7 +49,8 @@ misses ("Missing import"), so one try tells the whole story.
 - `drivers/network/ndis/ndis/60*.c`: what network drivers talk to.
 - `drivers/network/ndis/ndis/60wdi*.c`: WDI, what Wi-Fi drivers for Windows 10 talk to. Pretend card for
   trying it: `drivers/network/ndis/tests/wdicard`.
-- `drivers/directx/dxgkrnl`: what graphics drivers talk to.
+- `drivers/directx/dxgkrnl`: what graphics drivers talk to. Pretend cards for trying WDDM 2: `tests/mmucard`,
+  `mmutest` checks them.
 - `ntoskrnl/kse/versionlie.c`: drivers made for Windows 10 hear that this is Windows 10.
 - `drivers/base/wpprecorder`: a stand-in for a small logging driver many others need.
 - `dll/win32/setupapi`: reads INF files. `driverstore.c` keeps the packages; drivers for Windows 10

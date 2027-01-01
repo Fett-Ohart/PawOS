@@ -19,6 +19,7 @@
 #include "d3dkmt.h"
 #include "context.h"
 #include "gpummu.h"
+#include "sync.h"
 
 #include <pseh/pseh2.h>
 
@@ -122,6 +123,7 @@ MmucUpdate(
 {
     D3DDDI_UPDATEGPUVIRTUALADDRESS_OPERATION *Operations;
     PDXGKRNL_CONTEXT Context;
+    UINT64 FenceValue;
     NTSTATUS Status;
     PVOID Copy;
     UINT i;
@@ -148,8 +150,9 @@ MmucUpdate(
     }
     if (NT_SUCCESS(Status) && !Update->Flags.DoNotWait && Update->hFenceObject != 0)
     {
-        Status = DxgkSyncObjectWaitUntil(Device->Handle, Update->hFenceObject, Update->FenceValue,
-                                         MMU_FENCE_PATIENCE_MS);
+        FenceValue = Update->FenceValue;
+        Status = DxgkSyncCpuWait(Device->Handle, &Update->hFenceObject, &FenceValue, 1, FALSE, NULL,
+                                 MMU_FENCE_PATIENCE_MS);
     }
 
     for (i = 0; i < Update->NumOperations && NT_SUCCESS(Status); ++i)
@@ -157,7 +160,10 @@ MmucUpdate(
     ExFreePoolWithTag(Copy, TAG_DXGK_ADAPTER);
 
     if (NT_SUCCESS(Status) && Update->hFenceObject != 0)
-        Status = DxgkSyncObjectCpuSignal(Device->Handle, Update->hFenceObject, Update->FenceValue + 1);
+    {
+        FenceValue = Update->FenceValue + 1;
+        Status = DxgkSyncCpuSignal(Device->Handle, &Update->hFenceObject, &FenceValue, 1, FALSE);
+    }
     return Status;
 }
 

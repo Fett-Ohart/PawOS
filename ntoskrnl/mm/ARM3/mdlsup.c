@@ -31,7 +31,8 @@ MiMapLockedPagesInUserSpace(
     _In_ PMDL Mdl,
     _In_ PVOID StartVa,
     _In_ MEMORY_CACHING_TYPE CacheType,
-    _In_opt_ PVOID BaseAddress)
+    _In_opt_ PVOID BaseAddress,
+    _In_ ULONG Protection)
 {
     NTSTATUS Status;
     PEPROCESS Process = PsGetCurrentProcess();
@@ -94,7 +95,7 @@ MiMapLockedPagesInUserSpace(
     RtlZeroMemory(Vad, sizeof(*Vad));
     Vad->u2.VadFlags2.LongVad = 1;
     Vad->u.VadFlags.VadType = VadDevicePhysicalMemory;
-    Vad->u.VadFlags.Protection = MM_READWRITE;
+    Vad->u.VadFlags.Protection = Protection;
     Vad->u.VadFlags.PrivateMemory = 1;
 
     /* Did the caller specify an address? */
@@ -187,7 +188,7 @@ MiMapLockedPagesInUserSpace(
         /* Set up our basic user PTE */
         MI_MAKE_HARDWARE_PTE_USER(&TempPte,
                                   PointerPte,
-                                  MM_READWRITE,
+                                  Protection,
                                   *MdlPages);
 
         EffectiveCacheAttribute = CacheAttribute;
@@ -825,7 +826,8 @@ MmMapLockedPagesSpecifyCache(IN PMDL Mdl,
         return Base;
     }
 
-    return MiMapLockedPagesInUserSpace(Mdl, Base, CacheType, BaseAddress);
+    return MiMapLockedPagesInUserSpace(Mdl, Base, CacheType, BaseAddress,
+                                       (Priority & MdlMappingNoWrite) ? MM_READONLY : MM_READWRITE);
 }
 
 /*

@@ -14,6 +14,10 @@
 #define DXGK_SCHED_DEPTH            2
 /* DMA buffers a context may have on the way; the next Render waits. */
 #define DXGK_SCHED_CONTEXT_DMAS     4
+/* The same if it's only a record of commands in the program's own memory. */
+#define DXGK_SCHED_CONTEXT_RECORDS  64
+/* Waits and signals a context may have in its queue. */
+#define DXGK_SCHED_CONTEXT_SYNCS    4096
 
 typedef struct _DXGKRNL_DMA
 {
@@ -49,8 +53,11 @@ typedef struct _DXGKRNL_DMA
     UINT                        Node;
     ULONGLONG                   Started;        /* 100 ns, once it's at the head of its node */
     BOOLEAN                     Pinned;
+    BOOLEAN                     Sent;           /* counted in the context's Sent */
     NTSTATUS                    Status;
     KEVENT                      Done;           /* paging buffer only */
+    struct _DXGKRNL_SYNC_JOB   *Sync;           /* not for the card: a wait or a signal */
+    ULONG                       Mark;           /* a signal comes after that many of the context's jobs */
 } DXGKRNL_DMA, *PDXGKRNL_DMA;
 
 typedef struct _DXGKRNL_NODE
@@ -97,6 +104,9 @@ typedef struct _DXGKRNL_SCHED
 
     ULONGLONG                   TimeoutDelay;   /* 100 ns, 0: no timeouts */
     volatile LONG               Generation;     /* counts resets */
+    volatile LONG               SomethingLost;  /* fences need a look */
+    BOOLEAN                     No64BitAtomics;
+    ULONG                       Round;          /* of the thread, through waits and signals */
     ULONG                       Hangs;          /* the resets that weren't for a page fault, */
     ULONGLONG                   ResetTimes[5];  /* and when the last of them were */
 
@@ -175,5 +185,12 @@ VOID DxgkSchedCloseAllocation(_In_ PDXGKVMM_ALLOCATION Allocation, _In_opt_ PDXG
 /* The program needs it in place until it says Evict. */
 NTSTATUS DxgkSchedMakeResident(_In_ PDXGKVMM_ALLOCATION Allocation, _In_ PDXGKRNL_DEVICE Device);
 NTSTATUS DxgkSchedEvict(_In_ PDXGKVMM_ALLOCATION Allocation, _In_ PDXGKRNL_DEVICE Device);
+
+/* Waits and signals between the jobs of contexts; see sync.c. */
+NTSTATUS DxgkSchedQueueSync(
+    _In_reads_(Count) PDXGKRNL_CONTEXT *Contexts,
+    _In_ UINT Count,
+    _In_ struct _DXGKRNL_SYNC_JOB *Job);
+VOID DxgkSchedKick(_In_ PDXGKRNL_ADAPTER Adapter);
 
 /* EOF */

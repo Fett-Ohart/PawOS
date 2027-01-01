@@ -33,6 +33,7 @@ typedef enum _DXGKRNL_GPURANGE_KIND
     GpuRangeZero,           /* reserved, reads as zero */
     GpuRangeAllocation,     /* an allocation is mapped here */
     GpuRangeDriver,         /* the miniport reserved it for itself */
+    GpuRangeSystemPage,     /* one page of ours, its physical address is Offset */
 } DXGKRNL_GPURANGE_KIND;
 
 typedef struct _DXGKRNL_GPURANGE
@@ -118,6 +119,11 @@ NTSTATUS DxgkMmuMap(
     _Out_ UINT64 *Address);
 NTSTATUS DxgkMmuFree(_In_ PDXGKRNL_ADAPTER Adapter, _In_ UINT64 Base, _In_ UINT64 Size);
 NTSTATUS DxgkMmuUpdate(_In_ PDXGKRNL_DEVICE Device, _In_ const D3DDDI_UPDATEGPUVIRTUALADDRESS_OPERATION *Operation);
+
+/* A page of ours that stays where it is, for the current process's jobs to read and write. */
+NTSTATUS DxgkMmuMapSystemPage(_In_ PDXGKRNL_ADAPTER Adapter, _In_ PHYSICAL_ADDRESS Page, _Out_ UINT64 *Address);
+/* Once the process's jobs are done. */
+VOID DxgkMmuUnmapSystemPage(_In_ PDXGKRNL_ADAPTER Adapter, _In_ PEPROCESS Process, _In_ UINT64 Address);
 
 /* From the memory manager, memory mutex held. */
 NTSTATUS DxgkMmuTransfer(_In_ PDXGKVMM_ALLOCATION Allocation, _In_ BOOLEAN ToSegment);

@@ -7,7 +7,7 @@
  * Runs on every pretend card (mmucard.sys) in the PC, one after the other.
  *
  *   mmutest           everything below, then "together" and "die" as extra programs
- *   mmutest N [what]  only the N-th card; what: base, faults, update, full, hang,
+ *   mmutest N [what]  only the N-th card; what: base, faults, update, fence, full, hang,
  *                     garbage, or (for the extra programs) together, die
  */
 
@@ -617,6 +617,7 @@ static void TestFaults(void)
         Resets = D.CardResets;
         Submit(&E, 0x7777000, 64, JOB_MAGIC);
         Wait(&E);
+        Sleep(200);
         Lives = Alive(&Other);
         Diary(&D);
         Ok(Lives == (D.CardResets == Resets), "the neighbour hears of it only if the whole card was reset", 0);
@@ -736,6 +737,300 @@ static void TestUpdate(void)
         Ok(!NT_SUCCESS(Status), "and can't be freed", Status);
     }
     Close(&E);
+}
+
+/* FENCES *********************************************************************/
+
+typedef struct
+{
+    D3DKMT_HANDLE Handle;
+    volatile UINT64 *Seen;
+    VA Va;
+} FENCE;
+
+static NTSTATUS MakeFence(ENGINE *E, FENCE *F, UINT64 Value)
+{
+    D3DKMT_CREATESYNCHRONIZATIONOBJECT2 Sync;
+    NTSTATUS Status;
+
+    memset(&Sync, 0, sizeof(Sync));
+    Sync.hDevice = E->Device;
+    Sync.Info.Type = D3DDDI_MONITORED_FENCE;
+    Sync.Info.MonitoredFence.InitialFenceValue = Value;
+    Status = CALL(CreateSynchronizationObject2)(&Sync);
+    F->Handle = Sync.hSyncObject;
+    F->Seen = Sync.Info.MonitoredFence.FenceValueCPUVirtualAddress;
+    F->Va = Sync.Info.MonitoredFence.FenceValueGPUVirtualAddress;
+    return Status;
+}
+
+static NTSTATUS CpuSignal(ENGINE *E, FENCE *F, UINT64 Value)
+{
+    D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU Args;
+
+    memset(&Args, 0, sizeof(Args));
+    Args.hDevice = E->Device;
+    Args.ObjectCount = 1;
+    Args.ObjectHandleArray = &F->Handle;
+    Args.FenceValueArray = &Value;
+    return CALL(SignalSynchronizationObjectFromCpu)(&Args);
+}
+
+static NTSTATUS CpuWait(ENGINE *E, FENCE *F, UINT Count, const UINT64 *Values, BOOL Any, HANDLE Event)
+{
+    D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU Args;
+    D3DKMT_HANDLE Handles[4];
+    UINT i;
+
+    for (i = 0; i < Count; ++i)
+        Handles[i] = F[i].Handle;
+    memset(&Args, 0, sizeof(Args));
+    Args.hDevice = E->Device;
+    Args.ObjectCount = Count;
+    Args.ObjectHandleArray = Handles;
+    Args.FenceValueArray = Values;
+    Args.hAsyncEvent = Event;
+    Args.Flags.WaitAny = Any;
+    return CALL(WaitForSynchronizationObjectFromCpu)(&Args);
+}
+
+/* FALSE: not within five seconds. */
+static BOOL Comes(ENGINE *E, FENCE *F, UINT64 Value)
+{
+    HANDLE Event = CreateEventA(NULL, TRUE, FALSE, NULL);
+    BOOL Came = NT_SUCCESS(CpuWait(E, F, 1, &Value, FALSE, Event)) &&
+                WaitForSingleObject(Event, 5000) == WAIT_OBJECT_0;
+
+    CloseHandle(Event);
+    return Came;
+}
+
+static NTSTATUS GpuSignal(D3DKMT_HANDLE Context, FENCE *F, UINT64 Value)
+{
+    D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU Args;
+
+    memset(&Args, 0, sizeof(Args));
+    Args.hContext = Context;
+    Args.ObjectCount = 1;
+    Args.ObjectHandleArray = &F->Handle;
+    Args.MonitoredFenceValueArray = &Value;
+    return CALL(SignalSynchronizationObjectFromGpu)(&Args);
+}
+
+static NTSTATUS GpuWait(D3DKMT_HANDLE Context, FENCE *F, UINT64 Value)
+{
+    D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU Args;
+
+    memset(&Args, 0, sizeof(Args));
+    Args.hContext = Context;
+    Args.ObjectCount = 1;
+    Args.ObjectHandleArray = &F->Handle;
+    Args.MonitoredFenceValueArray = &Value;
+    return CALL(WaitForSynchronizationObjectFromGpu)(&Args);
+}
+
+/* Writes one number into what the CPU looks into. */
+static UINT64 Peek(ENGINE *E, D3DKMT_HANDLE Handle, UINT64 *New)
+{
+    NTSTATUS Status;
+    UINT64 Value = 0xBAD, *Memory = Lock(E, Handle, &Status);
+
+    if (Memory != NULL)
+    {
+        Value = Memory[0];
+        if (New != NULL)
+            Memory[0] = *New;
+        Unlock(E, Handle);
+    }
+    return Value;
+}
+
+static void TestFence(void)
+{
+    D3DKMT_DESTROYSYNCHRONIZATIONOBJECT Destroy = {0};
+    D3DKMT_CREATECONTEXTVIRTUAL Second;
+    D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 Both;
+    D3DKMT_HANDLE Contexts[2], First;
+    UINT64 Values[2], Number1;
+    HANDLE Event = CreateEventA(NULL, TRUE, FALSE, NULL);
+    FENCE F[2], T;
+    ENGINE E;
+    NTSTATUS Status;
+    DWORD Time;
+    int i;
+
+    Status = Open(&E);
+    if (!Ok(NT_SUCCESS(Status), "device for the fences", Status))
+        return;
+    Status = MakeFence(&E, &F[0], 3);
+    if (NT_SUCCESS(Status))
+        Status = MakeFence(&E, &F[1], 0);
+    if (!Ok(NT_SUCCESS(Status) && F[0].Seen != NULL && *F[0].Seen == 3 && F[0].Va != 0, "two fences", Status))
+    {
+        Close(&E);
+        return;
+    }
+    Ok(IsBadWritePtr((void *)F[0].Seen, 8), "the program can only read it", 0);
+    Status = Free(F[0].Va, 0x1000);
+    Ok(!NT_SUCCESS(Status), "and can't take its address away", Status);
+
+    /* The CPU alone. */
+    Status = CpuSignal(&E, &F[0], 5);
+    Ok(NT_SUCCESS(Status) && *F[0].Seen == 5, "signaled by the CPU", Status);
+    Values[0] = 5;
+    Status = CpuWait(&E, F, 1, Values, FALSE, NULL);
+    Ok(Status == 0, "a wait that is over already", Status);
+    Values[0] = 6;
+    Values[1] = 1;
+    Status = CpuWait(&E, F, 2, Values, FALSE, Event);
+    Ok(Status == 0 && WaitForSingleObject(Event, 50) == WAIT_TIMEOUT, "an event for two fences", Status);
+    CpuSignal(&E, &F[0], 6);
+    Ok(WaitForSingleObject(Event, 50) == WAIT_TIMEOUT, "one isn't enough", 0);
+    CpuSignal(&E, &F[1], 1);
+    Ok(WaitForSingleObject(Event, 1000) == WAIT_OBJECT_0, "both are", 0);
+    Values[0] = 100;
+    Status = CpuWait(&E, F, 2, Values, TRUE, NULL);
+    Ok(Status == 0, "any of them", Status);
+
+    /* The card moves it by itself. */
+    Number1 = 7;
+    Peek(&E, E.In, &Number1);
+    Put(&E, CMD_COPY, F[0].Va, E.InVa, 8);
+    Status = Go(&E);
+    Ok(NT_SUCCESS(Status) && Comes(&E, &F[0], 7) && *F[0].Seen == 7, "written by the card", Status);
+    Put(&E, CMD_COPY, E.OutVa, F[0].Va, 8);
+    Status = Go(&E);
+    Wait(&E);
+    Ok(Peek(&E, E.Out, NULL) == 7, "and read by it", Status);
+
+    /* In the order of the jobs. */
+    Number1 = 222;
+    Peek(&E, E.In, &Number1);
+    Status = GpuWait(E.Context, &F[1], 20);
+    Ok(NT_SUCCESS(Status), "the card shall wait", Status);
+    Put(&E, CMD_COPY, E.OutVa, E.InVa, 8);
+    Status = Go(&E);
+    if (NT_SUCCESS(Status))
+        Status = GpuSignal(E.Context, &F[0], 8);
+    Ok(NT_SUCCESS(Status), "a job and a signal behind that", Status);
+    Sleep(200);
+    Ok(*F[0].Seen == 7, "they stand still", 0);
+    CpuSignal(&E, &F[1], 19);
+    Sleep(50);
+    Ok(*F[0].Seen == 7, "a smaller number doesn't do", 0);
+    CpuSignal(&E, &F[1], 20);
+    Ok(Comes(&E, &F[0], 8) && Peek(&E, E.Out, NULL) == 222, "the right one does", 0);
+
+    /* Two contexts, the second one's wait is there before the signal is. */
+    memset(&Second, 0, sizeof(Second));
+    Second.hDevice = E.Device;
+    Status = CALL(CreateContextVirtual)(&Second);
+    Ok(NT_SUCCESS(Status), "a second context", Status);
+    First = E.Context;
+    Number1 = 333;
+    Peek(&E, E.In, &Number1);
+    Status = GpuWait(Second.hContext, &F[1], 30);
+    E.Context = Second.hContext;
+    Put(&E, CMD_COPY, E.OutVa + 8, E.OutVa, 8);
+    Status |= Go(&E);
+    Status |= GpuSignal(Second.hContext, &F[0], 30);
+    Sleep(50);
+    E.Context = First;
+    E.Count = 0;
+    /* The commands of the other one aren't read yet, so these need a place of their own. */
+    {
+        CARD_COMMAND *Memory = (CARD_COMMAND *)Lock(&E, E.Cmd, &Status);
+
+        if (Memory != NULL)
+        {
+            memset(&Memory[64], 0, sizeof(*Memory));
+            Memory[64].Op = CMD_COPY;
+            Memory[64].Size = sizeof(*Memory);
+            Memory[64].A = E.OutVa;
+            Memory[64].B = E.InVa;
+            Memory[64].C = 8;
+            Unlock(&E, E.Cmd);
+        }
+        Status |= Submit(&E, E.CmdVa + 64 * sizeof(CARD_COMMAND), sizeof(CARD_COMMAND), JOB_MAGIC);
+    }
+    Status |= GpuSignal(First, &F[1], 30);
+    Ok(NT_SUCCESS(Status) && Comes(&E, &F[0], 30), "one context waits for the other", Status);
+    Peek(&E, E.Out, NULL);
+    {
+        UINT64 *Memory = Lock(&E, E.Out, &Status);
+
+        Ok(Memory != NULL && Memory[0] == 333 && Memory[1] == 333, "and sees what it did", Status);
+        if (Memory != NULL)
+            Unlock(&E, E.Out);
+    }
+
+    /* One signal for both contexts, and an event behind everything. */
+    Contexts[0] = First;
+    Contexts[1] = Second.hContext;
+    Values[0] = 40;
+    memset(&Both, 0, sizeof(Both));
+    Both.ObjectCount = 1;
+    Both.ObjectHandleArray = &F[0].Handle;
+    Both.BroadcastContextCount = 2;
+    Both.BroadcastContextArray = Contexts;
+    Both.MonitoredFenceValueArray = Values;
+    GpuWait(Second.hContext, &F[1], 40);
+    Status = CALL(SignalSynchronizationObjectFromGpu2)(&Both);
+    Sleep(50);
+    Ok(NT_SUCCESS(Status) && *F[0].Seen == 30, "a signal for two contexts waits for both", Status);
+    CpuSignal(&E, &F[1], 40);
+    Ok(Comes(&E, &F[0], 40), "then it comes", 0);
+    ResetEvent(Event);
+    Both.ObjectCount = 0;
+    Both.Flags.EnqueueCpuEvent = 1;
+    Both.Reserved[0] = 0;
+    Both.CpuEventHandle = Event;
+    Status = CALL(SignalSynchronizationObjectFromGpu2)(&Both);
+    Ok(NT_SUCCESS(Status) && WaitForSingleObject(Event, 2000) == WAIT_OBJECT_0, "an event in the queue", Status);
+
+    /* Many at once. */
+    for (i = 1, Status = 0; i <= 300 && NT_SUCCESS(Status); ++i)
+    {
+        D3DKMT_HANDLE Context = i & 1 ? First : Second.hContext;
+
+        Status = GpuWait(Context, &F[1], 40 + i - 1);
+        if (NT_SUCCESS(Status))
+            Status = Submit(&E, E.CmdVa + 64 * sizeof(CARD_COMMAND), sizeof(CARD_COMMAND), JOB_MAGIC);
+        if (NT_SUCCESS(Status))
+            Status = GpuSignal(Context, &F[1], 40 + i);
+    }
+    Ok(NT_SUCCESS(Status) && Comes(&E, &F[1], 340), "ping-pong between the contexts, 300 times", Status);
+
+    /* Whoever waits for something that goes is free. */
+    Status = MakeFence(&E, &T, 0);
+    GpuWait(First, &T, 1);
+    GpuSignal(First, &F[0], 50);
+    Destroy.hSyncObject = T.Handle;
+    Status |= CALL(DestroySynchronizationObject)(&Destroy);
+    Ok(NT_SUCCESS(Status) && Comes(&E, &F[0], 50), "a fence goes, its waits are over", Status);
+    Destroy.hSyncObject = T.Handle;
+    Status = CALL(DestroySynchronizationObject)(&Destroy);
+    Ok(!NT_SUCCESS(Status), "it can't go twice", Status);
+
+    /* Closing doesn't wait for a wait without end. */
+    GpuWait(First, &F[1], 100000);
+    Put(&E, CMD_NOP, 0, 0, 0);
+    Go(&E);
+    Time = GetTickCount();
+    Close(&E);
+    Time = GetTickCount() - Time;
+    Ok(Time < 5000, "closed in the middle of a wait", Time);
+
+    /* A lost device frees everybody. */
+    Status = Open(&E);
+    if (NT_SUCCESS(Status))
+        Status = MakeFence(&E, &F[0], 1);
+    if (!Ok(NT_SUCCESS(Status), "a fence to lose", Status))
+        return;
+    Submit(&E, 0x7777000, 64, JOB_MAGIC);
+    Ok(Comes(&E, &F[0], 1000) && *F[0].Seen == ~0ull, "a lost device's fences end up at the top", 0);
+    Close(&E);
+    CloseHandle(Event);
 }
 
 /* More than fits. */
@@ -956,7 +1251,11 @@ static void TestGarbage(void)
         "MapGpuVirtualAddress", "ReserveGpuVirtualAddress", "FreeGpuVirtualAddress",
         "UpdateGpuVirtualAddress", "MakeResident", "Evict", "SubmitCommand", "CreateContextVirtual",
         "CreatePagingQueue", "CreateDevice", "DestroyAllocation", "Lock", "Unlock", "Escape",
-        "CreateAllocation", "WaitForIdle"
+        "CreateAllocation", "WaitForIdle",
+        "CreateSynchronizationObject2", "DestroySynchronizationObject",
+        "SignalSynchronizationObjectFromCpu", "SignalSynchronizationObjectFromGpu",
+        "SignalSynchronizationObjectFromGpu2", "WaitForSynchronizationObjectFromGpu",
+        "SignalSynchronizationObject2", "WaitForSynchronizationObject2", "DestroyPagingQueue"
     };
     UINT64 *Mine = VirtualAlloc(NULL, 0x10000, MEM_COMMIT, PAGE_READWRITE);
     UINT64 *Args = VirtualAlloc(NULL, 0x10000, MEM_COMMIT, PAGE_READWRITE);
@@ -1047,6 +1346,8 @@ static int Card(const char *What, UINT Seed)
         TestFaults();
     if (WANTED("update"))
         TestUpdate();
+    if (WANTED("fence"))
+        TestFence();
     if (WANTED("full"))
         TestFull();
     if (WANTED("programs"))

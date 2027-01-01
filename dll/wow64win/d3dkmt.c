@@ -432,6 +432,8 @@ NOT_IMPLEMENTED(CreateContextVirtual)
 NOT_IMPLEMENTED(QueryVidPnExclusiveOwnership)
 NOT_IMPLEMENTED(SetVidPnSourceOwner2)
 NOT_IMPLEMENTED(SignalSynchronizationObjectFromGpu)
+NOT_IMPLEMENTED(SignalSynchronizationObjectFromGpu2)
+NOT_IMPLEMENTED(WaitForSynchronizationObjectFromGpu)
 NOT_IMPLEMENTED(CheckMultiPlaneOverlaySupport3)
 NOT_IMPLEMENTED(PresentMultiPlaneOverlay3)
 

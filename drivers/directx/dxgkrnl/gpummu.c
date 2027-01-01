@@ -588,6 +588,13 @@ MmupApply(
         Flags.Valid = 1;
         Flags.Zero = 1;
     }
+    else if (Range != NULL && Range->Kind == GpuRangeSystemPage)
+    {
+        Flags.Valid = 1;
+        Flags.NoExecute = Mmu->Caps.NoExecuteMemorySupported;
+        Flags.CacheCoherent = Mmu->Caps.CacheCoherentMemorySupported;
+        Flags.PageAddress = Range->Offset;
+    }
     else if (Range != NULL && Range->Kind == GpuRangeAllocation)
     {
         Allocation = Range->Allocation;
@@ -780,7 +787,7 @@ MmupOccupancy(_In_ PDXGKRNL_GPUSPACE Space, _In_ UINT64 Base, _In_ UINT64 Size)
             continue;
         if (Range->Base >= End)
             break;
-        if (Range->Kind == GpuRangeDriver && !Range->UserMappable)
+        if ((Range->Kind == GpuRangeDriver && !Range->UserMappable) || Range->Kind == GpuRangeSystemPage)
             return MmuForbidden;
         Covered += min(End, Range->Base + Range->Size) - max(Base, Range->Base);
     }
@@ -1370,6 +1377,51 @@ DxgkMmuFree(_In_ PDXGKRNL_ADAPTER Adapter, _In_ UINT64 Base, _In_ UINT64 Size)
     if (Spare != NULL)
         ExFreePoolWithTag(Spare, TAG_DXGK_MMU);
     return Status;
+}
+
+NTSTATUS
+DxgkMmuMapSystemPage(_In_ PDXGKRNL_ADAPTER Adapter, _In_ PHYSICAL_ADDRESS Page, _Out_ UINT64 *Address)
+{
+    PDXGKRNL_GPUSPACE Space;
+    DXGKRNL_GPURANGE Range;
+    NTSTATUS Status;
+
+    *Address = 0;
+    Space = MmupEnter(Adapter);
+    if (Space == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    RtlZeroMemory(&Range, sizeof(Range));
+    Range.Size = PAGE_SIZE;
+    Range.Kind = GpuRangeSystemPage;
+    Range.Offset = Page.QuadPart;
+    Status = MmupFindHole(Space, 0, 0, Range.Size, MMU_ALIGNMENT, &Range.Base);
+    if (NT_SUCCESS(Status))
+        Status = MmupPlace(Space, &Range);
+    if (NT_SUCCESS(Status))
+        *Address = Range.Base;
+    DxgkSchedUnlockMemory(Adapter);
+    return Status;
+}
+
+VOID
+DxgkMmuUnmapSystemPage(_In_ PDXGKRNL_ADAPTER Adapter, _In_ PEPROCESS Process, _In_ UINT64 Address)
+{
+    PDXGKRNL_GPUSPACE Space;
+    PDXGKRNL_GPURANGE Spare = NULL;
+
+    DxgkSchedWaitProcess(Adapter, Process);
+    DxgkSchedLockMemory(Adapter);
+    Space = MmupFindSpace(Adapter->Sched->Mmu, Process);
+    if (Space != NULL)
+    {
+        DxgkMmuRepair(Adapter);
+        /* Exactly one range, so nothing falls in two. */
+        MmupCarve(Space, Address, Address + PAGE_SIZE, &Spare);
+        if (!NT_SUCCESS(MmupRefresh(Space, Address, PAGE_SIZE)))
+            DXGKRNL_WARN("DxgkMmuUnmapSystemPage: 0x%I64x stays in the card's tables\n", Address);
+    }
+    DxgkSchedUnlockMemory(Adapter);
 }
 
 /* Copies what's mapped at Source to Target, page for page. Both taken, not overlapping. */

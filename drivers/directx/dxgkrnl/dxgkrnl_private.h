@@ -689,7 +689,6 @@ struct _DXGKRNL_DEVICE
      * List of D3DKMT_SYNCHRONIZATIONOBJECT handles created against this
      * device.  Protected by DeviceMutex.
      */
-    LIST_ENTRY                  SyncObjListHead;
 
     FAST_MUTEX                  DeviceMutex;
 };
@@ -735,6 +734,13 @@ struct _DXGKRNL_CONTEXT
     ULONG                       Queued;             /* jobs it ever had, */
     ULONG                       Finished;           /* and those that are over */
     ULONG                       WaitMark;
+    ULONG                       Sent;               /* jobs for the card alone: given to it, */
+    ULONG                       Done;               /* and done by it */
+    LIST_ENTRY                  Signals;            /* DXGKRNL_DMA: signals after jobs it still has */
+    ULONG                       Syncs;              /* waits and signals in the queue */
+    BOOLEAN                     Blocked;            /* stands at a wait */
+    BOOLEAN                     ToldLost;           /* its device's fences know */
+    ULONG                       BlockedAt;          /* the thread's round that saw it */
     KEVENT                      Idle;
     KEVENT                      DmaFreed;
     KMUTEX                      RenderMutex;
@@ -965,14 +971,31 @@ struct _DXGKRNL_PROCESS
  * ====================================================================== */
 typedef struct _DXGKRNL_SYNC_OBJECT
 {
+    LIST_ENTRY                  Entry;          /* everything here belongs to sync.c */
+    volatile LONG               RefCount;
     D3DKMT_HANDLE               Handle;
     D3DKMT_HANDLE               hDevice;
-    D3DDDI_SYNCHRONIZATIONOBJECTINFO Info;
-    volatile LONG               RefCount;
-    volatile LONG64             FenceValue;
-    KEVENT                      CpuEvent;
-    LIST_ENTRY                  SyncObjListEntry;
-    LIST_ENTRY                  DeviceSyncObjListEntry;
+    PDXGKRNL_ADAPTER            Adapter;
+    PEPROCESS                   Process;        /* the device's; compared, and its memory mapped */
+    D3DDDI_SYNCHRONIZATIONOBJECT_TYPE Type;
+    BOOLEAN                     Destroyed;
+    BOOLEAN                     NoSignal;
+    BOOLEAN                     NoWait;
+    BOOLEAN                     StaysWhenLost;
+    BOOLEAN                     Narrow;         /* the card writes only the lower 32 bits */
+    UINT                        Count;          /* mutex, semaphore */
+    UINT                        MaxCount;
+    PKEVENT                     Event;          /* CPU notification */
+
+    volatile LONG64            *Value;          /* fences: OwnValue or the page */
+    LONG64                      OwnValue;
+    UINT64                      Last;           /* Narrow: the newest whole value */
+
+    /* The page of a monitored fence. */
+    PVOID                       Page;
+    PMDL                        PageMdl;
+    PVOID                       UserPage;
+    D3DGPU_VIRTUAL_ADDRESS      GpuAddress;
 } DXGKRNL_SYNC_OBJECT, *PDXGKRNL_SYNC_OBJECT;
 
 /* ========================================================================
@@ -1463,28 +1486,8 @@ NTAPI
 DxgkWaitForSynchronizationObject(
     _In_ D3DKMT_WAITFORSYNCHRONIZATIONOBJECT *pWaitSyncObject);
 
-/* Until the fence is there. STATUS_IO_TIMEOUT if it doesn't come. */
-NTSTATUS
-DxgkSyncObjectWaitUntil(
-    _In_ D3DKMT_HANDLE hDevice,
-    _In_ D3DKMT_HANDLE hSyncObject,
-    _In_ UINT64 FenceValue,
-    _In_ ULONG Milliseconds);
-
-NTSTATUS
-NTAPI
-DxgkSyncObjectCpuSignal(
-    _In_ D3DKMT_HANDLE hDevice,
-    _In_ D3DKMT_HANDLE hSyncObject,
-    _In_ UINT64 FenceValue);
-
-NTSTATUS
-NTAPI
-DxgkSyncObjectCpuWait(
-    _In_ D3DKMT_HANDLE hDevice,
-    _In_ D3DKMT_HANDLE hSyncObject,
-    _In_ UINT64 FenceValue,
-    _In_ BOOLEAN NonBlocking);
+VOID
+DxgkSyncInitialize(VOID);
 
 VOID
 NTAPI

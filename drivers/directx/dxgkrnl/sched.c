@@ -40,6 +40,7 @@
 #include "present.h"
 #include "sched.h"
 #include "gpummu.h"
+#include "sync.h"
 
 #ifndef VIDEO_TDR_FAILURE
 #define VIDEO_TDR_FAILURE   0x116       /* documented bug check */
@@ -253,8 +254,14 @@ DxgkpFinishDma(_In_ PDXGKRNL_SCHED Sched, _In_ PDXGKRNL_DMA Dma, _In_ NTSTATUS S
     {
         Context->Lost = TRUE;
         Context->LostStatus = Status;
+        InterlockedExchange(&Sched->SomethingLost, 1);
     }
 
+    if (Dma->Sent)
+    {
+        Dma->Sent = FALSE;
+        Context->Done++;
+    }
     Context->Finished++;
     InsertTailList(&Context->FreeDmas, &Dma->Entry);
     KeSetEvent(&Context->DmaFreed, IO_NO_INCREMENT, FALSE);
@@ -524,6 +531,7 @@ DxgkpCheckTimeout(_In_ PDXGKRNL_SCHED Sched)
     KeAcquireSpinLock(&Sched->Lock, &OldIrql);
     InterlockedIncrement(&Sched->Generation);
     OnlyFault = Sched->ForceReset;
+    InterlockedExchange(&Sched->SomethingLost, 1);
     Sched->ForceReset = FALSE;
     for (i = 0; i < Sched->NodeCount; ++i)
     {
@@ -872,8 +880,11 @@ DxgkpPickDma(_In_ PDXGKRNL_SCHED Sched)
     {
         PDXGKRNL_CONTEXT Context = CONTAINING_RECORD(Entry, DXGKRNL_CONTEXT, SchedEntry);
 
-        if (IsListEmpty(&Context->Queue))
+        if (IsListEmpty(&Context->Queue) ||
+            CONTAINING_RECORD(Context->Queue.Flink, DXGKRNL_DMA, Entry)->Sync != NULL)
+        {
             continue;
+        }
         /* Lost contexts only need their queue emptied, that's always possible. */
         if (!Context->Lost && Sched->Nodes[Context->Node].Depth >= DXGK_SCHED_DEPTH)
             continue;
@@ -883,6 +894,8 @@ DxgkpPickDma(_In_ PDXGKRNL_SCHED Sched)
     if (Best != NULL)
     {
         Dma = CONTAINING_RECORD(RemoveHeadList(&Best->Queue), DXGKRNL_DMA, Entry);
+        Dma->Sent = TRUE;
+        Best->Sent++;
         /* To the back of the row: contexts of the same priority take turns. */
         RemoveEntryList(&Best->SchedEntry);
         InsertTailList(&Sched->Contexts, &Best->SchedEntry);
@@ -963,6 +976,243 @@ DxgkpPageInDma(_In_ PDXGKRNL_SCHED Sched, _In_ PDXGKRNL_DMA Dma)
     return Status;
 }
 
+/* TRUE if the context can't be used any more; after a reset, all of them. */
+static BOOLEAN
+DxgkpIsContextLost(_In_ PDXGKRNL_CONTEXT Context)
+{
+    PDXGKRNL_SCHED Sched = Context->Device->Adapter->Sched;
+
+    if (Context == Sched->DesktopContext)
+    {
+        /* Ours just goes on: whatever was lost gets drawn again. */
+        Context->Generation = Sched->Generation;
+        Context->Lost = FALSE;
+        return FALSE;
+    }
+    if (Context->Generation != Sched->Generation && !Context->Lost)
+    {
+        Context->Lost = TRUE;
+        Context->LostStatus = STATUS_DEVICE_REMOVED;
+    }
+    return Context->Lost;
+}
+
+/* Lock held. */
+static VOID
+DxgkpFinishSync(_In_ PDXGKRNL_CONTEXT Context, _In_ PDXGKRNL_DMA Dma)
+{
+    ExFreePoolWithTag(Dma, TAG_DXGK_SCHED);
+    Context->Syncs--;
+    Context->Finished++;
+    if (--Context->Pending == 0)
+        KeSetEvent(&Context->Idle, IO_NO_INCREMENT, FALSE);
+}
+
+/* The next wait or signal whose turn has come. *Wait: it's a wait, still in the queue. */
+static PDXGKRNL_DMA
+DxgkpPickSync(_In_ PDXGKRNL_SCHED Sched, _Out_ PBOOLEAN Wait)
+{
+    PLIST_ENTRY Entry;
+
+    *Wait = FALSE;
+    for (Entry = Sched->Contexts.Flink; Entry != &Sched->Contexts; Entry = Entry->Flink)
+    {
+        PDXGKRNL_CONTEXT Context = CONTAINING_RECORD(Entry, DXGKRNL_CONTEXT, SchedEntry);
+        PDXGKRNL_DMA Dma;
+
+        if (!IsListEmpty(&Context->Signals))
+        {
+            Dma = CONTAINING_RECORD(Context->Signals.Flink, DXGKRNL_DMA, Entry);
+            if ((LONG)(Context->Done - Dma->Mark) >= 0)
+            {
+                RemoveEntryList(&Dma->Entry);
+                return Dma;
+            }
+        }
+        while (!IsListEmpty(&Context->Queue))
+        {
+            Dma = CONTAINING_RECORD(Context->Queue.Flink, DXGKRNL_DMA, Entry);
+            if (Dma->Sync == NULL)
+                break;
+            if (!Dma->Sync->Signal)
+            {
+                if (Context->Blocked && Context->BlockedAt == Sched->Round && !Context->Lost)
+                    break;
+                *Wait = TRUE;
+                return Dma;
+            }
+            RemoveEntryList(&Dma->Entry);
+            if (Dma->Sync->AtSubmission || (Context->Done == Context->Sent && IsListEmpty(&Context->Signals)))
+                return Dma;
+            /* The jobs before it are on the card. The ones behind it needn't wait for that. */
+            Dma->Mark = Context->Sent;
+            InsertTailList(&Context->Signals, &Dma->Entry);
+        }
+    }
+    return NULL;
+}
+
+/* Carries out waits and signals as far as it goes. TRUE if there were any. */
+static BOOLEAN
+DxgkpRunSyncs(_In_ PDXGKRNL_SCHED Sched)
+{
+    PDXGKRNL_CONTEXT Context;
+    PDXGKRNL_DMA Dma;
+    BOOLEAN Any = FALSE, Wait, Over;
+    KIRQL OldIrql;
+
+    /* Only this thread takes something out of the queues, and a context stays as
+     * long as there's something in its own. So nothing goes while the lock is free. */
+    KeAcquireSpinLock(&Sched->Lock, &OldIrql);
+    Sched->Round++;
+    while ((Dma = DxgkpPickSync(Sched, &Wait)) != NULL)
+    {
+        Context = Dma->Context;
+        Over = TRUE;
+        if (Wait && !Context->Lost)
+        {
+            KeReleaseSpinLock(&Sched->Lock, OldIrql);
+            Over = DxgkSyncTryWait(Dma->Sync);
+            KeAcquireSpinLock(&Sched->Lock, &OldIrql);
+        }
+        else
+        {
+            KeReleaseSpinLock(&Sched->Lock, OldIrql);
+            DxgkSyncReached(Dma->Sync);
+            KeAcquireSpinLock(&Sched->Lock, &OldIrql);
+            /* Somebody may have waited for that. */
+            if (!Wait)
+                Sched->Round++;
+        }
+        if (!Over)
+        {
+            Context->Blocked = TRUE;
+            Context->BlockedAt = Sched->Round;
+            continue;
+        }
+        if (Wait)
+        {
+            RemoveEntryList(&Dma->Entry);
+            Context->Blocked = FALSE;
+        }
+        DxgkpFinishSync(Context, Dma);
+        Any = TRUE;
+    }
+    KeReleaseSpinLock(&Sched->Lock, OldIrql);
+    return Any;
+}
+
+/* The fences of devices that lost their jobs. */
+static VOID
+DxgkpTellLost(_In_ PDXGKRNL_SCHED Sched)
+{
+    D3DKMT_HANDLE Devices[32];
+    PLIST_ENTRY Entry;
+    ULONG Count = 0;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Sched->Lock, &OldIrql);
+    for (Entry = Sched->Contexts.Flink; Entry != &Sched->Contexts; Entry = Entry->Flink)
+    {
+        PDXGKRNL_CONTEXT Context = CONTAINING_RECORD(Entry, DXGKRNL_CONTEXT, SchedEntry);
+
+        if (Context == Sched->DesktopContext || Context->ToldLost ||
+            (!Context->Lost && Context->Generation == Sched->Generation))
+        {
+            continue;
+        }
+        if (Count == RTL_NUMBER_OF(Devices))
+        {
+            InterlockedExchange(&Sched->SomethingLost, 1);
+            KeSetEvent(&Sched->Wake, IO_NO_INCREMENT, FALSE);
+            break;
+        }
+        /* From now on it's lost for good, its waits, too. */
+        if (!Context->Lost)
+        {
+            Context->Lost = TRUE;
+            Context->LostStatus = STATUS_DEVICE_REMOVED;
+        }
+        Context->ToldLost = TRUE;
+        Devices[Count++] = Context->Device->Handle;
+    }
+    KeReleaseSpinLock(&Sched->Lock, OldIrql);
+    while (Count-- != 0)
+        DxgkSyncDeviceLost(Devices[Count]);
+}
+
+/* A fence changed: waits in the queues may be over. */
+VOID
+DxgkSchedKick(_In_ PDXGKRNL_ADAPTER Adapter)
+{
+    if (Adapter->Sched != NULL)
+        KeSetEvent(&Adapter->Sched->Wake, IO_NO_INCREMENT, FALSE);
+}
+
+/* Puts a wait or a signal behind what the contexts have to do. On success it takes the job. */
+NTSTATUS
+DxgkSchedQueueSync(
+    _In_reads_(Count) PDXGKRNL_CONTEXT *Contexts,
+    _In_ UINT Count,
+    _In_ PDXGKRNL_SYNC_JOB Job)
+{
+    PDXGKRNL_SCHED Sched = Contexts[0]->Device->Adapter->Sched;
+    PDXGKRNL_DMA Dma[D3DDDI_MAX_BROADCAST_CONTEXT + 1];
+    NTSTATUS Status = STATUS_SUCCESS;
+    KIRQL OldIrql;
+    UINT i;
+
+    if (Count > RTL_NUMBER_OF(Dma))
+        return STATUS_INVALID_PARAMETER;
+    for (i = 0; i < Count; ++i)
+    {
+        if (!Contexts[i]->Scheduled)
+            return STATUS_NOT_SUPPORTED;
+        if (DxgkpIsContextLost(Contexts[i]))
+            return STATUS_DEVICE_REMOVED;
+    }
+    for (i = 0; i < Count; ++i)
+    {
+        Dma[i] = DxgkpAllocateZeroed(sizeof(*Dma[i]));
+        if (Dma[i] == NULL)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            break;
+        }
+        Dma[i]->Context = Contexts[i];
+        Dma[i]->Sync = Job;
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Job->RefCount = (LONG)Count;
+        /* In all of the queues at once, so that two of these can't block each other. */
+        KeAcquireSpinLock(&Sched->Lock, &OldIrql);
+        for (i = 0; i < Count; ++i)
+        {
+            if (Contexts[i]->Syncs >= DXGK_SCHED_CONTEXT_SYNCS)
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+        }
+        for (i = 0; i < Count && NT_SUCCESS(Status); ++i)
+        {
+            InsertTailList(&Contexts[i]->Queue, &Dma[i]->Entry);
+            Contexts[i]->Syncs++;
+            Contexts[i]->Pending++;
+            Contexts[i]->Queued++;
+            KeClearEvent(&Contexts[i]->Idle);
+        }
+        KeReleaseSpinLock(&Sched->Lock, OldIrql);
+        i = Count;
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        while (i-- != 0)
+            ExFreePoolWithTag(Dma[i], TAG_DXGK_SCHED);
+        return Status;
+    }
+    KeSetEvent(&Sched->Wake, IO_NO_INCREMENT, FALSE);
+    return STATUS_SUCCESS;
+}
+
 static VOID
 NTAPI
 DxgkpSchedThread(_In_ PVOID Parameter)
@@ -987,9 +1237,20 @@ DxgkpSchedThread(_In_ PVOID Parameter)
         KeWaitForSingleObject(&Sched->Wake, Executive, KernelMode, FALSE, Busy ? &Interval : NULL);
 
         DxgkpCheckTimeout(Sched);
+        if (InterlockedExchange(&Sched->SomethingLost, 0) != 0)
+            DxgkpTellLost(Sched);
 
-        while ((Dma = DxgkpPickDma(Sched)) != NULL)
+        /* What the card has done may be what somebody waits for. */
+        DxgkpRunSyncs(Sched);
+        DxgkSyncCheck();
+
+        while ((Dma = DxgkpPickDma(Sched)) != NULL || DxgkpRunSyncs(Sched))
         {
+            if (Dma == NULL)
+            {
+                DxgkSyncCheck();
+                continue;
+            }
             if (Dma->Context->Lost)
                 Status = Dma->Context->LostStatus;
             else if (Dma->Context->Virtual)
@@ -1014,15 +1275,28 @@ DxgkpSchedThread(_In_ PVOID Parameter)
 
 /* WAITING ********************************************************************/
 
+/* Lock held. Its next job is behind a wait that isn't over, and the card has none of it. */
+static BOOLEAN
+DxgkpStandsStill(_In_ PDXGKRNL_CONTEXT Context)
+{
+    return Context->Blocked && Context->Sent == Context->Done;
+}
+
 VOID
 DxgkSchedWaitContext(_In_ PDXGKRNL_CONTEXT Context)
 {
+    LARGE_INTEGER Interval = { .QuadPart = DXGK_TICK_100MS };
     KIRQL OldIrql;
 
     if (!Context->Scheduled)
         return;
 
-    KeWaitForSingleObject(&Context->Idle, Executive, KernelMode, FALSE, NULL);
+    while (KeWaitForSingleObject(&Context->Idle, Executive, KernelMode, FALSE, &Interval) == STATUS_TIMEOUT)
+    {
+        /* It may stand at a wait that only the program itself could end. */
+        if (Context->Blocked && PsIsThreadTerminating(PsGetCurrentThread()))
+            return;
+    }
     /* The one who set it is out of the context once the lock is free. */
     KeAcquireSpinLock(&Context->Device->Adapter->Sched->Lock, &OldIrql);
     KeReleaseSpinLock(&Context->Device->Adapter->Sched->Lock, OldIrql);
@@ -1044,7 +1318,7 @@ DxgkSchedWaitDevice(_In_ PDXGKRNL_DEVICE Device)
         {
             PDXGKRNL_CONTEXT Context = CONTAINING_RECORD(Entry, DXGKRNL_CONTEXT, SchedEntry);
 
-            Busy |= (Context->Device == Device && Context->Pending != 0);
+            Busy |= (Context->Device == Device && Context->Pending != 0 && !DxgkpStandsStill(Context));
         }
         KeReleaseSpinLock(&Sched->Lock, OldIrql);
         if (!Busy)
@@ -1103,7 +1377,7 @@ DxgkSchedWaitProcess(
             /* What comes later doesn't count. Two waiters at once: the later mark holds. */
             if (First)
                 Context->WaitMark = Context->Queued;
-            Busy |= ((LONG)(Context->Finished - Context->WaitMark) < 0);
+            Busy |= ((LONG)(Context->Finished - Context->WaitMark) < 0 && !DxgkpStandsStill(Context));
         }
         KeReleaseSpinLock(&Sched->Lock, OldIrql);
         First = FALSE;
@@ -1186,6 +1460,7 @@ DxgkSchedAttachContext(
     KeInitializeEvent(&Context->Idle, NotificationEvent, TRUE);
     KeInitializeEvent(&Context->DmaFreed, SynchronizationEvent, FALSE);
     InitializeListHead(&Context->Queue);
+    InitializeListHead(&Context->Signals);
     InitializeListHead(&Context->FreeDmas);
     Context->Node = Context->NodeOrdinal < Sched->NodeCount ? Context->NodeOrdinal : 0;
     Context->Generation = Sched->Generation;
@@ -1208,13 +1483,30 @@ VOID
 DxgkSchedDetachContext(_In_ PDXGKRNL_CONTEXT Context)
 {
     PDXGKRNL_SCHED Sched = Context->Device->Adapter->Sched;
+    LARGE_INTEGER Interval = { .QuadPart = DXGK_TICK_100MS };
+    ULONG Tries;
     KIRQL OldIrql;
 
     if (!Context->Scheduled)
         return;
 
-    DxgkSchedWaitContext(Context);
+    /* A wait that may never end doesn't keep it: two seconds, a program that ended gets none. */
+    for (Tries = 0;
+         KeWaitForSingleObject(&Context->Idle, Executive, KernelMode, FALSE, &Interval) == STATUS_TIMEOUT;
+         ++Tries)
+    {
+        KeAcquireSpinLock(&Sched->Lock, &OldIrql);
+        if (Context->Blocked && !Context->Lost &&
+            (Tries >= 20 || PsIsThreadTerminating(PsGetCurrentThread())))
+        {
+            Context->Lost = TRUE;
+            Context->LostStatus = STATUS_CANCELLED;
+            KeSetEvent(&Sched->Wake, IO_NO_INCREMENT, FALSE);
+        }
+        KeReleaseSpinLock(&Sched->Lock, OldIrql);
+    }
 
+    /* The one who set it is out of the context once the lock is free. */
     KeAcquireSpinLock(&Sched->Lock, &OldIrql);
     RemoveEntryList(&Context->SchedEntry);
     KeReleaseSpinLock(&Sched->Lock, OldIrql);
@@ -1226,31 +1518,11 @@ DxgkSchedDetachContext(_In_ PDXGKRNL_CONTEXT Context)
     DxgkpFreeUserBuffers(Context);
 }
 
-/* TRUE if the context can't be used any more; after a reset, all of them. */
-static BOOLEAN
-DxgkpIsContextLost(_In_ PDXGKRNL_CONTEXT Context)
-{
-    PDXGKRNL_SCHED Sched = Context->Device->Adapter->Sched;
-
-    if (Context == Sched->DesktopContext)
-    {
-        /* Ours just goes on: whatever was lost gets drawn again. */
-        Context->Generation = Sched->Generation;
-        Context->Lost = FALSE;
-        return FALSE;
-    }
-    if (Context->Generation != Sched->Generation && !Context->Lost)
-    {
-        Context->Lost = TRUE;
-        Context->LostStatus = STATUS_DEVICE_REMOVED;
-    }
-    return Context->Lost;
-}
-
 static PDXGKRNL_DMA
 DxgkpGetDma(_In_ PDXGKRNL_CONTEXT Context)
 {
     PDXGKRNL_SCHED Sched = Context->Device->Adapter->Sched;
+    LARGE_INTEGER Interval = { .QuadPart = DXGK_TICK_100MS };
     PDXGKRNL_DMA Dma = NULL;
     KIRQL OldIrql;
 
@@ -1263,7 +1535,7 @@ DxgkpGetDma(_In_ PDXGKRNL_CONTEXT Context)
         if (Dma != NULL)
             break;
 
-        if (Context->DmaCount < DXGK_SCHED_CONTEXT_DMAS)
+        if (Context->DmaCount < (Context->Virtual ? DXGK_SCHED_CONTEXT_RECORDS : DXGK_SCHED_CONTEXT_DMAS))
         {
             if (Context->Virtual)
                 Dma = DxgkpAllocateDma(Sched, 0, 0, Context->Info.DmaBufferPrivateDataSize, 0, 0);
@@ -1284,7 +1556,12 @@ DxgkpGetDma(_In_ PDXGKRNL_CONTEXT Context)
             if (Context->DmaCount == 0)
                 return NULL;
         }
-        KeWaitForSingleObject(&Context->DmaFreed, Executive, KernelMode, FALSE, NULL);
+        /* All of them may be behind a wait only this program can end. */
+        if (KeWaitForSingleObject(&Context->DmaFreed, Executive, KernelMode, FALSE, &Interval) == STATUS_TIMEOUT &&
+            PsIsThreadTerminating(PsGetCurrentThread()))
+        {
+            return NULL;
+        }
     }
 
     Dma->Count = 0;
@@ -2119,6 +2396,7 @@ DxgkSchedStart(_In_ PDXGKRNL_ADAPTER Adapter)
     InitializeListHead(&Sched->Contexts);
     Sched->MultiEngineAware = Caps->SchedulingCaps.MultiEngineAware;
     Sched->CancelCommandAware = Caps->SchedulingCaps.CancelCommandAware;
+    Sched->No64BitAtomics = Caps->SchedulingCaps.No64BitAtomics;
     Sched->HighestAddress = Caps->HighestAcceptableAddress;
     if (Sched->HighestAddress.QuadPart == 0)
         Sched->HighestAddress.QuadPart = MAXULONG;

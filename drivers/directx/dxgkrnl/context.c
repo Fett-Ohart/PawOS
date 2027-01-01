@@ -662,7 +662,6 @@ DxgkpCreateDevice(
     Device->Process = Process;
 
     InitializeListHead(&Device->ContextListHead);
-    InitializeListHead(&Device->SyncObjListHead);
     InitializeListHead(&Device->DeviceListEntry);
     ExInitializeFastMutex(&Device->DeviceMutex);
     ExInitializeRundownProtection(&Device->Rundown);
@@ -808,6 +807,7 @@ DxgkpTearDownDevice(
 
     /* --- Tear down leaked sync objects before freeing the device --------- */
 
+    DxgkForgetPagingQueues(Device->Handle);
     DxgkCleanupDeviceSynchronizationObjects(Device);
 
     /* --- Destroy all contexts ------------------------------------------- */

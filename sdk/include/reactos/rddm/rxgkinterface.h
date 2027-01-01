@@ -686,6 +686,47 @@ typedef struct _D3DKMT_SUBMITCOMMAND
     D3DKMT_HANDLE              *HistoryBufferArray;
 } D3DKMT_SUBMITCOMMAND;
 
+typedef struct _D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU
+{
+    D3DKMT_HANDLE               hContext;
+    UINT                        ObjectCount;
+    CONST D3DKMT_HANDLE        *ObjectHandleArray;
+    union
+    {
+        CONST UINT64           *MonitoredFenceValueArray;
+        UINT64                  FenceValue;
+        UINT64                  Reserved[8];
+    };
+} D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU;
+
+typedef struct _D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU
+{
+    D3DKMT_HANDLE               hContext;
+    UINT                        ObjectCount;
+    CONST D3DKMT_HANDLE        *ObjectHandleArray;
+    union
+    {
+        CONST UINT64           *MonitoredFenceValueArray;
+        UINT64                  Reserved[8];
+    };
+} D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU;
+
+typedef struct _D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2
+{
+    UINT                        ObjectCount;
+    CONST D3DKMT_HANDLE        *ObjectHandleArray;
+    UINT                        Flags;
+    ULONG                       BroadcastContextCount;
+    CONST D3DKMT_HANDLE        *BroadcastContextArray;
+    union
+    {
+        UINT64                  FenceValue;
+        HANDLE                  CpuEventHandle;
+        CONST UINT64           *MonitoredFenceValueArray;
+        UINT64                  Reserved[8];
+    };
+} D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2;
+
 #endif /* _D3DKMT_WDDM2_FALLBACK_DEFINED */
 
 #endif /* WDDM 1.2 type fallbacks */
@@ -831,6 +872,24 @@ DXGADAPTER_SIGNALSYNCHRONIZATIONOBJECTFROMCPU(_In_ const D3DKMT_SIGNALSYNCHRONIZ
 
 typedef DXGADAPTER_SIGNALSYNCHRONIZATIONOBJECTFROMCPU *PDXGADAPTER_SIGNALSYNCHRONIZATIONOBJECTFROMCPU;
 
+typedef
+NTSTATUS
+DXGADAPTER_WAITFORSYNCHRONIZATIONOBJECTFROMGPU(_In_ const D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU* unnamedParam1);
+
+typedef DXGADAPTER_WAITFORSYNCHRONIZATIONOBJECTFROMGPU *PDXGADAPTER_WAITFORSYNCHRONIZATIONOBJECTFROMGPU;
+
+typedef
+NTSTATUS
+DXGADAPTER_SIGNALSYNCHRONIZATIONOBJECTFROMGPU(_In_ const D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU* unnamedParam1);
+
+typedef DXGADAPTER_SIGNALSYNCHRONIZATIONOBJECTFROMGPU *PDXGADAPTER_SIGNALSYNCHRONIZATIONOBJECTFROMGPU;
+
+typedef
+NTSTATUS
+DXGADAPTER_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2(_In_ const D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2* unnamedParam1);
+
+typedef DXGADAPTER_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 *PDXGADAPTER_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2;
+
 /*
  * This structure is the callbacks list that exist between DXGKNRL and Win32k.
  * This private interface is undocumented and changes with every Windows update
@@ -914,4 +973,7 @@ typedef struct _REACTOS_WIN32K_DXGKRNL_INTERFACE
     PDXGADAPTER_SIGNALSYNCHRONIZATIONOBJECTFROMCPU RxgkIntPfnSignalSynchronizationObjectFromCpu;
     PDXGADAPTER_SUBMITCOMMAND RxgkIntPfnSubmitCommand;
     PDXGADAPTER_CREATECONTEXTVIRTUAL RxgkIntPfnCreateContextVirtual;
+    PDXGADAPTER_WAITFORSYNCHRONIZATIONOBJECTFROMGPU RxgkIntPfnWaitForSynchronizationObjectFromGpu;
+    PDXGADAPTER_SIGNALSYNCHRONIZATIONOBJECTFROMGPU RxgkIntPfnSignalSynchronizationObjectFromGpu;
+    PDXGADAPTER_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 RxgkIntPfnSignalSynchronizationObjectFromGpu2;
 } REACTOS_WIN32K_DXGKRNL_INTERFACE, *PREACTOS_WIN32K_DXGKRNL_INTERFACE;
