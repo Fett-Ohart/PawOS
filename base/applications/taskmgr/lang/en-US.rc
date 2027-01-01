@@ -423,6 +423,7 @@ BEGIN
     IDS_MSG_WARNINGDEBUG "WARNING: Debugging this process may result in loss of data.\nAre you sure you wish to attach the debugger?"
     IDS_MSG_TASKMGRWARNING "Task Manager Warning"
     IDS_MSG_WARNINGTERMINATING "WARNING: Terminating a process can cause undesired\nresults including loss of data and system instability. The\nprocess will not be given the chance to save its state or\ndata before it is terminated. Are you sure you want to\nterminate the process?"
+    IDS_MSG_ENDSTUCKTASK """%s"" is not responding.\n\nDo you want to end it now? Anything you haven't saved in it will be lost."
     IDS_MSG_UNABLETERMINATEPRO "Unable to Terminate Process"
     IDS_MSG_CLOSESYSTEMPROCESS "This is a critical system process. Task Manager will not end this process."
     IDS_MSG_UNABLECHANGEPRIORITY "Unable to Change Priority"

@@ -919,6 +919,101 @@ void ApplicationPage_OnSwitchTo(void)
     }
 }
 
+typedef struct _END_TASK_CONTEXT
+{
+    HWND hWnd;
+    BOOL bForce;
+    WCHAR szTitle[260];
+} END_TASK_CONTEXT, *PEND_TASK_CONTEXT;
+
+/* Windows being ended right now: another press on End Task changes nothing */
+static HWND EndTaskPending[32];
+
+static BOOL EndTaskEnter(HWND hWnd)
+{
+    int i, iFree = -1;
+
+    /* Only called by the thread of the window, only the slot itself is shared */
+    for (i = 0; i < _countof(EndTaskPending); i++)
+    {
+        if (EndTaskPending[i] == hWnd) return FALSE;
+        if (!EndTaskPending[i]) iFree = i;
+    }
+    if (iFree < 0) return FALSE;
+    EndTaskPending[iFree] = hWnd;
+    return TRUE;
+}
+
+static void EndTaskLeave(HWND hWnd)
+{
+    int i;
+
+    for (i = 0; i < _countof(EndTaskPending); i++)
+        InterlockedCompareExchangePointer((PVOID*)&EndTaskPending[i], NULL, hWnd);
+}
+
+/*
+ * A program that is stuck takes seconds to be found out, and one that asks
+ * "Save changes?" answers when its user does. Task Manager goes on meanwhile.
+ */
+static DWORD WINAPI EndTaskThread(void *lpParameter)
+{
+    PEND_TASK_CONTEXT Context = lpParameter;
+    WCHAR szText[640], szFormat[300], szCaption[100];
+
+    if (!EndTask(Context->hWnd, FALSE, Context->bForce) &&
+        !Context->bForce &&
+        IsWindow(Context->hWnd) &&
+        IsHungAppWindow(Context->hWnd))
+    {
+        if (!LoadStringW(hInst, IDS_MSG_ENDSTUCKTASK, szFormat, _countof(szFormat)))
+        {
+            wcscpy(szFormat, L"\"%s\" is not responding.\n\n"
+                             L"Do you want to end it now? Anything you haven't saved in it will be lost.");
+        }
+        LoadStringW(hInst, IDS_APP_TITLE, szCaption, _countof(szCaption));
+        StringCchPrintfW(szText, _countof(szText), szFormat, Context->szTitle);
+
+        if (MessageBoxW(hMainWnd, szText, szCaption, MB_YESNO | MB_ICONWARNING | MB_TOPMOST) == IDYES &&
+            IsWindow(Context->hWnd) &&
+            !EndTask(Context->hWnd, FALSE, TRUE))
+        {
+            GetLastErrorText(szText, _countof(szText));
+            LoadStringW(hInst, IDS_MSG_UNABLETERMINATEPRO, szCaption, _countof(szCaption));
+            MessageBoxW(hMainWnd, szText, szCaption, MB_OK | MB_ICONSTOP | MB_TOPMOST);
+        }
+    }
+
+    EndTaskLeave(Context->hWnd);
+    HeapFree(GetProcessHeap(), 0, Context);
+    return 0;
+}
+
+static void StartEndTask(LPAPPLICATION_PAGE_LIST_ITEM pAPLI, BOOL bForce)
+{
+    PEND_TASK_CONTEXT Context;
+    HANDLE hThread;
+
+    Context = HeapAlloc(GetProcessHeap(), 0, sizeof(*Context));
+    if (!Context) return;
+
+    Context->hWnd = pAPLI->hWnd;
+    Context->bForce = bForce;
+    StringCchCopyW(Context->szTitle, _countof(Context->szTitle), pAPLI->szTitle);
+
+    if (EndTaskEnter(Context->hWnd))
+    {
+        hThread = CreateThread(NULL, 0, EndTaskThread, Context, 0, NULL);
+        if (hThread)
+        {
+            CloseHandle(hThread);
+            return;
+        }
+        EndTaskLeave(Context->hWnd);
+    }
+    HeapFree(GetProcessHeap(), 0, Context);
+}
+
 void ApplicationPage_OnEndTask(void)
 {
     LPAPPLICATION_PAGE_LIST_ITEM  pAPLI = NULL;
@@ -937,7 +1032,7 @@ void ApplicationPage_OnEndTask(void)
         if (item.state & LVIS_SELECTED) {
             pAPLI = (LPAPPLICATION_PAGE_LIST_ITEM)item.lParam;
             if (pAPLI) {
-                EndTask(pAPLI->hWnd, 0, ForceEndTask);
+                StartEndTask(pAPLI, ForceEndTask);
             }
         }
     }

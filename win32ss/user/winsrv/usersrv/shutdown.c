@@ -823,14 +823,56 @@ CSR_API(SrvExitWindowsEx)
     return Status;
 }
 
-/* API_NUMBER: UserpEndTask */
+/*
+ * Ends the process a window belongs to. The process is opened with the rights
+ * of the caller: whoever may not end it directly may not do it this way either.
+ */
+static BOOL
+TerminateWindowProcess(IN HWND hWnd)
+{
+    DWORD ProcessId = 0;
+    HANDLE hProcess;
+    BOOL Success;
+
+    GetWindowThreadProcessId(hWnd, &ProcessId);
+    if (ProcessId == 0 ||
+        ProcessId == GetCurrentProcessId() ||
+        ProcessId == LogonProcessId)
+    {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+
+    if (!CsrImpersonateClient(NULL))
+    {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    hProcess = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, ProcessId);
+    CsrRevertToSelf();
+    if (!hProcess)
+        return FALSE;
+
+    Success = TerminateProcess(hProcess, 1);
+    if (Success)
+        WaitForSingleObject(hProcess, ShutdownSettings.ProcessTerminateTimeout);
+
+    CloseHandle(hProcess);
+    return Success;
+}
+
+/*
+ * API_NUMBER: UserpEndTask
+ *
+ * Asks a window to close. A program that is stuck never answers, so the wait
+ * has a limit. Only when the caller forces it, the program is then ended.
+ */
 CSR_API(SrvEndTask)
 {
     PUSER_END_TASK EndTaskRequest = &((PUSER_API_MESSAGE)ApiMessage)->Data.EndTaskRequest;
+    HWND hWnd = EndTaskRequest->WndHandle;
+    DWORD_PTR Result;
     NTSTATUS Status;
-
-    // FIXME: This is HACK-plemented!!
-    DPRINT1("SrvEndTask is HACKPLEMENTED!!\n");
 
     Status = NtUserSetInformationThread(NtCurrentThread(),
                                         UserThreadUseActiveDesktop,
@@ -842,27 +884,33 @@ CSR_API(SrvEndTask)
         return Status;
     }
 
-    SendMessageW(EndTaskRequest->WndHandle, WM_CLOSE, 0, 0);
-    // PostMessageW(EndTaskRequest->WndHandle, WM_CLOSE, 0, 0);
+    EndTaskRequest->Success   = FALSE;
+    EndTaskRequest->LastError = ERROR_SUCCESS;
 
-    if (IsWindow(EndTaskRequest->WndHandle))
+    if (!IsWindow(hWnd))
     {
-        if (EndTaskRequest->Force)
-        {
-            EndTaskRequest->Success   = DestroyWindow(EndTaskRequest->WndHandle);
+        EndTaskRequest->LastError = ERROR_INVALID_WINDOW_HANDLE;
+        goto Quit;
+    }
+
+    if (!IsHungAppWindow(hWnd))
+    {
+        SendMessageTimeoutW(hWnd, WM_CLOSE, 0, 0, SMTO_ABORTIFHUNG,
+                            ShutdownSettings.HungAppTimeout, &Result);
+    }
+
+    if (!IsWindow(hWnd))
+    {
+        EndTaskRequest->Success = TRUE;
+    }
+    else if (EndTaskRequest->Force)
+    {
+        EndTaskRequest->Success = TerminateWindowProcess(hWnd);
+        if (!EndTaskRequest->Success)
             EndTaskRequest->LastError = GetLastError();
-        }
-        else
-        {
-            EndTaskRequest->Success = FALSE;
-        }
-    }
-    else
-    {
-        EndTaskRequest->Success   = TRUE;
-        EndTaskRequest->LastError = ERROR_SUCCESS;
     }
 
+Quit:
     NtUserSetInformationThread(NtCurrentThread(), UserThreadRestoreDesktop, NULL, 0);
 
     return STATUS_SUCCESS;
