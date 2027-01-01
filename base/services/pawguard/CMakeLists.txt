@@ -17,3 +17,18 @@ set_module_type(pawguard win32cui UNICODE)
 add_importlibs(pawguard advapi32 psapi msvcrt kernel32 ntdll)
 add_cd_file(TARGET pawguard DESTINATION reactos/system32 FOR all)
 add_registry_inf(pawguard_reg.inf)
+
+# The two engines are programs of their own, built separately (engines/clam/build.sh and engines/yara).
+# PAWGUARD_ENGINES names the folder with the built files; without it the disc has no engines.
+set(PAWGUARD_ENGINES "" CACHE PATH "Folder with pawclam.exe, pawfresh.exe, pawyara.exe and clamav.crt")
+if(PAWGUARD_ENGINES)
+    foreach(_file pawclam.exe pawfresh.exe pawyara.exe clamav.crt)
+        if(NOT EXISTS ${PAWGUARD_ENGINES}/${_file})
+            message(FATAL_ERROR "PAWGUARD_ENGINES is set, but ${PAWGUARD_ENGINES}/${_file} is missing")
+        endif()
+    endforeach()
+    add_cd_file(FILE ${PAWGUARD_ENGINES}/pawclam.exe ${PAWGUARD_ENGINES}/pawfresh.exe
+                DESTINATION reactos/PawGuard/Engines/ClamAV FOR all)
+    add_cd_file(FILE ${PAWGUARD_ENGINES}/clamav.crt DESTINATION reactos/PawGuard/Engines/ClamAV/certs FOR all)
+    add_cd_file(FILE ${PAWGUARD_ENGINES}/pawyara.exe DESTINATION reactos/PawGuard/Engines/YARA-X FOR all)
+endif()

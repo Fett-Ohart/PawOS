@@ -1,9 +1,10 @@
 Name: OpenSSL
 By: The OpenSSL Project Authors
-For: Keeps Remote Desktop connections secret.
+For: Keeps Remote Desktop connections secret, and fetches the virus lists.
 Web: https://www.openssl.org
 License: Apache License 2.0
 Text: Apache-2.0.txt
 
-Copyright (C) 1998-2025 The OpenSSL Project Authors
-Copyright (C) 1995-1998 Eric A. Young, Tim J. Hudson
+Copyright (c) 1998-2026 The OpenSSL Project Authors
+Copyright (c) 1995-1998 Eric A. Young, Tim J. Hudson
+All rights reserved.

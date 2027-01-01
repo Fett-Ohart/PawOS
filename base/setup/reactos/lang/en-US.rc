@@ -11,9 +11,11 @@ BEGIN
 and prepare the second part of the setup.", IDC_STATIC, 115, 40, 195, 27
 ////
     GROUPBOX " IMPORTANT INFORMATION ", IDC_WARNTEXT1, 115, 70, 200, 90, BS_CENTER
-    LTEXT "PawOS is still an early version. Some things are missing, and it can damage your files. \
-Use it to try it out, not as your everyday system yet.", IDC_WARNTEXT2, 120, 82, 190, 48, SS_CENTER
-    LTEXT "Back up your files first, or use a spare computer.", IDC_WARNTEXT3, 120, 134, 190, 24, SS_CENTER
+    LTEXT "This is the first release of PawOS. It was tried on very few \
+PCs so far, so yours may be new to it. Programs can crash, and \
+files on this drive could be damaged.", IDC_WARNTEXT2, 120, 80, 190, 50, SS_CENTER
+    LTEXT "Copy your important files somewhere else before you go on. \
+Best is to try PawOS from the USB stick first.", IDC_WARNTEXT3, 120, 130, 190, 27, SS_CENTER
 ////
     LTEXT "Click Next to continue with Setup.", IDC_STATIC, 115, 169, 195, 17
 END
@@ -130,7 +132,7 @@ BEGIN
     EDITTEXT IDC_DESTDRIVE, 95, 77, 210, 12, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER | NOT WS_TABSTOP
     LTEXT "Destination directory:", IDC_STATIC, 18, 89, 74, 11
     EDITTEXT IDC_PATH, 95, 89, 210, 12, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER | NOT WS_TABSTOP
-    AUTOCHECKBOX "I confirm that all the installation settings are correct. I also acknowledge that\nPawOS is alpha-quality software and may break on my computer or corrupt my data.",
+    AUTOCHECKBOX "I confirm that all the installation settings are correct. PawOS is still young,\nand I have a copy of everything on this PC that I want to keep.",
         IDC_CONFIRM_INSTALL, 7, 104, 309, 18, BS_MULTILINE | WS_GROUP | WS_TABSTOP
     LTEXT "Please confirm that all the installation settings are correct,\nthen click on Install to start the installation process.", IDC_STATIC, 7, 124, 303, 18
 END
