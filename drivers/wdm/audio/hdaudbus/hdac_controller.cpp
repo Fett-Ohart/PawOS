@@ -61,7 +61,13 @@ NTSTATUS ResetHDAController(PFDO_CONTEXT fdoCtx, BOOLEAN wakeup) {
 	udelay(1000);
 
 	if (!fdoCtx->codecMask) {
-		fdoCtx->codecMask = hda_read16(fdoCtx, STATESTS);
+		//Most are there at once. Some need longer after a cold start.
+		for (int i = 0; i < 50; i++) {
+			fdoCtx->codecMask = hda_read16(fdoCtx, STATESTS);
+			if (fdoCtx->codecMask)
+				break;
+			udelay(1000);
+		}
 		SklHdAudBusPrint(DEBUG_LEVEL_INFO, DBG_INIT,
 			"codec mask = 0x%lx\n", fdoCtx->codecMask);
 	}
