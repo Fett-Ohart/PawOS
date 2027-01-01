@@ -180,10 +180,11 @@ SetDefaultFont(
     ConsoleInfo->FontFamily = FF_DONTCARE;
     ConsoleInfo->FontWeight = FW_NORMAL; // FW_DONTCARE;
 
-    /* PawOS: the VGA letters exist in one size only. On a sharper screen take letters that can grow. */
+    /* PawOS: the VGA letters exist in one size only. On a sharper screen take letters that can grow.
+       It must be a font that is always installed: looking for a missing one cost every hidden console over a second. */
     if (GetSystemMetrics(SM_CYICON) > 32)
     {
-        StringCchCopyW(ConsoleInfo->FaceName, ARRAYSIZE(ConsoleInfo->FaceName), L"DejaVu Sans Mono");
+        StringCchCopyW(ConsoleInfo->FaceName, ARRAYSIZE(ConsoleInfo->FaceName), L"Lucida Console");
         ConsoleInfo->FontSize.Y = (SHORT)MulDiv(16, GetSystemMetrics(SM_CYICON), 32);
         ConsoleInfo->FontFamily = FIXED_PITCH | FF_MODERN | TMPF_VECTOR | TMPF_TRUETYPE;
     }

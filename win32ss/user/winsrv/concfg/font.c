@@ -536,6 +536,23 @@ CreateConsoleFontEx(
 
         DBGFNT1("CreateConsoleFont('%S') failed - Try to find a suitable font...\n",
                 FaceName);
+
+        /* PawOS: a saved font that is gone again (PawOS 1.0 saved one that it never had) must not make
+         * every console look through all fonts, twice: that takes seconds. This one is always there. */
+        if (!IsCJKCodePage(CodePage) && wcscmp(FaceName, L"Lucida Console") != 0)
+        {
+            WCHAR OldFaceName[LF_FACESIZE];
+
+            StringCchCopyNW(OldFaceName, ARRAYSIZE(OldFaceName), FaceName, LF_FACESIZE);
+            StringCchCopyW(FaceName, LF_FACESIZE, L"Lucida Console");
+            FontData->Family |= TMPF_TRUETYPE;
+            hFont = CreateConsoleFontWorker(FontData, CodePage);
+            if (hFont)
+                return hFont;
+
+            FontData->Family = FontFamily;
+            StringCchCopyW(FaceName, LF_FACESIZE, OldFaceName);
+        }
     }
 
     /*
