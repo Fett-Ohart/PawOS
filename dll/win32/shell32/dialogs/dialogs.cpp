@@ -1363,7 +1363,8 @@ static BOOL IsFriendlyUIActive(VOID)
                             &dwSize);
     RegCloseKey(hKey);
 
-    if (lRet != ERROR_SUCCESS || dwType != REG_DWORD || dwValue != IS_PRODUCT_VERSION_WORKSTATION)
+    if (lRet != ERROR_SUCCESS || dwType != REG_DWORD ||
+        (dwValue != IS_PRODUCT_VERSION_WORKSTATION && dwValue != 0)) /* 0: Windows 10 has no service packs */
     {
         /* Allow Friendly UI only on Workstation */
         return FALSE;
