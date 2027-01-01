@@ -2406,6 +2406,19 @@ HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWHIDBUS\0000","DeviceDesc",0x00000000
 HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWHIDBUS\0000","HardwareID",0x00010000,"ROOT\PAWHIDBUS"
 HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWHIDBUS\0000","ConfigFlags",0x00010001,0x00000000
 
+; Drives for mounted disc images
+HKLM,"SYSTEM\CurrentControlSet\Services\pawdisc","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\pawdisc","Group",0x00000000,"Extended Base"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawdisc","ImagePath",0x00020000,"system32\drivers\pawdisc.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawdisc","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\pawdisc","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWDISC\0000","Service",0x00000000,"pawdisc"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWDISC\0000","ClassGUID",0x00000000,"{4D36E97D-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWDISC\0000","Class",0x00000000,"System"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWDISC\0000","DeviceDesc",0x00000000,"Drives for disc images"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWDISC\0000","HardwareID",0x00010000,"ROOT\PAWDISC"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\PAWDISC\0000","ConfigFlags",0x00010001,0x00000000
+
 ; USB HID driver
 HKLM,"SYSTEM\CurrentControlSet\Services\hidusb","ErrorControl",0x00010001,0x00000001
 HKLM,"SYSTEM\CurrentControlSet\Services\hidusb","Group",0x00000000,"Extended Base"

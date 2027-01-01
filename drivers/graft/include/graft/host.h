@@ -217,6 +217,8 @@ BORDER int kpi_door_info(int card, struct pawdoor_info *out);        /* card 0, 
 /* The card's own small text files by name, as on Linux. Read: how many letters. Write: 0. Unknown name: -2 */
 BORDER int kpi_card_read(int card, const char *name, char *buf, int size, h_u32 pid, const char *program);
 BORDER int kpi_card_write(int card, const char *name, const char *text, int at_start, h_u32 pid, const char *program);
+/* The light behind a laptop's screen, 0 (off) to 100. level below 0: only ask. Returns the level */
+BORDER int kpi_light(int level);
 BORDER int kpi_door_open(int card, int card_node, h_u32 pid, const char *name, void **door);
 BORDER long long kpi_door_ioctl(void *door, h_u32 request, h_u64 argument, h_u32 pid, const char *name);
 BORDER int kpi_door_map(void *door, h_u64 offset, h_u64 size, h_u32 pid, const char *name, struct kpi_map *out);

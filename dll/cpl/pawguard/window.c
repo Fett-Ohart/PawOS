@@ -7,6 +7,7 @@
  */
 
 #include "guard.h"
+#include <shlwapi.h>
 
 #define WINDOW_CX       760
 #define WINDOW_CY       486
@@ -21,6 +22,9 @@
 #define TIMER_MOVIE     2
 
 #define COPY_CLOUD      0x50415743      /* WM_COPYDATA: a file to ask the cloud about */
+#define COPY_SEND       0x50415753      /* and a driver for the free check */
+
+#define COLOR_FIELD     0x1E1440        /* behind what is typed */
 
 #define WM_CHECKED      (WM_APP + 1)    /* the check of the whole PC is over */
 
@@ -33,6 +37,7 @@ typedef enum _PAGE
     PageMemory,
     PageDrivers,
     PageCloud,              /* asks about one file */
+    PageSend,               /* a driver for the free check */
     PageAskFirewall,        /* really turn it off? */
     PageAskScanner,
     PageAskBack,            /* really give it back? */
@@ -76,6 +81,14 @@ typedef enum _ACTION
     ActCloudAsk,
     ActCloudHome,
     ActCloudLink,
+    ActSend,
+    ActSendChoose,
+    ActSendLink,
+    ActSendForget,
+    ActSendNow,
+    ActSendStop,
+    ActSendAgain,
+    ActSendHome,
     ActMore,                /* the next part of a long list */
 } ACTION;
 
@@ -92,6 +105,9 @@ typedef enum _TIP
 #define TIP_ASK_MS      15000
 #define TIP_DONE_MS     4000
 
+#define OLD_LIST_DAYS   7           /* a new one comes every day */
+#define FEW_THREATS     1000        /* the scanner without its list */
+
 typedef struct _WINDOW_DATA
 {
     PAGE Page;
@@ -104,6 +120,8 @@ typedef struct _WINDOW_DATA
     BOOL bBackwards;
     DWORD dwMovie;          /* since when */
     CLOUD Cloud;
+    SEND Send;
+    HBRUSH hFieldBrush;
     WCHAR NextFile[PAWGUARD_MAX_PATH];  /* for the cloud, while it is still asked about another one */
 
     BOOL bLearn, bHow;
@@ -115,6 +133,9 @@ typedef struct _WINDOW_DATA
     BOOL bDriverCheck;      /* asks about unknown drivers */
     BOOL bLessMemory, bLoading, bNoList;
     ULONG SharedFolders;    /* open to the home network */
+    BOOL bReading;          /* the scanner is on, but doesn't know its list yet */
+    BOOL bCard;             /* a card on the screen waits for an answer */
+    ULONG ListDays;         /* age of the virus list */
     ULONG Memory;           /* of the scanner, in MB */
     PAWGUARD_ITEM Chosen;
     BOOL bFailed;           /* the last thing didn't work */
@@ -433,6 +454,11 @@ DrawLately(PWINDOW_DATA pData, PCANVAS Canvas)
             Title = Words(IDS_EV_BARK, Name, NULL);
             Sub = Words(IDS_EV_BARK_SUB + Event->Bark, NULL, NULL);
         }
+        else if (Event->Kind == EventHeld)
+        {
+            Title = Words(IDS_EV_HELD, Name, NULL);
+            Sub = Words(IDS_EV_HELD_SUB, NULL, NULL);
+        }
         else if (Event->Kind == EventDriver)
         {
             Title = Words(IDS_EV_DRIVER, Name, NULL);
@@ -479,6 +505,7 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
     WCHAR szChecked[32], szBad[16], szResult[300];
     BOOL bAll = pData->Firewall == 1 && pData->Scanner == 1;
     BOOL bUnknown = pData->Firewall < 0 || pData->Scanner < 0;
+    BOOL bNominal = bAll;
     PCWSTR Title, Sub, Main;
     int Frame;
 
@@ -504,8 +531,32 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
     }
     else
     {
-        Title = Words(pData->bNoList ? IDS_NO_LIST : IDS_SAFE, NULL, NULL);
-        Sub = Words(pData->bNoList ? IDS_NO_LIST_SUB : IDS_SAFE_SUB, NULL, NULL);
+        WCHAR szDays[16];
+
+        /* "All systems nominal" is only said when it's true */
+        StringCchPrintfW(szDays, _countof(szDays), L"%lu", pData->ListDays);
+        bNominal = FALSE;
+        if (pData->bCard)
+        {
+            Title = Words(IDS_WAITING, NULL, NULL);
+            Sub = Words(IDS_WAITING_SUB, NULL, NULL);
+        }
+        else if (pData->bNoList || pData->bReading)
+        {
+            Title = Words(IDS_NO_LIST, NULL, NULL);
+            Sub = Words(pData->bNoList ? IDS_NO_LIST_SUB : IDS_READING_SUB, NULL, NULL);
+        }
+        else if (pData->ListDays > OLD_LIST_DAYS)
+        {
+            Title = Words(IDS_OLD_LIST, NULL, NULL);
+            Sub = Words(IDS_OLD_LIST_SUB, szDays, NULL);
+        }
+        else
+        {
+            bNominal = !pData->bDone || !pData->Bad;
+            Title = Words(bNominal ? IDS_SAFE : IDS_FOUND, NULL, NULL);
+            Sub = Words(IDS_SAFE_SUB, NULL, NULL);
+        }
         if (pData->bDone)
         {
             StringCchCopyW(szResult, _countof(szResult),
@@ -529,7 +580,7 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
         DrawMovie(Canvas, EDGE, 16, IDP_DOGSITS, 96, pData->bBackwards ? MOVIE_FRAMES - 1 - Frame : Frame);
     else
         DrawMovie(Canvas, EDGE, 16, pData->Dog == 1 ? IDP_GLINT_DOG : IDP_GLINT, 96, Frame);
-    Say(Canvas, EDGE + 112, 26, 410, 40, Title, FontTitle, bAll || pData->hThread ? COLOR_WHITE : COLOR_AMBER, ONE_LINE);
+    Say(Canvas, EDGE + 112, 26, 410, 40, Title, FontTitle, bNominal || pData->hThread ? COLOR_WHITE : COLOR_AMBER, ONE_LINE);
     Say(Canvas, EDGE + 112, 68, 400, 36, Sub, FontText, COLOR_SOFT, DT_WORDBREAK);
     if (Main)
         Button(pData, Canvas, WINDOW_CX - EDGE - 168, 44, 168, 40, Main, pData->hThread ? LookPlain : LookMain, ActMain, 0);
@@ -767,9 +818,9 @@ DrawDrivers(PWINDOW_DATA pData, PCANVAS Canvas)
 
         bIn = Reply.Item.Level == PAWGUARD_DRIVER_ALLOWED;
         idState = IDS_DRV_IS + min(Reply.Item.Level, PAWGUARD_DRIVER_BAD);
-        if (Reply.Item.Done && Reply.Item.Level == PAWGUARD_DRIVER_WAITING)
+        if ((Reply.Item.Done & PAWGUARD_EARLY) && Reply.Item.Level == PAWGUARD_DRIVER_WAITING)
             idState = IDS_DRV_IS_EARLY;
-        else if (Reply.Item.Done && Reply.Item.Level == PAWGUARD_DRIVER_REFUSED)
+        else if ((Reply.Item.Done & PAWGUARD_EARLY) && Reply.Item.Level == PAWGUARD_DRIVER_REFUSED)
             idState = IDS_DRV_IS_STILL;
         AboutFile(Reply.Item.Path, L"CompanyName", szMaker, _countof(szMaker));
         StringCchPrintfW(szSub, _countof(szSub), szMaker[0] ? L"%s  \x00B7  %s" : L"%s",
@@ -795,6 +846,9 @@ DrawDrivers(PWINDOW_DATA pData, PCANVAS Canvas)
     if (!Index)
         Say(Canvas, EDGE + 62, y, 600, 30, Words(IDS_DRIVERS_NONE, NULL, NULL), FontBold, COLOR_WHITE, ONE_LINE);
     Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
+    if (SendEnabled())
+        Button(pData, Canvas, EDGE + 130, WINDOW_CY - 44, WordsWidth(Canvas->hdc, Words(IDS_SEND_LINK, NULL, NULL), FontBold) + 4, 22,
+               Words(IDS_SEND_LINK, NULL, NULL), LookLink, ActSend, 0);
 }
 
 /* One of those who were asked, and what it said */
@@ -875,6 +929,106 @@ DrawCloud(PWINDOW_DATA pData, PCANVAS Canvas)
     Button(pData, Canvas, EDGE, WINDOW_CY - 50, 130, 34, Words(IDS_CLOUD_DONE, NULL, NULL), LookMain, ActCloudHome, 0);
     if (bAgain)
         Button(pData, Canvas, EDGE + 142, WINDOW_CY - 50, 130, 34, Words(IDS_CLOUD_AGAIN, NULL, NULL), LookPlain, ActCloudAsk, 0);
+}
+
+/* A field to type in is a window of its own, this is only the box around it */
+static
+VOID
+FieldBox(PCANVAS Canvas, const RECT *rcField)
+{
+    RECT rc = *rcField;
+
+    InflateRect(&rc, 8, 6);
+    DrawBox(Canvas, &rc, 8, COLOR_FIELD, COLOR_FIELD, 255);
+    DrawFrame(Canvas, &rc, 8, 0xD6C4FF, 130);
+}
+
+static
+VOID
+DrawSend(PWINDOW_DATA pData, PCANVAS Canvas)
+{
+    static const RECT rcLink = SEND_LINK_FIELD, rcMail = SEND_MAIL_FIELD;
+    PSEND Send = &pData->Send;
+    WCHAR szSize[32], szText[MAX_PATH + 40];
+    BOOL bIn = Send->State >= StateWaiting && Send->State <= StateRefused;
+    BOOL bOld = bIn && Send->State != StateWaiting;
+    ULONG i, Shown;
+    int y;
+
+    if (Send->Step == SendChoose)
+    {
+        DrawPageTop(pData, Canvas, IDP_SCAN, Words(IDS_SEND, NULL, NULL), Words(IDS_SEND_SUB, NULL, NULL));
+        Heading(Canvas, 104, 640, Words(IDS_SEND_FILES, NULL, NULL));
+        Say(Canvas, EDGE, 134, 540, 36, Words(IDS_SEND_FILES_SUB, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        Button(pData, Canvas, WINDOW_CX - EDGE - 124, 132, 124, 30, Words(IDS_SEND_CHOOSE, NULL, NULL), LookMain, ActSendChoose, 0);
+        Heading(Canvas, 178, 640, Words(IDS_SEND_OR_LINK, NULL, NULL));
+        FieldBox(Canvas, &rcLink);
+        Button(pData, Canvas, WINDOW_CX - EDGE - 96, 211, 96, 30, Words(IDS_SEND_NEXT, NULL, NULL), LookPlain, ActSendLink, 0);
+        if (Send->idProblem)
+            Say(Canvas, EDGE, 246, 690, 20, Words(Send->idProblem, NULL, NULL), FontBold, COLOR_AMBER, ONE_LINE);
+        Heading(Canvas, 270, 640, Words(IDS_SEND_MINE, NULL, NULL));
+        for (i = 0, y = 298; i < Send->SentCount; i++, y += 33)
+        {
+            BOOL bFine = Send->Sent[i].State >= StateWaiting && Send->Sent[i].State <= StateChecked;
+
+            Say(Canvas, EDGE, y, 580, 17, Send->Sent[i].Label, FontBold, COLOR_WHITE, ONE_LINE);
+            Say(Canvas, EDGE, y + 15, 580, 17, Words(IDS_SEND_IS + Send->Sent[i].State, NULL, NULL), FontText,
+                bFine ? COLOR_SOFT : COLOR_AMBER, ONE_LINE);
+            Button(pData, Canvas, WINDOW_CX - EDGE - 80, y + 6, 80, 20, Words(IDS_FORGET, NULL, NULL), LookLink, ActSendForget, i);
+        }
+        if (!Send->SentCount)
+            Say(Canvas, EDGE, 300, 690, 20, Words(IDS_SEND_NONE, NULL, NULL), FontText, COLOR_SOFT, ONE_LINE);
+        Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookPlain, ActDrivers, 0);
+        return;
+    }
+    if (Send->Step == SendReady)
+    {
+        DrawPageTop(pData, Canvas, IDP_SCAN, Words(IDS_SEND_ASK, NULL, NULL), Send->Label);
+        Heading(Canvas, 94, 640, Words(IDS_SEND_OUT, NULL, NULL));
+        if (Send->Link[0])
+            Say(Canvas, EDGE, 122, 700, 54, Send->Link, FontText, COLOR_WHITE, DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
+        /* Six lines, and the last one says so if there are more */
+        Shown = Send->Count > 6 ? 5 : Send->Count;
+        for (i = 0, y = 122; i < Shown; i++, y += 18)
+        {
+            StrFormatByteSizeW(Send->Files[i].Size, szSize, _countof(szSize));
+            StringCchPrintfW(szText, _countof(szText), L"%s  \x00B7  %s", Send->Files[i].Name, szSize);
+            Say(Canvas, EDGE, y, 690, 18, szText, FontText, COLOR_WHITE, ONE_LINE);
+        }
+        if (Shown < Send->Count)
+        {
+            StringCchPrintfW(szSize, _countof(szSize), L"%lu", Send->Count - Shown);
+            Say(Canvas, EDGE, y, 690, 18, Words(IDS_SEND_MORE, szSize, NULL), FontBold, COLOR_WHITE, ONE_LINE);
+        }
+        Heading(Canvas, 244, 640, Words(IDS_SEND_MAIL, NULL, NULL));
+        FieldBox(Canvas, &rcMail);
+        if (Send->idProblem)
+            Say(Canvas, 440, 276, 290, 36, Words(Send->idProblem, NULL, NULL), FontBold, COLOR_AMBER, DT_WORDBREAK);
+        Say(Canvas, EDGE, 314, 700, 36, Words(IDS_SEND_MAIL_SUB, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        Heading(Canvas, 358, 640, Words(IDS_SEND_SEE, NULL, NULL));
+        Say(Canvas, EDGE, 386, 700, 36, Words(IDS_SEND_SEE_SUB, NULL, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        Button(pData, Canvas, EDGE, WINDOW_CY - 50, 130, 34, Words(IDS_SEND_YES, NULL, NULL), LookMain, ActSendNow, 0);
+        Button(pData, Canvas, EDGE + 142, WINDOW_CY - 50, 130, 34, Words(IDS_SEND_NO, NULL, NULL), LookPlain, ActSendHome, 0);
+        return;
+    }
+    if (Send->Step == SendBusy)
+    {
+        DrawPageTop(pData, Canvas, IDP_NET, Words(IDS_SEND_WAIT, NULL, NULL), Send->Label);
+        StringCchPrintfW(szSize, _countof(szSize), L"%ld", Send->Percent);
+        Say(Canvas, EDGE + 62, 110, 600, 40, Words(IDS_SEND_PERCENT, szSize, NULL), FontText, COLOR_SOFT, DT_WORDBREAK);
+        Button(pData, Canvas, EDGE, WINDOW_CY - 50, 130, 34, Words(IDS_STOP, NULL, NULL), LookPlain, ActSendStop, 0);
+        return;
+    }
+    DrawPageTop(pData, Canvas, IDP_SCAN, Words(bOld ? IDS_SEND_KNOWN : bIn ? IDS_SEND_THANKS : IDS_SEND_NOT, NULL, NULL), Send->Label);
+    Say(Canvas, EDGE + 62, 110, 600, 60, Words(IDS_SEND_IS + Send->State, NULL, NULL), FontHead, bIn ? COLOR_WHITE : COLOR_AMBER, DT_WORDBREAK);
+    if (bIn)
+    {
+        StringCchCopyNW(szSize, _countof(szSize), Send->Id, 8);
+        Say(Canvas, EDGE + 62, 170, 600, 20, Words(IDS_SEND_NUMBER, szSize, NULL), FontText, COLOR_SOFT, ONE_LINE);
+    }
+    Button(pData, Canvas, EDGE, WINDOW_CY - 50, 130, 34, Words(IDS_CLOUD_DONE, NULL, NULL), bIn ? LookMain : LookPlain, ActSendHome, 0);
+    if (!bIn)
+        Button(pData, Canvas, EDGE + 142, WINDOW_CY - 50, 130, 34, Words(IDS_CLOUD_AGAIN, NULL, NULL), LookMain, ActSendAgain, 0);
 }
 
 /* A question in the middle of the window. The safe answer is the teal one, and Enter gives it. */
@@ -967,6 +1121,7 @@ PaintWindow(HWND hwnd, PWINDOW_DATA pData)
             case PageMemory:    DrawMemory(pData, &Canvas); break;
             case PageDrivers:   DrawDrivers(pData, &Canvas); break;
             case PageCloud:     DrawCloud(pData, &Canvas); break;
+            case PageSend:      DrawSend(pData, &Canvas); break;
             default:            DrawQuestion(pData, &Canvas); break;
         }
         BitBlt(hdc, 0, 0, WINDOW_CX, WINDOW_CY, Canvas.hdc, 0, 0, SRCCOPY);
@@ -1027,6 +1182,43 @@ CountSharedFolders(VOID)
     return Count;
 }
 
+/* How many days ago the virus list came in, or was still the newest one */
+static
+ULONG
+ListAge(VOID)
+{
+    WCHAR szPath[MAX_PATH];
+    WIN32_FIND_DATAW Find;
+    ULARGE_INTEGER Now, Best, Time;
+    HANDLE hFind;
+    DWORD cb = sizeof(Time.QuadPart);
+    HKEY hKey;
+
+    GetSystemTimeAsFileTime((PFILETIME)&Now);
+    Best.QuadPart = 0;
+    GetWindowsDirectoryW(szPath, _countof(szPath));
+    StringCchCatW(szPath, _countof(szPath), L"\\PawGuard\\Engines\\ClamAV\\Rules\\daily.c?d");
+    hFind = FindFirstFileW(szPath, &Find);
+    if (hFind != INVALID_HANDLE_VALUE)
+    {
+        Best.LowPart = Find.ftLastWriteTime.dwLowDateTime;
+        Best.HighPart = Find.ftLastWriteTime.dwHighDateTime;
+        FindClose(hFind);
+    }
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Rune Paw\\PawOS\\Lists", 0,
+                      KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        /* Only written when the servers answered */
+        if (RegQueryValueExW(hKey, L"Refreshed", NULL, NULL, (PBYTE)&Time.QuadPart, &cb) == ERROR_SUCCESS &&
+            cb == sizeof(Time.QuadPart) && Time.QuadPart > Best.QuadPart)
+        {
+            Best = Time;
+        }
+        RegCloseKey(hKey);
+    }
+    return Now.QuadPart > Best.QuadPart ? (ULONG)min((Now.QuadPart - Best.QuadPart) / (24 * 3600 * 10000000ULL), 9999) : 0;
+}
+
 static
 VOID
 LookAgain(HWND hwnd, PWINDOW_DATA pData)
@@ -1034,6 +1226,7 @@ LookAgain(HWND hwnd, PWINDOW_DATA pData)
     int OldDog = pData->Dog;
     PAWGUARD_REPLY Reply;
     PAWFW_STATUS Status;
+    HWND hwndCard;
 
     pData->SharedFolders = CountSharedFolders();
     pData->Firewall = -1;
@@ -1051,8 +1244,14 @@ LookAgain(HWND hwnd, PWINDOW_DATA pData)
         pData->bDriverCheck = Reply.Status.DriverCheck != 0;
         pData->bLoading = Reply.Status.Loading != 0;
         pData->bNoList = Reply.Status.ListMissing != 0;
+        pData->bReading = pData->bLoading || Reply.Status.Known < FEW_THREATS;
+        pData->ListDays = ListAge();
         pData->Memory = Reply.Status.Memory;
     }
+    SendFields(hwnd, &pData->Send, pData->Page == PageSend);
+    hwndCard = FindWindowW(L"PawGuardCard", NULL);
+    pData->bCard = hwndCard && IsWindowVisible(hwndCard);
+
     /* The pup trots in when the dog goes on, and out again when it goes off */
     if (OldDog >= 0 && pData->Dog >= 0 && OldDog != pData->Dog)
         PlayMovie(hwnd, pData, IDP_DOGSITS, !pData->Dog);
@@ -1113,6 +1312,18 @@ AskAboutFile(PWINDOW_DATA pData, PCWSTR Path)
     pData->Cloud.Step = CloudQuestion;
     pData->NextFile[0] = 0;
     GoTo(pData, PageCloud);
+}
+
+/* Only shows what would go out */
+static
+VOID
+AskToSend(PWINDOW_DATA pData, PCWSTR Path)
+{
+    if (!SendEnabled())
+        return;
+    SendPick(&pData->Send, Path);
+    SendLoad(&pData->Send);
+    GoTo(pData, PageSend);
 }
 
 static
@@ -1321,6 +1532,43 @@ Press(HWND hwnd, PWINDOW_DATA pData, ACTION Action, int Index)
             break;
         }
 
+        case ActSend:
+        case ActSendHome:
+            if (!pData->Send.hThread)
+                pData->Send.Step = SendChoose;
+            pData->Send.idProblem = 0;
+            GoTo(pData, PageSend);
+            SendRefresh(hwnd, &pData->Send);
+            break;
+
+        case ActSendChoose:
+            bOk = SendChooseFile(hwnd, &pData->Send);
+            pData->Focus = -1;
+            break;
+
+        case ActSendLink:
+            SendTakeLink(&pData->Send);
+            pData->Focus = -1;
+            break;
+
+        case ActSendForget:
+            bOk = SendForget(&pData->Send, Index);
+            break;
+
+        case ActSendNow:
+            bOk = SendStart(hwnd, &pData->Send);
+            pData->Focus = -1;
+            break;
+
+        case ActSendStop:
+            pData->Send.bStop = TRUE;
+            break;
+
+        case ActSendAgain:
+            pData->Send.Step = SendReady;
+            pData->Focus = -1;
+            break;
+
         case ActMore:
             pData->Scroll += pData->Shown;
             if (!pData->Shown || pData->Scroll >= pData->Rows)
@@ -1347,7 +1595,14 @@ KeyPressed(HWND hwnd, PWINDOW_DATA pData, WPARAM wKey)
             {
                 BOOL bBack = wKey == VK_LEFT || (wKey == VK_TAB && GetKeyState(VK_SHIFT) < 0);
 
-                if (pData->Focus < 0)
+                /* The field comes after the last button */
+                if (wKey == VK_TAB && SendField(&pData->Send, pData->Page == PageSend) &&
+                    pData->Focus == (bBack ? 0 : pData->SpotCount - 1))
+                {
+                    pData->Focus = -1;
+                    SetFocus(SendField(&pData->Send, TRUE));
+                }
+                else if (pData->Focus < 0)
                     pData->Focus = bBack ? pData->SpotCount - 1 : 0;
                 else
                     pData->Focus = (pData->Focus + (bBack ? pData->SpotCount - 1 : 1)) % pData->SpotCount;
@@ -1376,6 +1631,8 @@ KeyPressed(HWND hwnd, PWINDOW_DATA pData, WPARAM wKey)
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             else if (pData->Page == PageCloud)
                 Press(hwnd, pData, ActCloudHome, 0);
+            else if (pData->Page == PageSend)
+                Press(hwnd, pData, pData->Send.Step == SendChoose ? ActDrivers : pData->Send.Step == SendBusy ? ActSendStop : ActSendHome, 0);
             else
                 GoTo(pData, pData->Page == PageAskBack ? PageLocker :
                             pData->Page == PageAskErase ? PageDog : PageHome);
@@ -1449,6 +1706,38 @@ GuardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             LookAgain(hwnd, pData);
             return 0;
 
+        case WM_SEND:
+            if (wParam)
+                SendLoad(&pData->Send);
+            else
+                SendDone(&pData->Send);
+            pData->Focus = pData->Hot = -1;
+            LookAgain(hwnd, pData);
+            return 0;
+
+        case WM_FIELDKEY:
+            if (wParam == VK_RETURN)
+            {
+                Press(hwnd, pData, pData->Send.Step == SendReady ? ActSendNow : ActSendLink, 0);
+                return 0;
+            }
+            if (wParam == VK_TAB)
+            {
+                pData->Focus = lParam ? pData->SpotCount - 1 : 0;
+                pData->bKeyboard = TRUE;
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            KeyPressed(hwnd, pData, wParam);
+            return 0;
+
+        case WM_CTLCOLOREDIT:
+            SetTextColor((HDC)wParam, RGB(0xFF, 0xFF, 0xFF));
+            SetBkColor((HDC)wParam, RGB(COLOR_FIELD >> 16, (COLOR_FIELD >> 8) & 0xFF, COLOR_FIELD & 0xFF));
+            if (!pData->hFieldBrush)
+                pData->hFieldBrush = CreateSolidBrush(RGB(COLOR_FIELD >> 16, (COLOR_FIELD >> 8) & 0xFF, COLOR_FIELD & 0xFF));
+            return (LRESULT)pData->hFieldBrush;
+
         case WM_COPYDATA:
         {
             /* Another right-click on a file while this window is open. Anyone can send this, so
@@ -1456,14 +1745,18 @@ GuardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             const COPYDATASTRUCT *Copy = (const COPYDATASTRUCT*)lParam;
             WCHAR szPath[PAWGUARD_MAX_PATH];
 
-            if (Copy->dwData != COPY_CLOUD || Copy->cbData < sizeof(WCHAR) || Copy->cbData > sizeof(szPath) ||
+            if ((Copy->dwData != COPY_CLOUD && Copy->dwData != COPY_SEND) || Copy->cbData < sizeof(WCHAR) || Copy->cbData > sizeof(szPath) ||
                 (Copy->cbData % sizeof(WCHAR)))
             {
                 return FALSE;
             }
             CopyMemory(szPath, Copy->lpData, Copy->cbData);
             szPath[Copy->cbData / sizeof(WCHAR) - 1] = 0;
-            AskAboutFile(pData, szPath);
+            if (Copy->dwData == COPY_CLOUD)
+                AskAboutFile(pData, szPath);
+            else if (!pData->Send.hThread)
+                AskToSend(pData, szPath);
+            SendFields(hwnd, &pData->Send, pData->Page == PageSend);
             InvalidateRect(hwnd, NULL, FALSE);
             return TRUE;
         }
@@ -1536,6 +1829,9 @@ GuardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             KillTimer(hwnd, TIMER_MOVIE);
             EndCheck(pData);
             EndCloud(&pData->Cloud);
+            EndSend(&pData->Send);
+            if (pData->hFieldBrush)
+                DeleteObject(pData->hFieldBrush);
             ForgetBackground();
             PostQuitMessage(0);
             return 0;
@@ -1544,10 +1840,10 @@ GuardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 }
 
 VOID
-ShowGuardWindow(HWND hwndParent, BOOL bCheck, PCWSTR CloudPath)
+ShowGuardWindow(HWND hwndParent, BOOL bCheck, PCWSTR CloudPath, PCWSTR SendPath)
 {
     static const WCHAR szClass[] = L"PawGuardWindow";
-    const DWORD dwStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    const DWORD dwStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     RECT rc = { 0, 0, WINDOW_CX, WINDOW_CY }, rcWork;
     PWINDOW_DATA pData;
     WNDCLASSW wc;
@@ -1558,9 +1854,10 @@ ShowGuardWindow(HWND hwndParent, BOOL bCheck, PCWSTR CloudPath)
     hwnd = FindWindowW(szClass, NULL);
     if (hwnd)
     {
-        if (CloudPath)
+        if (CloudPath || SendPath)
         {
-            COPYDATASTRUCT Copy = { COPY_CLOUD, (DWORD)((wcslen(CloudPath) + 1) * sizeof(WCHAR)), (PVOID)CloudPath };
+            PCWSTR Path = CloudPath ? CloudPath : SendPath;
+            COPYDATASTRUCT Copy = { CloudPath ? COPY_CLOUD : COPY_SEND, (DWORD)((wcslen(Path) + 1) * sizeof(WCHAR)), (PVOID)Path };
             SendMessageW(hwnd, WM_COPYDATA, 0, (LPARAM)&Copy);
         }
         ShowWindow(hwnd, SW_RESTORE);
@@ -1582,6 +1879,8 @@ ShowGuardWindow(HWND hwndParent, BOOL bCheck, PCWSTR CloudPath)
     pData->Hot = pData->Focus = -1;
     if (CloudPath)
         AskAboutFile(pData, CloudPath);
+    else if (SendPath)
+        AskToSend(pData, SendPath);
 
     AdjustWindowRect(&rc, dwStyle, FALSE);
     OffsetRect(&rc, -rc.left, -rc.top);

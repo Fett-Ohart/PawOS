@@ -127,6 +127,15 @@ extern "C" {
 #define LN_MONITORS_CHANGED   0xE /* PawOS: a monitor was plugged in or pulled out */
 #define LN_ACCESSNOTIFY       0xF /* PawOS: something about the accessibility features, see below */
 
+#define LN_POWER              0x22 /* PawOS: a power button, the lid, or sleep. See below */
+
+/* lParam of LN_POWER */
+#define LN_POWER_BUTTON       1 /* The power button was pressed */
+#define LN_POWER_SLEEP_BUTTON 2 /* The sleep button, or the key with the moon */
+#define LN_POWER_LID_CLOSED   3
+#define LN_POWER_SLEEPING     4 /* The PC goes to sleep as soon as this message returns */
+#define LN_POWER_AWAKE        5 /* It woke up again */
+
 /* lParam of LN_ACCESSNOTIFY: what to do, and with what */
 #define ACCESSNOTIFY_VALUE    0x0FF
 #define ACCESSNOTIFY_SOUND    0x100 /* Play one of ACCESS_SOUND_... */

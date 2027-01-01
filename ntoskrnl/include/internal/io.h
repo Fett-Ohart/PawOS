@@ -7,6 +7,7 @@
  */
 
 #include "ntdddisk.h"
+#include <drivers/pawguard/pawwatch.h>
 
 //
 // Define this if you want debugging support
@@ -1499,6 +1500,31 @@ IopQueryNameInternal(
     OUT PULONG ReturnLength,
     IN KPROCESSOR_MODE PreviousMode
 );
+
+/* The file guard's watch, pawwatch.c */
+NTSTATUS
+NTAPI
+IopAskFileWatch(
+    _In_ PAW_FILE_ACT Act,
+    _In_ PFILE_OBJECT FileObject,
+    _In_opt_ const VOID *Data,
+    _In_ ULONG Length,
+    _In_opt_ PLARGE_INTEGER Offset);
+
+NTSTATUS
+NTAPI
+IopAskFileWatchSet(
+    _In_ PFILE_OBJECT FileObject,
+    _In_ FILE_INFORMATION_CLASS Class,
+    _In_ PVOID Information,
+    _In_ ULONG Length);
+
+NTSTATUS
+NTAPI
+IopAskFileWatchOpen(
+    _In_ PFILE_OBJECT FileObject,
+    _In_ ULONG Disposition,
+    _In_ ULONG CreateOptions);
 
 VOID
 NTAPI

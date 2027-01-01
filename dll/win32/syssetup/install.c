@@ -1314,6 +1314,81 @@ TakeWifiFilesFromStick(VOID)
 }
 
 static BOOL
+HasDriverIn(
+    _In_ PCWSTR Folder,
+    _In_ UINT Depth)
+{
+    WCHAR Path[MAX_PATH];
+    WIN32_FIND_DATAW Data;
+    HANDLE hFind;
+    BOOL bFound = FALSE;
+
+    if (FAILED(StringCchPrintfW(Path, _countof(Path), L"%s\\*", Folder)))
+        return FALSE;
+    hFind = FindFirstFileW(Path, &Data);
+    if (hFind == INVALID_HANDLE_VALUE)
+        return FALSE;
+    do
+    {
+        PCWSTR Extension = wcsrchr(Data.cFileName, L'.');
+
+        if (!(Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            bFound = Extension && !_wcsicmp(Extension, L".inf");
+        else if (Data.cFileName[0] != L'.' && Depth &&
+                 SUCCEEDED(StringCchPrintfW(Path, _countof(Path), L"%s\\%s", Folder, Data.cFileName)))
+            bFound = HasDriverIn(Path, Depth - 1);
+    } while (!bFound && FindNextFileW(hFind, &Data));
+    FindClose(hFind);
+    return bFound;
+}
+
+/*
+ * Drivers that somebody has put on the install stick, like the $OEM$ folder of Windows XP:
+ * - PawOS running from the stick takes them from its folder "Drivers" and hands them to the devices at once, so Setup
+ *   finds a drive that needs one;
+ * - Setup's first half copies that folder to ExtraDrivers in the system folder (base/setup/reactos/stickextras.c), and
+ *   here they join PawOS's own before the devices are installed.
+ */
+static VOID
+TakeDriversFromStick(
+    _In_ BOOL bInstalled)
+{
+    WCHAR Folder[MAX_PATH], Program[MAX_PATH], Command[MAX_PATH + 64];
+    STARTUPINFOW Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Process;
+    UINT Length;
+
+    Length = GetSystemWindowsDirectoryW(Folder, _countof(Folder) - 16);
+    if (!Length || Length >= _countof(Folder) - 16)
+        return;
+    wcscpy(bInstalled ? Folder + Length : Folder + 2, bInstalled ? L"\\ExtraDrivers" : L"\\Drivers");
+    if (!HasDriverIn(Folder, 8))
+        return;
+
+    if (!GetSystemDirectoryW(Program, _countof(Program)) ||
+        FAILED(StringCchCatW(Program, _countof(Program), L"\\pnputil.exe")) ||
+        FAILED(StringCchPrintfW(Command, _countof(Command), L"pnputil.exe /add-driver \"%s\\*.inf\" /subdirs%s",
+                                Folder, bInstalled ? L"" : L" /install")) ||
+        !CreateProcessW(Program, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Process))
+    {
+        DPRINT1("Couldn't add the drivers in %S (error %lu)\n", Folder, GetLastError());
+        return;
+    }
+    /* A driver that hangs must not hold up Setup for good */
+    if (WaitForSingleObject(Process.hProcess, 300000) != WAIT_OBJECT_0)
+        DPRINT1("The drivers in %S take too long, going on without waiting\n", Folder);
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+
+    /* The drives behind a new controller come a moment after it */
+    if (!bInstalled)
+    {
+        CMP_WaitNoPendingInstallEvents(30000);
+        Sleep(2000);
+    }
+}
+
+static BOOL
 CommonInstall(IN BOOL WaitForPnp)
 {
     HANDLE hThread = NULL;
@@ -1427,6 +1502,8 @@ InstallLiveCD(VOID)
 
     if (!UseStickForLiveTemp() && !CreateLiveTempRamDisk())
         DPRINT1("LiveCD is continuing without a writable temporary directory\n");
+
+    TakeDriversFromStick(FALSE);
 
     /* Install the TCP/IP protocol driver */
     bRes = InstallNetworkComponent(L"MS_TCPIP");
@@ -2259,6 +2336,7 @@ InstallReactOS(VOID)
 
     PreprocessUnattend(TRUE);
     TakeWifiFilesFromStick();
+    TakeDriversFromStick(TRUE);
     if (!CommonInstall(TRUE))
         goto Quit;
     TakeWifiFilesFromStick();

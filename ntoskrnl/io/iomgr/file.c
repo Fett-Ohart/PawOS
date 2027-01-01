@@ -1003,6 +1003,29 @@ IopOpenOnDevice(IN PVOID ParseObject,
         KeInitializeEvent(&FileObject->Event, NotificationEvent, FALSE);
         OpenPacket->FileObject = FileObject;
 
+        /* Let the file guard see which documents are about to be emptied or deleted */
+        if (AccessMode != KernelMode && !DirectOpen)
+        {
+            Status = IopAskFileWatchOpen(FileObject, OpenPacket->Disposition, OpenPacket->CreateOptions);
+            if (!NT_SUCCESS(Status))
+            {
+                IoFreeIrp(Irp);
+                if (FileObject->FileName.Buffer)
+                {
+                    ExFreePoolWithTag(FileObject->FileName.Buffer, TAG_IO_NAME);
+                    FileObject->FileName.Buffer = NULL;
+                    FileObject->FileName.Length = 0;
+                }
+                FileObject->DeviceObject = NULL;
+                OpenPacket->FileObject = NULL;
+                if (!UseDummyFile) ObDereferenceObject(FileObject);
+                IopDereferenceDeviceObject(OriginalDeviceObject, FALSE);
+                if (Vpb) IopDereferenceVpbAndFree(Vpb);
+                OpenPacket->FinalStatus = Status;
+                return Status;
+            }
+        }
+
         /* Queue the IRP and call the driver */
         IopQueueIrpToThread(Irp);
         Status = IoCallDriver(DeviceObject, Irp);
@@ -2386,6 +2409,9 @@ IopCloseFile(IN PEPROCESS Process OPTIONAL,
 
     /* Make sure this is the last handle */
     if (SystemHandleCount != 1) return;
+
+    /* The file guard looks at what was written. It can't stop anything here. */
+    (VOID)IopAskFileWatch(PawFileClosing, FileObject, NULL, 0, NULL);
 
     /* Check if this is a direct open or not */
     if (FileObject->Flags & FO_DIRECT_DEVICE_OPEN)

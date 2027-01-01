@@ -189,7 +189,7 @@ HidParser_TranslateUsageAndPagesToI8042ScanCodes(
         }
         else
         {
-            Status = HIDP_STATUS_I8042_TRANS_UNKNOWN;
+            Status = HidParser_TranslateOtherUsage(ChangedUsageList[Index].UsagePage, ChangedUsageList[Index].Usage, KeyAction, InsertCodesProcedure, InsertCodesContext);
         }
 
         //

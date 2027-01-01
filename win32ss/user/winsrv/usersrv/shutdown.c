@@ -156,6 +156,12 @@ EndNowDlgProc(HWND Dlg, UINT Msg, WPARAM wParam, LPARAM lParam)
             SendMessageW(Dlg, WM_CLOSE, 0, 0);
             Result = TRUE;
         }
+        else if (LOWORD(wParam) == IDCANCEL)
+        {
+            /* Escape is the same as closing the box: the PC stays on */
+            SendMessageW(Dlg, WM_CLOSE, 0, 0);
+            Result = TRUE;
+        }
         else
         {
             Result = FALSE;
@@ -276,12 +282,22 @@ SendClientShutdown(LPVOID Parameter)
     return (GetLastError() == 0 ? QUERY_RESULT_TIMEOUT : QUERY_RESULT_ERROR);
 }
 
+/* Whether the program is fine and waits for the user, such as "Do you want to save the changes?" */
+static BOOL
+IsAskingUser(HWND Wnd)
+{
+    HWND Question = GetLastActivePopup(Wnd);
+
+    return (Question && (Question != Wnd) && IsWindowVisible(Question) &&
+            IsWindowEnabled(Question) && !IsHungAppWindow(Question));
+}
+
 static BOOL
 NotifyTopLevelWindow(HWND Wnd, PNOTIFY_CONTEXT NotifyContext)
 {
     MESSAGE_CONTEXT MessageContext;
     DWORD Now, Passed;
-    DWORD Timeout, WaitStatus;
+    DWORD Timeout, TotalTimeout, WaitStatus;
     HANDLE MessageThread;
     HANDLE Threads[2];
 
@@ -307,7 +323,12 @@ NotifyTopLevelWindow(HWND Wnd, PNOTIFY_CONTEXT NotifyContext)
     }
     if (Passed < MessageContext.Timeout)
     {
-        MessageContext.Timeout -= Passed;
+        /* The time is kept here, because it stands still while the program asks the user something */
+        TotalTimeout = MessageContext.Timeout;
+        if (NotifyContext->ShutdownSettings->AutoEndTasks)
+            MessageContext.Timeout -= Passed;
+        else
+            MessageContext.Timeout = MAXLONG;
         MessageThread = CreateThread(NULL, 0, SendClientShutdown,
                                      (LPVOID)&MessageContext, 0, NULL);
         if (MessageThread == NULL)
@@ -328,19 +349,29 @@ NotifyTopLevelWindow(HWND Wnd, PNOTIFY_CONTEXT NotifyContext)
         if (WAIT_TIMEOUT == WaitStatus)
         {
             NotifyContext->WndClient = Wnd;
-            if (NotifyContext->UIThread == NULL && NotifyContext->ShowUI)
-            {
-                NotifyContext->UIThread = CreateThread(NULL, 0,
-                                                       EndNowThreadProc,
-                                                       (LPVOID)NotifyContext,
-                                                       0, NULL);
-            }
             Threads[0] = MessageThread;
-            Threads[1] = NotifyContext->UIThread;
-            WaitStatus = WaitForMultipleObjectsEx(NotifyContext->UIThread == NULL ?
-                                                  1 : 2,
-                                                  Threads, FALSE, INFINITE,
-                                                  FALSE);
+            do
+            {
+                if (!NotifyContext->ShutdownSettings->AutoEndTasks && IsAskingUser(Wnd))
+                {
+                    /* Nobody loses work for being slow to answer. Should the program
+                     * hang afterwards, it gets its whole time again. */
+                    NotifyContext->StartTime = GetTickCount() - NotifyContext->ShutdownSettings->HungAppTimeout;
+                }
+                else if (NotifyContext->UIThread == NULL && NotifyContext->ShowUI)
+                {
+                    NotifyContext->UIThread = CreateThread(NULL, 0,
+                                                           EndNowThreadProc,
+                                                           (LPVOID)NotifyContext,
+                                                           0, NULL);
+                }
+                Threads[1] = NotifyContext->UIThread;
+                WaitStatus = WaitForMultipleObjectsEx(NotifyContext->UIThread == NULL ?
+                                                      1 : 2,
+                                                      Threads, FALSE, 250,
+                                                      FALSE);
+            } while ((WaitStatus == WAIT_TIMEOUT) &&
+                     (GetTickCount() - NotifyContext->StartTime < TotalTimeout));
             if (WaitStatus == WAIT_OBJECT_0)
             {
                 if (!GetExitCodeThread(MessageThread, &NotifyContext->QueryResult))
@@ -355,6 +386,10 @@ NotifyTopLevelWindow(HWND Wnd, PNOTIFY_CONTEXT NotifyContext)
                 {
                     NotifyContext->QueryResult = QUERY_RESULT_ERROR;
                 }
+            }
+            else if (WaitStatus == WAIT_TIMEOUT)
+            {
+                NotifyContext->QueryResult = QUERY_RESULT_TIMEOUT;
             }
             else
             {
@@ -535,8 +570,9 @@ NotifyUserProcessForShutdown(PCSR_PROCESS CsrProcess,
         CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process);
         CsrDereferenceThread(Thread);
 
-        // FIXME: Analyze Context.QueryResult !!
-        /**/if (Context.QueryResult == QUERY_RESULT_ABORT) goto Quit;/**/
+        /* One no is enough. The program lives on, and its threads hear that the PC stays on. */
+        if (Context.QueryResult == QUERY_RESULT_ABORT)
+            break;
     }
 
     if (!FoundWindows)
@@ -580,7 +616,6 @@ NotifyUserProcessForShutdown(PCSR_PROCESS CsrProcess,
         CsrDereferenceThread(Thread);
     }
 
-Quit:
     /* Unlock the process */
     CsrUnlockProcess(Process);
 

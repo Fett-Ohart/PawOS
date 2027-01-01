@@ -147,11 +147,13 @@ SwitchGuard(BOOL bOn, BOOL bTakeDrivers)
         Enabled = TRUE;
         for (i = 0; i < WORKERS; i++)
             hWorkers[i] = CreateThread(NULL, 0, WorkerThread, NULL, 0, NULL);
+        PgWatchDocuments(TRUE);
     }
     else if (!bOn && Enabled)
     {
         /* When the last worker closes its handle, the driver lets everybody through */
         Enabled = FALSE;
+        PgWatchDocuments(FALSE);
         for (i = 0; i < WORKERS; i++)
         {
             if (!hWorkers[i])
@@ -495,6 +497,7 @@ ServiceMain(DWORD argc, LPWSTR *argv)
     InitializeCriticalSection(&SwitchLock);
     PgInitLocker();
     PgInitScan();
+    PgInitChecked();
     PgInitDog();
     PgInitEngines(hStopEvent, PgReadValue(L"LessMemory", IsSmallPc()));
     PgInitFresh(hStopEvent);
@@ -509,7 +512,10 @@ ServiceMain(DWORD argc, LPWSTR *argv)
 
     /* Look for a newer wanted list every now and then */
     while (WaitForSingleObject(hStopEvent, 15000) == WAIT_TIMEOUT)
+    {
         PgLoadWanted();
+        PgLoadChecked();
+    }
 
     PgSetDog(FALSE);
     SwitchGuard(FALSE, FALSE);

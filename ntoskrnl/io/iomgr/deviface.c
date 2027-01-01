@@ -997,6 +997,12 @@ IoGetDeviceInterfaces(IN CONST GUID *InterfaceClassGuid,
 
 
     Status = IopOpenInterfaceKey(InterfaceClassGuid, KEY_ENUMERATE_SUB_KEYS, &InterfaceKey);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+    {
+        /* There was never a device of this class. That is an empty list and no error:
+         * a driver that asks while it starts would give up, as the composite battery did. */
+        goto done;
+    }
     if (!NT_SUCCESS(Status))
     {
         DPRINT("IopOpenInterfaceKey() failed with status 0x%08lx\n", Status);
@@ -1372,6 +1378,7 @@ NextReferenceString:
         DeviceKey = NULL;
     }
 
+done:
     /* Add final NULL to ReturnBuffer */
     ASSERT(ReturnBuffer.Length <= ReturnBuffer.MaximumLength);
     if (ReturnBuffer.Length >= ReturnBuffer.MaximumLength)

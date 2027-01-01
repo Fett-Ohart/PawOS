@@ -32,6 +32,7 @@ HKR, , UpperFilters,   0x00010000, "kbdclass"
 %*PNP030B.DeviceDesc%    = PS2_Inst.NT,*PNP030B
 %HID.KeyboardDevice%     = HID_Keyboard_Inst,,HID_DEVICE_SYSTEM_KEYBOARD
 %HID.MediaButtons%       = HID_Keyboard_Inst,,HID_DEVICE_SYSTEM_CONSUMER
+%HID.SystemButtons%      = HID_Keyboard_Inst,,HID_DEVICE_SYSTEM_CONTROL
 
 ;------------------------------ HID DRIVER ------------------------------
 
@@ -112,6 +113,7 @@ StdMfg = "(Standard keyboards)"
 LocationOverride = "plugged in to keyboard port"
 HID.KeyboardDevice = "HID-Keyboard"
 HID.MediaButtons   = "Media Buttons"
+HID.SystemButtons  = "Power and Sleep Buttons"
 
 [Strings.0404]
 KeyboardClassName = "鍵盤"

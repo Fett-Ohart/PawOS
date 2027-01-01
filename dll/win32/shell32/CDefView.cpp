@@ -1465,7 +1465,9 @@ BOOLEAN CDefView::LV_DeleteItem(PCUITEMID_CHILD pidl)
 
     _DoFolderViewCB(SFVM_REMOVINGOBJECT, 0, (LPARAM)pidl);
 
-    return m_ListView.DeleteItem(nIndex);
+    BOOLEAN bDeleted = m_ListView.DeleteItem(nIndex);
+    m_Tiles.Rearrange(); // PawOS: close the gap, the headings in My Computer move along
+    return bDeleted;
 }
 
 BOOLEAN CDefView::LV_RenameItem(PCUITEMID_CHILD pidlOld, PCUITEMID_CHILD pidlNew)
@@ -3016,6 +3018,16 @@ static BOOL ILIsParentOrSpecialParent(PCIDLIST_ABSOLUTE pidl1, PCIDLIST_ABSOLUTE
     return ILIsEqual(pidl1, pidl2Clone);
 }
 
+// PawOS: is this folder on the drive that just went away?
+static BOOL IsOnLostDrive(PCIDLIST_ABSOLUTE pidlFolder, PCIDLIST_ABSOLUTE pidlDrive)
+{
+    WCHAR szFolder[MAX_PATH], szDrive[MAX_PATH];
+    if (!pidlFolder || !pidlDrive || !SHGetPathFromIDListW(pidlDrive, szDrive) || !SHGetPathFromIDListW(pidlFolder, szFolder))
+        return FALSE;
+    INT iDrive = PathGetDriveNumberW(szDrive);
+    return iDrive >= 0 && iDrive == PathGetDriveNumberW(szFolder) && !(GetLogicalDrives() & (1 << iDrive));
+}
+
 LRESULT CDefView::OnChangeNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
 {
     // The change notify can come before WM_CREATE
@@ -3034,6 +3046,25 @@ LRESULT CDefView::OnChangeNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &
     }
     lEvent &= ~SHCNE_INTERRUPT;
     TRACE("(%p)(%p,%p,%p) %#x\n", this, Pidls[0], Pidls[1], lParam, lEvent);
+
+    if (lEvent == SHCNE_DRIVEADD || lEvent == SHCNE_DRIVEREMOVED ||
+        lEvent == SHCNE_MEDIAINSERTED || lEvent == SHCNE_MEDIAREMOVED)
+    {
+        PawDrive_Changed(Pidls[0]);
+    }
+
+    if (lEvent == SHCNE_DRIVEREMOVED && IsOnLostDrive(m_pidlParent, Pidls[0]))
+    {
+        // Nothing here exists any more: back to My Computer
+        PIDLIST_ABSOLUTE pidlDrives;
+        if (SUCCEEDED(SHGetSpecialFolderLocation(NULL, CSIDL_DRIVES, &pidlDrives)) &&
+            !PostMessage(SHV_PAWSIDE, PAWSIDE_GO, (LPARAM)pidlDrives))
+        {
+            ILFree(pidlDrives);
+        }
+        SHChangeNotification_Unlock(hLock);
+        return FALSE;
+    }
 
     if (_DoFolderViewCB(SFVM_FSNOTIFY, (WPARAM)Pidls, lEvent) == S_FALSE)
     {
@@ -3077,12 +3108,14 @@ LRESULT CDefView::OnChangeNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &
                 LV_AddItem(child0);
             else
                 LV_UpdateItem(child0);
+            UpdateStatusbar(); // PawOS: how many there are now
             break;
         case SHCNE_RMDIR:
         case SHCNE_DELETE:
         case SHCNE_DRIVEREMOVED:
             if (child0)
                 LV_DeleteItem(child0);
+            UpdateStatusbar();
             break;
         case SHCNE_RENAMEFOLDER:
         case SHCNE_RENAMEITEM:
@@ -3942,6 +3975,7 @@ LRESULT CDefView::OnPawSide(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHand
         {
             CComHeapPtr<ITEMIDLIST> pidl((LPITEMIDLIST)lParam);
             CComPtr<IShellBrowser> browser(m_pShellBrowser);
+            CComPtr<IShellView> self(this); // this window goes away in there
             if (pidl && browser)
                 browser->BrowseObject(pidl, SBSP_ABSOLUTE | SBSP_SAMEBROWSER);
             break;

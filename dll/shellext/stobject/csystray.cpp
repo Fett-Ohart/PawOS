@@ -394,6 +394,14 @@ BOOL CSysTray::ProcessWindowMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
     case WM_CLOSE:
         return DestroyWindow();
 
+    case WM_SYSCOMMAND:
+        /* After one of our menus this hidden window may still have the keyboard. Alt+F4 then
+           took the battery, the volume and all the other icons away until the next sign-in. */
+        if ((wParam & 0xFFF0) != SC_CLOSE)
+            return FALSE;
+        lResult = 0;
+        return TRUE;
+
     case WM_CREATE:
     {
         DEV_BROADCAST_DEVICEINTERFACE_W Filter = { sizeof(Filter) };

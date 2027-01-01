@@ -6,6 +6,7 @@ endif()
 
 list(APPEND SOURCE
     appbar.cpp
+    brightness.cpp
     desktop.cpp
     explorer.cpp
     mediabtns.cpp

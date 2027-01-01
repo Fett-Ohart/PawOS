@@ -62,6 +62,7 @@
 #define IDM_TOOLS_SYNCHRONIZE            0xA176
 #define IDM_TOOLS_FOLDEROPTIONS          0xA123
 #define IDM_HELP_ABOUT                   0xA102
+#define IDM_HELP_COMMUNITY               0xA103
 #define IDM_TASKBAR_TOOLBARS                268
 #define IDM_TASKBAR_TOOLBARS_DESKTOP          3
 #define IDM_TASKBAR_TOOLBARS_QUICKLAUNCH      4
@@ -197,6 +198,9 @@
 #define IDS_TAB_CLOSE            9667
 #define IDS_TAB_CLOSEOTHERS      9668
 #define IDS_TAB_REOPEN           9669
+
+/* "Ask the community" in the Help menu */
+#define IDS_PAWFORUM             9680
 
 #define COL_NAME_INDEX      0
 #define COL_LOCATION_INDEX  1

@@ -49,4 +49,7 @@ BEGIN
     IDS_KEYS_STICKY "Einrastfunktion"
     IDS_KEYS_MOUSE "Tastaturmaus"
     IDS_KEYS_FILTER "Anschlagverzögerung"
+
+    //The light of a laptop's screen
+    IDS_PWR_BRIGHTNESS "&Bildschirmhelligkeit..."
 END

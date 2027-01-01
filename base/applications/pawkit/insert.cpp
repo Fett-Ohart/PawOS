@@ -39,8 +39,8 @@ static BOOL HasMedium(INT i, ULONG *Count)
     return ok;
 }
 
-/* Big USB drives call themselves built-in. The plug gives them away */
-static BOOL IsOnUsb(INT i)
+/* How the drive is plugged in. BusTypeUnknown if it doesn't say */
+static STORAGE_BUS_TYPE GetPlug(INT i)
 {
     HANDLE h = OpenDrive(i);
     STORAGE_PROPERTY_QUERY query = { StorageDeviceProperty, PropertyStandardQuery };
@@ -48,13 +48,24 @@ static BOOL IsOnUsb(INT i)
     STORAGE_DEVICE_DESCRIPTOR *device = (STORAGE_DEVICE_DESCRIPTOR *)buffer;
     DWORD got;
     if (h == INVALID_HANDLE_VALUE)
-        return FALSE;
+        return BusTypeUnknown;
     BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), buffer, sizeof(buffer), &got, NULL) &&
-              got >= FIELD_OFFSET(STORAGE_DEVICE_DESCRIPTOR, RawPropertiesLength) &&
-              (device->BusType == BusTypeUsb || device->BusType == BusType1394 || device->BusType == BusTypeSd ||
-               device->BusType == BusTypeMmc);
+              got >= FIELD_OFFSET(STORAGE_DEVICE_DESCRIPTOR, RawPropertiesLength);
     CloseHandle(h);
-    return ok;
+    return ok ? device->BusType : BusTypeUnknown;
+}
+
+/* Big USB drives call themselves built-in. The plug gives them away */
+static BOOL IsOnUsb(INT i)
+{
+    STORAGE_BUS_TYPE plug = GetPlug(i);
+    return plug == BusTypeUsb || plug == BusType1394 || plug == BusTypeSd || plug == BusTypeMmc;
+}
+
+/* A mounted .iso file (drivers/storage/pawdisc). Mounting opens its window already, asking as well would be one too many */
+static BOOL IsDiscImage(INT i)
+{
+    return GetPlug(i) == (STORAGE_BUS_TYPE)15 /* BusTypeFileBackedVirtual */;
 }
 
 /* The switch that Windows has for administrators: one bit for each kind of drive */
@@ -74,7 +85,7 @@ static BOOL IsForbidden(UINT type)
 static void Arrived(INT i, UINT type)
 {
     /* As in XP: hold Shift, and nothing happens */
-    if (IsForbidden(type) || GetAsyncKeyState(VK_SHIFT) < 0)
+    if (IsForbidden(type) || GetAsyncKeyState(VK_SHIFT) < 0 || (type == DRIVE_CDROM && IsDiscImage(i)))
         return;
     WCHAR exe[MAX_PATH], drive[] = { (WCHAR)(L'A' + i), L':', 0 };
     GetSystemDirectoryW(exe, _countof(exe));
@@ -112,7 +123,11 @@ static DWORD WINAPI InsertThread(PVOID)
             else if (was == DRIVE_NOT_THERE)
                 state[i] = type == DRIVE_FIXED && turn && IsOnUsb(i) ? DRIVE_FULL : DRIVE_EMPTY;
             /* What was in there before the user came isn't news */
-            if (turn && state[i] == DRIVE_FULL && (was != DRIVE_FULL || count != counts[i]))
+            bool full = state[i] == DRIVE_FULL, other = full && (was != DRIVE_FULL || count != counts[i]);
+            /* My Computer shows the name of the disc. Whole drives that come and go it notices itself */
+            if (turn && was != DRIVE_NOT_THERE && (other || (was == DRIVE_FULL && !full)))
+                SHChangeNotify(full ? SHCNE_MEDIAINSERTED : SHCNE_MEDIAREMOVED, SHCNF_PATHW, root, NULL);
+            if (turn && other)
                 Arrived(i, type);
             counts[i] = count;
         }

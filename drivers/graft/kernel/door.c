@@ -7,6 +7,7 @@
  * them away when the memory has to move. NT has no such hook for drivers. So all pages come at once, and the memory
  * stays where it is for as long as a program sees it.
  */
+#include <linux/backlight.h>
 #include <linux/fs.h>
 #include <linux/mm.h>
 #include <linux/pci.h>
@@ -526,6 +527,38 @@ BORDER int kpi_card_write(int card, const char *name, const char *text, int at_s
 		if (r > 0) r = kstrtoll(strim(now), 10, &top) || kstrtoll(text, 10, &want) ? -EINVAL : want > 0 && want <= top ? 0 : -ERANGE;
 	}
 	if (!r) r = card_file(card, name, NULL, 0, text);
+	graft_program_leave();
+	return r;
+}
+
+/* ---- The light behind the screen ---- */
+
+extern struct mutex graft_light_lock; /* kernel/extras.c */
+extern struct backlight_device *graft_light;
+
+BORDER int kpi_light(int level)
+{
+	struct backlight_device *b;
+	int max, now, r = -ENODEV;
+
+	graft_program_enter(0, "PawOS");
+	mutex_lock(&graft_light_lock);
+	b = graft_light;
+	if (b && b->ops && b->props.max_brightness > 0) {
+		max = b->props.max_brightness;
+		r = 0;
+		if (level >= 0) {
+			b->props.brightness = level >= 100 ? max : DIV_ROUND_UP(max * level, 100);
+			b->props.power = level ? BACKLIGHT_POWER_ON : BACKLIGHT_POWER_OFF;
+			r = backlight_update_status(b);
+		}
+		if (!r) {
+			now = b->props.brightness;
+			if (b->ops->get_brightness && b->props.power == BACKLIGHT_POWER_ON) now = b->ops->get_brightness(b);
+			r = now < 0 ? now : min(100, now * 100 / max);
+		}
+	}
+	mutex_unlock(&graft_light_lock);
 	graft_program_leave();
 	return r;
 }

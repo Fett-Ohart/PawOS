@@ -11,6 +11,7 @@
 #include <ntsecapi.h>
 
 #define LISTS_KEY           L"SOFTWARE\\Rune Paw\\PawOS\\Lists"
+#define DRIVERS_KEY         L"SOFTWARE\\Rune Paw\\PawOS\\Drivers"
 #define MINUTE              ((ULONGLONG)60 * 10000000)
 #define DAY                 (24 * 60 * MINUTE)
 #define MAX_RUN             (60 * 60 * 1000)        /* a slow line gets an hour */
@@ -63,15 +64,48 @@ RandomMinutes(ULONG Low, ULONG High)
     return (Low + Random % (High - Low + 1)) * MINUTE;
 }
 
+/* Whole or not at all, also when the power goes out */
+static
+BOOL
+TakeList(PCWSTR From, PCWSTR To)
+{
+    WIN32_FILE_ATTRIBUTE_DATA Info;
+    WCHAR szNew[MAX_PATH];
+
+    if (!GetFileAttributesExW(From, GetFileExInfoStandard, &Info) || Info.nFileSizeHigh || Info.nFileSizeLow > MAX_LIST)
+        return FALSE;
+    StringCchPrintfW(szNew, _countof(szNew), L"%s.new", To);
+    if (CopyFileW(From, szNew, FALSE) && MoveFileExW(szNew, To, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return TRUE;
+    DeleteFileW(szNew);
+    return FALSE;
+}
+
+/* What the driver review has checked. It comes from somewhere else than the other lists, so it may be there when they
+   aren't. PgLoadChecked notices the new one by itself. */
+static
+VOID
+TakeDriverList(VOID)
+{
+    WCHAR szFolder[MAX_PATH], szFrom[MAX_PATH], szTo[MAX_PATH];
+    DWORD cb = sizeof(szFolder);
+
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, DRIVERS_KEY, L"Folder", RRF_RT_REG_SZ, NULL, szFolder, &cb) != ERROR_SUCCESS)
+        return;
+    StringCchPrintfW(szFrom, _countof(szFrom), L"%s\\checked-drivers.txt", szFolder);
+    GetWindowsDirectoryW(szTo, _countof(szTo));
+    StringCchCatW(szTo, _countof(szTo), L"\\PawGuard\\checked-drivers.txt");
+    TakeList(szFrom, szTo);
+}
+
 /* Our own lists. The updater has checked who made them, and tells where they are. */
 static
 VOID
 FetchOurs(HANDLE hStop)
 {
-    WCHAR szProgram[MAX_PATH], szFolder[MAX_PATH], szFrom[MAX_PATH], szTo[MAX_PATH], szNew[MAX_PATH];
-    WIN32_FILE_ATTRIBUTE_DATA Info;
+    WCHAR szProgram[MAX_PATH], szFolder[MAX_PATH], szFrom[MAX_PATH], szTo[MAX_PATH];
     BOOL bRules = FALSE;
-    DWORD cb = sizeof(szFolder), dwReady = 0, cbReady = sizeof(dwReady);
+    DWORD dwResult, cb = sizeof(szFolder), dwReady = 0, cbReady = sizeof(dwReady);
     ULONG i;
 
     /* An updater that doesn't know "/lists" would open its window, where nobody sees it */
@@ -83,7 +117,9 @@ FetchOurs(HANDLE hStop)
 
     GetSystemDirectoryW(szProgram, _countof(szProgram));
     StringCchCatW(szProgram, _countof(szProgram), L"\\pawupdate.exe");
-    if (PgRunHelper(szProgram, L"/lists", FALSE, hStop, 10 * 60 * 1000) != 0)
+    dwResult = PgRunHelper(szProgram, L"/lists", FALSE, hStop, 10 * 60 * 1000);
+    TakeDriverList();
+    if (dwResult != 0)
         return;
     if (RegGetValueW(HKEY_LOCAL_MACHINE, LISTS_KEY, L"Folder", RRF_RT_REG_SZ, NULL, szFolder, &cb) != ERROR_SUCCESS)
         return;
@@ -102,24 +138,8 @@ FetchOurs(HANDLE hStop)
             StringCchCatW(szTo, _countof(szTo), L"\\PawGuard\\wanted.txt");
         }
         StringCchPrintfW(szFrom, _countof(szFrom), L"%s\\%s", szFolder, i == 0 ? L"rules.yar" : L"wanted.txt");
-        StringCchPrintfW(szNew, _countof(szNew), L"%s.new", szTo);
-        if (!GetFileAttributesExW(szFrom, GetFileExInfoStandard, &Info) || Info.nFileSizeHigh ||
-            Info.nFileSizeLow > MAX_LIST)
-        {
-            continue;
-        }
-
-        /* Whole or not at all, also when the power goes out */
-        if (CopyFileW(szFrom, szNew, FALSE) &&
-            MoveFileExW(szNew, szTo, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        {
-            if (i == 0)
-                bRules = TRUE;
-        }
-        else
-        {
-            DeleteFileW(szNew);
-        }
+        if (TakeList(szFrom, szTo) && i == 0)
+            bRules = TRUE;
     }
 
     /* PgLoadWanted notices a new wanted list by itself */

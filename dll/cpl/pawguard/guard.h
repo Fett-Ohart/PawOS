@@ -101,6 +101,8 @@ typedef struct _SPOT
     int Index;
 } SPOT, *PSPOT;
 
+HFONT GetFont(FONT Font);
+
 VOID DrawButton(PCANVAS Canvas, const RECT *rc, PCWSTR Text, LOOK Look, BOOL bHot, BOOL bFocus);
 
 /* talk.c *********************************************************************/
@@ -125,6 +127,7 @@ typedef enum _EVENT_KIND
     EventLocked,
     EventStopped,
     EventBark,
+    EventHeld,                      /* a program that scrambled documents */
     EventDriver,
 } EVENT_KIND;
 
@@ -186,10 +189,108 @@ typedef struct _CLOUD
 BOOL StartCloud(HWND hwnd, PCLOUD Cloud);
 VOID EndCloud(PCLOUD Cloud);
 
+/* send.c *********************************************************************/
+
+#define MAX_SEND_FILES  64
+#define MAX_SENT        4           /* as many as the page shows */
+
+typedef enum _SEND_STEP
+{
+    SendChoose,
+    SendReady,          /* the question: this goes out, is that right? */
+    SendBusy,
+    SendOver,
+} SEND_STEP;
+
+/* In the order of the texts IDS_SEND_IS, and kept in the registry: new ones go to the end */
+typedef enum _SEND_STATE
+{
+    StateSilent,        /* no answer that makes sense */
+    StateUnknown,
+    StateWaiting,
+    StatePerson,        /* the machines are done, a person looks */
+    StateChecked,
+    StateCrash,         /* not OK, and why */
+    StateGuard,
+    StateScan,
+    StateNoDriver,
+    StateRefused,
+    StateGone,          /* couldn't be finished */
+    StateBusy,
+    StateLater,
+    StateTooBig,
+    StateBad,
+    StateUnreadable,    /* never left this PC */
+    StateCount
+} SEND_STATE;
+
+typedef struct _SEND_FILE
+{
+    WCHAR Path[MAX_PATH];
+    WCHAR Name[MAX_PATH];           /* what it is called in the package */
+    ULONGLONG Size;
+} SEND_FILE, *PSEND_FILE;
+
+typedef struct _SENT_ITEM
+{
+    WCHAR Id[65];
+    ULONGLONG Time;
+    SEND_STATE State;
+    WCHAR Label[100];
+} SENT_ITEM;
+
+typedef struct _SEND
+{
+    volatile SEND_STEP Step;
+    volatile BOOL bStop;
+    volatile LONG Percent;
+    HANDLE hThread;
+    HWND hLink, hMail;              /* the two fields to type in */
+    UINT idProblem;                 /* what is wrong with what was picked or typed, or 0 */
+    BOOL bPack;                     /* several files, else one download as it is */
+    ULONG Count;
+    SEND_FILE Files[MAX_SEND_FILES];
+    ULONGLONG Total;
+    WCHAR Label[100];               /* only for this PC */
+    WCHAR Link[1000];
+    WCHAR Mail[200];
+    WCHAR Id[65];                   /* SHA-256 of what went out */
+    SEND_STATE State;
+    ULONG SentCount;
+    SENT_ITEM Sent[MAX_SENT];
+} SEND, *PSEND;
+
+#define WM_SEND         (WM_APP + 3)    /* it's through, or with wParam 1: there is news about the old ones */
+#define WM_FIELDKEY     (WM_APP + 4)    /* Tab, Enter or Esc in a field. lParam: with Shift */
+
+#define SEND_LINK_FIELD { 36, 217, 620, 235 }
+#define SEND_MAIL_FIELD { 36, 285, 420, 303 }
+
+/* Is there a server? Else nothing of this may be seen. */
+BOOL SendEnabled(VOID);
+/* All of these belong to the window's thread, and only SendStart makes anything go out */
+BOOL SendPick(PSEND Send, PCWSTR Path);
+BOOL SendChooseFile(HWND hwnd, PSEND Send);
+VOID SendTakeLink(PSEND Send);
+BOOL SendStart(HWND hwnd, PSEND Send);
+VOID SendDone(PSEND Send);
+VOID EndSend(PSEND Send);
+VOID SendLoad(PSEND Send);
+VOID SendRefresh(HWND hwnd, PSEND Send);
+BOOL SendForget(PSEND Send, ULONG Index);
+VOID SendFields(HWND hwnd, PSEND Send, BOOL bPage);
+/* The field that can be typed in now, or NULL */
+HWND SendField(PSEND Send, BOOL bPage);
+
+/* stick.c ********************************************************************/
+
+/* From now on sticks and drives are looked at when they are plugged in. Doesn't wait. */
+VOID WatchSticks(VOID);
+
 /* window.c *******************************************************************/
 
-/* With CloudPath it opens at "Check this file with the cloud" */
-VOID ShowGuardWindow(HWND hwndParent, BOOL bCheck, PCWSTR CloudPath);
+/* With CloudPath it opens at "Check this file with the cloud", with SendPath at "Send this driver in?" */
+VOID ShowGuardWindow(HWND hwndParent, BOOL bCheck, PCWSTR CloudPath, PCWSTR SendPath);
 
 /* card.c *********************************************************************/
 

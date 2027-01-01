@@ -5362,6 +5362,18 @@ MmCreateSection (OUT PVOID  * Section,
                 }
             }
 
+            /* And at documents that a program wants to write through memory */
+            else if (ExGetPreviousMode() != KernelMode &&
+                     (SectionPageProtection & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)))
+            {
+                Status = IopAskFileWatch(PawFileMapping, FileObject, NULL, 0, NULL);
+                if (!NT_SUCCESS(Status))
+                {
+                    ObDereferenceObject(FileObject);
+                    return Status;
+                }
+            }
+
             /* Lock the file */
             Status = FsRtlAcquireToCreateMappedSection(FileObject, SectionPageProtection);
             if (!NT_SUCCESS(Status))

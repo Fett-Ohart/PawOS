@@ -39,6 +39,9 @@ static struct
     ULONG ScanCode;
 } CustomerScanCodes[] =
 {
+    /* Brightness has no scan codes of its own, win32k knows these (pawlaptop.h) */
+    { 0x006F, 0xE074 },
+    { 0x0070, 0xE075 },
     { 0x00B5, 0xE019 },
     { 0x00B6, 0xE010 },
     { 0x00B7, 0xE024 },
@@ -156,6 +159,46 @@ HidParser_DispatchKey(
          //
          InsertCodesProcedure(InsertCodesContext, ScanCodes, Length);
     }
+}
+
+/* The power, sleep and wake buttons (generic desktop page), and the special keys of Asus keyboards */
+NTSTATUS
+HidParser_TranslateOtherUsage(
+    IN USAGE UsagePage,
+    IN USAGE Usage,
+    IN HIDP_KEYBOARD_DIRECTION  KeyAction,
+    IN PHIDP_INSERT_SCANCODES  InsertCodesProcedure,
+    IN PVOID  InsertCodesContext)
+{
+    static const struct
+    {
+        USAGE UsagePage;
+        USAGE Usage;
+        UCHAR ScanCode;
+    } Keys[] =
+    {
+        { 0x0001, 0x81, 0x5E },
+        { 0x0001, 0x82, 0x5F },
+        { 0x0001, 0x83, 0x63 },
+        { 0xFF31, 0x10, 0x75 },
+        { 0xFF31, 0x20, 0x74 },
+        { 0xFF31, 0x6C, 0x5F },
+    };
+    CHAR ScanCodes[sizeof(ULONG)] = { (CHAR)0xE0 };
+    ULONG i;
+
+    for (i = 0; i < sizeof(Keys) / sizeof(Keys[0]); i++)
+    {
+        if ((Keys[i].UsagePage == UsagePage) && (Keys[i].Usage == Usage))
+        {
+            ScanCodes[1] = (CHAR)Keys[i].ScanCode;
+            HidParser_DispatchKey(ScanCodes, KeyAction, InsertCodesProcedure, InsertCodesContext);
+            return HIDP_STATUS_SUCCESS;
+        }
+    }
+
+    DPRINT1("No scan code for usage %x of page %x\n", Usage, UsagePage);
+    return HIDP_STATUS_I8042_TRANS_UNKNOWN;
 }
 
 NTSTATUS

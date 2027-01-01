@@ -75,8 +75,9 @@ static const struct
     { L"rundll32.exe", L"shell32.dll,Control_RunDLL appwiz.cpl" },
     { L"pawupdate.exe", NULL },
     { L"taskmgr.exe", NULL },
+    { L"pawforum.exe", NULL },
 };
-enum { RUN_SYSTEM, RUN_PROGRAMS, RUN_UPDATE, RUN_TASKS };
+enum { RUN_SYSTEM, RUN_PROGRAMS, RUN_UPDATE, RUN_TASKS, RUN_FORUM };
 
 void PawSide_Run(HWND hwnd, INT program)
 {
@@ -93,7 +94,7 @@ static BOOL IsThere(INT program)
 /***** the side bar *****/
 
 /* The parts. Which ones are closed is kept as bits, so don't change the numbers */
-enum { PART_TASKS, PART_PLACES, PART_DETAILS, PART_ALSO };
+enum { PART_TASKS, PART_PLACES, PART_DETAILS, PART_ALSO, PART_HELP };
 
 CPawSide::CPawSide() :
     m_hView(NULL), m_pidlFolder(NULL), m_Kind(PAWKIND_OTHER), m_hFind(NULL), m_Rows(NULL), m_End(&m_Rows), m_Hot(NULL), m_Down(NULL),
@@ -463,6 +464,11 @@ void CPawSide::Update(UINT selected, PCUITEMID_CHILD pidl, SFGAOF attributes)
             Link(IDS_PAWSIDE_UPDATE, IDI_SHELL_UPDATE, PAWSIDE_RUN, RUN_UPDATE);
         Link(IDS_PAWSIDE_TASKMGR, IDI_SHELL_CHART, PAWSIDE_RUN, RUN_TASKS);
         Link(IDS_PAWSIDE_SYSTEMINFO, IDI_SHELL_MY_COMPUTER, PAWSIDE_RUN, RUN_SYSTEM);
+        if (IsThere(RUN_FORUM))
+        {
+            Head(PART_HELP, IDS_PAWSIDE_HELP);
+            Link(IDS_PAWSIDE_FORUM, IDI_SHELL_HELP, PAWSIDE_RUN, RUN_FORUM);
+        }
     }
 
     Head(PART_PLACES, IDS_PAWSIDE_PLACES);

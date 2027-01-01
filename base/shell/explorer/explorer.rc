@@ -93,6 +93,7 @@ BEGIN
     IDS_PAWFIND_WALLPAPER "Wallpaper"
     IDS_PAWFIND_SAVER "Screen saver"
     IDS_PAWFIND_THEME "Themes and colors"
+    IDS_PAWSTART_ACCOUNT "User Accounts"
 END
 
 IDA_TASKBAR  ACCELERATORS

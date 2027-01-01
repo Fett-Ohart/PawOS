@@ -83,7 +83,7 @@ A YARA rule can say how bad its find is: `meta: paw_level = 0` to `3`. Without i
 Once a day, at a random minute, the checker starts two other programs and waits for them. It has no internet code of its
 own. A new PC starts 2 to 5 minutes after it is on, one that was off for longer than a day after 5 to 30 minutes. Without
 internet it tries again about every hour, and every 8 to 15 minutes as long as a PC has no list at all. There is no card
-and no question. Until the first list is there, the window says "Almost ready" instead of "You're safe".
+and no question. Until the first list is there, the window says "Almost ready" instead of "All systems nominal".
 
 - `pawfresh.exe`, beside `pawclam.exe`, is ClamAV's own updater library. It asks `database.clamav.net` for ClamAV's lists,
   usually only for what changed, and checks them against ClamAV's certificate before the old ones go. It has no
@@ -92,6 +92,8 @@ and no question. Until the first list is there, the window says "Almost ready" i
 - `pawupdate.exe /lists` fetches our own YARA rules and wanted list, once there are any, and checks who made them. It puts
   the folder with the newest ones into `HKLM\SOFTWARE\Rune Paw\PawOS\Lists`, value `Folder`. The checker copies them
   from there. It is only asked when the value `Ready` in that key is 1, because older updaters don't know `/lists`.
+
+  The same call fetches the driver review's list, see "The checked list". It lies in `...\PawOS\Drivers`, value `Folder`.
 
 An engine starts again when its rules are new. Until it has loaded them, the other one goes on alone. The time of the last
 good look is in the same key, value `Refreshed`. `FreshLists` = 0 under `Services\PawGuard\Parameters` turns all of it off, and
@@ -121,6 +123,57 @@ A card in the corner needs a good reason:
 
 Everything else is one quiet line in the window. The visitor stays outside either way until somebody says yes. The card
 never takes the keyboard, waits while something fills the whole screen, and ignoring it is the safe answer.
+
+## Sticks and drives that are plugged in
+
+The part that shows the cards (`dll/cpl/pawguard/stick.c`) notices a new USB drive, stick or memory card within two
+seconds, also one that was there before signing in, and has the files on it checked quietly. Nothing is shown unless
+something bad was found; then the usual card says so.
+
+It is a quick look: the folders on top first, at most 3000 files or 5 minutes, and no file over 64 MB. After the first
+200 files it works half the time at most. What it doesn't get to is still checked when it is started. On a new PC it looks
+a second time once the virus list is there. While it looks, "Safely remove" can say that the drive is in use.
+DWORD `Sticks` = 0 under `Services\PawGuard\Parameters` turns it off.
+
+## Ransomware
+
+Ransomware turns somebody's documents into noise and wants money for the key. The watch notices a program that does this, holds
+it, and asks. It works without virus lists and without the guard dog, so also against something nobody has seen before.
+
+- **The door** is in the kernel (`ntoskrnl/io/iomgr/pawwatch.c`). Writes, renames, deletions, cuts, writable mappings and opens
+  that empty a file pass by it, before the file is locked.
+- **The judge** (`drivers/filters/pawguard/judge.c`, plain C, so it can be tried on any machine) looks at up to 4 KB and says
+  "a good document", "noise" or "neither". Noise has no order at all, and doesn't begin like a picture, an archive, a song or
+  another known kind of file. Of 17,628 ordinary documents 3 looked like noise, of 14,674 texts none.
+- **The memory** (`drivers/filters/pawguard/watch.c`) knows for half an hour where a good document was and where noise was
+  written, as fingerprints of the paths. Noise in the place of a good document, under the same name or one with an ending
+  added, is a strike against the program. So are documents that vanish beside noise, but these count less.
+- **5 documents in a minute or 10 in an hour** hold the program. 20 in a minute for the weaker kind. Only what it does to
+  documents waits, everything else goes on. Without an answer for 10 minutes its changes fail, and go on failing.
+- **"I asked for it"** lets that program do it for an hour. **"Stop it"** ends it and puts it into the locker. A part of PawOS
+  is only ended: a script that uses one could be behind it.
+
+Programs are told apart by their path, so one that starts a new process for each file is seen as well. If the checker or
+the scanner is off, nobody is held, and what was held goes on. `Scramble` = 0 under the service's `Parameters` turns only
+this watch off.
+
+**It costs the first files.** About 5 documents are lost before it is sure, about 20 if the program also makes up new names. Only
+a backup on a drive that isn't plugged in brings them back.
+
+**It asks about honest programs that do the same thing**: locking many files one by one with a tool whose files have no mark
+at the beginning, and deleting the originals. That is what ransomware does, and only the user knows the difference.
+Ordinary archives with a password have such a mark and go through.
+
+**A picture or sound file that looks like noise** is told apart by how its type begins (`Marks` in `judge.c`). A type that is
+missing there can cause a false alarm when a program converts many files at once: add its beginning to the list.
+
+Gaps: a ransomware that uses ordinary archives with a password (zip, 7z, rar), because people do that too, or puts the beginning
+of a well-known type in front of its noise; noise behind more
+than 4 KB of untouched beginning; a program that writes to the raw drive; changes to a mapped file by a
+program that ends without letting go of it; files opened by their number; renames on network drives; one program that
+writes all the noise and another that deletes the documents more than 10 seconds later, because that is also what tidying up
+looks like. A user without administrator rights sees no
+card, so for them the program stays held. Someone with administrator rights can turn it off, like everything here.
 
 ## Choices
 
@@ -166,7 +219,10 @@ A driver has full power over the PC, the guard included. So a new one waits unti
   needs another one, the kernel holds its load lock meanwhile, so nobody may wait for a person there. An unknown driver
   is turned away with `STATUS_DRIVER_BLOCKED` (1275), looked at by the engines, and then a card asks.
 - **When a driver is installed**, the installer should ask first: `PawGuardAskAboutDriver` in
-  `sdk/include/reactos/drivers/pawguard/askdriver.h`. One question for a whole package. setupapi and newdev don't call it yet.
+  `sdk/include/reactos/drivers/pawguard/askdriver.h`. One question for a whole package. setupapi's
+  `SetupCopyOEMInf` asks, after the package is in the driver store. A no, or no answer within 5 minutes, takes the package
+  out again and the installer gets `ERROR_DRIVER_BLOCKED`. If somebody allows it later, the next try goes through.
+  newdev puts a driver from a disc or folder into the store first, so "Found new hardware" asks the same way.
 - **"Allow it"** starts a driver without a device right away. One for a device starts with the next restart, and the card says so.
 - **Every answer** can be changed under "New drivers" in the window. That counts from the next restart.
 - **Some drivers start before the guard**, such as those for drives, and are never asked. At its own start the guard looks
@@ -204,10 +260,47 @@ LOLDrivers list (Apache License 2.0), sorted into two kinds:
 To renew it, get https://www.loldrivers.io/api/drivers.json and run `python3 -I lists/makedrivers.py drivers.json >
 lists/known-drivers.txt`. A line in wanted.txt beats the same one in here, so the daily lists can correct it.
 
+### The checked list
+
+A small maker can't always pay for a signature that we know. The free driver review scans such a driver, tries it out in a
+sealed virtual PC and scans it again 48 hours later. What came through stands in
+`%SystemRoot%\PawGuard\checked-drivers.txt` (`checked.c`):
+
+    # PAWOS DRIVERS <number> <year>-<month>-<day>
+    <SHA-256> c <name>        checked: comes in without a card, when it is installed and when it loads
+    <SHA-256> p <name>        taken back: a card asks again, also if it came in by this list earlier
+
+- "Checked" only means that nothing bad was found. The engines still look at each driver, and wanted.txt and known-drivers.txt beat a `c`.
+- **A stolen key can do little.** A machine signs the list every night, so its key is easier to get at than the one for updates.
+  A thief could spare a bad driver its card, no more: the list doesn't install anything, can't lock up a file, has no say about
+  PawOS's own drivers, and the engines and a person's answer beat it. After a theft, the update with the new key also has to
+  delete the value `Number`, or a list with a very high number keeps the new ones out.
+- A taken-back driver of a device keeps running until somebody says "Keep it out", because the PC may need it to start.
+- A list older than 30 days lets nobody in any more (`p` still counts). Without a list, everything is as if there were none.
+- `pawupdate.exe /lists` fetches it, checks who signed it and refuses an older number. `PAWOS_DRIVER_KEYS` and
+  `PAWOS_DRIVER_HOME` in its `keys.h` are empty until the review is public, and until then it asks nobody.
+- In `Drivers\drivers.txt` such a driver has the state 5. For a guard from before this list that is an unknown one, so it asks.
+
+### Sending one in
+
+"New drivers" has a page for it, and the card about a new driver a quiet link (`dll/cpl/pawguard/send.c`). Both stay hidden until the build
+has an address: `cmake -DPAWOS_REVIEW_HOME=https://...`, empty by default.
+
+- **A person picks a download, an .inf, or a link.** For a driver that is installed already, the page finds its .inf by itself. A .sys without its
+  .inf isn't taken, because nobody could try it out.
+- **Nothing goes out before "Send it".** The page first shows each file by name: what the .inf names, no more. Names that lead out of the
+  .inf's folder are left out. Several files go as one .zip, always packed the same way, so that the same driver has the same fingerprint everywhere.
+- **The server is asked for the fingerprint first.** A driver that it knows isn't sent again. 200 MB is the limit, above that only a link works.
+- **The mail address is optional.** It goes along with this one driver and isn't kept on the PC. The page promises that it is deleted 30 days after the
+  last answer; the server's `books.py` does that.
+- **The server can't talk to people.** It answers with single words (`state: looked`), and PawOS has the sentences. Any other word counts as "I couldn't
+  reach the driver check".
+- Sending in is no answer to the card: the driver stays out until somebody says yes, or until it stands on the checked list.
+
 ## What it does not do yet
 
 - It only sees programs, DLLs and drivers when they load. It doesn't look at documents, scripts or downloads, except
-  with "Check my PC now".
+  with "Check my PC now" and on sticks.
 - "Check my PC now" looks at the drives of this PC, not inside archives and not at programs that already run.
 - A program is checked when it is read from the drive. PawOS keeps programs in memory for a while after they close, and
   starting one from there is not a new check. So a program that ran while the guard was off, or before the wanted list
@@ -260,8 +353,8 @@ Promises to the user, which every change has to keep:
   very file, not a copy made for show: the dog brings it up to date first, and reads the same lines back in at the
   next start. It also says if the dog and the learning are on, and lists what the user called fine.
 
-What it doesn't do yet: it asks after the program has started, not before. It doesn't notice programs that change many
-files at once, shortcuts in the Startup folder, services, planned tasks, or batch files with a double name. Someone with
+What it doesn't do yet: it asks after the program has started, not before. It doesn't notice
+shortcuts in the Startup folder, services, planned tasks, or batch files with a double name. Someone with
 administrator rights can turn it off, and that is everyone today.
 
 ## "Check this file with the cloud"

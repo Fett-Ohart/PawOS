@@ -10,6 +10,7 @@
 int kpi_door_info(int card, struct pawdoor_info *out) { return -38; }
 int kpi_card_read(int card, const char *name, char *buf, int size, h_u32 pid, const char *program) { return -38; }
 int kpi_card_write(int card, const char *name, const char *text, int at_start, h_u32 pid, const char *program) { return -38; }
+int kpi_light(int level) { return -38; }
 int kpi_door_open(int card, int card_node, h_u32 pid, const char *name, void **door) { return -38; }
 long long kpi_door_ioctl(void *door, h_u32 request, h_u64 argument, h_u32 pid, const char *name) { return -38; }
 int kpi_door_map(void *door, h_u64 offset, h_u64 size, h_u32 pid, const char *name, struct kpi_map *out) { return -38; }

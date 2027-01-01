@@ -644,6 +644,7 @@ public:
     LRESULT OnMapNetworkDrive(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL &bHandled);
     LRESULT OnDisconnectNetworkDrive(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL &bHandled);
     LRESULT OnAboutReactOS(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL &bHandled);
+    LRESULT OnCommunity(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL &bHandled);
     LRESULT OnGoBack(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL &bHandled);
     LRESULT OnGoForward(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL &bHandled);
     LRESULT OnGoUpLevel(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL &bHandled);
@@ -717,6 +718,7 @@ public:
         COMMAND_ID_HANDLER(IDM_TOOLS_MAPNETWORKDRIVE, OnMapNetworkDrive)
         COMMAND_ID_HANDLER(IDM_TOOLS_DISCONNECTNETWORKDRIVE, OnDisconnectNetworkDrive)
         COMMAND_ID_HANDLER(IDM_HELP_ABOUT, OnAboutReactOS)
+        COMMAND_ID_HANDLER(IDM_HELP_COMMUNITY, OnCommunity)
         COMMAND_ID_HANDLER(IDM_GOTO_BACK, OnGoBack)
         COMMAND_ID_HANDLER(IDM_GOTO_FORWARD, OnGoForward)
         COMMAND_ID_HANDLER(IDM_GOTO_UPONELEVEL, OnGoUpLevel)
@@ -3955,6 +3957,14 @@ LRESULT CShellBrowser::OnInitMenuPopup(UINT uMsg, WPARAM wParam, LPARAM lParam, 
     }
     else if (theMenu == SHGetMenuFromID(fCurrentMenuBar, FCIDM_MENU_HELP))
     {
+        /* Put in here, so that it is there in every language's menu */
+        WCHAR text[80];
+        if (GetMenuState(theMenu, IDM_HELP_COMMUNITY, MF_BYCOMMAND) == (UINT)-1 &&
+            SearchPathW(NULL, L"pawforum.exe", NULL, 0, NULL, NULL) &&
+            LoadStringW(_AtlBaseModule.GetResourceInstance(), IDS_PAWFORUM, text, _countof(text)))
+        {
+            InsertMenuW(theMenu, 0, MF_BYPOSITION | MF_STRING, IDM_HELP_COMMUNITY, text);
+        }
         menuIndex = 5;
     }
 
@@ -4026,6 +4036,12 @@ LRESULT CShellBrowser::OnDisconnectNetworkDrive(WORD wNotifyCode, WORD wID, HWND
 LRESULT CShellBrowser::OnAboutReactOS(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL &bHandled)
 {
     ShellAbout(m_hWnd, _T("ReactOS"), NULL, NULL);
+    return 0;
+}
+
+LRESULT CShellBrowser::OnCommunity(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL &bHandled)
+{
+    ShellExecuteW(m_hWnd, NULL, L"pawforum.exe", NULL, NULL, SW_SHOWNORMAL);
     return 0;
 }
 

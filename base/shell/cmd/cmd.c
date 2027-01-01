@@ -2178,6 +2178,9 @@ Initialize(VOID)
     /* Get version information */
     InitOSVersion();
 
+    /* Or %RANDOM% is the same in every new command prompt, and names made with it collide */
+    srand(GetTickCount() ^ (GetCurrentProcessId() << 8));
+
     /* Some people like to run ReactOS cmd.exe on Win98, it helps in the
      * build process. So don't link implicitly against ntdll.dll, load it
      * dynamically instead */

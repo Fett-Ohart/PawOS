@@ -360,6 +360,16 @@ MsqGetDownKeyState(PUSER_MESSAGE_QUEUE MessageQueue)
     return ret;
 }
 
+/* The wait for input ends here: the thread has the usual time again before it counts as hung */
+static
+VOID
+MsqWaitIsOver(PTHREADINFO pti)
+{
+   if (pti->pcti->fsWakeMask & QS_INPUT)
+      pti->pcti->timeLastRead = EngGetTickCount32();
+   pti->pcti->fsWakeMask = 0;
+}
+
 HANDLE FASTCALL
 IntMsqSetWakeMask(DWORD WakeMask)
 {
@@ -383,6 +393,9 @@ IntMsqSetWakeMask(DWORD WakeMask)
          KeSetEvent(Win32Thread->pEventQueueServer, IO_NO_INCREMENT, FALSE); // Wake it up!
          return MessageEventHandle;
       }
+
+      /* Who waits for input isn't hung, however long it takes (see MsqIsHung) */
+      Win32Thread->pcti->fsWakeMask = LOWORD(WakeMask);
    }
 
    IdlePing();
@@ -398,6 +411,7 @@ IntMsqClearWakeMask(VOID)
    Win32Thread = PsGetCurrentThreadWin32Thread();
    if (Win32Thread == NULL || Win32Thread->MessageQueue == NULL)
       return FALSE;
+   MsqWaitIsOver(Win32Thread);
    // Very hacky, but that is what they do.
    Win32Thread->pcti->fsWakeBits = 0;
 
@@ -2234,6 +2248,9 @@ co_MsqWaitForNewMessages(PTHREADINFO pti, PWND WndFilter,
       return STATUS_SUCCESS;
    }
 
+   /* Who waits for input isn't hung, however long it takes (see MsqIsHung) */
+   pti->pcti->fsWakeMask = QS_ALLINPUT;
+
    UserLeaveCo();
 
    ZwYieldExecution(); // Let someone else run!
@@ -2244,6 +2261,7 @@ co_MsqWaitForNewMessages(PTHREADINFO pti, PWND WndFilter,
                                 FALSE,
                                 NULL );
    UserEnterCo();
+   MsqWaitIsOver(pti);
    if ( ret == STATUS_USER_APC )
    {
       TRACE("MWFNW User APC\n");

@@ -15,6 +15,8 @@
 #include <powrprof.h>
 #include <windows.h>
 #include <batclass.h>
+#include <ntddvdeo.h>
+#include <drivers/pawlaptop.h>
 
 int br_icons[5] = { IDI_BATTCAP0, IDI_BATTCAP1, IDI_BATTCAP2, IDI_BATTCAP3, IDI_BATTCAP4 }; // battery mode icons.
 int bc_icons[5] = { IDI_BATTCHA0, IDI_BATTCHA1, IDI_BATTCHA2, IDI_BATTCHA3, IDI_BATTCHA4 }; // charging mode icons.
@@ -174,12 +176,38 @@ static void _RunPower()
     CSysTray::RunDll("powercfg.cpl", "");
 }
 
+/* A laptop whose screen's light can be changed, see pawlaptop.h */
+static BOOL _HasBrightness()
+{
+    static const LPCWSTR Doors[] = { L"\\\\.\\PawBacklight0", L"\\\\.\\PawBacklight1" };
+    BYTE Levels[256];
+    DWORD Count;
+
+    for (UINT i = 0; i < _countof(Doors); i++)
+    {
+        HANDLE hDoor = CreateFileW(Doors[i], 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (hDoor == INVALID_HANDLE_VALUE)
+            continue;
+        BOOL bOk = DeviceIoControl(hDoor, IOCTL_VIDEO_QUERY_SUPPORTED_BRIGHTNESS, NULL, 0,
+                                   Levels, sizeof(Levels), &Count, NULL);
+        CloseHandle(hDoor);
+        if (bOk && Count >= 2)
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static void _ShowContextMenu(CSysTray * pSysTray)
 {
     CString strOpen((LPCSTR)IDS_PWR_PROPERTIES);
     HMENU hPopup = CreatePopupMenu();
     AppendMenuW(hPopup, MF_STRING, IDS_PWR_PROPERTIES, strOpen);
     SetMenuDefaultItem(hPopup, IDS_PWR_PROPERTIES, FALSE);
+    if (_HasBrightness())
+    {
+        CString strBrightness((LPCSTR)IDS_PWR_BRIGHTNESS);
+        AppendMenuW(hPopup, MF_STRING, IDS_PWR_BRIGHTNESS, strBrightness);
+    }
 
     SetForegroundWindow(pSysTray->GetHWnd());
     DWORD flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN | TPM_BOTTOMALIGN;
@@ -194,6 +222,10 @@ static void _ShowContextMenu(CSysTray * pSysTray)
     {
         case IDS_PWR_PROPERTIES:
             _RunPower();
+            break;
+        case IDS_PWR_BRIGHTNESS:
+            PostMessageW(FindWindowW(L"Shell_TrayWnd", NULL), RegisterWindowMessageW(PAW_BRIGHTNESS_MESSAGE),
+                         PAW_BRIGHTNESS_ASK, 0);
             break;
     }
     DestroyMenu(hPopup);

@@ -118,6 +118,9 @@ SptiCreateIrpContext(
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
+            /* A bad address from the caller. Nothing got locked, so nothing may be unlocked */
+            IoFreeMdl(Irp->MdlAddress);
+            Irp->MdlAddress = NULL;
             _SEH2_YIELD(goto Cleanup);
         }
         _SEH2_END;
@@ -446,7 +449,8 @@ SptiInitializeApt(
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
     AptData->Buffer = NULL;
     RtlCopyMemory(AptData,
-                  (PVOID)((ULONG_PTR)Apt + FIELD_OFFSET(ATA_PASS_THROUGH_EX, DataBufferOffset)),
+                  (PVOID)((ULONG_PTR)Apt + (IsNativeStructSize ? FIELD_OFFSET(ATA_PASS_THROUGH_EX, DataBufferOffset)
+                                                             : FIELD_OFFSET(ATA_PASS_THROUGH_EX32, DataBufferOffset))),
                   IsNativeStructSize ? sizeof(PVOID) : sizeof(ULONG32));
 #else
     DBG_UNREFERENCED_LOCAL_VARIABLE(IsNativeStructSize);
@@ -647,7 +651,8 @@ SptiInitializeSpt(
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
     SptData->Buffer = NULL;
     RtlCopyMemory(SptData,
-                  (PVOID)((ULONG_PTR)Spt + FIELD_OFFSET(SCSI_PASS_THROUGH, DataBufferOffset)),
+                  (PVOID)((ULONG_PTR)Spt + (IsNativeStructSize ? FIELD_OFFSET(SCSI_PASS_THROUGH, DataBufferOffset)
+                                                             : FIELD_OFFSET(SCSI_PASS_THROUGH32, DataBufferOffset))),
                   IsNativeStructSize ? sizeof(PVOID) : sizeof(ULONG32));
 #else
     DBG_UNREFERENCED_LOCAL_VARIABLE(IsNativeStructSize);
@@ -956,6 +961,13 @@ SptiHandleScsiPassthru(
      * This SRB status is usually set on an underrun and means success in that case.
      */
     if (SRB_STATUS(Srb->SrbStatus) == SRB_STATUS_DATA_OVERRUN)
+        Status = STATUS_SUCCESS;
+
+    /*
+     * The device answered, and its answer was no. The caller asked the device directly,
+     * so it gets to see the SCSI status and the sense data instead of an I/O error.
+     */
+    if (Srb->ScsiStatus == SCSISTAT_CHECK_CONDITION && (Srb->SrbStatus & SRB_STATUS_AUTOSENSE_VALID))
         Status = STATUS_SUCCESS;
 
     if (Srb->SrbStatus & SRB_STATUS_AUTOSENSE_VALID)

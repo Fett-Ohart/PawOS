@@ -184,83 +184,6 @@ bool SHELL_CanInvokeAutoRunOnDrive(PCWSTR DrvPath)
     return !(SHRestricted(REST_NODRIVETYPEAUTORUN) & (1 << GetCachedDriveType(DrvNum)));
 }
 
-static HRESULT SHELL_InvokeAutoRunInf(HWND hwnd, PCWSTR DrvPath, INT nShow)
-{
-    if (!SHELL_CanInvokeAutoRunOnDrive(DrvPath))
-        return S_FALSE;
-
-    UINT DriveType = GetCachedDriveType(DrvPath);
-    if (DriveType != DRIVE_REMOVABLE && DriveType != DRIVE_CDROM)
-        return S_FALSE;
-
-    WCHAR wszAutoRunInf[MAX_PATH];
-    if (!SHELL_GetAutoRunInfPath(DrvPath, wszAutoRunInf, TRUE) ||
-        GetFileAttributesW(wszAutoRunInf) == INVALID_FILE_ATTRIBUTES)
-    {
-        return S_FALSE;
-    }
-
-    WCHAR wszCommand[MAX_PATH];
-    GetPrivateProfileStringW(L"autorun", L"shellexecute", NULL,
-                             wszCommand, _countof(wszCommand), wszAutoRunInf);
-    if (!wszCommand[0])
-    {
-        GetPrivateProfileStringW(L"autorun", L"open", NULL,
-                                 wszCommand, _countof(wszCommand), wszAutoRunInf);
-    }
-    if (!wszCommand[0])
-        return S_FALSE;
-
-    WCHAR wszFile[MAX_PATH], wszParams[MAX_PATH];
-    PWSTR pszSrc = wszCommand;
-    PWSTR pszDst = wszFile;
-    SIZE_T cchRemaining = _countof(wszFile);
-
-    while (iswspace(*pszSrc))
-        ++pszSrc;
-
-    if (*pszSrc == L'"')
-    {
-        ++pszSrc;
-        while (*pszSrc && *pszSrc != L'"' && cchRemaining > 1)
-        {
-            *pszDst++ = *pszSrc++;
-            --cchRemaining;
-        }
-        if (*pszSrc == L'"')
-            ++pszSrc;
-    }
-    else
-    {
-        while (*pszSrc && !iswspace(*pszSrc) && cchRemaining > 1)
-        {
-            *pszDst++ = *pszSrc++;
-            --cchRemaining;
-        }
-    }
-    *pszDst = UNICODE_NULL;
-
-    while (iswspace(*pszSrc))
-        ++pszSrc;
-    StringCchCopyW(wszParams, _countof(wszParams), pszSrc);
-
-    if (PathIsRelativeW(wszFile))
-    {
-        WCHAR wszFullPath[MAX_PATH];
-        PathCombineW(wszFullPath, DrvPath, wszFile);
-        StringCchCopyW(wszFile, _countof(wszFile), wszFullPath);
-    }
-
-    SHELLEXECUTEINFOW ExecInfo = { sizeof(ExecInfo) };
-    ExecInfo.hwnd = hwnd;
-    ExecInfo.lpFile = wszFile;
-    ExecInfo.lpParameters = wszParams[0] ? wszParams : NULL;
-    ExecInfo.lpDirectory = DrvPath;
-    ExecInfo.nShow = nShow;
-
-    return ShellExecuteExW(&ExecInfo) ? S_OK : HResultFromWin32(GetLastError());
-}
-
 /**
  * @brief
  * Returns true if the item should be hidden in DefView but not in the Explorer folder tree.
@@ -735,9 +658,10 @@ BOOL PawDrive_Space(PCUITEMID_CHILD pidl, ULONGLONG *free, ULONGLONG *total)
     return TRUE;
 }
 
-static void InvalidateDriveDetails(PCIDLIST_ABSOLUTE Pidl)
+/* PawOS: another disc or drive under this letter. Every view calls it (CDefView.cpp), the desktop's is always there */
+void PawDrive_Changed(PCIDLIST_ABSOLUTE Pidl)
 {
-    INT8 Drive = GetDriveNumber(Pidl);
+    INT8 Drive = Pidl ? GetDriveNumber(ILFindLastID(Pidl)) : -1;
     if (Drive >= 0)
     {
         InterlockedExchange(&g_DriveDetails[Drive].IconState, 0);
@@ -1659,22 +1583,15 @@ STDMETHODIMP CDrivesFolder::MessageSFVCB(UINT uMsg, WPARAM wParam, LPARAM lParam
     switch (uMsg)
     {
         case SFVM_FSNOTIFY:
-            if ((lParam == SHCNE_DRIVEADD || lParam == SHCNE_DRIVEREMOVED ||
-                 lParam == SHCNE_MEDIAINSERTED || lParam == SHCNE_MEDIAREMOVED) && wParam)
-            {
-                InvalidateDriveDetails(((PIDLIST_ABSOLUTE*)wParam)[0]);
-            }
             if (lParam == SHCNE_DRIVEADD && wParam)
             {
                 g_IsFloppyCache = 0;
                 PIDLIST_ABSOLUTE pidlDrive = ((PIDLIST_ABSOLUTE*)wParam)[0];
-                INT8 drive = GetDriveNumber(pidlDrive);
+                INT8 drive = GetDriveNumber(ILFindLastID(pidlDrive));
                 if (drive >= 0 && ((1UL << drive) & SHRestricted(REST_NODRIVES)))
                     return S_FALSE;
 
-                WCHAR szDrive[8];
-                if (_ILGetDrive(pidlDrive, szDrive, _countof(szDrive)))
-                    SHELL_InvokeAutoRunInf(NULL, szDrive, SW_SHOWNORMAL);
+                // PawOS: nothing on the new drive is started here. autoplay.exe asks first.
             }
             else if (lParam == SHCNE_DRIVEREMOVED)
             {

@@ -17,6 +17,8 @@
 #define NDEBUG
 #include <debug.h>
 
+extern ULONG ExpInitializationPhase;
+
 /* GLOBALS *******************************************************************/
 
 LIST_ENTRY KeBugcheckCallbackListHead;
@@ -51,9 +53,14 @@ KiPcToFileHeader(IN PVOID Pc,
     PLDR_DATA_TABLE_ENTRY Entry;
     PLIST_ENTRY ListHead, NextEntry;
 
-    /* Check which list we should use */
-    ListHead = (KeLoaderBlock) ? &KeLoaderBlock->LoadOrderListHead :
-                                 &PsLoadedModuleList;
+    /*
+     * Check which list we should use. The boot loader's own list is only right
+     * until phase 1: from then on drivers come and go, and only our list knows.
+     * In the boot loader's, a boot driver that found no device and was unloaded
+     * still claims its old place, where the next driver may have been loaded.
+     */
+    ListHead = (KeLoaderBlock && ExpInitializationPhase == 0) ?
+               &KeLoaderBlock->LoadOrderListHead : &PsLoadedModuleList;
 
     /* Assume no */
     *InKernel = FALSE;

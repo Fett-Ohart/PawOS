@@ -94,6 +94,12 @@
 #define IDS_FIREWALL_SHARE  1270
 #define IDS_FIREWALL_SHARES 1271
 #define IDS_VISITORS_HOME   1272
+#define IDS_READING_SUB     1260
+#define IDS_OLD_LIST        1261
+#define IDS_OLD_LIST_SUB    1262
+#define IDS_WAITING         1263
+#define IDS_WAITING_SUB     1264
+#define IDS_FOUND           1265
 
 #define IDS_CARD_ODD        1110
 #define IDS_ODD_DISGUISE    1111
@@ -138,6 +144,12 @@
 #define IDS_ERASE_KEEP      1161
 #define IDS_OPEN_FILE       1330
 #define IDS_OPEN_FILE_SUB   1331
+#define IDS_HELD            1340
+#define IDS_HELD_SUB        1341
+#define IDS_HELD_MINE       1342
+#define IDS_HELD_STOP       1343
+#define IDS_EV_HELD         1344
+#define IDS_EV_HELD_SUB     1345
 #define IDS_TIP_SCRUB       1280
 #define IDS_TIP_DONE        1281
 #define IDS_TIP_FAILED      1282
@@ -225,3 +237,39 @@
 #define IDS_EV_SIGNED_SUB   1318
 #define IDS_DRV_CARD_MISUSED 1319
 #define IDS_DRV_IS_MISUSED  1320
+#define IDS_DRV_CARD_TAKEN_BACK 1360
+#define IDS_DRV_CARD_BACK   1361
+
+#define IDS_SEND_LINK       1400
+#define IDS_SEND_CARD       1401
+#define IDS_SEND            1402
+#define IDS_SEND_SUB        1403
+#define IDS_SEND_FILES      1404
+#define IDS_SEND_FILES_SUB  1405
+#define IDS_SEND_CHOOSE     1406
+#define IDS_SEND_OR_LINK    1407
+#define IDS_SEND_NEXT       1408
+#define IDS_SEND_MINE       1409
+#define IDS_SEND_NONE       1410
+#define IDS_SEND_ASK        1411
+#define IDS_SEND_OUT        1412
+#define IDS_SEND_MORE       1413
+#define IDS_SEND_MAIL       1414
+#define IDS_SEND_MAIL_SUB   1415
+#define IDS_SEND_SEE        1416
+#define IDS_SEND_SEE_SUB    1417
+#define IDS_SEND_YES        1418
+#define IDS_SEND_NO         1419
+#define IDS_SEND_WAIT       1420
+#define IDS_SEND_PERCENT    1421
+#define IDS_SEND_THANKS     1422
+#define IDS_SEND_NOT        1423
+#define IDS_SEND_KNOWN      1424
+#define IDS_SEND_NUMBER     1425
+#define IDS_SEND_FILTER     1426
+#define IDS_SEND_NO_DRIVER  1427
+#define IDS_SEND_TOO_BIG    1428
+#define IDS_SEND_BAD_LINK   1429
+#define IDS_SEND_BAD_MAIL   1430
+#define IDS_SEND_ALONE      1431
+#define IDS_SEND_IS         1440    /* + SEND_STATE */

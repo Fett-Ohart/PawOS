@@ -708,6 +708,10 @@ BOOL OnCreate(HWND hWnd)
     /* 3- Set the menu item text to its formatted counterpart */
     ModifyMenuW(hShutMenu, ID_SHUTDOWN_LOGOFF, MF_BYCOMMAND | MF_STRING, ID_SHUTDOWN_LOGOFF, szLogOffItem);
 
+    /* Offer only what this PC can do */
+    EnableMenuItem(hShutMenu, ID_SHUTDOWN_STANDBY, MF_BYCOMMAND | (ShutDown_CanSleep(FALSE) ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(hShutMenu, ID_SHUTDOWN_HIBERNATE, MF_BYCOMMAND | (ShutDown_CanSleep(TRUE) ? MF_ENABLED : MF_GRAYED));
+
     /* Setup update speed */
     SetUpdateSpeed(hWnd);
 

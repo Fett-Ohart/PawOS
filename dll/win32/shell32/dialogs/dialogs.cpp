@@ -1618,6 +1618,23 @@ int WINAPI RestartDialog(HWND hWndOwner, LPCWSTR lpstrReason, DWORD uFlags)
     return RestartDialogEx(hWndOwner, lpstrReason, uFlags, 0);
 }
 
+static DWORD WINAPI SleepThread(LPVOID lpParameter)
+{
+    EnablePrivilege(L"SeShutdownPrivilege", TRUE);
+    SetSuspendState(lpParameter != NULL, FALSE, FALSE);
+    EnablePrivilege(L"SeShutdownPrivilege", FALSE);
+    return 0;
+}
+
+/* The call only returns after waking up. The taskbar's thread must not wait for it: all windows
+ * are told about the sleep first, and the PC would wait for an answer from the taskbar. */
+static void SleepWithoutWaiting(BOOL bHibernate)
+{
+    HANDLE hThread = CreateThread(NULL, 0, SleepThread, (LPVOID)(ULONG_PTR)bHibernate, 0, NULL);
+    if (hThread)
+        CloseHandle(hThread);
+}
+
 /*************************************************************************
  * ExitWindowsDialog_backup
  *
@@ -1704,9 +1721,7 @@ void WINAPI ExitWindowsDialog(HWND hWndOwner)
         {
             if (IsPwrSuspendAllowed())
             {
-                EnablePrivilege(L"SeShutdownPrivilege", TRUE);
-                SetSuspendState(FALSE, FALSE, FALSE);
-                EnablePrivilege(L"SeShutdownPrivilege", FALSE);
+                SleepWithoutWaiting(FALSE);
             }
             break;
         }
@@ -1714,9 +1729,7 @@ void WINAPI ExitWindowsDialog(HWND hWndOwner)
         {
             if (IsPwrHibernateAllowed())
             {
-                EnablePrivilege(L"SeShutdownPrivilege", TRUE);
-                SetSuspendState(TRUE, FALSE, TRUE);
-                EnablePrivilege(L"SeShutdownPrivilege", FALSE);
+                SleepWithoutWaiting(TRUE);
             }
             break;
         }

@@ -13,6 +13,7 @@ Everything here was tried in a virtual machine (QEMU) with pretend cards. **No r
 | --- | --- | --- | --- |
 | Intel network, e1q63x64 (PRO/1000 pack) | not used, `pnputil` | yes | works: address and pings on a 82574L. On a 82576 it gets an address, but pings stay unanswered |
 | Intel network 31.3 | runs, says rightly that there is no card for it | | |
+| OpenVPN's network adapter, tap-windows6 9.27.0 | not used, `pnputil` | yes | works: a small test program opened it like a VPN does and answered pings through it; restarts and taking it out are fine. OpenVPN itself wasn't tried |
 | NVIDIA graphics 621.47 | finishes (its progress page needs Wine Gecko, PawOS offers to fetch it) | yes | not running, see below |
 | AMD chipset software, from a common ASUS board's page | finishes, "installed successfully" | yes, 7 drivers | the security chip's driver loads; GPIO needs GPIOClx, a part of Windows we don't have |
 | ASUS FX505DT network cable (Realtek) | finishes | yes | loads, says there is no real chip, quits cleanly |
@@ -42,6 +43,31 @@ Everything here was tried in a virtual machine (QEMU) with pretend cards. **No r
 - **Wi-Fi on a real chip: not tried.** Drivers made for Windows 10 (WDI) are taken in, and our
   pretend card joins open and WPA2 networks. No roaming, no sleep, no WPA3 yet.
 - **Network drivers made with NetAdapterCx**, such as Realtek's newest ones for 2.5 gigabit.
+
+## Giving Setup a driver
+
+For a PC whose drive, network card or something else PawOS doesn't know, like the $OEM$ folder of Windows XP. The
+install stick is an ordinary drive named PAWOS, and it has two folders for this:
+
+| Folder on the stick | What happens with it |
+| --- | --- |
+| `Drivers` | Every driver in it is used as soon as PawOS starts from the stick, and installed together with PawOS |
+| `Extra Files` | Everything in it is copied to C:, folders as they are. `Extra Files\Tools\a.exe` becomes `C:\Tools\a.exe`. Nothing in it is started |
+
+1. Download the driver for Windows 10, 64-bit, on any PC. If it's a setup program, unpack it (7-Zip can often do that).
+   It's the folder with the `.inf`, `.sys` and `.cat` files that counts.
+2. Copy that whole folder into `Drivers`. Several are fine, each in a folder of its own.
+3. Start the PC from the stick. A drive that needs the driver is in Setup's list by itself.
+
+Limits: a driver for the USB port the stick is in doesn't help, because PawOS has to read the stick first. A disc (DVD) can't be
+written to, so the folders work on a stick only. A driver with a second driver on top of it (a filter) gets that second
+one in Setup's second half. About 700 MB fit, on a stick made for more (`--room`) more.
+
+How it works: `TakeDriversFromStick` in `dll/win32/syssetup/install.c` adds the folder with `pnputil` before the
+desktop or Setup starts. When the files are copied, `base/setup/reactos/stickextras.c` takes each running driver that
+starts with the PC over into the new registry, with an entry in the `CriticalDeviceDatabase`, so the new PawOS finds its
+own drive. The packages go to `ExtraDrivers` in the system folder, and Setup's second half adds them before it
+installs the devices.
 
 ## Turning a device off
 

@@ -1,0 +1,17 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_TITLE "Mount a disc image"
+    IDS_USAGE "Right-click an ISO file and choose Mount. It then shows up as a drive of its own, until you eject it there.\n\nFor scripts:\nmountiso [/quiet] file.iso\nmountiso /eject [/quiet] file.iso"
+    IDS_NO_DISC "%1\n\nThis file isn't a complete disc image. If you downloaded it, try downloading it again."
+    IDS_NOT_FOUND "%1\n\nThis file isn't there any more."
+    IDS_NO_ACCESS "%1\n\nYou don't have permission to open this file."
+    IDS_IN_USE "%1\n\nAnother program is using this file, or still writing it. Try again when it is done."
+    IDS_NO_DRIVER "The part of PawOS that mounts disc images isn't running. Restart the PC and try again."
+    IDS_NO_LETTER "%1\n\nThe disc image is mounted, but it got no drive letter."
+    IDS_FAILED "%1\n\nPawOS couldn't mount this file (error %2)."
+    IDS_NOT_IN "%1\n\nThis disc image isn't mounted."
+    IDS_TYPE "Disc Image File"
+    IDS_VERB "Moun&t"
+END

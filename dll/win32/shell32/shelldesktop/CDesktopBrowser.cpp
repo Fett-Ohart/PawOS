@@ -59,6 +59,7 @@ private:
     CComPtr<IOleWindow>        m_ChangeNotifyServer;
     HWND                       m_hwndChangeNotifyServer;
     DWORD m_dwDrives;
+    UINT m_nDriveChecks;
     CLiveDesktop m_LiveDesktop;
 
     LRESULT _NotifyTray(UINT uMsg, WPARAM wParam, LPARAM lParam);
@@ -107,6 +108,8 @@ public:
     LRESULT OnSetFocus(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnGetChangeNotifyServer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnDeviceChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnTimer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    void CheckDrives();
     LRESULT OnShowOptionsDlg(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSaveState(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSpawnWorker(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
@@ -128,6 +131,7 @@ BEGIN_MSG_MAP(CBaseBar)
     MESSAGE_HANDLER(WM_SETFOCUS, OnSetFocus)
     MESSAGE_HANDLER(WM_DESKTOP_GET_CNOTIFY_SERVER, OnGetChangeNotifyServer)
     MESSAGE_HANDLER(WM_DEVICECHANGE, OnDeviceChange)
+    MESSAGE_HANDLER(WM_TIMER, OnTimer)
     MESSAGE_HANDLER(WM_PROGMAN_OPENSHELLSETTINGS, OnShowOptionsDlg)
     MESSAGE_HANDLER(WM_PROGMAN_SAVESTATE, OnSaveState)
     MESSAGE_HANDLER(WM_SPAWN_WORKER, OnSpawnWorker)
@@ -145,7 +149,8 @@ CDesktopBrowser::CDesktopBrowser():
     m_hAccel(NULL),
     m_hWndShellView(NULL),
     m_hwndChangeNotifyServer(NULL),
-    m_dwDrives(::GetLogicalDrives())
+    m_dwDrives(::GetLogicalDrives()),
+    m_nDriveChecks(0)
 {
     SetTopBrowser();
 }
@@ -509,12 +514,41 @@ LRESULT CDesktopBrowser::OnGetChangeNotifyServer(UINT uMsg, WPARAM wParam, LPARA
     return (LRESULT)m_hwndChangeNotifyServer;
 }
 
-// Detect DBT_DEVICEARRIVAL and DBT_DEVICEREMOVECOMPLETE
+// PawOS: PnP only says that some device came or went (DBT_DEVNODES_CHANGED), and it can say so before
+// the drive letter is there or gone. So look at once, and a few more times after that.
+#define TIMER_CHECK_DRIVES  0x5041
+#define CHECK_DRIVES_MS     700
+#define CHECK_DRIVES_TIMES  5
+
 LRESULT CDesktopBrowser::OnDeviceChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
 {
-    if (wParam != DBT_DEVICEARRIVAL && wParam != DBT_DEVICEREMOVECOMPLETE)
+    if (wParam != DBT_DEVICEARRIVAL && wParam != DBT_DEVICEREMOVECOMPLETE && wParam != DBT_DEVNODES_CHANGED)
         return 0;
 
+    CheckDrives();
+    m_nDriveChecks = CHECK_DRIVES_TIMES;
+    SetTimer(TIMER_CHECK_DRIVES, CHECK_DRIVES_MS);
+    return 0;
+}
+
+LRESULT CDesktopBrowser::OnTimer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+{
+    if (wParam != TIMER_CHECK_DRIVES)
+    {
+        bHandled = FALSE;
+        return 0;
+    }
+
+    CheckDrives();
+    if (m_nDriveChecks <= 1)
+        KillTimer(TIMER_CHECK_DRIVES);
+    else
+        --m_nDriveChecks;
+    return 0;
+}
+
+void CDesktopBrowser::CheckDrives()
+{
     DWORD dwDrives = ::GetLogicalDrives();
     for (INT iDrive = 0; iDrive <= 'Z' - 'A'; ++iDrive)
     {
@@ -533,7 +567,6 @@ LRESULT CDesktopBrowser::OnDeviceChange(UINT uMsg, WPARAM wParam, LPARAM lParam,
     }
 
     m_dwDrives = dwDrives;
-    return 0;
 }
 
 extern VOID WINAPI ShowFolderOptionsDialog(UINT Page, BOOL Async);
