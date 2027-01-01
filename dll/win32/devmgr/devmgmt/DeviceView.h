@@ -35,6 +35,7 @@ class CDeviceView
     HANDLE m_hRefreshThread;
     bool m_RefreshDirty;
     bool m_DirtyScanForChanges;
+    ULONG m_NamedClasses;
 
 public:
     CDeviceView(

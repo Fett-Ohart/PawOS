@@ -45,7 +45,8 @@ CDeviceView::CDeviceView(
     m_RootNode(NULL),
     m_hRefreshThread(NULL),
     m_RefreshDirty(false),
-    m_DirtyScanForChanges(false)
+    m_DirtyScanForChanges(false),
+    m_NamedClasses(0)
 {
     ZeroMemory(&m_ImageListData, sizeof(SP_CLASSIMAGELIST_DATA));
 }
@@ -54,9 +55,89 @@ CDeviceView::~CDeviceView(void)
 {
 }
 
+/*
+ * A kind of device that was never signed up has neither name nor picture: older versions of
+ * PawOS forgot that when a driver brought a new one. The drivers in it name their INF, and
+ * that knows both.
+ */
+static bool
+RepairNamelessClass(
+    _In_ HKEY hClassKey,
+    _In_ const GUID *ClassGuid
+    )
+{
+    HKEY hDriverKey;
+    WCHAR Name[32], InfPath[MAX_PATH], ClassName[MAX_CLASS_NAME_LEN];
+    GUID InfGuid;
+    DWORD i, Size, Type;
+    LONG Result;
+
+    for (i = 0;; i++)
+    {
+        Size = _countof(Name);
+        if (RegEnumKeyExW(hClassKey, i, Name, &Size, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+            return false;
+        if (RegOpenKeyExW(hClassKey, Name, 0, KEY_QUERY_VALUE, &hDriverKey) != ERROR_SUCCESS)
+            continue;
+
+        ZeroMemory(InfPath, sizeof(InfPath));
+        Size = sizeof(InfPath) - sizeof(WCHAR);
+        Result = RegQueryValueExW(hDriverKey, L"InfPath", NULL, &Type, (LPBYTE)InfPath, &Size);
+        RegCloseKey(hDriverKey);
+
+        if (Result == ERROR_SUCCESS && Type == REG_SZ && InfPath[0] != UNICODE_NULL &&
+            SetupDiGetINFClassW(InfPath, &InfGuid, ClassName, _countof(ClassName), NULL) &&
+            IsEqualGUID(InfGuid, *ClassGuid))
+        {
+            // Even where this fails for want of a full description, the plain name is set
+            SetupDiInstallClassW(NULL, InfPath, DI_QUIETINSTALL, NULL);
+            return true;
+        }
+    }
+}
+
+// Gives every kind of device its name, returns how many kinds have one
+static ULONG
+CountNamedClasses()
+{
+    GUID ClassGuid;
+    ULONG Index, Count = 0;
+    HKEY hKey;
+    CONFIGRET cr;
+
+    for (Index = 0; (cr = CM_Enumerate_Classes(Index, &ClassGuid, 0)) != CR_NO_SUCH_VALUE; Index++)
+    {
+        if (cr != CR_SUCCESS)
+        {
+            if (cr == CR_INVALID_DATA)
+                continue;
+            break;
+        }
+
+        hKey = SetupDiOpenClassRegKeyExW(&ClassGuid,
+                                         KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS,
+                                         DIOCR_INSTALLER,
+                                         NULL,
+                                         NULL);
+        if (hKey == INVALID_HANDLE_VALUE)
+            continue;
+
+        if (RegQueryValueExW(hKey, L"Class", NULL, NULL, NULL, NULL) != ERROR_FILE_NOT_FOUND ||
+            RepairNamelessClass(hKey, &ClassGuid))
+        {
+            Count++;
+        }
+        RegCloseKey(hKey);
+    }
+
+    return Count;
+}
+
 bool
 CDeviceView::Initialize()
 {
+    m_NamedClasses = CountNamedClasses();
+
     // Get the device image list
     m_ImageListData.cbSize = sizeof(SP_CLASSIMAGELIST_DATA);
     BOOL bSuccess = SetupDiGetClassImageList(&m_ImageListData);
@@ -1406,6 +1487,25 @@ CDeviceView::RefreshDeviceList()
     BOOL Success;
 
     ULONG ClassIndex = 0;
+
+    // A driver put in meanwhile may have brought a new kind of device: get the pictures again
+    ULONG NamedClasses = CountNamedClasses();
+    if (NamedClasses != m_NamedClasses)
+    {
+        SP_CLASSIMAGELIST_DATA NewList;
+
+        ZeroMemory(&NewList, sizeof(NewList));
+        NewList.cbSize = sizeof(NewList);
+        if (SetupDiGetClassImageList(&NewList))
+        {
+            SP_CLASSIMAGELIST_DATA OldList = m_ImageListData;
+
+            (void)TreeView_SetImageList(m_hTreeView, NewList.ImageList, TVSIL_NORMAL);
+            m_ImageListData = NewList;
+            SetupDiDestroyClassImageList(&OldList);
+            m_NamedClasses = NamedClasses;
+        }
+    }
 
     EmptyLists();
 
