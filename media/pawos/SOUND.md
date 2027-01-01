@@ -18,6 +18,9 @@ From the bottom up:
   Plug in headphones and the speakers go quiet, pull them out and they come back. The driver listens to the chip's
   message and also looks every 1.5 seconds, because on some PCs the messages get lost.
 - **Microphones.** It takes the built-in one, or a plugged-in one as soon as there is one.
+- **Pops.** The amplifiers stay on, the silence between two sounds keeps playing for 10 seconds (`IDLE_CLOSE_MS` in `engine.c`), and
+  a converter only gets settings that are new. Many chips click at each of these. A faint buzz at clicks without any sound device is
+  no pop: then winlogon uses the PC beeper (`PlaySoundRoutine` in `sas.c`), and laptops play that through their speakers.
 - **Intel laptops since about 2016.** Their controller also has a sound processor inside, so many call themselves a
   "multimedia audio controller" (class 0401) and not HD Audio (0403), and the list in `hdaudbus.inf` has to name each one.
   One is missing? Device Manager shows "Multimedia Audio Controller" without a driver, its number is in the details. We play
