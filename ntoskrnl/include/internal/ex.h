@@ -27,7 +27,11 @@ extern PVOID ExpNlsSectionPointer;
 extern ULONG NtGlobalFlag;
 extern UNICODE_STRING NtSystemRoot;
 extern ULONG ExpInitializationPhase;
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+extern SYSTEM_BOOT_ENVIRONMENT_INFORMATION ExpBootEnvironmentInformation;
+#endif
 extern ULONG ExpAltTimeZoneBias;
+extern ULONG ExpRealTimeIsUniversal;
 extern LIST_ENTRY ExSystemLookasideListHead;
 extern PCALLBACK_OBJECT PowerStateCallback;
 extern LIST_ENTRY ExPoolLookasideListHead;
@@ -314,6 +318,39 @@ CODE_SEG("INIT")
 BOOLEAN
 NTAPI
 ExpInitializeProfileImplementation(VOID);
+
+CODE_SEG("INIT")
+BOOLEAN
+NTAPI
+ExpInitializeReserveObjectImplementation(VOID);
+
+NTSTATUS
+NTAPI
+ExpAcquireUserApcReserve(
+    _In_ HANDLE ReserveHandle,
+    _In_ KPROCESSOR_MODE AccessMode,
+    _Out_ PKAPC *Apc
+);
+
+VOID
+NTAPI
+ExpReleaseUserApcReserve(
+    _In_ PKAPC Apc
+);
+
+NTSTATUS
+NTAPI
+ExpAcquireIoCompletionReserve(
+    _In_ HANDLE ReserveHandle,
+    _In_ KPROCESSOR_MODE AccessMode,
+    _Out_ PVOID *Packet
+);
+
+VOID
+NTAPI
+ExpReleaseIoCompletionReserve(
+    _In_ PVOID Packet
+);
 
 CODE_SEG("INIT")
 VOID
@@ -1047,8 +1084,14 @@ ExAcquirePushLockExclusive(PEX_PUSH_LOCK PushLock)
     /* Try acquiring the lock */
     if (InterlockedBitTestAndSet((PLONG)PushLock, EX_PUSH_LOCK_LOCK_V))
     {
-        /* Someone changed it, use the slow path */
+        /* Someone changed it, use the slow path
+         * (which tracks ownership internally). */
         ExfAcquirePushLockExclusive(PushLock);
+    }
+    else
+    {
+        /* Fast path succeeded: record ownership for assertions */
+        ExpTrackAcquirePushLock(PushLock);
     }
 
     /* Sanity check */
@@ -1085,6 +1128,9 @@ ExTryToAcquirePushLockExclusive(PEX_PUSH_LOCK PushLock)
         return FALSE;
     }
 
+    /* Record ownership for assertions */
+    ExpTrackAcquirePushLock(PushLock);
+
     /* Got acquired */
     ASSERT (PushLock->Locked);
     return TRUE;
@@ -1119,8 +1165,14 @@ ExAcquirePushLockShared(PEX_PUSH_LOCK PushLock)
     NewValue.Value = EX_PUSH_LOCK_LOCK | EX_PUSH_LOCK_SHARE_INC;
     if (ExpChangePushlock(PushLock, NewValue.Ptr, 0))
     {
-        /* Someone changed it, use the slow path */
+        /* Someone changed it, use the slow path
+         * (which tracks ownership internally). */
         ExfAcquirePushLockShared(PushLock);
+    }
+    else
+    {
+        /* Fast path succeeded: record ownership for assertions */
+        ExpTrackAcquirePushLock(PushLock);
     }
 
     /* Sanity checks */
@@ -1230,8 +1282,14 @@ ExReleasePushLockShared(PEX_PUSH_LOCK PushLock)
     OldValue.Value = EX_PUSH_LOCK_LOCK | EX_PUSH_LOCK_SHARE_INC;
     if (ExpChangePushlock(PushLock, 0, OldValue.Ptr) != OldValue.Ptr)
     {
-        /* There are still other people waiting on it */
+        /* There are still other people waiting on it
+         * (slow path drops the tracking entry internally). */
         ExfReleasePushLockShared(PushLock);
+    }
+    else
+    {
+        /* Fast path cleared the lock: drop our tracking entry */
+        ExpTrackReleasePushLock(PushLock);
     }
 }
 
@@ -1264,6 +1322,11 @@ ExReleasePushLockExclusive(PEX_PUSH_LOCK PushLock)
 
     /* Sanity checks */
     ASSERT(PushLock->Locked);
+
+    /* Drop our ownership record before the lock word flips. The
+     * fast-path below never routes through the Exf slow path, so
+     * this is the only place tracking can happen for it. */
+    ExpTrackReleasePushLock(PushLock);
 
     /* Unlock the pushlock */
     OldValue.Value = InterlockedExchangeAddSizeT((PSIZE_T)PushLock,
@@ -1327,8 +1390,14 @@ ExReleasePushLock(PEX_PUSH_LOCK PushLock)
         (ExpChangePushlock(PushLock, NewValue.Ptr, OldValue.Ptr) !=
          OldValue.Ptr))
     {
-        /* We have waiters, use the long path */
+        /* We have waiters, use the long path
+         * (which drops the tracking entry internally). */
         ExfReleasePushLock(PushLock);
+    }
+    else
+    {
+        /* Fast path succeeded: drop our tracking entry */
+        ExpTrackReleasePushLock(PushLock);
     }
 }
 

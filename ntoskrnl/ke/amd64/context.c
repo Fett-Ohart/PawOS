@@ -14,6 +14,58 @@
 
 /* FUNCTIONS *****************************************************************/
 
+/*
+ * The x87 part of CONTEXT_FLOATING_POINT is not kept in the trap or exception
+ * frame. These routines only run on the thread the frames belong to, so it is
+ * taken from, and put back into, the live FPU registers. XMM and MXCSR keep
+ * coming from the frames.
+ */
+static
+VOID
+KiGetLegacyFloatingPointState(
+    _Out_ PXMM_SAVE_AREA32 FltSave)
+{
+    DECLSPEC_ALIGN(16) XMM_SAVE_AREA32 Live;
+
+    _fxsave(&Live);
+
+    FltSave->ControlWord = Live.ControlWord;
+    FltSave->StatusWord = Live.StatusWord;
+    FltSave->TagWord = Live.TagWord;
+    FltSave->Reserved1 = 0;
+    FltSave->ErrorOpcode = Live.ErrorOpcode;
+    FltSave->ErrorOffset = Live.ErrorOffset;
+    FltSave->ErrorSelector = Live.ErrorSelector;
+    FltSave->Reserved2 = 0;
+    FltSave->DataOffset = Live.DataOffset;
+    FltSave->DataSelector = Live.DataSelector;
+    FltSave->Reserved3 = 0;
+    FltSave->MxCsr_Mask = Live.MxCsr_Mask;
+    RtlCopyMemory(FltSave->FloatRegisters, Live.FloatRegisters, sizeof(Live.FloatRegisters));
+}
+
+static
+VOID
+KiSetLegacyFloatingPointState(
+    _In_ PXMM_SAVE_AREA32 FltSave)
+{
+    DECLSPEC_ALIGN(16) XMM_SAVE_AREA32 Live;
+
+    _fxsave(&Live);
+
+    Live.ControlWord = FltSave->ControlWord;
+    Live.StatusWord = FltSave->StatusWord;
+    Live.TagWord = FltSave->TagWord;
+    Live.ErrorOpcode = FltSave->ErrorOpcode;
+    Live.ErrorOffset = FltSave->ErrorOffset;
+    Live.ErrorSelector = FltSave->ErrorSelector;
+    Live.DataOffset = FltSave->DataOffset;
+    Live.DataSelector = FltSave->DataSelector;
+    RtlCopyMemory(Live.FloatRegisters, FltSave->FloatRegisters, sizeof(Live.FloatRegisters));
+
+    _fxrstor(&Live);
+}
+
 VOID
 NTAPI
 KeContextToTrapFrame(IN PCONTEXT Context,
@@ -58,6 +110,7 @@ KeContextToTrapFrame(IN PCONTEXT Context,
     /* Handle floating point registers */
     if (ContextFlags & CONTEXT_FLOATING_POINT)
     {
+        KiSetLegacyFloatingPointState(&Context->FltSave);
         TrapFrame->MxCsr = Context->MxCsr;
         TrapFrame->Xmm0 = Context->Xmm0;
         TrapFrame->Xmm1 = Context->Xmm1;
@@ -144,8 +197,9 @@ KeContextToTrapFrame(IN PCONTEXT Context,
         TrapFrame->Dr1 = Context->Dr1;
         TrapFrame->Dr2 = Context->Dr2;
         TrapFrame->Dr3 = Context->Dr3;
-        TrapFrame->Dr6 = Context->Dr6;
-        TrapFrame->Dr7 = Context->Dr7;
+        /* DR6 bits 63:32 must be zero, loading anything else faults */
+        TrapFrame->Dr6 = Context->Dr6 & 0xE00F;
+        TrapFrame->Dr7 = Context->Dr7 & DR7_LEGAL;
 
         if (PreviousMode != KernelMode)
         {
@@ -157,6 +211,12 @@ KeContextToTrapFrame(IN PCONTEXT Context,
                 TrapFrame->Dr2 = 0;
             if (TrapFrame->Dr3 > (ULONG64)MmHighestUserAddress)
                 TrapFrame->Dr3 = 0;
+
+            /* Trap and system-call exits load this state immediately before
+               returning to user mode. Never arm user breakpoints in kernel
+               mode, where accesses to a watched user address could trigger. */
+            KeGetCurrentThread()->Header.DebugActive =
+                (TrapFrame->Dr7 & 0xff) != 0;
         }
     }
 
@@ -209,7 +269,9 @@ KeTrapFrameToContext(IN PKTRAP_FRAME TrapFrame,
     /* Handle floating point registers */
     if (ContextFlags & CONTEXT_FLOATING_POINT)
     {
+        KiGetLegacyFloatingPointState(&Context->FltSave);
         Context->MxCsr = TrapFrame->MxCsr;
+        Context->FltSave.MxCsr = TrapFrame->MxCsr;
         Context->Xmm0 = TrapFrame->Xmm0;
         Context->Xmm1 = TrapFrame->Xmm1;
         Context->Xmm2 = TrapFrame->Xmm2;
@@ -269,8 +331,10 @@ KeTrapFrameToContext(IN PKTRAP_FRAME TrapFrame,
         else
         {
             /* Copy selectors */
-            Context->SegDs = TrapFrame->SegDs;
-            Context->SegEs = TrapFrame->SegEs;
+        Context->SegDs = TrapFrame->SegDs ?
+            TrapFrame->SegDs : (KGDT64_R3_DATA | RPL_MASK);
+        Context->SegEs = TrapFrame->SegEs ?
+            TrapFrame->SegEs : (KGDT64_R3_DATA | RPL_MASK);
             Context->SegFs = TrapFrame->SegFs;
             Context->SegGs = TrapFrame->SegGs;
         }
@@ -279,13 +343,28 @@ KeTrapFrameToContext(IN PKTRAP_FRAME TrapFrame,
     /* Handle debug registers */
     if (ContextFlags & CONTEXT_DEBUG_REGISTERS)
     {
-        /* Copy the debug registers */
-        Context->Dr0 = TrapFrame->Dr0;
-        Context->Dr1 = TrapFrame->Dr1;
-        Context->Dr2 = TrapFrame->Dr2;
-        Context->Dr3 = TrapFrame->Dr3;
-        Context->Dr6 = TrapFrame->Dr6;
-        Context->Dr7 = TrapFrame->Dr7;
+        /* Entries from user mode save the debug registers only while the thread
+           has them active, otherwise the trap frame fields hold stack garbage */
+        if ((TrapFrame->SegCs & MODE_MASK) &&
+            !(KeGetCurrentThread()->Header.DebugActive & 0xFF))
+        {
+            Context->Dr0 = 0;
+            Context->Dr1 = 0;
+            Context->Dr2 = 0;
+            Context->Dr3 = 0;
+            Context->Dr6 = 0;
+            Context->Dr7 = 0;
+        }
+        else
+        {
+            /* Copy the debug registers */
+            Context->Dr0 = TrapFrame->Dr0;
+            Context->Dr1 = TrapFrame->Dr1;
+            Context->Dr2 = TrapFrame->Dr2;
+            Context->Dr3 = TrapFrame->Dr3;
+            Context->Dr6 = TrapFrame->Dr6;
+            Context->Dr7 = TrapFrame->Dr7;
+        }
     }
 
     /* Restore IRQL */

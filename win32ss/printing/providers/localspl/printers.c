@@ -103,20 +103,163 @@ _PrinterListCompareRoutine(PVOID FirstStruct, PVOID SecondStruct)
  * The list is searchable by name and returns information about the printers, including their job queues.
  * During this process, the job queues are also initialized.
  */
-BOOL
-InitializePrinterList(VOID)
+/** Reads a single printer from the registry and adds it to the list. */
+DWORD
+LoadPrinterFromRegistry(PCWSTR pwszPrinterName, PLOCAL_PRINTER* ppPrinter)
 {
     DWORD cbData;
-    DWORD cchPrinterName;
     DWORD dwErrorCode;
-    DWORD dwSubKeys;
-    DWORD i;
     HKEY hSubKey = NULL;
     PLOCAL_PORT pPort;
     PLOCAL_PRINTER pPrinter = NULL;
     PLOCAL_PRINT_PROCESSOR pPrintProcessor;
     PWSTR pwszPort = NULL;
     PWSTR pwszPrintProcessor = NULL;
+
+    // Open this Printer's registry key.
+    dwErrorCode = (DWORD)RegOpenKeyExW(hPrintersKey, pwszPrinterName, 0, KEY_READ, &hSubKey);
+    if (dwErrorCode != ERROR_SUCCESS)
+    {
+        ERR("RegOpenKeyExW failed for Printer \"%S\" with status %lu!\n", pwszPrinterName, dwErrorCode);
+        return dwErrorCode;
+    }
+
+    // Get the Print Processor and try to find it in the Print Processor List.
+    pwszPrintProcessor = AllocAndRegQueryWSZ(hSubKey, L"Print Processor");
+    pPrintProcessor = pwszPrintProcessor ? FindPrintProcessor(pwszPrintProcessor) : NULL;
+    if (!pPrintProcessor)
+    {
+        ERR("Invalid Print Processor for Printer \"%S\"!\n", pwszPrinterName);
+        dwErrorCode = ERROR_UNKNOWN_PRINTPROCESSOR;
+        goto Cleanup;
+    }
+
+    // Get the Port and try to find it in the Port List.
+    pwszPort = AllocAndRegQueryWSZ(hSubKey, L"Port");
+    pPort = pwszPort ? FindPort(pwszPort) : NULL;
+    if (!pPort)
+    {
+        ERR("Invalid Port for Printer \"%S\"!\n", pwszPrinterName);
+        dwErrorCode = ERROR_UNKNOWN_PORT;
+        goto Cleanup;
+    }
+
+    // Create a new LOCAL_PRINTER structure for it.
+    pPrinter = DllAllocSplMem(sizeof(LOCAL_PRINTER));
+    if (!pPrinter)
+    {
+        dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+        ERR("DllAllocSplMem failed!\n");
+        goto Cleanup;
+    }
+
+    pPrinter->pwszPrinterName = AllocSplStr(pwszPrinterName);
+    pPrinter->pPrintProcessor = pPrintProcessor;
+    pPrinter->pPort = pPort;
+    InitializePrinterJobList(pPrinter);
+
+    pPrinter->pwszLocation = AllocAndRegQueryWSZ(hSubKey, L"Location");
+    pPrinter->pwszPrinterDriver = AllocAndRegQueryWSZ(hSubKey, L"Printer Driver");
+    pPrinter->pwszDescription = AllocAndRegQueryWSZ(hSubKey, L"Description");
+    pPrinter->pwszDefaultDatatype = AllocAndRegQueryWSZ(hSubKey, L"Datatype");
+    if (!pPrinter->pwszPrinterName || !pPrinter->pwszLocation || !pPrinter->pwszPrinterDriver ||
+        !pPrinter->pwszDescription || !pPrinter->pwszDefaultDatatype)
+    {
+        ERR("Printer \"%S\" is missing some values!\n", pwszPrinterName);
+        dwErrorCode = ERROR_BADKEY;
+        goto Cleanup;
+    }
+
+    // Verify that the datatype is valid.
+    if (!FindDatatype(pPrintProcessor, pPrinter->pwszDefaultDatatype))
+    {
+        ERR("Invalid default datatype \"%S\" for Printer \"%S\"!\n", pPrinter->pwszDefaultDatatype, pwszPrinterName);
+        dwErrorCode = ERROR_INVALID_DATATYPE;
+        goto Cleanup;
+    }
+
+    // Get the default DevMode.
+    dwErrorCode = (DWORD)RegQueryValueExW(hSubKey, L"Default DevMode", NULL, NULL, NULL, &cbData);
+    if (dwErrorCode != ERROR_SUCCESS || cbData < FIELD_OFFSET(DEVMODEW, dmFields))
+    {
+        ERR("Couldn't query the DevMode for Printer \"%S\", status is %lu!\n", pwszPrinterName, dwErrorCode);
+        dwErrorCode = ERROR_BADKEY;
+        goto Cleanup;
+    }
+
+    pPrinter->pDefaultDevMode = DllAllocSplMem(cbData);
+    if (!pPrinter->pDefaultDevMode)
+    {
+        dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+        ERR("DllAllocSplMem failed!\n");
+        goto Cleanup;
+    }
+
+    dwErrorCode = (DWORD)RegQueryValueExW(hSubKey, L"Default DevMode", NULL, NULL, (PBYTE)pPrinter->pDefaultDevMode, &cbData);
+    if (dwErrorCode == ERROR_SUCCESS && (DWORD)pPrinter->pDefaultDevMode->dmSize + pPrinter->pDefaultDevMode->dmDriverExtra > cbData)
+        dwErrorCode = ERROR_BADKEY;
+
+    if (dwErrorCode != ERROR_SUCCESS)
+    {
+        ERR("Invalid DevMode for Printer \"%S\", status is %lu, cbData is %lu!\n", pwszPrinterName, dwErrorCode, cbData);
+        goto Cleanup;
+    }
+
+    // Get the Attributes.
+    cbData = sizeof(DWORD);
+    dwErrorCode = (DWORD)RegQueryValueExW(hSubKey, L"Attributes", NULL, NULL, (PBYTE)&pPrinter->dwAttributes, &cbData);
+    if (dwErrorCode != ERROR_SUCCESS)
+    {
+        ERR("Couldn't query Attributes for Printer \"%S\", status is %lu!\n", pwszPrinterName, dwErrorCode);
+        goto Cleanup;
+    }
+
+    // Get the Status.
+    cbData = sizeof(DWORD);
+    dwErrorCode = (DWORD)RegQueryValueExW(hSubKey, L"Status", NULL, NULL, (PBYTE)&pPrinter->dwStatus, &cbData);
+    if (dwErrorCode != ERROR_SUCCESS)
+    {
+        ERR("Couldn't query Status for Printer \"%S\", status is %lu!\n", pwszPrinterName, dwErrorCode);
+        goto Cleanup;
+    }
+
+    // Add this printer to the printer list.
+    if (!InsertElementSkiplist(&PrinterList, pPrinter))
+    {
+        ERR("InsertElementSkiplist failed for Printer \"%S\"!\n", pPrinter->pwszPrinterName);
+        dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+        goto Cleanup;
+    }
+
+    // Don't let the cleanup routine free this.
+    if (ppPrinter)
+        *ppPrinter = pPrinter;
+    pPrinter = NULL;
+
+Cleanup:
+    if (pPrinter)
+    {
+        DllFreeSplMem(pPrinter->pDefaultDevMode);
+        DllFreeSplStr(pPrinter->pwszDefaultDatatype);
+        DllFreeSplStr(pPrinter->pwszDescription);
+        DllFreeSplStr(pPrinter->pwszLocation);
+        DllFreeSplStr(pPrinter->pwszPrinterDriver);
+        DllFreeSplStr(pPrinter->pwszPrinterName);
+        DllFreeSplMem(pPrinter);
+    }
+
+    DllFreeSplStr(pwszPort);
+    DllFreeSplStr(pwszPrintProcessor);
+    RegCloseKey(hSubKey);
+    return dwErrorCode;
+}
+
+BOOL
+InitializePrinterList(VOID)
+{
+    DWORD cchPrinterName;
+    DWORD dwErrorCode;
+    DWORD i;
     WCHAR wszPrinterName[MAX_PRINTER_NAME + 1];
 
     TRACE("InitializePrinterList()\n");
@@ -124,226 +267,32 @@ InitializePrinterList(VOID)
     // Initialize an empty list for our printers.
     InitializeSkiplist(&PrinterList, DllAllocSplMem, _PrinterListCompareRoutine, (PSKIPLIST_FREE_ROUTINE)DllFreeSplMem);
 
-    // Get the number of subkeys of the printers registry key. Each subkey is a local printer there.
-    dwErrorCode = (DWORD)RegQueryInfoKeyW(hPrintersKey, NULL, NULL, NULL, &dwSubKeys, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
-    if (dwErrorCode != ERROR_SUCCESS)
+    // Loop through all available local printers. Each subkey is one.
+    for (i = 0; ; i++)
     {
-        ERR("RegQueryInfoKeyW failed with status %lu!\n", dwErrorCode);
-        goto Cleanup;
-    }
-
-    // Loop through all available local printers.
-    for (i = 0; i < dwSubKeys; i++)
-    {
-        // Cleanup tasks from the previous run
-        if (hSubKey)
-        {
-            RegCloseKey(hSubKey);
-            hSubKey = NULL;
-        }
-
-        if (pPrinter)
-        {
-            if (pPrinter->pDefaultDevMode)
-                DllFreeSplMem(pPrinter->pDefaultDevMode);
-
-            if (pPrinter->pwszDefaultDatatype)
-                DllFreeSplStr(pPrinter->pwszDefaultDatatype);
-
-            if (pPrinter->pwszDescription)
-                DllFreeSplStr(pPrinter->pwszDescription);
-
-            if (pPrinter->pwszPrinterDriver)
-                DllFreeSplStr(pPrinter->pwszPrinterDriver);
-
-            if (pPrinter->pwszPrinterName)
-                DllFreeSplStr(pPrinter->pwszPrinterName);
-
-            DllFreeSplMem(pPrinter);
-            pPrinter = NULL;
-        }
-
-        if (pwszPrintProcessor)
-        {
-            DllFreeSplStr(pwszPrintProcessor);
-            pwszPrintProcessor = NULL;
-        }
-
-        // Get the name of this printer.
         cchPrinterName = _countof(wszPrinterName);
         dwErrorCode = (DWORD)RegEnumKeyExW(hPrintersKey, i, wszPrinterName, &cchPrinterName, NULL, NULL, NULL, NULL);
+        if (dwErrorCode == ERROR_NO_MORE_ITEMS)
+            break;
+
         if (dwErrorCode == ERROR_MORE_DATA)
         {
             // This printer name exceeds the maximum length and is invalid.
             continue;
         }
-        else if (dwErrorCode != ERROR_SUCCESS)
+
+        if (dwErrorCode != ERROR_SUCCESS)
         {
             ERR("RegEnumKeyExW failed for iteration %lu with status %lu!\n", i, dwErrorCode);
-            continue;
+            break;
         }
 
-        // Open this Printer's registry key.
-        dwErrorCode = (DWORD)RegOpenKeyExW(hPrintersKey, wszPrinterName, 0, KEY_READ, &hSubKey);
-        if (dwErrorCode != ERROR_SUCCESS)
-        {
-            ERR("RegOpenKeyExW failed for Printer \"%S\" with status %lu!\n", wszPrinterName, dwErrorCode);
-            continue;
-        }
-
-        // Get the Print Processor.
-        pwszPrintProcessor = AllocAndRegQueryWSZ(hSubKey, L"Print Processor");
-        if (!pwszPrintProcessor)
-            continue;
-
-        // Try to find it in the Print Processor List.
-        pPrintProcessor = FindPrintProcessor(pwszPrintProcessor);
-        if (!pPrintProcessor)
-        {
-            ERR("Invalid Print Processor \"%S\" for Printer \"%S\"!\n", pwszPrintProcessor, wszPrinterName);
-            continue;
-        }
-
-        // Get the Port.
-        pwszPort = AllocAndRegQueryWSZ(hSubKey, L"Port");
-        if (!pwszPort)
-            continue;
-
-        // Try to find it in the Port List.
-        pPort = FindPort(pwszPort);
-        if (!pPort)
-        {
-            ERR("Invalid Port \"%S\" for Printer \"%S\"!\n", pwszPort, wszPrinterName);
-            continue;
-        }
-
-        // Create a new LOCAL_PRINTER structure for it.
-        pPrinter = DllAllocSplMem(sizeof(LOCAL_PRINTER));
-        if (!pPrinter)
-        {
-            dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
-            ERR("DllAllocSplMem failed!\n");
-            goto Cleanup;
-        }
-
-        pPrinter->pwszPrinterName = AllocSplStr(wszPrinterName);
-        pPrinter->pPrintProcessor = pPrintProcessor;
-        pPrinter->pPort = pPort;
-        InitializePrinterJobList(pPrinter);
-
-        // Get the location.
-        pPrinter->pwszLocation = AllocAndRegQueryWSZ(hSubKey, L"Location");
-        if (!pPrinter->pwszLocation)
-            continue;
-
-        // Get the printer driver.
-        pPrinter->pwszPrinterDriver = AllocAndRegQueryWSZ(hSubKey, L"Printer Driver");
-        if (!pPrinter->pwszPrinterDriver)
-            continue;
-
-        // Get the description.
-        pPrinter->pwszDescription = AllocAndRegQueryWSZ(hSubKey, L"Description");
-        if (!pPrinter->pwszDescription)
-            continue;
-
-        // Get the default datatype.
-        pPrinter->pwszDefaultDatatype = AllocAndRegQueryWSZ(hSubKey, L"Datatype");
-        if (!pPrinter->pwszDefaultDatatype)
-            continue;
-
-        // Verify that it's valid.
-        if (!FindDatatype(pPrintProcessor, pPrinter->pwszDefaultDatatype))
-        {
-            ERR("Invalid default datatype \"%S\" for Printer \"%S\"!\n", pPrinter->pwszDefaultDatatype, wszPrinterName);
-            continue;
-        }
-
-        // Determine the size of the DevMode.
-        dwErrorCode = (DWORD)RegQueryValueExW(hSubKey, L"Default DevMode", NULL, NULL, NULL, &cbData);
-        if (dwErrorCode != ERROR_SUCCESS)
-        {
-            ERR("Couldn't query the size of the DevMode for Printer \"%S\", status is %lu, cbData is %lu!\n", wszPrinterName, dwErrorCode, cbData);
-            continue;
-        }
-
-        // Allocate enough memory for the DevMode.
-        pPrinter->pDefaultDevMode = DllAllocSplMem(cbData);
-        if (!pPrinter->pDefaultDevMode)
-        {
-            dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
-            ERR("DllAllocSplMem failed!\n");
-            goto Cleanup;
-        }
-
-        // Get the default DevMode.
-        dwErrorCode = (DWORD)RegQueryValueExW(hSubKey, L"Default DevMode", NULL, NULL, (PBYTE)pPrinter->pDefaultDevMode, &cbData);
-        if (dwErrorCode != ERROR_SUCCESS)
-        {
-            ERR("Couldn't query a DevMode for Printer \"%S\", status is %lu, cbData is %lu!\n", wszPrinterName, dwErrorCode, cbData);
-            continue;
-        }
-
-        // Get the Attributes.
-        cbData = sizeof(DWORD);
-        dwErrorCode = (DWORD)RegQueryValueExW(hSubKey, L"Attributes", NULL, NULL, (PBYTE)&pPrinter->dwAttributes, &cbData);
-        if (dwErrorCode != ERROR_SUCCESS)
-        {
-            ERR("Couldn't query Attributes for Printer \"%S\", status is %lu!\n", wszPrinterName, dwErrorCode);
-            continue;
-        }
-
-        // Get the Status.
-        cbData = sizeof(DWORD);
-        dwErrorCode = (DWORD)RegQueryValueExW(hSubKey, L"Status", NULL, NULL, (PBYTE)&pPrinter->dwStatus, &cbData);
-        if (dwErrorCode != ERROR_SUCCESS)
-        {
-            ERR("Couldn't query Status for Printer \"%S\", status is %lu!\n", wszPrinterName, dwErrorCode);
-            continue;
-        }
-
-        // Add this printer to the printer list.
-        if (!InsertElementSkiplist(&PrinterList, pPrinter))
-        {
-            ERR("InsertElementSkiplist failed for Printer \"%S\"!\n", pPrinter->pwszPrinterName);
-            goto Cleanup;
-        }
-
-        // Don't let the cleanup routines free this.
-        pPrinter = NULL;
+        // One broken printer must not take the others with it.
+        LoadPrinterFromRegistry(wszPrinterName, NULL);
     }
 
-    dwErrorCode = ERROR_SUCCESS;
-
-Cleanup:
-    // Inside the loop
-    if (hSubKey)
-        RegCloseKey(hSubKey);
-
-    if (pPrinter)
-    {
-        if (pPrinter->pDefaultDevMode)
-            DllFreeSplMem(pPrinter->pDefaultDevMode);
-
-        if (pPrinter->pwszDefaultDatatype)
-            DllFreeSplStr(pPrinter->pwszDefaultDatatype);
-
-        if (pPrinter->pwszDescription)
-            DllFreeSplStr(pPrinter->pwszDescription);
-
-        if (pPrinter->pwszPrinterDriver)
-            DllFreeSplStr(pPrinter->pwszPrinterDriver);
-
-        if (pPrinter->pwszPrinterName)
-            DllFreeSplStr(pPrinter->pwszPrinterName);
-
-        DllFreeSplMem(pPrinter);
-    }
-
-    if (pwszPrintProcessor)
-        DllFreeSplStr(pwszPrintProcessor);
-
-    SetLastError(dwErrorCode);
-    return (dwErrorCode == ERROR_SUCCESS);
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
 }
 
 VOID
@@ -625,7 +574,7 @@ _LocalGetPrinterLevel2(PLOCAL_PRINTER pPrinter, PPRINTER_INFO_2W* ppPrinterInfo,
     size_t cbParameters;
     PWSTR p, Allocation;
     PCWSTR pwszStrings[10];
-    FIXME("LocalGetPrinterLevel2\n");
+    TRACE("LocalGetPrinterLevel2\n");
     // Calculate the string lengths.
     cbDevMode = pPrinter->pDefaultDevMode->dmSize + pPrinter->pDefaultDevMode->dmDriverExtra;
     cbPrinterName = (cchComputerName + wcslen(pPrinter->pwszPrinterName) + 1) * sizeof(WCHAR);
@@ -644,7 +593,7 @@ _LocalGetPrinterLevel2(PLOCAL_PRINTER pPrinter, PPRINTER_INFO_2W* ppPrinterInfo,
         cbParameters = sizeof(wszEmpty);
 
         *pcbNeeded += sizeof(PRINTER_INFO_2W) + cbDevMode + cbPrinterName + cbShareName + cbPortName + cbDriverName + cbComment + cbLocation + cbSepFile + cbPrintProcessor + cbDatatype + cbParameters;
-        FIXME("LocalGetPrinterLevel2 Needed %d\n",*pcbNeeded);
+        TRACE("LocalGetPrinterLevel2 Needed %d\n",*pcbNeeded);
         return;
     }
 
@@ -890,7 +839,7 @@ LocalEnumPrinters(DWORD Flags, LPWSTR Name, DWORD Level, LPBYTE pPrinterEnum, DW
     WCHAR wszComputerName[2 + MAX_COMPUTERNAME_LENGTH + 1 + 1] = { 0 };
     PLOCAL_PRINTER pPrinter;
 
-    FIXME("LocalEnumPrinters(%lu, %S, %lu, %p, %lu, %p, %p)\n", Flags, Name, Level, pPrinterEnum, cbBuf, pcbNeeded, pcReturned);
+    TRACE("LocalEnumPrinters(%lu, %S, %lu, %p, %lu, %p, %p)\n", Flags, Name, Level, pPrinterEnum, cbBuf, pcbNeeded, pcReturned);
 
     // Do no sanity checks or assertions for pcbNeeded and pcReturned here.
     // This is verified and required by localspl_apitest!
@@ -1227,6 +1176,8 @@ _LocalOpenPrinterHandle(PWSTR pwszPrinterName, PWSTR pwszJobParameter, PHANDLE p
         // This prevents the caller from doing further StartDocPrinter, WritePrinter, etc. calls on it.
         pPrinterHandle->pJob = pJob;
     }
+
+    ReferencePrinter(pPrinter);
 
     // Make the generic handle a Printer handle.
     pHandle->HandleType = HandleType_Printer;
@@ -1631,9 +1582,12 @@ LocalStartDocPrinter(HANDLE hPrinter, DWORD Level, PBYTE pDocInfo)
 
         // This call should come from a Print Processor and the job this port is going to print was assigned to us before opening the Print Processor.
         // Claim it exclusively for this port handle.
-        pJob = pPortHandle->pPort->pNextJobToProcess;
-        pPortHandle->pPort->pNextJobToProcess = NULL;
-        ASSERT(pJob);
+        pJob = InterlockedExchangePointer((PVOID*)&pPortHandle->pPort->pNextJobToProcess, NULL);
+        if (!pJob)
+        {
+            dwErrorCode = ERROR_INVALID_HANDLE;
+            goto Cleanup;
+        }
 
         // Call the monitor's StartDocPort function.
         if (pPortHandle->pPort->pPrintMonitor->bIsLevel2)
@@ -1677,7 +1631,7 @@ LocalStartDocPrinter(HANDLE hPrinter, DWORD Level, PBYTE pDocInfo)
     }
 
     // Check the validity of the datatype if we got one.
-    if (pDocInfo1->pDatatype && !FindDatatype(pPrinterHandle->pJob->pPrintProcessor, pDocInfo1->pDatatype))
+    if (pDocInfo1->pDatatype && !FindDatatype(pPrinterHandle->pPrinter->pPrintProcessor, pDocInfo1->pDatatype))
     {
         dwErrorCode = ERROR_INVALID_DATATYPE;
         goto Cleanup;
@@ -1691,7 +1645,9 @@ LocalStartDocPrinter(HANDLE hPrinter, DWORD Level, PBYTE pDocInfo)
     }
 
     // All requirements are met - create a new job.
+    EnterCriticalSection(&SpoolerLock);
     dwErrorCode = CreateJob(pPrinterHandle);
+    LeaveCriticalSection(&SpoolerLock);
     if (dwErrorCode != ERROR_SUCCESS)
         goto Cleanup;
 
@@ -1925,7 +1881,7 @@ Cleanup:
 static void
 _LocalClosePortHandle(PLOCAL_PORT_HANDLE pPortHandle)
 {
-    FIXME("LocalClosePortHandle\n");
+    TRACE("LocalClosePortHandle\n");
     // Call the monitor's ClosePort function.
     if (pPortHandle->pPort->pPrintMonitor->bIsLevel2)
         ((PMONITOR2)pPortHandle->pPort->pPrintMonitor->pMonitor)->pfnClosePort(pPortHandle->hPort);
@@ -1936,10 +1892,15 @@ _LocalClosePortHandle(PLOCAL_PORT_HANDLE pPortHandle)
 static void
 _LocalClosePrinterHandle(PLOCAL_PRINTER_HANDLE pPrinterHandle)
 {
-    FIXME("LocalClosePrinterHandle\n");
-    // Terminate any started job.
-    if (pPrinterHandle->pJob)
-        FreeJob(pPrinterHandle->pJob);
+    TRACE("LocalClosePrinterHandle\n");
+    // Terminate any started job. A handle that was opened for an existing job doesn't own it.
+    if (pPrinterHandle->pJob && pPrinterHandle->bStartedDoc)
+        CancelJob(pPrinterHandle->pJob);
+
+    if (pPrinterHandle->hSPLFile != INVALID_HANDLE_VALUE)
+        CloseHandle(pPrinterHandle->hSPLFile);
+
+    DereferencePrinter(pPrinterHandle->pPrinter);
 
     // Free memory for the fields.
     DllFreeSplMem(pPrinterHandle->pDevMode);
@@ -1961,7 +1922,7 @@ LocalClosePrinter(HANDLE hPrinter)
 {
     PLOCAL_HANDLE pHandle = (PLOCAL_HANDLE)hPrinter;
 
-    FIXME("LocalClosePrinter(%p)\n", hPrinter);
+    TRACE("LocalClosePrinter(%p)\n", hPrinter);
 
     if (!pHandle)
     {
@@ -1985,12 +1946,9 @@ LocalClosePrinter(HANDLE hPrinter)
     {
         _LocalCloseXcvHandle(pHandle->pSpecificHandle);
     }
-    FIXME("LocalClosePrinter 1\n");
     // Free memory for the handle and the specific handle (if any).
     if (pHandle->pSpecificHandle)
         DllFreeSplMem(pHandle->pSpecificHandle);
-    FIXME("LocalClosePrinter 2\n");
     DllFreeSplMem(pHandle);
-    FIXME("LocalClosePrinter 3\n");
     return TRUE;
 }

@@ -9,6 +9,8 @@
  */
 
 #include "precomp.h"
+#include <ndk/iofuncs.h>
+#include <ndk/obfuncs.h>
 #include <ntstrsafe.h>
 
 #define NDEBUG

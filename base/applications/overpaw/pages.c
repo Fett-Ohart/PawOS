@@ -26,28 +26,182 @@ static void big(float x, int m)
 {
     const char *v = value(m);
     float w;
-    draw_text(Ui.c, x, Ui.y, 13, SOFT, LEFT, 0, Metrics[m].name);
+    draw_text(Ui.c, x, Ui.y, 13, Skin.dim, LEFT, 0, Metrics[m].name);
     if (!v[0])
     {
-        draw_text(Ui.c, x, Ui.y + 26, 14, SOFT, LEFT, 0, "not reported");
+        draw_text(Ui.c, x, Ui.y + 26, 14, Skin.dim, LEFT, 0, "not reported");
         return;
     }
-    w = draw_text(Ui.c, x, Ui.y + 16, 28 | BOLD, Metrics[m].col, LEFT, 0, v);
-    draw_text(Ui.c, x + w + 5, Ui.y + 32, 14 | BOLD, SOFT, LEFT, 0, Metrics[m].unit);
+    w = draw_text(Ui.c, x, Ui.y + 16, 28 | BOLD, *Metrics[m].col, LEFT, 0, v);
+    draw_text(Ui.c, x + w + 5, Ui.y + 32, 14 | BOLD, Skin.dim, LEFT, 0, Metrics[m].unit);
 }
 
 /* Something that is saved but can't work before the graphics driver can do it. */
 static void waits(float right, float y)
 {
-    draw_text(Ui.c, right, y, 13, AMBER, RIGHT, 0, "waits for the driver");
+    draw_text(Ui.c, right, y, 13, Skin.warn, RIGHT, 0, "waits for the driver");
+}
+
+/*
+ * The app that came with the maker's driver. A real box, although the style guide knows none: this one has to be big and
+ * clear, with the switch at its top.
+ */
+static void app_box(MAKERAPP *a)
+{
+    const char *says = a->vendor == VENDOR_AMD ? AMD_SAYS : NVIDIA_SAYS, *words;
+    float x = Ui.left + 20, w = Ui.width - 40, top = Ui.y, y, h, b;
+    char on_words[256];
+    int on = a->on;
+    BOOL used;
+
+    _snprintf(on_words, sizeof(on_words) - 1, "%s", Aside ? "Overpaw is out of the way: it changes nothing and runs nothing. The Graphics button in Control Panel opens that app now."
+                                                         : "Overpaw keeps its paws off this maker's card and only looks after the other one.");
+    on_words[sizeof(on_words) - 1] = 0;
+    words = a->on ? on_words : APP_OFF_WORDS;
+    h = 82 + draw_words(Ui.c, 0, 0, w, 14, Skin.text, words, FALSE);
+    if (!a->on)
+        h += 24 + draw_words(Ui.c, 0, 0, w, 13, Skin.dim, says, FALSE) + draw_words(Ui.c, 0, 0, w, 13, Skin.dim, APP_OFF_STAR, FALSE);
+    if (a->failed && !a->on)
+        h += 26;
+    h += 58;
+    draw_edge(Ui.c, Ui.left, top, Ui.width, h, 12, 2, Skin.warn);
+
+    y = top + 18;
+    draw_text(Ui.c, x, y, 15 | BOLD, Skin.text, LEFT, w - 60, a->name);
+    draw_text(Ui.c, x + w - 56, y + 1, 14, Skin.dim, RIGHT, 0, a->on ? "on" : "switched off");
+    used = ui_switch(x + w - 46, y - 1, &on);
+    y += 32;
+    draw_words(Ui.c, x, y, w, 14 | BOLD, Skin.heading, a->on ? "You switched it on, and that's fine" : APP_OFF_HEAD, TRUE);
+    y += 24;
+    y += draw_words(Ui.c, x, y, w, 14, Skin.text, words, TRUE) + 10;
+    if (!a->on)
+    {
+        y += draw_words(Ui.c, x, y, w, 13, Skin.dim, says, TRUE) + 10;
+        y += draw_words(Ui.c, x, y, w, 13, Skin.dim, APP_OFF_STAR, TRUE) + 4;
+        if (a->failed)
+        {
+            draw_text(Ui.c, x, y + 4, 13, Skin.bad, LEFT, w, "Not everything could be switched off. That takes an administrator's account.");
+            y += 26;
+        }
+    }
+    y = top + h - 48;
+    if (a->on)
+    {
+        b = ui_button_width("Open it");
+        if (ui_button(x, y, b, "Open it", MAIN))
+            app_open(a);
+        x += b + 10;
+    }
+    b = ui_button_width(a->on ? "Switch it off again" : "Turn it back on");
+    if (ui_button(x, y, b, a->on ? "Switch it off again" : "Turn it back on", PLAIN))
+    {
+        on = !a->on;
+        used = TRUE;
+    }
+    if (!a->on)
+    {
+        float k = ui_button_width("Read the maker's page");
+        if (ui_button(x + b + 10, y, k, "Read the maker's page", PLAIN) &&
+            (INT_PTR)ShellExecuteW(Window, L"open", a->vendor == VENDOR_AMD ? AMD_PAGE : NVIDIA_PAGE, NULL, NULL, SW_SHOWNORMAL) <= 32)
+            say("The page didn't open.");
+    }
+    Ui.y = top + h + 24;
+    if (used)
+    {
+        int i;
+        /* Their app and Overpaw must not both set the card. */
+        for (i = 0; i < CardCount && on; i++)
+            if (Cards[i].vendor == a->vendor && Cards[i].helped)
+                tune_stock(&Cards[i]);
+        if (!app_switch(a, on))
+            say("PawOS didn't allow all of that. It takes an administrator's account.");
+        PostMessageW(Window, WM_APPSWITCH, 0, 0); /* the cards change, so not while a page is drawn */
+    }
+}
+
+static void app_boxes(void)
+{
+    int i;
+    for (i = 0; i < 2; i++)
+        if (Apps[i].there)
+            app_box(&Apps[i]);
+}
+
+void page_aside(void)
+{
+    app_boxes();
+}
+
+/* What runs this card, for the line under its name. */
+static const char *driver_words(const FOUND *d)
+{
+    switch (d->driver)
+    {
+        case DRIVER_OURS:
+            return "the open Linux driver, running in PawOS";
+        case DRIVER_MAKER:
+            return f("%s's own driver %s", maker_name(d->vendor), d->version);
+        case DRIVER_ASLEEP:
+            return d->problem ? f("%s's own driver %s, installed but not running (code %d)", maker_name(d->vendor), d->version, d->problem)
+                              : f("%s's own driver %s, installed but not running", maker_name(d->vendor), d->version);
+    }
+    return "only the plain screen driver";
+}
+
+static const char *runs_on(const CARD *c)
+{
+    int i;
+    if (c->pretend)
+        return "A pretend card: nothing here touches a real one";
+    for (i = 0; i < FoundCount && c->maker; i++)
+        if (Found[i].vendor == c->vendor && Found[i].bus == c->bus)
+            return f("Runs on %s", driver_words(&Found[i]));
+    return c->vendor == VENDOR_AMD ? "AMD's open Linux driver, running in PawOS" : "The open NVIDIA driver, running in PawOS";
+}
+
+/* Cards that Overpaw can't talk to, and why. */
+static void silent_cards(void)
+{
+    int i;
+    for (i = 0; i < FoundCount; i++)
+    {
+        const FOUND *d = &Found[i];
+        if (d->driver == DRIVER_ASLEEP)
+            ui_note(f("%s: %s's own driver is installed, but it isn't running", d->name, maker_name(d->vendor)),
+                    d->problem ? f("PawOS couldn't start it (code %d). Right after installing, a restart often helps. The screen works through the plain driver until then.", d->problem)
+                               : "Right after installing, a restart often helps. The screen works through the plain driver until then.", Skin.warn);
+        else if (d->driver == DRIVER_NONE)
+            ui_note(d->name, "It's in this PC, but no driver for it runs yet.", Skin.info);
+    }
+}
+
+/* Everything the maker's driver says beyond the graphs. */
+static void other_facts(const CARD *c)
+{
+    BOOL two = Ui.width > 560;
+    float w = two ? (Ui.width - 28) / 2 : Ui.width, y0;
+    int i, rows = two ? (c->told.count + 1) / 2 : c->told.count;
+
+    if (!c->maker || !c->told.count)
+        return;
+    ui_heading(f("Everything else %s's driver says", maker_name(c->vendor)));
+    y0 = Ui.y;
+    for (i = 0; i < c->told.count; i++)
+    {
+        float x = Ui.left + (i >= rows ? w + 28 : 0), y = y0 + i % rows * 24;
+        float used = draw_text(Ui.c, x, y, 13, Skin.dim, LEFT, 0, c->told.facts[i].name);
+        draw_text(Ui.c, x + w, y, 13 | BOLD, Skin.text, RIGHT, w - used - 10, c->told.facts[i].value);
+    }
+    Ui.y = y0 + rows * 24 + 12;
 }
 
 static void no_card(void)
 {
     float w = ui_button_width("Try a pretend card");
+    silent_cards();
     ui_note("No graphics driver for AMD or NVIDIA is running yet",
             "PawOS is still learning to run them. Everything about this PC and its screen works today; the card's own pages fill up "
-            "by themselves once a driver answers.", AMBER);
+            "by themselves once a driver answers.", Skin.warn);
     if (ui_button(Ui.left, Ui.y, w, "Try a pretend card", MAIN))
     {
         cards_start(TRUE);
@@ -72,9 +226,16 @@ static void switcher(void)
 
 static void nothing_to_see(const CARD *c)
 {
+    if (c->maker)
+    {
+        const char *why = maker_state(c->vendor);
+        if (!c->told.count)
+            ui_note("No answer from the card's driver yet", why[0] ? why : "Overpaw has just asked. This takes a few seconds.", Skin.info);
+        return;
+    }
     if (c->vendor == VENDOR_NVIDIA && !HAVE(c->r.edge))
         ui_note("This card keeps quiet", "From the RTX 20 series on, the open NVIDIA driver doesn't pass on temperature, fan, power or speed yet. "
-                "Work on that has begun in Linux. When a driver has it, it shows up here by itself.", VIOLET);
+                "Work on that has begun in Linux. When a driver has it, it shows up here by itself.", Skin.info);
 }
 
 /* ---- Home ---- */
@@ -84,9 +245,9 @@ static void mood(float x, const char *name, const char *what, SETTINGS s)
     CARD *c = THE_CARD;
     BOOL on = settings_same(&c->engine.now, &s);
     float w = (Ui.width - 24) / 3;
-    if (ui_button(x, Ui.y, w, name, on ? ON : PLAIN) && !on && !engine_try(&c->engine, &s, 30))
+    if (ui_button(x, Ui.y, w, name, on ? ON : PLAIN) && !on && !tune_try(c, &s, 30))
         say("%s", c->engine.error);
-    draw_words(Ui.c, x + 4, Ui.y + 44, w - 8, 13, SOFT, what, TRUE);
+    draw_words(Ui.c, x + 4, Ui.y + 44, w - 8, 13, Skin.dim, what, TRUE);
 }
 
 static void home(void)
@@ -97,13 +258,14 @@ static void home(void)
     float step = Ui.width / 4;
 
     if (!CanSave)
-        ui_note("Nothing can be saved here", "Overpaw found no disk it can write to. That's normal when PawOS runs from the disc: look around, and install PawOS to keep things.", AMBER);
+        ui_note("Nothing can be saved here", "Overpaw found no disk it can write to. That's normal when PawOS runs from the disc: look around, and install PawOS to keep things.", Skin.warn);
+    app_boxes();
     if (c)
     {
         draw_pic(Ui.c, PIC_CARD, Ui.left, Ui.y, 58, 1);
-        draw_text(Ui.c, Ui.left + 74, Ui.y + 6, 20 | BOLD, WHITE, LEFT, Ui.width - 80, c->name);
-        draw_text(Ui.c, Ui.left + 74, Ui.y + 34, 13, SOFT, LEFT, Ui.width - 80,
-                  c->pretend ? "A pretend card: nothing here touches a real one" : c->vendor == VENDOR_AMD ? "AMD's open Linux driver, running in PawOS" : "The open NVIDIA driver, running in PawOS");
+        draw_text(Ui.c, Ui.left + 74, Ui.y + 6, 20 | BOLD, Skin.text, LEFT, Ui.width - 80, c->name);
+        draw_text(Ui.c, Ui.left + 74, Ui.y + 34, 13, Skin.dim, LEFT, Ui.width - 80,
+                  runs_on(c));
         Ui.y += 78;
         switcher();
         nothing_to_see(c);
@@ -120,11 +282,11 @@ static void home(void)
             full.power = l->power.ok && l->power.hi > l->power.stock ? l->power.hi : 0;
             ui_heading("One press");
             Ui.enabled = !Test.on && !c->engine.in_game && !c->engine.trouble && quiet.power;
-            mood(Ui.left, "Quiet", f("%d W at most: cooler, and the fan stays calm", quiet.power), quiet);
+            mood(Ui.left, "Quiet", f(l->power.rel ? "%d %% power: cooler, and the fan stays calm" : "%d W at most: cooler, and the fan stays calm", quiet.power), quiet);
             Ui.enabled = Ui.enabled || (!Test.on && !c->engine.in_game && !c->engine.trouble);
             mood(Ui.left + (Ui.width + 12) / 3, "As it came", "The way the maker set the card up", stock);
             Ui.enabled = Ui.enabled && full.power;
-            mood(Ui.left + (Ui.width + 12) * 2 / 3, "Full power", f("Up to %d W: faster, warmer, louder", full.power), full);
+            mood(Ui.left + (Ui.width + 12) * 2 / 3, "Full power", f(l->power.rel ? "Up to %+d %% power: faster, warmer, louder" : "Up to %d W: faster, warmer, louder", full.power), full);
             Ui.enabled = TRUE;
             Ui.y += 100;
         }
@@ -135,10 +297,10 @@ static void home(void)
     ui_heading("This PC");
     big(Ui.left, M_CPU);
     big(Ui.left + step, M_RAM);
-    draw_text(Ui.c, Ui.left + step * 2, Ui.y, 13, SOFT, LEFT, 0, "Screen");
-    draw_text(Ui.c, Ui.left + step * 2, Ui.y + 21, 20 | BOLD, WHITE, LEFT, 0, f("%d x %d", ModeNow.w, ModeNow.h));
+    draw_text(Ui.c, Ui.left + step * 2, Ui.y, 13, Skin.dim, LEFT, 0, "Screen");
+    draw_text(Ui.c, Ui.left + step * 2, Ui.y + 21, 20 | BOLD, Skin.text, LEFT, 0, f("%d x %d", ModeNow.w, ModeNow.h));
     if (ModeNow.hz > 1)
-        draw_text(Ui.c, Ui.left + step * 3, Ui.y + 21, 20 | BOLD, WHITE, LEFT, 0, f("%d Hz", ModeNow.hz));
+        draw_text(Ui.c, Ui.left + step * 3, Ui.y + 21, 20 | BOLD, Skin.text, LEFT, 0, f("%d Hz", ModeNow.hz));
     Ui.y += 78;
 
     ui_heading("Most played");
@@ -146,12 +308,12 @@ static void home(void)
         if (best < 0 || Games[i].played > Games[best].played)
             best = i;
     if (best < 0)
-        ui_words("No games yet. Add them on the page Games, and each one can have its own settings.", SOFT);
+        ui_words("No games yet. Add them on the page Games, and each one can have its own settings.", Skin.dim);
     else
     {
         draw_pic(Ui.c, PIC_GAMES, Ui.left, Ui.y, 34, 1);
-        draw_text(Ui.c, Ui.left + 48, Ui.y, 15 | BOLD, WHITE, LEFT, Ui.width - 190, Games[best].name);
-        draw_text(Ui.c, Ui.left + 48, Ui.y + 19, 13, SOFT, LEFT, 0, f("%lu h %lu min", Games[best].played / 3600, Games[best].played / 60 % 60));
+        draw_text(Ui.c, Ui.left + 48, Ui.y, 15 | BOLD, Skin.text, LEFT, Ui.width - 190, Games[best].name);
+        draw_text(Ui.c, Ui.left + 48, Ui.y + 19, 13, Skin.dim, LEFT, 0, f("%lu h %lu min", Games[best].played / 3600, Games[best].played / 60 % 60));
         if (ui_button(Ui.left + Ui.width - 90, Ui.y, 90, "Play", MAIN) && !game_play(best))
             say("%s didn't start.", Games[best].name);
         Ui.y += 48;
@@ -163,9 +325,9 @@ static void home(void)
 static BOOL row_switch(const char *name, const char *what, int *v, BOOL waiting)
 {
     BOOL used;
-    float h = draw_words(Ui.c, 0, 0, Ui.width - 220, 13, SOFT, what, FALSE);
-    draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, WHITE, LEFT, 0, name);
-    draw_words(Ui.c, Ui.left, Ui.y + 20, Ui.width - 220, 13, SOFT, what, TRUE);
+    float h = draw_words(Ui.c, 0, 0, Ui.width - 220, 13, Skin.dim, what, FALSE);
+    draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, 0, name);
+    draw_words(Ui.c, Ui.left, Ui.y + 20, Ui.width - 220, 13, Skin.dim, what, TRUE);
     used = ui_switch(Ui.left + Ui.width - 46, Ui.y + 4, v);
     if (waiting)
         waits(Ui.left + Ui.width - 60, Ui.y + 7);
@@ -179,26 +341,26 @@ static BOOL looks_rows(LOOKS *l)
     BOOL used = FALSE;
     int got;
 
-    draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, WHITE, LEFT, 0, "Auto-FSR");
+    draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, 0, "Auto-FSR");
     waits(Ui.left + Ui.width, Ui.y);
     Ui.y += 20;
-    ui_words("A game that draws fewer pixels than your screen has gets scaled up sharply instead of blurry. Works for every game, a bit like Auto HDR.", SOFT);
+    ui_words("A game that draws fewer pixels than your screen has gets scaled up sharply instead of blurry. Works for every game, a bit like Auto HDR.", Skin.dim);
     Ui.y += 6;
     got = ui_choice(Ui.left, Ui.y, fsr, 4, l->auto_fsr);
     if (got >= 0)
         l->auto_fsr = got, used = TRUE;
     Ui.y += 54;
 
-    draw_text(Ui.c, Ui.left, Ui.y + 3, 14 | BOLD, WHITE, LEFT, 0, "Sharpen");
+    draw_text(Ui.c, Ui.left, Ui.y + 3, 14 | BOLD, Skin.text, LEFT, 0, "Sharpen");
     used |= ui_slider(Ui.left + 150, Ui.y, Ui.width - 400, &l->sharpen, 0, 100, 5);
-    draw_text(Ui.c, Ui.left + Ui.width - 230, Ui.y + 3, 14 | BOLD, TEAL, LEFT, 0, l->sharpen ? f("%d %%", l->sharpen) : "off");
+    draw_text(Ui.c, Ui.left + Ui.width - 230, Ui.y + 3, 14 | BOLD, Skin.accent, LEFT, 0, l->sharpen ? f("%d %%", l->sharpen) : "off");
     waits(Ui.left + Ui.width, Ui.y + 4);
     Ui.y += 40;
-    draw_text(Ui.c, Ui.left, Ui.y + 3, 14 | BOLD, WHITE, LEFT, 0, "Frame limit");
+    draw_text(Ui.c, Ui.left, Ui.y + 3, 14 | BOLD, Skin.text, LEFT, 0, "Frame limit");
     got = l->fps_limit ? l->fps_limit : 365;
     if (ui_slider(Ui.left + 150, Ui.y, Ui.width - 400, &got, 30, 365, 5))
         l->fps_limit = got >= 365 ? 0 : got, used = TRUE;
-    draw_text(Ui.c, Ui.left + Ui.width - 230, Ui.y + 3, 14 | BOLD, TEAL, LEFT, 0, l->fps_limit ? f("%d FPS", l->fps_limit) : "none");
+    draw_text(Ui.c, Ui.left + Ui.width - 230, Ui.y + 3, 14 | BOLD, Skin.accent, LEFT, 0, l->fps_limit ? f("%d FPS", l->fps_limit) : "none");
     waits(Ui.left + Ui.width, Ui.y + 4);
     Ui.y += 48;
 
@@ -242,7 +404,7 @@ static void games(void)
     if (!GameCount)
     {
         ui_words("Nothing here yet. Add a game, and it can have its own graphics settings and its own tuning set, which switch on when it "
-                 "starts and off when it ends.", SOFT);
+                 "starts and off when it ends.", Skin.dim);
         return;
     }
     for (i = 0; i < GameCount; i++)
@@ -250,8 +412,8 @@ static void games(void)
         GAME *g = &Games[i];
         BOOL used = FALSE;
         draw_pic(Ui.c, PIC_GAMES, Ui.left, Ui.y, 34, 1);
-        draw_text(Ui.c, Ui.left + 48, Ui.y, 15 | BOLD, WHITE, LEFT, Ui.width - 290, g->name);
-        draw_text(Ui.c, Ui.left + 48, Ui.y + 19, 13, g->running ? TEAL : SOFT, LEFT, 0,
+        draw_text(Ui.c, Ui.left + 48, Ui.y, 15 | BOLD, Skin.text, LEFT, Ui.width - 290, g->name);
+        draw_text(Ui.c, Ui.left + 48, Ui.y + 19, 13, g->running ? Skin.accent : Skin.dim, LEFT, 0,
                   f("%s%lu h %lu min played", g->running ? "Running now, " : "", g->played / 3600, g->played / 60 % 60));
         if (ui_button(Ui.left + Ui.width - 206, Ui.y, 108, GameOpen == i ? "Close" : "Settings", PLAIN))
             GameOpen = GameOpen == i ? -1 : i;
@@ -265,7 +427,7 @@ static void games(void)
             names[0] = "Leave the card alone";
             for (k = 0; k < SetCount; k++)
                 names[k + 1] = Sets[k].name;
-            draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, WHITE, LEFT, 0, "Tuning while it runs");
+            draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, 0, "Tuning while it runs");
             Ui.y += 26;
             if (SetCount)
             {
@@ -276,7 +438,7 @@ static void games(void)
             }
             else
             {
-                ui_words("Save a set on the page Tuning first, then pick it here.", SOFT);
+                ui_words("Save a set on the page Tuning first, then pick it here.", Skin.dim);
                 Ui.y += 16;
             }
             used |= row_switch("Its own graphics settings", "Otherwise it gets the ones from the page Graphics.", &g->own, FALSE);
@@ -340,8 +502,8 @@ static void live(void)
             more = f(" of %.1f", metric_top(M_RAM));
         if (c && m == M_FAN && HAVE(c->r.fan_pct))
             more = c->r.fan_rpm < 1 ? " (stands still)" : "";
-        draw_text(Ui.c, x, y, 14 | BOLD, WHITE, LEFT, 0, Metrics[m].name);
-        draw_text(Ui.c, x + w, y, 14 | BOLD, Metrics[m].col, RIGHT, 0,
+        draw_text(Ui.c, x, y, 14 | BOLD, Skin.text, LEFT, 0, Metrics[m].name);
+        draw_text(Ui.c, x + w, y, 14 | BOLD, *Metrics[m].col, RIGHT, 0,
                   m == M_FAN ? f("%s RPM%s%s", now, more, !more[0] && HAVE(c->r.fan_pct) ? f(", %.0f %%", c->r.fan_pct) : "") : f("%s%s %s", now, more, Metrics[m].unit));
         top = (float)metric_top(m);
         for (k = 0; k < points; k++)
@@ -350,9 +512,9 @@ static void live(void)
             float h = History[m][max(at, 0)];
             v[k] = h < 0 ? -1 : h / top;
         }
-        draw_box(Ui.c, x, y + 26, w, 88, 6, 0x500a0422, 0x500a0422);
-        draw_line(Ui.c, x, y + 70, x + w, y + 70, 1, 0x28d6c4ff);
-        draw_graph(Ui.c, x, y + 26, w, 88, v, points, Metrics[m].col);
+        draw_box(Ui.c, x, y + 26, w, 88, 6, Skin.page, Skin.page);
+        draw_line(Ui.c, x, y + 70, x + w, y + 70, 1, TINT(Skin.text, 40));
+        draw_graph(Ui.c, x, y + 26, w, 88, v, points, *Metrics[m].col);
         if (Ui.mx >= x && Ui.mx < x + w && Ui.my >= y + 26 && Ui.my < y + 114)
         {
             k = (int)((Ui.mx - x) / w * (points - 1) + 0.5f);
@@ -360,15 +522,17 @@ static void live(void)
             {
                 const char *t = f(f("%s %%s, %%d s ago", Metrics[m].digits), v[k] * top, Metrics[m].unit, (points - 1 - k) * span / (points - 1));
                 float tw = text_width(Ui.c, 13, t) + 16, tx = max(x, min(x + w - tw, Ui.mx - tw / 2));
-                draw_line(Ui.c, x + w * k / (points - 1), y + 26, x + w * k / (points - 1), y + 114, 1, 0xa0ffffff);
-                draw_box(Ui.c, tx, y + 30, tw, 24, 7, 0xf0140833, 0xf0140833);
-                draw_text(Ui.c, tx + 8, y + 33, 13, WHITE, LEFT, 0, t);
+                draw_line(Ui.c, x + w * k / (points - 1), y + 26, x + w * k / (points - 1), y + 114, 1, TINT(Skin.text, 160));
+                draw_box(Ui.c, tx, y + 30, tw, 24, 7, TINT(Skin.face, 240), TINT(Skin.face, 240));
+                draw_text(Ui.c, tx + 8, y + 33, 13, Skin.text, LEFT, 0, t);
             }
         }
     }
     Ui.y = y0 + (two ? (n + 1) / 2 : n) * 138;
     if (!c)
         no_card();
+    else
+        other_facts(c);
 }
 
 /* ---- Tuning ---- */
@@ -379,15 +543,66 @@ static void test_running(void)
     float done = (float)(1 - left / Test.length);
     BOOL was = Ui.enabled;
     done = done < 0 ? 0 : done > 1 ? 1 : done;
-    draw_text(Ui.c, Ui.left, Ui.y + 8, 15 | BOLD, WHITE, LEFT, 0, Test.trying ? "Testing your new settings" : "Testing");
-    draw_text(Ui.c, Ui.left + Ui.width - 104, Ui.y + 8, 15 | BOLD, TEAL, RIGHT, 0, f("%d s left", max(0, (int)left)));
+    draw_text(Ui.c, Ui.left, Ui.y + 8, 15 | BOLD, Skin.text, LEFT, 0, Test.trying ? "Testing your new settings" : "Testing");
+    draw_text(Ui.c, Ui.left + Ui.width - 104, Ui.y + 8, 15 | BOLD, Skin.accent, RIGHT, 0, f("%d s left", max(0, (int)left)));
     Ui.enabled = TRUE;
     if (ui_button(Ui.left + Ui.width - 90, Ui.y, 90, "Stop", PLAIN))
         test_stop("Stopped by you.", FALSE);
     Ui.enabled = was;
-    draw_box(Ui.c, Ui.left, Ui.y + 48, Ui.width, 10, 5, 0xb00a0422, 0xb00a0422);
-    draw_box(Ui.c, Ui.left, Ui.y + 48, max(10, Ui.width * done), 10, 5, 0xff63f5e4, 0xff1cc9bb);
+    draw_box(Ui.c, Ui.left, Ui.y + 48, Ui.width, 10, 5, TINT(Skin.text, 50), TINT(Skin.text, 50));
+    draw_box(Ui.c, Ui.left, Ui.y + 48, max(10, Ui.width * done), 10, 5, Skin.accent, Skin.accent);
     Ui.y += 82;
+}
+
+/* What a PC with crashes may need, and what can't be changed from here. */
+static void slot_and_memory(CARD *c)
+{
+    static const char *const sleeps[] = {"On, as it came", "Off"};
+    static const char *const links[] = {"By itself", "Gen 3 at most"};
+    static char board[64];
+    static int speed = -1;
+    LIMITS *l = &c->engine.limits;
+    BOOL msi, was = Ui.enabled;
+    int got, now = 0, most, held;
+    char t[64];
+
+    if (speed < 0)
+        speed = memory_speed(board, sizeof(board));
+    msi = strstr(board, "Micro-Star") || strstr(board, "MSI");
+
+    ui_heading("When the PC crashes, freezes or shows a green screen");
+    ui_words("These make the card and its slot calmer. A lower power limit, above, belongs to them.", Skin.dim);
+    Ui.y += 8;
+    draw_text(Ui.c, Ui.left, Ui.y + 8, 14 | BOLD, Skin.text, LEFT, 0, "Idle power saving");
+    Ui.enabled = was && l->idle;
+    got = ui_choice(Ui.left + 170, Ui.y, sleeps, 2, Draft.awake);
+    if (got >= 0)
+        Draft.awake = got;
+    Ui.y += 40;
+    Ui.y += 14 + draw_words(Ui.c, Ui.left + 170, Ui.y, Ui.width - 170, 13, Skin.dim, l->idle ?
+        "The card switches most of itself off between two pictures (GFXOFF). Some PCs crash when it wakes up. Off costs a few watts while nothing happens." :
+        "Called GFXOFF. This card's driver doesn't let programs switch it.", TRUE);
+
+    draw_text(Ui.c, Ui.left, Ui.y + 8, 14 | BOLD, Skin.text, LEFT, 0, "PCI Express speed");
+    Ui.enabled = was && l->link > 3;
+    got = ui_choice(Ui.left + 170, Ui.y, links, 2, Draft.link == 3);
+    if (got >= 0)
+        Draft.link = got ? 3 : 0;
+    Ui.enabled = was;
+    if (card_text(&c->files, "paw_pcie_gen", t, sizeof(t)) && sscanf(t, "%d %d %d", &now, &most, &held) == 3)
+        draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 8, 14 | BOLD, Skin.accent, RIGHT, 0, f("now Gen %d", now));
+    Ui.y += 40;
+    Ui.y += 14 + draw_words(Ui.c, Ui.left + 170, Ui.y, Ui.width - 170, 13, Skin.dim,
+        f("How fast the slot and the card talk. Games hardly notice Gen 3.%s The surest place is the PC's BIOS, because it counts from the first second: press Del or F2 right after switching on%s.",
+          l->link > 3 ? "" : l->link == 3 ? " This one doesn't go faster than Gen 3 anyway." : " This card's driver doesn't let programs set it.",
+          msi ? ", then look for \"PCI_E1 Gen Switch\"" : " and look for the speed of the first PCI Express slot"), TRUE);
+
+    draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, 0, "The PC's memory");
+    draw_text(Ui.c, Ui.left + 170, Ui.y, 14 | BOLD, Skin.accent, LEFT, 0, speed > 0 ? f("%d MT/s", speed) : "Its speed isn't known");
+    Ui.y += 22;
+    Ui.y += 20 + draw_words(Ui.c, Ui.left + 170, Ui.y, Ui.width - 170, 13, Skin.dim,
+        f("Only the BIOS can change this one%s. One step slower, such as 3600 instead of 4000, helps many PCs that crash.",
+          msi ? ", on the page OC, as \"DRAM Frequency\"" : ", often under \"Memory\" or \"XMP\""), TRUE);
 }
 
 static void number(const char *name, const char *unit, const char *what, int *v, const RANGE *r, int step)
@@ -395,11 +610,11 @@ static void number(const char *name, const char *unit, const char *what, int *v,
     int now = *v ? *v : r->stock;
     if (!r->ok)
         return;
-    draw_text(Ui.c, Ui.left, Ui.y + 3, 14 | BOLD, WHITE, LEFT, 0, name);
+    draw_text(Ui.c, Ui.left, Ui.y + 3, 14 | BOLD, Skin.text, LEFT, 0, name);
     if (ui_slider(Ui.left + 170, Ui.y, Ui.width - 300, &now, r->lo, r->hi, step))
         *v = now == r->stock ? 0 : now;
-    draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 3, 14 | BOLD, *v ? AMBER : TEAL, RIGHT, 0, f("%d %s", now, unit));
-    Ui.y += 40 + draw_words(Ui.c, Ui.left + 170, Ui.y + 27, Ui.width - 170, 13, SOFT, what, TRUE);
+    draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 3, 14 | BOLD, *v ? Skin.warn : Skin.accent, RIGHT, 0, f(r->rel && now ? "%+d %s" : "%d %s", now, unit));
+    Ui.y += 40 + draw_words(Ui.c, Ui.left + 170, Ui.y + 27, Ui.width - 170, 13, Skin.dim, what, TRUE);
 }
 
 static void fan_editor(void)
@@ -408,23 +623,23 @@ static void fan_editor(void)
     CARD *c = THE_CARD;
     int i, id;
 
-    draw_box(Ui.c, x, y, w, h, 6, 0x500a0422, 0x500a0422);
+    draw_box(Ui.c, x, y, w, h, 6, Skin.page, Skin.page);
     for (i = 0; i <= 100; i += 25)
     {
-        draw_line(Ui.c, x, y + h - h * i / 100, x + w, y + h - h * i / 100, 1, 0x28d6c4ff);
-        draw_text(Ui.c, x - 8, y + h - h * i / 100 - 9, 13, SOFT, RIGHT, 0, f("%d%%", i));
+        draw_line(Ui.c, x, y + h - h * i / 100, x + w, y + h - h * i / 100, 1, TINT(Skin.text, 40));
+        draw_text(Ui.c, x - 8, y + h - h * i / 100 - 9, 13, Skin.dim, RIGHT, 0, f("%d%%", i));
     }
 #define FX(t) (x + w * ((t) - 20) / 90.0f)
 #define FY(p) (y + h - h * (p) / 100.0f)
     for (i = 30; i <= 110; i += 20)
-        draw_text(Ui.c, FX(i), y + h + 6, 13, SOFT, CENTER, 0, f("%d " DEG, i));
+        draw_text(Ui.c, FX(i), y + h + 6, 13, Skin.dim, CENTER, 0, f("%d " DEG, i));
     if (HAVE(c->r.hotspot))
-        draw_line(Ui.c, FX((float)c->r.hotspot), y, FX((float)c->r.hotspot), y + h, 1.5f, 0xa0ff9fce);
+        draw_line(Ui.c, FX((float)c->r.hotspot), y, FX((float)c->r.hotspot), y + h, 1.5f, TINT(Skin.heading, 160));
     for (i = 0; i <= Draft.fan_n; i++)
     {
         float x0 = i ? FX(Draft.fan[i - 1][0]) : x, y0 = FY(Draft.fan[max(i - 1, 0)][1]);
         float x1 = i < Draft.fan_n ? FX(Draft.fan[i][0]) : x + w, y1 = FY(Draft.fan[min(i, Draft.fan_n - 1)][1]);
-        draw_line(Ui.c, x0, y0, x1, y1, 2.5f, TEAL);
+        draw_line(Ui.c, x0, y0, x1, y1, 2.5f, Skin.accent);
     }
     for (i = 0; i < Draft.fan_n; i++)
     {
@@ -454,10 +669,11 @@ static void fan_editor(void)
             Ui.changed = TRUE;
         }
         if (on || Ui.hot == id)
-            draw_glow(Ui.c, FX(p[0]) - 8, FY(p[1]) - 8, 16, 16, 8, 9, 0x80ffffff);
-        draw_box(Ui.c, FX(p[0]) - 8, FY(p[1]) - 8, 16, 16, 8, 0xffffffff, 0xffcfc4ee);
+            draw_glow(Ui.c, FX(p[0]) - 8, FY(p[1]) - 8, 16, 16, 8, 9, TINT(Skin.accent, 128));
+        draw_box(Ui.c, FX(p[0]) - 8, FY(p[1]) - 8, 16, 16, 8, Skin.accent, Skin.accent);
+        draw_box(Ui.c, FX(p[0]) - 5, FY(p[1]) - 5, 10, 10, 5, Skin.on_accent, Skin.on_accent);
         if (on)
-            draw_text(Ui.c, max(x + 45, min(x + w - 45, FX(p[0]))), max(y + 2, FY(p[1]) - 32), 13 | BOLD, WHITE, CENTER, 0, f("%d " DEG ", %d %%", p[0], p[1]));
+            draw_text(Ui.c, max(x + 45, min(x + w - 45, FX(p[0]))), max(y + 2, FY(p[1]) - 32), 13 | BOLD, Skin.text, CENTER, 0, f("%d " DEG ", %d %%", p[0], p[1]));
     }
     Ui.y += h + 34;
 }
@@ -478,7 +694,10 @@ static void tuning(void)
     if (!card_tunable(c, &no))
     {
         if (c)
-            ui_note("Nothing to tune on this card", no, VIOLET);
+        {
+            ui_note("Nothing to tune on this card", no, Skin.info);
+            slot_and_memory(c);
+        }
         else
             no_card();
         return;
@@ -497,36 +716,36 @@ static void tuning(void)
             Draft = Taken;
     }
 
-    ui_words("Nothing you try stays by accident: new settings go back by themselves unless you press Keep, and after a crash the card starts as it came.", SOFT);
+    ui_words("Nothing you try stays by accident: new settings go back by themselves unless you press Keep, and after a crash the card starts as it came.", Skin.dim);
     Ui.y += 14;
     if (e->trouble)
-        ui_note("The card isn't back to normal yet", "Overpaw tries again every second. If this doesn't go away, restart the PC: that always puts the card back.", PINK);
+        ui_note("The card isn't back to normal yet", "Overpaw tries again every second. If this doesn't go away, restart the PC: that always puts the card back.", Skin.bad);
     if (e->saved.held_back)
-        ui_note("Your own settings are switched off for now", "Last time ended in a crash, a freeze or a power cut while they were on. They are still saved: press \"My saved ones\" to look at them again.", AMBER);
+        ui_note("Your own settings are switched off for now", "Last time ended in a crash, a freeze or a power cut while they were on. They are still saved: press \"My saved ones\" to look at them again.", Skin.warn);
     if (Test.on)
         test_running();
     else if (Test.trying && Test.result[0])
         ui_note(Test.good ? "All good" : "Too much for this card", Test.good ? "The test passed. Press Keep below if you want to stay with these." :
-                f("%s The old ones are back. Take a small step down and try again.", Test.result), Test.good ? TEAL : PINK);
+                f("%s The old ones are back. Take a small step down and try again.", Test.result), Test.good ? Skin.accent : Skin.bad);
     if (e->note[0] && !Test.trying)
-        ui_note("Good to know", e->note, TEAL);
+        ui_note("Good to know", e->note, Skin.accent);
 
     Ui.enabled = !Test.on && !e->in_game && !e->trouble;
-    number("GPU clock", "MHz", "The highest speed. Faster is more frames, until it isn't stable any more.", &Draft.core_max, &e->limits.core, 5);
+    number("GPU clock", "MHz", e->limits.core.rel ? "Added to the card's own speed. More is more frames, until it isn't stable any more." : "The highest speed. Faster is more frames, until it isn't stable any more.", &Draft.core_max, &e->limits.core, 5);
     number("Memory clock", "MHz", "Many cards don't like this one. Go in small steps.", &Draft.mem_max, &e->limits.mem, 2);
-    number("Power limit", "W", "Lower is cooler and quieter. Higher lets it stay fast for longer.", &Draft.power, &e->limits.power, 1);
+    number("Power limit", e->limits.power.rel ? "%" : "W", "Lower is cooler and quieter. Higher lets it stay fast for longer.", &Draft.power, &e->limits.power, 1);
     if (e->limits.volt)
     {
         int v = -Draft.volt;
-        draw_text(Ui.c, Ui.left, Ui.y + 3, 14 | BOLD, WHITE, LEFT, 0, "Undervolt");
+        draw_text(Ui.c, Ui.left, Ui.y + 3, 14 | BOLD, Skin.text, LEFT, 0, "Undervolt");
         if (ui_slider(Ui.left + 170, Ui.y, Ui.width - 300, &v, 0, -VOLT_LOWEST, 5))
             Draft.volt = -v;
-        draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 3, 14 | BOLD, v ? AMBER : TEAL, RIGHT, 0, v ? f("-%d mV", v) : "0 mV");
-        Ui.y += 40 + draw_words(Ui.c, Ui.left + 170, Ui.y + 27, Ui.width - 170, 13, SOFT, "Cooler, often faster too. More voltage isn't offered: it wears the card out.", TRUE);
+        draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 3, 14 | BOLD, v ? Skin.warn : Skin.accent, RIGHT, 0, v ? f("-%d mV", v) : "0 mV");
+        Ui.y += 40 + draw_words(Ui.c, Ui.left + 170, Ui.y + 27, Ui.width - 170, 13, Skin.dim, "Cooler, often faster too. More voltage isn't offered: it wears the card out.", TRUE);
     }
     if (e->limits.level)
     {
-        draw_text(Ui.c, Ui.left, Ui.y + 8, 14 | BOLD, WHITE, LEFT, 0, "Speed");
+        draw_text(Ui.c, Ui.left, Ui.y + 8, 14 | BOLD, Skin.text, LEFT, 0, "Speed");
         got = ui_choice(Ui.left + 170, Ui.y, levels, 3, Draft.level);
         if (got >= 0)
             Draft.level = got;
@@ -534,7 +753,7 @@ static void tuning(void)
     }
     if (e->limits.fan)
     {
-        draw_text(Ui.c, Ui.left, Ui.y + 8, 14 | BOLD, WHITE, LEFT, 0, "Fan");
+        draw_text(Ui.c, Ui.left, Ui.y + 8, 14 | BOLD, Skin.text, LEFT, 0, "Fan");
         got = ui_choice(Ui.left + 170, Ui.y, fans, 2, Draft.fan_n != 0);
         if (got == 0)
             Draft.fan_n = 0;
@@ -548,27 +767,30 @@ static void tuning(void)
             fan_editor();
     }
 
+    slot_and_memory(c);
+
     same = settings_same(&Draft, &e->now);
     ready = Ui.enabled && !same && settings_check(&Draft, &e->limits, why, sizeof(why));
     if (why[0])
     {
-        ui_words(why, AMBER);
+        ui_words(why, Skin.warn);
         Ui.y += 8;
     }
     {
         float x = Ui.left;
         BOOL all = Ui.enabled;
         Ui.enabled = ready;
-        if (ui_button(x, Ui.y, 158, "Try and test it", MAIN))
+        /* The test needs a 3D driver of our own; until then only the pretend card can do it. */
+        if (c->pretend && ui_button(x, Ui.y, 158, "Try and test it", MAIN))
         {
             Tried = TRUE;
             test_start(60, &Draft);
         }
-        if (ui_button(x += 166, Ui.y, 158, "Try for 30 seconds", PLAIN))
+        if (ui_button(c->pretend ? x += 166 : x, Ui.y, 158, "Try for 30 seconds", c->pretend ? PLAIN : MAIN))
         {
             Tried = TRUE;
             Test.result[0] = 0;
-            if (!engine_try(e, &Draft, 30))
+            if (!tune_try(c, &Draft, 30))
                 say("%s", e->error);
         }
         Ui.enabled = all && !same;
@@ -583,7 +805,7 @@ static void tuning(void)
         {
             Tried = FALSE;
             Test.result[0] = 0;
-            say(engine_stock(e) ? "The card runs as it came." : "%s", e->error);
+            say(tune_stock(c) ? "The card runs as it came." : "%s", e->error);
         }
         Ui.enabled = all && e->saved.there && !settings_same(&e->saved.s, &Draft);
         if (x + 118 + 126 <= Ui.left + Ui.width)
@@ -596,14 +818,24 @@ static void tuning(void)
         Ui.y += 56;
     }
 
+    {
+        int on = e->saved.at_start;
+        BOOL all = Ui.enabled;
+        Ui.enabled = all && e->saved.there && !e->pending;
+        if (row_switch("Set on boot", e->saved.there ? "The settings you kept come back at every start of the PC. After a crash the fast ones wait until you say so; those that only make the card calmer stay." :
+                       "Off until you turn it on. Keep some settings first, then they can come back at every start of the PC.", &on, FALSE))
+            say(tune_at_start(c, on) ? on ? "On. Your settings come back at every start." : "Off. The card starts as it came." : "%s", e->error);
+        Ui.enabled = all;
+    }
+
     ui_heading("Saved sets");
     for (i = 0; i < SetCount; i++)
     {
         const SETTINGS *s = &Sets[i].s;
-        draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, WHITE, LEFT, Ui.width - 210, Sets[i].name);
-        draw_text(Ui.c, Ui.left, Ui.y + 19, 13, SOFT, LEFT, Ui.width - 210,
-                  f("%s%s%s%s%s", s->core_max ? f("GPU %d MHz  ", s->core_max) : "", s->mem_max ? f("memory %d MHz  ", s->mem_max) : "",
-                    s->power ? f("%d W  ", s->power) : "", s->volt ? f("%d mV  ", s->volt) : "", s->fan_n ? "own fan curve" : ""));
+        draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, Ui.width - 210, Sets[i].name);
+        draw_text(Ui.c, Ui.left, Ui.y + 19, 13, Skin.dim, LEFT, Ui.width - 210,
+                  f("%s%s%s%s%s", s->core_max ? f(e->limits.core.rel ? "GPU %+d MHz  " : "GPU %d MHz  ", s->core_max) : "", s->mem_max ? f(e->limits.mem.rel ? "memory %+d MHz  " : "memory %d MHz  ", s->mem_max) : "",
+                    s->power ? f(e->limits.power.rel ? "%+d %% power  " : "%d W  ", s->power) : "", s->volt ? f("%d mV  ", s->volt) : "", f("%s%s%s", s->fan_n ? "own fan curve  " : "", s->awake ? "no idle power saving  " : "", s->link ? "PCIe Gen 3" : "")));
         if (ui_button(Ui.left + Ui.width - 190, Ui.y, 90, "Look", PLAIN))
             Draft = *s;
         if (ui_button(Ui.left + Ui.width - 92, Ui.y, 92, "Delete", PLAIN))
@@ -619,14 +851,14 @@ static void tuning(void)
         BOOL all = Ui.enabled, kept = !e->pending && !settings_stock(&e->now);
         int id;
         if (!kept)
-            ui_words("Keep some settings of your own first, then you can save them under a name here.", SOFT);
+            ui_words("Keep some settings of your own first, then you can save them under a name here.", Skin.dim);
         else
         {
             ui_hit(Ui.left, Ui.y, 260, 36, &id);
             Ui.typing = Ui.focus == id;
-            draw_box(Ui.c, Ui.left, Ui.y, 260, 36, 11, 0x900a0422, 0x900a0422);
-            draw_edge(Ui.c, Ui.left, Ui.y, 260, 36, 11, 1.4f, Ui.typing ? TEAL : 0x8cd6c4ff);
-            draw_text(Ui.c, Ui.left + 14, Ui.y + 8, 14, SetName[0] ? WHITE : SOFT, LEFT, 236,
+            draw_box(Ui.c, Ui.left, Ui.y, 260, 36, 8, Skin.page, Skin.page);
+            draw_edge(Ui.c, Ui.left, Ui.y, 260, 36, 8, 1.4f, Ui.typing ? Skin.accent : Skin.line);
+            draw_text(Ui.c, Ui.left + 14, Ui.y + 8, 14, SetName[0] ? Skin.text : Skin.dim, LEFT, 236,
                       SetName[0] || Ui.typing ? f("%s%s", SetName, Ui.typing ? "|" : "") : "A name, such as Quiet evening");
             Ui.enabled = all && SetName[0];
             if (ui_button(Ui.left + 270, Ui.y, 150, "Save this set", MAIN) && sets_add(SetName, &e->now))
@@ -668,19 +900,19 @@ static void testing(void)
     int got;
 
     switcher();
-    if (!card_tunable(c, &no))
+    if (!card_tunable(c, &no) || !c->pretend)
     {
         if (c)
-            ui_note("No test for this card yet", "The test has to work the card hard through a 3D driver, and PawOS doesn't have one yet.", VIOLET);
+            ui_note("No test for this card yet", "The test has to work the card hard through a 3D driver, and PawOS doesn't have one yet.", Skin.info);
         else
             no_card();
         return;
     }
     ui_words("Works the card as hard as it can and compares every answer. Wrong answers mean the settings are too much, long before a game would crash. "
-             "It stops by itself 3 degrees below the card's limit.", SOFT);
+             "It stops by itself 3 degrees below the card's limit.", Skin.dim);
     Ui.y += 18;
     if (c->pretend)
-        ui_note("This is a rehearsal", "The pretend card only plays along. The real test needs PawOS's 3D driver.", AMBER);
+        ui_note("This is a rehearsal", "The pretend card only plays along. The real test needs PawOS's 3D driver.", Skin.warn);
     if (Test.on)
         test_running();
     else
@@ -696,7 +928,7 @@ static void testing(void)
         Ui.y += 60;
     }
     if (!Test.on && Test.result[0])
-        ui_note(Test.good ? "All good" : "Not this time", f("%s Hottest: %.0f " DEG ".", Test.result, Test.hottest), Test.good ? TEAL : PINK);
+        ui_note(Test.good ? "All good" : "Not this time", f("%s Hottest: %.0f " DEG ".", Test.result, Test.hottest), Test.good ? Skin.accent : Skin.bad);
     big(Ui.left, M_TEMP);
     big(Ui.left + Ui.width / 4, M_POWER);
     big(Ui.left + Ui.width / 2, M_CORE);
@@ -706,12 +938,125 @@ static void testing(void)
 
 /* ---- Graphics ---- */
 
+/* What NVIDIA's own driver can do to a picture. It does it by itself, so these work today. */
+static void nvidia_rules(void)
+{
+    const char *bad = rules_trouble();
+    int i, k, got;
+
+    ui_heading("NVIDIA's own settings");
+    ui_words("They count for every game and start with the next one you open. A game with a profile of its own in NVIDIA's list keeps that.", Skin.dim);
+    Ui.y += 8;
+    if (bad)
+        ui_note("That didn't work", bad, Skin.bad);
+    for (i = 0; i < RULE_COUNT; i++)
+    {
+        const RULE *r = &Rules[i];
+        UINT now = rule_now(i);
+        draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, 0, r->name);
+        Ui.y += 20;
+        ui_words(r->what, Skin.dim);
+        Ui.y += 6;
+        if (r->n)
+        {
+            for (k = 0; k < r->n && r->values[k] != now; k++)
+                ;
+            got = ui_choice(Ui.left, Ui.y, r->names, r->n, k < r->n ? k : -1);
+            if (k == r->n)
+                draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 8, 13, Skin.dim, RIGHT, 0, "set by another program");
+            if (got >= 0)
+                rule_set(i, r->values[got]);
+            Ui.y += 54;
+        }
+        else
+        {
+            int v = now ? (int)now : r->hi;
+            if (ui_slider(Ui.left, Ui.y, Ui.width - 120, &v, r->lo, r->hi, 5))
+                rule_set(i, v >= r->hi ? 0 : (UINT)v);
+            draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 3, 14 | BOLD, Skin.accent, RIGHT, 0, now ? f("%u FPS", now) : "none");
+            Ui.y += 44;
+        }
+    }
+    if (ui_button(Ui.left, Ui.y, ui_button_width("All back to normal"), "All back to normal", PLAIN))
+    {
+        rules_normal();
+        say("NVIDIA's settings are as they came with the driver.");
+    }
+    Ui.y += 60;
+    ui_heading("For every kind of card");
+}
+
+static void amd_tweaks(void)
+{
+    const char *bad = tweaks_trouble();
+    int i, k, got;
+
+    ui_heading("AMD's own settings");
+    ui_words("They count for every game and for all of AMD's cards in this PC. Some switch others off: Chill and Anti-Lag don't go together.", Skin.dim);
+    Ui.y += 8;
+    if (bad)
+        ui_note("That didn't work", bad, Skin.bad);
+    for (i = 0; i < TWEAK_COUNT; i++)
+    {
+        const TWEAK *w = &Tweaks[i];
+        TWEAKNOW t = tweak_now(i);
+        UINT v = w->values[1] == TWEAK_ON ? t.v & TWEAK_ON : t.v;
+        if (!t.there)
+            continue;
+        draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, 0, w->name);
+        Ui.y += 20;
+        ui_words(w->what, Skin.dim);
+        Ui.y += 6;
+        for (k = 0; k < w->n && w->values[k] != v; k++)
+            ;
+        got = ui_choice(Ui.left, Ui.y, w->names, w->n, k < w->n ? k : -1);
+        if (k == w->n)
+            draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 8, 13, Skin.dim, RIGHT, 0, "set by another program");
+        if (got >= 0)
+            tweak_set(i, w->values[1] == TWEAK_ON ? w->values[got] | (t.v & ~TWEAK_ON) : w->values[got]);
+        Ui.y += 54;
+        if (w->number && t.hi && (t.v & TWEAK_ON))
+        {
+            int a = t.v & 4095, b = t.v >> 12 & 4095;
+            BOOL moved = ui_slider(Ui.left + 130, Ui.y, Ui.width - 250, &a, t.lo, t.hi, t.step);
+            draw_text(Ui.c, Ui.left, Ui.y + 3, 13, Skin.dim, LEFT, 0, w->number);
+            draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 3, 14 | BOLD, Skin.accent, RIGHT, 0, f("%d %s", a, w->unit));
+            Ui.y += 38;
+            if (w->number2)
+            {
+                if (moved)
+                    b = max(a, b);
+                if (ui_slider(Ui.left + 130, Ui.y, Ui.width - 250, &b, t.lo, t.hi, t.step))
+                    a = min(a, b), moved = TRUE;
+                draw_text(Ui.c, Ui.left, Ui.y + 3, 13, Skin.dim, LEFT, 0, w->number2);
+                draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 3, 14 | BOLD, Skin.accent, RIGHT, 0, f("%d %s", b, w->unit));
+                Ui.y += 38;
+            }
+            if (moved)
+                tweak_set(i, TWEAK_ON | a | (w->number2 ? b << 12 : 0));
+            Ui.y += 8;
+        }
+    }
+    if (ui_button(Ui.left, Ui.y, ui_button_width("All back to normal"), "All back to normal", PLAIN))
+    {
+        tweaks_normal();
+        say("AMD's settings are as they came with the driver.");
+    }
+    Ui.y += 60;
+    ui_heading("For every kind of card");
+}
+
 static void graphics(void)
 {
-    ui_note("Saved now, working later", "These need a 3D driver, and PawOS is still growing one. What you choose is kept, and starts to work when the driver can do it.", AMBER);
+    const CARD *c = THE_CARD;
+    if (c && c->maker && c->vendor == VENDOR_NVIDIA && rules_there())
+        nvidia_rules();
+    if (c && c->maker && c->vendor == VENDOR_AMD && tweaks_there())
+        amd_tweaks();
+    ui_note("Saved now, working later", "These need a 3D driver, and PawOS is still growing one. What you choose is kept, and starts to work when the driver can do it.", Skin.warn);
     if (looks_rows(&Looks))
         settings_save();
-    ui_words("Smooth in-between frames aren't here: they need a 3D driver first, and an open way to make them.", SOFT);
+    ui_words("Smooth in-between frames aren't here: they need a 3D driver first, and an open way to make them.", Skin.dim);
     Ui.y += 10;
 }
 
@@ -743,7 +1088,7 @@ static void display(void)
         Ui.y += 54;
     }
     if (!ModeCount)
-        ui_words("The screen's driver doesn't list any sizes.", SOFT);
+        ui_words("The screen's driver doesn't list any sizes.", Skin.dim);
 
     ui_heading("Refresh rate");
     for (i = 0, n = 0, now = 0; i < ModeCount && n < 12; i++)
@@ -771,7 +1116,7 @@ static void display(void)
     ui_heading("With a graphics driver");
     got = row_switch("Adaptive Sync", "The screen waits for each frame, so nothing tears or stutters. Needs a screen that can do it.", &Options.adaptive, TRUE);
     got |= row_switch("10-bit color", "Smoother skies and shadows on screens that can show it.", &Options.tenbit, TRUE);
-    draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, WHITE, LEFT, 0, "Scaling");
+    draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, 0, "Scaling");
     waits(Ui.left + Ui.width, Ui.y);
     Ui.y += 26;
     i = ui_choice(Ui.left, Ui.y, scaling, 3, Options.scaling);
@@ -787,7 +1132,7 @@ static void display(void)
 static void capture(void)
 {
     ui_heading("Screenshots");
-    ui_words("Ctrl+Shift+S takes one at any time while Overpaw runs. They go to Pictures, folder Overpaw.", SOFT);
+    ui_words("Ctrl+Shift+S takes one at any time while Overpaw runs. They go to Pictures, folder Overpaw.", Skin.dim);
     Ui.y += 10;
     if (ui_button(Ui.left, Ui.y, 170, "Take one now", MAIN))
         PostMessageW(Window, WM_HOTKEY, 2, 0);
@@ -810,7 +1155,7 @@ static void capture(void)
     Ui.y += 10;
     ui_heading("Video");
     ui_note("Recording, instant replay and streaming aren't in yet",
-            "The card has a part that turns pictures into video without slowing the game down. PawOS can use it once its graphics driver runs.", AMBER);
+            "The card has a part that turns pictures into video without slowing the game down. PawOS can use it once its graphics driver runs.", Skin.warn);
 }
 
 /* ---- Settings ---- */
@@ -818,7 +1163,7 @@ static void capture(void)
 static void options(void)
 {
     static char cpu[128], ram[128], adapter[128], driver[128];
-    const char *rows[7][2];
+    const char *rows[12][2];
     int i, n = 0;
 
     if (!cpu[0])
@@ -832,8 +1177,8 @@ static void options(void)
     rows[n][0] = "Ctrl+Shift+S", rows[n++][1] = "Screenshot";
     for (i = 0; i < n; i++, Ui.y += 26)
     {
-        draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, TEAL, LEFT, 0, rows[i][0]);
-        draw_text(Ui.c, Ui.left + 160, Ui.y, 14, WHITE, LEFT, Ui.width - 160, rows[i][1]);
+        draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.accent, LEFT, 0, rows[i][0]);
+        draw_text(Ui.c, Ui.left + 160, Ui.y, 14, Skin.text, LEFT, Ui.width - 160, rows[i][1]);
     }
     Ui.y += 18;
 
@@ -842,15 +1187,18 @@ static void options(void)
     rows[n][0] = "Processor", rows[n++][1] = cpu;
     rows[n][0] = "Memory", rows[n++][1] = ram;
     rows[n][0] = "Screen driver", rows[n++][1] = f("%s (%s)", adapter, driver);
-    rows[n][0] = "Graphics card", rows[n++][1] = CardNow < 0 ? "No AMD or NVIDIA driver answers yet" : Cards[CardNow].name;
+    if (!FoundCount)
+        rows[n][0] = "Graphics card", rows[n++][1] = CardNow < 0 ? "No AMD or NVIDIA card found" : Cards[CardNow].name;
+    for (i = 0; i < FoundCount && i < 4; i++)
+        rows[n][0] = i ? "" : "Graphics card", rows[n++][1] = f("%s: %s", Found[i].name, driver_words(&Found[i]));
     rows[n][0] = "Overpaw", rows[n++][1] = VERSION " by Rune Paw";
     for (i = 0; i < n; i++, Ui.y += 26)
     {
-        draw_text(Ui.c, Ui.left, Ui.y, 14, SOFT, LEFT, 0, rows[i][0]);
-        draw_text(Ui.c, Ui.left + 160, Ui.y, 14 | BOLD, WHITE, LEFT, Ui.width - 160, rows[i][1]);
+        draw_text(Ui.c, Ui.left, Ui.y, 14, Skin.dim, LEFT, 0, rows[i][0]);
+        draw_text(Ui.c, Ui.left + 160, Ui.y, 14 | BOLD, Skin.text, LEFT, Ui.width - 160, rows[i][1]);
     }
     Ui.y += 18;
-    ui_words("No ads, no account, no counting what you do. Overpaw never goes online.", TEAL);
+    ui_words("No ads, no account, no counting what you do. Overpaw never goes online.", Skin.accent);
     Ui.y += 10;
 }
 
@@ -868,14 +1216,14 @@ void overlay_draw(CANVAS *c)
     float x = 14;
     int i;
     for (i = 0; i < c->w * c->h; i++)
-        c->px[i] = 0x170b38;
+        c->px[i] = Skin.face & 0xffffff;
     for (i = 0; i < ARRAYSIZE(show); i++)
     {
         const char *v = value(show[i].m);
         if (!v[0])
             continue;
-        x += draw_text(c, x, 5, 13, SOFT, LEFT, 0, show[i].name) + 5;
-        x += draw_text(c, x, 5, 13 | BOLD, Metrics[show[i].m].col, LEFT, 0, f("%s %s", v, Metrics[show[i].m].unit)) + 16;
+        x += draw_text(c, x, 5, 13, Skin.dim, LEFT, 0, show[i].name) + 5;
+        x += draw_text(c, x, 5, 13 | BOLD, *Metrics[show[i].m].col, LEFT, 0, f("%s %s", v, Metrics[show[i].m].unit)) + 16;
     }
     c->clip.right = (int)(x * c->s); /* how wide the strip has to be */
 }

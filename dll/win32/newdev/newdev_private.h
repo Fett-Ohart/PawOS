@@ -30,6 +30,7 @@ typedef struct _DEVINSTDATA
 {
 	HFONT hTitleFont;
 	BOOL bUpdate;
+	BOOL bQuiet; /* The caller tells the user itself */
 	PBYTE buffer;
 	DWORD requiredSize;
 	DWORD regDataType;
@@ -44,7 +45,44 @@ typedef struct _DEVINSTDATA
 #define WM_SEARCH_FINISHED  (WM_USER + 10)
 #define WM_INSTALL_FINISHED (WM_USER + 11)
 
+/* notice.c */
+
+VOID
+ShowDeviceNotice(
+    _In_ PDEVINSTDATA DevInstData);
+
+VOID
+ShowStepInNotice(
+    _In_ PDEVINSTDATA DevInstData);
+
+/* stepin.c */
+
+VOID
+CheckNewDriver(
+    _In_ PDEVINSTDATA Data);
+
+BOOL
+MayInstallTheirs(
+    _In_ PDEVINSTDATA Data,
+    _In_ BOOL Force);
+
+VOID
+ForgetChoice(
+    _In_ PDEVINSTDATA Data);
+
 /* newdev.c */
+
+BOOL
+SetFailedInstall(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DevInfoData OPTIONAL,
+    IN BOOLEAN Set);
+
+BOOL
+SearchDriver(
+    IN PDEVINSTDATA DevInstData,
+    IN LPCWSTR Directory OPTIONAL,
+    IN LPCWSTR InfFile OPTIONAL);
 
 BOOL
 ScanFoldersForDriver(
@@ -56,6 +94,18 @@ PrepareFoldersToScan(
 	IN BOOL IncludeRemovableDevices,
 	IN BOOL IncludeCustomPath,
 	IN HWND hwndCombo OPTIONAL);
+
+BOOL
+PrepareCurrentDriver(
+	IN PDEVINSTDATA DevInstData);
+
+BOOL
+RunInstall(
+	IN PDEVINSTDATA DevInstData);
+
+BOOL
+InstallPreparedDriver(
+	IN PDEVINSTDATA DevInstData);
 
 BOOL
 InstallCurrentDriver(

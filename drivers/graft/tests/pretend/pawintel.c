@@ -51,7 +51,7 @@ struct PawIntel {
     uint64_t lines;
     QEMUTimer *clock;
     int64_t frame_start;
-    QemuConsole *con;
+    QemuConsole *con[2]; /* the built-in screen and HDMI. In QEMU's monitor: screendump FILE intel 1 */
     uint8_t edid[128];
     uint32_t edid_at, edid_left;
     PawPanel panel;
@@ -137,7 +137,7 @@ static const MemoryRegionOps window_ops = {
 typedef struct { uint32_t base, group, shift; } Engine;
 static const Engine engines[] = { { 0x2000, 0, 0 }, { 0x22000, 0, 16 }, { 0x12000, 1, 0 }, { 0x1a000, 3, 0 } };
 
-typedef struct { PawIntel *g; const Engine *e; uint64_t pml4; uint32_t *regs; } Work;
+typedef struct { PawIntel *g; const Engine *e; uint64_t pml4; uint32_t *regs; uint64_t ring; } Work;
 
 static bool own_page(Work *j, uint64_t a, uint64_t *bus) /* through the four floors of a program's own page table */
 {
@@ -172,9 +172,10 @@ static uint64_t ticks(void) { return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) * 12 
 static bool orders(Work *j, uint64_t at, uint64_t end, uint32_t size, bool own, int deep)
 {
     PawIntel *g = j->g;
-    uint32_t base = at & ~(uint64_t)(size - 1), n = 0;
+    uint64_t base = size ? j->ring : 0; /* a ring needn't start at a multiple of its size */
+    uint32_t n = 0;
     int fuel = 1 << 20;
-#define W(i) word(j, size ? base + ((at + (i) * 4) & (size - 1)) : at + (i) * 4, own)
+#define W(i) word(j, size ? base + ((at + (i) * 4 - base) & (size - 1)) : at + (i) * 4, own)
     while (fuel-- && (!size || at != end)) {
         uint32_t c = W(0), k;
         if (g->log) fprintf(g->log, "%*sX %05x %08" PRIx64 " %08x %08x %08x %08x\n", deep * 2, "", j->e->base, at, c, W(1), W(2), W(3));
@@ -200,7 +201,10 @@ static bool orders(Work *j, uint64_t at, uint64_t end, uint32_t size, bool own, 
                 }
                 if (c & 1 << 8) happened(g, GT_IRQ(j->e->group), 1u << (j->e->shift + 4));
                 break;
-            case 0x31: if (deep < 3) orders(j, W(1) | (uint64_t)W(2) << 32, 0, 0, (c & 1 << 8) && j->pml4, deep + 1); break;
+            case 0x31: /* another list. From a list it is a jump that never comes back, except when bit 22 asks for a visit */
+                if (deep && !(c & 1 << 22)) { at = W(1) | (uint64_t)W(2) << 32; own = (c & 1 << 8) && j->pml4; continue; }
+                if (deep < 3) orders(j, W(1) | (uint64_t)W(2) << 32, 0, 0, (c & 1 << 8) && j->pml4, deep + 1);
+                break;
             }
         } else if (c >> 29 == 3 && (c & 0xffff0000) == 0x7a000000) { /* the 3D engine's flush */
             uint32_t f = W(1);
@@ -218,7 +222,7 @@ static bool orders(Work *j, uint64_t at, uint64_t end, uint32_t size, bool own, 
             n = (c & 0xff) + 2;
         }
         at += n * 4;
-        if (size) at = base + (at & (size - 1));
+        if (size) at = base + ((at - base) & (size - 1));
     }
 #undef W
     return true;
@@ -248,6 +252,7 @@ static void run(PawIntel *g, const Engine *e, uint32_t desc, uint32_t id)
     if (g->log) fprintf(g->log, "RUN %05x desc %08x head %x tail %x start %x ctl %x tables %" PRIx64 "\n", e->base, desc, head, tail, start, ctl, j.pml4);
     if (ctl & 1) {
         uint32_t size = (ctl & 0x1ff000) + 4096;
+        j.ring = start;
         orders(&j, start + head, start + tail, size, false, 0);
         v = cpu_to_le32(tail);
         copy(g, image + 5 * 4, &v, 4, true);
@@ -362,6 +367,7 @@ static void reg_write(PawIntel *g, uint32_t a, uint32_t v)
     }
     switch (a) {
     case MASTER: put(g, a, v & 0x80000000); ring_bell(g); return;
+    case 0xc4030: v = (v & ~0x03030303u) | (get(g, a) & ~v & 0x03030303); put(g, a, v); return; /* which cable moved, and whom to tell */
     case GT_IRQ(0) + 8: case GT_IRQ(1) + 8: case GT_IRQ(2) + 8: case GT_IRQ(3) + 8:
     case PIPE_IRQ(0) + 8: case PIPE_IRQ(1) + 8: case PIPE_IRQ(2) + 8:
     case PORT_IRQ + 8: case MISC_IRQ + 8: case PCU_IRQ + 8: case PCH_IRQ + 8: put(g, a, old & ~v); return;
@@ -409,7 +415,7 @@ static uint64_t pawintel_read(void *o, hwaddr a, unsigned size)
     if (a >= GGTT) return ldn_le_p(g->r + a, size);
     if (size == 8) v = reg_read(g, a) | (uint64_t)reg_read(g, a + 4) << 32;
     else v = reg_read(g, a & ~3u) >> (a & 3) * 8 & MAKE_64BIT_MASK(0, size * 8);
-    if (g->log && g->lines++ < 4000000) fprintf(g->log, "R %06x %08x\n", (unsigned)a, (unsigned)v);
+    if (g->log && g->lines++ < 4000000) fprintf(g->log, "%.2f R %06x %08x\n", qemu_clock_get_ns(QEMU_CLOCK_REALTIME) / 1e6, (unsigned)a, (unsigned)v);
     return v;
 }
 static void pawintel_write(void *o, hwaddr a, uint64_t v, unsigned size)
@@ -417,7 +423,7 @@ static void pawintel_write(void *o, hwaddr a, uint64_t v, unsigned size)
     PawIntel *g = o;
 
     if (a >= GGTT) { stn_le_p(g->r + a, size, v); return; }
-    if (g->log && g->lines++ < 4000000) fprintf(g->log, "W %06x %08x\n", (unsigned)a, (unsigned)v);
+    if (g->log && g->lines++ < 4000000) fprintf(g->log, "%.2f W %06x %08x\n", qemu_clock_get_ns(QEMU_CLOCK_REALTIME) / 1e6, (unsigned)a, (unsigned)v);
     if (size == 8) { reg_write(g, a, v); reg_write(g, a + 4, v >> 32); }
     else if (size == 4) reg_write(g, a, v);
     else reg_write(g, a & ~3u, deposit32(get(g, a & ~3u), (a & 3) * 8, size * 8, v));
@@ -451,21 +457,26 @@ static void frame(void *o) /* 60 times a second */
 static void show(void *o)
 {
     PawIntel *g = o;
-    DisplaySurface *s = qemu_console_surface(g->con);
-    int p, y, w, h;
+    int c, p, y, w, h;
 
-    for (p = 0; p < PIPES && !(pipe_on(g, p) && (get(g, 0x70180 + p * 0x1000) & 0x80000000)); p++) ;
-    if (p == PIPES) {
-        qemu_console_resize(g->con, 640, 480);
-        s = qemu_console_surface(g->con);
-        memset(surface_data(s), 0, surface_stride(s) * surface_height(s));
-    } else {
-        uint32_t b = p * 0x1000, size = get(g, 0x70190 + b), surf = get(g, 0x701ac + b) & ~0xfffu, stride = (get(g, 0x70188 + b) & 0x3ff) * 64;
-        w = (size & 0x1fff) + 1; h = (size >> 16 & 0x1fff) + 1;
-        if (surface_width(s) != w || surface_height(s) != h) { qemu_console_resize(g->con, w, h); s = qemu_console_surface(g->con); }
-        for (y = 0; y < h; y++) copy(g, surf + (uint64_t)y * stride, surface_data(s) + y * surface_stride(s), MIN(stride, w * 4), false);
+    for (c = 0; c < 2; c++) {
+        QemuConsole *con = g->con[c];
+        DisplaySurface *s;
+        /* whatever isn't the built-in screen is HDMI */
+        for (p = 0; p < PIPES && !(pipe_on(g, p) && (get(g, 0x70180 + p * 0x1000) & 0x80000000) && (g->laptop && panel_pipe(g) != p) == c); p++) ;
+        if (p == PIPES) {
+            qemu_console_resize(con, 640, 480);
+            s = qemu_console_surface(con);
+            memset(surface_data(s), 0, surface_stride(s) * surface_height(s));
+        } else {
+            uint32_t b = p * 0x1000, size = get(g, 0x70190 + b), surf = get(g, 0x701ac + b) & ~0xfffu, stride = (get(g, 0x70188 + b) & 0x3ff) * 64;
+            w = (size & 0x1fff) + 1; h = (size >> 16 & 0x1fff) + 1;
+            qemu_console_resize(con, w, h);
+            s = qemu_console_surface(con);
+            for (y = 0; y < h; y++) copy(g, surf + (uint64_t)y * stride, surface_data(s) + y * surface_stride(s), MIN(stride, w * 4), false);
+        }
+        dpy_gfx_update_full(con);
     }
-    dpy_gfx_update_full(g->con);
 }
 static const GraphicHwOps screen_ops = { .gfx_update = show };
 
@@ -522,7 +533,7 @@ static void pawintel_realize(PCIDevice *pci, Error **errp)
     if (msi_init(pci, 0xac, 1, false, false, errp)) return;
     qemu_edid_generate(g->edid, sizeof(g->edid), &info);
     panel_init(&g->panel);
-    g->con = graphic_console_init(DEVICE(pci), 0, &screen_ops, g);
+    for (int c = 0; c < 2; c++) g->con[c] = graphic_console_init(DEVICE(pci), c, &screen_ops, g);
     g->clock = timer_new_ns(QEMU_CLOCK_VIRTUAL, frame, g);
     timer_mod(g->clock, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + FRAME);
     if (g->trace) g->log = fopen(g->trace, "w");
@@ -540,6 +551,53 @@ static Property pawintel_properties[] = {
     DEFINE_PROP_STRING("trace", PawIntel, trace),
     DEFINE_PROP_END_OF_LIST(),
 };
+/* The HDMI cable, while everything runs. In QEMU's monitor: qom-set /machine/peripheral/intel cable off */
+static bool cable_get(Object *o, Error **e) { return PAWINTEL(o)->screen; }
+static void cable_set(Object *o, bool on, Error **e)
+{
+    PawIntel *g = PAWINTEL(o);
+    if (on == g->screen) return;
+    g->screen = on;
+    put(g, PCH_IRQ, on ? get(g, PCH_IRQ) | 1 << 21 : get(g, PCH_IRQ) & ~(1 << 21));
+    put(g, 0xc2014, on ? 1 << 2 : 0);
+    if (!(get(g, 0xc4030) & 1 << 4)) return;   /* nobody wants to hear of it */
+    put(g, 0xc4030, get(g, 0xc4030) | 2);
+    if (!(get(g, PCH_IRQ + 4) & 1 << 21)) put(g, PCH_IRQ + 8, get(g, PCH_IRQ + 8) | 1 << 21);
+    ring_bell(g);
+}
+
+/* A BIOS lights the laptop's screen before any driver comes, out of the memory it set aside. Ours learns how from the driver:
+ *   qom-set /machine/peripheral/intel bios save:FILE   while the driver shows a picture on the built-in screen
+ *   qom-set /machine/peripheral/intel bios FILE        before the driver starts: lit like that, with coloured bands as the BIOS's picture */
+static const uint32_t lit_parts[][2] = { { 0x42000, 0x44200 }, { 0x45000, 0x4ffff }, { 0x60000, 0x7ffff }, { 0xc2000, 0xc3fff }, { 0xc4030, 0xc403f }, { 0xc5000, 0xcffff }, { 0x138000, 0x13ffff } };
+static char *bios_get(Object *o, Error **e) { return g_strdup(""); }
+static void bios_set(Object *o, const char *name, Error **e)
+{
+    PawIntel *g = PAWINTEL(o);
+    bool save = !strncmp(name, "save:", 5);
+    FILE *f = fopen(save ? name + 5 : name, save ? "wb" : "rb");
+    uint32_t i, p, stride, high;
+    uint8_t *m = memory_region_get_ram_ptr(&g->stolen);
+
+    if (!f) { error_setg(e, "no such file"); return; }
+    for (i = 0; i < ARRAY_SIZE(lit_parts); i++) {
+        uint8_t *at = g->r + lit_parts[i][0];
+        size_t n = (lit_parts[i][1] - lit_parts[i][0]) & ~3u;
+        if ((save ? fwrite(at, 1, n, f) : fread(at, 1, n, f)) != n) error_setg(e, "the file is too short");
+    }
+    if ((save ? fwrite(&g->panel, sizeof(g->panel), 1, f) : fread(&g->panel, sizeof(g->panel), 1, f)) != 1) error_setg(e, "the file is too short");
+    fclose(f);
+    if (save) return;
+    for (p = 0; p < PIPES && !(pipe_on(g, p) && panel_pipe(g) == p); p++) ;
+    if (p == PIPES) { error_setg(e, "the built-in screen isn't lit in there"); return; }
+    stride = (get(g, 0x70188 + p * 0x1000) & 0x3ff) * 64;
+    high = (get(g, 0x70190 + p * 0x1000) >> 16 & 0x1fff) + 1;
+    put(g, 0x7019c + p * 0x1000, 0);
+    put(g, 0x701ac + p * 0x1000, 0);
+    for (i = 0; i < stride * high; i += 4) stl_le_p(m + i, (i / stride / 60 & 1 ? 0xffc040 : 0x2060c0) + (i % stride / 4 >> 5));
+    for (i = 0; i < DIV_ROUND_UP(stride * high, 4096); i++) stq_le_p(g->r + GGTT + i * 8, (STOLEN + i * 4096ull) | 1);
+}
+
 static void pawintel_class_init(ObjectClass *c, void *data)
 {
     DeviceClass *d = DEVICE_CLASS(c);
@@ -553,6 +611,8 @@ static void pawintel_class_init(ObjectClass *c, void *data)
     d->reset = pawintel_reset;
     d->vmsd = &pawintel_state;
     device_class_set_props(d, pawintel_properties);
+    object_class_property_add_bool(c, "cable", cable_get, cable_set);
+    object_class_property_add_str(c, "bios", bios_get, bios_set);
     set_bit(DEVICE_CATEGORY_DISPLAY, d->categories);
 }
 static const TypeInfo pawintel_info = {

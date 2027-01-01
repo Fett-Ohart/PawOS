@@ -55,6 +55,68 @@ TDI_STATUS SetAddressFileInfo(TDIObjectID *ID,
 
          return TDI_SUCCESS;
 
+      case AO_OPTION_MCASTTTL:
+         if (BufferSize < sizeof(UINT))
+             return TDI_INVALID_PARAMETER;
+
+         LockObject(AddrFile);
+         AddrFile->MulticastTTL = (UCHAR)*((PUINT)Buffer);
+         UnlockObject(AddrFile);
+
+         return TDI_SUCCESS;
+
+      case AO_OPTION_MCASTIF:
+      {
+         /* One of our addresses, or 0.x.x.x with the number of the interface.
+          * Zero clears it */
+         IP_ADDRESS Address;
+         PIP_INTERFACE Interface = NULL;
+
+         if (BufferSize < sizeof(IPv4_RAW_ADDRESS))
+             return TDI_INVALID_PARAMETER;
+
+         AddrInitIPv4(&Address, *(IPv4_RAW_ADDRESS*)Buffer);
+         if (Address.Address.IPv4Address != 0)
+         {
+             if ((WN2H(Address.Address.IPv4Address & 0xFFFF) >> 8) == 0)
+                 Interface = GetInterfaceByIndex(DN2H(Address.Address.IPv4Address));
+             else
+                 Interface = AddrLocateInterface(&Address);
+             if (Interface == NULL)
+                 return TDI_INVALID_PARAMETER;
+         }
+
+         LockObject(AddrFile);
+         AddrFile->MulticastIfIndex = Interface ? Interface->Index : 0;
+         UnlockObject(AddrFile);
+
+         return TDI_SUCCESS;
+      }
+
+      case AO_OPTION_IP_UCASTIF:
+      {
+         UINT IfIndex;
+
+         if (BufferSize < sizeof(UINT))
+             return TDI_INVALID_PARAMETER;
+
+         /* The interface index arrives in host byte order (wshtcpip converts
+          * the network byte order value Windows uses for IP_UNICAST_IF) */
+         IfIndex = *((PUINT)Buffer);
+
+         /* An index of zero clears the binding; anything else must name an
+          * interface that exists right now, exactly like Windows which fails
+          * the option instead of silently sending out of another adapter */
+         if ((IfIndex != 0) && (GetInterfaceByIndex(IfIndex) == NULL))
+             return TDI_INVALID_PARAMETER;
+
+         LockObject(AddrFile);
+         AddrFile->UnicastIfIndex = IfIndex;
+         UnlockObject(AddrFile);
+
+         return TDI_SUCCESS;
+      }
+
       default:
          DbgPrint("Unimplemented option %x\n", ID->toi_id);
 
@@ -67,7 +129,54 @@ TDI_STATUS GetAddressFileInfo(TDIObjectID *ID,
                               PVOID Buffer,
                               PUINT BufferSize)
 {
-    UNIMPLEMENTED;
+    UINT Value;
 
-    return TDI_INVALID_REQUEST;
+    switch (ID->toi_id)
+    {
+      case AO_OPTION_TTL:
+         LockObject(AddrFile);
+         Value = AddrFile->TTL;
+         UnlockObject(AddrFile);
+         break;
+
+      case AO_OPTION_IP_DONTFRAGMENT:
+         LockObject(AddrFile);
+         Value = AddrFile->DF;
+         UnlockObject(AddrFile);
+         break;
+
+      case AO_OPTION_BROADCAST:
+         LockObject(AddrFile);
+         Value = AddrFile->BCast;
+         UnlockObject(AddrFile);
+         break;
+
+      case AO_OPTION_IP_HDRINCL:
+         LockObject(AddrFile);
+         Value = AddrFile->HeaderIncl;
+         UnlockObject(AddrFile);
+         break;
+
+      case AO_OPTION_IP_UCASTIF:
+         LockObject(AddrFile);
+         Value = AddrFile->UnicastIfIndex;
+         UnlockObject(AddrFile);
+         break;
+
+      default:
+         DbgPrint("Unimplemented option %x\n", ID->toi_id);
+
+         return TDI_INVALID_REQUEST;
+    }
+
+    if (*BufferSize < sizeof(UINT))
+    {
+        *BufferSize = sizeof(UINT);
+        return TDI_BUFFER_TOO_SMALL;
+    }
+
+    *((PUINT)Buffer) = Value;
+    *BufferSize = sizeof(UINT);
+
+    return TDI_SUCCESS;
 }

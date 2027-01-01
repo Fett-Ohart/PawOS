@@ -121,7 +121,7 @@ CCharMapWindow::UpdateStatusBar(_In_ bool InMenuLoop)
 bool
 CCharMapWindow::CreateStatusBar(void)
 {
-    int StatWidths[] = { 110, -1 }; // widths of status bar
+    int StatWidths[] = { MulDiv(110, GetSystemMetrics(SM_CXSMICON), 16), -1 }; // widths of status bar
     bool bRet = FALSE;
 
     // Create the status bar

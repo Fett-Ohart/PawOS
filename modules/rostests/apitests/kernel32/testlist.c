@@ -4,7 +4,12 @@
 
 extern void func_ActCtxWithXmlNamespaces(void);
 extern void func_ConsoleCP(void);
+#if DLL_EXPORT_VERSION >= 0x0A00
+#endif
 extern void func_CreateProcess(void);
+extern void func_CallbackException(void);
+extern void func_ChildProcess(void);
+extern void func_CreateProcessWow64(void);
 extern void func_DefaultActCtx(void);
 extern void func_DeviceIoControl(void);
 extern void func_DnsHostnameToComputerName(void);
@@ -22,7 +27,9 @@ extern void func_GetEnvironmentVariable(void);
 extern void func_GetFinalPathNameByHandle(void);
 extern void func_GetLocaleInfo(void);
 extern void func_GetModuleFileName(void);
+extern void func_GetOverlappedResultEx(void);
 extern void func_GetVolumeInformation(void);
+extern void func_HighestAddress(void);
 extern void func_InitOnce(void);
 extern void func_interlck(void);
 extern void func_IsDBCSLeadByteEx(void);
@@ -35,24 +42,36 @@ extern void func_lstrcpynW(void);
 extern void func_lstrlen(void);
 extern void func_MailslotRead(void);
 extern void func_MultiByteToWideChar(void);
+extern void func_NewThreadContext(void);
+extern void func_ObjectLabel(void);
 extern void func_Pipes(void);
+extern void func_PrivateNamespace(void);
 extern void func_PrivMoveFileIdentityW(void);
 extern void func_QueueUserAPC(void);
+extern void func_SegmentGs(void);
 extern void func_SetComputerNameExW(void);
 extern void func_SetConsoleWindowInfo(void);
 extern void func_SetCurrentDirectory(void);
 extern void func_SetUnhandledExceptionFilter(void);
+extern void func_SuspendThread(void);
 extern void func_SystemFirmware(void);
 extern void func_TerminateProcess(void);
+extern void func_ThreadStackFree(void);
 extern void func_TunnelCache(void);
 extern void func_UEFIFirmware(void);
 extern void func_WideCharToMultiByte(void);
+extern void func_Wow64Services(void);
 
 const struct test winetest_testlist[] =
 {
     { "ActCtxWithXmlNamespaces",     func_ActCtxWithXmlNamespaces },
     { "ConsoleCP",                   func_ConsoleCP },
+#if DLL_EXPORT_VERSION >= 0x0A00
+#endif
     { "CreateProcess",               func_CreateProcess },
+    { "CallbackException",           func_CallbackException },
+    { "ChildProcess",                func_ChildProcess },
+    { "CreateProcessWow64",          func_CreateProcessWow64 },
     { "DefaultActCtx",               func_DefaultActCtx },
     { "DeviceIoControl",             func_DeviceIoControl },
     { "DnsHostnameToComputerName",   func_DnsHostnameToComputerName },
@@ -70,7 +89,9 @@ const struct test winetest_testlist[] =
     { "GetFinalPathNameByHandle",    func_GetFinalPathNameByHandle },
     { "GetLocaleInfo",               func_GetLocaleInfo },
     { "GetModuleFileName",           func_GetModuleFileName },
+    { "GetOverlappedResultEx",       func_GetOverlappedResultEx },
     { "GetVolumeInformation",        func_GetVolumeInformation },
+    { "HighestAddress",              func_HighestAddress },
     { "InitOnce",                    func_InitOnce },
     { "interlck",                    func_interlck },
     { "IsDBCSLeadByteEx",            func_IsDBCSLeadByteEx },
@@ -83,17 +104,24 @@ const struct test winetest_testlist[] =
     { "lstrlen",                     func_lstrlen },
     { "MailslotRead",                func_MailslotRead },
     { "MultiByteToWideChar",         func_MultiByteToWideChar },
+    { "NewThreadContext",            func_NewThreadContext },
+    { "ObjectLabel",                 func_ObjectLabel },
     { "Pipes",                       func_Pipes },
+    { "PrivateNamespace",            func_PrivateNamespace },
     { "PrivMoveFileIdentityW",       func_PrivMoveFileIdentityW },
     { "QueueUserAPC",                func_QueueUserAPC },
+    { "SegmentGs",                   func_SegmentGs },
     { "SetComputerNameExW",          func_SetComputerNameExW },
     { "SetConsoleWindowInfo",        func_SetConsoleWindowInfo },
     { "SetCurrentDirectory",         func_SetCurrentDirectory },
     { "SetUnhandledExceptionFilter", func_SetUnhandledExceptionFilter },
+    { "SuspendThread",               func_SuspendThread },
     { "SystemFirmware",              func_SystemFirmware },
     { "TerminateProcess",            func_TerminateProcess },
+    { "ThreadStackFree",             func_ThreadStackFree },
     { "TunnelCache",                 func_TunnelCache },
     { "UEFIFirmware",                func_UEFIFirmware },
     { "WideCharToMultiByte",         func_WideCharToMultiByte },
+    { "Wow64Services",               func_Wow64Services },
     { 0, 0 }
 };

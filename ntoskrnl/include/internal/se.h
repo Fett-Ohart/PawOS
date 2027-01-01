@@ -186,6 +186,7 @@ extern PSID SeNullSid;
 extern PSID SeWorldSid;
 extern PSID SeLocalSid;
 extern PSID SeCreatorOwnerSid;
+extern PSID SeOwnerRightsSid;
 extern PSID SeCreatorGroupSid;
 extern PSID SeCreatorOwnerServerSid;
 extern PSID SeCreatorGroupServerSid;
@@ -213,6 +214,9 @@ extern PSID SeRestrictedSid;
 extern PSID SeAnonymousLogonSid;
 extern PSID SeLocalServiceSid;
 extern PSID SeNetworkServiceSid;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+extern PSID SeAllAppPackagesSid;
+#endif
 
 //
 // Privileges

@@ -36,7 +36,7 @@ int OSK_SetImage(int IdDlgItem, int IdResource)
     HWND hWndItem;
 
     hIcon = (HICON)LoadImageW(Globals.hInstance, MAKEINTRESOURCEW(IdResource),
-                              IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+                              IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
     if (hIcon == NULL)
         return FALSE;
 
@@ -759,6 +759,10 @@ LRESULT OSK_Paint(HWND hwnd)
 
     if (Globals.hFont)
         hOldFont = SelectObject(hdc, Globals.hFont);
+
+    /* The window has the color of the theme */
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
 
     rcText.left   = Globals.Keyboard->LedTextStart.x;
     rcText.top    = Globals.Keyboard->LedTextStart.y;

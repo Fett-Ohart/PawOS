@@ -22,17 +22,71 @@
 
 #include "newdev_private.h"
 
+#include <cfgmgr32.h>
 #include <stdio.h>
 #include <winnls.h>
 
 /* Global variables */
 HINSTANCE hDllInstance;
 
-static BOOL
-SearchDriver(
-    IN PDEVINSTDATA DevInstData,
-    IN LPCWSTR Directory OPTIONAL,
-    IN LPCWSTR InfFile OPTIONAL);
+BOOL
+SetFailedInstall(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DevInfoData OPTIONAL,
+    IN BOOLEAN Set)
+{
+    DWORD dwType, dwSize, dwFlags = 0;
+
+    dwSize = sizeof(dwFlags);
+    if (!SetupDiGetDeviceRegistryProperty(DeviceInfoSet,
+                                          DevInfoData,
+                                          SPDRP_CONFIGFLAGS,
+                                          &dwType,
+                                          (PBYTE)&dwFlags,
+                                          dwSize,
+                                          &dwSize))
+    {
+        return FALSE;
+    }
+
+    if (Set)
+        dwFlags |= CONFIGFLAG_FAILEDINSTALL;
+    else
+        dwFlags &= ~CONFIGFLAG_FAILEDINSTALL;
+
+    if (!SetupDiSetDeviceRegistryProperty(DeviceInfoSet,
+                                          DevInfoData,
+                                          SPDRP_CONFIGFLAGS,
+                                          (PBYTE)&dwFlags,
+                                          dwSize))
+    {
+        return FALSE;
+    }
+
+    if (Set)
+    {
+        PWSTR pszUnknown = L"Unknown";
+        PWSTR pszUnknownGuid = L"{4D36E97E-E325-11CE-BFC1-08002BE10318}";
+
+        SetupDiSetDeviceRegistryPropertyW(DeviceInfoSet,
+                                          DevInfoData,
+                                          SPDRP_CLASS,
+                                          (PBYTE)pszUnknown,
+                                          (wcslen(pszUnknown) + 1) * sizeof(WCHAR));
+
+        SetupDiSetDeviceRegistryPropertyW(DeviceInfoSet,
+                                          DevInfoData,
+                                          SPDRP_CLASSGUID,
+                                          (PBYTE)pszUnknownGuid,
+                                          (wcslen(pszUnknownGuid) + 1) * sizeof(WCHAR));
+
+        CM_Set_DevNode_Problem(DevInfoData->DevInst,
+                               CM_PROB_FAILED_INSTALL,
+                               CM_SET_DEVNODE_PROBLEM_OVERRIDE);
+    }
+
+    return TRUE;
+}
 
 /*
 * @implemented
@@ -45,7 +99,7 @@ UpdateDriverForPlugAndPlayDevicesW(
     IN DWORD InstallFlags,
     OUT PBOOL bRebootRequired OPTIONAL)
 {
-    DEVINSTDATA DevInstData;
+    DEVINSTDATA DevInstData = { 0 };
     SP_DEVINSTALL_PARAMS InstallParams;
     DWORD i;
     LPWSTR Buffer = NULL;
@@ -178,6 +232,11 @@ UpdateDriverForPlugAndPlayDevicesW(
             TRACE("SearchDriver() failed with error 0x%x\n", GetLastError());
             continue;
         }
+        if (!MayInstallTheirs(&DevInstData, (InstallFlags & INSTALLFLAG_FORCE) != 0))
+        {
+            TRACE("The user picked PawOS's own driver for this device\n");
+            continue;
+        }
 
         /* FIXME: HACK! We shouldn't check of ERROR_PRIVILEGE_NOT_HELD */
         //if (!InstallCurrentDriver(&DevInstData))
@@ -269,7 +328,7 @@ UpdateDriverForPlugAndPlayDevicesA(
 }
 
 /* Directory and InfFile MUST NOT be specified simultaneously */
-static BOOL
+BOOL
 SearchDriver(
     IN PDEVINSTDATA DevInstData,
     IN LPCWSTR Directory OPTIONAL,
@@ -443,6 +502,10 @@ ScanFoldersForDriver(
 {
     BOOL result;
 
+    /* The user shows us a driver: what was picked or failed before doesn't count any more */
+    if (DevInstData->CustomSearchPath && *DevInstData->CustomSearchPath)
+        ForgetChoice(DevInstData);
+
     /* Search in default location */
     result = SearchDriver(DevInstData, NULL, NULL);
 
@@ -551,12 +614,12 @@ PrepareFoldersToScan(
 }
 
 BOOL
-InstallCurrentDriver(
+PrepareCurrentDriver(
     IN PDEVINSTDATA DevInstData)
 {
     BOOL ret;
 
-    TRACE("Installing driver %s: %s\n",
+    TRACE("Preparing driver %s: %s\n",
         debugstr_w(DevInstData->drvInfoData.MfgName),
         debugstr_w(DevInstData->drvInfoData.Description));
 
@@ -569,6 +632,19 @@ InstallCurrentDriver(
         TRACE("SetupDiCallClassInstaller(DIF_SELECTBESTCOMPATDRV) failed with error 0x%x\n", GetLastError());
         return FALSE;
     }
+
+    return TRUE;
+}
+
+BOOL
+RunInstall(
+    IN PDEVINSTDATA DevInstData)
+{
+    BOOL ret;
+
+    TRACE("Installing prepared driver %s: %s\n",
+        debugstr_w(DevInstData->drvInfoData.MfgName),
+        debugstr_w(DevInstData->drvInfoData.Description));
 
     ret = SetupDiCallClassInstaller(
         DIF_ALLOW_INSTALL,
@@ -661,6 +737,28 @@ InstallCurrentDriver(
     }
 
     return TRUE;
+}
+
+BOOL
+InstallPreparedDriver(
+    IN PDEVINSTDATA DevInstData)
+{
+    if (!RunInstall(DevInstData))
+        return FALSE;
+
+    /* If it is a maker's driver and doesn't start, ours steps in */
+    CheckNewDriver(DevInstData);
+    return TRUE;
+}
+
+BOOL
+InstallCurrentDriver(
+    IN PDEVINSTDATA DevInstData)
+{
+    if (!PrepareCurrentDriver(DevInstData))
+        return FALSE;
+
+    return InstallPreparedDriver(DevInstData);
 }
 
 /*
@@ -784,9 +882,16 @@ DevInstallW(
     }
     if (ScanFoldersForDriver(DevInstData))
     {
-        /* Driver found ; install it */
-        retval = InstallCurrentDriver(DevInstData);
-        TRACE("InstallCurrentDriver() returned %d\n", retval);
+        /* Driver found; select it before entering the install commit phase. */
+        retval = PrepareCurrentDriver(DevInstData);
+        TRACE("PrepareCurrentDriver() returned %d\n", retval);
+
+        if (retval)
+        {
+            retval = InstallPreparedDriver(DevInstData);
+            TRACE("InstallPreparedDriver() returned %d\n", retval);
+        }
+
         if (retval && Show != SW_HIDE)
         {
             /* Should we display the 'Need to reboot' page? */
@@ -808,14 +913,26 @@ DevInstallW(
     }
     else if (Show == SW_HIDE)
     {
+        if (!DevInstData->bUpdate)
+        {
+            SetFailedInstall(DevInstData->hDevInfo,
+                             &DevInstData->devInfoData,
+                             TRUE);
+            ShowDeviceNotice(DevInstData);
+        }
+
         /* We can't show the wizard. Fail the install */
         TRACE("No wizard\n");
         goto cleanup;
     }
 
-    /* Prepare the wizard, and display it */
-    TRACE("Need to show install wizard\n");
-    retval = DisplayWizard(DevInstData, hWndParent, IDD_WELCOMEPAGE);
+    /*
+     * No driver. Don't ask for a driver disk nobody has, one wizard for each device:
+     * say in one short message what doesn't work, and don't try again at every start.
+     * Who does have a driver gets the wizard through the Device Manager.
+     */
+    SetFailedInstall(DevInstData->hDevInfo, &DevInstData->devInfoData, TRUE);
+    ShowDeviceNotice(DevInstData);
 
 cleanup:
     if (DevInstData)

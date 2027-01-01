@@ -709,6 +709,8 @@ LsapCopyLocalGroups(
                                      DstSid,
                                      SidLength,
                                      NULL);
+        if (NT_SUCCESS(Status) && RtlLengthSid(DstSid) != SidLength)
+            Status = STATUS_INVALID_SID; /* Changed while we were reading */
         if (!NT_SUCCESS(Status))
         {
             RtlFreeHeap(RtlGetProcessHeap(), 0, DstSid);
@@ -809,6 +811,7 @@ LsapAddLocalGroups(
             {
                 Groups->Groups[i].Sid = LocalGroups->Groups[i].Sid;
                 Groups->Groups[i].Attributes = LocalGroups->Groups[i].Attributes;
+                LocalGroups->Groups[i].Sid = NULL;
             }
 
             TokenInfo1->Groups = Groups;
@@ -1390,6 +1393,55 @@ LsapSetPrivileges(
 }
 
 
+/*
+ * Everybody who knows a password may log on with it. But without the right to
+ * act as part of the system, nobody chooses the groups that come on top: with
+ * the logon SID of somebody else, their windows would be open. So those who
+ * don't have it get a new one.
+ */
+static
+NTSTATUS
+LsapCheckUntrustedGroups(
+    IN PTOKEN_GROUPS Groups)
+{
+    static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    static SID_IDENTIFIER_AUTHORITY LocalAuthority = {SECURITY_LOCAL_SID_AUTHORITY};
+    PSID Sid;
+    LUID Luid;
+    NTSTATUS Status;
+    ULONG i;
+
+    for (i = 0; i < Groups->GroupCount; i++)
+    {
+        Sid = Groups->Groups[i].Sid;
+        if (!RtlValidSid(Sid))
+            return STATUS_INVALID_SID;
+
+        if (*RtlSubAuthorityCountSid(Sid) == 1 &&
+            RtlEqualMemory(RtlIdentifierAuthoritySid(Sid), &LocalAuthority, sizeof(LocalAuthority)) &&
+            *RtlSubAuthoritySid(Sid, 0) == SECURITY_LOCAL_RID)
+        {
+            continue;
+        }
+
+        if (*RtlSubAuthorityCountSid(Sid) == SECURITY_LOGON_IDS_RID_COUNT &&
+            RtlEqualMemory(RtlIdentifierAuthoritySid(Sid), &NtAuthority, sizeof(NtAuthority)) &&
+            *RtlSubAuthoritySid(Sid, 0) == SECURITY_LOGON_IDS_RID)
+        {
+            Status = NtAllocateLocallyUniqueId(&Luid);
+            if (!NT_SUCCESS(Status))
+                return Status;
+            *RtlSubAuthoritySid(Sid, 1) = Luid.HighPart;
+            *RtlSubAuthoritySid(Sid, 2) = Luid.LowPart;
+            continue;
+        }
+
+        return STATUS_ACCESS_DENIED;
+    }
+    return STATUS_SUCCESS;
+}
+
+
 NTSTATUS
 LsapLogonUser(PLSA_API_MSG RequestMsg,
               PLSAP_LOGON_CONTEXT LogonContext)
@@ -1456,6 +1508,18 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
         }
     }
 
+    /* Only with a password then, not one of the logons that need none */
+    if (!LogonContext->TrustedCaller &&
+        (RequestMsg->LogonUser.Request.AuthenticationInformationLength < sizeof(MSV1_0_LOGON_SUBMIT_TYPE) ||
+         (*(PMSV1_0_LOGON_SUBMIT_TYPE)LocalAuthInfo != MsV1_0InteractiveLogon &&
+          *(PMSV1_0_LOGON_SUBMIT_TYPE)LocalAuthInfo != MsV1_0NetworkLogon &&
+          *(PMSV1_0_LOGON_SUBMIT_TYPE)LocalAuthInfo != MsV1_0WorkstationUnlockLogon) ||
+         RequestMsg->LogonUser.Request.LocalGroupsCount > 16))
+    {
+        Status = STATUS_ACCESS_DENIED;
+        goto done;
+    }
+
     if (RequestMsg->LogonUser.Request.LocalGroupsCount > 0)
     {
         Status = LsapCopyLocalGroups(LogonContext,
@@ -1466,6 +1530,14 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
         {
             ERR("LsapCopyLocalGroups failed (Status 0x%08lx)\n", Status);
             goto done;
+        }
+
+        LocalGroups->GroupCount = RequestMsg->LogonUser.Request.LocalGroupsCount;
+        if (!LogonContext->TrustedCaller)
+        {
+            Status = LsapCheckUntrustedGroups(LocalGroups);
+            if (!NT_SUCCESS(Status))
+                goto done;
         }
 
         TRACE("GroupCount: %lu\n", LocalGroups->GroupCount);
@@ -1530,7 +1602,7 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
         goto done;
     }
 
-    if (LocalGroups->GroupCount > 0)
+    if ((LocalGroups != NULL) && (LocalGroups->GroupCount > 0))
     {
         /* Add local groups to the token information */
         Status = LsapAddLocalGroups(TokenInformation,
@@ -1691,7 +1763,8 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
     }
     else
     {
-        FIXME("LogonType %lu is not supported yet!\n", LogonType);
+        UserName = AccountName;
+        LogonDomainName = AuthenticatingAuthority;
     }
 
     Status = LsapSetLogonSessionData(&RequestMsg->LogonUser.Reply.LogonId,

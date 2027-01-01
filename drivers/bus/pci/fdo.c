@@ -14,6 +14,82 @@
 
 /*** PRIVATE *****************************************************************/
 
+/*
+ * Send a synchronous IRP_MN_QUERY_INTERFACE down the device stack to ask
+ * the parent ACPI host-bridge PDO for its _PRT routing service.  Successful
+ * queries and definitive NOT_SUPPORTED replies are cached; transient failures
+ * remain retryable.
+ */
+NTSTATUS
+PciFdoAcquireRoutingInterface(PFDO_DEVICE_EXTENSION FdoExtension)
+{
+    KEVENT Event;
+    IO_STATUS_BLOCK IoStatus;
+    PIRP Irp;
+    PIO_STACK_LOCATION IrpSp;
+    NTSTATUS Status;
+
+    if (FdoExtension->RoutingQueried)
+        return FdoExtension->RoutingValid ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+
+    if (FdoExtension->Ldo == NULL)
+        return STATUS_DEVICE_NOT_READY;
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    RtlZeroMemory(&FdoExtension->Routing, sizeof(FdoExtension->Routing));
+    FdoExtension->Routing.Size = sizeof(REACTOS_PCI_ROUTING_INTERFACE);
+    FdoExtension->Routing.Version = REACTOS_PCI_ROUTING_INTERFACE_VERSION;
+
+    Irp = IoBuildSynchronousFsdRequest(IRP_MJ_PNP,
+                                       FdoExtension->Ldo,
+                                       NULL,
+                                       0,
+                                       NULL,
+                                       &Event,
+                                       &IoStatus);
+    if (Irp == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    Irp->IoStatus.Information = 0;
+
+    IrpSp = IoGetNextIrpStackLocation(Irp);
+    IrpSp->MajorFunction = IRP_MJ_PNP;
+    IrpSp->MinorFunction = IRP_MN_QUERY_INTERFACE;
+    IrpSp->Parameters.QueryInterface.InterfaceType = &GUID_REACTOS_PCI_ROUTING_INTERFACE;
+    IrpSp->Parameters.QueryInterface.Size = sizeof(REACTOS_PCI_ROUTING_INTERFACE);
+    IrpSp->Parameters.QueryInterface.Version = REACTOS_PCI_ROUTING_INTERFACE_VERSION;
+    IrpSp->Parameters.QueryInterface.Interface = (PINTERFACE)&FdoExtension->Routing;
+    IrpSp->Parameters.QueryInterface.InterfaceSpecificData = NULL;
+
+    Status = IoCallDriver(FdoExtension->Ldo, Irp);
+    if (Status == STATUS_PENDING)
+    {
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = IoStatus.Status;
+    }
+
+    if (NT_SUCCESS(Status) && FdoExtension->Routing.RouteInterrupt != NULL)
+    {
+        FdoExtension->RoutingValid = TRUE;
+        FdoExtension->RoutingQueried = TRUE;
+        return STATUS_SUCCESS;
+    }
+
+    if (NT_SUCCESS(Status))
+        Status = STATUS_NOT_SUPPORTED;
+    if (Status == STATUS_NOT_SUPPORTED ||
+        Status == STATUS_INVALID_DEVICE_REQUEST)
+    {
+        FdoExtension->RoutingQueried = TRUE;
+        Status = STATUS_NOT_SUPPORTED;
+    }
+
+    DPRINT("PCI: ACPI _PRT routing interface unavailable (0x%lx)\n", Status);
+    RtlZeroMemory(&FdoExtension->Routing, sizeof(FdoExtension->Routing));
+    return Status;
+}
+
 static NTSTATUS
 FdoLocateChildDevice(
     PPCI_DEVICE *Device,
@@ -404,47 +480,51 @@ FdoStartDevice(
 
     DeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
 
-    AllocatedResources = IoGetCurrentIrpStackLocation(Irp)->Parameters.StartDevice.AllocatedResources;
-    if (!AllocatedResources)
-    {
-        DPRINT("No allocated resources sent to driver\n");
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    if (AllocatedResources->Count < 1)
-    {
-        DPRINT("Not enough allocated resources sent to driver\n");
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    if (AllocatedResources->List[0].PartialResourceList.Version != 1 ||
-        AllocatedResources->List[0].PartialResourceList.Revision != 1)
-        return STATUS_REVISION_MISMATCH;
-
     ASSERT(DeviceExtension->State == dsStopped);
 
-    /* By default, use the bus number in the resource list header */
-    DeviceExtension->BusNumber = AllocatedResources->List[0].BusNumber;
-
-    for (i = 0; i < AllocatedResources->List[0].PartialResourceList.Count; i++)
+    /*
+     * Some ACPI-only platforms, including QEMU virt on ARM64, expose the
+     * host bridge but do not provide a translated bus-number resource during
+     * early boot. The root PCI bus is still usable and HAL config-space access
+     * already defaults to segment/bus 0, so keep the bus driver alive.
+     */
+    DeviceExtension->BusNumber = 0;
+    AllocatedResources = IoGetCurrentIrpStackLocation(Irp)->Parameters.StartDevice.AllocatedResources;
+    if (AllocatedResources && AllocatedResources->Count >= 1)
     {
-        ResourceDescriptor = &AllocatedResources->List[0].PartialResourceList.PartialDescriptors[i];
-        switch (ResourceDescriptor->Type)
+        if (AllocatedResources->List[0].PartialResourceList.Version != 1 ||
+            AllocatedResources->List[0].PartialResourceList.Revision != 1)
         {
-            case CmResourceTypeBusNumber:
-                if (FoundBusNumber || ResourceDescriptor->u.BusNumber.Length < 1)
-                    return STATUS_INVALID_PARAMETER;
-
-                /* Use this one instead */
-                ASSERT(AllocatedResources->List[0].BusNumber == ResourceDescriptor->u.BusNumber.Start);
-                DeviceExtension->BusNumber = ResourceDescriptor->u.BusNumber.Start;
-                DPRINT("Found bus number resource: %lu\n", DeviceExtension->BusNumber);
-                FoundBusNumber = TRUE;
-                break;
-
-            default:
-                DPRINT("Unknown resource descriptor type 0x%x\n", ResourceDescriptor->Type);
+            return STATUS_REVISION_MISMATCH;
         }
+
+        /* By default, use the bus number in the resource list header */
+        DeviceExtension->BusNumber = AllocatedResources->List[0].BusNumber;
+
+        for (i = 0; i < AllocatedResources->List[0].PartialResourceList.Count; i++)
+        {
+            ResourceDescriptor = &AllocatedResources->List[0].PartialResourceList.PartialDescriptors[i];
+            switch (ResourceDescriptor->Type)
+            {
+                case CmResourceTypeBusNumber:
+                    if (FoundBusNumber || ResourceDescriptor->u.BusNumber.Length < 1)
+                        return STATUS_INVALID_PARAMETER;
+
+                    /* Use this one instead */
+                    ASSERT(AllocatedResources->List[0].BusNumber == ResourceDescriptor->u.BusNumber.Start);
+                    DeviceExtension->BusNumber = ResourceDescriptor->u.BusNumber.Start;
+                    DPRINT("Found bus number resource: %lu\n", DeviceExtension->BusNumber);
+                    FoundBusNumber = TRUE;
+                    break;
+
+                default:
+                    DPRINT("Unknown resource descriptor type 0x%x\n", ResourceDescriptor->Type);
+            }
+        }
+    }
+    else
+    {
+        DPRINT1("PCI: No bus resources, defaulting root bus to 0\n");
     }
 
     InitializeListHead(&DeviceExtension->DeviceListHead);

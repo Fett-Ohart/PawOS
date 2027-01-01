@@ -57,6 +57,7 @@ private:
     bool                                    fVertical;
     bool                                    fVisible;
     int                                     fNeededSize;        // width or height
+    int                                     fScale;             // size of a small icon when fNeededSize was set
 
     // used by resize tracking loop
     bool                                    fTracking;
@@ -123,6 +124,7 @@ public:
 
     // message handlers
     LRESULT OnSize(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSetCursor(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnLButtonDown(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
@@ -137,6 +139,7 @@ BEGIN_MSG_MAP(CBaseBar)
     MESSAGE_HANDLER(WM_SIZE, OnSize)
     MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
     MESSAGE_HANDLER(WM_NOTIFY, OnNotify)
+    MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
     MESSAGE_HANDLER(WM_LBUTTONDOWN, OnLButtonDown)
     MESSAGE_HANDLER(WM_LBUTTONUP, OnLButtonUp)
     MESSAGE_HANDLER(WM_MOUSEMOVE, OnMouseMove)
@@ -165,7 +168,8 @@ CBaseBar::CBaseBar()
     fClientWindow = NULL;
     fVertical = true;
     fVisible = false;
-    fNeededSize = 200;
+    fScale = GetSystemMetrics(SM_CXSMICON);
+    fNeededSize = MulDiv(200, fScale, 16);
     fTracking = false;
 }
 
@@ -177,6 +181,20 @@ HRESULT CBaseBar::Initialize(BOOL vert)
 {
     fVertical = (vert == TRUE);
     return S_OK;
+}
+
+LRESULT CBaseBar::OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+{
+    // Keep the same share of the window when the size of everything changes
+    int scale = GetSystemMetrics(SM_CXSMICON);
+    if (scale != fScale)
+    {
+        fNeededSize = MulDiv(fNeededSize, scale, fScale);
+        fScale = scale;
+        ReserveBorderSpace();
+    }
+    bHandled = FALSE;
+    return 0;
 }
 
 HRESULT CBaseBar::ReserveBorderSpace()

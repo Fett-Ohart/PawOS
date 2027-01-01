@@ -283,6 +283,9 @@ USBPORT_DoneSplitTransfer(IN PUSBPORT_TRANSFER SplitTransfer)
     DPRINT("USBPORT_DoneSplitTransfer: ... \n");
 
     ParentTransfer = SplitTransfer->ParentTransfer;
+
+    KeAcquireSpinLock(&ParentTransfer->TransferSpinLock, &OldIrql);
+
     ParentTransfer->CompletedTransferLen += SplitTransfer->CompletedTransferLen;
 
     if (SplitTransfer->USBDStatus != USBD_STATUS_SUCCESS)
@@ -292,8 +295,6 @@ USBPORT_DoneSplitTransfer(IN PUSBPORT_TRANSFER SplitTransfer)
 
         ParentTransfer->USBDStatus = SplitTransfer->USBDStatus;
     }
-
-    KeAcquireSpinLock(&ParentTransfer->TransferSpinLock, &OldIrql);
 
     RemoveEntryList(&SplitTransfer->SplitLink);
     ExFreePoolWithTag(SplitTransfer, USB_PORT_TAG);

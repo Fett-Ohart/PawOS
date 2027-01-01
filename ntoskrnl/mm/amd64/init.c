@@ -209,7 +209,11 @@ MiInitializePageTable(VOID)
     ASSERT(PxePhysicalAddress == __readcr3());
 
     /* Set directory base for the system process */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    PsGetCurrentProcess()->Pcb.DirectoryTableBase = PxePhysicalAddress;
+#else
     PsGetCurrentProcess()->Pcb.DirectoryTableBase[0] = PxePhysicalAddress;
+#endif
 
     /* Enable global pages */
     __writecr4(__readcr4() | CR4_PGE);
@@ -253,7 +257,11 @@ MiInitializePageTable(VOID)
         }
     }
     PxePfn = PFN_FROM_PXE(MiAddressToPxe((PVOID)HYPER_SPACE));
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    PsGetCurrentProcess()->Pcb.Unused0 = PxePfn << PAGE_SHIFT;
+#else
     PsGetCurrentProcess()->Pcb.DirectoryTableBase[1] = PxePfn << PAGE_SHIFT;
+#endif
 
     /* Map PPEs for paged pool */
     MiMapPPEs(MmPagedPoolStart, MmPagedPoolEnd);
@@ -308,7 +316,7 @@ MiBuildNonPagedPool(VOID)
     {
         /* Start with the minimum (256 KB) and add 32 KB for each MB above 4 */
         MmSizeOfNonPagedPoolInBytes = MmMinimumNonPagedPoolSize;
-        MmSizeOfNonPagedPoolInBytes += (MmNumberOfPhysicalPages - 1024) /
+        MmSizeOfNonPagedPoolInBytes += (SIZE_T)(MmNumberOfPhysicalPages - 1024) /
                                        256 * MmMinAdditionNonPagedPoolPerMb;
     }
 
@@ -334,7 +342,7 @@ MiBuildNonPagedPool(VOID)
     {
         /* Start with the default (1MB) and add 400 KB for each MB above 4 */
         MmMaximumNonPagedPoolInBytes = MmDefaultMaximumNonPagedPool;
-        MmMaximumNonPagedPoolInBytes += (MmNumberOfPhysicalPages - 1024) /
+        MmMaximumNonPagedPoolInBytes += (SIZE_T)(MmNumberOfPhysicalPages - 1024) /
                                          256 * MmMaxAdditionNonPagedPoolPerMb;
     }
 
@@ -349,7 +357,7 @@ MiBuildNonPagedPool(VOID)
     MmMaximumNonPagedPoolInPages = MmMaximumNonPagedPoolInBytes >> PAGE_SHIFT;
 
     /* Non paged pool starts after the PFN database */
-    MmNonPagedPoolStart = MmPfnDatabase + MxPfnAllocation * PAGE_SIZE;
+    MmNonPagedPoolStart = (PUCHAR)MmPfnDatabase + MxPfnAllocation * PAGE_SIZE;
 
     /* Calculate the nonpaged pool expansion start region */
     MmNonPagedPoolExpansionStart = (PCHAR)MmNonPagedPoolStart +
@@ -381,14 +389,9 @@ MiBuildSystemPteSpace(VOID)
     PMMPTE PointerPte;
     SIZE_T NonPagedSystemSize;
 
-    /*
-     * The default number of system PTEs covers less than 2 GB, but a graphics driver may want one
-     * window onto its whole memory. So add as many as there are pages of memory, up to 16 GB.
-     * That costs 0.2% of the memory. The address range has room for 128 GB.
-     */
+    /* Use the default number of system PTEs */
     MmNumberOfSystemPtes = MI_NUMBER_SYSTEM_PTES;
-    MmNumberOfSystemPtes += (PFN_COUNT)min(MmNumberOfPhysicalPages, (16ULL * 1024 * _1MB) >> PAGE_SHIFT);
-    NonPagedSystemSize = ((SIZE_T)MmNumberOfSystemPtes + 1) * PAGE_SIZE;
+    NonPagedSystemSize = (MmNumberOfSystemPtes + 1) * PAGE_SIZE;
 
     /* Put system PTEs at the start of the system VA space */
     MiSystemPteSpaceStart = MmNonPagedSystemStart;
@@ -423,9 +426,10 @@ MiSetupPfnForPageTable(
     /* Get the pfn entry for this page */
     Pfn = MiGetPfnEntry(PageFrameIndex);
 
-    /* Check if it's valid memory */
+    /* Sparse PFN database holes can split an entry across two pages. */
     if ((PageFrameIndex <= MmHighestPhysicalPage) &&
         (MmIsAddressValid(Pfn)) &&
+        (MmIsAddressValid((PUCHAR)Pfn + sizeof(*Pfn) - 1)) &&
         (Pfn->u3.e1.PageLocation == ActiveAndValid))
     {
         /* Setup the PFN entry */

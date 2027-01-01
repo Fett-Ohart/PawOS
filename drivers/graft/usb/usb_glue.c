@@ -13,6 +13,12 @@
 #include <initguid.h>
 #include <usbbusif.h>
 #include <graft/host_usb.h>
+#ifdef GRAFT_BLUETOOTH
+#include <graft/host_bt.h> /* the driver has a door for PawOS's Bluetooth service, a device of its own */
+#endif
+#ifdef GRAFT_USB_DOOR
+#include <graft/usb_door.h>
+#endif
 
 #define TAG 'bUxL'
 #define ENDPOINTS 32 /* 0-15 out, 16-31 in */
@@ -24,12 +30,14 @@ typedef struct _GADGET
     void *Dev;                                  /* what the Linux side calls it */
     KSPIN_LOCK Lock;
     USBD_PIPE_HANDLE Pipe[ENDPOINTS];
+    ULONG NextFrame[ENDPOINTS];                 /* where a stream of sound to a gadget goes on */
     USBD_CONFIGURATION_HANDLE Configuration;
     PUSB_CONFIGURATION_DESCRIPTOR Descriptor;
     USBD_INTERFACE_HANDLE Interface[32];
     USB_BUS_INTERFACE_USBDI_V1 Calls;
     BOOLEAN HaveCalls, Gone;
     IO_REMOVE_LOCK Busy;
+    PVOID Door;                                 /* for programs, if this driver has one (usb_door.h) */
 } GADGET;
 
 typedef struct _SHOT /* one request under way */
@@ -194,6 +202,26 @@ static NTSTATUS NTAPI Done(PDEVICE_OBJECT Device, PIRP Irp, PVOID Context)
     return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
+/* A stream to a gadget that got behind. PawOS (like Windows) would throw away the pieces whose moment has passed. Linux's
+   drivers count on every piece being sent, just later: a lost piece cuts a packet of theirs in half. So then we name the
+   moment ourselves. Only for USB 1 speed, where one piece is one frame, and only where the controller's driver tells the time */
+static BOOLEAN StartsLate(GADGET *g, struct host_usb_transfer *t, ULONG *Frame)
+{
+    ULONG Now = 0, *Next = &g->NextFrame[SLOT(t->endpoint)];
+    BOOLEAN Late;
+    KIRQL Irql;
+
+    if (t->endpoint & 0x80 || !g->HaveCalls || g->Calls.IsDeviceHighSpeed(g->Calls.BusContext)) return FALSE;
+    if (!NT_SUCCESS(g->Calls.QueryBusTime(g->Calls.BusContext, &Now)) || !Now) return FALSE; /* usbport says yes and tells nothing */
+    KeAcquireSpinLock(&g->Lock, &Irql);
+    Late = (LONG)(*Next - Now) < 2 || (LONG)(*Next - Now) > 1000;
+    if (Late) *Next = Now + 5;
+    *Frame = *Next;
+    *Next += t->packets;
+    KeReleaseSpinLock(&g->Lock, Irql);
+    return Late;
+}
+
 BORDER int host_usb_submit(void *host, struct host_usb_transfer *t)
 {
     GADGET *g = host;
@@ -219,7 +247,13 @@ BORDER int host_usb_submit(void *host, struct host_usb_transfer *t)
     Shot->Gadget = g;
     Shot->Transfer = t;
 
-    if (t->type == HOST_USB_CONTROL)
+    if (t->type == HOST_USB_CONTROL && t->setup[0] == 0x80 && t->setup[1] == USB_REQUEST_GET_DESCRIPTOR &&
+        (t->setup[3] == USB_DEVICE_DESCRIPTOR_TYPE || t->setup[3] == USB_CONFIGURATION_DESCRIPTOR_TYPE))
+    {
+        /* Asked this way, a piece of a gadget with several functions tells only about itself */
+        UsbBuildGetDescriptorRequest(&Shot->Urb, sizeof(struct _URB_CONTROL_DESCRIPTOR_REQUEST), t->setup[3], t->setup[2], 0, t->buffer, NULL, t->length, NULL);
+    }
+    else if (t->type == HOST_USB_CONTROL)
     {
         struct _URB_CONTROL_TRANSFER *c = &Shot->Urb.UrbControlTransfer;
         c->Hdr.Function = URB_FUNCTION_CONTROL_TRANSFER;
@@ -235,7 +269,7 @@ BORDER int host_usb_submit(void *host, struct host_usb_transfer *t)
         c->Hdr.Function = URB_FUNCTION_ISOCH_TRANSFER;
         c->Hdr.Length = (USHORT)GET_ISO_URB_SIZE(t->packets);
         c->PipeHandle = Pipe;
-        c->TransferFlags = Way | USBD_START_ISO_TRANSFER_ASAP;
+        c->TransferFlags = Way | (StartsLate(g, t, &c->StartFrame) ? 0 : USBD_START_ISO_TRANSFER_ASAP);
         c->TransferBufferLength = t->length;
         c->TransferBuffer = t->buffer;
         c->NumberOfPackets = t->packets;
@@ -450,6 +484,9 @@ static int Speed(GADGET *g)
 static void LetGo(GADGET *g)
 {
     g->Gone = TRUE;
+#ifdef GRAFT_USB_DOOR
+    if (g->Door) UsbDoorShut(g->Door);
+#endif
     if (g->Dev) { void *Dev = g->Dev; g->Dev = NULL; kpi_usb_remove(Dev); }
     if (g->HaveCalls) { g->HaveCalls = FALSE; g->Calls.InterfaceDereference(g->Calls.BusContext); }
 }
@@ -522,6 +559,10 @@ static NTSTATUS NTAPI Pnp(PDEVICE_OBJECT Device, PIRP Irp)
                 e = kpi_usb_probe(g, Speed(g), &g->Dev);
                 Say("graft usb: %d, %d interfaces have a Linux driver\n", e, e ? 0 : kpi_usb_driven(g->Dev));
                 if (e) Status = STATUS_DEVICE_CONFIGURATION_ERROR;
+#ifdef GRAFT_USB_DOOR
+                if (!e) Status = UsbDoorOpen(g->Door, g->Dev);
+                if (!NT_SUCCESS(Status)) LetGo(g);
+#endif
             }
             Irp->IoStatus.Status = Status;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -536,6 +577,9 @@ static NTSTATUS NTAPI Pnp(PDEVICE_OBJECT Device, PIRP Irp)
         case IRP_MN_REMOVE_DEVICE:
             LetGo(g);
             IoReleaseRemoveLockAndWait(&g->Busy, Irp);
+#ifdef GRAFT_USB_DOOR
+            UsbDoorFree(g->Door);
+#endif
             Irp->IoStatus.Status = STATUS_SUCCESS;
             IoSkipCurrentIrpStackLocation(Irp);
             Status = IoCallDriver(g->Below, Irp);
@@ -566,9 +610,21 @@ static NTSTATUS NTAPI Power(PDEVICE_OBJECT Device, PIRP Irp)
 static NTSTATUS NTAPI PassOn(PDEVICE_OBJECT Device, PIRP Irp)
 {
     GADGET *g = Device->DeviceExtension;
+#ifdef GRAFT_BLUETOOTH
+    int Status;
+    if (bt_door_irp(Device, Irp, &Status)) return Status;
+#endif
     IoSkipCurrentIrpStackLocation(Irp);
     return IoCallDriver(g->Below, Irp);
 }
+
+#ifdef GRAFT_USB_DOOR
+static NTSTATUS NTAPI Door(PDEVICE_OBJECT Device, PIRP Irp)
+{
+    GADGET *g = Device->DeviceExtension;
+    return UsbDoorDispatch(g->Door, Irp);
+}
+#endif
 
 static NTSTATUS NTAPI AddDevice(PDRIVER_OBJECT Driver, PDEVICE_OBJECT Bus)
 {
@@ -582,19 +638,106 @@ static NTSTATUS NTAPI AddDevice(PDRIVER_OBJECT Driver, PDEVICE_OBJECT Bus)
     g->Bus = Bus;
     KeInitializeSpinLock(&g->Lock);
     IoInitializeRemoveLock(&g->Busy, TAG, 0, 0);
+#ifdef GRAFT_USB_DOOR
+    Status = UsbDoorCreate(Bus, &g->Door);
+    if (!NT_SUCCESS(Status)) { IoDeleteDevice(Device); return Status; }
+    Device->Flags |= DO_DIRECT_IO;
+#endif
     g->Below = IoAttachDeviceToDeviceStack(Device, Bus);
-    if (!g->Below) { IoDeleteDevice(Device); return STATUS_NO_SUCH_DEVICE; }
+    if (!g->Below)
+    {
+#ifdef GRAFT_USB_DOOR
+        UsbDoorFree(g->Door);
+#endif
+        IoDeleteDevice(Device);
+        return STATUS_NO_SUCH_DEVICE;
+    }
     Device->Flags |= DO_POWER_PAGABLE;
     Device->Flags &= ~DO_DEVICE_INITIALIZING;
     return STATUS_SUCCESS;
 }
 
+/* ---- Two strikes ----
+ * A driver that freezes the PC with a chip nobody tried before must not do that at every start. The registry value
+ * Unfinished counts starts that didn't get through their first 30 seconds; after two of them in a row the driver
+ * stays off until somebody deletes the value. */
+static UNICODE_STRING OurKey;
+static KEVENT Leaving;
+static PETHREAD Watcher;
+
+static ULONG Unfinished(ULONG Change, ULONG New)
+{
+    UCHAR Room[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 16];
+    PKEY_VALUE_PARTIAL_INFORMATION Info = (PVOID)Room;
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"Unfinished");
+    OBJECT_ATTRIBUTES Attributes;
+    ULONG Value = 0, Length;
+    HANDLE Key;
+
+    InitializeObjectAttributes(&Attributes, &OurKey, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!OurKey.Buffer || !NT_SUCCESS(ZwOpenKey(&Key, KEY_READ | KEY_WRITE, &Attributes))) return 0;
+    if (NT_SUCCESS(ZwQueryValueKey(Key, &Name, KeyValuePartialInformation, Info, sizeof(Room), &Length)) && Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
+        Value = *(ULONG *)Info->Data;
+    if (Change)
+    {
+        ZwSetValueKey(Key, &Name, 0, REG_DWORD, &New, sizeof(New));
+        ZwFlushKey(Key); /* on the disk before anything can go wrong */
+    }
+    ZwClose(Key);
+    return Value;
+}
+
+static VOID NTAPI Watch(PVOID Context)
+{
+    LARGE_INTEGER Wait;
+    Wait.QuadPart = -30 * 10000000LL;
+    KeWaitForSingleObject(&Leaving, Executive, KernelMode, FALSE, &Wait);
+    Unfinished(TRUE, 0);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static BOOLEAN MayStart(PUNICODE_STRING Path)
+{
+    HANDLE Thread;
+    ULONG Strikes;
+
+    OurKey.Buffer = ExAllocatePoolWithTag(NonPagedPool, Path->Length, TAG);
+    if (!OurKey.Buffer) return TRUE;
+    RtlCopyMemory(OurKey.Buffer, Path->Buffer, Path->Length);
+    OurKey.Length = OurKey.MaximumLength = Path->Length;
+    Strikes = Unfinished(FALSE, 0);
+    if (Strikes >= 2) return FALSE;
+    Unfinished(TRUE, Strikes + 1);
+    KeInitializeEvent(&Leaving, NotificationEvent, FALSE);
+    if (!NT_SUCCESS(PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL, Watch, NULL))) { Unfinished(TRUE, 0); return TRUE; }
+    ObReferenceObjectByHandle(Thread, SYNCHRONIZE, *PsThreadType, KernelMode, (PVOID *)&Watcher, NULL);
+    ZwClose(Thread);
+    return TRUE;
+}
+
+static VOID EndWatch(VOID)
+{
+    if (Watcher)
+    {
+        KeSetEvent(&Leaving, IO_NO_INCREMENT, FALSE);
+        KeWaitForSingleObject(Watcher, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(Watcher);
+        Watcher = NULL;
+    }
+    if (OurKey.Buffer) ExFreePoolWithTag(OurKey.Buffer, TAG);
+    OurKey.Buffer = NULL;
+}
+
 static VOID NTAPI Unload(PDRIVER_OBJECT Driver)
 {
+#ifdef GRAFT_BLUETOOTH
+    bt_door_end();
+#endif
     kpi_usb_end();
     kpi_end();
     Say("graft usb: " GRAFT_DESCRIPTION " has left\n");
     host_log_close();
+    EndWatch();
 }
 
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
@@ -605,14 +748,29 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
 
     C_ASSERT(sizeof(SHOT *) <= sizeof(host_opaque));
     host_log_open(Path);
+    if (!MayStart(Path))
+    {
+        Say("graft usb: " GRAFT_DESCRIPTION " stays off, the last two starts froze (registry value Unfinished)\n");
+        host_log_close();
+        EndWatch();
+        return STATUS_DRIVER_UNABLE_TO_LOAD;
+    }
     if (host_registry_text(Path, L"Options", Options, sizeof(Options))) kpi_options(Options);
     for (i = 0; i <= IRP_MJ_MAXIMUM_FUNCTION; i++) Driver->MajorFunction[i] = PassOn;
+#ifdef GRAFT_USB_DOOR
+    Driver->MajorFunction[IRP_MJ_CREATE] = Driver->MajorFunction[IRP_MJ_CLOSE] = Driver->MajorFunction[IRP_MJ_CLEANUP] = Door;
+    Driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = Door;
+#endif
     Driver->MajorFunction[IRP_MJ_PNP] = Pnp;
     Driver->MajorFunction[IRP_MJ_POWER] = Power;
     Driver->DriverExtension->AddDevice = AddDevice;
     Driver->DriverUnload = Unload;
     e = kpi_start();
+#ifdef GRAFT_BLUETOOTH
+    if (!e && bt_door_start(Driver)) Say("graft usb: no door for Bluetooth\n");
+#endif
     Say("graft usb: " GRAFT_DESCRIPTION " started (%d)\n", e);
+    if (e) EndWatch();
     return e ? STATUS_DRIVER_UNABLE_TO_LOAD : STATUS_SUCCESS;
 }
 

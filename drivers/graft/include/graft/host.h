@@ -51,6 +51,8 @@ BORDER void  host_log(const char *line);
 #ifndef __KERNEL__
 void host_log_open(void *registry_path); /* DriverEntry's second parameter; the value LogFile there names the file */
 void host_log_close(void);
+/* Every text value of the subkey StartValues, from the key that host_log_open got */
+void host_start_values(void (*each)(const char *name, const char *text));
 int host_registry_text(void *registry_path, const unsigned short *name, char *text, size_t size); /* 1: found */
 struct kpi_pci_info;
 void *host_irq_start(void *owner, struct kpi_pci_info *info, int number, void **dev); /* core/interrupt_nt.c. Interrupts reach Linux once *dev is filled */
@@ -174,11 +176,14 @@ enum { HOST_CACHED, HOST_UNCACHED, HOST_WRITECOMBINE };
 BORDER void *host_iomap_as(h_u64 phys, size_t size, int cache);
 BORDER void *host_block_alloc(size_t size, h_u64 max_phys); /* one piece of real memory, aligned to its size */
 BORDER void host_on_each_cpu(host_fn fn, void *arg);    /* one after the other, in this thread. PASSIVE_LEVEL */
+BORDER void host_empty_caches(void);                    /* every processor's whole cache, slow. DISPATCH_LEVEL or below */
 BORDER int host_pci_space(h_u32 bus, h_u32 devfn, h_u32 at, void *data, h_u32 size, int write); /* returns bytes done */
 BORDER int host_file_read(const char *name, void **data, size_t *size); /* below \\SystemRoot, or a whole NT path: /??/D:/x. PASSIVE_LEVEL. 0: done, -1: not there, -2: there, but no memory for it or can't be read */
 BORDER int host_is_ram(h_u64 pfn);
 BORDER int host_ram_in(h_u64 phys, h_u64 size);         /* is any of it NT's ordinary memory */
 BORDER void *host_acpi_table(const char *name, h_u64 *phys, h_u32 *size); /* a copy for host_free, and where the real one is */
+BORDER void *host_acpi_rom(h_u32 bus, h_u32 devfn, h_u16 vendor, h_u64 *phys, h_u32 *size); /* a chip's video BIOS from the ACPI method _ROM, one piece of real memory, read uncached. PASSIVE_LEVEL */
+BORDER void host_acpi_rom_free(void *rom);
 BORDER void host_power(int restart);                    /* 0: switch off in order, 1: restart at once */
 BORDER void host_block_free(void *p);
 /* Changes how the processors reach pages of ours at their usual address, and empties their caches. Returns how many it
@@ -191,19 +196,27 @@ BORDER void host_unmap_pages(void *p, void *cookie);
 BORDER void host_stay_loaded(void *driver_object);
 BORDER void host_panic(const char *why);
 
-/* A graphics card, as the video glue sees it */
+/* A graphics card, as the video glue sees it. Every monitor it can feed at once is a "screen" with its own handle (kpi) */
+#define KPI_SCREENS 4
 struct kpi_mode { h_u32 width, height, hz, pitch; };
 struct kpi_screen { h_u32 width, height, pitch, bpp; h_u64 phys, size; void *virt; }; /* virt: the picture isn't in one piece of real memory, but it is here */
 BORDER int kpi_start(void);                                          /* once, before anything else here */
-BORDER void *kpi_drm_probe(const struct kpi_pci_info *info, void **dev); /* *dev: as for kpi_pci_probe */
-BORDER int kpi_drm_modes(void *kpi, struct kpi_mode *list, int max);  /* returns how many */
+BORDER void host_monitors_changed(void *kpi);                        /* a cable came or went at the card with this first screen. PASSIVE_LEVEL, no locks held */
+BORDER void *kpi_drm_probe(const struct kpi_pci_info *info, void **dev); /* the first screen. *dev: as for kpi_pci_probe */
+BORDER void *kpi_drm_screen(void *kpi, int nr);                       /* the same card's others: 1, 2, ... NULL: no more */
+BORDER int kpi_drm_monitor(void *kpi, unsigned char *edid, int size); /* 1: one is plugged in. edid stays as it is if the monitor doesn't say what it is */
+BORDER int kpi_drm_modes(void *kpi, struct kpi_mode *list, int max);  /* returns how many, 0 without a monitor */
 BORDER int kpi_drm_set_mode(void *kpi, h_u32 width, h_u32 height, h_u32 bpp, struct kpi_screen *out);
-BORDER void kpi_drm_off(void *kpi);
+BORDER h_u32 kpi_drm_pitch(h_u32 width);                              /* bytes from one line to the next */
+BORDER void kpi_drm_off(void *kpi);                                  /* NT doesn't use this screen now. The last one stays on */
 
 /* The door for programs, kernel/door.c. All in the program's own thread, PASSIVE_LEVEL. Results below 0 are Linux's errors */
 struct pawdoor_info;
 struct kpi_map { void *cookie; h_u64 *pfns; unsigned int count; int cache; int is_io; };
 BORDER int kpi_door_info(int card, struct pawdoor_info *out);        /* card 0, 1, ... below 0: no such card */
+/* The card's own small text files by name, as on Linux. Read: how many letters. Write: 0. Unknown name: -2 */
+BORDER int kpi_card_read(int card, const char *name, char *buf, int size, h_u32 pid, const char *program);
+BORDER int kpi_card_write(int card, const char *name, const char *text, int at_start, h_u32 pid, const char *program);
 BORDER int kpi_door_open(int card, int card_node, h_u32 pid, const char *name, void **door);
 BORDER long long kpi_door_ioctl(void *door, h_u32 request, h_u64 argument, h_u32 pid, const char *name);
 BORDER int kpi_door_map(void *door, h_u64 offset, h_u64 size, h_u32 pid, const char *name, struct kpi_map *out);

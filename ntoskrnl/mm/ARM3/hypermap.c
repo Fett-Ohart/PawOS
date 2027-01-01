@@ -54,6 +54,48 @@ MiMapPageInHyperSpace(IN PEPROCESS Process,
     // Acquire the hyperlock
     //
     ASSERT(Process == PsGetCurrentProcess());
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    //
+    // Vista+: EPROCESS no longer contains HyperSpaceLock, so reserve a
+    // hyperspace slot atomically.  Raising IRQL only prevents migration of
+    // this thread; another processor can still run a thread in the same
+    // process and reserve a slot concurrently.
+    //
+    MMPTE OldPte, NewPte;
+    BOOLEAN FlushEntireHyperSpace;
+
+    KeRaiseIrql(DISPATCH_LEVEL, OldIrql);
+
+    //
+    // The first PTE stores the FIFO counter.  Updating its PageFrameNumber
+    // bit-field with a normal assignment is a non-atomic read/modify/write
+    // and lets two CPUs select the same mapping PTE.  If that happens, one
+    // page copy can silently change the physical page below another copy.
+    //
+    do
+    {
+        OldPte = *PointerPte;
+        NewPte = OldPte;
+        Offset = PFN_FROM_PTE(&OldPte);
+        FlushEntireHyperSpace = (Offset == 0);
+        if (!Offset)
+            Offset = MI_HYPERSPACE_PTES;
+        NewPte.u.Hard.PageFrameNumber = Offset - 1;
+    }
+    while ((ULONG_PTR)InterlockedCompareExchangePte(PointerPte,
+                                                     NewPte.u.Long,
+                                                     OldPte.u.Long) != OldPte.u.Long);
+
+    /*
+     * Reusing the FIFO after its complete cycle requires invalidating all
+     * stale hyperspace translations, not merely the one slot selected below.
+     * Do this only after the successful reservation; flushing inside the CAS
+     * retry loop would leave a race window and needlessly flush on failure.
+     */
+    if (FlushEntireHyperSpace)
+        KeFlushProcessTb();
+
+#else
     KeAcquireSpinLock(&Process->HyperSpaceLock, OldIrql);
 
     //
@@ -73,11 +115,21 @@ MiMapPageInHyperSpace(IN PEPROCESS Process,
     // Prepare the next PTE
     //
     PointerPte->u.Hard.PageFrameNumber = Offset - 1;
+#endif
 
     //
     // Write the current PTE
     //
     PointerPte += Offset;
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    //
+    // A slot can have a stale translation on the processor that reserved it
+    // during an earlier FIFO pass.  Invalidate locally before publishing the
+    // new mapping; the returned address is only used on this processor while
+    // IRQL remains raised.
+    //
+    KeInvalidateTlbEntry(MiPteToAddress(PointerPte));
+#endif
     MI_WRITE_VALID_PTE(PointerPte, TempPte);
 
     //
@@ -98,12 +150,19 @@ MiUnmapPageInHyperSpace(IN PEPROCESS Process,
     // Blow away the mapping
     //
     MiAddressToPte(Address)->u.Long = 0;
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    KeInvalidateTlbEntry(Address);
+#endif
 
     //
     // Release the hyperlock
     //
     ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    KeLowerIrql(OldIrql);
+#else
     KeReleaseSpinLock(&Process->HyperSpaceLock, OldIrql);
+#endif
 }
 
 PVOID
@@ -138,7 +197,14 @@ MiMapPagesInZeroSpace(IN PMMPFN Pfn1,
         //
         Offset = MI_ZERO_PTES;
         PointerPte->u.Hard.PageFrameNumber = Offset;
+#ifdef CONFIG_SMP
+        /* The thread that zeroes pages can move between processors, so each of
+         * them may still have translations from the last pass. It would then
+         * zero the pages of that pass again, which others use by now. */
+        KeFlushEntireTb(TRUE, TRUE);
+#else
         KeFlushProcessTb();
+#endif
     }
 
     //
@@ -205,4 +271,3 @@ MiUnmapPagesInZeroSpace(IN PVOID VirtualAddress,
     //
     RtlZeroMemory(PointerPte, NumberOfPages * sizeof(MMPTE));
 }
-

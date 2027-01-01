@@ -23,18 +23,22 @@ GENERIC_MAPPING PspProcessMapping =
     STANDARD_RIGHTS_READ    | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
     STANDARD_RIGHTS_WRITE   | PROCESS_CREATE_PROCESS    | PROCESS_CREATE_THREAD   |
     PROCESS_VM_OPERATION    | PROCESS_VM_WRITE          | PROCESS_DUP_HANDLE      |
-    PROCESS_TERMINATE       | PROCESS_SET_QUOTA         | PROCESS_SET_INFORMATION |
+    PROCESS_SET_QUOTA       | PROCESS_SET_INFORMATION |
     PROCESS_SUSPEND_RESUME,
-    STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE,
+    STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE | PROCESS_TERMINATE |
+    PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_ALL_ACCESS
 };
+
+#define THREAD_LEGACY_ALL_ACCESS \
+    (STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | 0x3FF)
 
 GENERIC_MAPPING PspThreadMapping =
 {
     STANDARD_RIGHTS_READ    | THREAD_GET_CONTEXT      | THREAD_QUERY_INFORMATION,
     STANDARD_RIGHTS_WRITE   | THREAD_TERMINATE        | THREAD_SUSPEND_RESUME    |
     THREAD_ALERT            | THREAD_SET_INFORMATION  | THREAD_SET_CONTEXT       | THREAD_SET_LIMITED_INFORMATION,
-    STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE             | THREAD_QUERY_LIMITED_INFORMATION,
+    STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE             | THREAD_QUERY_LIMITED_INFORMATION | THREAD_RESUME,
     THREAD_ALL_ACCESS
 };
 
@@ -47,13 +51,18 @@ PVOID PspSystemDllEntryPoint;
 UNICODE_STRING PsNtDllPathName =
     RTL_CONSTANT_STRING(L"\\SystemRoot\\System32\\ntdll.dll");
 
+/* Windows publishes the system DLL in the loaded user-image list, where
+   SystemModuleInformation (and thus psapi's GetDeviceDriver*) finds it */
+static LDR_DATA_TABLE_ENTRY PspSystemDllLdrEntry;
+static WCHAR PspSystemDllNameBuffer[128];
+
 PHANDLE_TABLE PspCidTable;
 
 PEPROCESS PsInitialSystemProcess = NULL;
 PEPROCESS PsIdleProcess = NULL;
 HANDLE PspInitialSystemProcessHandle = NULL;
 
-ULONG PsMinimumWorkingSet, PsMaximumWorkingSet;
+ULONG PsMinimumWorkingSet = 20, PsMaximumWorkingSet = 45;
 struct
 {
     LIST_ENTRY List;
@@ -117,28 +126,33 @@ PspLookupKernelUserEntryPoints(VOID)
 
     /* On x86, there are multiple ways to do a system call, find the right stubs */
 #if defined(_X86_)
+    PULONG SystemCall;
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    SystemCall = (PULONG)&SharedUserData->SystemCallPad[0];
+#else
+    SystemCall = &SharedUserData->SystemCall;
+#endif
+
     /* Check if this is a machine that supports SYSENTER */
     if (KeFeatureBits & KF_FAST_SYSCALL)
     {
         /* Get user-mode sysenter stub */
-        SharedUserData->SystemCall = (PsNtosImageBase >> (PAGE_SHIFT + 1));
+        SystemCall[0] = (PsNtosImageBase >> (PAGE_SHIFT + 1));
         Status = PspLookupSystemDllEntryPoint("KiFastSystemCall",
-                                              (PVOID)&SharedUserData->
-                                              SystemCall);
+                                              (PVOID)&SystemCall[0]);
         if (!NT_SUCCESS(Status)) return Status;
 
         /* Get user-mode sysenter return stub */
         Status = PspLookupSystemDllEntryPoint("KiFastSystemCallRet",
-                                              (PVOID)&SharedUserData->
-                                              SystemCallReturn);
+                                              (PVOID)&SystemCall[1]);
         if (!NT_SUCCESS(Status)) return Status;
     }
     else
     {
         /* Get the user-mode interrupt stub */
         Status = PspLookupSystemDllEntryPoint("KiIntSystemCall",
-                                              (PVOID)&SharedUserData->
-                                              SystemCall);
+                                              (PVOID)&SystemCall[0]);
         if (!NT_SUCCESS(Status)) return Status;
     }
 
@@ -272,6 +286,46 @@ PsLocateSystemDll(VOID)
     {
         /* Failed, bugcheck */
         KeBugCheckEx(PROCESS1_INITIALIZATION_FAILED, Status, 5, 0, 0);
+    }
+
+    /* Publish ntdll in the loaded user-image list, as Windows does: the
+       entry appears in SystemModuleInformation after the kernel modules,
+       named by the system root without the drive letter (Windows reports
+       "\Windows\System32\ntdll.dll" there). */
+    {
+        UNICODE_STRING Name;
+        UNICODE_STRING SystemRoot = NtSystemRoot;
+        PIMAGE_NT_HEADERS NtHeaders;
+
+        /* Strip the drive letter, keep the root-relative path */
+        if ((SystemRoot.Length >= 2 * sizeof(WCHAR)) &&
+            (SystemRoot.Buffer[1] == L':'))
+        {
+            SystemRoot.Buffer += 2;
+            SystemRoot.Length -= 2 * sizeof(WCHAR);
+        }
+
+        RtlInitEmptyUnicodeString(&Name,
+                                  PspSystemDllNameBuffer,
+                                  sizeof(PspSystemDllNameBuffer));
+        RtlCopyUnicodeString(&Name, &SystemRoot);
+        RtlAppendUnicodeToString(&Name, L"\\System32\\ntdll.dll");
+
+        PspSystemDllLdrEntry.DllBase = PspSystemDllBase;
+        NtHeaders = RtlImageNtHeader(PspSystemDllBase);
+        if (NtHeaders)
+        {
+            PspSystemDllLdrEntry.SizeOfImage =
+                NtHeaders->OptionalHeader.SizeOfImage;
+        }
+        PspSystemDllLdrEntry.LoadCount = 1;
+        PspSystemDllLdrEntry.FullDllName = Name;
+        PspSystemDllLdrEntry.BaseDllName.Length = 9 * sizeof(WCHAR);
+        PspSystemDllLdrEntry.BaseDllName.MaximumLength = 10 * sizeof(WCHAR);
+        PspSystemDllLdrEntry.BaseDllName.Buffer =
+            &Name.Buffer[(Name.Length / sizeof(WCHAR)) - 9];
+        InsertTailList(&MmLoadedUserImageList,
+                       &PspSystemDllLdrEntry.InLoadOrderLinks);
     }
 
     /* Return status */
@@ -590,7 +644,7 @@ PsGetVersion(OUT PULONG MajorVersion OPTIONAL,
 {
     if (MajorVersion) *MajorVersion = NtMajorVersion;
     if (MinorVersion) *MinorVersion = NtMinorVersion;
-    if (BuildNumber ) *BuildNumber  = NtBuildNumber & 0x3FFF;
+    if (BuildNumber ) *BuildNumber  = NtBuildNumber & 0xFFFF;
 
     if (CSDVersion)
     {

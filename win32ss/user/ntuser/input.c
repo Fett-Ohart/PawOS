@@ -32,6 +32,7 @@ PATTACHINFO gpai = NULL;
 INT paiCount = 0;
 LONG gKeyboardFlags;
 PKEVENT gKeyboardUpdatesEvent;
+static PKEVENT gMonitorsChangedEvent;
 PINPUT_DEVICE_INFO gpInputDeviceInfo = NULL;
 PERESOURCE gpDeviceInfoListMutex = NULL;
 
@@ -142,6 +143,26 @@ CreateInputDevice(
 }
 
 /*
+ * IntWaitForInputDevice
+ *
+ * The devices are opened for asynchronous access, so a request can be pending. No read
+ * may be active, because it would use the same event.
+ */
+NTSTATUS
+IntWaitForInputDevice(
+    _In_ HANDLE Handle,
+    _In_ PIO_STATUS_BLOCK Iosb,
+    _In_ NTSTATUS Status)
+{
+    if (Status == STATUS_PENDING)
+    {
+        ZwWaitForSingleObject(Handle, FALSE, NULL);
+        Status = Iosb->Status;
+    }
+    return Status;
+}
+
+/*
  * OpenInputDevice
  *
  * Opens input device for asynchronous access
@@ -184,6 +205,7 @@ OpenInputDevice(
                                        NULL, 0,
                                        &DeviceInfo->Keyboard.Attributes,
                                        sizeof(DeviceInfo->Keyboard.Attributes));
+        Status = IntWaitForInputDevice(DeviceInfo->Handle, &DeviceInfo->Iosb, Status);
         if (!NT_SUCCESS(Status))
         {
             ERR("ZwDeviceIoControlFile('%wZ', IOCTL_KEYBOARD_QUERY_ATTRIBUTES) failed with status 0x%08x\n", &DeviceInfo->DeviceName, Status);
@@ -203,6 +225,7 @@ OpenInputDevice(
                                        NULL, 0,
                                        &DeviceInfo->Mouse.Attributes,
                                        sizeof(DeviceInfo->Mouse.Attributes));
+        Status = IntWaitForInputDevice(DeviceInfo->Handle, &DeviceInfo->Iosb, Status);
         if (!NT_SUCCESS(Status))
         {
             ERR("ZwDeviceIoControlFile('%wZ', IOCTL_MOUSE_QUERY_ATTRIBUTES) failed with status 0x%08x\n", &DeviceInfo->DeviceName, Status);
@@ -217,9 +240,21 @@ VOID
 CloseInputDevice(
     _In_ PINPUT_DEVICE_INFO DeviceInfo)
 {
-    ASSERT(DeviceInfo->Handle);
-    (void)ZwCancelIoFile(DeviceInfo->Handle, &DeviceInfo->Iosb);
-    ObCloseHandle(DeviceInfo->Handle, KernelMode);
+    HANDLE Handle = DeviceInfo->Handle;
+    IO_STATUS_BLOCK Iosb; /* Not the one of the read, which would look successful */
+
+    /* The device could not be opened */
+    if (!Handle)
+        return;
+
+    /* The cancelled read still calls RITReadApc, which needs DeviceInfo. The call
+     * comes before ZwCancelIoFile returns, unless this thread disabled its APCs. */
+    ASSERT(!KeAreApcsDisabled());
+    DeviceInfo->Handle = NULL; /* No new read */
+    (void)ZwCancelIoFile(Handle, &Iosb);
+    ASSERT(!DeviceInfo->ReadActive);
+
+    ObCloseHandle(Handle, KernelMode);
 }
 
 static
@@ -246,6 +281,7 @@ StartReadInputDevice(
     else
         return;
 
+    DeviceInfo->ReadActive = TRUE;
     DeviceInfo->Status = ZwReadFile(
         DeviceInfo->Handle,
         NULL,
@@ -256,6 +292,8 @@ StartReadInputDevice(
         BufferSize,
         &ByteOffset,
         NULL);
+    if (!NT_SUCCESS(DeviceInfo->Status))
+        DeviceInfo->ReadActive = FALSE;
 }
 
 static
@@ -267,7 +305,13 @@ RITReadApc(
 {
     PINPUT_DEVICE_INFO DeviceInfo = ApcContext;
 
-    if (DeviceInfo->Handle && NT_SUCCESS(IoStatusBlock->Status))
+    DeviceInfo->ReadActive = FALSE;
+
+    /* The device is being closed */
+    if (!DeviceInfo->Handle)
+        return;
+
+    if (NT_SUCCESS(IoStatusBlock->Status))
     {
         if (DeviceInfo->DeviceType == RIM_TYPEKEYBOARD)
         {
@@ -427,7 +471,8 @@ ProcessKeyboardUpdates(
 {
     PINPUT_DEVICE_INFO DeviceInfo;
     KEYBOARD_TYPEMATIC_PARAMETERS GlobalTypematic, LocalTypematic;
-    IO_STATUS_BLOCK Iosb;
+    /* Nobody waits for these requests, so they can end after we return */
+    static IO_STATUS_BLOCK Iosb;
     DWORD Updates;
 
     Updates = InterlockedExchange(&gKeyboardFlags, 0);
@@ -481,6 +526,29 @@ ProcessKeyboardUpdates(
     ReleaseDeviceInfoListMutex();
 }
 
+/* Somebody plugged in a monitor or pulled one out. Called by videoprt, from any thread. */
+VOID
+NTAPI
+UserMonitorsChanged(VOID)
+{
+    PKEVENT Event = gMonitorsChangedEvent;
+
+    if (Event)
+        KeSetEvent(Event, IO_NO_INCREMENT, FALSE);
+}
+
+/* Arranging the displays takes the settings of the user, so it is not done here.
+ * Winlogon is there at all times, and it knows who is logged on. */
+static
+VOID
+ProcessMonitorChanges(VOID)
+{
+    UserEnterExclusive();
+    if (hwndSAS)
+        UserPostMessage(hwndSAS, WM_LOGONNOTIFY, LN_MONITORS_CHANGED, 0);
+    UserLeave();
+}
+
 /*
  * RawInputThreadMain
  *
@@ -492,7 +560,7 @@ RawInputThreadMain(VOID)
     PINPUT_DEVICE_INFO DeviceInfo;
     NTSTATUS Status;
     //LARGE_INTEGER WaitTimeout;
-    PVOID WaitObjects[4], pSignaledObject = NULL;
+    PVOID WaitObjects[5], pSignaledObject = NULL;
     KWAIT_BLOCK WaitBlockArray[RTL_NUMBER_OF(WaitObjects)];
     PVOID ShutdownEvent;
     HWINSTA hWinSta;
@@ -508,6 +576,11 @@ RawInputThreadMain(VOID)
     gKeyboardUpdatesEvent = ExAllocatePoolWithTag(NonPagedPool, sizeof(*gKeyboardUpdatesEvent), USERTAG_PNP);
     ASSERT(gKeyboardUpdatesEvent);
     KeInitializeEvent(gKeyboardUpdatesEvent, SynchronizationEvent, FALSE);
+
+    /* This one stays for ever, videoprt may call at any time */
+    gMonitorsChangedEvent = ExAllocatePoolWithTag(NonPagedPool, sizeof(*gMonitorsChangedEvent), USERTAG_PNP);
+    ASSERT(gMonitorsChangedEvent);
+    KeInitializeEvent(gMonitorsChangedEvent, SynchronizationEvent, FALSE);
 
     //WaitTimeout.QuadPart = (LONGLONG)(-10000000);
 
@@ -556,6 +629,7 @@ RawInputThreadMain(VOID)
         WaitObjects[1] = MasterTimer;
         WaitObjects[2] = gDeviceListChangedEvent;
         WaitObjects[3] = gKeyboardUpdatesEvent;
+        WaitObjects[4] = gMonitorsChangedEvent;
 
         Status = KeWaitForMultipleObjects(RTL_NUMBER_OF(WaitObjects),
                                           WaitObjects,
@@ -580,9 +654,14 @@ RawInputThreadMain(VOID)
             {
                 ProcessKeyboardUpdates();
             }
+            else if (pSignaledObject == gMonitorsChangedEvent)
+            {
+                ProcessMonitorChanges();
+            }
             else if (pSignaledObject == MasterTimer)
             {
                 ProcessTimers();
+                AccessProcessTimers();
             }
             else if (pSignaledObject == ShutdownEvent)
             {
@@ -592,16 +671,21 @@ RawInputThreadMain(VOID)
         }
     }
 
-    AcquireDeviceInfoListMutex();
-    while (gpInputDeviceInfo)
+    for (;;)
     {
+        AcquireDeviceInfoListMutex();
         DeviceInfo = gpInputDeviceInfo;
-        gpInputDeviceInfo = DeviceInfo->pNextDeviceInfo;
+        if (DeviceInfo)
+            gpInputDeviceInfo = DeviceInfo->pNextDeviceInfo;
+        ReleaseDeviceInfoListMutex();
+
+        if (!DeviceInfo)
+            break;
+
+        /* Not under the mutex, because that disables the APC of the read */
         CloseInputDevice(DeviceInfo);
         ExFreePoolWithTag(DeviceInfo, USERTAG_PNP);
     }
-    gpInputDeviceInfo = NULL;
-    ReleaseDeviceInfoListMutex();
 
     ExDeleteResourceLite(gpDeviceInfoListMutex);
     ExFreePoolWithTag(gpDeviceInfoListMutex, USERTAG_SYSTEM);
@@ -1026,9 +1110,12 @@ NtUserSendInput(
                 break;
             case INPUT_HARDWARE:
                 FIXME("INPUT_HARDWARE not supported!\n");
-                break;
+                EngSetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+                uRet = 0;
+                goto cleanup;
             default:
                 ERR("SendInput(): Invalid input type: 0x%x\n", SafeInput.type);
+                uRet++;
                 break;
         }
     }

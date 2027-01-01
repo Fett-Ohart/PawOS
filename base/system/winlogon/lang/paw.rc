@@ -1,0 +1,8 @@
+/* Texts of PawOS that ReactOS doesn't have. Languages without their own show these. */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_OTHERS_TITLE        "Other people are still signed in"
+    IDS_OTHERS_LOGGED_ON    "Somebody else is still signed in on this computer. If you turn it off or restart it now, their programs close and anything they haven't saved is lost.\n\nDo it anyway?"
+END

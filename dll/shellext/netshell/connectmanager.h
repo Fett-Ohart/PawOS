@@ -4,6 +4,7 @@ typedef struct tagINetConnectionItem
     struct tagINetConnectionItem * Next;
     DWORD dwAdapterIndex;
     NETCON_PROPERTIES    Props;
+    PWSTR pszPhonebook;         /* only VPN connections have one */
 } INetConnectionItem, *PINetConnectionItem;
 
 class CNetConnectionManager:

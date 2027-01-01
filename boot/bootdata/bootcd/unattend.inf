@@ -38,6 +38,11 @@ FormatPartition=1
 ; 0 - disabled
 AutoPartition = 1
 
+; An unattended setup only goes on by itself on a blank drive (no partitions, and
+; nothing else on it either). Otherwise it asks, like any other setup.
+; yes - use the drive whatever is on it. NEVER on a disc that you give to others!
+;UseDriveWithData = no
+
 ; Choose default file system type.
 ; 0 - FAT
 ; 1 - BtrFS
@@ -52,12 +57,12 @@ RappsDownload = no
 ; See hivesys.inf for available languages.
 LocaleID = 409
 
-; Set installation type.
+; PawOS is a home system, so leave this at 1.
 ; 0 - ReactOS Server
-; 1 - ReactOS Workstation
+; 1 - PawOS
 ; 2 - ReactOS Server Core
 ; 3 - ReactOS Nano Server (Reserved)
-InstallationType = 0
+InstallationType = 1
 
 ;[GuiUnattended]
 ; Run a program early in 2nd-stage setup.

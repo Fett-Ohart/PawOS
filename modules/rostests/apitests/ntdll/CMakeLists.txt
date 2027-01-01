@@ -100,6 +100,7 @@ list(APPEND SOURCE
     RtlBitmap.c
     RtlComputePrivatizedDllName_U.c
     RtlCopyMappedMemory.c
+    RtlCreateUserThread.c
     RtlCriticalSection.c
     RtlDebugInformation.c
     RtlDeleteAce.c
@@ -130,6 +131,7 @@ list(APPEND SOURCE
     RtlIsNameInExpression.c
     RtlIsNameLegalDOS8Dot3.c
     RtlLocale.c
+    RtlLowFragHeap.c
     RtlMemIoResource.c
     RtlMemoryStream.c
     RtlMultipleAllocateHeap.c
@@ -168,6 +170,10 @@ elseif(ARCH STREQUAL "amd64")
         amd64/NtContinue.S
         amd64/NtCreateThread.S
     )
+endif()
+
+if(ENABLE_FEX_ARM64EC)
+    list(APPEND SOURCE RtlWow64GetCpuAreaInfo.c)
 endif()
 
 list(APPEND PCH_SKIP_SOURCE

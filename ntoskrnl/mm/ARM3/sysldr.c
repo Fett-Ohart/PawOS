@@ -96,6 +96,13 @@ MiLoadImageSection(_Inout_ PSECTION *SectionPtr,
     MMPTE TempPte;
     KIRQL OldIrql;
     PFN_NUMBER PageFrameIndex;
+    PIMAGE_NT_HEADERS NtHeader;
+    PIMAGE_SECTION_HEADER SectionHeader;
+    IO_STATUS_BLOCK IoStatusBlock;
+    KEVENT Event;
+    PMDL Mdl;
+    PFILE_OBJECT FileObject;
+    ULONG i, ReadSize;
     PAGED_CODE();
 
     /* Detect session load */
@@ -131,7 +138,7 @@ MiLoadImageSection(_Inout_ PSECTION *SectionPtr,
                                 &ViewSize,
                                 ViewUnmap,
                                 0,
-                                PAGE_EXECUTE);
+                                PAGE_EXECUTE_READ);
 
     /* Re-enable the flag */
     if (LoadSymbols) NtGlobalFlag |= FLG_ENABLE_KDEBUG_SYMBOL_LOAD;
@@ -206,6 +213,70 @@ MiLoadImageSection(_Inout_ PSECTION *SectionPtr,
     /* Copy the image */
     RtlCopyMemory(DriverBase, Base, PteCount << PAGE_SHIFT);
 
+    /*
+     * The temporary SEC_IMAGE view can contain demand-zero pages for later raw
+     * sections on the legacy section path. Re-read the export section through
+     * the paging path so the system-PTE image has the bytes import resolution
+     * needs without consulting the normal cached-read path.
+     */
+    NtHeader = RtlImageNtHeader(DriverBase);
+    if (NtHeader)
+    {
+        FileObject = ((PMM_IMAGE_SECTION_OBJECT)Section->Segment)->FileObject;
+        SectionHeader = IMAGE_FIRST_SECTION(NtHeader);
+        for (i = 0; i < NtHeader->FileHeader.NumberOfSections; i++, SectionHeader++)
+        {
+            LARGE_INTEGER ByteOffset;
+            PVOID ReadAddress;
+
+            if ((strncmp((PCCH)SectionHeader->Name, ".edata", 6) != 0) ||
+                (SectionHeader->PointerToRawData == 0) ||
+                (SectionHeader->SizeOfRawData == 0) ||
+                (SectionHeader->VirtualAddress >= NtHeader->OptionalHeader.SizeOfImage))
+            {
+                continue;
+            }
+
+            ReadSize = min(SectionHeader->SizeOfRawData,
+                           NtHeader->OptionalHeader.SizeOfImage -
+                               SectionHeader->VirtualAddress);
+            ReadAddress = Add2Ptr(DriverBase, SectionHeader->VirtualAddress);
+
+            Mdl = IoAllocateMdl(ReadAddress, ReadSize, FALSE, FALSE, NULL);
+            if (!Mdl)
+            {
+                MmUnmapViewOfSection(Process, Base);
+                KeUnstackDetachProcess(&ApcState);
+                return STATUS_INSUFFICIENT_RESOURCES;
+            }
+
+            MmBuildMdlForNonPagedPool(Mdl);
+            Mdl->MdlFlags |= MDL_IO_PAGE_READ;
+            ByteOffset.QuadPart = SectionHeader->PointerToRawData;
+            KeInitializeEvent(&Event, NotificationEvent, FALSE);
+
+            Status = IoPageRead(FileObject, Mdl, &ByteOffset, &Event, &IoStatusBlock);
+            if (Status == STATUS_PENDING)
+            {
+                KeWaitForSingleObject(&Event, WrPageIn, KernelMode, FALSE, NULL);
+                Status = IoStatusBlock.Status;
+            }
+
+            if (Mdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA)
+            {
+                MmUnmapLockedPages(Mdl->MappedSystemVa, Mdl);
+            }
+
+            IoFreeMdl(Mdl);
+            if (!NT_SUCCESS(Status))
+            {
+                MmUnmapViewOfSection(Process, Base);
+                KeUnstackDetachProcess(&ApcState);
+                return Status;
+            }
+        }
+    }
+
     /* Now unmap the view */
     Status = MmUnmapViewOfSection(Process, Base);
     ASSERT(NT_SUCCESS(Status));
@@ -250,7 +321,7 @@ MiUnmapSystemImage(
 #define RVA(m, b) ((PVOID)((ULONG_PTR)(b) + (ULONG_PTR)(m)))
 #endif
 
-USHORT
+ULONG
 NTAPI
 NameToOrdinal(
     _In_ PCSTR ExportName,
@@ -263,7 +334,7 @@ NameToOrdinal(
 
     /* Fail if no names */
     if (!NumberOfNames)
-        return -1;
+        return MAXULONG;
 
     /* Do a binary search */
     Low = Mid = 0;
@@ -294,7 +365,22 @@ NameToOrdinal(
 
     /* Check if we couldn't find it */
     if (High < Low)
-        return -1;
+    {
+        ULONG i;
+
+        /*
+         * The PE/COFF export name pointer table is expected to be sorted, but
+         * a malformed table must not be allowed to turn a failed lookup into a
+         * bogus ordinal.
+         */
+        for (i = 0; i < NumberOfNames; i++)
+        {
+            if (!strcmp(ExportName, (PCHAR)RVA(ImageBase, NameTable[i])))
+                return OrdinalTable[i];
+        }
+
+        return MAXULONG;
+    }
 
     /* Otherwise, this is the ordinal */
     return OrdinalTable[Mid];
@@ -349,7 +435,7 @@ RtlpFindExportedRoutineByName(
     PULONG NameTable;
     PUSHORT OrdinalTable;
     ULONG ExportSize;
-    USHORT Ordinal;
+    ULONG Ordinal;
     PULONG ExportTable;
     ULONG_PTR FunctionAddress;
 
@@ -375,7 +461,7 @@ RtlpFindExportedRoutineByName(
                             OrdinalTable);
 
     /* Check if we couldn't find it */
-    if (Ordinal == -1)
+    if (Ordinal == MAXULONG)
         return NotFoundStatus;
 
     /* Validate the ordinal */
@@ -787,7 +873,7 @@ MiSnapThunk(IN PVOID DllBase,
             OUT PCHAR *MissingApi)
 {
     BOOLEAN IsOrdinal;
-    USHORT Ordinal;
+    ULONG Ordinal;
     PULONG NameTable;
     PUSHORT OrdinalTable;
     PIMAGE_IMPORT_BY_NAME NameImport;
@@ -853,7 +939,7 @@ MiSnapThunk(IN PVOID DllBase,
                                     OrdinalTable);
 
             /* Check if we couldn't find it */
-            if (Ordinal == -1)
+            if (Ordinal == MAXULONG)
             {
                 DPRINT1("Warning: Driver failed to load, %s not found\n", NameImport->Name);
                 return STATUS_DRIVER_ENTRYPOINT_NOT_FOUND;
@@ -1072,6 +1158,57 @@ Done:
     return STATUS_SUCCESS;
 }
 
+#ifdef _WIN64
+/*
+ * "ext-ms-win-..." isn't a file. It names a group of functions a system may
+ * have or not, and a driver that imports one has to live without it. What the
+ * kernel exports is bound, the rest answers "not implemented".
+ * See "Windows API sets" in Microsoft's documentation.
+ */
+static
+NTSTATUS
+NTAPI
+MiExtensionNotPresent(VOID)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+static
+VOID
+MiBindExtensionImports(
+    _In_ PVOID ImageBase,
+    _In_ PIMAGE_IMPORT_DESCRIPTOR ImportDescriptor)
+{
+    PIMAGE_THUNK_DATA Name = (PVOID)((ULONG_PTR)ImageBase + ImportDescriptor->OriginalFirstThunk);
+    PIMAGE_THUNK_DATA Address = (PVOID)((ULONG_PTR)ImageBase + ImportDescriptor->FirstThunk);
+    PLDR_DATA_TABLE_ENTRY Kernel;
+    PVOID Function;
+
+    /* The kernel is the first module of the list */
+    Kernel = CONTAINING_RECORD(PsLoadedModuleList.Flink, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+
+    for (; Name->u1.AddressOfData; Name++, Address++)
+    {
+        PIMAGE_IMPORT_BY_NAME Import = NULL;
+
+        Function = NULL;
+        if (!IMAGE_SNAP_BY_ORDINAL(Name->u1.Ordinal))
+        {
+            Import = (PVOID)((ULONG_PTR)ImageBase + Name->u1.AddressOfData);
+            Function = RtlFindExportedRoutineByName(Kernel->DllBase, (PCHAR)Import->Name);
+        }
+        if (Function == NULL)
+        {
+            DPRINT1("Optional, and we don't have it: %s!%s\n",
+                    (PCHAR)ImageBase + ImportDescriptor->Name,
+                    Import ? (PCHAR)Import->Name : "(by number)");
+            Function = (PVOID)MiExtensionNotPresent;
+        }
+        Address->u1.Function = (ULONG_PTR)Function;
+    }
+}
+#endif /* _WIN64 */
+
 NTSTATUS
 NTAPI
 MiResolveImageReferences(IN PVOID ImageBase,
@@ -1081,12 +1218,22 @@ MiResolveImageReferences(IN PVOID ImageBase,
                          OUT PWCHAR *MissingDriver,
                          OUT PLOAD_IMPORTS *LoadImports)
 {
-    static UNICODE_STRING DriversFolderName = RTL_CONSTANT_STRING(L"drivers\\");
+    /* Where to look for an import that isn't beside the driver */
+    static const struct
+    {
+        BOOLEAN Beside; /* Folder starts at the driver's own */
+        UNICODE_STRING Folder;
+    } ImportFolders[] =
+    {
+        { TRUE, RTL_CONSTANT_STRING(L"drivers\\") },
+        { FALSE, RTL_CONSTANT_STRING(L"\\SystemRoot\\System32\\drivers\\") },
+        { FALSE, RTL_CONSTANT_STRING(L"\\SystemRoot\\System32\\") },
+    };
     PCHAR MissingApiBuffer = *MissingApi, ImportName;
     PIMAGE_IMPORT_DESCRIPTOR ImportDescriptor, CurrentImport;
     ULONG ImportSize, ImportCount = 0, LoadedImportsSize, ExportSize;
     PLOAD_IMPORTS LoadedImports, NewImports;
-    ULONG i;
+    ULONG i, Folder;
     BOOLEAN GdiLink, NormalLink;
     BOOLEAN ReferenceNeeded, Loaded;
     ANSI_STRING TempString;
@@ -1095,7 +1242,7 @@ MiResolveImageReferences(IN PVOID ImageBase,
     PVOID ImportBase, DllBase;
     PLIST_ENTRY NextEntry;
     PIMAGE_EXPORT_DIRECTORY ExportDirectory;
-    NTSTATUS Status;
+    NTSTATUS Status, ImportStatus = STATUS_SUCCESS;
     PIMAGE_THUNK_DATA OrigThunk, FirstThunk;
 
     PAGED_CODE();
@@ -1200,6 +1347,24 @@ MiResolveImageReferences(IN PVOID ImageBase,
             ReferenceNeeded = TRUE;
         }
 
+#ifdef _WIN64
+        /* Functions that may be missing */
+        if (!_strnicmp(ImportName, "ext-ms-win-", sizeof("ext-ms-win-") - 1))
+        {
+            MiBindExtensionImports(ImageBase, ImportDescriptor);
+
+            /* The last one also has to report what an earlier one missed */
+            if (!NT_SUCCESS(ImportStatus) &&
+                (!ImportDescriptor[1].Name || !ImportDescriptor[1].OriginalFirstThunk))
+            {
+                Status = ImportStatus;
+                goto Failure;
+            }
+            ImportDescriptor++;
+            continue;
+        }
+#endif
+
         /* Now setup a unicode string for the import */
         RtlInitAnsiString(&TempString, ImportName);
         Status = RtlAnsiStringToUnicodeString(&NameString, &TempString, TRUE);
@@ -1281,17 +1446,25 @@ CheckDllState:
                                        (PVOID *)&DllEntry,
                                        &DllBase);
 
-            /* win32k / GDI drivers can also import from system32 folder */
-            if ((Status == STATUS_OBJECT_NAME_NOT_FOUND) &&
-                (MI_IS_SESSION_ADDRESS(ImageBase) || 1)) // HACK
+            /*
+             * Not beside the driver. win32k and the GDI drivers import from the
+             * folder below, and a driver that runs from somewhere else, such as
+             * the driver store, finds the system's own ones where they always are.
+             */
+            for (Folder = 0;
+                 Folder < RTL_NUMBER_OF(ImportFolders) &&
+                 (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND);
+                 Folder++)
             {
                 /* Free the old name buffer */
                 ExFreePoolWithTag(DllName.Buffer, TAG_LDR_WSTR);
 
-                /* Calculate size for a string the adds 'drivers\' */
-                DllName.MaximumLength += DriversFolderName.Length;
-
-                /* Allocate the new buffer */
+                /* Allocate one with room for the folder */
+                DllName.MaximumLength = (ImportFolders[Folder].Beside ? ImageFileDirectory->Length : 0) +
+                                        ImportFolders[Folder].Folder.Length +
+                                        NameString.Length +
+                                        sizeof(UNICODE_NULL);
+                DllName.Length = 0;
                 DllName.Buffer = ExAllocatePoolWithTag(NonPagedPool,
                                                        DllName.MaximumLength,
                                                        TAG_LDR_WSTR);
@@ -1302,11 +1475,11 @@ CheckDllState:
                     goto Failure;
                 }
 
-                /* Copy image directory and append 'drivers\' folder name */
-                RtlCopyUnicodeString(&DllName, ImageFileDirectory);
-                RtlAppendUnicodeStringToString(&DllName, &DriversFolderName);
-
-                /* Now add the import name */
+                /* Put the name together */
+                if (ImportFolders[Folder].Beside)
+                    RtlCopyUnicodeString(&DllName, ImageFileDirectory);
+                RtlAppendUnicodeStringToString(&DllName,
+                                               (PUNICODE_STRING)&ImportFolders[Folder].Folder);
                 RtlAppendUnicodeStringToString(&DllName, &NameString);
 
                 /* Try once again to load the image */
@@ -1410,13 +1583,27 @@ CheckDllState:
                                      MissingApi);
                 if (!NT_SUCCESS(Status))
                 {
-                    /* Cleanup and return */
-                    goto Failure;
+                    /* Name everything this driver misses, not only the first
+                     * one, so that one try tells the whole story */
+                    DPRINT1("Missing import: %S!%s (status 0x%lx)\n",
+                            *MissingDriver,
+                            (OrigThunk[-1].u1.Ordinal < (ULONG_PTR)ImageBase) ?
+                                "(by number)" : *MissingApi,
+                            Status);
+                    if (NT_SUCCESS(ImportStatus)) ImportStatus = Status;
                 }
 
                 /* Reset the buffer */
                 *MissingApi = MissingApiBuffer;
             }
+        }
+
+        /* Give up on this driver once the whole table has been looked at */
+        if (!NT_SUCCESS(ImportStatus) &&
+            (!ImportDescriptor[1].Name || !ImportDescriptor[1].OriginalFirstThunk))
+        {
+            Status = ImportStatus;
+            goto Failure;
         }
 
         /* Go to the next import */
@@ -1905,6 +2092,17 @@ MiReloadBootLoadedDrivers(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
             /* Write it */
             MI_WRITE_VALID_PTE(PointerPte, TempPte);
 
+            /*
+             * Transfer the PFN linkage from the loader mapping to the new
+             * PTE and account for it in the new page table, so a later
+             * MiDeleteSystemPageableVm of the relocated image releases the
+             * page table that actually maps it, not the loader's.
+             */
+            Pfn1 = MiGetPfnEntry(PFN_FROM_PTE(&OldPte));
+            Pfn1->PteAddress = PointerPte;
+            Pfn1->u4.PteFrame = PFN_FROM_PTE(MiAddressToPte(PointerPte));
+            MiGetPfnEntry(Pfn1->u4.PteFrame)->u2.ShareCount++;
+
             /* Move on */
             PointerPte++;
             StartPte++;
@@ -1952,8 +2150,6 @@ MiReloadBootLoadedDrivers(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
         LdrEntry->EntryPoint = (PVOID)((ULONG_PTR)NewImageAddress +
                                 NtHeader->OptionalHeader.AddressOfEntryPoint);
         LdrEntry->SizeOfImage = PteCount << PAGE_SHIFT;
-
-        /* FIXME: We'll need to fixup the PFN linkage when switching to ARM3 */
     }
 }
 

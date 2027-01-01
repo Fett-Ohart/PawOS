@@ -129,13 +129,22 @@ KiInitializeHandBuiltThread(
     Thread->IdealProcessor = Prcb->Number;
     Thread->Priority = HIGH_PRIORITY;
     Thread->State = Running;
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    Thread->Affinity.Mask = (ULONG_PTR)1 << Prcb->Number;
+#else
     Thread->Affinity = (ULONG_PTR)1 << Prcb->Number;
+#endif
     Thread->WaitIrql = DISPATCH_LEVEL;
     Process->ActiveProcessors |= (ULONG_PTR)1 << Prcb->Number;
 
 }
 
-CODE_SEG("INIT")
+/*
+ * Not in the INIT section: this function becomes the idle loop of the
+ * processor and stays the bottom frame of its idle thread forever. Unwinding
+ * that thread (the kernel debugger's backtrace after a break-in on an idle
+ * processor) reads its code, which must not have been discarded.
+ */
 DECLSPEC_NORETURN
 VOID
 NTAPI
@@ -235,8 +244,7 @@ KiInitializeKernel(IN PKPROCESS InitProcess,
     /* Initialize 8/16 bit SList support */
     RtlpUse16ByteSLists = (KeFeatureBits & KF_CMPXCHG16B) ? TRUE : FALSE;
 
-    /* Set the current MP Master KPRCB to the Boot PRCB */
-    Prcb->MultiThreadSetMaster = Prcb;
+    /* MultiThreadSetMaster is set for every processor in KiInitializePcr */
 
     /* Initialize Bugcheck Callback data */
     InitializeListHead(&KeBugcheckCallbackListHead);

@@ -574,6 +574,44 @@ static HRESULT compile_binary_expression(compile_ctx_t *ctx, binary_expression_t
     return push_instr(ctx, op) ? S_OK : E_OUTOFMEMORY;
 }
 
+static unsigned literal_type(const expression_t *expr)
+{
+    switch(expr->type) {
+    case EXPR_STRING:
+        return CMP_STRING_LITERAL;
+    case EXPR_INT:
+    case EXPR_DOUBLE:
+        return CMP_NUMBER_LITERAL;
+    default:
+        return 0;
+    }
+}
+
+/* A string compared with a number: with a literal number the string is converted, with a
+ * literal string the number is. Only between two values that are not literals is any
+ * string greater than any number. */
+static HRESULT compile_comparison(compile_ctx_t *ctx, binary_expression_t *expr, vbsop_t op)
+{
+    unsigned literals = literal_type(expr->left) | literal_type(expr->right);
+    HRESULT hres;
+
+    hres = compile_expression(ctx, expr->left);
+    if(FAILED(hres))
+        return hres;
+
+    hres = compile_expression(ctx, expr->right);
+    if(FAILED(hres))
+        return hres;
+
+    if(literals) {
+        hres = push_instr_uint(ctx, OP_cmpliteral, literals);
+        if(FAILED(hres))
+            return hres;
+    }
+
+    return push_instr(ctx, op) ? S_OK : E_OUTOFMEMORY;
+}
+
 static HRESULT compile_expression(compile_ctx_t *ctx, expression_t *expr)
 {
     switch(expr->type) {
@@ -600,15 +638,15 @@ static HRESULT compile_expression(compile_ctx_t *ctx, expression_t *expr)
     case EXPR_EMPTY:
         return push_instr(ctx, OP_empty) ? S_OK : E_OUTOFMEMORY;
     case EXPR_EQUAL:
-        return compile_binary_expression(ctx, (binary_expression_t*)expr, OP_equal);
+        return compile_comparison(ctx, (binary_expression_t*)expr, OP_equal);
     case EXPR_EQV:
         return compile_binary_expression(ctx, (binary_expression_t*)expr, OP_eqv);
     case EXPR_EXP:
         return compile_binary_expression(ctx, (binary_expression_t*)expr, OP_exp);
     case EXPR_GT:
-        return compile_binary_expression(ctx, (binary_expression_t*)expr, OP_gt);
+        return compile_comparison(ctx, (binary_expression_t*)expr, OP_gt);
     case EXPR_GTEQ:
-        return compile_binary_expression(ctx, (binary_expression_t*)expr, OP_gteq);
+        return compile_comparison(ctx, (binary_expression_t*)expr, OP_gteq);
     case EXPR_IDIV:
         return compile_binary_expression(ctx, (binary_expression_t*)expr, OP_idiv);
     case EXPR_IS:
@@ -616,9 +654,9 @@ static HRESULT compile_expression(compile_ctx_t *ctx, expression_t *expr)
     case EXPR_IMP:
         return compile_binary_expression(ctx, (binary_expression_t*)expr, OP_imp);
     case EXPR_LT:
-        return compile_binary_expression(ctx, (binary_expression_t*)expr, OP_lt);
+        return compile_comparison(ctx, (binary_expression_t*)expr, OP_lt);
     case EXPR_LTEQ:
-        return compile_binary_expression(ctx, (binary_expression_t*)expr, OP_lteq);
+        return compile_comparison(ctx, (binary_expression_t*)expr, OP_lteq);
     case EXPR_ME:
         return push_instr(ctx, OP_me) ? S_OK : E_OUTOFMEMORY;
     case EXPR_MEMBER:
@@ -630,7 +668,7 @@ static HRESULT compile_expression(compile_ctx_t *ctx, expression_t *expr)
     case EXPR_NEG:
         return compile_unary_expression(ctx, (unary_expression_t*)expr, OP_neg);
     case EXPR_NEQUAL:
-        return compile_binary_expression(ctx, (binary_expression_t*)expr, OP_nequal);
+        return compile_comparison(ctx, (binary_expression_t*)expr, OP_nequal);
     case EXPR_NEW:
         return push_instr_str(ctx, OP_new, ((string_expression_t*)expr)->value);
     case EXPR_NOARG:

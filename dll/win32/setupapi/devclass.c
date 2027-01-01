@@ -59,6 +59,13 @@ SETUP_PropertyAddPropertyAdvancedHandler(
     IN PSP_CLASSINSTALL_HEADER ClassInstallParams OPTIONAL,
     IN DWORD ClassInstallParamsSize);
 
+static BOOL
+SETUP_RemoveDeviceHandler(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DeviceInfoData OPTIONAL,
+    IN PSP_CLASSINSTALL_HEADER ClassInstallParams OPTIONAL,
+    IN DWORD ClassInstallParamsSize);
+
 typedef struct _INSTALL_PARAMS_DATA
 {
     DI_FUNCTION Function;
@@ -73,6 +80,7 @@ typedef struct _INSTALL_PARAMS_DATA
 static const INSTALL_PARAMS_DATA InstallParamsData[] = {
     ADD_PARAM_HANDLER(DIF_PROPERTYCHANGE, SETUP_PropertyChangeHandler, SP_PROPCHANGE_PARAMS, PropChangeParams)
     ADD_PARAM_HANDLER(DIF_ADDPROPERTYPAGE_ADVANCED, SETUP_PropertyAddPropertyAdvancedHandler, SP_ADDPROPERTYPAGE_DATA, AddPropertyPageData)
+    ADD_PARAM_HANDLER(DIF_REMOVE, SETUP_RemoveDeviceHandler, SP_REMOVEDEVICE_PARAMS, RemoveDeviceParams)
 };
 #undef ADD_PARAM_HANDLER
 
@@ -122,7 +130,8 @@ SETUP_CreateDevicesList(
     IN OUT struct DeviceInfoSet *list,
     IN PCWSTR MachineName OPTIONAL,
     IN CONST GUID *Class OPTIONAL,
-    IN PCWSTR Enumerator OPTIONAL)
+    IN PCWSTR Enumerator OPTIONAL,
+    IN BOOL OnlyPresentDevices)
 {
     PWCHAR Buffer = NULL;
     DWORD BufferLength = 4096;
@@ -166,15 +175,15 @@ SETUP_CreateDevicesList(
 
     for (InstancePath = Buffer; *InstancePath != UNICODE_NULL; InstancePath += wcslen(InstancePath) + 1)
     {
-        /* Check that device really exists */
+        /* Check that device really exists, and is present if asked to */
         TRACE("Checking %S\n", InstancePath);
         cr = CM_Locate_DevNode_Ex(&dnDevInst,
                                   (DEVINSTID_W)InstancePath,
-                                  CM_LOCATE_DEVNODE_NORMAL,
+                                  OnlyPresentDevices ? CM_LOCATE_DEVNODE_NORMAL : CM_LOCATE_DEVNODE_PHANTOM,
                                   list->hMachine);
         if (cr != CR_SUCCESS)
         {
-            ERR("CM_Locate_DevNode_ExW('%S') failed with status 0x%x\n", InstancePath, cr);
+            TRACE("CM_Locate_DevNode_ExW('%S') failed with status 0x%x\n", InstancePath, cr);
             continue;
         }
 
@@ -547,7 +556,7 @@ SetupDiGetClassImageListExW(
 
         ilMask |= ILC_MASK;
 
-        ClassImageListData->ImageList = ImageList_Create(16, 16, ilMask, 100, 10);
+        ClassImageListData->ImageList = ImageList_Create(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), ilMask, 100, 10);
         if (!ClassImageListData->ImageList)
             goto cleanup;
 
@@ -572,7 +581,7 @@ SetupDiGetClassImageListExW(
                 }
                 else if(!DllName)
                 {
-                    hIcon = LoadImage(hInstance, MAKEINTRESOURCE(miniIconIndex), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+                    hIcon = LoadImage(hInstance, MAKEINTRESOURCE(miniIconIndex), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
                     list->IconIndexes[i] = ImageList_AddIcon(ClassImageListData->ImageList, hIcon);
                 }
 
@@ -593,7 +602,7 @@ SetupDiGetClassImageListExW(
         /* Finally, add the overlay icons to the image list */
         for (i = 0; i <= 2; i++)
         {
-            hIcon = LoadImage(hInstance, MAKEINTRESOURCE(500 + i), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+            hIcon = LoadImage(hInstance, MAKEINTRESOURCE(500 + i), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
             if (hIcon)
             {
                 idx = ImageList_AddIcon(ClassImageListData->ImageList, hIcon);
@@ -676,7 +685,7 @@ SetupDiLoadClassIcon(
             if(DllName)
                 iconIndex = UNKNOWN_ICON_INDEX;
 
-            hIcon = LoadImage(hInstance, MAKEINTRESOURCE(iconIndex), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+            hIcon = LoadImage(hInstance, MAKEINTRESOURCE(iconIndex), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
 
             if(!hIcon)
                 goto cleanup;
@@ -963,6 +972,51 @@ SETUP_PropertyAddPropertyAdvancedHandler(
 
 done:
     return ret;
+}
+
+static BOOL
+SETUP_RemoveDeviceHandler(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DeviceInfoData OPTIONAL,
+    IN PSP_CLASSINSTALL_HEADER ClassInstallParams OPTIONAL,
+    IN DWORD ClassInstallParamsSize)
+{
+    PSP_REMOVEDEVICE_PARAMS RemoveDeviceParams = (PSP_REMOVEDEVICE_PARAMS)ClassInstallParams;
+    PSP_REMOVEDEVICE_PARAMS *CurrentRemoveDeviceParams;
+    struct DeviceInfo *deviceInfo;
+
+    if (!DeviceInfoData)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (ClassInstallParamsSize != sizeof(SP_REMOVEDEVICE_PARAMS))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (RemoveDeviceParams && RemoveDeviceParams->Scope != DI_REMOVEDEVICE_GLOBAL &&
+        RemoveDeviceParams->Scope != DI_REMOVEDEVICE_CONFIGSPECIFIC)
+    {
+        SetLastError(ERROR_INVALID_FLAGS);
+        return FALSE;
+    }
+
+    deviceInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+    CurrentRemoveDeviceParams = &deviceInfo->ClassInstallParams.RemoveDeviceParams;
+    MyFree(*CurrentRemoveDeviceParams);
+    *CurrentRemoveDeviceParams = NULL;
+    if (RemoveDeviceParams)
+    {
+        *CurrentRemoveDeviceParams = MyMalloc(ClassInstallParamsSize);
+        if (!*CurrentRemoveDeviceParams)
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+        memcpy(*CurrentRemoveDeviceParams, RemoveDeviceParams, ClassInstallParamsSize);
+    }
+    return TRUE;
 }
 
 /***********************************************************************

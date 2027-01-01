@@ -220,6 +220,10 @@ SetWindowRgn(
 
    EndUserApiHook();
 
+   /* The system owns the region now, and it works with a copy */
+   if (Ret)
+      DeleteObject(hRgn);
+
    return Ret;
 }
 
@@ -277,7 +281,11 @@ GetWindowRgn(
   if (!pWnd || !pWnd->hrgnClip || pWnd->state2 & WNDS2_MAXIMIZEDMONITORREGION)
      return ERROR;
 
+#if !defined(BUILD_WOW6432)
   Ret = CombineRgn(hRgn, pWnd->hrgnClip, NULL, RGN_COPY);
+#else
+  Ret = CombineRgn(hRgn, (HANDLE)(ULONG_PTR)pWnd->hrgnClip, NULL, RGN_COPY);
+#endif
 
   if (!Ret)
      return ERROR;
@@ -311,7 +319,11 @@ GetWindowRgnBox(
   if (!pWnd || !pWnd->hrgnClip || pWnd->state2 & WNDS2_MAXIMIZEDMONITORREGION)
      return ERROR;
 
+#if !defined(BUILD_WOW6432)
   Ret = GetRgnBox(pWnd->hrgnClip, lprc);
+#else
+  Ret = GetRgnBox((HRGN)(ULONG_PTR)pWnd->hrgnClip, lprc);
+#endif
 
   if (!Ret)
      return ERROR;

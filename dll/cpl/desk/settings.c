@@ -15,6 +15,7 @@ typedef struct _SETTINGS_DATA
     HBITMAP hSpectrumBitmaps[NUM_SPECTRUM_BITMAPS];
     int cxSource[NUM_SPECTRUM_BITMAPS];
     int cySource[NUM_SPECTRUM_BITMAPS];
+    INT iScale;     /* the size of everything now, in steps from the recommended one */
 } SETTINGS_DATA, *PSETTINGS_DATA;
 
 typedef struct _TIMEOUTDATA
@@ -24,14 +25,72 @@ typedef struct _TIMEOUTDATA
     INT nTimeout;
 } TIMEOUTDATA, *PTIMEOUTDATA;
 
+/* The size of everything. win32ss/user/ntuser/scale.c has the same steps and the same limit. */
+#ifndef SPI_GETLOGICALDPIOVERRIDE
+#define SPI_GETLOGICALDPIOVERRIDE 0x009E
+#define SPI_SETLOGICALDPIOVERRIDE 0x009F
+#endif
+static const UINT g_ScaleSteps[] = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
+
+static VOID
+InitScale(IN HWND hwndDlg, IN PSETTINGS_DATA pData)
+{
+    HWND hCombo = GetDlgItem(hwndDlg, IDC_SETTINGS_SCALE);
+    INT cx = GetSystemMetrics(SM_CXSCREEN), cy = GetSystemMetrics(SM_CYSCREEN), dpi, i, iNow = 0, iItem;
+    WCHAR szFormat[64], szText[64];
+    HDC hDC = GetDC(NULL);
+
+    dpi = GetDeviceCaps(hDC, LOGPIXELSY);
+    ReleaseDC(NULL, hDC);
+    for (i = 0; i < (INT)_countof(g_ScaleSteps); i++)
+    {
+        if ((INT)g_ScaleSteps[i] * 96 <= dpi * 100)
+            iNow = i;
+    }
+
+    pData->iScale = 0;
+    if (!SystemParametersInfoW(SPI_GETLOGICALDPIOVERRIDE, 0, &pData->iScale, 0))
+        EnableWindow(hCombo, FALSE);
+
+    SendMessageW(hCombo, CB_RESETCONTENT, 0, 0);
+    for (i = 0; i < (INT)_countof(g_ScaleSteps); i++)
+    {
+        /* a window needs 800 x 600 of the usual pixels */
+        if (i > iNow && (cx * 100 / (INT)g_ScaleSteps[i] < 800 || cy * 100 / (INT)g_ScaleSteps[i] < 600))
+            break;
+        LoadStringW(hApplet, i - iNow + pData->iScale == 0 ? IDS_SCALE_RECOMMENDED : IDS_SCALE_PERCENT,
+                    szFormat, _countof(szFormat));
+        StringCchPrintfW(szText, _countof(szText), szFormat, g_ScaleSteps[i]);
+        iItem = (INT)SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)szText);
+        SendMessageW(hCombo, CB_SETITEMDATA, iItem, i - iNow + pData->iScale);
+        if (i == iNow)
+            SendMessageW(hCombo, CB_SETCURSEL, iItem, 0);
+    }
+}
+
+static VOID
+ApplyScale(IN HWND hwndDlg, IN PSETTINGS_DATA pData)
+{
+    HWND hCombo = GetDlgItem(hwndDlg, IDC_SETTINGS_SCALE);
+    INT iItem = (INT)SendMessageW(hCombo, CB_GETCURSEL, 0, 0), iScale;
+
+    if (iItem == CB_ERR)
+        return;
+    iScale = (INT)SendMessageW(hCombo, CB_GETITEMDATA, iItem, 0);
+    if (iScale != pData->iScale && SystemParametersInfoW(SPI_SETLOGICALDPIOVERRIDE, iScale, NULL, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE))
+    {
+        /* pointers come in more than one size, too */
+        SystemParametersInfoW(SPI_SETCURSORS, 0, NULL, SPIF_SENDCHANGE);
+        pData->iScale = iScale;
+    }
+}
+
 static VOID
 UpdateDisplay(IN HWND hwndDlg, PSETTINGS_DATA pData, IN BOOL bUpdateThumb)
 {
     TCHAR Buffer[64];
     TCHAR Pixel[64];
     DWORD index;
-    HWND hwndMonSel;
-    MONSL_MONINFO info;
 
     LoadString(hApplet, IDS_PIXEL, Pixel, _countof(Pixel));
     _stprintf(Buffer, Pixel, pData->CurrentDisplayDevice->CurrentSettings->dmPelsWidth, pData->CurrentDisplayDevice->CurrentSettings->dmPelsHeight, Pixel);
@@ -50,14 +109,9 @@ UpdateDisplay(IN HWND hwndDlg, PSETTINGS_DATA pData, IN BOOL bUpdateThumb)
     if (LoadString(hApplet, (2900 + pData->CurrentDisplayDevice->CurrentSettings->dmBitsPerPel), Buffer, _countof(Buffer)))
         SendDlgItemMessage(hwndDlg, IDC_SETTINGS_BPP, CB_SELECTSTRING, (WPARAM)-1, (LPARAM)Buffer);
 
-    hwndMonSel = GetDlgItem(hwndDlg, IDC_SETTINGS_MONSEL);
-    index = (INT)SendMessage(hwndMonSel, MSLM_GETCURSEL, 0, 0);
-    if (index != (DWORD)-1 && SendMessage(hwndMonSel, MSLM_GETMONITORINFO, index, (LPARAM)&info))
-    {
-        info.Size.cx = pData->CurrentDisplayDevice->CurrentSettings->dmPelsWidth;
-        info.Size.cy = pData->CurrentDisplayDevice->CurrentSettings->dmPelsHeight;
-        SendMessage(hwndMonSel, MSLM_SETMONITORINFO, index, (LPARAM)&info);
-    }
+    /* Another size may move the other monitors */
+    if (pData->DisplayDeviceList->Flink)
+        MultiMonRefresh(hwndDlg, pData->DisplayDeviceList, pData->CurrentDisplayDevice);
 }
 
 static int
@@ -90,20 +144,12 @@ GetPossibleSettings(IN LPCTSTR DeviceName, OUT DWORD* pSettingsCount, OUT PSETTI
     DWORD iMode = 0;
     DWORD dwFlags = 0;
     PSETTINGS_ENTRY Settings = NULL;
-    HDC hDC;
     PSETTINGS_ENTRY Current;
     DWORD bpp, xres, yres;
     DWORD curDispFreq;
 
     /* Get current settings */
     *CurrentSettings = NULL;
-    hDC = CreateIC(NULL, DeviceName, NULL, NULL);
-    bpp = GetDeviceCaps(hDC, PLANES);
-    bpp *= GetDeviceCaps(hDC, BITSPIXEL);
-    xres = GetDeviceCaps(hDC, HORZRES);
-    yres = GetDeviceCaps(hDC, VERTRES);
-    DeleteDC(hDC);
-
     /* List all settings */
     devmode.dmSize = (WORD)sizeof(devmode);
     devmode.dmDriverExtra = 0;
@@ -111,7 +157,21 @@ GetPossibleSettings(IN LPCTSTR DeviceName, OUT DWORD* pSettingsCount, OUT PSETTI
     if (!EnumDisplaySettingsEx(DeviceName, ENUM_CURRENT_SETTINGS, &devmode, dwFlags))
         return NULL;
 
+    bpp = devmode.dmBitsPerPel;
+    xres = devmode.dmPelsWidth;
+    yres = devmode.dmPelsHeight;
     curDispFreq = devmode.dmDisplayFrequency;
+
+    if (devmode.dmPelsWidth == 0)
+    {
+        /* This monitor isn't used yet: the most common speed, or else the fastest one */
+        for (iMode = 0; EnumDisplaySettingsEx(DeviceName, iMode, &devmode, dwFlags); iMode++)
+        {
+            if (curDispFreq != 60)
+                curDispFreq = (devmode.dmDisplayFrequency == 60) ? 60 : max(curDispFreq, devmode.dmDisplayFrequency);
+        }
+        iMode = 0;
+    }
 
     while (EnumDisplaySettingsEx(DeviceName, iMode, &devmode, dwFlags))
     {
@@ -177,6 +237,7 @@ AddDisplayDevice(IN PSETTINGS_DATA pData, IN const DISPLAY_DEVICE *DisplayDevice
     LPTSTR devid = NULL;
     SIZE_T descriptionSize, nameSize, keySize, devidSize;
     PSETTINGS_ENTRY Current;
+    PDISPLAY_DEVICE_ENTRY *Last;
     DWORD ResolutionsCount = 1;
     DWORD i;
 
@@ -185,6 +246,14 @@ AddDisplayDevice(IN PSETTINGS_DATA pData, IN const DISPLAY_DEVICE *DisplayDevice
 
     newEntry->Settings = GetPossibleSettings(DisplayDevice->DeviceName, &newEntry->SettingsCount, &newEntry->CurrentSettings);
     if (!newEntry->Settings) goto ByeBye;
+
+    if (!newEntry->CurrentSettings)
+    {
+        /* Not used yet: the biggest and most colorful one is the last one */
+        newEntry->CurrentSettings = newEntry->Settings;
+        while (newEntry->CurrentSettings->Flink)
+            newEntry->CurrentSettings = newEntry->CurrentSettings->Flink;
+    }
 
     newEntry->InitialSettings.dmPelsWidth = newEntry->CurrentSettings->dmPelsWidth;
     newEntry->InitialSettings.dmPelsHeight = newEntry->CurrentSettings->dmPelsHeight;
@@ -245,8 +314,11 @@ AddDisplayDevice(IN PSETTINGS_DATA pData, IN const DISPLAY_DEVICE *DisplayDevice
     newEntry->DeviceKey = key;
     newEntry->DeviceID = devid;
     newEntry->DeviceStateFlags = DisplayDevice->StateFlags;
-    newEntry->Flink = pData->DisplayDeviceList;
-    pData->DisplayDeviceList = newEntry;
+    MultiMonLoad(newEntry);
+
+    /* The first one gets the number 1 */
+    for (Last = &pData->DisplayDeviceList; *Last; Last = &(*Last)->Flink);
+    *Last = newEntry;
     return TRUE;
 
 ByeBye:
@@ -325,12 +397,20 @@ SettingsOnInitDialog(IN HWND hwndDlg)
 
     SetWindowLongPtr(hwndDlg, DWLP_USER, (LONG_PTR)pData);
 
+    InitScale(hwndDlg, pData);
+
     /* Get video cards list */
     pData->DisplayDeviceList = NULL;
     displayDevice.cb = sizeof(displayDevice);
     while (EnumDisplayDevices(NULL, iDevNum, &displayDevice, EDD_GET_DEVICE_INTERFACE_NAME))
     {
-        if ((displayDevice.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0)
+        DISPLAY_DEVICE monitor;
+
+        /* Those in use, and those that could be because they have a monitor */
+        monitor.cb = sizeof(monitor);
+        if ((displayDevice.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0 ||
+            (!(displayDevice.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER) &&
+             EnumDisplayDevices(displayDevice.DeviceName, 0, &monitor, 0)))
         {
             if (AddDisplayDevice(pData, &displayDevice))
                 Result++;
@@ -371,36 +451,27 @@ SettingsOnInitDialog(IN HWND hwndDlg)
                    1,
                    (LPARAM)&monitors);
     }
-    else /* FIXME: Incomplete! */
+    else
     {
-        PMONSL_MONINFO pMonitors;
-        DWORD i;
-
-        OnDisplayDeviceChanged(hwndDlg, pData, pData->DisplayDeviceList);
+        PDISPLAY_DEVICE_ENTRY Primary = pData->DisplayDeviceList;
+        DWORD Index = 0;
 
         ShowWindow(GetDlgItem(hwndDlg, IDC_RESOLUTION_PREVIEW), SW_HIDE);
+        MultiMonInit(hwndDlg);
 
-        pMonitors = (PMONSL_MONINFO)HeapAlloc(GetProcessHeap(), 0, sizeof(MONSL_MONINFO) * Result);
-        if (pMonitors)
+        /* Start with the primary monitor */
+        while (Primary->Flink && !Primary->bPrimary)
         {
-            DWORD hack = 1280;
-            for (i = 0; i < Result; i++)
-            {
-                pMonitors[i].Position.x = hack * i;
-                pMonitors[i].Position.y = 0;
-                pMonitors[i].Size.cx = pData->DisplayDeviceList->CurrentSettings->dmPelsWidth;
-                pMonitors[i].Size.cy = pData->DisplayDeviceList->CurrentSettings->dmPelsHeight;
-                pMonitors[i].Flags = 0;
-            }
-
-            SendDlgItemMessage(hwndDlg,
-                       IDC_SETTINGS_MONSEL,
-                       MSLM_SETMONITORSINFO,
-                       Result,
-                       (LPARAM)pMonitors);
-
-            HeapFree(GetProcessHeap(), 0, pMonitors);
+            Primary = Primary->Flink;
+            Index++;
         }
+        if (!Primary->bPrimary)
+        {
+            Primary = pData->DisplayDeviceList;
+            Index = 0;
+        }
+        OnDisplayDeviceChanged(hwndDlg, pData, Primary);
+        SendDlgItemMessage(hwndDlg, IDC_SETTINGS_MONSEL, MSLM_SETCURSEL, Index, 0);
     }
 
     /* Initialize the color spectrum bitmaps */
@@ -765,6 +836,13 @@ ConfirmDlgProc(IN HWND hwndDlg, IN UINT uMsg, IN WPARAM wParam, IN LPARAM lParam
     return FALSE;
 }
 
+/* FALSE if the user can't see the new picture (or doesn't like it) */
+BOOL
+ConfirmDisplaySettings(HWND hwndDlg)
+{
+    return DialogBox(hApplet, MAKEINTRESOURCE(IDD_CONFIRMSETTINGS), hwndDlg, ConfirmDlgProc) == IDYES;
+}
+
 BOOL
 SwitchDisplayMode(HWND hwndDlg, PWSTR DeviceName, PSETTINGS_ENTRY seInit, PSETTINGS_ENTRY seNew, OUT PLONG rc)
 {
@@ -803,7 +881,7 @@ SwitchDisplayMode(HWND hwndDlg, PWSTR DeviceName, PSETTINGS_ENTRY seInit, PSETTI
             return FALSE;
     }
 
-    if (DialogBox(hApplet, MAKEINTRESOURCE(IDD_CONFIRMSETTINGS), hwndDlg, ConfirmDlgProc) == IDYES)
+    if (ConfirmDisplaySettings(hwndDlg))
     {
         return TRUE;
     }
@@ -840,7 +918,6 @@ SwitchDisplayMode(HWND hwndDlg, PWSTR DeviceName, PSETTINGS_ENTRY seInit, PSETTI
     }
 }
 
-static
 PSETTINGS_ENTRY
 FindBestElement(
     _In_ PDISPLAY_DEVICE_ENTRY pDevice)
@@ -960,6 +1037,10 @@ SettingsPageProc(IN HWND hwndDlg, IN UINT uMsg, IN WPARAM wParam, IN LPARAM lPar
             }
             else if (controlId == IDC_SETTINGS_BPP && command == CBN_SELCHANGE)
                 OnBPPChanged(hwndDlg, pData);
+            else if (command == BN_CLICKED && controlId >= IDC_MULTIMON_PRIMARY && controlId <= IDC_MULTIMON_IDENTIFY)
+                MultiMonCommand(hwndDlg, pData->DisplayDeviceList, pData->CurrentDisplayDevice, controlId);
+            else if (controlId == IDC_SETTINGS_SCALE && command == CBN_SELCHANGE)
+                PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
             break;
         }
         case WM_HSCROLL:
@@ -990,6 +1071,15 @@ SettingsPageProc(IN HWND hwndDlg, IN UINT uMsg, IN WPARAM wParam, IN LPARAM lPar
             LPNMHDR lpnm = (LPNMHDR)lParam;
             if (lpnm->code == (UINT)PSN_APPLY)
             {
+                if (pData->DisplayDeviceList && pData->DisplayDeviceList->Flink)
+                {
+                    if (MultiMonChanged(pData->DisplayDeviceList))
+                    {
+                        MultiMonApply(hwndDlg, pData->DisplayDeviceList);
+                        UpdateDisplay(hwndDlg, pData, TRUE);
+                    }
+                }
+                else
                 if (pData->CurrentDisplayDevice->CurrentSettings->dmPelsWidth != pData->CurrentDisplayDevice->InitialSettings.dmPelsWidth
                  || pData->CurrentDisplayDevice->CurrentSettings->dmPelsHeight != pData->CurrentDisplayDevice->InitialSettings.dmPelsHeight
                  || pData->CurrentDisplayDevice->CurrentSettings->dmBitsPerPel != pData->CurrentDisplayDevice->InitialSettings.dmBitsPerPel)
@@ -997,6 +1087,8 @@ SettingsPageProc(IN HWND hwndDlg, IN UINT uMsg, IN WPARAM wParam, IN LPARAM lPar
                     /* Apply new settings */
                     ApplyDisplaySettings(hwndDlg, pData);
                 }
+                ApplyScale(hwndDlg, pData);
+                InitScale(hwndDlg, pData);
             }
             else if (lpnm->code == MSLN_MONITORCHANGED)
             {
@@ -1006,6 +1098,12 @@ SettingsPageProc(IN HWND hwndDlg, IN UINT uMsg, IN WPARAM wParam, IN LPARAM lPar
                 for (i = 0; i < lpnmi->hdr.Index; i++)
                     Current = Current->Flink;
                 OnDisplayDeviceChanged(hwndDlg, pData, Current);
+            }
+            else if (lpnm->code == MSLN_MONITORMOVED)
+            {
+                PMONSL_MONNMHDR lpnmm = (PMONSL_MONNMHDR)lParam;
+                MultiMonMoved(hwndDlg, pData->DisplayDeviceList, pData->CurrentDisplayDevice,
+                              lpnmm->Index, lpnmm->MonitorInfo.Position);
             }
             break;
         }
@@ -1064,19 +1162,18 @@ SettingsPageProc(IN HWND hwndDlg, IN UINT uMsg, IN WPARAM wParam, IN LPARAM lPar
                                            MAKEINTRESOURCE(IDM_MONITOR_MENU));
                     if (hPopup != NULL)
                     {
-                        /* FIXME: Enable/Disable menu items */
-                        EnableMenuItem(hPopup,
-                                       ID_MENU_ATTACHED,
-                                       MF_BYCOMMAND | MF_DISABLED | MF_GRAYED);
-                        EnableMenuItem(hPopup,
-                                       ID_MENU_PRIMARY,
-                                       MF_BYCOMMAND | MF_DISABLED | MF_GRAYED);
-                        EnableMenuItem(hPopup,
-                                       ID_MENU_IDENTIFY,
-                                       MF_BYCOMMAND | MF_DISABLED | MF_GRAYED);
-                        EnableMenuItem(hPopup,
-                                       ID_MENU_PROPERTIES,
-                                       MF_BYCOMMAND | MF_DISABLED | MF_GRAYED);
+                        /* A right click selects the monitor, too */
+                        PDISPLAY_DEVICE_ENTRY Current = pData->CurrentDisplayDevice;
+
+                        CheckMenuItem(hPopup, ID_MENU_ATTACHED,
+                                      MF_BYCOMMAND | (Current->Mode != DISPLAY_OFF ? MF_CHECKED : MF_UNCHECKED));
+                        CheckMenuItem(hPopup, ID_MENU_PRIMARY,
+                                      MF_BYCOMMAND | (Current->bPrimary ? MF_CHECKED : MF_UNCHECKED));
+                        if (Current->bPrimary)
+                        {
+                            EnableMenuItem(hPopup, ID_MENU_ATTACHED, MF_BYCOMMAND | MF_GRAYED);
+                            EnableMenuItem(hPopup, ID_MENU_PRIMARY, MF_BYCOMMAND | MF_GRAYED);
+                        }
 
                         uiCmd = (UINT)TrackPopupMenu(hPopup,
                                                      TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -1091,8 +1188,12 @@ SettingsPageProc(IN HWND hwndDlg, IN UINT uMsg, IN WPARAM wParam, IN LPARAM lPar
                             case ID_MENU_ATTACHED:
                             case ID_MENU_PRIMARY:
                             case ID_MENU_IDENTIFY:
+                                MultiMonCommand(hwndDlg, pData->DisplayDeviceList,
+                                                pData->CurrentDisplayDevice, uiCmd);
+                                break;
                             case ID_MENU_PROPERTIES:
-                                /* FIXME: Implement */
+                                SendMessage(hwndDlg, WM_COMMAND,
+                                            MAKEWPARAM(IDC_SETTINGS_ADVANCED, BN_CLICKED), 0);
                                 break;
                         }
 

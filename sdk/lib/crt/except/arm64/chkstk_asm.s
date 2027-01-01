@@ -1,40 +1,26 @@
 /*
- * PROJECT:     ReactOS CRT library
- * LICENSE:     MIT (https://spdx.org/licenses/MIT)
- * PURPOSE:     Implementation of __chkstk for ARM64
- * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ * ARM64 ABI: x15 holds the allocation size in 16-byte units. Touch every
+ * page between the current SP and the new SP so the guard-page mechanism
+ * can grow the stack; only x16/x17 may be clobbered.
  */
-
-/* INCLUDES ******************************************************************/
-
-#include <kxarm64.h>
-
-/* CODE **********************************************************************/
-
-    TEXTAREA
-
-    LEAF_ENTRY __chkstk
-
-    // x17 = page the allocation ends in, page 0 if the size wraps
-    mov     x16, sp
-    subs    x17, x16, x15, lsl #4
-    csel    x17, xzr, x17, lo
-    and     x17, x17, #0xFFFFFFFFFFFFF000
-
-    // x16 = page sp is in
-    and     x16, x16, #0xFFFFFFFFFFFFF000
-
-LABEL(ChkstkProbePage)
-    cmp     x16, x17
-    bls     ChkstkDone
-    sub     x16, x16, #1, lsl #12
-    ldr     xzr, [x16]
-    b       ChkstkProbePage
-
-LABEL(ChkstkDone)
+    .text
+    .align 2
+    .global __chkstk
+__chkstk:
+    lsl     x16, x15, #4
+    mov     x17, sp
+1:
+    sub     x17, x17, #4096
+    subs    x16, x16, #4096
+    ldr     xzr, [x17]
+    b.gt    1b
     ret
 
-    LEAF_END __chkstk
+    .align 2
+    .global __alloca_probe
+__alloca_probe:
+    b       __chkstk
 
-    END
-/* EOF */
+    .section .drectve,"yn"
+    .ascii " -export:__chkstk"
+    .ascii " -export:__alloca_probe"

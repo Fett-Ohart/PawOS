@@ -677,35 +677,35 @@ ServicesPageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
             // First column : Service's name.
             column.mask = LVCF_TEXT | LVCF_WIDTH;
             column.pszText = LoadResourceString(hInst, IDS_SERVICES_COLUMN_SERVICE);
-            column.cx = 150;
+            column.cx = MulDiv(150, GetSystemMetrics(SM_CXSMICON), 16);
             ListView_InsertColumn(hServicesListCtrl, 0, &column);
             MemFree(column.pszText);
 
             // Second column : Whether the service is required or not.
             column.mask = LVCF_TEXT | LVCF_WIDTH;
             column.pszText = LoadResourceString(hInst, IDS_SERVICES_COLUMN_REQ);
-            column.cx = 60;
+            column.cx = MulDiv(60, GetSystemMetrics(SM_CXSMICON), 16);
             ListView_InsertColumn(hServicesListCtrl, 1, &column);
             MemFree(column.pszText);
 
             // Third column : Service's vendor.
             column.mask = LVCF_TEXT | LVCF_WIDTH;
             column.pszText = LoadResourceString(hInst, IDS_SERVICES_COLUMN_VENDOR);
-            column.cx = 150;
+            column.cx = MulDiv(150, GetSystemMetrics(SM_CXSMICON), 16);
             ListView_InsertColumn(hServicesListCtrl, 2, &column);
             MemFree(column.pszText);
 
             // Fourth column : Service's status.
             column.mask = LVCF_TEXT | LVCF_WIDTH;
             column.pszText = LoadResourceString(hInst, IDS_SERVICES_COLUMN_STATUS);
-            column.cx = 60;
+            column.cx = MulDiv(60, GetSystemMetrics(SM_CXSMICON), 16);
             ListView_InsertColumn(hServicesListCtrl, 3, &column);
             MemFree(column.pszText);
 
             // Fifth column : Service's disabled date.
             column.mask = LVCF_TEXT | LVCF_WIDTH;
             column.pszText = LoadResourceString(hInst, IDS_SERVICES_COLUMN_DATEDISABLED);
-            column.cx = 120;
+            column.cx = MulDiv(120, GetSystemMetrics(SM_CXSMICON), 16);
             ListView_InsertColumn(hServicesListCtrl, 4, &column);
             MemFree(column.pszText);
 

@@ -203,7 +203,7 @@ DATA_SEG("INITDATA") CM_SYSTEM_CONTROL_VECTOR CmControlVector[] =
     {
         L"TimeZoneInformation",
         L"RealTimeIsUniversal",
-        &DummyData,
+        &ExpRealTimeIsUniversal,
         NULL,
         NULL
     },
@@ -994,6 +994,13 @@ DATA_SEG("INITDATA") CM_SYSTEM_CONTROL_VECTOR CmControlVector[] =
         L"CrashControl",
         L"AutoReboot",
         &IopAutoReboot,
+        NULL,
+        NULL
+    },
+    {
+        L"CrashControl",
+        L"KeepLog",
+        &KdKeepLog,
         NULL,
         NULL
     },

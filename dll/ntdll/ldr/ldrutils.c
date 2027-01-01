@@ -667,6 +667,56 @@ Exit:
     return Status;
 }
 
+#ifdef BUILD_WOW6432
+/*
+ * In a WoW64 process the file system redirector serves %SystemRoot%\System32
+ * from %SystemRoot%\SysWOW64, and Windows names the 32-bit DLLs it loads from
+ * there by their real place: GetModuleFileName(kernel32) is
+ * ...\SysWOW64\kernel32.dll. The directories the redirector exempts keep
+ * their System32 name.
+ */
+static
+VOID
+LdrpWow64NameSystemDll(
+    _Inout_ PUNICODE_STRING FullDllName)
+{
+    static const PCWSTR Exempt[] =
+    {
+        L"catroot\\", L"catroot2\\", L"driverstore\\", L"drivers\\etc\\",
+        L"hostdriverstore\\", L"logfiles\\", L"spool\\",
+    };
+    UNICODE_STRING Root, Prefix, Rest;
+    WCHAR Buffer[MAX_PATH];
+    ULONG i;
+
+    RtlInitUnicodeString(&Root, SharedUserData->NtSystemRoot);
+    Prefix.Buffer = Buffer;
+    Prefix.Length = 0;
+    Prefix.MaximumLength = sizeof(Buffer);
+    if (!NT_SUCCESS(RtlAppendUnicodeStringToString(&Prefix, &Root)) ||
+        !NT_SUCCESS(RtlAppendUnicodeToString(&Prefix, L"\\System32\\")))
+    {
+        return;
+    }
+    if (!RtlPrefixUnicodeString(&Prefix, FullDllName, TRUE))
+        return;
+
+    Rest.Buffer = FullDllName->Buffer + Prefix.Length / sizeof(WCHAR);
+    Rest.Length = Rest.MaximumLength = FullDllName->Length - Prefix.Length;
+    for (i = 0; i < RTL_NUMBER_OF(Exempt); i++)
+    {
+        UNICODE_STRING Dir;
+
+        RtlInitUnicodeString(&Dir, Exempt[i]);
+        if (RtlPrefixUnicodeString(&Dir, &Rest, TRUE))
+            return;
+    }
+
+    /* "System32" and "SysWOW64" have the same length */
+    RtlCopyMemory(FullDllName->Buffer + Root.Length / sizeof(WCHAR) + 1, L"SysWOW64", 8 * sizeof(WCHAR));
+}
+#endif
+
 /* NOTE: This function is totally b0rked and doesn't handle the parameters/functionality it should */
 BOOLEAN
 NTAPI
@@ -705,6 +755,9 @@ LdrpResolveDllName(PWSTR DllPath,
     /* Construct full DLL name */
     FullDllName->Length = Length;
     FullDllName->MaximumLength = FullDllName->Length + sizeof(UNICODE_NULL);
+#ifdef BUILD_WOW6432
+    LdrpWow64NameSystemDll(FullDllName);
+#endif
 
     /* Allocate a new buffer */
     NameBuffer = RtlAllocateHeap(LdrpHeap, 0, FullDllName->MaximumLength);
@@ -1136,16 +1189,25 @@ SkipCheck:
                 HardErrorParameters[0] = (ULONG_PTR)&HardErrorDllName;
                 HardErrorParameters[1] = (ULONG_PTR)&HardErrorDllPath;
 
-                /* Raise the hard error */
-                NtRaiseHardError(STATUS_DLL_NOT_FOUND,
-                                 2,
-                                 0x00000003,
-                                 HardErrorParameters,
-                                 OptionOk,
-                                 &Response);
+                DPRINT1("%wZ was not found in %wZ\n", &HardErrorDllName, &HardErrorDllPath);
 
-                /* We're back, where we initializing? */
-                if (LdrpInLdrInit) LdrpFatalHardErrorCount++;
+                /*
+                 * Only a program that can't start gets the message box. When a running
+                 * program loads a library, it gets the error back and decides itself,
+                 * often by trying another way (as Vulkan's loader does).
+                 */
+                if (LdrpInLdrInit)
+                {
+                    /* Raise the hard error */
+                    NtRaiseHardError(STATUS_DLL_NOT_FOUND,
+                                     2,
+                                     0x00000003,
+                                     HardErrorParameters,
+                                     OptionOk,
+                                     &Response);
+
+                    LdrpFatalHardErrorCount++;
+                }
             }
 
             /* Return failure */
@@ -1593,6 +1655,113 @@ LdrpFinalizeAndDeallocateDataTableEntry(IN PLDR_DATA_TABLE_ENTRY Entry)
 
     /* Finally free the entry's memory */
     RtlFreeHeap(LdrpHeap, 0, Entry);
+}
+
+/* The modules that came with the program itself. They stay for as long as the
+ * process lives, so once their DllMains have run they can be found without the
+ * loader lock. Windows doesn't need that lock for a module which is already
+ * there either, and programs count on it: Chromium asks for one inside a
+ * run-once block, while a new thread can hold the loader lock and wait for that
+ * very block in its DllMain. The array is written once and never changes. */
+static PLDR_DATA_TABLE_ENTRY *LdrpPinnedModules;
+static volatile ULONG LdrpPinnedModuleCount;
+
+VOID
+NTAPI
+LdrpRememberPinnedModules(VOID)
+{
+    PLIST_ENTRY ListHead = &NtCurrentPeb()->Ldr->InLoadOrderModuleList, Next;
+    PLDR_DATA_TABLE_ENTRY Entry;
+    ULONG Count = 0, i = 0;
+
+    for (Next = ListHead->Flink; Next != ListHead; Next = Next->Flink) Count++;
+
+    LdrpPinnedModules = RtlAllocateHeap(LdrpHeap, 0, Count * sizeof(*LdrpPinnedModules));
+    if (!LdrpPinnedModules) return;
+
+    for (Next = ListHead->Flink; Next != ListHead; Next = Next->Flink)
+    {
+        Entry = CONTAINING_RECORD(Next, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+        if ((Entry->LoadCount == 0xFFFF) &&
+            (Entry->InMemoryOrderLinks.Flink) &&
+            !(Entry->Flags & LDRP_REDIRECTED))
+        {
+            LdrpPinnedModules[i++] = Entry;
+        }
+    }
+
+    /* The count goes last, others may already be looking */
+    MemoryBarrier();
+    LdrpPinnedModuleCount = i;
+}
+
+/* Finds a module that stays for good, by its base name or by its address. Needs no lock. */
+PLDR_DATA_TABLE_ENTRY
+NTAPI
+LdrpFindPinnedModule(
+    _In_opt_ PUNICODE_STRING BaseName,
+    _In_opt_ PVOID BaseAddress)
+{
+    ULONG i, Count = LdrpPinnedModuleCount;
+
+    /* Diagnostics want to see every call */
+    if (ShowSnaps || g_ShimsEnabled) return NULL;
+
+    for (i = 0; i < Count; i++)
+    {
+        if (BaseName ? RtlEqualUnicodeString(BaseName, &LdrpPinnedModules[i]->BaseDllName, TRUE)
+                     : (LdrpPinnedModules[i]->DllBase == BaseAddress))
+        {
+            return LdrpPinnedModules[i];
+        }
+    }
+
+    return NULL;
+}
+
+/* Finds a plain export of such a module. Forwarded ones may have to load
+ * something, those and all errors are left to the long way round. */
+static PVOID
+LdrpFindPinnedExport(
+    _In_ PVOID BaseAddress,
+    _In_opt_ PCSTR Name,
+    _In_ ULONG Ordinal)
+{
+    PIMAGE_EXPORT_DIRECTORY ExportDir;
+    ULONG Size, Index, Rva;
+    PULONG Functions;
+
+    if (!LdrpFindPinnedModule(NULL, BaseAddress)) return NULL;
+
+    ExportDir = RtlImageDirectoryEntryToData(BaseAddress, TRUE, IMAGE_DIRECTORY_ENTRY_EXPORT, &Size);
+    if (!ExportDir) return NULL;
+
+    if (Name)
+    {
+        Index = LdrpNameToOrdinal((LPSTR)Name,
+                                  ExportDir->NumberOfNames,
+                                  BaseAddress,
+                                  (PULONG)((ULONG_PTR)BaseAddress + ExportDir->AddressOfNames),
+                                  (PUSHORT)((ULONG_PTR)BaseAddress + ExportDir->AddressOfNameOrdinals));
+        /* A name that isn't there comes back as -1 */
+        Index = (USHORT)Index;
+    }
+    else
+    {
+        Index = Ordinal - ExportDir->Base;
+    }
+    if (Index >= ExportDir->NumberOfFunctions) return NULL;
+
+    Functions = (PULONG)((ULONG_PTR)BaseAddress + ExportDir->AddressOfFunctions);
+    Rva = Functions[Index];
+    if (!Rva) return NULL;
+    if (((ULONG_PTR)BaseAddress + Rva >= (ULONG_PTR)ExportDir) &&
+        ((ULONG_PTR)BaseAddress + Rva < (ULONG_PTR)ExportDir + Size))
+    {
+        return NULL;
+    }
+
+    return (PVOID)((ULONG_PTR)BaseAddress + Rva);
 }
 
 BOOLEAN
@@ -2314,6 +2483,21 @@ LdrpGetProcedureAddress(
         Thunk.u1.Ordinal = Ordinal | IMAGE_ORDINAL_FLAG;
     }
 
+    /* A module that stays for good can answer without the lock */
+    if (!LdrpInLdrInit)
+    {
+        PVOID Address = LdrpFindPinnedExport(BaseAddress,
+                                             ImportName ? (PCSTR)ImportName->Name : NULL,
+                                             Ordinal);
+        if (Address)
+        {
+            if (ImportName && (ImportName != (PIMAGE_IMPORT_BY_NAME)ImportBuffer))
+                RtlFreeHeap(RtlGetProcessHeap(), 0, ImportName);
+            *ProcedureAddress = Address;
+            return STATUS_SUCCESS;
+        }
+    }
+
     /* Acquire lock unless we are initting */
     if (!LdrpInLdrInit) RtlEnterCriticalSection(&LdrpLoaderLock);
 
@@ -2769,11 +2953,34 @@ LdrpLoadShimEngine(IN PWSTR ImageName, IN PUNICODE_STRING ProcessImage, IN PVOID
     PVOID ShimLibrary;
     NTSTATUS Status;
     RtlInitUnicodeString(&ShimLibraryName, ImageName);
-    /* We should NOT pass CallInit = TRUE!
-       If we do this, other init routines will be called before we get a chance to shim stuff.. */
-    Status = LdrpLoadDll(FALSE, NULL, NULL, &ShimLibraryName, &ShimLibrary, FALSE);
+    /* Pass CallInit=TRUE so that the shim engine's transitive dependencies
+       (apphelp, shlwapi, msvcrt, etc.) get their DllMains called as part of
+       LdrpLoadDll. Without this, SE_InstallBeforeInit below can call into
+       those uninitialized DLLs (e.g. msvcrt!getenv → _lock(_ENV_LOCK)
+       infinitely recurses because lock_table isn't initialized).
+       The shim engine DLL's own DllMain still runs via LdrpRunShimEngineInitRoutine
+       below to handle the shim-engine-specific reason code. */
+    Status = LdrpLoadDll(FALSE, NULL, NULL, &ShimLibraryName, &ShimLibrary, TRUE);
     if (NT_SUCCESS(Status))
     {
+        /* LdrpLoadDll only honours CallInit once LdrpLdrDatabaseIsSetup is TRUE,
+           and LdrpInitializeProcess now loads the shim engine *before* it sets
+           that flag. Without this, the CallInit=TRUE above is a no-op during
+           process initialization and the shim engine's dependency chain stays
+           mapped-but-uninitialized -- which is exactly what SE_InstallBeforeInit
+           below must not walk into (msvcrt!_lock self-recurses until the thread
+           runs out of stack when lock_table has never been initialized). */
+        if (!LdrpLdrDatabaseIsSetup)
+        {
+            NTSTATUS InitStatus = LdrpRunInitializeRoutines(NULL);
+            if (!NT_SUCCESS(InitStatus))
+            {
+                DPRINT1("LDR: Shim engine dependency init failed; status 0x%08lx\n", InitStatus);
+                LdrUnloadDll(ShimLibrary);
+                return;
+            }
+        }
+
         g_pShimEngineModule = ShimLibrary;
         LdrpRunShimEngineInitRoutine(DLL_PROCESS_ATTACH);
         LdrpGetShimEngineInterface();

@@ -1,0 +1,55 @@
+; Phones and cameras that hand over photos: PTP, and MTP of Android phones since 2017 or so.
+; Programs talk to them through winusb.dll, see base/applications/phonepics.
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = WPD
+ClassGUID  = {EEC5AD98-8080-425F-922A-DABF3DE3F69A}
+Provider   = %PawOS%
+DriverVer  = 12/31/2026,1.00.0.0
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[ClassInstall32]
+AddReg = Class_AddReg
+
+[Class_AddReg]
+HKR,,,0,%ClassName%
+HKR,,Icon,0,"-5"
+
+[Manufacturer]
+%GenericMfg% = GenericMfg
+
+[GenericMfg]
+%Phone.DeviceDesc% = Phone_Inst,USB\Class_06&SubClass_01&Prot_01
+%Phone.DeviceDesc% = Phone_Inst,USB\MS_COMP_MTP
+
+[Phone_Inst.NT]
+CopyFiles = Phone_CopyFiles
+
+[Phone_CopyFiles]
+winusb.sys
+
+[Phone_Inst.NT.HW]
+AddReg = Phone_AddReg.HW
+
+[Phone_AddReg.HW]
+; sdk/include/reactos/phonepics.h has this one too
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{4E3A15E8-CD4E-4D8B-BAB8-D7302306BAB7}"
+
+[Phone_Inst.NT.Services]
+AddService = WinUSB, 0x00000002, WinUSB_Service
+
+[WinUSB_Service]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\winusb.sys
+
+[Strings]
+PawOS = "PawOS"
+ClassName = "Phones and cameras"
+GenericMfg = "(Phones and cameras)"
+Phone.DeviceDesc = "Phone or camera (photos)"

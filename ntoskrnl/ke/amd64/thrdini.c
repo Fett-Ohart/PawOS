@@ -98,9 +98,13 @@ KiInitializeContextThread(IN PKTHREAD Thread,
         /* Tell the thread it will run in User Mode */
         Thread->PreviousMode = UserMode;
 
-        /* Set the Thread's NPX State */
-        Thread->NpxState = SharedUserData->XState.EnabledFeatures;
+        /* Set the Thread's NPX State. The legacy x87/SSE state is switched
+           even without XSAVE, where EnabledFeatures is 0 and FXSAVE is used. */
+        Thread->NpxState = SharedUserData->XState.EnabledFeatures | XSTATE_MASK_LEGACY;
+        /* TODO: NpxIrql was a ReactOS extension to DISPATCHER_HEADER; removed at Win7 */
+#if (NTDDI_VERSION < NTDDI_WIN7)
         Thread->Header.NpxIrql = PASSIVE_LEVEL;
+#endif
 
         /* Make sure, we have control registers, disable debug registers */
         ASSERT((Context->ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL);
@@ -116,7 +120,7 @@ KiInitializeContextThread(IN PKTHREAD Thread,
         TrapFrame->Rax = Context->Rax;
         TrapFrame->Rcx = Context->Rcx;
         TrapFrame->Rdx = Context->Rdx;
-        TrapFrame->Rbp = 0; // Context->Rbp; // 0 on Vista, copied on Win 10
+        TrapFrame->Rbp = Context->Rbp;
         TrapFrame->R8 = Context->R8;
         TrapFrame->R9 = Context->R9;
         TrapFrame->R10 = Context->R10;
@@ -164,8 +168,15 @@ KiInitializeContextThread(IN PKTHREAD Thread,
         /* KiUserThreadStartupExit returns to KiServiceExit3 */
         ExceptionFrame->Return = (ULONG64)KiServiceExit3;
 
-        /* Allocate home space on the stack */
-        TrapFrame->Rsp -= 5 * sizeof(PVOID);
+        /* Reserve home space and preserve the x64 function-entry alignment.
+         * A thread that starts in 32-bit code has its return address and its
+         * arguments at the stack pointer it asks for. */
+        if ((Context->SegCs | RPL_MASK) != (KGDT64_R3_CMCODE | RPL_MASK))
+        {
+            TrapFrame->Rsp -= 4 * sizeof(PVOID);
+            if ((TrapFrame->Rsp & 0xF) == 0)
+                TrapFrame->Rsp -= sizeof(PVOID);
+        }
     }
     else
     {
@@ -232,7 +243,11 @@ KiSwapContextResume(
     if (OldProcess != NewProcess)
     {
         /* Switch address space and flush TLB */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        __writecr3(NewProcess->DirectoryTableBase);
+#else
         __writecr3(NewProcess->DirectoryTableBase[0]);
+#endif
 
         /* Set new TSS fields */
         //Pcr->TssBase->IoMapBase = NewProcess->IopmOffset;
@@ -253,7 +268,10 @@ KiSwapContextResume(
        __writemsr(MSR_GS_SWAP, (ULONG64)NewThread->Teb);
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-       PEPROCESS ENewProcess = (PEPROCESS)NewProcess;
+       /* The process the thread belongs to, not the one it may be attached to
+          right now: it goes back to its own user mode without another switch,
+          and FS would still point at the TEB of whoever ran here before. */
+       PEPROCESS ENewProcess = (PEPROCESS)NewThread->Process;
 
        if (ENewProcess->Wow64Process != NULL)
        {
@@ -287,8 +305,17 @@ KiSwapContextResume(
                      0);
     }
 
-    /* Old thread os no longer busy */
+    /* Old thread is no longer busy. Its KernelStack has now been saved by
+     * KiSwapContextInternal, so it is safe for another processor to switch to
+     * it: release the swap-busy flag the spin in KiSwapContextInternal waits
+     * on. Pre-Win7 this is the dedicated SwapBusy byte; Win7+ reuses Running
+     * (see KiSetThreadSwapBusy). x86/x64 store ordering guarantees the
+     * KernelStack store above is visible before this release. */
+#if (NTDDI_VERSION < NTDDI_WIN7)
     OldThread->SwapBusy = FALSE;
+#else
+    OldThread->Running = FALSE;
+#endif
 
     /* Kernel APCs may be pending */
     if (NewThread->ApcState.KernelApcPending)
@@ -310,5 +337,3 @@ KiSwapContextResume(
 }
 
 /* EOF */
-
-

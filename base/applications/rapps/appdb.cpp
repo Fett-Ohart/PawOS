@@ -190,19 +190,56 @@ CAppDB::UpdateAvailable()
     if (EnumerateFiles())
         return;
 
-    DownloadApplicationsDB(
-        SettingsInfo.bUseSource ? SettingsInfo.szSourceURL : APPLICATION_DATABASE_URL, !SettingsInfo.bUseSource);
+    /* The list that came with PawOS is there at once and needs no internet.
+     * A newer one is fetched when the user asks for it, or uses another source. */
+    if (m_WantNewest || SettingsInfo.bUseSource)
+    {
+        DownloadApplicationsDB(
+            SettingsInfo.bUseSource ? SettingsInfo.szSourceURL : APPLICATION_DATABASE_URL, !SettingsInfo.bUseSource);
+        if (UnpackList() && EnumerateFiles())
+            return;
+    }
 
+    if (WriteBuiltInList() && UnpackList())
+        EnumerateFiles();
+}
+
+BOOL
+CAppDB::UnpackList()
+{
     CPathW AppsPath = m_BasePath;
     AppsPath += RAPPS_DATABASE_SUBDIR;
-    if (!ExtractFilesFromCab(APPLICATION_DATABASE_NAME, m_BasePath, AppsPath))
-        return;
+    BOOL Success = ExtractFilesFromCab(APPLICATION_DATABASE_NAME, m_BasePath, AppsPath);
 
     CPathW CabFile = m_BasePath;
     CabFile += APPLICATION_DATABASE_NAME;
     DeleteFileW(CabFile);
+    return Success;
+}
 
-    EnumerateFiles();
+/* Puts the list inside of this program where a downloaded one would be */
+BOOL
+CAppDB::WriteBuiltInList()
+{
+    /* A failed download cleans up nothing, but RemoveCached() takes the folder away */
+    if (!CreateDirectoryW(m_BasePath, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+        return FALSE;
+
+    HRSRC hResource = FindResourceW(NULL, MAKEINTRESOURCEW(IDR_PROGRAMS), (LPCWSTR)RT_RCDATA);
+    HGLOBAL hData = hResource ? LoadResource(NULL, hResource) : NULL;
+    if (!hData)
+        return FALSE;
+
+    CPathW CabFile = m_BasePath;
+    CabFile += APPLICATION_DATABASE_NAME;
+    HANDLE hFile = CreateFileW(CabFile, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    DWORD Size = SizeofResource(NULL, hResource), Written = 0;
+    BOOL Success = WriteFile(hFile, LockResource(hData), Size, &Written, NULL) && Written == Size;
+    CloseHandle(hFile);
+    return Success;
 }
 
 CInstalledApplicationInfo *
@@ -330,6 +367,8 @@ DeleteWithWildcard(const CPathW &Dir, const CStringW &Filter)
 VOID
 CAppDB::RemoveCached()
 {
+    m_WantNewest = TRUE;
+
     // Delete icons
     CPathW AppsPath = m_BasePath;
     AppsPath += RAPPS_DATABASE_SUBDIR;

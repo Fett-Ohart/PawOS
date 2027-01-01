@@ -18,9 +18,14 @@ list(APPEND SOURCE
     effappdlg.c
     settings.c
     monslctl.c
+    multimon.c
     general.c
     draw.c
-    theme.c)
+    theme.c
+    themes.c)
+
+list(APPEND SOURCE
+    highcontrast.c)
 
 list(APPEND PCH_SKIP_SOURCE
     guid.c)
@@ -35,7 +40,7 @@ add_library(desk MODULE
     ${CMAKE_CURRENT_BINARY_DIR}/desk.def)
 
 set_module_type(desk cpl UNICODE)
-target_link_libraries(desk uuid)
+target_link_libraries(desk pawui uuid)
 add_importlibs(desk user32 advapi32 advapi32_vista gdi32 comctl32 comdlg32 ole32 setupapi shell32 shlwapi uxtheme gdiplus msvcrt kernel32 ntdll)
 add_pch(desk desk.h "${PCH_SKIP_SOURCE}")
 add_cd_file(TARGET desk DESTINATION reactos/system32 FOR all)

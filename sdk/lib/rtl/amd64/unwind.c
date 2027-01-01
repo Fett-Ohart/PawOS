@@ -217,6 +217,26 @@ SetReg(
 
 static
 __inline
+BOOLEAN
+RtlpIsUnwindStackAccessValid(
+    _In_ ULONG64 Address,
+    _In_ SIZE_T Size)
+{
+    ULONG64 StackLow, StackHigh;
+
+    if (Address + Size < Address)
+    {
+        return FALSE;
+    }
+
+    RtlpGetStackLimits(&StackLow, &StackHigh);
+    return (Address >= StackLow) &&
+           (Address + Size <= StackHigh) &&
+           ((Address & 7) == 0);
+}
+
+static
+__inline
 void
 SetRegFromStackValue(
     _Inout_ PCONTEXT Context,
@@ -405,8 +425,7 @@ RtlpTryToUnwindEpilog(
     /* Check if we are at the ret instruction */
     if ((DWORD64)InstrPtr != EndAddress)
     {
-        /* If we went past the end of the function, something is broken! */
-        ASSERT((DWORD64)InstrPtr <= EndAddress);
+        /* The bytes did not describe an epilog ending at this function. */
         return FALSE;
     }
 
@@ -505,9 +524,6 @@ RtlVirtualUnwind(
     /* Get a pointer to the unwind info */
     UnwindInfo = RVA(ImageBase, FunctionEntry->UnwindData);
 
-    /* The language specific handler data follows the unwind info */
-    LanguageHandler = ALIGN_UP_POINTER_BY(&UnwindInfo->UnwindCode[UnwindInfo->CountOfCodes], sizeof(ULONG));
-
     /* Calculate relative offset to function start */
     CodeOffset = ControlRva - FunctionEntry->BeginAddress;
 
@@ -574,16 +590,20 @@ RepeatChainedInfo:
             case UWOP_SAVE_NONVOL:
                 Reg = UnwindCode.OpInfo;
                 Offset = UnwindInfo->UnwindCode[i + 1].FrameOffset;
-                /* The slot stores offset / 8; adding it to a DWORD64* scales it back to bytes.
-                 * See https://github.com/dotnet/runtime/blob/421be955e4b70cddf583b10f5ad99814b713fb87/src/coreclr/unwinder/amd64/unwinder.cpp#L831 */
-                SetRegFromStackValue(Context, ContextPointers, Reg, (DWORD64*)Context->Rsp + Offset);
+                SetRegFromStackValue(Context,
+                                     ContextPointers,
+                                     Reg,
+                                     (PDWORD64)(*EstablisherFrame + Offset * 8));
                 i += 2;
                 break;
 
             case UWOP_SAVE_NONVOL_FAR:
                 Reg = UnwindCode.OpInfo;
                 Offset = *(ULONG*)(&UnwindInfo->UnwindCode[i + 1]);
-                SetRegFromStackValue(Context, ContextPointers, Reg, (PDWORD64)(Context->Rsp + Offset));
+                SetRegFromStackValue(Context,
+                                     ContextPointers,
+                                     Reg,
+                                     (PDWORD64)(*EstablisherFrame + Offset));
                 i += 3;
                 break;
 
@@ -592,23 +612,35 @@ RepeatChainedInfo:
                 break;
 
             case UWOP_SPARE_CODE:
-                ASSERT(FALSE);
+                /* UWOP_SPARE_CODE (formerly the deprecated 64-bit UWOP_SAVE_XMM_FAR)
+                 * has no effect on the unwound context: it is a placeholder that
+                 * only consumes its 3 unwind-code slots.  It can legitimately be
+                 * present in the unwind data, so it must NOT raise or assert here.
+                 * Windows (and Wine's RtlVirtualUnwind, dlls/ntdll/unwind.c) simply
+                 * skip it and keep interpreting the remaining codes.  Asserting
+                 * raised STATUS_ASSERTION_FAILURE from inside the unwinder, which
+                 * - dispatched while still unwinding - escaped the caller's handler
+                 * and terminated the process. */
                 i += 3;
                 break;
 
             case UWOP_SAVE_XMM128:
                 Reg = UnwindCode.OpInfo;
                 Offset = UnwindInfo->UnwindCode[i + 1].FrameOffset;
-                /* The slot stores offset / 16; adding it to an M128A* scales it back to bytes.
-                 * See https://github.com/dotnet/runtime/blob/421be955e4b70cddf583b10f5ad99814b713fb87/src/coreclr/unwinder/amd64/unwinder.cpp#L890 */
-                SetXmmRegFromStackValue(Context, ContextPointers, Reg, (M128A*)Context->Rsp + Offset);
+                SetXmmRegFromStackValue(Context,
+                                        ContextPointers,
+                                        Reg,
+                                        (M128A*)(*EstablisherFrame + Offset * 16));
                 i += 2;
                 break;
 
             case UWOP_SAVE_XMM128_FAR:
                 Reg = UnwindCode.OpInfo;
                 Offset = *(ULONG*)(&UnwindInfo->UnwindCode[i + 1]);
-                SetXmmRegFromStackValue(Context, ContextPointers, Reg, (M128A*)(Context->Rsp + Offset));
+                SetXmmRegFromStackValue(Context,
+                                        ContextPointers,
+                                        Reg,
+                                        (M128A*)(*EstablisherFrame + Offset));
                 i += 3;
                 break;
 
@@ -631,6 +663,9 @@ RepeatChainedInfo:
         FunctionEntry = (PRUNTIME_FUNCTION)&(UnwindInfo->UnwindCode[(UnwindInfo->CountOfCodes + 1) & ~1]);
         UnwindInfo = RVA(ImageBase, FunctionEntry->UnwindData);
         i = 0;
+
+        /* The prolog of the function this one belongs to has already run */
+        CodeOffset = MAXULONG;
         goto RepeatChainedInfo;
     }
 
@@ -644,8 +679,12 @@ RepeatChainedInfo:
 Exit:
 
     /* Check if we have a handler and return it */
-    if (UnwindInfo->Flags & (HandlerType & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER)))
+    if ((CodeOffset >= UnwindInfo->SizeOfProlog) &&
+        (UnwindInfo->Flags & (HandlerType & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER))))
     {
+        /* The language specific handler data follows the unwind info. With chained info it's the one of
+           the last entry: the others have the next entry in that place, not a handler. */
+        LanguageHandler = ALIGN_UP_POINTER_BY(&UnwindInfo->UnwindCode[UnwindInfo->CountOfCodes], sizeof(ULONG));
         *HandlerData = (LanguageHandler + 1);
         return RVA(ImageBase, *LanguageHandler);
     }
@@ -681,27 +720,25 @@ RtlpExecuteHandlerForUnwindHandler(
     /* Get the DispatcherContext, which was saved in the home space */
     PDISPATCHER_CONTEXT PreviousDispatcherContext = (PDISPATCHER_CONTEXT)HomeSpace[3];
 
-    /* Check if the original call to RtlpExecuteHandlerForUnwind was an unwind */
+    /* An unwind through an active termination handler is a collided unwind. */
     if (IS_UNWINDING(ExceptionFlags))
     {
-        /* Check if the current call to this function is due to unwinding */
-        if (IS_UNWINDING(ExceptionRecord->ExceptionFlags))
-        {
-            /* We are unwinding over the call to a termination handler. This
-               could be due to an exception or longjmp. We need to make sure
-               to not run this termination handler again. To achieve that,
-               we copy the contents of the original dispatcher context back
-               over the current dispatcher context and return
-               ExceptionCollidedUnwind. RtlUnwindInternal will take the
-               original context, and continue unwing there. */
-            *DispatcherContext = *PreviousDispatcherContext;
-            return ExceptionCollidedUnwind;
-        }
+        /* We are leaving a termination handler, either due to an exception
+           or another unwind. Restore the original dispatcher so the caller
+           can continue after this handler without invoking it again. */
+        *DispatcherContext = *PreviousDispatcherContext;
+        return ExceptionCollidedUnwind;
     }
 
-    // TODO: properly handle nested exceptions
+    /* Do not report an unwind through an active exception handler as nested. */
+    if (IS_UNWINDING(ExceptionRecord->ExceptionFlags))
+    {
+        return ExceptionContinueSearch;
+    }
 
-    return ExceptionContinueSearch;
+    /* Tell the outer dispatch where the active exception handler lives. */
+    DispatcherContext->EstablisherFrame = PreviousDispatcherContext->EstablisherFrame;
+    return ExceptionNestedException;
 }
 
 
@@ -732,8 +769,9 @@ RtlpUnwindInternal(
     EXCEPTION_DISPOSITION Disposition;
     PRUNTIME_FUNCTION FunctionEntry;
     ULONG_PTR StackLow, StackHigh;
-    ULONG64 ImageBase, EstablisherFrame;
-    CONTEXT UnwindContext;
+    ULONG64 ImageBase, EstablisherFrame, NestedFrame = 0;
+    CONTEXT UnwindContext, HandlerContext;
+    BOOLEAN RepeatHandler;
 
     /* Get the current stack limits */
     RtlpGetStackLimits(&StackLow, &StackHigh);
@@ -748,8 +786,7 @@ RtlpUnwindInternal(
     UnwindContext = *ContextRecord;
 
     /* Set up the constant fields of the dispatcher context */
-    DispatcherContext.ContextRecord =
-        (HandlerType == UNW_FLAG_UHANDLER) ? ContextRecord : &UnwindContext;
+    DispatcherContext.ContextRecord = &UnwindContext;
     DispatcherContext.HistoryTable = HistoryTable;
     DispatcherContext.TargetIp = (ULONG64)TargetIp;
 
@@ -780,16 +817,31 @@ RtlpUnwindInternal(
 
         /* Save Rip before the virtual unwind */
         DispatcherContext.ControlPc = UnwindContext.Rip;
+        HandlerContext = UnwindContext;
 
         /* Do a virtual unwind to get the next frame */
-        ExceptionRoutine = RtlVirtualUnwind(HandlerType,
-                                            ImageBase,
-                                            UnwindContext.Rip,
-                                            FunctionEntry,
-                                            &UnwindContext,
-                                            &DispatcherContext.HandlerData,
-                                            &EstablisherFrame,
-                                            NULL);
+        _SEH2_TRY
+        {
+            ExceptionRoutine = RtlVirtualUnwind(HandlerType,
+                                                ImageBase,
+                                                UnwindContext.Rip,
+                                                FunctionEntry,
+                                                &UnwindContext,
+                                                &DispatcherContext.HandlerData,
+                                                &EstablisherFrame,
+                                                NULL);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            if (HandlerType == UNW_FLAG_EHANDLER)
+            {
+                ExceptionRecord->ExceptionFlags |= EXCEPTION_STACK_INVALID;
+                return FALSE;
+            }
+
+            RtlRaiseStatus(STATUS_BAD_STACK);
+        }
+        _SEH2_END;
 
         /* Check, if we are still within the stack boundaries */
         if ((EstablisherFrame < StackLow) ||
@@ -830,6 +882,15 @@ RtlpUnwindInternal(
             DispatcherContext.FunctionEntry = FunctionEntry;
             DispatcherContext.LanguageHandler = ExceptionRoutine;
             DispatcherContext.EstablisherFrame = EstablisherFrame;
+            /* During an unwind, the language handler is allowed to modify the
+               context that gets restored at the target frame (e.g. to set up
+               the landing pad registers). The GCC/libgcc personality routine
+               relies on this to pass the catch "selector" to the landing pad
+               in Rdx. We therefore point the dispatcher context at the actual
+               context that will be restored. For exception handling we use the
+               pre-unwind snapshot, so the handler observes the faulting frame. */
+            DispatcherContext.ContextRecord =
+                (HandlerType == UNW_FLAG_UHANDLER) ? ContextRecord : &HandlerContext;
             DispatcherContext.ScopeIndex = 0;
 
             /* Store the return value in the unwind context */
@@ -838,11 +899,20 @@ RtlpUnwindInternal(
              /* Loop all nested handlers */
             do
             {
+                RepeatHandler = FALSE;
+
                 /* Call the language specific handler */
                 Disposition = RtlpExecuteHandlerForUnwind(ExceptionRecord,
                                                           (PVOID)EstablisherFrame,
                                                           ContextRecord,
                                                           &DispatcherContext);
+
+                /* Keep the nested flag set through the nested handler itself. */
+                if (DispatcherContext.EstablisherFrame == NestedFrame)
+                {
+                    ExceptionRecord->ExceptionFlags &= ~EXCEPTION_NESTED_CALL;
+                    NestedFrame = 0;
+                }
 
                 /* Clear exception flags for the next iteration */
                 ExceptionRecord->ExceptionFlags &= ~(EXCEPTION_TARGET_UNWIND |
@@ -865,8 +935,10 @@ RtlpUnwindInternal(
                     }
                     else if (Disposition == ExceptionNestedException)
                     {
-                        /// TODO
-                        __debugbreak();
+                        ExceptionRecord->ExceptionFlags |= EXCEPTION_NESTED_CALL;
+
+                        NestedFrame = DispatcherContext.EstablisherFrame;
+                        Disposition = ExceptionContinueSearch;
                     }
                 }
 
@@ -882,24 +954,62 @@ RtlpUnwindInternal(
                     /* The original context was from "before" the unwind, so we
                        need to do an additional virtual unwind to restore the
                        unwind contxt. */
-                    RtlVirtualUnwind(HandlerType,
-                                     DispatcherContext.ImageBase,
-                                     UnwindContext.Rip,
-                                     DispatcherContext.FunctionEntry,
-                                     &UnwindContext,
-                                     &DispatcherContext.HandlerData,
-                                     &EstablisherFrame,
-                                     NULL);
+                    _SEH2_TRY
+                    {
+                        RtlVirtualUnwind(HandlerType,
+                                         DispatcherContext.ImageBase,
+                                         UnwindContext.Rip,
+                                         DispatcherContext.FunctionEntry,
+                                         &UnwindContext,
+                                         &DispatcherContext.HandlerData,
+                                         &EstablisherFrame,
+                                         NULL);
+                    }
+                    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                    {
+                        if (HandlerType == UNW_FLAG_EHANDLER)
+                        {
+                            ExceptionRecord->ExceptionFlags |= EXCEPTION_STACK_INVALID;
+                            return FALSE;
+                        }
 
-                    /* Restore the context pointer and establisher frame. */
-                    DispatcherContext.ContextRecord = &UnwindContext;
+                        RtlRaiseStatus(STATUS_BAD_STACK);
+                    }
+                    _SEH2_END;
+
+                    /* Restore the context pointer and establisher frame. As above,
+                       an unwind handler gets the context that is restored in the
+                       end: LLVM's libunwind puts the selector of the catch block
+                       into its Rdx. Without it the landing pad resumes the unwind,
+                       comes back to itself and never ends. */
+                    DispatcherContext.ContextRecord =
+                        (HandlerType == UNW_FLAG_UHANDLER) ? ContextRecord : &UnwindContext;
                     EstablisherFrame = DispatcherContext.EstablisherFrame;
 
                     /* Set the exception flags to indicate that we collided
                        with an unwind and continue the handler loop, which
                        will run any additional handlers from the previous
                        unwind. */
-                    ExceptionRecord->ExceptionFlags |= EXCEPTION_COLLIDED_UNWIND;
+                    if (HandlerType == UNW_FLAG_UHANDLER)
+                    {
+                        ExceptionRecord->ExceptionFlags |= EXCEPTION_COLLIDED_UNWIND;
+                    }
+                    RepeatHandler = TRUE;
+
+                    /* The TARGET_UNWIND flag was cleared above for the next
+                       iteration. The collided handler may be the one installed
+                       on the target frame itself; re-evaluate the flag for the
+                       restored establisher frame so the language handler is told
+                       it is the target. The libgcc/GCC C++ personality relies on
+                       this: at the target frame it just installs the landing-pad
+                       Rdx and returns, whereas without the flag it would
+                       (re-)issue a nested RtlUnwindEx to that same frame and
+                       never converge (recursing until the stack is exhausted). */
+                    if (EstablisherFrame == (ULONG64)TargetFrame)
+                    {
+                        ExceptionRecord->ExceptionFlags |= EXCEPTION_TARGET_UNWIND;
+                    }
+
                     continue;
                 }
 
@@ -909,7 +1019,7 @@ RtlpUnwindInternal(
                     __debugbreak();
                     RtlRaiseStatus(STATUS_INVALID_DISPOSITION);
                 }
-            } while (ExceptionRecord->ExceptionFlags & EXCEPTION_COLLIDED_UNWIND);
+            } while (RepeatHandler);
         }
 
         /* Check, if we have left our stack (8.) */
@@ -1168,14 +1278,31 @@ RtlpCaptureNonVolatileContextPointers(
     /* Zero out the nonvolatile context pointers */
     RtlZeroMemory(NonvolatileContextPointers, sizeof(*NonvolatileContextPointers));
 
+    /* Nothing has been unwound yet */
+    EstablisherFrame = 0;
+
     /* Capture the current context */
     RtlCaptureContext(&Context);
 
     do
     {
-        /* Make sure nothing fishy is going on. Currently this is for kernel mode only. */
+        /* Make sure nothing fishy is going on. Currently this is for kernel mode only.
+           Note that only Rsp is a trustworthy mode indicator while walking a kernel
+           stack: Rip is loaded from the machine frame of a trap frame once the
+           kernel entry stub is unwound, and for a user mode trap frame that value is
+           the *faulting* user mode Rip, which is fully user controlled and can very
+           well have bit 63 set (e.g. a wild jump/return into the kernel address
+           range). This is why the loop below must never key off Rip. */
         ASSERT((LONG64)Context.Rip < 0);
         ASSERT((LONG64)Context.Rsp < 0);
+
+        /* Bail out instead of walking off the current kernel stack. Neither
+           RtlLookupFunctionEntry nor the leaf-frame fallback below may be fed a
+           stack pointer that does not belong to this stack. */
+        if (!RtlpIsUnwindStackAccessValid(Context.Rsp, sizeof(ULONG64)))
+        {
+            break;
+        }
 
         /* Look up the function entry */
         FunctionEntry = RtlLookupFunctionEntry(Context.Rip, &ImageBase, NULL);
@@ -1195,12 +1322,19 @@ RtlpCaptureNonVolatileContextPointers(
         }
         else
         {
+            /* Leaf function: its establisher frame is the current stack pointer */
+            EstablisherFrame = Context.Rsp;
             Context.Rip = *(PULONG64)Context.Rsp;
-            Context.Rsp += 8;
+            Context.Rsp += sizeof(ULONG64);
         }
 
-        /* Continue until we reach user mode */
-    } while ((LONG64)Context.Rip < 0);
+        /* Continue until we have unwound the frame the caller is interested in.
+           The callers (KiGetTrapContextInternal / KiSetTrapContextInternal) pass
+           the trap frame minus MAX_SYSCALL_PARAM_SIZE, which is exactly the
+           establisher frame of the kernel entry stub, so the stub itself is still
+           unwound (and its saved non-volatiles captured) before we stop. This
+           termination condition depends only on kernel controlled data. */
+    } while (EstablisherFrame < TargetFrame);
 
     /* If the caller did the right thing, we should get past the target frame */
     ASSERT(EstablisherFrame >= TargetFrame);
@@ -1284,6 +1418,13 @@ VOID
 RtlpRestoreContextInternal(
     _In_ PCONTEXT ContextRecord);
 
+DECLSPEC_NORETURN
+VOID
+RtlpConsolidateFrames(
+    _In_ PCONTEXT ContextRecord,
+    _In_ PEXCEPTION_RECORD ExceptionRecord,
+    _In_ PVOID (*Callback)(PEXCEPTION_RECORD));
+
 VOID
 RtlRestoreContext(
     _In_ PCONTEXT ContextRecord,
@@ -1294,9 +1435,11 @@ RtlRestoreContext(
         if ((ExceptionRecord->ExceptionCode == STATUS_UNWIND_CONSOLIDATE) &&
             (ExceptionRecord->NumberParameters >= 1))
         {
-            PVOID (*Consolidate)(EXCEPTION_RECORD*) = (PVOID)ExceptionRecord->ExceptionInformation[0];
-            // FIXME: This should be called through an asm wrapper to allow handling recursive unwinding
-            ContextRecord->Rip = (ULONG64)Consolidate(ExceptionRecord);
+            /* The callback can throw again, this wrapper hides the frames
+               that are unwound already. It does not return. */
+            RtlpConsolidateFrames(ContextRecord,
+                                  ExceptionRecord,
+                                  (PVOID)ExceptionRecord->ExceptionInformation[0]);
         }
         else if ((ExceptionRecord->ExceptionCode == STATUS_LONGJUMP) &&
                  (ExceptionRecord->NumberParameters >= 1))

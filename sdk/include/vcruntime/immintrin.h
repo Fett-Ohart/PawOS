@@ -137,52 +137,68 @@ void __cdecl _xsetbv(unsigned int, unsigned __int64);
 #define __INTRIN_INLINE_AVX __INTRIN_INLINE __ATTRIBUTE_AVX__
 #define __INTRIN_INLINE_AVX2 __INTRIN_INLINE __ATTRIBUTE_AVX2__
 
+#ifndef _REACTOS_INTRIN_MM256_CMPEQ_EPI8
 __INTRIN_INLINE_AVX __m256i __cdecl _mm256_cmpeq_epi8(__m256i __A, __m256i __B)
 {
     return (__m256i)((__v32qi)__A == (__v32qi)__B);
 }
+#endif
 
+#ifndef _REACTOS_INTRIN_MM256_CMPEQ_EPI16
 __INTRIN_INLINE_AVX __m256i __cdecl _mm256_cmpeq_epi16(__m256i __A, __m256i __B)
 {
     return (__m256i)((__v16hi)__A == (__v16hi)__B);
 }
+#endif
 
+#ifndef _REACTOS_INTRIN_MM256_MOVEMASK_EPI8
 __INTRIN_INLINE_AVX2 int __cdecl _mm256_movemask_epi8(__m256i __A)
 {
     return __builtin_ia32_pmovmskb256((__v32qi)__A);
 }
+#endif
 
+#ifndef _REACTOS_INTRIN_MM256_SETZERO_SI256
 __INTRIN_INLINE_AVX __m256i __cdecl _mm256_setzero_si256(void)
 {
     return __extension__ (__m256i)(__v4di){ 0, 0, 0, 0 };
 }
+#endif
 
+#ifndef _REACTOS_INTRIN_MM256_ZEROUPPER
 __INTRIN_INLINE void __cdecl _mm256_zeroupper(void)
 {
     __asm__ __volatile__("vzeroupper");
 }
+#endif
 
+#ifndef _REACTOS_INTRIN_RDRAND16_STEP
 __INTRIN_INLINE int _rdrand16_step(unsigned short* random_val)
 {
     unsigned char ok;
     __asm__ __volatile__("rdrand %0; setc %1" : "=r"(*random_val), "=qm"(ok));
     return (int)ok;
 }
+#endif
 
+#ifndef _REACTOS_INTRIN_RDRAND32_STEP
 __INTRIN_INLINE int _rdrand32_step(unsigned int* random_val)
 {
     unsigned char ok;
     __asm__ __volatile__("rdrand %0; setc %1" : "=r"(*random_val), "=qm"(ok));
     return (int)ok;
 }
+#endif
 
 #if defined(__x86_64__)
+#ifndef _REACTOS_INTRIN_RDRAND64_STEP
 __INTRIN_INLINE int _rdrand64_step(unsigned __int64* random_val)
 {
     unsigned char ok;
     __asm__ __volatile__("rdrand %0; setc %1" : "=r"(*random_val), "=qm"(ok));
     return (int)ok;
 }
+#endif
 #endif // __x86_64__
 
 __INTRIN_INLINE int _rdseed16_step(unsigned short* random_val)
@@ -208,12 +224,13 @@ __INTRIN_INLINE int _rdseed64_step(unsigned __int64* random_val)
 }
 #endif // __x86_64__
 
+#ifndef _REACTOS_INTRIN_FXSAVE
 __INTRIN_INLINE void _fxsave(void *__P)
 {
 #if 0 // Needs newer GCC
     __builtin_ia32_fxsave(__P);
 #else
-    __asm__ __volatile__("fxsave (%0)" : : "r"(__P));
+    __asm__ __volatile__("fxsave (%0)" : : "r"(__P) : "memory");
 #endif
 }
 
@@ -222,20 +239,25 @@ __INTRIN_INLINE void _fxrstor(void const *__P)
 #if 0 // Needs newer GCC
     __builtin_ia32_fxrstor((void*)__P);
 #else
-    __asm__ __volatile__("fxrstor (%0)" : : "r"(__P));
+    __asm__ __volatile__("fxrstor (%0)" : : "r"(__P) : "memory");
 #endif
 }
+#endif
 
 #if defined(__x86_64__)
+#ifndef _REACTOS_INTRIN_XSAVE64
 __INTRIN_INLINE void _fxsave64(void *__P)
 {
     __builtin_ia32_fxsave64(__P);
 }
+#endif
 
+#ifndef _REACTOS_INTRIN_XSAVE64
 __INTRIN_INLINE void _fxrstor64(void const *__P)
 {
     __builtin_ia32_fxrstor64((void*)__P);
 }
+#endif
 #endif // __x86_64__
 
 #ifdef __clang__
@@ -292,10 +314,12 @@ __INTRIN_INLINE_XSAVE void _xrstors(void const *__P, unsigned __int64 __M)
 }
 
 #if defined(__x86_64__)
+#ifndef _REACTOS_INTRIN_XSAVE64
 __INTRIN_INLINE_XSAVE void _xsave64(void *__P, unsigned __int64 __M)
 {
     __builtin_ia32_xsave64(__P, __M);
 }
+#endif
 
 __INTRIN_INLINE_XSAVE void _xsavec64(void *__P, unsigned __int64 __M)
 {
@@ -306,6 +330,7 @@ __INTRIN_INLINE_XSAVE void _xsavec64(void *__P, unsigned __int64 __M)
 #endif
 }
 
+#ifndef _REACTOS_INTRIN_XSAVE64
 __INTRIN_INLINE_XSAVE void _xsaveopt64(void *__P, unsigned __int64 __M)
 {
 #if 0 // Needs newer GCC
@@ -314,7 +339,9 @@ __INTRIN_INLINE_XSAVE void _xsaveopt64(void *__P, unsigned __int64 __M)
     __asm__ __volatile__("xsaveopt %0" : "=m" (*(char*)__P) : "a" ((unsigned int)__M), "d" ((unsigned int)(__M >> 32)) : "memory");
 #endif
 }
+#endif
 
+#ifndef _REACTOS_INTRIN_XSAVE64
 __INTRIN_INLINE_XSAVE void _xsaves64(void *__P, unsigned __int64 __M)
 {
 #if 0 // Needs newer GCC
@@ -323,12 +350,16 @@ __INTRIN_INLINE_XSAVE void _xsaves64(void *__P, unsigned __int64 __M)
     __asm__ __volatile__("xsaves %0" : "=m" (*(char*)__P) : "a" ((unsigned int)__M), "d" ((unsigned int)(__M >> 32)) : "memory");
 #endif
 }
+#endif
 
+#ifndef _REACTOS_INTRIN_XSAVE64
 __INTRIN_INLINE_XSAVE void _xrstor64(void const *__P, unsigned __int64 __M)
 {
     __builtin_ia32_xrstor64((void*)__P, __M);
 }
+#endif
 
+#ifndef _REACTOS_INTRIN_XSAVE64
 __INTRIN_INLINE_XSAVE void _xrstors64(void const *__P, unsigned __int64 __M)
 {
 #if 0 // Needs newer GCC
@@ -337,6 +368,7 @@ __INTRIN_INLINE_XSAVE void _xrstors64(void const *__P, unsigned __int64 __M)
     __asm__ __volatile__("xrstors %0" : "=m" (*(char*)__P) : "a" ((unsigned int)__M), "d" ((unsigned int)(__M >> 32)) : "memory");
 #endif
 }
+#endif
 #endif // __x86_64__
 
 #ifndef __clang__

@@ -759,6 +759,29 @@ static void text_on_settext( HWND hWnd )
     InvalidateRect( hParent, &rc, TRUE );
 }
 
+/*
+ * Installers rarely set a colour, or ask for plain black, and expect a light
+ * window. With a dark theme that is unreadable, so black follows the theme
+ * there. Text on top of a picture keeps black unless the picture is dark.
+ */
+static COLORREF text_get_color( HDC hdc, const struct msi_text_info *info )
+{
+    COLORREF color = info->font ? info->font->color : 0, back;
+
+    if( color != 0 && color != MSI_NULL_INTEGER )
+        return color;
+
+    if( !( info->attributes & msidbControlAttributesTransparent ) )
+        return GetSysColor( COLOR_BTNTEXT );
+
+    back = GetPixel( hdc, 0, 0 );
+    if( back != CLR_INVALID &&
+        GetRValue( back ) * 3 + GetGValue( back ) * 6 + GetBValue( back ) < 1000 )
+        return GetSysColor( COLOR_BTNTEXT );
+
+    return 0;
+}
+
 static LRESULT WINAPI MSIText_WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     struct msi_text_info *info;
@@ -772,12 +795,13 @@ static LRESULT WINAPI MSIText_WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
        ( info->attributes & msidbControlAttributesTransparent ) )
     {
         SetBkMode( (HDC)wParam, TRANSPARENT );
+        SetTextColor( (HDC)wParam, text_get_color( (HDC)wParam, info ) );
         return (LRESULT) GetStockObject(NULL_BRUSH);
     }
 
     r = CallWindowProcW(info->oldproc, hWnd, msg, wParam, lParam);
-    if ( info->font )
-        SetTextColor( (HDC)wParam, info->font->color );
+    if ( msg == WM_CTLCOLORSTATIC )
+        SetTextColor( (HDC)wParam, text_get_color( (HDC)wParam, info ) );
 
     switch( msg )
     {
@@ -4483,9 +4507,30 @@ INT ACTION_ShowDialog( MSIPACKAGE *package, const WCHAR *dialog )
     return rc;
 }
 
+/* With reduced user interface (msiexec /qr) the wizard pages stay away: only
+ * modeless dialogs of the package are shown, such as the progress window. */
+static BOOL is_suppressed_dialog( MSIPACKAGE *package, const WCHAR *dialog )
+{
+    MSIRECORD *row;
+    INT attributes;
+
+    if ((package->ui_level & INSTALLUILEVEL_MASK) != INSTALLUILEVEL_REDUCED) return FALSE;
+    if (!(row = MSI_QueryGetRecord( package->db, L"SELECT * FROM `Dialog` WHERE `Dialog` = '%s'", dialog )))
+        return FALSE;
+    attributes = MSI_RecordGetInteger( row, 6 );
+    msiobj_release( &row->hdr );
+    return attributes != MSI_NULL_INTEGER && (attributes & msidbDialogAttributesModal) != 0;
+}
+
 INT ACTION_DialogBox( MSIPACKAGE *package, const WCHAR *dialog )
 {
     INT r;
+
+    if (is_suppressed_dialog( package, dialog ))
+    {
+        TRACE("not showing modal dialog %s\n", debugstr_w(dialog));
+        return IDOK;
+    }
 
     if (package->next_dialog) ERR("Already got next dialog... ignoring it\n");
     package->next_dialog = NULL;

@@ -254,7 +254,6 @@ typedef struct _HALP_ROLLOVER
     ULONG Increment;
 } HALP_ROLLOVER, *PHALP_ROLLOVER;
 
-CODE_SEG("INIT")
 VOID
 NTAPI
 HalpCalibrateStallExecution(VOID);
@@ -426,6 +425,15 @@ NTAPI
 HalpWriteCmos(
     IN UCHAR Reg,
     IN UCHAR Value
+);
+
+//
+// ACPI FADT RESET_REG (acpi component; the legacy component stubs it)
+//
+BOOLEAN
+NTAPI
+HalpAcpiWriteResetRegister(
+    VOID
 );
 
 //

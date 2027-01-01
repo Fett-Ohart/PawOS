@@ -227,6 +227,74 @@ static void OverrideFileContent(HGLOBAL& hMem, DWORD& Size)
     GlobalUnlock(hMem);
 }
 
+/* Reads the note about how the device was held from an EXIF block. Returns 1..8, 1 is upright. */
+static UINT GetTiffOrientation(const BYTE* tiff, SIZE_T cb)
+{
+    if (cb < 8 + 2)
+        return 1;
+
+    const bool big = tiff[0] == 'M';
+    #define EXIF16(o) (big ? MAKEWORD(tiff[(o) + 1], tiff[o]) : MAKEWORD(tiff[o], tiff[(o) + 1]))
+    #define EXIF32(o) (big ? MAKELONG(EXIF16((o) + 2), EXIF16(o)) : MAKELONG(EXIF16(o), EXIF16((o) + 2)))
+    const SIZE_T ifd = (ULONG)EXIF32(4);
+    if (ifd > cb - 2)
+        return 1;
+    const UINT count = EXIF16(ifd);
+    for (UINT i = 0; i < count; ++i)
+    {
+        const SIZE_T entry = ifd + 2 + i * 12;
+        if (entry + 12 > cb)
+            break;
+        if (EXIF16(entry) == PropertyTagOrientation)
+        {
+            const UINT value = EXIF16(entry + 8);
+            return (value >= 1 && value <= 8) ? value : 1;
+        }
+    }
+    #undef EXIF32
+    #undef EXIF16
+    return 1;
+}
+
+/* Phones and cameras save the picture as the sensor saw it and only note in the EXIF
+   block how the device was held. */
+static UINT GetExifOrientation(const BYTE* p, SIZE_T size)
+{
+    /* WebP: a list of blocks, each with a name, a size and an even number of bytes */
+    if (size >= 12 && !memcmp(p, "RIFF", 4) && !memcmp(p + 8, "WEBP", 4))
+    {
+        for (SIZE_T pos = 12; pos + 8 <= size;)
+        {
+            const SIZE_T len = p[pos + 4] | (p[pos + 5] << 8) | (p[pos + 6] << 16) | ((ULONG)p[pos + 7] << 24);
+            if (len > size - pos - 8)
+                break;
+            if (!memcmp(p + pos, "EXIF", 4))
+            {
+                /* some programs leave JPEG's introduction in */
+                const SIZE_T skip = (len >= 6 && !memcmp(p + pos + 8, "Exif\0\0", 6)) ? 6 : 0;
+                return GetTiffOrientation(p + pos + 8 + skip, len - skip);
+            }
+            pos += 8 + len + (len & 1);
+        }
+        return 1;
+    }
+
+    if (size < 4 || p[0] != 0xFF || p[1] != 0xD8)
+        return 1;
+
+    for (SIZE_T pos = 2; pos + 4 <= size && p[pos] == 0xFF;)
+    {
+        const BYTE marker = p[pos + 1];
+        const SIZE_T len = MAKEWORD(p[pos + 3], p[pos + 2]);
+        if (marker == 0xDA || marker == 0xD9 || len < 2 || len > size - pos - 2)
+            break;
+        if (marker == 0xE1 && len >= 2 + 6 + 8 + 2 && !memcmp(p + pos + 4, "Exif\0\0", 6))
+            return GetTiffOrientation(p + pos + 4 + 6, len - 2 - 6);
+        pos += 2 + len;
+    }
+    return 1;
+}
+
 static HRESULT LoadImageFromStream(IStream* pStream, GpImage** ppImage)
 {
     Status status = DllExports::GdipLoadImageFromStream(pStream, ppImage);
@@ -251,6 +319,12 @@ static HRESULT LoadImageFromFileHandle(HANDLE hFile, GpImage** ppImage)
         if (SUCCEEDED(hr))
         {
             OverrideFileContent(hMem, size);
+            UINT orientation = 1;
+            if ((buffer = GlobalLock(hMem)) != NULL)
+            {
+                orientation = GetExifOrientation((BYTE*)buffer, size);
+                GlobalUnlock(hMem);
+            }
             IStream* pStream;
             if (SUCCEEDED(hr = CreateStreamOnHGlobal(hMem, TRUE, &pStream)))
             {
@@ -258,6 +332,15 @@ static HRESULT LoadImageFromFileHandle(HANDLE hFile, GpImage** ppImage)
                 pStream->SetSize(MakeULargeInteger(size));
                 hr = LoadImageFromStream(pStream, ppImage);
                 pStream->Release(); // Calls GlobalFree
+                if (SUCCEEDED(hr) && orientation != 1)
+                {
+                    static const BYTE turns[] =
+                    {
+                        RotateNoneFlipX, Rotate180FlipNone, RotateNoneFlipY, Rotate90FlipX,
+                        Rotate90FlipNone, Rotate270FlipX, Rotate270FlipNone
+                    };
+                    DllExports::GdipImageRotateFlip(*ppImage, (RotateFlipType)turns[orientation - 2]);
+                }
                 return hr;
             }
         }

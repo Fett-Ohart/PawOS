@@ -3,6 +3,7 @@
 extern ATOM AtomMessage;
 extern ATOM AtomWndObj; /* WNDOBJ list */
 extern ATOM AtomLayer;
+extern ATOM AtomGlass;
 extern ATOM AtomFlashWndState;
 extern BOOL g_bWindowSnapEnabled;
 

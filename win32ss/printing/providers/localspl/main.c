@@ -32,18 +32,18 @@ PCWSTR wszPrintProviderInfo[3] = {
 
 // Local Constants
 static const PRINTPROVIDOR _PrintProviderFunctions = {
-    LocalOpenPrinter,                           // fpOpenPrinter
-    LocalSetJob,                                // fpSetJob
-    LocalGetJob,                                // fpGetJob
-    LocalEnumJobs,                              // fpEnumJobs
-    NULL,                                       // fpAddPrinter
-    NULL,                                       // fpDeletePrinter
-    NULL,                                       // fpSetPrinter
-    LocalGetPrinter,                            // fpGetPrinter
-    LocalEnumPrinters,                          // fpEnumPrinters
+    LockedLocalOpenPrinter,                           // fpOpenPrinter
+    LockedLocalSetJob,                                // fpSetJob
+    LockedLocalGetJob,                                // fpGetJob
+    LockedLocalEnumJobs,                              // fpEnumJobs
+    LocalAddPrinter,                                       // fpAddPrinter
+    LocalDeletePrinter,                                       // fpDeletePrinter
+    LocalSetPrinter,                                       // fpSetPrinter
+    LockedLocalGetPrinter,                            // fpGetPrinter
+    LockedLocalEnumPrinters,                          // fpEnumPrinters
     LocalAddPrinterDriver,                      // fpAddPrinterDriver
     LocalEnumPrinterDrivers,                    // fpEnumPrinterDrivers
-    LocalGetPrinterDriver,                      // fpGetPrinterDriver
+    LockedLocalGetPrinterDriver,                      // fpGetPrinterDriver
     LocalGetPrinterDriverDirectory,             // fpGetPrinterDriverDirectory
     NULL,                                       // fpDeletePrinterDriver
     NULL,                                       // fpAddPrintProcessor
@@ -55,22 +55,22 @@ static const PRINTPROVIDOR _PrintProviderFunctions = {
     LocalStartPagePrinter,                      // fpStartPagePrinter
     LocalWritePrinter,                          // fpWritePrinter
     LocalEndPagePrinter,                        // fpEndPagePrinter
-    NULL,                                       // fpAbortPrinter
+    LocalAbortPrinter,                                       // fpAbortPrinter
     LocalReadPrinter,                           // fpReadPrinter
     LocalEndDocPrinter,                         // fpEndDocPrinter
-    LocalAddJob,                                // fpAddJob
-    LocalScheduleJob,                           // fpScheduleJob
+    LockedLocalAddJob,                                // fpAddJob
+    LockedLocalScheduleJob,                           // fpScheduleJob
     LocalGetPrinterData,                        // fpGetPrinterData
     LocalSetPrinterData,                        // fpSetPrinterData
     NULL,                                       // fpWaitForPrinterChange
-    LocalClosePrinter,                          // fpClosePrinter
+    LockedLocalClosePrinter,                          // fpClosePrinter
     LocalAddForm,                               // fpAddForm
     LocalDeleteForm,                            // fpDeleteForm
     LocalGetForm,                               // fpGetForm
     LocalSetForm,                               // fpSetForm
     LocalEnumForms,                             // fpEnumForms
     LocalEnumMonitors,                          // fpEnumMonitors
-    LocalEnumPorts,                             // fpEnumPorts
+    LockedLocalEnumPorts,                             // fpEnumPorts
     LocalAddPort,                               // fpAddPort
     LocalConfigurePort,                         // fpConfigurePort
     LocalDeletePort,                            // fpDeletePort
@@ -82,15 +82,15 @@ static const PRINTPROVIDOR _PrintProviderFunctions = {
     LocalPrinterMessageBox,                     // fpPrinterMessageBox
     LocalAddMonitor,                            // fpAddMonitor
     LocalDeleteMonitor,                         // fpDeleteMonitor
-    NULL,                                       // fpResetPrinter
-    LocalGetPrinterDriverEx,                    // fpGetPrinterDriverEx
+    LocalResetPrinter,                                       // fpResetPrinter
+    LockedLocalGetPrinterDriverEx,                    // fpGetPrinterDriverEx
     NULL,                                       // fpFindFirstPrinterChangeNotification
     NULL,                                       // fpFindClosePrinterChangeNotification
-    LocalAddPortEx,                             // fpAddPortEx
+    LockedLocalAddPortEx,                             // fpAddPortEx
     NULL,                                       // fpShutDown
     NULL,                                       // fpRefreshPrinterChangeNotification
     NULL,                                       // fpOpenPrinterEx
-    NULL,                                       // fpAddPrinterEx
+    LocalAddPrinterEx,                                       // fpAddPrinterEx
     LocalSetPort,                               // fpSetPort
     NULL,                                       // fpEnumPrinterData
     NULL,                                       // fpDeletePrinterData
@@ -119,6 +119,79 @@ static const PRINTPROVIDOR _PrintProviderFunctions = {
     NULL,                                       // fpSendRecvBidiData
     NULL,                                       // fpAddDriverCatalog
 };
+
+/** Whether files can be made in the directory. Makes the directory if it isn't there yet. */
+static BOOL
+_IsUsableDirectory(PCWSTR pwszDirectory)
+{
+    BOOL bUsable;
+    DWORD cbWritten;
+    HANDLE hFile;
+    WCHAR wszFile[MAX_PATH + 16];
+
+    // Take the disk's word for nothing: only bytes that were really written count.
+    CreateDirectoryW(pwszDirectory, NULL);
+    StringCchPrintfW(wszFile, _countof(wszFile), L"%s\\00000.TMP", pwszDirectory);
+    hFile = CreateFileW(wszFile, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    bUsable = WriteFile(hFile, "", 1, &cbWritten, NULL) && cbWritten == 1;
+    CloseHandle(hFile);
+    return DeleteFileW(wszFile) && bUsable;
+}
+
+/**
+ * @name ChooseJobDirectory
+ *
+ * Makes sure that new print jobs go to a place where files can be written.
+ * The live CD can't keep any next to the system, but there is always a place for temporary ones.
+ * That one may turn up later than the spooler, so this is called before every new job.
+ */
+void
+ChooseJobDirectory(void)
+{
+    static BOOL bChosen = FALSE;
+
+    HKEY hKey;
+    WCHAR wszTemp[MAX_PATH] = L"";
+    DWORD cbTemp = sizeof(wszTemp) - sizeof(WCHAR);
+    WCHAR wszTempDirectory[MAX_PATH];
+
+    if (bChosen)
+        return;
+
+    if (_IsUsableDirectory(wszJobDirectory))
+    {
+        bChosen = TRUE;
+        return;
+    }
+
+    // Our own environment is as old as this process, the registry knows the current place.
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+        return;
+
+    RegQueryValueExW(hKey, L"TEMP", NULL, NULL, (PBYTE)wszTemp, &cbTemp);
+    RegCloseKey(hKey);
+
+    cbTemp = ExpandEnvironmentStringsW(wszTemp, wszTempDirectory, _countof(wszTempDirectory));
+    if (cbTemp <= 1 || cbTemp > _countof(wszTempDirectory))
+        return;
+
+    // Port monitors and print processors in this process use the temporary directory too.
+    SetEnvironmentVariableW(L"TEMP", wszTempDirectory);
+    SetEnvironmentVariableW(L"TMP", wszTempDirectory);
+
+    if (FAILED(StringCchCatW(wszTempDirectory, _countof(wszTempDirectory), L"\\PRINTERS")) || !_IsUsableDirectory(wszTempDirectory))
+    {
+        ERR("There is no place for print jobs, neither \"%S\" nor \"%S\"\n", wszJobDirectory, wszTempDirectory);
+        return;
+    }
+
+    CopyMemory(wszJobDirectory, wszTempDirectory, sizeof(wszJobDirectory));
+    cchJobDirectory = (DWORD)wcslen(wszJobDirectory);
+    bChosen = TRUE;
+}
 
 static BOOL
 _InitializeLocalSpooler(void)
@@ -241,6 +314,7 @@ DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
     {
         case DLL_PROCESS_ATTACH:
             DisableThreadLibraryCalls(hinstDLL);
+            InitializeCriticalSection(&SpoolerLock);
             return _InitializeLocalSpooler();
 
         default:

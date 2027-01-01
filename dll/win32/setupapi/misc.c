@@ -1230,7 +1230,13 @@ BOOL WINAPI SetupUninstallOEMInfW( PCWSTR inf_file, DWORD flags, PVOID reserved 
     strcatW( target, inf_file );
 
     if (flags & SUOI_FORCEDELETE)
-        return DeleteFileW(target);
+    {
+        SetFileAttributesW( target, FILE_ATTRIBUTE_NORMAL );
+        if (!DeleteFileW(target))
+            return FALSE;
+        SETUP_DeleteDriverPackage(inf_file);
+        return TRUE;
+    }
 
     FIXME("not deleting %s\n", debugstr_w(target));
 
@@ -1537,6 +1543,36 @@ DWORD WINAPI SetupGetFileCompressionInfoA( PCSTR source, PSTR *name, PDWORD sour
 }
 
 /***********************************************************************
+ *      OpenLZFile
+ *
+ * Opens a file for LZCopy. LZOpenFileW cuts paths after 128 characters
+ * (OFSTRUCT), and drivers unpacked to a temporary directory often are deeper.
+ */
+INT OpenLZFile( LPCWSTR path, BOOL create )
+{
+    HANDLE file;
+    OFSTRUCT of;
+    INT lz;
+
+    if (create)
+        file = CreateFileW( path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL );
+    else
+        file = CreateFileW( path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL );
+
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        /* The file may be there under its compressed name (driver.sy_) */
+        if (create || strlenW( path ) >= OFS_MAXPATHNAME) return -1;
+        return LZOpenFileW( (LPWSTR)path, &of, OF_READ );
+    }
+    if (create) return HandleToLong( file );
+
+    lz = LZInit( HandleToLong( file ) );
+    if (lz < 0) CloseHandle( file );
+    return lz;
+}
+
+/***********************************************************************
  *      SetupGetFileCompressionInfoW  (SETUPAPI.@)
  *
  * Get compression type and compressed/uncompressed sizes of a given file.
@@ -1584,14 +1620,13 @@ static DWORD decompress_file_lz( LPCWSTR source, LPCWSTR target )
     DWORD ret;
     LONG error;
     INT src, dst;
-    OFSTRUCT sof, dof;
 
-    if ((src = LZOpenFileW( (LPWSTR)source, &sof, OF_READ )) < 0)
+    if ((src = OpenLZFile( source, FALSE )) < 0)
     {
         ERR("cannot open source file for reading\n");
         return ERROR_FILE_NOT_FOUND;
     }
-    if ((dst = LZOpenFileW( (LPWSTR)target, &dof, OF_CREATE )) < 0)
+    if ((dst = OpenLZFile( target, TRUE )) < 0)
     {
         ERR("cannot open target file for writing\n");
         LZClose( src );

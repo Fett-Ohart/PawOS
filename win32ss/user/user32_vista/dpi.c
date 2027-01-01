@@ -41,73 +41,10 @@ WINAPI
 GetDpiForWindow(
     _In_ HWND hWnd)
 {
-    UNIMPLEMENTED_ONCE;
-    UNREFERENCED_PARAMETER(hWnd);
-    return GetDpiForSystem();
+    /* the whole desktop has one dpi */
+    return IsWindow(hWnd) ? GetDpiForSystem() : 0;
 }
 
-/*
- * @stub
- */
-BOOL
-WINAPI
-IsProcessDPIAware(VOID)
-{
-    UNIMPLEMENTED;
-    return FALSE;
-}
-
-/*
- * @stub
- */
-BOOL
-WINAPI
-SetProcessDPIAware(VOID)
-{
-    UNIMPLEMENTED;
-    return FALSE;
-}
-
-/*
- * @stub
- */
-BOOL
-WINAPI
-SetProcessDpiAwarenessContext(
-    _In_ DPI_AWARENESS_CONTEXT context)
-{
-    UNIMPLEMENTED;
-    return FALSE;
-}
-
-/*
- * @stub
- */
-BOOL
-WINAPI
-GetProcessDpiAwarenessInternal(
-    _In_  HANDLE process,
-    _Out_ DPI_AWARENESS *awareness)
-{
-    UNIMPLEMENTED;
-    return FALSE;
-}
-
-/*
- * @stub
- */
-BOOL
-WINAPI
-SetProcessDpiAwarenessInternal(
-    _In_ DPI_AWARENESS awareness)
-{
-    UNIMPLEMENTED;
-    return FALSE;
-}
-
-/*
- * @stub
- */
 BOOL
 WINAPI
 GetDpiForMonitorInternal(
@@ -116,12 +53,35 @@ GetDpiForMonitorInternal(
     _Out_ UINT *x,
     _Out_ UINT *y)
 {
-    UNIMPLEMENTED;
-    return FALSE;
+    HDC hDC;
+    UINT dpiX, dpiY;
+
+    UNREFERENCED_PARAMETER(monitor);
+
+    /* MONITOR_DPI_TYPE: MDT_EFFECTIVE_DPI(0), MDT_ANGULAR_DPI(1), MDT_RAW_DPI(2) */
+    if (type > 2 || x == NULL || y == NULL)
+        return FALSE;
+
+    /* ReactOS does not virtualize per-monitor DPI, so report the system DPI
+     * (LOGPIXELS from the display DC) for every monitor and DPI type. */
+    hDC = NtUserGetDC(NULL);
+    dpiX = GetDeviceCaps(hDC, LOGPIXELSX);
+    dpiY = GetDeviceCaps(hDC, LOGPIXELSY);
+    ReleaseDC(NULL, hDC);
+
+    if (dpiX == 0)
+        dpiX = USER_DEFAULT_SCREEN_DPI;
+    if (dpiY == 0)
+        dpiY = USER_DEFAULT_SCREEN_DPI;
+
+    *x = dpiX;
+    *y = dpiY;
+    return TRUE;
 }
 
 /*
- * @stub
+ * PawOS works in real pixels everywhere, so both are the same. The other
+ * direction and the per-monitor ones come here too.
  */
 BOOL
 WINAPI
@@ -129,7 +89,5 @@ LogicalToPhysicalPoint(
     _In_ HWND hwnd, 
     _Inout_ POINT *point )
 {
-    UNIMPLEMENTED;
     return TRUE;
 }
-

@@ -39,8 +39,11 @@
 
 /* GLOBALS *******************************************************************/
 
-LIST_ENTRY DirtyVacbListHead;
-static LIST_ENTRY VacbLruListHead;
+/* Valid from the start: the balancer thread may look at them before CcInitView runs */
+LIST_ENTRY DirtyVacbListHead = { &DirtyVacbListHead, &DirtyVacbListHead };
+/* Pass counter for CcRosFlushDirtyPages; VACBs are stamped with it (see ROS_VACB::FlushPass). */
+static ULONGLONG CcRosFlushPassSequence = 0;
+static LIST_ENTRY VacbLruListHead = { &VacbLruListHead, &VacbLruListHead };
 
 NPAGED_LOOKASIDE_LIST iBcbLookasideList;
 static NPAGED_LOOKASIDE_LIST SharedCacheMapLookasideList;
@@ -65,6 +68,12 @@ ULONG CcRosVacbIncRefCount_(PROS_VACB vacb, PCSTR file, INT line)
     ULONG Refs;
 
     Refs = InterlockedIncrement((PLONG)&vacb->ReferenceCount);
+    /* Every referenced VACB must belong to a SharedCacheMap; a NULL one means
+     * somebody referenced a VACB that was never associated (or was already
+     * dissociated).  Observed live while setup wrote MBR bootcode to
+     * \Device\Harddisk0\Partition0.  Trap the broken invariant here rather
+     * than NULL-guarding the trace and letting the bad VACB travel further. */
+    ASSERT(vacb->SharedCacheMap != NULL);
     if (vacb->SharedCacheMap->Trace)
     {
         DbgPrint("(%s:%i) VACB %p ++RefCount=%lu, Dirty %u, PageOut %lu\n",
@@ -77,8 +86,11 @@ ULONG CcRosVacbDecRefCount_(PROS_VACB vacb, PCSTR file, INT line)
 {
     ULONG Refs;
     BOOLEAN VacbDirty = vacb->Dirty;
-    BOOLEAN VacbTrace = vacb->SharedCacheMap->Trace;
+    BOOLEAN VacbTrace;
     BOOLEAN VacbPageOut = vacb->PageOut;
+
+    ASSERT(vacb->SharedCacheMap != NULL);
+    VacbTrace = vacb->SharedCacheMap->Trace;
 
     Refs = InterlockedDecrement((PLONG)&vacb->ReferenceCount);
     ASSERT(!(Refs == 0 && VacbDirty));
@@ -100,6 +112,7 @@ ULONG CcRosVacbGetRefCount_(PROS_VACB vacb, PCSTR file, INT line)
     ULONG Refs;
 
     Refs = InterlockedCompareExchange((PLONG)&vacb->ReferenceCount, 0, 0);
+    ASSERT(vacb->SharedCacheMap != NULL);
     if (vacb->SharedCacheMap->Trace)
     {
         DbgPrint("(%s:%i) VACB %p ==RefCount=%lu, Dirty %u, PageOut %lu\n",
@@ -167,6 +180,7 @@ CcRosFlushVacb (
     NTSTATUS Status;
     BOOLEAN HaveLock = FALSE;
     BOOLEAN WasMarked;
+    BOOLEAN Retry = TRUE;
     PROS_SHARED_CACHE_MAP SharedCacheMap = Vacb->SharedCacheMap;
 
     /*
@@ -194,6 +208,7 @@ CcRosFlushVacb (
                             &Vacb->FileOffset,
                             VACB_MAPPING_GRANULARITY,
                             Iosb);
+    Retry = CcRetryError(Status);
 
     if (HaveLock)
     {
@@ -201,16 +216,28 @@ CcRosFlushVacb (
     }
 
 quit:
-    if (!NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status) && WasMarked)
     {
         /*
-         * Only re-mark dirty if we were the thread that removed it from the
-         * dirty list. If WasMarked is FALSE, another thread already removed it,
-         * so we must not change dirty tracking here (that thread will re-mark on failure).
-         * CcRosMarkDirtyVacb itself guards against double-insertion should
-         * another thread have concurrently re-marked the VACB dirty.
+         * We were the thread that took the VACB off the dirty list, so the
+         * decision whether it goes back is ours (if WasMarked is FALSE another
+         * thread removed it and decides for itself; CcRosMarkDirtyVacb guards
+         * against double insertion either way).
+         *
+         * Windows (CcFlushCache -> CcReleaseByteRangeFromWrite) puts the range
+         * back on the dirty list only for the RetryError() statuses, and when
+         * the file could not be acquired for the flush.  Any other failure
+         * means the write-behind data is LOST: the pages stay dirty in the
+         * section (MiFlushDirtyPages re-marks them, and the segment
+         * teardown writes them back once more), but the cache manager stops
+         * retrying.  Re-dirtying unconditionally turns a permanent failure --
+         * STATUS_TOO_LATE from a volume fastfat has already shut down (a
+         * process still logging while NtShutdownSystem ran, X550DP boot 90) --
+         * into a lazy writer that spins on the same VACB forever, with
+         * PopGracefulShutdown blocked behind it in
+         * CcWaitForCurrentLazyWriterActivity.
          */
-        if (WasMarked)
+        if (Retry)
             CcRosMarkDirtyVacb(Vacb);
     }
     else
@@ -225,7 +252,6 @@ quit:
     return Status;
 }
 
-static
 NTSTATUS
 CcRosDeleteFileCache (
     PFILE_OBJECT FileObject,
@@ -354,6 +380,9 @@ CcRosFlushDirtyPages (
     NTSTATUS Status;
     KIRQL OldIrql;
     BOOLEAN FlushAll = (Target == MAXULONG);
+    BOOLEAN ProgressMade = FALSE;
+    ULONGLONG PassStart;
+    ULONG Deferred = 0;
 
     DPRINT("CcRosFlushDirtyPages(Target %lu)\n", Target);
 
@@ -361,6 +390,19 @@ CcRosFlushDirtyPages (
 
     KeEnterCriticalRegion();
     OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+
+    /*
+     * Number this pass.  Every VACB we take for a flush attempt is stamped
+     * with it, and a VACB stamped by this pass -- or by any pass that started
+     * after it -- is not taken again: the walk below restarts at the list head
+     * after each attempt (the saved Flink can be stale once the master lock
+     * was dropped), so without the stamp a VACB that lands back on the dirty
+     * list, because the write failed with a retryable status or a writer
+     * re-dirtied it during the I/O, is picked up again immediately and the
+     * pass never ends.  Windows visits each shared cache map once per lazy
+     * writer scan and comes back on the next tick.
+     */
+    PassStart = ++CcRosFlushPassSequence;
 
     current_entry = DirtyVacbListHead.Flink;
     if (current_entry == &DirtyVacbListHead)
@@ -379,6 +421,48 @@ CcRosFlushDirtyPages (
             ASSERT(FlushAll);
             if (IsListEmpty(&DirtyVacbListHead))
                 break;
+
+            /*
+             * Every VACB still on the list has had its attempt this pass and
+             * nothing was deferred to another thread: the pass is complete.
+             * What is left is data whose write keeps failing (or was
+             * re-dirtied under us); a flush-everything caller gets one
+             * attempt per VACB, exactly like Windows, not a spin until the
+             * list is empty.
+             */
+            if (Deferred == 0)
+                break;
+
+            /*
+             * We wrapped around the dirty list. If a full pass made no
+             * progress -- i.e. every remaining dirty VACB was skipped because
+             * its shared cache map is already being flushed by another thread
+             * (SHARED_CACHE_MAP_IN_LAZYWRITE) -- we must NOT keep re-scanning
+             * while holding LockQueueMasterLock. The thread that owns the flag
+             * needs this very lock to finish its flush and clear it, so
+             * busy-spinning here holding the lock deadlocks it (observed as a
+             * hard hang when the shutdown power flush -- FlushAll, Wait -- races
+             * the lazy writer over the same file). Drop the master lock and
+             * yield so the owner can make progress, then retry the scan.
+             */
+            if (!ProgressMade)
+            {
+                KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+                YieldProcessor();
+                OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+
+                /* The IsListEmpty() test above happened BEFORE we dropped the
+                 * master lock; while it was released another thread may have
+                 * drained the list.  Re-test, or DirtyVacbListHead.Flink below
+                 * is the head itself and CONTAINING_RECORD() synthesises a
+                 * bogus VACB out of the list head (observed live: VACB
+                 * &DirtyVacbListHead - 0x20, with a NULL SharedCacheMap, then
+                 * a page fault once it was dereferenced). */
+                if (IsListEmpty(&DirtyVacbListHead))
+                    break;
+            }
+            ProgressMade = FALSE;
+            Deferred = 0;
             current_entry = DirtyVacbListHead.Flink;
         }
 
@@ -390,6 +474,13 @@ CcRosFlushDirtyPages (
         CcRosVacbIncRefCount(current);
 
         SharedCacheMap = current->SharedCacheMap;
+
+        /* Already attempted by this pass (or a later one): once per pass. */
+        if (current->FlushPass >= PassStart)
+        {
+            CcRosVacbDecRefCount(current);
+            continue;
+        }
 
         /* When performing lazy write, don't handle temporary files */
         if (CalledFromLazy && BooleanFlagOn(SharedCacheMap->FileObject->Flags, FO_TEMPORARY_FILE))
@@ -410,16 +501,27 @@ CcRosFlushDirtyPages (
         /* Do not lazy-write the same file concurrently. Fastfat ASSERTS on that */
         if (SharedCacheMap->Flags & SHARED_CACHE_MAP_IN_LAZYWRITE)
         {
+            /* Left to the thread that owns the flag; revisit after it is done. */
+            Deferred++;
             CcRosVacbDecRefCount(current);
             continue;
         }
 
         SharedCacheMap->Flags |= SHARED_CACHE_MAP_IN_LAZYWRITE;
+        current->FlushPass = PassStart;
 
         /* Keep a ref on the shared cache map */
         SharedCacheMap->OpenCount++;
 
         KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+
+        /*
+         * We released the master lock to service a VACB, so the current pass
+         * over the dirty list is making forward progress. This prevents the
+         * wrap-around handling above from treating a productive pass as a
+         * spin-and-deadlock.
+         */
+        ProgressMade = TRUE;
 
         Locked = SharedCacheMap->Callbacks->AcquireForLazyWrite(SharedCacheMap->LazyWriteContext, Wait);
         if (!Locked)
@@ -440,6 +542,19 @@ CcRosFlushDirtyPages (
         Status = CcRosFlushVacb(current, &Iosb);
 
         SharedCacheMap->Callbacks->ReleaseFromLazyWrite(SharedCacheMap->LazyWriteContext);
+
+        if (!NT_SUCCESS(Status) && CalledFromLazy && !CcRetryError(Status))
+        {
+            /*
+             * The write-behind data is gone: CcRosFlushVacb left the VACB
+             * clean.  Windows' CcWriteBehind reports this as the "Delayed
+             * Write Failed" informational hard error; do the same.  The
+             * OpenCount reference taken above keeps the file object alive.
+             */
+            IoRaiseInformationalHardError(STATUS_LOST_WRITEBEHIND_DATA,
+                                          &SharedCacheMap->FileObject->FileName,
+                                          NULL);
+        }
 
         /* We release the VACB before acquiring the lock again, because
          * CcRosVacbDecRefCount might free the VACB, as CcRosFlushVacb dropped a
@@ -903,6 +1018,7 @@ CcRosCreateVacb (
     current->BaseAddress = NULL;
     current->Dirty = FALSE;
     current->PageOut = FALSE;
+    current->FlushPass = 0;
     current->FileOffset.QuadPart = ROUND_DOWN(FileOffset, VACB_MAPPING_GRANULARITY);
     current->SharedCacheMap = SharedCacheMap;
     current->MappedCount = 0;
@@ -1049,7 +1165,15 @@ CcRosEnsureVacbResident(
                                                         Length,
                                                         &SharedCacheMap->ValidDataLength);
             if (!NT_SUCCESS(Status))
+            {
+                if ((Status == STATUS_NO_MEMORY) ||
+                    (Status == STATUS_INSUFFICIENT_RESOURCES))
+                {
+                    return FALSE;
+                }
+
                 ExRaiseStatus(Status);
+            }
         }
     }
 
@@ -1180,6 +1304,42 @@ CcRosInternalFreeVacb (
 /*
  * @implemented
  */
+/* Finds the start of the first VACB of the shared cache map that ends above
+ * FileOffset. The VACB list is kept sorted by file offset. */
+static
+BOOLEAN
+CcRosNextVacbOffset (
+    PROS_SHARED_CACHE_MAP SharedCacheMap,
+    LONGLONG FileOffset,
+    PLONGLONG NextOffset)
+{
+    PLIST_ENTRY current_entry;
+    PROS_VACB current;
+    BOOLEAN Found = FALSE;
+    KIRQL oldIrql;
+
+    oldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+    KeAcquireSpinLockAtDpcLevel(&SharedCacheMap->CacheMapLock);
+
+    for (current_entry = SharedCacheMap->CacheMapVacbListHead.Flink;
+         current_entry != &SharedCacheMap->CacheMapVacbListHead;
+         current_entry = current_entry->Flink)
+    {
+        current = CONTAINING_RECORD(current_entry, ROS_VACB, CacheMapVacbListEntry);
+        if (current->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY > FileOffset)
+        {
+            *NextOffset = max(current->FileOffset.QuadPart, FileOffset);
+            Found = TRUE;
+            break;
+        }
+    }
+
+    KeReleaseSpinLockFromDpcLevel(&SharedCacheMap->CacheMapLock);
+    KeReleaseQueuedSpinLock(LockQueueMasterLock, oldIrql);
+
+    return Found;
+}
+
 VOID
 NTAPI
 CcFlushCache (
@@ -1189,8 +1349,11 @@ CcFlushCache (
     OUT PIO_STATUS_BLOCK IoStatus)
 {
     PROS_SHARED_CACHE_MAP SharedCacheMap;
+    PFILE_OBJECT CacheFileObject;
     LONGLONG FlushStart, FlushEnd;
+    BOOLEAN HaveFileLock = FALSE;
     NTSTATUS Status;
+    KIRQL OldIrql;
 
     CCTRACE(CC_API_DEBUG, "SectionObjectPointers=%p FileOffset=0x%I64X Length=%lu\n",
         SectionObjectPointers, FileOffset ? FileOffset->QuadPart : 0LL, Length);
@@ -1201,21 +1364,44 @@ CcFlushCache (
         goto quit;
     }
 
-    if (!SectionObjectPointers->SharedCacheMap)
+    /* Closing the last file must not free the shared map underneath this flush,
+     * nor close its file object: take part in the count, as the lazy writer
+     * and CcPurgeCacheSection do. */
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+    SharedCacheMap = SectionObjectPointers->SharedCacheMap;
+    if (SharedCacheMap)
     {
+        SharedCacheMap->OpenCount++;
+        CacheFileObject = SharedCacheMap->FileObject;
+        ObReferenceObject(CacheFileObject);
+    }
+    KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+
+    if (!SharedCacheMap)
+    {
+        if (IoStatus)
+        {
+            IoStatus->Status = STATUS_SUCCESS;
+            IoStatus->Information = 0;
+        }
+
         /* Forward this to Mm */
-        MmFlushSegment(SectionObjectPointers, FileOffset, Length, IoStatus);
+        Status = MmFlushSegment(SectionObjectPointers, FileOffset, Length, IoStatus);
+
+        if (IoStatus)
+        {
+            IoStatus->Status = Status;
+        }
+
         return;
     }
 
-    SharedCacheMap = SectionObjectPointers->SharedCacheMap;
-    ASSERT(SharedCacheMap);
     if (FileOffset)
     {
         FlushStart = FileOffset->QuadPart;
         Status = RtlLongLongAdd(FlushStart, Length, &FlushEnd);
         if (!NT_SUCCESS(Status))
-            goto quit;
+            goto release;
     }
     else
     {
@@ -1229,6 +1415,11 @@ CcFlushCache (
         IoStatus->Information = 0;
     }
 
+    /*
+     * Never wait for a lock of the file system while holding this mutex: callers come
+     * here with such locks held and wait for the mutex (btrfs makes a snapshot with its
+     * tree lock held and flushes every open file). So let go of the mutex first.
+     */
     KeAcquireGuardedMutex(&SharedCacheMap->FlushCacheLock);
 
     /*
@@ -1240,6 +1431,42 @@ CcFlushCache (
     {
         BOOLEAN DirtyVacb = FALSE;
         PROS_VACB vacb = CcRosLookupVacb(SharedCacheMap, FlushStart);
+
+        if (vacb == NULL)
+        {
+            LONGLONG NextVacb = 0, NextPage = 0, Next;
+            BOOLEAN HaveVacb, HavePage;
+
+            /* Step straight to the next chunk that holds cached data. Walking
+             * every chunk up to the end of a large, sparsely cached stream
+             * (a volume stream) costs time in the size of the stream instead
+             * of in the data it caches. */
+            HaveVacb = CcRosNextVacbOffset(SharedCacheMap, FlushStart, &NextVacb);
+            HavePage = MmGetNextSegmentPageTable(SectionObjectPointers, FlushStart, &NextPage);
+            if (!HaveVacb && !HavePage)
+                Next = FlushEnd;
+            else if (!HaveVacb)
+                Next = NextPage;
+            else if (!HavePage)
+                Next = NextVacb;
+            else
+                Next = min(NextVacb, NextPage);
+
+            if (Next >= FlushEnd)
+            {
+                /* Nothing cached in the rest of the range */
+                if (SharedCacheMap->ValidDataLength.QuadPart < FlushEnd)
+                    SharedCacheMap->ValidDataLength.QuadPart = FlushEnd;
+                break;
+            }
+
+            Next -= Next % VACB_MAPPING_GRANULARITY;
+            if (Next > FlushStart)
+            {
+                FlushStart = Next;
+                vacb = CcRosLookupVacb(SharedCacheMap, FlushStart);
+            }
+        }
 
         if (vacb != NULL)
         {
@@ -1253,6 +1480,21 @@ CcFlushCache (
             if (vacb->Dirty)
             {
                 IO_STATUS_BLOCK VacbIosb = { 0 };
+
+                /* CcRosFlushVacb would do this with the mutex held */
+                if (!HaveFileLock && IoGetTopLevelIrp() != (PIRP)FSRTL_CACHE_TOP_LEVEL_IRP)
+                {
+                    KeReleaseGuardedMutex(&SharedCacheMap->FlushCacheLock);
+                    Status = FsRtlAcquireFileForCcFlushEx(CacheFileObject);
+                    KeAcquireGuardedMutex(&SharedCacheMap->FlushCacheLock);
+                    if (!NT_SUCCESS(Status))
+                    {
+                        CcRosReleaseVacb(SharedCacheMap, vacb, FALSE, FALSE);
+                        break;
+                    }
+                    HaveFileLock = TRUE;
+                }
+
                 Status = CcRosFlushVacb(vacb, &VacbIosb);
                 if (!NT_SUCCESS(Status))
                 {
@@ -1275,6 +1517,9 @@ CcFlushCache (
 
             MmOffset.QuadPart = FlushStart;
 
+            /* The file system takes its locks for these writes, too */
+            KeReleaseGuardedMutex(&SharedCacheMap->FlushCacheLock);
+
             if (FlushEnd - (FlushEnd % VACB_MAPPING_GRANULARITY) <= FlushStart)
             {
                 /* The whole range fits within a VACB chunk. */
@@ -1285,6 +1530,8 @@ CcFlushCache (
                 ULONG MmLength = VACB_MAPPING_GRANULARITY - (FlushStart % VACB_MAPPING_GRANULARITY);
                 Status = MmFlushSegment(SectionObjectPointers, &MmOffset, MmLength, &MmIosb);
             }
+
+            KeAcquireGuardedMutex(&SharedCacheMap->FlushCacheLock);
 
             if (!NT_SUCCESS(Status))
                 break;
@@ -1308,6 +1555,19 @@ CcFlushCache (
     }
 
     KeReleaseGuardedMutex(&SharedCacheMap->FlushCacheLock);
+
+    if (HaveFileLock)
+        FsRtlReleaseFileForCcFlush(CacheFileObject);
+
+release:
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+    ASSERT(SharedCacheMap->OpenCount != 0);
+    if (--SharedCacheMap->OpenCount == 0)
+        CcRosDeleteFileCache(CacheFileObject, SharedCacheMap, &OldIrql);
+    KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+
+    /* The caller may hold locks of the file system, so don't close from here */
+    ObDereferenceObjectDeferDelete(CacheFileObject);
 
 quit:
     if (IoStatus)
@@ -1386,6 +1646,7 @@ CcRosInitializeFileCache (
     KIRQL OldIrql;
     BOOLEAN Allocated;
     PROS_SHARED_CACHE_MAP SharedCacheMap;
+    PPRIVATE_CACHE_MAP NewPrivateMap = NULL;
 
     DPRINT("CcRosInitializeFileCache(FileObject 0x%p)\n", FileObject);
 
@@ -1419,6 +1680,8 @@ CcRosInitializeFileCache (
         InitializeListHead(&SharedCacheMap->BcbList);
         KeInitializeGuardedMutex(&SharedCacheMap->FlushCacheLock);
 
+        /* The lazy writer takes care of PinAccess streams (the FAT, folders) too. It may
+         * come while somebody changes pinned data, CcUnpinData marks that again. */
         SharedCacheMap->Flags = SHARED_CACHE_MAP_IN_CREATION;
 
         ObReferenceObjectByPointer(FileObject,
@@ -1492,7 +1755,13 @@ CcRosInitializeFileCache (
         InsertTailList(&SharedCacheMap->PrivateList, &PrivateMap->PrivateLinks);
         KeReleaseSpinLockFromDpcLevel(&SharedCacheMap->CacheMapLock);
 
-        FileObject->PrivateCacheMap = PrivateMap;
+        /* A file system may look at PrivateCacheMap without any lock to see
+         * whether caching is set up (FatOpenDirectoryFile does), so it must
+         * not be visible to another processor before there is a section. */
+        if (Allocated)
+            NewPrivateMap = PrivateMap;
+        else
+            FileObject->PrivateCacheMap = PrivateMap;
         SharedCacheMap->OpenCount++;
     }
 
@@ -1519,6 +1788,8 @@ CcRosInitializeFileCache (
 
         if (!NT_SUCCESS(Status))
         {
+            if (NewPrivateMap)
+                FileObject->PrivateCacheMap = NewPrivateMap;
             CcRosReleaseFileCache(FileObject);
             return Status;
         }
@@ -1527,6 +1798,8 @@ CcRosInitializeFileCache (
 
         InsertTailList(&CcCleanSharedCacheMapList, &SharedCacheMap->SharedCacheMapLinks);
         SharedCacheMap->Flags &= ~SHARED_CACHE_MAP_IN_CREATION;
+        if (NewPrivateMap)
+            InterlockedExchangePointer(&FileObject->PrivateCacheMap, NewPrivateMap);
 
         if (SharedCacheMap->CreateEvent)
         {

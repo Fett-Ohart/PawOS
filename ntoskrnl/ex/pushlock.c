@@ -27,6 +27,141 @@ ULONG ExPushLockSpinCount = 0;
 #define InterlockedAndPointer(ptr,val) InterlockedAnd((PLONG)ptr,(LONG)val)
 #endif
 
+/*
+ * Per-thread owner tracking for EX_PUSH_LOCK.
+ *
+ * The tracking array lives in ETHREAD.HeldPushLocks[] and exists so
+ * that ASSERTs in code paths that used to compare against
+ * KGUARDED_MUTEX.Owner can be written in terms of
+ * ExPushLockIsOwnedByCurrentThread() on NT6+ where AddressCreationLock
+ * became an EX_PUSH_LOCK (which has no owner field). Always-on:
+ * win32k user-mode callouts (KeUserModeCallback) nest deeply enough
+ * that ownership has to be queryable in any build, not just DBG.
+ *
+ * A thread can legitimately hold a shared push-lock more than once
+ * (ExfAcquirePushLockShared is effectively recursion-tolerant on the
+ * shared count), so we allow duplicate entries and remove only the
+ * first match on release. Exclusive acquisition of a lock the thread
+ * already holds would be a real bug, but we don't assert here since
+ * the array cannot tell exclusive from shared slots.
+ *
+ * Overflow policy: if the array is full we cannot record a further lock
+ * by identity, so we count it in HeldPushLockOverflow instead. While that
+ * count is non-zero the helper can no longer prove a given lock is NOT
+ * held and therefore answers conservatively (TRUE). This trades some
+ * precision (it may claim ownership of a lock that is not actually held
+ * while the thread is deeply nested) for soundness: it never DENIES a
+ * genuinely-held lock. The previous "drop silently" policy did deny held
+ * locks on overflow, which false-tripped the VAD read-lock ASSERTs in
+ * vadnode.c whose other OR'd half (MI_WS_OWNER) is legitimately FALSE for
+ * callers that hold only AddressCreationLock (e.g. MiInsertVadEx reading
+ * the VAD tree before it locks the working set).
+ */
+VOID
+NTAPI
+ExpTrackAcquirePushLock(PEX_PUSH_LOCK PushLock)
+{
+    PETHREAD Thread = PsGetCurrentThread();
+    UCHAR Count;
+
+    if (Thread == NULL) return;
+
+    Count = Thread->HeldPushLockCount;
+    if (Count >= RTL_NUMBER_OF(Thread->HeldPushLocks))
+    {
+        /* Tracking array is full: we cannot record this lock by identity, but
+         * we must still remember that an extra lock is held so the query
+         * helper does not later deny ownership of a genuinely-held lock.
+         * Count the overflow instead of dropping it silently. The depth can
+         * never realistically approach MAXUCHAR (that many nested push-lock
+         * acquisitions would exhaust the kernel stack first), but clamp
+         * defensively so a wrap cannot unbalance the bookkeeping. */
+        if (Thread->HeldPushLockOverflow != MAXUCHAR)
+            Thread->HeldPushLockOverflow++;
+        return;
+    }
+
+    Thread->HeldPushLocks[Count] = PushLock;
+    Thread->HeldPushLockCount = Count + 1;
+}
+
+VOID
+NTAPI
+ExpTrackReleasePushLock(PEX_PUSH_LOCK PushLock)
+{
+    PETHREAD Thread = PsGetCurrentThread();
+    UCHAR Count, i;
+
+    if (Thread == NULL) return;
+
+    Count = Thread->HeldPushLockCount;
+    /* Walk for the first matching entry and remove it. Shared
+     * acquires can legally repeat, so only drop one entry. */
+    for (i = 0; i < Count; i++)
+    {
+        if (Thread->HeldPushLocks[i] == PushLock)
+        {
+            /* Shift the tail down one slot */
+            for (; i + 1 < Count; i++)
+            {
+                Thread->HeldPushLocks[i] = Thread->HeldPushLocks[i + 1];
+            }
+            Thread->HeldPushLocks[i] = NULL;
+            Thread->HeldPushLockCount = Count - 1;
+            return;
+        }
+    }
+
+    /* No matching entry. Most likely this lock overflowed the array on
+     * acquire (the array was full at the time), so unwind one unit of the
+     * overflow bookkeeping to keep it balanced with the acquire side. If the
+     * overflow count is already zero the caller is releasing a lock it never
+     * acquired (a real bug) -- stay silent; the surrounding lock machinery
+     * will catch that via its own invariants. */
+    if (Thread->HeldPushLockOverflow > 0)
+        Thread->HeldPushLockOverflow--;
+}
+
+/*++
+ * @name ExPushLockIsOwnedByCurrentThread
+ *
+ *     Returns TRUE if the calling thread currently holds the given
+ *     push-lock, based on the DBG-only per-thread tracking array.
+ *
+ * @param PushLock
+ *        Pointer to the push-lock to query.
+ *
+ * @return TRUE if this thread has recorded the push-lock as held,
+ *         FALSE otherwise (including cases where tracking overflowed).
+ *
+ * @remarks ReactOS-internal; never exported.
+ *
+ *--*/
+BOOLEAN
+NTAPI
+ExPushLockIsOwnedByCurrentThread(PEX_PUSH_LOCK PushLock)
+{
+    PETHREAD Thread = PsGetCurrentThread();
+    UCHAR Count, i;
+
+    if (Thread == NULL) return FALSE;
+
+    Count = Thread->HeldPushLockCount;
+    for (i = 0; i < Count; i++)
+    {
+        if (Thread->HeldPushLocks[i] == PushLock) return TRUE;
+    }
+
+    /* The lock is not in the array. If the per-thread tracker overflowed at
+     * some point it may have dropped this very lock on acquire, so we cannot
+     * prove the lock is NOT held. Answer conservatively to avoid a false
+     * negative that would trip an ownership ASSERT for a lock that is, in
+     * fact, held. */
+    if (Thread->HeldPushLockOverflow > 0) return TRUE;
+
+    return FALSE;
+}
+
 /*++
  * @name ExpInitializePushLocks
  *
@@ -520,6 +655,8 @@ ExfAcquirePushLockExclusive(PEX_PUSH_LOCK PushLock)
                 continue;
             }
 
+            /* Record ownership for assertions */
+            ExpTrackAcquirePushLock(PushLock);
             /* Break out of the loop */
             break;
         }
@@ -707,6 +844,8 @@ ExfAcquirePushLockShared(PEX_PUSH_LOCK PushLock)
                 continue;
             }
 
+            /* Record ownership for assertions */
+            ExpTrackAcquirePushLock(PushLock);
             /* Break out of the loop */
             break;
         }
@@ -837,6 +976,9 @@ ExfReleasePushLock(PEX_PUSH_LOCK PushLock)
 
     /* The caller must hold the push lock */
     ASSERT(OldValue.Locked);
+
+    /* Drop our ownership record before the lock word flips */
+    ExpTrackReleasePushLock(PushLock);
 
     while (TRUE)
     {
@@ -1000,6 +1142,9 @@ ExfReleasePushLockShared(PEX_PUSH_LOCK PushLock)
     /* The caller must hold the push lock */
     ASSERT(OldValue.Locked);
 
+    /* Drop our ownership record before the lock word flips */
+    ExpTrackReleasePushLock(PushLock);
+
     /*
      * Without waiters, the upper bits contain the shared acquisition count.
      * Drop one shared acquisition, or clear the lock word when releasing the
@@ -1089,6 +1234,14 @@ ExfReleasePushLockShared(PEX_PUSH_LOCK PushLock)
                                                              NewValue.Ptr,
                                                              OldValue.Ptr);
             if (NewValue.Value == OldValue.Value) return;
+
+            /*
+             * The compare-exchange failed; NewValue holds the lock word the
+             * interlocked operation observed.  Retry from that value —
+             * looping with the stale one can never succeed and spins this
+             * releaser forever while every waiter stays parked.
+             */
+            OldValue = NewValue;
         }
         else
         {
@@ -1147,6 +1300,9 @@ ExfReleasePushLockExclusive(PEX_PUSH_LOCK PushLock)
 {
     EX_PUSH_LOCK NewValue, WakeValue;
     EX_PUSH_LOCK OldValue = *PushLock;
+
+    /* Drop our ownership record before the lock word flips */
+    ExpTrackReleasePushLock(PushLock);
 
     /* Loop until we can change */
     for (;;)

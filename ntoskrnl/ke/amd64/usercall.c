@@ -11,6 +11,23 @@
 #define NDEBUG
 #include <debug.h>
 
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+#define KxCalloutFrameInitialStack(_Frame) ((_Frame)->Spare1)
+#define KxCalloutFrameCallbackStack(_Frame) ((_Frame)->Spare2)
+#define KxGetThreadCallbackStack(_Thread) \
+    (CONTAINING_RECORD((_Thread), ETHREAD, Tcb)->CallbackStack)
+#define KxSetThreadCallbackStack(_Thread, _Stack) \
+    (CONTAINING_RECORD((_Thread), ETHREAD, Tcb)->CallbackStack = (_Stack))
+#else
+#define KxCalloutFrameInitialStack(_Frame) ((_Frame)->InitialStack)
+#define KxCalloutFrameCallbackStack(_Frame) ((_Frame)->CallbackStack)
+#define KxGetThreadCallbackStack(_Thread) ((_Thread)->CallbackStack)
+#define KxSetThreadCallbackStack(_Thread, _Stack) ((_Thread)->CallbackStack = (_Stack))
+#endif
+
+/* Offset of the instruction following KiUserApcDispatcher's normal-routine call. */
+#define KI_USER_APC_DISPATCHER_RETURN_OFFSET 0x16
+
 /*!
  *  \name KiInitializeUserApc
  *
@@ -80,6 +97,15 @@ KiInitializeUserApc(
         Context->P3Home = (ULONG64)SystemArgument2;
         Context->P4Home = (ULONG64)NormalRoutine;
 
+        if ((PVOID)NormalRoutine == PspSystemDllEntryPoint)
+        {
+            PULONG64 ReturnAddress = (PULONG64)Context - 1;
+
+            ProbeForWrite(ReturnAddress, sizeof(*ReturnAddress), sizeof(*ReturnAddress));
+            *ReturnAddress = (ULONG64)KeUserApcDispatcher +
+                             KI_USER_APC_DISPATCHER_RETURN_OFFSET;
+        }
+
         /* Set up the machine frame for unwinding */
         ApcFrame->MachineFrame.Rip = TrapFrame->Rip;
         ApcFrame->MachineFrame.Rsp = TrapFrame->Rsp;
@@ -99,8 +125,21 @@ KiInitializeUserApc(
     /* Set the stack pointer to the context record */
     TrapFrame->Rsp = (ULONG64)Context;
 
-    /* We jump to KiUserApcDispatcher in ntdll */
-    TrapFrame->Rip = (ULONG64)KeUserApcDispatcher;
+    if ((PVOID)NormalRoutine == PspSystemDllEntryPoint)
+    {
+        /* Enter LdrInitializeThunk as if KiUserApcDispatcher had called it. */
+        TrapFrame->Rcx = (ULONG64)NormalContext;
+        TrapFrame->Rdx = (ULONG64)SystemArgument1;
+        TrapFrame->R8 = (ULONG64)SystemArgument2;
+        TrapFrame->R9 = (ULONG64)Context;
+        TrapFrame->Rsp = (ULONG64)((PULONG64)Context - 1);
+        TrapFrame->Rip = (ULONG64)NormalRoutine;
+    }
+    else
+    {
+        /* Ordinary APCs enter through KiUserApcDispatcher in ntdll. */
+        TrapFrame->Rip = (ULONG64)KeUserApcDispatcher;
+    }
 
     /* Setup Ring 3 segments */
     TrapFrame->SegCs = KGDT64_R3_CODE | RPL_MASK;
@@ -171,15 +210,15 @@ KiUserModeCallout(
     }
 
     /* Save the current callback stack and initial stack */
-    CalloutFrame->CallbackStack = (ULONG_PTR)CurrentThread->CallbackStack;
-    CalloutFrame->InitialStack = (ULONG_PTR)CurrentThread->InitialStack;
+    KxCalloutFrameCallbackStack(CalloutFrame) = (ULONG_PTR)KxGetThreadCallbackStack(CurrentThread);
+    KxCalloutFrameInitialStack(CalloutFrame) = (ULONG_PTR)CurrentThread->InitialStack;
 
     /* Get and save the trap frame */
     TrapFrame = CurrentThread->TrapFrame;
     CalloutFrame->TrapFrame = (ULONG_PTR)TrapFrame;
 
     /* Set the new callback stack */
-    CurrentThread->CallbackStack = CalloutFrame;
+    KxSetThreadCallbackStack(CurrentThread, CalloutFrame);
 
     /* Disable interrupts so we can fill the NPX State */
     _disable();
@@ -238,7 +277,7 @@ KeUserModeCallback(
     OUT PVOID *Result,
     OUT PULONG ResultLength)
 {
-    ULONG_PTR OldStack;
+    ULONG_PTR OldStack, StackPage;
     PUCHAR UserArguments;
     PUCALLOUT_FRAME CalloutFrame;
     PULONG_PTR UserStackPointer;
@@ -262,14 +301,31 @@ KeUserModeCallback(
            UCALLOUT_FRAME compensates for that and on entry we already have a full stack
            frame with home space for the next call, i.e. we are already inside the function
            body and the stack needs to be 16 byte aligned. */
-        UserArguments = (PUCHAR)ALIGN_DOWN_POINTER_BY(OldStack - ArgumentLength, 16) - 8;
+        UserArguments =
+            (PUCHAR)ALIGN_DOWN_POINTER_BY(OldStack - ArgumentLength + 8, 16) - 8;
 
         /* The callout frame is below the arguments */
         CalloutFrame = ((PUCALLOUT_FRAME)UserArguments) - 1;
 
+        /*
+         * The arguments can be larger than a page, for example the text of a
+         * window that is created with it. Only the page next to the used part
+         * of the stack is a guard page that makes it grow, so touch the pages
+         * one after the other, from the top down.
+         */
+        if ((OldStack <= MmUserProbeAddress) && ((ULONG_PTR)CalloutFrame < OldStack))
+        {
+            for (StackPage = OldStack - PAGE_SIZE;
+                 StackPage > (ULONG_PTR)CalloutFrame;
+                 StackPage -= PAGE_SIZE)
+            {
+                (void)*(volatile UCHAR *)StackPage;
+            }
+        }
+
         /* Make sure it's all writable */
         ProbeForWrite(CalloutFrame,
-                      sizeof(PUCALLOUT_FRAME) + ArgumentLength,
+                      sizeof(*CalloutFrame) + ArgumentLength,
                       sizeof(PVOID));
 
         /* Copy the buffer into the stack */
@@ -340,7 +396,7 @@ NtCallbackReturn(
 
     /* Get the current thread and make sure we have a callback stack */
     CurrentThread = KeGetCurrentThread();
-    CalloutFrame = CurrentThread->CallbackStack;
+    CalloutFrame = KxGetThreadCallbackStack(CurrentThread);
     if (CalloutFrame == NULL)
     {
         return STATUS_NO_CALLBACK_ACTIVE;
@@ -384,15 +440,15 @@ NtCallbackReturn(
     }
 
     /* Switch the stack back to the previous value */
-    Pcr->TssBase->Rsp0 = CalloutFrame->InitialStack;
-    Pcr->Prcb.RspBase = CalloutFrame->InitialStack;
+    Pcr->TssBase->Rsp0 = KxCalloutFrameInitialStack(CalloutFrame);
+    Pcr->Prcb.RspBase = KxCalloutFrameInitialStack(CalloutFrame);
 
     /* Get the initial stack and restore it */
-    CurrentThread->InitialStack = (PVOID)CalloutFrame->InitialStack;
+    CurrentThread->InitialStack = (PVOID)KxCalloutFrameInitialStack(CalloutFrame);
 
     /* Restore the trap frame and the previous callback stack */
     CurrentThread->TrapFrame = TrapFrame;
-    CurrentThread->CallbackStack = (PVOID)CalloutFrame->CallbackStack;
+    KxSetThreadCallbackStack(CurrentThread, (PVOID)KxCalloutFrameCallbackStack(CalloutFrame));
 
     /* Bring interrupts back */
     _enable();
@@ -400,4 +456,3 @@ NtCallbackReturn(
     /* Now switch back to the old stack */
     KiCallbackReturn(CalloutFrame, CallbackStatus);
 }
-

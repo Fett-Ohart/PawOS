@@ -20,6 +20,15 @@ DBG_DEFAULT_CHANNEL(UserWinsta);
  */
 PWINSTATION_OBJECT InputWindowStation = NULL;
 
+/*
+ * PawOS: several people can be logged on at the same time. The first one is
+ * on WinSta0, everybody after that gets a window station of their own from
+ * Winlogon (WinSta1, WinSta2...), and with it their own desktop, clipboard,
+ * atoms and hot keys. InputWindowStation is the one of whoever sits at the
+ * PC right now; Winlogon changes it by switching to a desktop on another one.
+ */
+LIST_ENTRY gSeatList = { &gSeatList, &gSeatList };
+
 /* Winlogon SAS window */
 HWND hwndSAS = NULL;
 
@@ -53,30 +62,48 @@ UserCreateWinstaDirectory(VOID)
 {
     NTSTATUS Status;
     ULONG SessionId;
+    HANDLE hWindowsDir;
+    UNICODE_STRING WindowsDir;
     OBJECT_ATTRIBUTES ObjectAttributes;
     WCHAR wstrWindowStationsDir[MAX_PATH];
 
     /* Create the WindowStations directory and cache its path for later use */
     SessionId = PsGetCurrentProcessSessionId(); // gSessionId
-    if (SessionId == 0)
-    {
-        if (!RtlCreateUnicodeString(&gustrWindowStationsDir, WINSTA_OBJ_DIR))
-            return STATUS_INSUFFICIENT_RESOURCES;
-    }
-    else
-    {
-        Status = RtlStringCbPrintfW(wstrWindowStationsDir,
-                                    sizeof(wstrWindowStationsDir),
-                                    L"%ws\\%lu%ws",
-                                    SESSION_DIR,
-                                    SessionId,
-                                    WINSTA_OBJ_DIR);
-        if (!NT_SUCCESS(Status))
-            return Status;
+    Status = RtlStringCbPrintfW(wstrWindowStationsDir,
+                                sizeof(wstrWindowStationsDir),
+                                L"%ws\\%lu\\Windows",
+                                SESSION_DIR,
+                                SessionId);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
-        if (!RtlCreateUnicodeString(&gustrWindowStationsDir, wstrWindowStationsDir))
-            return STATUS_INSUFFICIENT_RESOURCES;
+    RtlInitUnicodeString(&WindowsDir, wstrWindowStationsDir);
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &WindowsDir,
+                               OBJ_KERNEL_HANDLE | OBJ_OPENIF | OBJ_PERMANENT,
+                               NULL,
+                               NULL);
+    Status = ZwCreateDirectoryObject(&hWindowsDir,
+                                     DIRECTORY_CREATE_SUBDIRECTORY,
+                                     &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("Could not create %wZ directory (Status 0x%X)\n", &WindowsDir, Status);
+        return Status;
     }
+    ZwClose(hWindowsDir);
+
+    Status = RtlStringCbPrintfW(wstrWindowStationsDir,
+                                sizeof(wstrWindowStationsDir),
+                                L"%ws\\%lu%ws",
+                                SESSION_DIR,
+                                SessionId,
+                                WINSTA_OBJ_DIR);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (!RtlCreateUnicodeString(&gustrWindowStationsDir, wstrWindowStationsDir))
+        return STATUS_INSUFFICIENT_RESOURCES;
 
     InitializeObjectAttributes(&ObjectAttributes,
                                &gustrWindowStationsDir,
@@ -92,6 +119,46 @@ UserCreateWinstaDirectory(VOID)
     return Status;
 }
 
+/* The window station of somebody who is logged on, wherever they are seated */
+PWINSTATION_OBJECT
+FASTCALL
+IntFindSeatOfUser(PLUID Luid)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = gSeatList.Flink; Entry != &gSeatList; Entry = Entry->Flink)
+    {
+        PWINSTATION_OBJECT WinSta = CONTAINING_RECORD(Entry, WINSTATION_OBJECT, SeatEntry);
+
+        if (!(WinSta->Flags & WSS_DYING) && RtlEqualLuid(&WinSta->luidUser, Luid))
+            return WinSta;
+    }
+    return NULL;
+}
+
+/*
+ * There is one screen for everybody who is logged on. Windows of those who
+ * aren't at the PC are clipped away, but reading from a screen DC isn't
+ * clipped at all: this keeps their programs from looking over a shoulder.
+ * Without a DC it only tells whether the caller's user is away.
+ */
+BOOL
+FASTCALL
+IntIsScreenOfSomebodyElse(
+    _In_opt_ struct _DC *pdc)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PWINSTATION_OBJECT WinSta;
+
+    if (pdc && pdc->dctype != DCTYPE_DIRECT)
+        return FALSE;
+    if (!pti || !pti->rpdesk)
+        return FALSE;
+
+    WinSta = pti->rpdesk->rpwinstaParent;
+    return WinSta && WinSta->SeatEntry.Flink && InputWindowStation && WinSta != InputWindowStation;
+}
+
 /* OBJECT CALLBACKS ***********************************************************/
 
 NTSTATUS
@@ -105,6 +172,9 @@ IntWinStaObjectDelete(
     TRACE("Deleting window station 0x%p\n", WinSta);
 
     WinSta->Flags |= WSS_DYING;
+
+    if (WinSta->SeatEntry.Flink)
+        RemoveEntryList(&WinSta->SeatEntry);
 
     if (WinSta == InputWindowStation)
     {
@@ -278,19 +348,19 @@ co_IntInitializeDesktopGraphics(VOID)
     PDESKTOP pdesk;
     LONG lRet;
 
-    lRet = PDEVOBJ_lChangeDisplaySettings(NULL, NULL, NULL, &gpmdev, TRUE);
+    lRet = PDEVOBJ_lInitializeDisplays(&gpmdev);
     if (lRet != DISP_CHANGE_SUCCESSFUL && !gbBaseVideo)
     {
         ERR("Failed to initialize graphics, switching to base video\n");
         gbBaseVideo = TRUE;
         EngpUpdateGraphicsDeviceList();
-        lRet = PDEVOBJ_lChangeDisplaySettings(NULL, NULL, NULL, &gpmdev, TRUE);
+        lRet = PDEVOBJ_lInitializeDisplays(&gpmdev);
         gbBaseVideo = FALSE;
         EngpUpdateGraphicsDeviceList();
     }
     if (lRet != DISP_CHANGE_SUCCESSFUL)
     {
-        ERR("PDEVOBJ_lChangeDisplaySettings() failed.\n");
+        ERR("PDEVOBJ_lInitializeDisplays() failed.\n");
         return FALSE;
     }
 
@@ -312,11 +382,12 @@ co_IntInitializeDesktopGraphics(VOID)
     NtGdiSelectFont(hSystemBM, NtGdiGetStockObject(SYSTEM_FONT));
     GreSetDCOwner(hSystemBM, GDI_OBJ_HMGR_PUBLIC);
 
+    /* Only now it's known what the screen is like: pick the scale, and all sizes with it */
+    if (UserUpdateSystemDpi())
+        SpiUpdatePerUserSystemParameters();
+
     /* Update the system metrics */
     InitMetrics();
-
-    /* Set new size of the monitor */
-    UserUpdateMonitorSize((HDEV)gpmdev->ppdevGlobal);
 
     /* Update the SERVERINFO */
     gpsi->aiSysMet[SM_CXSCREEN] = gpmdev->ppdevGlobal->gdiinfo.ulHorzRes;
@@ -341,8 +412,8 @@ co_IntInitializeDesktopGraphics(VOID)
     gpsi->ptCursor.x = gpsi->aiSysMet[SM_CXSCREEN] / 2;
     gpsi->ptCursor.y = gpsi->aiSysMet[SM_CYSCREEN] / 2;
 
-    /* Attach monitor */
-    UserAttachMonitor((HDEV)gpmdev->ppdevGlobal);
+    /* Attach the monitors */
+    UserUpdateMonitors();
 
     /* Setup the cursor */
     co_IntLoadDefaultCursors();
@@ -356,23 +427,7 @@ co_IntInitializeDesktopGraphics(VOID)
     /* Show the desktop */
     pdesk = IntGetActiveDesktop();
     ASSERT(pdesk);
-    co_IntShowDesktop(pdesk, gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN], TRUE);
-
-    /* HACK: display wallpaper on all secondary displays */
-    {
-        PGRAPHICS_DEVICE pGraphicsDevice;
-        UNICODE_STRING DriverName = RTL_CONSTANT_STRING(L"DISPLAY");
-        UNICODE_STRING DisplayName;
-        HDC hdc;
-        ULONG iDevNum;
-
-        for (iDevNum = 1; (pGraphicsDevice = EngpFindGraphicsDevice(NULL, iDevNum)) != NULL; iDevNum++)
-        {
-            RtlInitUnicodeString(&DisplayName, pGraphicsDevice->szWinDeviceName);
-            hdc = IntGdiCreateDC(&DriverName, &DisplayName, NULL, NULL, FALSE);
-            IntPaintDesktop(hdc);
-        }
-    }
+    co_IntShowDesktop(pdesk, TRUE);
 
     return TRUE;
 }
@@ -738,13 +793,19 @@ IntCreateWindowStation(
 
     if (InputWindowStation == NULL)
     {
-        ERR("Initializing input window station\n");
-
+        TRACE("Initializing input window station\n");
         /* Only Winlogon can create the interactive window station */
         ASSERT(gpidLogon == PsGetCurrentProcessId());
 
         InputWindowStation = WindowStation;
         WindowStation->Flags &= ~WSS_NOIO;
+        InsertTailList(&gSeatList, &WindowStation->SeatEntry);
+    }
+    else if (gpidLogon == PsGetCurrentProcessId())
+    {
+        /* For one more person, see gSeatList */
+        WindowStation->Flags &= ~WSS_NOIO;
+        InsertTailList(&gSeatList, &WindowStation->SeatEntry);
     }
     else
     {
@@ -2170,8 +2231,16 @@ NtUserBuildNameList(
 {
     /* The WindowStation name list and desktop name list are build in completely
        different ways. Call the appropriate function */
-    return NULL == hWindowStation ? BuildWindowStationNameList(dwSize, lpBuffer, pRequiredSize) :
-           BuildDesktopNameList(hWindowStation, dwSize, lpBuffer, pRequiredSize);
+    NTSTATUS Status;
+
+    if (hWindowStation == NULL)
+        return BuildWindowStationNameList(dwSize, lpBuffer, pRequiredSize);
+
+    /* The list of desktops changes under this lock */
+    UserEnterShared();
+    Status = BuildDesktopNameList(hWindowStation, dwSize, lpBuffer, pRequiredSize);
+    UserLeave();
+    return Status;
 }
 
 /*
@@ -2268,6 +2337,11 @@ NtUserSetWindowStationUser(
         _SEH2_YIELD(goto Leave);
     }
     _SEH2_END;
+
+    /* PawOS: the next one doesn't get to paste what the last one copied */
+    UserEmptyClipboardData(WindowStation);
+    WindowStation->spwndClipOwner = NULL;
+    WindowStation->iClipSequenceNumber++;
 
     /* Reset the window station user LUID */
     RtlZeroMemory(&WindowStation->luidUser, sizeof(LUID));

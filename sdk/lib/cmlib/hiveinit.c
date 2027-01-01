@@ -112,6 +112,16 @@ HvpFreeHiveBins(
 
         if (Hive->Storage[Storage].Length)
             Hive->Free(Hive->Storage[Storage].BlockList, 0);
+
+        /* Release the retired (superseded) block lists that HvpAddBin deferred
+           freeing to avoid a use-after-free against lock-free hive readers. */
+        while (Hive->Storage[Storage].StaleBlockLists != NULL)
+        {
+            PHV_STALE_BLOCKLIST Stale = Hive->Storage[Storage].StaleBlockLists;
+            Hive->Storage[Storage].StaleBlockLists = Stale->Next;
+            Hive->Free(Stale->BlockList, 0);
+            Hive->Free(Stale, 0);
+        }
     }
 }
 
@@ -363,13 +373,18 @@ HvpInitializeMemoryHive(
         Hive->Free(Hive->BaseBlock, Hive->BaseBlockAlloc);
         return STATUS_NO_MEMORY;
     }
+    /* The block list is allocated exactly Length entries here; record that as its
+       capacity so HvpAddBin's grow-by-doubling reuse check is consistent. */
+    Hive->Storage[Stable].BlockListCapacity = Hive->Storage[Stable].Length;
 
     for (BlockIndex = 0; BlockIndex < Hive->Storage[Stable].Length; )
     {
         Bin = (PHBIN)((ULONG_PTR)ChunkBase + (BlockIndex + 1) * HBLOCK_SIZE);
         if (Bin->Signature != HV_HBIN_SIGNATURE ||
+           Bin->Size < HBLOCK_SIZE ||
            (Bin->Size % HBLOCK_SIZE) != 0 ||
-           (Bin->FileOffset / HBLOCK_SIZE) != BlockIndex)
+           (Bin->FileOffset / HBLOCK_SIZE) != BlockIndex ||
+           (BlockIndex + Bin->Size / HBLOCK_SIZE) > Hive->Storage[Stable].Length)
         {
             /*
              * Bin is toast but luckily either the signature, size or offset
@@ -377,6 +392,15 @@ HvpInitializeMemoryHive(
              * to do, for the offset we are re-positioning the bin back to where it
              * was and for the size we will set it up to a block size, since technically
              * a hive bin is large as a block itself to accommodate cells.
+             *
+             * A bin whose size is zero (or otherwise smaller than a single block)
+             * is especially dangerous: BlockIndex is advanced by Bin->Size /
+             * HBLOCK_SIZE below, so a zero-sized bin that slips through (its size
+             * is a valid multiple of HBLOCK_SIZE) would leave BlockIndex unchanged
+             * and spin this loop forever.  A size that runs past the end of the
+             * hive would likewise overflow the block list.  Treat both as corrupt
+             * and clamp the bin back to a single block so the walk always makes
+             * forward progress and stays in bounds.
              */
             if (!CmIsSelfHealEnabled(FALSE))
             {
@@ -392,6 +416,18 @@ HvpInitializeMemoryHive(
             Bin->Size = HBLOCK_SIZE;
             Bin->FileOffset = BlockIndex * HBLOCK_SIZE;
             ChunkBase->BootType |= HBOOT_TYPE_SELF_HEAL;
+
+            /*
+             * Repairing only the bin header is not enough: the cell data of a
+             * toast bin cannot be trusted.  In particular a leftover zero-sized
+             * cell makes the cell walkers (e.g. HvpCreateHiveFreeCellList) loop
+             * forever, because a zero-sized cell never advances their offset.
+             * Re-initialize the body as a single free cell spanning the whole
+             * block, exactly like a freshly allocated empty bin (HvpAddBin), so
+             * the repaired bin is consistent and walkable.
+             */
+            RtlZeroMemory((PUCHAR)Bin + sizeof(HBIN), HBLOCK_SIZE - sizeof(HBIN));
+            ((PHCELL)(Bin + 1))->Size = (LONG)(HBLOCK_SIZE - sizeof(HBIN));
             DPRINT1("Bin at index %lu is corrupt and it has been repaired!\n", (unsigned long)BlockIndex);
         }
 
@@ -997,6 +1033,140 @@ HvpRecoverDataFromLog(
 }
 #endif
 
+#if !defined(_BLDR_) && !defined(CMLIB_HOST)
+/**
+ * @brief
+ * Repairs a hive whose last write was cut off, so its two sequence numbers
+ * differ. HvSyncHive puts all changed blocks into the log and flushes it
+ * before it touches the hive, so the log can finish what was cut off.
+ *
+ * @param[in] Hive
+ * A pointer to a hive descriptor with the opened hive and log files.
+ *
+ * @param[out] HiveBaseBlock
+ * Receives the repaired header. The caller frees it.
+ *
+ * @param[out] FromLog
+ * FALSE if there was no log that fits, so the hive was taken as it is.
+ */
+static
+NTSTATUS
+HvpRepairHive(
+    _In_ PHHIVE Hive,
+    _Out_ PHBASE_BLOCK *HiveBaseBlock,
+    _Out_ PBOOLEAN FromLog)
+{
+    NTSTATUS Status = STATUS_REGISTRY_CORRUPT;
+    PHBASE_BLOCK Header, LogHeader;
+    PUCHAR Vector = NULL, Buffer = NULL;
+    ULONG FileOffset, LogOffset, Blocks, BlockIndex, VectorSize = 0, Sequence;
+
+    *HiveBaseBlock = NULL;
+    *FromLog = FALSE;
+
+    Header = HvpAllocBaseBlockAligned(Hive, TRUE, TAG_CM);
+    LogHeader = HvpAllocBaseBlockAligned(Hive, TRUE, TAG_CM);
+    if (!Header || !LogHeader)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Done;
+    }
+    RtlZeroMemory(Header, sizeof(*Header));
+    RtlZeroMemory(LogHeader, sizeof(*LogHeader));
+
+    /* Only the sequence numbers may be wrong. Anything else isn't a write that was cut off. */
+    FileOffset = 0;
+    if (!Hive->FileRead(Hive, HFILE_TYPE_PRIMARY, &FileOffset, Header, sizeof(*Header)) ||
+        Header->Signature != HV_HBLOCK_SIGNATURE ||
+        Header->Major != HSYS_MAJOR ||
+        Header->Type != HFILE_TYPE_PRIMARY ||
+        Header->Format != HBASE_FORMAT_MEMORY ||
+        Header->Cluster != 1 ||
+        Header->RootCell == HCELL_NIL ||
+        Header->Length == 0 || (Header->Length % HBLOCK_SIZE) != 0 ||
+        Header->CheckSum != HvpHiveHeaderChecksum(Header))
+    {
+        DPRINT1("The hive header is damaged, not just cut off\n");
+        goto Done;
+    }
+    Sequence = max(Header->Sequence1, Header->Sequence2);
+
+    /* The log must be complete and belong to the very write that was cut off */
+    FileOffset = 0;
+    if (Hive->FileRead(Hive, HFILE_TYPE_LOG, &FileOffset, LogHeader, HV_LOG_HEADER_SIZE) &&
+        HvpVerifyHiveHeader(LogHeader, HFILE_TYPE_LOG) &&
+        LogHeader->TimeStamp.QuadPart == Header->TimeStamp.QuadPart &&
+        LogHeader->Length == Header->Length)
+    {
+        Blocks = LogHeader->Length / HBLOCK_SIZE;
+        VectorSize = ROUND_UP(sizeof(ULONG) + Blocks, HSECTOR_SIZE);
+        Vector = Hive->Allocate(VectorSize, TRUE, TAG_CM);
+        Buffer = Hive->Allocate(HBLOCK_SIZE, TRUE, TAG_CM);
+        if (!Vector || !Buffer)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Done;
+        }
+
+        RtlZeroMemory(Vector, VectorSize);
+        FileOffset = HV_LOG_HEADER_SIZE;
+        if (Hive->FileRead(Hive, HFILE_TYPE_LOG, &FileOffset, Vector, VectorSize) &&
+            *(PULONG)Vector == HV_LOG_DIRTY_SIGNATURE)
+        {
+            LogOffset = HV_LOG_HEADER_SIZE + VectorSize;
+            for (BlockIndex = 0; BlockIndex < Blocks; BlockIndex++)
+            {
+                if (Vector[sizeof(ULONG) + BlockIndex] != HV_LOG_DIRTY_BLOCK)
+                    continue;
+
+                FileOffset = (BlockIndex + 1) * HBLOCK_SIZE;
+                if (!Hive->FileRead(Hive, HFILE_TYPE_LOG, &LogOffset, Buffer, HBLOCK_SIZE) ||
+                    !Hive->FileWrite(Hive, HFILE_TYPE_PRIMARY, &FileOffset, Buffer, HBLOCK_SIZE))
+                {
+                    DPRINT1("Can't copy block %lu from the log\n", BlockIndex);
+                    Status = STATUS_REGISTRY_IO_FAILED;
+                    goto Done;
+                }
+                LogOffset += HBLOCK_SIZE;
+            }
+            RtlCopyMemory(Header, LogHeader, HV_LOG_HEADER_SIZE);
+            *FromLog = TRUE;
+        }
+    }
+
+    /* The data must be on the disk before the header says that all is well */
+    if (!Hive->FileFlush(Hive, HFILE_TYPE_PRIMARY, NULL, 0))
+    {
+        Status = STATUS_REGISTRY_IO_FAILED;
+        goto Done;
+    }
+
+    Header->Type = HFILE_TYPE_PRIMARY;
+    Header->Sequence1 = Header->Sequence2 = Sequence;
+    Header->CheckSum = HvpHiveHeaderChecksum(Header);
+    FileOffset = 0;
+    if (!Hive->FileWrite(Hive, HFILE_TYPE_PRIMARY, &FileOffset, Header, sizeof(*Header)) ||
+        !Hive->FileFlush(Hive, HFILE_TYPE_PRIMARY, NULL, 0))
+    {
+        Status = STATUS_REGISTRY_IO_FAILED;
+        goto Done;
+    }
+
+    DPRINT1("Repaired a hive whose last write was cut off (%s)\n",
+            *FromLog ? "from its log" : "no log fits, taken as it is");
+    *HiveBaseBlock = Header;
+    Header = NULL;
+    Status = STATUS_SUCCESS;
+
+Done:
+    if (Buffer) Hive->Free(Buffer, HBLOCK_SIZE);
+    if (Vector) Hive->Free(Vector, VectorSize);
+    if (LogHeader) Hive->Free(LogHeader, Hive->BaseBlockAlloc);
+    if (Header) Hive->Free(Header, Hive->BaseBlockAlloc);
+    return Status;
+}
+#endif
+
 /**
  * @brief
  * Loads a registry hive from a physical hive file
@@ -1085,8 +1255,29 @@ HvLoadHive(
 
         /* Hive header needs a repair */
         case RecoverHeader:
+#if !defined(_BLDR_) && !defined(CMLIB_HOST)
+        {
+            BOOLEAN FromLog;
+
+            /* Without a log we can't tell whether all the data made it to the disk */
+            if (!Hive->Log)
+            {
+                DPRINT1("The hive has no log for recovery\n");
+                return STATUS_REGISTRY_CORRUPT;
+            }
+
+            Status = HvpRepairHive(Hive, &BaseBlock, &FromLog);
+            if (!NT_SUCCESS(Status))
+                return Status;
+
+            /* It's all written already. If the log didn't fit, let the registry check look closely. */
+            if (!FromLog)
+                HiveSelfHeal = TRUE;
+            Result = HiveSuccess;
+            break;
+        }
 /* FIXME: See the comment above (near HvpQueryHiveSize) */
-#if defined(_M_AMD64)
+#elif defined(_M_AMD64)
         {
             return STATUS_REGISTRY_CORRUPT;
         }
@@ -1387,10 +1578,8 @@ HvInitialize(
     Hive->BaseBlockAlloc = sizeof(HBASE_BLOCK); // == HBLOCK_SIZE
 
     Hive->Version = HSYS_MINOR;
-#if (NTDDI_VERSION < NTDDI_VISTA)
     Hive->Log = (FileType == HFILE_TYPE_LOG);
     Hive->Alternate = (FileType == HFILE_TYPE_ALTERNATE);
-#endif
     Hive->HiveFlags = HiveFlags & ~HIVE_NOLAZYFLUSH;
 
     // TODO: The CellRoutines point to different callbacks

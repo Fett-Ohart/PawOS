@@ -132,7 +132,7 @@ public:
     RecycleBin5();
     virtual ~RecycleBin5();
 
-    HRESULT Init(_In_ LPCWSTR VolumePath);
+    HRESULT Init(_In_ LPCWSTR VolumePath, _In_ BOOL bCreate);
 
     /* IUnknown interface */
     STDMETHODIMP QueryInterface(_In_ REFIID riid, _Out_ void **ppvObject) override;
@@ -672,7 +672,7 @@ RecycleBin5::RecycleBin5()
 {
 }
 
-HRESULT RecycleBin5::Init(_In_ LPCWSTR VolumePath)
+HRESULT RecycleBin5::Init(_In_ LPCWSTR VolumePath, _In_ BOOL bCreate)
 {
     DWORD FileSystemFlags;
     LPCWSTR RecycleBinDirectory;
@@ -745,7 +745,7 @@ HRESULT RecycleBin5::Init(_In_ LPCWSTR VolumePath)
     m_Folder += L"\\" RECYCLE_BIN_FILE_NAME;
 
     m_hInfo = CreateFileW(m_Folder, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
-    if (m_hInfo == INVALID_HANDLE_VALUE &&
+    if (m_hInfo == INVALID_HANDLE_VALUE && bCreate &&
         (GetLastError() == ERROR_PATH_NOT_FOUND || GetLastError() == ERROR_FILE_NOT_FOUND))
     {
         m_Folder = m_Folder.Left(len);
@@ -782,7 +782,7 @@ cleanup:
 }
 
 EXTERN_C
-HRESULT RecycleBin5_Constructor(_In_ LPCWSTR VolumePath, _Out_ IUnknown **ppUnknown)
+HRESULT RecycleBin5_Constructor(_In_ LPCWSTR VolumePath, _In_ BOOL bCreate, _Out_ IUnknown **ppUnknown)
 {
     if (!ppUnknown)
         return E_POINTER;
@@ -793,7 +793,7 @@ HRESULT RecycleBin5_Constructor(_In_ LPCWSTR VolumePath, _Out_ IUnknown **ppUnkn
     if (!pThis)
         return E_OUTOFMEMORY;
 
-    HRESULT hr = pThis->Init(VolumePath);
+    HRESULT hr = pThis->Init(VolumePath, bCreate);
     if (FAILED(hr))
     {
         delete pThis;

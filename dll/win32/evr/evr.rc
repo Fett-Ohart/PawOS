@@ -1,0 +1,4 @@
+#define WINE_FILEDESCRIPTION_STR "Enhanced Video Renderer"
+#define WINE_FILENAME_STR "evr.dll"
+
+#include "wine/wine_common_ver.rc"

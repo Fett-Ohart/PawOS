@@ -130,6 +130,8 @@ SampRemoveMemberFromAlias(IN PSAM_DB_OBJECT AliasObject,
     if (!NT_SUCCESS(Status))
     {
         TRACE("SampRegOpenKey failed with status 0x%08lx\n", Status);
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+            Status = STATUS_MEMBER_NOT_IN_ALIAS;
         goto done;
     }
 
@@ -137,6 +139,8 @@ SampRemoveMemberFromAlias(IN PSAM_DB_OBJECT AliasObject,
                                 AliasObject->Name);
     if (!NT_SUCCESS(Status))
     {
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+            Status = STATUS_MEMBER_NOT_IN_ALIAS;
         TRACE("SampRegDeleteValue failed with status 0x%08lx\n", Status);
         goto done;
     }

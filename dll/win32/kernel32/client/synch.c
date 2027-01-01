@@ -365,7 +365,7 @@ CreateWaitableTimerExW(IN LPSECURITY_ATTRIBUTES lpTimerAttributes OPTIONAL,
                                lpTimerAttributes,
                                lpTimerName,
                                (dwFlags & CREATE_WAITABLE_TIMER_MANUAL_RESET) ?
-                               NotificationTimer : SynchronizationTimer);
+                                   NotificationTimer : SynchronizationTimer);
 }
 
 /*
@@ -407,6 +407,30 @@ SetWaitableTimer(IN HANDLE hTimer,
     /* If we got here, then we failed */
     BaseSetLastNTError(Status);
     return FALSE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+SetWaitableTimerEx(IN HANDLE hTimer,
+                   IN const LARGE_INTEGER *pDueTime,
+                   IN LONG lPeriod,
+                   IN PTIMERAPCROUTINE pfnCompletionRoutine OPTIONAL,
+                   IN OPTIONAL LPVOID lpArgToCompletionRoutine,
+                   IN PREASON_CONTEXT WakeContext OPTIONAL,
+                   IN ULONG TolerableDelay)
+{
+    UNREFERENCED_PARAMETER(WakeContext);
+    UNREFERENCED_PARAMETER(TolerableDelay);
+
+    return SetWaitableTimer(hTimer,
+                            pDueTime,
+                            lPeriod,
+                            pfnCompletionRoutine,
+                            lpArgToCompletionRoutine,
+                            FALSE);
 }
 
 /*
@@ -568,6 +592,50 @@ CreateMutexW(IN LPSECURITY_ATTRIBUTES lpMutexAttributes  OPTIONAL,
 HANDLE
 WINAPI
 DECLSPEC_HOTPATCH
+CreateMutexExW(IN LPSECURITY_ATTRIBUTES lpMutexAttributes OPTIONAL,
+               IN LPCWSTR lpName OPTIONAL,
+               IN DWORD dwFlags,
+               IN DWORD dwDesiredAccess)
+{
+    CreateNtObjectFromWin32Api(Mutex, Mutant, dwDesiredAccess,
+                               lpMutexAttributes,
+                               lpName,
+                               (dwFlags & CREATE_MUTEX_INITIAL_OWNER) != 0);
+}
+
+/*
+ * @implemented
+ */
+HANDLE
+WINAPI
+DECLSPEC_HOTPATCH
+CreateMutexExA(IN LPSECURITY_ATTRIBUTES lpMutexAttributes OPTIONAL,
+               IN LPCSTR lpName OPTIONAL,
+               IN DWORD dwFlags,
+               IN DWORD dwDesiredAccess)
+{
+    ConvertAnsiToUnicodePrologue
+
+    if (!lpName)
+        return CreateMutexExW(lpMutexAttributes, NULL, dwFlags, dwDesiredAccess);
+
+    ConvertAnsiToUnicodeBody(lpName)
+
+    if (NT_SUCCESS(Status))
+        return CreateMutexExW(lpMutexAttributes,
+                              UnicodeCache->Buffer,
+                              dwFlags,
+                              dwDesiredAccess);
+
+    ConvertAnsiToUnicodeEpilogue
+}
+
+/*
+ * @implemented
+ */
+HANDLE
+WINAPI
+DECLSPEC_HOTPATCH
 OpenMutexW(IN DWORD dwDesiredAccess,
            IN BOOL bInheritHandle,
            IN LPCWSTR lpName)
@@ -721,6 +789,16 @@ InitializeCriticalSection(OUT LPCRITICAL_SECTION lpCriticalSection)
     /* Initialize the critical section and raise an exception if we failed */
     Status = RtlInitializeCriticalSection((PVOID)lpCriticalSection);
     if (!NT_SUCCESS(Status)) RtlRaiseStatus(Status);
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+TryEnterCriticalSection(IN LPCRITICAL_SECTION lpCriticalSection)
+{
+    return !!RtlTryEnterCriticalSection((PVOID)lpCriticalSection);
 }
 
 /*
@@ -953,5 +1031,41 @@ UnregisterWaitEx(IN HANDLE WaitHandle,
     /* All good */
     return TRUE;
 }
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+/*
+ * @implemented
+ *
+ * Address-based wait primitive (Win8+).  Windows API takes a millisecond
+ * timeout; RtlWaitOnAddress takes a relative LARGE_INTEGER in 100-ns units
+ * (negative).  WakeByAddressSingle/All are spec-side forwarders to
+ * ntdll.RtlWakeAddress{Single,All}.
+ */
+BOOL
+WINAPI
+WaitOnAddress(volatile VOID *Address,
+              PVOID CompareAddress,
+              SIZE_T AddressSize,
+              DWORD dwMilliseconds)
+{
+    NTSTATUS Status;
+    LARGE_INTEGER Time;
+    PLARGE_INTEGER TimeoutPtr = NULL;
+
+    if (dwMilliseconds != INFINITE)
+    {
+        Time.QuadPart = -(LONGLONG)dwMilliseconds * 10000LL;
+        TimeoutPtr = &Time;
+    }
+
+    Status = RtlWaitOnAddress((PVOID)Address, CompareAddress, AddressSize, TimeoutPtr);
+    if (!NT_SUCCESS(Status) || Status == STATUS_TIMEOUT)
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+    return TRUE;
+}
+#endif
 
 /* EOF */

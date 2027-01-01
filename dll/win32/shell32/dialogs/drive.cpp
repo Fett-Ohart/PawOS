@@ -226,6 +226,11 @@ GetDefaultClusterSize(LPWSTR szFs, PDWORD pClusterSize, PULARGE_INTEGER TotalNum
         else
             ClusterSize = 2048;
     }
+    else if (!_wcsicmp(szFs, L"exFAT"))
+    {
+        // auto block size calculation: 4 KB, 32 KB or 128 KB
+        ClusterSize = 0;
+    }
     else if (!_wcsicmp(szFs, L"EXT2"))
     {
         // auto block size calculation
@@ -295,6 +300,7 @@ InsertDefaultClusterSizeForFs(HWND hwndDlg, PFORMAT_DRIVE_CONTEXT pContext)
     if (!_wcsicmp(wszBuf, L"FAT16") ||
         !_wcsicmp(wszBuf, L"FAT") || // REACTOS HACK
         !_wcsicmp(wszBuf, L"FAT32") ||
+        !_wcsicmp(wszBuf, L"exFAT") ||
         !_wcsicmp(wszBuf, L"FATX") ||
         !_wcsicmp(wszBuf, L"NTFS") ||
         !_wcsicmp(wszBuf, L"EXT2") ||
@@ -447,12 +453,14 @@ InitializeFormatDriveDlg(HWND hwndDlg, PFORMAT_DRIVE_CONTEXT pContext)
     hwndFileSystems = GetDlgItem(hwndDlg, 28677);
 
     int iForceDefault = -1;
+    BOOL bRemovable = GetDriveTypeW(szDrive) == DRIVE_REMOVABLE;
     while (QueryAvailableFileSystemFormat(dwIndex, szText, &uMajor, &uMinor, &Latest))
     {
         if (!_wcsicmp(szText, szFs))
             iForceDefault = dwDefault = dwIndex; /* default to the same filesystem */
 
-        if (iForceDefault < 0 && !_wcsicmp(szText, L"NTFS") && !IsFloppy(szDrive))
+        /* PawOS: NTFS is only read here. Sticks and cards get what cameras, TVs and other PCs know too. */
+        if (iForceDefault < 0 && !_wcsicmp(szText, bRemovable ? L"exFAT" : L"BtrFS") && !IsFloppy(szDrive))
             dwDefault = dwIndex;
 
         SendMessageW(hwndFileSystems, CB_ADDSTRING, 0, (LPARAM)szText);

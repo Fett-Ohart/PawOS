@@ -17,6 +17,7 @@
 void graft_missing(const char *word);
 
 const struct vm_operations_struct __weak vma_dummy_vm_ops;
+/* weak: another family of the same driver may bring its own */
 struct uts_namespace __weak init_uts_ns = { .name = { .sysname = "Linux", .release = "7.4", .version = "PawOS graft", .machine = "x86_64" } };
 void add_device_randomness(const void *p, size_t n) { }
 int __weak init_srcu_struct_generic(struct srcu_struct *s) { graft_missing("init_srcu_struct"); return -ENOMEM; }

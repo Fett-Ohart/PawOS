@@ -168,7 +168,7 @@ InputPageInitListViewColumns(PINPUT_DIALOG_CONTEXT pContext)
     lvcolumn.pszText = szText;
     lvcolumn.mask = LVCF_FMT | LVCF_TEXT | LVCF_SUBITEM | LVCF_WIDTH;
     lvcolumn.fmt = LVCFMT_LEFT;
-    lvcolumn.cx = 100;
+    lvcolumn.cx = MulDiv(100, GetSystemMetrics(SM_CXSMICON), 16);
 
     for(Index = 0; Index < 6; Index++)
     {

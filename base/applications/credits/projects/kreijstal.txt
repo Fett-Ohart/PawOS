@@ -1,0 +1,9 @@
+Name: 64-bit work by Kreijstal
+By: Kreijstal, Marcin Jabłoński, Ahmed Arif and others
+For: Lets 32-bit programs run on 64-bit PawOS, and a lot more of the newer system underneath.
+Web: https://github.com/Kreijstal/reactos
+License: GNU General Public License, version 2 or later
+Text: GPL-2.0.txt
+
+A fork of ReactOS. PawOS took over its work up to November 2026.
+Copyright Kreijstal, Marcin Jabłoński, Ahmed Arif and the ReactOS contributors.

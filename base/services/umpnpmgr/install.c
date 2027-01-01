@@ -45,11 +45,146 @@ HANDLE hDeviceInstallListMutex;
 LIST_ENTRY DeviceInstallListHead;
 HANDLE hDeviceInstallListNotEmpty;
 
+/*
+ * Devices created with CM_CREATE_DEVINST_DO_NOT_INSTALL: whoever created them
+ * installs them (SetupDiRegisterDeviceInfo and then SetupDiInstallDevice or
+ * UpdateDriverForPlugAndPlayDevices), so their arrival must not start a
+ * second, concurrent installation here.
+ */
+typedef struct _DO_NOT_INSTALL_ENTRY
+{
+    LIST_ENTRY ListEntry;
+    WCHAR DeviceInstance[MAX_DEVICE_ID_LEN];
+} DO_NOT_INSTALL_ENTRY, *PDO_NOT_INSTALL_ENTRY;
+
+static LIST_ENTRY DoNotInstallListHead = { &DoNotInstallListHead, &DoNotInstallListHead };
+static RTL_CRITICAL_SECTION DoNotInstallListLock;
+
+VOID
+InitializeDoNotInstallList(VOID)
+{
+    RtlInitializeCriticalSection(&DoNotInstallListLock);
+}
+
+VOID
+AddDoNotInstallDevice(
+    _In_ PCWSTR DeviceInstance)
+{
+    PDO_NOT_INSTALL_ENTRY Entry;
+
+    Entry = HeapAlloc(GetProcessHeap(), 0, sizeof(*Entry));
+    if (Entry == NULL)
+        return;
+    lstrcpynW(Entry->DeviceInstance, DeviceInstance, ARRAYSIZE(Entry->DeviceInstance));
+
+    RtlEnterCriticalSection(&DoNotInstallListLock);
+    InsertTailList(&DoNotInstallListHead, &Entry->ListEntry);
+    RtlLeaveCriticalSection(&DoNotInstallListLock);
+}
+
+/* Takes the device off the list: only its first arrival is skipped */
+static
+BOOL
+TakeDoNotInstallDevice(
+    _In_ PCWSTR DeviceInstance)
+{
+    PLIST_ENTRY ListEntry;
+    PDO_NOT_INSTALL_ENTRY Entry;
+    BOOL Found = FALSE;
+
+    RtlEnterCriticalSection(&DoNotInstallListLock);
+    for (ListEntry = DoNotInstallListHead.Flink;
+         ListEntry != &DoNotInstallListHead;
+         ListEntry = ListEntry->Flink)
+    {
+        Entry = CONTAINING_RECORD(ListEntry, DO_NOT_INSTALL_ENTRY, ListEntry);
+        if (_wcsicmp(Entry->DeviceInstance, DeviceInstance) == 0)
+        {
+            RemoveEntryList(&Entry->ListEntry);
+            HeapFree(GetProcessHeap(), 0, Entry);
+            Found = TRUE;
+            break;
+        }
+    }
+    RtlLeaveCriticalSection(&DoNotInstallListLock);
+
+    return Found;
+}
+
 DWORD
 CreatePnpInstallEventSecurity(
     _Out_ PSECURITY_DESCRIPTOR *EventSd);
 
 /* FUNCTIONS *****************************************************************/
+
+/*
+ * Sound cards need the helpers sysaudio and wdmaud, and their INF files leave
+ * the commands that make those in RunOnce. Explorer runs them, but only while
+ * it starts. For a card that is found later (or a USB headset), do it here,
+ * or it stays silent until the next logon. Other entries there belong to
+ * setup programs that count on the next logon, so leave them alone.
+ */
+static VOID
+FinishStreamingDevices(VOID)
+{
+    static const WCHAR Prefix[] = L"rundll32.exe streamci.dll,";
+    WCHAR Name[128], Commands[8][512];
+    STARTUPINFOW StartupInfo;
+    PROCESS_INFORMATION ProcessInfo;
+    DWORD Index = 0, Count = 0, NameLength, Size, Type;
+    HKEY hKey;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+                      0,
+                      KEY_QUERY_VALUE | KEY_SET_VALUE,
+                      &hKey) != ERROR_SUCCESS)
+    {
+        return;
+    }
+
+    while (Count < ARRAYSIZE(Commands))
+    {
+        LONG Result;
+
+        NameLength = ARRAYSIZE(Name);
+        Size = sizeof(Commands[0]) - sizeof(WCHAR);
+        ZeroMemory(Commands[Count], sizeof(Commands[0]));
+        Result = RegEnumValueW(hKey, Index, Name, &NameLength, NULL, &Type, (PBYTE)Commands[Count], &Size);
+        if (Result == ERROR_NO_MORE_ITEMS)
+            break;
+
+        /* If the deletion fails, Explorer was faster and runs it */
+        if (Result == ERROR_SUCCESS &&
+            Type == REG_SZ &&
+            StrCmpNIW(Commands[Count], Prefix, ARRAYSIZE(Prefix) - 1) == 0 &&
+            RegDeleteValueW(hKey, Name) == ERROR_SUCCESS)
+        {
+            Count++;
+            continue;
+        }
+        Index++;
+    }
+    RegCloseKey(hKey);
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        DPRINT1("Finishing: %S\n", Commands[Index]);
+
+        ZeroMemory(&StartupInfo, sizeof(StartupInfo));
+        StartupInfo.cb = sizeof(StartupInfo);
+        if (!CreateProcessW(NULL, Commands[Index], NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
+        {
+            DPRINT1("CreateProcessW failed with error %u\n", GetLastError());
+            continue;
+        }
+        /* The new device is installed by our own thread, so don't wait forever */
+        WaitForSingleObject(ProcessInfo.hProcess, 30000);
+        CloseHandle(ProcessInfo.hProcess);
+        CloseHandle(ProcessInfo.hThread);
+    }
+}
+
 
 static BOOL
 InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
@@ -75,6 +210,12 @@ InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
     WCHAR UuidString[39];
 
     DPRINT("InstallDevice(%S, %d)\n", DeviceInstance, ShowWizard);
+
+    if (TakeDoNotInstallDevice(DeviceInstance))
+    {
+        DPRINT("Not installing %S: its creator does\n", DeviceInstance);
+        return TRUE;
+    }
 
     ZeroMemory(&ProcessInfo, sizeof(ProcessInfo));
 
@@ -165,34 +306,25 @@ InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
     ZeroMemory(&StartupInfo, sizeof(StartupInfo));
     StartupInfo.cb = sizeof(StartupInfo);
 
-    if (hUserToken)
+    /* Device installation writes to privileged registry locations - the
+     * driver key under HKLM\SYSTEM\CurrentControlSet\Control\Class and the
+     * device's Enum key - which are not writable by the interactive user.
+     * Impersonating the logged-on user (CreateProcessAsUserW) therefore made
+     * SetupDiInstallDevice fail with ERROR_ACCESS_DENIED while opening the
+     * Class key, which surfaced as a spurious ERROR_INVALID_HANDLE and left
+     * hot-plugged devices (e.g. network adapters) uninstalled.
+     *
+     * Windows performs the installation in the SYSTEM context of the PnP
+     * manager and only uses the user context for the new-hardware wizard UI.
+     * ReactOS has no session-0 isolation, so running the installer with our
+     * LocalSystem token still lets any wizard UI appear on the interactive
+     * desktop while granting the privileges the installation requires. This
+     * matches the SYSTEM context already used for boot-time and 2nd-stage
+     * setup installs. */
+    if (!CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
     {
-        /* newdev has to run under the environment of the current user */
-        if (!CreateEnvironmentBlock(&Environment, hUserToken, FALSE))
-        {
-            DPRINT1("CreateEnvironmentBlock failed with error %d\n", GetLastError());
-            goto cleanup;
-        }
-
-        if (!CreateProcessAsUserW(hUserToken, NULL, CommandLine, NULL, NULL, FALSE, CREATE_UNICODE_ENVIRONMENT, Environment, NULL, &StartupInfo, &ProcessInfo))
-        {
-            DPRINT1("CreateProcessAsUserW failed with error %u\n", GetLastError());
-            goto cleanup;
-        }
-    }
-    else
-    {
-        /* FIXME: This is probably not correct, I guess newdev should never be run with SYSTEM privileges.
-
-           Still, we currently do that in 2nd stage setup and probably Console mode as well, so allow it here.
-           (ShowWizard is only set to FALSE for these two modes) */
-        ASSERT(!ShowWizard);
-
-        if (!CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
-        {
-            DPRINT1("CreateProcessW failed with error %u\n", GetLastError());
-            goto cleanup;
-        }
+        DPRINT1("CreateProcessW failed with error %u\n", GetLastError());
+        goto cleanup;
     }
 
     /* Wait for the function to connect to our pipe */
@@ -243,6 +375,10 @@ cleanup:
     if (!DeviceInstalled)
     {
         DPRINT1("InstallDevice failed for DeviceInstance '%ws'\n", DeviceInstance);
+    }
+    else
+    {
+        FinishStreamingDevices();
     }
 
     return DeviceInstalled;
@@ -521,6 +657,251 @@ IsUISuppressionAllowed(VOID)
 }
 
 
+#define LIVE_BOOT_INSTALL_WORKERS 2
+
+typedef struct _BOOT_INSTALL_DEVICE
+{
+    PCWSTR DeviceInstance;
+    DWORD Depth;
+} BOOT_INSTALL_DEVICE, *PBOOT_INSTALL_DEVICE;
+
+typedef struct _BOOT_INSTALL_QUEUE
+{
+    PBOOT_INSTALL_DEVICE Devices;
+    DWORD Count;
+    DWORD Next;
+    HANDLE Lock;
+} BOOT_INSTALL_QUEUE, *PBOOT_INSTALL_QUEUE;
+
+static VOID
+InstallBootDevicesSerial(
+    _In_ PWSTR DeviceList)
+{
+    PWSTR CurrentDevice;
+
+    for (CurrentDevice = DeviceList;
+         CurrentDevice[0] != UNICODE_NULL;
+         CurrentDevice += lstrlenW(CurrentDevice) + 1)
+    {
+        InstallDevice(CurrentDevice, FALSE);
+    }
+}
+
+static VOID
+SortBootInstallDevices(
+    _Inout_updates_(Count) PBOOT_INSTALL_DEVICE Devices,
+    _In_ DWORD Count)
+{
+    DWORD i;
+
+    for (i = 1; i < Count; i++)
+    {
+        DWORD j = i;
+        BOOT_INSTALL_DEVICE Device = Devices[i];
+
+        while ((j > 0) &&
+               ((Devices[j - 1].Depth > Device.Depth) ||
+                ((Devices[j - 1].Depth == Device.Depth) &&
+                 (lstrcmpiW(Devices[j - 1].DeviceInstance, Device.DeviceInstance) > 0))))
+        {
+            Devices[j] = Devices[j - 1];
+            j--;
+        }
+
+        Devices[j] = Device;
+    }
+}
+
+static BOOL
+BuildBootInstallDeviceList(
+    _In_ PWSTR DeviceList,
+    _Outptr_result_buffer_(*DeviceCount) PBOOT_INSTALL_DEVICE *Devices,
+    _Out_ PDWORD DeviceCount)
+{
+    DWORD Count = 0;
+    DWORD Index;
+    PWSTR CurrentDevice;
+    PBOOT_INSTALL_DEVICE DeviceArray;
+
+    *Devices = NULL;
+    *DeviceCount = 0;
+
+    for (CurrentDevice = DeviceList;
+         CurrentDevice[0] != UNICODE_NULL;
+         CurrentDevice += lstrlenW(CurrentDevice) + 1)
+    {
+        Count++;
+    }
+
+    if (Count == 0)
+        return TRUE;
+
+    DeviceArray = HeapAlloc(GetProcessHeap(), 0, Count * sizeof(*DeviceArray));
+    if (DeviceArray == NULL)
+        return FALSE;
+
+    Index = 0;
+    for (CurrentDevice = DeviceList;
+         CurrentDevice[0] != UNICODE_NULL;
+         CurrentDevice += lstrlenW(CurrentDevice) + 1)
+    {
+        DWORD Depth;
+
+        if (PNP_GetDepth(NULL, CurrentDevice, &Depth, 0) != CR_SUCCESS)
+        {
+            HeapFree(GetProcessHeap(), 0, DeviceArray);
+            return FALSE;
+        }
+
+        DeviceArray[Index].DeviceInstance = CurrentDevice;
+        DeviceArray[Index].Depth = Depth;
+        Index++;
+    }
+
+    SortBootInstallDevices(DeviceArray, Count);
+
+    *Devices = DeviceArray;
+    *DeviceCount = Count;
+    return TRUE;
+}
+
+static DWORD
+WINAPI
+BootInstallWorker(
+    _In_ LPVOID Parameter)
+{
+    PBOOT_INSTALL_QUEUE Queue = Parameter;
+
+    while (TRUE)
+    {
+        DWORD Index;
+
+        WaitForSingleObject(Queue->Lock, INFINITE);
+        Index = Queue->Next++;
+        ReleaseMutex(Queue->Lock);
+
+        if (Index >= Queue->Count)
+            break;
+
+        InstallDevice(Queue->Devices[Index].DeviceInstance, FALSE);
+    }
+
+    return ERROR_SUCCESS;
+}
+
+static VOID
+InstallBootDeviceGroupParallel(
+    _In_reads_(Count) PBOOT_INSTALL_DEVICE Devices,
+    _In_ DWORD Count)
+{
+    BOOT_INSTALL_QUEUE Queue;
+    HANDLE Threads[LIVE_BOOT_INSTALL_WORKERS];
+    DWORD ThreadCount;
+    DWORD i;
+
+    if (Count <= 1)
+    {
+        if (Count == 1)
+            InstallDevice(Devices[0].DeviceInstance, FALSE);
+        return;
+    }
+
+    Queue.Devices = Devices;
+    Queue.Count = Count;
+    Queue.Next = 0;
+    Queue.Lock = CreateMutexW(NULL, FALSE, NULL);
+    if (Queue.Lock == NULL)
+    {
+        for (i = 0; i < Count; i++)
+            InstallDevice(Devices[i].DeviceInstance, FALSE);
+        return;
+    }
+
+    ThreadCount = min(Count, LIVE_BOOT_INSTALL_WORKERS);
+    for (i = 0; i < ThreadCount; i++)
+    {
+        Threads[i] = CreateThread(NULL, 0, BootInstallWorker, &Queue, 0, NULL);
+        if (Threads[i] == NULL)
+            break;
+    }
+
+    if (i == 0)
+    {
+        CloseHandle(Queue.Lock);
+        for (i = 0; i < Count; i++)
+            InstallDevice(Devices[i].DeviceInstance, FALSE);
+        return;
+    }
+
+    ThreadCount = i;
+    WaitForMultipleObjects(ThreadCount, Threads, TRUE, INFINITE);
+
+    for (i = 0; i < ThreadCount; i++)
+        CloseHandle(Threads[i]);
+
+    CloseHandle(Queue.Lock);
+}
+
+static VOID
+InstallBootDevicesParallel(
+    _In_ PWSTR DeviceList)
+{
+    PBOOT_INSTALL_DEVICE Devices;
+    DWORD Count;
+    DWORD Start;
+
+    if (!BuildBootInstallDeviceList(DeviceList, &Devices, &Count))
+    {
+        InstallBootDevicesSerial(DeviceList);
+        return;
+    }
+
+    Start = 0;
+    while (Start < Count)
+    {
+        DWORD End = Start + 1;
+
+        while ((End < Count) && (Devices[End].Depth == Devices[Start].Depth))
+            End++;
+
+        InstallBootDeviceGroupParallel(&Devices[Start], End - Start);
+        Start = End;
+    }
+
+    HeapFree(GetProcessHeap(), 0, Devices);
+}
+
+static VOID
+InstallBootDevices(
+    _In_ PWSTR DeviceList)
+{
+    if (g_IsMiniNT)
+        InstallBootDevicesParallel(DeviceList);
+    else
+        InstallBootDevicesSerial(DeviceList);
+}
+
+
+/* A maker's driver that only shows at the start that it can't run: PawOS's own takes over (newdev) */
+static VOID
+CheckDrivers(VOID)
+{
+    WCHAR CommandLine[] = L"rundll32.exe newdev.dll,CheckDrivers";
+    STARTUPINFOW StartupInfo;
+    PROCESS_INFORMATION ProcessInfo;
+
+    ZeroMemory(&StartupInfo, sizeof(StartupInfo));
+    StartupInfo.cb = sizeof(StartupInfo);
+    if (!CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &ProcessInfo))
+    {
+        DPRINT1("CreateProcessW failed with error %u\n", GetLastError());
+        return;
+    }
+    CloseHandle(ProcessInfo.hProcess);
+    CloseHandle(ProcessInfo.hThread);
+}
+
+
 /* Loop to install all queued devices installations */
 DWORD
 WINAPI
@@ -568,12 +949,7 @@ DeviceInstallThread(LPVOID lpParameter)
         }
     }
 
-    for (PWSTR currentDev = deviceList;
-         currentDev[0] != UNICODE_NULL;
-         currentDev += lstrlenW(currentDev) + 1)
-    {
-        InstallDevice(currentDev, FALSE);
-    }
+    InstallBootDevices(deviceList);
 
 Cleanup:
     HeapFree(GetProcessHeap(), 0, deviceList);
@@ -586,6 +962,9 @@ Step2:
     WaitForSingleObject(hInstallEvent, INFINITE);
 
     BOOL showWizard = !SetupIsActive() && !IsConsoleBoot();
+
+    if (!SetupIsActive())
+        CheckDrivers();
 
     while (TRUE)
     {

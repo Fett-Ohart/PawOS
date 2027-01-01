@@ -423,6 +423,7 @@ VOID KiRaiseAssertion(VOID);
 VOID KiDebugServiceTrap(VOID);
 VOID KiDpcInterrupt(VOID);
 VOID KiIpiInterrupt(VOID);
+VOID NTAPI KiIpiInterruptHandler(VOID);
 
 VOID KiGdtPrepareForApplicationProcessorInit(ULONG Id);
 VOID Ki386InitializeLdt(VOID);
@@ -503,6 +504,14 @@ VOID
 KiExceptionExit(
     _In_ PKTRAP_FRAME TrapFrame,
     _In_ PKEXCEPTION_FRAME ExceptionFrame);
+
+VOID
+KiDeferFreeze(
+    VOID);
+
+VOID
+KiAllowFreeze(
+    VOID);
 
 BOOLEAN
 KiProcessorFreezeHandler(

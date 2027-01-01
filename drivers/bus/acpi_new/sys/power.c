@@ -480,7 +480,7 @@ UacpiNtWakeSetPsw(
 {
     uacpi_object_array Arguments;
     uacpi_object *EnableArg;
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
     uacpi_object *DswArgs[3];
     uacpi_u64 TargetSystem = 0;
     uacpi_u64 TargetDevice = 0;
@@ -500,7 +500,7 @@ UacpiNtWakeSetPsw(
     if (!Wake->HasDsw && !Wake->HasPsw)
         return;
 
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (UACPINT_NTDDI >= NTDDI_WIN8)
     if (Wake->HasDsw)
     {
         if (Enable && Wake->RequestedSystemState > PowerSystemWorking)

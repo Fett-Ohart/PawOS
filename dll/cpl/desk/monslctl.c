@@ -43,8 +43,6 @@ typedef struct _MONITORSELWND
     POINT ScrollPos;
     SIZE Margin;
     SIZE SelectionFrame;
-    HBITMAP hbmDisabledPattern;
-    HBRUSH hbrDisabled;
 } MONITORSELWND, *PMONITORSELWND;
 
 static LRESULT
@@ -644,18 +642,6 @@ MonSelDestroy(IN OUT PMONITORSELWND infoPtr)
     MonSelSetMonitorsInfo(infoPtr,
                           0,
                           NULL);
-
-    if (infoPtr->hbrDisabled != NULL)
-    {
-        DeleteObject(infoPtr->hbrDisabled);
-        infoPtr->hbrDisabled = NULL;
-    }
-
-    if (infoPtr->hbmDisabledPattern != NULL)
-    {
-        DeleteObject(infoPtr->hbmDisabledPattern);
-        infoPtr->hbmDisabledPattern = NULL;
-    }
 }
 
 static BOOL
@@ -717,8 +703,7 @@ MonSelGetMonitorFont(IN OUT PMONITORSELWND infoPtr,
         {
             lf.lfWeight = FW_SEMIBOLD;
             lf.lfHeight = -MulDiv(rcsize.cy - tm.tmExternalLeading,
-                                  GetDeviceCaps(hDC,
-                                                LOGPIXELSY),
+                                  96,
                                   72);
 
             hFont = CreateFontIndirect(&lf);
@@ -733,36 +718,28 @@ MonSelGetMonitorFont(IN OUT PMONITORSELWND infoPtr,
     return hFont;
 }
 
-static BOOL
-MonSelDrawDisabledRect(IN OUT PMONITORSELWND infoPtr,
-                       IN HDC hDC,
-                       IN const RECT *prc)
+static INT
+MonSelBrightness(IN COLORREF cr)
 {
-    BOOL Ret = FALSE;
+    return (GetRValue(cr) * 30 + GetGValue(cr) * 59 + GetBValue(cr) * 11) / 100;
+}
 
-    if (infoPtr->hbrDisabled == NULL)
+/* The number stands on the desktop color: take the theme's text color that is easiest to read there */
+static COLORREF
+MonSelNumberColor(VOID)
+{
+    static const INT Colors[] = { COLOR_HIGHLIGHTTEXT, COLOR_CAPTIONTEXT, COLOR_WINDOWTEXT };
+    INT Back = MonSelBrightness(GetSysColor(COLOR_BACKGROUND));
+    COLORREF cr, crBest = GetSysColor(COLOR_HIGHLIGHTTEXT);
+    UINT i;
+
+    for (i = 0; i < _countof(Colors); i++)
     {
-        static const DWORD Pattern[4] = {0x5555AAAA, 0x5555AAAA, 0x5555AAAA, 0x5555AAAA};
-
-        if (infoPtr->hbmDisabledPattern == NULL)
-        {
-            infoPtr->hbmDisabledPattern = CreateBitmap(8,
-                                                       8,
-                                                       1,
-                                                       1,
-                                                       Pattern);
-        }
-
-        if (infoPtr->hbmDisabledPattern != NULL)
-            infoPtr->hbrDisabled = CreatePatternBrush(infoPtr->hbmDisabledPattern);
+        cr = GetSysColor(Colors[i]);
+        if (abs(MonSelBrightness(cr) - Back) > abs(MonSelBrightness(crBest) - Back))
+            crBest = cr;
     }
-
-    if (infoPtr->hbrDisabled != NULL)
-    {
-        /* FIXME: Implement */
-    }
-
-    return Ret;
+    return crBest;
 }
 
 static VOID
@@ -774,7 +751,17 @@ MonSelPaintMonitor(IN OUT PMONITORSELWND infoPtr,
                    IN BOOL bHideNumber)
 {
     HFONT hFont, hPrevFont;
-    COLORREF crPrevText;
+    COLORREF crPrevText, crOldText = 0;
+    HPEN hpOff = NULL, hpOn = NULL;
+
+    /* A monitor that isn't used is faint */
+    if (infoPtr->MonitorInfo[Index].Flags & MSL_MIF_DISABLED)
+        hpOff = CreatePen(PS_SOLID, 0, GetSysColor(COLOR_GRAYTEXT));
+    if (hpOff)
+    {
+        hpOn = SelectObject(hDC, hpOff);
+        crOldText = SetTextColor(hDC, GetSysColor(COLOR_GRAYTEXT));
+    }
 
     if ((INT)Index == infoPtr->SelectedMonitor)
     {
@@ -833,15 +820,10 @@ MonSelPaintMonitor(IN OUT PMONITORSELWND infoPtr,
         }
     }
 
-    if (infoPtr->MonitorInfo[Index].Flags & MSL_MIF_DISABLED)
+    if (hpOff)
     {
-        InflateRect(prc,
-                    1,
-                    1);
-
-        MonSelDrawDisabledRect(infoPtr,
-                               hDC,
-                               prc);
+        SetTextColor(hDC, crOldText);
+        DeleteObject(SelectObject(hDC, hpOn));
     }
 }
 
@@ -857,14 +839,14 @@ MonSelPaint(IN OUT PMONITORSELWND infoPtr,
     RECT rc, rctmp;
     INT iPrevBkMode;
     BOOL bHideNumber;
+    COLORREF crNumber;
 
     bHideNumber = (infoPtr->ControlExStyle & MSLM_EX_HIDENUMBERS) ||
         ((infoPtr->MonitorsCount == 1) && (infoPtr->ControlExStyle & MSLM_EX_HIDENUMBERONSINGLE));
 
     hbBk = GetSysColorBrush(COLOR_BACKGROUND);
-    hpFg = CreatePen(PS_SOLID,
-                     0,
-                     GetSysColor(COLOR_HIGHLIGHTTEXT));
+    crNumber = MonSelNumberColor();
+    hpFg = CreatePen(PS_SOLID, 0, crNumber);
 
     hbOldBk = SelectObject(hDC,
                            hbBk);
@@ -872,8 +854,7 @@ MonSelPaint(IN OUT PMONITORSELWND infoPtr,
                            hpFg);
     iPrevBkMode = SetBkMode(hDC,
                             TRANSPARENT);
-    crPrevText = SetTextColor(hDC,
-                              GetSysColor(COLOR_HIGHLIGHTTEXT));
+    crPrevText = SetTextColor(hDC, crNumber);
 
     for (Index = 0; Index < infoPtr->MonitorsCount; Index++)
     {
@@ -1098,6 +1079,33 @@ MonSelCancelDragging(IN OUT PMONITORSELWND infoPtr)
     }
 }
 
+/* Ends dragging and tells the parent where the monitor should go */
+static VOID
+MonSelDrop(IN OUT PMONITORSELWND infoPtr)
+{
+    MONSL_MONNMHDR hdr;
+    INT Index = infoPtr->DraggingMonitor;
+    LONG cxShown = infoPtr->rcMonitors.right - infoPtr->rcMonitors.left;
+    LONG cyShown = infoPtr->rcMonitors.bottom - infoPtr->rcMonitors.top;
+    POINT ptMoved;
+
+    if (Index < 0 || !infoPtr->IsDraggingMonitor || cxShown <= 0 || cyShown <= 0)
+    {
+        MonSelCancelDragging(infoPtr);
+        return;
+    }
+
+    ptMoved.x = infoPtr->ptDrag.x - infoPtr->ptDragBegin.x;
+    ptMoved.y = infoPtr->ptDrag.y - infoPtr->ptDragBegin.y;
+    MonSelCancelDragging(infoPtr);
+
+    hdr.Index = Index;
+    hdr.MonitorInfo = infoPtr->MonitorInfo[Index];
+    hdr.MonitorInfo.Position.x += MulDiv(ptMoved.x, infoPtr->rcExtent.right - infoPtr->rcExtent.left, cxShown);
+    hdr.MonitorInfo.Position.y += MulDiv(ptMoved.y, infoPtr->rcExtent.bottom - infoPtr->rcExtent.top, cyShown);
+    MonSelNotify(infoPtr, MSLN_MONITORMOVED, &hdr.hdr);
+}
+
 static VOID
 MonSelInitDragging(IN OUT PMONITORSELWND infoPtr,
                    IN DWORD Index,
@@ -1303,7 +1311,7 @@ MonitorSelWndProc(IN HWND hwnd,
 
         case WM_LBUTTONUP:
         {
-            MonSelCancelDragging(infoPtr);
+            MonSelDrop(infoPtr);
             infoPtr->LeftBtnDown = FALSE;
             break;
         }

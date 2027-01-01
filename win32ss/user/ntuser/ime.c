@@ -703,7 +703,10 @@ IntImmProcessKey(
             {
                 if (uMsg == WM_SYSKEYDOWN || uMsg == WM_SYSKEYUP)
                 {
-                    if (uVirtualKey != VK_MENU && uVirtualKey != VK_F10)
+                    /* Alt+` switches Japanese typing on and off, and on a Japanese keyboard
+                       the half-width/full-width key, which is in the same place */
+                    if (uVirtualKey != VK_MENU && uVirtualKey != VK_F10 && uVirtualKey != VK_OEM_3 &&
+                        uVirtualKey != VK_DBE_SBCSCHAR && uVirtualKey != VK_DBE_DBCSCHAR)
                         return 0;
                 }
 
@@ -900,6 +903,22 @@ Quit:
     return 0;
 }
 
+/* Sends messages, so the window and the thread can go away in the meantime */
+static VOID
+co_IntDestroyDefaultImeWindow(_In_ PTHREADINFO pti)
+{
+    PWND pwndIme = pti->spwndDefaultIme;
+    USER_REFERENCE_ENTRY Ref;
+
+    IntReferenceThreadInfo(pti);
+    UserRefObjectCo(pwndIme, &Ref);
+    co_UserDestroyWindow(pwndIme);
+    if (pti->spwndDefaultIme == pwndIme)
+        UserAssignmentUnlock((PVOID*)&pti->spwndDefaultIme);
+    UserDerefObjectCo(pwndIme);
+    IntDereferenceThreadInfo(pti);
+}
+
 BOOL
 NTAPI
 NtUserDisableThreadIme(_In_ DWORD dwThreadID)
@@ -931,8 +950,7 @@ Retry:
 
             if (pti->spwndDefaultIme)
             {
-                co_UserDestroyWindow(pti->spwndDefaultIme);
-                pti->spwndDefaultIme = NULL;
+                co_IntDestroyDefaultImeWindow(pti);
                 goto Retry; /* The contents of ppi->ptiList may be changed. */
             }
         }
@@ -956,8 +974,7 @@ Retry:
 
         if (pti->spwndDefaultIme)
         {
-            co_UserDestroyWindow(pti->spwndDefaultIme);
-            pti->spwndDefaultIme = NULL;
+            co_IntDestroyDefaultImeWindow(pti);
         }
     }
 

@@ -1,0 +1,51 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_MAIN DIALOGEX 0, 0, 236, 176
+STYLE DS_CENTER | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "Read Aloud"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    ICON IDI_MAIN, IDC_PICTURE, 8, 8, 20, 20
+    LTEXT "PawOS reads out what you open, choose and type. Tap Ctrl to make it quiet. You can make this window small, it keeps reading.", -1, 36, 8, 192, 28
+    LTEXT "How &fast:", -1, 8, 44, 40, 10
+    CONTROL "", IDC_SPEED, "msctls_trackbar32", TBS_NOTICKS | WS_TABSTOP, 48, 42, 180, 15
+    AUTOCHECKBOX "Also read what the &mouse points at", IDC_POINTER, 8, 66, 220, 12
+    AUTOCHECKBOX "Say each &letter I type (never passwords)", IDC_LETTERS, 8, 82, 220, 12
+    AUTOCHECKBOX "&Start by itself when I sign in", IDC_AUTOSTART, 8, 98, 220, 12
+    LTEXT "", IDC_NOVOICE, 8, 118, 220, 26
+    DEFPUSHBUTTON "&Try the voice", IDC_TRY, 104, 154, 60, 16
+    PUSHBUTTON "Turn &off", IDCANCEL, 168, 154, 60, 16
+END
+
+STRINGTABLE
+BEGIN
+    IDS_TITLE "Read Aloud"
+    IDS_HELLO "Hello! PawOS reads out loud now. Tap the control key to make me quiet."
+    IDS_NOVOICE "The voice files are missing, so nothing can be read out."
+    IDS_NOSOUND "This PC has no sound right now, so nothing can be heard. Check the speakers or headphones."
+END
+
+STRINGTABLE
+BEGIN
+    IDS_BUTTON "button"
+    IDS_CHECKED "checked"
+    IDS_NOTCHECKED "not checked"
+    IDS_CHOSEN "chosen"
+    IDS_NOTCHOSEN "not chosen"
+    IDS_EDIT "text field"
+    IDS_PASSWORD "password field"
+    IDS_LIST "list"
+    IDS_COMBO "drop-down list"
+    IDS_TAB "tab"
+    IDS_SLIDER "slider"
+    IDS_TREE_OPEN "open"
+    IDS_TREE_CLOSED "closed"
+    IDS_SUBMENU "has more"
+    IDS_GREYED "not available"
+    IDS_EMPTY "empty"
+    IDS_SPACE "space"
+    IDS_HIDDENLETTER "hidden letter"
+    IDS_NEWLINE "new line"
+    IDS_DESKTOP "Desktop"
+END

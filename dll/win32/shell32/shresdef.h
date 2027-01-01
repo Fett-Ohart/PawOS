@@ -443,6 +443,45 @@
 #define IDS_PAWTAG_MENU 0x4189
 #define IDS_PAWTAG_NONE 0x418A
 #define IDS_PAWTAG_NAMES 0x418B
+/* PawOS: the side bar and the tiles. The texts are in paw.rc, blocks of 16 of their own */
+#define IDS_PAWSIDE_DETAILS         0x4190
+#define IDS_PAWSIDE_SYSTEMTASKS     0x4191
+#define IDS_PAWSIDE_FILETASKS       0x4192
+#define IDS_PAWSIDE_BINTASKS        0x4193
+#define IDS_PAWSIDE_SEEALSO         0x4194
+#define IDS_PAWSIDE_PLACES          0x4195
+#define IDS_PAWSIDE_SYSTEMINFO      0x4196
+#define IDS_PAWSIDE_PROGRAMS        0x4197
+#define IDS_PAWSIDE_SETTING         0x4198
+#define IDS_PAWSIDE_NEWFOLDER       0x4199
+#define IDS_PAWSIDE_EMPTY           0x419A
+#define IDS_PAWSIDE_RESTORE         0x419B
+#define IDS_PAWSIDE_RESTORESOME     0x419C
+#define IDS_PAWSIDE_RESTOREALL      0x419D
+#define IDS_PAWSIDE_UPDATE          0x419E
+#define IDS_PAWSIDE_TASKMGR         0x419F
+#define IDS_PAWSIDE_RENAME          0x41A0  /* a file, a folder, several */
+#define IDS_PAWSIDE_MOVE            0x41A3
+#define IDS_PAWSIDE_COPY            0x41A6
+#define IDS_PAWSIDE_DELETE          0x41A9
+#define IDS_PAWSIDE_SELECTED        0x41AC
+#define IDS_PAWSIDE_SYSTEMFOLDER    0x41AD
+#define IDS_PAWSIDE_FREE            0x41B0
+#define IDS_PAWSIDE_TOTAL           0x41B1
+#define IDS_PAWSIDE_MODIFIED        0x41B2
+#define IDS_PAWSIDE_SIZE            0x41B3
+#define IDS_PAWSIDE_FROM            0x41B4
+#define IDS_PAWSIDE_DELETED         0x41B5
+#define IDS_PAWGROUP_FREEOF         0x41B6
+#define IDS_PAWGROUP_FILES          0x41B8  /* five groups in My Computer */
+#define IDS_PAWSIDE_FIND            0x41C4
+#define IDS_PAWSIDE_SHARED          0x41C5
+#define IDS_PAWFIND_WORDS           0x41D0  /* up to 0x41DF: file, "=", words that people may look for */
+/* PawOS: My Network Places. 16864 and 16866 also in res/rgs/mycomputer.rgs and networkplaces.rgs */
+#define IDS_PAWNET_MAP              0x41E0
+#define IDS_PAWNET_ON               0x41E1
+#define IDS_PAWNET_UNMAP            0x41E2
+#define IDS_PAWNET_FAILED           0x41E3
 
 /* Properties dialog */
 #define IDD_FILE_PROPERTIES        8

@@ -25,11 +25,13 @@ private:
     UINT m_KeyInfo;
     CAtlArray<CStringW> m_Kept;
     CAtlArray<CItem> m_Items;
+    CAtlArray<CStringW> m_Placed;
 
     void AddName(LPCWSTR Name);
     BOOL ReadOthers();
     void AddFolder(CStringW Path, CItem::KIND Kind);
-    void AddFile(CStringW Path);
+    void AddFile(CStringW Path, CItem::KIND Kind);
+    void AddPlaced();
     void AddKey(HKEY hRoot, REGSAM Sam, CStringW Path);
     void Search();
     void Remove(HWND hwnd, const CItem &Item, CStringW &Failed);
@@ -39,3 +41,6 @@ private:
 
 /* Runs an uninstaller and waits for it and for everything it starts. Many copy themselves and go on from there */
 BOOL RunUninstaller(HWND hwndOwner, const CStringW &Command);
+
+/* What pawshelf.exe noted when the program was installed. A folder has a backslash at its end */
+void ReadPlaced(LPCWSTR Key, CAtlArray<CStringW> &Placed);

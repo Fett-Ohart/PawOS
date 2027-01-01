@@ -39,6 +39,7 @@ list(APPEND SOURCE
     objects/printdrv.c
     objects/palette.c
     objects/pen.c
+    objects/rasterdoc.c
     objects/region.c
     objects/text.c
     objects/utils.c
@@ -65,3 +66,6 @@ add_importlibs(gdi32 user32 advapi32 kernel32 ntdll)
 add_pch(gdi32 include/precomp.h SOURCE)
 add_dependencies(gdi32 psdk)
 add_cd_file(TARGET gdi32 DESTINATION reactos/system32 FOR all)
+if(ARCH STREQUAL "arm64")
+    add_cd_file(TARGET gdi32 DESTINATION ${ARCH}/system32 NO_CAB FOR bootcd regtest)
+endif()

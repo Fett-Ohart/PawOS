@@ -93,6 +93,7 @@ KiInsertQueueApc(IN PKAPC Apc,
     PKGATE Gate;
     NTSTATUS Status;
     BOOLEAN RequestInterrupt = FALSE;
+    UCHAR RequestProcessor = Thread->NextProcessor;
 
     /*
      * Check if the caller wanted this APC to use the thread's environment at
@@ -105,7 +106,17 @@ KiInsertQueueApc(IN PKAPC Apc,
     }
 
     /* Get the APC State for this Index, and the mode too */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    /* Win10 removed KTHREAD::ApcStatePointer[]; the index pair maps onto the
+     * inline KAPC_STATEs via the thread's current environment: when the
+     * caller's targeted environment matches the thread's, the active
+     * ApcState is the live one; otherwise the SavedApcState carries the
+     * other side. */
+    ApcState = (Apc->ApcStateIndex == Thread->ApcStateIndex) ?
+               &Thread->ApcState : &Thread->SavedApcState;
+#else
     ApcState = Thread->ApcStatePointer[(UCHAR)Apc->ApcStateIndex];
+#endif
     ApcMode = Apc->ApcMode;
 
     /* The APC must be "inserted" already */
@@ -194,6 +205,18 @@ KiInsertQueueApc(IN PKAPC Apc,
                 /* Are we currently running? */
                 if (Thread->State == Running)
                 {
+#ifdef CONFIG_SMP
+                    for (CCHAR Cpu = 0; Cpu < KeNumberProcessors; Cpu++)
+                    {
+                        PKPRCB Prcb = KiProcessorBlock[Cpu];
+                        if ((Prcb != NULL) && (Prcb->CurrentThread == Thread))
+                        {
+                            RequestProcessor = Cpu;
+                            break;
+                        }
+                    }
+#endif
+
                     /* The thread is running, so remember to send a request */
                     RequestInterrupt = TRUE;
                 }
@@ -212,8 +235,16 @@ KiInsertQueueApc(IN PKAPC Apc,
                 }
                 else if (Thread->State == GateWait)
                 {
-                    /* Lock the thread */
+                    /* Lock the thread.
+                     * On NTDDI_WIN8+, KTHREAD::ApcQueueLock has been
+                     * consolidated into KTHREAD::ThreadLock - the caller of
+                     * KiInsertQueueApc (KeInsertQueueApc et al.) already holds
+                     * this thread's ApcLock, which IS the ThreadLock at Win8+,
+                     * so a second acquire would self-deadlock. See
+                     * KiApcLockOf() in ke_x.h. */
+#if (NTDDI_VERSION < NTDDI_WIN8)
                     KiAcquireThreadLock(Thread);
+#endif
 
                     /* Essentially do the same check as above */
                     if ((Thread->State == GateWait) &&
@@ -227,7 +258,12 @@ KiInsertQueueApc(IN PKAPC Apc,
                         DPRINT1("A thread was in a gate wait\n");
 
                         /* Get the gate */
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+                        /* GateObject removed from KTHREAD at Win7; use WaitBlockList */
+                        Gate = (PKGATE)Thread->WaitBlockList;
+#else
                         Gate = Thread->GateObject;
+#endif
 
                         /* Lock the gate */
                         KiAcquireDispatcherObject(&Gate->Header);
@@ -246,8 +282,10 @@ KiInsertQueueApc(IN PKAPC Apc,
                         KiInsertDeferredReadyList(Thread);
                     }
 
-                    /* Release the thread lock */
+                    /* Release the thread lock (only acquired pre-Win8). */
+#if (NTDDI_VERSION < NTDDI_WIN8)
                     KiReleaseThreadLock(Thread);
+#endif
                 }
             }
             else if ((Thread->State == Waiting) &&
@@ -267,7 +305,7 @@ KiInsertQueueApc(IN PKAPC Apc,
             KiReleaseDispatcherLockFromSynchLevel();
 
             /* Check if an interrupt was requested */
-            KiRequestApcInterrupt(RequestInterrupt, Thread->NextProcessor);
+            KiRequestApcInterrupt(RequestInterrupt, RequestProcessor);
         }
     }
 }
@@ -322,6 +360,16 @@ KiDeliverApc(IN KPROCESSOR_MODE DeliveryMode,
 
     /* Clear Kernel APC Pending */
     Thread->ApcState.KernelApcPending = FALSE;
+
+    /*
+     * The checks below run without the APC lock, and a processor may read the
+     * list before the store above is visible to the others. Another processor
+     * could then queue an APC and set the flag in between: we would see the
+     * list still empty, and our store would wipe out the flag. If this thread
+     * goes on to wait before the APC interrupt arrives, nothing would deliver
+     * that APC any more.
+     */
+    KeMemoryBarrier();
 
     /* Check if Special APCs are disabled */
     if (Thread->SpecialApcDisable) goto Quickie;
@@ -538,8 +586,16 @@ NTAPI
 KiMoveApcState(PKAPC_STATE OldState,
                PKAPC_STATE NewState)
 {
-    /* Restore backup of Original Environment */
-    RtlCopyMemory(NewState, OldState, KAPC_STATE_ACTUAL_LENGTH);
+    /* Restore backup of Original Environment. The process pointer is copied
+     * in one store: code at raised IRQL reads it at any time on the current
+     * thread (the profile interrupt, for its process's profile list), and a
+     * copy of the whole structure with overlapping unaligned stores, as the
+     * compiler makes of RtlCopyMemory, leaves it half old, half new in
+     * between. The list heads are repaired below. */
+    *(PKPROCESS volatile *)&NewState->Process = OldState->Process;
+    NewState->KernelApcInProgress = OldState->KernelApcInProgress;
+    NewState->KernelApcPending = OldState->KernelApcPending;
+    NewState->UserApcPending = OldState->UserApcPending;
 
     /* Repair Lists */
     RepairList(OldState->ApcListHead, NewState->ApcListHead, KernelMode);
@@ -738,6 +794,7 @@ KeInsertQueueApc(IN PKAPC Apc,
                  IN KPRIORITY PriorityBoost)
 {
     PKTHREAD Thread = Apc->Thread;
+    KPROCESSOR_MODE ApcMode = Apc->ApcMode;
     KLOCK_QUEUE_HANDLE ApcLock;
     BOOLEAN State = TRUE;
     ASSERT_APC(Apc);
@@ -763,9 +820,30 @@ KeInsertQueueApc(IN PKAPC Apc,
         KiInsertQueueApc(Apc, PriorityBoost);
     }
 
-    /* Release the APC lock and return success */
+    /* Release the APC lock */
     KiReleaseApcLockFromSynchLevel(&ApcLock);
     KiExitDispatcher(ApcLock.OldIrql);
+
+    /*
+     * A kernel APC queued to the current thread was requested through a
+     * software interrupt, which should fire as soon as the IRQL drops back
+     * below APC_LEVEL. Some hypervisors (e.g. QEMU with WHPX) do not exit
+     * when the guest lowers CR8, so that interrupt is only injected later.
+     * Callers rely on it having run by now: IoCompleteRequest writes the
+     * caller's IOSB from such an APC, and IopSynchronousCall reads it right
+     * after a non-pending IoCallDriver. Deliver it ourselves if we can.
+     * Do not touch Apc here: once delivered, its storage may be gone.
+     */
+    if (State &&
+        (ApcMode == KernelMode) &&
+        (Thread == KeGetCurrentThread()) &&
+        (KeGetCurrentIrql() == PASSIVE_LEVEL) &&
+        !(Thread->SpecialApcDisable) &&
+        (Thread->ApcState.KernelApcPending))
+    {
+        KiCheckForKernelApcDelivery();
+    }
+
     return State;
 }
 
@@ -901,7 +979,12 @@ KeRemoveQueueApc(IN PKAPC Apc)
     {
         /* Set it as non-inserted and get the APC state */
         Apc->Inserted = FALSE;
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+        ApcState = (Apc->ApcStateIndex == Thread->ApcStateIndex) ?
+                   &Thread->ApcState : &Thread->SavedApcState;
+#else
         ApcState = Thread->ApcStatePointer[(UCHAR)Apc->ApcStateIndex];
+#endif
 
         /* Acquire the dispatcher lock and remove it from the list */
         KiAcquireDispatcherLockAtSynchLevel();

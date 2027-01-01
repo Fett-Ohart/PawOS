@@ -1,5 +1,5 @@
 
-remove_definitions(-D_WIN32_WINNT=0x502 -DWINVER=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT} -DWINVER=${REACTOS_TARGET_NT})
 add_definitions(
     -D__WINESRC__
     -D__ROS_LONG64__
@@ -15,6 +15,7 @@ list(APPEND SOURCE
     avimux.c
     capturegraph.c
     filewriter.c
+    pawcam.c
     qcap_main.c
     smartteefilter.c
     v4l.c
@@ -27,7 +28,7 @@ add_library(qcap MODULE
 add_idl_reg_scripts(qcap registry qcap_classes.idl)
 
 set_module_type(qcap win32dll)
-target_link_libraries(qcap wine wine_dll_canunload strmbase strmiids uuid oldnames)
+target_link_libraries(qcap pawcamlib wine wine_dll_canunload strmbase strmiids uuid oldnames)
 add_delay_importlibs(qcap msvfw32)
 add_importlibs(qcap
     ole32 oleaut32 winmm user32 gdi32 advapi32

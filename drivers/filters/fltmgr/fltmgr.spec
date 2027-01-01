@@ -7,6 +7,7 @@
  @ stdcall FltGetDiskDeviceObject(ptr ptr)
  @ stdcall FltGetVolumeProperties(ptr ptr long ptr)
  @ stdcall FltObjectDereference(ptr)
+@ stdcall FltGetFilterFromName(ptr ptr)
  @ stdcall FltSendMessage(ptr ptr ptr long ptr ptr ptr)
  @ stdcall FltEnumerateVolumes(ptr ptr long ptr)
  @ stdcall FltGetFileNameInformationUnsafe(ptr ptr long ptr)
@@ -22,4 +23,4 @@
  @ stdcall FltAttachVolume(ptr ptr ptr ptr)
  @ stdcall FltGetDestinationFileNameInformation(ptr ptr ptr ptr long long ptr)
  @ stdcall FltReleaseFileNameInformation(ptr)
-
+ @ stdcall FltParseFileName(ptr ptr ptr ptr)

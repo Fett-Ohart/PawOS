@@ -738,7 +738,14 @@ void msvcrt_init_io(void)
     count = min(count, MSVCRT_MAX_FILES);
     for (i = 0; i < count; i++)
     {
+#ifdef __REACTOS__
+      /* Don't ask a pipe for its type: when another process is reading from it
+         that waits until the read ends, and we would never get started. */
+      if ((*wxflag_ptr & WX_OPEN) &&
+          ((*wxflag_ptr & WX_PIPE) || GetFileType(*handle_ptr) != FILE_TYPE_UNKNOWN))
+#else
       if ((*wxflag_ptr & WX_OPEN) && GetFileType(*handle_ptr) != FILE_TYPE_UNKNOWN)
+#endif
       {
         fdinfo = get_ioinfo_alloc_fd(i);
         if(fdinfo != &MSVCRT___badioinfo)
@@ -3224,7 +3231,7 @@ int CDECL _stat(const char* path, struct _stat * buf)
   return ret;
 }
 
-#if _MSVCR_VER >= 80
+#if 1 /* _MSVCR_VER >= 80, enabled as UCRT host */
 
 /*********************************************************************
  *  _stat32 (MSVCR80.@)
@@ -5375,12 +5382,14 @@ int CDECL vfwprintf_s(FILE* file, const wchar_t *format, va_list valist)
     return _vfwprintf_s_l(file, format, NULL, valist);
 }
 
-#if _MSVCR_VER >= 140
+/* ReactOS: msvcrt is the UCRT apiset host (see sdk/lib/apisets/update.py),
+ * so these __stdio_common_v* entry points must be available unconditionally
+ * rather than only on _MSVCR_VER>=140 builds. */
 
 /*********************************************************************
  *              __stdio_common_vfprintf (UCRTBASE.@)
  */
-int CDECL _stdio_common_vfprintf(unsigned __int64 options, FILE *file, const char *format,
+int CDECL __stdio_common_vfprintf(unsigned __int64 options, FILE *file, const char *format,
                                         _locale_t locale, va_list valist)
 {
     if (options & ~UCRTBASE_PRINTF_MASK)
@@ -5455,7 +5464,7 @@ int CDECL __stdio_common_vfwprintf_s(unsigned __int64 options, FILE *file, const
             file, format, locale, valist);
 }
 
-#endif /* _MSVCR_VER >= 140 */
+/* end of __stdio_common_v* UCRT block */
 
 /*********************************************************************
  *    _vfprintf_l (MSVCRT.@)

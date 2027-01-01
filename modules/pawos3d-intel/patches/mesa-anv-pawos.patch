@@ -1,0 +1,641 @@
+Mesa 26.3.2, Intel's Vulkan driver (ANV) for PawOS. It talks to Linux's i915 or xe in the graft (drivers/graft)
+through libdrm + modules/pawos3d/pawdrm. Apply after the two patches of modules/pawos3d/patches, with patch -p1.
+The first part gives the option "amd-pawos" the name "pawos", because it isn't only for AMD any more.
+--- a/meson.build
++++ b/meson.build
+@@ -780,7 +780,7 @@
+   },
+   'amdgpu': {
+     'version': '2.4.133',
+-    'enabled': (with_amd_vk and (not with_platform_windows or get_option('amd-pawos'))) or with_gallium_radeonsi,
++    'enabled': (with_amd_vk and (not with_platform_windows or get_option('pawos'))) or with_gallium_radeonsi,
+   },
+ }
+ 
+@@ -800,12 +800,12 @@
+ allow_fallback_for_libdrm = get_option('allow-fallback-for').contains('libdrm')
+ 
+ with_gallium_drisw_kms = false
+-# PawOS: Linux's own amdgpu driver behind a door, reached through a libdrm built for Windows
+-with_amd_pawos = host_machine.system() == 'windows' and with_amd_vk and get_option('amd-pawos')
+-if with_amd_pawos
+-  pre_args += '-DAMD_PAWOS'
++# PawOS: Linux's own graphics drivers behind a door, reached through a libdrm built for Windows
++with_pawos = host_machine.system() == 'windows' and (with_amd_vk or with_intel_vk) and get_option('pawos')
++if with_pawos
++  pre_args += '-DMESA_PAWOS'
+ endif
+-if system_has_kms_drm or with_amd_pawos
++if system_has_kms_drm or with_pawos
+   dep_libdrm = dependency(
+     'libdrm', version : '>=' + _drm_ver,
+     required : with_dri2 or with_dri or with_gbm,
+--- a/meson.options
++++ b/meson.options
+@@ -925,8 +925,8 @@
+ )
+ 
+ option(
+-  'amd-pawos',
++  'pawos',
+   type : 'boolean',
+   value : false,
+-  description : 'Build RADV for PawOS, with a Windows libdrm that talks to a grafted amdgpu'
++  description : 'Build RADV or ANV for PawOS, with a Windows libdrm that talks to a grafted Linux driver'
+ )
+--- a/src/amd/common/ac_gpu_info.c
++++ b/src/amd/common/ac_gpu_info.c
+@@ -31,7 +31,7 @@
+ #define ASICREV_IS_MI200(r)      ASICREV_IS(r, MI200)
+ #define ASICREV_IS_GFX940(r)     ASICREV_IS(r, GFX940)
+ 
+-#if defined(_WIN32) && !defined(AMD_PAWOS)
++#if defined(_WIN32) && !defined(MESA_PAWOS)
+ static int drmGetCap(int fd, uint64_t capability, uint64_t *value)
+ {
+    return -EINVAL;
+--- a/src/amd/common/ac_linux_drm.h
++++ b/src/amd/common/ac_linux_drm.h
+@@ -9,7 +9,7 @@
+ #include <stdbool.h>
+ #include <stdint.h>
+ 
+-#if !defined(_WIN32) || defined(AMD_PAWOS)
++#if !defined(_WIN32) || defined(MESA_PAWOS)
+ #include "drm-uapi/amdgpu_drm.h"
+ #include "amdgpu.h"
+ #else
+@@ -325,7 +325,7 @@
+ #endif
+ 
+ /* All functions are static inline stubs on Windows. */
+-#if defined(_WIN32) && !defined(AMD_PAWOS)
++#if defined(_WIN32) && !defined(MESA_PAWOS)
+ #define __U_STUB__
+ #endif
+ #include "util/u_stub.h"
+@@ -336,7 +336,7 @@
+ struct radeon_info;
+ 
+ typedef union ac_drm_bo {
+-#if defined(_WIN32) && !defined(AMD_PAWOS)
++#if defined(_WIN32) && !defined(MESA_PAWOS)
+    void *abo;
+ #else
+    amdgpu_bo_handle abo;
+--- a/src/amd/common/meson.build
++++ b/src/amd/common/meson.build
+@@ -203,7 +203,7 @@
+   )
+ endif
+ 
+-if not with_platform_windows or with_amd_pawos
++if not with_platform_windows or with_pawos
+   amd_common_files += files(
+     'ac_linux_drm.c',
+   )
+--- a/src/amd/vulkan/meson.build
++++ b/src/amd/vulkan/meson.build
+@@ -218,7 +218,7 @@
+   'radv_wsi.h',
+ )
+ 
+-if not with_platform_windows or with_amd_pawos
++if not with_platform_windows or with_pawos
+   libradv_files += files(
+     'winsys/amdgpu/radv_amdgpu_bo.c',
+     'winsys/amdgpu/radv_amdgpu_bo.h',
+--- a/src/amd/vulkan/radv_device.c
++++ b/src/amd/vulkan/radv_device.c
+@@ -26,7 +26,7 @@
+ #include "util/macros.h"
+ #include "util/u_debug.h"
+ #include "radv_cs.h"
+-#ifdef AMD_PAWOS
++#ifdef MESA_PAWOS
+ #include <sys/ioctl.h>
+ #endif
+ #include "radv_device.h"
+@@ -37,7 +37,7 @@
+ #include "vk_common_entrypoints.h"
+ #include "vk_pipeline_cache.h"
+ #include "vk_util.h"
+-#if !defined(_WIN32) || defined(AMD_PAWOS)
++#if !defined(_WIN32) || defined(MESA_PAWOS)
+ #include "winsys/amdgpu/radv_amdgpu_winsys_public.h"
+ #endif
+ #include "util/mesa-blake3.h"
+@@ -1345,7 +1345,7 @@
+ static VkResult
+ radv_create_winsys(struct radv_device *device)
+ {
+-#if defined(_WIN32) && !defined(AMD_PAWOS)
++#if defined(_WIN32) && !defined(MESA_PAWOS)
+    return VK_ERROR_INCOMPATIBLE_DRIVER;
+ #else
+    const struct radv_physical_device *pdev = radv_device_physical(device);
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -34,7 +34,7 @@
+ #include "radv_video.h"
+ #include "radv_wsi.h"
+ 
+-#if defined(_WIN32) && !defined(AMD_PAWOS)
++#if defined(_WIN32) && !defined(MESA_PAWOS)
+ typedef void *drmDevicePtr;
+ #else
+ #include "drm-uapi/amdgpu_drm.h"
+@@ -47,7 +47,7 @@
+ #include <llvm-c/TargetMachine.h>
+ #endif
+ 
+-#if defined(_WIN32) && !defined(AMD_PAWOS)
++#if defined(_WIN32) && !defined(MESA_PAWOS)
+ #define RADV_SUPPORT_CALIBRATED_TIMESTAMPS 0
+ #else
+ #define RADV_SUPPORT_CALIBRATED_TIMESTAMPS 1
+@@ -750,7 +750,7 @@
+       .KHR_pipeline_executable_properties = true,
+       .KHR_pipeline_library = true,
+ #ifdef RADV_USE_WSI_PLATFORM
+-#ifndef AMD_PAWOS /* the window side for Windows can't wait for a picture */
++#ifndef MESA_PAWOS /* the window side for Windows can't wait for a picture */
+       .KHR_present_id = true,
+       .KHR_present_id2 = true,
+       .KHR_present_wait = pdev->info.has_timeline_syncobj,
+@@ -2141,7 +2141,7 @@
+           */
+          pdev->info.family != CHIP_NAVI21 && pdev->info.family != CHIP_NAVI22 && pdev->info.family != CHIP_VANGOGH,
+ 
+-#if !defined(_WIN32) || defined(AMD_PAWOS)
++#if !defined(_WIN32) || defined(MESA_PAWOS)
+       /* VK_EXT_pci_bus_info */
+       .pciDomain = pdev->bus_info.domain,
+       .pciBus = pdev->bus_info.bus,
+@@ -2540,7 +2540,7 @@
+    if (pdev->wsi_syncobj_fd != -1)
+       close(pdev->wsi_syncobj_fd);
+    simple_mtx_destroy(&pdev->drm_device_mtx);
+-#if !defined(_WIN32) || defined(AMD_PAWOS)
++#if !defined(_WIN32) || defined(MESA_PAWOS)
+    if (pdev->drm_device)
+       ac_drm_device_deinitialize(pdev->drm_device);
+ #endif
+@@ -2601,7 +2601,7 @@
+ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm_device,
+                                 struct radv_physical_device **pdev_out)
+ {
+-#if defined(_WIN32) && !defined(AMD_PAWOS)
++#if defined(_WIN32) && !defined(MESA_PAWOS)
+    assert(drm_device == NULL);
+    return VK_ERROR_INCOMPATIBLE_DRIVER;
+ #else
+@@ -2870,14 +2870,14 @@
+    radv_physical_device_get_supported_extensions(pdev, &pdev->vk.supported_extensions);
+    radv_physical_device_get_features(pdev, &pdev->vk.supported_features);
+ 
+-#ifndef AMD_PAWOS
++#ifndef MESA_PAWOS
+    struct stat primary_stat = {0}, render_stat = {0};
+ #endif
+ 
+    pdev->available_nodes = drm_device->available_nodes;
+    pdev->bus_info = *drm_device->businfo.pci;
+ 
+-#ifdef AMD_PAWOS
++#ifdef MESA_PAWOS
+    /* No device numbers there: the N of \\\\.\\PawCardN stands in for them */
+    pdev->primary_devid = pdev->render_devid = atoi(drm_device->nodes[DRM_NODE_RENDER] + strlen("\\\\.\\PawCard"));
+ #else
+@@ -2970,7 +2970,7 @@
+ VkResult
+ create_drm_physical_device(struct vk_instance *vk_instance, struct _drmDevice *device, struct vk_physical_device **out)
+ {
+-#if !defined(_WIN32) || defined(AMD_PAWOS)
++#if !defined(_WIN32) || defined(MESA_PAWOS)
+    bool supported_device = false;
+ 
+    if (!(device->available_nodes & (1 << DRM_NODE_RENDER)))
+@@ -3216,7 +3216,7 @@
+    }
+ }
+ 
+-#if defined(_WIN32) && !defined(AMD_PAWOS)
++#if defined(_WIN32) && !defined(MESA_PAWOS)
+ struct radeon_winsys_heap_info {
+    uint64_t allocated_vram;
+    uint64_t vram_usage;
+--- a/src/amd/vulkan/radv_physical_device.h
++++ b/src/amd/vulkan/radv_physical_device.h
+@@ -29,7 +29,7 @@
+ #include "vk_sync.h"
+ #include "vk_sync_timeline.h"
+ 
+-#if !defined(_WIN32) || defined(AMD_PAWOS)
++#if !defined(_WIN32) || defined(MESA_PAWOS)
+ #include <xf86drm.h>
+ #endif
+ 
+@@ -159,7 +159,7 @@
+    /* Bitmask of memory types that are device coherent. */
+    uint32_t memory_types_device_coherent;
+ 
+-#if !defined(_WIN32) || defined(AMD_PAWOS)
++#if !defined(_WIN32) || defined(MESA_PAWOS)
+    int available_nodes;
+    drmPciBusInfo bus_info;
+ 
+--- a/src/amd/vulkan/radv_wsi.c
++++ b/src/amd/vulkan/radv_wsi.c
+@@ -98,7 +98,7 @@
+    VkResult result =
+       wsi_device_init(&pdev->wsi_device, radv_physical_device_to_handle(pdev), radv_wsi_proc_addr, &instance->vk.alloc,
+                       pdev->wsi_master_fd, &pdev->drirc.options, &(struct wsi_device_options){
+-#ifdef AMD_PAWOS
++#ifdef MESA_PAWOS
+                          .sw_device = true, /* pictures reach the window through GDI, for now */
+ #endif
+                       });
+--- a/src/intel/compiler/brw/brw_opt_combine_constants.cpp
++++ b/src/intel/compiler/brw/brw_opt_combine_constants.cpp
+@@ -307,7 +307,7 @@
+          ret.f64 = fabs(v.f64);
+       else {
+          if (sizeof(v.i64) == sizeof(long int)) {
+-            ret.i64 = labs((long int) v.i64);
++            ret.i64 = llabs(v.i64);
+          } else {
+             assert(sizeof(v.i64) == sizeof(long long int));
+             ret.i64 = llabs((long long int) v.i64);
+--- a/src/intel/vulkan/anv_allocator.c
++++ b/src/intel/vulkan/anv_allocator.c
+@@ -26,6 +26,9 @@
+ #include <limits.h>
+ #include <assert.h>
+ #include <sys/mman.h>
++#ifdef MESA_PAWOS
++#include <windows.h>
++#endif
+ 
+ #include "anv_private.h"
+ #include "anv_slab_bo.h"
+@@ -132,9 +135,17 @@
+     * with pages until we either map and fault on one of them or we use
+     * userptr and send a chunk of it off to the GPU.
+     */
++#ifdef MESA_PAWOS
++   /* Windows can fill a reserved stretch of addresses bit by bit, so the table never moves */
++   table->fd = -1;
++   table->map = VirtualAlloc(NULL, BLOCK_POOL_MEMFD_SIZE, MEM_RESERVE, PAGE_NOACCESS);
++   if (!table->map)
++      return vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
++#else
+    table->fd = os_create_anonymous_file(BLOCK_POOL_MEMFD_SIZE, "state table");
+    if (table->fd == -1)
+       return vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
++#endif
+ 
+    if (!u_vector_init(&table->cleanups, 8,
+                       sizeof(struct anv_state_table_cleanup))) {
+@@ -156,7 +167,11 @@
+  fail_cleanups:
+    u_vector_finish(&table->cleanups);
+  fail_fd:
++#ifdef MESA_PAWOS
++   VirtualFree(table->map, 0, MEM_RELEASE);
++#else
+    close(table->fd);
++#endif
+ 
+    return result;
+ }
+@@ -164,6 +179,13 @@
+ static VkResult
+ anv_state_table_expand_range(struct anv_state_table *table, uint32_t size)
+ {
++#ifdef MESA_PAWOS
++   if (size > BLOCK_POOL_MEMFD_SIZE ||
++       !VirtualAlloc(table->map, size, MEM_COMMIT, PAGE_READWRITE))
++      return vk_error(table->device, VK_ERROR_OUT_OF_HOST_MEMORY);
++   table->size = size;
++   return VK_SUCCESS;
++#else
+    void *map;
+    struct anv_state_table_cleanup *cleanup;
+ 
+@@ -200,6 +222,7 @@
+    table->size = size;
+ 
+    return VK_SUCCESS;
++#endif
+ }
+ 
+ static VkResult
+@@ -249,7 +272,11 @@
+ 
+    u_vector_finish(&table->cleanups);
+ 
++#ifdef MESA_PAWOS
++   VirtualFree(table->map, 0, MEM_RELEASE);
++#else
+    close(table->fd);
++#endif
+ }
+ 
+ VkResult
+--- a/src/intel/vulkan/anv_api_version.h
++++ b/src/intel/vulkan/anv_api_version.h
+@@ -7,7 +7,7 @@
+ #if defined(VK_USE_PLATFORM_WAYLAND_KHR) ||     \
+     defined(VK_USE_PLATFORM_XCB_KHR) || \
+     defined(VK_USE_PLATFORM_XLIB_KHR) || \
+-    defined(VK_USE_PLATFORM_DISPLAY_KHR)
++    defined(VK_USE_PLATFORM_DISPLAY_KHR) || defined(VK_USE_PLATFORM_WIN32_KHR)
+ #define ANV_USE_WSI_PLATFORM
+ #endif
+ 
+--- a/src/intel/vulkan/anv_instance.c
++++ b/src/intel/vulkan/anv_instance.c
+@@ -54,6 +54,9 @@
+    .EXT_surface_maintenance1                 = true,
+    .EXT_swapchain_colorspace                 = true,
+ #endif
++#ifdef VK_USE_PLATFORM_WIN32_KHR
++   .KHR_win32_surface                        = true,
++#endif
+ #ifdef VK_USE_PLATFORM_WAYLAND_KHR
+    .KHR_wayland_surface                      = true,
+ #endif
+--- a/src/intel/vulkan/anv_physical_device.c
++++ b/src/intel/vulkan/anv_physical_device.c
+@@ -444,7 +444,7 @@
+       .KHR_pipeline_binary                   = true,
+       .KHR_pipeline_executable_properties    = true,
+       .KHR_pipeline_library                  = true,
+-#ifdef ANV_USE_WSI_PLATFORM
++#if defined(ANV_USE_WSI_PLATFORM) && !defined(MESA_PAWOS) /* the window side for Windows can't wait for a picture */
+       .KHR_present_id                        = true,
+       .KHR_present_id2                       = true,
+       .KHR_present_wait                      = true,
+@@ -581,7 +581,9 @@
+       .EXT_legacy_vertex_attributes          = true,
+       .EXT_line_rasterization                = true,
+       .EXT_load_store_op_none                = true,
++#ifndef MESA_PAWOS /* the door chooses the address */
+       .EXT_map_memory_placed                 = device->info.has_mmap_offset,
++#endif
+       /* Enable the extension only if we have support on both the local &
+        * system memory
+        */
+@@ -601,7 +603,7 @@
+       .EXT_pipeline_protected_access         = device->has_protected_contexts,
+       .EXT_pipeline_robustness               = true,
+       .EXT_post_depth_coverage               = true,
+-#ifdef ANV_USE_WSI_PLATFORM
++#if defined(ANV_USE_WSI_PLATFORM) && !defined(MESA_PAWOS) /* the window side for Windows can't wait for a picture */
+       .EXT_present_timing                    = device->has_reg_timestamp,
+ #endif
+       .EXT_primitive_topology_list_restart   = true,
+@@ -642,7 +644,7 @@
+       .AMD_buffer_marker                     = true,
+       .AMD_texture_gather_bias_lod           = device->info.ver >= 20,
+       .GOOGLE_decorate_string                = true,
+-#ifdef ANV_USE_WSI_PLATFORM
++#if defined(ANV_USE_WSI_PLATFORM) && !defined(MESA_PAWOS) /* the window side for Windows can't wait for a picture */
+       .GOOGLE_display_timing = wsi_instance_supports_google_display_timing(&device->instance->vk,
+                                                                            &device->drirc.options),
+ #endif
+@@ -1103,7 +1105,7 @@
+       /* VK_EXT_depth_clip_control */
+       .depthClipControl = true,
+ 
+-#ifdef ANV_USE_WSI_PLATFORM
++#if defined(ANV_USE_WSI_PLATFORM) && !defined(MESA_PAWOS) /* the window side for Windows can't wait for a picture */
+       /* VK_KHR_present_id */
+       .presentId = true,
+ 
+@@ -1243,7 +1245,7 @@
+       /* VK_KHR_maintenance9 */
+       .maintenance9 = true,
+ 
+-#ifdef ANV_USE_WSI_PLATFORM
++#if defined(ANV_USE_WSI_PLATFORM) && !defined(MESA_PAWOS) /* the window side for Windows can't wait for a picture */
+       /* VK_KHR_present_id2 */
+       .presentId2 = true,
+ 
+@@ -1270,7 +1272,7 @@
+       .indirectMemoryCopy = true,
+       .indirectMemoryToImageCopy = pdevice->info.verx10 >= 125,
+ 
+-#ifdef ANV_USE_WSI_PLATFORM
++#if defined(ANV_USE_WSI_PLATFORM) && !defined(MESA_PAWOS) /* the window side for Windows can't wait for a picture */
+       /* VK_EXT_present_timing */
+       .presentTiming = true,
+       .presentAtRelativeTime = true,
+@@ -3297,6 +3299,12 @@
+    anv_physical_device_init_perf(device, fd);
+ 
+    /* Gather major/minor before WSI. */
++#ifdef MESA_PAWOS
++   /* No device numbers there: the N of \\\\.\\PawCardN stands in for them */
++   device->has_master = device->has_local = true;
++   device->master_major = device->local_major = 226;
++   device->master_minor = device->local_minor = atoi(path + strlen("\\\\.\\PawCard"));
++#else
+    struct stat st;
+ 
+    if (stat(primary_path, &st) == 0) {
+@@ -3318,6 +3326,7 @@
+       device->local_major = 0;
+       device->local_minor = 0;
+    }
++#endif
+ 
+    device->has_small_bar = anv_physical_device_has_vram(device) &&
+                            device->vram_non_mappable.size != 0;
+--- a/src/intel/vulkan/anv_wsi.c
++++ b/src/intel/vulkan/anv_wsi.c
+@@ -50,14 +50,18 @@
+                             physical_device->master_fd,
+                             &physical_device->drirc.options,
+                             &(struct wsi_device_options){
+-                               .sw_device = false,
++                               #ifdef MESA_PAWOS
++                               .sw_device = true, /* pictures reach the window through GDI, for now */
++#endif
+                                .emulate_24as32 = true,
+                             });
+    if (result != VK_SUCCESS)
+       return result;
+ 
+    struct wsi_device *wsi_device = &physical_device->wsi_device;
++#ifndef MESA_PAWOS
+    wsi_device->supports_modifiers = true;
++#endif
+    /* Only allow protected content on display */
+    for (uint32_t i = 0; i < ARRAY_SIZE(wsi_device->supports_protected); i++) {
+       wsi_device->supports_protected[i] =
+--- a/src/intel/vulkan/i915/anv_kmd_backend.c
++++ b/src/intel/vulkan/i915/anv_kmd_backend.c
+@@ -305,7 +305,7 @@
+ i915_gem_create_userptr(struct anv_device *device, void *mem, uint64_t size)
+ {
+    struct drm_i915_gem_userptr userptr = {
+-      .user_ptr = (__u64)((unsigned long) mem),
++      .user_ptr = (uintptr_t) mem,
+       .user_size = size,
+       .flags = 0,
+    };
+--- a/src/util/os_drm.h
++++ b/src/util/os_drm.h
+@@ -10,7 +10,7 @@
+ #ifndef OS_DRM_H
+ #define OS_DRM_H
+ 
+-#if defined(_WIN32) && !defined(AMD_PAWOS)
++#if defined(_WIN32) && !defined(MESA_PAWOS)
+ #error "Windows shouldn't include this."
+ #endif
+ 
+--- a/src/util/os_mman.h
++++ b/src/util/os_mman.h
+@@ -40,7 +40,7 @@
+ 
+ #include "util/detect_os.h"
+ 
+-#if DETECT_OS_POSIX
++#if DETECT_OS_POSIX || defined(MESA_PAWOS)
+ #  include <sys/mman.h>
+ #else
+ #  error Unsupported OS
+--- a/src/util/u_queue.c
++++ b/src/util/u_queue.c
+@@ -25,6 +25,9 @@
+  */
+ 
+ #include "u_queue.h"
++#ifdef MESA_PAWOS
++#include <windows.h>
++#endif
+ 
+ #include "c11/threads.h"
+ #include "perf/u_perfetto.h"
+@@ -67,6 +70,14 @@
+ {
+    struct util_queue *iter;
+ 
++#ifdef MESA_PAWOS
++   /* In a DLL this runs when Windows has already ended all other threads: nobody is left to wait for */
++   BOOLEAN (NTAPI *ending)(void) =
++      (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlDllShutdownInProgress");
++   if (ending && ending())
++      return;
++#endif
++
+    mtx_lock(&exit_mutex);
+    /* Wait for all queues to assert idle. */
+    LIST_FOR_EACH_ENTRY(iter, &queue_list, head) {
+--- a/src/vulkan/runtime/vk_image.c
++++ b/src/vulkan/runtime/vk_image.c
+@@ -23,7 +23,7 @@
+ 
+ #include "vk_image.h"
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || defined(MESA_PAWOS)
+ #include <drm-uapi/drm_fourcc.h>
+ #endif
+ 
+@@ -111,7 +111,7 @@
+       vk_find_struct_const(pCreateInfo->pNext, WSI_IMAGE_CREATE_INFO_MESA);
+    image->wsi_legacy_scanout = wsi_info && wsi_info->scanout;
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || defined(MESA_PAWOS)
+    image->drm_format_mod = ((1ULL << 56) - 1) /* DRM_FORMAT_MOD_INVALID */;
+ #endif
+ 
+@@ -196,7 +196,7 @@
+    vk_object_free(device, alloc, image);
+ }
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || defined(MESA_PAWOS)
+ VKAPI_ATTR VkResult VKAPI_CALL
+ vk_common_GetImageDrmFormatModifierPropertiesEXT(UNUSED VkDevice device,
+                                                  VkImage _image,
+--- a/src/vulkan/runtime/vk_image.h
++++ b/src/vulkan/runtime/vk_image.h
+@@ -80,7 +80,7 @@
+    /* wsi_image_create_info::scanout */
+    bool wsi_legacy_scanout;
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || defined(MESA_PAWOS)
+    /* VK_EXT_drm_format_modifier
+     *
+     * Initialized by vk_image_create/init() to DRM_FORMAT_MOD_INVALID.  It's
+--- a/src/vulkan/wsi/meson.build
++++ b/src/vulkan/wsi/meson.build
+@@ -5,7 +5,7 @@
+ links_vulkan_wsi = []
+ platform_deps = []
+ 
+-if dep_libdrm.found() and not with_amd_pawos
++if dep_libdrm.found() and not with_pawos
+   files_vulkan_wsi += files('wsi_common_drm.c')
+ endif
+ 
+@@ -63,8 +63,8 @@
+     idep_vulkan_runtime_headers, idep_xmlconfig, idep_mesautil, platform_deps,
+     idep_blake3
+   ],
+-  c_args : with_amd_pawos ? ['-UHAVE_LIBDRM'] : [],
+-  cpp_args : with_amd_pawos ? ['-UHAVE_LIBDRM'] : [],
++  c_args : with_pawos ? ['-UHAVE_LIBDRM'] : [],
++  cpp_args : with_pawos ? ['-UHAVE_LIBDRM'] : [],
+   link_with: links_vulkan_wsi,
+   gnu_symbol_visibility : 'hidden',
+   build_by_default : false,
+--- a/src/intel/vulkan/meson.build
++++ b/src/intel/vulkan/meson.build
+@@ -324,6 +324,7 @@
+     idep_intel_compiler_jay,
+   ],
+   c_args : anv_flags,
++  vs_module_defs : with_platform_windows ? vulkan_api_def : [],
+   gnu_symbol_visibility : 'hidden',
+   link_args : [vulkan_icd_link_args, ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections],
+   link_depends : vulkan_icd_link_depends,
+--- a/src/intel/vulkan/anv_allocator.c
++++ b/src/intel/vulkan/anv_allocator.c
+@@ -122,6 +122,11 @@
+ static VkResult
+ anv_state_table_expand_range(struct anv_state_table *table, uint32_t size);
+ 
++#ifdef MESA_PAWOS
++/* 32-bit programs have 2 or 4 GB of addresses for everything, and there are a dozen tables: half a million entries each */
++#define STATE_TABLE_RESERVE (sizeof(void *) == 8 ? BLOCK_POOL_MEMFD_SIZE : 16u << 20)
++#endif
++
+ VkResult
+ anv_state_table_init(struct anv_state_table *table,
+                     struct anv_device *device,
+@@ -138,7 +143,7 @@
+ #ifdef MESA_PAWOS
+    /* Windows can fill a reserved stretch of addresses bit by bit, so the table never moves */
+    table->fd = -1;
+-   table->map = VirtualAlloc(NULL, BLOCK_POOL_MEMFD_SIZE, MEM_RESERVE, PAGE_NOACCESS);
++   table->map = VirtualAlloc(NULL, STATE_TABLE_RESERVE, MEM_RESERVE, PAGE_NOACCESS);
+    if (!table->map)
+       return vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
+ #else
+@@ -180,7 +185,7 @@
+ anv_state_table_expand_range(struct anv_state_table *table, uint32_t size)
+ {
+ #ifdef MESA_PAWOS
+-   if (size > BLOCK_POOL_MEMFD_SIZE ||
++   if (size > STATE_TABLE_RESERVE ||
+        !VirtualAlloc(table->map, size, MEM_COMMIT, PAGE_READWRITE))
+       return vk_error(table->device, VK_ERROR_OUT_OF_HOST_MEMORY);
+    table->size = size;

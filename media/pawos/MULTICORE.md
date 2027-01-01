@@ -1,0 +1,45 @@
+# Several processor cores in 64-bit PawOS
+
+64-bit ReactOS only ever starts one processor core. This branch starts all of them.
+
+**All cores are the default here**: the disc starts the multiprocessor kernel (`ntkrnlmp.exe`, `halmp.dll`), and Setup installs
+it too. On a PC with one core it works the same.
+
+## Where the code comes from
+
+Most of it is by **Kreijstal** (github.com/Kreijstal/reactos, GPL), with parts by Justin Miller and Ahmed ARIF, on top of the
+ReactOS project's work. Each of their commits is here with its author's name and the line "(cherry picked from commit ...)".
+
+- Everything up to their commit 4b3b494356a (November 6, 2026) could come along. Newer ones came only after we read them.
+- Left out, because their text or code describes how Windows does it inside: 835fab509, 4125de679, 6802b6b92, 10a5172e9,
+  c7726ca54, 9025521c5, 7fbe19eec, e80b637cd, 672b8a017, 5c06b1dbadf. **Don't bring these in with a later merge.**
+- Written by us instead: holding the CMOS lock while the clock interrupt is acknowledged, a bigger pool of bounce buffers.
+- Our own fixes, useful to anyone with this code:
+  - turn the processor caches on in the cores we start (`hal/halx86/smp/amd64`, `apentry.S`)
+  - lock the right BCB when two cores pin the same cached data (`ntoskrnl/cc/pin.c`)
+  - count the extra page of unaligned disk transfers above 4 GB (`dma.c`, `pciidex/pdo.c`)
+  - read the whole processor table when it crosses a page (`halacpi.c`): only 7 of 12 cores were found
+  - use more than 8 GB of memory (FreeLoader's `mm.h`), and start with more than 21 GB (`mm/amd64/init.c`)
+  - show the right amount of memory above 4 GB (`kernel32`), and one graph per core in Task Manager
+
+## Tested
+
+In QEMU without hardware acceleration, live disc, 60 seconds of our stress test (threads, memory, files, registry, starting
+programs) with zero failures: 1, 2, 4 (6 GB), 8 and 12 cores (16 GB). 32 cores with 32 GB start too.
+
+**Known problem:** the desktop program (explorer) crashed in 2 of about 20 starts with 8 or more cores, while the desktop was
+still starting. Not understood yet.
+
+## What drivers can count on
+
+- `KeSetTargetProcessorDpc`, `KeSetSystemAffinityThread` and `KeIpiGenericCall` are there and used by the kernel itself.
+- **All device interrupts go to core 0.** The work they start can run on any core.
+- **The clocks of the cores are not lined up.** `KeQueryPerformanceCounter` can disagree between cores on a real PC whose
+  cores started at different times. In a virtual machine they agree.
+- One group of at most 64 cores.
+
+## Not done yet
+
+- A real PC. Everything so far ran in QEMU, without hardware acceleration.
+- Lining up the core clocks (above), spreading device interrupts over the cores, putting cores to sleep to save power.
+- USB storage, USB and older network drivers have locking fixes in Kreijstal's tree that don't fit ours yet.

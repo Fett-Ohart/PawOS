@@ -1,0 +1,13 @@
+[Section]
+Name = Mozilla Thunderbird
+Version = 153.9.0 ESR
+License = MPL
+Description = E-mail and calendar in one place, for any mail provider.
+Category = 5
+URLSite = https://www.thunderbird.net/
+Icon = thunderbird.ico
+
+[Section.amd64]
+URLDownload = https://download-installer.cdn.mozilla.net/pub/thunderbird/releases/153.9.0esr/win64/en-US/Thunderbird%20Setup%20153.9.0esr.exe
+SHA1 = c14832d22e98a6b367d4b3c57c606e81245d035d
+SizeBytes = 82796536

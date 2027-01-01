@@ -19,11 +19,17 @@ IDI_LOCKICON ICON "resources/115.ico"
 
 /* Bitmaps */
 IDI_ROSLOGO_FLAG BITMAP "resources/reactos_flag.bmp"
+23002 BITMAP "resources/reactos_flagx3.bmp" /* IDI_ROSLOGO_FLAG at 300% */
 IDI_DLG_BG BITMAP "resources/dlg_bg.bmp"
+23003 BITMAP "resources/dlg_bgx3.bmp" /* IDI_DLG_BG at 300% */
 IDB_IMAGE_STRIP BITMAP "resources/image_strip.bmp"
+IDB_WELCOME_USER BITMAP "../../../base/shell/explorer/res/bmp/pawuser.bmp"
+23004 BITMAP "resources/image_stripx3.bmp" /* IDB_IMAGE_STRIP at 300% */
 
 /* UTF-8 */
 #pragma code_page(65001)
+
+#include "lang/paw.rc"
 
 #ifdef LANGUAGE_BG_BG
     #include "lang/bg-BG.rc"

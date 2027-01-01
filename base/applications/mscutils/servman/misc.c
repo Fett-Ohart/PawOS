@@ -242,8 +242,8 @@ InitImageList(UINT StartResource,
         hImage = LoadImageW(hInstance,
                             MAKEINTRESOURCEW(i),
                             type,
-                            Width,
-                            Height,
+                            type == IMAGE_BITMAP ? 0 : Width,
+                            type == IMAGE_BITMAP ? 0 : Height,
                             LR_LOADTRANSPARENT);
         if (hImage == NULL)
         {
@@ -253,6 +253,19 @@ InitImageList(UINT StartResource,
 
         if (type == IMAGE_BITMAP)
         {
+            BITMAP bm;
+            HBITMAP hbmGrown;
+
+            /* PawOS: the pictures are small ones, draw them larger on a sharper screen */
+            if (GetObjectW(hImage, sizeof(bm), &bm) && bm.bmWidth < (INT)Width &&
+                (hbmGrown = PawStrip_Grow(hImage, bm.bmWidth, bm.bmHeight, Width, Height, RGB(255, 0, 128))) != NULL)
+            {
+                ret = ImageList_Add(himl, hbmGrown, NULL);
+                DeleteObject(hbmGrown);
+                DeleteObject(hImage);
+                continue;
+            }
+
             ret = ImageList_AddMasked(himl,
                                       hImage,
                                       RGB(255, 0, 128));

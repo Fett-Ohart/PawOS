@@ -107,12 +107,12 @@ PerformancePageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 #ifdef RUN_PERF_PAGE
             EndLocalThread(&hPerformanceThread, dwPerformanceThread);
 #endif
+            ProcessorGraphs_Dispose();
             break;
 
         case WM_INITDIALOG:
         {
             BOOL bGraph;
-            TM_FORMAT fmt;
 
             /* Save the width and height */
             GetClientRect(hDlg, &rc);
@@ -120,7 +120,7 @@ PerformancePageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
             nPerformancePageHeight = rc.bottom;
 
             /* Update window position */
-            SetWindowPos(hDlg, NULL, 15, 30, 0, 0, SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSIZE|SWP_NOZORDER);
+            SetWindowPos(hDlg, NULL, SCALED(15), SCALED(30), 0, 0, SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSIZE|SWP_NOZORDER);
 
             /*
              * Get handles to all the controls
@@ -154,28 +154,17 @@ PerformancePageWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
             hPerformancePageCpuUsageHistoryGraph = GetDlgItem(hDlg, IDC_CPU_USAGE_HISTORY_GRAPH);
 
             /* Create the controls */
-            fmt.clrBack = RGB(0, 0, 0);
-            fmt.clrGrid = RGB(0, 128, 64);
-            fmt.clrPlot0 = RGB(0, 255, 0);
-            fmt.clrPlot1 = RGB(255, 0, 0);
-            fmt.GridCellWidth = fmt.GridCellHeight = 12;
-            fmt.DrawSecondaryPlot = TaskManagerSettings.ShowKernelTimes;
-            bGraph = GraphCtrl_Create(&PerformancePageCpuUsageHistoryGraph, hPerformancePageCpuUsageHistoryGraph, hDlg, &fmt);
+            bGraph = GraphCtrl_Create(&PerformancePageCpuUsageHistoryGraph, hPerformancePageCpuUsageHistoryGraph,
+                                      TaskManagerSettings.ShowKernelTimes) &&
+                     GraphCtrl_Create(&PerformancePageMemUsageHistoryGraph, hPerformancePageMemUsageHistoryGraph, FALSE);
             if (!bGraph)
             {
                 EndDialog(hDlg, 0);
                 return FALSE;
             }
 
-            fmt.clrPlot0 = RGB(255, 255, 0);
-            fmt.clrPlot1 = RGB(100, 255, 255);
-            fmt.DrawSecondaryPlot = TRUE;
-            bGraph = GraphCtrl_Create(&PerformancePageMemUsageHistoryGraph, hPerformancePageMemUsageHistoryGraph, hDlg, &fmt);
-            if (!bGraph)
-            {
-                EndDialog(hDlg, 0);
-                return FALSE;
-            }
+            /* Without these we only show the one big graph */
+            ProcessorGraphs_Create(PerfDataGetProcessorCount());
 
             /* Start our refresh thread */
 #ifdef RUN_PERF_PAGE
@@ -439,12 +428,16 @@ DWORD WINAPI PerformancePageRefreshThread(PVOID Parameter)
 
             PhysicalMemoryTotal = PerfDataGetPhysicalMemoryTotalK();
             PhysicalMemoryAvailable = PerfDataGetPhysicalMemoryAvailableK();
-            nBarsUsed2 = PhysicalMemoryTotal ? ((PhysicalMemoryAvailable * 100) / PhysicalMemoryTotal) : 0;
+            nBarsUsed2 = 0;
+            if (PhysicalMemoryTotal > PhysicalMemoryAvailable)
+                nBarsUsed2 = (PhysicalMemoryTotal - PhysicalMemoryAvailable) * 100 / PhysicalMemoryTotal;
 
             GraphCtrl_AddPoint(&PerformancePageCpuUsageHistoryGraph, CpuUsage, CpuKernelUsage);
+            ProcessorGraphs_AddPoints();
             GraphCtrl_AddPoint(&PerformancePageMemUsageHistoryGraph, nBarsUsed1, nBarsUsed2);
             InvalidateRect(hPerformancePageMemUsageHistoryGraph, NULL, FALSE);
             InvalidateRect(hPerformancePageCpuUsageHistoryGraph, NULL, FALSE);
+            PawStrip_Update();
         }
     }
     return 0;
@@ -472,7 +465,7 @@ void PerformancePage_OnViewShowKernelTimes(void)
         PerformancePageCpuUsageHistoryGraph.DrawSecondaryPlot = TRUE;
     }
 
-    GraphCtrl_RedrawBitmap(&PerformancePageCpuUsageHistoryGraph, PerformancePageCpuUsageHistoryGraph.BitmapHeight);
+    InvalidateRect(hPerformancePageCpuUsageHistoryGraph, NULL, FALSE);
     RefreshPerformancePage();
 }
 
@@ -488,6 +481,7 @@ void PerformancePage_OnViewCPUHistoryOneGraphAll(void)
 
     TaskManagerSettings.CPUHistory_OneGraphPerCPU = FALSE;
     CheckMenuRadioItem(hCPUHistoryMenu, ID_VIEW_CPUHISTORY_ONEGRAPHALL, ID_VIEW_CPUHISTORY_ONEGRAPHPERCPU, ID_VIEW_CPUHISTORY_ONEGRAPHALL, MF_BYCOMMAND);
+    InvalidateRect(hPerformancePageCpuUsageHistoryGraph, NULL, FALSE);
 }
 
 void PerformancePage_OnViewCPUHistoryOneGraphPerCPU(void)
@@ -502,4 +496,5 @@ void PerformancePage_OnViewCPUHistoryOneGraphPerCPU(void)
 
     TaskManagerSettings.CPUHistory_OneGraphPerCPU = TRUE;
     CheckMenuRadioItem(hCPUHistoryMenu, ID_VIEW_CPUHISTORY_ONEGRAPHALL, ID_VIEW_CPUHISTORY_ONEGRAPHPERCPU, ID_VIEW_CPUHISTORY_ONEGRAPHPERCPU, MF_BYCOMMAND);
+    InvalidateRect(hPerformancePageCpuUsageHistoryGraph, NULL, FALSE);
 }

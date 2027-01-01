@@ -28,8 +28,18 @@ static char fw_path[100]; /* Linux's own option: firmware_class.path=D:/firmware
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "firmware_class."
 module_param_string(path, fw_path, sizeof(fw_path), 0);
+/* Two files of 28 and 63 MB serve all newer NVIDIA chips. Linux links to them from every chip's folder, NT's drives have no such links */
+static const char *fw_other_name(const char *name, char *to, size_t n)
+{
+	const char *file = strstr(name, "/gsp/gsp-");
+	const char *home = !file || strncmp(name, "nvidia/", 7) ? NULL : !strncmp(name + 7, "tu", 2) ? "nvidia/tu102" : "nvidia/ga102";
+	if (!home || !strncmp(name, home, strlen(home)) || snprintf(to, n, "%s%s", home, file) >= n) return NULL;
+	return to;
+}
 int firmware_request_nowarn(const struct firmware **out, const char *name, struct device *d)
 {
+	const char *other;
+	char there[120];
 	struct firmware *f;
 	char path[200];
 	void *data;
@@ -44,6 +54,7 @@ int firmware_request_nowarn(const struct firmware **out, const char *name, struc
 		if (snprintf(own, sizeof(own), strchr(fw_path, ':') ? "/??/%s/%s" : "%s/%s", fw_path, name) < sizeof(own)) e = host_file_read(own, &data, &f->size);
 	}
 	if (e == -1) e = host_file_read(path, &data, &f->size);
+	if (e == -1 && (other = fw_other_name(name, there, sizeof(there)))) { kfree(f); return firmware_request_nowarn(out, other, d); }
 	if (e) { kfree(f); return e == -2 ? -ENOMEM : -ENOENT; }
 	f->data = f->priv = data;
 	*out = f;
@@ -142,6 +153,8 @@ int i2c_transfer(struct i2c_adapter *a, struct i2c_msg *m, int n)
 
 /* ---- Boxes around the card. They exist, so drivers are content; PawOS has nobody yet who looks inside. ---- */
 
+void graft_card_files(struct device *d, const struct attribute *one, const struct attribute_group *g, bool hwmon);
+void graft_card_files_gone(struct device *d, const struct attribute *one);
 static void box_release(struct device *d) { kfree(d); }
 struct device *hwmon_device_register_with_groups(struct device *p, const char *name, void *data, const struct attribute_group **g)
 {
@@ -152,13 +165,14 @@ struct device *hwmon_device_register_with_groups(struct device *p, const char *n
 	dev_set_name(d, "%s", name);
 	dev_set_drvdata(d, data);
 	if (device_register(d)) { put_device(d); return ERR_PTR(-ENOMEM); }
+	for (; g && *g; g++) graft_card_files(d, NULL, *g, true);
 	return d;
 }
 struct device *hwmon_device_register_with_info(struct device *p, const char *name, void *data, const struct hwmon_chip_info *i, const struct attribute_group **g)
 {
 	return hwmon_device_register_with_groups(p, name, data, g);
 }
-void hwmon_device_unregister(struct device *d) { device_unregister(d); }
+void hwmon_device_unregister(struct device *d) { if (IS_ERR_OR_NULL(d)) return; graft_card_files_gone(d, NULL); device_unregister(d); }
 
 static void backlight_release(struct device *d) { kfree(to_backlight_device(d)); }
 struct backlight_device *backlight_device_register(const char *name, struct device *p, void *data, const struct backlight_ops *ops, const struct backlight_properties *props)
@@ -237,10 +251,13 @@ struct platform_device *platform_device_alloc(const char *name, int id)
 int platform_device_add(struct platform_device *p) { int r = dev_set_name(&p->dev, p->id < 0 ? "%s" : "%s.%d", p->name, p->id); return r ? r : device_add(&p->dev); }
 void platform_device_put(struct platform_device *p) { if (!IS_ERR_OR_NULL(p)) put_device(&p->dev); }
 
-/* No sysfs: nobody reads these files, so not making them is fine */
-int device_create_file(struct device *d, const struct device_attribute *a) { return 0; }
-void device_remove_file(struct device *d, const struct device_attribute *a) { }
-int devm_device_add_group(struct device *d, const struct attribute_group *g) { return 0; }
+/* The little text files in which a driver describes its card. There is no sysfs; for graphics cards kernel/door.c keeps
+ * a list of them for Overpaw, for all others nobody reads them */
+void __weak graft_card_files(struct device *d, const struct attribute *one, const struct attribute_group *g, bool hwmon) { }
+void __weak graft_card_files_gone(struct device *d, const struct attribute *one) { }
+int device_create_file(struct device *d, const struct device_attribute *a) { if (a) graft_card_files(d, &a->attr, NULL, false); return 0; }
+void device_remove_file(struct device *d, const struct device_attribute *a) { if (a) graft_card_files_gone(d, &a->attr); }
+int devm_device_add_group(struct device *d, const struct attribute_group *g) { graft_card_files(d, NULL, g, false); return 0; }
 struct device_link *device_link_add(struct device *user, struct device *used, u32 flags) { return NULL; }
 void device_link_del(struct device_link *l) { }
 /* Counters for Linux's perf tool: taken, and never asked, because there is no such tool here. xe doesn't start without a yes */
@@ -284,6 +301,8 @@ void graft_cpu_init(void)
 	c->x86 = x86_family(a);
 	c->x86_model = x86_model(a);
 	c->x86_stepping = x86_stepping(a);
+	/* Without this one a driver empties every processor's whole cache where a few lines would do */
+	if (d & BIT(19)) { c->x86_clflush_size = ((b >> 8) & 0xff) * 8; set_cpu_cap(c, X86_FEATURE_CLFLUSH); }
 	/* AMD's driver must know when its card is lent to a virtual machine. A Radeon inside the processor would
 	 * otherwise take the lender's memory addresses for ours, and write over our own memory. */
 	if (x & BIT(31)) set_cpu_cap(c, X86_FEATURE_HYPERVISOR);

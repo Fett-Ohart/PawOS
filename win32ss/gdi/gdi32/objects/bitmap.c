@@ -483,6 +483,11 @@ CreateDIBitmap(
     /* Convert the BITMAPINFO if it is a COREINFO */
     pbmiConverted = ConvertBitmapInfo(Data, ColorUse, &cjInfoSize, FALSE);
 
+    if ((ColorUse != DIB_RGB_COLORS) && (hDC == (HDC)-1))
+    {
+        goto Exit;
+    }
+
     /* Check for CBM_CREATDIB */
     if (Init & CBM_CREATDIB)
     {
@@ -517,8 +522,24 @@ CreateDIBitmap(
             goto Exit;
         }
 
+        if ((ColorUse == DIB_PAL_COLORS) && !hDC)
+        {
+            goto Exit;
+        }
+
+        if (pbmiConverted->bmiHeader.biCompression != BI_RGB &&
+            pbmiConverted->bmiHeader.biCompression != BI_BITFIELDS)
+        {
+            goto Exit;
+        }
+
+        if ((ColorUse == DIB_RGB_COLORS) && (hDC == (HDC)-1))
+        {
+            hDC = NULL;
+        }
+
         /* Use the header from the data */
-        Header = &Data->bmiHeader;
+        Header = &pbmiConverted->bmiHeader;
     }
     else
     {
@@ -535,6 +556,10 @@ CreateDIBitmap(
             {
                 Init &= ~CBM_INIT;
             }
+        }
+        else
+        {
+            Bits = NULL;
         }
     }
 
@@ -595,6 +620,11 @@ CreateDIBitmap(
     DPRINT("pBMI %p, Size bpp %u, dibsize %d, Conv %u, BSS %u\n",
            Data, BitsPerPixel, DibSize, cjInfoSize, cjBmpScanSize);
 
+    if ((Init & CBM_INIT) && Bits && IsBadReadPtr(Bits, cjBmpScanSize))
+    {
+        goto Exit;
+    }
+
     if (!Width || !Height)
     {
         hBitmap = GetStockObject(DEFAULT_BITMAP);
@@ -644,11 +674,21 @@ SetDIBits(
     INT LinesCopied = 0;
     BOOL newDC = FALSE;
 
-    if (fuColorUse != DIB_RGB_COLORS && fuColorUse != DIB_PAL_COLORS)
-        return 0;
-
     if (!lpvBits || (GDI_HANDLE_GET_TYPE(hBitmap) != GDI_OBJECT_TYPE_BITMAP))
         return 0;
+
+    if (fuColorUse != DIB_RGB_COLORS && fuColorUse != DIB_PAL_COLORS)
+    {
+        BITMAP Bitmap;
+
+        if (fuColorUse != DIB_PAL_COLORS + 1 ||
+            GetObjectW(hBitmap, sizeof(Bitmap), &Bitmap) != sizeof(Bitmap) ||
+            Bitmap.bmPlanes != 1 ||
+            Bitmap.bmBitsPixel != 1)
+        {
+            return 0;
+        }
+    }
 
     if (lpbmi->bmiHeader.biSize >= sizeof(BITMAPINFOHEADER))
     {
@@ -668,6 +708,14 @@ SetDIBits(
             SetLastError(ERROR_INVALID_PARAMETER);
             return 0;
         }
+    }
+
+    if ((lpbmi->bmiHeader.biCompression == BI_RLE8 ||
+         lpbmi->bmiHeader.biCompression == BI_RLE4) &&
+        lpbmi->bmiHeader.biHeight < 0)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
     }
 
     hDCc = NtGdiGetDCforBitmap(hBitmap); // hDC can be NULL, so, get it from the bitmap.
@@ -747,8 +795,6 @@ SetDIBitsToDevice(
     BOOL Hit = FALSE;
     PVOID pvSafeBits = (PVOID) Bits;
     UINT bmiHeight, ScanLinesOrig = ScanLines, ImageSizeOrig;
-    BOOL top_down;
-    INT src_y = 0;
     ULONG iFormat, cBitsPixel, cjBits, cjWidth;
 
     // HACK: Temporay hack for Half-Life
@@ -778,6 +824,14 @@ SetDIBitsToDevice(
     if (ColorUse && ColorUse != DIB_PAL_COLORS && ColorUse != DIB_PAL_COLORS + 1)
         return 0;
 
+    if ((lpbmi->bmiHeader.biCompression == BI_RLE8 ||
+         lpbmi->bmiHeader.biCompression == BI_RLE4) &&
+        lpbmi->bmiHeader.biHeight < 0)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+
     pConvertedInfo = ConvertBitmapInfo(lpbmi, ColorUse, &ConvertedInfoSize, FALSE);
     if (!pConvertedInfo)
         return 0;
@@ -791,7 +845,6 @@ SetDIBitsToDevice(
     ImageSizeOrig = pConvertedInfo->bmiHeader.biSizeImage;
 
     bmiHeight = abs(pConvertedInfo->bmiHeader.biHeight);
-    top_down = (pConvertedInfo->bmiHeader.biHeight < 0);
     if ((StartScan > bmiHeight) && (ScanLines > bmiHeight))
     {
         DPRINT("Returning ScanLines of '%d'\n", ScanLines);
@@ -809,64 +862,6 @@ SetDIBitsToDevice(
     {
         LinesCopied = 0;
         goto Exit;
-    }
-
-    /* Below code modeled after Wine's nulldrv_SetDIBitsToDevice */
-    if (StartScan <= YSrc + bmiHeight)
-    {
-        if ((pConvertedInfo->bmiHeader.biCompression == BI_RLE8) ||
-            (pConvertedInfo->bmiHeader.biCompression == BI_RLE4))
-        {
-            StartScan = 0;
-            ScanLines = bmiHeight;
-        }
-        else
-        {
-            if (StartScan >= bmiHeight)
-            {
-                LinesCopied = 0;
-                goto Exit;
-            }
-            if (!top_down && ScanLines > bmiHeight - StartScan)
-            {
-                ScanLines = bmiHeight - StartScan;
-            }
-            src_y = StartScan + ScanLines - (YSrc + Height);
-            if (!top_down)
-            {
-                /* get rid of unnecessary lines */
-                if ((src_y < 0 || src_y >= (INT)ScanLines) &&
-                    pConvertedInfo->bmiHeader.biCompression != BI_BITFIELDS)
-                {
-                    LinesCopied = ScanLines;
-                    goto Exit;
-                }
-                if (YDest >= 0)
-                {
-                    LinesCopied = ScanLines + StartScan;
-                    ScanLines -= src_y;
-                }
-                else
-                {
-                    LinesCopied = ScanLines - src_y;
-                }
-            }
-            else if (src_y < 0 || src_y >= (INT)ScanLines)
-            {
-                if (lpbmi->bmiHeader.biHeight < 0 &&
-                    StartScan > MaxScanLines)
-                {
-                    ScanLines = lpbmi->bmiHeader.biHeight - StartScan;
-                }
-                DPRINT("Returning ScanLines of '%d'\n", ScanLines);
-                LinesCopied = ScanLines;
-                goto Exit;
-            }
-            else
-            {
-                LinesCopied = ScanLines;
-            }
-        }
     }
 
     HANDLE_METADC(INT,
@@ -961,24 +956,6 @@ SetDIBitsToDevice(
         goto Exit;
     }
 
-    /* Calculation of ScanLines for NtGdiSetDIBitsToDeviceInternal */
-    if (YDest >= 0)
-    {
-        ScanLines = min(abs(Height), ScanLines);
-        if (YSrc > 0)
-            ScanLines += YSrc;
-    }
-    else
-    {
-         ScanLines = min(ScanLines,
-                         abs(pConvertedInfo->bmiHeader.biHeight) - StartScan);
-    }
-
-    if (YDest >= 0 && YSrc > 0 && bmiHeight <= MaxHeight)
-    {
-        ScanLines += YSrc;
-    }
-
     /* Find Format from lpbmi which is now pConvertedInfo */
     iFormat = BitmapFormat(pConvertedInfo->bmiHeader.biBitCount,
                            pConvertedInfo->bmiHeader.biCompression);
@@ -1007,17 +984,6 @@ SetDIBitsToDevice(
         }
     }
 
-    if (YDest >= 0)
-    {
-        ScanLines = min(abs(Height), ScanLines);
-        if (YSrc > 0)
-        {
-            ScanLines += YSrc;
-            if (Height + YDest + 1 < ScanLines)
-                YSrc = 0;
-        }
-    }
-
     /*
      if ( !pDc_Attr || // DC is Public
      ColorUse == DIB_PAL_COLORS ||
@@ -1032,19 +998,6 @@ SetDIBitsToDevice(
             cjBmpScanSize, ConvertedInfoSize,
             TRUE,
             NULL);
-    }
-
-    if (bmiHeight > MaxScanLines)
-    {
-        LinesCopied = ScanLines;
-    }
-
-    if (YDest < 0)
-    {
-        if (top_down)
-            LinesCopied = ScanLines;
-        else
-            LinesCopied = ScanLines - src_y;
     }
 
     if (pConvertedInfo->bmiHeader.biCompression == BI_RLE8 ||
@@ -1128,6 +1081,12 @@ StretchDIBits(
     if (!pConvertedInfo)
     {
         return 0;
+    }
+
+    if (pConvertedInfo->bmiHeader.biWidth <= 0 ||
+        pConvertedInfo->bmiHeader.biHeight == 0)
+    {
+        goto Exit;
     }
 
     cjBmpScanSize = GdiGetBitmapBitsSize((BITMAPINFO *) pConvertedInfo);
@@ -1239,5 +1198,3 @@ ClearBitmapAttributes(HBITMAP hbm, DWORD dwFlags)
     }
     return NtGdiClearBitmapAttributes( hbm, dwFlags );;
 }
-
-

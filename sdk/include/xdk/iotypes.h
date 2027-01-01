@@ -824,6 +824,14 @@ typedef ULONG
   _In_ ULONG Length);
 typedef GET_SET_DEVICE_DATA *PGET_SET_DEVICE_DATA;
 
+#if (NTDDI_VERSION >= NTDDI_WIN10_RS4)
+typedef enum _DRIVER_REGKEY_TYPE {
+  DriverRegKeyParameters,
+  DriverRegKeyPersistentState,
+  DriverRegKeySharedPersistentState
+} DRIVER_REGKEY_TYPE, *PDRIVER_REGKEY_TYPE;
+#endif
+
 typedef enum _DEVICE_INSTALL_STATE {
   InstallStateInstalled,
   InstallStateNeedsReinstall,
@@ -1005,6 +1013,8 @@ typedef ULONG PNP_DEVICE_STATE, *PPNP_DEVICE_STATE;
 #define PNP_DEVICE_REMOVED                       0x00000008
 #define PNP_DEVICE_RESOURCE_REQUIREMENTS_CHANGED 0x00000010
 #define PNP_DEVICE_NOT_DISABLEABLE               0x00000020
+#define PNP_DEVICE_DISCONNECTED                  0x00000040
+#define PNP_DEVICE_ASSIGNED_TO_GUEST             0x00000100
 
 typedef struct _TARGET_DEVICE_CUSTOM_NOTIFICATION {
   USHORT Version;
@@ -1314,6 +1324,33 @@ typedef enum _FILE_INFORMATION_CLASS {
   FileStandardLinkInformation,
   FileRemoteProtocolInformation,
 #endif
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+  FileRenameInformationBypassAccessCheck,
+  FileLinkInformationBypassAccessCheck,
+  FileVolumeNameInformation,
+  FileIdInformation,
+  FileIdExtdDirectoryInformation,
+  FileReplaceCompletionInformation,
+  FileHardLinkFullIdInformation,
+  FileIdExtdBothDirectoryInformation,
+  FileDispositionInformationEx,
+  FileRenameInformationEx,
+  FileRenameInformationExBypassAccessCheck,
+  FileDesiredStorageClassInformation,
+  FileStatInformation,
+  FileMemoryPartitionInformation,
+  FileStatLxInformation,
+  FileCaseSensitiveInformation,
+  FileLinkInformationEx,
+  FileLinkInformationExBypassAccessCheck,
+  FileStorageReserveIdInformation,
+  FileCaseSensitiveInformationForceAccessCheck,
+  FileKnownFolderInformation,
+#elif defined(__REACTOS__)
+  /* The filesystem replacement path also supports extended rename on
+   * ReactOS targets that retain an older reported NT version. */
+  FileRenameInformationEx = 65,
+#endif
   FileMaximumInformation
 } FILE_INFORMATION_CLASS, *PFILE_INFORMATION_CLASS;
 
@@ -1389,6 +1426,14 @@ typedef enum _FSINFOCLASS {
   FileFsObjectIdInformation,
   FileFsDriverPathInformation,
   FileFsVolumeFlagsInformation,
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+  FileFsSectorSizeInformation,
+  FileFsDataCopyInformation,
+#endif
+#if (NTDDI_VERSION >= NTDDI_WINTHRESHOLD)
+  FileFsMetadataSizeInformation,
+  FileFsFullSizeInformationEx,
+#endif
   FileFsMaximumInformation
 } FS_INFORMATION_CLASS, *PFS_INFORMATION_CLASS;
 
@@ -3157,7 +3202,7 @@ typedef struct _ACPI_INTERFACE_STANDARD2 {
   PUNREGISTER_FOR_DEVICE_NOTIFICATIONS2 UnregisterForDeviceNotifications;
 } ACPI_INTERFACE_STANDARD2, *PACPI_INTERFACE_STANDARD2;
 
-#if !defined(_AMD64_) && !defined(_ARM_)
+#if !defined(_AMD64_) && !defined(_ARM_) && !defined(_ARM64_)
 #include <pshpack4.h>
 #endif
 
@@ -3369,7 +3414,7 @@ typedef struct _IO_STACK_LOCATION {
   PVOID Context;
 } IO_STACK_LOCATION, *PIO_STACK_LOCATION;
 
-#if !defined(_AMD64_) && !defined(_ARM_)
+#if !defined(_AMD64_) && !defined(_ARM_) && !defined(_ARM64_)
 #include "poppack.h"
 #endif
 
@@ -3441,6 +3486,7 @@ $if (_WDMDDK_)
 #define FILE_ATTRIBUTE_ENCRYPTED          0x00004000
 #define FILE_ATTRIBUTE_INTEGRITY_STREAM   0x00008000
 #define FILE_ATTRIBUTE_VIRTUAL            0x00010000
+#define FILE_ATTRIBUTE_NO_SCRUB_DATA      0x00020000
 
 #define FILE_ATTRIBUTE_VALID_FLAGS        0x00007fb7
 #define FILE_ATTRIBUTE_VALID_SET_FLAGS    0x000031a7
@@ -4468,6 +4514,11 @@ typedef enum _CONFIGURATION_TYPE {
 #define IRP_MN_UNLOCK_ALL_BY_KEY          0x04
 
 #define IRP_MN_FLUSH_AND_PURGE          0x01
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+#define IRP_MN_FLUSH_DATA_ONLY          0x02
+#define IRP_MN_FLUSH_NO_SYNC            0x03
+#define IRP_MN_FLUSH_AND_PURGE_NO_SYNC  0x04
+#endif
 
 #define IRP_MN_NORMAL                     0x00
 #define IRP_MN_DPC                        0x01
@@ -5449,6 +5500,23 @@ typedef struct _FILE_DISPOSITION_INFORMATION {
   BOOLEAN DeleteFile;
 } FILE_DISPOSITION_INFORMATION, *PFILE_DISPOSITION_INFORMATION;
 
+/* FileDispositionInformationEx / FILE_DISPOSITION_INFORMATION_EX is a Windows
+ * 10 RS1 (1607) class.  ReactOS's Win10 target maps to NTDDI_WIN10 (the build
+ * has no finer RS-level granularity), so it is gated there like every other
+ * Win10-era feature in the tree. */
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+typedef struct _FILE_DISPOSITION_INFORMATION_EX {
+  ULONG Flags;
+} FILE_DISPOSITION_INFORMATION_EX, *PFILE_DISPOSITION_INFORMATION_EX;
+
+#define FILE_DISPOSITION_DO_NOT_DELETE              0x00000000
+#define FILE_DISPOSITION_DELETE                     0x00000001
+#define FILE_DISPOSITION_POSIX_SEMANTICS            0x00000002
+#define FILE_DISPOSITION_FORCE_IMAGE_SECTION_CHECK  0x00000004
+#define FILE_DISPOSITION_ON_CLOSE                   0x00000008
+#define FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE  0x00000010
+#endif /* NTDDI_VERSION >= NTDDI_WIN10 */
+
 typedef struct _FILE_END_OF_FILE_INFORMATION {
   LARGE_INTEGER EndOfFile;
 } FILE_END_OF_FILE_INFORMATION, *PFILE_END_OF_FILE_INFORMATION;
@@ -5932,11 +6000,21 @@ typedef struct _FILE_MOVE_CLUSTER_INFORMATION {
 } FILE_MOVE_CLUSTER_INFORMATION, *PFILE_MOVE_CLUSTER_INFORMATION;
 
 typedef struct _FILE_RENAME_INFORMATION {
+#if (NTDDI_VERSION >= NTDDI_WIN10) || defined(__REACTOS__)
+  union {
+    BOOLEAN ReplaceIfExists;
+    ULONG Flags;
+  };
+#else
   BOOLEAN ReplaceIfExists;
+#endif
   HANDLE RootDirectory;
   ULONG FileNameLength;
   WCHAR FileName[1];
 } FILE_RENAME_INFORMATION, *PFILE_RENAME_INFORMATION;
+
+#define FILE_RENAME_REPLACE_IF_EXISTS 0x00000001
+#define FILE_RENAME_POSIX_SEMANTICS   0x00000002
 
 typedef struct _FILE_STREAM_INFORMATION {
   ULONG NextEntryOffset;
@@ -6080,6 +6158,26 @@ typedef struct _FILE_FS_DRIVER_PATH_INFORMATION {
 typedef struct _FILE_FS_VOLUME_FLAGS_INFORMATION {
   ULONG Flags;
 } FILE_FS_VOLUME_FLAGS_INFORMATION, *PFILE_FS_VOLUME_FLAGS_INFORMATION;
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+typedef struct _FILE_FS_SECTOR_SIZE_INFORMATION {
+  ULONG LogicalBytesPerSector;
+  ULONG PhysicalBytesPerSectorForAtomicity;
+  ULONG PhysicalBytesPerSectorForPerformance;
+  ULONG FileSystemEffectivePhysicalBytesPerSectorForAtomicity;
+  ULONG Flags;
+  ULONG ByteOffsetForSectorAlignment;
+  ULONG ByteOffsetForPartitionAlignment;
+} FILE_FS_SECTOR_SIZE_INFORMATION, *PFILE_FS_SECTOR_SIZE_INFORMATION;
+
+#define SSINFO_FLAGS_ALIGNED_DEVICE              0x00000001
+#define SSINFO_FLAGS_PARTITION_ALIGNED_ON_DEVICE 0x00000002
+#define SSINFO_FLAGS_NO_SEEK_PENALTY             0x00000004
+#define SSINFO_FLAGS_TRIM_ENABLED                0x00000008
+#define SSINFO_FLAGS_BYTE_ADDRESSABLE            0x00000010
+
+#define SSINFO_OFFSET_UNKNOWN                    0xFFFFFFFF
+#endif /* (NTDDI_VERSION >= NTDDI_WIN8) */
 
 #define FILE_VC_QUOTA_NONE              0x00000000
 #define FILE_VC_QUOTA_TRACK             0x00000001
@@ -6277,6 +6375,13 @@ typedef struct _CSV_NAMESPACE_INFO {
 #define FSCTL_WRITE_USN_REASON              CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 180, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define FSCTL_CSV_CONTROL                   CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 181, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define FSCTL_GET_REFS_VOLUME_DATA          CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 182, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+typedef struct _SET_PURGE_FAILURE_MODE_INPUT {
+  ULONG Flags;
+} SET_PURGE_FAILURE_MODE_INPUT, *PSET_PURGE_FAILURE_MODE_INPUT;
+
+#define SET_PURGE_FAILURE_MODE_ENABLED  0x00000001
+#define SET_PURGE_FAILURE_MODE_DISABLED 0x00000002
 
 #endif
 
@@ -7667,4 +7772,60 @@ typedef struct _D3COLD_AUX_POWER_AND_TIMING_INTERFACE
     PD3COLD_REQUEST_AUX_POWER RequestAuxPower;
     PD3COLD_REQUEST_PERST_DELAY RequestPerstDelay;
 } D3COLD_AUX_POWER_AND_TIMING_INTERFACE, *PD3COLD_AUX_POWER_AND_TIMING_INTERFACE;
+
+typedef enum _ACPI_REG_TYPE {
+    PM1a_ENABLE,
+    PM1b_ENABLE,
+    PM1a_STATUS,
+    PM1b_STATUS,
+    PM1a_CONTROL,
+    PM1b_CONTROL,
+    GP_STATUS,
+    GP_ENABLE,
+    SMI_CMD,
+    MaxRegType
+} ACPI_REG_TYPE, *PACPI_REG_TYPE;
+
+typedef USHORT (*PREAD_ACPI_REGISTER) (
+  _In_ ACPI_REG_TYPE AcpiReg,
+  _In_ ULONG         Register);
+
+typedef VOID (*PWRITE_ACPI_REGISTER) (
+  _In_ ACPI_REG_TYPE AcpiReg,
+  _In_ ULONG         Register,
+  _In_ USHORT        Value
+  );
+
+typedef struct _ACPI_REGS_INTERFACE_STANDARD {
+    USHORT Size;
+    USHORT Version;
+    PVOID  Context;
+    PINTERFACE_REFERENCE   InterfaceReference;
+    PINTERFACE_DEREFERENCE InterfaceDereference;
+    PREAD_ACPI_REGISTER  ReadAcpiRegister;
+    PWRITE_ACPI_REGISTER WriteAcpiRegister;
+} ACPI_REGS_INTERFACE_STANDARD, *PACPI_REGS_INTERFACE_STANDARD;
+
+typedef NTSTATUS (*PHAL_QUERY_ALLOCATE_PORT_RANGE) (
+  _In_ BOOLEAN IsSparse,
+  _In_ BOOLEAN PrimaryIsMmio,
+  _In_opt_ PVOID VirtBaseAddr,
+  _In_ PHYSICAL_ADDRESS PhysBaseAddr,
+  _In_ ULONG Length,
+  _Out_ PUSHORT NewRangeId
+  );
+
+typedef VOID (*PHAL_FREE_PORT_RANGE)(
+    _In_ USHORT RangeId
+    );
+
+typedef struct _HAL_PORT_RANGE_INTERFACE {
+    USHORT Size;
+    USHORT Version;
+    PVOID  Context;
+    PINTERFACE_REFERENCE   InterfaceReference;
+    PINTERFACE_DEREFERENCE InterfaceDereference;
+    PHAL_QUERY_ALLOCATE_PORT_RANGE QueryAllocateRange;
+    PHAL_FREE_PORT_RANGE FreeRange;
+} HAL_PORT_RANGE_INTERFACE, *PHAL_PORT_RANGE_INTERFACE;
 $endif(_WDMDDK_)

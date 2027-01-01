@@ -29,7 +29,7 @@ Dns_Ip4AddressToReverseName_W(IN LPWSTR AddressBuffer,
                               IN IN_ADDR Address)
 {
     /* Convert the address into IPv4 format */
-    wsprintfW(AddressBuffer, L"%u.%u.%u.%u.in-addr.arpa.",
+    _swprintf(AddressBuffer, L"%u.%u.%u.%u.in-addr.arpa.",
               Address.S_un.S_un_b.s_b4,
               Address.S_un.S_un_b.s_b3,
               Address.S_un.S_un_b.s_b2,
@@ -422,6 +422,23 @@ GetServiceNameForPort(IN LPWSTR pServiceBuffer,
                       IN WORD Port,
                       IN DWORD Flags)
 {
+    INT Length;
+
+    UNREFERENCED_PARAMETER(Flags);
+
+    if (!pServiceBuffer || !ServiceBufferSize)
+        return WSAEFAULT;
+
+    Length = _snwprintf(pServiceBuffer,
+                        ServiceBufferSize,
+                        L"%u",
+                        ntohs(Port));
+    if ((Length < 0) || ((DWORD)Length >= ServiceBufferSize))
+    {
+        pServiceBuffer[0] = UNICODE_NULL;
+        return WSAEFAULT;
+    }
+
     return ERROR_SUCCESS;
 }
 

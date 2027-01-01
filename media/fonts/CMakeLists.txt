@@ -26,10 +26,13 @@ list(APPEND FONT_FILES
     lucon.ttf
     Marlett.ttf
     micross.ttf
+    NotoSansCJK-Bold.ttc
+    NotoSansCJK-Regular.ttc
     pala.ttf
     palab.ttf
     palabi.ttf
     palai.ttf
+    pawosicons.ttf
     SourceSansPro-Regular.ttf
     SourceSansPro-Bold.ttf
     SourceSansPro-BoldIt.ttf

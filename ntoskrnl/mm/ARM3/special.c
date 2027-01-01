@@ -72,6 +72,43 @@ typedef struct _MI_FREED_SPECIAL_POOL
 
 VOID NTAPI MiTestSpecialPool(VOID);
 
+#ifdef CONFIG_SMP
+static
+ULONG_PTR
+NTAPI
+MiSpecialPoolFlushSingleTbWorker(IN ULONG_PTR Address)
+{
+    /* Runs on every processor via KeIpiGenericCall: drop the stale entry */
+    KeInvalidateTlbEntry((PVOID)Address);
+    return 0;
+}
+#endif
+
+/*
+ * Invalidate the single special-pool page just unmapped, on every processor.
+ *
+ * The freed PTE goes back on the special-pool free list and is handed to a
+ * later allocation that maps a different frame at the same virtual address, so
+ * any processor still holding the stale translation would read the wrong page.
+ * The invalidation therefore has to reach all processors - but only for this
+ * one page: a full KeFlushEntireTb() shootdown per free wipes every CPU's
+ * entire TLB and makes special pool unusably slow on MP (each NTFS metadata
+ * operation frees many tagged blocks). Flush just the one VA instead.
+ */
+static
+VOID
+MiFlushSpecialPoolTbEntry(IN PVOID Address)
+{
+#ifdef CONFIG_SMP
+    if (KeActiveProcessors & ~KeGetCurrentPrcb()->SetMember)
+    {
+        KeIpiGenericCall(MiSpecialPoolFlushSingleTbWorker, (ULONG_PTR)Address);
+        return;
+    }
+#endif
+    KeInvalidateTlbEntry(Address);
+}
+
 BOOLEAN
 NTAPI
 MmUseSpecialPool(SIZE_T NumberOfBytes, ULONG Tag)
@@ -125,9 +162,11 @@ MiInitializeSpecialPool(VOID)
     ULONG SpecialPoolPtes, i;
     PMMPTE PointerPte;
 
+    DPRINT1("MiInitializeSpecialPool: MmSpecialPoolTag=0x%x\n", MmSpecialPoolTag);
     /* Check if there is a special pool tag */
     if ((MmSpecialPoolTag == 0) ||
         (MmSpecialPoolTag == -1)) return;
+    DPRINT1("MiInitializeSpecialPool: tag OK, reserving PTEs\n");
 
     /* Calculate number of system PTEs for the special pool */
     if (MmNumberOfSystemPtes >= 0x3000)
@@ -143,6 +182,7 @@ MiInitializeSpecialPool(VOID)
 
     ASSERT((SpecialPoolPtes & (PTE_PER_PAGE - 1)) == 0);
 
+    DPRINT1("MiInitializeSpecialPool: requesting %lu PTEs\n", SpecialPoolPtes);
     /* Reserve those PTEs */
     do
     {
@@ -156,6 +196,7 @@ MiInitializeSpecialPool(VOID)
         SpecialPoolPtes -= PTE_PER_PAGE;
     } while (SpecialPoolPtes);
 
+    DPRINT1("MiInitializeSpecialPool: reserved %lu PTEs, PointerPte=%p\n", SpecialPoolPtes, PointerPte);
     /* Fail if we couldn't reserve them at all */
     if (!SpecialPoolPtes) return;
 
@@ -194,7 +235,7 @@ MiInitializeSpecialPool(VOID)
         MiSpecialPagesNonPagedMaximum = MmResidentAvailablePages >> 3;
 
     DPRINT1("Special pool start %p - end %p\n", MmSpecialPoolStart, MmSpecialPoolEnd);
-    ExpPoolFlags |= POOL_FLAG_SPECIAL_POOL;
+    ExpPoolFlags |= EXP_POOL_FLAG_SPECIAL_POOL;
 
     //MiTestSpecialPool();
 }
@@ -299,7 +340,6 @@ MmAllocateSpecialPool(SIZE_T NumberOfBytes, ULONG Tag, POOL_TYPE PoolType, ULONG
     {
         /* Release the PFN database lock */
         MiReleasePfnLock(Irql);
-        DPRINT1("Special pool: MmAvailablePages 0x%x is too small\n", MmAvailablePages);
         return NULL;
     }
 
@@ -611,9 +651,9 @@ MmFreeSpecialPool(PVOID P)
 
         MI_ERASE_PTE(PointerPte);
 
-        /* Flush the TLB */
-        //FIXME: Use KeFlushSingleTb() instead
-        KeFlushEntireTb(TRUE, TRUE);
+        /* Flush just this page on every processor (a full-TLB shootdown here
+         * is what makes special pool unusably slow on MP). */
+        MiFlushSpecialPoolTbEntry(PAGE_ALIGN(P));
     }
     else
     {

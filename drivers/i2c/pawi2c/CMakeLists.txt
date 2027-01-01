@@ -1,0 +1,5 @@
+add_library(pawi2c MODULE pawi2c.c pawi2c.rc)
+set_module_type(pawi2c kernelmodedriver)
+add_importlibs(pawi2c ntoskrnl hal)
+add_cd_file(TARGET pawi2c DESTINATION reactos/system32/drivers FOR all)
+add_driver_inf(pawi2c pawi2c.inf)

@@ -184,9 +184,27 @@ PspReapRoutine(IN PVOID Context)
             /* Get the first Thread Entry */
             Thread = CONTAINING_RECORD(NextEntry, ETHREAD, ReaperLink);
 
+#if defined(CONFIG_SMP) && defined(_M_AMD64)
+            /* KeTerminateThread queues the reaper before its final context
+             * switch. Another processor can run us while that thread still
+             * uses its stack, including inside the TLB-shootdown IPI issued
+             * by MmDeleteKernelStack. Wait for the amd64 switch hand-off. */
+#if (NTDDI_VERSION < NTDDI_WIN7)
+            while (Thread->Tcb.SwapBusy)
+#else
+            while (*(volatile BOOLEAN *)&Thread->Tcb.Running)
+#endif
+                YieldProcessor();
+            KeMemoryBarrier();
+#endif
+
             /* Delete this entry's kernel stack */
             MmDeleteKernelStack((PVOID)Thread->Tcb.StackBase,
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+                                Thread->LargeStack);
+#else
                                 Thread->Tcb.LargeStack);
+#endif
             Thread->Tcb.InitialStack = NULL;
 
             /* Move to the next entry */
@@ -406,7 +424,7 @@ NTAPI
 PspDeleteThread(IN PVOID ObjectBody)
 {
     PETHREAD Thread = (PETHREAD)ObjectBody;
-    PEPROCESS Process = Thread->ThreadsProcess;
+    PEPROCESS Process = (PEPROCESS)Thread->ThreadsProcess;
     PAGED_CODE();
     PSTRACE(PS_KILL_DEBUG, "ObjectBody: %p\n", ObjectBody);
     PSREFTRACE(Thread);
@@ -417,7 +435,11 @@ PspDeleteThread(IN PVOID ObjectBody)
     {
         /* Release it */
         MmDeleteKernelStack((PVOID)Thread->Tcb.StackBase,
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+                            Thread->LargeStack);
+#else
                             Thread->Tcb.LargeStack);
+#endif
     }
 
     /* Check if we have a CID Handle */
@@ -489,7 +511,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
 
     /* Get the Current Thread and Process */
     Thread = PsGetCurrentThread();
-    CurrentProcess = Thread->ThreadsProcess;
+    CurrentProcess = (PEPROCESS)Thread->ThreadsProcess;
     ASSERT((Thread) == PsGetCurrentThread());
 
     /* Can't terminate a thread if it attached another process */
@@ -532,7 +554,13 @@ PspExitThread(IN NTSTATUS ExitStatus)
     ExWaitForRundownProtectionRelease(&Thread->RundownProtect);
 
     /* Cleanup the power state */
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    PopCleanupPowerState((PPOWER_STATE)&Thread->PowerState);
+#elif (NTDDI_VERSION >= NTDDI_WIN7)
+    PopCleanupPowerState((PPOWER_STATE)&Thread->Tcb.LargeStack);
+#else
     PopCleanupPowerState((PPOWER_STATE)&Thread->Tcb.PowerState);
+#endif
 
     /* Call the WMI Callback for Threads */
     //WmiTraceThread(Thread, NULL, FALSE);
@@ -763,6 +791,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
         }
     }
 
+
     /* Rundown Win32 Thread if there is one */
     if (Thread->Tcb.Win32Thread) PspW32ThreadCallout(Thread,
                                                      PsW32ThreadCalloutExit);
@@ -800,13 +829,12 @@ PspExitThread(IN NTSTATUS ExitStatus)
         /* Check if the thread is still alive */
         if (!Thread->DeadThread)
         {
-#if (NTDDI_VERSION < NTDDI_LONGHORN)
             /*
              * See Geoff's comment on FreeStackOnTermination here.
              * https://www.geoffchappell.com/studies/windows/km/ntoskrnl/inc/api/pebteb/teb/index.htm
              */
             /* Check if we need to free its stack */
-            if (Teb->FreeStackOnTermination)
+            if (TEB_FREE_STACK_ON_TERMINATION(Teb))
             {
                 /* Set the TEB's Deallocation Stack as the Base Address */
                 Dummy = 0;
@@ -818,7 +846,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
                                     &Dummy,
                                     MEM_RELEASE);
             }
-#endif
+
             /* Free the debug handle */
             if (Teb->DbgSsReserved[1]) ObCloseHandle(Teb->DbgSsReserved[1],
                                                      UserMode);
@@ -1008,43 +1036,17 @@ PspExitNormalApc(IN PVOID NormalContext,
     Thread->Tcb.ApcState.UserApcPending = TRUE;
 }
 
-/*
- * See "Windows Internals" - Chapter 13, Page 49
- */
+/* Has a thread exit at the next chance. That is never in the middle of what
+ * it does now, so it works for the current thread, too. */
+static
 NTSTATUS
-NTAPI
-PspTerminateThreadByPointer(IN PETHREAD Thread,
-                            IN NTSTATUS ExitStatus,
-                            IN BOOLEAN bSelf)
+PspQueueThreadExit(IN PETHREAD Thread,
+                   IN NTSTATUS ExitStatus)
 {
     PKAPC Apc;
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG Flags;
     PAGED_CODE();
-    PSTRACE(PS_KILL_DEBUG, "Thread: %p ExitStatus: %d\n", Thread, ExitStatus);
-    PSREFTRACE(Thread);
-
-    /* Check if this is a Critical Thread, and Bugcheck */
-    if (Thread->BreakOnTermination)
-    {
-        /* Break to debugger */
-        PspCatchCriticalBreak("Terminating critical thread 0x%p (in %s)\n",
-                              Thread,
-                              Thread->ThreadsProcess->ImageFileName);
-    }
-
-    /* Check if we are already inside the thread */
-    if ((bSelf) || (PsGetCurrentThread() == Thread))
-    {
-        /* This should only happen at passive */
-        ASSERT_IRQL_EQUAL(PASSIVE_LEVEL);
-
-        /* Mark it as terminated */
-        PspSetCrossThreadFlag(Thread, CT_TERMINATED_BIT);
-
-        /* Directly terminate the thread */
-        PspExitThread(ExitStatus);
-    }
 
     /* This shouldn't be a system thread */
     if (Thread->SystemThread) return STATUS_ACCESS_DENIED;
@@ -1088,6 +1090,77 @@ PspTerminateThreadByPointer(IN PETHREAD Thread,
     ExFreePoolWithTag(Apc, TAG_TERMINATE_APC);
 
     /* Return Status */
+    return Status;
+}
+
+/*
+ * See "Windows Internals" - Chapter 13, Page 49
+ */
+NTSTATUS
+NTAPI
+PspTerminateThreadByPointer(IN PETHREAD Thread,
+                            IN NTSTATUS ExitStatus,
+                            IN BOOLEAN bSelf)
+{
+    PAGED_CODE();
+    PSTRACE(PS_KILL_DEBUG, "Thread: %p ExitStatus: %d\n", Thread, ExitStatus);
+    PSREFTRACE(Thread);
+
+    /* Check if this is a Critical Thread, and Bugcheck */
+    if (Thread->BreakOnTermination)
+    {
+        /* Break to debugger */
+        PspCatchCriticalBreak("Terminating critical thread 0x%p (in %s)\n",
+                              Thread,
+                              ((PEPROCESS)Thread->ThreadsProcess)->ImageFileName);
+    }
+
+    /* Check if we are already inside the thread */
+    if ((bSelf) || (PsGetCurrentThread() == Thread))
+    {
+        /* This should only happen at passive */
+        ASSERT_IRQL_EQUAL(PASSIVE_LEVEL);
+
+        /* Mark it as terminated */
+        PspSetCrossThreadFlag(Thread, CT_TERMINATED_BIT);
+
+        /* Directly terminate the thread */
+        PspExitThread(ExitStatus);
+    }
+
+    return PspQueueThreadExit(Thread, ExitStatus);
+}
+
+/*
+ * Ends a process because its job ends. The caller holds the job's lock, and the
+ * process can be the one that is running.
+ */
+NTSTATUS
+NTAPI
+PspTerminateProcessInJob(IN PEPROCESS Process,
+                         IN NTSTATUS ExitStatus)
+{
+    PETHREAD Thread;
+    NTSTATUS Status = STATUS_NOTHING_TO_TERMINATE;
+    PAGED_CODE();
+
+    if (Process != PsGetCurrentProcess())
+        return PspTerminateProcess(Process, ExitStatus);
+
+    /* It closed the last handle to its job while exiting: it's on its way */
+    if (PspIsProcessExiting(Process))
+        return STATUS_NOTHING_TO_TERMINATE;
+
+    InterlockedOr((PLONG)&Process->Flags, PSF_PROCESS_DELETE_BIT);
+
+    for (Thread = PsGetNextProcessThread(Process, NULL);
+         Thread;
+         Thread = PsGetNextProcessThread(Process, Thread))
+    {
+        PspQueueThreadExit(Thread, ExitStatus);
+        Status = STATUS_SUCCESS;
+    }
+
     return Status;
 }
 

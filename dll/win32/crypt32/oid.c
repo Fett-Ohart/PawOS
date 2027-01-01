@@ -1275,9 +1275,12 @@ static const struct OIDInfoConstructor {
    CRYPT_OID_INFO_ECC_PARAMETERS_ALGORITHM, L"" },
 
  { 4, szOID_RSA_SHA1RSA,               CALG_SHA1,     L"sha1RSA", &rsaSignBlob },
- { 4, szOID_RSA_SHA256RSA,             CALG_SHA_256,  L"sha256RSA", &rsaSignBlob },
- { 4, szOID_RSA_SHA384RSA,             CALG_SHA_384,  L"sha384RSA", &rsaSignBlob },
- { 4, szOID_RSA_SHA512RSA,             CALG_SHA_512,  L"sha512RSA", &rsaSignBlob },
+ { 4, szOID_RSA_SHA256RSA,             CALG_OID_INFO_CNG_ONLY, L"sha256RSA", &rsaSignBlob,
+   BCRYPT_SHA256_ALGORITHM },
+ { 4, szOID_RSA_SHA384RSA,             CALG_OID_INFO_CNG_ONLY, L"sha384RSA", &rsaSignBlob,
+   BCRYPT_SHA384_ALGORITHM },
+ { 4, szOID_RSA_SHA512RSA,             CALG_OID_INFO_CNG_ONLY, L"sha512RSA", &rsaSignBlob,
+   BCRYPT_SHA512_ALGORITHM },
  { 4, szOID_RSA_MD5RSA,                CALG_MD5,      L"md5RSA", &rsaSignBlob },
  { 4, szOID_X957_SHA1DSA,              CALG_SHA1,     L"sha1DSA", &dssSignBlob },
  { 4, szOID_OIWSEC_sha1RSASign,        CALG_SHA1,     L"sha1RSA", &rsaSignBlob },
@@ -1568,7 +1571,7 @@ static void init_registered_oid_info(void)
     HKEY root;
 
     err = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Cryptography\\OID\\EncodingType 0\\CryptDllFindOIDInfo",
-                        0, KEY_ALL_ACCESS, &root);
+                        0, KEY_READ, &root);
     if (err != ERROR_SUCCESS) return;
 
     idx = 0;

@@ -43,6 +43,19 @@
 #undef WIN32_NO_STATUS
 #include <psdk/ntstatus.h>
 #include <ndk/mmfuncs.h>
+
+/* The headers that have these don't get along with Wine's */
+typedef struct
+{
+    NTSTATUS ExitStatus;
+    void *PebBaseAddress;
+    ULONG_PTR AffinityMask;
+    LONG BasePriority;
+    ULONG_PTR UniqueProcessId;
+    ULONG_PTR InheritedFromUniqueProcessId;
+} PROCESS_BASIC_INFORMATION;
+#define ProcessBasicInformation 0
+NTSYSAPI NTSTATUS NTAPI NtQueryInformationProcess(HANDLE,int,void *,ULONG,ULONG *);
 #endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(msi);
@@ -615,15 +628,133 @@ static HANDLE get_admin_token(void)
     return linked.LinkedToken;
 }
 
+static BOOL started_before(HANDLE process, const FILETIME *time, FILETIME *created)
+{
+    FILETIME exit, kernel, user;
+
+    return GetProcessTimes(process, created, &exit, &kernel, &user) && CompareFileTime(created, time) <= 0;
+}
+
+/* The process that started us, or the one that started that and so on: the first that is in no job */
+static HANDLE open_ancestor_outside_job(DWORD access)
+{
+    HANDLE process = GetCurrentProcess(), parent;
+    PROCESS_BASIC_INFORMATION info;
+    FILETIME created, before;
+    BOOL in_job = TRUE;
+
+    GetSystemTimeAsFileTime(&before);
+    while (started_before(process, &before, &created)
+           && !NtQueryInformationProcess(process, ProcessBasicInformation, &info, sizeof(info), NULL)
+           && (parent = OpenProcess(access, FALSE, (DWORD)info.InheritedFromUniqueProcessId)))
+    {
+        if (process != GetCurrentProcess()) CloseHandle(process);
+        process = parent;
+        before = created;
+        /* A younger one only got the number of the real one, which is gone */
+        if (!started_before(process, &before, &created) || !IsProcessInJob(process, NULL, &in_job))
+            break;
+        if (!in_job)
+            return process;
+    }
+    if (process != GetCurrentProcess()) CloseHandle(process);
+    return NULL;
+}
+
+/* A program outside our job that runs for the same user with the same rights
+ * as we do. The shell can't be seen from a desktop of the caller's own. */
+static HANDLE open_parent_outside_job(void)
+{
+    TOKEN_STATISTICS ours, theirs;
+    TOKEN_ELEVATION up_ours, up_theirs;
+    HANDLE process, token = NULL;
+    BOOL same = FALSE;
+    const DWORD access = PROCESS_CREATE_PROCESS | PROCESS_QUERY_INFORMATION;
+    DWORD pid = 0, size;
+
+    if (!(process = open_ancestor_outside_job(access)))
+    {
+        GetWindowThreadProcessId(GetShellWindow(), &pid);
+        if (!pid || !(process = OpenProcess(access, FALSE, pid)))
+            return NULL;
+    }
+
+    if (OpenProcessToken(process, TOKEN_QUERY, &token))
+    {
+        same = GetTokenInformation(GetCurrentProcessToken(), TokenStatistics, &ours, sizeof(ours), &size)
+            && GetTokenInformation(token, TokenStatistics, &theirs, sizeof(theirs), &size)
+            && !memcmp(&ours.AuthenticationId, &theirs.AuthenticationId, sizeof(LUID))
+            && GetTokenInformation(GetCurrentProcessToken(), TokenElevation, &up_ours, sizeof(up_ours), &size)
+            && GetTokenInformation(token, TokenElevation, &up_theirs, sizeof(up_theirs), &size)
+            && !up_ours.TokenIsElevated == !up_theirs.TokenIsElevated;
+        CloseHandle(token);
+    }
+    if (!same)
+    {
+        CloseHandle(process);
+        return NULL;
+    }
+    return process;
+}
+
+static BOOL start(HANDLE token, const WCHAR *exe, WCHAR *cmd, DWORD flags, const WCHAR *dir,
+                  STARTUPINFOW *si, PROCESS_INFORMATION *info)
+{
+    if (token)
+        return CreateProcessAsUserW(token, exe, cmd, NULL, NULL, FALSE, flags, NULL, dir, si, info);
+    return CreateProcessW(exe, cmd, NULL, NULL, FALSE, flags, NULL, dir, si, info);
+}
+
+/* On Windows a service does the installing, so what a package starts is never
+ * in the job of the program that asked for the installation. Such a program
+ * may wait until its job is empty, and a package may leave something running,
+ * like an icon beside the clock. We install in the caller's process, so let
+ * somebody outside the job be the parent instead. */
+static BOOL create_process_outside_job(HANDLE token, const WCHAR *exe, WCHAR *cmd, const WCHAR *dir,
+                                       PROCESS_INFORMATION *info)
+{
+    STARTUPINFOEXW si = {{ sizeof(si.StartupInfo) }};
+    HANDLE parent = NULL;
+    BOOL in_job, ret;
+    DWORD flags = 0;
+    SIZE_T size = 0;
+
+    if (IsProcessInJob(GetCurrentProcess(), NULL, &in_job) && in_job && (parent = open_parent_outside_job()))
+    {
+        InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+        si.lpAttributeList = malloc(size);
+        if (si.lpAttributeList && InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size)
+            && UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
+                                         &parent, sizeof(parent), NULL, NULL))
+        {
+            si.StartupInfo.cb = sizeof(si);
+            flags = EXTENDED_STARTUPINFO_PRESENT;
+        }
+    }
+
+    ret = start(token, exe, cmd, flags, dir, &si.StartupInfo, info);
+    if (!ret && flags)
+    {
+        WARN("not started outside the job: %lu\n", GetLastError());
+        si.StartupInfo.cb = sizeof(si.StartupInfo);
+        ret = start(token, exe, cmd, 0, dir, &si.StartupInfo, info);
+    }
+
+    free(si.lpAttributeList);
+    if (parent)
+        CloseHandle(parent);
+    return ret;
+}
+
 static DWORD custom_start_server(MSIPACKAGE *package, DWORD arch)
 {
     WCHAR path[MAX_PATH], cmdline[MAX_PATH + 23];
     PROCESS_INFORMATION pi = {0};
-    STARTUPINFOW si = {0};
     WCHAR buffer[24];
     HANDLE token;
     void *cookie;
     HANDLE pipe;
+    BOOL ret;
 
     if ((arch == SCS_32BIT_BINARY && package->custom_server_32_process) ||
         (arch == SCS_64BIT_BINARY && package->custom_server_64_process))
@@ -648,13 +779,21 @@ static DWORD custom_start_server(MSIPACKAGE *package, DWORD arch)
     if (is_wow64 && arch == SCS_64BIT_BINARY)
     {
         Wow64DisableWow64FsRedirection(&cookie);
-        CreateProcessAsUserW(token, path, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+        ret = create_process_outside_job(token, path, cmdline, NULL, &pi);
         Wow64RevertWow64FsRedirection(cookie);
     }
     else
-        CreateProcessAsUserW(token, path, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+        ret = create_process_outside_job(token, path, cmdline, NULL, &pi);
 
     if (token) CloseHandle(token);
+
+    if (!ret)
+    {
+        DWORD error = GetLastError();
+        ERR("failed to start the custom action server: %lu\n", error);
+        CloseHandle(pipe);
+        return error;
+    }
 
     CloseHandle(pi.hThread);
 
@@ -846,7 +985,11 @@ static custom_action_info *do_msidbCustomActionTypeDll(
         return NULL;
     }
 
-    custom_start_server(package, info->arch);
+    if (custom_start_server(package, info->arch))
+    {
+        free_custom_action_data( info );
+        return NULL;
+    }
 
     info->handle = CreateThread(NULL, 0, custom_client_thread, info, 0, NULL);
     if (!info->handle)
@@ -867,17 +1010,6 @@ static UINT HANDLE_CustomType1( MSIPACKAGE *package, const WCHAR *source, const 
     if (!(binary = get_temp_binary(package, source)))
         return ERROR_FUNCTION_FAILED;
 
-#if defined(__REACTOS__) && defined(_M_AMD64)
-    {
-        DWORD arch;
-        get_binary_type(binary->tmpfile, &arch);
-        if (arch == SCS_32BIT_BINARY) {
-            ERR("%s is a 32 bit custom action. Returning as ERROR_SUCCESS\n", debugstr_w(source));
-            return ERROR_SUCCESS; // HACK: NO WOW64! return as executed though it's not true
-        }
-    }
-#endif
-
     TRACE("Calling function %s from %s\n", debugstr_w(target), debugstr_w(binary->tmpfile));
 
     if (!(info = do_msidbCustomActionTypeDll( package, type, binary->tmpfile, target, action )))
@@ -887,7 +1019,6 @@ static UINT HANDLE_CustomType1( MSIPACKAGE *package, const WCHAR *source, const 
 
 static HANDLE execute_command( const WCHAR *app, WCHAR *arg, const WCHAR *dir )
 {
-    STARTUPINFOW si;
     PROCESS_INFORMATION info;
     WCHAR *exe = NULL, *cmd = NULL, *p;
     BOOL ret;
@@ -939,8 +1070,7 @@ static HANDLE execute_command( const WCHAR *app, WCHAR *arg, const WCHAR *dir )
             p[len_arg] = 0;
         }
     }
-    memset( &si, 0, sizeof(STARTUPINFOW) );
-    ret = CreateProcessW( exe, exe ? cmd : arg, NULL, NULL, FALSE, 0, NULL, dir, &si, &info );
+    ret = create_process_outside_job( NULL, exe, exe ? cmd : arg, dir, &info );
     free( cmd );
     free( exe );
     if (!ret)
@@ -971,6 +1101,82 @@ static UINT HANDLE_CustomType2( MSIPACKAGE *package, const WCHAR *source, const 
     return wait_process_handle( package, type, handle, action );
 }
 
+/* A big package can bring a program that installs further packages once the big
+ * one is done. It gets the handle of the installation as its first argument. */
+UINT msi_run_embedded_chainer( MSIPACKAGE *package )
+{
+    const WCHAR *key, *cond, *source;
+    WCHAR *cmdline = NULL, *prop = NULL, *arg;
+    const WCHAR *exe = NULL;
+    MSIBINARY *binary;
+    MSIQUERY *view;
+    MSIRECORD *row;
+    MSIFILE *file;
+    HANDLE handle;
+    int type, len;
+    UINT r;
+
+    if (MSI_OpenQuery( package->db, &view, L"SELECT * FROM `MsiEmbeddedChainer`" )) return ERROR_SUCCESS;
+    if (MSI_ViewExecute( view, NULL ))
+    {
+        msiobj_release( &view->hdr );
+        return ERROR_SUCCESS;
+    }
+
+    /* only one of them runs: the first whose condition holds */
+    while (!(r = MSI_ViewFetch( view, &row )))
+    {
+        cond = MSI_RecordGetString( row, 2 );
+        if (!cond || !*cond || MSI_EvaluateConditionW( package, cond ) == MSICONDITION_TRUE) break;
+        msiobj_release( &row->hdr );
+    }
+    MSI_ViewClose( view );
+    msiobj_release( &view->hdr );
+    if (r) return ERROR_SUCCESS;
+
+    key = MSI_RecordGetString( row, 1 );
+    source = MSI_RecordGetString( row, 4 );
+    type = MSI_RecordGetInteger( row, 5 );
+    deformat_string( package, MSI_RecordGetString( row, 3 ), &cmdline );
+
+    switch (type & CUSTOM_ACTION_TYPE_MASK)
+    {
+    case 2: /* EXE file stored in a Binary table stream */
+        if (source && (binary = get_temp_binary( package, source ))) exe = binary->tmpfile;
+        break;
+    case 18: /* EXE file installed with package */
+        if (source && (file = msi_get_loaded_file( package, source ))) exe = file->TargetPath;
+        break;
+    case 50: /* EXE file specified by a property value */
+        exe = prop = msi_dup_property( package->db, source );
+        break;
+    default:
+        FIXME( "unhandled chainer type %d\n", type );
+        break;
+    }
+
+    r = ERROR_INSTALL_FAILURE;
+    if (!exe) ERR( "can't find chainer %s\n", debugstr_w(key) );
+    else
+    {
+        len = (cmdline ? lstrlenW( cmdline ) : 0) + 12;
+        if ((arg = malloc( len * sizeof(WCHAR) )))
+        {
+            swprintf( arg, len, L"%lu %s", msi_create_transaction_id( package->ui_level ), cmdline ? cmdline : L"" );
+            TRACE( "exe %s arg %s\n", debugstr_w(exe), debugstr_w(arg) );
+            handle = execute_command( exe, arg, L"C:\\" );
+            free( arg );
+            if (handle != INVALID_HANDLE_VALUE &&
+                !wait_process_handle( package, msidbCustomActionTypeExe, handle, key )) r = ERROR_SUCCESS;
+        }
+    }
+
+    free( prop );
+    free( cmdline );
+    msiobj_release( &row->hdr );
+    return r;
+}
+
 static UINT HANDLE_CustomType17( MSIPACKAGE *package, const WCHAR *source, const WCHAR *target,
                                  INT type, const WCHAR *action )
 {
@@ -985,17 +1191,6 @@ static UINT HANDLE_CustomType17( MSIPACKAGE *package, const WCHAR *source, const
         ERR("invalid file key %s\n", debugstr_w( source ));
         return ERROR_FUNCTION_FAILED;
     }
-
-#if defined(__REACTOS__) && defined(_M_AMD64)
-    {
-        DWORD arch;
-        get_binary_type(file->TargetPath, &arch);
-        if (arch == SCS_32BIT_BINARY) {
-            ERR("%s is a 32 bit custom action. Returning as ERROR_SUCCESS\n", debugstr_w(source));
-            return ERROR_SUCCESS; // HACK: NO WOW64! return as executed though it's not true
-        }
-    }
-#endif
 
     if (!(info = do_msidbCustomActionTypeDll( package, type, file->TargetPath, target, action )))
         return ERROR_FUNCTION_FAILED;

@@ -2,14 +2,42 @@
 #include <stdint.h>
 #include <intrin.h>
 #include <malloc.h>
+#include <setjmp.h>
+#include <string.h>
+#include <wchar.h>
 #define _USE_MATH_DEFINES
 #include <math.h>
+#include <float.h>
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#define UCRTBASE_EXPORT_NAME(name) name
+#define UCRTBASE_ASM_NAME(name)
+#pragma function(_lrotl, _lrotr, _rotl, _rotr, _rotl64, _rotr64)
+#else
+#define UCRTBASE_EXPORT_NAME(name) ucrtbase##name
+#define UCRTBASE_ASM_NAME(name) __asm__(#name)
+#endif
 
 // atexit is needed by libsupc++
 extern int __cdecl _crt_atexit(void (__cdecl*)(void));
 int __cdecl atexit(void (__cdecl* function)(void))
 {
     return _crt_atexit(function);
+}
+
+/* What FLT_ROUNDS stands for. Python asks when it turns numbers into text */
+int __cdecl __fpe_flt_rounds(void)
+{
+    unsigned int control = 0;
+
+    _controlfp_s(&control, 0, 0);
+    switch (control & _MCW_RC)
+    {
+        case _RC_CHOP: return 0;
+        case _RC_UP:   return 2;
+        case _RC_DOWN: return 3;
+        default:       return 1;
+    }
 }
 
 void* __cdecl operator_new(size_t size)
@@ -112,12 +140,10 @@ float log2f(float x)
 
 long int lrint(double x)
 {
-    __debugbreak();
-    return 0;
+    return (long int)rint(x);
 }
 
 long int lrintf(float x)
 {
-    __debugbreak();
-    return 0;
+    return (long int)rintf(x);
 }

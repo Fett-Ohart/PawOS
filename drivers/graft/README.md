@@ -5,6 +5,11 @@ sits a thin layer of our own code that answers every question the driver asks: "
 seconds", "here is a packet". No Linux runs underneath, and there is no virtual machine. The driver is an ordinary
 `.sys` file in the PawOS kernel and talks straight to the hardware.
 
+**The goal (Fett, December 31, 2026): the graft fills every gap.** The maker's Windows driver goes first and the graft steps back.
+Where something is still missing, the graft supplies that piece, and only if that can't be done, the whole driver. If a maker's
+driver is installed but can't start, PawOS moves that part to the graft by itself, says so in one sentence and keeps the maker's driver.
+None of this automatic part is built yet.
+
 Linux version: **7.4** (the newest stable one on December 31, 2026; `linux/VERSION` says it).
 
 First patient: `lxe100.sys`, Linux's `e100` driver for Intel PRO/100 network cards (1997 to about 2006).
@@ -13,8 +18,8 @@ ReactOS has no driver for these.
 Second patient: `lxbochs.sys`, Linux's `bochs` driver for the graphics card of QEMU and Bochs virtual machines, together
 with Linux's whole graphics core (DRM) and its memory manager (TTM). AMD's driver stands on the same two.
 
-Third, still in the waiting room: `lxamdgpu.sys`, AMD's driver. It builds whole, starts, finds no card and leaves again. It has never met
-a card. See [amd-count.md](amd-count.md).
+Third, still in the waiting room: `lxamdgpu.sys`, AMD's driver. On a pretend Vega 8 in QEMU (`tests/pretend/`) it starts, does jobs for programs, stops
+and starts again. It has never met a real card and draws nothing on the screen yet. See [amd-count.md](amd-count.md).
 
 Fourth, in the same waiting room: `lxnouveau.sys`, Linux's open driver for NVIDIA cards. See [nvidia-count.md](nvidia-count.md).
 
@@ -49,7 +54,10 @@ Fifth and sixth: `lxxe.sys` and `lxi915.sys`, Linux's two drivers for Intel grap
 | `qxl/`, `vram/` | Linux's driver for QEMU's qxl card, and our own test driver that keeps pictures in the card's own memory | ours |
 | `virtio/` | Name and build recipe of Linux's driver for QEMU's pretend 3D card, our rehearsal for a real one | ours |
 | `edu/` | Our test driver for QEMU's practice card (`-device edu`), and `freeze.c`, which freezes the PC on purpose | ours |
+| `bt/` | NT's side of Bluetooth: the door `\\.\PawBluetooth` (manual: `include/graft/pawbt.h`), `\Device\RfComm` for programs, and `lxbtwire.sys`, a driver for an adapter on a serial port, only for tests | ours |
+| `btusb/` | Name, model list (made by `tools/make-bt-inf.py`) and build recipe of `lxbtusb.sys`, Linux's driver for USB Bluetooth adapters | ours |
 | `watch/` | The restart timer: Linux's drivers for the countdown chip on a mainboard, started and stopped by hand | recipe and `watch.c` ours |
+| `lxuvc/` | Webcams with odd habits: recipe for Linux's `uvcvideo`, and `camera_nt.c`, which puts it behind `drivers/usb/pawcam`'s door. `lxuvc.inf` is made by `tools/make-uvc-inf.py` | ours |
 | `amdgpu/`, `nouveau/`, `xe/`, `i915/` | Build recipes for AMD's driver, the open NVIDIA driver and Intel's two. Their files aren't here | ours |
 | `video/video_glue.c` | Makes a Linux graphics driver look like a normal NT one (video miniport) | ours |
 | `bochs/` | Name, card list and build recipe of the second driver | ours |
@@ -69,6 +77,11 @@ What the linker still misses is the to-do list for the next driver. Words that n
 NT asks `video_glue.c` for the screen sizes. Those come from Linux's driver, which reads them from the screen (EDID). When
 NT picks one, `kernel/drm.c` asks Linux's graphics core to show a piece of picture memory in that size, just as Linux's own text
 console would. NT maps that memory, and its `framebuf.dll` draws into it with the processor. No 3D and no speed-up yet.
+
+Every monitor that the card can feed at once (four at most) is a "screen": a `\Device\VideoN` of its own for NT, with its own settings, sizes and picture
+memory. Which socket belongs to which screen can change: a monitor gets the screen it had before, but if NT's picture is on a screen whose cable is out,
+a monitor that is there takes over. So there is always something to look at. When NT stops using a screen, it goes off, or black if its picture is in
+the card's own memory, because that could move while it is off.
 
 To use it: `cmake -DGRAFT_BOCHS=ON`. Then `lxbochs.sys` takes the card and ReactOS's own `bochsmp` stays out of the build.
 
@@ -153,7 +166,7 @@ It also holds two pretend Intel chips with screens: see [intel-count.md](intel-c
 
 - 64-bit builds with GCC only, on a Linux PC that has its own gcc, ld and Python 3. The folder is skipped for 32-bit and for Microsoft's compiler.
 - Programs can open the card, and `tests/draw.c` draws in 3D by hand, but no 3D library (Mesa) uses it yet. Two programs can share pictures and fences as handles, 32-bit programs work.
-- Graphics: no 3D, no hardware cursor, no sleep, one screen, 32-bit colour only.
+- Graphics: no 3D, no hardware cursor, no sleep, 32-bit colour only.
 - Firmware files: the newer translator reads them from `system32\drivers\firmware`, the network driver's older one always says "not found". Two card versions (82551 revisions 15 and 16) need one and won't
   start. The others only lose a speed-up.
 - Sleep and wake, waking the PC over the network, jumbo frames, checksum offload, more than one interrupt per card.

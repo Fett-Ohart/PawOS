@@ -336,26 +336,30 @@ void
 sys_shutdown(void)
 {
     PLIST_ENTRY CurrentEntry;
-    thread_t Container;
+    HANDLE ThreadHandle;
+    KIRQL OldIrql;
 
     /* Set the termination event */
     KeSetEvent(&TerminationEvent, IO_NO_INCREMENT, FALSE);
 
     /* Loop through the thread list and wait for each to die */
-    while ((CurrentEntry = ExInterlockedRemoveHeadList(&ThreadListHead, &ThreadListLock)))
+    for (;;)
     {
-        Container = CONTAINING_RECORD(CurrentEntry, struct _thread_t, ListEntry);
-
-        if (Container->ThreadFunction)
+        /* The thread frees its container once it got the lock, so take what we
+         * need here, and leave an entry behind that it can remove once more */
+        KeAcquireSpinLock(&ThreadListLock, &OldIrql);
+        if (IsListEmpty(&ThreadListHead))
         {
-            KeWaitForSingleObject(Container->Handle,
-                                  Executive,
-                                  KernelMode,
-                                  FALSE,
-                                  NULL);
-
-            ZwClose(Container->Handle);
+            KeReleaseSpinLock(&ThreadListLock, OldIrql);
+            break;
         }
+        CurrentEntry = RemoveHeadList(&ThreadListHead);
+        InitializeListHead(CurrentEntry);
+        ThreadHandle = CONTAINING_RECORD(CurrentEntry, struct _thread_t, ListEntry)->Handle;
+        KeReleaseSpinLock(&ThreadListLock, OldIrql);
+
+        ZwWaitForSingleObject(ThreadHandle, FALSE, NULL);
+        ZwClose(ThreadHandle);
     }
 
     ExDeleteNPagedLookasideList(&MessageLookasideList);

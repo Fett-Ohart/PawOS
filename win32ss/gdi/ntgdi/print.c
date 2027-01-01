@@ -11,28 +11,60 @@
 #define NDEBUG
 #include <debug.h>
 
+/* The spooler side of printing lives in gdi32. Here we only look after the
+ * page device (eng/printpdev.c), and reject DCs which aren't for printers. */
+static
+PDC
+PrintLockDc(
+    _In_ HDC hdc)
+{
+    PDC pdc = DC_LockDc(hdc);
+
+    if (pdc && !(pdc->dctype != DCTYPE_MEMORY && (pdc->ppdev->flFlags & PDEV_PRINTER)))
+    {
+        DC_UnlockDc(pdc);
+        pdc = NULL;
+    }
+
+    if (!pdc)
+        EngSetLastError(ERROR_INVALID_HANDLE);
+
+    return pdc;
+}
+
+static
+INT
+PrintCheckDc(
+    _In_ HDC hdc)
+{
+    PDC pdc = PrintLockDc(hdc);
+
+    if (!pdc)
+        return 0;
+
+    DC_UnlockDc(pdc);
+    return 1;
+}
+
 INT
 APIENTRY
 NtGdiAbortDoc(HDC  hDC)
 {
-  UNIMPLEMENTED;
-  return 0;
+    return PrintCheckDc(hDC);
 }
 
 INT
 APIENTRY
 NtGdiEndDoc(HDC  hDC)
 {
-  UNIMPLEMENTED;
-  return 0;
+    return PrintCheckDc(hDC);
 }
 
 INT
 APIENTRY
 NtGdiEndPage(HDC  hDC)
 {
-  UNIMPLEMENTED;
-  return 0;
+    return PrintCheckDc(hDC);
 }
 
 INT
@@ -263,15 +295,41 @@ NtGdiStartDoc(
     OUT BOOL *pbBanding,
     IN INT iJob)
 {
-  UNIMPLEMENTED;
-  return 0;
+    if (!PrintCheckDc(hdc))
+        return 0;
+
+    if (pbBanding)
+    {
+        /* We always hold the whole page, so nobody has to draw it in bands */
+        _SEH2_TRY
+        {
+            ProbeForWrite(pbBanding, sizeof(BOOL), 1);
+            *pbBanding = FALSE;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            SetLastNtError(_SEH2_GetExceptionCode());
+            _SEH2_YIELD(return 0);
+        }
+        _SEH2_END;
+    }
+
+    return iJob;
 }
 
 INT
 APIENTRY
 NtGdiStartPage(HDC  hDC)
 {
-  UNIMPLEMENTED;
-  return 0;
+    INT Ret;
+    PDC pdc = PrintLockDc(hDC);
+
+    if (!pdc)
+        return 0;
+
+    Ret = PRNPDEV_bStartPage(pdc);
+
+    DC_UnlockDc(pdc);
+    return Ret;
 }
 /* EOF */

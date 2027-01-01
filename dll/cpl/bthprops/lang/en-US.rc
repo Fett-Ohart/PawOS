@@ -1,0 +1,7 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_CPLNAME "Bluetooth Devices"
+    IDS_CPLDESCRIPTION "Headphones, mice and more without a cable."
+END

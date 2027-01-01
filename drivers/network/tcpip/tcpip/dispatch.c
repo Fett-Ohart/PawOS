@@ -132,24 +132,25 @@ VOID NTAPI DispCancelRequest(
     PCONNECTION_ENDPOINT Connection;
     BOOLEAN DequeuedIrp = TRUE;
 
-    IoReleaseCancelSpinLock(Irp->CancelIrql);
-
     TI_DbgPrint(DEBUG_IRP, ("Called.\n"));
 
+    /* IRPFinish takes the cancel lock before it completes a request, so this
+     * one exists as long as we hold that lock. Afterwards another processor
+     * may be done with it, and only whoever takes it off its queue owns it. */
     IrpSp         = IoGetCurrentIrpStackLocation(Irp);
     FileObject    = IrpSp->FileObject;
     TranContext   = (PTRANSPORT_CONTEXT)FileObject->FsContext;
     MinorFunction = IrpSp->MinorFunction;
+    ObReferenceObject(FileObject);
 
     TI_DbgPrint(DEBUG_IRP, ("IRP at (0x%X)  MinorFunction (0x%X)  IrpSp (0x%X).\n", Irp, MinorFunction, IrpSp));
-
-    Irp->IoStatus.Status = STATUS_CANCELLED;
-    Irp->IoStatus.Information = 0;
 
 #if DBG
     if (!Irp->Cancel)
         TI_DbgPrint(MIN_TRACE, ("Irp->Cancel is FALSE, should be TRUE.\n"));
 #endif
+
+    IoReleaseCancelSpinLock(Irp->CancelIrql);
 
     /* Try canceling the request */
     switch(MinorFunction) {
@@ -200,7 +201,12 @@ VOID NTAPI DispCancelRequest(
     }
 
     if (DequeuedIrp)
-       IRPFinish(Irp, STATUS_CANCELLED);
+    {
+        Irp->IoStatus.Information = 0;
+        IRPFinish(Irp, STATUS_CANCELLED);
+    }
+
+    ObDereferenceObject(FileObject);
 
     TI_DbgPrint(MAX_TRACE, ("Leaving.\n"));
 }
@@ -221,14 +227,14 @@ VOID NTAPI DispCancelListenRequest(
     PFILE_OBJECT FileObject;
     PCONNECTION_ENDPOINT Connection;
 
-    IoReleaseCancelSpinLock(Irp->CancelIrql);
-
     TI_DbgPrint(DEBUG_IRP, ("Called.\n"));
 
+    /* See DispCancelRequest: nothing of the request may be touched unlocked */
     IrpSp         = IoGetCurrentIrpStackLocation(Irp);
     FileObject    = IrpSp->FileObject;
     TranContext   = (PTRANSPORT_CONTEXT)FileObject->FsContext;
     ASSERT( TDI_LISTEN == IrpSp->MinorFunction);
+    ObReferenceObject(FileObject);
 
     TI_DbgPrint(DEBUG_IRP, ("IRP at (0x%X).\n", Irp));
 
@@ -236,6 +242,8 @@ VOID NTAPI DispCancelListenRequest(
     if (!Irp->Cancel)
         TI_DbgPrint(MIN_TRACE, ("Irp->Cancel is FALSE, should be TRUE.\n"));
 #endif
+
+    IoReleaseCancelSpinLock(Irp->CancelIrql);
 
     /* Try canceling the request */
     Connection = (PCONNECTION_ENDPOINT)TranContext->Handle.ConnectionContext;
@@ -246,6 +254,8 @@ VOID NTAPI DispCancelListenRequest(
         Irp->IoStatus.Information = 0;
         IRPFinish(Irp, STATUS_CANCELLED);
     }
+
+    ObDereferenceObject(FileObject);
 
     TI_DbgPrint(MAX_TRACE, ("Leaving.\n"));
 }
@@ -804,6 +814,53 @@ NTSTATUS DispTdiQueryInformation(
 
           return STATUS_SUCCESS;
      }
+
+      case TDI_QUERY_PROVIDER_INFO:
+      {
+          PTDI_PROVIDER_INFO ProviderInfo;
+
+          /* The IP device does not implement the provider-info query */
+          if (DeviceObject == IPDeviceObject)
+              return STATUS_NOT_IMPLEMENTED;
+
+          /* The multicast control device rejects it */
+          if (DeviceObject == MulticastDeviceObject)
+              return STATUS_INVALID_PARAMETER;
+
+          if (MmGetMdlByteCount(Irp->MdlAddress) < sizeof(*ProviderInfo)) {
+              TI_DbgPrint(MID_TRACE, ("MDL buffer too small.\n"));
+              return STATUS_BUFFER_TOO_SMALL;
+          }
+
+          ProviderInfo = (PTDI_PROVIDER_INFO)
+            MmGetSystemAddressForMdl(Irp->MdlAddress);
+
+          RtlZeroMemory(ProviderInfo, sizeof(*ProviderInfo));
+          ProviderInfo->Version = 0x0100;
+          ProviderInfo->MaxSendSize = 0xFFFFFFFF;
+          ProviderInfo->MaxConnectionUserData = 0;
+          ProviderInfo->MaxDatagramSize = 65507;
+          ProviderInfo->ServiceFlags = TDI_SERVICE_CONNECTION_MODE |
+                                       TDI_SERVICE_ORDERLY_RELEASE |
+                                       TDI_SERVICE_CONNECTIONLESS_MODE |
+                                       TDI_SERVICE_ERROR_FREE_DELIVERY |
+                                       TDI_SERVICE_BROADCAST_SUPPORTED |
+                                       TDI_SERVICE_DELAYED_ACCEPTANCE |
+                                       TDI_SERVICE_EXPEDITED_DATA |
+                                       TDI_SERVICE_NO_ZERO_LENGTH |
+                                       TDI_SERVICE_DGRAM_CONNECTION |
+                                       TDI_SERVICE_FORCE_ACCESS_CHECK |
+                                       TDI_SERVICE_SEND_AND_DISCONNECT |
+                                       TDI_SERVICE_ACCEPT_LOCAL_ADDR |
+                                       TDI_SERVICE_ADDRESS_SECURITY |
+                                       TDI_SERVICE_PREPOST_RECVS |
+                                       TDI_SERVICE_NO_PUSH;
+          ProviderInfo->MinimumLookaheadData = 1;
+          ProviderInfo->MaximumLookaheadData = 65535;
+          ProviderInfo->NumberOfResources = 0;
+
+          return STATUS_SUCCESS;
+      }
   }
 
   return STATUS_NOT_IMPLEMENTED;
@@ -1300,25 +1357,90 @@ VOID DispTdiQueryInformationExComplete(
  *     Context   = Pointer to the IRP for the request
  *     Status    = TDI status of the request
  *     ByteCount = Number of bytes returned in output buffer
+ *
+ * dev-nt6-1: this dispatch path uses kernel-pool buffers and copies
+ * to/from user space via SEH at completion time, instead of relying on
+ * MmProbeAndLockPages which is broken in ReactOS for valid user
+ * buffers. The dispatch saves user pointers in QueryContext->User*Buffer
+ * and we copy back here.
  */
 {
     PTI_QUERY_CONTEXT QueryContext;
 
     QueryContext = (PTI_QUERY_CONTEXT)Context;
     if (NT_SUCCESS(Status)) {
-        CopyBufferToBufferChain(
-            QueryContext->InputMdl,
-            FIELD_OFFSET(TCP_REQUEST_QUERY_INFORMATION_EX, Context),
-            (PCHAR)&QueryContext->QueryInfo.Context,
-            CONTEXT_SIZE);
+        if (QueryContext->UserInputBuffer)
+        {
+            _SEH2_TRY {
+#ifdef _WIN64
+                RtlCopyMemory(
+                    (PUCHAR)QueryContext->UserInputBuffer +
+                        (IoIs32bitProcess(QueryContext->Irp)
+                            ? FIELD_OFFSET(TCP_REQUEST_QUERY_INFORMATION_EX32, Context)
+                            : FIELD_OFFSET(TCP_REQUEST_QUERY_INFORMATION_EX, Context)),
+                    (PCHAR)(IoIs32bitProcess(QueryContext->Irp)
+                        ? &((TCP_REQUEST_QUERY_INFORMATION_EX32 *)&QueryContext->QueryInfo)->Context
+                        : &QueryContext->QueryInfo.Context),
+                    CONTEXT_SIZE);
+#else
+                RtlCopyMemory(
+                    (PUCHAR)QueryContext->UserInputBuffer +
+                        FIELD_OFFSET(TCP_REQUEST_QUERY_INFORMATION_EX, Context),
+                    &QueryContext->QueryInfo.Context,
+                    CONTEXT_SIZE);
+#endif
+            } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
+                /* User buffer went away - keep going. */
+            } _SEH2_END;
+        }
+        else if (QueryContext->InputMdl)
+        {
+            /* Legacy path: writeback via MDL (only used if the dispatch
+             * didn't take the kernel-buffer path). */
+            CopyBufferToBufferChain(
+                QueryContext->InputMdl,
+#ifdef _WIN64
+                IoIs32bitProcess(QueryContext->Irp)
+                    ? FIELD_OFFSET(TCP_REQUEST_QUERY_INFORMATION_EX32, Context)
+                    : FIELD_OFFSET(TCP_REQUEST_QUERY_INFORMATION_EX, Context),
+                (PCHAR)(IoIs32bitProcess(QueryContext->Irp)
+                    ? &((TCP_REQUEST_QUERY_INFORMATION_EX32 *)&QueryContext->QueryInfo)->Context
+                    : &QueryContext->QueryInfo.Context),
+#else
+                FIELD_OFFSET(TCP_REQUEST_QUERY_INFORMATION_EX, Context),
+                (PCHAR)&QueryContext->QueryInfo.Context,
+#endif
+                CONTEXT_SIZE);
+        }
+
+        /* Copy the kernel output buffer back to the user output buffer. */
+        if (QueryContext->KernelOutputBuffer && QueryContext->UserOutputBuffer)
+        {
+            ULONG CopyLen = (ByteCount < QueryContext->UserOutputLength)
+                ? ByteCount
+                : QueryContext->UserOutputLength;
+            _SEH2_TRY {
+                RtlCopyMemory(QueryContext->UserOutputBuffer,
+                              QueryContext->KernelOutputBuffer,
+                              CopyLen);
+            } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
+                /* User buffer went away - keep going. */
+            } _SEH2_END;
+        }
     }
 
-    MmUnlockPages(QueryContext->InputMdl);
-    IoFreeMdl(QueryContext->InputMdl);
-    if( QueryContext->OutputMdl ) {
-	MmUnlockPages(QueryContext->OutputMdl);
-	IoFreeMdl(QueryContext->OutputMdl);
-    }
+    /* Free MDLs (built via MmBuildMdlForNonPagedPool, no MmUnlockPages
+     * needed because we never locked). */
+    if (QueryContext->InputMdl)
+        IoFreeMdl(QueryContext->InputMdl);
+    if (QueryContext->OutputMdl)
+        IoFreeMdl(QueryContext->OutputMdl);
+
+    /* Free kernel-pool copy buffers. */
+    if (QueryContext->KernelInputBuffer)
+        ExFreePoolWithTag(QueryContext->KernelInputBuffer, QUERY_CONTEXT_TAG);
+    if (QueryContext->KernelOutputBuffer)
+        ExFreePoolWithTag(QueryContext->KernelOutputBuffer, QUERY_CONTEXT_TAG);
 
     QueryContext->Irp->IoStatus.Information = ByteCount;
     QueryContext->Irp->IoStatus.Status      = Status;
@@ -1339,7 +1461,7 @@ NTSTATUS DispTdiQueryInformationEx(
  *     Status of operation
  */
 {
-    PTCP_REQUEST_QUERY_INFORMATION_EX InputBuffer;
+    PVOID InputBuffer;
     PTRANSPORT_CONTEXT TranContext;
     PTI_QUERY_CONTEXT QueryContext;
     PVOID OutputBuffer;
@@ -1347,74 +1469,132 @@ NTSTATUS DispTdiQueryInformationEx(
     UINT Size;
     UINT InputBufferLength;
     UINT OutputBufferLength;
-    BOOLEAN InputMdlLocked  = FALSE;
-    BOOLEAN OutputMdlLocked = FALSE;
     PMDL InputMdl           = NULL;
     PMDL OutputMdl          = NULL;
     NTSTATUS Status         = STATUS_SUCCESS;
+    SIZE_T ValidInputLength = sizeof(TCP_REQUEST_QUERY_INFORMATION_EX);
 
-    TI_DbgPrint(DEBUG_IRP, ("Called.\n"));
+    TI_DbgPrint(DEBUG_IRP, ("TCPIP-TDI: DispTdiQueryInformationEx ENTER FileObj=%p FsContext=%p FsContext2=%p RequestorMode=%d\n",
+             IrpSp->FileObject,
+             IrpSp->FileObject ? IrpSp->FileObject->FsContext : NULL,
+             IrpSp->FileObject ? IrpSp->FileObject->FsContext2 : NULL,
+             Irp->RequestorMode));
 
     TranContext = (PTRANSPORT_CONTEXT)IrpSp->FileObject->FsContext;
 
     switch ((ULONG_PTR)IrpSp->FileObject->FsContext2) {
     case TDI_TRANSPORT_ADDRESS_FILE:
+        TI_DbgPrint(DEBUG_IRP, ("TCPIP-TDI: TRANSPORT_ADDRESS_FILE TranContext=%p\n", TranContext));
         Request.Handle.AddressHandle = TranContext->Handle.AddressHandle;
         break;
 
     case TDI_CONNECTION_FILE:
+        TI_DbgPrint(DEBUG_IRP, ("TCPIP-TDI: CONNECTION_FILE TranContext=%p\n", TranContext));
         Request.Handle.ConnectionContext = TranContext->Handle.ConnectionContext;
         break;
 
     case TDI_CONTROL_CHANNEL_FILE:
+        TI_DbgPrint(DEBUG_IRP, ("TCPIP-TDI: CONTROL_CHANNEL_FILE TranContext=%p\n", TranContext));
         Request.Handle.ControlChannel = TranContext->Handle.ControlChannel;
         break;
 
     default:
-        TI_DbgPrint(MIN_TRACE, ("Invalid transport context\n"));
+        TI_DbgPrint(MIN_TRACE, ("TCPIP-TDI: invalid FsContext2=%p; returning STATUS_INVALID_PARAMETER\n",
+                 IrpSp->FileObject ? IrpSp->FileObject->FsContext2 : NULL));
         return STATUS_INVALID_PARAMETER;
     }
 
     InputBufferLength  = IrpSp->Parameters.DeviceIoControl.InputBufferLength;
     OutputBufferLength = IrpSp->Parameters.DeviceIoControl.OutputBufferLength;
 
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        ValidInputLength = sizeof(TCP_REQUEST_QUERY_INFORMATION_EX32);
+    }
+#endif
+    TI_DbgPrint(DEBUG_IRP, ("TCPIP-TDI: InputBufferLength=%u (expected %u) OutputBufferLength=%u\n",
+             InputBufferLength,
+             (UINT)ValidInputLength,
+             OutputBufferLength));
+    TI_DbgPrint(DEBUG_IRP, ("TCPIP-TDI: Type3InputBuffer=%p UserBuffer=%p SystemBuffer=%p\n",
+             IrpSp->Parameters.DeviceIoControl.Type3InputBuffer,
+             Irp->UserBuffer,
+             Irp->AssociatedIrp.SystemBuffer));
+
     /* Validate parameters */
-    if ((InputBufferLength == sizeof(TCP_REQUEST_QUERY_INFORMATION_EX)) &&
+    if ((InputBufferLength == ValidInputLength) &&
         (OutputBufferLength != 0)) {
 
         InputBuffer = (PTCP_REQUEST_QUERY_INFORMATION_EX)
             IrpSp->Parameters.DeviceIoControl.Type3InputBuffer;
         OutputBuffer = Irp->UserBuffer;
+        TI_DbgPrint(DEBUG_IRP, ("TCPIP-TDI: TAKING DATA-FETCH PATH (output != 0)\n"));
 
         QueryContext = ExAllocatePoolWithTag(NonPagedPool, sizeof(TI_QUERY_CONTEXT), QUERY_CONTEXT_TAG);
         if (QueryContext) {
-	    _SEH2_TRY {
-                InputMdl = IoAllocateMdl(InputBuffer,
-                    sizeof(TCP_REQUEST_QUERY_INFORMATION_EX),
-                    FALSE, TRUE, NULL);
+            RtlZeroMemory(QueryContext, sizeof(*QueryContext));
 
-                OutputMdl = IoAllocateMdl(OutputBuffer,
-                    OutputBufferLength, FALSE, TRUE, NULL);
+            /* Allocate kernel-pool buffers and SEH-copy the input from
+             * user space. Bypass MmProbeAndLockPages entirely since
+             * ReactOS's implementation faults on valid user pointers. */
+            QueryContext->KernelInputBuffer = ExAllocatePoolWithTag(
+                NonPagedPool,
+                ValidInputLength,
+                QUERY_CONTEXT_TAG);
+            QueryContext->KernelOutputBuffer = ExAllocatePoolWithTag(
+                NonPagedPool, OutputBufferLength, QUERY_CONTEXT_TAG);
 
-                if (InputMdl && OutputMdl) {
+            if (!QueryContext->KernelInputBuffer || !QueryContext->KernelOutputBuffer)
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                goto fetch_cleanup;
+            }
 
-                    MmProbeAndLockPages(InputMdl, Irp->RequestorMode,
-                        IoModifyAccess);
-
-                    InputMdlLocked = TRUE;
-
-                    MmProbeAndLockPages(OutputMdl, Irp->RequestorMode,
-                        IoWriteAccess);
-
-                    OutputMdlLocked = TRUE;
-
-                    RtlCopyMemory(&QueryContext->QueryInfo,
-                        InputBuffer, sizeof(TCP_REQUEST_QUERY_INFORMATION_EX));
-                } else
-                    Status = STATUS_INSUFFICIENT_RESOURCES;
+            _SEH2_TRY {
+                RtlCopyMemory(QueryContext->KernelInputBuffer,
+                              InputBuffer,
+                              ValidInputLength);
+                ASSERT(ValidInputLength <= sizeof(QueryContext->QueryInfo));
+                RtlCopyMemory(&QueryContext->QueryInfo,
+                              QueryContext->KernelInputBuffer,
+                              ValidInputLength);
+                Status = STATUS_SUCCESS;
+                TI_DbgPrint(DEBUG_IRP, ("TCPIP-TDI: data-fetch user→kernel copy OK\n"));
             } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
                 Status = _SEH2_GetExceptionCode();
+                TI_DbgPrint(MIN_TRACE, ("TCPIP-TDI: data-fetch SEH caught 0x%08lx\n", (ULONG)Status));
+                goto fetch_cleanup;
             } _SEH2_END;
+
+            /* Build MDLs that wrap the KERNEL-pool buffers. These are
+             * always valid in any process context, so the legacy
+             * CopyBufferToBufferChain calls in InfoTdi* work without
+             * touching user memory. */
+            InputMdl = IoAllocateMdl(QueryContext->KernelInputBuffer,
+                ValidInputLength, FALSE, FALSE, NULL);
+            OutputMdl = IoAllocateMdl(QueryContext->KernelOutputBuffer,
+                OutputBufferLength, FALSE, FALSE, NULL);
+
+            if (!InputMdl || !OutputMdl)
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                goto fetch_cleanup;
+            }
+
+            MmBuildMdlForNonPagedPool(InputMdl);
+            MmBuildMdlForNonPagedPool(OutputMdl);
+
+            /* Save the original user pointers so completion can copy back. */
+            QueryContext->UserInputBuffer  = InputBuffer;
+            QueryContext->UserOutputBuffer = OutputBuffer;
+            QueryContext->UserOutputLength = OutputBufferLength;
+
+            TI_DbgPrint(DEBUG_IRP, ("TCPIP-TDI: data-fetch MDLs ready InputMdl=%p OutputMdl=%p\n",
+                     InputMdl, OutputMdl));
+
+        fetch_cleanup:
+            ;
 
             if (NT_SUCCESS(Status)) {
                 Size = MmGetMdlByteCount(OutputMdl);
@@ -1438,71 +1618,103 @@ NTSTATUS DispTdiQueryInformationEx(
             /* An error occurred if we get here */
 
             if (InputMdl) {
-                if (InputMdlLocked)
-                    MmUnlockPages(InputMdl);
                 IoFreeMdl(InputMdl);
             }
 
             if (OutputMdl) {
-                if (OutputMdlLocked)
-                    MmUnlockPages(OutputMdl);
                 IoFreeMdl(OutputMdl);
             }
 
+            if (QueryContext->KernelInputBuffer)
+                ExFreePoolWithTag(QueryContext->KernelInputBuffer, QUERY_CONTEXT_TAG);
+            if (QueryContext->KernelOutputBuffer)
+                ExFreePoolWithTag(QueryContext->KernelOutputBuffer, QUERY_CONTEXT_TAG);
             ExFreePoolWithTag(QueryContext, QUERY_CONTEXT_TAG);
         } else
             Status = STATUS_INSUFFICIENT_RESOURCES;
-    } else if( InputBufferLength ==
-	       sizeof(TCP_REQUEST_QUERY_INFORMATION_EX) ) {
-	/* Handle the case where the user is probing the buffer for length */
-	TI_DbgPrint(MAX_TRACE, ("InputBufferLength %d OutputBufferLength %d\n",
-				InputBufferLength, OutputBufferLength));
+    }
+    else if(InputBufferLength == ValidInputLength)
+    {
+        /* Handle the case where the user is probing the buffer for length */
+        TI_DbgPrint(DEBUG_IRP, ("TCPIP-TDI: TAKING SIZE-QUERY PATH InputBufferLength=%u OutputBufferLength=%u\n",
+                 InputBufferLength, OutputBufferLength));
         InputBuffer = (PTCP_REQUEST_QUERY_INFORMATION_EX)
             IrpSp->Parameters.DeviceIoControl.Type3InputBuffer;
 
-	Size = 0;
+        Size = 0;
 
         QueryContext = ExAllocatePoolWithTag(NonPagedPool, sizeof(TI_QUERY_CONTEXT), QUERY_CONTEXT_TAG);
         if (!QueryContext) return STATUS_INSUFFICIENT_RESOURCES;
+        RtlZeroMemory(QueryContext, sizeof(*QueryContext));
 
+	/* Same kernel-buffer trick as the data-fetch path: SEH-copy
+	 * the input from user space, build a kernel-pool MDL, then
+	 * dispatch normally. Avoids ReactOS's broken
+	 * MmProbeAndLockPages behaviour. */
+	QueryContext->KernelInputBuffer = ExAllocatePoolWithTag(
+	    NonPagedPool,
+	    ValidInputLength,
+	    QUERY_CONTEXT_TAG);
+	if (!QueryContext->KernelInputBuffer)
+	{
+	    ExFreePoolWithTag(QueryContext, QUERY_CONTEXT_TAG);
+	    return STATUS_INSUFFICIENT_RESOURCES;
+	}
 	_SEH2_TRY {
-	    InputMdl = IoAllocateMdl(InputBuffer,
-				     sizeof(TCP_REQUEST_QUERY_INFORMATION_EX),
-				     FALSE, TRUE, NULL);
-
-	    MmProbeAndLockPages(InputMdl, Irp->RequestorMode,
-				IoModifyAccess);
-
-	    InputMdlLocked = TRUE;
+	    RtlCopyMemory(QueryContext->KernelInputBuffer,
+	                  InputBuffer,
+	                  ValidInputLength);
+            ASSERT(ValidInputLength <= sizeof(QueryContext->QueryInfo));
+	    RtlCopyMemory(&QueryContext->QueryInfo,
+	                  QueryContext->KernelInputBuffer,
+	                  ValidInputLength);
 	    Status = STATUS_SUCCESS;
+	    TI_DbgPrint(DEBUG_IRP, ("TCPIP-TDI: size-query user→kernel copy OK\n"));
 	} _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
-	    TI_DbgPrint(MAX_TRACE, ("Failed to acquire client buffer\n"));
 	    Status = _SEH2_GetExceptionCode();
+	    TI_DbgPrint(MIN_TRACE, ("TCPIP-TDI: size-query SEH caught 0x%08lx\n", (ULONG)Status));
 	} _SEH2_END;
+
+	if (NT_SUCCESS(Status))
+	{
+	    InputMdl = IoAllocateMdl(QueryContext->KernelInputBuffer,
+	                             ValidInputLength,
+	                             FALSE, FALSE, NULL);
+	    if (InputMdl == NULL)
+	    {
+	        Status = STATUS_INSUFFICIENT_RESOURCES;
+	    }
+	    else
+	    {
+	        MmBuildMdlForNonPagedPool(InputMdl);
+	        QueryContext->UserInputBuffer = InputBuffer;
+	        TI_DbgPrint(DEBUG_IRP, ("TCPIP-TDI: size-query InputMdl=%p ready\n", InputMdl));
+	    }
+	}
 
 	if( !NT_SUCCESS(Status) || !InputMdl ) {
 	    if( InputMdl ) IoFreeMdl( InputMdl );
+            if (QueryContext->KernelInputBuffer)
+                ExFreePoolWithTag(QueryContext->KernelInputBuffer, QUERY_CONTEXT_TAG);
 	    ExFreePoolWithTag(QueryContext, QUERY_CONTEXT_TAG);
 	    return Status;
 	}
 
-	RtlCopyMemory(&QueryContext->QueryInfo,
-		      InputBuffer, sizeof(TCP_REQUEST_QUERY_INFORMATION_EX));
+        QueryContext->Irp       = Irp;
+        QueryContext->InputMdl  = InputMdl;
+        QueryContext->OutputMdl = NULL;
 
-	QueryContext->Irp       = Irp;
-	QueryContext->InputMdl  = InputMdl;
-	QueryContext->OutputMdl = NULL;
-
-	Request.RequestNotifyObject = DispTdiQueryInformationExComplete;
-	Request.RequestContext      = QueryContext;
-	Status = InfoTdiQueryInformationEx(&Request,
-					   &QueryContext->QueryInfo.ID,
-					   NULL,
-					   &Size,
-					   &QueryContext->QueryInfo.Context);
-	DispTdiQueryInformationExComplete(QueryContext, Status, Size);
-	TI_DbgPrint(MAX_TRACE, ("Leaving. Status = (0x%X)\n", Status));
-    } else Status = STATUS_INVALID_PARAMETER;
+        Request.RequestNotifyObject = DispTdiQueryInformationExComplete;
+        Request.RequestContext      = QueryContext;
+        Status = InfoTdiQueryInformationEx(&Request,
+                                           &QueryContext->QueryInfo.ID,
+                                           NULL,
+                                           &Size,
+                                           &QueryContext->QueryInfo.Context);
+        DispTdiQueryInformationExComplete(QueryContext, Status, Size);
+        TI_DbgPrint(MAX_TRACE, ("Leaving. Status = (0x%X)\n", Status));
+    } 
+    else Status = STATUS_INVALID_PARAMETER;
 
     TI_DbgPrint(MIN_TRACE, ("Leaving. Status = (0x%X)\n", Status));
 
@@ -1532,6 +1744,14 @@ NTSTATUS DispTdiSetInformationEx(
     TranContext = (PTRANSPORT_CONTEXT)IrpSp->FileObject->FsContext;
     Info        = (PTCP_REQUEST_SET_INFORMATION_EX)Irp->AssociatedIrp.SystemBuffer;
 
+    /* The size inside must fit what really came */
+    if (IrpSp->Parameters.DeviceIoControl.InputBufferLength < FIELD_OFFSET(TCP_REQUEST_SET_INFORMATION_EX, Buffer) ||
+        Info->BufferSize > IrpSp->Parameters.DeviceIoControl.InputBufferLength -
+                           FIELD_OFFSET(TCP_REQUEST_SET_INFORMATION_EX, Buffer))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
     switch ((ULONG_PTR)IrpSp->FileObject->FsContext2) {
     case TDI_TRANSPORT_ADDRESS_FILE:
         Request.Handle.AddressHandle = TranContext->Handle.AddressHandle;
@@ -1557,6 +1777,29 @@ NTSTATUS DispTdiSetInformationEx(
     Request.RequestNotifyObject = NULL;
     Request.RequestContext      = NULL;
 
+    /* Asked through a connection's own file: that is the connection that is
+     * meant, no need to find it by its entity */
+    if ((ULONG_PTR)IrpSp->FileObject->FsContext2 == TDI_CONNECTION_FILE &&
+        Info->ID.toi_class == INFO_CLASS_PROTOCOL &&
+        Info->ID.toi_type == INFO_TYPE_CONNECTION)
+    {
+        return SetConnectionInfo(&Info->ID,
+                                 (PCONNECTION_ENDPOINT)TranContext->Handle.ConnectionContext,
+                                 &Info->Buffer,
+                                 Info->BufferSize);
+    }
+
+    /* The same for an address file */
+    if ((ULONG_PTR)IrpSp->FileObject->FsContext2 == TDI_TRANSPORT_ADDRESS_FILE &&
+        Info->ID.toi_class == INFO_CLASS_PROTOCOL &&
+        Info->ID.toi_type == INFO_TYPE_ADDRESS_OBJECT)
+    {
+        return SetAddressFileInfo(&Info->ID,
+                                  (PADDRESS_FILE)TranContext->Handle.AddressHandle,
+                                  &Info->Buffer,
+                                  Info->BufferSize);
+    }
+
     Status = InfoTdiSetInformationEx(&Request, &Info->ID,
             &Info->Buffer, Info->BufferSize);
 
@@ -1581,11 +1824,15 @@ NTSTATUS DispTdiSetIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
     ForEachInterface(IF) {
 	TI_DbgPrint(MID_TRACE,("Looking at adapter %d\n", IF->Index));
 
-        if( IF->Unicast.Address.IPv4Address == IpAddrChange->Address ) {
-            Status = STATUS_DUPLICATE_OBJECTID;
-            break;
-        }
         if( IF->Index == IpAddrChange->NteIndex ) {
+            if ((IF->Unicast.Address.IPv4Address == IpAddrChange->Address) &&
+                (IF->Netmask.Address.IPv4Address == IpAddrChange->Netmask)) {
+                IpAddrChange->Address = IF->Index;
+                Irp->IoStatus.Information = IF->Index;
+                Status = STATUS_SUCCESS;
+                break;
+            }
+
             IPRemoveInterfaceRoute( IF );
 
             IF->Unicast.Type = IP_ADDRESS_V4;
@@ -1611,6 +1858,10 @@ NTSTATUS DispTdiSetIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
             Irp->IoStatus.Information = IF->Index;
             break;
         }
+        if( IF->Unicast.Address.IPv4Address == IpAddrChange->Address ) {
+            Status = STATUS_DUPLICATE_OBJECTID;
+            break;
+        }
     } EndFor(IF);
 
     Irp->IoStatus.Status = Status;
@@ -1619,7 +1870,7 @@ NTSTATUS DispTdiSetIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
 
 NTSTATUS DispTdiDeleteIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
     NTSTATUS Status = STATUS_UNSUCCESSFUL;
-    PUSHORT NteIndex = Irp->AssociatedIrp.SystemBuffer;
+    PULONG NteIndex = Irp->AssociatedIrp.SystemBuffer;
     IF_LIST_ITER(IF);
 
     ForEachInterface(IF) {

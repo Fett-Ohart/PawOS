@@ -26,7 +26,7 @@ PFIB_ENTRY RouterAddRoute(
     PNEIGHBOR_CACHE_ENTRY Router,
     UINT Metric);
 
-PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination);
+PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination, PIP_INTERFACE Interface);
 
 NTSTATUS RouterRemoveRoute(PIP_ADDRESS Target, PIP_ADDRESS Router);
 
@@ -46,7 +46,7 @@ VOID RouterRemoveRoutesForInterface(PIP_INTERFACE Interface);
 
 UINT CountFIBs(PIP_INTERFACE IF);
 
-UINT CopyFIBs( PIP_INTERFACE IF, PFIB_ENTRY Target );
+UINT CopyFIBs( PIP_INTERFACE IF, PIPROUTE_ENTRY Target, UINT Max );
 
 UINT ProcessAutoMetric(PIP_INTERFACE Interface);
 

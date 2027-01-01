@@ -611,11 +611,13 @@ void *alloc_pages_exact_noprof(size_t n, gfp_t f)
 }
 void free_pages_exact(void *va, size_t n) { size_t i; for (i = 0; i < PAGE_ALIGN(n); i += PAGE_SIZE) __free_pages(graft_virt_to_page(va + i), 0); }
 
+bool graft_rom_ours(u64 at, u64 size); /* a card's BIOS that we copied for it */
 static void __iomem *io(resource_size_t a, unsigned long n, int cache)
 {
 	void *va;
+	if (!a || !n) { printk("graft: REFUSED a window onto address %llx, %lx bytes: the card's window was never given a place\n", a, n); return NULL; } /* NT would stop the PC */
 	/* The same rule as in Linux: a driver that wants a window onto everybody's memory has a wrong address */
-	if (!host_irql() && host_ram_in(a, n)) { printk("graft: REFUSED a window onto %llx, %lx bytes: that is PawOS's own memory\n", a, n); return NULL; }
+	if (!host_irql() && host_ram_in(a, n) && !graft_rom_ours(a, n)) { printk("graft: REFUSED a window onto %llx, %lx bytes: that is PawOS's own memory\n", a, n); return NULL; }
 	va = host_iomap_as(a, n, cache);
 	if (!va) printk("graft: NT refused a window onto %llx, %lx bytes, kind %d\n", a, n, cache);
 	return (void __iomem *)window_add(va, n, NULL, true);
@@ -624,6 +626,38 @@ void __iomem *ioremap(resource_size_t a, unsigned long n) { return io(a, n, HOST
 void __iomem *ioremap_uc(resource_size_t a, unsigned long n) { return io(a, n, HOST_UNCACHED); }
 void __iomem *ioremap_wc(resource_size_t a, unsigned long n) { return io(a, n, HOST_WRITECOMBINE); }
 void __iomem *ioremap_cache(resource_size_t a, unsigned long n) { return io(a, n, HOST_CACHED); }
+/*
+ * For the first start on a real chip, the option graft.steps=1: every touch of the card's registers goes into the log
+ * BEFORE it happens, so the last line names the one that froze the PC. Only files that kernel/include/asm/io.h names do
+ * this. The place is counted in bytes from the start of the card's window. The last number leads to the function that
+ * asked: how far it stands before graft_step in lxamdgpu.sys or lxnouveau.sys. With interrupts off a line waits in memory for the next quiet moment.
+ */
+bool graft_steps;
+__module_param_call("graft.", steps, &param_ops_bool, &graft_steps, 0, -1, 0);
+void graft_step(char kind, const volatile void *p, u64 v, unsigned long from)
+{
+	static struct { char kind; const volatile void *p; u64 v; } last;
+	static unsigned int same, row;
+	struct window *w;
+	unsigned long f, at = (unsigned long)p;
+	unsigned int n = 0;
+	bool again;
+
+	spin_lock_irqsave(&windows_lock, f);
+	/* whole blocks go through one place or place after place: after eight lines of that the log only counts */
+	row = last.kind == kind && (last.p == p || last.p + 4 == p) ? row + 1 : 0;
+	again = (last.kind == kind && last.p == p && last.v == v) || row > 8;
+	if (again) { same++; last.p = p; last.v = v; }
+	else {
+		n = same; same = 0; last.kind = kind; last.p = p; last.v = v;
+		for (w = windows; w; w = w->next) if (at - (unsigned long)w->va < w->size) { at -= (unsigned long)w->va; break; }
+	}
+	spin_unlock_irqrestore(&windows_lock, f);
+	if (again) return; /* waiting for an answer: one line is enough */
+	if (n) printk("  %u times more\n", n);
+	if (kind == 'R') printk("R %lx   %lx\n", at, (unsigned long)graft_step - from);
+	else printk("%c %lx %llx   %lx\n", kind, at, v, (unsigned long)graft_step - from);
+}
 void iounmap(volatile void __iomem *p) { if (p) window_drop((void *)p); }
 void *memremap(resource_size_t a, size_t n, unsigned long flags) { return (void __force *)io(a, n, flags & MEMREMAP_WB ? HOST_CACHED : HOST_WRITECOMBINE); }
 void memunmap(void *p) { iounmap((void __iomem *)p); }

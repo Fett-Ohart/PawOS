@@ -784,6 +784,18 @@ KseDriverLoadImage(
         return STATUS_SUCCESS;
 
     Status = KsepGetShimsForDriver(LdrEntry, Shims, &NumberOfShims);
+    if (KseNeedsNewWindows(LdrEntry))
+    {
+        /* Whatever the database says about this driver comes first */
+        static const UNICODE_STRING NewWindows = RTL_CONSTANT_STRING(L"KmWin10VersionLie");
+        static const UNICODE_STRING OldWindows = RTL_CONSTANT_STRING(L"KmWin2k3VersionLie");
+        PKSE_SHIM Old = KsepFindShim(&OldWindows);
+
+        for (n = 0; n < NumberOfShims && Shims[n] != Old; n++);
+        if (n == NumberOfShims)
+            KsepAddShimByName(&NewWindows, Shims, &NumberOfShims);
+        Status = NumberOfShims ? STATUS_SUCCESS : Status;
+    }
     if (!NT_SUCCESS(Status))
     {
         DPRINT("KSE: No Shim found for %wZ\n", &LdrEntry->BaseDllName);

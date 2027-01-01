@@ -1,12 +1,13 @@
 
 # Version is set individually for rtl / rtl_vista
-remove_definitions(-D_WIN32_WINNT=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
 
 add_definitions(
     -D_NTOSKRNL_
     -DNO_RTL_INLINES
     -D_NTSYSTEM_
-    -D_NTDLLBUILD_)
+    -D_NTDLLBUILD_
+    -DNTDDI_VERSION=${REACTOS_TARGET_NTDDI})
 
 if (CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
     # Enable this again. CORE-17637
@@ -60,6 +61,7 @@ list(APPEND SOURCE
     handle.c
     heap.c
     heapdbg.c
+    heaplfh.c
     heappage.c
     heapuser.c
     image.c
@@ -103,6 +105,28 @@ list(APPEND SOURCE
     workitem.c
     rtl.h)
 
+set(NORM_NLS_FILES
+    normidna
+    normnfc
+    normnfd
+    normnfkc
+    normnfkd)
+
+foreach(NORM_NLS ${NORM_NLS_FILES})
+    set(NORM_NLS_C ${CMAKE_CURRENT_BINARY_DIR}/${NORM_NLS}.c)
+    set(NORM_NLS_H ${CMAKE_CURRENT_BINARY_DIR}/${NORM_NLS}.h)
+    add_custom_command(
+        OUTPUT ${NORM_NLS_C} ${NORM_NLS_H}
+        COMMAND native-bin2c
+            ${REACTOS_SOURCE_DIR}/media/nls/${NORM_NLS}.nls
+            ${NORM_NLS_C}
+            ${NORM_NLS_H}
+            BIN
+            Rtlp${NORM_NLS}
+        DEPENDS native-bin2c ${REACTOS_SOURCE_DIR}/media/nls/${NORM_NLS}.nls)
+    list(APPEND SOURCE ${NORM_NLS_C})
+endforeach()
+
 if(ARCH STREQUAL "i386")
     list(APPEND ASM_SOURCE
         i386/debug_asm.S
@@ -140,6 +164,18 @@ elseif(ARCH STREQUAL "arm")
         arm/except.c
         byteswap.c
         mem.c)
+elseif(ARCH STREQUAL "arm64")
+    list(APPEND ASM_SOURCE
+        arm64/context_asm.S
+        arm64/debug_asm.S
+        arm64/slist.S
+        arm64/unwind_asm.S)
+    list(APPEND SOURCE
+        arm64/except.c
+        arm64/stubs.c
+        arm64/unwind.c
+        byteswap.c
+        mem.c)
 endif()
 
 add_asm_files(rtl_asm ${ASM_SOURCE})
@@ -162,11 +198,11 @@ list(APPEND SOURCE_VISTA
     slist.c
     srw.c
     timezone.c
-    waitaddress.c
+    waitaddr.c
     wow64.c)
 
 add_library(rtl_vista ${SOURCE_VISTA})
-target_compile_definitions(rtl_vista PRIVATE _WIN32_WINNT=0x600)
+target_compile_definitions(rtl_vista PRIVATE _WIN32_WINNT=0x600 RTL_VISTA_LIB)
 add_pch(rtl_vista rtl_vista.h SOURCE_VISTA)
 add_dependencies(rtl_vista psdk)
 target_link_libraries(rtl_vista PRIVATE pseh)

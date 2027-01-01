@@ -154,17 +154,25 @@ NextReceiveDescriptor:
     if (InterruptPending & (E1000_IMS_TXD_LOW | E1000_IMS_TXDW | E1000_IMS_TXQE))
     {
         PNDIS_PACKET AckPackets[40] = {0};
-        ULONG NumPackets = 0, i;
+        ULONG NumPackets, i;
+        BOOLEAN MoreToDo;
+        KIRQL OldIrql;
 
         /* Clear out these interrupts */
         InterruptPending &= ~(E1000_IMS_TXD_LOW | E1000_IMS_TXDW | E1000_IMS_TXQE);
 
-        while ((Adapter->TxFull || Adapter->LastTxDesc != Adapter->CurrentTxDesc) && NumPackets < ARRAYSIZE(AckPackets))
+        do
         {
-            TransmitDescriptor = Adapter->TransmitDescriptors + Adapter->LastTxDesc;
+            NumPackets = 0;
 
-            if (TransmitDescriptor->Status & E1000_TDESC_STATUS_DD)
+            KeAcquireSpinLock(&Adapter->TransmitLock, &OldIrql);
+            while ((Adapter->TxFull || Adapter->LastTxDesc != Adapter->CurrentTxDesc) && NumPackets < ARRAYSIZE(AckPackets))
             {
+                TransmitDescriptor = Adapter->TransmitDescriptors + Adapter->LastTxDesc;
+
+                if (!(TransmitDescriptor->Status & E1000_TDESC_STATUS_DD))
+                    break;
+
                 if (Adapter->TransmitPackets[Adapter->LastTxDesc])
                 {
                     AckPackets[NumPackets++] = Adapter->TransmitPackets[Adapter->LastTxDesc];
@@ -175,22 +183,17 @@ NextReceiveDescriptor:
                 Adapter->LastTxDesc = (Adapter->LastTxDesc + 1) % NUM_TRANSMIT_DESCRIPTORS;
                 Adapter->TxFull = FALSE;
             }
-            else
-            {
-                break;
-            }
-        }
+            /* No other interrupt has to come for what didn't fit into the array */
+            MoreToDo = (NumPackets == ARRAYSIZE(AckPackets));
+            KeReleaseSpinLock(&Adapter->TransmitLock, OldIrql);
 
-        if (NumPackets)
-        {
-            NDIS_DbgPrint(MAX_TRACE, ("Tx: (TDH: %u, TDT: %u)\n", Adapter->CurrentTxDesc, Adapter->LastTxDesc));
             NDIS_DbgPrint(MAX_TRACE, ("Tx Done: %u packets to ack\n", NumPackets));
 
             for (i = 0; i < NumPackets; ++i)
             {
                 NdisMSendComplete(Adapter->AdapterHandle, AckPackets[i], NDIS_STATUS_SUCCESS);
             }
-        }
+        } while (MoreToDo);
     }
 
     ASSERT(InterruptPending == 0);

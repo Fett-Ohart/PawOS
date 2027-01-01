@@ -1400,7 +1400,15 @@ HalGetVectorInput(
 
     if (HalGetVectorInputOverride != NULL)
     {
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+        GROUP_AFFINITY GroupAffinity = {0};
+        INTERRUPT_REMAPPING_INFO RemapInfo = {0};
+
+        GroupAffinity.Mask = Affinity;
+        return HalGetVectorInputOverride(Vector, &GroupAffinity, Input, Polarity, &RemapInfo);
+#else
         return HalGetVectorInputOverride(Vector, Affinity, Input, Polarity);
+#endif
     }
 
     if ((Vector < PRIMARY_VECTOR_BASE) || (Vector >= PRIMARY_VECTOR_BASE + 16))

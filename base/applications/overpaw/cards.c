@@ -8,15 +8,16 @@
 #include "pawcard.h"
 
 const METRIC Metrics[M_COUNT] = {
-    {"GPU temperature", "\xC2\xB0""C", "%.0f", PINK}, {"Memory temperature", "\xC2\xB0""C", "%.0f", VIOLET},
-    {"GPU load", "%", "%.0f", TEAL},                  {"Power draw", "W", "%.0f", AMBER},
-    {"GPU clock", "MHz", "%.0f", TEAL},               {"Memory clock", "MHz", "%.0f", VIOLET},
-    {"Fan speed", "RPM", "%.0f", TEAL},               {"Graphics memory", "GB", "%.1f", VIOLET},
-    {"GPU voltage", "mV", "%.0f", AMBER},             {"Processor load", "%", "%.0f", TEAL},
-    {"PC memory", "GB", "%.1f", VIOLET}};
+    {"GPU temperature", "\xC2\xB0""C", "%.0f", &Skin.heading}, {"Memory temperature", "\xC2\xB0""C", "%.0f", &Skin.info},
+    {"GPU load", "%", "%.0f", &Skin.accent},                  {"Power draw", "W", "%.0f", &Skin.warn},
+    {"GPU clock", "MHz", "%.0f", &Skin.accent},               {"Memory clock", "MHz", "%.0f", &Skin.info},
+    {"Fan speed", "RPM", "%.0f", &Skin.accent},               {"Graphics memory", "GB", "%.1f", &Skin.info},
+    {"GPU voltage", "mV", "%.0f", &Skin.warn},             {"Processor load", "%", "%.0f", &Skin.accent},
+    {"PC memory", "GB", "%.1f", &Skin.info}};
 
 CARD Cards[MAX_CARDS];
 int CardCount, CardNow = -1;
+BOOL Aside;
 float History[M_COUNT][HISTORY];
 TEST Test;
 
@@ -38,16 +39,7 @@ static int real_read(void *ctx, const char *name, char *buf, int size)
     return DeviceIoControl(((CARD *)ctx)->device, IOCTL_PAWCARD_READ, (void *)name, lstrlenA(name) + 1, buf, size, &n, NULL) ? (int)n : -1;
 }
 
-/*
- * This version only looks at a real card. Changing one waits for the helper
- * service: a crash of this window must not leave a fan standing still.
- */
-static int real_write(void *ctx, const char *name, const char *text)
-{
-    return 0;
-}
-
-/* ---- where the engine remembers things: Overpaw's ini file ---- */
+/* ---- where a pretend card's engine remembers things: Overpaw's ini file ---- */
 
 static int marked(void *ctx) { return ini_int(((CARD *)ctx)->section, L"OwnSettingsAreOn", 0); }
 static int mark(void *ctx, int on)
@@ -74,15 +66,41 @@ static int save(void *ctx, const SAVED *s)
     return ini_put(sec, L"Saved", s->there) && ini_put(sec, L"HeldBack", s->held_back) && ini_put(sec, L"AtStart", s->at_start) && ini_flush();
 }
 
+/* A maker's driver has no such files; its answers come from maker.c. */
+static int no_read(void *ctx, const char *name, char *buf, int size)
+{
+    return -1;
+}
+
+static void refresh(CARD *c)
+{
+    if (!c->maker)
+        card_read(&c->files, &c->r);
+    else if (maker_told(c->vendor, c->bus, &c->told))
+        c->r = c->told.r;
+    else
+    {
+        double *v = (double *)&c->r;
+        int i;
+        for (i = 0; i < sizeof(c->r) / sizeof(double); i++)
+            v[i] = NONE;
+        c->told.count = 0;
+    }
+}
+
 static void add(CARD *c)
 {
-    c->vendor = card_vendor(&c->files);
-    c->store.marked = marked;
-    c->store.mark = mark;
-    c->store.load = load;
-    c->store.save = save;
-    c->store.ctx = c;
-    engine_start(&c->engine, &c->files, &c->store, seconds);
+    if (!c->maker)
+        c->vendor = card_vendor(&c->files);
+    if (c->pretend)
+    {
+        c->store.marked = marked;
+        c->store.mark = mark;
+        c->store.load = load;
+        c->store.save = save;
+        c->store.ctx = c;
+        engine_start(&c->engine, &c->files, &c->store, seconds);
+    }
     CardCount++;
 }
 
@@ -91,29 +109,46 @@ void cards_start(BOOL pretend)
     static const char *const names[] = {"Pretend Radeon RX 6800", "Pretend GeForce (GTX kind)", "Pretend GeForce (RTX kind)"};
     int i;
 
+    if (!pretend)
+        drivers_look();
     for (i = 0; i < MAX_CARDS && !pretend; i++)
     {
         CARD *c = &Cards[CardCount];
         WCHAR path[32];
-        char who[96];
         wsprintfW(path, PAWCARD_DEVICE, i);
         ZeroMemory(c, sizeof(*c));
         c->device = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
         if (c->device == INVALID_HANDLE_VALUE)
             continue;
         c->files.read = real_read;
-        c->files.write = real_write;
         c->files.ctx = c;
         card_text(&c->files, "name", c->name, sizeof(c->name));
         c->name[strcspn(c->name, "\r\n")] = 0;
         if (!c->name[0])
             lstrcpyA(c->name, "Graphics card");
-        card_text(&c->files, "unique_id", who, 17);
-        who[strcspn(who, "\r\n]")] = 0;
-        wsprintfW(c->section, L"Card%d %S", i, who);
+        card_section(c->section, &c->files, i);
         add(c);
     }
-    for (i = 0; i < 3 && pretend; i++)
+    for (i = 0; i < FoundCount && CardCount < MAX_CARDS && !pretend; i++)
+    {
+        CARD *c = &Cards[CardCount];
+        /* Whoever wants the maker's app gets it alone. */
+        if (Found[i].driver != DRIVER_MAKER || app_in_charge(Found[i].vendor))
+            continue;
+        ZeroMemory(c, sizeof(*c));
+        c->maker = TRUE;
+        c->device = INVALID_HANDLE_VALUE;
+        c->vendor = Found[i].vendor;
+        c->bus = Found[i].bus;
+        lstrcpynA(c->name, Found[i].name, sizeof(c->name));
+        c->files.read = no_read;
+        c->files.ctx = c;
+        wsprintfW(c->section, MAKER_SECTION, c->vendor, c->bus);
+        add(c);
+        maker_start(c->vendor);
+    }
+    Aside = !pretend && !CardCount && app_in_charge(0);
+    for (i = 0; i < 3 && CardCount < MAX_CARDS && pretend; i++)
     {
         CARD *c = &Cards[CardCount];
         ZeroMemory(c, sizeof(*c));
@@ -140,7 +175,7 @@ void cards_show(int i)
             History[m][k] = (float)NONE;
     sets_load();
     if (i >= 0)
-        card_read(&Cards[i].files, &Cards[i].r);
+        refresh(&Cards[i]);
 }
 
 double metric_now(int m)
@@ -176,14 +211,15 @@ BOOL card_tunable(const CARD *c, const char **why)
     const LIMITS *l;
     if (!c)
         *why = "There is no card here that Overpaw can talk to yet.";
-    else if (!c->pretend)
-        *why = "This version only looks at a real card. Changing one comes together with the helper that puts everything back if Overpaw itself crashes.";
+    else if (!c->pretend && !c->helped)
+        *why = link_why();
     else
     {
         l = &c->engine.limits;
         if (l->core.ok || l->mem.ok || l->power.ok || l->fan || l->level || l->volt || c->engine.trouble)
             return TRUE;
-        *why = c->vendor == VENDOR_NVIDIA ? "The open NVIDIA driver doesn't let programs change this card's speeds, voltage or power limit. If it learns to, the controls show up here by themselves."
+        *why = c->maker ? "This card's driver doesn't let programs change its speeds, fan or power limit. That's common with laptops."
+             : c->vendor == VENDOR_NVIDIA ? "The open NVIDIA driver doesn't let programs change this card's speeds, voltage or power limit. If it learns to, the controls show up here by themselves."
                                           : "The driver doesn't let programs change this card.";
     }
     return FALSE;
@@ -199,7 +235,7 @@ void test_start(int length, const SETTINGS *trying)
     if (trying)
     {
         /* The engine takes everything back by itself if this window hangs. */
-        if (!engine_try(&c->engine, trying, length + 30))
+        if (!tune_try(c, trying, length + 30))
         {
             say("%s", c->engine.error);
             return;
@@ -222,7 +258,7 @@ void test_stop(const char *result, BOOL good)
         return;
     c->p.load = 0.06;
     if (Test.trying && !good)
-        engine_undo(&c->engine);
+        tune_undo(c);
 }
 
 void cards_tick(void)
@@ -233,13 +269,13 @@ void cards_tick(void)
     int i;
 
     for (i = 0; i < CardCount; i++)
-        engine_tick(&Cards[i].engine);
+        tune_tick(&Cards[i]);
     for (i = 0; i < M_COUNT; i++)
         v[i] = NONE;
     if (c)
     {
         READING *r = &c->r;
-        card_read(&c->files, r);
+        refresh(c);
         v[M_TEMP] = HAVE(r->hotspot) ? r->hotspot : r->edge;
         v[M_MEMTEMP] = r->memtemp;
         v[M_BUSY] = r->busy;
@@ -277,6 +313,27 @@ void cards_tick(void)
     }
 }
 
+BOOL cards_again(void)
+{
+    static int apps = -1;
+    int i, now, changed;
+
+    if (Test.on || (CardNow >= 0 && Cards[0].pretend))
+        return FALSE;
+    app_new();
+    for (now = i = 0; i < 2; i++)
+        now = now * 4 + (Apps[i].there ? 2 : 0) + (Apps[i].on ? 1 : 0);
+    changed = drivers_look() || (apps >= 0 && now != apps);
+    apps = now;
+    if (!changed)
+        return FALSE;
+    cards_finish();
+    CardCount = 0;
+    CardNow = -1;
+    cards_start(FALSE);
+    return TRUE;
+}
+
 void cards_finish(void)
 {
     int i;
@@ -284,8 +341,12 @@ void cards_finish(void)
         test_stop("", FALSE);
     for (i = 0; i < CardCount; i++)
     {
-        engine_finish(&Cards[i].engine);
+        /* What a real card runs belongs to the helper, and stays on when this window closes. */
+        if (Cards[i].pretend)
+            engine_finish(&Cards[i].engine);
         if (Cards[i].device != INVALID_HANDLE_VALUE)
             CloseHandle(Cards[i].device);
     }
+    link_close();
+    maker_stop();
 }

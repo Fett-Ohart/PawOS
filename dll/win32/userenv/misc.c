@@ -557,3 +557,31 @@ UnloadDynamicImports(PDYN_FUNCS DynFuncs)
 }
 
 /* EOF */
+
+/* PawOS has no app containers. Programs that can live without one ask here
+ * first and go on with their older protection. */
+HRESULT
+WINAPI
+CreateAppContainerProfile(
+    _In_ PCWSTR pszAppContainerName,
+    _In_ PCWSTR pszDisplayName,
+    _In_ PCWSTR pszDescription,
+    _In_opt_ PVOID pCapabilities,
+    _In_ DWORD dwCapabilityCount,
+    _Outptr_ PSID *ppSidAppContainerSid)
+{
+    if (ppSidAppContainerSid)
+        *ppSidAppContainerSid = NULL;
+    return E_NOTIMPL;
+}
+
+HRESULT
+WINAPI
+DeriveAppContainerSidFromAppContainerName(
+    _In_ PCWSTR pszAppContainerName,
+    _Outptr_ PSID *ppsidAppContainerSid)
+{
+    if (ppsidAppContainerSid)
+        *ppsidAppContainerSid = NULL;
+    return E_NOTIMPL;
+}

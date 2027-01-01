@@ -334,7 +334,7 @@ EnumDeviceDrivers(LPVOID *lpImageBase,
             /* Compute new size length */
             ASSERT(Size >= sizeof(RTL_PROCESS_MODULES));
             NewSize *= sizeof(RTL_PROCESS_MODULE_INFORMATION);
-            NewSize += sizeof(ULONG);
+            NewSize += FIELD_OFFSET(RTL_PROCESS_MODULES, Modules);
             ASSERT(NewSize >= sizeof(RTL_PROCESS_MODULES));
             /* Check whether it is really bigger - otherwise, leave */
             if (NewSize < Size)
@@ -557,6 +557,38 @@ EnumProcessModules(HANDLE hProcess,
     _SEH2_END;
 
     return TRUE;
+}
+
+
+/*
+ * @implemented
+ *
+ * Gives the modules of the caller's own kind. A 64-bit caller cannot read the
+ * list of 32-bit modules in a WOW64 process yet, and is told so.
+ */
+BOOL
+WINAPI
+EnumProcessModulesEx(HANDLE hProcess,
+                     HMODULE *lphModule,
+                     DWORD cb,
+                     LPDWORD lpcbNeeded,
+                     DWORD dwFilterFlag)
+{
+    if (dwFilterFlag & ~(DWORD)LIST_MODULES_ALL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+#ifdef _WIN64
+    if (dwFilterFlag == LIST_MODULES_32BIT)
+    {
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return FALSE;
+    }
+#endif
+
+    return EnumProcessModules(hProcess, lphModule, cb, lpcbNeeded);
 }
 
 

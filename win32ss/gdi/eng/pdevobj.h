@@ -33,6 +33,7 @@ typedef struct _GDIPOINTER /* should stay private to ENG? No, part of PDEVOBJ ak
   SURFACE  *psurfColor;
   SURFACE  *psurfMask;
   SURFACE  *psurfSave;
+  SURFACE  *psurfTemp; /* Scratch surface used to compose the pointer off-screen */
   FLONG    flags;
 
   /* Public pointer information */
@@ -74,6 +75,7 @@ typedef struct _GRAPHICS_DEVICE
     PVIDEO_MONITOR_DEVICE pvMonDev;
     PFILE_OBJECT     FileObject;
     DWORD            ProtocolType;
+    BOOL             bMonitorSeen;  /* PawOS: it can tell about its monitors, so none means none */
 } GRAPHICS_DEVICE, *PGRAPHICS_DEVICE;
 
 typedef struct _PDEVOBJ
@@ -173,6 +175,18 @@ PDEVOBJ_vReference(
     InterlockedIncrement(&ppdev->cPdevRefs);
 }
 
+BOOL
+NTAPI
+PDEVOBJ_bEnablePDEV(
+    _In_ PPDEVOBJ ppdev,
+    _In_ PDEVMODEW pdevmode,
+    _In_ PWSTR pwszLogAddress);
+
+VOID
+NTAPI
+PDEVOBJ_vCompletePDEV(
+    PPDEVOBJ ppdev);
+
 VOID
 NTAPI
 PDEVOBJ_vRelease(
@@ -212,6 +226,41 @@ PDEVOBJ_bDynamicModeChange(
     _Inout_ PPDEVOBJ ppdev,
     _Inout_ PPDEVOBJ ppdev2);
 
+/* multidisp.c */
+VOID
+NTAPI
+MULTI_vMarkDirty(
+    _In_ PPDEVOBJ ppdev,
+    _In_opt_ const RECTL *prcl);
+
+BOOL
+NTAPI
+MULTI_bStart(
+    _In_ PPDEVOBJ ppdevGlobal);
+
+VOID
+NTAPI
+MULTI_vReplaceDisplay(
+    _In_ PPDEVOBJ ppdevMeta,
+    _In_ PPDEVOBJ ppdevOld,
+    _In_ PPDEVOBJ ppdevNew);
+
+/* Where the point (0,0) of the virtual screen is on the surface of a PDEV */
+FORCEINLINE
+POINTL
+PDEVOBJ_ptlSurfaceOffset(
+    _In_ PPDEVOBJ ppdev)
+{
+    POINTL ptl = {0, 0};
+
+    if (ppdev->flFlags & PDEV_META_DEVICE)
+    {
+        ptl.x = -ppdev->ptlOrigion.x;
+        ptl.y = -ppdev->ptlOrigion.y;
+    }
+    return ptl;
+}
+
 VOID
 PDEVOBJ_vEnableDisplay(
     _Inout_ PPDEVOBJ ppdev);
@@ -219,6 +268,15 @@ PDEVOBJ_vEnableDisplay(
 BOOL
 PDEVOBJ_bDisableDisplay(
     _Inout_ PPDEVOBJ ppdev);
+
+PPDEVOBJ
+PDEVOBJ_AllocPDEV(VOID);
+
+/* Page device for printer DCs, see printpdev.c */
+PPDEVOBJ
+NTAPI
+PRNPDEV_Create(
+    _In_opt_ PDEVMODEW pdm);
 
 PPDEVOBJ
 PDEVOBJ_Create(
@@ -235,12 +293,10 @@ PDEVOBJ_Create(
  * - bSearchClosestMode: do we need to search exact requested mode, or a mostly similar one
  * Return value: a DISP_CHANGE_* value
  */
+struct _MDEVOBJ;
+
 LONG
-PDEVOBJ_lChangeDisplaySettings(
-    _In_opt_ PUNICODE_STRING pustrDeviceName,
-    _In_opt_ PDEVMODEW RequestedMode,
-    _In_opt_ PMDEVOBJ pmdevOld,
-    _Out_ PMDEVOBJ *ppmdevNew,
-    _In_ BOOL bSearchClosestMode);
+PDEVOBJ_lInitializeDisplays(
+    _Out_ struct _MDEVOBJ **ppmdev);
 
 #endif /* !__WIN32K_PDEVOBJ_H */

@@ -1,0 +1,12 @@
+; VPN connections. The name is Windows' own, so that programs that look for it find it.
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\RasMan","DependOnService",0x00010000,"Tcpip"
+HKLM,"SYSTEM\CurrentControlSet\Services\RasMan","Description",0x00000000,"Holds VPN connections to other networks."
+HKLM,"SYSTEM\CurrentControlSet\Services\RasMan","DisplayName",0x00000000,"Remote Access Connection Manager"
+HKLM,"SYSTEM\CurrentControlSet\Services\RasMan","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\RasMan","ImagePath",0x00020000,"%SystemRoot%\system32\pawvpn.exe"
+HKLM,"SYSTEM\CurrentControlSet\Services\RasMan","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\RasMan","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\RasMan","Type",0x00010001,0x00000010
+; Whoever sits at the PC may start it: D:(A;;0xF01FF;;;SY)(A;;0xF01FF;;;BA)(A;;0x2009D;;;IU)
+HKLM,"SYSTEM\CurrentControlSet\Services\RasMan\Security","Security",0x00030001,01,00,04,80,5c,00,00,00,68,00,00,00,00,00,00,00,14,00,00,00,02,00,48,00,03,00,00,00,00,00,14,00,ff,01,0f,00,01,01,00,00,00,00,00,05,12,00,00,00,00,00,18,00,ff,01,0f,00,01,02,00,00,00,00,00,05,20,00,00,00,20,02,00,00,00,00,14,00,9d,00,02,00,01,01,00,00,00,00,00,05,04,00,00,00,01,01,00,00,00,00,00,05,12,00,00,00,01,01,00,00,00,00,00,05,12,00,00,00

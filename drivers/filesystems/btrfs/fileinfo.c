@@ -86,9 +86,11 @@ typedef struct _FILE_RENAME_INFORMATION_EX {
     WCHAR FileName[1];
 } FILE_RENAME_INFORMATION_EX, *PFILE_RENAME_INFORMATION_EX;
 
+#ifndef __REACTOS__ /* provided by ReactOS SDK (xdk/iotypes.h) for NTDDI_WIN10+ */
 typedef struct _FILE_DISPOSITION_INFORMATION_EX {
     ULONG Flags;
 } FILE_DISPOSITION_INFORMATION_EX, *PFILE_DISPOSITION_INFORMATION_EX;
+#endif
 
 typedef struct _FILE_LINK_INFORMATION_EX {
     union {
@@ -117,8 +119,12 @@ typedef struct _FILE_LINKS_FULL_ID_INFORMATION {
     FILE_LINK_ENTRY_FULL_ID_INFORMATION Entry;
 } FILE_LINKS_FULL_ID_INFORMATION, *PFILE_LINKS_FULL_ID_INFORMATION;
 
+#ifndef FILE_RENAME_REPLACE_IF_EXISTS
 #define FILE_RENAME_REPLACE_IF_EXISTS                       0x001
+#endif
+#ifndef FILE_RENAME_POSIX_SEMANTICS
 #define FILE_RENAME_POSIX_SEMANTICS                         0x002
+#endif
 #define FILE_RENAME_SUPPRESS_PIN_STATE_INHERITANCE          0x004
 #define FILE_RENAME_SUPPRESS_STORAGE_RESERVE_INHERITANCE    0x008
 #define FILE_RENAME_NO_INCREASE_AVAILABLE_SPACE             0x010
@@ -144,7 +150,7 @@ typedef struct _FILE_LINKS_FULL_ID_INFORMATION {
 #endif
 #endif
 
-#ifdef __REACTOS__
+#if defined(__REACTOS__) && (NTDDI_VERSION < NTDDI_WIN10)
 typedef struct _FILE_RENAME_INFORMATION_EX {
     union {
         BOOLEAN ReplaceIfExists;
@@ -169,13 +175,19 @@ typedef struct _FILE_LINK_INFORMATION_EX {
     WCHAR FileName[1];
 } FILE_LINK_INFORMATION_EX, *PFILE_LINK_INFORMATION_EX;
 
+#ifndef FILE_RENAME_REPLACE_IF_EXISTS
 #define FILE_RENAME_REPLACE_IF_EXISTS                       0x001
+#endif
+#ifndef FILE_RENAME_POSIX_SEMANTICS
 #define FILE_RENAME_POSIX_SEMANTICS                         0x002
+#endif
 #define FILE_RENAME_IGNORE_READONLY_ATTRIBUTE               0x040
 
 #define FILE_DISPOSITION_DELETE                         0x1
 #define FILE_DISPOSITION_POSIX_SEMANTICS                0x2
 #define FILE_DISPOSITION_FORCE_IMAGE_SECTION_CHECK      0x4
+#define FILE_DISPOSITION_ON_CLOSE                       0x8
+#define FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE      0x10
 
 #define FILE_LINK_REPLACE_IF_EXISTS                       0x001
 #define FILE_LINK_POSIX_SEMANTICS                         0x002
@@ -355,6 +367,7 @@ static NTSTATUS set_disposition_information(device_extension* Vcb, PIRP Irp, PFI
     file_ref* fileref = ccb ? ccb->fileref : NULL;
     ULONG atts, flags;
     NTSTATUS Status;
+    LARGE_INTEGER zero = {{0}};
 
     if (!fileref)
         return STATUS_INVALID_PARAMETER;
@@ -386,7 +399,8 @@ static NTSTATUS set_disposition_information(device_extension* Vcb, PIRP Irp, PFI
 
     TRACE("atts = %lx\n", atts);
 
-    if (atts & FILE_ATTRIBUTE_READONLY) {
+    if ((atts & FILE_ATTRIBUTE_READONLY) &&
+        (!ex || !(flags & FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE))) {
         TRACE("not allowing readonly file to be deleted\n");
         Status = STATUS_CANNOT_DELETE;
         goto end;
@@ -413,12 +427,30 @@ static NTSTATUS set_disposition_information(device_extension* Vcb, PIRP Irp, PFI
         }
     }
 
-    ccb->fileref->delete_on_close = flags & FILE_DISPOSITION_DELETE;
+    if ((flags & FILE_DISPOSITION_DELETE) &&
+        fcb->type != BTRFS_FT_DIR &&
+        !MmCanFileBeTruncated(&fcb->nonpaged->segment_object, &zero)) {
+        TRACE("trying to delete file which has an active mapping\n");
+        Status = STATUS_CANNOT_DELETE;
+        goto end;
+    }
+
+    if (ex && (flags & FILE_DISPOSITION_POSIX_SEMANTICS)) {
+        ccb->delete_on_close = !!(flags & FILE_DISPOSITION_DELETE);
+        ccb->posix_delete = ccb->delete_on_close;
+    } else {
+        ccb->fileref->delete_on_close = !!(flags & FILE_DISPOSITION_DELETE);
+        ccb->fileref->posix_delete = false;
+    }
+
+    if (ex && (flags & FILE_DISPOSITION_ON_CLOSE)) {
+        if (flags & FILE_DISPOSITION_DELETE)
+            ccb->options |= FILE_DELETE_ON_CLOSE;
+        else
+            ccb->options &= ~FILE_DELETE_ON_CLOSE;
+    }
 
     FileObject->DeletePending = flags & FILE_DISPOSITION_DELETE;
-
-    if (flags & FILE_DISPOSITION_DELETE && flags & FILE_DISPOSITION_POSIX_SEMANTICS)
-        ccb->fileref->posix_delete = true;
 
     Status = STATUS_SUCCESS;
 
@@ -3705,6 +3737,7 @@ static NTSTATUS set_link_information(device_extension* Vcb, PIRP Irp, PFILE_OBJE
     SECURITY_SUBJECT_CONTEXT subjcont;
     dir_child* dc = NULL;
     ULONG flags;
+    bool rename_same_file = false;
 
     InitializeListHead(&rollback);
 
@@ -3817,7 +3850,10 @@ static NTSTATUS set_link_information(device_extension* Vcb, PIRP Irp, PFILE_OBJE
                 Status = STATUS_OBJECT_NAME_COLLISION;
                 goto end;
             } else if (fileref == oldfileref) {
-                Status = STATUS_ACCESS_DENIED;
+                ExFreePool(utf8.Buffer);
+                utf8.Buffer = NULL;
+                rename_same_file = true;
+                Status = STATUS_SUCCESS;
                 goto end;
             } else if (!(flags & FILE_LINK_POSIX_SEMANTICS) && (oldfileref->open_count > 0 || has_open_children(oldfileref)) && !oldfileref->deleted) {
                 WARN("trying to overwrite open file\n");
@@ -4065,6 +4101,9 @@ end:
     ExReleaseResourceLite(&Vcb->fileref_lock);
     ExReleaseResourceLite(&Vcb->tree_lock);
 
+    if (rename_same_file)
+        return set_rename_information(Vcb, Irp, FileObject, tfo, ex);
+
     return Status;
 }
 
@@ -4304,6 +4343,23 @@ NTSTATUS __stdcall drv_set_information(IN PDEVICE_OBJECT DeviceObject, IN PIRP I
             break;
         }
 
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+        case FileDispositionInformationEx:
+        {
+            TRACE("FileDispositionInformationEx\n");
+
+            if (Irp->RequestorMode == UserMode && !(ccb->access & DELETE)) {
+                WARN("insufficient privileges\n");
+                Status = STATUS_ACCESS_DENIED;
+                break;
+            }
+
+            Status = set_disposition_information(Vcb, Irp, IrpSp->FileObject, true);
+
+            break;
+        }
+#endif /* NTDDI_VERSION >= NTDDI_WIN8 */
+
         case FileEndOfFileInformation:
         {
             TRACE("FileEndOfFileInformation\n");
@@ -4354,21 +4410,6 @@ NTSTATUS __stdcall drv_set_information(IN PDEVICE_OBJECT DeviceObject, IN PIRP I
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wswitch"
 #endif
-        case FileDispositionInformationEx:
-        {
-            TRACE("FileDispositionInformationEx\n");
-
-            if (Irp->RequestorMode == UserMode && !(ccb->access & DELETE)) {
-                WARN("insufficient privileges\n");
-                Status = STATUS_ACCESS_DENIED;
-                break;
-            }
-
-            Status = set_disposition_information(Vcb, Irp, IrpSp->FileObject, true);
-
-            break;
-        }
-
         case FileRenameInformationEx:
             TRACE("FileRenameInformationEx\n");
             Status = set_rename_information(Vcb, Irp, IrpSp->FileObject, IrpSp->Parameters.SetFile.FileObject, true);
@@ -4661,7 +4702,7 @@ static NTSTATUS fill_in_file_name_information(FILE_NAME_INFORMATION* fni, fcb* f
 
     fn.Buffer = fni->FileName;
     fn.Length = 0;
-    fn.MaximumLength = (uint16_t)*length;
+    fn.MaximumLength = (uint16_t)min(*length, 0xfffe); // PawOS: a bigger buffer must not count as a tiny one
 
     Status = fileref_get_filename(fileref, &fn, NULL, &reqlen);
     if (!NT_SUCCESS(Status) && Status != STATUS_BUFFER_OVERFLOW) {
@@ -5574,6 +5615,24 @@ static NTSTATUS query_info(device_extension* Vcb, PFILE_OBJECT FileObject, PIRP 
         }
 
 #if (NTDDI_VERSION >= NTDDI_VISTA)
+        case FileNormalizedNameInformation:
+        {
+            FILE_NAME_INFORMATION* fni = Irp->AssociatedIrp.SystemBuffer;
+
+            TRACE("FileNormalizedNameInformation\n");
+
+            Status = fill_in_file_name_information(fni, fcb, fileref, &length);
+
+            break;
+        }
+#endif
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+        case FileRemoteProtocolInformation:
+            TRACE("FileRemoteProtocolInformation\n");
+            Status = STATUS_INVALID_PARAMETER;
+            goto exit;
+#endif
+#ifndef __REACTOS__
         case FileHardLinkInformation:
         {
             FILE_LINKS_INFORMATION* fli = Irp->AssociatedIrp.SystemBuffer;
@@ -5583,17 +5642,6 @@ static NTSTATUS query_info(device_extension* Vcb, PFILE_OBJECT FileObject, PIRP 
             ExAcquireResourceSharedLite(&Vcb->tree_lock, true);
             Status = fill_in_hard_link_information(fli, fileref, Irp, &length);
             ExReleaseResourceLite(&Vcb->tree_lock);
-
-            break;
-        }
-
-        case FileNormalizedNameInformation:
-        {
-            FILE_NAME_INFORMATION* fni = Irp->AssociatedIrp.SystemBuffer;
-
-            TRACE("FileNormalizedNameInformation\n");
-
-            Status = fill_in_file_name_information(fni, fcb, fileref, &length);
 
             break;
         }
@@ -5609,15 +5657,6 @@ static NTSTATUS query_info(device_extension* Vcb, PFILE_OBJECT FileObject, PIRP 
             break;
         }
 
-        case FileRemoteProtocolInformation:
-            TRACE("FileRemoteProtocolInformation\n");
-            Status = STATUS_INVALID_PARAMETER;
-            goto exit;
-
-#ifndef _MSC_VER
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wswitch"
-#endif
         case FileIdInformation:
         {
             FILE_ID_INFORMATION* fii = Irp->AssociatedIrp.SystemBuffer;
@@ -5698,9 +5737,6 @@ static NTSTATUS query_info(device_extension* Vcb, PFILE_OBJECT FileObject, PIRP 
 
             break;
         }
-#ifndef _MSC_VER
-#pragma GCC diagnostic pop
-#endif
 #endif
 
         default:
@@ -5804,13 +5840,6 @@ NTSTATUS __stdcall drv_query_ea(IN PDEVICE_OBJECT DeviceObject, IN PIRP Irp) {
         goto end;
     }
 
-    ffei = map_user_buffer(Irp, NormalPagePriority);
-    if (!ffei) {
-        ERR("could not get output buffer\n");
-        Status = STATUS_INVALID_PARAMETER;
-        goto end;
-    }
-
     if (!FileObject) {
         ERR("no file object\n");
         Status = STATUS_INVALID_PARAMETER;
@@ -5850,7 +5879,24 @@ NTSTATUS __stdcall drv_query_ea(IN PDEVICE_OBJECT DeviceObject, IN PIRP Irp) {
     ExAcquireResourceSharedLite(fcb->Header.Resource, true);
 
     if (fcb->ea_xattr.Length == 0) {
+        if (IrpSp->Parameters.QueryEa.Length != 0) {
+            ffei = map_user_buffer(Irp, NormalPagePriority);
+            if (!ffei) {
+                Status = STATUS_INVALID_USER_BUFFER;
+                goto end2;
+            }
+
+            RtlZeroMemory(ffei, IrpSp->Parameters.QueryEa.Length);
+        }
+
         Status = STATUS_NO_EAS_ON_FILE;
+        goto end2;
+    }
+
+    ffei = map_user_buffer(Irp, NormalPagePriority);
+    if (!ffei) {
+        ERR("could not get output buffer\n");
+        Status = STATUS_INVALID_PARAMETER;
         goto end2;
     }
 

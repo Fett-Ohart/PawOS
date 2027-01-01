@@ -1,0 +1,29 @@
+; The "try only" stick must never touch the drives inside the PC. The driver files for them
+; are not on it at all (internal-drives.txt); here the system also stops asking for them.
+
+[Version]
+Signature = "$Windows NT$"
+
+[DelReg]
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\*PNP0600"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_0101"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_0104"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_0106"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_010601"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#CC_010802"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1103&DEV_0004"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1103&DEV_0005"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1001"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1042"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\VIRTIO#DEV_0002"
+
+[AddReg]
+; 4 = switched off
+HKLM,"SYSTEM\CurrentControlSet\Services\atapi","Start",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Services\legide","Start",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Services\pciide","Start",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Services\storahci","Start",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Services\stornvme","Start",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Services\viostor","Start",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Services\sdbus","Start",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Services\sdport","Start",0x00010001,0x00000004

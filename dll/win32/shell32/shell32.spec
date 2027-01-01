@@ -420,9 +420,9 @@
 @ stdcall OpenAs_RunDLLW(long long wstr long) # 2k3:104, Vista:133
 @ stdcall -version=0x502 Activate_RunDLL(ptr ptr wstr long) # 2k3:105
 @ stub -version=0x600+ PrepareDiscForBurnRunDllW # Vista:135
-@ stdcall -version=0x600+ SHHelpShortcuts_RunDLL(long long long long) SHHelpShortcuts_RunDLLA # 2k3:see below, Vista:138
-@ stdcall -version=0x600+ SHHelpShortcuts_RunDLLA(long long long long) # 2k3:see below, Vista:139
-@ stdcall -version=0x600+ SHHelpShortcuts_RunDLLW(long long long long) # 2k3:see below, Vista:150
+@ stdcall -version=0x600+ SHHelpShortcuts_RunDLL(ptr ptr str long) SHHelpShortcuts_RunDLLA # 2k3:see below, Vista:138
+@ stdcall -version=0x600+ SHHelpShortcuts_RunDLLA(ptr ptr str long) # 2k3:see below, Vista:139
+@ stdcall -version=0x600+ SHHelpShortcuts_RunDLLW(ptr ptr wstr long) # 2k3:see below, Vista:150
 @ stdcall AppCompat_RunDLLW(ptr ptr wstr long) # 2k3:106, Vista:199
 @ stub -version=0x600+ AssocCreateForClasses # Vista:206
 @ stub -version=0x600+ AssocGetDetailsOfPropKey # Vista:207
@@ -468,7 +468,7 @@
 @ stdcall FindExecutableA(str str ptr) # 2k3:226, Vista:292
 @ stdcall FindExecutableW(wstr wstr ptr) # 2k3:227, Vista:293
 @ stdcall FreeIconList(long) # 2k3:228, Vista:294
-@ stub -version=0x600+ InitNetworkAddressControl # Vista:295
+@ stdcall -version=0x600+ InitNetworkAddressControl() # Vista:295
 @ stdcall InternalExtractIconListA(ptr str ptr) # 2k3:229, Vista:296
 @ stdcall InternalExtractIconListW(ptr wstr ptr) # 2k3:238, Vista:297
 @ stdcall Options_RunDLL(ptr ptr str long) # 2k3:255, Vista:298
@@ -507,7 +507,7 @@
 @ stdcall -version=0x600+ SHCreateItemFromParsingName(wstr ptr ptr ptr) # Vista:331
 @ stdcall -version=0x600+ SHCreateItemFromRelativeName(ptr wstr ptr ptr ptr) # Vista:332
 @ stdcall -version=0x600+ SHCreateItemInKnownFolder(ptr long wstr ptr ptr) # Vista:333
-@ stdcall -stub -version=0x600+ SHCreateItemWithParent(ptr ptr ptr ptr ptr) # Vista:334
+@ stdcall -version=0x600+ SHCreateItemWithParent(ptr ptr ptr ptr ptr) # Vista:334
 @ stub SHCreateLocalServerRunDll # 2k3:280, Vista:335
 @ stdcall SHCreateProcessAsUserW(ptr) # 2k3:281, Vista:336
 @ stdcall SHCreateQueryCancelAutoPlayMoniker(ptr) # 2k3:282, Vista:337
@@ -559,6 +559,7 @@
 @ stdcall SHGetPathFromIDListW(ptr ptr) # 2k3:315, Vista:383
 @ stub -version=0x600+ SHGetPropertyStoreFromIDList # Vista:384
 @ stdcall -version=0x600+ SHGetPropertyStoreFromParsingName(wstr ptr ptr ptr ptr) # Vista:385
+@ stdcall -version=0x601+ SHGetPropertyStoreForWindow(ptr ptr ptr)
 @ stdcall SHGetSettings(ptr long) # 2k3:316, Vista:386
 @ stdcall SHGetSpecialFolderLocation(long long ptr) # 2k3:317, Vista:387
 @ stdcall SHGetSpecialFolderPathA(long ptr long long) # 2k3:318, Vista:388
@@ -566,9 +567,9 @@
 @ stdcall -version=0x600+ SHGetStockIconInfo(long long ptr) # Vista:390
 @ stub -version=0x600+ SHGetTemporaryPropertyForItem # Vista:391
 @ stdcall SHGetUnreadMailCountW(ptr wstr ptr ptr ptr long) # 2k3:320, Vista:392
-@ stdcall -version=0x502 SHHelpShortcuts_RunDLL(long long long long) SHHelpShortcuts_RunDLLA # 2k3:321
-@ stdcall -version=0x502 SHHelpShortcuts_RunDLLA(long long long long) # 2k3:322
-@ stdcall -version=0x502 SHHelpShortcuts_RunDLLW(long long long long) # 2k3:323
+@ stdcall -version=0x502 SHHelpShortcuts_RunDLL(ptr ptr str long) SHHelpShortcuts_RunDLLA # 2k3:321
+@ stdcall -version=0x502 SHHelpShortcuts_RunDLLA(ptr ptr str long) # 2k3:322
+@ stdcall -version=0x502 SHHelpShortcuts_RunDLLW(ptr ptr wstr long) # 2k3:323
 @ stdcall SHInvokePrinterCommandA(ptr long str str long) # 2k3:324, Vista:393
 @ stdcall SHInvokePrinterCommandW(ptr long wstr wstr long) # 2k3:325, Vista:394
 @ stdcall SHIsFileAvailableOffline(wstr ptr) # 2k3:326, Vista:395
@@ -584,7 +585,7 @@
 @ stdcall -version=0x600+ SHQueryUserNotificationState(ptr) # Vista:405
 @ stub -version=0x600+ SHRemoveLocalizedName # Vista:406
 @ stub -version=0x600+ SHSetDefaultProperties # Vista:407
-@ stub -version=0x600+ SHSetKnownFolderPath # Vista:408
+@ stdcall -version=0x600+ SHSetKnownFolderPath(ptr long ptr wstr) # Vista:408
 @ stdcall SHSetLocalizedName(wstr wstr long) # 2k3:335, Vista:409
 @ stub -version=0x600+ SHSetTemporaryPropertyForItem # Vista:410
 @ stdcall SHSetUnreadMailCountW (wstr long wstr) # 2k3:336, Vista:411
@@ -622,6 +623,7 @@
 @ stdcall Shell_NotifyIcon(long ptr) Shell_NotifyIconA # 2k3:366, Vista:430
 @ stdcall Shell_NotifyIconA(long ptr) # 2k3:367, Vista:431
 @ stdcall Shell_NotifyIconW(long ptr) # 2k3:368, Vista:432
+@ stdcall -version=0x600+ Shell_NotifyIconGetRect(ptr ptr)
 @ stdcall StrChrA(str long) shlwapi.StrChrA # 2k3:369, Vista:433
 @ stdcall StrChrIA(str long) shlwapi.StrChrIA # 2k3:370, Vista:434
 @ stdcall StrChrIW(wstr long) shlwapi.StrChrIW # 2k3:371, Vista:435
@@ -655,7 +657,6 @@
 
 ; Win7+ - These ordinals are higher than any of the ones in win vista
 @ stdcall -stub -version=0x601+ SHAssocEnumHandlersForProtocolByApplication(wstr ptr ptr)
-@ stdcall -stub -version=0x601+ Shell_NotifyIconGetRect(ptr ptr)
 @ stdcall -version=0x601+ SHGetKnownFolderItem(ptr ptr ptr ptr ptr)
 @ stdcall -version=0x601+ SHGetItemFromObject(ptr long ptr)
 @ stdcall -version=0x600+ SHGetItemFromDataObject(ptr long ptr ptr)

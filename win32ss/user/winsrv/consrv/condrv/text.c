@@ -759,6 +759,24 @@ ConDrvWriteConsoleOutputVDM(IN PCONSOLE Console,
     return STATUS_SUCCESS;
 }
 
+/* How many bytes at the end belong to a character that isn't complete yet */
+static ULONG
+ConDrvCutUtf8(const UCHAR *String, ULONG Length)
+{
+    ULONG Back, Wanted;
+
+    for (Back = 1; Back <= 3 && Back <= Length; ++Back)
+    {
+        UCHAR Byte = String[Length - Back];
+
+        if ((Byte & 0xC0) == 0x80)
+            continue;
+        Wanted = (Byte >= 0xF0 && Byte <= 0xF4) ? 4 : (Byte >= 0xE0) ? 3 : (Byte >= 0xC2) ? 2 : 1;
+        return (Byte < 0xF5 && Wanted > Back) ? Back : 0;
+    }
+    return 0;
+}
+
 NTSTATUS NTAPI
 ConDrvWriteConsole(IN PCONSOLE Console,
                    IN PTEXTMODE_SCREEN_BUFFER ScreenBuffer,
@@ -771,6 +789,8 @@ ConDrvWriteConsole(IN PCONSOLE Console,
     PWCHAR Buffer = NULL;
     ULONG Written = 0;
     ULONG Length;
+    ULONG NumCharsGiven = NumCharsToWrite;
+    PCHAR Joined = NULL;
 
     if (Console == NULL || ScreenBuffer == NULL /* || StringBuffer == NULL */)
         return STATUS_INVALID_PARAMETER;
@@ -789,6 +809,33 @@ ConDrvWriteConsole(IN PCONSOLE Console,
     }
     else
     {
+        /* Programs that write UTF-8 in pieces may cut a character in two: keep its beginning for the next time */
+        if (Console->OutputCodePage == CP_UTF8 && NumCharsToWrite)
+        {
+            PVT_STATE Vt = &((PCONSRV_CONSOLE)Console)->Vt;
+
+            if (Vt->Utf8Length)
+            {
+                Joined = ConsoleAllocHeap(0, Vt->Utf8Length + NumCharsToWrite);
+                if (Joined)
+                {
+                    RtlCopyMemory(Joined, Vt->Utf8, Vt->Utf8Length);
+                    RtlCopyMemory(Joined + Vt->Utf8Length, StringBuffer, NumCharsToWrite);
+                    StringBuffer = Joined;
+                    NumCharsToWrite += Vt->Utf8Length;
+                }
+            }
+            Vt->Utf8Length = ConDrvCutUtf8(StringBuffer, NumCharsToWrite);
+            NumCharsToWrite -= Vt->Utf8Length;
+            RtlCopyMemory(Vt->Utf8, (PCHAR)StringBuffer + NumCharsToWrite, Vt->Utf8Length);
+            if (!NumCharsToWrite)
+            {
+                if (Joined) ConsoleFreeHeap(Joined);
+                if (NumCharsWritten) *NumCharsWritten = NumCharsGiven;
+                return STATUS_SUCCESS;
+            }
+        }
+
         Length = MultiByteToWideChar(Console->OutputCodePage, 0,
                                      (PCHAR)StringBuffer,
                                      NumCharsToWrite,
@@ -820,12 +867,14 @@ ConDrvWriteConsole(IN PCONSOLE Console,
                                      TRUE);
             if (NT_SUCCESS(Status))
             {
-                Written = NumCharsToWrite;
+                /* In the caller's units: bytes, if it gave us bytes. Else it would send the "rest" again */
+                Written = NumCharsGiven;
             }
         }
 
         if (!Unicode) ConsoleFreeHeap(Buffer);
     }
+    if (Joined) ConsoleFreeHeap(Joined);
 
     if (NumCharsWritten) *NumCharsWritten = Written;
 

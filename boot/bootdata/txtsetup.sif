@@ -20,6 +20,9 @@ _1 = %cdname%,%cdtagfile%,,""
 [SourceDisksNames.amd64]
 1 = %cdname%,%cdtagfilea%,,\amd64
 
+[SourceDisksNames.arm64]
+1 = %cdname%,%cdtagfile%,,\arm64
+
 ;
 ; The directories listed in the [Directories] or [WinntDirectories] sections
 ; are relative to the installation source or destination directories.
@@ -91,6 +94,7 @@ acpi.sys     = 1,,,,,,x,4,,,,1,4
 ;uniata.sys   = 1,,,,,,x,4,,,,1,4
 atapi.sys    = 1,,,,,,x,4,,,,1,4
 buslogic.sys = 1,,,,,,x,4,,,,1,4
+viostor.sys  = 1,,,,,,x,4,,,,1,4
 blue.sys     = 1,,,,,,x,4,,,,1,4
 vgafonts.cab = 1,,,,,,,1,,,,1,1
 bootvid.dll  = 1,,,,,,,2,,,,1,2
@@ -102,9 +106,10 @@ cdrom.sys    = 1,,,,,,x,4,,,,1,4
 classpnp.sys = 1,,,,,,,4,,,,1,4
 isapnp.sys   = 1,,,,,,x,4,,,,1,4
 kdcom.dll    = 1,,,,,,,2,,,,1,2
+@KDNET_SETUP_LINE@
 kdvbox.dll   = 1,,,,,,,2,,,,1,2
 disk.sys     = 1,,,,,,x,4,,,,1,4
-floppy.sys   = 1,,,,,,x,4,,,,1,4
+@FLOPPY_BOOT_DRIVER_LINE@
 i8042prt.sys = 1,,,,,,,4,,,,1,4
 hidclass.sys = 1,,,,,,,4,,,,1,4
 hidparse.sys = 1,,,,,,,4,,,,1,4
@@ -127,9 +132,10 @@ pci.sys      = 1,,,,,,x,4,,,,1,4
 scsiport.sys = 1,,,,,,,4,,,,1,4
 storport.sys = 1,,,,,,,4,,,,1,4
 stornvme.sys = 1,,,,,,x,4,,,,1,4
+storahci.sys = 1,,,,,,x,4,,,,1,4
 fastfat.sys  = 1,,,,,,x,4,,,,1,4
-btrfs.sys    = 1,,,,,,x,4,,,,1,4
 ntfs.sys     = 1,,,,,,x,4,,,,1,4
+@BTRFS_BOOT_DRIVER_LINE@
 ramdisk.sys  = 1,,,,,,x,4,,,,1,4
 pciide.sys   = 1,,,,,,x,4,,,,1,4
 pciidex.sys  = 1,,,,,,,4,,,,1,4
@@ -137,6 +143,7 @@ pcmcia.sys   = 1,,,,,,,4,,,,1,4
 swenum.sys   = 1,,,,,,,4,,,,1,4
 ntdll.dll    = 1,,,,,,,2,,,,1,2
 wmilib.sys   = 1,,,,,,,4,,,,1,4
+cng.sys      = 1,,,,,,,4,,,,1,4
 ksecdd.sys   = 1,,,,,,,4,,,,1,4
 mountmgr.sys = 1,,,,,,x,4,,,,1,4
 partmgr.sys  = 1,,,,,,x,4,,,,1,4
@@ -145,6 +152,13 @@ wdf01000.sys = 1,,,,,,x,4,,,,1,4
 
 [SourceDisksFiles.x86]
 legide.sys   = 1,,,,,,,4,,,,1,4
+
+[SourceDisksFiles.amd64]
+acpi.sys     = 1,,,,,,x,4,,,,1,4
+
+[SourceDisksFiles.arm64]
+acpi.sys     = 1,,,,,,x,4,,,,1,4
+storahci.sys = 1,,,,,,x,4,,,,1,4
 
 ;
 ; The [SystemPartitionFiles] section lists all the files
@@ -169,17 +183,24 @@ PCI\CC_0105 = pciide
 PCI\CC_0106 = pciide
 ;PCI\CC_0106 = storahci
 PCI\CC_010802 = stornvme
+PCI\CC_010601 = storahci
+PCI\VEN_1AF4&DEV_1001 = viostor
+PCI\VEN_1AF4&DEV_1042 = viostor
+VIRTIO\DEV_0002 = viostor
 ;*PNP0600 = uniata
 *PNP0600 = atapi
 USB\CLASS_09 = usbhub
 USB\ROOT_HUB = usbhub
 USB\ROOT_HUB20 = usbhub
+USB\ROOT_HUB30 = usbhub3
 PCI\CC_0C0300 = usbuhci
 PCI\CC_0C0310 = usbohci
 PCI\CC_0C0320 = usbehci
+PCI\CC_0C0330 = usbxhci
 USB\Class_08&SubClass_06&Prot_50 = usbstor
 USB\Class_08&SubClass_05&Prot_50 = usbstor
 HID_DEVICE_SYSTEM_KEYBOARD = kbdhid,{4D36E96B-E325-11CE-BFC1-08002BE10318}
+HID_DEVICE_SYSTEM_CONSUMER = kbdhid,{4D36E96B-E325-11CE-BFC1-08002BE10318}
 USB\COMPOSITE = usbccgp
 GenDisk = disk,{4D36E967-E325-11CE-BFC1-08002BE10318}
 USB\Class_03 = hidusb
@@ -198,6 +219,9 @@ isapnp = isapnp.sys
 usbehci = usbehci.sys
 usbohci = usbohci.sys
 usbuhci = usbuhci.sys
+ucx01000 = ucx01000.sys
+usbxhci = usbxhci.sys
+usbhub3 = usbhub3.sys
 usbhub = usbhub.sys
 usbccgp = usbccgp.sys
 hidusb = hidusb.sys
@@ -217,6 +241,7 @@ atapi = atapi.sys
 buslogic = buslogic.sys
 storahci = storahci.sys
 stornvme = stornvme.sys
+viostor = viostor.sys
 disk = disk.sys
 
 [MouseDrivers.Load]
@@ -224,6 +249,7 @@ inport = inport.sys
 
 [Cabinets]
 Cabinet = reactos.cab
+@WOW64_CABINET_LINE@
 
 [SetupData]
 DefaultPath = \ReactOS
@@ -252,6 +278,10 @@ pc98_up = "NEC PC-98 Uniprocessor"
 x64_up = "Standard x64 Uniprocessor"
 x64_mp = "Standard x64 Multiprocessor"
 
+[Computer.NTarm64]
+arm64acpi_up = "Standard ARM64 Uniprocessor"
+arm64acpi_mp = "Standard ARM64 Multiprocessor"
+
 [Map.Computer.NTx86]
 ;<id> = <pnp id string>
 pci_up = "PC UP"
@@ -266,6 +296,10 @@ pc98_up = "NEC PC-98 UP"
 [Map.Computer.NTamd64]
 x64_up = "X64 UP"
 x64_mp = "X64 MP"
+
+[Map.Computer.NTarm64]
+arm64acpi_up = "ACPI UP"
+arm64acpi_mp = "ACPI MP"
 
 [Files.pci_up]
 ntoskrnl.exe = 1,,,,,,,2,,,,1,2
@@ -305,8 +339,17 @@ ntoskrnl.exe = 1,,,,,,,2,,,,1,2
 hal.dll      = 1,,,,,,,2,,,,1,2
 
 [Files.x64_mp]
+ntoskrnl.exe = 1,,,,,,,2,,,,1,2
+ntkrnlmp.exe = 1,,,,,,,2,,,,1,2
+halmp.dll    = 1,,,,,,,2,,,,1,2
+
+[Files.arm64acpi_up]
+ntoskrnl.exe = 1,,,,,,,2,,,,1,2
+hal.dll      = 1,,,,,,,2,,,,1,2
+
+[Files.arm64acpi_mp]
 ntkrnlmp.exe = 1,,,,,,,2,,,ntoskrnl.exe,1,2
-halmp.dll    = 1,,,,,,,2,,,hal.dll,1,2
+halmacpi.dll = 1,,,,,,,2,,,hal.dll,1,2
 
 [Display]
 ;<id> = <user friendly name>,<spare>,<service key name>,<width>,<height>,<bpp>

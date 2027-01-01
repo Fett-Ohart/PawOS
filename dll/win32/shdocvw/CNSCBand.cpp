@@ -677,6 +677,20 @@ LRESULT CNSCBand::OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHand
     return 0;
 }
 
+LRESULT CNSCBand::OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    // The icons follow when the size of everything on the screen changes
+    if (wParam == SPI_SETNONCLIENTMETRICS && m_hwndTreeView)
+    {
+        HIMAGELIST hLarge, hSmall;
+        FileIconInit(TRUE);
+        if (Shell_GetImageLists(&hLarge, &hSmall))
+            TreeView_SetImageList(m_hwndTreeView, hSmall, TVSIL_NORMAL);
+    }
+    bHandled = FALSE;
+    return 0;
+}
+
 LRESULT CNSCBand::OnSize(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
     if (!m_hwndTreeView)
@@ -1239,8 +1253,8 @@ STDMETHODIMP CNSCBand::GetBandInfo(DWORD dwBandID, DWORD dwViewMode, DESKBANDINF
 
     if (pdbi->dwMask & DBIM_MINSIZE)
     {
-        pdbi->ptMinSize.x = 200;
-        pdbi->ptMinSize.y = 30;
+        pdbi->ptMinSize.x = MulDiv(200, GetSystemMetrics(SM_CXSMICON), 16);
+        pdbi->ptMinSize.y = MulDiv(30, GetSystemMetrics(SM_CXSMICON), 16);
     }
 
     if (pdbi->dwMask & DBIM_MAXSIZE)
@@ -1251,8 +1265,8 @@ STDMETHODIMP CNSCBand::GetBandInfo(DWORD dwBandID, DWORD dwViewMode, DESKBANDINF
 
     if (pdbi->dwMask & DBIM_ACTUAL)
     {
-        pdbi->ptActual.x = 200;
-        pdbi->ptActual.y = 30;
+        pdbi->ptActual.x = MulDiv(200, GetSystemMetrics(SM_CXSMICON), 16);
+        pdbi->ptActual.y = MulDiv(30, GetSystemMetrics(SM_CXSMICON), 16);
     }
 
     if (pdbi->dwMask & DBIM_TITLE)

@@ -10,12 +10,16 @@
 /* INCLUDES *****************************************************************/
 
 #include <rtl.h>
+#include <intrin.h>
 
 #define NDEBUG
 #include <debug.h>
 
 #ifdef _WIN64
 BOOLEAN RtlpUse16ByteSLists = -1;
+
+#define RTL_SLIST_ENCODE_NEXT16(_Entry) ((ULONGLONG)((ULONG_PTR)(_Entry) >> 4))
+#define RTL_SLIST_DECODE_NEXT16(_Header) ((PSLIST_ENTRY)((ULONG_PTR)((_Header).Header16.NextEntry) << 4))
 #endif
 
 /* FUNCTIONS ***************************************************************/
@@ -38,11 +42,25 @@ RtlInitializeSListHead(
     /* On Itanium we store the region in the list head */
     SListHead->Region = (ULONG_PTR)SListHead & VRN_MASK;
 #else
-    /* On amd64 we don't need to store anything */
+    /* On amd64 and ARM64 we must initialize both fields to zero */
     SListHead->Region = 0;
 #endif /* _IA64_ */
+
+#if defined(_M_ARM64)
+    /* ARM64 always uses 16-byte SLIST headers. */
+    if (RtlpUse16ByteSLists == (BOOLEAN)-1)
+    {
+        RtlpUse16ByteSLists = TRUE;
+    }
+#endif
 #endif /* _WIN64 */
 
+    /*
+     * CRITICAL: On ARM64 and AMD64, the SLIST_HEADER is a 16-byte structure
+     * with separate Alignment and Region fields. Setting only Alignment = 0
+     * is insufficient because Region is a separate 64-bit field that must
+     * also be explicitly zeroed (already done above for _WIN64).
+     */
     SListHead->Alignment = 0;
 }
 
@@ -55,7 +73,7 @@ RtlFirstEntrySList(
     /* Check if the header is initialized as 16 byte header */
     if (SListHead->Header16.HeaderType)
     {
-        return (PVOID)(SListHead->Region & ~0xFLL);
+        return RTL_SLIST_DECODE_NEXT16((*SListHead));
     }
     else
     {
@@ -120,14 +138,14 @@ RtlInterlockedPushListSList(
             OldSListHead = *SListHead;
 
             /* Link the last list entry */
-            FirstEntry = (PSLIST_ENTRY)(SListHead->Region & ~0xFLL);
+            FirstEntry = RTL_SLIST_DECODE_NEXT16(OldSListHead);
             ListEnd->Next = FirstEntry;
 
             /* Set up new SListHead */
             NewSListHead = OldSListHead;
             NewSListHead.Header16.Depth += Count;
             NewSListHead.Header16.Sequence++;
-            NewSListHead.Region = (ULONG64)List;
+            NewSListHead.Header16.NextEntry = RTL_SLIST_ENCODE_NEXT16(List);
             NewSListHead.Header16.HeaderType = 1;
             NewSListHead.Header16.Init = 1;
 
@@ -221,7 +239,7 @@ RtlInterlockedPushListSListEx(
 }
 #endif
 
-#if !defined(_M_IX86) && !defined(_M_AMD64)
+#if !defined(_M_IX86) && !defined(_M_AMD64) && !defined(_M_ARM64)
 
 _WARN("C based S-List functions can bugcheck, if not handled properly in kernel")
 
@@ -376,4 +394,3 @@ RtlInterlockedFlushSList(
 #endif
 
 #endif
-

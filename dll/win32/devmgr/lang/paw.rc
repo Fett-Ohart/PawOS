@@ -1,0 +1,35 @@
+/* Texts of PawOS that ReactOS doesn't have. Languages without their own show these. */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_PAW_LOOKING     "Looking at your devices..."
+    IDS_PAW_ALLWORKING  "Everything is working"
+    IDS_PAW_COUNT       "%d devices, nothing missing"
+    IDS_PAW_ONEPROBLEM  "One device needs attention"
+    IDS_PAW_PROBLEMS    "%d devices need attention"
+    IDS_PAW_SHOWME      "Click here to see which"
+    IDS_PAW_COUNTOFF    ", %d turned off by you"
+    IDS_PAW_CHOOSE      "Choose a device on the left to see how it is doing."
+    IDS_PAW_STATUS      "Status"
+    IDS_PAW_DRIVER      "Driver"
+    IDS_PAW_FROM        "From"
+    IDS_PAW_VERSION     "Version"
+    IDS_PAW_MAKER       "Maker"
+    IDS_PAW_WORKING     "Working"
+    IDS_PAW_OFF         "Turned off"
+    IDS_PAW_NODRIVER    "No driver yet"
+    IDS_PAW_BROKEN      "Not working"
+    IDS_PAW_UPDATE      "Update Driver..."
+    IDS_PAW_TURNOFF     "Disable"
+    IDS_PAW_TURNON      "Enable"
+    IDS_PAW_PROPERTIES  "Properties"
+    IDS_PAW_USEOURS       "Use &PawOS Driver"
+    IDS_PAW_USEOURSTEXT   "Use the PawOS driver instead, if the maker's doesn't work well. You can go back at any time."
+    IDS_PAW_USETHEIRS     "Use &Maker's Driver"
+    IDS_PAW_USETHEIRSTEXT "This device uses the PawOS driver. Go back to the one from its maker."
+    IDS_PAW_USENONE       "If a maker's driver doesn't work well, the PawOS driver can take over here."
+    IDS_PAW_USEFAILED     "PawOS couldn't change the driver. The device keeps the one it had."
+    IDS_PAW_USEWENTBACK   "The maker's driver doesn't start on this PC yet, so the PawOS driver is on again."
+    IDS_PAW_USERESTART    "The change is finished after a restart. Restart now?"
+END

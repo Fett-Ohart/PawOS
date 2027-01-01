@@ -121,3 +121,59 @@ RememberVolume(const PROGRAM *Program, BOOL Recording, float Volume, BOOL Mute)
     }
     RegCloseKey(Key);
 }
+
+static VOID
+GetDeviceKeyName(const PROGRAM *Program, BOOL Recording, PWSTR KeyName, SIZE_T Count)
+{
+    _snwprintf(KeyName, Count, L"%s\\Software\\PawOS\\Sound\\Programs\\%s",
+               Program->User, Recording ? L"RecordingFrom" : L"PlayingTo");
+    KeyName[Count - 1] = UNICODE_NULL;
+}
+
+VOID
+RecallDevice(const PROGRAM *Program, BOOL Recording, GUID *Device)
+{
+    WCHAR KeyName[MAX_PATH];
+    ULONG Type, Size = sizeof(*Device);
+    HKEY Key;
+
+    memset(Device, 0, sizeof(*Device));
+    if (!Program->Path[0])
+        return;
+
+    GetDeviceKeyName(Program, Recording, KeyName, RTL_NUMBER_OF(KeyName));
+    if (RegOpenKeyExW(HKEY_USERS, KeyName, 0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS)
+        return;
+    if (RegQueryValueExW(Key, Program->Path, NULL, &Type, (PBYTE)Device, &Size) != ERROR_SUCCESS ||
+        Type != REG_BINARY || Size != sizeof(*Device))
+    {
+        memset(Device, 0, sizeof(*Device));
+    }
+    RegCloseKey(Key);
+}
+
+VOID
+RememberDevice(const PROGRAM *Program, BOOL Recording, const GUID *Device)
+{
+    static const GUID Zero;
+    WCHAR KeyName[MAX_PATH];
+    HKEY Key;
+
+    if (!Program->Path[0])
+        return;
+
+    GetDeviceKeyName(Program, Recording, KeyName, RTL_NUMBER_OF(KeyName));
+    if (IsEqualGUID(Device, &Zero))
+    {
+        if (RegOpenKeyExW(HKEY_USERS, KeyName, 0, KEY_SET_VALUE, &Key) != ERROR_SUCCESS)
+            return;
+        RegDeleteValueW(Key, Program->Path);
+    }
+    else
+    {
+        if (RegCreateKeyExW(HKEY_USERS, KeyName, 0, NULL, 0, KEY_SET_VALUE, NULL, &Key, NULL) != ERROR_SUCCESS)
+            return;
+        RegSetValueExW(Key, Program->Path, 0, REG_BINARY, (const BYTE *)Device, sizeof(*Device));
+    }
+    RegCloseKey(Key);
+}

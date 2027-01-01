@@ -72,6 +72,10 @@ Ext2SaveSuper(
     LONGLONG    offset;
     BOOLEAN     rc;
 
+    /* Nothing changes on a read-only volume, not even its mount count */
+    if (IsVcbReadOnly(Vcb))
+        return TRUE;
+
     offset = (LONGLONG) SUPER_BLOCK_OFFSET;
     rc = Ext2SaveBuffer( IrpContext,
                          Vcb,

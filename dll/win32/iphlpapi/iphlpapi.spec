@@ -11,33 +11,38 @@
 @ stdcall AllocateAndGetUdpExTableFromStack(ptr long long long long)
 @ stdcall AllocateAndGetUdpTableFromStack(ptr long long long)
 @ stdcall CancelIPChangeNotify(ptr)
+@ stdcall -version=0x600+ CancelMibChangeNotify2(ptr)
 @ stub CancelSecurityHealthChangeNotify
 @ stdcall -stub -version=0x600+ ConvertGuidToStringA(ptr ptr long)
 @ stdcall -stub -version=0x600+ ConvertGuidToStringW(ptr ptr long)
-@ stdcall -stub -version=0x600+ ConvertInterfaceAliasToLuid(wstr ptr)
-@ stdcall -stub -version=0x600+ ConvertInterfaceGuidToLuid(ptr ptr)
-@ stdcall -stub -version=0x600+ ConvertInterfaceIndexToLuid(long ptr)
+@ stdcall -version=0x600+ ConvertInterfaceAliasToLuid(wstr ptr)
+@ stdcall -version=0x600+ ConvertInterfaceGuidToLuid(ptr ptr)
+@ stdcall -version=0x600+ ConvertInterfaceIndexToLuid(long ptr)
 @ stdcall -stub -version=0x600+ ConvertInterfaceLuidToAlias(ptr ptr long)
-@ stdcall -stub -version=0x600+ ConvertInterfaceLuidToGuid(ptr ptr)
-@ stdcall -stub -version=0x600+ ConvertInterfaceLuidToIndex(ptr ptr)
-@ stdcall -stub -version=0x600+ ConvertInterfaceLuidToNameA(ptr ptr long)
-@ stdcall -stub -version=0x600+ ConvertInterfaceLuidToNameW(ptr ptr long)
-@ stdcall -stub -version=0x600+ ConvertInterfaceNameToLuidA(str ptr)
-@ stdcall -stub -version=0x600+ ConvertInterfaceNameToLuidW(wstr ptr)
+@ stdcall -version=0x600+ ConvertInterfaceLuidToGuid(ptr ptr)
+@ stdcall -version=0x600+ ConvertInterfaceLuidToIndex(ptr ptr)
+@ stdcall -version=0x600+ ConvertInterfaceLuidToNameA(ptr ptr long)
+@ stdcall -version=0x600+ ConvertInterfaceLuidToNameW(ptr ptr long)
+@ stdcall -version=0x600+ ConvertInterfaceNameToLuidA(str ptr)
+@ stdcall -version=0x600+ ConvertInterfaceNameToLuidW(wstr ptr)
 @ stdcall -stub -version=0x600+ ConvertLengthToIpv4Mask(long ptr)
 @ stdcall -stub -version=0x600+ ConvertStringToGuidW(wstr ptr)
 @ stdcall CreateIpForwardEntry(ptr)
+@ stdcall -version=0x600+ CreateIpForwardEntry2(ptr)
 @ stdcall CreateIpNetEntry(ptr)
 @ stdcall CreateProxyArpEntry(long long long)
 @ stdcall DeleteIPAddress(long)
 @ stdcall DeleteIpForwardEntry(ptr)
+@ stdcall -version=0x600+ CreateUnicastIpAddressEntry(ptr)
+@ stdcall -version=0x600+ DeleteIpForwardEntry2(ptr)
 @ stdcall DeleteIpNetEntry(ptr)
 @ stdcall DeleteProxyArpEntry(long long long)
 @ stdcall DisableMediaSense(ptr ptr)
 @ stdcall EnableRouter(ptr ptr)
 @ stdcall FlushIpNetTable(long)
 @ stub FlushIpNetTableFromStack
-@ stdcall -stub -version=0x600+ FreeMibTable(ptr)
+@ stdcall -version=0x600+ DeleteUnicastIpAddressEntry(ptr)
+@ stdcall -version=0x600+ FreeMibTable(ptr)
 @ stdcall GetAdapterIndex(wstr ptr)
 @ stdcall GetAdapterOrderMap()
 @ stdcall GetAdaptersAddresses(long long ptr ptr ptr)
@@ -46,6 +51,7 @@
 @ stdcall GetBestInterfaceEx(ptr ptr)
 @ stub GetBestInterfaceFromStack
 @ stdcall GetBestRoute(long long long)
+@ stdcall -version=0x600+ GetBestRoute2(ptr long ptr ptr long ptr ptr)
 @ stub GetBestRouteFromStack
 @ stdcall -stub -version=0x600+ GetCurrentThreadCompartmentId()
 @ stdcall GetExtendedTcpTable(ptr ptr long long long long)
@@ -56,12 +62,12 @@
 @ stub GetIcmpStatsFromStack
 @ stub GetIcmpStatsFromStackEx
 @ stdcall GetIfEntry(ptr)
-@ stdcall -stub -version=0x600+ GetIfEntry2(ptr)
-@ stdcall -stub -version=0xA00+ GetIfEntry2Ex(long ptr)
+@ stdcall -version=0x600+ GetIfEntry2(ptr)
+@ stdcall -version=0xA00+ GetIfEntry2Ex(long ptr)
 @ stub GetIfEntryFromStack
 @ stdcall GetIfTable(ptr ptr long)
-@ stdcall -stub -version=0x600+ GetIfTable2(ptr)
-@ stdcall -stub -version=0x600+ GetIfTable2Ex(long ptr)
+@ stdcall -version=0x600+ GetIfTable2(ptr)
+@ stdcall -version=0x600+ GetIfTable2Ex(long ptr)
 @ stub GetIfTableFromStack
 @ stub GetIgmpList
 @ stdcall GetInterfaceInfo(ptr ptr)
@@ -69,7 +75,11 @@
 @ stub GetIpAddrTableFromStack
 @ stdcall GetIpErrorString(long ptr ptr)
 @ stdcall GetIpForwardTable(ptr ptr long)
+@ stdcall -version=0x600+ GetIpForwardEntry2(ptr)
 @ stdcall -stub -version=0x600+ GetIpForwardTable2(long ptr)
+@ stdcall -version=0x600+ GetIpInterfaceEntry(ptr)
+@ stdcall -version=0x600+ GetIpInterfaceTable(long ptr)
+@ stdcall -version=0x600+ NotifyIpInterfaceChange(long ptr ptr long ptr)
 @ stub GetIpForwardTableFromStack
 @ stdcall GetIpNetTable(ptr ptr long)
 @ stdcall -stub -version=0x600+ GetIpNetTable2(long ptr)
@@ -100,8 +110,8 @@
 @ stub  GetUdpStatsFromStackEx
 @ stdcall GetUdpTable(ptr ptr long)
 @ stub GetUdpTableFromStack
-@ stdcall -stub -version=0x600+ GetUnicastIpAddressEntry(ptr)
-@ stdcall -stub -version=0x600+ GetUnicastIpAddressTable(long ptr)
+@ stdcall -version=0x600+ GetUnicastIpAddressEntry(ptr)
+@ stdcall -version=0x600+ GetUnicastIpAddressTable(long ptr)
 @ stdcall GetUniDirectionalAdapterInfo(ptr ptr)
 @ stdcall Icmp6CreateFile()
 @ stdcall Icmp6ParseReplies(ptr long)
@@ -113,6 +123,9 @@
 @ stdcall IcmpSendEcho(ptr long ptr long ptr ptr long long)
 @ stdcall -stub -version=0x600+ if_indextoname(long ptr)
 @ stdcall -stub -version=0x600+ if_nametoindex(str)
+@ stdcall -version=0x600+ InitializeIpForwardEntry(ptr)
+@ stdcall -version=0x600+ InitializeIpInterfaceEntry(ptr)
+@ stdcall -version=0x600+ InitializeUnicastIpAddressEntry(ptr)
 @ stub InternalCreateIpForwardEntry
 @ stub InternalCreateIpNetEntry
 @ stub InternalDeleteIpForwardEntry
@@ -140,8 +153,10 @@
 @ stub NhpGetInterfaceIndexFromStack
 @ stdcall NotifyAddrChange(ptr ptr)
 @ stdcall NotifyRouteChange(ptr ptr)
+@ stdcall -version=0x600+ NotifyRouteChange2(long ptr ptr long ptr)
 @ stub NotifyRouteChangeEx
 @ stub NotifySecurityHealthChange
+@ stdcall -version=0x600+ NotifyUnicastIpAddressChange(long ptr ptr long ptr)
 @ stdcall _PfAddFiltersToInterface@24()
 @ stdcall _PfAddGlobalFilterToInterface@8()
 @ stdcall _PfBindInterfaceToIPAddress@12()
@@ -165,6 +180,8 @@
 @ stdcall SetIfEntry(ptr)
 @ stub SetIfEntryToStack
 @ stdcall SetIpForwardEntry(ptr)
+@ stdcall -version=0x600+ SetIpInterfaceEntry(ptr)
+@ stdcall -version=0x600+ SetUnicastIpAddressEntry(ptr)
 @ stdcall SetIpForwardEntryToStack(ptr)
 @ stub SetIpMultihopRouteEntryToStack
 @ stdcall SetIpNetEntry(ptr)

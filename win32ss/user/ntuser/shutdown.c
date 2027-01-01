@@ -55,9 +55,10 @@ IntClientShutdown(IN PWND pWindow,
             else
             {
                 co_IntSendMessage(UserHMGetHandle(WndChild), WM_ENDSESSION, KillTimers, lParams);
-                if (KillTimers)
+                /* The child may have been destroyed (with its timers) during the send */
+                if (KillTimers && (WndChild = UserGetWindowObject(List[i])))
                 {
-                    DestroyTimersForWindow(WndChild->head.pti, WndChild);
+                    DestroyTimersForWindow(WndChild);
                 }
                 lResult = MCSR_SHUTDOWNFINISHED;
             }
@@ -80,7 +81,7 @@ IntClientShutdown(IN PWND pWindow,
         co_IntSendMessage(UserHMGetHandle(pWindow), WM_ENDSESSION, KillTimers, lParams);
         if (KillTimers)
         {
-            DestroyTimersForWindow(pWindow->head.pti, pWindow);
+            DestroyTimersForWindow(pWindow);
         }
         lResult = MCSR_SHUTDOWNFINISHED;
     }
@@ -230,6 +231,13 @@ UserInitiateShutdown(IN PETHREAD Thread,
         if (!RtlAreAllAccessesGranted(ppi->amwinsta, WINSTA_EXITWINDOWS))
         {
             ERR("UserInitiateShutdown: Caller doesn't have the rights to shutdown\n");
+            return STATUS_ACCESS_DENIED;
+        }
+
+        /* PawOS: only whoever sits at the PC can log off or turn it off, not the others who are logged on */
+        if (!(ppi->prpwinsta->Flags & WSS_NOIO) && ppi->prpwinsta != InputWindowStation)
+        {
+            ERR("UserInitiateShutdown: Caller isn't the one using the PC\n");
             return STATUS_ACCESS_DENIED;
         }
 

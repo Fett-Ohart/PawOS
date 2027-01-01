@@ -177,6 +177,63 @@ static BOOL bIsThemeActive(LPCWSTR pszTheme, LPCWSTR pszColor, LPCWSTR pszSize)
     return TRUE;
 }
 
+#ifdef __REACTOS__
+/* The windows of text programs belong to csrss, which runs as the system: its own settings
+ * never change with the look that the user picked. */
+BOOL UXTHEME_InConsoleServer(void)
+{
+    static INT iInServer = -1;
+
+    if (iInServer < 0)
+        iInServer = GetModuleHandleW(L"csrss.exe") != NULL;
+    return iInServer;
+}
+
+/* The theme settings of whoever is logged on, or of the system before that */
+static LONG UXTHEME_OpenThemeManager(PHKEY phKey)
+{
+    WCHAR szPath[256], szDll[MAX_PATH], szThemes[MAX_PATH];
+    DWORD i, cch, cb, dwType;
+
+    if (UXTHEME_InConsoleServer())
+    {
+        for (i = 0; ; ++i)
+        {
+            cch = 128;
+            if (RegEnumKeyExW(HKEY_USERS, i, szPath, &cch, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+                break;
+
+            /* Accounts of people, without their "_Classes" */
+            if (wcsncmp(szPath, L"S-1-5-21-", 9) != 0 || wcschr(szPath, L'_'))
+                continue;
+
+            lstrcatW(szPath, L"\\");
+            lstrcatW(szPath, szThemeManager);
+            if (RegOpenKeyW(HKEY_USERS, szPath, phKey) != ERROR_SUCCESS)
+                continue;
+
+            /* A system process only opens theme files that came with the system */
+            cb = sizeof(szDll) - sizeof(WCHAR);
+            ZeroMemory(szDll, sizeof(szDll));
+            if (RegQueryValueExW(*phKey, szDllName, NULL, &dwType, (LPBYTE)szDll, &cb) == ERROR_SUCCESS &&
+                (dwType == REG_SZ || dwType == REG_EXPAND_SZ))
+            {
+                WCHAR szFile[MAX_PATH];
+                cch = ExpandEnvironmentStringsW(L"%SystemRoot%\\Resources\\Themes\\", szThemes, MAX_PATH);
+                if (cch && cch <= MAX_PATH &&
+                    ExpandEnvironmentStringsW(szDll, szFile, MAX_PATH) <= MAX_PATH &&
+                    !_wcsnicmp(szFile, szThemes, cch - 1) && !wcsstr(szFile, L".."))
+                {
+                    return ERROR_SUCCESS;
+                }
+            }
+            RegCloseKey(*phKey);
+        }
+    }
+    return RegOpenKeyW(HKEY_CURRENT_USER, szThemeManager, phKey);
+}
+#endif
+
 /***********************************************************************
  *      UXTHEME_LoadTheme
  *
@@ -197,7 +254,11 @@ void UXTHEME_LoadTheme(BOOL bLoad)
     if ((bLoad != FALSE) && g_bThemeHooksActive) 
     {
         /* Get current theme configuration */
+#ifdef __REACTOS__
+        if(!UXTHEME_OpenThemeManager(&hKey)) {
+#else
         if(!RegOpenKeyW(HKEY_CURRENT_USER, szThemeManager, &hKey)) {
+#endif
             TRACE("Loading theme config\n");
             buffsize = sizeof(tmp);
             if(!RegQueryValueExW(hKey, szThemeActive, NULL, NULL, (LPBYTE)tmp, &buffsize)) {
@@ -302,6 +363,32 @@ static const WCHAR keyNonClientMetrics[] = { 'N','o','n','C','l','i','e','n','t'
 static const WCHAR keyIconTitleFont[] = { 'I','c','o','n','T','i','t','l','e',
 					  'F','o','n','t',0 };
 
+/* the size of everything the saved sizes belong to, 96 = 100 % */
+static const WCHAR keyMetricsDpi[] = L"MetricsDpi";
+
+static void rescale_font(LOGFONTW *font, int from, int to)
+{
+    font->lfHeight = MulDiv(font->lfHeight, to, from);
+}
+
+static void rescale_metrics(NONCLIENTMETRICSW *ncm, int from, int to)
+{
+    ncm->iScrollWidth = MulDiv(ncm->iScrollWidth, to, from);
+    ncm->iScrollHeight = MulDiv(ncm->iScrollHeight, to, from);
+    ncm->iCaptionWidth = MulDiv(ncm->iCaptionWidth, to, from);
+    ncm->iCaptionHeight = MulDiv(ncm->iCaptionHeight, to, from);
+    ncm->iSmCaptionWidth = MulDiv(ncm->iSmCaptionWidth, to, from);
+    ncm->iSmCaptionHeight = MulDiv(ncm->iSmCaptionHeight, to, from);
+    ncm->iMenuWidth = MulDiv(ncm->iMenuWidth, to, from);
+    ncm->iMenuHeight = MulDiv(ncm->iMenuHeight, to, from);
+    ncm->iBorderWidth = MulDiv(ncm->iBorderWidth, to, from);
+    rescale_font(&ncm->lfCaptionFont, from, to);
+    rescale_font(&ncm->lfSmCaptionFont, from, to);
+    rescale_font(&ncm->lfMenuFont, from, to);
+    rescale_font(&ncm->lfStatusFont, from, to);
+    rescale_font(&ncm->lfMessageFont, from, to);
+}
+
 static const struct BackupSysParam
 {
     int spiGet, spiSet;
@@ -380,6 +467,10 @@ static void UXTHEME_BackupSystemMetrics(void)
 	    &iconTitleFont, 0);
 	RegSetValueExW (hKey, keyIconTitleFont, 0, REG_BINARY, 
 	    (LPBYTE)&iconTitleFont, sizeof (iconTitleFont));
+        {
+            DWORD dpi = UXTHEME_GetDpi();
+            RegSetValueExW (hKey, keyMetricsDpi, 0, REG_DWORD, (LPBYTE)&dpi, sizeof (dpi));
+        }
     
         RegCloseKey (hKey);
     }
@@ -448,12 +539,17 @@ static void UXTHEME_RestoreSystemMetrics(void)
         {
             NONCLIENTMETRICSW ncm;
             LOGFONTW iconTitleFont;
-            DWORD count = sizeof(ncm);
-            DWORD type;
-            
+            DWORD count, type, dpi, now = UXTHEME_GetDpi();
+
+            count = sizeof(dpi);
+            if (RegQueryValueExW (hKey, keyMetricsDpi, 0, &type, (LPBYTE)&dpi, &count) != ERROR_SUCCESS || !dpi)
+                dpi = 96;
+
+            count = sizeof(ncm);
 	    if (RegQueryValueExW (hKey, keyNonClientMetrics, 0,
 		&type, (LPBYTE)&ncm, &count) == ERROR_SUCCESS)
 	    {
+		rescale_metrics(&ncm, dpi, now);
 		SystemParametersInfoW (SPI_SETNONCLIENTMETRICS, 
                     count, &ncm, SPIF_UPDATEINIFILE);
 	    }
@@ -463,6 +559,7 @@ static void UXTHEME_RestoreSystemMetrics(void)
 	    if (RegQueryValueExW (hKey, keyIconTitleFont, 0,
 		&type, (LPBYTE)&iconTitleFont, &count) == ERROR_SUCCESS)
 	    {
+		rescale_font(&iconTitleFont, dpi, now);
 		SystemParametersInfoW (SPI_SETICONTITLELOGFONT, 
                     count, &iconTitleFont, SPIF_UPDATEINIFILE);
 	    }
@@ -567,6 +664,7 @@ static HRESULT UXTHEME_ApplyTheme(PTHEME_FILE tf)
         TRACE("Failed to open theme registry key\n");
     
     UXTHEME_SaveSystemMetrics ();
+    UXTHEME_SaveDarkMode();
     
     return hr;
 }
@@ -601,6 +699,7 @@ void UXTHEME_InitSystem(HINSTANCE hInst)
     g_cHandles = 0;
 
     gdwErrorInfoTlsIndex = TlsAlloc();
+    UXTHEME_GlassInit();
 }
 
 /***********************************************************************
@@ -707,6 +806,7 @@ HRESULT WINAPI EnableTheming(BOOL fEnable)
         else
             UXTHEME_RestoreSystemMetrics();
         UXTHEME_SaveSystemMetrics ();
+        UXTHEME_SaveDarkMode();
 
         if (fEnable) szEnabled[0] = '1';
         if(!RegOpenKeyW(HKEY_CURRENT_USER, szThemeManager, &hKey)) {
@@ -1581,4 +1681,33 @@ HRESULT WINAPI CheckThemeSignature(LPCWSTR pszThemeFileName)
         return hr;
     MSSTYLES_CloseThemeFile(pt);
     return S_OK;
+}
+
+/* The little bounce of a window that a finger scrolls past its end */
+BOOL WINAPI BeginPanningFeedback(HWND hwnd)
+{
+    UNREFERENCED_PARAMETER(hwnd);
+    return FALSE;
+}
+
+BOOL WINAPI EndPanningFeedback(HWND hwnd, BOOL fAnimateBack)
+{
+    UNREFERENCED_PARAMETER(hwnd);
+    UNREFERENCED_PARAMETER(fAnimateBack);
+    return FALSE;
+}
+
+BOOL WINAPI UpdatePanningFeedback(HWND hwnd, LONG lTotalOverpanOffsetX, LONG lTotalOverpanOffsetY, BOOL fInInertia)
+{
+    UNREFERENCED_PARAMETER(hwnd);
+    UNREFERENCED_PARAMETER(lTotalOverpanOffsetX);
+    UNREFERENCED_PARAMETER(lTotalOverpanOffsetY);
+    UNREFERENCED_PARAMETER(fInInertia);
+    return FALSE;
+}
+
+/* The parts of a window's frame. Programs find it by its number. */
+HTHEME WINAPI OpenNcThemeData(HWND hwnd, LPCWSTR pszClassList)
+{
+    return OpenThemeDataEx(hwnd, pszClassList, OTD_NONCLIENT);
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "DeviceView.h"
+#include "DevicePanes.h"
 
 typedef struct _MENU_HINT
 {
@@ -11,9 +12,11 @@ class CDeviceManager
 {
     CAtlStringW m_szMainWndClass;
     CDeviceView *m_DeviceView;
+    CDevicePanes m_Panes;
     HWND m_hMainWnd;
     HWND m_hStatusBar;
     HWND m_hToolBar;
+    HIMAGELIST m_hToolImages;
     HMENU m_hMenu;
     int m_CmdShow;
     BOOL m_RefreshPending;
@@ -52,6 +55,7 @@ private:
 
     LRESULT OnDestroy(void);
     LRESULT OnSize(void);
+    void UpdateSummary(void);
 
     LRESULT OnNotify(
         _In_ LPARAM lParam

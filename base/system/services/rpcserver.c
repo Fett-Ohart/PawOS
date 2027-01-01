@@ -238,17 +238,95 @@ ScmGetServiceFromHandle(SC_RPC_HANDLE Handle)
 }
 
 
+static BOOL
+ScmIsMember(HANDLE hToken,
+            DWORD dwFirstRid,
+            DWORD dwSecondRid)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    PSID pSid;
+    BOOL bMember = FALSE;
+
+    if (!AllocateAndInitializeSid(&NtAuthority, dwSecondRid ? 2 : 1,
+                                  dwFirstRid, dwSecondRid, 0, 0, 0, 0, 0, 0, &pSid))
+        return FALSE;
+    if (!CheckTokenMembership(hToken, pSid, &bMember))
+        bMember = FALSE;
+    FreeSid(pSid);
+    return bMember;
+}
+
+
+/*
+ * What the client may do. Administrators and the system may do everything, the
+ * others may look and start what is installed. For a service its security
+ * descriptor counts too: programs use it to let everybody stop their service.
+ */
+static ACCESS_MASK
+ScmGetAllowedAccess(PSECURITY_DESCRIPTOR pServiceSD,
+                    ACCESS_MASK AllAccess)
+{
+    PRIVILEGE_SET Privileges;
+    DWORD dwLength = sizeof(Privileges);
+    ACCESS_MASK Allowed, Granted = 0;
+    BOOL bGranted = FALSE;
+    HANDLE hToken;
+    RPC_STATUS Status;
+
+    if (pServiceSD != NULL)
+        Allowed = READ_CONTROL | SERVICE_ENUMERATE_DEPENDENTS | SERVICE_INTERROGATE |
+                  SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_USER_DEFINED_CONTROL;
+    else
+        Allowed = READ_CONTROL | SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE | SC_MANAGER_QUERY_LOCK_STATUS;
+
+    Status = RpcImpersonateClient(NULL);
+    if (Status == RPC_S_NO_CALL_ACTIVE)
+        return AllAccess;
+    if (Status != RPC_S_OK)
+    {
+        DPRINT1("RpcImpersonateClient() failed (Error %ld)\n", Status);
+        return Allowed;
+    }
+
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hToken))
+    {
+        if (ScmIsMember(hToken, SECURITY_LOCAL_SYSTEM_RID, 0) ||
+            ScmIsMember(hToken, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS))
+        {
+            Allowed = AllAccess;
+        }
+        else if (pServiceSD != NULL &&
+                 AccessCheck(pServiceSD, hToken, MAXIMUM_ALLOWED, &ScmServiceMapping,
+                             &Privileges, &dwLength, &Granted, &bGranted) && bGranted)
+        {
+            Allowed |= Granted;
+        }
+        CloseHandle(hToken);
+    }
+    RpcRevertToSelf();
+    return Allowed;
+}
+
+
 static DWORD
 ScmCheckAccess(SC_HANDLE Handle,
                DWORD dwDesiredAccess)
 {
     PMANAGER_HANDLE hMgr;
+    ACCESS_MASK Allowed;
 
     hMgr = (PMANAGER_HANDLE)Handle;
     if (hMgr->Handle.Tag == MANAGER_TAG)
     {
         RtlMapGenericMask(&dwDesiredAccess,
                           &ScmManagerMapping);
+
+        Allowed = ScmGetAllowedAccess(NULL,
+                                      SC_MANAGER_ALL_ACCESS | ACCESS_SYSTEM_SECURITY);
+        if (dwDesiredAccess & MAXIMUM_ALLOWED)
+            dwDesiredAccess = (dwDesiredAccess & ~MAXIMUM_ALLOWED) | (Allowed & ~ACCESS_SYSTEM_SECURITY);
+        if (dwDesiredAccess & ~Allowed)
+            return ERROR_ACCESS_DENIED;
 
         hMgr->Handle.DesiredAccess = dwDesiredAccess;
 
@@ -258,6 +336,13 @@ ScmCheckAccess(SC_HANDLE Handle,
     {
         RtlMapGenericMask(&dwDesiredAccess,
                           &ScmServiceMapping);
+
+        Allowed = ScmGetAllowedAccess(((PSERVICE_HANDLE)Handle)->ServiceEntry->pSecurityDescriptor,
+                                      SERVICE_ALL_ACCESS | ACCESS_SYSTEM_SECURITY);
+        if (dwDesiredAccess & MAXIMUM_ALLOWED)
+            dwDesiredAccess = (dwDesiredAccess & ~MAXIMUM_ALLOWED) | (Allowed & ~ACCESS_SYSTEM_SECURITY);
+        if (dwDesiredAccess & ~Allowed)
+            return ERROR_ACCESS_DENIED;
 
         hMgr->Handle.DesiredAccess = dwDesiredAccess;
 
@@ -703,8 +788,9 @@ ScmCanonDriverImagePath(DWORD dwStartType,
         return NO_ERROR;
     }
 
-    /* Check if it's a relative path name */
-    if (lpServiceName[0] != L'\\' && lpServiceName[1] != L':')
+    /* Check if it's a relative path name, or an NT one already (many driver installers write \??\C:\...) */
+    if ((lpServiceName[0] != L'\\' && lpServiceName[1] != L':') ||
+        !wcsncmp(lpServiceName, L"\\??\\", 4))
     {
         *lpCanonName = HeapAlloc(GetProcessHeap(),
                                  HEAP_ZERO_MEMORY,
@@ -3231,7 +3317,6 @@ RQueryServiceLockStatusW(
 {
     LPQUERY_SERVICE_LOCK_STATUSW lpLockStatus = (LPQUERY_SERVICE_LOCK_STATUSW)lpBuf;
     PMANAGER_HANDLE hMgr;
-    DWORD dwRequiredSize;
 
     if (!lpLockStatus || !pcbBytesNeeded)
         return ERROR_INVALID_PARAMETER;
@@ -3250,16 +3335,7 @@ RQueryServiceLockStatusW(
         return ERROR_ACCESS_DENIED;
     }
 
-    /* FIXME: we need to compute instead the real length of the owner name */
-    dwRequiredSize = sizeof(QUERY_SERVICE_LOCK_STATUSW) + sizeof(WCHAR);
-    *pcbBytesNeeded = dwRequiredSize;
-
-    if (cbBufSize < dwRequiredSize)
-        return ERROR_INSUFFICIENT_BUFFER;
-
-    ScmQueryServiceLockStatusW(lpLockStatus);
-
-    return ERROR_SUCCESS;
+    return ScmQueryServiceLockStatusW(lpLockStatus, cbBufSize, pcbBytesNeeded);
 }
 
 
@@ -4335,7 +4411,6 @@ RQueryServiceLockStatusA(
 {
     LPQUERY_SERVICE_LOCK_STATUSA lpLockStatus = (LPQUERY_SERVICE_LOCK_STATUSA)lpBuf;
     PMANAGER_HANDLE hMgr;
-    DWORD dwRequiredSize;
 
     if (!lpLockStatus || !pcbBytesNeeded)
         return ERROR_INVALID_PARAMETER;
@@ -4354,16 +4429,7 @@ RQueryServiceLockStatusA(
         return ERROR_ACCESS_DENIED;
     }
 
-    /* FIXME: we need to compute instead the real length of the owner name */
-    dwRequiredSize = sizeof(QUERY_SERVICE_LOCK_STATUSA) + sizeof(CHAR);
-    *pcbBytesNeeded = dwRequiredSize;
-
-    if (cbBufSize < dwRequiredSize)
-        return ERROR_INSUFFICIENT_BUFFER;
-
-    ScmQueryServiceLockStatusA(lpLockStatus);
-
-    return ERROR_SUCCESS;
+    return ScmQueryServiceLockStatusA(lpLockStatus, cbBufSize, pcbBytesNeeded);
 }
 
 

@@ -42,6 +42,14 @@ INT_PTR CALLBACK ExtraPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lP
 LPTSTR GetDlgItemTextAlloc(HWND hwndDlg, INT nDlgItem);
 LPTSTR GetComboBoxLBTextAlloc(HWND hwndDlg, INT nDlgItem, INT nIndex);
 
+/* accounts.c */
+LONG
+ShowAccountsWindow(HWND hOwner);
+
+/* usrmgr.c */
+LONG
+ShowExpertWindow(HWND hOwner);
+
 /* groupprops.c */
 BOOL
 GroupProperties(HWND hwndDlg);

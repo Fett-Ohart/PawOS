@@ -85,7 +85,36 @@ NTSTATUS WINAPI BaseGetNamedObjectDirectory( HANDLE *dir )
                   NtCurrentTeb()->Peb->SessionId );
         RtlInitUnicodeString( &str, buffer );
         InitializeObjectAttributes(&attr, &str, 0, 0, NULL);
+#ifdef __REACTOS__
+        /* Like kernel32: whoever is on WinSta1 and up has a directory of their own */
+        {
+            const UNICODE_STRING *desktop = &NtCurrentTeb()->Peb->ProcessParameters->DesktopInfo;
+            unsigned int station = 0, i = 6;
+            WCHAR seat[64];
+            UNICODE_STRING seat_str;
+            OBJECT_ATTRIBUTES seat_attr;
+
+            if (!NtCurrentTeb()->Peb->SessionId && desktop->Buffer &&
+                desktop->Length > 6 * sizeof(WCHAR) && !_wcsnicmp( desktop->Buffer, L"WinSta", 6 ))
+            {
+                for (; i < desktop->Length / sizeof(WCHAR) && i < 15 &&
+                       desktop->Buffer[i] >= '0' && desktop->Buffer[i] <= '9'; i++)
+                    station = station * 10 + desktop->Buffer[i] - '0';
+            }
+            if (station)
+            {
+                swprintf( seat, ARRAY_SIZE(seat), L"\\BaseNamedObjects\\WinSta%u", station );
+                RtlInitUnicodeString( &seat_str, seat );
+                InitializeObjectAttributes( &seat_attr, &seat_str, OBJ_CASE_INSENSITIVE, 0, NULL );
+                if (NtOpenDirectoryObject( &dir, DIRECTORY_CREATE_OBJECT|DIRECTORY_TRAVERSE, &seat_attr ))
+                    station = 0;
+            }
+            if (!station)
+#endif
         status = NtOpenDirectoryObject( &dir, DIRECTORY_CREATE_OBJECT|DIRECTORY_TRAVERSE, &attr );
+#ifdef __REACTOS__
+        }
+#endif
         if (!status && InterlockedCompareExchangePointer( &handle, dir, 0 ) != 0)
         {
             /* someone beat us here... */

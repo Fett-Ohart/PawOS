@@ -22,6 +22,21 @@ ULONG_PTR VramAddress;
 ULONG VramSize;
 PCM_FRAMEBUF_DEVICE_DATA FrameBufferData = NULL;
 
+#define LOWEST_SUPPORTED_RES 1
+
+static EFI_GRAPHICS_OUTPUT_PROTOCOL* UefiBltOnlyGop = NULL;
+static EFI_GRAPHICS_OUTPUT_BLT_PIXEL* UefiBltOnlyBuffer = NULL;
+static UINTN UefiBltOnlyDelta = 0;
+static UINT32 UefiBltOnlyWidth = 0;
+static UINT32 UefiBltOnlyHeight = 0;
+static BOOLEAN UefiBltOnlyMode = FALSE;
+static BOOLEAN UefiBltOnlyErrorLogged = FALSE;
+static EFI_GRAPHICS_OUTPUT_PROTOCOL* UefiGop = NULL;
+static UINT32 UefiGopWidth = 0;
+static UINT32 UefiGopHeight = 0;
+static ULONG_PTR UefiRenderAddress = 0;
+static UINT32 UefiRenderPixelsPerScanLine = 0;
+
 typedef struct _UEFI_BGRT_LOGO
 {
     BOOLEAN Valid;
@@ -50,8 +65,6 @@ static UEFI_BGRT_LOGO UefiBgrtLogo = {0};
 #define BGRT_ORIENTATION_90           1
 #define BGRT_ORIENTATION_180          2
 #define BGRT_ORIENTATION_270          3
-
-#define LOWEST_SUPPORTED_RES 1
 
 #include <pshpack1.h>
 typedef struct _BMP_FILE_HEADER
@@ -110,6 +123,279 @@ static EFI_PIXEL_BITMASK EfiPixelMasks[] =
 };
 
 #endif /* UEFI */
+
+static
+VOID
+UefiVideoConfigureFramebufferCache(VOID)
+{
+    EFI_STATUS Status;
+    EFI_STATUS FallbackStatus;
+    EFI_CPU_ARCH_PROTOCOL* CpuProtocol;
+    EFI_GUID CpuProtocolGuid = EFI_CPU_ARCH_PROTOCOL_GUID;
+    EFI_PHYSICAL_ADDRESS FramebufferBase;
+    EFI_PHYSICAL_ADDRESS AttributeBase;
+    UINT64 AttributeLength;
+    UINT64 EndOffset;
+
+    if ((VramAddress == 0) || (VramSize == 0) ||
+        (GlobalSystemTable == NULL) || (GlobalSystemTable->BootServices == NULL))
+    {
+        return;
+    }
+
+    FramebufferBase = (EFI_PHYSICAL_ADDRESS)VramAddress;
+    AttributeBase = FramebufferBase & ~((EFI_PHYSICAL_ADDRESS)EFI_PAGE_SIZE - 1);
+    EndOffset = (FramebufferBase - AttributeBase) + VramSize;
+    AttributeLength = (EndOffset + EFI_PAGE_SIZE - 1) & ~((UINT64)EFI_PAGE_SIZE - 1);
+
+    Status = GlobalSystemTable->BootServices->LocateProtocol(&CpuProtocolGuid,
+                                                             NULL,
+                                                             (VOID**)&CpuProtocol);
+    if (Status != EFI_SUCCESS)
+        return;
+
+    if (CpuProtocol->SetMemoryAttributes == NULL)
+        return;
+
+    Status = CpuProtocol->SetMemoryAttributes(CpuProtocol,
+                                              AttributeBase,
+                                              AttributeLength,
+                                              EFI_MEMORY_WC);
+    if ((Status == EFI_UNSUPPORTED) || (Status == EFI_ACCESS_DENIED))
+    {
+        FallbackStatus = CpuProtocol->SetMemoryAttributes(CpuProtocol,
+                                                          AttributeBase,
+                                                          AttributeLength,
+                                                          EFI_MEMORY_WB);
+        if (FallbackStatus == EFI_SUCCESS)
+            Status = FallbackStatus;
+    }
+
+    if (Status == EFI_SUCCESS)
+    {
+        TRACE("UEFI framebuffer cache attributes set for %p/%lu\n",
+              (PVOID)(ULONG_PTR)VramAddress,
+              VramSize);
+    }
+}
+
+static
+VOID
+UefiBltPixelFromTextBackground(
+    _In_ UCHAR Attr,
+    _Out_ EFI_GRAPHICS_OUTPUT_BLT_PIXEL* Pixel)
+{
+    UCHAR Color = (Attr >> 4) & 0x0F;
+    UCHAR Intensity = ((Color & 0x08) == 0) ? 127 : 255;
+
+    Pixel->Blue = (Color & 0x01) ? Intensity : 0;
+    Pixel->Green = (Color & 0x02) ? Intensity : 0;
+    Pixel->Red = (Color & 0x04) ? Intensity : 0;
+    Pixel->Reserved = 0;
+}
+
+static
+BOOLEAN
+UefiVideoFastScrollUp(
+    _In_ UCHAR Attr)
+{
+    EFI_STATUS Status;
+    EFI_GRAPHICS_OUTPUT_BLT_PIXEL FillPixel;
+    ULONG CellWidth, CellHeight;
+    UINTN CopyHeight;
+
+    if (UefiGop == NULL)
+        return FALSE;
+
+    FbConsGetCellSize(&CellWidth, &CellHeight);
+    if ((CellHeight == 0) || (CellHeight >= UefiGopHeight))
+        return FALSE;
+
+    CopyHeight = UefiGopHeight - CellHeight;
+    Status = UefiGop->Blt(UefiGop,
+                          NULL,
+                          EfiBltVideoToVideo,
+                          0,
+                          CellHeight,
+                          0,
+                          0,
+                          UefiGopWidth,
+                          CopyHeight,
+                          0);
+    if (Status != EFI_SUCCESS)
+        return FALSE;
+
+    UefiBltPixelFromTextBackground(Attr, &FillPixel);
+    Status = UefiGop->Blt(UefiGop,
+                          &FillPixel,
+                          EfiBltVideoFill,
+                          0,
+                          0,
+                          0,
+                          CopyHeight,
+                          UefiGopWidth,
+                          CellHeight,
+                          0);
+    if (Status != EFI_SUCCESS)
+    {
+        ERR("GOP scroll clear failed: %lu\n", Status);
+    }
+
+    FbConsScrollTextCache(Attr);
+
+    return TRUE;
+}
+
+static
+VOID
+UefiBltOnlyReset(VOID)
+{
+    if (UefiBltOnlyBuffer != NULL)
+    {
+        GlobalSystemTable->BootServices->FreePool(UefiBltOnlyBuffer);
+    }
+
+    UefiBltOnlyGop = NULL;
+    UefiBltOnlyBuffer = NULL;
+    UefiBltOnlyDelta = 0;
+    UefiBltOnlyWidth = 0;
+    UefiBltOnlyHeight = 0;
+    UefiBltOnlyMode = FALSE;
+    UefiBltOnlyErrorLogged = FALSE;
+}
+
+static
+VOID
+UefiBltOnlyFlushRect(
+    _In_ UINTN X,
+    _In_ UINTN Y,
+    _In_ UINTN Width,
+    _In_ UINTN Height)
+{
+    EFI_STATUS Status;
+
+    if (!UefiBltOnlyMode || !UefiBltOnlyGop || !UefiBltOnlyBuffer)
+        return;
+
+    if ((Width == 0) || (Height == 0) ||
+        (X >= UefiBltOnlyWidth) || (Y >= UefiBltOnlyHeight))
+    {
+        return;
+    }
+
+    Width = min(Width, UefiBltOnlyWidth - X);
+    Height = min(Height, UefiBltOnlyHeight - Y);
+
+    Status = UefiBltOnlyGop->Blt(UefiBltOnlyGop,
+                                 UefiBltOnlyBuffer,
+                                 EfiBltBufferToVideo,
+                                 X,
+                                 Y,
+                                 X,
+                                 Y,
+                                 Width,
+                                 Height,
+                                 UefiBltOnlyDelta);
+    if ((Status != EFI_SUCCESS) && !UefiBltOnlyErrorLogged)
+    {
+        ERR("GOP PixelBltOnly flush failed: %lu\n", Status);
+        UefiBltOnlyErrorLogged = TRUE;
+    }
+}
+
+static
+VOID
+UefiBltOnlyFlush(VOID)
+{
+    UefiBltOnlyFlushRect(0, 0, UefiBltOnlyWidth, UefiBltOnlyHeight);
+}
+
+static
+BOOLEAN
+UefiBltOnlyFlushDirty(VOID)
+{
+    ULONG X, Y, Width, Height;
+
+    if (!FbConsTakeDirtyRect(&X, &Y, &Width, &Height))
+        return FALSE;
+
+    UefiBltOnlyFlushRect(X, Y, Width, Height);
+    return TRUE;
+}
+
+static
+EFI_STATUS
+UefiInitializeBltOnlyGop(
+    _In_ EFI_GRAPHICS_OUTPUT_PROTOCOL* Gop)
+{
+    EFI_STATUS Status;
+    UINT32 Width, Height;
+    ULONGLONG BufferSize;
+
+    Width = Gop->Mode->Info->HorizontalResolution;
+    Height = Gop->Mode->Info->VerticalResolution;
+
+    if ((Width == 0) || (Height == 0))
+        return EFI_UNSUPPORTED;
+
+    if (Width > MAXULONGLONG / Height / sizeof(EFI_GRAPHICS_OUTPUT_BLT_PIXEL))
+        return EFI_OUT_OF_RESOURCES;
+
+    BufferSize = (ULONGLONG)Width * Height * sizeof(EFI_GRAPHICS_OUTPUT_BLT_PIXEL);
+    if (BufferSize > MAXULONG)
+    {
+        ERR("GOP PixelBltOnly shadow framebuffer is too large: %llu\n", BufferSize);
+        return EFI_OUT_OF_RESOURCES;
+    }
+
+    UefiBltOnlyReset();
+
+    Status = GlobalSystemTable->BootServices->AllocatePool(EfiLoaderData,
+                                                           (UINTN)BufferSize,
+                                                           (VOID**)&UefiBltOnlyBuffer);
+    if (Status != EFI_SUCCESS)
+    {
+        ERR("Failed to allocate GOP PixelBltOnly shadow framebuffer: %lu\n", Status);
+        return Status;
+    }
+
+    RtlZeroMemory(UefiBltOnlyBuffer, (SIZE_T)BufferSize);
+
+    /*
+     * PixelBltOnly has no firmware-owned linear framebuffer. Render into a
+     * shadow buffer using the EFI BLT pixel layout, and do not expose it as
+     * VramAddress/FrameBufferData to ntoskrnl.
+     */
+    UefiBltOnlyGop = Gop;
+    UefiBltOnlyDelta = Width * sizeof(EFI_GRAPHICS_OUTPUT_BLT_PIXEL);
+    UefiBltOnlyWidth = Width;
+    UefiBltOnlyHeight = Height;
+    UefiBltOnlyMode = TRUE;
+    VramAddress = 0;
+    VramSize = 0;
+    FrameBufferData = NULL;
+
+    if (!VidFbInitializeVideo(NULL,
+                              (ULONG_PTR)UefiBltOnlyBuffer,
+                              (ULONG)BufferSize,
+                              Width,
+                              Height,
+                              Width,
+                              RTL_BITS_OF(EFI_GRAPHICS_OUTPUT_BLT_PIXEL),
+                              (PPIXEL_BITMASK)&EfiPixelMasks[PixelBlueGreenRedReserved8BitPerColor]))
+    {
+        ERR("Couldn't initialize GOP PixelBltOnly shadow framebuffer\n");
+        UefiBltOnlyReset();
+        return EFI_UNSUPPORTED;
+    }
+
+    TRACE("Using GOP PixelBltOnly shadow framebuffer: %ux%u, size %llu\n",
+          Width,
+          Height,
+          BufferSize);
+    UefiBltOnlyFlush();
+    return EFI_SUCCESS;
+}
 
 BOOLEAN
 UefiCalculateBmpRowStride(
@@ -446,8 +732,11 @@ UefiDrawBgrtLogo(VOID)
         return;
 
     BytesPerPixel = FrameBufferData->BitsPerPixel / 8;
-    Pitch = FrameBufferData->PixelsPerScanLine * BytesPerPixel;
-    VramBase = (PUCHAR)VramAddress;
+    if (UefiRenderAddress == 0)
+        return;
+
+    Pitch = UefiRenderPixelsPerScanLine * BytesPerPixel;
+    VramBase = (PUCHAR)UefiRenderAddress;
 
     for (Row = 0; Row < UefiBgrtLogo.DrawHeight; ++Row)
     {
@@ -476,6 +765,11 @@ UefiDrawBgrtLogo(VOID)
                                   SourcePixel[0];
         }
     }
+
+    FbConsMarkDirtyRect(UefiBgrtLogo.PositionX,
+                        UefiBgrtLogo.PositionY,
+                        UefiBgrtLogo.DrawWidth,
+                        UefiBgrtLogo.DrawHeight);
 }
 
 /* PawOS: the mode that the firmware started in, usually the screen's own resolution */
@@ -521,6 +815,10 @@ UefiUseGopMode(
         }
 
         case PixelBltOnly:
+        {
+            return UefiInitializeBltOnlyGop(gop);
+        }
+
         default:
         {
             ERR("Unsupported UEFI GOP format %lu\n", PixelFormat);
@@ -532,6 +830,11 @@ UefiUseGopMode(
 
     VramAddress = (ULONG_PTR)gop->Mode->FrameBufferBase;
     VramSize = gop->Mode->FrameBufferSize;
+    UefiGop = gop;
+    UefiGopWidth = gop->Mode->Info->HorizontalResolution;
+    UefiGopHeight = gop->Mode->Info->VerticalResolution;
+    UefiVideoConfigureFramebufferCache();
+
     if (!VidFbInitializeVideo(&FrameBufferData,
                               VramAddress,
                               VramSize,
@@ -542,7 +845,15 @@ UefiUseGopMode(
                               (PPIXEL_BITMASK)pPixelBitmask))
     {
         ERR("Couldn't initialize video framebuffer\n");
+        UefiGop = NULL;
+        UefiGopWidth = 0;
+        UefiGopHeight = 0;
         Status = EFI_UNSUPPORTED;
+    }
+    else
+    {
+        UefiRenderAddress = VramAddress;
+        UefiRenderPixelsPerScanLine = gop->Mode->Info->PixelsPerScanLine;
     }
     return Status;
 }
@@ -571,9 +882,50 @@ UefiInitializeGop(VOID)
     return Status;
 }
 
+/* PawOS: what the screen says about itself, 128 bytes. FALSE if the firmware doesn't know. */
+BOOLEAN
+UefiVideoGetEdid(
+    _Out_writes_bytes_(128) PUCHAR Edid)
+{
+    static const UCHAR Header[8] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
+    /* EFI_EDID_ACTIVE_PROTOCOL */
+    static EFI_GUID EdidActive = { 0xbd8c1056, 0x9f36, 0x44ec, { 0x92, 0xa8, 0xa6, 0x33, 0x7f, 0x81, 0x79, 0x86 } };
+    struct { UINT32 SizeOfEdid; UINT8* Edid; } *Found = NULL;
+    EFI_BOOT_SERVICES* Boot = GlobalSystemTable->BootServices;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, *Used = NULL;
+    EFI_HANDLE* Handles;
+    UINTN i, Count;
+    UCHAR Sum = 0;
+
+    /* Prefer the screen that we draw on: its handle carries both */
+    Boot->LocateProtocol(&EfiGraphicsOutputProtocol, 0, (void**)&Used);
+    if (Boot->LocateHandleBuffer(ByProtocol, &EdidActive, NULL, &Count, &Handles) == EFI_SUCCESS)
+    {
+        for (i = 0; i < Count; ++i)
+        {
+            if (Boot->HandleProtocol(Handles[i], &EfiGraphicsOutputProtocol, (void**)&Gop) == EFI_SUCCESS && Gop == Used)
+            {
+                Boot->HandleProtocol(Handles[i], &EdidActive, (void**)&Found);
+                break;
+            }
+        }
+        if (!Found && Count == 1)
+            Boot->HandleProtocol(Handles[0], &EdidActive, (void**)&Found);
+        Boot->FreePool(Handles);
+    }
+
+    if (!Found || !Found->Edid || Found->SizeOfEdid < 128 || !RtlEqualMemory(Found->Edid, Header, sizeof(Header)))
+        return FALSE;
+    RtlCopyMemory(Edid, Found->Edid, 128);
+    for (i = 0; i < 128; ++i)
+        Sum += Edid[i];
+    return Sum == 0;
+}
+
 /*
- * PawOS: the loader likes a low resolution, but the boot animation wants the screen's own
- * one. If that is too big to animate, take the biggest that isn't.
+ * PawOS: the loader likes a low resolution, but the desktop wants the screen's own one,
+ * because until there is a real graphics driver, it can't be changed anymore. The screen
+ * itself knows best, then the firmware. A screen that says nothing gets no more than 1920x1200.
  */
 VOID
 UefiVideoSetBootMode(VOID)
@@ -582,11 +934,19 @@ UefiVideoSetBootMode(VOID)
     EFI_GRAPHICS_OUTPUT_PROTOCOL* gop = NULL;
     EFI_GRAPHICS_OUTPUT_MODE_INFORMATION* Info;
     UINTN Size;
-    UINT32 Mode, OldMode, BestMode, Area, BestArea = 0;
+    UINT32 Mode, OldMode, BestMode, Area, BestArea = 0, OwnWidth = 0, OwnHeight = 0;
+    UCHAR Edid[128];
 
     Status = GlobalSystemTable->BootServices->LocateProtocol(&EfiGraphicsOutputProtocol, 0, (void**)&gop);
     if (Status != EFI_SUCCESS)
         return;
+
+    /* The first detailed timing is the screen's own resolution */
+    if (UefiVideoGetEdid(Edid) && (Edid[54] || Edid[55]))
+    {
+        OwnWidth = Edid[56] | ((Edid[58] & 0xF0) << 4);
+        OwnHeight = Edid[59] | ((Edid[61] & 0xF0) << 4);
+    }
 
     BestMode = OldMode = gop->Mode->Mode;
     for (Mode = 0; Mode < gop->Mode->MaxMode; ++Mode)
@@ -595,12 +955,15 @@ UefiVideoSetBootMode(VOID)
             continue;
 
         if ((Info->PixelFormat == PixelBlueGreenRedReserved8BitPerColor) &&
-            (Info->HorizontalResolution >= 640) && (Info->HorizontalResolution <= 1920) &&
-            (Info->VerticalResolution >= 480) && (Info->VerticalResolution <= 1200))
+            (Info->HorizontalResolution >= 640) && (Info->VerticalResolution >= 480))
         {
             Area = Info->HorizontalResolution * Info->VerticalResolution;
-            if (Mode == FirmwareGopMode)
+            if ((Info->HorizontalResolution == OwnWidth) && (Info->VerticalResolution == OwnHeight))
                 Area = MAXULONG;
+            else if (Mode == FirmwareGopMode)
+                Area = MAXULONG - 1;
+            else if ((Info->HorizontalResolution > 1920) || (Info->VerticalResolution > 1200))
+                Area = 0;
             if (Area > BestArea)
             {
                 BestArea = Area;
@@ -659,6 +1022,8 @@ UefiInitializeAppleGraphics(VOID)
 
     VramAddress = (ULONG_PTR)BaseAddress;
     VramSize = (ULONG)FrameBufferSize;
+    UefiVideoConfigureFramebufferCache();
+
     if (!VidFbInitializeVideo(&FrameBufferData,
                               VramAddress,
                               VramSize,
@@ -673,6 +1038,8 @@ UefiInitializeAppleGraphics(VOID)
     }
     else
     {
+        UefiRenderAddress = VramAddress;
+        UefiRenderPixelsPerScanLine = BytesPerRow / 4;
         UefiInitializeBgrtLogo();
     }
 
@@ -700,17 +1067,40 @@ UefiInitializeVideo(VOID)
     return Status;
 }
 
+VOID
+UefiVideoPrepareForExitBootServices(VOID)
+{
+    UefiGop = NULL;
+    UefiGopWidth = 0;
+    UefiGopHeight = 0;
+    UefiBltOnlyGop = NULL;
+    UefiBltOnlyMode = FALSE;
+}
+
+VOID
+UefiVideoExitBootServices(VOID)
+{
+    UefiGop = NULL;
+    UefiGopWidth = 0;
+    UefiGopHeight = 0;
+    UefiBltOnlyGop = NULL;
+    UefiBltOnlyMode = FALSE;
+}
 
 VOID
 UefiVideoClearScreen(UCHAR Attr)
 {
     FbConsClearScreen(Attr);
+    if (UefiBltOnlyMode)
+        UefiBltOnlyFlush();
 }
 
 VOID
 UefiVideoPutChar(int Ch, UCHAR Attr, unsigned X, unsigned Y)
 {
     FbConsPutChar(Ch, Attr, X, Y);
+    if (UefiBltOnlyMode)
+        UefiBltOnlyFlushDirty();
 }
 
 VOID
@@ -722,8 +1112,9 @@ UefiVideoGetDisplaySize(PULONG Width, PULONG Height, PULONG Depth)
 VIDEODISPLAYMODE
 UefiVideoSetDisplayMode(PCSTR DisplayMode, BOOLEAN Init)
 {
-    /* We only have one mode, semi-text */
-    return VideoTextMode;
+    UNREFERENCED_PARAMETER(DisplayMode);
+    UNREFERENCED_PARAMETER(Init);
+    return VideoGraphicsMode;
 }
 
 ULONG
@@ -737,6 +1128,26 @@ UefiVideoCopyOffScreenBufferToVRAM(PVOID Buffer)
 {
     FbConsCopyOffScreenBufferToVRAM(Buffer);
     UefiDrawBgrtLogo();
+    if (UefiBltOnlyMode)
+        UefiBltOnlyFlushDirty();
+}
+
+VOID
+UefiVideoSync(VOID)
+{
+    if (UefiBltOnlyMode)
+        UefiBltOnlyFlushDirty();
+}
+
+VOID
+UefiVideoScrollUp(UCHAR Attr)
+{
+    if (!UefiVideoFastScrollUp(Attr))
+    {
+        FbConsScrollUp(Attr);
+        if (UefiBltOnlyMode)
+            UefiBltOnlyFlushDirty();
+    }
 }
 
 VOID
