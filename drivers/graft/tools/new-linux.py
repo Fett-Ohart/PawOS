@@ -162,13 +162,13 @@ def everything(linux, maker):
         fam = BIG[maker][2]
         plan = {f'{fam}:{f}': [] for f in common_without([fam])}
         plan.update({f'{fam}:{f}': flags for f, flags in big_plan(linux, maker).items()})
-        its = next((x for f, x in plan.items() if '/' + maker + '/' in f and x), [])  # what we wrote for this driver alone may use its headers
+        its = next((x for f, x in plan.items() if BIG[maker][0] in f and x), [])  # what we wrote for this driver alone may use its headers
         plan.update({f'{fam}:{f}': its if f.startswith('OWN/') or '/i915/' in f else [] for f in lines(KERNEL + BIG[maker][1])})
         return plan
     for d, fs in driver_files().items(): plan.update({(family_of(d) + ':' if family_of(d) else '') + f: folders_of(d, linux) for f in fs})
     if maker:
         plan.update(big_plan(linux, maker))
-        its = next((x for f, x in plan.items() if '/' + maker + '/' in f and x), [])
+        its = next((x for f, x in plan.items() if BIG[maker][0] in f and x), [])
         plan.update({f: its if f.startswith('OWN/') else [] for f in lines(KERNEL + BIG[maker][1])})
     plan.update({f'OWN/{n}.c': [] for n in own()})
     alone = {f for f in families() if os.path.exists(f'{KERNEL}/families/{f}/settings.txt')}

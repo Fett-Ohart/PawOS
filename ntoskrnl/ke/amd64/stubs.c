@@ -71,14 +71,18 @@ KeExpandKernelStackAndCalloutEx(
     if (CurrentThread->LargeStack)
 #endif
     {
-        Status = MmGrowKernelStackEx(CurrentThread->StackBase, CommitSize);
-        if (!NT_SUCCESS(Status))
+        /*
+         * The room has to be below where we are now, not below the base: inside
+         * nested user mode callbacks much of the stack is in use already.
+         */
+        Status = MmGrowKernelStackEx(&CommitSize, CommitSize);
+        if (NT_SUCCESS(Status))
         {
-            return Status;
+            Callout(Parameter);
+            return STATUS_SUCCESS;
         }
 
-        Callout(Parameter);
-        return STATUS_SUCCESS;
+        /* Not enough left of this stack, take a new one */
     }
 
     /*

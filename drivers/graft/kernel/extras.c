@@ -28,8 +28,18 @@ static char fw_path[100]; /* Linux's own option: firmware_class.path=D:/firmware
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "firmware_class."
 module_param_string(path, fw_path, sizeof(fw_path), 0);
+/* Two files of 28 and 63 MB serve all newer NVIDIA chips. Linux links to them from every chip's folder, NT's drives have no such links */
+static const char *fw_other_name(const char *name, char *to, size_t n)
+{
+	const char *file = strstr(name, "/gsp/gsp-");
+	const char *home = !file || strncmp(name, "nvidia/", 7) ? NULL : !strncmp(name + 7, "tu", 2) ? "nvidia/tu102" : "nvidia/ga102";
+	if (!home || !strncmp(name, home, strlen(home)) || snprintf(to, n, "%s%s", home, file) >= n) return NULL;
+	return to;
+}
 int firmware_request_nowarn(const struct firmware **out, const char *name, struct device *d)
 {
+	const char *other;
+	char there[120];
 	struct firmware *f;
 	char path[200];
 	void *data;
@@ -44,6 +54,7 @@ int firmware_request_nowarn(const struct firmware **out, const char *name, struc
 		if (snprintf(own, sizeof(own), strchr(fw_path, ':') ? "/??/%s/%s" : "%s/%s", fw_path, name) < sizeof(own)) e = host_file_read(own, &data, &f->size);
 	}
 	if (e == -1) e = host_file_read(path, &data, &f->size);
+	if (e == -1 && (other = fw_other_name(name, there, sizeof(there)))) { kfree(f); return firmware_request_nowarn(out, other, d); }
 	if (e) { kfree(f); return e == -2 ? -ENOMEM : -ENOENT; }
 	f->data = f->priv = data;
 	*out = f;

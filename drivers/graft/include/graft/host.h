@@ -182,6 +182,8 @@ BORDER int host_file_read(const char *name, void **data, size_t *size); /* below
 BORDER int host_is_ram(h_u64 pfn);
 BORDER int host_ram_in(h_u64 phys, h_u64 size);         /* is any of it NT's ordinary memory */
 BORDER void *host_acpi_table(const char *name, h_u64 *phys, h_u32 *size); /* a copy for host_free, and where the real one is */
+BORDER void *host_acpi_rom(h_u32 bus, h_u32 devfn, h_u16 vendor, h_u64 *phys, h_u32 *size); /* a chip's video BIOS from the ACPI method _ROM, one piece of real memory, read uncached. PASSIVE_LEVEL */
+BORDER void host_acpi_rom_free(void *rom);
 BORDER void host_power(int restart);                    /* 0: switch off in order, 1: restart at once */
 BORDER void host_block_free(void *p);
 /* Changes how the processors reach pages of ours at their usual address, and empties their caches. Returns how many it
