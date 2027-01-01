@@ -531,6 +531,9 @@ ConvertAddCmdLine(
     else
         return FALSE;
 
+    /* Without a mask it's the way to one computer */
+    RowToAdd->dwForwardMask = INADDR_NONE;
+
     for (i = start + 1; i < argc; i++)
     {
         if (!_wcsicmp(argv[i], L"mask"))
@@ -547,6 +550,13 @@ ConvertAddCmdLine(
             if (i >= argc) 
                 return FALSE;
             RowToAdd->dwForwardMetric1 = _wtoi(argv[i]);
+        }
+        else if (!_wcsicmp(argv[i], L"if"))
+        {
+            i++;
+            if (i >= argc)
+                return FALSE;
+            RowToAdd->dwForwardIfIndex = wcstoul(argv[i], NULL, 0);
         }
         else
         {
@@ -665,6 +675,10 @@ AddRoute(
 
     if (flags & DELETE_FLAG)
         DeleteCustomRoutes();
+
+    /* The network card that reaches the router */
+    if (!RowToAdd.dwForwardIfIndex)
+        GetBestInterface(RowToAdd.dwForwardNextHop, &RowToAdd.dwForwardIfIndex);
 
     if (flags & PERSISTENT_FLAG)
         Error = CreatePersistentIpForwardEntry(&RowToAdd);
