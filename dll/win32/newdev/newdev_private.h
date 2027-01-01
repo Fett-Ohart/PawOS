@@ -39,6 +39,12 @@ typedef struct _DEVINSTDATA
 	SP_DRVINFO_DATA_W drvInfoData;
 
 	LPWSTR CustomSearchPath; /* MULTI_SZ string */
+
+	/* How the installation ended, for the last page */
+	DWORD InstallError;
+	BOOL NotWorking; /* The driver is in, the device doesn't run */
+	BOOL NeedRestart;
+	WCHAR Reason[512];
 } DEVINSTDATA, *PDEVINSTDATA;
 
 #define WM_SEARCH_FINISHED  (WM_USER + 10)

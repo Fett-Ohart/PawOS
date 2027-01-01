@@ -24,6 +24,7 @@
 #include <cfgmgr32.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <strsafe.h>
 
 HANDLE hThread;
 
@@ -206,6 +207,113 @@ FindDriverProc(
     return 0;
 }
 
+/*
+ * An installed driver is not a working device. Look at the device itself and note what's
+ * wrong with it, in the words the Device Manager uses.
+ */
+static VOID
+CheckDevice(
+    IN PDEVINSTDATA DevInstData)
+{
+    typedef UINT (WINAPI *PDEVICEPROBLEMTEXTW)(HMACHINE, DEVINST, ULONG, LPWSTR, UINT);
+    PDEVICEPROBLEMTEXTW pDeviceProblemTextW;
+    HMODULE hDevMgr;
+    ULONG Status = 0, Problem = 0;
+    CONFIGRET cr;
+    UINT i;
+
+    /* Starting can take a moment */
+    for (i = 0; i < 20; i++)
+    {
+        Status = Problem = 0;
+        cr = CM_Get_DevNode_Status(&Status, &Problem, DevInstData->devInfoData.DevInst, 0);
+        if (cr != CR_SUCCESS)
+        {
+            DevInstData->NotWorking = TRUE;
+            LoadStringW(hDllInstance, IDS_NOT_CONNECTED, DevInstData->Reason, ARRAYSIZE(DevInstData->Reason));
+            return;
+        }
+        if (Status & DN_HAS_PROBLEM)
+            break;
+        if (Status & DN_STARTED)
+            return;
+        Sleep(500);
+    }
+
+    if ((Status & DN_HAS_PROBLEM) && Problem == CM_PROB_NEED_RESTART)
+    {
+        DevInstData->NeedRestart = TRUE;
+        return;
+    }
+
+    DevInstData->NotWorking = TRUE;
+    if (Status & DN_HAS_PROBLEM)
+    {
+        hDevMgr = LoadLibraryW(L"devmgr.dll");
+        if (hDevMgr)
+        {
+            pDeviceProblemTextW = (PDEVICEPROBLEMTEXTW)GetProcAddress(hDevMgr, "DeviceProblemTextW");
+            if (pDeviceProblemTextW)
+            {
+                pDeviceProblemTextW(NULL,
+                                    DevInstData->devInfoData.DevInst,
+                                    Problem,
+                                    DevInstData->Reason,
+                                    ARRAYSIZE(DevInstData->Reason));
+                DevInstData->Reason[ARRAYSIZE(DevInstData->Reason) - 1] = UNICODE_NULL;
+            }
+            FreeLibrary(hDevMgr);
+        }
+    }
+    if (DevInstData->Reason[0] == UNICODE_NULL)
+        LoadStringW(hDllInstance, IDS_NOT_STARTED, DevInstData->Reason, ARRAYSIZE(DevInstData->Reason));
+}
+
+/* The reason in PawOS's own words, with its number for whoever helps */
+static VOID
+DescribeError(
+    IN PDEVINSTDATA DevInstData)
+{
+    WCHAR Format[64], Text[64];
+    DWORD Error = DevInstData->InstallError, Length = 0;
+
+    if (Error == ERROR_SUCCESS)
+        return;
+
+    /* The installer's own codes live in setupapi.dll */
+    if (Error & APPLICATION_ERROR_MASK)
+    {
+        Length = FormatMessageW(FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_IGNORE_INSERTS,
+                                GetModuleHandleW(L"setupapi.dll"), Error, 0,
+                                DevInstData->Reason, ARRAYSIZE(DevInstData->Reason) - ARRAYSIZE(Text), NULL);
+    }
+    if (!Length)
+    {
+        Length = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                                NULL, Error, 0,
+                                DevInstData->Reason, ARRAYSIZE(DevInstData->Reason) - ARRAYSIZE(Text), NULL);
+    }
+    if (!Length)
+        DevInstData->Reason[0] = UNICODE_NULL;
+
+    if (LoadStringW(hDllInstance, IDS_ERROR_CODE, Format, ARRAYSIZE(Format)))
+    {
+        StringCchPrintfW(Text, ARRAYSIZE(Text), Format, Error);
+        StringCchCatW(DevInstData->Reason, ARRAYSIZE(DevInstData->Reason), Text);
+    }
+}
+
+static BOOL
+NeedsRestart(
+    IN PDEVINSTDATA DevInstData)
+{
+    SP_DEVINSTALL_PARAMS installParams;
+
+    installParams.cbSize = sizeof(SP_DEVINSTALL_PARAMS);
+    return SetupDiGetDeviceInstallParams(DevInstData->hDevInfo, &DevInstData->devInfoData, &installParams) &&
+           (installParams.Flags & (DI_NEEDRESTART | DI_NEEDREBOOT));
+}
+
 static DWORD WINAPI
 InstallDriverProc(
     IN LPVOID lpParam)
@@ -214,7 +322,23 @@ InstallDriverProc(
     BOOL res;
 
     DevInstData = (PDEVINSTDATA)lpParam;
+    DevInstData->NotWorking = FALSE;
+    DevInstData->NeedRestart = FALSE;
+    DevInstData->Reason[0] = UNICODE_NULL;
+    SetLastError(ERROR_SUCCESS);
     res = InstallCurrentDriver(DevInstData);
+    DevInstData->InstallError = res ? ERROR_SUCCESS : GetLastError();
+    if (!res)
+    {
+        DescribeError(DevInstData);
+    }
+    else
+    {
+        SetFailedInstall(DevInstData->hDevInfo, &DevInstData->devInfoData, FALSE);
+        DevInstData->NeedRestart = NeedsRestart(DevInstData);
+        if (!DevInstData->NeedRestart)
+            CheckDevice(DevInstData);
+    }
     PostMessage(DevInstData->hDialog, WM_INSTALL_FINISHED, res ? 0 : 1, 0);
     return 0;
 }
@@ -860,31 +984,12 @@ InstallDrvDlgProc(
         {
             CloseHandle(hThread);
             hThread = 0;
-            if (wParam == 0)
-            {
-                SP_DEVINSTALL_PARAMS installParams;
-
-                SetFailedInstall(DevInstData->hDevInfo,
-                                 &DevInstData->devInfoData,
-                                 FALSE);
-
-                /* Should we reboot? */
-                installParams.cbSize = sizeof(SP_DEVINSTALL_PARAMS);
-                if (SetupDiGetDeviceInstallParams(
-                    DevInstData->hDevInfo,
-                    &DevInstData->devInfoData,
-                    &installParams))
-                {
-                    if (installParams.Flags & (DI_NEEDRESTART | DI_NEEDREBOOT))
-                    {
-                        PropSheet_SetCurSelByID(GetParent(hwndDlg), IDD_NEEDREBOOT);
-                    }
-                    else
-                        PropSheet_SetCurSelByID(GetParent(hwndDlg), IDD_FINISHPAGE);
-                    break;
-                }
-            }
-            PropSheet_SetCurSelByID(GetParent(hwndDlg), IDD_INSTALLFAILED);
+            if (wParam != 0 || DevInstData->NotWorking)
+                PropSheet_SetCurSelByID(GetParent(hwndDlg), IDD_INSTALLFAILED);
+            else if (DevInstData->NeedRestart)
+                PropSheet_SetCurSelByID(GetParent(hwndDlg), IDD_NEEDREBOOT);
+            else
+                PropSheet_SetCurSelByID(GetParent(hwndDlg), IDD_FINISHPAGE);
             break;
         }
 
@@ -1099,6 +1204,17 @@ InstallFailedDlgProc(
             switch (lpnm->code)
             {
                 case PSN_SETACTIVE:
+                    if (DevInstData->NotWorking)
+                    {
+                        WCHAR Text[256];
+
+                        if (LoadStringW(hDllInstance, IDS_NOTWORKING_TITLE, Text, ARRAYSIZE(Text)))
+                            SetDlgItemTextW(hwndDlg, IDC_FINISHTITLE, Text);
+                        if (LoadStringW(hDllInstance, IDS_NOTWORKING_TEXT, Text, ARRAYSIZE(Text)))
+                            SetDlgItemTextW(hwndDlg, IDC_FAILTEXT, Text);
+                    }
+                    SetDlgItemTextW(hwndDlg, IDC_FAILREASON, DevInstData->Reason);
+
                     /* Enable the correct buttons on for the active page */
                     PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_FINISH);
                     break;

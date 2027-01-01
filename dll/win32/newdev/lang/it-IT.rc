@@ -33,8 +33,9 @@ CAPTION "Installazione dispositivo"
 FONT 8, "MS Shell Dlg"
 BEGIN
     LTEXT "L'installazione è fallita", IDC_FINISHTITLE, 120, 8, 195, 16
-    LTEXT "Impossibile installare il dispositivo perché si è verificato un errore inatteso.", IDC_STATIC, 120, 32, 195, 16
+    LTEXT "Impossibile installare il dispositivo perché si è verificato un errore inatteso.", IDC_FAILTEXT, 120, 32, 195, 18
     LTEXT "DISPOSITIVO SCONOSCIUTO", IDC_DEVICE, 148, 53, 147, 17
+    LTEXT "", IDC_FAILREASON, 120, 76, 185, 100
 END
 
 IDD_CHSOURCE DIALOGEX 0, 0, 317, 143
@@ -96,6 +97,11 @@ BEGIN
     IDS_SEARCHDRV_TITLE "Cercando....."
     IDS_INSTALLDRV_TITLE "Installando..."
     IDS_BROWSE_FOR_FOLDER_TITLE "Select the folder containing proper drivers for this hardware."
+    IDS_NOTWORKING_TITLE "Not working yet"
+    IDS_NOTWORKING_TEXT "The driver is installed, but this device still doesn't work:"
+    IDS_NOT_STARTED "PawOS couldn't start the device. Restart the PC. If it still doesn't work then, get a driver from the website of the maker."
+    IDS_NOT_CONNECTED "The device isn't connected right now. It gets this driver when you plug it in again."
+    IDS_ERROR_CODE "Error %lu"
     IDS_NOTICE_TITLE "Not supported yet"
     IDS_NOTICE_TEXT "PawOS can't use this yet: %s. Everything else keeps working."
     IDS_KIND_WIFI "Wi-Fi"

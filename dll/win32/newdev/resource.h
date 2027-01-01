@@ -17,6 +17,8 @@
 #define IDC_BROWSE           2009
 #define IDC_COMBO_PATH       2010
 #define IDC_FINISHTITLE      2011
+#define IDC_FAILTEXT         2012
+#define IDC_FAILREASON       2013
 
 #define IDD_WELCOMEPAGE   200
 #define IDD_CHSOURCE      201
@@ -36,6 +38,11 @@
 #define IDS_INSTALLDRV_TITLE   1004
 #define IDS_BROWSE_FOR_FOLDER_TITLE   1005
 
+#define IDS_NOTWORKING_TITLE   1006
+#define IDS_NOTWORKING_TEXT    1007
+#define IDS_NOT_STARTED        1008
+#define IDS_NOT_CONNECTED      1009
+
 #define IDS_NOTICE_TITLE     1010
 #define IDS_NOTICE_TEXT      1011
 #define IDS_KIND_WIFI        1012
@@ -47,3 +54,5 @@
 #define IDS_KIND_PRINTER     1018
 #define IDS_KIND_WEBCAM      1019
 #define IDS_KIND_BLUETOOTH   1020
+
+#define IDS_ERROR_CODE       1021
