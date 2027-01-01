@@ -142,6 +142,12 @@
 #define IDS_PAWSTART_FILES                          30620
 #define IDS_PAWSTART_SHOW                           30621
 #define IDS_PAWSTART_GAMES                          30650
+#define IDS_PAWFIND_DISKS                           30651
+#define IDS_PAWFIND_CLEANUP                         30652
+#define IDS_PAWFIND_SCREEN                          30653
+#define IDS_PAWFIND_WALLPAPER                       30654
+#define IDS_PAWFIND_SAVER                           30655
+#define IDS_PAWFIND_THEME                           30656
 
 /*******************************************************************************\
 |*                              Control Resources                              *|

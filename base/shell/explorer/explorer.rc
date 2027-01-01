@@ -87,6 +87,12 @@ BEGIN
     IDS_PAWSTART_REMOVE "&Remove from this list"
     IDS_PAWSTART_FILES "Files"
     IDS_PAWSTART_SHOW "Open its &folder"
+    IDS_PAWFIND_DISKS "Disk Management"
+    IDS_PAWFIND_CLEANUP "Disk Cleanup"
+    IDS_PAWFIND_SCREEN "Screen resolution"
+    IDS_PAWFIND_WALLPAPER "Wallpaper"
+    IDS_PAWFIND_SAVER "Screen saver"
+    IDS_PAWFIND_THEME "Themes and colors"
 END
 
 IDA_TASKBAR  ACCELERATORS
