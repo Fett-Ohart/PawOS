@@ -283,6 +283,12 @@ typedef struct _D3DKMT_SEGMENTSIZEINFO
 #define IOCTL_D3DKMT_RELEASEKEYEDMUTEX \
     CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x194, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+/* Jobs for cards with their own addresses */
+#define IOCTL_D3DKMT_SUBMITCOMMAND \
+    CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x18B, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_D3DKMT_CREATECONTEXTVIRTUAL \
+    CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x18C, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 /* Overlay operations */
 #define IOCTL_D3DKMT_CREATEOVERLAY \
     CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x1A0, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -529,6 +535,11 @@ typedef struct _D3DKMT_EVICT_LOCAL
 } D3DKMT_EVICT_LOCAL;
 
 #endif /* _D3DDDI_MAPGPUVIRTUALADDRESS_LOCAL_ */
+
+/* The device a paging queue belongs to, 0 if there's no such queue. */
+D3DKMT_HANDLE
+DxgkPagingQueueDevice(
+    _In_ D3DKMT_HANDLE Handle);
 
 /* All D3DKMT dispatch prototypes are declared in dxgkrnl_private.h. */
 

@@ -54,6 +54,7 @@
 #include "context.h"
 #include "vidmm.h"
 #include "sched.h"
+#include "gpummu.h"
 
 /* GLOBALS *******************************************************************/
 
@@ -381,6 +382,46 @@ DxgkReleaseContext(
     ExReleaseRundownProtection(&Context->Rundown);
 }
 
+PDXGKRNL_DEVICE
+DxgkReferenceDevice(
+    _In_ D3DKMT_HANDLE Handle)
+{
+    PDXGKRNL_ADAPTER Snapshot[DXGK_MAX_ADAPTERS];
+    PDXGKRNL_DEVICE Found = NULL;
+    PLIST_ENTRY Entry;
+    ULONG Count, i;
+
+    if (Handle == 0)
+        return NULL;
+
+    Count = DxgkpSnapshotAdapters(Snapshot);
+    for (i = 0; i < Count && Found == NULL; ++i)
+    {
+        ExAcquireFastMutex(&Snapshot[i]->AdapterMutex);
+        for (Entry = Snapshot[i]->DeviceListHead.Flink;
+             Entry != &Snapshot[i]->DeviceListHead && Found == NULL;
+             Entry = Entry->Flink)
+        {
+            PDXGKRNL_DEVICE Device = CONTAINING_RECORD(Entry, DXGKRNL_DEVICE, DeviceListEntry);
+
+            if (Device->Handle == Handle && Device->Process == PsGetCurrentProcess() &&
+                ExAcquireRundownProtection(&Device->Rundown))
+            {
+                Found = Device;
+            }
+        }
+        ExReleaseFastMutex(&Snapshot[i]->AdapterMutex);
+    }
+    return Found;
+}
+
+VOID
+DxgkReleaseDevice(
+    _In_ PDXGKRNL_DEVICE Device)
+{
+    ExReleaseRundownProtection(&Device->Rundown);
+}
+
 static VOID
 DxgkpDestroyContextNoLock(
     _In_ _Post_invalid_ PDXGKRNL_CONTEXT Context)
@@ -624,6 +665,7 @@ DxgkpCreateDevice(
     InitializeListHead(&Device->SyncObjListHead);
     InitializeListHead(&Device->DeviceListEntry);
     ExInitializeFastMutex(&Device->DeviceMutex);
+    ExInitializeRundownProtection(&Device->Rundown);
 
     /*
      * Encode the device handle (XOR of low 32 bits of pointer with cookie).
@@ -642,6 +684,13 @@ DxgkpCreateDevice(
      * business: its flags only tell system and GDI devices apart. */
     CreateDeviceArg.Flags.Value         = MiniportFlags;
     CreateDeviceArg.pInfo               = &Device->Info;
+    Status = DxgkMmuOpenProcess(Adapter, Process, &CreateDeviceArg.hKmdProcess);
+    if (!NT_SUCCESS(Status))
+    {
+        DXGKRNL_ERR("DxgkCreateDevice: no address space: 0x%08lX\n", Status);
+        ExFreePoolWithTag(Device, TAG_DXGK_DEVICE);
+        return Status;
+    }
 
     if (Adapter->MiniportContext->InitData.s.DxgkDdiCreateDevice != NULL)
     {
@@ -754,6 +803,9 @@ DxgkpTearDownDevice(
     NTSTATUS         Status;
     NTSTATUS         FinalStatus = STATUS_SUCCESS;
 
+    /* Calls that use it finish first. */
+    ExWaitForRundownProtectionRelease(&Device->Rundown);
+
     /* --- Tear down leaked sync objects before freeing the device --------- */
 
     DxgkCleanupDeviceSynchronizationObjects(Device);
@@ -836,6 +888,74 @@ DxgkpCreateContext(
     _In_ UINT               PrivateDriverDataSize,
     _Out_ PDXGKRNL_CONTEXT *OutContext);
 
+/* A copy of what the program has for the miniport. NULL: nothing. */
+static NTSTATUS
+DxgkpCapturePrivateData(
+    _In_opt_ const VOID *User,
+    _In_ UINT Size,
+    _Out_ PVOID *Copy)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    *Copy = NULL;
+    if (User == NULL || Size == 0)
+        return STATUS_SUCCESS;
+    if (Size > DXGKP_MAX_PRIVATE_DATA)
+        return STATUS_INVALID_PARAMETER;
+    *Copy = ExAllocatePoolWithTag(PagedPool, Size, TAG_DXGK_CONTEXT);
+    if (*Copy == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    _SEH2_TRY
+    {
+        RtlCopyMemory(*Copy, User, Size);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(*Copy, TAG_DXGK_CONTEXT);
+        *Copy = NULL;
+    }
+    return Status;
+}
+
+NTSTATUS
+DxgkCreateContextVirtual(
+    _Inout_ D3DKMT_CREATECONTEXTVIRTUAL *Create)
+{
+    DXGK_CREATECONTEXTFLAGS MiniportFlags;
+    PDXGKRNL_ADAPTER Adapter;
+    PDXGKRNL_CONTEXT Context;
+    PDXGKRNL_DEVICE Device;
+    PVOID Private;
+    NTSTATUS Status;
+
+    Device = DxgkpFindDeviceByHandle(Create->hDevice, &Adapter);
+    if (Device == NULL || Device->Process != PsGetCurrentProcess())
+        return STATUS_INVALID_HANDLE;
+    if (Adapter->Sched == NULL || Adapter->Sched->Mmu == NULL)
+        return STATUS_NOT_SUPPORTED;
+    if (Create->NodeOrdinal >= Adapter->Sched->NodeCount)
+        return STATUS_INVALID_PARAMETER;
+
+    Status = DxgkpCapturePrivateData(Create->pPrivateDriverData, Create->PrivateDriverDataSize, &Private);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    MiniportFlags.Value = 0;
+    MiniportFlags.VirtualAddressing = 1;
+    Status = DxgkpCreateContext(Device, Create->NodeOrdinal, Create->EngineAffinity, MiniportFlags.Value,
+                                Private, Private != NULL ? Create->PrivateDriverDataSize : 0, &Context);
+    if (Private != NULL)
+        ExFreePoolWithTag(Private, TAG_DXGK_CONTEXT);
+    if (NT_SUCCESS(Status))
+        Create->hContext = Context->Handle;
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 DxgkCreateContext(
@@ -844,7 +964,7 @@ DxgkCreateContext(
     PDXGKRNL_ADAPTER Adapter;
     PDXGKRNL_DEVICE  Device;
     PDXGKRNL_CONTEXT Context;
-    PVOID            Private = NULL;
+    PVOID            Private;
     NTSTATUS         Status;
 
     PAGED_CODE();
@@ -857,32 +977,11 @@ DxgkCreateContext(
         return STATUS_INVALID_HANDLE;
     }
 
-    if (pCreateContext->pPrivateDriverData != NULL && pCreateContext->PrivateDriverDataSize != 0)
-    {
-        if (pCreateContext->PrivateDriverDataSize > DXGKP_MAX_PRIVATE_DATA)
-            return STATUS_INVALID_PARAMETER;
-        Private = ExAllocatePoolWithTag(PagedPool, pCreateContext->PrivateDriverDataSize,
-                                        TAG_DXGK_CONTEXT);
-        if (Private == NULL)
-            return STATUS_INSUFFICIENT_RESOURCES;
-
-        Status = STATUS_SUCCESS;
-        _SEH2_TRY
-        {
-            RtlCopyMemory(Private, pCreateContext->pPrivateDriverData,
-                          pCreateContext->PrivateDriverDataSize);
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            Status = _SEH2_GetExceptionCode();
-        }
-        _SEH2_END;
-        if (!NT_SUCCESS(Status))
-        {
-            ExFreePoolWithTag(Private, TAG_DXGK_CONTEXT);
-            return Status;
-        }
-    }
+    Status = DxgkpCapturePrivateData(pCreateContext->pPrivateDriverData,
+                                     pCreateContext->PrivateDriverDataSize,
+                                     &Private);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     /*
      * The program's flags (NullRendering, InitialData) are none of the
@@ -925,7 +1024,13 @@ DxgkpCreateContext(
     PDXGKRNL_ADAPTER      Adapter = Device->Adapter;
     PDXGKRNL_CONTEXT      Context;
     DXGKARG_CREATECONTEXT Create;
+    DXGK_CREATECONTEXTFLAGS Flags;
     NTSTATUS              Status;
+
+    /* A card with its own addresses takes virtual contexts only, the others none. */
+    Flags.Value = MiniportFlags;
+    if (Flags.VirtualAddressing != (Adapter->Sched != NULL && Adapter->Sched->Mmu != NULL))
+        return STATUS_NOT_SUPPORTED;
 
     Context = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Context), TAG_DXGK_CONTEXT);
     if (Context == NULL)
@@ -935,6 +1040,7 @@ DxgkpCreateContext(
     Context->Device         = Device;
     Context->NodeOrdinal    = NodeOrdinal;
     Context->EngineAffinity = EngineAffinity;
+    Context->Virtual        = Flags.VirtualAddressing;
     Context->Handle         = DxgkpEncodeHandle(Context);
     ExInitializeRundownProtection(&Context->Rundown);
     InitializeListHead(&Context->ContextListEntry);
@@ -980,6 +1086,8 @@ DxgkpCreateContext(
 
     Context->Info = Create.ContextInfo;
     Status = DxgkSchedAttachContext(Context, &Create.ContextInfo);
+    if (NT_SUCCESS(Status) && Context->Virtual)
+        Status = DxgkMmuAttachContext(Context);
     if (!NT_SUCCESS(Status))
     {
         DxgkpDestroyContextNoLock(Context);
@@ -1018,6 +1126,34 @@ DxgkCreateKernelContext(
 
     MiniportFlags.Value = 0;
     MiniportFlags.GdiContext = 1;
+    return DxgkpCreateContext(Device, NodeOrdinal, 1, MiniportFlags.Value, NULL, 0, OutContext);
+}
+
+NTSTATUS
+DxgkCreateSystemDevice(
+    _In_  PDXGKRNL_ADAPTER  Adapter,
+    _Out_ PDXGKRNL_DEVICE  *OutDevice)
+{
+    D3DKMT_CREATEDEVICEFLAGS Flags;
+    DXGK_CREATEDEVICEFLAGS MiniportFlags;
+
+    RtlZeroMemory(&Flags, sizeof(Flags));
+    MiniportFlags.Value = 0;
+    MiniportFlags.SystemDevice = 1;
+    return DxgkpCreateDevice(Adapter, Flags, NULL, MiniportFlags.Value, OutDevice);
+}
+
+NTSTATUS
+DxgkCreateSystemContext(
+    _In_  PDXGKRNL_DEVICE   Device,
+    _In_  UINT              NodeOrdinal,
+    _Out_ PDXGKRNL_CONTEXT *OutContext)
+{
+    DXGK_CREATECONTEXTFLAGS MiniportFlags;
+
+    MiniportFlags.Value = 0;
+    MiniportFlags.SystemContext = 1;
+    MiniportFlags.VirtualAddressing = 1;
     return DxgkpCreateContext(Device, NodeOrdinal, 1, MiniportFlags.Value, NULL, 0, OutContext);
 }
 
@@ -1187,6 +1323,7 @@ DxgkProcessCleanup(
                 DxgkpTearDownDevice(OrphanCurr);
                 OrphanCurr = Next;
             }
+            DxgkMmuCloseProcess(Adapter, Process);
         }
     }
 }

@@ -59,6 +59,9 @@ typedef struct _DXGKRNL_SEGMENT
     /* Physical base address of the segment (VRAM or aperture window). */
     PHYSICAL_ADDRESS    BaseAddress;
 
+    /* The same as the CPU sees it, if the segment is open to the CPU. */
+    PHYSICAL_ADDRESS    CpuTranslatedAddress;
+
     /*
      * Kernel-mode virtual address base established by MmMapIoSpace.
      * NULL until the first CPU-visible allocation is mapped; released
@@ -234,6 +237,12 @@ typedef struct _DXGKVMM_ALLOCATION
     LONG                Generation; /* resets of the GPU its content has seen */
     ULONGLONG           LastUse;    /* 100 ns; the longest unused goes first */
 
+    /* Cards with their own page tables (gpummu.c) only. */
+    BOOLEAN             AccessedPhysically; /* the GPU uses it past the page tables */
+    BOOLEAN             InSystem;   /* in use right in SystemMemory; Resident stays FALSE */
+    BOOLEAN             GpuVisible; /* the page tables show it */
+    LIST_ENTRY          GpuRanges;  /* DXGKRNL_GPURANGE: where it is mapped */
+
     /* DXGKRNL_OPENING: its handles on each device, see sched.c. */
     LIST_ENTRY          Openings;
 
@@ -408,6 +417,32 @@ DxgkVidMmPageOut(
 PDXGKVMM_ALLOCATION
 DxgkVidMmReferenceAllocation(
     _In_ D3DKMT_HANDLE Handle);
+
+/* May a program use this allocation on this device? */
+BOOLEAN
+DxgkVidMmIsOpenTo(
+    _In_ PDXGKVMM_ALLOCATION Allocation,
+    _In_ PDXGKRNL_DEVICE     Device);
+
+/* Room of our own in a segment (page tables). It stays there until it's freed. */
+PDXGKVMM_ALLOCATION
+DxgkVidMmAllocatePlace(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ UINT             SegmentId,
+    _In_ SIZE_T           Size,
+    _In_ SIZE_T           Alignment,
+    _In_ BOOLEAN          MakeRoom);
+
+VOID
+DxgkVidMmFreePlace(
+    _In_ PDXGKRNL_ADAPTER    Adapter,
+    _In_ PDXGKVMM_ALLOCATION Place);
+
+/* FALSE if the CPU can't reach it. */
+BOOLEAN
+DxgkVidMmGetCpuPhysical(
+    _In_  PDXGKVMM_ALLOCATION Allocation,
+    _Out_ PPHYSICAL_ADDRESS   Physical);
 
 /* Memory for a DMA buffer that the GPU reads through an aperture segment. */
 PDXGKVMM_ALLOCATION

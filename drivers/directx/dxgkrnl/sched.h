@@ -20,8 +20,9 @@ typedef struct _DXGKRNL_DMA
     LIST_ENTRY                  Entry;          /* context's free list or queue, node's running list */
     struct _DXGKRNL_CONTEXT    *Context;        /* NULL: the paging buffer */
 
-    PVOID                       Buffer;
+    PVOID                       Buffer;         /* NULL: the commands are in the program's memory */
     PHYSICAL_ADDRESS            Address;        /* where the GPU finds it */
+    D3DGPU_VIRTUAL_ADDRESS      VirtualAddress; /* the same for cards with their own addresses */
     ULONG                       Size;
     UINT                        SegmentId;      /* 0: contiguous system memory */
     PDXGKVMM_ALLOCATION         Backing;        /* its place in an aperture segment */
@@ -29,6 +30,7 @@ typedef struct _DXGKRNL_DMA
     PVOID                       PrivateData;
     ULONG                       PrivateSize;
     ULONG                       PrivateUsed;
+    ULONG                       UserPrivate;    /* how much of it the program wrote */
 
     DXGK_ALLOCATIONLIST        *List;           /* what the miniport sees */
     PDXGKVMM_ALLOCATION        *Allocations;    /* the same, as we know them */
@@ -58,6 +60,7 @@ typedef struct _DXGKRNL_NODE
     volatile LONG               Completed;      /* newest fence the GPU reported */
     volatile LONG               Faulted;        /* fence of a job that went wrong, 0: none */
     volatile LONG               FaultStatus;
+    BOOLEAN                     NeedsReset;     /* stands still after a page fault */
 } DXGKRNL_NODE, *PDXGKRNL_NODE;
 
 typedef struct _DXGKRNL_SCHED
@@ -80,6 +83,11 @@ typedef struct _DXGKRNL_SCHED
     ERESOURCE                   DdiGate;        /* shared by miniport calls, exclusive for a reset */
     KMUTEX                      OpenMutex;      /* allocations' lists of openings */
 
+    struct _DXGKRNL_MMU        *Mmu;            /* page tables (gpummu.c), NULL: physical addresses */
+    volatile LONG               PageFault;      /* the card reported one, for this fence */
+    ULONG                       PageFaultFence;
+    BOOLEAN                     ForceReset;
+
     PDXGKRNL_DMA                Paging;
     UINT                        PagingNode;
 
@@ -89,7 +97,8 @@ typedef struct _DXGKRNL_SCHED
 
     ULONGLONG                   TimeoutDelay;   /* 100 ns, 0: no timeouts */
     volatile LONG               Generation;     /* counts resets */
-    ULONGLONG                   ResetTimes[5];
+    ULONG                       Hangs;          /* the resets that weren't for a page fault, */
+    ULONGLONG                   ResetTimes[5];  /* and when the last of them were */
 
     PDXGKRNL_DEVICE             DesktopDevice;
     PDXGKRNL_CONTEXT            DesktopContext;
@@ -116,6 +125,7 @@ typedef struct _DXGKRNL_OPENING
     LIST_ENTRY                  Entry;          /* DXGKVMM_ALLOCATION.Openings */
     PDXGKRNL_DEVICE             Device;
     HANDLE                      Handle;
+    ULONG                       Residents;      /* MakeResident minus Evict */
 } DXGKRNL_OPENING, *PDXGKRNL_OPENING;
 
 NTSTATUS DxgkSchedStart(_In_ PDXGKRNL_ADAPTER Adapter);
@@ -128,6 +138,9 @@ VOID DxgkSchedDpc(_In_ PDXGKRNL_ADAPTER Adapter);
 /* Every miniport call that a GPU reset may not run into sits between these. */
 VOID DxgkSchedEnterDdi(_In_ PDXGKRNL_ADAPTER Adapter);
 VOID DxgkSchedLeaveDdi(_In_ PDXGKRNL_ADAPTER Adapter);
+/* Synchronization level two: nobody else in the miniport, the GPU idle. Not within a memory lock. */
+NTSTATUS DxgkSchedStopWork(_In_ PDXGKRNL_ADAPTER Adapter);
+VOID DxgkSchedResumeWork(_In_ PDXGKRNL_ADAPTER Adapter);
 VOID DxgkSchedLockSubmission(_In_ PDXGKRNL_ADAPTER Adapter);
 VOID DxgkSchedUnlockSubmission(_In_ PDXGKRNL_ADAPTER Adapter);
 VOID DxgkSchedLockMemory(_In_ PDXGKRNL_ADAPTER Adapter);
@@ -139,8 +152,11 @@ VOID DxgkSchedWaitContext(_In_ PDXGKRNL_CONTEXT Context);
 VOID DxgkSchedWaitDevice(_In_ PDXGKRNL_DEVICE Device);
 VOID DxgkSchedWaitAllocation(_In_ PDXGKVMM_ALLOCATION Allocation);
 VOID DxgkSchedWaitAll(_In_ PDXGKRNL_ADAPTER Adapter);
+/* For the jobs a process (NULL: anybody) has given so far. Memory mutex not held. */
+VOID DxgkSchedWaitProcess(_In_ PDXGKRNL_ADAPTER Adapter, _In_opt_ PEPROCESS Process);
 
 NTSTATUS DxgkSchedRender(_In_ PDXGKRNL_CONTEXT Context, _Inout_ D3DKMT_RENDER *Render);
+NTSTATUS DxgkSchedSubmitVirtual(_In_ PDXGKRNL_CONTEXT Context, _In_ const D3DKMT_SUBMITCOMMAND *Submit);
 NTSTATUS DxgkSchedPresent(_In_ PDXGKRNL_CONTEXT Context, _In_ const DXGKRNL_SCHED_PRESENT *Present);
 NTSTATUS DxgkSchedDesktopPresent(_In_ PDXGKRNL_ADAPTER Adapter, _In_ const RECT *Rect);
 PDXGKRNL_CONTEXT DxgkSchedDesktopContext(_In_ PDXGKRNL_ADAPTER Adapter);
@@ -148,7 +164,16 @@ PDXGKRNL_CONTEXT DxgkSchedDesktopContext(_In_ PDXGKRNL_ADAPTER Adapter);
 /* One paging operation, start to finish. Arguments: Operation and its union. */
 NTSTATUS DxgkSchedPaging(_In_ PDXGKRNL_ADAPTER Adapter, _Inout_ DXGKARG_BUILDPAGINGBUFFER *Arguments);
 
+/* The same in two steps, memory mutex held: collect operations, then run them and wait. */
+NTSTATUS DxgkSchedPagingAdd(_In_ PDXGKRNL_ADAPTER Adapter, _Inout_ DXGKARG_BUILDPAGINGBUFFER *Arguments);
+NTSTATUS DxgkSchedPagingFlush(_In_ PDXGKRNL_ADAPTER Adapter);
+VOID DxgkSchedPagingDiscard(_In_ PDXGKRNL_ADAPTER Adapter);
+
 NTSTATUS DxgkSchedOpenAllocation(_In_ PDXGKVMM_ALLOCATION Allocation, _In_ PDXGKRNL_DEVICE Device, _Out_ PHANDLE Handle);
 VOID DxgkSchedCloseAllocation(_In_ PDXGKVMM_ALLOCATION Allocation, _In_opt_ PDXGKRNL_DEVICE Device);
+
+/* The program needs it in place until it says Evict. */
+NTSTATUS DxgkSchedMakeResident(_In_ PDXGKVMM_ALLOCATION Allocation, _In_ PDXGKRNL_DEVICE Device);
+NTSTATUS DxgkSchedEvict(_In_ PDXGKVMM_ALLOCATION Allocation, _In_ PDXGKRNL_DEVICE Device);
 
 /* EOF */

@@ -768,6 +768,11 @@ D3DKMTGetDeviceState(
 #define IOCTL_D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU \
     CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x18A, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+#define IOCTL_D3DKMT_SUBMITCOMMAND \
+    CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x18B, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_D3DKMT_CREATECONTEXTVIRTUAL \
+    CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x18C, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 #define IOCTL_D3DKMT_CHECKMONITORPOWERSTATE \
     CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x168, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_D3DKMT_CHECKVIDPNEXCLUSIVEOWNERSHIP \
@@ -1343,6 +1348,28 @@ D3DKMTUpdateGpuVirtualAddress(
     return WddmBridgeSendIoctl(IOCTL_D3DKMT_UPDATEGPUVIRTUALADDRESS,
                                (PVOID)pData, sizeof(*pData),
                                NULL, 0);
+}
+
+NTSTATUS
+APIENTRY
+D3DKMTSubmitCommand(
+    _In_ CONST D3DKMT_SUBMITCOMMAND *pData)
+{
+    if (!pData) return STATUS_INVALID_PARAMETER;
+    return WddmBridgeSendIoctl(IOCTL_D3DKMT_SUBMITCOMMAND,
+                               (PVOID)pData, sizeof(*pData),
+                               NULL, 0);
+}
+
+NTSTATUS
+APIENTRY
+D3DKMTCreateContextVirtual(
+    _Inout_ D3DKMT_CREATECONTEXTVIRTUAL *pData)
+{
+    if (!pData) return STATUS_INVALID_PARAMETER;
+    return WddmBridgeSendIoctl(IOCTL_D3DKMT_CREATECONTEXTVIRTUAL,
+                               pData, sizeof(*pData),
+                               pData, sizeof(*pData));
 }
 
 NTSTATUS

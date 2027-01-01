@@ -657,6 +657,35 @@ typedef struct _D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU
     UINT                        Flags;
 } D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU;
 
+/* Contexts and jobs of cards with their own addresses; the same as in d3dkmthk.h. */
+typedef struct _D3DKMT_CREATECONTEXTVIRTUAL
+{
+    D3DKMT_HANDLE               hDevice;
+    UINT                        NodeOrdinal;
+    UINT                        EngineAffinity;
+    D3DDDI_CREATECONTEXTFLAGS   Flags;
+    VOID                       *pPrivateDriverData;
+    UINT                        PrivateDriverDataSize;
+    D3DKMT_CLIENTHINT           ClientHint;
+    D3DKMT_HANDLE               hContext;
+} D3DKMT_CREATECONTEXTVIRTUAL;
+
+typedef struct _D3DKMT_SUBMITCOMMAND
+{
+    D3DGPU_VIRTUAL_ADDRESS      Commands;
+    UINT                        CommandLength;
+    UINT                        Flags;
+    ULONGLONG                   PresentHistoryToken;
+    UINT                        BroadcastContextCount;
+    D3DKMT_HANDLE               BroadcastContext[D3DDDI_MAX_BROADCAST_CONTEXT];
+    VOID                       *pPrivateDriverData;
+    UINT                        PrivateDriverDataSize;
+    UINT                        NumPrimaries;
+    D3DKMT_HANDLE               WrittenPrimaries[16];   /* D3DDDI_MAX_WRITTEN_PRIMARIES */
+    UINT                        NumHistoryBuffers;
+    D3DKMT_HANDLE              *HistoryBufferArray;
+} D3DKMT_SUBMITCOMMAND;
+
 #endif /* _D3DKMT_WDDM2_FALLBACK_DEFINED */
 
 #endif /* WDDM 1.2 type fallbacks */
@@ -780,6 +809,18 @@ typedef DXGADAPTER_UPDATEGPUVIRTUALADDRESS *PDXGADAPTER_UPDATEGPUVIRTUALADDRESS;
 
 typedef
 NTSTATUS
+DXGADAPTER_SUBMITCOMMAND(_In_ const D3DKMT_SUBMITCOMMAND* unnamedParam1);
+
+typedef DXGADAPTER_SUBMITCOMMAND *PDXGADAPTER_SUBMITCOMMAND;
+
+typedef
+NTSTATUS
+DXGADAPTER_CREATECONTEXTVIRTUAL(_Inout_ D3DKMT_CREATECONTEXTVIRTUAL* unnamedParam1);
+
+typedef DXGADAPTER_CREATECONTEXTVIRTUAL *PDXGADAPTER_CREATECONTEXTVIRTUAL;
+
+typedef
+NTSTATUS
 DXGADAPTER_WAITFORSYNCHRONIZATIONOBJECTFROMCPU(_In_ const D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU* unnamedParam1);
 
 typedef DXGADAPTER_WAITFORSYNCHRONIZATIONOBJECTFROMCPU *PDXGADAPTER_WAITFORSYNCHRONIZATIONOBJECTFROMCPU;
@@ -871,4 +912,6 @@ typedef struct _REACTOS_WIN32K_DXGKRNL_INTERFACE
     PDXGADAPTER_UPDATEGPUVIRTUALADDRESS RxgkIntPfnUpdateGpuVirtualAddress;
     PDXGADAPTER_WAITFORSYNCHRONIZATIONOBJECTFROMCPU RxgkIntPfnWaitForSynchronizationObjectFromCpu;
     PDXGADAPTER_SIGNALSYNCHRONIZATIONOBJECTFROMCPU RxgkIntPfnSignalSynchronizationObjectFromCpu;
+    PDXGADAPTER_SUBMITCOMMAND RxgkIntPfnSubmitCommand;
+    PDXGADAPTER_CREATECONTEXTVIRTUAL RxgkIntPfnCreateContextVirtual;
 } REACTOS_WIN32K_DXGKRNL_INTERFACE, *PREACTOS_WIN32K_DXGKRNL_INTERFACE;

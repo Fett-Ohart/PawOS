@@ -52,6 +52,7 @@
 #include "dxgkrnl_private.h"
 #include "vidmm.h"
 #include "sched.h"
+#include "gpummu.h"
 #include "debug.h"
 
 #define NDEBUG
@@ -233,6 +234,7 @@ DxgkpVidMmCreateSystemAllocation(
     Alloc->CpuAddress = Alloc->SystemMemory;
     ExInitializeFastMutex(&Alloc->UserModeLock);
     InitializeListHead(&Alloc->Openings);
+    InitializeListHead(&Alloc->GpuRanges);
 
     if (AllocInfo->PrivateDriverDataSize != 0)
     {
@@ -847,6 +849,7 @@ DxgkVidMmInitializeAdapter(
         Seg->Size         = (ULONGLONG)Desc->Size;
         Seg->UsedSize     = 0;
         Seg->BaseAddress  = Desc->BaseAddress;
+        Seg->CpuTranslatedAddress = Desc->CpuTranslatedAddress;
         Seg->CpuBase      = NULL;   /* mapped lazily on first CPU access */
         Seg->Flags        = Desc->Flags;
 
@@ -1095,6 +1098,7 @@ DxgkVidMmCreateAllocation(
     Alloc->Adapter            = Adapter;
     Alloc->Device             = Device;
     Alloc->Resource           = NULL;
+    Alloc->AccessedPhysically = (AllocInfo->Flags.AccessedPhysically != 0);
     Alloc->SupportedSegments  = AllocInfo->SupportedReadSegmentSet | AllocInfo->SupportedWriteSegmentSet;
     Alloc->PreferredSegments[0] = AllocInfo->PreferredSegment.SegmentId0;
     Alloc->PreferredSegments[1] = AllocInfo->PreferredSegment.SegmentId1;
@@ -1105,6 +1109,7 @@ DxgkVidMmCreateAllocation(
         Alloc->Generation = Adapter->Sched->Generation;
     ExInitializeFastMutex(&Alloc->UserModeLock);
     InitializeListHead(&Alloc->Openings);
+    InitializeListHead(&Alloc->GpuRanges);
 
     if (AllocInfo->PrivateDriverDataSize != 0)
     {
@@ -1388,6 +1393,7 @@ DxgkVidMmCreatePreMappedAllocation(
     Alloc->ApertureMapped  = FALSE;
     ExInitializeFastMutex(&Alloc->UserModeLock);
     InitializeListHead(&Alloc->Openings);
+    InitializeListHead(&Alloc->GpuRanges);
 
     InitializeListHead(&Alloc->SegmentEntry);
     InitializeListHead(&Alloc->DeviceEntry);
@@ -1451,8 +1457,16 @@ DxgkVidMmDestroyAllocation(
         ExReleaseFastMutex(&DxgkVidMmAllocationListLock);
 
         DxgkSchedWaitAllocation(Alloc);
+        /* Jobs with virtual addresses don't say what they use. */
+        if (Adapter->Sched->Mmu != NULL && !IsListEmpty(&Alloc->GpuRanges))
+            DxgkSchedWaitProcess(Adapter, NULL);
         DxgkSchedCloseAllocation(Alloc, NULL);
         DxgkSchedLockMemory(Adapter);
+        if (Adapter->Sched->Mmu != NULL)
+        {
+            DxgkMmuRepair(Adapter);
+            DxgkMmuForget(Alloc);
+        }
     }
 
     if (Alloc->ApertureMapped || Alloc->ApertureMdl != NULL)
@@ -2089,7 +2103,8 @@ DxgkVidMmTryPlaceInSegment(
      * highest offset) which is O(1) for the common sequential-append case.
      */
     {
-        PLIST_ENTRY InsertBefore = &Segment->AllocationList;
+        /* Lower than all others: in front of them. */
+        PLIST_ENTRY InsertBefore = Segment->AllocationList.Flink;
 
         for (Entry = Segment->AllocationList.Blink;
              Entry != &Segment->AllocationList;
@@ -2461,6 +2476,9 @@ DxgkpVidMmTransfer(
     NTSTATUS Status;
     PMDL Mdl;
 
+    if (Allocation->Adapter->Sched->Mmu != NULL)
+        return DxgkMmuTransfer(Allocation, ToSegment);
+
     if (Size > MAXULONG)
         return STATUS_NOT_SUPPORTED;
 
@@ -2500,6 +2518,14 @@ DxgkVidMmPageOut(
 
     if (!Allocation->Resident)
         return STATUS_SUCCESS;
+
+    if (Adapter->Sched->Mmu != NULL)
+    {
+        Status = DxgkMmuRepair(Adapter);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        DxgkMmuHide(Allocation);
+    }
 
     Segment = &ADAPTER_SEGMENTS(Adapter)[Allocation->SegmentId - 1];
     if (VidMmSegmentIsAperture(Segment))
@@ -2580,6 +2606,25 @@ DxgkpVidMmFindIdle(
     return Victim;
 }
 
+/* A card with its own page tables reads system memory where it lies. */
+static NTSTATUS
+DxgkpVidMmPlaceInSystem(
+    _In_ PDXGKVMM_ALLOCATION Allocation)
+{
+    if (Allocation->SystemMemory == NULL)
+    {
+        Allocation->SystemMemory = ExAllocatePoolWithTag(NonPagedPool,
+                                                         ROUND_TO_PAGES(Allocation->Size),
+                                                         TAG_VIDMM_ALLOC);
+        if (Allocation->SystemMemory == NULL)
+            return STATUS_NO_MEMORY;
+        RtlZeroMemory(Allocation->SystemMemory, ROUND_TO_PAGES(Allocation->Size));
+    }
+    Allocation->PhysicalAddress = MmGetPhysicalAddress(Allocation->SystemMemory);
+    Allocation->InSystem = TRUE;
+    return STATUS_SUCCESS;
+}
+
 /* Finds a place, best segment first. MakeRoom: throw others out for it. */
 static NTSTATUS
 DxgkpVidMmFindPlace(
@@ -2588,7 +2633,8 @@ DxgkpVidMmFindPlace(
     _In_ BOOLEAN             MakeRoom)
 {
     UINT Supported = Allocation->SupportedSegments;
-    UCHAR Order[RTL_NUMBER_OF(Allocation->PreferredSegments) + VIDMM_MAX_SEGMENTS];
+    UCHAR Order[RTL_NUMBER_OF(Allocation->PreferredSegments) + VIDMM_MAX_SEGMENTS + 1];
+    BOOLEAN Mmu = (Adapter->Sched != NULL && Adapter->Sched->Mmu != NULL);
     PDXGKVMM_ALLOCATION Victim;
     PDXGKRNL_SEGMENT Segment;
     ULONG Count = 0, i;
@@ -2601,15 +2647,28 @@ DxgkpVidMmFindPlace(
         Order[Count++] = Allocation->PreferredSegments[i];
     for (i = 1; i <= Adapter->SegmentCount; ++i)
         Order[Count++] = (UCHAR)i;
+    if (Mmu)
+        Order[Count++] = (UCHAR)(Adapter->SegmentCount + 1);
 
     for (i = 0; i < Count; ++i)
     {
-        if (Order[i] == 0 || Order[i] > Adapter->SegmentCount)
+        /* Their number for system memory is the one after the last segment. */
+        if (Order[i] == 0 || Order[i] > Adapter->SegmentCount + (Mmu ? 1 : 0) || Order[i] > 32)
             continue;
         Bit = 1u << (Order[i] - 1);
         if (!(Supported & Bit) || (Tried & Bit))
             continue;
         Tried |= Bit;
+
+        if (Order[i] > Adapter->SegmentCount ||
+            (Mmu && !Allocation->AccessedPhysically &&
+             VidMmSegmentIsAperture(&ADAPTER_SEGMENTS(Adapter)[Order[i] - 1])))
+        {
+            /* Through page tables it needs no aperture. */
+            if (NT_SUCCESS(DxgkpVidMmPlaceInSystem(Allocation)))
+                return STATUS_SUCCESS;
+            continue;
+        }
 
         Segment = &ADAPTER_SEGMENTS(Adapter)[Order[i] - 1];
         for (;;)
@@ -2642,6 +2701,15 @@ DxgkVidMmPageIn(
     if (Allocation->MiniportHandle == NULL)
         return STATUS_NOT_SUPPORTED;
 
+    if (Adapter->Sched->Mmu != NULL)
+    {
+        Status = DxgkMmuRepair(Adapter);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        if (Allocation->InSystem)
+            return DxgkMmuShow(Allocation);
+    }
+
     if (Allocation->Resident && Allocation->Generation != Adapter->Sched->Generation)
     {
         /* The GPU was reset: map it again, or take what's left in system memory. */
@@ -2662,6 +2730,11 @@ DxgkVidMmPageIn(
             Status = DxgkpVidMmFindPlace(Adapter, Allocation, TRUE);
         if (!NT_SUCCESS(Status))
             return Status;
+        if (Allocation->InSystem)
+        {
+            Allocation->Generation = Adapter->Sched->Generation;
+            return DxgkMmuShow(Allocation);
+        }
 
         Segment = &ADAPTER_SEGMENTS(Adapter)[Allocation->SegmentId - 1];
         Aperture = VidMmSegmentIsAperture(Segment);
@@ -2685,6 +2758,10 @@ DxgkVidMmPageIn(
             if (Allocation->SystemMemory != NULL)
             {
                 Status = DxgkpVidMmTransfer(Allocation, TRUE);
+            }
+            else if (Adapter->Sched->Mmu != NULL)
+            {
+                Status = DxgkMmuFill(Allocation);
             }
             else
             {
@@ -2715,7 +2792,94 @@ DxgkVidMmPageIn(
         Allocation->Generation = Adapter->Sched->Generation;
     }
 
-    return DxgkVidMmEnsureAllocationApertureMapped(Allocation);
+    Status = DxgkVidMmEnsureAllocationApertureMapped(Allocation);
+    if (NT_SUCCESS(Status) && Adapter->Sched->Mmu != NULL)
+        Status = DxgkMmuShow(Allocation);
+    return Status;
+}
+
+BOOLEAN
+DxgkVidMmIsOpenTo(
+    _In_ PDXGKVMM_ALLOCATION Allocation,
+    _In_ PDXGKRNL_DEVICE     Device)
+{
+    return Allocation->Adapter == Device->Adapter &&
+           Allocation->MiniportHandle != NULL &&
+           (Allocation->Device == Device || Allocation->Device == NULL || Allocation->Resource != NULL);
+}
+
+PDXGKVMM_ALLOCATION
+DxgkVidMmAllocatePlace(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ UINT             SegmentId,
+    _In_ SIZE_T           Size,
+    _In_ SIZE_T           Alignment,
+    _In_ BOOLEAN          MakeRoom)
+{
+    PDXGKVMM_ALLOCATION Place;
+    NTSTATUS Status;
+
+    if (SegmentId == 0 || SegmentId > Adapter->SegmentCount)
+        return NULL;
+    Place = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Place), TAG_VIDMM_ALLOC);
+    if (Place == NULL)
+        return NULL;
+    RtlZeroMemory(Place, sizeof(*Place));
+
+    Place->Magic = DXGKVMM_ALLOCATION_MAGIC;
+    Place->Adapter = Adapter;
+    Place->Size = Size;
+    Place->Alignment = Alignment;
+    Place->SupportedSegments = 1u << (SegmentId - 1);
+    Place->AccessedPhysically = TRUE;
+    Place->Pins = 1;
+    ExInitializeFastMutex(&Place->UserModeLock);
+    InitializeListHead(&Place->Openings);
+    InitializeListHead(&Place->GpuRanges);
+    InitializeListHead(&Place->SegmentEntry);
+    InitializeListHead(&Place->DeviceEntry);
+    InitializeListHead(&Place->GlobalAllocationEntry);
+
+    Status = DxgkpVidMmFindPlace(Adapter, Place, FALSE);
+    if (!NT_SUCCESS(Status) && MakeRoom)
+        Status = DxgkpVidMmFindPlace(Adapter, Place, TRUE);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Place, TAG_VIDMM_ALLOC);
+        return NULL;
+    }
+    return Place;
+}
+
+VOID
+DxgkVidMmFreePlace(
+    _In_ PDXGKRNL_ADAPTER    Adapter,
+    _In_ PDXGKVMM_ALLOCATION Place)
+{
+    UNREFERENCED_PARAMETER(Adapter);
+
+    DxgkpVidMmReleaseSegmentPlacement(Place);
+    Place->Magic = 0;
+    ExFreePoolWithTag(Place, TAG_VIDMM_ALLOC);
+}
+
+BOOLEAN
+DxgkVidMmGetCpuPhysical(
+    _In_  PDXGKVMM_ALLOCATION Allocation,
+    _Out_ PPHYSICAL_ADDRESS   Physical)
+{
+    PDXGKRNL_SEGMENT Segment;
+
+    if (!Allocation->Resident)
+        return FALSE;
+    Segment = &ADAPTER_SEGMENTS(Allocation->Adapter)[Allocation->SegmentId - 1];
+    if (VidMmSegmentIsAperture(Segment) || !VidMmSegmentIsCpuVisible(Segment) ||
+        Segment->CpuTranslatedAddress.QuadPart == 0)
+    {
+        return FALSE;
+    }
+    Physical->QuadPart = Segment->CpuTranslatedAddress.QuadPart + Allocation->SegmentOffset;
+    return TRUE;
 }
 
 PDXGKVMM_ALLOCATION
@@ -2770,6 +2934,7 @@ DxgkVidMmPlaceBufferInAperture(
     Buffer->Pins = 1;
     ExInitializeFastMutex(&Buffer->UserModeLock);
     InitializeListHead(&Buffer->Openings);
+    InitializeListHead(&Buffer->GpuRanges);
     InitializeListHead(&Buffer->SegmentEntry);
     InitializeListHead(&Buffer->DeviceEntry);
     InitializeListHead(&Buffer->GlobalAllocationEntry);

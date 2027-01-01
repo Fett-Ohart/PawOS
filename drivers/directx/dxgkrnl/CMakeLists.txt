@@ -29,6 +29,8 @@ list(APPEND SOURCE
     dma.c
     present.c
     sched.c
+    gpummu.c
+    gpucalls.c
     sync.c
     vidpn.c
     d3dkmt.c
@@ -52,3 +54,5 @@ add_cd_file(TARGET dxgkrnl DESTINATION reactos/system32/drivers FOR all)
 # Preregister the WDDM kernel display stack (dxgkrnl/softgpu) into the
 # livecd SYSTEM hive so it loads at boot and replaces the legacy XPDM path.
 add_registry_inf(wddm_reg.inf)
+
+add_subdirectory(tests/mmucard)

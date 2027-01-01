@@ -507,6 +507,40 @@ DxgkSyncObjectCpuWait(
     return STATUS_SUCCESS;
 }
 
+NTSTATUS
+DxgkSyncObjectWaitUntil(
+    _In_ D3DKMT_HANDLE hDevice,
+    _In_ D3DKMT_HANDLE hSyncObject,
+    _In_ UINT64 FenceValue,
+    _In_ ULONG Milliseconds)
+{
+    PDXGKRNL_SYNC_OBJECT SyncObj;
+    NTSTATUS Status = STATUS_SUCCESS;
+    LARGE_INTEGER Nap;
+
+    SyncObj = DxgkpReferenceSyncObjectByHandle(hSyncObject);
+    if (SyncObj == NULL)
+        return STATUS_INVALID_HANDLE;
+    if (SyncObj->hDevice != hDevice)
+        Status = STATUS_INVALID_HANDLE;
+
+    /* A look every few milliseconds: several may wait for one event. */
+    Nap.QuadPart = -5 * 10000LL;
+    while (Status == STATUS_SUCCESS && (UINT64)SyncObj->FenceValue < FenceValue)
+    {
+        if (Milliseconds < 5 || PsIsThreadTerminating(PsGetCurrentThread()))
+        {
+            /* The severity of STATUS_TIMEOUT is "success". */
+            Status = STATUS_IO_TIMEOUT;
+            break;
+        }
+        KeDelayExecutionThread(KernelMode, FALSE, &Nap);
+        Milliseconds -= 5;
+    }
+    DxgkpDereferenceSyncObject(SyncObj);
+    return Status;
+}
+
 VOID
 NTAPI
 DxgkCleanupDeviceSynchronizationObjects(

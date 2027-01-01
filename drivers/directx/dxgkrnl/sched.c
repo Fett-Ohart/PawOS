@@ -27,8 +27,11 @@
  *      contexts of programs are lost and must be created again,
  *      RestartFromTimeout.
  *
- * This is for miniports that take physical addresses (WDDM 1.x, and 2.x
- * without GPU virtual addresses). SubmitCommandVirtual isn't here yet.
+ * Cards with their own page tables (WDDM 2, gpummu.c) have it simpler: the
+ * program names the address of its commands (DxgkSchedSubmitVirtual), nothing
+ * is copied, brought in or patched, and the buffer goes out through
+ * SubmitCommandVirtual. A wrong address makes the card report a page fault:
+ * that job's context is lost, the node is reset, the others go on.
  */
 
 #include "dxgkrnl_private.h"
@@ -36,6 +39,7 @@
 #include "vidmm.h"
 #include "present.h"
 #include "sched.h"
+#include "gpummu.h"
 
 #ifndef VIDEO_TDR_FAILURE
 #define VIDEO_TDR_FAILURE   0x116       /* documented bug check */
@@ -144,7 +148,7 @@ DxgkpAllocateZeroed(_In_ SIZE_T Size)
 
 /*
  * SegmentSet 0: contiguous, write-combined system memory, given by its
- * physical address. Otherwise the buffer is mapped into one of the named
+ * physical address. Size 0: no buffer. Otherwise the buffer is mapped into one of the named
  * aperture segments and given by its address there.
  */
 static PDXGKRNL_DMA
@@ -165,12 +169,16 @@ DxgkpAllocateDma(
 
     KeInitializeEvent(&Dma->Done, NotificationEvent, FALSE);
     InitializeListHead(&Dma->Entry);
-    Dma->Size = ROUND_TO_PAGES(max(Size, 1));
+    Dma->Size = ROUND_TO_PAGES(Size);
     Dma->PrivateSize = PrivateSize;
     Dma->Capacity = Capacity;
     Dma->PatchCapacity = PatchCapacity;
 
-    if (SegmentSet != 0)
+    if (Size == 0)
+    {
+        /* Only a record: the commands are somewhere else. */
+    }
+    else if (SegmentSet != 0)
     {
         Dma->Backing = DxgkVidMmPlaceBufferInAperture(Sched->Adapter, SegmentSet, Dma->Size);
         if (Dma->Backing == NULL)
@@ -247,6 +255,7 @@ DxgkpFinishDma(_In_ PDXGKRNL_SCHED Sched, _In_ PDXGKRNL_DMA Dma, _In_ NTSTATUS S
         Context->LostStatus = Status;
     }
 
+    Context->Finished++;
     InsertTailList(&Context->FreeDmas, &Dma->Entry);
     KeSetEvent(&Context->DmaFreed, IO_NO_INCREMENT, FALSE);
     if (--Context->Pending == 0)
@@ -280,6 +289,11 @@ DxgkSchedInterrupt(
             Ordinal = Data->DmaFaulted.NodeOrdinal;
             Fence = Data->DmaFaulted.FaultedFenceId;
             break;
+        case DXGK_INTERRUPT_DMA_PAGE_FAULTED:
+            /* Which node it was the DPC finds out by the fence. */
+            Sched->PageFaultFence = Data->DmaPageFaulted.FaultedFenceId;
+            InterlockedExchange(&Sched->PageFault, 1);
+            return;
         default:
             return;
     }
@@ -291,6 +305,36 @@ DxgkSchedInterrupt(
         InterlockedExchange(&Node->Faulted, (LONG)Fence);
     }
     InterlockedExchange(&Node->Completed, (LONG)Fence);
+}
+
+/*
+ * A job touched an address nothing is mapped at. Everything before it counts as
+ * done, the job has failed, and its node stands still until it is reset. Lock held.
+ */
+static VOID
+DxgkpNotePageFault(_In_ PDXGKRNL_SCHED Sched)
+{
+    ULONG Fence = Sched->PageFaultFence, i;
+    PLIST_ENTRY Entry;
+
+    for (i = 0; i < Sched->NodeCount; ++i)
+    {
+        PDXGKRNL_NODE Node = &Sched->Nodes[i];
+
+        for (Entry = Node->Running.Flink; Entry != &Node->Running; Entry = Entry->Flink)
+        {
+            if (CONTAINING_RECORD(Entry, DXGKRNL_DMA, Entry)->Fence != Fence)
+                continue;
+            InterlockedExchange(&Node->FaultStatus, STATUS_GRAPHICS_GPU_EXCEPTION_ON_DEVICE);
+            InterlockedExchange(&Node->Faulted, (LONG)Fence);
+            if ((LONG)((ULONG)Node->Completed - Fence) < 0)
+                InterlockedExchange(&Node->Completed, (LONG)Fence);
+            Node->NeedsReset = TRUE;
+            return;
+        }
+    }
+    /* The card can't tell whose fault it was. */
+    Sched->ForceReset = TRUE;
 }
 
 VOID
@@ -305,6 +349,11 @@ DxgkSchedDpc(_In_ PDXGKRNL_ADAPTER Adapter)
         return;
 
     KeAcquireSpinLock(&Sched->Lock, &OldIrql);
+    if (InterlockedExchange(&Sched->PageFault, 0) != 0)
+    {
+        DxgkpNotePageFault(Sched);
+        Any = TRUE;
+    }
     for (i = 0; i < Sched->NodeCount; ++i)
     {
         PDXGKRNL_NODE Node = &Sched->Nodes[i];
@@ -353,6 +402,8 @@ DxgkpIsHung(_In_ PDXGKRNL_SCHED Sched)
     KIRQL OldIrql;
     ULONG i;
 
+    if (Sched->ForceReset)
+        return TRUE;
     if (Sched->TimeoutDelay == 0)
         return FALSE;
 
@@ -371,16 +422,85 @@ DxgkpIsHung(_In_ PDXGKRNL_SCHED Sched)
     return Hung;
 }
 
+static NTSTATUS DxgkpSubmitDma(_In_ PDXGKRNL_SCHED Sched, _In_ PDXGKRNL_DMA Dma);
+
+/* After a page fault: gets the node going again, and what was behind the bad job. */
+static VOID
+DxgkpResetNodes(_In_ PDXGKRNL_SCHED Sched)
+{
+    PDXGKRNL_ADAPTER Adapter = Sched->Adapter;
+    DXGKARG_RESETENGINE Reset;
+    LIST_ENTRY Again;
+    PDXGKRNL_DMA Dma;
+    NTSTATUS Status;
+    KIRQL OldIrql;
+    ULONG i;
+
+    for (i = 0; i < Sched->NodeCount; ++i)
+    {
+        PDXGKRNL_NODE Node = &Sched->Nodes[i];
+
+        if (!Node->NeedsReset)
+            continue;
+
+        DxgkpLock(&Sched->SubmitMutex);
+        InitializeListHead(&Again);
+        if (Node->NeedsReset)
+        {
+            Status = STATUS_NOT_SUPPORTED;
+            KeEnterCriticalRegion();
+            ExAcquireResourceExclusiveLite(&Sched->DdiGate, TRUE);
+            if (DXGK_CB_FULL(Adapter, DxgkDdiResetEngine) != NULL)
+            {
+                RtlZeroMemory(&Reset, sizeof(Reset));
+                Reset.NodeOrdinal = i;
+                Status = DXGK_CB_FULL(Adapter, DxgkDdiResetEngine)(Adapter->MiniportDeviceContext, &Reset);
+            }
+            ExReleaseResourceLite(&Sched->DdiGate);
+            KeLeaveCriticalRegion();
+            DXGKRNL_WARN("DxgkpResetNodes: page fault on node %lu, reset: 0x%08lx\n", i, Status);
+
+            KeAcquireSpinLock(&Sched->Lock, &OldIrql);
+            Node->NeedsReset = FALSE;
+            if (!NT_SUCCESS(Status))
+                Sched->ForceReset = TRUE;       /* then the whole card */
+            /* Its hardware queue is empty now: the innocent ones once more. */
+            while (NT_SUCCESS(Status) && !IsListEmpty(&Node->Running))
+            {
+                InsertTailList(&Again, RemoveHeadList(&Node->Running));
+                Node->Depth--;
+            }
+            KeReleaseSpinLock(&Sched->Lock, OldIrql);
+
+            while (!IsListEmpty(&Again))
+            {
+                Dma = CONTAINING_RECORD(RemoveHeadList(&Again), DXGKRNL_DMA, Entry);
+                Dma->Flags.Resubmission = 1;
+                Status = DxgkpSubmitDma(Sched, Dma);
+                if (!NT_SUCCESS(Status))
+                {
+                    KeAcquireSpinLock(&Sched->Lock, &OldIrql);
+                    DxgkpFinishDma(Sched, Dma, Status);
+                    KeReleaseSpinLock(&Sched->Lock, OldIrql);
+                }
+            }
+        }
+        KeReleaseMutex(&Sched->SubmitMutex, FALSE);
+    }
+}
+
 /* Whoever waits for the GPU looks after it: gets it going again if it hangs. */
 static VOID
 DxgkpCheckTimeout(_In_ PDXGKRNL_SCHED Sched)
 {
     PDXGKRNL_ADAPTER Adapter = Sched->Adapter;
+    BOOLEAN OnlyFault;
     ULONGLONG Now;
     NTSTATUS Status;
     KIRQL OldIrql;
     ULONG i;
 
+    DxgkpResetNodes(Sched);
     if (!DxgkpIsHung(Sched))
         return;
 
@@ -403,6 +523,8 @@ DxgkpCheckTimeout(_In_ PDXGKRNL_SCHED Sched)
     /* Nothing touches memory any more: let go of everything it was busy with. */
     KeAcquireSpinLock(&Sched->Lock, &OldIrql);
     InterlockedIncrement(&Sched->Generation);
+    OnlyFault = Sched->ForceReset;
+    Sched->ForceReset = FALSE;
     for (i = 0; i < Sched->NodeCount; ++i)
     {
         PDXGKRNL_NODE Node = &Sched->Nodes[i];
@@ -415,6 +537,7 @@ DxgkpCheckTimeout(_In_ PDXGKRNL_SCHED Sched)
             DxgkpFinishDma(Sched, Dma, STATUS_DEVICE_REMOVED);
         }
         Node->Faulted = 0;
+        Node->NeedsReset = FALSE;
     }
     KeReleaseSpinLock(&Sched->Lock, OldIrql);
 
@@ -423,9 +546,13 @@ DxgkpCheckTimeout(_In_ PDXGKRNL_SCHED Sched)
     if (!NT_SUCCESS(Status))
         KeBugCheckEx(VIDEO_TDR_FAILURE, (ULONG_PTR)Adapter, 0, Status, 2);
 
+    /* A program that touched a wrong address: the card itself is well. */
+    if (OnlyFault)
+        goto Done;
+
     /* The sixth time within a minute it's no use (TdrLimitCount, TdrLimitTime). */
     Now = KeQueryInterruptTime();
-    i = (Sched->Generation - 1) % RTL_NUMBER_OF(Sched->ResetTimes);
+    i = Sched->Hangs++ % RTL_NUMBER_OF(Sched->ResetTimes);
     if (Sched->ResetTimes[i] != 0 && Now - Sched->ResetTimes[i] < 60ULL * 10000000ULL)
         KeBugCheckEx(VIDEO_TDR_FAILURE, (ULONG_PTR)Adapter, 0, STATUS_IO_TIMEOUT, 3);
     Sched->ResetTimes[i] = Now;
@@ -439,6 +566,49 @@ Done:
 
 /* SUBMISSION *****************************************************************/
 
+/* Jobs stay in our queues, what the GPU has already gets finished (or reset). */
+NTSTATUS
+DxgkSchedStopWork(_In_ PDXGKRNL_ADAPTER Adapter)
+{
+    PDXGKRNL_SCHED Sched = Adapter->Sched;
+    BOOLEAN Busy = TRUE;
+    KIRQL OldIrql;
+    ULONG i;
+
+    if (Sched == NULL)
+        return STATUS_SUCCESS;
+
+    DxgkpLock(&Sched->SubmitMutex);
+    while (Busy)
+    {
+        Busy = FALSE;
+        KeAcquireSpinLock(&Sched->Lock, &OldIrql);
+        for (i = 0; i < Sched->NodeCount; ++i)
+            Busy |= !IsListEmpty(&Sched->Nodes[i].Running);
+        KeReleaseSpinLock(&Sched->Lock, OldIrql);
+        if (Busy)
+        {
+            DxgkpCheckTimeout(Sched);
+            DxgkpNap(DXGK_TICK_1MS);
+        }
+    }
+    KeEnterCriticalRegion();
+    ExAcquireResourceExclusiveLite(&Sched->DdiGate, TRUE);
+    return STATUS_SUCCESS;
+}
+
+VOID
+DxgkSchedResumeWork(_In_ PDXGKRNL_ADAPTER Adapter)
+{
+    PDXGKRNL_SCHED Sched = Adapter->Sched;
+
+    if (Sched == NULL)
+        return;
+    ExReleaseResourceLite(&Sched->DdiGate);
+    KeLeaveCriticalRegion();
+    KeReleaseMutex(&Sched->SubmitMutex, FALSE);
+}
+
 /* Hands a buffer to the miniport. On failure the caller still owns it. */
 static NTSTATUS
 DxgkpSubmitDma(_In_ PDXGKRNL_SCHED Sched, _In_ PDXGKRNL_DMA Dma)
@@ -446,6 +616,7 @@ DxgkpSubmitDma(_In_ PDXGKRNL_SCHED Sched, _In_ PDXGKRNL_DMA Dma)
     PDXGKRNL_ADAPTER Adapter = Sched->Adapter;
     PDXGKRNL_NODE Node = &Sched->Nodes[Dma->Node];
     HANDLE hContext = Dma->Context != NULL ? Dma->Context->hMiniportContext : NULL;
+    DXGKARG_SUBMITCOMMANDVIRTUAL Virtual;
     DXGKARG_SUBMITCOMMAND Submit;
     DXGKARG_PATCH Patch;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -456,7 +627,12 @@ DxgkpSubmitDma(_In_ PDXGKRNL_SCHED Sched, _In_ PDXGKRNL_DMA Dma)
 
     Dma->Fence = DxgkAllocateSubmissionFenceId(Adapter);
 
-    if (DXGK_CB_FULL(Adapter, DxgkDdiPatch) != NULL)
+    if (Sched->Mmu != NULL)
+    {
+        if (Dma->Context == NULL)
+            hContext = Sched->Mmu->Context->hMiniportContext;
+    }
+    else if (DXGK_CB_FULL(Adapter, DxgkDdiPatch) != NULL)
     {
         RtlZeroMemory(&Patch, sizeof(Patch));
         Patch.hContext = hContext;
@@ -502,6 +678,18 @@ DxgkpSubmitDma(_In_ PDXGKRNL_SCHED Sched, _In_ PDXGKRNL_DMA Dma)
     Submit.Flags = Dma->Flags;
     Submit.NodeOrdinal = Dma->Node;
 
+    RtlZeroMemory(&Virtual, sizeof(Virtual));
+    Virtual.hContext = hContext;
+    Virtual.DmaBufferVirtualAddress = Dma->VirtualAddress;
+    Virtual.DmaBufferSize = Dma->Bytes;
+    Virtual.pDmaBufferPrivateData = Dma->PrivateData;
+    Virtual.DmaBufferPrivateDataSize = Dma->PrivateSize;
+    Virtual.DmaBufferUmdPrivateDataSize = Dma->UserPrivate;
+    Virtual.SubmissionFenceId = Dma->Fence;
+    Virtual.VidPnSourceId = Dma->VidPnSourceId;
+    Virtual.Flags = Dma->Flags;
+    Virtual.NodeOrdinal = Dma->Node;
+
     /* It can be finished before the call is back, so it's on the list first. */
     KeAcquireSpinLock(&Sched->Lock, &OldIrql);
     Dma->Started = KeQueryInterruptTime();
@@ -509,7 +697,11 @@ DxgkpSubmitDma(_In_ PDXGKRNL_SCHED Sched, _In_ PDXGKRNL_DMA Dma)
     Node->Depth++;
     KeReleaseSpinLockFromDpcLevel(&Sched->Lock);
 
-    Status = DXGK_CB_FULL(Adapter, DxgkDdiSubmitCommand)(Adapter->MiniportDeviceContext, &Submit);
+    /* Only the virtual one may refuse: a program's commands nobody has looked at yet. */
+    if (Sched->Mmu != NULL)
+        Status = DXGK_CB_FULL(Adapter, DxgkDdiSubmitCommandVirtual)(Adapter->MiniportDeviceContext, &Virtual);
+    else
+        Status = DXGK_CB_FULL(Adapter, DxgkDdiSubmitCommand)(Adapter->MiniportDeviceContext, &Submit);
     if (!NT_SUCCESS(Status))
     {
         DXGKRNL_ERR("DxgkpSubmitDma: SubmitCommand says 0x%08lx\n", Status);
@@ -526,34 +718,75 @@ Done:
     return Status;
 }
 
+/* Sends off what the paging buffer holds and waits until it's done. */
 NTSTATUS
-DxgkSchedPaging(
+DxgkSchedPagingFlush(_In_ PDXGKRNL_ADAPTER Adapter)
+{
+    PDXGKRNL_SCHED Sched = Adapter->Sched;
+    PDXGKRNL_DMA Dma = Sched->Paging;
+    LARGE_INTEGER Interval;
+    NTSTATUS Status;
+
+    /* Some operations need no GPU at all, then nothing was written. */
+    if (Dma->Bytes == 0)
+    {
+        Dma->PrivateUsed = 0;
+        return STATUS_SUCCESS;
+    }
+
+    if (Dma->PrivateUsed == 0)
+        Dma->PrivateUsed = Dma->PrivateSize;
+    Dma->Flags.Value = 0;
+    Dma->Flags.Paging = 1;
+    Dma->Node = Sched->PagingNode;
+    KeClearEvent(&Dma->Done);
+    Status = DxgkpSubmitDma(Sched, Dma);
+    if (NT_SUCCESS(Status))
+    {
+        Interval.QuadPart = DXGK_TICK_100MS;
+        while (KeWaitForSingleObject(&Dma->Done, Executive, KernelMode, FALSE, &Interval) == STATUS_TIMEOUT)
+            DxgkpCheckTimeout(Sched);
+        Status = Dma->Status;
+    }
+    Dma->Bytes = 0;
+    Dma->PrivateUsed = 0;
+    return Status;
+}
+
+VOID
+DxgkSchedPagingDiscard(_In_ PDXGKRNL_ADAPTER Adapter)
+{
+    Adapter->Sched->Paging->Bytes = 0;
+    Adapter->Sched->Paging->PrivateUsed = 0;
+}
+
+/* Writes one more operation into the paging buffer. */
+NTSTATUS
+DxgkSchedPagingAdd(
     _In_ PDXGKRNL_ADAPTER Adapter,
     _Inout_ DXGKARG_BUILDPAGINGBUFFER *Arguments)
 {
     PDXGKRNL_SCHED Sched = Adapter->Sched;
+    PDXGKRNL_DMA Dma = Sched->Paging;
     BOOLEAN WasBusy = FALSE;
-    LARGE_INTEGER Interval;
+    ULONG_PTR Bytes, Private;
+    NTSTATUS Status, Flushed;
     ULONG Offset;
-    PDXGKRNL_DMA Dma;
-    NTSTATUS Status, WaitStatus;
 
-    if (DXGK_CB_FULL(Adapter, DxgkDdiBuildPagingBuffer) == NULL)
-        return STATUS_NOT_SUPPORTED;
-    if (Sched == NULL)
-        return DXGK_CB_FULL(Adapter, DxgkDdiBuildPagingBuffer)(Adapter->MiniportDeviceContext, Arguments);
-
-    DxgkpLock(&Sched->MemoryMutex);
-    Dma = Sched->Paging;
     Arguments->MultipassOffset = 0;
-
     for (;;)
     {
         Offset = Arguments->MultipassOffset;
-        Arguments->pDmaBuffer = Dma->Buffer;
-        Arguments->DmaSize = Dma->Size;
-        Arguments->pDmaBufferPrivateData = Dma->PrivateData;
-        Arguments->DmaBufferPrivateDataSize = Dma->PrivateSize;
+        Arguments->pDmaBuffer = (PUCHAR)Dma->Buffer + Dma->Bytes;
+        Arguments->DmaSize = Dma->Size - Dma->Bytes;
+        Arguments->pDmaBufferPrivateData = (PUCHAR)Dma->PrivateData + Dma->PrivateUsed;
+        Arguments->DmaBufferPrivateDataSize = Dma->PrivateSize - Dma->PrivateUsed;
+        if (Sched->Mmu != NULL)
+        {
+            Arguments->hSystemContext = Sched->Mmu->Context != NULL ? Sched->Mmu->Context->hMiniportContext : NULL;
+            Arguments->DmaBufferGpuVirtualAddress = Dma->VirtualAddress;
+            Arguments->DmaBufferWriteOffset = Dma->Bytes;
+        }
 
         DxgkSchedEnterDdi(Adapter);
         Status = DXGK_CB_FULL(Adapter, DxgkDdiBuildPagingBuffer)(Adapter->MiniportDeviceContext, Arguments);
@@ -563,57 +796,60 @@ DxgkSchedPaging(
         {
             /* The miniport wants to do it with the GPU's hands off. */
             WasBusy = TRUE;
+            Flushed = DxgkSchedPagingFlush(Adapter);
+            if (!NT_SUCCESS(Flushed))
+                return Flushed;
             DxgkSchedWaitAll(Adapter);
             if (Arguments->Operation == DXGK_OPERATION_TRANSFER)
                 Arguments->Transfer.Flags.AllocationIsIdle = 1;
             continue;
         }
         if (!NT_SUCCESS(Status) && Status != STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER)
-            break;
+            return Status;
 
-        Dma->Bytes = (ULONG)((PUCHAR)Arguments->pDmaBuffer - (PUCHAR)Dma->Buffer);
-        Dma->PrivateUsed = (ULONG)((PUCHAR)Arguments->pDmaBufferPrivateData - (PUCHAR)Dma->PrivateData);
-        if (Dma->PrivateUsed == 0 || Dma->PrivateUsed > Dma->PrivateSize)
-            Dma->PrivateUsed = Dma->PrivateSize;
-        if (Dma->Bytes > Dma->Size)
+        Bytes = (ULONG_PTR)Arguments->pDmaBuffer - (ULONG_PTR)Dma->Buffer;
+        Private = (ULONG_PTR)Arguments->pDmaBufferPrivateData - (ULONG_PTR)Dma->PrivateData;
+        if (Bytes > Dma->Size)
         {
-            Status = STATUS_BUFFER_OVERFLOW;
-            break;
+            DxgkSchedPagingDiscard(Adapter);
+            return STATUS_BUFFER_OVERFLOW;
         }
-
-        /* Some operations need no GPU at all, then nothing was written. */
-        if (Dma->Bytes != 0)
-        {
-            Dma->Flags.Value = 0;
-            Dma->Flags.Paging = 1;
-            Dma->Node = Sched->PagingNode;
-            KeClearEvent(&Dma->Done);
-            WaitStatus = DxgkpSubmitDma(Sched, Dma);
-            if (NT_SUCCESS(WaitStatus))
-            {
-                Interval.QuadPart = DXGK_TICK_100MS;
-                while (KeWaitForSingleObject(&Dma->Done, Executive, KernelMode, FALSE, &Interval) == STATUS_TIMEOUT)
-                    DxgkpCheckTimeout(Sched);
-                WaitStatus = Dma->Status;
-            }
-            if (!NT_SUCCESS(WaitStatus))
-            {
-                Status = WaitStatus;
-                break;
-            }
-        }
-        else if (Status == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && Arguments->MultipassOffset == Offset)
-        {
-            DXGKRNL_ERR("DxgkSchedPaging: operation %d gets nowhere with %lu bytes\n",
-                        Arguments->Operation, Dma->Size);
-            break;
-        }
+        Dma->Bytes = (ULONG)Bytes;
+        Dma->PrivateUsed = Private > Dma->PrivateSize ? Dma->PrivateSize : (ULONG)Private;
 
         if (Status != STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER)
-            break;
-    }
+            return Status;
 
-    KeReleaseMutex(&Sched->MemoryMutex, FALSE);
+        /* Full: on with the rest of the operation in an empty one. */
+        if (Dma->Bytes == 0 && Arguments->MultipassOffset == Offset)
+        {
+            DXGKRNL_ERR("DxgkSchedPagingAdd: operation %d gets nowhere with %lu bytes\n",
+                        Arguments->Operation, Dma->Size);
+            return Status;
+        }
+        Flushed = DxgkSchedPagingFlush(Adapter);
+        if (!NT_SUCCESS(Flushed))
+            return Flushed;
+    }
+}
+
+NTSTATUS
+DxgkSchedPaging(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _Inout_ DXGKARG_BUILDPAGINGBUFFER *Arguments)
+{
+    NTSTATUS Status;
+
+    if (DXGK_CB_FULL(Adapter, DxgkDdiBuildPagingBuffer) == NULL)
+        return STATUS_NOT_SUPPORTED;
+    if (Adapter->Sched == NULL)
+        return DXGK_CB_FULL(Adapter, DxgkDdiBuildPagingBuffer)(Adapter->MiniportDeviceContext, Arguments);
+
+    DxgkSchedLockMemory(Adapter);
+    Status = DxgkSchedPagingAdd(Adapter, Arguments);
+    if (NT_SUCCESS(Status))
+        Status = DxgkSchedPagingFlush(Adapter);
+    DxgkSchedUnlockMemory(Adapter);
 
     if (!NT_SUCCESS(Status))
         DXGKRNL_WARN("DxgkSchedPaging: operation %d: 0x%08lx\n", Arguments->Operation, Status);
@@ -746,7 +982,7 @@ DxgkpSchedThread(_In_ PVOID Parameter)
         ULONG i;
 
         for (i = 0; i < Sched->NodeCount; ++i)
-            Busy |= (Sched->Nodes[i].Depth != 0);
+            Busy |= (Sched->Nodes[i].Depth != 0 || Sched->Nodes[i].NeedsReset);
         Interval.QuadPart = DXGK_TICK_100MS;
         KeWaitForSingleObject(&Sched->Wake, Executive, KernelMode, FALSE, Busy ? &Interval : NULL);
 
@@ -756,6 +992,8 @@ DxgkpSchedThread(_In_ PVOID Parameter)
         {
             if (Dma->Context->Lost)
                 Status = Dma->Context->LostStatus;
+            else if (Dma->Context->Virtual)
+                Status = Dma->Context->Generation == Sched->Generation ? STATUS_SUCCESS : STATUS_DEVICE_REMOVED;
             else
                 Status = DxgkpPageInDma(Sched, Dma);
             if (NT_SUCCESS(Status))
@@ -842,6 +1080,38 @@ DxgkSchedWaitAll(_In_ PDXGKRNL_ADAPTER Adapter)
     }
 }
 
+VOID
+DxgkSchedWaitProcess(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_opt_ PEPROCESS Process)
+{
+    PDXGKRNL_SCHED Sched = Adapter->Sched;
+    BOOLEAN First = TRUE, Busy = TRUE;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    while (Busy)
+    {
+        Busy = FALSE;
+        KeAcquireSpinLock(&Sched->Lock, &OldIrql);
+        for (Entry = Sched->Contexts.Flink; Entry != &Sched->Contexts; Entry = Entry->Flink)
+        {
+            PDXGKRNL_CONTEXT Context = CONTAINING_RECORD(Entry, DXGKRNL_CONTEXT, SchedEntry);
+
+            if (Process != NULL && Context->Device->Process != Process)
+                continue;
+            /* What comes later doesn't count. Two waiters at once: the later mark holds. */
+            if (First)
+                Context->WaitMark = Context->Queued;
+            Busy |= ((LONG)(Context->Finished - Context->WaitMark) < 0);
+        }
+        KeReleaseSpinLock(&Sched->Lock, OldIrql);
+        First = FALSE;
+        if (Busy)
+            DxgkpNap(DXGK_TICK_1MS);
+    }
+}
+
 /* CONTEXTS *******************************************************************/
 
 static NTSTATUS
@@ -901,7 +1171,8 @@ DxgkSchedAttachContext(
         return STATUS_SUCCESS;
 
     Context->Info = *Info;
-    if (Context->Info.DmaBufferSize == 0 ||
+    if ((Context->Info.DmaBufferSize == 0 && !Context->Virtual) ||
+        Context->Info.DmaBufferPrivateDataSize > 1024 * 1024 ||
         Context->Info.DmaBufferSize > 64 * 1024 * 1024 ||
         Context->Info.AllocationListSize > 0x10000 ||
         Context->Info.PatchLocationListSize > 0x100000)
@@ -919,9 +1190,13 @@ DxgkSchedAttachContext(
     Context->Node = Context->NodeOrdinal < Sched->NodeCount ? Context->NodeOrdinal : 0;
     Context->Generation = Sched->Generation;
 
-    Status = DxgkpAllocateUserBuffers(Context);
-    if (!NT_SUCCESS(Status))
-        return Status;
+    /* With virtual addresses the program keeps its commands in its own allocations. */
+    if (!Context->Virtual)
+    {
+        Status = DxgkpAllocateUserBuffers(Context);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
 
     ExInterlockedInsertTailList(&Sched->Contexts, &Context->SchedEntry, &Sched->Lock);
     Context->Scheduled = TRUE;
@@ -990,12 +1265,15 @@ DxgkpGetDma(_In_ PDXGKRNL_CONTEXT Context)
 
         if (Context->DmaCount < DXGK_SCHED_CONTEXT_DMAS)
         {
-            Dma = DxgkpAllocateDma(Sched,
-                                   Context->Info.DmaBufferSize,
-                                   Context->Info.DmaBufferSegmentSet,
-                                   Context->Info.DmaBufferPrivateDataSize,
-                                   max(Context->Info.AllocationListSize, DXGK_PRESENT_DESTINATION_INDEX + 1),
-                                   max(Context->Info.PatchLocationListSize, 1));
+            if (Context->Virtual)
+                Dma = DxgkpAllocateDma(Sched, 0, 0, Context->Info.DmaBufferPrivateDataSize, 0, 0);
+            else
+                Dma = DxgkpAllocateDma(Sched,
+                                       Context->Info.DmaBufferSize,
+                                       Context->Info.DmaBufferSegmentSet,
+                                       Context->Info.DmaBufferPrivateDataSize,
+                                       max(Context->Info.AllocationListSize, DXGK_PRESENT_DESTINATION_INDEX + 1),
+                                       max(Context->Info.PatchLocationListSize, 1));
             if (Dma != NULL)
             {
                 Dma->Context = Context;
@@ -1047,6 +1325,7 @@ DxgkpQueueDma(
     KeAcquireSpinLock(&Sched->Lock, &OldIrql);
     InsertTailList(&Context->Queue, &Dma->Entry);
     Context->Pending++;
+    Context->Queued++;
     KeClearEvent(&Context->Idle);
     KeReleaseSpinLock(&Sched->Lock, OldIrql);
     KeSetEvent(&Sched->Wake, IO_NO_INCREMENT, FALSE);
@@ -1292,6 +1571,74 @@ Done:
     return Status;
 }
 
+/*
+ * SubmitCommand: the commands lie at an address the program has mapped, nobody
+ * copies or patches them. The program's private data opens the miniport's.
+ */
+NTSTATUS
+DxgkSchedSubmitVirtual(
+    _In_ PDXGKRNL_CONTEXT Context,
+    _In_ const D3DKMT_SUBMITCOMMAND *Submit)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    PDXGKRNL_DMA Dma;
+
+    if (!Context->Virtual || !Context->Scheduled ||
+        Submit->Commands == 0 || Submit->CommandLength == 0 ||
+        Submit->BroadcastContextCount != 1 ||
+        Submit->NumPrimaries > D3DDDI_MAX_WRITTEN_PRIMARIES ||
+        Submit->PrivateDriverDataSize > Context->Info.DmaBufferPrivateDataSize ||
+        (Submit->PrivateDriverDataSize != 0 && Submit->pPrivateDriverData == NULL))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    DxgkpLock(&Context->RenderMutex);
+    if (DxgkpIsContextLost(Context))
+    {
+        KeReleaseMutex(&Context->RenderMutex, FALSE);
+        return STATUS_DEVICE_REMOVED;
+    }
+
+    Dma = DxgkpGetDma(Context);
+    if (Dma == NULL)
+    {
+        KeReleaseMutex(&Context->RenderMutex, FALSE);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    if (Dma->PrivateSize != 0)
+        RtlZeroMemory(Dma->PrivateData, Dma->PrivateSize);
+    if (Submit->PrivateDriverDataSize != 0)
+    {
+        _SEH2_TRY
+        {
+            RtlCopyMemory(Dma->PrivateData, Submit->pPrivateDriverData, Submit->PrivateDriverDataSize);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+    }
+
+    if (NT_SUCCESS(Status))
+    {
+        Dma->VirtualAddress = Submit->Commands;
+        Dma->Bytes = Submit->CommandLength;
+        Dma->PrivateUsed = Dma->PrivateSize;
+        Dma->UserPrivate = Submit->PrivateDriverDataSize;
+        Dma->Flags.NullRendering = Submit->Flags.NullRendering;
+        DxgkpQueueDma(Context, Dma, NULL, 0);
+    }
+    else
+    {
+        DxgkpReturnDma(Context, Dma);
+    }
+    KeReleaseMutex(&Context->RenderMutex, FALSE);
+    return Status;
+}
+
 /* PRESENT ********************************************************************/
 
 NTSTATUS
@@ -1418,7 +1765,8 @@ DxgkSchedDesktopContext(_In_ PDXGKRNL_ADAPTER Adapter)
     PDXGKRNL_CONTEXT Context;
     NTSTATUS Status = STATUS_SUCCESS;
 
-    if (Sched == NULL)
+    /* Cards with their own addresses don't draw the desktop yet, they only do jobs. */
+    if (Sched == NULL || Sched->Mmu != NULL)
         return NULL;
 
     DxgkpLock(&Sched->MemoryMutex);
@@ -1569,6 +1917,7 @@ DxgkSchedCloseAllocation(
             continue;
 
         RemoveEntryList(Entry);
+        InterlockedExchangeAdd(&Allocation->Pins, -(LONG)Opening->Residents);
         if (DXGK_CB_FULL(Adapter, DxgkDdiCloseAllocation) != NULL)
         {
             RtlZeroMemory(&Close, sizeof(Close));
@@ -1581,6 +1930,81 @@ DxgkSchedCloseAllocation(
         ExFreePoolWithTag(Opening, TAG_DXGK_SCHED);
     }
     KeReleaseMutex(&Adapter->Sched->OpenMutex, FALSE);
+}
+
+/* Its opening on a device. OpenMutex is held if there is one. */
+static PDXGKRNL_OPENING
+DxgkpFindOpening(
+    _In_ PDXGKVMM_ALLOCATION Allocation,
+    _In_ PDXGKRNL_DEVICE Device)
+{
+    PDXGKRNL_SCHED Sched = Device->Adapter->Sched;
+    PLIST_ENTRY Entry;
+
+    DxgkpLock(&Sched->OpenMutex);
+    for (Entry = Allocation->Openings.Flink; Entry != &Allocation->Openings; Entry = Entry->Flink)
+    {
+        PDXGKRNL_OPENING Opening = CONTAINING_RECORD(Entry, DXGKRNL_OPENING, Entry);
+
+        if (Opening->Device == Device)
+            return Opening;
+    }
+    KeReleaseMutex(&Sched->OpenMutex, FALSE);
+    return NULL;
+}
+
+NTSTATUS
+DxgkSchedMakeResident(
+    _In_ PDXGKVMM_ALLOCATION Allocation,
+    _In_ PDXGKRNL_DEVICE Device)
+{
+    PDXGKRNL_ADAPTER Adapter = Device->Adapter;
+    PDXGKRNL_OPENING Opening;
+    NTSTATUS Status;
+    HANDLE Handle;
+
+    Status = DxgkSchedOpenAllocation(Allocation, Device, &Handle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    DxgkSchedLockMemory(Adapter);
+    InterlockedIncrement(&Allocation->Pins);
+    Status = DxgkVidMmPageIn(Adapter, Allocation);
+    if (NT_SUCCESS(Status))
+    {
+        Opening = DxgkpFindOpening(Allocation, Device);
+        if (Opening != NULL && Opening->Residents < 0x10000)
+            Opening->Residents++;
+        else
+            Status = STATUS_INVALID_PARAMETER;
+        if (Opening != NULL)
+            KeReleaseMutex(&Adapter->Sched->OpenMutex, FALSE);
+    }
+    if (!NT_SUCCESS(Status))
+        InterlockedDecrement(&Allocation->Pins);
+    DxgkSchedUnlockMemory(Adapter);
+    return Status;
+}
+
+NTSTATUS
+DxgkSchedEvict(
+    _In_ PDXGKVMM_ALLOCATION Allocation,
+    _In_ PDXGKRNL_DEVICE Device)
+{
+    PDXGKRNL_OPENING Opening = DxgkpFindOpening(Allocation, Device);
+    NTSTATUS Status = STATUS_INVALID_PARAMETER;
+
+    if (Opening == NULL)
+        return Status;
+    if (Opening->Residents != 0)
+    {
+        /* It may stay where it is until somebody else needs the room. */
+        Opening->Residents--;
+        InterlockedDecrement(&Allocation->Pins);
+        Status = STATUS_SUCCESS;
+    }
+    KeReleaseMutex(&Device->Adapter->Sched->OpenMutex, FALSE);
+    return Status;
 }
 
 /* START AND STOP *************************************************************/
@@ -1614,6 +2038,8 @@ DxgkpFreeSched(_In_ PDXGKRNL_ADAPTER Adapter)
     /* A DPC on another core may still be looking at it. */
     KeFlushQueuedDpcs();
     ExDeleteResourceLite(&Sched->DdiGate);
+    if (Sched->Mmu != NULL)
+        ExFreePoolWithTag(Sched->Mmu, TAG_DXGK_SCHED);
     if (Sched->Nodes != NULL)
         ExFreePoolWithTag(Sched->Nodes, TAG_DXGK_SCHED);
     ExFreePoolWithTag(Sched, TAG_DXGK_SCHED);
@@ -1635,8 +2061,10 @@ DxgkSchedStart(_In_ PDXGKRNL_ADAPTER Adapter)
     /* The stand-in display and display-only drivers have no engines. */
     if (Adapter->MiniportContext->IsDisplayOnlyDriver ||
         Adapter->MiniportContext->IsBasicDisplayFallback ||
-        DXGK_CB_FULL(Adapter, DxgkDdiSubmitCommand) == NULL ||
-        Adapter->Segments == NULL)
+        Adapter->Segments == NULL ||
+        (DXGK_CB_FULL(Adapter, DxgkDdiSubmitCommand) == NULL &&
+         (Adapter->MiniportContext->InitData.s.Version < DXGKDDI_INTERFACE_VERSION_WDDM2_0 ||
+          DXGK_CB_FULL(Adapter, DxgkDdiSubmitCommandVirtual) == NULL)))
     {
         return STATUS_SUCCESS;
     }
@@ -1663,8 +2091,22 @@ DxgkSchedStart(_In_ PDXGKRNL_ADAPTER Adapter)
     if (Adapter->MiniportContext->InitData.s.Version >= DXGKDDI_INTERFACE_VERSION_WDDM2_0 &&
         Caps->MemoryManagementCaps.VirtualAddressingSupported)
     {
-        DXGKRNL_WARN("DxgkSchedStart: this miniport wants GPU virtual addresses, not supported yet\n");
-        Status = STATUS_SUCCESS;
+        if (!Caps->MemoryManagementCaps.GpuMmuSupported)
+        {
+            DXGKRNL_WARN("DxgkSchedStart: this card wants to share the CPU's page tables, not supported yet\n");
+            Status = STATUS_SUCCESS;
+            goto Fail;
+        }
+        Sched->Mmu = DxgkpAllocateZeroed(sizeof(*Sched->Mmu));
+        if (Sched->Mmu == NULL)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Fail;
+        }
+    }
+    else if (DXGK_CB_FULL(Adapter, DxgkDdiSubmitCommand) == NULL)
+    {
+        Status = STATUS_GRAPHICS_DRIVER_MISMATCH;
         goto Fail;
     }
 
@@ -1706,7 +2148,7 @@ DxgkSchedStart(_In_ PDXGKRNL_ADAPTER Adapter)
      */
     DxgkVidMmGetPagingBufferInfo(Adapter, &SegmentId, &Size, &Private);
     Sched->Paging = DxgkpAllocateDma(Sched, Size, 0, Private, 0, 0);
-    if (Sched->Paging != NULL && SegmentId != 0)
+    if (Sched->Paging != NULL && SegmentId != 0 && Sched->Mmu == NULL)
     {
         Dma = DxgkpAllocateDma(Sched, Size, 1u << (SegmentId - 1), Private, 0, 0);
         if (Dma != NULL)
@@ -1730,6 +2172,19 @@ DxgkSchedStart(_In_ PDXGKRNL_ADAPTER Adapter)
     ObReferenceObjectByHandle(ThreadHandle, THREAD_ALL_ACCESS, NULL, KernelMode, (PVOID *)&Sched->Thread, NULL);
     ZwClose(ThreadHandle);
 
+    if (Sched->Mmu != NULL)
+    {
+        Status = DxgkMmuStart(Adapter);
+        if (!NT_SUCCESS(Status))
+        {
+            /* The card stays, but can't work for anybody. */
+            DXGKRNL_ERR("DxgkSchedStart: no page tables for this card: 0x%08lx\n", Status);
+            DxgkSchedStop(Adapter);
+            return STATUS_SUCCESS;
+        }
+        Sched->Paging->VirtualAddress = Sched->Mmu->BufferAddress;
+    }
+
     DXGKRNL_WARN("DxgkSchedStart: %lu node(s), paging on node %u, buffer %lu bytes in segment %u, contexts %s\n",
                  Sched->NodeCount, Sched->PagingNode, Sched->Paging->Size, Sched->Paging->SegmentId,
                  Sched->MultiEngineAware ? "yes" : "no");
@@ -1740,6 +2195,8 @@ Fail:
     {
         if (Sched->Nodes != NULL)
             ExFreePoolWithTag(Sched->Nodes, TAG_DXGK_SCHED);
+        if (Sched->Mmu != NULL)
+            ExFreePoolWithTag(Sched->Mmu, TAG_DXGK_SCHED);
         ExFreePoolWithTag(Sched, TAG_DXGK_SCHED);
     }
     if (Caps != NULL)
@@ -1762,6 +2219,8 @@ DxgkSchedStop(_In_ PDXGKRNL_ADAPTER Adapter)
         Sched->DesktopDevice = NULL;
         Sched->DesktopContext = NULL;
     }
+
+    DxgkMmuStop(Adapter);
 
     Sched->Stop = TRUE;
     KeSetEvent(&Sched->Wake, IO_NO_INCREMENT, FALSE);

@@ -26,6 +26,8 @@
 #include "vidmm.h"
 #include "d3dkmt.h"
 #include "vidpn.h"
+#include "gpummu.h"
+#include "context.h"
 
 /* Legacy IOCTL for miniport DxgkInitialize resolution */
 #ifndef IOCTL_DXGKRNL_ESCAPE
@@ -1933,12 +1935,18 @@ DxgkpEscapeCaptured(
 {
     PDXGKRNL_ADAPTER Adapter;
     PDXGKRNL_DEVICE  EscDevice = NULL;
-    DXGKARG_ESCAPE   EscapeArgs;
+    PDXGKRNL_CONTEXT EscContext = NULL;
     CONST VOID       *CommandBuffer;
     UINT             CommandBytes;
     CONST D3DKMT_HANDLE *ResourceHandles;
     UINT             ResourceHandleCount;
     NTSTATUS         Status;
+    /* Drivers for WDDM 2.2 and newer look for one more member at the end. */
+    struct
+    {
+        DXGKARG_ESCAPE Args;
+        HANDLE hKmdProcessHandle;
+    } Escape;
 
     if (pEscape == NULL)
         return STATUS_INVALID_PARAMETER;
@@ -1951,16 +1959,43 @@ DxgkpEscapeCaptured(
         return STATUS_INVALID_HANDLE;
     }
 
+    /* The other kinds are for tests of Windows' own parts. */
     if (pEscape->pPrivateDriverData == NULL ||
-        pEscape->PrivateDriverDataSize == 0)
+        pEscape->PrivateDriverDataSize == 0 ||
+        pEscape->Type != D3DKMT_ESCAPE_DRIVERPRIVATE)
     {
         return STATUS_NOT_SUPPORTED;
     }
+    if (pEscape->Flags.Value & 0x20)           /* VirtualMachineData */
+        return STATUS_INVALID_PARAMETER;        /* "can't be set from user mode" */
 
+    /* The device and the context are optional. */
     if (pEscape->hDevice != 0)
-        EscDevice = DxgkLookupDeviceByHandle(pEscape->hDevice, NULL);
+    {
+        EscDevice = DxgkReferenceDevice(pEscape->hDevice);
+        if (EscDevice == NULL)
+            return STATUS_INVALID_HANDLE;
+    }
+    Status = STATUS_SUCCESS;
+    if (EscDevice != NULL && EscDevice->Adapter != Adapter)
+        Status = STATUS_INVALID_PARAMETER;
+    if (NT_SUCCESS(Status) && pEscape->hContext != 0)
+    {
+        EscContext = DxgkReferenceContext(pEscape->hContext);
+        if (EscContext == NULL ||
+            EscContext->Device->Adapter != Adapter ||
+            EscContext->Device->Process != PsGetCurrentProcess() ||
+            (EscDevice != NULL && EscContext->Device != EscDevice))
+        {
+            Status = STATUS_INVALID_HANDLE;
+        }
+    }
+    if (!NT_SUCCESS(Status))
+        goto Done;
 
-    if (DxgkpIsVirtGpuCommandEscape(pEscape,
+    /* A full driver's data is its own business, whatever it looks like. */
+    if (Adapter->Sched == NULL &&
+        DxgkpIsVirtGpuCommandEscape(pEscape,
                                     &CommandBuffer,
                                     &CommandBytes,
                                     &ResourceHandles,
@@ -1968,44 +2003,49 @@ DxgkpEscapeCaptured(
     {
         if (EscDevice == NULL)
         {
-            DXGKRNL_WARN("DxgkEscape: command packet without valid device 0x%X\n",
-                         pEscape->hDevice);
-            return STATUS_INVALID_HANDLE;
+            DXGKRNL_WARN("DxgkEscape: command packet without a device\n");
+            Status = STATUS_INVALID_HANDLE;
         }
-
-        return DxgkpSubmitVirtGpuCommandEscape(Adapter,
-                                               EscDevice,
-                                               CommandBuffer,
-                                               CommandBytes,
-                                               ResourceHandles,
-                                               ResourceHandleCount);
+        else
+        {
+            Status = DxgkpSubmitVirtGpuCommandEscape(Adapter,
+                                                     EscDevice,
+                                                     CommandBuffer,
+                                                     CommandBytes,
+                                                     ResourceHandles,
+                                                     ResourceHandleCount);
+        }
+        goto Done;
     }
-
-    if (pEscape->hDevice == 0)
-        return STATUS_NOT_SUPPORTED;
 
     if (DXGK_CB_FULL(Adapter, DxgkDdiEscape) == NULL)
     {
         DXGKRNL_WARN("DxgkEscape: miniport has no DxgkDdiEscape\n");
-        return STATUS_NOT_SUPPORTED;
+        Status = STATUS_NOT_SUPPORTED;
+        goto Done;
     }
 
-    RtlZeroMemory(&EscapeArgs, sizeof(EscapeArgs));
-    EscapeArgs.hDevice = EscDevice ? EscDevice->hMiniportDevice : NULL;
-    EscapeArgs.pPrivateDriverData  = pEscape->pPrivateDriverData;
-    EscapeArgs.PrivateDriverDataSize = pEscape->PrivateDriverDataSize;
-    EscapeArgs.Flags.Value         = pEscape->Flags.Value;
+    RtlZeroMemory(&Escape, sizeof(Escape));
+    Escape.Args.hDevice = EscDevice != NULL ? EscDevice->hMiniportDevice : NULL;
+    Escape.Args.pPrivateDriverData = pEscape->pPrivateDriverData;
+    Escape.Args.PrivateDriverDataSize = pEscape->PrivateDriverDataSize;
+    Escape.Args.Flags.Value = pEscape->Flags.Value;
+    Escape.Args.hContext = EscContext != NULL ? EscContext->hMiniportContext : NULL;
+    Escape.hKmdProcessHandle = DxgkMmuQueryProcess(Adapter);
 
-    DXGKRNL_VERBOSE("DxgkEscape: adapter=0x%X size=%u flags=0x%X\n",
-                    pEscape->hAdapter,
-                    pEscape->PrivateDriverDataSize,
-                    pEscape->Flags.Value);
+    /* HardwareAccess: nobody else in the driver, and the GPU idle. */
+    if (pEscape->Flags.HardwareAccess)
+        Status = DxgkSchedStopWork(Adapter);
+    else
+        DxgkSchedEnterDdi(Adapter);
+    if (!NT_SUCCESS(Status))
+        goto Done;
 
     _SEH2_TRY
     {
         Status = DXGK_CB_FULL(Adapter, DxgkDdiEscape)(
                      Adapter->MiniportDeviceContext,
-                     &EscapeArgs);
+                     &Escape.Args);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -2014,6 +2054,16 @@ DxgkpEscapeCaptured(
     }
     _SEH2_END;
 
+    if (pEscape->Flags.HardwareAccess)
+        DxgkSchedResumeWork(Adapter);
+    else
+        DxgkSchedLeaveDdi(Adapter);
+
+Done:
+    if (EscContext != NULL)
+        DxgkReleaseContext(EscContext);
+    if (EscDevice != NULL)
+        DxgkReleaseDevice(EscDevice);
     return Status;
 }
 
@@ -2791,15 +2841,15 @@ DxgkpAllocatePagingQueueHandle(VOID)
     return (D3DKMT_HANDLE)(Sequence ^ DxgkPagingQueueCookie);
 }
 
-static BOOLEAN
-DxgkpIsValidPagingQueue(
+D3DKMT_HANDLE
+DxgkPagingQueueDevice(
     _In_ D3DKMT_HANDLE Handle)
 {
-    PLIST_ENTRY Entry;
-    BOOLEAN     Found = FALSE;
+    PLIST_ENTRY   Entry;
+    D3DKMT_HANDLE Found = 0;
 
     if (Handle == 0)
-        return FALSE;
+        return 0;
 
     DxgkpPagingQueueInit();
 
@@ -2812,7 +2862,7 @@ DxgkpIsValidPagingQueue(
             CONTAINING_RECORD(Entry, DXGKRNL_PAGING_QUEUE, ListEntry);
         if (Candidate->Handle == Handle)
         {
-            Found = TRUE;
+            Found = Candidate->hDevice;
             break;
         }
     }
@@ -3089,6 +3139,10 @@ DxgkWaitForSynchronizationObjectFromCpu(
  *
  * Returns the NTSTATUS that should be placed in IoStatus.
  * ====================================================================== */
+/* A win32k from before D3DKMTSubmitCommand knows nothing of the last two; we fill neither. */
+#define DXGKP_INTERFACE_MINIMUM \
+    FIELD_OFFSET(REACTOS_WIN32K_DXGKRNL_INTERFACE, RxgkIntPfnSubmitCommand)
+
 static NTSTATUS
 DxgkpDispatchBufferedIoctlWorker(
     _In_ PIRP              Irp,
@@ -3099,6 +3153,10 @@ DxgkpDispatchBufferedIoctlWorker(
     ULONG   OutputLength  = Stack->Parameters.DeviceIoControl.OutputBufferLength;
     ULONG   IoControlCode = Stack->Parameters.DeviceIoControl.IoControlCode;
     NTSTATUS Status;
+
+    /* Cards with their own addresses have their own way with some of them. */
+    if (DxgkMmuDispatch(IoControlCode, SystemBuffer, InputLength, &Irp->IoStatus.Information, &Status))
+        return Status;
 
     switch (IoControlCode)
     {
@@ -3728,7 +3786,7 @@ DxgkpDispatchBufferedIoctlWorker(
              * that are neither, so a bogus handle fails instead of silently
              * reserving against the shared file context.
              */
-            if (!DxgkpIsValidPagingQueue(pReserve->hPagingQueue) &&
+            if (DxgkPagingQueueDevice(pReserve->hPagingQueue) == 0 &&
                 DxgkLookupAdapterByHandle(pReserve->hPagingQueue) == NULL)
             {
                 return STATUS_INVALID_HANDLE;
@@ -4430,7 +4488,7 @@ DxgkpDispatchBufferedIoctlWorker(
             if (InputLength < sizeof(DXGKRNL_INTERFACE_EXCHANGE_IN) || SystemBuffer == NULL)
                 return STATUS_BUFFER_TOO_SMALL;
 
-            if (OutputLength < sizeof(REACTOS_WIN32K_DXGKRNL_INTERFACE))
+            if (OutputLength < DXGKP_INTERFACE_MINIMUM)
                 return STATUS_BUFFER_TOO_SMALL;
 
             pExchangeIn = (PDXGKRNL_INTERFACE_EXCHANGE_IN)SystemBuffer;
@@ -4442,12 +4500,12 @@ DxgkpDispatchBufferedIoctlWorker(
                 return STATUS_NOT_SUPPORTED;
             }
 
-            if (pExchangeIn->Size < sizeof(REACTOS_WIN32K_DXGKRNL_INTERFACE))
+            if (pExchangeIn->Size < DXGKP_INTERFACE_MINIMUM)
             {
                 DXGKRNL_WARN("IOCTL_DXGKRNL_EXCHANGE_INTERFACE: "
                              "interface size %lu too small (need %u)\n",
                              pExchangeIn->Size,
-                             (ULONG)sizeof(REACTOS_WIN32K_DXGKRNL_INTERFACE));
+                             (ULONG)DXGKP_INTERFACE_MINIMUM);
                 return STATUS_BUFFER_TOO_SMALL;
             }
 
@@ -4458,7 +4516,8 @@ DxgkpDispatchBufferedIoctlWorker(
              * to call directly into dxgkrnl without going through IOCTLs.
              */
             pInterface = (PREACTOS_WIN32K_DXGKRNL_INTERFACE)SystemBuffer;
-            RtlZeroMemory(pInterface, sizeof(REACTOS_WIN32K_DXGKRNL_INTERFACE));
+            OutputLength = min(OutputLength, sizeof(REACTOS_WIN32K_DXGKRNL_INTERFACE));
+            RtlZeroMemory(pInterface, OutputLength);
 
             /* Populate the interface with dxgkrnl's D3DKMT handlers */
             pInterface->RxgkIntPfnPresent            = (PDXGADAPTER_PRESENT)DxgkPresent;
@@ -4521,7 +4580,7 @@ DxgkpDispatchBufferedIoctlWorker(
             pInterface->RxgkIntPfnCreatePagingQueue    = (PDXGADAPTER_CREATEPAGINGQUEUE)DxgkCreatePagingQueue;
             pInterface->RxgkIntPfnDestroyPagingQueue   = (PDXGADAPTER_DESTROYPAGINGQUEUE)DxgkDestroyPagingQueue;
 
-            Irp->IoStatus.Information = sizeof(REACTOS_WIN32K_DXGKRNL_INTERFACE);
+            Irp->IoStatus.Information = OutputLength;
 
             DXGKRNL_TRACE("IOCTL_DXGKRNL_EXCHANGE_INTERFACE: "
                           "exchange successful (v%lu), %u callbacks populated\n",
@@ -4696,6 +4755,8 @@ DxgkDispatchDeviceControl(
         case IOCTL_D3DKMT_UPDATEGPUVIRTUALADDRESS:
         case IOCTL_D3DKMT_MAKERESIDENT:
         case IOCTL_D3DKMT_EVICT:
+        case IOCTL_D3DKMT_SUBMITCOMMAND:
+        case IOCTL_D3DKMT_CREATECONTEXTVIRTUAL:
         /* Remaining D3DKMT stubs (full Win7 coverage) */
         case IOCTL_D3DKMT_SETALLOCATIONPRIORITY:
         case IOCTL_D3DKMT_QUERYALLOCATIONRESIDENCY:

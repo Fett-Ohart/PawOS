@@ -648,6 +648,9 @@ struct _DXGKRNL_DEVICE
     /* Back-pointer to the owning adapter. */
     PDXGKRNL_ADAPTER            Adapter;
 
+    /* Calls of programs that are using it (DxgkReferenceDevice). */
+    EX_RUNDOWN_REF              Rundown;
+
     /*
      * Opaque D3DKMT_HANDLE returned to the caller.  dxgkrnl uses the
      * pointer to the structure cast to ULONG_PTR as the handle value so
@@ -719,6 +722,7 @@ struct _DXGKRNL_CONTEXT
     /* Everything from here to ContextListEntry belongs to sched.c. */
     BOOLEAN                     Scheduled;          /* attached; else none of it is valid */
     BOOLEAN                     Lost;
+    BOOLEAN                     Virtual;            /* its commands use GPU virtual addresses */
     NTSTATUS                    LostStatus;
     LONG                        Generation;         /* resets of the GPU it has seen */
     DXGK_CONTEXTINFO            Info;
@@ -728,6 +732,9 @@ struct _DXGKRNL_CONTEXT
     LIST_ENTRY                  FreeDmas;
     ULONG                       DmaCount;
     ULONG                       Pending;            /* queued or on the hardware */
+    ULONG                       Queued;             /* jobs it ever had, */
+    ULONG                       Finished;           /* and those that are over */
+    ULONG                       WaitMark;
     KEVENT                      Idle;
     KEVENT                      DmaFreed;
     KMUTEX                      RenderMutex;
@@ -1455,6 +1462,14 @@ NTSTATUS
 NTAPI
 DxgkWaitForSynchronizationObject(
     _In_ D3DKMT_WAITFORSYNCHRONIZATIONOBJECT *pWaitSyncObject);
+
+/* Until the fence is there. STATUS_IO_TIMEOUT if it doesn't come. */
+NTSTATUS
+DxgkSyncObjectWaitUntil(
+    _In_ D3DKMT_HANDLE hDevice,
+    _In_ D3DKMT_HANDLE hSyncObject,
+    _In_ UINT64 FenceValue,
+    _In_ ULONG Milliseconds);
 
 NTSTATUS
 NTAPI
