@@ -107,6 +107,11 @@ With a processor that has AVX2 (`-cpu EPYC`), Steam's drawing helper crashed in 
 86,990 of 308,000 pixels wrong with EPYC and none with Nehalem. Test Steam and Chromium with `-cpu Nehalem`. `tests/avxfault.c` (page faults and paused threads, 0 wrong) and
 `tests/avxops.c` (130 instructions; only the two approximate ones differ, which is allowed) found nothing wrong in PawOS. Steam on a real processor with AVX2 is untested.
 
+The cause, found on 2027-01-01 with GameKit's 32-bit DirectX 9 cube, which crashed every time with `-cpu max` ("memory at 0x88631000 could not be read"): QEMU 8.2.2 takes index register 4
+for "no index", also in AVX2's gather commands, where YMM4 is a normal index. `tests/qemugather.c` shows it on plain Linux, without PawOS. QEMU 11.2.0's source has the repair.
+Use `-cpu Nehalem`, or `-cpu max,avx2=off,fma=off` to keep AVX: the cube runs with both. `tests/avx32.c`: 32-bit programs keep their YMM registers through page faults,
+handled exceptions and pauses in PawOS (0 wrong of about 170,000). A real processor with AVX2 is still untested.
+
 ### Found on the merged version
 
 - UDFS cut the addresses of its cached blocks to 32 bits, so a DVD or stick image could stop the start of the system (`WCACHE_ADDR_MASK`).
