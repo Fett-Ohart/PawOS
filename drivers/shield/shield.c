@@ -380,7 +380,8 @@ static int left_out(void)          /* does somebody, or the moment, not want it?
 {
     if(InitSafeBootMode) tell(SHIELD_SAFE_MODE,"left out: Safe Mode",0,0);
     else if(started_with(L"NOSHIELD",8)) tell(SHIELD_MENU,"left out: chosen in the startup menu",0,0);
-    else if(read_number(L"\\Registry\\Machine\\System\\Setup",L"SystemSetupInProgress",0)&&!started_with(L"MININT",6)) tell(SHIELD_SETUP,"left out: Setup is still at work",0,0);   /* trouble now would spoil the installation. The live disc always says so, it may */
+    else if((read_number(L"\\Registry\\Machine\\System\\Setup",L"SystemSetupInProgress",0)||started_with(L"MININT",6))&&!started_with(L"TRYSHIELD",9))
+        tell(SHIELD_SETUP,"left out: Setup is still at work, or PawOS runs from a disc",0,0);   /* a failure can't be written down there: it would come back at every start */
     else if(!read_number(KeyName,L"Enabled",1)) tell(SHIELD_SWITCHED_OFF,"left out: switched off",0,0);
     else return 0;
     return 1;

@@ -37,4 +37,4 @@
 #define SHIELD_LAST_FAILED    33   /* the last start with it stopped within its first 90 seconds. Probably the Shield, maybe a power cut */
 #define SHIELD_FAILED_TWICE   34   /* the same twice: it stays out until shield.dat is deleted */
 #define SHIELD_STOOD_STILL    36   /* (only on the serial port) a processor got stuck on its way in, the PC was started again */
-#define SHIELD_SETUP          35   /* sure: Setup is still at work, it comes up at the next start */
+#define SHIELD_SETUP          35   /* sure: Setup is still at work, or PawOS runs from a disc or stick */
