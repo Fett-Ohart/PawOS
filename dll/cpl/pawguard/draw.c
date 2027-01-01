@@ -289,7 +289,6 @@ FoundFont(const LOGFONTW *lf, const TEXTMETRICW *tm, DWORD dwType, LPARAM lParam
     return 0;
 }
 
-static
 HFONT
 GetFont(FONT Font)
 {
