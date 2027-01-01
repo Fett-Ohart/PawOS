@@ -11,6 +11,9 @@
 
 SC_HANDLE hSCManager;
 
+/* What went wrong, for the exit code: installers go by it */
+static DWORD ReportedError = ERROR_SUCCESS;
+
 VOID
 ReportLastError(VOID)
 {
@@ -18,6 +21,8 @@ ReportLastError(VOID)
     DWORD RetVal;
 
     DWORD ErrorCode = GetLastError();
+
+    ReportedError = ErrorCode;
     if (ErrorCode != ERROR_SUCCESS)
     {
         RetVal = FormatMessage(FORMAT_MESSAGE_ALLOCATE_BUFFER |
@@ -46,6 +51,7 @@ ScControl(LPCTSTR Server,       // remote machine name
           DWORD ArgCount)       // argument counter
 {
     LPCTSTR ServiceName = NULL;
+    BOOL bResult = FALSE;
 
     if (Server)
     {
@@ -55,13 +61,13 @@ ScControl(LPCTSTR Server,       // remote machine name
 
     if (!lstrcmpi(Command, _T("query")))
     {
-        Query(ServiceArgs,
+        bResult = Query(ServiceArgs,
               ArgCount,
               FALSE);
     }
     else if (!lstrcmpi(Command, _T("queryex")))
     {
-        Query(ServiceArgs,
+        bResult = Query(ServiceArgs,
               ArgCount,
               TRUE);
     }
@@ -72,7 +78,7 @@ ScControl(LPCTSTR Server,       // remote machine name
             ServiceName = *ServiceArgs++;
             ArgCount--;
 
-            Start(ServiceName,
+            bResult = Start(ServiceName,
                   ServiceArgs,
                   ArgCount);
         }
@@ -86,7 +92,7 @@ ScControl(LPCTSTR Server,       // remote machine name
             ServiceName = *ServiceArgs++;
             ArgCount--;
 
-            Control(SERVICE_CONTROL_PAUSE,
+            bResult = Control(SERVICE_CONTROL_PAUSE,
                     ServiceName,
                     ServiceArgs,
                     ArgCount);
@@ -101,7 +107,7 @@ ScControl(LPCTSTR Server,       // remote machine name
             ServiceName = *ServiceArgs++;
             ArgCount--;
 
-            Control(SERVICE_CONTROL_INTERROGATE,
+            bResult = Control(SERVICE_CONTROL_INTERROGATE,
                     ServiceName,
                     ServiceArgs,
                     ArgCount);
@@ -116,7 +122,7 @@ ScControl(LPCTSTR Server,       // remote machine name
             ServiceName = *ServiceArgs++;
             ArgCount--;
 
-            Control(SERVICE_CONTROL_STOP,
+            bResult = Control(SERVICE_CONTROL_STOP,
                     ServiceName,
                     ServiceArgs,
                     ArgCount);
@@ -131,7 +137,7 @@ ScControl(LPCTSTR Server,       // remote machine name
             ServiceName = *ServiceArgs++;
             ArgCount--;
 
-            Control(SERVICE_CONTROL_CONTINUE,
+            bResult = Control(SERVICE_CONTROL_CONTINUE,
                     ServiceName,
                     ServiceArgs,
                     ArgCount);
@@ -146,14 +152,14 @@ ScControl(LPCTSTR Server,       // remote machine name
             ServiceName = *ServiceArgs++;
             ArgCount--;
 
-            Delete(ServiceName);
+            bResult = Delete(ServiceName);
         }
         else
             DeleteUsage();
     }
     else if (!lstrcmpi(Command, _T("create")))
     {
-        Create(ServiceArgs, ArgCount);
+        bResult = Create(ServiceArgs, ArgCount);
     }
     else if (!lstrcmpi(Command, _T("control")))
     {
@@ -185,7 +191,7 @@ ScControl(LPCTSTR Server,       // remote machine name
             ArgCount--;
 
             if (ControlCode != 0)
-                Control(ControlCode,
+                bResult = Control(ControlCode,
                         ServiceName,
                         ServiceArgs,
                         ArgCount);
@@ -202,7 +208,7 @@ ScControl(LPCTSTR Server,       // remote machine name
             ServiceName = *ServiceArgs++;
             ArgCount--;
 
-            SdShow(ServiceName);
+            bResult = SdShow(ServiceName);
         }
         else
             SdShowUsage();
@@ -219,7 +225,7 @@ ScControl(LPCTSTR Server,       // remote machine name
             SecurityDescriptor = *ServiceArgs++;
             ArgCount--;
 
-            SdSet(ServiceName, SecurityDescriptor);
+            bResult = SdSet(ServiceName, SecurityDescriptor);
         }
         else
             SdSetUsage();
@@ -231,7 +237,7 @@ ScControl(LPCTSTR Server,       // remote machine name
             ServiceName = *ServiceArgs++;
             ArgCount--;
 
-            QueryConfig(ServiceName);
+            bResult = QueryConfig(ServiceName);
         }
         else
             QueryConfigUsage();
@@ -243,7 +249,7 @@ ScControl(LPCTSTR Server,       // remote machine name
             ServiceName = *ServiceArgs++;
             ArgCount--;
 
-            QueryDescription(ServiceName);
+            bResult = QueryDescription(ServiceName);
         }
         else
             QueryDescriptionUsage();
@@ -255,7 +261,7 @@ ScControl(LPCTSTR Server,       // remote machine name
             ServiceName = *ServiceArgs++;
             ArgCount--;
 
-            QueryFailure(ServiceName);
+            bResult = QueryFailure(ServiceName);
         }
         else
             QueryFailureUsage();
@@ -275,18 +281,18 @@ ScControl(LPCTSTR Server,       // remote machine name
                 ArgCount--;
             }
 
-            SetDescription(ServiceName, Description);
+            bResult = SetDescription(ServiceName, Description);
         }
         else
             SetDescriptionUsage();
     }
     else if (!lstrcmpi(Command, _T("config")))
     {
-        SetConfig(ServiceArgs, ArgCount);
+        bResult = SetConfig(ServiceArgs, ArgCount);
     }
     else if (!lstrcmpi(Command, _T("failure")))
     {
-        SetFailure(ServiceArgs, ArgCount);
+        bResult = SetFailure(ServiceArgs, ArgCount);
     }
     else if (!lstrcmpi(Command, _T("GetDisplayName")))
     {
@@ -295,7 +301,7 @@ ScControl(LPCTSTR Server,       // remote machine name
             ServiceName = *ServiceArgs++;
             ArgCount--;
 
-            GetDisplayName(ServiceName);
+            bResult = GetDisplayName(ServiceName);
         }
         else
             GetDisplayNameUsage();
@@ -307,7 +313,7 @@ ScControl(LPCTSTR Server,       // remote machine name
             ServiceName = *ServiceArgs++;
             ArgCount--;
 
-            GetKeyName(ServiceName);
+            bResult = GetKeyName(ServiceName);
         }
         else
             GetKeyNameUsage();
@@ -319,17 +325,39 @@ ScControl(LPCTSTR Server,       // remote machine name
             ServiceName = *ServiceArgs++;
             ArgCount--;
 
-            EnumDepend(ServiceName);
+            bResult = EnumDepend(ServiceName);
         }
         else
             EnumDependUsage();
     }
+    else if (!lstrcmpi(Command, _T("failureflag")) || !lstrcmpi(Command, _T("qfailureflag")))
+    {
+        BOOL bQuery = (Command[0] == _T('q') || Command[0] == _T('Q'));
+
+        if (ArgCount >= (bQuery ? 1 : 2))
+            bResult = FailureFlag(ServiceArgs[0], bQuery ? NULL : ServiceArgs[1]);
+        else
+            FailureFlagUsage();
+    }
+    else if (!lstrcmpi(Command, _T("sidtype")) || !lstrcmpi(Command, _T("qsidtype")))
+    {
+        BOOL bQuery = (Command[0] == _T('q') || Command[0] == _T('Q'));
+
+        if (ArgCount >= (bQuery ? 1 : 2))
+            bResult = SidType(ServiceArgs[0], bQuery ? NULL : ServiceArgs[1]);
+        else
+            SidTypeUsage();
+    }
     else
     {
+        _tprintf(_T("*** Unrecognized Command ***\n"));
         MainUsage();
     }
 
-    return 0;
+    if (bResult)
+        return ERROR_SUCCESS;
+    /* Without an error there was something wrong with the command line, and the help was shown */
+    return ReportedError != ERROR_SUCCESS ? ReportedError : ERROR_INVALID_COMMAND_LINE;
 }
 
 int _tmain(int argc, LPCTSTR argv[])

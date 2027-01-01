@@ -5091,6 +5091,61 @@ Done:
 }
 
 
+/*
+ * The settings that are a single number in the service's key.
+ * Returns the name of the value, NULL for every other level.
+ */
+static PCWSTR
+ScmGetSmallConfigValue(
+    DWORD dwInfoLevel,
+    PDWORD pdwDefault)
+{
+    *pdwDefault = 0;
+    switch (dwInfoLevel)
+    {
+        case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
+            return L"DelayedAutostart";
+
+        case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+            return L"FailureActionsOnNonCrashFailures";
+
+        case SERVICE_CONFIG_SERVICE_SID_INFO:
+            return L"ServiceSidType";
+
+        case SERVICE_CONFIG_PRESHUTDOWN_INFO:
+            *pdwDefault = 180000;
+            return L"PreshutdownTimeout";
+
+        default:
+            return NULL;
+    }
+}
+
+static DWORD
+ScmQuerySmallConfig(
+    HKEY hServiceKey,
+    PCWSTR pszValue,
+    DWORD dwDefault,
+    LPBYTE lpBuffer,
+    DWORD cbBufSize,
+    LPDWORD pcbBytesNeeded)
+{
+    DWORD dwValue, dwType, dwSize = sizeof(dwValue);
+
+    *pcbBytesNeeded = sizeof(DWORD);
+    if (cbBufSize < sizeof(DWORD))
+        return ERROR_INSUFFICIENT_BUFFER;
+
+    if (RegQueryValueExW(hServiceKey, pszValue, NULL, &dwType, (LPBYTE)&dwValue, &dwSize) != ERROR_SUCCESS ||
+        dwType != REG_DWORD)
+    {
+        dwValue = dwDefault;
+    }
+    CopyMemory(lpBuffer, &dwValue, sizeof(dwValue));
+    return ERROR_SUCCESS;
+}
+
+
 /* Function 36 */
 DWORD
 WINAPI
@@ -5099,14 +5154,15 @@ RChangeServiceConfig2A(
     SC_RPC_CONFIG_INFOA Info)
 {
     SC_RPC_CONFIG_INFOW InfoW = { 0 };
-    DWORD dwRet, dwLength;
+    DWORD dwRet, dwLength, dwDefault;
     PVOID ptr = NULL;
 
     DPRINT("RChangeServiceConfig2A() called\n");
     DPRINT("dwInfoLevel = %lu\n", Info.dwInfoLevel);
 
-    if ((Info.dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (Info.dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS))
+    if (((Info.dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
+         (Info.dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS)) &&
+        !ScmGetSmallConfigValue(Info.dwInfoLevel, &dwDefault))
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -5260,6 +5316,11 @@ RChangeServiceConfig2A(
             ptr = lpServiceFailureActionsW;
             InfoW.psfa = lpServiceFailureActionsW;
         }
+    }
+    else
+    {
+        /* A single number, the same in both */
+        InfoW.psfaf = Info.psfaf;
     }
 
     dwRet = RChangeServiceConfig2W(hService, InfoW);
@@ -5504,6 +5565,8 @@ RChangeServiceConfig2W(
     PSERVICE lpService = NULL;
     HKEY hServiceKey = NULL;
     ACCESS_MASK RequiredAccess = SERVICE_CHANGE_CONFIG;
+    PCWSTR pszSmallValue;
+    DWORD dwDefault;
 
     DPRINT("RChangeServiceConfig2W() called\n");
     DPRINT("dwInfoLevel = %lu\n", Info.dwInfoLevel);
@@ -5511,8 +5574,9 @@ RChangeServiceConfig2W(
     if (ScmShutdown)
         return ERROR_SHUTDOWN_IN_PROGRESS;
 
-    if ((Info.dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (Info.dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS))
+    if (((Info.dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
+         (Info.dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS)) &&
+        !ScmGetSmallConfigValue(Info.dwInfoLevel, &dwDefault))
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -5610,6 +5674,16 @@ RChangeServiceConfig2W(
         dwError = ScmSetFailureActions(hServiceKey,
                                        (LPSERVICE_FAILURE_ACTIONSW)Info.psfa);
     }
+    else if (Info.psfaf != NULL)
+    {
+        pszSmallValue = ScmGetSmallConfigValue(Info.dwInfoLevel, &dwDefault);
+        dwError = RegSetValueExW(hServiceKey,
+                                 pszSmallValue,
+                                 0,
+                                 REG_DWORD,
+                                 (const BYTE *)Info.psfaf,
+                                 sizeof(DWORD));
+    }
 
 done:
     if (hServiceKey != NULL)
@@ -5640,6 +5714,8 @@ RQueryServiceConfig2A(
     HKEY hServiceKey = NULL;
     DWORD dwRequiredSize = 0;
     DWORD dwType = 0;
+    DWORD dwDefault;
+    PCWSTR pszSmallValue;
     LPWSTR lpDescriptionW = NULL;
     LPWSTR lpRebootMessageW = NULL;
     LPWSTR lpFailureCommandW = NULL;
@@ -5653,8 +5729,10 @@ RQueryServiceConfig2A(
     if (ScmShutdown)
         return ERROR_SHUTDOWN_IN_PROGRESS;
 
-    if ((dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS))
+    pszSmallValue = ScmGetSmallConfigValue(dwInfoLevel, &dwDefault);
+    if (((dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
+         (dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS)) &&
+        !pszSmallValue)
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -5848,6 +5926,10 @@ RQueryServiceConfig2A(
 
         dwError = ERROR_SUCCESS;
     }
+    else
+    {
+        dwError = ScmQuerySmallConfig(hServiceKey, pszSmallValue, dwDefault, lpBuffer, cbBufSize, pcbBytesNeeded);
+    }
 
 done:
     /* Unlock the service database */
@@ -5887,6 +5969,8 @@ RQueryServiceConfig2W(
     HKEY hServiceKey = NULL;
     DWORD dwRequiredSize = 0;
     DWORD dwType = 0;
+    DWORD dwDefault;
+    PCWSTR pszSmallValue;
     LPWSTR lpDescription = NULL;
     LPWSTR lpRebootMessage = NULL;
     LPWSTR lpFailureCommand = NULL;
@@ -5899,8 +5983,10 @@ RQueryServiceConfig2W(
     if (ScmShutdown)
         return ERROR_SHUTDOWN_IN_PROGRESS;
 
-    if ((dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS))
+    pszSmallValue = ScmGetSmallConfigValue(dwInfoLevel, &dwDefault);
+    if (((dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
+         (dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS)) &&
+        !pszSmallValue)
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -6071,6 +6157,10 @@ RQueryServiceConfig2W(
         }
 
         dwError = ERROR_SUCCESS;
+    }
+    else
+    {
+        dwError = ScmQuerySmallConfig(hServiceKey, pszSmallValue, dwDefault, lpBuffer, cbBufSize, pcbBytesNeeded);
     }
 
 done:

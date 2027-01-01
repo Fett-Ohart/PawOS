@@ -186,3 +186,123 @@ done:
 
     return bResult;
 }
+
+/* The settings of a service that are a single number */
+static BOOL
+SmallConfig(
+    LPCTSTR ServiceName,
+    DWORD dwInfoLevel,
+    BOOL bSet,
+    PDWORD pdwValue)
+{
+    SC_HANDLE hManager, hService = NULL;
+    DWORD dwNeeded, dwError;
+    BOOL bResult = FALSE;
+
+    hManager = OpenSCManager(NULL, NULL, SC_MANAGER_CONNECT);
+    if (hManager == NULL)
+    {
+        dwError = GetLastError();
+        _tprintf(_T("[SC] OpenSCManager FAILED %lu:\n\n"), dwError);
+        goto done;
+    }
+
+    hService = OpenService(hManager, ServiceName, bSet ? SERVICE_CHANGE_CONFIG : SERVICE_QUERY_CONFIG);
+    if (hService == NULL)
+    {
+        dwError = GetLastError();
+        _tprintf(_T("[SC] OpenService FAILED %lu:\n\n"), dwError);
+        goto done;
+    }
+
+    if (bSet)
+        bResult = ChangeServiceConfig2(hService, dwInfoLevel, pdwValue);
+    else
+        bResult = QueryServiceConfig2(hService, dwInfoLevel, (LPBYTE)pdwValue, sizeof(*pdwValue), &dwNeeded);
+    dwError = GetLastError();
+
+    if (!bResult)
+        _tprintf(_T("[SC] %s FAILED %lu:\n\n"), bSet ? _T("ChangeServiceConfig2") : _T("QueryServiceConfig2"), dwError);
+    else
+        _tprintf(_T("[SC] %s SUCCESS\n\n"), bSet ? _T("ChangeServiceConfig2") : _T("QueryServiceConfig2"));
+
+done:
+    if (!bResult)
+    {
+        SetLastError(dwError);
+        ReportLastError();
+    }
+    if (hService)
+        CloseServiceHandle(hService);
+    if (hManager)
+        CloseServiceHandle(hManager);
+    SetLastError(bResult ? ERROR_SUCCESS : dwError);
+    return bResult;
+}
+
+BOOL
+FailureFlag(
+    LPCTSTR ServiceName,
+    LPCTSTR Value)
+{
+    DWORD dwFlag;
+
+    if (Value != NULL)
+    {
+        if ((Value[0] != _T('0') && Value[0] != _T('1')) || Value[1] != 0)
+        {
+            FailureFlagUsage();
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        dwFlag = Value[0] - _T('0');
+        return SmallConfig(ServiceName, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, TRUE, &dwFlag);
+    }
+
+    if (!SmallConfig(ServiceName, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, FALSE, &dwFlag))
+        return FALSE;
+
+    _tprintf(_T("SERVICE_NAME: %s\n"), ServiceName);
+    _tprintf(_T("        FAILURE_ACTIONS_ON_NONCRASH_FAILURES: %s\n"), dwFlag ? _T("TRUE") : _T("FALSE"));
+    return TRUE;
+}
+
+BOOL
+SidType(
+    LPCTSTR ServiceName,
+    LPCTSTR Value)
+{
+    static const struct { DWORD dwType; LPCTSTR Name; } Types[] =
+    {
+        { SERVICE_SID_TYPE_NONE, _T("NONE") },
+        { SERVICE_SID_TYPE_UNRESTRICTED, _T("UNRESTRICTED") },
+        { SERVICE_SID_TYPE_RESTRICTED, _T("RESTRICTED") },
+    };
+    DWORD dwType, i;
+
+    if (Value != NULL)
+    {
+        for (i = 0; i < ARRAYSIZE(Types); i++)
+        {
+            if (!lstrcmpi(Value, Types[i].Name))
+            {
+                dwType = Types[i].dwType;
+                return SmallConfig(ServiceName, SERVICE_CONFIG_SERVICE_SID_INFO, TRUE, &dwType);
+            }
+        }
+        SidTypeUsage();
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!SmallConfig(ServiceName, SERVICE_CONFIG_SERVICE_SID_INFO, FALSE, &dwType))
+        return FALSE;
+
+    _tprintf(_T("SERVICE_NAME: %s\n"), ServiceName);
+    for (i = 0; i < ARRAYSIZE(Types); i++)
+    {
+        if (dwType == Types[i].dwType)
+            _tprintf(_T("        SERVICE_SID_TYPE: %s\n"), Types[i].Name);
+    }
+    return TRUE;
+}
