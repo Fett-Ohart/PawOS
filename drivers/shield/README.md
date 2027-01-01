@@ -11,7 +11,7 @@ changes, with it the write is stopped. Programs, network and a restart work with
 
 What it is NOT yet, so nobody takes it for protection:
 - It starts late, as a driver, so anything that started before it could have tampered with it.
-- Its own memory is not hidden from PawOS, and it still uses PawOS's page tables.
+- Its own memory is hidden and it has its own page tables (since step 2), but nothing checks it before it starts.
 - No protection against devices that write to memory by themselves (needs the IOMMU), no Intel, no sleep, no off switch.
 - `CALL_PEEK` and the skipped write in `stop_write` are for the test only.
 
