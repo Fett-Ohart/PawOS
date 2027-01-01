@@ -222,14 +222,14 @@ static ULONG read_number(PCWSTR key,PCWSTR name,ULONG def)
     if(NT_SUCCESS(ZwQueryValueKey(h,&n,KeyValuePartialInformation,i,sizeof(buf),&l))&&i->Type==REG_DWORD) def=*(ULONG*)i->Data;
     ZwClose(h); return def;
 }
-static int told_not_to(void)      /* "Start without the Shield" in the startup menu */
+static int started_with(PCWSTR word,ULONG len)      /* is that word among the start options? */
 {
     UNICODE_STRING n; OBJECT_ATTRIBUTES o; HANDLE h; static u64 buf[140]; ULONG l,k; int r=0; WCHAR*w; KEY_VALUE_PARTIAL_INFORMATION*i=(void*)buf;
     RtlInitUnicodeString(&n,L"\\Registry\\Machine\\System\\CurrentControlSet\\Control"); InitializeObjectAttributes(&o,&n,OBJ_CASE_INSENSITIVE|OBJ_KERNEL_HANDLE,0,0);
     if(!NT_SUCCESS(ZwOpenKey(&h,KEY_READ,&o))) return 0;
     RtlInitUnicodeString(&n,L"SystemStartOptions");
     if(NT_SUCCESS(ZwQueryValueKey(h,&n,KeyValuePartialInformation,i,sizeof(buf)-2,&l))){
-        w=(WCHAR*)i->Data; for(k=0;k+8<=i->DataLength/2;k++) if(!_wcsnicmp(w+k,L"NOSHIELD",8)) r=1;
+        w=(WCHAR*)i->Data; for(k=0;k+len<=i->DataLength/2;k++) if(!_wcsnicmp(w+k,word,len)) r=1;
     }
     ZwClose(h); return r;
 }
@@ -323,7 +323,8 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT d,PUNICODE_STRING r)
     /* From here on always "success": PawOS starts with or without the Shield */
     mark(0);
     if(InitSafeBootMode) tell(SHIELD_SAFE_MODE,"left out: Safe Mode",0,0);
-    else if(told_not_to()) tell(SHIELD_MENU,"left out: chosen in the startup menu",0,0);
+    else if(started_with(L"NOSHIELD",8)) tell(SHIELD_MENU,"left out: chosen in the startup menu",0,0);
+    else if(read_number(L"\\Registry\\Machine\\System\\Setup",L"SystemSetupInProgress",0)&&!started_with(L"MININT",6)) tell(SHIELD_SETUP,"left out: Setup is still at work",0,0);   /* trouble now would spoil the installation. The live disc always says so, it may */
     else if(!read_number(KeyName,L"Enabled",1)) tell(SHIELD_SWITCHED_OFF,"left out: switched off",0,0);
     else if(Mark.Trying){ Mark.Trying=0; if(Mark.Failed<255)Mark.Failed++; mark(1); tell(SHIELD_LAST_FAILED,"left out: the last start with it didn't end well (%I64u)",Mark.Failed,0); }
     else if(Mark.Failed>=2) tell(SHIELD_FAILED_TWICE,"left out: it failed twice. Delete System32\\config\\shield.dat to try again",0,0);
