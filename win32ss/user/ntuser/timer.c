@@ -161,8 +161,10 @@ PTIMER
 FASTCALL
 FindSystemTimer(PMSG pMsg)
 {
+  /* The timer may be gone by now. Its neighbour is not a substitute: that one's
+     procedure can be in user mode and would be called from here. */
   PLIST_ENTRY pLE;
-  PTIMER pTmr = NULL;
+  PTIMER pTmr, pFound = NULL;
 
   TimerEnterExclusive();
   pLE = TimersListHead.Flink;
@@ -172,13 +174,16 @@ FindSystemTimer(PMSG pMsg)
 
     if ( pMsg->lParam == (LPARAM)pTmr->pfn &&
          (pTmr->flags & TMRF_SYSTEM) )
+    {
+       pFound = pTmr;
        break;
+    }
 
     pLE = pLE->Flink;
   }
   TimerLeave();
 
-  return pTmr;
+  return pFound;
 }
 
 BOOL
