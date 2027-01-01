@@ -1822,6 +1822,11 @@ static BOOL CRYPT_CriticalExtensionsSupported(PCCERT_CONTEXT cert)
                 ret = TRUE;
             else if (!strcmp(oid, szOID_ENHANCED_KEY_USAGE))
                 ret = TRUE;
+#ifdef __REACTOS__
+            /* Checked together with the enhanced key usage, see CRYPT_CheckUsages */
+            else if (!strcmp(oid, szOID_APPLICATION_CERT_POLICIES))
+                ret = TRUE;
+#endif
             else
             {
                 FIXME("unsupported critical extension %s\n",
@@ -2738,6 +2743,40 @@ static void CRYPT_VerifyChainRevocation(PCERT_CHAIN_CONTEXT chain,
     }
 }
 
+#ifdef __REACTOS__
+/* Microsoft's own way to say what a certificate is for: the same list as the
+ * enhanced key usage, written like a list of policies. The Store's
+ * certificates have it, marked critical. */
+static BOOL CRYPT_ApplicationPoliciesAllow(PCCERT_CONTEXT cert, const CERT_USAGE_MATCH *requested)
+{
+    PCERT_EXTENSION ext;
+    CERT_POLICIES_INFO *policies;
+    DWORD size, i, j, found = 0;
+
+    if (!(ext = CertFindExtension(szOID_APPLICATION_CERT_POLICIES,
+     cert->pCertInfo->cExtension, cert->pCertInfo->rgExtension)))
+        return TRUE;
+    if (!CryptDecodeObjectEx(X509_ASN_ENCODING, X509_CERT_POLICIES,
+     ext->Value.pbData, ext->Value.cbData, CRYPT_DECODE_ALLOC_FLAG, NULL, &policies, &size))
+        return FALSE;
+    for (i = 0; i < requested->Usage.cUsageIdentifier; i++)
+    {
+        for (j = 0; j < policies->cPolicyInfo; j++)
+        {
+            if (!strcmp(policies->rgPolicyInfo[j].pszPolicyIdentifier,
+             requested->Usage.rgpszUsageIdentifier[i]))
+            {
+                found++;
+                break;
+            }
+        }
+    }
+    LocalFree(policies);
+    return requested->dwType == USAGE_MATCH_TYPE_AND ?
+     found == requested->Usage.cUsageIdentifier : found != 0;
+}
+#endif
+
 static void CRYPT_CheckUsages(PCERT_CHAIN_CONTEXT chain,
  const CERT_CHAIN_PARA *pChainPara)
 {
@@ -2831,6 +2870,10 @@ static void CRYPT_CheckUsages(PCERT_CHAIN_CONTEXT chain,
             TRACE_(chain)("requested usage from certificate with no usages\n");
             validForUsage = TRUE;
         }
+#ifdef __REACTOS__
+        if (validForUsage && !CRYPT_ApplicationPoliciesAllow(endCert, &pChainPara->RequestedUsage))
+            validForUsage = FALSE;
+#endif
         if (!validForUsage)
         {
             chain->TrustStatus.dwErrorStatus |=
