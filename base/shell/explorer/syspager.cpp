@@ -885,12 +885,12 @@ BOOL CNotifyToolbar::UpdateButton(_In_ CONST NOTIFYICONDATA *iconData)
             tbbi.dwMask |= TBIF_STATE;
             if (iconData->dwState & NIS_HIDDEN)
             {
-                tbbi.fsState |= TBSTATE_HIDDEN;
+                tbbi.fsState = TBSTATE_ENABLED | TBSTATE_HIDDEN;
                 m_VisibleButtonCount--;
             }
             else
             {
-                tbbi.fsState &= ~TBSTATE_HIDDEN;
+                tbbi.fsState = TBSTATE_ENABLED; /* without it the icon comes back grey */
                 m_VisibleButtonCount++;
             }
         }

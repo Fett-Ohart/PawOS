@@ -18,6 +18,10 @@
 #define PAWWIFI_BY_SIGN     L"/sign"
 #define PAWWIFI_CLOSED_AT   L"PawWifiClosedAt"
 
+/* There is one network icon beside the clock. With a radio in the PC it is the Wi-Fi sign (stobject), which
+   then leaves this property on the taskbar's window, and the icons of the connections (netshell) stay away. */
+#define PAWWIFI_SIGN_THERE  L"PawWifiSign"
+
 #define PAWWIFI_CTL(n)  CTL_CODE(FILE_DEVICE_NETWORK, 0xB00 + (n), METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 
 #define IOCTL_PAWWIFI_STATE     PAWWIFI_CTL(0)  /* out: PAWWIFI_STATE */

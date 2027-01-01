@@ -51,6 +51,7 @@ BEGIN
     IDS_WIRELESS_HIDDEN_NETWORK "(unnamed network)"
     IDS_WIRELESS_VIEW_NETWORKS "&View Available Wireless Networks"
     IDS_WIRELESS_OPEN_CONNECTIONS "Open Network &Connections"
+    IDS_WIRELESS_CABLE "Network\nConnected by cable"
 
     //Camera related strings
     IDS_CAMERA_WANTS "%s wants to use the camera"
