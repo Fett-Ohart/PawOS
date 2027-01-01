@@ -810,8 +810,11 @@ Ndis6DpcWrapper(
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
 
-    /* NDIS_RECEIVE_THROTTLE_PARAMETERS, written to by today's drivers */
-    ULONG_PTR Throttle[4] = { MAXULONG, 0, 0, 0 };
+    /* Written to by today's drivers. No limit: with less, drivers leave packets lying around. */
+    NDIS_RECEIVE_THROTTLE_PARAMETERS Throttle;
+
+    RtlZeroMemory(&Throttle, sizeof(Throttle));
+    Throttle.MaxNblsToIndicate = MAXULONG;
 
     if (Ext == NULL || Ext->IntChars.InterruptDpcHandler == NULL)
         return;
@@ -822,7 +825,7 @@ Ndis6DpcWrapper(
     Ext->IntChars.InterruptDpcHandler(
         Ext->MiniportInterruptContext,
         NULL,
-        Throttle,
+        &Throttle,
         NULL);
 }
 

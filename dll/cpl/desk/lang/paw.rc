@@ -1,0 +1,11 @@
+/* PawOS: several monitors. English, for every language until somebody translates it */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_MULTIMON_DEVICE     "%d. %s"
+    IDS_MULTIMON_PRIMARY    "&Use this device as the primary monitor"
+    IDS_MULTIMON_EXTEND     "&Extend my desktop onto this monitor"
+    IDS_MULTIMON_SAME       "Show the sa&me picture as on the primary monitor"
+    IDS_MULTIMON_IDENTIFY   "&Identify"
+END

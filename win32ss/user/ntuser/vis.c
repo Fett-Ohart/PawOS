@@ -9,6 +9,31 @@
 #include <win32k.h>
 DBG_DEFAULT_CHANNEL(UserWinpos);
 
+/* What a window covers. A maximized window is a little bigger than its display,
+ * so that its frame can't be seen. That must not show on the display beside it. */
+static
+VOID
+VIS_GetWindowArea(
+   PWND Wnd,
+   RECTL *prc)
+{
+   PMONITOR pMonitor;
+
+   *prc = Wnd->rcWindow;
+   if ((Wnd->style & (WS_MAXIMIZE | WS_CHILD)) != WS_MAXIMIZE || UserGetSystemMetrics(SM_CMONITORS) < 2)
+      return;
+
+   pMonitor = UserMonitorFromRect(prc, MONITOR_DEFAULTTONULL);
+   if (pMonitor &&
+       pMonitor->rcMonitor.left - prc->left <= UserGetSystemMetrics(SM_CXFRAME) * 2 &&
+       pMonitor->rcMonitor.top - prc->top <= UserGetSystemMetrics(SM_CYFRAME) * 2 &&
+       prc->right - pMonitor->rcMonitor.right <= UserGetSystemMetrics(SM_CXFRAME) * 2 &&
+       prc->bottom - pMonitor->rcMonitor.bottom <= UserGetSystemMetrics(SM_CYFRAME) * 2)
+   {
+      RECTL_bIntersectRect(prc, prc, &pMonitor->rcMonitor);
+   }
+}
+
 PREGION FASTCALL
 VIS_ComputeVisibleRegion(
    PWND Wnd,
@@ -17,6 +42,7 @@ VIS_ComputeVisibleRegion(
    BOOLEAN ClipSiblings)
 {
    PREGION VisRgn, ClipRgn;
+   RECTL rcArea, rcFrame;
    PWND PreviousWindow, CurrentWindow, CurrentSibling;
 
    if (!Wnd || !(Wnd->style & WS_VISIBLE))
@@ -28,11 +54,12 @@ VIS_ComputeVisibleRegion(
 
    if (ClientArea)
    {
-      VisRgn = IntSysCreateRectpRgnIndirect(&Wnd->rcClient);
+      VisRgn = IntSysCreateRectpRgnIndirect(UserGetChildArea(Wnd));
    }
    else
    {
-      VisRgn = IntSysCreateRectpRgnIndirect(&Wnd->rcWindow);
+      VIS_GetWindowArea(Wnd, &rcArea);
+      VisRgn = IntSysCreateRectpRgnIndirect(&rcArea);
    }
 
    /*
@@ -60,7 +87,14 @@ VIS_ComputeVisibleRegion(
          return NULL;
       }
 
-      ClipRgn = IntSysCreateRectpRgnIndirect(&CurrentWindow->rcClient);
+      rcArea = *UserGetChildArea(CurrentWindow);
+      if (CurrentWindow->style & WS_MAXIMIZE)
+      {
+         /* What its frame does not show, its children do not show either */
+         VIS_GetWindowArea(CurrentWindow, &rcFrame);
+         RECTL_bIntersectRect(&rcArea, &rcArea, &rcFrame);
+      }
+      ClipRgn = IntSysCreateRectpRgnIndirect(&rcArea);
       IntGdiCombineRgn(VisRgn, VisRgn, ClipRgn, RGN_AND);
       REGION_Delete(ClipRgn);
 
@@ -75,7 +109,8 @@ VIS_ComputeVisibleRegion(
                 !(CurrentSibling->ExStyle & WS_EX_TRANSPARENT) &&
                 !IntIsLayeredWindow(CurrentSibling))
             {
-               ClipRgn = IntSysCreateRectpRgnIndirect(&CurrentSibling->rcWindow);
+               VIS_GetWindowArea(CurrentSibling, &rcArea);
+               ClipRgn = IntSysCreateRectpRgnIndirect(&rcArea);
                /* Combine it with the window region if available */
                if (CurrentSibling->hrgnClip && !(CurrentSibling->style & WS_MINIMIZE))
                {
@@ -108,7 +143,8 @@ VIS_ComputeVisibleRegion(
              !(CurrentWindow->ExStyle & WS_EX_TRANSPARENT) &&
              !IntIsLayeredWindow(CurrentWindow))
          {
-            ClipRgn = IntSysCreateRectpRgnIndirect(&CurrentWindow->rcWindow);
+            VIS_GetWindowArea(CurrentWindow, &rcArea);
+            ClipRgn = IntSysCreateRectpRgnIndirect(&rcArea);
             /* Combine it with the window region if available */
             if (CurrentWindow->hrgnClip && !(CurrentWindow->style & WS_MINIMIZE))
             {

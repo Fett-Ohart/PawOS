@@ -51,7 +51,7 @@ struct PawIntel {
     uint64_t lines;
     QEMUTimer *clock;
     int64_t frame_start;
-    QemuConsole *con;
+    QemuConsole *con[2]; /* the built-in screen and HDMI. In QEMU's monitor: screendump FILE intel 1 */
     uint8_t edid[128];
     uint32_t edid_at, edid_left;
     PawPanel panel;
@@ -454,21 +454,26 @@ static void frame(void *o) /* 60 times a second */
 static void show(void *o)
 {
     PawIntel *g = o;
-    DisplaySurface *s = qemu_console_surface(g->con);
-    int p, y, w, h;
+    int c, p, y, w, h;
 
-    for (p = 0; p < PIPES && !(pipe_on(g, p) && (get(g, 0x70180 + p * 0x1000) & 0x80000000)); p++) ;
-    if (p == PIPES) {
-        qemu_console_resize(g->con, 640, 480);
-        s = qemu_console_surface(g->con);
-        memset(surface_data(s), 0, surface_stride(s) * surface_height(s));
-    } else {
-        uint32_t b = p * 0x1000, size = get(g, 0x70190 + b), surf = get(g, 0x701ac + b) & ~0xfffu, stride = (get(g, 0x70188 + b) & 0x3ff) * 64;
-        w = (size & 0x1fff) + 1; h = (size >> 16 & 0x1fff) + 1;
-        if (surface_width(s) != w || surface_height(s) != h) { qemu_console_resize(g->con, w, h); s = qemu_console_surface(g->con); }
-        for (y = 0; y < h; y++) copy(g, surf + (uint64_t)y * stride, surface_data(s) + y * surface_stride(s), MIN(stride, w * 4), false);
+    for (c = 0; c < 2; c++) {
+        QemuConsole *con = g->con[c];
+        DisplaySurface *s;
+        /* whatever isn't the built-in screen is HDMI */
+        for (p = 0; p < PIPES && !(pipe_on(g, p) && (get(g, 0x70180 + p * 0x1000) & 0x80000000) && (g->laptop && panel_pipe(g) != p) == c); p++) ;
+        if (p == PIPES) {
+            qemu_console_resize(con, 640, 480);
+            s = qemu_console_surface(con);
+            memset(surface_data(s), 0, surface_stride(s) * surface_height(s));
+        } else {
+            uint32_t b = p * 0x1000, size = get(g, 0x70190 + b), surf = get(g, 0x701ac + b) & ~0xfffu, stride = (get(g, 0x70188 + b) & 0x3ff) * 64;
+            w = (size & 0x1fff) + 1; h = (size >> 16 & 0x1fff) + 1;
+            qemu_console_resize(con, w, h);
+            s = qemu_console_surface(con);
+            for (y = 0; y < h; y++) copy(g, surf + (uint64_t)y * stride, surface_data(s) + y * surface_stride(s), MIN(stride, w * 4), false);
+        }
+        dpy_gfx_update_full(con);
     }
-    dpy_gfx_update_full(g->con);
 }
 static const GraphicHwOps screen_ops = { .gfx_update = show };
 
@@ -525,7 +530,7 @@ static void pawintel_realize(PCIDevice *pci, Error **errp)
     if (msi_init(pci, 0xac, 1, false, false, errp)) return;
     qemu_edid_generate(g->edid, sizeof(g->edid), &info);
     panel_init(&g->panel);
-    g->con = graphic_console_init(DEVICE(pci), 0, &screen_ops, g);
+    for (int c = 0; c < 2; c++) g->con[c] = graphic_console_init(DEVICE(pci), c, &screen_ops, g);
     g->clock = timer_new_ns(QEMU_CLOCK_VIRTUAL, frame, g);
     timer_mod(g->clock, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + FRAME);
     if (g->trace) g->log = fopen(g->trace, "w");

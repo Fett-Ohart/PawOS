@@ -83,7 +83,10 @@ GdiSelectVisRgn(
     ASSERT(prgn != NULL);
 
     REGION_bCopy(dc->prgnVis, prgn);
-    REGION_bOffsetRgn(dc->prgnVis, -dc->ptlDCOrig.x, -dc->ptlDCOrig.y);
+    /* From screen coordinates */
+    REGION_bOffsetRgn(dc->prgnVis,
+                      dc->ptlDevOff.x - dc->ptlDCOrig.x,
+                      dc->ptlDevOff.y - dc->ptlDCOrig.y);
 
     DC_UnlockDc(dc);
 }
