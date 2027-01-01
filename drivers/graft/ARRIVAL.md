@@ -26,7 +26,7 @@ Only what has worked on a real chip: `PROVEN` in the driver's CMakeLists.txt, an
 
 | Part | In the install set | Starts unnoticed | Real chip |
 |---|---|---|---|
-| Wi-Fi RTL8822CE | ready | yes, through Plug and Play | joined a network, internet works, thrown out after 52 seconds; 5 GHz first is waiting for its proof |
+| Wi-Fi RTL8822CE | ready | yes, through Plug and Play | joined a network and holds it since 5 GHz goes first, also after a restart |
 | Cable Intel PRO/100 | in | yes | none |
 | Other Wi-Fi and cable | built, left out | yes, as soon as they are PROVEN | none |
 | NVIDIA, AMD, Intel graphics | not yet | **not yet**: no `.inf`, started by `tests/pawgrafts.c` after the desktop is up | NVIDIA GTX 1650 and Intel UHD (10th generation) started on one laptop, live, picture alive; no program has drawn with them there yet |
