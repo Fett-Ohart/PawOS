@@ -365,6 +365,7 @@ struct extract_cab_ctx
 {
     const WCHAR *src;
     const WCHAR *dst;
+    BOOL found;
 };
 
 static UINT WINAPI extract_cab_cb( void *arg, UINT message, UINT_PTR param1, UINT_PTR param2 )
@@ -387,6 +388,7 @@ static UINT WINAPI extract_cab_cb( void *arg, UINT message, UINT_PTR param1, UIN
             return FILEOP_SKIP;
  
         strcpyW( info->FullTargetName, ctx->dst );
+        ctx->found = TRUE;
         return FILEOP_DOIT;
     }
     case SPFILENOTIFY_FILEEXTRACTED:
@@ -421,7 +423,7 @@ static BOOL extract_cabinet_file( const WCHAR *cabinet, const WCHAR *root,
 #endif
     static const WCHAR backslashW[] = {'\\',0};
     WCHAR path[MAX_PATH];
-    struct extract_cab_ctx ctx = {src, dst};
+    struct extract_cab_ctx ctx = {src, dst, FALSE};
 
 #ifdef __REACTOS__
     TRACE("extract_cabinet_file(cab = '%s' ; root = '%s' ; src = '%s' ; dst = '%s')\n",
@@ -435,7 +437,9 @@ static BOOL extract_cabinet_file( const WCHAR *cabinet, const WCHAR *root,
     strcatW(path, backslashW);
     strcatW(path, cabinet);
 
-    return SetupIterateCabinetW( path, 0, extract_cab_cb, &ctx );
+    if (!SetupIterateCabinetW( path, 0, extract_cab_cb, &ctx )) return FALSE;
+    if (!ctx.found) SetLastError( ERROR_FILE_NOT_FOUND );
+    return ctx.found;
 }
 
 

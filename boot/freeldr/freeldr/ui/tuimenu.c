@@ -88,6 +88,10 @@ TuiDisplayMenu(
     /* Calculate the size of the menu box */
     TuiCalcMenuBoxSize(&MenuInformation);
 
+    /* Without an end there has to be something to see. Otherwise, only a key shows the menu. */
+    if (MenuTimeOut < 0)
+        UiShowText();
+
     /* Draw the menu */
     UiVtbl.DrawMenu(&MenuInformation);
 
@@ -131,6 +135,8 @@ TuiDisplayMenu(
         }
 
         MachHwIdle();
+        if (UiQuiet)
+            UiQuietWaiting();
     }
 
     /* Return the selected item */
@@ -484,6 +490,13 @@ TuiProcessMenuKeyboardEvent(
     KeyEvent = MachConsGetCh();
     if (KeyEvent == KEY_EXTENDED)
         KeyEvent = MachConsGetCh();
+
+    /* Somebody wants to choose. ENTER just starts right away. */
+    if (UiQuiet && (KeyEvent != KEY_ENTER))
+    {
+        UiShowText();
+        VideoCopyOffScreenBufferToVRAM();
+    }
 
     /*
      * Call the supplied key filter callback function to see

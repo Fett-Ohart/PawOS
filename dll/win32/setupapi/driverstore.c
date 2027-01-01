@@ -134,6 +134,60 @@ JoinPath(
     return Result >= 0 && (DWORD)Result < Chars;
 }
 
+typedef struct _STAGE_CABINET
+{
+    HINF hInf;
+    PCWSTR Section;
+    PCWSTR DiskPath;
+    PCWSTR PackageDirectory;
+} STAGE_CABINET, *PSTAGE_CABINET;
+
+/* Extract the files that the SourceDisksFiles section knows */
+static
+UINT
+WINAPI
+StageCabinetCallback(
+    _In_ PVOID Context,
+    _In_ UINT Notification,
+    _In_ UINT_PTR Param1,
+    _In_ UINT_PTR Param2)
+{
+    PSTAGE_CABINET Stage = Context;
+    PFILE_IN_CABINET_INFO_W Info;
+    INFCONTEXT FileContext;
+    WCHAR SubDir[MAX_PATH];
+    PCWSTR Name;
+
+    switch (Notification)
+    {
+        case SPFILENOTIFY_FILEINCABINET:
+            Info = (PFILE_IN_CABINET_INFO_W)Param1;
+            Name = strrchrW(Info->NameInCabinet, L'\\');
+            Name = Name ? Name + 1 : Info->NameInCabinet;
+            if (!SetupFindFirstLineW(Stage->hInf, Stage->Section, Name, &FileContext))
+                return FILEOP_SKIP;
+            if (!SetupGetStringFieldW(&FileContext, 2, SubDir, ARRAYSIZE(SubDir), NULL))
+                SubDir[0] = UNICODE_NULL;
+            if (!JoinPath(Info->FullTargetName, ARRAYSIZE(Info->FullTargetName),
+                          Stage->PackageDirectory, Stage->DiskPath, SubDir, Name) ||
+                GetFileAttributesW(Info->FullTargetName) != INVALID_FILE_ATTRIBUTES)
+            {
+                return FILEOP_SKIP;
+            }
+            CreateParentDirectories(Info->FullTargetName);
+            return FILEOP_DOIT;
+
+        case SPFILENOTIFY_FILEEXTRACTED:
+            return ((PFILEPATHS_W)Param1)->Win32Error;
+
+        case SPFILENOTIFY_NEEDNEWCABINET:
+            return ERROR_FILE_NOT_FOUND;
+
+        default:
+            return NO_ERROR;
+    }
+}
+
 /* Copy the files of one SourceDisksFiles section into the package */
 static
 VOID
@@ -146,7 +200,10 @@ StageSourceDisksFiles(
 {
     WCHAR FileName[MAX_PATH], DiskId[32], SubDir[MAX_PATH], DiskPath[MAX_PATH];
     WCHAR Source[MAX_PATH], Destination[MAX_PATH];
+    WCHAR Cabinet[MAX_PATH], LastCabinet[MAX_PATH] = L"";
     INFCONTEXT Context, DiskContext;
+    STAGE_CABINET Stage;
+    DWORD Error;
 
     if (!SetupFindFirstLineW(hInf, Section, NULL, &Context))
         return;
@@ -160,18 +217,40 @@ StageSourceDisksFiles(
 
         /* The path of the disk, relative to the INF */
         DiskPath[0] = UNICODE_NULL;
-        if (SetupFindFirstLineW(hInf, DisksSection, DiskId, &DiskContext) &&
-            !SetupGetStringFieldW(&DiskContext, 4, DiskPath, ARRAYSIZE(DiskPath), NULL))
+        Cabinet[0] = UNICODE_NULL;
+        if (SetupFindFirstLineW(hInf, DisksSection, DiskId, &DiskContext))
         {
-            DiskPath[0] = UNICODE_NULL;
+            if (!SetupGetStringFieldW(&DiskContext, 4, DiskPath, ARRAYSIZE(DiskPath), NULL))
+                DiskPath[0] = UNICODE_NULL;
+            if (!SetupGetStringFieldW(&DiskContext, 2, Cabinet, ARRAYSIZE(Cabinet), NULL))
+                Cabinet[0] = UNICODE_NULL;
         }
 
         if (!JoinPath(Source, ARRAYSIZE(Source), SourceDirectory, DiskPath, SubDir, FileName) ||
             !JoinPath(Destination, ARRAYSIZE(Destination), PackageDirectory, DiskPath, SubDir, FileName))
             continue;
         CreateParentDirectories(Destination);
-        if (!CopyFileW(Source, Destination, FALSE))
-            WARN("Cannot stage %s: %lu\n", debugstr_w(Source), GetLastError());
+        if (CopyFileW(Source, Destination, FALSE))
+            continue;
+        Error = GetLastError();
+
+        /* The tag file of a disk may be a cabinet that holds its files. Take them all at once */
+        if (Cabinet[0] && JoinPath(Source, ARRAYSIZE(Source), SourceDirectory, DiskPath, NULL, Cabinet) &&
+            strcmpiW(Source, LastCabinet))
+        {
+            strcpyW(LastCabinet, Source);
+            Stage.hInf = hInf;
+            Stage.Section = Section;
+            Stage.DiskPath = DiskPath;
+            Stage.PackageDirectory = PackageDirectory;
+            if (GetFileAttributesW(Source) != INVALID_FILE_ATTRIBUTES &&
+                !SetupIterateCabinetW(Source, 0, StageCabinetCallback, &Stage))
+            {
+                WARN("Cannot stage the files in %s: %lu\n", debugstr_w(Source), GetLastError());
+            }
+        }
+        if (GetFileAttributesW(Destination) == INVALID_FILE_ATTRIBUTES)
+            WARN("Cannot stage %s: %lu\n", debugstr_w(FileName), Error);
     } while (SetupFindNextLine(&Context, &Context));
 }
 

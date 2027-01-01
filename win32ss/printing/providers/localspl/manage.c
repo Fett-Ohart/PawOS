@@ -6,6 +6,8 @@
  */
 
 #include "precomp.h"
+#include <strsafe.h>
+#include <pawprint.h>
 
 /* Guards all lists of the Local Spooler. Never held while a port is doing its work. */
 CRITICAL_SECTION SpoolerLock;
@@ -295,6 +297,31 @@ _IsValidPrinterName(PCWSTR pwszName)
     return pwszName && *pwszName && wcslen(pwszName) <= MAX_PRINTER_NAME && !wcspbrk(pwszName, L"\\,!");
 }
 
+/** Has the maker's driver tell what the printer can do: papers, edges, color. PawOS's own driver learned that from
+ *  the printer already. Nobody waits for it, the answer lands in the settings of the printer. */
+static void
+AskMakerDriver(PCWSTR pwszPrinter, PCWSTR pwszDriver)
+{
+    PROCESS_INFORMATION Process;
+    STARTUPINFOW Startup;
+    WCHAR wszSystem[MAX_PATH], wszCommand[MAX_PATH * 2 + 64];
+
+    if (!_wcsicmp(pwszDriver, PAWPRINT_DRIVER_NAME))
+        return;
+
+    GetSystemDirectoryW(wszSystem, _countof(wszSystem));
+    StringCchPrintfW(wszCommand, _countof(wszCommand), L"\"%s\\makerprn.exe\" caps \"%s\"", wszSystem, pwszPrinter);
+    ZeroMemory(&Startup, sizeof(Startup));
+    Startup.cb = sizeof(Startup);
+    if (!CreateProcessW(NULL, wszCommand, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, wszSystem, &Startup, &Process))
+    {
+        ERR("Starting makerprn.exe failed with error %lu!\n", GetLastError());
+        return;
+    }
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+}
+
 HANDLE WINAPI
 LocalAddPrinter(PWSTR pName, DWORD Level, PBYTE pPrinter)
 {
@@ -357,6 +384,10 @@ LocalAddPrinter(PWSTR pName, DWORD Level, PBYTE pPrinter)
     }
 
     pPrintProcessor = FindPrintProcessor((pi2->pPrintProcessor && *pi2->pPrintProcessor) ? pi2->pPrintProcessor : L"winprint");
+    // Makers bring their own print processors, which want to hear Windows' drawing commands.
+    // Ours hands finished pages to the maker's driver, so nobody else is needed.
+    if (!pPrintProcessor)
+        pPrintProcessor = FindPrintProcessor(L"winprint");
     if (!pPrintProcessor)
     {
         dwErrorCode = ERROR_UNKNOWN_PRINTPROCESSOR;
@@ -365,10 +396,7 @@ LocalAddPrinter(PWSTR pName, DWORD Level, PBYTE pPrinter)
 
     pwszDatatype = (pi2->pDatatype && *pi2->pDatatype) ? pi2->pDatatype : L"RAW";
     if (!FindDatatype(pPrintProcessor, (PWSTR)pwszDatatype))
-    {
-        dwErrorCode = ERROR_INVALID_DATATYPE;
-        goto Cleanup;
-    }
+        pwszDatatype = L"RAW";
 
     pDevMode = pi2->pDevMode;
     if (!pDevMode)
@@ -430,7 +458,10 @@ Cleanup:
     LeaveCriticalSection(&SpoolerLock);
 
     if (dwErrorCode == ERROR_SUCCESS)
+    {
         PostMessageW(HWND_BROADCAST, WM_DEVMODECHANGE, 0, 0);
+        AskMakerDriver(pi2->pPrinterName, pi2->pDriverName);
+    }
 
     SetLastError(dwErrorCode);
     return hPrinter;
@@ -669,10 +700,7 @@ LocalSetPrinter(HANDLE hPrinter, DWORD Level, PBYTE pPrinterInfo, DWORD Command)
 
             pPrintProcessor = pPrinter->pPrintProcessor;
             if (pi2->pPrintProcessor && *pi2->pPrintProcessor && !(pPrintProcessor = FindPrintProcessor(pi2->pPrintProcessor)))
-            {
-                dwErrorCode = ERROR_UNKNOWN_PRINTPROCESSOR;
-                break;
-            }
+                pPrintProcessor = pPrinter->pPrintProcessor;    // See LocalAddPrinter
 
             if (pi2->pDatatype && *pi2->pDatatype && !FindDatatype(pPrintProcessor, pi2->pDatatype))
             {

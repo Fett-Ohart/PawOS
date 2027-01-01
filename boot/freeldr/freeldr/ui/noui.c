@@ -94,6 +94,7 @@ NoUiMessageBoxCritical(
      * and have encountered an error. Just use printf()
      * and return.
      */
+    UiShowText();
     printf("%s\n", MessageText);
     printf("Press any key\n");
     MachConsGetCh();

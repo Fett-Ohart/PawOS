@@ -505,7 +505,13 @@ MmGrowKernelStackEx(IN PVOID StackPointer,
     // Get the new one and make sure this isn't a retarded request
     //
     NewLimitPte = MiAddressToPte((PVOID)((ULONG_PTR)StackPointer - GrowSize));
-    if (NewLimitPte == LimitPte) return STATUS_SUCCESS;
+
+    //
+    // The stack may reach further down already. Never take the limit back up:
+    // what lies between would no longer count as stack, and the next growth
+    // would put fresh pages in place of pages that are in use
+    //
+    if (NewLimitPte >= LimitPte) return STATUS_SUCCESS;
 
     //
     // Now make sure you're not going past the reserved space

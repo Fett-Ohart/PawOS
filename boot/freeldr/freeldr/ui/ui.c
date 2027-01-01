@@ -21,6 +21,10 @@
 
 extern const UIVTBL FbGuiVtbl;
 
+#ifdef UEFIBOOT
+#include "../arch/uefi/uefipaint.h"
+#endif
+
 #include <debug.h>
 DBG_DEFAULT_CHANNEL(UI);
 
@@ -45,6 +49,8 @@ BOOLEAN UiShowTime;             // Whether to draw the time
 BOOLEAN UiMenuBox;              // Whether to draw a box around the menu
 BOOLEAN UiCenterMenu;           // Whether to use a centered or left-aligned menu
 BOOLEAN UiUseSpecialEffects;    // Whether to use fade effects
+
+BOOLEAN UiQuiet = TRUE;         // Whether only a picture is shown while loading
 
 CHAR UiTitleBoxTitleText[260] = "Boot Menu";    // Title box's title text
 CHAR UiTimeText[260] = "[Time Remaining: %d]";
@@ -90,6 +96,62 @@ UIVTBL UiVtbl =
     NoUiDisplayMenu,
     NoUiDrawMenu,
 };
+
+/* From here on, text is shown */
+VOID
+UiShowText(VOID)
+{
+    if (!UiQuiet)
+        return;
+
+    UiQuiet = FALSE;
+    MachVideoClearScreen(ATTR(COLOR_GRAY, COLOR_BLACK));
+}
+
+/* The picture that is shown instead of texts. Percent is 0..10000. */
+static VOID
+UiDrawQuiet(
+    _In_ ULONG Percent)
+{
+#ifdef UEFIBOOT
+    UefiPaintPaw(Percent);
+#else
+    /* In text mode it's a thin line that fills up */
+    ULONG Width = 24, Left = (UiScreenWidth - Width) / 2, i;
+
+    if (Percent == 0)
+        MachVideoClearScreen(ATTR(COLOR_GRAY, COLOR_BLACK));
+
+    for (i = 0; i < Width; ++i)
+    {
+        MachVideoPutChar(0xC4,
+                         ATTR((i * 10000 < Percent * Width) ? COLOR_LIGHTCYAN : COLOR_DARKGRAY, COLOR_BLACK),
+                         Left + i,
+                         UiScreenHeight / 2);
+    }
+#endif
+}
+
+/* Called over and over while a key would still show the menu */
+VOID
+UiQuietWaiting(VOID)
+{
+#ifdef UEFIBOOT
+    UefiPaintHint(L"Press a key for more choices");
+    UefiPaintWaiting();
+#else
+    static const CHAR Hint[] = "Press a key for more choices";
+    ULONG i;
+
+    for (i = 0; Hint[i]; ++i)
+    {
+        MachVideoPutChar(Hint[i],
+                         ATTR(COLOR_DARKGRAY, COLOR_BLACK),
+                         (UiScreenWidth - sizeof(Hint) + 1) / 2 + i,
+                         UiScreenHeight - 3);
+    }
+#endif
+}
 
 BOOLEAN UiInitialize(BOOLEAN ShowUi)
 {
@@ -215,6 +277,21 @@ BOOLEAN UiInitialize(BOOLEAN ShowUi)
             default:
                 break;
             }
+        }
+    }
+
+    if (UiQuiet)
+    {
+        if ((SectionId != 0) &&
+            IniReadSettingByName(SectionId, "Quiet", SettingText, sizeof(SettingText)) &&
+            (_stricmp(SettingText, "No") == 0))
+        {
+            UiShowText();
+        }
+        else
+        {
+            UiUseSpecialEffects = FALSE;
+            UiDrawQuiet(0);
         }
     }
 
@@ -418,6 +495,11 @@ UiInitProgressBar(
     UiProgressBar.Show = TRUE;
 
     /* Initial drawing: set the "Loading..." text and the original position */
+    if (UiQuiet)
+    {
+        UiDrawQuiet(0);
+        return;
+    }
     UiVtbl.SetProgressBarText(ProgressText);
     UiVtbl.TickProgressBar(0);
 }
@@ -477,7 +559,10 @@ UiUpdateProgressBar(
     TotalProgress = UiProgressBar.State.Floor + (Percentage * UiProgressBar.State.Bias);
     // TotalProgress /= (100 * 100);
 
-    UiVtbl.TickProgressBar(TotalProgress);
+    if (UiQuiet)
+        UiDrawQuiet(TotalProgress);
+    else
+        UiVtbl.TickProgressBar(TotalProgress);
 }
 
 VOID
@@ -485,7 +570,7 @@ UiSetProgressBarText(
     _In_ PCSTR ProgressText)
 {
     /* Make sure the progress bar is enabled */
-    if (!UiProgressBar.Show)
+    if (!UiProgressBar.Show || UiQuiet)
         return;
 
     UiVtbl.SetProgressBarText(ProgressText);
@@ -655,6 +740,8 @@ UiResetForSOS(VOID)
     UiVtbl = MiniTuiVtbl;
     UiVtbl.Initialize();
 #endif
+    UiShowText();
+
     /* Disable the progress bar */
     UiProgressBar.Show = FALSE;
 }

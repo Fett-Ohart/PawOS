@@ -57,6 +57,8 @@ struct section
     const WCHAR *name;         /* section name */
     unsigned int nb_lines;     /* number of used lines */
     unsigned int alloc_lines;  /* total number of allocated lines in array below */
+    unsigned int subst_lines;  /* number of lines that subst_keys was worked out for */
+    BOOL         subst_keys;   /* is there a %string% in one of the keys? */
     struct line  lines[16];    /* lines information (grown dynamically, 16 is initial size) */
 };
 
@@ -318,10 +320,46 @@ static struct line *find_line_len( const struct inf_file *file, int section_inde
 }
 
 
+static unsigned int PARSER_string_substW( const struct inf_file *file, const WCHAR *text,
+                                          WCHAR *buffer, unsigned int size );
+
+/* compare the key of a line, which may contain %strings% like every other field */
+static BOOL key_matches( const struct inf_file *file, const struct line *line, const WCHAR *name )
+{
+    WCHAR buffer[MAX_STRING_LEN + 1];
+    const WCHAR *key;
+
+    if (line->key_field == -1) return FALSE;
+    key = file->fields[line->key_field].text;
+    if (!strcmpiW( name, key )) return TRUE;
+    if (!strchrW( key, '%' )) return FALSE;
+    PARSER_string_substW( file, key, buffer, ARRAYSIZE(buffer) );
+    return !strcmpiW( name, buffer );
+}
+
+
 /* find a line by name */
 static struct line *find_line( struct inf_file *file, int section_index, const WCHAR *name )
 {
-    return find_line_len( file, section_index, name, strlenW(name) );
+    struct section *section;
+    struct line *line = find_line_len( file, section_index, name, strlenW(name) );
+    unsigned int i;
+
+    if (line || section_index < 0 || section_index >= file->nb_sections) return line;
+
+    /* maybe one of the keys is a %string% */
+    section = file->sections[section_index];
+    for (i = section->subst_lines; i < section->nb_lines; i++)
+    {
+        line = &section->lines[i];
+        if (line->key_field != -1 && strchrW( file->fields[line->key_field].text, '%' ))
+            section->subst_keys = TRUE;
+    }
+    section->subst_lines = i;
+    if (!section->subst_keys) return NULL;
+    for (i = 0, line = section->lines; i < section->nb_lines; i++, line++)
+        if (key_matches( file, line, name )) return line;
+    return NULL;
 }
 
 
@@ -339,6 +377,8 @@ static int add_section( struct inf_file *file, const WCHAR *name )
     section->name        = name;
     section->nb_lines    = 0;
     section->alloc_lines = sizeof(section->lines)/sizeof(section->lines[0]);
+    section->subst_lines = 0;
+    section->subst_keys  = FALSE;
     if (file->nb_sections * 2 >= file->section_hash_size) grow_section_hash( file );
     file->sections[file->nb_sections] = section;
     if (file->section_hash_size) hash_section( file, file->nb_sections );
@@ -1891,8 +1931,7 @@ BOOL WINAPI SetupFindNextMatchLineW( PINFCONTEXT context_in, PCWSTR key,
 
     for (line = &section->lines[i]; i < section->nb_lines; i++, line++)
     {
-        if (line->key_field == -1) continue;
-        if (!strcmpiW( key, file->fields[line->key_field].text ))
+        if (key_matches( file, line, key ))
         {
             if (context_out != context_in) *context_out = *context_in;
             context_out->Line = i;
@@ -1912,8 +1951,7 @@ BOOL WINAPI SetupFindNextMatchLineW( PINFCONTEXT context_in, PCWSTR key,
         section = file->sections[section_index];
         for (i = 0, line = section->lines; i < section->nb_lines; i++, line++)
         {
-            if (line->key_field == -1) continue;
-            if (!strcmpiW( key, file->fields[line->key_field].text ))
+            if (key_matches( file, line, key ))
             {
                 context_out->Inf        = context_in->Inf;
                 context_out->CurrentInf = file;

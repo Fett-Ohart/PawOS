@@ -112,12 +112,13 @@ i386PrintExceptionText(ULONG TrapIndex, PKTRAP_FRAME TrapFrame, PKSPECIAL_REGIST
     PUCHAR InstructionPointer;
 
     MachVideoHideShowTextCursor(FALSE);
+    UiQuiet = FALSE;
     MachVideoClearScreen(SCREEN_ATTR);
     i386_ScreenPosX = 0;
     i386_ScreenPosY = 0;
 
     PrintText("FreeLdr " KERNEL_VERSION_STR " " KERNEL_VERSION_BUILD_STR "\n"
-              "Report this error on the ReactOS Bug Tracker: https://jira.reactos.org\n\n"
+              "Report this error to PawOS: https://github.com/Fett-Ohart/PawOS/issues\n\n"
               "0x%02lx: Exception %02X: %s\n\n",
               TrapIndex,
               TrapIndex,
@@ -209,6 +210,7 @@ FrLdrBugCheckWithMessage(
     va_list argptr;
 
     MachVideoHideShowTextCursor(FALSE);
+    UiQuiet = FALSE;
     MachVideoClearScreen(SCREEN_ATTR);
     i386_ScreenPosX = 0;
     i386_ScreenPosY = 0;
@@ -240,6 +242,7 @@ FrLdrBugCheckEx(
     ULONG Line)
 {
     MachVideoHideShowTextCursor(FALSE);
+    UiQuiet = FALSE;
     MachVideoClearScreen(SCREEN_ATTR);
     i386_ScreenPosX = 0;
     i386_ScreenPosY = 0;

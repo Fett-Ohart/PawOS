@@ -49,14 +49,19 @@ EnumerateRunningServices(VOID)
         goto done;
     }
     dwError = GetLastError();
-    if (dwError != ERROR_INSUFFICIENT_BUFFER)
+    if (dwError != ERROR_MORE_DATA && dwError != ERROR_INSUFFICIENT_BUFFER)
         goto done;
 
     if (dwBufferSize != 0)
     {
         lpServiceBuffer = HeapAlloc(GetProcessHeap(), 0, dwBufferSize);
-        if (lpServiceBuffer != NULL)
+        if (lpServiceBuffer == NULL)
         {
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
+        }
+        else
+        {
+            dwResumeHandle = 0;
             if (EnumServicesStatusW(hManager,
                                     SERVICE_WIN32,
                                     SERVICE_ACTIVE,
@@ -72,6 +77,11 @@ EnumerateRunningServices(VOID)
                 {
                     ConPrintf(StdOut, L"  %s\n", lpServiceBuffer[i].lpDisplayName);
                 }
+                dwError = ERROR_SUCCESS;
+            }
+            else
+            {
+                dwError = GetLastError();
             }
 
             HeapFree(GetProcessHeap(), 0, lpServiceBuffer);

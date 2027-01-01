@@ -36,7 +36,8 @@ Bluetooth on the same chips is a separate driver.
 
 The firmware comes from linux-firmware and stays out of this repository. It belongs in `system32\drivers\firmware`, with Linux's names
 (`iwlwifi-cc-a0-77.ucode`, `rtw89\...`, `mediatek\...`, `ath10k\...`). The log names every file a driver missed.
-`tools/wifi-firmware.py` gathers it, with the licences.
+`tools/wifi-firmware.py` gathers it, with the licences. The extras box in Setup gets it for people: `media/pawos/EXTRAS.md`.
+Only `regulatory.db`, which channels are allowed in which country, comes with PawOS: its licence (ISC) lets everybody pass it on.
 
 ## Dependable before fast
 

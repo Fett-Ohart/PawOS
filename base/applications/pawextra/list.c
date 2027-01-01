@@ -28,39 +28,86 @@ static PSTR LoadText(UINT Id)
     return Text;
 }
 
+#define DEVICES_ROOM (1 << 18)
+
+/* Ids: one after the other, a 0 behind each and another one at the end */
+static VOID AddIds(PWSTR All, SIZE_T *Length, PCWSTR Ids)
+{
+    for (; *Ids; Ids += wcslen(Ids) + 1)
+    {
+        SIZE_T Part = wcslen(Ids);
+
+        if (*Length + Part + 2 > DEVICES_ROOM)
+            break;
+        memcpy(All + *Length, Ids, Part * sizeof(WCHAR));
+        *Length += Part;
+        All[(*Length)++] = L'\n';
+    }
+}
+
+/*
+ * When Setup asks with "/stick", the service that knows the devices isn't running yet. The kernel has written down what it
+ * found: Enum\bus\device\instance. What was unplugged long ago can't be there in a new PawOS.
+ */
+static VOID LoadFromRegistry(HKEY Parent, UINT Depth, PWSTR All, SIZE_T *Length)
+{
+    static const PCWSTR Values[] = { L"HardwareID", L"CompatibleIDs" };
+    WCHAR Name[256], Ids[2048];
+    DWORD i, k, Size;
+    HKEY Key;
+
+    for (i = 0; Size = _countof(Name), RegEnumKeyExW(Parent, i, Name, &Size, NULL, NULL, NULL, NULL) == ERROR_SUCCESS; i++)
+    {
+        if (RegOpenKeyExW(Parent, Name, 0, KEY_READ, &Key) != ERROR_SUCCESS)
+            continue;
+        if (Depth < 2)
+        {
+            LoadFromRegistry(Key, Depth + 1, All, Length);
+        }
+        else
+        {
+            for (k = 0; k < _countof(Values); k++)
+            {
+                ZeroMemory(Ids, sizeof(Ids));
+                Size = sizeof(Ids) - 2 * sizeof(WCHAR);
+                if (RegQueryValueExW(Key, Values[k], NULL, NULL, (PBYTE)Ids, &Size) == ERROR_SUCCESS)
+                    AddIds(All, Length, Ids);
+            }
+        }
+        RegCloseKey(Key);
+    }
+}
+
 /* All hardware ids and compatible ids of what is plugged in, one after the other, in capitals */
 static PWSTR LoadDevices(VOID)
 {
     HDEVINFO Set = SetupDiGetClassDevsW(NULL, NULL, NULL, DIGCF_ALLCLASSES | DIGCF_PRESENT);
     SP_DEVINFO_DATA Device = { sizeof(Device) };
     static const DWORD Kinds[] = { SPDRP_HARDWAREID, SPDRP_COMPATIBLEIDS };
-    SIZE_T Length = 0, Room = 1 << 18;
-    PWSTR All = calloc(Room, sizeof(WCHAR));
+    SIZE_T Length = 0;
+    PWSTR All = calloc(DEVICES_ROOM, sizeof(WCHAR));
     WCHAR Ids[2048];
     DWORD i, k;
+    HKEY Key;
 
-    if (Set == INVALID_HANDLE_VALUE || !All)
-        return All;
-    for (i = 0; SetupDiEnumDeviceInfo(Set, i / 2, &Device); i++)
+    for (i = 0; All && Set != INVALID_HANDLE_VALUE && SetupDiEnumDeviceInfo(Set, i / 2, &Device); i++)
     {
-        PWSTR Id;
-
         k = i % 2;
         ZeroMemory(Ids, sizeof(Ids));
         if (!SetupDiGetDeviceRegistryPropertyW(Set, &Device, Kinds[k], NULL, (PBYTE)Ids,
                                                sizeof(Ids) - 2 * sizeof(WCHAR), NULL))
             continue;
-        for (Id = Ids; *Id; Id += wcslen(Id) + 1)
-        {
-            SIZE_T Part = wcslen(Id);
-            if (Length + Part + 2 > Room)
-                break;
-            memcpy(All + Length, Id, Part * sizeof(WCHAR));
-            Length += Part;
-            All[Length++] = L'\n';
-        }
+        AddIds(All, &Length, Ids);
     }
-    SetupDiDestroyDeviceInfoList(Set);
+    if (Set != INVALID_HANDLE_VALUE)
+        SetupDiDestroyDeviceInfoList(Set);
+    if (!All)
+        return NULL;
+    if (!Length && RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum", 0, KEY_READ, &Key) == ERROR_SUCCESS)
+    {
+        LoadFromRegistry(Key, 0, All, &Length);
+        RegCloseKey(Key);
+    }
     CharUpperW(All);
     return All;
 }

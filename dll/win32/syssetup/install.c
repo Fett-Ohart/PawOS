@@ -107,6 +107,9 @@ CreateLiveTempRamDisk(VOID)
     NTSTATUS Status;
     DWORD Attempts;
     const WCHAR TempPath[] = L"R:\\Temp";
+    const ULONGLONG OneMegabyte = 1024 * 1024;
+    MEMORYSTATUSEX Memory;
+    ULONGLONG Size;
 
     RtlInitUnicodeString(&DeviceName, L"\\Device\\Ramdisk");
     InitializeObjectAttributes(&ObjectAttributes, &DeviceName,
@@ -125,12 +128,24 @@ CreateLiveTempRamDisk(VOID)
     Input.Version = sizeof(Input);
     Input.DiskGuid = TempDiskGuid;
     Input.DiskType = RAMDISK_VOLATILE_DISK;
-    /* Writable workspace for LiveCD applications and profiles. */
-    Input.DiskLength.QuadPart = 32 * 1024 * 1024;
     Input.DriveLetter = L'R';
-    Status = NtDeviceIoControlFile(hRamdisk, NULL, NULL, NULL, &IoStatus,
-                                   FSCTL_CREATE_RAM_DISK,
-                                   &Input, sizeof(Input), NULL, 0);
+
+    /* Writable workspace for LiveCD applications and profiles: an eighth of
+     * the memory, because big prints, downloads and printer drivers go there.
+     * It is one piece of nonpaged memory. If there is none that big, take less */
+    Memory.dwLength = sizeof(Memory);
+    Size = GlobalMemoryStatusEx(&Memory) ? Memory.ullTotalPhys / 8 : 0;
+    Size = min(max(Size, 32 * OneMegabyte), 512 * OneMegabyte) & ~(OneMegabyte - 1);
+    for (;;)
+    {
+        Input.DiskLength.QuadPart = Size;
+        Status = NtDeviceIoControlFile(hRamdisk, NULL, NULL, NULL, &IoStatus,
+                                       FSCTL_CREATE_RAM_DISK,
+                                       &Input, sizeof(Input), NULL, 0);
+        if (NT_SUCCESS(Status) || Size <= 32 * OneMegabyte)
+            break;
+        Size = max((Size / 2) & ~(OneMegabyte - 1), 32 * OneMegabyte);
+    }
     NtClose(hRamdisk);
     if (!NT_SUCCESS(Status))
     {
@@ -1272,6 +1287,32 @@ PreprocessUnattend(
         ProcessDetachedProgram(szPath);
 }
 
+/*
+ * Wi-Fi chips read their files when their driver starts, so what a stick has for them (the folder "PawOS Extras")
+ * must be there before the devices are installed. Without such a stick this ends at once.
+ * Asked again afterwards: only then does PawOS know what is plugged in with USB, chips and sticks. Those chips get their
+ * files at the restart that ends Setup.
+ */
+static VOID
+TakeWifiFilesFromStick(VOID)
+{
+    WCHAR Path[MAX_PATH], Command[] = L"pawextra.exe /stick";
+    STARTUPINFOW Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Process;
+
+    if (!GetSystemDirectoryW(Path, _countof(Path)) ||
+        FAILED(StringCchCatW(Path, _countof(Path), L"\\pawextra.exe")) ||
+        !CreateProcessW(Path, Command, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Process))
+    {
+        DPRINT1("Couldn't look for Wi-Fi files (error %lu)\n", GetLastError());
+        return;
+    }
+    /* A slow or broken stick must not hold up Setup */
+    WaitForSingleObject(Process.hProcess, 120000);
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+}
+
 static BOOL
 CommonInstall(IN BOOL WaitForPnp)
 {
@@ -2217,8 +2258,10 @@ InstallReactOS(VOID)
     CloseHandle(CreateThread(NULL, 0, HotkeyThread, NULL, 0, &dwHotkeyThreadId));
 
     PreprocessUnattend(TRUE);
+    TakeWifiFilesFromStick();
     if (!CommonInstall(TRUE))
         goto Quit;
+    TakeWifiFilesFromStick();
 
     /* Install the TCP/IP protocol driver */
     ret = InstallNetworkComponent(L"MS_TCPIP");

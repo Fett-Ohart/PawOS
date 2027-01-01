@@ -160,6 +160,8 @@ static BOOL parse_rundll(context_t * cx)
                 }
                 else
                 {
+                    BOOL bIsCommand = FALSE;
+
                     ptr = wcschr(flagsW, c);
                     if (ptr) {
                         index = ptr - flagsW;
@@ -170,6 +172,7 @@ static BOOL parse_rundll(context_t * cx)
                     {
                         cx->command = c;
                         cx->subcommand = '\0';
+                        bIsCommand = TRUE;
                         TRACE(" cmd: %s\n", debugstr_w(txtW));
                     }
 
@@ -180,9 +183,10 @@ static BOOL parse_rundll(context_t * cx)
 
                     c = get_next_wchar(cx, FALSE);
 
-                    /* Some commands use two wchar */
-                    if ((cx->command == 'd') || (cx->command == 'g') || (cx->command == 'i') ||
-                        (cx->command == 'S') || (cx->command == 'X') ){
+                    /* Some commands use two wchar. A flag after the command isn't the second one */
+                    if (bIsCommand && c &&
+                        ((cx->command == 'd') || (cx->command == 'g') || (cx->command == 'i') ||
+                         (cx->command == 'S') || (cx->command == 'X'))) {
                         cx->subcommand = c;
                         txtW[0] = c;
                         TRACE(" sub: %s\n", debugstr_w(txtW));
@@ -260,7 +264,12 @@ void WINAPI PrintUIEntryW(HWND hWnd, HINSTANCE hInst, LPCWSTR pCommand, DWORD nC
                 break;
 
             case 'i':
-                ShowAddPrinter(hWnd);
+                /* With an INF: "f" installs the printer, "a" only its driver. Setup programs do that */
+                if ((cx.subcommand == 'f' || cx.subcommand == 'a') && cx.options[OPT_F])
+                    InstallMakerDriver(hWnd, cx.options[OPT_F], cx.options[OPT_M],
+                                       cx.subcommand == 'a' ? L"-" : cx.options[OPT_R], cx.options[OPT_B], cx.flags[FLAG_Q]);
+                else
+                    ShowAddPrinter(hWnd);
                 break;
 
             case 'd':

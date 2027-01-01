@@ -44,6 +44,15 @@ extern BOOLEAN UiMenuBox;               // Whether to draw a box around the menu
 extern BOOLEAN UiCenterMenu;            // Whether to use a centered or left-aligned menu
 extern BOOLEAN UiUseSpecialEffects;     // Whether to use fade effects
 
+/*
+ * PawOS: show only a picture while loading, no text. Texts are still made, but don't get
+ * to the screen until UiShowText(): for a question, an error, or because of a key.
+ * "Quiet=No" in the [Display] section of freeldr.ini switches it off.
+ */
+extern BOOLEAN UiQuiet;
+VOID UiShowText(VOID);
+VOID UiQuietWaiting(VOID);
+
 extern CHAR UiTitleBoxTitleText[260];   // Title box's title text
 extern CHAR UiTimeText[260];
 

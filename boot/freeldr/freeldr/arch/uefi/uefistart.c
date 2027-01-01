@@ -18,6 +18,8 @@
  */
 
 #include <uefildr.h>
+#include "../vidfb.h"
+#include "uefipaint.h"
 
 extern EFI_SYSTEM_TABLE* GlobalSystemTable;
 extern EFI_HANDLE GlobalImageHandle;
@@ -107,6 +109,22 @@ static UINT8 PathBuffer[MAX_PATH_BYTES];
 static UINT8 Option[1024], OtherOption[2048];
 static UINT16 BootOrder[256];
 static UINT64 InfoBuffer[128];
+
+/*
+ * The question is painted at the screen's own size. Only if that doesn't work, it is the firmware's text.
+ * All places are for a 1920x1080 screen.
+ */
+static BOOLEAN Painted = FALSE;
+
+#define TITLE_Y         590
+#define FIRST_Y         672
+#define LINE_HEIGHT     56
+#define MANY_SYSTEMS    5       /* More than this, and there is no room for the big paw */
+#define COLOR_TITLE     0xF4F0FF
+#define COLOR_CHOSEN    0x8DF9E8
+#define COLOR_OTHERS    0xB9AEE6
+#define COLOR_HINT      0x9A8FC4
+#define COLOR_PROBLEM   0xFF8FBC
 
 #define NODE_LENGTH(Node)   ((Node)->Length[0] | ((Node)->Length[1] << 8))
 
@@ -526,6 +544,16 @@ RememberStart(
                                                     (wcslen(Name) + 1) * sizeof(CHAR16), (VOID*)Name);
 }
 
+/* From the title on, or all of it */
+static
+VOID
+EraseQuestion(VOID)
+{
+    ULONG Top = (SystemCount > MANY_SYSTEMS) ? 0 : UefiPaintY(TITLE_Y - 50);
+
+    UefiPaintErase(Top, MAXLONG);
+}
+
 /* Start another boot loader. Comes back only if that didn't work. */
 static
 VOID
@@ -536,13 +564,27 @@ StartSystem(
     EFI_DEVICE_PATH_PROTOCOL* Path = GetPath(System->Device);
     EFI_DEVICE_PATH_PROTOCOL* Partition;
     EFI_HANDLE Image = NULL;
+    CHAR16 Text[MAX_NAME + 16];
     UINTN Size, OrderSize;
     ULONG Index;
 
     /* One of the names is "Start PawOS from the drive" */
-    Print((System->Name[0] == L'S' && System->Name[4] == L't' && System->Name[5] == L' ') ? L"\r\n   " : L"\r\n   Starting ");
-    Print(System->Name);
-    Print(L"...\r\n");
+    Text[0] = 0;
+    if (!(System->Name[0] == L'S' && System->Name[4] == L't' && System->Name[5] == L' '))
+        Append(Text, RTL_NUMBER_OF(Text), L"Starting ");
+    Append(Text, RTL_NUMBER_OF(Text), System->Name);
+    Append(Text, RTL_NUMBER_OF(Text), L"...");
+    if (Painted)
+    {
+        EraseQuestion();
+        UefiPaintCentered(UefiPaintY(TITLE_Y), UefiPaintSize(32), COLOR_OTHERS, Text);
+    }
+    else
+    {
+        Print(L"\r\n   ");
+        Print(Text);
+        Print(L"\r\n");
+    }
 
     Partition = FindNode(Path, MEDIA_DEVICE_PATH, MEDIA_HARDDRIVE_DP, &Size);
 
@@ -570,7 +612,15 @@ StartSystem(
         }
     }
 
-    PrintColored(EFI_LIGHTMAGENTA, L"   It could not be started.\r\n");
+    if (Painted)
+    {
+        EraseQuestion();
+        UefiPaintCentered(UefiPaintY(TITLE_Y), UefiPaintSize(32), COLOR_PROBLEM, L"It could not be started.");
+    }
+    else
+    {
+        PrintColored(EFI_LIGHTMAGENTA, L"   It could not be started.\r\n");
+    }
     Boot->Stall(3000000);
 }
 
@@ -617,6 +667,75 @@ IsUsbPartition(
             FindNode(Path, MESSAGING_DEVICE_PATH, MSG_USB_WWID_DP, NULL));
 }
 
+/* The line under the question. Seconds is 0 when nothing starts by itself. */
+static
+VOID
+PaintHint(
+    _In_ ULONG Seconds)
+{
+    ULONG Up = (SystemCount > MANY_SYSTEMS) ? 300 : 0;
+    ULONG Y = UefiPaintY(FIRST_Y + SystemCount * LINE_HEIGHT + 24 - Up);
+    CHAR16 Text[96] = L"Arrow keys and Enter, or press a number.";
+    CHAR16 Digits[] = L"10";
+
+    if (Seconds)
+    {
+        Append(Text, RTL_NUMBER_OF(Text), L" Starts by itself in ");
+        if (Seconds < 10)
+        {
+            Digits[0] = L'0' + (CHAR16)Seconds;
+            Digits[1] = 0;
+        }
+        Append(Text, RTL_NUMBER_OF(Text), Digits);
+        Append(Text, RTL_NUMBER_OF(Text), (Seconds == 1) ? L" second." : L" seconds.");
+    }
+    UefiPaintErase(Y - UefiPaintSize(20), UefiPaintSize(40));
+    UefiPaintCentered(Y, UefiPaintSize(25), COLOR_OTHERS, Text);
+}
+
+static
+VOID
+PaintMenu(
+    _In_ ULONG Selected,
+    _In_ BOOLEAN FromMedium,
+    _In_ BOOLEAN All)
+{
+    static ULONG Before;
+    CHAR16 Number[] = L"1";
+    ULONG Up = (SystemCount > MANY_SYSTEMS) ? 300 : 0;
+    ULONG Width = 0, Left, Center, Depth, Y, i;
+
+    for (i = 0; i < SystemCount; ++i)
+        Width = max(Width, UefiPaintText(0, 0, UefiPaintSize(32), 0, Systems[i].Name));
+    Width += UefiPaintSize(44);
+    VidFbGetDisplaySize(&Center, &Y, &Depth);
+    Center /= 2;
+    Left = Center - min(Width / 2, Center - UefiPaintSize(60));
+
+    if (All)
+    {
+        EraseQuestion();
+        if (!Up)
+            UefiPaintPaw(0);
+        UefiPaintCentered(UefiPaintY(TITLE_Y - Up), UefiPaintSize(44), COLOR_TITLE,
+                          FromMedium ? L"PawOS is installed already" : L"What should this PC start?");
+    }
+    for (i = 0; i < SystemCount; ++i)
+    {
+        if (!All && i != Selected && i != Before)
+            continue;
+        Y = UefiPaintY(FIRST_Y + i * LINE_HEIGHT - Up);
+        Number[0] = L'1' + (CHAR16)i;
+        UefiPaintErase(Y - UefiPaintSize(LINE_HEIGHT / 2), UefiPaintSize(LINE_HEIGHT));
+        if (i == Selected)
+            UefiPaintMark(Left - UefiPaintSize(36), Y, UefiPaintSize(28), COLOR_CHOSEN);
+        UefiPaintText(Left, Y, UefiPaintSize(32), (i == Selected) ? COLOR_CHOSEN : COLOR_HINT, Number);
+        UefiPaintText(Left + UefiPaintSize(44), Y, UefiPaintSize(32),
+                      (i == Selected) ? COLOR_CHOSEN : COLOR_OTHERS, Systems[i].Name);
+    }
+    Before = Selected;
+}
+
 static
 VOID
 DrawMenu(
@@ -625,6 +744,12 @@ DrawMenu(
 {
     CHAR16 Number[] = L"  1  ";
     ULONG i;
+
+    if (Painted)
+    {
+        PaintMenu(Selected, FromMedium, FALSE);
+        return;
+    }
 
     GlobalSystemTable->ConOut->SetCursorPosition(GlobalSystemTable->ConOut, 0, 0);
     PrintColored(EFI_LIGHTCYAN, FromMedium ? L"\r\n   PawOS is installed already\r\n\r\n"
@@ -653,14 +778,21 @@ ChooseSystem(
 {
     EFI_SIMPLE_TEXT_INPUT_PROTOCOL* Keyboard = GlobalSystemTable->ConIn;
     CHAR16 Text[] = L"\r   Starts by itself in 10 seconds. ";
-    ULONG Tenths = WAIT_SECONDS * 10;
+    ULONG Waits = WAIT_SECONDS * 100; /* 1/100 second */
     BOOLEAN Counting = TRUE;
     EFI_INPUT_KEY Key;
 
-    GlobalSystemTable->ConOut->SetAttribute(GlobalSystemTable->ConOut, EFI_LIGHTGRAY);
-    GlobalSystemTable->ConOut->ClearScreen(GlobalSystemTable->ConOut);
-    GlobalSystemTable->ConOut->EnableCursor(GlobalSystemTable->ConOut, FALSE);
-    DrawMenu(Selected, FromMedium);
+    if (Painted)
+    {
+        PaintMenu(Selected, FromMedium, TRUE);
+    }
+    else
+    {
+        GlobalSystemTable->ConOut->SetAttribute(GlobalSystemTable->ConOut, EFI_LIGHTGRAY);
+        GlobalSystemTable->ConOut->ClearScreen(GlobalSystemTable->ConOut);
+        GlobalSystemTable->ConOut->EnableCursor(GlobalSystemTable->ConOut, FALSE);
+        DrawMenu(Selected, FromMedium);
+    }
 
     /* Forget keys from before the question */
     while (!EFI_ERROR(Keyboard->ReadKeyStroke(Keyboard, &Key)))
@@ -668,13 +800,20 @@ ChooseSystem(
 
     for (;;)
     {
-        if (Counting && Tenths % 10 == 0)
+        if (Counting && Waits % 100 == 0)
         {
-            if (Tenths == 0)
+            if (Waits == 0)
                 return Selected;
-            Text[24] = (Tenths >= 100) ? L'1' : L' ';
-            Text[25] = L'0' + (CHAR16)((Tenths / 10) % 10);
-            Print(Text);
+            if (Painted)
+            {
+                PaintHint(Waits / 100);
+            }
+            else
+            {
+                Text[24] = (Waits >= 1000) ? L'1' : L' ';
+                Text[25] = L'0' + (CHAR16)((Waits / 100) % 10);
+                Print(Text);
+            }
         }
 
         if (!EFI_ERROR(Keyboard->ReadKeyStroke(Keyboard, &Key)))
@@ -692,15 +831,20 @@ ChooseSystem(
             if (Counting)
             {
                 Counting = FALSE;
-                Print(L"\r                                       ");
+                if (Painted)
+                    PaintHint(0);
+                else
+                    Print(L"\r                                       ");
             }
             DrawMenu(Selected, FromMedium);
             continue;
         }
 
-        GlobalSystemTable->BootServices->Stall(100000);
+        GlobalSystemTable->BootServices->Stall(10000);
+        if (Painted && SystemCount <= MANY_SYSTEMS)
+            UefiPaintWaiting();
         if (Counting)
-            --Tenths;
+            --Waits;
     }
 }
 
@@ -773,6 +917,8 @@ UefiChooseSystem(VOID)
     if (!Installed)
         AddSystem(OurImage->DeviceHandle, L"Use the install stick or disc", NULL, LOADER_PATH);
 
+    Painted = (UefiInitializeVideo() == EFI_SUCCESS) && UefiPaintOpenFont();
+
     for (;;)
     {
         /* Suggest what was started last time */
@@ -793,13 +939,20 @@ UefiChooseSystem(VOID)
         }
 
         Selected = ChooseSystem(Selected, !Installed);
-        Print(L"\r\n");
+        if (!Painted)
+            Print(L"\r\n");
 
         if (Systems[Selected].Device == OurImage->DeviceHandle)
         {
             UefiSystemChosen = Installed;
             if (Installed)
                 RememberStart(Systems[Selected].Name);
+            if (Painted)
+            {
+                /* The paw stays and fills up */
+                EraseQuestion();
+                UefiPaintCloseFont();
+            }
             return;
         }
 

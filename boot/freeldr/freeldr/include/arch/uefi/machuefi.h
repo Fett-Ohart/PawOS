@@ -21,7 +21,8 @@ EFI_STATUS
 UefiInitializeVideo(VOID);
 
 VOID
-UefiVideoSetBootMode(VOID);
+UefiVideoSetBootMode(
+    _In_ BOOLEAN HdBoot);
 
 BOOLEAN
 UefiVideoGetEdid(
