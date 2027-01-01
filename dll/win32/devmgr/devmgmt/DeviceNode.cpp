@@ -189,6 +189,13 @@ CDeviceNode::IsHidden()
     {
         if (m_Status & DN_NO_SHOW_IN_DM)
             return true;
+
+        // Something a driver once reported by itself, e.g. the old VGA card of Safe Mode.
+        // Without a hardware ID there's no driver to get for it, so don't bother anyone.
+        ULONG Size = 0;
+        if ((m_Status & DN_ROOT_ENUMERATED) && (m_Status & DN_HAS_PROBLEM) &&
+            CM_Get_DevNode_Registry_PropertyW(m_DevInst, CM_DRP_HARDWAREID, NULL, NULL, &Size, 0) == CR_NO_SUCH_VALUE)
+            return true;
     }
 
     if (IsEqualGUID(*GetClassGuid(), GUID_DEVCLASS_LEGACYDRIVER) ||

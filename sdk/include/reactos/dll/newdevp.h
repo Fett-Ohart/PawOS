@@ -37,6 +37,14 @@ InstallDevInstEx(
     OUT LPDWORD lpReboot,
     IN DWORD Unknown);
 
+/* PawOS: looks for new devices, and installs what there is for each one without a driver */
+BOOL WINAPI
+PawInstallMissingDrivers(
+    IN HWND hwndParent OPTIONAL,
+    OUT PDWORD Found,
+    OUT PDWORD Missing,
+    OUT PBOOL NeedReboot);
+
 #ifdef __cplusplus
 }
 #endif

@@ -74,3 +74,10 @@ misses ("Missing import"), so one try tells the whole story.
 - `dll/win32/newdev/package.c`: what installers call to put a package in or take it out.
 
 No maker's driver may be put into this repository, and none gets taken apart.
+- `dll/win32/newdev/missing.c`: `PawInstallMissingDrivers`, behind "Scan for hardware changes" in Device Manager and
+  `pnputil /scan-devices`. Every device without a driver gets another try, also those given up on before, and the
+  answer says how many got one.
+- `media/inf/chipset.inf`: names for parts of the PC that need no driver (temperature sensors, management engine,
+  serial buses and the like). Its entries fit worse than any maker's, so a maker's driver always wins. The names of
+  PCI parts come from the PCI ID list (pci-ids.ucw.cz).
+- `dll/win32/wbemprox`, `MSSMBios_RawSMBiosTables`: HP's setup programs read the board's number there.

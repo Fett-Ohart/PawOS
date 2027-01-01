@@ -30,6 +30,7 @@ CDevicePanes::CDevicePanes() :
     m_hTopIcon(NULL),
     m_hIcon(NULL),
     m_Loading(true),
+    m_LoadingText(IDS_PAW_LOOKING),
     m_Rows(0)
 {
     ZeroMemory(&m_Ui, sizeof(m_Ui));
@@ -136,6 +137,15 @@ CDevicePanes::PlaceButtons()
 void
 CDevicePanes::Loading()
 {
+    Loading(IDS_PAW_LOOKING);
+}
+
+void
+CDevicePanes::Loading(_In_ UINT Name)
+{
+    // A device that comes while we look for drivers doesn't change what we're doing
+    if (!m_Loading || Name != IDS_PAW_LOOKING)
+        m_LoadingText = Name;
     m_Loading = true;
     // The devices are thrown away in the meantime
     m_Summary.First = NULL;
@@ -281,7 +291,7 @@ CDevicePanes::PaintTop(_In_ HDC hdc, _In_ const RECT &Client)
 
     if (m_Loading)
     {
-        Title = Text(IDS_PAW_LOOKING);
+        Title = Text(m_LoadingText);
     }
     else if (!Attention)
     {
@@ -294,8 +304,26 @@ CDevicePanes::PaintTop(_In_ HDC hdc, _In_ const RECT &Client)
             Title = Text(IDS_PAW_ONEPROBLEM);
         else
             Title.Format(Text(IDS_PAW_PROBLEMS), Attention);
-        Line = Text(IDS_PAW_SHOWME);
+        Line = Text(m_Summary.NoDriver ? IDS_PAW_HOWTOGET : IDS_PAW_SHOWME);
     }
+
+    // Always say what came out of looking for drivers
+    if (!m_Loading && m_Summary.Scanned)
+    {
+        if (m_Summary.Found == 1)
+            Part = Text(IDS_PAW_FOUNDONE);
+        else if (m_Summary.Found)
+            Part.Format(Text(IDS_PAW_FOUND), m_Summary.Found);
+        else
+            Part = Text(IDS_PAW_FOUNDNONE);
+        Title = Part + L" " + Title;
+        // The scan is what they just did
+        if (m_Summary.NoDriver)
+            Line = Text(IDS_PAW_WEBSITE);
+    }
+    if (!m_Loading && m_Summary.Reboot)
+        Line = Text(IDS_PAW_RESTART);
+
     if (!m_Loading && m_Summary.Off)
     {
         Part.Format(Text(IDS_PAW_COUNTOFF), m_Summary.Off);

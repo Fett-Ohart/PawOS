@@ -28,6 +28,7 @@ struct RefreshThreadData
     CDeviceView *This;
     BOOL ScanForChanges;
     BOOL UpdateView;
+    BOOL InstallDrivers;
 };
 
 
@@ -46,6 +47,11 @@ CDeviceView::CDeviceView(
     m_hRefreshThread(NULL),
     m_RefreshDirty(false),
     m_DirtyScanForChanges(false),
+    m_DirtyInstall(false),
+    m_Scanned(false),
+    m_ScanReboot(false),
+    m_ScanFound(0),
+    m_ScanTime(0),
     m_NamedClasses(0)
 {
     ZeroMemory(&m_ImageListData, sizeof(SP_CLASSIMAGELIST_DATA));
@@ -301,7 +307,8 @@ void
 CDeviceView::Refresh(
     _In_ ViewType Type,
     _In_ bool ScanForChanges,
-    _In_ bool UpdateView
+    _In_ bool UpdateView,
+    _In_ bool InstallDrivers
     )
 {
     // Enum devices on a separate thread to keep the gui responsive
@@ -313,6 +320,7 @@ CDeviceView::Refresh(
     {
         m_RefreshDirty = true;
         m_DirtyScanForChanges |= ScanForChanges;
+        m_DirtyInstall |= InstallDrivers;
         return;
     }
 
@@ -321,6 +329,7 @@ CDeviceView::Refresh(
     ThreadData->This = this;
     ThreadData->ScanForChanges = ScanForChanges;
     ThreadData->UpdateView = UpdateView;
+    ThreadData->InstallDrivers = InstallDrivers;
 
     m_hRefreshThread = (HANDLE)_beginthreadex(NULL,
                                               0,
@@ -348,6 +357,7 @@ CDeviceView::OnAction(
         case IDM_SCAN_HARDWARE:
         {
             Refresh(GetCurrentView(),
+                    true,
                     true,
                     true);
             break;
@@ -449,6 +459,12 @@ CDeviceView::GetSummary(
     POSITION Pos = m_DeviceNodeList.GetHeadPosition();
 
     ZeroMemory(&Summary, sizeof(Summary));
+
+    // Devices that come and go refresh us right after a scan, so keep saying for a while what came out
+    Summary.Scanned = m_Scanned && GetTickCount() - m_ScanTime < 60 * 1000;
+    Summary.Found = m_ScanFound;
+    Summary.Reboot = Summary.Scanned && m_ScanReboot;
+
     while (Pos != NULL)
     {
         CDeviceNode *Node = m_DeviceNodeList.GetNext(Pos);
@@ -465,8 +481,19 @@ CDeviceView::GetSummary(
         }
         else if (Node->HasProblem())
         {
-            if (CM_Get_DevNode_Status(&Status, &Problem, Node->GetDeviceInst(), 0) == CR_SUCCESS &&
-                (Problem == CM_PROB_NOT_CONFIGURED || Problem == CM_PROB_FAILED_INSTALL))
+            if (CM_Get_DevNode_Status(&Status, &Problem, Node->GetDeviceInst(), 0) != CR_SUCCESS)
+                Problem = 0;
+
+            // Nothing is wrong with a device that's unplugged
+            if (Problem == CM_PROB_PHANTOM)
+                continue;
+            // Its driver is fine, it just can't change while PawOS runs
+            if (Problem == CM_PROB_NEED_RESTART)
+            {
+                Summary.Reboot = true;
+                continue;
+            }
+            if (Problem == CM_PROB_NOT_CONFIGURED || Problem == CM_PROB_FAILED_INSTALL)
                 Summary.NoDriver++;
             else
                 Summary.Broken++;
@@ -542,6 +569,21 @@ unsigned int __stdcall CDeviceView::RefreshThread(void *Param)
     // Empty the treeview
     This->EmptyDeviceView();
 
+    // The user asked us to look again: devices that were given up on get another try, too
+    if (ThreadData->InstallDrivers)
+    {
+        DWORD Found, Missing;
+        BOOL Reboot;
+
+        if (PawInstallMissingDrivers(This->m_hMainWnd, &Found, &Missing, &Reboot))
+        {
+            This->m_Scanned = true;
+            This->m_ScanFound = Found;
+            This->m_ScanReboot = (Reboot != FALSE);
+            This->m_ScanTime = GetTickCount();
+        }
+    }
+
     // Refresh the devices only if requested
     if (ThreadData->ScanForChanges)
     {
@@ -586,7 +628,7 @@ unsigned int __stdcall CDeviceView::RefreshThread(void *Param)
 VOID
 CDeviceView::OnRefreshComplete()
 {
-    bool ScanForChanges;
+    bool ScanForChanges, InstallDrivers;
 
     if (m_hRefreshThread == NULL)
         return;
@@ -600,7 +642,9 @@ CDeviceView::OnRefreshComplete()
         ScanForChanges = m_DirtyScanForChanges;
         m_RefreshDirty = false;
         m_DirtyScanForChanges = false;
-        Refresh(m_ViewType, ScanForChanges, true);
+        InstallDrivers = m_DirtyInstall;
+        m_DirtyInstall = false;
+        Refresh(m_ViewType, ScanForChanges, true, InstallDrivers);
     }
 }
 

@@ -11,6 +11,7 @@
 #include <setupapi.h>
 #include <cfgmgr32.h>
 #include <newdev.h>
+#include <dll/newdevp.h>
 #include <stdio.h>
 #include <strsafe.h>
 
@@ -292,17 +293,18 @@ EnumDevices(BOOL OnlyProblems)
 static int
 ScanDevices(void)
 {
-    DEVINST Root;
-    CONFIGRET Result = CM_Locate_DevNodeW(&Root, NULL, CM_LOCATE_DEVNODE_NORMAL);
+    DWORD Found, Missing;
+    BOOL Reboot;
 
-    if (Result == CR_SUCCESS)
-        Result = CM_Reenumerate_DevNode(Root, 0);
-    if (Result != CR_SUCCESS)
+    if (!PawInstallMissingDrivers(NULL, &Found, &Missing, &Reboot))
     {
-        wprintf(L"Looking for new devices didn't work (%lu).\n", Result);
+        wprintf(L"Looking for new devices didn't work (%lu).\n", GetLastError());
         return ERROR_GEN_FAILURE;
     }
     wprintf(L"Looked for new devices.\n");
+    wprintf(L"Found drivers for %lu devices. %lu still need one.\n", Found, Missing);
+    if (Reboot)
+        wprintf(L"Restart the PC to finish.\n");
     return ERROR_SUCCESS;
 }
 

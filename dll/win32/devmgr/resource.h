@@ -243,6 +243,15 @@
 #define IDS_PAW_TURNON      0x1013
 #define IDS_PAW_PROPERTIES  0x1014
 
+/* Scan for hardware changes: what it does and what came out */
+#define IDS_PAW_SEARCHING   0x1020
+#define IDS_PAW_HOWTOGET    0x1021
+#define IDS_PAW_WEBSITE     0x1022
+#define IDS_PAW_FOUNDNONE   0x1023
+#define IDS_PAW_FOUNDONE    0x1024
+#define IDS_PAW_FOUND       0x1025
+#define IDS_PAW_RESTART     0x1026
+
 #define IDM_PAW_SHOWPROBLEM 0x1100
 
 #define IDD_HARDWARE        0x400

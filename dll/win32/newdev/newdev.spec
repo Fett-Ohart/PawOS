@@ -18,3 +18,4 @@
 @ stdcall DiUninstallDevice(ptr ptr ptr long ptr)
 @ stdcall DiUninstallDriverA(ptr str long ptr)
 @ stdcall DiUninstallDriverW(ptr wstr long ptr)
+@ stdcall PawInstallMissingDrivers(ptr ptr ptr ptr)
