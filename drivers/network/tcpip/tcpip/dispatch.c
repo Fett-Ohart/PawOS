@@ -10,6 +10,7 @@
  */
 
 #include "precomp.h"
+#include <firewall.h>
 
 #include <datagram.h>
 #include <pseh/pseh2.h>
@@ -1816,6 +1817,7 @@ NTSTATUS DispTdiSetIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
     NTSTATUS Status = STATUS_DEVICE_DOES_NOT_EXIST;
     PIP_SET_ADDRESS IpAddrChange =
         (PIP_SET_ADDRESS)Irp->AssociatedIrp.SystemBuffer;
+    ULONG OldAddress;
     IF_LIST_ITER(IF);
 
     TI_DbgPrint(MID_TRACE,("Setting IP Address for adapter %d\n",
@@ -1833,6 +1835,7 @@ NTSTATUS DispTdiSetIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
                 break;
             }
 
+            OldAddress = IF->Unicast.Address.IPv4Address;
             IPRemoveInterfaceRoute( IF );
 
             IF->Unicast.Type = IP_ADDRESS_V4;
@@ -1850,6 +1853,10 @@ NTSTATUS DispTdiSetIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
                                    IF->Unicast.Address.IPv4Address));
             TI_DbgPrint(MID_TRACE,("New Netmask        : %x\n",
                                    IF->Netmask.Address.IPv4Address));
+
+            /* The new one too: the netmask may be a different one now */
+            FwAddressGone( OldAddress );
+            FwAddressGone( IF->Unicast.Address.IPv4Address );
 
             IPAddInterfaceRoute( IF );
 
@@ -1871,10 +1878,12 @@ NTSTATUS DispTdiSetIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
 NTSTATUS DispTdiDeleteIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
     NTSTATUS Status = STATUS_UNSUCCESSFUL;
     PULONG NteIndex = Irp->AssociatedIrp.SystemBuffer;
+    ULONG OldAddress;
     IF_LIST_ITER(IF);
 
     ForEachInterface(IF) {
         if( IF->Index == *NteIndex ) {
+            OldAddress = IF->Unicast.Address.IPv4Address;
             IPRemoveInterfaceRoute( IF );
             IF->Unicast.Type = IP_ADDRESS_V4;
             IF->Unicast.Address.IPv4Address = 0;
@@ -1885,6 +1894,7 @@ NTSTATUS DispTdiDeleteIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
             IF->Broadcast.Type = IP_ADDRESS_V4;
             IF->Broadcast.Address.IPv4Address = 0;
 
+            FwAddressGone( OldAddress );
             Status = STATUS_SUCCESS;
         }
     } EndFor(IF);

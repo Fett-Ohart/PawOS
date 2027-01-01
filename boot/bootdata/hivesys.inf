@@ -1240,6 +1240,15 @@ HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np\NetworkProvider","DeviceName",0x0
 HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np\NetworkProvider","Name",0x00000000,"Microsoft Windows Network"
 HKLM,"SYSTEM\CurrentControlSet\Services\Smb2Np\NetworkProvider","ProviderPath",0x00020000,"%SystemRoot%\system32\smb2np.dll"
 
+; Folder Sharing, starts when somebody shares a folder
+HKLM,"SYSTEM\CurrentControlSet\Services\pawshare","Type",0x00010001,0x00000010
+HKLM,"SYSTEM\CurrentControlSet\Services\pawshare","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\pawshare","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\pawshare","DisplayName",0x00000000,"Folder Sharing"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawshare","Description",0x00000000,"Lets other computers in your home open the folders you share. Runs only while a folder is shared."
+HKLM,"SYSTEM\CurrentControlSet\Services\pawshare","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\pawshare","ImagePath",0x00020000,"%SystemRoot%\system32\pawshare.exe"
+
 ; SMB2 usermode daemon (upcall endpoint for smb2rdr.sys)
 HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","Type",0x00010001,0x00000010
 HKLM,"SYSTEM\CurrentControlSet\Services\smb2d","Start",0x00010001,0x00000002

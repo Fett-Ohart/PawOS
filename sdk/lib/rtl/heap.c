@@ -71,14 +71,13 @@ RtlpFindLeastSetBit(ULONG Bits)
 /* Maximum size of a tail-filling pattern used for compare operation */
 UCHAR FillPattern[HEAP_ENTRY_SIZE] =
 {
-    HEAP_TAIL_FILL,
-    HEAP_TAIL_FILL,
-    HEAP_TAIL_FILL,
-    HEAP_TAIL_FILL,
-    HEAP_TAIL_FILL,
-    HEAP_TAIL_FILL,
-    HEAP_TAIL_FILL,
-    HEAP_TAIL_FILL
+    HEAP_TAIL_FILL, HEAP_TAIL_FILL, HEAP_TAIL_FILL, HEAP_TAIL_FILL,
+    HEAP_TAIL_FILL, HEAP_TAIL_FILL, HEAP_TAIL_FILL, HEAP_TAIL_FILL,
+#ifdef _WIN64
+    /* A heap entry is 16 bytes here, and the check compares a whole one */
+    HEAP_TAIL_FILL, HEAP_TAIL_FILL, HEAP_TAIL_FILL, HEAP_TAIL_FILL,
+    HEAP_TAIL_FILL, HEAP_TAIL_FILL, HEAP_TAIL_FILL, HEAP_TAIL_FILL,
+#endif
 };
 
 static

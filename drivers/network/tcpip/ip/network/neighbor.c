@@ -581,6 +581,32 @@ PNEIGHBOR_CACHE_ENTRY NBFindOrCreateNeighbor(
   return NCE;
 }
 
+/* Has this neighbor fewer than a handful of packets waiting for its address? */
+BOOLEAN NBMayWait(
+  PNEIGHBOR_CACHE_ENTRY NCE)
+{
+  PLIST_ENTRY Entry;
+  UINT HashValue, Count = 0;
+  KIRQL OldIrql;
+
+  HashValue  = *(PULONG)(&NCE->Address.Address);
+  HashValue ^= HashValue >> 16;
+  HashValue ^= HashValue >> 8;
+  HashValue ^= HashValue >> 4;
+  HashValue &= NB_HASHMASK;
+
+  TcpipAcquireSpinLock(&NeighborCache[HashValue].Lock, &OldIrql);
+  for (Entry = NCE->PacketQueue.Flink;
+       Entry != &NCE->PacketQueue && Count < 8;
+       Entry = Entry->Flink)
+  {
+      Count++;
+  }
+  TcpipReleaseSpinLock(&NeighborCache[HashValue].Lock, OldIrql);
+
+  return Count < 8;
+}
+
 BOOLEAN NBQueuePacket(
   PNEIGHBOR_CACHE_ENTRY NCE,
   PNDIS_PACKET NdisPacket,

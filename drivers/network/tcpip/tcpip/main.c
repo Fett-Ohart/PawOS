@@ -375,6 +375,12 @@ TiDispatchOpenClose(
         Status = TiCloseFileObject(DeviceObject, Irp);
         break;
 
+    /* Only the firewall has something to do here */
+    case IRP_MJ_CLEANUP:
+        Irp->IoStatus.Information = 0;
+        Status = STATUS_SUCCESS;
+        break;
+
      default:
         Status = STATUS_INVALID_DEVICE_REQUEST;
     }
@@ -1064,6 +1070,7 @@ DriverEntry(
     /* Initialize the driver object with this driver's entry points */
     DriverObject->MajorFunction[IRP_MJ_CREATE]  = TiDispatchOpenClose;
     DriverObject->MajorFunction[IRP_MJ_CLOSE]   = TiDispatchOpenClose;
+    DriverObject->MajorFunction[IRP_MJ_CLEANUP] = TiDispatchOpenClose;
     DriverObject->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL] = TiDispatchInternal;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = TiDispatch;
 

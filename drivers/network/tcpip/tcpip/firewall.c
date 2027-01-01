@@ -12,6 +12,8 @@
  * - FwCheckIncoming sees every complete datagram we receive, after its
  *   fragments were put together (IPDispatchProtocol), and lets it in if it
  *   belongs to such a conversation or if a rule says so.
+ * - A program can open a door for the home network only (sharing folders does).
+ *   It belongs to a handle, so it can't stay open by accident.
  * - Traffic inside this PC (the loopback interface) is never touched.
  *
  * The incoming side never creates conversations. Someone who floods us from
@@ -36,6 +38,7 @@
 #define FW_BUCKETS          4096        /* a power of two */
 #define FW_MAX_QUESTIONS    8
 #define FW_MAX_ASKED        64
+#define FW_MAX_DOORS        16
 
 #define FW_TCP_FIN          0x01
 #define FW_TCP_SYN          0x02
@@ -81,6 +84,16 @@ typedef struct _FW_QUESTION {
     UCHAR Protocol;
 } FW_QUESTION, *PFW_QUESTION;
 
+/* A program lets the home network in, see IOCTL_PAWFW_OPEN_HOME */
+typedef struct _FW_DOOR {
+    PFILE_OBJECT Owner;         /* the handle it lives with, NULL = free */
+    PFW_PROGRAM Program;
+    ULONG Address;              /* network byte order, as is the port */
+    ULONG Router;
+    USHORT LocalPort;
+    UCHAR Protocol;
+} FW_DOOR, *PFW_DOOR;
+
 static PDEVICE_OBJECT FwDeviceObject = NULL;
 static BOOLEAN FwReady = FALSE;
 static volatile LONG FwEnabled = TRUE;      /* on, unless the user turned it off */
@@ -103,6 +116,7 @@ static FW_QUESTION FwQuestions[FW_MAX_QUESTIONS];
 static ULONG FwQuestionCount = 0;
 static PFW_PROGRAM FwAsked[FW_MAX_ASKED];
 static ULONG FwAskedCount = 0;
+static FW_DOOR FwDoors[FW_MAX_DOORS];
 
 /* HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Firewall */
 static UNICODE_STRING FwKeyPath;
@@ -321,6 +335,78 @@ FwProgramAllows(
     return Allowed;
 }
 
+/* 10.x, 172.16-31.x, 192.168.x and 169.254.x. The netmask comes from the router,
+   and one that says 128.0.0.0 would make half the internet a neighbour. */
+static
+BOOLEAN
+FwIsPrivate(
+    ULONG Address)
+{
+    ULONG Host = DN2H(Address);
+
+    return (Host >> 24) == 10 || (Host >> 20) == 0xAC1 ||
+           (Host >> 16) == 0xC0A8 || (Host >> 16) == 0xA9FE;
+}
+
+/* Is this from a PC of our home network, and did the program ask for it? */
+static
+BOOLEAN
+FwDoorAllows(
+    PIP_INTERFACE Interface,
+    PIP_PACKET IPPacket,
+    UCHAR Protocol,
+    USHORT LocalPort)
+{
+    PIPv4_HEADER Header = IPPacket->Header;
+    ULONG Address = Interface->Unicast.Address.IPv4Address;
+    ULONG Netmask = Interface->Netmask.Address.IPv4Address;
+    ULONG Source = Header->SrcAddr;
+    AF_SEARCH Search;
+    PADDRESS_FILE AddrFile;
+    BOOLEAN Allowed = FALSE;
+    PFW_RULE Rule;
+    KIRQL OldIrql;
+    ULONG i;
+
+    /* To exactly us, from a neighbour: not the network's own two addresses,
+       and not from somebody who says to be us */
+    if (Address == 0 || Netmask == 0 || Header->DstAddr != Address ||
+        (Source & Netmask) != (Address & Netmask) || Source == Address ||
+        (Source & ~Netmask) == 0 || (Source | Netmask) == 0xFFFFFFFF ||
+        !FwIsPrivate(Source))
+    {
+        return FALSE;
+    }
+
+    for (AddrFile = AddrSearchFirst(&IPPacket->DstAddr, LocalPort, Protocol, &Search);
+         AddrFile != NULL;
+         AddrFile = AddrSearchNext(&Search))
+    {
+        if (AddrFile->Program != NULL)
+        {
+            KeAcquireSpinLock(&FwRuleLock, &OldIrql);
+            for (i = 0; i < FW_MAX_DOORS && !Allowed; i++)
+            {
+                PFW_DOOR Door = &FwDoors[i];
+
+                if (Door->Owner == NULL || Door->Address != Address ||
+                    Door->LocalPort != LocalPort || Door->Protocol != Protocol ||
+                    Door->Router == Source ||
+                    !FwSameProgram(Door->Program, AddrFile->Program))
+                {
+                    continue;
+                }
+                Rule = FwFindRule(AddrFile->Program);
+                Allowed = Rule == NULL || Rule->Action != PAWFW_BLOCK;
+            }
+            KeReleaseSpinLock(&FwRuleLock, OldIrql);
+        }
+        DereferenceObject(AddrFile);
+    }
+
+    return Allowed;
+}
+
 /* CONVERSATIONS **************************************************************/
 
 static
@@ -450,6 +536,141 @@ FwNewFlow(
     InsertHeadList(&FwAgeList, &Flow->AgeEntry);
     FwFlowCount++;
     return Flow;
+}
+
+/* DOORS FOR THE HOME NETWORK **************************************************/
+
+/* Closes the doors of one handle (or of all) for one address (0 = all), and
+   ends the conversations that came through them */
+static
+VOID
+FwCloseDoors(
+    PFILE_OBJECT Owner,
+    ULONG Address)
+{
+    FW_DOOR Door;
+    PLIST_ENTRY Entry, Next;
+    KIRQL OldIrql;
+    ULONG i;
+
+    for (i = 0; i < FW_MAX_DOORS; i++)
+    {
+        KeAcquireSpinLock(&FwRuleLock, &OldIrql);
+        Door = FwDoors[i];
+        if (Door.Owner != NULL &&
+            (Owner == NULL || Door.Owner == Owner) &&
+            (Address == 0 || Door.Address == Address))
+        {
+            RtlZeroMemory(&FwDoors[i], sizeof(FwDoors[i]));
+        }
+        else
+        {
+            Door.Owner = NULL;
+        }
+        KeReleaseSpinLock(&FwRuleLock, OldIrql);
+
+        if (Door.Owner == NULL)
+            continue;
+        FwReleaseProgram(Door.Program);
+
+        KeAcquireSpinLock(&FwFlowLock, &OldIrql);
+        for (Entry = FwAgeList.Flink; Entry != &FwAgeList; Entry = Next)
+        {
+            PFW_FLOW Flow = CONTAINING_RECORD(Entry, FW_FLOW, AgeEntry);
+
+            Next = Entry->Flink;
+            if (Flow->Protocol == Door.Protocol && Flow->LocalPort == Door.LocalPort &&
+                Flow->LocalAddress == Door.Address)
+            {
+                FwForget(Flow);
+            }
+        }
+        KeReleaseSpinLock(&FwFlowLock, OldIrql);
+    }
+}
+
+static
+NTSTATUS
+FwOpenDoor(
+    PFILE_OBJECT Owner,
+    const PAWFW_HOME_DOOR *Wish)
+{
+    IP_ADDRESS Address;
+    PIP_INTERFACE Interface;
+    PFW_PROGRAM Program;
+    NTSTATUS Status = STATUS_INSUFFICIENT_RESOURCES;
+    KIRQL OldIrql;
+    ULONG i;
+
+    if (Wish->LocalPort == 0 || Wish->Address == 0 ||
+        (Wish->Protocol != IPPROTO_TCP && Wish->Protocol != IPPROTO_UDP))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Program = FwGetCurrentProgram();
+    if (Program == NULL)
+        return STATUS_ACCESS_DENIED;
+
+    /* Asking again for the same door is fine: an address that comes back after a
+       renewal needs that, and the service can't know that it was away */
+    KeAcquireSpinLock(&FwRuleLock, &OldIrql);
+    for (i = 0; i < FW_MAX_DOORS; i++)
+    {
+        if (FwDoors[i].Owner == Owner &&
+            FwDoors[i].Address == Wish->Address &&
+            FwDoors[i].Router == Wish->Router &&
+            FwDoors[i].LocalPort == WH2N(Wish->LocalPort) &&
+            FwDoors[i].Protocol == (UCHAR)Wish->Protocol &&
+            FwSameProgram(FwDoors[i].Program, Program))
+        {
+            KeReleaseSpinLock(&FwRuleLock, OldIrql);
+            FwReleaseProgram(Program);
+            return STATUS_SUCCESS;
+        }
+    }
+    for (i = 0; i < FW_MAX_DOORS; i++)
+    {
+        if (FwDoors[i].Owner == NULL)
+        {
+            FwDoors[i].Program = Program;
+            FwDoors[i].Address = Wish->Address;
+            FwDoors[i].Router = Wish->Router;
+            FwDoors[i].LocalPort = WH2N(Wish->LocalPort);
+            FwDoors[i].Protocol = (UCHAR)Wish->Protocol;
+            FwDoors[i].Owner = Owner;
+            Status = STATUS_SUCCESS;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&FwRuleLock, OldIrql);
+
+    if (!NT_SUCCESS(Status))
+    {
+        FwReleaseProgram(Program);
+        return Status;
+    }
+
+    /* Looked up only now, so that an address which goes away in this moment
+       can't leave an open door behind */
+    AddrInitIPv4(&Address, Wish->Address);
+    Interface = AddrLocateInterface(&Address);
+    if (Interface == NULL || Interface == Loopback)
+    {
+        FwCloseDoors(Owner, Wish->Address);
+        return STATUS_INVALID_ADDRESS;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* Call it after the interface has let go of the address: a door that somebody
+   opens before that would stay */
+VOID
+FwAddressGone(
+    ULONG Address)
+{
+    if (Address != 0)
+        FwCloseDoors(NULL, Address);
 }
 
 /* THE TWO HOOKS **************************************************************/
@@ -754,11 +975,13 @@ FwCheckIncoming(
         if (RemotePort == WH2N(67) && LocalPort == WH2N(68))
             Allowed = TRUE;
         else
-            Allowed = FwProgramAllows(Interface, IPPacket, Protocol, LocalPort, TRUE);
+            Allowed = FwDoorAllows(Interface, IPPacket, Protocol, LocalPort) ||
+                      FwProgramAllows(Interface, IPPacket, Protocol, LocalPort, TRUE);
     }
     else if (Protocol == IPPROTO_TCP)
     {
-        Allowed = FwProgramAllows(Interface, IPPacket, Protocol, LocalPort,
+        Allowed = FwDoorAllows(Interface, IPPacket, Protocol, LocalPort) ||
+                  FwProgramAllows(Interface, IPPacket, Protocol, LocalPort,
                                   (Flags & (FW_TCP_SYN | FW_TCP_ACK | FW_TCP_RST)) == FW_TCP_SYN);
     }
 
@@ -1067,6 +1290,11 @@ FwDeviceControl(
                 return STATUS_INVALID_PARAMETER;
             return FwSetRule(Buffer);
 
+        case IOCTL_PAWFW_OPEN_HOME:
+            if (InputLength != sizeof(PAWFW_HOME_DOOR))
+                return STATUS_INVALID_PARAMETER;
+            return FwOpenDoor(IrpSp->FileObject, Buffer);
+
         case IOCTL_PAWFW_NEXT_QUESTION:
         {
             PPAWFW_QUESTION Out = Buffer;
@@ -1117,7 +1345,13 @@ FwDispatch(
     switch (IrpSp->MajorFunction)
     {
         case IRP_MJ_CREATE:
+            *Status = STATUS_SUCCESS;
+            break;
+
+        /* The last handle is gone, also when the program just ended */
+        case IRP_MJ_CLEANUP:
         case IRP_MJ_CLOSE:
+            FwCloseDoors(IrpSp->FileObject, 0);
             *Status = STATUS_SUCCESS;
             break;
 
@@ -1266,6 +1500,8 @@ FwShutdown(VOID)
         FwDeviceObject = NULL;
     }
 
+    if (FwFlows != NULL)
+        FwCloseDoors(NULL, 0);
     while (FwQuestionCount != 0)
         FwReleaseProgram(FwQuestions[--FwQuestionCount].Program);
     while (FwAskedCount != 0)
