@@ -13,6 +13,9 @@
 #include <advapi32.h>
 WINE_DEFAULT_DEBUG_CHANNEL(advapi);
 
+/* notify.c */
+VOID ScmpStopWatching(SC_HANDLE hService);
+
 NTSTATUS
 WINAPI
 SystemFunction004(
@@ -664,6 +667,8 @@ CloseServiceHandle(SC_HANDLE hSCObject)
         SetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }
+
+    ScmpStopWatching(hSCObject);
 
     RpcTryExcept
     {
