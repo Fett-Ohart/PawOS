@@ -186,6 +186,11 @@ typedef struct _CLOUD
 BOOL StartCloud(HWND hwnd, PCLOUD Cloud);
 VOID EndCloud(PCLOUD Cloud);
 
+/* stick.c ********************************************************************/
+
+/* From now on sticks and drives are looked at when they are plugged in. Doesn't wait. */
+VOID WatchSticks(VOID);
+
 /* window.c *******************************************************************/
 
 /* With CloudPath it opens at "Check this file with the cloud" */

@@ -595,6 +595,8 @@ GuardWatchW(HWND hwndParent, HINSTANCE hInst, LPWSTR pszCmdLine, int nCmdShow)
 
         hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName,
                                Words(IDS_CPLNAME, NULL, NULL), WS_POPUP, 0, 0, CARD_CX, 100, NULL, NULL, hApplet, NULL);
+        if (hwnd)
+            WatchSticks();
         while (hwnd && GetMessageW(&msg, NULL, 0, 0) > 0)
         {
             TranslateMessage(&msg);
