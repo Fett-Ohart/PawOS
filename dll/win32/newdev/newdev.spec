@@ -21,3 +21,4 @@
 @ stdcall CheckDriversW(ptr ptr wstr long)
 @ stdcall PawDriverState(wstr)
 @ stdcall PawUseDriver(wstr long ptr)
+@ stdcall PawInstallMissingDrivers(ptr ptr ptr ptr)

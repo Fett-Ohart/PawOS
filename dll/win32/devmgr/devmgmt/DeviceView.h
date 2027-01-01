@@ -35,6 +35,11 @@ class CDeviceView
     HANDLE m_hRefreshThread;
     bool m_RefreshDirty;
     bool m_DirtyScanForChanges;
+    bool m_DirtyInstall;
+    bool m_Scanned;             // the user had us look for drivers
+    bool m_ScanReboot;
+    DWORD m_ScanFound;
+    DWORD m_ScanTime;
     ULONG m_NamedClasses;
 
 public:
@@ -73,7 +78,8 @@ public:
     VOID Refresh(
         _In_ ViewType Type,
         _In_ bool ScanForChanges,
-        _In_ bool UpdateView
+        _In_ bool UpdateView,
+        _In_ bool InstallDrivers = false
         );
 
     VOID OnRefreshComplete();

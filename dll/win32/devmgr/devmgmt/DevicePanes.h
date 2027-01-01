@@ -8,6 +8,9 @@ struct DEVICE_SUMMARY
     int Broken;         // has a driver, but doesn't work
     int NoDriver;
     int Off;            // turned off by the user
+    bool Scanned;       // the user just had us look for drivers...
+    int Found;          // ...and that many devices got one
+    bool Reboot;        // something starts to work after a restart
     CDeviceNode *First; // the first one that needs attention
 };
 
@@ -30,6 +33,7 @@ class CDevicePanes
     HICON m_hTopIcon;
     HICON m_hIcon;
     bool m_Loading;
+    UINT m_LoadingText;
     DEVICE_SUMMARY m_Summary;
 
     CAtlStringW m_Name;
@@ -49,6 +53,7 @@ public:
     void Move(_In_ int y, _In_ int cx, _In_ int cy);
 
     void Loading();
+    void Loading(_In_ UINT Name);
     void Summary(_In_ const DEVICE_SUMMARY &Summary);
     void Show(_In_opt_ CNode *Node);
 

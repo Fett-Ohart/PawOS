@@ -419,7 +419,18 @@ static const struct column col_quickfixengineering[] =
 };
 static const struct column col_rawsmbiostables[] =
 {
+#ifdef __REACTOS__
+    { L"Active", CIM_BOOLEAN },
+    { L"DmiRevision", CIM_UINT8 },
+    { L"InstanceName", CIM_STRING|COL_FLAG_KEY },
+    { L"Size", CIM_UINT32 },
+    { L"SMBiosData", CIM_UINT8|CIM_FLAG_ARRAY|COL_FLAG_DYNAMIC },
+    { L"SmbiosMajorVersion", CIM_UINT8 },
+    { L"SmbiosMinorVersion", CIM_UINT8 },
+    { L"Used20CallingMethod", CIM_BOOLEAN },
+#else
     { L"SMBiosData", CIM_UINT8|CIM_FLAG_ARRAY },
+#endif
 };
 static const struct column col_service[] =
 {
@@ -945,7 +956,18 @@ struct record_quickfixengineering
 };
 struct record_rawsmbiostables
 {
+#ifdef __REACTOS__
+    int          active;
+    UINT8        dmirevision;
+    const WCHAR *instancename;
+    UINT32       size;
+    struct array *smbiosdata;
+    UINT8        majorversion;
+    UINT8        minorversion;
+    int          used20callingmethod;
+#else
     const struct array *smbiosdata;
+#endif
 };
 struct record_service
 {
@@ -1183,10 +1205,12 @@ static const struct record_physicalmedia data_physicalmedia[] =
     { L"WINEHDISK", L"\\\\.\\PHYSICALDRIVE0" }
 };
 
+#ifndef __REACTOS__
 static const struct record_rawsmbiostables data_rawsmbiostables[] =
 {
     { 0 },
 };
+#endif
 
 static const struct record_qualifier data_qualifier[] =
 {
@@ -1538,6 +1562,59 @@ static enum fill_status fill_baseboard( struct table *table, const struct expr *
     table->num_rows = row;
     return status;
 }
+
+#ifdef __REACTOS__
+/* PC makers' installers read the board's number from here to see whether a driver is for this PC */
+static enum fill_status fill_rawsmbiostables( struct table *table, const struct expr *cond )
+{
+    struct record_rawsmbiostables *rec;
+    const struct smbios_prologue *prologue;
+    enum fill_status status = FILL_STATUS_UNFILTERED;
+    struct array *data;
+    UINT row = 0, len;
+    char *buf;
+
+    if (!resize_table( table, 1, sizeof(*rec) )) return FILL_STATUS_FAILED;
+
+    len = GetSystemFirmwareTable( RSMB, 0, NULL, 0 );
+    if (len <= sizeof(*prologue)) return FILL_STATUS_FAILED;
+    if (!(buf = malloc( len ))) return FILL_STATUS_FAILED;
+    if (GetSystemFirmwareTable( RSMB, 0, buf, len ) != len) goto failed;
+    prologue = (const struct smbios_prologue *)buf;
+    if (prologue->length > len - sizeof(*prologue)) goto failed;
+
+    if (!(data = malloc( sizeof(*data) ))) goto failed;
+    data->elem_size = 1;
+    data->count     = prologue->length;
+    if (!(data->ptr = malloc( data->count )))
+    {
+        free( data );
+        goto failed;
+    }
+    memcpy( data->ptr, prologue + 1, data->count );
+
+    rec = (struct record_rawsmbiostables *)table->data;
+    rec->active              = -1;
+    rec->dmirevision         = prologue->revision;
+    rec->instancename        = L"SMBiosData";
+    rec->size                = data->count;
+    rec->smbiosdata          = data;
+    rec->majorversion        = prologue->major_version;
+    rec->minorversion        = prologue->minor_version;
+    rec->used20callingmethod = prologue->calling_method ? -1 : 0;
+    if (!match_row( table, row, cond, &status )) free_row_values( table, row );
+    else row++;
+
+    free( buf );
+    TRACE("created %u rows\n", row);
+    table->num_rows = row;
+    return status;
+
+failed:
+    free( buf );
+    return FILL_STATUS_FAILED;
+}
+#endif
 
 static UINT16 get_bios_smbiosmajorversion( const char *buf, UINT len )
 {
@@ -4686,7 +4763,11 @@ static struct table cimv2_builtin_classes[] =
 
 static struct table wmi_builtin_classes[] =
 {
+#ifdef __REACTOS__
+    { L"MSSMBios_RawSMBiosTables", C(col_rawsmbiostables), 0, 0, NULL, fill_rawsmbiostables },
+#else
     { L"MSSMBios_RawSMBiosTables", C(col_rawsmbiostables), D(data_rawsmbiostables) },
+#endif
 };
 #undef C
 #undef D

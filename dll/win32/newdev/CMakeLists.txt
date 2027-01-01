@@ -2,6 +2,7 @@
 spec2def(newdev.dll newdev.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
+    missing.c
     newdev.c
     notice.c
     package.c

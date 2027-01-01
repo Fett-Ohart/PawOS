@@ -608,8 +608,12 @@ CDeviceManager::OnCommand(_In_ WPARAM wParam,
 
     switch (Msg)
     {
-        case IDM_PROPERTIES:
         case IDM_SCAN_HARDWARE:
+            m_Panes.Loading(IDS_PAW_SEARCHING);
+            m_DeviceView->OnAction(Msg);
+            break;
+
+        case IDM_PROPERTIES:
         case IDM_ENABLE_DRV:
         case IDM_DISABLE_DRV:
         case IDM_UPDATE_DRV:

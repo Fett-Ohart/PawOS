@@ -6,8 +6,8 @@ BEGIN
     IDS_PAW_LOOKING     "Looking at your devices..."
     IDS_PAW_ALLWORKING  "Everything is working"
     IDS_PAW_COUNT       "%d devices, nothing missing"
-    IDS_PAW_ONEPROBLEM  "One device needs attention"
-    IDS_PAW_PROBLEMS    "%d devices need attention"
+    IDS_PAW_ONEPROBLEM  "One device isn't working yet"
+    IDS_PAW_PROBLEMS    "%d devices aren't working yet"
     IDS_PAW_SHOWME      "Click here to see which"
     IDS_PAW_COUNTOFF    ", %d turned off by you"
     IDS_PAW_CHOOSE      "Choose a device on the left to see how it is doing."
@@ -32,4 +32,15 @@ BEGIN
     IDS_PAW_USEFAILED     "PawOS couldn't change the driver. The device keeps the one it had."
     IDS_PAW_USEWENTBACK   "The maker's driver doesn't start on this PC yet, so the PawOS driver is on again."
     IDS_PAW_USERESTART    "The change is finished after a restart. Restart now?"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_PAW_SEARCHING   "Looking for drivers..."
+    IDS_PAW_HOWTOGET    "Scan looks for drivers, or get one from the maker's website. Click here to see which"
+    IDS_PAW_WEBSITE     "You can get one from the maker's website. Click here to see which"
+    IDS_PAW_FOUNDNONE   "No new drivers found."
+    IDS_PAW_FOUNDONE    "Found a driver for one device."
+    IDS_PAW_FOUND       "Found drivers for %d devices."
+    IDS_PAW_RESTART     "Restart the PC to finish"
 END
