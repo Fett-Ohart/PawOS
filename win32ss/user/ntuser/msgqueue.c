@@ -2050,6 +2050,19 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
             ( CurrentMessage->QS_Flags & QSflags ) )
       {
          PLIST_ENTRY NextEntry;
+
+         /* A key message keeps its number, so one outside the range can be passed over
+          * right away. Showing it to the keyboard hooks each time cost programs that
+          * look for single messages (WM_CHAR) the time of all keys still waiting. */
+         if ((MsgFilterLow != 0 || MsgFilterHigh != 0) &&
+             IS_KBD_MESSAGE(CurrentMessage->Msg.message) &&
+             (CurrentMessage->Msg.message < MsgFilterLow ||
+              CurrentMessage->Msg.message > MsgFilterHigh))
+         {
+             ListHead = ListHead->Flink;
+             continue;
+         }
+
          idSave = MessageQueue->idSysPeek;
          MessageQueue->idSysPeek = (ULONG_PTR)CurrentMessage;
 

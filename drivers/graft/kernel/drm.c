@@ -26,9 +26,14 @@ struct pci_dev *graft_pci_probe(const struct kpi_pci_info *in, void **early);
 
 /* For drivers whose picture isn't one piece of real memory: a place in our own addresses to draw to. A family may know better */
 __weak int graft_picture_map(struct drm_client_buffer *b, struct iosys_map *map) { return drm_client_buffer_vmap(b, map); }
+/* A driver that may move a picture nobody sees holds it here, and maps it at once */
+__weak int graft_picture_hold(struct drm_client_buffer *b, struct iosys_map *map) { return 0; }
 __weak void graft_picture_unmap(struct drm_client_buffer *b, struct iosys_map *map) { drm_client_buffer_vunmap(b); }
 /* Bytes from one line to the next */
 __weak u32 graft_picture_pitch(u32 width) { return width * 4; }
+/* What a driver keeps with its card (drvdata): Linux's own record of it, unless the driver has one around that */
+struct drm_device *graft_drm_of(void *kept);
+__weak struct drm_device *graft_drm_of(void *kept) { return kept; }
 
 /* One monitor as NT sees it: a \Device\VideoN of its own, with its own sizes and its own picture */
 struct screen {
@@ -114,7 +119,7 @@ static int show(struct card *c, int which)
 		if (!wanted(s)) {
 			if (!s->lit || !s->crtc || !s->fb) continue;
 			/* Switched off, picture memory in the card could move away from where NT knows it. So that one shows black instead */
-			if (any && !s->out.phys) continue;
+			if (any && !iosys_map_is_null(&s->map)) continue;
 			if (any) blacken(s);
 		}
 		for (set = cl->modesets; set->crtc && set->crtc != s->crtc; set++) ;
@@ -287,7 +292,7 @@ static struct card *look(struct pci_dev *pci) /* has a running card a screen? */
 
 	if (!c) return NULL;
 	c->pci = pci;
-	c->drm = pci_get_drvdata(c->pci);
+	c->drm = graft_drm_of(pci_get_drvdata(c->pci));
 	mutex_init(&c->lock);
 	err = drm_client_init(c->drm, &c->client, "pawos", &client_funcs);
 	if (err) { printk("graft: drm_client_init says %d\n", err); kfree(c); return NULL; }
@@ -405,6 +410,7 @@ static int get_memory(struct screen *s)
 	struct card *c = s->card;
 	struct drm_display_mode *m;
 	u32 w = 0, h = 0, try;
+	int err;
 
 	mutex_lock(&c->drm->mode_config.mutex);
 	list_for_each_entry(m, &s->con->modes, head)
@@ -415,8 +421,10 @@ static int get_memory(struct screen *s)
 		u32 wide = graft_picture_pitch(try ? w : max(w, 3840u)) / 4, high = try ? h : max(h, 2160u);
 		s->mem = drm_client_buffer_create_dumb(&c->client, wide, high, DRM_FORMAT_XRGB8888);
 		s->size = (size_t)wide * high * 4;
-		if (!IS_ERR(s->mem)) return 0;
-		printk("graft: no picture memory for %ux%u: %ld\n", wide, high, PTR_ERR(s->mem));
+		err = IS_ERR(s->mem) ? PTR_ERR(s->mem) : graft_picture_hold(s->mem, &s->map);
+		if (!err) return 0;
+		printk("graft: no picture memory for %ux%u: %d\n", wide, high, err);
+		if (!IS_ERR(s->mem)) drm_client_buffer_delete(s->mem);
 		s->mem = NULL;
 	}
 	return -ENOMEM;

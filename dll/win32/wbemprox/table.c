@@ -355,58 +355,85 @@ void free_table( struct table *table )
     free_columns( (struct column *)table->columns, table->num_cols );
     free( table->data );
 
-    table->cs.DebugInfo->Spare[0] = 0;
-    DeleteCriticalSection( &table->cs );
     free( table );
 }
 
+/* A table is never locked for as long as somebody holds it: scripts keep query
+ * results around for as long as they like, and other threads must be able to ask
+ * in the meantime. Tables that are filled on demand are private to each query. */
 void release_table( struct table *table )
 {
-    if (!--table->refs)
+    EnterCriticalSection( &table_list_cs );
+    if (--table->refs)
     {
-        clear_table( table );
-        if (table->flags & TABLE_FLAG_DYNAMIC)
-        {
-            EnterCriticalSection( &table_list_cs );
-            list_remove( &table->entry );
-            table->removed = TRUE;
-            LeaveCriticalSection( &table_list_cs );
-
-            LeaveCriticalSection( &table->cs );
-            free_table( table );
-            return;
-        }
+        LeaveCriticalSection( &table_list_cs );
+        return;
     }
-    LeaveCriticalSection( &table->cs );
+    if (table->flags & TABLE_FLAG_PRIVATE)
+    {
+        LeaveCriticalSection( &table_list_cs );
+        clear_table( table );
+        free( table );
+        return;
+    }
+    if (table->flags & TABLE_FLAG_DYNAMIC)
+    {
+        list_remove( &table->entry );
+        LeaveCriticalSection( &table_list_cs );
+        free_table( table );
+        return;
+    }
+    clear_table( table );
+    LeaveCriticalSection( &table_list_cs );
 }
 
 struct table *grab_table( struct table *table )
 {
-    EnterCriticalSection( &table->cs );
-    if (table->removed)
-    {
-        LeaveCriticalSection( &table->cs );
-        return NULL;
-    }
+    EnterCriticalSection( &table_list_cs );
     table->refs++;
+    LeaveCriticalSection( &table_list_cs );
     return table;
+}
+
+static struct table *create_private_table( const struct table *table )
+{
+    struct table *ret;
+
+    if (!(ret = malloc( sizeof(*ret) ))) return NULL;
+    /* name and columns stay with the built-in table */
+    *ret = *table;
+    ret->num_rows           = 0;
+    ret->num_rows_allocated = 0;
+    ret->data               = NULL;
+    ret->flags              = TABLE_FLAG_PRIVATE;
+    ret->refs               = 1;
+    list_init( &ret->entry );
+    return ret;
 }
 
 struct table *find_table( enum wbm_namespace ns, const WCHAR *name )
 {
-    struct table *table;
+    struct table *table, *ret = NULL;
 
     if (ns == WBEMPROX_NAMESPACE_LAST) return NULL;
 
+    EnterCriticalSection( &table_list_cs );
     LIST_FOR_EACH_ENTRY( table, table_list[ns], struct table, entry )
     {
         if (name && !wcsicmp( table->name, name ))
         {
-            TRACE("returning %p\n", table);
-            return grab_table( table );
+            if (table->fill) ret = create_private_table( table );
+            else
+            {
+                table->refs++;
+                ret = table;
+            }
+            TRACE("returning %p\n", ret);
+            break;
         }
     }
-    return NULL;
+    LeaveCriticalSection( &table_list_cs );
+    return ret;
 }
 
 struct table *create_table( const WCHAR *name, UINT num_cols, const struct column *columns,
@@ -425,10 +452,7 @@ struct table *create_table( const WCHAR *name, UINT num_cols, const struct colum
     table->fill               = fill;
     table->flags              = TABLE_FLAG_DYNAMIC;
     table->refs               = 0;
-    table->removed            = FALSE;
     list_init( &table->entry );
-    InitializeCriticalSectionEx( &table->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
-    table->cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": table.cs");
     return table;
 }
 

@@ -71,5 +71,5 @@ LoadOrderGroup = Base
 
 [Strings]
 PawOS = "PawOS"
-Adapter = "Bluetooth adapter (Linux driver graft)"
+Adapter = "Generic Bluetooth Adapter"
 ClassName = "Bluetooth"''')

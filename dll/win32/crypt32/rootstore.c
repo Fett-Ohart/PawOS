@@ -619,6 +619,62 @@ static void add_ms_root_certs(HCERTSTORE to, HCERTSTORE cached)
     }
 }
 
+#ifdef __REACTOS__
+/*
+ * PawOS: every start of a program made the certificates in the registry the same as our own
+ * list, so one that a person or a company had added was gone again. Ours carry a mark there;
+ * only those go away again when they leave the list.
+ */
+static HKEY open_root_cert_key(HKEY root, PCCERT_CONTEXT cert, WCHAR name[41])
+{
+    BYTE hash[20];
+    DWORD i, size = sizeof(hash);
+    HKEY key;
+
+    if (!CertGetCertificateContextProperty( cert, CERT_HASH_PROP_ID, hash, &size ) || size != sizeof(hash))
+        return NULL;
+    for (i = 0; i < sizeof(hash); i++)
+        swprintf( name + 2 * i, 3, L"%02X", hash[i] );
+    if (RegOpenKeyExW( root, name, 0, KEY_READ | KEY_SET_VALUE, &key ))
+        return NULL;
+    return key;
+}
+
+static void mark_our_root_certs(HKEY root, HCERTSTORE store)
+{
+    PCCERT_CONTEXT cert = NULL;
+    WCHAR name[41];
+    DWORD one = 1;
+    HKEY key;
+
+    while ((cert = CertEnumCertificatesInStore( store, cert )))
+    {
+        if (!(key = open_root_cert_key( root, cert, name )))
+            continue;
+        RegSetValueExW( key, L"FromPawOS", 0, REG_DWORD, (BYTE *)&one, sizeof(one) );
+        RegCloseKey( key );
+    }
+}
+
+static void remove_our_old_root_cert(PCCERT_CONTEXT cert)
+{
+    WCHAR name[41];
+    HKEY root, key;
+
+    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\SystemCertificates\\Root\\Certificates", 0,
+                       KEY_READ | KEY_WRITE, &root ))
+        return;
+    if ((key = open_root_cert_key( root, cert, name )))
+    {
+        LONG rc = RegQueryValueExW( key, L"FromPawOS", NULL, NULL, NULL, NULL );
+        RegCloseKey( key );
+        if (!rc)
+            RegDeleteKeyW( root, name );
+    }
+    RegCloseKey( root );
+}
+#endif
+
 /* Reads certificates from the list of known locations into store.  Stops when
  * any location contains any certificates, to prevent spending unnecessary time
  * adding redundant certificates, e.g. when both a certificate bundle and
@@ -687,6 +743,15 @@ static void read_trusted_roots_from_known_locations(HCERTSTORE store, HCERTSTORE
     CryptMemFree( params.buffer );
     CryptReleaseContext( prov, 0 );
 
+#ifdef __REACTOS__
+    if (existing_count && existing_count < cached_count)
+    {
+        existing = NULL;
+        while ((existing = CertEnumCertificatesInStore( cached, existing )))
+            if (!CertGetCertificateContextProperty( existing, CERT_FIRST_USER_PROP_ID, NULL, &size ))
+                remove_our_old_root_cert( existing );
+    }
+#else
     if (existing_count < cached_count)
     {
         /* Some certs were removed on host. Clean up the cache and add all the certificates so cert chains
@@ -705,6 +770,7 @@ static void read_trusted_roots_from_known_locations(HCERTSTORE store, HCERTSTORE
             ++new_count;
         }
     }
+#endif
     if (new_count)
     {
         /* Clear custom property so it is not serialized and seen by apps. */
@@ -782,6 +848,9 @@ void CRYPT_ImportSystemRootCertsToReg(void)
         ERR("Error deleting key.\n");
     if (!CRYPT_SerializeContextsToReg(key, 0, pCertInterface, store))
         ERR("Failed to import system certs into registry, %08lx\n", GetLastError());
+#ifdef __REACTOS__
+    mark_our_root_certs(key, store);
+#endif
 
 done:
     RegCloseKey(key);

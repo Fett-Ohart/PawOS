@@ -1020,6 +1020,8 @@ extern WCHAR *gszLogFile;
 extern HINSTANCE msi_hInstance;
 
 /* action related functions */
+extern UINT msi_run_embedded_chainer( MSIPACKAGE *package );
+extern DWORD msi_create_transaction_id( INSTALLUILEVEL level );
 extern UINT ACTION_PerformAction(MSIPACKAGE *package, const WCHAR *action);
 extern void ACTION_FinishCustomActions( const MSIPACKAGE* package);
 extern UINT ACTION_CustomAction(MSIPACKAGE *package, const WCHAR *action);

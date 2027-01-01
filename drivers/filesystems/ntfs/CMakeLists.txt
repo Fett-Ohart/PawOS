@@ -8,10 +8,8 @@ list(APPEND SOURCE
     btree.c
     cleanup.c
     close.c
-    compressed.c
     create.c
     devctl.c
-    ea.c
     dirctl.c
     dispatch.c
     fastio.c
@@ -19,24 +17,11 @@ list(APPEND SOURCE
     fcb.c
     finfo.c
     fsctl.c
-    lfs.c
-    lfslog.c
-    lfsparse.c
-    lfsrecov.c
-    lock.c
+    lockctrl.c
     mft.c
     misc.c
     ntfs.c
-    notify.c
-    objid.c
-    pnp.c
-    quotas.c
-    reparse.c
     rw.c
-    secure.c
-    shutdown.c
-    sparse.c
-    usnjrnl.c
     volinfo.c
     ntfs.h)
 
@@ -44,6 +29,6 @@ add_library(ntfs MODULE ${SOURCE} ntfs.rc)
 
 add_definitions(-D__KERNEL__)
 set_module_type(ntfs kernelmodedriver)
-target_link_libraries(ntfs memcmp ${PSEH_LIB})
+target_link_libraries(ntfs ${PSEH_LIB})
 add_importlibs(ntfs ntoskrnl hal)
 add_cd_file(TARGET ntfs DESTINATION reactos/system32/drivers NO_CAB FOR all)

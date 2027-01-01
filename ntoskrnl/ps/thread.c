@@ -1208,6 +1208,13 @@ NtOpenThread(OUT PHANDLE ThreadHandle,
             Status = PsLookupThreadByThreadId(ClientId->UniqueThread, &Thread);
         }
 
+        /* A thread that is still being created can't be opened by its ID yet */
+        if (NT_SUCCESS(Status) && !PspIsObjectInserted(Thread))
+        {
+            ObDereferenceObject(Thread);
+            Status = STATUS_INVALID_CID;
+        }
+
         /* Check if we didn't find anything */
         if (!NT_SUCCESS(Status))
         {

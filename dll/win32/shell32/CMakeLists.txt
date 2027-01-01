@@ -11,6 +11,7 @@ remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT} -DWINVER=${REACTOS_TARGET
 add_definitions(-D_WIN32_WINNT=0x600)
 add_definitions(
     -D_SHELL32_
+    -D_PROPSYS_ # call the delay-loaded functions directly: with only __imp_ in use the linker drops the 32-bit loading stubs
     -D_WINE)
 
 if(DBG)
@@ -146,7 +147,7 @@ target_link_libraries(shell32 pawui shellmenu shelldesktop wine uuid recyclebin 
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     target_link_libraries(shell32 evalcmd)
 endif()
-add_delay_importlibs(shell32 powrprof shdocvw devmgr winspool.drv winmm mpr uxtheme ole32 oleaut32 userenv browseui version fmifs netapi32 secur32)
+add_delay_importlibs(shell32 powrprof propsys shdocvw devmgr winspool.drv winmm mpr uxtheme ole32 oleaut32 userenv browseui version fmifs netapi32 secur32)
 add_importlibs(shell32 advapi32 gdi32 user32 comctl32 comdlg32 shlwapi shcore msvcrt kernel32 ntdll)
 add_dependencies(shell32 stdole2) # shell32_shldisp.tlb needs stdole2.tlb
 add_pch(shell32 precomp.h "${PCH_SKIP_SOURCE}")

@@ -231,7 +231,11 @@ DceUpdateVisRgn(DCE *Dce, PWND Window, ULONG Flags)
    else if (Window == NULL)
    {
       DesktopWindow = UserGetWindowObject(IntGetDesktopWindow());
-      if (NULL != DesktopWindow)
+      if (IntIsScreenOfSomebodyElse(NULL))
+      {
+         RgnVisible = IntSysCreateRectpRgn(0, 0, 0, 0);
+      }
+      else if (NULL != DesktopWindow)
       {
          RgnVisible = IntSysCreateRectpRgnIndirect(&DesktopWindow->rcWindow);
       }

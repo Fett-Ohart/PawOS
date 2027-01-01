@@ -205,11 +205,41 @@ D3DKMTEmuMakeLuid(
     AdapterLuid->LowPart = VidPnSourceId + 1;
 }
 
+/* Cards whose driver takes jobs are opened for real, the others are emulated. */
+static
+BOOL
+D3DKMTIsRenderAdapter(
+    _In_ D3DKMT_HANDLE hAdapter)
+{
+    D3DKMT_QUERYADAPTERINFO Query;
+    UINT AdapterType = 0; /* D3DKMT_ADAPTERTYPE */
+
+    ZeroMemory(&Query, sizeof(Query));
+    Query.hAdapter = hAdapter;
+    Query.Type = 15; /* KMTQAITYPE_ADAPTERTYPE, Windows 8 */
+    Query.pPrivateDriverData = &AdapterType;
+    Query.PrivateDriverDataSize = sizeof(AdapterType);
+
+    return NT_SUCCESS(NtGdiDdDDIQueryAdapterInfo(&Query)) && (AdapterType & 1); /* RenderSupported */
+}
+
+static
+VOID
+D3DKMTCloseRealAdapter(
+    _In_ D3DKMT_HANDLE hAdapter)
+{
+    D3DKMT_CLOSEADAPTER Close;
+
+    Close.hAdapter = hAdapter;
+    NtGdiDdDDICloseAdapter(&Close);
+}
+
 /* Not just a syscall even in wine. */
 NTSTATUS
 WINAPI
 D3DKMTOpenAdapterFromGdiDisplayName(_Inout_ D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME* unnamedParam1)
 {
+    D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME Real;
     D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId = 0;
     DISPLAY_DEVICEW DisplayDevice;
     D3DKMT_HANDLE hAdapter;
@@ -218,6 +248,17 @@ D3DKMTOpenAdapterFromGdiDisplayName(_Inout_ D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME
 
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
+
+    Real = *unnamedParam1;
+    if (NT_SUCCESS(NtGdiDdDDIOpenAdapterFromGdiDisplayName(&Real)))
+    {
+        if (D3DKMTIsRenderAdapter(Real.hAdapter))
+        {
+            *unnamedParam1 = Real;
+            return STATUS_SUCCESS;
+        }
+        D3DKMTCloseRealAdapter(Real.hAdapter);
+    }
 
     /* Locate the GDI display device with this name to obtain its index, which
        doubles as the VidPN source ID */
@@ -262,6 +303,14 @@ D3DKMTOpenAdapterFromLuid(_Inout_ CONST D3DKMT_OPENADAPTERFROMLUID* unnamedParam
 
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
+
+    if (unnamedParam1->AdapterLuid.HighPart != 0x524f5300 &&
+        NT_SUCCESS(NtGdiDdDDIOpenAdapterFromLuid(Desc)))
+    {
+        if (D3DKMTIsRenderAdapter(Desc->hAdapter))
+            return STATUS_SUCCESS;
+        D3DKMTCloseRealAdapter(Desc->hAdapter);
+    }
 
     /* Recover the source ID for LUIDs we minted ourselves; anything else is a
        caller-allocated LUID, for which the primary output is the best match. */

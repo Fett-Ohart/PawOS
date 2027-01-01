@@ -591,6 +591,13 @@ static WINECRYPT_CERTSTORE *CRYPT_SysOpenStoreW(HCRYPTPROV hCryptProv,
                 dwFlags |= CERT_SYSTEM_STORE_LOCAL_MACHINE;
                 regStore = CertOpenStore(CERT_STORE_PROV_SYSTEM_REGISTRY_W, 0,
                  0, dwFlags, pvPara);
+                /* A limited account can't change the PC's certificates, but has to trust them */
+                if (!regStore && GetLastError() == ERROR_ACCESS_DENIED)
+                {
+                    dwFlags |= CERT_STORE_READONLY_FLAG | CERT_STORE_OPEN_EXISTING_FLAG;
+                    regStore = CertOpenStore(CERT_STORE_PROV_SYSTEM_REGISTRY_W, 0,
+                     0, dwFlags, pvPara);
+                }
                 if (regStore)
                 {
                     CertAddStoreToCollection(store, regStore,

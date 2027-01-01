@@ -51,4 +51,4 @@ LoadOrderGroup = NDIS
 
 [Strings]
 PawOS = "PawOS"
-Card = "Realtek Wi-Fi (Linux driver graft)"
+Card = "Generic Realtek Wi-Fi Adapter"

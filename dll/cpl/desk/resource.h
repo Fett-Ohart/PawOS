@@ -24,6 +24,8 @@
 #define IDC_THEMES_DELETE 1002
 #define IDC_THEMES_PREVIEW 1003
 #define IDC_THEMES_LIST 1004
+#define IDC_THEMES_BACK 1005
+#define IDS_THEMES_BACK 5200 /* lang/paw.rc */
 
 /* Background Page */
 #define IDC_BACKGROUND_LIST          1000

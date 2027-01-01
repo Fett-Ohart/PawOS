@@ -7,29 +7,40 @@ so the next driver that needs the same thing works too.
 
 Everything here was tried in a virtual machine (QEMU) with pretend cards. **No real PC yet.**
 
-## What was tried (31 December 2026)
+## What was tried (31 December 2026 and 1 January 2027)
 
 | Package, from the maker's own page | Installer | Package accepted | Driver |
 | --- | --- | --- | --- |
 | Intel network, e1q63x64 (PRO/1000 pack) | not used, `pnputil` | yes | works: address and pings on a 82574L. On a 82576 it gets an address, but pings stay unanswered |
 | Intel network 31.3 | runs, says rightly that there is no card for it | | |
-| NVIDIA graphics 621.47 | finishes | yes | not running, see below |
+| NVIDIA graphics 621.47 | finishes (its progress page needs the 32-bit Wine Gecko) | yes | not running, see below |
+| AMD chipset software, from a common ASUS board's page | finishes, "installed successfully" | yes, 7 drivers | the security chip's driver loads; GPIO needs GPIOClx, a part of Windows we don't have |
 | ASUS FX505DT network cable (Realtek) | finishes | yes | loads, says there is no real chip, quits cleanly |
 | ASUS FX505DT Wi-Fi (Realtek) | finishes | yes | loads and registers, says there is no real chip, quits cleanly |
 | Red Hat's display-only driver viogpudo (virtio-win) | not used | yes | works: draws the desktop at the monitor's own size |
 | ASUS FX505DT touchpad, Bluetooth | finish | yes | not seen, there is no such device in the virtual machine |
-| ASUS FX505DT sound, radio switch | quit without a word | no | not understood yet |
+| ASUS FX505DT sound, radio switch | quit without a word | no | they need .NET and the laptop's own model number |
 
 ## What can't work yet
 
-- **Graphics drivers for pictures and games.** They sit on Windows' graphics core (WDDM). Ours,
-  `drivers/directx/dxgkrnl`, runs display-only drivers. NVIDIA's 621.47 gets as far as recognising
-  a pretend GTX 1650 and reading its BIOS, then it stops, because that BIOS isn't a real one. The parts
-  that hand out work and memory on the card (scheduler, video memory manager) are missing, so no
-  full graphics driver shows a picture yet. The open source drivers in `drivers/graft` are the other way there.
+- **Graphics drivers for pictures and games: not on a real card yet.** They sit on Windows' graphics
+  core (WDDM). Ours, `drivers/directx/dxgkrnl`, hands out work and memory on the card, restarts a card
+  that hangs, and passes on the laptop firmware's answers (ACPI). In virtual machines an open source 3D driver
+  (viogpu3d) draws the whole desktop through it and does jobs for programs. NVIDIA's 621.47 gets as far as
+  recognising a pretend GTX 1650 and reading its BIOS, then it stops, because that BIOS isn't a real one.
+  It is also made for cards with page tables of their own (WDDM 2), a part that is still missing.
 - **Wi-Fi on a real chip: not tried.** Drivers made for Windows 10 (WDI) are taken in, and our
   pretend card joins open and WPA2 networks. No roaming, no sleep, no WPA3 yet.
 - **Network drivers made with NetAdapterCx**, such as Realtek's newest ones for 2.5 gigabit.
+
+## What makers' setup programs look at
+
+- **The install log.** Some start `msiexec` with `/l*v` and then look for "MainEngineThread is returning 0"
+  in the log. `dll/win32/msi` writes that line, and "Installation completed successfully."
+- **Packages in packages** (embedded chainers), unpacking with `/a`, features at level 0.
+- **`C:\Windows`.** Packages call `C:\Windows\System32\pnputil.exe` by name. Fresh installs have a hidden
+  junction there that leads to the system folder.
+- **WMI, VBScript, power plans**: is this an AMD processor, 64-bit, which devices are there, and so on.
 
 ## Tools
 

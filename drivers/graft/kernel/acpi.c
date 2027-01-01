@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * ACPI is off for the Linux side: PawOS runs the PC's own ACPI code, and two masters would fight. What a driver
- * needs from it is handed over in another way Linux already has. So far that is one thing, the video BIOS.
+ * needs from it is handed over in another way Linux already has. So far that is one thing, the video BIOS:
+ * AMD's chips have a table for it, a laptop's NVIDIA chip has a method _ROM below its ACPI name.
  */
 #include <linux/pci.h>
 #include <linux/slab.h>
@@ -15,7 +16,7 @@ struct vfct_image { __le32 bus, slot, func; __le16 vendor, device, subvendor, su
  * A chip inside a processor has no memory chip of its own for its BIOS, so the PC's BIOS leaves a copy in this table.
  * On other kinds of computers Linux writes the place of such a copy into pci_dev.rom, and drivers look there too.
  */
-void graft_rom_from_firmware(struct pci_dev *d)
+static void rom_from_table(struct pci_dev *d)
 {
 	h_u64 phys;
 	h_u32 size, at;
@@ -38,4 +39,22 @@ void graft_rom_from_firmware(struct pci_dev *d)
 	}
 	if (!d->rom) dev_info(&d->dev, "the PC has a table VFCT, but no video BIOS for this chip in it\n");
 	host_free(t);
+}
+
+void graft_rom_owner(struct pci_dev *d, void *rom); /* it goes when the card goes */
+
+void graft_rom_from_firmware(struct pci_dev *d)
+{
+	h_u64 phys;
+	h_u32 size;
+	void *rom;
+
+	rom_from_table(d);
+	if (d->rom || d->vendor != PCI_VENDOR_ID_NVIDIA) return;
+	rom = host_acpi_rom(d->bus->number, d->devfn, d->vendor, &phys, &size);
+	if (!rom) return;
+	d->rom = phys;
+	d->romlen = size;
+	dev_info(&d->dev, "video BIOS from the PC's own BIOS (_ROM), %u bytes\n", size);
+	graft_rom_owner(d, rom);
 }

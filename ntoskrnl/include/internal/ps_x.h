@@ -242,3 +242,12 @@ _PsGetCurrentProcess(VOID)
     /* Get the current process */
     return (PEPROCESS)KeGetCurrentThread()->ApcState.Process;
 }
+
+/* TRUE once a new process or thread is ready for everybody. Before that it can
+ * already be found by its ID, but opening it would spoil its creation. */
+FORCEINLINE
+BOOLEAN
+PspIsObjectInserted(_In_ PVOID Object)
+{
+    return !(OBJECT_TO_OBJECT_HEADER(Object)->Flags & OB_FLAG_CREATE_INFO);
+}

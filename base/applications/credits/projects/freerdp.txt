@@ -1,0 +1,8 @@
+Name: FreeRDP
+By: Awakecoding Inc., Thincast Technologies and the FreeRDP contributors
+For: Remote Desktop: use another PC from this one.
+Web: https://www.freerdp.com
+License: Apache License 2.0
+Text: Apache-2.0.txt
+
+Copyright (C) the FreeRDP contributors. Changed for PawOS: the messages, the sign-in window and how it ends.

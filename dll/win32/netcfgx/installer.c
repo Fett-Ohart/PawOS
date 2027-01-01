@@ -274,7 +274,11 @@ GetOwnKeyName(
     return TRUE;
 }
 
-/* Whether another adapter has this NetCfgInstanceId already */
+/*
+ * Whether another adapter has this NetCfgInstanceId already. ndis.sys makes a second
+ * entry for the same adapter while it runs (Ndis6ImSeedTcpipRegistry, 4001 and up).
+ * Those come from no .inf and aren't another adapter.
+ */
 static
 BOOL
 IsNetCfgInstanceIdTaken(
@@ -294,7 +298,8 @@ IsNetCfgInstanceIdTaken(
         Size = sizeof(Value) - sizeof(WCHAR);
         ZeroMemory(Value, sizeof(Value));
         if (RegQueryValueExW(Key, L"NetCfgInstanceId", NULL, &Type, (PBYTE)Value, &Size) == ERROR_SUCCESS &&
-            Type == REG_SZ && !_wcsicmp(Value, InstanceId))
+            Type == REG_SZ && !_wcsicmp(Value, InstanceId) &&
+            RegQueryValueExW(Key, L"InfPath", NULL, NULL, NULL, NULL) == ERROR_SUCCESS)
         {
             Taken = TRUE;
         }
@@ -331,10 +336,11 @@ GetExistingNetCfgInstanceId(
     if (GetOwnKeyName(DeviceInfoSet, DeviceInfoData, OwnKeyName, ARRAYSIZE(OwnKeyName)))
         OwnName = OwnKeyName;
 
-    Size = (Chars - 1) * sizeof(WCHAR);
+    /* The value brings its own end, and with it a GUID fills the buffer to the last letter */
+    Size = Chars * sizeof(WCHAR);
     ZeroMemory(InstanceId, Chars * sizeof(WCHAR));
     if (RegQueryValueExW(Key, L"NetCfgInstanceId", NULL, &Type, (PBYTE)InstanceId, &Size) == ERROR_SUCCESS &&
-        Type == REG_SZ && InstanceId[0] == L'{')
+        Type == REG_SZ && InstanceId[0] == L'{' && InstanceId[Chars - 1] == UNICODE_NULL)
     {
         Found = TRUE;
     }
@@ -403,6 +409,25 @@ AssignNetLuidIndex(
 
     TRACE("NetLuidIndex 0x%lx for interface type %lu\n", Candidate, IfType);
     return RegSetValueExW(hKey, L"NetLuidIndex", 0, REG_DWORD, (const BYTE *)&Candidate, sizeof(Candidate));
+}
+
+/*
+ * For settings the user may have changed: another driver for the same adapter
+ * (an update, or PawOS's own stepping in) must not take a fixed address
+ * or the name of the connection away.
+ */
+static
+LONG
+SetDefaultValue(
+    IN HKEY hKey,
+    IN PCWSTR Name,
+    IN DWORD Type,
+    IN const VOID *Data,
+    IN DWORD Size)
+{
+    if (RegQueryValueExW(hKey, Name, NULL, NULL, NULL, NULL) == ERROR_SUCCESS)
+        return ERROR_SUCCESS;
+    return RegSetValueExW(hKey, Name, 0, Type, Data, Size);
 }
 
 static
@@ -514,28 +539,28 @@ InstallNetDevice(
         goto cleanup;
     }
 
-    rc = RegCreateKeyExW(hInterfacesKey, UuidString, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hInterfaceKey, NULL);
+    rc = RegCreateKeyExW(hInterfacesKey, UuidString, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_READ | KEY_WRITE, NULL, &hInterfaceKey, NULL);
     if (rc != ERROR_SUCCESS)
     {
         ERR("RegCreateKeyExW() failed with error 0x%lx\n", rc);
         goto cleanup;
     }
 
-    rc = RegSetValueExW(hInterfaceKey, L"DefaultGateway", 0, REG_MULTI_SZ, (const BYTE*)L"0.0.0.0\0", (wcslen(L"0.0.0.0") + 2) * sizeof(WCHAR));
+    rc = SetDefaultValue(hInterfaceKey, L"DefaultGateway", REG_MULTI_SZ, (const BYTE*)L"0.0.0.0\0", (wcslen(L"0.0.0.0") + 2) * sizeof(WCHAR));
     if (rc != ERROR_SUCCESS)
     {
         ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
         goto cleanup;
     }
 
-    rc = RegSetValueExW(hInterfaceKey, L"IPAddress", 0, REG_MULTI_SZ, (const BYTE*)L"0.0.0.0\0", (wcslen(L"0.0.0.0") + 2) * sizeof(WCHAR));
+    rc = SetDefaultValue(hInterfaceKey, L"IPAddress", REG_MULTI_SZ, (const BYTE*)L"0.0.0.0\0", (wcslen(L"0.0.0.0") + 2) * sizeof(WCHAR));
     if (rc != ERROR_SUCCESS)
     {
         ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
         goto cleanup;
     }
 
-    rc = RegSetValueExW(hInterfaceKey, L"SubnetMask", 0, REG_MULTI_SZ, (const BYTE*)L"0.0.0.0\0", (wcslen(L"0.0.0.0") + 2) * sizeof(WCHAR));
+    rc = SetDefaultValue(hInterfaceKey, L"SubnetMask", REG_MULTI_SZ, (const BYTE*)L"0.0.0.0\0", (wcslen(L"0.0.0.0") + 2) * sizeof(WCHAR));
     if (rc != ERROR_SUCCESS)
     {
         ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
@@ -543,7 +568,7 @@ InstallNetDevice(
     }
 
     dwValue = 1;
-    rc = RegSetValueExW(hInterfaceKey, L"EnableDHCP", 0, REG_DWORD, (const BYTE*)&dwValue, sizeof(DWORD));
+    rc = SetDefaultValue(hInterfaceKey, L"EnableDHCP", REG_DWORD, (const BYTE*)&dwValue, sizeof(DWORD));
     if (rc != ERROR_SUCCESS)
     {
         ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
@@ -706,7 +731,7 @@ InstallNetDevice(
         goto cleanup;
     }
 
-    rc = RegCreateKeyExW(hKey, L"Connection", 0, NULL, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, NULL, &hConnectionKey, NULL);
+    rc = RegCreateKeyExW(hKey, L"Connection", 0, NULL, REG_OPTION_NON_VOLATILE, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &hConnectionKey, NULL);
     RegCloseKey(hKey);
     hKey = NULL;
     if (rc != ERROR_SUCCESS)
@@ -715,7 +740,7 @@ InstallNetDevice(
         goto cleanup;
     }
 
-    rc = RegSetValueExW(hConnectionKey, L"Name", 0, REG_SZ, (const BYTE*)pszNameBuffer, (wcslen(pszNameBuffer) + 1) * sizeof(WCHAR));
+    rc = SetDefaultValue(hConnectionKey, L"Name", REG_SZ, (const BYTE*)pszNameBuffer, (wcslen(pszNameBuffer) + 1) * sizeof(WCHAR));
     if (rc != ERROR_SUCCESS)
     {
         ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
@@ -730,7 +755,7 @@ InstallNetDevice(
     }
 
     dwShowIcon = 1;
-    rc = RegSetValueExW(hConnectionKey, L"ShowIcon", 0, REG_DWORD, (const BYTE*)&dwShowIcon, sizeof(dwShowIcon));
+    rc = SetDefaultValue(hConnectionKey, L"ShowIcon", REG_DWORD, (const BYTE*)&dwShowIcon, sizeof(dwShowIcon));
     if (rc != ERROR_SUCCESS)
     {
         ERR("RegSetValueExW() failed with error 0x%lx\n", rc);

@@ -161,8 +161,10 @@ PTIMER
 FASTCALL
 FindSystemTimer(PMSG pMsg)
 {
+  /* The timer may be gone by now. Its neighbour is not a substitute: that one's
+     procedure can be in user mode and would be called from here. */
   PLIST_ENTRY pLE;
-  PTIMER pTmr = NULL;
+  PTIMER pTmr, pFound = NULL;
 
   TimerEnterExclusive();
   pLE = TimersListHead.Flink;
@@ -172,13 +174,16 @@ FindSystemTimer(PMSG pMsg)
 
     if ( pMsg->lParam == (LPARAM)pTmr->pfn &&
          (pTmr->flags & TMRF_SYSTEM) )
+    {
+       pFound = pTmr;
        break;
+    }
 
     pLE = pLE->Flink;
   }
   TimerLeave();
 
-  return pTmr;
+  return pFound;
 }
 
 BOOL
@@ -438,9 +443,32 @@ SystemTimerSet( PWND Window,
   return IntSetTimer( Window, nIDEvent, uElapse, lpTimerFunc, TMRF_SYSTEM);
 }
 
+/* Is this timer's message still waiting to be fetched? */
+static BOOL
+IsTimerMessagePosted(PTHREADINFO pti, const MSG *Msg)
+{
+  PLIST_ENTRY Entry;
+
+  for (Entry = pti->PostedMessagesListHead.Flink;
+       Entry != &pti->PostedMessagesListHead;
+       Entry = Entry->Flink)
+  {
+     PUSER_MESSAGE Posted = CONTAINING_RECORD(Entry, USER_MESSAGE, ListEntry);
+     if (Posted->Msg.message == Msg->message &&
+         Posted->Msg.hwnd == Msg->hwnd &&
+         Posted->Msg.wParam == Msg->wParam)
+     {
+        return TRUE;
+     }
+  }
+  return FALSE;
+}
+
+/* A program that asks for other messages only, or that is too busy to fetch any,
+ * must not collect a heap of old timer messages: there is one per timer at most. */
 BOOL
 FASTCALL
-PostTimerMessages(PWND Window)
+PostTimerMessages(PWND Window, UINT MsgFilterMin, UINT MsgFilterMax)
 {
   PLIST_ENTRY pLE;
   MSG Msg;
@@ -463,6 +491,22 @@ PostTimerMessages(PWND Window)
            Msg.message = (pTmr->flags & TMRF_SYSTEM) ? WM_SYSTIMER : WM_TIMER;
            Msg.wParam  = (WPARAM) pTmr->nID;
            Msg.lParam  = (LPARAM) pTmr->pfn;
+
+           if ((MsgFilterMin != 0 || MsgFilterMax != 0) &&
+               (Msg.message < MsgFilterMin || Msg.message > MsgFilterMax))
+           {
+              pLE = pLE->Flink;
+              continue;
+           }
+
+           if (IsTimerMessagePosted(pti, &Msg))
+           {
+              pTmr->flags &= ~TMRF_READY;
+              ClearMsgBitsMask(pti, QS_TIMER);
+              pLE = pLE->Flink;
+              continue;
+           }
+
            Msg.time    = EngGetTickCount32();
            // Fix all wine win:test_GetMessagePos WM_TIMER tests. See CORE-10867.
            Msg.pt      = gpsi->ptCursor;

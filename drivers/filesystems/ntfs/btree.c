@@ -115,7 +115,6 @@ PrintAllVCNs(PDEVICE_EXTENSION Vcb,
 */
 NTSTATUS
 AllocateIndexNode(PDEVICE_EXTENSION DeviceExt,
-                  PB_TREE Tree,
                   PFILE_RECORD_HEADER FileRecord,
                   ULONG IndexBufferSize,
                   PNTFS_ATTR_CONTEXT IndexAllocationCtx,
@@ -131,7 +130,7 @@ AllocateIndexNode(PDEVICE_EXTENSION DeviceExt,
     ULONG *BitmapPtr;
     RTL_BITMAP Bitmap;
     ULONG BytesWritten;
-    ULONG BytesNeeded, BufferLength;
+    ULONG BytesNeeded;
     LARGE_INTEGER DataSize;
 
     DPRINT("AllocateIndexNode(%p, %p, %lu, %p, %lu, %p) called.\n", DeviceExt,
@@ -148,8 +147,8 @@ AllocateIndexNode(PDEVICE_EXTENSION DeviceExt,
     Status = FindAttribute(DeviceExt,
                            FileRecord,
                            AttributeBitmap,
-                           Tree->IndexName,
-                           Tree->IndexNameLength,
+                           L"$I30",
+                           4,
                            &BitmapCtx,
                            &BitmapOffset);
     if (!NT_SUCCESS(Status))
@@ -174,12 +173,9 @@ AllocateIndexNode(PDEVICE_EXTENSION DeviceExt,
     // Windows seems to allocate the bitmap in 8-byte chunks to keep any bytes from being wasted on padding
     BytesNeeded = ALIGN_UP(BytesNeeded, ATTR_RECORD_ALIGNMENT);
 
-    // The bitmap there is may already be longer than that; all of it is read
-    BufferLength = (ULONG)max(BytesNeeded, BitmapLength);
-
     // Allocate memory for the bitmap, including some padding; RtlInitializeBitmap() wants a pointer
     // that's ULONG-aligned, and it wants the size of the memory allocated for it to be a ULONG-multiple.
-    BitmapMem = ExAllocatePoolWithTag(NonPagedPool, BufferLength + sizeof(ULONG), TAG_NTFS);
+    BitmapMem = ExAllocatePoolWithTag(NonPagedPool, BytesNeeded + sizeof(ULONG), TAG_NTFS);
     if (!BitmapMem)
     {
         DPRINT1("Error: failed to allocate bitmap!");
@@ -189,16 +185,10 @@ AllocateIndexNode(PDEVICE_EXTENSION DeviceExt,
     // RtlInitializeBitmap() wants a pointer that's ULONG-aligned.
     BitmapPtr = (PULONG)ALIGN_UP_BY((ULONG_PTR)BitmapMem, sizeof(ULONG));
 
-    RtlZeroMemory(BitmapPtr, BufferLength);
+    RtlZeroMemory(BitmapPtr, BytesNeeded);
 
-    // Read the existing bitmap data; ReadAttribute returns the bytes it read
-    if (ReadAttribute(DeviceExt, BitmapCtx, 0, (PCHAR)BitmapPtr, (ULONG)BitmapLength) != BitmapLength)
-    {
-        DPRINT1("ERROR: Failed to read the index bitmap!\n");
-        ExFreePoolWithTag(BitmapMem, TAG_NTFS);
-        ReleaseAttributeContext(BitmapCtx);
-        return STATUS_UNEXPECTED_IO_ERROR;
-    }
+    // Read the existing bitmap data
+    Status = ReadAttribute(DeviceExt, BitmapCtx, 0, (PCHAR)BitmapPtr, BitmapLength);
 
     // Initialize bitmap. It has to describe the node we are about to add, so
     // it needs NextNodeNumber + 1 bits, not NextNodeNumber.
@@ -229,7 +219,6 @@ AllocateIndexNode(PDEVICE_EXTENSION DeviceExt,
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("ERROR: Failed to set length of bitmap attribute!\n");
-            ExFreePoolWithTag(BitmapMem, TAG_NTFS);
             ReleaseAttributeContext(BitmapCtx);
             return Status;
         }
@@ -245,17 +234,15 @@ AllocateIndexNode(PDEVICE_EXTENSION DeviceExt,
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("ERROR: Failed to set length of index allocation!\n");
-        ExFreePoolWithTag(BitmapMem, TAG_NTFS);
         ReleaseAttributeContext(BitmapCtx);
         return Status;
     }
 
     // Update file record on disk
-    Status = NtfsCommitAttributeContext(DeviceExt, IndexAllocationCtx, FileRecord);
+    Status = UpdateFileRecord(DeviceExt, IndexAllocationCtx->FileMFTIndex, FileRecord);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("ERROR: Failed to update file record!\n");
-        ExFreePoolWithTag(BitmapMem, TAG_NTFS);
         ReleaseAttributeContext(BitmapCtx);
         return Status;
     }
@@ -273,7 +260,7 @@ AllocateIndexNode(PDEVICE_EXTENSION DeviceExt,
                             FileRecord);
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("ERROR: Unable to write to the index bitmap attribute!\n");
+        DPRINT1("ERROR: Unable to write to $I30 bitmap attribute!\n");
     }
 
     // Calculate VCN of new node number. An index record smaller than a cluster is addressed
@@ -351,28 +338,6 @@ CreateDummyKey(BOOLEAN HasChildNode)
 }
 
 /**
-* @name SetBTreeIndex
-* @implemented
-*
-* Records which index of its file record a tree describes and how its keys are ordered.
-*/
-static
-VOID
-SetBTreeIndex(PB_TREE Tree,
-              PCWSTR IndexName,
-              ULONG IndexNameLength,
-              ULONG IndexedAttributeType,
-              ULONG CollationRule)
-{
-    ASSERT(IndexNameLength <= NTFS_MAX_INDEX_NAME_LENGTH);
-
-    RtlCopyMemory(Tree->IndexName, IndexName, IndexNameLength * sizeof(WCHAR));
-    Tree->IndexNameLength = IndexNameLength;
-    Tree->IndexedAttributeType = IndexedAttributeType;
-    Tree->CollationRule = CollationRule;
-}
-
-/**
 * @name CreateEmptyBTree
 * @implemented
 *
@@ -416,12 +381,11 @@ CreateEmptyBTree(PB_TREE *NewTree)
     RtlZeroMemory(Tree, sizeof(B_TREE));
     RtlZeroMemory(RootNode, sizeof(B_TREE_FILENAME_NODE));
 
-    // Setup the Tree. Only directories get new indexes, so it's a $I30 index.
+    // Setup the Tree
     RootNode->FirstKey = DummyKey;
     RootNode->KeyCount = 1;
     RootNode->DiskNeedsUpdating = TRUE;
     Tree->RootNode = RootNode;
-    SetBTreeIndex(Tree, L"$I30", 4, AttributeFileName, COLLATION_FILE_NAME);
 
     *NewTree = Tree;
 
@@ -429,10 +393,6 @@ CreateEmptyBTree(PB_TREE *NewTree)
 
     return STATUS_SUCCESS;
 }
-
-static LONG CollateBinary(PVOID Key1, ULONG Key1Length, PVOID Key2, ULONG Key2Length);
-static LONG CollateUlongs(PVOID Key1, ULONG Key1Length, PVOID Key2, ULONG Key2Length);
-static PB_TREE_KEY CreateBTreeKeyForEntry(PINDEX_ENTRY_ATTRIBUTE Entry);
 
 /**
 * @name CompareTreeKeys
@@ -445,9 +405,6 @@ static PB_TREE_KEY CreateBTreeKeyForEntry(PINDEX_ENTRY_ATTRIBUTE Entry);
 *
 * @param Key2
 * Pointer to the other B_TREE_KEY that will be compared.
-*
-* @param CollationRule
-* The COLLATION_* rule of the index the keys belong to.
 *
 * @param CaseSensitive
 * Boolean indicating if the function should operate in case-sensitive mode. This will be TRUE
@@ -462,9 +419,10 @@ static PB_TREE_KEY CreateBTreeKeyForEntry(PINDEX_ENTRY_ATTRIBUTE Entry);
 * Any other key is always less than the final (dummy) key in a node. Key1 must not be the dummy node.
 */
 LONG
-CompareTreeKeys(PB_TREE_KEY Key1, PB_TREE_KEY Key2, ULONG CollationRule, BOOLEAN CaseSensitive)
+CompareTreeKeys(PB_TREE_KEY Key1, PB_TREE_KEY Key2, BOOLEAN CaseSensitive)
 {
-    PVOID Key1Bytes, Key2Bytes;
+    UNICODE_STRING Key1Name, Key2Name;
+    LONG Comparison;
 
     // Key1 must not be the final key (AKA the dummy key)
     ASSERT(!(Key1->IndexEntry->Flags & NTFS_INDEX_ENTRY_END));
@@ -473,136 +431,44 @@ CompareTreeKeys(PB_TREE_KEY Key1, PB_TREE_KEY Key2, ULONG CollationRule, BOOLEAN
     if (Key2->NextKey == NULL)
         return -1;
 
-    if (CollationRule == COLLATION_FILE_NAME)
+    Key1Name.Buffer = Key1->IndexEntry->FileName.Name;
+    Key1Name.Length = Key1Name.MaximumLength
+        = Key1->IndexEntry->FileName.NameLength * sizeof(WCHAR);
+
+    Key2Name.Buffer = Key2->IndexEntry->FileName.Name;
+    Key2Name.Length = Key2Name.MaximumLength
+        = Key2->IndexEntry->FileName.NameLength * sizeof(WCHAR);
+
+    // Are the two keys the same length?
+    if (Key1Name.Length == Key2Name.Length)
+        return RtlCompareUnicodeString(&Key1Name, &Key2Name, !CaseSensitive);
+
+    // Is Key1 shorter?
+    if (Key1Name.Length < Key2Name.Length)
     {
-        UNICODE_STRING Key1Name, Key2Name;
+        // Truncate KeyName2 to be the same length as KeyName1
+        Key2Name.Length = Key1Name.Length;
 
-        Key1Name.Buffer = Key1->IndexEntry->FileName.Name;
-        Key1Name.Length = Key1Name.MaximumLength
-            = Key1->IndexEntry->FileName.NameLength * sizeof(WCHAR);
+        // Compare the names of the same length
+        Comparison = RtlCompareUnicodeString(&Key1Name, &Key2Name, !CaseSensitive);
 
-        Key2Name.Buffer = Key2->IndexEntry->FileName.Name;
-        Key2Name.Length = Key2Name.MaximumLength
-            = Key2->IndexEntry->FileName.NameLength * sizeof(WCHAR);
-
-        return CollateFileNames(&Key1Name, &Key2Name, CaseSensitive);
+        // If the truncated names are the same length, the shorter one comes first
+        if (Comparison == 0)
+            return -1;
     }
-
-    // A view index key is raw bytes right after the entry header
-    Key1Bytes = &Key1->IndexEntry->FileName;
-    Key2Bytes = &Key2->IndexEntry->FileName;
-
-    switch (CollationRule)
+    else
     {
-        case COLLATION_BINARY:
-        case COLLATION_NTOFS_SID:
-            /* A SID in $O of $Quota compares as bytes */
-            return CollateBinary(Key1Bytes, Key1->IndexEntry->KeyLength,
-                                 Key2Bytes, Key2->IndexEntry->KeyLength);
+        // Key2 is shorter
+        // Truncate KeyName1 to be the same length as KeyName2
+        Key1Name.Length = Key2Name.Length;
 
-        case COLLATION_NTOFS_ULONG:
-            ASSERT(Key1->IndexEntry->KeyLength == sizeof(ULONG));
-            ASSERT(Key2->IndexEntry->KeyLength == sizeof(ULONG));
-            return CollateUlongs(Key1Bytes, sizeof(ULONG), Key2Bytes, sizeof(ULONG));
+        // Compare the names of the same length
+        Comparison = RtlCompareUnicodeString(&Key1Name, &Key2Name, !CaseSensitive);
 
-        case COLLATION_NTOFS_ULONGS:
-        case COLLATION_NTOFS_SECURITY_HASH:
-            // A security hash key is the hash, then the security ID: two ULONGs
-            return CollateUlongs(Key1Bytes, Key1->IndexEntry->KeyLength,
-                                 Key2Bytes, Key2->IndexEntry->KeyLength);
-
-        default:
-            DPRINT1("Collation rule 0x%lx isn't implemented\n", CollationRule);
-            ASSERT(FALSE);
-            return CollateBinary(Key1Bytes, Key1->IndexEntry->KeyLength,
-                                 Key2Bytes, Key2->IndexEntry->KeyLength);
+        // If the truncated names are the same length, the shorter one comes first
+        if (Comparison == 0)
+            return 1;
     }
-}
-
-/**
-* @name CollateBinary
-* @implemented
-*
-* COLLATION_BINARY: byte by byte, then the shorter key first.
-*/
-static
-LONG
-CollateBinary(PVOID Key1, ULONG Key1Length, PVOID Key2, ULONG Key2Length)
-{
-    PUCHAR Bytes1 = Key1, Bytes2 = Key2;
-    ULONG i;
-
-    for (i = 0; i < min(Key1Length, Key2Length); i++)
-    {
-        if (Bytes1[i] != Bytes2[i])
-            return Bytes1[i] < Bytes2[i] ? -1 : 1;
-    }
-
-    if (Key1Length == Key2Length)
-        return 0;
-    return Key1Length < Key2Length ? -1 : 1;
-}
-
-/**
-* @name CollateUlongs
-* @implemented
-*
-* COLLATION_NTOFS_ULONGS: an array of ULONGs, compared as numbers one by one, then the shorter
-* key first. An object ID (a GUID) in $O is collated this way.
-*/
-static
-LONG
-CollateUlongs(PVOID Key1, ULONG Key1Length, PVOID Key2, ULONG Key2Length)
-{
-    PULONG Ulongs1 = Key1, Ulongs2 = Key2;
-    ULONG i;
-
-    ASSERT(Key1Length % sizeof(ULONG) == 0);
-    ASSERT(Key2Length % sizeof(ULONG) == 0);
-
-    for (i = 0; i < min(Key1Length, Key2Length) / sizeof(ULONG); i++)
-    {
-        if (Ulongs1[i] != Ulongs2[i])
-            return Ulongs1[i] < Ulongs2[i] ? -1 : 1;
-    }
-
-    if (Key1Length == Key2Length)
-        return 0;
-    return Key1Length < Key2Length ? -1 : 1;
-}
-
-/**
-* @name CollateFileNames
-* @implemented
-*
-* Orders two file names the way a $I30 index (COLLATION_FILE_NAME) stores them.
-*
-* @param Name1
-* Pointer to the first name.
-*
-* @param Name2
-* Pointer to the second name.
-*
-* @param CaseSensitive
-* TRUE if names that differ only in case are different names (POSIX semantics).
-*
-* @returns
-* 0 if the names are the same key, < 0 if Name1 sorts first, > 0 if Name2 sorts first.
-*
-* @remarks
-* The on-disk order is fixed by the volume and never depends on how a name is being
-* created or looked up: the primary order is always the upcased one (a common prefix
-* first, then the shorter name). CaseSensitive only orders names inside a run that
-* upcases equal, so POSIX case variants can coexist; it must never change the primary
-* order, or a case-sensitive insert lands in a node where a lookup won't descend.
-*/
-LONG
-CollateFileNames(PUNICODE_STRING Name1, PUNICODE_STRING Name2, BOOLEAN CaseSensitive)
-{
-    LONG Comparison = RtlCompareUnicodeString(Name1, Name2, TRUE);
-
-    if (Comparison == 0 && CaseSensitive)
-        Comparison = RtlCompareUnicodeString(Name1, Name2, FALSE);
 
     return Comparison;
 }
@@ -703,14 +569,15 @@ CreateBTreeNodeFromIndexNode(PDEVICE_EXTENSION Vcb,
                               (PCHAR)NodeBuffer,
                               IndexBufferSize);
 
-    // Apply the fixup array to the node buffer. What is on disk at the VCN the parent
-    // entry names must be that index buffer; anything else is a corrupt index.
-    Status = STATUS_FILE_CORRUPT_ERROR;
-    if (BytesRead == IndexBufferSize && NodeBuffer->Ntfs.Type == NRH_INDX_TYPE && NodeBuffer->VCN == *VCN)
-        Status = FixupUpdateSequenceArray(Vcb, &NodeBuffer->Ntfs);
+    ASSERT(BytesRead == IndexBufferSize);
+    NT_ASSERT(NodeBuffer->Ntfs.Type == NRH_INDX_TYPE);
+    NT_ASSERT(NodeBuffer->VCN == *VCN);
+
+    // Apply the fixup array to the node buffer
+    Status = FixupUpdateSequenceArray(Vcb, &NodeBuffer->Ntfs);
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("ERROR: Index buffer at VCN %I64u is unreadable or corrupt!\n", *VCN);
+        DPRINT1("ERROR: Couldn't apply fixup array to index node buffer!\n");
         ExFreePoolWithTag(NodeBuffer, TAG_NTFS);
         ExFreePoolWithTag(CurrentKey, TAG_NTFS);
         ExFreePoolWithTag(NewNode, TAG_NTFS);
@@ -752,8 +619,17 @@ CreateBTreeNodeFromIndexNode(PDEVICE_EXTENSION Vcb,
             // Add NextKey to the end of the list
             CurrentKey->NextKey = NextKey;
 
-            // Copy the current entry to its key. Its child, if any, is loaded on demand.
+            // Copy the current entry to its key
             RtlCopyMemory(CurrentKey->IndexEntry, CurrentNodeEntry, CurrentNodeEntry->Length);
+
+            // See if the current key has a sub-node
+            if (CurrentKey->IndexEntry->Flags & NTFS_INDEX_ENTRY_NODE)
+            {
+                CurrentKey->LesserChild = CreateBTreeNodeFromIndexNode(Vcb,
+                                                                       IndexRoot,
+                                                                       IndexAllocationAttributeCtx,
+                                                                       CurrentKey->IndexEntry);
+            }
 
             CurrentKey = NextKey;
         }
@@ -762,6 +638,15 @@ CreateBTreeNodeFromIndexNode(PDEVICE_EXTENSION Vcb,
             // Copy the final entry to its key
             RtlCopyMemory(CurrentKey->IndexEntry, CurrentNodeEntry, CurrentNodeEntry->Length);
             CurrentKey->NextKey = NULL;
+
+            // See if the current key has a sub-node
+            if (CurrentKey->IndexEntry->Flags & NTFS_INDEX_ENTRY_NODE)
+            {
+                CurrentKey->LesserChild = CreateBTreeNodeFromIndexNode(Vcb,
+                                                                       IndexRoot,
+                                                                       IndexAllocationAttributeCtx,
+                                                                       CurrentKey->IndexEntry);
+            }
 
             break;
         }
@@ -796,9 +681,7 @@ CreateBTreeNodeFromIndexNode(PDEVICE_EXTENSION Vcb,
 * STATUS_INSUFFICIENT_RESOURCES if an allocation fails.
 *
 * @remarks
-* Only the root node is read here; the nodes below it are read by NtfsLoadChildNode() as a
-* descent reaches them, so a lookup, insert or remove reads one path, not the whole index.
-* Caller is responsible for destroying the tree with DestroyBTree().
+* Allocates memory for the entire tree. Caller is responsible for destroying the tree with DestroyBTree().
 */
 NTSTATUS
 CreateBTreeFromIndex(PDEVICE_EXTENSION Vcb,
@@ -834,37 +717,28 @@ CreateBTreeFromIndex(PDEVICE_EXTENSION Vcb,
     RtlZeroMemory(RootNode, sizeof(B_TREE_FILENAME_NODE));
     RtlZeroMemory(CurrentKey, sizeof(B_TREE_KEY));
 
-    // The tree describes the index the root belongs to
-    SetBTreeIndex(Tree,
-                  (PWCHAR)((ULONG_PTR)IndexRootContext->pRecord + IndexRootContext->pRecord->NameOffset),
-                  IndexRootContext->pRecord->NameLength,
-                  IndexRoot->AttributeType,
-                  IndexRoot->CollationRule);
-
     // See if the file record has an attribute allocation
     Status = FindAttribute(Vcb,
                            FileRecordWithIndex,
                            AttributeIndexAllocation,
-                           Tree->IndexName,
-                           Tree->IndexNameLength,
+                           L"$I30",
+                           4,
                            &IndexAllocationContext,
                            NULL);
     if (!NT_SUCCESS(Status))
         IndexAllocationContext = NULL;
 
-    // Setup the Tree. It owns the index allocation context from here on, for the child
-    // nodes it loads later; DestroyBTree() releases it.
+    // Setup the Tree
     RootNode->FirstKey = CurrentKey;
     Tree->RootNode = RootNode;
-    Tree->Vcb = Vcb;
-    Tree->IndexAllocationContext = IndexAllocationContext;
 
     // Make sure we won't try reading past the attribute-end
     if (FIELD_OFFSET(INDEX_ROOT_ATTRIBUTE, Header) + IndexRoot->Header.TotalSizeOfEntries > IndexRootContext->pRecord->Resident.ValueLength)
     {
         DPRINT1("Filesystem corruption detected!\n");
         DestroyBTree(Tree);
-        return STATUS_FILE_CORRUPT_ERROR;
+        Status = STATUS_FILE_CORRUPT_ERROR;
+        goto Cleanup;
     }
 
     // Start at the first node entry
@@ -881,7 +755,8 @@ CreateBTreeFromIndex(PDEVICE_EXTENSION Vcb,
         {
             DPRINT1("ERROR: Couldn't allocate memory for next key!\n");
             DestroyBTree(Tree);
-            return STATUS_INSUFFICIENT_RESOURCES;
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Cleanup;
         }
 
         RootNode->KeyCount++;
@@ -895,7 +770,8 @@ CreateBTreeFromIndex(PDEVICE_EXTENSION Vcb,
             {
                 DPRINT1("ERROR: Couldn't allocate memory for next key!\n");
                 DestroyBTree(Tree);
-                return STATUS_INSUFFICIENT_RESOURCES;
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                goto Cleanup;
             }
 
             RtlZeroMemory(NextKey, sizeof(B_TREE_KEY));
@@ -903,8 +779,25 @@ CreateBTreeFromIndex(PDEVICE_EXTENSION Vcb,
             // Add NextKey to the end of the list
             CurrentKey->NextKey = NextKey;
 
-            // Copy the current entry to its key. Its child, if any, is loaded on demand.
+            // Copy the current entry to its key
             RtlCopyMemory(CurrentKey->IndexEntry, CurrentNodeEntry, CurrentNodeEntry->Length);
+
+            // Does this key have a sub-node?
+            if (CurrentKey->IndexEntry->Flags & NTFS_INDEX_ENTRY_NODE)
+            {
+                // Create the child node
+                CurrentKey->LesserChild = CreateBTreeNodeFromIndexNode(Vcb,
+                                                                       IndexRoot,
+                                                                       IndexAllocationContext,
+                                                                       CurrentKey->IndexEntry);
+                if (!CurrentKey->LesserChild)
+                {
+                    DPRINT1("ERROR: Couldn't create child node!\n");
+                    DestroyBTree(Tree);
+                    Status = STATUS_NOT_IMPLEMENTED;
+                    goto Cleanup;
+                }
+            }
 
             // Advance to the next entry
             CurrentOffset += CurrentNodeEntry->Length;
@@ -917,13 +810,35 @@ CreateBTreeFromIndex(PDEVICE_EXTENSION Vcb,
             RtlCopyMemory(CurrentKey->IndexEntry, CurrentNodeEntry, CurrentNodeEntry->Length);
             CurrentKey->NextKey = NULL;
 
+            // Does this key have a sub-node?
+            if (CurrentKey->IndexEntry->Flags & NTFS_INDEX_ENTRY_NODE)
+            {
+                // Create the child node
+                CurrentKey->LesserChild = CreateBTreeNodeFromIndexNode(Vcb,
+                                                                       IndexRoot,
+                                                                       IndexAllocationContext,
+                                                                       CurrentKey->IndexEntry);
+                if (!CurrentKey->LesserChild)
+                {
+                    DPRINT1("ERROR: Couldn't create child node!\n");
+                    DestroyBTree(Tree);
+                    Status = STATUS_NOT_IMPLEMENTED;
+                    goto Cleanup;
+                }
+            }
+
             break;
         }
     }
 
     *NewTree = Tree;
+    Status = STATUS_SUCCESS;
 
-    return STATUS_SUCCESS;
+Cleanup:
+    if (IndexAllocationContext)
+        ReleaseAttributeContext(IndexAllocationContext);
+
+    return Status;
 }
 
 /**
@@ -1025,8 +940,8 @@ CreateIndexRootFromBTree(PDEVICE_EXTENSION DeviceExt,
     // Setup the new index root
     RtlZeroMemory(NewIndexRoot, DeviceExt->NtfsInfo.BytesPerFileRecord);
 
-    NewIndexRoot->AttributeType = Tree->IndexedAttributeType;
-    NewIndexRoot->CollationRule = Tree->CollationRule;
+    NewIndexRoot->AttributeType = AttributeFileName;
+    NewIndexRoot->CollationRule = COLLATION_FILE_NAME;
     NewIndexRoot->SizeOfEntry = DeviceExt->NtfsInfo.BytesPerIndexRecord;
     // If Bytes per index record is less than cluster size, clusters per index record becomes sectors per index
     if (NewIndexRoot->SizeOfEntry < DeviceExt->NtfsInfo.BytesPerCluster)
@@ -1066,12 +981,9 @@ CreateIndexRootFromBTree(PDEVICE_EXTENSION DeviceExt,
                 CurrentNodeEntry->KeyLength,
                 CurrentNodeEntry->Length);
 
-        // Does the current key have any sub-nodes, in memory or still on disk?
-        if (CurrentKey->LesserChild ||
-            BooleanFlagOn(CurrentKey->IndexEntry->Flags, NTFS_INDEX_ENTRY_NODE))
-        {
+        // Does the current key have any sub-nodes?
+        if (CurrentKey->LesserChild)
             NewIndexRoot->Header.Flags = INDEX_ROOT_LARGE;
-        }
 
         // Add Length of Current Entry to Total Size of Entries
         NewIndexRoot->Header.TotalSizeOfEntries += CurrentKey->IndexEntry->Length;
@@ -1128,7 +1040,7 @@ CreateIndexBufferFromBTreeNode(PDEVICE_EXTENSION DeviceExt,
         // Would adding the current entry to the index increase the node size beyond the allocation size?
         ULONG IndexSize = FIELD_OFFSET(INDEX_BUFFER, Header)
             + IndexBuffer->Header.TotalSizeOfEntries
-            + CurrentKey->IndexEntry->Length;
+            + CurrentNodeEntry->Length;
         if (IndexSize > BufferSize)
         {
             DPRINT1("TODO: Adding file would require creating a new node!\n");
@@ -1287,7 +1199,7 @@ UpdateIndexAllocation(PDEVICE_EXTENSION DeviceExt,
 
     DPRINT("UpdateIndexAllocation() called.\n");
 
-    Status = FindAttribute(DeviceExt, FileRecord, AttributeIndexAllocation, Tree->IndexName, Tree->IndexNameLength, &IndexAllocationContext, &IndexAllocationOffset);
+    Status = FindAttribute(DeviceExt, FileRecord, AttributeIndexAllocation, L"$I30", 4, &IndexAllocationContext, &IndexAllocationOffset);
     if (NT_SUCCESS(Status))
     {
         HasIndexAllocation = TRUE;
@@ -1306,23 +1218,43 @@ UpdateIndexAllocation(PDEVICE_EXTENSION DeviceExt,
         {
             if (!HasIndexAllocation)
             {
-                // The index needs an allocation and its bitmap, where their types sort them
+                // We need to add an index allocation to the file record
+                PNTFS_ATTR_RECORD EndMarker = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + FileRecord->BytesInUse - (sizeof(ULONG) * 2));
                 DPRINT("Adding index allocation...\n");
 
-                Status = AddIndexAllocation(DeviceExt, FileRecord, Tree->IndexName, Tree->IndexNameLength);
-                if (NT_SUCCESS(Status))
-                    Status = AddBitmap(DeviceExt, FileRecord, Tree->IndexName, Tree->IndexNameLength);
+                // Add index allocation to the very end of the file record
+                Status = AddIndexAllocation(DeviceExt,
+                                            FileRecord,
+                                            EndMarker,
+                                            L"$I30",
+                                            4);
                 if (!NT_SUCCESS(Status))
                 {
-                    DPRINT1("ERROR: Failed to add index allocation and bitmap!\n");
+                    DPRINT1("ERROR: Failed to add index allocation!\n");
                     return Status;
                 }
 
                 // Find the new attribute
-                Status = FindAttribute(DeviceExt, FileRecord, AttributeIndexAllocation, Tree->IndexName, Tree->IndexNameLength, &IndexAllocationContext, &IndexAllocationOffset);
+                Status = FindAttribute(DeviceExt, FileRecord, AttributeIndexAllocation, L"$I30", 4, &IndexAllocationContext, &IndexAllocationOffset);
                 if (!NT_SUCCESS(Status))
                 {
                     DPRINT1("ERROR: Couldn't find newly-created index allocation!\n");
+                    return Status;
+                }
+
+                // Advance end marker
+                EndMarker = (PNTFS_ATTR_RECORD)((ULONG_PTR)EndMarker + EndMarker->Length);
+
+                // Add index bitmap to the very end of the file record
+                Status = AddBitmap(DeviceExt,
+                                   FileRecord,
+                                   EndMarker,
+                                   L"$I30",
+                                   4);
+                if (!NT_SUCCESS(Status))
+                {
+                    DPRINT1("ERROR: Failed to add index bitmap!\n");
+                    ReleaseAttributeContext(IndexAllocationContext);
                     return Status;
                 }
 
@@ -1357,7 +1289,7 @@ UpdateIndexAllocation(PDEVICE_EXTENSION DeviceExt,
             }
 
             // Update the sub-node
-            Status = UpdateIndexNode(DeviceExt, Tree, FileRecord, CurrentKey->LesserChild, IndexBufferSize, IndexAllocationContext, IndexAllocationOffset);
+            Status = UpdateIndexNode(DeviceExt, FileRecord, CurrentKey->LesserChild, IndexBufferSize, IndexAllocationContext, IndexAllocationOffset);
             if (!NT_SUCCESS(Status))
             {
                 DPRINT1("ERROR: Failed to update index node!\n");
@@ -1390,7 +1322,6 @@ UpdateIndexAllocation(PDEVICE_EXTENSION DeviceExt,
 
 NTSTATUS
 UpdateIndexNode(PDEVICE_EXTENSION DeviceExt,
-                PB_TREE Tree,
                 PFILE_RECORD_HEADER FileRecord,
                 PB_TREE_FILENAME_NODE Node,
                 ULONG IndexBufferSize,
@@ -1423,7 +1354,7 @@ UpdateIndexNode(PDEVICE_EXTENSION DeviceExt,
             HasChildren = TRUE;
 
             // Update the child node on disk
-            Status = UpdateIndexNode(DeviceExt, Tree, FileRecord, CurrentKey->LesserChild, IndexBufferSize, IndexAllocationContext, IndexAllocationOffset);
+            Status = UpdateIndexNode(DeviceExt, FileRecord, CurrentKey->LesserChild, IndexBufferSize, IndexAllocationContext, IndexAllocationOffset);
             if (!NT_SUCCESS(Status))
             {
                 DPRINT1("ERROR: Failed to update child node!\n");
@@ -1459,11 +1390,6 @@ UpdateIndexNode(PDEVICE_EXTENSION DeviceExt,
 
             CurrentKey->IndexEntry->Flags |= NTFS_INDEX_ENTRY_NODE;
         }
-        else if (BooleanFlagOn(CurrentKey->IndexEntry->Flags, NTFS_INDEX_ENTRY_NODE))
-        {
-            // The child was never loaded, so it's unchanged on disk at the VCN the entry holds
-            HasChildren = TRUE;
-        }
 
         CurrentKey = CurrentKey->NextKey;
     }
@@ -1481,7 +1407,6 @@ UpdateIndexNode(PDEVICE_EXTENSION DeviceExt,
         {
             // Allocate the node
             Status = AllocateIndexNode(DeviceExt,
-                                       Tree,
                                        FileRecord,
                                        IndexBufferSize,
                                        IndexAllocationContext,
@@ -1561,111 +1486,20 @@ CreateBTreeKeyFromFilename(ULONGLONG FileReference, PFILENAME_ATTRIBUTE FileName
     // Copy the FileNameAttribute
     RtlCopyMemory(&NewEntry->FileName, FileNameAttribute, AttributeSize);
 
-    NewKey = CreateBTreeKeyForEntry(NewEntry);
-    if (!NewKey)
-        ExFreePoolWithTag(NewEntry, TAG_NTFS);
-
-    return NewKey;
-}
-
-/**
-* @name CreateBTreeKeyForEntry
-* @implemented
-*
-* Wraps an index entry in a new key. The key owns Entry from then on.
-*/
-static
-PB_TREE_KEY
-CreateBTreeKeyForEntry(PINDEX_ENTRY_ATTRIBUTE Entry)
-{
-    PB_TREE_KEY NewKey = ExAllocatePoolWithTag(NonPagedPool, sizeof(B_TREE_KEY), TAG_NTFS);
+    // Setup the New Key
+    NewKey = ExAllocatePoolWithTag(NonPagedPool, sizeof(B_TREE_KEY), TAG_NTFS);
     if (!NewKey)
     {
         DPRINT1("ERROR: Failed to allocate memory for new key!\n");
-        return NULL;
-    }
-
-    RtlZeroMemory(NewKey, sizeof(B_TREE_KEY));
-    NewKey->IndexEntry = Entry;
-
-    return NewKey;
-}
-
-/**
-* @name CreateBTreeKeyFromEntry
-* @implemented
-*
-* Creates a key holding a copy of an index entry that has no child.
-*
-* @param Entry
-* The index entry to copy, as NtfsAllocateViewIndexEntry() or CreateBTreeKeyFromFilename() built it.
-*
-* @return
-* The new key, or NULL if an allocation fails.
-*/
-PB_TREE_KEY
-CreateBTreeKeyFromEntry(PINDEX_ENTRY_ATTRIBUTE Entry)
-{
-    PINDEX_ENTRY_ATTRIBUTE NewEntry;
-    PB_TREE_KEY NewKey;
-
-    ASSERT(!BooleanFlagOn(Entry->Flags, NTFS_INDEX_ENTRY_NODE | NTFS_INDEX_ENTRY_END));
-
-    NewEntry = ExAllocatePoolWithTag(NonPagedPool, Entry->Length, TAG_NTFS);
-    if (!NewEntry)
-    {
-        DPRINT1("ERROR: Failed to allocate memory for Index Entry!\n");
-        return NULL;
-    }
-    RtlCopyMemory(NewEntry, Entry, Entry->Length);
-
-    NewKey = CreateBTreeKeyForEntry(NewEntry);
-    if (!NewKey)
         ExFreePoolWithTag(NewEntry, TAG_NTFS);
+        return NULL;
+    }
+
+    /* DestroyBTreeKey() follows LesserChild, it can't be left to pool garbage */
+    RtlZeroMemory(NewKey, sizeof(*NewKey));
+    NewKey->IndexEntry = NewEntry;
 
     return NewKey;
-}
-
-/**
-* @name NtfsAllocateViewIndexEntry
-* @implemented
-*
-* Builds the index entry of a view index ($O, $Q, $SII, $SDH, ...): the key bytes follow the
-* entry header, and the data follows the key.
-*
-* @param Key
-* The key bytes, compared under the index's collation rule.
-*
-* @param Data
-* The data the entry carries, or NULL for an entry that's only used to search by Key.
-*
-* @return
-* The entry, which the caller frees with ExFreePoolWithTag(TAG_NTFS), or NULL if the allocation fails.
-*/
-PINDEX_ENTRY_ATTRIBUTE
-NtfsAllocateViewIndexEntry(PVOID Key,
-                           USHORT KeyLength,
-                           PVOID Data,
-                           USHORT DataLength)
-{
-    PINDEX_ENTRY_ATTRIBUTE Entry;
-    USHORT DataOffset = FIELD_OFFSET(INDEX_ENTRY_ATTRIBUTE, FileName) + KeyLength;
-    USHORT EntrySize = ALIGN_UP_BY(DataOffset + DataLength, 8);
-
-    Entry = ExAllocatePoolWithTag(NonPagedPool, EntrySize, TAG_NTFS);
-    if (!Entry)
-        return NULL;
-
-    RtlZeroMemory(Entry, EntrySize);
-    Entry->Data.ViewIndex.DataOffset = DataOffset;
-    Entry->Data.ViewIndex.DataLength = DataLength;
-    Entry->Length = EntrySize;
-    Entry->KeyLength = KeyLength;
-    RtlCopyMemory(&Entry->FileName, Key, KeyLength);
-    if (Data)
-        RtlCopyMemory((PUCHAR)Entry + DataOffset, Data, DataLength);
-
-    return Entry;
 }
 
 VOID
@@ -1694,7 +1528,7 @@ DestroyBTreeNode(PB_TREE_FILENAME_NODE Node)
         CurrentKey = NextKey;
     }
 
-    NT_ASSERT(CurrentKey == NULL);
+    NT_ASSERT(NextKey == NULL);
 
     ExFreePoolWithTag(Node, TAG_NTFS);
 }
@@ -1715,8 +1549,6 @@ VOID
 DestroyBTree(PB_TREE Tree)
 {
     DestroyBTreeNode(Tree->RootNode);
-    if (Tree->IndexAllocationContext)
-        ReleaseAttributeContext(Tree->IndexAllocationContext);
     ExFreePoolWithTag(Tree, TAG_NTFS);
 }
 
@@ -1728,11 +1560,7 @@ DumpBTreeKey(PB_TREE Tree, PB_TREE_KEY Key, ULONG Number, ULONG Depth)
         DbgPrint(" ");
     DbgPrint(" Key #%d", Number);
 
-    if (!(Key->IndexEntry->Flags & NTFS_INDEX_ENTRY_END) && Tree->CollationRule != COLLATION_FILE_NAME)
-    {
-        DbgPrint(" (%u-byte key)\n", Key->IndexEntry->KeyLength);
-    }
-    else if (!(Key->IndexEntry->Flags & NTFS_INDEX_ENTRY_END))
+    if (!(Key->IndexEntry->Flags & NTFS_INDEX_ENTRY_END))
     {
         UNICODE_STRING FileName;
         FileName.Length = Key->IndexEntry->FileName.NameLength * sizeof(WCHAR);
@@ -1751,7 +1579,10 @@ DumpBTreeKey(PB_TREE Tree, PB_TREE_KEY Key, ULONG Number, ULONG Depth)
         if (Key->LesserChild)
             DumpBTreeNode(Tree, Key->LesserChild, Number, Depth + 1);
         else
-            DbgPrint(" (child at VCN %I64u not loaded)\n", GetIndexEntryVCN(Key->IndexEntry));
+        {
+            // This will be an assert once nodes with arbitrary depth are debugged
+            DPRINT1("DRIVER ERROR: No Key->LesserChild despite Key->IndexEntry->Flags indicating this is a node!\n");
+        }
     }
 }
 
@@ -1824,55 +1655,19 @@ GetIndexEntryVCN(PINDEX_ENTRY_ATTRIBUTE IndexEntry)
 }
 
 /**
-* @name NtfsLoadChildNode
+* @name NtfsInsertKey
 * @implemented
 *
-* Reads the child node of Key from the index allocation, unless it's already in memory.
-*
-* @param Tree
-* The B_TREE Key belongs to.
-*
-* @param Key
-* Key whose child is needed. Keys without NTFS_INDEX_ENTRY_NODE have no child and are left alone.
-*
-* @return
-* STATUS_SUCCESS if Key's child is in memory (or Key has none), STATUS_FILE_CORRUPT_ERROR
-* if the child can't be read.
-*/
-static
-NTSTATUS
-NtfsLoadChildNode(PB_TREE Tree, PB_TREE_KEY Key)
-{
-    if (Key->LesserChild != NULL ||
-        !BooleanFlagOn(Key->IndexEntry->Flags, NTFS_INDEX_ENTRY_NODE))
-    {
-        return STATUS_SUCCESS;
-    }
-
-    // A child that isn't in memory came from disk, so the index has an allocation
-    ASSERT(Tree->Vcb != NULL);
-
-    Key->LesserChild = CreateBTreeNodeFromIndexNode(Tree->Vcb,
-                                                    NULL,
-                                                    Tree->IndexAllocationContext,
-                                                    Key->IndexEntry);
-    if (Key->LesserChild == NULL)
-        return STATUS_FILE_CORRUPT_ERROR;
-
-    return STATUS_SUCCESS;
-}
-
-/**
-* @name NtfsInsertIndexKey
-* @implemented
-*
-* Inserts a copy of an index entry into a B-Tree node.
+* Inserts a FILENAME_ATTRIBUTE into a B-Tree node.
 *
 * @param Tree
 * Pointer to the B_TREE the key (filename attribute) is being inserted into.
 *
-* @param Entry
-* The index entry to add, without a child. A copy will be made.
+* @param FileReference
+* Reference number to the file being added. This will be a combination of the MFT index and update sequence number.
+*
+* @param FileNameAttribute
+* Pointer to a FILENAME_ATTRIBUTE which is the data for the key that will be added to the tree. A copy will be made.
 *
 * @param Node
 * Pointer to a B_TREE_FILENAME_NODE into which a new key will be inserted, in order.
@@ -1900,14 +1695,15 @@ NtfsLoadChildNode(PB_TREE Tree, PB_TREE_KEY Key)
 * A node is always sorted, with the least comparable filename stored first and a dummy key to mark the end.
 */
 NTSTATUS
-NtfsInsertIndexKey(PB_TREE Tree,
-                   PINDEX_ENTRY_ATTRIBUTE Entry,
-                   PB_TREE_FILENAME_NODE Node,
-                   BOOLEAN CaseSensitive,
-                   ULONG MaxIndexRootSize,
-                   ULONG IndexRecordSize,
-                   PB_TREE_KEY *MedianKey,
-                   PB_TREE_FILENAME_NODE *NewRightHandSibling)
+NtfsInsertKey(PB_TREE Tree,
+              ULONGLONG FileReference,
+              PFILENAME_ATTRIBUTE FileNameAttribute,
+              PB_TREE_FILENAME_NODE Node,
+              BOOLEAN CaseSensitive,
+              ULONG MaxIndexRootSize,
+              ULONG IndexRecordSize,
+              PB_TREE_KEY *MedianKey,
+              PB_TREE_FILENAME_NODE *NewRightHandSibling)
 {
     PB_TREE_KEY NewKey, CurrentKey, PreviousKey;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -1919,9 +1715,10 @@ NtfsInsertIndexKey(PB_TREE Tree,
     *MedianKey = NULL;
     *NewRightHandSibling = NULL;
 
-    DPRINT("NtfsInsertIndexKey(%p, %p, %p, %s, %lu, %lu, %p, %p)\n",
+    DPRINT("NtfsInsertKey(%p, 0x%I64x, %p, %p, %s, %lu, %lu, %p, %p)\n",
            Tree,
-           Entry,
+           FileReference,
+           FileNameAttribute,
            Node,
            CaseSensitive ? "TRUE" : "FALSE",
            MaxIndexRootSize,
@@ -1929,8 +1726,8 @@ NtfsInsertIndexKey(PB_TREE Tree,
            MedianKey,
            NewRightHandSibling);
 
-    // Create the key for the entry
-    NewKey = CreateBTreeKeyFromEntry(Entry);
+    // Create the key for the filename attribute
+    NewKey = CreateBTreeKeyFromFilename(FileReference, FileNameAttribute);
     if (!NewKey)
         return STATUS_INSUFFICIENT_RESOURCES;
 
@@ -1940,13 +1737,16 @@ NtfsInsertIndexKey(PB_TREE Tree,
     for (i = 0; i < Node->KeyCount; i++)
     {
         // Should the New Key go before the current key?
-        LONG Comparison = CompareTreeKeys(NewKey, CurrentKey, Tree->CollationRule, CaseSensitive);
+        LONG Comparison = CompareTreeKeys(NewKey, CurrentKey, CaseSensitive);
 
-        /* The key is already in this index. Inserting it again would leave
+        /* The name is already in this index. Inserting it again would leave
          * two entries the lookup code can never tell apart, so refuse. */
         if (Comparison == 0)
         {
-            DPRINT1("Refusing duplicate key in index %.*S\n", Tree->IndexNameLength, Tree->IndexName);
+            DPRINT1("Refusing duplicate index entry '%.*S' (existing file reference 0x%I64x)\n",
+                    NewKey->IndexEntry->FileName.NameLength,
+                    NewKey->IndexEntry->FileName.Name,
+                    CurrentKey->IndexEntry->Data.Directory.IndexedFile);
 
             DestroyBTreeKey(NewKey);
 
@@ -1956,13 +1756,6 @@ NtfsInsertIndexKey(PB_TREE Tree,
         // Is NewKey < CurrentKey?
         if (Comparison < 0)
         {
-            Status = NtfsLoadChildNode(Tree, CurrentKey);
-            if (!NT_SUCCESS(Status))
-            {
-                DestroyBTreeKey(NewKey);
-                return Status;
-            }
-
             // Does CurrentKey have a sub-node?
             if (CurrentKey->LesserChild)
             {
@@ -1970,20 +1763,19 @@ NtfsInsertIndexKey(PB_TREE Tree,
                 PB_TREE_FILENAME_NODE NewChild;
 
                 // Insert the key into the child node
-                Status = NtfsInsertIndexKey(Tree,
-                                            Entry,
-                                            CurrentKey->LesserChild,
-                                            CaseSensitive,
-                                            MaxIndexRootSize,
-                                            IndexRecordSize,
-                                            &NewLeftKey,
-                                            &NewChild);
-                // The child made its own key for the entry; this level's isn't needed
-                DestroyBTreeKey(NewKey);
-
+                Status = NtfsInsertKey(Tree,
+                                       FileReference,
+                                       FileNameAttribute,
+                                       CurrentKey->LesserChild,
+                                       CaseSensitive,
+                                       MaxIndexRootSize,
+                                       IndexRecordSize,
+                                       &NewLeftKey,
+                                       &NewChild);
                 if (!NT_SUCCESS(Status))
                 {
                     DPRINT1("ERROR: Failed to insert key.\n");
+                    ExFreePoolWithTag(NewKey, TAG_NTFS);
                     return Status;
                 }
 
@@ -2068,56 +1860,6 @@ NtfsInsertIndexKey(PB_TREE Tree,
 }
 
 /**
-* @name NtfsInsertKey
-* @implemented
-*
-* Inserts a FILENAME_ATTRIBUTE into a B-Tree node of a $I30 index. See NtfsInsertIndexKey().
-*
-* @param FileReference
-* Reference number to the file being added. This will be a combination of the MFT index and update sequence number.
-*
-* @param FileNameAttribute
-* Pointer to a FILENAME_ATTRIBUTE which is the data for the key that will be added to the tree. A copy will be made.
-*/
-NTSTATUS
-NtfsInsertKey(PB_TREE Tree,
-              ULONGLONG FileReference,
-              PFILENAME_ATTRIBUTE FileNameAttribute,
-              PB_TREE_FILENAME_NODE Node,
-              BOOLEAN CaseSensitive,
-              ULONG MaxIndexRootSize,
-              ULONG IndexRecordSize,
-              PB_TREE_KEY *MedianKey,
-              PB_TREE_FILENAME_NODE *NewRightHandSibling)
-{
-    NTSTATUS Status;
-    PB_TREE_KEY FileNameKey;
-
-    ASSERT(Tree->CollationRule == COLLATION_FILE_NAME);
-
-    FileNameKey = CreateBTreeKeyFromFilename(FileReference, FileNameAttribute);
-    if (!FileNameKey)
-    {
-        *MedianKey = NULL;
-        *NewRightHandSibling = NULL;
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    Status = NtfsInsertIndexKey(Tree,
-                                FileNameKey->IndexEntry,
-                                Node,
-                                CaseSensitive,
-                                MaxIndexRootSize,
-                                IndexRecordSize,
-                                MedianKey,
-                                NewRightHandSibling);
-
-    DestroyBTreeKey(FileNameKey);
-
-    return Status;
-}
-
-/**
 * @name FindLargestKeyInSubtree
 * @implemented
 *
@@ -2141,9 +1883,8 @@ NtfsInsertKey(PB_TREE Tree,
 * of a subtree is the last real key of the rightmost node reachable through end markers.
 */
 static
-NTSTATUS
-FindLargestKeyInSubtree(PB_TREE Tree,
-                        PB_TREE_FILENAME_NODE Node,
+VOID
+FindLargestKeyInSubtree(PB_TREE_FILENAME_NODE Node,
                         PB_TREE_FILENAME_NODE *OwnerNode,
                         PB_TREE_KEY *PreviousKey,
                         PB_TREE_KEY *LargestKey)
@@ -2151,7 +1892,6 @@ FindLargestKeyInSubtree(PB_TREE Tree,
     PB_TREE_KEY CurrentKey = Node->FirstKey;
     PB_TREE_KEY Previous = NULL;
     PB_TREE_KEY BeforePrevious = NULL;
-    NTSTATUS Status;
 
     *OwnerNode = NULL;
     *PreviousKey = NULL;
@@ -2166,29 +1906,20 @@ FindLargestKeyInSubtree(PB_TREE Tree,
     }
 
     // Anything greater than the last real key lives beneath the end marker
-    if (CurrentKey != NULL)
+    if (CurrentKey != NULL && CurrentKey->LesserChild != NULL)
     {
-        Status = NtfsLoadChildNode(Tree, CurrentKey);
-        if (!NT_SUCCESS(Status))
-            return Status;
-
-        if (CurrentKey->LesserChild != NULL)
-        {
-            Status = FindLargestKeyInSubtree(Tree, CurrentKey->LesserChild, OwnerNode, PreviousKey, LargestKey);
-            if (!NT_SUCCESS(Status) || *LargestKey != NULL)
-                return Status;
-        }
+        FindLargestKeyInSubtree(CurrentKey->LesserChild, OwnerNode, PreviousKey, LargestKey);
+        if (*LargestKey != NULL)
+            return;
     }
 
     // Nothing but an end marker: this subtree holds no filenames
     if (Previous == NULL)
-        return STATUS_SUCCESS;
+        return;
 
     *OwnerNode = Node;
     *PreviousKey = BeforePrevious;
     *LargestKey = Previous;
-
-    return STATUS_SUCCESS;
 }
 
 /**
@@ -2201,29 +1932,25 @@ FindLargestKeyInSubtree(PB_TREE Tree,
 * Key whose index entry will be replaced. It keeps whatever child it had.
 *
 * @param Source
-* Key to copy the entry from: its file reference and $FILE_NAME, or its view key and data.
+* Key to copy the file reference and $FILE_NAME from.
 *
 * @return
 * STATUS_SUCCESS on success, STATUS_INSUFFICIENT_RESOURCES if the allocation fails.
 *
 * @remarks
 * Key always has a child here, so the replacement is built with room for the VCN and with
-* NTFS_INDEX_ENTRY_NODE set, and keeps Key's VCN. UpdateIndexAllocation() only grows an entry
-* to make room for a VCN, never the reverse.
+* NTFS_INDEX_ENTRY_NODE set. UpdateIndexAllocation() only grows an entry to make room for a
+* VCN, never the reverse.
 */
 static
 NTSTATUS
 ReplaceKeyIndexEntry(PB_TREE_KEY Key, PB_TREE_KEY Source)
 {
     PINDEX_ENTRY_ATTRIBUTE NewEntry;
-    ULONG SourceSize = Source->IndexEntry->Length;
-    ULONG EntrySize;
+    ULONG AttributeSize = GetFileNameAttributeLength(&Source->IndexEntry->FileName);
+    ULONG EntrySize = ALIGN_UP_BY(AttributeSize + FIELD_OFFSET(INDEX_ENTRY_ATTRIBUTE, FileName), 8);
 
-    // Source's own VCN, if it has a child, isn't part of what moves
-    if (BooleanFlagOn(Source->IndexEntry->Flags, NTFS_INDEX_ENTRY_NODE))
-        SourceSize -= sizeof(ULONGLONG);
-
-    EntrySize = SourceSize + sizeof(ULONGLONG); // for the VCN of the child Key retains
+    EntrySize += sizeof(ULONGLONG); // for the VCN of the child Key retains
 
     NewEntry = ExAllocatePoolWithTag(NonPagedPool, EntrySize, TAG_NTFS);
     if (!NewEntry)
@@ -2232,11 +1959,12 @@ ReplaceKeyIndexEntry(PB_TREE_KEY Key, PB_TREE_KEY Source)
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    // The header (file reference or view data location), key and data all come along
-    RtlCopyMemory(NewEntry, Source->IndexEntry, SourceSize);
+    RtlZeroMemory(NewEntry, EntrySize);
+    NewEntry->Data.Directory.IndexedFile = Source->IndexEntry->Data.Directory.IndexedFile;
     NewEntry->Length = EntrySize;
+    NewEntry->KeyLength = AttributeSize;
     NewEntry->Flags = NTFS_INDEX_ENTRY_NODE;
-    SetIndexEntryVCN(NewEntry, GetIndexEntryVCN(Key->IndexEntry));
+    RtlCopyMemory(&NewEntry->FileName, &Source->IndexEntry->FileName, AttributeSize);
 
     ExFreePoolWithTag(Key->IndexEntry, TAG_NTFS);
     Key->IndexEntry = NewEntry;
@@ -2264,8 +1992,7 @@ ReplaceKeyIndexEntry(PB_TREE_KEY Key, PB_TREE_KEY Source)
 */
 static
 NTSTATUS
-RemoveKeyFromNode(PB_TREE Tree,
-                  PB_TREE_FILENAME_NODE Node,
+RemoveKeyFromNode(PB_TREE_FILENAME_NODE Node,
                   PB_TREE_KEY PreviousKey,
                   PB_TREE_KEY Key)
 {
@@ -2275,19 +2002,13 @@ RemoveKeyFromNode(PB_TREE Tree,
      * so without this a removal from a sub-node never reaches the disk. */
     Node->DiskNeedsUpdating = TRUE;
 
-    Status = NtfsLoadChildNode(Tree, Key);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
     if (Key->LesserChild != NULL)
     {
         PB_TREE_FILENAME_NODE OwnerNode;
         PB_TREE_KEY PreviousLargest;
         PB_TREE_KEY LargestKey;
 
-        Status = FindLargestKeyInSubtree(Tree, Key->LesserChild, &OwnerNode, &PreviousLargest, &LargestKey);
-        if (!NT_SUCCESS(Status))
-            return Status;
+        FindLargestKeyInSubtree(Key->LesserChild, &OwnerNode, &PreviousLargest, &LargestKey);
 
         if (LargestKey != NULL)
         {
@@ -2297,7 +2018,7 @@ RemoveKeyFromNode(PB_TREE Tree,
             if (!NT_SUCCESS(Status))
                 return Status;
 
-            return RemoveKeyFromNode(Tree, OwnerNode, PreviousLargest, LargestKey);
+            return RemoveKeyFromNode(OwnerNode, PreviousLargest, LargestKey);
         }
 
         // The child holds no filenames, so there is nothing to promote; DestroyBTreeKey()
@@ -2343,14 +2064,12 @@ RemoveKeyFromNode(PB_TREE Tree,
 * back empty, whereas collapsing it would free an index buffer a parent VCN still points at.
 */
 NTSTATUS
-NtfsRemoveKey(PB_TREE Tree,
-              PB_TREE_FILENAME_NODE Node,
+NtfsRemoveKey(PB_TREE_FILENAME_NODE Node,
               PB_TREE_KEY SearchKey,
               BOOLEAN CaseSensitive)
 {
     PB_TREE_KEY PreviousKey = NULL;
     PB_TREE_KEY CurrentKey = Node->FirstKey;
-    NTSTATUS Status;
     ULONG i;
 
     for (i = 0; i < Node->KeyCount; i++)
@@ -2363,10 +2082,10 @@ NtfsRemoveKey(PB_TREE Tree,
         if (BooleanFlagOn(CurrentKey->IndexEntry->Flags, NTFS_INDEX_ENTRY_END))
             break;
 
-        Comparison = CompareTreeKeys(SearchKey, CurrentKey, Tree->CollationRule, CaseSensitive);
+        Comparison = CompareTreeKeys(SearchKey, CurrentKey, CaseSensitive);
 
         if (Comparison == 0)
-            return RemoveKeyFromNode(Tree, Node, PreviousKey, CurrentKey);
+            return RemoveKeyFromNode(Node, PreviousKey, CurrentKey);
 
         // Everything that sorts before CurrentKey is beneath it
         if (Comparison < 0)
@@ -2376,161 +2095,12 @@ NtfsRemoveKey(PB_TREE Tree,
         CurrentKey = CurrentKey->NextKey;
     }
 
-    if (CurrentKey == NULL)
-        return STATUS_OBJECT_NAME_NOT_FOUND;
-
-    Status = NtfsLoadChildNode(Tree, CurrentKey);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    if (CurrentKey->LesserChild != NULL)
-        return NtfsRemoveKey(Tree, CurrentKey->LesserChild, SearchKey, CaseSensitive);
+    if (CurrentKey != NULL && CurrentKey->LesserChild != NULL)
+        return NtfsRemoveKey(CurrentKey->LesserChild, SearchKey, CaseSensitive);
 
     return STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
-
-/**
-* @name NtfsFindKey
-* @implemented
-*
-* Finds the key matching SearchKey in a B-Tree.
-*
-* @param Node
-* Node to search. Callers start at the root node of the tree.
-*
-* @param SearchKey
-* Key describing what to find. Only its key bytes are compared.
-*
-* @param FoundKey
-* Receives the matching key, which stays owned by the tree.
-*
-* @return
-* STATUS_SUCCESS if a key matches, STATUS_OBJECT_NAME_NOT_FOUND if none does, or the error
-* reading a node returned.
-*/
-NTSTATUS
-NtfsFindKey(PB_TREE Tree,
-            PB_TREE_FILENAME_NODE Node,
-            PB_TREE_KEY SearchKey,
-            BOOLEAN CaseSensitive,
-            PB_TREE_KEY *FoundKey)
-{
-    PB_TREE_KEY CurrentKey = Node->FirstKey;
-    NTSTATUS Status;
-
-    *FoundKey = NULL;
-
-    // Everything that sorts before a key is beneath it, and the end marker covers the rest
-    while (!BooleanFlagOn(CurrentKey->IndexEntry->Flags, NTFS_INDEX_ENTRY_END))
-    {
-        LONG Comparison = CompareTreeKeys(SearchKey, CurrentKey, Tree->CollationRule, CaseSensitive);
-
-        if (Comparison == 0)
-        {
-            *FoundKey = CurrentKey;
-            return STATUS_SUCCESS;
-        }
-
-        if (Comparison < 0)
-            break;
-
-        CurrentKey = CurrentKey->NextKey;
-    }
-
-    Status = NtfsLoadChildNode(Tree, CurrentKey);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    if (CurrentKey->LesserChild == NULL)
-        return STATUS_OBJECT_NAME_NOT_FOUND;
-
-    return NtfsFindKey(Tree, CurrentKey->LesserChild, SearchKey, CaseSensitive, FoundKey);
-}
-
-/**
-* @name NtfsFindLastKey
-* @implemented
-*
-* Finds the greatest key of a B-Tree, NULL if the tree holds none.
-*/
-NTSTATUS
-NtfsFindLastKey(PB_TREE Tree,
-                PB_TREE_KEY *LastKey)
-{
-    PB_TREE_FILENAME_NODE OwnerNode;
-    PB_TREE_KEY PreviousKey;
-
-    return FindLargestKeyInSubtree(Tree, Tree->RootNode, &OwnerNode, &PreviousKey, LastKey);
-}
-
-/**
-* @name NtfsVisitKeys
-* @implemented
-*
-* Calls Visitor, in order, for each key of a B-Tree from Low to High inclusive, reading only
-* the nodes that can hold such keys.
-*
-* @param Low
-* Key no visited key sorts before.
-*
-* @param High
-* Key no visited key sorts after.
-*
-* @param Visitor
-* Called with each key's index entry. Returning FALSE ends the walk.
-*
-* @param Stopped
-* Set when the walk is over: Visitor returned FALSE, or a key past High was reached.
-*/
-NTSTATUS
-NtfsVisitKeys(PB_TREE Tree,
-              PB_TREE_FILENAME_NODE Node,
-              PB_TREE_KEY Low,
-              PB_TREE_KEY High,
-              PNTFS_INDEX_VISITOR Visitor,
-              PVOID Context,
-              PBOOLEAN Stopped)
-{
-    PB_TREE_KEY CurrentKey;
-    NTSTATUS Status;
-
-    for (CurrentKey = Node->FirstKey; CurrentKey != NULL; CurrentKey = CurrentKey->NextKey)
-    {
-        BOOLEAN IsEnd = BooleanFlagOn(CurrentKey->IndexEntry->Flags, NTFS_INDEX_ENTRY_END);
-        LONG LowComparison = IsEnd ? -1 : CompareTreeKeys(Low, CurrentKey, Tree->CollationRule, FALSE);
-
-        // The keys beneath a key sort before it, so they can be in range only if Low does
-        if (LowComparison < 0)
-        {
-            Status = NtfsLoadChildNode(Tree, CurrentKey);
-            if (!NT_SUCCESS(Status))
-                return Status;
-
-            if (CurrentKey->LesserChild != NULL)
-            {
-                Status = NtfsVisitKeys(Tree, CurrentKey->LesserChild, Low, High, Visitor, Context, Stopped);
-                if (!NT_SUCCESS(Status) || *Stopped)
-                    return Status;
-            }
-        }
-
-        if (IsEnd)
-            break;
-
-        if (LowComparison <= 0)
-        {
-            if (CompareTreeKeys(High, CurrentKey, Tree->CollationRule, FALSE) < 0 ||
-                !Visitor(CurrentKey->IndexEntry, Context))
-            {
-                *Stopped = TRUE;
-                return STATUS_SUCCESS;
-            }
-        }
-    }
-
-    return STATUS_SUCCESS;
-}
 
 /**
 * @name SplitBTreeNode

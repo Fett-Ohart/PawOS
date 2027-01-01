@@ -1,0 +1,199 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_MAIN DIALOGEX 0, 0, 256, 142
+STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN
+CAPTION "Remote Desktop Connection"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "&Computer:", IDC_COMPUTERLABEL, 12, 54, 44, 8
+    COMBOBOX IDC_COMPUTER, 60, 52, 184, 100, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT "User name:", IDC_USERLABEL, 12, 74, 44, 8
+    LTEXT "", IDC_USERNOTE, 60, 74, 184, 26
+    CONTROL "", IDC_TABS, "SysTabControl32", NOT WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP, 7, 44, 242, 210
+    PUSHBUTTON "", IDC_OPTIONS, 12, 120, 62, 14
+    DEFPUSHBUTTON "Co&nnect", IDOK, 136, 120, 52, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 194, 120, 50, 14
+END
+
+IDD_CONNECTING DIALOGEX 0, 0, 220, 66
+STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Remote Desktop Connection"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    ICON IDI_MSTSC, IDC_STATIC, 10, 10, 20, 20
+    LTEXT "", IDC_WHERE, 40, 12, 170, 18, SS_ENDELLIPSIS
+    CONTROL "", IDC_PROGRESS, "msctls_progress32", PBS_MARQUEE, 10, 50, 140, 6
+    PUSHBUTTON "Cancel", IDCANCEL, 160, 46, 50, 14
+END
+
+IDD_GENERAL DIALOGEX 0, 0, 234, 190
+STYLE DS_SHELLFONT | DS_CONTROL | WS_CHILD
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    GROUPBOX "Logon settings", IDC_STATIC, 6, 4, 222, 86
+    LTEXT "&Computer:", IDC_STATIC, 14, 22, 44, 8
+    COMBOBOX IDC_COMPUTER, 62, 20, 158, 100, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT "&User name:", IDC_STATIC, 14, 42, 44, 8
+    EDITTEXT IDC_USER, 62, 40, 158, 13, ES_AUTOHSCROLL
+    LTEXT "You will be asked for your password when you connect. For a Microsoft account, type its e-mail address as the user name.", IDC_STATIC, 62, 58, 158, 26
+    GROUPBOX "Connection settings", IDC_STATIC, 6, 98, 222, 60
+    LTEXT "Keep these settings in a file, or open one that you got from your office.", IDC_STATIC, 14, 114, 206, 16
+    PUSHBUTTON "&Save", IDC_SAVE, 62, 136, 50, 14
+    PUSHBUTTON "Sa&ve As...", IDC_SAVEAS, 116, 136, 50, 14
+    PUSHBUTTON "Op&en...", IDC_OPEN, 170, 136, 50, 14
+END
+
+IDD_DISPLAY DIALOGEX 0, 0, 234, 190
+STYLE DS_SHELLFONT | DS_CONTROL | WS_CHILD
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    GROUPBOX "Remote desktop size", IDC_STATIC, 6, 4, 222, 104
+    LTEXT "Choose how big the other desktop should be. All the way to the right is the full screen.", IDC_STATIC, 14, 18, 206, 16
+    LTEXT "Less", IDC_STATIC, 14, 42, 18, 8
+    CONTROL "", IDC_DESKSIZE, "msctls_trackbar32", TBS_AUTOTICKS | WS_TABSTOP, 34, 38, 160, 16
+    LTEXT "More", IDC_STATIC, 198, 42, 20, 8
+    CTEXT "", IDC_SIZETEXT, 34, 56, 160, 8
+    AUTOCHECKBOX "&Follow when I resize the window", IDC_FOLLOW, 14, 70, 206, 10
+    AUTOCHECKBOX "Use &all my screens", IDC_ALLSCREENS, 14, 84, 206, 10
+    GROUPBOX "Colors", IDC_STATIC, 6, 114, 222, 36
+    COMBOBOX IDC_COLORS, 14, 128, 140, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX "Show the connection &bar when I use the full screen", IDC_BAR, 14, 160, 206, 10
+END
+
+IDD_LOCAL DIALOGEX 0, 0, 234, 190
+STYLE DS_SHELLFONT | DS_CONTROL | WS_CHILD
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    GROUPBOX "Remote computer sound", IDC_STATIC, 6, 4, 222, 50
+    COMBOBOX IDC_SOUND, 14, 18, 140, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX "Let the other computer hear my &microphone", IDC_MICROPHONE, 14, 37, 206, 10
+    GROUPBOX "Keyboard", IDC_STATIC, 6, 60, 222, 46
+    LTEXT "Use Windows key combinations, like Alt+Tab:", IDC_STATIC, 14, 74, 206, 8
+    COMBOBOX IDC_KEYS, 14, 86, 140, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX "Local devices", IDC_STATIC, 6, 112, 222, 66
+    LTEXT "What the other computer may use while you're connected:", IDC_STATIC, 14, 126, 206, 8
+    AUTOCHECKBOX "&Clipboard (copy and paste)", IDC_CLIPBOARD, 14, 138, 206, 10
+    AUTOCHECKBOX "&Printers", IDC_PRINTERS, 14, 150, 206, 10
+    AUTOCHECKBOX "&Disk drives. Only for computers that you trust.", IDC_DRIVES, 14, 162, 206, 10
+END
+
+IDD_PROGRAMS DIALOGEX 0, 0, 234, 190
+STYLE DS_SHELLFONT | DS_CONTROL | WS_CHILD
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    GROUPBOX "Start a program", IDC_STATIC, 6, 4, 222, 88
+    AUTOCHECKBOX "&Start the following program on connection", IDC_STARTPROGRAM, 14, 18, 206, 10
+    LTEXT "&Program path and file name:", IDC_STATIC, 14, 34, 206, 8
+    EDITTEXT IDC_PROGRAM, 14, 44, 206, 13, ES_AUTOHSCROLL
+    LTEXT "Start in the following &folder:", IDC_STATIC, 14, 62, 206, 8
+    EDITTEXT IDC_FOLDER, 14, 72, 206, 13, ES_AUTOHSCROLL
+END
+
+IDD_EXPERIENCE DIALOGEX 0, 0, 234, 190
+STYLE DS_SHELLFONT | DS_CONTROL | WS_CHILD
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    GROUPBOX "Performance", IDC_STATIC, 6, 4, 222, 118
+    LTEXT "Choose your connection &speed:", IDC_STATIC, 14, 18, 206, 8
+    COMBOBOX IDC_SPEED, 14, 30, 206, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX "Desktop &background", IDC_WALLPAPER, 14, 50, 206, 10
+    AUTOCHECKBOX "Smooth &letters", IDC_SMOOTHFONTS, 14, 63, 206, 10
+    AUTOCHECKBOX "Show what's in a window while &dragging it", IDC_FULLDRAG, 14, 76, 206, 10
+    AUTOCHECKBOX "&Menu and window animation", IDC_ANIMATION, 14, 89, 206, 10
+    AUTOCHECKBOX "&Themes", IDC_THEMES, 14, 102, 206, 10
+    AUTOCHECKBOX "&Reconnect if the connection is dropped", IDC_RECONNECT, 14, 132, 206, 10
+END
+
+IDD_ADVANCED DIALOGEX 0, 0, 234, 190
+STYLE DS_SHELLFONT | DS_CONTROL | WS_CHILD
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    GROUPBOX "Is it really that computer?", IDC_STATIC, 6, 4, 222, 58
+    LTEXT "Every computer shows a kind of ID before you type your password. If PawOS can't check it:", IDC_STATIC, 14, 18, 206, 16
+    COMBOBOX IDC_AUTH, 14, 40, 140, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX "Connect from anywhere", IDC_STATIC, 6, 70, 222, 96
+    LTEXT "Some offices only let you in through a gateway. Leave this empty if nobody gave you one.", IDC_STATIC, 14, 84, 206, 16
+    LTEXT "&Gateway:", IDC_STATIC, 14, 108, 44, 8
+    EDITTEXT IDC_GATEWAY, 62, 106, 158, 13, ES_AUTOHSCROLL
+    LTEXT "U&ser name:", IDC_STATIC, 14, 126, 44, 8
+    EDITTEXT IDC_GATEWAYUSER, 62, 124, 158, 13, ES_AUTOHSCROLL
+    AUTOCHECKBOX "Same name and &password as the computer", IDC_GATEWAYSAME, 62, 144, 158, 10
+END
+
+STRINGTABLE
+BEGIN
+    IDS_TITLE           "Remote Desktop"
+    IDS_SUBTITLE        "Work on another computer as if you sat in front of it"
+    IDS_OPTIONSMORE     "&Options >>"
+    IDS_OPTIONSLESS     "&Options <<"
+    IDS_ASKPASSWORD     "You will be asked for your name and password when you connect."
+    IDS_NOCOMPUTER      "Type the name of the computer first, like OFFICE-PC, or its address, like 192.168.1.20."
+    IDS_NOENGINE        "Remote Desktop can't start because a part of it (pawrdp.exe) is missing from this PC. An update or a repair of PawOS brings it back."
+    IDS_CONNECTINGTO    "Connecting to %s..."
+    IDS_FULLSCREEN      "Full screen"
+    IDS_PIXELS          "%d by %d pixels"
+    IDS_FILTER          "Remote Desktop files (*.rdp)|*.rdp|All files (*.*)|*.*|"
+    IDS_CANTOPEN        "This file can't be opened:\n\n%s"
+    IDS_CANTSAVE        "The settings can't be saved there:\n\n%s"
+    IDS_NAMELESS        "Remote Desktop Connection"
+    IDS_USAGE           "mstsc [file] [/v:computer[:port]] [/f] [/w:width /h:height] [/multimon] [/admin] [/prompt] [/edit file]\n\nfile\t\ta .rdp file with the settings\n/v:\t\tthe computer to connect to\n/f\t\tfull screen\n/w: /h:\t\tthe size of the window\n/multimon\tall screens\n/admin\t\tfor taking care of a server\n/prompt\t\task for the password even if it was saved\n/edit\t\topen the file here instead of connecting"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_FILEASK         "This file connects you to:\n\n%s\n\nWhile you're connected, that computer can use:\n"
+    IDS_FILETRUST       "\nOnly go on if you know who sent you this file. Connect?"
+    IDS_SHARE+0         "\n    your disk drives and the files on them"
+    IDS_SHARE+1         "\n    devices that are plugged in here"
+    IDS_SHARE+2         "\n    your camera"
+    IDS_SHARE+3         "\n    your microphone"
+    IDS_SHARE+4         "\n    your printers or smart cards"
+    IDS_SHARE+5         "\n    what you copy and paste"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_TAB+0           "General"
+    IDS_TAB+1           "Display"
+    IDS_TAB+2           "Local Resources"
+    IDS_TAB+3           "Programs"
+    IDS_TAB+4           "Experience"
+    IDS_TAB+5           "Advanced"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_COLORS+0        "High Color (15 bit)"
+    IDS_COLORS+1        "High Color (16 bit)"
+    IDS_COLORS+2        "True Color (24 bit)"
+    IDS_COLORS+3        "Highest Quality (32 bit)"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_SOUND+0         "Bring to this computer"
+    IDS_SOUND+1         "Leave at remote computer"
+    IDS_SOUND+2         "Do not play"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_KEYS+0          "On this computer"
+    IDS_KEYS+1          "On the remote computer"
+    IDS_KEYS+2          "In full screen mode only"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_SPEED+0         "Slow (phone, hotel Wi-Fi)"
+    IDS_SPEED+1         "Normal (internet at home)"
+    IDS_SPEED+2         "Fast (same house or office)"
+    IDS_SPEED+3         "Custom"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_AUTH+0          "Connect anyway"
+    IDS_AUTH+1          "Don't connect"
+    IDS_AUTH+2          "Ask me"
+END

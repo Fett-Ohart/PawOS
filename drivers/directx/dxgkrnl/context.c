@@ -53,6 +53,7 @@
 #include "dxgkrnl_private.h"
 #include "context.h"
 #include "vidmm.h"
+#include "sched.h"
 
 /* GLOBALS *******************************************************************/
 
@@ -334,6 +335,52 @@ DxgkLookupContextByHandle(
  *
  * Calls DxgkDdiDestroyContext and frees the pool allocation.
  */
+PDXGKRNL_CONTEXT
+DxgkReferenceContext(
+    _In_ D3DKMT_HANDLE Handle)
+{
+    PDXGKRNL_ADAPTER Snapshot[DXGK_MAX_ADAPTERS];
+    PDXGKRNL_CONTEXT Found = NULL;
+    PLIST_ENTRY DevEntry, CtxEntry;
+    ULONG Count, i;
+
+    if (Handle == 0)
+        return NULL;
+
+    Count = DxgkpSnapshotAdapters(Snapshot);
+    for (i = 0; i < Count && Found == NULL; ++i)
+    {
+        ExAcquireFastMutex(&Snapshot[i]->AdapterMutex);
+        for (DevEntry = Snapshot[i]->DeviceListHead.Flink;
+             DevEntry != &Snapshot[i]->DeviceListHead && Found == NULL;
+             DevEntry = DevEntry->Flink)
+        {
+            PDXGKRNL_DEVICE Device = CONTAINING_RECORD(DevEntry, DXGKRNL_DEVICE, DeviceListEntry);
+
+            ExAcquireFastMutex(&Device->DeviceMutex);
+            for (CtxEntry = Device->ContextListHead.Flink;
+                 CtxEntry != &Device->ContextListHead && Found == NULL;
+                 CtxEntry = CtxEntry->Flink)
+            {
+                PDXGKRNL_CONTEXT Context = CONTAINING_RECORD(CtxEntry, DXGKRNL_CONTEXT, ContextListEntry);
+
+                if (Context->Handle == Handle && ExAcquireRundownProtection(&Context->Rundown))
+                    Found = Context;
+            }
+            ExReleaseFastMutex(&Device->DeviceMutex);
+        }
+        ExReleaseFastMutex(&Snapshot[i]->AdapterMutex);
+    }
+    return Found;
+}
+
+VOID
+DxgkReleaseContext(
+    _In_ PDXGKRNL_CONTEXT Context)
+{
+    ExReleaseRundownProtection(&Context->Rundown);
+}
+
 static VOID
 DxgkpDestroyContextNoLock(
     _In_ _Post_invalid_ PDXGKRNL_CONTEXT Context)
@@ -348,7 +395,12 @@ DxgkpDestroyContextNoLock(
     DXGKRNL_TRACE("DxgkpDestroyContextNoLock: Context %p hMiniport %p\n",
                   Context, Context->hMiniportContext);
 
+    /* Calls that use it finish first, then its jobs. */
+    ExWaitForRundownProtectionRelease(&Context->Rundown);
+    DxgkSchedDetachContext(Context);
+
     if (Context->hMiniportContext != NULL &&
+        Context->hMiniportContext != Context->Device->hMiniportDevice &&
         Adapter->MiniportContext->InitData.s.DxgkDdiDestroyContext != NULL)
     {
         Status = Adapter->MiniportContext->InitData.s.DxgkDdiDestroyContext(
@@ -488,6 +540,14 @@ DxgkContextUninit(VOID)
  *
  * On success pCreateDevice->hDevice receives the new device handle.
  */
+static NTSTATUS
+DxgkpCreateDevice(
+    _In_ PDXGKRNL_ADAPTER         Adapter,
+    _In_ D3DKMT_CREATEDEVICEFLAGS Flags,
+    _In_opt_ PEPROCESS            Process,
+    _In_ UINT                     MiniportFlags,
+    _Out_ PDXGKRNL_DEVICE        *OutDevice);
+
 NTSTATUS
 NTAPI
 DxgkCreateDevice(
@@ -495,8 +555,6 @@ DxgkCreateDevice(
 {
     PDXGKRNL_ADAPTER     Adapter;
     PDXGKRNL_DEVICE      Device;
-    DXGKARG_CREATEDEVICE CreateDeviceArg;
-    DXGK_DEVICEINFO DeviceInfo;
     NTSTATUS             Status;
 
     PAGED_CODE();
@@ -507,16 +565,40 @@ DxgkCreateDevice(
                          (pCreateDevice->Flags.RequestVSync << 1)));
 
     /*
-     * Kernel-mode callers set pAdapter to the raw DXGKRNL_ADAPTER pointer.
-     * Validate it against the global list before trusting it.
+     * Programs and the display driver name the adapter by its handle. Kernel
+     * callers may pass the pointer that shares the field.
      */
-    Adapter = (PDXGKRNL_ADAPTER)pCreateDevice->pAdapter;
+    Adapter = DxgkLookupAdapterByHandle(pCreateDevice->hAdapter);
+    if (Adapter == NULL && ExGetPreviousMode() == KernelMode)
+        Adapter = (PDXGKRNL_ADAPTER)pCreateDevice->pAdapter;
 
     if (Adapter == NULL || !DxgkpValidateAdapter(Adapter))
     {
         DXGKRNL_ERR("DxgkCreateDevice: invalid adapter %p\n", Adapter);
         return STATUS_INVALID_HANDLE;
     }
+
+    Status = DxgkpCreateDevice(Adapter, pCreateDevice->Flags, PsGetCurrentProcess(), 0, &Device);
+    if (NT_SUCCESS(Status))
+        pCreateDevice->hDevice = Device->Handle;
+    return Status;
+}
+
+/*
+ * The work behind DxgkCreateDevice and our own desktop device. Process: whose
+ * end takes the device with it. MiniportFlags: DXGK_CREATEDEVICEFLAGS.
+ */
+static NTSTATUS
+DxgkpCreateDevice(
+    _In_ PDXGKRNL_ADAPTER         Adapter,
+    _In_ D3DKMT_CREATEDEVICEFLAGS Flags,
+    _In_opt_ PEPROCESS            Process,
+    _In_ UINT                     MiniportFlags,
+    _Out_ PDXGKRNL_DEVICE        *OutDevice)
+{
+    PDXGKRNL_DEVICE      Device;
+    DXGKARG_CREATEDEVICE CreateDeviceArg;
+    NTSTATUS             Status;
 
     /* --- Allocate the device -------------------------------------------- */
 
@@ -535,7 +617,8 @@ DxgkCreateDevice(
     /* --- Initialise fields ----------------------------------------------- */
 
     Device->Adapter = Adapter;
-    Device->Flags   = pCreateDevice->Flags;
+    Device->Flags   = Flags;
+    Device->Process = Process;
 
     InitializeListHead(&Device->ContextListHead);
     InitializeListHead(&Device->SyncObjListHead);
@@ -557,8 +640,8 @@ DxgkCreateDevice(
     CreateDeviceArg.hDevice             = (HANDLE)Device; /* raw pointer as token */
     /* The program's own flags (LegacyMode, RequestVSync) aren't the miniport's
      * business: its flags only tell system and GDI devices apart. */
-    RtlZeroMemory(&DeviceInfo, sizeof(DeviceInfo));
-    CreateDeviceArg.pInfo               = &DeviceInfo;
+    CreateDeviceArg.Flags.Value         = MiniportFlags;
+    CreateDeviceArg.pInfo               = &Device->Info;
 
     if (Adapter->MiniportContext->InitData.s.DxgkDdiCreateDevice != NULL)
     {
@@ -596,10 +679,10 @@ DxgkCreateDevice(
     InsertTailList(&Adapter->DeviceListHead, &Device->DeviceListEntry);
     ExReleaseFastMutex(&Adapter->AdapterMutex);
 
-    pCreateDevice->hDevice = Device->Handle;
+    *OutDevice = Device;
 
     DXGKRNL_TRACE("DxgkCreateDevice: success hDevice=0x%08X\n",
-                  pCreateDevice->hDevice);
+                  Device->Handle);
     return STATUS_SUCCESS;
 }
 
@@ -611,6 +694,10 @@ DxgkCreateDevice(
  * Destroys all contexts in the device, calls DxgkDdiDestroyDevice, unlinks
  * the device from its adapter's device list, and frees the pool allocation.
  */
+static NTSTATUS
+DxgkpTearDownDevice(
+    _In_ PDXGKRNL_DEVICE Device);
+
 NTSTATUS
 NTAPI
 DxgkDestroyDevice(
@@ -618,9 +705,6 @@ DxgkDestroyDevice(
 {
     PDXGKRNL_ADAPTER Adapter;
     PDXGKRNL_DEVICE  Device;
-    PLIST_ENTRY      Entry;
-    NTSTATUS         Status;
-    NTSTATUS         FinalStatus = STATUS_SUCCESS;
 
     PAGED_CODE();
 
@@ -647,9 +731,28 @@ DxgkDestroyDevice(
      * find and destroy this device concurrently.
      */
     ExAcquireFastMutex(&Adapter->AdapterMutex);
+    if (IsListEmpty(&Device->DeviceListEntry))
+    {
+        /* Another thread was faster. */
+        ExReleaseFastMutex(&Adapter->AdapterMutex);
+        return STATUS_INVALID_HANDLE;
+    }
     RemoveEntryList(&Device->DeviceListEntry);
     InitializeListHead(&Device->DeviceListEntry);
     ExReleaseFastMutex(&Adapter->AdapterMutex);
+
+    return DxgkpTearDownDevice(Device);
+}
+
+/* What's left to do once nobody can find the device any more. */
+static NTSTATUS
+DxgkpTearDownDevice(
+    _In_ PDXGKRNL_DEVICE Device)
+{
+    PDXGKRNL_ADAPTER Adapter = Device->Adapter;
+    PLIST_ENTRY      Entry;
+    NTSTATUS         Status;
+    NTSTATUS         FinalStatus = STATUS_SUCCESS;
 
     /* --- Tear down leaked sync objects before freeing the device --------- */
 
@@ -682,6 +785,8 @@ DxgkDestroyDevice(
         DXGKRNL_TRACE("DxgkDestroyDevice: destroying Context %p\n", Context);
         DxgkpDestroyContextNoLock(Context);
     }
+
+    DxgkVidMmReleaseDevice(Device);
 
     /* --- Call DxgkDdiDestroyDevice --------------------------------------- */
 
@@ -721,26 +826,28 @@ DxgkDestroyDevice(
  *
  * On success pCreateContext->hContext receives the new context handle.
  */
+static NTSTATUS
+DxgkpCreateContext(
+    _In_ PDXGKRNL_DEVICE    Device,
+    _In_ UINT               NodeOrdinal,
+    _In_ UINT               EngineAffinity,
+    _In_ UINT               MiniportFlags,
+    _In_opt_ PVOID          PrivateDriverData,
+    _In_ UINT               PrivateDriverDataSize,
+    _Out_ PDXGKRNL_CONTEXT *OutContext);
+
 NTSTATUS
 NTAPI
 DxgkCreateContext(
     _Inout_ D3DKMT_CREATECONTEXT *pCreateContext)
 {
-    PDXGKRNL_ADAPTER      Adapter;
-    PDXGKRNL_DEVICE       Device;
-    PDXGKRNL_CONTEXT      Context;
-    DXGKARG_CREATECONTEXT CreateContextArg;
-    NTSTATUS              Status;
+    PDXGKRNL_ADAPTER Adapter;
+    PDXGKRNL_DEVICE  Device;
+    PDXGKRNL_CONTEXT Context;
+    PVOID            Private = NULL;
+    NTSTATUS         Status;
 
     PAGED_CODE();
-
-    DXGKRNL_TRACE("DxgkCreateContext: hDevice=0x%08X NodeOrdinal=%u "
-                  "EngineAffinity=0x%08X\n",
-                  pCreateContext->hDevice,
-                  pCreateContext->NodeOrdinal,
-                  pCreateContext->EngineAffinity);
-
-    /* --- Validate device handle ----------------------------------------- */
 
     Device = DxgkpFindDeviceByHandle(pCreateContext->hDevice, &Adapter);
     if (Device == NULL)
@@ -750,55 +857,111 @@ DxgkCreateContext(
         return STATUS_INVALID_HANDLE;
     }
 
-    /* --- Allocate context ------------------------------------------------ */
-
-    Context = (PDXGKRNL_CONTEXT)ExAllocatePoolWithTag(NonPagedPool,
-                                                       sizeof(DXGKRNL_CONTEXT),
-                                                       TAG_DXGK_CONTEXT);
-    if (Context == NULL)
+    if (pCreateContext->pPrivateDriverData != NULL && pCreateContext->PrivateDriverDataSize != 0)
     {
-        DXGKRNL_ERR("DxgkCreateContext: pool alloc failed (%Iu bytes)\n",
-                    sizeof(DXGKRNL_CONTEXT));
-        return STATUS_INSUFFICIENT_RESOURCES;
+        if (pCreateContext->PrivateDriverDataSize > DXGKP_MAX_PRIVATE_DATA)
+            return STATUS_INVALID_PARAMETER;
+        Private = ExAllocatePoolWithTag(PagedPool, pCreateContext->PrivateDriverDataSize,
+                                        TAG_DXGK_CONTEXT);
+        if (Private == NULL)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        Status = STATUS_SUCCESS;
+        _SEH2_TRY
+        {
+            RtlCopyMemory(Private, pCreateContext->pPrivateDriverData,
+                          pCreateContext->PrivateDriverDataSize);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(Private, TAG_DXGK_CONTEXT);
+            return Status;
+        }
     }
 
-    RtlZeroMemory(Context, sizeof(DXGKRNL_CONTEXT));
-
-    /* --- Initialise context fields --------------------------------------- */
-
-    Context->Device         = Device;
-    Context->NodeOrdinal    = pCreateContext->NodeOrdinal;
-    Context->EngineAffinity = pCreateContext->EngineAffinity;
-    Context->SchedulingPriority = 0;
-
-    InitializeListHead(&Context->ContextListEntry);
-    Context->Handle = DxgkpEncodeHandle(Context);
-
-    DXGKRNL_TRACE("DxgkCreateContext: Context %p handle 0x%08X\n",
-                  Context, Context->Handle);
-
-    /* --- Call DxgkDdiCreateContext --------------------------------------- */
-
-    RtlZeroMemory(&CreateContextArg, sizeof(CreateContextArg));
-    CreateContextArg.hContext              = (HANDLE)Context; /* raw ptr */
-    CreateContextArg.NodeOrdinal           = pCreateContext->NodeOrdinal;
-    CreateContextArg.EngineAffinity        = pCreateContext->EngineAffinity;
     /*
-     * D3DDDI_CREATECONTEXTFLAGS (UMD flags: NullRendering, InitialData) maps
-     * to DXGK_CREATECONTEXTFLAGS (KMD flags: SystemContext, GdiContext, etc.).
-     * The two flag sets have different semantics; zero the KMD flags and let
-     * the miniport use its defaults.  The UMD flags are advisory only at this
-     * level of the stack for WDDM 1.0.
+     * The program's flags (NullRendering, InitialData) are none of the
+     * miniport's: its own tell system and GDI contexts apart.
      */
-    CreateContextArg.Flags.Value           = 0;
-    CreateContextArg.pPrivateDriverData    = pCreateContext->pPrivateDriverData;
-    CreateContextArg.PrivateDriverDataSize = pCreateContext->PrivateDriverDataSize;
+    Status = DxgkpCreateContext(Device,
+                                pCreateContext->NodeOrdinal,
+                                pCreateContext->EngineAffinity,
+                                0,
+                                Private,
+                                Private != NULL ? pCreateContext->PrivateDriverDataSize : 0,
+                                &Context);
+    if (Private != NULL)
+        ExFreePoolWithTag(Private, TAG_DXGK_CONTEXT);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
-    if (Adapter->MiniportContext->InitData.s.DxgkDdiCreateContext != NULL)
+    /* The program writes its first commands and lists right here. */
+    pCreateContext->hContext              = Context->Handle;
+    pCreateContext->pCommandBuffer        = Context->UserCommands;
+    pCreateContext->CommandBufferSize     = Context->Info.DmaBufferSize;
+    pCreateContext->pAllocationList       = Context->UserAllocations;
+    pCreateContext->AllocationListSize    = Context->Info.AllocationListSize;
+    pCreateContext->pPatchLocationList    = Context->UserPatches;
+    pCreateContext->PatchLocationListSize = Context->Info.PatchLocationListSize;
+    return STATUS_SUCCESS;
+}
+
+/* The work behind DxgkCreateContext and our own desktop context. */
+static NTSTATUS
+DxgkpCreateContext(
+    _In_ PDXGKRNL_DEVICE    Device,
+    _In_ UINT               NodeOrdinal,
+    _In_ UINT               EngineAffinity,
+    _In_ UINT               MiniportFlags,
+    _In_opt_ PVOID          PrivateDriverData,
+    _In_ UINT               PrivateDriverDataSize,
+    _Out_ PDXGKRNL_CONTEXT *OutContext)
+{
+    PDXGKRNL_ADAPTER      Adapter = Device->Adapter;
+    PDXGKRNL_CONTEXT      Context;
+    DXGKARG_CREATECONTEXT Create;
+    NTSTATUS              Status;
+
+    Context = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Context), TAG_DXGK_CONTEXT);
+    if (Context == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlZeroMemory(Context, sizeof(*Context));
+    Context->Device         = Device;
+    Context->NodeOrdinal    = NodeOrdinal;
+    Context->EngineAffinity = EngineAffinity;
+    Context->Handle         = DxgkpEncodeHandle(Context);
+    ExInitializeRundownProtection(&Context->Rundown);
+    InitializeListHead(&Context->ContextListEntry);
+
+    RtlZeroMemory(&Create, sizeof(Create));
+    if (Adapter->Sched != NULL && !Adapter->Sched->MultiEngineAware)
     {
+        /* A miniport that knows no contexts gets its device handle instead. */
+        Context->hMiniportContext               = Device->hMiniportDevice;
+        Create.ContextInfo.DmaBufferSize            = Device->Info.DmaBufferSize;
+        Create.ContextInfo.DmaBufferSegmentSet      = Device->Info.DmaBufferSegmentSet;
+        Create.ContextInfo.DmaBufferPrivateDataSize = Device->Info.DmaBufferPrivateDataSize;
+        Create.ContextInfo.AllocationListSize       = Device->Info.AllocationListSize;
+        Create.ContextInfo.PatchLocationListSize    = Device->Info.PatchLocationListSize;
+    }
+    else if (Adapter->MiniportContext->InitData.s.DxgkDdiCreateContext != NULL)
+    {
+        Create.hContext              = (HANDLE)Context;
+        Create.NodeOrdinal           = NodeOrdinal;
+        Create.EngineAffinity        = EngineAffinity;
+        Create.Flags.Value           = MiniportFlags;
+        Create.pPrivateDriverData    = PrivateDriverData;
+        Create.PrivateDriverDataSize = PrivateDriverDataSize;
+
         Status = Adapter->MiniportContext->InitData.s.DxgkDdiCreateContext(
                      Device->hMiniportDevice,
-                     &CreateContextArg);
+                     &Create);
         if (!NT_SUCCESS(Status))
         {
             DXGKRNL_ERR("DxgkCreateContext: DxgkDdiCreateContext failed "
@@ -806,29 +969,7 @@ DxgkCreateContext(
             ExFreePoolWithTag(Context, TAG_DXGK_CONTEXT);
             return Status;
         }
-
-        Context->hMiniportContext = CreateContextArg.hContext;
-
-        DXGKRNL_TRACE("DxgkCreateContext: miniport ctx %p "
-                      "DmaBufferSize=%u AllocationListSize=%u "
-                      "PatchLocationListSize=%u\n",
-                      Context->hMiniportContext,
-                      CreateContextArg.ContextInfo.DmaBufferSize,
-                      CreateContextArg.ContextInfo.AllocationListSize,
-                      CreateContextArg.ContextInfo.PatchLocationListSize);
-
-        /*
-         * Propagate DMA-buffer geometry to the caller so the UMD can
-         * set up its command-buffer ring.  pCommandBuffer / pAllocationList /
-         * pPatchLocationList (actual mapped addresses) are set by the DMA
-         * submission path in dxgmms1 / dma.c; for now they remain NULL.
-         */
-        pCreateContext->CommandBufferSize     =
-            CreateContextArg.ContextInfo.DmaBufferSize;
-        pCreateContext->AllocationListSize    =
-            CreateContextArg.ContextInfo.AllocationListSize;
-        pCreateContext->PatchLocationListSize =
-            CreateContextArg.ContextInfo.PatchLocationListSize;
+        Context->hMiniportContext = Create.hContext;
     }
     else
     {
@@ -837,17 +978,58 @@ DxgkCreateContext(
         return STATUS_NOT_SUPPORTED;
     }
 
-    /* --- Link into device's context list --------------------------------- */
+    Context->Info = Create.ContextInfo;
+    Status = DxgkSchedAttachContext(Context, &Create.ContextInfo);
+    if (!NT_SUCCESS(Status))
+    {
+        DxgkpDestroyContextNoLock(Context);
+        return Status;
+    }
 
     ExAcquireFastMutex(&Device->DeviceMutex);
     InsertTailList(&Device->ContextListHead, &Context->ContextListEntry);
     ExReleaseFastMutex(&Device->DeviceMutex);
 
-    pCreateContext->hContext = Context->Handle;
-
-    DXGKRNL_TRACE("DxgkCreateContext: success hContext=0x%08X\n",
-                  pCreateContext->hContext);
+    *OutContext = Context;
     return STATUS_SUCCESS;
+}
+
+NTSTATUS
+DxgkCreateKernelDevice(
+    _In_  PDXGKRNL_ADAPTER  Adapter,
+    _Out_ PDXGKRNL_DEVICE  *OutDevice)
+{
+    D3DKMT_CREATEDEVICEFLAGS Flags;
+    DXGK_CREATEDEVICEFLAGS MiniportFlags;
+
+    RtlZeroMemory(&Flags, sizeof(Flags));
+    MiniportFlags.Value = 0;
+    MiniportFlags.GdiDevice = 1;
+    return DxgkpCreateDevice(Adapter, Flags, NULL, MiniportFlags.Value, OutDevice);
+}
+
+NTSTATUS
+DxgkCreateKernelContext(
+    _In_  PDXGKRNL_DEVICE   Device,
+    _In_  UINT              NodeOrdinal,
+    _Out_ PDXGKRNL_CONTEXT *OutContext)
+{
+    DXGK_CREATECONTEXTFLAGS MiniportFlags;
+
+    MiniportFlags.Value = 0;
+    MiniportFlags.GdiContext = 1;
+    return DxgkpCreateContext(Device, NodeOrdinal, 1, MiniportFlags.Value, NULL, 0, OutContext);
+}
+
+VOID
+DxgkDestroyKernelDevice(
+    _In_ PDXGKRNL_DEVICE Device)
+{
+    ExAcquireFastMutex(&Device->Adapter->AdapterMutex);
+    RemoveEntryList(&Device->DeviceListEntry);
+    InitializeListHead(&Device->DeviceListEntry);
+    ExReleaseFastMutex(&Device->Adapter->AdapterMutex);
+    DxgkpTearDownDevice(Device);
 }
 
 /*
@@ -889,6 +1071,11 @@ DxgkDestroyContext(
     /* --- Remove from device's context list ------------------------------ */
 
     ExAcquireFastMutex(&Device->DeviceMutex);
+    if (IsListEmpty(&Context->ContextListEntry))
+    {
+        ExReleaseFastMutex(&Device->DeviceMutex);
+        return STATUS_INVALID_HANDLE;
+    }
     RemoveEntryList(&Context->ContextListEntry);
     InitializeListHead(&Context->ContextListEntry);
     ExReleaseFastMutex(&Device->DeviceMutex);
@@ -973,18 +1160,14 @@ DxgkProcessCleanup(
             while (DevEntry != &Adapter->DeviceListHead)
             {
                 PLIST_ENTRY     Next   = DevEntry->Flink;
-                /*
-                 * TODO: Replace this stub with the real process-ownership
-                 * test once DXGKRNL_PROCESS is wired into DxgkCreateDevice:
-                 *
-                 *   if (Device->ProcessRecord != NULL &&
-                 *       Device->ProcessRecord->Process == Process)
-                 *   {
-                 *       RemoveEntryList(&Device->DeviceListEntry);
-                 *       Device->DeviceListEntry.Flink = (PLIST_ENTRY)OrphanHead;
-                 *       OrphanHead = Device;
-                 *   }
-                 */
+                PDXGKRNL_DEVICE Device = CONTAINING_RECORD(DevEntry, DXGKRNL_DEVICE, DeviceListEntry);
+
+                if (Device->Process == Process)
+                {
+                    RemoveEntryList(&Device->DeviceListEntry);
+                    Device->DeviceListEntry.Flink = (PLIST_ENTRY)OrphanHead;
+                    OrphanHead = Device;
+                }
                 DevEntry = Next;
             }
 
@@ -999,49 +1182,9 @@ DxgkProcessCleanup(
             {
                 PDXGKRNL_DEVICE Next = (PDXGKRNL_DEVICE)
                                        OrphanCurr->DeviceListEntry.Flink;
-                PLIST_ENTRY     CtxEntry;
 
-                /* Destroy all contexts. */
-                for (;;)
-                {
-                    PDXGKRNL_CONTEXT Ctx;
-
-                    ExAcquireFastMutex(&OrphanCurr->DeviceMutex);
-
-                    if (IsListEmpty(&OrphanCurr->ContextListHead))
-                    {
-                        ExReleaseFastMutex(&OrphanCurr->DeviceMutex);
-                        break;
-                    }
-
-                    CtxEntry = RemoveHeadList(&OrphanCurr->ContextListHead);
-                    InitializeListHead(CtxEntry);
-                    ExReleaseFastMutex(&OrphanCurr->DeviceMutex);
-
-                    Ctx = CONTAINING_RECORD(CtxEntry, DXGKRNL_CONTEXT,
-                                            ContextListEntry);
-                    DxgkpDestroyContextNoLock(Ctx);
-                }
-
-                /* Call miniport device destroy. */
-                if (OrphanCurr->hMiniportDevice != NULL &&
-                    Adapter->MiniportContext->InitData.s.DxgkDdiDestroyDevice
-                    != NULL)
-                {
-                    NTSTATUS Status =
-                        Adapter->MiniportContext->InitData.s.DxgkDdiDestroyDevice(
-                            OrphanCurr->hMiniportDevice);
-                    if (!NT_SUCCESS(Status))
-                    {
-                        DXGKRNL_ERR("DxgkProcessCleanup: DxgkDdiDestroyDevice "
-                                    "failed 0x%08lX\n", Status);
-                    }
-                }
-
-#if DBG
-                OrphanCurr->Handle = 0xDEADDEAD;
-#endif
-                ExFreePoolWithTag(OrphanCurr, TAG_DXGK_DEVICE);
+                InitializeListHead(&OrphanCurr->DeviceListEntry);
+                DxgkpTearDownDevice(OrphanCurr);
                 OrphanCurr = Next;
             }
         }

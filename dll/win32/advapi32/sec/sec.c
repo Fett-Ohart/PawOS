@@ -428,6 +428,153 @@ ConvertToAutoInheritPrivateObjectSecurity(IN PSECURITY_DESCRIPTOR ParentDescript
 }
 
 
+/* Turns a list of entries into an ACL, on top of an old one */
+static
+DWORD
+BuildAcl(IN BOOL Ansi,
+         IN ULONG Count,
+         IN PVOID Entries,
+         IN PACL OldAcl  OPTIONAL,
+         OUT PACL* NewAcl)
+{
+    return Ansi ? SetEntriesInAclA(Count, Entries, OldAcl, NewAcl)
+                : SetEntriesInAclW(Count, Entries, OldAcl, NewAcl);
+}
+
+/* A trustee can be a name, a SID and more. Building an ACL with one entry
+ * looks it up; the entry holds the SID then. */
+static
+DWORD
+BuildAclForTrustee(IN BOOL Ansi,
+                   IN PVOID Trustee,
+                   OUT PACL* Acl,
+                   OUT PSID* Sid)
+{
+    EXPLICIT_ACCESSW Entry = { 0 };
+    PACCESS_ALLOWED_ACE Ace;
+    DWORD Error;
+
+    /* Both kinds of trustee are laid out alike */
+    C_ASSERT(sizeof(TRUSTEE_A) == sizeof(TRUSTEE_W));
+    Entry.grfAccessPermissions = GENERIC_READ;
+    Entry.grfAccessMode = SET_ACCESS;
+    Entry.Trustee = *(PTRUSTEE_W)Trustee;
+
+    Error = BuildAcl(Ansi, 1, &Entry, NULL, Acl);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    if (!GetAce(*Acl, 0, (LPVOID*)&Ace))
+        return GetLastError();
+
+    *Sid = (PSID)&Ace->SidStart;
+    return ERROR_SUCCESS;
+}
+
+static
+DWORD
+BuildDescriptor(IN BOOL Ansi,
+                IN PVOID Owner  OPTIONAL,
+                IN PVOID Group  OPTIONAL,
+                IN ULONG AccessCount,
+                IN PVOID AccessEntries  OPTIONAL,
+                IN ULONG AuditCount,
+                IN PVOID AuditEntries  OPTIONAL,
+                IN PSECURITY_DESCRIPTOR OldSD  OPTIONAL,
+                OUT PULONG NewSize,
+                OUT PSECURITY_DESCRIPTOR* NewSD)
+{
+    const SECURITY_DESCRIPTOR_CONTROL Inheritance = SE_DACL_PROTECTED | SE_SACL_PROTECTED |
+                                                    SE_DACL_AUTO_INHERITED | SE_SACL_AUTO_INHERITED;
+    SECURITY_DESCRIPTOR_CONTROL Control = 0;
+    SECURITY_DESCRIPTOR Absolute;
+    PACL Dacl = NULL, Sacl = NULL, OwnerAcl = NULL, GroupAcl = NULL, NewDacl = NULL, NewSacl = NULL;
+    BOOL HasDacl = FALSE, HasSacl = FALSE, DaclDefaulted = FALSE, SaclDefaulted = FALSE;
+    BOOL OwnerDefaulted = FALSE, GroupDefaulted = FALSE;
+    PSID OwnerSid = NULL, GroupSid = NULL;
+    DWORD Error = ERROR_SUCCESS, Revision, Size = 0;
+
+    if (!NewSize || !NewSD)
+        return ERROR_INVALID_PARAMETER;
+
+    if (OldSD)
+    {
+        if (!GetSecurityDescriptorControl(OldSD, &Control, &Revision))
+            return GetLastError();
+        if (!(Control & SE_SELF_RELATIVE))
+            return ERROR_INVALID_SECURITY_DESCR;
+        if (!GetSecurityDescriptorOwner(OldSD, &OwnerSid, &OwnerDefaulted) ||
+            !GetSecurityDescriptorGroup(OldSD, &GroupSid, &GroupDefaulted) ||
+            !GetSecurityDescriptorDacl(OldSD, &HasDacl, &Dacl, &DaclDefaulted) ||
+            !GetSecurityDescriptorSacl(OldSD, &HasSacl, &Sacl, &SaclDefaulted))
+            return GetLastError();
+        if (!HasDacl) Dacl = NULL;
+        if (!HasSacl) Sacl = NULL;
+    }
+
+    if (Owner)
+    {
+        Error = BuildAclForTrustee(Ansi, Owner, &OwnerAcl, &OwnerSid);
+        if (Error != ERROR_SUCCESS) goto Done;
+        OwnerDefaulted = FALSE;
+    }
+    if (Group)
+    {
+        Error = BuildAclForTrustee(Ansi, Group, &GroupAcl, &GroupSid);
+        if (Error != ERROR_SUCCESS) goto Done;
+        GroupDefaulted = FALSE;
+    }
+    if (AccessCount && AccessEntries)
+    {
+        Error = BuildAcl(Ansi, AccessCount, AccessEntries, Dacl, &NewDacl);
+        if (Error != ERROR_SUCCESS) goto Done;
+        Dacl = NewDacl;
+        HasDacl = TRUE;
+        DaclDefaulted = FALSE;
+    }
+    if (AuditCount && AuditEntries)
+    {
+        Error = BuildAcl(Ansi, AuditCount, AuditEntries, Sacl, &NewSacl);
+        if (Error != ERROR_SUCCESS) goto Done;
+        Sacl = NewSacl;
+        HasSacl = TRUE;
+        SaclDefaulted = FALSE;
+    }
+
+    if (!InitializeSecurityDescriptor(&Absolute, SECURITY_DESCRIPTOR_REVISION) ||
+        !SetSecurityDescriptorOwner(&Absolute, OwnerSid, OwnerDefaulted) ||
+        !SetSecurityDescriptorGroup(&Absolute, GroupSid, GroupDefaulted) ||
+        (HasDacl && !SetSecurityDescriptorDacl(&Absolute, TRUE, Dacl, DaclDefaulted)) ||
+        (HasSacl && !SetSecurityDescriptorSacl(&Absolute, TRUE, Sacl, SaclDefaulted)) ||
+        !SetSecurityDescriptorControl(&Absolute, Inheritance, Control & Inheritance))
+    {
+        Error = GetLastError();
+        goto Done;
+    }
+
+    Size = RtlLengthSecurityDescriptor(&Absolute);
+    *NewSD = LocalAlloc(LMEM_FIXED, Size);
+    if (!*NewSD)
+    {
+        Error = ERROR_NOT_ENOUGH_MEMORY;
+        goto Done;
+    }
+    if (!MakeSelfRelativeSD(&Absolute, *NewSD, &Size))
+    {
+        Error = GetLastError();
+        LocalFree(*NewSD);
+        *NewSD = NULL;
+        goto Done;
+    }
+    *NewSize = Size;
+
+Done:
+    LocalFree(OwnerAcl);
+    LocalFree(GroupAcl);
+    LocalFree(NewDacl);
+    LocalFree(NewSacl);
+    return Error;
+}
+
 /*
  * @implemented
  */
@@ -443,68 +590,12 @@ BuildSecurityDescriptorW(IN PTRUSTEE_W pOwner  OPTIONAL,
                          OUT PULONG pSizeNewSD,
                          OUT PSECURITY_DESCRIPTOR* pNewSD)
 {
-    SECURITY_DESCRIPTOR_CONTROL Control;
-    SECURITY_DESCRIPTOR AbsoluteSD;
-    PSECURITY_DESCRIPTOR SourceSD;
-    NTSTATUS Status;
-    ULONG Revision;
-
-    UNREFERENCED_PARAMETER(pOwner);
-    UNREFERENCED_PARAMETER(pGroup);
-    UNREFERENCED_PARAMETER(cCountOfAccessEntries);
-    UNREFERENCED_PARAMETER(pListOfAccessEntries);
-    UNREFERENCED_PARAMETER(cCountOfAuditEntries);
-    UNREFERENCED_PARAMETER(pListOfAuditEntries);
-
-    if (!pSizeNewSD || !pNewSD)
-        return ERROR_INVALID_PARAMETER;
-
-    if (pOldSD)
-    {
-        Status = RtlGetControlSecurityDescriptor(pOldSD, &Control, &Revision);
-        if (!NT_SUCCESS(Status))
-            return RtlNtStatusToDosError(Status);
-
-        if (!(Control & SE_SELF_RELATIVE))
-            return ERROR_INVALID_SECURITY_DESCR;
-
-        SourceSD = pOldSD;
-    }
-    else
-    {
-        Status = RtlCreateSecurityDescriptor(&AbsoluteSD,
-                                             SECURITY_DESCRIPTOR_REVISION);
-        if (!NT_SUCCESS(Status))
-            return RtlNtStatusToDosError(Status);
-
-        SourceSD = &AbsoluteSD;
-    }
-
-    *pSizeNewSD = RtlLengthSecurityDescriptor(SourceSD);
-    *pNewSD = LocalAlloc(LMEM_FIXED, *pSizeNewSD);
-    if (!*pNewSD)
-        return ERROR_NOT_ENOUGH_MEMORY;
-
-    if (pOldSD)
-    {
-        RtlCopyMemory(*pNewSD, SourceSD, *pSizeNewSD);
-        return ERROR_SUCCESS;
-    }
-
-    Status = RtlMakeSelfRelativeSD(SourceSD, *pNewSD, pSizeNewSD);
-    if (!NT_SUCCESS(Status))
-    {
-        LocalFree(*pNewSD);
-        *pNewSD = NULL;
-        return RtlNtStatusToDosError(Status);
-    }
-
-    return ERROR_SUCCESS;
+    return BuildDescriptor(FALSE, pOwner, pGroup, cCountOfAccessEntries, pListOfAccessEntries,
+                           cCountOfAuditEntries, pListOfAuditEntries, pOldSD, pSizeNewSD, pNewSD);
 }
 
-
 /*
- * @unimplemented
+ * @implemented
  */
 DWORD
 WINAPI
@@ -518,8 +609,8 @@ BuildSecurityDescriptorA(IN PTRUSTEE_A pOwner  OPTIONAL,
                          OUT PULONG pSizeNewSD,
                          OUT PSECURITY_DESCRIPTOR* pNewSD)
 {
-    UNIMPLEMENTED;
-    return FALSE;
+    return BuildDescriptor(TRUE, pOwner, pGroup, cCountOfAccessEntries, pListOfAccessEntries,
+                           cCountOfAuditEntries, pListOfAuditEntries, pOldSD, pSizeNewSD, pNewSD);
 }
 
 /* EOF */

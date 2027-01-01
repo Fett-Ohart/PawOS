@@ -259,11 +259,11 @@ DefWndHandleSetCursor(PWND pWnd, WPARAM wParam, LPARAM lParam)
          if (Msg == WM_LBUTTONDOWN)
          {
             // Find a pop up window to bring active.
-            pwndPopUP = co_IntFindChildWindowToOwner(UserGetDesktopWindow(), pWnd);
+            pwndPopUP = co_IntFindChildWindowToOwner(UserGetOwnDesktopWindow(), pWnd);
             if (pwndPopUP)
             {
                // Not a child pop up from desktop.
-               if ( pwndPopUP != UserGetDesktopWindow()->spwndChild )
+               if ( pwndPopUP != UserGetOwnDesktopWindow()->spwndChild )
                {
                   // Get original active window.
                   PWND pwndOrigActive = gpqForeground->spwndActive;
@@ -1110,7 +1110,7 @@ IntDefWindowProc(
              if (LOWORD(lParam) < HTLEFT || LOWORD(lParam) > HTBOTTOMRIGHT)
              {
                  PWND parent = Wnd->spwndParent;//IntGetParent( Wnd );
-                 if (parent != UserGetDesktopWindow() &&
+                 if (parent != UserGetOwnDesktopWindow() &&
                      co_IntSendMessage( UserHMGetHandle(parent), WM_SETCURSOR, wParam, lParam))
                     return TRUE;
              }

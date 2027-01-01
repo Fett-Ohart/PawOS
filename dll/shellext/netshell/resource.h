@@ -16,6 +16,9 @@
 #define IDI_NET_TRANS            108
 #define IDI_NET_TRANSREC         109
 #define IDI_NET_SETUP            110
+#define IDI_NET_VPN              111
+#define IDI_NET_VPN_OFF          112
+#define IDI_NET_NEW              113
 
 #define IDC_STATIC -1
 
@@ -142,6 +145,20 @@
 #define IDS_NETWORKDOMAINSUBTITLE    13057
 #define IDS_REACTOS_SETUP            13456
 #define IDS_WZD_DOMAIN_NAME          13457
+
+/* lang/paw.rc */
+#define IDS_TYPE_VPN             10400
+#define IDS_TYPE_WIZARD          10401
+#define IDS_NEWCONNECTION        10402
+#define IDS_VPN_CONNECT          10403
+#define IDS_VPN_DISCONNECT       10404
+#define IDS_VPN_OPEN             10405
+#define IDS_VPN_TIP              10406
+#define IDS_VPN_NOWCONNECTED     10407
+#define IDS_VPN_CLICKHERE        10408
+#define IDS_VPN_MENUSTATUS       10409
+#define IDS_VPN_OPENFOLDER       10410
+#define IDS_VPN_STATE_OFF        10411
 
 #define IDR_NETSHELL 20000
 

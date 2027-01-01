@@ -120,6 +120,7 @@ Signature = "$Windows NT$"
 106 = Resources\Themes\FreshTracks
 107 = Resources\Themes\RainyWindow
 108 = Resources\Themes\SunnyHills
+112 = Resources\Themes\SeaGlass
 
 ; The credits: one text file for each open source project
 109 = credits
@@ -128,6 +129,11 @@ Signature = "$Windows NT$"
 
 ; Dictionaries for typing Japanese, Chinese and Korean
 130 = ime
+
+; Paw Guard's two engines, if PAWGUARD_ENGINES is set
+140 = PawGuard\Engines\ClamAV
+141 = PawGuard\Engines\ClamAV\certs
+142 = PawGuard\Engines\YARA-X
 
 .InfEnd
 

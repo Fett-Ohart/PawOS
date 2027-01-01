@@ -127,7 +127,38 @@ int host_registry_text(void *registry_path, const unsigned short *name, char *te
     return 1;
 }
 
-/* The value LogFile in the driver's own registry key says where. Without it there is no file. */
+static UNICODE_STRING OwnKey; /* the driver's own registry key */
+
+void host_start_values(void (*each)(const char *name, const char *text))
+{
+    WCHAR wide[300];
+    UNICODE_STRING us = { 0, sizeof(wide), wide };
+    OBJECT_ATTRIBUTES oa;
+    HANDLE key;
+    ULONG_PTR room[70];
+    PKEY_VALUE_FULL_INFORMATION v = (PVOID)room;
+    char name[64], text[64];
+    ULONG n, i, at;
+
+    if (!OwnKey.Buffer) return;
+    if (!NT_SUCCESS(RtlAppendUnicodeStringToString(&us, &OwnKey)) || !NT_SUCCESS(RtlAppendUnicodeToString(&us, L"\\StartValues"))) return;
+    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_READ, &oa))) return;
+    for (at = 0; at < 32; at++)
+    {
+        NTSTATUS Status = ZwEnumerateValueKey(key, at, KeyValueFullInformation, v, sizeof(room), &n);
+        if (Status == STATUS_NO_MORE_ENTRIES) break;
+        if (!NT_SUCCESS(Status) || v->Type != REG_SZ || v->NameLength / 2 >= sizeof(name) || v->DataLength / 2 > sizeof(text)) continue;
+        for (i = 0; i < v->NameLength / 2; i++) name[i] = (char)v->Name[i];
+        name[i] = 0;
+        for (i = 0; i < v->DataLength / 2 && i + 1 < sizeof(text); i++) text[i] = (char)((PWSTR)((PCHAR)v + v->DataOffset))[i];
+        text[i] = 0;
+        each(name, text);
+    }
+    ZwClose(key);
+}
+
+/* The value LogFile in the driver's own registry key says where. Without it there is no file, but GRAFT_ALL_ON has one for each driver: \SystemRoot\pawgrafts-NAME.log */
 void host_log_open(void *registry_path)
 {
     UNICODE_STRING name = RTL_CONSTANT_STRING(L"LogFile"), path;
@@ -138,13 +169,39 @@ void host_log_open(void *registry_path)
     PKEY_VALUE_PARTIAL_INFORMATION v = (PVOID)room;
     ULONG n;
 
+    if (!OwnKey.Buffer && (OwnKey.Buffer = ExAllocatePoolWithTag(NonPagedPool, ((PUNICODE_STRING)registry_path)->Length, 'yKrG')))
+    {
+        OwnKey.MaximumLength = ((PUNICODE_STRING)registry_path)->Length;
+        RtlCopyUnicodeString(&OwnKey, registry_path);
+    }
+
     InitializeObjectAttributes(&oa, registry_path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
     if (LogFile || !NT_SUCCESS(ZwOpenKey(&key, KEY_READ, &oa))) return;
     if (!NT_SUCCESS(ZwQueryValueKey(key, &name, KeyValuePartialInformation, v, sizeof(room), &n)) || v->Type != REG_SZ || v->DataLength < 4) v = NULL;
     ZwClose(key);
-    if (!v) return;
-    path.Buffer = (PWSTR)v->Data;
-    path.Length = path.MaximumLength = (USHORT)(v->DataLength - sizeof(WCHAR));
+    if (v)
+    {
+        path.Buffer = (PWSTR)v->Data;
+        path.Length = path.MaximumLength = (USHORT)(v->DataLength - sizeof(WCHAR));
+    }
+    else
+    {
+#ifdef GRAFT_ALL_ON
+        static WCHAR own[120];
+        UNICODE_STRING service = *(PUNICODE_STRING)registry_path;
+        for (n = service.Length / sizeof(WCHAR); n && service.Buffer[n - 1] != L'\\'; n--) ;
+        service.Buffer += n;
+        service.Length -= (USHORT)(n * sizeof(WCHAR));
+        path.Buffer = own;
+        path.Length = 0;
+        path.MaximumLength = sizeof(own);
+        RtlAppendUnicodeToString(&path, L"\\SystemRoot\\pawgrafts-");
+        RtlAppendUnicodeStringToString(&path, &service);
+        RtlAppendUnicodeToString(&path, L".log");
+#else
+        return;
+#endif
+    }
 
     KeInitializeSpinLock(&LogLock);
     KeInitializeMutex(&LogTurn, 0);
@@ -169,6 +226,8 @@ void host_log_open(void *registry_path)
 void host_log_close(void)
 {
     HANDLE file = LogFile;
+    if (OwnKey.Buffer) ExFreePoolWithTag(OwnKey.Buffer, 'yKrG');
+    OwnKey.Buffer = NULL;
     if (!file) return;
     if (LogWriter)
     {
@@ -759,6 +818,122 @@ void *host_acpi_table(const char *name, h_u64 *phys, h_u32 *size)
     host_free(root);
     return t;
 }
+
+/*
+ * ---- The video BIOS of a laptop's second graphics chip ----
+ * Many laptops keep it in the PC's own BIOS and hand it out through an ACPI method _ROM, 4 KB at a time, below the
+ * chip's own ACPI name. PawOS's ACPI driver sits as a filter on every PCI device that has such a name, as in Windows,
+ * and answers IOCTL_ACPI_EVAL_METHOD there. So the question goes to the top of the chip's own devices. Only reads.
+ */
+#include <acpiioct.h>
+
+NTKERNELAPI NTSTATUS NTAPI ObReferenceObjectByName(PUNICODE_STRING, ULONG, PACCESS_STATE, ACCESS_MASK, POBJECT_TYPE, KPROCESSOR_MODE, PVOID, PVOID *);
+
+/* The uppermost device of the chip at this place, for ObDereferenceObject */
+static PDEVICE_OBJECT PciTop(ULONG bus, ULONG devfn)
+{
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\Driver\\PCI");
+    PDEVICE_OBJECT list[256], top = NULL;
+    PDRIVER_OBJECT pci;
+    ULONG count = 0, i, n, at, address;
+
+    if (!NT_SUCCESS(ObReferenceObjectByName(&name, OBJ_CASE_INSENSITIVE, NULL, 0, IoDriverObjectType, KernelMode, NULL, (PVOID *)&pci))) return NULL;
+    if (!NT_SUCCESS(IoEnumerateDeviceObjectList(pci, list, sizeof(list), &count))) count = 0;
+    for (i = 0; i < count; i++)
+    {
+        if (!top && (list[i]->Flags & DO_BUS_ENUMERATED_DEVICE) &&
+            NT_SUCCESS(IoGetDeviceProperty(list[i], DevicePropertyBusNumber, sizeof(at), &at, &n)) && at == bus &&
+            NT_SUCCESS(IoGetDeviceProperty(list[i], DevicePropertyAddress, sizeof(address), &address, &n)) &&
+            address == ((devfn >> 3) << 16 | (devfn & 7)))
+            top = IoGetAttachedDeviceReference(list[i]);
+        ObDereferenceObject(list[i]);
+    }
+    ObDereferenceObject(pci);
+    return top;
+}
+
+/* How many bytes came, 0 for none */
+static ULONG AcpiRomPiece(PDEVICE_OBJECT ask, ULONG at, UCHAR *to, NTSTATUS *s)
+{
+    struct { ACPI_EVAL_OUTPUT_BUFFER Head; UCHAR Rest[PAGE_SIZE + 64]; } *out;
+    ULONG in_space[(FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX, Argument) + 2 * ACPI_METHOD_ARGUMENT_LENGTH(sizeof(ULONG)) + 7) / 4] = { 0 };
+    PACPI_EVAL_INPUT_BUFFER_COMPLEX in = (PVOID)in_space;
+    PACPI_METHOD_ARGUMENT arg = in->Argument;
+    IO_STATUS_BLOCK io = { 0 };
+    KEVENT done;
+    PIRP irp;
+    ULONG n = 0;
+
+    *s = STATUS_NO_MEMORY;
+    if (!(out = host_alloc(sizeof(*out)))) return 0;
+    in->Signature = ACPI_EVAL_INPUT_BUFFER_COMPLEX_SIGNATURE;
+    RtlCopyMemory(in->MethodName, "_ROM", 4);
+    in->ArgumentCount = 2;
+    ACPI_METHOD_SET_ARGUMENT_INTEGER(arg, at);
+    arg = ACPI_METHOD_NEXT_ARGUMENT(arg);
+    ACPI_METHOD_SET_ARGUMENT_INTEGER(arg, PAGE_SIZE);
+    in->Size = 2 * ACPI_METHOD_ARGUMENT_LENGTH(sizeof(ULONG));
+    KeInitializeEvent(&done, NotificationEvent, FALSE);
+    irp = IoBuildDeviceIoControlRequest(IOCTL_ACPI_EVAL_METHOD, ask, in, sizeof(in_space), out, sizeof(*out), FALSE, &done, &io);
+    if (irp)
+    {
+        *s = IoCallDriver(ask, irp);
+        if (*s == STATUS_PENDING) { KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL); *s = io.Status; }
+        if (NT_SUCCESS(*s) && io.Information >= FIELD_OFFSET(ACPI_EVAL_OUTPUT_BUFFER, Argument[0].Data) && out->Head.Count == 1 &&
+            out->Head.Argument[0].Type == ACPI_METHOD_ARGUMENT_BUFFER)
+        {
+            n = min(out->Head.Argument[0].DataLength, PAGE_SIZE);
+            RtlCopyMemory(to, out->Head.Argument[0].Data, n);
+        }
+    }
+    host_free(out);
+    return n;
+}
+
+/* Is this the start of a video BIOS from this maker? (The model inside may be a sister's: PC makers don't always change it.) */
+static BOOLEAN RomFits(const UCHAR *rom, ULONG n, USHORT vendor)
+{
+    ULONG at;
+    if (n < 0x40 || rom[0] != 0x55 || rom[1] != 0xAA) return FALSE;
+    at = rom[0x18] | rom[0x19] << 8;
+    return at + 8 <= n && !memcmp(rom + at, "PCIR", 4) && (rom[at + 4] | rom[at + 5] << 8) == vendor;
+}
+
+/* Gives the BIOS in one piece of real memory, for host_acpi_rom_free */
+void *host_acpi_rom(h_u32 bus, h_u32 devfn, h_u16 vendor, h_u64 *phys, h_u32 *size)
+{
+    enum { MOST = 1 << 20, QUIET = 64 << 10 };
+    PHYSICAL_ADDRESS low = { .QuadPart = 0 }, high = { .QuadPart = 0xFFFFFFFF }, none = { .QuadPart = 0 };
+    PDEVICE_OBJECT ask = PciTop(bus, devfn);
+    ULONG got = 0, end, i, k;
+    NTSTATUS s;
+    UCHAR *rom;
+    char line[160];
+
+    if (!ask) { host_log("graft: PawOS doesn't know this chip as a device, so its BIOS can't be asked for\n"); return NULL; }
+    rom = MmAllocateContiguousMemorySpecifyCache(MOST, low, high, none, MmNonCached); /* it is read uncached later too */
+    if (rom)
+    {
+        end = AcpiRomPiece(ask, 0, rom, &s);
+        _snprintf(line, sizeof(line), "graft: the PC's BIOS, asked for this chip's BIOS, says %08lx and gives %lu bytes%s\n", s, end,
+                  !end ? "" : RomFits(rom, end, vendor) ? "" : ", not a video BIOS of this maker");
+        host_log(line);
+        if (RomFits(rom, end, vendor))
+            for (got = end, i = end; end == PAGE_SIZE && i < MOST && i - got < QUIET; i += end)
+            {   /* past its end some say nothing, some send zeros */
+                if (!(end = AcpiRomPiece(ask, i, rom + i, &s))) break;
+                for (k = 0; k < end && !rom[i + k]; k++) ;
+                if (k < end) got = i + end;
+            }
+        if (!got) MmFreeContiguousMemorySpecifyCache(rom, MOST, MmNonCached);
+    }
+    ObDereferenceObject(ask);
+    if (!got) return NULL;
+    *phys = MmGetPhysicalAddress(rom).QuadPart;
+    *size = got;
+    return rom;
+}
+void host_acpi_rom_free(void *rom) { MmFreeContiguousMemorySpecifyCache(rom, 1 << 20, MmNonCached); }
 
 void host_power(int restart)
 {

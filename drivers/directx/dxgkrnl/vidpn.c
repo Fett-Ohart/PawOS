@@ -2838,6 +2838,39 @@ Cleanup:
     return Status;
 }
 
+/*
+ * DxgkEnsureDesktopSurfaces
+ *
+ * The primary (what the screen shows) and the shadow (where the CPU draws the
+ * desktop, Adapter->ShadowFb) for full drivers. Both stay where they are.
+ */
+NTSTATUS
+DxgkEnsureDesktopSurfaces(
+    _In_ PDXGKRNL_ADAPTER Adapter)
+{
+    PDXGKVMM_ALLOCATION Allocation;
+    HANDLE OldPrimary = Adapter->SharedPrimaryAllocationHandle;
+    HANDLE OldShadow = Adapter->SharedShadowAllocationHandle;
+    NTSTATUS Status;
+
+    Status = DxgkpEnsureSharedPrimary(Adapter, 0);
+    if (NT_SUCCESS(Status))
+        Status = DxgkpEnsureSharedShadowSurface(Adapter, 0);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Adapter->Sched != NULL)
+    {
+        Allocation = DxgkVidMmHandleToAllocation(Adapter->SharedPrimaryAllocationHandle);
+        if (Allocation != NULL && Adapter->SharedPrimaryAllocationHandle != OldPrimary)
+            InterlockedIncrement(&Allocation->Pins);
+        Allocation = DxgkVidMmHandleToAllocation(Adapter->SharedShadowAllocationHandle);
+        if (Allocation != NULL && Adapter->SharedShadowAllocationHandle != OldShadow)
+            InterlockedIncrement(&Allocation->Pins);
+    }
+    return Status;
+}
+
 VOID
 DxgkDestroySharedPrimary(
     _In_ PDXGKRNL_ADAPTER Adapter)
@@ -3323,6 +3356,8 @@ NTAPI
 DxgkSetVidPnSourceOwner(
     _In_ D3DKMT_SETVIDPNSOURCEOWNER *pSetVidPnSourceOwner)
 {
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID Sources[DXGKP_MAX_SOURCES];
+    D3DKMT_VIDPNSOURCEOWNER_TYPE Types[DXGKP_MAX_SOURCES];
     PDXGKRNL_DEVICE Device;
     PDXGKRNL_ADAPTER Adapter;
     ULONG i;
@@ -3331,6 +3366,18 @@ DxgkSetVidPnSourceOwner(
 
     if (pSetVidPnSourceOwner == NULL)
         return STATUS_INVALID_PARAMETER;
+
+    /* The lists are the program's: read them before taking the lock. */
+    if (pSetVidPnSourceOwner->pType != NULL && pSetVidPnSourceOwner->pVidPnSourceId != NULL)
+    {
+        if (pSetVidPnSourceOwner->VidPnSourceCount > DXGKP_MAX_SOURCES)
+            return STATUS_INVALID_PARAMETER;
+        for (i = 0; i < pSetVidPnSourceOwner->VidPnSourceCount; i++)
+        {
+            Sources[i] = pSetVidPnSourceOwner->pVidPnSourceId[i];
+            Types[i] = pSetVidPnSourceOwner->pType[i];
+        }
+    }
 
     DxgkpEnsureSourceOwnerMutex();
 
@@ -3361,8 +3408,8 @@ DxgkSetVidPnSourceOwner(
     /* Acquire/update ownership. */
     for (i = 0; i < pSetVidPnSourceOwner->VidPnSourceCount; i++)
     {
-        D3DDDI_VIDEO_PRESENT_SOURCE_ID SrcId = pSetVidPnSourceOwner->pVidPnSourceId[i];
-        D3DKMT_VIDPNSOURCEOWNER_TYPE Type = pSetVidPnSourceOwner->pType[i];
+        D3DDDI_VIDEO_PRESENT_SOURCE_ID SrcId = Sources[i];
+        D3DKMT_VIDPNSOURCEOWNER_TYPE Type = Types[i];
 
         if (SrcId >= DXGKP_MAX_SOURCES || SrcId >= Adapter->NumberOfVideoPresentSources)
         {

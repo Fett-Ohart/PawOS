@@ -113,6 +113,14 @@ PVOID MmAllocateMemoryAtAddress(SIZE_T MemorySize, PVOID DesiredAddress, TYPE_OF
         return NULL;
     }
 
+    // What lies above the limit may be free, but the loader has no mapping for it on every platform.
+    // Drivers of today ask for 0x140000000, of which PeLdrLoadImageEx() leaves 0x40000000: just there.
+    if (StartPageNumber >= MM_MAX_PAGE_LOADER || PagesNeeded > MM_MAX_PAGE_LOADER - StartPageNumber)
+    {
+        WARN("Address %p is out of the loader's reach.\n", DesiredAddress);
+        return NULL;
+    }
+
     if (MmAreMemoryPagesAvailable(PageLookupTableAddress, TotalPagesInLookupTable, DesiredAddress, PagesNeeded) == FALSE)
     {
         WARN("Memory allocation failed in MmAllocateMemoryAtAddress(). "

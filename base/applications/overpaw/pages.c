@@ -938,8 +938,121 @@ static void testing(void)
 
 /* ---- Graphics ---- */
 
+/* What NVIDIA's own driver can do to a picture. It does it by itself, so these work today. */
+static void nvidia_rules(void)
+{
+    const char *bad = rules_trouble();
+    int i, k, got;
+
+    ui_heading("NVIDIA's own settings");
+    ui_words("They count for every game and start with the next one you open. A game with a profile of its own in NVIDIA's list keeps that.", Skin.dim);
+    Ui.y += 8;
+    if (bad)
+        ui_note("That didn't work", bad, Skin.bad);
+    for (i = 0; i < RULE_COUNT; i++)
+    {
+        const RULE *r = &Rules[i];
+        UINT now = rule_now(i);
+        draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, 0, r->name);
+        Ui.y += 20;
+        ui_words(r->what, Skin.dim);
+        Ui.y += 6;
+        if (r->n)
+        {
+            for (k = 0; k < r->n && r->values[k] != now; k++)
+                ;
+            got = ui_choice(Ui.left, Ui.y, r->names, r->n, k < r->n ? k : -1);
+            if (k == r->n)
+                draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 8, 13, Skin.dim, RIGHT, 0, "set by another program");
+            if (got >= 0)
+                rule_set(i, r->values[got]);
+            Ui.y += 54;
+        }
+        else
+        {
+            int v = now ? (int)now : r->hi;
+            if (ui_slider(Ui.left, Ui.y, Ui.width - 120, &v, r->lo, r->hi, 5))
+                rule_set(i, v >= r->hi ? 0 : (UINT)v);
+            draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 3, 14 | BOLD, Skin.accent, RIGHT, 0, now ? f("%u FPS", now) : "none");
+            Ui.y += 44;
+        }
+    }
+    if (ui_button(Ui.left, Ui.y, ui_button_width("All back to normal"), "All back to normal", PLAIN))
+    {
+        rules_normal();
+        say("NVIDIA's settings are as they came with the driver.");
+    }
+    Ui.y += 60;
+    ui_heading("For every kind of card");
+}
+
+static void amd_tweaks(void)
+{
+    const char *bad = tweaks_trouble();
+    int i, k, got;
+
+    ui_heading("AMD's own settings");
+    ui_words("They count for every game and for all of AMD's cards in this PC. Some switch others off: Chill and Anti-Lag don't go together.", Skin.dim);
+    Ui.y += 8;
+    if (bad)
+        ui_note("That didn't work", bad, Skin.bad);
+    for (i = 0; i < TWEAK_COUNT; i++)
+    {
+        const TWEAK *w = &Tweaks[i];
+        TWEAKNOW t = tweak_now(i);
+        UINT v = w->values[1] == TWEAK_ON ? t.v & TWEAK_ON : t.v;
+        if (!t.there)
+            continue;
+        draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, 0, w->name);
+        Ui.y += 20;
+        ui_words(w->what, Skin.dim);
+        Ui.y += 6;
+        for (k = 0; k < w->n && w->values[k] != v; k++)
+            ;
+        got = ui_choice(Ui.left, Ui.y, w->names, w->n, k < w->n ? k : -1);
+        if (k == w->n)
+            draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 8, 13, Skin.dim, RIGHT, 0, "set by another program");
+        if (got >= 0)
+            tweak_set(i, w->values[1] == TWEAK_ON ? w->values[got] | (t.v & ~TWEAK_ON) : w->values[got]);
+        Ui.y += 54;
+        if (w->number && t.hi && (t.v & TWEAK_ON))
+        {
+            int a = t.v & 4095, b = t.v >> 12 & 4095;
+            BOOL moved = ui_slider(Ui.left + 130, Ui.y, Ui.width - 250, &a, t.lo, t.hi, t.step);
+            draw_text(Ui.c, Ui.left, Ui.y + 3, 13, Skin.dim, LEFT, 0, w->number);
+            draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 3, 14 | BOLD, Skin.accent, RIGHT, 0, f("%d %s", a, w->unit));
+            Ui.y += 38;
+            if (w->number2)
+            {
+                if (moved)
+                    b = max(a, b);
+                if (ui_slider(Ui.left + 130, Ui.y, Ui.width - 250, &b, t.lo, t.hi, t.step))
+                    a = min(a, b), moved = TRUE;
+                draw_text(Ui.c, Ui.left, Ui.y + 3, 13, Skin.dim, LEFT, 0, w->number2);
+                draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 3, 14 | BOLD, Skin.accent, RIGHT, 0, f("%d %s", b, w->unit));
+                Ui.y += 38;
+            }
+            if (moved)
+                tweak_set(i, TWEAK_ON | a | (w->number2 ? b << 12 : 0));
+            Ui.y += 8;
+        }
+    }
+    if (ui_button(Ui.left, Ui.y, ui_button_width("All back to normal"), "All back to normal", PLAIN))
+    {
+        tweaks_normal();
+        say("AMD's settings are as they came with the driver.");
+    }
+    Ui.y += 60;
+    ui_heading("For every kind of card");
+}
+
 static void graphics(void)
 {
+    const CARD *c = THE_CARD;
+    if (c && c->maker && c->vendor == VENDOR_NVIDIA && rules_there())
+        nvidia_rules();
+    if (c && c->maker && c->vendor == VENDOR_AMD && tweaks_there())
+        amd_tweaks();
     ui_note("Saved now, working later", "These need a 3D driver, and PawOS is still growing one. What you choose is kept, and starts to work when the driver can do it.", Skin.warn);
     if (looks_rows(&Looks))
         settings_save();

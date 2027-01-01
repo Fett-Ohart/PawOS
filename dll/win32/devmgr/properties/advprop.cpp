@@ -28,6 +28,7 @@
  */
 
 #include "precomp.h"
+#include <pawdriver.h>
 #include "properties.h"
 #include "resource.h"
 
@@ -527,36 +528,17 @@ UninstallDriver(
 }
 
 
+static VOID
+UpdateDriverDlg(IN HWND hwndDlg,
+                IN PDEVADVPROP_INFO dap);
+
+
 static
 VOID
-UpdateDriver(
-    IN HWND hwndDlg,
-    IN PDEVADVPROP_INFO dap)
+RestartPC(VOID)
 {
     TOKEN_PRIVILEGES Privileges;
     HANDLE hToken;
-    DWORD dwReboot;
-    BOOL NeedReboot = FALSE;
-
-    // Better use InstallDevInst:
-    //     BOOL
-    //     WINAPI
-    //     InstallDevInst(
-    //         HWND hWnd,
-    //         LPWSTR wszDeviceId,
-    //         BOOL bUpdate,
-    //         DWORD *dwReboot);
-    // See: http://comp.os.ms-windows.programmer.win32.narkive.com/J8FTd4KK/signature-of-undocumented-installdevinstex
-
-    if (!InstallDevInst(hwndDlg, dap->szDeviceID, TRUE, &dwReboot))
-        return;
-
-    if (NeedReboot == FALSE)
-        return;
-
-    //FIXME: load text from resource file
-    if (MessageBoxW(hwndDlg, L"Reboot now?", L"Reboot required", MB_YESNO | MB_ICONQUESTION) != IDYES)
-        return;
 
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &hToken))
     {
@@ -588,6 +570,121 @@ UpdateDriver(
     {
         ERR("ExitWindowsEx failed\n");
         CloseHandle(hToken);
+    }
+}
+
+
+static
+VOID
+UpdateDriver(
+    IN HWND hwndDlg,
+    IN PDEVADVPROP_INFO dap)
+{
+    DWORD dwReboot;
+    BOOL NeedReboot = FALSE;
+
+    // Better use InstallDevInst:
+    //     BOOL
+    //     WINAPI
+    //     InstallDevInst(
+    //         HWND hWnd,
+    //         LPWSTR wszDeviceId,
+    //         BOOL bUpdate,
+    //         DWORD *dwReboot);
+    // See: http://comp.os.ms-windows.programmer.win32.narkive.com/J8FTd4KK/signature-of-undocumented-installdevinstex
+
+    if (!InstallDevInst(hwndDlg, dap->szDeviceID, TRUE, &dwReboot))
+        return;
+
+    if (NeedReboot == FALSE)
+        return;
+
+    //FIXME: load text from resource file
+    if (MessageBoxW(hwndDlg, L"Reboot now?", L"Reboot required", MB_YESNO | MB_ICONQUESTION) != IDYES)
+        return;
+
+    RestartPC();
+}
+
+
+/* Whose driver is in use, and what the button would do */
+static
+VOID
+UpdatePawButton(
+    _In_ HWND hwndDlg,
+    _In_ PDEVADVPROP_INFO dap)
+{
+    UINT Button = IDS_PAW_USEOURS, Text = IDS_PAW_USENONE;
+    BOOL Enable = FALSE;
+    DWORD State = 0;
+
+    if (dap->hMachine == NULL)
+        State = PawDriverState(dap->szDeviceID);
+
+    if ((State & PAW_STATE_IS_THEIRS) && (State & PAW_STATE_HAVE_OURS))
+    {
+        Text = IDS_PAW_USEOURSTEXT;
+        Enable = TRUE;
+    }
+    else if ((State & PAW_STATE_IS_OURS) && (State & PAW_STATE_HAVE_THEIRS))
+    {
+        Button = IDS_PAW_USETHEIRS;
+        Text = IDS_PAW_USETHEIRSTEXT;
+        Enable = TRUE;
+    }
+
+    if (LoadStringW(hDllInstance, Button, dap->szTemp, _countof(dap->szTemp)))
+        SetDlgItemTextW(hwndDlg, IDC_PAWDRIVER, dap->szTemp);
+    if (LoadStringW(hDllInstance, Text, dap->szTemp, _countof(dap->szTemp)))
+        SetDlgItemTextW(hwndDlg, IDC_PAWDRIVERTEXT, dap->szTemp);
+    EnableWindow(GetDlgItem(hwndDlg, IDC_PAWDRIVER), Enable);
+}
+
+
+static
+INT
+PawBox(
+    _In_ HWND hwndDlg,
+    _In_ UINT Text,
+    _In_ UINT Type)
+{
+    WCHAR Title[128], Message[256];
+
+    GetWindowTextW(GetParent(hwndDlg), Title, _countof(Title));
+    if (!LoadStringW(hDllInstance, Text, Message, _countof(Message)))
+        return 0;
+    return MessageBoxW(hwndDlg, Message, Title, Type);
+}
+
+
+static
+VOID
+SwitchPawDriver(
+    _In_ HWND hwndDlg,
+    _In_ PDEVADVPROP_INFO dap)
+{
+    BOOL Ours = !(PawDriverState(dap->szDeviceID) & PAW_STATE_IS_OURS);
+    BOOL Ok, NeedReboot = FALSE;
+    HCURSOR hOld;
+
+    hOld = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    EnableWindow(GetDlgItem(hwndDlg, IDC_PAWDRIVER), FALSE);
+    Ok = PawUseDriver(dap->szDeviceID, Ours, &NeedReboot);
+    UpdateDriverDlg(hwndDlg, dap);
+    SetCursor(hOld);
+
+    if (!Ok)
+    {
+        PawBox(hwndDlg, IDS_PAW_USEFAILED, MB_OK | MB_ICONWARNING);
+    }
+    else if (NeedReboot)
+    {
+        if (PawBox(hwndDlg, IDS_PAW_USERESTART, MB_YESNO | MB_ICONQUESTION) == IDYES)
+            RestartPC();
+    }
+    else if (!Ours && (PawDriverState(dap->szDeviceID) & PAW_STATE_IS_OURS))
+    {
+        PawBox(hwndDlg, IDS_PAW_USEWENTBACK, MB_OK | MB_ICONINFORMATION);
     }
 }
 
@@ -670,6 +767,8 @@ UpdateDriverDlg(IN HWND hwndDlg,
             (dwStatus & DN_DISABLEABLE) == 0)
             EnableWindow(GetDlgItem(hwndDlg, IDC_UNINSTALLDRIVER), FALSE);
     }
+
+    UpdatePawButton(hwndDlg, dap);
 }
 
 
@@ -707,6 +806,10 @@ AdvProcDriverDlgProc(IN HWND hwndDlg,
 
                     case IDC_ROLLBACKDRIVER:
                         // FIXME
+                        break;
+
+                    case IDC_PAWDRIVER:
+                        SwitchPawDriver(hwndDlg, dap);
                         break;
 
                     case IDC_UNINSTALLDRIVER:

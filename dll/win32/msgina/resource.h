@@ -95,6 +95,10 @@
 #define IDS_WELCOME_OTHER        45063
 #define IDS_WELCOME_RESTART      45064
 #define IDS_WELCOME_OFF          45065
+#define IDS_WELCOME_SWITCH       45066
+#define IDS_WELCOME_SIGNEDIN     45067
+#define IDS_WELCOME_OPEN         45068
+#define IDS_WELCOME_MORE     45069
 
 #define IDS_LOGGEDOUTSAS         40000
 #define IDS_LOCKEDSAS            40001

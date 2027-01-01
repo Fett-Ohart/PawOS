@@ -15,7 +15,7 @@ static const u8 kept[] = { PCI_EXP_DEVCTL, PCI_EXP_LNKCTL, PCI_EXP_RTCTL, PCI_EX
 struct pci_saved_state { u32 head[16]; u16 exp[ARRAY_SIZE(kept)]; };
 
 /* Every card and bridge there is, found once. NT's own drivers run most of them; Linux code may read their settings. */
-struct card { struct pci_dev p; struct list_head all; struct pci_saved_state saved; };
+struct card { struct pci_dev p; struct list_head all; struct pci_saved_state saved; void *rom; /* a BIOS copied for it */ };
 static LIST_HEAD(cards);
 static LIST_HEAD(buses);
 static DEFINE_MUTEX(cards_lock);
@@ -120,7 +120,20 @@ void graft_pci_setup(struct pci_dev *d)
 	d->rom_base_reg = d->hdr_type == PCI_HEADER_TYPE_BRIDGE ? PCI_ROM_ADDRESS1 : PCI_ROM_ADDRESS;
 }
 
-static void card_release(struct device *dev) { kfree(CARD(to_pci_dev(dev))); }
+static void card_release(struct device *dev)
+{
+	struct card *c = CARD(to_pci_dev(dev));
+	if (c->rom) host_acpi_rom_free(c->rom);
+	kfree(c);
+}
+void graft_rom_owner(struct pci_dev *d, void *rom) { CARD(d)->rom = rom; }
+bool graft_rom_ours(u64 at, u64 size)
+{
+	struct card *c;
+	list_for_each_entry(c, &cards, all)
+		if (c->rom && at >= c->p.rom && at + size <= c->p.rom + c->p.romlen) return true;
+	return false;
+}
 struct pci_dev *graft_pci_new(struct pci_bus *b, unsigned int devfn)
 {
 	struct card *c = kzalloc(sizeof(*c), GFP_KERNEL);

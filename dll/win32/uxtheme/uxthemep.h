@@ -297,6 +297,17 @@ void UXTHEME_SaveDarkMode(void);
 void UXTHEME_UnInitSystem(HINSTANCE hInst);
 void UXTHEME_LoadTheme(BOOL bLoad);
 BOOL UXTHEME_InConsoleServer(void);
+
+/* glass.c */
+void UXTHEME_GlassInit(void);
+void UXTHEME_GlassReset(void);
+BOOL UXTHEME_IsGlass(HTHEME hTheme, int iPartId, int iStateId);
+BOOL UXTHEME_IsWindowClass(HTHEME hTheme);
+void UXTHEME_DrawGlass(HTHEME hTheme, HDC hdc, int iPartId, int iStateId, const RECT *prc, const POINT *pt);
+void UXTHEME_DrawGlassInWindow(HTHEME hTheme, HDC hdc, int iPartId, int iStateId, const RECT *prc);
+void UXTHEME_DrawGlow(HDC hdc, const RECT *prc, COLORREF color, INT strength);
+void ThemeGlassFrameMoved(HWND hWnd);
+
 BOOL CALLBACK UXTHEME_broadcast_theme_changed (HWND hWnd, LPARAM enable);
 
 /* No alpha blending */

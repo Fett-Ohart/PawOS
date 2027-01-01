@@ -3796,7 +3796,9 @@ static enum fill_status fill_processor( struct table *table, const struct expr *
         proc = (const struct smbios_processor *)hdr;
 
         rec = (struct record_processor *)(table->data + offset);
-        rec->addresswidth           = (proc->characteristics & 4) ? 64 : 32;
+        /* not from the BIOS: many leave out that the processor has 64 bits */
+        rec->addresswidth           = (info.ProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 ||
+                                       info.ProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64) ? 64 : 32;
         rec->architecture           = info.ProcessorArchitecture;
         rec->caption                = get_processor_caption( i );
         rec->cpu_status             = proc->status;
@@ -4714,8 +4716,6 @@ void init_table_list( void )
         for (i = 0; i < builtin_namespaces[ns].table_count; i++)
         {
             struct table *table = &builtin_namespaces[ns].tables[i];
-            InitializeCriticalSectionEx( &table->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
-            table->cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": table.cs" );
             list_add_tail( &tables[ns], &table->entry );
         }
         table_list[ns] = &tables[ns];

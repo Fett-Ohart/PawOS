@@ -220,6 +220,10 @@ SetWindowRgn(
 
    EndUserApiHook();
 
+   /* The system owns the region now, and it works with a copy */
+   if (Ret)
+      DeleteObject(hRgn);
+
    return Ret;
 }
 

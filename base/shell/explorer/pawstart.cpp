@@ -11,6 +11,11 @@
 #include "precomp.h"
 #include <math.h>
 #include <reactos/pawkit.h>
+#include <reactos/pawui.h>
+#include <lmcons.h>
+#include <lmaccess.h>
+#include <lmapibuf.h>
+#include <lmerr.h>
 
 #define MARGIN      14      /* room around the panel for its shadow */
 #define CX_PANEL    472
@@ -802,6 +807,15 @@ class CPawStart :
         m_User = GetUserNameW(text, &cch) ? text : L"";
         if (!lstrcmpiW(m_User, L"SYSTEM"))
             m_User = L"PawOS";      /* the live CD has no real user */
+
+        /* the name from User Accounts, if there is one */
+        USER_INFO_10 *info = NULL;
+        if (!m_User.IsEmpty() && NetUserGetInfo(NULL, m_User, 10, (PBYTE *)&info) == NERR_Success && info)
+        {
+            if (info->usri10_full_name && info->usri10_full_name[0])
+                m_User = info->usri10_full_name;
+            NetApiBufferFree(info);
+        }
         m_Date = GetDateFormatW(LOCALE_USER_DEFAULT, DATE_LONGDATE, NULL, NULL, text, _countof(text)) ? text : L"";
     }
 
@@ -1076,11 +1090,23 @@ class CPawStart :
         INT face = S(44);
         if (m_Face.cx != face)
         {
-            HBITMAP hbm = (HBITMAP)LoadImageW(hExplorerInstance, MAKEINTRESOURCEW(IDB_PAWSTART_USER), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+            /* the picture from User Accounts */
+            WCHAR user[256 + 1] = L"";
+            DWORD length = _countof(user);
+            GetUserNameW(user, &length);
+            HBITMAP hbm = PawUi_UserPicture(user);
+            bool chosen = hbm != NULL;
+            if (!hbm)
+                hbm = (HBITMAP)LoadImageW(hExplorerInstance, MAKEINTRESOURCEW(IDB_PAWSTART_USER), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
             INT cx, cy;
             DWORD *bits = GetPixels(hbm, cx, cy);
             if (bits)
+            {
+                // Chosen pictures have no transparency, GDI hands that out as all see-through
+                for (INT i = 0; chosen && i < cx * cy; i++)
+                    bits[i] |= 0xFF000000;
                 Scale(m_Face, bits, cx, cy, face);
+            }
             delete[] bits;
             DeleteObject(hbm);
         }
@@ -1846,6 +1872,7 @@ public:
             CloseThemeData(hTheme);
         }
         m_crSub = Mix(m_crText, m_crFace, 60);
+        m_Face.cx = 0;      /* they may have picked another one */
         FreeFonts();
         MakeFonts();
         ReadPrograms();
