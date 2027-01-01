@@ -215,6 +215,8 @@ DiInstallDriverW(
                 continue;
             if (!SearchDriver(&Data, NULL, FullPath))
                 continue;
+            if (!MayInstallTheirs(&Data, (Flags & DIIRFLAG_FORCE_INF) != 0))
+                continue;
             if (!InstallCurrentDriver(&Data))
             {
                 /* The package is in the store, that is what TRUE stands for */
