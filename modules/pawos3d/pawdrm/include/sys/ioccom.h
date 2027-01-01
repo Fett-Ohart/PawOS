@@ -19,7 +19,7 @@ typedef int uid_t;
 #define _IOC_NONE 0U
 #define _IOC_WRITE 1U
 #define _IOC_READ 2U
-/* libdrm's drmCommandWrite and its kind give a direction that is in its place already (IOC_IN and so on), the others don't */
+/* libdrm's drmCommand... calls give IOC_IN and IOC_OUT here, which are already in their place: don't shift those again */
 #define _IOC(dir, type, nr, size) (((unsigned)(dir) > 3 ? (unsigned)(dir) : (unsigned)(dir) << _IOC_DIRSHIFT) | ((unsigned)(size) << _IOC_SIZESHIFT) | \
                                    ((unsigned)(type) << _IOC_TYPESHIFT) | ((unsigned)(nr) << _IOC_NRSHIFT))
 #define _IO(type, nr) _IOC(_IOC_NONE, type, nr, 0)
