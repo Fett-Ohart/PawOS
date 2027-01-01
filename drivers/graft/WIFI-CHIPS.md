@@ -57,7 +57,10 @@ The registry value `Options` comes after them, so it can say otherwise.
 **A driver that takes PawOS down steps aside** (`core/guard_nt.c`, every network driver): a small file, `system32\drivers\NAME.starting`, goes onto the disk before the card
 is touched and comes off after a quiet minute, an orderly failure or a shutdown. A file and not the registry, because at a normal start drivers come before the registry may be
 written. A note found at the start is a strike: the driver stays off this time and tries again the next. After three in a row it stays off
-until somebody deletes `Strikes` in the driver's registry key. On a stick or a disc, which forget everything, drivers marked `CAREFUL` stay off.
+until somebody deletes `Strikes` in the driver's registry key. On a live stick, which forgets its registry, the strikes lie in `NAME.strikes` beside the note; delete that file to try again. A disc can't be written, so nothing is guarded there.
+Drivers marked `CAREFUL` stay off on sticks and discs. `-DGRAFT_ALL_ON=ON` lifts that for a test stick and gives every driver a log, `\SystemRoot\pawgrafts-NAME.log`.
+`NOGRAFT` among the start menu's options keeps them all off. `NAME.satout` says that a driver stayed off because of a note; it goes away after a good start.
+Notes stay for a minute, so a freeze in the first minute counts for every driver that started then.
 
 Seen on PawOS installed on a Btrfs disk, with a pretend radio told to crash (`fall=1`): crash, desktop, crash, desktop, crash, desktop, then it stayed off for good.
 

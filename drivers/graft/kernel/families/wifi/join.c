@@ -32,7 +32,7 @@ static struct {
 	u8 name[33], name_length;       /* 0: none wanted */
 	u8 pmk[32], us[6], nonce[32], tk_in_use[16];
 	struct wpa_ptk ptk;
-	bool have_ptk;
+	bool have_ptk, again;           /* again: the access point wants new keys while we are on the network */
 	u64 counter;
 	bool counted;
 	struct kpi_wifi_network best;
@@ -134,7 +134,7 @@ static void join_best(void)
 		w.elements = j.ours;
 		w.elements_length = j.ours_length;
 	}
-	j.have_ptk = j.counted = false;
+	j.have_ptk = j.counted = j.again = false;
 	memset(j.tk_in_use, 0, 16);
 	j.state = JOINING;
 	j.wish = w;
@@ -235,6 +235,14 @@ static void answer(const struct eapol_key *q, u16 info, const u8 *nonce, const u
 	k->data_length = cpu_to_be16(n);
 	if (n) memcpy(k->data, data, n);
 	make_mic(k, all, k->mic);
+	/* The card sends from a queue of its own, and Linux looks for the key only when the frame leaves that queue. By then the new key may be in,
+	 * and the access point, which waits for exactly this frame before it uses the key, can't read it. So: never encrypt the first handshake */
+	if (info & EK_PAIRWISE && !j.again && !graft_wifi_say_plain(j.kpi, h->h_dest, k, all)) {
+		printk("graft: handshake: sent %d, plain\n", n ? 2 : 4);
+		consume_skb(s);
+		return;
+	}
+	printk("graft: handshake: sent %s\n", !(info & EK_PAIRWISE) ? "the group key's answer" : n ? "2" : "4");
 	graft_net_xmit(j.kpi, s);
 }
 static int group_key(const struct eapol_key *k, const u8 *d, int n)
@@ -283,6 +291,8 @@ static void eapol(const struct eapol_key *k, int n)
 		get_random_bytes(j.nonce, 32);
 		make_ptk(k->nonce, &j.ptk);
 		j.have_ptk = true;
+		j.again = j.state == ON;
+		printk("graft: handshake: heard 1%s\n", j.again ? ", new keys wanted" : "");
 		answer(k, EK_PAIRWISE, j.nonce, j.ours, j.ours_length);
 		return;
 	}
@@ -304,9 +314,11 @@ static void eapol(const struct eapol_key *k, int n)
 			printk("graft: the handshake doesn't fit the network's beacon, leaving\n");
 			kpi_wifi_disconnect(j.kpi, WLAN_REASON_IE_DIFFERENT);
 		} else {
+			printk("graft: handshake: heard 3%s\n", memcmp(j.tk_in_use, j.ptk.tk, 16) ? "" : " once more");
 			answer(k, EK_PAIRWISE | EK_SECURE, NULL, NULL, 0);
 			err = 0;
 			if (memcmp(j.tk_in_use, j.ptk.tk, 16)) { /* never the same key twice, or its counters would start over */
+				msleep(50); /* with keys of its own or the old key, the answer should be out before the new key is in */
 				struct kpi_wifi_key p = { .pairwise = 1, .cipher = KPI_CIPHER_CCMP, .key = j.ptk.tk, .length = 16 };
 				memcpy(p.peer, j.best.bssid, 6);
 				err = kpi_wifi_set_key(j.kpi, &p);
