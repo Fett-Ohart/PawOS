@@ -5,6 +5,7 @@ list(APPEND SOURCE
     asn.c
     crypt.c
     register.c
+    siginfo.c
     softpub.c
     wintrust_main.c
     precomp.h
