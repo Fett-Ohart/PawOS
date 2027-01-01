@@ -34,7 +34,7 @@ What the older one showed on December 31, 2026, four processors:
   The picture is in the PC's own memory, in pieces, written past the processor's cache (`kernel/families/intel/i915/picture.c`).
 - **PawOS's whole desktop runs on it**, with `lxi915v.sys`, the same driver in the frame for NT's screens: 1920x1080 on the built-in screen with four
   processors, 1680x1050 over HDMI with one. Plain picture. 3D: Mesa's Vulkan driver runs, but these pretend chips can't draw (`modules/pawos3d-intel`).
-  32-bit programs reach it too (Vulkan, DirectX 9 and 11). When a cable comes or goes, the driver tells NT (`VideoPortEnumerateChildren`); win32k doesn't act on it yet.
+  32-bit programs reach it too (Vulkan, DirectX 9 and 11). When a cable comes or goes, the driver tells NT (`VideoPortEnumerateChildren`), and the desktop follows by itself, also behind the lock screen (`media/pawos/SCREENS.md`).
 - **A laptop's built-in screen lights up:** the driver finds the BIOS's table (VBT), powers the panel up in the right order and agrees on a speed with it.
   Four starts and stops, four processors.
 - The driver's own start-up checks pass: it fills all four engines' contexts, sends orders through its own page tables and gets the interrupts.
@@ -50,7 +50,7 @@ What the newer one showed the same day:
   smaller sizes than its own; the card stretches them.
 - **A monitor may come and go while PawOS runs**, with both drivers: plugged into the laptop and out again, and as a PC's only screen. In QEMU's monitor
   `qom-set /machine/peripheral/intel cable off` pulls the pretend HDMI cable, `screendump FILE intel 1` takes a picture of that screen.
-  If the desktop is only on a monitor whose cable comes out, it moves to the laptop's own screen.
+  If the desktop is only on a monitor whose cable comes out, win32k moves it to the laptop's own screen, and back when the cable returns.
 - A real laptop's panel is lit by its BIOS before any driver starts. For that: while the panel is lit by the driver, `qom-set /machine/peripheral/intel bios save:FILE` keeps the state;
   in a fresh VM, before the driver starts, `qom-set /machine/peripheral/intel bios FILE` lights the panel from stolen memory (coloured bands). i915 finds that picture and keeps it.
 - The security processor (GSC) only matters for copy-protected video. It gets its firmware, but the helper it wants from Linux (MEI) isn't built.
