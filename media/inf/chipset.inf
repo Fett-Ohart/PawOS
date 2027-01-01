@@ -753,7 +753,6 @@ DriverVer  = 01/01/2027,1.00
 
 [GenericMfg]
 %WakeAlarm% = NO_DRV,,*ACPI000E
-%Tpm% = NO_DRV,,*MSFT0101
 %Ucsi% = NO_DRV,,*USBC000
 %Ucsi% = NO_DRV,,*PNP0CA0
 %HpButton% = NO_DRV,,*HPQ6001
@@ -791,7 +790,6 @@ GSPI = "Intel(R) Serial IO SPI controller"
 GNA = "Intel(R) GNA speech helper"
 Telemetry = "Intel(R) crash log and telemetry"
 WakeAlarm = "ACPI wake alarm"
-Tpm = "Trusted Platform Module 2.0"
 Ucsi = "USB-C connector manager"
 DttMgr = "Intel(R) temperature control"
 DttSensor = "Intel(R) temperature sensor"
