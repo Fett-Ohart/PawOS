@@ -205,7 +205,7 @@ int main(int n, char **v)
     printf("\n"); tell("%d of 3 cubes worked.%s", good, good == 3 ? " That's a real graphics chip drawing in PawOS!" : "");
     drivers_log(c);
     printf("\n Please send Claude this one file, everything is in it:\n %s\n", logname);
-    if (fault && c == chips) printf("\n One thing to try: double-click \"Newer Intel driver\", restart PawOS, then the cubes again.\n");
+    if (fault) printf("\n One thing to try: double-click \"Newer %s driver\",\n restart PawOS, then the cubes again.\n", c->title);
     if (good < 3) printf(" And a photo, if a cube looked odd.\n");
     return leave(0);
 }
