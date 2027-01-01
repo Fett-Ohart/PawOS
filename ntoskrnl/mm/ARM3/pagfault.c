@@ -80,6 +80,10 @@ MiCheckForUserStackOverflow(IN PVOID Address,
     PVOID StackBase, DeallocationStack, NextStackAddress;
     SIZE_T GuaranteedSize, RegionSize;
     NTSTATUS Status;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    PTEB32 Teb32 = NULL;
+    BOOLEAN OwnStack32 = FALSE;
+#endif
 
     /* Do we own the address space lock? */
     if (CurrentThread->AddressSpaceOwner == 1)
@@ -102,6 +106,24 @@ MiCheckForUserStackOverflow(IN PVOID Address,
     StackBase = Teb->NtTib.StackBase;
     DeallocationStack = Teb->DeallocationStack;
     GuaranteedSize = Teb->GuaranteedStackBytes;
+
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    if (THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL)
+    {
+        Teb32 = PS_GET_TEB32_FROM_TEB(Teb);
+
+        /* A 32-bit program that switches to a fiber writes the fiber's stack
+         * only into its own TEB. The 64-bit one still describes the thread's
+         * first stack, which must stay as it is for the way back. */
+        if ((Address >= StackBase) || (Address < DeallocationStack))
+        {
+            OwnStack32 = TRUE;
+            StackBase = UlongToPtr(Teb32->NtTib.StackBase);
+            DeallocationStack = UlongToPtr(Teb32->DeallocationStack);
+            GuaranteedSize = Teb32->GuaranteedStackBytes;
+        }
+    }
+#endif
     DPRINT("Handling guard page fault with Stacks Addresses 0x%p and 0x%p, guarantee: %lx\n",
             StackBase, DeallocationStack, GuaranteedSize);
 
@@ -177,15 +199,13 @@ MiCheckForUserStackOverflow(IN PVOID Address,
         if (NT_SUCCESS(Status))
         {
             /* Success! */
-            Teb->NtTib.StackLimit = NextStackAddress;
-
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
             /* Update WOW64 32-bit TEB stack limit */
-            if (THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL)
-            {
-                PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
-            }
+            if (Teb32 != NULL)
+                Teb32->NtTib.StackLimit = PtrToUlong(NextStackAddress);
+            if (!OwnStack32)
 #endif
+            Teb->NtTib.StackLimit = NextStackAddress;
         }
         else
         {
@@ -200,15 +220,13 @@ MiCheckForUserStackOverflow(IN PVOID Address,
 
     /* The faulting page (already un-guarded by the caller) becomes the lowest
      * committed page of the stack */
-    Teb->NtTib.StackLimit = PAGE_ALIGN(Address);
-
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
     /* Update WOW64 32-bit TEB stack limit */
-    if (THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL)
-    {
-        PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
-    }
+    if (Teb32 != NULL)
+        Teb32->NtTib.StackLimit = PtrToUlong(PAGE_ALIGN(Address));
+    if (!OwnStack32)
 #endif
+    Teb->NtTib.StackLimit = PAGE_ALIGN(Address);
 
     /* Now move the guard page down by one page */
     RegionSize = PAGE_SIZE;
