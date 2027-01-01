@@ -22,6 +22,11 @@ Everything here was tried in a virtual machine (QEMU) with pretend cards. **No r
 | ASUS FX505DT sound, radio switch | finish | yes | not seen, there is no such device in the virtual machine |
 | Common ASUS board's sound (Realtek) | finishes, its own log says result 0 | yes | not seen, there is no such device in the virtual machine |
 | Common ASUS board's network cable (Realtek) | says it isn't for this system, rightly: that download holds only Windows 11 files, PawOS counts as Windows 10 | | |
+| HP laptop, older packages (wireless button, touchpad, Bluetooth and so on), seven in a row | finish | yes | not seen, there is no such device in the virtual machine |
+| HP laptop, newer packages (.NET): wireless button, drive protection, Intel chipset, Realtek cable | finish. One of them (sp141286) ends with code 9009, from a slip in HP's own script, after its driver is in | yes | not seen |
+| HP laptop, Intel Rapid Storage (.NET) | finishes | yes | loads at the next start and the PC starts fine. The pretend controller has no working parts, so the driver gives it up (code 10), as it should |
+| HP Support Solutions Framework | "Installation complete." | | three of its four background services stay running; HPSysInfoCap stops, it asks for the list of Store apps (`Windows.Management.Deployment.PackageManager`), which PawOS doesn't have |
+| HP BIOS updates | not tried on purpose | | |
 
 ## What can't work yet
 
@@ -53,6 +58,19 @@ Everything here was tried in a virtual machine (QEMU) with pretend cards. **No r
   `sdk/lib/apisets` must name a DLL that has every function asked for, else the program doesn't start.
 - **Two services with one display name.** Two of AMD's drivers have the same. Windows takes the second
   one in anyway, and so does `setupapi`: it leaves the display name out then.
+- **Who signed this file.** HP's newer setup programs ask about themselves (`WTGetSignatureInfo`, and from
+  .NET through `mscoree/paw_signer.c`) and about their catalogs (`CryptCATEnumerateAttr` and its
+  relatives in `wintrust`).
+- **Command line tools without a window.** `sc`, `expand`, `wmic`, `pnputil` and so on are started with no
+  handles at all, and the exit code of a batch file counts. All tools use `sdk/lib/conutils`: after a change
+  there, **every** one of them has to go into an update.
+- **Background services.** They wait for other services (`NotifyServiceStatusChange`), offer calls to
+  programs in two forms at once (NDR and NDR64, `rpcrt4`), ask who is calling (`RpcServerInqCallAttributes`),
+  and ask whether they run inside a Store package (no). A service that fails shows no box on the desktop.
+- **Windows 10's own classes** (`windows.data`): `Windows.Data.Xml.Dom.XmlDocument` and
+  `Windows.Data.Json`. They are found through `ActivatableClassId` in `boot/bootdata/hivesft.inf`.
+- **News from WMI.** Programs fetch a stand-in for their receiver from `unsecapp.exe`. Ours hands the
+  receiver back, because our WMI runs inside the program. WMI sends no news yet.
 - **WMI, VBScript, power plans**: is this an AMD processor, 64-bit, which devices are there, and so on.
 
 ## Tools
@@ -66,6 +84,7 @@ misses ("Missing import"), so one try tells the whole story.
 ## Where things are
 
 - `ntoskrnl/ex/drvapi.c`: kernel functions that drivers for Windows 8 to 11 ask for.
+  `strtok_s` and its relatives for drivers are there too, `StorPortQuerySystemTime` is in `storport`.
 - `drivers/network/ndis/ndis/60*.c`: what network drivers talk to.
 - `drivers/network/ndis/ndis/60wdi*.c`: WDI, what Wi-Fi drivers for Windows 10 talk to. Pretend card for
   trying it: `drivers/network/ndis/tests/wdicard`.
