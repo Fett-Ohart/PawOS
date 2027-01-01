@@ -57,6 +57,30 @@ static const MARK Marks[] =
     { 0, 4, "MPCK" }, { 0, 4, "\x04\x22\x4D\x18" }, { 0, 4, "LZIP" }, { 0, 4, "\x30\x37\x30\x37" },
     { 0, 4, "wOFF" }, { 0, 4, "wOF2" }, { 0, 4, "CWS\x0A" }, { 0, 4, "DDS " },
     { 0, 4, "gimp" }, { 0, 8, "\x89HDF\r\n\x1A\n" }, { 0, 7, "BLENDER" },
+    /* More pictures */
+    { 4, 4, "jP  " }, { 0, 4, "\xFF\x4F\xFF\x51" }, { 0, 4, "II\xBC\x01" }, { 0, 4, "\x76\x2F\x31\x01" }, { 0, 4, "qoif" },
+    { 0, 4, "BPG\xFB" }, { 0, 4, "FLIF" }, { 0, 8, "AT&TFORM" }, { 0, 8, "\x97JB2\r\n\x1A\n" }, { 0, 2, "#?" },
+    { 0, 4, "\0\0\1\0" }, { 0, 4, "\0\0\2\0" }, { 0, 4, "icns" }, { 0, 4, "\0MRM" }, { 0, 4, "SIMP" }, { 128, 4, "DICM" },
+    { 0, 3, "P4\n" }, { 0, 3, "P5\n" }, { 0, 3, "P6\n" }, { 0, 3, "P7\n" }, { 0, 2, "Pf" }, { 0, 2, "PF" },
+    { 0, 3, "\x0A\5\1" }, { 0, 4, "\xB1\x68\xDE\x3A" }, { 0, 4, "\x59\xA6\x6A\x95" }, { 0, 2, "\1\xDA" }, { 0, 2, "\xDA\1" },
+    { 0, 8, "\x06\x06\xED\xF5\xD8\x1D\x46\xE5" },   /* InDesign */
+    /* More sound and film */
+    { 0, 4, "FORM" }, { 0, 4, "caff" }, { 0, 4, ".snd" }, { 0, 5, "#!AMR" }, { 0, 4, "DSD " }, { 0, 4, "FRM8" }, { 0, 4, "OFR " },
+    { 0, 4, "RF64" }, { 0, 4, "riff" }, { 0, 2, "\xFF\xF1" }, { 0, 2, "\xFF\xF9" }, { 0, 2, "\x0B\x77" },
+    { 0, 4, "\0\0\0\1" }, { 0, 3, "\0\0\1" }, { 0, 3, "\x12\0\x0A" }, { 4, 4, "styp" }, { 4, 4, "moof" }, { 4, 4, "sidx" },
+    { 0, 4, "\x64\xA3\1\0" }, { 0, 8, "Creative" }, { 0, 4, ".SoX" }, { 0, 4, "\0\x0ASM" },
+    { 0, 4, "\x7F\xFE\x80\1" }, { 0, 4, "ADIF" }, { 0, 4, "IMPM" }, { 0, 8, "Extended" }, { 0, 4, "DKIF" }, { 0, 4, "YUV4" },
+    { 0, 4, "\6\x0E\x2B\x34" }, { 0, 4, "nut/" }, { 0, 2, "\x56\xE0" },
+    /* More archives, pictures of drives, what programs keep */
+    { 0, 2, "\x1F\x9D" }, { 0, 3, "]\0\0" }, { 2, 3, "-lh" }, { 0, 2, "\x60\xEA" }, { 0, 4, "ISc(" }, { 0, 4, "xar!" },
+    { 0, 2, "\x78\x9C" }, { 0, 2, "\x78\xDA" }, { 0, 2, "\x78\1" }, { 0, 2, "\x78\x5E" }, { 0, 4, "hsqs" }, { 0, 5, "MSWIM" },
+    { 0, 4, "KDMV" }, { 0, 8, "conectix" }, { 0, 8, "vhdxfile" }, { 0, 4, "QFI\xFB" }, { 0, 4, "EVF\x09" }, { 0, 4, "Cr24" },
+    { 0, 4, "mozL" }, { 0, 4, "PACK" }, { 0, 4, "\xFFtOc" }, { 0, 6, "\x93NUMPY" }, { 0, 4, "PAR1" }, { 0, 4, "Obj\1" },
+    { 0, 6, "ARROW1" }, { 0, 4, "GGUF" }, { 60, 8, "BOOKMOBI" }, { 60, 8, "TEXtREAd" }, { 0, 3, "TPZ" }, { 0, 4, "ITSF" },
+    { 0, 4, "ITOL" }, { 0, 4, "\xE4\x52\x5C\x7B" },                                     /* OneNote */
+    { 0, 4, "OTTO" }, { 0, 4, "\0\1\0\0" }, { 0, 4, "ttcf" }, { 0, 4, "FWS\x0A" }, { 0, 4, "glTF" }, { 0, 7, "Kaydara" },
+    { 0, 8, "3DMetaph" }, { 0, 4, "ply\n" }, { 0, 7, "UnityFS" }, { 0, 4, "\x34\x12\xAA\x55" }, { 0, 4, "BSA\0" }, { 0, 4, "BTDX" },
+    { 0, 4, "TES3" }, { 0, 4, "TES4" },
 };
 
 static const struct
@@ -143,6 +167,12 @@ IsMarked(const UCHAR *Data, ULONG Length)
         for (n = 0; n < Marks[i].Length && Data[Marks[i].Offset + n] == (UCHAR)Marks[i].Bytes[n]; n++);
         if (n == Marks[i].Length)
             return TRUE;
+    }
+    /* Television: a G every 188 bytes, with a clock in front of each packet on camera cards */
+    if (Length > 384 && ((Data[0] == 0x47 && Data[188] == 0x47 && Data[376] == 0x47) ||
+                         (Data[4] == 0x47 && Data[196] == 0x47)))
+    {
+        return TRUE;
     }
     /* Sound without a title in front: eleven bits that are always set, then a version and a layer that exist */
     return Length >= 4 && Data[0] == 0xFF && (Data[1] & 0xE0) == 0xE0 && (Data[1] & 0x18) != 0x08 &&

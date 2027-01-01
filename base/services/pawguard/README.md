@@ -164,7 +164,11 @@ a backup on a drive that isn't plugged in brings them back.
 at the beginning, and deleting the originals. That is what ransomware does, and only the user knows the difference.
 Ordinary archives with a password have such a mark and go through.
 
-Gaps: a ransomware that uses ordinary archives with a password (zip, 7z, rar), because people do that too; noise behind more
+**A picture or sound file that looks like noise** is told apart by how its type begins (`Marks` in `judge.c`). A type that is
+missing there can cause a false alarm when a program converts many files at once: add its beginning to the list.
+
+Gaps: a ransomware that uses ordinary archives with a password (zip, 7z, rar), because people do that too, or puts the beginning
+of a well-known type in front of its noise; noise behind more
 than 4 KB of untouched beginning; a program that writes to the raw drive; changes to a mapped file by a
 program that ends without letting go of it; files opened by their number; renames on network drives; one program that
 writes all the noise and another that deletes the documents more than 10 seconds later, because that is also what tidying up
