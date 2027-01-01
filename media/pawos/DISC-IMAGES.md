@@ -41,7 +41,11 @@ They help real disc drives too.
 - `sptilib`: programs that send SCSI commands themselves (burners, old games) see the drive's own error, 32-bit ones get
   their data in the right place, and a bad address no longer crashes the PC.
 - `shell32`, `rshell`: drives that come and go show up in an open My Computer at once. Nothing on a new drive is started
-  from there any more, `autoplay.exe` asks first.
+  from there any more, `autoplay.exe` asks first. Eject works while a window shows the disc, a window on a drive that is
+  gone returns to My Computer, and the next disc under the same letter shows its own name.
+- `pawkit`: tells My Computer when a disc is put in or taken out.
+- `win32k`: several cores, any program: a new drawing context could lose its data the moment another thread threw an old
+  one away. Programs crashed or painted nothing at random.
 - `user32`: looking for the icon of a file that can't be read (a scratched disc) no longer crashes Explorer.
 
 The command sets come from the public SCSI and MMC standards, the calls from Microsoft's public documentation.

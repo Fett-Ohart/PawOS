@@ -658,9 +658,10 @@ BOOL PawDrive_Space(PCUITEMID_CHILD pidl, ULONGLONG *free, ULONGLONG *total)
     return TRUE;
 }
 
-static void InvalidateDriveDetails(PCIDLIST_ABSOLUTE Pidl)
+/* PawOS: another disc or drive under this letter. Every view calls it (CDefView.cpp), the desktop's is always there */
+void PawDrive_Changed(PCIDLIST_ABSOLUTE Pidl)
 {
-    INT8 Drive = GetDriveNumber(Pidl);
+    INT8 Drive = Pidl ? GetDriveNumber(ILFindLastID(Pidl)) : -1;
     if (Drive >= 0)
     {
         InterlockedExchange(&g_DriveDetails[Drive].IconState, 0);
@@ -1582,16 +1583,11 @@ STDMETHODIMP CDrivesFolder::MessageSFVCB(UINT uMsg, WPARAM wParam, LPARAM lParam
     switch (uMsg)
     {
         case SFVM_FSNOTIFY:
-            if ((lParam == SHCNE_DRIVEADD || lParam == SHCNE_DRIVEREMOVED ||
-                 lParam == SHCNE_MEDIAINSERTED || lParam == SHCNE_MEDIAREMOVED) && wParam)
-            {
-                InvalidateDriveDetails(((PIDLIST_ABSOLUTE*)wParam)[0]);
-            }
             if (lParam == SHCNE_DRIVEADD && wParam)
             {
                 g_IsFloppyCache = 0;
                 PIDLIST_ABSOLUTE pidlDrive = ((PIDLIST_ABSOLUTE*)wParam)[0];
-                INT8 drive = GetDriveNumber(pidlDrive);
+                INT8 drive = GetDriveNumber(ILFindLastID(pidlDrive));
                 if (drive >= 0 && ((1UL << drive) & SHRestricted(REST_NODRIVES)))
                     return S_FALSE;
 

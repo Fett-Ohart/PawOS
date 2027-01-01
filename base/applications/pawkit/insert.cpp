@@ -123,7 +123,11 @@ static DWORD WINAPI InsertThread(PVOID)
             else if (was == DRIVE_NOT_THERE)
                 state[i] = type == DRIVE_FIXED && turn && IsOnUsb(i) ? DRIVE_FULL : DRIVE_EMPTY;
             /* What was in there before the user came isn't news */
-            if (turn && state[i] == DRIVE_FULL && (was != DRIVE_FULL || count != counts[i]))
+            bool full = state[i] == DRIVE_FULL, other = full && (was != DRIVE_FULL || count != counts[i]);
+            /* My Computer shows the name of the disc. Whole drives that come and go it notices itself */
+            if (turn && was != DRIVE_NOT_THERE && (other || (was == DRIVE_FULL && !full)))
+                SHChangeNotify(full ? SHCNE_MEDIAINSERTED : SHCNE_MEDIAREMOVED, SHCNF_PATHW, root, NULL);
+            if (turn && other)
                 Arrived(i, type);
             counts[i] = count;
         }
