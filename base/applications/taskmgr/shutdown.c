@@ -42,6 +42,16 @@ Quit:
     return Success;
 }
 
+BOOL
+ShutDown_CanSleep(BOOL bHibernate)
+{
+    SYSTEM_POWER_CAPABILITIES Caps;
+
+    if (!NT_SUCCESS(NtPowerInformation(SystemPowerCapabilities, NULL, 0, &Caps, sizeof(Caps))))
+        return FALSE;
+    return bHibernate ? IS_PWR_HIBERNATE_ALLOWED(&Caps) : IS_PWR_SUSPEND_ALLOWED(&Caps);
+}
+
 VOID
 ShutDown_StandBy(VOID)
 {
