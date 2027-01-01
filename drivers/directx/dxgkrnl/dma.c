@@ -17,6 +17,8 @@
 #include "dxgkrnl_private.h"
 #include "present.h"
 #include "vidpn.h"
+#include "context.h"
+#include "sched.h"
 
 /* ========================================================================
  * Helper: find the adapter that owns a given D3DKMT device handle.
@@ -146,6 +148,18 @@ DxgkRender(
         if (Context == NULL || Adapter == NULL)
             return STATUS_INVALID_HANDLE;
 
+        if (Adapter->Sched != NULL)
+        {
+            NTSTATUS Status;
+
+            Context = DxgkReferenceContext(pRender->hContext);
+            if (Context == NULL)
+                return STATUS_INVALID_HANDLE;
+            Status = DxgkSchedRender(Context, pRender);
+            DxgkReleaseContext(Context);
+            return Status;
+        }
+
         if ((Adapter->MiniportContext == NULL ||
              !Adapter->MiniportContext->IsDisplayOnlyDriver) &&
             pRender->CommandLength != 0)
@@ -203,6 +217,8 @@ DxgkPresent(
     _Inout_ D3DKMT_PRESENT *pPresent)
 {
     PDXGKRNL_ADAPTER         Adapter;
+    PDXGKRNL_DEVICE          ContextDevice;
+    D3DKMT_HANDLE            hDevice, hContext = 0;
     DXGKRNL_PRESENT_ENTRY    Entry;
     ULONG64                  PresentId;
     NTSTATUS                 Status;
@@ -212,10 +228,14 @@ DxgkPresent(
     if (pPresent == NULL)
         return STATUS_INVALID_PARAMETER;
 
-    if (pPresent->hDevice != 0 &&
-        DxgkLookupDeviceByHandle(pPresent->hDevice, NULL) == NULL)
+    /* The caller names its device or, since WDDM 1.1, the context. */
+    hDevice = pPresent->hDevice;
+    if (hDevice != 0 && DxgkLookupDeviceByHandle(hDevice, NULL) == NULL)
     {
-        return STATUS_INVALID_HANDLE;
+        if (DxgkLookupContextByHandle(hDevice, NULL, &ContextDevice) == NULL)
+            return STATUS_INVALID_HANDLE;
+        hContext = hDevice;
+        hDevice = ContextDevice->Handle;
     }
 
     if (pPresent->Flags.Value == 0 && pPresent->hSource == 0)
@@ -223,7 +243,7 @@ DxgkPresent(
 
     /* --- Resolve the adapter from the device handle --------------------- */
 
-    Adapter = DxgkpFindAdapterForDevice(pPresent->hDevice);
+    Adapter = DxgkpFindAdapterForDevice(hDevice);
     if (Adapter == NULL)
     {
         /*
@@ -254,7 +274,8 @@ DxgkPresent(
 
     RtlZeroMemory(&Entry, sizeof(Entry));
 
-    Entry.hDevice        = pPresent->hDevice;
+    Entry.hDevice        = hDevice;
+    Entry.hContext       = hContext;
     Entry.hSource        = pPresent->hSource;
     Entry.hDestination   = pPresent->hDestination;
     Entry.Color          = pPresent->Color;
@@ -347,7 +368,7 @@ DxgkPresent(
         if (Entry.hSource != 0 &&
             Entry.hDestination == 0 &&
             Adapter->SharedPrimaryAllocationHandle != NULL &&
-            DxgkpDeviceOwnsVidPnSource(pPresent->hDevice, Entry.VidPnSourceId))
+            DxgkpDeviceOwnsVidPnSource(hDevice, Entry.VidPnSourceId))
         {
             /*
              * Only the VidPn source owner may present straight to the primary.

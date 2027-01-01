@@ -314,7 +314,7 @@ typedef enum _DXGK_EVENT_TYPE
  * =========================================================================
  */
 #ifndef DISPLAY_ADAPTER_HW_ID
-#define DISPLAY_ADAPTER_HW_ID   0xFFFEFFFFUL
+#define DISPLAY_ADAPTER_HW_ID   0xFFFFFFFFUL  /* as in video.h */
 #endif
 
 
