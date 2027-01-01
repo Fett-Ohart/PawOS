@@ -18,18 +18,11 @@
 
 /* GLOBALS ********************************************************************/
 
-/*
- * Governor tuning. All thresholds are percentages of a single sample period.
- *
- * A core that gets work goes straight to its fastest state, and comes down step
- * by step once it has been idle for a second. Climbing one step per second, as
- * this once did, left a PC with 16 states at a fifth of its speed for most of
- * what people do: a click is over long before the second step.
- */
-#define PROCESSOR_SAMPLE_INTERVAL_MS 100
-#define PROCESSOR_BUSY_UP_PERCENT    25
-#define PROCESSOR_BUSY_DOWN_PERCENT  10
-#define PROCESSOR_DOWN_SAMPLES       10
+/* Governor tuning. All thresholds are percentages of a single sample period. */
+#define PROCESSOR_SAMPLE_INTERVAL_MS 1000
+#define PROCESSOR_BUSY_UP_PERCENT    75
+#define PROCESSOR_BUSY_DOWN_PERCENT  35
+#define PROCESSOR_DOWN_SAMPLES       2
 
 /* One line per this many 100ns units (10 seconds) at most, see ProcessorPerfLogTransition */
 #define PROCESSOR_LOG_INTERVAL (10 * 1000 * 1000 * 10LL)
@@ -55,17 +48,6 @@
 /* Intel Enhanced SpeedStep registers */
 #define MSR_IA32_PERF_STATUS         0x198
 #define MSR_IA32_PERF_CTL            0x199
-#define MSR_PLATFORM_INFO            0xCE
-#define MSR_TURBO_RATIO_LIMIT        0x1AD
-
-/* Intel hardware-controlled performance states (SDM volume 3, 15.4) */
-#define MSR_IA32_PM_ENABLE           0x770
-#define MSR_IA32_HWP_CAPABILITIES    0x771
-#define MSR_IA32_HWP_REQUEST         0x774
-
-/* 0 is all speed, 255 is all battery, 128 is what the processor starts with.
- * A bit quicker than that: speed for real work, quiet and cool when idle. */
-#define HWP_ENERGY_PREFERENCE        0x54
 
 typedef enum _PROCESSOR_PERF_INTERFACE
 {
@@ -128,9 +110,6 @@ typedef struct _PROCESSOR_CPU_IDENT
     ULONG Model;
     BOOLEAN HasAmdHwPstate;
     BOOLEAN HasIntelEst;
-    BOOLEAN HasIntelTurbo;
-    BOOLEAN HasIntelHwp;
-    BOOLEAN HasIntelHwpPreference;
 } PROCESSOR_CPU_IDENT, *PPROCESSOR_CPU_IDENT;
 
 static
@@ -166,22 +145,9 @@ ProcessorPerfIdentify(
     {
         Ident->Family = BaseFamily;
         Ident->Model = BaseModel;
-
-        /* Intel's family 6 uses the longer number too */
-        if (BaseFamily == 6)
-            Ident->Model |= (ExtModel << 4);
     }
 
     Ident->HasIntelEst = Ident->IsIntel && (((ULONG)CpuInfo[2] & (1 << 7)) != 0);
-
-    __cpuid(CpuInfo, 0);
-    if (Ident->IsIntel && CpuInfo[0] >= 6)
-    {
-        __cpuid(CpuInfo, 6);
-        Ident->HasIntelTurbo = (((ULONG)CpuInfo[0] & (1 << 1)) != 0);
-        Ident->HasIntelHwp = (((ULONG)CpuInfo[0] & (1 << 7)) != 0);
-        Ident->HasIntelHwpPreference = (((ULONG)CpuInfo[0] & (1 << 10)) != 0);
-    }
 
     /*
      * CPUID Fn8000_0007_EDX[7] (HwPstate) is the architectural statement that
@@ -808,7 +774,8 @@ ProcessorPerfSample(
         if (Busy >= PROCESSOR_BUSY_UP_PERCENT)
         {
             Cpu->IdleSamples = 0;
-            NewState = Domain->PlatformLimit;
+            if (NewState > Domain->PlatformLimit)
+                NewState--;
         }
         else if (Busy <= PROCESSOR_BUSY_DOWN_PERCENT)
         {
@@ -856,7 +823,7 @@ ProcessorPerfGovernorThread(
     KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
 
     KeSetSystemAffinityThread((KAFFINITY)1);
-    Usable = ProcessorPerfProbeControl(Domain, Domain->PlatformLimit);
+    Usable = ProcessorPerfProbeControl(Domain, Domain->StateCount - 1);
     if (Usable)
         Status = __readmsr(Domain->StatusRegister);
     KeRevertToUserAffinityThread();
@@ -872,15 +839,16 @@ ProcessorPerfGovernorThread(
     }
 
     DPRINT1("Processr: governor started at P%lu, CPU0 status register reads 0x%I64x\n",
-            Domain->PlatformLimit, Status);
+            Domain->StateCount - 1, Status);
 
     /*
-     * Start every core at the fastest state, the rest of the start is work.
-     * They come down by themselves once nobody asks for the speed.
+     * Start every core at the slowest state: the firmware hands the system over
+     * in its fastest one and on a thermally constrained package that is exactly
+     * the state we must not stay in while nobody is asking for the frequency.
      */
     for (i = 0; i < Domain->ProcessorCount; i++)
     {
-        Domain->Cpu[i].CurrentState = Domain->PlatformLimit;
+        Domain->Cpu[i].CurrentState = Domain->StateCount - 1;
         ProcessorPerfApplyState(Domain, i, Domain->Cpu[i].CurrentState);
     }
 
@@ -912,144 +880,6 @@ ProcessorPerfGovernorThread(
     KeCancelTimer(&Domain->Timer);
 
     PsTerminateSystemThread(STATUS_SUCCESS);
-}
-
-/* THE PROCESSOR'S OWN SPEED CONTROL *******************************************/
-
-/*
- * Intel processors since 2015 pick their speed themselves, within a
- * millisecond, once they are told to (HWP, "Speed Shift"). Nothing the system
- * could do from a timer comes close, so use it wherever it exists.
- * Must run on the processor it is meant for.
- */
-static
-BOOLEAN
-ProcessorHwpEnableCurrent(
-    _In_ PPROCESSOR_CPU_IDENT Ident,
-    _Out_ PULONGLONG Capabilities,
-    _Out_ PULONGLONG Before)
-{
-    volatile BOOLEAN Usable = TRUE;
-    ULONGLONG Request;
-
-    *Capabilities = 0;
-    *Before = 0;
-
-    _SEH2_TRY
-    {
-        /* Stays on until the next reset */
-        if ((__readmsr(MSR_IA32_PM_ENABLE) & 1) == 0)
-            __writemsr(MSR_IA32_PM_ENABLE, 1);
-
-        /* Highest in bits 0 to 7, lowest in bits 24 to 31 */
-        *Capabilities = __readmsr(MSR_IA32_HWP_CAPABILITIES);
-        if ((*Capabilities & 0xFF) == 0)
-        {
-            Usable = FALSE;
-        }
-        else
-        {
-            /* Anything between lowest and highest, no fixed wish */
-            Request = __readmsr(MSR_IA32_HWP_REQUEST);
-            *Before = Request;
-            Request &= ~0xFFFFFFFFULL;
-            Request |= (*Capabilities >> 24) & 0xFF;
-            Request |= (*Capabilities & 0xFF) << 8;
-            if (Ident->HasIntelHwpPreference)
-                Request |= (ULONGLONG)HWP_ENERGY_PREFERENCE << 24;
-            __writemsr(MSR_IA32_HWP_REQUEST, Request);
-        }
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        Usable = FALSE;
-    }
-    _SEH2_END;
-
-    return Usable;
-}
-
-static
-BOOLEAN
-ProcessorHwpEnable(
-    _In_ PPROCESSOR_CPU_IDENT Ident)
-{
-    ULONGLONG Capabilities = 0, Before = 0;
-    ULONG i, Count = (ULONG)KeNumberProcessors;
-
-    PAGED_CODE();
-
-    if (!Ident->HasIntelHwp)
-        return FALSE;
-
-    for (i = 0; i < Count && i < sizeof(KAFFINITY) * 8; i++)
-    {
-        BOOLEAN Usable;
-
-        KeSetSystemAffinityThread((KAFFINITY)1 << i);
-        Usable = ProcessorHwpEnableCurrent(Ident, &Capabilities, &Before);
-        KeRevertToUserAffinityThread();
-
-        if (!Usable)
-        {
-            DPRINT1("Processr: CPU%lu refuses its own speed control\n", i);
-
-            /* Once the first one runs this way there is no way back, and the
-             * old registers are ignored: leave the others as they are */
-            if (i == 0)
-                return FALSE;
-        }
-    }
-
-    DPRINT1("Processr: the processor picks its speed itself, up to %lu, capabilities 0x%I64x, asked before 0x%I64x\n",
-            (ULONG)(Capabilities & 0xFF), Capabilities, Before);
-    return TRUE;
-}
-
-/*
- * For Intel processors whose firmware describes no states: ask for the fastest
- * speed once. Idle cores are halted, which saves the power, and the processor
- * keeps to its own limits for heat and current.
- */
-static
-BOOLEAN
-ProcessorTurboRequest(
-    _In_ PPROCESSOR_CPU_IDENT Ident)
-{
-    volatile BOOLEAN Usable = TRUE;
-    volatile ULONG Ratio = 0;
-    ULONG i, Count = (ULONG)KeNumberProcessors;
-
-    PAGED_CODE();
-
-    if (!Ident->HasIntelEst || !Ident->HasIntelTurbo || Ident->Family != 6)
-        return FALSE;
-
-    for (i = 0; Usable && i < Count && i < sizeof(KAFFINITY) * 8; i++)
-    {
-        KeSetSystemAffinityThread((KAFFINITY)1 << i);
-        _SEH2_TRY
-        {
-            ULONG Base = (ULONG)(__readmsr(MSR_PLATFORM_INFO) >> 8) & 0xFF;
-
-            Ratio = (ULONG)__readmsr(MSR_TURBO_RATIO_LIMIT) & 0xFF;
-            if (Base == 0 || Ratio < Base)
-                Usable = FALSE;
-            else
-                __writemsr(MSR_IA32_PERF_CTL, (ULONGLONG)Ratio << 8);
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            Usable = FALSE;
-        }
-        _SEH2_END;
-        KeRevertToUserAffinityThread();
-    }
-
-    if (Usable)
-        DPRINT1("Processr: no states from the firmware, asked for %lu00 MHz\n", Ratio);
-
-    return Usable;
 }
 
 /* INITIALIZATION *************************************************************/
@@ -1102,12 +932,6 @@ ProcessorPerfInitialize(
             Ident.IsAmd ? "AuthenticAMD" : (Ident.IsIntel ? "GenuineIntel" : "unknown"),
             Ident.Family, Ident.Model, Ident.HasAmdHwPstate, Ident.HasIntelEst);
 
-    if (ProcessorHwpEnable(&Ident))
-    {
-        Domain->Interface = ProcessorPerfInterfaceNone;
-        return;
-    }
-
     Status = ProcessorPerfDiscoverAcpi(DeviceExtension->LowerDevice, &Ident, Domain);
     if (!NT_SUCCESS(Status))
     {
@@ -1116,11 +940,6 @@ ProcessorPerfInitialize(
         Domain->PlatformLimit = 0;
 
         Status = ProcessorPerfDiscoverAmdMsr(&Ident, Domain);
-        if (!NT_SUCCESS(Status) && ProcessorTurboRequest(&Ident))
-        {
-            Domain->Interface = ProcessorPerfInterfaceNone;
-            return;
-        }
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("Processr: no usable P-state interface, demand based scaling disabled\n");
