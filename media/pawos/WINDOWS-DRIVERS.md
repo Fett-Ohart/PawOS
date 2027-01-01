@@ -85,3 +85,9 @@ No maker's driver may be put into this repository, and none gets taken apart.
   serial buses and the like). Its entries fit worse than any maker's, so a maker's driver always wins. The names of
   PCI parts come from the PCI ID list (pci-ids.ucw.cz).
 - `dll/win32/wbemprox`, `MSSMBios_RawSMBiosTables`: HP's setup programs read the board's number there.
+- `dll/ntdll/ldr`: 64-bit .NET programs start in `_CorExeMain` (`LdrpStartWithDotNet`), and .NET DLLs made for any
+  processor load into 64-bit programs (`LdrpConvertDotNetImage`). HP's newer driver packages are such programs.
+- `dll/win32/wintrust/siginfo.c`, `WTGetSignatureInfo`: is this file signed, and is the signature good.
+- `dll/win32/mscoree/paw_signer.c`: lets .NET programs ask who signed a program, a driver catalog, an MSI package or a
+  cabinet. Mono's own certificate reader only takes plain certificates.
+- `base/system/expand`: takes options in any place, `-F:`, `-D`, and a folder as the destination.
