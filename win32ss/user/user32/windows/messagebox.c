@@ -335,19 +335,19 @@ static INT_PTR CALLBACK MessageBoxProc(
                  * has a CANCEL button, or whether we should fall back to
                  * the OK button, by using the correct uCancelId.
                  */
+                mbd = (PMSGBOXDATA)GetPropW(hwnd, L"ROS_MSGBOX");
+                if (!mbd)
+                    return FALSE; /* Ignore */
+
                 if (iCtrlId == IDCANCEL)
                 {
-                    mbd = (PMSGBOXDATA)GetPropW(hwnd, L"ROS_MSGBOX");
-                    if (!mbd)
-                        return FALSE; /* Ignore */
-
                     /* Check whether we can cancel the message box */
                     if (mbd->uCancelId == 0)
                         return TRUE; // FALSE; /* No, ignore */
                     /* Quit with the correct return value */
                     iCtrlId = mbd->uCancelId;
                 }
-                if (!GetDlgItem(hwnd, iCtrlId))
+                else if (!GetDlgItem(hwnd, IDOK) && mbd->uCancelId != IDOK)
                     return FALSE; /* Ignore */
 
             /* Fall through */
@@ -587,6 +587,14 @@ MessageBoxTimeoutIndirectW(
         if (Buttons.btnIdx[i] == IDCANCEL)
             mbd.uCancelId = IDCANCEL;
     }
+
+    /*
+     * With only an OK button, this button has the ID of Cancel like on Windows
+     * (see mbd.uCancelId above, the message box still returns IDOK).
+     * Programs that press other programs' buttons look for it.
+     */
+    if (mbd.uCancelId == IDOK && Buttons.btnIdx[0] == IDOK)
+        Buttons.btnIdx[0] = IDCANCEL;
 
     mbd.pidButton = Buttons.btnIdx;
     mbd.ppszButtonText = ButtonText;
