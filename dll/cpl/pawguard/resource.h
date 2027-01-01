@@ -136,6 +136,9 @@
 #define IDS_ERASE_TITLE     1159
 #define IDS_ERASE_SUB       1160
 #define IDS_ERASE_KEEP      1161
+#define IDS_TIP_SCRUB       1280
+#define IDS_TIP_DONE        1281
+#define IDS_TIP_FAILED      1282
 
 /* IDS_BARK + PAWGUARD_BARK_ */
 #define IDS_BARK            1170

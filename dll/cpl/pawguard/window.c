@@ -65,11 +65,26 @@ typedef enum _ACTION
     ActForgetNote,
     ActAskErase,
     ActErase,
+    ActTipScrub,
+    ActTipKeep,
     ActCloudAsk,
     ActCloudHome,
     ActCloudLink,
     ActMore,                /* the next part of a long list */
 } ACTION;
+
+/* A small tip beside a switch that was just turned off. It goes away by itself and then nothing
+   was erased. */
+typedef enum _TIP
+{
+    TipNone,
+    TipAsk,                 /* scrub what the dog learned? */
+    TipDone,
+    TipFailed,
+} TIP;
+
+#define TIP_ASK_MS      15000
+#define TIP_DONE_MS     4000
 
 typedef struct _WINDOW_DATA
 {
@@ -87,6 +102,10 @@ typedef struct _WINDOW_DATA
 
     BOOL bLearn, bHow;
     ULONG LearnDays;
+    ULONG Learned;          /* how many things the dog knows */
+    TIP Tip;
+    DWORD dwTip;            /* since when */
+    RECT rcTip;
     BOOL bLessMemory, bLoading, bNoList;
     ULONG SharedFolders;    /* open to the home network */
     ULONG Memory;           /* of the scanner, in MB */
@@ -255,6 +274,60 @@ Say(PCANVAS Canvas, int x, int y, int cx, int cy, PCWSTR Text, FONT Font, DWORD 
 }
 
 #define ONE_LINE (DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS)
+
+/* Hangs under the switch that ends at xSwitch, ySwitch. Drawn last: what is behind it can't be pressed. */
+static
+VOID
+DrawTip(PWINDOW_DATA pData, PCANVAS Canvas, int xSwitch, int ySwitch)
+{
+    const DWORD Fill = 0x3B2C70, Line = 0xBEA5FF;
+    RECT rc = { xSwitch - 212, ySwitch + 17, xSwitch + 4, ySwitch + 17 + (pData->Tip == TipAsk ? 76 : 38) };
+    RECT rcHit;
+    int i, n;
+
+    if (pData->Tip == TipNone)
+        return;
+    pData->rcTip = rc;
+    for (i = n = 0; i < pData->SpotCount; i++)
+    {
+        if (!IntersectRect(&rcHit, &pData->Spots[i].rc, &rc))
+            pData->Spots[n++] = pData->Spots[i];
+    }
+    pData->SpotCount = n;
+
+    DrawBox(Canvas, &rc, 9, Fill, Fill, 255);
+    DrawFrame(Canvas, &rc, 9, Line, 150);
+    for (i = 0; i < 9; i++)
+    {
+        /* The small arrow that points at the switch */
+        RECT rcRow = { xSwitch - 22 - i, rc.top - 8 + i, xSwitch - 21 + i, rc.top - 7 + i };
+        RECT rcLeft = { rcRow.left - 1, rcRow.top, rcRow.left, rcRow.bottom };
+        RECT rcRight = { rcRow.right, rcRow.top, rcRow.right + 1, rcRow.bottom };
+
+        DrawBox(Canvas, &rcRow, 0, Fill, Fill, 255);
+        if (i < 8)
+        {
+            DrawBox(Canvas, &rcLeft, 0, Line, Line, 150);
+            DrawBox(Canvas, &rcRight, 0, Line, Line, 150);
+        }
+    }
+    Say(Canvas, rc.left + 14, rc.top + 9, 190, 20,
+        Words(pData->Tip == TipAsk ? IDS_TIP_SCRUB : pData->Tip == TipDone ? IDS_TIP_DONE : IDS_TIP_FAILED, NULL, NULL),
+        FontBold, pData->Tip == TipFailed ? COLOR_AMBER : COLOR_WHITE, ONE_LINE);
+    if (pData->Tip == TipAsk)
+    {
+        Button(pData, Canvas, rc.left + 12, rc.top + 38, 92, 27, Words(IDS_ERASE_KEEP, NULL, NULL), LookPlain, ActTipKeep, 0);
+        Button(pData, Canvas, rc.left + 112, rc.top + 38, 92, 27, Words(IDS_ERASE, NULL, NULL), LookPlain, ActTipScrub, 0);
+    }
+}
+
+static
+VOID
+ShowTip(PWINDOW_DATA pData, TIP Tip)
+{
+    pData->Tip = Tip;
+    pData->dwTip = GetTickCount();
+}
 
 /* The name of a part of the page, with a line after it */
 static
@@ -454,6 +527,7 @@ DrawHome(PWINDOW_DATA pData, PCANVAS Canvas)
     Tile(pData, Canvas, 2, IDP_DOG, IDS_DOG, Words(IDS_DOG_TEXT, NULL, NULL), pData->Dog,
          ActDog, IDS_DOG_LINK, ActDogPage);
     DrawLately(pData, Canvas);
+    DrawTip(pData, Canvas, EDGE + 2 * (COLUMN_CX + COLUMN_GAP) + COLUMN_CX, COLUMN_Y + 29);
 }
 
 /* The top of every page but the first */
@@ -605,10 +679,11 @@ DrawDog(PWINDOW_DATA pData, PCANVAS Canvas)
         MoreLink(pData, Canvas, WINDOW_CY - 46, Shown);
         if (!Shown && !pData->Scroll)
             Say(Canvas, EDGE, y, 600, 24, Words(IDS_NOTES_NONE, NULL, NULL), FontText, COLOR_SOFT, ONE_LINE);
-        else
-            Button(pData, Canvas, EDGE + 122, WINDOW_CY - 50, 150, 34, Words(IDS_ERASE, NULL, NULL), LookPlain, ActAskErase, 0);
     }
     Button(pData, Canvas, EDGE, WINDOW_CY - 50, 110, 34, Words(IDS_BACK, NULL, NULL), LookMain, ActHome, 0);
+    if (pData->Dog >= 0)
+        Button(pData, Canvas, EDGE + 122, WINDOW_CY - 50, 110, 34, Words(IDS_ERASE, NULL, NULL), LookPlain, ActAskErase, 0);
+    DrawTip(pData, Canvas, WINDOW_CX - EDGE, 126);
 }
 
 static
@@ -879,6 +954,7 @@ LookAgain(HWND hwnd, PWINDOW_DATA pData)
         pData->Dog = Reply.Status.Dog ? 1 : 0;
         pData->bLearn = Reply.Status.Learn != 0;
         pData->LearnDays = Reply.Status.LearnDays;
+        pData->Learned = Reply.Status.Learned;
         pData->bLessMemory = Reply.Status.LessMemory != 0;
         pData->bLoading = Reply.Status.Loading != 0;
         pData->bNoList = Reply.Status.ListMissing != 0;
@@ -888,6 +964,17 @@ LookAgain(HWND hwnd, PWINDOW_DATA pData)
     if (OldDog >= 0 && pData->Dog >= 0 && OldDog != pData->Dog)
         PlayMovie(hwnd, pData, IDP_DOGSITS, !pData->Dog);
     InvalidateRect(hwnd, NULL, FALSE);
+}
+
+/* Everything: what the service keeps, and the dog's lines under "Lately" */
+static
+BOOL
+Scrub(VOID)
+{
+    PAWGUARD_REPLY Reply;
+    BOOL bOk = GuardCall(PawGuardForgetNotes, 0, 0, NULL, &Reply) == ERROR_SUCCESS;
+
+    return ForgetBarks() && bOk;
 }
 
 static
@@ -912,6 +999,7 @@ GoTo(PWINDOW_DATA pData, PAGE Page)
     pData->Page = Page;
     pData->Scroll = 0;
     pData->Hot = -1;
+    pData->Tip = TipNone;
     /* On a question Enter gives the safe answer */
     pData->Focus = Page >= PageAskFirewall ? 0 : -1;
 }
@@ -943,6 +1031,7 @@ Press(HWND hwnd, PWINDOW_DATA pData, ACTION Action, int Index)
     PAWFW_RULE Rule;
     BOOL bOk = TRUE;
 
+    pData->Tip = TipNone;
     switch (Action)
     {
         case ActMain:
@@ -997,6 +1086,8 @@ Press(HWND hwnd, PWINDOW_DATA pData, ACTION Action, int Index)
 
         case ActDog:
             bOk = GuardCall(PawGuardSetDog, pData->Dog != 1, 0, NULL, &Reply) == ERROR_SUCCESS;
+            if (bOk && pData->Dog == 1 && pData->Learned)
+                ShowTip(pData, TipAsk);
             break;
 
         case ActDogPage:
@@ -1006,6 +1097,8 @@ Press(HWND hwnd, PWINDOW_DATA pData, ACTION Action, int Index)
 
         case ActLearn:
             bOk = GuardCall(PawGuardSetLearn, !pData->bLearn, 0, NULL, &Reply) == ERROR_SUCCESS;
+            if (bOk && pData->bLearn && pData->Learned)
+                ShowTip(pData, TipAsk);
             break;
 
         case ActHow:
@@ -1028,8 +1121,15 @@ Press(HWND hwnd, PWINDOW_DATA pData, ACTION Action, int Index)
             break;
 
         case ActErase:
-            bOk = GuardCall(PawGuardForgetNotes, 0, 0, NULL, &Reply) == ERROR_SUCCESS;
+            bOk = Scrub();
             GoTo(pData, PageDog);
+            break;
+
+        case ActTipScrub:
+            ShowTip(pData, Scrub() ? TipDone : TipFailed);
+            break;
+
+        case ActTipKeep:
             break;
 
         case ActMemory:
@@ -1147,7 +1247,9 @@ KeyPressed(HWND hwnd, PWINDOW_DATA pData, WPARAM wKey)
             break;
 
         case VK_ESCAPE:
-            if (pData->Page == PageHome)
+            if (pData->Tip != TipNone)
+                pData->Tip = TipNone;
+            else if (pData->Page == PageHome)
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             else if (pData->Page == PageCloud)
                 Press(hwnd, pData, ActCloudHome, 0);
@@ -1194,6 +1296,15 @@ GuardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                 if (pData->Page == PageHome)
                     InvalidateRect(hwnd, &rc, FALSE);
                 return 0;
+            }
+            /* Not while the mouse is on it */
+            if (pData->Tip != TipNone &&
+                GetTickCount() - pData->dwTip >= (pData->Tip == TipAsk ? TIP_ASK_MS : TIP_DONE_MS))
+            {
+                POINT pt;
+
+                if (!GetCursorPos(&pt) || !ScreenToClient(hwnd, &pt) || !PtInRect(&pData->rcTip, pt))
+                    pData->Tip = TipNone;
             }
             LookAgain(hwnd, pData);
             return 0;
@@ -1278,6 +1389,15 @@ GuardWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             pData->bKeyboard = FALSE;
             if (i >= 0)
                 Press(hwnd, pData, pData->Spots[i].Action, pData->Spots[i].Index);
+            else if (pData->Tip != TipNone)
+            {
+                /* A click beside it means "not now" */
+                POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
+
+                if (!PtInRect(&pData->rcTip, pt))
+                    pData->Tip = TipNone;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
             return 0;
 
         case WM_MOUSEWHEEL:
