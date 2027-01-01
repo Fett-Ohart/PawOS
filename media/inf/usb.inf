@@ -35,7 +35,7 @@ ServiceType   = 1
 StartType     = 0
 ErrorControl  = 1
 ServiceBinary = %12%\usbhub.sys
-LoadOrderGroup = Base
+LoadOrderGroup = Boot Bus Extender
 
 ;----------------------- COMMON GENERIC PARENT DRIVER -------------------
 
@@ -53,7 +53,7 @@ ServiceType    = 1
 StartType      = 0
 ErrorControl   = 1
 ServiceBinary  = %12%\usbccgp.sys
-LoadOrderGroup = Base
+LoadOrderGroup = Boot Bus Extender
 
 ;-------------------------------- STRINGS -------------------------------
 
