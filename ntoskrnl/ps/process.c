@@ -2785,7 +2785,7 @@ NtGetNextThread(
     _In_opt_ _Reserved_ ULONG Flags,
     _Out_ PHANDLE NewThreadHandle)
 {
-    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode(), AccessMode;
     PEPROCESS Process;
     PETHREAD Thread, NextThread;
     HANDLE NextThreadHandle;
@@ -2858,37 +2858,63 @@ NtGetNextThread(
         Thread = NULL;
     }
 
-    /* Get the next thread (this will dereference the previous thread) */
-    NextThread = PsGetNextProcessThread(Process, Thread);
+    /*
+     * A process may always take a limited look at its own threads. The loader
+     * does this to give every thread its part of a new DLL's thread storage.
+     * In sandboxed processes (Firefox, Chromium) some threads were made with
+     * another token than the one in use now, and refuse to be opened.
+     */
+    AccessMode = PreviousMode;
+    if ((Process == PsGetCurrentProcess()) &&
+        (DesiredAccess == THREAD_QUERY_LIMITED_INFORMATION))
+    {
+        AccessMode = KernelMode;
+    }
 
-    /* Skip those that are still being created */
-    while (NextThread && !PspIsObjectInserted(NextThread))
+    /* Loop until a thread can be opened */
+    Status = STATUS_NO_MORE_ENTRIES;
+    NextThread = Thread;
+    while (TRUE)
+    {
+        /* Get the next thread (this will dereference the previous thread) */
         NextThread = PsGetNextProcessThread(Process, NextThread);
+        if (NextThread == NULL)
+        {
+            Status = STATUS_NO_MORE_ENTRIES;
+            break;
+        }
+
+        /* Skip those that are still being created */
+        if (!PspIsObjectInserted(NextThread))
+            continue;
+
+        /* Open the Thread Object */
+        Status = ObOpenObjectByPointer(NextThread,
+                                       HandleAttributes,
+                                       NULL,
+                                       DesiredAccess,
+                                       PsThreadType,
+                                       AccessMode,
+                                       &NextThreadHandle);
+        if (NT_SUCCESS(Status))
+        {
+            ObDereferenceObject(NextThread);
+            break;
+        }
+
+        /* One that doesn't let us in must not hide those behind it */
+        if (Status != STATUS_ACCESS_DENIED)
+        {
+            ObDereferenceObject(NextThread);
+            break;
+        }
+    }
 
     /* Dereference the process */
     ObDereferenceObject(Process);
 
-    /* Fail, if no thread was found */
-    if (NextThread == NULL)
-    {
-        return STATUS_NO_MORE_ENTRIES;
-    }
-
-    /* Open the Thread Object */
-    Status = ObOpenObjectByPointer(NextThread,
-                                   HandleAttributes,
-                                   NULL,
-                                   DesiredAccess,
-                                   PsThreadType,
-                                   PreviousMode,
-                                   &NextThreadHandle);
-
-    /* Dereference the next thread */
-    ObDereferenceObject(NextThread);
-
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("Failed to open next thread object\n");
         return Status;
     }
 
