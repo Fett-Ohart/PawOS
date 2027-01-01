@@ -217,3 +217,7 @@
 #define IDS_DRV_CARD_STAYS  1312
 #define IDS_DRV_IS_EARLY    1313
 #define IDS_DRV_IS_STILL    1314
+#define IDS_SIGNED          1315
+#define IDS_SIGNED_SUB      1316
+#define IDS_EV_SIGNED       1317
+#define IDS_EV_SIGNED_SUB   1318

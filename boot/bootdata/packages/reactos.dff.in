@@ -135,6 +135,7 @@ Signature = "$Windows NT$"
 141 = PawGuard\Engines\ClamAV\certs
 142 = PawGuard\Engines\YARA-X
 143 = system32\drivers\firmware
+144 = PawGuard\Engines\Signer
 
 .InfEnd
 

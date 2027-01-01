@@ -172,39 +172,101 @@ PgKnownCount(VOID)
     return WantedCount + 1;     /* and the test file */
 }
 
+/* Files that every engine found clean, so that copies and second looks are quick. Forgotten when
+   an engine gets ready, because it may have new rules. */
+#define CLEAN_FILES     4096
+static BYTE CleanFiles[CLEAN_FILES][PG_HASH_SIZE];
+static ULONG CleanTurn;
+
+/* What somebody decided about a file, kept under its fingerprint */
+#define SAID_TRUST      1
+#define SAID_DISTRUST   2
+
 static
-BOOL
-IsTrusted(const BYTE *Hash)
+DWORD
+ReadSaid(PCWSTR Name)
 {
-    WCHAR szName[PG_HASH_SIZE * 2 + 1];
-    BOOL bTrusted = FALSE;
+    DWORD dwSaid = 0, cb = sizeof(dwSaid), dwType;
     HKEY hKey;
 
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, PG_KEY L"\\Trusted", 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
     {
-        PgHashToText(Hash, szName);
-        bTrusted = RegQueryValueExW(hKey, szName, NULL, NULL, NULL, NULL) == ERROR_SUCCESS;
+        if (RegQueryValueExW(hKey, Name, NULL, &dwType, (PBYTE)&dwSaid, &cb) != ERROR_SUCCESS || dwType != REG_DWORD)
+            dwSaid = 0;
         RegCloseKey(hKey);
     }
-    return bTrusted;
+    return dwSaid;
 }
 
+static
 BOOL
-PgTrust(const BYTE *Hash)
+WriteSaid(PCWSTR Name, DWORD dwSaid)
 {
-    WCHAR szName[PG_HASH_SIZE * 2 + 1];
-    DWORD dwOne = 1;
     LONG lError;
     HKEY hKey;
 
     lError = RegCreateKeyExW(HKEY_LOCAL_MACHINE, PG_KEY L"\\Trusted", 0, NULL, 0, KEY_SET_VALUE, NULL, &hKey, NULL);
     if (lError == ERROR_SUCCESS)
     {
-        PgHashToText(Hash, szName);
-        lError = RegSetValueExW(hKey, szName, 0, REG_DWORD, (PBYTE)&dwOne, sizeof(dwOne));
+        lError = RegSetValueExW(hKey, Name, 0, REG_DWORD, (PBYTE)&dwSaid, sizeof(dwSaid));
         RegCloseKey(hKey);
     }
     return lError == ERROR_SUCCESS;
+}
+
+static
+DWORD
+WhatTheUserSaid(const BYTE *Hash)
+{
+    WCHAR szName[PG_HASH_SIZE * 2 + 1];
+
+    PgHashToText(Hash, szName);
+    return ReadSaid(szName);
+}
+
+static
+BOOL
+RememberSaid(const BYTE *Hash, DWORD dwSaid)
+{
+    WCHAR szName[PG_HASH_SIZE * 2 + 1];
+
+    PgHashToText(Hash, szName);
+    return WriteSaid(szName, dwSaid);
+}
+
+/* Not a fingerprint, so the two can't be mixed up */
+static
+VOID
+MakerAndName(const PG_FINDING *Finding, PWSTR Out, SIZE_T cchOut)
+{
+    StringCchPrintfW(Out, cchOut, L"%s: %s", Finding->Maker, Finding->Name);
+}
+
+BOOL
+PgTrustMaker(const PG_FINDING *Finding)
+{
+    WCHAR szName[PAWGUARD_MAX_NAME + 40];
+
+    MakerAndName(Finding, szName, _countof(szName));
+    return WriteSaid(szName, SAID_TRUST);
+}
+
+BOOL
+PgTrust(const BYTE *Hash)
+{
+    return RememberSaid(Hash, SAID_TRUST);
+}
+
+BOOL
+PgDistrust(const BYTE *Hash)
+{
+    BOOL bOk = RememberSaid(Hash, SAID_DISTRUST);
+
+    /* It was put there when the question came up */
+    EnterCriticalSection(&WantedLock);
+    ZeroMemory(CleanFiles[(*(const ULONG*)Hash) % CLEAN_FILES], PG_HASH_SIZE);
+    LeaveCriticalSection(&WantedLock);
+    return bOk;
 }
 
 /* LOOKING INSIDE *************************************************************/
@@ -232,9 +294,8 @@ IsTestFile(const BYTE *Data, SIZE_T Size)
 }
 
 /* Reads from an open program. *pcbRead is 0 at the end. */
-static
 NTSTATUS
-ReadAt(const PG_SOURCE *Source, HANDLE hEvent, ULONGLONG Offset, PVOID Buffer, ULONG cb, PULONG pcbRead)
+PgReadAt(const PG_SOURCE *Source, HANDLE hEvent, ULONGLONG Offset, PVOID Buffer, ULONG cb, PULONG pcbRead)
 {
     PAWGUARD_READ Read = { Source->Id, Offset };
     LARGE_INTEGER Where;
@@ -264,12 +325,6 @@ ReadAt(const PG_SOURCE *Source, HANDLE hEvent, ULONGLONG Offset, PVOID Buffer, U
     return Status;
 }
 
-/* Files that every engine found clean, so that copies and second looks are quick. Forgotten when
-   an engine gets ready, because it may have new rules. */
-#define CLEAN_FILES     4096
-static BYTE CleanFiles[CLEAN_FILES][PG_HASH_SIZE];
-static ULONG CleanTurn;
-
 static
 BOOL
 IsKnownClean(const BYTE *Hash)
@@ -292,11 +347,24 @@ IsKnownClean(const BYTE *Hash)
 }
 
 static
+VOID
+RememberClean(const BYTE *Hash, ULONG Turn)
+{
+    if (Turn != PgEngineTurn())
+        return;
+    EnterCriticalSection(&WantedLock);
+    if (Turn == CleanTurn)
+        CopyMemory(CleanFiles[(*(const ULONG*)Hash) % CLEAN_FILES], Hash, PG_HASH_SIZE);
+    LeaveCriticalSection(&WantedLock);
+}
+
+static
 ULONG
 AskEngines(const PG_SOURCE *Source, HANDLE hEvent, PPG_FINDING Finding)
 {
     ULONG Verdict = PAWGUARD_VERDICT_CLEAN, Size = 0, Turn = PgEngineTurn();
     BOOL bAll = TRUE, bWhole;
+    PG_FINDING Again;
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG cbRead;
     PBYTE Memory;
@@ -307,7 +375,7 @@ AskEngines(const PG_SOURCE *Source, HANDLE hEvent, PPG_FINDING Finding)
 
     while (Size < PG_ENGINE_MEMORY)
     {
-        Status = ReadAt(Source, hEvent, Size, Memory + Size, min(CHUNK_SIZE, PG_ENGINE_MEMORY - Size), &cbRead);
+        Status = PgReadAt(Source, hEvent, Size, Memory + Size, min(CHUNK_SIZE, PG_ENGINE_MEMORY - Size), &cbRead);
         if (!NT_SUCCESS(Status) || !cbRead)
             break;
         Size += cbRead;
@@ -317,13 +385,18 @@ AskEngines(const PG_SOURCE *Source, HANDLE hEvent, PPG_FINDING Finding)
     if (Size && PgAskEngines(Size, Finding, &bAll))
     {
         Verdict = PAWGUARD_VERDICT_BAD;
+
+        /* Do they know this very file, or does it only look like something? With one more byte at
+           its end it has another fingerprint and still looks the same. */
+        if (Size < PG_ENGINE_MEMORY)
+        {
+            Memory[Size] = 0;
+            Finding->bExact = !PgAskEngines(Size + 1, &Again, &bAll) && bAll;
+        }
     }
-    else if (bWhole && bAll && Turn == PgEngineTurn())
+    else if (bWhole && bAll)
     {
-        EnterCriticalSection(&WantedLock);
-        if (Turn == CleanTurn)
-            CopyMemory(CleanFiles[(*(ULONG*)Finding->Hash) % CLEAN_FILES], Finding->Hash, PG_HASH_SIZE);
-        LeaveCriticalSection(&WantedLock);
+        RememberClean(Finding->Hash, Turn);
     }
     PgEndAsk();
     return Verdict;
@@ -342,6 +415,8 @@ PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding)
     NTSTATUS Status;
     WANTED Key;
     PWANTED Entry;
+    DWORD Said = 0;
+    WCHAR szFine[PAWGUARD_MAX_NAME + 40];
 
     ZeroMemory(Finding, sizeof(*Finding));
     mbedtls_sha256_init(&Sha);
@@ -355,7 +430,7 @@ PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding)
 
     for (Offset = 0; ; Offset += cbRead)
     {
-        Status = ReadAt(Source, hEvent, Offset, Buffer, CHUNK_SIZE, &cbRead);
+        Status = PgReadAt(Source, hEvent, Offset, Buffer, CHUNK_SIZE, &cbRead);
         if (!NT_SUCCESS(Status))
         {
             Finding->Status = Status;
@@ -393,11 +468,28 @@ PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding)
         LeaveCriticalSection(&WantedLock);
     }
 
+    Said = Verdict == PAWGUARD_VERDICT_BAD ? WhatTheUserSaid(Finding->Hash) : 0;
     if (Verdict == PAWGUARD_VERDICT_CLEAN && bEngines && !IsKnownClean(Finding->Hash) &&
         !(Source->hDevice && PgDriverIsAllowed(Finding->Hash)))
-        Verdict = AskEngines(Source, hEvent, Finding);
+    {
+        ULONG Turn = PgEngineTurn();
 
-    if (Verdict == PAWGUARD_VERDICT_BAD && IsTrusted(Finding->Hash))
+        Verdict = AskEngines(Source, hEvent, Finding);
+        if (Verdict == PAWGUARD_VERDICT_BAD)
+            Said = WhatTheUserSaid(Finding->Hash);
+
+        /* Rules that look for patterns are wrong now and then, and nobody wants to lose Steam to one */
+        if (Verdict == PAWGUARD_VERDICT_BAD && !Said && !Finding->bExact &&
+            PgFindMaker(Source, hEvent, Finding->Maker, _countof(Finding->Maker)))
+        {
+            MakerAndName(Finding, szFine, _countof(szFine));
+            Finding->bDoubt = ReadSaid(szFine) != SAID_TRUST;
+            Verdict = PAWGUARD_VERDICT_CLEAN;
+            RememberClean(Finding->Hash, Turn);
+        }
+    }
+
+    if (Verdict == PAWGUARD_VERDICT_BAD && Said == SAID_TRUST)
         Verdict = PAWGUARD_VERDICT_CLEAN;
 
 Done:

@@ -113,6 +113,9 @@ WorkerThread(PVOID Parameter)
         Answer.Status = Finding.Status;
         DeviceIoControl(hDevice, IOCTL_PAWGUARD_ANSWER, &Answer, sizeof(Answer), NULL, 0, &cb, NULL);
 
+        if (Finding.bDoubt)
+            PgDoubt(Request.Path, &Finding);
+
         /* Not here: the file is only free once the program got its answer, and others wait */
         if (Answer.Verdict == PAWGUARD_VERDICT_BAD &&
             (Bad = HeapAlloc(GetProcessHeap(), 0, sizeof(*Bad))) != NULL)
@@ -229,6 +232,8 @@ CheckFile(PCWSTR Path, PULONG pBad)
     *pBad = Verdict == PAWGUARD_VERDICT_BAD;
     if (*pBad)
         PgHandleBadFile(szNtPath, &Finding);
+    else if (Finding.bDoubt)
+        PgDoubt(szNtPath, &Finding);
     return Verdict == PAWGUARD_VERDICT_UNREADABLE || Verdict == PAWGUARD_VERDICT_LOCKED ? ERROR_READ_FAULT : ERROR_SUCCESS;
 }
 

@@ -34,6 +34,10 @@ typedef struct _PG_FINDING
     BYTE Hash[PG_HASH_SIZE];
     LONG Status;                    /* why it is unreadable */
     BOOL bByHand;                   /* the user wants it locked up, the scanner needn't agree */
+    BOOL bExact;                    /* an engine knows this very file, not only something like it */
+    BOOL bDoubt;                    /* an engine doesn't like it, but it is signed by a maker we know. The
+                                       verdict is clean, and the user is asked. See PgDoubt. */
+    WCHAR Maker[32];                /* that maker */
 } PG_FINDING, *PPG_FINDING;
 
 /* A file to look at: one of our own handles, or a program that waits at the door */
@@ -54,6 +58,15 @@ BOOL PgTextToHash(PCSTR Text, BYTE *Hash);
 ULONG PgScan(const PG_SOURCE *Source, BOOL bEngines, PPG_FINDING Finding);
 /* Trusts a file from now on, although it is on the wanted list */
 BOOL PgTrust(const BYTE *Hash);
+/* The other way round: a maker's signature doesn't help this file anymore */
+BOOL PgDistrust(const BYTE *Hash);
+/* What the scanner thought it saw is fine in everything from this maker, so also in the next update */
+BOOL PgTrustMaker(const PG_FINDING *Finding);
+/* Page aligned buffer and offset. *pcbRead is 0 at the end. */
+LONG PgReadAt(const PG_SOURCE *Source, HANDLE hEvent, ULONGLONG Offset, PVOID Buffer, ULONG cb, PULONG pcbRead);
+
+/* signature.c: does a program carry the genuine signature of a maker we know? */
+BOOL PgFindMaker(const PG_SOURCE *Source, HANDLE hEvent, PWSTR Maker, SIZE_T cchMaker);
 
 /* locker.c: where bad files are locked up */
 BOOL PgInitLocker(VOID);
@@ -76,6 +89,8 @@ DWORD PgGetNote(ULONG Index, PPAWGUARD_ITEM Item);
 DWORD PgForgetNotes(PCWSTR Path);
 DWORD PgNextBark(PPAWGUARD_ITEM Item);
 DWORD PgAnswerBark(ULONGLONG Id, BOOL bStopIt, PPAWGUARD_ITEM Item);
+/* A question for the user: the scanner doesn't like a program that a known maker signed */
+VOID PgDoubt(PCWSTR NtPath, const PG_FINDING *Finding);
 /* Not another word about this program */
 VOID PgItsFine(PCWSTR Path);
 
@@ -112,6 +127,8 @@ ULONG PgEngineTurn(VOID);
 PBYTE PgBeginAsk(VOID);
 BOOL PgAskEngines(ULONG Size, PPG_FINDING Finding, PBOOL pAllAnswered);
 VOID PgEndAsk(VOID);
+/* Question: a SIGN_ASK and what belongs to it. Returns an index into SignMakers, or -1. */
+LONG PgAskSigner(const VOID *Question, ULONG cb);
 VOID PgReloadEngine(PCWSTR Folder);
 DWORD PgRunHelper(PCWSTR Program, PCWSTR Arguments, BOOL bWeak, HANDLE hStopEvent, DWORD dwTimeout);
 

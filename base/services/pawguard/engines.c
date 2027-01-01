@@ -13,7 +13,9 @@
 #include <psapi.h>
 #include "engines/engine.h"
 
-#define ENGINE_COUNT        2
+#define SCANNER_COUNT       2       /* the engines that look for bad things */
+#define ENGINE_COUNT        3
+#define SIGNER              2       /* the one that looks at signatures. Keeps quiet otherwise. */
 #define ANSWER_TIMEOUT      10000
 #define MAX_MEMORY          ((SIZE_T)3 * 1024 * 1024 * 1024)
 
@@ -37,6 +39,7 @@ static ENGINE Engines[ENGINE_COUNT] =
 {
     { L"pawclam.exe", L"ClamAV", TRUE },
     { L"pawyara.exe", L"YARA-X", FALSE },
+    { L"pawsign.exe", L"Signer", FALSE },
 };
 static HANDLE hMemory;              /* what the engines look at, they may only read it */
 static PBYTE Memory;
@@ -208,9 +211,11 @@ EngineThread(PVOID Parameter)
                 {
                     Engine->Rules = Answer.Level;
                     SetPriorityClass(Engine->hProcess, NORMAL_PRIORITY_CLASS);
-                    InterlockedIncrement(&Turn);
+                    if (Engine != &Engines[SIGNER])
+                        InterlockedIncrement(&Turn);
                     InterlockedExchange(&Engine->Ready, TRUE);
-                    InterlockedIncrement(&Turn);
+                    if (Engine != &Engines[SIGNER])
+                        InterlockedIncrement(&Turn);
                     dwPause = 2000;
                 }
                 else
@@ -428,7 +433,7 @@ PgEngineRules(VOID)
 {
     ULONG i, Count = 0;
 
-    for (i = 0; i < ENGINE_COUNT; i++)
+    for (i = 0; i < SCANNER_COUNT; i++)
     {
         if (Engines[i].Ready)
             Count += Engines[i].Rules;
@@ -458,7 +463,7 @@ PgEndAsk(VOID)
 BOOL
 PgAskEngines(ULONG Size, PPG_FINDING Finding, PBOOL pAllAnswered)
 {
-    BOOL Asked[ENGINE_COUNT], bBad = FALSE;
+    BOOL Asked[SCANNER_COUNT], bBad = FALSE;
     PENGINE Engine;
     ULONG i;
     DWORD cb;
@@ -466,14 +471,14 @@ PgAskEngines(ULONG Size, PPG_FINDING Finding, PBOOL pAllAnswered)
     *pAllAnswered = TRUE;
 
     /* All at once, then wait for all */
-    for (i = 0; i < ENGINE_COUNT; i++)
+    for (i = 0; i < SCANNER_COUNT; i++)
     {
         Engine = &Engines[i];
         ResetEvent(Engine->hAnswered);
         Engine->Answer.Verdict = PG_ENGINE_FAILED;
         Asked[i] = Engine->Ready && WriteFile(Engine->hRequest, &Size, sizeof(Size), &cb, NULL);
     }
-    for (i = 0; i < ENGINE_COUNT; i++)
+    for (i = 0; i < SCANNER_COUNT; i++)
     {
         Engine = &Engines[i];
         if (!Asked[i])
@@ -497,4 +502,37 @@ PgAskEngines(ULONG Size, PPG_FINDING Finding, PBOOL pAllAnswered)
         }
     }
     return bBad;
+}
+
+/* The same way to a third program, one that reads signatures. See signer/sign.h */
+LONG
+PgAskSigner(const VOID *Question, ULONG cb)
+{
+    PENGINE Engine = &Engines[SIGNER];
+    LONG Maker = -1;
+    DWORD cbWritten;
+
+    if (!Memory || cb > PG_ENGINE_MEMORY)
+        return -1;
+    EnterCriticalSection(&AskLock);
+    ResetEvent(Engine->hAnswered);
+    Engine->Answer.Verdict = PG_ENGINE_FAILED;
+    if (Engine->Ready)
+    {
+        CopyMemory(Memory, Question, cb);
+        if (WriteFile(Engine->hRequest, &cb, sizeof(cb), &cbWritten, NULL))
+        {
+            if (WaitForSingleObject(Engine->hAnswered, ANSWER_TIMEOUT) != WAIT_OBJECT_0)
+            {
+                InterlockedExchange(&Engine->Ready, FALSE);
+                TerminateProcess(Engine->hProcess, 1);
+            }
+            else if (Engine->Answer.Verdict == PG_ENGINE_CLEAN)
+            {
+                Maker = (LONG)Engine->Answer.Level;
+            }
+        }
+    }
+    LeaveCriticalSection(&AskLock);
+    return Maker;
 }

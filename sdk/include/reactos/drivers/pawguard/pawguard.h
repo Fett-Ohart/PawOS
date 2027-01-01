@@ -100,6 +100,7 @@ typedef struct _PAWGUARD_START
 #define PAWGUARD_BARK_DOCUMENT  3       /* a document program started a command tool */
 #define PAWGUARD_BARK_HABIT     4       /* a known program started a command tool for the first time */
 #define PAWGUARD_BARK_AUTOSTART 5       /* set itself to start with PawOS, and looks odd */
+#define PAWGUARD_BARK_SIGNED    6       /* the scanner doesn't like it, but it is signed by a known maker (Name) */
 
 /* What is known about a driver */
 #define PAWGUARD_DRIVER_PART    0       /* came with PawOS, or was there before the drivers were watched */

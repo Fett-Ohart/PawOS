@@ -42,6 +42,7 @@ typedef struct _BARK
     ULONGLONG ProcessTime;
     WCHAR NtPath[PAWGUARD_MAX_PATH];
     WCHAR Parent[PAWGUARD_MAX_PATH];
+    PG_FINDING Finding;             /* what the scanner said about it */
     HKEY hRoot;                     /* and where it starts with PawOS */
     WCHAR RunKey[256];
     WCHAR RunValue[256];
@@ -401,13 +402,10 @@ LearnDaysLeft(VOID)
 
 static
 PBARK
-NewBark(ULONG Reason, PCWSTR Path, PCWSTR Parent)
+AddBark(ULONG Reason, PCWSTR Path, PCWSTR Parent)
 {
     PBARK Bark;
     ULONG i;
-
-    if (IsFine(Path))
-        return NULL;
 
     /* Once is enough, until there is an answer */
     for (i = 0; i < BarkCount; i++)
@@ -427,6 +425,32 @@ NewBark(ULONG Reason, PCWSTR Path, PCWSTR Parent)
     StringCchCopyW(Bark->Item.Name, _countof(Bark->Item.Name), FileName(Parent));
     StringCchCopyW(Bark->Parent, _countof(Bark->Parent), Parent);
     return Bark;
+}
+
+static
+PBARK
+NewBark(ULONG Reason, PCWSTR Path, PCWSTR Parent)
+{
+    return IsFine(Path) ? NULL : AddBark(Reason, Path, Parent);
+}
+
+/* This one isn't the dog's: the scanner isn't sure. But it is the same kind of question. */
+VOID
+PgDoubt(PCWSTR NtPath, const PG_FINDING *Finding)
+{
+    WCHAR szPath[PAWGUARD_MAX_PATH];
+    PBARK Bark;
+
+    PgFriendlyPath(NtPath, szPath, _countof(szPath));
+    EnterCriticalSection(&DogLock);
+    Bark = AddBark(PAWGUARD_BARK_SIGNED, szPath, L"");
+    if (Bark)
+    {
+        StringCchCopyW(Bark->Item.Name, _countof(Bark->Item.Name), Finding->Maker);
+        StringCchCopyW(Bark->NtPath, _countof(Bark->NtPath), NtPath);
+        Bark->Finding = *Finding;
+    }
+    LeaveCriticalSection(&DogLock);
 }
 
 static
@@ -718,7 +742,14 @@ PgAnswerBark(ULONGLONG Id, BOOL bStopIt, PPAWGUARD_ITEM Item)
     Bark = Barks[i];
     LeaveCriticalSection(&DogLock);
 
-    if (!bStopIt)
+    if (Bark.Item.Level == PAWGUARD_BARK_SIGNED)
+    {
+        if (!bStopIt)
+            dwError = PgTrustMaker(&Bark.Finding) ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
+        else
+            dwError = PgDistrust(Bark.Finding.Hash) ? LockUpProgram(&Bark, Item) : ERROR_ACCESS_DENIED;
+    }
+    else if (!bStopIt)
     {
         /* For a command tool it's the one who opened it, the tool itself is a part of PawOS */
         if (Bark.Item.Level != PAWGUARD_BARK_HABIT)

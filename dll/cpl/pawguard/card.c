@@ -101,6 +101,11 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
               Card->Done ? Words(IDS_DRV_CARD_EARLY, NULL, NULL) :
               Words(Card->Name[0] ? IDS_DRV_CARD_BY : IDS_DRV_CARD_ANON, Card->Name, NULL);
     }
+    else if (Card->Bark == PAWGUARD_BARK_SIGNED)
+    {
+        Title = Words(IDS_SIGNED, FileName(Card->Path), NULL);
+        Sub = Words(Card->bFailed ? IDS_FAILED : IDS_SIGNED_SUB, Card->Name, NULL);
+    }
     else if (Card->Bark)
     {
         BOOL bTool = Card->Bark == PAWGUARD_BARK_DOCUMENT || Card->Bark == PAWGUARD_BARK_HABIT;
@@ -125,7 +130,8 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     if (bDraw)
     {
         if (Card->DriverId || Card->Bark || Card->idWhy)
-            DrawPicture(Canvas, CARD_PAD, CARD_PAD, Card->DriverId ? IDP_SCAN : Card->Bark ? IDP_DOG : IDP_APP, 44);
+            DrawPicture(Canvas, CARD_PAD, CARD_PAD, Card->DriverId || Card->Bark == PAWGUARD_BARK_SIGNED ? IDP_SCAN :
+                        Card->Bark ? IDP_DOG : IDP_APP, 44);
         else
             DrawMovie(Canvas, CARD_PAD, CARD_PAD, IDP_GLINT_SMALL, 44, SlideStep > 0 ? 0 : MovieFrame(dwArrived));
         CardButton(Canvas, CARD_CX - 34, 10, 24, 22, 0, LookClose, CardClose);
@@ -202,13 +208,14 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
     else if (Card->Bark)
     {
         int cx = (CARD_CX - 2 * CARD_PAD - 9) / 2;
-        UINT idStop = Card->Bark <= PAWGUARD_BARK_SYSTEM ? IDS_BARK_LOCK :
+        BOOL bFine = Card->Bark == PAWGUARD_BARK_SIGNED; /* then the likely answer is the other one */
+        UINT idStop = Card->Bark <= PAWGUARD_BARK_SYSTEM || Card->Bark == PAWGUARD_BARK_SIGNED ? IDS_BARK_LOCK :
                       Card->Bark == PAWGUARD_BARK_AUTOSTART ? IDS_BARK_TAKE_OUT : IDS_BARK_CLOSE;
 
         if (bDraw)
         {
-            CardButton(Canvas, CARD_PAD, y, cx, 34, IDS_BARK_FINE, LookPlain, CardFine);
-            CardButton(Canvas, CARD_PAD + cx + 9, y, cx, 34, idStop, LookMain, CardStopIt);
+            CardButton(Canvas, CARD_PAD, y, cx, 34, IDS_BARK_FINE, bFine ? LookMain : LookPlain, CardFine);
+            CardButton(Canvas, CARD_PAD + cx + 9, y, cx, 34, idStop, bFine ? LookPlain : LookMain, CardStopIt);
         }
         y += 34;
     }
@@ -440,7 +447,7 @@ Listen(VOID)
     {
         BOOL bTool = Reply.Item.Level == PAWGUARD_BARK_DOCUMENT || Reply.Item.Level == PAWGUARD_BARK_HABIT;
 
-        if (Reply.Item.Level < PAWGUARD_BARK_DISGUISE || Reply.Item.Level > PAWGUARD_BARK_AUTOSTART)
+        if (Reply.Item.Level < PAWGUARD_BARK_DISGUISE || Reply.Item.Level > PAWGUARD_BARK_SIGNED)
             continue;
         NoteEvent(EventBark, Reply.Item.Level, Reply.Item.Name, bTool ? Reply.Item.Name : Reply.Item.Path);
         ZeroMemory(&Card, sizeof(Card));

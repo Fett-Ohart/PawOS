@@ -421,6 +421,12 @@ DrawLately(PWINDOW_DATA pData, PCANVAS Canvas)
             Title = Words(IDS_EV_VISITOR, Name, NULL);
             Sub = Words(Decision == PAWFW_ALLOW ? IDS_EV_LET_IN : IDS_EV_KEPT_OUT, NULL, NULL);
         }
+        else if (bBark && Event->Bark == PAWGUARD_BARK_SIGNED)
+        {
+            Title = Words(IDS_EV_SIGNED, Name, NULL);
+            Sub = Words(IDS_EV_SIGNED_SUB, Event->Name, NULL);
+            bBark = FALSE;
+        }
         else if (bBark)
         {
             Title = Words(IDS_EV_BARK, Name, NULL);
@@ -437,7 +443,7 @@ DrawLately(PWINDOW_DATA pData, PCANVAS Canvas)
             Sub = Words(Event->Kind == EventLocked ? IDS_EV_LOCKED_SUB : IDS_EV_STOPPED_SUB, Event->Name, NULL);
         }
         DrawPicture(Canvas, EDGE, y + 4, bVisitor ? IDP_APP : bBark ? IDP_DOG_SMALL :
-                    Event->Kind == EventDriver ? IDP_SCAN : IDP_SHIELD, 40);
+                    Event->Kind == EventDriver || Event->Kind == EventBark ? IDP_SCAN : IDP_SHIELD, 40);
         Say(Canvas, EDGE + 52, y + 5, 390, 19, Title, FontBold, COLOR_WHITE, ONE_LINE);
         Say(Canvas, EDGE + 52, y + 23, 390, 18, Sub, FontText, COLOR_SOFT, ONE_LINE);
         if (bVisitor)

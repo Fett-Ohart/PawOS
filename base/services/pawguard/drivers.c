@@ -595,7 +595,7 @@ LookInside(BOOL bAgain)
 {
     WCHAR szPath[PAWGUARD_MAX_PATH], szNtPath[PAWGUARD_MAX_PATH + 4];
     BYTE Hash[PG_HASH_SIZE];
-    PG_FINDING Finding;
+    PG_FINDING Finding = { 0 };
     PDRIVER Driver;
     ULONG i, Verdict;
     BOOL bBad;
@@ -634,8 +634,13 @@ LookInside(BOOL bAgain)
             }
         }
         LeaveCriticalSection(&DriverLock);
-        if (bBad && SUCCEEDED(StringCchPrintfW(szNtPath, _countof(szNtPath), L"\\??\\%s", szPath)))
-            PgHandleBadFile(szNtPath, &Finding);
+        if ((bBad || Finding.bDoubt) && SUCCEEDED(StringCchPrintfW(szNtPath, _countof(szNtPath), L"\\??\\%s", szPath)))
+        {
+            if (bBad)
+                PgHandleBadFile(szNtPath, &Finding);
+            else
+                PgDoubt(szNtPath, &Finding);
+        }
     }
 }
 

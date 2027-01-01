@@ -133,6 +133,30 @@ never takes the keyboard, waits while something fills the whole screen, and igno
 - "Give it back" also trusts exactly that file from then on. Changed files are checked again.
 - Only the system and administrators can talk to the door and the checker.
 
+## Makers we know
+
+Scanners are wrong now and then, and nobody wants to lose Steam to that. So when an engine doesn't like a program, the checker
+looks at its signature before it does anything:
+
+- **A rule that only looks for patterns, and a genuine signature of a maker we know:** the program runs, and a card asks. "It's
+  fine" counts for this rule and this maker, so also for the next update. "Lock it up" beats the signature from then on.
+- **The file itself is on a list** (ours or an engine's): it is locked up, signed or not. Makers' keys have been stolen before.
+  The checker notices the difference by asking the engine again with one more byte at the end.
+- **No signature, a broken one, or a name we don't know:** as before.
+
+A signature is genuine if it speaks of exactly this file, leads to an authority in `signer/roots.h` (not to the system's list,
+where anybody with administrator rights can add one), and the certificate was valid when the file was signed. That time
+needs a time stamp that is just as genuine. Without one, the certificate has to be valid today.
+Programs from 2012 to 2017 mostly carry Symantec's old time stamp, which is too weak to be believed by our rules. The one
+certificate that made them counts by its own fingerprint (`IsOldStamper`). Still older ones aren't recognized.
+
+`signature.c` only works out the fingerprints. Reading the signature is left to `signer/pawsign.exe`, which runs without rights like
+the engines. The worst that a trick against it can achieve is a question instead of a locked up file.
+The names are in `signer/sign.h`, each one read off a real file. Programs signed by Microsoft aren't recognized, because their
+authority isn't built in. Installers of the kind .msi aren't either, they have their signature in another place.
+
+`signer/tests/run.sh` tries all this on Linux, with forged signatures, and with real programs if you name some.
+
 ## Drivers
 
 A driver has full power over the PC, the guard included. So a new one waits until somebody says yes, signed or not.
