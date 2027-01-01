@@ -120,6 +120,7 @@ Signature = "$Windows NT$"
 106 = Resources\Themes\FreshTracks
 107 = Resources\Themes\RainyWindow
 108 = Resources\Themes\SunnyHills
+112 = Resources\Themes\SeaGlass
 
 ; The credits: one text file for each open source project
 109 = credits
@@ -130,10 +131,10 @@ Signature = "$Windows NT$"
 130 = ime
 
 ; Paw Guard's two engines, if PAWGUARD_ENGINES is set
-141 = PawGuard\Engines\ClamAV
-142 = PawGuard\Engines\ClamAV\certs
-143 = PawGuard\Engines\YARA-X
-144 = system32\drivers\firmware
+140 = PawGuard\Engines\ClamAV
+141 = PawGuard\Engines\ClamAV\certs
+142 = PawGuard\Engines\YARA-X
+143 = system32\drivers\firmware
 
 .InfEnd
 

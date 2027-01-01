@@ -100,5 +100,14 @@ HPROPSHEETPAGE InitializePropertySheetPage(LPWSTR resname, DLGPROC dlgproc, LPAR
 #include "lanstatusui.h"
 #include "shfldr_netconnect.h"
 
+/* vpn.cpp */
+extern const GUID GUID_NewConnection;
+HRESULT RunRasPhone(HWND hwnd, PCWSTR pszVerb, PCWSTR pszPhonebook, PCWSTR pszName);
+BOOL IsVpnCard(PCWSTR pszGuid);
+void EnumerateVpns(PINetConnectionItem *ppHead);
+HRESULT CVpnConnection_CreateInstance(PINetConnectionItem pItem, REFIID riid, LPVOID *ppv);
+HRESULT VpnCommand(INetConnection *pCon, PCWSTR pszVerb, HWND hwnd);
+void StartVpnTray();
+
 
 #endif /* _PRECOMP_H__ */

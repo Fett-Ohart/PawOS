@@ -442,6 +442,13 @@ static void Look(void)
     Set(PS_LOOKING, PE_NONE);
     Net_Url(NULL, "update.txt", url);
     error = Net_GetSmall(url, PU_MAX_NOTE, &note, &notesize, &s_Stop);
+    if (error == PE_NO_FILE && !_wcsnicmp(url, L"http", 4))
+    {
+        /* The server is there and has no update yet, like after the very first release */
+        Log(L"Looked: no update there yet");
+        Set(PS_NOTHING, PE_NONE);
+        return;
+    }
     if (!error)
         error = Take(note, notesize, NULL, 0);
     if (!error)

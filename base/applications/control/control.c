@@ -163,7 +163,7 @@ wWinMain(HINSTANCE hInstance,
     else if (!_wcsicmp(lpCmdLine, L"schedtasks"))      return ShellExec(L"schedtasks.exe", NULL);
     else if (!_wcsicmp(lpCmdLine, L"telephony"))       return RunControlPanel(L"telephon.cpl");
     else if (!_wcsicmp(lpCmdLine, L"userpasswords"))   return OpenUserAccounts();                    /* Graphical User Account Manager */
-    else if (!_wcsicmp(lpCmdLine, L"userpasswords2"))  return RUNDLL(L"netplwiz.dll,UsersRunDll");   /* Dialog based advanced User Account Manager */
+    else if (!_wcsicmp(lpCmdLine, L"userpasswords2"))  return RunControlPanel(L"usrmgr.cpl,,1");   /* Dialog based advanced User Account Manager */
 
     /* https://learn.microsoft.com/en-us/windows/win32/shell/executing-control-panel-items#windows-vista-canonical-names */
     argv = CommandLineToArgvW(lpCmdLine, &argc);

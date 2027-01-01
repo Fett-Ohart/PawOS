@@ -3005,12 +3005,22 @@ static HRESULT _SHGetUserShellFolderPath(HKEY rootKey, HANDLE hToken, LPCWSTR us
         pShellFolderPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders";
     }
 
+#ifdef __REACTOS__
+    if (RegCreateKeyW(rootKey, pShellFolderPath, &shellFolderKey) &&
+        RegOpenKeyExW(rootKey, pShellFolderPath, 0, KEY_READ, &shellFolderKey))
+#else
     if (RegCreateKeyW(rootKey, pShellFolderPath, &shellFolderKey))
+#endif
     {
         TRACE("Failed to create %s\n", debugstr_w(pShellFolderPath));
         return E_FAIL;
     }
+#ifdef __REACTOS__
+    if (RegCreateKeyW(rootKey, pUserShellFolderPath, &userShellFolderKey) &&
+        RegOpenKeyExW(rootKey, pUserShellFolderPath, 0, KEY_READ, &userShellFolderKey))
+#else
     if (RegCreateKeyW(rootKey, pUserShellFolderPath, &userShellFolderKey))
+#endif
     {
         TRACE("Failed to create %s\n",
          debugstr_w(pUserShellFolderPath));
@@ -3040,7 +3050,11 @@ static HRESULT _SHGetUserShellFolderPath(HKEY rootKey, HANDLE hToken, LPCWSTR us
         }
         ret = RegSetValueExW(shellFolderKey, value, 0, REG_SZ, (LPBYTE)path,
          (lstrlenW(path) + 1) * sizeof(WCHAR));
+#ifdef __REACTOS__
+        if (ret != ERROR_SUCCESS && ret != ERROR_ACCESS_DENIED)
+#else
         if (ret != ERROR_SUCCESS)
+#endif
             hr = HRESULT_FROM_WIN32(ret);
         else
             hr = S_OK;
@@ -3190,7 +3204,8 @@ static HRESULT _SHGetCurrentVersionPath(DWORD dwFlags, BYTE folder,
     {
         HKEY hKey;
 
-        if (RegCreateKeyW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion", &hKey))
+        if (RegCreateKeyW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion", &hKey) &&
+            RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion", 0, KEY_READ, &hKey))
             hr = E_FAIL;
         else
         {
@@ -3409,6 +3424,12 @@ static HRESULT _SHOpenProfilesKey(PHKEY pKey)
 
     lRet = RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0, NULL, 0,
      KEY_ALL_ACCESS, NULL, pKey, &disp);
+#ifdef __REACTOS__
+    /* A limited account can only look, and that's all it takes */
+    if (lRet == ERROR_ACCESS_DENIED)
+        lRet = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0,
+         KEY_READ, pKey);
+#endif
     return HRESULT_FROM_WIN32(lRet);
 }
 
@@ -3444,7 +3465,11 @@ static HRESULT _SHGetProfilesValue(HKEY profilesKey, LPCWSTR szValueName,
         lRet = RegSetValueExW(profilesKey, szValueName, 0, REG_EXPAND_SZ,
                               (LPBYTE)szValue,
                               (lstrlenW(szValue) + 1) * sizeof(WCHAR));
+#ifdef __REACTOS__
+        if (lRet && lRet != ERROR_ACCESS_DENIED)
+#else
         if (lRet)
+#endif
             hr = HRESULT_FROM_WIN32(lRet);
         else
             hr = S_OK;
@@ -3539,7 +3564,7 @@ static HRESULT _SHExpandEnvironmentStrings(HANDLE hToken, LPCWSTR szSrc, LPWSTR 
             DWORD dwType, dwPathLen = sizeof(def_val);
             BOOL in_registry = FALSE;
 
-            if (!RegCreateKeyW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders", &shellFolderKey))
+            if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders", 0, KEY_READ, &shellFolderKey))
             {
                 if (!RegQueryValueExW(shellFolderKey, L"Common AppData", NULL, &dwType,
                     (LPBYTE)def_val, &dwPathLen) && (dwType == REG_EXPAND_SZ || dwType == REG_SZ))

@@ -1124,3 +1124,54 @@ cleanup:
 
     return ret;
 }
+
+PVOID
+WlxFunctionTable(VOID)
+{
+    return (PVOID)&FunctionTable;
+}
+
+/* PawOS: a window station with a desktop for one more person, see seats.c */
+BOOL
+CreateSeatStation(
+    _In_ PCWSTR Name,
+    _Out_ HWINSTA *WindowStation,
+    _Out_ HDESK *Desktop)
+{
+    SECURITY_ATTRIBUTES StationSecurity = { sizeof(StationSecurity), NULL, FALSE };
+    SECURITY_ATTRIBUTES DesktopSecurity = { sizeof(DesktopSecurity), NULL, FALSE };
+    HWINSTA Own = GetProcessWindowStation();
+
+    *WindowStation = NULL;
+    *Desktop = NULL;
+
+    if (CreateWinstaSecurity(&StationSecurity.lpSecurityDescriptor) &&
+        CreateApplicationDesktopSecurity(&DesktopSecurity.lpSecurityDescriptor))
+    {
+        *WindowStation = CreateWindowStationW(Name, 0, MAXIMUM_ALLOWED, &StationSecurity);
+
+        /* Desktops are always created on the window station of the process */
+        if (*WindowStation && SetProcessWindowStation(*WindowStation))
+        {
+            *Desktop = CreateDesktopW(L"Default", NULL, NULL, 0, MAXIMUM_ALLOWED, &DesktopSecurity);
+            SetProcessWindowStation(Own);
+        }
+    }
+
+    if (StationSecurity.lpSecurityDescriptor)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, StationSecurity.lpSecurityDescriptor);
+    if (DesktopSecurity.lpSecurityDescriptor)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, DesktopSecurity.lpSecurityDescriptor);
+
+    if (!*Desktop)
+    {
+        if (*WindowStation)
+            CloseWindowStation(*WindowStation);
+        *WindowStation = NULL;
+        return FALSE;
+    }
+    SetWindowStationUser(*WindowStation, &LuidNone, NULL, 0);
+    return TRUE;
+}
+
+/* EOF */

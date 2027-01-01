@@ -353,9 +353,10 @@ SamValidateNormalUser(
     /* Check the password.
      * An S4U (service-for-user) logon validates the user by presence only:
      * the caller (holding SeTcbPrivilege) requests a token for the account
-     * without supplying its credentials, so no password check is done. */
-    if (!PwdData->IsS4U &&
-        (UserInfo->All.UserAccountControl & USER_PASSWORD_NOT_REQUIRED) == 0)
+     * without supplying its credentials, so no password check is done.
+     * USER_PASSWORD_NOT_REQUIRED only means that the account may go without a
+     * password. If it has one, it counts: see MsvpCheckPassword. */
+    if (!PwdData->IsS4U)
     {
         Status = MsvpCheckPassword(PwdData, UserInfo);
         if (!NT_SUCCESS(Status))

@@ -57,7 +57,7 @@ NTSTATUS WarmSocketForBind( PAFD_FCB FCB, ULONG ShareType ) {
                 Status = STATUS_NO_MEMORY;
         }
 
-        if (NT_SUCCESS(Status) && FCB->Recv.Content < FCB->Recv.Size)
+        if (NT_SUCCESS(Status) && FCB->Recv.Content + FCB->Recv.Waiting * AFD_DATAGRAM_COST < FCB->Recv.Room)
         {
             Status = TdiReceiveDatagram(&FCB->ReceiveIrp.InFlightRequest,
                                         FCB->AddressFile.Object,

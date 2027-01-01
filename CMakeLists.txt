@@ -537,7 +537,7 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
             math(EXPR _wow64_srcpos "${_wow64_eq} + 1")
             string(SUBSTRING "${_wow64_line}" ${_wow64_srcpos} -1 _wow64_src)
             # Same payload selection as the packing: direct system32 children
-            # minus kernel/boot modules, plus the x86 winsxs assemblies.
+            # minus kernel/boot modules, plus WMI and the x86 winsxs assemblies.
             if(_wow64_dest MATCHES "^reactos/system32/([^/]+)$")
                 string(TOLOWER "${CMAKE_MATCH_1}" _wow64_name)
                 if(_wow64_name MATCHES "\\.sys$" OR
@@ -549,7 +549,7 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
                    _wow64_name STREQUAL "drvmain.sdb")
                     continue()
                 endif()
-            elseif(NOT _wow64_dest MATCHES "^reactos/winsxs/")
+            elseif(NOT _wow64_dest MATCHES "^reactos/(winsxs|system32/wbem)/")
                 continue()
             endif()
             # Only outputs of the guest build need (and can) be built; files

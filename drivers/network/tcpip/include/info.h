@@ -134,6 +134,8 @@ TDI_STATUS InfoTdiSetRoute(PIP_INTERFACE IF,
                            PVOID Buffer,
                            UINT BufferSize);
 
+TDI_STATUS InfoTdiSetInterfaceMIB(PIP_INTERFACE Interface, PVOID Buffer, UINT BufferSize);
+
 TDI_STATUS InfoTdiSetArptableMIB(PIP_INTERFACE IF,
                                  PVOID Buffer,
                                  UINT BufferSize);

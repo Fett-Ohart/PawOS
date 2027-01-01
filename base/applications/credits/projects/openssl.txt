@@ -1,6 +1,6 @@
 Name: OpenSSL
-By: The OpenSSL Project
-For: Encryption, for fetching the virus lists.
+By: The OpenSSL Project Authors
+For: Keeps Remote Desktop connections secret, and fetches the virus lists.
 Web: https://www.openssl.org
 License: Apache License 2.0
 Text: Apache-2.0.txt

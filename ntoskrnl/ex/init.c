@@ -1501,6 +1501,9 @@ ExpInitializeExecutive(IN ULONG Cpu,
     /* Set the OS Version */
     SharedUserData->NtMajorVersion = NtMajorVersion;
     SharedUserData->NtMinorVersion = NtMinorVersion;
+#if (VER_PRODUCTMAJORVERSION >= 10)
+    *(PULONG)(KI_USER_SHARED_DATA + 0x260) = NtBuildNumber;
+#endif
 
     /* Set the machine type */
     SharedUserData->ImageNumberLow = IMAGE_FILE_MACHINE_NATIVE;

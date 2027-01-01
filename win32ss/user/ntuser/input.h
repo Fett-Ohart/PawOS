@@ -153,6 +153,7 @@ extern UINT gSystemCPCharSet;
 #define KBD_UPDATE_TYPEMATIC 0x2
 extern LONG gKeyboardFlags;
 extern PKEVENT gKeyboardUpdatesEvent;
+VOID NTAPI UserMonitorsChanged(VOID);
 extern PTHREADINFO ptiRawInput;
 extern BYTE gafAsyncKeyState[256 * 2 / 8]; // 2 bits per key
 extern PINPUT_DEVICE_INFO gpInputDeviceInfo;

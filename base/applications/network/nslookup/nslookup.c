@@ -238,6 +238,14 @@ BOOL PerformInternalLookup( PCHAR pAddr, PCHAR pResult )
         }
     }
 
+    /* Many name servers don't know their own name. There's nothing to read then. */
+    if( !((PSHORT)&RecBuffer[6])[0] )
+    {
+        strcpy( pResult, TYPE_PTR == Type ? "UnKnown" : "" );
+        bOk = FALSE;
+        goto cleanup;
+    }
+
     /* Skip the answer name. */
     k += ExtractName( RecBuffer, pResult, k, 0 );
 

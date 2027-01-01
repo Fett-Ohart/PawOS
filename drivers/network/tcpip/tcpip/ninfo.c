@@ -17,78 +17,48 @@
 TDI_STATUS InfoTdiQueryGetRouteTable( PIP_INTERFACE IF, PNDIS_BUFFER Buffer, PUINT BufferSize ) {
     TDI_STATUS Status;
     KIRQL OldIrql;
-    UINT RtCount = CountFIBs(IF);
-    UINT Size = sizeof( IPROUTE_ENTRY ) * RtCount;
-    PFIB_ENTRY RCache, RCacheCur;
-    PIPROUTE_ENTRY RouteEntries, RtCurrent;
-    UINT i;
+    UINT RtCount, Room = CountFIBs(IF);
+    PIPROUTE_ENTRY RouteEntries;
+    UINT i, Index = 0;
 
-    TI_DbgPrint(DEBUG_INFO, ("Called, routes = %d\n",
-			    RtCount));
+    /* More routes may appear between counting and copying */
+    for (;;)
+    {
+        if (Room == 0)
+            return InfoCopyOut(NULL, 0, NULL, BufferSize);
 
-    if (RtCount == 0)
-        return InfoCopyOut(NULL, 0, NULL, BufferSize);
+        RouteEntries = ExAllocatePoolWithTag( NonPagedPool, sizeof( IPROUTE_ENTRY ) * Room, ROUTE_ENTRY_TAG );
+        if (!RouteEntries)
+            return TDI_NO_RESOURCES;
+        RtlZeroMemory( RouteEntries, sizeof( IPROUTE_ENTRY ) * Room );
 
-    RouteEntries = ExAllocatePoolWithTag( NonPagedPool, Size, ROUTE_ENTRY_TAG );
-    RtCurrent = RouteEntries;
+        RtCount = CopyFIBs( IF, RouteEntries, Room );
+        if (RtCount <= Room)
+            break;
 
-    RCache = ExAllocatePoolWithTag( NonPagedPool, sizeof( FIB_ENTRY ) * RtCount, FIB_TAG );
-    RCacheCur = RCache;
-
-    if( !RCache || !RouteEntries ) {
-	if( RCache ) ExFreePoolWithTag( RCache, FIB_TAG );
-	if( RouteEntries ) ExFreePoolWithTag( RouteEntries, ROUTE_ENTRY_TAG );
-	return TDI_NO_RESOURCES;
+        ExFreePoolWithTag( RouteEntries, ROUTE_ENTRY_TAG );
+        Room = RtCount;
     }
 
-    RtlZeroMemory( RouteEntries, Size );
+    TI_DbgPrint(DEBUG_INFO, ("Called, routes = %d\n", RtCount));
 
-    RtCount = CopyFIBs( IF, RCache );
-
-    while( RtCurrent < RouteEntries + RtCount ) {
-	ASSERT(RCacheCur->Router);
-
-	RtlCopyMemory( &RtCurrent->Dest,
-		       &RCacheCur->NetworkAddress.Address,
-		       sizeof(RtCurrent->Dest) );
-	RtlCopyMemory( &RtCurrent->Mask,
-		       &RCacheCur->Netmask.Address,
-		       sizeof(RtCurrent->Mask) );
-	RtlCopyMemory( &RtCurrent->Gw,
-		       &RCacheCur->Router->Address.Address,
-		       sizeof(RtCurrent->Gw) );
-
-	RtCurrent->Metric1 = RCacheCur->Metric;
-	RtCurrent->Type = TDI_ADDRESS_TYPE_IP;
-
-	TI_DbgPrint
-	    (DEBUG_INFO,
-	     ("%d: NA %08x NM %08x GW %08x MT %x\n",
-	      RtCurrent - RouteEntries,
-	      RtCurrent->Dest,
-	      RtCurrent->Mask,
-	      RtCurrent->Gw,
-	      RtCurrent->Metric1 ));
-
-	TcpipAcquireSpinLock(&EntityListLock, &OldIrql);
-	for (i = 0; i < EntityCount; i++)
-             if (EntityList[i].context == IF)
-                 break;
-
-        if (i < EntityCount)
-            RtCurrent->Index = EntityList[i].tei_instance;
-        else
-            RtCurrent->Index = 0;
-
-	TcpipReleaseSpinLock(&EntityListLock, OldIrql);
-
-	RtCurrent++; RCacheCur++;
+    TcpipAcquireSpinLock(&EntityListLock, &OldIrql);
+    for (i = 0; i < EntityCount; i++)
+    {
+        if (EntityList[i].context == IF)
+        {
+            Index = EntityList[i].tei_instance;
+            break;
+        }
     }
+    TcpipReleaseSpinLock(&EntityListLock, OldIrql);
 
-    Status = InfoCopyOut( (PCHAR)RouteEntries, Size, Buffer, BufferSize );
+    for (i = 0; i < RtCount; i++)
+        RouteEntries[i].Index = Index;
+
+    Status = InfoCopyOut( (PCHAR)RouteEntries, sizeof( IPROUTE_ENTRY ) * RtCount, Buffer, BufferSize );
 
     ExFreePoolWithTag( RouteEntries, ROUTE_ENTRY_TAG );
-    ExFreePoolWithTag( RCache, FIB_TAG );
 
     TI_DbgPrint(DEBUG_INFO, ("Returning %08x\n", Status));
 

@@ -1,8 +1,9 @@
-/* PawOS: several monitors. English, for every language until somebody translates it */
+/* Texts of PawOS that ReactOS doesn't have. Languages without their own show these. */
 LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 
 STRINGTABLE
 BEGIN
+    IDS_THEMES_BACK "&Bring my old look back"
     IDS_MULTIMON_DEVICE     "%d. %s"
     IDS_MULTIMON_PRIMARY    "&Use this device as the primary monitor"
     IDS_MULTIMON_EXTEND     "&Extend my desktop onto this monitor"

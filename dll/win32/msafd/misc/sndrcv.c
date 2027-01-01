@@ -1108,6 +1108,47 @@ WSPSendDisconnect(IN  SOCKET s,
 
 /* EOF */
 
+/*
+ * Not in the provider's table: programs ask for it with
+ * SIO_GET_EXTENSION_FUNCTION_POINTER and call it directly, so the error goes to
+ * SetLastError.
+ */
+INT
+WSPAPI
+WSPRecvMsg(IN SOCKET s,
+           IN OUT LPWSAMSG lpMsg,
+           OUT LPDWORD lpdwNumberOfBytesRecvd,
+           IN OUT LPWSAOVERLAPPED lpOverlapped,
+           IN LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
+{
+    DWORD Received = 0;
+    INT Ret, Errno = NO_ERROR;
+
+    if (!lpMsg)
+    {
+        SetLastError(WSAEFAULT);
+        return SOCKET_ERROR;
+    }
+
+    /* afd doesn't tell which of our addresses the packet came to */
+    lpMsg->Control.len = 0;
+
+    Ret = WSPRecvFrom(s,
+                      lpMsg->lpBuffers,
+                      lpMsg->dwBufferCount,
+                      lpdwNumberOfBytesRecvd ? lpdwNumberOfBytesRecvd : &Received,
+                      &lpMsg->dwFlags,
+                      lpMsg->name,
+                      lpMsg->name ? &lpMsg->namelen : NULL,
+                      lpOverlapped,
+                      lpCompletionRoutine,
+                      NULL,
+                      &Errno);
+    if (Ret == SOCKET_ERROR)
+        SetLastError(Errno);
+    return Ret;
+}
+
 /* The most that TransmitFile() keeps in memory at a time */
 #define TRANSMIT_CHUNK          (64 * 1024)
 #define TRANSMIT_OVERLAPPED_MAX (64 * 1024 * 1024)

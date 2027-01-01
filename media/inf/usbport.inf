@@ -54,7 +54,7 @@ ServiceType   = 1
 StartType     = 0
 ErrorControl  = 1
 ServiceBinary = %12%\usbuhci.sys
-LoadOrderGroup = Base
+LoadOrderGroup = Boot Bus Extender
 
 ;------------------------------ OHCI DRIVER -----------------------------
 
@@ -73,7 +73,7 @@ ServiceType   = 1
 StartType     = 0
 ErrorControl  = 1
 ServiceBinary = %12%\usbohci.sys
-LoadOrderGroup = Base
+LoadOrderGroup = Boot Bus Extender
 
 ;------------------------------ EHCI DRIVER -----------------------------
 
@@ -92,7 +92,7 @@ ServiceType   = 1
 StartType     = 0
 ErrorControl  = 1
 ServiceBinary = %12%\usbehci.sys
-LoadOrderGroup = Base
+LoadOrderGroup = Boot Bus Extender
 
 ;---------------------------- ROOT HUB DRIVER ---------------------------
 
@@ -111,7 +111,7 @@ ServiceType   = 1
 StartType     = 0
 ErrorControl  = 1
 ServiceBinary = %12%\usbhub.sys
-LoadOrderGroup = Base
+LoadOrderGroup = Boot Bus Extender
 
 ;-------------------------------- STRINGS -------------------------------
 

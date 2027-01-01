@@ -139,6 +139,8 @@ typedef struct _GUARD_EVENT
 VOID NoteEvent(EVENT_KIND Kind, ULONG Bark, PCWSTR Name, PCWSTR Path);
 /* Newest first */
 ULONG ReadEvents(PGUARD_EVENT Events, ULONG Max);
+/* Takes out what the dog reported */
+BOOL ForgetBarks(VOID);
 
 /* Reasons to speak up about a program that has a visitor. 0 = none, else the text for the card. */
 UINT WhyOdd(PCWSTR Win32Path);

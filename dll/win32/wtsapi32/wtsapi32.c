@@ -22,6 +22,7 @@
 #include "windef.h"
 #include "winbase.h"
 #include "wine/winternl.h"
+#include "winuser.h"
 #include "wtsapi32.h"
 #include "wine/debug.h"
 #include "wine/heap.h"
@@ -30,6 +31,12 @@ WINE_DEFAULT_DEBUG_CHANNEL(wtsapi);
 
 #ifdef __REACTOS__ /* FIXME: Inspect */
 #define GetCurrentProcessToken() ((HANDLE)~(ULONG_PTR)3)
+#include <wingdi.h>
+#include <winuser.h>
+#include <imm.h>
+#include <immdev.h>
+#include <imm32_undoc.h>
+#include <ntuser.h>
 #endif
 
 /************************************************************
@@ -63,8 +70,24 @@ BOOL WINAPI WTSConnectSessionW(ULONG LogonId, ULONG TargetLogonId, PWSTR pPasswo
  */
 BOOL WINAPI WTSDisconnectSession(HANDLE hServer, DWORD SessionId, BOOL bWait)
 {
+#ifdef __REACTOS__
+    DWORD CurrentSession = 0;
+
+    TRACE("%p 0x%08x %d\n", hServer, SessionId, bWait);
+
+    /* On the PC itself this is "Switch User": see base/system/winlogon/seats.c */
+    ProcessIdToSessionId(GetCurrentProcessId(), &CurrentSession);
+    if (hServer != WTS_CURRENT_SERVER_HANDLE ||
+        (SessionId != WTS_CURRENT_SESSION && SessionId != CurrentSession))
+    {
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return FALSE;
+    }
+    return NtUserCallNoParam(NOPARAM_ROUTINE_SWITCHUSER) != 0;
+#else
     FIXME("Stub %p 0x%08x %d\n", hServer, SessionId, bWait);
     return TRUE;
+#endif
 }
 
 /************************************************************
@@ -534,6 +557,65 @@ BOOL WINAPI WTSQuerySessionInformationW(
         }
 
 #if (NTDDI_VERSION >= NTDDI_WS08)
+        /* Screen readers ask here if the PC is locked. The lock screen is winlogon's desktop. */
+        case WTSSessionInfoEx:
+        {
+            const DWORD size = sizeof(WTSINFOEXW);
+            WTSINFOEXW *output = heap_alloc_zero(size);
+            WTSINFOEX_LEVEL1_W *info;
+            LASTINPUTINFO input = { sizeof(input) };
+            DWORD length;
+            HDESK desktop;
+            WCHAR name[32];
+
+            if (!output)
+            {
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return FALSE;
+            }
+
+            output->Level = 1;
+            info = &output->Data.WTSInfoExLevel1;
+            info->SessionId = NtCurrentTeb()->Peb->SessionId;
+            info->SessionState = WTSActive;
+            info->SessionFlags = WTS_SESSIONSTATE_UNLOCK;
+            desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+            if (!desktop)
+                info->SessionFlags = WTS_SESSIONSTATE_LOCK;
+            else
+            {
+                if (GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), &length) &&
+                    !lstrcmpiW(name, L"Winlogon"))
+                    info->SessionFlags = WTS_SESSIONSTATE_LOCK;
+                CloseDesktop(desktop);
+            }
+            lstrcpyW(info->WinStationName, L"Console");
+            length = ARRAY_SIZE(info->UserName);
+            GetUserNameW(info->UserName, &length);
+            GetEnvironmentVariableW(L"USERDOMAIN", info->DomainName, ARRAY_SIZE(info->DomainName));
+            NtQuerySystemTime(&info->CurrentTime);
+            if (GetLastInputInfo(&input))
+                info->LastInputTime.QuadPart = info->CurrentTime.QuadPart - (GetTickCount() - input.dwTime) * 10000LL;
+            *Buffer = (LPWSTR)output;
+            *BytesReturned = size;
+            return TRUE;
+        }
+
+        case WTSIsRemoteSession:
+        {
+            BOOLEAN *output = heap_alloc_zero(sizeof(ULONG));
+
+            if (!output)
+            {
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return FALSE;
+            }
+            *output = GetSystemMetrics(SM_REMOTESESSION) != 0;
+            *Buffer = (LPWSTR)output;
+            *BytesReturned = sizeof(BOOLEAN);
+            return TRUE;
+        }
+
         case WTSIdleTime:
         case WTSLogonTime:
         case WTSIncomingBytes:

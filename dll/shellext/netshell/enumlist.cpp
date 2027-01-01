@@ -34,17 +34,13 @@ PWCHAR ILGetDeviceName(PCITEMID_CHILD pidl)
     return (PWCHAR)&pidl->mkid.abID[pdata->uDeviceNameOffset];
 }
 
-PITEMID_CHILD ILCreateNetConnectItem(INetConnection * pItem)
+static PITEMID_CHILD ILCreateFromProperties(NETCON_PROPERTIES * pProperties)
 {
     PITEMID_CHILD pidl;
     ULONG_PTR size;
-    NETCON_PROPERTIES * pProperties;
     PNETCONIDSTRUCT pnetid;
     PWCHAR pwchName;
     PCWSTR pszName, pszDeviceName;
-
-    if (pItem->GetProperties(&pProperties) != S_OK)
-        return NULL;
 
     /* An adapter whose Connection key carries no Name - one that was never
      * run through the network class installer - must not take the shell
@@ -60,7 +56,7 @@ PITEMID_CHILD ILCreateNetConnectItem(INetConnection * pItem)
     /* Allocate enough memory for the trailing id which will indicate that this is a simple id */
     pidl = static_cast<LPITEMIDLIST>(SHAlloc(size + sizeof(SHITEMID)));
     if (!pidl)
-        goto end;
+        return NULL;
     pidl->mkid.cb = (WORD)size;
     ((PNETCONIDSTRUCT)(pidl->mkid.abID))->Signature = NETCONIDSTRUCT_SIG;
 
@@ -87,10 +83,35 @@ PITEMID_CHILD ILCreateNetConnectItem(INetConnection * pItem)
 
     /* Set the trailing id to null */
     memset((void*)((ULONG_PTR)pidl + size), 0, sizeof(SHITEMID));
-end:
-    NcFreeNetconProperties(pProperties);
 
     return pidl;
+}
+
+PITEMID_CHILD ILCreateNetConnectItem(INetConnection * pItem)
+{
+    PITEMID_CHILD pidl;
+    NETCON_PROPERTIES * pProperties;
+
+    if (pItem->GetProperties(&pProperties) != S_OK)
+        return NULL;
+    pidl = ILCreateFromProperties(pProperties);
+    NcFreeNetconProperties(pProperties);
+    return pidl;
+}
+
+/* As in XP, the wizard stands among the connections that it makes */
+static PITEMID_CHILD ILCreateWizardItem()
+{
+    WCHAR szName[100];
+    NETCON_PROPERTIES Properties = { };
+
+    if (!LoadStringW(netshell_hInstance, IDS_NEWCONNECTION, szName, _countof(szName)))
+        return NULL;
+    Properties.guidId = GUID_NewConnection;
+    Properties.pszwName = szName;
+    Properties.MediaType = NCM_NONE;
+    Properties.Status = NCS_CONNECTED;
+    return ILCreateFromProperties(&Properties);
 }
 
 HRESULT ILGetConnection(PCITEMID_CHILD pidl, INetConnection ** pItem)
@@ -98,7 +119,6 @@ HRESULT ILGetConnection(PCITEMID_CHILD pidl, INetConnection ** pItem)
     HRESULT hr;
     CComPtr<INetConnectionManager> pNetConMan;
     CComPtr<IEnumNetConnection> pEnumCon;
-    CComPtr<INetConnection> INetCon;
     ULONG Count;
     NETCON_PROPERTIES * pProperties;
 
@@ -117,6 +137,8 @@ HRESULT ILGetConnection(PCITEMID_CHILD pidl, INetConnection ** pItem)
 
     while (TRUE)
     {
+        CComPtr<INetConnection> INetCon;
+
         hr = pEnumCon->Next(1, &INetCon, &Count);
         if (hr != S_OK)
             return E_FAIL;
@@ -241,6 +263,8 @@ CEnumIDList::Initialize()
     CComPtr<IEnumNetConnection> pEnumCon;
     ULONG Count;
     PITEMID_CHILD pidl;
+
+    AddToEnumList(ILCreateWizardItem());
 
     /* get an instance to of IConnectionManager */
     hr = CNetConnectionManager_CreateInstance(IID_PPV_ARG(INetConnectionManager, &pNetConMan));

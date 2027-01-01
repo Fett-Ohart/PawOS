@@ -683,7 +683,9 @@ VOID NBRemoveNeighbor(
 
 ULONG NBCopyNeighbors
 (PIP_INTERFACE Interface,
- PIPARP_ENTRY ArpTable)
+ PIPARP_ENTRY ArpTable,
+ ULONG Max)
+/* Copies no more than Max entries, returns how many there are now */
 {
   PNEIGHBOR_CACHE_ENTRY CurNCE;
   KIRQL OldIrql;
@@ -696,7 +698,7 @@ ULONG NBCopyNeighbors
 	   CurNCE = CurNCE->Next ) {
 	  if( CurNCE->Interface == Interface &&
               !AddrIsEqual( &CurNCE->Address, &CurNCE->Interface->Unicast ) ) {
-	      if( ArpTable ) {
+	      if( ArpTable && Size < Max ) {
 		  ArpTable[Size].Index = Interface->Index;
 		  ArpTable[Size].AddrSize = CurNCE->LinkAddressLength;
 		  RtlCopyMemory

@@ -1,5 +1,7 @@
 #include <windef.h>
 #include <winuser.h>
+#include <commctrl.h>
+#include "resource.h"
 
 #define REACTOS_VERSION_DLL
 #define REACTOS_STR_FILE_DESCRIPTION  "Remote Access Common Dialog API"
@@ -38,6 +40,8 @@
 
 /* UTF-8 */
 #pragma code_page(65001)
+
+#include "lang/paw.rc"
 
 #ifdef LANGUAGE_DE_DE
     #include "lang/de-DE.rc"

@@ -1595,6 +1595,11 @@ IsWindowVisible(HWND hWnd)
 
             do
             {
+                /* The windows of a desktop that is not on the screen count as visible too:
+                 * programs that work on a hidden desktop ask for it */
+                if (Wnd->fnid == FNID_DESKTOP)
+                    break;
+
                 if (!(Wnd->style & WS_VISIBLE))
                 {
                     Ret = FALSE;

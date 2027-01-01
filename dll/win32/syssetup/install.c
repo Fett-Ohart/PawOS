@@ -161,37 +161,35 @@ static BOOL
 ConfigureLiveGecko(VOID)
 {
     WCHAR GeckoPath[MAX_PATH];
-    WCHAR Drive;
+    WCHAR WindowsPath[MAX_PATH];
     HKEY hKey;
     static const PCWSTR SourceDirectories[] =
     {
         L"reactos", L"amd64", L"i386", L"arm", L"arm64"
     };
 
+    /*
+     * Only the medium PawOS runs from can hold the package. Asking every
+     * drive held up the desktop for minutes, because an empty DVD drive
+     * takes its time to answer each question.
+     */
+    if (!GetWindowsDirectoryW(WindowsPath, ARRAYSIZE(WindowsPath)))
+        return FALSE;
+
     GeckoPath[0] = UNICODE_NULL;
-    for (Drive = L'A'; Drive <= L'Z'; ++Drive)
+    for (DWORD Index = 0; Index < ARRAYSIZE(SourceDirectories); ++Index)
     {
-        WCHAR Root[] = L"A:\\";
-        Root[0] = Drive;
-        /* The same LiveCD tree may be booted from optical or USB media. */
-        if (GetDriveTypeW(Root) == DRIVE_UNKNOWN ||
-            GetDriveTypeW(Root) == DRIVE_NO_ROOT_DIR)
-            continue;
-        for (DWORD Index = 0; Index < ARRAYSIZE(SourceDirectories); ++Index)
-        {
-            if (FAILED(StringCchPrintfW(GeckoPath, ARRAYSIZE(GeckoPath),
-                                        L"%c:\\%s\\gecko\\2.40\\wine_gecko",
-                                        Drive, SourceDirectories[Index])))
-                return FALSE;
-            WCHAR VersionPath[MAX_PATH];
-            if (SUCCEEDED(StringCchPrintfW(VersionPath, ARRAYSIZE(VersionPath),
-                                           L"%s\\VERSION", GeckoPath)) &&
-                GetFileAttributesW(VersionPath) != INVALID_FILE_ATTRIBUTES)
-                break;
-            GeckoPath[0] = UNICODE_NULL;
-        }
-        if (GeckoPath[0])
+        WCHAR VersionPath[MAX_PATH];
+
+        if (FAILED(StringCchPrintfW(GeckoPath, ARRAYSIZE(GeckoPath),
+                                    L"%c:\\%s\\gecko\\2.40\\wine_gecko",
+                                    WindowsPath[0], SourceDirectories[Index])))
+            return FALSE;
+        if (SUCCEEDED(StringCchPrintfW(VersionPath, ARRAYSIZE(VersionPath),
+                                       L"%s\\VERSION", GeckoPath)) &&
+            GetFileAttributesW(VersionPath) != INVALID_FILE_ATTRIBUTES)
             break;
+        GeckoPath[0] = UNICODE_NULL;
     }
 
     /* The package is optional when DOWNLOAD_WINE_GECKO is disabled. */

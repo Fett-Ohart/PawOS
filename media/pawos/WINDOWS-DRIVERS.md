@@ -22,11 +22,12 @@ Everything here was tried in a virtual machine (QEMU) with pretend cards. **No r
 
 ## What can't work yet
 
-- **Graphics drivers for pictures and games.** They sit on Windows' graphics core (WDDM). Ours,
-  `drivers/directx/dxgkrnl`, runs display-only drivers. NVIDIA's 621.47 gets as far as recognising
-  a pretend GTX 1650 and reading its BIOS, then it stops, because that BIOS isn't a real one. The parts
-  that hand out work and memory on the card (scheduler, video memory manager) are missing, so no
-  full graphics driver shows a picture yet. The open source drivers in `drivers/graft` are the other way there.
+- **Graphics drivers for pictures and games: not on a real card yet.** They sit on Windows' graphics
+  core (WDDM). Ours, `drivers/directx/dxgkrnl`, hands out work and memory on the card, restarts a card
+  that hangs, and passes on the laptop firmware's answers (ACPI). In virtual machines an open source 3D driver
+  (viogpu3d) draws the whole desktop through it and does jobs for programs. NVIDIA's 621.47 gets as far as
+  recognising a pretend GTX 1650 and reading its BIOS, then it stops, because that BIOS isn't a real one.
+  It is also made for cards with page tables of their own (WDDM 2), a part that is still missing.
 - **Wi-Fi on a real chip: not tried.** Drivers made for Windows 10 (WDI) are taken in, and our
   pretend card joins open and WPA2 networks. No roaming, no sleep, no WPA3 yet.
 - **Network drivers made with NetAdapterCx**, such as Realtek's newest ones for 2.5 gigabit.

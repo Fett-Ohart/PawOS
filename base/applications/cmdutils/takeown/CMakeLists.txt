@@ -1,0 +1,5 @@
+add_executable(takeown takeown.c takeown.rc)
+set_module_type(takeown win32cui UNICODE)
+target_link_libraries(takeown conutils)
+add_importlibs(takeown advapi32 user32 msvcrt kernel32)
+add_cd_file(TARGET takeown DESTINATION reactos/system32 FOR all)

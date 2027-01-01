@@ -3,6 +3,7 @@ include_directories(BEFORE ${REACTOS_SOURCE_DIR}/sdk/include/wine)
 spec2def(usrmgr.cpl usrmgr.spec)
 
 list(APPEND SOURCE
+    accounts.c
     extra.c
     groupprops.c
     groups.c
@@ -21,7 +22,7 @@ add_library(usrmgr MODULE
     ${CMAKE_CURRENT_BINARY_DIR}/usrmgr.def)
 
 set_module_type(usrmgr cpl UNICODE)
-target_link_libraries(usrmgr wine)
-add_importlibs(usrmgr advapi32 user32 gdi32 comctl32 netapi32 msvcrt kernel32 ntdll)
+target_link_libraries(usrmgr wine pawui)
+add_importlibs(usrmgr advapi32 user32 gdi32 gdiplus uxtheme comctl32 comdlg32 shell32 userenv netapi32 msvcrt kernel32 ntdll)
 add_pch(usrmgr usrmgr.h SOURCE)
 add_cd_file(TARGET usrmgr DESTINATION reactos/system32 FOR all)

@@ -407,7 +407,7 @@ RefillDatagramRequest(
         FCB->SharedData.State == SOCKET_STATE_CLOSED ||
         !FCB->AddressFile.Object ||
         !FCB->Recv.Window ||
-        FCB->Recv.Content >= FCB->Recv.Size)
+        FCB->Recv.Content + FCB->Recv.Waiting * AFD_DATAGRAM_COST >= FCB->Recv.Room)
     {
         return;
     }
@@ -514,6 +514,7 @@ SatisfyPacketRecvRequest( PAFD_FCB FCB, PIRP Irp,
     if (!(RecvReq->TdiFlags & TDI_RECEIVE_PEEK))
     {
         FCB->Recv.Content -= DatagramRecv->Len;
+        FCB->Recv.Waiting--;
         ExFreePoolWithTag(DatagramRecv->Address, TAG_AFD_TRANSPORT_ADDRESS);
         ExFreePoolWithTag(DatagramRecv, TAG_AFD_STORED_DATAGRAM);
     }
@@ -787,6 +788,7 @@ PacketSocketRecvComplete(
         return Status;
     } else {
         FCB->Recv.Content += DatagramRecv->Len;
+        FCB->Recv.Waiting++;
         InsertTailList( &FCB->DatagramList, &DatagramRecv->ListEntry );
     }
 

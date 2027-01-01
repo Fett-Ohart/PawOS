@@ -194,10 +194,32 @@ cleanup:
         UnhookWindowsHookEx(Session->MouseHook);
 #endif
 
-    CloseHandle(Session->hEndOfScreenSaverThread);
-    CloseHandle(Session->hScreenSaverParametersChanged);
+    /* EndScreenSaverThread() closes the other events */
+    Session->hUserActivity = NULL;
+    Session->hEndOfScreenSaver = NULL;
 
     return 0;
+}
+
+
+/* When the user logs off or lets somebody else use the PC */
+VOID
+EndScreenSaverThread(
+    IN OUT PWLSESSION Session)
+{
+    if (Session->hScreenSaverThread)
+    {
+        SetEvent(Session->hEndOfScreenSaverThread);
+        WaitForSingleObject(Session->hScreenSaverThread, INFINITE);
+        CloseHandle(Session->hScreenSaverThread);
+        Session->hScreenSaverThread = NULL;
+    }
+    if (Session->hEndOfScreenSaverThread)
+        CloseHandle(Session->hEndOfScreenSaverThread);
+    if (Session->hScreenSaverParametersChanged)
+        CloseHandle(Session->hScreenSaverParametersChanged);
+    Session->hEndOfScreenSaverThread = NULL;
+    Session->hScreenSaverParametersChanged = NULL;
 }
 
 
@@ -205,8 +227,6 @@ BOOL
 InitializeScreenSaver(
     IN OUT PWLSESSION Session)
 {
-    HANDLE ScreenSaverThread;
-
 #ifndef USE_GETLASTINPUTINFO
     /* Register hooks to detect keyboard and mouse activity */
     Session->KeyboardHook = SetWindowsHookEx(WH_KEYBOARD_LL, KeyboardActivityProc, hAppInstance, 0);
@@ -236,25 +256,25 @@ InitializeScreenSaver(
     {
         WARN("WL: Unable to create screen saver event (error %lu)\n", GetLastError());
         CloseHandle(Session->hScreenSaverParametersChanged);
+        Session->hScreenSaverParametersChanged = NULL;
         return TRUE;
     }
 
-    ScreenSaverThread = CreateThread(NULL,
-                                     0,
-                                     ScreenSaverThreadMain,
-                                     Session,
-                                     0,
-                                     NULL);
-    if (ScreenSaverThread)
-        CloseHandle(ScreenSaverThread);
-    else
+    Session->hScreenSaverThread = CreateThread(NULL,
+                                               0,
+                                               ScreenSaverThreadMain,
+                                               Session,
+                                               0,
+                                               NULL);
+    if (!Session->hScreenSaverThread)
         ERR("WL: Unable to start screen saver thread\n");
 
     return TRUE;
 }
 
 
-VOID
+/* FALSE if there was none to start */
+BOOL
 StartScreenSaver(
     IN PWLSESSION Session)
 {
@@ -389,4 +409,5 @@ cleanup:
         InterlockedExchange((LONG*)&Session->LastActivity, GetTickCount());
 #endif
     }
+    return ret;
 }
