@@ -32,13 +32,13 @@
 @ stdcall CryptCATGetAttrInfo(ptr ptr wstr)
 @ stdcall CryptCATGetCatAttrInfo(ptr wstr )
 @ stdcall CryptCATGetMemberInfo(ptr wstr)
-@ stub CryptCATHandleFromStore
+@ stdcall CryptCATHandleFromStore(ptr)
 @ stdcall CryptCATOpen(wstr long long long long)
 @ stdcall CryptCATPersistStore(ptr)
 @ stdcall CryptCATPutAttrInfo(ptr ptr wstr long long ptr)
 @ stdcall CryptCATPutCatAttrInfo(ptr wstr long long ptr)
 @ stdcall CryptCATPutMemberInfo(ptr wstr wstr ptr long long ptr)
-@ stub CryptCATStoreFromHandle
+@ stdcall CryptCATStoreFromHandle(ptr)
 @ stub CryptCATVerifyMember
 @ stdcall CryptSIPCreateIndirectData(ptr ptr ptr)
 #@ stub CryptSIPGetCaps

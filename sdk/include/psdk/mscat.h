@@ -68,6 +68,23 @@ extern "C" {
 
 #include <pshpack8.h>
 
+#define CRYPTCAT_VERSION_1 0x100
+#define CRYPTCAT_VERSION_2 0x200
+
+typedef struct CRYPTCATSTORE_
+{
+    DWORD cbStruct;
+    DWORD dwPublicVersion;
+    LPWSTR pwszP7File;
+    HCRYPTPROV hProv;
+    DWORD dwEncodingType;
+    DWORD fdwStoreFlags;
+    HANDLE hReserved;
+    HANDLE hAttrs;
+    HCRYPTMSG hCryptMsg;
+    HANDLE hSorted;
+} CRYPTCATSTORE;
+
 typedef struct CRYPTCATATTRIBUTE_
 {
     DWORD cbStruct;
@@ -132,6 +149,8 @@ LPWSTR              WINAPI CryptCATCDFEnumMembersByCDFTagEx(CRYPTCATCDF *, LPWST
                                                             PFN_CDF_PARSE_ERROR_CALLBACK,
                                                             CRYPTCATMEMBER **, BOOL, LPVOID);
 CRYPTCATCDF       * WINAPI CryptCATCDFOpen(LPWSTR, PFN_CDF_PARSE_ERROR_CALLBACK);
+CRYPTCATSTORE*    WINAPI CryptCATStoreFromHandle(HANDLE);
+HANDLE            WINAPI CryptCATHandleFromStore(CRYPTCATSTORE*);
 BOOL                WINAPI CryptCATClose(HANDLE);
 CRYPTCATATTRIBUTE * WINAPI CryptCATEnumerateAttr(HANDLE, CRYPTCATMEMBER *, CRYPTCATATTRIBUTE *);
 CRYPTCATATTRIBUTE * WINAPI CryptCATEnumerateCatAttr(HANDLE, CRYPTCATATTRIBUTE *);
