@@ -1,3 +1,4 @@
 drivers/i2c/algos/i2c-algo-bit.c
 drivers/gpu/buddy.c
 lib/kfifo.c
+OWN/amd/picture.c
