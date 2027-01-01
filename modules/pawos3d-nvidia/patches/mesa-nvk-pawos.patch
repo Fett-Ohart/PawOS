@@ -1,0 +1,292 @@
+diff --git a/meson.build b/meson.build
+index 3adedb0..22342cb 100644
+--- a/meson.build
++++ b/meson.build
+@@ -801,7 +801,7 @@ allow_fallback_for_libdrm = get_option('allow-fallback-for').contains('libdrm')
+ 
+ with_gallium_drisw_kms = false
+ # PawOS: Linux's own graphics drivers behind a door, reached through a libdrm built for Windows
+-with_pawos = host_machine.system() == 'windows' and (with_amd_vk or with_intel_vk) and get_option('pawos')
++with_pawos = host_machine.system() == 'windows' and (with_amd_vk or with_intel_vk or with_nouveau_vk) and get_option('pawos')
+ if with_pawos
+   pre_args += '-DMESA_PAWOS'
+ endif
+@@ -2160,7 +2160,7 @@ if dep_elf.found()
+   pre_args += '-DUSE_LIBELF'
+ elif with_gallium_radeonsi and with_gfx_compute
+   error('Gallium driver radeonsi requires libelf')
+-elif with_nouveau_vk
++elif with_nouveau_vk and not with_pawos
+   error('NVK requires libelf')
+ endif
+ 
+diff --git a/meson.options b/meson.options
+index 57012f4..6bab9d8 100644
+--- a/meson.options
++++ b/meson.options
+@@ -928,5 +928,5 @@ option(
+   'pawos',
+   type : 'boolean',
+   value : false,
+-  description : 'Build RADV or ANV for PawOS, with a Windows libdrm that talks to a grafted Linux driver'
++  description : 'Build RADV, ANV or NVK for PawOS, with a Windows libdrm that talks to a grafted Linux driver'
+ )
+diff --git a/src/nouveau/cubin/meson.build b/src/nouveau/cubin/meson.build
+index 8251295..5216037 100644
+--- a/src/nouveau/cubin/meson.build
++++ b/src/nouveau/cubin/meson.build
+@@ -2,7 +2,7 @@
+ # SPDX-License-Identifier: MIT
+ 
+ libnouveau_cubin_files = files(
+-  'nv_cubin.c',
++  with_pawos ? 'nv_cubin_none.c' : 'nv_cubin.c',
+   'nv_fatbin.c',
+ )
+ 
+diff --git a/src/nouveau/cubin/nv_cubin_none.c b/src/nouveau/cubin/nv_cubin_none.c
+new file mode 100644
+index 0000000..531a5ac
+--- /dev/null
++++ b/src/nouveau/cubin/nv_cubin_none.c
+@@ -0,0 +1,9 @@
++/* PawOS: no libelf there, and VK_NVX_binary_import (ready-made CUDA programs, as in DLSS) is switched off */
++#include "nv_cubin.h"
++
++bool nv_cubin_module_init(struct nv_cubin_module *module, const void *data, size_t size) { return false; }
++void nv_cubin_module_fini(struct nv_cubin_module *module) {}
++const struct nv_cubin_function *
++nv_cubin_module_find_function(const struct nv_cubin_module *module, const char *name) { return NULL; }
++const struct nv_cubin_function_param_info *
++nv_cubin_function_get_param_info(const struct nv_cubin_function *function, uint32_t index) { return NULL; }
+diff --git a/src/nouveau/vulkan/meson.build b/src/nouveau/vulkan/meson.build
+index 029ecbd..7e5d33a 100644
+--- a/src/nouveau/vulkan/meson.build
++++ b/src/nouveau/vulkan/meson.build
+@@ -297,6 +297,7 @@ libnvk = static_library(
+ libvulkan_nouveau = shared_library(
+   'vulkan_nouveau',
+   link_whole : [libnvk],
++  vs_module_defs : with_platform_windows ? vulkan_api_def : [],
+   link_args: [ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections],
+   gnu_symbol_visibility : 'hidden',
+   install : true,
+diff --git a/src/nouveau/vulkan/nvk_format.c b/src/nouveau/vulkan/nvk_format.c
+index 7307884..952dfbc 100644
+--- a/src/nouveau/vulkan/nvk_format.c
++++ b/src/nouveau/vulkan/nvk_format.c
+@@ -17,6 +17,11 @@
+ #include "cl9097.h"
+ #include "cl90c0.h"
+ 
++#ifdef MESA_PAWOS /* words in the tables below, numbers in Windows's headers */
++#undef TRUE
++#undef FALSE
++#endif
++
+ bool
+ nvk_format_supports_atomics(const struct nvk_physical_device *pdev,
+                             enum pipe_format p_format)
+diff --git a/src/nouveau/vulkan/nvk_instance.c b/src/nouveau/vulkan/nvk_instance.c
+index ce217ce..3bf0819 100644
+--- a/src/nouveau/vulkan/nvk_instance.c
++++ b/src/nouveau/vulkan/nvk_instance.c
+@@ -11,6 +11,7 @@
+ #include "vulkan/wsi/wsi_common.h"
+ 
+ #include "util/build_id.h"
++#include "util/disk_cache.h"
+ #include "util/detect_os.h"
+ #include "util/mesa-blake3.h"
+ #include "util/os_misc.h"
+@@ -35,6 +36,9 @@ static const struct vk_instance_extension_table instance_extensions = {
+    .EXT_surface_maintenance1 = true,
+    .EXT_swapchain_colorspace = true,
+ #endif
++#ifdef VK_USE_PLATFORM_WIN32_KHR
++   .KHR_win32_surface = true,
++#endif
+ #ifdef VK_USE_PLATFORM_WAYLAND_KHR
+    .KHR_wayland_surface = true,
+ #endif
+@@ -165,6 +169,16 @@ nvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+       nvk_create_drm_physical_device;
+    instance->vk.physical_devices.destroy = nvk_physical_device_destroy;
+ 
++#ifdef MESA_PAWOS
++   /* no build-id there, the file's own date does the same */
++   blake3_hasher ctx;
++   _mesa_blake3_init(&ctx);
++   if (!disk_cache_get_function_identifier(nvk_CreateInstance, &ctx)) {
++      result = vk_errorf(NULL, VK_ERROR_INITIALIZATION_FAILED, "Failed to identify the driver");
++      goto fail_init;
++   }
++   _mesa_blake3_final(&ctx, instance->driver_build_sha);
++#else
+    const struct build_id_note *note =
+       build_id_find_nhdr_for_addr(nvk_CreateInstance);
+    if (!note) {
+@@ -182,6 +196,7 @@ nvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+ 
+    STATIC_ASSERT(sizeof(instance->driver_build_sha) == BLAKE3_KEY_LEN);
+    copy_build_id_to_sha1(instance->driver_build_sha, note);
++#endif
+ 
+    *pInstance = nvk_instance_to_handle(instance);
+    return VK_SUCCESS;
+diff --git a/src/nouveau/vulkan/nvk_physical_device.c b/src/nouveau/vulkan/nvk_physical_device.c
+index 17a0dd2..05bb156 100644
+--- a/src/nouveau/vulkan/nvk_physical_device.c
++++ b/src/nouveau/vulkan/nvk_physical_device.c
+@@ -31,7 +31,9 @@
+ #include "vk_shader_module.h"
+ #include "vulkan/wsi/wsi_common.h"
+ 
++#ifndef MESA_PAWOS
+ #include <sys/sysmacros.h>
++#endif
+ 
+ #include "nv_push.h"
+ #include "cl90c0.h"
+@@ -177,7 +179,7 @@ nvk_get_device_extensions(const struct nvk_instance *instance,
+       .KHR_pipeline_binary = true,
+       .KHR_pipeline_executable_properties = true,
+       .KHR_pipeline_library = true,
+-#ifdef NVK_USE_WSI_PLATFORM
++#if defined(NVK_USE_WSI_PLATFORM) && !defined(MESA_PAWOS) /* the window side for Windows can't wait for a picture */
+       .KHR_present_id = true,
+       .KHR_present_id2 = true,
+       .KHR_present_wait = true,
+@@ -273,7 +275,9 @@ nvk_get_device_extensions(const struct nvk_instance *instance,
+       .EXT_line_rasterization = true,
+       .EXT_load_store_op_none = true,
+       .EXT_mesh_shader = info->cls_eng3d >= TURING_A,
++#ifndef MESA_PAWOS /* the door chooses the address */
+       .EXT_map_memory_placed = true,
++#endif
+       .EXT_memory_budget = true,
+       .EXT_multi_draw = true,
+       .EXT_mutable_descriptor_type = true,
+@@ -285,7 +289,7 @@ nvk_get_device_extensions(const struct nvk_instance *instance,
+       .EXT_pipeline_robustness = true,
+       .EXT_physical_device_drm = true,
+       .EXT_post_depth_coverage = info->cls_eng3d >= MAXWELL_B,
+-#ifdef NVK_USE_WSI_PLATFORM
++#if defined(NVK_USE_WSI_PLATFORM) && !defined(MESA_PAWOS) /* the window side for Windows can't wait for a picture */
+       .EXT_present_timing = true,
+ #endif
+       .EXT_primitive_restart_index = true,
+@@ -326,7 +330,7 @@ nvk_get_device_extensions(const struct nvk_instance *instance,
+       .ANDROID_native_buffer = vk_android_get_ugralloc() != NULL,
+ #endif
+       .GOOGLE_decorate_string = true,
+-#ifdef NVK_USE_WSI_PLATFORM
++#if defined(NVK_USE_WSI_PLATFORM) && !defined(MESA_PAWOS) /* the window side for Windows can't wait for a picture */
+       .GOOGLE_display_timing = wsi_instance_supports_google_display_timing(&instance->vk, &instance->drirc.options),
+ #endif
+       .GOOGLE_hlsl_functionality1 = true,
+@@ -336,8 +340,10 @@ nvk_get_device_extensions(const struct nvk_instance *instance,
+       .NV_shader_atomic_float16_vector = info->cls_eng3d >= TURING_A,
+       .NV_shader_sm_builtins = true,
+       .NVX_image_view_handle = info->cls_eng3d >= MAXWELL_A, /* needs true bindless descriptors */
++#ifndef MESA_PAWOS /* needs libelf */
+       .NVX_binary_import = info->cls_eng3d >= MAXWELL_A &&
+          instance->experimental_flags & NVK_EXPERIMENTAL_DLSS,
++#endif
+       .VALVE_mutable_descriptor_type = true,
+    };
+ }
+@@ -553,7 +559,7 @@ nvk_get_device_features(const struct nv_device_info *info,
+       /* VK_KHR_pipeline_executable_properties */
+       .pipelineExecutableInfo = true,
+ 
+-#ifdef NVK_USE_WSI_PLATFORM
++#if defined(NVK_USE_WSI_PLATFORM) && !defined(MESA_PAWOS) /* the window side for Windows can't wait for a picture */
+       /* VK_KHR_present_id */
+       .presentId = true,
+ 
+@@ -831,7 +837,7 @@ nvk_get_device_features(const struct nv_device_info *info,
+       /* VK_NV_shader_sm_builtins */
+       .shaderSMBuiltins = true,
+ 
+-#ifdef NVK_USE_WSI_PLATFORM
++#if defined(NVK_USE_WSI_PLATFORM) && !defined(MESA_PAWOS) /* the window side for Windows can't wait for a picture */
+       /* VK_KHR_present_id2 */
+       .presentId2 = true,
+ 
+diff --git a/src/nouveau/vulkan/nvk_physical_device.h b/src/nouveau/vulkan/nvk_physical_device.h
+index 69cbe03..d241c15 100644
+--- a/src/nouveau/vulkan/nvk_physical_device.h
++++ b/src/nouveau/vulkan/nvk_physical_device.h
+@@ -105,7 +105,7 @@ VkExtent2D nvk_max_shading_rate(const struct nvk_physical_device *pdev,
+ #if defined(VK_USE_PLATFORM_WAYLAND_KHR) || \
+     defined(VK_USE_PLATFORM_XCB_KHR) || \
+     defined(VK_USE_PLATFORM_XLIB_KHR) || \
+-    defined(VK_USE_PLATFORM_DISPLAY_KHR)
++    defined(VK_USE_PLATFORM_DISPLAY_KHR) || defined(VK_USE_PLATFORM_WIN32_KHR)
+ #define NVK_USE_WSI_PLATFORM
+ #endif
+ 
+diff --git a/src/nouveau/vulkan/nvk_wsi.c b/src/nouveau/vulkan/nvk_wsi.c
+index ae36a88..440fe9b 100644
+--- a/src/nouveau/vulkan/nvk_wsi.c
++++ b/src/nouveau/vulkan/nvk_wsi.c
+@@ -23,7 +23,11 @@ nvk_init_wsi(struct nvk_physical_device *pdev)
+    if (pdev->vk.instance->enabled_extensions.KHR_display)
+       display_fd = nvkmd_pdev_get_drm_primary_fd(pdev->nvkmd);
+    struct wsi_device_options wsi_options = {
++#ifdef MESA_PAWOS
++      .sw_device = true /* pictures reach the window through GDI, for now */
++#else
+       .sw_device = false
++#endif
+    };
+    result = wsi_device_init(&pdev->wsi_device,
+                             nvk_physical_device_to_handle(pdev),
+diff --git a/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c b/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c
+index d25455a..839cc20 100644
+--- a/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c
++++ b/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c
+@@ -78,6 +78,10 @@ nvkmd_nouveau_try_create_pdev(struct _drmDevice *drm_device,
+       return VK_ERROR_INCOMPATIBLE_DRIVER;
+    }
+ 
++#ifdef MESA_PAWOS
++   /* No device numbers there: the N of \\\\.\\PawCardN stands in for them */
++   const dev_t render_dev = atoi(drm_device->nodes[DRM_NODE_RENDER] + strlen("\\\\.\\PawCard"));
++#else
+    struct stat st;
+    if (stat(drm_device->nodes[DRM_NODE_RENDER], &st)) {
+       nouveau_ws_device_destroy(ws_dev);
+@@ -86,6 +90,7 @@ nvkmd_nouveau_try_create_pdev(struct _drmDevice *drm_device,
+                        drm_device->nodes[DRM_NODE_RENDER]);
+    }
+    const dev_t render_dev = st.st_rdev;
++#endif
+ 
+    struct nvkmd_nouveau_pdev *pdev = CALLOC_STRUCT(nvkmd_nouveau_pdev);
+    if (pdev == NULL) {
+@@ -100,8 +105,10 @@ nvkmd_nouveau_try_create_pdev(struct _drmDevice *drm_device,
+       .has_dma_buf = true,
+       .has_get_vram_used = nouveau_ws_device_vram_used(ws_dev) != 0,
+       .has_alloc_tiled = nouveau_ws_device_has_tiled_bo(ws_dev),
++#ifndef MESA_PAWOS /* the door chooses the address */
+       .has_map_fixed = true,
+       .has_overmap = true,
++#endif
+       .has_compression = (ws_dev->nouveau_version >= 0x01000403 &&
+                           ws_dev->info.cls_eng3d >= TURING_A) ||
+                          (ws_dev->nouveau_version >= 0x01000402 &&
+@@ -121,10 +128,12 @@ nvkmd_nouveau_try_create_pdev(struct _drmDevice *drm_device,
+ 
+    pdev->base.drm.render_dev = render_dev;
+ 
++#ifndef MESA_PAWOS
+    /* DRM primary is optional */
+    if ((drm_device->available_nodes & (1 << DRM_NODE_PRIMARY)) &&
+        !stat(drm_device->nodes[DRM_NODE_PRIMARY], &st))
+       pdev->base.drm.primary_dev = st.st_rdev;
++#endif
+ 
+    pdev->primary_fd = -1;
+    pdev->ws_dev = ws_dev;

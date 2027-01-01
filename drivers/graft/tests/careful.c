@@ -29,7 +29,9 @@ static SC_HANDLE service(const char *name, const char *file, const char *log, co
     char path[300], key[300]; SC_HANDLE s; HKEY k;
     sprintf(path, file[1] == ':' ? "%s" : "system32\\drivers\\%s", file);
     s = CreateServiceA(m, name, name, SERVICE_ALL_ACCESS, SERVICE_KERNEL_DRIVER, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, path, NULL, NULL, NULL, NULL, NULL);
-    if (!s) s = OpenServiceA(m, name, SERVICE_ALL_ACCESS);
+    /* There from an earlier try: the folder may have moved since, so say again where the driver is */
+    if (!s && (s = OpenServiceA(m, name, SERVICE_ALL_ACCESS)))
+        ChangeServiceConfigA(s, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, path, NULL, NULL, NULL, NULL, NULL, NULL);
     if (!s) { printf("No service %s: %lu\n", name, GetLastError()); return NULL; }
     sprintf(key, "SYSTEM\\CurrentControlSet\\Services\\%s", name);
     if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, key, 0, KEY_SET_VALUE, &k))
