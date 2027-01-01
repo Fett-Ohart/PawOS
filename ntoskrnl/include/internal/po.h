@@ -350,6 +350,34 @@ PoNotifySystemTimeSet(
 );
 
 //
+// Sleep
+//
+CODE_SEG("INIT")
+VOID
+NTAPI
+PopInitSleep(
+    VOID
+);
+
+NTSTATUS
+NTAPI
+PopSleep(
+    _In_ BOOLEAN Wait
+);
+
+VOID
+NTAPI
+PopLidMoved(
+    _In_ BOOLEAN Shut
+);
+
+BOOLEAN
+NTAPI
+PopWakeUp(
+    _In_ BOOLEAN PowerButton
+);
+
+//
 // Shutdown routines
 //
 VOID

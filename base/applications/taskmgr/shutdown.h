@@ -9,6 +9,9 @@
 
 #pragma once
 
+BOOL
+ShutDown_CanSleep(BOOL bHibernate);
+
 VOID
 ShutDown_StandBy(VOID);
 

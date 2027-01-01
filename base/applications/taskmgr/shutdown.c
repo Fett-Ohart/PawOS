@@ -42,6 +42,16 @@ Quit:
     return Success;
 }
 
+BOOL
+ShutDown_CanSleep(BOOL bHibernate)
+{
+    SYSTEM_POWER_CAPABILITIES Caps;
+
+    if (!NT_SUCCESS(NtPowerInformation(SystemPowerCapabilities, NULL, 0, &Caps, sizeof(Caps))))
+        return FALSE;
+    return bHibernate ? IS_PWR_HIBERNATE_ALLOWED(&Caps) : IS_PWR_SUSPEND_ALLOWED(&Caps);
+}
+
 VOID
 ShutDown_StandBy(VOID)
 {
@@ -53,15 +63,10 @@ ShutDown_StandBy(VOID)
         return;
     }
 
-#ifdef NT_INITIATE_POWERACTION_IMPLEMENTED
+    /* Without waiting: this window is asked before the sleep, like all others */
     Status = NtInitiatePowerAction(PowerActionSleep,
                                    PowerSystemSleeping1,
-                                   0, FALSE);
-#else
-    Status = NtSetSystemPowerState(PowerActionSleep,
-                                   PowerSystemSleeping1,
-                                   0);
-#endif
+                                   0, TRUE);
 
     if (!NT_SUCCESS(Status))
         ShowWin32Error(RtlNtStatusToDosError(Status));
@@ -80,15 +85,10 @@ ShutDown_Hibernate(VOID)
         return;
     }
 
-#ifdef NT_INITIATE_POWERACTION_IMPLEMENTED
+    /* Without waiting: this window is asked before the sleep, like all others */
     Status = NtInitiatePowerAction(PowerActionHibernate,
                                    PowerSystemHibernate,
-                                   0, FALSE);
-#else
-    Status = NtSetSystemPowerState(PowerActionHibernate,
-                                   PowerSystemHibernate,
-                                   0);
-#endif
+                                   0, TRUE);
 
     if (!NT_SUCCESS(Status))
         ShowWin32Error(RtlNtStatusToDosError(Status));

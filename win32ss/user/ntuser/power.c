@@ -8,6 +8,8 @@
 /* INCLUDES ******************************************************************/
 
 #include <win32k.h>
+#include <poclass.h>
+#include <drivers/pawlaptop.h>
 DBG_DEFAULT_CHANNEL(UserPowerManager);
 
 /* GLOBALS *******************************************************************/
@@ -16,8 +18,162 @@ LIST_ENTRY gPowerCalloutsQueueList;
 PFAST_MUTEX gpPowerCalloutMutexLock;
 PKEVENT gpPowerRequestCalloutEvent;
 PKTHREAD gpPowerCalloutMutexOwnerThread;
+BOOL gbAsleep = FALSE;
+static ULONG gulAsleepSince;
+
+/* A program that doesn't answer doesn't keep the PC awake */
+#define SUSPEND_MSEC_PER_WINDOW     2000
+#define SUSPEND_MSEC_TOTAL          6000
+#define SUSPEND_MSEC_WINLOGON       8000
+
+/* The power manager waits a little longer than all of that together */
+#define POWER_STATE_TIMEOUT_MSEC    15000
+
+/* The key that sent the PC to sleep is still down for a moment, and may repeat */
+#define WAKE_GUARD_MSEC             1000
+
+#define MAX_SUSPEND_DESKTOPS        8
 
 /* PRIVATE FUNCTIONS *********************************************************/
+
+/* Sends a WM_POWERBROADCAST to every window on every desktop, not only on the one in front */
+static
+VOID
+co_IntTellAllWindows(
+    _In_ WPARAM wParam,
+    _In_ BOOL Wait)
+{
+    HWND *Lists[MAX_SUSPEND_DESKTOPS];
+    PLIST_ENTRY Entry;
+    PDESKTOP Desktop;
+    ULONG Count = 0, i, Start;
+    HWND *Child;
+    ULONG_PTR Result;
+
+    if (InputWindowStation == NULL)
+        return;
+
+    /* Note them all first: while a message is on its way, desktops can come and go */
+    for (Entry = InputWindowStation->DesktopListHead.Flink;
+         (Entry != &InputWindowStation->DesktopListHead) && (Count < MAX_SUSPEND_DESKTOPS);
+         Entry = Entry->Flink)
+    {
+        Desktop = CONTAINING_RECORD(Entry, DESKTOP, ListEntry);
+        if (Desktop->pDeskInfo->spwnd == NULL)
+            continue;
+        Lists[Count] = IntWinListChildren(Desktop->pDeskInfo->spwnd);
+        if (Lists[Count] != NULL)
+            Count++;
+    }
+
+    Start = EngGetTickCount32();
+    for (i = 0; i < Count; i++)
+    {
+        for (Child = Lists[i]; *Child; Child++)
+        {
+            if (!Wait)
+            {
+                UserPostMessage(*Child, WM_POWERBROADCAST, wParam, 0);
+                continue;
+            }
+
+            if (EngGetTickCount32() - Start > SUSPEND_MSEC_TOTAL)
+            {
+                WARN("The programs take too long, the PC sleeps now\n");
+                break;
+            }
+            co_IntSendMessageTimeout(*Child, WM_POWERBROADCAST, wParam, 0,
+                                     SMTO_ABORTIFHUNG, SUSPEND_MSEC_PER_WINDOW, &Result);
+        }
+        ExFreePoolWithTag(Lists[i], USERTAG_WINDOWLIST);
+    }
+}
+
+/* All programs stand still by now, so the darkness stays */
+static
+VOID
+IntPictureOff(VOID)
+{
+    gulAsleepSince = EngGetTickCount32();
+    gbAsleep = TRUE;
+
+    GreMovePointer(ScreenDeviceContext, -1, -1);
+    NtGdiPatBlt(ScreenDeviceContext,
+                UserGetSystemMetrics(SM_XVIRTUALSCREEN),
+                UserGetSystemMetrics(SM_YVIRTUALSCREEN),
+                UserGetSystemMetrics(SM_CXVIRTUALSCREEN),
+                UserGetSystemMetrics(SM_CYVIRTUALSCREEN),
+                BLACKNESS);
+    IntDimForSleep(TRUE);
+}
+
+static
+VOID
+IntPictureOn(VOID)
+{
+    PUSER_MESSAGE_QUEUE Queue;
+
+    if (!gbAsleep)
+        return;
+    gbAsleep = FALSE;
+    IntDimForSleep(FALSE);
+
+    /* The pointer comes back where it was, if the program in front shows one */
+    Queue = IntGetFocusMessageQueue();
+    if (!Queue || (Queue->iCursorLevel >= 0))
+        GreMovePointer(ScreenDeviceContext, gpsi->ptCursor.x, gpsi->ptCursor.y);
+
+    UserRedrawDesktop();
+}
+
+static
+VOID
+IntHandlePowerStateWorker(
+    _In_ POWERSTATETASK Task)
+{
+    ULONG_PTR Result;
+
+    switch (Task)
+    {
+        case PowerState_SuspendApps:
+            /* Winlogon locks the PC now, if its user wants a password after the sleep */
+            if (hwndSAS)
+            {
+                co_IntSendMessageTimeout(hwndSAS, WM_LOGONNOTIFY, LN_POWER, LN_POWER_SLEEPING,
+                                         SMTO_NORMAL, SUSPEND_MSEC_WINLOGON, &Result);
+            }
+            co_IntTellAllWindows(PBT_APMSUSPEND, TRUE);
+            break;
+
+        case PowerState_BlockInput:
+            IntPictureOff();
+            break;
+
+        case PowerState_UnblockInput:
+            IntPictureOn();
+            break;
+
+        case PowerState_ResumeApps:
+            if (hwndSAS)
+                UserPostMessage(hwndSAS, WM_LOGONNOTIFY, LN_POWER, LN_POWER_AWAKE);
+            co_IntTellAllWindows(PBT_APMRESUMEAUTOMATIC, FALSE);
+            co_IntTellAllWindows(PBT_APMRESUMESUSPEND, FALSE);
+            break;
+
+        default:
+            TRACE("Power state task %d does nothing\n", Task);
+            break;
+    }
+}
+
+static
+VOID
+IntReleasePowerCallout(
+    _In_ PWIN32POWERCALLOUT pPowerCallout)
+{
+    if (InterlockedDecrement(&pPowerCallout->RefCount) == 0)
+        ExFreePoolWithTag(pPowerCallout, USERTAG_POWER);
+}
 
 /**
  * @brief
@@ -52,6 +208,17 @@ IntHandlePowerEventWorker(
                                   WM_TIMECHANGE,
                                   0,
                                   0);
+            break;
+        }
+
+        case PsW32EventCode:
+        {
+            /* A button or the lid. The code is what the driver said (SYS_BUTTON_*). */
+            ULONG What = (Code & SYS_BUTTON_LID) ? LN_POWER_LID_CLOSED :
+                         (Code & SYS_BUTTON_SLEEP) ? LN_POWER_SLEEP_BUTTON : LN_POWER_BUTTON;
+
+            if (hwndSAS)
+                UserPostMessage(hwndSAS, WM_LOGONNOTIFY, LN_POWER, What);
             break;
         }
 
@@ -95,59 +262,22 @@ IntValidateWin32PowerParams(
     return STATUS_SUCCESS;
 }
 
-/**
- * @brief
- * Gets the next pending power callout from the global queue
- * list and returns it to the caller. Note that the returned
- * power callout is delisted from the list.
- *
- * @param[in] pPowerCallout
- * A pointer to a power callout entry that was previously returned
- * by the same function. If this parameter is set to NULL the function
- * will return the first callout entry from the list. Otherwise the
- * function will return the next callout entry of the current power
- * callout.
- *
- * @return
- * Returns a pointer to a power callout to the caller. If the list is
- * empty then it will return NULL.
- *
- * @remarks
- * The caller ASSUMES responsibility to lock down the power callout list
- * before it begins enumerating the global list!
- */
+/* Takes the first pending power callout out of the queue, or returns NULL */
 static
 PWIN32POWERCALLOUT
-IntGetNextPowerCallout(
-    _In_ PWIN32POWERCALLOUT pPowerCallout)
+IntGetNextPowerCallout(VOID)
 {
-    PLIST_ENTRY Entry;
-    PWIN32POWERCALLOUT pPowerCalloutEntry = NULL;
+    PWIN32POWERCALLOUT pPowerCallout = NULL;
 
-    /* Ensure the current calling thread owns the power callout lock */
-    ASSERT_POWER_CALLOUT_LOCK_ACQUIRED();
-
-    /* This list is empty, acknowledge the caller */
-    if (IsListEmpty(&gPowerCalloutsQueueList))
+    IntAcquirePowerCalloutLock();
+    if (!IsListEmpty(&gPowerCalloutsQueueList))
     {
-        return NULL;
+        pPowerCallout = CONTAINING_RECORD(RemoveHeadList(&gPowerCalloutsQueueList),
+                                          WIN32POWERCALLOUT,
+                                          Link);
     }
-
-    /* The caller supplied a NULL argument, give them the first entry */
-    if (!pPowerCallout)
-    {
-        Entry = gPowerCalloutsQueueList.Flink;
-    }
-    else
-    {
-        /* Otherwise give the caller the next power callout entry from the list */
-        Entry = pPowerCallout->Link.Flink;
-    }
-
-    /* Delist the power callout entry from the list and give it to caller */
-    pPowerCalloutEntry = CONTAINING_RECORD(Entry, WIN32POWERCALLOUT, Link);
-    RemoveEntryList(&pPowerCalloutEntry->Link);
-    return pPowerCalloutEntry;
+    IntReleasePowerCalloutLock();
+    return pPowerCallout;
 }
 
 /**
@@ -161,40 +291,21 @@ IntDeployPowerCallout(VOID)
 {
     PWIN32POWERCALLOUT pWin32PwrCallout;
 
-    /* Lock the entire USER subsystem down as we do particular stuff */
+    /* Lock the entire USER subsystem down as we do particular stuff.
+     * The queue itself stays open: a worker may wait for a program to answer. */
     UserEnterExclusive();
 
-    /*
-     * FIXME: While we did indeed lock the USER subsystem, there is a risk
-     * of the current calling thread might die or hang, so we should probably
-     * lock the thread while we deploy our power callout. The thread info
-     * provides a thread lock field for this purpose (see the ptl member from
-     * the _THREADINFO structure) but ReactOS lacks implementation to handle
-     * this. Suppose a thread happens to get into this fate, the power callout
-     * would never get signaled...
-     */
-
-    /* Deploy all the pending power callouts to the appropriate callout workers */
-    IntAcquirePowerCalloutLock();
-    for (pWin32PwrCallout = IntGetNextPowerCallout(NULL);
-         pWin32PwrCallout != NULL;
-         pWin32PwrCallout = IntGetNextPowerCallout(pWin32PwrCallout))
+    while ((pWin32PwrCallout = IntGetNextPowerCallout()) != NULL)
     {
         if (pWin32PwrCallout->Type == POWER_CALLOUT_EVENT)
-        {
             IntHandlePowerEventWorker(&pWin32PwrCallout->Params);
-        }
         else // POWER_CALLOUT_STATE
-        {
-            ERR("Power state callout management is currently not implemented!\n");
-        }
+            IntHandlePowerStateWorker(pWin32PwrCallout->Task);
 
-        /* We are done with this power callout */
-        ExFreePoolWithTag(pWin32PwrCallout, USERTAG_POWER);
+        KeSetEvent(&pWin32PwrCallout->Done, IO_NO_INCREMENT, FALSE);
+        IntReleasePowerCallout(pWin32PwrCallout);
     }
 
-    /* Release what we locked */
-    IntReleasePowerCalloutLock();
     UserLeave();
 }
 
@@ -247,6 +358,79 @@ IntEnlistPowerCallout(
 }
 
 /* PUBLIC FUNCTIONS **********************************************************/
+
+/* A thread of CSRSS. The power manager is no window thread and can't do any of this itself. */
+VOID
+NTAPI
+PowerThreadMain(VOID)
+{
+    for (;;)
+    {
+        IntDeployPowerCallout();
+        IntDoSpecialKeys();
+        KeWaitForSingleObject(gpPowerRequestCalloutEvent, UserRequest, KernelMode, FALSE, NULL);
+    }
+}
+
+/*
+ * Called for everything that comes from a keyboard or a mouse. Returns TRUE if
+ * the PC was asleep: then the input does nothing but wake it. Only a key or a
+ * button does that, a mouse that is bumped doesn't.
+ */
+BOOL
+UserInputWakesPc(
+    _In_ BOOL IsPress)
+{
+    if (!gbAsleep)
+        return FALSE;
+
+    if (IsPress && (EngGetTickCount32() - gulAsleepSince > WAKE_GUARD_MSEC))
+        PoSetSystemState(ES_USER_PRESENT);
+    return TRUE;
+}
+
+/**
+ * @brief
+ * Handles the power, sleep and wake keys of a keyboard.
+ *
+ * @return
+ * TRUE if it was one of them, so that no program gets to see it.
+ */
+BOOL
+UserPowerKey(
+    _In_ WORD wScanCode,
+    _In_ BOOL bIsBreak)
+{
+    static WORD wHeld = 0;
+
+    /* Keyboards have no scan codes for these, hidparser makes them up. They repeat while held. */
+    if ((wScanCode == PAWSCAN_BRIGHTER) || (wScanCode == PAWSCAN_DARKER))
+    {
+        if (!bIsBreak)
+            UserSpecialKey((wScanCode == PAWSCAN_BRIGHTER) ? PAWKEY_BRIGHTER : PAWKEY_DARKER);
+        return TRUE;
+    }
+
+    /* 0x5E is power, 0x5F is sleep, 0x63 is wake */
+    if ((wScanCode != 0xE05E) && (wScanCode != 0xE05F) && (wScanCode != 0xE063))
+        return FALSE;
+
+    if (bIsBreak)
+    {
+        wHeld = 0;
+    }
+    else if (wHeld != wScanCode)
+    {
+        /* Only the first press counts, not the repeats while it is held */
+        wHeld = wScanCode;
+        if (hwndSAS && (wScanCode != 0xE063))
+        {
+            UserPostMessage(hwndSAS, WM_LOGONNOTIFY, LN_POWER,
+                            (wScanCode == 0xE05E) ? LN_POWER_BUTTON : LN_POWER_SLEEP_BUTTON);
+        }
+    }
+    return TRUE;
+}
 
 /**
  * @brief
@@ -302,6 +486,7 @@ IntInitWin32PowerManagement(
         return Status;
     }
 
+    IntInitSpecialKeys();
     return STATUS_SUCCESS;
 }
 
@@ -321,17 +506,11 @@ IntWin32PowerManagementCleanup(VOID)
     gpPowerRequestCalloutEvent = NULL;
 
     /*
-     * Enumerate all pending power callouts and free them. We do not
-     * need to do this with the lock held as the CSR process is tore
-     * apart during Win32k cleanup, so future power callouts would not
-     * be allowed anyway, therefore we are safe.
+     * Free all pending power callouts. The CSR process is torn apart during
+     * Win32k cleanup, so no new ones come.
      */
-    for (pWin32PwrCallout = IntGetNextPowerCallout(NULL);
-         pWin32PwrCallout != NULL;
-         pWin32PwrCallout = IntGetNextPowerCallout(pWin32PwrCallout))
-    {
-        ExFreePoolWithTag(pWin32PwrCallout, USERTAG_POWER);
-    }
+    while ((pWin32PwrCallout = IntGetNextPowerCallout()) != NULL)
+        IntReleasePowerCallout(pWin32PwrCallout);
 
     /* Tear apart the power callout lock mutex */
     ExFreePoolWithTag(gpPowerCalloutMutexLock, USERTAG_POWER);
@@ -385,6 +564,10 @@ IntHandlePowerEvent(
         return Status;
     }
 
+    /* Winlogon decides what a button does. Without it the kernel has to. */
+    if ((pWin32PwrEventParams->EventNumber == PsW32EventCode) && !hwndSAS)
+        return STATUS_UNSUCCESSFUL;
+
     /* Allocate pool of memory for this power callout */
     pWin32PwrCallout = ExAllocatePoolZero(NonPagedPool,
                                           sizeof(WIN32POWERCALLOUT),
@@ -399,6 +582,8 @@ IntHandlePowerEvent(
     pWin32PwrCallout->Type = POWER_CALLOUT_EVENT;
     pWin32PwrCallout->Params.EventNumber = pWin32PwrEventParams->EventNumber;
     pWin32PwrCallout->Params.Code = pWin32PwrEventParams->Code;
+    pWin32PwrCallout->RefCount = 1;
+    KeInitializeEvent(&pWin32PwrCallout->Done, NotificationEvent, FALSE);
 
     /* Enqueue this power request for later processing */
     IntEnlistPowerCallout(pWin32PwrCallout);
@@ -408,20 +593,52 @@ IntHandlePowerEvent(
 /**
  * @brief
  * Handles an incoming power state callout from the NT power
- * manager.
+ * manager, and returns when it is done.
  *
  * @param[in] pWin32PwrStateParams
  * A pointer to power state parameters that is given by the
- * NT power manager of the kernel.
+ * NT power manager of the kernel. Only PowerStateTask counts.
+ *
+ * @return
+ * STATUS_UNSUCCESSFUL if CSRSS isn't running, STATUS_IO_TIMEOUT if the power
+ * thread is still busy. STATUS_SUCCESS otherwise.
  */
 NTSTATUS
 NTAPI
 IntHandlePowerState(
     _In_ PWIN32_POWERSTATE_PARAMETERS pWin32PwrStateParams)
 {
-    /* FIXME */
-    ERR("IntHandlePowerState is UNIMPLEMENTED\n");
-    return STATUS_NOT_IMPLEMENTED;
+    PWIN32POWERCALLOUT pWin32PwrCallout;
+    LARGE_INTEGER Timeout;
+    NTSTATUS Status;
+
+    if (!gpepCSRSS || !gpPowerRequestCalloutEvent)
+        return STATUS_UNSUCCESSFUL;
+
+    pWin32PwrCallout = ExAllocatePoolZero(NonPagedPool,
+                                          sizeof(WIN32POWERCALLOUT),
+                                          USERTAG_POWER);
+    if (pWin32PwrCallout == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    pWin32PwrCallout->Type = POWER_CALLOUT_STATE;
+    pWin32PwrCallout->Task = pWin32PwrStateParams->PowerStateTask;
+    pWin32PwrCallout->RefCount = 2;
+    KeInitializeEvent(&pWin32PwrCallout->Done, NotificationEvent, FALSE);
+
+    /* Always the power thread, so that the tasks stay in order */
+    IntAcquirePowerCalloutLock();
+    InsertTailList(&gPowerCalloutsQueueList, &pWin32PwrCallout->Link);
+    IntReleasePowerCalloutLock();
+    KeSetEvent(gpPowerRequestCalloutEvent, EVENT_INCREMENT, FALSE);
+
+    Timeout.QuadPart = -10000LL * POWER_STATE_TIMEOUT_MSEC;
+    Status = KeWaitForSingleObject(&pWin32PwrCallout->Done, Executive, KernelMode, FALSE, &Timeout);
+    if (Status == STATUS_TIMEOUT)
+        Status = STATUS_IO_TIMEOUT;
+
+    IntReleasePowerCallout(pWin32PwrCallout);
+    return Status;
 }
 
 /* EOF */

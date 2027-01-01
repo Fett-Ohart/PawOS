@@ -10,6 +10,7 @@ list(APPEND SOURCE
     monitors.c
     environment.c
     notify.c
+    power.c
     rpcserver.c
     sas.c
     screensaver.c

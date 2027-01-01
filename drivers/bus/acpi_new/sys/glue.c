@@ -25,6 +25,7 @@ UacpiNtGlobalNotify(
 
     DPRINT("uACPI-NT: Notify(%.4s, 0x%I64X)\n", uacpi_namespace_node_name(Node).text, Value);
     UacpiNtRouteNotify(Node, (ULONG)Value);
+    UacpiNtLaptopNotify(Node, (ULONG)Value);
     return UACPI_STATUS_OK;
 }
 
@@ -49,6 +50,7 @@ UacpiNtInstallEventHandlers(
     UacpiNtSerialBusInit();
 
     UacpiNtFixedButtonInit(Fdo);
+    UacpiNtLaptopStart();
 }
 
 /* Status bits of the fixed events, written back to clear them */

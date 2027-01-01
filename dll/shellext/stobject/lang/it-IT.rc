@@ -49,4 +49,7 @@ BEGIN
     IDS_KEYS_STICKY "StickyKeys"
     IDS_KEYS_MOUSE  "MouseKeys"
     IDS_KEYS_FILTER "FilterKeys"
+
+    //The light of a laptop's screen
+    IDS_PWR_BRIGHTNESS "&Luminosità dello schermo..."
 END

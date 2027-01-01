@@ -1688,6 +1688,11 @@ UserProcessKeyboardInput(
     bIsBreak = !!(pKbdInputData->Flags & KEY_BREAK);
     wNlsKey = (pKbdInputData->MakeCode & 0x7F) | ((pKbdInputData->Flags & KEY_E0) ? 0x80 : 0);
 
+    /* The power and sleep keys are for the PC, not for a program. A PS/2 keyboard's
+     * keys don't come here, its driver reports them as buttons. */
+    if (UserPowerKey(wScanCode, bIsBreak))
+        return;
+
     /* Find the target thread whose locale is in effect */
     pFocusQueue = IntGetFocusMessageQueue();
 

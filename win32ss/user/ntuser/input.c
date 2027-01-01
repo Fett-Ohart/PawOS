@@ -323,9 +323,12 @@ RITReadApc(
             IntLastInputTick(TRUE);
 
             /* Process data */
-            UserEnterExclusive();
-            UserProcessKeyboardInput(DeviceInfo, &DeviceInfo->Keyboard.Data);
-            UserLeave();
+            if (!UserInputWakesPc(!(DeviceInfo->Keyboard.Data.Flags & KEY_BREAK)))
+            {
+                UserEnterExclusive();
+                UserProcessKeyboardInput(DeviceInfo, &DeviceInfo->Keyboard.Data);
+                UserLeave();
+            }
         }
         else if (DeviceInfo->DeviceType == RIM_TYPEMOUSE)
         {
@@ -335,9 +338,14 @@ RITReadApc(
             IntLastInputTick(TRUE);
 
             /* Process data */
-            UserEnterExclusive();
-            UserProcessMouseInput(DeviceInfo, &DeviceInfo->Mouse.Data);
-            UserLeave();
+            if (!UserInputWakesPc((DeviceInfo->Mouse.Data.ButtonFlags &
+                                   (MOUSE_LEFT_BUTTON_DOWN | MOUSE_RIGHT_BUTTON_DOWN |
+                                    MOUSE_MIDDLE_BUTTON_DOWN)) != 0))
+            {
+                UserEnterExclusive();
+                UserProcessMouseInput(DeviceInfo, &DeviceInfo->Mouse.Data);
+                UserLeave();
+            }
         }
     }
 

@@ -947,7 +947,33 @@ SetSuspendState(BOOLEAN Hibernate,
                 BOOLEAN ForceCritical,
                 BOOLEAN DisableWakeEvent)
 {
-    FIXME("(%d, %d, %d) stub!\n", Hibernate, ForceCritical, DisableWakeEvent);
+    NTSTATUS Status;
+    BOOLEAN Old;
+
+    TRACE("(%d, %d, %d)\n", Hibernate, ForceCritical, DisableWakeEvent);
+
+    /* Like Windows: a PC that can't hibernate sleeps. The well-known
+     * "rundll32 powrprof.dll,SetSuspendState" always ends up here. */
+    if (Hibernate && !IsPwrHibernateAllowed())
+        Hibernate = FALSE;
+
+    Status = RtlAdjustPrivilege(SE_SHUTDOWN_PRIVILEGE, TRUE, FALSE, &Old);
+    if (NT_SUCCESS(Status))
+    {
+        /* This returns when the PC is awake again */
+        Status = NtInitiatePowerAction(Hibernate ? PowerActionHibernate : PowerActionSleep,
+                                       Hibernate ? PowerSystemHibernate : PowerSystemSleeping1,
+                                       (ForceCritical ? POWER_ACTION_CRITICAL : 0) |
+                                       (DisableWakeEvent ? POWER_ACTION_DISABLE_WAKES : 0),
+                                       FALSE);
+        RtlAdjustPrivilege(SE_SHUTDOWN_PRIVILEGE, Old, FALSE, &Old);
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
     return TRUE;
 }
 

@@ -7,6 +7,8 @@
  */
 
 #include "precomp.h"
+#include <drivers/pawlaptop.h>
+#include "brightness.h"
 #include <commoncontrols.h>
 #include <reactos/pawkit.h>
 #include <cfgmgr32.h>
@@ -420,6 +422,7 @@ class CTrayWindow :
     HDPA m_ShellServices;
 
     UINT m_WinMMDevChgMsg;
+    UINT m_BrightnessMsg;
 
 public:
     CComPtr<ITrayBandSite> m_TrayBandSite;
@@ -456,6 +459,7 @@ public:
         m_AutoHideState(NULL),
         m_ShellServices(NULL),
         m_WinMMDevChgMsg(NULL),
+        m_BrightnessMsg(0),
         Flags(0)
     {
         ZeroMemory(&m_TrayRects, sizeof(m_TrayRects));
@@ -2602,6 +2606,7 @@ ChangePos:
         }
 
         m_WinMMDevChgMsg = RegisterWindowMessageW(L"winmm_devicechange");
+        m_BrightnessMsg = RegisterWindowMessageW(PAW_BRIGHTNESS_MESSAGE);
 
         return TRUE;
     }
@@ -3650,6 +3655,7 @@ HandleTrayContextMenu:
         MESSAGE_HANDLER(WM_SETFOCUS, OnSetFocus)
         MESSAGE_HANDLER(WM_GETMINMAXINFO, OnGetMinMaxInfo)
         MESSAGE_HANDLER(m_WinMMDevChgMsg, OnWinMMDeviceChange)
+        MESSAGE_HANDLER(m_BrightnessMsg, OnBrightness)
         MESSAGE_HANDLER(TWM_SETTINGSCHANGED, OnTaskbarSettingsChanged)
         MESSAGE_HANDLER(TWM_OPENSTARTMENU, OnOpenStartMenu)
         MESSAGE_HANDLER(TWM_DOEXITWINDOWS, OnDoExitWindows)
@@ -3665,6 +3671,12 @@ HandleTrayContextMenu:
         /* CTaskSwitchWnd does not receive this message directly */
         ::SendMessageW(m_TaskSwitch, uMsg, wParam, lParam);
         return TRUE;
+    }
+
+    LRESULT OnBrightness(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        ShowBrightness(m_hWnd, wParam);
+        return 0;
     }
 
     VOID TrayProcessMessages()

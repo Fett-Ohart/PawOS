@@ -206,6 +206,9 @@ UacpiNtDispatch(
         case UacpiNtDevObjFilter:
             return UacpiNtDispatchFilter((PUACPINT_FLT)Shared, Irp);
 
+        case UacpiNtDevObjLaptop:
+            return UacpiNtDispatchLaptop(Shared, Irp);
+
         case UacpiNtDevObjPdo:
             return UacpiNtDispatchPdo((PUACPINT_PDO)Shared, Irp);
 

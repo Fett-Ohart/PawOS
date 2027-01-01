@@ -281,6 +281,10 @@ struct device *hwmon_device_register_with_info(struct device *p, const char *nam
 }
 void hwmon_device_unregister(struct device *d) { if (IS_ERR_OR_NULL(d)) return; graft_card_files_gone(d, NULL); device_unregister(d); }
 
+/* The light behind a laptop's screen: the door (kernel/door.c) takes the first one a driver brings */
+DEFINE_MUTEX(graft_light_lock);
+struct backlight_device *graft_light;
+
 static void backlight_release(struct device *d) { kfree(to_backlight_device(d)); }
 struct backlight_device *backlight_device_register(const char *name, struct device *p, void *data, const struct backlight_ops *ops, const struct backlight_properties *props)
 {
@@ -295,11 +299,17 @@ struct backlight_device *backlight_device_register(const char *name, struct devi
 	dev_set_name(&b->dev, "%s", name);
 	dev_set_drvdata(&b->dev, data);
 	if (device_register(&b->dev)) { put_device(&b->dev); return ERR_PTR(-ENOMEM); }
+	mutex_lock(&graft_light_lock);
+	if (!graft_light) graft_light = b;
+	mutex_unlock(&graft_light_lock);
 	return b;
 }
 void backlight_device_unregister(struct backlight_device *b)
 {
 	if (!b) return;
+	mutex_lock(&graft_light_lock);
+	if (graft_light == b) graft_light = NULL;
+	mutex_unlock(&graft_light_lock);
 	mutex_lock(&b->ops_lock);
 	b->ops = NULL;
 	mutex_unlock(&b->ops_lock);

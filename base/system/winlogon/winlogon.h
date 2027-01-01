@@ -317,6 +317,16 @@ IsFirstLogon(
 BOOL
 CreateUserEnvironment(IN PWLSESSION Session);
 
+/* power.c */
+VOID
+GoToSleep(
+    _In_ PWLSESSION Session);
+
+VOID
+HandlePower(
+    _In_ PWLSESSION Session,
+    _In_ LPARAM lParam);
+
 /* notify.c */
 BOOL
 InitNotifications(VOID);

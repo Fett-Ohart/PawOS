@@ -118,7 +118,6 @@ static KSPIN_LOCK UacpiNtPm1EnableLock;
 static USHORT UacpiNtPm1aEnablePort;
 static USHORT UacpiNtPm1bEnablePort;
 
-static
 PUACPINT_FLT
 NTAPI
 UacpiNtFindFilterByNode(

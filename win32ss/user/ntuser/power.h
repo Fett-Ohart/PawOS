@@ -32,6 +32,12 @@ typedef struct tagWIN32POWERCALLOUT
 
     /* The captured Win32 power event parameters (the params are set to none if Type == POWER_STATE) */
     WIN32_POWEREVENT_PARAMETERS Params;
+
+    /* Only for a power state: what to do. The power manager waits for Done, or gives up waiting,
+     * so the callout is freed by whoever lets go of it last. */
+    POWERSTATETASK Task;
+    LONG RefCount;
+    KEVENT Done;
 } WIN32POWERCALLOUT, *PWIN32POWERCALLOUT;
 
 //
@@ -47,6 +53,9 @@ extern LIST_ENTRY gPowerCalloutsQueueList;
 extern PFAST_MUTEX gpPowerCalloutMutexLock;
 extern PKEVENT gpPowerRequestCalloutEvent;
 extern PKTHREAD gpPowerCalloutMutexOwnerThread;
+
+/* TRUE while the PC sleeps and the picture is dark */
+extern BOOL gbAsleep;
 
 //
 // Function prototypes
@@ -69,6 +78,34 @@ NTSTATUS
 NTAPI
 IntHandlePowerState(
     _In_ PWIN32_POWERSTATE_PARAMETERS pWin32PwrStateParams);
+
+VOID
+NTAPI
+PowerThreadMain(VOID);
+
+/* brightness.c */
+VOID
+IntInitSpecialKeys(VOID);
+
+VOID
+IntDoSpecialKeys(VOID);
+
+VOID
+IntDimForSleep(
+    _In_ BOOL Dim);
+
+VOID
+UserSpecialKey(
+    _In_ ULONG Key);
+
+BOOL
+UserInputWakesPc(
+    _In_ BOOL IsPress);
+
+BOOL
+UserPowerKey(
+    _In_ WORD wScanCode,
+    _In_ BOOL bIsBreak);
 
 //
 // Power Callout locking mechanism

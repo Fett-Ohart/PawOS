@@ -154,12 +154,39 @@ PopHandleSysButton(
         DbgPrint(" WAKE");
     DbgPrint(" )\n");
 
-    if (SysButton & SYS_BUTTON_POWER)
-    {
-        /* FIXME: Read registry for the action we should perform here */
-        DPRINT1("Initiating shutdown after power button event\n");
+    /* Open comes without SYS_BUTTON_LID. The first report only says how the lid is at the start. */
+    if (SysButton & (SYS_BUTTON_LID | SYS_BUTTON_LID_CHANGED))
+        PopLidMoved((SysButton & SYS_BUTTON_LID) != 0);
 
-        ZwShutdownSystem(ShutdownNoReboot);
+    if (SysButton & SYS_BUTTON_LID_INITIAL)
+    {
+        NOTHING;
+    }
+    else if (!(SysButton & (SYS_BUTTON_LID | SYS_BUTTON_LID_CHANGED)) &&
+             PopWakeUp((SysButton & SYS_BUTTON_POWER) != 0))
+    {
+        /* We were asleep. Waking up is all this press was for. */
+        NOTHING;
+    }
+    else if (SysButton & (SYS_BUTTON_POWER | SYS_BUTTON_SLEEP | SYS_BUTTON_LID))
+    {
+        WIN32_POWEREVENT_PARAMETERS Parameters;
+        NTSTATUS Status = STATUS_UNSUCCESSFUL;
+
+        /* Winlogon knows who is at the PC and what they want to happen */
+        if (PopEventCallout)
+        {
+            Parameters.EventNumber = PsW32EventCode;
+            Parameters.Code = SysButton;
+            Status = PopEventCallout(&Parameters);
+        }
+
+        if (!NT_SUCCESS(Status) && (SysButton & SYS_BUTTON_POWER))
+        {
+            /* Nobody there to ask */
+            DPRINT1("Initiating shutdown after power button event\n");
+            ZwShutdownSystem(ShutdownNoReboot);
+        }
     }
 
     /* Send the next IOCTL_GET_SYS_BUTTON_EVENT, this frees the work item */

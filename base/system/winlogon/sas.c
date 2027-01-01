@@ -1703,6 +1703,12 @@ DoGenericAction(
                 Session->Gina.Functions.WlxDisplaySASNotice(Session->Gina.Context);
             }
             break;
+        case WLX_SAS_ACTION_SHUTDOWN_SLEEP: /* 0x0c */
+        case WLX_SAS_ACTION_SHUTDOWN_SLEEP2: /* 0x0d */
+            /* Back to where the user was before the dialog, and then to sleep */
+            DoGenericAction(Session, WLX_SAS_ACTION_NONE);
+            GoToSleep(Session);
+            break;
         case WLX_SAS_ACTION_TASKLIST: /* 0x07 */
             if ((Session->LogonState == STATE_LOGGED_ON) ||
                 (Session->LogonState == STATE_LOGGED_ON_SAS))
@@ -2042,6 +2048,11 @@ SASWindowProc(
                 case LN_MONITORS_CHANGED:
                 {
                     HandleMonitorsChanged(Session);
+                    break;
+                }
+                case LN_POWER:
+                {
+                    HandlePower(Session, lParam);
                     break;
                 }
                 case LN_ACCESSNOTIFY:
