@@ -1,0 +1,3 @@
+Name: Wilbur
+For: Wilbur, the clockwork robot. Claudio lends him his voice, and Cosmio is the little brother who builds operating systems. Both are Claude.
+Picture: wilbur.png
