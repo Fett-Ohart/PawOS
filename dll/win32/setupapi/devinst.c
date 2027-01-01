@@ -5844,6 +5844,37 @@ InfIsFromOEMLocation(
     return TRUE;
 }
 
+/*
+ * A driver may bring a kind of device PawOS doesn't know yet (Camera, or the maker's own).
+ * Sign it up from the driver's INF, otherwise it has neither name nor picture in the Device
+ * Manager. The "Class" value tells: the key alone may only be there for the driver keys in it.
+ */
+static VOID
+InstallMissingClass(
+    IN PCWSTR InfFileName,
+    IN PCWSTR ClassGuidString)
+{
+    WCHAR KeyName[MAX_PATH];
+    HKEY hKey;
+    LONG rc;
+
+    lstrcpyW(KeyName, REGSTR_PATH_CLASS_NT);
+    lstrcatW(KeyName, BackSlash);
+    lstrcatW(KeyName, ClassGuidString);
+    rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, KeyName, 0, KEY_QUERY_VALUE, &hKey);
+    if (rc == ERROR_SUCCESS)
+    {
+        rc = RegQueryValueExW(hKey, REGSTR_VAL_CLASS, NULL, NULL, NULL, NULL);
+        RegCloseKey(hKey);
+    }
+    if (rc != ERROR_FILE_NOT_FOUND)
+        return;
+
+    /* Without a [ClassInstall32] section this fails, but the class has its plain name then */
+    if (!SetupDiInstallClassW(NULL, InfFileName, DI_QUIETINSTALL, NULL))
+        WARN("No full class for %s in %s, error %lu\n", debugstr_w(ClassGuidString), debugstr_w(InfFileName), GetLastError());
+}
+
 /***********************************************************************
  *		SetupDiInstallDevice (SETUPAPI.@)
  */
@@ -5996,6 +6027,8 @@ SetupDiInstallDevice(
         SelectedDriver->InfFileDetails = newInfFileDetails;
         strcpyW(SelectedDriver->Details.InfFileName, NewFileName);
     }
+
+    InstallMissingClass(SelectedDriver->Details.InfFileName, lpFullGuidString);
 
     deviceInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
 

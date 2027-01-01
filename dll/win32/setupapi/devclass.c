@@ -752,6 +752,17 @@ SetupDiInstallClassExW(
         HINF hInf = INVALID_HANDLE_VALUE;
         HKEY hRootKey = INVALID_HANDLE_VALUE;
         PVOID callback_context = NULL;
+        WCHAR PackageDirectory[MAX_PATH];
+        PCWSTR SourceRootPath = NULL, FileName;
+
+        /* A published OEM INF gets its files (the picture of the class, say) from its package */
+        FileName = strrchrW(InfFileName, '\\');
+        FileName = FileName ? FileName + 1 : InfFileName;
+        if (!strncmpiW(FileName, L"oem", 3) &&
+            SETUP_GetDriverPackageDirectory(FileName, PackageDirectory, ARRAYSIZE(PackageDirectory)))
+        {
+            SourceRootPath = PackageDirectory;
+        }
 
         hDeviceInfo = SetupDiCreateDeviceInfoList(NULL, NULL);
         if (hDeviceInfo == INVALID_HANDLE_VALUE)
@@ -831,7 +842,7 @@ SetupDiInstallClassExW(
                 SectionName,
                 SPINST_REGISTRY | SPINST_FILES | SPINST_BITREG | SPINST_INIFILES | SPINST_INI2REG,
                 hRootKey,
-                NULL, /* FIXME: SourceRootPath */
+                SourceRootPath,
                 !(Flags & DI_NOVCP) && (Flags & DI_FORCECOPY) ? SP_COPY_FORCE_IN_USE : 0, /* CopyFlags */
                 SetupDefaultQueueCallbackW,
                 callback_context,
