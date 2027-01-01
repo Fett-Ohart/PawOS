@@ -602,16 +602,19 @@ IdlePing(VOID)
    }
 }
 
+/* WaitForInputIdle waits for the first time only that a process gets idle, later calls
+ * return at once whether it is idle or busy. So the event stays set from then on. */
 VOID FASTCALL
 IdlePong(VOID)
 {
-   PPROCESSINFO ppi = PsGetCurrentProcessWin32Process();
+}
 
-   TRACE("IdlePong ppi %p\n", ppi);
-   if ( ppi && ppi->InputIdleEvent )
-   {
-      KeClearEvent(ppi->InputIdleEvent);
-   }
+/* A thread is about to sleep until there is a message for it */
+static VOID
+IntSetInputIdle(PTHREADINFO pti)
+{
+   if (pti->ppi && pti->ppi->InputIdleEvent)
+      KeSetEvent(pti->ppi->InputIdleEvent, IO_NO_INCREMENT, FALSE);
 }
 
 static BOOL is_message_broadcastable(UINT msg)
@@ -1204,6 +1207,7 @@ co_IntWaitMessage( PWND Window,
         }
 
         /* Nothing found. Wait for new messages. */
+        IntSetInputIdle(pti);
         Status = co_MsqWaitForNewMessages( pti,
                                            Window,
                                            MsgFilterMin,
@@ -1317,6 +1321,7 @@ co_IntGetPeekMessage( PMSG pMsg,
 
         if ( bGMSG )
         {
+            IntSetInputIdle(pti);
             Status = co_MsqWaitForNewMessages( pti,
                                                Window,
                                                MsgFilterMin,
