@@ -15,8 +15,13 @@ typedef struct tagNotificationItem
     INetConnection *pNet;
 } NOTIFICATION_ITEM;
 
-typedef struct
+typedef struct tagLANSTATUSUI_CONTEXT
 {
+    struct tagLANSTATUSUI_CONTEXT *pNextIcon; /* All connections that could have the icon beside the clock */
+    BOOL bPresent;              /* The card is there */
+    BOOL bOnline;               /* ...and on a network */
+    BOOL bWanted;               /* The user wants an icon for it */
+    BOOL bShown;
     INetConnection *pNet;
     HWND hwndStatusDlg;         /* LanStatusDlg window */
     HWND hwndDlg;               /* status dialog window */

@@ -9,6 +9,8 @@
 
 #include <dbt.h>
 #include <winsock.h>
+#include <winioctl.h>
+#include <reactos/pawwifi.h>
 
 #define NETTIMERID 0xFABC
 #define NETTIMERINTERVAL 1000
@@ -187,6 +189,77 @@ UpdateLanStatusUiDlg(
 
 }
 
+static LANSTATUSUI_CONTEXT *g_pIcons = NULL;
+
+static DWORD
+GetAdapterIndexOfConnection(REFGUID guid)
+{
+    WCHAR szGuid[50];
+    ULONG cb = 0;
+    DWORD dwIndex = 0;
+
+    StringFromGUID2(guid, szGuid, _countof(szGuid));
+    if (GetAdaptersInfo(NULL, &cb) != ERROR_BUFFER_OVERFLOW)
+        return 0;
+    PIP_ADAPTER_INFO pInfo = static_cast<PIP_ADAPTER_INFO>(CoTaskMemAlloc(cb));
+    if (!pInfo)
+        return 0;
+    if (GetAdaptersInfo(pInfo, &cb) != NO_ERROR || !GetAdapterIndexFromNetCfgInstanceId(pInfo, szGuid, &dwIndex))
+        dwIndex = 0;
+    CoTaskMemFree(pInfo);
+    return dwIndex;
+}
+
+static VOID
+LookAtCard(LANSTATUSUI_CONTEXT &ctx)
+{
+    MIB_IFROW IfEntry;
+
+    ZeroMemory(&IfEntry, sizeof(IfEntry));
+    IfEntry.dwIndex = ctx.dwAdapterIndex;
+    ctx.bPresent = ctx.dwAdapterIndex && GetIfEntry(&IfEntry) == NO_ERROR;
+    ctx.bOnline = ctx.bPresent && (IfEntry.dwOperStatus == MIB_IF_OPER_STATUS_CONNECTED ||
+                                   IfEntry.dwOperStatus == MIB_IF_OPER_STATUS_OPERATIONAL);
+}
+
+/* One icon for all connections: an empty socket says nothing while another connection works.
+ * On a PC with Wi-Fi the Wi-Fi sign is that icon, and none of ours is needed. */
+static BOOL
+HasTheIcon(const LANSTATUSUI_CONTEXT &ctx)
+{
+    const LANSTATUSUI_CONTEXT *pBest = NULL;
+
+    if (GetPropW(FindWindowW(L"Shell_TrayWnd", NULL), PAWWIFI_SIGN_THERE))
+        return FALSE;
+
+    for (const LANSTATUSUI_CONTEXT *p = g_pIcons; p; p = p->pNextIcon)
+    {
+        if (p->bPresent && (!pBest || (p->bOnline && !pBest->bOnline)))
+            pBest = p;
+    }
+    return pBest == &ctx && ctx.bWanted;
+}
+
+static VOID
+ShowOrHideIcon(LANSTATUSUI_CONTEXT &ctx)
+{
+    BOOL bShow = HasTheIcon(ctx);
+    NOTIFYICONDATAW nid;
+
+    if (bShow == ctx.bShown)
+        return;
+
+    ZeroMemory(&nid, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.uID = ctx.uID;
+    nid.hWnd = ctx.hwndStatusDlg;
+    nid.uFlags = NIF_STATE;
+    nid.dwState = bShow ? 0 : NIS_HIDDEN;
+    nid.dwStateMask = NIS_HIDDEN;
+    if (Shell_NotifyIconW(NIM_MODIFY, &nid))
+        ctx.bShown = bShow;
+}
+
 static VOID
 UpdateNotificationIcon(LANSTATUSUI_CONTEXT &ctx, UINT IconRes = 0)
 {
@@ -214,30 +287,24 @@ UpdateNotificationIcon(LANSTATUSUI_CONTEXT &ctx, UINT IconRes = 0)
     nid.uID = ctx.uID;
     nid.hWnd = ctx.hwndStatusDlg;
     nid.uVersion = NOTIFYICON_VERSION;
-    nid.uFlags = NIF_STATE;
-    nid.dwState = 0;
-    nid.dwStateMask = NIS_HIDDEN;
-    if (pProps->dwCharacter & NCCF_SHOW_ICON)
-    {
-        nid.uFlags |= NIF_TIP;
-        lstrcpynW(nid.szTip, pProps->pszwName, _countof(nid.szTip));
-
-        nid.hIcon = (HICON)LoadImage(netshell_hInstance, MAKEINTRESOURCE(IconRes), IMAGE_ICON, IconSize, IconSize, LR_SHARED);
-        if (nid.hIcon)
-            nid.uFlags |= NIF_ICON;
-    }
-    else
-    {
-        nid.dwState |= NIS_HIDDEN;
-    }
+    nid.uFlags = NIF_TIP;
+    lstrcpynW(nid.szTip, pProps->pszwName ? pProps->pszwName : L"", _countof(nid.szTip));
+    nid.hIcon = (HICON)LoadImage(netshell_hInstance, MAKEINTRESOURCE(IconRes), IMAGE_ICON, IconSize, IconSize, LR_SHARED);
+    if (nid.hIcon)
+        nid.uFlags |= NIF_ICON;
     Shell_NotifyIconW(NIM_MODIFY, &nid);
+    ctx.bWanted = (pProps->dwCharacter & NCCF_SHOW_ICON) != 0;
     NcFreeNetconProperties(pProps);
+    ShowOrHideIcon(ctx);
 }
 
 static VOID
 UpdateLanStatus(HWND hwndDlg, LANSTATUSUI_CONTEXT * pContext)
 {
     MIB_IFROW IfEntry;
+
+    LookAtCard(*pContext);
+    ShowOrHideIcon(*pContext);
 
     ZeroMemory(&IfEntry, sizeof(IfEntry));
     IfEntry.dwIndex = pContext->dwAdapterIndex;
@@ -1017,23 +1084,9 @@ HRESULT RepairConnection(INetConnection *pNet, HWND hwndOwner)
 static void
 ConfigureNotificationIconTimer(LANSTATUSUI_CONTEXT &ctx)
 {
-    BOOL Enable = TRUE;
-    NETCON_PROPERTIES *pNCP;
-    if (SUCCEEDED(ctx.pNet->GetProperties(&pNCP)))
-    {
-        Enable = pNCP->dwCharacter & NCCF_SHOW_ICON;
-        NcFreeNetconProperties(pNCP);
-    }
-
-    if (Enable)
-    {
-        ctx.nIDEvent = SetTimer(ctx.hwndStatusDlg, NETTIMERID, NETTIMERINTERVAL, NULL);
-    }
-    else if (ctx.nIDEvent)
-    {
-        KillTimer(ctx.hwndStatusDlg, ctx.nIDEvent);
-        ctx.nIDEvent = 0;
-    }
+    /* Also without an icon: whether another connection gets it depends on this one */
+    ctx.nIDEvent = SetTimer(ctx.hwndStatusDlg, NETTIMERID, NETTIMERINTERVAL, NULL);
+    LookAtCard(ctx);
     UpdateNotificationIcon(ctx);
 }
 
@@ -1197,23 +1250,7 @@ CLanStatus::InitializeNetTaskbarNotifications()
        pItem = m_pHead;
        while (pItem)
        {
-           hr = pItem->pNet->GetProperties(&pProps);
-           if (SUCCEEDED(hr))
-           {
-                ZeroMemory(&nid, sizeof(nid));
-                nid.cbSize = sizeof(nid);
-                nid.uID = pItem->uID;
-                nid.hWnd = pItem->hwndDlg;
-                nid.uFlags = NIF_STATE;
-                if (pProps->dwCharacter & NCCF_SHOW_ICON)
-                    nid.dwState = 0;
-                else
-                    nid.dwState = NIS_HIDDEN;
-
-                nid.dwStateMask = NIS_HIDDEN;
-                Shell_NotifyIconW(NIM_MODIFY, &nid);
-                NcFreeNetconProperties(pProps);
-           }
+           PostMessageW(pItem->hwndDlg, WM_CONFIGURETRAYICON, WPARAM_MAGIC, 0);
            pLast = pItem;
            pItem = pItem->pNext;
        }
@@ -1259,9 +1296,22 @@ CLanStatus::InitializeNetTaskbarNotifications()
                 break;
             }
         }
+        DWORD dwAdapterIndex = GetAdapterIndexOfConnection(pCandidateProps->guidId);
         NcFreeNetconProperties(pCandidateProps);
         if (bKnown)
+        {
+            /* A card that was away has a new number, which the old connection doesn't know */
+            pContext = (LANSTATUSUI_CONTEXT*)GetWindowLongPtr(pItem->hwndDlg, DWLP_USER);
+            if (pContext && !pContext->hwndDlg && dwAdapterIndex && pContext->dwAdapterIndex != dwAdapterIndex)
+            {
+                pContext->dwAdapterIndex = dwAdapterIndex;
+                pContext->Status = -1;
+                pNetCon.p->AddRef();
+                pItem->pNet->Release();
+                pContext->pNet = pItem->pNet = pNetCon;
+            }
             continue;
+        }
 
         TRACE("new connection\n");
         pItem = static_cast<NOTIFICATION_ITEM*>(CoTaskMemAlloc(sizeof(NOTIFICATION_ITEM)));
@@ -1279,7 +1329,7 @@ CLanStatus::InitializeNetTaskbarNotifications()
         pContext->uID = Index;
         pContext->pNet = pNetCon;
         pContext->Status = -1;
-        pContext->dwAdapterIndex = Index;
+        pContext->dwAdapterIndex = dwAdapterIndex;
         pItem->uID = Index;
         pItem->pNext = NULL;
         pItem->pNet = pNetCon;
@@ -1303,12 +1353,10 @@ CLanStatus::InitializeNetTaskbarNotifications()
         if (SUCCEEDED(hr))
         {
             CopyMemory(&pItem->guidItem, &pProps->guidId, sizeof(GUID));
-            if (!(pProps->dwCharacter & NCCF_SHOW_ICON))
-            {
-                nid.dwState = NIS_HIDDEN;
-                nid.dwStateMask = NIS_HIDDEN;
-                nid.uFlags |= NIF_STATE;
-            }
+            /* WM_CONFIGURETRAYICON decides which one is seen, when all are there */
+            nid.dwState = NIS_HIDDEN;
+            nid.dwStateMask = NIS_HIDDEN;
+            nid.uFlags |= NIF_STATE;
             if (pProps->Status == NCS_MEDIA_DISCONNECTED || pProps->Status == NCS_DISCONNECTED || pProps->Status == NCS_HARDWARE_DISABLED)
                 nid.hIcon = LoadIcon(netshell_hInstance, MAKEINTRESOURCE(IDI_NET_OFF));
             else if (pProps->Status == NCS_CONNECTED)
@@ -1343,6 +1391,12 @@ CLanStatus::InitializeNetTaskbarNotifications()
                 m_pHead = pItem;
 
             pLast = pItem;
+
+            LANSTATUSUI_CONTEXT **ppNext = &g_pIcons;
+            while (*ppNext)
+                ppNext = &(*ppNext)->pNextIcon;
+            *ppNext = pContext;
+            LookAtCard(*pContext);
         }
         else
         {

@@ -36,6 +36,7 @@ IDI_WIRELESS_1 ICON "resources/wireless/1.ico"
 IDI_WIRELESS_2 ICON "resources/wireless/2.ico"
 IDI_WIRELESS_3 ICON "resources/wireless/3.ico"
 IDI_WIRELESS_4 ICON "resources/wireless/4.ico"
+IDI_WIRELESS_CABLE ICON "../netshell/res/netidle.ico"
 
 
 

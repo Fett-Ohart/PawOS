@@ -35,6 +35,10 @@ Nothing here has run on a real laptop yet (2026-12-31).
 - `pawwifi.exe` is the window. The sign beside the clock opens it when the door is there, else the older `wlanui.exe`.
   Opened by the sign (`/sign`), either one closes at a click anywhere outside, a second click on the sign, or Esc.
   Started in any other way, such as by Setup, it stays like an ordinary window.
+- There is one network icon beside the clock. With a radio in the PC it is the Wi-Fi sign (`stobject`): bars on Wi-Fi,
+  the cable picture as soon as a cable works, a red X only when nothing is connected; a click opens the Wi-Fi list.
+  Without a radio, `netshell` shows the icon of one connection, a working one first. VPNs keep their own icon.
+  Details of each card are in Network Connections.
 - Missing: WPA3-only networks, company networks with a user name, several radios at once, wlansvc for programs.
 
 ## Firmware that names missing parts
