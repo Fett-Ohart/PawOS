@@ -6,6 +6,7 @@ list(APPEND SOURCE
     drivepage.c
     reactos.c
     stage.c
+    stickextras.c
     treelist.c
     reactos.h)
 
