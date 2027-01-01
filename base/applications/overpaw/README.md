@@ -56,7 +56,7 @@ The choices on the page Graphics are in `HKCU\Software\PawOS\Graphics`, a game's
 
 ## The maker's own driver
 
-A card on an open driver is found through its device `\\\\.\\PawCardN` (drivers/graft/door), which says which card it is, but passes
+A card on an open driver is found through its device `\\.\PawCardN` (drivers/graft/door), which says which card it is, but passes
 on no temperature, load or speed yet. Overpaw leaves out what a driver doesn't tell and says so once. What people call the card comes
 from `names.h`, made by `res/make_names.py` out of the public list https://pci-ids.ucw.cz; run that again for newer cards.
 
