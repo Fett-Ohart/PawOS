@@ -36,7 +36,7 @@ double seconds(void)
 static int real_read(void *ctx, const char *name, char *buf, int size)
 {
     DWORD n;
-    return DeviceIoControl(((CARD *)ctx)->device, IOCTL_PAWCARD_READ, (void *)name, lstrlenA(name) + 1, buf, size, &n, NULL) ? (int)n : -1;
+    return DeviceIoControl(*(HANDLE *)ctx, IOCTL_PAWCARD_READ, (void *)name, lstrlenA(name) + 1, buf, size, &n, NULL) ? (int)n : -1;
 }
 
 /* ---- where a pretend card's engine remembers things: Overpaw's ini file ---- */
@@ -72,18 +72,120 @@ static int no_read(void *ctx, const char *name, char *buf, int size)
     return -1;
 }
 
+static BOOL knows_something(const READING *r)
+{
+    return HAVE(r->edge) || HAVE(r->hotspot) || HAVE(r->core) || HAVE(r->busy) || HAVE(r->power) || HAVE(r->fan_rpm) || HAVE(r->vram_used);
+}
+
+/* ---- a real card is asked in a thread of its own: one that has to wake up first takes a second or two, and the window must not wait for it ---- */
+
+struct EYES
+{
+    HANDLE device, stop, thread;
+    FILES files;
+    CRITICAL_SECTION lock;
+    READING r;
+    BOOL seen;
+};
+
+static DWORD WINAPI look(void *p)
+{
+    EYES *e = p;
+    do
+    {
+        READING r;
+        card_read(&e->files, &r);
+        EnterCriticalSection(&e->lock);
+        e->r = r;
+        e->seen = TRUE;
+        LeaveCriticalSection(&e->lock);
+    } while (WaitForSingleObject(e->stop, 1000) == WAIT_TIMEOUT);
+    return 0;
+}
+
+static void eyes_close(CARD *c)
+{
+    EYES *e = c->eyes;
+    c->eyes = NULL;
+    if (!e)
+        return;
+    SetEvent(e->stop);
+    /* A driver that hangs keeps its thread and its room; both end with the program. */
+    if (e->thread && WaitForSingleObject(e->thread, 3000) != WAIT_OBJECT_0)
+        return;
+    if (e->thread)
+        CloseHandle(e->thread);
+    if (e->device != INVALID_HANDLE_VALUE)
+        CloseHandle(e->device);
+    CloseHandle(e->stop);
+    DeleteCriticalSection(&e->lock);
+    free(e);
+}
+
+static void eyes_open(CARD *c, int number)
+{
+    EYES *e = calloc(1, sizeof(EYES));
+    if (!e)
+        return;
+    e->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!e->stop)
+    {
+        free(e);
+        return;
+    }
+    InitializeCriticalSection(&e->lock);
+    e->device = door_open(number, GENERIC_READ);
+    e->files.read = real_read;
+    e->files.ctx = &e->device;
+    c->eyes = e;
+    if (e->device != INVALID_HANDLE_VALUE)
+        e->thread = CreateThread(NULL, 0, look, e, 0, NULL);
+    if (!e->thread)
+        eyes_close(c);
+}
+
+static void real_look(CARD *c)
+{
+    BOOL first = FALSE;
+    if (!c->eyes)
+        return;
+    EnterCriticalSection(&c->eyes->lock);
+    if (c->eyes->seen)
+    {
+        first = !c->seen;
+        c->seen = TRUE;
+        c->r = c->eyes->r;
+    }
+    LeaveCriticalSection(&c->eyes->lock);
+    if (first && !knows_something(&c->r))
+    {
+        /* This driver can't say how its card is doing. An open door may cost it memory on the card, so close it. */
+        eyes_close(c);
+        CloseHandle(c->device);
+        c->device = INVALID_HANDLE_VALUE;
+        c->files.read = no_read;
+    }
+}
+
+static void nothing_read(READING *r)
+{
+    double *v = (double *)r;
+    int i;
+    for (i = 0; i < sizeof(*r) / sizeof(double); i++)
+        v[i] = NONE;
+}
+
 static void refresh(CARD *c)
 {
-    if (!c->maker)
+    if (c->pretend)
         card_read(&c->files, &c->r);
+    else if (!c->maker)
+        real_look(c);
     else if (maker_told(c->vendor, c->bus, &c->told))
         c->r = c->told.r;
     else
     {
-        double *v = (double *)&c->r;
-        int i;
-        for (i = 0; i < sizeof(c->r) / sizeof(double); i++)
-            v[i] = NONE;
+        nothing_read(&c->r);
         c->told.count = 0;
     }
 }
@@ -104,13 +206,6 @@ static void add(CARD *c)
     CardCount++;
 }
 
-static BOOL knows_something(const FILES *f)
-{
-    READING r;
-    card_read(f, &r);
-    return HAVE(r.edge) || HAVE(r.hotspot) || HAVE(r.core) || HAVE(r.busy) || HAVE(r.power) || HAVE(r.fan_rpm) || HAVE(r.vram_used);
-}
-
 void cards_start(BOOL pretend)
 {
     static const char *const names[] = {"Pretend Radeon RX 6800", "Pretend GeForce (GTX kind)", "Pretend GeForce (RTX kind)"};
@@ -127,7 +222,8 @@ void cards_start(BOOL pretend)
         if (c->device == INVALID_HANDLE_VALUE)
             continue;
         c->files.read = real_read;
-        c->files.ctx = c;
+        c->files.ctx = &c->device;
+        nothing_read(&c->r);
         card_text(&c->files, "name", c->name, sizeof(c->name));
         c->name[strcspn(c->name, "\r\n")] = 0;
         if (door_info(c->device, &info))
@@ -141,13 +237,7 @@ void cards_start(BOOL pretend)
         if (!c->name[0])
             lstrcpyA(c->name, "Graphics card");
         card_section(c->section, &c->files, i);
-        if (!knows_something(&c->files))
-        {
-            /* This driver can't say how its card is doing. An open door may cost it memory on the card, so close it. */
-            CloseHandle(c->device);
-            c->device = INVALID_HANDLE_VALUE;
-            c->files.read = no_read;
-        }
+        eyes_open(c, i);
         add(c);
     }
     for (i = 0; i < FoundCount && CardCount < MAX_CARDS && !pretend; i++)
@@ -368,6 +458,7 @@ void cards_finish(void)
         /* What a real card runs belongs to the helper, and stays on when this window closes. */
         if (Cards[i].pretend)
             engine_finish(&Cards[i].engine);
+        eyes_close(&Cards[i]);
         if (Cards[i].device != INVALID_HANDLE_VALUE)
             CloseHandle(Cards[i].device);
     }

@@ -40,6 +40,7 @@ enum { M_TEMP, M_MEMTEMP, M_BUSY, M_POWER, M_CORE, M_MEM, M_FAN, M_VRAM, M_VOLT,
 #define HISTORY 600 /* seconds */
 #define MAX_CARDS 4
 
+typedef struct EYES EYES;
 typedef struct CARD
 {
     char name[64];
@@ -52,6 +53,8 @@ typedef struct CARD
     STORE store;
     ENGINE engine; /* a real card's is a copy of the one in the helper, see link.c */
     PRETEND p;
+    EYES *eyes;    /* a real card on an open driver: who reads it, see cards.c */
+    BOOL seen;     /* it has been read once */
     READING r;
     TOLD told; /* maker: everything else that driver says */
     WCHAR section[32];

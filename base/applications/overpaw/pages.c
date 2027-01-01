@@ -540,7 +540,7 @@ static void live(void)
     if (c)
     {
         nothing_to_see(c);
-        if (!c->maker && !HAVE(c->r.edge) && !HAVE(c->r.hotspot) && !HAVE(c->r.busy) && !HAVE(c->r.core))
+        if (!c->maker && (c->pretend || c->seen) && !HAVE(c->r.edge) && !HAVE(c->r.hotspot) && !HAVE(c->r.busy) && !HAVE(c->r.core))
             ui_note("Nothing from this card yet", "The card works, but its open driver doesn't pass its numbers on yet. When it does, they show up here by themselves.", Skin.info);
     }
     y0 = Ui.y;
