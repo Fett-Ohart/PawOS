@@ -1,5 +1,6 @@
 /* pawgrafts.exe: starts the grafted graphics drivers by itself after the desktop is up, one after the other.
  *   x86_64-w64-mingw32-gcc -O2 -s -static pawgrafts.c -o pawgrafts.exe -lsetupapi
+ *   the same with -mwindows -o pawwatch.exe
  * Lies in a folder of its own, next to grafts.ini, lxwatch.sys and one folder for each graft. Everything is written to logs\.
  * Before a graft starts, a note goes onto the disk. Whoever finds it at the next start knows which graft stopped the PC: that one stays off
  * until somebody presses T. A PC start with /NOGRAFT starts none. A maker's own driver always wins.
@@ -177,7 +178,7 @@ static void start(const GRAFT *g)
     if (w) { ControlService(w, SERVICE_CONTROL_STOP, &st); CloseServiceHandle(w); }
     CloseHandle(h);
     CloseServiceHandle(s);
-    if (last) put(at("%s", "starting.txt"), last, 0); else DeleteFileA(at("%s", "starting.txt"));
+    if (last) { char n[40]; snprintf(n, sizeof n, "%s+", last); put(at("%s", "starting.txt"), n, 0); } /* +: it runs, but for less than three minutes */ else DeleteFileA(at("%s", "starting.txt"));
     sync_drive();
 }
 static void all_well(const char *why)
@@ -199,6 +200,7 @@ static LRESULT CALLBACK watch(HWND w, UINT m, WPARAM a, LPARAM b)
         else { put(at("logs\\%s", "grafts.txt"), "   PawOS is alive\r\n", 1); sync_drive(); }
         return 0;
     }
+    if (m == WM_QUERYENDSESSION) { all_well("PawOS is shut down the normal way."); return TRUE; }
     if (m == WM_ENDSESSION && a) { all_well("PawOS is shut down the normal way."); return 0; }
     return DefWindowProcA(w, m, a, b);
 }
@@ -226,7 +228,7 @@ static void network(void)
     do { *strrchr(f.cFileName, '.') = 0; say("The network driver %s was starting when PawOS stopped last time, so it sits out this start.", f.cFileName); } while (FindNextFileA(h, &f));
     FindClose(h);
 }
-int main(void)
+int main(int c, char **v)
 {
     char t[300], id[64], who[80]; DWORD n = 0; HANDLE h; int i, what, found = 0, off = 0;
     SetConsoleTitleA("PawOS grafts");
@@ -235,6 +237,7 @@ int main(void)
     *strrchr(here, '\\') = 0;
     strcpy(slashed, here);
     for (i = 0; slashed[i]; i++) if (slashed[i] == '\\') slashed[i] = '/';
+    if (c > 1) { last = v[1]; stay(); return 0; } /* pawwatch.exe NAME */
     CreateDirectoryA(at("%s", "logs"), NULL);
     printf("\n PawOS grafts: drivers from Linux that fill the gaps\n\n");
     if (!put(at("%s", "logs\\grafts.txt"), "\r\n---- PawOS started ----\r\n", 1)) { printf(" Nothing can be written here, so nothing is started.\n"); key(" ", 15); return 1; }
@@ -245,10 +248,13 @@ int main(void)
     if (h != INVALID_HANDLE_VALUE) { ReadFile(h, t, sizeof t - 1, &n, NULL); CloseHandle(h); }
     if (h != INVALID_HANDLE_VALUE)
     {
-        for (i = 0; i < COUNT; i++) if (!strcmp(t, grafts[i].name)) put(at("off-%s.txt", grafts[i].name), "PawOS stopped while it was starting.\r\n", 0);
+        char *plus = strchr(t, '+');
+        if (plus) *plus = 0;
+        for (i = 0; i < COUNT; i++) if (!strcmp(t, grafts[i].name)) put(at("off-%s.txt", grafts[i].name), "PawOS stopped with it.\r\n", 0);
         DeleteFileA(at("%s", "starting.txt"));
         sync_drive();
-        say("PawOS stopped last time while a graft was starting or had just started: %s.", t);
+        if (plus) say("PawOS was switched off or restarted less than three minutes after the graft \"%s\" started. Maybe the picture stood still?", t);
+        else say("PawOS stopped last time while a graft was starting: %s.", t);
     }
     if (asked_for_none()) { say("PawOS was started without grafts."); key(" ", 8); return 0; }
     network();
@@ -266,8 +272,8 @@ int main(void)
         if (lstrcmpiA(t, "on")) { say("%s: switched off in grafts.ini.", g->title); off++; continue; }
         if (there(at("off-%s.txt", g->name)))
         {
-            say("%s: stays off, because PawOS stopped with it the last time.", g->title);
-            printf(" Press T within 15 seconds to try it again.\n");
+            say("%s: sits out, see above or the log. Was everything fine with it? Then press T.", g->title);
+            printf(" T starts it, you have 15 seconds.\n");
             off++;
             if (key("T", 15) != 'T') continue;
             say("%s: you said try again.", g->title);
@@ -283,8 +289,14 @@ int main(void)
     if (!found) say("No graphics chip here that the grafts know.");
     printf("\n Everything is written down in %s\\logs\n This window closes by itself.\n", here);
     if (!last) { key(" ", off ? 40 : 20); return 0; }
-    printf(" Please leave PawOS on for three minutes. Switched off before that with the power button, the last graft counts as frozen.\n");
+    printf(" Please leave PawOS on for three minutes. Otherwise the last graft may sit out the next start.\n");
     key(" ", 15);
+    {   /* PawOS ends console programs without a word, so a window program of ours goes on watching: this same file, built with -mwindows */
+        STARTUPINFOA si = { sizeof si };
+        PROCESS_INFORMATION pi;
+        snprintf(t, sizeof t, "\"%s\\pawwatch.exe\" %s", here, last);
+        if (CreateProcessA(NULL, t, NULL, NULL, FALSE, 0, NULL, here, &si, &pi)) return 0;
+    }
     FreeConsole();
     stay();
     return 0;
