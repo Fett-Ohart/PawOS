@@ -129,41 +129,44 @@ VOID DestroyFIBEs(
 
 
 UINT CountFIBs(PIP_INTERFACE IF) {
-    UINT FibCount = 0;
-    PLIST_ENTRY CurrentEntry;
-    PLIST_ENTRY NextEntry;
-    PFIB_ENTRY Current;
-
-    CurrentEntry = FIBListHead.Flink;
-    while (CurrentEntry != &FIBListHead) {
-        NextEntry = CurrentEntry->Flink;
-        Current = CONTAINING_RECORD(CurrentEntry, FIB_ENTRY, ListEntry);
-        if (Current->Router->Interface == IF)
-	    FibCount++;
-        CurrentEntry = NextEntry;
-    }
-
-    return FibCount;
+    return CopyFIBs(IF, NULL, 0);
 }
 
 
-UINT CopyFIBs( PIP_INTERFACE IF, PFIB_ENTRY Target ) {
+UINT CopyFIBs( PIP_INTERFACE IF, PIPROUTE_ENTRY Target, UINT Max )
+/*
+ * FUNCTION: Copies the routes of an interface
+ * ARGUMENTS:
+ *     IF     = Pointer to the interface
+ *     Target = Receives the routes, except for their interface index
+ *     Max    = How many fit there, no more are copied
+ * RETURNS:
+ *     How many routes the interface has now, may be more than Max
+ */
+{
     UINT FibCount = 0;
     PLIST_ENTRY CurrentEntry;
-    PLIST_ENTRY NextEntry;
     PFIB_ENTRY Current;
+    KIRQL OldIrql;
 
-    CurrentEntry = FIBListHead.Flink;
-    while (CurrentEntry != &FIBListHead) {
-        NextEntry = CurrentEntry->Flink;
-	Current = CONTAINING_RECORD(CurrentEntry, FIB_ENTRY, ListEntry);
-        if (Current->Router->Interface == IF)
+    /* Routes come and go at any time, for instance when a VPN connects */
+    TcpipAcquireSpinLock(&FIBLock, &OldIrql);
+    for (CurrentEntry = FIBListHead.Flink; CurrentEntry != &FIBListHead; CurrentEntry = CurrentEntry->Flink)
+    {
+        Current = CONTAINING_RECORD(CurrentEntry, FIB_ENTRY, ListEntry);
+        if (Current->Router->Interface != IF)
+            continue;
+        if (FibCount < Max)
         {
-	    Target[FibCount] = *Current;
-	    FibCount++;
+            RtlCopyMemory(&Target[FibCount].Dest, &Current->NetworkAddress.Address, sizeof(Target->Dest));
+            RtlCopyMemory(&Target[FibCount].Mask, &Current->Netmask.Address, sizeof(Target->Mask));
+            RtlCopyMemory(&Target[FibCount].Gw, &Current->Router->Address.Address, sizeof(Target->Gw));
+            Target[FibCount].Metric1 = Current->Metric;
+            Target[FibCount].Type = TDI_ADDRESS_TYPE_IP;
         }
-        CurrentEntry = NextEntry;
+        FibCount++;
     }
+    TcpipReleaseSpinLock(&FIBLock, OldIrql);
 
     return FibCount;
 }
