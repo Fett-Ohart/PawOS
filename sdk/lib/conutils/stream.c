@@ -141,8 +141,20 @@ ConStreamInitEx(
 
 #else
 
+    /* Initialize the stream critical section if not already done. Also without a
+     * usable handle (a program without a console): writing takes the lock anyway,
+     * and would wait for an uninitialized one forever. */
+    if (!Stream->IsInitialized)
+    {
+        InitializeCriticalSection/*AndSpinCount*/(&Stream->Lock /* , 4000 */);
+        Stream->IsInitialized = TRUE;
+    }
+
     if ((HANDLE)Handle == INVALID_HANDLE_VALUE)
+    {
+        Stream->hHandle = INVALID_HANDLE_VALUE;
         return FALSE;
+    }
 
     /*
      * As the user calls us by giving us an existing handle to attach on,
@@ -158,13 +170,6 @@ ConStreamInitEx(
         CloseHandle(Stream->hHandle);
     }
 #endif
-
-    /* Initialize the stream critical section if not already done */
-    if (!Stream->IsInitialized)
-    {
-        InitializeCriticalSection/*AndSpinCount*/(&Stream->Lock /* , 4000 */);
-        Stream->IsInitialized = TRUE;
-    }
 
     Stream->hHandle   = (HANDLE)Handle;
     Stream->IsConsole = IsConsoleHandle(Stream->hHandle);
