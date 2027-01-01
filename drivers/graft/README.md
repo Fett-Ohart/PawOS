@@ -5,6 +5,11 @@ sits a thin layer of our own code that answers every question the driver asks: "
 seconds", "here is a packet". No Linux runs underneath, and there is no virtual machine. The driver is an ordinary
 `.sys` file in the PawOS kernel and talks straight to the hardware.
 
+**The goal (Fett, December 31, 2026): the graft fills every gap.** The maker's Windows driver goes first and the graft steps back.
+Where something is still missing, the graft supplies that piece, and only if that can't be done, the whole driver. If a maker's
+driver is installed but can't start, PawOS moves that part to the graft by itself, says so in one sentence and keeps the maker's driver.
+None of this automatic part is built yet.
+
 Linux version: **7.4** (the newest stable one on December 31, 2026; `linux/VERSION` says it).
 
 First patient: `lxe100.sys`, Linux's `e100` driver for Intel PRO/100 network cards (1997 to about 2006).
@@ -13,8 +18,8 @@ ReactOS has no driver for these.
 Second patient: `lxbochs.sys`, Linux's `bochs` driver for the graphics card of QEMU and Bochs virtual machines, together
 with Linux's whole graphics core (DRM) and its memory manager (TTM). AMD's driver stands on the same two.
 
-Third, still in the waiting room: `lxamdgpu.sys`, AMD's driver. It builds whole, starts, finds no card and leaves again. It has never met
-a card. See [amd-count.md](amd-count.md).
+Third, still in the waiting room: `lxamdgpu.sys`, AMD's driver. On a pretend Vega 8 in QEMU (`tests/pretend/`) it starts, does jobs for programs, stops
+and starts again. It has never met a real card and draws nothing on the screen yet. See [amd-count.md](amd-count.md).
 
 Fourth, in the same waiting room: `lxnouveau.sys`, Linux's open driver for NVIDIA cards. See [nvidia-count.md](nvidia-count.md).
 
@@ -42,13 +47,17 @@ Fifth and sixth: `lxxe.sys` and `lxi915.sys`, Linux's two drivers for Intel grap
 | `kernel/settings.txt` | How we set Linux's own setup program | ours |
 | `tools/new-linux.py` | Moves the graft to another Linux version, and builds AMD's driver | ours |
 | `plain/plain_glue.c` | The plainest frame for a Linux driver, for trying one out: start and stop it like a service | ours |
+| `iwlwifi/`, `rtw88/`, `rtw89/`, `mt76/`, `ath9k/`, `ath10k/`, `ath11k/`, `ath12k/`, `brcmfmac/`, `brcmsmac/`, and for sticks `*u/` and `usbnet/` | Name, card list and build recipe of the Wi-Fi drivers: [WIFI-CHIPS.md](WIFI-CHIPS.md) | ours |
 | `door/door_nt.c`, `kernel/door.c` | The door for programs: `\\.\PawCard0`. NT's half and Linux's half | ours |
 | `include/graft/pawdoor.h` | How a program uses the door. MIT licence, copy it freely | ours |
 | `vgem/` | Name and build recipe of a Linux graphics driver without a card, for trying the door | ours |
 | `qxl/`, `vram/` | Linux's driver for QEMU's qxl card, and our own test driver that keeps pictures in the card's own memory | ours |
 | `virtio/` | Name and build recipe of Linux's driver for QEMU's pretend 3D card, our rehearsal for a real one | ours |
 | `edu/` | Our test driver for QEMU's practice card (`-device edu`), and `freeze.c`, which freezes the PC on purpose | ours |
+| `bt/` | NT's side of Bluetooth: the door `\\.\PawBluetooth` (manual: `include/graft/pawbt.h`), `\Device\RfComm` for programs, and `lxbtwire.sys`, a driver for an adapter on a serial port, only for tests | ours |
+| `btusb/` | Name, model list (made by `tools/make-bt-inf.py`) and build recipe of `lxbtusb.sys`, Linux's driver for USB Bluetooth adapters | ours |
 | `watch/` | The restart timer: Linux's drivers for the countdown chip on a mainboard, started and stopped by hand | recipe and `watch.c` ours |
+| `lxuvc/` | Webcams with odd habits: recipe for Linux's `uvcvideo`, and `camera_nt.c`, which puts it behind `drivers/usb/pawcam`'s door. `lxuvc.inf` is made by `tools/make-uvc-inf.py` | ours |
 | `amdgpu/`, `nouveau/`, `xe/`, `i915/` | Build recipes for AMD's driver, the open NVIDIA driver and Intel's two. Their files aren't here | ours |
 | `video/video_glue.c` | Makes a Linux graphics driver look like a normal NT one (video miniport) | ours |
 | `bochs/` | Name, card list and build recipe of the second driver | ours |

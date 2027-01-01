@@ -256,19 +256,30 @@ C_ASSERT(sizeof(DXGK_ALLOCATIONINFO) == 0x3C);
  * DXGK_INTERRUPT_TYPE
  *
  * Identifies the GPU event type carried by DXGKARGCB_NOTIFY_INTERRUPT_DATA.
- * The #define constants in dispmprt.h (DXGK_INTERRUPT_DMA_COMPLETED etc.)
- * correspond to these enum values.
  * =========================================================================
  */
 typedef enum _DXGK_INTERRUPT_TYPE
 {
-    DXGK_INTERRUPT_TYPE_DMA_COMPLETED                            = 1,
-    DXGK_INTERRUPT_TYPE_DMA_PREEMPTED                            = 2,
-    DXGK_INTERRUPT_TYPE_CRTC_VSYNC                               = 3,
-    DXGK_INTERRUPT_TYPE_DMA_FAULTED                              = 4,
-    DXGK_INTERRUPT_TYPE_DISPLAYONLY_VSYNC                        = 5,
-    DXGK_INTERRUPT_TYPE_DISPLAYONLY_PRESENT_PROGRESS             = 6,
-    DXGK_INTERRUPT_TYPE_PERIODICED_MONITORED_FENCE_SIGNALED      = 7,
+    DXGK_INTERRUPT_DMA_COMPLETED                        = 1,
+    DXGK_INTERRUPT_DMA_PREEMPTED                        = 2,
+    DXGK_INTERRUPT_CRTC_VSYNC                           = 3,
+    DXGK_INTERRUPT_DMA_FAULTED                          = 4,
+    DXGK_INTERRUPT_DISPLAYONLY_VSYNC                    = 5,
+    DXGK_INTERRUPT_DISPLAYONLY_PRESENT_PROGRESS         = 6,
+    DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY   = 7,
+    DXGK_INTERRUPT_MICACAST_CHUNK_PROCESSING_COMPLETE   = 8,
+    DXGK_INTERRUPT_DMA_PAGE_FAULTED                     = 9,
+    DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2  = 10,
+    DXGK_INTERRUPT_MONITORED_FENCE_SIGNALED             = 11,
+    DXGK_INTERRUPT_HWQUEUE_PAGE_FAULTED                 = 12,
+    DXGK_INTERRUPT_HWCONTEXTLIST_SWITCH_COMPLETED       = 13,
+    DXGK_INTERRUPT_PERIODIC_MONITORED_FENCE_SIGNALED    = 14,
+    DXGK_INTERRUPT_SCHEDULING_LOG_INTERRUPT             = 15,
+    DXGK_INTERRUPT_GPU_ENGINE_TIMEOUT                   = 16,
+    DXGK_INTERRUPT_SUSPEND_CONTEXT_COMPLETED            = 17,
+    DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY3  = 18,
+    DXGK_INTERRUPT_NATIVE_FENCE_SIGNALED                = 19,
+    DXGK_INTERRUPT_GPU_ENGINE_STATE_CHANGE              = 20,
 } DXGK_INTERRUPT_TYPE;
 
 
@@ -281,18 +292,54 @@ typedef enum _DXGK_INTERRUPT_TYPE
  */
 typedef enum _DXGK_QUERYADAPTERINFOTYPE
 {
-    DXGKQAITYPE_UMDRIVERPRIVATE             =  0,
-    DXGKQAITYPE_DRIVERCAPS                  =  1,
-    DXGKQAITYPE_QUERYSEGMENT                =  2,
-    DXGKQAITYPE_ALLOCATIONGROUP             =  3,
-    DXGKQAITYPE_QUERYSEGMENT3               =  8,   /* Win7+ */
-    DXGKQAITYPE_NUMMOTIONVECTORPRECISIONS   =  9,
-    DXGKQAITYPE_NODEMETADATA                = 12,   /* Win8+ */
-    DXGKQAITYPE_QUERYSEGMENT4               = 16,   /* WDDM2.0+ */
-    DXGKQAITYPE_PHYSICALADAPTERCOUNT        = 17,
-    DXGKQAITYPE_PHYSICALADAPTERCAPS         = 18,
-    DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION = 19,
-    DXGKQAITYPE_DISPLAYID_DESCRIPTOR       = 20,
+    DXGKQAITYPE_UMDRIVERPRIVATE                  = 0,
+    DXGKQAITYPE_DRIVERCAPS                       = 1,
+    DXGKQAITYPE_QUERYSEGMENT                     = 2,
+    DXGKQAITYPE_RESERVED                         = 3,
+    DXGKQAITYPE_QUERYSEGMENT2                    = 4,
+    DXGKQAITYPE_QUERYSEGMENT3                    = 5,
+    DXGKQAITYPE_NUMPOWERCOMPONENTS               = 6,
+    DXGKQAITYPE_POWERCOMPONENTINFO               = 7,
+    DXGKQAITYPE_PREFERREDGPUNODE                 = 8,
+    DXGKQAITYPE_POWERCOMPONENTPSTATEINFO         = 9,
+    DXGKQAITYPE_HISTORYBUFFERPRECISION           = 10,
+    DXGKQAITYPE_QUERYSEGMENT4                    = 11,
+    DXGKQAITYPE_SEGMENTMEMORYSTATE               = 12,
+    DXGKQAITYPE_GPUMMUCAPS                       = 13,
+    DXGKQAITYPE_PAGETABLELEVELDESC               = 14,
+    DXGKQAITYPE_PHYSICALADAPTERCAPS              = 15,
+    DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION     = 16,
+    DXGKQAITYPE_INTEGRATED_DISPLAY_DESCRIPTOR    = 17,
+    DXGKQAITYPE_UEFIFRAMEBUFFERRANGES            = 18,
+    DXGKQAITYPE_QUERYCOLORIMETRYOVERRIDES        = 19,
+    DXGKQAITYPE_DISPLAYID_DESCRIPTOR             = 20,
+    DXGKQAITYPE_FRAMEBUFFERSAVESIZE              = 21,
+    DXGKQAITYPE_HARDWARERESERVEDRANGES           = 22,
+    DXGKQAITYPE_INTEGRATED_DISPLAY_DESCRIPTOR2   = 23,
+    DXGKQAITYPE_NODEPERFDATA                     = 24,
+    DXGKQAITYPE_ADAPTERPERFDATA                  = 25,
+    DXGKQAITYPE_ADAPTERPERFDATA_CAPS             = 26,
+    DXGKQAITYPE_GPUVERSION                       = 27,
+    DXGKQAITYPE_DEVICE_TYPE_CAPS                 = 28,
+    DXGKQAITYPE_WDDMDEVICECAPS                   = 29,
+    DXGKQAITYPE_GPUPCAPS                         = 30,
+    DXGKQAITYPE_QUERYTARGETGAMMACAPS             = 31,
+    DXGKQAITYPE_SCANOUT_CAPS                     = 33,
+    DXGKQAITYPE_PHYSICAL_MEMORY_CAPS             = 34,
+    DXGKQAITYPE_IOMMU_CAPS                       = 35,
+    DXGKQAITYPE_HARDWARERESERVEDRANGES2          = 36,
+    DXGKQAITYPE_NATIVE_FENCE_CAPS                = 37,
+    DXGKQAITYPE_USERMODESUBMISSION_CAPS          = 38,
+    DXGKQAITYPE_DIRTYBITTRACKINGCAPS             = 39,
+    DXGKQAITYPE_DIRTYBITTRACKINGSEGMENTCAPS      = 40,
+    DXGKQAITYPE_SCATTER_RESERVE                  = 41,
+    DXGKQAITYPE_QUERYPAGINGBUFFERINFO            = 42,
+    DXGKQAITYPE_QUERYSEGMENTCOUNT                = 43,
+    DXGKQAITYPE_QUERYSEGMENT5                    = 44,
+    DXGKQAITYPE_QUERYMMUCOUNT                    = 45,
+    DXGKQAITYPE_QUERYMMUS                        = 46,
+    DXGKQAITYPE_64BITONLYCAPS                    = 47,
+    DXGKQAITYPE_PAGINGPROCESSGPUVASIZE           = 48,
 } DXGK_QUERYADAPTERINFOTYPE;
 
 
@@ -300,6 +347,20 @@ typedef enum _DXGK_QUERYADAPTERINFOTYPE
  * DXGKARG_QUERYADAPTERINFO
  * =========================================================================
  */
+typedef struct _DXGK_QUERYADAPTERINFOFLAGS
+{
+    union
+    {
+        struct
+        {
+            UINT    VirtualMachineData                      : 1;
+            UINT    SecureVirtualMachine                    : 1;
+            UINT    Reserved                                : 30;
+        };
+        UINT    Value;
+    };
+} DXGK_QUERYADAPTERINFOFLAGS;
+
 typedef struct _DXGKARG_QUERYADAPTERINFO
 {
     DXGK_QUERYADAPTERINFOTYPE   Type;
@@ -307,6 +368,10 @@ typedef struct _DXGKARG_QUERYADAPTERINFO
     UINT                        InputDataSize;
     PVOID                       pOutputData;
     UINT                        OutputDataSize;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_4)
+    DXGK_QUERYADAPTERINFOFLAGS  Flags;
+    HANDLE                      hKmdProcessHandle;
+#endif
 } DXGKARG_QUERYADAPTERINFO, *PDXGKARG_QUERYADAPTERINFO;
 
 
@@ -331,70 +396,125 @@ typedef struct _DXGK_POINTERFLAGS
 
 
 /* =========================================================================
- * DXGK_PRESENTCAPS  -  hardware present/flip capabilities
+ * DXGK_PRESENTATIONCAPS  -  hardware present/flip capabilities
  * =========================================================================
  */
-typedef struct _DXGK_PRESENTCAPS
+/*
+ * Only the first ten bits are spelled out. The documentation doesn't say how
+ * wide AlignmentShift, MaxTextureWidthShift and MaxTextureHeightShift are, so
+ * the place of everything from AlignmentShift on is unknown to us.
+ */
+typedef struct _DXGK_PRESENTATIONCAPS
 {
     union
     {
         struct
         {
-            UINT    NoScreenToScreenBlt             : 1;
-            UINT    NoOverlapScreenBlt              : 1;
-            UINT    SupportKernelModeCommandBuffer  : 1;
-            UINT    NoSameBitmapAlphaBlend          : 1;
-            UINT    NoSameBitmapStretchBlt          : 1;
-            UINT    NoSameBitmapTransparentBlt      : 1;
-            UINT    DriverSupportedPointerCursors   : 2;
-            UINT    MaxQueuedFlipOnVSync             : 3;
-            UINT    FlipOnVSyncWithNoWait            : 1;
-            UINT    Reserved                        : 20;
+            UINT    NoScreenToScreenBlt                     : 1;
+            UINT    NoOverlapScreenBlt                      : 1;
+            UINT    SupportKernelModeCommandBuffer          : 1;
+            UINT    NoSameBitmapAlphaBlend                  : 1;
+            UINT    NoSameBitmapStretchBlt                  : 1;
+            UINT    NoSameBitmapTransparentBlt              : 1;
+            UINT    NoSameBitmapOverlappedAlphaBlend        : 1;
+            UINT    NoSameBitmapOverlappedStretchBlt        : 1;
+            UINT    DriverSupportsCddDwmInterop             : 1;
+            UINT    Reserved0                               : 1;
+            UINT    NotDescribed                            : 22;
         };
         UINT    Value;
     };
-} DXGK_PRESENTCAPS, *PDXGK_PRESENTCAPS;
+} DXGK_PRESENTATIONCAPS, *PDXGK_PRESENTATIONCAPS;
 
-typedef union _DXGK_FLIPCAPS
+typedef struct _DXGK_FLIPCAPS
 {
-    struct
+    union
     {
-        UINT FlipOnVSyncMmIo : 1;
-        UINT Reserved        : 31;
+        struct
+        {
+            UINT    FlipOnVSyncWithNoWait                   : 1;
+            UINT    FlipOnVSyncMmIo                         : 1;
+            UINT    FlipInterval                            : 1;
+            UINT    FlipImmediateMmIo                       : 1;
+            UINT    FlipIndependent                         : 1;
+            UINT    DdiPresentForIFlip                      : 1;
+            UINT    FlipImmediateOnHSync                    : 1;
+            UINT    Reserved                                : 25;
+        };
+        UINT    Value;
     };
-    UINT Value;
 } DXGK_FLIPCAPS, *PDXGK_FLIPCAPS;
 
-typedef union _DXGK_SCHEDULINGCAPS
+/* HwQueuePacketCap and what follows it aren't spelled out: its width isn't documented. */
+typedef struct _DXGK_VIDSCHCAPS
 {
-    struct
+    union
     {
-        UINT MultiEngineAware : 1;
-        UINT PreemptionAware  : 1;
-        UINT Reserved         : 30;
+        struct
+        {
+            UINT    MultiEngineAware                        : 1;
+            UINT    VSyncPowerSaveAware                     : 1;
+            UINT    PreemptionAware                         : 1;
+            UINT    NoDmaPatching                           : 1;
+            UINT    CancelCommandAware                      : 1;
+            UINT    No64BitAtomics                          : 1;
+            UINT    LowIrqlPreemptCommand                   : 1;
+            UINT    NotDescribed                            : 25;
+        };
+        UINT    Value;
     };
-    UINT Value;
-} DXGK_SCHEDULINGCAPS, *PDXGK_SCHEDULINGCAPS;
+} DXGK_VIDSCHCAPS, *PDXGK_VIDSCHCAPS;
 
-typedef union _DXGK_MEMORYMANAGEMENTCAPS
+typedef struct _DXGK_VIDMMCAPS
 {
-    struct
+    union
     {
-        UINT SectionBackedPrimary : 1;
-        UINT Reserved             : 31;
+        struct
+        {
+            UINT    OutOfOrderLock                          : 1;
+            UINT    DedicatedPagingEngine                   : 1;
+            UINT    PagingEngineCanSwizzle                  : 1;
+            UINT    SectionBackedPrimary                    : 1;
+            UINT    CrossAdapterResource                    : 1;
+            UINT    VirtualAddressingSupported              : 1;
+            UINT    GpuMmuSupported                         : 1;
+            UINT    IoMmuSupported                          : 1;
+            UINT    ReplicateGdiContent                     : 1;
+            UINT    NonCpuVisiblePrimary                    : 1;
+            UINT    ParavirtualizationSupported             : 1;
+            UINT    IoMmuSecureModeSupported                : 1;
+            UINT    DisableSelfRefreshVRAMInS3              : 1;
+            UINT    IoMmuSecureModeRequired                 : 1;
+            UINT    MapAperture2Supported                   : 1;
+            UINT    CrossAdapterResourceTexture             : 1;
+            UINT    CrossAdapterResourceScanout             : 1;
+            UINT    Reserved                                : 15;
+        };
+        UINT    Value;
     };
-    UINT Value;
-} DXGK_MEMORYMANAGEMENTCAPS, *PDXGK_MEMORYMANAGEMENTCAPS;
+    UINT        PagingNode;
+} DXGK_VIDMMCAPS, *PDXGK_VIDMMCAPS;
 
-typedef union _DXGK_GPUENGINETOPOLOGY
+#define DXGK_MAX_ASYMETRICAL_PROCESSING_NODES   64
+
+typedef struct _DXGK_GPUENGINETOPOLOGY
 {
-    struct
-    {
-        UINT NbAsymetricProcessingNodes : 8;
-        UINT Reserved                   : 24;
-    };
-    UINT Value;
+    UINT    NbAsymetricProcessingNodes;
+    UINT    Reserved[DXGK_MAX_ASYMETRICAL_PROCESSING_NODES];
 } DXGK_GPUENGINETOPOLOGY, *PDXGK_GPUENGINETOPOLOGY;
+
+typedef struct _DXGK_GAMMARAMPCAPS
+{
+    union
+    {
+        struct
+        {
+            UINT    Gamma_Rgb256x3x16                       : 1;
+            UINT    Reserved                                : 31;
+        };
+        UINT    Value;
+    };
+} DXGK_GAMMARAMPCAPS, *PDXGK_GAMMARAMPCAPS;
 
 
 /* =========================================================================
@@ -404,34 +524,84 @@ typedef union _DXGK_GPUENGINETOPOLOGY
  * DxgkDdiQueryAdapterInfo(DXGKQAITYPE_DRIVERCAPS).
  * =========================================================================
  */
+/*
+ * Members and their order: Microsoft's documentation of DXGK_DRIVERCAPS.
+ * Watched on 64-bit with Red Hat's open viogpudo: it writes WDDMVersion at
+ * 0x150, which the documented members before it add up to, and SupportNonVGA
+ * and SupportSmoothRotation (its source sets both) as two bytes at 0x218. The
+ * documentation gives no size for Reserved and Reserved1; together they fill
+ * the space that leaves.
+ */
 typedef struct _DXGK_DRIVERCAPS
 {
-    PHYSICAL_ADDRESS        HighestAcceptableAddress;
-    UINT                    MaxPointerWidth;
-    UINT                    MaxPointerHeight;
-    DXGK_POINTERFLAGS       PointerCaps;
-    UINT                    MaxAllocationListSlotId;
-    SIZE_T                  ApertureSegmentCommitLimit;
-    UINT                    MaxInterruptPriority;
-    UINT                    InterruptMessageNumber;
-    DXGK_FLIPCAPS           FlipCaps;
-    UINT                    MaxQueuedFlipOnVSync;
-    DXGK_PRESENTCAPS        PresentationCaps;
-    UINT                    MaxOverlays;
-    UINT                    GammaRampCaps;
-    DXGK_SCHEDULINGCAPS     SchedulingCaps;
-    DXGK_MEMORYMANAGEMENTCAPS MemoryManagementCaps;
-    DXGK_GPUENGINETOPOLOGY  GpuEngineTopology;
+    PHYSICAL_ADDRESS            HighestAcceptableAddress;
+    UINT                        MaxAllocationListSlotId;
+    SIZE_T                      ApertureSegmentCommitLimit;
+    UINT                        MaxPointerWidth;
+    UINT                        MaxPointerHeight;
+    DXGK_POINTERFLAGS           PointerCaps;
+    UINT                        InterruptMessageNumber;
+    UINT                        NumberOfSwizzlingRanges;
+    UINT                        MaxOverlays;
+    union
+    {
+        DXGK_GAMMARAMPCAPS      GammaRampCaps;
+        UINT                    ColorTransformCaps;
+    };
+    DXGK_PRESENTATIONCAPS       PresentationCaps;
+    UINT                        MaxQueuedFlipOnVSync;
+    DXGK_FLIPCAPS               FlipCaps;
+    DXGK_VIDSCHCAPS             SchedulingCaps;
+    DXGK_VIDMMCAPS              MemoryManagementCaps;
+    DXGK_GPUENGINETOPOLOGY      GpuEngineTopology;
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN7)
-    UINT                    WDDMVersion;
-    UINT                    PreemptionCaps;
-    UINT                    SupportNonVGA;
-    UINT                    SupportSmoothRotation;
-    UINT                    SupportPerEngineTDR;
-    UINT                    SupportDirectFlip;
-    UINT                    SupportMultiPlaneOverlay;
+    UINT                        WDDMVersion;            /* DXGKDDI_WDDMv... */
+#endif
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
+    UINT                        Reserved[47];
+    D3DKMDT_PREEMPTION_CAPS     PreemptionCaps;
+    BOOLEAN                     SupportNonVGA;
+    BOOLEAN                     SupportSmoothRotation;
+    BOOLEAN                     SupportPerEngineTDR;
+    BOOLEAN                     SupportDirectFlip;
+    BOOLEAN                     SupportMultiPlaneOverlay;
+    BOOLEAN                     SupportRuntimePowerManagement;
+    BOOLEAN                     SupportSurpriseRemovalInHibernation;
+    BOOLEAN                     HybridDiscrete;
+    UINT                        MaxOverlayPlanes;
+    /* From here on nothing has been watched yet, only the order is documented. */
+    BOOLEAN                     HybridIntegrated;
+    ULONGLONG                   InternalGpuVirtualAddressRangeStart;
+    ULONGLONG                   InternalGpuVirtualAddressRangeEnd;
+    BOOLEAN                     SupportSurpriseRemoval;
+    BOOLEAN                     SupportMultiPlaneOverlayImmediateFlip;
+    BOOLEAN                     CursorScaledWithMultiPlaneOverlayPlane0;
+    BOOLEAN                     HybridAcpiChainingRequired;
+    UINT                        MaxQueuedMultiPlaneOverlayFlipVSync;
+    union
+    {
+        struct
+        {
+            UINT                SupportContextlessPresent       : 1;
+            UINT                Detachable                      : 1;
+            UINT                VirtualGpuOnly                  : 1;
+            UINT                ComputeOnly                     : 1;
+            UINT                IndependentVidPnVSyncControl    : 1;
+            UINT                NoHybridDiscreteDListDllSupport : 1;
+            UINT                DisplayableSupport              : 1;
+            UINT                Reserved                        : 25;
+        };
+        UINT                    Value;
+    } MiscCaps;
+    UINT                        MaxHwQueuedFlips;
+    UINT                        HwQueuedFlipCaps;
 #endif
 } DXGK_DRIVERCAPS, *PDXGK_DRIVERCAPS;
+
+#if defined(_WIN64) && (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
+C_ASSERT(FIELD_OFFSET(DXGK_DRIVERCAPS, WDDMVersion) == 0x150);
+C_ASSERT(FIELD_OFFSET(DXGK_DRIVERCAPS, SupportNonVGA) == 0x218);
+#endif
 
 
 /* =========================================================================
@@ -444,22 +614,29 @@ typedef struct _DXGK_SEGMENTFLAGS
     {
         struct
         {
-            UINT    Aperture                            : 1;
-            UINT    Agp                                 : 1;
-            UINT    CpuVisible                          : 1;
-            UINT    UseBanking                          : 1;
-            UINT    CacheCoherent                       : 1;
-            UINT    PitchAlignment                      : 1;
-            UINT    PopulatedFromSystemMemory           : 1;
-#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN7)
-            UINT    PreservedDuringStandby              : 1;
-            UINT    PreservedDuringHibernate            : 1;
-            UINT    PartiallyPreservedDuringHibernate   : 1;
-            UINT    DirectFlip                          : 1;
-            UINT    Reserved                            : 21;
-#else
-            UINT    Reserved                            : 25;
-#endif
+            UINT    Aperture                                : 1;
+            UINT    Agp                                     : 1;
+            UINT    CpuVisible                              : 1;
+            UINT    UseBanking                              : 1;
+            UINT    CacheCoherent                           : 1;
+            UINT    PitchAlignment                          : 1;
+            UINT    PopulatedFromSystemMemory               : 1;
+            UINT    PreservedDuringStandby                  : 1;
+            UINT    PreservedDuringHibernate                : 1;
+            UINT    PartiallyPreservedDuringHibernate       : 1;
+            UINT    DirectFlip                              : 1;
+            UINT    Use64KBPages                            : 1;
+            UINT    ReservedSysMem                          : 1;
+            UINT    SupportsCpuHostAperture                 : 1;
+            UINT    SupportsCachedCpuHostAperture           : 1;
+            UINT    ApplicationTarget                       : 1;
+            UINT    VprSupported                            : 1;
+            UINT    VprPreservedDuringStandby               : 1;
+            UINT    EncryptedPagingSupported                : 1;
+            UINT    LocalBudgetGroup                        : 1;
+            UINT    NonLocalBudgetGroup                     : 1;
+            UINT    PopulatedByReservedDDRByFirmware        : 1;
+            UINT    Reserved                                : 10;
         };
         UINT    Value;
     };
@@ -484,7 +661,45 @@ typedef struct _DXGK_SEGMENTDESCRIPTOR
     DXGK_SEGMENTFLAGS   Flags;
 } DXGK_SEGMENTDESCRIPTOR, *PDXGK_SEGMENTDESCRIPTOR;
 
-typedef DXGK_SEGMENTDESCRIPTOR DXGK_SEGMENTDESCRIPTOR3, *PDXGK_SEGMENTDESCRIPTOR3;
+typedef struct _DXGK_SEGMENTDESCRIPTOR3
+{
+    DXGK_SEGMENTFLAGS   Flags;
+    PHYSICAL_ADDRESS    BaseAddress;
+    PHYSICAL_ADDRESS    CpuTranslatedAddress;
+    SIZE_T              Size;
+    UINT                NbOfBanks;
+    SIZE_T             *pBankRangeTable;
+    SIZE_T              CommitLimit;
+    SIZE_T              SystemMemoryEndAddress;
+    SIZE_T              Reserved;               /* documented without a type */
+} DXGK_SEGMENTDESCRIPTOR3, *PDXGK_SEGMENTDESCRIPTOR3;
+
+typedef struct _DXGK_CPUHOSTAPERTURE
+{
+    PHYSICAL_ADDRESS    PhysicalAddress;
+    UINT                SizeInPages;
+} DXGK_CPUHOSTAPERTURE, *PDXGK_CPUHOSTAPERTURE;
+
+typedef struct _DXGK_SEGMENTDESCRIPTOR4
+{
+    DXGK_SEGMENTFLAGS           Flags;
+    PHYSICAL_ADDRESS            BaseAddress;
+    SIZE_T                      Size;
+    SIZE_T                      CommitLimit;
+    SIZE_T                      SystemMemoryEndAddress;
+    union
+    {
+        PHYSICAL_ADDRESS        CpuTranslatedAddress;
+        DXGK_CPUHOSTAPERTURE    CpuHostAperture;
+    };
+    UINT                        NumInvalidMemoryRanges;
+    SIZE_T                      VprRangeStartOffset;
+    SIZE_T                      VprRangeSize;
+    UINT                        VprAlignment;
+    UINT                        NumVprSupported;
+    UINT                        VprReserveSize;
+    UINT                        NumUEFIFrameBufferRanges;
+} DXGK_SEGMENTDESCRIPTOR4, *PDXGK_SEGMENTDESCRIPTOR4;
 
 
 /* =========================================================================
@@ -495,6 +710,18 @@ typedef DXGK_SEGMENTDESCRIPTOR DXGK_SEGMENTDESCRIPTOR3, *PDXGK_SEGMENTDESCRIPTOR
  * On second call dxgkrnl provides the filled-in array.
  * =========================================================================
  */
+typedef struct _DXGK_QUERYSEGMENTIN
+{
+    PHYSICAL_ADDRESS    AgpApertureBase;
+    LARGE_INTEGER       AgpApertureSize;
+    DXGK_SEGMENTFLAGS   AgpFlags;
+} DXGK_QUERYSEGMENTIN, *PDXGK_QUERYSEGMENTIN;
+
+typedef struct _DXGK_QUERYSEGMENTIN4
+{
+    UINT                PhysicalAdapterIndex;
+} DXGK_QUERYSEGMENTIN4, *PDXGK_QUERYSEGMENTIN4;
+
 typedef struct _DXGK_QUERYSEGMENTOUT
 {
     UINT                        NbSegment;
@@ -504,53 +731,28 @@ typedef struct _DXGK_QUERYSEGMENTOUT
     UINT                        PagingBufferPrivateDataSize;
 } DXGK_QUERYSEGMENTOUT, *PDXGK_QUERYSEGMENTOUT;
 
-typedef DXGK_QUERYSEGMENTOUT DXGK_QUERYSEGMENTOUT3, *PDXGK_QUERYSEGMENTOUT3;
-
-
-/* =========================================================================
- * DXGK_NODETYPE  /  DXGK_NODEMETADATA
- *
- * Returned by DxgkDdiQueryAdapterInfo(DXGKQAITYPE_NODEMETADATA).
- * =========================================================================
- */
-typedef enum _DXGK_NODETYPE
+typedef struct _DXGK_QUERYSEGMENTOUT3
 {
-    DXGK_NODE_TYPE_NONE              = 0,
-    DXGK_NODE_TYPE_3D                = 1,
-    DXGK_NODE_TYPE_VIDEO_DECODE      = 2,
-    DXGK_NODE_TYPE_VIDEO_ENCODE      = 3,
-    DXGK_NODE_TYPE_VIDEO_PROCESSING  = 4,
-    DXGK_NODE_TYPE_DISPLAY           = 5,
-    DXGK_NODE_TYPE_SCAN_OUT          = 6,
-    DXGK_NODE_TYPE_COPY              = 7,
-    DXGK_NODE_TYPE_OVERLAY           = 8,
-    DXGK_NODE_TYPE_CRYPTO            = 9,
-    DXGK_NODE_TYPE_MAX,
-} DXGK_NODETYPE;
+    UINT                        NbSegment;
+    DXGK_SEGMENTDESCRIPTOR3    *pSegmentDescriptor;
+    UINT                        PagingBufferSegmentId;
+    SIZE_T                      PagingBufferSize;
+    UINT                        PagingBufferPrivateDataSize;
+} DXGK_QUERYSEGMENTOUT3, *PDXGK_QUERYSEGMENTOUT3;
 
-/* DXGK_NODEMETADATA is also defined in d3dkmdt.h; guard against redefinition. */
-#ifndef _DXGK_NODEMETADATA_DEFINED
-#define _DXGK_NODEMETADATA_DEFINED
-typedef union _DXGK_NODEMETADATA_FLAGS
+typedef struct _DXGK_QUERYSEGMENTOUT4
 {
-    struct
-    {
-        UINT ContextSchedulingSupported : 1;
-        UINT Reserved                   : 31;
-    };
-    UINT Value;
-} DXGK_NODEMETADATA_FLAGS, *PDXGK_NODEMETADATA_FLAGS;
+    UINT                        NbSegment;
+    BYTE                       *pSegmentDescriptor;     /* step by SegmentDescriptorStride */
+    UINT                        PagingBufferSegmentId;
+    SIZE_T                      PagingBufferSize;
+    UINT                        PagingBufferPrivateDataSize;
+    SIZE_T                      SegmentDescriptorStride;
+} DXGK_QUERYSEGMENTOUT4, *PDXGK_QUERYSEGMENTOUT4;
 
-typedef struct _DXGK_NODEMETADATA
-{
-    DXGK_NODETYPE   EngineType;
-    WCHAR           FriendlyName[64];
-    DXGK_NODEMETADATA_FLAGS Flags;
-    BOOLEAN         GpuMmuSupported;
-    BOOLEAN         IoMmuSupported;
-} DXGK_NODEMETADATA, *PDXGK_NODEMETADATA;
 
-typedef DXGK_NODEMETADATA DXGKARG_GETNODEMETADATA;
+/* DXGK_NODEMETADATA and DXGK_ENGINE_TYPE are in d3dkmdt.h. */
+#ifdef _DXGK_NODEMETADATA_DEFINED
 typedef DXGKARG_GETNODEMETADATA *PDXGKARG_GETNODEMETADATA;
 #endif
 
@@ -565,20 +767,47 @@ typedef struct _DXGK_CREATEDEVICEFLAGS
     {
         struct
         {
-            UINT    LegacyMode           : 1;
-            UINT    RequestVSync         : 1;
-            UINT    DisableGpuTimeout    : 1;
-            UINT    Reserved             : 29;
+            UINT    SystemDevice                            : 1;
+            UINT    GdiDevice                               : 1;
+            UINT    Reserved                                : 29;
+            UINT    DXGK_DEVICE_RESERVED0                   : 1;
         };
         UINT    Value;
     };
 } DXGK_CREATEDEVICEFLAGS;
 
+typedef struct _DXGK_DEVICEINFOFLAGS
+{
+    union
+    {
+        struct
+        {
+            UINT    GuaranteedDmaBufferContract             : 1;
+            UINT    Reserved                                : 31;
+        };
+        UINT    Value;
+    };
+} DXGK_DEVICEINFOFLAGS;
+
+typedef struct _DXGK_DEVICEINFO
+{
+    UINT                    DmaBufferSize;
+    UINT                    DmaBufferSegmentSet;
+    UINT                    DmaBufferPrivateDataSize;
+    UINT                    AllocationListSize;
+    UINT                    PatchLocationListSize;
+    DXGK_DEVICEINFOFLAGS    Flags;
+} DXGK_DEVICEINFO, *PDXGK_DEVICEINFO;
+
 typedef struct _DXGKARG_CREATEDEVICE
 {
-    HANDLE                  hDevice;    /* in/out: dxgkrnl handle; miniport private context */
+    HANDLE                  hDevice;        /* in: ours, out: the miniport's */
     DXGK_CREATEDEVICEFLAGS  Flags;
-    PVOID                   pInfo;      /* out: optional miniport init info                  */
+    DXGK_DEVICEINFO        *pInfo;          /* the miniport fills it in */
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
+    ULONG                   Pasid;
+    HANDLE                  hKmdProcess;
+#endif
 } DXGKARG_CREATEDEVICE, *PDXGKARG_CREATEDEVICE;
 
 
@@ -591,8 +820,7 @@ typedef union _DXGK_CREATEALLOCATIONFLAGS
     struct
     {
         UINT Resource     : 1;
-        UINT Shared       : 1;
-        UINT Reserved     : 30;
+        UINT Reserved     : 31;
     };
     UINT Value;
 } DXGK_CREATEALLOCATIONFLAGS, *PDXGK_CREATEALLOCATIONFLAGS;
@@ -619,15 +847,9 @@ typedef union _DXGK_DESTROYALLOCATIONFLAGS
 
 typedef struct _DXGKARG_DESTROYALLOCATION
 {
-    UINT            NumAllocations;
-    union
-    {
-        CONST HANDLE *phAllocation;
-        CONST HANDLE *pAllocationList;
-    };
-    PVOID           pPrivateDriverData;
-    UINT            PrivateDriverDataSize;
-    HANDLE          hResource;
+    UINT                        NumAllocations;
+    CONST HANDLE               *pAllocationList;
+    HANDLE                      hResource;
     DXGK_DESTROYALLOCATIONFLAGS Flags;
 } DXGKARG_DESTROYALLOCATION, *PDXGKARG_DESTROYALLOCATION;
 
@@ -644,11 +866,11 @@ typedef struct _DXGKARG_DESCRIBEALLOCATION
     D3DDDIFORMAT                Format;
     D3DDDI_MULTISAMPLINGMETHOD  MultisampleMethod;
     D3DDDI_RATIONAL             RefreshRate;
-    union
-    {
-        UINT                    PrivateFormatAttribute;
-        UINT                    PrivateDriverFormatAttribute;
-    };
+    UINT                        PrivateDriverFormatAttribute;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
+    UINT                        Flags;
+    D3DDDI_ROTATION             Rotation;
+#endif
 } DXGKARG_DESCRIBEALLOCATION, *PDXGKARG_DESCRIBEALLOCATION;
 
 
@@ -656,54 +878,25 @@ typedef struct _DXGKARG_DESCRIBEALLOCATION
  * DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA
  * =========================================================================
  */
-typedef enum _DXGK_STANDARDALLOCATIONTYPE
-{
-    DXGK_STDALLOCATION_SHAREDPRIMARYSURFACE = 1,
-    DXGK_STDALLOCATION_SHADOWSURFACE        = 2,
-    DXGK_STDALLOCATION_STAGINGSURFACE       = 3,
-    DXGK_STDALLOCATION_GDISURFACE           = 7,
-} DXGK_STANDARDALLOCATIONTYPE;
-
-typedef struct _DXGK_SHAREDPRIMARYSURFACEDATA
-{
-    UINT                            Width;
-    UINT                            Height;
-    D3DDDIFORMAT                    Format;
-    D3DDDI_RATIONAL                 RefreshRate;
-    D3DDDI_VIDEO_PRESENT_SOURCE_ID  VidPnSourceId;
-} DXGK_SHAREDPRIMARYSURFACEDATA, *PDXGK_SHAREDPRIMARYSURFACEDATA;
-
-typedef struct _DXGK_SHADOWSURFACEDATA
-{
-    UINT            Width;
-    UINT            Height;
-    D3DDDIFORMAT    Format;
-    UINT            Pitch;                          /* out */
-    UINT            PrivateDriverFormatAttribute;   /* out */
-} DXGK_SHADOWSURFACEDATA, *PDXGK_SHADOWSURFACEDATA;
-
-typedef struct _DXGK_STAGINGSURFACEDATA
-{
-    UINT    Width;
-    UINT    Height;
-    UINT    Pitch;  /* out */
-} DXGK_STAGINGSURFACEDATA, *PDXGK_STAGINGSURFACEDATA;
+/* The types and what goes with each are in d3dkmdt.h (D3DKMDT_...). */
 
 typedef struct _DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA
 {
-    DXGK_STANDARDALLOCATIONTYPE    StandardAllocationType;
-    PVOID                           pAllocationPrivateDriverData;
-    UINT                            AllocationPrivateDriverDataSize;
-    PVOID                           pResourcePrivateDriverData;
-    UINT                            ResourcePrivateDriverDataSize;
+    D3DKMDT_STANDARDALLOCATION_TYPE     StandardAllocationType;
     union
     {
-        PVOID                           pStandardAllocationDriverData;
-        D3DKMDT_SHAREDPRIMARYSURFACEDATA *pCreateSharedPrimarySurfaceData;
-        D3DKMDT_SHADOWSURFACEDATA       *pCreateShadowSurfaceData;
-        D3DKMDT_STAGINGSURFACEDATA      *pCreateStagingSurfaceData;
+        D3DKMDT_SHAREDPRIMARYSURFACEDATA   *pCreateSharedPrimarySurfaceData;
+        D3DKMDT_SHADOWSURFACEDATA          *pCreateShadowSurfaceData;
+        D3DKMDT_STAGINGSURFACEDATA         *pCreateStagingSurfaceData;
+        D3DKMDT_GDISURFACEDATA             *pCreateGdiSurfaceData;
+        PVOID                               pCreateVirtualGpuSurfaceData;
+        PVOID                               pCreateFenceStorageData;
     };
-    UINT                            StandardAllocationDriverDataSize;
+    PVOID                               pAllocationPrivateDriverData;
+    UINT                                AllocationPrivateDriverDataSize;
+    PVOID                               pResourcePrivateDriverData;
+    UINT                                ResourcePrivateDriverDataSize;
+    UINT                                PhysicalAdapterIndex;
 } DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA, *PDXGKARG_GETSTANDARDALLOCATIONDRIVERDATA;
 
 
@@ -719,24 +912,38 @@ typedef struct _DXGK_OPENALLOCATIONINFO
     HANDLE      hDeviceSpecificAllocation;  /* out */
 } DXGK_OPENALLOCATIONINFO, *PDXGK_OPENALLOCATIONINFO;
 
+typedef struct _DXGK_OPENALLOCATIONFLAGS
+{
+    union
+    {
+        struct
+        {
+            UINT    Create                                  : 1;
+            UINT    ReadOnly                                : 1;
+            UINT    Reserved                                : 30;
+        };
+        UINT    Value;
+    };
+} DXGK_OPENALLOCATIONFLAGS;
+
 typedef struct _DXGKARG_OPENALLOCATION
 {
     UINT                        NumAllocations;
     DXGK_OPENALLOCATIONINFO    *pOpenAllocation;
-    CONST VOID                 *pPrivateDriverData;
-    UINT                        PrivateDriverDataSize;
-    HANDLE                      hResource;
-    BOOLEAN                     ReadOnly;
+    PVOID                       pPrivateDriverData;
+    UINT                        PrivateDriverSize;
+    DXGK_OPENALLOCATIONFLAGS    Flags;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
+    UINT                        SubresourceIndex;
+    SIZE_T                      SubresourceOffset;      /* out */
+    UINT                        Pitch;                  /* out */
+#endif
 } DXGKARG_OPENALLOCATION, *PDXGKARG_OPENALLOCATION;
 
 typedef struct _DXGKARG_CLOSEALLOCATION
 {
     UINT            NumAllocations;
-    union
-    {
-        CONST HANDLE *phAllocation;
-        CONST HANDLE *pOpenHandleList;
-    };
+    CONST HANDLE   *pOpenHandleList;
 } DXGKARG_CLOSEALLOCATION, *PDXGKARG_CLOSEALLOCATION;
 
 
@@ -744,211 +951,6 @@ typedef struct _DXGKARG_CLOSEALLOCATION
  * DXGKARG_PATCH
  * =========================================================================
  */
-typedef struct _DXGKARG_PATCH
-{
-    HANDLE                              hDevice;
-    HANDLE                              hDmaBuffer;
-    PVOID                               pDmaBuffer;
-    UINT                                DmaBufferSize;
-    PVOID                               pDmaBufferPrivateData;
-    UINT                                DmaBufferPrivateDataSize;
-    CONST D3DDDI_ALLOCATIONLIST        *pAllocationList;
-    UINT                                AllocationListSize;
-    CONST D3DDDI_PATCHLOCATIONLIST     *pPatchLocationList;
-    UINT                                PatchLocationListSize;
-    UINT                                PatchLocationListSubmissionStart;
-    UINT                                PatchLocationListSubmissionLength;
-    UINT                                SubmissionFenceId;
-    UINT                                Flags;
-} DXGKARG_PATCH, *PDXGKARG_PATCH;
-
-
-/* =========================================================================
- * DXGKARG_SUBMITCOMMAND
- * =========================================================================
- */
-typedef struct _DXGKARG_SUBMITCOMMAND
-{
-    PVOID                               pDmaBuffer;
-    UINT                                DmaBufferSize;
-    PVOID                               pDmaBufferPrivateData;
-    UINT                                DmaBufferPrivateDataSize;
-    UINT                                DmaBufferSubmissionStartOffset;
-    UINT                                DmaBufferSubmissionEndOffset;
-    CONST D3DDDI_ALLOCATIONLIST        *pAllocationList;
-    UINT                                AllocationListSize;
-    UINT                                SubmissionFenceId;
-    UINT                                VidPnSourceId;
-    UINT                                NodeOrdinal;
-    UINT                                EngineOrdinal;
-    HANDLE                              hContext;
-    UINT                                Flags;
-} DXGKARG_SUBMITCOMMAND, *PDXGKARG_SUBMITCOMMAND;
-
-typedef struct _DXGK_SUBMITCOMMANDFLAGS
-{
-    union
-    {
-        struct
-        {
-            UINT Paging               : 1;
-            UINT Present              : 1;
-            UINT RedirectedPresent    : 1;
-            UINT NullRendering        : 1;
-            UINT Flip                 : 1;
-            UINT FlipWithNoWait       : 1;
-            UINT ContextSwitch        : 1;
-            UINT Resubmission         : 1;
-            UINT VirtualMachineData   : 1;
-#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
-            UINT Reserved             : 23;
-#else
-            UINT Reserved             : 23;
-#endif
-        };
-        UINT Value;
-    };
-} DXGK_SUBMITCOMMANDFLAGS, *PDXGK_SUBMITCOMMANDFLAGS;
-
-
-/* =========================================================================
- * DXGKARG_PREEMPTCOMMAND
- * =========================================================================
- */
-typedef struct _DXGKARG_PREEMPTCOMMAND
-{
-    UINT    PreemptionFenceId;
-    UINT    NodeOrdinal;
-    UINT    EngineOrdinal;
-    UINT    Flags;
-} DXGKARG_PREEMPTCOMMAND, *PDXGKARG_PREEMPTCOMMAND;
-
-typedef struct _DXGKARG_CANCELCOMMAND
-{
-    UINT    SubmissionFenceId;
-    UINT    NodeOrdinal;
-    UINT    EngineOrdinal;
-} DXGKARG_CANCELCOMMAND, *PDXGKARG_CANCELCOMMAND;
-
-
-/* =========================================================================
- * DXGKARG_BUILDPAGINGBUFFER
- * =========================================================================
- */
-typedef enum _DXGK_BUILDPAGINGBUFFER_OPERATION
-{
-    DXGK_OPERATION_TRANSFER                 = 0,
-    DXGK_OPERATION_FILL                     = 1,
-    DXGK_OPERATION_DISCARD_CONTENT         = 2,
-    DXGK_OPERATION_READ_PHYSICAL            = 3,
-    DXGK_OPERATION_WRITE_PHYSICAL           = 4,
-    DXGK_OPERATION_MAP_APERTURE             = 5,
-    DXGK_OPERATION_UNMAP_APERTURE           = 6,
-    DXGK_OPERATION_SPECIAL_LOCK_TRANSFER    = 7,
-    DXGK_OPERATION_VIRTUAL_TRANSFER         = 9,
-    DXGK_OPERATION_VIRTUAL_FILL             = 10,
-    DXGK_OPERATION_NOTIFY_RESIDENCY         = 11,
-} DXGK_BUILDPAGINGBUFFER_OPERATION;
-
-#ifndef DXGK_OPERATION_MAP_APERTURE_SEGMENT
-#define DXGK_OPERATION_MAP_APERTURE_SEGMENT DXGK_OPERATION_MAP_APERTURE
-#endif
-
-#ifndef DXGK_OPERATION_UNMAP_APERTURE_SEGMENT
-#define DXGK_OPERATION_UNMAP_APERTURE_SEGMENT DXGK_OPERATION_UNMAP_APERTURE
-#endif
-
-typedef struct _DXGK_BUILDPAGINGBUFFER_TRANSFER
-{
-    struct
-    {
-        HANDLE          hAllocation;
-        UINT            SegmentId;
-        union
-        {
-            LARGE_INTEGER   SegmentAddress;
-            MDL            *pMdl;
-        };
-    } Source;
-    struct
-    {
-        HANDLE          hAllocation;
-        UINT            SegmentId;
-        union
-        {
-            LARGE_INTEGER   SegmentAddress;
-            MDL            *pMdl;
-        };
-    } Destination;
-    struct
-    {
-        UINT    Swizzling                : 1;
-        UINT    SpecialLockedTmpSysMem  : 1;
-        UINT    Reserved                : 30;
-    } Flags;
-    SIZE_T          TransferSize;
-    UINT            MultipassOffset;
-} DXGK_BUILDPAGINGBUFFER_TRANSFER;
-
-typedef struct _DXGK_BUILDPAGINGBUFFER_FILL
-{
-    HANDLE          hAllocation;
-    UINT            SegmentId;
-    LARGE_INTEGER   SegmentAddress;
-    SIZE_T          FillSize;
-    UINT            FillPattern;
-    UINT            MultipassOffset;
-} DXGK_BUILDPAGINGBUFFER_FILL;
-
-typedef struct _DXGK_BUILDPAGINGBUFFER_DISCARD_CONTENT
-{
-    HANDLE          hAllocation;
-    UINT            SegmentId;
-    LARGE_INTEGER   SegmentAddress;
-} DXGK_BUILDPAGINGBUFFER_DISCARD_CONTENT;
-
-typedef struct _DXGK_BUILDPAGINGBUFFER_MAP_APERTURE
-{
-    HANDLE          hAllocation;
-    UINT            SegmentId;
-    SIZE_T          OffsetInPages;
-    SIZE_T          NumberOfPages;
-    MDL            *pMdl;
-    SIZE_T          MdlOffset;
-    UINT            Flags;
-} DXGK_BUILDPAGINGBUFFER_MAP_APERTURE;
-
-typedef struct _DXGK_BUILDPAGINGBUFFER_UNMAP_APERTURE
-{
-    HANDLE          hAllocation;
-    UINT            SegmentId;
-    SIZE_T          OffsetInPages;
-    SIZE_T          NumberOfPages;
-    UINT            Flags;
-} DXGK_BUILDPAGINGBUFFER_UNMAP_APERTURE;
-
-typedef struct _DXGKARG_BUILDPAGINGBUFFER
-{
-    PVOID                                   pDmaBuffer;
-    UINT                                    DmaSize;
-    PVOID                                   pDmaBufferPrivateData;
-    UINT                                    DmaBufferPrivateDataSize;
-    UINT                                    DmaBufferPrivateDataCurrentOffset;
-    DXGK_BUILDPAGINGBUFFER_OPERATION        Operation;
-    UINT                                    MultipassOffset;
-    union
-    {
-        DXGK_BUILDPAGINGBUFFER_TRANSFER         Transfer;
-        DXGK_BUILDPAGINGBUFFER_FILL             Fill;
-        DXGK_BUILDPAGINGBUFFER_DISCARD_CONTENT  DiscardContent;
-        DXGK_BUILDPAGINGBUFFER_MAP_APERTURE     MapAperture;
-        DXGK_BUILDPAGINGBUFFER_MAP_APERTURE     MapApertureSegment;
-        DXGK_BUILDPAGINGBUFFER_UNMAP_APERTURE   UnmapAperture;
-        DXGK_BUILDPAGINGBUFFER_UNMAP_APERTURE   UnmapApertureSegment;
-        BYTE                                    Reserved[0x40];
-    };
-} DXGKARG_BUILDPAGINGBUFFER, *PDXGKARG_BUILDPAGINGBUFFER;
-
 typedef struct _DXGK_ALLOCATIONLIST
 {
     HANDLE hDeviceSpecificAllocation;
@@ -972,6 +974,342 @@ typedef struct _DXGK_ALLOCATIONLIST
     PHYSICAL_ADDRESS            PhysicalAddress;
 #endif
 } DXGK_ALLOCATIONLIST, *PDXGK_ALLOCATIONLIST;
+
+typedef struct _DXGK_PATCHFLAGS
+{
+    union
+    {
+        struct
+        {
+            UINT    Paging                                  : 1;
+            UINT    Present                                 : 1;
+            UINT    RedirectedPresent                       : 1;
+            UINT    NullRendering                           : 1;
+            UINT    Reserved                                : 28;
+        };
+        UINT    Value;
+    };
+} DXGK_PATCHFLAGS, *PDXGK_PATCHFLAGS;
+
+typedef struct _DXGKARG_PATCH
+{
+    union
+    {
+        HANDLE                          hDevice;
+        HANDLE                          hContext;
+    };
+    UINT                                DmaBufferSegmentId;
+    PHYSICAL_ADDRESS                    DmaBufferPhysicalAddress;
+    VOID                               *pDmaBuffer;
+    UINT                                DmaBufferSize;
+    UINT                                DmaBufferSubmissionStartOffset;
+    UINT                                DmaBufferSubmissionEndOffset;
+    VOID                               *pDmaBufferPrivateData;
+    UINT                                DmaBufferPrivateDataSize;
+    UINT                                DmaBufferPrivateDataSubmissionStartOffset;
+    UINT                                DmaBufferPrivateDataSubmissionEndOffset;
+    CONST DXGK_ALLOCATIONLIST          *pAllocationList;
+    UINT                                AllocationListSize;
+    CONST D3DDDI_PATCHLOCATIONLIST     *pPatchLocationList;
+    UINT                                PatchLocationListSize;
+    UINT                                PatchLocationListSubmissionStart;
+    UINT                                PatchLocationListSubmissionLength;
+    UINT                                SubmissionFenceId;
+    DXGK_PATCHFLAGS                     Flags;
+    UINT                                EngineOrdinal;
+} DXGKARG_PATCH, *PDXGKARG_PATCH;
+
+
+/* =========================================================================
+ * DXGKARG_SUBMITCOMMAND
+ * =========================================================================
+ */
+typedef struct _DXGK_SUBMITCOMMANDFLAGS
+{
+    union
+    {
+        struct
+        {
+            UINT    Paging                                  : 1;
+            UINT    Present                                 : 1;
+            UINT    RedirectedPresent                       : 1;
+            UINT    NullRendering                           : 1;
+            UINT    Flip                                    : 1;
+            UINT    FlipWithNoWait                          : 1;
+            UINT    ContextSwitch                           : 1;
+            UINT    Resubmission                            : 1;
+            UINT    VirtualMachineData                      : 1;
+            UINT    Reserved                                : 23;
+        };
+        UINT    Value;
+    };
+} DXGK_SUBMITCOMMANDFLAGS, *PDXGK_SUBMITCOMMANDFLAGS;
+
+typedef struct _DXGKARG_SUBMITCOMMAND
+{
+    union
+    {
+        HANDLE                          hDevice;
+        HANDLE                          hContext;
+    };
+    UINT                                DmaBufferSegmentId;
+    PHYSICAL_ADDRESS                    DmaBufferPhysicalAddress;
+    UINT                                DmaBufferSize;
+    UINT                                DmaBufferSubmissionStartOffset;
+    UINT                                DmaBufferSubmissionEndOffset;
+    VOID                               *pDmaBufferPrivateData;
+    UINT                                DmaBufferPrivateDataSize;
+    UINT                                DmaBufferPrivateDataSubmissionStartOffset;
+    UINT                                DmaBufferPrivateDataSubmissionEndOffset;
+    UINT                                SubmissionFenceId;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID      VidPnSourceId;
+    D3DDDI_FLIPINTERVAL_TYPE            FlipInterval;
+    DXGK_SUBMITCOMMANDFLAGS             Flags;
+    UINT                                EngineOrdinal;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN7)
+    D3DGPU_VIRTUAL_ADDRESS              DmaBufferVirtualAddress;
+#endif
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
+    UINT                                NodeOrdinal;
+#endif
+} DXGKARG_SUBMITCOMMAND, *PDXGKARG_SUBMITCOMMAND;
+
+/* DXGK_SUBMITCOMMANDFLAGS is further up. */
+
+
+/* =========================================================================
+ * DXGKARG_PREEMPTCOMMAND
+ * =========================================================================
+ */
+typedef struct _DXGKARG_PREEMPTCOMMAND
+{
+    UINT    PreemptionFenceId;
+    UINT    NodeOrdinal;
+    UINT    EngineOrdinal;
+    UINT    Flags;
+} DXGKARG_PREEMPTCOMMAND, *PDXGKARG_PREEMPTCOMMAND;
+
+typedef struct _DXGKARG_CANCELCOMMAND
+{
+    HANDLE                              hContext;
+    VOID                               *pDmaBuffer;
+    UINT                                DmaBufferSize;
+    UINT                                DmaBufferSubmissionStartOffset;
+    UINT                                DmaBufferSubmissionEndOffset;
+    VOID                               *pDmaBufferPrivateData;
+    UINT                                DmaBufferPrivateDataSize;
+    UINT                                DmaBufferPrivateDataSubmissionStartOffset;
+    UINT                                DmaBufferPrivateDataSubmissionEndOffset;
+    CONST DXGK_ALLOCATIONLIST          *pAllocationList;
+    UINT                                AllocationListSize;
+    CONST D3DDDI_PATCHLOCATIONLIST     *pPatchLocationList;
+    UINT                                PatchLocationListSize;
+    UINT                                PatchLocationListSubmissionStart;
+    UINT                                PatchLocationListSubmissionLength;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
+    D3DGPU_VIRTUAL_ADDRESS              DmaBufferVirtualAddress;
+    UINT                                DmaBufferUmdPrivateDataSize;
+#endif
+} DXGKARG_CANCELCOMMAND, *PDXGKARG_CANCELCOMMAND;
+
+
+/* =========================================================================
+ * DXGKARG_BUILDPAGINGBUFFER
+ * =========================================================================
+ */
+typedef enum _DXGK_BUILDPAGINGBUFFER_OPERATION
+{
+    DXGK_OPERATION_TRANSFER                     = 0,
+    DXGK_OPERATION_FILL                         = 1,
+    DXGK_OPERATION_DISCARD_CONTENT              = 2,
+    DXGK_OPERATION_READ_PHYSICAL                = 3,
+    DXGK_OPERATION_WRITE_PHYSICAL               = 4,
+    DXGK_OPERATION_MAP_APERTURE_SEGMENT         = 5,
+    DXGK_OPERATION_UNMAP_APERTURE_SEGMENT       = 6,
+    DXGK_OPERATION_SPECIAL_LOCK_TRANSFER        = 7,
+    DXGK_OPERATION_VIRTUAL_TRANSFER             = 8,
+    DXGK_OPERATION_VIRTUAL_FILL                 = 9,
+    DXGK_OPERATION_INIT_CONTEXT_RESOURCE        = 10,
+    DXGK_OPERATION_UPDATE_PAGE_TABLE            = 11,
+    DXGK_OPERATION_FLUSH_TLB                    = 12,
+    DXGK_OPERATION_UPDATE_CONTEXT_ALLOCATION    = 13,
+    DXGK_OPERATION_COPY_PAGE_TABLE_ENTRIES      = 14,
+    DXGK_OPERATION_NOTIFY_RESIDENCY             = 15,
+    DXGK_OPERATION_SIGNAL_MONITORED_FENCE       = 16,
+    DXGK_OPERATION_MAP_APERTURE_SEGMENT2        = 17,
+    DXGK_OPERATION_NOTIFY_FENCE_RESIDENCY       = 18,
+    DXGK_OPERATION_MAP_MMU                      = 19,
+    DXGK_OPERATION_UNMAP_MMU                    = 20,
+    DXGK_OPERATION_NOTIFY_RESIDENCY2            = 21,
+    DXGK_OPERATION_NOTIFY_ALLOC                 = 22,
+} DXGK_BUILDPAGINGBUFFER_OPERATION;
+
+typedef struct _DXGK_TRANSFERFLAGS
+{
+    union
+    {
+        struct
+        {
+            UINT    Swizzle                                 : 1;
+            UINT    Unswizzle                               : 1;
+            UINT    AllocationIsIdle                        : 1;
+            UINT    TransferStart                           : 1;
+            UINT    TransferEnd                             : 1;
+            UINT    Reserved                                : 27;
+        };
+        UINT    Value;
+    };
+} DXGK_TRANSFERFLAGS;
+
+typedef struct _DXGK_DISCARDCONTENTFLAGS
+{
+    union
+    {
+        struct
+        {
+            UINT    AllocationIsIdle                        : 1;
+            UINT    Reserved                                : 31;
+        };
+        UINT    Value;
+    };
+} DXGK_DISCARDCONTENTFLAGS;
+
+typedef struct _DXGK_MAPAPERTUREFLAGS
+{
+    union
+    {
+        struct
+        {
+            UINT    CacheCoherent                           : 1;
+            UINT    Reserved                                : 31;
+        };
+        UINT    Value;
+    };
+} DXGK_MAPAPERTUREFLAGS;
+
+/* One end of a transfer: a place in a segment, or (SegmentId 0) an MDL. */
+typedef struct _DXGK_BUILDPAGINGBUFFER_PLACE
+{
+    UINT                        SegmentId;
+    union
+    {
+        LARGE_INTEGER           SegmentAddress;
+        MDL                    *pMdl;
+    };
+} DXGK_BUILDPAGINGBUFFER_PLACE;
+
+/*
+ * The members for GPU page tables (WDDM 2.0) are still missing from the union.
+ * The documentation gives no size for the union, so where hSystemContext and
+ * what follows it lie is our best reading, not proven.
+ */
+typedef struct _DXGKARG_BUILDPAGINGBUFFER
+{
+    VOID                               *pDmaBuffer;
+    UINT                                DmaSize;
+    VOID                               *pDmaBufferPrivateData;
+    UINT                                DmaBufferPrivateDataSize;
+    DXGK_BUILDPAGINGBUFFER_OPERATION    Operation;
+    UINT                                MultipassOffset;
+    union
+    {
+        struct
+        {
+            HANDLE                          hAllocation;
+            UINT                            TransferOffset;
+            SIZE_T                          TransferSize;
+            DXGK_BUILDPAGINGBUFFER_PLACE    Source;
+            DXGK_BUILDPAGINGBUFFER_PLACE    Destination;
+            DXGK_TRANSFERFLAGS              Flags;
+            UINT                            MdlOffset;
+        } Transfer;
+        struct
+        {
+            HANDLE                          hAllocation;
+            SIZE_T                          FillSize;
+            UINT                            FillPattern;
+            struct
+            {
+                UINT                        SegmentId;
+                LARGE_INTEGER               SegmentAddress;
+            } Destination;
+        } Fill;
+        struct
+        {
+            HANDLE                          hAllocation;
+            DXGK_DISCARDCONTENTFLAGS        Flags;
+            UINT                            SegmentId;
+            PHYSICAL_ADDRESS                SegmentAddress;
+        } DiscardContent;
+        struct
+        {
+            UINT                            SegmentId;
+            PHYSICAL_ADDRESS                PhysicalAddress;
+        } ReadPhysical;
+        struct
+        {
+            UINT                            SegmentId;
+            PHYSICAL_ADDRESS                PhysicalAddress;
+        } WritePhysical;
+        struct
+        {
+            HANDLE                          hDevice;
+            HANDLE                          hAllocation;
+            UINT                            SegmentId;
+            SIZE_T                          OffsetInPages;
+            SIZE_T                          NumberOfPages;
+            MDL                            *pMdl;
+            DXGK_MAPAPERTUREFLAGS           Flags;
+            ULONG                           MdlOffset;
+        } MapApertureSegment;
+        struct
+        {
+            HANDLE                          hDevice;
+            HANDLE                          hAllocation;
+            UINT                            SegmentId;
+            SIZE_T                          OffsetInPages;
+            SIZE_T                          NumberOfPages;
+            PHYSICAL_ADDRESS                DummyPage;
+        } UnmapApertureSegment;
+        struct
+        {
+            HANDLE                          hAllocation;
+            UINT                            TransferOffset;
+            SIZE_T                          TransferSize;
+            DXGK_BUILDPAGINGBUFFER_PLACE    Source;
+            DXGK_BUILDPAGINGBUFFER_PLACE    Destination;
+            DXGK_TRANSFERFLAGS              Flags;
+            UINT                            SwizzlingRangeId;
+            UINT                            SwizzlingRangeData;
+        } SpecialLockTransfer;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
+        struct
+        {
+            HANDLE                          hAllocation;
+            struct
+            {
+                UINT                        SegmentId;
+                union
+                {
+                    PHYSICAL_ADDRESS        SegmentAddress;
+                    MDL                    *pMdl;
+                };
+                PVOID                       VirtualAddress;
+                D3DGPU_VIRTUAL_ADDRESS      GpuVirtualAddress;
+            } Destination;
+        } InitContextResource;
+#endif
+    };
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
+    HANDLE                              hSystemContext;
+#endif
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
+    D3DGPU_VIRTUAL_ADDRESS              DmaBufferGpuVirtualAddress;
+    UINT                                DmaBufferWriteOffset;
+#endif
+} DXGKARG_BUILDPAGINGBUFFER, *PDXGKARG_BUILDPAGINGBUFFER;
+
+/* DXGK_ALLOCATIONLIST is further up. */
 typedef D3DDDI_PATCHLOCATIONLIST DXGK_PATCHLOCATIONLIST, *PDXGK_PATCHLOCATIONLIST;
 
 
@@ -1032,24 +1370,16 @@ typedef struct _DXGKARG_SETPOINTERSHAPE
  * DXGKARG_ESCAPE
  * =========================================================================
  */
-typedef union _DXGK_ESCAPEFLAGS
-{
-    struct
-    {
-        UINT HardwareAccess   : 1;
-        UINT DeviceStatusQuery: 1;
-        UINT Reserved         : 30;
-    };
-    UINT Value;
-} DXGK_ESCAPEFLAGS, *PDXGK_ESCAPEFLAGS;
-
 typedef struct _DXGKARG_ESCAPE
 {
     HANDLE                          hDevice;
-    D3DDDI_VIDEO_PRESENT_SOURCE_ID  VidPnSourceId;
+    D3DDDI_ESCAPEFLAGS              Flags;
     PVOID                           pPrivateDriverData;
     UINT                            PrivateDriverDataSize;
-    DXGK_ESCAPEFLAGS                Flags;
+    HANDLE                          hContext;
+#if defined(DXGKDDI_INTERFACE_VERSION_WDDM2_2) && (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_2)
+    HANDLE                          hKmdProcessHandle;
+#endif
 } DXGKARG_ESCAPE, *PDXGKARG_ESCAPE;
 
 
@@ -1057,13 +1387,24 @@ typedef struct _DXGKARG_ESCAPE
  * DXGKARG_COLLECTDBGINFO
  * =========================================================================
  */
+typedef struct _DXGKARG_COLLECTDBGINFO_EXT
+{
+    UINT    BucketingKey;
+    UINT    CurrentDmaBufferOffset;
+    UINT    Reserved2;
+    UINT    Reserved3;
+    UINT    Reserved4;
+    UINT    Reserved5;
+    UINT    Reserved6;
+    UINT    Reserved7;
+} DXGKARG_COLLECTDBGINFO_EXT, *PDXGKARG_COLLECTDBGINFO_EXT;
+
 typedef struct _DXGKARG_COLLECTDBGINFO
 {
-    UINT    Reason;
-    PVOID   pBuffer;
-    UINT    BufferSize;
-    UINT    NodeOrdinal;
-    UINT    EngineOrdinal;
+    UINT                            Reason;
+    PVOID                           pBuffer;
+    SIZE_T                          BufferSize;
+    DXGKARG_COLLECTDBGINFO_EXT     *pExtension;
 } DXGKARG_COLLECTDBGINFO, *PDXGKARG_COLLECTDBGINFO;
 
 
@@ -1096,10 +1437,12 @@ typedef struct _DXGKARG_ISSUPPORTEDVIDPN
  */
 typedef struct _DXGKARG_RECOMMENDFUNCTIONALVIDPN
 {
-    PVOID               pPrivateDriverData;
-    UINT                PrivateDriverDataSize;
-    D3DKMDT_HVIDPN      hRecommendedFunctionalVidPn;
-    UINT                RequestReason;
+    UINT                                    NumberOfVidPnTargets;
+    CONST D3DDDI_VIDEO_PRESENT_TARGET_ID   *pVidPnTargetPrioritizationVector;
+    D3DKMDT_HVIDPN                          hRecommendedFunctionalVidPn;
+    UINT                                    RequestReason;  /* DXGK_RECOMMENDFUNCTIONALVIDPN_REASON */
+    PVOID                                   pPrivateDriverData;
+    UINT                                    PrivateDriverDataSize;
 } DXGKARG_RECOMMENDFUNCTIONALVIDPN, *PDXGKARG_RECOMMENDFUNCTIONALVIDPN;
 
 
@@ -1169,13 +1512,16 @@ typedef struct _DXGK_SETVIDPNSOURCEADDRESS_FLAGS
 
 typedef struct _DXGKARG_SETVIDPNSOURCEADDRESS
 {
-    D3DDDI_VIDEO_PRESENT_SOURCE_ID  VidPnSourceId;
-    HANDLE                          hAllocation;
-    LARGE_INTEGER                   PrimaryAddress;
-    UINT                            SegmentId;
-    DXGK_SETVIDPNSOURCEADDRESS_FLAGS Flags;
-    HANDLE                          hContext;
-    UINT                            Duration;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID      VidPnSourceId;
+    UINT                                PrimarySegment;
+    PHYSICAL_ADDRESS                    PrimaryAddress;
+    HANDLE                              hAllocation;
+    UINT                                ContextCount;
+    HANDLE                              Context[1 + D3DDDI_MAX_BROADCAST_CONTEXT];
+    DXGK_SETVIDPNSOURCEADDRESS_FLAGS    Flags;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM1_3)
+    UINT                                Duration;
+#endif
 } DXGKARG_SETVIDPNSOURCEADDRESS, *PDXGKARG_SETVIDPNSOURCEADDRESS;
 
 
@@ -1248,10 +1594,10 @@ typedef struct _DXGK_VIDPNTOPOLOGY_INTERFACE DXGK_VIDPNTOPOLOGY_INTERFACE;
 
 typedef struct _DXGKARG_RECOMMENDVIDPNTOPOLOGY
 {
-    D3DKMDT_HVIDPN                          hVidPn;
-    CONST DXGK_VIDPNTOPOLOGY_INTERFACE     *pVidPnTopologyInterface;
-    PVOID                                   pPrivateDriverData;
-    UINT                                    PrivateDriverDataSize;
+    D3DKMDT_HVIDPN                  hVidPn;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID  VidPnSourceId;
+    UINT                            RequestReason;  /* DXGK_RECOMMENDVIDPNTOPOLOGY_REASON */
+    D3DKMDT_HVIDPNTOPOLOGY          hFallbackTopology;
 } DXGKARG_RECOMMENDVIDPNTOPOLOGY, *PDXGKARG_RECOMMENDVIDPNTOPOLOGY;
 
 
@@ -1261,7 +1607,7 @@ typedef struct _DXGKARG_RECOMMENDVIDPNTOPOLOGY
  */
 typedef struct _DXGKARG_GETSCANLINE
 {
-    D3DDDI_VIDEO_PRESENT_SOURCE_ID  VidPnSourceId;
+    D3DDDI_VIDEO_PRESENT_TARGET_ID  VidPnTargetId;
     BOOLEAN                         InVerticalBlank;    /* out */
     UINT                            ScanLine;           /* out */
 } DXGKARG_GETSCANLINE, *PDXGKARG_GETSCANLINE;
@@ -1289,11 +1635,13 @@ typedef struct _DXGK_CREATECONTEXTFLAGS
     {
         struct
         {
-            UINT    SystemContext            : 1;
-            UINT    GdiContext               : 1;
-            UINT    VirtualAddressing        : 1;
-            UINT    SystemProtectedContext   : 1;
-            UINT    Reserved                 : 28;
+            UINT    SystemContext                           : 1;
+            UINT    GdiContext                              : 1;
+            UINT    VirtualAddressing                       : 1;
+            UINT    SystemProtectedContext                  : 1;
+            UINT    HwQueueSupported                        : 1;
+            UINT    TestContext                             : 1;
+            UINT    Reserved                                : 26;
         };
         UINT    Value;
     };
@@ -1308,22 +1656,35 @@ typedef struct _DXGK_CREATECONTEXTFLAGS
  *
  * Matches the Vista WDK layout (WDDM 1.0).
  */
-typedef struct _DXGK_CONTEXTINFO
+typedef struct _DXGK_CONTEXTINFO_CAPS
 {
-    UINT    DmaBufferSize;              /* bytes per DMA command buffer        */
-    UINT    DmaBufferSegmentSet;        /* segment bitmask for DMA buffer      */
-    UINT    DmaBufferPrivateDataSize;   /* private data appended to DMA buffer */
-    UINT    AllocationListSize;         /* entries in the allocation list      */
-    UINT    PatchLocationListSize;      /* entries in the patch location list  */
     union
     {
         struct
         {
-            UINT    AssumedFlipWeight   : 8;    /* scheduler hint */
-            UINT    Reserved            : 24;
+            UINT    NoPatchingRequired                      : 1;
+            UINT    DriverManagesResidency                  : 1;
+            UINT    UseIoMmu                                : 1;
+            UINT    Reserved                                : 29;
         };
         UINT    Value;
-    } Flags;
+    };
+} DXGK_CONTEXTINFO_CAPS;
+
+typedef struct _DXGK_CONTEXTINFO
+{
+    UINT                    DmaBufferSize;              /* bytes per DMA command buffer        */
+    UINT                    DmaBufferSegmentSet;        /* segment bitmask for DMA buffer      */
+    UINT                    DmaBufferPrivateDataSize;   /* private data appended to DMA buffer */
+    UINT                    AllocationListSize;         /* entries in the allocation list      */
+    UINT                    PatchLocationListSize;      /* entries in the patch location list  */
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN7)
+    UINT                    Reserved;
+#endif
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
+    DXGK_CONTEXTINFO_CAPS   Caps;
+    UINT                    PagingCompanionNodeId;
+#endif
 } DXGK_CONTEXTINFO, *PDXGK_CONTEXTINFO;
 
 #ifndef DXGK_ALLOCATION_LIST_SIZE_GDICONTEXT
@@ -1378,15 +1739,21 @@ typedef struct _DXGK_PRESENTFLAGS
     {
         struct
         {
-            UINT    Blt             : 1;
-            UINT    ColorFill       : 1;
-            UINT    Flip            : 1;
-            UINT    FlipWithNoWait  : 1;
-            UINT    SrcColorKey     : 1;
-            UINT    DstColorKey     : 1;
-            UINT    LinearToSrgb    : 1;
-            UINT    Rotate          : 1;
-            UINT    Reserved        : 24;
+            UINT    Blt                                     : 1;
+            UINT    ColorFill                               : 1;
+            UINT    Flip                                    : 1;
+            UINT    FlipWithNoWait                          : 1;
+            UINT    SrcColorKey                             : 1;
+            UINT    DstColorKey                             : 1;
+            UINT    LinearToSrgb                            : 1;
+            UINT    Rotate                                  : 1;
+            UINT    FlipStereo                              : 1;
+            UINT    FlipStereoTemporaryMono                 : 1;
+            UINT    FlipStereoPreferRight                   : 1;
+            UINT    BltStereoUseRight                       : 1;
+            UINT    FlipWithMultiPlaneOverlay               : 1;
+            UINT    RedirectedFlip                          : 1;
+            UINT    Reserved                                : 18;
         };
         UINT    Value;
     };
@@ -1420,6 +1787,7 @@ typedef struct _DXGKARG_PRESENT
     RECT                        SrcRect;
     UINT                        SubRectCnt;
     CONST RECT                 *pDstSubRects;
+    D3DDDI_FLIPINTERVAL_TYPE    FlipInterval;
     DXGK_PRESENTFLAGS           Flags;
     UINT                        DmaBufferSegmentId;
     PHYSICAL_ADDRESS            DmaBufferPhysicalAddress;
@@ -1432,7 +1800,6 @@ typedef struct _DXGKARG_PRESENT
     UINT                        NumDstAllocations;
     UINT                        PrivateDriverDataSize;
     PVOID                       pPrivateDriverData;
-    D3DDDI_FLIPINTERVAL_TYPE    FlipInterval;
 } DXGKARG_PRESENT, *PDXGKARG_PRESENT;
 
 typedef struct _DXGKARG_RENDER
@@ -1461,11 +1828,12 @@ typedef struct _DXGKARG_RENDER
  */
 typedef struct _DXGKARG_ACQUIRESWIZZLINGRANGE
 {
-    HANDLE  hAllocation;
-    UINT    PrivateDriverData;
-    UINT    RangeId;        /* out */
-    UINT    SegmentId;
-    UINT    RangeAddress;   /* out: CPU virtual address */
+    HANDLE              hAllocation;
+    UINT                PrivateDriverData;
+    UINT                RangeId;
+    UINT                SegmentId;
+    SIZE_T              RangeSize;
+    PHYSICAL_ADDRESS    CPUTranslatedAddress;   /* in, out */
 } DXGKARG_ACQUIRESWIZZLINGRANGE, *PDXGKARG_ACQUIRESWIZZLINGRANGE;
 
 typedef struct _DXGKARG_RELEASESWIZZLINGRANGE
@@ -1483,6 +1851,7 @@ typedef struct _DXGKARG_RELEASESWIZZLINGRANGE
 typedef struct _DXGKARG_SETDISPLAYPRIVATEDRIVERFORMAT
 {
     D3DDDI_VIDEO_PRESENT_SOURCE_ID  VidPnSourceId;
+    HANDLE                          PrimaryAllocation;
     UINT                            PrivateDriverFormatAttribute;
 } DXGKARG_SETDISPLAYPRIVATEDRIVERFORMAT, *PDXGKARG_SETDISPLAYPRIVATEDRIVERFORMAT;
 
@@ -1535,11 +1904,24 @@ typedef struct _DXGKARG_GETMULTISAMPLEANALYSISMASK
  * DXGKARG_QUERYENGINESTATUS / DXGKARG_RESETENGINE  (WDDM 1.1 / Win7 TDR)
  * =========================================================================
  */
+typedef struct _DXGK_ENGINESTATUS
+{
+    union
+    {
+        struct
+        {
+            UINT    Responsive                              : 1;
+            UINT    Reserved                                : 31;
+        };
+        UINT    Value;
+    };
+} DXGK_ENGINESTATUS;
+
 typedef struct _DXGKARG_QUERYENGINESTATUS
 {
-    UINT        NodeOrdinal;
-    UINT        EngineOrdinal;
-    BOOLEAN     Responsive;     /* out */
+    UINT                NodeOrdinal;
+    UINT                EngineOrdinal;
+    DXGK_ENGINESTATUS   EngineStatus;       /* out */
 } DXGKARG_QUERYENGINESTATUS, *PDXGKARG_QUERYENGINESTATUS;
 
 typedef struct _DXGKARG_RESETENGINE
@@ -1568,83 +1950,272 @@ typedef struct _DXGKARG_QUERYPHYSICALADAPTERINFO
  * Describes the GPU event passed to DxgkCbNotifyInterrupt.
  * =========================================================================
  */
-typedef struct _DXGKARGCB_NOTIFY_INTERRUPT_DATA
+typedef struct _DXGKCB_NOTIFY_INTERRUPT_DATA_FLAGS
 {
-    ULONG   InterruptType;  /* DXGK_INTERRUPT_* constant */
     union
     {
-        /* DXGK_INTERRUPT_DMA_COMPLETED */
         struct
         {
-            UINT    SubmissionFenceId;
-            ULONG   NodeOrdinal;
-            ULONG   EngineOrdinal;
+            UINT    ValidPhysicalAdapterMask                : 1;
+            UINT    HsyncFlipCompletion                     : 1;
+            UINT    EvaluateLegacyMonitoredFences           : 1;
+            UINT    Reserved                                : 29;
+        };
+        UINT    Value;
+    };
+} DXGKCB_NOTIFY_INTERRUPT_DATA_FLAGS;
+
+/*
+ * Only the members we read. The union is bigger in newer versions, so don't
+ * read Flags before the rest of the union is described here.
+ */
+typedef struct _DXGKARGCB_NOTIFY_INTERRUPT_DATA
+{
+    DXGK_INTERRUPT_TYPE InterruptType;
+    union
+    {
+        struct
+        {
+            UINT                            SubmissionFenceId;
+            UINT                            NodeOrdinal;
+            UINT                            EngineOrdinal;
         } DmaCompleted;
-
-        /* DXGK_INTERRUPT_DMA_PREEMPTED */
         struct
         {
-            UINT    PreemptionFenceId;
-            UINT    LastCompletedFenceId;
-            ULONG   NodeOrdinal;
-            ULONG   EngineOrdinal;
+            UINT                            PreemptionFenceId;
+            UINT                            LastCompletedFenceId;
+            UINT                            NodeOrdinal;
+            UINT                            EngineOrdinal;
         } DmaPreempted;
-
-        /* DXGK_INTERRUPT_DMA_FAULTED */
         struct
         {
-            UINT        FaultedFenceId;
-            NTSTATUS    Status;
-            ULONG       NodeOrdinal;
-            ULONG       EngineOrdinal;
-        } DmaPageFaulted;
-
-        /* DXGK_INTERRUPT_CRTC_VSYNC */
+            UINT                            FaultedFenceId;
+            NTSTATUS                        Status;
+            UINT                            NodeOrdinal;
+            UINT                            EngineOrdinal;
+        } DmaFaulted;
         struct
         {
-            D3DDDI_VIDEO_PRESENT_SOURCE_ID  VidPnSourceId;
-            union
-            {
-                PHYSICAL_ADDRESS            FlipToPhysicalAddress;
-                PHYSICAL_ADDRESS            PhysicalAddress;
-            };
-            UINT                            FlipToSegmentId;
-            union
-            {
-                UINT                        FlipPresentId;
-                UINT                        VidPnTargetId;
-            };
-            UINT                            FlipEntryCount;
+            D3DDDI_VIDEO_PRESENT_TARGET_ID  VidPnTargetId;
+            PHYSICAL_ADDRESS                PhysicalAddress;
+            UINT                            PhysicalAdapterMask;
         } CrtcVsync;
-
-        /* DXGK_INTERRUPT_DISPLAYONLY_VSYNC */
         struct
         {
-            D3DDDI_VIDEO_PRESENT_SOURCE_ID  VidPnSourceId;
+            D3DDDI_VIDEO_PRESENT_TARGET_ID  VidPnTargetId;
         } DisplayOnlyVsync;
-
-        /* DXGK_INTERRUPT_DISPLAYONLY_PRESENT_PROGRESS */
         struct
+        {
+            D3DDDI_VIDEO_PRESENT_TARGET_ID  VidPnTargetId;
+            UINT                            PhysicalAdapterMask;
+            UINT                            MultiPlaneOverlayVsyncInfoCount;
+            VOID                           *pMultiPlaneOverlayVsyncInfo;
+        } CrtcVsyncWithMultiPlaneOverlay;
+        struct      /* DXGKARGCB_PRESENT_DISPLAYONLY_PROGRESS (dispmprt.h) */
         {
             D3DDDI_VIDEO_PRESENT_SOURCE_ID  VidPnSourceId;
             UINT                            ProgressId;
         } DisplayOnlyPresentProgress;
-
-        /* Reserved for future expansion; miniport must zero before use. */
-        ULONG   Reserved[6];
     };
-    ULONG   Flags;  /* reserved; must be zero */
+    DXGKCB_NOTIFY_INTERRUPT_DATA_FLAGS      Flags;
 } DXGKARGCB_NOTIFY_INTERRUPT_DATA, *PDXGKARGCB_NOTIFY_INTERRUPT_DATA;
 
 
-/*
- * DXGKARGCB_ALLOCATECONTIGUOUSMEMORY, DXGKARGCB_FREECONTIGUOUSMEMORY,
- * DXGKARGCB_MAPPHYSICALMEMORY, DXGKARGCB_UNMAP_PHYSICAL_MEMORY
+/* =========================================================================
+ * Memory for the miniport
  *
- * These structures are internal to dxgkrnl.sys and are defined in
- * dxgkrnl_private.h (which matches the Vista WDK / dispmprt.h layout).
- * They are not part of the public DDI and should not be defined here.
+ * Arguments of the DxgkCb* memory callbacks: WDDM 2.4 (what the card may reach
+ * through an IOMMU) and WDDM 3.0 (memory objects and address lists). Members
+ * and their order follow the public documentation of d3dkmddi.h.
+ * =========================================================================
  */
+typedef enum _DXGK_MEMORY_CACHING_TYPE
+{
+    DXGK_MEMORY_CACHING_TYPE_NON_CACHED     = 0,
+    DXGK_MEMORY_CACHING_TYPE_CACHED         = 1,
+    DXGK_MEMORY_CACHING_TYPE_WRITE_COMBINED = 2,
+} DXGK_MEMORY_CACHING_TYPE;
+
+typedef struct _DXGKARGCB_ALLOCATECONTIGUOUSMEMORY
+{
+    SIZE_T                      NumberOfBytes;              /* in  */
+    PHYSICAL_ADDRESS            LowestAcceptableAddress;    /* in  */
+    PHYSICAL_ADDRESS            HighestAcceptableAddress;   /* in  */
+    PHYSICAL_ADDRESS            BoundaryAddressMultiple;    /* in  */
+    DXGK_MEMORY_CACHING_TYPE    CacheType;                  /* in  */
+    HANDLE                      hMemoryHandle;              /* out */
+    PVOID                       pMemory;                    /* out */
+} DXGKARGCB_ALLOCATECONTIGUOUSMEMORY, *PDXGKARGCB_ALLOCATECONTIGUOUSMEMORY;
+
+typedef struct _DXGKARGCB_FREECONTIGUOUSMEMORY
+{
+    HANDLE                      hMemoryHandle;
+} DXGKARGCB_FREECONTIGUOUSMEMORY, *PDXGKARGCB_FREECONTIGUOUSMEMORY;
+
+typedef struct _DXGKARGCB_ALLOCATEPAGESFORMDL
+{
+    PHYSICAL_ADDRESS            LowAddress;                 /* in  */
+    PHYSICAL_ADDRESS            HighAddress;                /* in  */
+    PHYSICAL_ADDRESS            SkipBytes;                  /* in  */
+    SIZE_T                      TotalBytes;                 /* in  */
+    DXGK_MEMORY_CACHING_TYPE    CacheType;                  /* in  */
+    ULONG                       Flags;                      /* in: MM_ALLOCATE_xxx */
+    HANDLE                      hMemoryHandle;              /* out */
+    PMDL                        pMdl;                       /* out */
+} DXGKARGCB_ALLOCATEPAGESFORMDL, *PDXGKARGCB_ALLOCATEPAGESFORMDL;
+
+typedef struct _DXGKARGCB_FREEPAGESFROMMDL
+{
+    HANDLE                      hMemoryHandle;
+} DXGKARGCB_FREEPAGESFROMMDL, *PDXGKARGCB_FREEPAGESFROMMDL;
+
+typedef struct _DXGKARGCB_MAPMDLTOIOMMU
+{
+    PMDL                        pMdl;                       /* in  */
+    HANDLE                      hMemoryHandle;              /* out */
+} DXGKARGCB_MAPMDLTOIOMMU, *PDXGKARGCB_MAPMDLTOIOMMU;
+
+typedef struct _DXGKARGCB_UNMAPMDLFROMIOMMU
+{
+    HANDLE                      hMemoryHandle;
+} DXGKARGCB_UNMAPMDLFROMIOMMU, *PDXGKARGCB_UNMAPMDLFROMIOMMU;
+
+typedef enum _DXGK_PHYSICAL_MEMORY_TYPE
+{
+    DXGK_PHYSICAL_MEMORY_TYPE_MDL                   = 0,
+    DXGK_PHYSICAL_MEMORY_TYPE_CONTIGUOUS_MEMORY     = 1,
+    DXGK_PHYSICAL_MEMORY_TYPE_SECTION               = 2,
+    DXGK_PHYSICAL_MEMORY_TYPE_IO_SPACE              = 3,
+} DXGK_PHYSICAL_MEMORY_TYPE;
+
+typedef struct _DXGKARGCB_CREATE_PHYSICAL_MEMORY_OBJECT
+{
+    HANDLE                      hAdapter;                   /* in, optional */
+    SIZE_T                      Size;                       /* in  */
+    HANDLE                      Context;                    /* in, for debugging */
+    DXGK_PHYSICAL_MEMORY_TYPE   Type;                       /* in  */
+    DXGK_MEMORY_CACHING_TYPE    CacheType;                  /* in  */
+    union
+    {
+        struct
+        {
+            PHYSICAL_ADDRESS    LowAddress;
+            PHYSICAL_ADDRESS    HighAddress;
+            PHYSICAL_ADDRESS    SkipBytes;
+            ULONG               Flags;
+        } Mdl;
+        struct
+        {
+            PHYSICAL_ADDRESS    LowestAcceptableAddress;
+            PHYSICAL_ADDRESS    HighestAcceptableAddress;
+            PHYSICAL_ADDRESS    BoundaryAddressMultiple;
+        } ContiguousMemory;
+        struct
+        {
+            ACCESS_MASK         DesiredAccess;
+            POBJECT_ATTRIBUTES  ObjectAttributes;
+            ULONG               PageProtection;
+            ULONG               AllocationAttributes;
+        } Section;
+        struct
+        {
+            PHYSICAL_ADDRESS    BaseAddress;
+        } IOSpace;
+    };
+    HANDLE                      hPhysicalMemoryObject;      /* out */
+    HANDLE                      hAdapterMemoryObject;       /* out */
+} DXGKARGCB_CREATE_PHYSICAL_MEMORY_OBJECT, *PDXGKARGCB_CREATE_PHYSICAL_MEMORY_OBJECT;
+
+typedef struct _DXGKARGCB_DESTROY_PHYSICAL_MEMORY_OBJECT
+{
+    HANDLE                      hPhysicalMemoryObject;
+    HANDLE                      hAdapterMemoryObject;       /* optional */
+} DXGKARGCB_DESTROY_PHYSICAL_MEMORY_OBJECT, *PDXGKARGCB_DESTROY_PHYSICAL_MEMORY_OBJECT;
+
+typedef struct _DXGKARGCB_OPEN_PHYSICAL_MEMORY_OBJECT
+{
+    HANDLE                      hPhysicalMemoryObject;      /* in  */
+    HANDLE                      hAdapter;                   /* in  */
+    HANDLE                      hAdapterMemoryObject;       /* out */
+} DXGKARGCB_OPEN_PHYSICAL_MEMORY_OBJECT, *PDXGKARGCB_OPEN_PHYSICAL_MEMORY_OBJECT;
+
+typedef struct _DXGKARGCB_CLOSE_PHYSICAL_MEMORY_OBJECT
+{
+    HANDLE                      hAdapterMemoryObject;
+} DXGKARGCB_CLOSE_PHYSICAL_MEMORY_OBJECT, *PDXGKARGCB_CLOSE_PHYSICAL_MEMORY_OBJECT;
+
+typedef enum _DXGK_ACCESS_MODE
+{
+    DXGK_ACCESS_MODE_KERNEL_MODE = 0,
+    DXGK_ACCESS_MODE_USER_MODE   = 1,
+} DXGK_ACCESS_MODE;
+
+typedef struct _DXGKARGCB_MAP_PHYSICAL_MEMORY
+{
+    HANDLE                      hPhysicalMemoryObject;      /* in  */
+    DXGK_ACCESS_MODE            AccessMode;                 /* in  */
+    SIZE_T                      Offset;                     /* in, out */
+    SIZE_T                      Size;                       /* in, out */
+    PVOID                       pMappedAddress;             /* out */
+} DXGKARGCB_MAP_PHYSICAL_MEMORY, *PDXGKARGCB_MAP_PHYSICAL_MEMORY;
+
+typedef struct _DXGKARGCB_UNMAP_PHYSICAL_MEMORY
+{
+    HANDLE                      hPhysicalMemoryObject;
+    PVOID                       pBaseAddress;
+    SIZE_T                      Size;
+} DXGKARGCB_UNMAP_PHYSICAL_MEMORY, *PDXGKARGCB_UNMAP_PHYSICAL_MEMORY;
+
+typedef ULONG_PTR DXGK_PAGE_NUMBER; /* a PFN_NUMBER, which wow64win, a program, does not know */
+
+typedef struct _DXGK_ADL_FLAGS
+{
+    union
+    {
+        struct
+        {
+            UINT                Contiguous : 1;
+            UINT                Reserved : 31;
+        };
+        UINT                    Value;
+    };
+} DXGK_ADL_FLAGS;
+
+/* Address descriptor list: like an MDL, but as the card sees the pages */
+typedef struct _DXGK_ADL
+{
+    UINT                        PageCount;
+    DXGK_ADL_FLAGS              Flags;
+    union
+    {
+        DXGK_PAGE_NUMBER        BasePageNumber;             /* Flags.Contiguous */
+        DXGK_PAGE_NUMBER       *Pages;                      /* otherwise */
+    };
+} DXGK_ADL, *PDXGK_ADL;
+
+typedef struct _DXGKARGCB_ALLOCATE_ADL
+{
+    HANDLE                      hAdapterMemoryObject;       /* in  */
+    SIZE_T                      Offset;                     /* in  */
+    SIZE_T                      Size;                       /* in  */
+    union
+    {
+        struct
+        {
+            UINT                RequireContiguous : 1;
+            UINT                PreferContiguous : 1;
+            UINT                Reserved : 30;
+        };
+        UINT                    Value;
+    } Flags;                                                /* in  */
+    DXGK_ADL                   *pAdl;                       /* out */
+} DXGKARGCB_ALLOCATE_ADL, *PDXGKARGCB_ALLOCATE_ADL;
+
+typedef struct _DXGKARGCB_FREE_ADL
+{
+    HANDLE                      hAdapterMemoryObject;
+    DXGK_ADL                   *pAdl;
+} DXGKARGCB_FREE_ADL, *PDXGKARGCB_FREE_ADL;
 
 
 /* =========================================================================
@@ -1677,8 +2248,8 @@ typedef struct _DXGKARG_UPDATEOVERLAY
 typedef struct _DXGKARG_FLIPOVERLAY
 {
     HANDLE           hSource;
-    PHYSICAL_ADDRESS PhysicalAddress;
-    UINT             SegmentId;
+    PHYSICAL_ADDRESS SrcPhysicalAddress;
+    UINT             SrcSegmentId;
     PVOID            pPrivateDriverData;
     UINT             PrivateDriverDataSize;
 } DXGKARG_FLIPOVERLAY, *PDXGKARG_FLIPOVERLAY;
@@ -1721,10 +2292,17 @@ typedef struct _DXGK_DISPLAY_DRIVERCAPS_EXTENSION
     {
         struct
         {
-            UINT VirtualModeSupport : 1;
-            UINT Reserved           : 31;
+            UINT    SecureDisplaySupport                    : 1;
+            UINT    VirtualModeSupport                      : 1;
+            UINT    NonSpecificPrimarySupport               : 1;
+            UINT    HdrFP16ScanoutSupport                   : 1;
+            UINT    HdrARGB10ScanoutSupport                 : 1;
+            UINT    Hdr10MetadataSupport                    : 1;
+            UINT    VirtualRefreshRateSupport               : 1;
+            UINT    SupportUsb4Targets                      : 1;
+            UINT    Reserved                                : 24;
         };
-        UINT Value;
+        UINT    Value;
     };
 } DXGK_DISPLAY_DRIVERCAPS_EXTENSION, *PDXGK_DISPLAY_DRIVERCAPS_EXTENSION;
 
@@ -1843,11 +2421,14 @@ typedef struct _DXGK_CREATEPROCESSFLAGS
     {
         struct
         {
-            UINT    SystemProcess    : 1;
-            UINT    GdiProcess       : 1;
-            UINT    Reserved         : 30;
+            UINT    SystemProcess                           : 1;
+            UINT    GdiProcess                              : 1;
+            UINT    VirtualMachineProcess                   : 1;
+            UINT    VirtualMachineWorkerProcess             : 1;
+            UINT    SessionIsolatedContainer                : 1;
+            UINT    Reserved                                : 27;
         };
-        UINT Value;
+        UINT    Value;
     };
 } DXGK_CREATEPROCESSFLAGS;
 
@@ -1858,6 +2439,9 @@ typedef struct _DXGKARG_CREATEPROCESS
     DXGK_CREATEPROCESSFLAGS Flags;          /* in  */
     UINT                    NumPasid;       /* in  */
     ULONG*                  pPasid;         /* in  */
+    HANDLE                  hKmdVmWorkerProcess;    /* in, virtual machines only */
+    UINT                    ProcessNameLength;      /* in  */
+    WCHAR*                  pProcessName;           /* in, may be NULL */
 } DXGKARG_CREATEPROCESS;
 
 typedef _Inout_ DXGKARG_CREATEPROCESS* INOUT_PDXGKARG_CREATEPROCESS;
@@ -1968,6 +2552,26 @@ typedef
 
 /* --- DxgkDdiCheckMultiPlaneOverlaySupport2 ---------------------------- */
 
+typedef struct _DXGK_MULTIPLANE_OVERLAY_BLEND
+{
+    union
+    {
+        struct
+        {
+            UINT    AlphaBlend                              : 1;
+            UINT    Reserved                                : 31;
+        };
+        UINT    Value;
+    };
+} DXGK_MULTIPLANE_OVERLAY_BLEND;
+
+typedef enum _DXGK_MULTIPLANE_OVERLAY_VIDEO_FRAME_FORMAT
+{
+    DXGK_MULTIPLANE_OVERLAY_VIDEO_FRAME_FORMAT_PROGRESSIVE                   = 0,
+    DXGK_MULTIPLANE_OVERLAY_VIDEO_FRAME_FORMAT_INTERLACED_TOP_FIELD_FIRST    = 1,
+    DXGK_MULTIPLANE_OVERLAY_VIDEO_FRAME_FORMAT_INTERLACED_BOTTOM_FIELD_FIRST = 2,
+} DXGK_MULTIPLANE_OVERLAY_VIDEO_FRAME_FORMAT;
+
 typedef struct _DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES2
 {
     DXGK_MULTIPLANE_OVERLAY_FLAGS            Flags;
@@ -1975,7 +2579,9 @@ typedef struct _DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES2
     RECT                                     DstRect;
     RECT                                     ClipRect;
     D3DDDI_ROTATION                          Rotation;
-    D3DDDI_MULTISAMPLINGMETHOD               BlendType;
+    DXGK_MULTIPLANE_OVERLAY_BLEND            Blend;
+    DXGK_MULTIPLANE_OVERLAY_VIDEO_FRAME_FORMAT VideoFrameFormat;
+    D3DDDI_COLOR_SPACE_TYPE                  ColorSpaceType;
     DXGK_MULTIPLANE_OVERLAY_STEREO_FORMAT    StereoFormat;
     BOOL                                     StereoLeftViewFrame0;
     BOOL                                     StereoBaseViewFrame0;

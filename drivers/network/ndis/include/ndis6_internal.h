@@ -66,6 +66,9 @@ typedef struct _NDIS6_DRIVER_BLOCK
     VOID (NTAPI *MiniportRemoveDevice)(NDIS_HANDLE MiniportAddDeviceContext);
     NDIS_STATUS (NTAPI *MiniportFilterResourceRequirements)(NDIS_HANDLE MiniportAddDeviceContext, PIRP Irp);
     NDIS_STATUS (NTAPI *MiniportStartDevice)(NDIS_HANDLE MiniportAddDeviceContext, PIRP Irp);
+
+    /* A Wi-Fi driver that came through NdisMRegisterWdiMiniportDriver (60wdi.c) */
+    struct _WDI_DRIVER*                     WdiDriver;
 } NDIS6_DRIVER_BLOCK, *PNDIS6_DRIVER_BLOCK;
 
 extern LIST_ENTRY g_Ndis6DriverList;
@@ -86,6 +89,9 @@ typedef struct _NDIS6_ADAPTER_EXT
     /* Driver-supplied per-adapter context, returned via NdisMSetMiniportAttributes
      * and passed to every subsequent callback into the driver. */
     NDIS_HANDLE                     MiniportAdapterContext;
+
+    /* The layer between NDIS and a WDI driver, or NULL (60wdi.c) */
+    struct _WDI_ADAPTER*            WdiAdapter;
 
     /* What the driver's MiniportAddDevice handler wants to get back */
     NDIS_HANDLE                     MiniportAddDeviceContext;

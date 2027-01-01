@@ -125,7 +125,9 @@ WsNqBeginEnumerationProc(PVOID Context,
 
     /* Match the namespace ID, protocols and make sure it's enabled */
     if ((((EnumContext->lpqsRestrictions->dwNameSpace == NamespaceId) ||
-          (EnumContext->lpqsRestrictions->dwNameSpace == NS_ALL)) &&
+          /* Names of Bluetooth gadgets are only for who asks for them,
+           * so not every program that uses the internet loads its DLL */
+          (EnumContext->lpqsRestrictions->dwNameSpace == NS_ALL && NamespaceId != NS_BTH)) &&
          (!(EnumContext->lpqsRestrictions->dwNumberOfProtocols) ||
            (WsNcMatchProtocols(NamespaceId,
                                Entry->AddressFamily,
@@ -478,6 +480,10 @@ WsNqLookupServiceBegin(IN PNSQUERY NsQuery,
             NextProvider = WsNqNextProvider(NsQuery, NextProvider);
         }
     }
+
+    /* One that knows an answer is enough, whatever the last one said */
+    if (!IsListEmpty(&NsQuery->ProviderList))
+        ErrorCode = ERROR_SUCCESS;
 
 Exit:
     /* Check if we had an error somewhere */

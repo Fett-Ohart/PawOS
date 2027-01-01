@@ -6,10 +6,20 @@
 
 #include <ndis.h>
 #include <graft/host.h>
+#ifdef GRAFT_KERNEL
+#include "../core/message_irq.h"
+#include <graft/guard.h>
+#endif
+#ifdef GRAFT_WIFI
+#include "wifi_door.h"
+#endif
+#ifdef GRAFT_USB_NET
+#include <graft/host_usb.h>
+#endif
 
 #define GLUE_TAG        'dGrG'
 #define ETH_HEADER_LEN  14
-#define RX_PACKETS      1       /* the frame is copied before the indication returns */
+#define RX_PACKETS      64      /* the frame is copied before the indication returns */
 
 #ifndef GRAFT_DESCRIPTION
 #define GRAFT_DESCRIPTION "Grafted Linux network driver"
@@ -24,8 +34,17 @@ typedef struct _ADAPTER
     BOOLEAN IrqShared, IrqFound, IrqConnected;
     NDIS_INTERRUPT_MODE IrqMode;
     NDIS_MINIPORT_INTERRUPT Interrupt;
+#ifdef GRAFT_KERNEL
+    MESSAGE_IRQ Message;        /* used instead of all that when card and PawOS can */
+#endif
+#ifdef GRAFT_USB_NET
+    void *Usb;                  /* no interrupts at all: usb/usb_glue.c moves everything */
+#endif
 
     volatile BOOLEAN Ready;     /* MiniportInitialize is done */
+    volatile BOOLEAN Gone;      /* MiniportHalt has begun */
+    volatile LONG Inside;       /* calls from NDIS that are using the card now, see Enter */
+    struct _ADAPTER *NextGone;
     ULONG Filter;
     UCHAR Multicast[64][6];
     ULONG MulticastCount;
@@ -49,7 +68,8 @@ typedef struct _SEND_NOTE
 } SEND_NOTE;
 #define NOTE(Packet) ((SEND_NOTE *)(Packet)->MiniportReservedEx)
 
-static NDIS_HANDLE WrapperHandle;
+static PADAPTER GoneAdapters; /* stopped, their memory is given back by Unload */
+NDIS_HANDLE WrapperHandle; /* wifi_door.c needs it too */
 
 /* ---- What the Linux side asks for ---- */
 
@@ -60,11 +80,25 @@ int host_pci_config(void *host, int offset, void *buffer, int size, int write)
                  : NdisReadPciSlotInformation(a->Handle, 0, offset, buffer, size);
 }
 
+#ifdef GRAFT_KERNEL
+static BOOLEAN NTAPI MessageIsr(PKINTERRUPT Interrupt, PVOID Context)
+{
+    PADAPTER a = Context;
+    UNREFERENCED_PARAMETER(Interrupt);
+    return a->Kpi && kpi_irq(a->Kpi);
+}
+#endif
+
+void host_net_early(void *host, void *kpi) { ((PADAPTER)host)->Kpi = kpi; }
+
 int host_irq_connect(void *host)
 {
     PADAPTER a = host;
     NDIS_STATUS s;
 
+#ifdef GRAFT_KERNEL
+    if (a->Message.At) return 0;
+#endif
     if (!a->IrqFound || a->IrqConnected) return -1;
     a->IrqConnected = TRUE;
     s = NdisMRegisterInterrupt(&a->Interrupt, a->Handle, a->IrqVector, a->IrqLevel,
@@ -81,6 +115,9 @@ int host_irq_connect(void *host)
 void host_irq_disconnect(void *host)
 {
     PADAPTER a = host;
+#ifdef GRAFT_KERNEL
+    if (a->Message.At) return; /* stays until FreeAdapter */
+#endif
     if (!a->IrqConnected) return;
     NdisMDeregisterInterrupt(&a->Interrupt);
     a->IrqConnected = FALSE;
@@ -134,6 +171,21 @@ void host_net_link(void *host, int up)
     PADAPTER a = host;
     a->Link = up;
     host_dpc_queue(&a->LinkDpc);
+}
+
+/* PawOS may ask a card something, or send with it, while it stops and even after (tcpip did, a second later). So
+ * these calls knock first, MiniportHalt waits for them, and what they look at stays in memory until the driver goes. */
+static BOOLEAN Enter(PADAPTER a)
+{
+    InterlockedIncrement(&a->Inside);
+    if (!a->Gone && a->Kpi) return TRUE;
+    InterlockedDecrement(&a->Inside);
+    return FALSE;
+}
+
+static void Leave(PADAPTER a)
+{
+    InterlockedDecrement(&a->Inside);
 }
 
 /* ---- Interrupts. The Linux handler runs right here, its poll function in a DPC. ---- */
@@ -192,6 +244,7 @@ static void CopyPacket(void *ctx, void *to)
 static VOID NTAPI MiniportSendPackets(NDIS_HANDLE Context, PPNDIS_PACKET Packets, UINT Count)
 {
     PADAPTER a = Context;
+    BOOLEAN here = Enter(a);
     UINT i;
 
     for (i = 0; i < Count; i++)
@@ -200,7 +253,7 @@ static VOID NTAPI MiniportSendPackets(NDIS_HANDLE Context, PPNDIS_PACKET Packets
         int err;
 
         NdisQueryPacket(Packets[i], NULL, NULL, NULL, &length);
-        err = kpi_net_send(a->Kpi, length, CopyPacket, Packets[i]);
+        err = here ? kpi_net_send(a->Kpi, length, CopyPacket, Packets[i]) : -1;
         NDIS_SET_PACKET_STATUS(Packets[i], err ? NDIS_STATUS_FAILURE : NDIS_STATUS_SUCCESS);
         NOTE(Packets[i])->Next = NULL;
 
@@ -211,6 +264,7 @@ static VOID NTAPI MiniportSendPackets(NDIS_HANDLE Context, PPNDIS_PACKET Packets
         NdisReleaseSpinLock(&a->DoneLock);
     }
     host_dpc_queue(&a->DoneDpc);
+    if (here) Leave(a);
 }
 
 static VOID NTAPI MiniportReturnPacket(NDIS_HANDLE Context, PNDIS_PACKET Packet)
@@ -247,9 +301,11 @@ static NDIS_STATUS NTAPI MiniportQueryInformation(NDIS_HANDLE Context, NDIS_OID 
     ULONG64 v64;
     USHORT v16;
 
-    kpi_net_state(a->Kpi, &st);
-    from = &v;
     *Written = *Needed = 0;
+    if (!Enter(a)) return NDIS_STATUS_ADAPTER_NOT_READY;
+    kpi_net_state(a->Kpi, &st);
+    Leave(a);
+    from = &v;
 
     switch (Oid)
     {
@@ -307,9 +363,11 @@ static NDIS_STATUS NTAPI MiniportQueryInformation(NDIS_HANDLE Context, NDIS_OID 
 static void ApplyFilter(PADAPTER a)
 {
     int flags = 0;
+    if (!Enter(a)) return;
     if (a->Filter & NDIS_PACKET_TYPE_PROMISCUOUS) flags |= KPI_RX_PROMISC;
     if (a->Filter & NDIS_PACKET_TYPE_ALL_MULTICAST) flags |= KPI_RX_ALLMULTI;
     kpi_net_rx_mode(a->Kpi, flags, (const h_u8 (*)[6])a->Multicast, a->MulticastCount);
+    Leave(a);
 }
 
 static NDIS_STATUS NTAPI MiniportSetInformation(NDIS_HANDLE Context, NDIS_OID Oid, PVOID Buffer,
@@ -353,9 +411,25 @@ static NDIS_STATUS NTAPI MiniportSetInformation(NDIS_HANDLE Context, NDIS_OID Oi
 
 /* ---- Start and stop ---- */
 
+#if defined(GRAFT_KERNEL) && !defined(GRAFT_WIFI)
+static BOOLEAN NTAPI LookAnyway(PVOID Context)
+{
+    PADAPTER a = Context;
+    return a->Kpi && kpi_irq(a->Kpi);
+}
+#endif
+
 static BOOLEAN NTAPI MiniportCheckForHang(NDIS_HANDLE Context)
 {
-    kpi_net_check(((PADAPTER)Context)->Kpi);
+    PADAPTER a = Context;
+    if (!Enter(a)) return FALSE;
+    kpi_net_check(a->Kpi);
+#if defined(GRAFT_KERNEL) && !defined(GRAFT_WIFI)
+    /* Cheap cards sometimes lose an interrupt, and then wait for ever. So every few seconds the driver looks by itself. */
+    if (a->Message.At) KeSynchronizeExecution(a->Message.Interrupt, LookAnyway, a);
+    else if (a->IrqConnected) NdisMSynchronizeWithInterrupt(&a->Interrupt, LookAnyway, a);
+#endif
+    Leave(a);
     return FALSE;
 }
 
@@ -367,12 +441,23 @@ static NDIS_STATUS NTAPI MiniportReset(PBOOLEAN AddressingReset, NDIS_HANDLE Con
     return NDIS_STATUS_SUCCESS;
 }
 
-static void FreeAdapter(PADAPTER a)
+static void StopAdapter(PADAPTER a)
 {
+#ifdef GRAFT_KERNEL
+    MessageIrqStop(&a->Message);
+#endif
+#ifdef GRAFT_USB_NET
+    if (a->Usb) host_usb_close(a->Usb);
+#endif
     host_dpc_flush();
     if (a->RxBufferPool) NdisFreeBufferPool(a->RxBufferPool);
     if (a->RxPacketPool) NdisFreePacketPool(a->RxPacketPool);
     NdisFreeSpinLock(&a->RxLock);
+}
+
+static void FreeAdapter(PADAPTER a)
+{
+    StopAdapter(a);
     NdisFreeSpinLock(&a->DoneLock);
     ExFreePoolWithTag(a, GLUE_TAG);
 }
@@ -384,12 +469,27 @@ static VOID NTAPI MiniportHalt(NDIS_HANDLE Context)
 
     host_log("graft: stopping " GRAFT_DESCRIPTION "\n");
     a->Ready = FALSE;
+#ifdef GRAFT_KERNEL
+    NdisMDeregisterAdapterShutdownHandler(a->Handle);
+#endif
+#ifdef GRAFT_WIFI
+    WifiDoorStop(a);
+#endif
+    a->Gone = TRUE;
+    MemoryBarrier();
+    while (a->Inside > 0) NdisMSleep(1000);
+#ifdef GRAFT_USB_NET
+    if (!host_usb_here(a->Usb)) kpi_net_unplugged(kpi);
+#endif
     kpi_net_stop(kpi);
     a->Kpi = NULL;
     kpi_remove(kpi);
-    FreeAdapter(a);
+    StopAdapter(a);
+    do a->NextGone = GoneAdapters;
+    while (InterlockedCompareExchangePointer((PVOID *)&GoneAdapters, a, a->NextGone) != a->NextGone);
 }
 
+#ifndef GRAFT_USB_NET
 /* Reads the card's own address registers and looks up how long each region is */
 static NDIS_STATUS ReadResources(PADAPTER a, NDIS_HANDLE ConfigContext, struct kpi_pci_info *info)
 {
@@ -444,13 +544,25 @@ Done:
     ExFreePoolWithTag(list, GLUE_TAG);
     return s;
 }
+#endif
 
+#ifdef GRAFT_KERNEL
+static VOID NTAPI MiniportShutdown(NDIS_HANDLE Context);
+#endif
 static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT Selected, PNDIS_MEDIUM Media,
                                             UINT MediaCount, NDIS_HANDLE Handle, NDIS_HANDLE ConfigContext)
 {
     PADAPTER a;
+#ifdef GRAFT_USB_NET
+    PDEVICE_OBJECT Pdo, Fdo, Next;
+    int Speed;
+#else
     struct kpi_pci_info info;
     ULONG id[4];
+#ifdef GRAFT_KERNEL
+    PDEVICE_OBJECT Pdo;
+#endif
+#endif
     NDIS_STATUS s;
     UINT i;
     int err;
@@ -469,12 +581,23 @@ static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT 
     host_dpc_init(&a->DoneDpc, DoneRun, a);
     host_dpc_init(&a->LinkDpc, LinkRun, a);
 
+#ifdef GRAFT_USB_NET
+    NdisMSetAttributesEx(Handle, a, 0, NDIS_ATTRIBUTE_DESERIALIZE | NDIS_ATTRIBUTE_SURPRISE_REMOVE_OK, NdisInterfaceInternal);
+#else
     NdisMSetAttributesEx(Handle, a, 0, NDIS_ATTRIBUTE_DESERIALIZE | NDIS_ATTRIBUTE_BUS_MASTER, NdisInterfacePci);
+#endif
 
     NdisAllocatePacketPool(&s, &a->RxPacketPool, RX_PACKETS, PROTOCOL_RESERVED_SIZE_IN_PACKET);
     if (s == NDIS_STATUS_SUCCESS) NdisAllocateBufferPool(&s, &a->RxBufferPool, RX_PACKETS);
     if (s != NDIS_STATUS_SUCCESS) goto Fail;
 
+#ifdef GRAFT_USB_NET
+    s = NDIS_STATUS_FAILURE;
+    NdisMGetDeviceProperty(Handle, &Pdo, &Fdo, &Next, NULL, NULL);
+    a->Usb = host_usb_open(Fdo, Next, &Speed);
+    if (!a->Usb) goto Fail;
+    a->Kpi = kpi_net_probe_usb(a->Usb, Speed, a);
+#else
     RtlZeroMemory(&info, sizeof(info));
     NdisReadPciSlotInformation(Handle, 0, 0, id, sizeof(id));
     info.vendor = (USHORT)id[0];
@@ -486,17 +609,23 @@ static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT 
 #ifdef GRAFT_KERNEL
     {
         /* Where on the bus: Linux's own files read and write the card's settings themselves */
-        PDEVICE_OBJECT pdo;
         ULONG at, got;
-        NdisMGetDeviceProperty(Handle, &pdo, NULL, NULL, NULL, NULL);
+        NdisMGetDeviceProperty(Handle, &Pdo, NULL, NULL, NULL, NULL);
         s = NDIS_STATUS_FAILURE;
-        if (!NT_SUCCESS(IoGetDeviceProperty(pdo, DevicePropertyBusNumber, sizeof(info.bus), &info.bus, &got)) ||
-            !NT_SUCCESS(IoGetDeviceProperty(pdo, DevicePropertyAddress, sizeof(at), &at, &got))) goto Fail;
+        if (!NT_SUCCESS(IoGetDeviceProperty(Pdo, DevicePropertyBusNumber, sizeof(info.bus), &info.bus, &got)) ||
+            !NT_SUCCESS(IoGetDeviceProperty(Pdo, DevicePropertyAddress, sizeof(at), &at, &got))) goto Fail;
         info.devfn = (at >> 16 & 31) << 3 | (at & 7);
     }
 #endif
     s = ReadResources(a, ConfigContext, &info);
     if (s != NDIS_STATUS_SUCCESS) goto Fail;
+#ifdef GRAFT_KERNEL
+    if (MessageIrqStart(&a->Message, Pdo, info.bus, info.devfn, MessageIsr, a))
+    {
+        info.msi = 1;
+        if (!info.irq) info.irq = 200;
+    }
+#endif
 
     s = NDIS_STATUS_FAILURE;
 #ifdef GRAFT_SELFTEST
@@ -518,6 +647,7 @@ static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT 
     host_log("graft: started and stopped 20 times\n");
 #endif
     a->Kpi = kpi_probe(&info, a);
+#endif
     if (!a->Kpi) goto Fail;
     err = kpi_net_open(a->Kpi);
     if (err)
@@ -531,6 +661,12 @@ static NDIS_STATUS NTAPI MiniportInitialize(PNDIS_STATUS OpenErrorStatus, PUINT 
 
     a->LinkShown = a->Link;
     a->Ready = TRUE;
+#ifdef GRAFT_KERNEL
+    NdisMRegisterAdapterShutdownHandler(Handle, a, MiniportShutdown);
+#endif
+#ifdef GRAFT_WIFI
+    WifiDoorStart(a, a->Kpi);
+#endif
     host_log("graft: " GRAFT_DESCRIPTION " is running\n");
     return NDIS_STATUS_SUCCESS;
 
@@ -542,30 +678,81 @@ Fail:
 static VOID NTAPI Unload(PDRIVER_OBJECT DriverObject)
 {
     UNREFERENCED_PARAMETER(DriverObject);
+#ifdef GRAFT_USB_NET
+    kpi_usb_end();
+#endif
+    host_dpc_flush();
+    while (GoneAdapters)
+    {
+        PADAPTER a = GoneAdapters;
+        GoneAdapters = a->NextGone;
+        NdisFreeSpinLock(&a->DoneLock);
+        ExFreePoolWithTag(a, GLUE_TAG);
+    }
     kpi_exit();
 #ifdef GRAFT_KERNEL
+    host_guard_close();
     host_threads_wait();
     host_log_close();
 #endif
 }
+
+#ifdef GRAFT_CAREFUL
+#define NEVER_MET_A_CHIP 1
+#else
+#define NEVER_MET_A_CHIP 0
+#endif
+#ifdef GRAFT_KERNEL
+static VOID NTAPI MiniportShutdown(NDIS_HANDLE Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+    host_guard_shutdown();
+}
+static NDIS_STATUS NTAPI GuardedInitialize(PNDIS_STATUS OpenErrorStatus, PUINT Selected, PNDIS_MEDIUM Media,
+                                           UINT MediaCount, NDIS_HANDLE Handle, NDIS_HANDLE ConfigContext)
+{
+    NDIS_STATUS s;
+    host_guard_busy(1);
+    s = MiniportInitialize(OpenErrorStatus, Selected, Media, MediaCount, Handle, ConfigContext);
+    host_guard_busy(0);
+    return s;
+}
+#endif
 
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
 {
     NDIS_MINIPORT_CHARACTERISTICS c;
     NDIS_STATUS s;
 
+#ifdef GRAFT_KERNEL
+    if (!host_guard_open(RegistryPath, NEVER_MET_A_CHIP)) return STATUS_UNSUCCESSFUL;
+#endif
     NdisMInitializeWrapper(&WrapperHandle, DriverObject, RegistryPath, NULL);
-    if (!WrapperHandle) return STATUS_UNSUCCESSFUL;
+    if (!WrapperHandle)
+    {
+#ifdef GRAFT_KERNEL
+        host_guard_close();
+#endif
+        return STATUS_UNSUCCESSFUL;
+    }
 
 #ifdef GRAFT_KERNEL
     {
-        char options[256];
+#ifndef GRAFT_OPTIONS
+#define GRAFT_OPTIONS ""
+#endif
+        char options[256] = GRAFT_OPTIONS;
+        const ULONG ours = sizeof(GRAFT_OPTIONS) - 1;
         host_log_open(RegistryPath);
-        if (host_registry_text(RegistryPath, L"Options", options, sizeof(options))) kpi_options(options);
+        if (!host_registry_text(RegistryPath, L"Options", options + ours, sizeof(options) - ours)) options[ours] = 0;
+        kpi_options(options);
     }
 #endif
     if (kpi_init())
     {
+#ifdef GRAFT_KERNEL
+        host_guard_close();
+#endif
         NdisTerminateWrapper(WrapperHandle, NULL);
         return STATUS_UNSUCCESSFUL;
     }
@@ -573,7 +760,11 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING Registry
     RtlZeroMemory(&c, sizeof(c));
     c.MajorNdisVersion = 5;
     c.MinorNdisVersion = 0;
+#ifdef GRAFT_KERNEL
+    c.InitializeHandler = GuardedInitialize;
+#else
     c.InitializeHandler = MiniportInitialize;
+#endif
     c.HaltHandler = MiniportHalt;
     c.ISRHandler = MiniportISR;
     c.HandleInterruptHandler = MiniportHandleInterrupt;
@@ -588,6 +779,9 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING Registry
     if (s != NDIS_STATUS_SUCCESS)
     {
         kpi_exit();
+#ifdef GRAFT_KERNEL
+        host_guard_close();
+#endif
         NdisTerminateWrapper(WrapperHandle, NULL);
         return STATUS_UNSUCCESSFUL;
     }

@@ -1,7 +1,9 @@
 
 list(APPEND SOURCE
+    door.c
     pawcam.c
     stream.c
+    usbstream.c
     uvc.c
     pawcam.h)
 

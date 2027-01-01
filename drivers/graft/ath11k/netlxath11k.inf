@@ -1,0 +1,52 @@
+;
+; PawOS driver graft: Qualcomm Wi-Fi 6, run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/net/wireless/ath/ath11k/pci.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 01/01/2001,1.00
+PawOS      = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXATH11K_Inst.ndi,,PCI\VEN_17CB&DEV_1101
+%Card% = LXATH11K_Inst.ndi,,PCI\VEN_17CB&DEV_1103
+%Card% = LXATH11K_Inst.ndi,,PCI\VEN_17CB&DEV_1104
+
+[LXATH11K_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 5 ; PCIBus
+AddReg = LXATH11K_AddReg.NT
+CopyFiles = LXATH11K_CopyFiles.NT
+
+[LXATH11K_CopyFiles.NT]
+lxath11k.sys
+
+[LXATH11K_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxath11k"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXATH11K_Inst.ndi.NT.Services]
+AddService = lxath11k, 0x00000002, LXATH11K_Service_Inst
+
+[LXATH11K_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxath11k.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "Qualcomm Wi-Fi 6"

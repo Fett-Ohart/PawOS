@@ -1,0 +1,5 @@
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Qualcomm Atheros Wi-Fi 5 (Linux ath10k, grafted)"
+#define REACTOS_STR_INTERNAL_NAME     "lxath10k"
+#define REACTOS_STR_ORIGINAL_FILENAME "lxath10k.sys"
+#include <reactos/version.rc>

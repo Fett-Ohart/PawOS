@@ -43,7 +43,8 @@ def families(): return sorted(os.listdir(KERNEL + '/families')) if os.path.isdir
 
 def settings(linux):
     base = lines(KERNEL + '/settings.txt')
-    for f in families():  # a family's own line beats the common one
+    for f in families():  # a family's own line beats the common one. One without settings.txt sits on top of another
+        if not os.path.exists(f'{KERNEL}/families/{f}/settings.txt'): continue
         more = lines(f'{KERNEL}/families/{f}/settings.txt')
         key = lambda l: l.split()[-1].split('=')[0]
         mine = {key(l) for l in more}
@@ -82,8 +83,14 @@ def settings_for(linux, want, where):
 
 def family_of(folder):
     """"net", or "bt+usb+net" for a driver of several families: the first one's settings count"""
-    m = re.search(r'\bFAMILY\s+"?([\w;]+)', read(f'{GRAFT}/{folder}/CMakeLists.txt'))
-    return m[1].replace(';', '+') if m else ''
+    m = re.search(r'\bFAMILY[ \t]+"?([\w; \t-]+)', read(f'{GRAFT}/{folder}/CMakeLists.txt'))
+    return '+'.join(w for w in re.split(r'[; \t]+', m[1]) if w and w not in ('SOURCES', 'LINUX')) if m else ''
+
+
+def folders_of(folder, linux):
+    """The driver's own folders for headers, after the word FOLDERS"""
+    m = re.search(r'\bFOLDERS\s+((?:drivers/[\w/.-]+\s+)+)', read(f'{GRAFT}/{folder}/CMakeLists.txt'))
+    return [f'-I{linux}/{d}' for d in m[1].split()] if m else []
 
 
 def common_without(names):
@@ -92,7 +99,8 @@ def common_without(names):
     out = tuple(l.split()[1] for l in more if l.startswith('without '))
     keep = [f for f in lines(KERNEL + '/files.txt') + [f'OWN/{n}.c' for n in own()] if not f.startswith(out or '?')]
     keep += [l for l in more if not l.startswith('without ')]
-    return keep + [f'OWN/families/{n}/{f}' for n in names for f in sorted(os.listdir(f'{KERNEL}/families/{n}')) if f.endswith('.c')]
+    mine = [f'OWN/families/{n}/{f}' for n in names for f in sorted(os.listdir(f'{KERNEL}/families/{n}')) if f.endswith('.c')]
+    return keep + [f for f in mine if not f.startswith(out or '?')]
 
 
 def driver_files():
@@ -157,10 +165,11 @@ def everything(linux, maker):
         its = next((x for f, x in plan.items() if '/' + maker + '/' in f and x), [])  # what we wrote for this driver alone may use its headers
         plan.update({f'{fam}:{f}': its if f.startswith('OWN/') or '/i915/' in f else [] for f in lines(KERNEL + BIG[maker][1])})
         return plan
-    for d, fs in driver_files().items(): plan.update({(family_of(d) + ':' if family_of(d) else '') + f: [] for f in fs})
+    for d, fs in driver_files().items(): plan.update({(family_of(d) + ':' if family_of(d) else '') + f: folders_of(d, linux) for f in fs})
     if maker: plan.update(big_plan(linux, maker)); plan.update({f: [] for f in lines(KERNEL + BIG[maker][1])})
     plan.update({f'OWN/{n}.c': [] for n in own()})
-    for fam in set(families()) | {family_of(d) for d in driver_files()} - {''}:
+    alone = {f for f in families() if os.path.exists(f'{KERNEL}/families/{f}/settings.txt')}
+    for fam in alone | {family_of(d) for d in driver_files()} - {''}:
         plan.update({f'{fam}:{f}': [] for f in common_without(fam.split('+'))})
     if '--family' in sys.argv:
         fam = sys.argv[sys.argv.index('--family') + 1]
@@ -183,7 +192,7 @@ def compile_all(linux, words, maker):
         o = objname(whole)
         # these drivers warn by the thousand under our flags, none of it new to Linux
         r = subprocess.run(['/usr/bin/gcc'] + extra + base + (['-Wno-all'] if any(d in src for d, _, _ in BIG.values()) else []) + plan[whole] +
-                           ['-I' + os.path.dirname(path), '-I' + linux, f'-DKBUILD_MODNAME="{m}"', f'-DKBUILD_BASENAME="{m}"',
+                           ['-I' + os.path.dirname(path), '-I' + linux, f'-DGRAFT_FILE_{m}', f'-DKBUILD_MODNAME="{m}"', f'-DKBUILD_BASENAME="{m}"',
                             f'-DKBUILD_MODFILE="{m}"', f'-D__KBUILD_MODNAME=kmod_{m}', '-MD', '-c', path, '-o', o],
                            capture_output=True, text=True)
         if r.returncode and os.path.exists(o): os.remove(o)

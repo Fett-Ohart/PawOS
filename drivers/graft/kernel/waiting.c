@@ -17,9 +17,8 @@ int try_to_wake_up(struct task_struct *t, unsigned int state, int flags);
 #include "kernel/sched/wait.c"
 #include "kernel/sched/swait.c"
 #include "kernel/sched/completion.c"
-/* wait_bit.c as a whole needs a clock variable that ticks by itself. Nobody uses its other functions so far. */
-struct wait_bit_key *__var_wake_key(struct wait_queue_entry *e, void *arg)
-{
-	struct wait_bit_key *key = arg, *mine = &container_of(e, struct wait_bit_queue_entry, wq_entry)->key;
-	return mine->flags != key->flags || mine->bit_nr != key->bit_nr ? NULL : key;
-}
+#undef jiffies /* this one reads the variable (kernel/sched.c) */
+#include "kernel/sched/wait_bit.c"
+
+#include <linux/sched.h>
+void io_schedule(void) { schedule(); }

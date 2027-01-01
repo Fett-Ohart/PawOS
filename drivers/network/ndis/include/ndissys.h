@@ -94,4 +94,7 @@ NdisQueryPciBusInterface(
 #define KefReleaseSpinLockFromDpcLevel KeReleaseSpinLockFromDpcLevel
 #endif
 
+/* 60wdi.c */
+BOOLEAN WdiIsDriver(_In_ PVOID Code);
+
 #endif /* __NDISSYS_H */

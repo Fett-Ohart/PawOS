@@ -1,0 +1,5 @@
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Atheros Wi-Fi 4 sticks, PawOS driver graft"
+#define REACTOS_STR_INTERNAL_NAME     "lxath9ku"
+#define REACTOS_STR_ORIGINAL_FILENAME "lxath9ku.sys"
+#include <reactos/version.rc>

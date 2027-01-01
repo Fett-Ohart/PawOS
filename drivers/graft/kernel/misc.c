@@ -157,6 +157,8 @@ void get_random_bytes(void *b, size_t n)
 }
 u64 get_random_u64(void) { u64 r; get_random_bytes(&r, sizeof(r)); return r; }
 u32 get_random_u32(void) { return get_random_u64(); }
+u16 get_random_u16(void) { return get_random_u64(); }
+u8 get_random_u8(void) { return get_random_u64(); }
 u32 __get_random_u32_below(u32 n) { return mul_u64_u32_shr(get_random_u32(), n, 32); }
 /* Linux's own uses a table that its build makes. Few ask, and only for short pieces. */
 u32 crc32_le(u32 crc, const void *p, size_t n)
@@ -164,6 +166,13 @@ u32 crc32_le(u32 crc, const void *p, size_t n)
 	const u8 *b = p;
 	int i;
 	while (n--) for (crc ^= *b++, i = 0; i < 8; i++) crc = crc >> 1 ^ (crc & 1 ? CRC32_POLY_LE : 0);
+	return crc;
+}
+u32 crc32_be(u32 crc, const void *p, size_t n)
+{
+	const u8 *b = p;
+	int i;
+	while (n--) for (crc ^= (u32)*b++ << 24, i = 0; i < 8; i++) crc = crc << 1 ^ (crc >> 31 ? CRC32_POLY_BE : 0);
 	return crc;
 }
 int execute_with_initialized_rng(struct notifier_block *nb) { return nb->notifier_call(nb, 0, NULL); }
@@ -236,11 +245,15 @@ BORDER void kpi_options(const char *text) { strscpy(options, text, sizeof(option
 static void set_options(void)
 {
 	char *rest = options, *one, *value;
-	while ((one = strsep(&rest, " "))) {
+	while (rest) {
 		const struct kernel_param *p;
 		int e = -ENOENT;
-		if (!*one || !(value = strchr(one, '='))) continue;
+		/* name=value, or name="a value with spaces" */
+		one = skip_spaces(rest);
+		value = one + strcspn(one, "= ");
+		if (*value != '=') { rest = *value ? value + 1 : NULL; continue; }
 		*value++ = 0;
+		if (*value == '"') { rest = ++value; strsep(&rest, "\""); } else { rest = value; strsep(&rest, " "); }
 		for (p = __param_start; p < __param_end; p++) {
 			const char *name = strrchr(p->name, '.'), *dot = strchr(one, '.');
 			if (strcmp(name ? name + 1 : p->name, dot ? dot + 1 : one)) continue;
@@ -248,7 +261,7 @@ static void set_options(void)
 			e = p->ops->set ? p->ops->set(value, p) : -EINVAL;
 			break;
 		}
-		if (e) printk("graft: option %s=%s doesn't work: %d\n", one, value, e); else printk("graft: option %s=%s\n", one, value);
+		if (e) printk("graft: option %s doesn't work: %d\n", one, e); else printk("graft: option %s=%s\n", one, strstr(one, "password") ? "(not shown)" : value);
 	}
 }
 

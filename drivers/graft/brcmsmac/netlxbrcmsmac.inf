@@ -1,0 +1,55 @@
+;
+; PawOS driver graft: Broadcom Wi-Fi 4 (Linux driver graft), run by Linux's own driver.
+; Made by tools/make-inf.py from the driver's own table: drivers/bcma/host_pci.c
+;
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %PawOS%
+DriverVer  = 01/01/2001,1.00
+PawOS      = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PawOS% = Cards
+
+[Cards]
+%Card% = LXBRCMSMAC_Inst.ndi,,PCI\VEN_14E4&DEV_0576
+%Card% = LXBRCMSMAC_Inst.ndi,,PCI\VEN_14E4&DEV_4313
+%Card% = LXBRCMSMAC_Inst.ndi,,PCI\VEN_14E4&DEV_4353
+%Card% = LXBRCMSMAC_Inst.ndi,,PCI\VEN_14E4&DEV_4357
+%Card% = LXBRCMSMAC_Inst.ndi,,PCI\VEN_14E4&DEV_4727
+%Card% = LXBRCMSMAC_Inst.ndi,,PCI\VEN_14E4&DEV_A8D8
+
+[LXBRCMSMAC_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 5 ; PCIBus
+AddReg = LXBRCMSMAC_AddReg.NT
+CopyFiles = LXBRCMSMAC_CopyFiles.NT
+
+[LXBRCMSMAC_CopyFiles.NT]
+lxbrcmsmac.sys
+
+[LXBRCMSMAC_AddReg.NT]
+HKR, Ndi,            Service,    0, "lxbrcmsmac"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[LXBRCMSMAC_Inst.ndi.NT.Services]
+AddService = lxbrcmsmac, 0x00000002, LXBRCMSMAC_Service_Inst
+
+[LXBRCMSMAC_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\lxbrcmsmac.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+PawOS = "PawOS"
+Card = "Broadcom Wi-Fi 4 (Linux driver graft)"

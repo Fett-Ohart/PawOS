@@ -25,6 +25,13 @@ For anybody who wants to put another Linux driver on the graft. You need a Linux
    set_target_properties(lxthing lxthing_host PROPERTIES EXCLUDE_FROM_ALL TRUE)
    ```
    `FAMILY a b` takes several families; the first one's settings count. Add the folder at the end of `CMakeLists.txt` here once it links.
+   **USB gadgets:** `FAMILY usb` and `add_grafted_usb_driver(lxthing ${lxthing_OBJ} lxthing.rc "What it is")`, no glue of your own needed; `xpad/` is the example.
+   **USB network adapters and Wi-Fi sticks:** `FAMILY net usb usb-net` (Wi-Fi: `net wifi wifi-chips usb usb-net`) with the ordinary network macros; `usbnet/` is the example.
+   **Settings that make it dependable** go into `OPTIONS "name=value ..."` of the network macros. The `.inf` comes from `tools/make-inf.py`, so that the maker's driver wins over ours.
+   NT starts it for a gadget like any USB driver, so it needs an `.inf` with the gadget's `USB\VID_...&PID_...`. For a gadget with several functions name the whole
+   gadget there, not one `&MI_..` piece: Linux wants to see all of it. If the other functions should stay with PawOS's own drivers, as a webcam's microphone
+   does, name the piece: Linux then sees a gadget with only that function (`lxuvc/`).
+   Programs that talk to the gadget through a door of yours: define `GRAFT_USB_DOOR` and write the five functions in `include/graft/usb_door.h`.
 4. **Compile and count.** `python3 tools/new-linux.py try LINUX --family net`, then `... words LINUX --family net`. The second lists every missing word,
    who asks for it, and which Linux file has it. Work until the list is empty:
    - Linux's own file does the job and brings few new words: add it to your `files.txt`.
@@ -46,6 +53,13 @@ For anybody who wants to put another Linux driver on the graft. You need a Linux
 - Each `.sys` carries its own copy of the translator. Two grafted drivers can't call each other. If one needs another's Linux code, take both families into one `.sys`.
 - Linux's firmware files stay out of this public repo. They are read from `system32\drivers\firmware`.
 - `new-linux.py take` rewrites the folder `linux/`. After a merge, run `try` and `take` again instead of solving conflicts in there by hand.
+- Linux's setup program leaves out what nobody asked for, even settings that are normally on. A driver can compile, link and load without its PCI part. Look for `default y` in its `Kconfig`.
+- `FOLDERS` in a driver's `CMakeLists.txt` names folders below `linux/` where its files look for their own headers.
+- A Linux function with a parameter called `jiffies` calls it as a function, because ours is a macro. `kernel/include/linux/jiffies.h` leaves the macro out for such files
+  (`GRAFT_FILE_<file>`).
+- PawOS starts with `ntkrnlmp.exe` and `halmp.dll`. Replacing only `ntoskrnl.exe` on a disc tests nothing.
+- A driver that has never met its card gets `CAREFUL` in CMakeLists.txt: it isn't on the disc and stays off until somebody starts it (registry value `Careful`).
+- Never touch an adapter or card after its stop, NT may still ask. Look at `Enter` in `ndis/ndis_glue.c`.
 
 ## House rules
 

@@ -44,6 +44,8 @@ AddReg=HIDClass.NT.AddReg
 [RunePaw]
 %Xbox360.DeviceDesc% = PawPad_Inst,USB\Class_FF&SubClass_5D&Prot_01
 %XboxOne.DeviceDesc% = PawPad_Inst,USB\Class_FF&SubClass_47&Prot_D0
+; keyboards, mice, pads and the buttons of headphones over Bluetooth (drivers/hid/pawhid)
+%PawHid.DeviceDesc% = PawHid_Inst,PAWHID\DEVICE
 
 ;---------------------------- HID RAW DEVICE ----------------------------
 
@@ -53,6 +55,20 @@ AddReg=HIDClass.NT.AddReg
 AddService = , 0x00000002
 
 [HID_Raw_Inst.HW]
+
+;--------------------------- BLUETOOTH GADGETS --------------------------
+
+[PawHid_Inst.NT]
+
+[PawHid_Inst.NT.Services]
+AddService = pawhid, 0x00000002, PawHid_Service_Inst
+
+[PawHid_Service_Inst]
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %12%\pawhid.sys
+LoadOrderGroup = Extended Base
 
 ;------------------------------ HID DEVICE ------------------------------
 
@@ -98,6 +114,7 @@ ServiceBinary = %12%\pawpad.sys
 LoadOrderGroup = Extended Base
 
 [Strings]
+PawHid.DeviceDesc = "Bluetooth gadget"
 ; Non-localizable
 ReactOS="ReactOS Project"
 

@@ -8,7 +8,7 @@ repository. `tools/new-linux.py try LINUX --with-amd` repeats the count.
 | Files that build | 778 of 778 | **962 of 962** |
 | Words the translator lacked at first | 104 | about 98 |
 | Words it lacks now | | **0** |
-| Finished driver | never joined | `lxamdgpu.sys`, 12 MB. Starts and leaves in a virtual machine |
+| Finished driver | never joined | `lxamdgpu.sys`, 12 MB. Starts and works on our pretend Vega 8 (STATUS.md) |
 | Has met a real card | no | **no** |
 
 Left out by the settings used: ACPI (laptop parts), sound over HDMI, compute without graphics (KFD), very old cards (SI and CIK).

@@ -15,6 +15,10 @@
 
 #define EAPOL_ETHERTYPE     0x888E
 
+/* In an EAPOL-Key frame; there is an answer only to a complete one */
+#define EAPOL_KEY_INFO_LOW      6
+#define EAPOL_KEY_INFO_PAIRWISE 0x08
+
 static const UCHAR NwifiDefaultRsnIe[22] = {
     0x30, 0x14, 0x01, 0x00,
     0x00, 0x0F, 0xAC, 0x04,
@@ -462,6 +466,8 @@ NwifiSupplicantInstallKeysWorker(
         NdisReleaseSpinLock(&Msm->Lock);
         return;
     }
+    /* From here on the next new group key queues this again */
+    InterlockedExchange(&Sup->InstallQueued, 0);
     if (RsnaGetKeys(&Sup->Ctx, &Keys) != RSNA_OK)
     {
         NdisReleaseSpinLock(&Msm->Lock);
@@ -581,11 +587,15 @@ NwifiSupplicantRxEapol(
     DPRINT1("NWIFI: sup eapol in %lu out %lu state %d err %d\n", Length, (ULONG)OutLen, NewState, RsnaLastError(&Sup->Ctx));
 
     /* Transmit any reply (msg2 after msg1, msg4 after msg3) back to the AP as
-     * an EAPOL frame, sent in the clear (the link is not yet encrypted). */
+     * an EAPOL frame, sent in the clear (the link is not yet encrypted). The
+     * answer to a new group key comes later, over the encrypted link: an AP
+     * throws it away in the clear, and us out soon after. */
     if (OutLen != 0)
     {
+        BOOLEAN Group = (Eapol[EAPOL_KEY_INFO_LOW] & EAPOL_KEY_INFO_PAIRWISE) == 0;
+
         NwifiInjectL2Frame(Msm->Adapter, SrcMac, EAPOL_ETHERTYPE,
-                           OutFrame, (ULONG)OutLen, TRUE);
+                           OutFrame, (ULONG)OutLen, !(Group && Sup->KeysInstalled));
     }
 
     if (NewState == RSNA_STATE_COMPLETED &&

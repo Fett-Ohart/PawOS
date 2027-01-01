@@ -74,6 +74,8 @@ private:
     int S(int Size) { return MulDiv(Size, max(m_cy, 720), 900); }
 
     void Start(HWND hWnd);
+    bool FitScreen();
+    void FreeScreen();
     void MakeBack();
     void Blur(int cx);
     HFONT Font(int Height, int Weight);
@@ -110,12 +112,24 @@ CWelcome::CWelcome(PGINA_CONTEXT Context, bool Locked) :
 
 CWelcome::~CWelcome()
 {
+    FreeScreen();
+    if (m_FieldBrush)
+        DeleteObject(m_FieldBrush);
+    if (m_hFace)
+        DeleteObject(m_hFace);
+}
+
+// Everything that has the size of the screen
+void
+CWelcome::FreeScreen()
+{
     if (m_hdc)
     {
-        SelectObject(m_hdc, m_hOld);
+        if (m_hOld)
+            SelectObject(m_hdc, m_hOld);
         DeleteDC(m_hdc);
     }
-    HGDIOBJ Objects[] = { m_hBitmap, m_Clock, m_Date, m_Name, m_Bold, m_Text, m_FieldBrush, m_hFace };
+    HGDIOBJ Objects[] = { m_hBitmap, m_Clock, m_Date, m_Name, m_Bold, m_Text };
     for (int i = 0; i < (int)_countof(Objects); i++)
     {
         if (Objects[i])
@@ -123,6 +137,11 @@ CWelcome::~CWelcome()
     }
     delete[] m_Back;
     delete[] m_Glass;
+    m_hdc = NULL;
+    m_hOld = NULL;
+    m_hBitmap = NULL;
+    m_Clock = m_Date = m_Name = m_Bold = m_Text = NULL;
+    m_Bits = m_Back = m_Glass = NULL;
 }
 
 /* WHO IS THERE ***************************************************************/
@@ -798,14 +817,14 @@ CWelcome::EditProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
     return CallWindowProcW(This->m_OldEdit, hWnd, Msg, wParam, lParam);
 }
 
-void
-CWelcome::Start(HWND hWnd)
+// At the start, and when another screen has become the main one
+bool
+CWelcome::FitScreen()
 {
     BITMAPINFO Info = {{ sizeof(Info.bmiHeader) }};
     HDC hdc;
-    int Last = -1;
 
-    m_hWnd = hWnd;
+    FreeScreen();
     m_cx = GetSystemMetrics(SM_CXSCREEN);
     m_cy = GetSystemMetrics(SM_CYSCREEN);
 
@@ -820,8 +839,9 @@ CWelcome::Start(HWND hWnd)
     if (!m_hdc || !m_hBitmap)
     {
         // The other way to log on needs less memory
-        EndDialog(hWnd, WELCOME_OTHER_USER);
-        return;
+        FreeScreen();
+        EndDialog(m_hWnd, WELCOME_OTHER_USER);
+        return false;
     }
     m_hOld = SelectObject(m_hdc, m_hBitmap);
 
@@ -830,9 +850,23 @@ CWelcome::Start(HWND hWnd)
     m_Name = Font(S(31), FW_BOLD);
     m_Bold = Font(S(17), FW_BOLD);
     m_Text = Font(S(17), FW_NORMAL);
+    MakeBack();
+
+    SetWindowPos(m_hWnd, HWND_TOP, GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
+                 GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN), SWP_NOACTIVATE);
+    return true;
+}
+
+void
+CWelcome::Start(HWND hWnd)
+{
+    int Last = -1;
+
+    m_hWnd = hWnd;
+    if (!FitScreen())
+        return;
     m_FieldBrush = CreateSolidBrush(Field);
     m_hFace = (HBITMAP)LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDB_WELCOME_USER), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
-    MakeBack();
 
     m_hEdit = CreateWindowExW(0, L"EDIT", NULL, WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL,
                               -200, -200, 20, 20, hWnd, (HMENU)IDC_PASSWORD, hDllInstance, NULL);
@@ -843,8 +877,6 @@ CWelcome::Start(HWND hWnd)
     SendMessageW(m_hEdit, EM_LIMITTEXT, 255, 0);
     m_Caps = !!(GetKeyState(VK_CAPITAL) & 1);
 
-    SetWindowPos(hWnd, HWND_TOP, GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
-                 GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN), SWP_NOACTIVATE);
     SetTimer(hWnd, TIMER_CLOCK, 1000, NULL);
 
     // Whoever was here last is chosen already, or the only one there is
@@ -898,6 +930,15 @@ CWelcome::DialogProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
             EndPaint(hWnd, &ps);
             return TRUE;
         }
+
+        case WM_DISPLAYCHANGE:
+            // Somebody plugged in a screen, or pulled one out
+            if (This->FitScreen())
+            {
+                SendMessageW(This->m_hEdit, WM_SETFONT, (WPARAM)This->m_Bold, FALSE);
+                This->Refresh();
+            }
+            return TRUE;
 
         case WM_CTLCOLOREDIT:
             SetTextColor((HDC)wParam, White);

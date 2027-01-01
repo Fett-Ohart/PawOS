@@ -496,6 +496,7 @@ DxgkCreateDevice(
     PDXGKRNL_ADAPTER     Adapter;
     PDXGKRNL_DEVICE      Device;
     DXGKARG_CREATEDEVICE CreateDeviceArg;
+    DXGK_DEVICEINFO DeviceInfo;
     NTSTATUS             Status;
 
     PAGED_CODE();
@@ -554,12 +555,10 @@ DxgkCreateDevice(
 
     RtlZeroMemory(&CreateDeviceArg, sizeof(CreateDeviceArg));
     CreateDeviceArg.hDevice             = (HANDLE)Device; /* raw pointer as token */
-    /*
-     * D3DKMT_CREATEDEVICEFLAGS (no .Value union) → DXGK_CREATEDEVICEFLAGS (.Value union).
-     * Copy the two defined bits explicitly.
-     */
-    CreateDeviceArg.Flags.LegacyMode    = pCreateDevice->Flags.LegacyMode;
-    CreateDeviceArg.Flags.RequestVSync  = pCreateDevice->Flags.RequestVSync;
+    /* The program's own flags (LegacyMode, RequestVSync) aren't the miniport's
+     * business: its flags only tell system and GDI devices apart. */
+    RtlZeroMemory(&DeviceInfo, sizeof(DeviceInfo));
+    CreateDeviceArg.pInfo               = &DeviceInfo;
 
     if (Adapter->MiniportContext->InitData.s.DxgkDdiCreateDevice != NULL)
     {

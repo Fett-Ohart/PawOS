@@ -45,7 +45,7 @@
 #define KPI_AKM_8021X          0x000FAC01   /* company networks */
 #define KPI_AKM_PSK            0x000FAC02   /* WPA2 with a password */
 #define KPI_AKM_PSK_SHA256     0x000FAC06
-#define KPI_AKM_SAE            0x000FAC08   /* WPA3. Refused for now (-95) */
+#define KPI_AKM_SAE            0x000FAC08   /* WPA3 with a password. Only the short way does it (kpi_wifi_join), kpi_wifi_connect says -95 */
 /* WPA1 has the same numbers under 00-50-F2 */
 #define KPI_WPA1(x)            (0x0050F200 | ((x) & 0xFF))
 
@@ -162,3 +162,23 @@ struct host_wifi_event
     const h_u8 *answer; h_u32 answer_length;    /* elements of the access point's answer */
 };
 BORDER void host_wifi_event(void *host, const struct host_wifi_event *e);
+
+/*
+ * ---- The short way: a name and a password ----
+ * kernel/families/wifi/join.c scans, picks the strongest access point, does the WPA2 or WPA3 handshake, opens the port and
+ * comes back after a break, all by itself. NT's network sees the link go up (host_net_link) once data may flow.
+ * Don't mix with kpi_wifi_connect(). kpi_wifi_scan() and kpi_wifi_networks() are fine at any time.
+ */
+BORDER int  kpi_wifi_join(void *kpi, const h_u8 *name, h_u32 length, const char *password); /* password NULL or "": open network. -22: the password can't be one */
+BORDER void kpi_wifi_leave(void *kpi);          /* and don't come back */
+
+enum { KPI_JOIN_IDLE, KPI_JOIN_SEARCHING, KPI_JOIN_SIGNING_ON, KPI_JOIN_HANDSHAKE, KPI_JOIN_ON };
+enum { KPI_WHY_NOTHING, KPI_WHY_NOT_FOUND, KPI_WHY_WRONG_PASSWORD, KPI_WHY_REFUSED, KPI_WHY_LOST, KPI_WHY_CANT /* a kind of lock we can't open, such as a company sign-in */ };
+struct kpi_wifi_joining
+{
+    int   state;                                /* KPI_JOIN_* */
+    int   why;                                  /* KPI_WHY_*: how the last try ended */
+    int   code;                                 /* the access point's number for it */
+    h_u8  name_length, name[32];
+};
+BORDER void kpi_wifi_joining(void *kpi, struct kpi_wifi_joining *out);

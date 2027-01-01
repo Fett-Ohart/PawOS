@@ -595,6 +595,159 @@ DxgkpVidMmDestroyResourceWrapper(
 /* SEGMENT INITIALISATION *****************************************************/
 
 /*
+ * DxgkpQuerySegments
+ *
+ * The segment query comes in three spellings: QUERYSEGMENT4 (Windows 10),
+ * QUERYSEGMENT3 (Windows 8) and QUERYSEGMENT. Asks for the newest one the
+ * miniport's version should know, then the older ones. Each is asked twice,
+ * first for the count, then for the array.
+ *
+ * Returns the array in the oldest form, which carries all we use; the caller
+ * frees it.
+ */
+static NTSTATUS
+DxgkpQuerySegments(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _Out_ PDXGK_QUERYSEGMENTOUT Result,
+    _Outptr_ PDXGK_SEGMENTDESCRIPTOR *Descriptors)
+{
+    static const struct
+    {
+        DXGK_QUERYADAPTERINFOTYPE Type;
+        ULONG MinimumVersion;
+        ULONG DescriptorSize;
+    } Kinds[] =
+    {
+        { DXGKQAITYPE_QUERYSEGMENT4, DXGKDDI_INTERFACE_VERSION_WDDM2_0, sizeof(DXGK_SEGMENTDESCRIPTOR4) },
+        { DXGKQAITYPE_QUERYSEGMENT3, DXGKDDI_INTERFACE_VERSION_WIN8,    sizeof(DXGK_SEGMENTDESCRIPTOR3) },
+        { DXGKQAITYPE_QUERYSEGMENT,  0,                                 sizeof(DXGK_SEGMENTDESCRIPTOR) },
+    };
+    DXGKARG_QUERYADAPTERINFO Query;
+    DXGK_QUERYSEGMENTIN In;
+    DXGK_QUERYSEGMENTIN4 In4;
+    DXGK_QUERYSEGMENTOUT4 Out;      /* the older two are its beginning */
+    PDXGK_SEGMENTDESCRIPTOR List;
+    PUCHAR Raw;
+    ULONG Kind, i, Count;
+    NTSTATUS Status = STATUS_NOT_SUPPORTED;
+
+    C_ASSERT(FIELD_OFFSET(DXGK_QUERYSEGMENTOUT4, PagingBufferPrivateDataSize) ==
+             FIELD_OFFSET(DXGK_QUERYSEGMENTOUT, PagingBufferPrivateDataSize));
+    C_ASSERT(FIELD_OFFSET(DXGK_QUERYSEGMENTOUT4, PagingBufferPrivateDataSize) ==
+             FIELD_OFFSET(DXGK_QUERYSEGMENTOUT3, PagingBufferPrivateDataSize));
+
+    RtlZeroMemory(Result, sizeof(*Result));
+    *Descriptors = NULL;
+
+    for (Kind = 0; Kind < RTL_NUMBER_OF(Kinds); ++Kind)
+    {
+        if (Adapter->MiniportContext->InitData.s.Version < Kinds[Kind].MinimumVersion)
+            continue;
+
+        RtlZeroMemory(&Query, sizeof(Query));
+        RtlZeroMemory(&In, sizeof(In));
+        RtlZeroMemory(&In4, sizeof(In4));
+        RtlZeroMemory(&Out, sizeof(Out));
+        Query.Type = Kinds[Kind].Type;
+        Query.pOutputData = &Out;
+        if (Query.Type == DXGKQAITYPE_QUERYSEGMENT4)
+        {
+            Query.pInputData = &In4;
+            Query.InputDataSize = sizeof(In4);
+            Query.OutputDataSize = sizeof(DXGK_QUERYSEGMENTOUT4);
+            Out.SegmentDescriptorStride = Kinds[Kind].DescriptorSize;
+        }
+        else
+        {
+            Query.pInputData = &In;     /* no AGP aperture */
+            Query.InputDataSize = sizeof(In);
+            Query.OutputDataSize = sizeof(DXGK_QUERYSEGMENTOUT);
+        }
+
+        Status = Adapter->MiniportContext->InitData.s.DxgkDdiQueryAdapterInfo(
+                     Adapter->MiniportDeviceContext, &Query);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT("DxgkpQuerySegments: type %d says 0x%08lx\n", Query.Type, Status);
+            continue;
+        }
+
+        Count = Out.NbSegment;
+        if (Count == 0 || Count > VIDMM_MAX_SEGMENTS)
+        {
+            DPRINT1("DxgkpQuerySegments: type %d, unusable segment count %lu\n",
+                    Query.Type, Count);
+            return STATUS_GRAPHICS_DRIVER_MISMATCH;
+        }
+
+        Raw = ExAllocatePoolWithTag(NonPagedPool,
+                                    Count * Kinds[Kind].DescriptorSize,
+                                    TAG_VIDMM_SEGMENT);
+        List = ExAllocatePoolWithTag(NonPagedPool,
+                                     Count * sizeof(*List),
+                                     TAG_VIDMM_SEGMENT);
+        if (Raw == NULL || List == NULL)
+        {
+            if (Raw != NULL) ExFreePoolWithTag(Raw, TAG_VIDMM_SEGMENT);
+            if (List != NULL) ExFreePoolWithTag(List, TAG_VIDMM_SEGMENT);
+            return STATUS_NO_MEMORY;
+        }
+        RtlZeroMemory(Raw, Count * Kinds[Kind].DescriptorSize);
+        RtlZeroMemory(List, Count * sizeof(*List));
+        Out.pSegmentDescriptor = Raw;
+
+        Status = Adapter->MiniportContext->InitData.s.DxgkDdiQueryAdapterInfo(
+                     Adapter->MiniportDeviceContext, &Query);
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(Raw, TAG_VIDMM_SEGMENT);
+            ExFreePoolWithTag(List, TAG_VIDMM_SEGMENT);
+            return Status;
+        }
+
+        for (i = 0; i < Count; ++i)
+        {
+            if (Query.Type == DXGKQAITYPE_QUERYSEGMENT4)
+            {
+                const DXGK_SEGMENTDESCRIPTOR4 *From = (const DXGK_SEGMENTDESCRIPTOR4 *)Raw + i;
+
+                List[i].BaseAddress = From->BaseAddress;
+                List[i].CpuTranslatedAddress = From->CpuTranslatedAddress;
+                List[i].Size = From->Size;
+                List[i].CommitLimit = From->CommitLimit;
+                List[i].Flags = From->Flags;
+            }
+            else if (Query.Type == DXGKQAITYPE_QUERYSEGMENT3)
+            {
+                const DXGK_SEGMENTDESCRIPTOR3 *From = (const DXGK_SEGMENTDESCRIPTOR3 *)Raw + i;
+
+                List[i].BaseAddress = From->BaseAddress;
+                List[i].CpuTranslatedAddress = From->CpuTranslatedAddress;
+                List[i].Size = From->Size;
+                List[i].NbOfBanks = From->NbOfBanks;
+                List[i].pBankRangeTable = From->pBankRangeTable;
+                List[i].CommitLimit = From->CommitLimit;
+                List[i].Flags = From->Flags;
+            }
+            else
+            {
+                List[i] = ((const DXGK_SEGMENTDESCRIPTOR *)Raw)[i];
+            }
+        }
+        ExFreePoolWithTag(Raw, TAG_VIDMM_SEGMENT);
+
+        Result->NbSegment = Count;
+        Result->PagingBufferSegmentId = Out.PagingBufferSegmentId;
+        Result->PagingBufferSize = Out.PagingBufferSize;
+        Result->PagingBufferPrivateDataSize = Out.PagingBufferPrivateDataSize;
+        *Descriptors = List;
+        return STATUS_SUCCESS;
+    }
+
+    return Status;
+}
+
+/*
  * DxgkVidMmInitializeAdapter
  *
  * Queries the miniport for segment descriptors and builds the in-memory
@@ -616,7 +769,6 @@ DxgkVidMmInitializeAdapter(
     _In_ PDXGKRNL_ADAPTER Adapter)
 {
     NTSTATUS                        Status;
-    DXGKARG_QUERYADAPTERINFO        QueryInfo;
     DXGK_QUERYSEGMENTOUT            SegOut;
     PDXGK_SEGMENTDESCRIPTOR         DescArray;
     PDXGKRNL_SEGMENT                Segments;
@@ -652,109 +804,15 @@ DxgkVidMmInitializeAdapter(
         return STATUS_SUCCESS;
     }
 
-    /* -----------------------------------------------------------------------
-     * Step 1: Query segment count (NbSegment discovery pass).
-     *
-     * DXGKQAITYPE_QUERYSEGMENT takes no input data; pInputData is NULL.
-     * pSegmentDescriptor == NULL tells the miniport to write only NbSegment.
-     * ----------------------------------------------------------------------- */
-    RtlZeroMemory(&SegOut, sizeof(SegOut));
-    SegOut.pSegmentDescriptor = NULL;
-    SegOut.NbSegment          = 0;
-
-    RtlZeroMemory(&QueryInfo, sizeof(QueryInfo));
-    /*
-     * WDDM 2.0+ drivers (version >= 0x4000) implement QUERYSEGMENT3,
-     * not the original QUERYSEGMENT.  Try QUERYSEGMENT3 first for
-     * modern drivers, then fall back to QUERYSEGMENT for legacy ones.
-     */
-    QueryInfo.Type           = (Adapter->MiniportContext->InitData.s.Version >= 0x4000)
-                                ? DXGKQAITYPE_QUERYSEGMENT3
-                                : DXGKQAITYPE_QUERYSEGMENT;
-    QueryInfo.pInputData     = NULL;
-    QueryInfo.InputDataSize  = 0;
-    QueryInfo.pOutputData    = &SegOut;
-    QueryInfo.OutputDataSize = sizeof(SegOut);
-
-    DPRINT("DxgkVidMmInitializeAdapter: querying segments type=%d version=0x%X\n",
-           QueryInfo.Type, Adapter->MiniportContext->InitData.s.Version);
-
-    Status = Adapter->MiniportContext->InitData.s.DxgkDdiQueryAdapterInfo(
-                 Adapter->MiniportDeviceContext,
-                 &QueryInfo);
-
+    /* Steps 1 to 3: ask the miniport for its segments. */
+    Status = DxgkpQuerySegments(Adapter, &SegOut, &DescArray);
     if (!NT_SUCCESS(Status))
     {
-        /* If QUERYSEGMENT3 failed, try QUERYSEGMENT as fallback */
-        if (QueryInfo.Type == DXGKQAITYPE_QUERYSEGMENT3)
-        {
-            DPRINT("DxgkVidMmInitializeAdapter: QUERYSEGMENT3 failed 0x%08lX, "
-                   "trying QUERYSEGMENT\n", Status);
-            QueryInfo.Type = DXGKQAITYPE_QUERYSEGMENT;
-            Status = Adapter->MiniportContext->InitData.s.DxgkDdiQueryAdapterInfo(
-                         Adapter->MiniportDeviceContext,
-                         &QueryInfo);
-        }
-
-        if (!NT_SUCCESS(Status))
-        {
-            if (Status == STATUS_NOT_SUPPORTED)
-            {
-                DPRINT("DxgkVidMmInitializeAdapter: QUERYSEGMENT not supported\n");
-                return STATUS_NOT_SUPPORTED;
-            }
-            DPRINT1("DxgkVidMmInitializeAdapter: QUERYSEGMENT failed: 0x%08lx\n",
-                    Status);
-            return Status;
-        }
-    }
-
-    SegmentCount = SegOut.NbSegment;
-
-    if (SegmentCount == 0 || SegmentCount > VIDMM_MAX_SEGMENTS)
-    {
-        DPRINT1("DxgkVidMmInitializeAdapter: miniport returned invalid "
-                "segment count %lu (max %d)\n", SegmentCount, VIDMM_MAX_SEGMENTS);
-        return STATUS_UNSUCCESSFUL;
-    }
-
-    DPRINT("DxgkVidMmInitializeAdapter: miniport reports %lu segments\n",
-           SegmentCount);
-
-    /* -----------------------------------------------------------------------
-     * Step 2: Allocate the miniport descriptor array for the fill pass.
-     * ----------------------------------------------------------------------- */
-    DescArray = (PDXGK_SEGMENTDESCRIPTOR)ExAllocatePoolWithTag(
-                    NonPagedPool,
-                    SegmentCount * sizeof(DXGK_SEGMENTDESCRIPTOR),
-                    TAG_VIDMM_SEGMENT);
-
-    if (DescArray == NULL)
-    {
-        DPRINT1("DxgkVidMmInitializeAdapter: cannot allocate descriptor "
-                "array for %lu segments\n", SegmentCount);
-        return STATUS_NO_MEMORY;
-    }
-
-    RtlZeroMemory(DescArray, SegmentCount * sizeof(DXGK_SEGMENTDESCRIPTOR));
-
-    /* -----------------------------------------------------------------------
-     * Step 3: Fill pass — miniport writes segment descriptors.
-     * ----------------------------------------------------------------------- */
-    SegOut.NbSegment          = SegmentCount;
-    SegOut.pSegmentDescriptor = DescArray;
-
-    Status = Adapter->MiniportContext->InitData.s.DxgkDdiQueryAdapterInfo(
-                 Adapter->MiniportDeviceContext,
-                 &QueryInfo);
-
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("DxgkVidMmInitializeAdapter: QUERYSEGMENT fill-pass "
-                "failed: 0x%08lx\n", Status);
-        ExFreePoolWithTag(DescArray, TAG_VIDMM_SEGMENT);
+        DPRINT1("DxgkVidMmInitializeAdapter: no segments from the miniport: "
+                "0x%08lx\n", Status);
         return Status;
     }
+    SegmentCount = SegOut.NbSegment;
 
     /* -----------------------------------------------------------------------
      * Step 4: Allocate the runtime DXGKRNL_SEGMENT array.
@@ -1007,7 +1065,7 @@ DxgkVidMmCreateAllocation(
             DXGKARG_DESTROYALLOCATION DestroyArgs;
             RtlZeroMemory(&DestroyArgs, sizeof(DestroyArgs));
             DestroyArgs.NumAllocations             = 1;
-            DestroyArgs.phAllocation               = &AllocInfo->hAllocation;
+            DestroyArgs.pAllocationList               = &AllocInfo->hAllocation;
             DestroyArgs.hResource                  = CreateArgs.hResource;
             DestroyArgs.Flags.DestroyResource      = CreateFlags.Resource;
 
@@ -1181,7 +1239,7 @@ DxgkVidMmCreateAllocation(
                 DXGKARG_DESTROYALLOCATION DestroyArgs;
                 RtlZeroMemory(&DestroyArgs, sizeof(DestroyArgs));
                 DestroyArgs.NumAllocations        = 1;
-                DestroyArgs.phAllocation          = &AllocInfo->hAllocation;
+                DestroyArgs.pAllocationList          = &AllocInfo->hAllocation;
                 DestroyArgs.hResource             = CreateArgs.hResource;
                 DestroyArgs.Flags.DestroyResource = CreateFlags.Resource;
 
@@ -1238,7 +1296,7 @@ FailTrackedAllocation:
         DXGKARG_DESTROYALLOCATION DestroyArgs;
         RtlZeroMemory(&DestroyArgs, sizeof(DestroyArgs));
         DestroyArgs.NumAllocations        = 1;
-        DestroyArgs.phAllocation          = &AllocInfo->hAllocation;
+        DestroyArgs.pAllocationList          = &AllocInfo->hAllocation;
         DestroyArgs.hResource             = CreateArgs.hResource;
         DestroyArgs.Flags.DestroyResource = CreateFlags.Resource;
 
@@ -1402,7 +1460,7 @@ DxgkVidMmDestroyAllocation(
 
         RtlZeroMemory(&DestroyArgs, sizeof(DestroyArgs));
         DestroyArgs.NumAllocations  = 1;
-        DestroyArgs.phAllocation    = &Alloc->MiniportHandle;
+        DestroyArgs.pAllocationList    = &Alloc->MiniportHandle;
 
         Status = Adapter->MiniportContext->InitData.s.DxgkDdiDestroyAllocation(
                      Adapter->MiniportDeviceContext,
@@ -1540,7 +1598,6 @@ DxgkCreateAllocation(
 
     RtlZeroMemory(&CreateFlags, sizeof(CreateFlags));
     CreateFlags.Resource = pCreateAllocation->Flags.CreateResource ? 1 : 0;
-    CreateFlags.Shared   = pCreateAllocation->Flags.CreateShared ? 1 : 0;
 
     pCreateAllocation->hGlobalShare = 0;
     pCreateAllocation->hResource    = 0;

@@ -306,6 +306,10 @@ IntVideoPortGetProcAddress(
     _In_ PVOID HwDeviceExtension,
     _In_ PUCHAR FunctionName);
 
+VOID
+IntVideoPortWin32kCallout(
+    _In_ PVIDEO_WIN32K_CALLBACKS_PARAMS CallbackParams);
+
 NTSTATUS NTAPI
 IntVideoPortEnumerateChildren(
     IN PDEVICE_OBJECT DeviceObject,

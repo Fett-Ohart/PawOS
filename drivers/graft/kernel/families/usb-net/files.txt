@@ -1,0 +1,1 @@
+# Network cards on USB. Goes on "net usb", or "net wifi wifi-chips usb"

@@ -121,6 +121,25 @@ const void *free_irq(unsigned int irq, void *dev)
 	kfree(found);
 	return name;
 }
+struct irq_kept { unsigned int irq; void *dev; };
+static void irq_let_go(struct device *d, void *res) { struct irq_kept *k = res; free_irq(k->irq, k->dev); }
+static int irq_same(struct device *d, void *res, void *what) { struct irq_kept *a = res, *b = what; return a->irq == b->irq && a->dev == b->dev; }
+int devm_request_threaded_irq(struct device *d, unsigned int irq, irq_handler_t fn, irq_handler_t late, unsigned long flags, const char *name, void *dev)
+{
+	struct irq_kept *k = devres_alloc(irq_let_go, sizeof(*k), GFP_KERNEL);
+	int err;
+	if (!k) return -ENOMEM;
+	err = request_threaded_irq(irq, fn, late, flags, name ?: dev_name(d), dev);
+	if (err) { devres_free(k); return err; }
+	*k = (struct irq_kept){ irq, dev };
+	devres_add(d, k);
+	return 0;
+}
+void devm_free_irq(struct device *d, unsigned int irq, void *dev)
+{
+	struct irq_kept k = { irq, dev };
+	WARN_ON(devres_release(d, irq_let_go, irq_same, &k));
+}
 void disable_irq_nosync(unsigned int irq)
 {
 	struct line *l = line_get(irq, true);
@@ -163,7 +182,12 @@ BORDER void kpi_irq_work(void *dev)
 }
 
 /* NT picks the kind of interrupt when it sets the card up, one for each card. So one it is. */
-int pci_alloc_irq_vectors(struct pci_dev *d, unsigned int min, unsigned int max, unsigned int flags) { return min > 1 ? -ENOSPC : !d->irq ? -ENODEV : 1; }
+int pci_alloc_irq_vectors(struct pci_dev *d, unsigned int min, unsigned int max, unsigned int flags) 
+{
+	if (min > 1) return -ENOSPC;
+	if (!d->irq) return -ENODEV;
+	return flags & (d->msi_enabled ? PCI_IRQ_MSI : PCI_IRQ_INTX) ? 1 : -ENOSPC; /* a driver sets the card up for the kind it is told */
+}
 int pci_alloc_irq_vectors_affinity(struct pci_dev *d, unsigned int min, unsigned int max, unsigned int flags, struct irq_affinity *a) { return pci_alloc_irq_vectors(d, min, max, flags); }
 const struct cpumask *pci_irq_get_affinity(struct pci_dev *d, int n) { return NULL; } /* any */
 int __irq_apply_affinity_hint(unsigned int irq, const struct cpumask *m, bool set) { return 0; } /* NT chooses the processor */

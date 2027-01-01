@@ -799,6 +799,41 @@ UserUpdateFullscreen(
         gpFullscreen = NULL;
 }
 
+/* While the PC is locked, a broadcast reaches the lock screen only. The user's
+ * programs are on the caller's desktop, and have to know too. */
+static
+VOID
+UserTellHiddenDesktop(VOID)
+{
+    PDESKTOP pdesk = gptiCurrent->rpdesk;
+    PWND pwndDesktop, pwnd;
+    HWND *List, *phWnd;
+    ULONG_PTR ulResult;
+
+    if (!pdesk || pdesk == IntGetActiveDesktop())
+        return;
+
+    pwndDesktop = UserGetWindowObject(pdesk->DesktopWindow);
+    List = pwndDesktop ? IntWinListChildren(pwndDesktop) : NULL;
+    if (!List)
+        return;
+
+    for (phWnd = List; *phWnd; phWnd++)
+    {
+        pwnd = UserGetWindowObject(*phWnd);
+        if (!pwnd || pwnd->fnid == FNID_MENU)
+            continue;
+        co_IntSendMessageTimeout(*phWnd,
+                                 WM_DISPLAYCHANGE,
+                                 gpsi->BitCount,
+                                 MAKELONG(gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN]),
+                                 SMTO_NORMAL,
+                                 100,
+                                 &ulResult);
+    }
+    ExFreePoolWithTag(List, USERTAG_WINDOWLIST);
+}
+
 /* The displays have new sizes, or a new arrangement. Tells everybody. */
 static
 VOID
@@ -891,6 +926,7 @@ UserDisplaysChanged(
                               SMTO_NORMAL,
                               100,
                               &ulResult );
+    UserTellHiddenDesktop();
 
     TRACE("BitCount New %d Orig %d\n", gpsi->BitCount, OrigBC);
 
@@ -1024,7 +1060,7 @@ UserLoadLayout(VOID)
     PDEVMODEW pdm;
     BOOL bAttach, bPosition;
     POINTL ptl;
-    ULONG i;
+    ULONG i, iPass;
 
     pmdev = MDEVOBJ_Alloc();
     if (!pmdev)
@@ -1038,10 +1074,22 @@ UserLoadLayout(VOID)
         EngpRefreshModeList(pGraphicsDevice);
     }
 
+    /* 1st pass: displays that belong to the desktop. 2nd pass: if none of them is
+     * there any more, every display with a monitor, until they come back */
+    for (iPass = 0; iPass < 2 && pmdev->cDev == 0; iPass++)
     for (i = 0; pmdev->cDev < MAX_DISPLAYS && (pGraphicsDevice = EngpFindGraphicsDevice(NULL, i)) != NULL; i++)
     {
         EngpGetDisplayAttachment(pGraphicsDevice, &bAttach, &bPosition, &ptl);
+        if (iPass == 1)
+        {
+            bAttach = (pGraphicsDevice->dwMonCnt != 0);
+            bPosition = FALSE;
+        }
         if (!bAttach || (pGraphicsDevice->dwMonCnt == 0 && gpmdev->cDev != 1))
+            continue;
+
+        /* This one had a monitor, and somebody pulled it out */
+        if (pGraphicsDevice->dwMonCnt == 0 && pGraphicsDevice->bMonitorSeen)
             continue;
 
         /* If there is only one display, it stays even if its monitor can't tell its name */
@@ -1067,6 +1115,42 @@ UserLoadLayout(VOID)
         return UserCopyLayout();
     }
     return pmdev;
+}
+
+/* After a look at the monitors: TRUE if all displays of the desktop are still there
+ * and can show what they show now, and no other one shall join */
+static
+BOOL
+UserLayoutStillFits(
+    _In_ PMDEVOBJ pmdev)
+{
+    PDEVMODEW pdm;
+    ULONG i, j;
+
+    if (pmdev->cDev != gpmdev->cDev)
+        return FALSE;
+
+    for (i = 0; i < gpmdev->cDev; i++)
+    {
+        for (j = 0; j < pmdev->cDev; j++)
+        {
+            if (pmdev->dev[j].pGraphicsDevice == gpmdev->dev[i].pGraphicsDevice)
+                break;
+        }
+        if (j == pmdev->cDev)
+            return FALSE;
+
+        /* It can be another monitor at the same socket */
+        if (!LDEVOBJ_bProbeAndCaptureDevmode(gpmdev->dev[i].pGraphicsDevice,
+                                             gpmdev->dev[i].ppdev->pdmwDev,
+                                             &pdm,
+                                             FALSE))
+        {
+            return FALSE;
+        }
+        ExFreePoolWithTag(pdm, GDITAG_DEVMODE);
+    }
+    return TRUE;
 }
 
 /* Writes a mode to the registry */
@@ -1268,7 +1352,8 @@ UserChangeDisplaySettings(
         pmdev = UserLoadLayout();
         if (!pmdev)
             return DISP_CHANGE_FAILED;
-        if (flags & CDS_TEST)
+        if ((flags & CDS_TEST) ||
+            ((flags & CDS_MONITORS_CHANGED) && UserLayoutStillFits(pmdev)))
         {
             UserFreeLayout(pmdev);
             return DISP_CHANGE_SUCCESSFUL;

@@ -104,7 +104,7 @@ set(GRAFT_KERNEL_FLAGS ${GRAFT_LINUX_FLAGS})
 list(FILTER GRAFT_KERNEL_FLAGS EXCLUDE REGEX "^(-include|.*/hidden[.]h)$")
 list(APPEND GRAFT_KERNEL_FLAGS
     -nostdinc -fshort-wchar -fms-extensions
-    -Wno-address-of-packed-member -Wno-format-overflow -Wno-format-truncation -Wno-unused -Wno-missing-braces -Wno-override-init
+    -Wno-address-of-packed-member -Wno-format-overflow -Wno-format-truncation -Wno-unused -Wno-missing-braces -Wno-override-init -Werror=int-conversion
     -I${GRAFT_DIR}/kernel/include
     -I${GRAFT_LINUX}/arch/x86/include
     -I${GRAFT_DIR}/kernel/generated/arch/generated
@@ -123,11 +123,11 @@ list(APPEND GRAFT_KERNEL_FLAGS
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GRAFT_DIR}/kernel/files.txt)
 set(GRAFT_KERNEL_OWN acpi sched mm device bus pci irq extras misc waiting drm door missing)
 
-# graft_kernel_object(<name> [FAMILY <family>...] SOURCES <sources>...) builds <name>_linux.obj from these, Linux's core and kernel/, sets <name>_OBJ.
+# graft_kernel_object(<name> [FAMILY <family>...] [FOLDERS <Linux folders with headers>...] SOURCES <sources>...) builds <name>_linux.obj from these, Linux's core and kernel/, sets <name>_OBJ.
 # A family (kernel/families/) brings its own Linux settings, more of Linux's files and more translator, and can leave common files out.
 # With several families the first one's settings count. Without a family SOURCES may be left away.
 function(graft_kernel_object _name)
-    cmake_parse_arguments(_K "" "" "FAMILY;SOURCES" ${ARGN})
+    cmake_parse_arguments(_K "" "" "FAMILY;FOLDERS;SOURCES" ${ARGN})
     file(STRINGS ${GRAFT_DIR}/kernel/files.txt _files REGEX "^[^#]")
     list(TRANSFORM _files PREPEND ${GRAFT_LINUX}/)
     foreach(_own ${GRAFT_KERNEL_OWN})
@@ -151,6 +151,9 @@ function(graft_kernel_object _name)
         list(APPEND _files ${_more})
         list(APPEND _family_flags -I${_family}/include)
     endforeach()
+    foreach(_f ${_K_FOLDERS})
+        list(APPEND _family_flags -I${GRAFT_LINUX}/${_f})
+    endforeach()
     list(APPEND _files ${_K_SOURCES} ${_K_UNPARSED_ARGUMENTS})
     list(REMOVE_DUPLICATES _files)
 
@@ -166,7 +169,7 @@ function(graft_kernel_object _name)
         set(_o ${_dir}/${_rel}.o)
         add_custom_command(OUTPUT ${_o}
             COMMAND ${GRAFT_LINUX_CC} ${_family_flags} ${GRAFT_KERNEL_FLAGS} -I${_srcdir}
-                -DKBUILD_MODNAME=\"${_mod}\" -DKBUILD_BASENAME=\"${_mod}\" -DKBUILD_MODFILE=\"${_mod}\"
+                -DGRAFT_FILE_${_mod} -DKBUILD_MODNAME=\"${_mod}\" -DKBUILD_BASENAME=\"${_mod}\" -DKBUILD_MODFILE=\"${_mod}\"
                 -D__KBUILD_MODNAME=kmod_${_mod}
                 -MD -MF ${_o}.d -MT ${_o} -c ${_src} -o ${_o}
             DEPENDS ${_src} DEPFILE ${_o}.d
@@ -191,7 +194,7 @@ function(add_grafted_driver _name _glue _obj _rc _description)
     else()
         set(_door ${GRAFT_DIR}/door/door_nt.c)
     endif()
-    add_library(${_name}_host OBJECT ${GRAFT_DIR}/core/host_nt.c ${GRAFT_DIR}/core/interrupt_nt.c ${_door})
+    add_library(${_name}_host OBJECT ${GRAFT_DIR}/core/host_nt.c ${GRAFT_DIR}/core/message_irq.c ${GRAFT_DIR}/core/interrupt_nt.c ${GRAFT_DIR}/core/guard_nt.c ${_door})
     target_include_directories(${_name}_host PRIVATE ${GRAFT_DIR}/include)
     target_compile_definitions(${_name}_host PRIVATE GRAFT_KERNEL)
     target_link_libraries(${_name}_host PRIVATE ${PSEH_LIB}) # brings the compiler's helper for _SEH2_TRY; without it the "catch" is silently left out
@@ -216,26 +219,80 @@ function(add_grafted_video_driver _name)
     add_grafted_driver(${_name} video/video_glue.c ${${_name}_OBJ} ${_G_RC} "${_G_DESCRIPTION}" videoprt)
 endfunction()
 
-# add_grafted_network_driver(<name> DESCRIPTION <text> RC <file> INF <file> FAMILY <families> LINUX <files under linux>)
+# add_grafted_usb_driver(<name> <object from graft_kernel_object(... FAMILY usb ...)> <rc> <description>)
+function(add_grafted_usb_driver _name _obj _rc _description)
+    set(GRAFT_NO_DOOR ON)
+    add_grafted_driver(${_name} usb/usb_glue.c ${_obj} ${_rc} "${_description}" usbd)
+endfunction()
+
+# add_grafted_network_driver(<name> DESCRIPTION <text> RC <file> INF <file> FAMILY <families> LINUX <files under linux> [OPTIONS <Linux module options>] [CAREFUL])
+# OPTIONS: how it starts, "name=value name=value". Dependable beats fast here. The registry value Options comes after them.
+# CAREFUL: for a chip that no test has ever met. On a live disc or stick it stays off until tests/start-wifi.c starts it by hand.
+# Every driver is guarded: if the PC stops while it starts, it stays off at the next start (core/guard_nt.c).
 function(add_grafted_network_driver _name)
-    cmake_parse_arguments(_G "" "DESCRIPTION;RC;INF" "FAMILY;LINUX" ${ARGN})
+    cmake_parse_arguments(_G "CAREFUL" "DESCRIPTION;RC;INF;OPTIONS" "FAMILY;FOLDERS;LINUX;SOURCES" ${ARGN})
     list(TRANSFORM _G_LINUX PREPEND ${GRAFT_LINUX}/)
-    graft_kernel_object(${_name} FAMILY ${_G_FAMILY} SOURCES ${_G_LINUX})
+    graft_kernel_object(${_name} FAMILY ${_G_FAMILY} FOLDERS ${_G_FOLDERS} SOURCES ${_G_LINUX} ${_G_SOURCES})
     set(GRAFT_NO_DOOR ON)
     add_grafted_driver(${_name} ndis/ndis_glue.c ${${_name}_OBJ} ${_G_RC} "${_G_DESCRIPTION}" ndis)
     target_compile_definitions(${_name} PRIVATE GRAFT_KERNEL NDIS50_MINIPORT NDIS_MINIPORT_DRIVER NDIS_LEGACY_MINIPORT=1)
     if(GRAFT_SELFTEST)
         target_compile_definitions(${_name} PRIVATE GRAFT_SELFTEST)
     endif()
-    add_cd_file(TARGET ${_name} DESTINATION reactos/system32/drivers FOR all)
-    add_driver_inf(${_name} ${_G_INF})
+    if(usb-net IN_LIST _G_FAMILY)
+        target_sources(${_name}_host PRIVATE ${GRAFT_DIR}/usb/usb_glue.c)
+        target_compile_definitions(${_name}_host PRIVATE GRAFT_USB_NET)
+        target_compile_definitions(${_name} PRIVATE GRAFT_USB_NET)
+        add_importlibs(${_name} usbd)
+    endif()
+    if(wifi IN_LIST _G_FAMILY)
+        target_sources(${_name} PRIVATE ${GRAFT_DIR}/ndis/wifi_door.c)
+        target_sources(${_name}_host PRIVATE ${GRAFT_DIR}/ndis/wifi_known.c)
+        target_compile_definitions(${_name} PRIVATE GRAFT_WIFI)
+        set(_G_CAREFUL ON)
+    endif()
+    if(_G_CAREFUL)
+        target_compile_definitions(${_name} PRIVATE GRAFT_CAREFUL)
+    endif()
+    if(_G_OPTIONS)
+        target_compile_definitions(${_name} PRIVATE "GRAFT_OPTIONS=\"${_G_OPTIONS} \"")
+    endif()
+    if(_G_INF) # without one: test drivers
+        add_cd_file(TARGET ${_name} DESTINATION reactos/system32/drivers FOR all)
+        add_driver_inf(${_name} ${_G_INF})
+    else()
+        set_target_properties(${_name} ${_name}_host PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    endif()
 endfunction()
+macro(add_grafted_wifi_driver) # until NT's own Wi-Fi knows the card it looks like a wired one, see kernel/families/wifi/join.c
+    add_grafted_network_driver(${ARGV})
+endmacro()
 
 add_subdirectory(e100)
 add_subdirectory(e1000e)
 add_subdirectory(igb)
 add_subdirectory(igc)
 add_subdirectory(r8169)
+add_subdirectory(rtw88)
+add_subdirectory(rtw89)
+add_subdirectory(iwlwifi)
+add_subdirectory(mt76)
+add_subdirectory(ath9k)
+add_subdirectory(ath10k)
+add_subdirectory(ath11k)
+add_subdirectory(ath12k)
+add_subdirectory(rtw88u)
+add_subdirectory(rtw89u)
+add_subdirectory(rtl8xxxu)
+add_subdirectory(mt76u)
+add_subdirectory(mt7601u)
+add_subdirectory(rt2800u)
+add_subdirectory(ath9ku)
+add_subdirectory(usbnet)
+add_subdirectory(brcmfmac)
+add_subdirectory(brcmfmacu)
+add_subdirectory(brcmsmac)
+add_subdirectory(pretend)
 add_subdirectory(bochs)
 add_subdirectory(edu)
 add_subdirectory(vgem)
@@ -244,6 +301,10 @@ add_subdirectory(virtio)
 add_subdirectory(qxl)
 add_subdirectory(watch)
 add_subdirectory(amdgpu)
+add_subdirectory(bt)
+add_subdirectory(btusb)
+add_subdirectory(xpad)
+add_subdirectory(lxuvc)
 add_subdirectory(nouveau)
 add_subdirectory(xe)
 add_subdirectory(i915)

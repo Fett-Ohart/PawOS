@@ -4213,12 +4213,12 @@ IntSetSnapInfo(PWND Wnd, UINT Edge, IN const RECT *Pos OPTIONAL)
     }
 }
 
-/* After a display is gone or has moved: brings back windows that no display shows,
- * and fits maximized windows to the display they are on */
-VOID FASTCALL
-co_IntPullWindowsOnScreen(VOID)
+static
+VOID
+co_IntPullDesktopOnScreen(
+    _In_opt_ PWND Desktop)
 {
-    PWND Desktop = UserGetDesktopWindow(), Wnd;
+    PWND Wnd;
     HWND *List, *phWnd;
     PMONITOR pMonitor;
     RECTL rcl;
@@ -4264,6 +4264,20 @@ co_IntPullWindowsOnScreen(VOID)
     }
 
     ExFreePoolWithTag(List, USERTAG_WINDOWLIST);
+}
+
+/* After a display is gone or has moved: brings back windows that no display shows,
+ * and fits maximized windows to the display they are on */
+VOID FASTCALL
+co_IntPullWindowsOnScreen(VOID)
+{
+    PDESKTOP pdesk = gptiCurrent->rpdesk;
+
+    co_IntPullDesktopOnScreen(UserGetDesktopWindow());
+
+    /* While the PC is locked, the user's windows are on another desktop */
+    if (pdesk && pdesk != IntGetActiveDesktop())
+        co_IntPullDesktopOnScreen(UserGetWindowObject(pdesk->DesktopWindow));
 }
 
 /* EOF */

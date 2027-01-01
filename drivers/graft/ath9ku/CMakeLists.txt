@@ -1,0 +1,55 @@
+add_grafted_wifi_driver(lxath9ku
+    DESCRIPTION "Atheros Wi-Fi 4 sticks (Linux ath9k_htc, carl9170), grafted"
+    RC lxath9ku.rc
+    INF netlxath9ku.inf
+    FAMILY net wifi wifi-chips usb usb-net
+    LINUX
+    drivers/net/wireless/ath/ath9k/ani.c
+    drivers/net/wireless/ath/ath9k/ar5008_phy.c
+    drivers/net/wireless/ath/ath9k/ar9002_calib.c
+    drivers/net/wireless/ath/ath9k/ar9002_hw.c
+    drivers/net/wireless/ath/ath9k/ar9002_mac.c
+    drivers/net/wireless/ath/ath9k/ar9002_phy.c
+    drivers/net/wireless/ath/ath9k/ar9003_aic.c
+    drivers/net/wireless/ath/ath9k/ar9003_calib.c
+    drivers/net/wireless/ath/ath9k/ar9003_eeprom.c
+    drivers/net/wireless/ath/ath9k/ar9003_hw.c
+    drivers/net/wireless/ath/ath9k/ar9003_mac.c
+    drivers/net/wireless/ath/ath9k/ar9003_mci.c
+    drivers/net/wireless/ath/ath9k/ar9003_paprd.c
+    drivers/net/wireless/ath/ath9k/ar9003_phy.c
+    drivers/net/wireless/ath/ath9k/ar9003_rtt.c
+    drivers/net/wireless/ath/ath9k/btcoex.c
+    drivers/net/wireless/ath/ath9k/calib.c
+    drivers/net/wireless/ath/ath9k/common-beacon.c
+    drivers/net/wireless/ath/ath9k/common-init.c
+    drivers/net/wireless/ath/ath9k/common.c
+    drivers/net/wireless/ath/ath9k/eeprom.c
+    drivers/net/wireless/ath/ath9k/eeprom_4k.c
+    drivers/net/wireless/ath/ath9k/eeprom_9287.c
+    drivers/net/wireless/ath/ath9k/eeprom_def.c
+    drivers/net/wireless/ath/ath9k/hif_usb.c
+    drivers/net/wireless/ath/ath9k/htc_drv_beacon.c
+    drivers/net/wireless/ath/ath9k/htc_drv_gpio.c
+    drivers/net/wireless/ath/ath9k/htc_drv_init.c
+    drivers/net/wireless/ath/ath9k/htc_drv_main.c
+    drivers/net/wireless/ath/ath9k/htc_drv_txrx.c
+    drivers/net/wireless/ath/ath9k/htc_hst.c
+    drivers/net/wireless/ath/ath9k/hw.c
+    drivers/net/wireless/ath/ath9k/mac.c
+    drivers/net/wireless/ath/ath9k/wmi.c
+    drivers/net/wireless/ath/carl9170/cmd.c
+    drivers/net/wireless/ath/carl9170/fw.c
+    drivers/net/wireless/ath/carl9170/led.c
+    drivers/net/wireless/ath/carl9170/mac.c
+    drivers/net/wireless/ath/carl9170/main.c
+    drivers/net/wireless/ath/carl9170/phy.c
+    drivers/net/wireless/ath/carl9170/rx.c
+    drivers/net/wireless/ath/carl9170/tx.c
+    drivers/net/wireless/ath/carl9170/usb.c
+    drivers/net/wireless/ath/dfs_pattern_detector.c
+    drivers/net/wireless/ath/dfs_pri_detector.c
+    drivers/net/wireless/ath/hw.c
+    drivers/net/wireless/ath/key.c
+    drivers/net/wireless/ath/main.c
+    drivers/net/wireless/ath/regd.c)
