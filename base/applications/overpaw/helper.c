@@ -95,7 +95,11 @@ static int load(void *ctx, SAVED *s)
         ZeroMemory(&s->s, sizeof(s->s));
     else
         s->there = number_in(k, L"Saved") != 0;
-    s->at_start = s->there && number_in(k, L"AtStart");
+    n = sizeof(s->start);
+    if (RegQueryValueExW(k, L"StartSettings", NULL, &type, (BYTE *)&s->start, &n) != ERROR_SUCCESS || type != REG_BINARY || n != sizeof(s->start) ||
+        s->start.fan_n < 0 || s->start.fan_n > FAN_POINTS)
+        s->start = s->s; /* older versions had only one */
+    s->at_start = number_in(k, L"AtStart") && !settings_stock(&s->start);
     s->held_back = number_in(k, L"HeldBack") != 0;
     RegCloseKey(k);
     return 1;
@@ -149,16 +153,16 @@ static BOOL tell_driver(const WARD *w, const SAVED *s)
         return TRUE;
     wsprintfW(path, L"SYSTEM\\CurrentControlSet\\Services\\%s\\StartValues", w->service);
     RegDeleteKeyW(HKEY_LOCAL_MACHINE, path);
-    if (!s->there || !s->at_start || !settings_gentle(&s->s, &w->engine.limits))
+    if (!s->at_start || !settings_gentle(&s->start, &w->engine.limits))
         return TRUE;
     if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS)
         return FALSE;
-    if (s->s.power)
-        PASS(L"hwmon/power1_cap", L"%d000000", s->s.power);
-    if (s->s.awake)
+    if (s->start.power)
+        PASS(L"hwmon/power1_cap", L"%d000000", s->start.power);
+    if (s->start.awake)
         PASS(L"paw_idle_sleep", L"0");
-    if (s->s.link)
-        PASS(L"paw_pcie_gen", L"%d", s->s.link);
+    if (s->start.link)
+        PASS(L"paw_pcie_gen", L"%d", s->start.link);
     ok = RegFlushKey(k) == ERROR_SUCCESS && ok;
     RegCloseKey(k);
     return ok;
@@ -171,6 +175,7 @@ static int save(void *ctx, const SAVED *s)
     if (!k)
         return 0;
     ok = RegSetValueExW(k, L"Settings", 0, REG_BINARY, (const BYTE *)&s->s, sizeof(s->s)) == ERROR_SUCCESS;
+    ok = RegSetValueExW(k, L"StartSettings", 0, REG_BINARY, (const BYTE *)&s->start, sizeof(s->start)) == ERROR_SUCCESS && ok;
     ok = number_out(k, L"Saved", s->there) && ok;
     ok = number_out(k, L"AtStart", s->at_start) && ok;
     ok = number_out(k, L"HeldBack", s->held_back) && ok;
@@ -302,6 +307,8 @@ static void answer(const ASK *q, ANSWER *a)
         case ASK_TRY: ok = engine_try(e, &q->s, q->number); break;
         case ASK_KEEP: ok = engine_keep(e, q->number != 0); break;
         case ASK_AT_START: ok = engine_at_start(e, q->number != 0); break;
+        case ASK_USE: ok = engine_use(e, &q->s); break;
+        case ASK_START_WITH: ok = engine_start_with(e, &q->s); break;
         case ASK_UNDO: ok = engine_undo(e); break;
         case ASK_STOCK: ok = engine_stock(e); break;
         case ASK_GAME: ok = engine_game(e, &q->s); break;
@@ -316,6 +323,7 @@ static void answer(const ASK *q, ANSWER *a)
     a->limits = e->limits;
     a->now = e->now;
     a->saved = e->saved;
+    a->before = e->before;
     lstrcpynA(a->error, e->error, sizeof(a->error));
     lstrcpynA(a->note, e->note, sizeof(a->note));
 }

@@ -120,6 +120,7 @@ static int ask(CARD *c, int what, const SETTINGS *s, int number)
         e->limits = a.limits;
         e->now = a.now;
         e->saved = a.saved;
+        e->before = a.before;
         e->pending = a.pending;
         e->pending_end = seconds() + a.left;
         e->in_game = a.in_game;
@@ -127,7 +128,8 @@ static int ask(CARD *c, int what, const SETTINGS *s, int number)
         CopyMemory(e->error, a.error, sizeof(e->error));
         CopyMemory(e->note, a.note, sizeof(e->note));
         e->error[sizeof(e->error) - 1] = e->note[sizeof(e->note) - 1] = 0;
-        if (e->now.fan_n < 0 || e->now.fan_n > FAN_POINTS || e->saved.s.fan_n < 0 || e->saved.s.fan_n > FAN_POINTS)
+        if (e->now.fan_n < 0 || e->now.fan_n > FAN_POINTS || e->saved.s.fan_n < 0 || e->saved.s.fan_n > FAN_POINTS ||
+            e->saved.start.fan_n < 0 || e->saved.start.fan_n > FAN_POINTS)
             c->helped = FALSE;
         return a.there && a.ok;
     }
@@ -146,6 +148,8 @@ const char *link_why(void) { return Why; }
 int tune_try(CARD *c, const SETTINGS *s, int length) { return c->pretend ? engine_try(&c->engine, s, length) : ask(c, ASK_TRY, s, length); }
 int tune_keep(CARD *c, int at_start) { return c->pretend ? engine_keep(&c->engine, at_start) : ask(c, ASK_KEEP, NULL, at_start); }
 int tune_at_start(CARD *c, int on) { return c->pretend ? engine_at_start(&c->engine, on) : ask(c, ASK_AT_START, NULL, on); }
+int tune_use(CARD *c, const SETTINGS *s) { return c->pretend ? engine_use(&c->engine, s) : ask(c, ASK_USE, s, 0); }
+int tune_start_with(CARD *c, const SETTINGS *s) { return c->pretend ? engine_start_with(&c->engine, s) : ask(c, ASK_START_WITH, s, 0); }
 int tune_undo(CARD *c) { return c->pretend ? engine_undo(&c->engine) : ask(c, ASK_UNDO, NULL, 0); }
 int tune_stock(CARD *c) { return c->pretend ? engine_stock(&c->engine) : ask(c, ASK_STOCK, NULL, 0); }
 int tune_game(CARD *c, const SETTINGS *s) { return c->pretend ? engine_game(&c->engine, s) : ask(c, ASK_GAME, s, 0); }

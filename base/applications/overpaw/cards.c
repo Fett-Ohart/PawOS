@@ -48,21 +48,34 @@ static int mark(void *ctx, int on)
     return (ini_put(((CARD *)ctx)->section, L"OwnSettingsAreOn", on) && ini_flush()) || ((CARD *)ctx)->pretend;
 }
 
+static void start_section(const WCHAR *sec, WCHAR *start)
+{
+    wsprintfW(start, L"%s AtStart", sec);
+}
+
 static int load(void *ctx, SAVED *s)
 {
     const WCHAR *sec = ((CARD *)ctx)->section;
+    WCHAR start[64];
     ZeroMemory(s, sizeof(*s));
     s->there = ini_int(sec, L"Saved", 0);
     s->at_start = ini_int(sec, L"AtStart", 0);
     s->held_back = ini_int(sec, L"HeldBack", 0);
     settings_from_ini(sec, &s->s);
+    start_section(sec, start);
+    settings_from_ini(start, &s->start);
+    if (settings_stock(&s->start))
+        s->start = s->s;
     return 1;
 }
 
 static int save(void *ctx, const SAVED *s)
 {
     const WCHAR *sec = ((CARD *)ctx)->section;
+    WCHAR start[64];
     settings_to_ini(sec, &s->s);
+    start_section(sec, start);
+    settings_to_ini(start, &s->start);
     return ini_put(sec, L"Saved", s->there) && ini_put(sec, L"HeldBack", s->held_back) && ini_put(sec, L"AtStart", s->at_start) && ini_flush();
 }
 

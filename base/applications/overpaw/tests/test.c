@@ -215,6 +215,30 @@ int main(void)
         P.refuse = "paw_pcie_gen"; OK(!engine_try(&E, &calm, 60) && P.cap == 227 && !P.awake);
     }
 
+    /* profiles: one for every start, others for a while */
+    {
+        SETTINGS calm = {0, 0, 0, 208}, none = {0};
+        calm.awake = 1;
+        fresh(0);
+        OK(!engine_start_with(&E, &none) && engine_start_with(&E, &calm) && stock() && E.saved.at_start && !E.saved.there);
+        engine_finish(&E); engine_start(&E, &F, &Store, now);
+        OK(P.awake && P.cap == 208);
+        OK(engine_use(&E, &Fast) && P.used[0] == 2600 && !P.awake && !E.pending && E.saved.there && settings_same(&E.saved.start, &calm));
+        engine_finish(&E); engine_start(&E, &F, &Store, now); /* the one for every start, not the last one */
+        OK(P.awake && P.cap == 208 && P.used[0] == 2475);
+        engine_use(&E, &Fast); engine_start(&E, &F, &Store, now); /* a crash with the fast one */
+        OK(P.awake && P.cap == 208 && P.used[0] == 2475 && E.saved.at_start && !E.saved.held_back && E.note[0]);
+        engine_use(&E, &Fast);
+        OK(engine_try(&E, &Kept, 60) && !engine_use(&E, &calm) && engine_keep(&E, 0) && E.saved.at_start && settings_same(&E.saved.start, &calm));
+        OK(engine_use(&E, &calm) && engine_try(&E, &Kept, 60) && engine_keep(&E, 0) && E.saved.at_start && settings_same(&E.saved.start, &calm));
+        OK(engine_try(&E, &Fast, 60) && engine_keep(&E, 1) && settings_same(&E.saved.start, &Fast));
+        P.refuse = "power_dpm_force_performance_level";
+        OK(!engine_use(&E, &calm) && E.error[0] && settings_same(&E.saved.s, &Fast));
+        P.refuse = NULL;
+        fresh(0); engine_start_with(&E, &calm); engine_use(&E, &calm);
+        OK(engine_stock(&E) && stock() && !E.saved.at_start);
+    }
+
     /* a GeForce shows what nouveau tells and offers nothing to change */
     for (i = PRETEND_GEFORCE; i <= PRETEND_GEFORCE_GSP; i++)
     {

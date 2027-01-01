@@ -13,9 +13,9 @@
 #define HELPER_SERVICE L"OverpawHelper"
 #define HELPER_PIPE    L"\\\\.\\pipe\\PawOS.OverpawHelper"
 #define HELPER_BOOK    L"SOFTWARE\\PawOS\\Graphics\\Cards"
-#define HELPER_TALK    2 /* goes up when a structure below changes */
+#define HELPER_TALK    3 /* goes up when a structure below changes */
 
-enum { ASK_STATE, ASK_TRY, ASK_KEEP, ASK_UNDO, ASK_STOCK, ASK_GAME, ASK_GAME_OVER, ASK_AT_START };
+enum { ASK_STATE, ASK_TRY, ASK_KEEP, ASK_UNDO, ASK_STOCK, ASK_GAME, ASK_GAME_OVER, ASK_AT_START, ASK_USE, ASK_START_WITH };
 
 typedef struct ASK
 {
@@ -32,7 +32,7 @@ typedef struct ANSWER
     int pending, in_game, trouble;
     double left;   /* seconds until a try goes back */
     LIMITS limits;
-    SETTINGS now;
+    SETTINGS now, before; /* before: what comes back if nobody keeps what is pending */
     SAVED saved;
     char error[256], note[256];
 } ANSWER;

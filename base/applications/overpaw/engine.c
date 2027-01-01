@@ -404,11 +404,13 @@ void engine_start(ENGINE *e, const FILES *f, const STORE *store, double (*clock)
     if (died)
     {
         read_limits(e);
-        if (!e->saved.at_start || !settings_gentle(&e->saved.s, &e->limits))
+        if (!e->saved.at_start || !settings_gentle(&e->saved.start, &e->limits))
         {
             e->saved.held_back = 1;
             e->saved.at_start = 0;
         }
+        else if (!settings_same(&e->saved.s, &e->saved.start))
+            NOTE("Last time ended in a crash, a freeze or a power cut, so the card is back to the calm settings for every start.");
         /* Saved before the mark goes, or the next start wouldn't know. */
         e->hold_mark = !save(e);
         e->fan_taken = 1;
@@ -416,7 +418,7 @@ void engine_start(ENGINE *e, const FILES *f, const STORE *store, double (*clock)
     }
     if (!e->trouble)
         read_limits(e);
-    if (!e->trouble && e->saved.at_start && e->saved.there && !apply(e, &e->saved.s))
+    if (!e->trouble && e->saved.at_start && !apply(e, &e->saved.start))
     {
         NOTE("Your saved settings didn't work at this start: %.180s", e->error);
         to_stock(e);
@@ -456,7 +458,11 @@ int engine_keep(ENGINE *e, int at_start)
     e->pending = 0;
     e->saved.s = e->now;
     e->saved.there = !settings_stock(&e->now);
-    e->saved.at_start = at_start && e->saved.there;
+    if (at_start && e->saved.there)
+    {
+        e->saved.start = e->now;
+        e->saved.at_start = 1;
+    }
     e->saved.held_back = 0;
     return save(e) || FAIL("They are on, but couldn't be saved.");
 }
@@ -478,8 +484,44 @@ int engine_at_start(ENGINE *e, int on)
 {
     if (on && !e->saved.there)
         return FAIL("Nothing is saved yet.");
+    if (on)
+        e->saved.start = e->saved.s;
     e->saved.at_start = on;
     return save(e) || FAIL("That couldn't be saved.");
+}
+
+int engine_start_with(ENGINE *e, const SETTINGS *s)
+{
+    if (settings_stock(s))
+        return FAIL("That is how the card starts anyway.");
+    if (!settings_check(s, &e->limits, e->error, sizeof(e->error)))
+        return 0;
+    e->saved.start = *s;
+    e->saved.at_start = 1;
+    e->saved.held_back = 0;
+    return save(e) || FAIL("That couldn't be saved.");
+}
+
+int engine_use(ENGINE *e, const SETTINGS *s)
+{
+    char why[256];
+    SETTINGS before = e->now;
+    if (e->trouble || e->pending || e->in_game)
+        return FAIL("The card is busy with other settings.");
+    if (!settings_check(s, &e->limits, e->error, sizeof(e->error)))
+        return 0;
+    e->note[0] = 0;
+    if (!apply(e, s))
+    {
+        strcpy(why, e->error);
+        if (apply(e, &before) || to_stock(e))
+            return FAIL("%.180s The profile wasn't used.", why);
+        return FAIL("%.180s Going back failed too.", why);
+    }
+    e->saved.s = *s;
+    e->saved.there = !settings_stock(s);
+    e->saved.held_back = 0;
+    return save(e) || FAIL("It is on, but that couldn't be saved.");
 }
 
 int engine_game(ENGINE *e, const SETTINGS *s)
@@ -528,7 +570,8 @@ void engine_tick(ENGINE *e)
     {
         /* Settings that made the card restart aren't worth going back to. */
         e->pending = e->in_game = 0;
-        e->saved.at_start = 0;
+        if (!settings_gentle(&e->saved.start, &e->limits))
+            e->saved.at_start = 0;
         save(e);
         to_stock(e);
         NOTE("The driver dropped your speeds, which mostly means it had to restart the card. It runs as it came now.");

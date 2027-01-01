@@ -41,7 +41,8 @@ typedef struct LIMITS
 typedef struct SAVED
 {
     int there, at_start, held_back; /* held_back: the last run ended in a crash */
-    SETTINGS s;
+    SETTINGS s;     /* kept last */
+    SETTINGS start; /* what comes at every start, if at_start; using another profile for a while doesn't change it */
 } SAVED;
 
 /* Where the engine remembers things. Everything returns 1 when it worked. */
@@ -72,10 +73,12 @@ typedef struct ENGINE
 /* All of these return 1 when it worked; if not, e->error says why. */
 void engine_start(ENGINE *e, const FILES *f, const STORE *store, double (*clock)(void));
 int engine_try(ENGINE *e, const SETTINGS *s, int seconds);
-int engine_keep(ENGINE *e, int at_start);
+int engine_keep(ENGINE *e, int at_start); /* at_start 0: what comes at every start stays as it was */
 int engine_undo(ENGINE *e);
 int engine_stock(ENGINE *e);
-int engine_at_start(ENGINE *e, int on);
+int engine_at_start(ENGINE *e, int on); /* on: the settings kept last */
+int engine_start_with(ENGINE *e, const SETTINGS *s); /* a profile for every start; doesn't change the card now */
+int engine_use(ENGINE *e, const SETTINGS *s); /* a profile, which was tried and kept before, so it stays at once */
 /* A game's own set, and what ran before it. */
 int engine_game(ENGINE *e, const SETTINGS *s);
 int engine_game_over(ENGINE *e);

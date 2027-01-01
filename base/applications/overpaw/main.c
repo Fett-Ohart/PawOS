@@ -43,7 +43,7 @@ void say(const char *format, ...)
 /* The bar at the bottom that counts down. Returns its height. */
 static float bar(float w, float h)
 {
-    static int at_start;
+    static int at_start, was;
     static double asked;
     CARD *c = THE_CARD;
     BOOL card = c && c->engine.pending && !Test.on;
@@ -78,7 +78,7 @@ static float bar(float w, float h)
         if (ModeBack)
             mode_keep();
         else
-            say(tune_keep(c, at_start) ? "Kept. \"As it came\" on the page Tuning undoes it." : "%s", c->engine.error);
+            say(tune_keep(c, at_start) && (at_start || !was || tune_at_start(c, FALSE)) ? "Kept. On the page Tuning you can save it as a profile, and \"As it came\" undoes it." : "%s", c->engine.error);
     }
     if (!ModeBack && w > 900)
     {
@@ -86,7 +86,8 @@ static float bar(float w, float h)
         if (asked != c->engine.pending_end)
         {
             if (fabs(asked - c->engine.pending_end) > 2)
-                at_start = c->engine.saved.at_start;
+                /* A profile that somebody chose for every start isn't replaced by the way. */
+                at_start = was = c->engine.saved.at_start && set_at_start() < 0;
             asked = c->engine.pending_end;
         }
         ui_switch(x - 262, y + 11, &at_start);

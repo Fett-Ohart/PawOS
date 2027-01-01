@@ -90,6 +90,8 @@ double seconds(void);
 int tune_try(CARD *c, const SETTINGS *s, int length);
 int tune_keep(CARD *c, int at_start);
 int tune_at_start(CARD *c, int on); /* "Set on boot" */
+int tune_use(CARD *c, const SETTINGS *s); /* a saved profile, now */
+int tune_start_with(CARD *c, const SETTINGS *s); /* a saved profile, at every start */
 int tune_undo(CARD *c);
 int tune_stock(CARD *c);
 int tune_game(CARD *c, const SETTINGS *s);
@@ -127,13 +129,13 @@ typedef struct GAME
     WCHAR path[MAX_PATH];
     BOOL own;     /* own looks instead of the ones for everything */
     LOOKS looks;
-    int set;      /* 0 none, else 1 + number of the saved set */
+    int set;      /* 0 none, else 1 + number of the saved profile */
     DWORD played; /* seconds */
     BOOL running;
 } GAME;
 
 #define MAX_GAMES 64
-#define MAX_SETS 8
+#define MAX_SETS 8 /* the window calls them profiles */
 typedef struct TUNESET { char name[32]; SETTINGS s; } TUNESET;
 
 extern GAME Games[MAX_GAMES];
@@ -146,7 +148,9 @@ extern struct OPTIONS { int overlay, tray, log, adaptive, tenbit, scaling; } Opt
 void settings_load(void);
 void settings_save(void);
 void sets_load(void);
-BOOL sets_add(const char *name, const SETTINGS *s);
+BOOL sets_add(const char *name, const SETTINGS *s); /* a name that is there already gets the new settings */
+BOOL set_starts(int i); /* does this one come at every start? */
+int set_at_start(void);   /* which one does, or -1 */
 void sets_remove(int i);
 BOOL game_add(const WCHAR *path);
 void game_remove(int i);

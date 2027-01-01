@@ -324,6 +324,62 @@ static void mood(float x, const char *name, const char *what, SETTINGS s)
     draw_words(Ui.c, x + 4, Ui.y + 44, w - 8, 13, Skin.dim, what, TRUE);
 }
 
+static const char *profile_words(const SETTINGS *s, const LIMITS *l)
+{
+    static char t[200];
+    char *p = t;
+    t[0] = 0;
+    if (s->core_max)
+        p += sprintf(p, l->core.rel ? "GPU %+d MHz, " : "GPU %d MHz, ", s->core_max);
+    if (s->mem_max)
+        p += sprintf(p, l->mem.rel ? "memory %+d MHz, " : "memory %d MHz, ", s->mem_max);
+    if (s->power)
+        p += sprintf(p, l->power.rel ? "%+d %% power, " : "%d W, ", s->power);
+    if (s->volt)
+        p += sprintf(p, "%d mV, ", s->volt);
+    p += sprintf(p, "%s%s%s", s->level == LEVEL_HIGH ? "always fast, " : s->level == LEVEL_LOW ? "always slow, " : "", s->fan_n ? "own fan curve, " : "",
+                 s->awake ? "no idle power saving, " : "");
+    if (s->link)
+        p += sprintf(p, "PCIe Gen %d, ", s->link);
+    if (p > t)
+        p[-2] = 0;
+    return t;
+}
+
+static void profile_use(int i)
+{
+    CARD *c = THE_CARD;
+    if (tune_use(c, &Sets[i].s))
+        say("The card runs \"%s\" now.", Sets[i].name);
+    else
+        say("%s", c->engine.error);
+}
+
+/* One press for each saved profile. */
+static void profiles(const CARD *c)
+{
+    const char *names[MAX_SETS];
+    int i, now = -1, used;
+    for (i = 0; i < SetCount; i++)
+    {
+        names[i] = Sets[i].name;
+        if (settings_same(&c->engine.now, &Sets[i].s))
+            now = i;
+    }
+    if (!SetCount)
+        return;
+    ui_heading("Your profiles");
+    Ui.enabled = !Test.on && !c->engine.in_game && !c->engine.trouble && !c->engine.pending;
+    used = ui_choice(Ui.left, Ui.y, names, SetCount, now);
+    Ui.enabled = TRUE;
+    Ui.y += 42;
+    if (set_at_start() >= 0)
+        ui_words(f("\"%s\" comes at every start of the PC.", Sets[set_at_start()].name), Skin.dim);
+    Ui.y += 18;
+    if (used >= 0 && used != now)
+        profile_use(used);
+}
+
 static void home(void)
 {
     static const int row[] = {M_TEMP, M_BUSY, M_POWER, M_FAN};
@@ -362,6 +418,8 @@ static void home(void)
             Ui.enabled = TRUE;
             Ui.y += 100;
         }
+        if (card_tunable(c, &why))
+            profiles(c);
     }
     else
         no_card();
@@ -510,7 +568,7 @@ static void games(void)
             }
             else
             {
-                ui_words("Save a set on the page Tuning first, then pick it here.", Skin.dim);
+                ui_words("Save a profile on the page Tuning first, then pick it here.", Skin.dim);
                 Ui.y += 16;
             }
             used |= row_switch("Its own graphics settings", "Otherwise it gets the ones from the page Graphics.", &g->own, FALSE);
@@ -884,7 +942,7 @@ static void tuning(void)
         {
             Tried = FALSE;
             Test.result[0] = 0;
-            say(tune_stock(c) ? "The card runs as it came." : "%s", e->error);
+            say(tune_stock(c) ? "The card runs as it came, at the next start of the PC too." : "%s", e->error);
         }
         Ui.enabled = all && e->saved.there && !settings_same(&e->saved.s, &Draft);
         if (x + 118 + 126 <= Ui.left + Ui.width)
@@ -900,37 +958,68 @@ static void tuning(void)
     {
         int on = e->saved.at_start;
         BOOL all = Ui.enabled;
-        Ui.enabled = all && e->saved.there && !e->pending;
-        if (row_switch("Set on boot", e->saved.there ? "The settings you kept come back at every start of the PC. After a crash the fast ones wait until you say so; those that only make the card calmer stay." :
+        const char *name = NULL;
+        if (set_at_start() >= 0)
+            name = Sets[set_at_start()].name;
+        Ui.enabled = all && (on || e->saved.there) && !e->pending;
+        if (row_switch("Set on boot", name ? f("Your profile \"%s\" comes at every start of the PC, before games and other programs.", name) :
+                       on ? f("This comes at every start of the PC: %s.", profile_words(&e->saved.start, &e->limits)) :
+                       e->saved.there ? "The settings you kept come back at every start of the PC. After a crash the fast ones wait until you say so; those that only make the card calmer stay." :
                        "Off until you turn it on. Keep some settings first, then they can come back at every start of the PC.", &on, FALSE))
             say(tune_at_start(c, on) ? on ? "On. Your settings come back at every start." : "Off. The card starts as it came." : "%s", e->error);
         Ui.enabled = all;
     }
 
-    ui_heading("Saved sets");
+    ui_heading("Profiles");
+    if (!SetCount)
+    {
+        ui_words("Settings under a name, such as Quiet evening. Switch between them with one press, here or on Home, let one come at every start, or give one to a game.", Skin.dim);
+        Ui.y += 10;
+    }
     for (i = 0; i < SetCount; i++)
     {
-        const SETTINGS *s = &Sets[i].s;
-        draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, Ui.width - 210, Sets[i].name);
-        draw_text(Ui.c, Ui.left, Ui.y + 19, 13, Skin.dim, LEFT, Ui.width - 210,
-                  f("%s%s%s%s%s", s->core_max ? f(e->limits.core.rel ? "GPU %+d MHz  " : "GPU %d MHz  ", s->core_max) : "", s->mem_max ? f(e->limits.mem.rel ? "memory %+d MHz  " : "memory %d MHz  ", s->mem_max) : "",
-                    s->power ? f(e->limits.power.rel ? "%+d %% power  " : "%d W  ", s->power) : "", s->volt ? f("%d mV  ", s->volt) : "", f("%s%s%s", s->fan_n ? "own fan curve  " : "", s->awake ? "no idle power saving  " : "", s->link ? "PCIe Gen 3" : "")));
-        if (ui_button(Ui.left + Ui.width - 190, Ui.y, 90, "Look", PLAIN))
-            Draft = *s;
-        if (ui_button(Ui.left + Ui.width - 92, Ui.y, 92, "Delete", PLAIN))
+        int starts = set_starts(i);
+        BOOL all = Ui.enabled, on = settings_same(&e->now, &Sets[i].s);
+        draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, Ui.width - 290, Sets[i].name);
+        draw_text(Ui.c, Ui.left, Ui.y + 19, 13, Skin.dim, LEFT, Ui.width - 290, profile_words(&Sets[i].s, &e->limits));
+        Ui.enabled = all && !e->pending;
+        if (ui_button(Ui.left + Ui.width - 274, Ui.y, 86, on ? "In use" : "Use", on ? ON : PLAIN) && !on)
+            profile_use(i);
+        Ui.enabled = all;
+        if (ui_button(Ui.left + Ui.width - 180, Ui.y, 86, "Change", PLAIN))
         {
-            sets_remove(i);
+            /* Under the same name it replaces this one. */
+            Draft = Sets[i].s;
+            Tried = TRUE;
+            lstrcpynA(SetName, Sets[i].name, sizeof(SetName));
+            say("Its settings are on the sliders above. Try and keep them, then save them under the same name.");
+        }
+        if (ui_button(Ui.left + Ui.width - 86, Ui.y, 86, "Delete", PLAIN))
+        {
+            if (starts && !tune_at_start(c, FALSE))
+                say("%s", e->error);
+            else
+                sets_remove(i);
             break;
         }
-        Ui.y += 50;
+        Ui.y += 44;
+        if (ui_switch(Ui.left, Ui.y, &starts))
+        {
+            if (starts ? tune_start_with(c, &Sets[i].s) : tune_at_start(c, FALSE))
+                say(starts ? "On. \"%s\" comes at every start of the PC." : "Off. The card starts as it came.", Sets[i].name);
+            else
+                say("%s", e->error);
+        }
+        draw_text(Ui.c, Ui.left + 58, Ui.y + 3, 13, Skin.dim, LEFT, Ui.width - 60, settings_gentle(&Sets[i].s, &e->limits) ?
+                  "At every start, also after a crash" : "At every start, but not after a crash");
+        Ui.y += 46;
     }
-    if (SetCount < MAX_SETS)
     {
-        /* Only what this card really runs, and was kept, can become a set. */
+        /* Only what this card really runs, and was kept, can become a profile. */
         BOOL all = Ui.enabled, kept = !e->pending && !settings_stock(&e->now);
         int id;
         if (!kept)
-            ui_words("Keep some settings of your own first, then you can save them under a name here.", Skin.dim);
+            ui_words("Keep some settings of your own first, then you can save them as a profile here.", Skin.dim);
         else
         {
             ui_hit(Ui.left, Ui.y, 260, 36, &id);
@@ -940,10 +1029,15 @@ static void tuning(void)
             draw_text(Ui.c, Ui.left + 14, Ui.y + 8, 14, SetName[0] ? Skin.text : Skin.dim, LEFT, 236,
                       SetName[0] || Ui.typing ? f("%s%s", SetName, Ui.typing ? "|" : "") : "A name, such as Quiet evening");
             Ui.enabled = all && SetName[0];
-            if (ui_button(Ui.left + 270, Ui.y, 150, "Save this set", MAIN) && sets_add(SetName, &e->now))
+            if (ui_button(Ui.left + 270, Ui.y, 150, "Save profile", MAIN))
             {
-                say("Saved. The page Games can use it now.");
-                SetName[0] = 0;
+                if (sets_add(SetName, &e->now))
+                {
+                    say("Saved. You can switch to it on Home, and give it to a game on the page Games.");
+                    SetName[0] = 0;
+                }
+                else
+                    say(SetCount == MAX_SETS ? "%d profiles are the most. Delete one first." : "That couldn't be saved.", MAX_SETS);
             }
         }
         Ui.enabled = all;

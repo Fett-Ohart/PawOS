@@ -133,7 +133,20 @@ steer an NVIDIA fan yet: nouveau counts it in percent where AMD counts to 255.
 6. If going back fails, it is tried every second, and nothing new is taken until it worked.
 7. If the driver drops the speeds, which it does when it restarts the card, everything goes back.
 
-**"Set on boot" is off until somebody turns it on** (page Tuning, or beside Keep).
+**"Set on boot" is off until somebody turns it on** (page Tuning, beside Keep, or under a profile).
+
+## Profiles
+
+Up to 8 per card: kept settings under a name (page Tuning, "Save profile"). The same name again replaces the old one.
+
+- **Switch:** one press, on Home or on Tuning. Nothing counts down then, because only settings that were kept can become
+  a profile. If one doesn't work at once, the card goes back; a crash is handled as above.
+- **At every start:** a switch under each profile, off by default, one profile at a time. Using another one for a while
+  doesn't change which one starts, and neither does keeping other settings, unless "Set on boot" is ticked there. After a crash the card goes back to it only if it is gentle (see 3).
+- **For a game:** page Games, "Tuning while it runs".
+
+In code: `engine_use`, `engine_start_with`, `SAVED.start`; the names are in `games.c`, per user, in `overpaw.ini`. The
+settings for every start are for the whole PC (the helper keeps them in the registry), so they come before anybody signs in.
 
 ## The helper
 
@@ -158,9 +171,9 @@ only shown (from the BIOS's own list, SMBIOS), because only the BIOS can change 
 | Idle power saving (GFXOFF) | `paw_idle_sleep` | `1` on, `0` off; takes the same |
 | PCI Express speed | `paw_pcie_gen` | `NOW MOST HELD`, such as `4 4 0`; takes `3`, or `0` to let go |
 
-No driver has these two yet, so on a real card they are grey today. With "Set on boot" the helper also writes the gentle
-ones to `StartValues` in the driver's service key (same names, text values), so that the driver can apply them before
-anything uses the card.
+The open AMD driver has both (`drivers/graft/kernel/amd/settings.c`); they were never tried on a real card, and a chip
+that can't do one keeps it grey. With "Set on boot" the helper also writes the gentle ones, and a lower power limit, to
+`StartValues` in the driver's service key (same names, text values). The driver applies them before anything uses the card.
 
 ## Parts
 

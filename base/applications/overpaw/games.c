@@ -197,7 +197,7 @@ void settings_save(void)
     ini_text(sec, NULL, NULL); /* the list ends here */
 }
 
-/* ---- tuning sets: only ones that ran on this card and were kept ---- */
+/* ---- profiles of a card: only ones that ran on this card and were kept ---- */
 
 void sets_load(void)
 {
@@ -232,9 +232,33 @@ static void sets_save(void)
     ini_text(sec, NULL, NULL);
 }
 
+BOOL set_starts(int i)
+{
+    const SAVED *s = &Cards[CardNow].engine.saved;
+    return s->at_start && settings_same(&s->start, &Sets[i].s);
+}
+
+int set_at_start(void)
+{
+    int i;
+    for (i = SetCount - 1; i >= 0 && !set_starts(i); i--) {}
+    return i;
+}
+
 BOOL sets_add(const char *name, const SETTINGS *s)
 {
-    if (SetCount == MAX_SETS || CardNow < 0 || !name[0])
+    int i;
+    if (CardNow < 0 || !name[0])
+        return FALSE;
+    for (i = 0; i < SetCount; i++)
+        if (!lstrcmpiA(Sets[i].name, name))
+        {
+            BOOL starts = set_starts(i);
+            Sets[i].s = *s;
+            sets_save();
+            return !starts || tune_start_with(&Cards[CardNow], s);
+        }
+    if (SetCount == MAX_SETS)
         return FALSE;
     lstrcpynA(Sets[SetCount].name, name, sizeof(Sets[0].name));
     Sets[SetCount++].s = *s;
