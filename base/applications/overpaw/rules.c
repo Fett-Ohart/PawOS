@@ -41,7 +41,7 @@ const RULE Rules[] =
     {"Room for shaders", "How much of the disk the driver may use, so that games stutter less when they meet something new.",
      0x00AC8497, 0, 0, 0x4000, 3, NAMES("Normal", "100 GB", "No limit"), LIST(0x4000, 0x19000, 0xffffffff)},
 };
-C_ASSERT(ARRAYSIZE(Rules) == RULE_COUNT);
+C_ASSERT(sizeof(Rules) / sizeof(Rules[0]) == RULE_COUNT);
 
 static UINT Now[RULE_COUNT];   /* what the driver said */
 static UINT Want[RULE_COUNT];
