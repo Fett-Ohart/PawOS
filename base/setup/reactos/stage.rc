@@ -1,0 +1,32 @@
+/* The pictures and words behind the Setup window, see stage.c. No words of Setup itself are in the pictures. */
+
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+
+IDR_STAGE_BACK   RCDATA "../../../media/pawos/setup/background.jpg"
+IDR_STAGE_SLIDE1 RCDATA "../../../media/pawos/setup/slide1.jpg"
+IDR_STAGE_SLIDE2 RCDATA "../../../media/pawos/setup/slide2.jpg"
+IDR_STAGE_SLIDE3 RCDATA "../../../media/pawos/setup/slide3.jpg"
+IDR_STAGE_SLIDE4 RCDATA "../../../media/pawos/setup/slide4.jpg"
+
+/* Languages without their own show these */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_STAGE_STEP          "Getting ready"
+    IDS_STAGE_STEP + 1      "Where to"
+    IDS_STAGE_STEP + 2      "Copying"
+    IDS_STAGE_STEP + 3      "Making it yours"
+    IDS_STAGE_NOTE          "Nothing is changed yet"
+    IDS_STAGE_NOTE + 1      "Nothing is changed before you press Install"
+    IDS_STAGE_NOTE + 2      "You can walk away, it goes on by itself"
+    IDS_STAGE_NOTE + 3      "After the restart: your name and your look"
+    IDS_STAGE_SLIDE         "Ten looks, one click"
+    IDS_STAGE_SLIDE + 1     "Windows, colors and wallpaper change together. Sunny Hills is one of them. You choose yours after the restart."
+    IDS_STAGE_SLIDE + 2     "Everything is where you know it"
+    IDS_STAGE_SLIDE + 3     "Start menu, My Computer, one Control Panel. If you knew Windows XP, you already know PawOS."
+    IDS_STAGE_SLIDE + 4     "Your business stays yours"
+    IDS_STAGE_SLIDE + 5     "No ads, no account you have to make, and nothing about you gets sent home."
+    IDS_STAGE_SLIDE + 6     "Oops? Go back a day"
+    IDS_STAGE_SLIDE + 7     "Backup can keep earlier versions of your files, so a mistake is not the end of the world."
+END

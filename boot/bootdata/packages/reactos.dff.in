@@ -120,6 +120,7 @@ Signature = "$Windows NT$"
 106 = Resources\Themes\FreshTracks
 107 = Resources\Themes\RainyWindow
 108 = Resources\Themes\SunnyHills
+112 = Resources\Themes\SeaGlass
 
 ; The credits: one text file for each open source project
 109 = credits

@@ -29,6 +29,8 @@ DEFAULTS = dict(
     r=10, rb=6, rs=14,       # corners: windows, buttons, Start
     dark3d='#0a0422', desk3d='#120a2e', shadow='#0a0422',
     hot=.22,                 # how much color the pointer adds
+    clear=None,              # real glass: how solid the title bar, a resting one, the edges and the taskbar are.
+                             # What shines through is the blurred wallpaper (dll/win32/uxtheme/glass.c)
 )
 
 
@@ -340,6 +342,25 @@ def paint(L, out, save, load):
         fill = inside & ~edge_px
         a[fill] = np.repeat(col[:, None], P(32), 1)[fill]
         return Image.fromarray(a, 'RGB').convert('RGBA')
+    clear = L['clear']
+
+    def see(im, *solid):
+        """Real glass: one state below the other, each as solid as named. The magenta corners become holes, the outline stays."""
+        a = np.asarray(im.convert('RGBA')).copy()
+        h = a.shape[0] // len(solid)
+        rims = [np.array(hexa(c) if isinstance(c, str) else c) for c in (both[0][1], both[1][1])]
+        for i, s in enumerate(solid):
+            part = a[i * h:(i + 1) * h]
+            alpha = np.full(part.shape[:2], s * 255)
+            alpha[np.abs(part[..., :3].astype(int) - rims[i % 2]).sum(-1) < 24] = 205
+            alpha[(part[..., :3] == MAGENTA).all(-1)] = 0
+            part[..., 3] = alpha.round()
+        return Image.fromarray(a, 'RGBA')
+    if clear:
+        plain, on_, off_, edge_, bar_ = put, *clear
+        solid = dict(FRAMECAPTION=(on_, off_), FRAMECAPTIONMIN=(on_, off_), SMALLFRAMECAPTION=(on_, off_), FRAMEMAXIMIZED=(on_, off_),
+                     FRAMELEFT=(edge_, edge_), FRAMERIGHT=(edge_, edge_), FRAMEBOTTOM=(edge_, edge_))
+        put = lambda name, im: plain(name, see(im, *solid[name]) if name in solid else im)
     put('FRAMECAPTION', stack([caption(30, L['r'], *c) for c in both]).convert('RGB'))
     put('FRAMECAPTIONMIN', stack([caption(30, L['r'], *c) for c in both]).convert('RGB'))
     put('SMALLFRAMECAPTION', stack([caption(22, round(L['r'] * .7), *c) for c in both]).convert('RGB'))
@@ -394,8 +415,15 @@ def paint(L, out, save, load):
     strip[:T()] = hexa(L['bar_line'])
     strip = np.repeat(strip, P(24), 1).round().astype('uint8')
     im = Image.fromarray(strip, 'RGB')
+    if clear:
+        a = np.dstack([strip, np.full(strip.shape[:2], round(bar_ * 255), 'uint8')])
+        a[:T(), :, 3] = 235
+        im = Image.fromarray(a, 'RGBA')
     put('TASKBARBACKGROUND', im.crop((0, 0, P(8), P(36))))
     put('TASKBARBACKGROUNDVERTICAL', sideways(im.crop((0, 0, P(8), P(36)))))
+    if clear:  # the clock sits on the taskbar's own glass
+        im = Image.new('RGBA', im.size)
+        im.putpixel((0, 0), (0, 0, 0, 1))
     put('TASKBARTRAY', im)
     put('TASKBARTRAYVERTICAL', im.transpose(Image.ROTATE_270))
     for n, size in (('TOP', (15, 2)), ('BOTTOM', (15, 2)), ('LEFT', (2, 15)), ('RIGHT', (2, 15))):
@@ -478,7 +506,12 @@ def bigger(text, f):
 
 def SHEET(L):
     L = full(L)
-    return [
+    parts = ('Window.Caption', 'Window.MinCaption', 'Window.MaxCaption', 'Window.SmallCaption',
+             'Window.FrameLeft', 'Window.FrameRight', 'Window.FrameBottom',
+             *('TaskBar.Background' + n for n in ('Bottom', 'Top', 'Left', 'Right')))
+    # the color behind the glass where there is no wallpaper to show
+    real = [(p, dict(Composited='true', FillColorHint=L['bar'][1] if 'TaskBar' in p else L['caption'][-1])) for p in parts] if L['clear'] else []
+    return real + [
         ('SysMetrics', dict(
             ActiveCaption=L['caption'][0], GradientActiveCaption=L['caption'][-1], CaptionText=L['title_text'],
             InactiveCaption=L['caption_off'][0], GradientInactiveCaption=L['caption_off'][-1], InactiveCaptionText=L['title_text_off'],
@@ -488,6 +521,7 @@ def SHEET(L):
             WindowText=L['text'], WindowFrame=L['edge'], InfoBk=L['face'], InfoText=L['text'], Scrollbar=L['track'],
             ActiveBorder=L['face'], InactiveBorder=L['face'], AppWorkSpace=L['desk3d'], AlternateBtnFace=L['page'],
             CaptionBarHeight='26', CaptionBarWidth='26', SMCaptionBarHeight='20')),
+        ('ItemsView', dict(FillColor=L['face'], TextColor=L['text'])),  # LibreOffice asks for it
         ('Window.Caption', dict(SizingMargins='12, 12, 12, 3', TransparentColor='255 0 255', TextColor=L['title_text'])),
         ('Window.Caption(Inactive)', dict(TextColor=L['title_text_off'])),
         ('Window.CloseButton', dict(FillColorHint=L['close'][1])),  # the Start menu's power button follows it

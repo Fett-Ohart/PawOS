@@ -121,6 +121,19 @@ LOOKS = {
         thumb='#5f9bd0', thumb_mix=.55, bar=['#f6fbff', '#cfe2f3'], bar_line='#ffffff', bar_text='#14304c', bar_fill=['#8cc8f8', '#5aaef0', '#2b80d0'],
         background='#8fbce0', bar_plate='#2a6aa8', bar_on='#4a94d8', bar_on_edge='#2a78c0', bar_on_alpha=.22, mark='#f0742a', flash_edge='#ff8a3d',
         plate='#2a6aa8', plate_alpha=.12, plate_edge=.45, sign='#1766ad', plate_off=.06, r=12, rb=8, dark3d='#7f9fba', desk3d='#b8d0e4', shadow='#9ab4ca'),
+    # clear = real see-through glass; the caption and bar colors are its tint
+    'sea-glass': dict(
+        folder='SeaGlass', file='seaglass', title='Sea Glass', style='glass', font='Nunito', wallpaper='Sea Glass',
+        clear=(.52, .62, .55, .83),
+        text='#0b2f3a', sub='#3a5e69', dim='#668790', head='#0a6a70', teal='#0a6c78',
+        face='#eaf6f6', page='#ffffff', field='#ffffff', track='#d3e8e8', edge='#93bfc3', rim='#2a7e88',
+        caption=['#ffffff', '#c9f0ee', '#a6e0e0'], caption_off=['#f4fbfb', '#dcefef', '#cfe6e6'], title_text='#04222b', title_text_off='#24464f',
+        do=['#a6f0dc', '#5fd3bb', '#38b8a0'], do_text='#04302a', go=['#1f8a94', '#14707b', '#0d5963'], close=['#ec7660', '#d24a35', '#b03322'],
+        pick='#b5e8e6', pick_text='#0b2f3a', hot_text='#053a42', tint='#3f98a2', soft=.12, line=.70, thumb='#3f9aa4', thumb_mix=.55,
+        bar=['#155461', '#083542'], bar_line='#bff4f0', bar_fill=['#a6f0dc', '#5fd3bb', '#2fa692'], background='#2f8f9a',
+        bar_plate='#e4ffff', bar_on='#c4fbf4', bar_on_edge='#e4ffff', bar_on_alpha=.15, mark='#9ff5df', flash_edge='#ffd9a8',
+        plate='#ffffff', plate_alpha=.45, plate_edge=.85, sign='#0b4a56', plate_off=.25, sign_off='#3a6670',
+        seam=False, r=9, rb=6, dark3d='#6fa3a8', desk3d='#b4d6d8', shadow='#7fa9ae'),
 }
 
 SIZES = 120, 144, 168, 192, 216, 240, 288  # dots per inch, 96 = 100 %
@@ -505,6 +518,8 @@ def style_sheet(look, text, size='NormalNormal'):
 
     def edit(section, **kv):
         nonlocal text
+        if f'\n[{section}]' not in text:
+            text = text.replace('\n[Listbox]', f'\n[{section}]\n\n[Listbox]', 1)
         a = text.index(f'\n[{section}]') + 1
         b = text.find('\n[', a)
         b = len(text) if b < 0 else b
@@ -571,8 +586,13 @@ def check():
                   ('hot menu line', L['hot_text'], mix(L['page'], L['teal'], .30), 4.5), ('picked', L['pick_text'], L['pick'], 4.5),
                   ('main button', L['do_text'], L['do'][2], 4.5), ('Start', L['start_text'], L['go'][0], 4.0), ('Start low', L['start_text'], L['go'][2], 4.0),
                   ('close sign', '#ffffff', L['close'][1], 4)]
-        pairs += [('title', L['title_text'], c, 4) for c in L['caption'][1:]] + [('title off', L['title_text_off'], c, 4.5) for c in L['caption_off']]
-        pairs += [('taskbar', L['bar_text'], mix(c, L['bar_on'], L['bar_on_alpha']), 4) for c in L['bar']]
+        # real glass: the worst wallpaper is a black one behind dark letters and a white one behind light letters
+        behind = lambda ink, c, solid: [mix('#000000' if light(ink) < .2 else '#ffffff', c, solid)] if L['clear'] else [c]
+        on_, off_, _, bar_ = L['clear'] or (1, 1, 1, 1)
+        glow = lambda c: [mix(x, '#ffffff', .45 if L['clear'] else 0) for x in c]  # nonclient.c puts a soft light behind the title
+        pairs += [('title', L['title_text'], b, 4) for c in L['caption'][1:] for b in glow(behind(L['title_text'], c, on_))]
+        pairs += [('title off', L['title_text_off'], b, 4.5) for c in L['caption_off'] for b in glow(behind(L['title_text_off'], c, off_))]
+        pairs += [('taskbar', L['bar_text'], mix(b, L['bar_on'], L['bar_on_alpha']), 4) for c in L['bar'] for b in behind(L['bar_text'], c, bar_)]
         bad = [f'{n} {ratio(a, b):.1f}' for n, a, b, need in pairs if ratio(a, b) < need]
         print(f'{name}:', ', '.join(bad) or 'all fine')
 

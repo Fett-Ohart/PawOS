@@ -850,6 +850,10 @@ HRESULT WINAPI DrawThemeBackgroundEx(HTHEME hTheme, HDC hdc, int iPartId,
     }
     rt = *pRect;
 
+    /* Title bars and window edges get their glass from nonclient.c */
+    if (bgtype == BT_IMAGEFILE && !UXTHEME_IsWindowClass(hTheme) && UXTHEME_IsGlass(hTheme, iPartId, iStateId))
+        UXTHEME_DrawGlassInWindow(hTheme, hdc, iPartId, iStateId, pRect);
+
     if(bgtype == BT_IMAGEFILE)
         hr = UXTHEME_DrawImageBackground(hTheme, hdc, iPartId, iStateId, &rt, opts);
     else if(bgtype == BT_BORDERFILL)
