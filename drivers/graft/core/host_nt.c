@@ -127,7 +127,7 @@ int host_registry_text(void *registry_path, const unsigned short *name, char *te
     return 1;
 }
 
-/* The value LogFile in the driver's own registry key says where. Without it there is no file. */
+/* The value LogFile in the driver's own registry key says where. Without it there is no file, but GRAFT_ALL_ON has one for each driver: \SystemRoot\pawgrafts-NAME.log */
 void host_log_open(void *registry_path)
 {
     UNICODE_STRING name = RTL_CONSTANT_STRING(L"LogFile"), path;
@@ -142,9 +142,29 @@ void host_log_open(void *registry_path)
     if (LogFile || !NT_SUCCESS(ZwOpenKey(&key, KEY_READ, &oa))) return;
     if (!NT_SUCCESS(ZwQueryValueKey(key, &name, KeyValuePartialInformation, v, sizeof(room), &n)) || v->Type != REG_SZ || v->DataLength < 4) v = NULL;
     ZwClose(key);
-    if (!v) return;
-    path.Buffer = (PWSTR)v->Data;
-    path.Length = path.MaximumLength = (USHORT)(v->DataLength - sizeof(WCHAR));
+    if (v)
+    {
+        path.Buffer = (PWSTR)v->Data;
+        path.Length = path.MaximumLength = (USHORT)(v->DataLength - sizeof(WCHAR));
+    }
+    else
+    {
+#ifdef GRAFT_ALL_ON
+        static WCHAR own[120];
+        UNICODE_STRING service = *(PUNICODE_STRING)registry_path;
+        for (n = service.Length / sizeof(WCHAR); n && service.Buffer[n - 1] != L'\\'; n--) ;
+        service.Buffer += n;
+        service.Length -= (USHORT)(n * sizeof(WCHAR));
+        path.Buffer = own;
+        path.Length = 0;
+        path.MaximumLength = sizeof(own);
+        RtlAppendUnicodeToString(&path, L"\\SystemRoot\\pawgrafts-");
+        RtlAppendUnicodeStringToString(&path, &service);
+        RtlAppendUnicodeToString(&path, L".log");
+#else
+        return;
+#endif
+    }
 
     KeInitializeSpinLock(&LogLock);
     KeInitializeMutex(&LogTurn, 0);
