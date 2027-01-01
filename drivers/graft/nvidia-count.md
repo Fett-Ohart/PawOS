@@ -48,7 +48,8 @@ card, with all files it goes on through both signed starts and ends, cleanly, wh
 - **All eleven screen sizes, twice over** (`tests/setmode.c 2`): right with one, two and four processors. The first tries ended in a blue screen (C2), and that was PawOS's core, not the driver:
   opening a file on a FAT drive could take the end mark of a thread's stack back up (`ntoskrnl/mm/ARM3/procsup.c`, `ke/amd64/stubs.c`; `tests/deep.c` shows the difference).
 - Found on the way: Nouveau keeps a record of its own with the card, not Linux's. `kernel/drm.c` took it for Linux's and found no screen (-95). Now a family can say where Linux's is (`graft_drm_of`).
-- **Not tried:** a real card, DisplayPort and a laptop's built-in screen on this chip, two screens, a PC where this is the only card, sleep. The mouse pointer is drawn by NT.
+- With the repair "one thread, one Linux task" (1606b01a6) joined in: 139 of 139 and all three cubes again, one and four processors. Before it, a 3D program could stop in the middle with -14.
+- **Not tried:** DisplayPort and a laptop's built-in screen on this chip, two screens, a PC where this is the only card, sleep. The mouse pointer is drawn by NT.
 
 ## What it showed before that, without orders
 
