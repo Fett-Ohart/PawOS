@@ -144,6 +144,7 @@ static uint64_t pawgpu_read(void *o, hwaddr a, unsigned size)
         case 0x002004: v = 1; break;                         /* one feeder for one list of work, 512 channels */
         case 0x002008: v = 512; break;
         case 0x002390: v = 1; break;
+        case 0x020460: v = 0x20000000 | 47 << 8; break;      /* 47 degrees */
         case 0x021c04: v = 1; break;                         /* no screens on it */
         case 0x022700: v = 0x80000000 | 0x13 << 2 | 3; break; /* its only engine: one that copies memory */
         case 0x022704: v = 0x80000000 | 0x104000 | 1; break;

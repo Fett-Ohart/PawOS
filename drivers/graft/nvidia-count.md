@@ -41,6 +41,22 @@ card, with all files it goes on through both signed starts and ends, cleanly, wh
 **Second try, 10:14 PM the same evening, all 26 files there: IT RUNS.** NVIDIA's own firmware started on the real GTX 1650 and the driver took the chip, started by `pawgrafts.exe` from the
 live stick, no freeze. Seen on photos; the log and the first cube on it are still to come.
 
+## Temperature, clock, load and power (January 1, 2027, UTC)
+
+Linux 7.4's Nouveau can't ask a card that runs NVIDIA's firmware for any of this. `kernel/nvidia/sensors.c`, a file of our own, does:
+it gives the firmware one page of memory and has it write there every half second, as NVIDIA's own open driver does, and as patches for
+Nouveau from July 2026 do that aren't in Linux yet. Programs read it at the card's door (`IOCTL_PAWCARD_READ`, `include/graft/pawcard.h`):
+`hwmon/temp1_input`, `hwmon/freq1_input`, `hwmon/freq2_input` (memory), `gpu_busy_percent`, `mem_busy_percent`, `hwmon/power1_input`.
+What the card doesn't have is "not found". The fan isn't in firmware 570's list. Without the firmware only the temperature is there.
+Nothing is asked before somebody reads; ten seconds after the last reading it stops. The first reading takes up to 1.5 seconds.
+
+- Tried in QEMU only, with a pretend firmware (`tests/pretend/nvsensors.h`): all numbers right, rest and second start, driver stopped while
+  it was being read, four processors. Without firmware: the pretend card's 47 degrees, two processors. `tests/sensors.c` is the reader.
+- **Not tried: NVIDIA's real firmware.** Whether it takes these two questions from us, and which numbers a GTX 1650 in a laptop fills in, only a
+  real card can say. If it says no, one line goes to the log and it isn't asked again.
+- Found on the way: Linux's `sysfs_emit` writes nothing when its folder of small files is switched off, as it is here. So every such file of every
+  grafted driver was read as empty text. `kernel/include/linux/sysfs.h` and `kernel/misc.c` repair it; AMD's and Intel's drivers need to be joined again.
+
 ## What it showed with orders and a monitor (January 1, 2027, UTC)
 
 - The whole driver starts, all engines. `tests/nvidia.c` 139 of 139, with `copy`: the card's copy unit moves memory and says when it's done.
