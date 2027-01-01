@@ -149,6 +149,7 @@ card+stop: 43
 disc: 51
 drive+net: 52
 drive: 53
+webcam: 60
 programs: 54
 stop: 161 501
 ask: 502
