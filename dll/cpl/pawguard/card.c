@@ -30,6 +30,7 @@ typedef enum _CARD_ACTION
     CardStopIt,
     CardAllow,
     CardRefuse,
+    CardSend,
 } CARD_ACTION;
 
 typedef struct _CARD
@@ -191,6 +192,16 @@ LayoutCard(PCANVAS Canvas, BOOL bDraw)
         DrawWords(Canvas, &rc, Sub, FontText, COLOR_SOFT, DT_WORDBREAK);
     }
     y += cy + 12;
+
+    /* Sending it in is no answer: the card stays, and the driver stays out. One that is known to be trouble
+       doesn't need a check. */
+    if (Card->DriverId && SendEnabled() && !Card->bMisused && !(Card->Done & PAWGUARD_TAKEN_BACK))
+    {
+        if (bDraw && !Card->idDone)
+            CardButton(Canvas, xText, y - 4, WordsWidth(Canvas->hdc, Words(IDS_SEND_CARD, NULL, NULL), FontBold) + 4, 18,
+                       IDS_SEND_CARD, LookLink, CardSend);
+        y += 26;
+    }
 
     if (!Card->idWhy && !Card->Bark && !Card->DriverId)
     {
@@ -402,6 +413,15 @@ CardPressed(HWND hwnd, CARD_ACTION Action)
         case CardDetails:
             OpenGuardWindow(Action == CardCheck);
             break;
+
+        case CardSend:
+        {
+            WCHAR szCommand[PAWFW_MAX_PATH + 40];
+
+            StringCchPrintfW(szCommand, _countof(szCommand), L"guard.cpl,GuardSend \"%s\"", Cards[0].Path);
+            ShellExecuteW(NULL, NULL, L"rundll32.exe", szCommand, NULL, SW_SHOWNORMAL);
+            return;
+        }
 
         case CardFine:
         case CardStopIt:
@@ -653,7 +673,28 @@ VOID
 CALLBACK
 GuardWindowW(HWND hwndParent, HINSTANCE hInst, LPWSTR pszCmdLine, int nCmdShow)
 {
-    ShowGuardWindow(NULL, pszCmdLine && !_wcsicmp(pszCmdLine, L"check"), NULL);
+    ShowGuardWindow(NULL, pszCmdLine && !_wcsicmp(pszCmdLine, L"check"), NULL, NULL);
+}
+
+/* The path out of a command line, with or without quotation marks */
+static
+BOOL
+PathFrom(LPWSTR pszCmdLine, PWSTR szPath, SIZE_T cchPath)
+{
+    PWSTR End;
+
+    if (!pszCmdLine)
+        return FALSE;
+    while (*pszCmdLine == L' ')
+        pszCmdLine++;
+    if (*pszCmdLine == L'"')
+        pszCmdLine++;
+    if (FAILED(StringCchCopyW(szPath, cchPath, pszCmdLine)))
+        return FALSE;
+    End = szPath + wcslen(szPath);
+    while (End > szPath && (End[-1] == L'"' || End[-1] == L' '))
+        *--End = 0;
+    return szPath[0] != 0;
 }
 
 /* rundll32 guard.cpl,GuardCloud "C:\a file.exe" */
@@ -662,19 +703,18 @@ WINAPI
 GuardCloudW(HWND hwndParent, HINSTANCE hInst, LPWSTR pszCmdLine, int nCmdShow)
 {
     WCHAR szPath[PAWGUARD_MAX_PATH];
-    PWSTR End;
 
-    if (!pszCmdLine)
-        return;
-    while (*pszCmdLine == L' ')
-        pszCmdLine++;
-    if (*pszCmdLine == L'"')
-        pszCmdLine++;
-    if (FAILED(StringCchCopyW(szPath, _countof(szPath), pszCmdLine)))
-        return;
-    End = szPath + wcslen(szPath);
-    while (End > szPath && (End[-1] == L'"' || End[-1] == L' '))
-        *--End = 0;
-    if (szPath[0])
-        ShowGuardWindow(NULL, FALSE, szPath);
+    if (PathFrom(pszCmdLine, szPath, _countof(szPath)))
+        ShowGuardWindow(NULL, FALSE, szPath, NULL);
+}
+
+/* rundll32 guard.cpl,GuardSend "C:\a driver.sys" */
+VOID
+WINAPI
+GuardSendW(HWND hwndParent, HINSTANCE hInst, LPWSTR pszCmdLine, int nCmdShow)
+{
+    WCHAR szPath[PAWGUARD_MAX_PATH];
+
+    if (SendEnabled() && PathFrom(pszCmdLine, szPath, _countof(szPath)))
+        ShowGuardWindow(NULL, FALSE, NULL, szPath);
 }

@@ -281,6 +281,22 @@ sealed virtual PC and scans it again 48 hours later. What came through stands in
   `PAWOS_DRIVER_HOME` in its `keys.h` are empty until the review is public, and until then it asks nobody.
 - In `Drivers\drivers.txt` such a driver has the state 5. For a guard from before this list that is an unknown one, so it asks.
 
+### Sending one in
+
+"New drivers" has a page for it, and the card about a new driver a quiet link (`dll/cpl/pawguard/send.c`). Both stay hidden until the build
+has an address: `cmake -DPAWOS_REVIEW_HOME=https://...`, empty by default.
+
+- **A person picks a download, an .inf, or a link.** For a driver that is installed already, the page finds its .inf by itself. A .sys without its
+  .inf isn't taken, because nobody could try it out.
+- **Nothing goes out before "Send it".** The page first shows each file by name: what the .inf names, no more. Names that lead out of the
+  .inf's folder are left out. Several files go as one .zip, always packed the same way, so that the same driver has the same fingerprint everywhere.
+- **The server is asked for the fingerprint first.** A driver that it knows isn't sent again. 200 MB is the limit, above that only a link works.
+- **The mail address is optional.** It goes along with this one driver and isn't kept on the PC. The page promises that it is deleted 30 days after the
+  last answer; the server's `books.py` does that.
+- **The server can't talk to people.** It answers with single words (`state: looked`), and PawOS has the sentences. Any other word counts as "I couldn't
+  reach the driver check".
+- Sending in is no answer to the card: the driver stays out until somebody says yes, or until it stands on the checked list.
+
 ## What it does not do yet
 
 - It only sees programs, DLLs and drivers when they load. It doesn't look at documents, scripts or downloads, except

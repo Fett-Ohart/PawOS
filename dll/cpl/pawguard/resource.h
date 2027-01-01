@@ -239,3 +239,37 @@
 #define IDS_DRV_IS_MISUSED  1320
 #define IDS_DRV_CARD_TAKEN_BACK 1360
 #define IDS_DRV_CARD_BACK   1361
+
+#define IDS_SEND_LINK       1400
+#define IDS_SEND_CARD       1401
+#define IDS_SEND            1402
+#define IDS_SEND_SUB        1403
+#define IDS_SEND_FILES      1404
+#define IDS_SEND_FILES_SUB  1405
+#define IDS_SEND_CHOOSE     1406
+#define IDS_SEND_OR_LINK    1407
+#define IDS_SEND_NEXT       1408
+#define IDS_SEND_MINE       1409
+#define IDS_SEND_NONE       1410
+#define IDS_SEND_ASK        1411
+#define IDS_SEND_OUT        1412
+#define IDS_SEND_MORE       1413
+#define IDS_SEND_MAIL       1414
+#define IDS_SEND_MAIL_SUB   1415
+#define IDS_SEND_SEE        1416
+#define IDS_SEND_SEE_SUB    1417
+#define IDS_SEND_YES        1418
+#define IDS_SEND_NO         1419
+#define IDS_SEND_WAIT       1420
+#define IDS_SEND_PERCENT    1421
+#define IDS_SEND_THANKS     1422
+#define IDS_SEND_NOT        1423
+#define IDS_SEND_KNOWN      1424
+#define IDS_SEND_NUMBER     1425
+#define IDS_SEND_FILTER     1426
+#define IDS_SEND_NO_DRIVER  1427
+#define IDS_SEND_TOO_BIG    1428
+#define IDS_SEND_BAD_LINK   1429
+#define IDS_SEND_BAD_MAIL   1430
+#define IDS_SEND_ALONE      1431
+#define IDS_SEND_IS         1440    /* + SEND_STATE */
