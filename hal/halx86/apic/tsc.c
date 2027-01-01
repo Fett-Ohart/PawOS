@@ -32,11 +32,24 @@ C_ASSERT(TSC_CALIBRATION_COUNT <= 0xFFFF);
 #define TSC_CALIBRATION_RUNS    3
 
 /*
+ * When to give up on the PIT: 50 ms are 500 million ticks on a 10 GHz processor.
+ * This is ten times as much, so that a virtual machine that is held up still passes.
+ */
+#define TSC_CALIBRATION_TIMEOUT 5000000000ULL
+
+/* No processor that we run on has a TSC slower than this; a PIT that is done sooner isn't there */
+#define TSC_MINIMUM_FREQUENCY   100000000ULL
+
+/*
  * Measure the TSC rate against PIT channel 2, by polling it with interrupts
  * disabled. Counting the TSC between a few RTC periodic interrupts instead
  * depends on when those interrupts are delivered: in a virtual machine the
  * ticks raised while interrupts were off arrive bunched up (or late), and the
  * performance counter ran at less than half or nearly twice the real rate.
+ *
+ * Returns 0 if the PIT doesn't count. Intel's chipsets since Skylake can switch
+ * off its clock, and the firmware of many laptops does: the output then stays low
+ * forever.
  */
 static
 ULONG64
@@ -44,6 +57,7 @@ HalpMeasureTscWithPit(VOID)
 {
     UCHAR PortB;
     ULONG64 Start, End;
+    BOOLEAN Done;
 
     /* Enable the gate of timer 2, with the speaker off */
     PortB = __inbyte(SYSTEM_CONTROL_PORT_B);
@@ -56,14 +70,67 @@ HalpMeasureTscWithPit(VOID)
     __outbyte(TIMER_CHANNEL2_DATA_PORT, TSC_CALIBRATION_COUNT >> 8);
 
     /* Wait for the count to run out */
-    while (!(__inbyte(SYSTEM_CONTROL_PORT_B) & PORTB_TIMER2_OUTPUT))
-        NOTHING;
-    End = __rdtsc();
+    do
+    {
+        Done = !!(__inbyte(SYSTEM_CONTROL_PORT_B) & PORTB_TIMER2_OUTPUT);
+        End = __rdtsc();
+    } while (!Done && (End - Start < TSC_CALIBRATION_TIMEOUT));
 
     /* Restore port B */
     __outbyte(SYSTEM_CONTROL_PORT_B, PortB);
 
-    return End - Start;
+    return Done ? End - Start : 0;
+}
+
+/*
+ * The TSC rate as the processor itself tells it, or 0 if it doesn't. Only used
+ * without a working PIT, which means on Intel's newer processors.
+ */
+static
+ULONG64
+HalpGetTscFrequencyFromCpu(VOID)
+{
+    INT CpuInfo[4];
+    ULONG MaxLeaf, Family, Model;
+    ULONG64 Crystal;
+
+    __cpuid(CpuInfo, 0);
+    MaxLeaf = CpuInfo[0];
+
+    /* "GenuineIntel" only, the others don't fill these in the same way */
+    if ((CpuInfo[1] != 0x756E6547) || (CpuInfo[3] != 0x49656E69) || (CpuInfo[2] != 0x6C65746E))
+        return 0;
+
+    __cpuid(CpuInfo, 1);
+    Family = (CpuInfo[0] >> 8) & 0xF;
+    Model = ((CpuInfo[0] >> 4) & 0xF) | ((CpuInfo[0] >> 12) & 0xF0);
+
+    /* Leaf 15h: TSC rate = crystal (ECX) * EBX / EAX */
+    if (MaxLeaf >= 0x15)
+    {
+        __cpuid(CpuInfo, 0x15);
+        Crystal = (ULONG)CpuInfo[2];
+
+        /* Skylake, Kaby Lake, Coffee Lake and Comet Lake for PCs leave the crystal out. It has 24 MHz. */
+        if ((Crystal == 0) && (Family == 6) &&
+            ((Model == 0x4E) || (Model == 0x5E) || (Model == 0x8E) ||
+             (Model == 0x9E) || (Model == 0xA5) || (Model == 0xA6)))
+        {
+            Crystal = 24000000;
+        }
+
+        if ((Crystal != 0) && (CpuInfo[0] != 0) && (CpuInfo[1] != 0))
+            return Crystal * (ULONG)CpuInfo[1] / (ULONG)CpuInfo[0];
+    }
+
+    /* Leaf 16h: the base rate in MHz, which is the TSC rate up to rounding */
+    if (MaxLeaf >= 0x16)
+    {
+        __cpuid(CpuInfo, 0x16);
+        return (ULONG64)(CpuInfo[0] & 0xFFFF) * 1000000;
+    }
+
+    return 0;
 }
 
 VOID
@@ -91,9 +158,21 @@ HalpInitializeTsc(VOID)
     {
         Ticks = HalpMeasureTscWithPit();
         MinTicks = min(MinTicks, Ticks);
+
+        /* Once is enough to know that the PIT doesn't count */
+        if (Ticks == 0)
+            break;
     }
 
     HalpCpuClockFrequency.QuadPart = MinTicks * PIT_FREQUENCY / TSC_CALIBRATION_COUNT;
+    if (HalpCpuClockFrequency.QuadPart < TSC_MINIMUM_FREQUENCY)
+    {
+        HalpCpuClockFrequency.QuadPart = HalpGetTscFrequencyFromCpu();
+
+        /* Nothing known at all: rather stall too long than too short, and start anyway */
+        if (HalpCpuClockFrequency.QuadPart < TSC_MINIMUM_FREQUENCY)
+            HalpCpuClockFrequency.QuadPart = 4000000000ULL;
+    }
     ASSERT(HalpCpuClockFrequency.QuadPart != 0);
     HalpTscCalibrated = TRUE;
 
