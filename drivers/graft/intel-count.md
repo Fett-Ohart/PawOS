@@ -61,6 +61,14 @@ the compressed copy of the picture (FBC). That copy, and the one inside a laptop
 In the pretend laptop the log does say "Enabling FBC". `families/intel/intel.c` now switches these off by itself (`graft_family_options`), and `tests/careful.c`
 writes every five seconds that the PC is alive, which tells a still picture from a frozen PC.
 
+**Later that evening (10:12 PM):** with these power savers off the same chip runs beside Nouveau and the picture stays alive. That fits the cause above. The 3D cubes closed
+early in the first try, reason unknown because that log is lost. `modules/pawos3d/cubes` is the next try.
+
+**Numbers for Overpaw** (`families/intel/{i915,xe}/numbers.c`, asked with `tests/numbers.c`): `hwmon/freq1_input` (clock in Hz), `hwmon/temp1_input` (the
+processor's own sensor, which covers the graphics inside it; Arc cards don't answer) and, i915 only, `gpu_busy_percent` (the busiest engine since the last question).
+Tried with pretend values: 1050 and 1400 MHz, 47 degrees, 12 to 15 percent while a cube spins and 0 without. In a virtual PC the temperature stays away.
+Not through `sysfs_emit`: without CONFIG_SYSFS Linux turns that into an empty answer.
+
 **Not tried, because the pretend chips can't or don't yet:** DisplayPort and USB-C on the outside, starting without any screen, drawing, sleep.
 
 It is an imitation by the same hands that made the translator, so a real chip will find things it doesn't.

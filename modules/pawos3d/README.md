@@ -74,3 +74,11 @@ If PawOS ever ships them, their licence texts go along, and for LGPL parts the s
 5. `t.sh NAME DISC 35 d3d11cube 60`: back to that moment, runs the test, shows the log and takes a picture. This takes about 40 seconds.
 
 The build's own test programs, in `tests/`, are GPL-2.0-or-later.
+
+## The cubes for a real chip (`cubes/`)
+
+`Intel cubes.cmd` and `NVIDIA cubes.cmd` start `pawcubes.exe`, which runs `vkcube`, `d3d11cube` and the 32-bit `d3d9cube` one after the other. Made after
+the first real laptop, where the cubes closed on a slow stick before anyone saw why. It finds the chip's door by the driver's name, copies itself to the PC's own
+drive, waits up to 15 minutes for a first picture, counts 15 seconds from there and asks what was seen. A cube that stops keeps a box open with the reason.
+The log beside the two files ends with the driver's own log. The package holds `PawCubes/3d`, `PawCubes/3d32` (the libraries of the Intel and NVIDIA kits) and
+`PawCubes/driver` (newer `lxi915.sys` and `lxnouveau.sys` for the two `Newer ... driver.cmd`). Started by hand, the cubes work as before, without boxes.
