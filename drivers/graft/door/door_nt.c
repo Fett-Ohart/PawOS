@@ -13,13 +13,14 @@ NTKERNELAPI NTSTATUS NTAPI IoCreateDriver(PUNICODE_STRING Name, PDRIVER_INITIALI
 #include <stdio.h>
 #include <graft/host.h>
 #include <graft/pawdoor.h>
+#include <graft/pawcard.h>
 
 #define DOOR_TAG 'dGrG'
 #define MAX_DOORS 4
 
 typedef struct { int Card; UNICODE_STRING Link; WCHAR LinkText[40]; } DOOR; /* a card's device extension */
 /* An open handle, and what it shows to a program */
-typedef struct { LIST_ENTRY All, Views; void *Linux; BOOLEAN Closing, Shared; } OPENED; /* Shared: Linux is a file that programs share, NULL until it is there */
+typedef struct { LIST_ENTRY All, Views; void *Linux; BOOLEAN Closing, Shared, Files, Fan; } OPENED; /* Files: only INFO, READ and WRITE, Linux stays NULL. Shared: Linux is a file that programs share, NULL until it is there. Fan: it took the fan over */
 typedef struct { LIST_ENTRY Entry; PEPROCESS Process; PVOID Address; PMDL Mdl; struct kpi_map Map; } VIEW;
 
 static PDEVICE_OBJECT Doors[MAX_DOORS];
@@ -236,10 +237,11 @@ static NTSTATUS Open(DOOR *Door, PFILE_OBJECT File)
 {
     static const UNICODE_STRING CardNode = RTL_CONSTANT_STRING(L"\\card");
     OPENED *o;
-    BOOLEAN Card = FALSE, Share = RtlEqualUnicodeString(&File->FileName, &ShareName, TRUE);
+    static const UNICODE_STRING FilesNode = RTL_CONSTANT_STRING(L"\\files"); /* only what the card says about itself: no Linux file behind it, nothing to draw with */
+    BOOLEAN Card = FALSE, Share = RtlEqualUnicodeString(&File->FileName, &ShareName, TRUE), Files = RtlEqualUnicodeString(&File->FileName, &FilesNode, TRUE);
     int e = 0;
 
-    if (File->FileName.Length && !Share)
+    if (File->FileName.Length && !Share && !Files)
     {
         if (!RtlEqualUnicodeString(&File->FileName, &CardNode, TRUE)) return STATUS_OBJECT_NAME_NOT_FOUND;
         Card = TRUE;
@@ -249,7 +251,8 @@ static NTSTATUS Open(DOOR *Door, PFILE_OBJECT File)
     RtlZeroMemory(o, sizeof(*o));
     InitializeListHead(&o->Views);
     o->Shared = Share;
-    if (!Share) e = kpi_door_open(Door->Card, Card, HandleToULong(PsGetCurrentProcessId()), (const char *)PsGetProcessImageFileName(PsGetCurrentProcess()), &o->Linux);
+    o->Files = Files;
+    if (!Share && !Files) e = kpi_door_open(Door->Card, Card, HandleToULong(PsGetCurrentProcessId()), (const char *)PsGetProcessImageFileName(PsGetCurrentProcess()), &o->Linux);
     if (e)
     {
         ExFreePoolWithTag(o, DOOR_TAG);
@@ -262,15 +265,30 @@ static NTSTATUS Open(DOOR *Door, PFILE_OBJECT File)
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS CardStatus(int Error)
+{
+    switch (Error)
+    {
+    case -2: return STATUS_OBJECT_NAME_NOT_FOUND;
+    case -1: case -13: return STATUS_ACCESS_DENIED;
+    case -22: case -34: return STATUS_INVALID_PARAMETER;
+    case -12: return STATUS_INSUFFICIENT_RESOURCES;
+    case -95: case -524: return STATUS_NOT_SUPPORTED;
+    }
+    return STATUS_UNSUCCESSFUL;
+}
+
 static NTSTATUS Ask(DOOR *Door, OPENED *o, PIO_STACK_LOCATION s, PVOID Buffer, PULONG_PTR Done)
 {
     ULONG In = s->Parameters.DeviceIoControl.InputBufferLength, Out = s->Parameters.DeviceIoControl.OutputBufferLength;
     HANDLE Pid = PsGetCurrentProcessId();
     const char *Name = (const char *)PsGetProcessImageFileName(PsGetCurrentProcess());
     NTSTATUS Status;
+    ULONG Code = s->Parameters.DeviceIoControl.IoControlCode;
 
-    if (!o->Linux) return STATUS_INVALID_HANDLE; /* a shared one that nobody put anything into */
-    switch (s->Parameters.DeviceIoControl.IoControlCode)
+    if (o->Files ? Code != IOCTL_PAWDOOR_INFO && Code != IOCTL_PAWCARD_READ && Code != IOCTL_PAWCARD_WRITE
+                 : !o->Linux) return STATUS_INVALID_HANDLE; /* a shared one that nobody put anything into */
+    switch (Code)
     {
     case IOCTL_PAWDOOR_IOCTL:
     {
@@ -279,6 +297,32 @@ static NTSTATUS Ask(DOOR *Door, OPENED *o, PIO_STACK_LOCATION s, PVOID Buffer, P
         c->result = (int)(o->Shared ? kpi_file_ioctl : kpi_door_ioctl)(o->Linux, c->request, c->argument, HandleToULong(Pid), Name);
         *Done = sizeof(*c);
         return STATUS_SUCCESS;
+    }
+    case IOCTL_PAWCARD_READ:
+    {
+        char File[64];
+        int n;
+        if (!Out) return STATUS_BUFFER_TOO_SMALL;
+        if (!In || In > sizeof(File) || ((char *)Buffer)[In - 1]) return STATUS_INVALID_PARAMETER;
+        RtlCopyMemory(File, Buffer, In);
+        n = kpi_card_read(Door->Card, File, Buffer, Out, HandleToULong(Pid), Name);
+        if (n < 0) return CardStatus(n);
+        *Done = n;
+        return STATUS_SUCCESS;
+    }
+    case IOCTL_PAWCARD_WRITE:
+    {
+        static const LUID Tcb = { SE_TCB_PRIVILEGE, 0 };
+        char *File = Buffer, *Text;
+        int n;
+        /* A game has a handle for writing, too. Only a system service may change the card */
+        if (!SeSinglePrivilegeCheck(Tcb, UserMode)) return STATUS_ACCESS_DENIED;
+        if (In < 3 || In > 300 || File[In - 1]) return STATUS_INVALID_PARAMETER;
+        Text = File + strlen(File) + 1;
+        if (Text >= File + In) return STATUS_INVALID_PARAMETER;
+        if (!strncmp(File, "hwmon/pwm1", 10)) o->Fan = TRUE;
+        n = kpi_card_write(Door->Card, File, Text, 0, HandleToULong(Pid), Name);
+        return n < 0 ? CardStatus(n) : STATUS_SUCCESS;
     }
     case IOCTL_PAWDOOR_MAP:
         if (In < sizeof(struct pawdoor_map) || Out < sizeof(struct pawdoor_map)) return STATUS_BUFFER_TOO_SMALL;
@@ -338,14 +382,16 @@ static NTSTATUS NTAPI Dispatch(PDEVICE_OBJECT Device, PIRP Irp)
             break;
         case IRP_MJ_CLEANUP: /* the last handle is gone */
             Drop(o, NULL, NULL, TRUE);
+            /* Who had the fan is gone, maybe crashed: the card looks after it again */
+            if (o->Fan) kpi_card_write(Door->Card, "hwmon/pwm1_enable", "2", 0, 0, "PawOS");
             Status = STATUS_SUCCESS;
             break;
         case IRP_MJ_CLOSE:   /* and the last call is over */
             ExAcquireResourceExclusiveLite(&Lock, TRUE);
             RemoveEntryList(&o->All);
             ExReleaseResourceLite(&Lock);
-            if (!o->Shared) kpi_door_close(o->Linux);
-            else if (o->Linux) kpi_file_put(o->Linux);
+            if (!o->Shared && !o->Files) kpi_door_close(o->Linux);
+            else if (o->Shared && o->Linux) kpi_file_put(o->Linux);
             ExFreePoolWithTag(o, DOOR_TAG);
             Status = STATUS_SUCCESS;
             break;
@@ -396,8 +442,24 @@ static void Hang(PDRIVER_OBJECT Driver)
 
 static NTSTATUS NTAPI OwnEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path) { Hang(Driver); return STATUS_SUCCESS; }
 
+/* Registry subkey StartValues: what somebody wants from the card before anything uses it, such as a lower power limit */
+static void StartValue(const char *File, const char *Text)
+{
+    struct pawdoor_info Info;
+    char Line[200];
+    int Card, n;
+    for (Card = 0; Card < MAX_DOORS && !kpi_door_info(Card, &Info); Card++)
+    {
+        n = kpi_card_write(Card, File, Text, 1, 0, "PawOS");
+        _snprintf(Line, sizeof(Line) - 1, n ? "graft: start value %s = %s not taken (%d)\n" : "graft: start value %s = %s\n", File, Text, n);
+        Line[sizeof(Line) - 1] = 0;
+        host_log(Line);
+    }
+}
+
 int door_start(void *Driver)
 {
+    host_start_values(StartValue);
     InitializeListHead(&AllOpened);
     ExInitializeResourceLite(&Lock);
     if (!NT_SUCCESS(PsSetCreateProcessNotifyRoutine(ProcessEnds, FALSE)))

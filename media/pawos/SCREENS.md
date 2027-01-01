@@ -57,4 +57,4 @@ While the PC is locked the lock screen moves too, and the user's programs, on th
 - Vulkan, OpenGL and DirectX programs over two screens weren't tried.
 - Every screen uses the same size of letters.
 - A graphics driver that doesn't call `VideoPortEnumerateChildren` still needs Win+P after plugging in.
-- All of this ran in QEMU with two of its cards, and with one pretend Intel laptop that has two sockets, not on a real PC yet.
+- All of this ran in QEMU with two of its cards, and with two pretend Intel laptops (i915 and xe), not on a real PC yet.

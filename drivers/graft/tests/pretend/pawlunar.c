@@ -797,6 +797,7 @@ static void pawlunar_reset(DeviceState *d)
     for (i = 0; i < ARRAY_SIZE(engines); i++) { put(g, engines[i].base + 0x54, 100); put(g, engines[i].base + 0x23c, 33); } /* how long an engine waits before it naps */
     put(g, 0x3ee054, 100); put(g, 0x3ee23c, 33); /* the copying engine for the system itself, never used here */
     put(g, 0x108040, 2 << 8 | 3 << 6);          /* 64 MB set aside, 8 MB of page table */
+    put(g, 0xc60, 84);                          /* its clock right now: 1400 MHz */
     put(g, 0x1082c0, 3 << 7);
     put(g, 0x138000, 8 << 16 | 0x28); put(g, 0x138020, 8 << 16 | 0x28);
     put(g, 0x138008, 0x18); put(g, 0x13800c, 0x10); put(g, 0x138028, 0x18); put(g, 0x13802c, 0x10);

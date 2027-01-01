@@ -1,0 +1,33 @@
+PAW-NVIDIA (December 31, 2026, evening)
+Nouveau, the open NVIDIA driver from Linux 7.4, and NVK, the 3D part that belongs to it, for PawOS. This kit is for the GTX 1650 in laptops.
+
+Honest state: it has run on a pretend GTX 1650 in a virtual PC, which can't draw. It has never met a real one.
+If a cube spins here, it's the first picture a real NVIDIA chip draws for PawOS.
+It may well not work the first time. Nothing in here starts by itself, and after a restart everything is as before.
+
+What you will see: the picture stays as it is, because a laptop's screen usually hangs on the Intel or AMD chip. The GTX 1650
+works in the background, and the cubes it draws appear in a window. No games yet, this is the step before that.
+
+BEFORE: start PawOS from the USB stick. This folder has to lie on that stick, not in a folder with spaces in its name,
+because the logs are written here. Start only one graphics kit per restart: this one, paw-intel, paw-amd, or the driver from NVIDIA.
+
+1. Double-click 1-start-nvidia and press Y.
+   If it says that this PC has no restart timer, press G to go on. That is normal on laptops.
+2. It takes up to a minute. "THE CARD COPIED IT. It works!" is what we hope for.
+3. Press Y when it asks whether you can read it.
+   Frozen or black for more than four minutes? Hold the power button for ten seconds.
+4. Did the card copy it? Then double-click 4-cubes, without a restart. Three cubes, 15 seconds each. Look at the colors.
+5. Whatever happened: nvidia-log.txt, nvidia-test.txt and nvidia-cubes.txt in this folder say how far it got. Send them.
+
+No luck, but nothing froze? Restart PawOS and try 3-start-nvidia-without-firmware.
+Froze? Restart PawOS and try 2-start-nvidia-step-by-step. It writes every single step down before it happens, so the
+last line of nvidia-log.txt names the step that froze. It is slower, give it six minutes.
+
+One start per restart: to try another one, restart PawOS first.
+To remove everything: delete this folder.
+
+The files in firmware\nvidia come from NVIDIA, unchanged (linux-firmware, version 570.144). Their terms are in
+firmware\LICENCE.nvidia. Source of the driver: github.com/Fett-Ohart/PawOS, folder drivers/graft.
+The folders 3d and 3d32: Mesa (MIT, changed by us), libdrm (MIT, changed by us), Vulkan loader (Apache-2.0, changed by us), DXVK (zlib,
+changed by us), GCC's libraries (GPL with runtime exception). Sources: the same place, folders modules/pawos3d and
+modules/pawos3d-nvidia, mesa3d.org, dri.freedesktop.org/libdrm, github.com/KhronosGroup/Vulkan-Loader, github.com/doitsujin/dxvk

@@ -55,4 +55,4 @@ LoadOrderGroup = NDIS
 
 [Strings]
 PawOS = "PawOS"
-Card = "Qualcomm Atheros Wi-Fi 5"
+Card = "Generic Qualcomm Atheros Wi-Fi 5 Adapter"

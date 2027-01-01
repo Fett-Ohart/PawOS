@@ -11,6 +11,7 @@
 #include <video.h>
 #include <devioctl.h>
 #include <graft/host.h>
+#include <graft/guard.h>
 
 #define MAX_MODES 64
 
@@ -83,6 +84,19 @@ static void AskModes(CARD *Card)
     }
 }
 
+static CARD *Cards[8]; /* the first screen of each card */
+
+/* A cable came or went. NT then asks for every monitor again (GetChild) */
+void host_monitors_changed(void *kpi)
+{
+    int i;
+    for (i = 0; i < (int)(sizeof(Cards) / sizeof(Cards[0])); i++) if (Cards[i] && Cards[i]->Kpi == kpi)
+    {
+        host_log("graft: telling NT that the monitors changed\n");
+        VideoPortEnumerateChildren(Cards[i], NULL);
+    }
+}
+
 /* NT gives every monitor a \Device\VideoN of its own, so it can show its own part of the desktop */
 static void MoreScreens(CARD *First)
 {
@@ -102,7 +116,7 @@ static void MoreScreens(CARD *First)
     }
 }
 
-static VP_STATUS NTAPI FindAdapter(PVOID Ext, PVOID Context, PWSTR Args, PVIDEO_PORT_CONFIG_INFO Config, PUCHAR Again)
+static VP_STATUS NTAPI Find(PVOID Ext, PVOID Context, PWSTR Args, PVIDEO_PORT_CONFIG_INFO Config, PUCHAR Again)
 {
     CARD *Card = Ext;
     VIDEO_ACCESS_RANGE Ranges[KPI_BARS];
@@ -161,7 +175,18 @@ static VP_STATUS NTAPI FindAdapter(PVOID Ext, PVOID Context, PWSTR Args, PVIDEO_
     AskModes(Card);
     if (!Card->ModeCount) return ERROR_DEV_NOT_EXIST;
     MoreScreens(Card);
+    for (i = 0; i < (int)(sizeof(Cards) / sizeof(Cards[0])); i++) if (!Cards[i]) { Cards[i] = Card; break; }
     return NO_ERROR;
+}
+
+/* If the PC stops in here or within the next minute, this driver sits out the next start, and NT draws on the BIOS's picture */
+static VP_STATUS NTAPI FindAdapter(PVOID Ext, PVOID Context, PWSTR Args, PVIDEO_PORT_CONFIG_INFO Config, PUCHAR Again)
+{
+    VP_STATUS Status;
+    host_guard_busy(1);
+    Status = Find(Ext, Context, Args, Config, Again);
+    host_guard_busy(0);
+    return Status;
 }
 
 static BOOLEAN NTAPI Initialize(PVOID Ext)
@@ -295,7 +320,10 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2)
 {
     VIDEO_HW_INITIALIZATION_DATA Init;
 
+    ULONG Status;
+
     Driver = Context1;
+    if (!host_guard_open(Context2, 0)) return 0xC0000001; /* STATUS_UNSUCCESSFUL, which the miniport headers don't know */
     host_log_open(Context2);
     if (!host_registry_text(Context2, L"Options", Options, sizeof(Options))) Options[0] = 0;
     host_log("graft: " GRAFT_DESCRIPTION "\n");
@@ -309,5 +337,7 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2)
     Init.HwSetPowerState = SetPower;
     Init.HwGetPowerState = GetPower;
     Init.HwGetVideoChildDescriptor = GetChild;
-    return VideoPortInitialize(Context1, Context2, &Init, NULL);
+    Status = VideoPortInitialize(Context1, Context2, &Init, NULL);
+    if (Status) host_guard_close();
+    return Status;
 }

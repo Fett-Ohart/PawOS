@@ -160,6 +160,15 @@ static void task_fill(struct graft_task *n, void *id)
 	strscpy(n->t.comm, "pawos", sizeof(n->t.comm));
 }
 
+/* An interrupt asks for "current" too, and gets the task of the thread it interrupted. If it comes while that thread is still getting its
+ * task, both would make one, and the thread could later find the wrong one: a program's call then failed with -EFAULT, once in a long
+ * while. So whoever holds the lock looks again. */
+static struct graft_task *task_find(struct graft_task *g, void *id)
+{
+	while (g && g->id != id) g = g->next;
+	return g;
+}
+
 struct task_struct *graft_current(void)
 {
 	void *id = host_thread_id();
@@ -172,6 +181,7 @@ struct task_struct *graft_current(void)
 
 	/* A task whose thread has left can be given out again, once nobody else holds on to it */
 	raw_spin_lock_irqsave(&tasks_lock, f);
+	if ((n = task_find(*bucket, id))) { raw_spin_unlock_irqrestore(&tasks_lock, f); return &n->t; }
 	for (n = *bucket; n; n = n->next) if (!READ_ONCE(n->id) && refcount_read(&n->t.usage) == 2) break;
 	if (n) {
 		memset(&n->t, 0, sizeof(n->t));
@@ -186,12 +196,13 @@ struct task_struct *graft_current(void)
 	if (!n) panic("graft: no memory for a task\n");
 	host_event_init(&n->wake);
 	task_fill(n, id);
-	n->id = id;
 	raw_spin_lock_irqsave(&tasks_lock, f);
+	g = task_find(*bucket, id);
+	n->id = g ? NULL : id; /* somebody was faster: ours waits for the next thread */
 	n->next = *bucket;
 	smp_store_release(bucket, n);
 	raw_spin_unlock_irqrestore(&tasks_lock, f);
-	return &n->t;
+	return g ? &g->t : &n->t;
 }
 
 void __put_task_struct(struct task_struct *t) { }

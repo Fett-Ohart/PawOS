@@ -19,6 +19,7 @@
  */
 
 #include "setupapi_private.h"
+#include <pawdriver.h>
 
 /* Unicode constants */
 static const WCHAR BackSlash[] = {'\\',0};
@@ -1398,6 +1399,91 @@ GetInstalledDriverString(
         *Text = UNICODE_NULL;
 }
 
+/*
+ * Whose driver goes first. The list is already in order of rank, and only the best one
+ * gets installed. What the user picked in the Device Manager wins over the rank, a driver
+ * that already failed with this device comes last, and of two that fit equally well
+ * the maker's goes before PawOS's own, whatever their dates say.
+ */
+static VOID
+PutDriversInOrder(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DeviceInfoData,
+    IN OUT PLIST_ENTRY DriverListHead)
+{
+    LIST_ENTRY Groups[3]; /* what goes first, what the user didn't pick, what failed */
+    PAW_CHOICE_KIND Choice = PawAutomatic;
+    struct DriverInfoElement *Driver;
+    PLIST_ENTRY Entry, Before;
+    PWSTR Failed;
+    HKEY hKey;
+    DWORD i;
+
+    /* One or none */
+    if (DriverListHead->Flink == DriverListHead->Blink)
+        return;
+
+    Failed = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, PAW_MAX_FAILED * sizeof(WCHAR));
+    if (!Failed)
+        return;
+
+    hKey = PawOpenParameters(DeviceInfoSet, DeviceInfoData, FALSE);
+    if (hKey != INVALID_HANDLE_VALUE)
+    {
+        Choice = PawReadChoice(hKey);
+        PawReadFailed(hKey, Failed);
+        RegCloseKey(hKey);
+    }
+
+    for (i = 0; i < ARRAYSIZE(Groups); i++)
+        InitializeListHead(&Groups[i]);
+
+    while (!IsListEmpty(DriverListHead))
+    {
+        BOOL Ours;
+        WCHAR Id[PAW_ID_LENGTH];
+
+        Entry = RemoveHeadList(DriverListHead);
+        Driver = CONTAINING_RECORD(Entry, struct DriverInfoElement, ListEntry);
+        Ours = PawIsOurInf(Driver->Details.InfFileName);
+        PawMakeIdFromInfo(Id, Driver->Info.ProviderName, Driver->Info.DriverVersion, Driver->Info.Description);
+
+        if (!Ours && PawHasFailed(Failed, Id))
+        {
+            InsertTailList(&Groups[2], Entry);
+        }
+        else if (Choice != PawAutomatic)
+        {
+            InsertTailList(&Groups[Ours == (Choice == PawOurs) ? 0 : 1], Entry);
+        }
+        else
+        {
+            /* Go before those of ours that have the same rank */
+            Before = &Groups[0];
+            while (!Ours && Before->Blink != &Groups[0])
+            {
+                struct DriverInfoElement *Other = CONTAINING_RECORD(Before->Blink, struct DriverInfoElement, ListEntry);
+
+                if (Other->Params.Rank != Driver->Params.Rank || !PawIsOurInf(Other->Details.InfFileName))
+                    break;
+                Before = Before->Blink;
+            }
+            InsertTailList(Before, Entry);
+        }
+    }
+
+    for (i = 0; i < ARRAYSIZE(Groups); i++)
+    {
+        while (!IsListEmpty(&Groups[i]))
+        {
+            Entry = RemoveHeadList(&Groups[i]);
+            InsertTailList(DriverListHead, Entry);
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, Failed);
+}
+
 /***********************************************************************
  *		SetupDiBuildDriverInfoList (SETUPAPI.@)
  */
@@ -1906,6 +1992,14 @@ next:
 done:
     if (ret)
     {
+        if (DriverType == SPDIT_COMPATDRIVER)
+        {
+            struct DeviceInfo *devInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+
+            if (!(devInfo->CreationFlags & DICD_INHERIT_CLASSDRVS))
+                PutDriversInOrder(DeviceInfoSet, DeviceInfoData, &devInfo->DriverListHead);
+        }
+
         if (DeviceInfoData)
         {
             InstallParams.Flags |= DI_DIDCOMPAT;

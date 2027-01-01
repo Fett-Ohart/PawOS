@@ -82,7 +82,7 @@ but no test has forced it to run.
 | `mmap` | enough | seen, card memory (TTM) too | All pages at once. Memory that could move is held in place while a program sees it |
 | `capable()` | says yes | | On the render node only a context's priority hangs on it. The card node is cut down before Linux sees the question |
 | File descriptors for sharing memory and fences (PRIME, `syncobj`, `sync_file`) | real | seen | They are ordinary NT handles, so `DuplicateHandle` and `CloseHandle` work. No `eventfd` yet |
-| 32-bit programs | real | seen | Linux's calls look the same in 32 bits, except two that `door.c` translates |
+| 32-bit programs | real | seen | Linux's calls look the same in 32 bits, except three that `door.c` translates (the third is i915's GETPARAM) |
 | More words | say so in the log | | `kernel/missing.c` |
 
 ## Tests so far
@@ -342,7 +342,9 @@ QEMU, disc PawOS-2026-12-31d, one and four processors, no real NVIDIA card. Deta
   Nouveau on the pretend card 3 of 3 each, `nvidia` 108 of 108 twice on each, card gone 2 of 2, `lxamdgpu` 3 of 3, `lxedu` 50 right and the same 1 wrong, `share` on `lxvgem` 82 right.
   `door` on `lxvgem`: all right on one processor; on four, 3 wrong, all because **NT had no whole 2 MB block left** (1.5 GB machine). That is a real limit: `kernel/mm.c` needs a way to live
   with smaller blocks. The network drivers were built, not run.
-- Nouveau's settings are a family of their own now (`kernel/families/nvidia`), so the others no longer see them. Tested again afterwards, one and four processors: same results.
+- Nouveau's settings are a family of their own now (`kernel/families/nvidia`), so the others no longer see them. Tested again afterwards, one and four processors: same results. And once more with the cache repair (8a4cbbc0) and monitors that come and go: the same. Since then also as on a laptop: behind a bridge, its BIOS from ACPI's `_ROM`, from the real USB stick (nvidia-count.md).
+- **Orders and a monitor** (`work=on,screen=on`, January 1, 2027, UTC): work and copies 139 of 139, Vulkan and DirectX cubes run (black, it can't draw), and PawOS's desktop runs on
+  `lxnouveauv` in full HD, one, two and four processors, cable out and in. All screen sizes twice, too, since a mistake in the kernel's stack growing is repaired. Only the older way without NVIDIA's GSP firmware. AMD's and Intel's drivers weren't joined again for this.
 - Trap: Nouveau's settings switch on `IOMMU_API`, which nobody here has. The common `settings.txt` switches it off for every family.
 
 ## Intel's drivers, xe and i915 (December 31, 2026)

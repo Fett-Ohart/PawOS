@@ -183,14 +183,16 @@ BEGIN
     EDITTEXT IDC_DRVVERSION, 115, 67, 145, 12, NOT WS_TABSTOP | NOT WS_BORDER | ES_AUTOHSCROLL | ES_READONLY
     LTEXT "Signatário Digital:", -1, 37, 81, 60, 8, SS_NOPREFIX
     EDITTEXT IDC_DIGITALSIGNER, 115, 81, 145, 12, NOT WS_TABSTOP | NOT WS_BORDER | ES_AUTOHSCROLL | ES_READONLY
-    PUSHBUTTON "&Detalhes do controlador...", IDC_DRIVERDETAILS, 7, 106, 90, 15
-    LTEXT "Mostrar detalhes sobre os ficheiros do controlador.", -1, 105, 110, 154, 17, SS_NOPREFIX
-    PUSHBUTTON "&Actualizar controlador...", IDC_UPDATEDRIVER, 7, 134, 90, 15
-    LTEXT "Actualiza o controlador deste dispositivo.", -1, 105, 138, 154, 17, SS_NOPREFIX
-    PUSHBUTTON "&Repor controlador", IDC_ROLLBACKDRIVER, 7, 162, 90, 15
-    LTEXT "Se o dispositivo falhar após actualização, reverter para o controlador instalado anteriormente.", -1, 105, 162, 154, 25, SS_NOPREFIX
-    PUSHBUTTON "&Desinstalar", IDC_UNINSTALLDRIVER, 7, 190, 90, 15
-    LTEXT "Para desinstalar o controlador (Avançado).", -1, 105, 194, 154, 17, SS_NOPREFIX
+    PUSHBUTTON "&Detalhes do controlador...", IDC_DRIVERDETAILS, 7, 98, 90, 15
+    LTEXT "Mostrar detalhes sobre os ficheiros do controlador.", -1, 105, 102, 154, 17, SS_NOPREFIX
+    PUSHBUTTON "&Actualizar controlador...", IDC_UPDATEDRIVER, 7, 119, 90, 15
+    LTEXT "Actualiza o controlador deste dispositivo.", -1, 105, 123, 154, 17, SS_NOPREFIX
+    PUSHBUTTON "&Repor controlador", IDC_ROLLBACKDRIVER, 7, 140, 90, 15
+    LTEXT "Se o dispositivo falhar após actualização, reverter para o controlador instalado anteriormente.", -1, 105, 140, 154, 25, SS_NOPREFIX
+    PUSHBUTTON "", IDC_PAWDRIVER, 7, 167, 90, 15
+    LTEXT "", IDC_PAWDRIVERTEXT, 105, 167, 154, 25, SS_NOPREFIX
+    PUSHBUTTON "&Desinstalar", IDC_UNINSTALLDRIVER, 7, 194, 90, 15
+    LTEXT "Para desinstalar o controlador (Avançado).", -1, 105, 198, 154, 17, SS_NOPREFIX
 END
 
 IDD_DRIVERDETAILS DIALOGEX 0, 0, 224, 230

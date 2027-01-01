@@ -24,7 +24,8 @@ The numbers say little: QEMU also imitates the processor there. The same DirectX
 
 **Not tried:** a real graphics card, The Sims 2, any game downloaded through Steam.
 
-`kit/` is the GameKit: double-click steps for trying Steam games, 64-bit and 32-bit, on a real PC (get ready, play, save the logs, try the AMD chip, take the parts out again).
+`kit/` is the GameKit: double-click steps for trying Steam games, 64-bit and 32-bit, on a real PC (get ready, play, save the logs, try the AMD chip, try the Intel chip, take the parts out again).
+It also runs straight from a live stick: there the stick is drive C, the kit already lies in `C:\GameKit`, and step 1 copies nothing (it used to delete the kit).
 `play.c` finds the installed games and puts the parts next to the chosen one.
 `pawdrm/` lets libdrm talk to the graft's `\\.\PawCard0`; `tools/build-radv.sh MESA LIBDRM OUT` builds AMD's Vulkan driver on top.
 
@@ -36,8 +37,8 @@ The numbers say little: QEMU also imitates the processor there. The same DirectX
 
 ## Known problems
 
-- **Our own dxgi can't start on software drawing** ("Failed to initialise output"). Vulkan's loader asks it for the card before it reads the registry,
-  so our loader doesn't ask (`patches/vulkan-loader-no-dxgi.patch`). It finds drivers under `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`; environment variables don't count for administrators.
+- **The Vulkan loader must not ask our own dxgi for the card:** that runs in a circle through OpenGL and DXVK, and DirectX 11 programs freeze before the first picture. So our loader doesn't ask
+  (`patches/vulkan-loader-no-dxgi.patch`). It finds drivers under `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`; environment variables don't count for administrators.
 - **Red and blue swapped** with DXVK: a mistake in Mesa's Windows window code, not ours. `patches/mesa-win32-rgba.patch` is the fix for its source.
   The DLL used in the tests was not rebuilt; the same format was changed in the finished file (one byte), which gives the same result.
 - `GetProcessGroupAffinity` and `GetThreadGroupAffinity` are still empty shells. Nothing has failed because of them.
@@ -73,3 +74,11 @@ If PawOS ever ships them, their licence texts go along, and for LGPL parts the s
 5. `t.sh NAME DISC 35 d3d11cube 60`: back to that moment, runs the test, shows the log and takes a picture. This takes about 40 seconds.
 
 The build's own test programs, in `tests/`, are GPL-2.0-or-later.
+
+## The cubes for a real chip (`cubes/`)
+
+`Intel cubes.cmd` and `NVIDIA cubes.cmd` start `pawcubes.exe`, which runs `vkcube`, `d3d11cube` and the 32-bit `d3d9cube` one after the other. Made after
+the first real laptop, where the cubes closed on a slow stick before anyone saw why. It finds the chip's door by the driver's name, copies itself to the PC's own
+drive, waits up to 15 minutes for a first picture, counts 15 seconds from there and asks what was seen. A cube that stops keeps a box open with the reason.
+The log beside the two files ends with the driver's own log. The package holds `PawCubes/3d`, `PawCubes/3d32` (the libraries of the Intel and NVIDIA kits) and
+`PawCubes/driver` (newer `lxi915.sys` and `lxnouveau.sys` for the two `Newer ... driver.cmd`). Started by hand, the cubes work as before, without boxes.

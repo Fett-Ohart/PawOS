@@ -261,6 +261,16 @@ BORDER int kpi_wifi_disconnect(void *kpi, h_u16 reason)
 	PUT(nla_put_u16(s, NL80211_ATTR_REASON_CODE, reason ?: WLAN_REASON_DEAUTH_LEAVING));
 	return nl_do(s);
 }
+/* A frame of the handshake, without encryption whatever keys are in by the time the card gets to it. 0: it's on its way */
+int graft_wifi_say_plain(void *kpi, const u8 *to, const void *frame, int n)
+{
+	struct sk_buff *s = nl_new(NL80211_CMD_CONTROL_PORT_FRAME, DEV(kpi));
+	if (!s) return -ENODEV;
+	PUT(nla_put(s, NL80211_ATTR_FRAME, n, frame) || nla_put(s, NL80211_ATTR_MAC, ETH_ALEN, to) ||
+	    nla_put_u16(s, NL80211_ATTR_CONTROL_PORT_ETHERTYPE, ETH_P_PAE) || nla_put_flag(s, NL80211_ATTR_CONTROL_PORT_NO_ENCRYPT) ||
+	    nla_put_flag(s, NL80211_ATTR_DONT_WAIT_FOR_ACK));
+	return nl_do(s);
+}
 BORDER int kpi_wifi_set_key(void *kpi, const struct kpi_wifi_key *k)
 {
 	struct sk_buff *s = nl_new(NL80211_CMD_NEW_KEY, DEV(kpi));

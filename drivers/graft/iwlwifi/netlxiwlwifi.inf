@@ -132,4 +132,4 @@ LoadOrderGroup = NDIS
 
 [Strings]
 PawOS = "PawOS"
-Card = "Intel Wi-Fi"
+Card = "Generic Intel Wi-Fi Adapter"

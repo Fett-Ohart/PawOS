@@ -226,8 +226,9 @@ int ioctl(int fd, unsigned long request, ...)
     return call.result;
 }
 
-/* munmap gets only an address, so remember whose it was */
-static struct mapping { void *address; HANDLE handle; struct mapping *next; } *mappings;
+/* munmap gets only an address, so remember whose it was. Intel's driver gives mappings back in pieces: a mapping goes
+ * when all of its pieces are back */
+static struct mapping { char *address; HANDLE handle; size_t left, size; struct mapping *next; } *mappings;
 
 void *pawdrm_mmap(void *address, size_t length, int protection, int flags, int fd, uint64_t offset)
 {
@@ -269,7 +270,8 @@ void *pawdrm_mmap(void *address, size_t length, int protection, int flags, int f
         errno = error ? error : errno_of(-map.result);
         return MAP_FAILED;
     }
-    mapping->address = (void *)(uintptr_t)map.address;
+    mapping->address = (char *)(uintptr_t)map.address;
+    mapping->size = mapping->left = (length + 0xfff) & ~(size_t)0xfff;
     mapping->handle = copy;
     AcquireSRWLockExclusive(&lock);
     mapping->next = mappings;
@@ -285,7 +287,14 @@ int pawdrm_munmap(void *address, size_t length)
     int error;
 
     AcquireSRWLockExclusive(&lock);
-    for (link = &mappings; (mapping = *link) && mapping->address != address; link = &mapping->next) {}
+    for (link = &mappings; (mapping = *link) && (size_t)((char *)address - mapping->address) >= mapping->size; link = &mapping->next) {}
+    length = (length + 0xfff) & ~(size_t)0xfff;
+    if (mapping && length < mapping->left)
+    {
+        mapping->left -= length;
+        ReleaseSRWLockExclusive(&lock);
+        return 0;
+    }
     if (mapping) *link = mapping->next;
     ReleaseSRWLockExclusive(&lock);
     if (!mapping)
@@ -294,7 +303,7 @@ int pawdrm_munmap(void *address, size_t length)
         errno = EINVAL;
         return -1;
     }
-    map.address = (uintptr_t)address;
+    map.address = (uintptr_t)mapping->address;
     error = ask(mapping->handle, IOCTL_PAWDOOR_UNMAP, &map, sizeof(map));
     CloseHandle(mapping->handle);
     free(mapping);

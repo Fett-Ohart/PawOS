@@ -140,8 +140,10 @@ For older games such as The Sims 2 (32-bit, DirectX 9). The game itself has neve
 - **Tests:** `tests/d3d9cube.c`, and Irrlicht 1.8.5's demos (zlib licence).
 - The 32-bit XAudio2 8 and 9 are Wine's own, without our fix for PCs without a sound device.
 
-- **Stuck at quitting:** when a program ends, Windows first ends all its threads but one and then lets the libraries clean up. DXVK's cleanup took a lock that belonged to one of the ended threads, and
-  waited forever: the game's window stayed. `sdk/lib/rtl` (`srw.c`, `condvar.c`, `waitaddr.c`) now ends the program in that situation, as Windows does. Test: `tests/exitlock.c` (nine cases, both halves).
+- **Stuck before the first picture:** the Vulkan loader asks the system's `dxgi.dll` which cards there are. Since PawOS's own answers properly (94d7cc4d7), it starts OpenGL for that, the kit's OpenGL asks
+  DXVK's `dxgi.dll`, and that one is still waiting for the loader. The kit's loader no longer asks: `patches/vulkan-loader-no-dxgi.patch`.
+- **Stuck at quitting:** when a program ends, Windows first ends all its threads but one and then lets the libraries clean up. If such a cleanup waited for an ended thread's lock or sent it a wakeup,
+  the program stayed forever. `sdk/lib/rtl` (`srw.c`, `condvar.c`, `waitaddr.c`) now ends the program in that situation, as Windows does. Test: `tests/exitlock.c` (nine cases, both halves).
 
 ## B. The game
 

@@ -5,6 +5,7 @@ list(APPEND SOURCE
     newdev.c
     notice.c
     package.c
+    stepin.c
     stubs.c
     wizard.c
     newdev_private.h

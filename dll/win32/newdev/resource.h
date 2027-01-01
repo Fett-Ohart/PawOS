@@ -45,6 +45,8 @@
 
 #define IDS_NOTICE_TITLE     1010
 #define IDS_NOTICE_TEXT      1011
+#define IDS_STEPIN_TITLE     1021
+#define IDS_STEPIN_TEXT      1022
 #define IDS_KIND_WIFI        1012
 #define IDS_KIND_NETWORK     1013
 #define IDS_KIND_GRAPHICS    1014
