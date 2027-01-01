@@ -95,6 +95,7 @@ MonoClass* (CDECL *mono_class_from_mono_type)(MonoType *type);
 MonoClass* (CDECL *mono_class_from_name)(MonoImage *image, const char* name_space, const char *name);
 MonoMethod* (CDECL *mono_class_get_method_from_name)(MonoClass *klass, const char *name, int param_count);
 static void (CDECL *mono_config_parse)(const char *filename);
+static void (CDECL *mono_dllmap_insert)(MonoImage *assembly, const char *dll, const char *func, const char *tdll, const char *tfunc);
 MonoDomain* (CDECL *mono_domain_get)(void);
 MonoDomain* (CDECL *mono_domain_get_by_id)(int id);
 BOOL (CDECL *mono_domain_set)(MonoDomain *domain,BOOL force);
@@ -250,6 +251,7 @@ static HRESULT load_mono(LPCWSTR mono_path)
 } while (0);
 
         LOAD_OPT_MONO_FUNCTION(mono_callspec_set_assembly, NULL);
+        LOAD_OPT_MONO_FUNCTION(mono_dllmap_insert, NULL);
         LOAD_OPT_MONO_FUNCTION(mono_image_open_from_module_handle, image_open_module_handle_dummy);
         LOAD_OPT_MONO_FUNCTION(mono_jit_set_aot_mode, NULL);
         LOAD_OPT_MONO_FUNCTION(mono_profiler_create, NULL);
@@ -292,6 +294,21 @@ static HRESULT load_mono(LPCWSTR mono_path)
         mono_set_dirs(mono_lib_path_a, mono_etc_path_a);
 
         mono_config_parse(NULL);
+
+        /* Certificates of signed files, see paw_signer.c */
+        if (mono_dllmap_insert)
+        {
+            char library[MAX_PATH * 3];
+
+            /* The newest entry of a library also counts for all its other functions:
+             * name the library itself again, last */
+            if (paw_signer_init(mono_path, library, sizeof(library)))
+            {
+                mono_dllmap_insert(NULL, "libmono-btls-shared", "mono_btls_x509_from_data",
+                                   "mscoree.dll", "PawX509FromData");
+                mono_dllmap_insert(NULL, "libmono-btls-shared", NULL, library, NULL);
+            }
+        }
 
         if (wine_mono_install_assembly_preload_hook_v2)
             wine_mono_install_assembly_preload_hook_v2(wine_mono_assembly_preload_hook_v2_fn, NULL);
