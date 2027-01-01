@@ -20,7 +20,7 @@ END
 STRINGTABLE
 BEGIN
     IDS_SNDVOL32 "Volume Control"
-    IDS_NOMIXERDEVICES "There are no active mixer devices available! The application will now exit."
+    IDS_NOMIXERDEVICES "No sound card found, or it has no sliders of its own. Headphones or speakers on USB? Plug them in and try again."
     IDS_SELECT "&Select"
     IDS_ADVANCED_CONTROLS "Advanced Controls for %s"
     IDS_OTHER_CONTROLS1 "&1  %s"

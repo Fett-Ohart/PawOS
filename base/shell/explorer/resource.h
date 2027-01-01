@@ -148,6 +148,7 @@
 #define IDS_PAWFIND_WALLPAPER                       30654
 #define IDS_PAWFIND_SAVER                           30655
 #define IDS_PAWFIND_THEME                           30656
+#define IDS_PAWSTART_ACCOUNT                        30657
 
 /*******************************************************************************\
 |*                              Control Resources                              *|

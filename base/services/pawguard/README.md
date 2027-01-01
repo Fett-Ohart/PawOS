@@ -83,7 +83,7 @@ A YARA rule can say how bad its find is: `meta: paw_level = 0` to `3`. Without i
 Once a day, at a random minute, the checker starts two other programs and waits for them. It has no internet code of its
 own. A new PC starts 2 to 5 minutes after it is on, one that was off for longer than a day after 5 to 30 minutes. Without
 internet it tries again about every hour, and every 8 to 15 minutes as long as a PC has no list at all. There is no card
-and no question. Until the first list is there, the window says "Almost ready" instead of "You're safe".
+and no question. Until the first list is there, the window says "Almost ready" instead of "All systems nominal".
 
 - `pawfresh.exe`, beside `pawclam.exe`, is ClamAV's own updater library. It asks `database.clamav.net` for ClamAV's lists,
   usually only for what changed, and checks them against ClamAV's certificate before the old ones go. It has no
@@ -121,6 +121,17 @@ A card in the corner needs a good reason:
 
 Everything else is one quiet line in the window. The visitor stays outside either way until somebody says yes. The card
 never takes the keyboard, waits while something fills the whole screen, and ignoring it is the safe answer.
+
+## Sticks and drives that are plugged in
+
+The part that shows the cards (`dll/cpl/pawguard/stick.c`) notices a new USB drive, stick or memory card within two
+seconds, also one that was there before signing in, and has the files on it checked quietly. Nothing is shown unless
+something bad was found; then the usual card says so.
+
+It is a quick look: the folders on top first, at most 3000 files or 5 minutes, and no file over 64 MB. After the first
+200 files it works half the time at most. What it doesn't get to is still checked when it is started. On a new PC it looks
+a second time once the virus list is there. While it looks, "Safely remove" can say that the drive is in use.
+DWORD `Sticks` = 0 under `Services\PawGuard\Parameters` turns it off.
 
 ## Choices
 
@@ -207,7 +218,8 @@ lists/known-drivers.txt`. A line in wanted.txt beats the same one in here, so th
 ## What it does not do yet
 
 - It only sees programs, DLLs and drivers when they load. It doesn't look at documents, scripts or downloads, except
-  with "Check my PC now".
+  with "Check my PC now" and on sticks.
+- It doesn't notice a program that scrambles many files quickly, as ransomware does.
 - "Check my PC now" looks at the drives of this PC, not inside archives and not at programs that already run.
 - A program is checked when it is read from the drive. PawOS keeps programs in memory for a while after they close, and
   starting one from there is not a new check. So a program that ran while the guard was off, or before the wanted list

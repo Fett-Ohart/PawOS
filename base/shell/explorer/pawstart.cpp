@@ -34,7 +34,7 @@
 static const WCHAR s_szKey[] = L"Software\\Rune Paw\\PawOS\\Start";
 static const WCHAR s_szUsedKey[] = L"Software\\Rune Paw\\PawOS\\Start\\Used";
 
-enum HITTYPE { HIT_NONE, HIT_PROGRAM, HIT_FOLDER, HIT_PLACE, HIT_COMMAND, HIT_LABEL, HIT_FILE, HIT_SETTING, HIT_ALL, HIT_BACK, HIT_FIND, HIT_LOGOFF, HIT_POWER, HIT_SCROLL };
+enum HITTYPE { HIT_NONE, HIT_PROGRAM, HIT_FOLDER, HIT_PLACE, HIT_COMMAND, HIT_LABEL, HIT_FILE, HIT_SETTING, HIT_ALL, HIT_BACK, HIT_FIND, HIT_LOGOFF, HIT_POWER, HIT_ACCOUNT, HIT_SCROLL };
 enum VIEW { VIEW_START, VIEW_ALL, VIEW_SEARCH };
 
 /* A picture with see-through parts, colors already multiplied by them */
@@ -1114,6 +1114,7 @@ class CPawStart :
 
         AddHit(HIT_LOGOFF, 2, m_cx - x0 - S(PAD + 2 * 34 + 8), S(MARGIN + 20), S(34), S(30));
         AddHit(HIT_POWER, 2, m_cx - x0 - S(PAD + 34), S(MARGIN + 20), S(34), S(30));
+        AddHit(HIT_ACCOUNT, 2, x0 + S(8), S(MARGIN + 8), m_cx - 2 * x0 - S(PAD + 2 * 34 + 8 + 16), S(56));
 
         if (m_View == VIEW_START)
         {
@@ -1376,15 +1377,19 @@ class CPawStart :
             delete[] bits;
             DeleteObject(hbm);
         }
-        Picture(m_Face, x0 + S(16), S(MARGIN + 14));
         HITTYPE hot = m_Hot >= 0 ? m_Hits[m_Hot].Type : HIT_NONE;
+        if (hot == HIT_ACCOUNT)
+            Plate(m_Hits[m_Hot].rc, S(8), m_crText, m_crText, 24, m_crAccent, 200);
+        Picture(m_Face, x0 + S(16), S(MARGIN + 14));
         RECT rcName = { x0 + S(72), S(MARGIN + 13), m_cx - x0 - S(100), S(MARGIN + 39) };
         Text(m_FontBig, m_crText, m_User, rcName);
         RECT rcDate = { x0 + S(72), S(MARGIN + 39), m_cx - x0 - S(100), S(MARGIN + 59) };
         str = m_Date;
         if (hot == HIT_LOGOFF || hot == HIT_POWER)
             str.LoadStringW(hot == HIT_POWER ? IDS_PAWSTART_POWER : IDS_PAWSTART_LOGOFF);
-        Text(m_Font, hot == HIT_LOGOFF || hot == HIT_POWER ? m_crAccent : m_crSub, str, rcDate);
+        else if (hot == HIT_ACCOUNT)
+            str.LoadStringW(IDS_PAWSTART_ACCOUNT);
+        Text(m_Font, hot == HIT_LOGOFF || hot == HIT_POWER || hot == HIT_ACCOUNT ? m_crAccent : m_crSub, str, rcDate);
 
         for (INT i = 0; i < 2; i++)
         {
@@ -1537,6 +1542,10 @@ class CPawStart :
             case HIT_FIND:
                 Hide();
                 SHFindFiles(NULL, NULL);
+                break;
+            case HIT_ACCOUNT:
+                Hide();
+                Launch(L"rundll32.exe", NULL, L"shell32.dll,Control_RunDLL usrmgr.cpl");
                 break;
             case HIT_LOGOFF:
                 TrayCommand(TRAYCMD_LOGOFF_DIALOG);
@@ -1787,6 +1796,7 @@ class CPawStart :
                 case HIT_ALL:     str.LoadStringW(IDS_PAWSTART_ALL); break;
                 case HIT_BACK:    str.LoadStringW(IDS_PAWSTART_BACK); break;
                 case HIT_LOGOFF:  str.LoadStringW(IDS_PAWSTART_LOGOFF); break;
+                case HIT_ACCOUNT: str.LoadStringW(IDS_PAWSTART_ACCOUNT); break;
                 case HIT_POWER:   str.LoadStringW(IDS_PAWSTART_POWER); break;
                 default: break;
             }
