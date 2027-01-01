@@ -3452,6 +3452,19 @@ PNP_CreateDevInst(
     }
     else
     {
+        /* If the device is a phantom device, turn it into a normal device.
+         * Also if it is present: the kernel can find it on its own in the meantime, and with
+         * the value left behind, setupapi would take a working device away again. */
+        if (hKey != NULL)
+        {
+            dwPhantom = 0;
+            dwSize = sizeof(DWORD);
+            RegQueryValueEx(hKey, L"Phantom", NULL, NULL, (PBYTE)&dwPhantom, &dwSize);
+
+            if (dwPhantom != 0)
+                RegDeleteValue(hKey, L"Phantom");
+        }
+
         /* Fail, if the device exists and is present */
         if ((hKey != NULL) && (IsPresentDeviceInstanceID(pszDeviceID)))
         {
@@ -3482,17 +3495,6 @@ PNP_CreateDevInst(
         {
             ret = CR_FAILURE;
             goto done;
-        }
-
-        /* If the device is a phantom device, turn it into a normal device */
-        if (hKey != NULL)
-        {
-            dwPhantom = 0;
-            dwSize = sizeof(DWORD);
-            RegQueryValueEx(hKey, L"Phantom", NULL, NULL, (PBYTE)&dwPhantom, &dwSize);
-
-            if (dwPhantom != 0)
-                RegDeleteValue(hKey, L"Phantom");
         }
     }
 
