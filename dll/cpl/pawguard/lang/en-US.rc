@@ -25,6 +25,8 @@ STRINGTABLE
 BEGIN
     IDS_FIREWALL "Firewall"
     IDS_FIREWALL_TEXT "Keeps strangers on the network out. Your own programs go online as usual."
+    IDS_FIREWALL_SHARE "Keeps strangers out. Only your home network gets to the folder you share."
+    IDS_FIREWALL_SHARES "Keeps strangers out. Only your home network gets to the %1 folders you share."
     IDS_FIREWALL_LINK "Who may have visitors"
     IDS_SCANNER "Scanner"
     IDS_SCANNER_TEXT "Looks at every program before it starts."
@@ -59,6 +61,7 @@ BEGIN
     IDS_VISITORS "Who may have visitors"
     IDS_VISITORS_SUB "Only matters for things like hosting a game. Everyone else is kept outside."
     IDS_VISITORS_NONE "Nobody. Everyone is kept outside."
+    IDS_VISITORS_HOME "Only your home network, for the folders you share. Everyone else is kept outside."
     IDS_FORGET "Forget"
     IDS_LOCKER "What is locked up"
     IDS_LOCKER_SUB "These files can't do anything in here."
