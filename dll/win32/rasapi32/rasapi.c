@@ -110,7 +110,8 @@ static LPCWSTR DeviceName(DWORD Kind)
     {
         case PAWVPN_WIREGUARD: return DEVICE_WIREGUARD;
         case PAWVPN_SSTP: return DEVICE_SSTP;
-        case PAWVPN_IKEV2: return DEVICE_IKEV2;
+        case PAWVPN_IKEV2:
+        case PAWVPN_AUTOMATIC: return DEVICE_IKEV2;
     }
     return L"";
 }
@@ -1090,7 +1091,7 @@ DWORD WINAPI RasGetEntryPropertiesW(LPCWSTR Phonebook, LPCWSTR Name, LPRASENTRYW
         Now->dwEncryptionType = ET_Require;
         Now->dwVpnStrategy = VS_Default;
         lstrcpyW(Now->szDeviceType, L"vpn");
-        lstrcpyW(Now->szDeviceName, DEVICE_SSTP);
+        lstrcpyW(Now->szDeviceName, DEVICE_IKEV2);
     }
     else
     {
@@ -1304,7 +1305,7 @@ DWORD WINAPI RasRenameEntryA(LPCSTR Phonebook, LPCSTR Name, LPCSTR NewName)
 
 DWORD WINAPI RasEnumDevicesW(LPRASDEVINFOW Devices, LPDWORD Bytes, LPDWORD Number)
 {
-    static const LPCWSTR Names[] = { DEVICE_WIREGUARD, DEVICE_SSTP };
+    static const LPCWSTR Names[] = { DEVICE_WIREGUARD, DEVICE_IKEV2, DEVICE_SSTP };
     RASDEVINFOW All[_countof(Names)];
     DWORD i;
 

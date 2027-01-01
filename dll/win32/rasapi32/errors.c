@@ -64,6 +64,7 @@ static const struct { DWORD Error; LPCWSTR Text; } Texts[] =
     { PAWVPN_ERROR_NAME, L"The server's name isn't known. Is this PC online, and is the name spelled right?" },
     { PAWVPN_ERROR_NO_VPN, L"There's a computer at this address, but it doesn't offer this kind of VPN." },
     { PAWVPN_ERROR_LOGIN_KIND, L"This server wants another kind of sign-in than a user name and a password (MS-CHAP v2)." },
+    { PAWVPN_ERROR_NO_COMMON, L"PawOS and the server have no safe encryption in common. Whoever looks after the server can switch on a newer one." },
     { CERT_E_UNTRUSTEDROOT, L"PawOS doesn't know who vouches for this server, so it hasn't sent it your password. Many companies give out a certificate file for this: open it, install it, then try again." },
     { CERT_E_CHAINING, L"PawOS doesn't know who vouches for this server, so it hasn't sent it your password. Many companies give out a certificate file for this: open it, install it, then try again." },
     { CERT_E_CN_NO_MATCH, L"The server's certificate is for another name. Use the name exactly as you got it, not its number address. PawOS hasn't sent your password." },

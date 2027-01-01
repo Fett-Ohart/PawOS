@@ -236,11 +236,21 @@ static INT_PTR CALLBACK FileProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM 
     return FALSE;
 }
 
+/* What can be chosen as type, in the order of the list */
+static const struct { DWORD Strategy; LPCWSTR Name; } Kinds[] =
+{
+    { VS_Default, NULL },
+    { VS_Ikev2Only, L"IKEv2" },
+    { VS_SstpOnly, L"SSTP" },
+};
+
 static INT_PTR CALLBACK ServerProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam)
 {
     EDITING *Me = (EDITING *)GetWindowLongPtrW(hDlg, DWLP_USER);
     RASENTRYW Data = { sizeof(Data) };
-    DWORD Size = sizeof(Data), Error;
+    DWORD Size = sizeof(Data), Error, i;
+    WCHAR Automatic[64];
+    LRESULT Kind;
 
     switch (Message)
     {
@@ -248,10 +258,17 @@ static INT_PTR CALLBACK ServerProc(HWND hDlg, UINT Message, WPARAM wParam, LPARA
             Me = (EDITING *)((PROPSHEETPAGEW *)lParam)->lParam;
             SetWindowLongPtrW(hDlg, DWLP_USER, (LONG_PTR)Me);
             Place(GetParent(hDlg), Me->Entry->hOwner);
+            LoadStringW(hDllInstance, IDS_AUTOMATIC, Automatic, _countof(Automatic));
+            for (i = 0; i < _countof(Kinds); i++)
+                SendDlgItemMessageW(hDlg, IDC_KIND, CB_ADDSTRING, 0, (LPARAM)(Kinds[i].Name ? Kinds[i].Name : Automatic));
+            SendDlgItemMessageW(hDlg, IDC_KIND, CB_SETCURSEL, 0, 0);
             SendDlgItemMessageW(hDlg, IDC_SERVER, EM_LIMITTEXT, RAS_MaxPhoneNumber, 0);
             if (RasGetEntryPropertiesW(Me->Entry->Phonebook, Me->Entry->Name, &Data, &Size, NULL, NULL) == ERROR_SUCCESS)
             {
                 SetDlgItemTextW(hDlg, IDC_SERVER, Data.szLocalPhoneNumber);
+                for (i = 0; i < _countof(Kinds); i++)
+                    if (Data.dwVpnStrategy == Kinds[i].Strategy)
+                        SendDlgItemMessageW(hDlg, IDC_KIND, CB_SETCURSEL, i, 0);
                 CheckDlgButton(hDlg, IDC_EVERYTHING, !!(Data.dwfOptions & RASEO_RemoteDefaultGateway));
             }
             return TRUE;
@@ -268,6 +285,9 @@ static INT_PTR CALLBACK ServerProc(HWND hDlg, UINT Message, WPARAM wParam, LPARA
                     Data.dwfOptions |= RASEO_RemoteDefaultGateway;
                 else
                     Data.dwfOptions &= ~RASEO_RemoteDefaultGateway;
+                Kind = SendDlgItemMessageW(hDlg, IDC_KIND, CB_GETCURSEL, 0, 0);
+                if (Kind >= 0 && Kind < _countof(Kinds))
+                    Data.dwVpnStrategy = Kinds[Kind].Strategy;
                 if (Error == ERROR_SUCCESS && !Data.szLocalPhoneNumber[0])
                 {
                     Error = ERROR_BAD_PHONE_NUMBER;

@@ -53,84 +53,6 @@ static void down(SST *s, int error)
     s->error = error;
 }
 
-/* MS-CHAP-V2 *****************************************************************/
-
-void sst_password_hash(uint8_t out[16], const uint8_t *utf16le, size_t size)
-{
-    sst_md4(out, utf16le, size);
-}
-
-/* 7 bytes are spread over 8, the lowest bit of each isn't used */
-static void des7(uint8_t out[8], const uint8_t key[7], const uint8_t in[8])
-{
-    uint8_t k[8];
-    int i;
-
-    k[0] = key[0];
-    for (i = 1; i < 7; i++)
-        k[i] = (uint8_t)(key[i - 1] << (8 - i) | key[i] >> i);
-    k[7] = (uint8_t)(key[6] << 1);
-    sst_des(out, k, in);
-    sst_wipe(k, sizeof(k));
-}
-
-static const char *without_domain(const char *user)
-{
-    const char *p = strrchr(user, '\\');
-    return p ? p + 1 : user;
-}
-
-/* The answer to the challenge, what the server has to answer in return, and the keys of both */
-static void chap_answer(SST *s, uint8_t reply[24], const uint8_t mine[16], const uint8_t theirs[16])
-{
-    static const char magic1[] = "Magic server to client signing constant";
-    static const char magic2[] = "Pad to make it do more than one iteration";
-    static const char key1[] = "This is the MPPE Master Key";
-    static const char key2[] = "On the client side, this is the send key; on the server side, it is the receive key.";
-    static const char key3[] = "On the client side, this is the receive key; on the server side, it is the send key.";
-    uint8_t buf[640], digest[20], challenge[20], hashhash[16], master[20], padded[21] = { 0 };
-    const char *user = without_domain(s->user);
-    size_t n = strlen(user);
-    int i;
-
-    memcpy(buf, mine, 16);
-    memcpy(buf + 16, theirs, 16);
-    memcpy(buf + 32, user, n);
-    sst_sha1(challenge, buf, 32 + n);
-    memcpy(padded, s->password_hash, 16);
-    for (i = 0; i < 3; i++)
-        des7(reply + 8 * i, padded + 7 * i, challenge);
-
-    sst_md4(hashhash, s->password_hash, 16);
-    memcpy(buf, hashhash, 16);
-    memcpy(buf + 16, reply, 24);
-    memcpy(buf + 40, magic1, 39);
-    sst_sha1(digest, buf, 79);
-    memcpy(buf, digest, 20);
-    memcpy(buf + 20, challenge, 8);
-    memcpy(buf + 28, magic2, 41);
-    sst_sha1(s->expect, buf, 69);
-
-    memcpy(buf, hashhash, 16);
-    memcpy(buf + 16, reply, 24);
-    memcpy(buf + 40, key1, 27);
-    sst_sha1(master, buf, 67);
-    for (i = 0; i < 2; i++)     /* first the one for sending, then the one for receiving */
-    {
-        memcpy(buf, master, 16);
-        memset(buf + 16, 0, 40);
-        memcpy(buf + 56, i ? key3 : key2, 84);
-        memset(buf + 140, 0xF2, 40);
-        sst_sha1(digest, buf, 180);
-        memcpy(s->keys + 16 * i, digest, 16);
-    }
-    sst_wipe(buf, sizeof(buf));
-    sst_wipe(padded, sizeof(padded));
-    sst_wipe(hashhash, sizeof(hashhash));
-    sst_wipe(master, sizeof(master));
-    sst_wipe(digest, sizeof(digest));
-}
-
 /* SENDING ********************************************************************/
 
 static void control(SST *s, unsigned type, unsigned attribute, const void *value, size_t size)
@@ -241,11 +163,11 @@ static void send_binding(SST *s)
     buf[29] = 32;
     buf[30] = 0;
     buf[31] = 1;
-    sst_hmac256(key, s->keys, 32, buf, 32);
+    sst_hmac256(key, s->chap.keys, 32, buf, 32);
     sst_hmac256(buf, key, 32, m, sizeof(m));
     memcpy(m + 80, buf, 32);
     s->send(s->arg, m, sizeof(m));
-    sst_wipe(key, sizeof(key));
+    ms_wipe(key, sizeof(key));
 }
 
 /* PPP ************************************************************************/
@@ -351,7 +273,7 @@ static void lcp(SST *s, const uint8_t *m, size_t size)
                     s->magic = 0;
                 }
                 else if (m[i] == 5)
-                    sst_random(&s->magic, 4);
+                    ms_random(&s->magic, 4);
             }
             if (++s->tries > MAX_TRIES)
                 down(s, SST_NONSENSE);
@@ -386,27 +308,18 @@ static void lcp(SST *s, const uint8_t *m, size_t size)
     }
 }
 
-static int same(const uint8_t *a, const uint8_t *b, size_t n)
-{
-    uint8_t d = 0;
-
-    while (n--)
-        d |= *a++ ^ *b++;
-    return !d;
-}
-
 static void chap(SST *s, const uint8_t *m, size_t size)
 {
     uint8_t r[53 + sizeof(s->user)];
-    size_t i, n;
-    int error = 0;
+    size_t n;
 
     if (m[0] == 1 && size >= 21 && m[4] == 16)
     {
         memset(r, 0, 54);
         r[0] = 49;
-        sst_random(r + 1, 16);
-        chap_answer(s, r + 25, r + 1, m + 5);
+        ms_random(r + 1, 16);
+        mschap_answer(&s->chap, s->user, s->password_hash, r + 1, m + 5);
+        memcpy(r + 25, s->chap.reply, 24);
         n = strlen(s->user);
         memcpy(r + 50, s->user, n);
         ppp_code(s, PPP_CHAP, 2, m[1], r, 50 + n);
@@ -415,21 +328,7 @@ static void chap(SST *s, const uint8_t *m, size_t size)
     else if (m[0] == 3)
     {
         /* S=, then 40 digits. The real server knows the password and can say this, a false one can't */
-        uint8_t got[20] = { 0 };
-
-        if (size < 46 || m[4] != 'S' || m[5] != '=')
-        {
-            down(s, SST_FALSE_SERVER);
-            return;
-        }
-        for (i = 0; i < 40; i++)
-        {
-            uint8_t c = m[6 + i], v;
-
-            v = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : 0;
-            got[i / 2] = (uint8_t)(got[i / 2] << 4 | v);
-        }
-        if (!same(got, s->expect, 20))
+        if (!mschap_real(&s->chap, m + 4, size - 4))
         {
             down(s, SST_FALSE_SERVER);
             return;
@@ -444,16 +343,7 @@ static void chap(SST *s, const uint8_t *m, size_t size)
     }
     else if (m[0] == 4)
     {
-        /* E=691 R=1 C=... */
-        for (i = 4; i + 2 < size; i++)
-        {
-            if (m[i] != 'E' || m[i + 1] != '=')
-                continue;
-            for (i += 2; i < size && m[i] >= '0' && m[i] <= '9' && error < 10000; i++)
-                error = error * 10 + m[i] - '0';
-            break;
-        }
-        down(s, error >= 600 && error < 900 ? error : 691);
+        down(s, mschap_error(m + 4, size - 4));
     }
 }
 
@@ -619,8 +509,8 @@ void sst_begin(SST *s)
     char text[700];
     uint8_t id[16];
 
-    sst_random(id, sizeof(id));
-    sst_random(&s->magic, sizeof(s->magic));
+    ms_random(id, sizeof(id));
+    ms_random(&s->magic, sizeof(s->magic));
     s->mru = SST_MTU;
     s->state = SST_HTTP;
     s->asked = s->began = s->heard = s->now(s->arg);
@@ -750,6 +640,6 @@ void sst_end(SST *s)
         control(s, CALL_DISCONNECT, 2, no_error, 8);
     }
     s->state = SST_DOWN;
-    sst_wipe(s->keys, sizeof(s->keys));
-    sst_wipe(s->password_hash, sizeof(s->password_hash));
+    ms_wipe(&s->chap, sizeof(s->chap));
+    ms_wipe(s->password_hash, sizeof(s->password_hash));
 }

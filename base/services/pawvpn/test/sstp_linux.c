@@ -1,5 +1,5 @@
 /* Test on Linux: signs in to an SSTP server and pings an address through it.
-   linux HOST PORT USER PASSWORD PINGADDRESS */
+   gcc sstp_linux.c ../sstp.c ../mschap.c -lssl -lcrypto; sstp_linux HOST PORT USER PASSWORD PINGADDRESS */
 #define OPENSSL_SUPPRESS_DEPRECATED
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -16,12 +16,12 @@
 #include <openssl/rand.h>
 #include "../sstp.h"
 static SSL *ssl; static int replies, bytes;
-void sst_md4(uint8_t o[16], const void *d, size_t n) { MD4(d, n, o); }
-void sst_sha1(uint8_t o[20], const void *d, size_t n) { SHA1(d, n, o); }
-void sst_des(uint8_t o[8], const uint8_t k[8], const uint8_t i[8]) { DES_key_schedule s; DES_set_key_unchecked((const_DES_cblock *)k, &s); DES_ecb_encrypt((const_DES_cblock *)i, (DES_cblock *)o, &s, DES_ENCRYPT); }
+void ms_md4(uint8_t o[16], const void *d, size_t n) { MD4(d, n, o); }
+void ms_sha1(uint8_t o[20], const void *d, size_t n) { SHA1(d, n, o); }
+void ms_des(uint8_t o[8], const uint8_t k[8], const uint8_t i[8]) { DES_key_schedule s; DES_set_key_unchecked((const_DES_cblock *)k, &s); DES_ecb_encrypt((const_DES_cblock *)i, (DES_cblock *)o, &s, DES_ENCRYPT); }
 void sst_hmac256(uint8_t o[32], const void *k, size_t kn, const void *d, size_t n) { HMAC(EVP_sha256(), k, kn, d, n, o, NULL); }
-void sst_random(void *o, size_t n) { RAND_bytes(o, n); }
-void sst_wipe(void *d, size_t n) { OPENSSL_cleanse(d, n); }
+void ms_random(void *o, size_t n) { RAND_bytes(o, n); }
+void ms_wipe(void *d, size_t n) { OPENSSL_cleanse(d, n); }
 static void snd(void *a, const void *d, size_t n) { SSL_write(ssl, d, n); }
 static uint64_t now(void *a) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000ull + t.tv_nsec / 1000000; }
 static void got(void *a, const void *p, size_t n) { const uint8_t *b = p; bytes += n; if (b[9] == 1 && b[(b[0] & 15) * 4] == 0) replies++; }
@@ -34,7 +34,7 @@ int main(int c, char **v)
     ssl = SSL_new(ctx); SSL_set_fd(ssl, fd); if (SSL_connect(ssl) != 1) { puts("tls"); return 1; }
     X509_digest(SSL_get_peer_certificate(ssl), EVP_sha256(), s.cert_hash, &len);
     s.host = v[1]; strcpy(s.user, v[3]); for (char *p = v[4]; *p; p++) w[n++] = *p, w[n++] = 0;
-    sst_password_hash(s.password_hash, w, n); s.send = snd; s.now = now; s.deliver = got;
+    mschap_hash(s.password_hash, w, n); s.send = snd; s.now = now; s.deliver = got;
     sst_begin(&s);
     uint64_t next = 0, end = now(0) + 40000;
     while (s.state != SST_DOWN && now(0) < end && replies < 5)
