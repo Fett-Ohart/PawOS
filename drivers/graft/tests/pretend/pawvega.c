@@ -381,6 +381,7 @@ static uint32_t reg_read(PawVega *c, uint32_t a)
     if (a >= REGS) return 0;
     if (screen_read(c, a, &v)) return v;
     switch (a) {
+    case 0x16600: return (47 * 8) << 21; /* THM_TCON_CUR_TMP: 47 degrees */
     case R_PCIE_DATA2: { gpointer v; if (g_hash_table_lookup_extended(c->smn, GUINT_TO_POINTER(c->r[R_PCIE_INDEX2]), NULL, &v)) return GPOINTER_TO_UINT(v); return 0; }
     case 1: { uint64_t p = ((uint64_t)c->r[6] << 31) | (c->r[0] & 0x7fffffff); if (c->r[0] & 0x80000000 && p < (uint64_t)c->vram_mb * MiB) return ldl_le_p((uint8_t *)memory_region_get_ram_ptr(&c->vram) + p); return p / 4 > 1 && p / 4 < REGS ? c->r[p / 4] : 0; }
     case R_GPU_HDP_FLUSH_DONE: return c->r[R_GPU_HDP_FLUSH_REQ];

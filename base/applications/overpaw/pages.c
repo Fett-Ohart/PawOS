@@ -340,7 +340,7 @@ static void home(void)
         nothing_to_see(c);
         picture_note(c);
         big_row(c, row, 4);
-        if (card_tunable(c, &why))
+        if (card_tunable(c, &why) && c->engine.limits.power.ok)
         {
             SETTINGS quiet = {0}, stock = {0}, full = {0};
             const LIMITS *l = &c->engine.limits;
@@ -653,19 +653,22 @@ static void slot_and_memory(CARD *c)
         "The card switches most of itself off between two pictures (GFXOFF). Some PCs crash when it wakes up. Off costs a few watts while nothing happens." :
         "Called GFXOFF. This card's driver doesn't let programs switch it.", TRUE);
 
-    draw_text(Ui.c, Ui.left, Ui.y + 8, 14 | BOLD, Skin.text, LEFT, 0, "PCI Express speed");
-    Ui.enabled = was && l->link > 3;
-    got = ui_choice(Ui.left + 170, Ui.y, links, 2, Draft.link == 3);
-    if (got >= 0)
-        Draft.link = got ? 3 : 0;
-    Ui.enabled = was;
-    if (card_text(&c->files, "paw_pcie_gen", t, sizeof(t)) && sscanf(t, "%d %d %d", &now, &most, &held) == 3)
-        draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 8, 14 | BOLD, Skin.accent, RIGHT, 0, f("now Gen %d", now));
-    Ui.y += 40;
-    Ui.y += 14 + draw_words(Ui.c, Ui.left + 170, Ui.y, Ui.width - 170, 13, Skin.dim,
-        f("How fast the slot and the card talk. Games hardly notice Gen 3.%s The surest place is the PC's BIOS, because it counts from the first second: press Del or F2 right after switching on%s.",
-          l->link > 3 ? "" : l->link == 3 ? " This one doesn't go faster than Gen 3 anyway." : " This card's driver doesn't let programs set it.",
-          msi ? ", then look for \"PCI_E1 Gen Switch\"" : " and look for the speed of the first PCI Express slot"), TRUE);
+    if (!c->inside) /* graphics in the processor has no slot */
+    {
+        draw_text(Ui.c, Ui.left, Ui.y + 8, 14 | BOLD, Skin.text, LEFT, 0, "PCI Express speed");
+        Ui.enabled = was && l->link > 3;
+        got = ui_choice(Ui.left + 170, Ui.y, links, 2, Draft.link == 3);
+        if (got >= 0)
+            Draft.link = got ? 3 : 0;
+        Ui.enabled = was;
+        if (card_text(&c->files, "paw_pcie_gen", t, sizeof(t)) && sscanf(t, "%d %d %d", &now, &most, &held) == 3)
+            draw_text(Ui.c, Ui.left + Ui.width, Ui.y + 8, 14 | BOLD, Skin.accent, RIGHT, 0, f("now Gen %d", now));
+        Ui.y += 40;
+        Ui.y += 14 + draw_words(Ui.c, Ui.left + 170, Ui.y, Ui.width - 170, 13, Skin.dim,
+            f("How fast the slot and the card talk. Games hardly notice Gen 3.%s The surest place is the PC's BIOS, because it counts from the first second: press Del or F2 right after switching on%s.",
+              l->link > 3 ? "" : l->link == 3 ? " This one doesn't go faster than Gen 3 anyway." : " This card's driver doesn't let programs set it.",
+              msi ? ", then look for \"PCI_E1 Gen Switch\"" : " and look for the speed of the first PCI Express slot"), TRUE);
+    }
 
     draw_text(Ui.c, Ui.left, Ui.y, 14 | BOLD, Skin.text, LEFT, 0, "The PC's memory");
     draw_text(Ui.c, Ui.left + 170, Ui.y, 14 | BOLD, Skin.accent, LEFT, 0, speed > 0 ? f("%d MT/s", speed) : "Its speed isn't known");

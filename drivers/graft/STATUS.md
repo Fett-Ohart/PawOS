@@ -412,6 +412,7 @@ interrupts, a video BIOS from ACPI (`make-vfct.py`). It says yes to much that a 
 | One in seven interrupts lost | the driver notices by itself, all jobs right |
 | Told it is a real PC (`-cpu max,-hypervisor`) | works with the memory laid out as in a laptop. NT refuses the 2 GB window, the driver manages without |
 | Video part on | the pretend chip has none: the driver gives up cleanly, PawOS lives on |
+| The card's own files (`tests/cardfiles.c`), through `\\.\PawCard0\files` | `gpu_busy_percent`, `pp_dpm_sclk`, `hwmon/temp1_input`, `hwmon/freq1_input`, `vendor` answer, and Overpaw shows them: graphs, clock slider, name |
 | Every touch written down (`graft.steps=1`) | about 1,800 lines, each on the disk before the touch happens. `tools/steps.py` names registers and functions |
 
 Not tested: a real chip, a picture on the screen, sleep, the restart timer of AMD mainboards (`sp5100_tco`).
