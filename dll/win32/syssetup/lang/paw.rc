@@ -9,7 +9,9 @@ BEGIN
     PUSHBUTTON "Where they're &from", IDC_EXTRAS_ABOUT, 216, 4, 80, 14
     LTEXT "Videos from phones: OpenH264 Video Codec provided by Cisco Systems, Inc.", IDC_STATIC, 33, 22, 263, 10
     LTEXT "Web videos (AV1): dav1d by VideoLAN, from the MSYS2 project", IDC_STATIC, 33, 33, 263, 10
-    LTEXT "PawOS downloads them after the first start, as soon as it is online. You don't have to wait for it. You can change your mind any time: Control Panel, Optional Extras.", IDC_STATIC, 21, 62, 275, 27
+    LTEXT "iPhone photos (HEIC) and new web pictures (AVIF): libde265 and dav1d, from MSYS2", IDC_STATIC, 33, 44, 280, 10
+    LTEXT "Wi-Fi: the files that this PC's chip needs, from the Linux firmware project", IDC_STATIC, 33, 55, 263, 10
+    LTEXT "PawOS downloads them after the first start, as soon as it is online. You don't have to wait for it. You can change your mind any time: Control Panel, Optional Extras.", IDC_STATIC, 21, 72, 275, 27
     LTEXT "This PC has Wi-Fi. Join your network now, and PawOS is online from the first start.", IDC_EXTRAS_WIFITEXT, 21, 104, 185, 18, NOT WS_VISIBLE
     PUSHBUTTON "Connect to &Wi-Fi", IDC_EXTRAS_WIFI, 216, 105, 80, 14, NOT WS_VISIBLE
 END

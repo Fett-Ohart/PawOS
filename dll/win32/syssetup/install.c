@@ -1274,6 +1274,30 @@ PreprocessUnattend(
         ProcessDetachedProgram(szPath);
 }
 
+/*
+ * Wi-Fi chips read their files when their driver starts, so what a stick has for them (the folder "PawOS Extras")
+ * must be there before the devices are installed. Without such a stick this ends at once.
+ */
+static VOID
+TakeWifiFilesFromStick(VOID)
+{
+    WCHAR Path[MAX_PATH], Command[] = L"pawextra.exe /stick";
+    STARTUPINFOW Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Process;
+
+    if (!GetSystemDirectoryW(Path, _countof(Path)) ||
+        FAILED(StringCchCatW(Path, _countof(Path), L"\\pawextra.exe")) ||
+        !CreateProcessW(Path, Command, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Process))
+    {
+        DPRINT1("Couldn't look for Wi-Fi files (error %lu)\n", GetLastError());
+        return;
+    }
+    /* A slow or broken stick must not hold up Setup */
+    WaitForSingleObject(Process.hProcess, 120000);
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+}
+
 static BOOL
 CommonInstall(IN BOOL WaitForPnp)
 {
@@ -2157,6 +2181,7 @@ InstallReactOS(VOID)
     CloseHandle(CreateThread(NULL, 0, HotkeyThread, NULL, 0, &dwHotkeyThreadId));
 
     PreprocessUnattend(TRUE);
+    TakeWifiFilesFromStick();
     if (!CommonInstall(TRUE))
         goto Quit;
 

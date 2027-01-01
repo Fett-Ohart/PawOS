@@ -22,7 +22,7 @@
 #include <asm/cpuid/api.h>
 #include <graft/host.h>
 
-/* ---- Firmware: files in system32\drivers\firmware. We ship none. ---- */
+/* ---- Firmware: files in system32\drivers\firmware. We ship only the list of countries and channels. ---- */
 
 static char fw_path[100]; /* Linux's own option: firmware_class.path=D:/firmware looks there first. Without a drive's letter it counts from PawOS's folder */
 #undef MODULE_PARAM_PREFIX
