@@ -79,7 +79,16 @@ CmpDoFlushNextHive(_In_  BOOLEAN ForceFlush,
                 /* Do the sync */
                 DPRINT("Flushing: %wZ\n", &CmHive->FileFullPath);
                 DPRINT("Handle: %p\n", CmHive->FileHandles[HFILE_TYPE_PRIMARY]);
+                /*
+                 * Keys are created with the registry lock only shared, like
+                 * ours may be. Without the flusher lock a key that is created
+                 * while we write loses its dirty bits when HvSyncHive clears
+                 * them all: the new list of subkeys arrives on the disk, the
+                 * parent's count doesn't, and the next start refuses the hive.
+                 */
+                CmpLockHiveFlusherExclusive(CmHive);
                 Status = HvSyncHive(&CmHive->Hive);
+                CmpUnlockHiveFlusher(CmHive);
                 if (!NT_SUCCESS(Status))
                 {
                     /* Let them know we failed */
