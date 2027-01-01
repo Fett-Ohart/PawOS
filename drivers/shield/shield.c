@@ -32,6 +32,7 @@ typedef struct {
 extern ULONG NTSYSAPI InitSafeBootMode;
 NTSTATUS NTAPI ZwFlushBuffersFile(HANDLE,PIO_STATUS_BLOCK);
 NTSTATUS NTAPI ZwFsControlFile(HANDLE,HANDLE,PIO_APC_ROUTINE,PVOID,PIO_STATUS_BLOCK,ULONG,PVOID,ULONG,PVOID,ULONG);
+#define FSCTL_BTRFS_GET_DEFAULT_SUBVOL CTL_CODE(FILE_DEVICE_UNKNOWN,0x84c,METHOD_BUFFERED,FILE_ANY_ACCESS)
 #define FSCTL_BTRFS_SET_SHIELD CTL_CODE(FILE_DEVICE_UNKNOWN,0x8a8,METHOD_BUFFERED,FILE_ANY_ACCESS)  /* drivers/filesystems/btrfs/btrfsioctl.h */
 int __cdecl _snprintf(char*,size_t,const char*,...);
 u64 AskAmd(u64,u64,u64); u64 AskIntel(u64,u64,u64);
@@ -286,6 +287,17 @@ static void note(ULONG ready)
     DbgPrint("[SHIELD] note for the loader: %lu, %08lx\n",ready,st);
 }
 
+/* Is this the one try that a fresh update gets? Then it runs from another tree than the default one. */
+static int trial(void)
+{
+    UNICODE_STRING n; OBJECT_ATTRIBUTES o; IO_STATUS_BLOCK io; HANDLE h; NTSTATUS st; u64 tree[2]={0,0};      /* the one in use, the default */
+    RtlInitUnicodeString(&n,L"\\SystemRoot"); InitializeObjectAttributes(&o,&n,OBJ_CASE_INSENSITIVE|OBJ_KERNEL_HANDLE,0,0);
+    st=ZwCreateFile(&h,FILE_READ_ATTRIBUTES|SYNCHRONIZE,&o,&io,0,0,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,FILE_OPEN,FILE_SYNCHRONOUS_IO_NONALERT|FILE_DIRECTORY_FILE,0,0);
+    if(!NT_SUCCESS(st)) return 0;
+    st=ZwFsControlFile(h,0,0,0,&io,FSCTL_BTRFS_GET_DEFAULT_SUBVOL,0,0,tree,sizeof(tree)); ZwClose(h);
+    return NT_SUCCESS(st)&&tree[0]!=tree[1];
+}
+
 /* A processor that gets stuck on its way in would leave a black screen. Another one watches, and starts the PC again. */
 static volatile LONG Step,Watching,Enough;
 static void watch(void*x)
@@ -439,7 +451,8 @@ static VOID NTAPI later(PDRIVER_OBJECT d,PVOID x,ULONG count)
     HANDLE h; PDEVICE_OBJECT dev; u32 k; int failed=started_with(L"SHIELDFAILED",12); (void)count;
     mark(0);
     if(!Early&&!x){
-        if(failed||Mark.Trying){ Mark.Trying=0; if(Mark.Failed<255)Mark.Failed++; mark(1); tell(SHIELD_LAST_FAILED,"left out: the last start with it didn't end well (%I64u)",Mark.Failed,0); }
+        if(trial()){ Mark.Trying=Mark.Failed=0; mark(1); tell(SHIELD_SETUP,"left out: this start decides about the update, it comes up at the next one",0,0); }   /* else trouble with the Shield alone would take the whole update back */
+        else if(failed||Mark.Trying){ Mark.Trying=0; if(Mark.Failed<255)Mark.Failed++; mark(1); tell(SHIELD_LAST_FAILED,"left out: the last start with it didn't end well (%I64u)",Mark.Failed,0); }
         else if(Mark.Failed>=2) tell(SHIELD_FAILED_TWICE,"left out: it failed twice. Delete System32\\config\\shield.dat to try again",0,0);
         else { Mark.Trying=1; mark(1); go(); seal_asked(); if(!Up){Mark.Trying=0; mark(1);} }
     }

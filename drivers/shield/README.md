@@ -12,7 +12,7 @@ What it does when PawOS starts:
 **When it stays down, PawOS starts as if it weren't there:** the processor can't do it, it's switched off in the BIOS, something
 else already uses it (PawOS inside some virtual PCs), Safe Mode, "Start without the Shield" in the F8 menu (`/NOSHIELD`),
 `Enabled` = 0 under `Services\PawShield\Parameters`, or the last start with it didn't get through its first 90 seconds.
-It also stays down during Setup and on discs and sticks PawOS runs from: a failure can't be written down there, so it would come back at every start. For tests, `/TRYSHIELD` among the start options brings it up there anyway. After two such failures it stays down until `System32\config\shield.dat` is deleted. How it went: `Report`, `Reason` and `Up` in `Services\PawShield\Now` (made anew at each start).
+It also stays down during Setup and on discs and sticks PawOS runs from: a failure can't be written down there, so it would come back at every start. Likewise during the one try that a fresh update gets: trouble with the Shield alone would take the whole update back. For tests, `/TRYSHIELD` among the start options brings it up there anyway. After two such failures it stays down until `System32\config\shield.dat` is deleted. How it went: `Report`, `Reason` and `Up` in `Services\PawShield\Now` (made anew at each start).
 
 **When it starts.** After a start that went well (90 seconds, or switched off properly) the Shield leaves a note on the Btrfs drive
 (`sdk/include/reactos/shieldnote.h`, in the part Btrfs keeps free, next to the note of an update). FreeLoader takes the note back
