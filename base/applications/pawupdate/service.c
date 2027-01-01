@@ -10,6 +10,8 @@
 
 #include "pawupdate.h"
 #include <tlhelp32.h>
+#include <cfgmgr32.h>
+#include <regstr.h>
 #include <sddl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -810,6 +812,68 @@ static void ThrowOut(void)
     FindClose(find);
 }
 
+/* One device that has no driver. PawOS looks once, and after that it leaves such a device alone for good. */
+static BOOL TryDevice(HKEY enumKey, LPWSTR id, BOOL (WINAPI *install)(HWND, HINSTANCE, LPCWSTR, INT))
+{
+    DWORD flags = 0, size = sizeof(flags), type, left;
+    BOOL good = FALSE;
+    DEVINST device;
+    HKEY key;
+
+    if (RegOpenKeyExW(enumKey, id, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &key))
+        return FALSE;
+    if (RegQueryValueExW(key, L"Service", NULL, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND &&
+        !RegQueryValueExW(key, L"ConfigFlags", NULL, &type, (BYTE *)&flags, &size) && type == REG_DWORD &&
+        (flags & CONFIGFLAG_FAILEDINSTALL) && !(flags & CONFIGFLAG_DISABLED) &&
+        CM_Locate_DevNodeW(&device, id, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS)
+    {
+        left = flags & ~CONFIGFLAG_FAILEDINSTALL;
+        RegSetValueExW(key, L"ConfigFlags", 0, REG_DWORD, (BYTE *)&left, sizeof(left));
+        install(NULL, NULL, id, SW_HIDE);
+        good = !RegQueryValueExW(key, L"Service", NULL, NULL, NULL, NULL);
+        /* Still nothing: as before, or the next start would ask the user for a driver */
+        if (!good)
+            RegSetValueExW(key, L"ConfigFlags", 0, REG_DWORD, (BYTE *)&flags, sizeof(flags));
+    }
+    RegCloseKey(key);
+    return good;
+}
+
+/* An update can bring a driver for something that had none. Nothing else would try again. */
+static void TryDevices(void)
+{
+    WCHAR bus[128], device[256], instance[256], id[700];
+    HMODULE newdev = LoadLibraryW(L"newdev.dll");
+    BOOL (WINAPI *install)(HWND, HINSTANCE, LPCWSTR, INT) = newdev ? (void *)GetProcAddress(newdev, "DevInstallW") : NULL;
+    HKEY enumKey, busKey, deviceKey;
+    DWORD i, j, k, size;
+
+    if (install && !RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum", 0, KEY_READ, &enumKey))
+    {
+        for (i = 0; size = _countof(bus), !RegEnumKeyExW(enumKey, i, bus, &size, NULL, NULL, NULL, NULL); i++)
+        {
+            if (RegOpenKeyExW(enumKey, bus, 0, KEY_READ, &busKey))
+                continue;
+            for (j = 0; size = _countof(device), !RegEnumKeyExW(busKey, j, device, &size, NULL, NULL, NULL, NULL); j++)
+            {
+                if (RegOpenKeyExW(busKey, device, 0, KEY_READ, &deviceKey))
+                    continue;
+                for (k = 0; size = _countof(instance), !RegEnumKeyExW(deviceKey, k, instance, &size, NULL, NULL, NULL, NULL); k++)
+                {
+                    StringCchPrintfW(id, _countof(id), L"%s\\%s\\%s", bus, device, instance);
+                    if (TryDevice(enumKey, id, install))
+                        Log(L"%s\\%s has a driver now", bus, device);
+                }
+                RegCloseKey(deviceKey);
+            }
+            RegCloseKey(busKey);
+        }
+        RegCloseKey(enumKey);
+    }
+    if (newdev)
+        FreeLibrary(newdev);
+}
+
 static void Finish(void)
 {
     TREES trees;
@@ -827,6 +891,8 @@ static void Finish(void)
     WriteNumberValue(L"New", 0);
     ThrowOut();
     Log(L"A good start. PawOS " TEXT(PAWOS_VERSION_STR) L" stays.");
+    if (!s_Down)
+        TryDevices();
 }
 
 /* Is somebody logged on who should have the usual desktop? */
