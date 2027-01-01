@@ -324,6 +324,87 @@ SetupDiGetClassImageIndex(
     return ret;
 }
 
+/*
+ * The warning signs are drawn as large as the icons they lie on, and would hide them.
+ * Gives the sign at a little over half its size, in the lower right corner of an empty icon.
+ */
+static HICON
+LoadCornerIcon(
+    IN UINT Id,
+    IN INT cx,
+    IN INT cy)
+{
+    INT w = (cx * 9 + 8) / 16, h = (cy * 9 + 8) / 16, y;
+    HICON hSmall, hResult = NULL;
+    ICONINFO Info;
+    BITMAPINFO bmi;
+    DWORD *Bits, *Small;
+    HBITMAP hColor;
+    HDC hDC;
+
+    hSmall = LoadImage(hInstance, MAKEINTRESOURCE(Id), IMAGE_ICON, w, h, LR_DEFAULTCOLOR);
+    if (!hSmall)
+        return NULL;
+    if (!GetIconInfo(hSmall, &Info))
+    {
+        DestroyIcon(hSmall);
+        return NULL;
+    }
+
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    bmi.bmiHeader.biWidth = cx;
+    bmi.bmiHeader.biHeight = -cy;
+
+    hDC = GetDC(NULL);
+    Small = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, w * h * sizeof(DWORD));
+    hColor = CreateDIBSection(hDC, &bmi, DIB_RGB_COLORS, (void **)&Bits, NULL, 0);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    if (Small && hColor && Info.hbmColor &&
+        GetDIBits(hDC, Info.hbmColor, 0, h, Small, &bmi, DIB_RGB_COLORS) == h)
+    {
+        ICONINFO New = { TRUE, 0, 0, NULL, NULL };
+        BYTE *Mask = HeapAlloc(GetProcessHeap(), 0, ((cx + 15) / 16) * 2 * cy);
+
+        if (Mask)
+        {
+            FillMemory(Mask, ((cx + 15) / 16) * 2 * cy, 0xFF);
+            ZeroMemory(Bits, cx * cy * sizeof(DWORD));
+            for (y = 0; y < h; y++)
+            {
+                INT x, Row = cy - h + y;
+
+                CopyMemory(Bits + Row * cx + cx - w, Small + y * w, w * sizeof(DWORD));
+                for (x = 0; x < w; x++)
+                {
+                    INT Column = cx - w + x;
+                    if (Small[y * w + x] >> 24)
+                        Mask[Row * ((cx + 15) / 16) * 2 + Column / 8] &= ~(0x80 >> (Column % 8));
+                }
+            }
+            New.hbmColor = hColor;
+            New.hbmMask = CreateBitmap(cx, cy, 1, 1, Mask);
+            hResult = CreateIconIndirect(&New);
+            DeleteObject(New.hbmMask);
+            HeapFree(GetProcessHeap(), 0, Mask);
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, Small);
+    if (hColor)
+        DeleteObject(hColor);
+    if (Info.hbmColor)
+        DeleteObject(Info.hbmColor);
+    DeleteObject(Info.hbmMask);
+    ReleaseDC(NULL, hDC);
+    DestroyIcon(hSmall);
+    return hResult;
+}
+
 /***********************************************************************
  *		SetupDiGetClassImageList(SETUPAPI.@)
  */
@@ -602,7 +683,7 @@ SetupDiGetClassImageListExW(
         /* Finally, add the overlay icons to the image list */
         for (i = 0; i <= 2; i++)
         {
-            hIcon = LoadImage(hInstance, MAKEINTRESOURCE(500 + i), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+            hIcon = LoadCornerIcon(500 + i, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
             if (hIcon)
             {
                 idx = ImageList_AddIcon(ClassImageListData->ImageList, hIcon);
