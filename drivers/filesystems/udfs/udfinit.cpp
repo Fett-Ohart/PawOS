@@ -513,10 +513,7 @@ UDFInitializeFunctionPointers(
 #endif //UDF_READ_ONLY_BUILD
 #endif //UDF_ENABLE_SECURITY
 
-//    if(MajorVersion >= 0x05) {
-        // w2k and higher
-//        DriverObject->MajorFunction[IRP_MJ_PNP]           = UDFPnp;
-//    }
+    DriverObject->MajorFunction[IRP_MJ_PNP]                 = UDFPnp;
 
     // Now, it is time to initialize the fast-io stuff ...
     PtrFastIoDispatch = DriverObject->FastIoDispatch = &(UDFGlobalData.UDFFastIoDispatch);

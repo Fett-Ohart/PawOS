@@ -339,6 +339,22 @@ UDFCommonClose(
         // try to clean up as long chain as it is possible
         UDFCleanUpFcbChain(Vcb, fi, i, TRUE);
 
+        // The drive went away while this file was open, and it was the last one:
+        // now the volume can go too. (Not from a posted request, UDFReleaseVCB waits for those.)
+        if(Irp && AcquiredVcb &&
+           !(Vcb->VCBFlags & UDF_VCB_FLAGS_VOLUME_MOUNTED) && Vcb->ForgetVolume &&
+           (Vcb->VCBOpenCount <= UDF_RESIDUAL_REFERENCE)) {
+
+            UDFInterlockedIncrement((PLONG)&(Vcb->VCBOpenCount));
+            UDFReleaseResource(&(Vcb->VCBResource));
+            AcquiredVcb = FALSE;
+            UDFAcquireResourceExclusive(&(UDFGlobalData.GlobalDataResource), TRUE);
+            AcquiredGD = TRUE;
+            UDFAcquireResourceExclusive(&(Vcb->VCBResource), TRUE);
+            UDFInterlockedDecrement((PLONG)&(Vcb->VCBOpenCount));
+            AcquiredVcb = UDFCheckForDismount(PtrIrpContext, Vcb, TRUE);
+        }
+
 try_exit: NOTHING;
 
     } _SEH2_FINALLY {
