@@ -136,6 +136,12 @@ static void bell(PawGpu *g)
     if (sec2->running && (ldl_le_p(g->regs + sec2->at + 8) & 0x50)) {
         up |= 1 << 15;
     }
+    if (screen_says(g)) {
+        up |= 1 << 26;
+    }
+    if (g->screen && (ldl_le_p(g->regs + 0xdc00) & ldl_le_p(g->regs + 0xdc08))) { /* a monitor came or went */
+        up |= 1 << 21;
+    }
     g->lines_up = up;
     if (up & g->allowed) {
         msi_notify(&g->pci, 0);

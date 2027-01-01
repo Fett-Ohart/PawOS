@@ -35,3 +35,4 @@ void graft_picture_unmap(struct drm_client_buffer *b, struct iosys_map *map)
 }
 /* The card reads lines that start every 256 bytes */
 u32 graft_picture_pitch(u32 width) { return ALIGN(width, 64) * 4; }
+struct drm_device *graft_drm_of(void *kept) { return ((struct nouveau_drm *)kept)->dev; }

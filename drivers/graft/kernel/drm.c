@@ -31,6 +31,9 @@ __weak int graft_picture_hold(struct drm_client_buffer *b, struct iosys_map *map
 __weak void graft_picture_unmap(struct drm_client_buffer *b, struct iosys_map *map) { drm_client_buffer_vunmap(b); }
 /* Bytes from one line to the next */
 __weak u32 graft_picture_pitch(u32 width) { return width * 4; }
+/* What a driver keeps with its card (drvdata): Linux's own record of it, unless the driver has one around that */
+struct drm_device *graft_drm_of(void *kept);
+__weak struct drm_device *graft_drm_of(void *kept) { return kept; }
 
 /* One monitor as NT sees it: a \Device\VideoN of its own, with its own sizes and its own picture */
 struct screen {
@@ -300,7 +303,7 @@ static struct card *look(struct pci_dev *pci) /* has a running card a screen? */
 
 	if (!c) return NULL;
 	c->pci = pci;
-	c->drm = pci_get_drvdata(c->pci);
+	c->drm = graft_drm_of(pci_get_drvdata(c->pci));
 	mutex_init(&c->lock);
 	err = drm_client_init(c->drm, &c->client, "pawos", &client_funcs);
 	if (err) { printk("graft: drm_client_init says %d\n", err); kfree(c); return NULL; }

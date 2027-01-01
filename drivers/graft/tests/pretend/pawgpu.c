@@ -4,9 +4,10 @@
  * Without work=on it isn't an imitation of a card: it has the right number on the door, a clock, memory, and registers that remember what was
  * written. Nothing in it computes or draws. Whatever Nouveau waits for beyond that never comes, and that is a test too.
  *
- *   -device pawgpu[,chip=0x167000a1][,id=0x1f91][,rom=FILE][,dies=N][,work=on][,trace=FILE]
+ *   -device pawgpu[,chip=0x167000a1][,id=0x1f91][,rom=FILE][,dies=N][,work=on[,screen=on]][,trace=FILE]
  *
  * work: it also takes orders, see pawgpu_work.h. Start Nouveau with NvGspRm=0 and NVIDIA's firmware files (acr, gr, sec2) then.
+ * screen: and it has an HDMI socket with a monitor, see pawgpu_screen.h. Give it a BIOS that says so: rom.py OUT screen.
  * dies: after so many register accesses the card is gone, every read says all ones, as when a real one falls off its bus.
  */
 #include "qemu/osdep.h"
@@ -18,6 +19,10 @@
 #include "hw/pci/pci_device.h"
 #include "hw/pci/msi.h"
 #include "hw/qdev-properties.h"
+#include "hw/i2c/i2c.h"
+#include "hw/i2c/bitbang_i2c.h"
+#include "hw/display/i2c-ddc.h"
+#include "ui/console.h"
 #include "migration/vmstate.h"
 #include "qom/object.h"
 
@@ -51,13 +56,21 @@ struct PawGpu {
     char *rom, *trace;
     uint8_t bios[1 * MiB];
     uint8_t *regs, *vram;
-    bool work;
+    bool work, screen, pulled;
     Falcon falcon[5];
     Chan *chan[CHANNELS];
     QEMUTimer *again;
     uint32_t lines_up, allowed, fifo_says;
     uint64_t wpr[2], orders, sent, drawn;
     uint64_t count, lines;
+    QemuConsole *con;
+    I2CSlave *monitor;
+    QEMUTimer *frames;
+    bitbang_i2c_interface bits;
+    int wire, question;
+    uint32_t lists[80], got[80], asks, changed, head_says[7], place[8], pointer[4], layer[8][0x400 / 4], layer_changes;
+    bool answered;
+    int64_t frame_at;
     FILE *log;
 };
 
@@ -70,7 +83,9 @@ static uint8_t *place(PawGpu *g, hwaddr a)
     return g->regs + a;
 }
 
+static uint32_t screen_says(PawGpu *g);
 #include "pawgpu_work.h"
+#include "pawgpu_screen.h"
 
 static uint64_t pawgpu_read(void *o, hwaddr a, unsigned size)
 {
@@ -79,7 +94,7 @@ static uint64_t pawgpu_read(void *o, hwaddr a, unsigned size)
 
     if (g->dies && ++g->count > g->dies) {
         v = ~0ull >> (64 - size * 8);
-    } else if (g->work && work_read(g, a, &v)) {
+    } else if (screen_read(g, a, &v) || (g->work && work_read(g, a, &v))) {
         /* answered */
     } else if (a >= PROM && a + size <= PROM + sizeof(g->bios)) {
         v = ldn_le_p(g->bios + a - PROM, size);
@@ -124,9 +139,13 @@ static void pawgpu_write(void *o, hwaddr a, uint64_t v, unsigned size)
         v &= 0x7fffffff; /* "forget the old page tables", and at once it's done */
     }
     if (a != 4 && !(a >= PROM && a < PROM + sizeof(g->bios))) {
+        if (g->screen) {
+            screen_keep(g);
+        }
         stn_le_p(place(g, a), size, v);
         if (g->work) {
             work_write(g, a, v);
+            screen_write(g, a, v);
         }
     }
 }
@@ -154,6 +173,10 @@ static void pawgpu_realize(PCIDevice *pci, Error **errp)
         memory_region_init_io(&g->bar1, o, &bar1_ops, g, "pawgpu-bar1", 256 * MiB);
         memory_region_init_io(&g->bar3, o, &bar2_ops, g, "pawgpu-bar3", 32 * MiB);
         work_start(g);
+        if (g->screen) {
+            pci_config_set_class(pci->config, PCI_CLASS_DISPLAY_OTHER);
+            screen_start(g);
+        }
     } else {
         memory_region_init_ram(&g->bar1, o, "pawgpu-bar1", 256 * MiB, &error_fatal);
         memory_region_init_ram(&g->bar3, o, "pawgpu-bar3", 32 * MiB, &error_fatal);
@@ -186,6 +209,10 @@ static void pawgpu_exit(PCIDevice *pci)
     msi_uninit(pci);
     if (g->work) {
         timer_free(g->again);
+        if (g->screen) {
+            timer_free(g->frames);
+            graphic_console_close(g->con);
+        }
     }
     munmap(g->vram, VRAM);
     g_free(g->regs);
@@ -204,6 +231,7 @@ static Property pawgpu_properties[] = {
     DEFINE_PROP_UINT16("id", PawGpu, id, 0x1f91),
     DEFINE_PROP_UINT32("dies", PawGpu, dies, 0),
     DEFINE_PROP_BOOL("work", PawGpu, work, false),
+    DEFINE_PROP_BOOL("screen", PawGpu, screen, false),
     DEFINE_PROP_STRING("rom", PawGpu, rom),
     DEFINE_PROP_STRING("trace", PawGpu, trace),
     DEFINE_PROP_END_OF_LIST(),
@@ -222,6 +250,7 @@ static void pawgpu_class_init(ObjectClass *c, void *data)
     k->class_id = PCI_CLASS_DISPLAY_3D; /* no screen on it, like the second card in a laptop */
     d->vmsd = &pawgpu_state;
     device_class_set_props(d, pawgpu_properties);
+    object_class_property_add_bool(c, "cable", cable_get, cable_set);
     set_bit(DEVICE_CATEGORY_MISC, d->categories);
 }
 

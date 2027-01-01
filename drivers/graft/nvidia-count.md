@@ -18,11 +18,31 @@ Fett's choice: Linux's open driver (Nouveau) with Mesa's open Vulkan driver (NVK
 ## The pretend card
 
 QEMU has no NVIDIA card, so we made one: `tests/pretend/pawgpu.c`. It has the right number on the door, a clock, memory, and registers that
-remember what was written. It computes and draws nothing. To build it: put the file into QEMU's `hw/misc`, add
+remember what was written. With `work=on` it also takes orders: it walks the card's page tables, runs the lists of work, copies memory and reports back.
+With `work=on,screen=on` it has an HDMI socket with a full HD monitor, too. It can't draw in 3D. To build it: put `pawgpu.c`, `pawgpu_work.h` and `pawgpu_screen.h` into QEMU's `hw/misc`, add
 `system_ss.add(files('pawgpu.c'))` to the `meson.build` there (made with QEMU 8.2.2), and run
 `python3 tests/pretend/rom.py card.rom` for its BIOS, which is all ours. Then `-device pawgpu,rom=card.rom`.
+For the socket the BIOS must say so: `rom.py card.rom screen`, then `-device pawgpu,rom=card.rom,work=on,screen=on,id=nv`. `screendump FILE nv` shows that monitor,
+`qom-set /machine/peripheral/nv cable off` pulls its cable, `trace=FILE` writes down every register (lines with `S` are orders to the screen part, lines with `#` are remarks).
 
-What it showed on December 31, 2026:
+**It takes orders only the older way:** start Nouveau with `nouveau.config=NvGspRm=0` and have the `acr`, `gr`, `sec2` and `nvdec` firmware files in place. The way through NVIDIA's own
+firmware (GSP), which a real card normally takes, can't be tried on it.
+
+## What it showed with orders and a monitor (January 1, 2027, UTC)
+
+- The whole driver starts, all engines. `tests/nvidia.c` 139 of 139, with `copy`: the card's copy unit moves memory and says when it's done.
+- **3D libraries on top** (`modules/pawos3d-nvidia`): Vulkan, DirectX 11 and 32-bit DirectX 9 cubes run from start to end. Their windows stay black, this card can't draw.
+- **`lxnouveau` shows a picture** (`graft.picture=1`): it reads the monitor's letter, sets the clock, answers the card's three questions and switches it on.
+- **PawOS's whole desktop runs on `lxnouveauv`**, the same driver in the frame for NT's screens, with the picture in the card's own memory: 1920x1080 with one and four processors,
+  1680x1050 with two. Cubes in a window on that desktop too. Cable out and in again: the desktop comes back.
+- **All eleven screen sizes, twice over** (`tests/setmode.c 2`): right with one, two and four processors. The first tries ended in a blue screen (C2), and that was PawOS's core, not the driver:
+  opening a file on a FAT drive could take the end mark of a thread's stack back up (`ntoskrnl/mm/ARM3/procsup.c`, `ke/amd64/stubs.c`; `tests/deep.c` shows the difference).
+- Found on the way: Nouveau keeps a record of its own with the card, not Linux's. `kernel/drm.c` took it for Linux's and found no screen (-95). Now a family can say where Linux's is (`graft_drm_of`).
+- **Not tried:** a real card, DisplayPort and a laptop's built-in screen on this chip, two screens, a PC where this is the only card, sleep. The mouse pointer is drawn by NT.
+
+## What it showed before that, without orders
+
+December 31, 2026:
 
 - **A real bug of ours, for every NVIDIA card:** the translator didn't tell Linux which of a card's windows are 64 bits wide. Nouveau counts windows that way and
   gave up with -12. Fixed in `kernel/device.c`.
@@ -32,7 +52,6 @@ What it showed on December 31, 2026:
 - Card gone in the middle (`dies=N`, after 20 to 78,650 accesses, eight tries): never a hang, never a crash, everything put away. Nouveau grumbles "mm not clean" when it dies early.
   That is its own note about its own card memory.
 - The real firmware (570.144) loads, the 28.5 MB file included, and Nouveau reads its version. The next step needs signed code out of a real card's BIOS and stops with -22, cleanly.
-- **Not tried, because the pretend card can't:** sending work (`nvidia 0 copy` is ready for it), the graphics engine, interrupts, screens, anything after the firmware starts.
 
 Memory that seems left behind after programs were there (11 pieces of 1 KB per processor) is a reserve Linux keeps on purpose. Built with `GRAFT_LEAKS`,
 `kernel/mm.c` names who asked for every piece that wasn't given back.
@@ -44,7 +63,7 @@ Nouveau has settings of its own in `kernel/families/nvidia`. After changing one,
     python3 tools/new-linux.py settings LINUX
     python3 tools/new-linux.py try LINUX --with-nvidia
     python3 tools/new-linux.py join LINUX /some/where/nouveau.obj
-    cmake ... -DGRAFT_NVIDIA=/some/where/nouveau.obj    then    ninja lxnouveau
+    cmake ... -DGRAFT_NVIDIA=/some/where/nouveau.obj    then    ninja lxnouveau lxnouveauv
 
 Settings of the driver itself go into the registry value `Options`, as on Linux's command line: `nouveau.debug=debug`. With the name in front, because the graphics core has a
 `debug` too. `firmware_class.path=D:/firmware` looks for firmware there first. `tests/load.c` takes them as its fourth word.
@@ -83,8 +102,7 @@ So Mesa on Windows-style libdrm (the Witcher 3 thread's work) comes first, NVK a
 ## Next
 
 1. The careful first start (`tests/careful.c`) on a real card, when Fett says so. Firmware in place first, then `nvidia 0`, then `nvidia 0 copy`: the first work the card does by itself.
-2. Screen glue, only needed where the NVIDIA card runs the monitor.
-3. NVK.
+2. A desktop PC whose monitor hangs on the NVIDIA card: `lxnouveauv` as a service in the group Video with `framebuf` as its display driver, like Intel's. In that place `_ROM` can't be asked yet.
 
 ## Laptops, and the kit for a first start by hand (December 31, 2026)
 
