@@ -3,8 +3,12 @@
 Right-click the desktop, Properties, Desktop: the list has five moving scenes, and "Browse..." also takes videos. Off until
 somebody picks one. Nothing is downloaded, there is no sound, no account and nothing is noted about anybody.
 
-The same groundwork lets other people's wallpaper programs (Wallpaper Engine, Lively Wallpaper, VLC, mpv) draw behind the
+The same groundwork lets other people's wallpaper programs (Wallpaper Engine, Lively Wallpaper, mpv) draw behind the
 desktop icons the way they do on Windows.
+
+Tested in QEMU on 2027-01-01: our scenes, a VP9 video, mpv inside the wallpaper window, a small DirectX 11 program (DXVK,
+both old and flip swap chains), two screens, battery, a restarted desktop. Not tested: a real PC, an installed PawOS, Wallpaper
+Engine and Lively themselves. VLC's own wallpaper mode doesn't work: it waits for the video overlays of Windows XP's time.
 
 ## The parts
 
