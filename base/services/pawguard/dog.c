@@ -992,6 +992,7 @@ PgInitDog(VOID)
         LoadNotes();
         bLearn = PgReadValue(L"Learn", 0) != 0;
     }
-    if (PgReadValue(L"Dog", 1))
+    /* It watches nothing until somebody said yes: in Setup or in the window */
+    if (PgReadValue(L"Dog", 0))
         PgSetDog(TRUE);
 }

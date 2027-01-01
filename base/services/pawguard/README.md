@@ -222,7 +222,9 @@ lists/known-drivers.txt`. A line in wanted.txt beats the same one in here, so th
 It notices what a scanner can't: programs that act like trouble. It **never stops anything by itself**. It asks with a
 small card, and the user decides. The driver tells it about every program that starts; no program waits for that.
 
-It always watches for these (the "Guard dog" switch in the window turns it off):
+**It is off until somebody says yes** (Fett's rule), with the switch in the window. Until then it sees nothing at all.
+
+When it is on, it watches for these:
 
 | It barks when | "Stop it" does |
 | --- | --- |
