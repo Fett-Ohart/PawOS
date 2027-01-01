@@ -7943,8 +7943,8 @@ static UINT ACTION_PerformEndAction( MSIPACKAGE *package, const WCHAR *action, U
  * TOP level entry points
  *****************************************************/
 
-UINT MSI_InstallPackage( MSIPACKAGE *package, LPCWSTR szPackagePath,
-                         LPCWSTR szCommandLine )
+static UINT install_package( MSIPACKAGE *package, LPCWSTR szPackagePath,
+                             LPCWSTR szCommandLine )
 {
     WCHAR *reinstall = NULL, *productcode, *action;
     UINT rc;
@@ -8050,5 +8050,49 @@ UINT MSI_InstallPackage( MSIPACKAGE *package, LPCWSTR szPackagePath,
     if (rc == ERROR_SUCCESS && package->need_reboot_at_end)
         return ERROR_SUCCESS_REBOOT_REQUIRED;
 
+    return rc;
+}
+
+/* The last lines of a Windows Installer log. Setup programs of the makers start
+ * msiexec with a log file and then read in there how the installation ended. */
+static void log_result( MSIPACKAGE *package, UINT result )
+{
+    BOOL ok = result == ERROR_SUCCESS || result == ERROR_SUCCESS_REBOOT_REQUIRED ||
+              result == ERROR_SUCCESS_REBOOT_INITIATED;
+    BOOL removed;
+    WCHAR *name, *remove, line[1024];
+    char *text;
+    DWORD len, written;
+
+    if (package->log_file == INVALID_HANDLE_VALUE) return;
+
+    name = msi_dup_property( package->db, L"ProductName" );
+    remove = msi_dup_property( package->db, L"REMOVE" );
+    removed = remove && !wcsicmp( remove, L"ALL" );
+    _snwprintf( line, ARRAY_SIZE(line) - 1,
+                L"Product: %.400s -- %s %s\r\n"
+                L"MSI (s) (%02X:%02X): Windows Installer: %s success or error status: %u.\r\n"
+                L"MSI (s) (%02X:%02X): MainEngineThread is returning %u\r\n",
+                name ? name : L"", removed ? L"Removal" : L"Installation",
+                ok ? L"completed successfully." : L"failed.",
+                (UINT)(GetCurrentProcessId() & 0xff), (UINT)(GetCurrentThreadId() & 0xff),
+                removed ? L"Removal" : L"Installation", result,
+                (UINT)(GetCurrentProcessId() & 0xff), (UINT)(GetCurrentThreadId() & 0xff), result );
+    line[ARRAY_SIZE(line) - 1] = 0;
+    free( name );
+    free( remove );
+
+    len = WideCharToMultiByte( CP_ACP, 0, line, -1, NULL, 0, NULL, NULL );
+    if (!(text = malloc( len ))) return;
+    WideCharToMultiByte( CP_ACP, 0, line, -1, text, len, NULL, NULL );
+    WriteFile( package->log_file, text, len - 1, &written, NULL );
+    free( text );
+}
+
+UINT MSI_InstallPackage( MSIPACKAGE *package, LPCWSTR szPackagePath,
+                         LPCWSTR szCommandLine )
+{
+    UINT rc = install_package( package, szPackagePath, szCommandLine );
+    log_result( package, rc );
     return rc;
 }
