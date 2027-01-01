@@ -26,8 +26,6 @@
 /* INCLUDES *****************************************************************/
 
 #include "ntfs.h"
-#include <ntddstor.h>
-#include <ntdddisk.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -40,13 +38,11 @@ NtfsDeviceControl(PNTFS_IRP_CONTEXT IrpContext)
     PDEVICE_EXTENSION DeviceExt;
     PIRP Irp = IrpContext->Irp;
 
-    if (IrpContext->DeviceObject == NtfsGlobalData->DeviceObject)
-        return STATUS_INVALID_DEVICE_REQUEST;
-
     DeviceExt = IrpContext->DeviceObject->DeviceExtension;
-    if (IrpContext->Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_STORAGE_EJECT_MEDIA ||
-        IrpContext->Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_DISK_EJECT_MEDIA)
-        return NtfsEjectMedia(IrpContext);
+    IoSkipCurrentIrpStackLocation(Irp);
 
-    return NtfsForwardIrpSynchronous(DeviceExt->StorageDevice, Irp);
+    /* Lower driver will complete - we don't have to */
+    IrpContext->Flags &= ~IRPCONTEXT_COMPLETE;
+
+    return IoCallDriver(DeviceExt->StorageDevice, Irp);
 }

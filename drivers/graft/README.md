@@ -57,6 +57,7 @@ Fifth and sixth: `lxxe.sys` and `lxi915.sys`, Linux's two drivers for Intel grap
 | `bt/` | NT's side of Bluetooth: the door `\\.\PawBluetooth` (manual: `include/graft/pawbt.h`), `\Device\RfComm` for programs, and `lxbtwire.sys`, a driver for an adapter on a serial port, only for tests | ours |
 | `btusb/` | Name, model list (made by `tools/make-bt-inf.py`) and build recipe of `lxbtusb.sys`, Linux's driver for USB Bluetooth adapters | ours |
 | `watch/` | The restart timer: Linux's drivers for the countdown chip on a mainboard, started and stopped by hand | recipe and `watch.c` ours |
+| `lxuvc/` | Webcams with odd habits: recipe for Linux's `uvcvideo`, and `camera_nt.c`, which puts it behind `drivers/usb/pawcam`'s door. `lxuvc.inf` is made by `tools/make-uvc-inf.py` | ours |
 | `amdgpu/`, `nouveau/`, `xe/`, `i915/` | Build recipes for AMD's driver, the open NVIDIA driver and Intel's two. Their files aren't here | ours |
 | `video/video_glue.c` | Makes a Linux graphics driver look like a normal NT one (video miniport) | ours |
 | `bochs/` | Name, card list and build recipe of the second driver | ours |

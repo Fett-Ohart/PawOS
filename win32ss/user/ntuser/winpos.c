@@ -70,7 +70,7 @@ static void dump_winpos_flags(UINT flags)
 BOOL FASTCALL
 IntGetClientOrigin(PWND Window OPTIONAL, LPPOINT Point)
 {
-   Window = Window ? Window : UserGetDesktopWindow();
+   Window = Window ? Window : UserGetOwnDesktopWindow();
    if (Window == NULL)
    {
       Point->x = Point->y = 0;
@@ -468,7 +468,7 @@ co_WinPosActivateOtherWindow(PWND Wnd)
    }
 
    // Find any window to bring to top. Works Okay for wine since it does not see X11 windows.
-   WndTo = UserGetDesktopWindow();
+   WndTo = UserGetOwnDesktopWindow();
    if ((WndTo == NULL) || (WndTo->spwndChild == NULL))
    {
       //ERR("WinPosActivateOtherWindow No window!\n");
@@ -1436,7 +1436,7 @@ WinPosDoOwnedPopups(PWND Window, HWND hWndInsertAfter)
 
       if (hWndInsertAfter != HWND_TOPMOST)
       {
-         DesktopWindow = UserGetDesktopWindow();
+         DesktopWindow = UserGetOwnDesktopWindow();
          List = IntWinListChildren(DesktopWindow);
 
          if (List != NULL)
@@ -1505,7 +1505,7 @@ WinPosDoOwnedPopups(PWND Window, HWND hWndInsertAfter)
 
    if (!List)
    {
-      DesktopWindow = UserGetDesktopWindow();
+      DesktopWindow = UserGetOwnDesktopWindow();
       List = IntWinListChildren(DesktopWindow);
    }
 
@@ -1805,7 +1805,7 @@ ForceNCPaintErase(PWND Wnd, HRGN hRgn, PREGION pRgn)
 static VOID FASTCALL IntImeWindowPosChanged(VOID)
 {
     HWND *phwnd;
-    PWND pwndNode, pwndDesktop = UserGetDesktopWindow();
+    PWND pwndNode, pwndDesktop = UserGetOwnDesktopWindow();
     PWINDOWLIST pWL;
     USER_REFERENCE_ENTRY Ref;
 
@@ -4213,12 +4213,12 @@ IntSetSnapInfo(PWND Wnd, UINT Edge, IN const RECT *Pos OPTIONAL)
     }
 }
 
-/* After a display is gone or has moved: brings back windows that no display shows,
- * and fits maximized windows to the display they are on */
-VOID FASTCALL
-co_IntPullWindowsOnScreen(VOID)
+static
+VOID
+co_IntPullDesktopOnScreen(
+    _In_opt_ PWND Desktop)
 {
-    PWND Desktop = UserGetDesktopWindow(), Wnd;
+    PWND Wnd;
     HWND *List, *phWnd;
     PMONITOR pMonitor;
     RECTL rcl;
@@ -4264,6 +4264,20 @@ co_IntPullWindowsOnScreen(VOID)
     }
 
     ExFreePoolWithTag(List, USERTAG_WINDOWLIST);
+}
+
+/* After a display is gone or has moved: brings back windows that no display shows,
+ * and fits maximized windows to the display they are on */
+VOID FASTCALL
+co_IntPullWindowsOnScreen(VOID)
+{
+    PDESKTOP pdesk = gptiCurrent->rpdesk;
+
+    co_IntPullDesktopOnScreen(UserGetDesktopWindow());
+
+    /* While the PC is locked, the user's windows are on another desktop */
+    if (pdesk && pdesk != IntGetActiveDesktop())
+        co_IntPullDesktopOnScreen(UserGetWindowObject(pdesk->DesktopWindow));
 }
 
 /* EOF */

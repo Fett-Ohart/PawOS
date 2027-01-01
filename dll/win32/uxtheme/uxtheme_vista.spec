@@ -46,7 +46,7 @@
 46 stdcall -noname ClassicAdjustWindowRectEx(ptr long long long)
 47 stdcall DrawThemeBackgroundEx(ptr ptr long long ptr ptr)
 48 stdcall -noname GetThemeParseErrorInfo(ptr)
-49 stdcall -stub OpenNcThemeData()
+49 stdcall -noname OpenNcThemeData(ptr wstr)
 50 stdcall -stub IsThemeClassDefined(ptr ptr long long ptr ptr)
 51 stdcall DrawThemeBackground(ptr ptr long long ptr ptr)
 52 stdcall DrawThemeEdge(ptr ptr long long ptr long long ptr)
@@ -135,3 +135,6 @@
 139 stdcall -noname IsDarkModeAllowedForApp()
 
 @ stdcall OpenThemeDataForDpi(ptr wstr long) ;win7
+@ stdcall BeginPanningFeedback(ptr) ;win7
+@ stdcall EndPanningFeedback(ptr long) ;win7
+@ stdcall UpdatePanningFeedback(ptr long long long) ;win7

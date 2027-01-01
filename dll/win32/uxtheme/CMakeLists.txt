@@ -14,6 +14,7 @@ list(APPEND SOURCE
     darkmode.c
     draw.c
     errinfo.c
+    glass.c
     main.c
     metric.c
     msstyles.c

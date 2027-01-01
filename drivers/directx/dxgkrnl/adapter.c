@@ -51,6 +51,7 @@
 
 /* dxgkrnl_private.h includes NDEBUG, <debug.h>, and "debug.h" via PCH. */
 #include "dxgkrnl_private.h"
+#include "sched.h"
 #include "vidmm.h"
 #include "pnp.h"
 #include "context.h"
@@ -344,11 +345,9 @@ DxgkAllocateSubmissionFenceId(
         return 0;
 
     FenceId = InterlockedIncrement(&Adapter->NextSubmissionFenceId);
-    if (FenceId <= 0)
-    {
-        Adapter->NextSubmissionFenceId = 1;
-        FenceId = 1;
-    }
+    /* Fences count up and wrap; 0 means "none". */
+    if (FenceId == 0)
+        FenceId = InterlockedIncrement(&Adapter->NextSubmissionFenceId);
 
     return (ULONG)FenceId;
 }
@@ -657,7 +656,7 @@ DxgkpRefreshTrackedSharedPrimaryScanout(
     SetSourceAddress.VidPnSourceId = Entry->RefreshVidPnSourceId;
     SetSourceAddress.hAllocation = Allocation->MiniportHandle;
     SetSourceAddress.PrimaryAddress = PrimaryAddress;
-    SetSourceAddress.SegmentId = Allocation->SegmentId;
+    SetSourceAddress.PrimarySegment = Allocation->SegmentId;
     SetSourceAddress.Flags.FlipImmediate = 1;
 
     Status = DXGK_CB_FULL(Adapter, DxgkDdiSetVidPnSourceAddress)(
@@ -1010,6 +1009,7 @@ DxgkpAdapterDpcRoutine(
     }
 
     DxgkRetireCompletedDmaBuffers(Adapter);
+    DxgkSchedDpc(Adapter);
 }
 
 /* Forward declarations for callbacks defined later in this file */
@@ -1226,30 +1226,6 @@ DxgkCbPowerRuntimeControlRequestStub(
 }
 
 /*
- * DxgkCbEvalAcpiMethodStub — offset 0x10
- * ACPI method evaluation for GPU power management.
- */
-static NTSTATUS
-APIENTRY
-DxgkCbEvalAcpiMethodStub(
-    _In_  HANDLE DeviceHandle,
-    _In_  ULONG  DeviceUid,
-    _In_  PVOID  AcpiInputBuffer,
-    _In_  ULONG  AcpiInputSize,
-    _Out_ PVOID  AcpiOutputBuffer,
-    _In_  ULONG  AcpiOutputSize)
-{
-    UNREFERENCED_PARAMETER(DeviceHandle);
-    UNREFERENCED_PARAMETER(DeviceUid);
-    UNREFERENCED_PARAMETER(AcpiInputBuffer);
-    UNREFERENCED_PARAMETER(AcpiInputSize);
-    UNREFERENCED_PARAMETER(AcpiOutputBuffer);
-    UNREFERENCED_PARAMETER(AcpiOutputSize);
-    DXGKRNL_TRACE("DxgkCbEvalAcpiMethod: called (stub returning NOT_SUPPORTED)\n");
-    return STATUS_NOT_SUPPORTED;
-}
-
-/*
  * Placeholders for callbacks dxgkrnl doesn't have yet. A miniport takes for
  * granted that every function of its interface version exists; a NULL there
  * would be a jump to nowhere. These say who was asked for and refuse.
@@ -1391,7 +1367,7 @@ DxgkpFillInterface(
                   Interface->DeviceHandle, Interface->Size, Interface->Version);
 
     /* WDDM 1.0 (Vista) baseline callbacks — correct WDK field order */
-    Interface->DxgkCbEvalAcpiMethod                = (PVOID)DxgkCbEvalAcpiMethodStub; /* 0x10 */
+    Interface->DxgkCbEvalAcpiMethod                = (PVOID)DxgkCbEvalAcpiMethod; /* 0x10 */
     Interface->DxgkCbGetDeviceInformation          = DxgkCbGetDeviceInformation;  /* 0x18 */
     Interface->DxgkCbIndicateChildStatus           = DxgkCbIndicateChildStatus;   /* 0x20 */
     Interface->DxgkCbMapMemory                     = DxgkCbMapMemory;             /* 0x28 */
@@ -1533,6 +1509,9 @@ DxgkCbNotifyInterrupt(
     {
         static LONG NotifyCount = 0;
         LONG c = InterlockedIncrement(&NotifyCount);
+
+        DxgkSchedInterrupt(Adapter, NotifyInterruptData);
+
         if (NotifyInterruptData->InterruptType == DXGK_INTERRUPT_DMA_COMPLETED)
         {
             InterlockedExchange((volatile LONG *)&Adapter->LastCompletedSubmissionFenceId,
@@ -1583,6 +1562,7 @@ DxgkCbNotifyDpc(
         return;
 
     KeSetEvent(&Adapter->SyncEvent, IO_NO_INCREMENT, FALSE);
+    DxgkSchedDpc(Adapter);
 }
 
 /*
@@ -3387,6 +3367,15 @@ DxgkAdapterStart(
         return Status;
     }
 
+    /* Full drivers get their jobs from the scheduler. */
+    Status = DxgkSchedStart(Adapter);
+    if (!NT_SUCCESS(Status))
+    {
+        DXGKRNL_ERR("DxgkAdapterStart: no job scheduler, 0x%08lX\n", Status);
+        /* The card still shows the desktop the simple way. */
+        Status = STATUS_SUCCESS;
+    }
+
     /*
      * Create the VidPN (Video Present Network) for this adapter.
      * The VidPN is needed by the miniport driver for mode enumeration
@@ -3582,6 +3571,7 @@ DxgkAdapterStop(
 
     DxgkDestroySharedPrimary(Adapter);
     DxgkReleaseTrackedDmaBuffers(Adapter);
+    DxgkSchedStop(Adapter);
 
     /* Tear down the video memory manager. */
     DxgkVidMmTeardownAdapter(Adapter);

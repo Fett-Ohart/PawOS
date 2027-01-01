@@ -27,7 +27,9 @@ BOOL g_bWindowSnapEnabled = TRUE;
 
 #define REQ_INTERACTIVE_WINSTA(err) \
 do { \
-    if (GetW32ProcessInfo()->prpwinsta != InputWindowStation) \
+    /* PawOS: Winlogon sets them for everybody, whoever sits at the PC */ \
+    if (GetW32ProcessInfo()->prpwinsta != InputWindowStation && \
+        gpidLogon != PsGetCurrentProcessId()) \
     { \
         if (GetW32ProcessInfo()->prpwinsta == NULL) \
         { \
@@ -540,7 +542,9 @@ static inline
 UINT_PTR
 SpiGet(PVOID pvParam, PVOID pvData, ULONG cbSize, FLONG fl)
 {
-    REQ_INTERACTIVE_WINSTA(ERROR_ACCESS_DENIED);
+    /* PawOS: programs of somebody who is logged on, but not at the PC now, may look too */
+    if (!GetW32ProcessInfo()->prpwinsta || (GetW32ProcessInfo()->prpwinsta->Flags & WSS_NOIO))
+        REQ_INTERACTIVE_WINSTA(ERROR_ACCESS_DENIED);
     return SpiMemCopy(pvParam, pvData, cbSize, fl & SPIF_PROTECT);
 }
 

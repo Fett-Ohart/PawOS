@@ -225,7 +225,7 @@ IsFriendlyUIActive(VOID)
                             &dwSize);
     RegCloseKey(hKey);
 
-    if (lRet != ERROR_SUCCESS || dwType != REG_DWORD || dwValue != 0x300)
+    if (lRet != ERROR_SUCCESS || dwType != REG_DWORD || (dwValue != 0x300 && dwValue != 0))
     {
         /* Allow Friendly UI only on Workstation */
         return FALSE;

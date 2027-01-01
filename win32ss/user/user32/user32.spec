@@ -533,6 +533,16 @@
 @ stdcall LockWorkStation() NtUserLockWorkStation
 @ stdcall -version=0x600+ LogicalToPhysicalPoint(long ptr)
 @ stdcall -version=0x602+ LogicalToPhysicalPointForPerMonitorDPI(long ptr)
+@ stdcall -version=0x600+ PhysicalToLogicalPoint(long ptr) LogicalToPhysicalPoint
+@ stdcall -version=0x600+ GetPhysicalCursorPos(ptr) GetCursorPos
+@ stdcall -version=0x600+ SetPhysicalCursorPos(long long) SetCursorPos
+@ stdcall -version=0x600+ WindowFromPhysicalPoint(int64) WindowFromPoint
+@ stdcall -version=0x602+ RegisterPointerInputTarget(ptr long)
+@ stdcall -version=0x602+ RegisterPointerInputTargetEx(ptr long long)
+@ stdcall -version=0x602+ UnregisterPointerInputTarget(ptr long)
+@ stdcall -version=0x602+ UnregisterPointerInputTargetEx(ptr long)
+@ stdcall -version=0x600+ GhostWindowFromHungWindow(ptr)
+@ stdcall -version=0x600+ HungWindowFromGhostWindow(ptr)
 @ stdcall LookupIconIdFromDirectory(ptr long)
 @ stdcall LookupIconIdFromDirectoryEx(ptr long long long long)
 @ stdcall MBToWCSEx(long str long wstr long long)

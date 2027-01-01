@@ -3021,6 +3021,7 @@ WSPIoctl(IN  SOCKET Handle,
                 GUID DisconnectExGUID = WSAID_DISCONNECTEX;
                 GUID GetAcceptExSockaddrsGUID = WSAID_GETACCEPTEXSOCKADDRS;
                 GUID TransmitFileGUID = WSAID_TRANSMITFILE;
+                GUID RecvMsgGUID = WSAID_WSARECVMSG;
 
                 if (IsEqualGUID(&AcceptExGUID, lpvInBuffer))
                 {
@@ -3053,6 +3054,13 @@ WSPIoctl(IN  SOCKET Handle,
                 else if (IsEqualGUID(&TransmitFileGUID, lpvInBuffer))
                 {
                     *((PVOID *)lpvOutBuffer) = WSPTransmitFile;
+                    cbRet = sizeof(PVOID);
+                    Errno = NO_ERROR;
+                    Ret = NO_ERROR;
+                }
+                else if (IsEqualGUID(&RecvMsgGUID, lpvInBuffer))
+                {
+                    *((PVOID *)lpvOutBuffer) = WSPRecvMsg;
                     cbRet = sizeof(PVOID);
                     Errno = NO_ERROR;
                     Ret = NO_ERROR;
@@ -3683,7 +3691,7 @@ WSPSetSockOpt(
               /* FIXME: We should not have to limit the packet receive buffer size like this. workaround for CORE-15804 */
               /* The option belongs to the caller and may be read-only, so don't change it there */
               RtlCopyMemory(&BufferSize, optval, sizeof(BufferSize));
-              if (BufferSize > 0x2000)
+              if (BufferSize > 0x2000 && !(Socket->SharedData->ServiceFlags1 & XP1_CONNECTIONLESS))
                   BufferSize = 0x2000;
 
               SetSocketInformation(Socket,

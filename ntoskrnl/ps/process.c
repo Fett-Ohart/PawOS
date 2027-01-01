@@ -2561,6 +2561,14 @@ NtOpenProcess(OUT PHANDLE ProcessHandle,
                                                 &Process);
         }
 
+        /* A process that is still being created can't be opened by its ID yet */
+        if (NT_SUCCESS(Status) && !PspIsObjectInserted(Process))
+        {
+            if (Thread) ObDereferenceObject(Thread);
+            ObDereferenceObject(Process);
+            Status = STATUS_INVALID_CID;
+        }
+
         /* Check if we didn't find anything */
         if (!NT_SUCCESS(Status))
         {
@@ -2723,6 +2731,10 @@ NtGetNextProcess(
     /* Get the next process (this will dereference the previous process) */
     NextProcess = PsGetNextProcessEx(Process, Reverse);
 
+    /* Skip those that are still being created */
+    while (NextProcess && !PspIsObjectInserted(NextProcess))
+        NextProcess = PsGetNextProcessEx(NextProcess, Reverse);
+
     /* Fail, if no process was found */
     if (NextProcess == NULL)
     {
@@ -2848,6 +2860,10 @@ NtGetNextThread(
 
     /* Get the next thread (this will dereference the previous thread) */
     NextThread = PsGetNextProcessThread(Process, Thread);
+
+    /* Skip those that are still being created */
+    while (NextThread && !PspIsObjectInserted(NextThread))
+        NextThread = PsGetNextProcessThread(Process, NextThread);
 
     /* Dereference the process */
     ObDereferenceObject(Process);

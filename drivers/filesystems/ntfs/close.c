@@ -62,37 +62,14 @@ NtfsCloseFile(PDEVICE_EXTENSION DeviceExt,
     /* SectionObjectPointer is deliberately left alone. Mm reaches the file's section object
      * pointers through it for as long as a section exists, which outlasts the handle. */
 
-    if (Ccb->Flags & CCB_EXTERNAL_FILE_OBJECT)
-    {
-        ASSERT(DeviceExt->FileObjectCount > 0);
-        DeviceExt->FileObjectCount--;
-    }
+    DeviceExt->OpenHandleCount--;
 
-    if (Ccb->Flags & CCB_FCB_REFERENCE)
+    if (FileObject->FileName.Buffer)
     {
-        if (Fcb->FileObject == FileObject)
-        {
-            /* CcPurgeCacheSection can tear down the internal stream while
-             * external opens still hold the FCB. This stream is now closing. */
-            KIRQL OldIrql;
-            KeAcquireSpinLock(&DeviceExt->FcbListLock, &OldIrql);
-            Fcb->FileObject = NULL;
-            Fcb->Flags &= ~FCB_CACHE_INITIALIZED;
-            KeReleaseSpinLock(&DeviceExt->FcbListLock, OldIrql);
-        }
-        /* Both an external open and an internal cache stream own a reference.
-         * MM keeps the stream file object alive until its sections are gone. */
+        // This a FO, that was created outside from FSD.
+        // Some FO's are created with IoCreateStreamFileObject() insid from FSD.
+        // This FO's don't have a FileName.
         NtfsReleaseFCB(DeviceExt, Fcb);
-    }
-
-    while (Ccb->LockOwners != NULL)
-    {
-        PNTFS_LOCK_OWNER Owner = Ccb->LockOwners;
-
-        Ccb->LockOwners = Owner->Next;
-        if (Owner->Process != NULL)
-            ObDereferenceObject(Owner->Process);
-        ExFreePoolWithTag(Owner, TAG_CCB);
     }
 
     if (Ccb->DirectorySearchPattern)

@@ -595,6 +595,7 @@ IntResolveDesktop(
     BOOLEAN bUseDefaultWinSta = FALSE;
     BOOLEAN bInteractive = FALSE;
     BOOLEAN bAccessAllowed = FALSE;
+    PWINSTATION_OBJECT SeatWinSta;
 
     ASSERT(UserIsEnteredExclusive());
 
@@ -789,6 +790,19 @@ IntResolveDesktop(
 
 
     /*
+     * PawOS: many programs and services say "WinSta0" (or nothing) and mean
+     * "where this user is". For everybody but the first one that is another
+     * window station, see gSeatList.
+     */
+    SeatWinSta = NULL;
+    if (RtlEqualUnicodeString(&WinStaName, &WinSta0Name, TRUE))
+    {
+        SeatWinSta = IntFindSeatOfUser(&ProcessLuid);
+        if (SeatWinSta)
+            WinStaName = OBJECT_HEADER_TO_NAME_INFO(OBJECT_TO_OBJECT_HEADER(SeatWinSta))->Name;
+    }
+
+    /*
      * We are going to open either a window station or a desktop.
      * Even if this operation is done from kernel-mode, we should
      * "emulate" an opening from user-mode (i.e. using an ObjectAttributes
@@ -965,7 +979,13 @@ IntResolveDesktop(
          * window station, and if so, perform an access check.
          */
         /* Check whether we are allowed to perform interactions */
-        if (RtlEqualUnicodeString(&WinStaName, &WinSta0Name, TRUE))
+        if (SeatWinSta)
+        {
+            /* The user is logged on, and this is their own one */
+            bAccessAllowed = TRUE;
+            Status = STATUS_SUCCESS;
+        }
+        else if (RtlEqualUnicodeString(&WinStaName, &WinSta0Name, TRUE))
         {
             LUID SystemLuid = SYSTEM_LUID;
 
@@ -1401,6 +1421,25 @@ IntGetThreadDesktopWindow(PTHREADINFO pti)
     return NULL;
 }
 
+/*
+ * The desktop that the calling program is on. With several people logged on
+ * that needn't be the one on the screen, and a message to all windows must not
+ * reach somebody else's. Winlogon and services mean the person at the PC.
+ */
+PWND FASTCALL
+UserGetOwnDesktopWindow(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (pti && pti->rpdesk && pti->rpdesk->pDeskInfo && pti->rpdesk->pDeskInfo->spwnd &&
+        !(pti->rpdesk->rpwinstaParent->Flags & WSS_NOIO) &&
+        gpidLogon != PsGetCurrentProcessId())
+    {
+        return pti->rpdesk->pDeskInfo->spwnd;
+    }
+    return UserGetDesktopWindow();
+}
+
 PWND FASTCALL co_GetDesktopWindow(PWND pWnd)
 {
     if (pWnd->head.rpdesk &&
@@ -1668,8 +1707,9 @@ co_IntShowDesktop(PDESKTOP Desktop, BOOL bRedraw)
                           UserGetSystemMetrics(SM_CYVIRTUALSCREEN),
                           flags);
 
+    /* Every program paints when it gets to it: a hanging one must not hold up the switch */
     if (bRedraw)
-        co_UserRedrawWindow( pwnd, NULL, 0, RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_INVALIDATE );
+        co_UserRedrawWindow(pwnd, NULL, 0, RDW_FRAME | RDW_ERASE | RDW_ALLCHILDREN | RDW_INVALIDATE);
 
     return STATUS_SUCCESS;
 }
@@ -1685,6 +1725,9 @@ IntHideDesktop(PDESKTOP Desktop)
         return ERROR_INVALID_WINDOW_HANDLE;
     }
     DesktopWnd->style &= ~WS_VISIBLE;
+
+    /* A program that keeps its DC (games, players) would go on drawing on the screen */
+    DceResetActiveDCEs(DesktopWnd);
 
     return STATUS_SUCCESS;
 }
@@ -2635,7 +2678,7 @@ UserInitializeDesktop(PDESKTOP pdesk, PUNICODE_STRING DesktopName, PWINSTATION_O
     TRACE("UserInitializeDesktop desktop 0x%p with name %wZ\n", pdesk, DesktopName);
 
     /* Set desktop size, based on whether the WinSta is interactive or not */
-    if (pwinsta == InputWindowStation)
+    if (pwinsta == InputWindowStation || !(pwinsta->Flags & WSS_NOIO))
     {
         /* Check if the Desktop is named "Winlogon" */
         if (RtlEqualUnicodeString(DesktopName, &WinlogonDesktop, TRUE))
@@ -3368,7 +3411,9 @@ NtUserSwitchDesktop(HDESK hdesk)
         goto Exit;
     }
 
-    if (pdesk->rpwinstaParent != InputWindowStation)
+    /* PawOS: Winlogon also switches between the people who are logged on */
+    if (pdesk->rpwinstaParent != InputWindowStation &&
+        (gpidLogon != PsGetCurrentProcessId() || (pdesk->rpwinstaParent->Flags & WSS_NOIO)))
     {
         ObDereferenceObject(pdesk);
         ERR("Switching desktop 0x%p denied because desktop doesn't belong to the interactive winsta!\n", hdesk);
@@ -3394,10 +3439,20 @@ NtUserSwitchDesktop(HDESK hdesk)
     }
 
     /* Set the active desktop in the desktop's window station */
+    InputWindowStation = pdesk->rpwinstaParent;
     InputWindowStation->ActiveDesktop = pdesk;
 
     /* Set the global state */
     gpdeskInputDesktop = pdesk;
+
+    /*
+     * The keyboard goes to whatever was active on this desktop when it was
+     * left, and no longer to the desktop that is hidden now.
+     */
+    gpqForegroundPrev = NULL;
+    gpqForeground = pdesk->ActiveMessageQueue;
+    gptiForeground = (gpqForeground && gpqForeground->spwndActive) ? gpqForeground->spwndActive->head.pti : NULL;
+    ptiLastInput = NULL;
 
     /* Show the new desktop window */
     co_IntShowDesktop(pdesk, bRedrawDesktop);

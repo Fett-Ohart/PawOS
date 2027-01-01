@@ -1424,7 +1424,7 @@ UserPostMessage( HWND Wnd,
 
         if (!is_message_broadcastable(Msg)) return TRUE;
 
-        DesktopWindow = UserGetDesktopWindow();
+        DesktopWindow = UserGetOwnDesktopWindow();
         List = IntWinListChildren(DesktopWindow);
 
         if (List != NULL)
@@ -1725,7 +1725,7 @@ co_IntSendMessageTimeout( HWND hWnd,
 
     if (!is_message_broadcastable(Msg)) return TRUE;
 
-    DesktopWindow = UserGetDesktopWindow();
+    DesktopWindow = UserGetOwnDesktopWindow();
     if (NULL == DesktopWindow)
     {
        EngSetLastError(ERROR_INTERNAL_ERROR);
@@ -2109,7 +2109,7 @@ UserSendNotifyMessage( HWND hWnd,
         PWND DesktopWindow;
         ULONG i;
 
-        DesktopWindow = UserGetDesktopWindow();
+        DesktopWindow = UserGetOwnDesktopWindow();
         List = IntWinListChildren(DesktopWindow);
 
         if (List != NULL)
@@ -2283,7 +2283,16 @@ NtUserPostMessage(HWND hWnd,
 
     UserEnterExclusive();
 
-    ret = UserPostMessage(hWnd, Msg, wParam, lParam);
+    if (hWnd && hWnd == hwndSAS && gpidLogon != PsGetCurrentProcessId() && PsGetCurrentProcess() != gpepCSRSS)
+    {
+        /* Only Winlogon and the system talk to Winlogon */
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        ret = FALSE;
+    }
+    else
+    {
+        ret = UserPostMessage(hWnd, Msg, wParam, lParam);
+    }
 
     UserLeave();
 
@@ -2310,7 +2319,8 @@ NtUserPostThreadMessage(DWORD idThread,
         pThread = (PTHREADINFO)peThread->Tcb.Win32Thread;
         if( !pThread ||
             !pThread->MessageQueue ||
-            (pThread->TIF_flags & TIF_INCLEANUP))
+            (pThread->TIF_flags & TIF_INCLEANUP) ||
+            IntIsDesktopOfSomebodyElse(pThread->rpdesk))
         {
             ObDereferenceObject( peThread );
             goto exit;
@@ -2540,6 +2550,14 @@ NtUserMessageCall( HWND hWnd,
     USER_REFERENCE_ENTRY Ref;
 
     UserEnterExclusive();
+
+    if (hWnd && hWnd == hwndSAS && gpidLogon != PsGetCurrentProcessId() && PsGetCurrentProcess() != gpepCSRSS)
+    {
+        /* Only Winlogon and the system talk to Winlogon */
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        UserLeave();
+        return FALSE;
+    }
 
     switch(dwType)
     {
@@ -2778,7 +2796,7 @@ NtUserMessageCall( HWND hWnd,
                ULONG i;
                UINT fuFlags;
 
-               pwndDesk = UserGetDesktopWindow();
+               pwndDesk = UserGetOwnDesktopWindow();
                List = IntWinListChildren(pwndDesk);
 
                if (parm.flags & BSF_QUERY)

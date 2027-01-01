@@ -105,7 +105,7 @@ ServiceMain(
 
     DnsIntCacheInitialize();
 
-    ReadHostsFile();
+    CheckHostsFile();
 
     hThread = CreateThread(NULL,
                            0,

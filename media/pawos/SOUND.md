@@ -77,6 +77,8 @@ signed: they live in the engine, and `mmdevapi` lists them beside the real ones,
   from `AeUseDevice` on.
 - `base/services/audiosrv/test/channels.cpp` tries all of it and says what is wrong. Build it with
   `x86_64-w64-mingw32-g++ -static -I<folder of audioengine.h> channels.cpp -lole32 -luuid -lksuser`.
+- `base/services/audiosrv/test/away.cpp` says once a second what a recording hears: switch users while it runs, it has to
+  turn silent (tried with two people signed in, together with the accounts work, 2026-12-31).
 - **Not there:** a program that has a device open isn't told when the list changes, it has to look again. The old waveOut
   programs only see the default. Eight channels into a made-up output are mixed down to two without the surround effect. Such a
   device's volume can't be changed through `IAudioEndpointVolume`.
@@ -87,7 +89,7 @@ There is no driver, so nothing here runs inside the kernel. The engine is a serv
 
 - **Everyone has channels, routes and defaults of their own.** Nobody sees, records, reroutes or deletes those of another
   user, or sees and mutes their programs. The engine goes by the token of the connection, not by what a program says.
-- **Only the user at the screen is heard and recorded.** Programs of somebody who is signed in but not there get silence from
+- **Only the user at the screen can record.** Music of somebody who is away keeps playing, but nobody listens in: programs of somebody who is signed in but not there get silence from
   the microphone and from recording the speakers, and their microphone routes are closed. Signing out closes them too. winlogon says who is at the screen
   (`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Seat`, value `ActiveUser`). Without that value there is only one.
 - **Services** (other than the system) and visitors can't record.

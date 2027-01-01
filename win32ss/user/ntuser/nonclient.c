@@ -654,7 +654,7 @@ DefWndDoSizeMove(PWND pwnd, WORD wParam)
                     }
 
                     // Update all the windows after the move or size, including this window.
-                    UpdateThreadWindows(UserGetDesktopWindow()->spwndChild, pti, hrgnOrig);
+                    UpdateThreadWindows(UserGetOwnDesktopWindow()->spwndChild, pti, hrgnOrig);
 
                     if (hrgnOrig) GreDeleteObject(hrgnOrig);
                     if (hrgnNew) GreDeleteObject(hrgnNew);

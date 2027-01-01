@@ -48,6 +48,7 @@
 220 stdcall UnregisterGPNotification(ptr)
 221 stdcall WaitForMachinePolicyForegroundProcessing()
 222 stdcall WaitForUserPolicyForegroundProcessing()
+@ stdcall PawSetFolderPrivacy(wstr ptr long)
 100 stdcall -noname InitializeProfiles()
 101 stdcall -noname CreateGroupA(str long)
 102 stdcall -noname CreateGroupW(wstr long)

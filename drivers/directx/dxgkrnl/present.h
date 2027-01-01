@@ -102,7 +102,21 @@ typedef struct _DXGKRNL_PRESENT_ENTRY
     /* Back-pointer to the device that submitted this present. */
     D3DKMT_HANDLE                   hDevice;
 
+    /* The context the caller named, 0 if it named only its device. */
+    D3DKMT_HANDLE                   hContext;
+
 } DXGKRNL_PRESENT_ENTRY, *PDXGKRNL_PRESENT_ENTRY;
+
+/* vidpn.c: the shared primary and the shadow, for full drivers. */
+NTSTATUS
+DxgkEnsureDesktopSurfaces(
+    _In_ PDXGKRNL_ADAPTER Adapter);
+
+/* Points the screen at the shared primary, whose picture is new. */
+NTSTATUS
+DxgkPresentShowPrimary(
+    _In_ PDXGKRNL_ADAPTER            Adapter,
+    _In_ struct _DXGKVMM_ALLOCATION *Allocation);
 
 /* ========================================================================
  * DXGKRNL_PRESENT_QUEUE — Per-VidPn-source present FIFO

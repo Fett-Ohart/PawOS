@@ -34,6 +34,8 @@
  */
 
 #include "dxgkrnl_private.h"
+#include "present.h"
+#include "sched.h"
 #include "vidpn.h"
 #include "d3dkmt.h"
 #include <ntddvdeo.h>
@@ -408,7 +410,7 @@ DxgkpGetMonitorNativeSize(
 }
 
 /*
- * Picks the desktop size for a display-only driver from the sizes it offers:
+ * Picks the desktop size from the sizes it offers:
  * the monitor's own, else the biggest one that fits on it. A driver may offer
  * far more than the monitor shows. With no word from the monitor, the size the
  * firmware started with is the limit, but at least 1024x768.
@@ -704,9 +706,12 @@ DxgkDisplayCommitVidPn(
          * monitor's own where the driver offers it, so the target/source pin,
          * CommittedWidth (which win32k is told, too), the primary surface and
          * every SET_SCANOUT agree.
+         *
+         * Full drivers get the monitor's own size the same way, once the
+         * scheduler brings the desktop to their screen.
          */
         if (Adapter->MiniportContext != NULL &&
-            Adapter->MiniportContext->IsDisplayOnlyDriver &&
+            (Adapter->MiniportContext->IsDisplayOnlyDriver || Adapter->Sched != NULL) &&
             VidPn->SourceModeSets[0] != NULL &&
             VidPn->SourceModeSets[0]->NumModes > 0)
         {
@@ -752,8 +757,12 @@ DxgkDisplayCommitVidPn(
                  * live present target and the scanout freezes.  Force the
                  * pinned target mode's dimensions to the desktop size so
                  * TARGET==SOURCE==DodDesktop and viogpudo builds the FB ONCE.
+                 *
+                 * A full driver programs the target's timing into real
+                 * hardware: it keeps a mode of its own and scales.
                  */
-                if (!FoundDodTgt && DodTgt->NumModes > 0)
+                if (!FoundDodTgt && DodTgt->NumModes > 0 &&
+                    Adapter->MiniportContext->IsDisplayOnlyDriver)
                 {
                     for (i = 0; i < DodTgt->NumModes; i++)
                     {
@@ -776,7 +785,7 @@ DxgkDisplayCommitVidPn(
                 }
             }
 
-            DXGKRNL_WARN("DxgkpCommitVidPnToMiniport: DOD — committing real desktop "
+            DXGKRNL_WARN("DxgkpCommitVidPnToMiniport: committing desktop "
                          "mode %ux%u instead of POST %ux%u\n",
                          DodDesktopW, DodDesktopH,
                          Adapter->PostDisplayWidth, Adapter->PostDisplayHeight);
@@ -1229,6 +1238,8 @@ DxgkpPresentShadowFbInternal(
      * No miniport present DDI (software/WDDM 1.0 miniport): copy the shadow
      * framebuffer straight to the firmware GOP ourselves.
      */
+    if (Adapter->Sched != NULL && Adapter->SharedShadowAllocationHandle != NULL)
+        return DxgkSchedDesktopPresent(Adapter, &DirtyRect);
     if (PfnPresent == NULL)
         return DxgkpBlitShadowToGop(Adapter, &DirtyRect);
 
@@ -2104,6 +2115,44 @@ DxgkpDisplayDispatch(
                 FbSize = Width * Height * 4;
 
                 /*
+                 * A full driver with a scheduler: the desktop is drawn into
+                 * the driver's own shadow surface and the GPU copies it to
+                 * the screen.
+                 */
+                if (g_DisplayAdapter->Sched != NULL)
+                {
+                    /* A buffer from an earlier mapping isn't the surface's. */
+                    if (g_DisplayAdapter->ShadowFb != NULL &&
+                        g_DisplayAdapter->SharedShadowAllocationHandle == NULL)
+                    {
+                        DxgkpStopPresentTimer(g_DisplayAdapter);
+                        ExFreePoolWithTag(g_DisplayAdapter->ShadowFb, TAG_DXGK_DISPLAY);
+                        g_DisplayAdapter->ShadowFb = NULL;
+                    }
+
+                    Status = DxgkEnsureDesktopSurfaces(g_DisplayAdapter);
+                    if (NT_SUCCESS(Status) &&
+                        g_DisplayAdapter->ShadowFb != NULL &&
+                        g_DisplayAdapter->ShadowFbPitch == Width * 4)
+                    {
+                        MemoryInfo->VideoRamBase = g_DisplayAdapter->ShadowFb;
+                        MemoryInfo->VideoRamLength = FbSize;
+                        MemoryInfo->FrameBufferBase = g_DisplayAdapter->ShadowFb;
+                        MemoryInfo->FrameBufferLength = FbSize;
+                        if (g_DisplayAdapter->VidPnCommitted)
+                            DxgkpStartPresentTimer(g_DisplayAdapter);
+                        BytesReturned = sizeof(VIDEO_MEMORY_INFORMATION);
+                        break;
+                    }
+
+                    DXGKRNL_WARN("DxgkpDisplayDispatch: no desktop surfaces from "
+                                 "the driver (0x%08lX, pitch %lu)\n",
+                                 Status, g_DisplayAdapter->ShadowFbPitch);
+                    /* The plain buffer below must not replace a live surface. */
+                    DxgkDestroySharedPrimary(g_DisplayAdapter);
+                }
+
+                /*
                  * Allocate a shadow framebuffer from NonPagedPool.
                  * This is where framebuf.dll GDI rendering goes.
                  * The periodic present timer copies from here to the GPU.
@@ -2200,7 +2249,8 @@ DxgkpDisplayDispatch(
                  * same primary back out; only a private buffer this handler
                  * itself pool-allocated may be freed.
                  */
-                if (!(g_DisplayAdapter->MiniportContext != NULL &&
+                if (g_DisplayAdapter->SharedShadowAllocationHandle == NULL &&
+                    !(g_DisplayAdapter->MiniportContext != NULL &&
                       g_DisplayAdapter->MiniportContext->IsDisplayOnlyDriver &&
                       g_DisplayAdapter->SharedPrimaryAllocationHandle != NULL))
                 {

@@ -208,7 +208,7 @@ typedef struct _DXGKRNL_SUBMIT_DMA_BUFFER *PDXGKRNL_SUBMIT_DMA_BUFFER;
  * target the adapter as a whole rather than a child display.
  */
 #ifndef DISPLAY_ADAPTER_HW_ID
-#define DISPLAY_ADAPTER_HW_ID  0xFFFEFFFFUL
+#define DISPLAY_ADAPTER_HW_ID  0xFFFFFFFFUL     /* as in video.h */
 #endif
 
 /*
@@ -601,6 +601,9 @@ struct _DXGKRNL_ADAPTER
     volatile LONG               NextSubmissionFenceId;
     volatile ULONG              LastCompletedSubmissionFenceId;
 
+    /* The job queue of adapters with engines, else NULL. See sched.c. */
+    struct _DXGKRNL_SCHED      *Sched;
+
     /*
      * Per-VidPnSource present queues.
      *
@@ -661,6 +664,12 @@ struct _DXGKRNL_DEVICE
      */
     HANDLE                      hMiniportDevice;
 
+    /* DMA buffer sizes, for miniports without contexts. */
+    DXGK_DEVICEINFO             Info;
+
+    /* The process it was made for; NULL for our own. Compared, never followed. */
+    PEPROCESS                   Process;
+
     /*
      * Linkage in Adapter->DeviceListHead.
      * Protected by Adapter->AdapterMutex.
@@ -706,6 +715,29 @@ struct _DXGKRNL_CONTEXT
     UINT                        NodeOrdinal;
     UINT                        EngineAffinity;
     INT                         SchedulingPriority;
+
+    /* Everything from here to ContextListEntry belongs to sched.c. */
+    BOOLEAN                     Scheduled;          /* attached; else none of it is valid */
+    BOOLEAN                     Lost;
+    NTSTATUS                    LostStatus;
+    LONG                        Generation;         /* resets of the GPU it has seen */
+    DXGK_CONTEXTINFO            Info;
+    UINT                        Node;
+    LIST_ENTRY                  SchedEntry;
+    LIST_ENTRY                  Queue;              /* DXGKRNL_DMA waiting for the GPU */
+    LIST_ENTRY                  FreeDmas;
+    ULONG                       DmaCount;
+    ULONG                       Pending;            /* queued or on the hardware */
+    KEVENT                      Idle;
+    KEVENT                      DmaFreed;
+    KMUTEX                      RenderMutex;
+    PEPROCESS                   UserProcess;        /* where the program's buffers are */
+    PVOID                       UserCommands;
+    D3DDDI_ALLOCATIONLIST      *UserAllocations;
+    D3DDDI_PATCHLOCATIONLIST   *UserPatches;
+
+    /* Held by calls that use the context, waited for before it goes. */
+    EX_RUNDOWN_REF              Rundown;
 
     /*
      * Miniport-side context handle returned from DxgkDdiCreateContext.
@@ -1762,5 +1794,20 @@ DxgkpFillMemoryCallbacks(_Inout_ PDXGK_INTERFACE Interface);
 /* The adapter behind a DeviceHandle, or NULL when there is none (any more) */
 PDXGKRNL_ADAPTER
 DxgkpHandleToAdapter(_In_ HANDLE DeviceHandle);
+
+/* The most a program may hand to the miniport in one piece. */
+#define DXGKP_MAX_PRIVATE_DATA  (64 * 1024 * 1024)
+
+/* acpi.c: the miniport's questions to the firmware. */
+struct _ACPI_EVAL_INPUT_BUFFER_COMPLEX;
+NTSTATUS
+APIENTRY
+DxgkCbEvalAcpiMethod(
+    _In_ HANDLE DeviceHandle,
+    _In_ ULONG DeviceUid,
+    _In_reads_bytes_(AcpiInputSize) struct _ACPI_EVAL_INPUT_BUFFER_COMPLEX *AcpiInputBuffer,
+    _In_ ULONG AcpiInputSize,
+    _Out_writes_bytes_opt_(AcpiOutputSize) PVOID AcpiOutputBuffer,
+    _In_ ULONG AcpiOutputSize);
 
 #endif /* _DXGKRNL_PRIVATE_H_ */

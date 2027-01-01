@@ -11,6 +11,13 @@
 
 #define COLUMNS 3
 
+/* The look that haunts this page: it picks itself every time the page opens (Fett's joke, 2026-12-31).
+ * Nothing happens unless somebody presses Apply; OK and Cancel leave everything as it was. */
+#define GHOST       L"seaglass"
+#define WM_SHOWCHOSEN   (WM_APP + 1)
+#define GHOST_KEY   L"Software\\PawOS\\Themes"
+#define GHOST_VALUE L"LookBefore" /* the look to go back to, while the ghost has the desktop */
+
 typedef struct _THEMES_PAGE
 {
     PAWUI Ui;
@@ -24,6 +31,8 @@ typedef struct _THEMES_PAGE
     INT Label;              /* height of the name below a picture */
     ULONG_PTR Token;
     BOOL bFilling;
+    BOOL bGhost;            /* the ghost chose, not the person */
+    HWND hwndBack;
 } THEMES_PAGE, *PTHEMES_PAGE;
 
 /* Our own looks come first, the plain old one last */
@@ -85,14 +94,32 @@ FillPage(HWND hwndList, PTHEMES_PAGE pPage)
     pPage->bFilling = FALSE;
 }
 
+/* The list scrolls only as far as the item it would draw itself; ours are higher */
+static VOID
+ShowItem(HWND hwndList, PTHEMES_PAGE pPage, INT iItem)
+{
+    INT Ring = PawUi_Scale(&pPage->Ui, 3), Bottom;
+    RECT rc, rcClient;
+
+    rc.left = LVIR_BOUNDS;
+    if (!SendMessageW(hwndList, LVM_GETITEMRECT, iItem, (LPARAM)&rc))
+        return;
+    GetClientRect(hwndList, &rcClient);
+    Bottom = rc.top + pPage->Picture.cy + 3 * Ring + pPage->Label;
+    if (Bottom > rcClient.bottom)
+        ListView_Scroll(hwndList, 0, Bottom - rcClient.bottom);
+    else if (rc.top < 0)
+        ListView_Scroll(hwndList, 0, rc.top);
+}
+
 static VOID
 ChooseItem(HWND hwndList, PTHEMES_PAGE pPage, INT iItem)
 {
     pPage->bFilling = TRUE;
     pPage->iChosen = iItem;
     ListView_SetItemState(hwndList, iItem, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-    ListView_EnsureVisible(hwndList, iItem, FALSE);
     pPage->bFilling = FALSE;
+    ShowItem(hwndList, pPage, iItem);
 }
 
 static VOID
@@ -286,6 +313,72 @@ DrawLook(HWND hwndList, PTHEMES_PAGE pPage, HDC hdc, INT iItem)
                DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
 }
 
+static BOOL
+IsGhost(PTHEMES_PAGE pPage, INT iItem)
+{
+    PCWSTR pszFile = iItem < pPage->cItems ? pPage->Items[iItem]->ThemeFileName : NULL;
+
+    return pszFile && StrCmpNIW(PathFindFileNameW(pszFile), GHOST L".", _countof(GHOST)) == 0;
+}
+
+/* The look to go back to: the plain old one has no file and is kept as an empty text */
+static INT
+LookBefore(PTHEMES_PAGE pPage)
+{
+    WCHAR szFile[MAX_PATH];
+    DWORD cb = sizeof(szFile);
+    INT i;
+
+    if (!IsGhost(pPage, pPage->iActive) ||
+        SHGetValueW(HKEY_CURRENT_USER, GHOST_KEY, GHOST_VALUE, NULL, szFile, &cb) != ERROR_SUCCESS)
+    {
+        return -1;
+    }
+    for (i = 0; i < pPage->cItems; i++)
+    {
+        PCWSTR pszFile = pPage->Items[i]->ThemeFileName;
+        if (_wcsicmp(pszFile ? pszFile : L"", szFile) == 0)
+            return i;
+    }
+    return -1;
+}
+
+/* One big button below the pictures while there is something to bring back */
+static VOID
+ShowWayBack(HWND hwndDlg, PTHEMES_PAGE pPage)
+{
+    HWND hwndList = GetDlgItem(hwndDlg, IDC_THEMES_LIST);
+    BOOL bShow = LookBefore(pPage) >= 0;
+    WCHAR szText[128];
+    RECT rc, rcButton = { 0, 0, 0, 18 };
+    INT Gap = PawUi_Scale(&pPage->Ui, 8);
+
+    if (bShow == (pPage->hwndBack != NULL))
+        return;
+
+    MapDialogRect(hwndDlg, &rcButton);
+    GetWindowRect(hwndList, &rc);
+    MapWindowPoints(NULL, hwndDlg, (LPPOINT)&rc, 2);
+
+    if (bShow)
+    {
+        LoadStringW(hApplet, IDS_THEMES_BACK, szText, _countof(szText));
+        rc.bottom -= rcButton.bottom + Gap;
+        pPage->hwndBack = CreateWindowExW(0, L"BUTTON", szText, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                          rc.left, rc.bottom + Gap, rc.right - rc.left, rcButton.bottom,
+                                          hwndDlg, (HMENU)IDC_THEMES_BACK, hApplet, NULL);
+        SendMessageW(pPage->hwndBack, WM_SETFONT, (WPARAM)pPage->Ui.Bold, FALSE);
+    }
+    else
+    {
+        rc.bottom += rcButton.bottom + Gap;
+        DestroyWindow(pPage->hwndBack);
+        pPage->hwndBack = NULL;
+    }
+    SetWindowPos(hwndList, NULL, 0, 0, rc.right - rc.left, rc.bottom - rc.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    ShowItem(hwndList, pPage, pPage->iChosen);
+}
+
 static VOID
 ApplyLook(HWND hwndDlg, PTHEMES_PAGE pPage)
 {
@@ -314,10 +407,24 @@ ApplyLook(HWND hwndDlg, PTHEMES_PAGE pPage)
 
     if (bOk && ActivateTheme(&Selection))
     {
+        if (IsGhost(pPage, pPage->iChosen))
+        {
+            PCWSTR pszFile = pPage->Items[pPage->iActive]->ThemeFileName;
+            if (!pszFile)
+                pszFile = L"";
+            SHSetValueW(HKEY_CURRENT_USER, GHOST_KEY, GHOST_VALUE, REG_SZ, pszFile, (lstrlenW(pszFile) + 1) * sizeof(WCHAR));
+        }
+        else
+        {
+            SHDeleteValueW(HKEY_CURRENT_USER, GHOST_KEY, GHOST_VALUE);
+        }
+        pPage->bGhost = FALSE;
+
         ApplyScheme(&Scheme, &Selection);
         g_GlobalData.desktop_color = Scheme.crColor[COLOR_DESKTOP];
         g_GlobalData.ThemeSerial++;
         pPage->iActive = pPage->iChosen;
+        ShowWayBack(hwndDlg, pPage);
         LeaveHighContrast();
 
         /* The colors came one after the other: draw this window once more, with all of them */
@@ -333,6 +440,7 @@ ThemesPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
     PTHEMES_PAGE pPage = (PTHEMES_PAGE)GetWindowLongPtrW(hwndDlg, DWLP_USER);
     HWND hwndList = GetDlgItem(hwndDlg, IDC_THEMES_LIST);
     struct GdiplusStartupInput Input = { 1, NULL, FALSE, FALSE };
+    INT i;
 
     switch (uMsg)
     {
@@ -349,8 +457,35 @@ ThemesPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
             ListView_SetBkColor(hwndList, pPage->Ui.Face);
             FillPage(hwndList, pPage);
             ArrangePage(hwndList, pPage);
+            ShowWayBack(hwndDlg, pPage);
+            for (i = 0; i < pPage->cItems && !IsGhost(pPage, pPage->iActive); i++)
+            {
+                if (IsGhost(pPage, i))
+                {
+                    pPage->iChosen = i;
+                    pPage->bGhost = TRUE;
+                    PostMessageW(GetParent(hwndDlg), PSM_CHANGED, (WPARAM)hwndDlg, 0);
+                }
+            }
             ChooseItem(hwndList, pPage, pPage->iChosen);
+            PostMessageW(hwndDlg, WM_SHOWCHOSEN, 0, 0);
             return TRUE;
+
+        case WM_SHOWCHOSEN:
+            /* Only now does the list know how long it is */
+            if (pPage)
+                ShowItem(hwndList, pPage, pPage->iChosen);
+            break;
+
+        case WM_COMMAND:
+            if (pPage && LOWORD(wParam) == IDC_THEMES_BACK && (i = LookBefore(pPage)) >= 0)
+            {
+                ChooseItem(hwndList, pPage, i);
+                InvalidateRect(hwndList, NULL, TRUE);
+                pPage->bGhost = FALSE;
+                ApplyLook(hwndDlg, pPage);
+            }
+            break;
 
         case WM_THEMECHANGED:
         case WM_SYSCOLORCHANGE:
@@ -399,6 +534,8 @@ ThemesPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
                     if (pnmh->idFrom != IDC_THEMES_LIST)
                         break;
                     iItem = LookAt(hwndList, pPage, ((LPNMITEMACTIVATE)lParam)->ptAction);
+                    if (iItem >= 0)
+                        pPage->bGhost = FALSE; /* now it's the person's own choice */
                     if (iItem >= 0 && iItem != pPage->iChosen)
                     {
                         ListView_SetItemState(hwndList, iItem, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
@@ -416,12 +553,20 @@ ThemesPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
                         break;
                     }
                     pPage->iChosen = pnmv->iItem;
+                    pPage->bGhost = FALSE;
                     InvalidateRect(hwndList, NULL, TRUE);
                     PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
                     break;
                 }
 
                 case PSN_APPLY:
+                    /* What the ghost chose counts only for somebody who looks at it and presses Apply, not OK */
+                    if (pPage->bGhost && (((LPPSHNOTIFY)lParam)->lParam ||
+                                          PropSheet_GetCurrentPageHwnd(GetParent(hwndDlg)) != hwndDlg))
+                    {
+                        SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, PSNRET_NOERROR);
+                        return TRUE;
+                    }
                     if (pPage->iChosen != pPage->iActive && pPage->iChosen < pPage->cItems)
                         ApplyLook(hwndDlg, pPage);
                     SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, PSNRET_NOERROR);

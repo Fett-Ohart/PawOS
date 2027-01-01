@@ -234,6 +234,13 @@ UserInitiateShutdown(IN PETHREAD Thread,
             return STATUS_ACCESS_DENIED;
         }
 
+        /* PawOS: only whoever sits at the PC can log off or turn it off, not the others who are logged on */
+        if (!(ppi->prpwinsta->Flags & WSS_NOIO) && ppi->prpwinsta != InputWindowStation)
+        {
+            ERR("UserInitiateShutdown: Caller isn't the one using the PC\n");
+            return STATUS_ACCESS_DENIED;
+        }
+
         /*
          * NOTE: USERSRV automatically adds the shutdown flag when we poweroff or reboot.
          *

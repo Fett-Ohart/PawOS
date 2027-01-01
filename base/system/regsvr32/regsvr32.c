@@ -27,6 +27,7 @@
 #include <stdarg.h>
 #include <windef.h>
 #include <winbase.h>
+#include <ndk/rtlfuncs.h>
 #include <ole2.h>
 #include <tchar.h>
 
@@ -242,6 +243,76 @@ void DisplayMessage(BOOL bConsole, BOOL bSilent, LPCTSTR lpMessage, LPCTSTR lpTi
 		MessageBox(0,lpMessage,lpTitle,uType);
 	if (bConsole)
 		_tprintf(_T("%s: %s\n\n"),lpTitle,lpMessage);
+}
+
+// A 32-bit program can't load a 64-bit dll and the other way round. Windows'
+// regsvr32 hands such a dll to its twin, and installers count on that.
+// Returns FALSE when this wasn't the trouble or there is no twin.
+static BOOL RunTwin(LPCTSTR lptDllName, int *lpnRetValue)
+{
+	static const TCHAR *Twins[] = { _T("Sysnative"), _T("SysWOW64") };
+	TCHAR szPath[MAX_PATH], szTwin[MAX_PATH];
+	LPTSTR lptCommand, lptArguments;
+	PIMAGE_NT_HEADERS lpNtHeaders;
+	STARTUPINFO si = { sizeof(si) };
+	PROCESS_INFORMATION pi;
+	WORD wMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+	DWORD dwExitCode;
+	HMODULE hData;
+	UINT nLength;
+	BOOL bQuotes = FALSE, bStarted;
+
+	if (!SearchPath(NULL, lptDllName, NULL, MAX_PATH, szPath, NULL))
+		return FALSE;
+	hData = LoadLibraryEx(szPath, 0, LOAD_LIBRARY_AS_DATAFILE);
+	if (!hData)
+		return FALSE;
+	lpNtHeaders = RtlImageNtHeader((PVOID)((ULONG_PTR)hData & ~(ULONG_PTR)3));
+	if (lpNtHeaders)
+		wMachine = lpNtHeaders->FileHeader.Machine;
+	FreeLibrary(hData);
+
+#ifdef _WIN64
+	if (wMachine != IMAGE_FILE_MACHINE_I386)
+		return FALSE;
+	nLength = 1;
+#else
+	if (wMachine != IMAGE_FILE_MACHINE_AMD64)
+		return FALSE;
+	nLength = 0;
+#endif
+
+	// The other folder only exists on 64-bit systems
+	lptArguments = (LPTSTR)Twins[nLength];
+	nLength = GetWindowsDirectory(szTwin, MAX_PATH);
+	if (!nLength || nLength + 24 > MAX_PATH)
+		return FALSE;
+	_stprintf(szTwin + nLength, _T("\\%s\\regsvr32.exe"), lptArguments);
+	if (GetFileAttributes(szTwin) == INVALID_FILE_ATTRIBUTES)
+		return FALSE;
+
+	// Pass on everything after our own name
+	for (lptArguments = GetCommandLine(); *lptArguments; lptArguments++) {
+		if (*lptArguments == _T('"'))
+			bQuotes = !bQuotes;
+		else if (!bQuotes && (*lptArguments == _T(' ') || *lptArguments == _T('\t')))
+			break;
+	}
+	lptCommand = (LPTSTR)malloc((_tcslen(szTwin) + _tcslen(lptArguments) + 3) * sizeof(TCHAR));
+	if (!lptCommand)
+		return FALSE;
+	_stprintf(lptCommand, _T("\"%s\"%s"), szTwin, lptArguments);
+	bStarted = CreateProcess(szTwin, lptCommand, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+	free(lptCommand);
+	if (!bStarted)
+		return FALSE;
+
+	WaitForSingleObject(pi.hProcess, INFINITE);
+	if (GetExitCodeProcess(pi.hProcess, &dwExitCode))
+		*lpnRetValue = (int)dwExitCode;
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	return TRUE;
 }
 
 int WINAPI _tWinMain(
@@ -466,6 +537,9 @@ int WINAPI _tWinMain(
 				// The dll could not be loaded; display an error message
 				dwErr = GetLastError();
 				SetErrorMode(fuOldErrorMode);
+				// The twin gets the whole command line, with all the dlls that are left
+				if (dwErr == ERROR_BAD_EXE_FORMAT && RunTwin(lptDllName,&nRetValue))
+					break;
 				lptMsgBuffer = (LPTSTR)malloc((_tcslen(DllNotLoaded) + 2 + _tcslen(lptDllName) + 1) * sizeof(TCHAR));
 				_stprintf(lptMsgBuffer,DllNotLoaded,lptDllName,dwErr);
 				DisplayMessage(bConsole,bSilent,lptMsgBuffer,ModuleTitle,MB_ICONEXCLAMATION);

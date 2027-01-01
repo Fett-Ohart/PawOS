@@ -855,6 +855,12 @@ SamrOpenDomain(IN SAMPR_HANDLE ServerHandle,
     if (!NT_SUCCESS(Status))
         goto done;
 
+    Status = SampCheckClientAccess(ServerObject,
+                                   SamDbDomainObject,
+                                   &DesiredAccess);
+    if (!NT_SUCCESS(Status))
+        goto done;
+
     /* Validate the Domain SID */
     if ((DomainId->Revision != SID_REVISION) ||
         (DomainId->SubAuthorityCount > SID_MAX_SUB_AUTHORITIES) ||
@@ -4013,6 +4019,12 @@ SamrOpenGroup(IN SAMPR_HANDLE DomainHandle,
     /* Convert the RID into a string (hex) */
     _swprintf(szRid, L"%08lX", GroupId);
 
+    Status = SampCheckClientAccess(DomainObject,
+                                   SamDbGroupObject,
+                                   &DesiredAccess);
+    if (!NT_SUCCESS(Status))
+        goto done;
+
     /* Create the group object */
     Status = SampOpenDbObject(DomainObject,
                               L"Groups",
@@ -4856,6 +4868,12 @@ SamrOpenAlias(IN SAMPR_HANDLE DomainHandle,
     /* Convert the RID into a string (hex) */
     _swprintf(szRid, L"%08lX", AliasId);
 
+    Status = SampCheckClientAccess(DomainObject,
+                                   SamDbAliasObject,
+                                   &DesiredAccess);
+    if (!NT_SUCCESS(Status))
+        goto done;
+
     /* Create the alias object */
     Status = SampOpenDbObject(DomainObject,
                               L"Aliases",
@@ -5456,6 +5474,12 @@ SamrOpenUser(IN SAMPR_HANDLE DomainHandle,
 
     /* Convert the RID into a string (hex) */
     _swprintf(szRid, L"%08lX", UserId);
+
+    Status = SampCheckClientAccess(DomainObject,
+                                   SamDbUserObject,
+                                   &DesiredAccess);
+    if (!NT_SUCCESS(Status))
+        goto done;
 
     /* Create the user object */
     Status = SampOpenDbObject(DomainObject,
@@ -8051,22 +8075,24 @@ SamrChangePasswordUser(IN SAMPR_HANDLE UserHandle,
     {
         if (LmPresent)
         {
+            /*
+             * The NT password decides. Accounts whose password was set as text
+             * have no LM password, and then the new one can't be read either.
+             */
             if (!RtlEqualMemory(&StoredLmPassword,
                                 &OldLmPassword,
                                 sizeof(ENCRYPTED_LM_OWF_PASSWORD)))
             {
                 TRACE("Old LM Password does not match!\n");
-                Status = STATUS_WRONG_PASSWORD;
+                LmPresent = FALSE;
             }
-            else
+
+            if (!RtlEqualMemory(&StoredNtPassword,
+                                &OldNtPassword,
+                                sizeof(ENCRYPTED_NT_OWF_PASSWORD)))
             {
-                if (!RtlEqualMemory(&StoredNtPassword,
-                                    &OldNtPassword,
-                                    sizeof(ENCRYPTED_LM_OWF_PASSWORD)))
-                {
-                    TRACE("Old NT Password does not match!\n");
-                    Status = STATUS_WRONG_PASSWORD;
-                }
+                TRACE("Old NT Password does not match!\n");
+                Status = STATUS_WRONG_PASSWORD;
             }
         }
         else
@@ -8129,11 +8155,11 @@ SamrChangePasswordUser(IN SAMPR_HANDLE UserHandle,
 
         /* Set the fixed size user data */
         Length = sizeof(SAM_USER_FIXED_DATA);
-        Status = SampSetObjectAttribute(UserObject,
-                                        L"F",
-                                        REG_BINARY,
-                                        &UserFixedData,
-                                        Length);
+        SampSetObjectAttribute(UserObject,
+                               L"F",
+                               REG_BINARY,
+                               &UserFixedData,
+                               Length);
     }
 
 done:
@@ -9764,6 +9790,12 @@ SamrConnect5(IN PSAMPR_SERVER_NAME ServerName,
     RtlMapGenericMask(&DesiredAccess,
                       &ServerMapping);
 
+    Status = SampCheckClientAccess(NULL,
+                                   SamDbServerObject,
+                                   &DesiredAccess);
+    if (!NT_SUCCESS(Status))
+        goto done;
+
     /* Open the Server Object */
     Status = SampOpenDbObject(NULL,
                               NULL,
@@ -9782,6 +9814,7 @@ SamrConnect5(IN PSAMPR_SERVER_NAME ServerName,
         *ServerHandle = (SAMPR_HANDLE)ServerObject;
     }
 
+done:
     RtlReleaseResource(&SampResource);
 
     TRACE("SamrConnect5 done (Status 0x%08lx)\n", Status);

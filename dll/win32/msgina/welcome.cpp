@@ -32,9 +32,11 @@ struct USER
     WCHAR Name[UNLEN + 1];
     WCHAR Shown[UNLEN + 1];
     bool Admin;
+    bool SignedIn;
+    HBITMAP hFace;      // the picture they chose, or NULL
 };
 
-enum HIT { HIT_NONE, HIT_ENTER, HIT_OTHER, HIT_RESTART, HIT_OFF, HIT_USER };
+enum HIT { HIT_NONE, HIT_ENTER, HIT_OTHER, HIT_RESTART, HIT_OFF, HIT_SWITCH, HIT_USER };
 
 class CWelcome
 {
@@ -74,11 +76,15 @@ private:
     int S(int Size) { return MulDiv(Size, max(m_cy, 720), 900); }
 
     void Start(HWND hWnd);
+    bool FitScreen();
+    void FreeScreen();
     void MakeBack();
     void Blur(int cx);
     HFONT Font(int Height, int Weight);
 
-    int CardHeight(int User) { return User == m_Selected ? S(m_Password ? 214 : 144) : S(72); }
+    int CardHeight(int User) { return User == m_Selected ? S(m_Password ? 214 : 144) : S(Row()); }
+    int Gap() { return Row() < 72 ? 6 : 14; }
+    int Row();
     void CardRect(int User, RECT *rc);
     void FieldRect(RECT *rc);
     bool ButtonRect(int Which, RECT *rc);
@@ -87,7 +93,7 @@ private:
     void Card(const RECT &rc, int Radius, COLORREF Top, COLORREF Bottom, int Strength);
     void Write(HFONT hFont, COLORREF Color, LPCWSTR Text, RECT rc, UINT Flags);
     void Button(int Which, UINT Id, COLORREF Fill, int Strength);
-    void Face(int x, int y, int Size);
+    void Face(int User, int x, int y, int Size);
     void Draw();
     void Refresh();
 
@@ -110,12 +116,29 @@ CWelcome::CWelcome(PGINA_CONTEXT Context, bool Locked) :
 
 CWelcome::~CWelcome()
 {
+    FreeScreen();
+    if (m_FieldBrush)
+        DeleteObject(m_FieldBrush);
+    if (m_hFace)
+        DeleteObject(m_hFace);
+    for (int i = 0; i < m_Count; i++)
+    {
+        if (m_Users[i].hFace)
+            DeleteObject(m_Users[i].hFace);
+    }
+}
+
+// Everything that has the size of the screen
+void
+CWelcome::FreeScreen()
+{
     if (m_hdc)
     {
-        SelectObject(m_hdc, m_hOld);
+        if (m_hOld)
+            SelectObject(m_hdc, m_hOld);
         DeleteDC(m_hdc);
     }
-    HGDIOBJ Objects[] = { m_hBitmap, m_Clock, m_Date, m_Name, m_Bold, m_Text, m_FieldBrush, m_hFace };
+    HGDIOBJ Objects[] = { m_hBitmap, m_Clock, m_Date, m_Name, m_Bold, m_Text };
     for (int i = 0; i < (int)_countof(Objects); i++)
     {
         if (Objects[i])
@@ -123,6 +146,11 @@ CWelcome::~CWelcome()
     }
     delete[] m_Back;
     delete[] m_Glass;
+    m_hdc = NULL;
+    m_hOld = NULL;
+    m_hBitmap = NULL;
+    m_Clock = m_Date = m_Name = m_Bold = m_Text = NULL;
+    m_Bits = m_Back = m_Glass = NULL;
 }
 
 /* WHO IS THERE ***************************************************************/
@@ -156,6 +184,15 @@ CWelcome::FindUsers()
     {
         StringCchCopyW(m_Users[0].Name, _countof(m_Users[0].Name), m_Context->UserName);
         StringCchCopyW(m_Users[0].Shown, _countof(m_Users[0].Shown), m_Context->UserName);
+        USER_INFO_10 *Mine = NULL;
+        if (NetUserGetInfo(NULL, m_Users[0].Name, 10, (PBYTE *)&Mine) == NERR_Success && Mine)
+        {
+            if (Mine->usri10_full_name && Mine->usri10_full_name[0])
+                StringCchCopyW(m_Users[0].Shown, _countof(m_Users[0].Shown), Mine->usri10_full_name);
+            NetApiBufferFree(Mine);
+        }
+        m_Users[0].Admin = m_Users[0].SignedIn = false;
+        m_Users[0].hFace = PawUi_UserPicture(m_Users[0].Name);
         m_Count = 1;
         return m_Context->UserName[0] != 0;
     }
@@ -206,6 +243,11 @@ CWelcome::FindUsers()
             MoveMemory(&m_Users[i], &m_Users[i + 1], (m_Count - i) * sizeof(USER));
             i--;
         }
+    }
+    for (int i = 0; i < m_Count; i++)
+    {
+        m_Users[i].SignedIn = IsSignedIn(m_Context, m_Users[i].Name);
+        m_Users[i].hFace = PawUi_UserPicture(m_Users[i].Name);
     }
     return m_Count > 0;
 }
@@ -362,18 +404,38 @@ CWelcome::Write(HFONT hFont, COLORREF Color, LPCWSTR Text, RECT rc, UINT Flags)
 }
 
 void
-CWelcome::Face(int x, int y, int Size)
+CWelcome::Face(int User, int x, int y, int Size)
 {
+    HBITMAP hFace = m_Users[User].hFace ? m_Users[User].hFace : m_hFace;
     BITMAP bm;
     HDC hdc;
     HGDIOBJ hOld;
     HRGN hRound;
 
-    if (!m_hFace || !GetObjectW(m_hFace, sizeof(bm), &bm))
+    if (!hFace || !GetObjectW(hFace, sizeof(bm), &bm))
         return;
     hdc = CreateCompatibleDC(m_hdc);
-    hOld = SelectObject(hdc, m_hFace);
+    hOld = SelectObject(hdc, hFace);
     SetStretchBltMode(m_hdc, HALFTONE);
+    if (hFace == m_hFace)
+    {
+        /* Ours has see-through corners: put it on what is there, in its own size, then shrink that */
+        HDC hdcMix = CreateCompatibleDC(m_hdc);
+        HBITMAP hMix = CreateCompatibleBitmap(m_hdc, bm.bmWidth, bm.bmHeight);
+        HGDIOBJ hOldMix = SelectObject(hdcMix, hMix);
+        BLENDFUNCTION Blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+
+        SetStretchBltMode(hdcMix, HALFTONE);
+        StretchBlt(hdcMix, 0, 0, bm.bmWidth, bm.bmHeight, m_hdc, x, y, Size, Size, SRCCOPY);
+        GdiAlphaBlend(hdcMix, 0, 0, bm.bmWidth, bm.bmHeight, hdc, 0, 0, bm.bmWidth, bm.bmHeight, Blend);
+        StretchBlt(m_hdc, x, y, Size, Size, hdcMix, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
+        SelectObject(hdcMix, hOldMix);
+        DeleteObject(hMix);
+        DeleteDC(hdcMix);
+        SelectObject(hdc, hOld);
+        DeleteDC(hdc);
+        return;
+    }
     hRound = CreateRoundRectRgn(x, y, x + Size + 1, y + Size + 1, Size / 5, Size / 5);
     SelectClipRgn(m_hdc, hRound);
     StretchBlt(m_hdc, x, y, Size, Size, hdc, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
@@ -385,13 +447,24 @@ CWelcome::Face(int x, int y, int Size)
 
 /* WHERE THINGS ARE ***********************************************************/
 
+/* The height of everybody but the chosen one: smaller in a big family, so that nobody is out of sight */
+int
+CWelcome::Row()
+{
+    int Others = m_Count - 1, Room = MulDiv(m_cy - S(100) - S(330), 96, S(96)) - 214;
+
+    if (Others < 1 || Room >= Others * (72 + 14))
+        return 72;
+    return max(40, min(64, Room / Others - 6));
+}
+
 void
 CWelcome::CardRect(int User, RECT *rc)
 {
     int y = S(330);
 
     for (int i = m_First; i < User; i++)
-        y += CardHeight(i) + S(14);
+        y += CardHeight(i) + S(Gap());
     SetRect(rc, S(96), y, S(96) + S(540), y + CardHeight(User));
 }
 
@@ -421,6 +494,13 @@ CWelcome::ButtonRect(int Which, RECT *rc)
         rc->top = rc->bottom - S(48);
         return m_Selected >= m_First;
     }
+    if (Which == HIT_SWITCH)
+    {
+        if (!m_Locked)
+            return false;
+        SetRect(rc, Right - S(150), m_cy - S(46) - S(40), Right, m_cy - S(46));
+        return true;
+    }
     if (m_Locked || (Which != HIT_OTHER && !m_Context->bShutdownWithoutLogon))
         return false;
 
@@ -438,7 +518,7 @@ CWelcome::HitTest(POINT pt)
 {
     RECT rc;
 
-    for (int i = HIT_ENTER; i <= HIT_OFF; i++)
+    for (int i = HIT_ENTER; i <= HIT_SWITCH; i++)
     {
         if (ButtonRect(i, &rc) && PtInRect(&rc, pt))
             return i;
@@ -446,6 +526,8 @@ CWelcome::HitTest(POINT pt)
     for (int i = m_First; i < m_Count; i++)
     {
         CardRect(i, &rc);
+        if (rc.bottom > m_cy - S(100))
+            break;
         if (PtInRect(&rc, pt))
             return HIT_USER + i;
     }
@@ -495,23 +577,44 @@ CWelcome::Draw()
     Write(m_Date, White, Text, rc, DT_VCENTER);
 
     // Everybody who can come in
+    bool Below = false;
     for (int i = m_First; i < m_Count; i++)
     {
         bool Chosen = i == m_Selected;
-        int Size = S(Chosen ? 88 : 48), Pad = S(Chosen ? 28 : 12);
+        int Edge1 = Row() < 72 ? 6 : 12;
+        int Size = S(Chosen ? 88 : Row() - 2 * Edge1), Pad = S(Chosen ? 28 : Edge1);
         RECT Card1;
 
         CardRect(i, &Card1);
         if (Card1.bottom > m_cy - S(100))
+        {
+            Below = true;
             break;
+        }
         Card(Card1, S(18), Chosen ? Glow : PawUi_Mix(Night, Glow, m_Hot == HIT_USER + i ? 200 : 90), Night, 176);
-        Face(Card1.left + Pad, Card1.top + Pad, Size);
+        Face(i, Card1.left + Pad, Card1.top + Pad, Size);
 
         rc = Card1;
         rc.left += Pad + Size + S(20);
         rc.right -= S(24);
         if (!Chosen)
         {
+            if (m_Users[i].SignedIn && Row() < 72)
+            {
+                LoadStringW(hDllInstance, IDS_WELCOME_SIGNEDIN, Text, _countof(Text));
+                Write(m_Text, Teal, Text, rc, DT_VCENTER | DT_RIGHT);
+                rc.right -= S(110);
+            }
+            else if (m_Users[i].SignedIn)
+            {
+                LoadStringW(hDllInstance, IDS_WELCOME_SIGNEDIN, Text, _countof(Text));
+                RECT Low = rc;
+                Low.top += S(37);
+                Low.bottom -= S(11);
+                Write(m_Text, Teal, Text, Low, DT_VCENTER);
+                rc.top += S(11);
+                rc.bottom -= S(35);
+            }
             Write(m_Bold, White, m_Users[i].Shown, rc, DT_VCENTER);
             continue;
         }
@@ -526,7 +629,8 @@ CWelcome::Draw()
         if (m_Password && m_Caps)
             Message = IDS_WELCOME_CAPS;
         else if (!Message)
-            Message = m_Locked ? IDS_WELCOME_LOCKED : m_Password ? IDS_WELCOME_TYPE : IDS_WELCOME_READY;
+            Message = m_Locked ? IDS_WELCOME_LOCKED : m_Users[i].SignedIn ? IDS_WELCOME_OPEN :
+                      m_Password ? IDS_WELCOME_TYPE : IDS_WELCOME_READY;
         LoadStringW(hDllInstance, Message, Text, _countof(Text));
         Write(m_Text, m_Error ? Pink : Soft, Text, rc, DT_VCENTER);
 
@@ -536,6 +640,13 @@ CWelcome::Draw()
             PawUi_RoundRect(m_hdc, &rc, S(11), Field, Field, 256, Teal, m_Focus == HIT_NONE ? 256 : 120);
         }
         Button(HIT_ENTER, IDS_WELCOME_ENTER, Teal, 256);
+    }
+
+    if (Below || m_First > 0)
+    {
+        LoadStringW(hDllInstance, IDS_WELCOME_MORE, Text, _countof(Text));
+        SetRect(&rc, S(96) + S(560), S(330), S(96) + S(960), S(356));
+        Write(m_Text, Soft, Text, rc, DT_VCENTER);
     }
 
     // PawOS
@@ -551,6 +662,7 @@ CWelcome::Draw()
     Button(HIT_OTHER, IDS_WELCOME_OTHER, Glow, 200);
     Button(HIT_RESTART, IDS_WELCOME_RESTART, Glow, 200);
     Button(HIT_OFF, IDS_WELCOME_OFF, Red, 256);
+    Button(HIT_SWITCH, IDS_WELCOME_SWITCH, Glow, 200);
     GdiFlush();
 }
 
@@ -608,7 +720,8 @@ CWelcome::Select(int User, bool Clicked)
 
     if (m_Locked)
     {
-        m_Password = m_Context->Password[0] != 0;
+        // They may have made or removed their password since they signed in
+        m_Password = !IsOwnPassword(m_Context, Empty);
     }
     else
     {
@@ -623,7 +736,8 @@ CWelcome::Select(int User, bool Clicked)
         }
     }
 
-    // Down here there's no room for a big card
+    // Everybody in sight if possible, but the chosen one for certain
+    m_First = 0;
     for (;;)
     {
         RECT rc;
@@ -653,7 +767,7 @@ CWelcome::Enter()
 
     if (m_Locked)
     {
-        bool Right = wcscmp(Password, m_Context->Password) == 0;
+        bool Right = IsOwnPassword(m_Context, Password) != FALSE;
         SecureZeroMemory(Password, sizeof(Password));
         if (Right)
         {
@@ -710,6 +824,9 @@ CWelcome::Do(int Hit)
             break;
         case HIT_OFF:
             EndDialog(m_hWnd, WLX_SAS_ACTION_SHUTDOWN_POWER_OFF);
+            break;
+        case HIT_SWITCH:
+            EndDialog(m_hWnd, WLX_SAS_ACTION_SWITCH_CONSOLE);
             break;
         default:
             if (Hit - HIT_USER != m_Selected)
@@ -798,14 +915,14 @@ CWelcome::EditProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
     return CallWindowProcW(This->m_OldEdit, hWnd, Msg, wParam, lParam);
 }
 
-void
-CWelcome::Start(HWND hWnd)
+// At the start, and when another screen has become the main one
+bool
+CWelcome::FitScreen()
 {
     BITMAPINFO Info = {{ sizeof(Info.bmiHeader) }};
     HDC hdc;
-    int Last = -1;
 
-    m_hWnd = hWnd;
+    FreeScreen();
     m_cx = GetSystemMetrics(SM_CXSCREEN);
     m_cy = GetSystemMetrics(SM_CYSCREEN);
 
@@ -820,8 +937,9 @@ CWelcome::Start(HWND hWnd)
     if (!m_hdc || !m_hBitmap)
     {
         // The other way to log on needs less memory
-        EndDialog(hWnd, WELCOME_OTHER_USER);
-        return;
+        FreeScreen();
+        EndDialog(m_hWnd, WELCOME_OTHER_USER);
+        return false;
     }
     m_hOld = SelectObject(m_hdc, m_hBitmap);
 
@@ -830,9 +948,38 @@ CWelcome::Start(HWND hWnd)
     m_Name = Font(S(31), FW_BOLD);
     m_Bold = Font(S(17), FW_BOLD);
     m_Text = Font(S(17), FW_NORMAL);
+    MakeBack();
+
+    SetWindowPos(m_hWnd, HWND_TOP, GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
+                 GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN), SWP_NOACTIVATE);
+    return true;
+}
+
+void
+CWelcome::Start(HWND hWnd)
+{
+    int Last = -1;
+
+    m_hWnd = hWnd;
+    if (!FitScreen())
+        return;
     m_FieldBrush = CreateSolidBrush(Field);
     m_hFace = (HBITMAP)LoadImageW(hDllInstance, MAKEINTRESOURCEW(IDB_WELCOME_USER), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
-    MakeBack();
+    {
+        DIBSECTION Dib;
+
+        /* AlphaBlend wants the colors multiplied with the alpha */
+        if (GetObjectW(m_hFace, sizeof(Dib), &Dib) == sizeof(Dib) && Dib.dsBm.bmBitsPixel == 32)
+        {
+            BYTE *Pixel = (BYTE *)Dib.dsBm.bmBits;
+            GdiFlush();
+            for (LONG i = Dib.dsBm.bmWidth * Dib.dsBm.bmHeight; i > 0; i--, Pixel += 4)
+            {
+                for (int c = 0; c < 3; c++)
+                    Pixel[c] = (BYTE)(Pixel[c] * Pixel[3] / 255);
+            }
+        }
+    }
 
     m_hEdit = CreateWindowExW(0, L"EDIT", NULL, WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL,
                               -200, -200, 20, 20, hWnd, (HMENU)IDC_PASSWORD, hDllInstance, NULL);
@@ -843,8 +990,6 @@ CWelcome::Start(HWND hWnd)
     SendMessageW(m_hEdit, EM_LIMITTEXT, 255, 0);
     m_Caps = !!(GetKeyState(VK_CAPITAL) & 1);
 
-    SetWindowPos(hWnd, HWND_TOP, GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
-                 GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN), SWP_NOACTIVATE);
     SetTimer(hWnd, TIMER_CLOCK, 1000, NULL);
 
     // Whoever was here last is chosen already, or the only one there is
@@ -898,6 +1043,15 @@ CWelcome::DialogProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
             EndPaint(hWnd, &ps);
             return TRUE;
         }
+
+        case WM_DISPLAYCHANGE:
+            // Somebody plugged in a screen, or pulled one out
+            if (This->FitScreen())
+            {
+                SendMessageW(This->m_hEdit, WM_SETFONT, (WPARAM)This->m_Bold, FALSE);
+                This->Refresh();
+            }
+            return TRUE;
 
         case WM_CTLCOLOREDIT:
             SetTextColor((HDC)wParam, White);

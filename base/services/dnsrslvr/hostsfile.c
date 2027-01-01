@@ -287,6 +287,48 @@ OpenHostsFile(VOID)
 }
 
 
+/*
+ * PawOS: a changed hosts file counts at once, as in Windows, not only after a restart.
+ * Called before each question; costs one open and close.
+ */
+VOID
+CheckHostsFile(VOID)
+{
+    static RTL_CRITICAL_SECTION Lock = { NULL, -1, 0, 0, 0, 0 };
+    static FILETIME LastTime;
+    static DWORD LastSize;
+    static BOOL bRead = FALSE;
+    FILETIME Time = { 0, 0 };
+    DWORD Size = 0;
+    FILE *pHostFile;
+    HANDLE hFile;
+
+    EnterCriticalSection(&Lock);
+
+    pHostFile = OpenHostsFile();
+    if (pHostFile != NULL)
+    {
+        hFile = (HANDLE)_get_osfhandle(_fileno(pHostFile));
+        GetFileTime(hFile, NULL, NULL, &Time);
+        Size = GetFileSize(hFile, NULL);
+        fclose(pHostFile);
+    }
+
+    if (!bRead || Size != LastSize || CompareFileTime(&Time, &LastTime) != 0)
+    {
+        /* Also the other answers: the file goes before them */
+        if (bRead)
+            DnsIntCacheFlush(CACHE_FLUSH_ALL);
+        ReadHostsFile();
+        LastTime = Time;
+        LastSize = Size;
+        bRead = TRUE;
+    }
+
+    LeaveCriticalSection(&Lock);
+}
+
+
 BOOL
 ReadHostsFile(VOID)
 {

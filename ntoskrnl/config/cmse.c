@@ -302,17 +302,6 @@ CmpQuerySecurityDescriptor(IN PCM_KEY_CONTROL_BLOCK Kcb,
     return Status;
 }
 
-NTSTATUS
-CmpSetSecurityDescriptor(IN PCM_KEY_CONTROL_BLOCK Kcb,
-                         IN PSECURITY_INFORMATION SecurityInformation,
-                         IN PSECURITY_DESCRIPTOR SecurityDescriptor,
-                         IN POOL_TYPE PoolType,
-                         IN PGENERIC_MAPPING GenericMapping)
-{
-    DPRINT("CmpSetSecurityDescriptor()\n");
-    return STATUS_SUCCESS;
-}
-
 /*
  * Allocate a fresh self-referential security cell holding the supplied
  * self-relative descriptor and point the key cell at it. HvAllocateCell may
@@ -341,7 +330,7 @@ CmpAssignSecurityToCell(IN PHHIVE Hive,
     SecurityCellIndex = HvAllocateCell(Hive,
                                        FIELD_OFFSET(CM_KEY_SECURITY, Descriptor) +
                                        DescriptorLength,
-                                       Stable,
+                                       HvGetCellType(KeyCellIndex),
                                        HCELL_NIL);
     if (SecurityCellIndex == HCELL_NIL)
     {
@@ -369,6 +358,99 @@ CmpAssignSecurityToCell(IN PHHIVE Hive,
     HvReleaseCell(Hive, KeyCellIndex);
     HvReleaseCell(Hive, SecurityCellIndex);
     return STATUS_SUCCESS;
+}
+
+/*
+ * Merges the parts named in SecurityInformation into the descriptor of a key.
+ * Called with the registry locked exclusively.
+ */
+NTSTATUS
+CmpSetSecurityDescriptor(IN PCM_KEY_CONTROL_BLOCK Kcb,
+                         IN PSECURITY_INFORMATION SecurityInformation,
+                         IN PSECURITY_DESCRIPTOR SecurityDescriptor,
+                         IN POOL_TYPE PoolType,
+                         IN PGENERIC_MAPPING GenericMapping)
+{
+    PHHIVE Hive = Kcb->KeyHive;
+    PCM_KEY_NODE KeyNode;
+    PCM_KEY_SECURITY Security = NULL;
+    HCELL_INDEX OldCell, NewCell;
+    PSECURITY_DESCRIPTOR NewSd, StubSd = NULL;
+    ULONG Length = 0;
+    NTSTATUS Status;
+
+    DPRINT("CmpSetSecurityDescriptor()\n");
+
+    KeyNode = (PCM_KEY_NODE)HvGetCell(Hive, Kcb->KeyCell);
+    if (KeyNode == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    /* Start with what is there */
+    OldCell = KeyNode->Security;
+    if (OldCell != HCELL_NIL)
+    {
+        Security = (PCM_KEY_SECURITY)HvGetCell(Hive, OldCell);
+        if (Security == NULL)
+        {
+            HvReleaseCell(Hive, Kcb->KeyCell);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        ASSERT(Security->Signature == CM_KEY_SECURITY_SIGNATURE);
+        NewSd = &Security->Descriptor;
+    }
+    else
+    {
+        /* Some keys have nothing yet, see CmpQuerySecurityDescriptor */
+        const SECURITY_INFORMATION Everything = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
+                                                DACL_SECURITY_INFORMATION;
+
+        CmpQueryStubSecurityDescriptor(Everything, NULL, &Length);
+        StubSd = ExAllocatePoolWithTag(PagedPool, Length, TAG_CMSD);
+        if (StubSd == NULL)
+        {
+            HvReleaseCell(Hive, Kcb->KeyCell);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        CmpQueryStubSecurityDescriptor(Everything, StubSd, &Length);
+        NewSd = StubSd;
+    }
+
+    Status = SeSetSecurityDescriptorInfo(NULL,
+                                         SecurityInformation,
+                                         SecurityDescriptor,
+                                         &NewSd,
+                                         PoolType,
+                                         GenericMapping);
+    if (StubSd != NULL)
+        ExFreePoolWithTag(StubSd, TAG_CMSD);
+    if (Security != NULL)
+        HvReleaseCell(Hive, OldCell);
+    HvReleaseCell(Hive, Kcb->KeyCell);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* This may move the cells, get them again afterwards */
+    CmpLockHiveFlusherShared((PCMHIVE)Hive);
+    Status = CmpAssignSecurityToCell(Hive, Kcb->KeyCell, NewSd);
+    if (NT_SUCCESS(Status) && OldCell != HCELL_NIL)
+    {
+        /* Give back the old one. Several keys may share it */
+        KeyNode = (PCM_KEY_NODE)HvGetCell(Hive, Kcb->KeyCell);
+        if (KeyNode != NULL)
+        {
+            NewCell = KeyNode->Security;
+            KeyNode->Security = OldCell;
+            HvMarkCellDirty(Hive, OldCell, FALSE);
+            CmpFreeSecurityDescriptor(Hive, Kcb->KeyCell);
+            KeyNode->Security = NewCell;
+            HvReleaseCell(Hive, Kcb->KeyCell);
+        }
+    }
+    CmpUnlockHiveFlusher((PCMHIVE)Hive);
+
+    /* SeSetSecurityDescriptorInfo made it */
+    ExFreePoolWithTag(NewSd, TAG_SD);
+    return Status;
 }
 
 NTSTATUS

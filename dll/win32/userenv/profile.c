@@ -1196,20 +1196,20 @@ DeleteProfileW(
         return FALSE;
     }
 
-    if (lpProfilePath != NULL)
+    dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                            L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList",
+                            0,
+                            KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS | DELETE,
+                            &hProfilesKey);
+    if (dwError != ERROR_SUCCESS)
     {
-        dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-                                L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList",
-                                0,
-                                KEY_QUERY_VALUE,
-                                &hProfilesKey);
-        if (dwError != ERROR_SUCCESS)
-        {
-            DPRINT1("Error: %lu\n", dwError);
-            goto done;
-        }
+        DPRINT1("Error: %lu\n", dwError);
+        goto done;
+    }
 
-        dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+    if (lpProfilePath == NULL)
+    {
+        dwError = RegOpenKeyExW(hProfilesKey,
                                 lpSidString,
                                 0,
                                 KEY_QUERY_VALUE,
@@ -1257,6 +1257,21 @@ DeleteProfileW(
         goto done;
     }
 
+    /* Forget it, somebody new must not get the rules of the old folder */
+    if (hProfileKey != NULL)
+    {
+        RegCloseKey(hProfileKey);
+        hProfileKey = NULL;
+    }
+    dwError = RegDeleteKeyW(hProfilesKey, lpSidString);
+    if (dwError == ERROR_FILE_NOT_FOUND)
+        dwError = ERROR_SUCCESS;
+    if (dwError != ERROR_SUCCESS)
+    {
+        DPRINT1("Error: %lu\n", dwError);
+        goto done;
+    }
+
     bRet = TRUE;
 
 done:
@@ -1265,6 +1280,9 @@ done:
 
     if (hProfilesKey != NULL)
         RegCloseKey(hProfilesKey);
+
+    if (!bRet)
+        SetLastError(dwError);
 
     return bRet;
 }
@@ -2162,6 +2180,10 @@ LoadUserProfileW(
         SetProfileData(SidString.Buffer,
                        lpProfileInfo->dwFlags,
                        hToken);
+
+        /* The first time only: nobody else gets in here from now on */
+        MakeProfilePrivate(SidString.Buffer);
+        ProtectSystemFolders();
     }
 
     /* Open future HKEY_CURRENT_USER */

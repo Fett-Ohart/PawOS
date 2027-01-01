@@ -645,7 +645,8 @@ ObQueryDeviceMapInformation(
     /* Copy back data */
     _SEH2_TRY
     {
-        RtlCopyMemory(DeviceMapInfo, &MapInfo, sizeof(PROCESS_DEVICEMAP_INFORMATION));
+        /* The caller's buffer is only as big as Query, the whole union is 4 bytes bigger on x64 */
+        RtlCopyMemory(&DeviceMapInfo->Query, &MapInfo.Query, sizeof(MapInfo.Query));
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {

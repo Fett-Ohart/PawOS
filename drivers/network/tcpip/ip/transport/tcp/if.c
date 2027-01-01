@@ -91,6 +91,18 @@ TCPUpdateInterfaceLinkStatus(PIP_INTERFACE IF)
         netif_set_link_down(IF->TCPContext);
 }
 
+/* Where lwIP takes the MTU of a connection from. NULL: lwIP picks one itself */
+struct netif *
+TCPRouteInterface(unsigned int Destination)
+{
+    IP_ADDRESS Address;
+    PNEIGHBOR_CACHE_ENTRY NCE;
+
+    AddrInitIPv4(&Address, Destination);
+    NCE = RouteGetRouteToDestination(&Address);
+    return NCE ? NCE->Interface->TCPContext : NULL;
+}
+
 err_t
 TCPInterfaceInit(struct netif *netif)
 {
@@ -100,7 +112,7 @@ TCPInterfaceInit(struct netif *netif)
     RtlCopyMemory(netif->hwaddr, IF->Address, netif->hwaddr_len);
 
     netif->output = TCPSendDataCallback;
-    netif->mtu = IF->MTU;
+    netif->mtu = (u16_t)min(IF->MTU, 0xFFFF);
 
     netif->name[0] = 'e';
     netif->name[1] = 'n';
@@ -148,6 +160,8 @@ TCPUpdateInterfaceIPInformation(PIP_INTERFACE IF)
     ip_addr_t gw;
 
     gw.addr = 0;
+
+    ((struct netif *)IF->TCPContext)->mtu = (u16_t)min(IF->MTU, 0xFFFF);
 
     GetInterfaceIPv4Address(IF,
                             ADE_UNICAST,

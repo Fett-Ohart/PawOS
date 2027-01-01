@@ -416,15 +416,6 @@ E1000ConfigureInterruptThrottling(
      * Configure interrupt throttle rate (ITR)
      * ITR register value = 1000000000 / (desired_int_per_sec * 256)
      *
-     * Common values:
-     *   20000 = ~195 int/sec (bulk latency - high throughput)
-     *   8000  = ~488 int/sec (low latency)
-     *   2000  = ~1953 int/sec (lowest latency)
-     *
-     * Note: Hardware interprets ITR value differently on different models.
-     * 82574L uses 256ns units, so ITR=20000 means 20000*256ns = 5.12ms between
-     * interrupts, which is ~195 int/sec.
-     *
      * For initial configuration, use a balanced value and enable dynamic mode.
      */
 
@@ -437,7 +428,7 @@ E1000ConfigureInterruptThrottling(
     KeQuerySystemTime(&Adapter->LastItrUpdateTime);
 
     /* Start with medium latency value */
-    ItrValue = 8000;  /* ~488 int/sec - balanced starting point */
+    ItrValue = 1000000000 / (20000 * 256);
     Adapter->CurrentItr = ItrValue;
 
     /* Set global ITR */
@@ -529,21 +520,14 @@ E1000UpdateAdaptiveItr(
     ULONG CurrentSetting;
 
     /*
-     * ITR values following Linux e1000e semantics.
-     * These are in 256ns units for the hardware register.
-     *
-     * Linux values from netdev.c e1000_update_itr():
-     *   lowest_latency = 70000 (very aggressive coalescing, low int rate)
-     *   low_latency    = 20000 (balanced)
-     *   bulk_latency   = 4000  (minimal coalescing, high int rate for throughput)
-     *
-     * IMPORTANT: In e1000e, LOWER values mean HIGHER interrupt rates.
-     * This is counter-intuitive but matches the hardware behavior.
+     * The time between two interrupts, in units of 256 ns. These are the rates
+     * Linux's e1000e uses. Much longer pauses hold up TCP: it has only one
+     * window of data on its way and waits for the answer before sending more.
      */
     static const ULONG ItrValues[] = {
-        5000,   /* lowest_latency: ~780 int/sec - responsive for small packets */
-        10000,  /* low_latency: ~390 int/sec - balanced */
-        20000   /* bulk_latency: ~195 int/sec - throughput optimized */
+        1000000000 / (70000 * 256), /* lowest_latency: small packets */
+        1000000000 / (20000 * 256), /* low_latency: balanced */
+        1000000000 / (4000 * 256)   /* bulk_latency: big packets */
     };
 
     /* Only adjust if in dynamic mode */

@@ -7,7 +7,8 @@ sold since about 2007, also the ones in laptops. No maker's driver is needed.
 
 | Part | Where | What it does |
 |---|---|---|
-| driver | here | finds the camera, turns it on, puts the pictures together (`uvc.c`: what the camera can do; `stream.c`: pictures, who may use it; `pawcam.c`: the device) |
+| driver | here | finds the camera, turns it on, puts the pictures together (`uvc.c`: what the camera can do; `usbstream.c`: the bytes from the cable; `pawcam.c`: the device). `door.c` and `stream.c`, programs' requests, the queue of pictures and who may use the camera, know nothing about USB |
+| Linux's driver | `drivers/graft/lxuvc` | the 84 webcams that follow the standard badly, by name, with Linux's `uvcvideo`. It uses the same `door.c` and `stream.c`, so programs see no difference |
 | the door | `sdk/include/reactos/drivers/pawcam.h` | how programs talk to the driver, the same for 32 and 64 bits |
 | library | `sdk/lib/pawcam` | finding a camera, reading from it, turning YUY2, NV12 and JPEG pictures into RGB or NV12 |
 | DirectShow | `dll/directx/wine/qcap` (`pawcam.c`), `devenum` | the older way programs open a camera |
@@ -29,6 +30,6 @@ write the answer itself. That is Paw Guard's work.
 
 - One program at a time. A second one hears "somebody else is using it", as in Windows before 2016.
 - The camera goes off when the program closes its handle, however it ends.
-- Not there: H.264 from the camera, still picture buttons, cameras older than the standard. Linux's `uvcvideo` and
-  `gspca` on the graft could stand behind the same door for those.
+- Not there: H.264 from the camera, still picture buttons, cameras older than the standard. Linux's `gspca` on the
+  graft could stand behind the same door for those: a driver there needs the `Source...` functions in `pawcam.h`.
 - We have no `MFCaptureEngine.dll`. Chrome looks for it and uses DirectShow when it is missing.

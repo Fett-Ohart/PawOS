@@ -22,21 +22,6 @@ NTFS_FORMAT_DATA NtfsFormatData;
 
 /* FUNCTIONS *****************************************************************/
 
-NTSTATUS
-NtfsWriteFormatBytes(ULONGLONG ByteOffset, PVOID Buffer, ULONG Length)
-{
-    LARGE_INTEGER Offset;
-    IO_STATUS_BLOCK Iosb;
-    NTSTATUS Status;
-
-    Offset.QuadPart = (LONGLONG)ByteOffset;
-    Status = NtWriteFile(DISK_HANDLE, NULL, NULL, NULL, &Iosb,
-                         Buffer, Length, &Offset, NULL);
-    if (NT_SUCCESS(Status) && Iosb.Information != Length)
-        Status = STATUS_DEVICE_DATA_ERROR;
-    return Status;
-}
-
 VOID
 NtfsGetSystemTimeAsFileTime(OUT PFILETIME lpFileTime)
 {
@@ -120,12 +105,7 @@ ComputeLayout(IN ULONG ClusterSize)
     ULONG     C;
     ULONGLONG Lcn;
 
-    // Windows 10 1709 and later format NTFS with clusters of up to 2 MiB
-    // (format /A:128K .. /A:2M); the boot sector then stores
-    // SectorsPerCluster in its negative-shift form (see bootsect.c).
-    if (Bps < 512 || Bps > 4096 || (Bps & (Bps - 1)) != 0 ||
-        (ClusterSize != 0 && (ClusterSize < Bps || ClusterSize > NTFS_MAX_CLUSTER_SIZE ||
-                              (ClusterSize & (ClusterSize - 1)) != 0)))
+    if (Bps == 0)
         return STATUS_INVALID_PARAMETER;
 
     VolumeBytes   = DISK_LEN->Length.QuadPart;
@@ -181,27 +161,14 @@ ComputeLayout(IN ULONG ClusterSize)
     // $MFTMirr: the first four system records.
     LAYOUT.MftMirrClusters = (ULONG)CEIL_DIV((ULONGLONG)MFT_MIRR_COUNT * MFT_RECORD_SIZE, (ULONGLONG)C);
 
-    // $LogFile: sized from the volume the way Windows' format does it
-    // (ntfs-3g's mkntfs documents the same table, measured on Windows
-    // volumes): 2 MiB up to 200 MiB, 64 MiB from 12 GiB, and in between
-    // about volume/200 rounded down to a cluster. Never below 2 MiB:
-    // smaller logs leave NTFS too little room for its restart area and a
-    // checkpoint's worth of records.
+    // $LogFile: ~0.78% of the volume, clamped to [256 KB, 64 MB].
     {
-        ULONGLONG LogVolume = LAYOUT.ClusterCount * C;
-        ULONGLONG LogBytes;
+        ULONGLONG LogBytes = VolumeBytes / 128;
 
-        if (LogVolume <= (200ULL * 1024 * 1024))
-            LogBytes = 2ULL * 1024 * 1024;
-        else if (LogVolume >= (12ULL * 1024 * 1024 * 1024))
+        if (LogBytes < (256ULL * 1024))
+            LogBytes = 256ULL * 1024;
+        if (LogBytes > (64ULL * 1024 * 1024))
             LogBytes = 64ULL * 1024 * 1024;
-        else
-            LogBytes = (LogVolume / 200) & ~((ULONGLONG)C - 1);
-
-        if (LogBytes < (2ULL * 1024 * 1024))
-            LogBytes = 2ULL * 1024 * 1024;
-        // Whole 4 KB log pages, whatever the cluster size.
-        LogBytes = (LogBytes + 0xFFF) & ~0xFFFULL;
 
         LAYOUT.LogFileClusters = (ULONG)CEIL_DIV(LogBytes, (ULONGLONG)C);
     }
@@ -231,9 +198,8 @@ ComputeLayout(IN ULONG ClusterSize)
     // Root directory $I30 index: one INDX block.
     LAYOUT.RootIdxClusters = (ULONG)CEIL_DIV((ULONGLONG)INDEX_RECORD_SIZE, (ULONGLONG)C);
 
-    // $Secure:$SDS: the complete descriptor set and its mirror 256 KiB later.
-    LAYOUT.SdsClusters = (ULONG)CEIL_DIV((ULONGLONG)NTFS_SDS_MIRROR +
-                                        NtfsGetDefaultSdsLength(), (ULONGLONG)C);
+    // $Secure:$SDS: the 8 default descriptors plus their mirror 256 KiB later.
+    LAYOUT.SdsClusters = (ULONG)CEIL_DIV((ULONGLONG)NTFS_SDS_MIRROR + C, (ULONGLONG)C);
 
     // $Secure:$SDH: one INDX block (large view index).
     LAYOUT.SdhIdxClusters = (ULONG)CEIL_DIV((ULONGLONG)INDEX_RECORD_SIZE, (ULONGLONG)C);
@@ -247,17 +213,11 @@ ComputeLayout(IN ULONG ClusterSize)
     LAYOUT.DeletedIdxClusters = (ULONG)CEIL_DIV(64ULL * 1024,    (ULONGLONG)C);  // 64 KiB
 
     //
-    // Placement, as Windows (Vista and later) lays a fresh volume out:
-    // $MFTMirr directly behind the 8 KiB $Boot (LCN 2 with 4 KiB clusters)
-    // and $MFT far from it, at a third of the volume but no further than
-    // 3 GiB in (LCN 0xC0000 with 4 KiB clusters), so one damaged region
-    // cannot take both copies of the first records. The other metadata
-    // follows $MFTMirr. Windows' own volumes show this rule: $MFT at 8533 on
-    // Windows 7's 25599-cluster System Reserved partition, 43690 on a
-    // 512 MiB volume, 786432 on large ones, $MFTMirr at 2 on all of them.
+    // Placement: everything contiguous from the start of the volume.
     //
     Lcn = 0;
     LAYOUT.BootLcn      = Lcn; Lcn += LAYOUT.BootClusters;
+    LAYOUT.MftLcn       = Lcn; Lcn += LAYOUT.MftClusters;
     LAYOUT.MftMirrLcn   = Lcn; Lcn += LAYOUT.MftMirrClusters;
     LAYOUT.LogFileLcn   = Lcn; Lcn += LAYOUT.LogFileClusters;
     LAYOUT.BitmapLcn    = Lcn; Lcn += LAYOUT.BitmapClusters;
@@ -274,30 +234,11 @@ ComputeLayout(IN ULONG ClusterSize)
     LAYOUT.DeletedIdxLcn = Lcn; Lcn += LAYOUT.DeletedIdxClusters;
     LAYOUT.FirstFreeLcn = Lcn;
 
-    {
-        ULONGLONG MftLcn = LAYOUT.ClusterCount / 3;
-        ULONGLONG Cap    = NTFS_MFT_MAX_START / C;
-
-        if (MftLcn > Cap)
-            MftLcn = Cap;
-        // A volume too small to keep $MFT clear of the rest gets it right
-        // behind the other metadata.
-        if (MftLcn < LAYOUT.FirstFreeLcn ||
-            MftLcn + LAYOUT.MftClusters + 16 >= LAYOUT.ClusterCount)
-        {
-            MftLcn = LAYOUT.FirstFreeLcn;
-        }
-        LAYOUT.MftLcn = MftLcn;
-        Lcn = LAYOUT.FirstFreeLcn;
-        if (MftLcn + LAYOUT.MftClusters > Lcn)
-            Lcn = MftLcn + LAYOUT.MftClusters;
-    }
-
     // The volume must be large enough to hold the metadata (plus slack).
-    if (Lcn + 16 >= LAYOUT.ClusterCount)
+    if (LAYOUT.FirstFreeLcn + 16 >= LAYOUT.ClusterCount)
     {
         DPRINT1("Volume too small for NTFS: need %I64u clusters, have %I64u\n",
-                Lcn + 16, LAYOUT.ClusterCount);
+                LAYOUT.FirstFreeLcn + 16, LAYOUT.ClusterCount);
         return STATUS_DISK_FULL;
     }
 
@@ -313,7 +254,7 @@ ComputeLayout(IN ULONG ClusterSize)
 }
 
 //
-// Invalidates the primary and backup BPBs (the latter one sector past the
+// Zeroes the primary and backup boot sectors (the latter one sector past the
 // addressable area). Called first, right after lock/dismount: from that moment
 // the volume reads as RAW, so an interrupted format cannot leave a partially
 // recognizable mix of stale and new metadata. The new boot sector is written
@@ -324,6 +265,7 @@ NTSTATUS
 InvalidateStaleBootSectors(VOID)
 {
     NTSTATUS        Status;
+    IO_STATUS_BLOCK IoStatusBlock;
     LARGE_INTEGER   Offset;
     PBYTE           Sector;
     ULONG           Bps = BYTES_PER_SECTOR;
@@ -333,19 +275,32 @@ InvalidateStaleBootSectors(VOID)
         return STATUS_INSUFFICIENT_RESOURCES;
 
     RtlZeroMemory(Sector, Bps);
-    /* Invalidate the BPB while retaining the disk boot signature. */
-    Sector[510] = 0x55;
-    Sector[511] = 0xAA;
 
     // Primary boot sector
     Offset.QuadPart = 0LL;
-    Status = NtfsWriteFormatBytes(Offset.QuadPart, Sector, Bps);
+    Status = NtWriteFile(DISK_HANDLE,
+                         NULL,
+                         NULL,
+                         NULL,
+                         &IoStatusBlock,
+                         Sector,
+                         Bps,
+                         &Offset,
+                         NULL);
 
     // Backup boot sector
     if (NT_SUCCESS(Status))
     {
         Offset.QuadPart = (LONGLONG)TOTAL_SECTORS * Bps;
-        Status = NtfsWriteFormatBytes(Offset.QuadPart, Sector, Bps);
+        Status = NtWriteFile(DISK_HANDLE,
+                             NULL,
+                             NULL,
+                             NULL,
+                             &IoStatusBlock,
+                             Sector,
+                             Bps,
+                             &Offset,
+                             NULL);
     }
 
     FREE(Sector);
@@ -371,7 +326,6 @@ NtfsFormat(
     DISK_GEOMETRY          DiskGeometry;
     NTSTATUS               Status;
     BOOLEAN                Result = FALSE;
-    BOOLEAN                VolumeLocked = FALSE;
 
     DPRINT1("NtfsFormat(DriveRoot '%wZ')\n", DriveRoot);
 
@@ -383,19 +337,13 @@ NtfsFormat(
 
     InitializeObjectAttributes(&Attributes, DriveRoot, 0, NULL, NULL);
 
-    // Open the volume write-through. A blank or unrecognized partition is
-    // mounted by RAW, which (like Windows' RAW) has no IRP_MJ_FLUSH_BUFFERS
-    // handler, so a flush on this handle fails with
-    // STATUS_INVALID_DEVICE_REQUEST. Write-through makes every synchronous
-    // write durable (SL_WRITE_THROUGH -> FUA in classpnp) before the next one
-    // is issued, which is what orders the stale-boot-sector kill, the
-    // metadata and the final boot sector below.
+    // Open volume
     Status = NtOpenFile(&DiskHandle,
                         FILE_GENERIC_READ | FILE_GENERIC_WRITE | SYNCHRONIZE,
                         &Attributes,
                         &Iosb,
                         FILE_SHARE_READ,
-                        FILE_SYNCHRONOUS_IO_ALERT | FILE_WRITE_THROUGH);
+                        FILE_SYNCHRONOUS_IO_ALERT);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtOpenFile() failed with status 0x%.08x\n", Status);
@@ -403,15 +351,15 @@ NtfsFormat(
     }
 
     // Get length info
-    Status = NtDeviceIoControlFile(DiskHandle,
+    Status = NtDeviceIoControlFile(DiskHandle, 
                                    NULL,
                                    NULL,
-                                   NULL,
-                                   &Iosb,
+                                   NULL, 
+                                   &Iosb, 
                                    IOCTL_DISK_GET_LENGTH_INFO,
-                                   NULL,
-                                   0,
-                                   &LengthInformation,
+                                   NULL, 
+                                   0, 
+                                   &LengthInformation, 
                                    sizeof(GET_LENGTH_INFORMATION));
     if (!NT_SUCCESS(Status))
     {
@@ -421,13 +369,13 @@ NtfsFormat(
     }
 
     // Get disk geometry
-    Status = NtDeviceIoControlFile(DiskHandle,
+    Status = NtDeviceIoControlFile(DiskHandle, 
                                    NULL,
-                                   NULL,
-                                   NULL,
+                                   NULL, 
+                                   NULL, 
                                    &Iosb,
                                    IOCTL_DISK_GET_DRIVE_GEOMETRY,
-                                   NULL,
+                                   NULL, 
                                    0,
                                    &DiskGeometry,
                                    sizeof(DiskGeometry));
@@ -485,22 +433,8 @@ NtfsFormat(
         goto end;
     }
 
-    Status = NtFsControlFile(DiskHandle, NULL, NULL, NULL, &Iosb,
-                             FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("FSCTL_LOCK_VOLUME failed with status 0x%.08x\n", Status);
-        goto end;
-    }
-    VolumeLocked = TRUE;
-
-    Status = NtFsControlFile(DiskHandle, NULL, NULL, NULL, &Iosb,
-                             FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("FSCTL_DISMOUNT_VOLUME failed with status 0x%.08x\n", Status);
-        goto end;
-    }
+    NtFsControlFile(DiskHandle, NULL, NULL, NULL, &Iosb, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0);
+    NtFsControlFile(DiskHandle, NULL, NULL, NULL, &Iosb, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0);
 
     // Kill any stale boot sectors FIRST: the volume reads as RAW from here on,
     // so no partially-formatted state is ever recognizable as a filesystem.
@@ -533,17 +467,9 @@ NtfsFormat(
 
 end:
 
-    // fmifs callers (format.exe prints it) expect the bar to reach 100
-    // before DONE reports the result.
-    if (Callback && Result)
-    {
-        ULONG pc = 100;
-        Callback(PROGRESS, 0, (PVOID)&pc);
-    }
-
-    if (VolumeLocked)
-        NtFsControlFile(DiskHandle, NULL, NULL, NULL, &Iosb,
-                        FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0);
+    // Dismount and unlock volume
+    NtFsControlFile(DiskHandle, NULL, NULL, NULL, &Iosb, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0);
+    NtFsControlFile(DiskHandle, NULL, NULL, NULL, &Iosb, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0);
 
     // Close the volume handle
     NtClose(DiskHandle);
@@ -562,4 +488,35 @@ end:
     }
 
     return Result;
+}
+
+BOOLEAN
+NTAPI
+NtfsChkdsk(
+    IN PUNICODE_STRING DriveRoot,
+    IN PFMIFSCALLBACK Callback,
+    IN BOOLEAN FixErrors,
+    IN BOOLEAN Verbose,
+    IN BOOLEAN CheckOnlyIfDirty,
+    IN BOOLEAN ScanDrive,
+    IN PVOID pUnknown1,
+    IN PVOID pUnknown2,
+    IN PVOID pUnknown3,
+    IN PVOID pUnknown4,
+    IN PULONG ExitStatus)
+{
+    // STUB
+
+    if (Callback)
+    {
+        TEXTOUTPUT TextOut;
+
+        TextOut.Lines = 1;
+        TextOut.Output = "stub, not implemented";
+
+        Callback(OUTPUT, 0, &TextOut);
+    }
+    
+    *ExitStatus = (ULONG)STATUS_SUCCESS;
+    return TRUE;
 }
